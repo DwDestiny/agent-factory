@@ -103,6 +103,23 @@ mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; sleep 1.1; ech
 bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?
 git worktree add -q -b done "$T/r/_tmp/wt-done" HEAD; bash "$F" tidy >/dev/null; [ -d _tmp/wt-done ]; a=$?; bash "$F" tidy --yes >/dev/null; [ $a = 0 ] && [ ! -d _tmp/wt-done ] && [ -d _tmp/wt-y ]; ok "tidy 默认只列，--yes 只删合完的" $?
 bash "$F" swept >/dev/null 2>&1; [ $? -ne 0 ]; ok "台账没更新不给记巡园" $?
+cp .factory/weeds.md "$T/weeds"; touch -d '+9 sec' .factory/weeds.md; bash "$F" swept > "$T/o" 2>&1; has "$(cat "$T/o")" 'fac said'; ok "没看用户说过的话不给记巡园" $?
+unset CLAUDE_CONFIG_DIR; L="$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$L"; now="$(date -u +%FT%TZ)"
+python3 - "$(pwd -P)" "$now" > "$L/a.jsonl" <<'E'
+import json,sys
+r,t=sys.argv[1:]
+def p(**k): print(json.dumps(dict(timestamp=t,cwd=r,**k),ensure_ascii=False,separators=(",",":")))
+p(type="user",uuid="1",origin={"kind":"human"},message={"content":"说过了别用表格"})
+p(type="user",uuid="2",message={"content":"系统塞进来的 human"})
+p(type="user",uuid="3",origin={"kind":"human"},message={"content":"旧话"},**{}) if 0 else print(json.dumps(dict(type="user",uuid="3",timestamp="2020-01-01T00:00:00Z",cwd=r,origin={"kind":"human"},message={"content":"很久以前的话"}),ensure_ascii=False))
+p(type="assistant",message={"content":[{"type":"tool_use","input":{"file_path":"/x/skills/sk-used/SKILL.md"}}]})
+p(type="assistant",message={"content":[{"type":"tool_use","input":{"command":"说说 sk-idle 是什么"}}]})
+E
+bash "$F" said > "$T/o"; has "$(cat "$T/o")" 别用表格 && ! has "$(cat "$T/o")" 系统塞 && ! has "$(cat "$T/o")" 很久以前; ok "said 只列用户最近亲口说的" $?
+bash "$F" swept >/dev/null 2>&1; ok "看过之后能记巡园" $?; cp "$T/weeds" .factory/weeds.md; touch -d '-9 sec' .factory/weeds.md; echo 0 > _tmp/factory/last-sweep
+for s in used idle named; do mkdir -p "$HOME/.claude/skills/sk-$s"; printf -- '---\nname: sk-%s\ndescription: 干活用\n---\n' $s > "$HOME/.claude/skills/sk-$s/SKILL.md"; done
+sed -i '3a disable-model-invocation: true' "$HOME/.claude/skills/sk-named/SKILL.md"; touch -d '-60 day' "$HOME"/.claude/skills/sk-*/SKILL.md
+bash "$F" skills > "$T/o"; grep -q $'^用过\t.*sk-used' "$T/o" && grep -q $'^可删\t.*sk-idle' "$T/o" && grep -q $'^不占\t0\t.*sk-named' "$T/o"; ok "skills 分得清用过、没用过、不占地方" $?
 bash "$F" health > "$T/o"; [ $? = 1 ] && has "$(cat "$T/o")" 巡园结果没读; ok "health 报没读的巡园" $?
 FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
 FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1; [ $? = 1 ] && has "$(cat "$T/o")" 没动静; ok "watch 抓到没动静的活" $?; wait

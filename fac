@@ -367,9 +367,16 @@ sweep)
   PE="$(pfile evidence.sh)"; [ -x "$PE" ] && "$PE" > "$ev" 2>&1
   since="$(date -d @"$(cat "$FD/last-sweep" 2>/dev/null || echo $(( $(date +%s)-3*86400 )))" '+%F %T')"
   sed -e "s#<日期>#$(date +%F)#g" -e "s#<台账路径>#$W#g" -e "s#<上次>#$since#g" -e "s#<线上证据>#$ev#g" -e "s#<产出>#$FD/$job/weeds-new.md#g" "$HERE/templates/brief-garden-sweep.md" > "$FD/$job/brief.md"
-  echo "派 $eng 巡园：$job"; exec "$0" run "$eng" "$job" "$ROOT" 2700 调研 ;;
+  echo "派 $eng 巡园：$job"; echo "等结果时自己看一遍：fac said"; exec "$0" run "$eng" "$job" "$ROOT" 2700 调研 ;;
+said)
+  # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
+  python3 "$HERE/audit.py" said "$ROOT" "${1:-7}" && mkdir -p "$FD" && date +%s > "$FD/last-said" ;;
+skills)
+  # 每个 skill 占多少、最近用没用过。只列，不删
+  python3 "$HERE/audit.py" skills "$ROOT" "${1:-30}" ;;
 swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W="$(pfile weeds.md)"
   [ -n "$nw" ] && [ "$nw" -nt "$W" ] && die "台账比巡园结果旧：先读 $nw，把结论并进 $W，再 fac swept"
+  [ "$(cat "$FD/last-said" 2>/dev/null || echo 0)" -ge "$(cat "$FD/last-sweep" 2>/dev/null || echo 0)" ] && [ -f "$FD/last-said" ] || die "还没看用户说过的话：先跑 fac said，把纠正过两次的记进 $W，再 fac swept"
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;
 status)
   echo "在跑："; for r in "$FD"/running/*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && cut -f2,3 "$r"; done

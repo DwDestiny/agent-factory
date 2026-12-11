@@ -130,6 +130,8 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 | 给项目建验收手段 | `fac verifier <工人>` |
 | 盯着有没有卡住 | `fac watch` |
 | 清掉合完的 | `fac tidy --yes` |
+| 找出你说过两遍的话 | `fac said` |
+| 找出没人用的 skill | `fac skills` |
 
 接别的 AI 工具只要写一个小脚本，见 [engines/README.md](engines/README.md)。不在 GitHub 上的项目也能用，见 [templates/project-rules.md](templates/project-rules.md)。
 
@@ -139,7 +141,7 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 
 <img src="assets/climb.webp" alt="台阶：同样的错犯第二次，就往上搬一级。写成提醒、写成测试、自动拦住、错不了" width="100%">
 
-写给 AI 的提醒，忙起来一定会被忘。所以同样的错第二次出现，就把它往上搬一级，最好搬到**想错都错不了**。
+写给 AI 的提醒，忙起来一定会被忘。所以同样的错第二次出现，就把它往上搬一级，最好搬到**想错都错不了**。你说过两遍的话也算：第二遍就该变成检查，不用你说第三遍。
 
 这个 skill 自己也这么管：一条教训要想写进来，得去掉项目细节还成立，还得在两个地方见过。
 
@@ -148,7 +150,7 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 先说实话：**新版刚写好，还没有“用前用后”的对比数据**，有了会补上。现在能拿出来的是这些：
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，49 项全过，每次改动都自动重跑。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，53 项全过，每次改动都自动重跑。
 - **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 向土豆姐学了什么
