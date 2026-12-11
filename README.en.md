@@ -238,7 +238,7 @@ Lauren Tan ([@poteto](https://x.com/poteto)), known to Chinese developers as "Si
 | Give each project its own verification skill | One command, `fac verifier`, has an AI build it |
 | A verdict belongs to a specific change | Approvals are tied to the change's fingerprint: rebase is fine, edits are not |
 | Turn lessons into checks, not documents | Repeated mistakes move up a step |
-| Load instructions by situation | 9 guides, each read only when needed |
+| Load instructions by situation | Small guides, each read only when needed |
 
 | Where we differ | Why |
 |---|---|
