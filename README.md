@@ -1,3 +1,5 @@
+<p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
+
 <img src="assets/hero.webp" alt="智能体工厂：AI 说做完了，先验过再合" width="100%">
 
 <p align="center">

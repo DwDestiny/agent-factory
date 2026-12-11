@@ -10,6 +10,7 @@
 | `fac`、`engines/`、`box/` | 派工和闸门脚本、工人启动脚本、沙箱 |
 | `tests/check.sh` | 自检。改了任何文件都跑 `fac selfcheck` |
 | `candidates.md` | 还不够格写进正文的教训 |
-| `assets/` | README 配图（AI 生成） |
+| `README.md`、`README.en.md` | 中英文说明，改一份就同步另一份 |
+| `assets/` | README 配图（AI 生成），`-en` 是英文版 |
 
 规矩：不收任何项目专属的内容，收录门槛见 `playbooks/learn.md`；`_tmp/` 不进 Git。
