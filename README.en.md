@@ -105,6 +105,7 @@ That last question is the valuable part. Passing tests would never tell you that
 | Reviews never end, or never commit | **Two rounds at most, and a plain YES or NO** |
 | "I'll test it before merging" gets forgotten | It becomes **a condition that blocks the merge** |
 | An agent hangs and nobody notices | 20 quiet minutes **triggers an alert** |
+| A long review gets cut off and leaves nothing | **Findings are saved as they come** (for work run on this machine) |
 | Hours of work, and it isn't what you wanted | **Agree on the goal first**, or nobody starts coding |
 | You publish, then notice the mess | **A checkup before publishing**, plus a fresh install by someone new |
 | Dead branches pile up | Confirmed on main, then **cleaned up automatically** |
