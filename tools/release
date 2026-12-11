@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Input: 无，或 --now <理由>。Output: 打标签、发 GitHub Release；正式版顺便把 stable 分支推到这里。Pos: 维护者发版用，版本号从 SKILL.md 取。
+# Input: 无，或 --now <理由>；环境变量 README_OK=<理由>。Output: 打标签、发 GitHub Release；正式版顺便把 stable 分支推到这里。Pos: 维护者发版用，版本号从 SKILL.md 取。
 # 0.6.0-beta.1 这种是测试版；0.6.0 是正式版，要先有同号测试版、满 3 天、之后没改过功能。--now 跳过这一条，理由写进发版说明。
 set -eu
 cd "$(dirname "$(readlink -f "$0")")/.."; die() { echo "$*" >&2; exit 1; }
@@ -11,6 +11,12 @@ echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "版本�
 git fetch -q --tags origin; [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "和远端 main 不一致，先推"
 [ -z "$(git tag -l "v$v")" ] || die "v$v 已经发过，先改版本号"
 notes="$(awk -v v="## $v" 'index($0,v" ")==1||$0==v{p=1;next} /^## /{p=0} p' CHANGELOG.md)"; [ -n "$(echo "$notes" | tr -d '[:space:]')" ] || die "CHANGELOG.md 里没有“## $v”这一节"
+# README 跟着版本走：上一版之后动了功能，中英文 README 都要改过；真没有用户看得见的变化，写 README_OK=理由
+last="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+if [ -n "$last" ]; then ch="$(git diff --name-only "$last" HEAD)"
+  [ -n "$(git diff "$last" HEAD -- SKILL.md | grep -E '^[+-][^+-]' | grep -vE '^[+-]> [0-9]')" ] || ch="$(echo "$ch" | grep -vxF SKILL.md || true)"
+  if echo "$ch" | grep . | grep -qvxE 'README(\.en)?\.md|CHANGELOG\.md|AGENTS\.md|package\.json|(tests|tools|\.github)/.*' && [ -z "${README_OK:-}" ]; then
+    for f in README.md README.en.md; do echo "$ch" | grep -qxF "$f" || die "$last 之后改了功能，$f 没更新。改好再发；用户看不出变化就写 README_OK=理由"; done; fi; fi
 ci="$(gh run list -c "$(git rev-parse HEAD)" -w check -L 1 --json conclusion -q '.[0].conclusion')"; [ "$ci" = success ] || die "这个提交的 CI 还没绿（${ci:-没跑}）"
 case "$v" in
 *-beta.*) pre=--prerelease ;;

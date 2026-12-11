@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="Self-check"></a>
+  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=1F2A44&label=version" alt="version"></a>
   <img src="https://img.shields.io/badge/license-MIT-1F2A44" alt="MIT license">
   <img src="https://img.shields.io/badge/platform-Linux-E8502E" alt="Platform: Linux">
 </p>
