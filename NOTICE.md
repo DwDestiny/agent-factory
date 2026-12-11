@@ -2,8 +2,8 @@
 
 本项目的方法学自 pstack，作者 Lauren Tan（@poteto），仓库 https://github.com/cursor/plugins 的 `pstack/` 目录，MIT 许可。
 
-- `acceptance/` 改写自 pstack 的 `create-verification-skill` 和 `maintain-verification-skill`：译成中文，改成由另一家智能体执行，加了“不听话的用法”“替身盖不住的”两部分。
-- `principles.md`、`playbooks/` 借鉴了 pstack 的原则和流程的写法，文字是自己写的。
+- `references/acceptance-*.md` 和 `scripts/verify-check.sh` 改写自 pstack 的 `create-verification-skill` 和 `maintain-verification-skill`：译成中文，改成由另一家智能体执行，加了“不听话的用法”“替身盖不住的”两部分。
+- `references/` 里的原则和流程借鉴了 pstack 的原则和流程写法，文字是自己写的。
 
 本项目和 pstack、Cursor 没有隶属关系。下面是 pstack 的许可声明：
 

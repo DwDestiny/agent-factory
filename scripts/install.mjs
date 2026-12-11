@@ -15,8 +15,8 @@ if (process.platform !== "linux") die("目前只支持 Linux。 Linux only for n
 for (const c of ["git", "bash", "python3"]) if (spawnSync(c, ["--version"], { stdio: "ignore" }).error) die("缺 " + c + "，先装上。 Please install " + c + " first.");
 
 if (existsSync(dest)) {
-  const up = join(dest, "update.sh");
-  if (!existsSync(up)) die(dest + " 已经有东西了，没有动它。先挪开再装。 Already exists and was left untouched; move it away first.");
+  const up = [join(dest, "scripts", "update.sh"), join(dest, "update.sh")].find((p) => existsSync(p));
+  if (!up) die(dest + " 已经有东西了，没有动它。先挪开再装。 Already exists and was left untouched; move it away first.");
   console.log("已经装过，检查更新…… Already installed, checking for updates…");
   process.exit(spawnSync("bash", [up, "update", ...(beta ? ["beta"] : [])], { stdio: "inherit" }).status ?? 1);
 }
@@ -33,5 +33,5 @@ if (!tag) die("没找到可装的版本。 No release found.");
 mkdirSync(dirname(dest), { recursive: true });
 const r = spawnSync("git", ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", tag, REPO, dest], { stdio: "inherit", env });
 if (r.status !== 0) die("安装失败。 Install failed.");
-if (beta) spawnSync("bash", [join(dest, "update.sh"), "channel", "beta"], { stdio: "inherit" });
+if (beta) spawnSync("bash", [join(dest, "scripts", "update.sh"), "channel", "beta"], { stdio: "inherit" });
 console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在你的项目里打开 Claude Code，说：开工厂。我想做一个……\nOpen Claude Code in your project and type: /factory I want to build…");

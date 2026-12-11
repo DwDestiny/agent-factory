@@ -1,26 +1,33 @@
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
-<img src="assets/hero-en.webp" alt="Agent Factory: Your AI says it's done. Prove it before you merge." width="100%">
+<img src="assets/images/hero-en.webp" alt="Agent Factory: Your AI says it's done. Prove it before you merge." width="100%">
 
 <p align="center">
-  <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="Self-check"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/npx-install-CB3837?logo=npm&logoColor=white" alt="Install with npx"></a>
   <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=1F2A44&label=version" alt="version"></a>
+  <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="Self-check"></a>
   <img src="https://img.shields.io/badge/license-MIT-1F2A44" alt="MIT license">
   <img src="https://img.shields.io/badge/platform-Linux-E8502E" alt="Platform: Linux">
 </p>
 
 **Agent Factory is a Claude Code skill.** Tell it what you want built, and it runs several AI coding tools to get there: one writes the code, a different one actually uses it, and only proven work gets merged.
 
-It builds on [pstack](https://github.com/cursor/plugins/tree/main/pstack) by [Lauren Tan (@poteto)](https://x.com/poteto): **make one task trustworthy before you run many in parallel.**
+**Install it with one command:**
 
-[Watch it say no](#watch-it-say-no) · [Is it for you?](#is-it-for-you) · [Get started](#get-started) · [Updates](#updates) · [What we learned from pstack](#what-we-learned-from-pstack)
+```bash
+npx github:DwDestiny/agent-factory#stable
+```
+
+Then open Claude Code in your project and type **`/factory I want to build…`**
 
 > [!NOTE]
 > The skill's instructions and `fac` output are in Chinese. You can talk to Claude in English.
 
-## Sound familiar?
+[The problem](#the-problem) · [How it works](#how-it-works) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack)
 
-<img src="assets/pain-en.webp" alt="Four-panel comic: work that is called done but breaks; endless reviews; branches stacked on branches; falling into the same hole twice" width="100%">
+## The problem
+
+<img src="assets/images/pain-en.webp" alt="Four-panel comic: work that is called done but breaks; endless reviews; branches stacked on branches; falling into the same hole twice" width="100%">
 
 Getting one AI to write code is easy. Getting several to do it at once, and still sleeping at night, is not.
 
@@ -28,7 +35,7 @@ We hit all four of these ourselves. The rules here come from two real projects a
 
 ## How it works
 
-<img src="assets/flow-en.webp" alt="Production line: set goal, build, cross-check, merge gate, learn. Work that fails goes back to build." width="100%">
+<img src="assets/images/flow-en.webp" alt="Production line: set goal, build, cross-check, merge gate, learn. Work that fails goes back to build." width="100%">
 
 1. **Set goal:** ask whether the feature is worth building, then define what "done" means.
 2. **Build:** your Claude Code acts as the lead. It hands out work instead of writing code.
@@ -84,6 +91,14 @@ That last question is the valuable part. Passing tests would never tell you that
 | An agent hangs and nobody notices | 20 quiet minutes **triggers an alert** |
 | Dead branches pile up | Confirmed on main, then **cleaned up automatically** |
 
+## Does it work?
+
+To be upfront: **this version is brand new, and we have no before-and-after data yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
+
+- **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
+- **The gates hold:** a self-check tries to break through the gates. All 72 checks pass, and they rerun on every change.
+- **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
+
 ## Is it for you?
 
 **Yes, if you:**
@@ -97,54 +112,38 @@ That last question is the valuable part. Passing tests would never tell you that
 - only have one AI tool: it runs, but the cross-check loses much of its value
 - work on macOS or Windows: it's Linux only for now
 
-## Get started
+## Install
 
-**You need** Linux, [Claude Code](https://claude.com/claude-code), Git 2.39 or later, Node.js 18 or later, Python 3, and one more AI coding tool. [Devin CLI](https://devin.ai) is tested; Codex CLI is not. If your project is on GitHub, install `gh` and sign in.
+**What you need:**
+
+| Requirement | Notes |
+|---|---|
+| Linux | macOS and Windows aren't supported yet |
+| [Claude Code](https://claude.com/claude-code) | Acts as the lead |
+| One more AI coding tool | [Devin CLI](https://devin.ai) is tested; Codex CLI is not. It installs without one, but then nothing can cross-check the work |
+| Git 2.39+, Node.js 18+, Python 3 | |
+| `gh`, signed in | Only for projects on GitHub |
 
 > [!WARNING]
 > **Workers run commands without asking you.** Use a machine or container with nothing important on it, and try a small project first.
 
-**Step 1. Install it**
+**1. Install**
 
 ```bash
 npx github:DwDestiny/agent-factory#stable
 ```
 
-**Step 2. Open Claude Code in your project and type:**
+It goes into `~/.claude/skills/factory`. Look for "Installed".
+
+**2. Use it.** Open Claude Code in your project and type:
 
 ```text
 /factory I want to build…
 ```
 
-It checks your machine and tools, confirms the goal with you, and gets going.
+It checks your machine and tools, confirms the goal with you, and gets going. It asks when it needs a decision from you.
 
-**Step 3. There isn't one.** It asks when it needs a decision from you.
-
-<details>
-<summary><b>Prefer to run the commands yourself?</b></summary>
-
-<br>
-
-`fac` is `~/.claude/skills/factory/fac`. Run it from your project directory.
-
-| To do this | Run |
-|---|---|
-| See where things stand | `fac health` |
-| Start a branch | `fac wt <name>` |
-| Have an AI write it | `fac run <worker> <task> <worktree>` |
-| Have another AI check it | `fac accept <task> <worker> <worktree>` |
-| Approve the check | `fac receipt <worktree> <task>` |
-| Merge | `fac land <worktree> <title> <body file>` |
-| Set up checks for a project | `fac verifier <worker>` |
-| Watch for stuck workers | `fac watch` |
-| Clean up merged work | `fac tidy --yes` |
-| See if a new version helps | `fac stats` |
-| Find what you've had to say twice | `fac said` |
-| Find skills nobody uses | `fac skills` |
-
-Adding another AI tool takes one small script: see [engines/README.md](engines/README.md). Projects outside GitHub work too: see [templates/project-rules.md](templates/project-rules.md). Both are in Chinese.
-
-</details>
+To uninstall, delete `~/.claude/skills/factory`.
 
 ## Updates
 
@@ -165,21 +164,34 @@ If the new version won't start, it rolls back. Files you've edited are never ove
 
 See [CHANGELOG.md](CHANGELOG.md) (in Chinese) for what's new.
 
+## Commands
+
+`fac` is `~/.claude/skills/factory/fac`. Run it from your project directory.
+
+| To do this | Run |
+|---|---|
+| See where things stand | `fac health` |
+| Start a branch | `fac wt <name>` |
+| Have an AI write it | `fac run <worker> <task> <worktree>` |
+| Have another AI check it | `fac accept <task> <worker> <worktree>` |
+| Approve the check | `fac receipt <worktree> <task>` |
+| Merge | `fac land <worktree> <title> <body file>` |
+| Set up checks for a project | `fac verifier <worker>` |
+| Watch for stuck workers | `fac watch` |
+| Clean up merged work | `fac tidy --yes` |
+| See if a new version helps | `fac stats` |
+| Find what you've had to say twice | `fac said` |
+| Find skills nobody uses | `fac skills` |
+
+Adding another AI tool takes one small script: see [references/engines.md](references/engines.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
+
 ## Never the same hole three times
 
-<img src="assets/climb-en.webp" alt="Staircase: same mistake twice, move it up a step. Reminder, test, auto-block, can't happen." width="100%">
+<img src="assets/images/climb-en.webp" alt="Staircase: same mistake twice, move it up a step. Reminder, test, auto-block, can't happen." width="100%">
 
 A busy AI will forget a written reminder. So when a mistake happens a second time, we move it up a step, ideally to the point where **it can't happen at all**. That includes anything you've had to say twice: you shouldn't have to say it a third time.
 
 The skill follows its own rule. A lesson gets in only if it still holds with the project details removed, and has been seen in two places.
-
-## Does it work?
-
-To be upfront: **this version is brand new, and we have no before-and-after data yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
-
-- **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 70 checks pass, and they rerun on every change.
-- **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## What we learned from pstack
 
@@ -191,7 +203,7 @@ Lauren Tan ([@poteto](https://x.com/poteto)), known to Chinese developers as "Si
 | Give each project its own verification skill | One command, `fac verifier`, has an AI build it |
 | A verdict belongs to a specific change | Approvals are tied to the change's fingerprint: rebase is fine, edits are not |
 | Turn lessons into checks, not documents | Repeated mistakes move up a step |
-| Load instructions by situation | 9 playbooks, read only when needed |
+| Load instructions by situation | 9 guides, each read only when needed |
 
 | Where we differ | Why |
 |---|---|

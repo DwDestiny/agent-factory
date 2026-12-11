@@ -1,16 +1,16 @@
 {
   "name": "agent-factory",
-  "version": "0.5.0",
+  "version": "0.5.1-beta.1",
   "private": true,
   "description": "智能体工厂：带着几家 AI 编程工具干活的 Claude Code skill",
   "license": "MIT",
   "repository": "github:DwDestiny/agent-factory",
   "type": "module",
   "bin": {
-    "agent-factory": "bin/install.mjs"
+    "agent-factory": "scripts/install.mjs"
   },
   "files": [
-    "bin"
+    "scripts/install.mjs"
   ],
   "os": [
     "linux"

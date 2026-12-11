@@ -1,23 +1,30 @@
 <p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
-<img src="assets/hero.webp" alt="智能体工厂：AI 说做完了，先验过再合" width="100%">
+<img src="assets/images/hero.webp" alt="智能体工厂：AI 说做完了，先验过再合" width="100%">
 
 <p align="center">
+  <a href="#安装"><img src="https://img.shields.io/badge/npx-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-CB3837?logo=npm&logoColor=white" alt="npx 一键安装"></a>
+  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=1F2A44&label=%E7%89%88%E6%9C%AC" alt="版本"></a>
   <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="自检"></a>
-  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=1F2A44&label=版本" alt="版本"></a>
   <img src="https://img.shields.io/badge/license-MIT-1F2A44" alt="MIT 许可">
-  <img src="https://img.shields.io/badge/平台-Linux-E8502E" alt="平台：Linux">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Linux-E8502E" alt="平台：Linux">
 </p>
 
 **智能体工厂是一个 Claude Code skill**。你说要做什么，它带着几家 AI 编程工具把活干完：一家写，另一家真用一遍，验过了才合进主线。
 
-它学的是[土豆姐](https://x.com/poteto)（Lauren Tan，@poteto）的 [pstack](https://github.com/cursor/plugins/tree/main/pstack)：**先让一件活可信，再让很多件活并行。**
+**一条命令装好：**
 
-[看它拦一次](#看它拦一次) · [适合谁](#适合谁) · [装上就用](#装上就用) · [更新](#更新) · [向土豆姐学了什么](#向土豆姐学了什么)
+```bash
+npx github:DwDestiny/agent-factory#stable
+```
 
-## 你是不是也遇到过
+然后在你的项目里打开 Claude Code，说：**“开工厂。我想做一个……”**
 
-<img src="assets/pain.webp" alt="四格漫画：说做完了，一用就坏；审了又审，没完没了；分支叠分支，合不进去；同一个坑，踩了又踩" width="100%">
+[它解决什么](#它解决什么问题) · [怎么干活](#它怎么干活) · [适合谁](#适合谁) · [安装](#安装) · [更新](#更新) · [命令](#常用命令) · [致谢](#向土豆姐学了什么)
+
+## 它解决什么问题
+
+<img src="assets/images/pain.webp" alt="四格漫画：说做完了，一用就坏；审了又审，没完没了；分支叠分支，合不进去；同一个坑，踩了又踩" width="100%">
 
 让一个 AI 写代码不难。难的是同时让好几个写，还敢睡觉。
 
@@ -25,7 +32,7 @@
 
 ## 它怎么干活
 
-<img src="assets/flow.webp" alt="流水线：定目标、派工、换人验收、过闸合并、长记性；没过就退回派工" width="100%">
+<img src="assets/images/flow.webp" alt="流水线：定目标、派工、换人验收、过闸合并、长记性；没过就退回派工" width="100%">
 
 1. **定目标**：先问这个功能该不该做，再写清怎样算做完。
 2. **派工**：你的 Claude Code 当主管，不写代码，只派活。
@@ -76,6 +83,14 @@ $ fac accept split-acc claude wt-split
 | AI 卡住了，你不知道 | 20 分钟没动静就**提醒** |
 | 合完留一堆分支 | 确认进了主线，**自动清掉** |
 
+## 真的管用吗
+
+先说实话：**新版刚写好，还没有“用前用后”的对比数据**。每次派工和合并都会记下版本，`fac stats` 能直接比，攒够了就放上来。现在能拿出来的是这些：
+
+- **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，72 项全过，每次改动都自动重跑。
+- **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
+
 ## 适合谁
 
 **适合：**
@@ -89,54 +104,38 @@ $ fac accept split-acc claude wt-split
 - 只有一家 AI：能跑，但“换一家验收”就打折了
 - 用 macOS、Windows 干活：目前只支持 Linux
 
-## 装上就用
+## 安装
 
-**你需要**：Linux、[Claude Code](https://claude.com/claude-code)、Git 2.39 以上、Node.js 18 以上、Python 3，再加一家 AI 编程工具（[Devin CLI](https://devin.ai) 实测过，Codex CLI 没实测）。项目在 GitHub 上的话，装好并登录 `gh`。
+**先备好：**
+
+| 要有什么 | 说明 |
+|---|---|
+| Linux | macOS、Windows 还不支持 |
+| [Claude Code](https://claude.com/claude-code) | 它当主管 |
+| 再加一家 AI 编程工具 | [Devin CLI](https://devin.ai) 实测过，Codex CLI 没实测。没有也能装，但没法换一家验收 |
+| Git 2.39、Node.js 18、Python 3 以上 | |
+| `gh`，装好并登录 | 项目在 GitHub 上才需要 |
 
 > [!WARNING]
 > **工人会自己执行命令，不再问你**。请在没有重要东西的机器或容器里用，先拿小项目试。
 
-**第一步，安装**
+**1. 装**
 
 ```bash
 npx github:DwDestiny/agent-factory#stable
 ```
 
-**第二步，在你的项目里打开 Claude Code，说：**
+它会装到 `~/.claude/skills/factory`，看到“装好了”就行。
+
+**2. 用**：在你的项目里打开 Claude Code，说：
 
 ```text
 开工厂。我想做一个……
 ```
 
-它会先看你的机器和工具够不够，跟你对一遍目标，然后开始干。
+它会先看你的机器和工具够不够，跟你对一遍目标，然后开始干，需要你拍板时会问你。
 
-**第三步，没有了**。需要你拍板时它会问你。
-
-<details>
-<summary><b>想自己敲命令？</b></summary>
-
-<br>
-
-`fac` 就是 `~/.claude/skills/factory/fac`，在项目目录里运行。
-
-| 想做什么 | 命令 |
-|---|---|
-| 看看现在怎么样 | `fac health` |
-| 开一条新分支 | `fac wt <名字>` |
-| 派人写 | `fac run <工人> <活名> <工作树>` |
-| 换人验 | `fac accept <活名> <工人> <工作树>` |
-| 认可验收 | `fac receipt <工作树> <活名>` |
-| 合并 | `fac land <工作树> <标题> <正文文件>` |
-| 给项目建验收手段 | `fac verifier <工人>` |
-| 盯着有没有卡住 | `fac watch` |
-| 清掉合完的 | `fac tidy --yes` |
-| 看新版有没有变好 | `fac stats` |
-| 找出你说过两遍的话 | `fac said` |
-| 找出没人用的 skill | `fac skills` |
-
-接别的 AI 工具只要写一个小脚本，见 [engines/README.md](engines/README.md)。不在 GitHub 上的项目也能用，见 [templates/project-rules.md](templates/project-rules.md)。
-
-</details>
+不想要了，删掉 `~/.claude/skills/factory` 就卸载了。
 
 ## 更新
 
@@ -157,21 +156,34 @@ npx github:DwDestiny/agent-factory#stable
 
 每一版改了什么，看 [CHANGELOG.md](CHANGELOG.md)。
 
+## 常用命令
+
+`fac` 就是 `~/.claude/skills/factory/fac`，在项目目录里运行。
+
+| 想做什么 | 命令 |
+|---|---|
+| 看看现在怎么样 | `fac health` |
+| 开一条新分支 | `fac wt <名字>` |
+| 派人写 | `fac run <工人> <活名> <工作树>` |
+| 换人验 | `fac accept <活名> <工人> <工作树>` |
+| 认可验收 | `fac receipt <工作树> <活名>` |
+| 合并 | `fac land <工作树> <标题> <正文文件>` |
+| 给项目建验收手段 | `fac verifier <工人>` |
+| 盯着有没有卡住 | `fac watch` |
+| 清掉合完的 | `fac tidy --yes` |
+| 看新版有没有变好 | `fac stats` |
+| 找出你说过两遍的话 | `fac said` |
+| 找出没人用的 skill | `fac skills` |
+
+接别的 AI 工具只要写一个小脚本，见 [references/engines.md](references/engines.md)。不在 GitHub 上的项目也能用，见 [assets/templates/project-rules.md](assets/templates/project-rules.md)。
+
 ## 同一个坑，不踩第三次
 
-<img src="assets/climb.webp" alt="台阶：同样的错犯第二次，就往上搬一级。写成提醒、写成测试、自动拦住、错不了" width="100%">
+<img src="assets/images/climb.webp" alt="台阶：同样的错犯第二次，就往上搬一级。写成提醒、写成测试、自动拦住、错不了" width="100%">
 
 写给 AI 的提醒，忙起来一定会被忘。所以同样的错第二次出现，就把它往上搬一级，最好搬到**想错都错不了**。你说过两遍的话也算：第二遍就该变成检查，不用你说第三遍。
 
 这个 skill 自己也这么管：一条教训要想写进来，得去掉项目细节还成立，还得在两个地方见过。
-
-## 效果怎么样
-
-先说实话：**新版刚写好，还没有“用前用后”的对比数据**。每次派工和合并都会记下版本，`fac stats` 能直接比，攒够了就放上来。现在能拿出来的是这些：
-
-- **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，70 项全过，每次改动都自动重跑。
-- **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 向土豆姐学了什么
 

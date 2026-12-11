@@ -2,7 +2,7 @@
 # Input: update [stable|beta] | channel <stable|beta> | notice | version。Output: 升级本 skill，或一行新版提醒。Pos: 由 fac 和 npx 安装脚本调用；只连本仓库的 origin。
 set -u
 main() {
-  HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"; CFG="$(printf %s "${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}")"
+  HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; CFG="$(printf %s "${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}")"
   export GIT_TERMINAL_PROMPT=0
   VER="$(ver)"; CH="${FAC_CHANNEL:-$(conf FAC_CHANNEL)}"; [ "$CH" = beta ] || CH=stable
   case "${1:-version}" in

@@ -5,14 +5,14 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 
 # 工厂模式
 
-> 0.5.0 · 2026-12-11 · 通用方法，不含任何项目的内容
+> 0.5.1-beta.1 · 2026-12-11 · 通用方法，不含任何项目的内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
 ## 什么时候不用
 改错字、单行改动、随口问答、只有一件 20 分钟内能做完的活：主会话自己做，不开工厂。
 
-文中的 `fac` 就是本目录下的 `fac` 脚本，在项目目录里用完整路径运行。
+文中的 `fac` 就是本目录下的 `scripts/fac`（根目录有快捷方式），在项目目录里用完整路径运行。
 
 ## 每次醒来先做三步
 1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。报有新版就告诉用户，点头了再 `fac update`。
@@ -21,15 +21,15 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 
 | 现在要做什么 | 读 |
 |---|---|
-| 新项目开工、接手老项目 | `playbooks/start.md` |
-| 做一个功能 | `playbooks/feature.md` |
-| 验收、给项目建验收手段 | `playbooks/acceptance.md` |
-| 修 bug、处理审查或 CI 打回 | `playbooks/bug-fix.md` |
-| 派工、选人、选机器、看进度 | `playbooks/dispatch.md` |
-| 开分支、变基、合并、几条线撞在一起 | `playbooks/integrate.md` |
-| 发版、上生产、线上出事 | `playbooks/release.md` |
-| 放着通宵自己跑 | `playbooks/overnight.md` |
-| 巡园、复盘、把教训写进来 | `playbooks/learn.md` |
+| 新项目开工、接手老项目 | `references/start.md` |
+| 做一个功能 | `references/feature.md` |
+| 验收、给项目建验收手段 | `references/acceptance.md` |
+| 修 bug、处理审查或 CI 打回 | `references/bug-fix.md` |
+| 派工、选人、选机器、看进度 | `references/dispatch.md` |
+| 开分支、变基、合并、几条线撞在一起 | `references/integrate.md` |
+| 发版、上生产、线上出事 | `references/release.md` |
+| 放着通宵自己跑 | `references/overnight.md` |
+| 巡园、复盘、把教训写进来 | `references/learn.md` |
 
 ## 谁做什么
 - **主幕僚（主会话）**：定目标和完成条件、写任务书、派工、核证据、合并、发版、复盘。不写产品代码，不在本机跑全量测试。
@@ -39,7 +39,7 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 - **提问不等于授权**：用户问“是不是、能不能、在哪里”，只查只答，不动手；点了头的活，细节自己定。话有两种听法、做错又难退的，先问一句。
 - **传话不加料**：任务书照抄用户原话，自己加的要求另起一行标明。要问用户的攒成一次问完，每条附建议。
 
-## 十条原则（一句话版，拿不准时读 `principles.md`）
+## 十条原则（一句话版，拿不准时读 `references/principles.md`）
 1. **先问该不该做**：照任务书做对了，不等于做了对的事。
 2. **验收先于评审**：先有人真用一遍，再看代码。
 3. **开工前写好停止线**：没有阻断和中等问题就停，不打磨。
@@ -106,6 +106,6 @@ fac update [stable|beta]         更新本 skill；带参数就换到正式版�
 fac version                      现在是哪版
 fac selfcheck                    改了本 skill 就跑
 ```
-任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `templates/`。
+任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。
 跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`。
 `.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_CLOUD=off`、`FAC_MAX_REVIEWS`。

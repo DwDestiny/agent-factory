@@ -15,7 +15,7 @@ notes="$(awk -v v="## $v" 'index($0,v" ")==1||$0==v{p=1;next} /^## /{p=0} p' CHA
 last="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
 if [ -n "$last" ]; then ch="$(git diff --name-only "$last" HEAD)"
   [ -n "$(git diff "$last" HEAD -- SKILL.md | grep -E '^[+-][^+-]' | grep -vE '^[+-]> [0-9]')" ] || ch="$(echo "$ch" | grep -vxF SKILL.md || true)"
-  if echo "$ch" | grep . | grep -qvxE 'README(\.en)?\.md|CHANGELOG\.md|AGENTS\.md|package\.json|(tests|tools|\.github)/.*' && [ -z "${README_OK:-}" ]; then
+  if echo "$ch" | grep . | grep -qvxE 'README(\.en)?\.md|CHANGELOG\.md|AGENTS\.md|package\.json|\.github/.*|scripts/(release|selfcheck\.sh)' && [ -z "${README_OK:-}" ]; then
     for f in README.md README.en.md; do echo "$ch" | grep -qxF "$f" || die "$last 之后改了功能，$f 没更新。改好再发；用户看不出变化就写 README_OK=理由"; done; fi; fi
 ci="$(gh run list -c "$(git rev-parse HEAD)" -w check -L 1 --json conclusion -q '.[0].conclusion')"; [ "$ci" = success ] || die "这个提交的 CI 还没绿（${ci:-没跑}）"
 case "$v" in

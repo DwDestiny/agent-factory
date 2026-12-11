@@ -2,12 +2,12 @@
 
 1. **问该不该做**（原则 1）。三问答不出，先找用户对齐。
 2. **定形状**。改起来容易的直接写。难回头的（数据格式、对外接口、权限模型），让两家各做一个能跑的原型，看运行结果选；不审没有代码的方案。
-3. **写约定**：`templates/contract.md`，写死用户场景、验收入口、停止线。
+3. **写约定**：`assets/templates/contract.md`，写死用户场景、验收入口、停止线。
 4. **拆小**：每件能单独合并，一件只做一件事。
-5. **同时派两份**：作者（`templates/brief-author.md`）、验收（`templates/brief-acceptance.md`，另一家，先写好，作者交了再 `fac accept`）。
+5. **同时派两份**：作者（`assets/templates/brief-author.md`）、验收（`assets/templates/brief-acceptance.md`，另一家，先写好，作者交了再 `fac accept`）。
 6. **工人先交复述**：要解决什么、怎么判定做完。对不上就叫停。
 7. **验收**：`fac accept` 派另一家在真程序上走场景。主幕僚打开证据看过，再 `fac receipt`。不过就退给作者，改完重验。
 8. **评审**：先看有没有跑偏、越界，再看证据，抽查代码。碰到权限、安全、升级、数据的，深审。按停止线收。
-9. 合并走 `playbooks/integrate.md`。
+9. 合并走 `references/integrate.md`。
 
 假程序、假数据，一律照真程序录下来的形状做。
