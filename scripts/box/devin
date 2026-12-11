@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # box/devin — 把 devin 关进 bwrap：别人的代码目录只读，只放开本活的工作树、所属仓库的 git 目录和派工输出目录；遮住凭据。
-# 用法：PATH=<工厂 skill>/box:$PATH fac run devin …   机器上有别人的仓库、要防误改时用。
+# 用法：PATH=<工厂 skill>/scripts/box:$PATH fac run devin …   机器上有别人的仓库、要防误改时用。
 # 配置（一行一个路径，可用 ~）：~/.config/factory/box-readonly 整体只读的目录（缺省：仓库的上一级目录）；
 #                              ~/.config/factory/box-hidden   要遮住的目录和文件（下面的常见凭据总会遮）。
 set -u

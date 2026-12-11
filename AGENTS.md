@@ -5,10 +5,11 @@
 | 路径 | 放什么 |
 |---|---|
 | `SKILL.md` | 入口：谁做什么、遇到什么读哪份 |
-| `references/` | 原则、分场景流程、验收守则、工人怎么接、候选教训（`candidates.md`） |
-| `scripts/` | `fac` 和它调用的脚本；`engines/` 工人启动脚本，`box/` 沙箱 |
+| `references/` | 原则、分场景流程、验收守则、候选教训（`candidates.md`） |
+| `scripts/` | `fac` 和它调用的脚本；`engines/` 工人启动脚本和接法说明，`box/` 沙箱 |
 | `scripts/selfcheck.sh` | 自检。改了任何文件都跑 `fac selfcheck` |
 | `scripts/install.mjs`、`update.sh`、`release` | npx 安装、更新、维护者发版 |
+| `scripts/repo-check.py` | 仓库体检，`fac repo` 调用 |
 | `assets/` | `templates/` 任务书模板，`images/` README 配图（AI 生成，`-en` 是英文版） |
 | `fac` | 快捷入口，转给 `scripts/fac` |
 | `README.md`、`README.en.md` | 中英文说明，改一份就同步另一份 |

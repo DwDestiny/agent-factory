@@ -78,9 +78,12 @@ steps() { local x="$CFG/ext/pulse-${2##*/out-}"; [ -x "$x" ] && timeout 20 "$x" 
 pulse() { { git -C "$1" rev-parse HEAD; (cd "$1" && git ls-files -mo --exclude-standard -z | xargs -0 -r stat -c '%n %Y %s'); find "$2" -type f -printf '%p %s\n'; steps "$3" "$2"; } 2>/dev/null | sha1sum | cut -c1-12; }
 
 cmd="${1:-help}"; shift || true
+# 参数不够就打印用法，不让 shell 报看不懂的错
+case "$cmd" in run|go|accept|land) need=3;; receipt|hold) need=2;; wt|next|ci|verifier|plan) need=1;; *) need=0;; esac
+[ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in
 init)
-  mkdir -p "$FD"; touch "$TALLY"
+  mkdir -p "$FD" && touch "$TALLY" || die "建不了 $FD，看看有没有写权限"
   grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null || grep -qxF '_tmp/' "$ROOT/.git/info/exclude" 2>/dev/null || echo '_tmp/' >> "$ROOT/.git/info/exclude"
   for c in git gh flock systemd-run; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
   ne="$(engines | wc -l)"; echo "工人：$(engines | tr '\n' ' ')$([ "$ne" -ge 2 ] || echo '（少于两家，没法“换一家验收”。见 scripts/engines/README.md）')"
@@ -126,6 +129,7 @@ resources)
   echo "== 下一步：照 $SKD/assets/templates/resource-request.md 写资源申请，发用户确认后再开工" ;;
 wt)
   n="${1:?名字}"; br="${2:-factory/$n}"; w="$ROOT/_tmp/wt-$n"
+  git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || die "这个仓库没配 origin 远端。工厂从远端主线开分支，先 git remote add origin <地址> 并推上主线"
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
   role="${1:?角色}"; not=""; [ "${2:-}" = "--not" ] && not="${3:-}"
@@ -190,6 +194,8 @@ run)
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
   case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
+  case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：$role。只有 作者 审查 验收 设计 调研";; esac
+  [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
   goal_gate "$role"; design_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
   rf="$FD/running/$job-$eng"; mkdir -p "$FD/running"
   [ -f "$rf" ] && kill -0 "$(cut -f1 "$rf")" 2>/dev/null && die "同名活正在跑：$job（$eng）"
@@ -246,7 +252,7 @@ ci)
   case "$row" in *" completed success") exit 0;; *" completed "*) (cd "$wt" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40); exit 1;; *) exit 3;; esac ;;
 hold)
   # 合并前要兑现的条件（答应过的实机测试、等人确认）。没兑现，fac land 不合。
-  wt="$(wtpath "${1:?工作树}")"; hf="$FD/holds/$(brkey "$wt")"; mkdir -p "$FD/holds"
+  wt="$(wtpath "${1:?工作树}")"; [ -e "$wt/.git" ] || die "没有这个工作树：$wt"; hf="$FD/holds/$(brkey "$wt")"; mkdir -p "$FD/holds"
   case "${2:?条件，或 --done 证据}" in
     --done) [ -n "${3:-}" ] || die "写清怎么兑现的"; [ -f "$hf" ] || die "没有挂着的条件"; skiplog 条件已兑现 "$(basename "$hf")" "$3：$(tr '\n' ' ' < "$hf")"; rm -f "$hf"; echo "已解除" ;;
     *) echo "$2" >> "$hf"; echo "已挂：$2" ;;
@@ -429,5 +435,5 @@ swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W=
 status)
   echo "在跑："; for r in "$FD"/running/*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && cut -f2,3 "$r"; done
   echo "最近派工："; tail -8 "$TALLY" 2>/dev/null ;;
-*) sed -n '/^## 命令/,$p' "$SKD/SKILL.md" ;;
+*) die "没有这个命令：fac $cmd。fac help 看全部" ;;
 esac
