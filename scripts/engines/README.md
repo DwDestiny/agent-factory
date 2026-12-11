@@ -20,6 +20,7 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 |---|---|---|
 | `claude` | Claude Code 的 `claude -p` | 实测过 |
 | `devin` | Devin CLI 的 `devin -p` | 实测过 |
+| `zcode` | ZCode CLI 的 `zcode -p` | 实测过（macOS） |
 | `codex` | Codex CLI 的 `codex exec` | **照文档写的，没实测** |
 
 装了对应命令的自动算在内。只想用其中几家，在 `~/.config/factory/config` 写 `FAC_ENGINES=claude devin`。

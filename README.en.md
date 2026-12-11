@@ -7,7 +7,7 @@
   <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=1F2A44&label=version" alt="version"></a>
   <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="Self-check"></a>
   <img src="https://img.shields.io/badge/license-MIT-1F2A44" alt="MIT license">
-  <img src="https://img.shields.io/badge/platform-Linux-E8502E" alt="Platform: Linux">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-E8502E" alt="Platform: Linux / macOS">
 </p>
 
 **Agent Factory is a Claude Code skill.** Tell it what you want built, and it runs several AI coding tools to get there: one writes the code, a different one actually uses it, and only proven work gets merged.
@@ -128,7 +128,7 @@ To be upfront: **this version is brand new, and we have no before-and-after data
 **No, if you:**
 - just need a typo fixed or a throwaway script: asking an AI directly is faster
 - only have one AI tool: it runs, but the cross-check loses much of its value
-- work on macOS or Windows: it's Linux only for now
+- work on Windows: Linux and macOS only for now
 
 ## Install
 
@@ -136,9 +136,9 @@ To be upfront: **this version is brand new, and we have no before-and-after data
 
 | Requirement | Notes |
 |---|---|
-| Linux | macOS and Windows aren't supported yet |
+| Linux / macOS | Windows isn't supported yet |
 | [Claude Code](https://claude.com/claude-code) | Acts as the lead |
-| One more AI coding tool | [Devin CLI](https://devin.ai) is tested; Codex CLI is not. It installs without one, but then nothing can cross-check the work |
+| One more AI coding tool | [Devin CLI](https://devin.ai) and ZCode CLI are tested; Codex CLI is not. It installs without one, but then nothing can cross-check the work |
 | Git 2.39+, Node.js 18+, Python 3 | |
 | `gh`, signed in | Only for projects on GitHub |
 
@@ -250,7 +250,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 
 ## Current limits
 
-- Tested only on Linux. Without systemd (in a container, say) it still runs, but can't cap how many resources workers use.
+- Tested on Linux and macOS. Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use.
 - Claude Code is the only lead we've tried.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.

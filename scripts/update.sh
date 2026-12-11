@@ -7,7 +7,7 @@ main() {
   export GIT_TERMINAL_PROMPT=0
   VER="$(ver)"; CH="${FAC_CHANNEL:-$(conf FAC_CHANNEL)}"; [ "$CH" = beta ] || CH=stable
   case "${1:-version}" in
-  version) echo "$VER（$([ "$CH" = beta ] && echo 测试版 || echo 正式版)通道）" ;;
+  version) echo "${VER}（$([ "$CH" = beta ] && echo 测试版 || echo 正式版)通道）" ;;
   channel) setch "${2:-}" ;;
   notice) notice ;;
   update) [ -z "${2:-}" ] || setch "$2"; update ;;
@@ -18,11 +18,17 @@ ver() { sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$HERE/SKILL.md" | head -1; }
 conf() { sed -n "s/^$1=//p" "$CFG/config" 2>/dev/null | tail -1; }
 setch() { case "$1" in stable|beta) ;; *) echo "通道只有 stable（正式版）和 beta（测试版）" >&2; exit 2;; esac
   mkdir -p "$CFG"; touch "$CFG/config"; [ -z "$(tail -c1 "$CFG/config")" ] || echo >> "$CFG/config"
-  sed -i '/^FAC_CHANNEL=/d' "$CFG/config"; echo "FAC_CHANNEL=$1" >> "$CFG/config"; CH="$1"; }
+  grep -v '^FAC_CHANNEL=' "$CFG/config" > "$CFG/config.tmp" 2>/dev/null || true; mv "$CFG/config.tmp" "$CFG/config"; echo "FAC_CHANNEL=$1" >> "$CFG/config"; CH="$1"; }
 # 从小到大排：0.6.0-beta.2 小于 0.6.0
 order() { sed 's/-beta/~beta/' | sort -V | sed 's/~beta/-beta/'; }
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | order | tail -1)" = "$1" ]; }
-latest() { timeout "${1:-30}" git ls-remote --tags --refs "$(copied && echo "$URL" || git -C "$HERE" remote get-url origin)" 2>/dev/null | sed 's#.*refs/tags/v##' | grep -E "^[0-9]+\.[0-9]+\.[0-9]+$([ "$CH" = beta ] && echo '(-beta\.[0-9]+)?')\$" | order | tail -1; }
+run_tmo() { local t="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$t" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$t" "$@"
+  else python3 -c 'import subprocess,sys
+try: sys.exit(subprocess.call(sys.argv[2:], timeout=float(sys.argv[1])))
+except subprocess.TimeoutExpired: sys.exit(124)' "$t" "$@"; fi; }
+latest() { run_tmo "${1:-30}" git ls-remote --tags --refs "$(copied && echo "$URL" || git -C "$HERE" remote get-url origin)" 2>/dev/null | sed 's#.*refs/tags/v##' | grep -E "^[0-9]+\.[0-9]+\.[0-9]+$([ "$CH" = beta ] && echo '(-beta\.[0-9]+)?')\$" | order | tail -1; }
 # 开发用的检出：自己用 git 管，不自动切版本
 dev() { [ "$(conf FAC_DEV)" = on ]; }
 # 用 npx skills add 装的：只有文件，没有 git，由那个工具更新
@@ -35,7 +41,7 @@ notice() { # 一天最多联网一次，连不上就算了
   [ -n "$(find "$c" -mmin -1440 2>/dev/null)" ] || latest 8 > "$c"
   new="$(cat "$c")"; [ -n "$new" ] && newer "$new" "$VER" || return 0
   if [ "${FAC_AUTO_UPDATE:-$(conf FAC_AUTO_UPDATE)}" = on ] && ! copied && ! busy; then update
-  else echo "工厂有新版 $new（现在 $VER）。告诉用户，点头后跑 $(copied && echo "$SKU" || echo fac update)"; fi; }
+  else echo "工厂有新版 ${new}（现在 ${VER}）。告诉用户，点头后跑 $(copied && echo "$SKU" || echo fac update)"; fi; }
 busy() { [ -n "$(systemctl --user list-units --type=scope --state=running --no-legend 'fac-*' 2>/dev/null)" ]; }
 devnotice() { local b t; b="$(git -C "$HERE" tag -l 'v*' 2>/dev/null | sed 's/^v//' | order | tail -1)"; case "$b" in *-beta.*) ;; *) return 0;; esac
   t="$(git -C "$HERE" log -1 --format=%ct "v$b")"; [ $(( $(date +%s) - t )) -lt 259200 ] || echo "工厂测试版 $b 已经用满 3 天，提醒用户可以转正式版"; }
@@ -45,7 +51,7 @@ update() { local new old
   [ -z "$(git -C "$HERE" status --porcelain)" ] || { echo "$HERE 里有你自己改过的东西，没动。先收好再更新：" >&2; git -C "$HERE" status --short >&2; exit 2; }
   new="$(latest)"; [ -n "$new" ] || { echo "连不上仓库，没更新" >&2; exit 1; }
   newer "$new" "$VER" || { echo "已经是最新：$VER"; return 0; }
-  busy && { echo "还有工人在跑，等干完再更新（现在 $VER，新版 $new）" >&2; exit 2; }
+  busy && { echo "还有工人在跑，等干完再更新（现在 ${VER}，新版 ${new}）" >&2; exit 2; }
   old="$(git -C "$HERE" rev-parse HEAD)"
   git -C "$HERE" fetch -q --depth 1 origin "refs/tags/v$new:refs/tags/v$new" && git -C "$HERE" -c advice.detachedHead=false checkout -q --detach "v$new" || { echo "更新没成，还是 $VER" >&2; exit 1; }
   if [ "$(ver)" = "$new" ] && bash -n "$HERE/scripts/fac" && bash "$HERE/fac" help >/dev/null; then

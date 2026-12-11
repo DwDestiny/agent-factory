@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# ZCode CLI 当工人。参数：工作树 任务书 输出目录 限时秒数。约定见 README.md。
+set -u
+cd "$1" || exit 2; mkdir -p "$3"
+run_tmo() { local t="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$t" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$t" "$@"
+  else python3 -c 'import subprocess,sys
+try: sys.exit(subprocess.call(sys.argv[2:], timeout=float(sys.argv[1])))
+except subprocess.TimeoutExpired: sys.exit(124)' "$t" "$@"; fi; }
+args=(--cwd "$1" --mode "${FAC_ZCODE_MODE:-yolo}" --no-color --toolsearch-mode "${FAC_ZCODE_TOOLSEARCH:-auto}")
+bytes="$(wc -c < "$2" | tr -d ' ')"
+if [ "${bytes:-0}" -le 131072 ]; then
+  run_tmo "$4" zcode "${args[@]}" -p "$(cat "$2")" < /dev/null > "$3/stdout.txt" 2> "$3/stderr.txt"
+else
+  run_tmo "$4" zcode "${args[@]}" --attach "$2" -p "请阅读并严格执行附件任务书中的全部要求。" < /dev/null > "$3/stdout.txt" 2> "$3/stderr.txt"
+fi

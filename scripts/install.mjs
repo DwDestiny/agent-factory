@@ -11,7 +11,7 @@ const dest = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "
 const die = (m) => { console.error(m); process.exit(1); };
 const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
 
-if (process.platform !== "linux") die("目前只支持 Linux。 Linux only for now.");
+if (process.platform !== "linux" && process.platform !== "darwin") die("目前只支持 Linux 和 macOS。 Linux and macOS only for now.");
 for (const c of ["git", "bash", "python3"]) if (spawnSync(c, ["--version"], { stdio: "ignore" }).error) die("缺 " + c + "，先装上。 Please install " + c + " first.");
 
 if (existsSync(dest)) {
