@@ -2,6 +2,9 @@
 
 版本号：`0.6.0` 是正式版，`0.6.0-beta.1` 是测试版。测试版用满 3 天没问题，才转正式版。
 
+## 0.5.2 · 2026-12-11
+- 安装命令改成通用的 `npx skills add DwDestiny/agent-factory -g`。主分支从此就是正式版，不用再写 `#stable`。
+
 ## 0.5.1 · 2026-12-11
 - 目录改成标准 skill 结构：脚本在 scripts/，流程在 references/，模板和图片在 assets/。`fac` 的用法不变。
 - 支持用通用的 `npx skills add` 安装。

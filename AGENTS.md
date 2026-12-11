@@ -16,8 +16,8 @@
 规矩：不收任何项目专属的内容，收录门槛见 `references/learn.md`；`_tmp/` 不进 Git。
 
 ## 发版
-- 平时改完推 `main`。攒够一批，先发测试版：版本号改成 `x.y.z-beta.n`，CI 绿了跑 `scripts/release`。
-- 测试版用满 3 天、没再改功能，才去掉 `-beta.n` 发正式版，命令一样。`stable` 分支只由它推。
+- `main` 永远是正式版，用户装的就是它，只由 `scripts/release` 推（`stable` 同步跟着，给老用户留的）。平时改完推 `beta`。攒够一批，先发测试版：版本号改成 `x.y.z-beta.n`，CI 绿了跑 `scripts/release`。
+- 测试版用满 3 天、没再改功能，才去掉 `-beta.n` 发正式版，命令一样。
 - 只做规整的（文档、目录、排版，功能没变）可以不等测试期，直接发正式版：`scripts/release --now <理由>`。
 - **每次发版都更新 README**，中英文一起：装法、命令、效果、限制，对着这一版过一遍。上一版之后动了功能却没改，`scripts/release` 不让发。
 - 版本号写在 `SKILL.md`、`package.json`、`CHANGELOG.md` 三处，自检会核对。只加修补升末位，加功能升中间一位。

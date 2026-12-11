@@ -15,7 +15,7 @@
 **一条命令装好：**
 
 ```bash
-npx github:DwDestiny/agent-factory#stable
+npx skills add DwDestiny/agent-factory -g
 ```
 
 然后在你的项目里打开 Claude Code，说：**“开工厂。我想做一个……”**
@@ -122,10 +122,8 @@ $ fac accept split-acc claude wt-split
 **1. 装**
 
 ```bash
-npx github:DwDestiny/agent-factory#stable
+npx skills add DwDestiny/agent-factory -g
 ```
-
-习惯用通用的 [skills 安装工具](https://github.com/vercel-labs/skills)，也可以 `npx skills add DwDestiny/agent-factory#stable -g`。两种选一种：上面那种新版出错能自动退回，这种由那个工具管更新。
 
 它会装到 `~/.claude/skills/factory`，看到“装好了”就行。
 
@@ -144,19 +142,31 @@ npx github:DwDestiny/agent-factory#stable
 有新版它会自己发现（每天查一次），告诉你，你点头就更新。也可以自己来：
 
 ```bash
-~/.claude/skills/factory/fac update
+npx skills update factory -g
 ```
 
-新版装上跑不起来，会自动退回旧版。你自己改过的文件，它不会覆盖。
+<details>
+<summary><b>想试测试版，或者要出错自动退回？</b></summary>
+
+<br>
+
+换成我们自己的安装方式（已经装过的，先删掉 `~/.claude/skills/factory`）：
+
+```bash
+npx github:DwDestiny/agent-factory
+```
+
+之后用 `~/.claude/skills/factory/fac update` 更新。新版跑不起来会自动退回旧版，你自己改过的文件不会被覆盖。
 
 | 想要 | 怎么做 |
 |---|---|
-| 稳的（默认） | `fac update stable` |
 | 先试新功能 | `fac update beta` |
+| 换回正式版通道 | `fac update stable` |
 | 有新版直接更新，不用问 | 在 `~/.config/factory/config` 加一行 `FAC_AUTO_UPDATE=on` |
-| 别查新版 | 同一个文件加 `FAC_UPDATE_CHECK=off` |
 
-每一版改了什么，看 [CHANGELOG.md](CHANGELOG.md)。
+</details>
+
+不想让它查新版，在 `~/.config/factory/config` 加一行 `FAC_UPDATE_CHECK=off`。每一版改了什么，看 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 常用命令
 

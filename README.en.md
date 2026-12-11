@@ -15,7 +15,7 @@
 **Install it with one command:**
 
 ```bash
-npx github:DwDestiny/agent-factory#stable
+npx skills add DwDestiny/agent-factory -g
 ```
 
 Then open Claude Code in your project and type **`/factory I want to build…`**
@@ -130,10 +130,8 @@ To be upfront: **this version is brand new, and we have no before-and-after data
 **1. Install**
 
 ```bash
-npx github:DwDestiny/agent-factory#stable
+npx skills add DwDestiny/agent-factory -g
 ```
-
-Prefer the common [skills installer](https://github.com/vercel-labs/skills)? Use `npx skills add DwDestiny/agent-factory#stable -g`. Pick one: the first rolls back if an update breaks; with the second, that tool handles updates.
 
 It goes into `~/.claude/skills/factory`. Look for "Installed".
 
@@ -152,19 +150,31 @@ To uninstall, delete `~/.claude/skills/factory`.
 It looks for a new version once a day, tells you, and updates when you say yes. Or do it yourself:
 
 ```bash
-~/.claude/skills/factory/fac update
+npx skills update factory -g
 ```
 
-If the new version won't start, it rolls back. Files you've edited are never overwritten.
+<details>
+<summary><b>Want beta releases, or automatic rollback?</b></summary>
+
+<br>
+
+Use our own installer instead. If you've already installed, delete `~/.claude/skills/factory` first.
+
+```bash
+npx github:DwDestiny/agent-factory
+```
+
+From then on, update with `~/.claude/skills/factory/fac update`. If a new version won't start, it rolls back. Files you've edited are never overwritten.
 
 | To get | Do this |
 |---|---|
-| Stable releases (default) | `fac update stable` |
 | New features early | `fac update beta` |
+| Back to the stable channel | `fac update stable` |
 | Updates without being asked | Add `FAC_AUTO_UPDATE=on` to `~/.config/factory/config` |
-| No update checks | Add `FAC_UPDATE_CHECK=off` to the same file |
 
-See [CHANGELOG.md](CHANGELOG.md) (in Chinese) for what's new.
+</details>
+
+To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/config`. See [CHANGELOG.md](CHANGELOG.md) (in Chinese) for what's new.
 
 ## Commands
 
