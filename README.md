@@ -7,7 +7,7 @@
   <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=1F2A44&label=%E7%89%88%E6%9C%AC" alt="版本"></a>
   <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="自检"></a>
   <img src="https://img.shields.io/badge/license-MIT-1F2A44" alt="MIT 许可">
-  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Linux-E8502E" alt="平台：Linux">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Linux%20%7C%20macOS-E8502E" alt="平台：Linux / macOS">
 </p>
 
 **智能体工厂是一个 Claude Code skill**。你说要做什么，它带着几家 AI 编程工具把活干完：一家写，另一家真用一遍，验过了才合进主线。
@@ -121,7 +121,7 @@ $ fac accept split-acc claude wt-split
 **不适合：**
 - 改个错字、写个一次性脚本：直接让 AI 写更快
 - 只有一家 AI：能跑，但“换一家验收”就打折了
-- 用 macOS、Windows 干活：目前只支持 Linux
+- 用 Windows 干活：目前支持 Linux 和 macOS
 
 ## 安装
 
@@ -129,9 +129,9 @@ $ fac accept split-acc claude wt-split
 
 | 要有什么 | 说明 |
 |---|---|
-| Linux | macOS、Windows 还不支持 |
+| Linux / macOS | Windows 还不支持 |
 | [Claude Code](https://claude.com/claude-code) | 它当主管 |
-| 再加一家 AI 编程工具 | [Devin CLI](https://devin.ai) 实测过，Codex CLI 没实测。没有也能装，但没法换一家验收 |
+| 再加一家 AI 编程工具 | [Devin CLI](https://devin.ai)、ZCode CLI 实测过，Codex CLI 没实测。没有也能装，但没法换一家验收 |
 | Git 2.39、Node.js 18、Python 3 以上 | |
 | `gh`，装好并登录 | 项目在 GitHub 上才需要 |
 
@@ -243,7 +243,7 @@ npx github:DwDestiny/agent-factory
 
 ## 目前的限制
 
-- 只在 Linux 上跑过。没有 systemd 的环境（比如容器）能跑，但不限制工人占多少资源。
+- 已在 Linux 和 macOS 上跑过。没有 systemd 的环境（比如 macOS、容器）能跑，但不限制工人占多少资源。
 - 主管只试过 Claude Code。
 - 三道审查刚加上，发布前的放行要在发布前自己跑 `fac ready`，或写进项目的发布脚本；直接发布拦不住。
 - 仓库体检里，装包入口只会查 npm 的。
