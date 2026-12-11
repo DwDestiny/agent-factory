@@ -217,7 +217,9 @@ run)
   nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
   printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" >> "$TALLY"
   out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"; git -C "$wt" rev-parse HEAD > "$FD/$job/head"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" > "$rf"; trap 'rm -f "$rf"' EXIT
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" > "$rf"
+  # 全机登记一下，fac update 看到有活在跑就不换版本（没有 systemd 的机器也管用）
+  rg_="$CFG/running/$$"; mkdir -p "$CFG/running" && : > "$rg_"; trap 'rm -f "$rf" "$rg_"' EXIT
   if [ -n "${FAC_HOST:-}" ]; then
     # 远程打工机是可选的：~/.config/factory/ext/remote.sh 把活送过去、干完取回来，把退出码放进 rc
     [ -f "$CFG/ext/remote.sh" ] || die "没配远程打工机（$CFG/ext/remote.sh）"; rc=1; . "$CFG/ext/remote.sh"
@@ -233,7 +235,7 @@ run)
   t0=$(date +%s)
   # 隔一会儿记一次工人走到哪，被掐断后才说得出它最后什么时候动过手
   ( while sleep "${FAC_STEP_POLL:-30}"; do kill -0 $$ || break; s="$(steps $$ "$out")" && [ -n "$s" ] && echo "$s" > "$out/steps"; done ) </dev/null >/dev/null 2>&1 & sp=$!
-  trap 'kill $sp 2>/dev/null; rm -f "$rf"' EXIT
+  trap 'kill $sp 2>/dev/null; rm -f "$rf" "$rg_"' EXIT
   if systemd-run --user --scope --quiet -- true 2>/dev/null; then
   # 工人关进一个资源组：合起来最多用七成 CPU 和内存
   sl="${FAC_SLICE:-factory.slice}"; mt=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
@@ -286,7 +288,8 @@ ready)
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
   [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 $sha），判 YES 后跑 fac ready <活名>"
-  [ "$(cat "$FD/$job/head" 2>/dev/null)" = "$sha" ] || die "$job 审的不是现在这个提交（$sha），要重审"
+  [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
+  [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（$sha），要重审"
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" >> "$FD/ready.tsv"; echo "放行：$sha" ;;
 verifier)

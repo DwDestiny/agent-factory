@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Input: 无，或 --now <理由>；环境变量 README_OK、READY_OK=<理由>。Output: 打标签、发 GitHub Release；正式版顺便把 main 和 stable 推到这里。Pos: 维护者发版用，版本号从 SKILL.md 取。
-# 0.6.0-beta.1 这种是测试版；0.6.0 是正式版，要先有同号测试版、满 3 天、之后没改过功能。--now 跳过这一条，理由写进发版说明。
+# 0.6.0-beta.1 是测试版；0.6.0 是正式版，要先有同号测试版、满 3 天、之后没改过功能；0.6.1 这种末位不是 0 的只修 bug，直接发正式版。--now 跳过测试期，理由写进发版说明。
+# beta 上有没转正的功能时，修 bug 从 main 开 hotfix 分支发，发完把 main 合回 beta。
 set -eu
 cd "$(dirname "$(readlink -f "$0")")/.."; die() { echo "$*" >&2; exit 1; }
 v="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' SKILL.md | head -1)"; why=""
 [ "${1:-}" = --now ] && why="${2:?--now 后面写理由}"
 echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "版本号不对：$v"
-[ "$(git branch --show-current)" = beta ] || die "要在 beta 分支上发"
+br="$(git branch --show-current)"; case "$br" in beta|hotfix) ;; *) die "要在 beta 分支上发；beta 上有没转正的功能时，修 bug 用 hotfix 分支";; esac
 [ -z "$(git status --porcelain)" ] || die "有没提交的东西"
-git fetch -q --tags origin; [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/beta)" ] || die "和远端 beta 不一致，先推"
+git fetch -q --tags origin; [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$br")" ] || die "和远端 $br 不一致，先推"
 [ -z "$(git tag -l "v$v")" ] || die "v$v 已经发过，先改版本号"
 notes="$(awk -v v="## $v" 'index($0,v" ")==1||$0==v{p=1;next} /^## /{p=0} p' CHANGELOG.md)"; [ -n "$(echo "$notes" | tr -d '[:space:]')" ] || die "CHANGELOG.md 里没有“## $v”这一节"
 # README 跟着版本走：上一版之后动了功能，中英文 README 都要改过；真没有用户看得见的变化，写 README_OK=理由
@@ -23,7 +24,10 @@ ci="$(gh run list -c "$(git rev-parse HEAD)" -w check -L 1 --json conclusion -q 
 case "$v" in
 *-beta.*) pre=--prerelease ;;
 *) pre=--latest
-  if [ -z "$why" ]; then
+  git merge-base --is-ancestor origin/main HEAD || die "没包含现在的正式版，先把 main 合进来"
+  if [ -z "$why" ] && [ "${v##*.}" != 0 ]; then   # 修 bug：不等测试期，但不许把没转正的功能带出去
+    for t in $(git tag --merged HEAD -l 'v*-beta.*'); do [ -n "$(git tag -l "${t%-beta.*}")" ] || die "这里面有还没转正的 $t，修 bug 从 main 开 hotfix 分支发"; done
+  elif [ -z "$why" ]; then
     b="$(git tag -l "v$v-beta.*" | sort -V | tail -1)"; [ -n "$b" ] || die "没发过 $v 的测试版。先发测试版，或 --now <理由>"
     [ $(( $(date +%s) - $(git log -1 --format=%ct "$b") )) -ge 259200 ] || die "$b 还没用满 3 天"
     d="$(git diff --name-only "$b" HEAD | grep -vxE 'SKILL\.md|package\.json|CHANGELOG\.md|README(\.en)?\.md' || true)"; [ -z "$d" ] || die "$b 之后又改了功能，先发新的测试版："$'\n'"$d"
