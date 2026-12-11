@@ -213,7 +213,7 @@ run)
   grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
   full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }; cat "$b"
     # 只读的活没有提交可留，让工人边查边记
-    [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
+    [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次，写结论，别写“读完了”：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
   nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
   printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" >> "$TALLY"
   out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"
@@ -255,9 +255,9 @@ run)
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
     last=$( { cut -d' ' -f2 "$out/steps"; stat -c %Y "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
-    echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(date -d @"$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
+    echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(date -d @"$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
     echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，把下面记下的写进任务书。"
-  else echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && tail -c 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
+  else echo; echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && tail -c 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
   if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; tail -c 3000 "$out/notes.md"; fi
   exit $rc ;;
 ci)
