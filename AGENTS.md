@@ -10,7 +10,7 @@
 | `scripts/selfcheck.sh` | 自检。改了任何文件都跑 `fac selfcheck` |
 | `scripts/install.mjs`、`update.sh`、`release` | npx 安装、更新、维护者发版 |
 | `assets/` | `templates/` 任务书模板，`images/` README 配图（AI 生成，`-en` 是英文版） |
-| `fac` | 指向 `scripts/fac` 的快捷方式 |
+| `fac` | 快捷入口，转给 `scripts/fac` |
 | `README.md`、`README.en.md` | 中英文说明，改一份就同步另一份 |
 
 规矩：不收任何项目专属的内容，收录门槛见 `references/learn.md`；`_tmp/` 不进 Git。

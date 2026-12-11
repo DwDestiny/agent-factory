@@ -88,7 +88,7 @@ $ fac accept split-acc claude wt-split
 先说实话：**新版刚写好，还没有“用前用后”的对比数据**。每次派工和合并都会记下版本，`fac stats` 能直接比，攒够了就放上来。现在能拿出来的是这些：
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，72 项全过，每次改动都自动重跑。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，73 项全过，每次改动都自动重跑。
 - **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 适合谁
@@ -124,6 +124,8 @@ $ fac accept split-acc claude wt-split
 ```bash
 npx github:DwDestiny/agent-factory#stable
 ```
+
+习惯用通用的 [skills 安装工具](https://github.com/vercel-labs/skills)，也可以 `npx skills add DwDestiny/agent-factory#stable -g`。两种选一种：上面那种新版出错能自动退回，这种由那个工具管更新。
 
 它会装到 `~/.claude/skills/factory`，看到“装好了”就行。
 
