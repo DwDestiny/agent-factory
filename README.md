@@ -130,6 +130,7 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 | 给项目建验收手段 | `fac verifier <工人>` |
 | 盯着有没有卡住 | `fac watch` |
 | 清掉合完的 | `fac tidy --yes` |
+| 看新版有没有变好 | `fac stats` |
 | 找出你说过两遍的话 | `fac said` |
 | 找出没人用的 skill | `fac skills` |
 
@@ -147,10 +148,10 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 
 ## 效果怎么样
 
-先说实话：**新版刚写好，还没有“用前用后”的对比数据**，有了会补上。现在能拿出来的是这些：
+先说实话：**新版刚写好，还没有“用前用后”的对比数据**。从 3.2 版起，每次派工和合并都会记下版本，`fac stats` 能直接比，攒够了就放上来。现在能拿出来的是这些：
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，53 项全过，每次改动都自动重跑。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，60 项全过，每次改动都自动重跑。
 - **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 向土豆姐学了什么
@@ -172,7 +173,7 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 | 审查有轮数上限 | 让 AI 找问题，它总能找到，停不下来 |
 | 中文 | 我们用中文干活 |
 
-验收部分改写自 pstack 的 `create-verification-skill` 和 `maintain-verification-skill`（MIT 许可），出处见 [NOTICE.md](NOTICE.md)。这是独立项目，和 pstack、Cursor 没有隶属关系。
+验收部分改写自 pstack 的 `create-verification-skill` 和 `maintain-verification-skill`（MIT 许可），出处见 [NOTICE.md](NOTICE.md)。给过程打分、按版本看效果，受 Warp 的 [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) 启发。这是独立项目，和 pstack、Cursor 没有隶属关系。
 
 ## 目前的限制
 

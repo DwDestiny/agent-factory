@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Input: Claude Code 的会话记录和已装的 skill。Output: 纯文本清单。Pos: 由 fac said、fac skills 调用，只读，不联网，不删任何东西。
+# Input: 会话记录、已装的 skill、派工流水。Output: 纯文本清单，过程打分并进 grades.tsv。Pos: 由 fac 的 said、skills、stats、sweep、swept 调用，不联网，不删别人的东西。
 import glob, json, os, re, sys, time
 from datetime import datetime
 
@@ -162,5 +162,117 @@ def skills(root, days):
             print(f"  约 {tokens(s)}\t{len(s.splitlines())} 行\t{p}")
 
 
+def jsonl(p):
+    out = []
+    try:
+        for line in open(p, encoding="utf-8", errors="replace"):
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    return out
+
+
+def tsv(p):
+    try:
+        return [l.rstrip("\n").split("\t") for l in open(p, encoding="utf-8", errors="replace") if l.strip()]
+    except OSError:
+        return []
+
+
+def sample(fd, n, grader):
+    """抽几件干完、没打过分、不是打分那家做的活。没跑成的排前面。"""
+    import random
+    done = {(r[2], r[3], r[0]) for r in tsv(f"{fd}/grades.tsv") if len(r) > 3}
+    last = {}
+    for d in jsonl(f"{fd}/cost.jsonl"):
+        last[(d.get("job"), d.get("engine"))] = d
+    week, pool = time.time() - 7 * 86400, []
+    for (job, eng), d in last.items():
+        out = f"{fd}/{job}/out-{eng}"
+        if d.get("role") not in ("作者", "验收") or eng == grader or not os.path.exists(f"{out}/stdout.txt"):
+            continue
+        if stamp({"timestamp": d.get("t", "")}) < week or (job, eng, d.get("t")) in done:
+            continue
+        pool.append((d.get("rc") == 0, random.random(), d, out))
+    for _, _, d, out in sorted(pool, key=lambda x: x[:2])[: int(n)]:
+        print("\t".join([d["job"], d["engine"], d["t"], d.get("ver") or "没记版本", f"{fd}/{d['job']}/brief.run.md", out]))
+
+
+DIMS, MARKS = ("要求", "效率", "规矩"), ("过", "不过", "说不准")
+
+
+def grades(fd, gd):
+    """把这次巡园的过程打分并进总账。差评必须写清怎样能避免。"""
+    info = {(r[0], r[1]): r for r in tsv(f"{gd}/sample.tsv") if len(r) > 3}
+    rows, bad = [], []
+    for r in tsv(f"{gd}/grades.tsv"):
+        if r[0].strip() == "活名":
+            continue
+        r = [x.strip() for x in r] + [""] * (6 - len(r))
+        k = info.get((r[0], r[1]))
+        if not k or r[2] not in DIMS or r[3] not in MARKS:
+            bad.append("看不懂这一行：" + " | ".join(r))
+        elif r[3] == "不过" and not (r[4] and r[5]):
+            bad.append(f"{r[0]}（{r[2]}）判了不过，没写证据或怎样能避免")
+        else:
+            rows.append([k[2], k[3], r[0], r[1], r[2], r[3], r[4], r[5]])
+    if bad:
+        print("\n".join(bad) + f"\n改好 {gd}/grades.tsv 再 fac swept", file=sys.stderr)
+        sys.exit(1)
+    with open(f"{fd}/grades.tsv", "a", encoding="utf-8") as f:
+        f.writelines("\t".join(r) + "\n" for r in rows)
+    os.rename(f"{gd}/grades.tsv", f"{gd}/grades.done.tsv")
+    for r in rows:
+        if r[5] == "不过":
+            print(f"差评：{r[2]}（{r[3]}）{r[4]}。怎样能避免：{r[7]}")
+
+
+def stats(fd):
+    V, NO = {}, "没记版本"
+    def at(v):
+        return V.setdefault(v or NO, dict(run=0, fail=0, land=0, rev=0, au=0, acc=0, ok=0, byp=0, g=0, gok=0))
+    for d in jsonl(f"{fd}/cost.jsonl"):
+        x = at(d.get("ver"))
+        x["run"] += 1
+        x["fail"] += d.get("rc") != 0
+    for r in tsv(f"{fd}/landed.tsv"):
+        x = at(r[1])
+        x["land"] += 1
+        x["rev"] += int(r[3] or 0)
+        x["au"] += int(r[4] or 0)
+        x["byp"] += int(r[5] or 0)
+    first = set()
+    for r in tsv(f"{fd}/accepts.tsv"):
+        if r[2] not in first:          # 只看每件活的第一次验收
+            first.add(r[2])
+            x = at(r[1])
+            x["acc"] += 1
+            x["ok"] += r[4] == "VERIFIED"
+    for r in tsv(f"{fd}/grades.tsv"):
+        if r[5] != "说不准":
+            x = at(r[1])
+            x["g"] += 1
+            x["gok"] += r[5] == "过"
+    if not V:
+        print("还没有记录。")
+        return
+    per = lambda a, b: f"{a / b:.1f}" if b else "-"
+    pct = lambda a, b: f"{a * 100 // b}%({a}/{b})" if b else "-"
+    print("版本\t派工\t没跑成\t合并\t每件写几遍\t每件审几轮\t每件绕闸\t验收一次过\t过程打分过")
+    for v in sorted(V, key=lambda v: [-1] if v == NO else [int(x) for x in re.findall(r"\d+", v)]):
+        x = V[v]
+        print("\t".join([v, str(x["run"]), pct(x["fail"], x["run"]), str(x["land"]), per(x["au"], x["land"]), per(x["rev"], x["land"]), per(x["byp"], x["land"]), pct(x["ok"], x["acc"]), pct(x["gok"], x["g"])]))
+    small = [v for v in V if v != NO and V[v]["land"] < 10]
+    if small:
+        print(f"合并不到 10 件的版本（{'、'.join(small)}）数字还不稳，别急着下结论。活的难度不一样，也会影响数字。")
+
+
 if __name__ == "__main__":
-    {"said": said, "skills": skills}[sys.argv[1]](sys.argv[2], int(sys.argv[3]))
+    cmd, a = sys.argv[1], sys.argv[2:]
+    if cmd in ("said", "skills"):
+        {"said": said, "skills": skills}[cmd](a[0], int(a[1]))
+    else:
+        {"sample": sample, "grades": grades, "stats": stats}[cmd](*a)

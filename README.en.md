@@ -138,6 +138,7 @@ It checks your machine and tools, confirms the goal with you, and gets going.
 | Set up checks for a project | `fac verifier <worker>` |
 | Watch for stuck workers | `fac watch` |
 | Clean up merged work | `fac tidy --yes` |
+| See if a new version helps | `fac stats` |
 | Find what you've had to say twice | `fac said` |
 | Find skills nobody uses | `fac skills` |
 
@@ -155,10 +156,10 @@ The skill follows its own rule. A lesson gets in only if it still holds with the
 
 ## Does it work?
 
-To be upfront: **this version is brand new, and we have no before-and-after data yet.** Here's what we do have:
+To be upfront: **this version is brand new, and we have no before-and-after data yet.** Since 3.2, every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 53 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 60 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## What we learned from pstack
@@ -180,7 +181,7 @@ Lauren Tan ([@poteto](https://x.com/poteto)), known to Chinese developers as "Si
 | Reviews have a limit | Ask an AI to find problems and it always will |
 | Written in Chinese | It's the language we work in |
 
-The acceptance part is adapted from pstack's `create-verification-skill` and `maintain-verification-skill` (MIT). See [NOTICE.md](NOTICE.md). This is an independent project, not affiliated with pstack or Cursor.
+The acceptance part is adapted from pstack's `create-verification-skill` and `maintain-verification-skill` (MIT). See [NOTICE.md](NOTICE.md). Grading how work gets done and comparing versions were inspired by Warp's [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec). This is an independent project, not affiliated with pstack or Cursor.
 
 ## Current limits
 

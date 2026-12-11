@@ -14,6 +14,8 @@ CFG="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
 if [ -f "$CFG/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi
 BASE="${FAC_BASE:-main}"
+# 本 skill 的版本，跟着每条派工、合并记录走，fac stats 按它分组
+VER="$(sed -n 's/^> \([0-9.]*\) .*/\1/p' "$HERE/SKILL.md" | head -1)"
 # 工人接口：engines/<名字> <工作树> <任务书> <输出目录> <限时秒数>。先找 ~/.config/factory/engines，再找本 skill 的 engines。
 engine() { local d; for d in "$CFG/engines" "$HERE/engines"; do [ -x "$d/$1" ] && { echo "$d/$1"; return 0; }; done; return 1; }
 engines() { local f; [ -n "${FAC_ENGINES:-}" ] && { echo "$FAC_ENGINES" | tr ', ' '\n\n' | sed '/^$/d'; return; }
@@ -35,7 +37,7 @@ inbase() { local t; t="$(git -C "$ROOT" merge-tree --write-tree "origin/$BASE" "
 # 提交署名像不像机器默认的（没配名字的服务器、沙箱会写成 Ubuntu、root）
 badname() { git -C "$1" log --format='%an <%ae>' "origin/$BASE..HEAD" | sort -u | grep -iE '^(ubuntu|root|runner|user) <|@(localhost|ip-[0-9-]+|[^.>]+)>$|@[^>]*\.(internal|localdomain|local)>$'; }
 skiplog() { mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" >> "$FD/bypass.tsv"; }
-reviews() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null || echo 0; }
+reviews() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
 # 复审轮数闸：同一分支默认最多两轮。多一轮要写理由（FAC_EXTRA_REVIEW），理由进 bypass.tsv
 review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"; n="$(reviews "$k")"
   [ "${n:-0}" -ge "${FAC_MAX_REVIEWS:-2}" ] || return 0
@@ -172,7 +174,7 @@ run)
   for p in $(grep -oE '/home/[A-Za-z0-9_./-]+' "$b" | sort -u); do case "$p" in "$wt"*|"$ROOT"*|"$FD"*) ;; *) [ -e "$p" ] && echo "提醒：任务书里的 $p 在工作树外，沙箱里可能看不到，拷进 _ref/ 再派" >&2;; esac; done
   grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
   full="$FD/$job/brief.run.md"; { cat "$HERE/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$ACC/verify.md"; echo; }; cat "$b"; } > "$full"
-  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" >> "$TALLY"
+  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" >> "$TALLY"
   out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" > "$rf"; trap 'rm -f "$rf"' EXIT
   if [ -n "${FAC_HOST:-}" ]; then
@@ -201,7 +203,7 @@ run)
     nice -n 10 "${w[@]}"; rc=$?
   fi
   [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
-  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"local","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" $waited $rc >> "$FD/cost.jsonl"
+  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"local","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" $waited $rc "$VER" >> "$FD/cost.jsonl"
   fi
   if git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
   echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; tail -c 3000 "$out/stdout.txt" 2>/dev/null
@@ -252,6 +254,7 @@ accept)
   v="$(tr -d '[:space:]' < "$ev/verdict" 2>/dev/null)"; case "$v" in VERIFIED|NOT_VERIFIED|INCONCLUSIVE) ;; *) v=INCONCLUSIVE;; esac
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt | wc -l)"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" > "$rec"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" >> "$FD/accepts.tsv"
   if [ -s "$ev/must-real.txt" ]; then hf="$FD/holds/$(brkey "$src")"; mkdir -p "$FD/holds"
     while IFS= read -r l || [ -n "$l" ]; do [ -n "$l" ] && ! grep -qxF "$l" "$hf" 2>/dev/null && { echo "$l" >> "$hf"; echo "已挂合并前条件：$l"; }; done < "$ev/must-real.txt"; fi
   ch="$(git -C "$w" diff --name-only "$sha"; git -C "$w" ls-files -o --exclude-standard)"; [ -n "$ch" ] && printf '验收人动过这些文件（动到产品代码，这次验收就不作数）：\n%s\n' "$ch"
@@ -314,6 +317,7 @@ land)
   fi
   # 真在主线上了才收尾：删工作树、本地和远端的分支
   cd "$ROOT" || exit 2; tip="$(git rev-parse "$br")"; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支留着没删"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$key" "$(reviews "$key" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$key\"" "$TALLY" 2>/dev/null)" "$(awk -F'\t' -v k="$key" '$3==k && $2!="条件已兑现"{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"
   git worktree remove "$wt" 2>/dev/null && git branch -qD "$br"
   for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$br" >/dev/null 2>&1 && git push -q "$r" --delete "$br" 2>/dev/null; done
   echo "接着：主线上复验一遍主线场景，再看 fac health" ;;
@@ -367,16 +371,25 @@ sweep)
   PE="$(pfile evidence.sh)"; [ -x "$PE" ] && "$PE" > "$ev" 2>&1
   since="$(date -d @"$(cat "$FD/last-sweep" 2>/dev/null || echo $(( $(date +%s)-3*86400 )))" '+%F %T')"
   sed -e "s#<日期>#$(date +%F)#g" -e "s#<台账路径>#$W#g" -e "s#<上次>#$since#g" -e "s#<线上证据>#$ev#g" -e "s#<产出>#$FD/$job/weeds-new.md#g" "$HERE/templates/brief-garden-sweep.md" > "$FD/$job/brief.md"
+  # 抽几件最近干完的活，换一家给过程打分
+  python3 "$HERE/audit.py" sample "$FD" "${FAC_GRADE_N:-3}" "$eng" > "$FD/$job/sample.tsv"
+  [ -s "$FD/$job/sample.tsv" ] && { sed "s#<产出>#$FD/$job/grades.tsv#g" "$HERE/templates/brief-grade.md"; sed 's/^/- /' "$FD/$job/sample.tsv"; } >> "$FD/$job/brief.md"
   echo "派 $eng 巡园：$job"; echo "等结果时自己看一遍：fac said"; exec "$0" run "$eng" "$job" "$ROOT" 2700 调研 ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
   python3 "$HERE/audit.py" said "$ROOT" "${1:-7}" && mkdir -p "$FD" && date +%s > "$FD/last-said" ;;
+stats)
+  # 按 skill 版本看效果：派工、返工、复审、验收、绕闸门、过程打分
+  python3 "$HERE/audit.py" stats "$FD" ;;
 skills)
   # 每个 skill 占多少、最近用没用过。只列，不删
   python3 "$HERE/audit.py" skills "$ROOT" "${1:-30}" ;;
 swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W="$(pfile weeds.md)"
   [ -n "$nw" ] && [ "$nw" -nt "$W" ] && die "台账比巡园结果旧：先读 $nw，把结论并进 $W，再 fac swept"
   [ "$(cat "$FD/last-said" 2>/dev/null || echo 0)" -ge "$(cat "$FD/last-sweep" 2>/dev/null || echo 0)" ] && [ -f "$FD/last-said" ] || die "还没看用户说过的话：先跑 fac said，把纠正过两次的记进 $W，再 fac swept"
+  gd="$(dirname "${nw:-/}")"
+  if [ -s "$gd/grades.tsv" ]; then python3 "$HERE/audit.py" grades "$FD" "$gd" || exit 1
+  elif [ -s "$gd/sample.tsv" ] && [ ! -e "$gd/grades.done.tsv" ]; then echo "提醒：这次巡园没交过程打分（$gd/grades.tsv）"; fi
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;
 status)
   echo "在跑："; for r in "$FD"/running/*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && cut -f2,3 "$r"; done
