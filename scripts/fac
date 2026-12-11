@@ -29,6 +29,10 @@ proj() { basename "$ROOT"; }
 # 项目自己的规矩放在项目里：<项目根>/.factory/{rules.md,header.md,weeds.md,evidence.sh}。工厂 skill 只放通用的东西。
 pfile() { echo "$ROOT/.factory/$1"; }
 die() { echo "$*" >&2; exit 2; }
+# 闸门拦下：记一笔再退出，fac gates 靠它算每道闸有没有用。block <闸名> <哪件活> <说明>
+block() { mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" >> "$FD/blocked.tsv"; shift 2; die "$*"; }
+# 用户正被影响的急修：FAC_URGENT=理由。只免不伤质量的几道，验收不免
+urgent() { [ -n "${FAC_URGENT:-}" ] && skiplog "$1" "$2" "急：$FAC_URGENT"; }
 wtpath() { case "$1" in /*) echo "$1";; *) echo "$ROOT/_tmp/$1";; esac; }
 # 分支名当记录的键；游离 HEAD 用第二个参数兜底
 brkey() { local b; b="$(git -C "$1" symbolic-ref -q --short HEAD)" || b="${2:-detached}"; echo "${b//\//-}"; }
@@ -43,10 +47,11 @@ badname() { git -C "$1" log --format='%an <%ae>' "origin/$BASE..HEAD" | sort -u 
 skiplog() { mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" >> "$FD/bypass.tsv"; }
 reviews() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
 # 复审轮数闸：同一分支默认最多两轮。多一轮要写理由（FAC_EXTRA_REVIEW），理由进 bypass.tsv
-review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"; n="$(reviews "$k")"
+review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"; [ "$k" != "${BASE//\//-}" ] || return 0   # 在主线上审的是发版，不限轮数
+  n="$(reviews "$k")"
   [ "${n:-0}" -ge "${FAC_MAX_REVIEWS:-2}" ] || return 0
   [ -n "${FAC_EXTRA_REVIEW:-}" ] && { skiplog 复审超轮 "$k" "$FAC_EXTRA_REVIEW"; return 0; }
-  die "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，换一家把上一轮的复现重跑一遍，全过才合；同处又出问题就换层修（references/bug-fix.md）。确要再审：FAC_EXTRA_REVIEW=理由"; }
+  block 复审 "$k" "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，换一家把上一轮的复现重跑一遍，全过才合；同处又出问题就换层修（references/bug-fix.md）。确要再审：FAC_EXTRA_REVIEW=理由"; }
 # 一件活最新那份报告里最后写的“结论：×”；没跑完的不算
 verdict() { local o; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n "$o" ] && [ "$(cat "$o/rc" 2>/dev/null)" = 0 ] && grep -oE '结论：[^ ，。（*]+' "$o/stdout.txt" | tail -1 | sed 's/^结论：//'; }
 # 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
@@ -57,14 +62,16 @@ goal_check() { local g h t="$SKD/assets/templates/goal.md" r; g="$(pfile goal.md
 # 新项目没说清目标不派作者；已经在干的老项目没写 goal.md 不拦
 goal_gate() { [ "$1" = 作者 ] || return 0; [ -f "$(pfile goal.md)" ] || ! grep -q '"role":"作者"' "$TALLY" 2>/dev/null || return 0
   local r; r="$(goal_check)" && return 0
-  [ -n "${FAC_NO_GOAL:-}" ] && { skiplog 目标没说清 goal "$FAC_NO_GOAL"; return 0; }
-  die "目标还没说清（references/start.md 第一道审查）："$'\n'"$r"$'\n'"先做个样子给用户看：FAC_NO_GOAL=理由"; }
-# 任务书写了“方案审：<活名>”的，那件活说“可做”才派
+  urgent 目标没说清 "$2" && return 0
+  [ -n "${FAC_NO_GOAL:-}" ] && { skiplog 目标没说清 "$2" "$FAC_NO_GOAL"; return 0; }
+  block 目标 "$2" "目标还没说清（references/start.md 第一道审查）："$'\n'"$r"$'\n'"先做个样子给用户看：FAC_NO_GOAL=理由"; }
+# 任务书写了“方案审：<活名>”的，那件活判 YES 才派
 design_gate() { [ "$1" = 作者 ] || return 0; local d v; d="$(sed -n 's/^方案审：[[:space:]]*//p' "$FD/$2/brief.md" 2>/dev/null | head -1 | awk '{print $1}')"; case "$d" in ''|无*|'<'*) return 0;; esac
-  v="$(verdict "$d")"; [ "$v" = 可做 ] && return 0
+  v="$(verdict "$d")"; [ "$v" = YES ] && return 0
+  urgent 方案没过审 "$2" && return 0
   [ -n "${FAC_NO_DESIGN:-}" ] && { skiplog 方案没过审 "$2" "$FAC_NO_DESIGN"; return 0; }
-  die "方案审 $d 的结论是：${v:-还没有}。“可做”才派（references/feature.md 第二道审查）"; }
-review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" >> "$FD/reviews.tsv"; return 0; }
+  block 方案 "$2" "方案审 $d 的结论是：${v:-还没有}。判 YES 才派（references/feature.md 第二道审查）"; }
+review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
 # 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
   for f in rc stdout.txt stderr.txt cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
@@ -99,7 +106,7 @@ cap)
   echo "派一件新活前用 fac plan <活名> <引擎> <角色> 看放哪" ;;
 cloud)
   # 云端工人是可选的：把脚本放在 ~/.config/factory/ext/cloud.sh（子命令 status、run、wait、free），这里读进来执行
-  [ "${1:-}" = run ] && { goal_gate 作者; design_gate 作者 "${2:-}"; }
+  [ "${1:-}" = run ] && { goal_gate 作者 "${2:-}"; design_gate 作者 "${2:-}"; }
   [ -f "$CFG/ext/cloud.sh" ] || die "没配云端工人（$CFG/ext/cloud.sh）"; . "$CFG/ext/cloud.sh" ;;
 resources)
   # 开局资源探测：只查有没有、够不够，不打印凭据和账号
@@ -196,14 +203,14 @@ run)
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：$role。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
-  goal_gate "$role"; design_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
+  goal_gate "$role" "$job"; design_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
   rf="$FD/running/$job-$eng"; mkdir -p "$FD/running"
   [ -f "$rf" ] && kill -0 "$(cut -f1 "$rf")" 2>/dev/null && die "同名活正在跑：$job（$eng）"
   ep="$(engine "$eng")" || die "没有这家工人：$eng。可用：$(engines | tr "\n" " ")。怎么加见 $SKD/scripts/engines/README.md"
   # 有沙箱的工人只看得到自己的工作树：任务书点名的外部路径，派之前就提醒
   for p in $(grep -oE '/home/[A-Za-z0-9_./-]+' "$b" | sort -u); do case "$p" in "$wt"*|"$ROOT"*|"$FD"*) ;; *) [ -e "$p" ] && echo "提醒：任务书里的 $p 在工作树外，沙箱里可能看不到，拷进 _ref/ 再派" >&2;; esac; done
   grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
-  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; cat "$b"; } > "$full"
+  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }; cat "$b"; } > "$full"
   printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" >> "$TALLY"
   out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" > "$rf"; trap 'rm -f "$rf"' EXIT
@@ -260,12 +267,12 @@ hold)
 goal) goal_check && echo "目标写清楚了" ;;
 repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" ;;
 ready)
-  # 发版放行：体检过、另派的外人审说“可发”、看的就是现在这个提交
+  # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
-  "$0" repo || die "体检没过，“必须”的改完再来"
-  [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 $sha），说“可发”后跑 fac ready <活名>"
+  "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
+  [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 $sha），判 YES 后跑 fac ready <活名>"
   grep -q "$sha" "$FD/$job/brief.run.md" 2>/dev/null || die "$job 审的不是现在这个提交（$sha），要重审"
-  v="$(verdict "$job")"; [ "$v" = 可发 ] || die "外人审的结论是：${v:-还没有}，不放行"
+  v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" >> "$FD/ready.tsv"; echo "放行：$sha" ;;
 verifier)
   # 给项目建验收 skill：派一个工人照通用守则建。建好后当普通改动验收、合并。
@@ -318,23 +325,26 @@ land)
   br="$(git -C "$wt" symbolic-ref -q --short HEAD)" || die "游离 HEAD，不合"; [ "$br" != "$BASE" ] || die "不能拿 $BASE 合自己"; key="$(brkey "$wt")"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "工作树不干净"
   mkdir -p "$FD"; exec 9>"$FD/land.lock"; flock -n 9 || die "另一件正在合，一次只合一件"
-  [ -s "$FD/holds/$key" ] && die "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $wt --done <证据>"
+  [ -s "$FD/holds/$key" ] && block 条件 "$key" "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $wt --done <证据>"
   last="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"; now=$(date +%s)
   merged=$(git -C "$ROOT" log "origin/$BASE" --since="@$last" --oneline 2>/dev/null | wc -l)
   if [ $((now-last)) -gt 86400 ] || [ "$merged" -ge 6 ]; then
-    if [ -n "${FAC_SKIP_SWEEP_GATE:-}" ]; then skiplog 跳过巡园 "$key" "$FAC_SKIP_SWEEP_GATE"
-    else die "园丁门禁：上次巡园在 $( [ "$last" = 0 ] && echo 从没巡过 || date -d @$last '+%m-%d %H:%M' )，之后合了 $merged 个。先 fac sweep，更新台账后 fac swept。"; fi
+    if [ -n "${FAC_SKIP_SWEEP_GATE:-}" ]; then skiplog 跳过巡园 "$key" "$FAC_SKIP_SWEEP_GATE"; elif urgent 跳过巡园 "$key"; then echo "急修，先合，合完补巡园"
+    else block 巡园 "$key" "园丁门禁：上次巡园在 $( [ "$last" = 0 ] && echo 从没巡过 || date -d @$last '+%m-%d %H:%M' )，之后合了 $merged 个。先 fac sweep，更新台账后 fac swept。"; fi
   fi
   mc="$(mainci)"; case "$mc" in failure*|timed_out*)
-    if [ -n "${FAC_FIX_MAIN:-}" ]; then skiplog 主线红时合并 "$key" "$FAC_FIX_MAIN"; else die "主线 CI 是红的（$mc），先修主线或重跑。这件就是来修主线的：FAC_FIX_MAIN=说明"; fi;; esac
+    if [ -n "${FAC_FIX_MAIN:-}" ]; then skiplog 主线红时合并 "$key" "$FAC_FIX_MAIN"; else block 主线红 "$key" "主线 CI 是红的（$mc），先修主线或重跑。这件就是来修主线的：FAC_FIX_MAIN=说明"; fi;; esac
   git -C "$wt" fetch -q origin || die "拉不到远端"
   git -C "$wt" rebase -q "origin/$BASE" || { git -C "$wt" rebase --abort; die "变基有冲突，派一件变基任务"; }
-  bn="$(badname "$wt")"; [ -z "$bn" ] || die "提交署名不对：$bn。先在项目里 git config user.name、user.email，再 git -C $wt rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"
+  bn="$(badname "$wt")"; [ -z "$bn" ] || block 署名 "$key" "提交署名不对：$bn。先在项目里 git config user.name、user.email，再 git -C $wt rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"
   st_="$(git -C "$wt" for-each-ref --merged HEAD --no-merged "origin/$BASE" --format='%(refname:short)' refs/heads | grep -vxF "$br" | grep -v '^acc/')"
-  [ -z "$st_" ] || die "叠在没合的分支上：$(echo $st_)。先合底下那条，再合这条"
+  [ -z "$st_" ] || block 叠分支 "$key" "叠在没合的分支上：$(echo $st_)。先合底下那条，再合这条"
+  # 最近一次审查判了 NO，之后一个字没改
+  if [ "$(awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$(patchid "$wt")" ]; then
+    if [ -n "${FAC_OVERRULE:-}" ]; then skiplog 驳回审查 "$key" "$FAC_OVERRULE"; else block 审查 "$key" "审查判的是 NO，之后没改过。改好再来；核过是它错了：FAC_OVERRULE=理由"; fi; fi
   if [ "${FAC_ACCEPT:-on}" != off ] && [ "$(cut -f1 "$FD/receipts/$(patchid "$wt")" 2>/dev/null)" != VERIFIED ]; then
     if [ -n "${FAC_NO_ACCEPT:-}" ]; then skiplog 没验收就合 "$key" "$FAC_NO_ACCEPT"
-    else die "没有验收回执（改动变过就要重验）。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
+    else block 验收 "$key" "没有验收回执（改动变过就要重验）。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
   fi
   bf="$FD/pr-$key.md"; { cat "$body"; [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bf"
   if [ "$(forge)" = github ]; then
@@ -352,7 +362,7 @@ land)
       git -C "$wt" reset -q --soft "origin/$BASE" && git -C "$wt" commit -qF "$FD/msg-$key.txt" || die "压提交失败"; fi
     g="$ROOT/_tmp/wt-gate-$$"; git -C "$ROOT" worktree add -q --detach "$g" "$(git -C "$wt" rev-parse HEAD)" || die "建不出全新检出"
     (cd "$g" && bash -euo pipefail -c "$FAC_CHECK") > "$FD/gate-$key.log" 2>&1; grc=$?; git -C "$ROOT" worktree remove --force "$g"
-    [ $grc -eq 0 ] || { tail -30 "$FD/gate-$key.log" >&2; die "全新检出里没过，不合并"; }
+    [ $grc -eq 0 ] || { tail -30 "$FD/gate-$key.log" >&2; block 全新检出 "$key" "全新检出里没过，不合并"; }
     "$ROOT/.factory/land" "$wt" "$br" "$title" "$bf" || die "项目的 land 脚本失败"
   fi
   # 真在主线上了才收尾：删工作树、本地和远端的分支
@@ -416,6 +426,7 @@ sweep)
   python3 "$HERE/audit.py" sample "$FD" "${FAC_GRADE_N:-3}" "$eng" > "$FD/$job/sample.tsv"
   [ -s "$FD/$job/sample.tsv" ] && { sed "s#<产出>#$FD/$job/grades.tsv#g" "$SKD/assets/templates/brief-grade.md"; sed 's/^/- /' "$FD/$job/sample.tsv"; } >> "$FD/$job/brief.md"
   echo "派 $eng 巡园：$job"; echo "等结果时自己看一遍：fac said"; exec "$0" run "$eng" "$job" "$ROOT" 2700 调研 ;;
+gates) python3 "$HERE/gates.py" "$FD" "${1:-30}" ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
   python3 "$HERE/audit.py" said "$ROOT" "${1:-7}" && mkdir -p "$FD" && date +%s > "$FD/last-said" ;;

@@ -1,11 +1,11 @@
 ---
 name: factory
-description: 工厂模式：通用的软件开发工厂。主幕僚带两家以上的工人智能体推进任何项目：先定目标和验收，再派工、验收、合并、发版，并把教训变成检查。用户说“工厂模式”“开工厂”“用工厂推进”“验收一下”“给项目建验收 skill”或打 /factory 时用。项目专属的规矩放项目自己的 .factory/。
+description: 工厂模式：通用的软件开发工厂。主幕僚带两家以上的工人智能体推进任何项目：先定目标和验收，再派工、验收、合并、发版，并把教训变成检查。用户说“工厂模式”“开工厂”“用工厂推进”“验收一下”“审查一下”“给项目建验收 skill”或打 /factory 时用。项目专属的规矩放项目自己的 .factory/。
 ---
 
 # 工厂模式
 
-> 0.6.0-beta.1 · 2026-12-11 · 通用方法，不含任何项目的内容
+> 0.6.0-beta.2 · 2026-12-11 · 通用方法，不含任何项目的内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
@@ -24,6 +24,7 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 | 新项目开工、接手老项目 | `references/start.md` |
 | 做一个功能 | `references/feature.md` |
 | 验收、给项目建验收手段 | `references/acceptance.md` |
+| 审查代码、方案、成品，给审查机器人定规矩 | `references/review.md` |
 | 修 bug、处理审查或 CI 打回 | `references/bug-fix.md` |
 | 派工、选人、选机器、看进度 | `references/dispatch.md` |
 | 开分支、变基、合并、几条线撞在一起 | `references/integrate.md` |
@@ -37,8 +38,8 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 | 审查 | 什么时候做 | 怎样算过 | 怎么做 |
 |---|---|---|---|
 | ① 清楚了吗 | 新项目、换方向 | 没有猜的，用户点了头，`fac goal` 过 | `references/start.md` |
-| ② 做法对吗 | 难回头的设计 | 没参与的一家答完五问，说“可做” | `references/feature.md` |
-| ③ 拿得出手吗 | 第一次公开，或公开的变了 | 体检过，外人说“可发”，`fac ready` 过 | `references/release.md` |
+| ② 做法对吗 | 难回头的设计 | 没参与的一家答完五问，判 YES | `references/feature.md` |
+| ③ 拿得出手吗 | 第一次公开，或公开的变了 | 体检过，外人判 YES，`fac ready` 过 | `references/release.md` |
 
 **靠一次查全，不靠多审几轮**：审完又冒出新问题，先补单子，再审。
 
@@ -50,7 +51,7 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 - **提问不等于授权**：用户问“是不是、能不能、在哪里”，只查只答，不动手；点了头的活，细节自己定。话有两种听法、做错又难退的，先问一句。
 - **传话不加料**：任务书照抄用户原话，自己加的要求另起一行标明。要问用户的攒成一次问完，每条附建议。
 
-## 十条原则（一句话版，拿不准时读 `references/principles.md`）
+## 十条原则（拿不准时读 `references/principles.md`）
 1. **先问该不该做**：照任务书做对了，不等于做了对的事。
 2. **验收先于评审**：先有人真用一遍，再看代码。
 3. **开工前写好停止线**：没有阻断和中等问题就停，不打磨。
@@ -97,11 +98,12 @@ fac tidy [--yes]                 收拾合完的工作树，默认只列不删
 fac weeds | sweep | swept        台账 | 派巡园 | 记一笔巡过了
 fac said [天数]                  用户最近说过的话，找纠正过两次的
 fac stats                        按 skill 版本看返工、复审、验收有没有变好
+fac gates [天数]                 每道闸拦过几次、被绕几次
 fac skills [天数]                哪些 skill 占地方又没人用，只列不删
 fac update [stable|beta]         更新本 skill；带参数就换到正式版或测试版
 fac version                      现在是哪版
 fac selfcheck                    改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。
-跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_NO_DESIGN`。
+用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_OVERRULE`、`FAC_NO_DESIGN`。
 `.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_CLOUD=off`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。

@@ -52,8 +52,12 @@ Fast work in the wrong direction is still wasted. So the factory stops at the th
 | When | The question | It passes when |
 |---|---|---|
 | **Before starting** | Is it clear? Who it's for, how they'd use it, what success looks like | Nothing is a guess, and you've said yes |
-| **Before building** | Is it the right design? Could it be simpler, will it be easy to change, will it hold up at scale | An AI that wasn't involved says go. Only for designs that are hard to reverse |
+| **Before building** | Is it the right design? Could it be simpler, will it be easy to change, will it hold up at scale | An AI that wasn't involved says YES. Only for designs that are hard to reverse |
 | **Before publishing** | Is it presentable? Tidy folders, a working install, nothing internal leaking out | A script checks the repository, then an AI playing a first-time user installs it and uses it |
+
+Every review follows one rulebook: did it solve the right problem, could it cause harm, and only then, is it well made. One serious finding means **NO**. None means **YES**. "Mostly fine" isn't an answer.
+
+To use the same rules with another review bot, give it [references/review.md](references/review.md) (in Chinese). You don't need to install the factory. For Claude's code review, copy it to `REVIEW.md` at the root of your repository.
 
 Small jobs skip all this. If you aren't sure what you want yet, it makes a rough version for you to react to.
 
@@ -98,7 +102,7 @@ That last question is the valuable part. Passing tests would never tell you that
 | The author says "it's done" | **A different AI uses it** and shows evidence |
 | Rules live in a prompt and get forgotten | **Rules live in a script** that won't let you past |
 | Retesting after a change is a judgment call | Change one space and **the approval is void** |
-| Reviews never end | **Two rounds at most**, then merge if nothing serious is left |
+| Reviews never end, or never commit | **Two rounds at most, and a plain YES or NO** |
 | "I'll test it before merging" gets forgotten | It becomes **a condition that blocks the merge** |
 | An agent hangs and nobody notices | 20 quiet minutes **triggers an alert** |
 | Hours of work, and it isn't what you wanted | **Agree on the goal first**, or nobody starts coding |
@@ -110,7 +114,7 @@ That last question is the valuable part. Passing tests would never tell you that
 To be upfront: **this version is brand new, and we have no before-and-after data yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 86 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 90 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -208,6 +212,7 @@ To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/conf
 | Set up checks for a project | `fac verifier <worker>` |
 | Watch for stuck workers | `fac watch` |
 | Clean up merged work | `fac tidy --yes` |
+| See which gates earn their keep | `fac gates` |
 | See if a new version helps | `fac stats` |
 | Find what you've had to say twice | `fac said` |
 | Find skills nobody uses | `fac skills` |
