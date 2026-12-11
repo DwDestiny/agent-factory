@@ -23,7 +23,7 @@ Then open Claude Code in your project and type **`/factory I want to build…`**
 > [!NOTE]
 > The skill's instructions and `fac` output are in Chinese. You can talk to Claude in English.
 
-[The problem](#the-problem) · [How it works](#how-it-works) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack)
+[The problem](#the-problem) · [How it works](#how-it-works) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack) · [Contributors](#contributors)
 
 ## The problem
 
@@ -260,6 +260,16 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
 
 Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/issues). What we'd most like to know: **which gate made you want to sneak around it?**
+
+## Contributors
+
+Thanks to everyone who helped make this better:
+
+| Contributor | What they did |
+|:---:|---|
+| <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="80" alt="Avatar of 腹肌凡"><br><b>腹肌凡</b></a> | Got the factory running on macOS ([#2](https://github.com/DwDestiny/agent-factory/pull/2))<br>Added two workers: ZCode ([#2](https://github.com/DwDestiny/agent-factory/pull/2)) and Pi ([#3](https://github.com/DwDestiny/agent-factory/pull/3)) |
+
+Want to join in? [Pull requests](https://github.com/DwDestiny/agent-factory/pulls) are welcome.
 
 ## License
 

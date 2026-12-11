@@ -1,6 +1,6 @@
 {
   "name": "agent-factory",
-  "version": "0.7.0-beta.1",
+  "version": "0.7.0",
   "private": true,
   "description": "智能体工厂：带着几家 AI 编程工具干活的 Claude Code skill",
   "license": "MIT",

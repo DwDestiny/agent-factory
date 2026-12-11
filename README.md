@@ -20,7 +20,7 @@ npx skills add DwDestiny/agent-factory -g
 
 然后在你的项目里打开 Claude Code，说：**“开工厂。我想做一个……”**
 
-[它解决什么](#它解决什么问题) · [怎么干活](#它怎么干活) · [适合谁](#适合谁) · [安装](#安装) · [更新](#更新) · [命令](#常用命令) · [致谢](#向土豆姐学了什么)
+[它解决什么](#它解决什么问题) · [怎么干活](#它怎么干活) · [适合谁](#适合谁) · [安装](#安装) · [更新](#更新) · [命令](#常用命令) · [致谢](#向土豆姐学了什么) · [贡献者](#贡献者)
 
 ## 它解决什么问题
 
@@ -252,6 +252,16 @@ npx github:DwDestiny/agent-factory
 - GitHub 上的合并这一段还没在真仓库里试过，上面走通的是普通 Git 仓库。
 
 用着不顺，欢迎[提 issue](https://github.com/DwDestiny/agent-factory/issues)。最想听到的是：**哪道闸门让你想绕过去？**
+
+## 贡献者
+
+感谢一起把它做好的人：
+
+| 贡献者 | 做了什么 |
+|:---:|---|
+| <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="80" alt="腹肌凡的头像"><br><b>腹肌凡</b></a> | 让工厂能在 macOS 上跑（[#2](https://github.com/DwDestiny/agent-factory/pull/2)）<br>接入 ZCode（[#2](https://github.com/DwDestiny/agent-factory/pull/2)）和 Pi（[#3](https://github.com/DwDestiny/agent-factory/pull/3)）两家工人 |
+
+想一起做，欢迎[提 PR](https://github.com/DwDestiny/agent-factory/pulls)。
 
 ## 许可
 
