@@ -19,6 +19,7 @@
 ## 发版
 - `main` 永远是正式版，用户装的就是它，只由 `scripts/release` 推（`stable` 同步跟着，给老用户留的）。平时改完推 `beta`。攒够一批，先发测试版：版本号改成 `x.y.z-beta.n`，CI 绿了跑 `scripts/release`。
 - 测试版用满 3 天、没再改功能，才去掉 `-beta.n` 发正式版，命令一样。
+- **修 bug 的升末位，直接发正式版**（如 `0.6.1`），不等测试期，免得用户一直用坏的；审查、自检、CI 照做。一律从 `main` 开 `hotfix` 分支修，不带 `beta` 上的新功能；发完把 `main` 合回 `beta`，删掉 `hotfix`。
 - 只做规整的（文档、目录、排版，功能没变）可以不等测试期，直接发正式版：`scripts/release --now <理由>`。
 - **每次发版都更新 README**，中英文一起：装法、命令、效果、限制，对着这一版过一遍。上一版之后动了功能却没改，`scripts/release` 不让发。
-- 版本号写在 `SKILL.md`、`package.json`、`CHANGELOG.md` 三处，自检会核对。只加修补升末位，加功能升中间一位。
+- 版本号写在 `SKILL.md`、`package.json`、`CHANGELOG.md` 三处，自检会核对。修 bug 升末位，加功能升中间一位。
