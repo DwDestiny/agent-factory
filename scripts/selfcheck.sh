@@ -155,6 +155,15 @@ FAC_WATCH_POLL=1 bash "$F" watch 1 1 >/dev/null 2>&1; ok "没活时 watch 正常
 mkdir -p "$HOME/.config/factory/ext"; printf '#!/bin/sh\ndate +"%%N %%s"\n' > "$HOME/.config/factory/ext/pulse-engb"; chmod +x "$HOME/.config/factory/ext/pulse-engb"
 FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
 bash "$F" health | grep -q 'j1.*走了'; a=$?; FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1 && ! has "$(cat "$T/o")" 没动静; ok "步数在涨，watch 不误报" $(( $? + a )); wait; rm "$HOME/.config/factory/ext/pulse-engb"
+# 卡住的工人：只有时间在变、步数不涨，要报出来
+printf '#!/bin/sh\ndate +"5 %%s"\n' > "$HOME/.config/factory/ext/pulse-engb"; chmod +x "$HOME/.config/factory/ext/pulse-engb"
+FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1; [ $? = 1 ] && has "$(cat "$T/o")" 没动静; ok "只是重试、步数不涨，watch 报得出" $?; wait
+# 只读的活被掐断：记下的要留得住
+printf '#!/usr/bin/env bash\nn="$1/_tmp/notes/cutoff-engn/note.sh"; bash "$n" 第一条 >/dev/null; echo 0 > "$(dirname "$n")/limit"; bash "$n" 第二条 > "$3/said"; sleep 2; exit 124\n' > "$EN/engn"; chmod +x "$EN/engn"; cp "$HOME/.config/factory/ext/pulse-engb" "$HOME/.config/factory/ext/pulse-engn"
+mkdir -p _tmp/factory/cutoff; cp _tmp/factory/j1/brief.md _tmp/factory/cutoff/; FAC_STEP_POLL=1 FAC_ENGINES=engn bash "$F" run engn cutoff "$X" 60 调研 > "$T/o" 2>&1; a=$?; b="$(cat "$T/o")"
+[ $a = 124 ] && has "$b" 第一条 && has "$b" 第二条 && has "$b" 最后一次动手：[0-9] && has "$b" 别续原会话 && [ -s _tmp/factory/cutoff/out-engn/steps ]; ok "超时也交得出已查到的，说清最后什么时候动手" $?
+grep -q 到点了 _tmp/factory/cutoff/out-engn/said && grep -q 边查边记 _tmp/factory/cutoff/brief.run.md; ok "到七成就提醒工人收尾" $?; rm "$HOME"/.config/factory/ext/pulse-*
 # 过程打分：抽别家做的活；差评没写怎样避免就不收
 mkdir -p _tmp/factory/gj/out-enga; echo r > _tmp/factory/gj/out-enga/stdout.txt; printf '{"t":"%s","job":"gj","engine":"enga","role":"作者","rc":0,"ver":"9.9.9"}\n' "$(date -u +%FT%TZ)" >> _tmp/factory/cost.jsonl
 python3 "$H/scripts/audit.py" sample "$PWD/_tmp/factory" 50 engb > "$T/s1"; python3 "$H/scripts/audit.py" sample "$PWD/_tmp/factory" 50 enga > "$T/s2"; grep -q '^gj' "$T/s1" && ! grep -q '^gj' "$T/s2"; ok "打分要换一家" $?

@@ -75,15 +75,15 @@ design_gate() { [ "$1" = 作者 ] || return 0; local d v; d="$(sed -n 's/^方案
 review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
 # 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc stdout.txt stderr.txt cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 forge() { [ -n "${FAC_FORGE:-}" ] && { echo "$FAC_FORGE"; return; }; case "$(git -C "$ROOT" remote get-url origin 2>/dev/null)" in *github.com*) echo github;; *) echo custom;; esac; }
 # 主线 CI：最近一次有结论的（被取消的不算结论）。输出 success|failure|unknown 和提交号
 mainci() { [ "$(forge)" = github ] || { echo unknown; return; }
   (cd "$ROOT" && gh run list -b "$BASE" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 15 --json status,conclusion,headSha -q '[.[]|select(.status=="completed" and .conclusion!="cancelled" and .conclusion!="skipped")][0]|if . then (.conclusion+" "+.headSha[0:7]) else "unknown" end' 2>/dev/null) || echo unknown; }
 # 有的工人干完才一次写出报告，光看文件像卡死。ext/pulse-<引擎> <进程号> 可选：输出“<干到第几步> <最后一步的时间戳>”，只读它自己的日志
 steps() { local x="$CFG/ext/pulse-${2##*/out-}"; [ -x "$x" ] && timeout 20 "$x" "$1" 2>/dev/null; }
-# 一件活的动静：提交、没提交的改动、输出文件大小、走了几步，合成一个指纹
-pulse() { { git -C "$1" rev-parse HEAD; (cd "$1" && git ls-files -mo --exclude-standard -z | xargs -0 -r stat -c '%n %Y %s'); find "$2" -type f -printf '%p %s\n'; steps "$3" "$2"; } 2>/dev/null | sha1sum | cut -c1-12; }
+# 一件活的动静：提交、没提交的改动、输出文件大小、走了几步，合成一个指纹。最后一步的时间不算：工人卡住重试时也会变
+pulse() { { git -C "$1" rev-parse HEAD; (cd "$1" && git ls-files -mo --exclude-standard -z | xargs -0 -r stat -c '%n %Y %s'); find "$2" "$1/_tmp/notes" -type f ! -name steps -printf '%p %s\n'; steps "$3" "$2" | cut -d' ' -f1; } 2>/dev/null | sha1sum | cut -c1-12; }
 
 cmd="${1:-help}"; shift || true
 # 参数不够就打印用法，不让 shell 报看不懂的错
@@ -211,7 +211,10 @@ run)
   # 有沙箱的工人只看得到自己的工作树：任务书点名的外部路径，派之前就提醒
   for p in $(grep -oE '/home/[A-Za-z0-9_./-]+' "$b" | sort -u); do case "$p" in "$wt"*|"$ROOT"*|"$FD"*) ;; *) [ -e "$p" ] && echo "提醒：任务书里的 $p 在工作树外，沙箱里可能看不到，拷进 _ref/ 再派" >&2;; esac; done
   grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
-  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }; cat "$b"; } > "$full"
+  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }; cat "$b"
+    # 只读的活没有提交可留，让工人边查边记
+    [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
+  nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
   printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" >> "$TALLY"
   out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" > "$rf"; trap 'rm -f "$rf"' EXIT
@@ -228,6 +231,9 @@ run)
   unit="fac-$(echo "$job" | tr -c 'A-Za-z0-9_-' '-')-$$"
   w=("$ep" "$wt" "$full" "$out" "$tmo"); rm -f "$out/rc"
   t0=$(date +%s)
+  # 隔一会儿记一次工人走到哪，被掐断后才说得出它最后什么时候动过手
+  ( while sleep "${FAC_STEP_POLL:-30}"; do s="$(steps $$ "$out")" && [ -n "$s" ] && echo "$s" > "$out/steps"; done ) </dev/null >/dev/null 2>&1 & sp=$!
+  trap 'kill $sp 2>/dev/null; rm -f "$rf"' EXIT
   if systemd-run --user --scope --quiet -- true 2>/dev/null; then
   # 工人关进一个资源组：合起来最多用七成 CPU 和内存
   sl="${FAC_SLICE:-factory.slice}"; mt=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
@@ -240,12 +246,20 @@ run)
   else   # 没有 systemd 用户会话（多半是容器）：照跑，只是没有资源上限
     nice -n 10 "${w[@]}"; rc=$?
   fi
-  [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
+  kill $sp 2>/dev/null; [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
   printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"local","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" $waited $rc "$VER" >> "$FD/cost.jsonl"
   fi
   if git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
   echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; tail -c 3000 "$out/stdout.txt" 2>/dev/null
-  if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; else echo "-- 失败原因（stderr 末尾）"; tail -c 800 "$out/stderr.txt" 2>/dev/null; fi; exit $rc ;;
+  [ -s "$nd/notes.md" ] && cp "$nd/notes.md" "$out/notes.md"
+  if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
+  if [ $rc -eq 124 ]; then
+    last=$( { cut -d' ' -f2 "$out/steps"; stat -c %Y "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
+    echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(date -d @"$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
+    echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，把下面记下的写进任务书。"
+  else echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && tail -c 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
+  if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; tail -c 3000 "$out/notes.md"; fi
+  exit $rc ;;
 ci)
   wt="${1:?工作树}"; case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; sha="$(git -C "$wt" rev-parse HEAD)"
