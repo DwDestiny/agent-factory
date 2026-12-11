@@ -128,11 +128,16 @@ bash "$F" health > "$T/o"; [ $? = 1 ] && has "$(cat "$T/o")" 巡园结果没读;
 FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
 FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1; [ $? = 1 ] && has "$(cat "$T/o")" 没动静; ok "watch 抓到没动静的活" $?; wait
 FAC_WATCH_POLL=1 bash "$F" watch 1 1 >/dev/null 2>&1; ok "没活时 watch 正常退出" $?
+# 干完才写报告的工人：步数在涨就不算没动静
+mkdir -p "$HOME/.config/factory/ext"; printf '#!/bin/sh\ndate +"%%N %%s"\n' > "$HOME/.config/factory/ext/pulse-engb"; chmod +x "$HOME/.config/factory/ext/pulse-engb"
+FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+bash "$F" health | grep -q 'j1.*走了'; a=$?; FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1 && ! has "$(cat "$T/o")" 没动静; ok "步数在涨，watch 不误报" $(( $? + a )); wait; rm "$HOME/.config/factory/ext/pulse-engb"
 # 过程打分：抽别家做的活；差评没写怎样避免就不收
 mkdir -p _tmp/factory/gj/out-enga; echo r > _tmp/factory/gj/out-enga/stdout.txt; printf '{"t":"%s","job":"gj","engine":"enga","role":"作者","rc":0,"ver":"9.9.9"}\n' "$(date -u +%FT%TZ)" >> _tmp/factory/cost.jsonl
 python3 "$H/audit.py" sample "$PWD/_tmp/factory" 50 engb > "$T/s1"; python3 "$H/audit.py" sample "$PWD/_tmp/factory" 50 enga > "$T/s2"; grep -q '^gj' "$T/s1" && ! grep -q '^gj' "$T/s2"; ok "打分要换一家" $?
 S=_tmp/factory/garden-sweep-2; mkdir -p "$S"; echo w > "$S/weeds-new.md"; touch -d '+3 sec' "$S/weeds-new.md"; cp "$T/s1" "$S/sample.tsv"; touch -d '+9 sec' .factory/weeds.md; date +%s > _tmp/factory/last-said
 printf 'gj\tenga\t效率\t不过\t重复读五次\t\n' > "$S/grades.tsv"; bash "$F" swept > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 怎样能避免; ok "差评没写怎样避免，不给记巡园" $?
 printf 'gj\tenga\t效率\t不过\t重复读五次\t任务书里给出文件位置\n' > "$S/grades.tsv"; bash "$F" swept > "$T/o" 2>&1 && bash "$F" stats | grep -q '^9.9.9.*0%(0/1)' && ! python3 "$H/audit.py" sample "$PWD/_tmp/factory" 50 engb | grep -q '^gj'; ok "打分进总账，不重复打" $?
+bash "$F" weeds | grep -q '过程差评·效率：任务书里给出文件位置'; ok "差评自动进台账" $?
 [ "$(grep -hoE '[0-9]+ 项全过|All [0-9]+ checks' "$H/README.md" "$H/README.en.md" | grep -oE '[0-9]+' | sort -u)" = $((n+1)) ]; ok "README 写的自检项数是对的" $?
 echo "== 共 $n 项，$([ $bad = 0 ] && echo 全过 || echo 有没过的)"; exit $bad

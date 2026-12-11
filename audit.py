@@ -204,8 +204,8 @@ def sample(fd, n, grader):
 DIMS, MARKS = ("要求", "效率", "规矩"), ("过", "不过", "说不准")
 
 
-def grades(fd, gd):
-    """把这次巡园的过程打分并进总账。差评必须写清怎样能避免。"""
+def grades(fd, gd, ledger):
+    """把这次巡园的过程打分并进总账。差评必须写清怎样能避免，并自动记进台账，等人拔根。"""
     info = {(r[0], r[1]): r for r in tsv(f"{gd}/sample.tsv") if len(r) > 3}
     rows, bad = [], []
     for r in tsv(f"{gd}/grades.tsv"):
@@ -225,9 +225,22 @@ def grades(fd, gd):
     with open(f"{fd}/grades.tsv", "a", encoding="utf-8") as f:
         f.writelines("\t".join(r) + "\n" for r in rows)
     os.rename(f"{gd}/grades.tsv", f"{gd}/grades.done.tsv")
-    for r in rows:
-        if r[5] == "不过":
-            print(f"差评：{r[2]}（{r[3]}）{r[4]}。怎样能避免：{r[7]}")
+    poor = [r for r in rows if r[5] == "不过"]
+    if poor:
+        cell = lambda s: s.replace("|", "／")
+        new = "".join(f"| 过程差评·{r[4]}：{cell(r[7])} | {r[2]}（{r[3]}）{r[0][:10]}：{cell(r[6])} | 无 | 待拔根 |\n" for r in poor)
+        s = open(ledger, encoding="utf-8").read() if os.path.exists(ledger) else ""
+        h = "## 过程打分抓到的\n"
+        sep = "|---|---|---|---|\n"
+        if h in s:
+            i = s.index(sep, s.index(h)) + len(sep)
+            s = s[:i] + new + s[i:]
+        else:
+            s = s.rstrip() + "\n\n" + h + "| 怎样能避免 | 出现记录 | 当前拦法 | 状态 |\n" + sep + new
+        with open(ledger, "w", encoding="utf-8") as f:
+            f.write(s.lstrip())
+    for r in poor:
+        print(f"差评：{r[2]}（{r[3]}）{r[4]}。怎样能避免：{r[7]}")
 
 
 def stats(fd):

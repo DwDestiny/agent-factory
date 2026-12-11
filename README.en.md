@@ -159,7 +159,7 @@ The skill follows its own rule. A lesson gets in only if it still holds with the
 To be upfront: **this version is brand new, and we have no before-and-after data yet.** Since 3.2, every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 60 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 62 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## What we learned from pstack
