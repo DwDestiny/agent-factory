@@ -5,6 +5,8 @@
 - `references/acceptance-*.md` 和 `scripts/verify-check.sh` 改写自 pstack 的 `create-verification-skill` 和 `maintain-verification-skill`：译成中文，改成由另一家智能体执行，加了“不听话的用法”“替身盖不住的”两部分。
 - `references/` 里的原则和流程借鉴了 pstack 的原则和流程写法，文字是自己写的。
 
+- 三道审查参考了这些公开的做法，文字都是自己写的：GitHub [spec-kit](https://github.com/github/spec-kit) 的 clarify、Matt Pocock [skills](https://github.com/mattpocock/skills) 的 grilling、Basecamp 的 [Shape Up](https://basecamp.com/shapeup)（清不清楚）；Google 的 [Design Docs](https://www.industrialempathy.com/posts/design-docs-at-google/)、pstack 的 architect 和 interrogate（做法对不对）；[OpenSSF 最佳实践](https://www.bestpractices.dev/en/criteria/passing)和 [Scorecard](https://github.com/ossf/scorecard)（拿不拿得出手）。
+
 本项目和 pstack、Cursor 没有隶属关系。下面是 pstack 的许可声明：
 
 MIT License

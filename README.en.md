@@ -45,6 +45,18 @@ We hit all four of these ourselves. The rules here come from two real projects a
 
 You decide three things: direction, boundaries, and spending.
 
+## Three reviews, so the work isn't wasted
+
+Fast work in the wrong direction is still wasted. So the factory stops at the three points that are hardest to undo:
+
+| When | The question | It passes when |
+|---|---|---|
+| **Before starting** | Is it clear? Who it's for, how they'd use it, what success looks like | Nothing is a guess, and you've said yes |
+| **Before building** | Is it the right design? Could it be simpler, will it be easy to change, will it hold up at scale | An AI that wasn't involved says go. Only for designs that are hard to reverse |
+| **Before publishing** | Is it presentable? Tidy folders, a working install, nothing internal leaking out | A script checks the repository, then an AI playing a first-time user installs it and uses it |
+
+Small jobs skip all this. If you aren't sure what you want yet, it makes a rough version for you to react to.
+
 ## Watch it say no
 
 This is from a real run. Devin wrote a small bill-splitting tool, and we tried to merge it right away:
@@ -89,6 +101,8 @@ That last question is the valuable part. Passing tests would never tell you that
 | Reviews never end | **Two rounds at most**, then merge if nothing serious is left |
 | "I'll test it before merging" gets forgotten | It becomes **a condition that blocks the merge** |
 | An agent hangs and nobody notices | 20 quiet minutes **triggers an alert** |
+| Hours of work, and it isn't what you wanted | **Agree on the goal first**, or nobody starts coding |
+| You publish, then notice the mess | **A checkup before publishing**, plus a fresh install by someone new |
 | Dead branches pile up | Confirmed on main, then **cleaned up automatically** |
 
 ## Does it work?
@@ -96,7 +110,7 @@ That last question is the valuable part. Passing tests would never tell you that
 To be upfront: **this version is brand new, and we have no before-and-after data yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 73 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 85 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -188,6 +202,9 @@ To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/conf
 | Have another AI check it | `fac accept <task> <worker> <worktree>` |
 | Approve the check | `fac receipt <worktree> <task>` |
 | Merge | `fac land <worktree> <title> <body file>` |
+| Check whether the goal is clear | `fac goal` |
+| Give the repository a checkup | `fac repo` |
+| Clear a release for publishing | `fac ready <review task>` |
 | Set up checks for a project | `fac verifier <worker>` |
 | Watch for stuck workers | `fac watch` |
 | Clean up merged work | `fac tidy --yes` |
@@ -195,7 +212,7 @@ To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/conf
 | Find what you've had to say twice | `fac said` |
 | Find skills nobody uses | `fac skills` |
 
-Adding another AI tool takes one small script: see [references/engines.md](references/engines.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
+Adding another AI tool takes one small script: see [scripts/engines/README.md](scripts/engines/README.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
 
 ## Never the same hole three times
 
@@ -230,6 +247,8 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 
 - Tested only on Linux. Without systemd (in a container, say) it still runs, but can't cap how many resources workers use.
 - Claude Code is the only lead we've tried.
+- The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
+- The checkup only knows how to verify package entry points for npm.
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
 

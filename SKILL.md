@@ -5,14 +5,14 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 
 # 工厂模式
 
-> 0.5.2 · 2026-12-11 · 通用方法，不含任何项目的内容
+> 0.6.0-beta.1 · 2026-12-11 · 通用方法，不含任何项目的内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
 ## 什么时候不用
 改错字、单行改动、随口问答、只有一件 20 分钟内能做完的活：主会话自己做，不开工厂。
 
-文中的 `fac` 就是本目录下的 `scripts/fac`（根目录有快捷方式），在项目目录里用完整路径运行。
+文中的 `fac` 就是本目录下的 `scripts/fac`，在项目目录里用完整路径运行。
 
 ## 每次醒来先做三步
 1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。报有新版就告诉用户，点头了再 `fac update`。
@@ -30,6 +30,17 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 | 发版、上生产、线上出事 | `references/release.md` |
 | 放着通宵自己跑 | `references/overnight.md` |
 | 巡园、复盘、把教训写进来 | `references/learn.md` |
+
+## 一条线，三道审查
+目标 → **①清楚了吗** → 定形状 → **②做法对吗** → 写 → 验收 → 合并 → **③拿得出手吗** → 发版
+
+| 审查 | 什么时候做 | 怎样算过 | 怎么做 |
+|---|---|---|---|
+| ① 清楚了吗 | 新项目、换方向 | 没有猜的，用户点了头，`fac goal` 过 | `references/start.md` |
+| ② 做法对吗 | 难回头的设计 | 没参与的一家答完五问，说“可做” | `references/feature.md` |
+| ③ 拿得出手吗 | 第一次公开，或公开的变了 | 体检过，外人说“可发”，`fac ready` 过 | `references/release.md` |
+
+**靠一次查全，不靠多审几轮**：审完又冒出新问题，先补单子，再审。
 
 ## 谁做什么
 - **主幕僚（主会话）**：定目标和完成条件、写任务书、派工、核证据、合并、发版、复盘。不写产品代码，不在本机跑全量测试。
@@ -52,25 +63,7 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 10. **教训要升层**：第二次出现就变成检查；抽掉项目细节还成立，才进本 skill。
 
 ## 规矩靠什么执行
-能让脚本拦的都让脚本拦。右栏写“自觉”的，是还没找到拦法的，复盘时优先处理。
-
-| 规矩 | 执行 |
-|---|---|
-| 同一分支最多审两轮 | `fac run`、`fac cloud` 拒派 |
-| 没有验收回执不合，内容变了要重验 | `fac receipt` + `fac land` |
-| 作者不能自己验，回执要对应一次真跑过的验收 | `fac accept` + `fac receipt` |
-| 替身验不出的，合并前到真环境验 | `fac accept` 自动挂条件 |
-| 答应过的条件没兑现不合 | `fac hold` + `fac land` |
-| 主线红了不往上合；一次只合一件 | `fac land` |
-| 不叠分支，提交署名不许是机器默认的 | `fac land` |
-| 合完就删分支和工作树 | `fac land`、`fac tidy` |
-| 没有 CI 的仓库，在全新检出里跑过才合 | `fac land`（`FAC_CHECK`） |
-| 一天没巡园、或合了 6 个，先巡园 | `fac land`；台账没更新、没看用户说过的话，`fac swept` 不记 |
-| 同名活不重复派，旧结果不当新结果 | `fac run` |
-| 判了差评，要写怎样能避免，并自动进台账 | `fac swept` |
-| 本 skill 不写项目的东西、不超长、引用不断 | `fac selfcheck` |
-| 合并只走 `fac land`，不直接用平台命令 | 自觉 |
-| 验收时问“最省事的用法会出什么事” | 自觉（守则自动拼进任务书） |
+能让脚本拦的都让脚本拦，被拦住时它会说怎么办。还拦不住、要自觉的：合并只走 `fac land`，不直接用平台命令；验收时问“最省事的用法会出什么事”；难回头的设计先过第二道审查。
 
 ## 两层分开
 - **本 skill**：换个项目照样成立的方法。
@@ -91,6 +84,9 @@ fac go <引擎> <活名> <工作树> [秒] [角色]    按 plan 的决定派
 fac run <引擎> <活名> <工作树> [秒] [角色]   就在本机派（FAC_HOST= 指定远程）
 fac cloud status|run|wait|free   云端位
 fac watch [没动静几分钟] [最多几分钟]   后台看门，有异常就退出提醒
+fac goal                         目标写清楚了没有
+fac repo                         仓库体检：拿得出手吗
+fac ready <外人审活名>           发版放行
 fac verifier <引擎>              给项目建验收 skill（还没有时）
 fac accept <活名> <引擎> <作者工作树> [秒]   派另一家验收
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>   看过证据后开回执
@@ -107,5 +103,5 @@ fac version                      现在是哪版
 fac selfcheck                    改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。
-跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`。
-`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_CLOUD=off`、`FAC_MAX_REVIEWS`。
+跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_NO_DESIGN`。
+`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_CLOUD=off`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。

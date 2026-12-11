@@ -46,7 +46,24 @@ reviews() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>
 review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"; n="$(reviews "$k")"
   [ "${n:-0}" -ge "${FAC_MAX_REVIEWS:-2}" ] || return 0
   [ -n "${FAC_EXTRA_REVIEW:-}" ] && { skiplog 复审超轮 "$k" "$FAC_EXTRA_REVIEW"; return 0; }
-  die "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；同处又出问题就换层修（references/bug-fix.md）。确要再审：FAC_EXTRA_REVIEW=理由"; }
+  die "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，换一家把上一轮的复现重跑一遍，全过才合；同处又出问题就换层修（references/bug-fix.md）。确要再审：FAC_EXTRA_REVIEW=理由"; }
+# 一件活最新那份报告里最后写的“结论：×”；没跑完的不算
+verdict() { local o; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n "$o" ] && [ "$(cat "$o/rc" 2>/dev/null)" = 0 ] && grep -oE '结论：[^ ，。（*]+' "$o/stdout.txt" | tail -1 | sed 's/^结论：//'; }
+# 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
+goal_check() { local g h t="$SKD/assets/templates/goal.md" r; g="$(pfile goal.md)"; [ -f "$g" ] || { echo "还没有 $g，照 $t 写"; return 1; }
+  r="$(awk '/^## /{s=$0} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)[：:]/{print "没定："$0} /^<.*>$/{print "没填："s" "$0}' "$g"
+    grep '^## ' "$t" | while IFS= read -r h; do awk -v h="$h" '$0==h{p=1;next} /^## /{p=0} p&&NF{f=1} END{exit !f}' "$g" || echo "缺：$h"; done)"
+  [ -z "$r" ] || { echo "$r"; return 1; }; }
+# 新项目没说清目标不派作者；已经在干的老项目没写 goal.md 不拦
+goal_gate() { [ "$1" = 作者 ] || return 0; [ -f "$(pfile goal.md)" ] || ! grep -q '"role":"作者"' "$TALLY" 2>/dev/null || return 0
+  local r; r="$(goal_check)" && return 0
+  [ -n "${FAC_NO_GOAL:-}" ] && { skiplog 目标没说清 goal "$FAC_NO_GOAL"; return 0; }
+  die "目标还没说清（references/start.md 第一道审查）："$'\n'"$r"$'\n'"先做个样子给用户看：FAC_NO_GOAL=理由"; }
+# 任务书写了“方案审：<活名>”的，那件活说“可做”才派
+design_gate() { [ "$1" = 作者 ] || return 0; local d v; d="$(sed -n 's/^方案审：[[:space:]]*//p' "$FD/$2/brief.md" 2>/dev/null | head -1 | awk '{print $1}')"; case "$d" in ''|无*|'<'*) return 0;; esac
+  v="$(verdict "$d")"; [ "$v" = 可做 ] && return 0
+  [ -n "${FAC_NO_DESIGN:-}" ] && { skiplog 方案没过审 "$2" "$FAC_NO_DESIGN"; return 0; }
+  die "方案审 $d 的结论是：${v:-还没有}。“可做”才派（references/feature.md 第二道审查）"; }
 review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" >> "$FD/reviews.tsv"; return 0; }
 # 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
@@ -66,7 +83,7 @@ init)
   mkdir -p "$FD"; touch "$TALLY"
   grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null || grep -qxF '_tmp/' "$ROOT/.git/info/exclude" 2>/dev/null || echo '_tmp/' >> "$ROOT/.git/info/exclude"
   for c in git gh flock systemd-run; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
-  ne="$(engines | wc -l)"; echo "工人：$(engines | tr '\n' ' ')$([ "$ne" -ge 2 ] || echo '（少于两家，没法“换一家验收”。见 engines/README.md）')"
+  ne="$(engines | wc -l)"; echo "工人：$(engines | tr '\n' ' ')$([ "$ne" -ge 2 ] || echo '（少于两家，没法“换一家验收”。见 scripts/engines/README.md）')"
   R="$(pfile rules.md)"; echo "项目规矩：$([ -f "$R" ] && echo "$R" || echo "还没有，照 $SKD/assets/templates/project-rules.md 建 $R")"
   echo "备份远端 $BK：$(git -C "$ROOT" remote get-url "$BK" 2>/dev/null || echo 没有，跳过备份)"
   echo "提交署名：$(git config user.name) <$(git config user.email)>，不是项目负责人的名字就先改"
@@ -79,6 +96,7 @@ cap)
   echo "派一件新活前用 fac plan <活名> <引擎> <角色> 看放哪" ;;
 cloud)
   # 云端工人是可选的：把脚本放在 ~/.config/factory/ext/cloud.sh（子命令 status、run、wait、free），这里读进来执行
+  [ "${1:-}" = run ] && { goal_gate 作者; design_gate 作者 "${2:-}"; }
   [ -f "$CFG/ext/cloud.sh" ] || die "没配云端工人（$CFG/ext/cloud.sh）"; . "$CFG/ext/cloud.sh" ;;
 resources)
   # 开局资源探测：只查有没有、够不够，不打印凭据和账号
@@ -114,7 +132,7 @@ next)
   touch "$TALLY"
   # 这个角色派得最少的那家；一样多，看总数
   pick="$(engines | grep -vxF "${not:-／}" | while read -r g; do printf '%s %s %s\n' "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\",\"role\":\"$role\"" "$TALLY")" "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\"" "$TALLY")" "$g"; done | sort -n -k1,1 -k2,2 | head -1)"
-  [ -n "$pick" ] || die "没有可选的工人。装一家，或看 $SKD/references/engines.md"
+  [ -n "$pick" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
   read -r a b g <<<"$pick"; echo "$g   （$role 派过 $a 次，总共 $b 次）" ;;
 fits|plan)
   # 资源调度：先估这件活要多少（need），再盘手里有多少（have），再决定放哪（本机、远程打工机、云端位、排队）。
@@ -172,10 +190,10 @@ run)
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
   case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
-  review_gate "$role" "$wt" "$job"
+  goal_gate "$role"; design_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
   rf="$FD/running/$job-$eng"; mkdir -p "$FD/running"
   [ -f "$rf" ] && kill -0 "$(cut -f1 "$rf")" 2>/dev/null && die "同名活正在跑：$job（$eng）"
-  ep="$(engine "$eng")" || die "没有这家工人：$eng。可用：$(engines | tr "\n" " ")。怎么加见 $SKD/references/engines.md"
+  ep="$(engine "$eng")" || die "没有这家工人：$eng。可用：$(engines | tr "\n" " ")。怎么加见 $SKD/scripts/engines/README.md"
   # 有沙箱的工人只看得到自己的工作树：任务书点名的外部路径，派之前就提醒
   for p in $(grep -oE '/home/[A-Za-z0-9_./-]+' "$b" | sort -u); do case "$p" in "$wt"*|"$ROOT"*|"$FD"*) ;; *) [ -e "$p" ] && echo "提醒：任务书里的 $p 在工作树外，沙箱里可能看不到，拷进 _ref/ 再派" >&2;; esac; done
   grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
@@ -233,6 +251,16 @@ hold)
     --done) [ -n "${3:-}" ] || die "写清怎么兑现的"; [ -f "$hf" ] || die "没有挂着的条件"; skiplog 条件已兑现 "$(basename "$hf")" "$3：$(tr '\n' ' ' < "$hf")"; rm -f "$hf"; echo "已解除" ;;
     *) echo "$2" >> "$hf"; echo "已挂：$2" ;;
   esac ;;
+goal) goal_check && echo "目标写清楚了" ;;
+repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" ;;
+ready)
+  # 发版放行：体检过、另派的外人审说“可发”、看的就是现在这个提交
+  sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
+  "$0" repo || die "体检没过，“必须”的改完再来"
+  [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 $sha），说“可发”后跑 fac ready <活名>"
+  grep -q "$sha" "$FD/$job/brief.run.md" 2>/dev/null || die "$job 审的不是现在这个提交（$sha），要重审"
+  v="$(verdict "$job")"; [ "$v" = 可发 ] || die "外人审的结论是：${v:-还没有}，不放行"
+  printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" >> "$FD/ready.tsv"; echo "放行：$sha" ;;
 verifier)
   # 给项目建验收 skill：派一个工人照通用守则建。建好后当普通改动验收、合并。
   eng="${1:?引擎}"; job=verifier; w="$ROOT/_tmp/wt-$job"; [ -d "$w" ] || "$0" wt "$job" || die "建不出工作树"

@@ -3,6 +3,8 @@
 工作目录是 _tmp/wt-<名字>（分支 factory/<名字>，基于 origin/main）。先读仓库 AGENTS.md 和 <相关文档>。
 约定：_tmp/factory/<设计目录>/contract.frozen.md（全文读，以它为准）。
 
+方案审：<活名；没有难回头的决定写“无”>
+
 ## 起因
 <用户原话逐字，加现场：什么情况下出了什么问题>
 
