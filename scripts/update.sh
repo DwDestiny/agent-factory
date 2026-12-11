@@ -36,7 +36,7 @@ notice() { # 一天最多联网一次，连不上就算了
   new="$(cat "$c")"; [ -n "$new" ] && newer "$new" "$VER" || return 0
   if [ "${FAC_AUTO_UPDATE:-$(conf FAC_AUTO_UPDATE)}" = on ] && ! copied && ! busy; then update
   else echo "工厂有新版 $new（现在 $VER）。告诉用户，点头后跑 $(copied && echo "$SKU" || echo fac update)"; fi; }
-busy() { local p; for p in "$CFG"/running/*; do [ -f "$p" ] || continue; kill -0 "${p##*/}" 2>/dev/null && return 0; rm -f "$p"; done
+busy() { local p; for p in "$CFG"/running/*; do [ -f "$p" ] || continue; ps -p "${p##*/}" -o args= 2>/dev/null | grep -q 'fac run ' && return 0; rm -f "$p"; done
   [ -n "$(systemctl --user list-units --type=scope --state=running --no-legend 'fac-*' 2>/dev/null)" ]; }
 devnotice() { local b t; b="$(git -C "$HERE" tag -l 'v*' 2>/dev/null | sed 's/^v//' | order | tail -1)"; case "$b" in *-beta.*) ;; *) return 0;; esac
   t="$(git -C "$HERE" log -1 --format=%ct "v$b")"; [ $(( $(date +%s) - t )) -lt 259200 ] || echo "工厂测试版 $b 已经用满 3 天，提醒用户可以转正式版"; }
