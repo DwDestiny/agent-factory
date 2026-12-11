@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Input: <秒数> <命令…>。Output: 命令的退出码；超时 124。Pos: macOS 没有 timeout，fac 才把本目录放进 PATH，工人脚本照写 timeout 就行。
-和 GNU timeout 一样，超时或被停时把命令起的一整组进程都停掉。"""
+超时或被停时把命令起的一整组进程都停掉。"""
 import os, signal, subprocess, sys
 try: p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+except PermissionError as e: print(e, file=sys.stderr); sys.exit(126)
 except OSError as e: print(e, file=sys.stderr); sys.exit(127)
 def kill(sig):
     try: os.killpg(p.pid, sig)
