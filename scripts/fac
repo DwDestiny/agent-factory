@@ -230,9 +230,9 @@ run)
   done
   unit="fac-$(echo "$job" | tr -c 'A-Za-z0-9_-' '-')-$$"
   w=("$ep" "$wt" "$full" "$out" "$tmo"); rm -f "$out/rc"
-  t0=$(date +%s)
+  t0=$(date +%s); git -C "$wt" rev-parse HEAD > "$FD/$job/head"
   # 隔一会儿记一次工人走到哪，被掐断后才说得出它最后什么时候动过手
-  ( while sleep "${FAC_STEP_POLL:-30}"; do s="$(steps $$ "$out")" && [ -n "$s" ] && echo "$s" > "$out/steps"; done ) </dev/null >/dev/null 2>&1 & sp=$!
+  ( while sleep "${FAC_STEP_POLL:-30}"; do kill -0 $$ || break; s="$(steps $$ "$out")" && [ -n "$s" ] && echo "$s" > "$out/steps"; done ) </dev/null >/dev/null 2>&1 & sp=$!
   trap 'kill $sp 2>/dev/null; rm -f "$rf"' EXIT
   if systemd-run --user --scope --quiet -- true 2>/dev/null; then
   # 工人关进一个资源组：合起来最多用七成 CPU 和内存
@@ -251,12 +251,12 @@ run)
   fi
   if git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
   echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; tail -c 3000 "$out/stdout.txt" 2>/dev/null
-  [ -s "$nd/notes.md" ] && cp "$nd/notes.md" "$out/notes.md"
+  [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
     last=$( { cut -d' ' -f2 "$out/steps"; stat -c %Y "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
     echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(date -d @"$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
-    echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，把下面记下的写进任务书。"
+    echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，$([ "$role" = 作者 ] && echo "写清做到哪（提交和改动都还在工作树里）" || echo "把下面记下的写进任务书")。"
   else echo; echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && tail -c 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
   if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; tail -c 3000 "$out/notes.md"; fi
   exit $rc ;;
@@ -286,7 +286,7 @@ ready)
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
   [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 $sha），判 YES 后跑 fac ready <活名>"
-  grep -q "$sha" "$FD/$job/brief.run.md" 2>/dev/null || die "$job 审的不是现在这个提交（$sha），要重审"
+  grep -qs "$sha" "$FD/$job/head" "$FD/$job/brief.run.md" || die "$job 审的不是现在这个提交（$sha），要重审"
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" >> "$FD/ready.tsv"; echo "放行：$sha" ;;
 verifier)
