@@ -4,7 +4,7 @@ set -u
 URL="https://github.com/DwDestiny/agent-factory.git"
 main() {
   HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; CFG="$(printf %s "${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}")"
-  export GIT_TERMINAL_PROMPT=0
+  export GIT_TERMINAL_PROMPT=0; command -v timeout >/dev/null 2>&1 || export PATH="$HERE/scripts/compat:$PATH"
   VER="$(ver)"; CH="${FAC_CHANNEL:-$(conf FAC_CHANNEL)}"; [ "$CH" = beta ] || CH=stable
   case "${1:-version}" in
   version) echo "${VER}（$([ "$CH" = beta ] && echo 测试版 || echo 正式版)通道）" ;;
@@ -22,13 +22,7 @@ setch() { case "$1" in stable|beta) ;; *) echo "通道只有 stable（正式版�
 # 从小到大排：0.6.0-beta.2 小于 0.6.0
 order() { sed 's/-beta/~beta/' | sort -V | sed 's/~beta/-beta/'; }
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | order | tail -1)" = "$1" ]; }
-run_tmo() { local t="$1"; shift
-  if command -v timeout >/dev/null 2>&1; then timeout "$t" "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$t" "$@"
-  else python3 -c 'import subprocess,sys
-try: sys.exit(subprocess.call(sys.argv[2:], timeout=float(sys.argv[1])))
-except subprocess.TimeoutExpired: sys.exit(124)' "$t" "$@"; fi; }
-latest() { run_tmo "${1:-30}" git ls-remote --tags --refs "$(copied && echo "$URL" || git -C "$HERE" remote get-url origin)" 2>/dev/null | sed 's#.*refs/tags/v##' | grep -E "^[0-9]+\.[0-9]+\.[0-9]+$([ "$CH" = beta ] && echo '(-beta\.[0-9]+)?')\$" | order | tail -1; }
+latest() { timeout "${1:-30}" git ls-remote --tags --refs "$(copied && echo "$URL" || git -C "$HERE" remote get-url origin)" 2>/dev/null | sed 's#.*refs/tags/v##' | grep -E "^[0-9]+\.[0-9]+\.[0-9]+$([ "$CH" = beta ] && echo '(-beta\.[0-9]+)?')\$" | order | tail -1; }
 # 开发用的检出：自己用 git 管，不自动切版本
 dev() { [ "$(conf FAC_DEV)" = on ]; }
 # 用 npx skills add 装的：只有文件，没有 git，由那个工具更新
@@ -41,7 +35,7 @@ notice() { # 一天最多联网一次，连不上就算了
   [ -n "$(find "$c" -mmin -1440 2>/dev/null)" ] || latest 8 > "$c"
   new="$(cat "$c")"; [ -n "$new" ] && newer "$new" "$VER" || return 0
   if [ "${FAC_AUTO_UPDATE:-$(conf FAC_AUTO_UPDATE)}" = on ] && ! copied && ! busy; then update
-  else echo "工厂有新版 $new（现在 $VER）。告诉用户，点头后跑 $(copied && echo "$SKU" || echo fac update)"; fi; }
+  else echo "工厂有新版 ${new}（现在 ${VER}）。告诉用户，点头后跑 $(copied && echo "$SKU" || echo fac update)"; fi; }
 busy() { local p; for p in "$CFG"/running/*; do [ -f "$p" ] || continue; ps -p "${p##*/}" -o args= 2>/dev/null | grep -q 'fac run ' && return 0; rm -f "$p"; done
   [ -n "$(systemctl --user list-units --type=scope --state=running --no-legend 'fac-*' 2>/dev/null)" ]; }
 devnotice() { local b t; b="$(git -C "$HERE" tag -l 'v*' 2>/dev/null | sed 's/^v//' | order | tail -1)"; case "$b" in *-beta.*) ;; *) return 0;; esac

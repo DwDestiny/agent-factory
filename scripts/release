@@ -11,7 +11,7 @@ br="$(git branch --show-current)"; case "$br" in beta|hotfix) ;; *) die "要在 
 [ -z "$(git status --porcelain)" ] || die "有没提交的东西"
 git fetch -q --tags origin; [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$br")" ] || die "和远端 $br 不一致，先推"
 [ -z "$(git tag -l "v$v")" ] || die "v$v 已经发过，先改版本号"
-notes="$(awk -v v="## $v" 'index($0,v" ")==1||$0==v{p=1;next} /^## /{p=0} p' CHANGELOG.md)"; [ -n "$(echo "$notes" | tr -d '[:space:]')" ] || die "CHANGELOG.md 里没有“## $v”这一节"
+notes="$(awk -v v="## $v" 'index($0,v" ")==1||$0==v{p=1;next} /^## /{p=0} p' CHANGELOG.md)"; [ -n "$(echo "$notes" | tr -d '[:space:]')" ] || die "CHANGELOG.md 里没有“## ${v}”这一节"
 # README 跟着版本走：上一版之后动了功能，中英文 README 都要改过；真没有用户看得见的变化，写 README_OK=理由
 last="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
 if [ -n "$last" ]; then ch="$(git diff --name-only "$last" HEAD)"

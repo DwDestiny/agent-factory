@@ -3,6 +3,7 @@
 set -u
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 SKD="$(dirname "$HERE")"   # skill 根目录
+command -v timeout >/dev/null 2>&1 || export PATH="$HERE/compat:$PATH"   # macOS 没有 timeout
 ROOT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')"
 case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh";;
@@ -57,9 +58,9 @@ verdict() { local o l; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n 
   l="$(grep -e 结论： -e 结论: "$o/stdout.txt" | tail -1 | tr -d '*# \r' | sed 's/。$//')"; case "$l" in 结论：YES|结论:YES) echo YES;; 结论：NO|结论:NO) echo NO;; '') ;; *) echo 判不了;; esac; }
 # 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
 goal_check() { local g h t="$SKD/assets/templates/goal.md" r; g="$(pfile goal.md)"; [ -f "$g" ] || { echo "还没有 ${g}，照 $t 写"; return 1; }
-  r="$(awk '/^## /{s=$0} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)[：:]/{print "没定："$0} /^<.*>$/{print "没填："s" "$0}' "$g"
-    grep '^## ' "$t" | while IFS= read -r h; do awk -v h="$h" '$0==h{p=1;next} /^## /{p=0} p&&NF{f=1} END{exit !f}' "$g" || echo "缺：$h"; done)"
-  [ -z "$r" ] || { echo "$r"; return 1; }; }
+  r="$(LC_ALL=C awk '/^## /{s=$0} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)(：|:)/{print "没定："$0} /^<.*>$/{print "没填："s" "$0}' "$g"
+    grep '^## ' "$t" | while IFS= read -r h; do LC_ALL=C awk -v h="$h" '$0==h{p=1;next} /^## /{p=0} p&&NF{f=1} END{exit !f}' "$g" || echo "缺：$h"; done)"
+  [ -z "$r" ] || { echo "$r"; return 1; }; }   # LC_ALL=C：macOS 26 的 awk 按语言比较，会把不同的中文标题当成一样
 # 新项目没说清目标不派作者；已经在干的老项目没写 goal.md 不拦；靠写理由放行过的不算老项目
 goal_gate() { [ "$1" = 作者 ] || return 0; [ -f "$(pfile goal.md)" ] || ! grep -q '"role":"作者"' "$TALLY" 2>/dev/null || grep -q 目标没说清 "$FD/bypass.tsv" 2>/dev/null || return 0
   local r; r="$(goal_check)" && return 0
@@ -113,14 +114,8 @@ try_flock9() {
 try: fcntl.flock(9, fcntl.LOCK_EX|fcntl.LOCK_NB)
 except BlockingIOError: sys.exit(1)'; fi; }
 hash12() { if command -v sha1sum >/dev/null 2>&1; then sha1sum; else shasum; fi | cut -c1-12; }
-run_tmo() { local t="$1"; shift
-  if command -v timeout >/dev/null 2>&1; then timeout "$t" "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$t" "$@"
-  else python3 -c 'import subprocess,sys
-try: sys.exit(subprocess.call(sys.argv[2:], timeout=float(sys.argv[1])))
-except subprocess.TimeoutExpired: sys.exit(124)' "$t" "$@"; fi; }
 # 有的工人干完才一次写出报告，光看文件像卡死。ext/pulse-<引擎> <进程号> 可选：输出“<干到第几步> <最后一步的时间戳>”，只读它自己的日志
-steps() { local x="$CFG/ext/pulse-${2##*/out-}"; [ -x "$x" ] && run_tmo 20 "$x" "$1" 2>/dev/null; }
+steps() { local x="$CFG/ext/pulse-${2##*/out-}"; [ -x "$x" ] && timeout 20 "$x" "$1" 2>/dev/null; }
 # 一件活的动静：提交、没提交的改动、输出文件大小、走了几步，合成一个指纹。最后一步的时间不算：工人卡住重试时也会变
 pulse() { { git -C "$1" rev-parse HEAD; (cd "$1" && git ls-files -mo --exclude-standard -z | stat_ms); find "$2" "$1/_tmp/notes" -type f ! -name steps -print0 | stat_s; steps "$3" "$2" | cut -d' ' -f1; } 2>/dev/null | hash12; }
 
@@ -132,7 +127,7 @@ case "$cmd" in
 init)
   mkdir -p "$FD" && touch "$TALLY" || die "建不了 ${FD}，看看有没有写权限"
   grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null || grep -qxF '_tmp/' "$ROOT/.git/info/exclude" 2>/dev/null || echo '_tmp/' >> "$ROOT/.git/info/exclude"
-  for c in git gh flock systemd-run; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
+  for c in git gh python3; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
   ne="$(engines | wc -l | tr -d ' ')"; echo "工人：$(engines | tr '\n' ' ')$([ "$ne" -ge 2 ] || echo '（少于两家，没法“换一家验收”。见 scripts/engines/README.md）')"
   R="$(pfile rules.md)"; echo "项目规矩：$([ -f "$R" ] && echo "$R" || echo "还没有，照 $SKD/assets/templates/project-rules.md 建 $R")"
   echo "备份远端 ${BK}：$(git -C "$ROOT" remote get-url "$BK" 2>/dev/null || echo 没有，跳过备份)"
@@ -210,7 +205,7 @@ fits|plan)
       read -r mt ma <<<"$(mem_gb)"
       awk -v n="$n" -v p="${pct:-0}" -v mt="$mt" -v ma="$ma" 'BEGIN{printf "%.1f %.1f", n*0.7 - n*p/100.0, ma - mt*0.3}'
     fi; }
-  freehost() { run_tmo 15 ssh -o BatchMode=yes -o ConnectTimeout=6 "$1" 'n=$(nproc); l=$(cut -d" " -f1 /proc/loadavg); ma=$(awk "/MemAvailable/{print \$2}" /proc/meminfo); awk -v n=$n -v l=$l -v ma=$ma "BEGIN{printf \"%.1f %.1f\", n*0.85-l, ma/1048576-0.3}"' 2>/dev/null; }
+  freehost() { timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=6 "$1" 'n=$(nproc); l=$(cut -d" " -f1 /proc/loadavg); ma=$(awk "/MemAvailable/{print \$2}" /proc/meminfo); awk -v n=$n -v l=$l -v ma=$ma "BEGIN{printf \"%.1f %.1f\", n*0.85-l, ma/1048576-0.3}"' 2>/dev/null; }
   ge() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>=b+0)}'; }
   if [ "$cmd" = fits ]; then
     where="${1:-local}"; job="${2:?活名}"; read c m <<<"$(need "${3:-作者}" "$job")"
@@ -307,8 +302,8 @@ run)
   [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
-    last=$( { cut -d' ' -f2 "$out/steps"; stat -c %Y "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
-    echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(date -d @"$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
+    last=$( { cut -d' ' -f2 "$out/steps"; [ -e "$out/notes.md" ] && mtime "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
+    echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(fmt_epoch "$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
     echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，$([ "$role" = 作者 ] && echo "写清做到哪（提交和改动都还在工作树里）" || { [ -s "$out/notes.md" ] && echo "把下面记下的写进任务书" || echo "这次一条也没记下"; })。"
   else echo; echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && tail -c 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
   if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; tail -c 3000 "$out/notes.md"; fi
@@ -338,9 +333,9 @@ ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
-  [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 $sha），判 YES 后跑 fac ready <活名>"
+  [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 ${sha}），判 YES 后跑 fac ready <活名>"
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
-  [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（$sha），要重审"
+  [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" >> "$FD/ready.tsv"; echo "放行：$sha" ;;
 verifier)

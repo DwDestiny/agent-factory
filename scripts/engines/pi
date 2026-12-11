@@ -2,14 +2,8 @@
 # Pi Coding Agent 当工人。参数：工作树 任务书 输出目录 限时秒数。约定见 README.md。
 set -u
 cd "$1" || exit 2; mkdir -p "$3"
-run_tmo() { local t="$1"; shift
-  if command -v timeout >/dev/null 2>&1; then timeout "$t" "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$t" "$@"
-  else python3 -c 'import subprocess,sys
-try: sys.exit(subprocess.call(sys.argv[2:], timeout=float(sys.argv[1])))
-except subprocess.TimeoutExpired: sys.exit(124)' "$t" "$@"; fi; }
 args=(-p --no-session)
 [ -n "${FAC_PI_PROVIDER:-}" ] && args+=(--provider "$FAC_PI_PROVIDER")
 [ -n "${FAC_PI_MODEL:-}" ] && args+=(--model "$FAC_PI_MODEL")
 [ -n "${FAC_PI_THINKING:-}" ] && args+=(--thinking "$FAC_PI_THINKING")
-run_tmo "$4" pi "${args[@]}" < "$2" > "$3/stdout.txt" 2> "$3/stderr.txt"
+timeout "$4" pi "${args[@]}" < "$2" > "$3/stdout.txt" 2> "$3/stderr.txt"

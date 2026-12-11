@@ -12,7 +12,7 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 脚本要做到四件事：
 1. 在工作树里干活，读任务书，干完自己退出，不等人回答。
 2. 最后的报告写进 `<输出目录>/stdout.txt`，出错信息写进 `<输出目录>/stderr.txt`。
-3. 超过限时就停。
+3. 超过限时就停。照写 `timeout` 就行，macOS 上没有这个命令，`fac` 会补上。
 4. 成功退出 0，失败退出别的数。
 
 ## 随带的
@@ -20,8 +20,8 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 |---|---|---|
 | `claude` | Claude Code 的 `claude -p` | 实测过 |
 | `devin` | Devin CLI 的 `devin -p` | 实测过 |
-| `pi` | Pi Coding Agent 的 `pi -p` | 实测过（macOS） |
-| `zcode` | ZCode CLI 的 `zcode -p` | 实测过（macOS） |
+| `pi` | Pi Coding Agent 的 `pi -p`，要 Node.js 22.19 以上；指定 `FAC_PI_PROVIDER` 时要同时写 `FAC_PI_MODEL` | 贡献者在 macOS 上实测过 |
+| `zcode` | ZCode CLI 的 `zcode -p` | 贡献者在 macOS 上实测过 |
 | `codex` | Codex CLI 的 `codex exec` | **照文档写的，没实测** |
 
 装了对应命令的自动算在内。只想用其中几家，在 `~/.config/factory/config` 写 `FAC_ENGINES=claude devin`。

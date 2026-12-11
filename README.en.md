@@ -115,7 +115,7 @@ That last question is the valuable part. Passing tests would never tell you that
 To be upfront: **this version is brand new, and we have no before-and-after data yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 98 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 105 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -139,7 +139,7 @@ To be upfront: **this version is brand new, and we have no before-and-after data
 |---|---|
 | Linux / macOS | Windows isn't supported yet |
 | [Claude Code](https://claude.com/claude-code) | Acts as the lead |
-| One more AI coding tool | [Devin CLI](https://devin.ai) and ZCode CLI are tested; Codex CLI is not. It installs without one, but then nothing can cross-check the work |
+| One more AI coding tool | [Devin CLI](https://devin.ai), ZCode CLI and [Pi](https://pi.dev) (needs Node.js 22.19+) are tested; Codex CLI is not. It installs without one, but then nothing can cross-check the work |
 | Git 2.39+, Node.js 18+, Python 3 | |
 | `gh`, signed in | Only for projects on GitHub |
 
@@ -251,7 +251,8 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 
 ## Current limits
 
-- Tested on Linux and macOS. Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use.
+- macOS support is new. The self-check runs on macOS every time; real jobs have only been run by a contributor on their own Mac.
+- Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
 - Claude Code is the only lead we've tried.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.
