@@ -12,7 +12,7 @@
 
 It builds on [pstack](https://github.com/cursor/plugins/tree/main/pstack) by [Lauren Tan (@poteto)](https://x.com/poteto): **make one task trustworthy before you run many in parallel.**
 
-[Watch it say no](#watch-it-say-no) · [Is it for you?](#is-it-for-you) · [Get started](#get-started) · [What we learned from pstack](#what-we-learned-from-pstack)
+[Watch it say no](#watch-it-say-no) · [Is it for you?](#is-it-for-you) · [Get started](#get-started) · [Updates](#updates) · [What we learned from pstack](#what-we-learned-from-pstack)
 
 > [!NOTE]
 > The skill's instructions and `fac` output are in Chinese. You can talk to Claude in English.
@@ -98,7 +98,7 @@ That last question is the valuable part. Passing tests would never tell you that
 
 ## Get started
 
-**You need** Linux, [Claude Code](https://claude.com/claude-code), Git 2.39 or later, and one more AI coding tool. [Devin CLI](https://devin.ai) is tested; Codex CLI is not. If your project is on GitHub, install `gh` and sign in.
+**You need** Linux, [Claude Code](https://claude.com/claude-code), Git 2.39 or later, Node.js 18 or later, Python 3, and one more AI coding tool. [Devin CLI](https://devin.ai) is tested; Codex CLI is not. If your project is on GitHub, install `gh` and sign in.
 
 > [!WARNING]
 > **Workers run commands without asking you.** Use a machine or container with nothing important on it, and try a small project first.
@@ -106,8 +106,7 @@ That last question is the valuable part. Passing tests would never tell you that
 **Step 1. Install it**
 
 ```bash
-git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
-~/.claude/skills/factory/fac selfcheck    # "全过" on the last line means all passed
+npx github:DwDestiny/agent-factory#stable
 ```
 
 **Step 2. Open Claude Code in your project and type:**
@@ -146,6 +145,25 @@ Adding another AI tool takes one small script: see [engines/README.md](engines/R
 
 </details>
 
+## Updates
+
+It looks for a new version once a day, tells you, and updates when you say yes. Or do it yourself:
+
+```bash
+~/.claude/skills/factory/fac update
+```
+
+If the new version won't start, it rolls back. Files you've edited are never overwritten.
+
+| To get | Do this |
+|---|---|
+| Stable releases (default) | `fac update stable` |
+| New features early | `fac update beta` |
+| Updates without being asked | Add `FAC_AUTO_UPDATE=on` to `~/.config/factory/config` |
+| No update checks | Add `FAC_UPDATE_CHECK=off` to the same file |
+
+See [CHANGELOG.md](CHANGELOG.md) (in Chinese) for what's new.
+
 ## Never the same hole three times
 
 <img src="assets/climb-en.webp" alt="Staircase: same mistake twice, move it up a step. Reminder, test, auto-block, can't happen." width="100%">
@@ -156,10 +174,10 @@ The skill follows its own rule. A lesson gets in only if it still holds with the
 
 ## Does it work?
 
-To be upfront: **this version is brand new, and we have no before-and-after data yet.** Since 3.2, every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
+To be upfront: **this version is brand new, and we have no before-and-after data yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 62 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 70 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## What we learned from pstack

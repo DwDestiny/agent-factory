@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Input: 无，或 --now <理由>。Output: 打标签、发 GitHub Release；正式版顺便把 stable 分支推到这里。Pos: 维护者发版用，版本号从 SKILL.md 取。
+# 0.6.0-beta.1 这种是测试版；0.6.0 是正式版，要先有同号测试版、满 3 天、之后没改过功能。--now 跳过这一条，理由写进发版说明。
+set -eu
+cd "$(dirname "$(readlink -f "$0")")/.."; die() { echo "$*" >&2; exit 1; }
+v="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' SKILL.md | head -1)"; why=""
+[ "${1:-}" = --now ] && why="${2:?--now 后面写理由}"
+echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "版本号不对：$v"
+[ "$(git branch --show-current)" = main ] || die "要在 main 上发"
+[ -z "$(git status --porcelain)" ] || die "有没提交的东西"
+git fetch -q --tags origin; [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "和远端 main 不一致，先推"
+[ -z "$(git tag -l "v$v")" ] || die "v$v 已经发过，先改版本号"
+notes="$(awk -v v="## $v" 'index($0,v" ")==1||$0==v{p=1;next} /^## /{p=0} p' CHANGELOG.md)"; [ -n "$(echo "$notes" | tr -d '[:space:]')" ] || die "CHANGELOG.md 里没有“## $v”这一节"
+ci="$(gh run list -c "$(git rev-parse HEAD)" -w check -L 1 --json conclusion -q '.[0].conclusion')"; [ "$ci" = success ] || die "这个提交的 CI 还没绿（${ci:-没跑}）"
+case "$v" in
+*-beta.*) pre=--prerelease ;;
+*) pre=--latest
+  if [ -z "$why" ]; then
+    b="$(git tag -l "v$v-beta.*" | sort -V | tail -1)"; [ -n "$b" ] || die "没发过 $v 的测试版。先发测试版，或 --now <理由>"
+    [ $(( $(date +%s) - $(git log -1 --format=%ct "$b") )) -ge 259200 ] || die "$b 还没用满 3 天"
+    d="$(git diff --name-only "$b" HEAD | grep -vxE 'SKILL\.md|package\.json|CHANGELOG\.md|README(\.en)?\.md' || true)"; [ -z "$d" ] || die "$b 之后又改了功能，先发新的测试版："$'\n'"$d"
+    d="$(git diff "$b" HEAD -- SKILL.md package.json | grep -E '^[+-][^+-]' | grep -vE '^[+-](> [0-9]|  "version")' || true)"; [ -z "$d" ] || die "$b 之后又改了 SKILL.md，先发新的测试版"
+  else notes="$notes"$'\n\n'"没走测试期：$why"; fi ;;
+esac
+git tag -a "v$v" -m "v$v"
+if [ "$pre" = --latest ]; then git push -q --atomic origin "v$v" "HEAD:refs/heads/stable"; else git push -q origin "v$v"; fi
+gh release create "v$v" --verify-tag --title "v$v" --notes "$notes" $pre

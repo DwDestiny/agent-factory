@@ -12,7 +12,7 @@
 
 它学的是[土豆姐](https://x.com/poteto)（Lauren Tan，@poteto）的 [pstack](https://github.com/cursor/plugins/tree/main/pstack)：**先让一件活可信，再让很多件活并行。**
 
-[看它拦一次](#看它拦一次) · [适合谁](#适合谁) · [装上就用](#装上就用) · [向土豆姐学了什么](#向土豆姐学了什么)
+[看它拦一次](#看它拦一次) · [适合谁](#适合谁) · [装上就用](#装上就用) · [更新](#更新) · [向土豆姐学了什么](#向土豆姐学了什么)
 
 ## 你是不是也遇到过
 
@@ -90,7 +90,7 @@ $ fac accept split-acc claude wt-split
 
 ## 装上就用
 
-**你需要**：Linux、[Claude Code](https://claude.com/claude-code)、Git 2.39 以上，再加一家 AI 编程工具（[Devin CLI](https://devin.ai) 实测过，Codex CLI 没实测）。项目在 GitHub 上的话，装好并登录 `gh`。
+**你需要**：Linux、[Claude Code](https://claude.com/claude-code)、Git 2.39 以上、Node.js 18 以上、Python 3，再加一家 AI 编程工具（[Devin CLI](https://devin.ai) 实测过，Codex CLI 没实测）。项目在 GitHub 上的话，装好并登录 `gh`。
 
 > [!WARNING]
 > **工人会自己执行命令，不再问你**。请在没有重要东西的机器或容器里用，先拿小项目试。
@@ -98,8 +98,7 @@ $ fac accept split-acc claude wt-split
 **第一步，安装**
 
 ```bash
-git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
-~/.claude/skills/factory/fac selfcheck    # 最后一行写“全过”就好了
+npx github:DwDestiny/agent-factory#stable
 ```
 
 **第二步，在你的项目里打开 Claude Code，说：**
@@ -138,6 +137,25 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 
 </details>
 
+## 更新
+
+有新版它会自己发现（每天查一次），告诉你，你点头就更新。也可以自己来：
+
+```bash
+~/.claude/skills/factory/fac update
+```
+
+新版装上跑不起来，会自动退回旧版。你自己改过的文件，它不会覆盖。
+
+| 想要 | 怎么做 |
+|---|---|
+| 稳的（默认） | `fac update stable` |
+| 先试新功能 | `fac update beta` |
+| 有新版直接更新，不用问 | 在 `~/.config/factory/config` 加一行 `FAC_AUTO_UPDATE=on` |
+| 别查新版 | 同一个文件加 `FAC_UPDATE_CHECK=off` |
+
+每一版改了什么，看 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 同一个坑，不踩第三次
 
 <img src="assets/climb.webp" alt="台阶：同样的错犯第二次，就往上搬一级。写成提醒、写成测试、自动拦住、错不了" width="100%">
@@ -148,10 +166,10 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 
 ## 效果怎么样
 
-先说实话：**新版刚写好，还没有“用前用后”的对比数据**。从 3.2 版起，每次派工和合并都会记下版本，`fac stats` 能直接比，攒够了就放上来。现在能拿出来的是这些：
+先说实话：**新版刚写好，还没有“用前用后”的对比数据**。每次派工和合并都会记下版本，`fac stats` 能直接比，攒够了就放上来。现在能拿出来的是这些：
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，62 项全过，每次改动都自动重跑。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，70 项全过，每次改动都自动重跑。
 - **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 向土豆姐学了什么

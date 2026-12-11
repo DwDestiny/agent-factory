@@ -275,7 +275,7 @@ def stats(fd):
     per = lambda a, b: f"{a / b:.1f}" if b else "-"
     pct = lambda a, b: f"{a * 100 // b}%({a}/{b})" if b else "-"
     print("版本\t派工\t没跑成\t合并\t每件写几遍\t每件审几轮\t每件绕闸\t验收一次过\t过程打分过")
-    for v in sorted(V, key=lambda v: [-1] if v == NO else [int(x) for x in re.findall(r"\d+", v)]):
+    for v in V:   # 按先后出现的顺序
         x = V[v]
         print("\t".join([v, str(x["run"]), pct(x["fail"], x["run"]), str(x["land"]), per(x["au"], x["land"]), per(x["rev"], x["land"]), per(x["byp"], x["land"]), pct(x["ok"], x["acc"]), pct(x["gok"], x["g"])]))
     small = [v for v in V if v != NO and V[v]["land"] < 10]

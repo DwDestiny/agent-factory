@@ -3,7 +3,10 @@
 set -u
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 ROOT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')"
-case "${1:-help}" in selfcheck) exec bash "$HERE/tests/check.sh";; help|-h|--help) sed -n '/^## 命令/,$p' "$HERE/SKILL.md"; exit 0;; esac
+case "${1:-help}" in
+selfcheck) exec bash "$HERE/tests/check.sh";;
+update|version) exec bash "$HERE/update.sh" "$@";;
+help|-h|--help) sed -n '/^## 命令/,$p' "$HERE/SKILL.md"; exit 0;; esac
 [ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置 .factory/config：每行 KEY=VALUE，只认 FAC_ 开头的键；命令行上给的环境变量优先。按文本读，不当脚本执行。
@@ -15,7 +18,7 @@ if [ -f "$CFG/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi
 BASE="${FAC_BASE:-main}"
 # 本 skill 的版本，跟着每条派工、合并记录走，fac stats 按它分组
-VER="$(sed -n 's/^> \([0-9.]*\) .*/\1/p' "$HERE/SKILL.md" | head -1)"
+VER="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$HERE/SKILL.md" | head -1)"
 # 工人接口：engines/<名字> <工作树> <任务书> <输出目录> <限时秒数>。先找 ~/.config/factory/engines，再找本 skill 的 engines。
 engine() { local d; for d in "$CFG/engines" "$HERE/engines"; do [ -x "$d/$1" ] && { echo "$d/$1"; return 0; }; done; return 1; }
 engines() { local f; [ -n "${FAC_ENGINES:-}" ] && { echo "$FAC_ENGINES" | tr ', ' '\n\n' | sed '/^$/d'; return; }
@@ -347,6 +350,7 @@ health)
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; read -r sn st <<<"$(steps "$pid" "$out")"; echo "在跑：$job（$role）$(( ($(date +%s)-t0)/60 )) 分钟${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"; done
   [ "${FAC_CLOUD:-on}" != off ] && "$0" cloud status 2>/dev/null | grep 空闲
   [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(awk -F'\t' -v d="$(date -u -d '1 day ago' +%FT%TZ)" '$1>d && $2!="条件已兑现"' "$FD/bypass.tsv" | wc -l) 次（同一道闸常被绕，是闸的设计有问题，改闸）"
+  bash "$HERE/update.sh" notice
   exit $bad ;;
 watch)
   # 看门：放后台跑，有活没动静或云端该取没取就退出并说明，退出即提醒主幕僚。fac watch [没动静几分钟=20] [最多看几分钟=240]

@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+// Input: --beta（可选）。Output: 把 skill 装进 ~/.claude/skills/factory。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
+const REPO = process.env.FACTORY_REPO || "https://github.com/DwDestiny/agent-factory.git";
+const beta = process.argv.includes("--beta");
+const dest = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "skills", "factory");
+const die = (m) => { console.error(m); process.exit(1); };
+const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+
+if (process.platform !== "linux") die("目前只支持 Linux。 Linux only for now.");
+for (const c of ["git", "bash", "python3"]) if (spawnSync(c, ["--version"], { stdio: "ignore" }).error) die("缺 " + c + "，先装上。 Please install " + c + " first.");
+
+if (existsSync(dest)) {
+  const up = join(dest, "update.sh");
+  if (!existsSync(up)) die(dest + " 已经有东西了，没有动它。先挪开再装。 Already exists and was left untouched; move it away first.");
+  console.log("已经装过，检查更新…… Already installed, checking for updates…");
+  process.exit(spawnSync("bash", [up, "update", ...(beta ? ["beta"] : [])], { stdio: "inherit" }).status ?? 1);
+}
+
+let refs = "";
+try { refs = execFileSync("git", ["ls-remote", "--tags", "--refs", REPO], { encoding: "utf8", env, timeout: 30000 }); }
+catch { die("连不上 " + REPO + "。 Cannot reach the repository."); }
+// 0.6.0-beta.2 小于 0.6.0
+const key = (t) => { const m = t.match(/^v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/); return m && [+m[1], +m[2], +m[3], m[4] === undefined ? Infinity : +m[4]]; };
+const cmp = (a, b) => { const x = key(a), y = key(b); for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
+const tag = refs.split("\n").map((l) => l.split("refs/tags/")[1]).filter((t) => t && key(t) && (beta || key(t)[3] === Infinity)).sort(cmp).pop();
+if (!tag) die("没找到可装的版本。 No release found.");
+
+mkdirSync(dirname(dest), { recursive: true });
+const r = spawnSync("git", ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", tag, REPO, dest], { stdio: "inherit", env });
+if (r.status !== 0) die("安装失败。 Install failed.");
+if (beta) spawnSync("bash", [join(dest, "update.sh"), "channel", "beta"], { stdio: "inherit" });
+console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在你的项目里打开 Claude Code，说：开工厂。我想做一个……\nOpen Claude Code in your project and type: /factory I want to build…");
