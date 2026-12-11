@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/平台-Linux-E8502E" alt="平台：Linux">
 </p>
 
-**智能体工厂是一个 Claude Code skill。**你说要做什么，它带着几家 AI 编程工具把活干完：一家写，另一家真用一遍，验过了才合进主线。
+**智能体工厂是一个 Claude Code skill**。你说要做什么，它带着几家 AI 编程工具把活干完：一家写，另一家真用一遍，验过了才合进主线。
 
 它学的是[土豆姐](https://x.com/poteto)（Lauren Tan，@poteto）的 [pstack](https://github.com/cursor/plugins/tree/main/pstack)：**先让一件活可信，再让很多件活并行。**
 
@@ -41,14 +41,14 @@ $ fac land wt-split 算出每个人付多少 body.md
 没有验收回执（改动变过就要重验）。fac accept 派另一家验……
 ```
 
-**拦住了。**那让写代码的 Devin 自己验行不行？
+**拦住了**。那让写代码的 Devin 自己验行不行？
 
 ```console
 $ fac accept split-acc devin wt-split
 devin 就是作者，换一家验
 ```
 
-**也不行。**换 Claude 来验：
+**也不行**。换 Claude 来验：
 
 ```console
 $ fac accept split-acc claude wt-split
@@ -91,7 +91,7 @@ $ fac accept split-acc claude wt-split
 **你需要**：Linux、[Claude Code](https://claude.com/claude-code)、Git 2.39 以上，再加一家 AI 编程工具（[Devin CLI](https://devin.ai) 实测过，Codex CLI 没实测）。项目在 GitHub 上的话，装好并登录 `gh`。
 
 > [!WARNING]
-> **工人会自己执行命令，不再问你。**请在没有重要东西的机器或容器里用，先拿小项目试。
+> **工人会自己执行命令，不再问你**。请在没有重要东西的机器或容器里用，先拿小项目试。
 
 **第一步，安装**
 
@@ -108,7 +108,7 @@ git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
 
 它会先看你的机器和工具够不够，跟你对一遍目标，然后开始干。
 
-**第三步，没有了。**需要你拍板时它会问你。
+**第三步，没有了**。需要你拍板时它会问你。
 
 <details>
 <summary><b>想自己敲命令？</b></summary>

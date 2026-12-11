@@ -335,7 +335,7 @@ health)
   [ -n "$(ls -d "$ROOT"/.agents/skills/verify-* "$ROOT"/.claude/skills/verify-* 2>/dev/null)" ] || echo "这个项目还没有验收 skill：fac verifier <引擎>"
   for w in "$ROOT"/_tmp/wt-*; do [ -e "$w/.git" ] || continue; b="$(git -C "$w" symbolic-ref -q --short HEAD)" || continue
     mb="$(git -C "$w" merge-base HEAD "origin/$BASE" 2>/dev/null)" || continue; t="$(git -C "$w" log -1 --format=%ct "$mb")"
-    [ $(( $(date +%s) - t )) -gt 172800 ] && [ -n "$(git -C "$w" log -1 --format=x "origin/$BASE..HEAD")" ] && echo "老分支：$b，离开主线 $(( ($(date +%s)-t)/86400 )) 天，拆小先合或者放弃"; done
+    [ $(( $(date +%s) - t )) -gt 172800 ] && [ -n "$(git -C "$w" log -1 --format=%h "origin/$BASE..HEAD")" ] && echo "老分支：$b，离开主线 $(( ($(date +%s)-t)/86400 )) 天，拆小先合或者放弃"; done
   [ "$(git config user.name)" ] || echo "没配提交署名：git config user.name、user.email"
   for h in "$FD"/holds/*; do [ -s "$h" ] && echo "挂着的条件：$(basename "$h")：$(tr '\n' '；' < "$h")"; done
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; echo "在跑：$job（$role）$(( ($(date +%s)-t0)/60 )) 分钟"; done
