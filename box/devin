@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# box/devin — 把 devin 关进 bwrap：别人的代码目录只读，只放开本活的工作树、所属仓库的 git 目录和派工输出目录；遮住凭据。
+# 用法：PATH=<工厂 skill>/box:$PATH fac run devin …   机器上有别人的仓库、要防误改时用。
+# 配置（一行一个路径，可用 ~）：~/.config/factory/box-readonly 整体只读的目录（缺省：仓库的上一级目录）；
+#                              ~/.config/factory/box-hidden   要遮住的目录和文件（下面的常见凭据总会遮）。
+set -u
+REAL="$(readlink -f "$HOME/.local/bin/devin")"
+WT="$(pwd -P)"; GITDIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+case "$GITDIR" in */.git) ;; *) echo "box/devin: 不在 git 工作树里，不启动" >&2; exit 2;; esac
+ROOT="${GITDIR%/.git}"; [ "$WT" != "$ROOT" ] || { echo "box/devin: 不能在仓库主检出里跑，先 fac wt" >&2; exit 2; }
+CFG="$HOME/.config/factory"
+list() { [ -f "$1" ] && sed -e '/^#/d' -e '/^$/d' -e "s#^~#$HOME#" "$1"; }
+RO="$(list "$CFG/box-readonly")"; [ -n "$RO" ] || RO="$(dirname "$ROOT")"
+B=(--die-with-parent --dev-bind / /)
+while read -r d; do [ -d "$d" ] && B+=(--ro-bind "$d" "$d"); done <<< "$RO"
+[ -d "$HOME/.claude" ] && B+=(--ro-bind "$HOME/.claude" "$HOME/.claude")
+mkdir -p "$ROOT/_tmp/factory"
+B+=(--bind "$WT" "$WT" --bind "$GITDIR" "$GITDIR" --ro-bind "$GITDIR/config" "$GITDIR/config")
+[ -d "$GITDIR/hooks" ] && B+=(--ro-bind "$GITDIR/hooks" "$GITDIR/hooks")
+[ -n "${FAC_BOX_OUT:-}" ] && B+=(--bind "$FAC_BOX_OUT" "$FAC_BOX_OUT")
+while read -r p; do
+  if [ -d "$p" ]; then B+=(--tmpfs "$p"); elif [ -e "$p" ]; then B+=(--ro-bind /dev/null "$p"); fi
+done <<< "$(printf '%s\n' "$HOME/.ssh" "$HOME/.config/gh" "$HOME/.npmrc" "$HOME/.git-credentials" "$HOME/.netrc"; list "$CFG/box-hidden")"
+exec bwrap "${B[@]}" --chdir "$WT" -- "${FAC_BOX_CMD:-$REAL}" "$@"

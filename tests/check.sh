@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# 工厂 skill 自检：先查文字（够不够通用、引用断没断、入口长不长），再在一次性仓库里跑闸门。不联网、不跑真工人。
+# 改了 skill 里任何文件都跑一遍：fac selfcheck
+set -u
+H="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; bad=0; n=0
+ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; fi; }
+has() { grep -q -- "$2" <<<"$1"; }
+
+echo "== 文字"
+bash -n "$H/fac" && bash -n "$H/acceptance/check.sh"; ok "fac 语法" $?
+[ "$(wc -c < "$H/SKILL.md")" -le 9000 ]; ok "SKILL.md 不超过 9000 字节" $?
+# 通用性：skill 里不许出现本机工厂项目的名字。名单从登记的项目目录现取，skill 里不写死
+names="$(find "$HOME/work" -maxdepth 3 -type d -name .factory 2>/dev/null | xargs -r -n1 dirname | xargs -r -n1 basename; cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
+hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
+[ -z "$hit" ]; ok "没有项目专属的名字 $hit" $?
+miss=""; for p in $(grep -rohE '(playbooks|templates|box|tests|acceptance|engines)/[a-z-]+\.(md|sh)|principles\.md|candidates\.md' "$H" --include=*.md | sort -u); do [ -e "$H/$p" ] || miss+="$p "; done
+[ -z "$miss" ]; ok "引用的文件都在 $miss" $?
+miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md | awk '{print $2}' | sort -u); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/fac" || [ "$c" = selfcheck ] || miss+="$c "; done
+[ -z "$miss" ]; ok "文里写的 fac 命令都存在 $miss" $?
+
+echo "== 闸门"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
+export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
+unset XDG_CONFIG_HOME FAC_HOME; EN="$HOME/.config/factory/engines"
+mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
+git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
+# 替身：资源组直接执行；工人按 $FAKE_RC 退出并写报告；gh 的主线结论由 $FAKE_MAIN 给
+cat > "$T/bin/systemd-run" <<'E'
+#!/usr/bin/env bash
+while [ "$1" != -- ]; do shift; done; shift; exec "$@"
+E
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"
+cat > "$T/bin/gh" <<'E'
+#!/usr/bin/env bash
+case "$*" in "run list -b main"*) echo "$FAKE_MAIN abc1234";; *) echo 0;; esac
+E
+cat > "$EN/engb" <<'E'
+#!/usr/bin/env bash
+sleep "${FAKE_SLEEP:-0}"; echo "报告 $RANDOM" > "$3/stdout.txt"; cp "$2" "$3/got.md"
+[ -n "${FAKE_VERDICT:-}" ] && { mkdir -p "$1/_tmp/evidence"; echo "$FAKE_VERDICT" > "$1/_tmp/evidence/verdict"; [ -n "${FAKE_NOEV:-}" ] || echo 截图 > "$1/_tmp/evidence/1.txt"; [ -n "${FAKE_REAL:-}" ] && echo "$FAKE_REAL" > "$1/_tmp/evidence/must-real.txt"; }
+ echo "坏在这里" > "$3/stderr.txt"; echo "${FAKE_RC:-0}" > "$3/rc"; exit "${FAKE_RC:-0}"
+E
+cp "$EN/engb" "$EN/enga"; chmod +x "$T"/bin/* "$EN"/*; export FAC_ENGINES="enga engb"; export PATH="$T/bin:$PATH"
+git init -q --bare "$T/o.git"; git clone -q "$T/o.git" "$T/r" 2>/dev/null; cd "$T/r" || exit 2
+echo a > a; echo _tmp/ > .gitignore; echo .factory/ >> .gitignore; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+F="$H/fac"; bash "$F" init >/dev/null; mkdir -p .factory _tmp/factory/j1; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/j1/brief.md; date +%s > _tmp/factory/last-sweep
+mk() { bash "$F" wt "$1" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$1/$1"; git -C "_tmp/wt-$1" add -A; git -C "_tmp/wt-$1" commit -qm "$1"; }
+mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
+
+bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "第一轮审查放行" $?
+FAKE_RC=3 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" 坏在这里; ok "工人失败时打出原因" $?
+[ -d _tmp/factory/j1/out-engb/old ]; ok "重派前旧结果挪走" $?
+bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "失败的那轮不占名额" $?
+bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 复审闸; ok "第三轮审查拦住" $?
+FAC_EXTRA_REVIEW=试 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1 && grep -q 复审超轮 _tmp/factory/bypass.tsv; ok "写了理由能放行并留记录" $?
+FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+bash "$F" run engb j1 "$X" 60 作者 > "$T/o" 2>&1; has "$(cat "$T/o")" 同名活正在跑; ok "同名活不重复派" $?; wait
+
+[ "$(bash "$F" next 验收 --not engb | cut -d" " -f1)" = enga ]; ok "next 会避开作者那家" $?
+bash "$F" run 没这家 j1 "$X" 60 > "$T/o" 2>&1; has "$(cat "$T/o")" 没有这家工人; ok "没接的工人说清怎么接" $?
+land() { bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
+land; has "$(cat "$T/o")" 没有验收回执; ok "没验收不合" $?
+mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/a1/brief.md
+acc() { FAKE_VERDICT="$1" bash "$F" accept a1 "$2" "$X" 60 > "$T/o" 2>&1; }
+rcp() { bash "$F" receipt "$X" "$@" > "$T/o" 2>&1; }
+rcp a1; [ $? -ne 0 ]; ok "没派过验收，开不了回执" $?
+rcp VERIFIED "$T/body"; [ $? -ne 0 ]; ok "主幕僚不能自己记一张" $?
+acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" $?
+acc INCONCLUSIVE enga; rcp a1; has "$(cat "$T/o")" INCONCLUSIVE; ok "INCONCLUSIVE 不算过" $?
+FAKE_RC=3 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没跑完; ok "验收人跑挂了不算过" $?
+FAKE_NOEV=1 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没留下证据; ok "没证据不算过" $?
+FAKE_REAL=真机试登录 acc VERIFIED enga; [ -s _tmp/factory/holds/factory-x ]; ok "替身验不出的自动挂成条件" $?
+grep -q 验收守则 _tmp/factory/a1/out-enga/got.md; ok "验收人拿到守则" $?
+[ "$(git -C _tmp/wt-acc-a1 rev-parse HEAD)" = "$(git -C "$X" rev-parse HEAD)" ]; ok "验的是作者那份提交" $?
+rcp a1; ok "真验过的能开回执" $?
+bash "$F" hold "$X" --done 试过了 >/dev/null
+bash "$F" hold "$X" 实机走一遍 >/dev/null; land; has "$(cat "$T/o")" 有条件没兑现; ok "答应过的条件没兑现不合" $?
+bash "$F" hold "$X" --done 走过了 >/dev/null
+echo 0 > _tmp/factory/last-sweep; land; has "$(cat "$T/o")" 园丁门禁; ok "没巡园不合" $?; date +%s > _tmp/factory/last-sweep
+FAC_FORGE=github FAKE_MAIN=failure land; has "$(cat "$T/o")" "主线 CI 是红的"; ok "主线红不合" $?
+land; has "$(cat "$T/o")" .factory/land; ok "没接代码平台时说清怎么接" $?
+printf '#!/usr/bin/env bash\ngit -C "$1" push -q origin "HEAD:main"\n' > .factory/land; chmod +x .factory/land
+echo 'FAC_CHECK=false' > .factory/config; land; has "$(cat "$T/o")" 全新检出里没过; ok "全新检出没过不合" $?
+echo 'FAC_CHECK=test -f x' > .factory/config
+# 主线往前走一步再变基：改动内容没变，回执仍有效
+echo b > b; git add b; git commit -qm b; git push -q origin HEAD:main; git fetch -q
+git -C "$X" -c user.name=Ubuntu commit -q --amend --no-edit --reset-author; land; has "$(cat "$T/o")" 署名不对; ok "机器默认署名不合" $?
+git -C "$X" commit -q --amend --no-edit --reset-author; git branch feat/under factory/x; land; has "$(cat "$T/o")" 叠在没合的分支上; ok "叠分支不合" $?; git branch -qD feat/under
+(flock 9; sleep 4) 9>_tmp/factory/land.lock & sleep 1; land; has "$(cat "$T/o")" 一次只合一件; ok "两件不同时合" $?; wait
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/noop"; cp .factory/land "$T/land"; cp "$T/noop" .factory/land; chmod +x .factory/land; land; has "$(cat "$T/o")" 主线; [ $? = 0 ] && [ -d "$X" ]; ok "嘴上说合了、主线上没有，不收尾" $?; cp "$T/land" .factory/land
+git -C "$X" commit -q --allow-empty -m 多一个提交; land; r=$?; git fetch -q; [ $r = 0 ] && git cat-file -e origin/main:x; ok "变基后回执仍有效，合并成功" $?
+[ "$(git rev-list --count HEAD..origin/main)" = 1 ]; ok "多个提交压成一个" $?
+[ ! -d "$X" ] && ! git rev-parse -q --verify refs/heads/factory/x >/dev/null; ok "合完删工作树和分支" $?
+mk y two; X="$T/r/_tmp/wt-y"; FAC_AUTHOR=主会话 acc VERIFIED enga; rcp a1; ok "说明作者是谁后能验" $?
+sed -i 's/^/    /' "$X/y"; git -C "$X" commit -qam indent; rcp a1; has "$(cat "$T/o")" 改动变过; ok "只改缩进也要重验" $?
+rcp --user 我用过了可以; ok "用户本人验过也算" $?; echo more >> "$X/y"; git -C "$X" commit -qam more; land; has "$(cat "$T/o")" 没有验收回执; ok "改了内容回执作废" $?
+mkdir -p "$T/v/features"; V="$H/acceptance/check.sh"; printf -- '---\nname: v\ndescription: d\n---\n## 启动\n## 体检\n## 操作\n## 证据\n' > "$T/v/SKILL.md"; printf '[a](a.md)\n' > "$T/v/features/README.md"; printf '## 怎么到这里\n## 怎么操作\n' > "$T/v/features/a.md"
+bash "$V" "$T/v" >/dev/null; [ $? -ne 0 ]; ok "验收 skill 缺节查得出" $?
+echo '## 收尾' >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null; ok "验收 skill 齐了放行" $?
+
+mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch -d '+2 sec' _tmp/factory/garden-sweep-1/weeds-new.md
+bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?
+git worktree add -q -b done "$T/r/_tmp/wt-done" HEAD; bash "$F" tidy >/dev/null; [ -d _tmp/wt-done ]; a=$?; bash "$F" tidy --yes >/dev/null; [ $a = 0 ] && [ ! -d _tmp/wt-done ] && [ -d _tmp/wt-y ]; ok "tidy 默认只列，--yes 只删合完的" $?
+bash "$F" swept >/dev/null 2>&1; [ $? -ne 0 ]; ok "台账没更新不给记巡园" $?
+bash "$F" health > "$T/o"; [ $? = 1 ] && has "$(cat "$T/o")" 巡园结果没读; ok "health 报没读的巡园" $?
+FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1; [ $? = 1 ] && has "$(cat "$T/o")" 没动静; ok "watch 抓到没动静的活" $?; wait
+FAC_WATCH_POLL=1 bash "$F" watch 1 1 >/dev/null 2>&1; ok "没活时 watch 正常退出" $?
+echo "== 共 $n 项，$([ $bad = 0 ] && echo 全过 || echo 有没过的)"; exit $bad

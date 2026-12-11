@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Devin CLI 当工人。参数：工作树 任务书 输出目录 限时秒数。约定见 README.md。
+set -u
+cd "$1" || exit 2; mkdir -p "$3"
+timeout "$4" devin --permission-mode dangerous --respect-workspace-trust false ${FAC_DEVIN_MODEL:+--model "$FAC_DEVIN_MODEL"} --prompt-file "$2" -p < /dev/null > "$3/stdout.txt" 2> "$3/stderr.txt"

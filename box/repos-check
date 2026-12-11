@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# box/repos-check <snap|check> <基线文件> <目录...> — 记下别人仓库的状态，工人退出后比对，有差异退出 1。
+set -u
+m="$1"; base="$2"; shift 2
+now() { for d in "$@"; do [ -e "$d/.git" ] || continue; r="$(readlink -f "$d")"
+  printf '%s head=%s branch=%s dirty=%s refs=%s\n' "$r" "$(git -C "$r" rev-parse HEAD)" "$(git -C "$r" branch --show-current)" "$( (git -C "$r" status --porcelain; git -C "$r" diff HEAD) | sha1sum | cut -c1-10)" "$(git -C "$r" for-each-ref refs/heads | sha1sum | cut -c1-10)"; done; }
+if [ "$m" = snap ]; then now "$@" > "$base"; wc -l < "$base"; else diff "$base" <(now "$@") && echo "别人的仓库没有变化"; fi

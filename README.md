@@ -1,0 +1,184 @@
+<img src="assets/hero.webp" alt="智能体工厂：AI 说做完了，先验过再合" width="100%">
+
+<p align="center">
+  <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="自检"></a>
+  <img src="https://img.shields.io/badge/license-MIT-1F2A44" alt="MIT 许可">
+  <img src="https://img.shields.io/badge/平台-Linux-E8502E" alt="平台：Linux">
+</p>
+
+**智能体工厂是一个 Claude Code skill。**你说要做什么，它带着几家 AI 编程工具把活干完：一家写，另一家真用一遍，验过了才合进主线。
+
+它学的是[土豆姐](https://x.com/poteto)（Lauren Tan，@poteto）的 [pstack](https://github.com/cursor/plugins/tree/main/pstack)：**先让一件活可信，再让很多件活并行。**
+
+[看它拦一次](#看它拦一次) · [适合谁](#适合谁) · [装上就用](#装上就用) · [向土豆姐学了什么](#向土豆姐学了什么)
+
+## 你是不是也遇到过
+
+<img src="assets/pain.webp" alt="四格漫画：说做完了，一用就坏；审了又审，没完没了；分支叠分支，合不进去；同一个坑，踩了又踩" width="100%">
+
+让一个 AI 写代码不难。难的是同时让好几个写，还敢睡觉。
+
+这四件事我们自己全踩过。这套规矩，就是从两个真实项目、近 500 次派工里一条条磨出来的。
+
+## 它怎么干活
+
+<img src="assets/flow.webp" alt="流水线：定目标、派工、换人验收、过闸合并、长记性；没过就退回派工" width="100%">
+
+1. **定目标**：先问这个功能该不该做，再写清怎样算做完。
+2. **派工**：你的 Claude Code 当主管，不写代码，只派活。
+3. **换人验收**：换一家没写过这份代码的 AI，像用户一样真用一遍，留下证据。
+4. **过闸合并**：脚本把关。没验过、主线坏了、分支叠着，都合不进去。
+5. **长记性**：同样的错出现两次，就做成自动检查。
+
+你只管三件事：定方向、定边界、定花不花钱。
+
+## 看它拦一次
+
+下面是真跑出来的。让 Devin 写一个聚餐算账的小工具，写完想直接合：
+
+```console
+$ fac land wt-split 算出每个人付多少 body.md
+没有验收回执（改动变过就要重验）。fac accept 派另一家验……
+```
+
+**拦住了。**那让写代码的 Devin 自己验行不行？
+
+```console
+$ fac accept split-acc devin wt-split
+devin 就是作者，换一家验
+```
+
+**也不行。**换 Claude 来验：
+
+```console
+$ fac accept split-acc claude wt-split
+- 主场景：100 3 → 33.34 / 33.33 / 33.33，合计与总额分毫不差
+- 手滑用法：人数为 0、金额“一百”、负数、缺参数……全部不放行
+- 需求疑问（请你定）：所有错误都只打印同一行用法，不说具体哪里错了。
+  你要的是“一句看得懂的话”，这行算不算够？
+== 验收 split-acc：VERIFIED（claude 验 devin 写的，1 份证据）
+```
+
+最后那条疑问最值钱：测试全绿，它也不会告诉你“用户可能看不懂”。（输出是真的，有删节。）
+
+## 好在哪
+
+| 平时让 AI 写代码 | 用工厂 |
+|---|---|
+| 写的人自己说“做完了” | **换一家 AI 真用一遍**，要有证据 |
+| 规矩写在提示词里，忙起来就忘 | **写进脚本**，不合规矩就过不去 |
+| 改完重测还是不重测，凭感觉 | 改动变了一个空格，**验收自动作废** |
+| 审查越审越多 | **最多两轮**，没有大问题就合 |
+| 答应“合并前会测”，后来忘了 | **挂成条件**，没兑现就合不了 |
+| AI 卡住了，你不知道 | 20 分钟没动静就**提醒** |
+| 合完留一堆分支 | 确认进了主线，**自动清掉** |
+
+## 适合谁
+
+**适合：**
+- 想让 AI 一口气做完一个功能，自己不用盯着
+- 手上有两家以上的 AI 编程工具，想让它们分工
+- 一个人带好几条线，合并总是打架
+- 想让 AI 通宵干活，早上敢看结果
+
+**不适合：**
+- 改个错字、写个一次性脚本：直接让 AI 写更快
+- 只有一家 AI：能跑，但“换一家验收”就打折了
+- 用 macOS、Windows 干活：目前只支持 Linux
+
+## 装上就用
+
+**你需要**：Linux、[Claude Code](https://claude.com/claude-code)、Git 2.39 以上，再加一家 AI 编程工具（[Devin CLI](https://devin.ai) 实测过，Codex CLI 没实测）。项目在 GitHub 上的话，装好并登录 `gh`。
+
+> [!WARNING]
+> **工人会自己执行命令，不再问你。**请在没有重要东西的机器或容器里用，先拿小项目试。
+
+**第一步，安装**
+
+```bash
+git clone https://github.com/DwDestiny/agent-factory ~/.claude/skills/factory
+~/.claude/skills/factory/fac selfcheck    # 最后一行写“全过”就好了
+```
+
+**第二步，在你的项目里打开 Claude Code，说：**
+
+```text
+开工厂。我想做一个……
+```
+
+它会先看你的机器和工具够不够，跟你对一遍目标，然后开始干。
+
+**第三步，没有了。**需要你拍板时它会问你。
+
+<details>
+<summary><b>想自己敲命令？</b></summary>
+
+<br>
+
+`fac` 就是 `~/.claude/skills/factory/fac`，在项目目录里运行。
+
+| 想做什么 | 命令 |
+|---|---|
+| 看看现在怎么样 | `fac health` |
+| 开一条新分支 | `fac wt <名字>` |
+| 派人写 | `fac run <工人> <活名> <工作树>` |
+| 换人验 | `fac accept <活名> <工人> <工作树>` |
+| 认可验收 | `fac receipt <工作树> <活名>` |
+| 合并 | `fac land <工作树> <标题> <正文文件>` |
+| 给项目建验收手段 | `fac verifier <工人>` |
+| 盯着有没有卡住 | `fac watch` |
+| 清掉合完的 | `fac tidy --yes` |
+
+接别的 AI 工具只要写一个小脚本，见 [engines/README.md](engines/README.md)。不在 GitHub 上的项目也能用，见 [templates/project-rules.md](templates/project-rules.md)。
+
+</details>
+
+## 同一个坑，不踩第三次
+
+<img src="assets/climb.webp" alt="台阶：同样的错犯第二次，就往上搬一级。写成提醒、写成测试、自动拦住、错不了" width="100%">
+
+写给 AI 的提醒，忙起来一定会被忘。所以同样的错第二次出现，就把它往上搬一级，最好搬到**想错都错不了**。
+
+这个 skill 自己也这么管：一条教训要想写进来，得去掉项目细节还成立，还得在两个地方见过。
+
+## 效果怎么样
+
+先说实话：**新版刚写好，还没有“用前用后”的对比数据**，有了会补上。现在能拿出来的是这些：
+
+- **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，49 项全过，每次改动都自动重跑。
+- **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
+
+## 向土豆姐学了什么
+
+土豆姐就是 Lauren Tan（[@poteto](https://x.com/poteto)），pstack 的作者。这套工厂的底子是从 TA 那里来的，pstack 很值得自己去读一遍。
+
+| 从 pstack 学的 | 我们怎么用 |
+|---|---|
+| 先可信，再并行 | 第一件活从头走通，才开第二条线 |
+| 给每个项目建一份验收 skill | `fac verifier` 一条命令派人去建 |
+| 验收结论要跟着改动走 | 用改动的指纹开回执，变基不用重验，改内容就要 |
+| 教训变成检查，别写成文字 | 反复出错就往上搬一级 |
+| 按场景读流程，不一次全塞给 AI | 9 份流程，用到哪份读哪份 |
+
+| 我们不一样的地方 | 为什么 |
+|---|---|
+| 规矩尽量写成脚本 | 写在文字里的，我们自己也没守住 |
+| 写和验必须是两家 | 同一家模型容易犯同样的错 |
+| 审查有轮数上限 | 让 AI 找问题，它总能找到，停不下来 |
+| 中文 | 我们用中文干活 |
+
+验收部分改写自 pstack 的 `create-verification-skill` 和 `maintain-verification-skill`（MIT 许可），出处见 [NOTICE.md](NOTICE.md)。这是独立项目，和 pstack、Cursor 没有隶属关系。
+
+## 目前的限制
+
+- 只在 Linux 上跑过。没有 systemd 的环境（比如容器）能跑，但不限制工人占多少资源。
+- 主管只试过 Claude Code。
+- 直接用 `gh pr merge` 可以绕过闸门。想彻底堵住，给 GitHub 主线加保护规则。
+- GitHub 上的合并这一段还没在真仓库里试过，上面走通的是普通 Git 仓库。
+
+用着不顺，欢迎[提 issue](https://github.com/DwDestiny/agent-factory/issues)。最想听到的是：**哪道闸门让你想绕过去？**
+
+## 许可
+
+[MIT](LICENSE)。配图由 AI 生成。对了，图里那盆发芽的土豆，是给土豆姐的。
