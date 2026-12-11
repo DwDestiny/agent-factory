@@ -9,6 +9,7 @@ case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh";;
 update|version) exec bash "$HERE/update.sh" "$@";;
 commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
+  case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
   d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands"; mkdir -p "$d" || exit 1
   for f in "$SKD"/assets/commands/*.md; do [ -f "$f" ] || continue; t="$d/${f##*/}"; n="/$(basename "$f" .md)"
     if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
@@ -344,7 +345,7 @@ stage)
   s="${1:-}"; [ "$s" = skip ] && s="${2:-}"
   [ -z "${1:-}" ] || sname "$s" >/dev/null || die "没有这一步：${s}。只有 define worth map design"
   if [ "${1:-}" = skip ]; then [ -n "${3:-}" ] || die "写一句为什么跳过：fac stage skip $s <理由>"
-    mkdir -p "$P" && printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$s" "$3" >> "$P/skip.tsv" && echo "已跳过 $(sname "$s")"; exit; fi
+    mkdir -p "$P" && printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$s" "${*:3}" >> "$P/skip.tsv" && echo "已跳过 $(sname "$s")"; exit; fi
   if [ -n "$s" ]; then doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && { [ "$s" != design ] || goal_check; } && echo "$(sname "$s")：写全了"; exit; fi
   nx=""
   for s in define worth map design; do
