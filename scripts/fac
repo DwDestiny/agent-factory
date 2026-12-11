@@ -51,16 +51,17 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
   n="$(reviews "$k")"
   [ "${n:-0}" -ge "${FAC_MAX_REVIEWS:-2}" ] || return 0
   [ -n "${FAC_EXTRA_REVIEW:-}" ] && { skiplog 复审超轮 "$k" "$FAC_EXTRA_REVIEW"; return 0; }
-  block 复审 "$k" "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，换一家把上一轮的复现重跑一遍，全过才合；同处又出问题就换层修（references/bug-fix.md）。确要再审：FAC_EXTRA_REVIEW=理由"; }
+  block 复审 "$k" "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，fac accept 换一家把上一轮的复现重跑一遍，全过才合；同处又出问题就换层修（references/bug-fix.md）。确要再审：FAC_EXTRA_REVIEW=理由"; }
 # 一件活最新那份报告里最后写的“结论：×”；没跑完的不算
-verdict() { local o; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n "$o" ] && [ "$(cat "$o/rc" 2>/dev/null)" = 0 ] && grep -oE '结论：[^ ，。（*]+' "$o/stdout.txt" | tail -1 | sed 's/^结论：//'; }
+verdict() { local o l; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n "$o" ] && [ "$(cat "$o/rc" 2>/dev/null)" = 0 ] || return 0
+  l="$(grep -e 结论： -e 结论: "$o/stdout.txt" | tail -1 | tr -d '*# \r' | sed 's/。$//')"; case "$l" in 结论：YES|结论:YES) echo YES;; 结论：NO|结论:NO) echo NO;; '') ;; *) echo 判不了;; esac; }
 # 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
 goal_check() { local g h t="$SKD/assets/templates/goal.md" r; g="$(pfile goal.md)"; [ -f "$g" ] || { echo "还没有 $g，照 $t 写"; return 1; }
   r="$(awk '/^## /{s=$0} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)[：:]/{print "没定："$0} /^<.*>$/{print "没填："s" "$0}' "$g"
     grep '^## ' "$t" | while IFS= read -r h; do awk -v h="$h" '$0==h{p=1;next} /^## /{p=0} p&&NF{f=1} END{exit !f}' "$g" || echo "缺：$h"; done)"
   [ -z "$r" ] || { echo "$r"; return 1; }; }
-# 新项目没说清目标不派作者；已经在干的老项目没写 goal.md 不拦
-goal_gate() { [ "$1" = 作者 ] || return 0; [ -f "$(pfile goal.md)" ] || ! grep -q '"role":"作者"' "$TALLY" 2>/dev/null || return 0
+# 新项目没说清目标不派作者；已经在干的老项目没写 goal.md 不拦；靠写理由放行过的不算老项目
+goal_gate() { [ "$1" = 作者 ] || return 0; [ -f "$(pfile goal.md)" ] || ! grep -q '"role":"作者"' "$TALLY" 2>/dev/null || grep -q 目标没说清 "$FD/bypass.tsv" 2>/dev/null || return 0
   local r; r="$(goal_check)" && return 0
   urgent 目标没说清 "$2" && return 0
   [ -n "${FAC_NO_GOAL:-}" ] && { skiplog 目标没说清 "$2" "$FAC_NO_GOAL"; return 0; }

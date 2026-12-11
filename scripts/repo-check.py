@@ -129,6 +129,7 @@ for f, p in pub.items():
     d = os.path.dirname(f); nm = p['name']
     for k in ('description', 'license'):
         if not p.get(k): must('npm', nm, f'package.json 没写 {k}')
+    if p.get('license') == 'UNLICENSED': must('npm', nm, '许可证写的是 UNLICENSED，公开了别人也没有使用权')
     if not p.get('repository'): hint('npm', nm, 'package.json 没写 repository，外人找不到源码')
     for x in p.get('dependencies') or {}:
         if x in priv: must('npm', nm, f'依赖了不公开的 {x}，外人装不上')
