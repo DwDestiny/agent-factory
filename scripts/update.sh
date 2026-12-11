@@ -50,7 +50,7 @@ update() { local new old
   old="$(git -C "$HERE" rev-parse HEAD)"
   git -C "$HERE" fetch -q --depth 1 origin "refs/tags/v$new:refs/tags/v$new" && git -C "$HERE" -c advice.detachedHead=false checkout -q --detach "v$new" || { echo "更新没成，还是 $VER" >&2; exit 1; }
   if [ "$(ver)" = "$new" ] && bash -n "$HERE/scripts/fac" && bash "$HERE/fac" help >/dev/null; then
-    echo "已更新：$VER → $new"; awk -v v="## $new" 'index($0,v" ")==1||$0==v{p=1;print;next} /^## /{p=0} p' "$HERE/CHANGELOG.md" 2>/dev/null
+    bash "$HERE/fac" commands >/dev/null 2>&1; echo "已更新：$VER → $new"; awk -v v="## $new" 'index($0,v" ")==1||$0==v{p=1;print;next} /^## /{p=0} p' "$HERE/CHANGELOG.md" 2>/dev/null
     echo "开着的会话说一句“重读工厂 skill”才会用上新版"
   else git -C "$HERE" -c advice.detachedHead=false checkout -q --detach "$old"; echo "新版 $new 有问题，已退回 $VER" >&2; exit 1; fi; }
 main "$@"; exit

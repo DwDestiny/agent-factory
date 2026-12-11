@@ -1,16 +1,27 @@
 ---
 name: factory
-description: 工厂模式：通用的软件开发工厂。主幕僚带两家以上的工人智能体推进任何项目：先定目标和验收，再派工、验收、合并、发版，并把教训变成检查。用户说“工厂模式”“开工厂”“用工厂推进”“验收一下”“审查一下”“看 PR”“给项目建验收 skill”或打 /factory 时用。项目专属的规矩放项目自己的 .factory/。
+description: 工厂模式：从想法到上线的通用软件工厂。先定义业务、梳理业务、设计方案（都能跳过），再由主幕僚带两家以上的工人智能体开发、验收、合并、发版。用户说“工厂模式”“开工厂”“用工厂推进”“定义业务”“梳理业务”“画业务图”“值不值得做”“竞品调研”“方案设计”“验收一下”“审查一下”“看 PR”“给项目建验收 skill”或打 /factory 时用。项目专属的规矩放项目自己的 .factory/。
 ---
 
 # 工厂模式
 
-> 0.7.0 · 2026-12-11 · 通用方法，不含项目内容
+> 0.8.0-beta.1 · 2026-12-11 · 通用方法，不含项目内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
 ## 什么时候不用
 改错字、单行改动、随口问答、只有一件 20 分钟内能做完的活：主会话自己做，不开工厂。
+
+## 从哪一步开始
+| 步骤 | 交出什么 | 快捷命令 | 读 |
+|---|---|---|---|
+| 1 定义业务 | 目标、能力、边界 | `/factory-define` | `references/plan/define.md` |
+| 可选 必要性分析 | 值不值得做 | `/factory-worth` | `references/plan/worth.md` |
+| 2 梳理业务 | 业务图 | `/factory-map` | `references/plan/map.md` |
+| 3 方案设计 | 能开工的方案 | `/factory-design` | `references/plan/design.md` |
+| 4 开发 | 上线的东西 | `/factory` | 下面的流程 |
+
+前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。用户随时能跳过任何一步。
 
 文中的 `fac` 就是本目录下的 `scripts/fac`，在项目目录里用完整路径运行。
 
@@ -41,8 +52,6 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 | ② 做法对吗 | 难回头的设计 | 没参与的一家答完五问，判 YES | `references/feature.md` |
 | ③ 拿得出手吗 | 第一次公开，或公开的变了 | 体检过，外人判 YES，`fac ready` 过 | `references/release.md` |
 
-**靠一次查全，不靠多审几轮**：审完又冒出新问题，先补单子，再审。
-
 ## 谁做什么
 - **主幕僚（主会话）**：定目标和完成条件、写任务书、派工、核证据、合并、发版、复盘。不写产品代码，不在本机跑全量测试。
 - **一个项目一个主幕僚**：优化工厂 skill 的会话、别的项目的会话，不在这个项目里派工、建分支、合并；有发现就告诉用户。
@@ -63,16 +72,13 @@ description: 工厂模式：通用的软件开发工厂。主幕僚带两家以�
 9. **哪里最慢补哪里**：先量，再加人加机器。
 10. **教训要升层**：第二次出现就变成检查；抽掉项目细节还成立，才进本 skill。
 
-## 规矩靠什么执行
-能拦的都让脚本拦，被拦时它会说怎么办。还拦不住、要自觉的：合并只走 `fac land`；发布前跑 `fac ready`；验收时问“最省事的用法会出什么事”；难回头的设计先过第二道审查。
-
 ## 两层分开
 - **本 skill**：换个项目照样成立的方法。
-- **项目的 `.factory/`**：`config`（给 fac 读的开关）、`rules.md`（规矩）、`header.md`（自动拼进任务书）、`weeds.md`（问题台账）、`evidence.sh`（线上证据）、`land`（非 GitHub 平台的合并脚本）。
+- **项目的 `.factory/`**：`plan/`（开工前的文档）、`config`、`rules.md`、`header.md`、`weeds.md`、`evidence.sh`、`land`，写法见 `assets/templates/project-rules.md`。
 - **这台机器的 `~/.config/factory/`**：工人、打工机、云端位。
 
 ## 汇报
-用大白话：完成了几件、卡在哪、下一步是什么、要用户定什么。没有要定的就不写“等你回复”。
+用大白话：完成了几件、卡在哪、下一步是什么、要用户定什么。
 
 ## 命令
 ```
@@ -85,6 +91,9 @@ fac go <引擎> <活名> <工作树> [秒] [角色]    按 plan 的决定派
 fac run <引擎> <活名> <工作树> [秒] [角色]   就在本机派（FAC_HOST= 指定远程）
 fac cloud status|run|wait|free   云端位
 fac watch [没动静几分钟] [最多几分钟]   后台看门，有异常就退出提醒
+fac stage [步骤]                 开工前几步走到哪、还差什么；步骤：define worth map design
+fac stage skip <步骤> <理由>     跳过一步
+fac commands [--rm]              装上或拿掉 /factory-xxx 快捷命令
 fac goal                         目标写清楚了没有
 fac repo                         仓库体检：拿得出手吗
 fac ready <外人审活名>           发版放行
@@ -101,7 +110,6 @@ fac stats                        按 skill 版本看返工、复审、验收有�
 fac gates [天数]                 每道闸拦过几次、被绕几次
 fac skills [天数]                哪些 skill 占地方又没人用，只列不删
 fac update [stable|beta]         更新本 skill；带参数就换到正式版或测试版
-fac version                      现在是哪版
 fac selfcheck                    改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。

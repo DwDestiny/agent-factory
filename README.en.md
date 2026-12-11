@@ -23,7 +23,7 @@ Then open Claude Code in your project and type **`/factory I want to build…`**
 > [!NOTE]
 > The skill's instructions and `fac` output are in Chinese. You can talk to Claude in English.
 
-[The problem](#the-problem) · [How it works](#how-it-works) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack) · [Contributors](#contributors)
+[The problem](#the-problem) · [Start from an idea](#only-have-an-idea) · [How it works](#how-it-works) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack) · [Contributors](#contributors)
 
 ## The problem
 
@@ -32,6 +32,20 @@ Then open Claude Code in your project and type **`/factory I want to build…`**
 Getting one AI to write code is easy. Getting several to do it at once, and still sleeping at night, is not.
 
 We hit all four of these ourselves. The rules here come from two real projects and nearly 500 dispatched tasks.
+
+## Only have an idea?
+
+If you know what you want, start building. If you don't yet, it works through three steps with you first. **Each has its own command. Start anywhere, skip anything:**
+
+| Step | Type in Claude Code | What you end up with |
+|---|---|---|
+| Define the business | `/factory-define` | One page: what to achieve, how you'll know, what's out of scope |
+| Is it worth it? (optional) | `/factory-worth` | Who pays, whether the numbers work, what competitors miss |
+| Map the business | `/factory-map` | Roles, a swimlane chart, and each person's procedure, tested against real scenarios |
+| Design the solution | `/factory-design` | Features, systems, screens, architecture, and a build list |
+| **Build** | `/factory` | Checked, working software |
+
+If someone has already decided it's happening, skip the worth-it step. For your own ideas, do the math first. Nothing moves to the next step until you say yes.
 
 ## How it works
 
@@ -115,7 +129,7 @@ That last question is the valuable part. Passing tests would never tell you that
 To be upfront: **this version is brand new, and we have no before-and-after data yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 105 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 112 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -154,6 +168,8 @@ npx skills add DwDestiny/agent-factory -g
 
 It goes into `~/.claude/skills/factory`. Look for "Installed".
 
+The extra commands, like `/factory-define`, are added the first time you start work and appear in your **next session**. To add them now, run `~/.claude/skills/factory/fac commands`.
+
 **2. Use it.** Open Claude Code in your project and type:
 
 ```text
@@ -162,7 +178,7 @@ It goes into `~/.claude/skills/factory`. Look for "Installed".
 
 It checks your machine and tools, confirms the goal with you, and gets going. It asks when it needs a decision from you.
 
-To uninstall, delete `~/.claude/skills/factory`.
+To uninstall, run `~/.claude/skills/factory/fac commands --rm` to remove the extra commands, then delete `~/.claude/skills/factory`.
 
 ## Updates
 
@@ -207,6 +223,7 @@ To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/conf
 | Have another AI check it | `fac accept <task> <worker> <worktree>` |
 | Approve the check | `fac receipt <worktree> <task>` |
 | Merge | `fac land <worktree> <title> <body file>` |
+| See which planning steps are done | `fac stage` |
 | Check whether the goal is clear | `fac goal` |
 | Give the repository a checkup | `fac repo` |
 | Clear a release for publishing | `fac ready <review task>` |
@@ -253,6 +270,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 
 - macOS support is new. The self-check runs on macOS every time; real jobs have only been run by a contributor on their own Mac.
 - Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
+- The planning steps are new. No real project has gone through all of them yet.
 - Claude Code is the only lead we've tried.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.

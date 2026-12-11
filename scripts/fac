@@ -8,6 +8,12 @@ ROOT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 
 case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh";;
 update|version) exec bash "$HERE/update.sh" "$@";;
+commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
+  d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands"; mkdir -p "$d" || exit 1
+  for f in "$SKD"/assets/commands/*.md; do [ -f "$f" ] || continue; t="$d/${f##*/}"; n="/$(basename "$f" .md)"
+    if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
+    elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
+    else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
 help|-h|--help) sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; exit 0;; esac
 [ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
@@ -57,8 +63,10 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
 verdict() { local o l; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n "$o" ] && [ "$(cat "$o/rc" 2>/dev/null)" = 0 ] || return 0
   l="$(grep -e 结论： -e 结论: "$o/stdout.txt" | tail -1 | tr -d '*# \r' | sed 's/。$//')"; case "$l" in 结论：YES|结论:YES) echo YES;; 结论：NO|结论:NO) echo NO;; '') ;; *) echo 判不了;; esac; }
 # 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
-goal_check() { local g h t="$SKD/assets/templates/goal.md" r; g="$(pfile goal.md)"; [ -f "$g" ] || { echo "还没有 ${g}，照 $t 写"; return 1; }
-  r="$(LC_ALL=C awk '/^## /{s=$0} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)(：|:)/{print "没定："$0} /^<.*>$/{print "没填："s" "$0}' "$g"
+goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
+# 一份文档照模板写全没有：doc_check <文档> <模板>
+doc_check() { local g="$1" t="$2" h r; [ -f "$g" ] || { echo "还没有 ${g}，照 $t 写"; return 1; }
+  r="$(LC_ALL=C awk '/^## /{s=$0} /^> 例：/{print "例子没删："s} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)(：|:)/{print "没定："$0} /^(\| *)?<.*>( *\|.*)?$/{print "没填："s" "$0}' "$g"
     grep '^## ' "$t" | while IFS= read -r h; do LC_ALL=C awk -v h="$h" '$0==h{p=1;next} /^## /{p=0} p&&NF{f=1} END{exit !f}' "$g" || echo "缺：$h"; done)"
   [ -z "$r" ] || { echo "$r"; return 1; }; }   # LC_ALL=C：macOS 26 的 awk 按语言比较，会把不同的中文标题当成一样
 # 新项目没说清目标不派作者；已经在干的老项目没写 goal.md 不拦；靠写理由放行过的不算老项目
@@ -134,6 +142,7 @@ init)
   echo "提交署名：$(git config user.name) <$(git config user.email)>，不是项目负责人的名字就先改"
   if [ "$(forge)" = github ]; then (cd "$ROOT"; gh api 'repos/{owner}/{repo}' --jq '"只许压成一个提交合并：" + (if .allow_merge_commit or .allow_rebase_merge then "没开" else "开了" end) + "；合并后自动删分支：" + (if .delete_branch_on_merge then "开了" else "没开" end)' 2>/dev/null
     gh api "repos/{owner}/{repo}/rules/branches/$BASE" --jq 'if length>0 then "主线保护：有" else "主线保护：没看到（老式保护规则另查）" end' 2>/dev/null); fi
+  "$0" commands
   echo "工作目录：$FD" ;;
 cap)
   read -r _mt _ma <<<"$(mem_gb)"
@@ -328,6 +337,23 @@ hold)
     *) echo "$2" >> "$hf"; echo "已挂：$2" ;;
   esac ;;
 goal) goal_check && echo "目标写清楚了" ;;
+stage)
+  # 开工前几步走到哪了。只报告，不拦开发：用户可以从任何一步开始
+  P="$(pfile plan)"; sname() { case "$1" in define) echo 定义业务;; worth) echo 必要性分析;; map) echo 梳理业务;; design) echo 方案设计;; *) return 1;; esac; }
+  skipped() { awk -F'\t' -v s="$1" '$2==s{r=$3}END{print r}' "$P/skip.tsv" 2>/dev/null; }
+  s="${1:-}"; [ "$s" = skip ] && s="${2:-}"
+  [ -z "${1:-}" ] || sname "$s" >/dev/null || die "没有这一步：${s}。只有 define worth map design"
+  if [ "${1:-}" = skip ]; then [ -n "${3:-}" ] || die "写一句为什么跳过：fac stage skip $s <理由>"
+    mkdir -p "$P" && printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$s" "$3" >> "$P/skip.tsv" && echo "已跳过 $(sname "$s")"; exit; fi
+  if [ -n "$s" ]; then doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && { [ "$s" != design ] || goal_check; } && echo "$(sname "$s")：写全了"; exit; fi
+  nx=""
+  for s in define worth map design; do
+    if [ -f "$P/$s.md" ]; then r="$(doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && { [ "$s" != design ] || goal_check; })" && st=写全了 || { st="在写，还差 $(echo "$r" | wc -l | tr -d ' ') 处"; nx="${nx:-$s}"; }
+    elif r="$(skipped "$s")"; [ -n "$r" ]; then st="跳过：$r"
+    elif [ "$s" = worth ]; then st=可选
+    else st=没做; nx="${nx:-$s}"; fi
+    echo "$(sname "$s")（/factory-${s}）：$st"; done
+  if [ -z "$nx" ]; then echo "下一步：/factory 开工"; else echo "下一步：/factory-${nx}；想直接开工就 /factory"; fi ;;
 repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" ;;
 ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交
@@ -459,6 +485,7 @@ health)
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; read -r sn st <<<"$(steps "$pid" "$out")"; echo "在跑：${job}（${role}）$(( ($(date +%s)-t0)/60 )) 分钟${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"; done
   [ "${FAC_CLOUD:-on}" != off ] && "$0" cloud status 2>/dev/null | grep 空闲
   [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2!="条件已兑现"' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
+  [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || echo "快捷命令还没装：fac commands（不想要就在 $CFG/config 写 FAC_COMMANDS=off）"
   bash "$HERE/update.sh" notice
   exit $bad ;;
 watch)
