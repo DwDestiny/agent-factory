@@ -4,9 +4,9 @@
 2. **定形状**。改起来容易的直接写，别写方案。难回头的过第二道审查（见下）。
 3. **写约定**：`assets/templates/contract.md`，写死用户场景、验收入口、停止线。
 4. **拆小**：每件能单独合并，一件只做一件事。
-5. **同时派两份**：作者（`assets/templates/brief-author.md`）、验收（`assets/templates/brief-acceptance.md`，另一家，先写好，作者交了再 `fac accept`）。
+5. **同时派两份**：作者（`assets/templates/brief-author.md`）、验收（`assets/templates/brief-acceptance.md`，另一家，作者交了再 `fac accept`）。
 6. **工人先交复述**：要解决什么、怎么判定做完。对不上就叫停。
-7. **验收**：`fac accept` 派另一家在真程序上走场景。主幕僚打开证据看过，再 `fac receipt`。不过就退给作者，改完重验。
+7. **验收**：`fac accept` 派另一家在真程序上走场景。主幕僚打开证据看过，再 `fac receipt`。报“跑通”要附功能地图走了几行、没走几行。不过就退给作者，改完重验。
 8. **评审**：照 `assets/templates/brief-review.md` 派。权限、安全、升级、数据的深审，其余抽查。NO 就改，YES 就合。
 9. 合并走 `references/integrate.md`。
 

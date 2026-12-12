@@ -162,7 +162,7 @@ $ fac accept split-acc claude wt-split
 - **省额度**：4 个项目并行跑了一整夜，Claude Code 的周额度只用掉百分之十几。写代码的都是便宜的工人。
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，131 项全过，每次改动都自动重跑。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，134 项全过，每次改动都自动重跑。
 - **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 适合谁
@@ -284,6 +284,8 @@ npx github:DwDestiny/agent-factory
 | 查目标说清楚没有 | `fac goal` |
 | 给仓库做体检 | `fac repo` |
 | 发版前体验过没过 | `fac trial` |
+| 看本机能用哪些工人，记下你定的 | `fac agents`、`fac agents use <名字…>` |
+| 给工厂提 issue（默认只预览） | `fac issue <草稿> [--send]` |
 | 发布前放行 | `fac ready <审查活名>` |
 | 给项目建验收手段 | `fac verifier <工人>` |
 | 盯着有没有卡住 | `fac watch` |
@@ -336,7 +338,7 @@ npx github:DwDestiny/agent-factory
 - 直接用 `gh pr merge` 可以绕过闸门。想彻底堵住，给 GitHub 主线加保护规则。
 - GitHub 上的合并这一段还没在真仓库里试过，上面走通的是普通 Git 仓库。
 
-用着不顺，欢迎[提 issue](https://github.com/DwDestiny/agent-factory/issues)。最想听到的是：**哪道闸门让你想绕过去？**
+用着不顺，欢迎[提 issue](https://github.com/DwDestiny/agent-factory/issues)。最想听到的是：**哪道闸门让你想绕过去？** 在 Claude Code 里打 `/factory-issue 发生了什么`（Codex 里说“给工厂提 issue”），它会帮你分清是没照规矩做还是规矩有漏洞，脱敏、查重，给你看过再发。
 
 ## 贡献者墙
 

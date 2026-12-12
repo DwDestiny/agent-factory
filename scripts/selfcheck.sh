@@ -11,11 +11,13 @@ echo "== 文字"
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
 [ "$(wc -c < "$H/SKILL.md")" -le 9000 ]; ok "SKILL.md 不超过 9000 字节" $?
 trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"   # 发版前体验单独算：发版前才读
-total="$(( $(cat "$H"/SKILL.md "$H"/references/*.md "$H"/assets/templates/*.md | wc -c) - trial ))"
+issue="$(wc -c < "$H/references/issue.md")"   # 提 issue 的指引也单独算：出了毛病才读
+total="$(( $(cat "$H"/SKILL.md "$H"/references/*.md "$H"/assets/templates/*.md | wc -c) - trial - issue ))"
 [ "$total" -le 48000 ]; ok "文字总量 $total 字节，不超过 48000（超了先删，别调高）" $?
 plan="$(cat "$H"/references/plan/*.md "$H"/assets/templates/plan/*.md | wc -c)"   # 开工前几步单独算：用到才读，不占开发那份的额度
 [ "$plan" -le 16000 ]; ok "开工前几步的文字 $plan 字节，不超过 16000（超了先删，别调高）" $?
 [ "$trial" -le 3200 ]; ok "发版前体验的文字 $trial 字节，不超过 3200（超了先删，别调高）" $?
+[ "$issue" -le 1600 ]; ok "提 issue 的指引 $issue 字节，不超过 1600" $?
 # 通用性：skill 里不许出现本机工厂项目的名字。名单从登记的项目目录现取，skill 里不写死
 names="$(find "$HOME/work" -maxdepth 3 -type d -name .factory 2>/dev/null | xargs -r -n1 dirname | xargs -r -n1 basename; cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
 hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
@@ -60,7 +62,7 @@ sleep "${FAKE_SLEEP:-0}"; printf '报告 %s\n%s\n' $RANDOM "${FAKE_SAY:-}" > "$3
 E
 cp "$EN/engb" "$EN/enga"; chmod +x "$T"/bin/* "$EN"/*; export FAC_ENGINES="enga engb"; export PATH="$T/bin:$PATH"
 git init -q --bare "$T/o.git"; git clone -q "$T/o.git" "$T/r" 2>/dev/null; cd "$T/r" || exit 2
-echo a > a; echo _tmp/ > .gitignore; echo .factory/ >> .gitignore; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+echo a > a; echo _tmp/ > .gitignore; echo .factory/ >> .gitignore; mkdir -p .agents/skills/verify-x/features; echo '# 功能地图' > .agents/skills/verify-x/features/README.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 F="$H/fac"; bash "$F" init >/dev/null; mkdir -p .factory _tmp/factory/j1; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/j1/brief.md; date +%s > _tmp/factory/last-sweep
 mk() { bash "$F" wt "$1" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$1/$1"; git -C "_tmp/wt-$1" add -A; git -C "_tmp/wt-$1" commit -qm "$1"; }
 mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
@@ -91,7 +93,9 @@ bash "$F" stage skip define > "$T/o" 2>&1; a=$?; bash "$F" stage skip 没这步 
 bash "$F" stage skip define 老板定了 不用分析 >/dev/null; CLAUDE_CONFIG_DIR="$T/cmd0" bash "$F" commands --帮助 >/dev/null 2>&1 && bad=1; bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '跳过：老板定了 不用分析' && has "$(cat "$T/o")" '下一步：/factory-map'; ok "跳过一步，接着下一步；可选的不催" $?
 awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$H/assets/templates/plan/versions.md" > .factory/versions.md
 bads=""; for s in define worth map design; do t="$H/assets/templates/plan/$s.md"; cp "$t" $PL/$s.md; bash "$F" stage $s >/dev/null 2>&1 && bads+="${s}没填也过 "
-  awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$t" > $PL/$s.md; bash "$F" stage $s >/dev/null 2>&1 || bads+="${s}填了不过 "
+  awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$t" > $PL/$s.md
+  [ $s = map ] && { bash "$F" stage map >/dev/null 2>&1 && bads+="泳道图没放图也过 "; awk '{print} /^## 泳道图$/{print "![现在](now.png)"}' $PL/map.md > "$T/s" && cp "$T/s" $PL/map.md; }
+  bash "$F" stage $s >/dev/null 2>&1 || bads+="${s}填了不过 "
   echo '待定：这条' >> $PL/$s.md; bash "$F" stage $s >/dev/null 2>&1 && bads+="${s}待定也过 "; sed '$d' $PL/$s.md > "$T/s" && cp "$T/s" $PL/$s.md; done
 mv .factory/goal.md "$T/goal"; bash "$F" stage design >/dev/null 2>&1 && bads+="没写目标也过 "; mv "$T/goal" .factory/goal.md
 mv .factory/versions.md "$T/ver"; bash "$F" stage design >/dev/null 2>&1 && bads+="没排版本也过 "; mv "$T/ver" .factory/versions.md
@@ -104,7 +108,7 @@ sed 's/^| 写好了 |$/| T01 | 连点出两单，还没复验过 | 逻辑 | 中 
 sed 's/已修 |$/复验过 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0; echo '找出 1 条，没回' >> $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0; echo '12-12 说过，没回' >> $TV/v1.md; bash "$F" trial >/dev/null 2>&1; d=$?; bash "$F" trial ../x >/dev/null 2>&1; e=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && has "$(cat "$T/o")" 没复验 && [ $d = 0 ] && [ $e -ne 0 ]; ok "发版前体验：没清单、没填完、没复验、没写哪天告诉用户的都不过" $?; rm -rf $TV .factory/versions.md
 mkdir -p "$T/cmd/commands"; echo 我的 > "$T/cmd/commands/factory-map.md"; (cd / && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands) > "$T/o"; C="$T/cmd/commands"
-[ "$(ls "$C" | wc -l | tr -d ' ')" = 5 ] && [ "$(cat "$C/factory-map.md")" = 我的 ] && grep -qF "$H/references/plan/define.md" "$C/factory-define.md" && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands --rm >/dev/null && [ "$(ls "$C")" = factory-map.md ]; ok "快捷命令装得上、拿得掉，不动你自己的" $?
+[ "$(ls "$C" | wc -l | tr -d ' ')" = 6 ] && [ "$(cat "$C/factory-map.md")" = 我的 ] && grep -qF "$H/references/plan/define.md" "$C/factory-define.md" && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands --rm >/dev/null && [ "$(ls "$C")" = factory-map.md ]; ok "快捷命令装得上、拿得掉，不动你自己的" $?
 # Codex 主管也可以通过软链接使用。不能读 Claude 历史、写 Claude 命令或把空记录当成核对过。
 mkdir -p "$HOME/.agents/skills"; ln -s "$H" "$HOME/.agents/skills/factory"; CX="$HOME/.agents/skills/factory/fac"
 (
@@ -118,6 +122,9 @@ mkdir -p "$HOME/.claude/skills"; ln -s ../../.agents/skills/factory "$HOME/.clau
 bash "$HOME/.claude/skills/factory/fac" stage | grep -Fq '/factory-define' && CLAUDECODE=1 bash "$CX" stage | grep -Fq '/factory-define'; ok "npx skills 的装法（正本在 ~/.agents、软链接给 Claude）下，Claude 不被认成 Codex" $?
 rm -f "$HOME/.claude/skills/factory"
 rm -f _tmp/factory/last-said "$HOME/.agents/skills/factory"
+printf '# 某处不对\n## 现象\nx\n## 判断\nx\n## 建议改法\nx\n## 怎么算修好\nx\n## 来源\n12-12\n' > "$T/iss"; bash "$F" issue "$T/iss" > "$T/o" 2>&1 && grep -q -- '--send' "$T/o" && grep -q '工厂 ' "$T/o"; a=$?
+sed '/## 来源/,$d' "$T/iss" > "$T/iss2"; bash "$F" issue "$T/iss2" >/dev/null 2>&1; b=$?; { cat "$T/iss"; echo '日志在 /home/me/proj/x.log'; } > "$T/iss3"; bash "$F" issue "$T/iss3" >/dev/null 2>&1; c=$?
+[ $a = 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ]; ok "提 issue：少一节、没脱敏的不让发，默认只预览不发" $?
 ( unset FAC_ENGINES; export FAC_HOME="$T/newuser"; mkdir -p "$FAC_HOME"; cp -r "$EN" "$FAC_HOME/"; bash "$F" health 2>&1 | grep -q '第一次用' && bash "$F" agents use enga nosuch >/dev/null 2>&1; [ $? -ne 0 ] && bash "$F" agents use enga engb >/dev/null && grep -qx 'FAC_ENGINES=enga engb' "$FAC_HOME/config" && ! bash "$F" health 2>&1 | grep -q '第一次用' ); ok "新用户第一次用先列资源，用户定了用哪些才记下" $?
 FAC_ENGINES='enga enga unknown' bash "$F" agents > "$T/o" && grep -q '没有启动脚本' "$T/o" && grep -q '不足两家' "$T/o"; ok "重复和缺失的工人不凑数" $?
 echo "== 闸门（续）"
@@ -261,6 +268,9 @@ echo change > "$T/slot 1/change"; git -C "$T/slot 1" add change; git -C "$T/slot
 ! FAC_AUTHOR=codex PATH="$T/ebin:$PATH" bash "$F" accept a1 codex "$T/slot 1" > "$T/o" 2>&1 && grep -q '就是作者' "$T/o"; ok "Codex 不能给自己验收" $?
 PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q yolo "$T/eo-zcode/stdout.txt" && ! grep -q toolsearch "$T/eo-zcode/stdout.txt"; a=$?; FAKE_HELP='--toolsearch-mode' PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q 'toolsearch-mode auto' "$T/eo-zcode/stdout.txt" && [ $a = 0 ]; ok "旧版 ZCode 不带它不认识的参数" $?
 "$H/scripts/compat/timeout" 1 bash -c "(sleep 3; echo 还活着 > '$T/leak') & wait"; r=$?; sleep 3; [ $r = 124 ] && [ ! -e "$T/leak" ]; ok "没有 timeout 的机器，超时也停得干净" $?
+mk nv nv; git -C _tmp/wt-nv rm -rqf .agents && git -C _tmp/wt-nv commit -qm 没验收skill; mkdir -p _tmp/factory/nvacc; echo 验收 > _tmp/factory/nvacc/brief.md
+FAC_AUTHOR=enga bash "$F" accept nvacc engb wt-nv > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '还没有验收 skill'; b=$?; FAC_NO_VERIFIER=空仓库 FAC_AUTHOR=enga bash "$F" accept nvacc engb wt-nv > "$T/o" 2>&1; ! has "$(cat "$T/o")" '还没有验收 skill' && [ $a -ne 0 ] && [ $b = 0 ] && grep -q 没有验收skill _tmp/factory/bypass.tsv; ok "没有验收 skill 和功能地图不派验收，绕过要写理由" $?
+git worktree remove --force _tmp/wt-nv; git worktree remove --force _tmp/wt-acc-nvacc 2>/dev/null; git branch -qD nv 2>/dev/null; true
 echo "== 体检和放行"
 git init -q "$T/p"; pushd "$T/p" >/dev/null; printf '_tmp/\n' > .gitignore; echo MIT > LICENSE; { echo '[图](没有.png)'; head -c 900 /dev/zero | tr '\0' a; } > README.md
 echo '{"name":"p","version":"1.0.0","description":"d","license":"MIT","repository":"x","main":"没有.js"}' > package.json; echo 'x=1' > i.js; git add -A; git commit -qm a
