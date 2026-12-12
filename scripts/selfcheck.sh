@@ -84,7 +84,9 @@ mk rv one; RV="$T/r/_tmp/wt-rv"; om="$(git rev-parse origin/main)"; for t in 1 2
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; a=$?; printf 'factory-rv\t2001-01-09T00:00:00Z\tj1\tNO\tx\t%s\n' "$(git -C "$RV" rev-parse HEAD)" >> _tmp/factory/reviews.tsv
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; b=$?; git -C "$RV" commit -q --amend --reset-author --no-edit; bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; c=$?
 [ "$a" = 0 ] && [ "$b" -ne 0 ] && [ "$c" -ne 0 ]; ok "同名分支合进主线的那几轮不算；没合的照算，改署名也不清零（${a}${b}${c}）" $?
-x1="$(git -C "$RV" commit-tree -m x1 "$(git -C "$RV" rev-parse 'HEAD^{tree}')")"; printf 'factory-rv\t2001-01-10T00:00:00Z\tj1\tNO\tx\t%s\nfactory-rv\t2001-01-11T00:00:00Z\tj1\tYES\tx\t%s\n' "$x1" "$om" >> _tmp/factory/reviews.tsv
+# 上一代：x1 审过判 NO，改成 x2 判 YES，x2 压成一个提交进了主线（x2 不是主线的祖先，但内容全在主线上）；x1 的内容不在主线
+x1="$(git -C "$RV" commit-tree -p "$om" -m x1 "$(git -C "$RV" rev-parse 'HEAD^{tree}')")"; x2="$(git commit-tree -p "$om" -m x2 "$om^{tree}")"; ! git merge-base --is-ancestor "$x2" "$om" || bad+="x2 不该是主线的祖先 "
+printf 'factory-rv\t2001-01-10T00:00:00Z\tj1\tNO\tx\t%s\nfactory-rv\t2001-01-11T00:00:00Z\tj1\tYES\tx\t%s\n' "$x1" "$x2" >> _tmp/factory/reviews.tsv
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; a=$?; printf 'factory-rv\t%s\tj1\tNO\tx\t%s\n' "$(date -u +%FT%TZ)" "$x1" >> _tmp/factory/reviews.tsv; sleep 1; printf '%s\tv\tfactory-rv\t0\t0\t0\n' "$(date -u +%FT%TZ)" >> _tmp/factory/landed.tsv; sleep 1
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; b=$?; [ "${a}${b}" = 00 ]; ok "上一代压成一个提交合进去（头一轮的提交不在主线）、或用 fac land 合过，以前那几轮都不算（${a}${b}）" $?
 bash "$F" run engb j1 "$X" 60 作者 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 目标还没说清; ok "新项目没说清目标不派作者" $?
