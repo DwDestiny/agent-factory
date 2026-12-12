@@ -63,14 +63,16 @@ inbase() { local t; t="$(git -C "$ROOT" merge-tree --write-tree "origin/$BASE" "
 # 提交署名像不像机器默认的（没配名字的服务器、沙箱会写成 Ubuntu、root）
 badname() { git -C "$1" log --format='%an <%ae>' "origin/$BASE..HEAD" | sort -u | grep -iE '^(ubuntu|root|runner|user) <|@(localhost|ip-[0-9-]+|[^.>]+)>$|@[^>]*\.(internal|localdomain|local)>$'; }
 skiplog() { mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" >> "$FD/bypass.tsv"; }
-# 审过几轮：reviews <分支名> [工作树]。同名分支以前合进主线的那几轮不算：每轮记着审的提交，内容已在主线上的就是上一条同名分支的。
-# 老记录没有提交号，退回按时间：只算这条分支最早一个提交之后的。再从最近一次说“范围变了”之后算（scope.tsv 第 6 列是当时一共几行）
+# 审过几轮：reviews <分支名> [工作树]。只算这一代：同名分支上一代结束以前的不算。上一代结束的记号有两个：
+# 这个分支名 fac land 合过（landed.tsv），或某一轮审的提交内容已经在主线上（发版要审的就是发出去的那个提交）——那一轮和它以前的都是上一代。
+# 老记录没有提交号，退回按时间：只算这条分支最早一个提交之后的。最后从最近一次说“范围变了”之后算（scope.tsv 第 6 列是当时一共几行）
 allrev() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
 born() { [ -n "${1:-}" ] && TZ=UTC git -C "$1" log --reverse --format=%ad --date=format-local:%Y-%m-%dT%H:%M:%SZ "origin/$BASE..HEAD" 2>/dev/null | head -1; }
-reviews() { local k="$1" w="${2:-}" s b i=0 n=0 key t c; [ -f "$FD/reviews.tsv" ] || { echo 0; return; }
-  s="$(awk -F'\t' -v k="$k" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; b="$(born "$w")"
-  while IFS=$'\t' read -r key t _ _ _ c; do [ "$key" = "$k" ] || continue; i=$((i+1)); [ "$i" -gt "${s:-0}" ] || continue
-    if [ -n "$c" ]; then inbase "$c" && continue; elif [ -n "$b" ] && [[ "$t" < "$b" ]]; then continue; fi; n=$((n+1)); done < "$FD/reviews.tsv"; echo "$n"; }
+reviews() { local k="$1" w="${2:-}" s b lt i=0 j cut=0 n=0 key t c; local -a T C; [ -f "$FD/reviews.tsv" ] || { echo 0; return; }
+  s="$(awk -F'\t' -v k="$k" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; b="$(born "$w")"; lt="$(awk -F'\t' -v k="$k" '$3==k{t=$1}END{print t}' "$FD/landed.tsv" 2>/dev/null)"
+  while IFS=$'\t' read -r key t _ _ _ c; do [ "$key" = "$k" ] || continue; i=$((i+1)); T[i]="$t"; C[i]="$c"; [ -n "$c" ] && inbase "$c" && cut=$i; done < "$FD/reviews.tsv"
+  [ "${s:-0}" -gt "$cut" ] && cut="$s"
+  for ((j=cut+1; j<=i; j++)); do t="${T[j]}"; [ -n "$lt" ] && [[ ! "$t" > "$lt" ]] && continue; [ -z "${C[j]}" ] && [ -n "$b" ] && [[ "$t" < "$b" ]] && continue; n=$((n+1)); done; echo "$n"; }
 # 范围变了（用户在审过以后加了功能、改了入口）：新加的部分没审过，从第一轮重新算。
 # 要真有新东西：和上次说的不一样、上次审完以后改过；说法写进任务书，审的人判它是不是名不副实
 new_scope() { local k="$1" wt="$2" b="$FD/$3/brief.md" last
