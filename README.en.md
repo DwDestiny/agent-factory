@@ -25,7 +25,7 @@ Then open Claude Code in your project and type **`/factory I want to build…`**
 > [!NOTE]
 > The skill's instructions and `fac` output are in Chinese. You can talk to Claude in English.
 
-[The problem](#the-problem) · [Start from an idea](#only-have-an-idea) · [How it works](#how-it-works) · [Save quota](#the-expensive-model-directs-cheap-ones-build) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack) · [Contributors](#contributors)
+[The problem](#the-problem) · [Start from an idea](#only-have-an-idea) · [How it works](#how-it-works) · [Versions](#build-in-versions-and-let-picky-users-try-each-one-first) · [Save quota](#the-expensive-model-directs-cheap-ones-build) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack) · [Contributors](#contributors)
 
 ## The problem
 
@@ -45,7 +45,8 @@ If you know what you want, start building. If you don't yet, it works through th
 | Is it worth it? (optional) | `/factory-worth` | Who pays, whether the numbers work, what competitors miss |
 | Map the business | `/factory-map` | Roles, a swimlane chart, and each person's procedure, tested against real scenarios |
 | Design the solution | `/factory-design` | Features, systems, screens, architecture, and a build list |
-| **Build** | `/factory` | Checked, working software |
+| **Build** | `/factory` | Checked, working software, one version at a time |
+| Before each version ships | `/factory-trial` | Different kinds of user try the build; you get a list of problems |
 
 If someone has already decided it's happening, skip the worth-it step. For your own ideas, do the math first. Nothing moves to the next step until you say yes.
 
@@ -60,6 +61,18 @@ If someone has already decided it's happening, skip the worth-it step. For your 
 5. **Learn:** a mistake that happens twice becomes an automatic check.
 
 You decide three things: direction, boundaries, and spending.
+
+## Build in versions, and let picky users try each one first
+
+Anything bigger than a single small feature gets a version plan once the design is settled: what each version lets people do, which pieces it holds, and how you'll know it's done. It tells you the plan. **It doesn't wait for your approval**; if you don't object, it follows the plan.
+
+Before each version ships, it runs a **pre-release trial** (`/factory-trial`):
+
+1. Each role is played by two or three kinds of user (one who skips the instructions, one in a hurry, one on a phone, one looking for loopholes), and each uses the finished build end to end.
+2. Problems with the UI, the logic, missing functions and interactions go into one list, sorted into: fix now, fix later, you decide, checked and not fixing.
+3. You see the list first. Then it fixes, rechecks and ships. Until every "fix now" item is rechecked, `fac trial` fails and the release gate stays shut.
+
+We did this once on a real project: five kinds of user plus one architecture reviewer found more than thirty problems, most of which no green test would have caught.
 
 ## The expensive model directs, cheap ones build
 
@@ -136,6 +149,7 @@ That last question is the valuable part. Passing tests would never tell you that
 | An agent hangs and nobody notices | 20 quiet minutes **triggers an alert** |
 | A long review gets cut off and leaves nothing | **Findings are saved as they come** (for work run on this machine) |
 | Hours of work, and it isn't what you wanted | **Agree on the goal first**, or nobody starts coding |
+| Every piece was checked, yet the whole thing is still awkward to use | **Different kinds of user try each version** before it ships, and you see the list first |
 | You publish, then notice the mess | **A checkup before publishing**, plus a fresh install by someone new |
 | Dead branches pile up | Confirmed on main, then **cleaned up automatically** |
 
@@ -146,7 +160,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 - **It saves quota:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. Cheap workers wrote all the code.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 112 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 115 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -245,6 +259,7 @@ To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/conf
 | See which planning steps are done | `fac stage` |
 | Check whether the goal is clear | `fac goal` |
 | Give the repository a checkup | `fac repo` |
+| Check the pre-release trial | `fac trial` |
 | Clear a release for publishing | `fac ready <review task>` |
 | Set up checks for a project | `fac verifier <worker>` |
 | Watch for stuck workers | `fac watch` |
@@ -290,6 +305,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - macOS support is new. The self-check runs on macOS every time; real jobs have only been run by a contributor on their own Mac.
 - Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
 - The planning steps are new. No real project has gone through all of them yet.
+- Version plans and the pre-release trial are new. We ran the trial by hand once on a real project; the command and the check arrive in this version.
 - Claude Code is the only lead we've tried.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.

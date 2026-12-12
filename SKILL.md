@@ -5,7 +5,7 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 
 # 工厂模式
 
-> 0.8.0 · 2026-12-12 · 通用方法，不含项目内容
+> 0.9.0-beta.1 · 2026-12-12 · 通用方法，不含项目内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
@@ -19,7 +19,8 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 | 可选 必要性分析 | 值不值得做 | `/factory-worth` | `references/plan/worth.md` |
 | 2 梳理业务 | 业务图 | `/factory-map` | `references/plan/map.md` |
 | 3 方案设计 | 能开工的方案 | `/factory-design` | `references/plan/design.md` |
-| 4 开发 | 上线的东西 | `/factory` | 下面的流程 |
+| 4 开发 | 按版本做 | `/factory` | 下面的流程 |
+| 每版发之前 | 问题清单 | `/factory-trial` | `references/trial.md` |
 
 前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。用户随时能跳过任何一步。
 
@@ -27,7 +28,7 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 
 ## 每次醒来先做三步
 1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。报有新版就告诉用户，点头了再 `fac update`。
-2. 对下面的表，**只读当前要用的那一份流程**，不全读。压缩之后用 Read 重读本文件，不信上下文里留着的旧版。
+2. 下表**只读当前要用的那一份**。压缩之后用 Read 重读本文件，不信上下文里的旧版。
 3. 手上有活、工人空着、又不需要用户拍板：直接派下一件，不停下来等。说了“下一步做某事”，就在同一轮里动手。
 
 | 现在要做什么 | 读 |
@@ -43,18 +44,16 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 | 放着通宵自己跑 | `references/overnight.md` |
 | 巡园、复盘、把教训写进来 | `references/learn.md` |
 
-## 一条线，三道审查
-目标 → **①清楚了吗** → 定形状 → **②做法对吗** → 写 → 验收 → 合并 → **③拿得出手吗** → 发版
+## 一条线，按版本走
+目标 → **①清楚了吗** → 排版本 → 每一版：定形状 → **②做法对吗** → 写 → 验收 → 合并 → 发版前体验 → 修 → **③拿得出手吗** → 发版
 
-| 审查 | 什么时候做 | 怎样算过 |
-|---|---|---|
-| ① 清楚了吗（start） | 新项目、换方向 | 没有猜的，用户点了头，`fac goal` 过 |
-| ② 做法对吗（feature） | 难回头的设计 | 没参与的一家答完五问，判 YES |
-| ③ 拿得出手吗（release） | 第一次公开，或公开的变了 | 体检过，外人判 YES，`fac ready` 过 |
+- 三道审查各在 `references/start.md`、`feature.md`、`release.md` 的同名一节，写了什么时候做、怎样算过。
+- **排版本**：不是一个小功能的，照 `assets/templates/plan/versions.md` 写 `.factory/versions.md`：每一版发完谁能做成什么、含哪几件、怎样算完。排得合理就行，告诉用户一声，**不等点头**，没意见就照着做。同一时间只有一版“在做”。
+- **发版前体验**：每一版发之前，扮成各种用户把成品走一遍，清单告诉用户再修（`references/trial.md`）。
 
 ## 谁做什么
 - **主幕僚（主会话）**：定目标和完成条件、写任务书、派工、核证据、合并、发版、复盘。不写产品代码，不在本机跑全量测试。
-- **一个项目一个主幕僚**：优化工厂 skill 的会话、别的项目的会话，不在这个项目里派工、建分支、合并；有发现就告诉用户。
+- **一个项目一个主幕僚**：别的会话不在这个项目里派工、建分支、合并，有发现告诉用户。
 - **工人**：作者和验收、作者和审查必须是不同的两家。
 - **用户**：只定方向、边界、花钱、红线。执行上的事主幕僚自己定，做完再汇报。
 - **提问不等于授权**：用户问“是不是、能不能、在哪里”，只查只答，不动手；点了头的活，细节自己定。话有两种听法、做错又难退的，先问一句。
@@ -73,9 +72,7 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 10. **教训要升层**：第二次出现就变成检查；抽掉项目细节还成立，才进本 skill。
 
 ## 两层分开
-- **本 skill**：换个项目照样成立的方法。
-- **项目的 `.factory/`**：`plan/`（开工前的文档）、`config`、`rules.md`、`header.md`、`weeds.md`、`evidence.sh`、`land`，写法见 `assets/templates/project-rules.md`。
-- **这台机器的 `~/.config/factory/`**：工人、打工机、云端位。
+本 skill 只放换个项目照样成立的方法。项目的放它的 `.factory/`：`plan/`、`versions.md`、`trial/`、`config`、`rules.md`、`header.md`、`weeds.md`、`evidence.sh`、`land`，写法见 `assets/templates/project-rules.md`。这台机器的放 `~/.config/factory/`：工人、打工机、云端位。
 
 ## 命令
 ```
@@ -93,7 +90,8 @@ fac stage skip <步骤> <理由>     跳过一步
 fac commands [--rm]              装上或拿掉 /factory-xxx 快捷命令
 fac goal                         目标写清楚了没有
 fac repo                         仓库体检：拿得出手吗
-fac ready <外人审活名>           发版放行
+fac trial [版本]                 发版前体验的清单写全了、该修的都复验过
+fac ready <外人审活名>           发版放行（有版本规划的，先过 fac trial）
 fac verifier <引擎>              给项目建验收 skill（还没有时）
 fac accept <活名> <引擎> <作者工作树> [秒]   派另一家验收
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>   看过证据后开回执
@@ -102,13 +100,10 @@ fac ci <工作树>                  推分支、跑 CI、等结果
 fac land <工作树> <标题> <正文文件>   过完所有闸门再合并
 fac tidy [--yes]                 收拾合完的工作树，默认只列不删
 fac weeds | sweep | swept        台账 | 派巡园 | 记一笔巡过了
-fac said [天数]                  用户最近说过的话，找纠正过两次的
-fac stats                        按 skill 版本看返工、复审、验收有没有变好
-fac gates [天数]                 每道闸拦过几次、被绕几次
-fac skills [天数]                哪些 skill 占地方又没人用，只列不删
+fac said | stats | gates | skills [天数]   用户说过两遍的话 | 按版本看效果 | 闸门拦绕几次 | 没人用的 skill
 fac update [stable|beta]         更新本 skill；带参数就换到正式版或测试版
 fac selfcheck                    改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。
-用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_OVERRULE`、`FAC_NO_DESIGN`。
+用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_OVERRULE`、`FAC_NO_DESIGN`、`FAC_NO_TRIAL`。
 `.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_CLOUD=off`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。

@@ -65,6 +65,13 @@ verdict() { local o l; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n 
   l="$(grep -e 结论： -e 结论: "$o/stdout.txt" | tail -1 | tr -d '*# \r' | sed 's/。$//')"; case "$l" in 结论：YES|结论:YES) echo YES;; 结论：NO|结论:NO) echo NO;; '') ;; *) echo 判不了;; esac; }
 # 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
 goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
+design_more() { goal_check && doc_check "$(pfile versions.md)" "$SKD/assets/templates/plan/versions.md"; }
+# 版本规划里标“在做”的那一版
+cur_ver() { LC_ALL=C awk -F'|' '/在做/{v=$2; gsub(/^ +| +$/,"",v); print v; exit}' "$(pfile versions.md)" 2>/dev/null; }
+# 发版前体验：清单写全了，“这版修”里每条都复验过
+trial_check() { local g r; case "$1" in */*|.*|'') echo "版本名不对：$1"; return 1;; esac; g="$(pfile "trial/$1.md")"
+  doc_check "$g" "$SKD/assets/templates/trial.md" || return 1
+  r="$(LC_ALL=C awk '/^## /{s=$0;h=0;next} s=="## 这版修"&&/^\|/{if(!h++)next; if($0~/^\|[-| ]+$/)next; if($0!~/复验过/)print "没复验："$0}' "$g")"; [ -z "$r" ] || { echo "$r"; return 1; }; }
 # 一份文档照模板写全没有：doc_check <文档> <模板>
 doc_check() { local g="$1" t="$2" h r; [ -f "$g" ] || { echo "还没有 ${g}，照 $t 写"; return 1; }
   r="$(LC_ALL=C awk '/^## /{s=$0} /^> 例：/{print "例子没删："s} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)(：|:)/{print "没定："$0} /^(\| *)?<.*>( *\|.*)?$/{print "没填："s" "$0}' "$g"
@@ -346,20 +353,26 @@ stage)
   [ -z "${1:-}" ] || sname "$s" >/dev/null || die "没有这一步：${s}。只有 define worth map design"
   if [ "${1:-}" = skip ]; then [ -n "${3:-}" ] || die "写一句为什么跳过：fac stage skip $s <理由>"
     mkdir -p "$P" && printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$s" "${*:3}" >> "$P/skip.tsv" && echo "已跳过 $(sname "$s")"; exit; fi
-  if [ -n "$s" ]; then doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && { [ "$s" != design ] || goal_check; } && echo "$(sname "$s")：写全了"; exit; fi
+  if [ -n "$s" ]; then doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && { [ "$s" != design ] || design_more; } && echo "$(sname "$s")：写全了"; exit; fi
   nx=""
   for s in define worth map design; do
-    if [ -f "$P/$s.md" ]; then r="$(doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && { [ "$s" != design ] || goal_check; })" && st=写全了 || { st="在写，还差 $(echo "$r" | wc -l | tr -d ' ') 处"; nx="${nx:-$s}"; }
+    if [ -f "$P/$s.md" ]; then r="$(doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && { [ "$s" != design ] || design_more; })" && st=写全了 || { st="在写，还差 $(echo "$r" | wc -l | tr -d ' ') 处"; nx="${nx:-$s}"; }
     elif r="$(skipped "$s")"; [ -n "$r" ]; then st="跳过：$r"
     elif [ "$s" = worth ]; then st=可选
     else st=没做; nx="${nx:-$s}"; fi
     echo "$(sname "$s")（/factory-${s}）：$st"; done
   if [ -z "$nx" ]; then echo "下一步：/factory 开工"; else echo "下一步：/factory-${nx}；想直接开工就 /factory"; fi ;;
+trial)
+  # 发版前体验过没过。不写版本就取 versions.md 里“在做”的那一版
+  v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>，或在 .factory/versions.md 把这一版标“在做”"
+  trial_check "$v" || exit 1; echo "发版前体验 ${v}：过了" ;;
 repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" ;;
 ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
+  tv="$(cur_ver)"; if [ -n "$tv" ] && ! r="$(trial_check "$tv")"; then
+    if [ -n "${FAC_NO_TRIAL:-}" ]; then skiplog 没做发版前体验 "$tv" "$FAC_NO_TRIAL"; else block 体验 "$sha" "发版前体验 $tv 还没过（references/trial.md）："$'\n'"$r"$'\n'"这一版确实不用：FAC_NO_TRIAL=理由"; fi; fi
   [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 ${sha}），判 YES 后跑 fac ready <活名>"
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"

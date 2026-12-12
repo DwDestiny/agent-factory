@@ -20,7 +20,6 @@
 - 报告只读结论和阻断、中等问题，其余留在文件里，不整份贴进主会话。
 
 ## 机器和工人
-- 这台机器的说明在 `~/.config/factory/MACHINE.md`，有就读。配置在同目录的 `config`，加到每份任务书前面的规矩在 `header.md`。
-- **工人**：每家一个启动脚本，写法见 `scripts/engines/README.md`。至少两家，不然没法换一家验收。
-- **沙箱**：工人有执行命令的权限。机器上还有别的仓库或凭据时，用 `scripts/box/devin` 这类沙箱包一层，派工前后用 `scripts/box/repos-check` 比对别的仓库有没有被动过。
-- **云端、远程打工机**：可选，接法见 `scripts/engines/README.md`。远程机器不放代码平台的凭据。
+- 这台机器的说明、配置、任务书常设规矩在 `~/.config/factory/` 的 `MACHINE.md`、`config`、`header.md`，有就读。
+- 工人每家一个启动脚本，至少两家；云端、远程打工机可选。接法都在 `scripts/engines/README.md`，远程机器不放代码平台的凭据。
+- 机器上还有别的仓库或凭据时，用 `scripts/box/devin` 这类沙箱包一层，派工前后用 `scripts/box/repos-check` 比对别的仓库有没有被动过。

@@ -11,8 +11,7 @@
 项目的验收手段放项目仓库的 `.agents/skills/verify-<项目>/`，再做一个 `.claude/skills/` 下的软链接。建好、改过都跑 `scripts/verify-check.sh <目录>`。
 
 ## 不开工厂，只想验收一下
-- 没写过这份代码：照 `references/acceptance-verify.md` 验，证据放项目的 `_tmp/evidence/`。
-- 自己写的：派没参与的子代理或工人。派不出去，就说清“这是作者自己走的，不算验收”。
+没写过这份代码的，照 `references/acceptance-verify.md` 验，证据放 `_tmp/evidence/`。自己写的，派没参与的子代理或工人；派不出去就说清“作者自己走的，不算验收”。
 
 ## 谁来验
 - 默认智能体验，用户不用管。
