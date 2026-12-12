@@ -63,20 +63,24 @@ inbase() { local t; t="$(git -C "$ROOT" merge-tree --write-tree "origin/$BASE" "
 # 提交署名像不像机器默认的（没配名字的服务器、沙箱会写成 Ubuntu、root）
 badname() { git -C "$1" log --format='%an <%ae>' "origin/$BASE..HEAD" | sort -u | grep -iE '^(ubuntu|root|runner|user) <|@(localhost|ip-[0-9-]+|[^.>]+)>$|@[^>]*\.(internal|localdomain|local)>$'; }
 skiplog() { mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" >> "$FD/bypass.tsv"; }
-# 审过几轮：reviews <分支名> [工作树]。只算这条分支自己的第一个提交之后的（以前用过同名分支的不算），
-# 再从最近一次说“范围变了”之后算（scope.tsv 第 6 列记着当时一共有几行）
+# 审过几轮：reviews <分支名> [工作树]。同名分支以前合进主线的那几轮不算：每轮记着审的提交，内容已在主线上的就是上一条同名分支的。
+# 老记录没有提交号，退回按时间：只算这条分支最早一个提交之后的。再从最近一次说“范围变了”之后算（scope.tsv 第 6 列是当时一共几行）
 allrev() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
 born() { [ -n "${1:-}" ] && TZ=UTC git -C "$1" log --reverse --format=%ad --date=format-local:%Y-%m-%dT%H:%M:%SZ "origin/$BASE..HEAD" 2>/dev/null | head -1; }
-reviews() { local s b; s="$(awk -F'\t' -v k="$1" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; b="$(born "${2:-}")"
-  awk -F'\t' -v k="$1" -v s="${s:-0}" -v b="$b" '$1==k{i++; if(i>s && $2>=b)n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
+reviews() { local k="$1" w="${2:-}" s b i=0 n=0 key t c; [ -f "$FD/reviews.tsv" ] || { echo 0; return; }
+  s="$(awk -F'\t' -v k="$k" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; b="$(born "$w")"
+  while IFS=$'\t' read -r key t _ _ _ c; do [ "$key" = "$k" ] || continue; i=$((i+1)); [ "$i" -gt "${s:-0}" ] || continue
+    if [ -n "$c" ]; then inbase "$c" && continue; elif [ -n "$b" ] && [[ "$t" < "$b" ]]; then continue; fi; n=$((n+1)); done < "$FD/reviews.tsv"; echo "$n"; }
 # 范围变了（用户在审过以后加了功能、改了入口）：新加的部分没审过，从第一轮重新算。
 # 要真有新东西：和上次说的不一样、上次审完以后改过；说法写进任务书，审的人判它是不是名不副实
 new_scope() { local k="$1" wt="$2" b="$FD/$3/brief.md" last
   [ "$(awk -F'\t' -v k="$k" '$1==k{t=$4}END{print t}' "$FD/scope.tsv" 2>/dev/null)" != "$FAC_NEW_SCOPE" ] || block 范围 "$k" "这个范围上次已经说过了：${FAC_NEW_SCOPE}。只是复核旧问题，就照复审闸的话做"
-  last="$(awk -F'\t' -v k="$k" '$1==k{p=$5}END{print p}' "$FD/reviews.tsv" 2>/dev/null)"
+  local lc; last="$(awk -F'\t' -v k="$k" '$1==k{p=$5}END{print p}' "$FD/reviews.tsv" 2>/dev/null)"; lc="$(awk -F'\t' -v k="$k" '$1==k{c=$6}END{print c}' "$FD/reviews.tsv" 2>/dev/null)"
   [ -z "$last" ] || [ "$last" != "$(patchid "$wt")" ] || block 范围 "$k" "上次审完以后没改过东西（先提交新加的部分），不算范围变了"
+  # 一条分支头一回说范围变了不算绕闸；再说就记一笔，常这么说的在 fac health 里看得见
+  grep -q "^$k	" "$FD/scope.tsv" 2>/dev/null && skiplog 范围又变了 "$k" "$FAC_NEW_SCOPE"
   mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$k" "$(date -u +%FT%TZ)" "$3" "$FAC_NEW_SCOPE" "$(patchid "$wt")" "$(allrev "$k")" >> "$FD/scope.tsv"
-  printf '\n## 这轮范围变了\n主管说，上次审完以后新加了：%s。新加的部分当第一轮审，五层都查；上一轮的问题只复核。新加的名不副实（其实只是在改旧问题），单列一条 [中]。\n' "$FAC_NEW_SCOPE" >> "$b"; }
+  printf '\n## 这轮范围变了\n主管说，上次审完以后新加了：%s。上次审到的提交：%s，看 git diff %s..HEAD 里哪些是新加的。新加的部分当第一轮审，五层都查；上一轮的问题只复核。新加的名不副实（其实只是在改旧问题），单列一条 [中]。\n' "$FAC_NEW_SCOPE" "${lc:-（没记）}" "${lc:-<上次的提交>}" >> "$b"; }
 # 复审轮数闸：同一分支默认最多两轮，范围变了（FAC_NEW_SCOPE）从头算。多一轮要写理由（FAC_EXTRA_REVIEW），理由进 bypass.tsv
 review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"; [ "$k" != "${BASE//\//-}" ] || return 0   # 在主线上审的是发版，不限轮数
   [ -z "${FAC_NEW_SCOPE:-}" ] || new_scope "$k" "$2" "$3"
@@ -125,7 +129,7 @@ design_gate() { [ "$1" = 作者 ] || return 0; local d v; d="$(sed -n 's/^方案
   urgent 方案没过审 "$2" && return 0
   [ -n "${FAC_NO_DESIGN:-}" ] && { skiplog 方案没过审 "$2" "$FAC_NO_DESIGN"; return 0; }
   block 方案 "$2" "方案审 $d 的结论是：${v:-还没有}。判 YES 才派（references/feature.md 第二道审查）"; }
-review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
+review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
 # 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
   for f in rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
@@ -558,7 +562,7 @@ land)
   fi
   # 真在主线上了才收尾：删工作树、本地和远端的分支
   cd "$ROOT" || exit 2; tip="$(git rev-parse "$br")"; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支留着没删"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$key" "$(reviews "$key" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$key\"" "$TALLY" 2>/dev/null)" "$(awk -F'\t' -v k="$key" '$3==k && $2!="条件已兑现"{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$key" "$(reviews "$key" "$wt" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$key\"" "$TALLY" 2>/dev/null)" "$(awk -F'\t' -v k="$key" '$3==k && $2!="条件已兑现"{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"
   git worktree remove "$wt" 2>/dev/null && git branch -qD "$br"
   for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$br" >/dev/null 2>&1 && git push -q "$r" --delete "$br" 2>/dev/null; done
   echo "接着：主线上复验一遍主线场景，再看 fac health" ;;
