@@ -75,7 +75,9 @@ verdict() { local o l; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n 
 goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
 design_more() { goal_check && doc_check "$(pfile versions.md)" "$SKD/assets/templates/plan/versions.md"; }
 # 泳道图要真放一张图进来，不拿 mermaid 套 subgraph 冒充
-map_more() { awk '/^## /{s=$0} s=="## 泳道图" && /!\[.*\]\(.*\.(png|svg|webp)\)/{f=1} END{exit !f}' "$(pfile plan)/map.md" || { echo "泳道图一节还没有图：照 assets/swimlane/ 出 png，用 ![现在](文件名.png) 放进来"; return 1; }; }
+map_more() { local m p ok=""; m="$(pfile plan)/map.md"
+  while IFS= read -r p; do { [ -f "$(dirname "$m")/$p" ] || [ -f "$p" ]; } && ok=1; done < <(awk '/^## /{s=$0; next} s=="## 泳道图"' "$m" | sed 's/`[^`]*`//g' | grep -oE '!\[[^]]*\]\([^)]+\.(png|svg|webp)\)' | sed -E 's/.*\(([^)]+)\)$/\1/')
+  [ -n "$ok" ] || { echo "泳道图一节还没有图，或图片文件不在：照 assets/swimlane/ 出 png，用 ![现在](文件名.png) 放进来"; return 1; }; }
 stage_more() { case "$1" in design) design_more;; map) map_more;; esac; }
 # 版本规划里状态（最后一格）是“在做”的版本，一行一个；cur_ver 只在恰好一版时给出
 doing() { LC_ALL=C awk -F'|' '/^\|/{s=$(NF-1); gsub(/^ +| +$/,"",s); if(s=="在做"){v=$2; gsub(/^ +| +$/,"",v); print v}}' "$(pfile versions.md)" 2>/dev/null; }
@@ -387,8 +389,8 @@ issue)
   d="$1"; up="${FAC_ISSUE_REPO:-DwDestiny/agent-factory}"; [ -s "$d" ] || die "草稿不存在或为空：$d"
   title="$(sed -n '1s/^# *//p' "$d")"; [ -n "$title" ] || die "草稿第一行写“# 一句话：哪里不对”"
   for h in 现象 判断 建议改法 怎么算修好 来源; do grep -q "^## $h" "$d" || die "草稿少了“## ${h}”一节，照 references/issue.md 写"; done
-  leak="$(grep -nE '/home/|/Users/|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z.]{2,}|(sk|ghp|gho|xox[abp])[-_][A-Za-z0-9]{8,}' "$d"; grep -nwF "$(basename "$ROOT")" "$d"; [ -s "$CFG/project-terms" ] && grep -niFf "$CFG/project-terms" "$d")"
-  [ -z "$leak" ] || { printf '%s\n' "$leak" >&2; die "上面几行像没脱敏（本机路径、邮箱、密钥、项目名），改成通用说法再来"; }
+  leak="$(python3 "$HERE/leak.py" "$d" "$(basename "$ROOT")" "$CFG/project-terms")"
+  [ -z "$leak" ] || { printf '%s\n' "$leak" >&2; die "上面几行像没脱敏（本机路径、邮箱、密钥、内网地址、项目名），改成通用说法再来"; }
   b="$FD/issue-body.md"; mkdir -p "$FD"; { sed 1d "$d"; printf '\n---\n工厂 %s · 主管 %s · %s\n' "$VER" "${FAC_LEAD:-claude}" "$(uname -s)"; } > "$b"
   if [ "${2:-}" = --send ]; then gh issue create -R "$up" --title "$title" --body-file "$b" || die "没发出去：gh 登录了吗？"; exit 0; fi
   echo "要发到 ${up}：$title"; echo; cat "$b"; echo
@@ -452,10 +454,10 @@ accept)
   [ -n "$au" ] || die "查不到这份改动是哪家写的，加 FAC_AUTHOR=<引擎名或 主会话>"
   [ "$au" != "$eng" ] || die "$eng 就是作者，换一家验"
   # 没有验收 skill 和功能地图，验收人只能自己划范围，测一条就收工。先建（fac verifier）；建它的那件活本身带着它，过得去
-  vs=""; for p in "$src"/.agents/skills/verify-*/features/README.md "$src"/.claude/skills/verify-*/features/README.md; do [ -f "$p" ] && vs=1; done
+  vs=""; vm="没有 .agents/skills/verify-*"; for p in "$src"/.agents/skills/verify-* "$src"/.claude/skills/verify-*; do [ -d "$p" ] || continue; vm="$(bash "$HERE/verify-check.sh" "$p" 2>&1)" && { vs=1; break; }; done
   if [ -z "$vs" ]; then
     if [ -n "${FAC_NO_VERIFIER:-}" ]; then skiplog 没有验收skill "$(brkey "$src")" "$FAC_NO_VERIFIER"
-    else block 验收skill "$(brkey "$src")" "这个项目还没有验收 skill 和功能地图（.agents/skills/verify-*/features/README.md），验收走不全。先 fac verifier <引擎>；空仓库先做能启动的最小程序：FAC_NO_VERIFIER=理由"; fi
+    else block 验收skill "$(brkey "$src")" "这个项目的验收 skill 和功能地图还不齐（$(echo "$vm" | head -3 | tr '\n' ' ')），验收走不全。先 fac verifier <引擎>；空仓库先做能启动的最小程序：FAC_NO_VERIFIER=理由"; fi
   fi
   w="$ROOT/_tmp/wt-acc-$job"; ts="$(date +%m%d-%H%M%S)-$$"
   [ -f "$FD/running/$job-$eng" ] && kill -0 "$(cut -f1 "$FD/running/$job-$eng")" 2>/dev/null && die "这件验收正在跑"
