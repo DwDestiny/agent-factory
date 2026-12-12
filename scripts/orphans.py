@@ -1,6 +1,6 @@
 # Input: 仓库根目录。Output: 没人引用到的文件，一行一个；有就退出 1。
 # Pos: 自检用。从入口（SKILL.md、scripts/fac、assets/commands/*）顺着“写了它的路径”往下找，
-#      找不到的文件就是孤儿：智能体照着流程走永远读不到它。路径写全，或写相对所在目录的路径，都算引用。
+#      找不到的文件就是孤儿：智能体照着流程走永远读不到它。路径写全，或写相对所在目录的路径，都算引用；只写目录不算。
 import os, re, sys
 from pathlib import Path
 
@@ -19,10 +19,10 @@ for p in files:
 
 def cites(src, dst):
     t = text.get(src, "")
-    if rel[dst] in t:
-        return True
     near = os.path.relpath(dst, src.parent).replace(os.sep, "/")
-    return re.search(r"(?<![\w.-])" + re.escape(near) + r"(?![\w-])", t) is not None
+    # 路径前后不能紧挨着别的路径字符：references/a.md.bak、xreferences/a.md 都不算引用 references/a.md
+    edge = lambda p: r"(?<![\w.-])" + re.escape(p) + r"(?![\w-]|\.\w)"
+    return any(re.search(edge(p), t) for p in {rel[dst], near})
 
 
 seen, todo = set(), [root / "SKILL.md", root / "scripts/fac", *sorted((root / "assets/commands").glob("*.md"))]

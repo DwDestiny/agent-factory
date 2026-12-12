@@ -106,6 +106,8 @@ mv .factory/versions.md "$T/ver"; bash "$F" stage design >/dev/null 2>&1 && bads
 bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '下一步：/factory 开工'; ok "前面都好了，提示开工" $?; rm -rf $PL
 ( E="$H/assets/examples"; mkdir -p "$T/ex/.factory/plan" && cd "$T/ex" && git init -q && cp "$E"/define.md "$E"/worth.md "$E"/map.md "$E"/design.md "$E"/*.webp .factory/plan/ && cp "$E"/goal.md "$E"/versions.md .factory/ && for s in define worth map design; do bash "$F" stage $s || exit 1; done && bash "$F" goal ) > "$T/o" 2>&1; ok "示例照着 fac stage 都过（模板改了示例要跟上） $(grep -v '写全了\|写清楚了' "$T/o" | head -3 | tr '\n' ' ')" $?
 lost="$(python3 "$H/scripts/orphans.py" "$H")"; ok "没有孤儿文件：每个文件都能从 SKILL.md、fac、快捷命令顺着引用找到 $(echo $lost)" $?
+O="$T/orph"; mkdir -p "$O/references" "$O/scripts" "$O/assets/commands"; echo '照 references/a.md 做，别看 references/b.md.bak' > "$O/SKILL.md"; : > "$O/scripts/fac"; echo 1 > "$O/references/a.md"; echo 1 > "$O/references/b.md"; echo 1 > "$O/references/c.md"
+[ "$(python3 "$H/scripts/orphans.py" "$O" | tr '\n' ' ')" = "references/b.md references/c.md " ]; ok "孤儿查得出：没人提的、只被更长路径蹭到的都算" $?
 r=""; for s in define worth map design; do grep -qF "assets/examples/$s.md" "$H/references/plan/$s.md" || r+="$s "; done; for s in goal versions; do grep -qF "assets/examples/$s.md" "$H/references/start.md" || r+="$s "; done
 [ -z "$r" ]; ok "每一步的做法里都写了它的示例在哪 $r" $?
 TV=.factory/trial; mkdir -p $TV; awk '/^\| 写好了 \|$/{print (n++ ? "| v2 | 没开始 |" : "| v1 | 在做 |"); next} 1' .factory/versions.md > "$T/tv" && cp "$T/tv" .factory/versions.md; bash "$F" trial >/dev/null 2>&1; a=$?
@@ -328,6 +330,11 @@ sed 's/^> [0-9][^ ]* ·/> 1.2.3 ·/' SKILL.md > "$T/s" && mv "$T/s" SKILL.md; se
 rls() { READY_OK=x README_OK=x PATH="$T/rbin:$PATH" bash scripts/release > "$T/o" 2>&1; }
 git checkout -q -b beta; git commit -q --allow-empty -m 新功能; git push -q origin beta; rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 没转正; ok "没转正的功能不会跟着修 bug 发出去" $?
 git checkout -q -b hotfix origin/main; git commit -q --allow-empty -m 修; git push -q origin hotfix; rls && [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ]; ok "修 bug 不等测试期，直接发正式版" $?
+printf '#!/bin/sh\ncase "$1 $2" in "run "*) echo success;; "repo view") echo me;; "pr list") [ -n "$GH_PRFAIL" ] && exit 1; echo stranger; echo me;; esac\nexit 0\n' > "$T/rbin/gh"
+sed 's/^> [0-9][^ ]* ·/> 1.2.4 ·/' SKILL.md > "$T/s" && mv "$T/s" SKILL.md; sed 's/"version": "[^"]*"/"version": "1.2.4"/' package.json > "$T/s" && mv "$T/s" package.json; printf '# x\n\n## 1.2.4\n修\n' > CHANGELOG.md; git commit -qam b; git push -q origin hotfix
+rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 贡献者墙; a=$?; GH_PRFAIL=1 rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 查不到; b=$?
+for f in README.md README.en.md; do echo '<a href="https://github.com/stranger">' >> $f; done; git commit -qam c; git push -q origin hotfix; rls; c=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "合了别人的 PR、没上贡献者墙不让发；gh 查不了也不让发；上了墙就能发" $?
 # npx skills add 这类工具会解开软链接、不带 .git
 mkdir -p "$T/cp"; (cd "$H" && tar -ch --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$T/cp"; bash "$T/cp/fac" version | grep -q "^$V" && bash "$T/cp/fac" update | grep -q 'npx skills update'; ok "被别的工具复制安装也能用" $?
 [ "$(grep -hoE '[0-9]+ 项全过|All [0-9]+ checks' "$H/README.md" "$H/README.en.md" | grep -oE '[0-9]+' | sort -u)" = $((n+1)) ]; ok "README 写的自检项数是对的" $?

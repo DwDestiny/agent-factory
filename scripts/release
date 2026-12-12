@@ -21,7 +21,8 @@ if [ -n "$last" ]; then ch="$(git diff --name-only "$last" HEAD)"
 # 贡献者上墙：上一版之后合进来的别人的 PR，作者要在中英文 README 的贡献者墙上
 ls="$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-beta*' 2>/dev/null || true)"   # 从上一个正式版算，测试版期间合的也要在
 if [ -n "$ls" ]; then since="$(git log -1 --format=%cI "$ls")"; own="$(gh repo view --json owner -q .owner.login)"
-  for u in $(gh pr list --state merged --search "merged:>=${since%%T*}" -L 100 --json author -q '.[].author.login' | sort -u); do
+  au="$(gh pr list --state merged --search "merged:>=${since%%T*}" -L 100 --json author -q '.[].author.login')" || die "查不到上一个正式版之后合了谁的 PR（gh 出错），没法核贡献者墙"
+  for u in $(echo "$au" | sort -u); do
     case "$u" in "$own"|app/*|*\[bot\]) continue;; esac
     for f in README.md README.en.md; do grep -qF "github.com/$u\"" "$f" || die "$u 的 PR 合进来了，$f 的贡献者墙上还没有他。照前面的样子加一行再发"; done; done; fi
 [ -n "${READY_OK:-}" ] || grep -qsF "$(git rev-parse HEAD)" "$(git rev-parse --path-format=absolute --git-common-dir | sed 's#/\.git$##')/_tmp/factory/ready.tsv" || die "这个提交还没放行：先派外人审，再 ./fac ready <活名>。只改文字的：READY_OK=理由"
