@@ -70,7 +70,9 @@ allrev() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/
 born() { [ -n "${1:-}" ] && TZ=UTC git -C "$1" log --reverse --format=%ad --date=format-local:%Y-%m-%dT%H:%M:%SZ "origin/$BASE..HEAD" 2>/dev/null | head -1; }
 reviews() { local k="$1" w="${2:-}" s b lt i=0 j cut=0 n=0 key t c; local -a T C; [ -f "$FD/reviews.tsv" ] || { echo 0; return; }
   s="$(awk -F'\t' -v k="$k" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; b="$(born "$w")"; lt="$(awk -F'\t' -v k="$k" '$3==k{t=$1}END{print t}' "$FD/landed.tsv" 2>/dev/null)"
-  while IFS=$'\t' read -r key t _ _ _ c; do [ "$key" = "$k" ] || continue; i=$((i+1)); T[i]="$t"; C[i]="$c"; [ -n "$c" ] && inbase "$c" && cut=$i; done < "$FD/reviews.tsv"
+  # 用 awk 拆列：read 按制表符拆会把连着的空列吞掉，提交号就错位了。老的五列记录没有提交号，记成空；六列但提交号是空的记成 ?（照算，不按时间放过）
+  while IFS='|' read -r t c; do i=$((i+1)); T[i]="$t"; C[i]="$c"; case "$c" in ''|'?') ;; *) inbase "$c" && cut=$i;; esac
+  done < <(awk -F'\t' -v k="$k" '$1==k{print $2 "|" (NF<6 ? "" : ($6=="" ? "?" : $6))}' "$FD/reviews.tsv")
   [ "${s:-0}" -gt "$cut" ] && cut="$s"
   for ((j=cut+1; j<=i; j++)); do t="${T[j]}"; [ -n "$lt" ] && [[ ! "$t" > "$lt" ]] && continue; [ -z "${C[j]}" ] && [ -n "$b" ] && [[ "$t" < "$b" ]] && continue; n=$((n+1)); done; echo "$n"; }
 # 范围变了（用户在审过以后加了功能、改了入口）：新加的部分没审过，从第一轮重新算。

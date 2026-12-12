@@ -81,10 +81,10 @@ bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; e=$?; bash "$F" run engb j
 grep -q '上次审到的提交：[0-9a-f]\{40\}' _tmp/factory/j1/brief.md; a=$?; echo three >> "$X/x"; git -C "$X" commit -qam 又加; FAC_NEW_SCOPE=又加了打印 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; b=$?
 [ "$a$b" = 00 ] && grep -q 范围又变了 _tmp/factory/bypass.tsv; ok "任务书写上次审到哪个提交；同一分支再说范围变了，记一笔绕闸" $?
 mk rv one; RV="$T/r/_tmp/wt-rv"; om="$(git rev-parse origin/main)"; for t in 1 2 3; do printf 'factory-rv\t2001-01-0%sT00:00:00Z\tj1\tNO\tx\t%s\n' $t "$om" >> _tmp/factory/reviews.tsv; done
-bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; a=$?; printf 'factory-rv\t2001-01-09T00:00:00Z\tj1\tNO\tx\t%s\n' "$(git -C "$RV" rev-parse HEAD)" >> _tmp/factory/reviews.tsv
-bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; b=$?; git -C "$RV" commit -q --amend --reset-author --no-edit; bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; c=$?
-[ "$a" = 0 ] && [ "$b" -ne 0 ] && [ "$c" -ne 0 ]; ok "同名分支合进主线的那几轮不算；没合的照算，改署名也不清零（${a}${b}${c}）" $?
-# 上一代：x1 审过判 NO，改成 x2 判 YES，x2 压成一个提交进了主线（x2 不是主线的祖先，但内容全在主线上）；x1 的内容不在主线
+bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; a=$?; printf 'factory-rv\t2001-01-09T00:00:00Z\tj1\t\t\t%s\n' "$(git -C "$RV" rev-parse HEAD)" >> _tmp/factory/reviews.tsv
+bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; b=$?; sleep 1; git -C "$RV" commit -q --amend --reset-author --no-edit; bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; c=$?
+[ "$a" = 0 ] && [ "$b" -ne 0 ] && [ "$c" -ne 0 ]; ok "同名分支合进主线的那几轮不算；没合的照算（报告里没写结论的也算），改署名也不清零（${a}${b}${c}）" $?
+# 上一代：x1 审过判 NO，改成 x2 判 YES，x2 压成一个提交进了主线（简化：x2 不是主线的祖先、内容全在主线上）；x1 的内容不在主线
 x1="$(git -C "$RV" commit-tree -p "$om" -m x1 "$(git -C "$RV" rev-parse 'HEAD^{tree}')")"; x2="$(git commit-tree -p "$om" -m x2 "$om^{tree}")"; ! git merge-base --is-ancestor "$x2" "$om" || bad+="x2 不该是主线的祖先 "
 printf 'factory-rv\t2001-01-10T00:00:00Z\tj1\tNO\tx\t%s\nfactory-rv\t2001-01-11T00:00:00Z\tj1\tYES\tx\t%s\n' "$x1" "$x2" >> _tmp/factory/reviews.tsv
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; a=$?; printf 'factory-rv\t%s\tj1\tNO\tx\t%s\n' "$(date -u +%FT%TZ)" "$x1" >> _tmp/factory/reviews.tsv; sleep 1; printf '%s\tv\tfactory-rv\t0\t0\t0\n' "$(date -u +%FT%TZ)" >> _tmp/factory/landed.tsv; sleep 1
