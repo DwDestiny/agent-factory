@@ -10,8 +10,8 @@ ROOT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 
 if [ -z "${FAC_LEAD:-}" ]; then
   if [ -n "${CLAUDECODE:-}" ]; then FAC_LEAD=claude
   else   # 家目录本身可能是软链接（macOS 的 /var → /private/var），解析过的路径也认；但只解析家目录，不解析 skill 那一层
-    rh="$(cd "$HOME" 2>/dev/null && pwd -P)"; FAC_LEAD=claude
-    case "${FAC_INVOKED:-$0}" in "$HOME/.agents/skills/"*|"$rh/.agents/skills/"*) FAC_LEAD=codex;; esac; fi
+    inv="${FAC_INVOKED:-$0}"; FAC_LEAD=claude
+    case "$inv" in */.agents/skills/*) [ "$(cd "${inv%%/.agents/skills/*}" 2>/dev/null && pwd -P)" = "$(cd "$HOME" 2>/dev/null && pwd -P)" ] && FAC_LEAD=codex;; esac; fi
 fi; export FAC_LEAD; unset FAC_INVOKED
 codex_lead() { [ "${FAC_LEAD:-}" = codex ]; }
 case "${1:-help}" in
