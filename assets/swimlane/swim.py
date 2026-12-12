@@ -1,4 +1,4 @@
-# Input: 一份 json（title, sub, legend, stages, lanes, cards, links, foot），格式见 example.json
+# Input: 一份 json（title, sub, legend, stages, lanes, cards, links, foot），格式见 example.json，出来是 example.png 的样子
 # Output: SVG 泳道图；再用 Chrome 无头截 PNG：
 #   python3 swim.py example.json out.svg  -> 打印 宽 高
 #   google-chrome --headless=new --force-device-scale-factor=2 --window-size=宽,高 --screenshot=out.png file://$PWD/out.svg

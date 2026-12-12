@@ -18,7 +18,7 @@
    - 分不清是哪种，问一句。
 
 ## 交什么
-`define.md`，一页纸，模板在 `assets/templates/plan/define.md`。
+`define.md`，一页纸，模板 `assets/templates/plan/define.md`，填好的样子 `assets/examples/define.md`。
 
 ## 怎样算过
 - 目标判得出真假，能力没有多余的。

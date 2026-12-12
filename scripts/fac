@@ -417,7 +417,8 @@ stage)
   [ -z "${1:-}" ] || sname "$s" >/dev/null || die "没有这一步：${s}。只有 define worth map design"
   if [ "${1:-}" = skip ]; then [ -n "${3:-}" ] || die "写一句为什么跳过：fac stage skip $s <理由>"
     mkdir -p "$P" && printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$s" "${*:3}" >> "$P/skip.tsv" && echo "已跳过 $(sname "$s")"; exit; fi
-  if [ -n "$s" ]; then doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && stage_more "$s" && echo "$(sname "$s")：写全了"; exit; fi
+  ex() { echo "照着写：模板 $SKD/assets/templates/plan/$1.md，填好的样子 $SKD/assets/examples/$1.md，写法和图的规范 $SKD/assets/examples/README.md"; }
+  if [ -n "$s" ]; then doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && stage_more "$s" && { echo "$(sname "$s")：写全了"; exit; }; ex "$s"; exit 1; fi
   nx=""
   for s in define worth map design; do
     if [ -f "$P/$s.md" ]; then r="$(doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && stage_more "$s")" && st=写全了 || { st="在写，还差 $(echo "$r" | wc -l | tr -d ' ') 处"; nx="${nx:-$s}"; }
@@ -425,7 +426,7 @@ stage)
     elif [ "$s" = worth ]; then st=可选
     else st=没做; nx="${nx:-$s}"; fi
     echo "$(sname "$s")（$(shortcut "$s")）：$st"; done
-  if [ -z "$nx" ]; then echo "下一步：$(shortcut '')"; else echo "下一步：$(shortcut "$nx")；想直接开工就 $(shortcut '')"; fi ;;
+  if [ -z "$nx" ]; then echo "下一步：$(shortcut '')"; else echo "下一步：$(shortcut "$nx")；想直接开工就 $(shortcut '')"; ex "$nx"; fi ;;
 trial)
   # 发版前体验过没过。不写版本就取 versions.md 里“在做”的那一版
   v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>。$(one_doing)"

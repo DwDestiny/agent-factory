@@ -162,7 +162,7 @@ $ fac accept split-acc claude wt-split
 - **省额度**：4 个项目并行跑了一整夜，Claude Code 的周额度只用掉百分之十几。写代码的都是便宜的工人。
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，135 项全过，每次改动都自动重跑。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，137 项全过，每次改动都自动重跑。
 - **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 适合谁
@@ -349,6 +349,7 @@ npx github:DwDestiny/agent-factory
 | 贡献者 | 做了什么 |
 |:---:|---|
 | <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="80" alt="腹肌凡的头像"><br><b>腹肌凡</b></a> | 🥇 **第一位贡献者**<br>让工厂能在 macOS 上跑（[#2](https://github.com/DwDestiny/agent-factory/pull/2)）<br>接入 ZCode（[#2](https://github.com/DwDestiny/agent-factory/pull/2)）和 Pi（[#3](https://github.com/DwDestiny/agent-factory/pull/3)）两家工人 |
+| <a href="https://github.com/Pidan0"><img src="https://avatars.githubusercontent.com/u/45560548?v=4&s=160" width="80" alt="升哥的头像"><br><b>升哥</b></a> | 让 Codex 也能当主管（[#4](https://github.com/DwDestiny/agent-factory/pull/4)）<br>接入 Antigravity 和 DeepSeek 两家工人（[#4](https://github.com/DwDestiny/agent-factory/pull/4)）<br>`fac agents` 列出能用的工人（[#4](https://github.com/DwDestiny/agent-factory/pull/4)） |
 | **下一个是你？** | 挑一件下面的活，提个 PR 👇 |
 
 <a href="https://github.com/DwDestiny/agent-factory/graphs/contributors"><img src="https://contrib.rocks/image?repo=DwDestiny/agent-factory" alt="所有贡献者的头像"></a>

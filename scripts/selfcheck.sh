@@ -105,6 +105,9 @@ mv .factory/versions.md "$T/ver"; bash "$F" stage design >/dev/null 2>&1 && bads
 [ -z "$bads" ]; ok "四份模板：没填、待定的不过，填完的过 $bads" $?
 bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '下一步：/factory 开工'; ok "前面都好了，提示开工" $?; rm -rf $PL
 ( E="$H/assets/examples"; mkdir -p "$T/ex/.factory/plan" && cd "$T/ex" && git init -q && cp "$E"/define.md "$E"/worth.md "$E"/map.md "$E"/design.md "$E"/*.webp .factory/plan/ && cp "$E"/goal.md "$E"/versions.md .factory/ && for s in define worth map design; do bash "$F" stage $s || exit 1; done && bash "$F" goal ) > "$T/o" 2>&1; ok "示例照着 fac stage 都过（模板改了示例要跟上） $(grep -v '写全了\|写清楚了' "$T/o" | head -3 | tr '\n' ' ')" $?
+lost="$(python3 "$H/scripts/orphans.py" "$H")"; ok "没有孤儿文件：每个文件都能从 SKILL.md、fac、快捷命令顺着引用找到 $(echo $lost)" $?
+r=""; for s in define worth map design; do grep -qF "assets/examples/$s.md" "$H/references/plan/$s.md" || r+="$s "; done; for s in goal versions; do grep -qF "assets/examples/$s.md" "$H/references/start.md" || r+="$s "; done
+[ -z "$r" ]; ok "每一步的做法里都写了它的示例在哪 $r" $?
 TV=.factory/trial; mkdir -p $TV; awk '/^\| 写好了 \|$/{print (n++ ? "| v2 | 没开始 |" : "| v1 | 在做 |"); next} 1' .factory/versions.md > "$T/tv" && cp "$T/tv" .factory/versions.md; bash "$F" trial >/dev/null 2>&1; a=$?
 cp "$H/assets/templates/trial.md" $TV/v1.md; bash "$F" trial >/dev/null 2>&1; b=$?; awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$H/assets/templates/trial.md" > $TV/v1.md; bash "$F" trial > "$T/o" 2>&1; c=$?
 sed 's/^| 写好了 |$/| T01 | 连点出两单，还没复验过 | 逻辑 | 中 | 住户#1 | 已修 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0

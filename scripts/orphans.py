@@ -1,0 +1,39 @@
+# Input: 仓库根目录。Output: 没人引用到的文件，一行一个；有就退出 1。
+# Pos: 自检用。从入口（SKILL.md、scripts/fac、assets/commands/*）顺着“写了它的路径”往下找，
+#      找不到的文件就是孤儿：智能体照着流程走永远读不到它。路径写全，或写相对所在目录的路径，都算引用。
+import os, re, sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+skip = {".git", "_tmp", "node_modules"}
+files = [p for p in root.rglob("*") if p.is_file() and not set(p.relative_to(root).parts) & skip]
+rel = {p: p.relative_to(root).as_posix() for p in files}
+text = {}
+for p in files:
+    if p.suffix not in (".png", ".webp", ".jpg", ".svg", ".gif"):
+        try:
+            text[p] = p.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            pass
+
+
+def cites(src, dst):
+    t = text.get(src, "")
+    if rel[dst] in t:
+        return True
+    near = os.path.relpath(dst, src.parent).replace(os.sep, "/")
+    return re.search(r"(?<![\w.-])" + re.escape(near) + r"(?![\w-])", t) is not None
+
+
+seen, todo = set(), [root / "SKILL.md", root / "scripts/fac", *sorted((root / "assets/commands").glob("*.md"))]
+while todo:
+    s = todo.pop()
+    if s in seen:
+        continue
+    seen.add(s)
+    todo += [d for d in files if d not in seen and cites(s, d)]
+
+watch = re.compile(r"(references|assets/(templates|examples|swimlane|commands)|scripts)/")
+lost = [rel[p] for p in files if p not in seen and watch.match(rel[p])]
+print("\n".join(sorted(lost)))
+sys.exit(1 if lost else 0)

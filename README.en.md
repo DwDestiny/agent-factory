@@ -170,7 +170,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 - **It saves quota:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. Cheap workers wrote all the code.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 135 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 137 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -357,6 +357,7 @@ Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/i
 | Contributor | What they did |
 |:---:|---|
 | <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="80" alt="Avatar of 腹肌凡"><br><b>腹肌凡</b></a> | 🥇 **First contributor**<br>Got the factory running on macOS ([#2](https://github.com/DwDestiny/agent-factory/pull/2))<br>Added two workers: ZCode ([#2](https://github.com/DwDestiny/agent-factory/pull/2)) and Pi ([#3](https://github.com/DwDestiny/agent-factory/pull/3)) |
+| <a href="https://github.com/Pidan0"><img src="https://avatars.githubusercontent.com/u/45560548?v=4&s=160" width="80" alt="Avatar of 升哥"><br><b>升哥</b></a> | Let Codex run the factory as the lead ([#4](https://github.com/DwDestiny/agent-factory/pull/4))<br>Added two workers: Antigravity and DeepSeek ([#4](https://github.com/DwDestiny/agent-factory/pull/4))<br>`fac agents` lists the workers you can use ([#4](https://github.com/DwDestiny/agent-factory/pull/4)) |
 | **You next?** | Pick something below and open a PR 👇 |
 
 <a href="https://github.com/DwDestiny/agent-factory/graphs/contributors"><img src="https://contrib.rocks/image?repo=DwDestiny/agent-factory" alt="Avatars of all contributors"></a>

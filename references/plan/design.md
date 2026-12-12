@@ -16,7 +16,7 @@
 8. **出施工单、排版本**：拆成能单独合并的几件，第一件是主场景里最薄的一条，从头走到尾。再照 `assets/templates/plan/versions.md` 写 `.factory/versions.md`，把几件分进几版，每版都能单独发、单独用。只有一版的也写。
 
 ## 交什么
-`design.md`，模板在 `assets/templates/plan/design.md`；能点的样子；`.factory/goal.md`；`.factory/versions.md`。
+`design.md`，模板 `assets/templates/plan/design.md`，填好的样子 `assets/examples/design.md`；能点的样子；`.factory/goal.md`；`.factory/versions.md`。
 
 ## 怎样算过
 - 主场景每一步都有功能或人接住。

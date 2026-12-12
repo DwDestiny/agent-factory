@@ -16,7 +16,7 @@
 8. **给结论**：做、先验证、换方向、不做，四选一，用户定。然后回去改 `define.md`。
 
 ## 交什么
-`worth.md`，模板在 `assets/templates/plan/worth.md`。
+`worth.md`，模板 `assets/templates/plan/worth.md`，填好的样子 `assets/examples/worth.md`。
 
 ## 怎样算过
 - 每个数要么有出处，要么标了“推断”。
