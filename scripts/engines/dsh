@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# DeepSeek Harness headless. Use its own login, never transfer account settings.
+set -eu
+cd "$1"
+mkdir -p "$3"
+exec > "$3/stdout.txt" 2> "$3/stderr.txt"
+timeout "$4" dsh headless --permission-mode workspace-write --approval-policy never - < "$2"
+if [ ! -s "$3/stdout.txt" ]; then echo 'DeepSeek 没有返回报告，请检查客户端状态。' >&2; exit 1; fi
+# Older fac releases do not pass the worker role. A clean worktree is required for acceptance.
+if [ "${FAC_WORKER_ROLE:-作者}" = 作者 ]; then
+  changes="$(git status --porcelain)"
+  if [ -n "$changes" ]; then echo 'DeepSeek 有未提交的改动，已留在工作树。主管核对并在本地提交后再验收。' >&2; exit 1; fi
+fi

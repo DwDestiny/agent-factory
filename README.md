@@ -195,6 +195,8 @@ $ fac accept split-acc claude wt-split
 > [!WARNING]
 > **工人会自己执行命令，不再问你**。请在没有重要东西的机器或容器里用，先拿小项目试。
 
+用 Orca 的话，ZCode、DeepSeek Harness、Codex 和 Antigravity 对应工厂里的 `zcode`、`dsh`、`codex`、`agy`。先用 `fac agents` 查候选，再看[工人说明](scripts/engines/README.md)。
+
 ### Codex
 
 用本仓库安装器时加 `--codex`，安装到 `~/.agents/skills/factory`。再跑一次检查更新。已有软链接请在原目录管理版本。

@@ -22,11 +22,19 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 | `devin` | Devin CLI 的 `devin -p` | 实测过 |
 | `pi` | Pi Coding Agent 的 `pi -p`，要 Node.js 22.19 以上；指定 `FAC_PI_PROVIDER` 时要同时写 `FAC_PI_MODEL` | 贡献者在 macOS 上实测过 |
 | `zcode` | ZCode CLI 的 `zcode -p` | 贡献者在 macOS 上实测过 |
+| `dsh` | DeepSeek Harness 的 `dsh headless`，从标准输入读任务书，使用工作区沙箱 | 支持独立派工、工作区写入和报告检查 |
+| `agy` | Google Antigravity 的 `agy acp --sandbox`，可设 `FAC_AGY_MODEL` | 支持独立会话，离线自检使用模拟回复 |
 | `codex` | Codex CLI 的 `codex exec` | 支持独立工作树并行派工，离线自检使用模拟回复 |
 
 装了对应命令的自动算在内。只想用其中几家，在 `~/.config/factory/config` 写 `FAC_ENGINES=claude devin`。
 
 > **工人没人看着，会自己执行命令**。先确认账号、费用、任务书内容和可操作范围。机器上有重要的东西，就放进容器或用 `scripts/box/` 上沙箱再跑。
+
+## 从 Orca 找到同一个工人
+
+`orca agent installed --environment local --json` 只说明 Orca 能找到入口。Orca 的 `antigravity` 对应工厂的 `agy`，不等于独立的 `gemini` 命令。另三家的名字都是 `zcode`、`dsh`、`codex`。工厂直接调用本机的命令行工具，使用各自已有的配置，不读取 Orca 的托管账号。工具能启动不代表有模型权限。
+
+DeepSeek 使用 `--permission-mode workspace-write --approval-policy never`，不会自动给共享 Git 目录加写权限。Antigravity 通过标准输入发送任务书，每次新建独立会话，拒绝自动批准权限请求。不要假设会继承 Orca 的登录和会话设置。任务书不要包含密钥。
 
 ## Codex 主管和工人
 

@@ -203,6 +203,8 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 > [!WARNING]
 > **Workers run commands without asking you.** Use a machine or container with nothing important on it, and try a small project first.
 
+Orca users can select ZCode, DeepSeek Harness, Codex and Antigravity as `zcode`, `dsh`, `codex` and `agy` in the factory. Run `fac agents` for local candidates. See the [worker guide](scripts/engines/README.md).
+
 ### Codex
 
 Pass `--codex` to the repository installer to install into `~/.agents/skills/factory`. Run it again to check for updates. Manage existing symlinks in their original checkout.

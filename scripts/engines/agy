@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Antigravity CLI。每件任务单独开一个 ACP 会话，超时交给工厂清理整个进程组。
+set -eu
+helper="$(cd "$(dirname "$0")/.." && pwd)/agy-acp.py"
+cd "$1"
+mkdir -p "$3"
+exec timeout "$4" python3 "$helper" "$2" > "$3/stdout.txt" 2> "$3/stderr.txt"
