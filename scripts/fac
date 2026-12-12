@@ -63,9 +63,12 @@ inbase() { local t; t="$(git -C "$ROOT" merge-tree --write-tree "origin/$BASE" "
 # 提交署名像不像机器默认的（没配名字的服务器、沙箱会写成 Ubuntu、root）
 badname() { git -C "$1" log --format='%an <%ae>' "origin/$BASE..HEAD" | sort -u | grep -iE '^(ubuntu|root|runner|user) <|@(localhost|ip-[0-9-]+|[^.>]+)>$|@[^>]*\.(internal|localdomain|local)>$'; }
 skiplog() { mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" >> "$FD/bypass.tsv"; }
-# 审过几轮：从最近一次说“范围变了”之后算（scope.tsv 第 6 列记着当时已经审了几轮）
+# 审过几轮：reviews <分支名> [工作树]。只算这条分支自己的第一个提交之后的（以前用过同名分支的不算），
+# 再从最近一次说“范围变了”之后算（scope.tsv 第 6 列记着当时一共有几行）
 allrev() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
-reviews() { local s; s="$(awk -F'\t' -v k="$1" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; echo $(( $(allrev "$1") - ${s:-0} )); }
+born() { [ -n "${1:-}" ] && TZ=UTC git -C "$1" log --reverse --format=%ad --date=format-local:%Y-%m-%dT%H:%M:%SZ "origin/$BASE..HEAD" 2>/dev/null | head -1; }
+reviews() { local s b; s="$(awk -F'\t' -v k="$1" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; b="$(born "${2:-}")"
+  awk -F'\t' -v k="$1" -v s="${s:-0}" -v b="$b" '$1==k{i++; if(i>s && $2>=b)n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
 # 范围变了（用户在审过以后加了功能、改了入口）：新加的部分没审过，从第一轮重新算。
 # 要真有新东西：和上次说的不一样、上次审完以后改过；说法写进任务书，审的人判它是不是名不副实
 new_scope() { local k="$1" wt="$2" b="$FD/$3/brief.md" last
@@ -77,7 +80,7 @@ new_scope() { local k="$1" wt="$2" b="$FD/$3/brief.md" last
 # 复审轮数闸：同一分支默认最多两轮，范围变了（FAC_NEW_SCOPE）从头算。多一轮要写理由（FAC_EXTRA_REVIEW），理由进 bypass.tsv
 review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"; [ "$k" != "${BASE//\//-}" ] || return 0   # 在主线上审的是发版，不限轮数
   [ -z "${FAC_NEW_SCOPE:-}" ] || new_scope "$k" "$2" "$3"
-  n="$(reviews "$k")"
+  n="$(reviews "$k" "$2")"
   [ "${n:-0}" -ge "${FAC_MAX_REVIEWS:-2}" ] || return 0
   [ -n "${FAC_EXTRA_REVIEW:-}" ] && { skiplog 复审超轮 "$k" "$FAC_EXTRA_REVIEW"; return 0; }
   block 复审 "$k" "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，fac accept 换一家把上一轮的复现重跑一遍，全过才合；同处又出问题就换层修（references/bug-fix.md）。审过以后用户加了功能、改了入口：FAC_NEW_SCOPE=新加了什么，从第一轮重新算。确要再审：FAC_EXTRA_REVIEW=理由"; }
