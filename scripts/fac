@@ -384,6 +384,7 @@ ready)
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
+  [ -f "$(pfile versions.md)" ] || [ -n "$tv" ] || echo "提醒：这个项目没排版本，也没做过发版前体验，所以这关没查。修 bug 的小版本不用做；不是的话，先 /factory-trial（references/trial.md）" >&2
   printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" >> "$FD/ready.tsv"; echo "放行：$sha" ;;
 verifier)
   # 给项目建验收 skill：派一个工人照通用守则建。建好后当普通改动验收、合并。
