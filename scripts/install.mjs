@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Input: --beta（可选）。Output: 把 skill 装进 ~/.claude/skills/factory。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -30,7 +30,8 @@ const cmp = (a, b) => { const x = key(a), y = key(b); for (let i = 0; i < 4; i++
 const tag = refs.split("\n").map((l) => l.split("refs/tags/")[1]).filter((t) => t && key(t) && (beta || key(t)[3] === Infinity)).sort(cmp).pop();
 if (!tag) die("没找到可装的版本。 No release found.");
 
-mkdirSync(dirname(dest), { recursive: true });
+try { mkdirSync(dirname(dest), { recursive: true }); accessSync(dirname(dest), constants.W_OK | constants.X_OK); }
+catch (e) { die("建不了目录 " + dirname(dest) + "（" + e.code + "），看看有没有写权限。 Cannot create the folder; check write permission."); }
 const r = spawnSync("git", ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", tag, REPO, dest], { stdio: "inherit", env });
 if (r.status !== 0) die("安装失败。 Install failed.");
 if (beta) spawnSync("bash", [join(dest, "scripts", "update.sh"), "channel", "beta"], { stdio: "inherit" });
