@@ -10,12 +10,12 @@
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Linux%20%7C%20macOS-E8502E" alt="平台：Linux / macOS">
 </p>
 
-**智能体工厂是一个 Claude Code skill（Codex 也能用，还在试），把一个想法一路做到上线。**
+**智能体工厂是一个 AI 编程 skill，把一个想法一路做到上线。Claude Code、Codex、Antigravity 都能当主管，都实测过。**
 
 它不只是写代码。先陪你把业务想清楚、把方案定下来、排好版本；再带着几家 AI 编程工具一版一版做：一家写，另一家真用一遍，验过才合；每版发之前，还让一群“挑剔用户”把成品走一遍。
 
 - **全链路**：定义业务 → 梳理业务 → 方案设计 → 排版本 → 开发验收 → 发版前体验 → 发版，每步一条命令，想从哪步开始都行。
-- **省额度**：Claude 只动嘴，写代码的是便宜的模型。4 个项目并行跑了一整夜，Claude Code 周额度只用掉百分之十几。
+- **省额度**：主管只动嘴，写代码的是便宜的模型。4 个项目并行跑了一整夜，Claude Code 周额度（Max 100 美元档）只用掉 7%。
 - **规矩写进脚本**：没验过、没体验过、没审过的，合不进去，也发不出去。
 
 **一条命令装好：**
@@ -24,7 +24,7 @@
 npx skills add DwDestiny/agent-factory -g
 ```
 
-然后在你的项目里打开 Claude Code，说：**“开工厂。我想做一个……”**（用 Codex 的看[这里](#codex)）
+然后在你的项目里打开 Claude Code，说：**“开工厂。我想做一个……”**（用 Codex、Antigravity 的看[这里](#codex-和-antigravity)）
 
 [它解决什么](#它解决什么问题) · [全链路](#一条龙从想法到上线) · [省额度](#贵的模型动嘴便宜的模型动手) · [开发怎么干](#开发这一段怎么干) · [发版前体验](#每一版发之前先让挑剔的用户走一遍) · [安装](#安装) · [命令](#常用命令) · [贡献者墙](#贡献者墙)
 
@@ -57,23 +57,23 @@ npx skills add DwDestiny/agent-factory -g
 
 ## 贵的模型动嘴，便宜的模型动手
 
-<img src="assets/images/quota.webp" alt="一个拿喇叭的 Claude 机器人在台上指挥，五个便宜的机器人在下面写代码、验收、审查；油表显示周额度只用掉百分之十几" width="100%">
+<img src="assets/images/quota.webp" alt="一个拿喇叭的 Claude 机器人在台上指挥，五个便宜的机器人在下面写代码、验收、审查；油表显示周额度只用掉 7%" width="100%">
 
-Claude Code 当主管：想清楚、派活、看证据、拍板合并，**不亲手写代码**。最费量的写代码、跑测试、真用一遍、挑毛病，交给 Devin、GLM（经 ZCode）、Pi 这些便宜的工人，花的是它们自己的额度。
+Claude Code 当主管：想清楚、派活、看证据、拍板合并，**不亲手写代码**。最费量的写代码、跑测试、真用一遍、挑毛病，交给 Devin、ZCode（GLM）、Pi、Antigravity、Codex 这些工人，花的是它们自己的额度。
 
 | 谁 | 干什么 | 花谁的额度 |
 |---|---|---|
 | Claude Code（贵） | 理业务、定目标、派工、看证据、拍板 | Claude 订阅 |
-| Devin、GLM、Pi……（便宜） | 写代码、换人验收、审查 | 各自的额度 |
+| Devin、ZCode、Pi、Antigravity、Codex | 写代码、换人验收、审查 | 各自的额度 |
 
-**实测**：4 个项目并行跑了一整夜，Claude Code 的周额度只用掉百分之十几。主管只看结论和证据，不读整份代码，所以项目再多，它的消耗也涨得慢。
+**实测**：用的是 Claude Code 的 Max 订阅（100 美元一个月），4 个项目并行跑了一整夜，周额度只用掉 7%。主管只看结论和证据，不读整份代码，所以项目再多，它的消耗也涨得慢。
 
 ## 开发这一段怎么干
 
 <img src="assets/images/flow.webp" alt="流水线：定目标、派工、换人验收、过闸合并、长记性；没过就退回派工" width="100%">
 
 1. **定目标**：先问这个功能该不该做，再写清怎样算做完（走过前几步的，直接从方案里抄）。
-2. **派工**：你的 Claude Code（或 Codex）当主管，不写代码，只派活。
+2. **派工**：你的 Claude Code（或 Codex、Antigravity）当主管，不写代码，只派活。
 3. **换人验收**：换一家没写过这份代码的 AI，像用户一样真用一遍，留下证据。
 4. **过闸合并**：脚本把关。没验过、主线坏了、分支叠着，都合不进去。
 5. **长记性**：同样的错出现两次，就做成自动检查。
@@ -142,7 +142,7 @@ $ fac accept split-acc claude wt-split
 | 平时让 AI 写代码 | 用工厂 |
 |---|---|
 | 想法还没理清，AI 已经写了一堆 | **先理业务、再出方案**，每步你点头才往下走 |
-| 全用最贵的模型，额度两天就见底 | **贵的指挥，便宜的干活**，一夜 4 个项目只花周额度的百分之十几 |
+| 全用最贵的模型，额度两天就见底 | **贵的指挥，便宜的干活**，一夜 4 个项目只花周额度的 7% |
 | 写的人自己说“做完了” | **换一家 AI 真用一遍**，要有证据 |
 | 规矩写在提示词里，忙起来就忘 | **写进脚本**，不合规矩就过不去 |
 | 改完重测还是不重测，凭感觉 | 改动变了一个空格，**验收自动作废** |
@@ -159,7 +159,8 @@ $ fac accept split-acc claude wt-split
 
 先说实话：**流程改动还没有“用前用后”的对比数据**。每次派工和合并都会记下版本，`fac stats` 能直接比，攒够了就放上来。现在能拿出来的是这些：
 
-- **省额度**：4 个项目并行跑了一整夜，Claude Code 的周额度只用掉百分之十几。写代码的都是便宜的工人。
+- **省额度**：4 个项目并行跑了一整夜，Claude Code 的周额度（Max 100 美元档）只用掉 7%。写代码的都是便宜的工人。
+- **主管换谁都行**：Codex、Antigravity 当主管都实测走通过。实测能干活的工人有 Devin、ZCode、Pi、Antigravity、Codex 五家。
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
 - **闸门真拦得住**：自检会把每道闸门都试着闯一遍，143 项全过，每次改动都自动重跑。
@@ -187,8 +188,8 @@ $ fac accept split-acc claude wt-split
 | 要有什么 | 说明 |
 |---|---|
 | Linux / macOS | Windows 还不支持 |
-| [Claude Code](https://claude.com/claude-code) | 它当主管。[Codex](https://developers.openai.com/codex/skills/) 也能当，还在试 |
-| 再加一家 AI 编程工具 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI 实测过；Codex CLI、DeepSeek Harness 是照文档接的，没实测。没有也能装，但没法换一家验收 |
+| 一个当主管的 | [Claude Code](https://claude.com/claude-code)、[Codex](https://developers.openai.com/codex/skills/)、Antigravity CLI 任选一个，都实测过 |
+| 再加一家 AI 编程工具当工人 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI 都实测过；DeepSeek Harness 是照文档接的，还没实测。没有也能装，但没法换一家验收 |
 | Git 2.39、Node.js 18、Python 3 以上 | |
 | `gh`，装好并登录 | 项目在 GitHub 上才需要 |
 
@@ -217,11 +218,13 @@ npx skills add DwDestiny/agent-factory -g
 
 不想要了，先运行 `~/.claude/skills/factory/fac commands --rm` 拿掉快捷命令，再删掉 `~/.claude/skills/factory`。
 
-### Codex
+### Codex 和 Antigravity
 
-还在试：Codex 当主管还没走完一个真实项目。
+两家当主管都实测走通过，用法一样：新开会话说“开工厂，先梳理业务”，或点名某一步。
 
-用本仓库安装器时加 `--codex`，安装到 `~/.agents/skills/factory`。再跑一次检查更新。已有软链接请在原目录管理版本。
+**Antigravity**：用上面的 `npx skills add` 装好，在项目里打开 Antigravity，说“开工厂”。
+
+**Codex**：用本仓库安装器时加 `--codex`，安装到 `~/.agents/skills/factory`。再跑一次检查更新。已有软链接请在原目录管理版本。
 
 ```bash
 npx github:DwDestiny/agent-factory --codex
@@ -231,7 +234,7 @@ npx github:DwDestiny/agent-factory --codex
 
 | 谁干活 | 能做什么 | 在哪里看结果 |
 |---|---|---|
-| Codex 主管 | 定目标、写任务书、选人、核证据 | 在项目里运行 `~/.agents/skills/factory/fac agents`，只列本机候选，不调用模型 |
+| Codex（或 Antigravity）主管 | 定目标、写任务书、选人、核证据 | 在项目里运行 `~/.agents/skills/factory/fac agents`，只列本机候选，不调用模型 |
 | [原生子 Agent](https://developers.openai.com/codex/subagents/) | 例如让两个子 Agent 分头只读查安装和测试，等齐后汇总。受当前会话权限和并发额度限制 | 主管会话，不进工厂派工记录 |
 | 命令行工人 | 通过 `fac run` 分别执行任务，每件用不同活名和独立工作树 | `fac health` 看进度，报告在 `_tmp/factory/<活名>/out-<引擎>/` |
 
@@ -332,13 +335,13 @@ npx github:DwDestiny/agent-factory
 - 没有 systemd 的环境（比如 macOS、容器）能跑，但不限制工人占多少资源。沙箱脚本也只能在 Linux 上用。
 - 开工前的三步刚加上，还没有真实项目从头走完。
 - 版本规划和发版前体验刚加上。体验的做法在一个真实项目上手动走过一次，命令和检查是这一版才有的。
-- Codex 尚未走完真实跨工具开发和验收。它不读取会话历史做技能统计。巡园时在当前会话核对用户纠正、记入台账后用 `fac said --reviewed` 确认。
+- Codex、Antigravity 当主管时，不读会话历史做技能统计。巡园时在当前会话核对用户纠正、记入台账后用 `fac said --reviewed` 确认。
 - 三道审查刚加上，发布前的放行要在发布前自己跑 `fac ready`，或写进项目的发布脚本；直接发布拦不住。
 - 仓库体检里，装包入口只会查 npm 的。
 - 直接用 `gh pr merge` 可以绕过闸门。想彻底堵住，给 GitHub 主线加保护规则。
 - GitHub 上的合并这一段还没在真仓库里试过，上面走通的是普通 Git 仓库。
 
-用着不顺，欢迎[提 issue](https://github.com/DwDestiny/agent-factory/issues)。最想听到的是：**哪道闸门让你想绕过去？** 在 Claude Code 里打 `/factory-issue 发生了什么`（Codex 里说“给工厂提 issue”），它会帮你分清是没照规矩做还是规矩有漏洞，脱敏、查重，给你看过再发。
+用着不顺，欢迎[提 issue](https://github.com/DwDestiny/agent-factory/issues)。最想听到的是：**哪道闸门让你想绕过去？** 在 Claude Code 里打 `/factory-issue 发生了什么`（Codex、Antigravity 里说“给工厂提 issue”），它会帮你分清是没照规矩做还是规矩有漏洞，脱敏、查重，给你看过再发。
 
 ## 贡献者墙
 

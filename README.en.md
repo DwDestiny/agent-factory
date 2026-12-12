@@ -10,12 +10,12 @@
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-E8502E" alt="Platform: Linux / macOS">
 </p>
 
-**Agent Factory is a Claude Code skill (Codex works too, still experimental) that takes an idea all the way to a release.**
+**Agent Factory is an AI coding skill that takes an idea all the way to a release. Claude Code, Codex or Antigravity can lead it, and all three have been tested.**
 
 It does more than write code. First it helps you pin down the business, settle the design and plan the versions. Then it runs several AI coding tools to build one version at a time: one writes, a different one actually uses it, and only proven work gets merged. Before each version ships, a crowd of "picky users" tries the finished build.
 
 - **The whole chain:** define → map → design → plan versions → build & check → user trial → ship. Each step has its own command; start wherever you are.
-- **Saves quota:** Claude directs, cheaper models write the code. 4 projects ran in parallel overnight on about 10–20% of our weekly Claude Code quota.
+- **Saves quota:** the lead directs, cheaper models write the code. 4 projects ran in parallel overnight on 7% of our weekly Claude Code quota (Max, $100 plan).
 - **Rules live in scripts:** work that wasn't checked, tried or reviewed can't be merged or shipped.
 
 **Install it with one command:**
@@ -24,7 +24,7 @@ It does more than write code. First it helps you pin down the business, settle t
 npx skills add DwDestiny/agent-factory -g
 ```
 
-Then open Claude Code in your project and type **`/factory I want to build…`** (using Codex? See [here](#codex)).
+Then open Claude Code in your project and type **`/factory I want to build…`** (using Codex or Antigravity? See [here](#codex-and-antigravity)).
 
 > [!NOTE]
 > The skill's instructions and `fac` output are in Chinese. You can talk to the lead in English.
@@ -60,23 +60,23 @@ If you know what you want, start building. If you don't yet, it walks you throug
 
 ## The expensive model directs, cheap ones build
 
-<img src="assets/images/quota-en.webp" alt="A Claude robot with a megaphone directs from a platform while five cheaper robots write code, check and review; a gauge shows only 10–20% of the weekly quota used" width="100%">
+<img src="assets/images/quota-en.webp" alt="A Claude robot with a megaphone directs from a platform while five cheaper robots write code, check and review; a gauge shows only 7% of the weekly quota used" width="100%">
 
-Claude Code is the lead: it thinks things through, hands out work, reads the evidence and decides what merges. **It doesn't write the code itself.** The token-hungry parts (writing code, running tests, hands-on checks, reviews) go to cheaper workers such as Devin, GLM (through ZCode) and Pi, on their own quotas.
+Claude Code is the lead: it thinks things through, hands out work, reads the evidence and decides what merges. **It doesn't write the code itself.** The token-hungry parts (writing code, running tests, hands-on checks, reviews) go to workers such as Devin, ZCode (GLM), Pi, Antigravity and Codex, on their own quotas.
 
 | Who | Does what | Whose quota |
 |---|---|---|
 | Claude Code (expensive) | Business, goals, dispatch, evidence, decisions | Your Claude plan |
-| Devin, GLM, Pi… (cheap) | Writing code, cross-checks, reviews | Their own |
+| Devin, ZCode, Pi, Antigravity, Codex | Writing code, cross-checks, reviews | Their own |
 
-**Measured:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. The lead reads conclusions and evidence, not the whole codebase, so its use grows slowly as you add projects.
+**Measured:** on a Claude Code Max subscription ($100 a month), 4 projects ran in parallel overnight and used only 7% of the weekly quota. The lead reads conclusions and evidence, not the whole codebase, so its use grows slowly as you add projects.
 
 ## How building works
 
 <img src="assets/images/flow-en.webp" alt="Production line: set goal, build, cross-check, merge gate, learn. Work that fails goes back to build." width="100%">
 
 1. **Set goal:** ask whether the feature is worth building, then define what "done" means (copied from the design if you did the planning steps).
-2. **Build:** your Claude Code (or Codex) acts as the lead. It hands out work instead of writing code.
+2. **Build:** your Claude Code (or Codex, or Antigravity) acts as the lead. It hands out work instead of writing code.
 3. **Cross-check:** an AI that didn't write the code uses it like a real user and keeps the evidence.
 4. **Merge gate:** a script decides. Unproven work, a broken main branch, or stacked branches won't get through.
 5. **Learn:** a mistake that happens twice becomes an automatic check.
@@ -150,7 +150,7 @@ That last question is the valuable part. Passing tests would never tell you that
 | AI coding as usual | With the factory |
 |---|---|
 | The AI starts coding before the idea is clear | **Business first, then a design**, and nothing moves on until you agree |
-| The most expensive model does everything, and the quota runs out in days | **The expensive model directs, cheap ones build**: 4 projects overnight cost 10–20% of a weekly quota |
+| The most expensive model does everything, and the quota runs out in days | **The expensive model directs, cheap ones build**: 4 projects overnight cost 7% of a weekly quota |
 | The author says "it's done" | **A different AI uses it** and shows evidence |
 | Rules live in a prompt and get forgotten | **Rules live in a script** that won't let you past |
 | Retesting after a change is a judgment call | Change one space and **the approval is void** |
@@ -167,7 +167,8 @@ That last question is the valuable part. Passing tests would never tell you that
 
 To be upfront: **we have no before-and-after data on the process changes yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
 
-- **It saves quota:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. Cheap workers wrote all the code.
+- **It saves quota:** 4 projects ran in parallel overnight and used only 7% of our weekly Claude Code quota (Max, $100 plan). Cheap workers wrote all the code.
+- **Any of three can lead:** Codex and Antigravity have both led real runs. Five workers are tested: Devin, ZCode, Pi, Antigravity and Codex.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
 - **The gates hold:** a self-check tries to break through the gates. All 143 checks pass, and they rerun on every change.
@@ -195,8 +196,8 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 | Requirement | Notes |
 |---|---|
 | Linux / macOS | Windows isn't supported yet |
-| [Claude Code](https://claude.com/claude-code) | Acts as the lead. [Codex](https://developers.openai.com/codex/skills/) can lead too, still experimental |
-| One more AI coding tool | [Devin CLI](https://devin.ai), ZCode CLI, [Pi](https://pi.dev) (needs Node.js 22.19+) and Antigravity CLI are tested; Codex CLI and DeepSeek Harness follow their docs and are untested. It installs without one, but then nothing can cross-check the work |
+| A lead | [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/skills/) or Antigravity CLI, all tested |
+| One more AI coding tool as a worker | [Devin CLI](https://devin.ai), ZCode CLI, [Pi](https://pi.dev) (needs Node.js 22.19+), Antigravity CLI and Codex CLI are tested; DeepSeek Harness follows its docs and is not tested yet. It installs without one, but then nothing can cross-check the work |
 | Git 2.39+, Node.js 18+, Python 3 | |
 | `gh`, signed in | Only for projects on GitHub |
 
@@ -225,11 +226,13 @@ The first time, it lists the AI tools and machines it found and asks which to us
 
 To uninstall, run `~/.claude/skills/factory/fac commands --rm` to remove the extra commands, then delete `~/.claude/skills/factory`.
 
-### Codex
+### Codex and Antigravity
 
-Still experimental: no real project has been led by Codex end to end yet.
+Both have led real runs, and they work the same way: in a new session, ask the factory to map your business, or name any step.
 
-Pass `--codex` to the repository installer to install into `~/.agents/skills/factory`. Run it again to check for updates. Manage existing symlinks in their original checkout.
+**Antigravity:** install with the `npx skills add` command above, open Antigravity in your project and say “start the factory”.
+
+**Codex:** pass `--codex` to the repository installer to install into `~/.agents/skills/factory`. Run it again to check for updates. Manage existing symlinks in their original checkout.
 
 ```bash
 npx github:DwDestiny/agent-factory --codex
@@ -239,7 +242,7 @@ In a new session, ask the factory to map your business, or type `$factory map th
 
 | Role | What it does | Where to look |
 |---|---|---|
-| Codex lead | Sets goals, writes briefs, selects workers and checks evidence | Run `~/.agents/skills/factory/fac agents` in your project to list local candidates without calling a model |
+| Codex (or Antigravity) lead | Sets goals, writes briefs, selects workers and checks evidence | Run `~/.agents/skills/factory/fac agents` in your project to list local candidates without calling a model |
 | [Native subagents](https://developers.openai.com/codex/subagents/) | Ask two agents to inspect installation and tests separately, read-only, then collect both answers. Session permissions and concurrency limits apply | Lead conversation only, outside the factory job log |
 | CLI workers | Dispatch with `fac run`. Give each job a distinct name and worktree | Check progress with `fac health` and reports under `_tmp/factory/<job>/out-<engine>/` |
 
@@ -340,13 +343,13 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
 - The planning steps are new. No real project has gone through all of them yet.
 - Version plans and the pre-release trial are new. We ran the trial by hand once on a real project; the command and the check arrive in this version.
-- Codex has yet to complete a live cross-engine development and acceptance run. History-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
+- With Codex or Antigravity as the lead, history-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
 
-Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/issues). What we'd most like to know: **which gate made you want to sneak around it?** In Claude Code, type `/factory-issue what happened` (in Codex, ask it to file an issue for the factory). It works out whether a rule was skipped or the rule itself has a hole, strips private details, checks for duplicates, and shows you the draft before sending.
+Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/issues). What we'd most like to know: **which gate made you want to sneak around it?** In Claude Code, type `/factory-issue what happened` (in Codex or Antigravity, ask it to file an issue for the factory). It works out whether a rule was skipped or the rule itself has a hole, strips private details, checks for duplicates, and shows you the draft before sending.
 
 ## Contributors Wall
 

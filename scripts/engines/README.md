@@ -20,19 +20,19 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 |---|---|---|
 | `claude` | Claude Code 的 `claude -p` | 实测过 |
 | `devin` | Devin CLI 的 `devin -p` | 实测过 |
-| `pi` | Pi Coding Agent 的 `pi -p`，要 Node.js 22.19 以上；指定 `FAC_PI_PROVIDER` 时要同时写 `FAC_PI_MODEL` | 贡献者在 macOS 上实测过 |
-| `zcode` | ZCode CLI 的 `zcode -p` | 贡献者在 macOS 上实测过 |
+| `pi` | Pi Coding Agent 的 `pi -p`，要 Node.js 22.19 以上；指定 `FAC_PI_PROVIDER` 时要同时写 `FAC_PI_MODEL` | 实测过 |
+| `zcode` | ZCode CLI 的 `zcode -p` | 实测过 |
 | `dsh` | DeepSeek Harness 的 `dsh headless`，工作区沙箱，用 `--add-dir` 放开主仓库的 git 目录好提交 | **照文档写的，没实测** |
 | `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL` | 实测过（写文件并提交） |
-| `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL` | **照文档写的，没实测** |
+| `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL` | 实测过 |
 
 装了对应命令的自动算在内。第一次用工厂时，主幕僚会跑 `fac agents` 和 `fac resources`，把能用的工人和机器列给你看；你说用哪几家，它用 `fac agents use <名字…>` 记下（写进 `~/.config/factory/config` 的 `FAC_ENGINES`）。
 
 > **工人没人看着，会自己执行命令**。先确认账号、费用、任务书内容和可操作范围。机器上有重要的东西，就放进容器或用 `scripts/box/` 上沙箱再跑。
 
-## Codex 当主管
+## Codex、Antigravity 当主管
 - 谁当主管：写了 `FAC_LEAD=codex|claude` 就听它；在 Claude Code 里跑的是 claude；从 `~/.agents/skills/factory` 这条路径叫的是 codex。不看文件实际放在哪：`npx skills add` 会把正本放进 `~/.agents`，再软链接给 Claude。
-- Codex 当主管还没走完一个真实项目，算实验性的。它不读会话历史，`fac said`、`fac skills` 用不了，巡园时在当前会话核对用户纠正，记进台账后 `fac said --reviewed`。
+- Codex、Antigravity 当主管都实测走通过。从 `~/.agents/skills` 叫的都按 codex 那一套提示。它们不读会话历史，`fac said`、`fac skills` 用不了，巡园时在当前会话核对用户纠正，记进台账后 `fac said --reviewed`。
 - 只在本机派工用 `FAC_LOCAL_RUN=on fac run …`：不走云端、远程机器，也不推备份。工人自己照样会联网、计费。
 
 ## 验收要换一家
