@@ -3,8 +3,8 @@
 set -u
 d="${1:?目录}"; f="$d/SKILL.md"; bad=0
 no() { echo "缺：$*"; bad=1; }
-# 某一节有没有写内容（标题下面至少一行不是空的、不是下一个标题）
-filled() { LC_ALL=C awk -v re="$2" '/^#+ /{p=($0~re);next} p&&NF{f=1} END{exit !f}' "$1"; }
+# 某一节有没有写内容：到同级或更高一级的标题为止，下面的小标题和正文都算这一节的
+filled() { LC_ALL=C awk -v re="$2" '/^#+ /{l=index($0," ")-1; if($0~re){p=1;lv=l;next} if(p&&l<=lv)p=0; next} p&&NF{f=1} END{exit !f}' "$1"; }
 [ -s "$f" ] || { echo "没有 $f"; exit 1; }
 [ "$(head -1 "$f")" = --- ] && grep -q '^name:' "$f" && grep -q '^description:' "$f" || no "开头的 name 和 description"
 for s in '启动|Launch' '体检|Doctor' '操作|Drive' '证据|Evidence' '收尾|Cleanup' '替身|Fakes'; do

@@ -77,7 +77,7 @@ design_more() { goal_check && doc_check "$(pfile versions.md)" "$SKD/assets/temp
 # 泳道图要真放一张图进来，不拿 mermaid 套 subgraph 冒充
 map_more() { local m p n=0 bad=""; m="$(pfile plan)/map.md"
   while IFS= read -r p; do n=$((n+1)); [ -s "$(dirname "$m")/$p" ] || [ -s "$p" ] || bad+="$p "; done < <(awk '/^## /{s=$0; next} s=="## 泳道图"' "$m" | sed 's/`[^`]*`//g' | grep -oE '!\[[^]]*\]\([^)]+\.(png|svg|webp)\)' | sed -E 's/.*\(([^)]+)\)$/\1/')
-  [ $n -gt 0 ] && [ -z "$bad" ] || { echo "泳道图一节还没有图，或这些图片文件不在、是空的：${bad:-无}。照 assets/swimlane/ 出图，用 ![现在](文件名.webp) 放进来"; return 1; }; }
+  [ $n -gt 0 ] && [ -z "$bad" ] || { echo "泳道图一节还没有图，或这些图片文件不在、是空的：${bad:-无}。照 assets/swimlane/ 出图，用 ![现在](文件名.png) 放进来"; return 1; }; }
 # 某一节里要有某样东西：has_in <文档> <节标题> <正则> <缺了说什么>
 has_in() { LC_ALL=C awk -v h="## $2" -v re="$3" '/^## /{p=($0==h);next} p&&$0~re{f=1} END{exit !f}' "$1" || { echo "$4"; return 1; }; }
 stage_more() { local P; P="$(pfile plan)"; case "$1" in
