@@ -68,10 +68,10 @@ goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
 design_more() { goal_check && doc_check "$(pfile versions.md)" "$SKD/assets/templates/plan/versions.md"; }
 # 版本规划里标“在做”的那一版
 cur_ver() { LC_ALL=C awk -F'|' '/在做/{v=$2; gsub(/^ +| +$/,"",v); print v; exit}' "$(pfile versions.md)" 2>/dev/null; }
-# 发版前体验：清单写全了，“这版修”里每条都复验过
+# 发版前体验：清单写全了，“这版修”每条最后一格是“复验过”，“告诉用户”写了日子
 trial_check() { local g r; case "$1" in */*|.*|'') echo "版本名不对：$1"; return 1;; esac; g="$(pfile "trial/$1.md")"
   doc_check "$g" "$SKD/assets/templates/trial.md" || return 1
-  r="$(LC_ALL=C awk '/^## /{s=$0;h=0;next} s=="## 这版修"&&/^\|/{if(!h++)next; if($0~/^\|[-| ]+$/)next; if($0!~/复验过/)print "没复验："$0}' "$g")"; [ -z "$r" ] || { echo "$r"; return 1; }; }
+  r="$(LC_ALL=C awk '/^## /{s=$0;h=0;next} s=="## 这版修"&&/^\|/{if(!h++)next; if($0~/^\|[-| ]+$/)next; n=split($0,x,"|"); v=x[n-1]; gsub(/^ +| +$/,"",v); if(v!="复验过")print "没复验："$0} s=="## 告诉用户"&&/[0-9]/{d=1} END{if(!d)print "告诉用户：写上哪天说的"}' "$g")"; [ -z "$r" ] || { echo "$r"; return 1; }; }
 # 一份文档照模板写全没有：doc_check <文档> <模板>
 doc_check() { local g="$1" t="$2" h r; [ -f "$g" ] || { echo "还没有 ${g}，照 $t 写"; return 1; }
   r="$(LC_ALL=C awk '/^## /{s=$0} /^> 例：/{print "例子没删："s} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)(：|:)/{print "没定："$0} /^(\| *)?<.*>( *\|.*)?$/{print "没填："s" "$0}' "$g"
