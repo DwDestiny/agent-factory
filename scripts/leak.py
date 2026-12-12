@@ -13,14 +13,16 @@ PATTERNS = [
 ]
 
 def private_v6(token):
-    # 句末标点会被一起抠出来（fd00::1. 或 fe80::1:），去掉再试一次
-    for t in (token, token.rstrip("."), token.rstrip(".:")):
+    # 句末标点会被一起抠出来（fd00::1. 或 fd00:::），从结尾一个一个去掉，每去一个试一次
+    t, ip = token, None
+    while t and ip is None:
         try:
             ip = ipaddress.ip_address(t)
-            break
         except ValueError:
-            continue
-    else:
+            if t[-1] not in ".:":
+                return False
+            t = t[:-1]
+    if ip is None:
         return False
     # 只认内网（fc00::/7）和本机链路（fe80::/10）；文档示例 2001:db8:: 不算
     return ip.version == 6 and (ip in ipaddress.ip_network("fc00::/7") or ip in ipaddress.ip_network("fe80::/10"))
