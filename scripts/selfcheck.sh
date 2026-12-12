@@ -28,7 +28,7 @@ miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_t
 ! grep -hoE '(src="|\]\()https?://[^")]*' "$H/README.md" "$H/README.en.md" | LC_ALL=C grep -q '[^ -~]' && head -30 "$H/README.md" | grep -q '^npx ' && head -30 "$H/README.en.md" | grep -q '^npx '; ok "README 图片地址没夹中文，安装命令在最前面" $?
 
 # 标准 skill 结构：正文 SKILL.md，脚本进 scripts/，流程进 references/，模板和图片进 assets/
-miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|package.json|fac|scripts|references|assets|_tmp) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
+miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|package.json|fac|scripts|references|assets|agents|_tmp) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
 [ -z "$miss" ]; ok "根目录没有乱放的东西 $miss" $?
 
 # macOS 自带的 bash 3.2 会把紧跟在变量后面的中文当成变量名：$名（ 要写成 ${名}（
@@ -39,7 +39,7 @@ echo "== 闸门"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
-unset XDG_CONFIG_HOME FAC_HOME; EN="$HOME/.config/factory/engines"
+unset XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
 mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
 git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
 # 替身：资源组直接执行；工人按 $FAKE_RC 退出并写报告；gh 的主线结论由 $FAKE_MAIN 给
@@ -105,6 +105,17 @@ sed 's/已修 |$/复验过 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash
 [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && has "$(cat "$T/o")" 没复验 && [ $d = 0 ] && [ $e -ne 0 ]; ok "发版前体验：没清单、没填完、没复验、没写哪天告诉用户的都不过" $?; rm -rf $TV .factory/versions.md
 mkdir -p "$T/cmd/commands"; echo 我的 > "$T/cmd/commands/factory-map.md"; (cd / && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands) > "$T/o"; C="$T/cmd/commands"
 [ "$(ls "$C" | wc -l | tr -d ' ')" = 5 ] && [ "$(cat "$C/factory-map.md")" = 我的 ] && grep -qF "$H/references/plan/define.md" "$C/factory-define.md" && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands --rm >/dev/null && [ "$(ls "$C")" = factory-map.md ]; ok "快捷命令装得上、拿得掉，不动你自己的" $?
+# Codex 主管也可以通过软链接使用。不能读 Claude 历史、写 Claude 命令或把空记录当成核对过。
+mkdir -p "$HOME/.agents/skills"; ln -s "$H" "$HOME/.agents/skills/factory"
+(
+  export CLAUDE_CONFIG_DIR="$T/untouched" FAC_UPDATE_CHECK=off
+  bash "$F" init && bash "$F" health > "$T/health" && ! grep -q '快捷命令还没装' "$T/health" &&
+    bash "$F" stage | grep -Fq '$factory 定义业务' && [ ! -e "$CLAUDE_CONFIG_DIR" ]
+) > "$T/o" 2>&1; ok "Codex 软链接入口、初始化、健康检查和步骤提示" $?
+! bash "$F" said > "$T/o" 2>&1 && [ ! -e _tmp/factory/last-said ] && ! bash "$F" skills >> "$T/o" 2>&1 &&
+  bash "$F" said --reviewed && [ -s _tmp/factory/last-said ]; ok "Codex 主管自己核对用户纠正" $?
+rm -f _tmp/factory/last-said "$HOME/.agents/skills/factory"
+FAC_ENGINES='enga enga unknown' bash "$F" agents > "$T/o" && grep -q '没有启动脚本' "$T/o" && grep -q '不足两家' "$T/o"; ok "重复和缺失的工人不凑数" $?
 echo "== 闸门（续）"
 
 [ "$(bash "$F" next 验收 --not engb | cut -d" " -f1)" = enga ]; ok "next 会避开作者那家" $?
@@ -211,6 +222,29 @@ for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; b="${e##*/}"; cp "$
   [ $r = 7 ] && has "$o" ewt && { has "$o" 任务书正文 || has "$o" eb.md; } && has "$(cat "$T/eo-$b/stderr.txt")" 出错 || bads+="$b "
   FAKE_SLEEP=5 PATH="$T/ebin:$H/scripts/compat:$PATH" "$e" "$T/ewt" "$T/eb.md" "$T/eo-$b" 1; [ $? = 124 ] || bads+="${b}超时 "; done
 [ -z "$bads" ]; ok "随带的工人都守约定 $bads" $?
+# 两份工作树，两份报告。只用替身和一次性仓库，配置过备份和远程也不外派。
+(
+  export PATH="$T/ebin:$PATH" FAC_CODEX_MODEL=test-model FAC_LOCAL_RUN=on FAC_HOST=unused
+  git init -q --bare "$T/backup.git" && git remote add backup "$T/backup.git" || exit 1
+  for i in 1 2; do
+    git worktree add -qb "probe$i" "$T/slot $i" || exit 1
+    mkdir -p "_tmp/factory/probe$i"; echo "task$i" > "_tmp/factory/probe$i/brief.md"
+    FAKE_SLEEP=1 bash "$F" run codex "probe$i" "$T/slot $i" 20 调研 >/dev/null 2>&1 &
+  done
+  wait
+  for i in 1 2; do
+    o="_tmp/factory/probe$i/out-codex"; [ "$(cat "$o/rc")" = 7 ] && grep -Fxq "slot $i" "$o/stdout.txt" &&
+      grep -Fxq "task$i" "$o/stdout.txt" && grep -Fxq 'exec --ephemeral --sandbox workspace-write --model test-model -' "$o/stdout.txt" || exit 1
+  done
+  [ -z "$(git -C "$T/backup.git" for-each-ref)" ]
+); ok "Codex 并行派工不串任务、模型参数和退出码正确、本机模式不推备份" $?
+git remote remove backup
+# 用确有差异的分支验证，防止空改动先被拦。
+echo change > "$T/slot 1/change"; git -C "$T/slot 1" add change; git -C "$T/slot 1" commit -qm change
+! FAC_AUTHOR=codex PATH="$T/ebin:$PATH" bash "$F" accept a1 codex "$T/slot 1" > "$T/o" 2>&1 && grep -q '就是作者' "$T/o"; ok "Codex 不能给自己验收" $?
+printf '#!/bin/sh\necho changed > marker.txt\necho done\n' > "$T/ebin/codex"
+PATH="$T/ebin:$PATH" bash "$F" run codex probe1 "$T/slot 1" 20 作者 > "$T/o" 2>&1
+[ $? = 1 ] && [ -f "$T/slot 1/marker.txt" ] && grep -q '未提交的改动' "$T/o"; ok "Codex 只写未提交时交回主管" $?
 PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q yolo "$T/eo-zcode/stdout.txt" && ! grep -q toolsearch "$T/eo-zcode/stdout.txt"; a=$?; FAKE_HELP='--toolsearch-mode' PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q 'toolsearch-mode auto' "$T/eo-zcode/stdout.txt" && [ $a = 0 ]; ok "旧版 ZCode 不带它不认识的参数" $?
 "$H/scripts/compat/timeout" 1 bash -c "(sleep 3; echo 还活着 > '$T/leak') & wait"; r=$?; sleep 3; [ $r = 124 ] && [ ! -e "$T/leak" ]; ok "没有 timeout 的机器，超时也停得干净" $?
 echo "== 体检和放行"
@@ -235,10 +269,18 @@ V="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)"
 U="$T/up"; mkdir -p "$U"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$U"; cd "$U"; git init -q; unset FAC_CHANNEL FAC_AUTO_UPDATE FAC_UPDATE_CHECK FAC_DEV
 rel() { sed "s/^> [0-9][^ ]* ·/> $1 ·/" SKILL.md > SKILL.md.tmp && mv SKILL.md.tmp SKILL.md; printf '# x\n\n## %s\n新的%s\n' "$1" "$1" > CHANGELOG.md; git add -A; git commit -qm "$1"; git tag "v$1"; }
 rel 0.9.0; rel 0.10.0-beta.2; export CLAUDE_CONFIG_DIR="$T/cc" FACTORY_REPO="file://$U"; D="$CLAUDE_CONFIG_DIR/skills/factory"; ni() { node "$H/scripts/install.mjs" "$@"; }
+CDX="$HOME/.agents/skills/factory"
+mkdir -p "$T/other/.agents/skills/factory/scripts"
+echo 'touch "$HOME/ran"' > "$T/other/.agents/skills/factory/scripts/update.sh"
+! HOME="$T/other" ni --codex > "$T/o" 2>&1 && [ ! -e "$T/other/ran" ]; ok "不运行同名目录里的陌生更新脚本" $?
+ni --codex > "$T/o" 2>&1 && grep -Fq '$factory' "$T/o" && [ -x "$CDX/fac" ] && grep -Fq '$factory' "$CDX/agents/openai.yaml" && [ ! -e "$CLAUDE_CONFIG_DIR" ]; ok "只装 Codex，不写 Claude 目录" $?
 ni > "$T/o" 2>&1 && [ "$(bash "$D/fac" version | sed 's/（.*//')" = 0.9.0 ]; ok "npx 装的是正式版，不是测试版" $?
 bash "$D/fac" update > "$T/o" 2>&1 && has "$(cat "$T/o")" 已经是最新; ok "没有新正式版就不动" $?
 rel 0.10.0; rm -f "$HOME/.config/factory/latest-"*; bash "$D/scripts/update.sh" notice | grep -q '新版 0.10.0' && bash "$D/scripts/update.sh" notice | grep -q '新版 0.10.0'; ok "自动发现新版" $?
 ls "$HOME/.config/factory/running/"* >/dev/null 2>&1; a=$?; echo > "$HOME/.config/factory/running/999999999"; bash -c 'exec -a "fac run x" sleep 30' & fp=$!; sleep 1; : > "$HOME/.config/factory/running/$fp"; bash "$D/fac" update > "$T/o" 2>&1; [ $? -ne 0 ] && [ $a -ne 0 ] && has "$(cat "$T/o")" 还有工人在跑 && [ "$(bash "$D/fac" version | sed 's/（.*//')" = 0.9.0 ]; ok "有活在跑不换版本，干完了不留登记" $?; kill $fp; wait 2>/dev/null
+CLAUDE_CONFIG_DIR="$T/no-cc" ni --codex > "$T/o" 2>&1 && [ "$(bash "$CDX/fac" version | sed 's/（.*//')" = 0.10.0 ] && [ ! -e "$T/no-cc" ]; ok "Codex 重装能更新，不装 Claude 快捷命令" $?
+mv "$CDX" "$T/linked"; ln -s "$T/linked" "$CDX"
+! ni --codex > "$T/o" 2>&1 && grep -q 软链接 "$T/o" && [ -L "$CDX" ]; ok "安装器不切换软链接指向的检出" $?
 echo x >> "$D/SKILL.md"; bash "$D/fac" update > "$T/o" 2>&1; [ $? -ne 0 ] && [ "$(bash "$D/fac" version | sed 's/（.*//')" = 0.9.0 ]; ok "用户改过的文件不覆盖" $?; git -C "$D" checkout -q -- SKILL.md
 sleep 30 & op=$!; : > "$HOME/.config/factory/running/$op"   # 登记过的进程号被别的程序占了，不算有活在跑
 ni > "$T/o" 2>&1 && has "$(cat "$T/o")" 新的0.10.0 && [ "$(bash "$D/fac" version | sed 's/（.*//')" = 0.10.0 ]; ok "再跑一次 npx 就是更新" $?

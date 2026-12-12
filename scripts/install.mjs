@@ -1,20 +1,32 @@
 #!/usr/bin/env node
-// Input: --beta（可选）。Output: 把 skill 装进 ~/.claude/skills/factory。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
+// Input: --codex、--beta（可选）。Output: 装到对应主管的 skills/factory。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, accessSync, constants } from "node:fs";
+import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 const REPO = process.env.FACTORY_REPO || "https://github.com/DwDestiny/agent-factory.git";
 const beta = process.argv.includes("--beta");
-const dest = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "skills", "factory");
+const codex = process.argv.includes("--codex");
+const root = codex ? join(homedir(), ".agents") : process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+const dest = join(root, "skills", "factory");
 const die = (m) => { console.error(m); process.exit(1); };
 const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
 
 if (process.platform !== "linux" && process.platform !== "darwin") die("目前只支持 Linux 和 macOS。 Linux and macOS only for now.");
 for (const c of ["git", "bash", "python3"]) if (spawnSync(c, ["--version"], { stdio: "ignore" }).error) die("缺 " + c + "，先装上。 Please install " + c + " first.");
 
+if (codex && lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink())
+  die(dest + " 是软链接，没动它。请在原目录管理版本。 Manage the linked checkout separately.");
 if (existsSync(dest)) {
+  if (codex) {
+    let owned = false;
+    try {
+      owned = JSON.parse(readFileSync(join(dest, "package.json"), "utf8")).name === "agent-factory"
+        && existsSync(join(dest, ".git"));
+    } catch { /* 不能确认来源时保留原目录 */ }
+    if (!owned) die(dest + " 已有其他安装，请用原方式更新。 Use the original installer to update.");
+  }
   const up = [join(dest, "scripts", "update.sh"), join(dest, "update.sh")].find((p) => existsSync(p));
   if (!up) die(dest + " 已经有东西了，没有动它。先挪开再装。 Already exists and was left untouched; move it away first.");
   console.log("已经装过，检查更新…… Already installed, checking for updates…");
@@ -35,5 +47,9 @@ catch (e) { die("建不了目录 " + dirname(dest) + "（" + e.code + "），看
 const r = spawnSync("git", ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", tag, REPO, dest], { stdio: "inherit", env });
 if (r.status !== 0) die("安装失败。 Install failed.");
 if (beta) spawnSync("bash", [join(dest, "scripts", "update.sh"), "channel", "beta"], { stdio: "inherit" });
-spawnSync("bash", [join(dest, "fac"), "commands"], { stdio: "ignore" });
-console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在你的项目里打开 Claude Code，说：开工厂。我想做一个……\nOpen Claude Code in your project and type: /factory I want to build…");
+if (codex) {
+  console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在项目里打开 Codex，说：开工厂。我想做一个……\nIn Codex CLI: $factory I want to build…");
+} else {
+  spawnSync("bash", [join(dest, "fac"), "commands"], { stdio: "ignore" });
+  console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在你的项目里打开 Claude Code，说：开工厂。我想做一个……\nOpen Claude Code in your project and type: /factory I want to build…");
+}

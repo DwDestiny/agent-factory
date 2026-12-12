@@ -107,8 +107,11 @@ for a, ds in par.items():
 if 'SKILL.md' in top:
     m = re.match(r'---\n([\s\S]*?)\n---', text('SKILL.md'))
     if not m or not re.search(r'^name:', m[1], re.M) or not re.search(r'^description:', m[1], re.M): must('目录', 'SKILL.md', '开头要有 name 和 description')
-    x = sorted(d for d in dirs if '/' not in d and d not in ('scripts', 'references', 'assets') and not d.startswith('.'))
-    if x: hint('目录', '、'.join(x), 'skill 通常只放 scripts、references、assets 三个目录')
+    allowed = {'scripts', 'references', 'assets'}
+    if 'agents/openai.yaml' in have:
+        allowed.add('agents')
+    x = sorted(d for d in dirs if '/' not in d and d not in allowed and not d.startswith('.'))
+    if x: hint('目录', '、'.join(x), 'skill 常用目录为 scripts、references、assets 和含 openai.yaml 的 agents')
 
 # 版本号
 cl = next((f for f in top if re.match(r'CHANGELOG', f, re.I)), None)

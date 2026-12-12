@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-E8502E" alt="Platform: Linux / macOS">
 </p>
 
-**Agent Factory is a Claude Code skill that takes an idea all the way to a release.**
+**Agent Factory is a skill for Claude Code and Codex that takes an idea all the way to a release.**
 
 It does more than write code. First it helps you pin down the business, settle the design and plan the versions. Then it runs several AI coding tools to build one version at a time: one writes, a different one actually uses it, and only proven work gets merged. Before each version ships, a crowd of "picky users" tries the finished build.
 
@@ -24,10 +24,10 @@ It does more than write code. First it helps you pin down the business, settle t
 npx skills add DwDestiny/agent-factory -g
 ```
 
-Then open Claude Code in your project and type **`/factory I want to build…`**
+Then type **`/factory I want to build…`** in Claude Code or **`$factory I want to build…`** in Codex CLI. See [Codex setup and delegation](#codex).
 
 > [!NOTE]
-> The skill's instructions and `fac` output are in Chinese. You can talk to Claude in English.
+> The skill's instructions and `fac` output are in Chinese. You can talk to the lead in English.
 
 [The problem](#the-problem) · [The whole chain](#one-line-from-idea-to-release) · [Save quota](#the-expensive-model-directs-cheap-ones-build) · [How building works](#how-building-works) · [User trial](#before-each-version-ships-picky-users-try-it) · [Install](#install) · [Commands](#commands) · [Contributors Wall](#contributors-wall)
 
@@ -76,7 +76,7 @@ Claude Code is the lead: it thinks things through, hands out work, reads the evi
 <img src="assets/images/flow-en.webp" alt="Production line: set goal, build, cross-check, merge gate, learn. Work that fails goes back to build." width="100%">
 
 1. **Set goal:** ask whether the feature is worth building, then define what "done" means (copied from the design if you did the planning steps).
-2. **Build:** your Claude Code acts as the lead. It hands out work instead of writing code.
+2. **Build:** Claude Code or Codex acts as the lead. It hands out work instead of writing code.
 3. **Cross-check:** an AI that didn't write the code uses it like a real user and keeps the evidence.
 4. **Merge gate:** a script decides. Unproven work, a broken main branch, or stacked branches won't get through.
 5. **Learn:** a mistake that happens twice becomes an automatic check.
@@ -170,7 +170,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 - **It saves quota:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. Cheap workers wrote all the code.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 120 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 130 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -195,13 +195,33 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 | Requirement | Notes |
 |---|---|
 | Linux / macOS | Windows isn't supported yet |
-| [Claude Code](https://claude.com/claude-code) | Acts as the lead |
-| One more AI coding tool | [Devin CLI](https://devin.ai), ZCode CLI and [Pi](https://pi.dev) (needs Node.js 22.19+) are tested; Codex CLI is not. It installs without one, but then nothing can cross-check the work |
+| [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex/skills/) | Choose one lead |
+| Two worker engines for independent checks | [Devin CLI](https://devin.ai), ZCode CLI and [Pi](https://pi.dev) (needs Node.js 22.19+) are tested. Codex CLI supports parallel jobs in separate worktrees. Offline checks use simulated responses |
 | Git 2.39+, Node.js 18+, Python 3 | |
 | `gh`, signed in | Only for projects on GitHub |
 
 > [!WARNING]
 > **Workers run commands without asking you.** Use a machine or container with nothing important on it, and try a small project first.
+
+### Codex
+
+Pass `--codex` to the repository installer to install into `~/.agents/skills/factory`. Run it again to check for updates. Manage existing symlinks in their original checkout.
+
+```bash
+npx github:DwDestiny/agent-factory --codex
+```
+
+In a new session, ask the factory to map your business, or type `$factory map the business` in the CLI. Use the step names in the table above. Codex skips Claude slash commands. Both installations share machine settings and the update channel. With this installer, update by running `~/.agents/skills/factory/fac update`.
+
+| Role | What it does | Where to look |
+|---|---|---|
+| Codex lead | Sets goals, writes briefs, selects workers and checks evidence | Run `~/.agents/skills/factory/fac agents` in your project to list local candidates without calling a model |
+| [Native subagents](https://developers.openai.com/codex/subagents/) | Ask two agents to inspect installation and tests separately, read-only, then collect both answers. Session permissions and concurrency limits apply | Lead conversation only, outside the factory job log |
+| CLI workers | Dispatch with `fac run`. Give each job a distinct name and worktree | Check progress with `fac health` and reports under `_tmp/factory/<job>/out-<engine>/` |
+
+Codex alone can plan, research and split tasks. Multiple Codex sessions or models count as one engine. For formal acceptance, run `fac accept` with a different engine and inspect the evidence before issuing a receipt. See the [worker guide](scripts/engines/README.md).
+
+### Claude Code
 
 **1. Install**
 
@@ -256,7 +276,7 @@ To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/conf
 
 ## Commands
 
-`fac` is `~/.claude/skills/factory/fac`. Run it from your project directory.
+Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your project directory. Below we call it `fac`.
 
 | To do this | Run |
 |---|---|
@@ -316,7 +336,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
 - The planning steps are new. No real project has gone through all of them yet.
 - Version plans and the pre-release trial are new. We ran the trial by hand once on a real project; the command and the check arrive in this version.
-- Claude Code is the only lead we've tried.
+- Codex has yet to complete a live cross-engine development and acceptance run. History-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
@@ -341,7 +361,7 @@ Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/i
 
 | Job | Difficulty | Where to start |
 |---|---|---|
-| **Add a new worker** (Codex, Gemini CLI, Kimi…) | ⭐ | Write one launch script as in [scripts/engines/README.md](scripts/engines/README.md); the self-check tells you if it follows the contract |
+| **Add a new worker** (Gemini CLI, Kimi…) | ⭐ | Write one launch script as in [scripts/engines/README.md](scripts/engines/README.md); the self-check tells you if it follows the contract |
 | **Share a lesson you learned the hard way** | ⭐ | Same mistake twice in your project? If it still holds without the project details, add it to [references/candidates.md](references/candidates.md) |
 | **Make it run on Windows** | ⭐⭐⭐ | Linux and macOS only for now. A contributor built macOS support single-handed; Windows is waiting for you |
 | **Build a real project with it and tell us what chafed** | ⭐⭐ | Go from `/factory-define` to a release, then [open an issue](https://github.com/DwDestiny/agent-factory/issues) about the gate you wanted to sneak around |

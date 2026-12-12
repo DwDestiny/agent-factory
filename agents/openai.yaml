@@ -1,0 +1,6 @@
+interface:
+  display_name: "智能体工厂"
+  short_description: "定义业务、拆分开发任务，分派给不同工具并核对验收证据"
+  default_prompt: "用 $factory 开工厂，先确认目标、验收条件和可用工人。"
+policy:
+  allow_implicit_invocation: true

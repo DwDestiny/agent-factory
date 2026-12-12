@@ -2,7 +2,7 @@
   "name": "agent-factory",
   "version": "0.9.0",
   "private": true,
-  "description": "智能体工厂：带着几家 AI 编程工具干活的 Claude Code skill",
+  "description": "智能体工厂：带着几家 AI 编程工具干活的 Claude Code / Codex skill",
   "license": "MIT",
   "repository": "github:DwDestiny/agent-factory",
   "type": "module",

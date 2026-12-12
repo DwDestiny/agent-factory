@@ -4,6 +4,7 @@
 
 | 路径 | 放什么 |
 |---|---|
+| `agents/openai.yaml` | Codex 技能显示名和调用提示 |
 | `SKILL.md` | 入口：谁做什么、遇到什么读哪份 |
 | `references/` | 原则、分场景流程、验收守则、候选教训（`candidates.md`）；`plan/` 是开工前几步的做法 |
 | `scripts/` | `fac` 和它调用的脚本；`engines/` 工人启动脚本和接法说明，`box/` 沙箱 |

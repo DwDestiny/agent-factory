@@ -22,14 +22,21 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 | `devin` | Devin CLI 的 `devin -p` | 实测过 |
 | `pi` | Pi Coding Agent 的 `pi -p`，要 Node.js 22.19 以上；指定 `FAC_PI_PROVIDER` 时要同时写 `FAC_PI_MODEL` | 贡献者在 macOS 上实测过 |
 | `zcode` | ZCode CLI 的 `zcode -p` | 贡献者在 macOS 上实测过 |
-| `codex` | Codex CLI 的 `codex exec` | **照文档写的，没实测** |
+| `codex` | Codex CLI 的 `codex exec` | 支持独立工作树并行派工，离线自检使用模拟回复 |
 
 装了对应命令的自动算在内。只想用其中几家，在 `~/.config/factory/config` 写 `FAC_ENGINES=claude devin`。
 
-> **工人没人看着，会自己执行命令**。随带的脚本都跳过了权限确认。机器上有重要的东西，就放进容器或用 `scripts/box/` 上沙箱再跑。
+> **工人没人看着，会自己执行命令**。先确认账号、费用、任务书内容和可操作范围。机器上有重要的东西，就放进容器或用 `scripts/box/` 上沙箱再跑。
+
+## Codex 主管和工人
+
+- 主管用 `~/.agents/skills/factory`，软链接也认。独立检出或两个入口共用一份目录时，显式指定 `FAC_LEAD=codex` 或 `FAC_LEAD=claude`。在项目里跑 `fac agents`，只查候选脚本和内置命令。设过 `FAC_ENGINES` 的，自动选人只在名单里选。显式派工仍可点名其他脚本。
+- 工人要另装并配置 Codex CLI。用 [codex exec](https://developers.openai.com/codex/noninteractive/) 的 `--ephemeral --sandbox workspace-write`，可设 `FAC_CODEX_MODEL`。审查和验收也要写笔记、证据，只读要求靠任务书约束。临时会话仍有工厂报告和诊断日志。
+- 写完却没提交（如沙箱保护 Git 元数据），作者任务返回失败，改动留在原工作树。主管检查差异和测试，再按授权本地提交。不要放宽整个沙箱。若由 Codex 在工厂外写代码，验收时显式传 `FAC_AUTHOR=codex`。
+- 只在本机派工用 `FAC_LOCAL_RUN=on fac run codex <活名> <工作树> 900 调研`。这个开关让 `plan/go/run` 不走云端、远程机器或自动备份。模型本身仍可能联网计费，直接调用 `fac cloud`、`fac ci`、`fac land` 另需授权。
 
 ## 验收要换一家
-“换一家”看的是脚本名字。想省事，可以把同一个命令行配不同模型写成两个脚本，但同一家模型容易犯同样的错，效果打折。
+`fac accept` 按引擎名拦同家自验。别名、换模型、原生子 Agent 都不能证明独立。审查用 `fac next 审查 --not <作者引擎>` 选人，主管再核对。原生子 Agent 不进 `fac watch`、派工统计或验收回执。
 
 ## 可选：看得见步数
 有的工人干完才写输出，`fac watch` 会误以为卡死。放一个可执行的 `~/.config/factory/ext/pulse-<名字>`：收到进程号，输出“`<走了几步> <最后一步的时间戳>`”。**只数真动手的步**（跑命令、读写文件）；请求模型、重试、空回复都不算，不然卡住了也看不出来。

@@ -1,5 +1,17 @@
 #!/usr/bin/env bash
-# Codex CLI 当工人。照文档写的，没实测。参数：工作树 任务书 输出目录 限时秒数。约定见 README.md。
+# Codex CLI 当工人。工作树内要能写改动、笔记或验收证据，不给整个机器的写权限。
 set -u
-cd "$1" || exit 2; mkdir -p "$3"
-timeout "$4" codex exec --dangerously-bypass-approvals-and-sandbox ${FAC_CODEX_MODEL:+--model "$FAC_CODEX_MODEL"} - < "$2" > "$3/stdout.txt" 2> "$3/stderr.txt"
+cd "$1" || exit 2
+mkdir -p "$3" || exit 2
+args=(exec --ephemeral --sandbox workspace-write)
+[ -n "${FAC_CODEX_MODEL:-}" ] && args+=(--model "$FAC_CODEX_MODEL")
+# 非交互模式下 stdout 只有最终答复，进度和诊断走 stderr。
+timeout "$4" codex "${args[@]}" - < "$2" > "$3/stdout.txt" 2> "$3/stderr.txt" || exit $?
+# CLI 正常返回时，沙箱仍可能拦住 git add。保留现场，交回主管核对。
+if [ "${FAC_WORKER_ROLE:-}" = 作者 ]; then
+  changes="$(git status --porcelain 2>> "$3/stderr.txt")" || exit 1
+  if [ -n "$changes" ]; then
+    echo 'Codex 作者还有未提交的改动。请核对工作树、测试和提交权限，确认后在本地提交，再换一家验收。' >> "$3/stderr.txt"
+    exit 1
+  fi
+fi

@@ -5,11 +5,15 @@ HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 SKD="$(dirname "$HERE")"   # skill 根目录
 command -v timeout >/dev/null 2>&1 || export PATH="$HERE/compat:$PATH"   # macOS 没有 timeout
 ROOT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')"
+# 同时支持复制、克隆和软链接。独立检出也能显式指定 FAC_LEAD=codex。
+if [ -z "${FAC_LEAD:-}" ] && [ "$SKD" -ef "$HOME/.agents/skills/factory" ]; then export FAC_LEAD=codex; fi
+codex_lead() { [ "${FAC_LEAD:-}" = codex ]; }
 case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh";;
 update|version) exec bash "$HERE/update.sh" "$@";;
 commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
   case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
+  if codex_lead; then echo 'Codex 用 $factory 加步骤名，如 $factory 定义业务。无需安装快捷命令。'; exit 0; fi
   d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands"; mkdir -p "$d" || exit 1
   for f in "$SKD"/assets/commands/*.md; do [ -f "$f" ] || continue; t="$d/${f##*/}"; n="/$(basename "$f" .md)"
     if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
@@ -146,17 +150,28 @@ okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / �
 case "$cmd" in run|go|fits|cloud) okjob "${2:-}";; accept|ready|plan) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
 [ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in
+agents)
+  echo "主管入口：${FAC_LEAD:-claude}。这里只查本机候选工人，不测登录、额度或模型。"
+  count=0; candidates="$(engines | sort -u)"
+  while IFS= read -r g; do
+    if ! ep="$(engine "$g")"; then echo "${g}：没有启动脚本"
+    elif [ "$ep" = "$HERE/engines/$g" ] && ! command -v "$g" >/dev/null; then echo "${g}：缺少命令"
+    else echo "${g}：$ep"; count=$((count+1)); fi
+  done < <(printf '%s\n' "$candidates" | sed '/^$/d')
+  if command -v codex >/dev/null && ! grep -qx codex <<<"$candidates"; then echo '发现 Codex CLI，未列入自动候选。检查 FAC_ENGINES。'; fi
+  [ "$count" -ge 2 ] || echo "本机候选不足两家，无法自动换一家验收"
+  echo '原生子 Agent 由主管管理，不计入工人。不同脚本也可能用同一模型，验收前请核对。' ;;
 init)
   mkdir -p "$FD" && touch "$TALLY" || die "建不了 ${FD}，看看有没有写权限"
   grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null || grep -qxF '_tmp/' "$ROOT/.git/info/exclude" 2>/dev/null || echo '_tmp/' >> "$ROOT/.git/info/exclude"
   for c in git gh python3; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
-  ne="$(engines | wc -l | tr -d ' ')"; echo "工人：$(engines | tr '\n' ' ')$([ "$ne" -ge 2 ] || echo '（少于两家，没法“换一家验收”。见 scripts/engines/README.md）')"
+  "$0" agents
   R="$(pfile rules.md)"; echo "项目规矩：$([ -f "$R" ] && echo "$R" || echo "还没有，照 $SKD/assets/templates/project-rules.md 建 $R")"
   echo "备份远端 ${BK}：$(git -C "$ROOT" remote get-url "$BK" 2>/dev/null || echo 没有，跳过备份)"
   echo "提交署名：$(git config user.name) <$(git config user.email)>，不是项目负责人的名字就先改"
   if [ "$(forge)" = github ]; then (cd "$ROOT"; gh api 'repos/{owner}/{repo}' --jq '"只许压成一个提交合并：" + (if .allow_merge_commit or .allow_rebase_merge then "没开" else "开了" end) + "；合并后自动删分支：" + (if .delete_branch_on_merge then "开了" else "没开" end)' 2>/dev/null
     gh api "repos/{owner}/{repo}/rules/branches/$BASE" --jq 'if length>0 then "主线保护：有" else "主线保护：没看到（老式保护规则另查）" end' 2>/dev/null); fi
-  "$0" commands
+  [ "${FAC_COMMANDS:-on}" = off ] || "$0" commands
   echo "工作目录：$FD" ;;
 cap)
   read -r _mt _ma <<<"$(mem_gb)"
@@ -241,15 +256,15 @@ fits|plan)
   read fc fm <<<"$(freelocal)"; echo "本机：空出 cpu $fc 核、内存 ${fm}G"
   best=""; ge "$fc" "$c" && ge "$fm" "$m" && best=local
   HF="$CFG/hosts"
-  if [ -f "$HF" ] && [ -f "$CFG/ext/remote.sh" ]; then while read -r hn hengs; do case "$hn" in ''|\#*) continue;; esac
+  if [ "${FAC_LOCAL_RUN:-}" != on ] && [ -f "$HF" ] && [ -f "$CFG/ext/remote.sh" ]; then while read -r hn hengs; do case "$hn" in ''|\#*) continue;; esac
       case ",$hengs," in *",$eng,"*) ;; *) echo "远程 ${hn}：没装 $eng"; continue;; esac
       read hc hm <<<"$(freehost "$hn")"; [ -z "$hc" ] && { echo "远程 ${hn}：连不上"; continue; }
       echo "远程 ${hn}：空出 cpu $hc 核、内存 ${hm}G"
       if ge "$hc" "$c" && ge "$hm" "$m" && [ -z "$best" ]; then best="host:$hn"; fi
     done < <(grep -v '^#' "$HF"); fi
   cl=""; SL="$CFG/cloud-slots"; LK="${XDG_RUNTIME_DIR:-/tmp}/factory-cloud"
-  [ "$eng" = "${FAC_CLOUD_ENGINE:-devin}" ] && [ "${FAC_CLOUD:-on}" != off ] && [ -f "$SL" ] && [ -f "$CFG/ext/cloud.sh" ] && while read -r n sid; do [ -e "$LK/$n.busy" ] || { cl=$n; break; }; done < <(grep -v '^#' "$SL")
-  [ -f "$CFG/ext/cloud.sh" ] && { if [ -n "$cl" ]; then echo "云端位：位 $cl 空闲"; else echo "云端位：都在用"; fi; }
+  [ "${FAC_LOCAL_RUN:-}" != on ] && [ "$eng" = "${FAC_CLOUD_ENGINE:-devin}" ] && [ "${FAC_CLOUD:-on}" != off ] && [ -f "$SL" ] && [ -f "$CFG/ext/cloud.sh" ] && while read -r n sid; do [ -e "$LK/$n.busy" ] || { cl=$n; break; }; done < <(grep -v '^#' "$SL")
+  [ "${FAC_LOCAL_RUN:-}" != on ] && [ -f "$CFG/ext/cloud.sh" ] && { if [ -n "$cl" ]; then echo "云端位：位 $cl 空闲"; else echo "云端位：都在用"; fi; }
   # 取舍：重活（要 2 核以上）先上云端位（不占自己机器）；轻活就近放本机或远程；都放不下就排队，等资源回来再估。
   if [ -n "$cl" ] && { ge "$c" 2 || [ "$role" = 作者 ]; }; then echo "决定：cloud:$cl"
   elif [ -n "$best" ]; then echo "决定：$best"
@@ -286,7 +301,7 @@ run)
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" > "$rf"
   # 在这台机器上登记一下，fac update 看到有活在跑就不换版本（没有 systemd 的机器也管用）
   rg_="$CFG/running/$$"; mkdir -p "$CFG/running" && : > "$rg_"; trap 'rm -f "$rf" "$rg_"' EXIT
-  if [ -n "${FAC_HOST:-}" ]; then
+  if [ "${FAC_LOCAL_RUN:-}" != on ] && [ -n "${FAC_HOST:-}" ]; then
     # 远程打工机是可选的：~/.config/factory/ext/remote.sh 把活送过去、干完取回来，把退出码放进 rc
     [ -f "$CFG/ext/remote.sh" ] || die "没配远程打工机（$CFG/ext/remote.sh）"; rc=1; . "$CFG/ext/remote.sh"
   else
@@ -297,6 +312,7 @@ run)
     waited=$((waited+30)); sleep 30
   done
   unit="fac-$(echo "$job" | tr -c 'A-Za-z0-9_-' '-')-$$"
+  export FAC_WORKER_ROLE="$role"
   w=("$ep" "$wt" "$full" "$out" "$tmo"); rm -f "$out/rc"
   t0=$(date +%s)
   # 隔一会儿记一次工人走到哪，被掐断后才说得出它最后什么时候动过手
@@ -317,19 +333,21 @@ run)
   else   # 没有 systemd 用户会话（多半是容器）：照跑，只是没有资源上限
     nice -n 10 "${w[@]}"; rc=$?
   fi
-  kill $sp 2>/dev/null; [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
+  kill $sp 2>/dev/null; wait "$sp" 2>/dev/null; [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
   printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"local","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" $waited $rc "$VER" >> "$FD/cost.jsonl"
   fi
-  if git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
-  echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; tail -c 3000 "$out/stdout.txt" 2>/dev/null
+  if [ "${FAC_LOCAL_RUN:-}" != on ] && git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
+  # 按字节取末尾可能截断首个中文字，让读取报告的客户端解码失败。
+  report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")'; }
+  echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; report_tail 3000 "$out/stdout.txt" 2>/dev/null
   [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
     last=$( { cut -d' ' -f2 "$out/steps"; [ -e "$out/notes.md" ] && mtime "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
     echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(fmt_epoch "$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
     echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，$([ "$role" = 作者 ] && echo "写清做到哪（提交和改动都还在工作树里）" || { [ -s "$out/notes.md" ] && echo "把下面记下的写进任务书" || echo "这次一条也没记下"; })。"
-  else echo; echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && tail -c 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
-  if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; tail -c 3000 "$out/notes.md"; fi
+  else echo; echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && report_tail 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
+  if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; report_tail 3000 "$out/notes.md"; fi
   exit $rc ;;
 ci)
   wt="${1:?工作树}"; case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
@@ -354,6 +372,11 @@ goal) goal_check && echo "目标写清楚了" ;;
 stage)
   # 开工前几步走到哪了。只报告，不拦开发：用户可以从任何一步开始
   P="$(pfile plan)"; sname() { case "$1" in define) echo 定义业务;; worth) echo 必要性分析;; map) echo 梳理业务;; design) echo 方案设计;; *) return 1;; esac; }
+  shortcut() {
+    if [ -z "$1" ]; then codex_lead && echo '$factory 开工' || echo "/factory 开工"
+    elif codex_lead; then printf '$factory %s' "$(sname "$1")"
+    else printf '/factory-%s' "$1"; fi
+  }
   skipped() { awk -F'\t' -v s="$1" '$2==s{r=$3}END{print r}' "$P/skip.tsv" 2>/dev/null; }
   s="${1:-}"; [ "$s" = skip ] && s="${2:-}"
   [ -z "${1:-}" ] || sname "$s" >/dev/null || die "没有这一步：${s}。只有 define worth map design"
@@ -366,8 +389,8 @@ stage)
     elif r="$(skipped "$s")"; [ -n "$r" ]; then st="跳过：$r"
     elif [ "$s" = worth ]; then st=可选
     else st=没做; nx="${nx:-$s}"; fi
-    echo "$(sname "$s")（/factory-${s}）：$st"; done
-  if [ -z "$nx" ]; then echo "下一步：/factory 开工"; else echo "下一步：/factory-${nx}；想直接开工就 /factory"; fi ;;
+    echo "$(sname "$s")（$(shortcut "$s")）：$st"; done
+  if [ -z "$nx" ]; then echo "下一步：$(shortcut '')"; else echo "下一步：$(shortcut "$nx")；想直接开工就 $(shortcut '')"; fi ;;
 trial)
   # 发版前体验过没过。不写版本就取 versions.md 里“在做”的那一版
   v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>。$(one_doing)"
@@ -384,7 +407,7 @@ ready)
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
-  [ -f "$(pfile versions.md)" ] || [ -n "$tv" ] || echo "提醒：这个项目没排版本，也没做过发版前体验，所以这关没查。修 bug 的小版本不用做；不是的话，先 /factory-trial（references/trial.md）" >&2
+  [ -f "$(pfile versions.md)" ] || [ -n "$tv" ] || echo "提醒：这个项目没排版本，也没做过发版前体验，所以这关没查。修 bug 的小版本不用做；不是的话，先做发版前体验（references/trial.md）" >&2
   printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" >> "$FD/ready.tsv"; echo "放行：$sha" ;;
 verifier)
   # 给项目建验收 skill：派一个工人照通用守则建。建好后当普通改动验收、合并。
@@ -507,7 +530,7 @@ health)
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; read -r sn st <<<"$(steps "$pid" "$out")"; echo "在跑：${job}（${role}）$(( ($(date +%s)-t0)/60 )) 分钟${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"; done
   [ "${FAC_CLOUD:-on}" != off ] && "$0" cloud status 2>/dev/null | grep 空闲
   [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2!="条件已兑现"' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
-  [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || echo "快捷命令还没装：fac commands（不想要就在 $CFG/config 写 FAC_COMMANDS=off）"
+  codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || echo "快捷命令还没装：fac commands（不想要就在 $CFG/config 写 FAC_COMMANDS=off）"
   bash "$HERE/update.sh" notice
   exit $bad ;;
 watch)
@@ -542,12 +565,16 @@ sweep)
 gates) python3 "$HERE/gates.py" "$FD" "${1:-30}" ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
-  python3 "$HERE/audit.py" said "$ROOT" "${1:-7}" && mkdir -p "$FD" && date +%s > "$FD/last-said" ;;
+  if codex_lead; then
+    [ "${1:-}" = --reviewed ] || die "不读取 Codex 历史。请在当前会话核对用户纠正过的事，记进台账后用 fac said --reviewed 确认"
+  else python3 "$HERE/audit.py" said "$ROOT" "${1:-7}" || exit 1; fi
+  mkdir -p "$FD" && date +%s > "$FD/last-said" ;;
 stats)
   # 按 skill 版本看效果：派工、返工、复审、验收、绕闸门、过程打分
   python3 "$HERE/audit.py" stats "$FD" ;;
 skills)
   # 每个 skill 占多少、最近用没用过。只列，不删
+  codex_lead && die "使用统计只支持 Claude Code，不读取 Codex 历史"
   python3 "$HERE/audit.py" skills "$ROOT" "${1:-30}" ;;
 swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W="$(pfile weeds.md)"
   [ -n "$nw" ] && [ "$nw" -nt "$W" ] && die "台账比巡园结果旧：先读 ${nw}，把结论并进 ${W}，再 fac swept"
