@@ -68,12 +68,13 @@ goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
 design_more() { goal_check && doc_check "$(pfile versions.md)" "$SKD/assets/templates/plan/versions.md"; }
 # 版本规划里状态（最后一格）是“在做”的版本，一行一个；cur_ver 只在恰好一版时给出
 doing() { LC_ALL=C awk -F'|' '/^\|/{s=$(NF-1); gsub(/^ +| +$/,"",s); if(s=="在做"){v=$2; gsub(/^ +| +$/,"",v); print v}}' "$(pfile versions.md)" 2>/dev/null; }
-cur_ver() { local d; d="$(doing)"; [ "$(printf '%s\n' "$d" | grep -c .)" = 1 ] && echo "$d"; }
+cur_ver() { local d; if [ -f "$(pfile versions.md)" ]; then d="$(doing)"; [ "$(printf '%s\n' "$d" | grep -c .)" = 1 ] && echo "$d"
+  else d="$(ls -t "$(pfile trial)"/*.md 2>/dev/null | head -1)"; [ -z "$d" ] || basename "$d" .md; fi; }   # 没有版本规划就看最近一份体验清单
 one_doing() { echo "$(pfile versions.md) 里要恰好一版标“在做”，现在是：$(doing | tr '\n' ' ' | grep . || echo 没有)"; }
 # 发版前体验：清单写全了，“这版修”每条最后一格是“复验过”，“告诉用户”写了日子
 trial_check() { local g r; case "$1" in */*|.*|'') echo "版本名不对：$1"; return 1;; esac; g="$(pfile "trial/$1.md")"
   doc_check "$g" "$SKD/assets/templates/trial.md" || return 1
-  r="$(LC_ALL=C awk '/^## /{s=$0;h=0;next} s=="## 这版修"&&/^\|/{if(!h++)next; if($0~/^\|[-| ]+$/)next; n=split($0,x,"|"); v=x[n-1]; gsub(/^ +| +$/,"",v); if(v!="复验过")print "没复验："$0} s=="## 告诉用户"&&/[0-9]/{d=1} END{if(!d)print "告诉用户：写上哪天说的"}' "$g")"; [ -z "$r" ] || { echo "$r"; return 1; }; }
+  r="$(LC_ALL=C awk '/^## /{s=$0;h=0;next} s=="## 这版修"&&/^\|/{if(!h++)next; if($0~/^\|[-| ]+$/)next; n=split($0,x,"|"); v=x[n-1]; gsub(/^ +| +$/,"",v); if(v!="复验过")print "没复验："$0} s=="## 告诉用户"&&/[0-9]+(-|\/|月)[0-9]+/{d=1} END{if(!d)print "告诉用户：写上哪天说的"}' "$g")"; [ -z "$r" ] || { echo "$r"; return 1; }; }
 # 一份文档照模板写全没有：doc_check <文档> <模板>
 doc_check() { local g="$1" t="$2" h r; [ -f "$g" ] || { echo "还没有 ${g}，照 $t 写"; return 1; }
   r="$(LC_ALL=C awk '/^## /{s=$0} /^> 例：/{print "例子没删："s} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)(：|:)/{print "没定："$0} /^(\| *)?<.*>( *\|.*)?$/{print "没填："s" "$0}' "$g"
@@ -376,8 +377,8 @@ ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
-  # 有版本规划就要过发版前体验：恰好一版“在做”，它的清单过了 fac trial
-  tv="$(cur_ver)"; if [ -f "$(pfile versions.md)" ] && { [ -z "$tv" ] && r="$(one_doing)" || ! r="$(trial_check "$tv")"; }; then
+  # 有版本规划、或做过发版前体验的，都要过这关：恰好一版“在做”（没有规划就取最近一份清单），清单过了 fac trial
+  tv="$(cur_ver)"; if { [ -f "$(pfile versions.md)" ] || [ -n "$tv" ]; } && { [ -z "$tv" ] && r="$(one_doing)" || ! r="$(trial_check "$tv")"; }; then
     if [ -n "${FAC_NO_TRIAL:-}" ]; then skiplog 没做发版前体验 "$tv" "$FAC_NO_TRIAL"; else block 体验 "$sha" "发版前体验 $tv 还没过（references/trial.md）："$'\n'"$r"$'\n'"这一版确实不用：FAC_NO_TRIAL=理由"; fi; fi
   [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 ${sha}），判 YES 后跑 fac ready <活名>"
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"

@@ -101,7 +101,7 @@ bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '下一步：/factory 开工'; ok 
 TV=.factory/trial; mkdir -p $TV; awk '/^\| 写好了 \|$/{print (n++ ? "| v2 | 没开始 |" : "| v1 | 在做 |"); next} 1' .factory/versions.md > "$T/tv" && cp "$T/tv" .factory/versions.md; bash "$F" trial >/dev/null 2>&1; a=$?
 cp "$H/assets/templates/trial.md" $TV/v1.md; bash "$F" trial >/dev/null 2>&1; b=$?; awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$H/assets/templates/trial.md" > $TV/v1.md; bash "$F" trial > "$T/o" 2>&1; c=$?
 sed 's/^| 写好了 |$/| T01 | 连点出两单，还没复验过 | 逻辑 | 中 | 住户#1 | 已修 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0
-sed 's/已修 |$/复验过 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0; echo '12-12 说过，没回' >> $TV/v1.md; bash "$F" trial >/dev/null 2>&1; d=$?; bash "$F" trial ../x >/dev/null 2>&1; e=$?
+sed 's/已修 |$/复验过 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0; echo '找出 1 条，没回' >> $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0; echo '12-12 说过，没回' >> $TV/v1.md; bash "$F" trial >/dev/null 2>&1; d=$?; bash "$F" trial ../x >/dev/null 2>&1; e=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && has "$(cat "$T/o")" 没复验 && [ $d = 0 ] && [ $e -ne 0 ]; ok "发版前体验：没清单、没填完、没复验、没写哪天告诉用户的都不过" $?; rm -rf $TV .factory/versions.md
 mkdir -p "$T/cmd/commands"; echo 我的 > "$T/cmd/commands/factory-map.md"; (cd / && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands) > "$T/o"; C="$T/cmd/commands"
 [ "$(ls "$C" | wc -l | tr -d ' ')" = 5 ] && [ "$(cat "$C/factory-map.md")" = 我的 ] && grep -qF "$H/references/plan/define.md" "$C/factory-define.md" && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands --rm >/dev/null && [ "$(ls "$C")" = factory-map.md ]; ok "快捷命令装得上、拿得掉，不动你自己的" $?
@@ -225,7 +225,8 @@ FAKE_SAY='结论：NO' bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1; 
 FAKE_SAY='**结论：YES**' bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1; bash "$F" ready rel >/dev/null 2>&1; ok "外人判 YES 就放行" $?
 echo .factory/ >> .git/info/exclude; mkdir -p .factory; printf '| 版本 | 状态 |\n|---|---|\n| v1 | 在做 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; FAC_NO_TRIAL=急 bash "$F" ready rel >/dev/null 2>&1; [ $? = 0 ] && [ $a -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v1 还没过'; ok "有版本规划的，发版前体验没过不放行" $?
 printf '| 版本 | 状态 |\n|---|---|\n| v1 | 已发 |\n| v2 | 没开始，在做准备 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; printf '| v3 | 在做 |\n| v4 | 在做 |\n' >> .factory/versions.md; bash "$F" ready rel > "$T/o2" 2>&1; b=$?
-[ $a -ne 0 ] && [ $b -ne 0 ] && has "$(cat "$T/o")" '恰好一版' && has "$(cat "$T/o2")" 'v3 v4'; ok "版本规划里没有或有两版“在做”，都不放行" $?; rm -rf .factory
+[ $a -ne 0 ] && [ $b -ne 0 ] && has "$(cat "$T/o")" '恰好一版' && has "$(cat "$T/o2")" 'v3 v4'; ok "版本规划里没有或有两版“在做”，都不放行" $?; rm -f .factory/versions.md
+mkdir -p .factory/trial; printf '## 这版修\n| 编号 | 状态 |\n|---|---|\n| T1 | 待修 |\n' > .factory/trial/v9.md; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v9'; ok "没有版本规划、做过体验的，体验没过也不放行" $?; rm -rf .factory
 echo b >> i.js; git commit -qam d; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 不是现在这个提交; ok "审完又改过要重审" $?; popd >/dev/null
 echo "== 安装和更新"
 V="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)"
