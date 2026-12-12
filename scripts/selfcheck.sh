@@ -92,7 +92,7 @@ PL=.factory/plan; bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '下一步：/fa
 bash "$F" stage skip define > "$T/o" 2>&1; a=$?; bash "$F" stage skip 没这步 理由 >/dev/null 2>&1; b=$?; bash "$F" stage 没这步 >/dev/null 2>&1; c=$?; [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && [ ! -e $PL/skip.tsv ]; ok "跳过要写理由，步骤名敲错会报错" $?
 bash "$F" stage skip define 老板定了 不用分析 >/dev/null; CLAUDE_CONFIG_DIR="$T/cmd0" bash "$F" commands --帮助 >/dev/null 2>&1 && bad=1; bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '跳过：老板定了 不用分析' && has "$(cat "$T/o")" '下一步：/factory-map'; ok "跳过一步，接着下一步；可选的不催" $?
 awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$H/assets/templates/plan/versions.md" > .factory/versions.md
-ins() { awk -v h="$1" -v l="$2" '{print} $0==h{print l}' $PL/$3.md > "$T/s" && cp "$T/s" $PL/$3.md; }
+ins() { LC_ALL=C awk -v h="$1" -v l="$2" '{print} $0==h{print l}' $PL/$3.md > "$T/s" && cp "$T/s" $PL/$3.md; }
 bads=""; for s in define worth map design; do t="$H/assets/templates/plan/$s.md"; cp "$t" $PL/$s.md; bash "$F" stage $s >/dev/null 2>&1 && bads+="${s}没填也过 "
   awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$t" > $PL/$s.md
   [ $s = map ] && { bash "$F" stage map >/dev/null 2>&1 && bads+="泳道图没放图也过 "; awk '{print} /^## 泳道图$/{print "![现在](now.png)"}' $PL/map.md > "$T/s" && cp "$T/s" $PL/map.md; bash "$F" stage map >/dev/null 2>&1 && bads+="图片文件不在也过 "; : > $PL/now.png; bash "$F" stage map >/dev/null 2>&1 && bads+="空图片也过 "; echo x > $PL/now.png; ins '## 泳道图' '![以后](later.png)' map; bash "$F" stage map >/dev/null 2>&1 && bads+="两张图缺一张也过 "; echo x > $PL/later.png; bash "$F" stage map >/dev/null 2>&1 && bads+="场景没编号也过 "; ins '## 场景' '| S1 | x | x | x |' map; }
@@ -122,7 +122,7 @@ mkdir -p "$HOME/.agents/skills"; ln -s "$H" "$HOME/.agents/skills/factory"; CX="
 ! bash "$CX" said > "$T/o" 2>&1 && [ ! -e _tmp/factory/last-said ] && ! bash "$CX" skills >> "$T/o" 2>&1 &&
   bash "$CX" said --reviewed && [ -s _tmp/factory/last-said ]; ok "Codex 主管自己核对用户纠正" $?
 mkdir -p "$HOME/.claude/skills"; ln -s ../../.agents/skills/factory "$HOME/.claude/skills/factory"
-bash "$HOME/.claude/skills/factory/fac" stage | grep -Fq '/factory-define' && CLAUDECODE=1 bash "$CX" stage | grep -Fq '/factory-define'; ok "npx skills 的装法（正本在 ~/.agents、软链接给 Claude）下，Claude 不被认成 Codex" $?
+bash "$HOME/.claude/skills/factory/fac" stage | grep -Fq '/factory-define' && CLAUDECODE=1 bash "$CX" stage | grep -Fq '/factory-define' && ln -s "$HOME" "$T/homelink" && HOME="$T/homelink" bash "$CX" stage | grep -Fq '$factory' && rm "$T/homelink"; ok "npx skills 的装法（正本在 ~/.agents、软链接给 Claude）下，Claude 不被认成 Codex" $?
 rm -f "$HOME/.claude/skills/factory"
 rm -f _tmp/factory/last-said "$HOME/.agents/skills/factory"
 printf '# 某处不对\n## 现象\nx\n## 判断\nx\n## 建议改法\nx\n## 怎么算修好\nx\n## 来源\n12-12\n' > "$T/iss"; bash "$F" issue "$T/iss" > "$T/o" 2>&1 && grep -q -- '--send' "$T/o" && grep -q '工厂 ' "$T/o"; a=$?
@@ -186,7 +186,7 @@ mk y three; X="$T/r/_tmp/wt-y"; rcp --user 又用过了可以; echo more >> "$X/
 mkdir -p "$T/v/features"; V="$H/scripts/verify-check.sh"; printf -- '---\nname: v\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 替身盖不住的\nx\n' > "$T/v/SKILL.md"; printf '[a](a.md)\n' > "$T/v/features/README.md"; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"
 bash "$V" "$T/v" >/dev/null; [ $? -ne 0 ]; ok "验收 skill 缺节查得出" $?
 echo '## 收尾' >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null && bad=1; echo 只关自己起的 >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null; a=$?; printf '## 子功能\n## 怎么到这里\n## 怎么操作\n## 容易看错的地方\n' > "$T/v/features/b.md"; echo '[b](b.md)' >> "$T/v/features/README.md"; bash "$V" "$T/v" >/dev/null; b=$?; rm "$T/v/features/b.md"; sed '$d' "$T/v/features/README.md" > "$T/s" && cp "$T/s" "$T/v/features/README.md"
-printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\n### 网页入口\n点下单\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"; bash "$V" "$T/v" >/dev/null; c=$?
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\n### 操作步骤\n### 网页入口\n点下单\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"; bash "$V" "$T/v" >/dev/null; c=$?
 [ $a = 0 ] && [ $b -ne 0 ] && [ $c = 0 ]; ok "验收 skill 齐了放行；只有标题没内容的空壳不放；按入口分小标题写的算写了" $?
 
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md

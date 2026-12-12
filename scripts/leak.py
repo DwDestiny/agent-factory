@@ -17,7 +17,8 @@ def private_v6(token):
         ip = ipaddress.ip_address(token)
     except ValueError:
         return False
-    return ip.version == 6 and (ip.is_private or ip.is_link_local) and not ip.is_loopback
+    # 只认内网（fc00::/7）和本机链路（fe80::/10）；文档示例 2001:db8:: 不算
+    return ip.version == 6 and (ip in ipaddress.ip_network("fc00::/7") or ip in ipaddress.ip_network("fe80::/10"))
 
 
 def main(draft, project, terms_file):
@@ -25,7 +26,7 @@ def main(draft, project, terms_file):
     bad = 0
     for n, line in enumerate(Path(draft).read_text(encoding="utf-8").splitlines(), 1):
         hits = [name for name, p in PATTERNS if re.search(p, line)]
-        hits += ["内网地址" for t in re.findall(r"[0-9A-Fa-f:]*:[0-9A-Fa-f:]+", line) if private_v6(t)][:1]
+        hits += ["内网地址" for t in re.findall(r"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+", line) if private_v6(t)][:1]
         hits += ["项目名" for w in words if w.lower() in line.lower()][:1]
         if hits:
             bad = 1
