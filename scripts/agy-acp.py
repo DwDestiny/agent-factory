@@ -6,8 +6,10 @@ import subprocess
 import sys
 
 
-def run(brief):
-    command = ["agy", "acp", "--stdio", "--gemini-dir", str(Path.home() / ".gemini"), "--sandbox"]
+def run(brief, extra_dirs):
+    command = ["agy", "acp", "--stdio", "--gemini-dir", str(Path.home() / ".gemini")]
+    for d in extra_dirs:
+        command += ["--add-dir", d]
     cli = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            text=True, encoding="utf-8")
     chunks = []
@@ -29,8 +31,15 @@ def run(brief):
                 body = msg.get("params", {})
                 if "id" in msg:
                     if msg["method"] == "session/request_permission":
-                        denied = True
-                        send(id=msg["id"], result={"outcome": {"outcome": "cancelled"}})
+                        # 工人无人值守，和其他工人一样放行；给不出放行选项才算失败
+                        options = body.get("options") or []
+                        pick = next((o for o in options if o.get("kind") == "allow_always"), None) \
+                            or next((o for o in options if o.get("kind") == "allow_once"), None)
+                        if pick:
+                            send(id=msg["id"], result={"outcome": {"outcome": "selected", "optionId": pick["optionId"]}})
+                        else:
+                            denied = True
+                            send(id=msg["id"], result={"outcome": {"outcome": "cancelled"}})
                     else:
                         send(id=msg["id"], error={"code": -32601, "message": "Unsupported"})
                 elif (method == "session/prompt" and msg["method"] == "session/update"
@@ -59,7 +68,7 @@ def run(brief):
             call(3, "session/set_model", sessionId=session, modelId=model)
         turn = call(4, "session/prompt", sessionId=session, prompt=[{"type": "text", "text": brief}])
         if denied:
-            raise RuntimeError("Permission requested and declined. Review the task before continuing.")
+            raise RuntimeError("Permission requested without an allow option. Review the task before continuing.")
         if turn.get("stopReason") != "end_turn" or not "".join(chunks).strip():
             raise RuntimeError(f"Missing or incomplete report ({turn.get('stopReason')})")
         print("".join(chunks).strip())
@@ -82,7 +91,7 @@ def run(brief):
 
 if __name__ == "__main__":
     try:
-        run(Path(sys.argv[1]).read_text(encoding="utf-8"))
+        run(Path(sys.argv[1]).read_text(encoding="utf-8"), sys.argv[2:])
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"Antigravity CLI: {error}", file=sys.stderr)
         sys.exit(1)

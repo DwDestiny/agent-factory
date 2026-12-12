@@ -1,3 +1,4 @@
 #!/bin/sh
 # 快捷入口，真正的脚本在 scripts/fac
+FAC_INVOKED="${FAC_INVOKED:-$0}"; export FAC_INVOKED   # 记下从哪条路径叫的，scripts/fac 靠它认主管
 exec bash "$(dirname "$(readlink -f "$0")")/scripts/fac" "$@"

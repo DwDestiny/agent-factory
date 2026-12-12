@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Antigravity CLI。每件任务单独开一个 ACP 会话，超时交给工厂清理整个进程组。
+# Antigravity CLI。每件任务单独开一个 ACP 会话，权限请求自动放行（和其他工人一样无人值守），超时交给工厂清理整个进程组。
 set -eu
 helper="$(cd "$(dirname "$0")/.." && pwd)/agy-acp.py"
 cd "$1"
 mkdir -p "$3"
-exec timeout "$4" python3 "$helper" "$2" > "$3/stdout.txt" 2> "$3/stderr.txt"
+# 工作树的 git 记录在主仓库 .git 里，不在工作树内：加进可写范围，工人才提交得了
+gd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+exec timeout "$4" python3 "$helper" "$2" ${gd:+"$gd"} > "$3/stdout.txt" 2> "$3/stderr.txt"

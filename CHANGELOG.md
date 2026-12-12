@@ -2,6 +2,15 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.10.0-beta.1 · 2026-12-12
+Codex 也能当主管了，工人多了两家（来自贡献者升哥的 PR #4，维护者改过再合）：
+
+- **Codex 当主管**（还在试）：`npx github:DwDestiny/agent-factory --codex` 装进 `~/.agents/skills/factory`，在 Codex 里说“开工厂”或 `$factory 梳理业务`。谁当主管：写了 `FAC_LEAD` 就听它，在 Claude Code 里跑的是 claude，从 `~/.agents/skills` 路径叫的是 codex；不按文件实际放在哪判断，`npx skills add` 的装法下 Claude 照旧是 Claude。
+- **新工人**：Antigravity CLI（`agy`，实测过写文件并提交）、DeepSeek Harness（`dsh`，照文档接的，没实测）。Codex 工人加了 `--ephemeral`，仍没实测。
+- **第一次用先列资源**：新用户第一次开工，`fac health` 会提醒主幕僚把能用的工人和机器列给用户看；用户定了用哪些，`fac agents use <名字…>` 记下。
+- `fac agents` 看本机候选工人；`FAC_LOCAL_RUN=on` 只在本机派工，不走云端、远程，也不推备份。
+- 工人报告按字节截尾时，不再把中文截成乱码。
+
 ## 0.9.0 · 2026-12-12
 0.9.0-beta.1 转正式版（没等满 3 天，按维护者要求提前转），内容见下一节，功能没有再改。
 

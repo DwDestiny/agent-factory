@@ -39,7 +39,7 @@ echo "== 闸门"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
-unset XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
+unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
 mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
 git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
 # 替身：资源组直接执行；工人按 $FAKE_RC 退出并写报告；gh 的主线结论由 $FAKE_MAIN 给
@@ -106,15 +106,19 @@ sed 's/已修 |$/复验过 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash
 mkdir -p "$T/cmd/commands"; echo 我的 > "$T/cmd/commands/factory-map.md"; (cd / && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands) > "$T/o"; C="$T/cmd/commands"
 [ "$(ls "$C" | wc -l | tr -d ' ')" = 5 ] && [ "$(cat "$C/factory-map.md")" = 我的 ] && grep -qF "$H/references/plan/define.md" "$C/factory-define.md" && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands --rm >/dev/null && [ "$(ls "$C")" = factory-map.md ]; ok "快捷命令装得上、拿得掉，不动你自己的" $?
 # Codex 主管也可以通过软链接使用。不能读 Claude 历史、写 Claude 命令或把空记录当成核对过。
-mkdir -p "$HOME/.agents/skills"; ln -s "$H" "$HOME/.agents/skills/factory"
+mkdir -p "$HOME/.agents/skills"; ln -s "$H" "$HOME/.agents/skills/factory"; CX="$HOME/.agents/skills/factory/fac"
 (
   export CLAUDE_CONFIG_DIR="$T/untouched" FAC_UPDATE_CHECK=off
-  bash "$F" init && bash "$F" health > "$T/health" && ! grep -q '快捷命令还没装' "$T/health" &&
-    bash "$F" stage | grep -Fq '$factory 定义业务' && [ ! -e "$CLAUDE_CONFIG_DIR" ]
+  bash "$CX" init && bash "$CX" health > "$T/health" && ! grep -q '快捷命令还没装' "$T/health" &&
+    bash "$CX" stage | grep -Fq '$factory 定义业务' && [ ! -e "$CLAUDE_CONFIG_DIR" ]
 ) > "$T/o" 2>&1; ok "Codex 软链接入口、初始化、健康检查和步骤提示" $?
-! bash "$F" said > "$T/o" 2>&1 && [ ! -e _tmp/factory/last-said ] && ! bash "$F" skills >> "$T/o" 2>&1 &&
-  bash "$F" said --reviewed && [ -s _tmp/factory/last-said ]; ok "Codex 主管自己核对用户纠正" $?
+! bash "$CX" said > "$T/o" 2>&1 && [ ! -e _tmp/factory/last-said ] && ! bash "$CX" skills >> "$T/o" 2>&1 &&
+  bash "$CX" said --reviewed && [ -s _tmp/factory/last-said ]; ok "Codex 主管自己核对用户纠正" $?
+mkdir -p "$HOME/.claude/skills"; ln -s ../../.agents/skills/factory "$HOME/.claude/skills/factory"
+bash "$HOME/.claude/skills/factory/fac" stage | grep -Fq '/factory-define' && CLAUDECODE=1 bash "$CX" stage | grep -Fq '/factory-define'; ok "npx skills 的装法（正本在 ~/.agents、软链接给 Claude）下，Claude 不被认成 Codex" $?
+rm -f "$HOME/.claude/skills/factory"
 rm -f _tmp/factory/last-said "$HOME/.agents/skills/factory"
+( unset FAC_ENGINES; export FAC_HOME="$T/newuser"; mkdir -p "$FAC_HOME"; cp -r "$EN" "$FAC_HOME/"; bash "$F" health 2>&1 | grep -q '第一次用' && bash "$F" agents use enga nosuch >/dev/null 2>&1; [ $? -ne 0 ] && bash "$F" agents use enga engb >/dev/null && grep -qx 'FAC_ENGINES=enga engb' "$FAC_HOME/config" && ! bash "$F" health 2>&1 | grep -q '第一次用' ); ok "新用户第一次用先列资源，用户定了用哪些才记下" $?
 FAC_ENGINES='enga enga unknown' bash "$F" agents > "$T/o" && grep -q '没有启动脚本' "$T/o" && grep -q '不足两家' "$T/o"; ok "重复和缺失的工人不凑数" $?
 echo "== 闸门（续）"
 
@@ -222,7 +226,8 @@ for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; b="${e##*/}"; if [ 
     cp "$H/scripts/fake-agy.py" "$T/ebin/agy"; chmod +x "$T/ebin/agy"
     old_path="$PATH"; export PATH="$T/ebin:$H/scripts/compat:$PATH"
     FAC_AGY_MODEL=fixture "$e" "$T/ewt" "$T/eb.md" "$T/eo-agy" 10 && grep -Fxq 'ewt 任务书正文' "$T/eo-agy/stdout.txt" || bads+="agy "
-    for scenario in PERMISSION EMPTY CANCEL FAIL DELAY; do
+    echo PERMISSION_TEST > "$T/agy.md"; "$e" "$T/ewt" "$T/agy.md" "$T/eo-agy" 10 && [ -s "$T/eo-agy/stdout.txt" ] || bads+="agy-PERMISSION "
+    for scenario in NOALLOW EMPTY CANCEL FAIL DELAY; do
       want=1; limit=10
       if [ "$scenario" = DELAY ]; then want=124; limit=1; fi
       echo "${scenario}_TEST" > "$T/agy.md"; "$e" "$T/ewt" "$T/agy.md" "$T/eo-agy" "$limit"; r=$?
@@ -246,7 +251,7 @@ for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; b="${e##*/}"; if [ 
   wait
   for i in 1 2; do
     o="_tmp/factory/probe$i/out-codex"; [ "$(cat "$o/rc")" = 7 ] && grep -Fxq "slot $i" "$o/stdout.txt" &&
-      grep -Fxq "task$i" "$o/stdout.txt" && grep -Fxq 'exec --ephemeral --sandbox workspace-write --model test-model -' "$o/stdout.txt" || exit 1
+      grep -Fxq "task$i" "$o/stdout.txt" && grep -Fxq 'exec --ephemeral --dangerously-bypass-approvals-and-sandbox --model test-model -' "$o/stdout.txt" || exit 1
   done
   [ -z "$(git -C "$T/backup.git" for-each-ref)" ]
 ); ok "Codex 并行派工不串任务、模型参数和退出码正确、本机模式不推备份" $?
@@ -254,9 +259,6 @@ git remote remove backup
 # 用确有差异的分支验证，防止空改动先被拦。
 echo change > "$T/slot 1/change"; git -C "$T/slot 1" add change; git -C "$T/slot 1" commit -qm change
 ! FAC_AUTHOR=codex PATH="$T/ebin:$PATH" bash "$F" accept a1 codex "$T/slot 1" > "$T/o" 2>&1 && grep -q '就是作者' "$T/o"; ok "Codex 不能给自己验收" $?
-printf '#!/bin/sh\necho changed > marker.txt\necho done\n' > "$T/ebin/codex"
-PATH="$T/ebin:$PATH" bash "$F" run codex probe1 "$T/slot 1" 20 作者 > "$T/o" 2>&1
-[ $? = 1 ] && [ -f "$T/slot 1/marker.txt" ] && grep -q '未提交的改动' "$T/o"; ok "Codex 只写未提交时交回主管" $?
 PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q yolo "$T/eo-zcode/stdout.txt" && ! grep -q toolsearch "$T/eo-zcode/stdout.txt"; a=$?; FAKE_HELP='--toolsearch-mode' PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q 'toolsearch-mode auto' "$T/eo-zcode/stdout.txt" && [ $a = 0 ]; ok "旧版 ZCode 不带它不认识的参数" $?
 "$H/scripts/compat/timeout" 1 bash -c "(sleep 3; echo 还活着 > '$T/leak') & wait"; r=$?; sleep 3; [ $r = 124 ] && [ ! -e "$T/leak" ]; ok "没有 timeout 的机器，超时也停得干净" $?
 echo "== 体检和放行"

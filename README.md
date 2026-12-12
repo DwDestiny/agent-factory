@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Linux%20%7C%20macOS-E8502E" alt="平台：Linux / macOS">
 </p>
 
-**智能体工厂是一个给 Claude Code 和 Codex 用的 skill，把一个想法一路做到上线。**
+**智能体工厂是一个 Claude Code skill（Codex 也能用，还在试），把一个想法一路做到上线。**
 
 它不只是写代码。先陪你把业务想清楚、把方案定下来、排好版本；再带着几家 AI 编程工具一版一版做：一家写，另一家真用一遍，验过才合；每版发之前，还让一群“挑剔用户”把成品走一遍。
 
@@ -24,7 +24,7 @@
 npx skills add DwDestiny/agent-factory -g
 ```
 
-在项目里对 Claude Code 或 Codex 说 **“开工厂。我想做一个……”**。用 Codex 的看[安装和多智能体分工](#codex)。
+然后在你的项目里打开 Claude Code，说：**“开工厂。我想做一个……”**（用 Codex 的看[这里](#codex)）
 
 [它解决什么](#它解决什么问题) · [全链路](#一条龙从想法到上线) · [省额度](#贵的模型动嘴便宜的模型动手) · [开发怎么干](#开发这一段怎么干) · [发版前体验](#每一版发之前先让挑剔的用户走一遍) · [安装](#安装) · [命令](#常用命令) · [贡献者墙](#贡献者墙)
 
@@ -73,7 +73,7 @@ Claude Code 当主管：想清楚、派活、看证据、拍板合并，**不亲
 <img src="assets/images/flow.webp" alt="流水线：定目标、派工、换人验收、过闸合并、长记性；没过就退回派工" width="100%">
 
 1. **定目标**：先问这个功能该不该做，再写清怎样算做完（走过前几步的，直接从方案里抄）。
-2. **派工**：Claude Code 或 Codex 当主管，不写代码，只派活。
+2. **派工**：你的 Claude Code（或 Codex）当主管，不写代码，只派活。
 3. **换人验收**：换一家没写过这份代码的 AI，像用户一样真用一遍，留下证据。
 4. **过闸合并**：脚本把关。没验过、主线坏了、分支叠着，都合不进去。
 5. **长记性**：同样的错出现两次，就做成自动检查。
@@ -162,7 +162,7 @@ $ fac accept split-acc claude wt-split
 - **省额度**：4 个项目并行跑了一整夜，Claude Code 的周额度只用掉百分之十几。写代码的都是便宜的工人。
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，130 项全过，每次改动都自动重跑。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，131 项全过，每次改动都自动重跑。
 - **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 适合谁
@@ -187,33 +187,13 @@ $ fac accept split-acc claude wt-split
 | 要有什么 | 说明 |
 |---|---|
 | Linux / macOS | Windows 还不支持 |
-| [Claude Code](https://claude.com/claude-code) 或 [Codex](https://developers.openai.com/codex/skills/) | 任选一个当主管 |
-| 换家验收要两家工人 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）实测过，Codex CLI 支持独立工作树并行派工，使用模拟回复做离线检查 |
+| [Claude Code](https://claude.com/claude-code) | 它当主管。[Codex](https://developers.openai.com/codex/skills/) 也能当，还在试 |
+| 再加一家 AI 编程工具 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI 实测过；Codex CLI、DeepSeek Harness 是照文档接的，没实测。没有也能装，但没法换一家验收 |
 | Git 2.39、Node.js 18、Python 3 以上 | |
 | `gh`，装好并登录 | 项目在 GitHub 上才需要 |
 
 > [!WARNING]
 > **工人会自己执行命令，不再问你**。请在没有重要东西的机器或容器里用，先拿小项目试。
-
-用 Orca 的话，ZCode、DeepSeek Harness、Codex 和 Antigravity 对应工厂里的 `zcode`、`dsh`、`codex`、`agy`。先用 `fac agents` 查候选，再看[工人说明](scripts/engines/README.md)。
-
-### Codex
-
-用本仓库安装器时加 `--codex`，安装到 `~/.agents/skills/factory`。再跑一次检查更新。已有软链接请在原目录管理版本。
-
-```bash
-npx github:DwDestiny/agent-factory --codex
-```
-
-新开会话说“开工厂，先梳理业务”，或在 CLI 里用 `$factory 梳理业务`。上表各步骤都能直接说名字。Codex 不装 Claude 的斜杠命令。两端共用工厂的机器配置和更新通道。用上面的安装方式时，更新可直接跑 `~/.agents/skills/factory/fac update`。
-
-| 谁干活 | 能做什么 | 在哪里看结果 |
-|---|---|---|
-| Codex 主管 | 定目标、写任务书、选人、核证据 | 在项目里运行 `~/.agents/skills/factory/fac agents`，只列本机候选，不调用模型 |
-| [原生子 Agent](https://developers.openai.com/codex/subagents/) | 例如让两个子 Agent 分头只读查安装和测试，等齐后汇总。受当前会话权限和并发额度限制 | 主管会话，不进工厂派工记录 |
-| 命令行工人 | 通过 `fac run` 分别执行任务，每件用不同活名和独立工作树 | `fac health` 看进度，报告在 `_tmp/factory/<活名>/out-<引擎>/` |
-
-只有 Codex 也能规划、调研和分工。多个 Codex 会话或换模型都算同一家。正式验收要另找一家跑 `fac accept`，主管看过证据才开回执。具体限制见[工人说明](scripts/engines/README.md)。
 
 ### Claude Code
 
@@ -233,9 +213,29 @@ npx skills add DwDestiny/agent-factory -g
 开工厂。我想做一个……
 ```
 
-它会先看你的机器和工具够不够，跟你对一遍目标，然后开始干，需要你拍板时会问你。
+第一次用，它会先把你机器上能用的 AI 工具和机器列出来，你说用哪些。然后跟你对一遍目标，开始干，需要你拍板时会问你。
 
 不想要了，先运行 `~/.claude/skills/factory/fac commands --rm` 拿掉快捷命令，再删掉 `~/.claude/skills/factory`。
+
+### Codex
+
+还在试：Codex 当主管还没走完一个真实项目。
+
+用本仓库安装器时加 `--codex`，安装到 `~/.agents/skills/factory`。再跑一次检查更新。已有软链接请在原目录管理版本。
+
+```bash
+npx github:DwDestiny/agent-factory --codex
+```
+
+新开会话说“开工厂，先梳理业务”，或在 CLI 里用 `$factory 梳理业务`。上表各步骤都能直接说名字。Codex 不装 Claude 的斜杠命令。两端共用工厂的机器配置和更新通道。用上面的安装方式时，更新可直接跑 `~/.agents/skills/factory/fac update`。
+
+| 谁干活 | 能做什么 | 在哪里看结果 |
+|---|---|---|
+| Codex 主管 | 定目标、写任务书、选人、核证据 | 在项目里运行 `~/.agents/skills/factory/fac agents`，只列本机候选，不调用模型 |
+| [原生子 Agent](https://developers.openai.com/codex/subagents/) | 例如让两个子 Agent 分头只读查安装和测试，等齐后汇总。受当前会话权限和并发额度限制 | 主管会话，不进工厂派工记录 |
+| 命令行工人 | 通过 `fac run` 分别执行任务，每件用不同活名和独立工作树 | `fac health` 看进度，报告在 `_tmp/factory/<活名>/out-<引擎>/` |
+
+只有 Codex 也能规划、调研和分工。多个 Codex 会话或换模型都算同一家。正式验收要另找一家跑 `fac accept`，主管看过证据才开回执。具体限制见[工人说明](scripts/engines/README.md)。
 
 ## 更新
 

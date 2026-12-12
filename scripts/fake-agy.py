@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Offline ACP fixture. No provider access."""
 import json,sys,time,os
-assert sys.argv[1:]==['acp','--stdio','--gemini-dir',os.path.join(os.environ['HOME'],'.gemini'),'--sandbox']
+a=sys.argv[1:]
+assert a[:4]==['acp','--stdio','--gemini-dir',os.path.join(os.environ['HOME'],'.gemini')] and a[4::2]==['--add-dir']*len(a[4::2])
 def send(**fields):
  print(json.dumps({'jsonrpc':'2.0',**fields}),flush=True)
 def update(text,kind='agent_message_chunk',sid='local'):
@@ -24,7 +25,10 @@ for row in sys.stdin:
   if 'FAIL_TEST' in task:
    send(id=msg['id'],error={'code':-32000,'message':'fixture failure'});break
   if 'PERMISSION_TEST' in task:
-   send(id=19,method='session/request_permission',params={'sessionId':'local'})
+   send(id=19,method='session/request_permission',params={'sessionId':'local','options':[{'optionId':'no','kind':'reject_once'},{'optionId':'ok','kind':'allow_once'}]})
+   assert json.loads(sys.stdin.readline())['result']['outcome']=={'outcome':'selected','optionId':'ok'}
+  if 'NOALLOW_TEST' in task:
+   send(id=20,method='session/request_permission',params={'sessionId':'local','options':[{'optionId':'no','kind':'reject_once'}]})
    assert json.loads(sys.stdin.readline())['result']['outcome']['outcome']=='cancelled'
   update('ignored',sid='other');update('ignored',kind='agent_thought_chunk')
   if 'EMPTY_TEST' not in task:

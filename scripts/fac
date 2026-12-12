@@ -5,8 +5,12 @@ HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 SKD="$(dirname "$HERE")"   # skill 根目录
 command -v timeout >/dev/null 2>&1 || export PATH="$HERE/compat:$PATH"   # macOS 没有 timeout
 ROOT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')"
-# 同时支持复制、克隆和软链接。独立检出也能显式指定 FAC_LEAD=codex。
-if [ -z "${FAC_LEAD:-}" ] && [ "$SKD" -ef "$HOME/.agents/skills/factory" ]; then export FAC_LEAD=codex; fi
+# 谁当主管：写了 FAC_LEAD 就听它；在 Claude Code 里跑（带 CLAUDECODE）是 claude；从 ~/.agents/skills 的路径叫的是 codex。
+# 不看文件实际放哪：npx skills add 把正本放进 ~/.agents，再软链接给 Claude，按实际位置会把 Claude 认成 Codex。
+if [ -z "${FAC_LEAD:-}" ]; then
+  if [ -n "${CLAUDECODE:-}" ]; then FAC_LEAD=claude
+  else case "${FAC_INVOKED:-$0}" in "$HOME/.agents/skills/"*) FAC_LEAD=codex;; *) FAC_LEAD=claude;; esac; fi
+fi; export FAC_LEAD; unset FAC_INVOKED
 codex_lead() { [ "${FAC_LEAD:-}" = codex ]; }
 case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh";;
@@ -151,6 +155,12 @@ case "$cmd" in run|go|fits|cloud) okjob "${2:-}";; accept|ready|plan) okjob "${1
 [ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in
 agents)
+  if [ "${1:-}" = use ]; then   # 用户看过清单、定了用哪几家：记进本机配置，以后自动选人只在这里面选
+    shift; [ $# -ge 1 ] || die "用法：fac agents use <工人名…>，先跑 fac agents 看有哪些"
+    for g in "$@"; do engine "$g" >/dev/null || die "没有 ${g} 的启动脚本，fac agents 里列的才能用"; done
+    mkdir -p "$CFG" && { grep -v '^FAC_ENGINES=' "$CFG/config" 2>/dev/null; echo "FAC_ENGINES=$*"; } > "$CFG/config.new" && mv "$CFG/config.new" "$CFG/config" || die "写不进 $CFG/config"
+    echo "记下了：以后只派 $*。要改再跑一次 fac agents use"; exit 0
+  fi
   echo "主管入口：${FAC_LEAD:-claude}。这里只查本机候选工人，不测登录、额度或模型。"
   count=0; candidates="$(engines | sort -u)"
   while IFS= read -r g; do
@@ -518,6 +528,8 @@ tidy)
     else echo "可删 $n"; fi; done ;;
 health)
   # 一眼看全：主线、没读的巡园、挂着的条件、在跑的活、空着的云端位。主幕僚每次醒来先跑它。有要马上处理的退出 1。
+  # 新用户第一次用：还没定用哪些工人、这台机器也没派过活
+  [ -z "${FAC_ENGINES:-}" ] && [ ! -d "$CFG/running" ] && echo "【第一次用】先跑 fac agents 和 fac resources，把能用的工人和机器列给用户看；用户定了用哪些，再 fac agents use <工人名…>"
   bad=0; mc="$(mainci)"; case "$mc" in success*) echo "主线 CI：绿（${mc}）";; unknown*) echo "主线 CI：查不到";; *) echo "【要处理】主线 CI：$mc"; bad=1;; esac
   nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; ls_="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"
   [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ] && { echo "【要处理】巡园结果没读：$nw"; bad=1; }
