@@ -92,9 +92,11 @@ PL=.factory/plan; bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '下一步：/fa
 bash "$F" stage skip define > "$T/o" 2>&1; a=$?; bash "$F" stage skip 没这步 理由 >/dev/null 2>&1; b=$?; bash "$F" stage 没这步 >/dev/null 2>&1; c=$?; [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && [ ! -e $PL/skip.tsv ]; ok "跳过要写理由，步骤名敲错会报错" $?
 bash "$F" stage skip define 老板定了 不用分析 >/dev/null; CLAUDE_CONFIG_DIR="$T/cmd0" bash "$F" commands --帮助 >/dev/null 2>&1 && bad=1; bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '跳过：老板定了 不用分析' && has "$(cat "$T/o")" '下一步：/factory-map'; ok "跳过一步，接着下一步；可选的不催" $?
 awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$H/assets/templates/plan/versions.md" > .factory/versions.md
+ins() { awk -v h="$1" -v l="$2" '{print} $0==h{print l}' $PL/$3.md > "$T/s" && cp "$T/s" $PL/$3.md; }
 bads=""; for s in define worth map design; do t="$H/assets/templates/plan/$s.md"; cp "$t" $PL/$s.md; bash "$F" stage $s >/dev/null 2>&1 && bads+="${s}没填也过 "
   awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$t" > $PL/$s.md
-  [ $s = map ] && { bash "$F" stage map >/dev/null 2>&1 && bads+="泳道图没放图也过 "; awk '{print} /^## 泳道图$/{print "![现在](now.png)"}' $PL/map.md > "$T/s" && cp "$T/s" $PL/map.md; bash "$F" stage map >/dev/null 2>&1 && bads+="图片文件不在也过 "; : > $PL/now.png; }
+  [ $s = map ] && { bash "$F" stage map >/dev/null 2>&1 && bads+="泳道图没放图也过 "; awk '{print} /^## 泳道图$/{print "![现在](now.png)"}' $PL/map.md > "$T/s" && cp "$T/s" $PL/map.md; bash "$F" stage map >/dev/null 2>&1 && bads+="图片文件不在也过 "; : > $PL/now.png; bash "$F" stage map >/dev/null 2>&1 && bads+="场景没编号也过 "; ins '## 场景' '| S1 | x | x | x |' map; }
+  [ $s = design ] && { ins '## 系统和模块' '```mermaid\nflowchart LR\n  A --> B\n```' design; bash "$F" stage design >/dev/null 2>&1 && bads+="没页面流程图也过 "; ins '## 页面和流程' '```mermaid\nflowchart LR\n  A --> B\n```' design; }
   bash "$F" stage $s >/dev/null 2>&1 || bads+="${s}填了不过 "
   echo '待定：这条' >> $PL/$s.md; bash "$F" stage $s >/dev/null 2>&1 && bads+="${s}待定也过 "; sed '$d' $PL/$s.md > "$T/s" && cp "$T/s" $PL/$s.md; done
 mv .factory/goal.md "$T/goal"; bash "$F" stage design >/dev/null 2>&1 && bads+="没写目标也过 "; mv "$T/goal" .factory/goal.md
@@ -102,6 +104,7 @@ mv .factory/versions.md "$T/ver"; bash "$F" stage design >/dev/null 2>&1 && bads
 { cat $PL/define.md; echo '> 例：没删的例子'; } > "$T/s"; cp $PL/define.md "$T/d"; cp "$T/s" $PL/define.md; bash "$F" stage define >/dev/null 2>&1 && bads+="例子没删也过 "; cp "$T/d" $PL/define.md
 [ -z "$bads" ]; ok "四份模板：没填、待定的不过，填完的过 $bads" $?
 bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '下一步：/factory 开工'; ok "前面都好了，提示开工" $?; rm -rf $PL
+( E="$H/assets/examples"; mkdir -p "$T/ex/.factory/plan" && cd "$T/ex" && git init -q && cp "$E"/define.md "$E"/worth.md "$E"/map.md "$E"/design.md "$E"/*.webp .factory/plan/ && cp "$E"/goal.md "$E"/versions.md .factory/ && for s in define worth map design; do bash "$F" stage $s || exit 1; done && bash "$F" goal ) > "$T/o" 2>&1; ok "示例照着 fac stage 都过（模板改了示例要跟上） $(grep -v '写全了\|写清楚了' "$T/o" | head -3 | tr '\n' ' ')" $?
 TV=.factory/trial; mkdir -p $TV; awk '/^\| 写好了 \|$/{print (n++ ? "| v2 | 没开始 |" : "| v1 | 在做 |"); next} 1' .factory/versions.md > "$T/tv" && cp "$T/tv" .factory/versions.md; bash "$F" trial >/dev/null 2>&1; a=$?
 cp "$H/assets/templates/trial.md" $TV/v1.md; bash "$F" trial >/dev/null 2>&1; b=$?; awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$H/assets/templates/trial.md" > $TV/v1.md; bash "$F" trial > "$T/o" 2>&1; c=$?
 sed 's/^| 写好了 |$/| T01 | 连点出两单，还没复验过 | 逻辑 | 中 | 住户#1 | 已修 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0

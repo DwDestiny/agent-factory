@@ -1,0 +1,144 @@
+{
+ "title": "示例：小区报修，现在怎么走（角色 × 阶段）",
+ "sub": "电话报修 → 客服记本子 → 打电话叫师傅 → 修完口头说 → 月底翻本子；红框是这次要解决的缺口",
+ "legend": [
+  [
+   "主流程",
+   "blue",
+   false
+  ],
+  [
+   "出岔子",
+   "red",
+   true
+  ]
+ ],
+ "stages": [
+  "阶段 1：报修",
+  "阶段 2：派单",
+  "阶段 3：上门维修",
+  "阶段 4：确认和回访",
+  "阶段 5：看数、改进"
+ ],
+ "lanes": [
+  {
+   "id": "zh",
+   "name": "住户",
+   "sub": "约 1200 户",
+   "color": "blue",
+   "bg": "#EFF6FF"
+  },
+  {
+   "id": "kf",
+   "name": "客服",
+   "sub": "3 人，两班",
+   "color": "purple",
+   "bg": "#F5F3FF"
+  },
+  {
+   "id": "sf",
+   "name": "维修师傅",
+   "sub": "5 人",
+   "color": "amber",
+   "bg": "#FFFBEB"
+  },
+  {
+   "id": "jl",
+   "name": "物业经理",
+   "sub": "1 人",
+   "color": "green",
+   "bg": "#ECFDF5"
+  }
+ ],
+ "cards": [
+  {
+   "id": "Z1",
+   "lane": "zh",
+   "stage": 0,
+   "badge": "Z1",
+   "title": "打电话报修",
+   "lines": [
+    "打客服电话，或楼下找人",
+    "白天常打不通"
+   ]
+  },
+  {
+   "id": "K1",
+   "lane": "kf",
+   "stage": 1,
+   "badge": "K1",
+   "title": "记本子、叫师傅",
+   "gap": true,
+   "lines": [
+    "记在纸本子上，打电话叫师傅",
+    "G1：换班交接常漏单"
+   ]
+  },
+  {
+   "id": "F1",
+   "lane": "sf",
+   "stage": 2,
+   "badge": "F1",
+   "title": "等电话上门",
+   "lines": [
+    "不知道一天有几单",
+    "修完口头跟客服说一声"
+   ]
+  },
+  {
+   "id": "Z2",
+   "lane": "zh",
+   "stage": 3,
+   "badge": "Z2",
+   "title": "没人问修好没",
+   "gap": true,
+   "lines": [
+    "G2：没修好只能再打电话",
+    "没人回访"
+   ]
+  },
+  {
+   "id": "J1",
+   "lane": "jl",
+   "stage": 4,
+   "badge": "J1",
+   "title": "月底翻本子",
+   "gap": true,
+   "lines": [
+    "G3：看不到哪些单超时",
+    "投诉来了才知道"
+   ]
+  }
+ ],
+ "links": [
+  {
+   "from": "Z1",
+   "to": "K1",
+   "color": "blue",
+   "label": "电话、口头描述"
+  },
+  {
+   "from": "K1",
+   "to": "F1",
+   "color": "blue",
+   "label": "电话"
+  },
+  {
+   "from": "F1",
+   "to": "Z2",
+   "color": "blue",
+   "label": "修完走人"
+  },
+  {
+   "from": "Z2",
+   "to": "K1",
+   "color": "red",
+   "label": "再打电话催",
+   "dash": true
+  }
+ ],
+ "foot": [
+  "怎么读：",
+  "红框是缺口（G1–G3），在业务图“缺口”一节逐条补。"
+ ]
+}
