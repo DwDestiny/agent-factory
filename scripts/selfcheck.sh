@@ -62,7 +62,7 @@ sleep "${FAKE_SLEEP:-0}"; printf '报告 %s\n%s\n' $RANDOM "${FAKE_SAY:-}" > "$3
 E
 cp "$EN/engb" "$EN/enga"; chmod +x "$T"/bin/* "$EN"/*; export FAC_ENGINES="enga engb"; export PATH="$T/bin:$PATH"
 git init -q --bare "$T/o.git"; git clone -q "$T/o.git" "$T/r" 2>/dev/null; cd "$T/r" || exit 2
-echo a > a; echo _tmp/ > .gitignore; echo .factory/ >> .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\n## 体检\n## 操作\n## 证据\n## 收尾\n## 替身盖不住的\n' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md; printf '## 怎么到这里\n## 怎么操作\n' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+echo a > a; echo _tmp/ > .gitignore; echo .factory/ >> .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 F="$H/fac"; bash "$F" init >/dev/null; mkdir -p .factory _tmp/factory/j1; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/j1/brief.md; date +%s > _tmp/factory/last-sweep
 mk() { bash "$F" wt "$1" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$1/$1"; git -C "_tmp/wt-$1" add -A; git -C "_tmp/wt-$1" commit -qm "$1"; }
 mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
@@ -95,7 +95,7 @@ awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 
 ins() { awk -v h="$1" -v l="$2" '{print} $0==h{print l}' $PL/$3.md > "$T/s" && cp "$T/s" $PL/$3.md; }
 bads=""; for s in define worth map design; do t="$H/assets/templates/plan/$s.md"; cp "$t" $PL/$s.md; bash "$F" stage $s >/dev/null 2>&1 && bads+="${s}没填也过 "
   awk '/^</{print "写好了"; next} /^> 例：/{next} /^\| </{print "| 写好了 |"; next} 1' "$t" > $PL/$s.md
-  [ $s = map ] && { bash "$F" stage map >/dev/null 2>&1 && bads+="泳道图没放图也过 "; awk '{print} /^## 泳道图$/{print "![现在](now.png)"}' $PL/map.md > "$T/s" && cp "$T/s" $PL/map.md; bash "$F" stage map >/dev/null 2>&1 && bads+="图片文件不在也过 "; : > $PL/now.png; bash "$F" stage map >/dev/null 2>&1 && bads+="场景没编号也过 "; ins '## 场景' '| S1 | x | x | x |' map; }
+  [ $s = map ] && { bash "$F" stage map >/dev/null 2>&1 && bads+="泳道图没放图也过 "; awk '{print} /^## 泳道图$/{print "![现在](now.png)"}' $PL/map.md > "$T/s" && cp "$T/s" $PL/map.md; bash "$F" stage map >/dev/null 2>&1 && bads+="图片文件不在也过 "; : > $PL/now.png; bash "$F" stage map >/dev/null 2>&1 && bads+="空图片也过 "; echo x > $PL/now.png; ins '## 泳道图' '![以后](later.png)' map; bash "$F" stage map >/dev/null 2>&1 && bads+="两张图缺一张也过 "; echo x > $PL/later.png; bash "$F" stage map >/dev/null 2>&1 && bads+="场景没编号也过 "; ins '## 场景' '| S1 | x | x | x |' map; }
   [ $s = design ] && { ins '## 系统和模块' '```mermaid\nflowchart LR\n  A --> B\n```' design; bash "$F" stage design >/dev/null 2>&1 && bads+="没页面流程图也过 "; ins '## 页面和流程' '```mermaid\nflowchart LR\n  A --> B\n```' design; }
   bash "$F" stage $s >/dev/null 2>&1 || bads+="${s}填了不过 "
   echo '待定：这条' >> $PL/$s.md; bash "$F" stage $s >/dev/null 2>&1 && bads+="${s}待定也过 "; sed '$d' $PL/$s.md > "$T/s" && cp "$T/s" $PL/$s.md; done
@@ -127,7 +127,7 @@ rm -f "$HOME/.claude/skills/factory"
 rm -f _tmp/factory/last-said "$HOME/.agents/skills/factory"
 printf '# 某处不对\n## 现象\nx\n## 判断\nx\n## 建议改法\nx\n## 怎么算修好\nx\n## 来源\n12-12\n' > "$T/iss"; bash "$F" issue "$T/iss" > "$T/o" 2>&1 && grep -q -- '--send' "$T/o" && grep -q '工厂 ' "$T/o"; a=$?
 sed '/## 来源/,$d' "$T/iss" > "$T/iss2"; bash "$F" issue "$T/iss2" >/dev/null 2>&1; b=$?; { cat "$T/iss"; echo '日志在 /home/me/proj/x.log'; } > "$T/iss3"; bash "$F" issue "$T/iss3" >/dev/null 2>&1; c=$?
-lk=""; for x in 'token: github_pat_11ABCDEFG0123456789abcdef' 'AKIA''ABCDEFGHIJKLMNOP' '-----BEGIN OPENSSH PRIVATE KEY-----' '连到 192.168.1.20 上' 'password=hunter22'; do { cat "$T/iss"; echo "$x"; } > "$T/iss4"; bash "$F" issue "$T/iss4" >/dev/null 2>&1 && lk+="$x "; done
+lk=""; for x in 'token: github_pat_11ABCDEFG0123456789abcdef' 'AKIA''ABCDEFGHIJKLMNOP' '-----BEGIN OPENSSH PRIVATE KEY-----' '连到 192.168.1.20 上' 'password=hunter22' 'ASIA''ABCDEFGHIJKLMNOP' '在 fd12:3456::1 上'; do { cat "$T/iss"; echo "$x"; } > "$T/iss4"; bash "$F" issue "$T/iss4" >/dev/null 2>&1 && lk+="$x "; done
 mkdir -p "$HOME/.config/factory"; printf '\n\n' > "$HOME/.config/factory/project-terms"; bash "$F" issue "$T/iss" >/dev/null 2>&1 || lk+="空词表误报 "; rm -f "$HOME/.config/factory/project-terms"
 [ $a = 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && [ -z "$lk" ]; ok "提 issue：少一节、没脱敏（路径、密钥、私钥、内网地址）的不让发，默认只预览不发 $lk" $?
 ( unset FAC_ENGINES; export FAC_HOME="$T/newuser"; mkdir -p "$FAC_HOME"; cp -r "$EN" "$FAC_HOME/"; bash "$F" health 2>&1 | grep -q '第一次用' && bash "$F" agents use enga nosuch >/dev/null 2>&1; [ $? -ne 0 ] && bash "$F" agents use enga engb >/dev/null && grep -qx 'FAC_ENGINES=enga engb' "$FAC_HOME/config" && ! bash "$F" health 2>&1 | grep -q '第一次用' ); ok "新用户第一次用先列资源，用户定了用哪些才记下" $?
@@ -183,9 +183,10 @@ grep -q 审查守则 _tmp/factory/j1/out-engb/got.md; ok "审查人拿到守则"
 FAKE_SAY='结论：YES' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; cp _tmp/factory/last-sweep "$T/ls"; echo 0 > _tmp/factory/last-sweep; FAC_URGENT=用户付不了款 land; a=$?; b="$(cat "$T/o")"; cp "$T/ls" _tmp/factory/last-sweep; ! has "$b" '审查判的是' && has "$b" 急修 && ! has "$b" 园丁门禁 && grep -q 急：用户付不了款 _tmp/factory/bypass.tsv; ok "急修免巡园，留记录" $?
 bash "$F" gates > "$T/o"; grep -qE $'^验收\t[1-9]' "$T/o" && grep -qE $'^巡园\t(1\t0\t1|1\t1\t1|2\t1\t1)' "$T/o"; ok "每道闸的拦截和绕过都算得出" $?
 mk y three; X="$T/r/_tmp/wt-y"; rcp --user 又用过了可以; echo more >> "$X/y"; git -C "$X" commit -qam more; land; has "$(cat "$T/o")" 没有验收回执; ok "改了内容回执作废" $?
-mkdir -p "$T/v/features"; V="$H/scripts/verify-check.sh"; printf -- '---\nname: v\ndescription: d\n---\n## 启动\n## 体检\n## 操作\n## 证据\n' > "$T/v/SKILL.md"; printf '[a](a.md)\n' > "$T/v/features/README.md"; printf '## 怎么到这里\n## 怎么操作\n' > "$T/v/features/a.md"
+mkdir -p "$T/v/features"; V="$H/scripts/verify-check.sh"; printf -- '---\nname: v\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 替身盖不住的\nx\n' > "$T/v/SKILL.md"; printf '[a](a.md)\n' > "$T/v/features/README.md"; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"
 bash "$V" "$T/v" >/dev/null; [ $? -ne 0 ]; ok "验收 skill 缺节查得出" $?
-echo '## 收尾' >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null; ok "验收 skill 齐了放行" $?
+echo '## 收尾' >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null && bad=1; echo 只关自己起的 >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null; a=$?; printf '## 子功能\n## 怎么到这里\n## 怎么操作\n## 容易看错的地方\n' > "$T/v/features/b.md"; echo '[b](b.md)' >> "$T/v/features/README.md"; bash "$V" "$T/v" >/dev/null; b=$?; rm "$T/v/features/b.md"; sed '$d' "$T/v/features/README.md" > "$T/s" && cp "$T/s" "$T/v/features/README.md"
+[ $a = 0 ] && [ $b -ne 0 ]; ok "验收 skill 齐了放行；只有标题没内容的空壳不放" $?
 
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
 bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?

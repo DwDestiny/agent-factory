@@ -75,9 +75,9 @@ verdict() { local o l; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n 
 goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
 design_more() { goal_check && doc_check "$(pfile versions.md)" "$SKD/assets/templates/plan/versions.md"; }
 # 泳道图要真放一张图进来，不拿 mermaid 套 subgraph 冒充
-map_more() { local m p ok=""; m="$(pfile plan)/map.md"
-  while IFS= read -r p; do { [ -f "$(dirname "$m")/$p" ] || [ -f "$p" ]; } && ok=1; done < <(awk '/^## /{s=$0; next} s=="## 泳道图"' "$m" | sed 's/`[^`]*`//g' | grep -oE '!\[[^]]*\]\([^)]+\.(png|svg|webp)\)' | sed -E 's/.*\(([^)]+)\)$/\1/')
-  [ -n "$ok" ] || { echo "泳道图一节还没有图，或图片文件不在：照 assets/swimlane/ 出 png，用 ![现在](文件名.png) 放进来"; return 1; }; }
+map_more() { local m p n=0 bad=""; m="$(pfile plan)/map.md"
+  while IFS= read -r p; do n=$((n+1)); [ -s "$(dirname "$m")/$p" ] || [ -s "$p" ] || bad+="$p "; done < <(awk '/^## /{s=$0; next} s=="## 泳道图"' "$m" | sed 's/`[^`]*`//g' | grep -oE '!\[[^]]*\]\([^)]+\.(png|svg|webp)\)' | sed -E 's/.*\(([^)]+)\)$/\1/')
+  [ $n -gt 0 ] && [ -z "$bad" ] || { echo "泳道图一节还没有图，或这些图片文件不在、是空的：${bad:-无}。照 assets/swimlane/ 出图，用 ![现在](文件名.webp) 放进来"; return 1; }; }
 # 某一节里要有某样东西：has_in <文档> <节标题> <正则> <缺了说什么>
 has_in() { LC_ALL=C awk -v h="## $2" -v re="$3" '/^## /{p=($0==h);next} p&&$0~re{f=1} END{exit !f}' "$1" || { echo "$4"; return 1; }; }
 stage_more() { local P; P="$(pfile plan)"; case "$1" in
@@ -399,7 +399,8 @@ issue)
   if [ "${2:-}" = --send ]; then gh issue create -R "$up" --title "$title" --body-file "$b" || die "没发出去：gh 登录了吗？"; exit 0; fi
   echo "要发到 ${up}：$title"; echo; cat "$b"; echo
   dup="$(gh issue list -R "$up" --state all --search "$title" -L 5 --json number,title,state -q '.[]|"#\(.number) \(.state) \(.title)"' 2>/dev/null)"
-  [ -n "$dup" ] && [ "$dup" != 0 ] && { echo "像是重复的，看看能不能在它下面补充："; echo "$dup"; }
+  if ! gh issue list -R "$up" -L 1 >/dev/null 2>&1; then echo "没查成重复（gh 没装、没登录或连不上），发之前自己去 https://github.com/$up/issues 搜一下"
+  elif [ -n "$dup" ] && [ "$dup" != 0 ]; then echo "像是重复的，看看能不能在它下面补充："; echo "$dup"; fi
   echo "给用户看过、点了头再发：fac issue $d --send" ;;
 stage)
   # 开工前几步走到哪了。只报告，不拦开发：用户可以从任何一步开始
