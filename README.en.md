@@ -1,6 +1,6 @@
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
-<img src="assets/images/hero-en.webp" alt="Agent Factory: Your AI says it's done. Prove it before you merge." width="100%">
+<img src="assets/images/hero-en.webp" alt="Agent Factory: from an idea to a release. Think it through, build it, prove it, ship it." width="100%">
 
 <p align="center">
   <a href="#install"><img src="https://img.shields.io/badge/npx-install-CB3837?logo=npm&logoColor=white" alt="Install with npx"></a>
@@ -10,9 +10,13 @@
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-E8502E" alt="Platform: Linux / macOS">
 </p>
 
-**Agent Factory is a Claude Code skill** that takes you from an idea to a release. If the idea is still fuzzy, it first works out the business and the design with you. Then it runs several AI coding tools to build it: one writes the code, a different one actually uses it, and only proven work gets merged.
+**Agent Factory is a Claude Code skill that takes an idea all the way to a release.**
 
-**Claude directs, cheaper models do the work:** we ran 4 projects in parallel overnight and used only about 10–20% of our weekly Claude Code quota.
+It does more than write code. First it helps you pin down the business, settle the design and plan the versions. Then it runs several AI coding tools to build one version at a time: one writes, a different one actually uses it, and only proven work gets merged. Before each version ships, a crowd of "picky users" tries the finished build.
+
+- **The whole chain:** define → map → design → plan versions → build & check → user trial → ship. Each step has its own command; start wherever you are.
+- **Saves quota:** Claude directs, cheaper models write the code. 4 projects ran in parallel overnight on about 10–20% of our weekly Claude Code quota.
+- **Rules live in scripts:** work that wasn't checked, tried or reviewed can't be merged or shipped.
 
 **Install it with one command:**
 
@@ -25,56 +29,38 @@ Then open Claude Code in your project and type **`/factory I want to build…`**
 > [!NOTE]
 > The skill's instructions and `fac` output are in Chinese. You can talk to Claude in English.
 
-[The problem](#the-problem) · [Start from an idea](#only-have-an-idea) · [How it works](#how-it-works) · [Versions](#build-in-versions-and-let-picky-users-try-each-one-first) · [Save quota](#the-expensive-model-directs-cheap-ones-build) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack) · [Contributors](#contributors)
+[The problem](#the-problem) · [The whole chain](#one-line-from-idea-to-release) · [Save quota](#the-expensive-model-directs-cheap-ones-build) · [How building works](#how-building-works) · [User trial](#before-each-version-ships-picky-users-try-it) · [Install](#install) · [Commands](#commands) · [Contributors Wall](#contributors-wall)
 
 ## The problem
 
-<img src="assets/images/pain-en.webp" alt="Four-panel comic: work that is called done but breaks; endless reviews; branches stacked on branches; falling into the same hole twice" width="100%">
+<img src="assets/images/pain-en.webp" alt="Four-panel comic: coding before the idea is clear; says it's done, breaks on first use; every piece passed, the whole doesn't work; quota gone, work unfinished" width="100%">
 
-Getting one AI to write code is easy. Getting several to do it at once, and still sleeping at night, is not.
+Getting one AI to write code is easy. The hard part: it starts coding before the idea is clear, calls the work done and it breaks on first use, every piece passes its check but the whole thing doesn't work, and the most expensive model does the grunt work until the quota runs dry.
 
-We hit all four of these ourselves. The rules here come from two real projects and nearly 500 dispatched tasks.
+We hit all four of these ourselves. The rules here come from several real projects and hundreds of dispatched tasks.
 
-## Only have an idea?
+## One line, from idea to release
 
-If you know what you want, start building. If you don't yet, it works through three steps with you first. **Each has its own command. Start anywhere, skip anything:**
+<img src="assets/images/chain-en.webp" alt="Production line: define, map, design, plan versions, build and check, user trial, ship; after shipping it loops back to plan the next version" width="100%">
+
+If you know what you want, start building. If you don't yet, it walks you through from the start. **Each step has its own command. Start anywhere, skip anything:**
 
 | Step | Type in Claude Code | What you end up with |
 |---|---|---|
 | Define the business | `/factory-define` | One page: what to achieve, how you'll know, what's out of scope |
 | Is it worth it? (optional) | `/factory-worth` | Who pays, whether the numbers work, what competitors miss |
 | Map the business | `/factory-map` | Roles, a swimlane chart, and each person's procedure, tested against real scenarios |
-| Design the solution | `/factory-design` | Features, systems, screens, architecture, and a build list |
+| Design the solution | `/factory-design` | Features, systems, screens, architecture, a build list and a version plan |
 | **Build** | `/factory` | Checked, working software, one version at a time |
-| Before each version ships | `/factory-trial` | Different kinds of user try the build; you get a list of problems |
+| User trial, before each version ships | `/factory-trial` | Different kinds of user try the build; you get a list of problems, fixed before it ships |
 
-If someone has already decided it's happening, skip the worth-it step. For your own ideas, do the math first. Nothing moves to the next step until you say yes.
-
-## How it works
-
-<img src="assets/images/flow-en.webp" alt="Production line: set goal, build, cross-check, merge gate, learn. Work that fails goes back to build." width="100%">
-
-1. **Set goal:** ask whether the feature is worth building, then define what "done" means.
-2. **Build:** your Claude Code acts as the lead. It hands out work instead of writing code.
-3. **Cross-check:** an AI that didn't write the code uses it like a real user and keeps the evidence.
-4. **Merge gate:** a script decides. Unproven work, a broken main branch, or stacked branches won't get through.
-5. **Learn:** a mistake that happens twice becomes an automatic check.
-
-You decide three things: direction, boundaries, and spending.
-
-## Build in versions, and let picky users try each one first
-
-Anything bigger than a single small feature gets a version plan once the design is settled: what each version lets people do, which pieces it holds, and how you'll know it's done. It tells you the plan. **It doesn't wait for your approval**; if you don't object, it follows the plan.
-
-Before each version ships, it runs a **pre-release trial** (`/factory-trial`):
-
-1. Each role is played by two or three kinds of user (one who skips the instructions, one in a hurry, one on a phone, one looking for loopholes), and each uses the finished build end to end.
-2. Problems with the UI, the logic, missing functions and interactions go into one list, sorted into: fix now, fix later, you decide, checked and not fixing.
-3. You see the list first. Then it fixes, rechecks and ships. Until every "fix now" item is rechecked, `fac trial` fails and the release gate stays shut.
-
-We did this once on a real project: five kinds of user plus one architecture reviewer found more than thirty problems, most of which no green test would have caught.
+- If someone has already decided it's happening, skip the worth-it step. For your own ideas, do the math first.
+- Each planning step has a template and a pass bar, and nothing moves on until you agree. The version plan is the exception: it tells you the plan and **doesn't wait for your approval**.
+- A small feature you can describe in one sentence skips all this and goes straight to building.
 
 ## The expensive model directs, cheap ones build
+
+<img src="assets/images/quota-en.webp" alt="A Claude robot with a megaphone directs from a platform while five cheaper robots write code, check and review; a gauge shows only 10–20% of the weekly quota used" width="100%">
 
 Claude Code is the lead: it thinks things through, hands out work, reads the evidence and decides what merges. **It doesn't write the code itself.** The token-hungry parts (writing code, running tests, hands-on checks, reviews) go to cheaper workers such as Devin, GLM (through ZCode) and Pi, on their own quotas.
 
@@ -84,6 +70,30 @@ Claude Code is the lead: it thinks things through, hands out work, reads the evi
 | Devin, GLM, Pi… (cheap) | Writing code, cross-checks, reviews | Their own |
 
 **Measured:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. The lead reads conclusions and evidence, not the whole codebase, so its use grows slowly as you add projects.
+
+## How building works
+
+<img src="assets/images/flow-en.webp" alt="Production line: set goal, build, cross-check, merge gate, learn. Work that fails goes back to build." width="100%">
+
+1. **Set goal:** ask whether the feature is worth building, then define what "done" means (copied from the design if you did the planning steps).
+2. **Build:** your Claude Code acts as the lead. It hands out work instead of writing code.
+3. **Cross-check:** an AI that didn't write the code uses it like a real user and keeps the evidence.
+4. **Merge gate:** a script decides. Unproven work, a broken main branch, or stacked branches won't get through.
+5. **Learn:** a mistake that happens twice becomes an automatic check.
+
+You decide three things: direction, boundaries, and spending.
+
+## Before each version ships, picky users try it
+
+<img src="assets/images/trial-en.webp" alt="Robots playing different users try a finished box: one on a phone, one in a hurry, one who skips the manual, one looking for loopholes; they stick problems on a board with columns fix now, fix later, you decide, won't fix" width="100%">
+
+Every piece can pass its check and the whole thing can still be awkward for real people. So before each version ships, it runs a **user trial** (`/factory-trial`):
+
+1. Each role is played by two or three kinds of user (one who skips the instructions, one in a hurry, one on a phone, one looking for loopholes), and each uses the finished build end to end.
+2. Problems with the UI, the logic, missing functions and interactions go into one list, sorted into: fix now, fix later, you decide, checked and not fixing.
+3. You see the list first. Then it fixes, rechecks and ships. Until every "fix now" item is rechecked, `fac trial` fails and the release gate stays shut.
+
+We did this once on a real project: five kinds of user plus one architecture reviewer found more than thirty problems, most of which no green test would have caught.
 
 ## Three reviews, so the work isn't wasted
 
@@ -314,15 +324,30 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 
 Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/issues). What we'd most like to know: **which gate made you want to sneak around it?**
 
-## Contributors
+## Contributors Wall
 
-Thanks to everyone who helped make this better:
+<img src="assets/images/wall-en.webp" alt="Contributors Wall: the first frame holds a robot with a wrench, five empty frames with question marks, a tag saying You're next, and a robot holding a PRs welcome sign" width="100%">
+
+**Get one pull request merged and you're on the wall.** Your name and avatar go up here with what you did, and the release notes thank you by name.
 
 | Contributor | What they did |
 |:---:|---|
-| <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="80" alt="Avatar of 腹肌凡"><br><b>腹肌凡</b></a> | Got the factory running on macOS ([#2](https://github.com/DwDestiny/agent-factory/pull/2))<br>Added two workers: ZCode ([#2](https://github.com/DwDestiny/agent-factory/pull/2)) and Pi ([#3](https://github.com/DwDestiny/agent-factory/pull/3)) |
+| <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="80" alt="Avatar of 腹肌凡"><br><b>腹肌凡</b></a> | 🥇 **First contributor**<br>Got the factory running on macOS ([#2](https://github.com/DwDestiny/agent-factory/pull/2))<br>Added two workers: ZCode ([#2](https://github.com/DwDestiny/agent-factory/pull/2)) and Pi ([#3](https://github.com/DwDestiny/agent-factory/pull/3)) |
+| **You next?** | Pick something below and open a PR 👇 |
 
-Want to join in? [Pull requests](https://github.com/DwDestiny/agent-factory/pulls) are welcome.
+<a href="https://github.com/DwDestiny/agent-factory/graphs/contributors"><img src="https://contrib.rocks/image?repo=DwDestiny/agent-factory" alt="Avatars of all contributors"></a>
+
+### Want a frame? Pick one
+
+| Job | Difficulty | Where to start |
+|---|---|---|
+| **Add a new worker** (Codex, Gemini CLI, Kimi…) | ⭐ | Write one launch script as in [scripts/engines/README.md](scripts/engines/README.md); the self-check tells you if it follows the contract |
+| **Share a lesson you learned the hard way** | ⭐ | Same mistake twice in your project? If it still holds without the project details, add it to [references/candidates.md](references/candidates.md) |
+| **Make it run on Windows** | ⭐⭐⭐ | Linux and macOS only for now. A contributor built macOS support single-handed; Windows is waiting for you |
+| **Build a real project with it and tell us what chafed** | ⭐⭐ | Go from `/factory-define` to a release, then [open an issue](https://github.com/DwDestiny/agent-factory/issues) about the gate you wanted to sneak around |
+| **Translate and polish** | ⭐ | The skill itself is in Chinese; better English in the README and command output is welcome |
+
+**How:** branch from `beta`, run `fac selfcheck` until it all passes, and open a PR against `beta`. Another AI reviews it first, then a human.
 
 ## License
 
