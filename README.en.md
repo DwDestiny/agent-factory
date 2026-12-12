@@ -10,7 +10,9 @@
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-E8502E" alt="Platform: Linux / macOS">
 </p>
 
-**Agent Factory is a Claude Code skill.** Tell it what you want built, and it runs several AI coding tools to get there: one writes the code, a different one actually uses it, and only proven work gets merged.
+**Agent Factory is a Claude Code skill** that takes you from an idea to a release. If the idea is still fuzzy, it first works out the business and the design with you. Then it runs several AI coding tools to build it: one writes the code, a different one actually uses it, and only proven work gets merged.
+
+**Claude directs, cheaper models do the work:** we ran 4 projects in parallel overnight and used only about 10–20% of our weekly Claude Code quota.
 
 **Install it with one command:**
 
@@ -23,7 +25,7 @@ Then open Claude Code in your project and type **`/factory I want to build…`**
 > [!NOTE]
 > The skill's instructions and `fac` output are in Chinese. You can talk to Claude in English.
 
-[The problem](#the-problem) · [Start from an idea](#only-have-an-idea) · [How it works](#how-it-works) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack) · [Contributors](#contributors)
+[The problem](#the-problem) · [Start from an idea](#only-have-an-idea) · [How it works](#how-it-works) · [Save quota](#the-expensive-model-directs-cheap-ones-build) · [Is it for you?](#is-it-for-you) · [Install](#install) · [Updates](#updates) · [Commands](#commands) · [Credits](#what-we-learned-from-pstack) · [Contributors](#contributors)
 
 ## The problem
 
@@ -58,6 +60,17 @@ If someone has already decided it's happening, skip the worth-it step. For your 
 5. **Learn:** a mistake that happens twice becomes an automatic check.
 
 You decide three things: direction, boundaries, and spending.
+
+## The expensive model directs, cheap ones build
+
+Claude Code is the lead: it thinks things through, hands out work, reads the evidence and decides what merges. **It doesn't write the code itself.** The token-hungry parts (writing code, running tests, hands-on checks, reviews) go to cheaper workers such as Devin, GLM (through ZCode) and Pi, on their own quotas.
+
+| Who | Does what | Whose quota |
+|---|---|---|
+| Claude Code (expensive) | Business, goals, dispatch, evidence, decisions | Your Claude plan |
+| Devin, GLM, Pi… (cheap) | Writing code, cross-checks, reviews | Their own |
+
+**Measured:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. The lead reads conclusions and evidence, not the whole codebase, so its use grows slowly as you add projects.
 
 ## Three reviews, so the work isn't wasted
 
@@ -113,6 +126,8 @@ That last question is the valuable part. Passing tests would never tell you that
 
 | AI coding as usual | With the factory |
 |---|---|
+| The AI starts coding before the idea is clear | **Business first, then a design**, and nothing moves on until you agree |
+| The most expensive model does everything, and the quota runs out in days | **The expensive model directs, cheap ones build**: 4 projects overnight cost 10–20% of a weekly quota |
 | The author says "it's done" | **A different AI uses it** and shows evidence |
 | Rules live in a prompt and get forgotten | **Rules live in a script** that won't let you past |
 | Retesting after a change is a judgment call | Change one space and **the approval is void** |
@@ -126,7 +141,9 @@ That last question is the valuable part. Passing tests would never tell you that
 
 ## Does it work?
 
-To be upfront: **this version is brand new, and we have no before-and-after data yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
+To be upfront: **we have no before-and-after data on the process changes yet.** Every task and merge records the version, so `fac stats` can compare them; we'll publish numbers once there are enough. Here's what we do have:
+
+- **It saves quota:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. Cheap workers wrote all the code.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
 - **The gates hold:** a self-check tries to break through the gates. All 112 checks pass, and they rerun on every change.
@@ -139,6 +156,8 @@ To be upfront: **this version is brand new, and we have no before-and-after data
 - have two or more AI coding tools and want them to split the work
 - run several lines of work alone, and merging is always a fight
 - want agents to work overnight and not dread the morning
+- keep running out of Claude quota and want cheaper models to do more
+- only have an idea and haven't worked out what it should be yet
 
 **No, if you:**
 - just need a typo fixed or a throwaway script: asking an AI directly is faster
