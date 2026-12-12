@@ -30,7 +30,8 @@ const cmp = (a, b) => { const x = key(a), y = key(b); for (let i = 0; i < 4; i++
 const tag = refs.split("\n").map((l) => l.split("refs/tags/")[1]).filter((t) => t && key(t) && (beta || key(t)[3] === Infinity)).sort(cmp).pop();
 if (!tag) die("没找到可装的版本。 No release found.");
 
-mkdirSync(dirname(dest), { recursive: true });
+try { mkdirSync(dirname(dest), { recursive: true }); }
+catch (e) { die("建不了目录 " + dirname(dest) + "（" + e.code + "），看看有没有写权限。 Cannot create the folder; check write permission."); }
 const r = spawnSync("git", ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", tag, REPO, dest], { stdio: "inherit", env });
 if (r.status !== 0) die("安装失败。 Install failed.");
 if (beta) spawnSync("bash", [join(dest, "scripts", "update.sh"), "channel", "beta"], { stdio: "inherit" });
