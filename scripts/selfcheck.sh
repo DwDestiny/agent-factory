@@ -105,6 +105,7 @@ sed 's/已修 |$/复验过 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash
 [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && has "$(cat "$T/o")" 没复验 && [ $d = 0 ] && [ $e -ne 0 ]; ok "发版前体验：没清单、没填完、没复验、没写哪天告诉用户的都不过" $?; rm -rf $TV .factory/versions.md
 mkdir -p "$T/cmd/commands"; echo 我的 > "$T/cmd/commands/factory-map.md"; (cd / && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands) > "$T/o"; C="$T/cmd/commands"
 [ "$(ls "$C" | wc -l | tr -d ' ')" = 5 ] && [ "$(cat "$C/factory-map.md")" = 我的 ] && grep -qF "$H/references/plan/define.md" "$C/factory-define.md" && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands --rm >/dev/null && [ "$(ls "$C")" = factory-map.md ]; ok "快捷命令装得上、拿得掉，不动你自己的" $?
+python3 "$H/scripts/test-roles.py"; ok "灵活调岗确认后生效、专岗派工与回避作者" $?
 echo "== 闸门（续）"
 
 [ "$(bash "$F" next 验收 --not engb | cut -d" " -f1)" = enga ]; ok "next 会避开作者那家" $?

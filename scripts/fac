@@ -16,10 +16,14 @@ commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同
     elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
     else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
 help|-h|--help) sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; exit 0;; esac
-[ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
+# 调岗不要求先建项目。个人偏好路径只从本机环境取，项目配置不能重定向。
+ROLE_HOME="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
+if [ -z "$ROOT" ]; then
+  case "$1" in roles|灵活调岗) ;; *) echo "不在 git 仓库里" >&2; exit 2;; esac
+fi
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置 .factory/config：每行 KEY=VALUE，只认 FAC_ 开头的键；命令行上给的环境变量优先。按文本读，不当脚本执行。
-if [ -f "$ROOT/.factory/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
+if [ -n "$ROOT" ] && [ -f "$ROOT/.factory/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$ROOT/.factory/config"; fi
 # 这台机器的配置 ~/.config/factory/config：写法一样，项目没写的才用它
 CFG="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
@@ -32,6 +36,30 @@ VER="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$SKD/SKILL.md" | head -1)"
 engine() { local d; for d in "$CFG/engines" "$HERE/engines"; do [ -x "$d/$1" ] && { echo "$d/$1"; return 0; }; done; return 1; }
 engines() { local f; [ -n "${FAC_ENGINES:-}" ] && { echo "$FAC_ENGINES" | tr ', ' '\n\n' | sed '/^$/d'; return; }
   { for f in "$CFG"/engines/*; do [ -x "$f" ] && basename "$f"; done; for f in "$HERE"/engines/*; do [ -x "$f" ] && command -v "$(basename "$f")" >/dev/null && basename "$f"; done; } | sort -u; }
+# 自定义启动脚本可封装不同名字的命令。内置脚本仍需对应 CLI。
+available() {
+  local g ep
+  engines | while IFS= read -r g; do
+    [[ "$g" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || continue
+    ep="$(engine "$g")" || continue
+    [ -f "$ep" ] || continue
+    if [ "$ep" = "$HERE/engines/$g" ] || cmp -s "$ep" "$HERE/engines/$g"; then
+      command -v "$g" >/dev/null || continue
+    fi
+    echo "$g"
+  done
+}
+roles() { python3 "$HERE/roles.py" "$ROLE_HOME" "$(available)" "$TALLY" "$@"; }
+assigned() { [ -e "$ROLE_HOME/roles.json" ] || [ -L "$ROLE_HOME/roles.json" ]; }
+# 未配置时保留原有手动指定工人的用法。自动派工和专岗必须经选人检查。
+route() {
+  local requested="$1" role="$2" skip="${3:-}" result
+  if ! assigned && [ "$requested" != auto ]; then
+    case "$role" in 作者|审查|验收|设计|调研) echo "$requested"; return;; esac
+  fi
+  result="$(roles select "$role" "${skip%-cloud}" "$requested")" || return 2
+  echo "${result%% *}"
+}
 BK="${FAC_BACKUP_REMOTE:-backup}"
 proj() { basename "$ROOT"; }
 # 项目自己的规矩放在项目里：<项目根>/.factory/{rules.md,header.md,weeds.md,evidence.sh}。工厂 skill 只放通用的东西。
@@ -138,6 +166,7 @@ steps() { local x="$CFG/ext/pulse-${2##*/out-}"; [ -x "$x" ] && timeout 20 "$x" 
 # 一件活的动静：提交、没提交的改动、输出文件大小、走了几步，合成一个指纹。最后一步的时间不算：工人卡住重试时也会变
 pulse() { { git -C "$1" rev-parse HEAD; (cd "$1" && git ls-files -mo --exclude-standard -z | stat_ms); find "$2" "$1/_tmp/notes" -type f ! -name steps -print0 | stat_s; steps "$3" "$2" | cut -d' ' -f1; } 2>/dev/null | hash12; }
 
+author_of() { grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$1")\"" "$TALLY" 2>/dev/null | tail -1 | sed 's/.*"engine":"\([^"]*\)".*/\1/'; }
 cmd="${1:-help}"; shift || true
 # 参数不够就打印用法，不让 shell 报看不懂的错
 case "$cmd" in run|go|accept|land) need=3;; receipt|hold) need=2;; wt|next|ci|verifier|plan) need=1;; *) need=0;; esac
@@ -146,7 +175,23 @@ okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / �
 case "$cmd" in run|go|fits|cloud) okjob "${2:-}";; accept|ready|plan) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
 [ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in
+run|go)
+  role="${5:-作者}"; skip=""
+  [ "$role" = 执行 ] && role=作者
+  if [ "$role" = 审查 ] || [ "$role" = 验收 ]; then
+    skip="${FAC_AUTHOR:-$(author_of "$(wtpath "$3")")}"
+  fi
+  chosen="$(route "$1" "$role" "$skip")" || exit 2
+  set -- "$chosen" "$2" "$3" "${4:-3600}" "$role" ;;
+esac
+case "$cmd" in
+roles)
+  roles manage "$@" ;;
+灵活调岗)
+  if [ $# -eq 0 ] && [ -t 0 ]; then set -- edit; fi
+  roles manage "$@" ;;
 init)
+  "$0" roles show || exit 2
   mkdir -p "$FD" && touch "$TALLY" || die "建不了 ${FD}，看看有没有写权限"
   grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null || grep -qxF '_tmp/' "$ROOT/.git/info/exclude" 2>/dev/null || echo '_tmp/' >> "$ROOT/.git/info/exclude"
   for c in git gh python3; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
@@ -165,7 +210,7 @@ cap)
   echo "派一件新活前用 fac plan <活名> <引擎> <角色> 看放哪" ;;
 cloud)
   # 云端工人是可选的：把脚本放在 ~/.config/factory/ext/cloud.sh（子命令 status、run、wait、free），这里读进来执行
-  [ "${1:-}" = run ] && { goal_gate 作者 "${2:-}"; design_gate 作者 "${2:-}"; }
+  [ "${1:-}" = run ] && { route "${FAC_CLOUD_ENGINE:-devin}" 作者 >/dev/null || exit 2; goal_gate 作者 "${2:-}"; design_gate 作者 "${2:-}"; }
   [ -f "$CFG/ext/cloud.sh" ] || die "没配云端工人（$CFG/ext/cloud.sh）"; . "$CFG/ext/cloud.sh" ;;
 resources)
   # 开局资源探测：只查有没有、够不够，不打印凭据和账号
@@ -199,12 +244,13 @@ wt)
   git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || die "这个仓库没配 origin 远端。工厂从远端主线开分支，先 git remote add origin <地址> 并推上主线"
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
-  role="${1:?角色}"; not=""; [ "${2:-}" = "--not" ] && not="${3:-}"
-  touch "$TALLY"
-  # 这个角色派得最少的那家；一样多，看总数
-  pick="$(engines | grep -vxF "${not:-／}" | while read -r g; do printf '%s %s %s\n' "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\",\"role\":\"$role\"" "$TALLY")" "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\"" "$TALLY")" "$g"; done | sort -n -k1,1 -k2,2 | head -1)"
-  [ -n "$pick" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
-  read -r a b g <<<"$pick"; echo "$g   （$role 派过 $a 次，总共 $b 次）" ;;
+  not="${FAC_AUTHOR:-}"
+  if [ $# -ne 1 ]; then
+    [ $# -eq 3 ] && [ "$2" = --not ] && [ -n "$3" ] || die "用法：fac next <角色> [--not <作者>]"
+    not="$3"
+  elif [ "$1" != 审查 ] && [ "$1" != 验收 ]; then not=""; fi
+  role="$1"; [ "$role" = 执行 ] && role=作者
+  roles select "$role" "${not%-cloud}" auto ;;
 fits|plan)
   # 资源调度：先估这件活要多少（need），再盘手里有多少（have），再决定放哪（本机、远程打工机、云端位、排队）。
   # need：任务书里写一行“资源：cpu=<核> mem=<GB>”就用它；没写按角色估，再用 cost.jsonl 里同角色同引擎的历史均值修正。
@@ -236,7 +282,10 @@ fits|plan)
     if [ -n "$fc" ] && ge "$fc" "$c" && ge "$fm" "$m"; then echo "放得下：要 cpu $c 核、内存 ${m}G；$where 空出 cpu ${fc}、内存 ${fm}G"; exit 0
     else echo "放不下：要 cpu $c 核、内存 ${m}G；$where 空出 cpu ${fc:-?}、内存 ${fm:-?}G"; exit 1; fi
   fi
-  job="${1:?活名}"; eng="${2:?引擎}"; role="${3:-作者}"; read c m <<<"$(need "$role" "$job")"
+  job="${1:?活名}"; role="${3:-作者}"
+  [ "$role" = 执行 ] && role=作者
+  eng="$(route "${2:?引擎}" "$role")" || exit 2
+  read c m <<<"$(need "$role" "$job")"
   echo "这件活：${job}（${eng}，${role}）要 cpu $c 核、内存 ${m}G"
   read fc fm <<<"$(freelocal)"; echo "本机：空出 cpu $fc 核、内存 ${fm}G"
   best=""; ge "$fc" "$c" && ge "$fm" "$m" && best=local
@@ -249,6 +298,8 @@ fits|plan)
     done < <(grep -v '^#' "$HF"); fi
   cl=""; SL="$CFG/cloud-slots"; LK="${XDG_RUNTIME_DIR:-/tmp}/factory-cloud"
   [ "$eng" = "${FAC_CLOUD_ENGINE:-devin}" ] && [ "${FAC_CLOUD:-on}" != off ] && [ -f "$SL" ] && [ -f "$CFG/ext/cloud.sh" ] && while read -r n sid; do [ -e "$LK/$n.busy" ] || { cl=$n; break; }; done < <(grep -v '^#' "$SL")
+  # 云端接口只接作者任务，专岗不能当作者派出去。
+  if assigned && [ "$role" != 作者 ]; then cl=""; fi
   [ -f "$CFG/ext/cloud.sh" ] && { if [ -n "$cl" ]; then echo "云端位：位 $cl 空闲"; else echo "云端位：都在用"; fi; }
   # 取舍：重活（要 2 核以上）先上云端位（不占自己机器）；轻活就近放本机或远程；都放不下就排队，等资源回来再估。
   if [ -n "$cl" ] && { ge "$c" 2 || [ "$role" = 作者 ]; }; then echo "决定：cloud:$cl"
@@ -258,7 +309,11 @@ fits|plan)
 go)
   # 按 fac plan 的决定派出去：云端走 fac cloud run（发出即返回，之后 fac cloud wait），本机和远程走 fac run；排队就等到有地方。
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
-  while :; do d=$("$0" plan "$job" "$eng" "$role" | tee /dev/stderr | sed -n 's/^决定：//p'); case "$d" in 排队*) sleep 30;; *) break;; esac; done
+  while :; do
+    plan="$("$0" plan "$job" "$eng" "$role")" || exit 2
+    echo "$plan" >&2; d="$(sed -n 's/^决定：//p' <<<"$plan")"
+    case "$d" in 排队*) sleep 30;; *) break;; esac
+  done
   case "$d" in
     cloud:*) br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; git -C "$wt" push -q -f origin "HEAD:$br"; FAC_CLOUD_SLOT="${d#cloud:}" FAC_CLOUD_BASE="$br" exec "$0" cloud run "$job" ;;
     host:*) FAC_HOST="${d#host:}" exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role" ;;
@@ -268,7 +323,6 @@ run)
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
   case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
-  case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
   goal_gate "$role" "$job"; design_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
   rf="$FD/running/$job-$eng"; mkdir -p "$FD/running"
@@ -278,6 +332,10 @@ run)
   for p in $(grep -oE '/(home|Users)/[A-Za-z0-9_./-]+' "$b" | sort -u); do case "$p" in "$wt"*|"$ROOT"*|"$FD"*) ;; *) [ -e "$p" ] && echo "提醒：任务书里的 $p 在工作树外，沙箱里可能看不到，拷进 _ref/ 再派" >&2;; esac; done
   grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
   full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }; cat "$b"
+    case "$role" in
+      主力) echo '主力负责拆解、排优先级、建议分工和验收标准。只交方案，不改文件、不再派工。' ;;
+      生图) echo '按任务书生成图片并给出成品路径。工具或授权不足时明确报告阻塞，不用提示词冒充成品。' ;;
+    esac
     # 只读的活没有提交可留，让工人边查边记
     [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次，写结论，别写“读完了”：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
   nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
@@ -297,6 +355,7 @@ run)
     waited=$((waited+30)); sleep 30
   done
   unit="fac-$(echo "$job" | tr -c 'A-Za-z0-9_-' '-')-$$"
+  export FAC_WORKER_ROLE="$role"
   w=("$ep" "$wt" "$full" "$out" "$tmo"); rm -f "$out/rc"
   t0=$(date +%s)
   # 隔一会儿记一次工人走到哪，被掐断后才说得出它最后什么时候动过手
@@ -399,16 +458,17 @@ accept)
   [ -z "$(git -C "$src" status --porcelain)" ] || die "作者的工作树不干净，先提交"
   git -C "$ROOT" fetch -q origin || die "拉不到远端"
   sha="$(git -C "$src" rev-parse HEAD)"; id="$(patchid "$src")"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
-  au="${FAC_AUTHOR:-$(grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$src")\"" "$TALLY" 2>/dev/null | tail -1 | sed 's/.*"engine":"\([^"]*\)".*/\1/')}"; au="${au%-cloud}"
+  au="${FAC_AUTHOR:-$(author_of "$src")}"; au="${au%-cloud}"
   [ -n "$au" ] || die "查不到这份改动是哪家写的，加 FAC_AUTHOR=<引擎名或 主会话>"
   [ "$au" != "$eng" ] || die "$eng 就是作者，换一家验"
+  eng="$(route "$eng" 验收 "$au")" || exit 2
   w="$ROOT/_tmp/wt-acc-$job"; ts="$(date +%m%d-%H%M%S)-$$"
   [ -f "$FD/running/$job-$eng" ] && kill -0 "$(cut -f1 "$FD/running/$job-$eng")" 2>/dev/null && die "这件验收正在跑"
   [ -d "$w" ] && { git -C "$ROOT" worktree remove "$w" || die "上一轮验收目录里有没提交的东西，先看一眼：$w"; }
   git -C "$ROOT" rev-parse -q --verify "refs/heads/acc/$job" >/dev/null && git -C "$ROOT" branch -m "acc/$job" "acc/$job-old-$ts"
   git -C "$ROOT" worktree add -q -b "acc/$job" "$w" "$sha" || die "建不出验收工作树"
   rec="$FD/$job/accept.tsv"; rm -f "$rec"
-  "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
+  FAC_AUTHOR="$au" "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
   ev="$FD/$job/evidence-$ts"; mkdir -p "$ev"; [ -d "$w/_tmp/evidence" ] && cp -a "$w/_tmp/evidence/." "$ev/"
   v="$(tr -d '[:space:]' < "$ev/verdict" 2>/dev/null)"; case "$v" in VERIFIED|NOT_VERIFIED|INCONCLUSIVE) ;; *) v=INCONCLUSIVE;; esac
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt | wc -l | tr -d ' ')"
@@ -495,6 +555,7 @@ tidy)
     else echo "可删 $n"; fi; done ;;
 health)
   # 一眼看全：主线、没读的巡园、挂着的条件、在跑的活、空着的云端位。主幕僚每次醒来先跑它。有要马上处理的退出 1。
+  if assigned; then roles status || exit 2; else echo "说“灵活调岗”可设置主力、执行和专岗。"; fi
   bad=0; mc="$(mainci)"; case "$mc" in success*) echo "主线 CI：绿（${mc}）";; unknown*) echo "主线 CI：查不到";; *) echo "【要处理】主线 CI：$mc"; bad=1;; esac
   nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; ls_="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"
   [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ] && { echo "【要处理】巡园结果没读：$nw"; bad=1; }

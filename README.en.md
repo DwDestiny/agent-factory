@@ -170,7 +170,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 - **It saves quota:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. Cheap workers wrote all the code.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 120 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 121 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -253,6 +253,12 @@ From then on, update with `~/.claude/skills/factory/fac update`. If a new versio
 </details>
 
 To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/config`. See [CHANGELOG.md](CHANGELOG.md) (in Chinese) for what's new.
+
+## Flexible roles
+
+Say **灵活调岗** to review available agents, choose a lead, assign multiple workers and name specialists for tasks such as image generation. Confirm the preview to save preferences locally across projects. Repeat the phrase to change one assignment or reset the team.
+
+The lead plans and checks work within the current chat workflow. Explicit assignments take priority over worker rotation. Assigning an image specialist does not grant image tools or permission to use them. Run `fac roles edit` in a terminal. See the [role guide](references/dispatch.md).
 
 ## Commands
 
