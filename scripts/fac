@@ -497,6 +497,8 @@ accept)
   rec="$FD/$job/accept.tsv"; rm -f "$rec"
   "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
   ev="$FD/$job/evidence-$ts"; mkdir -p "$ev"; [ -d "$w/_tmp/evidence" ] && cp -a "$w/_tmp/evidence/." "$ev/"
+  # 验收 skill 常把证据放在 _tmp/evidence/<子目录>/，结论也写在那里：顶层没有就取最新一份
+  [ -s "$ev/verdict" ] || { nv="$(ls -t "$ev"/*/verdict 2>/dev/null | head -1)"; [ -n "$nv" ] && cp "$nv" "$ev/verdict"; }
   v="$(tr -d '[:space:]' < "$ev/verdict" 2>/dev/null)"; case "$v" in VERIFIED|NOT_VERIFIED|INCONCLUSIVE) ;; *) v=INCONCLUSIVE;; esac
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt | wc -l | tr -d ' ')"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" > "$rec"
