@@ -73,6 +73,11 @@ FAKE_RC=3 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; has "$(cat "$T/o")
 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "失败的那轮不占名额" $?
 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 复审闸; ok "第三轮审查拦住" $?
 FAC_EXTRA_REVIEW=试 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1 && grep -q 复审超轮 _tmp/factory/bypass.tsv; ok "写了理由能放行并留记录" $?
+nb=$(wc -l < _tmp/factory/bypass.tsv); FAC_NEW_SCOPE=加了导出 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 没改过东西; a=$?
+echo two >> "$X/x"; git -C "$X" commit -qam 导出; FAC_NEW_SCOPE=加了导出 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; b=$?; grep -q '这轮范围变了' _tmp/factory/j1/brief.md; c=$?
+FAC_NEW_SCOPE=加了导出 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 已经说过; d=$?
+bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; e=$?; bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 复审闸; g=$?
+[ "${a}${b}${c}${d}${e}${g}" = 000000 ] && [ "$(wc -l < _tmp/factory/bypass.tsv)" = "$nb" ] && bash "$F" health 2>/dev/null | grep -q 范围变了; ok "范围变了从第一轮重算，不算绕闸；没改东西、同一个说法再用都拦（${a}${b}${c}${d}${e}${g}）" $?
 bash "$F" run engb j1 "$X" 60 作者 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 目标还没说清; ok "新项目没说清目标不派作者" $?
 awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; echo '猜的：要网页版' >> .factory/goal.md
 bash "$F" run engb j1 "$X" 60 作者 > "$T/o" 2>&1; has "$(cat "$T/o")" '没定：猜的：要网页版'; ok "目标里还有猜的不派作者" $?

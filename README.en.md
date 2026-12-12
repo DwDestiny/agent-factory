@@ -154,7 +154,7 @@ That last question is the valuable part. Passing tests would never tell you that
 | The author says "it's done" | **A different AI uses it** and shows evidence |
 | Rules live in a prompt and get forgotten | **Rules live in a script** that won't let you past |
 | Retesting after a change is a judgment call | Change one space and **the approval is void** |
-| Reviews never end, or never commit | **Two rounds at most, and a plain YES or NO** |
+| Reviews never end, or never commit | **Two rounds at most, and a plain YES or NO**; when the user adds scope midway, the new part starts again at round one |
 | "I'll test it before merging" gets forgotten | It becomes **a condition that blocks the merge** |
 | An agent hangs and nobody notices | 20 quiet minutes **triggers an alert** |
 | A long review gets cut off and leaves nothing | **Findings are saved as they come** (for work run on this machine) |
@@ -170,7 +170,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 - **It saves quota:** 4 projects ran in parallel overnight and used only about 10–20% of our weekly Claude Code quota. Cheap workers wrote all the code.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 139 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 140 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
