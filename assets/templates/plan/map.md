@@ -6,7 +6,7 @@
 | <例：客服> | <不漏单> | <派单、催单、回访> | <3> |
 
 ## 泳道图
-<换成你的图，删掉这行。现在、以后各一张：照 assets/swimlane/example.json 写 json，用 swim.py 出 png，再用 ![现在](文件名.png) 放进来>
+<换成你的图，删掉这行。现在、以后各一张：照 assets/swimlane/example.json 写 json，用 swim.py 出 png，再用 `![现在](文件名.png)` 放进来>
 
 ## 各角色的 SOP
 | 角色 | 第几步，什么时候开始 | 拿到什么 | 做什么 | 交给谁、交什么 | 限多久 | 出岔子怎么办 |
