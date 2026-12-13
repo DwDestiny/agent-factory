@@ -36,7 +36,7 @@
 
 ## 这件活要什么
 
-任务书写 `资源：cpu=<核> mem=<GB>`。可选再写一行 `需要：node java docker`；不写就读项目 `.factory/build-tools` 或 `.factory/config` 的 `FAC_BUILD_TOOLS`。都没有就按构建文件猜：`package.json` 要 node，Maven/Gradle 要 java，`Dockerfile` 要 docker，Python 项目文件要 python。规则表里 `+` 开头的“可装” fallback 在调度里不算已经有，自动装是第 4 步。
+任务书写 `资源：cpu=<核> mem=<GB>`。可选再写一行 `需要：node java docker`。工具的硬过滤只认这一行和构建活（kind=build，缺省按项目工具猜）：明写 `需要：` 才硬拦。没写时按 `.factory/build-tools`、`FAC_BUILD_TOOLS` 或构建文件（`package.json` 要 node，Maven/Gradle 要 java，`Dockerfile` 要 docker，Python 项目文件要 python）猜出来的只是**排序偏好**——缺得多的场所往后靠，不拦（不然第 4 步自动装之前远程都没 node，什么活都派不出去）；审查、调研这类轻活完全不猜。规则表里 `+` 开头的“可装” fallback 在调度里不算已经有，自动装是第 4 步。
 
 ## 一个决定处：`scripts/placing.py`
 
@@ -44,7 +44,7 @@
 
 ### 硬过滤
 
-按顺序：连得上且不在冷却；有这家工人或这件活要的构建工具；仓库上得去；授权和项目排除允许；资源扣掉预留后够（要超过整机七成的活，整台空着才接）；账号并发没满；shared 让路信号没亮、steal 高的本机只收轻活；批处理余额高于保底线。每条出局原因都写进 `fac plan`。
+按顺序：连得上且不在冷却；有这家工人或这件活明写 `需要：` 的构建工具；仓库上得去；授权和项目排除允许；资源扣掉预留后够（要超过整机七成的活，整台空着才接）；账号并发没满；shared 让路信号没亮、steal 高的本机只收轻活；批处理余额高于保底线。每条出局原因都写进 `fac plan`；资源不够的会写清各项扣法（容量、此刻在用、登记预留）。云端位（cloud-slots 登记的或 places 里的 devin-box）一处同时提供两种用法：整位当机器和派 Devin 会话（devin-agent 影子行，不占 ssh 名、不用场所上装工人；两种用法的占用互斥按会话分组），Devin 的作者活排序第一层就是派到空云端位。
 
 ### 排序
 

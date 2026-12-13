@@ -509,15 +509,20 @@ PDOCKER="${PDOCKER:-ok}" PCLI_DEVIN="${PCLI_DEVIN:-yes}" exec "$FR" "$3"
 E
 cat > "$PB/script" <<'E'
 #!/usr/bin/env bash
-# 替身 script（linux 形）：script -qc <命令> /dev/null 就开个真 pty 跑命令。mac 形不认，测试只走 linux 路径
-if [ "${1:-}" = "-qc" ]; then
-# 真 script 会读调用方的 stdin；不是 tty 时替身也先读光，才能测出调用处有没有显式给 /dev/null
+# 替身 script，照两种系统的真参数形状：linux 形 script -qc <命令串> /dev/null；mac 形 script -q /dev/null <命令> [参数…]。
+# 两种都开个真 pty 跑命令。形状不对（参数写错系统）就退出 1，跟真 script 一样跑不起来。
+runpty() {
 if [ ! -t 0 ]; then cat >/dev/null 2>&1 || :; fi
-python3 - "$2" <<'PY'
+python3 - "$@" <<'PY'
 import os, pty, sys
+argv = sys.argv[1:]
+if argv[:1] == ["-c"]:
+    argv = argv[1:]
 pid, fd = pty.fork()
 if pid == 0:
-    os.execl("/bin/bash", "bash", "-c", sys.argv[1])
+    if len(argv) == 1:
+        os.execl("/bin/bash", "bash", "-c", argv[0])
+    os.execlp(argv[0], *argv)
 while True:
     try:
         b = os.read(fd, 4096)
@@ -529,6 +534,15 @@ while True:
 _, st = os.waitpid(pid, 0)
 sys.exit(os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") else os.WEXITSTATUS(st))
 PY
+}
+# 真 script 会读调用方的 stdin；不是 tty 时替身也先读光，才能测出调用处有没有显式给 /dev/null
+if [ "${1:-}" = "-qc" ] && [ "${3:-}" = "/dev/null" ]; then
+runpty -c "$2"
+exit $?
+fi
+if [ "${1:-}" = "-q" ] && [ "${2:-}" = "/dev/null" ] && [ -n "${3:-}" ]; then
+shift 2
+runpty "$@"
 exit $?
 fi
 exit 1
@@ -803,10 +817,17 @@ cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"
 mkdir -p .factory _tmp/factory/sq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 
-# 12. 缺工具链的远程机不中标：项目有 package.json，假场所没有 node，fac plan 写明“差 构建:node”（负向核对：硬过滤第 2 条去掉就红）
+# 12. 猜的构建工具只做排序偏好不硬拦：项目有 package.json、远程没 node，审查活照样派得出去（真机第三轮全排队的根因）；
+#     明写 需要： 才硬过滤（负向核对：偏好升回硬过滤，前半红；需要行不硬，后半红）
 echo '{"name":"x"}' > package.json
-PNODE=no PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan sq1 zcode 审查 > "$T/o" 2>&1
-grep '^远程 fh' "$T/o" | grep -q '差 构建:node'; ok "缺 node 的远程机不中标，plan 写“差 构建:node”" $?
+rm -rf "$CF/probe" "$CF/leases"
+PNODE=no PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh bash "$F" plan sq1 zcode 审查 > "$T/o" 2>&1
+grep -q '^决定：host:fh' "$T/o" && ! grep '^远程 fh' "$T/o" | grep -q '差 构建:node'; a=$?
+printf '# 任务\n资源：cpu=0.5 mem=1。\n需要：node\n' > _tmp/factory/sq1/brief.md
+PNODE=no PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh bash "$F" plan sq1 zcode 审查 > "$T/o2" 2>&1
+grep '^远程 fh' "$T/o2" | grep -q '差 构建:node' && grep -q '^决定：排队' "$T/o2"; b=$?
+printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "猜的工具只当偏好不硬拦，明写 需要： 才硬过滤" $?
 rm package.json
 
 # 13. 旧远程驱动只给退出码：out/rc 在、cost.jsonl 恰好一行、host 是这个场所；租约释放（负向核对：主体不补写就红）
@@ -876,8 +897,45 @@ c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
 [ "$a" = 0 ] && [ "$(cat _tmp/factory/cloudrun/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"cloud:da"' && [ "$(tr '\n' ' ' < "$T/cloudlog")" = 'run wait ' ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; ok "落到云端位时 fac run 阻塞到 wait 取回，主体写 rc/cost 并释放租约" $?
 
+# 18. 真机第三轮场景：cloud-slots 真格式（<位号> devin-<32位hex>）、远程有 zcode/devin 没 node、项目有 package.json。
+#     devin 作者活派到云端位（派 Devin 用法），zcode 审查活派到远程；本机被登记占满，plan 写出容量/在用/预留各项。
+#     （负向核对：影子行不加，devin 活报“差 工人:devin”派不进云端位；明细不写，grep 容量/登记预留 红）
+echo '{"name":"x"}' > package.json
+printf 'raksmart-w host fh\n' > "$CF/places"; rm -f "$CF/hosts"
+printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
+printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\ndevin-box-as-machine=yes\n' > "$CF/policy"
+printf 'rc=0\n' > "$CF/ext/remote.sh"; : > "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+python3 - "$H" "$$" <<'PY'
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+pid=int(sys.argv[2])
+row={"kind":"worker","cpu":99,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"busy","engine":"zcode","role":"作者","project":"schedproj","place":"本机","place_type":"local","conn":"","group":""}
+with placing.lease_lock(): placing.write_lease(row)
+PY
+mkdir -p _tmp/factory/sq2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq2/brief.md
+PNODE=no PCLI_ZCODE=yes PCLI_DEVIN=yes PATH="$PB:$PATH" bash "$F" plan sq2 zcode 审查 > "$T/o" 2>&1
+grep -q '^决定：host:raksmart-w' "$T/o" && ! grep '^远程 raksmart-w' "$T/o" | grep -q '差 构建' && ! grep '^远程 raksmart-w' "$T/o" | grep -q '差 工人'; a=$?
+grep '^本机' "$T/o" | grep -q '容量' && grep '^本机' "$T/o" | grep -q '登记预留' && grep '^本机' "$T/o" | grep -q '此刻在用'; b=$?
+mkdir -p _tmp/factory/sq3; printf '# 任务\n资源：cpu=2 mem=3。\n' > _tmp/factory/sq3/brief.md
+PNODE=no PCLI_ZCODE=yes PCLI_DEVIN=yes PATH="$PB:$PATH" bash "$F" plan sq3 devin 作者 > "$T/o2" 2>&1
+grep -q '^决定：cloud:1' "$T/o2" && ! grep '^云端位 1（派 Devin）' "$T/o2" | grep -q '差 工人'; c=$?
+rm -f "$CF/cloud-slots"; python3 - "$H" <<'PY'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease("本机","schedproj","busy","zcode")
+if r: placing.release_lease(r["file"], r.get("pid"))
+PY
+rm package.json
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; ok "cloud-slots 云端位同时当机器和派 Devin：作者活上云端位，审查活上没 node 的远程；plan 写清容量/在用/预留" $?
+
+# 19. macOS 的 script 参数形状：sys.platform=darwin 时走 script -q /dev/null 命令…，替身按两种形状分别模拟
+#     （负向核对：mac 形传错参数形状替身退出 1，探不到就红）
+PATH="$PB:$PATH" python3 -c 'import sys; sys.platform="darwin"; sys.path.insert(0,"'"$H"'/scripts"); import places; rc,out=places.rsh_devin_box("devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", places.PROBE_SH); sys.exit(0 if rc==0 and places.parse_probe(out) else 1)'; ok "macOS 的 script 参数形状也探得到云端位" $?
+
 cd "$T/rb" 2>/dev/null || cd "$H"
-rm -f "$CF/places" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+rm -f "$CF/places" "$CF/cloud-slots" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
 printf 'ph host fh
 ' > "$CF/places"   # health 的授权提示要有一处场所可问；调度段落用完的清掉
 
