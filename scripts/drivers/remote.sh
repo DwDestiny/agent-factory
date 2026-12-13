@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 远程打工机驱动。契约（fac run ↔ 七个动作）：
 # 输入只用环境变量：FAC_PLACE_CONN/FAC_HOST=ssh 名；FAC_JOB、FAC_ENGINE、FAC_ROLE、FAC_WORKTREE、FAC_BRIEF、FAC_OUT、FAC_TMO、FAC_BASE、FAC_PROJECT_ROOT、FAC_NOTE_DIR、FAC_ENGINE_SCRIPT。
-# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记和提交；destroy 清工作区。
+# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径。
 # 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。
 set -u
 act="${1:?动作}"; shift || :
@@ -16,8 +16,11 @@ q() { printf '%q' "$1"; }
 rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }
 envlines() {
   printf 'JOB=%q\nENG=%q\nROLE=%q\nTMO=%q\nBRANCH=%q\nRW=%q\nROUT=%q\nKIT=%q\n' "$JOB" "$ENG" "$ROLE" "$TMO" "$BRANCH" "$RW" "$ROUT" "$KIT"
-  printf 'FAC_WORKER_ROLE=%q\nFAC_DEVIN_MODEL=%q\nFAC_ZCODE_MODEL=%q\nFAC_ZCODE_MODE=%q\nFAC_PI_PROVIDER=%q\nFAC_PI_MODEL=%q\nFAC_AGY_MODEL=%q\nFAC_CODEX_MODEL=%q\n' \
-    "$ROLE" "${FAC_DEVIN_MODEL:-}" "${FAC_ZCODE_MODEL:-}" "${FAC_ZCODE_MODE:-}" "${FAC_PI_PROVIDER:-}" "${FAC_PI_MODEL:-}" "${FAC_AGY_MODEL:-}" "${FAC_CODEX_MODEL:-}"
+  printf 'FAC_WORKER_ROLE=%q\n' "$ROLE"
+  local v
+  for v in FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL; do
+    [ -n "${!v:-}" ] && printf '%s=%q\n' "$v" "${!v}"
+  done
 }
 case "$act" in
 probe)
@@ -37,7 +40,27 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
 [ -d $(q "$BARE") ] || git init -q --bare $(q "$BARE")" || exit 1
   EP="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
   [ -x "$EP" ] || { echo "没有工人启动脚本：$EP" >&2; exit 1; }
-  rsync -a "$EP" "$H:$KIT/engine" || exit 1
+  EPDIR="$(cd "$(dirname "$(readlink -f "$EP")")" && pwd)"
+  # kit 只用自己的副本：引擎脚本所在目录整个推过去，副本里写死的主控机绝对路径改写成远程 kit 路径
+  kittmp="$(mktemp -d)"
+  cp -r "$EPDIR/." "$kittmp/" 2>/dev/null || cp "$EP" "$kittmp/"
+  python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" <<'PYREW'
+import os,sys
+src,dst=sys.argv[1],sys.argv[2]
+for dp,ds,fs in os.walk(sys.argv[3]):
+    for f in fs:
+        p=os.path.join(dp,f)
+        try:
+            x=open(p,encoding="utf-8").read()
+        except (UnicodeDecodeError,OSError):
+            continue   # 二进制原样拷
+        if src in x:
+            open(p,"w",encoding="utf-8").write(x.replace(src,dst))
+PYREW
+  rsync -a "$kittmp/" "$H:$KIT/" || { rm -rf "$kittmp"; exit 1; }
+  rsync -a "$kittmp/engine" "$H:$KIT/engine" 2>/dev/null || rsync -a "$kittmp/$(basename "$EP")" "$H:$KIT/engine" 2>/dev/null || :
+  rm -rf "$kittmp"
+  ssh "${SSHOPTS[@]}" "$H" "chmod +x $(q "$KIT/engine") $(q "$KIT")/*.sh 2>/dev/null; [ -x $(q "$KIT/engine") ]" || { echo "kit 里没有能执行的 engine：启动脚本引用的主控机路径没进 kit" >&2; exit 1; }
   rsync -a "$HERE/remote-runner.sh" "$H:$KIT/runner" || exit 1
   rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
   [ -d "${FAC_NOTE_DIR:-}" ] && rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
@@ -54,7 +77,6 @@ set -e
 $envs
 out="\$HOME/\$ROUT"
 if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then echo running; exit 0; fi
-[ -f "\$out/rc" ] && { echo done; exit 0; }
 rm -f "\$out/rc" "\$out/push.rc" "\$out/driver.log" "\$out/worker.pid"
 rm -rf "\$HOME/\$RW"
 git clone -q "\$HOME/fac/$PROJECT.git" "\$HOME/\$RW" -b "\$BRANCH"
@@ -84,6 +106,9 @@ pull)
   rsync -a "$H:$ROUT/o/" "$OUT/" 2>/dev/null || :
   [ -d "${FAC_NOTE_DIR:-}" ] && rsync -a "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" 2>/dev/null || :
   ssh "${SSHOPTS[@]}" "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
+  mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
+  rsync -a "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" 2>/dev/null || :
+  ssh "${SSHOPTS[@]}" "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :
   br="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"
   if git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$br" 2>/dev/null; then
     git -C "$WT" merge -q --ff-only FETCH_HEAD 2>/dev/null || { git -C "$WT" update-ref "refs/fac/$JOB" FETCH_HEAD 2>/dev/null; echo "取回的提交不能快进，留在 refs/fac/$JOB" >&2; }

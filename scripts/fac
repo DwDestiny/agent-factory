@@ -375,7 +375,7 @@ PY
         lost_since=0
         case "$line" in
         done\ rc=*)
-          drv_rc="${line#done rc=}"; bash "$drv" pull > "$out/driver-pull.log" 2>&1 || :; return ;;
+          drv_rc="${line#done rc=}"; bash "$drv" pull > "$out/driver-pull.log" 2>&1 || :; bash "$drv" destroy >> "$out/driver-pull.log" 2>&1 || :; return ;;
         missing)
           drv_rc=76; bash "$drv" pull > "$out/driver-pull.log" 2>&1 || :; return ;;
         esac
@@ -446,7 +446,7 @@ PY
       echo "$stage 失败（rc=${rc}）：释放登记，这处对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
       python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
-      FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
+      FAC_RETRY=$((tryn+1)) exec env -u FAC_HOST "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
     fi ;;
   esac
   if [ "${FAC_LOCAL_RUN:-}" != on ] && git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
@@ -459,7 +459,11 @@ PY
     last=$( { cut -d' ' -f2 "$out/steps"; [ -e "$out/notes.md" ] && mtime "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
     echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(fmt_epoch "$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
     echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，$([ "$role" = 作者 ] && echo "写清做到哪（提交和改动都还在工作树里）" || { [ -s "$out/notes.md" ] && echo "把下面记下的写进任务书" || echo "这次一条也没记下"; })。"
-  else echo; echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && report_tail 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
+  else echo; echo "-- 失败原因（stderr 末尾）"
+    if [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
+    elif [ -s "$out/driver-remote.log" ]; then echo "（远程 driver.log 末尾）"; report_tail 800 "$out/driver-remote.log"
+    elif [ -s "$out/driver-pull.log" ]; then report_tail 400 "$out/driver-pull.log"
+    else echo "工人没留下错误信息"; fi; fi
   if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; report_tail 3000 "$out/notes.md"; fi
   exit $rc ;;
 ci)

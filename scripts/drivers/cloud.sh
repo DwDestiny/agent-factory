@@ -54,7 +54,6 @@ start)
   read -r slot sid < <(slot_session); full="$STATE/brief.cloud.md"; [ -s "$full" ] || full="$(write_prompt)"
   [ -n "$sid" ] || die "云端位 $slot 没登记会话号"
   if [ -f "$STATE/cli.pid" ] && kill -0 "$(cat "$STATE/cli.pid")" 2>/dev/null; then echo running; exit 0; fi
-  [ -f "$STATE/sent" ] && { echo sent; exit 0; }
   args=(--cloud -r "$sid" --permission-mode dangerous)
   [ -n "${FAC_DEVIN_MODEL:-}" ] && args+=(--model "$FAC_DEVIN_MODEL")
   guard="${FAC_DEVIN_GUARD:-$CFG/devin-guard.json}"; [ -f "$guard" ] && args+=(--config "$guard")
@@ -88,6 +87,14 @@ pull)
   mkdir -p "$OUT"
   if git -C "$ROOT" fetch -q origin "cloud/$JOB" 2>/dev/null; then
     git -C "$ROOT" log -1 --format=%B FETCH_HEAD > "$OUT/stdout.txt" 2>/dev/null || :
+    # 和远程一致：结果快进并回作者工作树，以后验收、审查拿到的就是新代码；不能快进留在 refs/fac/<活名> 报出来
+    if [ -n "$WT" ] && [ -d "$WT" ]; then
+      git -C "$WT" fetch -q origin "cloud/$JOB" 2>/dev/null || :
+      if ! git -C "$WT" merge -q --ff-only FETCH_HEAD 2>/dev/null; then
+        git -C "$WT" update-ref "refs/fac/$JOB" FETCH_HEAD 2>/dev/null || :
+        echo "取回的提交不能快进并回作者工作树，留在 refs/fac/$JOB" >&2
+      fi
+    fi
   fi
   [ -s "$STATE/stdout.txt" ] && cat "$STATE/stdout.txt" >> "$OUT/cloud-cli-stdout.txt"
   [ -s "$STATE/stderr.txt" ] && cat "$STATE/stderr.txt" >> "$OUT/cloud-cli-stderr.txt"
@@ -96,7 +103,26 @@ destroy)
   [ -f "$STATE/cli.pid" ] && kill "$(cat "$STATE/cli.pid")" 2>/dev/null || :
   rm -rf "$STATE" ;;
 status)
-  [ -f "$SL" ] && grep -v '^#' "$SL" | while read -r n sid; do echo "位 $n $sid"; done ;;
+  [ -f "$SL" ] && python3 - "$(cd "$(dirname "$(readlink -f "$0")")" && pwd)/.." "$SL" <<'PYST'
+import sys
+sys.path.insert(0, sys.argv[1])
+try:
+    import placing
+    busy = set()
+    for r in placing.active_leases(placing.read_leases()):
+        for k in ("conn", "group", "place"):
+            if r.get(k): busy.add(str(r[k]))
+except Exception:
+    busy = set()
+for line in open(sys.argv[2], encoding="utf-8"):
+    line = line.strip()
+    if not line or line.startswith("#"): continue
+    parts = line.split()
+    n, sid = parts[0], parts[1] if len(parts) > 1 else ""
+    free = " 空闲" if sid not in busy and n not in busy else ""
+    print("位 {} {}{}".format(n, sid, free))
+PYST
+  ;;
 run)   # 兼容旧本机接法：push+prepare+start，仍不写 rc/cost
   "$0" push && "$0" prepare && "$0" start ;;
 wait)  # 兼容旧本机接法：阻塞到 done，pull 后返回里面的 rc；位置参数位号也认
