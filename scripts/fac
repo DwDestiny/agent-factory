@@ -91,7 +91,7 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
   n="$(reviews "$k" "$2")"
   [ "${n:-0}" -ge "${FAC_MAX_REVIEWS:-2}" ] || return 0
   [ -n "${FAC_EXTRA_REVIEW:-}" ] && { skiplog 复审超轮 "$k" "$FAC_EXTRA_REVIEW"; return 0; }
-  block 复审 "$k" "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，fac accept 换一家把上一轮的复现重跑一遍，全过才合；同处又出问题就换层修（references/bug-fix.md）。审过以后用户加了功能、改了入口：FAC_NEW_SCOPE=新加了什么，从第一轮重新算。确要再审：FAC_EXTRA_REVIEW=理由"; }
+  block 复审 "$k" "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，fac accept 换一家把上一轮的复现重跑一遍，全过才合；还不过就先反查任务书和方案，同处错两次换层（references/bug-fix.md）。审过以后用户加了功能、改了入口：FAC_NEW_SCOPE=新加了什么，从第一轮重新算。确要再审：FAC_EXTRA_REVIEW=理由"; }
 # 一件活最新那份报告里最后写的“结论：×”；没跑完的不算
 verdict() { local o l; o="$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)"; [ -n "$o" ] && [ "$(cat "$o/rc" 2>/dev/null)" = 0 ] || return 0
   l="$(grep -e 结论： -e 结论: "$o/stdout.txt" | tail -1 | tr -d '*# \r' | sed 's/。$//')"; case "$l" in 结论：YES|结论:YES) echo YES;; 结论：NO|结论:NO) echo NO;; '') ;; *) echo 判不了;; esac; }
