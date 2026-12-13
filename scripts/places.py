@@ -18,7 +18,7 @@ CFG = os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_TTL = 24 * 3600   # 静态项缓存 24 小时
 COOLDOWN = 5 * 60        # 连不上冷却 5 分钟
-PROBE_TIMEOUT = 8        # 每处 8 秒超时
+PROBE_TIMEOUT = 12       # 每处 12 秒超时（含 ssh 握手；远端脚本本身控制在几秒内）
 MARK = "FACPROBE1"
 TYPES = ("local", "host", "shared", "devin-box", "devin-agent", "batch", "ci")
 
@@ -45,9 +45,15 @@ if [ -r /proc/stat ]; then
   [ $((t2-t1)) -gt 0 ] && steal=$(( (s2-s1)*100/(t2-t1) ))
 fi
 net=no
-for u in https://pypi.org https://registry.npmjs.org https://github.com; do
-  if command -v curl >/dev/null 2>&1 && curl -s -o /dev/null -m 2 -w '%{http_code}' "$u" 2>/dev/null | grep -qE '^[23]'; then net=ok; break; fi
-done
+if command -v curl >/dev/null 2>&1; then
+  netout=$(
+    for u in https://pypi.org https://registry.npmjs.org https://github.com; do
+      (curl -s -o /dev/null -m 2 -w '%{http_code}' "$u" 2>/dev/null | grep -qE '^[23]' && echo ok) &
+    done
+    wait
+  )
+  case "$netout" in *ok*) net=ok;; esac
+fi
 printf 'FACPROBE1'
 kv os "$os"; kv arch "$arch"; kv cpu "$cpu"; kv memtot "$memtot"; kv memfree "$memfree"; kv diskfree "$diskfree"; kv steal "$steal"; kv net "$net"
 for t in node npm pnpm mvn uv docker bwrap chrome; do kv "$t" "$(runok $t --version)"; done
@@ -276,13 +282,16 @@ def read_rules(path=None):
                 label, cond = parts
                 arms = []
                 for arm in cond.split("|"):
+                    install = arm.lstrip().startswith("+")
+                    if install:
+                        arm = arm.lstrip()[1:]
                     checks = []
                     for c in arm.split(","):
                         m = re.fullmatch(r"([A-Za-z0-9_.]+)(>=|<=|!=|=|>|<)([A-Za-z0-9_.-]+)", c.strip())
                         if m:
                             checks.append((m.group(1), m.group(2), m.group(3)))
                     if checks:
-                        arms.append(checks)
+                        arms.append((checks, install))
                 if arms:
                     rules.append((label, arms))
     except OSError:
@@ -315,22 +324,32 @@ def check_one(facts, key, op, want):
 
 def eval_rules(facts, rules):
     """按事实推标签。返回 (能接标签, {不能接标签: 差哪一条的简述})。
-    第一股过的才算真有；只靠后面几股（可装那一股）过的，写进不能接、注明“没装，可装”。"""
+    不带 + 的几股是“已经能跑”的或；+ 开头的是“可装”股，只差装东西时写“没装，可装”。"""
     yes, miss = [], {}
     for label, arms in rules:
-        first_ok = not [c for c in arms[0] if not check_one(facts, *c)]
-        if first_ok:
+        direct = [checks for checks, install in arms if not install]
+        installable = [checks for checks, install in arms if install]
+        if any(not [c for c in checks if not check_one(facts, *c)] for checks in direct):
             yes.append(label)
             continue
-        later_ok = any(not [c for c in arm if not check_one(facts, *c)] for arm in arms[1:])
-        if later_ok:
+        if any(not [c for c in checks if not check_one(facts, *c)] for checks in installable):
             miss[label] = "没装，可装"
             continue
-        flat = [c for c in arms[0] if not check_one(facts, *c)]
         parts = []
-        for key, op, want in flat:
-            have = facts.get(key, "没探到")
-            parts.append(human_miss(label, key, op, want, have))
+        if direct:
+            for key, op, want in [c for c in direct[0] if not check_one(facts, *c)]:
+                parts.append(human_miss(label, key, op, want, facts.get(key, "没探到")))
+        blocked = []
+        for checks in installable:
+            # 可装股第一项是“工具确实没装”的前提；前提都不合（比如工具已装但资源不够），这股不用解释。
+            if not checks or not check_one(facts, *checks[0]):
+                continue
+            for key, op, want in [c for c in checks if not check_one(facts, *c)]:
+                text = human_miss(label, key, op, want, facts.get(key, "没探到"))
+                if text not in blocked:
+                    blocked.append(text)
+        if blocked:
+            parts.append("装不了：" + "、".join(blocked))
         miss[label] = "、".join(parts) or "条件不够"
     return yes, miss
 
@@ -458,7 +477,7 @@ def write_grant(kv):
 
 
 def probe_all(places, fresh=False):
-    """并行探测，每处 8 秒超时，整体不拖过 10 秒。"""
+    """并行探测，每处 12 秒超时；多处并行，整体不随着处数线性变长。"""
     out = {}
     if not places:
         return out

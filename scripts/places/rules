@@ -1,11 +1,11 @@
 # 场所标签规则：一行一条，格式「标签<TAB>条件」。fac resources 按探测出的事实推，改这里就改判断。
 # 条件：竖线 | 分几股，每股里逗号隔开的检查都要过（或-与）。检查是 键<比较>值：= != >= <= > <。
-# 第一股是“已经能跑”那股：只有它过，标签才算能接；只靠后面“可装”那股过的，写进不能接、注明“没装，可装”。
+# 不带 + 的几股是“已经能跑”的或；+ 开头的是“可装”股，只差装东西时写进不能接、注明“没装，可装”。
 # 键来自探测事实：os arch cpu memtot memfree diskfree steal loadfree net node npm pnpm java mvn python3 uv docker bwrap sandbox-exec chrome claude
 #   （工具类值：ok=真能跑 no=没有）加上 cli.<工人>（devin zcode agy codex pi）、perm.worker.<工人>（migrate 里允许）、type、yieldfree（让路进程没在跑=ok）
 # 值写法：数字按数字比，其余按字串。键探不到当不过。
-构建:node	node=ok,memfree>=2 | node=no,net=ok,diskfree>=5,memfree>=2
-构建:java	java=ok,memfree>=3 | java=no,net=ok,diskfree>=5,memfree>=3
+构建:node	node=ok,memfree>=2 |+ node=no,net=ok,diskfree>=5,memfree>=2
+构建:java	java=ok,memfree>=3 |+ java=no,net=ok,diskfree>=5,memfree>=3
 构建:docker	docker=ok
 构建:python	python3=ok,memfree>=1
 重活	loadfree>=2

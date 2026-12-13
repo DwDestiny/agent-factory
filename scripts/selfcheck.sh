@@ -538,6 +538,11 @@ grep '^pn1' "$T/o" | grep -q 冷却 && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ]; ok 
 mkprobe 'pt1 host fh'; rm -rf "$HOME/.config/factory/probe"
 PNODE=no PNET=no PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q '构建:node'; grep '^pt1' "$T/o" | grep -q 'node'; ok "缺工具时不能接一列写出差什么" $?
 
+# 5b. 被墙机器不能误判连不上：假 ssh 握手睡 0.9 秒、三个网址各卡 2.3 秒（负向核对：网址串行探或总超时太短就红）
+mkprobe 'pslow host fh'
+SSH_DELAY=0.9 CURL_SLEEP=2.3 PNET=no PNODE=no PJAVA=no PL --now > "$T/o" 2>&1
+grep '^pslow' "$T/o" | grep -q '出不了网' && ! grep '^pslow' "$T/o" | grep -q '连不上'; ok "被墙时超时留足：显示出不了网，不误判连不上" $?
+
 # 6. 远程有 claude 报要核对
 rm -rf "$HOME/.config/factory/probe"; PCLAUDE=yes PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q 要核对; ok "远程有 claude 报要核对" $?
 

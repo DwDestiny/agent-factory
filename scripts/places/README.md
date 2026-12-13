@@ -23,7 +23,7 @@
 - 每处一次 ssh 拿全，远端脚本先补 PATH（`~/.local/bin`、`~/fac/tools/*/bin`——非交互 ssh 的 PATH 没有这些，不补会把装了的工人判成没装）。
 - 远端只输出一行以 `FACPROBE1` 开头的 `键=值`；解析只认带标记的那一行，登录欢迎语混不进来；字段不对当连不上。
 - ssh 一律经 `rsh()` 包装：`ssh -n -o BatchMode=yes -o ConnectTimeout=6`。`-n` 不能省：不带它会吃掉调用处 while-read 循环后面的登记行。
-- 并行探测，每处 8 秒超时。连不上记进缓存、冷却 5 分钟不再探；静态项缓存 24 小时（`~/.config/factory/probe/<场所>`），`--fresh` 丢缓存重探。
+- 并行探测，每处 12 秒超时（ssh 握手也算在内；远端三个网址并行探，2 秒封顶）。连不上记进缓存、冷却 5 分钟不再探；静态项缓存 24 小时（`~/.config/factory/probe/<场所>`），`--fresh` 丢缓存重探。
 - 工具要真能跑（`java -version` 退出 0），不只看命令在不在。探到远程有 `claude` 命令就报“要核对”（云端位上不该有）。
 - macOS 没有 flock、timeout：超时用 python3 自己的超时，不用外部命令。
 
@@ -35,4 +35,4 @@
 
 ## 规则表 `scripts/places/rules`
 
-一行一条：`标签<TAB>条件`。条件里 `|` 分股（或），逗号分隔的检查都要过（与），检查是 `键<比较>值`。键来自探测事实（os cpu memfree diskfree net node java docker chrome steal cli.devin …）加授权（perm.worker.<名>）。场所表“不能接”一列写差哪一条。全表和例子见文件里的注释。
+一行一条：`标签<TAB>条件`。条件里 `|` 分股（或），逗号分隔的检查都要过（与），检查是 `键<比较>值`；`+` 开头那股是“可装” fallback，不是已经能跑。键来自探测事实（os cpu memfree diskfree net node java docker chrome steal cli.devin …）加授权（perm.worker.<名>）。场所表“不能接”一列写差哪一条。全表和例子见文件里的注释。
