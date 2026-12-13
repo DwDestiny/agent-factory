@@ -60,8 +60,8 @@ patchid() { git -C "$1" diff --binary --full-index "origin/$BASE...HEAD" | git p
 REF="$SKD/references"
 # 这个提交的内容是不是已经全在主线上（压成一个提交合的也认得出）
 inbase() { local t; t="$(git -C "$ROOT" merge-tree --write-tree "origin/$BASE" "$1" 2>/dev/null)" || return 1; [ "$t" = "$(git -C "$ROOT" rev-parse "origin/$BASE^{tree}")" ]; }
-# 提交署名像不像机器默认的（没配名字的服务器、沙箱会写成 Ubuntu、root）
-badname() { git -C "$1" log --format='%an <%ae>' "origin/$BASE..HEAD" | sort -u | grep -iE '^(ubuntu|root|runner|user) <|@(localhost|ip-[0-9-]+|[^.>]+)>$|@[^>]*\.(internal|localdomain|local)>$'; }
+# 提交署名像不像机器默认的（没配名字的服务器、沙箱会写成 Ubuntu、root）。查 <工作树> 上的分支；给了范围就查这段提交
+badname() { git -C "$1" log --format='%an <%ae>' "${2:-origin/$BASE..HEAD}" | sort -u | grep -iE '^(ubuntu|root|runner|user) <|@(localhost|ip-[0-9-]+|[^.>]+)>$|@[^>]*\.(internal|localdomain|local)>$'; }
 skiplog() { mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" >> "$FD/bypass.tsv"; }
 # 审过几轮：reviews <分支名> [工作树]。只算这一代：同名分支上一代结束以前的不算。上一代结束的记号有两个：
 # 这个分支名 fac land 合过（landed.tsv），或某一轮审的提交内容已经在主线上（发版要审的就是发出去的那个提交）——那一轮和它以前的都是上一代。
@@ -165,13 +165,15 @@ land_env() { local key="$1" last now merged mc; last="$(cat "$FD/last-sweep" 2>/
   fi
   mc="$(mainci)"; case "$mc" in failure*|timed_out*)
     if [ -n "${FAC_FIX_MAIN:-}" ]; then skiplog 主线红时合并 "$key" "$FAC_FIX_MAIN"; else block 主线红 "$key" "主线 CI 是红的（${mc}），先修主线或重跑。这件就是来修主线的：FAC_FIX_MAIN=说明"; fi;; esac; }
+# 署名闸：单件查工作树上的分支；批里的件还查摘出来、要进主线的那一个提交。land_sign <工作树> <键> [范围]
+land_sign() { local bn; bn="$(badname "$1" "${3:-}")"; [ -z "$bn" ] || block 署名 "$2" "提交署名不对：${bn}。先在项目里 git config user.name、user.email，再 git -C $1 rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"; }
 # land_item <工作树> <键> [batch]：单件在这里变基工作树；批次不动工人的工作树，只查和主线冲不冲突，提交稍后在批次分支上现做
 land_item() { local wt="$1" key="$2" br bn st_; br="$(git -C "$wt" symbolic-ref -q --short HEAD)"
   [ -s "$FD/holds/$key" ] && block 条件 "$key" "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $wt --done <证据>"
   if [ "${3:-}" = batch ]; then git -C "$wt" merge-tree --write-tree "origin/$BASE" HEAD >/dev/null 2>&1 || die "变基有冲突，派一件变基任务"
   else git -C "$wt" fetch -q origin || die "拉不到远端"
     git -C "$wt" rebase -q "origin/$BASE" || { git -C "$wt" rebase --abort; die "变基有冲突，派一件变基任务"; }; fi
-  bn="$(badname "$wt")"; [ -z "$bn" ] || block 署名 "$key" "提交署名不对：${bn}。先在项目里 git config user.name、user.email，再 git -C $wt rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"
+  land_sign "$wt" "$key"
   st_="$(git -C "$wt" for-each-ref --merged HEAD --no-merged "origin/$BASE" --format='%(refname:short)' refs/heads | grep -vxF "$br" | grep -v '^acc/')"
   [ -z "$st_" ] || block 叠分支 "$key" "叠在没合的分支上：$(echo $st_)。先合底下那条，再合这条"
   # 最近一次审查判了 NO，之后一个字没改
@@ -621,6 +623,9 @@ land)
       land_env "$bname" $i || exit $?
       git -C "$ROOT" fetch -q origin || die "拉不到远端"
       omit() { echo "剔出 $1：$2"; }
+      # 照原提交的作者（名字、邮箱、时间）做提交 <父亲> <树> <说明文件> <照它的作者>：摘进批次的提交不变成执行人的
+      aucommit() { local an ae ad; IFS=$'\x1f' read -r an ae ad <<<"$(git -C "$ROOT" log -1 --format='%an%x1f%ae%x1f%aI' "$4")"
+        GIT_AUTHOR_NAME="$an" GIT_AUTHOR_EMAIL="$ae" GIT_AUTHOR_DATE="$ad" git -C "$ROOT" commit-tree "$2" -p "$1" -F "$3"; }
       unset SQ KJ; n=0
       for ((j=1;j<=i;j++)); do
         w="${BW[j]}"; mf="${BM[j]}"; key="$(brkey "$w")"
@@ -630,15 +635,17 @@ land)
         [ -s "$mf" ] || { omit "${BJ[j]}" "没有说明文件 ${mf}（第一行标题，空一行，正文）"; continue; }
         r="$(land_item "$w" "$key" batch 2>&1)" || { omit "${BJ[j]}" "$r"; continue; }
         t="$(git -C "$w" merge-tree --write-tree "origin/$BASE" HEAD 2>/dev/null)" || { omit "${BJ[j]}" "变基有冲突，派一件变基任务"; continue; }
-        n=$((n+1)); SQ[n]="$(git -C "$w" commit-tree "$t" -p "origin/$BASE" -F "$mf")"; KJ[n]="$j"
+        n=$((n+1)); SQ[n]="$(aucommit "origin/$BASE" "$t" "$mf" "$(git -C "$w" rev-parse HEAD)")"; KJ[n]="$j"
       done
       [ $n -ge 1 ] || die "这一批 $i 件全剔光了，一件没合（原因见上）"
       bbase="$(git -C "$ROOT" rev-parse "origin/$BASE")"
-      # 往批次分支上依次摘（一件一个提交）：和前面的冲突的那件剔出，后面的接着摘。bbuild <留在批里的序号…>
-      bbuild() { local j t f; cur="$bbase"; m=0; unset BP KI
+      # 往批次分支上依次摘（一件一个提交，照原作者）：和前面的冲突的、摘出来的提交署名不对的那件剔出，后面的接着摘。bbuild <留在批里的序号…>
+      bbuild() { local j t f c r; cur="$bbase"; m=0; unset BP KI
         for j in "$@"; do
-          if t="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null)"; then cur="$(git -C "$ROOT" commit-tree "$t" -p "$cur" -F "${BM[KJ[j]]}")"; m=$((m+1)); BP[m]="$cur"; KI[m]="$j"
-          else f="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null | sed -n '2,/^$/p' | cut -f2 | grep . | sort -u | head -5 | tr '\n' ' ')"; omit "${BJ[KJ[j]]}" "和前面的冲突（${f% }），这批合完再单独 fac land"; fi
+          if ! t="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null)"; then f="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null | sed -n '2,/^$/p' | cut -f2 | grep . | sort -u | head -5 | tr '\n' ' ')"; omit "${BJ[KJ[j]]}" "和前面的冲突（${f% }），这批合完再单独 fac land"; continue; fi
+          c="$(aucommit "$cur" "$t" "${BM[KJ[j]]}" "${SQ[j]}")"
+          r="$(land_sign "${BW[KJ[j]]}" "$(brkey "${BW[KJ[j]]}")" "$cur..$c" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
+          cur="$c"; m=$((m+1)); BP[m]="$cur"; KI[m]="$j"
         done; }
       # 合并说明（标题、正文）按留在批里的件写。每回重摘完都要重写：剔过件的，说明里不许再有它
       btext() { local p; unset t2; t1="$(sed -n 1p "${BM[KJ[KI[1]]]}")"; [ $m -gt 1 ] && t2="$(sed -n 1p "${BM[KJ[KI[2]]]}")"; bt="合 $m 件：${t1}${t2:+、$t2}"
