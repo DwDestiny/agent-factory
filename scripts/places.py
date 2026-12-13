@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""工厂场所盘点：探测、规则推标签、登记、授权记录。被 scripts/fac 的 resources 调用，也直接 python3 跑。
+
+Input:  ~/.config/factory/ 的 places（一行一处：<名> <类型> <连接方式> [选项]）、hosts（旧，每行当一个 host）、
+        cloud-slots（旧，每行当一个云端位）、migrate、policy；scripts/places/rules（规则表）
+Output: 场所表、工人表、批处理额度、没记录的授权项；--grant 写授权；探测缓存写 ~/.config/factory/probe/<场所>
+Pos:    调度改造第 1 步：只盘点、探测、规则、登记和授权，不做派工决定。接法细节见 scripts/places/README.md
+"""
+import concurrent.futures as cf
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+CFG = os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "factory")
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC_TTL = 24 * 3600   # 静态项缓存 24 小时
+COOLDOWN = 5 * 60        # 连不上冷却 5 分钟
+PROBE_TIMEOUT = 8        # 每处 8 秒超时
+MARK = "FACPROBE1"
+TYPES = ("local", "host", "shared", "devin-box", "devin-agent", "batch", "ci")
+
+# 远端探测脚本：先补 PATH（非交互 ssh 不带 ~/.local/bin），逐个工具真跑一遍，最后输出一行 FACPROBE1 键=值。
+# 只输出一行带标记的：登录欢迎语混进来也认得出来。键值里不出空格（值内部用逗号和下划线）。
+PROBE_SH = r'''
+export PATH="$HOME/.local/bin:$HOME"/fac/tools/*/bin:"$PATH"
+kv() { printf ' %s=%s' "$1" "$2"; }
+have() { command -v "$1" >/dev/null 2>&1 && echo yes || echo no; }
+runok() { command -v "$1" >/dev/null 2>&1 && "$@" >/dev/null 2>&1 && echo ok || echo no; }
+os=linux; arch=$(uname -m 2>/dev/null || echo '?')
+case "$(uname -s 2>/dev/null)" in Darwin*) os=macos;; esac
+if [ "$os" = macos ]; then
+  cpu=$(sysctl -n hw.ncpu 2>/dev/null || echo 0); memtot=$(($(sysctl -n hw.memsize 2>/dev/null || echo 0)/1073741824))
+else
+  cpu=$(nproc 2>/dev/null || echo 0); memtot=$(awk '/MemTotal/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
+fi
+memfree=$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
+diskfree=$(df -k "$HOME" 2>/dev/null | awk 'NR==2{printf "%d", $4/1048576}' || echo 0)
+steal=0
+if [ -r /proc/stat ]; then
+  read c1 rest < /proc/stat; set -- $rest; s1=$8; t1=0; for x in $@; do t1=$((t1+x)); done; sleep 1
+  read c2 rest < /proc/stat; set -- $rest; s2=$8; t2=0; for x in $@; do t2=$((t2+x)); done
+  [ $((t2-t1)) -gt 0 ] && steal=$(( (s2-s1)*100/(t2-t1) ))
+fi
+net=no
+for u in https://pypi.org https://registry.npmjs.org https://github.com; do
+  if command -v curl >/dev/null 2>&1 && curl -s -o /dev/null -m 5 -w '%{http_code}' "$u" 2>/dev/null | grep -qE '^[23]'; then net=ok; break; fi
+done
+printf '%s' "$MARK"
+kv os "$os"; kv arch "$arch"; kv cpu "$cpu"; kv memtot "$memtot"; kv memfree "$memfree"; kv diskfree "$diskfree"; kv steal "$steal"; kv net "$net"
+for t in node npm pnpm mvn uv docker bwrap chrome; do kv "$t" "$(runok $t --version)"; done
+kv java "$(runok java -version)"
+kv python3 "$(runok python3 --version)"
+kv sandbox-exec "$(have sandbox-exec | sed s/yes/ok/)"
+kv claude "$(have claude)"
+for w in devin zcode agy codex pi; do kv "cli.$w" "$(have $w)"; done
+[ -d "$HOME/fac/ws" ] && kv ws "$(ls "$HOME/fac/ws" 2>/dev/null | wc -l | tr -d ' ')" || kv ws 0
+echo
+'''.strip()
+
+
+def rsh(target, script, timeout=PROBE_TIMEOUT):
+    """ssh 包装：写死 -n -o BatchMode=yes -o ConnectTimeout=6（不带 -n 会吃掉 while-read 后面的行；要喂输入的活在调用处自己加）。
+    返回 (退出码, 输出)。超时当连不上。"""
+    cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", target, "sh"]
+    try:
+        p = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return -1, ""
+
+
+def parse_probe(output):
+    """只认带 FACPROBE1 标记的那一行：解析成 键->值；没有这行、字段不对都返回 None（当连不上）。"""
+    line = None
+    for x in (output or "").splitlines():
+        if x.startswith(MARK):
+            line = x
+    if not line:
+        return None
+    facts = {}
+    for part in line[len(MARK):].split():
+        k, eq, v = part.partition("=")
+        if not eq or not re.fullmatch(r"[A-Za-z0-9_.-]+", k):
+            return None
+        facts[k] = v
+    if "os" not in facts or "cpu" not in facts:
+        return None
+    return facts
+
+
+def probe_dir():
+    d = os.path.join(CFG, "probe")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def cache_path(name):
+    return os.path.join(probe_dir(), name.replace("/", "_"))
+
+
+def read_cache(name):
+    try:
+        with open(cache_path(name), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write_cache(name, data):
+    try:
+        with open(cache_path(name), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except OSError:
+        pass
+
+
+def local_facts():
+    """本机探测：同一套键，直接跑不出网探测的本地版（net 照探）。"""
+    import shutil
+    facts = {"os": "macos" if sys.platform == "darwin" else "linux", "arch": os.uname().machine}
+    try:
+        facts["cpu"] = str(os.cpu_count() or 0)
+        with open("/proc/meminfo") as f:
+            mi = f.read()
+        facts["memtot"] = str(int(int(re.search(r"MemTotal:\s+(\d+)", mi).group(1)) / 1048576))
+        facts["memfree"] = str(int(int(re.search(r"MemAvailable:\s+(\d+)", mi).group(1)) / 1048576))
+    except (OSError, AttributeError):
+        facts.setdefault("memtot", "0"); facts.setdefault("memfree", "0")
+    try:
+        st = os.statvfs(os.path.expanduser("~"))
+        facts["diskfree"] = str(int(st.f_bavail * st.f_frsize / 1073741824))
+    except OSError:
+        facts["diskfree"] = "0"
+    facts["steal"] = "0"
+    for t, args in (("node", ["--version"]), ("npm", ["--version"]), ("pnpm", ["--version"]), ("java", ["-version"]),
+                    ("mvn", ["--version"]), ("python3", ["--version"]), ("uv", ["--version"]), ("docker", ["--version"]),
+                    ("bwrap", ["--version"]), ("chrome", ["--version"]), ("sandbox-exec", [])):
+        exe = shutil.which(t)
+        ok = False
+        if exe and args:
+            try:
+                ok = subprocess.run([exe, *args], capture_output=True, timeout=5).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                ok = False
+        elif exe:
+            ok = True
+        facts[t] = "ok" if ok else "no"
+    facts["claude"] = "yes" if shutil.which("claude") else "no"
+    for w in ("devin", "zcode", "agy", "codex", "pi"):
+        facts["cli." + w] = "yes" if shutil.which(w) else "no"
+    net = "no"
+    for u in ("https://pypi.org", "https://github.com"):
+        try:
+            import urllib.request
+            if urllib.request.urlopen(u, timeout=5).status < 400:
+                net = "ok"; break
+        except (OSError, Exception):
+            pass
+    facts["net"] = net
+    return facts
+
+
+def probe_place(place, fresh=False, now=time.time):
+    """探一处：缓存命中直接用；连不上记冷却。返回 {state: ok/unreachable/cooldown, facts, ts, error}"""
+    name, typ, conn = place["name"], place["type"], place["conn"]
+    if typ in ("batch", "ci"):
+        return {"state": "ok", "facts": {"type": typ}, "ts": now()}
+    cached = None if fresh else read_cache(name)
+    if cached:
+        if cached.get("state") == "unreachable" and now() - cached.get("ts", 0) < COOLDOWN:
+            return dict(cached, state="cooldown")
+        if cached.get("state") == "ok" and now() - cached.get("ts", 0) < STATIC_TTL:
+            return cached
+    if typ == "local":
+        facts = local_facts()
+    else:
+        rc, out = rsh(conn, PROBE_SH)
+        facts = parse_probe(out) if rc >= 0 else None
+        if facts is None:
+            data = {"state": "unreachable", "ts": now(), "facts": {}}
+            write_cache(name, data)
+            return data
+    facts = dict(facts, type=typ)
+    data = {"state": "ok", "ts": now(), "facts": facts}
+    write_cache(name, data)
+    return data
+
+
+def read_places():
+    """登记：places 一行一处 <名> <类型> <连接方式> [选项…]；兼容旧文件：hosts 每行当 host、cloud-slots 每行当 devin-box 云端位。"""
+    out = []
+    def add(name, typ, conn, *opts):
+        out.append({"name": name, "type": typ, "conn": conn, "opts": list(opts)})
+    p = os.path.join(CFG, "places")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split()
+                if len(parts) >= 3 and parts[1] in TYPES:
+                    add(parts[0], parts[1], parts[2], *parts[3:])
+    h = os.path.join(CFG, "hosts")
+    if os.path.isfile(h):
+        with open(h, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                hn = line.split()[0]
+                if hn and not any(x["name"] == hn for x in out):
+                    add(hn, "host", hn)
+    c = os.path.join(CFG, "cloud-slots")
+    if os.path.isfile(c):
+        with open(c, encoding="utf-8") as f:
+            for i, line in enumerate(f, 1):
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                nm = line.split()[0]
+                if not any(x["name"] == nm for x in out):
+                    add(nm, "devin-box", nm)
+    return out
+
+
+def read_rules(path=None):
+    """规则表：一行「标签<TAB>条件」；条件是 | 分股、逗号分隔的 键<比较>值。"""
+    path = path or os.path.join(HERE, "places", "rules")
+    rules = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = re.split(r"\s+", line, maxsplit=1)
+                if len(parts) != 2:
+                    continue
+                label, cond = parts
+                arms = []
+                for arm in cond.split("|"):
+                    checks = []
+                    for c in arm.split(","):
+                        m = re.fullmatch(r"([A-Za-z0-9_.]+)(>=|<=|!=|=|>|<)([A-Za-z0-9_.-]+)", c.strip())
+                        if m:
+                            checks.append((m.group(1), m.group(2), m.group(3)))
+                    if checks:
+                        arms.append(checks)
+                if arms:
+                    rules.append((label, arms))
+    except OSError:
+        pass
+    return rules
+
+
+def num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def check_one(facts, key, op, want):
+    have = facts.get(key)
+    if have is None:
+        return False
+    hn, wn = num(have), num(want)
+    if hn is not None and wn is not None and op not in ("=", "!="):
+        return {">=": hn >= wn, "<=": hn <= wn, ">": hn > wn, "<": hn < wn}[op]
+    if op == "=":
+        return have == want
+    if op == "!=":
+        return have != want
+    if hn is not None and wn is not None:
+        return {">=": hn >= wn, "<=": hn <= wn, ">": hn > wn, "<": hn < wn}[op]
+    return False
+
+
+def eval_rules(facts, rules):
+    """按事实推标签。返回 (能接标签, {不能接标签: 差哪一条的简述})。
+    第一股过的才算真有；只靠后面几股（可装那一股）过的，写进不能接、注明“没装，可装”。"""
+    yes, miss = [], {}
+    for label, arms in rules:
+        first_ok = not [c for c in arms[0] if not check_one(facts, *c)]
+        if first_ok:
+            yes.append(label)
+            continue
+        later_ok = any(not [c for c in arm if not check_one(facts, *c)] for arm in arms[1:])
+        if later_ok:
+            miss[label] = "没装，可装"
+            continue
+        flat = [c for c in arms[0] if not check_one(facts, *c)]
+        parts = []
+        for key, op, want in flat:
+            have = facts.get(key, "没探到")
+            parts.append(f"{key}{op}{want}（此刻 {have}）")
+        miss[label] = "、".join(parts) or "条件不够"
+    return yes, miss
+
+
+def read_migrate():
+    """migrate 每行 <工人> <场所类型或名字|*> <自动|先问|不许>。返回 {工人: 决定}（* 行兜底）。"""
+    out = {}
+    p = os.path.join(CFG, "migrate")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 3 and not line.startswith("#"):
+                    out.setdefault(parts[0], {})[parts[1]] = parts[2]
+    return out
+
+
+def read_policy():
+    out = {}
+    p = os.path.join(CFG, "policy")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if "=" in line and not line.startswith("#"):
+                    k, v = line.split("=", 1)
+                    out[k.strip()] = v.strip()
+    return out
+
+
+WORKERS = ("devin", "zcode", "agy", "codex", "pi")
+POLICY_KEYS = ("code-to-devin-cloud", "code-to-colab", "code-to-kaggle", "devin-box-as-machine")
+
+
+def missing_grants(places):
+    """还没有记录的授权项，一项一行带建议值：每家工人能不能迁移（migrate）、policy 的四个键。"""
+    mig, pol = read_migrate(), read_policy()
+    out = []
+    for w in WORKERS:
+        if w not in mig or not any(v in ("自动", "先问", "不许") for v in mig[w].values()):
+            out.append(("migrate", f"{w} * 先问", f"工人 {w} 能不能迁移到别的场所（建议先问）"))
+    for k in POLICY_KEYS:
+        if k not in pol:
+            out.append(("policy", f"{k}=no", f"{k}（建议先 no，问过再改）"))
+    return out
+
+
+def write_grant(kv):
+    """--grant <键>=<值>：带 = 的写 policy；三段（工人 场所 决定）写 migrate。返回写进哪个文件。"""
+    os.makedirs(CFG, exist_ok=True)
+    if "=" in kv:
+        k, v = kv.split("=", 1)
+        p = os.path.join(CFG, "policy")
+        lines = []
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        done = False
+        for i, line in enumerate(lines):
+            if line.split("=")[0].strip() == k:
+                lines[i] = f"{k}={v}"
+                done = True
+        if not done:
+            lines.append(f"{k}={v}")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return "policy"
+    parts = kv.split()
+    if len(parts) == 3:
+        p = os.path.join(CFG, "migrate")
+        lines = []
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        done = False
+        for i, line in enumerate(lines):
+            lp = line.split()
+            if len(lp) >= 2 and lp[0] == parts[0] and lp[1] == parts[1]:
+                lines[i] = kv
+                done = True
+        if not done:
+            lines.append(kv)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return "migrate"
+    return None
+
+
+def probe_all(places, fresh=False):
+    """并行探测，每处 8 秒超时，整体不拖过 10 秒。"""
+    out = {}
+    if not places:
+        return out
+    with cf.ThreadPoolExecutor(max_workers=min(8, len(places))) as ex:
+        futs = {ex.submit(probe_place, p, fresh): p for p in places}
+        for fut in cf.as_completed(futs, timeout=None):
+            p = futs[fut]
+            try:
+                out[p["name"]] = fut.result()
+            except Exception as e:
+                out[p["name"]] = {"state": "unreachable", "facts": {}, "ts": time.time(), "error": type(e).__name__}
+    return out
+
+
+def batch_rows():
+    """批处理额度：本机有 CLI 就列；余额能查的查，查不到写“要在网页看”。"""
+    import shutil
+    rows = []
+    for name in ("colab", "kaggle"):
+        exe = shutil.which(name)
+        if not exe:
+            rows.append((name, "本机没装 CLI"))
+            continue
+        if name == "colab":
+            try:
+                p = subprocess.run([exe, "usage"], capture_output=True, text=True, timeout=10)
+                first = (p.stdout or "").strip().splitlines()
+                rows.append((name, first[0] if p.returncode == 0 and first else "要在网页看"))
+            except (OSError, subprocess.TimeoutExpired):
+                rows.append((name, "要在网页看"))
+        else:
+            rows.append((name, "GPU 周额度：要在网页看"))
+    return rows
+
+
+def render_now(places, probed, rules):
+    """--now：只出场所表和工人表。"""
+    lines = ["== 场所"]
+    lines.append(f"{'名字':<14}{'类型':<12}{'核/内存':<10}{'能接':<30}不能接")
+    mig = read_migrate()
+    for p in places:
+        r = probed.get(p["name"], {})
+        facts = dict(r.get("facts") or {}, type=p["type"])
+        for w in WORKERS:
+            dec = (mig.get(w) or {})
+            facts["perm.worker." + w] = "ok" if dec.get("*") == "自动" or dec.get(p["type"]) == "自动" or dec.get(p["name"]) == "自动" else "no"
+        if r.get("state") == "ok":
+            yes, miss = eval_rules(facts, rules)
+            hw = f"{facts.get('cpu', '?')}/{facts.get('memtot', '?')}G"
+            no = "；".join(f"{k}：{v}" for k, v in sorted(miss.items()) if k.startswith(("构建", "界面"))) or "-"
+            if facts.get("claude") == "yes":
+                no = ("要核对：远程有 claude 命令；" + no) if no != "-" else "要核对：远程有 claude 命令"
+            lines.append(f"{p['name']:<14}{p['type']:<12}{hw:<10}{' '.join(yes) or '-':<30}{no}")
+        else:
+            st = "冷却中（5 分钟内不再探）" if r.get("state") == "cooldown" else "连不上"
+            lines.append(f"{p['name']:<14}{p['type']:<12}{'-':<10}{'-':<30}{st}")
+    lines.append("== 工人")
+    for w in WORKERS:
+        cli = sum(1 for p in places if (probed.get(p["name"], {}).get("facts") or {}).get("cli." + w) == "yes")
+        lines.append(f"{w:<14}{'探到 %d 处有 CLI' % cli if cli else '哪里都没探到（没装或 PATH 没补上）'}")
+    return "\n".join(lines)
+
+
+def main(argv):
+    if "--grants-missing-count" in argv:
+        print(len(missing_grants(read_places())))
+        return 0
+    fresh = "--fresh" in argv
+    if "--grant" in argv:
+        i = argv.index("--grant")
+        kvs = argv[i + 1:]
+        if not kvs:
+            print("用法：resources --grant <键>=<值>… 或 --grant '<工人> <场所> <自动|先问|不许>'", file=sys.stderr)
+            return 2
+        for kv in kvs:
+            where = write_grant(kv)
+            if not where:
+                print(f"写不进去：{kv}（policy 用 键=值，migrate 用三段）", file=sys.stderr)
+                return 2
+            print(f"已写进 {where}：{kv}")
+        return 0
+    places = read_places()
+    if not any(p["type"] == "local" for p in places):
+        places.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": []})
+    probed = probe_all(places, fresh=fresh)
+    rules = read_rules()
+    if "--now" in argv:
+        print(render_now(places, probed, rules))
+        return 0
+    # 全量：场所表 + 批处理额度 + 没记录的授权项
+    print(render_now(places, probed, rules))
+    print("== 批处理额度")
+    for name, note in batch_rows():
+        print(f"{name:<14}{note}")
+    missing = missing_grants(places)
+    if missing:
+        print("== 还没有记录的授权（一项一行带建议值；用户答完用 fac resources --grant 写进）")
+        for where, sug, note in missing:
+            print(f"  {sug}    # {note}")
+    else:
+        print("== 授权都有记录")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
