@@ -265,7 +265,7 @@ wt)
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
   role="${1:?角色}"; not=""; [ "${2:-}" = "--not" ] && not="${3:-}"
-  touch "$TALLY"
+  mkdir -p "$FD"; touch "$TALLY"
   # 这个角色派得最少的那家；一样多，看总数
   pick="$(engines | grep -vxF "${not:-／}" | while read -r g; do printf '%s %s %s\n' "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\",\"role\":\"$role\"" "$TALLY")" "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\"" "$TALLY")" "$g"; done | sort -n -k1,1 -k2,2 | head -1)"
   [ -n "$pick" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
