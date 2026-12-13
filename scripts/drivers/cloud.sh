@@ -53,9 +53,10 @@ start)
   [ -n "$sid" ] || die "云端位 $slot 没登记会话号"
   if [ -f "$STATE/cli.pid" ] && kill -0 "$(cat "$STATE/cli.pid")" 2>/dev/null; then echo running; exit 0; fi
   [ -f "$STATE/sent" ] && { echo sent; exit 0; }
-  args=(--cloud -r "$sid" --permission-mode dangerous --prompt-file "$full" -p)
+  args=(--cloud -r "$sid" --permission-mode dangerous)
   [ -n "${FAC_DEVIN_MODEL:-}" ] && args+=(--model "$FAC_DEVIN_MODEL")
   guard="${FAC_DEVIN_GUARD:-$CFG/devin-guard.json}"; [ -f "$guard" ] && args+=(--config "$guard")
+  args+=(--prompt-file "$full" -p)
   rm -f "$STATE/stdout.txt" "$STATE/stderr.txt" "$STATE/cli.pid" "$STATE/sent"
   # devin --cloud 启动就看到 stdin EOF 会立刻退出、活其实没发出去；用 fifo 撑住确认窗口，确认后无论它 EOF 退出与否都不按“没发出去”误放。
   fifo="$STATE/stdin.fifo"; rm -f "$fifo"; mkfifo "$fifo"
