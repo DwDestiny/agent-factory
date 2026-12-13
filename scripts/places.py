@@ -216,6 +216,31 @@ def write_cache(name, data):
         pass
 
 
+def net_probe():
+    """本机网络探测：优先走 curl（自检能用替身拦住，不真联网）；没有 curl 才用 urllib。"""
+    import shutil
+    urls = ("https://pypi.org", "https://registry.npmjs.org", "https://github.com")
+    curl = shutil.which("curl")
+    if curl:
+        for u in urls:
+            try:
+                p = subprocess.run([curl, "-s", "-o", "/dev/null", "-m", "2", "-w", "%{http_code}", u],
+                                   capture_output=True, text=True, timeout=3)
+                if re.fullmatch(r"[23]\d\d", (p.stdout or "").strip()):
+                    return "ok"
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return "no"
+    for u in urls:
+        try:
+            import urllib.request
+            if urllib.request.urlopen(u, timeout=2).status < 400:
+                return "ok"
+        except (OSError, Exception):
+            pass
+    return "no"
+
+
 def local_facts(yield_pat=""):
     """本机探测：同一套键，直接跑不出网探测的本地版（net 照探）。"""
     import shutil
@@ -298,15 +323,7 @@ def local_facts(yield_pat=""):
     facts["claude"] = "yes" if shutil.which("claude") else "no"
     for w in ("devin", "zcode", "agy", "codex", "pi"):
         facts["cli." + w] = "yes" if shutil.which(w) else "no"
-    net = "no"
-    for u in ("https://pypi.org", "https://github.com"):
-        try:
-            import urllib.request
-            if urllib.request.urlopen(u, timeout=5).status < 400:
-                net = "ok"; break
-        except (OSError, Exception):
-            pass
-    facts["net"] = net
+    facts["net"] = net_probe()
     return facts
 
 

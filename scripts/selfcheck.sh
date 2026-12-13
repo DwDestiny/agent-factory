@@ -472,6 +472,7 @@ fi; exit 0
 E
 cat > "$PB/curl" <<'E'
 #!/bin/sh
+echo curl >> "$CURL_LOG"
 case "${PNET:-ok}" in ok) printf 200; exit 0;; *) printf 000; exit 7;; esac
 E
 cat > "$PB/devin" <<'E'
@@ -517,7 +518,7 @@ cat > "$PB/claude" <<'E'
 exit 0
 E
 chmod +x "$PB/colab" "$PB/curl" "$PB/devin" "$PB/script" "$PB/claude" "$PB/ssh" "$PB/fake-remote"
-export SSH_LOG="$T/sshlog" DEVIN_LOG="$T/devinlog"; : > "$SSH_LOG"; : > "$DEVIN_LOG"
+export SSH_LOG="$T/sshlog" DEVIN_LOG="$T/devinlog" CURL_LOG="$T/curllog"; : > "$SSH_LOG"; : > "$DEVIN_LOG"; : > "$CURL_LOG"
 PL() { PATH="$PB:$PATH" python3 "$H/scripts/places.py" "$@"; }
 mkprobe() { printf '%s\n' "$1" > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"; }
 
@@ -526,7 +527,10 @@ mkprobe 'ph1 host fakeh1'
 PL --now > "$T/o" 2>&1; grep -q '^ph1' "$T/o" && grep -q 'cpu\|4/16G' "$T/o" && grep -A1 '^ph1' "$T/o" | grep -q '构建'; ok "欢迎语混进探测输出仍解析对" $?
 
 # 1b. 真探测脚本在本机跑一遍要解析得出（替身都自己吐标记行，测不到脚本本身；负向核对：脚本不打 FACPROBE1 就红）
-python3 -c "import sys,subprocess; sys.path.insert(0,'$H/scripts'); import places; o=subprocess.run(['sh','-c',places.remote_cmd(places.PROBE_SH)],capture_output=True,text=True,timeout=30).stdout; sys.exit(0 if places.parse_probe(o) else 1)"; ok "真探测脚本本机跑一遍解析得出" $?
+PATH="$PB:$PATH" python3 -c "import sys,subprocess; sys.path.insert(0,'$H/scripts'); import places; o=subprocess.run(['sh','-c',places.remote_cmd(places.PROBE_SH)],capture_output=True,text=True,timeout=30).stdout; sys.exit(0 if places.parse_probe(o) else 1)"; ok "真探测脚本本机跑一遍解析得出" $?
+
+# 1c. 本机网络探测也走 curl，自检用假 curl 不联网（负向核对：走 urllib 真联网时 CURL_LOG 是空的，这条红）
+: > "$CURL_LOG"; PL --now >/dev/null 2>&1; grep -q curl "$CURL_LOG"; ok "本机网络探测走 curl，自检不联网" $?
 
 # 2. 只有欢迎语：判连不上
 rm -rf "$HOME/.config/factory/probe"; FAKE_MODE=motd-only PL --now > "$T/o" 2>&1; grep '^ph1' "$T/o" | grep -q 连不上; ok "只有欢迎语判连不上" $?
