@@ -145,13 +145,17 @@ mainci() { [ "$(forge)" = github ] || { echo unknown; return; }
 reposet() { (cd "$ROOT" && gh api 'repos/{owner}/{repo}' 2>/dev/null) | python3 -c 'import json,sys
 try: print(json.dumps(json.load(sys.stdin).get(sys.argv[1])))
 except Exception: pass' "$1" 2>/dev/null | grep .; }
-# 等 CI 有结论：cirow <目录> <分支> <提交>，输出“运行号 状态 结论”，没等到是空的。配了 FAC_CI_WORKFLOW 就手动触发
-cirow() { local i row=""; [ -n "${FAC_CI_WORKFLOW:-}" ] && (cd "$1" && gh workflow run "$FAC_CI_WORKFLOW" --ref "$2" >/dev/null)
+# 触发 CI：配了 FAC_CI_WORKFLOW（工作流只认手动触发）就发一次 workflow run，分支先推上去。cifire <目录> <分支>。触发不了不在这儿报，等的那一步等不到会说
+cifire() { [ -z "${FAC_CI_WORKFLOW:-}" ] || (cd "$1" && gh workflow run "$FAC_CI_WORKFLOW" --ref "$2" >/dev/null); return 0; }
+# 等 CI 有结论：ciwait <目录> <分支> <提交>，输出“运行号 状态 结论”，没等到是空的
+ciwait() { local i row=""
   for i in $(seq 1 ${FAC_CI_MIN:-30}); do
     sleep 60
     row=$(cd "$1" && gh run list --branch "$2" -L 10 --json databaseId,headSha,status,conclusion -q ".[] | select(.headSha==\"$3\" and .conclusion!=\"cancelled\") | (.databaseId|tostring)+\" \"+.status+\" \"+(.conclusion//\"\")" 2>/dev/null | head -1)
     case "$row" in *" completed "*) break;; esac
   done; echo "$row"; }
+# 等一趟 CI：触发、等结论。单件用。批次分着调（bstart 触发、bdone 等）：一轮先全触发再一条条等，不然推一条等一条
+cirow() { cifire "$1" "$2"; ciwait "$1" "$2" "$3"; }
 # 全新检出里跑一遍 FAC_CHECK（没有 CI 的仓库的全量检查）：gate_ok <提交> <日志名>。过了 0，没过 1，日志在 $FD/gate-<日志名>.log
 gate_ok() { local g="$ROOT/_tmp/wt-gate-$$-$2" rc=0; git -C "$ROOT" worktree add -q --detach "$g" "$1" >/dev/null 2>&1 || return 2
   (cd "$g" && bash -euo pipefail -c "$FAC_CHECK") > "$FD/gate-$2.log" 2>&1; rc=$?; git -C "$ROOT" worktree remove --force "$g"; return $rc; }
@@ -661,16 +665,16 @@ land)
         bb="$FD/pr-batch-$$.md"; { for ((p=1;p<=m;p++)); do printf '## %s\n\n' "$(sed -n 1p "${BM[KJ[KI[p]]]}")"; awk 'NR==1||NR==2&&!NF{next} 1' "${BM[KJ[KI[p]]]}"; echo; done
           [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bb"; }
       bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"; btext
-      # 一趟 CI 分两步，二分时一轮先把几条前缀都推上去、再一起等。<前几件>：整批是空的，查元凶的前缀是数字（分支后缀 -k<前几件>）。
-      # bstart <提交> <前几件>：GitHub 上推一条分支（触发一次 CI），跑一趟记一趟；没接代码平台的在这儿就把 FAC_CHECK 跑了，结论记进 RS。
+      # 一趟 CI 分两步：bstart 推上去就开跑，bdone 只收结论。二分时一轮先把几条前缀都推上去、都开跑，再一起等。<前几件>：整批是空的，查元凶的前缀是数字（分支后缀 -k<前几件>）。
+      # bstart <提交> <前几件>：GitHub 上推一条分支（配了 FAC_CI_WORKFLOW 的工作流要推完再手动触发一次），跑一趟记一趟；没接代码平台的在这儿就把 FAC_CHECK 跑了，结论记进 RS。
       # bdone <前几件> <提交>：这一趟的结论，过了 0；没过把失败处打出来，1
-      bstart() { local sfx="${2:+-k$2}"; runs=$((runs+1)); if [ "$(forge)" = github ]; then git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname$sfx" || die "推送失败"
+      bstart() { local sfx="${2:+-k$2}"; runs=$((runs+1)); if [ "$(forge)" = github ]; then git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname$sfx" || die "推送失败"; cifire "$ROOT" "$bname$sfx"
         else RS[${2:-0}]=$(gate_ok "$1" "batch$sfx" >/dev/null 2>&1; echo $?); [ "${RS[${2:-0}]}" = 0 ] || tail -30 "$FD/gate-batch$sfx.log" >&2; fi; }
-      bdone() { local row sfx="${1:+-k$1}"; [ "$(forge)" = github ] || return "${RS[${1:-0}]}"; row="$(cirow "$ROOT" "$bname$sfx" "$2")"
+      bdone() { local row sfx="${1:+-k$1}"; [ "$(forge)" = github ] || return "${RS[${1:-0}]}"; row="$(ciwait "$ROOT" "$bname$sfx" "$2")"
         case "$row" in *" completed success") return 0;; *" completed "*) (cd "$ROOT" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40) >&2; return 1;; *) echo "CI：${row:-没找到这个提交的运行}" >&2; return 1;; esac; }
       bci() { bstart "$1" "" && bdone "" "$1"; }   # 整批（剔过以后剩下的那批）跑一趟 CI
       # 整批红了找元凶：前 k 件的前缀红不红，二分找最早红的那个前缀，它最后一件就是。GitHub 上一轮同时推几条前缀分支并行跑
-      # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。推一条等一条就成了串行：一轮先推完，再一条条等。
+      # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。推一条等一条就成了串行：一轮先都推上去、触发完，再一条条等。
       # 查过的前缀记在 ks 里，完了好删分支
       culprit() { local lo=1 hi=$1 per k q r g s; per=1; [ "$(forge)" = github ] && per=${FAC_BATCH_BISECT:-8}; ks=""; unset CH
         while [ "$lo" -lt "$hi" ]; do
