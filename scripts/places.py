@@ -37,7 +37,17 @@ if [ "$os" = macos ]; then
 else
   cpu=$(nproc 2>/dev/null || echo 0); memtot=$(awk '/MemTotal/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
 fi
-memfree=$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
+if [ "$os" = macos ]; then
+  psize=$(sysctl -n vm.pagesize 2>/dev/null || sysctl -n hw.pagesize 2>/dev/null || echo 4096)
+  freep=$(vm_stat 2>/dev/null | awk '/^Pages free:/{gsub(/\./,"",$3); print $3+0}')
+  inact=$(vm_stat 2>/dev/null | awk '/^Pages inactive:/{gsub(/\./,"",$3); print $3+0}')
+  case "$psize" in ''|*[!0-9]*) psize=4096;; esac
+  case "$freep" in ''|*[!0-9]*) freep=0;; esac
+  case "$inact" in ''|*[!0-9]*) inact=0;; esac
+  memfree=$(( (freep+inact)*psize/1073741824 ))
+else
+  memfree=$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
+fi
 diskfree=$(df -k "$HOME" 2>/dev/null | awk 'NR==2{printf "%d", $4/1048576}' || echo 0)
 steal=0
 if [ -r /proc/stat ]; then
@@ -190,14 +200,36 @@ def local_facts():
     """本机探测：同一套键，直接跑不出网探测的本地版（net 照探）。"""
     import shutil
     facts = {"os": "macos" if sys.platform == "darwin" else "linux", "arch": os.uname().machine}
-    try:
-        facts["cpu"] = str(os.cpu_count() or 0)
-        with open("/proc/meminfo") as f:
-            mi = f.read()
-        facts["memtot"] = str(int(int(re.search(r"MemTotal:\s+(\d+)", mi).group(1)) / 1048576))
-        facts["memfree"] = str(int(int(re.search(r"MemAvailable:\s+(\d+)", mi).group(1)) / 1048576))
-    except (OSError, AttributeError):
-        facts.setdefault("memtot", "0"); facts.setdefault("memfree", "0")
+    facts["cpu"] = str(os.cpu_count() or 0)
+
+    def cmd_out(args):
+        try:
+            return subprocess.run(args, capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    if sys.platform == "darwin":
+        try:
+            c = cmd_out(["sysctl", "-n", "hw.ncpu"])
+            if c:
+                facts["cpu"] = str(int(float(c)))
+            membytes = int(float(cmd_out(["sysctl", "-n", "hw.memsize"]) or "0"))
+            facts["memtot"] = str(membytes // 1073741824)
+            psize = int(float(cmd_out(["sysctl", "-n", "vm.pagesize"]) or cmd_out(["sysctl", "-n", "hw.pagesize"]) or "4096"))
+            vm = cmd_out(["vm_stat"])
+            freep = int(re.search(r"Pages free:\s+(\d+)", vm).group(1)) if re.search(r"Pages free:\s+(\d+)", vm) else 0
+            inact = int(re.search(r"Pages inactive:\s+(\d+)", vm).group(1)) if re.search(r"Pages inactive:\s+(\d+)", vm) else 0
+            facts["memfree"] = str((freep + inact) * psize // 1073741824)
+        except (ValueError, AttributeError):
+            facts.setdefault("memtot", "0"); facts.setdefault("memfree", "0")
+    else:
+        try:
+            with open("/proc/meminfo") as f:
+                mi = f.read()
+            facts["memtot"] = str(int(int(re.search(r"MemTotal:\s+(\d+)", mi).group(1)) / 1048576))
+            facts["memfree"] = str(int(int(re.search(r"MemAvailable:\s+(\d+)", mi).group(1)) / 1048576))
+        except (OSError, AttributeError):
+            facts.setdefault("memtot", "0"); facts.setdefault("memfree", "0")
     try:
         st = os.statvfs(os.path.expanduser("~"))
         facts["diskfree"] = str(int(st.f_bavail * st.f_frsize / 1073741824))

@@ -370,14 +370,16 @@ printf '%s' "$b64" | base64 -d > "$R/script" 2>/dev/null || exit 12
 mkdir -p "$R/bin" "$R/proc" "$R/home"
 memtot="${PMEMTOT:-16}"; memfree="${PMEMFREE:-8}"
 printf 'MemTotal:       %s kB\nMemAvailable:   %s kB\n' "$((memtot*1048576))" "$((memfree*1048576))" > "$R/meminfo"
-cp "$R/meminfo" "$R/proc/meminfo"
-echo 'cpu  100 0 100 800 0 0 0 0 0 0' > "$R/proc/stat"
-echo "${PLOAD1:-0.50} 0.40 0.30 1/100 123" > "$R/proc/loadavg"
+case "${POS:-linux}" in macos|Darwin) : ;; *)
+  cp "$R/meminfo" "$R/proc/meminfo"
+  echo 'cpu  100 0 100 800 0 0 0 0 0 0' > "$R/proc/stat"
+  echo "${PLOAD1:-0.50} 0.40 0.30 1/100 123" > "$R/proc/loadavg";;
+esac
 awkp="$(command -v awk)"; cat > "$R/bin/awk" <<EOF
 #!/bin/sh
 case "\${2:-}" in
-/proc/meminfo) exec "$awkp" "\$1" "$R/meminfo";;
-/proc/loadavg) exec "$awkp" "\$1" "$R/proc/loadavg";;
+/proc/meminfo) case "${POS:-linux}" in macos|Darwin) exec "$awkp" "\$@";; *) exec "$awkp" "\$1" "$R/meminfo";; esac;;
+/proc/loadavg) case "${POS:-linux}" in macos|Darwin) exec "$awkp" "\$@";; *) exec "$awkp" "\$1" "$R/proc/loadavg";; esac;;
 esac
 exec "$awkp" "\$@"
 EOF
@@ -553,6 +555,30 @@ grep '^pslow' "$T/o" | grep -q '出不了网' && ! grep '^pslow' "$T/o" | grep -
 
 # 6. 远程有 claude 报要核对
 rm -rf "$HOME/.config/factory/probe"; PCLAUDE=yes PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q 要核对; ok "远程有 claude 报要核对" $?
+
+# 6b. macOS 远程用 sysctl/vm_stat 取内存：假 uname/sysctl + 藏起 /proc（负向核对：还读 /proc/meminfo 时 memfree=0，这条红）
+mkprobe 'pmac host fh'
+POS=Darwin PCPU=8 PMEMTOT=16 PMEMFREE=6 PL --now > "$T/o" 2>&1
+grep '^pmac' "$T/o" | grep -q '8/16G' && grep '^pmac' "$T/o" | grep -q '构建:node' && ! grep '^pmac' "$T/o" | grep -q '空闲内存不够'; ok "macOS 远程内存走 sysctl/vm_stat，不读 /proc" $?
+
+# 6c. Mac 当主控机也取得到内存（负向核对：local_facts 只读 /proc 时总数/空闲对不上，这条红）
+MB="$T/macbin"; mkdir -p "$MB"
+cat > "$MB/sysctl" <<'E'
+#!/bin/sh
+case "${2:-}" in
+hw.ncpu) echo 8;;
+hw.memsize) echo 17179869184;;
+vm.pagesize) echo 4096;;
+esac
+E
+cat > "$MB/vm_stat" <<'E'
+#!/bin/sh
+echo 'Mach Virtual Memory Statistics: (page size of 4096 bytes)'
+echo 'Pages free:                             1572864.'
+echo 'Pages inactive:                             0.'
+E
+chmod +x "$MB/sysctl" "$MB/vm_stat"
+PATH="$MB:$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; sys.platform="darwin"; f=places.local_facts(); sys.exit(0 if (f.get("cpu"),f.get("memtot"),f.get("memfree")) == ("8","16","6") else 1)'; ok "Mac 当主控机也用 sysctl/vm_stat 取内存" $?
 
 # 7. 旧 hosts、cloud-slots 被认出
 rm -f "$HOME/.config/factory/places"; printf 'oldh1\n' > "$HOME/.config/factory/hosts"; printf 'slot1\n' > "$HOME/.config/factory/cloud-slots"; rm -rf "$HOME/.config/factory/probe"
