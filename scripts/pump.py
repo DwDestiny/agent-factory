@@ -52,7 +52,7 @@ def load_state(root):
             st = json.load(f)
     except (OSError, ValueError):
         st = {}
-    for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {}), ("dispatched", {})):
+    for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {})):
         st.setdefault(key, default)
     return st
 
@@ -647,7 +647,6 @@ def dispatch(root, st):
         if not ok:
             blockers.append("{} 放不下：{}".format(job, why))
             continue
-        st["dispatched"][job] = time.time()
         if launch(root, job, spec, st, dispatch.children):
             dequeue(root, job)
             inflight.add(job)
@@ -715,8 +714,9 @@ def pump(root, minutes=0, poll=None):
     for x in leases:
         job = x.get("job")
         if job and job not in st["inflight"]:
+            old_brief = os.path.join(root, "_tmp", "factory", job, "brief.md")
             st["inflight"][job] = {"pid": x.get("pid", 0), "proc_start": x.get("proc_start", ""), "engine": x.get("engine", ""), "role": x.get("role", ""),
-                                   "started": x.get("ts", time.time()), "worktree": "", "recovered": True, "log_offset": 0, "brief_hash": ""}
+                                   "started": x.get("ts", time.time()), "worktree": "", "recovered": True, "log_offset": 0, "brief_hash": brief_hash(read_text(old_brief))}
     save_state(root, st)
     started = time.time()
     poll = float(os.environ.get("FAC_PUMP_POLL", poll or 60))

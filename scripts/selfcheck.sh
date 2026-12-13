@@ -49,7 +49,7 @@ sys.exit(1 if lines else 0)
 PY
 ok "自检只按记下的进程号收尾" $?
 grep -q 'poll or 60' "$H/scripts/pump.py" && grep -q 'min(poll, 60)' "$H/scripts/pump.py"; ok "泵兜底节拍是六十秒" $?
-! grep -qE 'place_fails|have' "$H/scripts/pump.py"; ok "泵里没有死代码字段" $?
+! grep -qE 'place_fails|have|dispatched' "$H/scripts/pump.py"; ok "泵里没有死代码字段" $?
 
 echo "== 闸门"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -1034,7 +1034,7 @@ dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); prin
 mkdir -p _tmp/factory/pf2/out-zcode .factory/pump
 printf '角色：作者\n引擎：zcode\n资源：cpu=99 mem=1\n# 任务\n' > _tmp/factory/pf2/brief.md
 printf '3' > _tmp/factory/pf2/out-zcode/rc; printf '报告\n' > _tmp/factory/pf2/out-zcode/stdout.txt
-python3 -c 'import json,time,sys; json.dump({"inflight":{"pf2":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
+python3 -c 'import json,time,sys; json.dump({"inflight":{"pf2":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
 waitfor '[ -f .factory/queue/pf2/brief.md ]'; a=$?
 sleep 3; stop_pump
@@ -1073,7 +1073,7 @@ dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); prin
 mkdir -p _tmp/factory/pq/out-zcode .factory/pump
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > _tmp/factory/pq/brief.md
 printf '0' > _tmp/factory/pq/out-zcode/rc; : > _tmp/factory/pq/out-zcode/quota-exhausted.txt
-python3 -c 'import json,time,sys; json.dump({"inflight":{"pq":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
+python3 -c 'import json,time,sys; json.dump({"inflight":{"pq":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 tail -1 "$T/pump.out" | grep -q '^叫醒：额度尽'; b=$?
@@ -1173,7 +1173,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap
 dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')
 mkdir -p _tmp/factory/preset/out-zcode .factory/pump
 printf '0' > _tmp/factory/preset/out-zcode/rc; printf '报告\n' > _tmp/factory/preset/out-zcode/stdout.txt
-python3 -c 'import json,time,sys; json.dump({"inflight":{"preset":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()-0.2}},"env_retries":{"preset":1},"verdicts":{},"rounds":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
+python3 -c 'import json,time,sys; json.dump({"inflight":{"preset":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()-0.2}},"env_retries":{"preset":1},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if "preset" not in json.load(open(".factory/pump/state.json")).get("env_retries",{}) else 1)'; b=$?
@@ -1186,7 +1186,7 @@ mkdir -p _tmp/factory/pre/out-zcode .factory/pump .factory/queue
 printf '0' > _tmp/factory/pre/out-zcode/rc; printf '报告\n' > _tmp/factory/pre/out-zcode/stdout.txt
 printf '1	pre
 ' > .factory/queue/ready.tsv
-python3 -c 'import json,time,sys; json.dump({"inflight":{"pre":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()-0.2}},"env_retries":{},"verdicts":{"pre":{"验收":"YES"}},"rounds":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
+python3 -c 'import json,time,sys; json.dump({"inflight":{"pre":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()-0.2}},"env_retries":{},"verdicts":{"pre":{"验收":"YES"}},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 ! grep -q '	pre' .factory/queue/ready.tsv 2>/dev/null; b=$?
@@ -1199,7 +1199,7 @@ dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); prin
 mkdir -p _tmp/factory/stale-审查/out-devin .factory/pump .factory/queue
 printf '0' > _tmp/factory/stale-审查/out-devin/rc; printf '报告\n结论：YES\n' > _tmp/factory/stale-审查/out-devin/stdout.txt
 touch_rel -20 _tmp/factory/stale-审查/out-devin/rc
-python3 -c 'import json,time,sys; json.dump({"inflight":{"stale-审查":{"pid":int(sys.argv[1]),"engine":"devin","role":"审查","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
+python3 -c 'import json,time,sys; json.dump({"inflight":{"stale-审查":{"pid":int(sys.argv[1]),"engine":"devin","role":"审查","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 FAC_PUMP_STUCK_S=5 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
 sleep 3; stop_pump
 [ ! -e .factory/queue/ready.tsv ] && ! grep -q '双 YES' "$T/pump.out"; a=$?
