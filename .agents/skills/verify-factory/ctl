@@ -18,8 +18,10 @@ setup)
   git config --global commit.gpgsign false
   git config --global init.defaultBranch main
   git init -q --bare "$w/origin.git"
-  git clone -q "$w/origin.git" "$w/project" 2>/dev/null || true
+  git clone -q "$w/origin.git" "$w/project" 2>/dev/null || { echo "夹具 clone 失败，停下：$w/project" >&2; exit 1; }
   cd "$w/project"
+  gd="$(git rev-parse --git-dir 2>/dev/null || true)"
+  case "$gd" in .git|"$w/project/.git") ;; *) echo "夹具 git 目录不对，停下：$gd" >&2; exit 1;; esac
   git symbolic-ref HEAD refs/heads/main
   echo seed > seed.txt; printf '_tmp/\n' > .gitignore
   git add seed.txt .gitignore; git commit -qm seed; git push -q origin HEAD:main; git fetch -q origin
@@ -38,6 +40,7 @@ fi
 F
     chmod +x "$w/home/.config/factory/engines/$eng"; done
   cat > "$v/env" <<EON
+FACTORY_ROOT='$root'
 VF='$v'
 VF_HOME='$w/home'
 VF_PROJECT='$w/project'
