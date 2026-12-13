@@ -943,7 +943,7 @@ cat > "$EN/zcode" <<'E'
 out="$3"; job=$(basename "$(dirname "$out")")
 rc=0; say=""
 case "$job" in
-  *slow*) sleep 6 ;;
+  *slow*) sleep 10 ;;
   *) sleep 0.2 ;;
 esac
 case "$job" in
@@ -965,7 +965,7 @@ deadpit() { python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(
 # 20. 新入队：有空位的派（pa 起活、出队）；没空位的留队（pc 要 99 核）；依赖没满足的留队（pb 依赖不存在的 pz）
 qjob pa 作者 zcode 0.5 ""; qjob pb 作者 zcode 0.5 "依赖：pz"; qjob pc 作者 zcode 99 ""
 start_pump
-waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "pa-zcode"'; a=$?
+waitfor 'grep -q "派：pa" "$T/pump.out" 2>/dev/null'; a=$?
 sleep 2; stop_pump
 [ $a = 0 ] && [ ! -f .factory/queue/pa/brief.md ] && [ -f .factory/queue/pb/brief.md ] && [ -f .factory/queue/pc/brief.md ]; ok "泵矩阵·新入队：有空位派、没空位留队、依赖没满足留队" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
@@ -1032,12 +1032,12 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pf2
 qjob ps-slow 作者 zcode 0.5 ""
 start_pump
 waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "ps-slow-zcode"'; a=$?
-stop_pump
+cp "$T/pump.out" "$T/pump1.out"; stop_pump
 qjob ps-slow 作者 zcode 0.5 ""   # 任务书又回到队列（比如主管重放、或崩在出队前）
 start_pump; sleep 3
-n2=$(pgrep -f "run zcode ps-slow" | wc -l | tr -d ' ')
-stop_pump; pkill -f "run zcode ps-slow" 2>/dev/null || :
-[ $a = 0 ] && [ "$n2" = 1 ]; ok "泵矩阵·被杀重起：还在跑的不重复起（三个状态列同一规矩）" $?
+n2=$(grep -c '派：ps-slow' "$T/pump.out" 2>/dev/null); n2=${n2:-0}
+stop_pump; pkill -f "fac run zcode ps-slow" 2>/dev/null || :
+[ $a = 0 ] && [ "$n2" = 0 ]; ok "泵矩阵·被杀重起：还在跑的不重复起（三个状态列同一规矩）" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 28. 待合并攒到 3 件：退出叫醒"该合一批"
