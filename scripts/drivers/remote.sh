@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 远程打工机驱动。契约（fac run ↔ 七个动作）：
 # 输入只用环境变量：FAC_PLACE_CONN/FAC_HOST=ssh 名；FAC_JOB、FAC_ENGINE、FAC_ROLE、FAC_WORKTREE、FAC_BRIEF、FAC_OUT、FAC_TMO、FAC_BASE、FAC_PROJECT_ROOT、FAC_NOTE_DIR、FAC_ENGINE_SCRIPT。
-# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径。
+# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；脚本里引用（绝对路径和 $HOME 两种写法）的主控机文件，所在目录整个拷进 kit/refsN 并把引用改写过去。
 # 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。
 set -u
 act="${1:?动作}"; shift || :
@@ -45,9 +45,46 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
   kittmp="$(mktemp -d)"
   cp -r "$EPDIR/." "$kittmp/" 2>/dev/null || cp "$EP" "$kittmp/"
   python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" <<'PYREW'
-import os,sys
+import os,sys,re,shutil
 src,dst=sys.argv[1],sys.argv[2]
-for dp,ds,fs in os.walk(sys.argv[3]):
+kitdir=sys.argv[3]
+home=os.path.expanduser("~")
+sysdirs=re.compile(r'^/(usr|bin|sbin|etc|lib|lib64|dev|proc|sys|var|tmp|opt|System|Library)(/|$)')
+tok=re.compile(r"(\$\{?HOME\}?/[^\s"'`<>,;:|)]+|/[^\s"'`<>,;:|)]+)")
+refd={}
+def scan(x):
+    out=[]
+    for m in tok.finditer(x):
+        w=m.group(0)
+        real=re.sub(r'^\$\{?HOME\}?',home,w)
+        if w.startswith('/') and sysdirs.match(w): continue
+        out.append((w,real))
+    return out
+# 找出脚本里引用的、主控机上存在的文件（绝对路径和 $HOME 两种写法）：所在目录整个拷进 kit/refsN，引用改写成远程 kit 路径；新拷进来的也扫，至多 5 轮
+for rnd in range(5):
+    new=0
+    for dp,ds,fs in os.walk(kitdir):
+        for fn in fs:
+            p=os.path.join(dp,fn)
+            try: x=open(p,encoding="utf-8").read()
+            except (UnicodeDecodeError,OSError): continue
+            changed=False
+            for w,real in sorted(scan(x),key=lambda r:-len(r[0])):   # 长的先替，免得短引用先把长引用啃坏
+                if not os.path.isfile(real): continue
+                rp=os.path.realpath(real)
+                if rp.startswith(os.path.realpath(kitdir)+os.sep): continue   # 已在 kit 里
+                if rp.startswith(os.path.realpath(src)+os.sep): continue      # 引擎目录里的，EPDIR 改写管
+                sd=os.path.dirname(rp)
+                if sd not in refd:
+                    sub="refs%d"%len(refd)
+                    try: shutil.copytree(sd,os.path.join(kitdir,sub))
+                    except OSError: continue
+                    refd[sd]=sub; new+=1
+                rel=os.path.relpath(rp,sd)
+                x=x.replace(w,"%s/%s/%s"%(dst,refd[sd],rel)); changed=True
+            if changed: open(p,"w",encoding="utf-8").write(x)
+    if not new: break
+for dp,ds,fs in os.walk(kitdir):
     for f in fs:
         p=os.path.join(dp,f)
         try:
