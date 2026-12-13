@@ -78,11 +78,11 @@ FAKE_RC=3 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; has "$(cat "$T/o")
 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "失败的那轮不占名额" $?
 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 复审闸; ok "第三轮审查拦住" $?
 FAC_EXTRA_REVIEW=试 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1 && grep -q 复审超轮 _tmp/factory/bypass.tsv; ok "写了理由能放行并留记录" $?
-nb=$(wc -l < _tmp/factory/bypass.tsv); FAC_NEW_SCOPE=加了导出 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 没改过东西; a=$?
+nb=$(wc -l < _tmp/factory/bypass.tsv | tr -d " "); FAC_NEW_SCOPE=加了导出 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 没改过东西; a=$?
 echo two >> "$X/x"; git -C "$X" commit -qam 导出; FAC_NEW_SCOPE=加了导出 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; b=$?; grep -q '这轮范围变了' _tmp/factory/j1/brief.md; c=$?
 FAC_NEW_SCOPE=加了导出 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 已经说过; d=$?
 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; e=$?; bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 复审闸; g=$?
-[ "${a}${b}${c}${d}${e}${g}" = 000000 ] && [ "$(wc -l < _tmp/factory/bypass.tsv)" = "$nb" ] && bash "$F" health 2>/dev/null | grep -q 范围变了; ok "范围变了从第一轮重算，不算绕闸；没改东西、同一个说法再用都拦（${a}${b}${c}${d}${e}${g}）" $?
+[ "${a}${b}${c}${d}${e}${g}" = 000000 ] && [ "$(wc -l < _tmp/factory/bypass.tsv | tr -d " ")" = "$nb" ] && bash "$F" health 2>/dev/null | grep -q 范围变了; ok "范围变了从第一轮重算，不算绕闸；没改东西、同一个说法再用都拦（${a}${b}${c}${d}${e}${g}）" $?
 grep -q '上次审到的提交：[0-9a-f]\{40\}' _tmp/factory/j1/brief.md; a=$?; echo three >> "$X/x"; git -C "$X" commit -qam 又加; FAC_NEW_SCOPE=又加了打印 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; b=$?
 [ "$a$b" = 00 ] && grep -q 范围又变了 _tmp/factory/bypass.tsv; ok "任务书写上次审到哪个提交；同一分支再说范围变了，记一笔绕闸" $?
 # 范围变了一节只留最新一份，别的字（时限那行）不动（负向核对：去掉追加前的去重，这里攒成 2 节，红）
@@ -728,7 +728,7 @@ printf 'a\nb\n' | while read x; do
   PATH="$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; places.rsh_devin_box("devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", places.PROBE_SH)' >/dev/null 2>&1
   echo x >> "$T/loopcount"
 done
-[ "$(wc -l < "$T/loopcount")" = 2 ]; ok "script 不偷吃调用方 stdin" $?
+[ "$(wc -l < "$T/loopcount" | tr -d " ")" = 2 ]; ok "script 不偷吃调用方 stdin" $?
 
 # 9b. 本机有 claude 不报要核对，非本机才报（替身 claude 在 PATH 上，本机 cli 探测拿得到）
 mkprobe 'pc1 host fh'
@@ -841,7 +841,7 @@ rm package.json
 # 13. 旧远程驱动只给退出码：out/rc 在、cost.jsonl 恰好一行、host 是这个场所；租约释放（负向核对：主体不补写就红）
 printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/cost.jsonl
 DRIVER_RC=7 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode sq1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
-outd="_tmp/factory/sq1/out-zcode"; [ "$a" = 7 ] && [ "$(cat "$outd/rc" 2>/dev/null)" = 7 ] && [ "$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null)" = 1 ] && grep -q '"host":"fh"' _tmp/factory/cost.jsonl && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; ok "只返回退出码的旧驱动也由主体落 rc/cost，host 对，租约释放" $?
+outd="_tmp/factory/sq1/out-zcode"; [ "$a" = 7 ] && [ "$(cat "$outd/rc" 2>/dev/null)" = 7 ] && [ "$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null | tr -d " ")" = 1 ] && grep -q '"host":"fh"' _tmp/factory/cost.jsonl && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; ok "只返回退出码的旧驱动也由主体落 rc/cost，host 对，租约释放" $?
 
 # 14. 同时起 5 个 fac run，假场所只够 1 件：任一时刻恰好 1 件落在它上面（负向核对：登记不放在同一把锁里会超过 1，红）
 printf 'sleep 8; rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; : > "$T/driver-start"
@@ -996,7 +996,7 @@ mklease 本机 local '' busy zcode worker 99 1 $$
 mklease ra host ra reg zcode worker 0.1 0.1 $$
 mkdir -p _tmp/factory/reg; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/reg/brief.md
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=3 bash "$F" run zcode reg "$SP" 60 审查 > "$T/o" 2>&1; a=$?
-[ "$a" = 0 ] && grep -qx '场所：rb（host）' _tmp/factory/reg/out-zcode/placement.txt && [ -f "$CF/leases/ra__schedproj__reg-zcode" ] && [ "$(leases | wc -w)" = 2 ]; ok "登记失败（同键登记文件还在）接着试下一个场所，不空等；活着的那条登记没被盖（${a}）" $?
+[ "$a" = 0 ] && grep -qx '场所：rb（host）' _tmp/factory/reg/out-zcode/placement.txt && [ -f "$CF/leases/ra__schedproj__reg-zcode" ] && [ "$(leases | wc -w | tr -d " ")" = 2 ]; ok "登记失败（同键登记文件还在）接着试下一个场所，不空等；活着的那条登记没被盖（${a}）" $?
 
 # 25. 云端位的登记带 pid 文件、属主已不在：远端结束了就释放，不误标失联；远端还在才标失联保留。
 #     linux 的 script 要 -e 才带回真退出码，macOS 自带的本来就带回；两种参数形状各走一遍
