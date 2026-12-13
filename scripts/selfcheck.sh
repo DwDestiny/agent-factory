@@ -1083,7 +1083,14 @@ qjob ph3 工人 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; e=$?
 grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '角色写错' "$T/pump.out" && ! grep -q '修好机器' "$T/pump.out"; f=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "泵·头部/角色/引擎写错：叫醒说哪行，不当作环境失败" $?
+rm -rf .factory/queue .factory/pump
+mkdir -p .factory/queue/ph0; printf '引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/ph0/brief.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; g=$?
+grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '缺 角色：行' "$T/pump.out" && ! grep -q '修好机器' "$T/pump.out"; h=$?
+mkdir -p .factory/queue/phok; printf '角色：审查\n资源：cpu=0.5 mem=1。\n# 任务\n' > .factory/queue/phok/brief.md
+PYTHONPATH="$H/scripts" python3 -c 'import pump,sys; sys.exit(0 if not pump.parse_brief(".factory/queue/phok/brief.md")["errors"] else 1)'; i=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ]; ok "泵·头部/角色/引擎写错：叫醒说哪行，不当作环境失败" $?
 rm -rf .factory/queue .factory/pump
 
 # 32. 依赖名写错：马上叫醒写明哪件哪行，不永远留队
@@ -1109,8 +1116,14 @@ qjob phuge 作者 zcode 99 ""
 FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：队列派不动' "$T/pump.out" && grep -q 'phuge' "$T/pump.out" && grep -q '放不下' "$T/pump.out"; b=$?
-[ $a = 0 ] && [ $b = 0 ]; ok "泵·永远派不出去到时限叫醒写明活名和原因" $?
-rm -rf .factory/queue .factory/pump
+git branch factory/pwt >/dev/null 2>&1; git worktree add "$T/occupied-pwt" factory/pwt >/dev/null 2>&1
+qjob pwt 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; c=$?
+grep -q '^叫醒：工作树建不出' "$T/pump.out" && grep -q 'pwt' "$T/pump.out"; d=$?
+git worktree remove --force "$T/occupied-pwt" >/dev/null 2>&1; git branch -qD factory/pwt >/dev/null 2>&1
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok "泵·永远派不出去到时限叫醒写明活名和原因" $?
+rm -rf .factory/queue .factory/pump _tmp/wt-pwt
 
 # 35. 同名同内容入队两次：在跑时不重派，做完也不跑第二遍
 qjob pdup-medium 作者 zcode 0.5 ""

@@ -139,7 +139,8 @@ def parse_brief(path):
             out["errors"].append("第 {} 行优先写错：{}（要 0-9 一位数）".format(no, val))
     if "资源" in seen:
         no, val = seen["资源"]
-        if not (re.search(r"(?:^|\s)cpu=\d+(?:\.\d+)?(?:\s|$)", val) and re.search(r"(?:^|\s)mem=\d+(?:\.\d+)?(?:\s|$)", val)):
+        rval = val.split("。", 1)[0]
+        if not (re.search(r"(?:^|\s)cpu=\d+(?:\.\d+)?(?:\s|$)", rval) and re.search(r"(?:^|\s)mem=\d+(?:\.\d+)?(?:\s|$)", rval)):
             out["errors"].append("第 {} 行资源写错：{}（要有 cpu=<核> mem=<GB>）".format(no, val))
     return out
 
@@ -228,7 +229,7 @@ def pick_engine(root, role, not_engine=""):
 def make_worktree(root, job):
     """作者活开工树：照 fac wt 从远端主线开分支。已有就直接用（返工/续派）。"""
     w = os.path.join(root, "_tmp", "wt-" + job)
-    if os.path.isdir(w):
+    if os.path.exists(os.path.join(w, ".git")):
         return w, ""
     base = os.environ.get("FAC_BASE", "main")
     br = "factory/" + job
@@ -236,7 +237,7 @@ def make_worktree(root, job):
     p = subprocess.run(["git", "-C", root, "worktree", "add", "-q", "-b", br, w, "origin/" + base], capture_output=True, text=True, timeout=120)
     if p.returncode != 0:
         p = subprocess.run(["git", "-C", root, "worktree", "add", "-q", w, br], capture_output=True, text=True, timeout=120)
-    if os.path.isdir(w):
+    if os.path.exists(os.path.join(w, ".git")):
         return w, ""
     return "", " ".join((p.stderr or p.stdout or "").split())[:300]
 
@@ -406,7 +407,7 @@ def launch(root, job, spec, st, children):
     thing = thing_of(job)
     if role in JUDGE_ROLES and thing != job:
         wt = os.path.join(root, "_tmp", "wt-" + thing)
-        if not os.path.isdir(wt):
+        if not os.path.exists(os.path.join(wt, ".git")):
             wt, err = make_worktree(root, thing)
         else:
             err = ""
