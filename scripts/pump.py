@@ -54,7 +54,6 @@ def load_state(root):
         st = {}
     for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {}), ("dispatched", {})):
         st.setdefault(key, default)
-    st.pop("place_fails", None)   # 旧版留下的死状态
     return st
 
 
