@@ -229,7 +229,8 @@ cloud)
   [ "${1:-}" = run ] && { goal_gate 作者 "${2:-}"; design_gate 作者 "${2:-}"; }
   [ -f "$CFG/ext/cloud.sh" ] || die "没配云端工人（$CFG/ext/cloud.sh）"; . "$CFG/ext/cloud.sh" ;;
 resources)
-  # 开局资源探测：只查有没有、够不够，不打印凭据和账号
+  # 开局资源探测：只查有没有、够不够，不打印凭据和账号。场所盘点（登记、探测、规则、授权）的接法细节：scripts/places/README.md
+  case "${1:-}" in --now|--fresh) exec python3 "$HERE/places.py" "$@";; --grant) shift; exec python3 "$HERE/places.py" --grant "$@";; esac
   ok() { printf '  %-22s %s\n' "$1" "$2"; }
   echo "== 机器"
   read -r _mt _ma <<<"$(mem_gb)"
@@ -238,10 +239,8 @@ resources)
   ok 磁盘 "$(df -h "$ROOT" | awk 'NR==2{print $4" 可用，已用 "$5}')"
   ok 在跑的工人 "$(running_cnt) 个"
   ok 宿主机收走 "$(steal_pct)% 的 CPU（突发型云机器额度用完会过五成，这时本机放不了重活）"
-  echo "== 远程打工机"
-  if [ -s "$CFG/hosts" ]; then grep -v '^#' "$CFG/hosts" | while read -r hn hengs; do [ -n "$hn" ] || continue
-      ok "$hn" "$(timeout 15 ssh -n -o BatchMode=yes -o ConnectTimeout=6 "$hn" 'echo "$(nproc) 核，负载 $(cut -d" " -f1 /proc/loadavg)，可用内存 $(awk "/MemAvailable/{printf \"%.1f\", \$2/1048576}" /proc/meminfo)G；工具 $(t=$(for c in node java docker; do command -v $c >/dev/null && printf "%s " $c; done); echo ${t:-node、java、docker 都没有})"' 2>/dev/null || echo 连不上)；工人 ${hengs:-没写}"; done
-  else ok 远程打工机 "没登记（$CFG/hosts，一行一台：<ssh 名> <装好的工人>）"; fi
+  echo "== 场所表、批处理额度、授权（登记在 $CFG/places；旧 hosts、cloud-slots 也认）"
+  python3 "$HERE/places.py" || echo "（场所盘点脚本报错，看 scripts/places/README.md）"
   echo "== 工人"
   for g in $(engines); do ok "$g" "$(engine "$g" || echo '没有启动脚本')"; done
   [ -f "$CFG/ext/cloud.sh" ] && ok 云端 "$("$0" cloud status 2>/dev/null | tr '\n' '；')"
@@ -609,6 +608,7 @@ health)
   [ -s "$FD/cost.jsonl" ] && awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}'
   [ -s "$FD/scope.tsv" ] && scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')" && [ "$scn" -gt 0 ] && echo "近一天说过范围变了：$scn 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"
   [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2!="条件已兑现"' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
+  mg="$(python3 "$HERE/places.py" --grants-missing-count 2>/dev/null | tail -1)"; case "${mg:-0}" in ''|0) ;; *) echo "有 $mg 项授权还没问过：fac resources 末尾列着建议值，用户答完用 fac resources --grant 写进（没记录的一律按不许）";; esac
   codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || echo "快捷命令还没装：fac commands（不想要就在 $CFG/config 写 FAC_COMMANDS=off）"
   bash "$HERE/update.sh" notice
   exit $bad ;;
