@@ -490,6 +490,8 @@ cat > "$PB/script" <<'E'
 #!/usr/bin/env bash
 # 替身 script（linux 形）：script -qc <命令> /dev/null 就开个真 pty 跑命令。mac 形不认，测试只走 linux 路径
 if [ "${1:-}" = "-qc" ]; then
+# 真 script 会读调用方的 stdin；不是 tty 时替身也先读光，才能测出调用处有没有显式给 /dev/null
+if [ ! -t 0 ]; then cat >/dev/null 2>&1 || :; fi
 python3 - "$2" <<'PY'
 import os, pty, sys
 pid, fd = pty.fork()
@@ -617,6 +619,14 @@ printf 'dvx devin-box bad-session\n' > "$HOME/.config/factory/places"; rm -rf "$
 PL --now > "$T/o" 2>&1; n1=$(wc -l < "$DEVIN_LOG")
 PL --now > "$T/o2" 2>&1; n2=$(wc -l < "$DEVIN_LOG")
 grep '^dvx' "$T/o2" | grep -q 冷却 && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ]; ok "devin-box 探不到也写缓存进冷却" $?
+
+# 9a3. script 不偷吃调用方 stdin：while read 里连调两次都在（负向核对：rsh_devin_box 不给 stdin=DEVNULL，替身 script 吃光管道，只剩 1 次，红）
+: > "$T/loopcount"
+printf 'a\nb\n' | while read x; do
+  PATH="$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; places.rsh_devin_box("devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", places.PROBE_SH)' >/dev/null 2>&1
+  echo x >> "$T/loopcount"
+done
+[ "$(wc -l < "$T/loopcount")" = 2 ]; ok "script 不偷吃调用方 stdin" $?
 
 # 9b. 本机有 claude 不报要核对，非本机才报（替身 claude 在 PATH 上，本机 cli 探测拿得到）
 mkprobe 'pc1 host fh'

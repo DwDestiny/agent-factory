@@ -111,7 +111,7 @@ def rsh(target, script, timeout=PROBE_TIMEOUT):
     返回 (退出码, 输出)。超时当连不上。"""
     cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", target, remote_cmd(script)]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         return p.returncode, p.stdout
     except (subprocess.TimeoutExpired, OSError):
         return -1, ""
@@ -131,7 +131,7 @@ def rsh_devin_box(session, script, timeout=20):
     else:
         cmd = ["script", "-qc", inner, "/dev/null"]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         return p.returncode, clean_pty_output(p.stdout)
     except (subprocess.TimeoutExpired, OSError):
         return -1, ""
