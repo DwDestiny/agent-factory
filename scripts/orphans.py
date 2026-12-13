@@ -5,7 +5,7 @@ import os, re, sys
 from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
-skip = {".git", "_tmp", "node_modules"}
+skip = {".git", "_tmp", "node_modules", "__pycache__"}   # 字节码缓存是跑出来的，不进 Git
 files = [p for p in root.rglob("*") if p.is_file() and not set(p.relative_to(root).parts) & skip]
 rel = {p: p.relative_to(root).as_posix() for p in files}
 text = {}
