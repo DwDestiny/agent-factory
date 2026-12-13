@@ -640,12 +640,13 @@ land)
           if t="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null)"; then cur="$(git -C "$ROOT" commit-tree "$t" -p "$cur" -F "${BM[KJ[j]]}")"; m=$((m+1)); BP[m]="$cur"; KI[m]="$j"
           else f="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null | sed -n '2,/^$/p' | cut -f2 | grep . | sort -u | head -5 | tr '\n' ' ')"; omit "${BJ[KJ[j]]}" "和前面的冲突（${f% }），这批合完再单独 fac land"; fi
         done; }
-      bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"
-      t1="$(sed -n 1p "${BM[KJ[KI[1]]]}")"; [ $m -gt 1 ] && t2="$(sed -n 1p "${BM[KJ[KI[2]]]}")"; bt="合 $m 件：${t1}${t2:+、$t2}"
-      bb="$FD/pr-batch-$$.md"; { for ((p=1;p<=m;p++)); do printf '## %s\n\n' "$(sed -n 1p "${BM[KJ[KI[p]]]}")"; awk 'NR==1||NR==2&&!NF{next} 1' "${BM[KJ[KI[p]]]}"; echo; done
-        [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bb"
-      # bci <提交> [分支后缀]：整批（或它的一个前缀）跑一次 CI。过了 0；没过把失败处打出来，1
-      bci() { local row; if [ "$(forge)" = github ]; then
+      # 合并说明（标题、正文）按留在批里的件写。每回重摘完都要重写：剔过件的，说明里不许再有它
+      btext() { local p; unset t2; t1="$(sed -n 1p "${BM[KJ[KI[1]]]}")"; [ $m -gt 1 ] && t2="$(sed -n 1p "${BM[KJ[KI[2]]]}")"; bt="合 $m 件：${t1}${t2:+、$t2}"
+        bb="$FD/pr-batch-$$.md"; { for ((p=1;p<=m;p++)); do printf '## %s\n\n' "$(sed -n 1p "${BM[KJ[KI[p]]]}")"; awk 'NR==1||NR==2&&!NF{next} 1' "${BM[KJ[KI[p]]]}"; echo; done
+          [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bb"; }
+      bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"; btext
+      # bci <提交> [分支后缀]：整批（或它的一个前缀）跑一次 CI，跑一次记一次。过了 0；没过把失败处打出来，1
+      bci() { local row; runs=$((runs+1)); if [ "$(forge)" = github ]; then
           git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname${2:-}" || die "推送失败"; row="$(cirow "$ROOT" "$bname${2:-}" "$1")"
           case "$row" in *" completed success") return 0;; *" completed "*) (cd "$ROOT" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40) >&2; return 1;; *) echo "CI：${row:-没找到这个提交的运行}" >&2; return 1;; esac
         else gate_ok "$1" "batch${2:-}" || { tail -30 "$FD/gate-batch${2:-}.log" >&2; return 1; }; fi; }
@@ -661,17 +662,17 @@ land)
             echo "前 $q 件单独跑：$s"; done
           lo=$((g+1)); hi=$r
         done; culp=$lo; }
-      tip="$cur"; runs=1; ks=""
+      tip="$cur"; runs=0; ks=""
       if [ "$(forge)" = github ]; then [ "$(reposet allow_rebase_merge)" = true ] || die "仓库没开变基合并，fac land --batch 靠它把一批一件一个提交地合进主线。项目负责人去仓库 Settings 勾上 Allow rebase merging（fac init 会查）"
       else [ -x "$ROOT/.factory/land" ] || die "不是 GitHub：在 .factory/land 放一个可执行脚本（参数：工作树 分支 标题 正文文件），负责推送、建合并请求、合并；.factory/config 里写 FAC_CHECK=<全量检查命令>"
         [ -n "${FAC_CHECK:-}" ] || die "没有 CI 的仓库要在 .factory/config 写 FAC_CHECK=<全量检查命令>"; fi
       if ! bci "$tip"; then
         echo "整批 CI 红，查是哪件" >&2
         culprit "$m"; cj="${KI[culp]}"; omit "${BJ[KJ[cj]]}" "整批 CI 红是它引起的，剔掉重跑一次"
-        bbuild $(for ((p=1;p<=m;p++)); do [ "$p" = "$culp" ] || echo "${KI[p]}"; done); runs=$((runs+1))
+        bbuild $(for ((p=1;p<=m;p++)); do [ "$p" = "$culp" ] || echo "${KI[p]}"; done)
         [ $m -ge 1 ] || die "剔完没剩的，一件没合"
-        tip="$cur"; bci "$tip" || die "剔了 ${BJ[cj]} 重跑还是红：这一批一件没合，停下报告。剩下 $m 件里还有问题，一件件单独 fac land 看是哪件"
-        echo "剔了 ${BJ[cj]} 重跑，CI 过了"
+        tip="$cur"; btext; bci "$tip" || die "剔了 ${BJ[KJ[cj]]} 重跑还是红：这一批一件没合，停下报告。剩下 $m 件里还有问题，一件件单独 fac land 看是哪件"
+        echo "剔了 ${BJ[KJ[cj]]} 重跑，CI 过了"
       fi
       if [ "$(forge)" = github ]; then
         url=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url'); [ -n "$url" ] || url=$(cd "$ROOT" && gh pr create --base "$BASE" --head "$bname" --title "$bt" --body-file "$bb" | tail -1)
