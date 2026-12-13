@@ -1068,9 +1068,12 @@ printf '$HOME/bigref\n' > "$T/masterkit2/zcode.kit"
 rm -rf "$DRH/fac/kit"
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k4 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k4/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit2/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
 [ $a != 0 ] && grep -q '50M' "$T/o" && ! find "$DRH/fac/kit" -name blob 2>/dev/null | grep -q .; ok "清单项超 50M 报错停下说哪项，没拷进去" $?
-printf '$HOME\n' > "$T/masterkit2/zcode.kit"
-DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k4b FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k4b/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit2/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
-[ $a != 0 ] && grep -q 'HOME' "$T/o"; ok "清单项是整个 HOME 报错停下" $?
+# 整个 HOME 的五种写法都报错停下；光杆的 $HOME、${HOME}、~ 以前提示“不存在”，要提示写 $HOME/<子目录>（负向核对：去掉光杆那一拦，光杆的三种红）
+c=0; for w in '$HOME/' '~/' '$HOME' '${HOME}' '~'; do printf '%s\n' "$w" > "$T/masterkit2/zcode.kit"; rm -rf "$DRH/fac/kit"
+  DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k4b FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k4b/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit2/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
+  { [ $a != 0 ] && grep -q '整个 HOME' "$T/o" && ! find "$DRH/fac/kit" -name blob 2>/dev/null | grep -q . && { case "$w" in '$HOME/'|'~/') ;; *) grep -qF '要写 ${HOME}/<子目录>' "$T/o";; esac; }; } || { c=1; echo "--20d [$w] rc=$a: $(head -3 "$T/o" | tr '\n' '|')"; }
+done
+[ "$c" = 0 ]; ok "清单项是整个 HOME（带斜杠的、光杆 \$HOME、光杆 ~）报错停下，光杆的提示写 \$HOME/<子目录>" $?
 rm -rf "$HOME/bigref"
 
 # 20e. 副本里的符号链接不改写：改写跟链接会把主控机原文件写坏

@@ -72,6 +72,8 @@ if os.path.isfile(manifest):
         if line: items.append(line)
 refd={}
 for w in items:
+    if w in ("~","$HOME","${HOME}"):   # 光杆的 ~、$HOME 不带斜杠，resolve 认不出来，得先拦：整个 HOME 不让进 kit
+        print("清单项 %s 是整个 HOME，不能进 kit；要写 ${HOME}/<子目录>"%w,file=sys.stderr); sys.exit(3)
     real=resolve(w)
     if os.path.islink(real):
         print("清单项 %s 是符号链接，不跟；要写它指的真正路径"%w,file=sys.stderr); sys.exit(3)
