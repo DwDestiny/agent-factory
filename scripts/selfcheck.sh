@@ -548,8 +548,11 @@ if [ "${1:-}" = --cloud ]; then
   # 像真 CLI 一样先从 stdin 等确认窗口；stdin 一开始就 EOF 时安静退出，测得出 fifo 没撑住。
   python3 -c 'import sys,time; t=time.time(); sys.stdin.read(); sys.exit(0 if time.time()-t>=0.8 else 1)' || exit 0
   echo received
+  pf=""; prev=""; for a in "$@"; do [ "$prev" = --prompt-file ] && pf="$a"; prev="$a"; done
   if [ "${DEVIN_CLOUD_FINISH:-}" = 1 ] && [ -n "${FAC_WORKTREE:-}" ]; then
-    git -C "$FAC_WORKTREE" -c user.name=fake -c user.email=fake@example.invalid commit -q --allow-empty -m "[cloud-done] ${FAC_JOB}：完成" -m report-body 2>/dev/null || true
+    # 照真工人：任务书末行的本轮令牌原样写进 [cloud-done] 的提交说明
+    tok="$(sed -n 's/^本轮令牌：\([^，]*\)，.*/\1/p' "$pf" 2>/dev/null)"; echo "token ${tok}" >> "$DEVIN_LOG"
+    git -C "$FAC_WORKTREE" -c user.name=fake -c user.email=fake@example.invalid commit -q --allow-empty -m "[cloud-done] ${FAC_JOB}：完成" -m "本轮令牌：${tok}" -m report-body 2>/dev/null || true
     git -C "$FAC_WORKTREE" push -q -f origin "HEAD:refs/heads/cloud/$FAC_JOB" 2>/dev/null || true
   fi
   exit 0
@@ -985,7 +988,8 @@ mkdir -p _tmp/factory/dc1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp
 : > "$T/devinlog"; c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
 DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_FINISH=1 PATH="$PB:$PATH" FAC_CLOUD_CONFIRM=1 FAC_CLOUD_CLI_HOLD=2 FAC_DRIVER_POLL=0.1 FAC_HOST=da bash "$F" run devin dc1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
-[ "$a" = 0 ] && grep -q '^\[cloud-done\]' _tmp/factory/dc1/out-devin/stdout.txt && [ "$(cat _tmp/factory/dc1/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"cloud:da"' && grep -q -- '-r devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' "$T/devinlog"; ok "真 cloud.sh 跑通：会话号换回位号，run/wait 同场所，主体写 rc/cost" $?
+tk="$(sed -n 's/^token //p' "$T/devinlog" | tail -1)"   # 替身从任务书末行读到的本轮令牌：取回的报告里得原样带着
+[ "$a" = 0 ] && grep -q '^\[cloud-done\]' _tmp/factory/dc1/out-devin/stdout.txt && [ -n "$tk" ] && grep -q "本轮令牌：${tk}" _tmp/factory/dc1/out-devin/stdout.txt && [ "$(cat _tmp/factory/dc1/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"cloud:da"' && grep -q -- '-r devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' "$T/devinlog"; ok "真 cloud.sh 跑通：会话号换回位号，run/wait 同场所，任务书末行的本轮令牌跟着 [cloud-done] 取回，主体写 rc/cost" $?
 
 # 18d. devin --cloud 立刻空返回就是没发出去：start 失败，不写 sent（负向核对：删掉空返回检查就红）
 rm -rf _tmp/factory/dc1/out-devin/cloud-driver; DEVIN_CLOUD_MODE=empty PATH="$PB:$PATH" FAC_CLOUD_CONFIRM=1 FAC_CLOUD_CLI_HOLD=2   FAC_JOB=dc1 FAC_WORKTREE="$SP" FAC_BRIEF="$SP/_tmp/factory/dc1/brief.md" FAC_OUT="$SP/_tmp/factory/dc1/out-devin" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_PLACE_CONN=devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb   bash "$H/scripts/drivers/cloud.sh" start > "$T/o" 2>&1; a=$?
@@ -1073,7 +1077,7 @@ c=0; for w in '$HOME/' '~/' '$HOME' '${HOME}' '~'; do printf '%s\n' "$w" > "$T/m
   DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k4b FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k4b/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit2/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
   { [ $a != 0 ] && grep -q '整个 HOME' "$T/o" && ! find "$DRH/fac/kit" -name blob 2>/dev/null | grep -q . && { case "$w" in '$HOME/'|'~/') ;; *) grep -qF '要写 ${HOME}/<子目录>' "$T/o";; esac; }; } || { c=1; echo "--20d [$w] rc=$a: $(head -3 "$T/o" | tr '\n' '|')"; }
 done
-[ "$c" = 0 ]; ok "清单项是整个 HOME（带斜杠的、光杆 \$HOME、光杆 ~）报错停下，光杆的提示写 \$HOME/<子目录>" $?
+[ "$c" = 0 ]; ok "清单项是整个 HOME（带斜杠的、光杆 \$HOME 与光杆 ~）报错停下，光杆的提示写 \$HOME/<子目录>" $?
 rm -rf "$HOME/bigref"
 
 # 20e. 副本里的符号链接不改写：改写跟链接会把主控机原文件写坏
@@ -1119,15 +1123,22 @@ r=placing.find_lease("本机","schedproj","busy","zcode")
 if r: placing.release_lease(r["file"], r.get("pid"))
 PYR
 
-# 23. 云端 pull 把 cloud/<活名> 快进并回作者工作树
+# 23. 云端 push 生成本轮令牌写在任务书末行；pull 只把带本轮令牌的 [cloud-done] 及其祖先快进并回作者工作树，它后面多的提交不并
+#     （负向核对：pull 改回并分支尖上的提交，第二条红）
+#     CDR：直调仓库里的真 cloud.sh，作者工作树 _tmp/wt-dr；pushed：在 _tmp/wt-dr 上做一个提交、强推成 cloud/<活名>，工作树退回原样
+CDR() { local j="$1"; shift; DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_JOB="$j" FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/$j/brief.md" FAC_OUT="$SP/_tmp/factory/$j/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main bash "$H/scripts/drivers/cloud.sh" "$@"; }
+pushed() { local j="$1" f="$2" subj="$3" body="${4:-}"; echo x > "_tmp/wt-dr/$f"; git -C _tmp/wt-dr add "$f"; git -C _tmp/wt-dr commit -qm "$subj" ${body:+-m "$body"}; git -C _tmp/wt-dr push -q -f origin "HEAD:refs/heads/cloud/$j" 2>/dev/null; git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"; }
+mkdir -p _tmp/factory/cx1/out-devin; printf '# 任务\n' > _tmp/factory/cx1/brief.md
+CDR cx1 push > "$T/o" 2>&1; a=$?; tok="$(tr -d ' \n' < _tmp/factory/cx1/out-devin/cloud-driver/token 2>/dev/null)"
 git -C _tmp/wt-dr rev-parse HEAD > "$T/wtdr-head"
-echo cfx > _tmp/wt-dr/cfx; git -C _tmp/wt-dr add cfx; git -C _tmp/wt-dr commit -qm cfx
-git -C _tmp/wt-dr push -q origin HEAD:refs/heads/cloud/cx1 2>/dev/null
-git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"; rm -f _tmp/wt-dr/cfx
-mkdir -p _tmp/factory/cx1/out-devin
-DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_JOB=cx1 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/cx1/brief.md" FAC_OUT="$SP/_tmp/factory/cx1/out-devin" FAC_PROJECT_ROOT="$SP" bash "$H/scripts/drivers/cloud.sh" pull > "$T/o" 2>&1; a=$?
-[ -f "$SP/_tmp/wt-dr/cfx" ]; b=$?
-[ "$b" = 0 ]; ok "云端 pull 后 cloud/<活名> 快进并回作者工作树" $?
+[ "$a" = 0 ] && [ -n "$tok" ] && [ "$(tail -1 _tmp/factory/cx1/out-devin/cloud-driver/brief.cloud.md)" = "本轮令牌：${tok}，[cloud-done] 那个提交说明里原样带上；不带令牌的 [cloud-done] 会被当成别的轮次的结果，不算这轮做完。" ]; rc23a=$?; [ $rc23a = 0 ] || { echo "--23a rc=$a tok=[$tok]"; cat "$T/o"; tail -2 _tmp/factory/cx1/out-devin/cloud-driver/brief.cloud.md; }
+ok "云端 push 每轮生成一个令牌，写在任务书末行，要 [cloud-done] 的提交说明原样带上" $rc23a
+echo cfx > _tmp/wt-dr/cfx; git -C _tmp/wt-dr add cfx; git -C _tmp/wt-dr commit -qm "[cloud-done] cx1：完成" -m "本轮令牌：${tok}" -m 本轮报告
+echo after > _tmp/wt-dr/after.txt; git -C _tmp/wt-dr add after.txt; git -C _tmp/wt-dr commit -qm "done 之后多的提交"
+git -C _tmp/wt-dr push -q -f origin HEAD:refs/heads/cloud/cx1 2>/dev/null; git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"
+CDR cx1 pull > "$T/o" 2>&1
+[ -f "$SP/_tmp/wt-dr/cfx" ] && [ ! -e "$SP/_tmp/wt-dr/after.txt" ] && [ "$(head -1 _tmp/factory/cx1/out-devin/stdout.txt)" = "[cloud-done] cx1：完成" ] && has "$(cat _tmp/factory/cx1/out-devin/stdout.txt)" 本轮报告; b=$?
+[ "$b" = 0 ]; ok "云端 pull 把带本轮令牌的 [cloud-done] 及其祖先快进并回作者工作树，它后面多的提交不并" $?
 
 # 24. 云端位 status 标空闲：占用账里没有它才打“空闲”，health 认这两个字
 printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
@@ -1151,6 +1162,44 @@ mkdir -p _tmp/factory/cx2; printf '# 任务\n' > _tmp/factory/cx2/brief.md
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_JOB=cx2 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/cx2/brief.md" FAC_OUT="$SP/_tmp/factory/cx2/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main bash "$H/scripts/drivers/cloud.sh" push > "$T/o" 2>&1; a=$?
 [ -z "$(git -C "$SP" ls-remote origin refs/heads/cloud/cx2 2>/dev/null)" ]; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "云端同名再派：push 先删掉 origin 上旧的 cloud/<活名>" $?
+
+# 25b. 同名再派分得清是哪一轮：旧分支删掉后，上一轮的工人迟到、又 push 了同名分支（[cloud-done] 没令牌、带旧令牌）→ poll 仍 running，pull 不并回
+#      （负向核对：poll、pull 改回只看 [cloud-done] 不看令牌，这条红）
+git -C _tmp/wt-dr rev-parse HEAD > "$T/wtdr-head"; ST2=_tmp/factory/cx2/out-devin/cloud-driver
+pushed cx2 old.txt "[cloud-done] cx2：上一轮迟到的结果"; CDR cx2 poll > "$T/o1" 2>&1; CDR cx2 pull >> "$T/o1" 2>&1
+pushed cx2 old2.txt "[cloud-done] cx2：更早一轮的" "本轮令牌：20200101000000-000000000000"; CDR cx2 poll > "$T/o2" 2>&1; CDR cx2 pull >> "$T/o2" 2>&1
+[ "$(head -1 "$T/o1")" = running ] && [ "$(head -1 "$T/o2")" = running ] && [ "$(git -C _tmp/wt-dr rev-parse HEAD)" = "$(cat "$T/wtdr-head")" ] && [ ! -e _tmp/wt-dr/old.txt ] && [ ! -e _tmp/wt-dr/old2.txt ] && [ ! -e _tmp/factory/cx2/out-devin/stdout.txt ]; rc25b=$?; [ $rc25b = 0 ] || { echo "--25b"; cat "$T/o1" "$T/o2"; }
+ok "云端同名再派：上一轮迟到的旧结果（没令牌或旧令牌）poll 仍 running，不并回" $rc25b
+
+# 25c. 带本轮令牌的 [cloud-done] 才算这轮做完：poll 报 done，pull 并回它和它的祖先；它后面多的提交不并（负向核对：pull 改回并分支尖上的提交，这条红）
+tok="$(tr -d ' \n' < "$ST2/token")"
+echo new > _tmp/wt-dr/new.txt; git -C _tmp/wt-dr add new.txt; git -C _tmp/wt-dr commit -qm "[cloud-done] cx2：本轮做完" -m "本轮令牌：${tok}" -m "本轮报告全文"; git -C _tmp/wt-dr rev-parse HEAD > "$T/dsha"
+echo after > _tmp/wt-dr/after.txt; git -C _tmp/wt-dr add after.txt; git -C _tmp/wt-dr commit -qm "done 之后多的提交"
+git -C _tmp/wt-dr push -q -f origin HEAD:refs/heads/cloud/cx2 2>/dev/null; git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"
+CDR cx2 poll > "$T/o3" 2>&1; a=$?; CDR cx2 pull > "$T/o4" 2>&1
+[ "$a" = 0 ] && [ "$(cat "$T/o3")" = "done rc=0" ] && [ "$(git -C _tmp/wt-dr rev-parse HEAD)" = "$(cat "$T/dsha")" ] && [ -f _tmp/wt-dr/new.txt ] && [ ! -e _tmp/wt-dr/after.txt ] && [ "$(head -1 _tmp/factory/cx2/out-devin/stdout.txt)" = "[cloud-done] cx2：本轮做完" ] && has "$(cat _tmp/factory/cx2/out-devin/stdout.txt)" 本轮报告全文; rc25c=$?; [ $rc25c = 0 ] || { echo "--25c"; cat "$T/o3" "$T/o4"; git -C _tmp/wt-dr log --oneline -4; }
+ok "云端本轮做完：带本轮令牌的 [cloud-done] poll 报 done，pull 并回它和它的祖先" $rc25c
+
+# 25d. 删旧分支失败（远端拒绝、连接中途断）→ push 报错停下：rc 非 0、说清怎么手动删、作者工作树没动、任务书没写
+#      （负向核对：删失败改回悄悄放过，这条红）
+git -C _tmp/wt-dr rev-parse HEAD > "$T/wtdr-head"; mkdir -p _tmp/factory/cx3/out-devin; printf '# 任务\n' > _tmp/factory/cx3/brief.md
+echo stale > _tmp/wt-dr/stale.txt; git -C _tmp/wt-dr add stale.txt; git -C _tmp/wt-dr commit -qm "[cloud-done] cx3：上一轮的旧结果"
+git -C _tmp/wt-dr push -q origin HEAD:refs/heads/cloud/cx3 2>/dev/null; git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"
+cat > "$T/sp.git/hooks/update" <<'E'
+#!/usr/bin/env bash
+[ "$1" = refs/heads/cloud/cx3 ] && [ "$3" = 0000000000000000000000000000000000000000 ] && { echo "deletion not allowed" >&2; exit 1; }
+exit 0
+E
+chmod +x "$T/sp.git/hooks/update"; CDR cx3 push > "$T/o1" 2>&1; a=$?
+cat > "$T/sp.git/hooks/update" <<'E'
+#!/usr/bin/env bash
+[ "$1" = refs/heads/cloud/cx3 ] && [ "$3" = 0000000000000000000000000000000000000000 ] && kill -9 "$PPID"   # 照连接中途断：receive-pack 没了
+exit 0
+E
+CDR cx3 push > "$T/o2" 2>&1; b=$?; rm -f "$T/sp.git/hooks/update"
+[ "$a" != 0 ] && [ "$b" != 0 ] && has "$(cat "$T/o1")" 'push origin --delete cloud/cx3' && has "$(cat "$T/o2")" 'push origin --delete cloud/cx3' && [ "$(git -C _tmp/wt-dr rev-parse HEAD)" = "$(cat "$T/wtdr-head")" ] && [ -z "$(git -C _tmp/wt-dr status --porcelain)" ] && [ ! -e _tmp/wt-dr/stale.txt ] && [ ! -e _tmp/factory/cx3/out-devin/cloud-driver/brief.cloud.md ] && [ -n "$(git -C "$SP" ls-remote origin refs/heads/cloud/cx3 2>/dev/null)" ]; rc25d=$?; [ $rc25d = 0 ] || { echo "--25d rc=$a/$b"; cat "$T/o1" "$T/o2"; git -C _tmp/wt-dr status --porcelain; }
+ok "云端同名再派：删旧分支失败（远端拒绝、连接断）push 报错停下、说清怎么手动删，作者工作树没动" $rc25d
+for j in cx1 cx2 cx3; do git -C "$SP" push -q origin ":refs/heads/cloud/$j" 2>/dev/null; done
 
 # 26. 远程同名再派时上一轮工人还在跑：start 报错不悄悄接（记号比 pid 新=新一轮）；同一轮重试（pid 比记号新）照报 running
 mkdir -p "$DRH/fac/out/dr9"
