@@ -454,6 +454,7 @@ PY
   report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")'; }
   echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; report_tail 3000 "$out/stdout.txt" 2>/dev/null
   grep -h '不能快进' "$out/driver-pull.log" 2>/dev/null | head -2
+  grep -h '没配提交署名' "$out/driver-start.log" 2>/dev/null | head -1
   [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
