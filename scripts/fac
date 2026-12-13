@@ -227,7 +227,7 @@ pulse() { { git -C "$1" rev-parse HEAD; (cd "$1" && git ls-files -mo --exclude-s
 
 cmd="${1:-help}"; shift || true
 # 参数不够就打印用法，不让 shell 报看不懂的错
-case "$cmd" in run|go|accept) need=3;; land) [ "${2:-}" = --batch ] && need=2 || need=3;; receipt|hold) need=2;; wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
+case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt|hold) need=2;; wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
 # 活名会拼进路径（任务书、输出目录、要删的旧目录），带 / 或 .. 的会跑到别处去
 okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; esac; }
 case "$cmd" in run|go|fits|cloud) okjob "${2:-}";; accept|ready|plan) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
@@ -638,11 +638,11 @@ land)
       bbuild() { local j t f; cur="$bbase"; m=0; unset BP KI
         for j in "$@"; do
           if t="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null)"; then cur="$(git -C "$ROOT" commit-tree "$t" -p "$cur" -F "${BM[KJ[j]]}")"; m=$((m+1)); BP[m]="$cur"; KI[m]="$j"
-          else f="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null | sed -n '2,/^$/p' | cut -f2 | head -5 | tr '\n' ' ')"; omit "${BJ[KJ[j]]}" "和前面的冲突（${f% }），这批合完再单独 fac land"; fi
+          else f="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null | sed -n '2,/^$/p' | cut -f2 | grep . | sort -u | head -5 | tr '\n' ' ')"; omit "${BJ[KJ[j]]}" "和前面的冲突（${f% }），这批合完再单独 fac land"; fi
         done; }
       bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"
-      t1="$(sed -n 1p "${BM[KI[1]]}")"; [ $m -gt 1 ] && t2="$(sed -n 1p "${BM[KI[2]]}")"; bt="合 $m 件：${t1}${t2:+、$t2}"
-      bb="$FD/pr-batch-$$.md"; { for ((p=1;p<=m;p++)); do printf '## %s\n\n' "$(sed -n 1p "${BM[KI[p]]}")"; awk 'NR==1||NR==2&&!NF{next} 1' "${BM[KI[p]]}"; echo; done
+      t1="$(sed -n 1p "${BM[KJ[KI[1]]]}")"; [ $m -gt 1 ] && t2="$(sed -n 1p "${BM[KJ[KI[2]]]}")"; bt="合 $m 件：${t1}${t2:+、$t2}"
+      bb="$FD/pr-batch-$$.md"; { for ((p=1;p<=m;p++)); do printf '## %s\n\n' "$(sed -n 1p "${BM[KJ[KI[p]]]}")"; awk 'NR==1||NR==2&&!NF{next} 1' "${BM[KJ[KI[p]]]}"; echo; done
         [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bb"
       # bci <提交> [分支后缀]：整批（或它的一个前缀）跑一次 CI。过了 0；没过把失败处打出来，1
       bci() { local row; if [ "$(forge)" = github ]; then
@@ -657,7 +657,7 @@ land)
           for ((k=1;k<=per;k++)); do P[k]=$(( lo + k*(hi-lo)/(per+1) )); done
           g=$((lo-1)); r=$hi
           for ((k=1;k<=per;k++)); do q="${P[k]}"; ks="$ks $q"
-            if bci "$(git -C "$ROOT" rev-parse "$tip~$(($1-q))")" "-k$q"; then s=过; [ "$q" -lt "$r" ] && r=$q; else s=红; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q; fi
+            if bci "$(git -C "$ROOT" rev-parse "$tip~$(($1-q))")" "-k$q"; then s=过; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q; else s=红; [ "$q" -lt "$r" ] && r=$q; fi
             echo "前 $q 件单独跑：$s"; done
           lo=$((g+1)); hi=$r
         done; culp=$lo; }
