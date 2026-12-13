@@ -333,8 +333,12 @@ run)
   pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$")
   [ -n "$only" ] && pl_args+=(--only "$only")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)
-  if ! python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; then
-    prc=$?; cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; exit "$prc"
+  # 照常跑完再看退出码：写成 if ! …; then prc=$? 拿到的是 0，排队超时 75 显示成成功，主幕僚空等过一小时
+  python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; prc=$?
+  if [ "$prc" != 0 ]; then
+    cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; echo "$prc" > "$out/rc"
+    tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 $prc），工人没启动" >&2
+    exit "$prc"
   fi
   mapfile -t pv < <(python3 - "$out/placement.json" <<'PY'
 import json,sys

@@ -797,7 +797,7 @@ def wait_place(args):
                          only=args.only, local_only=args.local_only, engine_present=not args.no_engine,
                          fresh=True, ticket=ticket, owner_pid=args.owner_pid)
             if not last.get("evaluations"):
-                print("没有这个场所，或收窄后一处也不剩", file=sys.stderr)
+                print("没派出去：没有这个场所，或收窄后一处也不剩", file=sys.stderr)
                 return 2
             if last.get("selected"):
                 sel = last["selected"]
@@ -824,7 +824,8 @@ def wait_place(args):
                     return 0
             if time.time() - started >= maximum:
                 print(human_plan(last), file=sys.stderr)
-                print("排队超过 {} 分钟：各处都放不下".format(int(maximum / 60)), file=sys.stderr)
+                # 最后一行必须一眼看出没派出去：主幕僚只看末尾，以前退出码又是 0，空等过一小时
+                print("没派出去：排队超过 {} 分钟，各处都放不下".format(int(maximum / 60)), file=sys.stderr)
                 return 75
             time.sleep(poll)
     finally:

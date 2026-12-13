@@ -934,6 +934,28 @@ rm package.json
 #     （负向核对：mac 形传错参数形状替身退出 1，探不到就红）
 PATH="$PB:$PATH" python3 -c 'import sys; sys.platform="darwin"; sys.path.insert(0,"'"$H"'/scripts"); import places; rc,out=places.rsh_devin_box("devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", places.PROBE_SH); sys.exit(0 if rc==0 and places.parse_probe(out) else 1)'; ok "macOS 的 script 参数形状也探得到云端位" $?
 
+# 返工第 3 轮：审查 NO 的两条中 + 三条小的。mklease <场所> <类型> <连接> <活名> <工人> <种类> <cpu> <mem> <属主进程号|dead> [远端 pid 文件]
+mklease() { python3 - "$H" "$SP" "$@" <<'PY'
+import subprocess,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+place,typ,conn,job,eng,kind,cpu,mem,who=sys.argv[4:13]; rp=sys.argv[13] if len(sys.argv)>13 else ""
+if who=="dead":
+    p=subprocess.Popen(["sleep","30"]); pid=p.pid; start=placing.process_start(pid); p.kill(); p.wait()
+else: pid=int(who); start=placing.process_start(pid)
+row={"kind":kind,"cpu":float(cpu),"mem":float(mem),"pid":pid,"proc_start":start,"ts":time.time(),"remote_pid":rp,"job":job,"engine":eng,"role":"审查","project":"schedproj","place":place,"place_type":typ,"conn":conn,"group":conn or place}
+with placing.lease_lock(): placing.write_lease(row)
+PY
+}
+leases() { find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | sort | tr '\n' ' '; }
+
+# 20. 排队超时照原码退出 75，最后一行写明没派出去（负向核对：退回 if ! …; then prc=$?，退出码成 0，红）
+printf 'fq host fq\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mklease 本机 local '' busy zcode worker 99 1 $$
+mkdir -p _tmp/factory/to1; printf '# 任务\n资源：cpu=2 mem=3。\n' > _tmp/factory/to1/brief.md
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PMEMTOT=2 PMEMFREE=2 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode to1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+[ "$a" = 75 ] && [ "$(tail -1 "$T/o")" = '没派出去：排队超过 0 分钟，各处都放不下' ] && [ "$(cat _tmp/factory/to1/out-zcode/rc)" = 75 ] && [ ! -e _tmp/factory/to1/out-zcode/stdout.txt ]; ok "排队超时退出 75（不是 0），最后一行写明没派出去，没启动工人 $a" $?
+
 cd "$T/rb" 2>/dev/null || cd "$H"
 rm -f "$CF/places" "$CF/cloud-slots" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
 printf 'ph host fh
