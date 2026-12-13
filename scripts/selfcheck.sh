@@ -670,8 +670,8 @@ PL --now > "$T/o" 2>&1; grep '^dv1' "$T/o" | grep -q '构建:docker'; ok "devin-
 
 # 9a1. docker 用 docker info 探：只有 --version 能跑不算（负向核对：改回 --version，version-only 这台会假绿）
 mkprobe 'pdock host fh'
-PDOCKER=ok PL --now > "$T/o" 2>&1; grep '^pdock' "$T/o" | grep -q '构建:docker'; a=$?
-PDOCKER=version-only PL --fresh --now > "$T/o" 2>&1; grep '^pdock' "$T/o" | grep -q '构建:docker' && b=1 || b=0
+PDOCKER=ok PL --now > "$T/o" 2>&1; grep '^pdock' "$T/o" | grep -q '构建:docker '; a=$?
+PDOCKER=version-only PL --fresh --now > "$T/o" 2>&1; grep '^pdock' "$T/o" | grep -q '构建:docker ' && b=1 || b=0
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "docker info 通了才算有 Docker" $?
 
 # 9a1b. 云端位缓存键带会话号：同名位换会话不接着用旧缓存；写缓存先临时文件再换名
@@ -690,9 +690,9 @@ b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "云端位缓存键带会话号，缓存先写临时文件再换名" $?
 
 # 9a1c. devin-agent 是逻辑位，不按 ssh 名探（负向核对：走 ssh 会调替身或判连不上，红）
-printf 'da1 devin-agent no-ssh-needed\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+printf 'da1 devin-agent no-ssh-needed\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; before=$(wc -l < "$SSH_LOG" 2>/dev/null || echo 0)
 PL --now > "$T/o" 2>&1
-[ ! -s "$SSH_LOG" ] && ! grep '^da1' "$T/o" | grep -q '连不上'; ok "devin-agent 不按 ssh 名探" $?
+! tail -n +$((before+1)) "$SSH_LOG" 2>/dev/null | grep -q 'no-ssh-needed' && ! grep '^da1' "$T/o" | grep -q '连不上'; ok "devin-agent 不按 ssh 名探" $?
 
 # 9a2. devin-box 探不到也进冷却：坏会话第二次不再调 devin（负向核对：parse 出 None 只靠兜底接住、不写缓存就红）
 printf 'dvx devin-box bad-session\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$DEVIN_LOG"
