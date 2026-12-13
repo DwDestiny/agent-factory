@@ -901,7 +901,7 @@ c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]
 #     devin 作者活派到云端位（派 Devin 用法），zcode 审查活派到远程；本机被登记占满，plan 写出容量/在用/预留各项。
 #     （负向核对：影子行不加，devin 活报“差 工人:devin”派不进云端位；明细不写，grep 容量/登记预留 红）
 echo '{"name":"x"}' > package.json
-printf 'raksmart-w host fh\n' > "$CF/places"; rm -f "$CF/hosts"
+printf 'rhost host fh\n' > "$CF/places"; rm -f "$CF/hosts"
 printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
 printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\ndevin-box-as-machine=yes\n' > "$CF/policy"
 printf 'rc=0\n' > "$CF/ext/remote.sh"; : > "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
@@ -915,7 +915,7 @@ with placing.lease_lock(): placing.write_lease(row)
 PY
 mkdir -p _tmp/factory/sq2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq2/brief.md
 PNODE=no PCLI_ZCODE=yes PCLI_DEVIN=yes PATH="$PB:$PATH" bash "$F" plan sq2 zcode 审查 > "$T/o" 2>&1
-grep -q '^决定：host:raksmart-w' "$T/o" && ! grep '^远程 raksmart-w' "$T/o" | grep -q '差 构建' && ! grep '^远程 raksmart-w' "$T/o" | grep -q '差 工人'; a=$?
+grep -q '^决定：host:rhost' "$T/o" && ! grep '^远程 rhost' "$T/o" | grep -q '差 构建' && ! grep '^远程 rhost' "$T/o" | grep -q '差 工人'; a=$?
 grep '^本机' "$T/o" | grep -q '容量' && grep '^本机' "$T/o" | grep -q '登记预留' && grep '^本机' "$T/o" | grep -q '此刻在用'; b=$?
 mkdir -p _tmp/factory/sq3; printf '# 任务\n资源：cpu=2 mem=3。\n' > _tmp/factory/sq3/brief.md
 PNODE=no PCLI_ZCODE=yes PCLI_DEVIN=yes PATH="$PB:$PATH" bash "$F" plan sq3 devin 作者 > "$T/o2" 2>&1
