@@ -374,11 +374,12 @@ def probe_place(place, fresh=False, now=time.time):
                 "facts": {"type": typ, "cpu": "4", "memtot": "16", "memfree": "16", "loadfree": "4", "steal": "0", "yieldfree": "ok"},
                 "static": {"cpu": "4", "memtot": "16"}, "dynamic": {"memfree": "16", "loadfree": "4", "steal": "0", "yieldfree": "ok"},
                 "static_ts": nowt, "dynamic_ts": nowt}
-    cached = None if fresh else read_cache(name, conn, typ)
+    raw_cached = read_cache(name, conn, typ)
+    if raw_cached and raw_cached.get("state") == "unreachable" and nowt - raw_cached.get("ts", 0) < COOLDOWN:
+        return dict(raw_cached, state="cooldown")
+    cached = None if fresh else raw_cached
     static_fresh = dynamic_fresh = False
     if cached:
-        if cached.get("state") == "unreachable" and nowt - cached.get("ts", 0) < COOLDOWN:
-            return dict(cached, state="cooldown")
         if cached.get("state") == "ok":
             static_fresh = nowt - cached.get("static_ts", 0) < STATIC_TTL
             dynamic_fresh = nowt - cached.get("dynamic_ts", 0) < DYNAMIC_TTL
