@@ -99,7 +99,8 @@ status)
   [ -f "$SL" ] && grep -v '^#' "$SL" | while read -r n sid; do echo "位 $n $sid"; done ;;
 run)   # 兼容旧本机接法：push+prepare+start，仍不写 rc/cost
   "$0" push && "$0" prepare && "$0" start ;;
-wait)  # 兼容旧本机接法：阻塞到 done，pull 后返回里面的 rc
+wait)  # 兼容旧本机接法：阻塞到 done，pull 后返回里面的 rc；位置参数位号也认
+  [ -z "${2:-}" ] || export FAC_PLACE_CONN="$2"
   maxs="${FAC_TMO:-14400}"; end=$(( $(date +%s) + maxs ))
   while [ "$(date +%s)" -lt "$end" ]; do
     line=$("$0" poll) || exit $?
