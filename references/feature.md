@@ -7,8 +7,7 @@
 5. **写任务书**：作者照 `assets/templates/brief-author.md`，过 `references/dispatch.md` 的三问闸；验收照 `assets/templates/brief-acceptance.md`，同时写好。
 6. **工人先交复述**：要解决什么、怎么判定做完。对不上就叫停。
 7. **作者交了，验收和评审同时派**，两家都不是作者。验收用 `fac accept` 在真程序上走场景，主幕僚看过证据再 `fac receipt`，报“跑通”附功能地图走了几行。评审照 `assets/templates/brief-review.md`，权限、安全、升级、数据深审，其余抽查。
-8. 两边的问题合成一张单退给作者，一次改完；都过了就合。
-9. 合并走 `references/integrate.md`。
+8. 两边的问题合成一张单退给作者，一次改完；都过了就合（`references/integrate.md`）。
 
 
 ## 第二道审查：做法对吗

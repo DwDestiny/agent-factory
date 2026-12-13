@@ -141,6 +141,49 @@ forge() { [ -n "${FAC_FORGE:-}" ] && { echo "$FAC_FORGE"; return; }; case "$(git
 # 主线 CI：最近一次有结论的（被取消的不算结论）。输出 success|failure|unknown 和提交号
 mainci() { [ "$(forge)" = github ] || { echo unknown; return; }
   (cd "$ROOT" && gh run list -b "$BASE" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 15 --json status,conclusion,headSha -q '[.[]|select(.status=="completed" and .conclusion!="cancelled" and .conclusion!="skipped")][0]|if . then (.conclusion+" "+.headSha[0:7]) else "unknown" end' 2>/dev/null) || echo unknown; }
+# GitHub 仓库设置的一项：reposet allow_rebase_merge → true|false，查不到就不输出
+reposet() { (cd "$ROOT" && gh api 'repos/{owner}/{repo}' 2>/dev/null) | python3 -c 'import json,sys
+try: print(json.dumps(json.load(sys.stdin).get(sys.argv[1])))
+except Exception: pass' "$1" 2>/dev/null | grep .; }
+# 等 CI 有结论：cirow <目录> <分支> <提交>，输出“运行号 状态 结论”，没等到是空的。配了 FAC_CI_WORKFLOW 就手动触发
+cirow() { local i row=""; [ -n "${FAC_CI_WORKFLOW:-}" ] && (cd "$1" && gh workflow run "$FAC_CI_WORKFLOW" --ref "$2" >/dev/null)
+  for i in $(seq 1 ${FAC_CI_MIN:-30}); do
+    sleep 60
+    row=$(cd "$1" && gh run list --branch "$2" -L 10 --json databaseId,headSha,status,conclusion -q ".[] | select(.headSha==\"$3\" and .conclusion!=\"cancelled\") | (.databaseId|tostring)+\" \"+.status+\" \"+(.conclusion//\"\")" 2>/dev/null | head -1)
+    case "$row" in *" completed "*) break;; esac
+  done; echo "$row"; }
+# 全新检出里跑一遍 FAC_CHECK（没有 CI 的仓库的全量检查）：gate_ok <提交> <日志名>。过了 0，没过 1，日志在 $FD/gate-<日志名>.log
+gate_ok() { local g="$ROOT/_tmp/wt-gate-$$-$2" rc=0; git -C "$ROOT" worktree add -q --detach "$g" "$1" >/dev/null 2>&1 || return 2
+  (cd "$g" && bash -euo pipefail -c "$FAC_CHECK") > "$FD/gate-$2.log" 2>&1; rc=$?; git -C "$ROOT" worktree remove --force "$g"; return $rc; }
+# 合并前每件活都要过的闸，单件和批次的每一件走同一份：条件、巡园、主线红、变基、署名、叠分支、审查、验收
+# land_env <键> [这一回合几件]：巡园和主线红，一批一起过，一批算几件。不过就记一笔、退出
+land_env() { local key="$1" last now merged mc; last="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"; now=$(date +%s)
+  merged=$(( $(git -C "$ROOT" log "origin/$BASE" --since="@$last" --oneline 2>/dev/null | wc -l | tr -d ' ') + ${2:-1} - 1 ))
+  if [ $((now-last)) -gt 86400 ] || [ "$merged" -ge 6 ]; then
+    if [ -n "${FAC_SKIP_SWEEP_GATE:-}" ]; then skiplog 跳过巡园 "$key" "$FAC_SKIP_SWEEP_GATE"; elif urgent 跳过巡园 "$key"; then echo "急修，先合，合完补巡园"
+    else block 巡园 "$key" "园丁门禁：上次巡园在 $( [ "$last" = 0 ] && echo 从没巡过 || fmt_epoch "$last" '+%m-%d %H:%M' )，之后合了 $merged 个。先 fac sweep，更新台账后 fac swept。"; fi
+  fi
+  mc="$(mainci)"; case "$mc" in failure*|timed_out*)
+    if [ -n "${FAC_FIX_MAIN:-}" ]; then skiplog 主线红时合并 "$key" "$FAC_FIX_MAIN"; else block 主线红 "$key" "主线 CI 是红的（${mc}），先修主线或重跑。这件就是来修主线的：FAC_FIX_MAIN=说明"; fi;; esac; }
+# land_item <工作树> <键> [batch]：单件在这里变基工作树；批次不动工人的工作树，只查和主线冲不冲突，提交稍后在批次分支上现做
+land_item() { local wt="$1" key="$2" br bn st_; br="$(git -C "$wt" symbolic-ref -q --short HEAD)"
+  [ -s "$FD/holds/$key" ] && block 条件 "$key" "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $wt --done <证据>"
+  if [ "${3:-}" = batch ]; then git -C "$wt" merge-tree --write-tree "origin/$BASE" HEAD >/dev/null 2>&1 || die "变基有冲突，派一件变基任务"
+  else git -C "$wt" fetch -q origin || die "拉不到远端"
+    git -C "$wt" rebase -q "origin/$BASE" || { git -C "$wt" rebase --abort; die "变基有冲突，派一件变基任务"; }; fi
+  bn="$(badname "$wt")"; [ -z "$bn" ] || block 署名 "$key" "提交署名不对：${bn}。先在项目里 git config user.name、user.email，再 git -C $wt rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"
+  st_="$(git -C "$wt" for-each-ref --merged HEAD --no-merged "origin/$BASE" --format='%(refname:short)' refs/heads | grep -vxF "$br" | grep -v '^acc/')"
+  [ -z "$st_" ] || block 叠分支 "$key" "叠在没合的分支上：$(echo $st_)。先合底下那条，再合这条"
+  # 最近一次审查判了 NO，之后一个字没改
+  if [ "$(awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$(patchid "$wt")" ]; then
+    if [ -n "${FAC_OVERRULE:-}" ]; then skiplog 驳回审查 "$key" "$FAC_OVERRULE"; else block 审查 "$key" "审查判的是 NO，之后没改过。改好再来；核过是它错了：FAC_OVERRULE=理由"; fi; fi
+  if [ "${FAC_ACCEPT:-on}" != off ] && [ "$(cut -f1 "$FD/receipts/$(patchid "$wt")" 2>/dev/null)" != VERIFIED ]; then
+    if [ -n "${FAC_NO_ACCEPT:-}" ]; then skiplog 没验收就合 "$key" "$FAC_NO_ACCEPT"
+    else block 验收 "$key" "没有验收回执（改动变过就要重验）。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
+  fi; return 0; }
+# 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
+landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(awk -F'\t' -v k="$1" '$3==k && $2!="条件已兑现"{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
+land_clean() { git worktree remove "$1" 2>/dev/null && git branch -qD "$2"; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
 # 跨平台小工具（同时兼容 Linux 与 macOS，包括系统自带 bash 3.2）
 if stat -c %Y / >/dev/null 2>&1; then _GNU_STAT=1; else _GNU_STAT=0; fi
 mtime() { if [ "$_GNU_STAT" = 1 ]; then stat -c %Y "$1" 2>/dev/null; else stat -f %m "$1" 2>/dev/null; fi || echo 0; }
@@ -184,7 +227,7 @@ pulse() { { git -C "$1" rev-parse HEAD; (cd "$1" && git ls-files -mo --exclude-s
 
 cmd="${1:-help}"; shift || true
 # 参数不够就打印用法，不让 shell 报看不懂的错
-case "$cmd" in run|go|accept|land) need=3;; receipt|hold) need=2;; wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
+case "$cmd" in run|go|accept) need=3;; land) [ "${2:-}" = --batch ] && need=2 || need=3;; receipt|hold) need=2;; wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
 # 活名会拼进路径（任务书、输出目录、要删的旧目录），带 / 或 .. 的会跑到别处去
 okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; esac; }
 case "$cmd" in run|go|fits|cloud) okjob "${2:-}";; accept|ready|plan) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
@@ -215,7 +258,12 @@ init)
   R="$(pfile rules.md)"; echo "项目规矩：$([ -f "$R" ] && echo "$R" || echo "还没有，照 $SKD/assets/templates/project-rules.md 建 $R")"
   echo "备份远端 ${BK}：$(git -C "$ROOT" remote get-url "$BK" 2>/dev/null || echo 没有，跳过备份)"
   echo "提交署名：$(git config user.name) <$(git config user.email)>，不是项目负责人的名字就先改"
-  if [ "$(forge)" = github ]; then (cd "$ROOT"; gh api 'repos/{owner}/{repo}' --jq '"只许压成一个提交合并：" + (if .allow_merge_commit or .allow_rebase_merge then "没开" else "开了" end) + "；合并后自动删分支：" + (if .delete_branch_on_merge then "开了" else "没开" end)' 2>/dev/null
+  # 不许合并提交；压成一个提交、变基合并都要开着（变基的给 fac land --batch 用）。设置不对的标【要改】，改设置归项目负责人
+  if [ "$(forge)" = github ]; then (cd "$ROOT"; gh api 'repos/{owner}/{repo}' 2>/dev/null | python3 -c 'import json,sys
+try: s=json.load(sys.stdin)
+except Exception: sys.exit()
+for k,n,w,c in (("allow_merge_commit","合并提交",0,""),("allow_squash_merge","压成一个提交",1,""),("allow_rebase_merge","变基合并",1,"，fac land --batch 用"),("delete_branch_on_merge","合并后自动删分支",1,"")):
+    on=bool(s.get(k)); ok=(on==bool(w)); print(("  " if ok else "  【要改】")+n+"："+("开了" if on else "没开")+c+("" if ok else "，要"+("开" if w else "关")))'
     gh api "repos/{owner}/{repo}/rules/branches/$BASE" --jq 'if length>0 then "主线保护：有" else "主线保护：没看到（老式保护规则另查）" end' 2>/dev/null); fi
   [ "${FAC_COMMANDS:-on}" = off ] || "$0" commands
   echo "工作目录：$FD" ;;
@@ -432,12 +480,7 @@ ci)
   wt="${1:?工作树}"; case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; sha="$(git -C "$wt" rev-parse HEAD)"
   git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
-  [ -n "${FAC_CI_WORKFLOW:-}" ] && (cd "$wt" && gh workflow run "$FAC_CI_WORKFLOW" --ref "$br" >/dev/null)
-  for i in $(seq 1 ${FAC_CI_MIN:-30}); do
-    sleep 60
-    row=$(cd "$wt" && gh run list --branch "$br" -L 10 --json databaseId,headSha,status,conclusion -q ".[] | select(.headSha==\"$sha\" and .conclusion!=\"cancelled\") | (.databaseId|tostring)+\" \"+.status+\" \"+(.conclusion//\"\")" | head -1)
-    case "$row" in *" completed "*) break;; esac
-  done
+  row="$(cirow "$wt" "$br" "$sha")"
   echo "CI：${row:-没找到这个提交的运行}"
   case "$row" in *" completed success") exit 0;; *" completed "*) (cd "$wt" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40); exit 1;; *) exit 3;; esac ;;
 hold)
@@ -558,31 +601,102 @@ receipt)
   fi
   mkdir -p "$FD/receipts"; printf 'VERIFIED\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(brkey "$wt")" "$who" > "$FD/receipts/$id"; echo "已记：$who" ;;
 land)
+  if [ "${1:-}" = --batch ]; then
+    # 攒一批合：整批只跑一次 CI，主线还是一件一个提交、顺序同参数。每件 <工作树>[=<说明文件>]，说明文件默认
+    # _tmp/factory/<活名>/land.md（第一行标题，空一行，正文）。每件先过一遍单件的闸门，不过的剔出并说明，其余照合
+    shift; unset BW BM BJ; i=0
+    for a in "$@"; do
+      w="$(wtpath "${a%%=*}")"; [ -e "$w/.git" ] || die "没有这个工作树：$w"
+      dup=0; for ((j=1;j<=i;j++)); do [ "${BW[j]}" = "$w" ] && dup=1; done; [ $dup = 0 ] || continue   # 同一件给了两遍算一遍
+      jb="$(grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$w")\"" "$TALLY" 2>/dev/null | tail -1 | sed -n 's/.*"job":"\([^"]*\)".*/\1/p')"
+      i=$((i+1)); BW[i]="$w"; BJ[i]="${w##*/}"; BJ[i]="${jb:-${BJ[i]#wt-}}"
+      BM[i]="${a#*=}"; [ "${BM[i]}" = "$a" ] && BM[i]="$FD/${BJ[i]}/land.md"
+    done
+    if [ "$i" = 1 ]; then   # 只有一件，就是单件
+      body="$FD/body-${BJ[1]}-$$.txt"; [ -s "${BM[1]}" ] || die "说明文件不存在或为空：${BM[1]}"
+      awk 'NR==1||NR==2&&!NF{next} 1' "${BM[1]}" > "$body"; set -- "${BW[1]}" "$(sed -n 1p "${BM[1]}")" "$body"
+    else
+      mkdir -p "$FD"; exec 9>"$FD/land.lock"; try_flock9 || die "另一件或另一批正在合，同时只合一个"
+      bname="batch/$(date +%m%d-%H%M%S)"
+      land_env "$bname" $i || exit $?
+      git -C "$ROOT" fetch -q origin || die "拉不到远端"
+      omit() { echo "剔出 $1：$2"; }
+      unset SQ KJ; n=0
+      for ((j=1;j<=i;j++)); do
+        w="${BW[j]}"; mf="${BM[j]}"; key="$(brkey "$w")"
+        br="$(git -C "$w" symbolic-ref -q --short HEAD)" || { omit "${BJ[j]}" "游离 HEAD，不合"; continue; }
+        [ "$br" != "$BASE" ] || { omit "${BJ[j]}" "不能拿 $BASE 合自己"; continue; }
+        [ -z "$(git -C "$w" status --porcelain)" ] || { omit "${BJ[j]}" "工作树不干净"; continue; }
+        [ -s "$mf" ] || { omit "${BJ[j]}" "没有说明文件 ${mf}（第一行标题，空一行，正文）"; continue; }
+        r="$(land_item "$w" "$key" batch 2>&1)" || { omit "${BJ[j]}" "$r"; continue; }
+        t="$(git -C "$w" merge-tree --write-tree "origin/$BASE" HEAD 2>/dev/null)" || { omit "${BJ[j]}" "变基有冲突，派一件变基任务"; continue; }
+        n=$((n+1)); SQ[n]="$(git -C "$w" commit-tree "$t" -p "origin/$BASE" -F "$mf")"; KJ[n]="$j"
+      done
+      [ $n -ge 1 ] || die "这一批 $i 件全剔光了，一件没合（原因见上）"
+      bbase="$(git -C "$ROOT" rev-parse "origin/$BASE")"
+      # 往批次分支上依次摘（一件一个提交）：和前面的冲突的那件剔出，后面的接着摘。bbuild <留在批里的序号…>
+      bbuild() { local j t f; cur="$bbase"; m=0; unset BP KI
+        for j in "$@"; do
+          if t="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null)"; then cur="$(git -C "$ROOT" commit-tree "$t" -p "$cur" -F "${BM[KJ[j]]}")"; m=$((m+1)); BP[m]="$cur"; KI[m]="$j"
+          else f="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null | sed -n '2,/^$/p' | cut -f2 | head -5 | tr '\n' ' ')"; omit "${BJ[KJ[j]]}" "和前面的冲突（${f% }），这批合完再单独 fac land"; fi
+        done; }
+      bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"
+      t1="$(sed -n 1p "${BM[KI[1]]}")"; [ $m -gt 1 ] && t2="$(sed -n 1p "${BM[KI[2]]}")"; bt="合 $m 件：${t1}${t2:+、$t2}"
+      bb="$FD/pr-batch-$$.md"; { for ((p=1;p<=m;p++)); do printf '## %s\n\n' "$(sed -n 1p "${BM[KI[p]]}")"; awk 'NR==1||NR==2&&!NF{next} 1' "${BM[KI[p]]}"; echo; done
+        [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bb"
+      # bci <提交> [分支后缀]：整批（或它的一个前缀）跑一次 CI。过了 0；没过把失败处打出来，1
+      bci() { local row; if [ "$(forge)" = github ]; then
+          git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname${2:-}" || die "推送失败"; row="$(cirow "$ROOT" "$bname${2:-}" "$1")"
+          case "$row" in *" completed success") return 0;; *" completed "*) (cd "$ROOT" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40) >&2; return 1;; *) echo "CI：${row:-没找到这个提交的运行}" >&2; return 1;; esac
+        else gate_ok "$1" "batch${2:-}" || { tail -30 "$FD/gate-batch${2:-}.log" >&2; return 1; }; fi; }
+      # 整批红了找元凶：前 k 件的前缀红不红，二分找最早红的那个前缀，它最后一件就是。GitHub 上一轮同时推几条前缀分支并行跑
+      # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。查过的前缀记在 ks 里，完了好删分支
+      culprit() { local lo=1 hi=$1 per k q r g s; per=1; [ "$(forge)" = github ] && per=${FAC_BATCH_BISECT:-8}; ks=""
+        while [ "$lo" -lt "$hi" ]; do
+          per=$(( per < hi - lo ? per : hi - lo )); unset P
+          for ((k=1;k<=per;k++)); do P[k]=$(( lo + k*(hi-lo)/(per+1) )); done
+          g=$((lo-1)); r=$hi
+          for ((k=1;k<=per;k++)); do q="${P[k]}"; ks="$ks $q"
+            if bci "$(git -C "$ROOT" rev-parse "$tip~$(($1-q))")" "-k$q"; then s=过; [ "$q" -lt "$r" ] && r=$q; else s=红; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q; fi
+            echo "前 $q 件单独跑：$s"; done
+          lo=$((g+1)); hi=$r
+        done; culp=$lo; }
+      tip="$cur"; runs=1; ks=""
+      if [ "$(forge)" = github ]; then [ "$(reposet allow_rebase_merge)" = true ] || die "仓库没开变基合并，fac land --batch 靠它把一批一件一个提交地合进主线。项目负责人去仓库 Settings 勾上 Allow rebase merging（fac init 会查）"
+      else [ -x "$ROOT/.factory/land" ] || die "不是 GitHub：在 .factory/land 放一个可执行脚本（参数：工作树 分支 标题 正文文件），负责推送、建合并请求、合并；.factory/config 里写 FAC_CHECK=<全量检查命令>"
+        [ -n "${FAC_CHECK:-}" ] || die "没有 CI 的仓库要在 .factory/config 写 FAC_CHECK=<全量检查命令>"; fi
+      if ! bci "$tip"; then
+        echo "整批 CI 红，查是哪件" >&2
+        culprit "$m"; cj="${KI[culp]}"; omit "${BJ[KJ[cj]]}" "整批 CI 红是它引起的，剔掉重跑一次"
+        bbuild $(for ((p=1;p<=m;p++)); do [ "$p" = "$culp" ] || echo "${KI[p]}"; done); runs=$((runs+1))
+        [ $m -ge 1 ] || die "剔完没剩的，一件没合"
+        tip="$cur"; bci "$tip" || die "剔了 ${BJ[cj]} 重跑还是红：这一批一件没合，停下报告。剩下 $m 件里还有问题，一件件单独 fac land 看是哪件"
+        echo "剔了 ${BJ[cj]} 重跑，CI 过了"
+      fi
+      if [ "$(forge)" = github ]; then
+        url=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url'); [ -n "$url" ] || url=$(cd "$ROOT" && gh pr create --base "$BASE" --head "$bname" --title "$bt" --body-file "$bb" | tail -1)
+        pn=$(echo "$url" | grep -oE '[0-9]+$') || die "合并请求没建成"
+        # 变基合并：主线还是一件一个提交，不压成一坨
+        gh pr merge "$pn" --rebase --match-head-commit "$tip" 2>&1 | tail -2
+        st="$(gh pr view "$pn" --json state -q .state)"; echo "PR #$pn $st"; [ "$st" = MERGED ] || exit 1
+      else
+        git -C "$ROOT" branch -q "$bname" "$tip"; bw="$ROOT/_tmp/wt-batch-$$"; git -C "$ROOT" worktree add -q "$bw" "$bname" || die "建不出批次分支的工作树"
+        "$ROOT/.factory/land" "$bw" "$bname" "$bt" "$bb" || die "项目的 land 脚本失败，批次分支 $bname 留着"; git -C "$ROOT" worktree remove --force "$bw"; git -C "$ROOT" branch -qD "$bname"
+      fi
+      # 真在主线上了才收尾：每件记一笔、删工作树和分支，批次的分支（查元凶用的前缀分支也在）一起删
+      cd "$ROOT" || exit 2; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支和工作树都留着没删"
+      for ((p=1;p<=m;p++)); do w="${BW[KJ[KI[p]]]}"; landed_rec "$(brkey "$w")" "$w"; land_clean "$w" "$(git -C "$w" symbolic-ref -q --short HEAD)"; done
+      for nm in "$bname" $(for q in $ks; do echo "$bname-k$q"; done); do for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$nm" >/dev/null 2>&1 && git push -q "$r" --delete "$nm" 2>/dev/null; done; done; true
+      echo "合了 $m 件，CI 跑了 $runs 次，主线一件一个提交、顺序同参数：$(for ((p=1;p<=m;p++)); do echo "${BJ[KJ[KI[p]]]}"; done | tr '\n' ' ')"
+      echo "接着：主线上复验一遍主线场景，再看 fac health"; exit 0
+    fi
+  fi
   wt="$(wtpath "${1:?工作树}")"; title="${2:?标题}"; body="${3:?正文文件}"; [ -s "$body" ] || die "正文文件不存在或为空：$body"
   br="$(git -C "$wt" symbolic-ref -q --short HEAD)" || die "游离 HEAD，不合"; [ "$br" != "$BASE" ] || die "不能拿 $BASE 合自己"; key="$(brkey "$wt")"
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "工作树不干净"
   mkdir -p "$FD"; exec 9>"$FD/land.lock"; try_flock9 || die "另一件正在合，一次只合一件"
-  [ -s "$FD/holds/$key" ] && block 条件 "$key" "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $wt --done <证据>"
-  last="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"; now=$(date +%s)
-  merged=$(git -C "$ROOT" log "origin/$BASE" --since="@$last" --oneline 2>/dev/null | wc -l | tr -d ' ')
-  if [ $((now-last)) -gt 86400 ] || [ "$merged" -ge 6 ]; then
-    if [ -n "${FAC_SKIP_SWEEP_GATE:-}" ]; then skiplog 跳过巡园 "$key" "$FAC_SKIP_SWEEP_GATE"; elif urgent 跳过巡园 "$key"; then echo "急修，先合，合完补巡园"
-    else block 巡园 "$key" "园丁门禁：上次巡园在 $( [ "$last" = 0 ] && echo 从没巡过 || fmt_epoch "$last" '+%m-%d %H:%M' )，之后合了 $merged 个。先 fac sweep，更新台账后 fac swept。"; fi
-  fi
-  mc="$(mainci)"; case "$mc" in failure*|timed_out*)
-    if [ -n "${FAC_FIX_MAIN:-}" ]; then skiplog 主线红时合并 "$key" "$FAC_FIX_MAIN"; else block 主线红 "$key" "主线 CI 是红的（${mc}），先修主线或重跑。这件就是来修主线的：FAC_FIX_MAIN=说明"; fi;; esac
-  git -C "$wt" fetch -q origin || die "拉不到远端"
-  git -C "$wt" rebase -q "origin/$BASE" || { git -C "$wt" rebase --abort; die "变基有冲突，派一件变基任务"; }
-  bn="$(badname "$wt")"; [ -z "$bn" ] || block 署名 "$key" "提交署名不对：${bn}。先在项目里 git config user.name、user.email，再 git -C $wt rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"
-  st_="$(git -C "$wt" for-each-ref --merged HEAD --no-merged "origin/$BASE" --format='%(refname:short)' refs/heads | grep -vxF "$br" | grep -v '^acc/')"
-  [ -z "$st_" ] || block 叠分支 "$key" "叠在没合的分支上：$(echo $st_)。先合底下那条，再合这条"
-  # 最近一次审查判了 NO，之后一个字没改
-  if [ "$(awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$(patchid "$wt")" ]; then
-    if [ -n "${FAC_OVERRULE:-}" ]; then skiplog 驳回审查 "$key" "$FAC_OVERRULE"; else block 审查 "$key" "审查判的是 NO，之后没改过。改好再来；核过是它错了：FAC_OVERRULE=理由"; fi; fi
-  if [ "${FAC_ACCEPT:-on}" != off ] && [ "$(cut -f1 "$FD/receipts/$(patchid "$wt")" 2>/dev/null)" != VERIFIED ]; then
-    if [ -n "${FAC_NO_ACCEPT:-}" ]; then skiplog 没验收就合 "$key" "$FAC_NO_ACCEPT"
-    else block 验收 "$key" "没有验收回执（改动变过就要重验）。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
-  fi
+  land_env "$key" 1 || exit $?
+  land_item "$wt" "$key" || exit $?
   bf="$FD/pr-$key.md"; { cat "$body"; [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bf"
   if [ "$(forge)" = github ]; then
     sha="$(git -C "$wt" rev-parse HEAD)"
@@ -604,9 +718,7 @@ land)
   fi
   # 真在主线上了才收尾：删工作树、本地和远端的分支
   cd "$ROOT" || exit 2; tip="$(git rev-parse "$br")"; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支留着没删"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$key" "$(reviews "$key" "$wt" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$key\"" "$TALLY" 2>/dev/null)" "$(awk -F'\t' -v k="$key" '$3==k && $2!="条件已兑现"{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"
-  git worktree remove "$wt" 2>/dev/null && git branch -qD "$br"
-  for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$br" >/dev/null 2>&1 && git push -q "$r" --delete "$br" 2>/dev/null; done
+  landed_rec "$key" "$wt"; land_clean "$wt" "$br"
   echo "接着：主线上复验一遍主线场景，再看 fac health" ;;
 tidy)
   # 收拾合完的工作树和本地分支。默认只列，加 --yes 才删；只删干净、内容已全在主线上的。远端分支不动。
