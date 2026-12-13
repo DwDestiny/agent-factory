@@ -534,6 +534,14 @@ FAKE_MODE=fail PL --now >/dev/null 2>&1; n1=$(wc -l < "$SSH_LOG")
 FAKE_MODE=motd PL --now > "$T/o" 2>&1; n2=$(wc -l < "$SSH_LOG")
 grep '^pn1' "$T/o" | grep -q 冷却 && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ]; ok "连不上进冷却，5 分钟内不再探" $?
 
+# 4b. 动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间（负向核对：整份冻 24 小时不会重探，动静态一起刷会把 4 核变成 99 核，都不对）
+mkprobe 'pcache host fh'
+PCPU=4 PMEMFREE=8 PNET=ok PNODE=no PL --now > /dev/null 2>&1
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); k="dynamic_ts" if "dynamic_ts" in d else "ts"; d[k]-=150; json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/pcache"
+: > "$SSH_LOG"
+PCPU=99 PMEMFREE=1 PNET=no PNODE=no PL --now > "$T/o" 2>&1
+grep '^pcache' "$T/o" | grep -q '4/16G' && grep '^pcache' "$T/o" | grep -q '空闲内存不够' && grep '^pcache' "$T/o" | grep -q '出不了网' && [ "$(wc -l < "$SSH_LOG")" -ge 1 ] && grep '^pcache' "$T/o" | grep -qE '[0-9]{2}:[0-9]{2}/[0-9]{2}:[0-9]{2}'; ok "动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间" $?
+
 # 5. 缺工具且装不了时写出差什么（net=no 让“可装”股也不过）
 mkprobe 'pt1 host fh'; rm -rf "$HOME/.config/factory/probe"
 PNODE=no PNET=no PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q '构建:node'; grep '^pt1' "$T/o" | grep -q 'node'; ok "缺工具时不能接一列写出差什么" $?

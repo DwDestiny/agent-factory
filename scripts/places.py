@@ -16,7 +16,8 @@ import time
 
 CFG = os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "factory")
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATIC_TTL = 24 * 3600   # 静态项缓存 24 小时
+STATIC_TTL = 24 * 3600   # 静态项缓存 24 小时：工具、核数、系统、总内存
+DYNAMIC_TTL = 2 * 60     # 动态项缓存 2 分钟：空闲内存、磁盘、steal、网络、负载
 COOLDOWN = 5 * 60        # 连不上冷却 5 分钟
 PROBE_TIMEOUT = 12       # 每处 12 秒超时（含 ssh 握手；远端脚本本身控制在几秒内）
 MARK = "FACPROBE1"
@@ -135,10 +136,44 @@ def cache_path(name):
     return os.path.join(probe_dir(), name.replace("/", "_"))
 
 
+DYNAMIC_KEYS = {"memfree", "diskfree", "steal", "net", "loadfree", "yieldfree", "ws"}
+
+
+def split_facts(facts):
+    """探测事实拆成静态/动态两份：静态一天内不重复采信，动态两分钟一刷。"""
+    static, dynamic = {}, {}
+    for k, v in (facts or {}).items():
+        if k == "type":
+            continue
+        if k in DYNAMIC_KEYS:
+            dynamic[k] = v
+        else:
+            static[k] = v
+    return static, dynamic
+
+
+def normalize_cache(data):
+    """兼容老的整份缓存：按键拆成两份；合并视图仍放 facts，给工人在哪里、health 这类只读调用用。"""
+    if not isinstance(data, dict):
+        return None
+    d = dict(data)
+    if d.get("state") != "ok":
+        return d
+    if "static" not in d or "dynamic" not in d:
+        st, dy = split_facts(d.get("facts") or {})
+        ts = d.get("ts", 0)
+        d["static"] = st
+        d["dynamic"] = dy
+        d["static_ts"] = d.get("static_ts", ts)
+        d["dynamic_ts"] = d.get("dynamic_ts", ts)
+    d["facts"] = dict(d.get("static") or {}, **(d.get("dynamic") or {}))
+    return d
+
+
 def read_cache(name):
     try:
         with open(cache_path(name), encoding="utf-8") as f:
-            return json.load(f)
+            return normalize_cache(json.load(f))
     except (OSError, ValueError):
         return None
 
@@ -198,16 +233,21 @@ def local_facts():
 
 
 def probe_place(place, fresh=False, now=time.time):
-    """探一处：缓存命中直接用；连不上记冷却。返回 {state: ok/unreachable/cooldown, facts, ts, error}"""
+    """探一处：静态/动态两份缓存各自看时效；连不上记冷却。返回 {state, facts, static, dynamic, ts...}"""
     name, typ, conn = place["name"], place["type"], place["conn"]
+    nowt = now()
     if typ in ("batch", "ci"):
-        return {"state": "ok", "facts": {"type": typ}, "ts": now()}
+        return {"state": "ok", "facts": {"type": typ}, "ts": nowt, "static_ts": nowt, "dynamic_ts": nowt, "static": {}, "dynamic": {}}
     cached = None if fresh else read_cache(name)
+    static_fresh = dynamic_fresh = False
     if cached:
-        if cached.get("state") == "unreachable" and now() - cached.get("ts", 0) < COOLDOWN:
+        if cached.get("state") == "unreachable" and nowt - cached.get("ts", 0) < COOLDOWN:
             return dict(cached, state="cooldown")
-        if cached.get("state") == "ok" and now() - cached.get("ts", 0) < STATIC_TTL:
-            return cached
+        if cached.get("state") == "ok":
+            static_fresh = nowt - cached.get("static_ts", 0) < STATIC_TTL
+            dynamic_fresh = nowt - cached.get("dynamic_ts", 0) < DYNAMIC_TTL
+            if static_fresh and dynamic_fresh:
+                return cached
     if typ == "local":
         facts = local_facts()
     elif typ == "devin-box":
@@ -217,11 +257,19 @@ def probe_place(place, fresh=False, now=time.time):
         rc, out = rsh(conn, PROBE_SH)
         facts = parse_probe(out) if rc >= 0 else None
     if facts is None:
-        data = {"state": "unreachable", "ts": now(), "facts": {}}
+        data = {"state": "unreachable", "ts": nowt, "type": typ, "facts": {}}
         write_cache(name, data)
         return data
-    facts = dict(facts, type=typ)
-    data = {"state": "ok", "ts": now(), "facts": facts}
+    probed_static, dynamic = split_facts(facts)
+    if cached and cached.get("state") == "ok" and static_fresh:
+        static = dict(cached.get("static") or {})
+        static_ts = cached.get("static_ts", nowt)
+    else:
+        static = probed_static
+        static_ts = nowt
+    merged = dict(static, **dynamic)
+    data = {"state": "ok", "ts": nowt, "type": typ, "facts": merged,
+            "static": static, "dynamic": dynamic, "static_ts": static_ts, "dynamic_ts": nowt}
     write_cache(name, data)
     return data
 
@@ -541,6 +589,26 @@ def clip(s, width):
     return out + "…"
 
 
+def fmt_probe_clock(ts):
+    """探测时间：当天只写时分，隔天带月日，表格里一眼看得出是不是旧数据。"""
+    try:
+        lt = time.localtime(float(ts))
+    except (TypeError, ValueError, OSError):
+        return "-"
+    today = time.localtime()
+    if (lt.tm_year, lt.tm_mon, lt.tm_mday) == (today.tm_year, today.tm_mon, today.tm_mday):
+        return time.strftime("%H:%M", lt)
+    return time.strftime("%m-%d %H:%M", lt)
+
+
+def probe_cell(r):
+    """表格的探测时间列：动态/静态各一个时刻。"""
+    st, dy = r.get("static_ts"), r.get("dynamic_ts")
+    if not st or not dy:
+        return "-"
+    return fmt_probe_clock(dy) + "/" + fmt_probe_clock(st)
+
+
 # 差因写成人话：键 → 含义。够不着的默认写法兜底
 HUMAN = {
     "node": "Node 不能跑", "java": "Java 不能跑", "docker": "Docker 不能跑（docker info 不通，不自动装）",
@@ -573,28 +641,28 @@ def render_now(places, probed, rules):
             facts["perm.worker." + w] = "ok" if migrate_decision(mig.get(w), p["type"], p["name"]) == "自动" else "no"
         if r.get("state") == "ok":
             yes, miss = eval_rules(facts, rules)
-            hw = f"{facts.get('cpu', '?')}/{facts.get('memtot', '?')}G"
+            hw = "-" if p["type"] in ("batch", "ci") else f"{facts.get('cpu', '?')}/{facts.get('memtot', '?')}G"
             parts = []
-            for k, v in sorted(miss.items()):
-                if not k.startswith(("构建", "界面")):
-                    continue
-                parts.append(f"{k}：{v}")
+            if p["type"] not in ("batch", "ci"):
+                for k, v in sorted(miss.items()):
+                    if not k.startswith(("构建", "界面")):
+                        continue
+                    parts.append(f"{k}：{v}")
             no = "；".join(parts) or "-"
             if facts.get("claude") == "yes" and p["type"] != "local":
                 no = ("要核对：远程有 claude 命令；" + no) if no != "-" else "要核对：远程有 claude 命令"
-            rows.append((p["name"], p["type"], hw, " ".join(yes) or "-", no))
+            rows.append((p["name"], p["type"], hw, " ".join(yes) or "-", probe_cell(r), no))
         else:
             st = "冷却中（5 分钟内不再探）" if r.get("state") == "cooldown" else "连不上"
-            rows.append((p["name"], p["type"], "-", "-", st))
-    heads = ("名字", "类型", "核/内存", "能接", "不能接")
-    idx = list(zip(*([heads] + rows))) if rows else [heads]
-    widths = []
-    for col in range(4):   # 最后一列不Padding
-        widths.append(max(dw(x) for x in idx[col]) if idx[col] else 4)
+            rows.append((p["name"], p["type"], "-", "-", "-", st))
+    heads = ("名字", "类型", "核/内存", "能接", "探测(动/静)", "不能接")
+    table = [heads] + rows
+    cols = len(heads) - 1
+    widths = [max(dw(row[col]) for row in table) for col in range(cols)]   # 最后一列不 padding
     widths[0] = min(widths[0], 16)   # 名字最多 16 格，超了截断
-    lines.append("".join(pad(clip(h, widths[i]), widths[i]) for i, h in enumerate(heads[:4])) + heads[4])
+    lines.append("".join(pad(clip(heads[i], widths[i]), widths[i]) for i in range(cols)) + heads[-1])
     for row in rows:
-        lines.append("".join(pad(clip(row[i], widths[i]), widths[i]) for i in range(4)) + row[4])
+        lines.append("".join(pad(clip(row[i], widths[i]), widths[i]) for i in range(cols)) + row[-1])
     lines.append("== 工人")
     for w in WORKERS:
         where = [p["name"] for p in places if (probed.get(p["name"], {}).get("facts") or {}).get("cli." + w) == "yes"]
