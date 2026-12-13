@@ -239,8 +239,6 @@ resources)
   ok 磁盘 "$(df -h "$ROOT" | awk 'NR==2{print $4" 可用，已用 "$5}')"
   ok 在跑的工人 "$(running_cnt) 个"
   ok 宿主机收走 "$(steal_pct)% 的 CPU（突发型云机器额度用完会过五成，这时本机放不了重活）"
-  echo "== 场所表、批处理额度、授权（登记在 $CFG/places；旧 hosts、cloud-slots 也认）"
-  python3 "$HERE/places.py" || echo "（场所盘点脚本报错，看 scripts/places/README.md）"
   echo "== 工人"
   for g in $(engines); do ok "$g" "$(engine "$g" || echo '没有启动脚本')"; done
   [ -f "$CFG/ext/cloud.sh" ] && ok 云端 "$("$0" cloud status 2>/dev/null | tr '\n' '；')"
@@ -258,6 +256,8 @@ resources)
   ok 验证skill "$(ls -d "$ROOT"/.agents/skills/verify-* "$ROOT"/.claude/skills/verify-* 2>/dev/null | head -1 || true)"
   [ -n "$(ls -d "$ROOT"/.agents/skills/verify-* "$ROOT"/.claude/skills/verify-* 2>/dev/null | head -1)" ] || ok 验证skill "没有（开工第一件：建验证 skill 和功能地图）"
   ok 项目规矩 "$([ -f "$(pfile rules.md)" ] && echo 有 || echo 没有)"
+  echo "== 场所表、批处理额度、授权（登记在 $CFG/places；旧 hosts、cloud-slots 也认；接法见 scripts/places/README.md）"
+  python3 "$HERE/places.py" || echo "（场所盘点脚本报错，看 scripts/places/README.md）"
   echo "== 下一步：照 $SKD/assets/templates/resource-request.md 写资源申请，发用户确认后再开工" ;;
 wt)
   n="${1:?名字}"; br="${2:-factory/$n}"; w="$ROOT/_tmp/wt-$n"
