@@ -44,7 +44,7 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
   # kit 只用自己的副本：引擎脚本所在目录整个推过去，副本里写死的主控机绝对路径改写成远程 kit 路径
   kittmp="$(mktemp -d)"; trap 'rm -rf "$kittmp"' EXIT
   cp -r "$EPDIR/." "$kittmp/" 2>/dev/null || cp "$EP" "$kittmp/"
-  python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" <<'PYREW'
+  python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" <<'PYREW' || { echo "kit 引用收集失败，push 停下" >&2; exit 1; }
 import os,sys,re,shutil
 src,dst=sys.argv[1],sys.argv[2]
 kitdir=sys.argv[3]
