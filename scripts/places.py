@@ -216,10 +216,10 @@ def probe_place(place, fresh=False, now=time.time):
     else:
         rc, out = rsh(conn, PROBE_SH)
         facts = parse_probe(out) if rc >= 0 else None
-        if facts is None:
-            data = {"state": "unreachable", "ts": now(), "facts": {}}
-            write_cache(name, data)
-            return data
+    if facts is None:
+        data = {"state": "unreachable", "ts": now(), "facts": {}}
+        write_cache(name, data)
+        return data
     facts = dict(facts, type=typ)
     data = {"state": "ok", "ts": now(), "facts": facts}
     write_cache(name, data)

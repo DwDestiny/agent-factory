@@ -561,6 +561,12 @@ PL > "$T/o" 2>&1; ! grep -q '^  code-to-colab' "$T/o" && ! grep -q '^  devin \*'
 printf 'dv1 devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
 PL --now > "$T/o" 2>&1; grep '^dv1' "$T/o" | grep -q '构建:docker'; ok "devin-box 经 script+devin ssh 探到，NUL 和 \\r 洗掉" $?
 
+# 9a2. devin-box 探不到也进冷却：坏会话第二次不再调 devin（负向核对：parse 出 None 只靠兜底接住、不写缓存就红）
+printf 'dvx devin-box bad-session\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$DEVIN_LOG"
+PL --now > "$T/o" 2>&1; n1=$(wc -l < "$DEVIN_LOG")
+PL --now > "$T/o2" 2>&1; n2=$(wc -l < "$DEVIN_LOG")
+grep '^dvx' "$T/o2" | grep -q 冷却 && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ]; ok "devin-box 探不到也写缓存进冷却" $?
+
 # 9b. 本机有 claude 不报要核对，非本机才报（替身 claude 在 PATH 上，本机 cli 探测拿得到）
 mkprobe 'pc1 host fh'
 PCLAUDE=yes PL --now > "$T/o" 2>&1
