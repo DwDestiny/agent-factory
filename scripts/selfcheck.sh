@@ -1143,9 +1143,9 @@ cp .factory/queue/pdup-medium/brief.md "$T/dup.brief"
 start_pump
 waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "pdup-medium-zcode"'; a=$?
 mkdir -p .factory/queue/pdup-medium; cp "$T/dup.brief" .factory/queue/pdup-medium/brief.md
-sleep 4; stop_pump
+waitfor 'grep -q "重复入队已去掉" "$T/pump.out" 2>/dev/null'; b=$?
+stop_pump
 cnt=$(grep -c '^派：pdup-medium' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
-grep -q '重复入队已去掉' "$T/pump.out"; b=$?
 [ $a = 0 ] && [ "$cnt" = 1 ] && [ $b = 0 ]; ok "泵·同名同内容入队两次只派一次" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
@@ -1218,7 +1218,8 @@ waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?; stop_pump
 
 # 40. 单实例锁：第二个泵说明已有泵并退出，不重复派
 qjob plock 作者 zcode 99 ""
-start_pump; sleep 1
+start_pump
+waitfor '[ -f .factory/pump/state.json ]'
 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump2.out" 2>&1; a=$?
 grep -q '已有泵在跑' "$T/pump2.out"; b=$?
 stop_pump
