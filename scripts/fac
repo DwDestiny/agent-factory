@@ -51,7 +51,7 @@ die() { echo "$*" >&2; exit 2; }
 block() { mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" >> "$FD/blocked.tsv"; shift 2; die "$*"; }
 # 用户正被影响的急修：FAC_URGENT=理由。只免不伤质量的几道，验收不免
 urgent() { [ -n "${FAC_URGENT:-}" ] && skiplog "$1" "$2" "急：$FAC_URGENT"; }
-wtpath() { case "$1" in /*) echo "$1";; *) echo "$ROOT/_tmp/$1";; esac; }
+wtpath() { case "$1" in /*) echo "$1";; _tmp/*) echo "$ROOT/$1";; *) echo "$ROOT/_tmp/$1";; esac; }
 # 分支名当记录的键；游离 HEAD 用第二个参数兜底
 brkey() { local b; b="$(git -C "$1" symbolic-ref -q --short HEAD)" || b="${2:-detached}"; echo "${b//\//-}"; }
 # 改动指纹：变基不变，改动内容变了才变。验收回执绑它，不绑提交号
@@ -303,7 +303,7 @@ go)
   exec "$0" run "$@" ;;
 run)
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
-  case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
+  case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
@@ -429,7 +429,7 @@ PY
   if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; report_tail 3000 "$out/notes.md"; fi
   exit $rc ;;
 ci)
-  wt="${1:?工作树}"; case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
+  wt="${1:?工作树}"; case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; sha="$(git -C "$wt" rev-parse HEAD)"
   git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
   [ -n "${FAC_CI_WORKFLOW:-}" ] && (cd "$wt" && gh workflow run "$FAC_CI_WORKFLOW" --ref "$br" >/dev/null)
