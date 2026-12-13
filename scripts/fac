@@ -732,8 +732,7 @@ land)
     # 这个提交已经全绿过，就不再跑第二遍
     if [ "$(cd "$wt" && gh run list -b "$br" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 10 --json headSha,conclusion -q "[.[]|select(.headSha==\"$sha\" and .conclusion==\"success\")]|length" 2>/dev/null || echo 0)" = 0 ]; then "$0" ci "$wt" || die "CI 没过，不合并"; else echo "CI：$sha 已全绿，不重跑"; fi
     cd "$wt" || exit 2; url=$(gh pr list --head "$br" --json url -q '.[0].url'); [ -n "$url" ] || url=$(gh pr create --base "$BASE" --head "$br" --title "$title" --body-file "$bf" | tail -1)
-    # 压成一个提交，说明就用 land 给的：只有一个提交的，GitHub 默认拿原提交的说明，所以标题、正文都点名给它
-    n=$(echo "$url" | grep -oE '[0-9]+$') || die "合并请求没建成"; gh pr merge "$n" --squash --match-head-commit "$sha" --subject "$title" --body "$(cat "$body")" 2>&1 | tail -2
+    n=$(echo "$url" | grep -oE '[0-9]+$') || die "合并请求没建成"; gh pr merge "$n" --squash --match-head-commit "$sha" 2>&1 | tail -2
     st="$(gh pr view "$n" --json state -q .state)"; echo "PR #$n $st"; [ "$st" = MERGED ] || exit 1
   else
     [ -x "$ROOT/.factory/land" ] || die "不是 GitHub：在 .factory/land 放一个可执行脚本（参数：工作树 分支 标题 正文文件），负责推送、建合并请求、合并；.factory/config 里写 FAC_CHECK=<全量检查命令>"
