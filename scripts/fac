@@ -691,6 +691,9 @@ swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W=
   if [ -s "$gd/grades.tsv" ]; then python3 "$HERE/audit.py" grades "$FD" "$gd" "$W" || exit 1
   elif [ -s "$gd/sample.tsv" ] && [ ! -e "$gd/grades.done.tsv" ]; then echo "提醒：这次巡园没交过程打分（$gd/grades.tsv）"; fi
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;
+pump)
+  # 持续派活的泵：收 .factory/queue/ 里的任务书，放得下就后台起 fac run，结束按角色接下一步，要人判断就退出叫醒。fac pump [最多分钟]
+  exec python3 "$HERE/pump.py" --root "$ROOT" --minutes "${1:-0}" ;;
 status)
   echo "在跑："; for r in "$FD"/running/*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && cut -f2,3 "$r"; done
   echo "最近派工："; tail -8 "$TALLY" 2>/dev/null ;;
