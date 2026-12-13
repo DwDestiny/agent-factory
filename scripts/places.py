@@ -87,7 +87,8 @@ for c in chrome google-chrome chromium chromium-browser; do
   if command -v "$c" >/dev/null 2>&1 && "$c" --version >/dev/null 2>&1; then chrome=ok; break; fi
 done
 kv chrome "$chrome"
-for t in node npm pnpm mvn uv docker bwrap; do kv "$t" "$(runok $t --version)"; done
+for t in node npm pnpm mvn uv bwrap; do kv "$t" "$(runok $t --version)"; done
+kv docker "$(runok docker info)"
 kv java "$(runok java -version)"
 kv python3 "$(runok python3 --version)"
 kv sandbox-exec "$(have sandbox-exec | sed s/yes/ok/)"
@@ -162,8 +163,12 @@ def probe_dir():
     return d
 
 
-def cache_path(name):
-    return os.path.join(probe_dir(), name.replace("/", "_"))
+def cache_path(name, conn="", typ=""):
+    # 云端位的连接方式就是会话号：同名位换了会话，旧缓存不能接着用
+    key = name.replace("/", "_")
+    if typ in ("devin-box", "devin-agent") and conn:
+        key += "__" + re.sub(r"[^A-Za-z0-9_.-]+", "_", conn)
+    return os.path.join(probe_dir(), key)
 
 
 DYNAMIC_KEYS = {"memfree", "diskfree", "steal", "net", "loadfree", "yieldfree", "ws"}
@@ -200,20 +205,27 @@ def normalize_cache(data):
     return d
 
 
-def read_cache(name):
+def read_cache(name, conn="", typ=""):
     try:
-        with open(cache_path(name), encoding="utf-8") as f:
+        with open(cache_path(name, conn, typ), encoding="utf-8") as f:
             return normalize_cache(json.load(f))
     except (OSError, ValueError):
         return None
 
 
-def write_cache(name, data):
+def write_cache(name, data, conn="", typ=""):
+    # 先写临时文件再换名：探测被打断时，读者不会拿到半份 JSON
+    path = cache_path(name, conn, typ)
+    tmp = path + ".tmp-" + str(os.getpid())
     try:
-        with open(cache_path(name), "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
     except OSError:
-        pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def net_probe():
@@ -222,15 +234,15 @@ def net_probe():
     urls = ("https://pypi.org", "https://registry.npmjs.org", "https://github.com")
     curl = shutil.which("curl")
     if curl:
-        for u in urls:
+        def one(u):
             try:
                 p = subprocess.run([curl, "-s", "-o", "/dev/null", "-m", "2", "-w", "%{http_code}", u],
                                    capture_output=True, text=True, timeout=3)
-                if re.fullmatch(r"[23]\d\d", (p.stdout or "").strip()):
-                    return "ok"
+                return bool(re.fullmatch(r"[23]\d\d", (p.stdout or "").strip()))
             except (OSError, subprocess.TimeoutExpired):
-                pass
-        return "no"
+                return False
+        with cf.ThreadPoolExecutor(max_workers=len(urls)) as ex:
+            return "ok" if any(ex.map(one, urls)) else "no"
     for u in urls:
         try:
             import urllib.request
@@ -308,7 +320,7 @@ def local_facts(yield_pat=""):
                 pass
     facts["chrome"] = chrome
     for t, args in (("node", ["--version"]), ("npm", ["--version"]), ("pnpm", ["--version"]), ("java", ["-version"]),
-                    ("mvn", ["--version"]), ("python3", ["--version"]), ("uv", ["--version"]), ("docker", ["--version"]),
+                    ("mvn", ["--version"]), ("python3", ["--version"]), ("uv", ["--version"]), ("docker", ["info"]),
                     ("bwrap", ["--version"]), ("sandbox-exec", [])):
         exe = shutil.which(t)
         ok = False
@@ -345,9 +357,24 @@ def probe_place(place, fresh=False, now=time.time):
     name, typ, conn = place["name"], place["type"], place["conn"]
     nowt = now()
     if typ in ("batch", "ci"):
-        # 批处理和 ci 不是机器，不探测；不留探测时间，免得表里像刚探过。
-        return {"state": "ok", "facts": {"type": typ}, "ts": nowt, "static": {}, "dynamic": {}}
-    cached = None if fresh else read_cache(name)
+        # 批处理和 ci 不是机器，不探测；不留探测时间，免得表里像刚探过。批处理额度只是一行事实，调度拿来硬过滤。
+        facts = {"type": typ}
+        if typ == "batch":
+            try:
+                txt = subprocess.run([conn, "usage"], capture_output=True, text=True, timeout=8).stdout
+                hit = re.search(r"Current balance:\s*([0-9.]+)", txt)
+                if hit:
+                    facts["balance"] = hit.group(1)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return {"state": "ok", "facts": facts, "ts": nowt, "static": {}, "dynamic": {}}
+    if typ == "devin-agent":
+        # 派 Devin 会话的逻辑位不按 ssh 名探：它不是一个 ssh 地址；能不能用由占用账和云端扩展判断。
+        return {"state": "ok", "ts": nowt, "type": typ,
+                "facts": {"type": typ, "cpu": "4", "memtot": "16", "memfree": "16", "loadfree": "4", "steal": "0", "yieldfree": "ok"},
+                "static": {"cpu": "4", "memtot": "16"}, "dynamic": {"memfree": "16", "loadfree": "4", "steal": "0", "yieldfree": "ok"},
+                "static_ts": nowt, "dynamic_ts": nowt}
+    cached = None if fresh else read_cache(name, conn, typ)
     static_fresh = dynamic_fresh = False
     if cached:
         if cached.get("state") == "unreachable" and nowt - cached.get("ts", 0) < COOLDOWN:
@@ -368,7 +395,7 @@ def probe_place(place, fresh=False, now=time.time):
         facts = parse_probe(out) if rc >= 0 else None
     if facts is None:
         data = {"state": "unreachable", "ts": nowt, "type": typ, "facts": {}}
-        write_cache(name, data)
+        write_cache(name, data, conn, typ)
         return data
     probed_static, dynamic = split_facts(facts)
     if cached and cached.get("state") == "ok" and static_fresh:
@@ -380,7 +407,7 @@ def probe_place(place, fresh=False, now=time.time):
     merged = dict(static, **dynamic)
     data = {"state": "ok", "ts": nowt, "type": typ, "facts": merged,
             "static": static, "dynamic": dynamic, "static_ts": static_ts, "dynamic_ts": nowt}
-    write_cache(name, data)
+    write_cache(name, data, conn, typ)
     return data
 
 
@@ -569,7 +596,7 @@ def cached_probe_results(places):
     """只读缓存不新探：给 health 这类不想等探测的调用用。"""
     out = {}
     for p in places:
-        c = read_cache(p["name"])
+        c = read_cache(p["name"], p.get("conn", ""), p.get("type", ""))
         if c:
             out[p["name"]] = c
     return out
@@ -695,7 +722,7 @@ def dw(s):
 
 def pad(s, width):
     s = str(s)
-    return s + " " * max(2, width - dw(s))
+    return s + " " * (width - dw(s) + 2)
 
 
 def clip(s, width):
@@ -821,7 +848,7 @@ def main(argv):
         for kv in kvs:
             where = write_grant(kv)
             if not where:
-                print(f"写不进去：{kv}（policy 用 键=值，migrate 用三段）", file=sys.stderr)
+                print(f"写不进去：{kv}。policy 只认 {'、'.join(POLICY_KEYS)}，值 yes/no；migrate 只认工人 {'、'.join(WORKERS)}，决定 自动/先问/不许", file=sys.stderr)
                 return 2
             print(f"已写进 {where}：{kv}")
         return 0
