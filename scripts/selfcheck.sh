@@ -36,7 +36,7 @@ miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CH
 [ -z "$miss" ]; ok "根目录没有乱放的东西 $miss" $?
 
 # macOS 自带的 bash 3.2 会把紧跟在变量后面的中文当成变量名：$名（ 要写成 ${名}（
-hit="$(cd "$H/scripts" && LC_ALL=C grep -nE '\$[A-Za-z_][A-Za-z0-9_]*[^[:print:][:space:]]' fac *.sh release engines/* box/* 2>/dev/null | grep -v -e '^[^:]*:[0-9]*:[[:space:]]*#' -e '\.md:' -e "LC_ALL=C grep" | cut -c1-60)"; [ -z "$hit" ]; ok "变量后面紧跟中文的都加了花括号 $hit" $?
+hit="$(cd "$H/scripts" && LC_ALL=C grep -nE '\$[A-Za-z_][A-Za-z0-9_]*[^[:print:][:space:]]' fac *.sh release engines/* box/* drivers/*.sh 2>/dev/null | grep -v -e '^[^:]*:[0-9]*:[[:space:]]*#' -e '\.md:' -e "LC_ALL=C grep" | cut -c1-60)"; [ -z "$hit" ]; ok "变量后面紧跟中文的都加了花括号 $hit" $?
 grep -q '"darwin"' "$H/package.json" && grep -q darwin "$H/scripts/install.mjs"; ok "安装配置和说明里支持的系统一致" $?
 
 echo "== 闸门"

@@ -30,15 +30,15 @@ write_prompt() {
   local full="$STATE/brief.cloud.md" url base br tok
   url=$(git -C "$ROOT" remote get-url origin 2>/dev/null) || die "项目没有 origin"
   base="${FAC_CLOUD_BASE:-$BASE}"; tok="$(token)"
-  { printf '%s\n\n' "# 新任务：$JOB（和这个会话里之前的任务无关，按下面的来）"
+  { printf '%s\n\n' "# 新任务：${JOB}（和这个会话里之前的任务无关，按下面的来）"
     printf '%s\n' "## 在云端机器上的做法" \
-      "- 代码：git clone $url ~/work/$(basename "$ROOT")（已有就 cd 进去 git fetch origin）；git checkout -B cloud/$JOB origin/$base。" \
-      "- 每条改动一个提交（中文说明）。做完后最后再加一个空提交：git commit --allow-empty -m '[cloud-done] $JOB：<一句话结论>'，然后 git push -f origin cloud/$JOB。任务书里说的“不要 push”指别的分支，这个 cloud/$JOB 分支一定要推，主幕僚只从它取结果。" \
+      "- 代码：git clone $url ~/work/$(basename "$ROOT")（已有就 cd 进去 git fetch origin）；git checkout -B cloud/$JOB origin/${base}。" \
+      "- 每条改动一个提交（中文说明）。做完后最后再加一个空提交：git commit --allow-empty -m '[cloud-done] ${JOB}：<一句话结论>'，然后 git push -f origin cloud/${JOB}。任务书里说的“不要 push”指别的分支，这个 cloud/$JOB 分支一定要推，主幕僚只从它取结果。" \
       "- 报告全文写进仓库外的 ~/out/$JOB.md，同时把它作为那个空提交的说明正文（git commit --allow-empty -F 文件）。" \
       "- push 失败就把失败原文写进报告并停下，不换别的办法上传。" \
       "- 这台机器上不许安装或登录 claude。"
     echo; cat "$BRIEF"; echo; echo "## 最后再说一遍"
-    echo "上面任何“不要 push”都不管 cloud/$JOB：做完一定按开头的做法加 [cloud-done] 空提交并 git push -f origin cloud/$JOB，不推主幕僚就拿不到结果。"
+    echo "上面任何“不要 push”都不管 cloud/${JOB}：做完一定按开头的做法加 [cloud-done] 空提交并 git push -f origin cloud/${JOB}，不推主幕僚就拿不到结果。"
     echo "本轮令牌：${tok}，[cloud-done] 那个提交说明里原样带上；不带令牌的 [cloud-done] 会被当成别的轮次的结果，不算这轮做完。"
   } > "$full"
   printf '%s\n' "$full"
@@ -73,7 +73,7 @@ push)
     0) if ! out=$(git -C "$WT" push origin ":refs/heads/cloud/$JOB" 2>&1); then
          echo "origin 上有上一轮的 cloud/${JOB}，删不掉，这一轮不派（派了会把旧结果当成这轮的做完）" >&2
          printf '%s\n' "$out" | tail -n 6 >&2
-         echo "手动删：git -C \"$ROOT\" push origin --delete cloud/${JOB}（等同 git push origin :refs/heads/cloud/$JOB），删掉再重派" >&2
+         echo "手动删：git -C \"$ROOT\" push origin --delete cloud/${JOB}（等同 git push origin :refs/heads/cloud/${JOB}），删掉再重派" >&2
          exit 1
        fi ;;
     *) echo "查不到 origin 上有没有上一轮的 cloud/${JOB}，这一轮不派" >&2; printf '%s\n' "$err" | tail -n 6 >&2; exit 1 ;;
@@ -103,7 +103,7 @@ start)
     if ! kill -0 "$cpid" 2>/dev/null || [ "${zst#Z}" != "$zst" ]; then
       wait "$cpid" 2>/dev/null; prc=$?; kill "$holdpid" 2>/dev/null || :
       if [ "$prc" = 0 ] && { [ -s "$STATE/stdout.txt" ] || [ -s "$STATE/stderr.txt" ]; }; then : > "$STATE/sent"; echo sent; exit 0; fi
-      echo "云端命令立刻返回且没有输出，按没发出去算（rc=$prc）" >&2
+      echo "云端命令立刻返回且没有输出，按没发出去算（rc=${prc}）" >&2
       [ -s "$STATE/stderr.txt" ] && tail -5 "$STATE/stderr.txt" >&2
       exit 1
     fi
@@ -134,7 +134,8 @@ pull)
         fi
       fi
     else
-      echo "cloud/$JOB 上没有带本轮令牌的 [cloud-done] 提交，不并回（还没做完，或是上一轮迟到的旧结果）" >&2
+      [ -n "$WT" ] && [ -d "$WT" ] && git -C "$WT" fetch -q origin "cloud/${JOB}" 2>/dev/null && git -C "$WT" update-ref "refs/fac/${JOB}" FETCH_HEAD 2>/dev/null   # 做了一半的留个引用，要用自己看
+      echo "cloud/${JOB} 上没有带本轮令牌的 [cloud-done] 提交，不并回（还没做完，或是上一轮迟到的旧结果）；分支尖留在 refs/fac/${JOB}" >&2
     fi
   fi
   [ -s "$STATE/stdout.txt" ] && cat "$STATE/stdout.txt" >> "$OUT/cloud-cli-stdout.txt"
