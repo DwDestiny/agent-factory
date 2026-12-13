@@ -541,7 +541,8 @@ def finalize_finished(root, st, children):
             if gate:
                 requeue_job(root, job)
                 save_and_wake(root, st, "闸门拦下", "{} 没跑起来：{}。按这句改好，再起泵".format(job, gate))
-        env_fail = outcome.get("rc") != 0
+        # 旧退出码即使写着 0 也不是本轮结果：按没跑起来处理，绝不能读旧结论
+        env_fail = (not outcome.get("fresh")) or outcome.get("rc") != 0
         if env_fail:
             retries = st.setdefault("env_retries", {}).get(job, 0)
             requeue_job(root, job)
