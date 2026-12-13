@@ -16,14 +16,14 @@ export FACTORY_ROOT="$PWD"
 bash "$FACTORY_ROOT/.agents/skills/verify-factory/ctl" setup "$FACTORY_ROOT"
 . "$FACTORY_ROOT/_tmp/verify-factory/env"
 cd "$VF_PROJECT"
-HOME="$VF_HOME" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" init > "$VF_EV/init.txt" 2>&1
 a=$?; echo "$a" > "$VF_EV/init.rc"; cat "$VF_EV/init.txt"; test "$a" = 0
 grep -q 'fakealpha' "$VF_EV/init.txt" && grep -q 'fakebeta' "$VF_EV/init.txt"
-grep -q '没有启动脚本' "$VF_EV/init.txt" && echo "假工人没被找到" && exit 1
+! grep -q '没有启动脚本' "$VF_EV/init.txt" || { echo "假工人没被找到"; exit 1; }
 ```
 
-注意 `XDG_CONFIG_HOME` 必须显式写：验收人环境可能带着自己的 `XDG_CONFIG_HOME`（有的工人沙箱就带），`fac` 优先读它，不传就去别处找工人、找不到假工人。后面每次调 `fac` 都要带同一串环境。
+`FAC_HOME` 和 `XDG_CONFIG_HOME` 必须同时显式写：`fac` 读配置先看 `FAC_HOME`、再看 `XDG_CONFIG_HOME`、最后 `$HOME/.config`——验收人环境带着其中任何一个（有的工人沙箱就带 `XDG_CONFIG_HOME`），不传就被抢去别处找工人、找不到假工人。后面每次调 `fac` 都要带同一串环境。
 
 “能用”的标准：`init` 退出 0，`init.txt` 里 fakealpha 和 fakebeta 两家都列出路径（不是“没有启动脚本”），且有 `工作目录：`。关闭见“收尾”；它没有后台服务。
 
@@ -48,7 +48,7 @@ cat > "$VF_PROJECT/_tmp/factory/smoke/brief.md" <<'EOF'
 资源：cpu=0.1 mem=0.1。
 验证标记：VERIFY_FACTORY_BRIEF
 EOF
-HOME="$VF_HOME" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" run fakealpha smoke "$VF_PROJECT" 60 审查 > "$VF_EV/run.txt" 2>&1
 a=$?; echo "$a" > "$VF_EV/run.rc"; cat "$VF_EV/run.txt"; test "$a" = 0
 grep -q '== fakealpha smoke 退出 0' "$VF_EV/run.txt"
@@ -62,23 +62,24 @@ grep -q '"host":"local"' "$VF_PROJECT/_tmp/factory/cost.jsonl"
 
 ## 证据
 
-`fac accept` 只收**工作树里的** `_tmp/evidence/`：verdict、`must-real.txt` 和证据文件都要放进那里，不是放在 skill 自己的目录。操作步骤的最后一步：
+`fac accept` 的实际流程：主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`，`fac` 从作者工作树切出验收工作树 `_tmp/wt-acc-<活名>`，验收工人就在**那个目录**里干活——那时 `$FACTORY_ROOT` 就是验收工作树本身。工人结束后 `fac` 只读验收工作树的 `_tmp/evidence/`：`verdict` 写 VERIFIED/NOT_VERIFIED/INCONCLUSIVE，其余非空文件算证据份数（`must-real.txt` 不算份数）。所以 verdict 和证据一律写进 **`$FACTORY_ROOT/_tmp/evidence/`**——自己这棵被验的工作树。夹具假项目 `$VF_PROJECT` 只是原料产地，`fac` 不会去读它里面的 `_tmp/evidence`。操作步骤的最后一步：
 
 ```bash
-mkdir -p "$VF_PROJECT/_tmp/evidence"
-cp "$VF_PROJECT/_tmp/factory/smoke/brief.md" "$VF_PROJECT/_tmp/evidence/brief.md"
-cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stdout.txt" "$VF_PROJECT/_tmp/evidence/worker-stdout.txt"
-cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stderr.txt" "$VF_PROJECT/_tmp/evidence/worker-stderr.txt" 2>/dev/null || :
-cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/rc" "$VF_PROJECT/_tmp/evidence/worker-rc.txt"
-cp "$VF_PROJECT/_tmp/factory/cost.jsonl" "$VF_PROJECT/_tmp/evidence/cost.jsonl"
-printf '替身盖不住真工人 CLI、真远端和远程/云端派工，见 SKILL.md「替身盖不住的」。\n' > "$VF_PROJECT/_tmp/evidence/must-real.txt"
-printf 'VERIFIED\n' > "$VF_PROJECT/_tmp/evidence/verdict"   # 只是格式演示：真验收要自己判了再写
-ls -l "$VF_PROJECT/_tmp/evidence"
+mkdir -p "$FACTORY_ROOT/_tmp/evidence"
+cp "$VF_PROJECT/_tmp/factory/smoke/brief.md" "$FACTORY_ROOT/_tmp/evidence/brief.md"
+cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stdout.txt" "$FACTORY_ROOT/_tmp/evidence/worker-stdout.txt"
+cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stderr.txt" "$FACTORY_ROOT/_tmp/evidence/worker-stderr.txt" 2>/dev/null || :
+cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/rc" "$FACTORY_ROOT/_tmp/evidence/worker-rc.txt"
+cp "$VF_PROJECT/_tmp/factory/cost.jsonl" "$FACTORY_ROOT/_tmp/evidence/cost.jsonl"
+cp "$VF_EV/init.txt" "$VF_EV/run.txt" "$FACTORY_ROOT/_tmp/evidence/" 2>/dev/null || :
+printf '替身盖不住真工人 CLI、真远端和远程/云端派工，见 SKILL.md「替身盖不住的」。\n' > "$FACTORY_ROOT/_tmp/evidence/must-real.txt"
+printf 'VERIFIED\n' > "$FACTORY_ROOT/_tmp/evidence/verdict"   # 只是格式演示：真验收要自己判了再写
+ls -l "$FACTORY_ROOT/_tmp/evidence"
 ```
 
-`verdict` 只能写 `VERIFIED`、`NOT_VERIFIED` 或 `INCONCLUSIVE` 一个词——是验收人自己核完上面每条检查后的结论，不是照抄。写 `VERIFIED` 之前上面的检查必须真的全过；`must-real.txt` 写清哪些事替身盖不住、要谁复验。
+`verdict` 只能写 `VERIFIED`、`NOT_VERIFIED` 或 `INCONCLUSIVE` 一个词——是验收人自己核完上面每条检查后的结论，不是照抄。写 `VERIFIED` 之前上面的检查必须真的全过；`must-real.txt` 写清哪些事替身盖不住、要谁复验。副作用要核 `cost.jsonl`；只看终端输出不算验过。
 
-同时留一份在 `$VF_EV`（`_tmp/verify-factory/evidence/`，不进 Git）备查：`init.txt`、`init.rc`、`run.txt`、`run.rc` 直接落在这里，`_tmp/evidence/` 那套进 accept 后也可以 `cp -a` 过来。副作用要核 `cost.jsonl`；只看终端输出不算验过。
+夹具的 fakealpha/fakebeta 任务书带 `VERIFY_FACTORY_ACCEPT` 时，会照这一节的样子把 `verdict` 和证据写进**它自己干活的工作树**的 `_tmp/evidence/`——所以用假工人真跑 `fac accept` 能走通收证据、判 VERIFIED、开回执的全链。这份备查流水同时留 `$VF_EV`（`_tmp/verify-factory/evidence/`，不进 Git）：`init.txt`、`init.rc`、`run.txt`、`run.rc` 直接落在那里。
 
 ## 收尾
 

@@ -56,7 +56,7 @@ check)
     [ -e "$f" ] || die "假工人 $eng 不存在：$f"
     [ -x "$f" ] || die "假工人 $eng 没有可执行位：$f"
     grep -q VERIFY_FACTORY_FAKE "$f" || die "假工人 $eng 没有 VERIFY_FACTORY_FAKE 标记"
-    if grep -Eq '(^|/)(claude|devin|zcode|agy)([[:space:]]|$)' "$f"; then die "假工人 $eng 里出现真工人命令"; fi
+    if grep -Eq '(^|[^a-zA-Z0-9_-])(claude|devin|zcode|agy|codex)([^a-zA-Z0-9_-]|$)' "$f"; then die "假工人 $eng 里出现真工人命令"; fi
   done
   url="$(git -C "$w/project" remote get-url origin 2>/dev/null || true)"
   case "$url" in http*|*github.com*) die "夹具连了真远端：$url";; esac

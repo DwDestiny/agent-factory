@@ -14,34 +14,15 @@
 
 ## 怎么操作
 
-先照 `../SKILL.md` 的“启动”跑完，`source` 了 `_tmp/verify-factory/env`，并站在假项目 `$VF_PROJECT` 里。然后逐字执行：
+照 `../SKILL.md` 的“启动”“操作”“证据”三节逐字执行（步骤只有那一份，这里不抄）。本功能特有、要额外核对的：
 
 ```bash
-mkdir -p "$VF_PROJECT/_tmp/factory/smoke"
-cat > "$VF_PROJECT/_tmp/factory/smoke/brief.md" <<'EOF'
-# 冒烟审查
-资源：cpu=0.1 mem=0.1。
-验证标记：VERIFY_FACTORY_BRIEF
-EOF
-HOME="$VF_HOME" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
-  bash "$FACTORY_ROOT/scripts/fac" run fakealpha smoke "$VF_PROJECT" 60 审查 > "$VF_EV/run.txt" 2>&1
-a=$?; echo "$a" > "$VF_EV/run.rc"; cat "$VF_EV/run.txt"; test "$a" = 0
 grep -q '== fakealpha smoke 退出 0' "$VF_EV/run.txt"
 grep -q 'VERIFY_FACTORY_WORKER_OK' "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stdout.txt"
 [ "$(cat "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/rc")" = 0 ]
 grep -q '"job":"smoke"' "$VF_PROJECT/_tmp/factory/cost.jsonl"
 grep -q '"host":"local"' "$VF_PROJECT/_tmp/factory/cost.jsonl"
-mkdir -p "$VF_PROJECT/_tmp/evidence"
-cp "$VF_PROJECT/_tmp/factory/smoke/brief.md" "$VF_PROJECT/_tmp/evidence/brief.md"
-cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stdout.txt" "$VF_PROJECT/_tmp/evidence/worker-stdout.txt"
-cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/rc" "$VF_PROJECT/_tmp/evidence/worker-rc.txt"
-cp "$VF_PROJECT/_tmp/factory/cost.jsonl" "$VF_PROJECT/_tmp/evidence/cost.jsonl"
-printf '替身盖不住真工人 CLI、真远端和远程/云端派工。\n' > "$VF_PROJECT/_tmp/evidence/must-real.txt"
-printf 'VERIFIED\n' > "$VF_PROJECT/_tmp/evidence/verdict"   # 演示：真验收要自己判了再写
-cp -a "$VF_PROJECT/_tmp/evidence/." "$VF_EV/"
 ```
-
-看到什么才算对：每条检查都没有报错；verdict 和证据落在 `$VF_PROJECT/_tmp/evidence/`（`fac accept` 只收这里）；`run.txt` 有 `== fakealpha smoke 退出 0`；`worker-stdout.txt` 只有固定标记 `VERIFY_FACTORY_WORKER_OK`；`worker-rc.txt` 是 `0`；`cost.jsonl` 同时有 `"job":"smoke"` 和 `"host":"local"`。
 
 ## 容易看错的地方
 
