@@ -725,6 +725,7 @@ land)
   mkdir -p "$FD"; exec 9>"$FD/land.lock"; try_flock9 || die "另一件正在合，一次只合一件"
   land_env "$key" 1 || exit $?
   land_item "$wt" "$key" || exit $?
+  om="$(git -C "$ROOT" rev-parse "origin/$BASE")"   # 合以前的主线：合完拿它算主线多了哪些提交
   bf="$FD/pr-$key.md"; { cat "$body"; [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bf"
   if [ "$(forge)" = github ]; then
     sha="$(git -C "$wt" rev-parse HEAD)"
@@ -747,6 +748,7 @@ land)
   # 真在主线上了才收尾：删工作树、本地和远端的分支
   cd "$ROOT" || exit 2; tip="$(git rev-parse "$br")"; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支留着没删"
   landed_rec "$key" "$wt"; land_clean "$wt" "$br"
+  echo "合进 ${BASE}：$(git log --format='%h %s' "$om..origin/$BASE" | awk '{printf "%s%s", (NR>1 ? "；" : ""), $0}')"
   echo "接着：主线上复验一遍主线场景，再看 fac health" ;;
 tidy)
   # 收拾合完的工作树和本地分支。默认只列，加 --yes 才删；只删干净、内容已全在主线上的。远端分支不动。
