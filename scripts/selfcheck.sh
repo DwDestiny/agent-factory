@@ -84,6 +84,8 @@ bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; e=$?; bash "$F" run engb j
 [ "${a}${b}${c}${d}${e}${g}" = 000000 ] && [ "$(wc -l < _tmp/factory/bypass.tsv)" = "$nb" ] && bash "$F" health 2>/dev/null | grep -q 范围变了; ok "范围变了从第一轮重算，不算绕闸；没改东西、同一个说法再用都拦（${a}${b}${c}${d}${e}${g}）" $?
 grep -q '上次审到的提交：[0-9a-f]\{40\}' _tmp/factory/j1/brief.md; a=$?; echo three >> "$X/x"; git -C "$X" commit -qam 又加; FAC_NEW_SCOPE=又加了打印 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; b=$?
 [ "$a$b" = 00 ] && grep -q 范围又变了 _tmp/factory/bypass.tsv; ok "任务书写上次审到哪个提交；同一分支再说范围变了，记一笔绕闸" $?
+# 范围变了一节只留最新一份，别的字（时限那行）不动（负向核对：去掉追加前的去重，这里攒成 2 节，红）
+grep -c '^## 这轮范围变了' _tmp/factory/j1/brief.md > "$T/scopes"; grep -q '新加了：又加了打印。' _tmp/factory/j1/brief.md && ! grep -q '新加了：加了导出。' _tmp/factory/j1/brief.md && grep -q '^时限：' _tmp/factory/j1/brief.md && [ "$(cat "$T/scopes")" = 1 ]; r=$?; ok "任务书里“这轮范围变了”只留最新一份，不再每派一次攒一节（$(cat "$T/scopes") 节）" $r
 mk rv one; RV="$T/r/_tmp/wt-rv"; om="$(git rev-parse origin/main)"; for t in 1 2 3; do printf 'factory-rv\t2001-01-0%sT00:00:00Z\tj1\tNO\tx\t%s\n' $t "$om" >> _tmp/factory/reviews.tsv; done
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; a=$?; printf 'factory-rv\t2001-01-09T00:00:00Z\tj1\t\t\t%s\n' "$(git -C "$RV" rev-parse HEAD)" >> _tmp/factory/reviews.tsv
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; b=$?; sleep 1; git -C "$RV" commit -q --amend --reset-author --no-edit; bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; c=$?
@@ -1014,6 +1016,7 @@ sys.exit(0 if not placing.find_lease("dv","schedproj","gone","devin") and kept a
 PY
 done
 [ -z "$bads" ]; ok "远端已结束就释放登记、不误标失联；远端还在才标失联保留（script 两种参数形状都拿真退出码）${bads}" $?
+
 
 cd "$T/rb" 2>/dev/null || cd "$H"
 rm -f "$CF/places" "$CF/cloud-slots" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"

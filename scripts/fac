@@ -77,6 +77,12 @@ reviews() { local k="$1" w="${2:-}" s b lt i=0 j cut=0 n=0 key t c; local -a T C
   for ((j=cut+1; j<=i; j++)); do t="${T[j]}"; [ -n "$lt" ] && [[ ! "$t" > "$lt" ]] && continue; [ -z "${C[j]}" ] && [ -n "$b" ] && [[ "$t" < "$b" ]] && continue; n=$((n+1)); done; echo "$n"; }
 # 范围变了（用户在审过以后加了功能、改了入口）：新加的部分没审过，从第一轮重新算。
 # 要真有新东西：和上次说的不一样、上次审完以后改过；说法写进任务书，审的人判它是不是名不副实
+# 任务书里“这轮范围变了”只留最新一份：每派一次都往末尾追加，以前会攒下好几节。追加前先摘掉以前写的那块（标题加紧跟的一行），别的字不动
+drop_old_scope() { LC_ALL=C awk '$0 == "## 这轮范围变了" { h = 1; next }
+  h { h = 0; if ($0 ~ /^主管说，上次审完以后新加了：/) { bl = ""; next } if (bl != "") printf "%s", bl; bl = ""; print "## 这轮范围变了" }
+  $0 == "" { bl = bl "\n"; next }
+  { if (bl != "") printf "%s", bl; bl = ""; print }
+  END { if (h) { printf "%s", bl; print "## 这轮范围变了"; bl = "" } if (bl != "") printf "%s", bl }' "$1" > "$1.tmp" && mv "$1.tmp" "$1" || rm -f "$1.tmp"; }
 new_scope() { local k="$1" wt="$2" b="$FD/$3/brief.md" last
   [ "$(awk -F'\t' -v k="$k" '$1==k{t=$4}END{print t}' "$FD/scope.tsv" 2>/dev/null)" != "$FAC_NEW_SCOPE" ] || block 范围 "$k" "这个范围上次已经说过了：${FAC_NEW_SCOPE}。只是复核旧问题，就照复审闸的话做"
   local lc; last="$(awk -F'\t' -v k="$k" '$1==k{p=$5}END{print p}' "$FD/reviews.tsv" 2>/dev/null)"; lc="$(awk -F'\t' -v k="$k" '$1==k{c=$6}END{print c}' "$FD/reviews.tsv" 2>/dev/null)"
@@ -84,6 +90,7 @@ new_scope() { local k="$1" wt="$2" b="$FD/$3/brief.md" last
   # 一条分支头一回说范围变了不算绕闸；再说就记一笔，常这么说的在 fac health 里看得见
   grep -q "^$k	" "$FD/scope.tsv" 2>/dev/null && skiplog 范围又变了 "$k" "$FAC_NEW_SCOPE"
   mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$k" "$(date -u +%FT%TZ)" "$3" "$FAC_NEW_SCOPE" "$(patchid "$wt")" "$(allrev "$k")" >> "$FD/scope.tsv"
+  drop_old_scope "$b"
   printf '\n## 这轮范围变了\n主管说，上次审完以后新加了：%s。上次审到的提交：%s，看 git diff %s..HEAD 里哪些是新加的。新加的部分当第一轮审，五层都查；上一轮的问题只复核。新加的名不副实（其实只是在改旧问题），单列一条 [中]。\n' "$FAC_NEW_SCOPE" "${lc:-（没记）}" "${lc:-<上次的提交>}" >> "$b"; }
 # 复审轮数闸：同一分支默认最多两轮，范围变了（FAC_NEW_SCOPE）从头算。多一轮要写理由（FAC_EXTRA_REVIEW），理由进 bypass.tsv
 review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"; [ "$k" != "${BASE//\//-}" ] || return 0   # 在主线上审的是发版，不限轮数
