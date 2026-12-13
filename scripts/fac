@@ -645,20 +645,25 @@ land)
         bb="$FD/pr-batch-$$.md"; { for ((p=1;p<=m;p++)); do printf '## %s\n\n' "$(sed -n 1p "${BM[KJ[KI[p]]]}")"; awk 'NR==1||NR==2&&!NF{next} 1' "${BM[KJ[KI[p]]]}"; echo; done
           [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bb"; }
       bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"; btext
-      # bci <提交> [分支后缀]：整批（或它的一个前缀）跑一次 CI，跑一次记一次。过了 0；没过把失败处打出来，1
-      bci() { local row; runs=$((runs+1)); if [ "$(forge)" = github ]; then
-          git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname${2:-}" || die "推送失败"; row="$(cirow "$ROOT" "$bname${2:-}" "$1")"
-          case "$row" in *" completed success") return 0;; *" completed "*) (cd "$ROOT" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40) >&2; return 1;; *) echo "CI：${row:-没找到这个提交的运行}" >&2; return 1;; esac
-        else gate_ok "$1" "batch${2:-}" || { tail -30 "$FD/gate-batch${2:-}.log" >&2; return 1; }; fi; }
+      # 一趟 CI 分两步，二分时一轮先把几条前缀都推上去、再一起等。<前几件>：整批是空的，查元凶的前缀是数字（分支后缀 -k<前几件>）。
+      # bstart <提交> <前几件>：GitHub 上推一条分支（触发一次 CI），跑一趟记一趟；没接代码平台的在这儿就把 FAC_CHECK 跑了，结论记进 RS。
+      # bdone <前几件> <提交>：这一趟的结论，过了 0；没过把失败处打出来，1
+      bstart() { local sfx="${2:+-k$2}"; runs=$((runs+1)); if [ "$(forge)" = github ]; then git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname$sfx" || die "推送失败"
+        else RS[${2:-0}]=$(gate_ok "$1" "batch$sfx" >/dev/null 2>&1; echo $?); [ "${RS[${2:-0}]}" = 0 ] || tail -30 "$FD/gate-batch$sfx.log" >&2; fi; }
+      bdone() { local row sfx="${1:+-k$1}"; [ "$(forge)" = github ] || return "${RS[${1:-0}]}"; row="$(cirow "$ROOT" "$bname$sfx" "$2")"
+        case "$row" in *" completed success") return 0;; *" completed "*) (cd "$ROOT" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40) >&2; return 1;; *) echo "CI：${row:-没找到这个提交的运行}" >&2; return 1;; esac; }
+      bci() { bstart "$1" "" && bdone "" "$1"; }   # 整批（剔过以后剩下的那批）跑一趟 CI
       # 整批红了找元凶：前 k 件的前缀红不红，二分找最早红的那个前缀，它最后一件就是。GitHub 上一轮同时推几条前缀分支并行跑
-      # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。查过的前缀记在 ks 里，完了好删分支
-      culprit() { local lo=1 hi=$1 per k q r g s; per=1; [ "$(forge)" = github ] && per=${FAC_BATCH_BISECT:-8}; ks=""
+      # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。推一条等一条就成了串行：一轮先推完，再一条条等。
+      # 查过的前缀记在 ks 里，完了好删分支
+      culprit() { local lo=1 hi=$1 per k q r g s; per=1; [ "$(forge)" = github ] && per=${FAC_BATCH_BISECT:-8}; ks=""; unset CH
         while [ "$lo" -lt "$hi" ]; do
           per=$(( per < hi - lo ? per : hi - lo )); unset P
           for ((k=1;k<=per;k++)); do P[k]=$(( lo + k*(hi-lo)/(per+1) )); done
+          for ((k=1;k<=per;k++)); do q="${P[k]}"; ks="$ks $q"; CH[q]="$(git -C "$ROOT" rev-parse "$tip~$(($1-q))")"; bstart "${CH[q]}" "$q"; done
           g=$((lo-1)); r=$hi
-          for ((k=1;k<=per;k++)); do q="${P[k]}"; ks="$ks $q"
-            if bci "$(git -C "$ROOT" rev-parse "$tip~$(($1-q))")" "-k$q"; then s=过; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q; else s=红; [ "$q" -lt "$r" ] && r=$q; fi
+          for ((k=1;k<=per;k++)); do q="${P[k]}"
+            if bdone "$q" "${CH[q]}"; then s=过; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q; else s=红; [ "$q" -lt "$r" ] && r=$q; fi
             echo "前 $q 件单独跑：$s"; done
           lo=$((g+1)); hi=$r
         done; culp=$lo; }
