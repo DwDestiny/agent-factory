@@ -358,6 +358,80 @@ for f in README.md README.en.md; do echo '<a href="https://github.com/stranger">
 mkdir -p "$T/cp"; (cd "$H" && tar -ch --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$T/cp"; bash "$T/cp/fac" version | grep -q "^$V" && bash "$T/cp/fac" update | grep -q 'npx skills update'; ok "被别的工具复制安装也能用" $?
 echo "== 场所盘点（假 ssh、假 colab，不连真机器）"
 PB="$T/probebin"; mkdir -p "$PB"; rm -rf "$HOME/.config/factory/probe" "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/cloud-slots" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
+cat > "$PB/fake-remote" <<'E'
+#!/usr/bin/env bash
+# 在受控的假远程里执行真探测脚本：PATH 只放核心命令和按环境变量造出来的工具，能藏 /proc 就藏。
+set -u
+cmd="${1:-}"
+b64=$(printf '%s\n' "$cmd" | sed -n 's/^(echo \([^ ]*\).*/\1/p')
+[ -n "$b64" ] || exit 11
+R=$(mktemp -d); trap 'rm -rf "$R"' EXIT
+printf '%s' "$b64" | base64 -d > "$R/script" 2>/dev/null || exit 12
+mkdir -p "$R/bin" "$R/proc" "$R/home"
+memtot="${PMEMTOT:-16}"; memfree="${PMEMFREE:-8}"
+printf 'MemTotal:       %s kB\nMemAvailable:   %s kB\n' "$((memtot*1048576))" "$((memfree*1048576))" > "$R/meminfo"
+cp "$R/meminfo" "$R/proc/meminfo"
+echo 'cpu  100 0 100 800 0 0 0 0 0 0' > "$R/proc/stat"
+echo "${PLOAD1:-0.50} 0.40 0.30 1/100 123" > "$R/proc/loadavg"
+awkp="$(command -v awk)"; cat > "$R/bin/awk" <<EOF
+#!/bin/sh
+case "\${2:-}" in
+/proc/meminfo) exec "$awkp" "\$1" "$R/meminfo";;
+/proc/loadavg) exec "$awkp" "\$1" "$R/proc/loadavg";;
+esac
+exec "$awkp" "\$@"
+EOF
+for x in sed grep wc tr ls sleep; do p="$(command -v "$x")" && ln -s "$p" "$R/bin/$x"; done
+cat > "$R/bin/uname" <<'F'
+#!/bin/sh
+case "${1:-}" in
+-s) case "${POS:-linux}" in macos|Darwin) echo Darwin;; *) echo Linux;; esac;;
+-m) echo x86_64;;
+*) echo Linux;;
+esac
+F
+cat > "$R/bin/nproc" <<'F'
+#!/bin/sh
+echo "${PCPU:-4}"
+F
+cat > "$R/bin/sysctl" <<'F'
+#!/bin/sh
+case "${2:-}" in
+hw.ncpu) echo "${PCPU:-4}";;
+hw.memsize) echo $(( ${PMEMTOT:-16} * 1073741824 ));;
+vm.pagesize) echo 4096;;
+esac
+F
+cat > "$R/bin/vm_stat" <<'F'
+#!/bin/sh
+pages=$(( ${PMEMFREE:-8} * 262144 ))
+echo 'Mach Virtual Memory Statistics: (page size of 4096 bytes)'
+echo "Pages free:                               ${pages}."
+echo 'Pages inactive:                             0.'
+F
+cat > "$R/bin/df" <<'F'
+#!/bin/sh
+echo 'Filesystem     1K-blocks    Used Available Use% Mounted on'
+echo "/dev/x           100000000 1000000 $(( ${PDISK:-40} * 1048576 ))  1% /"
+F
+cat > "$R/bin/curl" <<'F'
+#!/bin/sh
+s="${CURL_SLEEP:-0}"
+[ "$s" = 0 ] || sleep "$s"
+case "${PNET:-ok}" in ok) printf 200; exit 0;; *) printf 000; exit 7;; esac
+F
+mk() { case "$2" in ok|yes) printf '#!/bin/sh\nexit 0\n' > "$R/bin/$1"; chmod +x "$R/bin/$1";; esac; }
+mk node "${PNODE:-ok}"; mk java "${PJAVA:-ok}"; mk python3 "${PPYTHON3:-ok}"; mk docker "${PDOCKER:-no}"
+mk npm no; mk pnpm no; mk mvn no; mk uv no; mk bwrap no; mk sandbox-exec no
+mk claude "${PCLAUDE:-no}"; mk devin "${PCLI_DEVIN:-no}"; mk zcode "${PCLI_ZCODE:-no}"; mk agy "${PCLI_AGY:-no}"; mk codex "${PCLI_CODEX:-no}"; mk pi "${PCLI_PI:-no}"
+case "${PCHROME:-no}" in ok) mk chrome ok;; google|google-chrome) mk google-chrome ok;; chromium) mk chromium ok;; esac
+chmod +x "$R/bin"/* 2>/dev/null || :
+if command -v unshare >/dev/null 2>&1 && unshare -rm true 2>/dev/null; then
+  unshare -rm sh -c 'mount --bind "$1/proc" /proc 2>/dev/null || :; HOME="$1/home" PATH="$1/bin" /bin/sh "$2"' sh "$R" "$R/script"
+else
+  HOME="$R/home" PATH="$R/bin" /bin/sh "$R/script"
+fi
+E
 cat > "$PB/ssh" <<'E'
 #!/usr/bin/env bash
 # 替身 ssh，照真机行为：带 -n 时标准输入是 /dev/null（不读 stdin）；执行的是命令行最后那个参数。
@@ -371,11 +445,12 @@ case "$last" in *base64*) : ;; *) exit 1;; esac
 case "${FAKE_MODE:-motd}" in
 motd-only) echo "Welcome to $tgt"; echo "banner2"; exit 0;;
 fail) exit 255;;
-*) echo "Welcome banner 几行"; echo "another motd"
-echo "FACPROBE1 os=linux arch=x86_64 cpu=4 memtot=16 memfree=${PMEMFREE:-8} diskfree=${PDISK:-40} steal=0 net=${PNET:-ok} node=${PNODE:-ok} java=${PJAVA:-ok} python3=ok docker=${PDOCKER:-no} npm=no pnpm=no mvn=no uv=no bwrap=no chrome=no sandbox-exec=no claude=${PCLAUDE:-no} cli.devin=${PCLI_DEVIN:-no} cli.zcode=no cli.agy=no cli.codex=no cli.pi=no ws=0"; exit 0;;
 esac
+[ -z "${SSH_DELAY:-0}" ] || [ "${SSH_DELAY:-0}" = 0 ] || sleep "$SSH_DELAY"
+echo "Welcome banner 几行"; echo "another motd"
+FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
+exec "$FR" "$last"
 E
-chmod +x "$PB/ssh"
 cat > "$PB/colab" <<'E'
 #!/usr/bin/env bash
 if [ "${1:-}" = usage ]; then
@@ -388,29 +463,52 @@ if [ "${1:-}" = usage ]; then
   echo "Active assignments: 0"
 fi; exit 0
 E
+cat > "$PB/curl" <<'E'
+#!/bin/sh
+case "${PNET:-ok}" in ok) printf 200; exit 0;; *) printf 000; exit 7;; esac
+E
 cat > "$PB/devin" <<'E'
 #!/usr/bin/env bash
-# 替身 devin：devin ssh <会话号> <命令>。会话号形如 devin-<hex>；命令得是 base64 管道。
-# 照真机：输出开头带 NUL，行尾带 \r（pty 层加的）
+# 替身 devin：devin ssh <会话号> <命令>。照真机：stdin 不是 tty 就退出；输出开头带 NUL。
+echo "${2:-}" >> "$DEVIN_LOG"
 [ "${1:-}" = ssh ] || exit 1
+[ -t 0 ] || exit 4
 case "${2:-}" in devin-????*) : ;; *) exit 2;; esac
 case "${3:-}" in *base64*) : ;; *) exit 3;; esac
-printf '\x00'
-printf 'FACPROBE1 os=linux arch=x86_64 cpu=8 memtot=31 memfree=28 diskfree=90 steal=0 net=ok node=ok java=ok python3=ok docker=ok npm=no pnpm=no mvn=no uv=no bwrap=no chrome=no sandbox-exec=no claude=no cli.devin=yes cli.zcode=no cli.agy=no cli.codex=no cli.pi=no ws=0\r\n'
-exit 0
+printf '\000'
+FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
+PDOCKER="${PDOCKER:-ok}" PCLI_DEVIN="${PCLI_DEVIN:-yes}" exec "$FR" "$3"
 E
 cat > "$PB/script" <<'E'
 #!/usr/bin/env bash
-# 替身 script（linux 形）：script -qc <命令> /dev/null 就 bash 跑命令。mac 形不认，测试只走 linux 路径
-if [ "${1:-}" = "-qc" ]; then bash -c "$2"; exit $?; fi
+# 替身 script（linux 形）：script -qc <命令> /dev/null 就开个真 pty 跑命令。mac 形不认，测试只走 linux 路径
+if [ "${1:-}" = "-qc" ]; then
+python3 - "$2" <<'PY'
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execl("/bin/bash", "bash", "-c", sys.argv[1])
+while True:
+    try:
+        b = os.read(fd, 4096)
+    except OSError:
+        break
+    if not b:
+        break
+    os.write(1, b)
+_, st = os.waitpid(pid, 0)
+sys.exit(os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") else os.WEXITSTATUS(st))
+PY
+exit $?
+fi
 exit 1
 E
 cat > "$PB/claude" <<'E'
 #!/usr/bin/env bash
 exit 0
 E
-chmod +x "$PB/colab" "$PB/devin" "$PB/script" "$PB/claude"
-export SSH_LOG="$T/sshlog"; : > "$SSH_LOG"
+chmod +x "$PB/colab" "$PB/curl" "$PB/devin" "$PB/script" "$PB/claude" "$PB/ssh" "$PB/fake-remote"
+export SSH_LOG="$T/sshlog" DEVIN_LOG="$T/devinlog"; : > "$SSH_LOG"; : > "$DEVIN_LOG"
 PL() { PATH="$PB:$PATH" python3 "$H/scripts/places.py" "$@"; }
 mkprobe() { printf '%s\n' "$1" > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"; }
 
