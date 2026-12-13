@@ -1037,35 +1037,41 @@ rm -rf "$DRH/fac/kit"
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k1 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k1/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit/zeng" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
 [ $a = 0 ] && [ -f "$DRH/fac/kit/zcode/helper.sh" ] && [ -x "$DRH/fac/kit/zcode/engine" ] && ! grep -q "$T/masterkit" "$DRH/fac/kit/zcode/engine" && grep -q 'fac/kit/zcode' "$DRH/fac/kit/zcode/engine"; ok "kit 只用自己的副本：引擎目录全推进去，主控机绝对路径改写成 kit 相对，不引主控机路径" $?
 
-# 20b. 启动脚本引用的外部文件也进 kit：照真包装脚本形状（$HOME 写法、指向另一个目录、那个目录里还有第二个文件运行时要用），
-#      所在目录整个拷进 kit/refsN，引用改写过去；远程目录里本来就没有主控机的 $HOME/.claude（负向核对：不收集引用文件就红）
+# 20b. 显式清单：替身启动脚本照真形状（$HOME 写法调另一个目录的脚本，该脚本还引用 $HOME/.gitconfig 和假登录态目录）。
+#      有 .kit 列了那个目录 → 只那个目录进 kit、引用改写；.gitconfig 和登录态的引用原样不动、没被拷（凭据不出主控机）
 mkdir -p "$HOME/.claude/skills/zcode-dispatch"
-printf '#!/usr/bin/env bash\nexec zcode-real "$@"\n' > "$HOME/.claude/skills/zcode-dispatch/zcode-run.sh"; chmod +x "$HOME/.claude/skills/zcode-dispatch/zcode-run.sh"
+printf '#!/usr/bin/env bash
+grep x "$HOME/.gitconfig"
+exec "$HOME/.local/share/zcode-auth/login.bin" "$@"
+' > "$HOME/.claude/skills/zcode-dispatch/zcode-run.sh"; chmod +x "$HOME/.claude/skills/zcode-dispatch/zcode-run.sh"
 printf '# 头部\n' > "$HOME/.claude/skills/zcode-dispatch/brief-header.md"
-printf '#!/bin/sh\necho nostash\n' > "$HOME/.claude/skills/zcode-dispatch/git-nostash.sh"
+printf 'fake-gitconfig\n' > "$HOME/.gitconfig"; mkdir -p "$HOME/.local/share/zcode-auth"; printf 'SECRET\n' > "$HOME/.local/share/zcode-auth/login.bin"
 mkdir -p "$T/masterkit2"
 printf '#!/usr/bin/env bash\nexport ZCODE_SLICED=1; exec bash "$HOME/.claude/skills/zcode-dispatch/zcode-run.sh" "$1" "$2" "$3" "$4"\n' > "$T/masterkit2/zcode"; chmod +x "$T/masterkit2/zcode"
+printf '$HOME/.claude/skills/zcode-dispatch\n# 注释行\n\n' > "$T/masterkit2/zcode.kit"
 rm -rf "$DRH/fac/kit"
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k2 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k2/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit2/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
-[ $a = 0 ] && [ -f "$DRH/fac/kit/zcode/refs0/zcode-run.sh" ] && [ -f "$DRH/fac/kit/zcode/refs0/brief-header.md" ] && [ -f "$DRH/fac/kit/zcode/refs0/git-nostash.sh" ] && ! grep -q '.claude/skills' "$DRH/fac/kit/zcode/engine" && grep -q 'fac/kit/zcode/refs0/zcode-run.sh' "$DRH/fac/kit/zcode/engine" && [ ! -d "$DRH/.claude" ]; ok "启动脚本引用的外部文件进 kit：\$HOME 写法的目录整个拷进 refs，引用改写，不依赖主控机 .claude" $?
-rm -rf "$HOME/.claude"
+[ $a = 0 ] && [ -f "$DRH/fac/kit/zcode/refs0/zcode-run.sh" ] && [ -f "$DRH/fac/kit/zcode/refs0/brief-header.md" ] && ! grep -q '.claude/skills' "$DRH/fac/kit/zcode/engine" && grep -q 'fac/kit/zcode/refs0/zcode-run.sh' "$DRH/fac/kit/zcode/engine" && grep -q '\$HOME/.gitconfig' "$DRH/fac/kit/zcode/refs0/zcode-run.sh" && grep -q '\$HOME/.local/share/zcode-auth' "$DRH/fac/kit/zcode/refs0/zcode-run.sh" && ! find "$DRH/fac/kit" -name '.gitconfig' 2>/dev/null | grep -q . && ! find "$DRH/fac/kit" -name 'login.bin' 2>/dev/null | grep -q .; ok "清单列的目录进 kit 引用改写；清单外（.gitconfig、登录态）引用原样、没被拷" $?
 
-# 20c. 引用收集只认普通文件：$HOME 光杆、$1 参数写法不收；$HOME/x/y.sh 收 y.sh 所在目录
-mkdir -p "$HOME/refx"; printf '#!/bin/sh\necho y\n' > "$HOME/refx/y.sh"; printf 'sib\n' > "$HOME/refx/sib.txt"
-mkdir -p "$T/masterkit3"
-printf '#!/usr/bin/env bash\nh="$HOME"\nbash "$1/x.sh"\nbash "$HOME/refx/y.sh"\n' > "$T/masterkit3/zcode"; chmod +x "$T/masterkit3/zcode"
+# 20c. 没有 .kit → 什么都不额外拷：引擎目录照进，refs 一个都没有
+rm -f "$T/masterkit2/zcode.kit"
 rm -rf "$DRH/fac/kit"
-DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k3 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k3/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit3/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
-nd=$(find "$DRH/fac/kit/zcode" -maxdepth 1 -type d -name 'refs*' | wc -l | tr -d ' ')
-[ $a = 0 ] && [ "$nd" = 1 ] && [ -f "$DRH/fac/kit/zcode/refs0/y.sh" ] && [ -f "$DRH/fac/kit/zcode/refs0/sib.txt" ]; ok "引用收集只认普通文件：\$HOME 光杆和 \$1 参数不收，\$HOME/x/y.sh 收整个所在目录" $?
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k3 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k3/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit2/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
+nd=$(find "$DRH/fac/kit/zcode" -maxdepth 1 -type d -name 'refs*' 2>/dev/null | wc -l | tr -d ' ')
+[ $a = 0 ] && [ "$nd" = 0 ] && [ -f "$DRH/fac/kit/zcode/engine" ]; ok "没有 .kit 什么都不额外拷：refs 一个没有，引擎目录照进" $?
+rm -rf "$HOME/.claude" "$HOME/.local/share/zcode-auth"; rm -f "$HOME/.gitconfig"
 
-# 20d. 大目录引用报错停下、没拷：60M 的目录超 50M 上限
-mkdir -p "$HOME/bigref"; dd if=/dev/zero of="$HOME/bigref/blob" bs=1M count=60 2>/dev/null; printf 'echo big\n' > "$HOME/bigref/run.sh"
-printf '#!/usr/bin/env bash\nbash "$HOME/bigref/run.sh"\n' > "$T/masterkit3/zcode"; chmod +x "$T/masterkit3/zcode"
+# 20d. 清单项指向大目录 → 报错停下没拷；指向整个 $HOME 同样报错
+mkdir -p "$HOME/bigref"; dd if=/dev/zero of="$HOME/bigref/blob" bs=1M count=60 2>/dev/null
+printf '#!/usr/bin/env bash\nbash "$HOME/bigref/run.sh"\n' > "$T/masterkit2/zcode"; chmod +x "$T/masterkit2/zcode"
+printf '$HOME/bigref\n' > "$T/masterkit2/zcode.kit"
 rm -rf "$DRH/fac/kit"
-DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k4 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k4/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit3/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
-[ $a != 0 ] && grep -q '50M' "$T/o" && ! find "$DRH/fac/kit" -name blob 2>/dev/null | grep -q .; ok "引用所在目录超 50M 报错停下说哪条引用，没拷进去" $?
-rm -rf "$HOME/bigref" "$HOME/refx"
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k4 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k4/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit2/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
+[ $a != 0 ] && grep -q '50M' "$T/o" && ! find "$DRH/fac/kit" -name blob 2>/dev/null | grep -q .; ok "清单项超 50M 报错停下说哪项，没拷进去" $?
+printf '$HOME\n' > "$T/masterkit2/zcode.kit"
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k4b FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k4b/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit2/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
+[ $a != 0 ] && grep -q 'HOME' "$T/o"; ok "清单项是整个 HOME 报错停下" $?
+rm -rf "$HOME/bigref"
 
 # 20e. 副本里的符号链接不改写：改写跟链接会把主控机原文件写坏
 printf 'x 文本\n' > "$T/victim.sh"
