@@ -356,5 +356,77 @@ for f in README.md README.en.md; do echo '<a href="https://github.com/stranger">
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "合了别人的 PR、没上贡献者墙不让发；gh 查不了也不让发；上了墙就能发" $?
 # npx skills add 这类工具会解开软链接、不带 .git
 mkdir -p "$T/cp"; (cd "$H" && tar -ch --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$T/cp"; bash "$T/cp/fac" version | grep -q "^$V" && bash "$T/cp/fac" update | grep -q 'npx skills update'; ok "被别的工具复制安装也能用" $?
+echo "== 场所盘点（假 ssh、假 colab，不连真机器）"
+PB="$T/probebin"; mkdir -p "$PB"; rm -rf "$HOME/.config/factory/probe" "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/cloud-slots" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
+cat > "$PB/ssh" <<'E'
+#!/usr/bin/env bash
+# 替身 ssh：记调用（有没有 -n），按 FAKE_MODE 吐。没带 -n 时模拟灾难：stdin 吃光、什么都不吐
+nf=0; for a in "$@"; do [ "$a" = "-n" ] && nf=1; done; tgt="${@:(-2):1}"
+cat >/dev/null 2>&1 || true
+echo "$tgt nf=$nf" >> "$SSH_LOG"
+[ "$nf" = 0 ] && exit 0
+case "${FAKE_MODE:-motd}" in
+motd-only) echo "Welcome to $tgt"; echo "banner2"; exit 0;;
+fail) exit 255;;
+*) echo "Welcome banner 几行"; echo "another motd"
+echo "FACPROBE1 os=linux arch=x86_64 cpu=4 memtot=16 memfree=${PMEMFREE:-8} diskfree=${PDISK:-40} steal=0 net=${PNET:-ok} node=${PNODE:-ok} java=${PJAVA:-ok} python3=ok docker=${PDOCKER:-no} npm=no pnpm=no mvn=no uv=no bwrap=no chrome=no sandbox-exec=no claude=${PCLAUDE:-no} cli.devin=${PCLI_DEVIN:-no} cli.zcode=no cli.agy=no cli.codex=no cli.pi=no ws=0"; exit 0;;
+esac
+E
+chmod +x "$PB/ssh"
+cat > "$PB/colab" <<'E'
+#!/usr/bin/env bash
+[ "${1:-}" = usage ] && { echo "余额 147.96 单元，0 个在跑"; exit 0; }; exit 0
+E
+chmod +x "$PB/colab"
+export SSH_LOG="$T/sshlog"; : > "$SSH_LOG"
+PL() { PATH="$PB:$PATH" python3 "$H/scripts/places.py" "$@"; }
+mkprobe() { printf '%s\n' "$1" > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"; }
+
+# 1. 欢迎语混进输出仍解析对（负向核对：解析不认 FACPROBE1 标记行这条改回去就红）
+mkprobe 'ph1 host fakeh1'
+PL --now > "$T/o" 2>&1; grep -q '^ph1' "$T/o" && grep -q 'cpu\|4/16G' "$T/o" && grep -A1 '^ph1' "$T/o" | grep -q '构建'; ok "欢迎语混进探测输出仍解析对" $?
+
+# 2. 只有欢迎语：判连不上
+rm -rf "$HOME/.config/factory/probe"; FAKE_MODE=motd-only PL --now > "$T/o" 2>&1; grep '^ph1' "$T/o" | grep -q 连不上; ok "只有欢迎语判连不上" $?
+
+# 3. ssh 包装写死 -n：登记 3 台都探到，且每次调用都带 -n（替身没带 -n 就什么都不吐；负向核对：rsh 里拿掉 -n，三台全连不上，这条红）
+printf 'pn1 host f1\npn2 host f2\npn3 host f3\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+FAKE_MODE=motd PL --now > "$T/o" 2>&1
+a=0; for h in pn1 pn2 pn3; do grep "^$h" "$T/o" | grep -q 构建 || a=1; done
+[ "$a" = 0 ] && [ "$(wc -l < "$SSH_LOG")" -ge 3 ] && ! grep -q 'nf=0' "$SSH_LOG"; ok "3 台登记全探到、每次 ssh 都带 -n" $?
+
+# 4. 连不上进冷却：5 分钟内不再探（负向核对：冷却判断改回去，第二次又发起 ssh，这条红）
+rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+FAKE_MODE=fail PL --now >/dev/null 2>&1; n1=$(wc -l < "$SSH_LOG")
+FAKE_MODE=motd PL --now > "$T/o" 2>&1; n2=$(wc -l < "$SSH_LOG")
+grep '^pn1' "$T/o" | grep -q 冷却 && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ]; ok "连不上进冷却，5 分钟内不再探" $?
+
+# 5. 缺工具且装不了时写出差什么（net=no 让“可装”股也不过）
+mkprobe 'pt1 host fh'; rm -rf "$HOME/.config/factory/probe"
+PNODE=no PNET=no PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q '构建:node'; grep '^pt1' "$T/o" | grep -q 'node'; ok "缺工具时不能接一列写出差什么" $?
+
+# 6. 远程有 claude 报要核对
+rm -rf "$HOME/.config/factory/probe"; PCLAUDE=yes PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q 要核对; ok "远程有 claude 报要核对" $?
+
+# 7. 旧 hosts、cloud-slots 被认出
+rm -f "$HOME/.config/factory/places"; printf 'oldh1\n' > "$HOME/.config/factory/hosts"; printf 'slot1\n' > "$HOME/.config/factory/cloud-slots"; rm -rf "$HOME/.config/factory/probe"
+PL --now > "$T/o" 2>&1; grep -q '^oldh1' "$T/o" && grep -q '^slot1' "$T/o" && grep '^oldh1' "$T/o" | grep -q host && grep '^slot1' "$T/o" | grep -q devin-box; ok "旧 hosts、cloud-slots 被认出" $?
+
+# 8. --grant 写入后不再列为未授权；批处理额度列得出
+mkprobe 'pg1 host fg'
+PL > "$T/o" 2>&1; grep -q 'code-to-colab' "$T/o" && grep -q 'devin \*' "$T/o" && grep -q '余额 147.96' "$T/o"; a=$?
+PL --grant code-to-colab=no >/dev/null 2>&1 && PL --grant 'devin * 先问' >/dev/null 2>&1
+PL > "$T/o" 2>&1; ! grep -q '^  code-to-colab' "$T/o" && ! grep -q '^  devin \*' "$T/o" && grep -q '^code-to-colab=no' "$HOME/.config/factory/policy" && grep -q '^devin \* 先问' "$HOME/.config/factory/migrate"; b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "--grant 写进 migrate/policy 后不再列为未授权；批处理额度列得出" $?
+
+# 9. fac health 提示有没问过的授权，退出码不变
+rm -f "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
+bash "$F" health > "$T/o" 2>&1; rc1=$?; grep -q '授权还没问过' "$T/o"; a=$?
+PL --grant code-to-colab=no >/dev/null 2>&1; PL --grant code-to-devin-cloud=no >/dev/null 2>&1; PL --grant code-to-kaggle=no >/dev/null 2>&1; PL --grant devin-box-as-machine=no >/dev/null 2>&1
+for w in devin zcode agy codex pi; do PL --grant "$w * 先问" >/dev/null 2>&1; done
+bash "$F" health > "$T/o2" 2>&1; rc2=$?; ! grep -q '授权还没问过' "$T/o2"; b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ $rc1 = $rc2 ]; ok "fac health 提示没问过的授权，写全后不再提示，退出码不变" $?
+rm -f "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/cloud-slots" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"; rm -rf "$HOME/.config/factory/probe"
+
 [ "$(grep -hoE '[0-9]+ 项全过|All [0-9]+ checks' "$H/README.md" "$H/README.en.md" | grep -oE '[0-9]+' | sort -u)" = $((n+1)) ]; ok "README 写的自检项数是对的" $?
 echo "== 共 $n 项，$([ $bad = 0 ] && echo 全过 || echo 有没过的)"; exit $bad
