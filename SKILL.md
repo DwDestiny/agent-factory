@@ -24,9 +24,9 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 | 4 开发 | 按版本做 | `/factory` | 下面的流程 |
 | 每版发之前 | 问题清单 | `/factory-trial` | `references/trial.md` |
 
-前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。用户随时能跳过任何一步。
+前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。用户随时能跳过。
 
-文中的 `fac` 就是本目录下的 `scripts/fac`，在项目目录里用完整路径运行。
+文中的 `fac` 就是 `scripts/fac`，在项目目录里用完整路径运行。
 
 ## 每次醒来先做三步
 1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。报“第一次用”就把 `fac agents`、`fac resources` 的清单给用户看，用户定了再 `fac agents use`。报有新版就告诉用户，点头了再 `fac update`。
@@ -102,7 +102,7 @@ fac accept <活名> <引擎> <作者工作树> [秒]   派另一家验收
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>   看过证据后开回执
 fac hold <工作树> <条件>  或  --done <怎么兑现的>   挂合并前要做到的事
 fac ci <工作树>                  推分支、跑 CI、等结果
-fac land <工作树> <标题> <正文文件>   过完所有闸门再合并
+fac land <工作树> <标题> <正文文件>   过完所有闸门再合并；--batch <工作树…> 攒一批合
 fac tidy [--yes]                 收拾合完的工作树，默认只列不删
 fac weeds | sweep | swept        台账 | 派巡园 | 记一笔巡过了
 fac said | stats | gates | skills [天数]   用户纠正 | 版本效果 | 闸门 | 技能使用

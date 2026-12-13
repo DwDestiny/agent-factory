@@ -2,6 +2,8 @@
 # 工厂 skill 自检：先查文字（够不够通用、引用断没断、入口长不长），再在一次性仓库里跑闸门。不联网、不跑真工人。
 # 改了 skill 里任何文件都跑一遍：fac selfcheck
 set -u
+# 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
+unset ${!FAC_@}
 H="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; bad=0; n=0
 # nvm 装好的 node 不一定在 PATH（非交互 shell 不读 ~/.bashrc）；安装测试要跑真 install.mjs，补一串通用 nvm 路径
 if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
@@ -29,6 +31,8 @@ miss=""; for p in $(grep -rohE '(references|scripts|assets)/[a-z/-]+\.(md|sh)' "
 [ -z "$miss" ]; ok "引用的文件都在 $miss" $?
 miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_tmp | awk '{print $2}' | sort -u); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || miss+="$c "; done
 [ -z "$miss" ]; ok "文里写的 fac 命令都存在 $miss" $?
+# 自检开头先把外面带进来的 FAC_ 变量全清掉：派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着会误红（负向核对：拿掉那行 unset，这条红）
+sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自检开头把 FAC_ 开头的变量全清掉，外面带来的绕闸变量不让自检误红" $?
 
 ! grep -hoE '(src="|\]\()https?://[^")]*' "$H/README.md" "$H/README.en.md" | LC_ALL=C grep -q '[^ -~]' && head -30 "$H/README.md" | grep -q '^npx ' && head -30 "$H/README.en.md" | grep -q '^npx '; ok "README 图片地址没夹中文，安装命令在最前面" $?
 
@@ -42,7 +46,7 @@ grep -q '"darwin"' "$H/package.json" && grep -q darwin "$H/scripts/install.mjs";
 
 echo "== 闸门"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
+export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
 unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
 mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
@@ -57,7 +61,8 @@ printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"
 printf '#!/bin/sh\nprintf 000; exit 7\n' > "$T/bin/curl"
 cat > "$T/bin/gh" <<'E'
 #!/usr/bin/env bash
-case "$*" in "run list -b main"*) echo "$FAKE_MAIN abc1234";; *) echo 0;; esac
+R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'   # 仓库设置的形状照 gh api 的真输出
+case "$*" in "run list -b main"*) echo "$FAKE_MAIN abc1234";; "api repos/{owner}/{repo}") echo "${FAKE_REPO:-$R}";; *) echo 0;; esac
 E
 cat > "$EN/engb" <<'E'
 #!/usr/bin/env bash
@@ -209,7 +214,7 @@ git -C "$X" -c user.name=Ubuntu commit -q --amend --no-edit --reset-author; land
 git -C "$X" commit -q --amend --no-edit --reset-author; git branch feat/under factory/x; land; has "$(cat "$T/o")" 叠在没合的分支上; ok "叠分支不合" $?; git branch -qD feat/under
 (if command -v flock >/dev/null 2>&1; then flock 9; sleep 4; else python3 -c 'import fcntl,time; fcntl.flock(9, fcntl.LOCK_EX); time.sleep(4)'; fi) 9>_tmp/factory/land.lock & sleep 1; land; has "$(cat "$T/o")" 一次只合一件; ok "两件不同时合" $?; wait
 printf '#!/usr/bin/env bash\nexit 0\n' > "$T/noop"; cp .factory/land "$T/land"; cp "$T/noop" .factory/land; chmod +x .factory/land; land; has "$(cat "$T/o")" 主线; [ $? = 0 ] && [ -d "$X" ]; ok "嘴上说合了、主线上没有，不收尾" $?; cp "$T/land" .factory/land
-git -C "$X" commit -q --allow-empty -m 多一个提交; land; r=$?; git fetch -q; [ $r = 0 ] && git cat-file -e origin/main:x; ok "变基后回执仍有效，合并成功" $?
+git -C "$X" commit -q --allow-empty -m 多一个提交; land; r=$?; git fetch -q; [ $r = 0 ] && git cat-file -e origin/main:x && [ "$(grep -F '合进 main：' "$T/o")" = "合进 main：$(git log -1 --format=%h origin/main) 标题" ]; ok "变基后回执仍有效，合并成功；合完说清合进了什么（主线新提交号和 land 给的标题）" $?
 [ "$(git rev-list --count HEAD..origin/main)" = 1 ]; ok "多个提交压成一个" $?
 V_="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)"; [ "$(awk -F'\t' -v v="$V_" 'NF==6 && $2==v && $3=="factory-x"' _tmp/factory/landed.tsv | wc -l | tr -d ' ')" = 1 ] && grep -q "\"ver\":\"$V_\"" _tmp/factory/cost.jsonl; ok "派工和合并都记了版本" $?
 bash "$F" stats > "$T/o"; grep -q "^$V_" "$T/o" && has "$(cat "$T/o")" 还不稳; ok "stats 按版本出数，样本少会提醒" $?
@@ -228,6 +233,105 @@ bash "$V" "$T/v" >/dev/null; [ $? -ne 0 ]; ok "验收 skill 缺节查得出" $?
 echo '## 收尾' >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null && bad=1; echo 只关自己起的 >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null; a=$?; printf '## 子功能\n## 怎么到这里\n## 怎么操作\n## 容易看错的地方\n' > "$T/v/features/b.md"; echo '[b](b.md)' >> "$T/v/features/README.md"; bash "$V" "$T/v" >/dev/null; b=$?; rm "$T/v/features/b.md"; sed '$d' "$T/v/features/README.md" > "$T/s" && cp "$T/s" "$T/v/features/README.md"
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\n### 操作步骤\n### 网页入口\n点下单\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"; bash "$V" "$T/v" >/dev/null; c=$?
 [ $a = 0 ] && [ $b -ne 0 ] && [ $c = 0 ]; ok "验收 skill 齐了放行；只有标题没内容的空壳不放；按入口分小标题写的算写了" $?
+
+# 攒一批合（fac land --batch）：每件照单件过闸，整批一次 CI，主线一件一个提交、顺序同参数；红了二分剔一件重跑一次
+echo "== 攒一批合"
+bok() { [ "$2" = 0 ] || { tail -12 "$T/o" 2>/dev/null | sed 's/^/      |/' | head -12; }; ok "$@"; }
+# fac init 查仓库设置：不许合并提交，压成一个提交和变基合并都要开着（gh 替身照 gh api 的真输出）
+FAC_COMMANDS=off FAC_FORGE=github bash "$F" init > "$T/o" 2>&1; has "$(cat "$T/o")" '【要改】合并提交：开了，要关' && has "$(cat "$T/o")" '变基合并：开了，fac land --batch 用' && ! has "$(cat "$T/o")" '【要改】变基合并'; bok "fac init：合并提交开着标【要改】，变基合并开着不挑（批合要用）" $?
+FAKE_REPO='{"allow_merge_commit":false,"allow_rebase_merge":false,"allow_squash_merge":true}' FAC_COMMANDS=off FAC_FORGE=github bash "$F" init > "$T/o" 2>&1; has "$(cat "$T/o")" '【要改】变基合并：没开，要开' && ! has "$(cat "$T/o")" '【要改】压成一个提交'; bok "fac init：变基合并没开、压成一个提交没开的标【要改】，合并提交关了的不挑" $?
+# GitHub 的替身：照本地裸仓库行事。CI 红不红看提交的树里有没有 broken；PR 只许变基合并，合了就把裸仓库的主线推到提交上；每次调用记进 GH_LOG。
+# 等 CI（run list --branch）记一行进 GH_SEQ，配了 FAC_CI_WORKFLOW 时的手动触发（workflow run）也记，和 pre-push 钩子记的推送放在一起，
+# 看是先推完、触发完再等、还是推一条等一条
+mkdir -p "$T/gbin"; cat > "$T/gbin/gh" <<'E'
+#!/usr/bin/env bash
+R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'; br=""; sha=""; ti=""; args="$*"; echo "$args" >> "$GH_LOG"
+while [ $# -gt 0 ]; do case "$1" in --head|-b|--branch|--ref) br="$2";; --match-head-commit) sha="$2";; --title) ti="$2";; --body-file) cp "$2" "$GH_BODY";; merge) pr="$3";; --rebase) how=rebase;; --squash) how=squash;; esac; shift; done
+case "$args" in
+  "api repos/{owner}/{repo}") echo "${FAKE_REPO:-$R}";;
+  "run list -b main"*) echo "$FAKE_MAIN abc1234";;
+  "workflow run "*" --ref $br"*) echo "fire $br" >> "$GH_SEQ";;
+  "run list --branch $br"*) echo "wait $br" >> "$GH_SEQ"; s="$(git rev-parse -q --verify "$br" 2>/dev/null || git rev-parse -q --verify "origin/$br" 2>/dev/null)"
+    git cat-file -e "$s:broken" 2>/dev/null && echo "1 completed failure" || echo "1 completed success";;
+  "pr list --head $br"*) [ -n "${GH_PR_EXISTS:-}" ] && echo "$GH_PR_EXISTS";;
+  "pr create"*) echo "$ti" > "$GH_TITLE"; echo "https://github.com/x/y/pull/7";;
+  "pr merge"*) [ "$how" = rebase ] || { echo "GitHub 上只该用变基合并一批"; exit 1; }; git -C "$GH_GIT" update-ref refs/heads/main "$sha"; echo merged;;
+  "pr view"*) echo MERGED;;
+  *) echo 0;;
+esac
+E
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/gbin/sleep"; chmod +x "$T/gbin/"*   # 等 CI 不真等
+mkdir -p .git/hooks; cat > .git/hooks/pre-push <<E   # 推送一行记进 GH_SEQ
+#!/usr/bin/env bash
+while read -r l ls r rs; do case "\$ls" in 0000000000000000000000000000000000000000) ;; *) echo "push \$r" >> "$T/seq";; esac; done
+E
+chmod +x .git/hooks/pre-push
+# 项目的 land 脚本把收到的标题、正文存下来：剔过件以后合并说明要重写，查它收到的是不是重写过的
+cat > .factory/land <<E
+#!/usr/bin/env bash
+printf '%s\n' "\$3" > "$T/landtitle"; cp "\$4" "$T/landbody"; git -C "\$1" push -q origin "HEAD:main"
+E
+chmod +x .factory/land
+date +%s > _tmp/factory/last-sweep
+mkb() { mk "$1" "$1"; mkdir -p "_tmp/factory/$1"; printf '标题-%s\n\n做了 %s，验过\n' "$1" "$1" > "_tmp/factory/$1/land.md"; bash "$F" receipt "wt-$1" --user 看过了 >/dev/null; }   # 一件能合的活
+bad() { echo bad > "_tmp/wt-$1/broken"; git -C "_tmp/wt-$1" add broken; git -C "_tmp/wt-$1" commit -qm 加坏文件; bash "$F" receipt "wt-$1" --user 看过了 >/dev/null; }   # 让 CI 红的那件
+bl() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; FAC_CHECK="echo x >> '$T/cin'; test ! -e broken" bash "$F" land --batch "$@" > "$T/o" 2>&1; }   # 没接代码平台：全量检查在全新检出里跑，跑几次记在 cin 里
+GHB() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/gbin:$PATH" FAC_FORGE=github GH_LOG="$T/ghlog" GH_SEQ="$T/seq" GH_TITLE="$T/prtitle" GH_BODY="$T/prbody" GH_GIT="$T/o.git" FAKE_MAIN="${FAKE_MAIN:-success}"; : > "$GH_LOG"; : > "$GH_SEQ"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上的一批
+cnt() { git fetch -q; git rev-list --count origin/main; }
+seqk() { grep -- '-k[0-9]*$' "$T/seq" | sed -e 's#batch/[0-9-]*-#-#' -e 's#^push refs/heads/#push #' | tr '\n' ' '; }   # 查元凶那几趟：先推（push）后等（wait），按先后排成一行
+subs() { git log --format=%s "-$1" origin/main | tac; }
+mkb b1; mkb b2; mkb b3; : > "$T/cin"; n0=$(cnt)
+bl wt-b1 wt-b2 wt-b3; a=$?; [ $a = 0 ] && [ "$(cnt)" = $((n0+3)) ] && [ "$(subs 3)" = "$(printf '标题-b1\n标题-b2\n标题-b3')" ] && [ "$(wc -l < "$T/cin")" = 1 ] && [ ! -d _tmp/wt-b1 ] && [ ! -d _tmp/wt-b3 ] && [ "$(git rev-list --count origin/main~3..origin/main)" = 3 ]; bok "3 件全过：全量检查只跑 1 次，主线多 3 个提交、一件一个、顺序同参数，合完删工作树" $?
+mkb g1; mkb g2; mkb g3; n0=$(cnt); GHB bash "$F" land --batch wt-g1 wt-g2 wt-g3; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+3)) ] && [ "$(subs 3)" = "$(printf '标题-g1\n标题-g2\n标题-g3')" ] && [ "$(grep -c '^pr create ' "$T/ghlog")" = 1 ] && [ "$(cat "$T/prtitle")" = '合 3 件：标题-g1、标题-g2' ] && [ "$(grep -c '^## ' "$T/prbody")" = 3 ] && grep -q '^pr merge 7 --rebase --match-head-commit' "$T/ghlog" && [ "$(grep -o -- '--branch [^ ]*' "$T/ghlog" | sort -u | wc -l)" = 1 ] && has "$(cat "$T/o")" 'CI 跑了 1 次' && [ ! -d _tmp/wt-g1 ] && ! git ls-remote --exit-code origin 'refs/heads/batch/*' >/dev/null 2>&1; bok "GitHub 上 3 件全过：一个合并请求（标题正文是这 3 件）、CI 一次，变基合并后主线一件一个、顺序同参数，批次的分支删了" $?
+mkb p1; mkb p2; n0=$(cnt); GH_PR_EXISTS='https://github.com/x/y/pull/7' GHB bash "$F" land --batch wt-p1 wt-p2; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && ! grep -q '^pr create' "$T/ghlog" && grep -q "^pr edit 7 --title 合 2 件：标题-p1、标题-p2 --body-file" "$T/ghlog" && [ "$(grep -c '^## ' "$T/prbody")" = 2 ] && grep -q '^pr merge 7 --rebase' "$T/ghlog"; bok "批次的分支上已经有合并请求：不重开，标题正文换成这一批写的" $?
+mkb b4; mk b5 b5; mkdir -p _tmp/factory/b5; printf '标题-b5\n\n做了 b5\n' > _tmp/factory/b5/land.md; mkb b6; n0=$(cnt); bl wt-b4 wt-b5 wt-b6; a=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 b5：没有验收回执' && [ "$(cnt)" = $((n0+2)) ] && [ "$(subs 2)" = "$(printf '标题-b4\n标题-b6')" ] && [ -d _tmp/wt-b5 ] && [ "$(awk -F'\t' '$2=="验收"&&$3=="factory-b5"' _tmp/factory/blocked.tsv | wc -l)" = 1 ]; bok "1 件没有验收回执：剔出并说明，另 2 件照合" $?
+for x in b7 b8; do mk $x $x; echo $x > "_tmp/wt-$x/a"; git -C "_tmp/wt-$x" commit -qam 改a; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s\n' $x $x > "_tmp/factory/$x/land.md"; bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done
+n0=$(cnt); bl wt-b7 wt-b8; a=$?; [ $a = 0 ] && has "$(cat "$T/o")" '剔出 b8：和前面的冲突（a）' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log --format=%s -1 origin/main)" = '标题-b7' ] && [ -d _tmp/wt-b8 ]; bok "1 件和前面的冲突：剔出并说明冲突的文件，前面的照合（两个提交压成一个）" $?
+mkb c1; mkb c2; bad c2; mkb c3; : > "$T/cin"; n0=$(cnt); bl wt-c1 wt-c2 wt-c3; a=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 c2：整批 CI 红是它引起的' && [ "$(cnt)" = $((n0+2)) ] && [ "$(subs 2)" = "$(printf '标题-c1\n标题-c3')" ] && [ "$(wc -l < "$T/cin")" = 4 ] && has "$(cat "$T/o")" 'CI 跑了 4 次' && [ "$(cat "$T/landtitle")" = '合 2 件：标题-c1、标题-c3' ] && [ "$(grep -c '^## ' "$T/landbody")" = 2 ] && ! has "$(cat "$T/landbody")" c2; bok "整批 CI 红、元凶 1 件：二分（3 件查 2 个前缀）剔掉它，剩下的重跑一次过就合；全量检查 4 次，报的次数和真跑的一致；land 脚本收到的标题正文是剔过以后重写的（2 件，没有它）" $?
+mkb g4; mkb g5; bad g5; mkb g6; mkb g7; n0=$(cnt); GHB bash "$F" land --batch wt-g4 wt-g5 wt-g6 wt-g7; a=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 g5：整批 CI 红是它引起的' && [ "$(cnt)" = $((n0+3)) ] && [ "$(subs 3)" = "$(printf '标题-g4\n标题-g6\n标题-g7')" ] && [ "$(grep -c -- '--branch [^ ]*-k[0-9]' "$T/ghlog")" = 3 ] && [ "$(cat "$T/prtitle")" = '合 3 件：标题-g4、标题-g6' ] && [ "$(grep -c '^## ' "$T/prbody")" = 3 ] && ! has "$(cat "$T/prbody")" g5 && has "$(cat "$T/o")" 'CI 跑了 5 次' && [ "$(grep -c 'run list --branch' "$T/ghlog")" = 5 ] && [ "$(seqk)" = 'push -k1 push -k2 push -k3 wait -k1 wait -k2 wait -k3 ' ] && grep -q '^pr merge 7 --rebase' "$T/ghlog" && ! git ls-remote --exit-code origin 'refs/heads/batch/*' >/dev/null 2>&1; bok "GitHub 上整批 CI 红：4 件的 3 个前缀先全推上去再一起等（按推送、等待的先后顺序查，不是推一条等一条），一轮找出元凶，剔掉重跑一次过就合；合并请求的标题正文是剔过以后的 3 件；CI 5 次（整批 1、前缀 3、重跑 1），报的和真跑的一致；前缀分支删了" $?
+# 批里两件改得近：后一件叠在前一件上合并不冲突，但进主线的改动和验收时的不一样（指纹变了），原回执不作数
+git worktree add -q --detach "$T/fwt" origin/main; printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n' > "$T/fwt/f"; git -C "$T/fwt" add f; git -C "$T/fwt" commit -qm 加f; git -C "$T/fwt" push -q origin HEAD:main; git worktree remove --force "$T/fwt"; git fetch -q
+for x in n1 n2; do mk $x $x; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s，验过\n' $x $x > "_tmp/factory/$x/land.md"; done; sed -i 's/^l2$/l2x/' _tmp/wt-n1/f; git -C _tmp/wt-n1 commit -qam 改l2; sed -i 's/^l4$/l4x/' _tmp/wt-n2/f; git -C _tmp/wt-n2 commit -qam 改l4
+for x in n1 n2; do bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done; n0=$(cnt); bl wt-n1 wt-n2; a=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 n2：验收以后改动变了' && has "$(cat "$T/o")" 'rebase origin/main' && ! has "$(cat "$T/o")" '没有验收回执' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git show origin/main:f | tr '\n' ' ')" = 'l1 l2x l3 l4 l5 l6 l7 l8 ' ] && [ -d _tmp/wt-n2 ] && [ "$(cat "$T/landtitle")" = '合 1 件：标题-n1' ] && [ "$(awk -F'\t' '$2=="验收"&&$3=="factory-n2"' _tmp/factory/blocked.tsv | wc -l)" = 1 ]; bok "批里两件改得近：后一件叠在前一件上合并不冲突，但进主线的改动和验收时的不一样（指纹变了），原回执不作数，剔出并说清要先变基再重验；前一件照合" $?
+mk o1 o1; mkdir -p _tmp/factory/o1; printf '标题-o1\n\n做了 o1，验过\n' > _tmp/factory/o1/land.md; bash "$F" receipt wt-o1 --user 看过了 >/dev/null; FAKE_SAY='结论：NO' bash "$F" run engb j1 "$T/r/_tmp/wt-o1" 60 审查 >/dev/null 2>&1; mkb o2; n0=$(cnt); bl wt-o1 wt-o2; a=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 o1：审查判的是 NO，之后没改过' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log --format=%s -1 origin/main)" = '标题-o2' ] && [ "$(awk -F'\t' '$2=="审查"&&$3=="factory-o1"' _tmp/factory/blocked.tsv | wc -l)" = 1 ]; bok "批里的件照单件查审查：判了 NO 之后没改过的剔出，其余照合" $?
+# 摘进批次的提交保住原作者：执行人是机器默认的署名，主线上的提交还是各件自己的作者
+for x in w1 w2; do mk $x $x; git -C "_tmp/wt-$x" -c user.name="Worker-$x" -c user.email="$x@example.invalid" commit -q --amend --no-edit --reset-author; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s，验过\n' $x $x > "_tmp/factory/$x/land.md"; bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done
+d1="$(git -C _tmp/wt-w1 log -1 --format=%at)"; n0=$(cnt); GIT_AUTHOR_NAME=Ubuntu GIT_AUTHOR_EMAIL=ubuntu@localhost GIT_COMMITTER_NAME=Ubuntu GIT_COMMITTER_EMAIL=ubuntu@localhost bl wt-w1 wt-w2; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && [ "$(git log --format='%an <%ae>' -2 origin/main | tac)" = "$(printf 'Worker-w1 <w1@example.invalid>\nWorker-w2 <w2@example.invalid>')" ] && [ "$(git log --format='%at' -1 origin/main~1)" = "$d1" ] && [ "$(git log --format='%cn <%ce>' -2 origin/main | sort -u)" = 'Ubuntu <ubuntu@localhost>' ] && ! has "$(cat "$T/o")" 署名不对; bok "摘进批次的提交保住原作者（名字、邮箱、时间）：执行人是机器默认的署名，主线上的提交还是各件自己的作者，提交者才是执行人；署名闸查摘出来的提交，不剔" $?
+for x in g8 g9 g10 g11 g12 g13; do mkb $x; done; bad g12; n0=$(cnt); FAC_BATCH_BISECT=2 GHB bash "$F" land --batch wt-g8 wt-g9 wt-g10 wt-g11 wt-g12 wt-g13; a=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 g12：整批 CI 红是它引起的' && has "$(cat "$T/o")" 'CI 跑了 5 次' && [ "$(seqk)" = 'push -k2 push -k4 wait -k2 wait -k4 push -k5 wait -k5 ' ] && ! grep -q '^workflow run' "$T/ghlog" && [ "$(cnt)" = $((n0+5)) ] && [ "$(cat "$T/prtitle")" = '合 5 件：标题-g8、标题-g9' ]; bok "GitHub 上 6 件红在第 5 件、一轮最多推 2 条（FAC_BATCH_BISECT）：两轮找出元凶，每轮都是先推完这一轮的再等；没配 FAC_CI_WORKFLOW 就不手动触发；CI 5 次，说明重写成 5 件" $?
+# 配了 FAC_CI_WORKFLOW（工作流只认手动触发）：推上去就触发，一轮先都推完、触发完再一条条等，不是推一条、触发一条、等一条；触发了几次、等了几次都和报的 CI 次数一致
+# （负向核对：触发挪回等的前面（bdone 里调），就成了 k2 推→触发→等→k4 推→触发→等，顺序对不上，这条红）
+for x in m1 m2 m3 m4 m5 m6; do mkb $x; done; bad m5; n0=$(cnt); FAC_CI_WORKFLOW=ci.yml FAC_BATCH_BISECT=2 GHB bash "$F" land --batch wt-m1 wt-m2 wt-m3 wt-m4 wt-m5 wt-m6; a=$?
+sq="$(seqk)"; [ "$sq" = 'push -k2 fire -k2 push -k4 fire -k4 wait -k2 wait -k4 push -k5 fire -k5 wait -k5 ' ] || echo "实际顺序：${sq}（整批一趟：$(head -3 "$T/seq" | sed -e 's#refs/heads/batch/[0-9-]*#B#' -e 's#^fire batch/[0-9-]*#fire B#' -e 's#^wait batch/[0-9-]*#wait B#' | tr '\n' ' ')）" >&2
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 m5：整批 CI 红是它引起的' && [ "$(cnt)" = $((n0+5)) ] && [ "$(cat "$T/prtitle")" = '合 5 件：标题-m1、标题-m2' ] && has "$(cat "$T/o")" 'CI 跑了 5 次' && [ "$(grep -c '^workflow run ci.yml --ref ' "$T/ghlog")" = 5 ] && [ "$(grep -c 'run list --branch' "$T/ghlog")" = 5 ] && [ "$sq" = 'push -k2 fire -k2 push -k4 fire -k4 wait -k2 wait -k4 push -k5 fire -k5 wait -k5 ' ] && [ "$(head -3 "$T/seq" | sed -e 's#refs/heads/batch/[0-9-]*#B#' -e 's#^fire batch/[0-9-]*#fire B#' -e 's#^wait batch/[0-9-]*#wait B#' | tr '\n' ' ')" = 'push B fire B wait B ' ] && ! git ls-remote --exit-code origin 'refs/heads/batch/*' >/dev/null 2>&1; bok "配了 FAC_CI_WORKFLOW：推完就触发，整批一趟是推→触发→等；二分每一轮先把这一轮的前缀都推完、触发完，再一条条等（6 件红在第 5 件、一轮 2 条，两轮）；触发 5 次、等 5 次，和报的 CI 次数一致；前缀分支删了" $?
+# 四件：能合的、第一轮就剔的（没写 land.md）、摘的时候剔的（没回执）、让 CI 红的。前两件被剔出后下标都错位了，说重跑的还得是红的那件
+mkb v1; mk v2 v2; mk v3 v3; mkdir -p _tmp/factory/v3; printf '标题-v3\n\n做了 v3\n' > _tmp/factory/v3/land.md; mkb v4; bad v4; : > "$T/cin"; n0=$(cnt); bl wt-v1 wt-v2 wt-v3 wt-v4; a=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 v2：没有说明文件' && has "$(cat "$T/o")" '剔出 v3：没有验收回执' && has "$(cat "$T/o")" '剔出 v4：整批 CI 红是它引起的' && has "$(cat "$T/o")" '剔了 v4 重跑，CI 过了' && ! has "$(cat "$T/o")" '剔了 v3' && ! has "$(cat "$T/o")" '剔了 v2' && has "$(cat "$T/o")" 'CI 跑了 3 次' && [ "$(wc -l < "$T/cin")" = 3 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$(cat "$T/landtitle")" = '合 1 件：标题-v1' ] && [ "$(grep -c '^## ' "$T/landbody")" = 1 ]; bok "前面 2 件被剔出（第一轮 1 件、摘的时候 1 件）、最后 1 件让 CI 红：说重跑的是红的那件（下标不错位），全量检查 3 次，说明重写成 1 件" $?
+mkb d1; mkb d2; bad d2; mkb d3; bad d3; : > "$T/cin"; n0=$(cnt); bl wt-d1 wt-d2 wt-d3; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '重跑还是红' && [ "$(cnt)" = $n0 ] && [ -d _tmp/wt-d1 ] && [ -d _tmp/wt-d2 ] && [ -d _tmp/wt-d3 ] && [ "$(wc -l < "$T/cin")" = 4 ] && [ -z "$(git for-each-ref --format='%(refname)' refs/heads/batch/)" ]; bok "整批 CI 红，剔了一件重跑还红：一件不合，停下报告，工作树和分支都留着" $?
+mkb e1; mkb e2; n0=$(cnt); FAKE_MAIN=failure GHB bash "$F" land --batch wt-e1 wt-e2; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '主线 CI 是红的' && [ "$(cnt)" = $n0 ] && [ -d _tmp/wt-e1 ] && ! grep -q '^pr ' "$T/ghlog"; bok "主线 CI 红：整批不合，同单件" $?
+# 只给 1 件等同单件：原分支只有 1 个提交时，主线上的说明也换成 land 给的（负向核对：单件里只有多件才压的那条判断改回来，主线还是原提交题 f1，这条红）
+mkb f1; n0=$(cnt); : > "$T/cin"; bl wt-f1; a=$?; mkb f2; echo x > _tmp/wt-f2/f2; git -C _tmp/wt-f2 commit -qam 多一个提交; n1=$(cnt)
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log -1 --format=%s origin/main)" = '标题-f1' ] && [ "$(git log -1 --format=%b origin/main)" = '做了 f1，验过' ] && [ "$(wc -l < "$T/cin" | tr -d ' ')" = 1 ] && [ "$(awk -F'\t' '$3=="factory-f1"' _tmp/factory/landed.tsv | wc -l | tr -d ' ')" = 1 ] && ! bl wt-f2 && has "$(cat "$T/o")" '没有验收回执' && [ "$(cnt)" = $((n0+1)) ]; bok "只给 1 件：等同单件 fac land（过闸才合，记了合了）；原分支只有 1 个提交，主线也用 land 给的标题正文，不留原提交题" $?
+mkb h1; bash "$F" hold wt-h1 实机走一遍 >/dev/null; mkb h2; git -C _tmp/wt-h2 -c user.name=Ubuntu commit -q --amend --no-edit --reset-author; mkb h3; n0=$(cnt); bl wt-h1 wt-h2 wt-h3; a=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 h1：有条件没兑现' && has "$(cat "$T/o")" '剔出 h2：提交署名不对' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log --format=%s -1 origin/main)" = '标题-h3' ]; bok "批里每件都照单件过闸：挂着条件的、机器默认署名的各自剔出，其余照合" $?
+mkb z8; mk z9 z9; n0=$(cnt); bl wt-z9 wt-z8; a=$?; c1=$(cnt); cp "$T/o" "$T/o9"; bash "$F" land --batch > "$T/o2" 2>&1; b=$?; bash "$F" land --batch _tmp/wt-nothing wt-z9 > "$T/o3" 2>&1; c=$?; mkb z7; n1=$(cnt); bl wt-z7 wt-z7; d=$?
+[ $a = 0 ] && has "$(cat "$T/o9")" '剔出 z9：没有说明文件' && [ "$c1" = $((n0+1)) ] && [ $b -ne 0 ] && has "$(cat "$T/o2")" '用法：fac land <工作树>' && has "$(cat "$T/o2")" '--batch' && has "$(cat "$T/o2")" 'fac land <工作树> <标题> <正文文件>' && [ $c -ne 0 ] && has "$(cat "$T/o3")" '没有这个工作树' && [ $d = 0 ] && [ "$(cnt)" = $((n0+2)) ]; bok "没写 land.md 的剔出；不带工作树就把两种用法打出来；没有的工作树报错；同一件给两遍算一遍" $?
+mkb q1; mkb q2; n0=$(cnt); FAKE_REPO='{"allow_merge_commit":false,"allow_rebase_merge":false,"allow_squash_merge":true}' GHB bash "$F" land --batch wt-q1 wt-q2; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '没开变基合并' && [ "$(cnt)" = $n0 ] && [ -d _tmp/wt-q1 ] && ! grep -q 'run list --branch' "$T/ghlog"; bok "GitHub 没开变基合并：推上去跑 CI 之前就说清，一批不动" $?
+for x in s1 s2 s3 s4 s5 s6 s7; do mkb $x; done; n0=$(cnt); bl wt-s1 wt-s2 wt-s3 wt-s4 wt-s5 wt-s6 wt-s7; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '之后合了 6 个' && [ "$(cnt)" = $n0 ] && [ -d _tmp/wt-s1 ]; bok "巡园闸按一批几件算：合了这批会超过 6 个，整批先去巡园" $?
+# 批次段落留下的工作树、分支、挂着的条件收掉，后面的段落从干净的状态接着查
+for x in b5 b8 d1 d2 d3 e1 e2 f2 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 h1 h2 m5 n1 n2 o1 o2 p1 p2 q1 q2 v1 v2 v3 v4 w1 w2 z9 s1 s2 s3 s4 s5 s6 s7; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-h1; date +%s > _tmp/factory/last-sweep; true
 
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
 bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?
