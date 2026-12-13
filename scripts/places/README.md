@@ -31,7 +31,7 @@
 
 - `migrate` 每行 `<工人> <场所类型或名字|*> <自动|先问|不许>`；几行都合用时任一“不许”先否掉，否则按名字 > 类型 > `*` 取最具体的一行。`policy` 每行 `<键>=<yes|no>`，键：code-to-devin-cloud、code-to-colab、code-to-kaggle、devin-box-as-machine。
 - `fac resources` 末尾列出还没记录的授权项（一项一行带建议值）；`fac health` 发现有没问过的授权提示一行，退出码不变。没有记录的一律按“不许”。
-- 用户答完用 `fac resources --grant` 写进：`fac resources --grant code-to-colab=no`（policy）或 `fac resources --grant 'devin * 先问'`（migrate）。
+- 用户答完用 `fac resources --grant` 写进：`fac resources --grant code-to-colab=no`（policy，只认表里四个键、值 yes/no）或 `fac resources --grant 'devin * 先问'`（migrate，决定只认 自动/先问/不许）；替换已有行时行尾注释保留。
 
 ## 规则表 `scripts/places/rules`
 

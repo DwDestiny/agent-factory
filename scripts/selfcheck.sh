@@ -610,6 +610,14 @@ PL --grant code-to-colab=no >/dev/null 2>&1 && PL --grant 'devin * 先问' >/dev
 PL > "$T/o" 2>&1; ! grep -q '^  code-to-colab' "$T/o" && ! grep -q '^  devin \*' "$T/o" && grep -q '^code-to-colab=no' "$HOME/.config/factory/policy" && grep -q '^devin \* 先问' "$HOME/.config/factory/migrate"; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "--grant 写进 migrate/policy 后不再列为未授权；批处理额度列得出" $?
 
+# 8b. --grant 校验值，替换时保留行尾注释（负向核对：codex host auto 能写入、注释被吞都红）
+printf 'devin * 先问  # 问过小李\n' > "$HOME/.config/factory/migrate"; printf 'code-to-colab=no  # 先不放\n' > "$HOME/.config/factory/policy"
+PL --grant 'devin * 自动' >/dev/null 2>&1 && PL --grant code-to-colab=yes >/dev/null 2>&1
+grep -qx 'devin \* 自动  # 问过小李' "$HOME/.config/factory/migrate" && grep -qx 'code-to-colab=yes  # 先不放' "$HOME/.config/factory/policy"; a=$?
+PL --grant 'codex host auto' >/dev/null 2>&1; b=$?
+PL --grant bogus=yes >/dev/null 2>&1; c=$?
+! grep -q 'codex host auto' "$HOME/.config/factory/migrate" && ! grep -q '^bogus=' "$HOME/.config/factory/policy" && [ "$a" = 0 ] && [ "$b" -ne 0 ] && [ "$c" -ne 0 ]; ok "--grant 校验工人决定和 policy 键值，替换保留行尾注释" $?
+
 # 9a. devin-box 走 script+devin ssh：输出带 NUL 和 \\r 也解析对（负向核对：不洗 pty 输出或不走 devin ssh 就红）
 printf 'dv1 devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
 PL --now > "$T/o" 2>&1; grep '^dv1' "$T/o" | grep -q '构建:docker'; ok "devin-box 经 script+devin ssh 探到，NUL 和 \\r 洗掉" $?

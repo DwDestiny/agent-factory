@@ -528,7 +528,7 @@ def read_policy():
                 line = line.strip()
                 if "=" in line and not line.startswith("#"):
                     k, v = line.split("=", 1)
-                    out[k.strip()] = v.strip()
+                    out[k.strip()] = v.strip().split("#", 1)[0].strip()
     return out
 
 
@@ -575,11 +575,20 @@ def missing_grants(places, probed=None):
     return out
 
 
+def inline_comment(line):
+    """配置行尾 `# …` 注释：替换授权时保留。"""
+    m = re.search(r"\s+#.*$", line)
+    return m.group(0) if m else ""
+
+
 def write_grant(kv):
-    """--grant <键>=<值>：带 = 的写 policy；三段（工人 场所 决定）写 migrate。返回写进哪个文件。"""
+    """--grant <键>=<值>：带 = 的写 policy；三段（工人 场所 决定）写 migrate。值不合法不写。返回写进哪个文件。"""
     os.makedirs(CFG, exist_ok=True)
     if "=" in kv:
-        k, v = kv.split("=", 1)
+        k, v = (x.strip() for x in kv.split("=", 1))
+        if k not in POLICY_KEYS or v not in ("yes", "no"):
+            return None
+        normalized = f"{k}={v}"
         p = os.path.join(CFG, "policy")
         lines = []
         if os.path.isfile(p):
@@ -588,15 +597,16 @@ def write_grant(kv):
         done = False
         for i, line in enumerate(lines):
             if line.split("=")[0].strip() == k:
-                lines[i] = f"{k}={v}"
+                lines[i] = normalized + inline_comment(line)
                 done = True
         if not done:
-            lines.append(f"{k}={v}")
+            lines.append(normalized)
         with open(p, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         return "policy"
     parts = kv.split()
-    if len(parts) == 3:
+    if len(parts) == 3 and parts[0] in WORKERS and parts[2] in ("自动", "先问", "不许"):
+        normalized = " ".join(parts)
         p = os.path.join(CFG, "migrate")
         lines = []
         if os.path.isfile(p):
@@ -606,10 +616,10 @@ def write_grant(kv):
         for i, line in enumerate(lines):
             lp = line.split()
             if len(lp) >= 2 and lp[0] == parts[0] and lp[1] == parts[1]:
-                lines[i] = kv
+                lines[i] = normalized + inline_comment(line)
                 done = True
         if not done:
-            lines.append(kv)
+            lines.append(normalized)
         with open(p, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         return "migrate"
