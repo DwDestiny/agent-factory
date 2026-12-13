@@ -338,7 +338,7 @@ run)
   python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; prc=$?
   if [ "$prc" != 0 ]; then
     cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; echo "$prc" > "$out/rc"
-    tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 $prc），工人没启动" >&2
+    tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 ${prc}），工人没启动" >&2
     exit "$prc"
   fi
   mapfile -t pv < <(python3 - "$out/placement.json" <<'PY'
