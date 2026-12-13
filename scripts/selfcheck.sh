@@ -713,12 +713,12 @@ mkprobe 'pslow host fh'
 SSH_DELAY=5 CURL_SLEEP=3 PNET=no PNODE=no PJAVA=no PL --now > "$T/o" 2>&1
 grep '^pslow' "$T/o" | grep -q '出不了网' && ! grep '^pslow' "$T/o" | grep -q '连不上'; ok "被墙时超时留足：显示出不了网，不误判连不上" $?
 
-# 5c. 本机三个网址并行探：0.7 秒一个，串行会超过 1.6 秒（负向核对：改回串行这条红）
+# 5c. 本机三个网址并行探：2 秒一个，串行至少 6 秒；留够余量给慢的 CI 机器（负向核对：改回串行这条红）
 : > "$CURL_LOG"
 start=$(date +%s)
-CURL_SLEEP=0.7 PNET=ok PATH="$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; sys.exit(0 if places.net_probe()=="ok" else 1)'
+CURL_SLEEP=2 PNET=ok PATH="$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; sys.exit(0 if places.net_probe()=="ok" else 1)'
 elapsed=$(( $(date +%s) - start ))
-[ "$elapsed" -lt 2 ] && [ "$(wc -l < "$CURL_LOG")" -ge 1 ]; ok "本机三个网址并行探，不串行等" $?
+[ "$elapsed" -lt 5 ] && [ "$(wc -l < "$CURL_LOG" | tr -d " ")" -ge 1 ]; ok "本机三个网址并行探，不串行等" $?
 
 # 6. 远程有 claude 报要核对
 mkprobe 'pt1 host fh'; PCLAUDE=yes PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q 要核对; ok "远程有 claude 报要核对" $?
