@@ -478,6 +478,7 @@ PL --now > "$T/o2" 2>&1; grep '^devin' "$T/o2" | grep -q 'pw1'; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "授权只问装了的工人；工人表写出在哪几处" $?
 
 # 9e. 缺工具人话：不写键值写法（负向核对：回到键=值写法就红）
+rm -rf "$HOME/.config/factory/probe"
 PNODE=no PNET=no PL --now > "$T/o" 2>&1
 grep '^pw1' "$T/o" | grep -q 'Node 不能跑' && ! grep '^pw1' "$T/o" | grep -q 'node=ok'; ok "缺工具写人话，不写键=值" $?
 
