@@ -346,7 +346,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - With Codex or Antigravity as the lead, history-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.
-- Dispatch still puts work on this machine first when it fits; remote worker machines are used only once it is full. A remote machine needs the project's toolchain (Node, Java and so on) installed, or it cannot take work that builds. `fac resources` lists the tools on each remote machine, and `fac health` warns when the host takes back this machine's CPU (a burstable cloud instance out of credits).
+- When no cloud slot is free, dispatch still puts work on this machine first when it fits; remote worker machines are used only once it is full. A remote machine needs the project's toolchain (Node, Java and so on) installed, or it cannot take work that builds. `fac resources` lists the tools on each remote machine, and `fac health` warns when the host takes back this machine's CPU (a burstable cloud instance out of credits).
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
 
