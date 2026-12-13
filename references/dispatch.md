@@ -18,6 +18,6 @@
 - 报告只读结论和阻断、中等问题。
 
 ## 机器和工人
-- 本机说明、配置、任务书常设规矩在 `~/.config/factory/`（`MACHINE.md`、`config`、`header.md`），有就读。
-- 工人每家一个启动脚本，至少两家；云端、远程打工机可选。接法都在 `scripts/engines/README.md`，远程机器不放代码平台的凭据。
+- 本机说明、配置、任务书规矩在 `~/.config/factory/`，有就读。
+- 工人每家一个启动脚本，至少两家；云端、远程打工机可选。接法在 `scripts/engines/README.md`；驱动在 `scripts/drivers/`，`ext/` 同名优先，远程机器不放代码平台凭据。
 - 机器上还有别的仓库或凭据时，用 `scripts/box/devin` 这类沙箱包一层，派工前后用 `scripts/box/repos-check` 比对别的仓库没被动过。
