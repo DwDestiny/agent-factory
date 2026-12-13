@@ -418,6 +418,9 @@ mkprobe() { printf '%s\n' "$1" > "$HOME/.config/factory/places"; rm -rf "$HOME/.
 mkprobe 'ph1 host fakeh1'
 PL --now > "$T/o" 2>&1; grep -q '^ph1' "$T/o" && grep -q 'cpu\|4/16G' "$T/o" && grep -A1 '^ph1' "$T/o" | grep -q '构建'; ok "欢迎语混进探测输出仍解析对" $?
 
+# 1b. 真探测脚本在本机跑一遍要解析得出（替身都自己吐标记行，测不到脚本本身；负向核对：脚本不打 FACPROBE1 就红）
+python3 -c "import sys,subprocess; sys.path.insert(0,'$H/scripts'); import places; o=subprocess.run(['sh','-c',places.remote_cmd(places.PROBE_SH)],capture_output=True,text=True,timeout=30).stdout; sys.exit(0 if places.parse_probe(o) else 1)"; ok "真探测脚本本机跑一遍解析得出" $?
+
 # 2. 只有欢迎语：判连不上
 rm -rf "$HOME/.config/factory/probe"; FAKE_MODE=motd-only PL --now > "$T/o" 2>&1; grep '^ph1' "$T/o" | grep -q 连不上; ok "只有欢迎语判连不上" $?
 

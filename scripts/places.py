@@ -46,9 +46,9 @@ if [ -r /proc/stat ]; then
 fi
 net=no
 for u in https://pypi.org https://registry.npmjs.org https://github.com; do
-  if command -v curl >/dev/null 2>&1 && curl -s -o /dev/null -m 5 -w '%{http_code}' "$u" 2>/dev/null | grep -qE '^[23]'; then net=ok; break; fi
+  if command -v curl >/dev/null 2>&1 && curl -s -o /dev/null -m 2 -w '%{http_code}' "$u" 2>/dev/null | grep -qE '^[23]'; then net=ok; break; fi
 done
-printf '%s' "$MARK"
+printf 'FACPROBE1'
 kv os "$os"; kv arch "$arch"; kv cpu "$cpu"; kv memtot "$memtot"; kv memfree "$memfree"; kv diskfree "$diskfree"; kv steal "$steal"; kv net "$net"
 for t in node npm pnpm mvn uv docker bwrap chrome; do kv "$t" "$(runok $t --version)"; done
 kv java "$(runok java -version)"
