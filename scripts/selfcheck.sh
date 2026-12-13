@@ -22,7 +22,7 @@ plan="$(cat "$H"/references/plan/*.md "$H"/assets/templates/plan/*.md | wc -c)" 
 [ "$issue" -le 1600 ]; ok "提 issue 的指引 $issue 字节，不超过 1600" $?
 # 通用性：skill 里不许出现本机工厂项目的名字。名单从登记的项目目录现取，skill 里不写死
 names="$(find "$HOME/work" -maxdepth 3 -type d -name .factory 2>/dev/null | xargs -r -n1 dirname | xargs -r -n1 basename; cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
-hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
+hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude-dir=_tmp --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
 [ -z "$hit" ]; ok "没有项目专属的名字 $hit" $?
 miss=""; for p in $(grep -rohE '(references|scripts|assets)/[a-z/-]+\.(md|sh)' "$H" --include=*.md --exclude-dir=_tmp | sort -u); do [ -e "$H/$p" ] || miss+="$p "; done
 [ -z "$miss" ]; ok "引用的文件都在 $miss" $?
