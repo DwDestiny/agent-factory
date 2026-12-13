@@ -13,7 +13,7 @@ TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}
 BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
 SSHOPTS=(-n -o BatchMode=yes -o ConnectTimeout=6)
 q() { printf '%q' "$1"; }
-rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d) | bash"; }
+rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }
 envlines() {
   printf 'JOB=%q\nENG=%q\nROLE=%q\nTMO=%q\nBRANCH=%q\nRW=%q\nROUT=%q\nKIT=%q\n' "$JOB" "$ENG" "$ROLE" "$TMO" "$BRANCH" "$RW" "$ROUT" "$KIT"
   printf 'FAC_WORKER_ROLE=%q\nFAC_DEVIN_MODEL=%q\nFAC_ZCODE_MODEL=%q\nFAC_ZCODE_MODE=%q\nFAC_PI_PROVIDER=%q\nFAC_PI_MODEL=%q\nFAC_AGY_MODEL=%q\nFAC_CODEX_MODEL=%q\n' \
@@ -21,7 +21,15 @@ envlines() {
 }
 case "$act" in
 probe)
-  rsh 'echo ok' ;;
+  python3 - "$HERE/.." "$H" <<'PYPROBE'
+import sys
+sys.path.insert(0,sys.argv[1])
+import places
+rc,out=places.rsh(sys.argv[2],places.PROBE_SH)
+sys.stdout.write(out)
+sys.exit(0 if rc==0 and places.parse_probe(out) else 1)
+PYPROBE
+  ;;
 push)
   BRANCH="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"
   rsh "set -e

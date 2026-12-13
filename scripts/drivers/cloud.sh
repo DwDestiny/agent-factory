@@ -41,7 +41,9 @@ write_prompt() {
   printf '%s\n' "$full"
 }
 case "$act" in
-probe) [ -f "$SL" ] && grep -q . "$SL" ;;
+probe)
+  read -r slot sid < <(slot_session); [ -n "$sid" ] || exit 1
+  echo "FACPROBE1 type=devin-agent cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok" ;;
 push)
   br="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"
   git -C "$WT" push -q -f origin "HEAD:$br" || exit 1
@@ -60,8 +62,9 @@ start)
   rm -f "$STATE/stdout.txt" "$STATE/stderr.txt" "$STATE/cli.pid" "$STATE/sent"
   # devin --cloud 启动就看到 stdin EOF 会立刻退出、活其实没发出去；用 fifo 撑住确认窗口，确认后无论它 EOF 退出与否都不按“没发出去”误放。
   fifo="$STATE/stdin.fifo"; rm -f "$fifo"; mkfifo "$fifo"
-  sleep "${FAC_CLOUD_CLI_HOLD:-120}" > "$fifo" & holdpid=$!
-  timeout "${FAC_CLOUD_CLI_HOLD:-120}" devin "${args[@]}" < "$fifo" > "$STATE/stdout.txt" 2> "$STATE/stderr.txt" &
+  hold="${FAC_CLOUD_CLI_HOLD:-120}"
+  sleep "$hold" > "$fifo" & holdpid=$!
+  timeout $((hold+5)) devin "${args[@]}" < "$fifo" > "$STATE/stdout.txt" 2> "$STATE/stderr.txt" &
   cpid=$!; echo "$cpid" > "$STATE/cli.pid"
   confirm="${FAC_CLOUD_CONFIRM:-8}"; end=$(( $(date +%s) + confirm ))
   while [ "$(date +%s)" -lt "$end" ]; do
@@ -74,7 +77,7 @@ start)
     fi
     sleep 0.2
   done
-  kill "$holdpid" 2>/dev/null || :
+  # 确认窗口后也让 holder 自然跑满 FAC_CLOUD_CLI_HOLD：提前收掉会把 stdin EOF 重新带给 devin。
   : > "$STATE/sent"; echo sent ;;
 poll)
   sha=$(git -C "$ROOT" ls-remote origin "refs/heads/cloud/$JOB" 2>/dev/null | cut -f1)

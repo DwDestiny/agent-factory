@@ -442,7 +442,7 @@ PY
   case "$stage:$rc" in
   push:*[1-9]*|prepare:*[1-9]*|start:*[1-9]*)
     tryn=${FAC_RETRY:-0}
-    if [ "$tryn" -lt 2 ] && [ -z "${FAC_HOST:-}" ]; then
+    if [ "$tryn" -lt 2 ] && [ -z "$only" ]; then
       echo "$stage 失败（rc=${rc}）：释放登记，这处对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
       python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
