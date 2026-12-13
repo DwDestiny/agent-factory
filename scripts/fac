@@ -696,7 +696,9 @@ land)
         echo "剔了 ${BJ[KJ[cj]]} 重跑，CI 过了"
       fi
       if [ "$(forge)" = github ]; then
-        url=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url'); [ -n "$url" ] || url=$(cd "$ROOT" && gh pr create --base "$BASE" --head "$bname" --title "$bt" --body-file "$bb" | tail -1)
+        url=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url')
+        if [ -n "$url" ]; then gh pr edit "${url##*/}" --title "$bt" --body-file "$bb" >/dev/null   # 已经有合并请求的：标题正文换成这一批重写过的
+        else url=$(cd "$ROOT" && gh pr create --base "$BASE" --head "$bname" --title "$bt" --body-file "$bb" | tail -1); fi
         pn=$(echo "$url" | grep -oE '[0-9]+$') || die "合并请求没建成"
         # 变基合并：主线还是一件一个提交，不压成一坨
         gh pr merge "$pn" --rebase --match-head-commit "$tip" 2>&1 | tail -2

@@ -275,6 +275,8 @@ mkb b1; mkb b2; mkb b3; : > "$T/cin"; n0=$(cnt)
 bl wt-b1 wt-b2 wt-b3; a=$?; [ $a = 0 ] && [ "$(cnt)" = $((n0+3)) ] && [ "$(subs 3)" = "$(printf '标题-b1\n标题-b2\n标题-b3')" ] && [ "$(wc -l < "$T/cin")" = 1 ] && [ ! -d _tmp/wt-b1 ] && [ ! -d _tmp/wt-b3 ] && [ "$(git rev-list --count origin/main~3..origin/main)" = 3 ]; bok "3 件全过：全量检查只跑 1 次，主线多 3 个提交、一件一个、顺序同参数，合完删工作树" $?
 mkb g1; mkb g2; mkb g3; n0=$(cnt); GHB bash "$F" land --batch wt-g1 wt-g2 wt-g3; a=$?
 [ $a = 0 ] && [ "$(cnt)" = $((n0+3)) ] && [ "$(subs 3)" = "$(printf '标题-g1\n标题-g2\n标题-g3')" ] && [ "$(grep -c '^pr create ' "$T/ghlog")" = 1 ] && [ "$(cat "$T/prtitle")" = '合 3 件：标题-g1、标题-g2' ] && [ "$(grep -c '^## ' "$T/prbody")" = 3 ] && grep -q '^pr merge 7 --rebase --match-head-commit' "$T/ghlog" && [ "$(grep -o -- '--branch [^ ]*' "$T/ghlog" | sort -u | wc -l)" = 1 ] && has "$(cat "$T/o")" 'CI 跑了 1 次' && [ ! -d _tmp/wt-g1 ] && ! git ls-remote --exit-code origin 'refs/heads/batch/*' >/dev/null 2>&1; bok "GitHub 上 3 件全过：一个合并请求（标题正文是这 3 件）、CI 一次，变基合并后主线一件一个、顺序同参数，批次的分支删了" $?
+mkb p1; mkb p2; n0=$(cnt); GH_PR_EXISTS='https://github.com/x/y/pull/7' GHB bash "$F" land --batch wt-p1 wt-p2; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && ! grep -q '^pr create' "$T/ghlog" && grep -q "^pr edit 7 --title 合 2 件：标题-p1、标题-p2 --body-file" "$T/ghlog" && [ "$(grep -c '^## ' "$T/prbody")" = 2 ] && grep -q '^pr merge 7 --rebase' "$T/ghlog"; bok "批次的分支上已经有合并请求：不重开，标题正文换成这一批写的" $?
 mkb b4; mk b5 b5; mkdir -p _tmp/factory/b5; printf '标题-b5\n\n做了 b5\n' > _tmp/factory/b5/land.md; mkb b6; n0=$(cnt); bl wt-b4 wt-b5 wt-b6; a=$?
 [ $a = 0 ] && has "$(cat "$T/o")" '剔出 b5：没有验收回执' && [ "$(cnt)" = $((n0+2)) ] && [ "$(subs 2)" = "$(printf '标题-b4\n标题-b6')" ] && [ -d _tmp/wt-b5 ] && [ "$(awk -F'\t' '$2=="验收"&&$3=="factory-b5"' _tmp/factory/blocked.tsv | wc -l)" = 1 ]; bok "1 件没有验收回执：剔出并说明，另 2 件照合" $?
 for x in b7 b8; do mk $x $x; echo $x > "_tmp/wt-$x/a"; git -C "_tmp/wt-$x" commit -qam 改a; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s\n' $x $x > "_tmp/factory/$x/land.md"; bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done
@@ -313,7 +315,7 @@ mkb q1; mkb q2; n0=$(cnt); FAKE_REPO='{"allow_merge_commit":false,"allow_rebase_
 for x in s1 s2 s3 s4 s5 s6 s7; do mkb $x; done; n0=$(cnt); bl wt-s1 wt-s2 wt-s3 wt-s4 wt-s5 wt-s6 wt-s7; a=$?
 [ $a -ne 0 ] && has "$(cat "$T/o")" '之后合了 6 个' && [ "$(cnt)" = $n0 ] && [ -d _tmp/wt-s1 ]; bok "巡园闸按一批几件算：合了这批会超过 6 个，整批先去巡园" $?
 # 批次段落留下的工作树、分支、挂着的条件收掉，后面的段落从干净的状态接着查
-for x in b5 b8 d1 d2 d3 e1 e2 f2 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 h1 h2 n1 n2 o1 o2 q1 q2 v1 v2 v3 w1 w2 z9 s1 s2 s3 s4 s5 s6 s7; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-h1; date +%s > _tmp/factory/last-sweep; true
+for x in b5 b8 d1 d2 d3 e1 e2 f2 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 h1 h2 n1 n2 o1 o2 p1 p2 q1 q2 v1 v2 v3 w1 w2 z9 s1 s2 s3 s4 s5 s6 s7; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-h1; date +%s > _tmp/factory/last-sweep; true
 
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
 bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?
