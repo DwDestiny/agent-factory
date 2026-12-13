@@ -1203,7 +1203,7 @@ python3 -c 'import json,time,sys; json.dump({"inflight":{"stale-审查":{"pid":i
 FAC_PUMP_STUCK_S=5 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
 sleep 3; stop_pump
 [ ! -e .factory/queue/ready.tsv ] && ! grep -q '双 YES' "$T/pump.out"; a=$?
-python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if not json.load(open(".factory/pump/state.json")).get("rounds",{}) else 1)'; b=$?
+python3 -c 'import json; sys=__import__("sys"); d=json.load(open(".factory/pump/state.json")); sys.exit(0 if not d.get("rounds",{}) and not d.get("verdicts",{}) else 1)'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·上一轮旧结论不算这一轮" $?
 rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
 
