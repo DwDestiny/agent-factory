@@ -16,12 +16,16 @@ export FACTORY_ROOT="$PWD"
 bash "$FACTORY_ROOT/.agents/skills/verify-factory/ctl" setup "$FACTORY_ROOT"
 . "$FACTORY_ROOT/_tmp/verify-factory/env"
 cd "$VF_PROJECT"
-HOME="$VF_HOME" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
+HOME="$VF_HOME" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" init > "$VF_EV/init.txt" 2>&1
 a=$?; echo "$a" > "$VF_EV/init.rc"; cat "$VF_EV/init.txt"; test "$a" = 0
+grep -q 'fakealpha' "$VF_EV/init.txt" && grep -q 'fakebeta' "$VF_EV/init.txt"
+grep -q '没有启动脚本' "$VF_EV/init.txt" && echo "假工人没被找到" && exit 1
 ```
 
-“能用”的标准：最后一行测试通过，`init.txt` 里有 `工作目录：`。关闭见“收尾”；它没有后台服务。
+注意 `XDG_CONFIG_HOME` 必须显式写：验收人环境可能带着自己的 `XDG_CONFIG_HOME`（有的工人沙箱就带），`fac` 优先读它，不传就去别处找工人、找不到假工人。后面每次调 `fac` 都要带同一串环境。
+
+“能用”的标准：`init` 退出 0，`init.txt` 里 fakealpha 和 fakebeta 两家都列出路径（不是“没有启动脚本”），且有 `工作目录：`。关闭见“收尾”；它没有后台服务。
 
 ## 体检
 
@@ -42,8 +46,9 @@ mkdir -p "$VF_PROJECT/_tmp/factory/smoke"
 cat > "$VF_PROJECT/_tmp/factory/smoke/brief.md" <<'EOF'
 # 冒烟审查
 资源：cpu=0.1 mem=0.1。
+验证标记：VERIFY_FACTORY_BRIEF
 EOF
-HOME="$VF_HOME" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
+HOME="$VF_HOME" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" run fakealpha smoke "$VF_PROJECT" 60 审查 > "$VF_EV/run.txt" 2>&1
 a=$?; echo "$a" > "$VF_EV/run.rc"; cat "$VF_EV/run.txt"; test "$a" = 0
 grep -q '== fakealpha smoke 退出 0' "$VF_EV/run.txt"
@@ -57,18 +62,23 @@ grep -q '"host":"local"' "$VF_PROJECT/_tmp/factory/cost.jsonl"
 
 ## 证据
 
-动作和结果都留在 `$VF_EV`（也就是 `_tmp/verify-factory/evidence/`，不进 Git）：
+`fac accept` 只收**工作树里的** `_tmp/evidence/`：verdict、`must-real.txt` 和证据文件都要放进那里，不是放在 skill 自己的目录。操作步骤的最后一步：
 
 ```bash
-cp "$VF_PROJECT/_tmp/factory/smoke/brief.md" "$VF_EV/brief.md"
-cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stdout.txt" "$VF_EV/worker-stdout.txt"
-cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stderr.txt" "$VF_EV/worker-stderr.txt" 2>/dev/null || :
-cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/rc" "$VF_EV/worker-rc.txt"
-cp "$VF_PROJECT/_tmp/factory/cost.jsonl" "$VF_EV/cost.jsonl"
-ls -l "$VF_EV"
+mkdir -p "$VF_PROJECT/_tmp/evidence"
+cp "$VF_PROJECT/_tmp/factory/smoke/brief.md" "$VF_PROJECT/_tmp/evidence/brief.md"
+cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stdout.txt" "$VF_PROJECT/_tmp/evidence/worker-stdout.txt"
+cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stderr.txt" "$VF_PROJECT/_tmp/evidence/worker-stderr.txt" 2>/dev/null || :
+cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/rc" "$VF_PROJECT/_tmp/evidence/worker-rc.txt"
+cp "$VF_PROJECT/_tmp/factory/cost.jsonl" "$VF_PROJECT/_tmp/evidence/cost.jsonl"
+printf '替身盖不住真工人 CLI、真远端和远程/云端派工，见 SKILL.md「替身盖不住的」。\n' > "$VF_PROJECT/_tmp/evidence/must-real.txt"
+printf 'VERIFIED\n' > "$VF_PROJECT/_tmp/evidence/verdict"   # 只是格式演示：真验收要自己判了再写
+ls -l "$VF_PROJECT/_tmp/evidence"
 ```
 
-至少要有：`init.txt`、`init.rc`、`run.txt`、`run.rc`、`brief.md`、`worker-stdout.txt`、`worker-rc.txt`、`cost.jsonl`。副作用要核 `cost.jsonl`；只看终端输出不算验过。
+`verdict` 只能写 `VERIFIED`、`NOT_VERIFIED` 或 `INCONCLUSIVE` 一个词——是验收人自己核完上面每条检查后的结论，不是照抄。写 `VERIFIED` 之前上面的检查必须真的全过；`must-real.txt` 写清哪些事替身盖不住、要谁复验。
+
+同时留一份在 `$VF_EV`（`_tmp/verify-factory/evidence/`，不进 Git）备查：`init.txt`、`init.rc`、`run.txt`、`run.rc` 直接落在这里，`_tmp/evidence/` 那套进 accept 后也可以 `cp -a` 过来。副作用要核 `cost.jsonl`；只看终端输出不算验过。
 
 ## 收尾
 
@@ -87,3 +97,7 @@ test -d "$VF_EV" && test -s "$VF_EV/run.txt" && ! pgrep -f "$VF/work" >/dev/null
 - 本地裸仓库和假 `gh` 不覆盖 GitHub、CI、PR、release、npx 安装更新的真网络行为。改 `scripts/release`、`install.mjs`、`update.sh`、`.github/` 或代码平台接法时，必须在真仓库/CI 上验，由维护者验。
 - 本流程不连云、不 ssh；远程打工机、云端位、沙箱 `scripts/box/`、资源 cgroup 在替身里盖不住。改这些文件时必须到对应真机器或至少目标操作系统环境复验，由主幕僚安排。
 - 同一份检出的夹具固定路径，不能并行两份；要并行就用两份独立检出。
+
+## 安装后这份 skill 会怎样
+
+`install.mjs` 把仓库整份克隆进 `skills/factory`（git clone），这份 skill 落在 `skills/factory/.agents/skills/verify-factory/`。技能扫描只看 skills 目录的直接一层（`skills/<名字>/SKILL.md`），不会进别的技能里面套着的 `.agents/skills/`，所以它不会被当成独立技能加载，不用排除。

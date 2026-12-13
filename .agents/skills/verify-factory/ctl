@@ -4,21 +4,30 @@ set -euo pipefail
 act="${1:?用法：ctl setup|check|clean <factory 工作树>}"; root="${2:?缺 factory 工作树}"
 root="$(cd "$root" && pwd)"
 v="$root/_tmp/verify-factory"; w="$v/work"; ev="$v/evidence"
+die() { echo "check 没过：$*" >&2; exit 1; }
 case "$act" in
 setup)
   [ ! -e "$w" ] || { echo "已有夹具：$w。先收尾：ctl clean $root" >&2; exit 2; }
   mkdir -p "$w/home/.config/factory/engines" "$w/run" "$ev"
+  # 中途失败清掉半截夹具，免得下次 setup 报“已有夹具”
+  trap 'rm -rf "$w"' ERR
+  # 隔离的 git 配置：不受验收人真 HOME 的全局配置影响（commit.gpgsign 之类），也不改它
+  export GIT_CONFIG_GLOBAL="$w/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  git config --global user.name verify-factory
+  git config --global user.email verify-factory@example.invalid
+  git config --global commit.gpgsign false
+  git config --global init.defaultBranch main
   git init -q --bare "$w/origin.git"
   git clone -q "$w/origin.git" "$w/project" 2>/dev/null || true
   cd "$w/project"
   git symbolic-ref HEAD refs/heads/main
-  git config user.name verify-factory; git config user.email verify-factory@example.invalid
   echo seed > seed.txt; printf '_tmp/\n' > .gitignore
   git add seed.txt .gitignore; git commit -qm seed; git push -q origin HEAD:main; git fetch -q origin
   for eng in fakealpha fakebeta; do cat > "$w/home/.config/factory/engines/$eng" <<'F'
 #!/usr/bin/env bash
 # VERIFY_FACTORY_FAKE：只读任务书写固定报告，不调任何真工人 CLI。
 [ -s "$2" ] || { echo missing-brief > "$3/stderr.txt"; exit 7; }
+grep -q 'VERIFY_FACTORY_BRIEF' "$2" || { echo brief-missing-marker > "$3/stderr.txt"; exit 8; }
 printf 'VERIFY_FACTORY_WORKER_OK\n' > "$3/stdout.txt"
 F
     chmod +x "$w/home/.config/factory/engines/$eng"; done
@@ -28,19 +37,24 @@ VF_HOME='$w/home'
 VF_PROJECT='$w/project'
 VF_EV='$ev'
 EON
+  trap - ERR
   echo "夹具好了：$w（证据放 $ev）" ;;
 check)
-  bash -n "$root/scripts/fac"
-  [ -x "$root/scripts/fac" ]
-  git -C "$root" ls-files --error-unmatch scripts/fac >/dev/null
-  bash "$root/scripts/fac" help 2>/dev/null | grep -q 'fac run'
+  bash -n "$root/scripts/fac" || die "scripts/fac 过不了 bash -n"
+  [ -x "$root/scripts/fac" ] || die "scripts/fac 没有可执行位"
+  git -C "$root" ls-files --error-unmatch scripts/fac >/dev/null 2>&1 || die "scripts/fac 不是这个工作树的跟踪文件"
+  HOME="$w/home" XDG_CONFIG_HOME="$w/home/.config" XDG_RUNTIME_DIR="$w/run" FAC_COMMANDS=off bash "$root/scripts/fac" help 2>/dev/null | grep -q 'fac run' || die "fac help 里没有 fac run 入口"
+  [ -d "$w" ] || die "夹具不在：$w（先 ctl setup）"
   for eng in fakealpha fakebeta; do
     f="$w/home/.config/factory/engines/$eng"
-    [ -x "$f" ] && grep -q VERIFY_FACTORY_FAKE "$f"
-    ! grep -Eq '(^|/)(claude|devin|zcode|agy)([[:space:]]|$)' "$f"
+    [ -e "$f" ] || die "假工人 $eng 不存在：$f"
+    [ -x "$f" ] || die "假工人 $eng 没有可执行位：$f"
+    grep -q VERIFY_FACTORY_FAKE "$f" || die "假工人 $eng 没有 VERIFY_FACTORY_FAKE 标记"
+    if grep -Eq '(^|/)(claude|devin|zcode|agy)([[:space:]]|$)' "$f"; then die "假工人 $eng 里出现真工人命令"; fi
   done
   url="$(git -C "$w/project" remote get-url origin 2>/dev/null || true)"
-  case "$url" in http*|*github.com*) echo "夹具连了真远端：$url" >&2; exit 1;; esac
+  case "$url" in http*|*github.com*) die "夹具连了真远端：$url";; esac
+  [ -n "$url" ] || die "夹具项目没有 origin"
   echo "VERIFY_FACTORY_CHECK_OK path=$root/scripts/fac" ;;
 clean)
   # 主流程是同步命令，没有常驻服务；只删夹具工作区，证据目录原样留下。

@@ -5,6 +5,10 @@
 
 ## 以后补
 - 派作者活写代码并拿回提交
-- 验收回执、审查闸和合并
+- fac accept 派验收活、证据进 `_tmp/evidence/`、回执 VERIFIED/NOT_VERIFIED 全链路
+- fac land 合一件、fac land --batch 批量合并和叠分支
+- fac plan 选场所的输出（容量/在用/预留写得对不对）
+- fac health 巡检显示
+- fac selfcheck 本身怎么验（改动自检脚本时）
 - 发版前体验和发版
 - 远程打工机、云端位和沙箱派工
