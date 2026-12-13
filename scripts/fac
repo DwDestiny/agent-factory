@@ -464,7 +464,9 @@ PY
     if [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
     elif [ -s "$out/driver-remote.log" ]; then echo "（远程 driver.log 末尾）"; report_tail 800 "$out/driver-remote.log"
     elif [ -s "$out/driver-pull.log" ]; then report_tail 400 "$out/driver-pull.log"
-    else echo "工人没留下错误信息"; fi; fi
+    else echo "工人没留下错误信息"; fi
+    if [ "$rc" = 127 ] && grep -q 'No such file' "$out/driver-remote.log" 2>/dev/null; then
+      echo "提示：缺的文件多半是启动脚本引用的主控机文件——把它所在目录写进 <启动脚本所在目录>/$eng.kit（每行一个），重派"; fi; fi
   if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; report_tail 3000 "$out/notes.md"; fi
   exit $rc ;;
 ci)

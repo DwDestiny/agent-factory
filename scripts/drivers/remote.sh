@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 远程打工机驱动。契约（fac run ↔ 七个动作）：
 # 输入只用环境变量：FAC_PLACE_CONN/FAC_HOST=ssh 名；FAC_JOB、FAC_ENGINE、FAC_ROLE、FAC_WORKTREE、FAC_BRIEF、FAC_OUT、FAC_TMO、FAC_BASE、FAC_PROJECT_ROOT、FAC_NOTE_DIR、FAC_ENGINE_SCRIPT。
-# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；脚本里引用（绝对路径和 $HOME 两种写法）的主控机文件，所在目录整个拷进 kit/refsN 并把引用改写过去。
+# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
 # 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。
 set -u
 act="${1:?动作}"; shift || :
@@ -44,14 +44,13 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
   # kit 只用自己的副本：引擎脚本所在目录整个推过去，副本里写死的主控机绝对路径改写成远程 kit 路径
   kittmp="$(mktemp -d)"; trap 'rm -rf "$kittmp"' EXIT
   cp -r "$EPDIR/." "$kittmp/" 2>/dev/null || cp "$EP" "$kittmp/"
-  python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" <<'PYREW' || { echo "kit 引用收集失败，push 停下" >&2; exit 1; }
+  python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" "$ENG" <<'PYREW' || { echo "kit 清单收集失败，push 停下" >&2; exit 1; }
 import os,sys,re,shutil
 src,dst=sys.argv[1],sys.argv[2]
 kitdir=sys.argv[3]
+eng=sys.argv[4]
 home=os.path.expanduser("~")
-sysdirs=re.compile(r'^/(usr|bin|sbin|etc|lib|lib64|dev|proc|sys|var|tmp|opt|System|Library)(/|$)')
-tok=re.compile("(\\$\\{?HOME\\}?/[^\\s\"'`<>,;:|)]+|/[^\\s\"'`<>,;:|)]+)")
-refd={}
+homeform=re.compile(r"^\$\{?HOME\}?/")
 def dirsize(d):
     tot=0
     for dp,ds,fs in os.walk(d, followlinks=False):
@@ -59,54 +58,68 @@ def dirsize(d):
             try: tot+=os.lstat(os.path.join(dp,ff)).st_size
             except OSError: pass
     return tot
-def scan(x):
-    out=[]
-    for m in tok.finditer(x):
-        w=m.group(0)
-        real=re.sub(r'^\$\{?HOME\}?',home,w)
-        if w.startswith('/') and sysdirs.match(w): continue
-        out.append((w,real))
+def resolve(w):
+    if w.startswith("~/"): return os.path.join(home,w[2:])
+    if homeform.match(w): return homeform.sub(home+"/",w)
+    return w
+# 显式清单 <引擎>.kit（启动脚本旁边）：每行一个要带上的目录或文件，允许 $HOME/ 开头，# 注释和空行忽略。
+# 清单之外的路径一律不碰、不改写：登录态目录、运行时缓存是远程机自己那份的事，扫描分不清，不许猜。
+manifest=os.path.join(src,eng+".kit")
+items=[]
+if os.path.isfile(manifest):
+    for line in open(manifest,encoding="utf-8"):
+        line=line.split("#",1)[0].strip()
+        if line: items.append(line)
+refd={}
+for w in items:
+    real=resolve(w)
+    if os.path.islink(real):
+        print("清单项 %s 是符号链接，不跟；要写它指的真正路径"%w,file=sys.stderr); sys.exit(3)
+    if not os.path.exists(real):
+        print("清单项 %s 在主控机上不存在"%w,file=sys.stderr); sys.exit(3)
+    if os.path.realpath(real) in (os.path.realpath(home),"/"):
+        print("清单项 %s 是整个 HOME 或根目录，不能进 kit"%w,file=sys.stderr); sys.exit(3)
+    sub="refs%d"%len(refd)
+    target=os.path.join(kitdir,sub)
+    if os.path.isdir(real):
+        sz=dirsize(real)
+        if sz>50*1024*1024:
+            print("清单项 %s 有 %dM，超过 50M 上限，不能进 kit"%(w,sz//1048576),file=sys.stderr); sys.exit(3)
+        try: shutil.copytree(real,target,symlinks=True)
+        except OSError as e:
+            print("清单项 %s 拷不进 kit：%s"%(w,e),file=sys.stderr); sys.exit(3)
+        refd[w]=(sub,"")
+    else:
+        os.makedirs(target,exist_ok=True)
+        shutil.copy2(real,os.path.join(target,os.path.basename(real)),follow_symlinks=False)
+        refd[w]=(sub,os.path.basename(real))
+# 改写：启动脚本和拷过去的文件里，对清单项的引用（绝对路径、$HOME/、${HOME}/ 三种写法）改成远程 kit 路径；清单之外的一律不碰
+def forms(real):
+    out=[real]
+    if real.startswith(home+"/"):
+        out.append("$HOME/"+real[len(home)+1:])
+        out.append("${HOME}/"+real[len(home)+1:])
     return out
-# 找出脚本里引用的、主控机上存在的文件（绝对路径和 $HOME 两种写法）：所在目录整个拷进 kit/refsN，引用改写成远程 kit 路径；新拷进来的也扫，至多 5 轮
-for rnd in range(5):
-    new=0
-    for dp,ds,fs in os.walk(kitdir):
-        for fn in fs:
-            p=os.path.join(dp,fn)
-            if os.path.islink(p): continue   # 链接不改写：open(w) 会跟到主控机原文件
-            try: x=open(p,encoding="utf-8").read()
-            except (UnicodeDecodeError,OSError): continue
-            changed=False
-            for w,real in sorted(scan(x),key=lambda r:-len(r[0])):   # 长的先替，免得短引用先把长引用啃坏
-                if os.path.islink(real) or not os.path.isfile(real): continue   # 只收普通文件，符号链接不跟
-                rp=os.path.realpath(real)
-                if rp.startswith(os.path.realpath(kitdir)+os.sep): continue   # 已在 kit 里
-                if rp.startswith(os.path.realpath(src)+os.sep): continue      # 引擎目录里的，EPDIR 改写管
-                sd=os.path.dirname(real)   # 按字面引用取所在目录，不递归往上
-                if sd in (home,"/",""):
-                    print("引用 %s 所在目录太大，不能进 kit：%s"%(w,sd),file=sys.stderr); sys.exit(3)
-                if sd not in refd:
-                    sz=dirsize(sd)
-                    if sz>50*1024*1024:
-                        print("引用 %s 所在目录 %s 有 %dM，超过 50M 上限，不能进 kit"%(w,sd,sz//1048576),file=sys.stderr); sys.exit(3)
-                    sub="refs%d"%len(refd)
-                    try: shutil.copytree(sd,os.path.join(kitdir,sub),symlinks=True)
-                    except OSError: continue
-                    refd[sd]=sub; new+=1
-                rel=os.path.relpath(rp,sd)
-                x=x.replace(w,"%s/%s/%s"%(dst,refd[sd],rel)); changed=True
-            if changed: open(p,"w",encoding="utf-8").write(x)
-    if not new: break
+rew=[]
+for w,(sub,bn) in refd.items():
+    real=resolve(w)
+    base="%s/%s"%(dst,sub)
+    if bn: base=base+"/"+bn
+    for f in forms(real):
+        rew.append((f,base))
+rew.sort(key=lambda r:-len(r[0]))
 for dp,ds,fs in os.walk(kitdir):
-    for f in fs:
-        p=os.path.join(dp,f)
-        if os.path.islink(p): continue
-        try:
-            x=open(p,encoding="utf-8").read()
-        except (UnicodeDecodeError,OSError):
-            continue   # 二进制原样拷
+    for fn in fs:
+        p=os.path.join(dp,fn)
+        if os.path.islink(p): continue   # 链接不改写：open(w) 会跟到主控机原文件
+        try: x=open(p,encoding="utf-8").read()
+        except (UnicodeDecodeError,OSError): continue
+        changed=False
+        for a,b in rew:
+            if a in x: x=x.replace(a,b); changed=True
         if src in x:
-            open(p,"w",encoding="utf-8").write(x.replace(src,dst))
+            x=x.replace(src,dst); changed=True
+        if changed: open(p,"w",encoding="utf-8").write(x)
 PYREW
   rsync -a "$kittmp/" "$H:$KIT/" || { rm -rf "$kittmp"; exit 1; }
   rsync -a "$kittmp/engine" "$H:$KIT/engine" 2>/dev/null || rsync -a "$kittmp/$(basename "$EP")" "$H:$KIT/engine" 2>/dev/null || :
