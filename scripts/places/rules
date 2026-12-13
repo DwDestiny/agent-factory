@@ -11,7 +11,7 @@
 重活	loadfree>=2,yieldfree=ok
 界面验收	chrome=ok | os=macos
 只收一次性命令	type=batch
-这个仓库上得去	type=host | type=local | type=shared | type=devin-box | type=ci
+能放仓库	type=host | type=local | type=shared | type=devin-box | type=ci
 工人:devin	cli.devin=yes,perm.worker.devin=ok
 工人:zcode	cli.zcode=yes,perm.worker.zcode=ok
 工人:agy	cli.agy=yes,perm.worker.agy=ok

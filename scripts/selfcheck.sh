@@ -643,7 +643,7 @@ grep '^本机' "$T/o" | grep -q 要核对 && a=1 || a=0; grep '^pc1' "$T/o" | gr
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "本机有 claude 不报，非本机才报要核对" $?
 
 # 9c. 表格按显示宽度对齐：列不粘、长名截断（负向核对：去掉宽度对齐或截断就红）
-printf 'verylongname-tencent-xx host fh\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
+printf 'verylongname-fh-fh host fh\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
 PCLAUDE=yes PL --now > "$T/o" 2>&1
 ! grep -qE '[a-zA-Z]要核对' "$T/o" && grep -q '…' "$T/o" && python3 -c '
 import sys
@@ -674,7 +674,12 @@ PL --now > "$T/o" 2>&1; hit && d=1 || d=0
 # 9e. 缺工具人话：不写键值写法（负向核对：回到键=值写法就红）
 rm -rf "$HOME/.config/factory/probe"
 PNODE=no PNET=no PL --now > "$T/o" 2>&1
-grep '^pw1' "$T/o" | grep -q 'Node 不能跑' && ! grep '^pw1' "$T/o" | grep -q 'node=ok'; ok "缺工具写人话，不写键=值" $?
+grep '^pw1' "$T/o" | grep -q 'Node 不能跑' && grep '^pw1' "$T/o" | grep -q '能放仓库' && ! grep '^pw1' "$T/o" | grep -qE '(node|net|os|type|cli\.[a-z]+)='; ok "缺工具写人话，不写键=值；仓库标签叫能放仓库" $?
+
+# 9h. batch、ci 不是机器，不报“Node 不能跑/没探到”（负向核对：照机器推工具标签就红）
+printf 'pb batch colab\npci ci x\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
+PL --now > "$T/o" 2>&1
+grep '^pb' "$T/o" | grep -q '只收一次性命令' && ! grep '^pb' "$T/o" | grep -qE 'Node 不能跑|没探到' && ! grep '^pci' "$T/o" | grep -qE 'Node 不能跑|没探到'; ok "batch、ci 行不报机器工具的差因" $?
 
 # 9. fac health 提示有没问过的授权，退出码不变
 rm -f "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"

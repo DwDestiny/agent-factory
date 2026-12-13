@@ -486,7 +486,7 @@ def eval_rules(facts, rules):
                 continue
             for key, op, want in [c for c in checks if not check_one(facts, *c)]:
                 text = human_miss(label, key, op, want, facts.get(key, "没探到"))
-                if text not in blocked:
+                if text not in blocked and text not in parts:
                     blocked.append(text)
         if blocked:
             parts.append("装不了：" + "、".join(blocked))
@@ -720,15 +720,32 @@ HUMAN = {
 }
 
 
+def human_value(v):
+    return {"macos": "macOS", "linux": "Linux", "ok": "能跑", "yes": "有", "no": "没有"}.get(str(v), str(v))
+
+
 def human_miss(label, key, op, want, have):
+    """差因一律写人话：不出现 net=ok、cli.devin=yes 这种键值碎片。"""
     if key == "chrome":
         return "没有能跑的 Chrome，也不是带桌面的 macOS"
+    if key.startswith("cli."):
+        w = key[len("cli."):]
+        return f"{w} 不在 PATH" if have == "no" else f"{w} 没探到"
+    if key.startswith("perm.worker."):
+        w = key[len("perm.worker."):]
+        return f"没授权 {w} 自动迁移到这个场所"
+    if key == "net":
+        return "出不了网" if have != "没探到" else "没探到网络"
+    if key == "yieldfree":
+        return "让路进程在跑" if have == "no" else "没探到让路信号"
     base = HUMAN.get(key, f"{key} 不够")
     if key in ("memfree", "diskfree", "cpu", "loadfree", "steal"):
-        return f"{base}（要 {want}，此刻 {have}）"
+        return f"{base}（要 {op}{want}，此刻 {have}）"
     if key in ("node", "java", "docker", "python3"):
         return base if have == "no" else f"{base}（此刻 {have}）"
-    return f"{base}（{key}{op}{want}，此刻 {have}）"
+    if key in ("os", "type"):
+        return f"{base}（要 {human_value(want)}，此刻 {human_value(have)}）"
+    return f"{base}（要 {human_value(want)}，此刻 {human_value(have)}）"
 
 
 def render_now(places, probed, rules):
