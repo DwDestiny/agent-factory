@@ -464,8 +464,18 @@ cat > "$PB/ssh" <<'E'
 nf=0; last=""
 for a in "$@"; do [ "$a" = "-n" ] && nf=1; last="$a"; done
 tgt="${@:(-2):1}"
-[ "$nf" = 0 ] && cat >/dev/null 2>&1 || true
 echo "$tgt nf=$nf" >> "$SSH_LOG"
+# 驱动自检只要一个持久假远程：base64 命令解开跑，git-upload-pack/receive-pack 这类原样跑；都落在 DRIVER_REMOTE_HOME。
+# git 协议要走 stdin/stdout，不能像探测替身那样先偷吃 stdin。
+if [ -n "${DRIVER_REMOTE_HOME:-}" ]; then
+  mkdir -p "$DRIVER_REMOTE_HOME"; export HOME="$DRIVER_REMOTE_HOME"; cd "$HOME" || exit 1
+  case "$last" in
+  *base64*) b64=$(printf '%s\n' "$last" | sed -n 's/^(echo \([^ ]*\).*/\1/p'); printf '%s' "$b64" | base64 -d | bash;;
+  *) bash -c "$last";;
+  esac
+  exit $?
+fi
+[ "$nf" = 0 ] && cat >/dev/null 2>&1 || true
 case "$last" in *base64*) : ;; *) exit 1;; esac
 case "${FAKE_MODE:-motd}" in
 motd-only) echo "Welcome to $tgt"; echo "banner2"; exit 0;;
@@ -475,6 +485,35 @@ esac
 echo "Welcome banner 几行"; echo "another motd"
 FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
 exec "$FR" "$last"
+E
+cat > "$PB/rsync" <<'E'
+#!/usr/bin/env python3
+# 替身 rsync：只认识 主机:路径，把远程侧映到 DRIVER_REMOTE_HOME；本地路径不动。
+import os,sys,shutil
+args=[x for x in sys.argv[1:] if not x.startswith('-')]
+if len(args)<2: sys.exit(1)
+srcs,dest=args[:-1],args[-1]
+root=os.environ.get('DRIVER_REMOTE_HOME','')
+def mp(p):
+    if ':' in p and not p.startswith('/'):
+        h,r=p.split(':',1)
+        return os.path.join(root,r)
+    return p
+dest=mp(dest)
+multi=len(srcs)>1 or dest.endswith('/') or os.path.isdir(dest)
+if multi: os.makedirs(dest,exist_ok=True)
+else: os.makedirs(os.path.dirname(dest) or '.',exist_ok=True)
+for s in srcs:
+    s=mp(s); base=os.path.basename(s.rstrip('/'))
+    if s.endswith('/'):
+        os.makedirs(dest,exist_ok=True)
+        for x in os.listdir(s):
+            if x == 'note.sh': continue
+            a=os.path.join(s,x); b=os.path.join(dest,x)
+            if os.path.isdir(a): shutil.copytree(a,b,dirs_exist_ok=True)
+            else: shutil.copy2(a,b)
+    elif os.path.isdir(s): shutil.copytree(s,os.path.join(dest,base) if multi else dest,dirs_exist_ok=True)
+    else: shutil.copy2(s,os.path.join(dest,base) if multi else dest)
 E
 cat > "$PB/colab" <<'E'
 #!/usr/bin/env bash
@@ -499,6 +538,18 @@ cat > "$PB/devin" <<'E'
 #!/usr/bin/env bash
 # 替身 devin：devin ssh <会话号> <命令>。照真机：stdin 不是 tty 就退出；输出开头带 NUL。
 echo "${2:-}" >> "$DEVIN_LOG"
+if [ "${1:-}" = --cloud ]; then
+  echo "cloud $*" >> "$DEVIN_LOG"
+  case "${DEVIN_CLOUD_MODE:-ok}" in empty) exit 0;; esac
+  # 像真 CLI 一样先从 stdin 等确认窗口；stdin 一开始就 EOF 时安静退出，测得出 fifo 没撑住。
+  python3 -c 'import sys,time; t=time.time(); sys.stdin.read(); sys.exit(0 if time.time()-t>=0.8 else 1)' || exit 0
+  echo received
+  if [ "${DEVIN_CLOUD_FINISH:-}" = 1 ] && [ -n "${FAC_WORKTREE:-}" ]; then
+    git -C "$FAC_WORKTREE" -c user.name=fake -c user.email=fake@example.invalid commit -q --allow-empty -m "[cloud-done] ${FAC_JOB}：完成" -m report-body 2>/dev/null || true
+    git -C "$FAC_WORKTREE" push -q -f origin "HEAD:refs/heads/cloud/$FAC_JOB" 2>/dev/null || true
+  fi
+  exit 0
+fi
 [ "${1:-}" = ssh ] || exit 1
 [ -t 0 ] || exit 4
 case "${2:-}" in devin-????*) : ;; *) exit 2;; esac
@@ -551,7 +602,7 @@ cat > "$PB/claude" <<'E'
 #!/usr/bin/env bash
 exit 0
 E
-chmod +x "$PB/colab" "$PB/curl" "$PB/devin" "$PB/script" "$PB/claude" "$PB/ssh" "$PB/fake-remote"
+chmod +x "$PB/colab" "$PB/curl" "$PB/devin" "$PB/script" "$PB/claude" "$PB/ssh" "$PB/fake-remote" "$PB/rsync"
 export SSH_LOG="$T/sshlog" DEVIN_LOG="$T/devinlog" CURL_LOG="$T/curllog"; : > "$SSH_LOG"; : > "$DEVIN_LOG"; : > "$CURL_LOG"
 PL() { PATH="$PB:$PATH" python3 "$H/scripts/places.py" "$@"; }
 mkprobe() { printf '%s\n' "$1" > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"; }
@@ -896,6 +947,45 @@ c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]
 : > "$T/cloudlog"; FAC_CLOUD_LOG="$T/cloudlog" PATH="$PB:$PATH" FAC_HOST=da bash "$F" run devin cloudrun "$SP" 60 审查 > "$T/o" 2>&1; a=$?
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
 [ "$a" = 0 ] && [ "$(cat _tmp/factory/cloudrun/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"cloud:da"' && [ "$(tr '\n' ' ' < "$T/cloudlog")" = 'run wait ' ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; ok "落到云端位时 fac run 阻塞到 wait 取回，主体写 rc/cost 并释放租约" $?
+
+# 18a. 仓库里的真 remote.sh 跑完整七个动作（只替 ssh/rsync）：相对 _tmp 工作树不重复前缀，note.sh 真到远程，输出/记账由主体收口
+printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+DRH="$T/driver-remote-home"; mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\necho remote-worker-report\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"
+git worktree add -q _tmp/wt-dr -b drw 2>/dev/null || git worktree add -q _tmp/wt-dr
+mkdir -p _tmp/factory/dr1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dr1/brief.md
+c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dr1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
+c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
+[ "$a" = 0 ] && grep -q 报告 _tmp/factory/dr1/out-zcode/stdout.txt && [ "$(cat _tmp/factory/dr1/out-zcode/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fh"' && [ -f "$DRH/fac/out/dr1/notes/note.sh" ] && [ -L "$DRH/fac/work/dr1/_tmp/notes/dr1-zcode" ]; ok "真 remote.sh 跑通七步：_tmp 相对工作树不重复，note.sh 带到远程，主体写 rc/cost" $?
+
+# 18b. “需要”只认行首：正文转述不硬过滤；行首才硬（负向核对：改回全文 re.search，前半红）
+python3 - "$H" <<'PYUNIT'
+import sys,tempfile,os
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+fd,name=tempfile.mkstemp(); os.close(fd)
+open(name,"w").write("前文提到需要：node 只是转述。\n资源：cpu=1 mem=1。\n")
+assert placing.brief_needs(name)[2]==[]
+open(name,"w").write("资源：cpu=1 mem=1。\n需要：node docker\n")
+assert placing.brief_needs(name)[2]==["node","docker"]
+os.unlink(name)
+PYUNIT
+ok "需要行只认行首，正文转述不误当工具要求" $?
+
+# 18c. 仓库里的真 cloud.sh 跑完整派发：fac run 传会话号也能换回位号，wait 用同一场所；假 devin 真建 cloud 分支
+printf 'da devin-agent devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/places"; printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
+printf 'devin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"; rm -f "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+cp "$EN/engb" "$EN/devin" 2>/dev/null || :; chmod +x "$EN/devin" 2>/dev/null || :
+mkdir -p _tmp/factory/dc1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dc1/brief.md
+: > "$T/devinlog"; c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
+DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_FINISH=1 PATH="$PB:$PATH" FAC_CLOUD_CONFIRM=1 FAC_CLOUD_CLI_HOLD=2 FAC_DRIVER_POLL=0.1 FAC_HOST=da bash "$F" run devin dc1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
+[ "$a" = 0 ] && grep -q '^\[cloud-done\]' _tmp/factory/dc1/out-devin/stdout.txt && [ "$(cat _tmp/factory/dc1/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"cloud:da"' && grep -q -- '-r devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' "$T/devinlog"; ok "真 cloud.sh 跑通：会话号换回位号，run/wait 同场所，主体写 rc/cost" $?
+
+# 18d. devin --cloud 立刻空返回就是没发出去：start 失败，不写 sent（负向核对：删掉空返回检查就红）
+rm -rf _tmp/factory/dc1/out-devin/cloud-driver; DEVIN_CLOUD_MODE=empty PATH="$PB:$PATH" FAC_CLOUD_CONFIRM=1 FAC_CLOUD_CLI_HOLD=2   FAC_JOB=dc1 FAC_WORKTREE="$SP" FAC_BRIEF="$SP/_tmp/factory/dc1/brief.md" FAC_OUT="$SP/_tmp/factory/dc1/out-devin" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_PLACE_CONN=devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb   bash "$H/scripts/drivers/cloud.sh" start > "$T/o" 2>&1; a=$?
+[ "$a" != 0 ] && grep -q '没发出去' "$T/o" && [ ! -e "_tmp/factory/dc1/out-devin/cloud-driver/sent" ]; ok "devin --cloud 立刻空返回按没发出去算，不误报已派" $?
+rm -f "$CF/cloud-slots"
 
 # 18. 真机第三轮场景：cloud-slots 真格式（<位号> devin-<32位hex>）、远程有 zcode/devin 没 node、项目有 package.json。
 #     devin 作者活派到云端位（派 Devin 用法），zcode 审查活派到远程；本机被登记占满，plan 写出容量/在用/预留各项。
