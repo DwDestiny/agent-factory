@@ -329,7 +329,8 @@ run)
   run_cleanup() { [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; release_lease; }
   trap run_cleanup EXIT
 
-  only=""; [ -n "${FAC_HOST:-}" ] && only="${FAC_HOST}"
+  # 用户（或配置文件）原本限定了哪一处。远程分支会把 FAC_HOST 换成选中的连接名，后面判断能不能重选只能看这个
+  user_host="${FAC_HOST:-}"; only="$user_host"
   pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$")
   [ -n "$only" ] && pl_args+=(--only "$only")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)
@@ -348,7 +349,9 @@ for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_f
 PY
 )
   place_name="${pv[0]:-}"; place_type="${pv[1]:-}"; place_conn="${pv[2]:-}"; host_label="${pv[3]:-}"; lease_file="${pv[4]:-}"; queued_s="${pv[5]:-0}"
-  printf '场所：%s（%s）\n' "$place_name" "$place_type" > "$out/placement.txt"
+  # 头一回派才清空；自动重选来的接着写，上一处为什么失败才留得住
+  [ "${FAC_RETRY:-0}" = 0 ] && : > "$out/placement.txt"
+  printf '场所：%s（%s）\n' "$place_name" "$place_type" >> "$out/placement.txt"
   t0=$(date +%s); waited="${queued_s:-0}"; rc=1
   cost_lines() { [ -f "$FD/cost.jsonl" ] && grep -c '^' "$FD/cost.jsonl" || echo 0; }
   append_cost() { printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; }
@@ -412,10 +415,15 @@ PY
   case "$stage:$rc" in
   push:*[1-9]*|prepare:*[1-9]*|start:*[1-9]*)
     tryn=${FAC_RETRY:-0}
-    if [ "$tryn" -lt 2 ] && [ -z "${FAC_HOST:-}" ]; then
-      echo "$stage 失败（rc=${rc}）：释放登记，这处对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
+    if [ -n "$user_host" ]; then why="你用 FAC_HOST 限定了 $user_host"
+    elif [ "$tryn" -ge 2 ]; then why="自动重选 2 次已用完"
+    else why=""; fi
+    if [ -n "$why" ]; then echo "$stage 失败（rc=${rc}）：${why}，不冷却、不重选" | tee -a "$out/placement.txt" >&2
+    else
+      echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
       python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
+      unset FAC_HOST FAC_PLACE   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
       FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
     fi ;;
   esac

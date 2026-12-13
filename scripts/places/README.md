@@ -64,4 +64,4 @@
 
 ### 失败回退
 
-驱动如果在 `fac_stage` 或 `FAC_STAGE` 里标明 `push`、`prepare`、`start` 失败，`fac run` 释放登记，把这个场所对当前项目冷却 10 分钟（`leases/cooldowns/`），最多自动重选 2 次，原因写进 `out/placement.txt`。这一步不换 remote.sh/cloud.sh 的内部协议；旧驱动不标阶段时按工人失败处理。工人非 0、超时仍照常收尾，不自动重派。
+驱动如果在 `fac_stage` 或 `FAC_STAGE` 里标明 `push`、`prepare`、`start` 失败，`fac run` 释放登记，把这个场所对当前项目冷却 10 分钟（`leases/cooldowns/`），最多自动重选 2 次，原因写进 `out/placement.txt`。这一步不换 remote.sh/cloud.sh 的内部协议；旧驱动不标阶段时按工人失败处理。用户用 `FAC_HOST` 限定了场所时不冷却、不重选，直接报失败。重选来的那一轮接着写 `out/placement.txt`，上一处的失败原因留得住。工人非 0、超时仍照常收尾，不自动重派。
