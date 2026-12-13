@@ -397,6 +397,18 @@ def choose_engine(root, job, spec, st):
     return eng
 
 
+def wait_lease_registered(root, job, proc, seconds=3):
+    """等 fac run 把租约写进占用账；不等到就不继续试下一件，防止同一轮重复估价。"""
+    end = time.time() + seconds
+    while time.time() < end:
+        if any(x.get("job") == job for x in active_project_leases(root)):
+            return True
+        if proc.poll() is not None:
+            return False
+        time.sleep(0.05)
+    return False
+
+
 def launch(root, job, spec, st, children):
     """后台起 fac run；同一件不起两次。"""
     eng = spec.get("_engine") or choose_engine(root, job, spec, st)
@@ -440,6 +452,7 @@ def launch(root, job, spec, st, children):
         st.setdefault("author_engine", {})[thing] = eng
     save_state(root, st)
     print("派：{}（{}，{}） pid {}".format(job, eng, role, p.pid), flush=True)
+    wait_lease_registered(root, job, p)
     return True
 
 
