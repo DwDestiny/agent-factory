@@ -665,8 +665,8 @@ land)
         bb="$FD/pr-batch-$$.md"; { for ((p=1;p<=m;p++)); do printf '## %s\n\n' "$(sed -n 1p "${BM[KJ[KI[p]]]}")"; awk 'NR==1||NR==2&&!NF{next} 1' "${BM[KJ[KI[p]]]}"; echo; done
           [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bb"; }
       bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"; btext
-      # 一趟 CI 分两步：bstart 推上去就开跑，bdone 只收结论。二分时一轮先把几条前缀都推上去、都开跑，再一起等。<前几件>：整批是空的，查元凶的前缀是数字（分支后缀 -k<前几件>）。
-      # bstart <提交> <前几件>：GitHub 上推一条分支（配了 FAC_CI_WORKFLOW 的工作流要推完再手动触发一次），跑一趟记一趟；没接代码平台的在这儿就把 FAC_CHECK 跑了，结论记进 RS。
+      # 一趟 CI 分两步：bstart 推上去（要手动触发的接着触发），bdone 只收结论。二分时一轮先把几条前缀都推上去、触发完，再一起等。<前几件>：整批是空的，查元凶的前缀是数字（分支后缀 -k<前几件>）。
+      # bstart <提交> <前几件>：GitHub 上推一条分支，配了 FAC_CI_WORKFLOW 的工作流（只认手动触发）推完再触发一次；跑一趟记一趟；没接代码平台的在这儿就把 FAC_CHECK 跑了，结论记进 RS。
       # bdone <前几件> <提交>：这一趟的结论，过了 0；没过把失败处打出来，1
       bstart() { local sfx="${2:+-k$2}"; runs=$((runs+1)); if [ "$(forge)" = github ]; then git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname$sfx" || die "推送失败"; cifire "$ROOT" "$bname$sfx"
         else RS[${2:-0}]=$(gate_ok "$1" "batch$sfx" >/dev/null 2>&1; echo $?); [ "${RS[${2:-0}]}" = 0 ] || tail -30 "$FD/gate-batch$sfx.log" >&2; fi; }
