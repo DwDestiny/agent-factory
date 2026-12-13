@@ -268,7 +268,7 @@ def brief_needs(brief):
         n = re.search(r"mem=([0-9.]+)", m.group(1))
         cpu = float(c.group(1)) if c else None
         mem = float(n.group(1)) if n else None
-    m = re.search(r"需要：([^。\n]*)", text)
+    m = re.search(r"^需要：([^。\n]*)", text, re.M)
     if m:
         tools = [x for x in re.split(r"[,\s]+", m.group(1).strip()) if x]
     return cpu, mem, tools
