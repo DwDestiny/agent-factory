@@ -263,7 +263,7 @@ init)
 try: s=json.load(sys.stdin)
 except Exception: sys.exit()
 for k,n,w,c in (("allow_merge_commit","合并提交",0,""),("allow_squash_merge","压成一个提交",1,""),("allow_rebase_merge","变基合并",1,"，fac land --batch 用"),("delete_branch_on_merge","合并后自动删分支",1,"")):
-    on=bool(s.get(k)); ok=(on==bool(w)); print(("  " if ok else "  【要改】")+n+"："+("开了" if on else "没开")+c+("" if ok else "，要"+("开" if w else "关")))'
+    on=bool(s.get(k)); ok=(on==bool(w)); print(("  " if ok else "  【要改】")+n+"："+("开了" if on else "没开")+("" if ok else "，要"+("开" if w else "关"))+c)'
     gh api "repos/{owner}/{repo}/rules/branches/$BASE" --jq 'if length>0 then "主线保护：有" else "主线保护：没看到（老式保护规则另查）" end' 2>/dev/null); fi
   [ "${FAC_COMMANDS:-on}" = off ] || "$0" commands
   echo "工作目录：$FD" ;;
