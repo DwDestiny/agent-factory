@@ -50,7 +50,7 @@ src,dst=sys.argv[1],sys.argv[2]
 kitdir=sys.argv[3]
 home=os.path.expanduser("~")
 sysdirs=re.compile(r'^/(usr|bin|sbin|etc|lib|lib64|dev|proc|sys|var|tmp|opt|System|Library)(/|$)')
-tok=re.compile(r"(\$\{?HOME\}?/[^\s"'`<>,;:|)]+|/[^\s"'`<>,;:|)]+)")
+tok=re.compile("(\\$\\{?HOME\\}?/[^\\s\"'`<>,;:|)]+|/[^\\s\"'`<>,;:|)]+)")
 refd={}
 def scan(x):
     out=[]
