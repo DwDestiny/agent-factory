@@ -67,7 +67,8 @@ start)
   cpid=$!; echo "$cpid" > "$STATE/cli.pid"
   confirm="${FAC_CLOUD_CONFIRM:-8}"; end=$(( $(date +%s) + confirm ))
   while [ "$(date +%s)" -lt "$end" ]; do
-    if ! kill -0 "$cpid" 2>/dev/null; then
+    zst="$(ps -o stat= -p "$cpid" 2>/dev/null | tr -d ' ')"
+    if ! kill -0 "$cpid" 2>/dev/null || [ "${zst#Z}" != "$zst" ]; then
       wait "$cpid" 2>/dev/null; prc=$?; kill "$holdpid" 2>/dev/null || :
       if [ "$prc" = 0 ] && { [ -s "$STATE/stdout.txt" ] || [ -s "$STATE/stderr.txt" ]; }; then : > "$STATE/sent"; echo sent; exit 0; fi
       echo "云端命令立刻返回且没有输出，按没发出去算（rc=$prc）" >&2
