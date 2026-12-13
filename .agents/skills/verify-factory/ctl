@@ -29,6 +29,12 @@ setup)
 [ -s "$2" ] || { echo missing-brief > "$3/stderr.txt"; exit 7; }
 grep -q 'VERIFY_FACTORY_BRIEF' "$2" || { echo brief-missing-marker > "$3/stderr.txt"; exit 8; }
 printf 'VERIFY_FACTORY_WORKER_OK\n' > "$3/stdout.txt"
+# 验收活（任务书带 VERIFY_FACTORY_ACCEPT）：照真验收人的样子把 verdict 和证据写进工作树 _tmp/evidence/，fac accept 只收这里
+if grep -q 'VERIFY_FACTORY_ACCEPT' "$2"; then
+  mkdir -p "$1/_tmp/evidence"
+  printf 'VERIFY_FACTORY_WORKER_OK\n' > "$1/_tmp/evidence/worker-stdout.txt"
+  printf 'VERIFIED\n' > "$1/_tmp/evidence/verdict"
+fi
 F
     chmod +x "$w/home/.config/factory/engines/$eng"; done
   cat > "$v/env" <<EON

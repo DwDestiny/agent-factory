@@ -15,6 +15,8 @@ echo "== 文字"
 b4="$(grep -rnE '(^|[^a-z_])(mapfile|readarray)([^a-z_]|$)|declare -A|local -n ' "$H/fac" "$H/scripts" --include=fac --include=*.sh | grep -v selfcheck.sh)"; [ -z "$b4" ]; ok "不用 macOS 自带 bash 3.2 没有的写法（mapfile、关联数组）$b4" $?
 gt="$(grep -rnE '(^|[^a-z_-])tac([^a-z_]|$)|sed -i( |$)' "$H/fac" "$H/scripts" --include=fac --include=*.sh | grep -v 'grep -rnE')"; [ -z "$gt" ]; ok "不用 macOS 不认的 GNU 写法（tac、不带后缀的 sed -i）$gt" $?
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
+bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bash -n" $?
+[ -d "$H/.agents/skills/verify-factory" ] && bash "$H/scripts/verify-check.sh" "$H/.agents/skills/verify-factory" >/dev/null 2>&1; ok "本仓库这份 verify-factory 过 verify-check 结构体检" $?
 [ "$(wc -c < "$H/SKILL.md")" -le 9000 ]; ok "SKILL.md 不超过 9000 字节" $?
 trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"   # 发版前体验单独算：发版前才读
 issue="$(wc -c < "$H/references/issue.md")"   # 提 issue 的指引也单独算：出了毛病才读
