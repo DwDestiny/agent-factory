@@ -10,6 +10,7 @@ import concurrent.futures as cf
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -49,6 +50,20 @@ else
   memfree=$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
 fi
 diskfree=$(df -k "$HOME" 2>/dev/null | awk 'NR==2{printf "%d", $4/1048576}' || echo 0)
+if [ "$os" = macos ]; then
+  load1=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}')
+else
+  load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo '')
+fi
+loadfree=$(awk -v c="$cpu" -v l="$load1" 'BEGIN{ if (l=="" || l+0!=l) l=c; x=c-l; if (x<0) x=0; printf "%.1f", x }' 2>/dev/null || echo 0)
+yieldfree=ok
+if [ -n "${FAC_YIELD:-}" ]; then
+  if command -v pgrep >/dev/null 2>&1; then
+    if pgrep -f "$FAC_YIELD" >/dev/null 2>&1; then yieldfree=no; else yieldfree=ok; fi
+  else
+    yieldfree=no
+  fi
+fi
 steal=0
 if [ -r /proc/stat ]; then
   read c1 rest < /proc/stat; set -- $rest; s1=$8; t1=0; for x in $@; do t1=$((t1+x)); done; sleep 1
@@ -66,8 +81,13 @@ if command -v curl >/dev/null 2>&1; then
   case "$netout" in *ok*) net=ok;; esac
 fi
 printf 'FACPROBE1'
-kv os "$os"; kv arch "$arch"; kv cpu "$cpu"; kv memtot "$memtot"; kv memfree "$memfree"; kv diskfree "$diskfree"; kv steal "$steal"; kv net "$net"
-for t in node npm pnpm mvn uv docker bwrap chrome; do kv "$t" "$(runok $t --version)"; done
+kv os "$os"; kv arch "$arch"; kv cpu "$cpu"; kv memtot "$memtot"; kv memfree "$memfree"; kv diskfree "$diskfree"; kv steal "$steal"; kv net "$net"; kv loadfree "$loadfree"; kv yieldfree "$yieldfree"
+chrome=no
+for c in chrome google-chrome chromium chromium-browser; do
+  if command -v "$c" >/dev/null 2>&1 && "$c" --version >/dev/null 2>&1; then chrome=ok; break; fi
+done
+kv chrome "$chrome"
+for t in node npm pnpm mvn uv docker bwrap; do kv "$t" "$(runok $t --version)"; done
 kv java "$(runok java -version)"
 kv python3 "$(runok python3 --version)"
 kv sandbox-exec "$(have sandbox-exec | sed s/yes/ok/)"
@@ -196,7 +216,7 @@ def write_cache(name, data):
         pass
 
 
-def local_facts():
+def local_facts(yield_pat=""):
     """本机探测：同一套键，直接跑不出网探测的本地版（net 照探）。"""
     import shutil
     facts = {"os": "macos" if sys.platform == "darwin" else "linux", "arch": os.uname().machine}
@@ -236,9 +256,35 @@ def local_facts():
     except OSError:
         facts["diskfree"] = "0"
     facts["steal"] = "0"
+    try:
+        load1 = os.getloadavg()[0]
+        free = max(0.0, float(facts.get("cpu") or 0) - load1)
+        facts["loadfree"] = str(int(free)) if free == int(free) else f"{free:.1f}"
+    except (OSError, AttributeError, ValueError):
+        facts["loadfree"] = "0"
+    facts["yieldfree"] = "ok"
+    if yield_pat:
+        pgrep = shutil.which("pgrep")
+        if not pgrep:
+            facts["yieldfree"] = "no"
+        else:
+            try:
+                facts["yieldfree"] = "no" if subprocess.run([pgrep, "-f", yield_pat], capture_output=True, timeout=5).returncode == 0 else "ok"
+            except (OSError, subprocess.TimeoutExpired):
+                facts["yieldfree"] = "no"
+    chrome = "no"
+    for c in ("chrome", "google-chrome", "chromium", "chromium-browser"):
+        exe = shutil.which(c)
+        if exe:
+            try:
+                if subprocess.run([exe, "--version"], capture_output=True, timeout=5).returncode == 0:
+                    chrome = "ok"; break
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    facts["chrome"] = chrome
     for t, args in (("node", ["--version"]), ("npm", ["--version"]), ("pnpm", ["--version"]), ("java", ["-version"]),
                     ("mvn", ["--version"]), ("python3", ["--version"]), ("uv", ["--version"]), ("docker", ["--version"]),
-                    ("bwrap", ["--version"]), ("chrome", ["--version"]), ("sandbox-exec", [])):
+                    ("bwrap", ["--version"]), ("sandbox-exec", [])):
         exe = shutil.which(t)
         ok = False
         if exe and args:
@@ -264,6 +310,19 @@ def local_facts():
     return facts
 
 
+def yield_pattern(place):
+    """shared 这类共用机器可在 places 选项里写 yield=<进程模式>：模式有进程在跑就要让路。"""
+    for opt in place.get("opts") or []:
+        if opt.startswith("yield="):
+            return opt[len("yield="):]
+    return ""
+
+
+def probe_script(place):
+    pat = yield_pattern(place)
+    return ("FAC_YIELD=" + shlex.quote(pat) + "\n" + PROBE_SH) if pat else PROBE_SH
+
+
 def probe_place(place, fresh=False, now=time.time):
     """探一处：静态/动态两份缓存各自看时效；连不上记冷却。返回 {state, facts, static, dynamic, ts...}"""
     name, typ, conn = place["name"], place["type"], place["conn"]
@@ -280,13 +339,14 @@ def probe_place(place, fresh=False, now=time.time):
             dynamic_fresh = nowt - cached.get("dynamic_ts", 0) < DYNAMIC_TTL
             if static_fresh and dynamic_fresh:
                 return cached
+    script = probe_script(place)
     if typ == "local":
-        facts = local_facts()
+        facts = local_facts(yield_pattern(place))
     elif typ == "devin-box":
-        rc, out = rsh_devin_box(conn, PROBE_SH)
+        rc, out = rsh_devin_box(conn, script)
         facts = parse_probe(out) if rc >= 0 else None
     else:
-        rc, out = rsh(conn, PROBE_SH)
+        rc, out = rsh(conn, script)
         facts = parse_probe(out) if rc >= 0 else None
     if facts is None:
         data = {"state": "unreachable", "ts": nowt, "type": typ, "facts": {}}

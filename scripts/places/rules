@@ -8,7 +8,7 @@
 构建:java	java=ok,memfree>=3 |+ java=no,net=ok,diskfree>=5,memfree>=3
 构建:docker	docker=ok
 构建:python	python3=ok,memfree>=1
-重活	loadfree>=2
+重活	loadfree>=2,yieldfree=ok
 界面验收	chrome=ok | os=macos
 只收一次性命令	type=batch
 这个仓库上得去	type=host | type=local | type=shared | type=devin-box | type=ci

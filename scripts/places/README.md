@@ -10,7 +10,7 @@
 |---|---|---|
 | local | 主控机（不写也自动有“本机”） | 空或 - |
 | host | 普通远程打工机 | ssh 名 |
-| shared | 共用的个人机器（有让路信号） | ssh 名 |
+| shared | 共用的个人机器（有让路信号；选项写 `yield=<进程模式>`，模式有进程在跑就要让路） | ssh 名 |
 | devin-box | 云端位当机器 | devin ssh 名 |
 | devin-agent | 云端位派 Devin | 会话名 |
 | batch | 批处理额度（colab、kaggle） | CLI 名 |

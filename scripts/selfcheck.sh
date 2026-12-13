@@ -402,6 +402,7 @@ case "${2:-}" in
 hw.ncpu) echo "${PCPU:-4}";;
 hw.memsize) echo $(( ${PMEMTOT:-16} * 1073741824 ));;
 vm.pagesize) echo 4096;;
+vm.loadavg) echo "{ ${PLOAD1:-0.50} 0.40 0.30 }";;
 esac
 F
 cat > "$R/bin/vm_stat" <<'F'
@@ -427,6 +428,10 @@ mk node "${PNODE:-ok}"; mk java "${PJAVA:-ok}"; mk python3 "${PPYTHON3:-ok}"; mk
 mk npm no; mk pnpm no; mk mvn no; mk uv no; mk bwrap no; mk sandbox-exec no
 mk claude "${PCLAUDE:-no}"; mk devin "${PCLI_DEVIN:-no}"; mk zcode "${PCLI_ZCODE:-no}"; mk agy "${PCLI_AGY:-no}"; mk codex "${PCLI_CODEX:-no}"; mk pi "${PCLI_PI:-no}"
 case "${PCHROME:-no}" in ok) mk chrome ok;; google|google-chrome) mk google-chrome ok;; chromium) mk chromium ok;; esac
+cat > "$R/bin/pgrep" <<'F'
+#!/bin/sh
+case "${PYIELD:-no}" in yes|1) exit 0;; *) exit 1;; esac
+F
 chmod +x "$R/bin"/* 2>/dev/null || :
 if command -v unshare >/dev/null 2>&1 && unshare -rm true 2>/dev/null; then
   unshare -rm sh -c 'mount --bind "$1/proc" /proc 2>/dev/null || :; HOME="$1/home" PATH="$1/bin" /bin/sh "$2"' sh "$R" "$R/script"
@@ -579,6 +584,18 @@ echo 'Pages inactive:                             0.'
 E
 chmod +x "$MB/sysctl" "$MB/vm_stat"
 PATH="$MB:$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; sys.platform="darwin"; f=places.local_facts(); sys.exit(0 if (f.get("cpu"),f.get("memtot"),f.get("memfree")) == ("8","16","6") else 1)'; ok "Mac 当主控机也用 sysctl/vm_stat 取内存" $?
+
+# 6d. Chrome 认 chrome/google-chrome/chromium/chromium-browser 这几个命令名（负向核对：只认 chrome 时 google-chrome 这台红）
+mkprobe 'pchrome host fh'
+PCHROME=google PL --now > "$T/o" 2>&1
+grep '^pchrome' "$T/o" | grep -q '界面验收' && ! grep '^pchrome' "$T/o" | grep -q '界面验收：'; ok "只装 google-chrome/chromium 也算有能跑的 Chrome" $?
+
+# 6e. 重活看空闲核和让路信号：loadfree 够且让路进程没跑才亮（负向核对：不探测这两项永远不亮，红）
+printf 'pload shared fh yield=fac-owner\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
+PLOAD1=0.5 PYIELD=no PL --now > "$T/o" 2>&1; grep '^pload' "$T/o" | grep -q '重活'; a=$?
+PLOAD1=3.9 PYIELD=no PL --fresh --now > "$T/o2" 2>&1; grep '^pload' "$T/o2" | grep -q '重活' && b=1 || b=0
+PLOAD1=0.5 PYIELD=yes PL --fresh --now > "$T/o3" 2>&1; grep '^pload' "$T/o3" | grep -q '重活' && c=1 || c=0
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; ok "重活探测空闲核和让路信号" $?
 
 # 7. 旧 hosts、cloud-slots 被认出
 rm -f "$HOME/.config/factory/places"; printf 'oldh1\n' > "$HOME/.config/factory/hosts"; printf 'slot1\n' > "$HOME/.config/factory/cloud-slots"; rm -rf "$HOME/.config/factory/probe"
