@@ -341,7 +341,7 @@ run)
   if ! python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; then
     prc=$?; cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; exit "$prc"
   fi
-  mapfile -t pv < <(python3 - "$out/placement.json" <<'PY'
+  pv=(); while IFS= read -r line; do pv+=("$line"); done < <(python3 - "$out/placement.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1],encoding="utf-8"))["selected"]
 for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0)):
@@ -453,6 +453,7 @@ PY
   # 按字节取末尾可能截断首个中文字，让读取报告的客户端解码失败。
   report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")'; }
   echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; report_tail 3000 "$out/stdout.txt" 2>/dev/null
+  grep -h '不能快进' "$out/driver-pull.log" 2>/dev/null | head -2
   [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then

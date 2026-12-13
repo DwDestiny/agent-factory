@@ -42,7 +42,7 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
   [ -x "$EP" ] || { echo "没有工人启动脚本：$EP" >&2; exit 1; }
   EPDIR="$(cd "$(dirname "$(readlink -f "$EP")")" && pwd)"
   # kit 只用自己的副本：引擎脚本所在目录整个推过去，副本里写死的主控机绝对路径改写成远程 kit 路径
-  kittmp="$(mktemp -d)"
+  kittmp="$(mktemp -d)"; trap 'rm -rf "$kittmp"' EXIT
   cp -r "$EPDIR/." "$kittmp/" 2>/dev/null || cp "$EP" "$kittmp/"
   python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" <<'PYREW'
 import os,sys,re,shutil
@@ -52,6 +52,13 @@ home=os.path.expanduser("~")
 sysdirs=re.compile(r'^/(usr|bin|sbin|etc|lib|lib64|dev|proc|sys|var|tmp|opt|System|Library)(/|$)')
 tok=re.compile("(\\$\\{?HOME\\}?/[^\\s\"'`<>,;:|)]+|/[^\\s\"'`<>,;:|)]+)")
 refd={}
+def dirsize(d):
+    tot=0
+    for dp,ds,fs in os.walk(d, followlinks=False):
+        for ff in fs:
+            try: tot+=os.lstat(os.path.join(dp,ff)).st_size
+            except OSError: pass
+    return tot
 def scan(x):
     out=[]
     for m in tok.finditer(x):
@@ -66,18 +73,24 @@ for rnd in range(5):
     for dp,ds,fs in os.walk(kitdir):
         for fn in fs:
             p=os.path.join(dp,fn)
+            if os.path.islink(p): continue   # 链接不改写：open(w) 会跟到主控机原文件
             try: x=open(p,encoding="utf-8").read()
             except (UnicodeDecodeError,OSError): continue
             changed=False
             for w,real in sorted(scan(x),key=lambda r:-len(r[0])):   # 长的先替，免得短引用先把长引用啃坏
-                if not os.path.isfile(real): continue
+                if os.path.islink(real) or not os.path.isfile(real): continue   # 只收普通文件，符号链接不跟
                 rp=os.path.realpath(real)
                 if rp.startswith(os.path.realpath(kitdir)+os.sep): continue   # 已在 kit 里
                 if rp.startswith(os.path.realpath(src)+os.sep): continue      # 引擎目录里的，EPDIR 改写管
-                sd=os.path.dirname(rp)
+                sd=os.path.dirname(real)   # 按字面引用取所在目录，不递归往上
+                if sd in (home,"/",""):
+                    print("引用 %s 所在目录太大，不能进 kit：%s"%(w,sd),file=sys.stderr); sys.exit(3)
                 if sd not in refd:
+                    sz=dirsize(sd)
+                    if sz>50*1024*1024:
+                        print("引用 %s 所在目录 %s 有 %dM，超过 50M 上限，不能进 kit"%(w,sd,sz//1048576),file=sys.stderr); sys.exit(3)
                     sub="refs%d"%len(refd)
-                    try: shutil.copytree(sd,os.path.join(kitdir,sub))
+                    try: shutil.copytree(sd,os.path.join(kitdir,sub),symlinks=True)
                     except OSError: continue
                     refd[sd]=sub; new+=1
                 rel=os.path.relpath(rp,sd)
@@ -87,6 +100,7 @@ for rnd in range(5):
 for dp,ds,fs in os.walk(kitdir):
     for f in fs:
         p=os.path.join(dp,f)
+        if os.path.islink(p): continue
         try:
             x=open(p,encoding="utf-8").read()
         except (UnicodeDecodeError,OSError):
@@ -104,7 +118,8 @@ PYREW
   rsync -a "$BRIEF" "$H:$ROUT/brief.run.md" || exit 1
   refs=("HEAD:refs/heads/$BRANCH")
   git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null && refs+=("refs/remotes/origin/$BASE:refs/heads/main")
-  git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1 ;;
+  git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1
+  rsh "touch $(q "$ROUT/pushed")" || exit 1 ;;
 prepare)
   rsh "export PATH=\"\$HOME/.local/bin:\$PATH\"; command -v $(q "$ENG") >/dev/null" || { echo "远程缺工人命令：$ENG" >&2; exit 1; } ;;
 start)
@@ -113,7 +128,12 @@ start)
 set -e
 $envs
 out="\$HOME/\$ROUT"
-if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then echo running; exit 0; fi
+if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then
+  if [ -f "\$out/pushed" ] && [ "\$out/pushed" -nt "\$out/worker.pid" ]; then
+    echo "上一轮的远端工人还在跑（pid \$(cat "\$out/worker.pid")），不悄悄接旧活：先 fac ws collect 取回、或等它完、或 ssh 上去掐掉再派" >&2; exit 3
+  fi
+  echo running; exit 0
+fi
 rm -f "\$out/rc" "\$out/push.rc" "\$out/driver.log" "\$out/worker.pid"
 rm -rf "\$HOME/\$RW"
 git clone -q "\$HOME/fac/$PROJECT.git" "\$HOME/\$RW" -b "\$BRANCH"

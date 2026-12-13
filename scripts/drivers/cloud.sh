@@ -47,6 +47,7 @@ probe)
 push)
   br="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"
   git -C "$WT" push -q -f origin "HEAD:$br" || exit 1
+  git -C "$WT" push -q origin ":refs/heads/cloud/$JOB" 2>/dev/null || :   # 同名再派：上一轮的旧结果分支先删掉，免得新活还没做完 poll 就把旧结果当 done
   write_prompt >/dev/null ;;
 prepare)
   command -v devin >/dev/null 2>&1 || { echo "缺 devin 命令" >&2; exit 1; } ;;
@@ -65,8 +66,8 @@ start)
   sleep "$hold" > "$fifo" & holdpid=$!
   timeout $((hold+5)) devin "${args[@]}" < "$fifo" > "$STATE/stdout.txt" 2> "$STATE/stderr.txt" &
   cpid=$!; echo "$cpid" > "$STATE/cli.pid"
-  confirm="${FAC_CLOUD_CONFIRM:-8}"; end=$(( $(date +%s) + confirm ))
-  while [ "$(date +%s)" -lt "$end" ]; do
+  confirm="${FAC_CLOUD_CONFIRM:-8}"; left=$((confirm*5+1))
+  while [ "$left" -gt 0 ]; do left=$((left-1))
     zst="$(ps -o stat= -p "$cpid" 2>/dev/null | tr -d ' ')"
     if ! kill -0 "$cpid" 2>/dev/null || [ "${zst#Z}" != "$zst" ]; then
       wait "$cpid" 2>/dev/null; prc=$?; kill "$holdpid" 2>/dev/null || :
