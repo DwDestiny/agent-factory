@@ -348,7 +348,7 @@ run)
     tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 ${prc}），工人没启动" >&2
     exit "$prc"
   fi
-  mapfile -t pv < <(python3 - "$out/placement.json" <<'PY'
+  pv=(); while IFS= read -r _l; do pv+=("$_l"); done < <(python3 - "$out/placement.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1],encoding="utf-8"))["selected"]
 for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0)):

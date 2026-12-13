@@ -10,6 +10,7 @@ has() { grep -q -- "$2" <<<"$1"; }
 touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
 
 echo "== 文字"
+b4="$(grep -rnE '(^|[^a-z_])(mapfile|readarray)([^a-z_]|$)|declare -A|local -n ' "$H/fac" "$H/scripts" --include=fac --include=*.sh | grep -v selfcheck.sh)"; [ -z "$b4" ]; ok "不用 macOS 自带 bash 3.2 没有的写法（mapfile、关联数组）$b4" $?
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
 [ "$(wc -c < "$H/SKILL.md")" -le 9000 ]; ok "SKILL.md 不超过 9000 字节" $?
 trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"   # 发版前体验单独算：发版前才读
