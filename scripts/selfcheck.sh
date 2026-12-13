@@ -1017,6 +1017,21 @@ PY
 done
 [ -z "$bads" ]; ok "远端已结束就释放登记、不误标失联；远端还在才标失联保留（script 两种参数形状都拿真退出码）${bads}" $?
 
+# 26. 先来的大活在这处放不下时不挡后来放得下的小活；早票自己放得下的照旧先来后到（负向核对：去掉“早票自己放得下才让”，前半红）
+python3 - "$H" <<'PYQ'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+ev={"name":"fh","free_cpu":2.0,"free_mem":4.0}; req={"cpu":0.5,"mem":1.0}
+big={"job":"big","pid":1,"created":1,"places":["fh"],"cpu":4,"mem":8}; small={"job":"small","pid":2,"created":2,"places":["fh"],"cpu":1.6,"mem":2}
+a=placing.fair_reason(ev,req,[big],9)==""                    # 大活自己在这儿放不下：小活照上
+b=placing.fair_reason(ev,req,[small],9)=="排在 small 后面"    # 早票放得下、扣掉它不够：照旧让
+c=placing.fair_reason(dict(ev,free_cpu=8.0,free_mem=16.0),req,[big],9)==""   # 扣掉大活还够：上
+d=placing.fair_reason(ev,req,[dict(big,pid=9)],9)==""         # 自己的票不算
+e=placing.fair_reason(ev,req,[big,small],9)=="排在 small 后面"  # 一张放不下、一张放得下：只让放得下的那张
+sys.exit(0 if a and b and c and d and e else 1)
+PYQ
+ok "先来的大活放不下时不挡后来能放下的小活；早票放得下的照旧先来后到" $?
 
 cd "$T/rb" 2>/dev/null || cd "$H"
 rm -f "$CF/places" "$CF/cloud-slots" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"

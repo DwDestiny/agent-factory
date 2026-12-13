@@ -600,10 +600,13 @@ def clean_tickets(rows):
 
 
 def fair_reason(ev, req, tickets, self_pid):
-    """先来后到：更早的票列了这个场所，就给它留资源；扣掉它的需求还放得下才许后来的上。"""
+    """先来后到：更早的票列了这个场所，就给它留资源；扣掉它的需求还放得下才许后来的上。
+    早票的活自己在这处都放不下（大活等大地方）时不算：让了它也上不去，别拉着后来放得下的小活一起等到超时。"""
     earlier = sorted((x for x in tickets or [] if int(x.get("pid", 0)) != int(self_pid)), key=lambda x: (x.get("created", 0), x.get("pid", 0)))
     for t in earlier:
         if ev["name"] not in (t.get("places") or []):
+            continue
+        if _f(t.get("cpu")) > ev.get("free_cpu", 0) or _f(t.get("mem")) > ev.get("free_mem", 0):
             continue
         left_cpu = ev.get("free_cpu", 0) - _f(t.get("cpu"))
         left_mem = ev.get("free_mem", 0) - _f(t.get("mem"))
