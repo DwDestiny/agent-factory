@@ -150,7 +150,7 @@ $envs
 out="\$HOME/\$ROUT"
 if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then
   if [ -f "\$out/pushed" ] && [ "\$out/pushed" -nt "\$out/worker.pid" ]; then
-    echo "上一轮的远端工人还在跑（pid \$(cat "\$out/worker.pid")），不悄悄接旧活：先 fac ws collect 取回、或等它完、或 ssh 上去掐掉再派" >&2; exit 3
+    echo "上一轮的远端工人还在跑（pid \$(cat "\$out/worker.pid")），不悄悄接旧活：等它完再派，或 ssh 上去掐掉再派" >&2; exit 3
   fi
   echo running; exit 0
 fi
