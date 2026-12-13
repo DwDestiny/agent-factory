@@ -276,6 +276,21 @@ def fits(root, job, spec):
     return bool(r.get("selected"))
 
 
+def pid_alive(pid):
+    # 僵尸也算死：泵收的子进程退出后没被 wait 之前，kill(pid,0) 照样成功
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, ValueError):
+        return False
+    try:
+        with open("/proc/{}/stat".format(int(pid))) as f:
+            if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                return False
+    except (OSError, IndexError):
+        pass
+    return True
+
+
 def finalize_finished(root, st):
     """看在跑的活哪件结束了，按角色接下一步。"""
     leases = active_project_leases(root)
@@ -285,13 +300,7 @@ def finalize_finished(root, st):
         if job in lease_jobs:
             continue
         # 登记没了但 fac run 本体可能还在收尾：进程还活着就再等等
-        pid = info.get("pid", 0)
-        try:
-            os.kill(int(pid), 0)
-            alive = True
-        except (OSError, ValueError):
-            alive = False
-        if alive:
+        if pid_alive(info.get("pid", 0)):
             continue
         st["inflight"].pop(job, None)
         outcome = read_outcome(root, job, info.get("engine", ""))
@@ -420,6 +429,7 @@ def pump(root, minutes=0, poll=None):
             pass
         sig = "|".join(sig_parts)
         if last_sig is not None and sig != last_sig:
+            last_sig = sig
             continue
         last_sig = sig
         time.sleep(min(poll, 60))
