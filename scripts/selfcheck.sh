@@ -5,7 +5,7 @@ set -u
 H="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; bad=0; n=0
 # nvm 装好的 node 不一定在 PATH（非交互 shell 不读 ~/.bashrc）；安装测试要跑真 install.mjs，补一串通用 nvm 路径
 if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
-ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; fi; }
+ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; fi; }   # 标签里带 $(…) 的先 r=$? 再 ok "…" $r：命令替换会把 $? 冲成它自己的退出码，这条就永远绿
 has() { grep -q -- "$2" <<<"$1"; }
 touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
 
@@ -124,8 +124,8 @@ mv .factory/versions.md "$T/ver"; bash "$F" stage design >/dev/null 2>&1 && bads
 { cat $PL/define.md; echo '> 例：没删的例子'; } > "$T/s"; cp $PL/define.md "$T/d"; cp "$T/s" $PL/define.md; bash "$F" stage define >/dev/null 2>&1 && bads+="例子没删也过 "; cp "$T/d" $PL/define.md
 [ -z "$bads" ]; ok "四份模板：没填、待定的不过，填完的过 $bads" $?
 bash "$F" stage > "$T/o"; has "$(cat "$T/o")" '下一步：/factory 开工'; ok "前面都好了，提示开工" $?; rm -rf $PL
-( E="$H/assets/examples"; mkdir -p "$T/ex/.factory/plan" && cd "$T/ex" && git init -q && cp "$E"/define.md "$E"/worth.md "$E"/map.md "$E"/design.md "$E"/*.webp .factory/plan/ && cp "$E"/goal.md "$E"/versions.md .factory/ && for s in define worth map design; do bash "$F" stage $s || exit 1; done && bash "$F" goal ) > "$T/o" 2>&1; ok "示例照着 fac stage 都过（模板改了示例要跟上） $(grep -v '写全了\|写清楚了' "$T/o" | head -3 | tr '\n' ' ')" $?
-lost="$(python3 "$H/scripts/orphans.py" "$H")"; ok "没有孤儿文件：每个文件都能从 SKILL.md、fac、快捷命令顺着引用找到 $(echo $lost)" $?
+( E="$H/assets/examples"; mkdir -p "$T/ex/.factory/plan" && cd "$T/ex" && git init -q && cp "$E"/define.md "$E"/worth.md "$E"/map.md "$E"/design.md "$E"/*.webp .factory/plan/ && cp "$E"/goal.md "$E"/versions.md .factory/ && for s in define worth map design; do bash "$F" stage $s || exit 1; done && bash "$F" goal ) > "$T/o" 2>&1; r=$?; ok "示例照着 fac stage 都过（模板改了示例要跟上） $(grep -v '写全了\|写清楚了' "$T/o" | head -3 | tr '\n' ' ')" $r
+lost="$(python3 "$H/scripts/orphans.py" "$H")"; r=$?; ok "没有孤儿文件：每个文件都能从 SKILL.md、fac、快捷命令顺着引用找到 $(echo $lost)" $r
 O="$T/orph"; mkdir -p "$O/references" "$O/scripts" "$O/assets/commands"; echo '照 references/a.md 做，别看 references/b.md.bak' > "$O/SKILL.md"; : > "$O/scripts/fac"; echo 1 > "$O/references/a.md"; echo 1 > "$O/references/b.md"; echo 1 > "$O/references/c.md"
 [ "$(python3 "$H/scripts/orphans.py" "$O" | tr '\n' ' ')" = "references/b.md references/c.md " ]; ok "孤儿查得出：没人提的、只被更长路径蹭到的都算" $?
 r=""; for s in define worth map design; do grep -qF "assets/examples/$s.md" "$H/references/plan/$s.md" || r+="$s "; done; for s in goal versions; do grep -qF "assets/examples/$s.md" "$H/references/start.md" || r+="$s "; done
