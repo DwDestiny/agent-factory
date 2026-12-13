@@ -123,7 +123,7 @@ def parse_brief(path):
         if out["role"] not in ROLES:
             out["errors"].append("第 {} 行角色写错：{}（只有 {}）".format(no, val, "、".join(ROLES)))
     else:
-        out["errors"].append("缺 角色：行" + ("；" + malformed.get(0, "")).rstrip("；"))
+        out["errors"].append("缺 角色：行")
     if "引擎" in seen:
         no, val = seen["引擎"]
         out["engine"] = val.split()[0] if val.split() else ""
@@ -661,6 +661,19 @@ def queue_signature(root):
     return "|".join(parts)
 
 
+def wait_for_trigger(root, seconds):
+    """轻量看占用账/队列文件变动；没变就等到兜底秒数。重活仍在下一轮循环里做。"""
+    first = queue_signature(root)
+    end = time.time() + seconds
+    while time.time() < end:
+        time.sleep(min(1.0, max(0.05, end - time.time())))
+        if queue_signature(root) == first:
+            continue
+        # 一连串写入时等它安静一下再进下一轮，不让泵空转
+        time.sleep(0.2)
+        return
+
+
 def update_stuck(root, st, launched, blockers):
     busy = bool(st.get("inflight")) or bool(active_project_leases(root))
     if launched or busy or not blockers:
@@ -695,7 +708,6 @@ def pump(root, minutes=0, poll=None):
     started = time.time()
     poll = float(os.environ.get("FAC_PUMP_POLL", poll or 60))
     deadline = started + minutes * 60 if minutes else None
-    last_sig = None
     while True:
         st["loops"] = int(st.get("loops", 0)) + 1
         finalize_finished(root, st, dispatch.children)
@@ -714,14 +726,7 @@ def pump(root, minutes=0, poll=None):
         if deadline and time.time() >= deadline:
             print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
             return 0
-        sig = queue_signature(root)
-        if last_sig is not None and sig != last_sig:
-            # 变动时先停一小段去抖，避免一连串写入让泵空转；兜底节拍仍是 poll（默认 60 秒）
-            time.sleep(min(0.2, max(0.05, poll / 10.0)))
-            last_sig = queue_signature(root)
-            continue
-        last_sig = sig
-        time.sleep(min(poll, 60))
+        wait_for_trigger(root, min(poll, 60))
 
 
 def main(argv):
