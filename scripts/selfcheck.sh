@@ -1049,6 +1049,31 @@ DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k2 FAC_ENGI
 [ $a = 0 ] && [ -f "$DRH/fac/kit/zcode/refs0/zcode-run.sh" ] && [ -f "$DRH/fac/kit/zcode/refs0/brief-header.md" ] && [ -f "$DRH/fac/kit/zcode/refs0/git-nostash.sh" ] && ! grep -q '.claude/skills' "$DRH/fac/kit/zcode/engine" && grep -q 'fac/kit/zcode/refs0/zcode-run.sh' "$DRH/fac/kit/zcode/engine" && [ ! -d "$DRH/.claude" ]; ok "启动脚本引用的外部文件进 kit：\$HOME 写法的目录整个拷进 refs，引用改写，不依赖主控机 .claude" $?
 rm -rf "$HOME/.claude"
 
+# 20c. 引用收集只认普通文件：$HOME 光杆、$1 参数写法不收；$HOME/x/y.sh 收 y.sh 所在目录
+mkdir -p "$HOME/refx"; printf '#!/bin/sh\necho y\n' > "$HOME/refx/y.sh"; printf 'sib\n' > "$HOME/refx/sib.txt"
+mkdir -p "$T/masterkit3"
+printf '#!/usr/bin/env bash\nh="$HOME"\nbash "$1/x.sh"\nbash "$HOME/refx/y.sh"\n' > "$T/masterkit3/zcode"; chmod +x "$T/masterkit3/zcode"
+rm -rf "$DRH/fac/kit"
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k3 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k3/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit3/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
+nd=$(find "$DRH/fac/kit/zcode" -maxdepth 1 -type d -name 'refs*' | wc -l | tr -d ' ')
+[ $a = 0 ] && [ "$nd" = 1 ] && [ -f "$DRH/fac/kit/zcode/refs0/y.sh" ] && [ -f "$DRH/fac/kit/zcode/refs0/sib.txt" ]; ok "引用收集只认普通文件：\$HOME 光杆和 \$1 参数不收，\$HOME/x/y.sh 收整个所在目录" $?
+
+# 20d. 大目录引用报错停下、没拷：60M 的目录超 50M 上限
+mkdir -p "$HOME/bigref"; dd if=/dev/zero of="$HOME/bigref/blob" bs=1M count=60 2>/dev/null; printf 'echo big\n' > "$HOME/bigref/run.sh"
+printf '#!/usr/bin/env bash\nbash "$HOME/bigref/run.sh"\n' > "$T/masterkit3/zcode"; chmod +x "$T/masterkit3/zcode"
+rm -rf "$DRH/fac/kit"
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k4 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k4/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit3/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
+[ $a != 0 ] && grep -q '50M' "$T/o" && ! find "$DRH/fac/kit" -name blob 2>/dev/null | grep -q .; ok "引用所在目录超 50M 报错停下说哪条引用，没拷进去" $?
+rm -rf "$HOME/bigref" "$HOME/refx"
+
+# 20e. 副本里的符号链接不改写：改写跟链接会把主控机原文件写坏
+printf 'x 文本\n' > "$T/victim.sh"
+mkdir -p "$T/masterkit4"; printf '#!/bin/sh\necho z\n' > "$T/masterkit4/zcode"; chmod +x "$T/masterkit4/zcode"
+printf '%s 引用\n' "$T/masterkit4" > "$T/victim-link-target"; ln -s "$T/victim-link-target" "$T/masterkit4/link.sh"
+rm -rf "$DRH/fac/kit"
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k5 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k5/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit4/zcode" bash "$H/scripts/drivers/remote.sh" push >/dev/null 2>&1
+grep -q "$T/masterkit4" "$T/victim-link-target"; ok "副本里的符号链接不改写：主控机原文件没被写坏" $?
+
 # 21. 同名活再派同一处：旧 rc 不挡新一轮（start 幂等只看 pid）；顺带核 run.env 不写空模型串、evidence 取回、destroy 清克隆
 printf '#!/usr/bin/env bash\nmkdir -p "$1/_tmp/evidence"; echo ev > "$1/_tmp/evidence/1.txt"; echo remote-worker-report > "$3/stdout.txt"\n' > "$EN/zcode"; chmod +x "$EN/zcode"
 rm -rf "$DRH/fac/out/dr2" "$DRH/fac/work/dr2" "$SP/_tmp/wt-dr/_tmp/evidence"
@@ -1108,6 +1133,31 @@ PYB
 bash "$H/scripts/drivers/cloud.sh" status 2>/dev/null | grep -q '空闲' && b=1 || b=0
 rm -f "$CF/leases"/*h-devin 2>/dev/null; rm -f "$CF/cloud-slots"
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "云端位 status：空闲的位标出来，被占的不标" $?
+
+# 25. 云端同名再派：push 先删掉 origin 上旧的 cloud/<活名>，新活没做完 poll 不报 done
+echo old > _tmp/wt-dr/old.txt; git -C _tmp/wt-dr add old.txt; git -C _tmp/wt-dr commit -qm old
+git -C _tmp/wt-dr push -q origin HEAD:refs/heads/cloud/cx2 2>/dev/null; git -C _tmp/wt-dr reset -q --hard HEAD~1
+mkdir -p _tmp/factory/cx2; printf '# 任务\n' > _tmp/factory/cx2/brief.md
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_JOB=cx2 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/cx2/brief.md" FAC_OUT="$SP/_tmp/factory/cx2/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main bash "$H/scripts/drivers/cloud.sh" push > "$T/o" 2>&1; a=$?
+[ -z "$(git -C "$SP" ls-remote origin refs/heads/cloud/cx2 2>/dev/null)" ]; b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "云端同名再派：push 先删掉 origin 上旧的 cloud/<活名>" $?
+
+# 26. 远程同名再派时上一轮工人还在跑：start 报错不悄悄接（记号比 pid 新=新一轮）；同一轮重试（pid 比记号新）照报 running
+mkdir -p "$DRH/fac/out/dr9"
+sleep 30 & hold9=$!; echo "$hold9" > "$DRH/fac/out/dr9/worker.pid"
+touch -d '5 minutes ago' "$DRH/fac/out/dr9/pushed" 2>/dev/null || touch "$DRH/fac/out/dr9/pushed"
+touch -d '10 minutes ago' "$DRH/fac/out/dr9/worker.pid"
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=dr9 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/dr9/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" bash "$H/scripts/drivers/remote.sh" start > "$T/o" 2>&1; a=$?
+touch "$DRH/fac/out/dr9/worker.pid"   # pid 比 pushed 新=同一轮重试
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=dr9 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/dr9/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" bash "$H/scripts/drivers/remote.sh" start > "$T/o2" 2>&1; b=$?
+kill $hold9 2>/dev/null || :
+[ "$a" != 0 ] && grep -q '还在跑' "$T/o" && [ "$b" = 0 ] && grep -q running "$T/o2"; ok "远程接旧活报错说出怎么办；同一轮重试 start 照报 running" $?
+
+# 27. macOS bash 3.2 没有 mapfile：fac 里不许出现（负向核对：写回 mapfile 就红）
+! grep -q 'mapfile' "$H/scripts/fac"; ok "fac 不用 mapfile（macOS bash 3.2）" $?
+
+# 28. rc=0 也把“不能快进留在 refs/fac”打出来：fac 退出打印段读 driver-pull.log（负向核对：删掉就红）
+grep -q '不能快进' "$H/scripts/fac"; ok "rc=0 也把不能快进留在 refs/fac 打出来" $?
 
 cd "$T/rb" 2>/dev/null || cd "$H"
 rm -f "$CF/places" "$CF/cloud-slots" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
