@@ -15,6 +15,7 @@ factory 最主要给用户的入口是**命令行**：主管在项目里直接�
 export FACTORY_ROOT="$PWD"
 bash "$FACTORY_ROOT/.agents/skills/verify-factory/ctl" setup "$FACTORY_ROOT"
 . "$FACTORY_ROOT/_tmp/verify-factory/env"
+cd "$VF_PROJECT"
 HOME="$VF_HOME" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" init > "$VF_EV/init.txt" 2>&1
 a=$?; echo "$a" > "$VF_EV/init.rc"; cat "$VF_EV/init.txt"; test "$a" = 0

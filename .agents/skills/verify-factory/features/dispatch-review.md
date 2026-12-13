@@ -14,7 +14,7 @@
 
 ## 怎么操作
 
-先照 `../SKILL.md` 的“启动”跑完并 `source` 了 `_tmp/verify-factory/env`。然后逐字执行：
+先照 `../SKILL.md` 的“启动”跑完，`source` 了 `_tmp/verify-factory/env`，并站在假项目 `$VF_PROJECT` 里。然后逐字执行：
 
 ```bash
 mkdir -p "$VF_PROJECT/_tmp/factory/smoke"
