@@ -944,6 +944,7 @@ out="$3"; job=$(basename "$(dirname "$out")")
 rc=0; say=""
 case "$job" in
   *slow*) sleep 10 ;;
+  *medium*) sleep 1 ;;
   *) sleep 0.2 ;;
 esac
 case "$job" in
@@ -962,18 +963,18 @@ stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :
 waitfor() { local i; for i in $(seq 1 40); do eval "$1" && return 0; sleep 0.5; done; return 1; }
 deadpit() { python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)'; }
 
-# 20. 新入队：有空位的派（pa 起活、出队）；没空位的留队（pc 要 99 核）；依赖没满足的留队（pb 依赖不存在的 pz）
-qjob pa 作者 zcode 0.5 ""; qjob pb 作者 zcode 0.5 "依赖：pz"; qjob pc 作者 zcode 99 ""
+# 20. 新入队：有空位的派（pa 起活、出队）；没空位的留队（pc 要 99 核）；依赖没满足的留队（pb 等放不下的 pz）
+qjob pa 作者 zcode 0.5 ""; qjob pb 作者 zcode 0.5 "依赖：pz"; qjob pc 作者 zcode 99 ""; qjob pz 作者 zcode 99 ""
 start_pump
 waitfor 'grep -q "派：pa" "$T/pump.out" 2>/dev/null'; a=$?
 sleep 2; stop_pump
-[ $a = 0 ] && [ ! -f .factory/queue/pa/brief.md ] && [ -f .factory/queue/pb/brief.md ] && [ -f .factory/queue/pc/brief.md ]; ok "泵矩阵·新入队：有空位派、没空位留队、依赖没满足留队" $?
+[ $a = 0 ] && [ ! -f .factory/queue/pa/brief.md ] && [ -f .factory/queue/pb/brief.md ] && [ -f .factory/queue/pc/brief.md ] && [ -f .factory/queue/pz/brief.md ]; ok "泵矩阵·新入队：有空位派、没空位留队、依赖没满足留队" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 21. 一件结束 YES（作者交了）：accept.md/review.md 同时入队同一件事，派出去都不是作者那家，双 YES 进 ready.tsv
 mkdir -p .factory/queue/pd; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
-printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/pd/accept.md
-printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pd/review.md
+printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/pd/accept.md
+printf '角色：审查\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pd/review.md
 start_pump
 waitfor 'grep -q "	pd" .factory/queue/ready.tsv 2>/dev/null'; a=$?
 sleep 1; stop_pump
@@ -1013,7 +1014,7 @@ start_pump
 waitfor 'grep -q 换场所重派 "$T/pump.out"'; a=$?
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; b=$?
 tail -1 "$T/pump.out" | grep -q '^叫醒：环境失败'; c=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵矩阵·环境失败：第 1 次重派不算一轮，第 2 次退出叫醒" $?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ -f .factory/queue/pe-bad/brief.md ]; ok "泵矩阵·环境失败：第 1 次重派不算一轮，第 2 次退出叫醒且任务书回队" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 26. 环境失败重派后没空位（活要 99 核）：任务书回到队列里等，不丢、不重起、不叫醒
@@ -1036,7 +1037,7 @@ cp "$T/pump.out" "$T/pump1.out"; stop_pump
 qjob ps-slow 作者 zcode 0.5 ""   # 任务书又回到队列（比如主管重放、或崩在出队前）
 start_pump; sleep 3
 n2=$(grep -c '派：ps-slow' "$T/pump.out" 2>/dev/null); n2=${n2:-0}
-stop_pump; pkill -f "fac run zcode ps-slow" 2>/dev/null || :
+stop_pump; fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("ps-slow",{}).get("pid",""))' 2>/dev/null); [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
 [ $a = 0 ] && [ "$n2" = 0 ]; ok "泵矩阵·被杀重起：还在跑的不重复起（三个状态列同一规矩）" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
@@ -1058,13 +1059,173 @@ rm -rf .factory/queue .factory/pump
 # 30. 额度尽：结束的活带 quota-exhausted 标记，退出叫醒
 dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')
 mkdir -p _tmp/factory/pq/out-zcode .factory/pump
+printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > _tmp/factory/pq/brief.md
 printf '0' > _tmp/factory/pq/out-zcode/rc; : > _tmp/factory/pq/out-zcode/quota-exhausted.txt
 python3 -c 'import json,time,sys; json.dump({"inflight":{"pq":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{},"place_fails":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 tail -1 "$T/pump.out" | grep -q '^叫醒：额度尽'; b=$?
-[ $a = 0 ] && [ $b = 0 ]; ok "泵·额度尽退出叫醒" $?
-rm -rf .factory/queue .factory/pump _tmp/factory/pq; rm -f .factory/goal.md
+[ $a = 0 ] && [ $b = 0 ] && [ -f .factory/queue/pq/brief.md ]; ok "泵·额度尽退出叫醒且任务书回队" $?
+rm -rf .factory/queue .factory/pump _tmp/factory/pq
+
+# 31. 头部写错：指明哪一行；角色或引擎写错叫任务书写错，不叫修好机器
+mkdir -p .factory/queue/ph1; printf '角色: 审查\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/ph1/brief.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '第 1 行' "$T/pump.out"; b=$?
+rm -rf .factory/queue .factory/pump
+qjob ph2 审查 nosuch 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; c=$?
+grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '引擎写错' "$T/pump.out" && ! grep -q '修好机器' "$T/pump.out"; d=$?
+rm -rf .factory/queue .factory/pump
+qjob ph3 工人 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; e=$?
+grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '角色写错' "$T/pump.out" && ! grep -q '修好机器' "$T/pump.out"; f=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "泵·头部/角色/引擎写错：叫醒说哪行，不当作环境失败" $?
+rm -rf .factory/queue .factory/pump
+
+# 32. 依赖名写错：马上叫醒写明哪件哪行，不永远留队
+qjob pddep 作者 zcode 0.5 "依赖：no-such-dep"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '依赖写错' "$T/pump.out" && grep -q 'no-such-dep' "$T/pump.out"; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·依赖名写错马上叫醒指明原因" $?
+rm -rf .factory/queue .factory/pump
+
+# 33. 闸门拦下（没写退出码）：不是环境失败，叫醒带闸门原话，任务书回队
+rm -f .factory/goal.md _tmp/factory/tally.jsonl
+qjob pgate 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：闸门拦下' "$T/pump.out" && grep -q '目标还没说清' "$T/pump.out" && ! grep -q '^叫醒：环境失败' "$T/pump.out" && [ -f .factory/queue/pgate/brief.md ]; b=$?
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·闸门拦下不当环境失败，叫醒带原话且任务书回队" $?
+rm -rf .factory/queue .factory/pump
+
+# 34. 永远派不出去（超过整机）：到派不动时限叫醒，写明哪件为什么
+qjob phuge 作者 zcode 99 ""
+FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：队列派不动' "$T/pump.out" && grep -q 'phuge' "$T/pump.out" && grep -q '放不下' "$T/pump.out"; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·永远派不出去到时限叫醒写明活名和原因" $?
+rm -rf .factory/queue .factory/pump
+
+# 35. 同名同内容入队两次：在跑时不重派，做完也不跑第二遍
+qjob pdup-medium 作者 zcode 0.5 ""
+cp .factory/queue/pdup-medium/brief.md "$T/dup.brief"
+start_pump
+waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "pdup-medium-zcode"'; a=$?
+mkdir -p .factory/queue/pdup-medium; cp "$T/dup.brief" .factory/queue/pdup-medium/brief.md
+sleep 4; stop_pump
+cnt=$(grep -c '^派：pdup-medium' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
+grep -q '重复入队已去掉' "$T/pump.out"; b=$?
+[ $a = 0 ] && [ "$cnt" = 1 ] && [ $b = 0 ]; ok "泵·同名同内容入队两次只派一次" $?
+rm -rf .factory/queue .factory/pump "$CF/leases"
+
+# 36. 正常做完：环境失败重派名额清零
+dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')
+mkdir -p _tmp/factory/preset/out-zcode .factory/pump
+printf '0' > _tmp/factory/preset/out-zcode/rc; printf '报告\n' > _tmp/factory/preset/out-zcode/stdout.txt
+python3 -c 'import json,time,sys; json.dump({"inflight":{"preset":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()-0.2}},"env_retries":{"preset":1},"verdicts":{},"rounds":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if "preset" not in json.load(open(".factory/pump/state.json")).get("env_retries",{}) else 1)'; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·活正常做完重派名额清零" $?
+rm -rf .factory/queue .factory/pump _tmp/factory/preset
+
+# 37. 作者重新交活：清掉上一轮 YES 和旧待合并行，不带进这一轮
+dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')
+mkdir -p _tmp/factory/pre/out-zcode .factory/pump .factory/queue
+printf '0' > _tmp/factory/pre/out-zcode/rc; printf '报告\n' > _tmp/factory/pre/out-zcode/stdout.txt
+printf '1	pre
+' > .factory/queue/ready.tsv
+python3 -c 'import json,time,sys; json.dump({"inflight":{"pre":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()-0.2}},"env_retries":{},"verdicts":{"pre":{"验收":"YES"}},"rounds":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+! grep -q '	pre' .factory/queue/ready.tsv 2>/dev/null; b=$?
+python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if not json.load(open(".factory/pump/state.json")).get("verdicts",{}).get("pre") else 1)'; c=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·返工后清旧结论和旧待合并行" $?
+rm -rf .factory/queue .factory/pump _tmp/factory/pre
+
+# 38. 上一轮旧结论不算这一轮：旧 YES 不能进 ready，也不许误写旧 NO 的轮次
+dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')
+mkdir -p _tmp/factory/stale-审查/out-devin .factory/pump .factory/queue
+printf '0' > _tmp/factory/stale-审查/out-devin/rc; printf '报告\n结论：YES\n' > _tmp/factory/stale-审查/out-devin/stdout.txt
+touch_rel -20 _tmp/factory/stale-审查/out-devin/rc
+python3 -c 'import json,time,sys; json.dump({"inflight":{"stale-审查":{"pid":int(sys.argv[1]),"engine":"devin","role":"审查","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{},"dispatched":{}},open(".factory/pump/state.json","w"))' "$dp"
+FAC_PUMP_STUCK_S=5 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
+sleep 3; stop_pump
+[ ! -e .factory/queue/ready.tsv ] && ! grep -q '双 YES' "$T/pump.out"; a=$?
+python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if not json.load(open(".factory/pump/state.json")).get("rounds",{}) else 1)'; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·上一轮旧结论不算这一轮" $?
+rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
+
+# 39. 待合并表：重复的划掉，fac land 合过的划掉，不再拿旧行叫醒
+mkdir -p .factory/queue _tmp/factory; rts=$(date +%s); printf '%s\tj1\n%s\tj1\n%s\tj2\n%s\tj3\n' "$rts" "$rts" "$rts" "$rts" > .factory/queue/ready.tsv
+printf 'x	v	factory-j1	0	0	0
+' > _tmp/factory/landed.tsv
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?; stop_pump
+! grep -q '	j1' .factory/queue/ready.tsv && [ "$(grep -c '	j2' .factory/queue/ready.tsv)" = 1 ] && ! grep -q '^叫醒：该合一批' "$T/pump.out"; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·待合并表去重并划掉已合并" $?
+
+# 40. 单实例锁：第二个泵说明已有泵并退出，不重复派
+qjob plock 作者 zcode 99 ""
+start_pump; sleep 1
+FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump2.out" 2>&1; a=$?
+grep -q '已有泵在跑' "$T/pump2.out"; b=$?
+stop_pump
+[ "$a" = 2 ] && [ $b = 0 ]; ok "泵·单实例锁拦住第二个泵" $?
+rm -rf .factory/queue .factory/pump
+
+# 41. 自己起的子进程用 waitpid/poll 判活：僵尸不依赖 /proc 也不会被当成活着
+python3 - "$H" <<'PYZ'
+import subprocess,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import pump
+p=subprocess.Popen(["true"]); time.sleep(0.2)
+sys.exit(0 if not pump.child_or_process_alive({"pid":p.pid},{p.pid:p}) else 1)
+PYZ
+ok "泵·自己起的子进程用 waitpid 判活" $?
+
+# 42. 作者活不是泵起的：从派工账认出作者那家；验收审查任务书就算写了它，也换一家
+printf '{"t":"x","job":"pm-ext","engine":"zcode","role":"作者","br":"factory-pm-ext","ver":"x"}
+' >> _tmp/factory/tally.jsonl
+qjob pm-ext-审查 审查 zcode 0.5 ""
+start_pump
+waitfor 'grep -q "派：pm-ext-审查" "$T/pump.out" 2>/dev/null'; a=$?
+stop_pump
+grep -q '派：pm-ext-审查（devin' "$T/pump.out"; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·验收审查自带引擎行也避开作者那家" $?
+rm -rf .factory/queue .factory/pump "$CF/leases"
+
+# 43. 没写结论/判不了：当没过叫醒并记一轮
+qjob pinc 审查 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：审查 判不了' "$T/pump.out"; b=$?
+python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pinc")==1 else 1)'; c=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·判不了当没过叫醒" $?
+rm -rf .factory/queue .factory/pump
+
+# 44. 队列信号去抖：连续改写不空转（loops 有界；去掉去抖会涨几个数量级）
+qjob pdeb 作者 zcode 99 ""
+start_pump; sleep 1
+l0=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("loops",0))')
+for i in $(seq 1 20); do touch .factory/queue/pdeb/brief.md; sleep 0.05; done
+l1=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("loops",0))')
+stop_pump
+[ $((l1-l0)) -lt 30 ]; ok "泵·队列信号去抖不空转" $?
+rm -rf .factory/queue .factory/pump
+
+# 45. 新项目还没 fac init 时选人：fac next 自建 tally 目录，输出第一个词就是工人名
+rm -rf _tmp/factory
+pick="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
+[ "$pick" = zcode ] || [ "$pick" = devin ]; ok "泵·新项目首次选人不会选成说明文字" $?
+
+rm -f .factory/goal.md
 export FAC_ENGINES="enga engb"
 
 cd "$T/rb" 2>/dev/null || cd "$H"
