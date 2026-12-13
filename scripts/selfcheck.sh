@@ -396,7 +396,7 @@ case "\${2:-}" in
 esac
 exec "$awkp" "\$@"
 EOF
-for x in sed grep wc tr ls sleep; do p="$(command -v "$x")" && ln -s "$p" "$R/bin/$x"; done
+for x in sed grep wc tr ls sleep cat; do p="$(command -v "$x")" && ln -s "$p" "$R/bin/$x"; done
 cat > "$R/bin/uname" <<'F'
 #!/bin/sh
 case "${1:-}" in
@@ -536,8 +536,13 @@ sys.exit(os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") 
 PY
 }
 # 真 script 会读调用方的 stdin；不是 tty 时替身也先读光，才能测出调用处有没有显式给 /dev/null
+# 退出码也照真机：linux 形不带 -e 一律退出 0，带了 -e 才带回子进程的；macOS 自带的 script 本来就带回（它没有 -e）
 if [ "${1:-}" = "-qc" ] && [ "${3:-}" = "/dev/null" ]; then
 runpty -c "$2"
+exit 0
+fi
+if [ "${1:-}" = "-e" ] && [ "${2:-}" = "-qc" ] && [ "${4:-}" = "/dev/null" ]; then
+runpty -c "$3"
 exit $?
 fi
 if [ "${1:-}" = "-q" ] && [ "${2:-}" = "/dev/null" ] && [ -n "${3:-}" ]; then
@@ -969,6 +974,46 @@ env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=5 DRV_LOG="$T/
 rm -rf "$CF/leases" "$CF/probe"; : > "$T/drvlog"
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=5 DRV_LOG="$T/drvlog" FAC_HOST=ra bash "$F" run zcode rs2 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
 [ "$a" = 3 ] && [ "$(tr '\n' ' ' < "$T/drvlog")" = '0:ra ' ] && [ ! -d "$CF/leases/cooldowns" ] && has "$(cat "$T/o")" 'FAC_HOST 限定了 ra'; ok "限定了 FAC_HOST 时远程启动失败：不冷却、不重选，照实报失败" $?
+
+# 23. fac run 被 SIGKILL 后留下的死登记没有 pid 文件（远程、云端位各一条）：重派同名活，释放它并照样派出
+#     （负向核对：没有 pid 文件改回“问不到、保守保留”，同名活登记失败、排满 FAC_QUEUE_MAX 退出 75，红）
+printf 'ra host ra\nda devin-agent slot1\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"
+printf 'rc=0\n' > "$CF/ext/remote.sh"; printf 'case "${1:-}" in run|wait) echo "$1" >> "$FAC_CLOUD_LOG";; esac\n' > "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+mklease ra host ra sk1 zcode worker 2 3 dead
+mklease da devin-agent slot1 sk2 devin devin-session 4 16 dead
+for j in sk1 sk2; do mkdir -p "_tmp/factory/$j"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "_tmp/factory/$j/brief.md"; done
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=3 FAC_HOST=ra bash "$F" run zcode sk1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" FAC_QUEUE_MAX=3 FAC_HOST=da FAC_CLOUD_LOG="$T/cloudlog3" bash "$F" run devin sk2 "$SP" 60 审查 > "$T/o2" 2>&1; b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && grep -qx '场所：ra（host）' _tmp/factory/sk1/out-zcode/placement.txt && grep -qx '场所：da（devin-agent）' _tmp/factory/sk2/out-devin/placement.txt && [ -z "$(leases)" ]; ok "被 SIGKILL 留下的无 pid 文件死登记（远程、云端位）：重派同名活能释放并派出（${a} ${b}）" $?
+
+# 24. 这处登记不上（同键的登记文件还在，属主活着，互斥不许盖）：按排序接着试下一处，不空等
+#     （负向核对：登记失败只标出来不换下一处，排满 FAC_QUEUE_MAX 退出 75，红）
+printf 'ra host ra\nrb host rb\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mklease 本机 local '' busy zcode worker 99 1 $$
+mklease ra host ra reg zcode worker 0.1 0.1 $$
+mkdir -p _tmp/factory/reg; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/reg/brief.md
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=3 bash "$F" run zcode reg "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+[ "$a" = 0 ] && grep -qx '场所：rb（host）' _tmp/factory/reg/out-zcode/placement.txt && [ -f "$CF/leases/ra__schedproj__reg-zcode" ] && [ "$(leases | wc -w)" = 2 ]; ok "登记失败（同键登记文件还在）接着试下一个场所，不空等；活着的那条登记没被盖（${a}）" $?
+
+# 25. 云端位的登记带 pid 文件、属主已不在：远端结束了就释放，不误标失联；远端还在才标失联保留。
+#     linux 的 script 要 -e 才带回真退出码，macOS 自带的本来就带回；两种参数形状各走一遍
+#     （负向核对：linux 形去掉 -e，退出码一律 0，远端已结束的也标成失联留着，红）
+printf 'dv devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"; bads=""
+for shape in linux darwin; do
+  rm -rf "$CF/leases"; echo 999999999 > "$T/gonepid"; echo $$ > "$T/livepid"
+  mklease dv devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb gone devin worker 2 3 dead "$T/gonepid"
+  mklease dv devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb live devin worker 2 3 dead "$T/livepid"
+  PATH="$PB:$PATH" python3 - "$H" "$shape" <<'PY' || bads+="${shape} "
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing, places
+if sys.argv[2]=="darwin": sys.platform="darwin"
+placing.reap_leases(places.read_places(),{})
+kept=placing.find_lease("dv","schedproj","live","devin")
+sys.exit(0 if not placing.find_lease("dv","schedproj","gone","devin") and kept and kept.get("lost") else 1)
+PY
+done
+[ -z "$bads" ]; ok "远端已结束就释放登记、不误标失联；远端还在才标失联保留（script 两种参数形状都拿真退出码）${bads}" $?
 
 cd "$T/rb" 2>/dev/null || cd "$H"
 rm -f "$CF/places" "$CF/cloud-slots" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"

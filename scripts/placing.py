@@ -616,9 +616,10 @@ def poll_remote_lease(row, place_by_name):
     """锁外问远端这条登记还在不在。返回 True/False；没法问返回 None。"""
     place = place_by_name.get(row.get("place"), {})
     pidfile = row.get("remote_pid") or ""
-    ptype = place.get("type") or row.get("place_type")
     if not pidfile:
-        return False if ptype == "local" else None
+        # 没有 pid 文件就问不了远端。走到这里的登记属主（fac 进程）已经不在，没人会来释放它：
+        # 直接当不在。保守留下的话，同一个活重派到同一处永远“登记失败”，云端位也永远算在用。
+        return False
     script = '[ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null'
     script = 'PIDFILE={}; if [ -f "$PIDFILE" ]; then kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; else exit 1; fi'.format(places_mod.shlex.quote(pidfile))
     typ = place.get("type")
@@ -741,9 +742,11 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                     continue
             good.append(ev)
         if good:
-            ev = sorted(good, key=lambda x: sort_key(x, req))[0]
-            selected = {"name": ev["name"], "type": ev["type"], "conn": ev["conn"], "group": lease_group({"name": ev["name"], "conn": ev["conn"]})}
-            if register:
+            selected = None
+            for ev in sorted(good, key=lambda x: sort_key(x, req)):
+                selected = {"name": ev["name"], "type": ev["type"], "conn": ev["conn"], "group": lease_group({"name": ev["name"], "conn": ev["conn"]})}
+                if not register:
+                    break
                 now = time.time()
                 row = {"kind": "devin-session" if ev["type"] == "devin-agent" else ("build" if kind == "build" else "worker"),
                        "cpu": req["cpu"], "mem": req["mem"], "pid": owner_pid or os.getpid(), "proc_start": process_start(owner_pid or os.getpid()),
@@ -752,12 +755,12 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                        "place_type": ev["type"], "conn": ev["conn"], "group": selected["group"]}
                 try:
                     selected["lease_file"] = write_lease(row)
+                    break
                 except OSError as e:
+                    # 这处登记不上（多半是同名的旧登记文件还在）：标出来，按排序接着试下一处，不空等
+                    ev["ok"] = False
+                    ev["reasons"].append("登记失败：" + type(e).__name__)
                     selected = None
-                    for x in evs:
-                        if x["name"] == ev["name"]:
-                            x["ok"] = False
-                            x["reasons"].append("登记失败：" + type(e).__name__)
     return {"requirements": req, "evaluations": evs, "selected": selected, "project": project}
 
 

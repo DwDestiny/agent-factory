@@ -125,12 +125,14 @@ def clean_pty_output(out):
 
 def rsh_devin_box(session, script, timeout=20):
     """云端位不是普通 ssh 名：走 devin ssh，一定要 pty（没 pty 报 No such device or address），用 script 包一层。
-    macOS 的 script 参数不同（script -q /dev/null 命令…），linux 是 script -qc 命令 /dev/null。第一次连可能慢，给 20 秒。"""
+    要拿到子进程的真退出码（问远端登记还在不在靠它）：linux 的 script 不带 -e 一律退出 0，远端已经结束也会被当成还在；
+    macOS 自带的 script 本来就带回子进程的退出码，也没有 -e 这个参数。
+    macOS 的参数形状不同（script -q /dev/null 命令…），linux 是 script -e -qc 命令 /dev/null。第一次连可能慢，给 20 秒。"""
     inner = "devin ssh " + session + " '" + remote_cmd(script) + "'"
     if sys.platform == "darwin":
         cmd = ["script", "-q", "/dev/null", "devin", "ssh", session, remote_cmd(script)]
     else:
-        cmd = ["script", "-qc", inner, "/dev/null"]
+        cmd = ["script", "-e", "-qc", inner, "/dev/null"]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         return p.returncode, clean_pty_output(p.stdout)
