@@ -171,7 +171,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 - **Any of three can lead:** Codex and Antigravity have both led real runs. Five workers are tested: Devin, ZCode, Pi, Antigravity and Codex.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 143 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 144 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -346,6 +346,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - With Codex or Antigravity as the lead, history-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.
+- Dispatch still puts work on this machine first when it fits; remote worker machines are used only once it is full. A remote machine needs the project's toolchain (Node, Java and so on) installed, or it cannot take work that builds. `fac resources` lists the tools on each remote machine, and `fac health` warns when the host takes back this machine's CPU (a burstable cloud instance out of credits).
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
 
