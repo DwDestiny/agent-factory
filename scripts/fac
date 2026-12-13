@@ -246,7 +246,7 @@ resources)
   ok 宿主机收走 "$(steal_pct)% 的 CPU（突发型云机器额度用完会过五成，这时本机放不了重活）"
   echo "== 工人"
   for g in $(engines); do ok "$g" "$(engine "$g" || echo '没有启动脚本')"; done
-  { [ -f "$CFG/ext/cloud.sh" ] || [ -f "$HERE/drivers/cloud.sh" ]; } && ok 云端 "$("$0" cloud status 2>/dev/null | tr '\n' '；')"
+  { [ -f "$CFG/ext/cloud.sh" ] || [ -f "$CFG/cloud-slots" ]; } && ok 云端 "$("$0" cloud status 2>/dev/null | tr '\n' '；')"
   echo "== 代码平台和 CI"
   ok gh "$(gh auth status >/dev/null 2>&1 && echo 已登录 || echo 未登录)"
   url=$(git -C "$ROOT" remote get-url origin 2>/dev/null); ok 远端 "${url:-无}"
