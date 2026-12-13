@@ -348,6 +348,18 @@ def read_migrate():
     return out
 
 
+def migrate_decision(decisions, typ, name):
+    """授权判定：任何合用行说“不许”就先否掉；其余按名字 > 类型 > * 取最具体的一行。"""
+    dec = decisions or {}
+    hit = [dec[k] for k in (name, typ, "*") if k in dec]
+    if "不许" in hit:
+        return "不许"
+    for k in (name, typ, "*"):
+        if k in dec:
+            return dec[k]
+    return None
+
+
 def read_policy():
     out = {}
     p = os.path.join(CFG, "policy")
@@ -539,8 +551,7 @@ def render_now(places, probed, rules):
         r = probed.get(p["name"], {})
         facts = dict(r.get("facts") or {}, type=p["type"])
         for w in WORKERS:
-            dec = (mig.get(w) or {})
-            facts["perm.worker." + w] = "ok" if dec.get("*") == "自动" or dec.get(p["type"]) == "自动" or dec.get(p["name"]) == "自动" else "no"
+            facts["perm.worker." + w] = "ok" if migrate_decision(mig.get(w), p["type"], p["name"]) == "自动" else "no"
         if r.get("state") == "ok":
             yes, miss = eval_rules(facts, rules)
             hw = f"{facts.get('cpu', '?')}/{facts.get('memtot', '?')}G"

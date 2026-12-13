@@ -578,6 +578,19 @@ grep -q '^  devin \*' "$T/o" && ! grep -q '^  codex \*' "$T/o" && ! grep -q '^  
 PL --now > "$T/o2" 2>&1; grep '^devin' "$T/o2" | grep -q 'pw1'; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "授权只问装了的工人；工人表写出在哪几处" $?
 
+# 9f. 装了且授权就有工人标签；授权按名字 > 类型 > *，且“不许”优先（负向核对： cli=yes/ok 不统一或 * 盖过具体的不许都红）
+printf 'pa1 host fh\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
+hit() { grep '^pa1' "$T/o" | grep -q '工人:devin'; }
+printf 'devin * 先问\ndevin host 自动\n' > "$HOME/.config/factory/migrate"
+PCLI_DEVIN=yes PL --now > "$T/o" 2>&1; hit; a=$?
+printf 'devin * 自动\ndevin host 不许\n' > "$HOME/.config/factory/migrate"
+PL --now > "$T/o" 2>&1; hit && b=1 || b=0
+printf 'devin * 先问\ndevin host 先问\ndevin pa1 自动\n' > "$HOME/.config/factory/migrate"
+PL --now > "$T/o" 2>&1; hit; c=$?
+printf 'devin * 不许\ndevin pa1 自动\n' > "$HOME/.config/factory/migrate"
+PL --now > "$T/o" 2>&1; hit && d=1 || d=0
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; ok "装了且授权就有工人标签；名字 > 类型 > *，不许优先" $?
+
 # 9e. 缺工具人话：不写键值写法（负向核对：回到键=值写法就红）
 rm -rf "$HOME/.config/factory/probe"
 PNODE=no PNET=no PL --now > "$T/o" 2>&1
