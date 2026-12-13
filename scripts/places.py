@@ -345,7 +345,8 @@ def probe_place(place, fresh=False, now=time.time):
     name, typ, conn = place["name"], place["type"], place["conn"]
     nowt = now()
     if typ in ("batch", "ci"):
-        return {"state": "ok", "facts": {"type": typ}, "ts": nowt, "static_ts": nowt, "dynamic_ts": nowt, "static": {}, "dynamic": {}}
+        # 批处理和 ci 不是机器，不探测；不留探测时间，免得表里像刚探过。
+        return {"state": "ok", "facts": {"type": typ}, "ts": nowt, "static": {}, "dynamic": {}}
     cached = None if fresh else read_cache(name)
     static_fresh = dynamic_fresh = False
     if cached:
