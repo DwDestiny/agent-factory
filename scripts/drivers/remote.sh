@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# 远程打工机驱动。契约（fac run ↔ 七个动作）：
+# 输入只用环境变量：FAC_PLACE_CONN/FAC_HOST=ssh 名；FAC_JOB、FAC_ENGINE、FAC_ROLE、FAC_WORKTREE、FAC_BRIEF、FAC_OUT、FAC_TMO、FAC_BASE、FAC_PROJECT_ROOT、FAC_NOTE_DIR、FAC_ENGINE_SCRIPT。
+# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记和提交；destroy 清工作区。
+# 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。
+set -u
+act="${1:?动作}"; shift || :
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+H="${FAC_PLACE_CONN:-${FAC_HOST:?缺 FAC_PLACE_CONN}}"
+JOB="${FAC_JOB:?缺 FAC_JOB}"; ENG="${FAC_ENGINE:?缺 FAC_ENGINE}"; ROLE="${FAC_ROLE:-作者}"
+WT="${FAC_WORKTREE:?缺 FAC_WORKTREE}"; BRIEF="${FAC_BRIEF:?缺 FAC_BRIEF}"; OUT="${FAC_OUT:?缺 FAC_OUT}"
+TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
+BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
+SSHOPTS=(-n -o BatchMode=yes -o ConnectTimeout=6)
+q() { printf '%q' "$1"; }
+rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d) | bash"; }
+envlines() {
+  printf 'JOB=%q\nENG=%q\nROLE=%q\nTMO=%q\nBRANCH=%q\nRW=%q\nROUT=%q\nKIT=%q\n' "$JOB" "$ENG" "$ROLE" "$TMO" "$BRANCH" "$RW" "$ROUT" "$KIT"
+  printf 'FAC_WORKER_ROLE=%q\nFAC_DEVIN_MODEL=%q\nFAC_ZCODE_MODEL=%q\nFAC_ZCODE_MODE=%q\nFAC_PI_PROVIDER=%q\nFAC_PI_MODEL=%q\nFAC_AGY_MODEL=%q\nFAC_CODEX_MODEL=%q\n' \
+    "$ROLE" "${FAC_DEVIN_MODEL:-}" "${FAC_ZCODE_MODEL:-}" "${FAC_ZCODE_MODE:-}" "${FAC_PI_PROVIDER:-}" "${FAC_PI_MODEL:-}" "${FAC_AGY_MODEL:-}" "${FAC_CODEX_MODEL:-}"
+}
+case "$act" in
+probe)
+  rsh 'echo ok' ;;
+push)
+  BRANCH="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"
+  rsh "set -e
+mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
+[ -d $(q "$BARE") ] || git init -q --bare $(q "$BARE")" || exit 1
+  EP="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
+  [ -x "$EP" ] || { echo "没有工人启动脚本：$EP" >&2; exit 1; }
+  rsync -a "$EP" "$H:$KIT/engine" || exit 1
+  rsync -a "$HERE/remote-runner.sh" "$H:$KIT/runner" || exit 1
+  rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
+  [ -d "${FAC_NOTE_DIR:-}" ] && rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
+  rsync -a "$BRIEF" "$H:$ROUT/brief.run.md" || exit 1
+  refs=("HEAD:refs/heads/$BRANCH")
+  git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null && refs+=("refs/remotes/origin/$BASE:refs/heads/main")
+  git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1 ;;
+prepare)
+  rsh "export PATH=\"\$HOME/.local/bin:\$PATH\"; command -v $(q "$ENG") >/dev/null" || { echo "远程缺工人命令：$ENG" >&2; exit 1; } ;;
+start)
+  BRANCH="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"; envs="$(envlines)"
+  script=$(cat <<EOS
+set -e
+$envs
+out="\$HOME/\$ROUT"
+if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then echo running; exit 0; fi
+[ -f "\$out/rc" ] && { echo done; exit 0; }
+rm -f "\$out/rc" "\$out/push.rc" "\$out/driver.log" "\$out/worker.pid"
+rm -rf "\$HOME/\$RW"
+git clone -q "\$HOME/fac/$PROJECT.git" "\$HOME/\$RW" -b "\$BRANCH"
+mkdir -p "\$HOME/\$RW/_tmp/notes"
+ln -sfn "\$out/notes" "\$HOME/\$RW/_tmp/notes/\$JOB-\$ENG"
+cat > "\$out/run.env" <<'EOFENV'
+$envs
+EOFENV
+nohup bash "\$HOME/\$KIT/runner" "\$out" > "\$out/driver.log" 2>&1 < /dev/null &
+echo \$! > "\$out/worker.pid"
+echo started
+EOS
+)
+  rsh "$script" ;;
+poll)
+  script=$(cat <<EOS
+out="\$HOME/$ROUT"
+if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then echo running
+elif [ -f "\$out/rc" ]; then echo "done rc=\$(cat "\$out/rc")"
+elif [ -f "\$out/worker.pid" ]; then echo missing
+else echo missing; fi
+EOS
+)
+  rsh "$script" || exit 10 ;;
+pull)
+  mkdir -p "$OUT"
+  rsync -a "$H:$ROUT/o/" "$OUT/" 2>/dev/null || :
+  [ -d "${FAC_NOTE_DIR:-}" ] && rsync -a "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" 2>/dev/null || :
+  ssh "${SSHOPTS[@]}" "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
+  br="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"
+  if git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$br" 2>/dev/null; then
+    git -C "$WT" merge -q --ff-only FETCH_HEAD 2>/dev/null || { git -C "$WT" update-ref "refs/fac/$JOB" FETCH_HEAD 2>/dev/null; echo "取回的提交不能快进，留在 refs/fac/$JOB" >&2; }
+  fi ;;
+destroy)
+  rsh "rm -rf $(q "$RW"); rm -f $(q "$ROUT/worker.pid")" ;;
+run)   # 兼容旧本机接法：完整跑一遍，仍不写 rc/cost
+  "$0" push && "$0" prepare && "$0" start || exit $?
+  while :; do line=$("$0" poll) || exit $?; case "$line" in done\ rc=*) rc=${line#done rc=}; "$0" pull; exit "$rc";; missing) "$0" pull; exit 76;; esac; sleep "${FAC_DRIVER_POLL:-5}"; done ;;
+*) echo "用法：remote.sh probe|push|prepare|start|poll|pull|destroy|run" >&2; exit 2 ;;
+esac
