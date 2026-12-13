@@ -85,9 +85,9 @@ fac health                       主线、巡园、挂着的条件、在跑的�
 fac init | resources | cap       建目录 | 探资源 | 看余量
 fac wt <名字>                    从主线建工作树 _tmp/wt-<名字>
 fac next <角色> [--not <引擎>]   选哪家；角色：作者 审查 验收 设计 调研
-fac plan <活名> <引擎> <角色>    看放哪台机器
-fac go <引擎> <活名> <工作树> [秒] [角色]    按 plan 的决定派
-fac run <引擎> <活名> <工作树> [秒] [角色]   就在本机派（FAC_HOST= 指定远程）
+fac plan <活名> <引擎> <角色>    预演场所，不登记
+fac go <引擎> <活名> <工作树> [秒] [角色]    run 别名
+fac run <引擎> <活名> <工作树> [秒] [角色]   选场所并等结果（FAC_HOST=限定）
 fac cloud status|run|wait|free   云端位
 fac watch [没动静几分钟] [最多几分钟]   后台看门，有异常就退出提醒
 fac stage [步骤]                 开工前几步走到哪、还差什么

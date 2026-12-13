@@ -271,64 +271,36 @@ next)
   [ -n "$pick" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
   read -r a b g <<<"$pick"; echo "$g   （$role 派过 $a 次，总共 $b 次）" ;;
 fits|plan)
-  # 资源调度：先估这件活要多少（need），再盘手里有多少（have），再决定放哪（本机、远程打工机、云端位、排队）。
-  # need：任务书里写一行“资源：cpu=<核> mem=<GB>”就用它；没写按角色估，再用 cost.jsonl 里同角色同引擎的历史均值修正。
-  # have：本机按七成上限减去此刻实际占用（/proc/stat 一秒采样、MemAvailable）；远程机按 ~/.config/factory/hosts 登记逐台 ssh 探；云端看免费位空不空。
-  need() { local b="$FD/$2/brief.md" c m r
-    r=$(grep -oE '资源：[^。]*' "$b" 2>/dev/null | head -1)
-    c=$(echo "$r" | grep -oE 'cpu=[0-9.]+' | cut -d= -f2); m=$(echo "$r" | grep -oE 'mem=[0-9.]+' | cut -d= -f2)
-    if [ -z "$c" ]; then
-      case "$1" in 审查|验收|调研) c=0.5; m=1;; *) c=2; m=3;; esac
-      # 有 3 件以上同角色历史，就按实耗的两倍估（留余量），不超过上面的默认值
-      h=$(grep -F "\"role\":\"$1\"" "$FD/cost.jsonl" 2>/dev/null | tail -20 | awk -F'[:,]' '{cs="null";ws=0;for(i=1;i<=NF;i++){if($i~/"cpu_s"/)cs=$(i+1); if($i~/"wall_s"/)ws=$(i+1)} if(cs!="null"&&ws>60){s+=cs/ws;n++}} END{if(n>=3)printf "%.2f", s/n}')
-      [ -n "$h" ] && c=$(awk -v a="$c" -v b="$h" 'BEGIN{x=b*2; if(x<0.3)x=0.3; if(x>a)x=a; printf "%.1f", x}')
-    fi; echo "${c:-2} ${m:-3}"; }
-  freelocal() {
-    if [ -r /proc/stat ] && [ -r /proc/meminfo ]; then
-      local a b; a=$(awk '/^cpu /{print $2+$3+$4+$7+$8+$9, $5+$6}' /proc/stat); sleep 1; b=$(awk '/^cpu /{print $2+$3+$4+$7+$8+$9, $5+$6}' /proc/stat)
-      awk -v a="$a" -v b="$b" -v n="$(ncpu)" -v ma="$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -v mt="$(awk '/MemTotal/{print $2}' /proc/meminfo)" 'BEGIN{split(a,x," ");split(b,y," ");bu=y[1]-x[1];id=y[2]-x[2];used=n*bu/(bu+id+0.0001);
-        printf "%.1f %.1f", n*0.7-used, (ma-mt*0.3)/1048576}'
-    else
-      local n pct mt ma; n="$(ncpu)"; pct="$(top -l 2 -n 0 -s 1 2>/dev/null | awk '/CPU usage:/{u=$3+0+$5+0} END{printf "%.1f", u+0}')"
-      read -r mt ma <<<"$(mem_gb)"
-      awk -v n="$n" -v p="${pct:-0}" -v mt="$mt" -v ma="$ma" 'BEGIN{printf "%.1f %.1f", n*0.7 - n*p/100.0, ma - mt*0.3}'
-    fi; }
-  freehost() { timeout 15 ssh -n -o BatchMode=yes -o ConnectTimeout=6 "$1" 'n=$(nproc); l=$(cut -d" " -f1 /proc/loadavg); ma=$(awk "/MemAvailable/{print \$2}" /proc/meminfo); awk -v n=$n -v l=$l -v ma=$ma "BEGIN{printf \"%.1f %.1f\", n*0.85-l, ma/1048576-0.3}"' 2>/dev/null; }
-  ge() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>=b+0)}'; }
+  # 调度只有 placing.py 一处决定。fac plan 调同一个 place()，只是不登记；fits 是旧的资源查询，留着看单处够不够。
   if [ "$cmd" = fits ]; then
-    where="${1:-local}"; job="${2:?活名}"; read c m <<<"$(need "${3:-作者}" "$job")"
-    if [ "$where" = local ]; then read fc fm <<<"$(freelocal)"; else read fc fm <<<"$(freehost "$where")"; fi
-    if [ -n "$fc" ] && ge "$fc" "$c" && ge "$fm" "$m"; then echo "放得下：要 cpu $c 核、内存 ${m}G；$where 空出 cpu ${fc}、内存 ${fm}G"; exit 0
-    else echo "放不下：要 cpu $c 核、内存 ${m}G；$where 空出 cpu ${fc:-?}、内存 ${fm:-?}G"; exit 1; fi
+    where="${1:-local}"; job="${2:?活名}"; role="${3:-作者}"
+    python3 - "$HERE/placing.py" "$ROOT" "$job" "$role" "$FD/$job/brief.md" "$where" <<'PY'
+import sys
+sys.path.insert(0, __import__("os").path.dirname(sys.argv[1]))
+import placing
+script, root, job, role, brief, where = sys.argv[1:]
+only = "local" if where == "local" else where
+r = placing.place(root, job, "devin", role, brief, register=False, only=only, engine_present=False)
+ev = r["evaluations"][0] if r["evaluations"] else None
+req = r["requirements"]
+if ev and ev["ok"]:
+    print("放得下：要 cpu {} 核、内存 {}G；{} 空出 cpu {}、内存 {}G".format(req["cpu"], req["mem"], where, ev["free_cpu"], ev["free_mem"]))
+    sys.exit(0)
+why = "；".join((ev or {}).get("reasons") or ["没有这个场所"])
+print("放不下：要 cpu {} 核、内存 {}G；{} {}".format(req["cpu"], req["mem"], where, why))
+sys.exit(1)
+PY
+    exit $?
   fi
-  job="${1:?活名}"; eng="${2:?引擎}"; role="${3:-作者}"; read c m <<<"$(need "$role" "$job")"
-  echo "这件活：${job}（${eng}，${role}）要 cpu $c 核、内存 ${m}G"
-  read fc fm <<<"$(freelocal)"; echo "本机：空出 cpu $fc 核、内存 ${fm}G"
-  best=""; ge "$fc" "$c" && ge "$fm" "$m" && best=local
-  HF="$CFG/hosts"
-  if [ "${FAC_LOCAL_RUN:-}" != on ] && [ -f "$HF" ] && [ -f "$CFG/ext/remote.sh" ]; then while read -r hn hengs; do case "$hn" in ''|\#*) continue;; esac
-      case ",$hengs," in *",$eng,"*) ;; *) echo "远程 ${hn}：没装 $eng"; continue;; esac
-      read hc hm <<<"$(freehost "$hn")"; [ -z "$hc" ] && { echo "远程 ${hn}：连不上"; continue; }
-      echo "远程 ${hn}：空出 cpu $hc 核、内存 ${hm}G"
-      if ge "$hc" "$c" && ge "$hm" "$m" && [ -z "$best" ]; then best="host:$hn"; fi
-    done < <(grep -v '^#' "$HF"); fi
-  cl=""; SL="$CFG/cloud-slots"; LK="${XDG_RUNTIME_DIR:-/tmp}/factory-cloud"
-  [ "${FAC_LOCAL_RUN:-}" != on ] && [ "$eng" = "${FAC_CLOUD_ENGINE:-devin}" ] && [ "${FAC_CLOUD:-on}" != off ] && [ -f "$SL" ] && [ -f "$CFG/ext/cloud.sh" ] && while read -r n sid; do [ -e "$LK/$n.busy" ] || { cl=$n; break; }; done < <(grep -v '^#' "$SL")
-  [ "${FAC_LOCAL_RUN:-}" != on ] && [ -f "$CFG/ext/cloud.sh" ] && { if [ -n "$cl" ]; then echo "云端位：位 $cl 空闲"; else echo "云端位：都在用"; fi; }
-  # 取舍：重活（要 2 核以上）先上云端位（不占自己机器）；轻活就近放本机或远程；都放不下就排队，等资源回来再估。
-  if [ -n "$cl" ] && { ge "$c" 2 || [ "$role" = 作者 ]; }; then echo "决定：cloud:$cl"
-  elif [ -n "$best" ]; then echo "决定：$best"
-  elif [ -n "$cl" ]; then echo "决定：cloud:$cl"
-  else echo "决定：排队（各处都放不下，30 秒后重估）"; fi ;;
+  job="${1:?活名}"; eng="${2:?引擎}"; role="${3:-作者}"
+  pa=(plan --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$FD/$job/brief.md")
+  engine "$eng" >/dev/null 2>&1 || pa+=(--no-engine)
+  [ -n "${FAC_HOST:-}" ] && pa+=(--only "$FAC_HOST")
+  [ "${FAC_LOCAL_RUN:-}" = on ] && pa+=(--local-only)
+  python3 "$HERE/placing.py" "${pa[@]}" ;;
 go)
-  # 按 fac plan 的决定派出去：云端走 fac cloud run（发出即返回，之后 fac cloud wait），本机和远程走 fac run；排队就等到有地方。
-  eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
-  while :; do d=$("$0" plan "$job" "$eng" "$role" | tee /dev/stderr | sed -n 's/^决定：//p'); case "$d" in 排队*) sleep 30;; *) break;; esac; done
-  case "$d" in
-    cloud:*) br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; git -C "$wt" push -q -f origin "HEAD:$br"; FAC_CLOUD_SLOT="${d#cloud:}" FAC_CLOUD_BASE="$br" exec "$0" cloud run "$job" ;;
-    host:*) FAC_HOST="${d#host:}" exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role" ;;
-    *) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role" ;;
-  esac ;;
+  # 兼容旧写法：只当别名，决定全部交给 fac run 里的同一个 place() 循环
+  exec "$0" run "$@" ;;
 run)
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
   case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
@@ -350,24 +322,68 @@ run)
   out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"; git -C "$wt" rev-parse HEAD > "$FD/$job/head"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" > "$rf"
   # 在这台机器上登记一下，fac update 看到有活在跑就不换版本（没有 systemd 的机器也管用）
-  rg_="$CFG/running/$$"; mkdir -p "$CFG/running" && : > "$rg_"; trap 'rm -f "$rf" "$rg_"' EXIT
-  if [ "${FAC_LOCAL_RUN:-}" != on ] && [ -n "${FAC_HOST:-}" ]; then
-    # 远程打工机是可选的：~/.config/factory/ext/remote.sh 把活送过去、干完取回来，把退出码放进 rc
-    [ -f "$CFG/ext/remote.sh" ] || die "没配远程打工机（$CFG/ext/remote.sh）"; rc=1; . "$CFG/ext/remote.sh"
-  else
-  # 本机准入：不按件数卡，按这件活要的资源和本机此刻空出来的资源比（见 fac plan）。放不下就等，每 30 秒重估一次。
-  waited=0
-  while [ -z "${FAC_NO_QUEUE:-}" ] && ! "$0" fits local "$job" "$role" >/dev/null 2>&1; do
-    [ $waited -eq 0 ] && "$0" fits local "$job" "$role" >&2
-    waited=$((waited+30)); sleep 30
-  done
+  # 占用登记选在这个 fac 进程名下。placing.py 只负责排队、过滤、排序、登记；登记完它就退出，租约仍归启动工人的本进程。
+  rg_="$CFG/running/$$"; mkdir -p "$CFG/running" && : > "$rg_"
+  lease_file=""; sp=""
+  release_lease() { [ -z "$lease_file" ] || python3 "$HERE/placing.py" release --path "$lease_file" --pid "$$" >/dev/null 2>&1 || :; }
+  run_cleanup() { [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; release_lease; }
+  trap run_cleanup EXIT
+
+  only=""; [ -n "${FAC_HOST:-}" ] && only="${FAC_HOST}"
+  pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$")
+  [ -n "$only" ] && pl_args+=(--only "$only")
+  [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)
+  if ! python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; then
+    prc=$?; cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; exit "$prc"
+  fi
+  mapfile -t pv < <(python3 - "$out/placement.json" <<'PY'
+import json,sys
+s=json.load(open(sys.argv[1],encoding="utf-8"))["selected"]
+for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0)):
+    print(x or "")
+PY
+)
+  place_name="${pv[0]:-}"; place_type="${pv[1]:-}"; place_conn="${pv[2]:-}"; host_label="${pv[3]:-}"; lease_file="${pv[4]:-}"; queued_s="${pv[5]:-0}"
+  printf '场所：%s（%s）\n' "$place_name" "$place_type" > "$out/placement.txt"
+  t0=$(date +%s); waited="${queued_s:-0}"; rc=1
+  cost_lines() { [ -f "$FD/cost.jsonl" ] && grep -c '^' "$FD/cost.jsonl" || echo 0; }
+  append_cost() { printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; }
+  fac_stage=""; FAC_STAGE=""
+  case "$place_type" in
+  host|shared|devin-box)
+    # 远程打工机沿用现有 remote.sh 内部；选哪里、登记、释放已经由 place() 和占用账管。主体补写 rc/cost，兼容只给退出码的旧驱动。
+    [ -f "$CFG/ext/remote.sh" ] || die "没配远程打工机（$CFG/ext/remote.sh）"
+    export FAC_HOST="$place_conn" FAC_PLACE="$place_name"
+    c0="$(cost_lines)"; rm -f "$out/rc"
+    rc=1; . "$CFG/ext/remote.sh"
+    [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
+    [ "$(cost_lines)" != "$c0" ] || append_cost
+    ;;
+  devin-agent)
+    # 云端位沿用现有 cloud.sh 内部：run 发出、wait 等回。对主管来说 fac run 仍阻塞到结果，退出码和记账由主体收口。
+    [ -f "$CFG/ext/cloud.sh" ] || die "没配云端工人（$CFG/ext/cloud.sh）"
+    br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"
+    git -C "$wt" push -q -f origin "HEAD:$br" || { rc=2; echo "云端派工前推送失败" >> "$out/placement.txt"; }
+    if [ "$rc" != 2 ]; then
+      cloud_ext() { ( set -- "$@"; . "$CFG/ext/cloud.sh" ); }
+      c0="$(cost_lines)"; rm -f "$out/rc"
+      FAC_CLOUD_SLOT="$place_conn" FAC_CLOUD_BASE="$br" FAC_JOB="$job" FAC_OUT="$out" FAC_BRIEF="$full" FAC_TMO="$tmo" cloud_ext run "$job"
+      rc=$?
+      if [ "$rc" = 0 ]; then
+        FAC_CLOUD_SLOT="$place_conn" FAC_CLOUD_BASE="$br" FAC_JOB="$job" FAC_OUT="$out" FAC_BRIEF="$full" FAC_TMO="$tmo" cloud_ext wait "$job"
+        rc=$?
+      fi
+      [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
+      [ "$(cost_lines)" != "$c0" ] || append_cost
+    fi
+    ;;
+  local)
+  # 本机也是同一套场所：place() 已登记，下面只启动。systemd 有就进资源组，没有就照跑。
   unit="fac-$(echo "$job" | tr -c 'A-Za-z0-9_-' '-')-$$"
   export FAC_WORKER_ROLE="$role"
   w=("$ep" "$wt" "$full" "$out" "$tmo"); rm -f "$out/rc"
-  t0=$(date +%s)
   # 隔一会儿记一次工人走到哪，被掐断后才说得出它最后什么时候动过手
   ( while sleep "${FAC_STEP_POLL:-30}"; do kill -0 $$ || break; s="$(steps $$ "$out")" && [ -n "$s" ] && echo "$s" > "$out/steps"; done ) </dev/null >/dev/null 2>&1 & sp=$!
-  trap 'kill $sp 2>/dev/null; rm -f "$rf" "$rg_"' EXIT
   if systemd-run --user --scope --quiet -- true 2>/dev/null; then
   # 工人关进一个资源组：合起来最多用七成 CPU 和内存
   sl="${FAC_SLICE:-factory.slice}"
@@ -383,9 +399,22 @@ run)
   else   # 没有 systemd 用户会话（多半是容器）：照跑，只是没有资源上限
     nice -n 10 "${w[@]}"; rc=$?
   fi
-  kill $sp 2>/dev/null; wait "$sp" 2>/dev/null; [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
-  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"local","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" $waited $rc "$VER" >> "$FD/cost.jsonl"
-  fi
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; sp=""; [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
+  append_cost
+  ;;
+  *) die "这类场所还没接驱动：$place_type" ;;
+  esac
+  stage="${fac_stage:-${FAC_STAGE:-}}"
+  case "$stage:$rc" in
+  push:*[1-9]*|prepare:*[1-9]*|start:*[1-9]*)
+    tryn=${FAC_RETRY:-0}
+    if [ "$tryn" -lt 2 ] && [ -z "${FAC_HOST:-}" ]; then
+      echo "$stage 失败（rc=${rc}）：释放登记，这处对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
+      python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
+      release_lease; lease_file=""; rm -f "$rf" "$rg_"
+      FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
+    fi ;;
+  esac
   if [ "${FAC_LOCAL_RUN:-}" != on ] && git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
   # 按字节取末尾可能截断首个中文字，让读取报告的客户端解码失败。
   report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")'; }

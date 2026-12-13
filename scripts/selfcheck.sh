@@ -3,6 +3,8 @@
 # 改了 skill 里任何文件都跑一遍：fac selfcheck
 set -u
 H="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; bad=0; n=0
+# nvm 装好的 node 不一定在 PATH（非交互 shell 不读 ~/.bashrc）；安装测试要跑真 install.mjs，补一串通用 nvm 路径
+if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
 ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; fi; }
 has() { grep -q -- "$2" <<<"$1"; }
 touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
@@ -50,6 +52,8 @@ cat > "$T/bin/systemd-run" <<'E'
 while [ "$1" != -- ]; do shift; done; shift; exec "$@"
 E
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"
+# 调度会探本机网络；自检全程不联网，先放一进去就失败的 curl。场所盘点段落用 PB/curl 覆盖它
+printf '#!/bin/sh\nprintf 000; exit 7\n' > "$T/bin/curl"
 cat > "$T/bin/gh" <<'E'
 #!/usr/bin/env bash
 case "$*" in "run list -b main"*) echo "$FAKE_MAIN abc1234";; *) echo 0;; esac
@@ -161,8 +165,17 @@ bash "$F" run 没这家 j1 "$X" 60 > "$T/o" 2>&1; has "$(cat "$T/o")" 没有这�
 mkdir -p "$T/keep"; bads=""; for j in ../../keep ../x .x; do bash "$F" run engb "$j" "$X" 60 > "$T/o" 2>&1 && bads+="$j "; has "$(cat "$T/o")" 活名不对 || bads+="$j "; done; for c in "accept ../x enga $X" "go engb ../x $X" "fits local ../x" "plan ../x engb" "ready ../x" "receipt $X ../x" "cloud run ../x"; do bash "$F" $c > "$T/o" 2>&1 && bads+="[$c] "; has "$(cat "$T/o")" 活名不对 || bads+="[$c] "; done
 bash "$F" plan 中文-活_1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" 活名不对 && bads+=正常名被拦; [ -z "$bads" ] && [ -d "$T/keep" ]; ok "活名带 / 或 .. 会报错，不会删到别处 $bads" $?
 # 探远程机的 ssh 不能吃掉 hosts 后面的行（替身没带 -n 就读光标准输入，和真 ssh 一样）
-CF="$HOME/.config/factory"; mkdir -p "$CF/ext" "$T/sbin"; printf '#!/bin/sh\ncase " $* " in *" -n "*) ;; *) cat >/dev/null;; esac\necho "1.0 2.0"\n' > "$T/sbin/ssh"; chmod +x "$T/sbin/ssh"; printf 'fh engb\nfh2 engb\n' > "$CF/hosts"; : > "$CF/ext/remote.sh"
-PATH="$T/sbin:$PATH" bash "$F" plan j1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" '远程 fh2：空出'; ok "登记了几台远程就探几台" $?; rm -f "$CF/hosts" "$CF/ext/remote.sh"
+CF="$HOME/.config/factory"; mkdir -p "$CF/ext" "$T/sbin"; cat > "$T/sbin/ssh" <<'E'
+#!/usr/bin/env bash
+nf=0; last=""; for a in "$@"; do [ "$a" = "-n" ] && nf=1; last="$a"; done
+tgt="${@:(-2):1}"; echo "$tgt nf=$nf" >> "$SSH_MINI_LOG"
+[ "$nf" = 0 ] && cat >/dev/null 2>&1 || true
+printf 'FACPROBE1 os=linux arch=x86_64 cpu=4 memtot=8 memfree=8 loadfree=4 steal=0 yieldfree=ok diskfree=40 net=ok node=ok java=ok python3=ok docker=no chrome=no cli.engb=yes cli.devin=no cli.zcode=no cli.agy=no cli.codex=no cli.pi=no\n'
+E
+chmod +x "$T/sbin/ssh"; printf 'fh engb
+fh2 engb
+' > "$CF/hosts"; : > "$CF/ext/remote.sh"; export SSH_MINI_LOG="$T/sshmini-log"; : > "$SSH_MINI_LOG"
+PATH="$T/sbin:$PATH" bash "$F" plan j1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" '远程 fh2：' && ! grep '^远程 fh2' "$T/o" | grep -q '连不上' && [ "$(wc -l < "$SSH_MINI_LOG")" -ge 2 ] && ! grep -q 'nf=0' "$SSH_MINI_LOG"; ok "登记了几台远程就探几台" $?; rm -f "$CF/hosts" "$CF/ext/remote.sh"
 land() { bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
 land; has "$(cat "$T/o")" 没有验收回执; ok "没验收不合" $?
 mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/a1/brief.md
@@ -367,7 +380,7 @@ b64=$(printf '%s\n' "$cmd" | sed -n 's/^(echo \([^ ]*\).*/\1/p')
 [ -n "$b64" ] || exit 11
 R=$(mktemp -d); trap 'rm -rf "$R"' EXIT
 printf '%s' "$b64" | base64 -d > "$R/script" 2>/dev/null || exit 12
-mkdir -p "$R/bin" "$R/proc" "$R/home"
+mkdir -p "$R/bin" "$R/proc" "$R/home/.local/bin"
 memtot="${PMEMTOT:-16}"; memfree="${PMEMFREE:-8}"
 printf 'MemTotal:       %s kB\nMemAvailable:   %s kB\n' "$((memtot*1048576))" "$((memfree*1048576))" > "$R/meminfo"
 case "${POS:-linux}" in macos|Darwin) : ;; *)
@@ -424,9 +437,14 @@ s="${CURL_SLEEP:-0}"
 case "${PNET:-ok}" in ok) printf 200; exit 0;; *) printf 000; exit 7;; esac
 F
 mk() { case "$2" in ok|yes) printf '#!/bin/sh\nexit 0\n' > "$R/bin/$1"; chmod +x "$R/bin/$1";; esac; }
-mk node "${PNODE:-ok}"; mk java "${PJAVA:-ok}"; mk python3 "${PPYTHON3:-ok}"; mk docker "${PDOCKER:-no}"
+mkhome() { case "$2" in ok|yes) printf '#!/bin/sh\nexit 0\n' > "$R/home/.local/bin/$1"; chmod +x "$R/home/.local/bin/$1";; esac; }
+mk node "${PNODE:-ok}"; mk java "${PJAVA:-ok}"; mk python3 "${PPYTHON3:-ok}"
+case "${PDOCKER:-no}" in
+ok) printf '#!/bin/sh\nexit 0\n' > "$R/bin/docker"; chmod +x "$R/bin/docker";;
+version-only) printf '#!/bin/sh\ncase "$1" in --version|-version|version) exit 0;; info) exit 1;; esac\nexit 0\n' > "$R/bin/docker"; chmod +x "$R/bin/docker";;
+esac
 mk npm no; mk pnpm no; mk mvn no; mk uv no; mk bwrap no; mk sandbox-exec no
-mk claude "${PCLAUDE:-no}"; mk devin "${PCLI_DEVIN:-no}"; mk zcode "${PCLI_ZCODE:-no}"; mk agy "${PCLI_AGY:-no}"; mk codex "${PCLI_CODEX:-no}"; mk pi "${PCLI_PI:-no}"
+mk claude "${PCLAUDE:-no}"; mkhome devin "${PCLI_DEVIN:-no}"; mkhome zcode "${PCLI_ZCODE:-no}"; mkhome agy "${PCLI_AGY:-no}"; mkhome codex "${PCLI_CODEX:-no}"; mkhome pi "${PCLI_PI:-no}"
 case "${PCHROME:-no}" in ok) mk chrome ok;; google|google-chrome) mk google-chrome ok;; chromium) mk chromium ok;; esac
 cat > "$R/bin/pgrep" <<'F'
 #!/bin/sh
@@ -473,6 +491,8 @@ E
 cat > "$PB/curl" <<'E'
 #!/bin/sh
 echo curl >> "$CURL_LOG"
+s="${CURL_SLEEP:-0}"
+[ "$s" = 0 ] || sleep "$s"
 case "${PNET:-ok}" in ok) printf 200; exit 0;; *) printf 000; exit 7;; esac
 E
 cat > "$PB/devin" <<'E'
@@ -559,13 +579,35 @@ grep '^pcache' "$T/o" | grep -q '4/16G' && grep '^pcache' "$T/o" | grep -q '空�
 mkprobe 'pt1 host fh'; rm -rf "$HOME/.config/factory/probe"
 PNODE=no PNET=no PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q '构建:node'; grep '^pt1' "$T/o" | grep -q 'node'; ok "缺工具时不能接一列写出差什么" $?
 
-# 5b. 被墙机器不能误判连不上：假 ssh 握手睡 0.9 秒、三个网址各卡 2.3 秒（负向核对：网址串行探或总超时太短就红）
+# 5b. 被墙机器不能误判连不上：假 ssh 握手睡 5 秒、三个网址各卡 3 秒（负向核对：网址串行探共 9 秒会顶破总超时，这条红）
 mkprobe 'pslow host fh'
-SSH_DELAY=0.9 CURL_SLEEP=2.3 PNET=no PNODE=no PJAVA=no PL --now > "$T/o" 2>&1
+SSH_DELAY=5 CURL_SLEEP=3 PNET=no PNODE=no PJAVA=no PL --now > "$T/o" 2>&1
 grep '^pslow' "$T/o" | grep -q '出不了网' && ! grep '^pslow' "$T/o" | grep -q '连不上'; ok "被墙时超时留足：显示出不了网，不误判连不上" $?
+
+# 5c. 本机三个网址并行探：0.7 秒一个，串行会超过 1.6 秒（负向核对：改回串行这条红）
+: > "$CURL_LOG"
+start=$(date +%s)
+CURL_SLEEP=0.7 PNET=ok PATH="$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; sys.exit(0 if places.net_probe()=="ok" else 1)'
+elapsed=$(( $(date +%s) - start ))
+[ "$elapsed" -lt 2 ] && [ "$(wc -l < "$CURL_LOG")" -ge 1 ]; ok "本机三个网址并行探，不串行等" $?
 
 # 6. 远程有 claude 报要核对
 mkprobe 'pt1 host fh'; PCLAUDE=yes PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q 要核对; ok "远程有 claude 报要核对" $?
+
+# 5d. 工人 CLI 装在 ~/.local/bin 也探得到；探测脚本删掉补 PATH 那行就探不到（负向核对）
+cmd=$(python3 - "$H" <<'PY'
+import base64,sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import places
+line='export PATH="$HOME/.local/bin:$HOME"/fac/tools/*/bin:"$PATH"\n'
+script=places.PROBE_SH.replace(line,"")
+b64=base64.b64encode(script.encode()).decode()
+print(f"(echo {b64} | base64 -d 2>/dev/null || echo {b64} | base64 -D) | sh")
+PY
+)
+PCLI_DEVIN=yes "$PB/fake-remote" "$cmd" > "$T/probeout" 2>/dev/null || :
+python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; f=places.parse_probe(open(sys.argv[1]).read()); sys.exit(0 if f and f.get("cli.devin")=="no" else 1)' "$T/probeout"; a=$?
+[ "$a" = 0 ]; ok "探测脚本补 ~/.local/bin，删掉这行就探不到工人 CLI" $?
 
 # 6b. macOS 远程用 sysctl/vm_stat 取内存：假 uname/sysctl + 藏起 /proc（负向核对：还读 /proc/meminfo 时 memfree=0，这条红）
 mkprobe 'pmac host fh'
@@ -619,12 +661,38 @@ printf 'devin * 先问  # 问过小李\n' > "$HOME/.config/factory/migrate"; pri
 PL --grant 'devin * 自动' >/dev/null 2>&1 && PL --grant code-to-colab=yes >/dev/null 2>&1
 grep -qx 'devin \* 自动  # 问过小李' "$HOME/.config/factory/migrate" && grep -qx 'code-to-colab=yes  # 先不放' "$HOME/.config/factory/policy"; a=$?
 PL --grant 'codex host auto' >/dev/null 2>&1; b=$?
-PL --grant bogus=yes >/dev/null 2>&1; c=$?
-! grep -q 'codex host auto' "$HOME/.config/factory/migrate" && ! grep -q '^bogus=' "$HOME/.config/factory/policy" && [ "$a" = 0 ] && [ "$b" -ne 0 ] && [ "$c" -ne 0 ]; ok "--grant 校验工人决定和 policy 键值，替换保留行尾注释" $?
+PL --grant bogus=yes >"$T/granterr" 2>&1; c=$?
+! grep -q 'codex host auto' "$HOME/.config/factory/migrate" && ! grep -q '^bogus=' "$HOME/.config/factory/policy" && [ "$a" = 0 ] && [ "$b" -ne 0 ] && [ "$c" -ne 0 ] && grep -q 'yes/no' "$T/granterr" && grep -q '自动/先问/不许' "$T/granterr"; ok "--grant 校验工人决定和 policy 键值，报错说清认哪些值" $?
 
 # 9a. devin-box 走 script+devin ssh：输出带 NUL 和 \\r 也解析对（负向核对：不洗 pty 输出或不走 devin ssh 就红）
 printf 'dv1 devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
 PL --now > "$T/o" 2>&1; grep '^dv1' "$T/o" | grep -q '构建:docker'; ok "devin-box 经 script+devin ssh 探到，NUL 和 \\r 洗掉" $?
+
+# 9a1. docker 用 docker info 探：只有 --version 能跑不算（负向核对：改回 --version，version-only 这台会假绿）
+mkprobe 'pdock host fh'
+PDOCKER=ok PL --now > "$T/o" 2>&1; grep '^pdock' "$T/o" | grep -q '构建:docker '; a=$?
+PDOCKER=version-only PL --fresh --now > "$T/o" 2>&1; grep '^pdock' "$T/o" | grep -q '构建:docker ' && b=1 || b=0
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "docker info 通了才算有 Docker" $?
+
+# 9a1b. 云端位缓存键带会话号：同名位换会话不接着用旧缓存；写缓存先临时文件再换名
+printf 'dvkey devin-box devin-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
+PL --now >/dev/null 2>&1
+printf 'dvkey devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$HOME/.config/factory/places"
+PL --fresh --now >/dev/null 2>&1
+ls "$HOME/.config/factory/probe/dvkey__devin-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" >/dev/null 2>&1 && ls "$HOME/.config/factory/probe/dvkey__devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" >/dev/null 2>&1; a=$?
+python3 - "$H" <<'PY'
+import os,sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+src=open(os.path.join(sys.path[0],"places.py"),encoding="utf-8").read()
+sys.exit(0 if "os.replace(tmp, path)" in src and ".tmp-" in src else 1)
+PY
+b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "云端位缓存键带会话号，缓存先写临时文件再换名" $?
+
+# 9a1c. devin-agent 是逻辑位，不按 ssh 名探（负向核对：走 ssh 会调替身或判连不上，红）
+printf 'da1 devin-agent no-ssh-needed\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; before=$(wc -l < "$SSH_LOG" 2>/dev/null || echo 0)
+PL --now > "$T/o" 2>&1
+! tail -n +$((before+1)) "$SSH_LOG" 2>/dev/null | grep -q 'no-ssh-needed' && ! grep '^da1' "$T/o" | grep -q '连不上'; ok "devin-agent 不按 ssh 名探" $?
 
 # 9a2. devin-box 探不到也进冷却：坏会话第二次不再调 devin（负向核对：parse 出 None 只靠兜底接住、不写缓存就红）
 printf 'dvx devin-box bad-session\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$DEVIN_LOG"
@@ -646,14 +714,22 @@ PCLAUDE=yes PL --now > "$T/o" 2>&1
 grep '^本机' "$T/o" | grep -q 要核对 && a=1 || a=0; grep '^pc1' "$T/o" | grep -q 要核对 && b=0 || b=1
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "本机有 claude 不报，非本机才报要核对" $?
 
-# 9c. 表格按显示宽度对齐：列不粘、长名截断（负向核对：去掉宽度对齐或截断就红）
+# 9c. 表格按显示宽度对齐：列不粘、同列起点相同、长名截断（负向核对：少补两格或去掉截断就红）
 printf 'verylongname-fh-fh host fh\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
 PCLAUDE=yes PL --now > "$T/o" 2>&1
 ! grep -qE '[a-zA-Z]要核对' "$T/o" && grep -q '…' "$T/o" && python3 -c '
 import sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
 rows = [l for l in lines if l.startswith(("\u672c\u673a", "verylongname", "\u540d\u5b57"))]
-sys.exit(0 if len(rows) >= 2 else 1)' "$T/o"; ok "表格列不粘在一起、长名截断加省略号" $?
+pos = []
+def dw(text):
+    import unicodedata
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+for line in rows:
+    hits = [line.find(" " + t + "  ") + 1 for t in ("local", "host")]
+    hits = [x for x in hits if x > 0]
+    pos.extend(dw(line[:x]) for x in hits[:1])
+sys.exit(0 if len(rows) >= 2 and len(set(pos)) == 1 else 1)' "$T/o"; ok "表格列不粘、同列起点相同、长名截断加省略号" $?
 
 # 9d. 授权只问装了的工人；工人表写出在哪几处（负向核对：不筛就列出 codex/pi，红）
 printf 'pw1 host fh\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; rm -f "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
@@ -684,6 +760,126 @@ grep '^pw1' "$T/o" | grep -q 'Node 不能跑' && grep '^pw1' "$T/o" | grep -q '�
 printf 'pb batch colab\npci ci x\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
 PL --now > "$T/o" 2>&1
 grep '^pb' "$T/o" | grep -q '只收一次性命令' && ! grep '^pb' "$T/o" | grep -qE 'Node 不能跑|没探到' && ! grep '^pci' "$T/o" | grep -qE 'Node 不能跑|没探到' && ! grep -E '^pb|^pci' "$T/o" | grep -qE '[0-9]{2}:[0-9]{2}/[0-9]{2}:[0-9]{2}'; ok "batch、ci 行不报机器工具的差因，也不装成探测过" $?
+
+echo "== 调度（占用账、唯一循环、排队票；假场所不连真机器）"
+CF="$HOME/.config/factory"; mkdir -p "$CF/ext"
+
+# 10. 占用登记只有 lease_name() 一个出处：登记能按同一函数查到，释放后目录空；内存预留只在 free_after_leases() 扣 120 秒
+rm -rf "$CF/leases"
+python3 - "$H" <<'PY'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+pid=os.getpid(); start=placing.process_start(pid); now=time.time()
+row={"kind":"worker","cpu":1,"mem":3,"pid":pid,"proc_start":start,"ts":now,"remote_pid":"","job":"lj","engine":"zcode","role":"审查","project":"lp","place":"本机","place_type":"local","conn":"","group":""}
+with placing.lease_lock():
+    path=placing.write_lease(row)
+assert os.path.basename(path)==placing.lease_name("本机","lp","lj","zcode")
+assert placing.find_lease("本机","lp","lj","zcode")
+free1=placing.free_after_leases({"cpu":"4","memtot":"8","memfree":"8","loadfree":"4"},[row],now+1)
+free2=placing.free_after_leases({"cpu":"4","memtot":"8","memfree":"8","loadfree":"4"},[row],now+121)
+assert free1==(3.0,5.0),free1
+assert free2==(3.0,8.0),free2   # CPU 仍按预留算；内存起来后以实测为准，不重复扣
+assert placing.release_lease(path,pid)
+left=[x for x in os.listdir(placing.leases_dir()) if x not in (".lock","queue")]
+assert not left,left
+# 过期回收：进程号对但启动时间不对，也当不在；对上了就保留
+row["ts"]=time.time()
+with placing.lease_lock(): path=placing.write_lease(row)
+placing.reap_leases([],{})
+assert os.path.exists(path)
+row["proc_start"]="不对"
+with placing.lease_lock():
+    os.unlink(path); path=placing.write_lease(row)
+placing.reap_leases([],{})
+assert not os.path.exists(path)
+PY
+ok "lease_name 唯一出处；内存预留 120 秒不重复扣；过期按进程号加启动时间回收" $?
+
+# 11. 造一个调度专用项目：角色用审查，不碰目标/方案闸；zcode 是替身工人
+SP="$T/schedproj"; git init -q --bare "$T/sp.git"; git clone -q "$T/sp.git" "$SP" 2>/dev/null; cd "$SP" || exit 2
+echo a > a; echo _tmp/ > .gitignore; echo .factory/ >> .gitignore; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"
+mkdir -p .factory _tmp/factory/sq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md
+printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+
+# 12. 缺工具链的远程机不中标：项目有 package.json，假场所没有 node，fac plan 写明“差 构建:node”（负向核对：硬过滤第 2 条去掉就红）
+echo '{"name":"x"}' > package.json
+PNODE=no PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan sq1 zcode 审查 > "$T/o" 2>&1
+grep '^远程 fh' "$T/o" | grep -q '差 构建:node'; ok "缺 node 的远程机不中标，plan 写“差 构建:node”" $?
+rm package.json
+
+# 13. 旧远程驱动只给退出码：out/rc 在、cost.jsonl 恰好一行、host 是这个场所；租约释放（负向核对：主体不补写就红）
+printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/cost.jsonl
+DRIVER_RC=7 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode sq1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+outd="_tmp/factory/sq1/out-zcode"; [ "$a" = 7 ] && [ "$(cat "$outd/rc" 2>/dev/null)" = 7 ] && [ "$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null)" = 1 ] && grep -q '"host":"fh"' _tmp/factory/cost.jsonl && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; ok "只返回退出码的旧驱动也由主体落 rc/cost，host 对，租约释放" $?
+
+# 14. 同时起 5 个 fac run，假场所只够 1 件：任一时刻恰好 1 件落在它上面（负向核对：登记不放在同一把锁里会超过 1，红）
+printf 'sleep 8; rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; : > "$T/driver-start"
+pids=""; for i in 1 2 3 4 5; do mkdir -p "_tmp/factory/cq$i"; printf '# 任务\n资源：cpu=1 mem=1。\n' > "_tmp/factory/cq$i/brief.md"; env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PLOAD1=0 PMEMTOT=2 PMEMFREE=2 PCLI_ZCODE=yes DRIVER_SLEEP=8 FAC_HOST=fh bash "$F" run zcode "cq$i" "$SP" 60 审查 > "$T/cq$i" 2>&1 & pids+="$! "; done
+got=0; for i in 1 2 3 4 5 6 7 8 9 10; do cnt=$(find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | wc -l | tr -d ' '); [ "$cnt" = 1 ] && { got=1; break; }; sleep 1; done
+cnt=$(find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | wc -l | tr -d ' ')
+kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :
+[ "$got" = 1 ] && [ "$cnt" = 1 ]; ok "5 个并发 fac run 抢一处只够 1 件的场所：锁里登记，恰好 1 件落上去" $?
+printf 'rc=0\n' > "$CF/ext/remote.sh"
+
+# 15. PATH 里没有 flock 也一样：python3 fcntl 兜底，5 个并发登记仍只有 1 条（负向核对：只认 flock 命令，这条红）
+python3 - "$H" "$CF" "$SP" "$SP/_tmp/factory/sq1/brief.md" <<'PY'
+import json,os,subprocess,sys,tempfile,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+cf=sys.argv[2]
+for root,ds,fs in os.walk(os.path.join(cf,"leases"),topdown=False):
+    for f in fs:
+        if f!=".lock": os.unlink(os.path.join(root,f))
+now=time.time(); facts={"type":"host","cpu":"1","memtot":"2","memfree":"2","loadfree":"1","steal":"0","yieldfree":"ok","net":"ok","os":"linux","cli.zcode":"yes"}
+os.makedirs(os.path.join(cf,"probe"),exist_ok=True)
+json.dump({"state":"ok","ts":now,"type":"host","facts":facts,"static":facts,"dynamic":facts,"static_ts":now,"dynamic_ts":now},open(os.path.join(cf,"probe","fh"),"w"))
+code="""import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; r=placing.place(sys.argv[2],"cj","zcode","审查",sys.argv[3],register=True,only="fh"); sys.exit(0 if r.get("selected") else 1)"""
+env=dict(os.environ); empty=tempfile.mkdtemp(); env["PATH"]=empty
+ps=[subprocess.Popen([sys.executable,"-c",code,sys.argv[1],sys.argv[3],sys.argv[4]],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) for _ in range(5)]
+for x in ps: x.wait()
+left=[x for x in os.listdir(os.path.join(cf,"leases")) if x not in (".lock","queue")]
+sys.exit(0 if len(left)==1 else 1)
+PY
+ok "PATH 里没有 flock，python3 fcntl 兜底也只剩 1 件登记" $?
+
+# 16. 排队只有一个主人：开始云端位满， ticket 只排一处；位空出来后同一循环重估并落到云端（负向核对：go/run 两处各等就回不到云端，红）
+printf 'da devin-agent slot1\n' > "$CF/places"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"; : > "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/cloudq; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/cloudq/brief.md
+sleep 20 & holdpid=$!
+python3 - "$H" "$holdpid" <<'PY'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+pid=int(sys.argv[2])
+row={"kind":"devin-session","cpu":4,"mem":16,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"holder","engine":"devin","role":"作者","project":"schedproj","place":"da","place_type":"devin-agent","conn":"slot1","group":"slot1"}
+with placing.lease_lock(): placing.write_lease(row)
+PY
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" FAC_QUEUE_POLL=0.2 FAC_QUEUE_MAX=5 python3 "$H/scripts/placing.py" wait --root "$SP" --job cloudq --engine devin --role 审查 --brief "$SP/_tmp/factory/cloudq/brief.md" --owner-pid $$ --only da > "$T/cloudsel" 2>"$T/clouderr" & wp=$!
+sleep 1; tickets=$(find "$CF/leases/queue" -type f 2>/dev/null | wc -l | tr -d ' ')
+rm -f "$CF/leases/da__schedproj__holder-devin"
+wait "$wp"; a=$?; kill $holdpid 2>/dev/null || :
+[ "$a" = 0 ] && [ "$tickets" = 1 ] && grep -q '"name": "da"' "$T/cloudsel"; ok "排队票只在一处登记；云端位空出来后同一循环重估并落云端" $?
+
+# 17. 自动落到云端位时 fac run 自己发出、自己等、自己取结果：旧 cloud.sh 只提供 run/wait，主体照样写 rc/cost
+cp "$EN/engb" "$EN/devin"; chmod +x "$EN/devin"; rm -rf "$CF/leases" "$CF/probe"
+cat > "$CF/ext/cloud.sh" <<'E'
+case "${1:-}" in
+run) echo run >> "$FAC_CLOUD_LOG";;
+wait) echo wait >> "$FAC_CLOUD_LOG"; printf '云端报告\n' > "$FAC_OUT/stdout.txt";;
+esac
+E
+mkdir -p _tmp/factory/cloudrun; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/cloudrun/brief.md
+c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
+: > "$T/cloudlog"; FAC_CLOUD_LOG="$T/cloudlog" PATH="$PB:$PATH" FAC_HOST=da bash "$F" run devin cloudrun "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
+[ "$a" = 0 ] && [ "$(cat _tmp/factory/cloudrun/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"cloud:da"' && [ "$(tr '\n' ' ' < "$T/cloudlog")" = 'run wait ' ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; ok "落到云端位时 fac run 阻塞到 wait 取回，主体写 rc/cost 并释放租约" $?
+
+cd "$T/rb" 2>/dev/null || cd "$H"
+rm -f "$CF/places" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+printf 'ph host fh
+' > "$CF/places"   # health 的授权提示要有一处场所可问；调度段落用完的清掉
 
 # 9. fac health 提示有没问过的授权，退出码不变
 rm -f "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
