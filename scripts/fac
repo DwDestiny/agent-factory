@@ -336,14 +336,17 @@ run)
   if ! python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; then
     prc=$?; cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; exit "$prc"
   fi
-  mapfile -t pv < <(python3 - "$out/placement.json" <<'PY'
+  {
+    IFS= read -r place_name; IFS= read -r place_type; IFS= read -r place_conn
+    IFS= read -r host_label; IFS= read -r lease_file; IFS= read -r queued_s
+  } < <(python3 - "$out/placement.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1],encoding="utf-8"))["selected"]
 for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0)):
     print(x or "")
 PY
 )
-  place_name="${pv[0]:-}"; place_type="${pv[1]:-}"; place_conn="${pv[2]:-}"; host_label="${pv[3]:-}"; lease_file="${pv[4]:-}"; queued_s="${pv[5]:-0}"
+  queued_s="${queued_s:-0}"
   printf '场所：%s（%s）\n' "$place_name" "$place_type" > "$out/placement.txt"
   t0=$(date +%s); waited="${queued_s:-0}"; rc=1
   cost_lines() { [ -f "$FD/cost.jsonl" ] && grep -c '^' "$FD/cost.jsonl" || echo 0; }
