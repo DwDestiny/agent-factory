@@ -61,13 +61,41 @@ echo
 '''.strip()
 
 
+def remote_cmd(script):
+    """探测脚本打包成一行远程命令：base64 后走命令行传（不能从标准输入喂——ssh 写死 -n，stdin 是 /dev/null）。
+    解码兼容 macOS（base64 -D）和 Linux（base64 -d）。"""
+    import base64
+    b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    return f"(echo {b64} | base64 -d 2>/dev/null || echo {b64} | base64 -D) | sh"
+
+
 def rsh(target, script, timeout=PROBE_TIMEOUT):
-    """ssh 包装：写死 -n -o BatchMode=yes -o ConnectTimeout=6（不带 -n 会吃掉 while-read 后面的行；要喂输入的活在调用处自己加）。
+    """ssh 包装：写死 -n -o BatchMode=yes -o ConnectTimeout=6；脚本放在命令行参数里（-n 下 stdin 是 /dev/null，喂不进去）。
     返回 (退出码, 输出)。超时当连不上。"""
-    cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", target, "sh"]
+    cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", target, remote_cmd(script)]
     try:
-        p = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return p.returncode, p.stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return -1, ""
+
+
+def clean_pty_output(out):
+    """script/devin ssh 出来的输出可能带 NUL 和 \\r：解析前去掉。"""
+    return (out or "").replace("\x00", "").replace("\r", "")
+
+
+def rsh_devin_box(session, script, timeout=20):
+    """云端位不是普通 ssh 名：走 devin ssh，一定要 pty（没 pty 报 No such device or address），用 script 包一层。
+    macOS 的 script 参数不同（script -q /dev/null 命令…），linux 是 script -qc 命令 /dev/null。第一次连可能慢，给 20 秒。"""
+    inner = "devin ssh " + session + " '" + remote_cmd(script) + "'"
+    if sys.platform == "darwin":
+        cmd = ["script", "-q", "/dev/null", "devin", "ssh", session, remote_cmd(script)]
+    else:
+        cmd = ["script", "-qc", inner, "/dev/null"]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, clean_pty_output(p.stdout)
     except (subprocess.TimeoutExpired, OSError):
         return -1, ""
 
@@ -176,6 +204,9 @@ def probe_place(place, fresh=False, now=time.time):
             return cached
     if typ == "local":
         facts = local_facts()
+    elif typ == "devin-box":
+        rc, out = rsh_devin_box(conn, PROBE_SH)
+        facts = parse_probe(out) if rc >= 0 else None
     else:
         rc, out = rsh(conn, PROBE_SH)
         facts = parse_probe(out) if rc >= 0 else None
@@ -221,9 +252,11 @@ def read_places():
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
-                nm = line.split()[0]
+                parts = line.split()
+                nm = parts[0]
+                sess = parts[1] if len(parts) > 1 else nm   # 会话号在第二列（形如 devin-<32位十六进制>）
                 if not any(x["name"] == nm for x in out):
-                    add(nm, "devin-box", nm)
+                    add(nm, "devin-box", sess)
     return out
 
 
@@ -297,7 +330,7 @@ def eval_rules(facts, rules):
         parts = []
         for key, op, want in flat:
             have = facts.get(key, "没探到")
-            parts.append(f"{key}{op}{want}（此刻 {have}）")
+            parts.append(human_miss(label, key, op, want, have))
         miss[label] = "、".join(parts) or "条件不够"
     return yes, miss
 
@@ -332,11 +365,37 @@ WORKERS = ("devin", "zcode", "agy", "codex", "pi")
 POLICY_KEYS = ("code-to-devin-cloud", "code-to-colab", "code-to-kaggle", "devin-box-as-machine")
 
 
-def missing_grants(places):
-    """还没有记录的授权项，一项一行带建议值：每家工人能不能迁移（migrate）、policy 的四个键。"""
+def workers_seen(probed):
+    """探到装了的工人（缓存的探测结果也算）。"""
+    seen = set()
+    for r in (probed or {}).values():
+        facts = r.get("facts") or {}
+        for w in WORKERS:
+            if facts.get("cli." + w) == "yes":
+                seen.add(w)
+    return seen
+
+
+def cached_probe_results(places):
+    """只读缓存不新探：给 health 这类不想等探测的调用用。"""
+    out = {}
+    for p in places:
+        c = read_cache(p["name"])
+        if c:
+            out[p["name"]] = c
+    return out
+
+
+def missing_grants(places, probed=None):
+    """还没有记录的授权项，一项一行带建议值。只问哪里探到装了的工人（没装的不烦用户）；policy 的四个键照列。"""
+    if probed is None:
+        probed = cached_probe_results(places)
+    seen = workers_seen(probed)
     mig, pol = read_migrate(), read_policy()
     out = []
     for w in WORKERS:
+        if seen and w not in seen:
+            continue
         if w not in mig or not any(v in ("自动", "先问", "不许") for v in mig[w].values()):
             out.append(("migrate", f"{w} * 先问", f"工人 {w} 能不能迁移到别的场所（建议先问）"))
     for k in POLICY_KEYS:
@@ -414,8 +473,14 @@ def batch_rows():
         if name == "colab":
             try:
                 p = subprocess.run([exe, "usage"], capture_output=True, text=True, timeout=10)
-                first = (p.stdout or "").strip().splitlines()
-                rows.append((name, first[0] if p.returncode == 0 and first else "要在网页看"))
+                txt = p.stdout or ""
+                bal = re.search(r"Current balance:\s*([0-9.]+)", txt)
+                rate = re.search(r"Usage rate:\s*([0-9.]+)", txt)
+                act = re.search(r"Active assignments:\s*(\d+)", txt)
+                if bal:
+                    rows.append((name, f"余额 {bal.group(1)} 单元，每小时 {rate.group(1) if rate else '?'}，{act.group(1) if act else '?'} 个在跑"))
+                else:
+                    rows.append((name, "要在网页看"))
             except (OSError, subprocess.TimeoutExpired):
                 rows.append((name, "要在网页看"))
         else:
@@ -423,10 +488,52 @@ def batch_rows():
     return rows
 
 
+def dw(s):
+    """显示宽度：中文等宽字符占 2 格。"""
+    import unicodedata
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in str(s))
+
+
+def pad(s, width):
+    s = str(s)
+    return s + " " * max(2, width - dw(s))
+
+
+def clip(s, width):
+    if dw(s) <= width:
+        return str(s)
+    out = ""
+    for c in str(s):
+        if dw(out + c) + 1 > width:
+            break
+        out += c
+    return out + "…"
+
+
+# 差因写成人话：键 → 含义。够不着的默认写法兜底
+HUMAN = {
+    "node": "Node 不能跑", "java": "Java 不能跑", "docker": "Docker 不能跑（docker info 不通，不自动装）",
+    "python3": "python3 不能跑", "memfree": "空闲内存不够", "diskfree": "磁盘剩余不够", "net": "出不了网",
+    "cpu": "核数不够", "loadfree": "空闲核不够", "chrome": "没有能跑的 Chrome、也不是带桌面的 macOS",
+    "os": "系统不对", "steal": "被宿主机收走的 CPU 太多", "type": "场所类型不符",
+}
+
+
+def human_miss(label, key, op, want, have):
+    if key == "chrome":
+        return "没有能跑的 Chrome，也不是带桌面的 macOS"
+    base = HUMAN.get(key, f"{key} 不够")
+    if key in ("memfree", "diskfree", "cpu", "loadfree", "steal"):
+        return f"{base}（要 {want}，此刻 {have}）"
+    if key in ("node", "java", "docker", "python3"):
+        return base if have == "no" else f"{base}（此刻 {have}）"
+    return f"{base}（{key}{op}{want}，此刻 {have}）"
+
+
 def render_now(places, probed, rules):
-    """--now：只出场所表和工人表。"""
+    """--now：只出场所表和工人表。按显示宽度对齐（中文 2 格），列间至少两空格，名字超长截断。"""
     lines = ["== 场所"]
-    lines.append(f"{'名字':<14}{'类型':<12}{'核/内存':<10}{'能接':<30}不能接")
+    rows = []
     mig = read_migrate()
     for p in places:
         r = probed.get(p["name"], {})
@@ -437,17 +544,31 @@ def render_now(places, probed, rules):
         if r.get("state") == "ok":
             yes, miss = eval_rules(facts, rules)
             hw = f"{facts.get('cpu', '?')}/{facts.get('memtot', '?')}G"
-            no = "；".join(f"{k}：{v}" for k, v in sorted(miss.items()) if k.startswith(("构建", "界面"))) or "-"
-            if facts.get("claude") == "yes":
+            parts = []
+            for k, v in sorted(miss.items()):
+                if not k.startswith(("构建", "界面")):
+                    continue
+                parts.append(f"{k}：{v}")
+            no = "；".join(parts) or "-"
+            if facts.get("claude") == "yes" and p["type"] != "local":
                 no = ("要核对：远程有 claude 命令；" + no) if no != "-" else "要核对：远程有 claude 命令"
-            lines.append(f"{p['name']:<14}{p['type']:<12}{hw:<10}{' '.join(yes) or '-':<30}{no}")
+            rows.append((p["name"], p["type"], hw, " ".join(yes) or "-", no))
         else:
             st = "冷却中（5 分钟内不再探）" if r.get("state") == "cooldown" else "连不上"
-            lines.append(f"{p['name']:<14}{p['type']:<12}{'-':<10}{'-':<30}{st}")
+            rows.append((p["name"], p["type"], "-", "-", st))
+    heads = ("名字", "类型", "核/内存", "能接", "不能接")
+    idx = list(zip(*([heads] + rows))) if rows else [heads]
+    widths = []
+    for col in range(4):   # 最后一列不Padding
+        widths.append(max(dw(x) for x in idx[col]) if idx[col] else 4)
+    widths[0] = min(widths[0], 16)   # 名字最多 16 格，超了截断
+    lines.append("".join(pad(clip(h, widths[i]), widths[i]) for i, h in enumerate(heads[:4])) + heads[4])
+    for row in rows:
+        lines.append("".join(pad(clip(row[i], widths[i]), widths[i]) for i in range(4)) + row[4])
     lines.append("== 工人")
     for w in WORKERS:
-        cli = sum(1 for p in places if (probed.get(p["name"], {}).get("facts") or {}).get("cli." + w) == "yes")
-        lines.append(f"{w:<14}{'探到 %d 处有 CLI' % cli if cli else '哪里都没探到（没装或 PATH 没补上）'}")
+        where = [p["name"] for p in places if (probed.get(p["name"], {}).get("facts") or {}).get("cli." + w) == "yes"]
+        lines.append(f"{w:<14}{('、'.join(where)) if where else '哪里都没探到（没装或 PATH 没补上）'}")
     return "\n".join(lines)
 
 
@@ -482,7 +603,7 @@ def main(argv):
     print("== 批处理额度")
     for name, note in batch_rows():
         print(f"{name:<14}{note}")
-    missing = missing_grants(places)
+    missing = missing_grants(places, probed)
     if missing:
         print("== 还没有记录的授权（一项一行带建议值；用户答完用 fac resources --grant 写进）")
         for where, sug, note in missing:
