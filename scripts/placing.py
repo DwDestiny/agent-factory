@@ -163,23 +163,37 @@ def _f(x, default=0.0):
         return default
 
 
-def free_after_leases(facts, leases, now=None):
-    """预留口径唯一出处。CPU 取实测占用和预留合计的大者；内存只扣登记不满 120 秒、还没起来的预留。"""
+def free_detail(facts, leases, now=None):
+    """预留口径唯一出处。CPU 取实测占用和预留合计的大者；内存只扣登记不满 120 秒、还没起来的预留。
+    返回 (cpu 空出, mem 空出, 明细)，明细给 plan 写清每一项怎么扣的。"""
     now = time.time() if now is None else now
     total_cpu = _f((facts or {}).get("cpu"), 0.0)
     probe_free_cpu = _f((facts or {}).get("loadfree"), total_cpu)
     measured_used = max(0.0, total_cpu - probe_free_cpu)
     reserved_cpu = sum(_f(x.get("cpu")) for x in leases or [])
     cpu_free = max(0.0, total_cpu - max(measured_used, reserved_cpu))
-    mem_free = _f((facts or {}).get("memfree"), 0.0)
+    mem_total_free = _f((facts or {}).get("memfree"), 0.0)
+    reserved_mem = 0.0
+    res_by = []
     for row in leases or []:
+        rc = _f(row.get("cpu"))
+        if rc:
+            res_by.append("{} {:.1f}".format(row.get("job") or "?", rc))
         try:
             age = now - float(row.get("ts", 0))
         except (TypeError, ValueError):
             age = 0.0
         if age < STARTING_MEM_S:
-            mem_free -= _f(row.get("mem"))
-    return round(cpu_free, 2), round(max(0.0, mem_free), 2)
+            reserved_mem += _f(row.get("mem"))
+    mem_free = mem_total_free - reserved_mem
+    detail = {"total_cpu": total_cpu, "measured_used": measured_used, "reserved_cpu": reserved_cpu,
+              "reserved_by": res_by, "memfree_probe": mem_total_free, "reserved_mem": reserved_mem}
+    return round(cpu_free, 2), round(max(0.0, mem_free), 2), detail
+
+
+def free_after_leases(facts, leases, now=None):
+    cpu_free, mem_free, _d = free_detail(facts, leases, now)
+    return cpu_free, mem_free
 
 
 def read_project_config(root):
@@ -260,17 +274,23 @@ def brief_needs(brief):
     return cpu, mem, tools
 
 
+LIGHT_ROLES = ("审查", "调研")   # 轻活完全不看构建工具：第 4 步自动装之前远程都没 node，硬筛就哪都去不了
+
+
 def requirements(root, brief, role, kind="worker"):
+    """工具分软硬：任务书明写 需要： 或构建活（kind=build，缺省按项目工具猜）才硬过滤；
+    项目构建文件猜出来的只是排序偏好（远程没装不拦，派得动才谈得上第 4 步自动装）。"""
     cpu, mem, tools = brief_needs(brief)
     if cpu is None or mem is None:
         cpu = 0.5 if role in ("审查", "验收", "调研") else 2.0
         mem = 1.0 if role in ("审查", "验收", "调研") else 3.0
-    if not tools and kind == "build":
-        tools = project_tools(root)
-    elif not tools:
-        # 工人活也按项目登记的构建工具筛：写代码常常要跑构建；没登记才只看工人
-        tools = project_tools(root)
-    return {"cpu": float(cpu), "mem": float(mem), "tools": tools, "kind": kind, "role": role}
+    hard = list(tools)
+    soft = []
+    if kind == "build" and not hard:
+        hard = project_tools(root)
+    elif not hard and role not in LIGHT_ROLES:
+        soft = project_tools(root)
+    return {"cpu": float(cpu), "mem": float(mem), "tools": hard, "soft_tools": soft, "kind": kind, "role": role}
 
 
 def eval_direct_rules(facts, rules):
@@ -287,6 +307,31 @@ def eval_direct_rules(facts, rules):
                 parts.append(places_mod.human_miss(label, key, op, want, facts.get(key, "没探到")))
         miss[label] = "、".join(parts) or "条件不够"
     return yes, miss
+
+
+def expand_slot_rows(rows):
+    """云端位（devin-box）一处两种用法：整位当机器 + 派 Devin 会话（devin-agent）。
+    影子行和本体同名同连接，占用互斥靠 slot_conflicts 按组挡；探测继承本体的结果（同一台机器）。"""
+    out = []
+    for p in rows:
+        out.append(p)
+        if p.get("type") == "devin-box":
+            out.append({"name": p["name"], "type": "devin-agent", "conn": p.get("conn", ""),
+                        "opts": list(p.get("opts") or []), "shadow": True})
+    return out
+
+
+def probe_for_row(place, probed):
+    """影子 devin-agent 行继承本体 devin-box 的探测：同一台机器，探不到它也上不去；
+    事实照本体（真实核数内存），只把类型换成 devin-agent。"""
+    if not place.get("shadow"):
+        return probed.get(place["name"], {})
+    base = probed.get(place["name"], {}) or {}
+    if base.get("state") != "ok":
+        return {"state": base.get("state") or "unreachable", "facts": {"type": "devin-agent"}, "ts": base.get("ts", 0)}
+    facts = dict(base.get("facts") or {})
+    facts["type"] = "devin-agent"
+    return dict(base, facts=facts)
 
 
 def slot_group(place):
@@ -391,7 +436,8 @@ def eval_place(place, probe, req, ctx, leases):
     if "*" in denies or name in denies or typ in denies:
         hard.append("项目排除了这个场所")
 
-    free_cpu, free_mem = free_after_leases(facts, [x for x in leases if x.get("place") == name], ctx.get("now"))
+    place_lease_rows = [x for x in leases if x.get("place") == name]
+    free_cpu, free_mem, fdet = free_detail(facts, place_lease_rows, ctx.get("now"))
     row = {"kind": "devin-session" if typ == "devin-agent" else ("build" if req["kind"] == "build" else "worker"),
            "cpu": req["cpu"], "mem": req["mem"]}
     conflict = slot_conflicts(place, row, leases)
@@ -410,9 +456,12 @@ def eval_place(place, probe, req, ctx, leases):
             resource.append("整台不够空")
     else:
         if free_cpu < req["cpu"]:
-            resource.append("空出核不够（要 {:.1f}，扣预留后 {:.1f}）".format(req["cpu"], free_cpu))
+            res_txt = "、".join(fdet["reserved_by"]) if fdet["reserved_by"] else "无"
+            resource.append("空出核不够（要 {:.1f}，扣后 {:.1f}：容量 {:.1f} − 此刻在用 {:.1f}、登记预留 {:.1f}（{}），按大者扣）".format(
+                req["cpu"], free_cpu, fdet["total_cpu"], fdet["measured_used"], fdet["reserved_cpu"], res_txt))
         if free_mem < req["mem"]:
-            resource.append("空出内存不够（要 {:.1f}G，扣预留后 {:.1f}G）".format(req["mem"], free_mem))
+            resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G）".format(
+                req["mem"], free_mem, fdet["memfree_probe"], fdet["reserved_mem"]))
 
     # 6. 账号并发。 Devin/ZCode 全场所合计；devin-agent 一位一件由占用互斥再兜住。
     cap = ctx.get("caps", {}).get(req.get("engine"))
@@ -467,7 +516,10 @@ def layer_for(ev, req):
 
 
 def sort_key(ev, req):
-    return (layer_for(ev, req), 0 if ev.get("hot") else 1, -ev.get("free_cpu", 0), ev.get("name", ""))
+    # 软偏好：猜出来的构建工具这只场所缺几样，缺得多的往后靠（不硬拦，只是排序）
+    labels = set(ev.get("labels") or [])
+    soft_miss = sum(1 for t in req.get("soft_tools") or [] if ("构建:" + t) not in labels)
+    return (layer_for(ev, req), soft_miss, 0 if ev.get("hot") else 1, -ev.get("free_cpu", 0), ev.get("name", ""))
 
 
 def cooldown_dir():
@@ -636,13 +688,14 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
     # 探测全在锁外。probe_all 自己并行；调度循环每轮 fresh，云端/远程/本机空出来都能重新接上。
     probed = places_mod.probe_all(rows, fresh=fresh)
     reap_leases(rows, probed)
+    rows = expand_slot_rows(rows)   # 探测之后再加影子行：同一位不重复探
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
     ctx["project"] = os.path.basename(os.path.abspath(root))
     with lease_lock():
         leases = active_leases(read_leases())
         tickets = clean_tickets(read_tickets())
-        evs = [eval_place(p, probed.get(p["name"], {}), req, ctx, leases) for p in rows]
+        evs = [eval_place(p, probe_for_row(p, probed), req, ctx, leases) for p in rows]
     return req, rows, probed, evs
 
 
@@ -661,6 +714,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
     probed = places_mod.probe_all(rows, fresh=fresh)   # 锁外探测，锁里绝不 ssh
     reap_leases(rows, probed)
+    rows = expand_slot_rows(rows)   # 探测之后再加影子行：同一位不重复探
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
     project = os.path.basename(os.path.abspath(root))
@@ -669,7 +723,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     with lease_lock():
         leases = active_leases(read_leases())
         tickets = clean_tickets(read_tickets())
-        evs = [eval_place(p, probed.get(p["name"], {}), req, ctx, leases) for p in rows]
+        evs = [eval_place(p, probe_for_row(p, probed), req, ctx, leases) for p in rows]
         if ticket is not None:
             ticket.update({"cpu": req["cpu"], "mem": req["mem"], "engine": engine, "job": job,
                            "places": [x["name"] for x in evs if x.get("hard")], "ts": time.time()})
@@ -713,6 +767,10 @@ def human_plan(result):
         req.get("job", ""), req.get("engine", ""), req.get("role", ""), req["cpu"], req["mem"])]
     for ev in result["evaluations"]:
         label = "本机" if ev["type"] == "local" else ("云端位 " + ev["name"] if ev["type"].startswith("devin") else ("共享 " if ev["type"] == "shared" else "远程 ") + ev["name"])
+        if ev["type"] == "devin-agent":
+            label += "（派 Devin）"
+        elif ev["type"] == "devin-box":
+            label += "（当机器）"
         if ev.get("ok"):
             lines.append("{}：空出 cpu {:.1f}、内存 {:.1f}G".format(label, ev.get("free_cpu", 0), ev.get("free_mem", 0)))
         else:
