@@ -1000,8 +1000,9 @@ F
 chmod +x "$R/bin"/* 2>/dev/null || :
 # 驱动自检的假远程（替身 ssh 给了 FAKE_PROBE_HOME）：探测在它那个家里跑，和 push、prepare 落的是同一个家——那边 ~/.config/factory/config 写的 FAC_TOOLS_DIR 才探得到，
 # 机器探测带回的 tools= 才和 prepare 记进沙箱缓存的对得上（以前探测另起一个临时家，两边永远对不上，沙箱缓存一次也不命中，冷却那处的原因里也带不出“沙箱里缺”）。
-# 假工人命令照旧从临时家的 ~/.local/bin 找（PCLI_* 管它们），排在假远程自己的 ~/.local/bin 后面
-ph="${FAKE_PROBE_HOME:-$R/home}"; ppath="$ph/.local/bin:$R/bin:$R/home/.local/bin"
+# 假工人命令照旧从临时家的 ~/.local/bin 找（PCLI_* 管它们），排在假远程自己的 ~/.local/bin 后面。没给假远程的家时 PATH 和以前一模一样：
+# ~/.local/bin 只由 fac_path cli 补（“探测脚本补 ~/.local/bin”那条负向核对靠它）
+if [ -n "${FAKE_PROBE_HOME:-}" ]; then ph="$FAKE_PROBE_HOME"; ppath="$ph/.local/bin:$R/bin:$R/home/.local/bin"; else ph="$R/home"; ppath="$R/bin"; fi
 if command -v unshare >/dev/null 2>&1 && unshare -rm true 2>/dev/null; then
   unshare -rm sh -c 'mount --bind "$1/proc" /proc 2>/dev/null || :; HOME="$3" PATH="$4" /bin/sh "$2"' sh "$R" "$R/script" "$ph" "$ppath"
 else
