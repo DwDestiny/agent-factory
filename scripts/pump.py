@@ -567,7 +567,19 @@ def save_and_wake(root, st, reason, action):
 
 
 def stale_judge_result(st, thing, info):
-    """评审开工以后作者又交过一版：这条结果是上一轮的，不能进新一轮。"""
+    """返工作者在这条评审之后开工/交活：这条结果是上一轮的，不能进新一轮。"""
+    try:
+        judge_started = float(info.get("started", 0))
+    except (TypeError, ValueError):
+        judge_started = 0.0
+    for other, other_info in (st.get("inflight") or {}).items():
+        if other_info.get("role") != "作者" or thing_of(other) != thing:
+            continue
+        try:
+            if float(other_info.get("started", 0)) > judge_started:
+                return True
+        except (TypeError, ValueError):
+            return True
     done = st.get("author_done", {}).get(thing, 0)
     if not done:
         return False

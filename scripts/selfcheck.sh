@@ -995,6 +995,8 @@ out="$3"; job=$(basename "$(dirname "$out")")
 rc=0; say=""
 case "$job" in
   *prace-审查) sleep 6 ;;
+  *prearly-审查) sleep 2 ;;
+  *prearly) sleep 3 ;;
   *slow*) sleep 10 ;;
   *medium*) sleep 1 ;;
   *) sleep 0.2 ;;
@@ -1002,6 +1004,8 @@ esac
 case "$job" in
   *bad*) rc=3 ;;
   *prace-验收) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
+  *prearly-验收) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
+  *prearly-审查) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
   *no1*) say="结论：NO" ;;
   *-审查|*-验收) say="结论：YES" ;;
 esac
@@ -1333,6 +1337,24 @@ cnt=$(cat "$T/prace1.out" "$T/pump.out" 2>/dev/null | grep -c '^派：prace-审�
 grep -q '上一轮审查结果' "$T/pump.out"; d=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 2 ] && [ $d = 0 ]; ok "泵·返工途中旧评审结果不算，审查重派第二次" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prace
+
+# 38c. 旧审查在返工还没交时就先结束：也不能把上一轮 NO 叫醒/记一轮
+mkdir -p .factory/queue/prearly
+printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prearly/brief.md
+printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/prearly/accept.md
+printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/prearly/review.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：验收 NO' "$T/pump.out"; b=$?
+qjob prearly 作者 zcode 0.5 ""
+start_pump
+c=1; for i in $(seq 1 30); do grep -q "	prearly" .factory/queue/ready.tsv 2>/dev/null && { c=0; break; }; sleep 0.5; done
+stop_pump
+cnt=$(grep -c '^派：prearly-审查' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
+grep -q '上一轮审查结果' "$T/pump.out"; d=$?
+! grep -q '^叫醒：审查 NO' "$T/pump.out"; e=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 1 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·旧审查先于返工交活结束也不叫醒不记轮" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prearly
 
 # 39. 待合并表：重复的划掉，fac land 合过的划掉，不再拿旧行叫醒
 mkdir -p .factory/queue _tmp/factory; rts=$(date +%s); printf '%s\tj1\n%s\tj1\n%s\tj2\n%s\tj3\n' "$rts" "$rts" "$rts" "$rts" > .factory/queue/ready.tsv
