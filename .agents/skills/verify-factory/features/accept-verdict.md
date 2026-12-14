@@ -1,0 +1,75 @@
+# fac accept：verdict 由机器核，只认这一轮的结果
+
+## 子功能
+
+| 形态 × 入口 | 状态 |
+|---|---|
+| 本机命令行 × 带这一轮令牌、体检 0 的 VERIFIED | 本文件覆盖 |
+| 本机命令行 × verdict 带别的轮的令牌、没带令牌 | 本文件覆盖 |
+| 本机命令行 × VERIFIED 但体检退出码不是 0、没写 | 本文件覆盖 |
+| 本机命令行 × verdict 写了没走到的地图行 | 本文件覆盖 |
+| 本机命令行 × must-real.txt 在证据子目录里，结论是 NOT_VERIFIED | 本文件覆盖 |
+| 本机命令行 × verdict 写在被验收的工作树 `_tmp/evidence/` | 本文件覆盖 |
+| 远程、插件场所 × 证据没带回来、结论取自报告正文 | 还没写，改了先补（要真远程，见“容易看错的地方”） |
+
+## 怎么到这里
+
+主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`。`fac` 每派一次发一个新的轮次令牌，连同证据目录的绝对路径写进验收任务书头部，令牌另记在 `_tmp/factory/<活名>/round`。验收人照 `references/acceptance-verify.md`「交什么」写 `verdict`。收结果时只认带同一令牌的 verdict；体检退出码不是 0 或没写，VERIFIED 记成 INCONCLUSIVE；同一轮出现两种结论（同一份里写了两个词、顶层和证据子目录里不一样、报告正文里两处不一样）不放行，取最差的并说明结论冲突；没走到的地图行照收，但每行挂成合并前条件；`must-real.txt` 不论结论是什么都挂。规则在 `references/acceptance.md`「fac accept 怎么核」，代码在 `scripts/fac` 的 `accept` 一节和 `round_result`。
+
+## 怎么操作
+
+先照 `../SKILL.md` 的“启动”建好夹具、`source` 了 `_tmp/verify-factory/env`，并跑过“证据”一节的 `fac accept acc1` 那块（作者工作树 `wt-authorx` 还在）。再放一个照环境变量写 verdict 的假工人，八种 verdict 各派一次：
+
+```bash
+[ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF:-}" ] && [ -n "${VF_HOME:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
+[ -d "$VF_PROJECT/_tmp/wt-authorx" ] || { echo '先跑“证据”一节的 fac accept 命令块'; exit 1; }
+cd "$VF_PROJECT"
+mkdir -p "$VF_HOME/.config/factory/engines"; cat > "$VF_HOME/.config/factory/engines/fakeverdict" <<'E'
+#!/usr/bin/env bash
+# VERIFY_FACTORY_FAKE：验收活的替身，照 $FAKE_V 写 verdict（TOK 换成任务书头部的轮次令牌），不调任何真工人 CLI。
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
+printf 'VERIFY_FACTORY_WORKER_OK\n' > "$3/stdout.txt"; echo 0 > "$3/rc"
+[ -n "${FAKE_V:-}" ] || exit 0
+d="$1/_tmp/evidence${FAKE_SUB:+/$FAKE_SUB}"; [ -z "${FAKE_WHERE:-}" ] || d="$FAKE_WHERE/_tmp/evidence"
+mkdir -p "$d"; echo 步骤 > "$d/1.txt"; [ -z "${FAKE_REAL:-}" ] || echo "$FAKE_REAL" > "$d/must-real.txt"
+printf '%b' "$FAKE_V" | sed "s/轮次：TOK/轮次：$tok/" > "$d/verdict"
+E
+chmod +x "$VF_HOME/.config/factory/engines/fakeverdict"
+bad=0; n=0
+one() {  # one <变量设置…> <输出里要有的一句>：派一次验收，记输出和退出码
+  n=$((n+1)); local want="$1"; shift
+  env "$@" HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta fakeverdict' FAC_AUTHOR=fakealpha \
+    bash "$FACTORY_ROOT/scripts/fac" accept "accv$n" fakeverdict "$VF_PROJECT/_tmp/wt-authorx" 60 > "$VF_EV/verdict$n.txt" 2>&1
+  echo "$?" > "$VF_EV/verdict$n.rc"; tail -2 "$VF_EV/verdict$n.txt"
+  grep -qF -- "$want" "$VF_EV/verdict$n.txt" || { echo "第 $n 次没看到：$want"; bad=$((bad+1)); }
+}
+mkdir -p "$VF_PROJECT/_tmp/factory"
+brief() { mkdir -p "$VF_PROJECT/_tmp/factory/accv$1"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n验证标记：VERIFY_FACTORY_BRIEF\nVERIFY_FACTORY_ACCEPT\n' > "$VF_PROJECT/_tmp/factory/accv$1/brief.md"; }
+for i in 1 2 3 4 5 6 7 8; do brief $i; done
+grep -q '^轮次：r[0-9]*-' "$VF_PROJECT/_tmp/factory/accv1/brief.md" 2>/dev/null && bad=$((bad+1))   # 没派过之前任务书里还没有令牌
+rm -f "$VF_PROJECT/_tmp/factory/holds/factory-authorx"; rm -rf "$VF_PROJECT/_tmp/wt-authorx/_tmp/evidence"
+one '== 验收 accv1：VERIFIED' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n跳过的地图行：无\n'
+grep -q '^轮次：r1-' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && grep -q "^证据目录：$VF_PROJECT/_tmp/factory/accv1/evidence-" "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" || bad=$((bad+1))   # 任务书头部：令牌、证据目录的绝对路径
+one '记 INCONCLUSIVE：verdict 没带这一轮的令牌' FAKE_V='VERIFIED\n轮次：r0-别的轮\n体检：0\n'
+one '体检退出码是 2，不是 0' FAKE_V='VERIFIED\n轮次：TOK\n体检：2\n'
+one 'verdict 没写体检的退出码' FAKE_V='VERIFIED\n轮次：TOK\n'
+one '== 验收 accv5：VERIFIED' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n跳过的地图行：\n- 下单｜小程序入口\n'
+grep -qx '没走到的功能地图行：下单｜小程序入口' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || bad=$((bad+1))
+one '== 验收 accv6：NOT_VERIFIED' FAKE_V='NOT_VERIFIED\n轮次：TOK\n体检：0\n' FAKE_SUB=sub FAKE_REAL='真机上点一次下单'
+grep -qx '真机上点一次下单' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || bad=$((bad+1))   # 结论不是 VERIFIED、must-real.txt 在子目录里：照挂
+one '已搬进证据目录' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n' FAKE_WHERE="$VF_PROJECT/_tmp/wt-authorx"
+[ "$(cat "$VF_EV/verdict7.rc")" = 0 ] || bad=$((bad+1))
+one '记 INCONCLUSIVE' FAKE_V=   # 上一轮留在被验收的工作树里的 verdict（旧令牌）：这一轮没写 verdict，不能拿它顶
+grep -q '没带这一轮的令牌' "$VF_EV/verdict8.txt" || bad=$((bad+1))
+for i in 2 3 4 8; do [ "$(cat "$VF_EV/verdict$i.rc")" = 1 ] || bad=$((bad+1)); done   # 不是 VERIFIED 的，fac accept 退出 1
+mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdict*.rc "$FACTORY_ROOT/_tmp/evidence/"
+[ "$bad" = 0 ]
+```
+
+八次依次是：照规矩写的 VERIFIED；带别的轮令牌的；体检退出码 2；没写体检；写了没走到的地图行（照收 VERIFIED，挂一条“没走到的功能地图行”）；NOT_VERIFIED 加子目录里的 `must-real.txt`（照挂）；verdict 写在被验收的工作树（搬进证据目录，照收 VERIFIED）；上一轮留在那里的 verdict 顶不了这一轮。块末 `[ "$bad" = 0 ]` 通过才算过。
+
+## 容易看错的地方
+
+- “记 INCONCLUSIVE”后面的原因才是这次验的依据（没带令牌、体检不是 0、没写体检），只看到 INCONCLUSIVE 不算分得清。
+- 挂上的条件在 `_tmp/factory/holds/<分支名>`，一块跑完要再看一眼：跳过的行带“没走到的功能地图行：”前缀，`must-real.txt` 的行原样。不兑现，`fac land` 不合。
+- 工人那边看不到 `_tmp/factory/` 时，verdict 写进工作树的 `_tmp/evidence/` 一样收得到；结论取自报告正文那条路（证据没带回来）这里没盖到，只有 `fac selfcheck` 用替身验了。

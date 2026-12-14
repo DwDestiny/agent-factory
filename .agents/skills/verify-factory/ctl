@@ -31,11 +31,12 @@ setup)
 [ -s "$2" ] || { echo missing-brief > "$3/stderr.txt"; exit 7; }
 grep -q 'VERIFY_FACTORY_BRIEF' "$2" || { echo brief-missing-marker > "$3/stderr.txt"; exit 8; }
 printf 'VERIFY_FACTORY_WORKER_OK\n' > "$3/stdout.txt"
-# 验收活（任务书带 VERIFY_FACTORY_ACCEPT）：照真验收人的样子把 verdict 和证据写进工作树 _tmp/evidence/，fac accept 只收这里
+# 验收活（任务书带 VERIFY_FACTORY_ACCEPT）：照真验收人的样子把 verdict 和证据写进工作树 _tmp/evidence/。verdict 的写法见 references/acceptance-verify.md「交什么」：
+# 结论、这一轮的令牌（抄任务书头部的“轮次：”）、验收 skill 体检的退出码（夹具没有体检这步，写 0）、没走到的地图行
 if grep -q 'VERIFY_FACTORY_ACCEPT' "$2"; then
   mkdir -p "$1/_tmp/evidence"
   printf 'VERIFY_FACTORY_WORKER_OK\n' > "$1/_tmp/evidence/worker-stdout.txt"
-  printf 'VERIFIED\n' > "$1/_tmp/evidence/verdict"
+  printf 'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$(sed -n 's/^轮次：//p' "$2" | head -1)" > "$1/_tmp/evidence/verdict"
 fi
 F
     chmod +x "$w/home/.config/factory/engines/$eng"; done

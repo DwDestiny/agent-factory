@@ -6,6 +6,7 @@
 - [主检出 .factory 和主线一致](factory-sync.md)
 - [fac plan：验收要不要在网页上点是二选一，没写怎么提示、放哪](plan-ui-acceptance.md)
 - [远程活收尾、卡住和没派出去](remote-lifecycle.md)
+- [fac accept 机器核 verdict：带这一轮令牌、体检退出码、没走到的地图行；只认同一令牌的结果](accept-verdict.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交
