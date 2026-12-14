@@ -465,9 +465,16 @@ def launch(root, job, spec, st, children):
     placement = spec.get("_placement") or {}
     if placement.get("name"):
         env["FAC_PLACE_ONLY"] = placement["name"]
+    rcfile = os.path.join(pump_dir(root), job + ".fac-rc")
+    try:
+        os.unlink(rcfile)
+    except OSError:
+        pass
+    env["FAC_PUMP_RC"] = rcfile
+    argv = ["bash", fac_path(), "run", eng, job, wt, str(int(os.environ.get("FAC_PUMP_TMO", "1800"))), role]
     try:
         with open(logf, "ab") as lf:
-            p = subprocess.Popen(["bash", fac_path(), "run", eng, job, wt, str(int(os.environ.get("FAC_PUMP_TMO", "1800"))), role],
+            p = subprocess.Popen(["bash", "-c", '"$@"; rc=$?; printf "%s\\n" "$rc" > "$FAC_PUMP_RC" 2>/dev/null; exit "$rc"', "fac-pump-run"] + argv,
                                  cwd=root, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                  env=env, start_new_session=True)
     except OSError as e:
@@ -531,6 +538,15 @@ def log_since(root, job, offset):
 
 def compact(text, limit=500):
     return " ".join((text or "").split())[-limit:]
+
+
+def launch_rc(root, job):
+    """泵包的一层 bash 记下的 fac run 退出码；闸门退 2 和工人自己的 rc 要分开。"""
+    txt = read_text(os.path.join(pump_dir(root), job + ".fac-rc")).strip()
+    try:
+        return int(txt)
+    except (TypeError, ValueError):
+        return None
 
 
 def gate_excerpt(text):
@@ -606,8 +622,13 @@ def finalize_finished(root, st, children):
             continue
         if child_or_process_alive(info, children):
             continue
+        pid = int(info.get("pid") or 0)
+        proc = children.get(pid)
         st["inflight"].pop(job, None)
-        children.pop(int(info.get("pid") or 0), None)
+        children.pop(pid, None)
+        fac_rc = launch_rc(root, job)
+        if fac_rc is None and proc is not None:
+            fac_rc = proc.returncode
         outcome = read_outcome(root, job, info.get("started", 0))
         role = info.get("role", "")
         thing = thing_of(job)
@@ -619,11 +640,16 @@ def finalize_finished(root, st, children):
         if outcome.get("quota"):
             requeue_job(root, job)
             save_and_wake(root, st, "额度尽", "{} 的额度用尽了，任务书已放回队列。照 cost.jsonl 看哪家；换一家或等额度恢复再起泵".format(job))
-        if not outcome.get("fresh") or outcome.get("rc") is None:
-            gate = gate_excerpt(log)
-            if gate:
-                requeue_job(root, job)
-                save_and_wake(root, st, "闸门拦下", "{} 没跑起来：{}。按这句改好，再起泵".format(job, gate))
+        refusal = ""
+        if fac_rc == 2:
+            refusal = compact(log) or "fac run 退出 2"
+        elif not outcome.get("fresh") or outcome.get("rc") is None:
+            refusal = gate_excerpt(log)
+        if refusal:
+            requeue_job(root, job)
+            if fac_rc == 2:
+                save_and_wake(root, st, refusal, "{} 没跑起来。按这句改好，再起泵".format(job))
+            save_and_wake(root, st, "闸门拦下", "{} 没跑起来：{}。按这句改好，再起泵".format(job, refusal))
         # 旧退出码即使写着 0 也不是本轮结果：按没跑起来处理，绝不能读旧结论
         env_fail = (not outcome.get("fresh")) or outcome.get("rc") != 0
         if env_fail:
