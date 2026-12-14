@@ -419,8 +419,10 @@ import placing
 script, root, job, role, brief, where = sys.argv[1:]
 only = "local" if where == "local" else where
 r = placing.place(root, job, "devin", role, brief, register=False, only=only, engine_present=False)
-ev = r["evaluations"][0] if r["evaluations"] else None
 req = r["requirements"]
+if req.get("ui_missing"):
+    print("放不下：" + req["ui_missing"] + "。" + placing.UI_ASK); sys.exit(1)
+ev = r["evaluations"][0] if r["evaluations"] else None
 if ev and ev["ok"]:
     print("放得下：要 cpu {} 核、内存 {}G；{} 空出 cpu {}、内存 {}G".format(req["cpu"], req["mem"], where, ev["free_cpu"], ev["free_mem"]))
     sys.exit(0)
@@ -486,7 +488,8 @@ run)
   fi
   pv=(); while IFS= read -r _l; do pv+=("$_l"); done < <(python3 - "$out/placement.json" <<'PY'
 import json,sys
-s=json.load(open(sys.argv[1],encoding="utf-8"))["selected"]
+d=json.load(open(sys.argv[1],encoding="utf-8")); s=d["selected"]
+for w in (d.get("requirements") or {}).get("need_warn") or []: print("提醒："+w, file=sys.stderr)   # 需要行没认出来的：派工时说出来，不许静默
 for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0),s.get("driver"),s.get("connect"),s.get("say")):
     print(x or "")
 PY
@@ -696,6 +699,8 @@ accept)
   # 派验收：在作者那份提交上另建工作树，换一家来验。验的是哪份改动、谁写谁验、判定和证据都记下，回执据此开。
   job="${1:?活名}"; eng="${2:?引擎}"; src="$(wtpath "${3:?作者的工作树}")"; tmo="${4:-3600}"
   [ -s "$FD/$job/brief.md" ] || die "先照 templates/brief-acceptance.md 写 $FD/$job/brief.md"
+  # 验收要不要界面是二选一：任务书没写、项目 .factory/config 也没声明，就不建验收工作树、不派，说清写哪一行（判断和 fac plan 同在 placing.ui_need）
+  python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$FD/$job/brief.md" || exit $?
   [ -z "$(git -C "$src" status --porcelain)" ] || die "作者的工作树不干净，先提交"
   git -C "$ROOT" fetch -q origin || die "拉不到远端"
   sha="$(git -C "$src" rev-parse HEAD)"; id="$(patchid "$src")"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"

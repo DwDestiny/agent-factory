@@ -55,10 +55,30 @@ e="$(bossrows /dev/stdin <<<'## 需求评审
 |---|---|---|---|---|---|
 ')"; has "$e" no-rows; ok "只有表头和分隔行的评审表算没填，不放行 $e" $?
 # 通用性：skill 里不许出现本机工厂项目的名字。名单从登记的项目目录现取，skill 里不写死
+# 泵的队列任务书“需要：”只由 placing.need_lines 一处认：写两行有效需要行不算头部写错（负向核对：HEADER_KEYS 加回“需要”，红）
+pq="$(python3 - "$H" <<'PY' 2>&1
+import os, sys, tempfile
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+d = tempfile.mkdtemp(); p = os.path.join(d, "brief.md")
+open(p, "w").write("角色：作者\n引擎：zcode\n资源：cpu=1 mem=1\n需要：node\n需要：java\n# 任务\n")
+print("errors=%d" % len(pump.parse_brief(p)["errors"]))
+PY
+)"; has "$pq" errors=0; ok "泵·队列任务书写两行“需要：”照派，不当重复头部拒绝 $pq" $?
+# 泵试放放不下时，认不出的需要行接在原因后面（负向核对：拿掉 placement_check 里接 need_warn 那两行，红）
+pw="$(python3 - "$H" <<'PY' 2>&1
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump, placing
+placing.place = lambda *a, **k: {"selected": None, "requirements": {"need_warn": ["第 4 行“需要:java”认不出"]}, "evaluations": [{"name": "fh", "reasons": ["空出核不够"]}]}
+ok, why, _ = pump.placement_check("/nonexistent", "j", "zcode", {"role": "作者", "brief": "/dev/null"})
+print(ok, why)
+PY
+)"; has "$pw" '认不出' && has "$pw" '空出核不够'; ok "泵·放不下时叫醒原因里写出认不出的需要行 $pw" $?
 # 本仓库自己也带 .factory/：skill 自己的检出不算工厂项目，不然 CI 的目录名 agent-factory 被拿去搜，README 里就有，误红
 names="$(find "$HOME/work" -maxdepth 3 -type d -name .factory 2>/dev/null | xargs -r -n1 readlink -f | grep -vxF "$(readlink -f "$H")/.factory" | xargs -r -n1 dirname | xargs -r -n1 basename; cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
 hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude-dir=_tmp --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
 [ -z "$hit" ]; ok "没有项目专属的名字 $hit" $?
+# 验收要不要界面是二选一（任务书 需要：界面验收/无界面，或项目 .factory/config 写 FAC_UI=yes|no）；本仓库自己是纯命令行，写 FAC_UI=no 声明，验收任务书不用每份都写（负向核对：拿掉那一行，红）
+selfui="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; print(placing.ui_need(sys.argv[1],sys.argv[1]+"/_tmp/no-such-brief.md","验收")[0])' "$H" 2>&1)"; [ "$selfui" = False ]; ok "本仓库 .factory/config 写了 FAC_UI=no：纯命令行，任务书没写时自己的验收不要界面" $?
 miss=""; for p in $(grep -rohE '(references|scripts|assets)/[a-z/-]+\.(md|sh)' "$H" --include=*.md --exclude-dir=_tmp | sort -u); do [ -e "$H/$p" ] || miss+="$p "; done
 [ -z "$miss" ]; ok "引用的文件都在 $miss" $?
 miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_tmp | awk '{print $2}' | sort -u); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || [ "$c" = help ] || miss+="$c "; done   # help 不走 case 分支（上面直接打印 SKILL.md 的命令一节）
@@ -72,7 +92,7 @@ dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git -- "${dw}-bo
 ! grep -hoE '(src="|\]\()https?://[^")]*' "$H/README.md" "$H/README.en.md" | LC_ALL=C grep -q '[^ -~]' && head -30 "$H/README.md" | grep -q '^npx ' && head -30 "$H/README.en.md" | grep -q '^npx '; ok "README 图片地址没夹中文，安装命令在最前面" $?
 
 # 标准 skill 结构：正文 SKILL.md，脚本进 scripts/，流程进 references/，模板和图片进 assets/
-miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|package.json|fac|scripts|references|assets|agents|_tmp) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
+miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|package.json|fac|scripts|references|assets|agents|_tmp|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
 [ -z "$miss" ]; ok "根目录没有乱放的东西 $miss" $?
 
 # macOS 自带的 bash 3.2 会把紧跟在变量后面的中文当成变量名：$名（ 要写成 ${名}（
@@ -376,9 +396,15 @@ cd "$SVR" || exit 2
 
 land() { bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
 land; has "$(cat "$T/o")" 没有验收回执; ok "没验收不合" $?
-mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/a1/brief.md
+mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n' > _tmp/factory/a1/brief.md
 acc() { FAKE_VERDICT="$1" bash "$F" accept a1 "$2" "$X" 60 > "$T/o" 2>&1; }
 rcp() { bash "$F" receipt "$X" "$@" > "$T/o" 2>&1; }
+# 验收任务书没写界面要不要、项目也没声明：fac accept 不建验收工作树、不派、不记回执，说清写哪一行
+mkdir -p _tmp/factory/ax; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/ax/brief.md
+FAC_AUTHOR=enga bash "$F" accept ax enga "$X" 60 > "$T/o" 2>&1; a=$?
+[ "$a" = 2 ] && has "$(cat "$T/o")" '验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一' && [ ! -e _tmp/wt-acc-ax ] && [ ! -e _tmp/factory/ax/accept.tsv ] && ! grep -q ax _tmp/factory/accepts.tsv 2>/dev/null; b=$?
+[ "$a" = 2 ] && [ "$b" = 0 ] || { echo "--二选一缺失 rc=$a--"; cat "$T/o"; }; rm -rf _tmp/factory/ax _tmp/wt-acc-ax; git branch -D acc/ax >/dev/null 2>&1
+[ "$a" = 2 ] && [ "$b" = 0 ]; ok "验收任务书没写界面要不要、项目 .factory/config 也没声明：fac accept 不派，提示写“需要：界面验收”或“需要：无界面”" $?
 rcp a1; [ $? -ne 0 ]; ok "没派过验收，开不了回执" $?
 rcp VERIFIED "$T/body"; [ $? -ne 0 ]; ok "主幕僚不能自己记一张" $?
 acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" $?
@@ -613,7 +639,7 @@ echo change > "$T/slot 1/change"; git -C "$T/slot 1" add change; git -C "$T/slot
 ! FAC_AUTHOR=codex PATH="$T/ebin:$PATH" bash "$F" accept a1 codex "$T/slot 1" > "$T/o" 2>&1 && grep -q '就是作者' "$T/o"; ok "Codex 不能给自己验收" $?
 PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q yolo "$T/eo-zcode/stdout.txt" && ! grep -q toolsearch "$T/eo-zcode/stdout.txt"; a=$?; FAKE_HELP='--toolsearch-mode' PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q 'toolsearch-mode auto' "$T/eo-zcode/stdout.txt" && [ $a = 0 ]; ok "旧版 ZCode 不带它不认识的参数" $?
 "$H/scripts/compat/timeout" 1 bash -c "(sleep 3; echo 还活着 > '$T/leak') & wait"; r=$?; sleep 3; [ $r = 124 ] && [ ! -e "$T/leak" ]; ok "没有 timeout 的机器，超时也停得干净" $?
-mk nv nv; : > _tmp/wt-nv/.agents/skills/verify-x/features/README.md; git -C _tmp/wt-nv commit -qam 功能地图是空的; mk nv2 nv2; git -C _tmp/wt-nv2 rm -rqf .agents && git -C _tmp/wt-nv2 commit -qm 没验收skill; mkdir -p _tmp/factory/nv2acc; echo 验收 > _tmp/factory/nv2acc/brief.md; FAC_AUTHOR=enga bash "$F" accept nv2acc engb wt-nv2 > "$T/o2" 2>&1 && bad=1; mkdir -p _tmp/factory/nvacc; echo 验收 > _tmp/factory/nvacc/brief.md
+mk nv nv; : > _tmp/wt-nv/.agents/skills/verify-x/features/README.md; git -C _tmp/wt-nv commit -qam 功能地图是空的; mk nv2 nv2; git -C _tmp/wt-nv2 rm -rqf .agents && git -C _tmp/wt-nv2 commit -qm 没验收skill; mkdir -p _tmp/factory/nv2acc; printf '验收\n需要：无界面\n' > _tmp/factory/nv2acc/brief.md; FAC_AUTHOR=enga bash "$F" accept nv2acc engb wt-nv2 > "$T/o2" 2>&1 && bad=1; mkdir -p _tmp/factory/nvacc; printf '验收\n需要：无界面\n' > _tmp/factory/nvacc/brief.md
 FAC_AUTHOR=enga bash "$F" accept nvacc engb wt-nv > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '验收 skill 和功能地图还不齐' && has "$(cat "$T/o2")" '验收 skill 和功能地图还不齐'; b=$?; FAC_NO_VERIFIER=空仓库 FAC_AUTHOR=enga bash "$F" accept nvacc engb wt-nv > "$T/o" 2>&1; ! has "$(cat "$T/o")" '还不齐' && [ $a -ne 0 ] && [ $b = 0 ] && grep -q 没有验收skill _tmp/factory/bypass.tsv; ok "验收 skill 没有或不齐（空功能地图）不派验收，绕过要写理由" $?
 for w in nv nv2 acc-nvacc acc-nv2acc; do git worktree remove --force _tmp/wt-$w 2>/dev/null; done; git branch -qD nv nv2 2>/dev/null; true
 echo "== 体检和放行"
@@ -766,6 +792,8 @@ nf=0; last=""
 for a in "$@"; do [ "$a" = "-n" ] && nf=1; last="$a"; done
 tgt="${@:(-2):1}"
 echo "$tgt nf=$nf" >> "$SSH_LOG"
+# 每台假机器自己的探测参数：<替身目录>/hostenv/<主机名> 一行一个 KEY=VALUE，盖过外面给的（要一处有 Chrome、一处没有时用）
+he="$(dirname "$0")/hostenv/$tgt"; [ ! -f "$he" ] || { set -a; . "$he"; set +a; }
 [ -z "${SSH_ARGS_LOG:-}" ] || printf '%s\n' "$*" >> "$SSH_ARGS_LOG"   # 带了参数日志就记全参数（插件 connect 的 ssh 选项有没有用上，看这里）
 # 驱动自检只要一个持久假远程：base64 命令解开跑，git-upload-pack/receive-pack 这类原样跑；都落在 DRIVER_REMOTE_HOME。
 # git 协议要走 stdin/stdout，不能像探测替身那样先偷吃 stdin。
@@ -1130,6 +1158,126 @@ grep '^远程 fh' "$T/o2" | grep -q '差 构建:node' && grep -q '^决定：排�
 printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "猜的工具只当偏好不硬拦，明写 需要： 才硬过滤" $?
 rm package.json
+
+# 12b. 验收要不要界面是二选一：任务书必须写“需要：界面验收”或“需要：无界面”其中之一，项目 .factory/config 写了 FAC_UI=yes|no 的可以不写（任务书写了以任务书为准）。
+#      两样都没有：fac plan 提示写哪一行、决定不派，fac run 退出 2、工人不起（fac accept 的拦在主项目那一节验）。不设默认（方案审：默认全要界面过保守，
+#      纯命令行项目会被无故卡住），也不按依赖、index.html、功能地图猜。判断在 placing.ui_need 一个函数里。替身两处：fh 没有 Chrome、fc 有；本机不许去，
+#      结论不看跑自检的机器装没装 Chrome。“需要：”行：多行都算（只认第一行时“需要：java”被静默丢掉，没 Java 的地方仍显示可放）；行首的全角空格、
+#      不换行空格、制表符去掉再认；看着像需要行、写法不认的（半角冒号、带列表符号）派工时提示“这行没认出来”。
+#      （负向核对：need_line 退回只认第一行或不去行首空白，u、m 红；ui_need 退回默认要或默认不要，u、b 红；place 照常选场所，b、c 红；不提示认不出的行，n 红）
+mkdir -p "$PB/hostenv"; printf 'PCHROME=ok\n' > "$PB/hostenv/fc"
+printf 'fh host fh\nfc host fc\n' > "$CF/places"; printf 'deny 本机\n' > .factory/places
+rm -rf "$CF/probe" "$CF/leases"; mkdir -p _tmp/factory/ua; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：界面验收\n' > _tmp/factory/ua/brief.md
+UPL() { PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan ua zcode 验收 > "$T/o" 2>&1; }
+python3 - "$H" "$SP" <<'PYUNIT'
+import sys,os,tempfile
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+root=sys.argv[2]; fd,name=tempfile.mkstemp(); os.close(fd)
+NONE="任务书没写 界面验收 还是 无界面，项目 .factory/config 也没写 FAC_UI"
+def ui(text,role="验收",proj=root):
+    open(name,"w").write(text); return placing.ui_need(proj,name,role)
+assert ui("需要：java\n")==(None,NONE)                # 只写了工具、项目没声明：没定，不设默认
+assert ui("正文转述 需要：界面验收\n")==(None,NONE)    # 只认行首：正文转述的不算
+assert ui("需要：java\n","作者")==(False,"")           # 别的角色一律不看
+assert ui("需要：界面验收\n")==(True,"任务书写了 界面验收")
+assert ui("需要：无界面 node\n")==(False,"任务书写了 无界面") and placing.brief_needs(name)[2]==["node"]   # 无界面不是构建工具
+front=tempfile.mkdtemp()   # 有网页前端迹象的项目（依赖里有 vite、index.html、功能地图页面行）写“需要：java”：也不替任务书定，不看这些迹象
+open(os.path.join(front,"package.json"),"w").write('{"name":"x","dependencies":{"express":"1"},"devDependencies":{"vite":"5"}}')
+open(os.path.join(front,"index.html"),"w").write("<html></html>")
+os.makedirs(os.path.join(front,".agents/skills/verify-x/features"))
+open(os.path.join(front,".agents/skills/verify-x/features/order.md"),"w").write("## 子功能\n| 形态 × 入口 | 状态 |\n|---|---|\n| 网页 × 下单 | 本文件覆盖 |\n")
+assert ui("需要：java\n",proj=front)==(None,NONE) and placing.brief_needs(name)[2]==["java"]
+cfg=os.path.join(root,".factory","config"); assert not os.path.exists(cfg)
+open(cfg,"w").write("# 纯命令行\nFAC_UI=no\n")
+assert ui("资源：cpu=1 mem=1。\n")==(False,"项目 .factory/config 写了 FAC_UI=no")   # 项目声明不要：任务书可以不写
+assert ui("需要：界面验收\n")==(True,"任务书写了 界面验收")                        # 任务书写了以任务书为准，排在 FAC_UI=no 前面
+open(cfg,"w").write("FAC_UI=YES\n")
+assert ui("需要：node\n")==(True,"项目 .factory/config 写了 FAC_UI=yes")
+assert ui("\u3000需要：无界面\n")==(False,"任务书写了 无界面")                         # 行首全角空格：去掉再认；任务书优先于 FAC_UI=yes
+os.remove(cfg); os.unlink(name)
+PYUNIT
+u=$?
+python3 - "$H" "$SP" <<'PYUNIT'
+import sys,os,tempfile
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+fd,name=tempfile.mkstemp(); os.close(fd)
+open(name,"w").write("需要：无界面\n\u3000需要：java\n\t 需要：node\n\u00a0需要：docker\n")
+assert placing.need_line(name)==["无界面","java","node","docker"]   # 多行都算，一行一个都不丢；行首的全角空格、制表符、不换行空格去掉再认
+assert placing.ui_need(sys.argv[2],name,"验收")==(False,"任务书写了 无界面")
+open(name,"w").write("需要：java\n需要:node\n- 需要：python\n需要先看结果。\n")
+assert placing.need_line(name)==["java"]   # 认不出的不当工具
+assert [x.split("：",1)[0] for x in placing.need_lines(name)[1]]==["任务书第 2 行这行没认出来（没生效）","任务书第 3 行这行没认出来（没生效）"]   # 半角冒号、带列表符号：指到行；正文“需要先看…”不算
+os.unlink(name)
+PYUNIT
+m=$?
+# a. 任务书写了 界面验收：只落 fc，出局原因写“缺 界面验收”
+UPL; grep -q '、界面验收（任务书写了 界面验收）' "$T/o" && grep -q '^远程 fh：缺 界面验收（没有能跑的 Chrome，也不是带桌面的 macOS）' "$T/o" && grep -q '^远程 fc：空出' "$T/o" && grep -q '^决定：host:fc' "$T/o"; a=$?
+# 多行合并：“需要：无界面”后面跟一行行首全角空格的“需要：java”，两处都没 Java 照样硬拦（只认第一行时这行被丢掉，两处显示可放）
+python3 -c 'import sys; sys.stdout.write("需要：无界面\n\u3000需要：java\n")' > _tmp/factory/ua/brief.md
+rm -rf "$CF/probe"; PJAVA=no PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan ua zcode 验收 > "$T/o2" 2>&1; mp=$?
+grep -q '^远程 fh：差 构建:java' "$T/o2" && grep -q '^远程 fc：差 构建:java' "$T/o2" && grep -q '^决定：排队' "$T/o2" && [ "$mp" = 1 ] && ! grep -q '界面验收' "$T/o2"; mq=$?
+[ "${u}${m}${a}${mq}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12b 规则 ${u}${m}${a}${mq}--"; cat "$T/o" "$T/o2"; }
+ok "验收界面二选一：任务书写 界面验收 只落有 Chrome 那处、写 无界面 不要，任务书优先于项目 FAC_UI=yes/no，两样都没有不设默认；需要：行多行合并、行首空白去掉再认，后面几行里的工具照样硬过滤" $r
+# b、c. 两样都没有：fac plan 提示写哪一行、决定不派；fac run 退出 2，不起工人、不登记
+printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：java\n' > _tmp/factory/ua/brief.md
+UPL; b1=$?
+grep -q '任务书没写 界面验收 还是 无界面，项目 .factory/config 也没写 FAC_UI。验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一' "$T/o" && grep -q '^决定：不派' "$T/o" && ! grep -qE '决定：排队|空出' "$T/o" && [ "$b1" = 1 ]; b2=$?
+mkdir -p _tmp/factory/uc; cp _tmp/factory/ua/brief.md _tmp/factory/uc/brief.md
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" run zcode uc "$SP" 60 验收 > "$T/o2" 2>&1; c1=$?
+[ "$c1" = 2 ] && grep -q '^没派出去：验收任务书必须写' "$T/o2" && [ "$(cat _tmp/factory/uc/out-zcode/rc 2>/dev/null)" = 2 ] && [ ! -e _tmp/factory/uc/out-zcode/stdout.txt ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; c2=$?
+[ "${b1}${b2}${c1}${c2}" = 1020 ]; r=$?; [ $r = 0 ] || { echo "--12b 二选一缺失 ${b1}${b2}${c1}${c2}--"; cat "$T/o" "$T/o2"; }
+ok "验收任务书没写界面要不要、项目 .factory/config 也没声明：fac plan 提示写“需要：界面验收”或“需要：无界面”并决定不派；fac run 退出 2，工人不起、不登记" $r
+# 认不出的需要行（半角冒号）不静默：fac plan 指到行，fac run 派工时也说“这行没认出来”
+printf '# 任务\n资源：cpu=0.5 mem=1。\n需要:java\n' > _tmp/factory/ua/brief.md
+rm -rf "$CF/probe"; PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan ua zcode 审查 > "$T/o" 2>&1
+grep -q '^任务书第 3 行这行没认出来（没生效）：需要:java。需要：写在行首' "$T/o"; n1=$?
+mkdir -p _tmp/factory/un; cp _tmp/factory/ua/brief.md _tmp/factory/un/brief.md
+PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_HOST=fh bash "$F" run zcode un "$SP" 60 调研 > "$T/o2" 2>&1
+grep -q '提醒：任务书第 3 行这行没认出来（没生效）：需要:java' "$T/o2"; n2=$?
+[ "${n1}${n2}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12b 没认出来 ${n1}${n2}--"; cat "$T/o" "$T/o2"; }
+ok "需要行写成认不出的样子（半角冒号、带列表符号）：fac plan 和派工时都提示“这行没认出来”并指到行，不静默丢掉" $r
+# 项目 .factory/config 写 FAC_UI=no：任务书不写也不要界面，两处都可
+printf '# 验收\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/ua/brief.md; printf '# 纯命令行\nFAC_UI=no\n' > .factory/config
+UPL; d1=$?
+! grep -q '界面验收' "$T/o" && grep -q '^远程 fh：空出' "$T/o" && grep -q '^远程 fc：空出' "$T/o" && [ "$d1" = 0 ]; d=$?
+rm -f .factory/config; [ "${d1}${d}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12b FAC_UI=no ${d1}${d}--"; cat "$T/o"; }
+ok "项目 .factory/config 写 FAC_UI=no（纯命令行项目写一次）：验收任务书不写需要行也不要界面，没有 Chrome 的场所也能放" $r
+# 项目写 FAC_UI=yes：任务书不写也要界面，只落有 Chrome 那处
+printf 'FAC_UI=yes\n' > .factory/config
+rm -rf "$CF/probe"; UPL; e1=$?
+grep -q '、界面验收（项目 .factory/config 写了 FAC_UI=yes）' "$T/o" && grep -q '^远程 fh：缺 界面验收' "$T/o" && grep -q '^决定：host:fc' "$T/o" && [ "$e1" = 0 ]; e=$?
+rm -f .factory/config; [ "${e1}${e}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12b FAC_UI=yes ${e1}${e}--"; cat "$T/o"; }
+ok "项目 .factory/config 写 FAC_UI=yes：验收任务书不写需要行也要界面，只落有 Chrome 那处" $r
+# “需要：界面验收 node”：工具照这一行硬过滤，界面看同一个词，两样互不影响（负向核对：brief_needs 把界面的词也当工具，i 红）
+printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：界面验收 node\n' > _tmp/factory/ua/brief.md
+python3 - "$H" "$SP" <<'PYUNIT'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+assert placing.ui_need(sys.argv[2],"_tmp/factory/ua/brief.md","验收")==(True,"任务书写了 界面验收")
+assert placing.brief_needs("_tmp/factory/ua/brief.md")[2]==["node"]   # 界面验收不是构建工具，node 照这一行硬过滤
+PYUNIT
+i=$?
+UPL; grep -q '、界面验收（任务书写了 界面验收）' "$T/o" && grep -q '^远程 fh：缺 界面验收' "$T/o" && grep -q '^决定：host:fc' "$T/o"; j=$?
+rm -rf "$CF/probe"; PNODE=no PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan ua zcode 验收 > "$T/o2" 2>&1
+grep -q '^远程 fh：差 构建:node' "$T/o2" && grep -q '^远程 fc：差 构建:node' "$T/o2" && grep -q '^决定：排队' "$T/o2"; k=$?
+[ "${i}${j}${k}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12b 界面加工具 ${i}${j}${k}--"; cat "$T/o" "$T/o2"; }
+ok "需要行同时写 界面验收 和构建工具：只落有 Chrome 的那处；工具照这一行硬过滤，两处都缺 node 照样排队" $r
+# 要界面、哪处都做不了：fac plan 排队并提示只有几处能做界面验收、怎么关；fac run 排队到点也带着这句（负向核对：human_plan 不加提示，红）
+mkdir -p _tmp/factory/ub; cp _tmp/factory/ua/brief.md _tmp/factory/ub/brief.md
+printf 'PCHROME=ok\nPCLI_ZCODE=no\n' > "$PB/hostenv/fc"; rm -rf "$CF/probe"
+UPL; grep -q '^决定：排队' "$T/o" && grep -q '^远程 fc：差 工人:zcode' "$T/o" && grep -q '只有 1 处能做界面验收' "$T/o"; f=$?
+rm -f "$PB/hostenv/fc"; rm -rf "$CF/probe"
+UPL; grep -q '^决定：排队' "$T/o" && grep -q '只有 0 处能做界面验收' "$T/o" && grep -q '需要：无界面' "$T/o" && grep -q 'FAC_UI=no' "$T/o"; g=$?
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=0 FAC_HOST=fc bash "$F" run zcode ub "$SP" 60 验收 > "$T/o2" 2>&1; h=$?
+[ "$h" = 75 ] && [ "$(cat _tmp/factory/ub/out-zcode/rc 2>/dev/null)" = 75 ] && grep -q '没派出去：排队超过' "$T/o2" && grep -q '缺 界面验收' "$T/o2" && grep -q '只有 0 处能做界面验收' "$T/o2"; [ $? = 0 ] && [ ! -e _tmp/factory/ub/out-zcode/stdout.txt ]; h2=$?
+[ "$f$g$h2" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12b 排队 $f$g rc=$h--"; cat "$T/o" "$T/o2"; }
+ok "要界面验收、能做的场所放不下或一处都没有：排队，提示“只有 N 处能做界面验收”和怎么写（任务书写“需要：无界面”，或项目 .factory/config 写 FAC_UI=no）；fac run 排队到点退出 75 也带着这句" $r
+# 开头写的 .factory/places（deny 本机）必须收走：后面泵那一节全在本机派活，漏下去就一处也放不下、整节红（负向核对：拿掉这一行，泵一节从“新入队”起红）
+rm -f .factory/places "$PB/hostenv/fc"; rmdir "$PB/hostenv" 2>/dev/null
+printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/ua _tmp/factory/ub _tmp/factory/uc _tmp/factory/un
 
 # 13. 旧远程驱动只给退出码：out/rc 在、cost.jsonl 恰好一行、host 是这个场所；租约释放（负向核对：主体不补写就红）
 printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/cost.jsonl
@@ -1634,7 +1782,9 @@ grep -q '不能快进' "$H/scripts/fac"; ok "rc=0 也把不能快进留在 refs/
 
 echo "== 泵（持续派活：矩阵每格一条；全在本机假工人，不连真机器）"
 cd "$SP" || exit 2
-rm -rf "$CF/leases" "$CF/probe" .factory/queue .factory/pump; rm -f "$CF/places"   # 只剩本机一个场所
+rm -rf "$CF/leases" "$CF/probe" .factory/queue .factory/pump; rm -f "$CF/places" .factory/places   # 只剩本机一个场所：项目自己写的“不许去”也不许留着（前面几节漏下 deny 本机，这一节就一处也放不下）
+# 验收要不要界面是二选一：这一节全在本机假工人上跑，队列里的验收任务书不写需要行，假项目在 .factory/config 写 FAC_UI=no 当纯命令行，结论不看这台机器装没装 Chrome
+printf 'FAC_UI=no\n' > .factory/config
 # 本机容量钉死，不跟跑自检那台机器的忙闲走：FAC_SELF_LOCAL 是 places.py 本机探测的自检专用口子，泵的试放和它起的 fac run（现探那条路）都认。
 # 这一节钉的是 4 核全空（loadfree=4）、内存 8G 可用：要 0.5 核的活得有空位才派；要 99 核的活超过钉的 4 核，永远留队。
 # 放得下几件只看钉的数、任务书要的数和用例自己登记的占用。35b/35c 只看假场所 fh，容量由 PCPU/PLOAD1/PMEM* 钉。
@@ -1648,7 +1798,7 @@ rc=0; say=""
 case "$job" in
   *prace-审查) sleep 6 ;;
   *prearly-审查) sleep 2 ;;
-  *pgap-审查) sleep 1 ;;
+  *pgap-审查) for i in $(seq 1 300); do [ -e "$(dirname "$(dirname "$out")")/pgap.gap" ] && break; sleep 0.1; done ;;   # 旧审查等泵退了才结束（38d 放的记号文件），一定结束在两次泵之间的空档里；原先睡 1 秒，泵那一轮慢过 1 秒就先收到 审查 NO
   *prearly) sleep 3 ;;
   *slow*) sleep 10 ;;
   *medium*) sleep 1 ;;
@@ -2046,6 +2196,7 @@ printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pgap/
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：验收 NO' "$T/pump.out"; b=$?
+mkdir -p _tmp/factory; : > _tmp/factory/pgap.gap   # 第一只泵退了才放旧审查结束：它一定结束在空档里，泵也一定先收到 验收 NO（原先它睡 1 秒，泵那一轮循环慢过 1 秒两件都已结束、按派出的先后先收审查，叫醒成 审查 NO，这条时红时绿）
 waitfor 'ls _tmp/factory/pgap-审查/out-*/rc >/dev/null 2>&1' 240   # 等旧审查真在空档里结束，不靠固定 sleep（忙机器上会超窗）
 qjob pgap 作者 zcode 0.5 ""
 start_pump
@@ -2055,7 +2206,7 @@ cnt=$(grep -c '^派：pgap-审查' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 grep -q '上一轮审查结果' "$T/pump.out"; d=$?
 ! grep -q '^叫醒：审查 NO' "$T/pump.out"; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 1 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·旧审查在起泵空档结束也不算新一轮" $?
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pgap
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pgap _tmp/factory/pgap.gap
 
 # 39. 待合并表：重复的划掉，fac land 合过的划掉，不再拿旧行叫醒
 mkdir -p .factory/queue _tmp/factory; rts=$(date +%s); printf '%s\tj1\n%s\tj1\n%s\tj2\n%s\tj3\n' "$rts" "$rts" "$rts" "$rts" > .factory/queue/ready.tsv
@@ -2131,7 +2282,7 @@ export FAC_ENGINES="$save_engines"
 isengine() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ -x "$CF/engines/$1" ] || [ -x "$H/scripts/engines/$1" ]; }   # 选谁看机器上装了几家，只要求是真有启动脚本的工人名
 isengine "$pick" && isengine "$pick2"; ok "泵·新项目首次选人不会选成说明文字" $?
 
-rm -f .factory/goal.md
+rm -f .factory/goal.md .factory/config
 unset FAC_SELF_LOCAL   # 泵这一节钉的本机容量到此为止，后面几节读真机器
 export FAC_ENGINES="enga engb"
 
