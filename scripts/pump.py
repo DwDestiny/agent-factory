@@ -194,12 +194,16 @@ def inflight_reservations(root, st, leases):
     return rows
 
 
-def read_outcome(root, job, since=0):
-    """读一件活本轮的结果。只看启动后新写的 rc，防止把上一轮的旧结论算进这一轮。"""
+def read_outcome(root, job, since=0, round_id=""):
+    """读一件活本轮的结果，泵里只此一个入口。fac run 每派一次发一个轮次令牌（记在 _tmp/factory/<活名>/round 和那一轮 out 目录的 round）：
+    给了 round_id 就只看 round 和它一样的 out 目录，别的轮留下的 rc、结论不算这一轮；再只看启动后新写的 rc。
+    结论不在这里解析报告，走 fac result（round_result）：报告里写着别的轮的“轮次：”，就是判不了。"""
     base = os.path.join(root, "_tmp", "factory", job)
     outs = []
     try:
         outs = sorted((x for x in os.listdir(base) if x.startswith("out-")), key=lambda x: os.path.getmtime(os.path.join(base, x)), reverse=True)
+        if round_id:
+            outs = [x for x in outs if read_text(os.path.join(base, x, "round")).strip() == round_id]
     except OSError:
         pass
     if not outs:
@@ -217,18 +221,21 @@ def read_outcome(root, job, since=0):
     except OSError:
         pass
     quota = os.path.exists(os.path.join(o, "quota-exhausted.txt")) or os.path.exists(os.path.join(o, "ratelimit.txt"))
-    verdict = ""
-    if rc == 0:
-        lines = [x for x in read_text(os.path.join(o, "stdout.txt")).splitlines() if "结论：" in x or "结论:" in x]
-        if lines:
-            last = lines[-1].strip().strip("*# \r").rstrip("。")
-            if last in ("结论：YES", "结论:YES"):
-                verdict = "YES"
-            elif last in ("结论：NO", "结论:NO"):
-                verdict = "NO"
-            else:
-                verdict = "判不了"
+    verdict = fac_verdict(root, job) if rc == 0 else ""
     return {"rc": rc, "verdict": verdict, "quota": quota, "out": o, "fresh": bool(rc_mtime and rc_mtime >= since - 1)}
+
+
+def fac_verdict(root, job):
+    """结论只从 fac 的 round_result 拿（fac result <活名>：读一件活结果只此一个入口），泵不自己解析报告。
+    round_result 连报告里的“轮次：”一起核：写了别的轮的令牌就是判不了，这一轮不记 YES。读不到（fac 没跑起来）也当判不了。"""
+    try:
+        p = subprocess.run(["bash", fac_path(), "result", job], capture_output=True, text=True, timeout=30, cwd=root)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if p.returncode != 0:
+        return ""
+    parts = p.stdout.strip().split("\t")
+    return parts[1] if len(parts) > 1 else ""
 
 
 def fac_path():
@@ -493,6 +500,14 @@ def launch(root, job, spec, st, children):
     save_state(root, st)
     print("派：{}（{}，{}） pid {}".format(job, eng, role, p.pid), flush=True)
     wait_lease_registered(root, job, p)
+    # 这一轮的令牌 fac run 已经写在 _tmp/factory/<活名>/round：记下来，收结果只认同一个令牌的 out 目录（read_outcome）
+    try:
+        round_id = read_text(os.path.join(fd, "round")).strip()
+    except OSError:
+        round_id = ""
+    if round_id:
+        st["inflight"][job]["round"] = round_id
+        save_state(root, st)
     return True
 
 
@@ -639,7 +654,7 @@ def finalize_finished(root, st, children):
         fac_rc = launch_rc(root, job)
         if fac_rc is None and proc is not None:
             fac_rc = proc.returncode
-        outcome = read_outcome(root, job, info.get("started", 0))
+        outcome = read_outcome(root, job, info.get("started", 0), info.get("round", ""))
         role = info.get("role", "")
         thing = thing_of(job)
         log = log_since(root, job, info.get("log_offset", 0))

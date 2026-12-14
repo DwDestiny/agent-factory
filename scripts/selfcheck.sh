@@ -83,6 +83,38 @@ ok, why, _ = pump.placement_check("/nonexistent", "j", "zcode", {"role": "作者
 print(ok, why)
 PY
 )"; has "$pw" '认不出' && has "$pw" '空出核不够'; ok "泵·放不下时叫醒原因里写出认不出的需要行 $pw" $?
+# 泵收结果只认这一轮令牌的 out 目录：fac run 每派一次换一个令牌，别的轮留下的 rc=0、YES 不算（负向核对：read_outcome 不按 round 过滤，读到上一轮的 0，红）
+pr="$(python3 - "$H" <<'PY' 2>&1
+import os, sys, tempfile, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+d = tempfile.mkdtemp(); base = os.path.join(d, "_tmp", "factory", "j")
+for name, tok, rc in (("out-enga", "r1-aaaa", "0"), ("out-engb", "r2-bbbb", "3")):
+    o = os.path.join(base, name); os.makedirs(o)
+    for f, c in (("round", tok + "\n"), ("rc", rc + "\n"), ("stdout.txt", "结论：YES\n")):
+        open(os.path.join(o, f), "w").write(c)
+now = time.time()
+os.utime(os.path.join(base, "out-enga"), (now, now))   # 上一轮的目录改得更晚：按时间挑会挑到它
+r = pump.read_outcome(d, "j", 0, "r2-bbbb")
+print("got", r.get("rc"), r.get("verdict") or "-", os.path.basename(r.get("out") or "-"))
+PY
+)"; has "$pr" 'got 3 - out-engb'; ok "泵·收结果只认这一轮令牌的 out 目录：上一轮的 rc=0、YES 留在别的 out 目录（哪怕改得更晚）也不算 $pr" $?
+# 泵读结论走 fac 的 round_result（fac result），不自己解析报告：报告第一行写着别的轮的“轮次：”、末尾“结论：YES”，这一轮记判不了；轮次对得上才是 YES
+# （负向核对：read_outcome 退回自己解析 stdout.txt，前半读到 YES，红）
+pr2="$(python3 - "$H" <<'PY' 2>&1
+import os, sys, tempfile, subprocess
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+d = tempfile.mkdtemp(); subprocess.run(["git", "init", "-q", d], check=True)   # fac result 按 git 仓库认项目根
+base = os.path.join(d, "_tmp", "factory", "j"); o = os.path.join(base, "out-enga"); os.makedirs(o)
+for f, c in (("round", "r1-true\n"), ("rc", "0\n")):
+    open(os.path.join(o, f), "w").write(c)
+open(os.path.join(base, "round"), "w").write("r1-true\n")
+vs = []
+for rep in ("轮次：r0-别的轮\n看了全部\n结论：YES\n", "轮次：r1-true\n结论：YES\n", "结论：判不了\n"):
+    open(os.path.join(o, "stdout.txt"), "w").write(rep)
+    vs.append(pump.read_outcome(d, "j", 0, "r1-true").get("verdict") or "-")
+print("got", " ".join(vs))
+PY
+)"; has "$pr2" 'got 判不了 YES 判不了'; ok "泵·结论走 round_result：报告里写着别的轮的轮次，这一轮记判不了，不记 YES $pr2" $?
 # 本仓库自己也带 .factory/：skill 自己的检出不算工厂项目，不然 CI 的目录名 agent-factory 被拿去搜，README 里就有，误红
 names="$(python3 - "$H" "$HOME/work" <<'PYN'
 import os,sys
@@ -187,7 +219,13 @@ E
 cat > "$EN/engb" <<'E'
 #!/usr/bin/env bash
 sleep "${FAKE_SLEEP:-0}"; printf '报告 %s\n%s\n' $RANDOM "${FAKE_SAY:-}" > "$3/stdout.txt"; cp "$2" "$3/got.md"
-[ -n "${FAKE_VERDICT:-}" ] && { mkdir -p "$1/_tmp/evidence"; echo "$FAKE_VERDICT" > "$1/_tmp/evidence/verdict"; [ -n "${FAKE_NOEV:-}" ] || echo 截图 > "$1/_tmp/evidence/1.txt"; [ -n "${FAKE_REAL:-}" ] && echo "$FAKE_REAL" > "$1/_tmp/evidence/must-real.txt"; }
+# 验收活照真验收人：verdict 第一行是结论，后面带这一轮的令牌（抄任务书头部的“轮次：”）、体检退出码、没走到的地图行；证据默认写工作树的 _tmp/evidence
+[ -n "${FAKE_VERDICT:-}" ] && { tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; [ -n "${FAKE_NOTOK:-}" ] && [ "${FAKE_NOTOK:-}" != none ] && tok=r0-别的轮
+  d="${FAKE_EVD:-$1/_tmp/evidence}${FAKE_SUB:+/$FAKE_SUB}"; mkdir -p "$d"
+  { printf '%s\n' "$FAKE_VERDICT"; [ "${FAKE_NOTOK:-}" = none ] || printf '轮次：%s\n' "$tok"; [ "${FAKE_CHECK:-0}" != none ] && printf '体检：%s\n' "${FAKE_CHECK:-0}"; [ -n "${FAKE_SKIP:-}" ] && printf '跳过的地图行：\n- %s\n' "$FAKE_SKIP"; true; } > "$d/verdict"
+  [ -n "${FAKE_NOEV:-}" ] || echo 截图 > "$d/1.txt"; [ -n "${FAKE_REAL:-}" ] && echo "$FAKE_REAL" > "$d/must-real.txt"; }
+# 同一轮多出一份结论不一样的 verdict：放在证据子目录里，带同一轮的令牌
+[ -n "${FAKE_SUBV:-}" ] && { s="${FAKE_EVD:-$1/_tmp/evidence}/sub"; mkdir -p "$s"; printf '%s\n轮次：%s\n体检：0\n' "$FAKE_SUBV" "$(sed -n 's/^轮次：//p' "$2" | head -1)" > "$s/verdict"; }
  echo "坏在这里" > "$3/stderr.txt"; echo "${FAKE_RC:-0}" > "$3/rc"; exit "${FAKE_RC:-0}"
 E
 cp "$EN/engb" "$EN/enga"; chmod +x "$T"/bin/* "$EN"/*; export FAC_ENGINES="enga engb"; export PATH="$T/bin:$PATH"
@@ -230,6 +268,10 @@ sed '$d' .factory/goal.md > "$T/g" && mv "$T/g" .factory/goal.md; commit_factory
 mkdir -p _tmp/factory/d1 _tmp/factory/j3; cp _tmp/factory/j1/brief.md _tmp/factory/d1/; { echo 方案审：d1; cat _tmp/factory/j1/brief.md; } > _tmp/factory/j3/brief.md
 FAKE_SAY='结论：NO' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; bash "$F" run engb j3 "$X" 60 作者 > "$T/o" 2>&1; has "$(cat "$T/o")" '结论是：NO'; ok "方案没过审不派作者" $?
 FAKE_SAY='结论：YES' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; ok "方案过了审就派" $?
+# 每派一次发一个新的轮次令牌，收结果只认同一令牌的（负向核对：round_result 退回按目录时间挑最新的 out，这两条红；旧目录里先新建一个文件，目录时间才会变）
+FAKE_RC=3 bash "$F" run enga d1 "$X" 60 设计 >/dev/null 2>&1; echo 迟到的旧进程写的 > _tmp/factory/d1/out-engb/late.txt; bash "$F" run engb j3 "$X" 60 作者 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" '方案审 d1 的结论是：还没有'; ok "上一轮的报告、rc 留在别的 out 目录（哪怕改得更晚），不算这一轮的：这一轮没跑完就是还没有结论" $?
+FAKE_SAY=$'轮次：r0-别的轮\n结论：YES' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; bash "$F" run engb j3 "$X" 60 作者 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" '方案审 d1 的结论是：判不了'; ok "报告里写着别的轮的令牌：不算这一轮的，记判不了" $?
+FAKE_SAY='结论：YES' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1
 sed 's/^方案审：.*/方案审：无/' _tmp/factory/j3/brief.md > "$T/b" && cp "$T/b" _tmp/factory/j3/brief.md; mv .factory/goal.md "$T/goal"; commit_factory; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; ok "老项目没写目标、没有难回头的决定，照常派" $?
 rm _tmp/factory/tally.jsonl; FAC_NO_GOAL=做样子 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; a=$?; bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ] && [ $a = 0 ]; ok "放行过一次，不等于以后都放行" $?; mv "$T/goal" .factory/goal.md; commit_factory
 FAKE_SAY='结论：YES，但没查完' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; echo 方案审：d1 > _tmp/factory/j3/brief.md; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ]; ycr=$?; # 需求评审：排过版本的项目，作者任务书点了 issue 编号的，编号得在 .factory/versions.md 的需求评审表里、结论不是“不采纳”；打开的 issue 没评审的 fac health 报出来
@@ -436,12 +478,46 @@ ok "证据没带回来（工人在远处），结论从报告正文的 verdict �
 FAKE_RC=3 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没跑完; ok "验收人跑挂了不算过" $?
 FAKE_NOEV=1 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没留下证据; ok "没证据不算过" $?
 FAKE_REAL=真机试登录 acc VERIFIED enga; [ -s _tmp/factory/holds/factory-x ]; ok "替身验不出的自动挂成条件" $?
+# fac accept 机器核 verdict（references/acceptance.md「fac accept 怎么核」）。任务书头部写这一轮的令牌和证据目录的绝对路径
+evd="$(sed -n 's/^证据目录：//p' _tmp/factory/a1/out-enga/got.md | head -1)"; grep -q '^轮次：r[0-9]*-' _tmp/factory/a1/out-enga/got.md && case "$evd" in "$PWD"/_tmp/factory/a1/evidence-*|"$(pwd -P)"/_tmp/factory/a1/evidence-*) ;; *) false;; esac && [ -d "$evd" ]; ok "验收任务书头部写了这一轮的令牌和证据目录的绝对路径 $evd" $?
+# 没带这一轮令牌的 verdict 不算：带别的轮的令牌、没带令牌，都记 INCONCLUSIVE 并说为什么（负向核对：拿掉 accept 里查令牌那一段，前两条仍判 VERIFIED，红）
+FAKE_NOTOK=1 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌'; q=$?; FAKE_NOTOK=none acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ]; ok "verdict 带别的轮的令牌、没带令牌：不算这一轮的，记 INCONCLUSIVE（${p}、${r}）" $?
+# VERIFIED 还要体检退出码是 0：不是 0、没写都降成 INCONCLUSIVE；NOT_VERIFIED 写了非 0 照收（负向核对：拿掉查体检那一段，前两条仍判 VERIFIED，红）
+FAKE_CHECK=2 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '体检退出码是 2，不是 0'; q=$?; FAKE_CHECK=none acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没写体检的退出码'; s2=$?
+FAKE_CHECK=1 acc NOT_VERIFIED enga; t="$(cut -f6 _tmp/factory/a1/accept.tsv)"; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ] && [ "$s2" = 0 ] && [ "$t" = NOT_VERIFIED ]; ok "VERIFIED 但体检退出码不是 0、没写：降成 INCONCLUSIVE；NOT_VERIFIED 不降（${p}、${r}、${t}）" $?
+# 写了没走到的地图行：照收 VERIFIED，每行挂成合并前条件（负向核对：拿掉 vskip 那一行，holds 里没有这一行，红）
+FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; grep -qx '没走到的功能地图行：下单｜小程序入口' _tmp/factory/holds/factory-x; q=$?; [ "$p" = VERIFIED ] && [ "$q" = 0 ]; ok "verdict 写了没走到的地图行：照收 VERIFIED，每行挂成合并前条件" $?
+# verdict 找两处：写进被验收的工作树 _tmp/evidence 也收得到，搬进证据目录并说一声（负向核对：pick_verdict 不看被验收的工作树，红）
+FAKE_EVD="$X/_tmp/evidence" acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '已搬进证据目录'; q=$?; [ "$(cut -f7 _tmp/factory/a1/accept.tsv)" -ge 1 ] && [ "$p" = VERIFIED ] && [ "$q" = 0 ]; ok "verdict 写在被验收的工作树 _tmp/evidence：搬进证据目录、说一声，照收" $?
+# 上一轮留在被验收的工作树里的 verdict（旧令牌），这一轮验收人没写 verdict：不能拿它顶（负向核对：同查令牌那一段）
+acc "" enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌'; q=$?; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ]; ok "上一轮留下的 verdict 不算这一轮的：这一轮没写就记 INCONCLUSIVE" $?
+# must-real.txt 不论结论是什么都挂成合并前条件，放在证据子目录里的也挂（负向核对：只收顶层的 must-real.txt，红）
+FAKE_SUB=sub FAKE_REAL=真机再走一遍 acc NOT_VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; grep -qx '真机再走一遍' _tmp/factory/holds/factory-x; q=$?; [ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ]; ok "must-real.txt 不论结论是什么都挂成合并前条件，证据子目录里的也挂" $?
+FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; [ "$(cut -f6 _tmp/factory/a1/accept.tsv)" = VERIFIED ]; ok "照规矩写的 VERIFIED 收得到" $?
 grep -q 验收守则 _tmp/factory/a1/out-enga/got.md; ok "验收人拿到守则" $?
 [ "$(git -C _tmp/wt-acc-a1 rev-parse HEAD)" = "$(git -C "$X" rev-parse HEAD)" ]; ok "验的是作者那份提交" $?
 rcp a1; ok "真验过的能开回执" $?
+# 同一轮出现两种结论不放行，取最差的（NOT_VERIFIED > INCONCLUSIVE > VERIFIED），说明“结论冲突”：同一份 verdict 里先写 VERIFIED 后写 NOT_VERIFIED；
+# 顶层 VERIFIED、证据子目录里带同一轮令牌的 NOT_VERIFIED（或 INCONCLUSIVE）；报告正文里先后写了两种。只认带这一轮令牌的 verdict，别的轮留下的不进来
+# （负向核对：拿掉 accept 里查冲突那一段，头两条仍判 VERIFIED，红）
+# 同一份里两个词的走 accv，不走 acc：acc 会把 FAKE_VERDICT 换成自己的第一个参数
+accv() { FAKE_VERDICT="$1" bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; }
+accv $'VERIFIED\nNOT_VERIFIED'; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; q=$?
+FAKE_SUBV=NOT_VERIFIED acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; s2=$?
+FAKE_SUBV=INCONCLUSIVE acc VERIFIED enga; t="$(cut -f6 _tmp/factory/a1/accept.tsv)"
+rm -rf "$X/_tmp/evidence"   # 被验收的工作树里上一轮留下的 verdict 先清掉：留着它，就不去报告正文里取结论
+FAKE_SAY=$'先 verdict：NOT_VERIFIED，重跑后 verdict：VERIFIED' acc "" enga; u="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; s3=$?
+[ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ] && [ "$r" = NOT_VERIFIED ] && [ "$s2" = 0 ] && [ "$t" = INCONCLUSIVE ] && [ "$u" = NOT_VERIFIED ] && [ "$s3" = 0 ]; ok "同一轮出现两种结论（同一份里、顶层和证据子目录、报告正文）：不放行，取最差的，说明结论冲突（${p}、${r}、${t}、${u}）" $?
+# verdict 只认行首的结论词：说明句里提到别的结论词不算冲突（负向核对：vwords 改回“整词出现就算”，红）
+vw="$(bash -c "$(sed -n '/^vwords() {/p' "$H/scripts/fac")"'; d=$(mktemp -d); printf "VERIFIED\n说明：上一轮是 NOT_VERIFIED，这轮修好了\n" > "$d/a"; vwords "$d/a"; rm -rf "$d"')"; [ "$vw" = VERIFIED ]; ok "verdict 说明句里提到别的结论词不算冲突，只认行首的（${vw}）" $?
+accv $'VERIFIED\n再说一遍：VERIFIED'; w="$(cut -f6 _tmp/factory/a1/accept.tsv)"; ! has "$(cat "$T/o")" '结论冲突' && [ "$w" = VERIFIED ]; ok "同一轮写的都是同一个结论词（写了两遍）不算冲突，照收" $?
 bash "$F" hold "$X" --done 试过了 >/dev/null
 bash "$F" hold "$X" 实机走一遍 >/dev/null; land; has "$(cat "$T/o")" 有条件没兑现; ok "答应过的条件没兑现不合" $?
 bash "$F" hold "$X" --done 走过了 >/dev/null
+# fac health 把挂着的几条条件接成一行，用全角分号隔开：tr 按字节切，三字节的全角分号只剩头一个字节，是乱码（负向核对：换回 tr '\n' '；'，这行对不上，红）
+bash "$F" hold "$X" 实机下单 >/dev/null; bash "$F" hold "$X" 再看一眼退款 >/dev/null
+[ "$(bash "$F" health 2>/dev/null | grep '^挂着的条件：factory-x：')" = "挂着的条件：factory-x：实机下单；再看一眼退款" ]; ok "fac health 挂着的几条条件接成一行，全角分号不乱码" $?
+bash "$F" hold "$X" --done 自检挂的，清掉 >/dev/null
 echo 0 > _tmp/factory/last-sweep; land; has "$(cat "$T/o")" 园丁门禁; ok "没巡园不合" $?; date +%s > _tmp/factory/last-sweep
 FAC_FORGE=github FAKE_MAIN=failure land; has "$(cat "$T/o")" "主线 CI 是红的"; ok "主线红不合" $?
 land; has "$(cat "$T/o")" .factory/land; ok "没接代码平台时说清怎么接" $?
@@ -466,6 +542,9 @@ rcp --user 我用过了可以; ok "用户本人验过也算" $?
 FAKE_SAY='结论：NO' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; land; has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，没改就不合" $?
 echo x >> "$X/y"; git -C "$X" commit -qam x; land; ! has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，改过就不拦" $?; git -C "$X" reset -q --hard HEAD~1
 grep -q 审查守则 _tmp/factory/j1/out-engb/got.md; ok "审查人拿到守则" $?
+# 审查任务书里行首的“轮次：”只有一行，就是 fac 写的真令牌，说明文字紧跟在它后面：守则报告示例里那一行排在真令牌前面，工人容易照抄示例
+# （负向核对：把示例那一行加回 review.md，就不止一行，红）
+g="_tmp/factory/j1/out-engb/got.md"; [ "$(grep -c '^轮次：' "$g")" = 1 ] && [ "$(sed -n 's/^轮次：//p' "$g")" = "$(cat _tmp/factory/j1/round)" ] && grep -A1 '^轮次：' "$g" | sed -n '2p' | grep -q '报告第一行照抄上面的'; ok "审查任务书里行首的“轮次：”只有 fac 写的那一行真令牌，说明文字在它后面" $?
 FAKE_SAY='结论：YES' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; cp _tmp/factory/last-sweep "$T/ls"; echo 0 > _tmp/factory/last-sweep; FAC_URGENT=用户付不了款 land; a=$?; b="$(cat "$T/o")"; cp "$T/ls" _tmp/factory/last-sweep; ! has "$b" '审查判的是' && has "$b" 急修 && ! has "$b" 园丁门禁 && grep -q 急：用户付不了款 _tmp/factory/bypass.tsv; ok "急修免巡园，留记录" $?
 bash "$F" gates > "$T/o"; grep -qE $'^验收\t[1-9]' "$T/o" && grep -qE $'^巡园\t(1\t0\t1|1\t1\t1|2\t1\t1)' "$T/o"; ok "每道闸的拦截和绕过都算得出" $?
 mk y three; X="$T/r/_tmp/wt-y"; rcp --user 又用过了可以; echo more >> "$X/y"; git -C "$X" commit -qam more; land; has "$(cat "$T/o")" 没有验收回执; ok "改了内容回执作废" $?
@@ -2356,6 +2435,7 @@ case "$job" in
   *pgap-验收) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
   *prearly-审查) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
   *pgap-审查) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
+  *pround*) say=$'轮次：r0-别的轮\n结论：YES' ;;   # 报告第一行抄了别的轮的轮次，末尾却是 YES
   *no1*) say="结论：NO" ;;
   *-审查|*-验收) say="结论：YES" ;;
 esac
@@ -2826,6 +2906,16 @@ waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：审查 判不了' "$T/pump.out"; b=$?
 python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pinc")==1 else 1)'; c=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·判不了当没过叫醒" $?
+rm -rf .factory/queue .factory/pump
+
+# 43b. 报告第一行写着别的轮的轮次（这一轮发的是 r1-*），末尾“结论：YES”：泵走 round_result 读结论，记判不了叫醒，不记 YES、不进待合并
+#      （负向核对：read_outcome 退回自己解析 stdout.txt，读到 YES，泵到时限才退、没叫醒，红）
+qjob pround-审查 审查 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?; stop_pump
+grep -q '^叫醒：审查 判不了' "$T/pump.out" && ! grep -q '^收：pround' "$T/pump.out" && [ ! -s .factory/queue/ready.tsv ]; b=$?
+python3 -c 'import json,sys; v=json.load(open(".factory/pump/state.json")).get("verdicts",{}).get("pround",{}); sys.exit(0 if v.get("审查")!="YES" else 1)'; c=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·报告写着别的轮的轮次：这一轮记判不了叫醒，不记 YES" $?
 rm -rf .factory/queue .factory/pump
 
 # 44. 队列信号去抖：连续改写不空转（loops 有界；去掉去抖会涨几个数量级）

@@ -13,12 +13,12 @@ scripts/engines/dsh:9:timeout:1c14be85 工人启动脚本都由 fac 起，fac �
 scripts/engines/pi:9:timeout:3b0be3b6 工人启动脚本都由 fac 起，fac 起它以前已把 scripts/compat 放进 PATH（engines/README.md 第 3 条）
 scripts/engines/zcode:7:timeout:82c4043e 工人启动脚本都由 fac 起，fac 起它以前已把 scripts/compat 放进 PATH（engines/README.md 第 3 条）
 scripts/engines/zcode:10:timeout:e737ada8 工人启动脚本都由 fac 起，fac 起它以前已把 scripts/compat 放进 PATH（engines/README.md 第 3 条）
-scripts/fac:282:stat-c:670341d6 两头都有分支：先探过有 GNU 的 stat（_GNU_STAT）才走这支，BSD 走 else
-scripts/fac:283:stat-c:59ed68c2 两头都有分支：先探过有 GNU 的 stat（_GNU_STAT）才走这支，BSD 走 else
-scripts/fac:285:stat-c:73763121 两头都有分支：先探过有 GNU 的 stat（_GNU_STAT）才走这支，BSD 走 else
-scripts/fac:286:stat-c:7196c0c6 两头都有分支：先探过有 GNU 的 stat（_GNU_STAT）才走这支，BSD 走 else
-scripts/fac:287:date-d:47bbd1e8 两头都有分支：GNU 的 date 走这支，不通走 BSD 的 date -r
-scripts/fac:288:date-d:874ae6ff 两头都有分支：GNU 的 date 走这支，不通走 BSD 的 date -r
-scripts/fac:292:gnu-cmd:6efc016e 两头都有分支：有这个命令用它，没有走 shasum、sysctl
-scripts/fac:317:gnu-cmd:c2c1092e 两头都有分支：有这个命令用它，没有走 shasum、sysctl
+scripts/fac:309:stat-c:670341d6 两头都有分支：先探过有 GNU 的 stat（_GNU_STAT）才走这支，BSD 走 else
+scripts/fac:310:stat-c:59ed68c2 两头都有分支：先探过有 GNU 的 stat（_GNU_STAT）才走这支，BSD 走 else
+scripts/fac:312:stat-c:73763121 两头都有分支：先探过有 GNU 的 stat（_GNU_STAT）才走这支，BSD 走 else
+scripts/fac:313:stat-c:7196c0c6 两头都有分支：先探过有 GNU 的 stat（_GNU_STAT）才走这支，BSD 走 else
+scripts/fac:314:date-d:47bbd1e8 两头都有分支：GNU 的 date 走这支，不通走 BSD 的 date -r
+scripts/fac:315:date-d:874ae6ff 两头都有分支：GNU 的 date 走这支，不通走 BSD 的 date -r
+scripts/fac:319:gnu-cmd:6efc016e 两头都有分支：有这个命令用它，没有走 shasum、sysctl
+scripts/fac:344:gnu-cmd:c2c1092e 两头都有分支：有这个命令用它，没有走 shasum、sysctl
 scripts/places.py:89:gnu-cmd:69dcc6b1 探测脚本里 Linux 那一支（上面按 uname 分过），macOS 走 sysctl

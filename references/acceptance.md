@@ -8,10 +8,6 @@
 | 项目还没有验收手段 | `fac verifier`，由项目负责人的会话派 | `references/acceptance-build.md`（同上） |
 | 功能地图旧了 | 巡园时带上 | `references/acceptance-maintain.md` |
 
-## 不开工厂，只想验收一下
-没写过这份代码的，照 `references/acceptance-verify.md` 验，证据放 `_tmp/evidence/`。自己写的，派没参与的子代理或工人；派不出去就说清“作者自己走的，不算验收”。
-
-## 谁来验
-- 默认智能体验，用户不用管。
-- 只有用户能做的（本人账号、真设备、拿主意的体验），一次列清，合并前要兑现的挂 `fac hold`。
-- 用户自己用过、说了行，也算：`fac receipt <工作树> --user <原话>`。
+## fac accept 怎么核
+verdict 的写法见 `references/acceptance-verify.md`「交什么」。fac 只收带这一轮令牌的 verdict，上一轮留下的不算；体检退出码不是 0 或没写，VERIFIED 降成 INCONCLUSIVE 并说为什么；没走到的地图行照收，但每行挂成合并前条件，`must-real.txt` 不论结论是什么都挂。verdict 找两处：证据目录（绝对路径写在任务书头部）和被验收的工作树 `_tmp/evidence/`。
+同一轮出现两种结论不放行，取最差的（NOT_VERIFIED > INCONCLUSIVE > VERIFIED），并说明“结论冲突”：同一份 verdict 里写了两个结论词，或顶层和证据子目录里带同一令牌的 verdict 不一样（报告正文里的 `verdict：` 也一样查）。
