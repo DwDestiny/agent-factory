@@ -3,7 +3,7 @@
 # Pos: 自检“文字”一段跑它（scripts/selfcheck.sh）。登记表是 RULES：一种已知不跨平台的写法一条——只在 Linux 的 GNU 工具、
 #      bash 4/5 下对，macOS 自带的 bash 3.2 和 BSD 工具下不对。扫全仓库的脚本（shell、python、js）和 .md 里的 bash 代码块。
 #      挨了新坑：先在 RULES 登记（为什么不行、正确写法），再改代码。一时改不了的写进同目录 portability.allow，名单只许减：
-#      名单外的新命中红，名单里已经不命中的行也红（提醒删）。行号挪了按内容认，不算红，报错里提醒改行号。
+#      名单外的新命中红，名单里已经不命中的行也红（提醒删）。名单按文件、规则、指纹认，行号只是提示：挪了、写错了都不算红，也不用改。
 #      引号里、echo 和 printf 后面说的命令（date -d、sed -i 这类 GNU 选项）不算在跑，查那几条以前先抹掉（blank）；真跑的照报。
 import hashlib, re, shutil, sys, tempfile
 from pathlib import Path
@@ -18,9 +18,16 @@ B = r"(^|[\s;|&(!{])"   # 命令位置：行首，或者空格、管道这些后
 OPT = r"(-[-A-Za-z0-9]+(\s+(\"[^\"]*\"|'[^']*'|[^\s'\"]+))?\s+)*"   # 前面别的选项和它的参数，比如 date -u -d、xargs -0 -r、xargs -n 1 -r；参数可以带引号（纯字符串抹掉以后引号还在）
 P = r"(^|[\s;|&(!{'\"`])"   # 命令位置，比 B 多认引号后面：PLAIN 那几条抹过纯字符串，引号后面还在的就是真命令（sh -c "sed -i …"）
 PROBE = re.compile(r"(command -v\s+)([\w.+-]+)")   # command -v xxx 是在探有没有这个命令，正是跨平台的写法，查的时候抹掉
-# 这是常见写法的登记表，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。明知不拦的：GNU 长选项的缩写（date --dat）、
+PYARG = re.compile(r"(^|[^A-Za-z_./=-])timeout\s+(is|in|not|and|or|if|else|for)\b")   # .py 里当变量名用的 timeout（timeout is None、timeout in (1, 2)）：参数写法（timeout=3、timeout,、timeout)）后面没有空格，规则本来就认不上
+PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*([,)\]+]|$))|\s)""")   # .py 里另外两种写法，命令规则认不上、这条照报：带引号的 timeout 单独成一个元素，或者往下拼（"timeout", "5"、argv = ["timeout"]）；
+#   字符串以“timeout 空格”开头的一律报（"timeout " + 秒数、"timeout %s ssh" % 秒、"timeout {} ssh".format(秒)、f"timeout {秒} ssh"）：不逐种认拼法，开头像命令就报。
+#   键名不算：{"timeout": 3} 后面跟的是冒号。有意误报：非命令的数据列表里单独一个 "timeout"（kinds = ["timeout", "other"]）也报，带理由进名单或换个写法
+# .py 只豁免变量名、参数名那一种（PYARG）：嵌在字符串里、要到远程 shell 里跑的 timeout 命令（"timeout 5 ssh …"）照报，macOS 一样找不到。
+# 远程上没有 compat:$PATH 可加；先 command -v timeout 再用也不免报（守卫管不管用看不出），一时改不了就进名单带理由。
+# 这是按行认常见写法的启发式，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。print 里的文字、行尾注释里写“timeout 5 ssh …”也会报——
+# 这种带理由进名单，或者换个说法。明知不拦的：GNU 长选项的缩写（date --dat）、
 # 反引号里的命令、把命令字符串用管道交给 sh、python 里拼出来的脚本。另有两样也不拦（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
-# timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，脚本里出现过 compat:$PATH 就一条 timeout 都不报。
+# timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，代码里出现过 compat:$PATH 就一条 timeout 都不报；写在注释里的（整行的、行尾的）不算。
 RULES = [   # 编号、正则、为什么不行、正确写法
     ("bash4-array", re.compile(r"(^|[^a-z_])(%s|%s)([^a-z_]|$)" % (MF, RA)), "macOS 自带的 bash 3.2 没有这个内建命令",
      '逐行读：while IFS= read -r 行变量; do …; done < 文件（读变量用 <<<"$变量"）'),
@@ -112,6 +119,46 @@ def in_scope(p, root):
 
 def fingerprint(code): return hashlib.sha1(code.strip().encode("utf-8")).hexdigest()[:8]
 
+
+def comment_at(l):
+    """行尾注释从哪一格开始（# 的位置）：引号里的 # 不算，要跟在行首、空格、; | & ( 后面才算；没有注释返回 None。"""
+    q, i = None, 0
+    while i < len(l):
+        c = l[i]
+        if c == "\\": i += 2; continue
+        if q:
+            if c == q: q = None
+        elif c in "\"'": q = c
+        elif c == "#" and (i == 0 or l[i - 1] in " \t;|&("): return i
+        i += 1
+    return None
+
+
+HEREDOC = re.compile(r"<<(-?)\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)")   # here-doc 的开头：<<TAG、<<-TAG、<<'TAG'（标签本身在引号里也一样认）
+SHIM = re.compile(r'(^|;\s*)command -v timeout\s*>\s*/dev/null\s+2>&1\s*\|\|\s*(export\s+)?PATH="[^"]*/compat:\$PATH"')   # 认的只有这一种固定写法（export 写在前面、或者后面另起一句 export PATH 都行）
+
+def shimmed(text, path=None):
+    """这份 shell 脚本有没有在代码里用固定写法把 scripts/compat 放进 PATH（timeout 有兜底）：
+    command -v timeout >/dev/null 2>&1 || [export ]PATH="…/compat:$PATH"，写在代码行开头（前面只许有别的语句加分号）。
+    只认 shell 脚本（.sh，或没后缀、首行是 sh/bash）；python、js、markdown 这些一律不认——它们的注释、字符串规矩各不相同，按字串认总有漏网的。
+    注释里写的不算：整行 # 起头的是注释，行尾 # 起的也是。"""
+    if path is not None:
+        first = text.split("\n", 1)[0]
+        if not (path.suffix == ".sh" or (path.suffix == "" and first.startswith("#!") and re.search(r"\b(ba)?sh\b", first))): return False
+    tag, dash = None, False   # here-doc 正文（<<TAG 到 TAG 那一行）是要交给别处的文字，不是这份脚本在跑，里面写的不算
+    for l in text.split("\n"):
+        if tag is not None:
+            if (l.lstrip("\t") if dash else l) == tag: tag = None   # 结束行照 bash 的规矩：<<TAG 要整行正好是 TAG，<<-TAG 只许前面有制表符（空格不行）
+            continue
+        if l.lstrip().startswith("#"): continue
+        at = comment_at(l); code = l if at is None else l[:at]
+        hd = HEREDOC.search(code)   # 不先抹字符串：<<'TAG' 的标签本身带引号，抹了就认不出
+        if hd: dash, tag = hd.group(1) == "-", hd.group(2)
+        # 守卫得在引号外：引号里的（echo "…; command -v timeout …"）是一句话，不是在跑。抹掉纯字符串后 command -v timeout 还在原位才算
+        m = SHIM.search(code.strip())
+        if m and "command -v timeout" in blank(code.strip())[m.start():m.end()]: return True
+    return False
+
 CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报这一条规则，而且只报这一条；规则写 None 的是说了没跑的，一条都不报
     ("bash4-syn", "  a) echo 一 ;;&"), ("bash4-syn", "  ;&"), ("bash4-syn", "  a) echo 一;;&"), ("bash4-syn", "  b) echo 二;&"), ("bash43-nameref", "typeset -n 名=别的"), ("bash43-nameref", "declare -n 名=别的"),
     ("touch-d", "touch --date 明天 文件"), ("touch-d", "touch -d 明天 文件"),
@@ -119,6 +166,15 @@ CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报
     (None, 'echo "改成 date -d @纪秒 || date -r 纪秒"'), (None, "echo 'BSD 的 xargs -r 会报错'"), (None, 'printf "%s\\n" "用 stat -c %Y 取，sed -i s/甲/乙/ 改"'),
     (None, "echo 用 sed -i 改，或 touch -d 明天"), (None, 'die "旧 macOS 没有 readlink -f 和 grep -P"'), (None, "echo \"it's\"; cat 文件"),
     ("sed-i", "sh -c 'sed -i s/甲/乙/ 文件'"), ("sed-i", 'eval "sed -i s/甲/乙/ 文件"'), ("date-d", 'echo "现在：$(date -d @0)"'), ("xargs-r", "echo 删 | xargs -r rm"),
+]
+PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名、字典的键名用的 timeout 不报；嵌在字符串里、要在 shell 里跑的 timeout 命令照报：
+    # 带引号的 timeout 单独成一个元素的（"timeout", "5"）、字符串只装了个 timeout 再往下拼的（"timeout " + 秒数）、不加引号写在多行字符串里的一行（最后一个）
+    (None, "if timeout is None:"), (None, "rc = run(cmd, timeout=3)"), (None, "f(timeout, x)"), (None, "if timeout in (1, 2):"),
+    (None, "def f(timeout):"), (None, "print(self.timeout)"), (None, 'x = {"timeout": 3}'),
+    ("timeout", 'subprocess.run("timeout 5 ssh " + 目标, shell=True)'), ("timeout", 'script = "ssh 目标; timeout 5 uname"'),
+    ("timeout", 'subprocess.run(["timeout", "5", "ssh", "主机"])'), ("timeout", "subprocess.run(['timeout', '5', 'uname'])"), ("timeout", 'subprocess.run(["ssh", 主机, "timeout", "5", "uname"])'),
+    ("timeout", 'cmd = "timeout " + str(秒) + " ssh 主机"'), ("timeout", "timeout 5 ssh 目标"),
+    ("timeout", 'cmd = "timeout %s ssh 主机" % 秒'), ("timeout", 'cmd = "timeout %(s)s ssh" % d'), ("timeout", 'cmd = "timeout {} ssh".format(秒)'), ("timeout", "cmd = f'timeout {秒} ssh 主机'"),
 ]
 
 
@@ -129,30 +185,39 @@ def scan(root, only=None):
         if not p.is_file() or p.resolve() in seen or not in_scope(p, root): continue
         seen.add(p.resolve()); rel = p.relative_to(root).as_posix()
         if only and rel not in only: continue
-        try: shim = "compat:$PATH" in p.read_text(encoding="utf-8")   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底
+        try: shim = shimmed(p.read_text(encoding="utf-8"), p)   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底；写在注释里的不算
         except (OSError, UnicodeDecodeError): shim = False
+        py = p.suffix == ".py"
         for i, l in lines_of(p):
             s = PROBE.sub(lambda m: m.group(1) + " " * len(m.group(2)), l); b = blank(s)   # command -v xxx 是在探有没有这个命令，抹掉；再抹纯字符串
-            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(b if rid in PLAIN else s) and not (rid == "timeout" and (shim or p.suffix == ".py"))]   # python 里的 timeout 是参数名（timeout is None），不是 shell 命令
+            t = PYARG.sub(lambda m: m.group(1) + " " * (len(m.group(0)) - len(m.group(1))), s) if py else s   # python 里当变量名用的抹掉
+            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if (rx.search(b if rid in PLAIN else t if rid == "timeout" else s) or (py and rid == "timeout" and PYCMD.search(t)))
+                    and not (rid == "timeout" and shim)]   # .py 里写成列表元素、只装了个 timeout 的字符串，命令规则认不上，PYCMD 补上
     return out
 
 
 def check(root, only=None, quiet=False, allow=None):
-    """返回没过的说明（空就是过），没过时逐条打出来。allow 换一份名单用（负向核对用），不传就是 scripts/portability.allow。"""
-    bad, hits, moved = [], scan(root, only), []
+    """返回没过的说明（空就是过），没过时逐条打出来。allow 换一份名单用（负向核对用），不传就是 scripts/portability.allow。
+    名单按 文件+规则+指纹 认，行号只是提示：挪了、写错了都不算红，也不用回来改（别的分支在前面加几行，变基以后行号就旧了）。"""
+    bad, hits = [], scan(root, only)
     keep = set()   # 允许名单放行的命中下标
     txt = (Path(allow) if allow else HERE / ALLOW).read_text(encoding="utf-8"); ent = txt.split("\n")
+    groups = {}   # 同一文件、同一规则、同一指纹的名单条目：(名单的第几行, 提示的行号)
     for n, raw in enumerate(ent, 1):
         if not raw.strip() or raw.startswith("#"): continue
         m = ENT.match(raw)
         if not m: bad.append("%s:%d 写法不对（文件:行:规则:指纹 理由）：%s" % (ALLOW, n, raw)); continue
         path, line, rid, fp = m.group(1), int(m.group(2)), m.group(3), m.group(4)
         if only and path not in only: continue
+        groups.setdefault((path, rid, fp), []).append((n, line))
+    for (path, rid, fp), es in groups.items():
         live = [k for k, h in enumerate(hits) if h[0] == path and h[2] == rid and fingerprint(h[3]) == fp]
-        if not live: bad.append("名单里的这一行已经不命中了，删掉：%s" % raw); continue
-        k = min(live, key=lambda x: abs(hits[x][1] - line))   # 一条只放行一处：同样内容的行有几行时取行号离得近的那个，其余的照红（照抄名单内的一行绕不过去）
-        keep.add(k)
-        if hits[k][1] != line: moved.append("%s:%d→%d" % (path, line, hits[k][1]))
+        # 一条只放行一处：条目和命中按行号远近配对，近的先配，配上的放行。行号只是提示，写错了照样一一对上，几条不会挤到同一处。
+        # 命中比条目多，配不上的照红（照抄名单内的那一行绕不过去）；条目比命中多，剩下的提醒删
+        took = set()
+        for _, n, k in sorted((abs(line - hits[k][1]), n, k) for n, line in es for k in live):
+            if n not in took and k not in keep: took.add(n); keep.add(k)
+        bad += ["名单里的这一行已经不命中了，删掉：%s" % ent[n - 1] for n, _ in es if n not in took]
     for k, (rel, i, rid, l) in enumerate(hits):
         if k in keep: continue
         why, fix = RULE[rid][2:]
@@ -163,14 +228,13 @@ def check(root, only=None, quiet=False, allow=None):
         if not cap: bad.append("%s 缺“# 上限：N”这一行（只许减靠它硬拦）" % ALLOW)
         elif n_ent > int(cap.group(1)): bad.append("%s 有 %d 条，超过上限 %s：名单只许减，新坑先改代码" % (ALLOW, n_ent, cap.group(1)))
         elif n_ent < int(cap.group(1)) and not quiet: print("%s 只剩 %d 条，把“# 上限：%s”改成 %d" % (ALLOW, n_ent, cap.group(1), n_ent))
-    if moved and not quiet: print("名单里这些行的行号旧了，照着改 %s：%s" % (ALLOW, " ".join(moved)))
     if bad and not quiet: print("\n".join(bad))
     return bad
 
 
 def selftest(src):
     """负向核对：往一份脚本的副本里插一条 mapfile，应当红，报错里要写是哪条规则、怎么改；不插应当绿。
-    过得了再核两样：名单一条只放行一处（名单内的那一行照抄一份，副本要红）；.md 第二段代码块。"""
+    过得了再核两样：名单的行号写错了照样过（行号只是提示）；名单一条只放行一处（名单内的那一行照抄一份，副本要红，多出的那处红）。"""
     d = Path(tempfile.mkdtemp(prefix="portability-")); (d / "scripts").mkdir(); cp = d / "scripts" / Path(src).name
     try:
         shutil.copy(src, cp); only = {"scripts/" + cp.name}
@@ -180,14 +244,20 @@ def selftest(src):
         bad = check(d, only, quiet=True); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 1, RULES[0][0])
         if not (len(bad) == 1 and bad[0].startswith(want) and RULES[0][3] in bad[0]):
             print("插了 %s 没红，或者报错里没写正确写法：%s" % (MF, bad)); return 1
-        al = d / "a.allow"; al.write_text((HERE / ALLOW).read_text(encoding="utf-8").rstrip("\n") + "\nscripts/%s:%d:%s:%s 负向核对用\n" % (cp.name, text.count("\n") + 1, RULES[0][0], fingerprint(hit)), encoding="utf-8")   # 真名单加上这一行
-        bad = check(d, only, quiet=True, allow=al)
-        if bad: print("名单里写了这一条，还红：%s" % bad[0]); return 1
+        al = d / "a.allow"; head = (HERE / ALLOW).read_text(encoding="utf-8").rstrip("\n"); at = text.count("\n") + 1
+        one = "scripts/%s:%%d:%s:%s 负向核对用" % (cp.name, RULES[0][0], fingerprint(hit))   # 真名单加上这一行，%d 处填行号
+        for at_hint in (at, at + 7):   # 行号写对了要过；写错了也要过——行号只是提示
+            al.write_text(head + "\n" + (one % at_hint) + "\n", encoding="utf-8")
+            bad = check(d, only, quiet=True, allow=al)
+            if bad: print("名单里写了这一条（行号%s），还红：%s" % ("写对了" if at_hint == at else "写错了，行号只是提示，不该红", bad[0])); return 1
         cp.write_text(text + hit + hit, encoding="utf-8")
-        bad = check(d, only, quiet=True, allow=al); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 2, RULES[0][0])
+        al.write_text(head + "\n" + (one % at) + "\n", encoding="utf-8"); bad = check(d, only, quiet=True, allow=al); want = "%s:%d [%s]" % ("scripts/" + cp.name, at + 1, RULES[0][0])
         if not (len(bad) == 1 and bad[0].startswith(want)):
             print("名单里的一行放行了好几处（照抄名单内的那一行就绕过去了），一条只许放行一处：%s" % bad); return 1
-        return mdtest(d) or jointest(d) or ruletest(d)
+        al.write_text(head + "\n" + (one % (at + 7)) + "\n" + (one % (at + 9)) + "\n", encoding="utf-8")   # 两处、两条，行号都写错：一一对上，不该挤到同一处
+        bad = check(d, only, quiet=True, allow=al)
+        if bad: print("两处、两条名单，只是行号写错了就红：%s" % bad[0]); return 1
+        return mdtest(d) or jointest(d) or ruletest(d) or shimtest(d)
     finally: shutil.rmtree(d, ignore_errors=True)
 
 
@@ -210,13 +280,41 @@ def jointest(d):
 
 
 def ruletest(d):
-    """登记表的用例：CASES 每样写一行，报的是那一条规则、只报那一条。"""
-    (d / "r.sh").write_text("#!/usr/bin/env bash\n" + "\n".join(l for _, l in CASES) + "\n", encoding="utf-8")
-    got = {}
-    for _, i, rid, _ in scan(d, {"r.sh"}): got[i - 2] = got.get(i - 2, []) + [rid]   # 第 1 行是 #!，不扫；下标对回 CASES
-    bad = ["要报 %s，报的是 %s：%s" % (rid or "什么都不报", got.get(k, []), l) for k, (rid, l) in enumerate(CASES) if got.get(k, []) != ([rid] if rid else [])]
+    """登记表的用例：CASES 每样写一行，报的是那一条规则、只报那一条；PYCASES 同样，写进 .py。"""
+    bad = []
+    for name, lang, cases in (("r.sh", "bash", CASES), ("r.py", "python3", PYCASES)):
+        (d / name).write_text("#!/usr/bin/env " + lang + "\n" + "\n".join(l for _, l in cases) + "\n", encoding="utf-8")
+        got = {}
+        for _, i, rid, _ in scan(d, {name}): got[i - 2] = got.get(i - 2, []) + [rid]   # 第 1 行是 #!，不扫；下标对回用例
+        bad += ["要报 %s，报的是 %s：%s" % (rid or "什么都不报", got.get(k, []), l) for k, (rid, l) in enumerate(cases) if got.get(k, []) != ([rid] if rid else [])]
     if not bad: return 0
-    print("登记表里有写法没报、报错了规则，或者引号里、echo 后面说了句命令也报了：\n" + "\n".join(bad)); return 1
+    print("登记表里有写法没报、报错了规则，或者引号里、echo 后面说了句命令、python 里当参数名、键名用的 timeout 也报了：\n" + "\n".join(bad)); return 1
+
+
+def shimtest(d):
+    """负向核对：补 PATH 兜底只认 shell 脚本代码行里那一种固定写法（command -v timeout >/dev/null 2>&1 || export PATH="…/compat:$PATH"）。
+    写在注释里的（整行的、行尾的）、python 里的（哪怕是代码）、js 注释、markdown 正文里的都不算，timeout 照红；只说了句 export PATH=…compat 不带 command -v 守卫的也不算。"""
+    hit, shim = "timeout 5 ssh 目标", 'export PATH="$HERE/compat:$PATH"'
+    guard = "command -v timeout >/dev/null 2>&1 || " + shim
+    for name, ls in (("s.sh", ["#!/usr/bin/env bash", "# " + guard, hit]), ("c.sh", ["#!/usr/bin/env bash", hit + "   # 兜底：" + guard]),
+                     ("p.py", ["#!/usr/bin/env python3", "# " + guard, 'run(["timeout", "5", "ssh"])']),
+                     ("q.py", ["#!/usr/bin/env python3", "x = 1# " + guard, 'cmd = "timeout 5 ssh"']),
+                     ("j.js", ["// " + guard, "run('timeout 5 ssh 目标')"]),
+                     ("m.md", ["说明：" + guard, "", "```bash", hit, "```"]),
+                     ("b.sh", ["#!/usr/bin/env bash", shim, hit]),
+                     ("v.py", ["#!/usr/bin/env python3", "run([", '    "timeout"', '    , "5", "uname"])']),
+                     ("t.sh", ["#!/usr/bin/env bash", guard + "   # macOS 没有 timeout", hit]),
+                     ("u.sh", ["#!/usr/bin/env bash", "export X=0; " + guard, hit]),
+                     ("h.sh", ["#!/usr/bin/env bash", "cat > gen.sh <<'EOS'", guard, "EOS", hit]),
+                     ("i.sh", ["#!/usr/bin/env bash", "cat > gen.sh <<'EOS'", "  EOS", guard, "EOS", hit]),
+                     ("k.sh", ["#!/usr/bin/env bash", "cat > gen.sh <<-EOS", "\tEOS", guard, hit]),
+                     ("e.sh", ["#!/usr/bin/env bash", "echo '说明; " + guard + "'", hit])):
+        (d / name).write_text("\n".join(ls) + "\n", encoding="utf-8")
+    names = {"s.sh", "c.sh", "p.py", "q.py", "j.js", "m.md", "b.sh", "v.py", "t.sh", "u.sh", "h.sh", "e.sh", "i.sh", "k.sh"}
+    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, names))
+    want = [("b.sh", 3, "timeout"), ("c.sh", 2, "timeout"), ("e.sh", 3, "timeout"), ("h.sh", 5, "timeout"), ("i.sh", 6, "timeout"), ("j.js", 2, "timeout"), ("m.md", 4, "timeout"), ("p.py", 3, "timeout"), ("q.py", 3, "timeout"), ("s.sh", 3, "timeout"), ("v.py", 3, "timeout")]
+    if got == want: return 0
+    print("补 PATH 兜底认宽了（注释、python、js、markdown 里写的，或者不带 command -v 守卫的，也当成了兜底），或者 shell 代码行里的固定写法反倒不认了：\n要 %s\n得 %s" % (want, got)); return 1
 
 
 def main(argv):
