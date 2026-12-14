@@ -17,6 +17,8 @@ mf="map""file"; ra="read""array"; da="declare"" -A"; tc="ta""c"
 b4="$(grep -rnE '(^|[^a-z_])('"${mf}|${ra}"')([^a-z_]|$)|'"${da}"'|local -n ' "$H/fac" "$H/scripts" "$H/.agents/skills" --include=fac --include=*.sh --include=ctl 2>/dev/null | grep -v selfcheck.sh)"; [ -z "$b4" ]; ok "不用 macOS 自带 bash 3.2 没有的写法（${mf}、关联数组）$b4" $?
 gt="$(grep -rnE '(^|[^a-z_-])'"${tc}"'([^a-z_]|$)|sed -i( |$)|touch -d ' "$H/fac" "$H/scripts" "$H/.agents/skills" --include=fac --include=*.sh --include=ctl 2>/dev/null | grep -v 'grep -rnE')"; [ -z "$gt" ]; ok "不用 macOS 不认的 GNU 写法（${tc}、不带后缀的 sed -i、touch -d）$gt" $?
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
+hp=0; for i in $(seq 1 20); do (set -o pipefail; bash "$H/fac" help | grep -q 'fac run') || hp=$((hp+1)); done
+[ "$hp" = 0 ]; ok "fac help 在 pipefail 管道提前关上时不带 SIGPIPE 退（连跑 20 次）" $?
 bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bash -n" $?
 [ -d "$H/.agents/skills/verify-factory" ] && bash "$H/scripts/verify-check.sh" "$H/.agents/skills/verify-factory" >/dev/null 2>&1; ok "本仓库这份 verify-factory 过 verify-check 结构体检" $?
 mb="$(python3 - "$H" <<'PYMB'
@@ -150,8 +152,9 @@ sleep "${FAKE_SLEEP:-0}"; printf '报告 %s\n%s\n' $RANDOM "${FAKE_SAY:-}" > "$3
 E
 cp "$EN/engb" "$EN/enga"; chmod +x "$T"/bin/* "$EN"/*; export FAC_ENGINES="enga engb"; export PATH="$T/bin:$PATH"
 git init -q --bare "$T/o.git"; git clone -q "$T/o.git" "$T/r" 2>/dev/null; cd "$T/r" || exit 2
-echo a > a; echo _tmp/ > .gitignore; echo .factory/ >> .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+echo a > a; echo _tmp/ > .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 F="$H/fac"; bash "$F" init >/dev/null; mkdir -p .factory _tmp/factory/j1; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/j1/brief.md; date +%s > _tmp/factory/last-sweep
+commit_factory() { [ -d .factory ] || return 0; git add -A -- .factory && { git diff --cached --quiet || { git commit -qm 项目配置 >/dev/null && git fetch -q origin && git rebase -q origin/main && git push -q origin HEAD:main; }; } && git fetch -q origin; }
 mk() { bash "$F" wt "$1" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$1/$1"; git -C "_tmp/wt-$1" add -A; git -C "_tmp/wt-$1" commit -qm "$1"; }
 mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
 
@@ -180,15 +183,16 @@ printf 'factory-rv\t2001-01-10T00:00:00Z\tj1\tNO\tx\t%s\nfactory-rv\t2001-01-11T
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; a=$?; printf 'factory-rv\t%s\tj1\tNO\tx\t%s\n' "$(date -u +%FT%TZ)" "$x1" >> _tmp/factory/reviews.tsv; sleep 1; printf '%s\tv\tfactory-rv\t0\t0\t0\n' "$(date -u +%FT%TZ)" >> _tmp/factory/landed.tsv; sleep 1
 bash "$F" run engb j1 "$RV" 60 审查 >/dev/null 2>&1; b=$?; [ "${a}${b}" = 00 ]; ok "上一代压成一个提交合进去（头一轮的提交不在主线）、或用 fac land 合过，以前那几轮都不算（${a}${b}）" $?
 bash "$F" run engb j1 "$X" 60 作者 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 目标还没说清; ok "新项目没说清目标不派作者" $?
-awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; echo '猜的：要网页版' >> .factory/goal.md
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; echo '猜的：要网页版' >> .factory/goal.md; commit_factory
 bash "$F" run engb j1 "$X" 60 作者 > "$T/o" 2>&1; has "$(cat "$T/o")" '没定：猜的：要网页版'; ok "目标里还有猜的不派作者" $?
-sed '$d' .factory/goal.md > "$T/g" && mv "$T/g" .factory/goal.md; bash "$F" goal >/dev/null; ok "目标写清楚了放行" $?
+sed '$d' .factory/goal.md > "$T/g" && mv "$T/g" .factory/goal.md; commit_factory; bash "$F" goal >/dev/null; ok "目标写清楚了放行" $?
 mkdir -p _tmp/factory/d1 _tmp/factory/j3; cp _tmp/factory/j1/brief.md _tmp/factory/d1/; { echo 方案审：d1; cat _tmp/factory/j1/brief.md; } > _tmp/factory/j3/brief.md
 FAKE_SAY='结论：NO' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; bash "$F" run engb j3 "$X" 60 作者 > "$T/o" 2>&1; has "$(cat "$T/o")" '结论是：NO'; ok "方案没过审不派作者" $?
 FAKE_SAY='结论：YES' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; ok "方案过了审就派" $?
-sed 's/^方案审：.*/方案审：无/' _tmp/factory/j3/brief.md > "$T/b" && cp "$T/b" _tmp/factory/j3/brief.md; mv .factory/goal.md "$T/goal"; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; ok "老项目没写目标、没有难回头的决定，照常派" $?
-rm _tmp/factory/tally.jsonl; FAC_NO_GOAL=做样子 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; a=$?; bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ] && [ $a = 0 ]; ok "放行过一次，不等于以后都放行" $?; mv "$T/goal" .factory/goal.md
-FAKE_SAY='结论：YES，但没查完' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; echo 方案审：d1 > _tmp/factory/j3/brief.md; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ]; # 需求评审：排过版本的项目，作者任务书点了 issue 编号的，编号得在 .factory/versions.md 的需求评审表里、结论不是“不采纳”；打开的 issue 没评审的 fac health 报出来
+sed 's/^方案审：.*/方案审：无/' _tmp/factory/j3/brief.md > "$T/b" && cp "$T/b" _tmp/factory/j3/brief.md; mv .factory/goal.md "$T/goal"; commit_factory; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; ok "老项目没写目标、没有难回头的决定，照常派" $?
+rm _tmp/factory/tally.jsonl; FAC_NO_GOAL=做样子 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; a=$?; bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ] && [ $a = 0 ]; ok "放行过一次，不等于以后都放行" $?; mv "$T/goal" .factory/goal.md; commit_factory
+FAKE_SAY='结论：YES，但没查完' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; echo 方案审：d1 > _tmp/factory/j3/brief.md; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ]; ycr=$?; # 需求评审：排过版本的项目，作者任务书点了 issue 编号的，编号得在 .factory/versions.md 的需求评审表里、结论不是“不采纳”；打开的 issue 没评审的 fac health 报出来
+export FAC_FACTORY_MISMATCH=自检这一段改 .factory/versions.md 不提交，只看需求评审闸
 IV=.factory/versions.md; mkdir -p _tmp/factory/iv; ivb() { printf '# 任务\n资源：cpu=0.1 mem=0.1。\n%s\n' "$1" > _tmp/factory/iv/brief.md; }
 ivr() { bash "$F" run engb iv "$X" 60 作者 > "$T/o" 2>&1; }
 export FAKE_ISSUES=$'1\n2\n3\n5'   # 任务书里光写 #数字 的，gh 可用时得是本仓库打开的 issue 才算：这一段让 1、2、3、5 开着
@@ -238,12 +242,13 @@ FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '有 1 条�
 # 在工作树里跑 fac health：主检出没有 .factory/versions.md（.factory 是这条分支才加的）、工作树里有，读工作树那份，没评审的照报；主检出有的以它为准（负向核对：去掉 pfile 的回退，前半不报，红）
 bash "$F" wt ivw >/dev/null 2>&1; mkdir -p _tmp/wt-ivw/.factory; mv "$IV" _tmp/wt-ivw/.factory/versions.md
 FAKE_ISSUES=$'5' bash "$F" health > "$T/h0" 2>&1; r0=$?; (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); a=$?; has "$(cat "$T/o")" '有 1 条需求还没评审：#5'; b=$?
-sed 's/| 待评审 |/| 采纳 |/' _tmp/wt-ivw/.factory/versions.md > "$IV"; (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); c=$?; has "$(cat "$T/o")" '还没评审：#5'; d=$?
+sed 's/| 待评审 |/| 采纳 |/' _tmp/wt-ivw/.factory/versions.md > "$IV"; FAKE_ISSUES= bash "$F" health > /dev/null 2>&1; r1=$?   # 主检出的 .factory 这时有没提交的文件，项目配置闸会让 health 非零：基准在同一状态下另取
+(cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); c=$?; has "$(cat "$T/o")" '还没评审：#5'; d=$?
 git worktree remove --force _tmp/wt-ivw; git branch -qD factory/ivw
-[ $a = "$r0" ] && [ $b = 0 ] && [ $c = "$r0" ] && [ $d -ne 0 ]; ok "fac health 在工作树里跑：主检出没有 .factory/versions.md（这条分支才加的）就读工作树那份，没评审的照报；主检出有的以它为准（${a}${r0}${b}${c}${d}）" $?
-unset FAKE_ISSUES
+[ $a = "$r0" ] && [ $b = 0 ] && [ $c = "$r1" ] && [ $d -ne 0 ]; ok "fac health 在工作树里跑：主检出没有 .factory/versions.md（这条分支才加的）就读工作树那份，没评审的照报；主检出有的以它为准（${a}${r0}${b}${c}${d}）" $?
+unset FAKE_ISSUES FAC_FACTORY_MISMATCH
 rm -f "$IV"; rm -rf _tmp/factory/iv
-ok "有条件的 YES 不算 YES" $?
+[ "$ycr" = 0 ]; ok "有条件的 YES 不算 YES" $?
 FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
 bash "$F" run engb j1 "$X" 60 作者 > "$T/o" 2>&1; has "$(cat "$T/o")" 同名活正在跑; ok "同名活不重复派" $?; wait
 
@@ -317,6 +322,58 @@ chmod +x "$T/sbin/ssh"; printf 'fh engb
 fh2 engb
 ' > "$CF/hosts"; : > "$CF/ext/remote.sh"; export SSH_MINI_LOG="$T/sshmini-log"; : > "$SSH_MINI_LOG"
 PATH="$T/sbin:$PATH" bash "$F" plan j1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" '远程 fh2：' && ! grep '^远程 fh2' "$T/o" | grep -q '连不上' && [ "$(wc -l < "$SSH_MINI_LOG")" -ge 2 ] && ! grep -q 'nf=0' "$SSH_MINI_LOG"; ok "登记了几台远程就探几台" $?; rm -f "$CF/hosts" "$CF/ext/remote.sh"
+
+# 主检出读的 .factory 必须就是主线那份：三种不一致，health 报、land 拦，写理由才过；只有清单里的运行态（queue、pump）不算
+SVR="$PWD"
+sync_setup() {
+  rm -rf "$T/fs.git" "$T/fs" "$T/fs-up"
+  git init -q --bare "$T/fs.git"; git clone -q "$T/fs.git" "$T/fs" 2>/dev/null; cd "$T/fs" || exit 2
+  if [ "${1:-}" = ignoreall ]; then printf '_tmp/\n.factory/\n' > .gitignore; else printf '_tmp/\n.factory/local.tmp\n' > .gitignore; fi; mkdir -p .factory
+  printf 'FAC_CHECK=true\n' > .factory/config
+  cat > .factory/land <<'E'
+#!/usr/bin/env bash
+git -C "$1" push -q origin "HEAD:main"
+E
+  chmod +x .factory/land
+  [ "${1:-}" = noskill ] || { mkdir -p .agents/skills/verify-x; echo x > .agents/skills/verify-x/SKILL.md; }
+  awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md
+  git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+  bash "$F" wt x >/dev/null 2>&1; echo x > _tmp/wt-x/x; git -C _tmp/wt-x add x; git -C _tmp/wt-x commit -qm x
+  bash "$F" receipt wt-x --user 看过了 >/dev/null 2>&1; date +%s > _tmp/factory/last-sweep
+  mkdir -p _tmp/factory/sj; printf '资源：cpu=0.1 mem=0.1。\n# 任务\n' > _tmp/factory/sj/brief.md; echo 正文 > "$T/sync-body"
+}
+sync_expect() {
+  bash "$F" health > "$T/o" 2>&1; h=$?; has "$(cat "$T/o")" "$1"; a=$?
+  bash "$F" land _tmp/wt-x 标题 "$T/sync-body" > "$T/o2" 2>&1; l=$?; has "$(cat "$T/o2")" '主检出的 .factory'; b=$?
+  FAC_FACTORY_MISMATCH=试 bash "$F" land _tmp/wt-x 标题 "$T/sync-body" > "$T/o3" 2>&1; r=$?; grep -q 项目配置不一致 _tmp/factory/bypass.tsv; g=$?; bash "$F" gates 2>/dev/null | grep -q '^项目配置	'; p=$?
+  [ $h -ne 0 ] && [ $a = 0 ] && [ $l -ne 0 ] && [ $b = 0 ] && [ $r = 0 ] && [ $g = 0 ] && [ $p = 0 ]
+}
+sync_setup; mkdir -p .factory/queue/rt .factory/pump; echo x > .factory/queue/rt/brief.md; echo x > .factory/pump/state.json
+bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o"; b=$?; FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 >/dev/null 2>&1; c=$?; bash "$F" land _tmp/wt-x 标题 "$T/sync-body" >/dev/null 2>&1; d=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok ".factory 和主线一致时不报不拦；queue、pump 运行态不算没入库（${a}${b}${c}${d}）" $?
+sync_setup; echo x > .factory/local.tmp; sync_expect '没进主线提交'; ok "被 .gitignore 排除的非运行态 .factory 文件照样算没入库（退回豁免忽略文件这条红）" $?
+sync_setup ignoreall; sync_expect '先去掉忽略规则'; ok ".factory 被 .gitignore 整个忽略、从没入库：health 报先去掉忽略规则，land 拒" $?
+sync_setup; git checkout -q -b side
+bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; rr=$?; has "$(cat "$T/ro")" '主检出的 .factory'; ra=$?; FAC_FACTORY_MISMATCH=试 FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 >/dev/null 2>&1; rg=$?
+[ $rr -ne 0 ] && [ $ra = 0 ] && [ $rg = 0 ]; ra=$?; sync_expect '切回 main'; rb=$?; [ $ra = 0 ] && [ $rb = 0 ]; ok "主检出在别的分支：health 报怎么切回，派作者和 land 拦，写理由能过" $?
+sync_setup; git checkout -q -b side; printf 'FAC_FACTORY_MISMATCH=永久\n' >> .factory/config
+FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; rr=$?; has "$(cat "$T/ro")" '主检出的 .factory'; ra=$?
+FAC_FACTORY_MISMATCH=一次 FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 >/dev/null 2>&1; rg=$?
+[ $rr -ne 0 ] && [ $ra = 0 ] && [ $rg = 0 ]; ok ".factory/config 里的 FAC_FACTORY_MISMATCH 不放行；只有这一次命令行环境变量放行" $?
+sync_setup; echo x > .factory/new.md; sync_expect '没进主线提交'; ok ".factory 有没入库的文件：health 报提交 .factory，land 拦，写理由能过" $?
+sync_setup; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; echo up > .factory/upstream.md; git add -A; git commit -qm upstream; git push -q origin HEAD:main; cd "$T/fs" || exit 2
+sync_expect '拉最新'; ok ".factory 和远端不一致：health 报拉最新，land 拦，写理由能过" $?
+git fetch -q origin; git remote set-url origin "$T/no-such-remote"; bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o"; b=$?; [ $a = 0 ] && [ $b = 0 ]; ok "远端拿不到时跳过和远端一致这一项，不拿旧缓存报错" $?
+sync_setup noskill; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; mkdir -p .agents/skills/verify-x; echo x > .agents/skills/verify-x/SKILL.md; git add -A; git commit -qm verifier; git push -q origin HEAD:main; cd "$T/fs" || exit 2
+bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '主检出落后' "$T/o"; b=$?; ! grep -q '还没有验收 skill' "$T/o"; c=$?; [ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "主线上已有验收 skill、主检出落后时，health 不说没有，说主检出落后" $?
+sync_setup noskill; git rm -rq .factory; git commit -qm nofactory; git push -q origin HEAD:main; git fetch -q origin
+rm -rf "$T/fs-up"; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; mkdir -p .agents/skills/verify-x; echo x > .agents/skills/verify-x/SKILL.md; git add -A; git commit -qm verifier; git push -q origin HEAD:main; cd "$T/fs" || exit 2
+bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '主检出落后' "$T/o"; b=$?; ! grep -q '还没有验收 skill' "$T/o"; c=$?; [ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "没有 .factory 的项目判断验收 skill 前也先 fetch，主检出落后不说没有" $?
+git checkout -q -b side; bash "$F" health > "$T/o" 2>&1; ! grep -q '主检出的 .factory' "$T/o"; ok "没有 .factory 的项目停在别的分支也不受这道闸影响" $?
+sync_setup; FAC_BASE=nosuch bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '可能拼错，本地和远端都没有 nosuch' "$T/o"; b=$?; [ $a -ne 0 ] && [ $b = 0 ]; ok "FAC_BASE 写成不存在的分支：health 提示可能拼错" $?
+FAC_BASE=nosuch bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/o" 2>&1; a=$?; grep -q '可能拼错，本地和远端都没有 nosuch' "$T/o"; b=$?; grep -q '切回 nosuch' "$T/o"; c=$?; [ $a -ne 0 ] && [ $b = 0 ] && [ $c != 0 ]; ok "FAC_BASE 拼错时派作者的拒绝也说可能拼错，不叫人切回不存在的分支" $?
+cd "$SVR" || exit 2
+
 land() { bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
 land; has "$(cat "$T/o")" 没有验收回执; ok "没验收不合" $?
 mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/a1/brief.md
@@ -341,16 +398,16 @@ bash "$F" hold "$X" --done 走过了 >/dev/null
 echo 0 > _tmp/factory/last-sweep; land; has "$(cat "$T/o")" 园丁门禁; ok "没巡园不合" $?; date +%s > _tmp/factory/last-sweep
 FAC_FORGE=github FAKE_MAIN=failure land; has "$(cat "$T/o")" "主线 CI 是红的"; ok "主线红不合" $?
 land; has "$(cat "$T/o")" .factory/land; ok "没接代码平台时说清怎么接" $?
-printf '#!/usr/bin/env bash\ngit -C "$1" push -q origin "HEAD:main"\n' > .factory/land; chmod +x .factory/land
-echo 'FAC_CHECK=false' > .factory/config; land; has "$(cat "$T/o")" 全新检出里没过; ok "全新检出没过不合" $?
-echo 'FAC_CHECK=test -f x' > .factory/config
+printf '#!/usr/bin/env bash\ngit -C "$1" push -q origin "HEAD:main"\n' > .factory/land; chmod +x .factory/land; commit_factory
+echo 'FAC_CHECK=false' > .factory/config; commit_factory; land; has "$(cat "$T/o")" 全新检出里没过; ok "全新检出没过不合" $?
+echo 'FAC_CHECK=test -f x' > .factory/config; commit_factory; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep
 # 主线往前走一步再变基：改动内容没变，回执仍有效
 echo b > b; git add b; git commit -qm b; git push -q origin HEAD:main; git fetch -q
 git -C "$X" -c user.name=Ubuntu commit -q --amend --no-edit --reset-author; land; has "$(cat "$T/o")" 署名不对; rcsg=$?; [ $rcsg = 0 ] || { echo "--署名 land out--"; cat "$T/o"; git -C "$X" log --format='%an <%ae>' origin/main..HEAD 2>&1 | head -3; }
 ok "机器默认署名不合" $rcsg
 git -C "$X" commit -q --amend --no-edit --reset-author; git branch feat/under factory/x; land; has "$(cat "$T/o")" 叠在没合的分支上; ok "叠分支不合" $?; git branch -qD feat/under
 (if command -v flock >/dev/null 2>&1; then flock 9; sleep 4; else python3 -c 'import fcntl,time; fcntl.flock(9, fcntl.LOCK_EX); time.sleep(4)'; fi) 9>_tmp/factory/land.lock & sleep 1; land; has "$(cat "$T/o")" 一次只合一件; ok "两件不同时合" $?; wait
-printf '#!/usr/bin/env bash\nexit 0\n' > "$T/noop"; cp .factory/land "$T/land"; cp "$T/noop" .factory/land; chmod +x .factory/land; land; has "$(cat "$T/o")" 主线; [ $? = 0 ] && [ -d "$X" ]; ok "嘴上说合了、主线上没有，不收尾" $?; cp "$T/land" .factory/land
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/noop"; cp .factory/land "$T/land"; cp "$T/noop" .factory/land; chmod +x .factory/land; commit_factory; land; has "$(cat "$T/o")" 主线; [ $? = 0 ] && [ -d "$X" ]; ok "嘴上说合了、主线上没有，不收尾" $?; cp "$T/land" .factory/land; commit_factory
 git -C "$X" commit -q --allow-empty -m 多一个提交; land; r=$?; git fetch -q; [ $r = 0 ] && git cat-file -e origin/main:x && [ "$(grep -F '合进 main：' "$T/o")" = "合进 main：$(git log -1 --format=%h origin/main) 标题" ]; ok "变基后回执仍有效，合并成功；合完说清合进了什么（主线新提交号和 land 给的标题）" $?
 [ "$(git rev-list --count HEAD..origin/main)" = 1 ]; ok "多个提交压成一个" $?
 V_="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)"; [ "$(awk -F'\t' -v v="$V_" 'NF==6 && $2==v && $3=="factory-x"' _tmp/factory/landed.tsv | wc -l | tr -d ' ')" = 1 ] && grep -q "\"ver\":\"$V_\"" _tmp/factory/cost.jsonl; ok "派工和合并都记了版本" $?
@@ -408,7 +465,7 @@ cat > .factory/land <<E
 #!/usr/bin/env bash
 printf '%s\n' "\$3" > "$T/landtitle"; cp "\$4" "$T/landbody"; git -C "\$1" push -q origin "HEAD:main"
 E
-chmod +x .factory/land
+chmod +x .factory/land; commit_factory
 date +%s > _tmp/factory/last-sweep
 mkb() { mk "$1" "$1"; mkdir -p "_tmp/factory/$1"; printf '标题-%s\n\n做了 %s，验过\n' "$1" "$1" > "_tmp/factory/$1/land.md"; bash "$F" receipt "wt-$1" --user 看过了 >/dev/null; }   # 一件能合的活
 bad() { echo bad > "_tmp/wt-$1/broken"; git -C "_tmp/wt-$1" add broken; git -C "_tmp/wt-$1" commit -qm 加坏文件; bash "$F" receipt "wt-$1" --user 看过了 >/dev/null; }   # 让 CI 红的那件
@@ -470,9 +527,9 @@ for x in s1 s2 s3 s4 s5 s6 s7; do mkb $x; done; n0=$(cnt); bl wt-s1 wt-s2 wt-s3 
 # 批次段落留下的工作树、分支、挂着的条件收掉，后面的段落从干净的状态接着查
 for x in b5 b8 d1 d2 d3 e1 e2 f2 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 h1 h2 m5 n1 n2 o1 o2 p1 p2 q1 q2 v1 v2 v3 v4 w1 w2 z9 s1 s2 s3 s4 s5 s6 s7; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-h1; date +%s > _tmp/factory/last-sweep; true
 
-mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
+mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; commit_factory; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
 bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?
-git worktree add -q -b done "$T/r/_tmp/wt-done" HEAD; bash "$F" tidy >/dev/null; [ -d _tmp/wt-done ]; a=$?; bash "$F" tidy --yes >/dev/null; [ $a = 0 ] && [ ! -d _tmp/wt-done ] && [ -d _tmp/wt-y ]; ok "tidy 默认只列，--yes 只删合完的" $?
+git worktree add -q -b done "$T/r/_tmp/wt-done" HEAD; git -C _tmp/wt-done commit -q --allow-empty -m 空; bash "$F" tidy >/dev/null; [ -d _tmp/wt-done ]; a=$?; bash "$F" tidy --yes >/dev/null; [ $a = 0 ] && [ ! -d _tmp/wt-done ] && [ -d _tmp/wt-y ]; ok "tidy 默认只列，--yes 只删合完的" $?
 bash "$F" swept >/dev/null 2>&1; [ $? -ne 0 ]; ok "台账没更新不给记巡园" $?
 cp .factory/weeds.md "$T/weeds"; touch_rel 9 .factory/weeds.md; bash "$F" swept > "$T/o" 2>&1; has "$(cat "$T/o")" 'fac said'; ok "没看用户说过的话不给记巡园" $?
 unset CLAUDE_CONFIG_DIR; L="$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$L"; now="$(date -u +%FT%TZ)"
@@ -1056,7 +1113,7 @@ ok "lease_name 唯一出处；内存预留 120 秒不重复扣；过期按进程
 
 # 11. 造一个调度专用项目：角色用审查，不碰目标/方案闸；zcode 是替身工人
 SP="$T/schedproj"; git init -q --bare "$T/sp.git"; git clone -q "$T/sp.git" "$SP" 2>/dev/null; cd "$SP" || exit 2
-echo a > a; echo _tmp/ > .gitignore; echo .factory/ >> .gitignore; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+echo a > a; echo _tmp/ > .gitignore; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"
 mkdir -p .factory _tmp/factory/sq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
@@ -1583,7 +1640,7 @@ rm -rf "$CF/leases" "$CF/probe" .factory/queue .factory/pump; rm -f "$CF/places"
 # 放得下几件只看钉的数、任务书要的数和用例自己登记的占用。35b/35c 只看假场所 fh，容量由 PCPU/PLOAD1/PMEM* 钉。
 # 换钉的数前先清探测缓存“$CF/probe”（静态项缓存一天，不清会拿旧钉的核数）；这一节跑完 unset，后面几节照常读真机器。
 export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"
-awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md   # 目标闸放行作者
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory   # 目标闸放行作者
 cat > "$EN/zcode" <<'E'
 #!/usr/bin/env bash
 out="$3"; job=$(basename "$(dirname "$out")")
@@ -1809,13 +1866,24 @@ fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; rm -f _tmp/factory/landed.tsv
 
 # 33. 闸门拦下（没写退出码）：不是环境失败，叫醒带闸门原话，任务书回队
-rm -f .factory/goal.md _tmp/factory/tally.jsonl
+rm -f .factory/goal.md _tmp/factory/tally.jsonl; commit_factory
 qjob pgate 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
-grep -q '^叫醒：闸门拦下' "$T/pump.out" && grep -q '目标还没说清' "$T/pump.out" && ! grep -q '^叫醒：环境失败' "$T/pump.out" && [ -f .factory/queue/pgate/brief.md ]; b=$?
-awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md
-[ $a = 0 ] && [ $b = 0 ]; ok "泵·闸门拦下不当环境失败，叫醒带原话且任务书回队" $?
+grep -q '^叫醒：目标还没说清' "$T/pump.out" && ! grep -q '^叫醒：环境失败' "$T/pump.out" && [ -f .factory/queue/pgate/brief.md ]; b=$?
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·闸门退 2 不当环境失败，叫醒原因就是原话且任务书回队" $?
+rm -rf .factory/queue .factory/pump
+
+# 33b. 主检出 .factory 不一致这道闸：泵不换场所重派，叫醒原因就是闸门原话
+echo x > .factory/pumpgate.tmp
+qjob pmismatch 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+cnt=$(grep -c '^派：pmismatch' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
+grep -q '^叫醒：主检出的 .factory' "$T/pump.out" && grep -q '没进主线提交' "$T/pump.out" && ! grep -qE '换场所重派|环境失败' "$T/pump.out" && [ "$cnt" = 1 ] && [ -f .factory/queue/pmismatch/brief.md ]; b=$?
+rm -f .factory/pumpgate.tmp
+[ $a = 0 ] && [ $b = 0 ]; ok "泵·主检出配置不一致退 2：不换场所重派，叫醒原因就是闸门原话" $?
 rm -rf .factory/queue .factory/pump
 
 # 34. 永远派不出去（要 99 核，超过本机钉的 4 核）：到派不动时限叫醒，写明哪件为什么

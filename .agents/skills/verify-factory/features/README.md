@@ -3,6 +3,7 @@
 ## 已写
 - [派一件审查活并取回结果](dispatch-review.md)
 - [选场所的说明行和排队提示](dispatch-place.md)
+- [主检出 .factory 和主线一致](factory-sync.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交

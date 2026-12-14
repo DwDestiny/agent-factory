@@ -25,9 +25,11 @@ commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同
     if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
     elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
     else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
-help|-h|--help) sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; exit 0;; esac
+help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过：FAC_FACTORY_MISMATCH=理由。\n'; } 2>/dev/null || :; exit 0;; esac
 [ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
+# 项目配置闸的绕过只认这一次命令行带来的环境变量：配置文件能改项目行为，不能替用户永久开闸
+fac_mismatch_cli="${FAC_FACTORY_MISMATCH:-}"; unset FAC_FACTORY_MISMATCH
 # 项目配置 .factory/config：每行 KEY=VALUE，只认 FAC_ 开头的键；命令行上给的环境变量优先。按文本读，不当脚本执行。
 if [ -f "$ROOT/.factory/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$ROOT/.factory/config"; fi
@@ -35,6 +37,7 @@ if [ -f "$ROOT/.factory/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]
 CFG="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
 if [ -f "$CFG/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi
+[ -n "$fac_mismatch_cli" ] && export FAC_FACTORY_MISMATCH="$fac_mismatch_cli" || unset FAC_FACTORY_MISMATCH
 BASE="${FAC_BASE:-main}"
 # 本 skill 的版本，跟着每条派工、合并记录走，fac stats 按它分组
 VER="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$SKD/SKILL.md" | head -1)"
@@ -49,6 +52,40 @@ proj() { basename "$ROOT"; }
 PDR="$(git rev-parse --show-toplevel 2>/dev/null)"
 pfile() { if [ "$PDR" != "$ROOT" ] && [ ! -e "$ROOT/.factory/$1" ] && [ -e "$PDR/.factory/$1" ]; then echo "$PDR/.factory/$1"; else echo "$ROOT/.factory/$1"; fi; }
 die() { echo "$*" >&2; exit 2; }
+# .factory 里的运行态清单只放这一处：queue 是泵的进出队，pump 是泵的状态。别的 .factory 文件就算被 .gitignore 排除，也照算没入库。
+factory_runtime_dirs='queue pump'
+factory_excludes() { local d; for d in $factory_runtime_dirs; do printf ':(exclude).factory/%s\n' "$d"; done; }
+factory_tree_has() { git -C "$ROOT" ls-tree -r --name-only "$1" -- .factory 2>/dev/null | while read -r f; do
+  for d in $factory_runtime_dirs; do case "$f" in ".factory/$d"|".factory/$d/"*) continue 2;; esac; done; echo x; break; done | grep -q .; }
+factory_fetch() { git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || return 1
+  GIT_TERMINAL_PROMPT=0 timeout 10 git -C "$ROOT" fetch --no-tags -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" >/dev/null 2>&1; }
+base_missing() { ! git -C "$ROOT" rev-parse -q --verify "refs/heads/$BASE" >/dev/null 2>&1 && ! git -C "$ROOT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; }
+# 主检出读的 .factory 是不是主线那份。输出一行一条：branch/local/remote；不适用或一致就不输出。远端拿不到时跳过 remote，不报错。
+factory_sync() { local br st n ex
+  st="$(git -C "$ROOT" status --porcelain --ignored --untracked-files=all -- .factory $(factory_excludes) 2>/dev/null)"
+  [ -n "$st" ] || git -C "$ROOT" ls-files -- .factory $(factory_excludes) 2>/dev/null | grep -q . || factory_tree_has HEAD || factory_tree_has "origin/$BASE" || return 0
+  br="$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)"
+  [ "$br" = "$BASE" ] || printf 'branch\t%s\n' "${br:-游离 HEAD}"
+  if [ -n "$st" ]; then
+    if ! git -C "$ROOT" ls-files -- .factory $(factory_excludes) 2>/dev/null | grep -q . && git -C "$ROOT" check-ignore -q .factory 2>/dev/null; then
+      printf 'ignored\t\n'
+    else
+      n="$(printf '%s\n' "$st" | grep -c .)"; ex="$(printf '%s\n' "$st" | sed -n '1,3s/^...//p' | tr '\n' ' ' | sed 's/ $//')"
+      printf 'local\t%s 个文件（%s）\n' "$n" "$ex"
+    fi
+  fi
+  if git -C "$ROOT" rev-parse -q --verify HEAD >/dev/null && factory_fetch; then
+    git -C "$ROOT" diff --quiet HEAD "origin/$BASE" -- .factory $(factory_excludes) 2>/dev/null || printf 'remote\t\n'
+  fi; }
+factory_explain() { local k v; while IFS=$'\t' read -r k v || [ -n "$k" ]; do case "$k" in
+  branch) if base_missing; then printf '主检出现在 %s，不是 %s；FAC_BASE=%s 可能拼错，本地和远端都没有 %s\n' "$v" "$BASE" "$BASE" "$BASE"; else printf '主检出现在 %s，不是 %s：切回 %s\n' "$v" "$BASE" "$BASE"; fi;;
+  local) printf '.factory 有 %s 没进主线提交：提交 .factory\n' "$v";;
+  ignored) printf '.factory 整个被 .gitignore 忽略：先去掉忽略规则\n';;
+  remote) printf '.factory 和 origin/%s 不一致：拉最新（本地先改的，先把 .factory 的提交推上主线）\n' "$BASE";; esac; done <<<"$1"; }
+# 派作者、合并前的项目配置闸：确实知道主检出这份不是主线上的，写理由绕过，理由进 bypass.tsv
+factory_gate() { local r; r="$(factory_sync)"; [ -n "$r" ] || return 0
+  [ -n "${FAC_FACTORY_MISMATCH:-}" ] && { skiplog 项目配置不一致 "$1" "$FAC_FACTORY_MISMATCH"; return 0; }
+  block 项目配置 "$1" "主检出的 .factory 和 $BASE 主线对不上："$'\n'"$(factory_explain "$r")"$'\n'"确要照这份干：FAC_FACTORY_MISMATCH=理由"; }
 # 闸门拦下：记一笔再退出，fac gates 靠它算每道闸有没有用。block <闸名> <哪件活> <说明>
 block() { mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" >> "$FD/blocked.tsv"; shift 2; die "$*"; }
 # 用户正被影响的急修：FAC_URGENT=理由。只免不伤质量的几道，验收不免
@@ -201,9 +238,9 @@ cirow() { cifire "$1" "$2"; ciwait "$1" "$2" "$3"; }
 # 全新检出里跑一遍 FAC_CHECK（没有 CI 的仓库的全量检查）：gate_ok <提交> <日志名>。过了 0，没过 1，日志在 $FD/gate-<日志名>.log
 gate_ok() { local g="$ROOT/_tmp/wt-gate-$$-$2" rc=0; git -C "$ROOT" worktree add -q --detach "$g" "$1" >/dev/null 2>&1 || return 2
   (cd "$g" && bash -euo pipefail -c "$FAC_CHECK") > "$FD/gate-$2.log" 2>&1; rc=$?; git -C "$ROOT" worktree remove --force "$g"; return $rc; }
-# 合并前每件活都要过的闸，单件和批次的每一件走同一份：条件、巡园、主线红、变基、署名、叠分支、审查、验收
-# land_env <键> [这一回合几件]：巡园和主线红，一批一起过，一批算几件。不过就记一笔、退出
-land_env() { local key="$1" last now merged mc; last="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"; now=$(date +%s)
+# 合并前每件活都要过的闸，单件和批次的每一件走同一份：项目配置、条件、巡园、主线红、变基、署名、叠分支、审查、验收
+# land_env <键> [这一回合几件]：项目配置、巡园和主线红，一批一起过，一批算几件。不过就记一笔、退出
+land_env() { local key="$1" last now merged mc; factory_gate "$key"; last="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"; now=$(date +%s)
   merged=$(( $(git -C "$ROOT" log "origin/$BASE" --since="@$last" --oneline 2>/dev/null | wc -l | tr -d ' ') + ${2:-1} - 1 ))
   if [ $((now-last)) -gt 86400 ] || [ "$merged" -ge 6 ]; then
     if [ -n "${FAC_SKIP_SWEEP_GATE:-}" ]; then skiplog 跳过巡园 "$key" "$FAC_SKIP_SWEEP_GATE"; elif urgent 跳过巡园 "$key"; then echo "急修，先合，合完补巡园"
@@ -408,6 +445,7 @@ run)
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
+  [ "$role" = 作者 ] && factory_gate "$job"
   goal_gate "$role" "$job"; design_gate "$role" "$job"; intake_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
   rf="$FD/running/$job-$eng"; mkdir -p "$FD/running"
   [ -f "$rf" ] && kill -0 "$(cut -f1 "$rf")" 2>/dev/null && die "同名活正在跑：${job}（${eng}）"
@@ -858,10 +896,15 @@ health)
   # 一眼看全：主线、没读的巡园、挂着的条件、在跑的活、插件场所空着还是在用。主幕僚每次醒来先跑它。有要马上处理的退出 1。
   # 新用户第一次用：还没定用哪些工人、这台机器也没派过活
   [ -z "${FAC_ENGINES:-}" ] && [ ! -d "$CFG/running" ] && echo "【第一次用】先跑 fac agents 和 fac resources，把能用的工人和机器列给用户看；用户定了用哪些，再 fac agents use <工人名…>"
-  bad=0; mc="$(mainci)"; case "$mc" in success*) echo "主线 CI：绿（${mc}）";; unknown*) echo "主线 CI：查不到";; *) echo "【要处理】主线 CI：$mc"; bad=1;; esac
+  bad=0; fs="$(factory_sync)"; if [ -n "$fs" ]; then echo "【要处理】主检出的 .factory 和 $BASE 主线对不上："; factory_explain "$fs" | sed 's/^/  /'; bad=1; fi
+  base_missing && { echo "【要处理】FAC_BASE=$BASE 可能拼错，本地和远端都没有 $BASE"; bad=1; }
+  mc="$(mainci)"; case "$mc" in success*) echo "主线 CI：绿（${mc}）";; unknown*) echo "主线 CI：查不到";; *) echo "【要处理】主线 CI：$mc"; bad=1;; esac
   nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; ls_="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"
   [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ] && { echo "【要处理】巡园结果没读：$nw"; bad=1; }
-  [ -n "$(ls -d "$ROOT"/.agents/skills/verify-* "$ROOT"/.claude/skills/verify-* 2>/dev/null)" ] || echo "这个项目还没有验收 skill：fac verifier <引擎>"
+  if [ -z "$(ls -d "$ROOT"/.agents/skills/verify-* "$ROOT"/.claude/skills/verify-* 2>/dev/null)" ]; then
+    factory_fetch
+    if git -C "$ROOT" ls-tree --name-only "origin/$BASE" .agents/skills/ .claude/skills/ 2>/dev/null | grep -q '/verify-'; then echo "【要处理】主检出落后：origin/$BASE 上已经有验收 skill，先拉最新"; bad=1
+    else echo "这个项目还没有验收 skill：fac verifier <引擎>"; fi; fi
   for w in "$ROOT"/_tmp/wt-*; do [ -e "$w/.git" ] || continue; b="$(git -C "$w" symbolic-ref -q --short HEAD)" || continue
     mb="$(git -C "$w" merge-base HEAD "origin/$BASE" 2>/dev/null)" || continue; t="$(git -C "$w" log -1 --format=%ct "$mb")"
     [ $(( $(date +%s) - t )) -gt 172800 ] && [ -n "$(git -C "$w" log -1 --format=%h "origin/$BASE..HEAD")" ] && echo "老分支：${b}，离开主线 $(( ($(date +%s)-t)/86400 )) 天，拆小先合或者放弃"; done

@@ -309,6 +309,8 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 
 Where a job runs: `fac run` picks automatically among the places you have registered and authorized (this machine, remote worker machines, shared machines). Once placed it prints one line saying where the job went, by which rule, under which grant, why the other places were ruled out, and how to change it; while it waits in the queue it says what it is waiting for and which position it holds. To change: `FAC_LOCAL_RUN=on` keeps jobs on this machine, `FAC_HOST=<name>` pins one place, `FAC_PLACE_DENY=<name,type,*>` forbids places; a remote machine needs “自动” (auto) for that worker in `migrate`. Preview with `fac plan <task> <worker> <role>`.
 
+`fac` reads `.factory` from the main checkout. If that checkout is on another branch, `.factory` has files not committed into the repository, or it differs from the main branch on `origin`, `fac health` reports it and author dispatch and merging stop. Only runtime state under `queue/` and `pump/` is exempt; other `.factory` files still count as uncommitted even when `.gitignore` excludes them. To bypass once, set `FAC_FACTORY_MISMATCH=<reason>`.
+
 Adding another AI tool takes one small script: see [scripts/engines/README.md](scripts/engines/README.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
 
 ## Never the same hole three times
