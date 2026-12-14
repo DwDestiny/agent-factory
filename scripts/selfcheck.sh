@@ -17,6 +17,20 @@ gt="$(grep -rnE '(^|[^a-z_-])tac([^a-z_]|$)|sed -i( |$)|touch -d ' "$H/fac" "$H/
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
 bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bash -n" $?
 [ -d "$H/.agents/skills/verify-factory" ] && bash "$H/scripts/verify-check.sh" "$H/.agents/skills/verify-factory" >/dev/null 2>&1; ok "本仓库这份 verify-factory 过 verify-check 结构体检" $?
+mb="$(python3 - "$H" <<'PYMB'
+import os,re,sys
+root=sys.argv[1]; out=[]
+pat=re.compile(r"\b(grep|sed|awk)\b.*(?<!!)\[[^\]\s\"$]*[^\x00-\x7f][^\]\s\"$]*\]")
+for dp,ds,fs in os.walk(os.path.join(root,"scripts")):
+    for fn in fs:
+        p=os.path.join(dp,fn)
+        if not (fn.endswith(".sh") or fn=="fac"): continue
+        for i,l in enumerate(open(p,encoding="utf-8",errors="replace"),1):
+            if "PYMB" in l or l.lstrip().startswith("#"): continue
+            if pat.search(l): out.append("{}:{}".format(os.path.relpath(p,root),i))
+print(" ".join(out))
+PYMB
+)"; [ -z "$mb" ]; ok "grep/sed/awk 的方括号里不放全角字符（macOS 的 BSD 工具按字节认）$mb" $?
 [ "$(wc -c < "$H/SKILL.md")" -le 9000 ]; ok "SKILL.md 不超过 9000 字节" $?
 trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"   # 发版前体验单独算：发版前才读
 issue="$(wc -c < "$H/references/issue.md")"   # 提 issue 的指引也单独算：出了毛病才读
@@ -719,7 +733,7 @@ if [ "${1:-}" = --cloud ]; then
   pf=""; prev=""; for a in "$@"; do [ "$prev" = --prompt-file ] && pf="$a"; prev="$a"; done
   if [ "${DEVIN_CLOUD_FINISH:-}" = 1 ] && [ -n "${FAC_WORKTREE:-}" ]; then
     # 照真工人：任务书末行的本轮令牌原样写进 [cloud-done] 的提交说明
-    tok="$(sed -n 's/^本轮令牌：\([^，]*\)，.*/\1/p' "$pf" 2>/dev/null)"; echo "token ${tok}" >> "$DEVIN_LOG"
+    tok="$(sed -n 's/^本轮令牌：\([0-9a-f-]*\).*/\1/p' "$pf" 2>/dev/null)"; echo "token ${tok}" >> "$DEVIN_LOG"
     git -C "$FAC_WORKTREE" -c user.name=fake -c user.email=fake@example.invalid commit -q --allow-empty -m "[cloud-done] ${FAC_JOB}：完成" -m "本轮令牌：${tok}" -m report-body 2>/dev/null || true
     git -C "$FAC_WORKTREE" push -q -f origin "HEAD:refs/heads/cloud/$FAC_JOB" 2>/dev/null || true
   fi
