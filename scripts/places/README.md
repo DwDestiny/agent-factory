@@ -57,7 +57,7 @@
 
 ## 一个决定处：`scripts/placing.py`
 
-`fac run` 只走一个循环：锁外探测 → 上锁读占用账、过滤、排序、登记 → 解锁启动。`fac plan` 调同一个 `place()` 但不登记；`fac go` 只是 `fac run` 的别名。落在本机、远程打工机、插件场所，`fac run` 都阻塞到结果回来；`out/rc` 和 `cost.jsonl` 由 `fac run` 主体补写，旧驱动只给退出码也不会丢账。`FAC_HOST=<名>` 只是限定这一处，仍走过滤和登记；`FAC_HOST=local` 强留本机；`FAC_LOCAL_RUN=on` 只看本机。
+`fac run` 只走一个循环：锁外探测 → 上锁读占用账、过滤、排序、登记 → 解锁启动。`fac plan` 调同一个 `place()` 但不登记；`fac go` 只是 `fac run` 的别名。落在本机、远程打工机、插件场所，`fac run` 都阻塞到结果回来；`out/rc` 和 `cost.jsonl` 由 `fac run` 主体补写，旧驱动只给退出码也不会丢账。`FAC_HOST=<名>` 只是限定这一处，仍走过滤和登记；`FAC_HOST=local` 强留本机；`FAC_LOCAL_RUN=on` 只看本机。自检用 `FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"` 把本机这四项读数钉死（泵的试放和 `fac run` 都认），只给 `scripts/selfcheck.sh` 用，平时不设；四个键要给全，写错直接报错。
 
 ### 硬过滤
 

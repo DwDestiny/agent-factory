@@ -1,10 +1,10 @@
 # 开工
 
 1. 读项目入口文档，跑 `fac init`、`fac resources`、`fac health`。
-2. 没有 `.factory/` 就照 `assets/templates/project-rules.md` 建。**先写 `config`**：主线叫什么、CI 哪个工作流、不是 GitHub 的写 `FAC_CHECK` 和 `land` 脚本。闸门接不上这个项目，后面一定会被绕过。再照 `references/integrate.md` 最后一节设好仓库。
+2. 没有 `.factory/` 就照 `assets/templates/project-rules.md` 建。**先写 `config`**：主线叫什么、CI 哪个工作流、不是 GitHub 的写 `FAC_CHECK` 和 `land` 脚本。闸门接不上，后面一定会被绕过。再照 `references/integrate.md` 最后一节设好仓库。
 3. **过第一道审查**（见下）。没过，`fac run` 不派作者。
 4. **资源**：缺钱、账号、机器、授权的，照 `assets/templates/resource-request.md` 一次问清。**要发布的，现在就在发布平台走到最后一步前**，看权限、要谁点头、名字占没占。
-5. **排版本**：不是一个小功能的，照 `assets/templates/plan/versions.md` 写 `.factory/versions.md`（样子见 `assets/examples/versions.md`；做过方案设计的已经有了），告诉用户一声，不等点头。
+5. **排版本**：不是一个小功能的就排（规矩在 SKILL「排版本」，样子见 `assets/examples/versions.md`）。
 6. **先建验收手段**：第一件活是 `fac verifier <引擎>`，派工人建项目的验收 skill 和功能地图。空仓库先做能启动的最小程序。
 7. **先串后并**：第一件活从头走到合并，走通了再开第二条。
 
