@@ -2088,5 +2088,6 @@ pw="$( { cat "$RC/hosts" "$RC/places" 2>/dev/null | grep -v '^#' | awk '{print $
 hit=""; [ -n "$pw" ] && hit="$(git -C "$H" grep -nIF -f <(printf '%s\n' "$pw") -- . 2>/dev/null | head -3)"
 [ -z "$hit" ] || echo "$hit" | sed 's/^/    /'; [ -z "$hit" ]; ok "仓库里没有本机登记的机器名、地址、会话号" $?
 
-[ "$(grep -hoE '[0-9]+ 项全过|All [0-9]+ checks' "$H/README.md" "$H/README.en.md" | grep -oE '[0-9]+' | sort -u)" = $((n+1)) ]; ok "README 写的自检项数是对的" $?
+# README 不写自检项数：每加一条用例就得改两份 README，各分支一起改必冲突（巡园台账新9）。项数只在自检输出里
+! grep -qE '[0-9]+ 项全过|All [0-9]+ checks' "$H/README.md" "$H/README.en.md"; ok "README 不写自检项数，项数只看自检输出" $?
 echo "== 共 $n 项，$([ $bad = 0 ] && echo 全过 || echo 有没过的)"; exit $bad
