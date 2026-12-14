@@ -4,6 +4,7 @@
 # push/prepare/start 返回 0 才算这步成功；poll 输出 running、done rc=N 或 missing；pull 取回 cloud/<活名> 分支和报告；destroy 清本驱动状态。
 # 同名再派分得清是哪一轮：push 每次生成一个本轮令牌（时间+随机），写进任务书末行，要云端工人原样写进 [cloud-done] 的提交说明；
 # poll、pull 只认提交说明里带本轮令牌的 [cloud-done]，别的一律当没做完——上一轮的工人迟到了又 push 同名分支也不算这轮的。
+# start 把 cli 的退出码记在 cloud-driver/cli.rc、活了几秒记在 cli.hold：没做完而 cli 在 stdin 撑着的那段时间里带着 0 以外的退出码退了，poll 报 done rc=75（命令中途断了，按没派出去算），不一直 running 到时限。
 # FAC_PLACE_CONN 两种都认：位号（cloud-slots 第一列）或会话号（第二列 devin-…）；run/wait 是兼容旧接法的组合命令。驱动不写 out/rc、不写 cost.jsonl，fac run 主体统一写。
 # 会话号、位号只读 ~/.config/factory/cloud-slots；模型和 guard 只读环境或 ~/.config/factory，不写死。
 set -u
@@ -51,8 +52,23 @@ token() {
   t="$(new_token)"; printf '%s\n' "$t" > "$STATE/token"; printf '%s\n' "$t"
 }
 cur_token() { [ -s "$STATE/token" ] && tr -d ' \n' < "$STATE/token"; }
-# 仓库 $1 里从 $2 往回（新的在前）找提交说明带令牌 $3 的 [cloud-done] 提交。令牌里只有十六进制和连字符，直接当 --grep 的正则用。
-# $4 是这轮 push 时作者工作树的 HEAD：它和它的祖先在这轮令牌生成前就有了，里面不会有本轮令牌，不必重走（大仓库每次 poll 省一遍历史）
+# cli 带着非 0 的退出码退了、origin 上又还没有带本轮令牌的 [cloud-done]：命令中途断了，活没派出去。打出原因和 stderr.txt 末尾；没断返回 1
+# 只认 hold 到点以前退的：那时 stdin 还撑着，不会是我们放开 stdin 让它退的。到点以后才退的非 0 要 stderr 像断连才算——真 cli 遇到 EOF 退出码是几，沙箱里验不了。
+# 退出码 0（会话收到活以后 cli 自己收掉）、124（被 hold 到点收掉）都说不出活没发出去，照旧 running。
+lost_note() {
+  local rc lived hset
+  [ -s "$STATE/cli.rc" ] || return 1
+  rc="$(tr -d ' \n' < "$STATE/cli.rc")"; case "$rc" in ''|0|124) return 1;; esac
+  read -r lived hset 2>/dev/null < "$STATE/cli.hold"
+  { [ "${lived:-0}" -lt "${hset:-0}" ] || lost_text; } || return 1
+  echo "云端命令中途断了：cli 退出码 ${rc}，启动 ${lived:-?} 秒就退了（stdin 撑 ${hset:-?} 秒），origin 上还没有带本轮令牌的 [cloud-done]，按没派出去算。cli stderr 末尾："
+  [ -s "$STATE/stderr.txt" ] && tail -n 5 "$STATE/stderr.txt"
+  return 0
+}
+# poll 用：原因和 stderr 末尾之后，最后一行是结论（fac run 只认 driver-poll.log 的最后一行）
+cli_lost() { lost_note || return 1; echo "done rc=75"; }
+# stderr 里已经是连接断了的样子（没等 cli 退出就看得出）
+lost_text() { [ -s "$STATE/stderr.txt" ] && grep -qE 'connection lost|closed by server|^Error:' "$STATE/stderr.txt"; }
 done_commits() {
   local rev="$2"
   [ -z "${4:-}" ] || ! git -C "$1" cat-file -e "$4^{commit}" 2>/dev/null || rev="$2 ^$4"
@@ -90,18 +106,29 @@ start)
   [ -n "${FAC_DEVIN_MODEL:-}" ] && args+=(--model "$FAC_DEVIN_MODEL")
   guard="${FAC_DEVIN_GUARD:-$CFG/devin-guard.json}"; [ -f "$guard" ] && args+=(--config "$guard")
   args+=(--prompt-file "$full" -p)
-  rm -f "$STATE/stdout.txt" "$STATE/stderr.txt" "$STATE/cli.pid" "$STATE/sent"
+  rm -f "$STATE/stdout.txt" "$STATE/stderr.txt" "$STATE/cli.pid" "$STATE/cli.rc" "$STATE/cli.hold" "$STATE/sent"
   # devin --cloud 启动就看到 stdin EOF 会立刻退出、活其实没发出去；用 fifo 撑住确认窗口，确认后无论它 EOF 退出与否都不按“没发出去”误放。
   fifo="$STATE/stdin.fifo"; rm -f "$fifo"; mkfifo "$fifo"
   hold="${FAC_CLOUD_CLI_HOLD:-120}"
   sleep "$hold" > "$fifo" & holdpid=$!
-  timeout $((hold+5)) devin "${args[@]}" < "$fifo" > "$STATE/stdout.txt" 2> "$STATE/stderr.txt" &
-  cpid=$!; echo "$cpid" > "$STATE/cli.pid"
+  # 外面包子壳：cli 一退出就把退出码记进 cli.rc，poll 靠它分“中途断了”和“还在跑”。cli.pid 记的仍是 timeout 那个进程，destroy 照旧杀得到 cli。
+  # destroy 先把状态目录清了时子壳已经没处写，不出声。
+  # cli.hold 记两秒数：cli 活了几秒、stdin 撑几秒。到点以前退的和到点以后退的，poll 分开看。
+  ( s0=$SECONDS; timeout $((hold+5)) devin "${args[@]}" < "$fifo" > "$STATE/stdout.txt" 2> "$STATE/stderr.txt" &
+    tpid=$!; echo "$tpid" > "$STATE/cli.pid"; wait "$tpid"; crc=$?
+    { echo "$crc" > "$STATE/cli.rc"; echo "$((SECONDS - s0)) $hold" > "$STATE/cli.hold"; } 2>/dev/null ) &
+  cpid=$!
   confirm="${FAC_CLOUD_CONFIRM:-8}"; left=$((confirm*5+1))
   while [ "$left" -gt 0 ]; do left=$((left-1))
+    # 确认窗内 stderr 已经写出连接断了：cli 还活着也等不到，一样按没发出去算
+    if lost_text; then
+      [ -f "$STATE/cli.pid" ] && kill "$(cat "$STATE/cli.pid")" 2>/dev/null || :; kill "$holdpid" 2>/dev/null || :
+      echo "云端命令的 stderr 已经是连接断了的样子（cli 还没退出），按没发出去算" >&2
+      tail -n 5 "$STATE/stderr.txt" >&2; exit 1
+    fi
     zst="$(ps -o stat= -p "$cpid" 2>/dev/null | tr -d ' ')"
     if ! kill -0 "$cpid" 2>/dev/null || [ "${zst#Z}" != "$zst" ]; then
-      wait "$cpid" 2>/dev/null; prc=$?; kill "$holdpid" 2>/dev/null || :
+      wait "$cpid" 2>/dev/null; prc="$(cat "$STATE/cli.rc" 2>/dev/null)"; kill "$holdpid" 2>/dev/null || :; [ -n "$prc" ] || prc=1
       if [ "$prc" = 0 ] && { [ -s "$STATE/stdout.txt" ] || [ -s "$STATE/stderr.txt" ]; }; then : > "$STATE/sent"; echo sent; exit 0; fi
       echo "云端命令立刻返回且没有输出，按没发出去算（rc=${prc}）" >&2
       [ -s "$STATE/stderr.txt" ] && tail -5 "$STATE/stderr.txt" >&2
@@ -113,12 +140,13 @@ start)
   : > "$STATE/sent"; echo sent ;;
 poll)
   tok="$(cur_token)" || die "没有本轮令牌（$STATE/token）：这一轮没经 push，先跑 push 再等"
-  sha=$(git -C "$ROOT" ls-remote origin "refs/heads/cloud/$JOB" 2>/dev/null | cut -f1)
-  [ -n "$sha" ] || { echo running; exit 0; }
-  git -C "$ROOT" fetch -q origin "cloud/$JOB" 2>/dev/null || { echo running; exit 0; }
-  if [ -n "$(done_commits "$ROOT" FETCH_HEAD "$tok" "$(cat "$STATE/base" 2>/dev/null)" | head -n 1)" ]; then echo "done rc=0"; else echo running; fi ;;
+  sha=$(git -C "$ROOT" ls-remote origin "refs/heads/cloud/$JOB" 2>/dev/null | cut -f1); dsha=""
+  if [ -n "$sha" ] && git -C "$ROOT" fetch -q origin "cloud/$JOB" 2>/dev/null; then dsha="$(done_commits "$ROOT" FETCH_HEAD "$tok" "$(cat "$STATE/base" 2>/dev/null)" | head -n 1)"; fi
+  if [ -n "$dsha" ]; then echo "done rc=0"; exit 0; fi
+  # 没做完：cli 已经带着非 0 退出码退了，就是命令中途断了，别再一直报 running 等到时限
+  cli_lost || echo running ;;
 pull)
-  mkdir -p "$OUT"
+  mkdir -p "$OUT"; dsha=""
   if git -C "$ROOT" fetch -q origin "cloud/$JOB" 2>/dev/null; then
     # 只并回带本轮令牌的那个 [cloud-done] 提交及其祖先：它后面的提交、上一轮迟到的旧结果（没令牌或旧令牌）都不并
     dsha=""; tok="$(cur_token)" && dsha="$(done_commits "$ROOT" FETCH_HEAD "$tok" "$(cat "$STATE/base" 2>/dev/null)" | head -n 1)"
@@ -138,6 +166,9 @@ pull)
       echo "cloud/${JOB} 上没有带本轮令牌的 [cloud-done] 提交，不并回（还没做完，或是上一轮迟到的旧结果）；分支尖留在 refs/fac/${JOB}" >&2
     fi
   fi
+  # 没做完又是 cli 中途断的：把原因和 stderr 末尾也打出来。fac run 把 pull 的输出写进 driver-pull.log，收尾时从那里打给用户
+  # （它先看 driver-pull.log，那儿是空的就说“工人没留下错误信息”，轮不到 driver-poll.log）。取回了本轮结果就不打，哪怕 cli 后来退过。
+  [ -n "$dsha" ] || lost_note || :
   [ -s "$STATE/stdout.txt" ] && cat "$STATE/stdout.txt" >> "$OUT/cloud-cli-stdout.txt"
   [ -s "$STATE/stderr.txt" ] && cat "$STATE/stderr.txt" >> "$OUT/cloud-cli-stderr.txt"
   : ;;
@@ -172,7 +203,8 @@ wait)  # 兼容旧本机接法：阻塞到 done，pull 后返回里面的 rc；�
   maxs="${FAC_TMO:-14400}"; end=$(( $(date +%s) + maxs ))
   while [ "$(date +%s)" -lt "$end" ]; do
     line=$("$0" poll) || exit $?
-    case "$line" in done\ rc=*) rc=${line#done rc=}; "$0" pull; exit "$rc";; missing) exit 76;; esac
+    last="$(printf '%s\n' "$line" | tail -n 1)"   # poll 报断了时前面还有 stderr 末尾几行，结论在最后一行
+    case "$last" in done\ rc=*) rc=${last#done rc=}; [ "$line" = "$last" ] || printf '%s\n' "$line" >&2; "$0" pull; exit "$rc";; missing) exit 76;; esac
     sleep "${FAC_DRIVER_POLL:-5}"
   done
   echo "等了 $((maxs/60)) 分钟还没完成：cloud/$JOB" >&2; exit 124 ;;
