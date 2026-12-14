@@ -122,8 +122,8 @@ def scan(root, only=None):
         try: shim = "compat:$PATH" in p.read_text(encoding="utf-8")   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底
         except (OSError, UnicodeDecodeError): shim = False
         for i, l in lines_of(p):
-            s = blank(PROBE.sub(lambda m: m.group(1) + " " * len(m.group(2)), l))   # command -v xxx 和纯字符串抹掉
-            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(s if rid in PLAIN else l) and not (rid == "timeout" and shim)]
+            s = PROBE.sub(lambda m: m.group(1) + " " * len(m.group(2)), l); b = blank(s)   # command -v xxx 是在探有没有这个命令，抹掉；再抹纯字符串
+            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(b if rid in PLAIN else s) and not (rid == "timeout" and shim)]
     return out
 
 
