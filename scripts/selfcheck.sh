@@ -988,6 +988,11 @@ PATH="$PB:$PATH" python3 -c 'import sys; sys.platform="darwin"; sys.path.insert(
 echo "== 泵（持续派活：矩阵每格一条；全在本机假工人，不连真机器）"
 cd "$SP" || exit 2
 rm -rf "$CF/leases" "$CF/probe" .factory/queue .factory/pump; rm -f "$CF/places" "$CF/cloud-slots"   # 只剩本机一个场所
+# 本机容量钉死，不跟跑自检那台机器的忙闲走：FAC_SELF_LOCAL 是 places.py 本机探测的自检专用口子，泵的试放和它起的 fac run（现探那条路）都认。
+# 这一节钉的是 4 核全空（loadfree=4）、内存 8G 可用：要 0.5 核的活得有空位才派；要 99 核的活超过钉的 4 核，永远留队。
+# 放得下几件只看钉的数、任务书要的数和用例自己登记的占用。35b/35c 只看假场所 fh，容量由 PCPU/PLOAD1/PMEM* 钉。
+# 换钉的数前先清探测缓存“$CF/probe”（静态项缓存一天，不清会拿旧钉的核数）；这一节跑完 unset，后面几节照常读真机器。
+export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"
 awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md   # 目标闸放行作者
 cat > "$EN/zcode" <<'E'
 #!/usr/bin/env bash
@@ -1038,7 +1043,19 @@ start_cap_pump() { PATH="$PB:$PATH" PCPU="${1:-4}" PLOAD1=0 PMEMTOT=8 PMEMFREE=8
 clear_cap_host() { rm -f "$CF/places" "$CF/migrate" "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; }
 deadpit() { python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)'; }
 
-# 20. 新入队：有空位的派（pa 起活、出队）；没空位的留队（pc 要 99 核）；依赖没满足的留队（pb 等放不下的 pz）
+# 19z. 本机容量只看钉的数（负向核对：口子失效时，空闲机器上这条也会派出活而红）。改钉成忙机器——4 核只剩 0.4 核空——
+#     要 0.5 核的活一件不派，到时限叫醒“队列派不动”，原因里写的是钉的数（扣后 0.4：容量 4.0）；
+#     fac run 现探那条路（place fresh=True）也按钉的数判放不下。跑完清探测缓存，下一件起换回钉的 4 核全空
+rm -rf "$CF/probe" "$CF/leases"
+qjob pbusy 作者 zcode 0.5 ""
+FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=0.4" FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：队列派不动' "$T/pump.out" && grep -q '扣后 0.4：容量 4.0' "$T/pump.out" && ! grep -q '^派：pbusy' "$T/pump.out" && [ -f .factory/queue/pbusy/brief.md ]; b=$?
+FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=0.4" PYTHONPATH="$H/scripts" python3 -c 'import placing,sys; r=placing.place(sys.argv[1],"pbusy","zcode","作者",sys.argv[2],register=False,engine_present=True,fresh=True); ev=[x for x in r["evaluations"] if x["type"]=="local"]; sys.exit(0 if not r.get("selected") and ev and not ev[0]["ok"] else 1)' "$PWD" .factory/queue/pbusy/brief.md; c=$?
+rm -rf .factory/queue .factory/pump "$CF/probe" "$CF/leases"
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·本机容量只看钉的数：钉成忙机器（4 核只剩 0.4 核）0.5 核的活不派、到时限叫醒派不动，fac run 现探那条路也认" $?
+
+# 20. 新入队（本机钉 4 核全空）：要 0.5 核的 pa 有空位，派了出队；要 99 核的 pc、pz 超过钉的 4 核，留队；pb 等着放不下的 pz，留队
 qjob pa 作者 zcode 0.5 ""; qjob pb 作者 zcode 0.5 "依赖：pz"; qjob pc 作者 zcode 99 ""; qjob pz 作者 zcode 99 ""
 start_pump
 waitfor 'grep -q "派：pa" "$T/pump.out" 2>/dev/null'; a=$?
@@ -1047,6 +1064,7 @@ sleep 2; stop_pump
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 21. 一件结束 YES（作者交了）：accept.md/review.md 同时入队同一件事，派出去都不是作者那家，双 YES 进 ready.tsv
+#     （三件各要 0.5 核 1G，本机钉 4 核空 4、内存 8G，够同时派）
 mkdir -p .factory/queue/pd; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
 printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/pd/accept.md
 printf '角色：审查\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pd/review.md
@@ -1068,7 +1086,7 @@ stop_pump; [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
 [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·双 YES 后同名同文不重启，内容变了照派新一轮" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pd _tmp/factory/pd-验收 _tmp/factory/pd-审查 _tmp/wt-pd
 
-# 22. 结束 YES 没空位：验收审查照入队但派不出去（要 99 核），留在队列里等
+# 22. 结束 YES 没空位：验收审查照入队但派不出去（要 99 核，超过本机钉的 4 核），留在队列里等
 mkdir -p .factory/queue/pd2; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd2/brief.md
 printf '角色：验收\n资源：cpu=99 mem=1\n# 验\n' > .factory/queue/pd2/accept.md
 printf '角色：审查\n资源：cpu=99 mem=1\n# 审\n' > .factory/queue/pd2/review.md
@@ -1209,7 +1227,7 @@ awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.m
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·闸门拦下不当环境失败，叫醒带原话且任务书回队" $?
 rm -rf .factory/queue .factory/pump
 
-# 34. 永远派不出去（超过整机）：到派不动时限叫醒，写明哪件为什么
+# 34. 永远派不出去（要 99 核，超过本机钉的 4 核）：到派不动时限叫醒，写明哪件为什么
 qjob phuge 作者 zcode 99 ""
 FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
@@ -1452,6 +1470,7 @@ export FAC_ENGINES="$save_engines"
 { [ "$pick" = zcode ] || [ "$pick" = devin ]; } && { [ "$pick2" = zcode ] || [ "$pick2" = devin ]; }; ok "泵·新项目首次选人不会选成说明文字" $?
 
 rm -f .factory/goal.md
+unset FAC_SELF_LOCAL   # 泵这一节钉的本机容量到此为止，后面几节读真机器
 export FAC_ENGINES="enga engb"
 
 cd "$T/rb" 2>/dev/null || cd "$H"
