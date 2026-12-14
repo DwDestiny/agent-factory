@@ -1387,7 +1387,8 @@ waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?; stop_pump
 ! grep -q '	j1' .factory/queue/ready.tsv && [ "$(grep -c '	j2' .factory/queue/ready.tsv)" = 1 ] && ! grep -q '^叫醒：该合一批' "$T/pump.out"; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·待合并表去重并划掉已合并" $?
 
-# 40. 单实例锁：第二个泵说明已有泵并退出，不重复派
+# 40. 单实例锁：第二个泵说明已有泵并退出，不重复派（39 留下的 .factory/pump 先清，不然 waitfor 立刻返回、第二个泵抢到锁）
+rm -rf .factory/queue .factory/pump
 qjob plock 作者 zcode 99 ""
 start_pump
 waitfor '[ -f .factory/pump/state.json ]'
