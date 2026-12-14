@@ -1152,6 +1152,18 @@ sys.exit(0 if a=="" and b and c=="" else 1)
 PYS
 ok "开着会话的机器别的工人照常用剩余容量；同一处不开第二个会话；先有工人也能开会话" $?
 
+# 16c. 账号并发（用户 2026-12-14）：devin 自己机器上 6 个、云端位不算；zcode 不设；FAC_CAP_<工人> 可改（负向核对：旧的 devin 4/zcode 4，这条红）
+python3 - "$H" <<'PYC'
+import os,sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+os.environ.pop("FAC_CAP_DEVIN",None); a=placing.base_context("/nonexistent","devin",True)["caps"]
+os.environ["FAC_CAP_DEVIN"]="2"; b=placing.base_context("/nonexistent","devin",True)["caps"]
+os.environ.pop("FAC_CAP_DEVIN",None)
+sys.exit(0 if a.get("devin")==6 and "zcode" not in a and b.get("devin")==2 else 1)
+PYC
+ok "账号并发：devin 默认 6、zcode 不设；配了 FAC_CAP_DEVIN 照配的来" $?
+
 # 17. 自动落到云端位时 fac run 自己发出、自己等、自己取结果：旧 cloud.sh 只提供 run/wait，主体照样写 rc/cost
 cp "$EN/engb" "$EN/devin"; chmod +x "$EN/devin"; rm -rf "$CF/leases" "$CF/probe"
 cat > "$CF/ext/cloud.sh" <<'E'

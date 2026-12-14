@@ -24,7 +24,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 QUEUE_POLL = 30
 QUEUE_MAX = 3600
 STARTING_MEM_S = 120
-WORKER_CAPS = {"devin": 4, "zcode": 4}
+# 账号并发上限（用户 2026-12-14）：devin 在自己机器上同时最多 6 个会话，借来的云端位不算进来（那边一处一个会话另有 slot_conflicts 管）；
+# zcode 不设上限，交给资源。要改就配 FAC_CAP_<工人>=N（环境变量或项目 config）。
+WORKER_CAPS = {"devin": 6}
 DRIVER_TYPES = {"host", "shared", "devin-box"}
 
 
@@ -470,10 +472,11 @@ def eval_place(place, probe, req, ctx, leases):
             resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G）".format(
                 req["mem"], free_mem, fdet["memfree_probe"], fdet["reserved_mem"]))
 
-    # 6. 账号并发。 Devin/ZCode 全场所合计；devin-agent 一位一件由占用互斥再兜住。
+    # 6. 账号并发：自己机器上合计；借来的云端位不算，那边一处一个会话由 slot_conflicts 管。
     cap = ctx.get("caps", {}).get(req.get("engine"))
-    if cap is not None and req["kind"] != "build":
-        count = sum(1 for x in leases if x.get("engine") == req.get("engine") and x.get("kind") in ("worker", "devin-session"))
+    if cap is not None and req["kind"] != "build" and typ not in ("devin-box", "devin-agent"):
+        count = sum(1 for x in leases if x.get("engine") == req.get("engine") and x.get("kind") == "worker"
+                    and x.get("place_type") not in ("devin-box", "devin-agent"))
         if count >= cap:
             resource.append("{} 账号并发满了（{} 件）".format(req.get("engine"), cap))
 
@@ -675,9 +678,11 @@ def driver_flags():
 def base_context(root, engine, engine_present):
     caps = dict(WORKER_CAPS)
     cfg = read_project_config(root)
-    for w in list(caps):
+    for w in set(caps) | ({engine} if engine else set()):
         try:
-            caps[w] = int(os.environ.get("FAC_CAP_" + w.upper()) or cfg.get("FAC_CAP_" + w.upper()) or caps[w])
+            v = os.environ.get("FAC_CAP_" + w.upper()) or cfg.get("FAC_CAP_" + w.upper())
+            if v:
+                caps[w] = int(v)
         except ValueError:
             pass
     return {"rules": places_mod.read_rules(), "migrate": places_mod.read_migrate(), "policy": places_mod.read_policy(),
