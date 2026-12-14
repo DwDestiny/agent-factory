@@ -134,6 +134,7 @@ def comment_at(l):
     return None
 
 
+HEREDOC = re.compile(r"<<(-?)\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)")   # here-doc 的开头：<<TAG、<<-TAG、<<'TAG'（标签本身在引号里也一样认）
 SHIM = re.compile(r'(^|;\s*)command -v timeout\s*>\s*/dev/null\s+2>&1\s*\|\|\s*export PATH="[^"]*/compat:\$PATH"')   # 认的只有这一种固定写法
 
 def shimmed(text, path=None):
@@ -144,10 +145,18 @@ def shimmed(text, path=None):
     if path is not None:
         first = text.split("\n", 1)[0]
         if not (path.suffix == ".sh" or (path.suffix == "" and first.startswith("#!") and re.search(r"\b(ba)?sh\b", first))): return False
+    tag = None   # here-doc 正文（<<TAG 到 TAG 那一行）是要交给别处的文字，不是这份脚本在跑，里面写的不算
     for l in text.split("\n"):
+        if tag is not None:
+            if l.strip() == tag: tag = None
+            continue
         if l.lstrip().startswith("#"): continue
-        at = comment_at(l)
-        if SHIM.search((l if at is None else l[:at]).strip()): return True
+        at = comment_at(l); code = l if at is None else l[:at]
+        hd = HEREDOC.search(code)   # 不先抹字符串：<<'TAG' 的标签本身带引号，抹了就认不出
+        if hd: tag = hd.group(2)
+        # 守卫得在引号外：引号里的（echo "…; command -v timeout …"）是一句话，不是在跑。抹掉纯字符串后 command -v timeout 还在原位才算
+        m = SHIM.search(code.strip())
+        if m and "command -v timeout" in blank(code.strip())[m.start():m.end()]: return True
     return False
 
 CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报这一条规则，而且只报这一条；规则写 None 的是说了没跑的，一条都不报
@@ -295,11 +304,13 @@ def shimtest(d):
                      ("b.sh", ["#!/usr/bin/env bash", shim, hit]),
                      ("v.py", ["#!/usr/bin/env python3", "run([", '    "timeout"', '    , "5", "uname"])']),
                      ("t.sh", ["#!/usr/bin/env bash", guard + "   # macOS 没有 timeout", hit]),
-                     ("u.sh", ["#!/usr/bin/env bash", "export X=0; " + guard, hit])):
+                     ("u.sh", ["#!/usr/bin/env bash", "export X=0; " + guard, hit]),
+                     ("h.sh", ["#!/usr/bin/env bash", "cat > gen.sh <<'EOS'", guard, "EOS", hit]),
+                     ("e.sh", ["#!/usr/bin/env bash", "echo '说明; " + guard + "'", hit])):
         (d / name).write_text("\n".join(ls) + "\n", encoding="utf-8")
-    names = {"s.sh", "c.sh", "p.py", "q.py", "j.js", "m.md", "b.sh", "v.py", "t.sh", "u.sh"}
+    names = {"s.sh", "c.sh", "p.py", "q.py", "j.js", "m.md", "b.sh", "v.py", "t.sh", "u.sh", "h.sh", "e.sh"}
     got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, names))
-    want = [("b.sh", 3, "timeout"), ("c.sh", 2, "timeout"), ("j.js", 2, "timeout"), ("m.md", 4, "timeout"), ("p.py", 3, "timeout"), ("q.py", 3, "timeout"), ("s.sh", 3, "timeout"), ("v.py", 3, "timeout")]
+    want = [("b.sh", 3, "timeout"), ("c.sh", 2, "timeout"), ("e.sh", 3, "timeout"), ("h.sh", 5, "timeout"), ("j.js", 2, "timeout"), ("m.md", 4, "timeout"), ("p.py", 3, "timeout"), ("q.py", 3, "timeout"), ("s.sh", 3, "timeout"), ("v.py", 3, "timeout")]
     if got == want: return 0
     print("补 PATH 兜底认宽了（注释、python、js、markdown 里写的，或者不带 command -v 守卫的，也当成了兜底），或者 shell 代码行里的固定写法反倒不认了：\n要 %s\n得 %s" % (want, got)); return 1
 
