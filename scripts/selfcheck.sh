@@ -1138,6 +1138,20 @@ rm -f "$CF/leases/da__schedproj__holder-devin"
 wait "$wp"; a=$?; kill $holdpid 2>/dev/null || :
 [ "$a" = 0 ] && [ "$tickets" = 1 ] && grep -q '"name": "da"' "$T/cloudsel"; ok "排队票只在一处登记；云端位空出来后同一循环重估并落云端" $?
 
+# 16b. 一处开着会话时：别的工人照常用剩余容量；第二个会话不许（一处一个）。负向核对：改回整台互斥，第一条就红
+python3 - "$H" <<'PYS'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+box={"name":"s1","type":"devin-box","conn":"c"}; agent={"name":"s1","type":"devin-agent","conn":"c"}
+held=[{"kind":"devin-session","group":placing.lease_group(box),"cpu":2,"mem":4}]
+a=placing.slot_conflicts(box,{"kind":"worker","cpu":2,"mem":3},held)
+b=placing.slot_conflicts(agent,{"kind":"devin-session","cpu":2,"mem":3},held)
+c=placing.slot_conflicts(agent,{"kind":"devin-session","cpu":2,"mem":3},[{"kind":"worker","group":placing.lease_group(box),"cpu":2,"mem":3}])
+sys.exit(0 if a=="" and b and c=="" else 1)
+PYS
+ok "开着会话的机器别的工人照常用剩余容量；同一处不开第二个会话；先有工人也能开会话" $?
+
 # 17. 自动落到云端位时 fac run 自己发出、自己等、自己取结果：旧 cloud.sh 只提供 run/wait，主体照样写 rc/cost
 cp "$EN/engb" "$EN/devin"; chmod +x "$EN/devin"; rm -rf "$CF/leases" "$CF/probe"
 cat > "$CF/ext/cloud.sh" <<'E'

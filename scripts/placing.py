@@ -344,9 +344,15 @@ def lease_group(place):
 
 
 def slot_conflicts(place, row, leases):
-    """云端位两种用法的互斥：别家工人整位当机器和派 Devin 互斥；先有 Devin 后构建只用一半，先有构建不派 Devin。"""
+    """一处只开一个派出去的智能体会话（平台限制）。会话开着时别的工人、构建照常按剩余容量用这台机器：
+    2026-12-14 实测两台 8 核 31G 的位各开着一个会话，负载 0.5–2.1、内存用 2G；整台互斥白白空着 6 核 25G。
+    累不累由探到的负载和登记的占用一起算（free_detail 按大者扣），不在这里写死。"""
     if place.get("type") not in ("devin-box", "devin-agent"):
         return ""
+    group = lease_group(place)
+    if row.get("kind") == "devin-session" and any(x.get("group") == group and x.get("kind") == "devin-session" for x in leases):
+        return "这处已经开着一个会话（一处一个）"
+    return ""
     group = lease_group(place)
     rows = [x for x in leases if x.get("group") == group]
     if not rows:
