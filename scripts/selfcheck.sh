@@ -684,7 +684,7 @@ case "$args" in
 esac; exit 0
 GHEND
 chmod +x "$T/cbin/"*
-CIR() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/cbin:$PATH" FAC_FORGE=github CI_Q="$T/ciq" CI_LOG="$T/cilog" CI_PRS="$T/ciprs" CI_GIT="$T/o.git" CI_BODY="$T/cibody" CI_TITLE="$T/cititle" CI_MAINLIST="${CI_MAINLIST:-901 success abc1234}"; : > "$CI_LOG"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上跑一趟，输出在 $T/o，gh 的调用在 $T/cilog
+CIR() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/cbin:$PATH" FAC_FORGE=github CI_Q="$T/ciq" CI_LOG="$T/cilog" CI_PRS="$T/ciprs" CI_GIT="$T/o.git" CI_BODY="$T/cibody" CI_TITLE="$T/cititle" CI_MAINLIST="${CI_MAINLIST:-901 success abc1234}"; : > "$CI_LOG"; : > "$CI_PRS"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上跑一趟，输出在 $T/o，gh 的调用在 $T/cilog
 cq() { printf '%s' "$2" > "$T/ciq/factory-$1"; rm -f "$T/ciq/factory-$1.pos" "$T/ciq/factory-$1.state"; }   # 给分支 factory/<名> 换剧本，从头走
 first() { grep '^pr create\|^run list --branch\|^workflow run' "$T/cilog" | head -1 | cut -d' ' -f1-2; }   # 推上去以后头一件做的是什么：开合并请求、等，还是另触发
 # 1. 一趟 0 步取消：自动重跑一次，过了照常合（主线最近一趟也没跑完、上一趟绿：land 前查主线不算红）
@@ -710,7 +710,7 @@ cok "真红（作业跑了步骤才失败）：不重跑、照旧不合，打出
 printf 'fail0\n' > "$T/ciq/902.state"; printf 'ok\n' > "$T/ciq/901.state"; CI_MAINLIST=$'902 failure def5678\n901 success abc1234' CIR bash "$F" health
 has "$(cat "$T/o")" '主线 CI：绿（success abc1234）' && ! has "$(cat "$T/o")" '【要处理】主线 CI' && ! grep -q '^run view 901 ' "$T/cilog"; b=$?
 printf 'red\n' > "$T/ciq/902.state"; CI_MAINLIST=$'902 failure def5678\n901 success abc1234' CIR bash "$F" health; has "$(cat "$T/o")" '【要处理】主线 CI：failure def5678'; d=$?
-printf 'fail0\n' > "$T/ciq/903.state"; CI_MAINLIST=$'903 failure aaa1111\n902 failure bbb2222' CIR bash "$F" health; has "$(cat "$T/o")" '主线 CI：查不到' && ! has "$(cat "$T/o")" '【要处理】主线 CI'; f=$?
+printf 'fail0\n' > "$T/ciq/903.state"; printf 'fail0\n' > "$T/ciq/902.state"; CI_MAINLIST=$'903 failure aaa1111\n902 failure bbb2222' CIR bash "$F" health; has "$(cat "$T/o")" '主线 CI：查不到' && ! has "$(cat "$T/o")" '【要处理】主线 CI'; f=$?
 [ $b = 0 ] && [ $d = 0 ] && [ $f = 0 ]; cok "主线最近一趟没跑完、上一趟绿：主线算绿；最近一趟真红照报要处理；有结论的一趟都没有就报查不到（${b}${d}${f}）" $?
 # 5. 工作流对 pull_request 有触发：land 先推、开合并请求，只等它那一趟，不另触发（单件、批次都是）；没有 pull_request 触发的、单独跑的 fac ci（不开合并请求）照旧触发
 git worktree add -q --detach "$T/fwt" origin/main; mkdir -p "$T/fwt/.github/workflows"
@@ -721,12 +721,12 @@ mkb r4; n0=$(cnt); cq r4 $'ok\n'; FAC_CI_WORKFLOW=ci.yml CIR bash "$F" land wt-r
 [ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$f1" = 'pr create' ] && ! grep -q '^workflow run' "$T/cilog" && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 1 ] && [ "$(head -1 "$T/cibody")" = 正文 ] && [ "$(cat "$T/ciprs")" = factory/r4 ] && has "$(cat "$T/o")" 'PR #7 MERGED'
 cok "工作流有 pull_request 触发：land 先推、开合并请求，只等它那一趟（按提交号找），不调 gh workflow run" $?
 mkb r6; mkb r7; n0=$(cnt); FAC_CI_WORKFLOW=ci.yml CIR bash "$F" land --batch wt-r6 wt-r7; a=$?; f1="$(first)"
-[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && [ "$f1" = 'pr create' ] && ! grep -q '^workflow run' "$T/cilog" && [ "$(grep -c '^pr create ' "$T/cilog")" = 1 ] && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 1 ] && has "$(cat "$T/o")" 'CI 跑了 1 次' && grep -q '^pr edit 7 --title 合 2 件：标题-r6、标题-r7' "$T/cilog" && [ "$(subs 2)" = "$(printf '标题-r7\n标题-r6')" ]
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && [ "$f1" = 'pr create' ] && ! grep -q '^workflow run' "$T/cilog" && [ "$(grep -c '^pr create ' "$T/cilog")" = 1 ] && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 1 ] && has "$(cat "$T/o")" 'CI 跑了 1 次' && grep -q '^pr edit 7 --title 合 2 件：标题-r6、标题-r7' "$T/cilog" && [ "$(subs 2)" = "$(printf '标题-r6\n标题-r7')" ]
 cok "批次同单件：整批那一趟先开合并请求再等，不另触发；合并请求还是 1 个、CI 1 次，标题正文换成这一批的" $?
 mkb r5; n0=$(cnt); cq r5 $'ok\n'; FAC_CI_WORKFLOW=ci2.yml CIR bash "$F" land wt-r5 标题-r5 "$T/body"; a=$?; f1="$(first)"
-[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$f1" = 'workflow run ci2.yml' ] && grep -qxF 'workflow run ci2.yml --ref factory/r5' "$T/cilog"
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$f1" = 'workflow run' ] && grep -qxF 'workflow run ci2.yml --ref factory/r5' "$T/cilog"
 cok "工作流没有 pull_request 触发：land 照旧手动触发（cifire），等那一趟" $?
-mk c1 c1; CIR bash "$F" ci wt-c1; a=$?; grep -qxF 'workflow run ci.yml --ref factory/c1' "$T/cilog" && ! grep -q '^pr ' "$T/cilog"; b=$?
+mk c1 ci1; FAC_CI_WORKFLOW=ci.yml CIR bash "$F" ci wt-c1; a=$?; grep -qxF 'workflow run ci.yml --ref factory/c1' "$T/cilog" && ! grep -q '^pr ' "$T/cilog"; b=$?
 [ $a = 0 ] && [ $b = 0 ]; cok "单独跑 fac ci 不开合并请求：工作流有 pull_request 触发也照旧手动触发，不然没东西可等" $?
 # 6. 批次整批没跑完：不是哪一件引起的，不查元凶、不剔件，一件不合、工作树留着，说的是没跑完不是没过
 mkb r8; mkb r9; n0=$(cnt); CI_DEFAULT=fail0 CIR bash "$F" land --batch wt-r8 wt-r9; a=$?
