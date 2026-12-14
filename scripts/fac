@@ -490,7 +490,7 @@ PY
   ;;
   *)
     # 插件场所：插件自带 driver 的直接调它，不走 remote.sh
-    [ -n "$place_driver" ] || die "这类场所还没接驱动：$place_type（没有 $CFG/ext/places/$place_type/ 插件，或插件里没有 connect、driver）"
+    [ -n "$place_driver" ] || die "这类场所还没接驱动：${place_type}（没有 $CFG/ext/places/${place_type}/ 插件，或插件里没有 connect、driver）"
     c0="$(cost_lines)"; rm -f "$out/rc"
     run_driver_actions "$place_driver"; rc="$drv_rc"; fac_stage="$drv_stage"
     [ -e "$out/rc" ] || echo "$rc" > "$out/rc"

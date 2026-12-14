@@ -37,6 +37,9 @@ miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_t
 # 自检开头先把外面带进来的 FAC_ 变量全清掉：派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着会误红（负向核对：拿掉那行 unset，这条红）
 sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自检开头把 FAC_ 开头的变量全清掉，外面带来的绕闸变量不让自检误红" $?
 
+# 借用别家平台机器的接法不进公开仓库，只放本机插件：仓库里（不含 _tmp、.git）出现这些词就红。词拆开拼，守卫自己不能带着它们
+dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git -- "${dw}-box|${dw}-agent|cloud""-slots|${dw} ssh|${dw} --cloud|云端""位" "$H" | cut -c1-120)"
+[ -z "$leak" ]; ok "仓库里没有借用别家平台机器的专属接法（类型名、旧登记文件、命令、说法都不出现）$leak" $?
 ! grep -hoE '(src="|\]\()https?://[^")]*' "$H/README.md" "$H/README.en.md" | LC_ALL=C grep -q '[^ -~]' && head -30 "$H/README.md" | grep -q '^npx ' && head -30 "$H/README.en.md" | grep -q '^npx '; ok "README 图片地址没夹中文，安装命令在最前面" $?
 
 # 标准 skill 结构：正文 SKILL.md，脚本进 scripts/，流程进 references/，模板和图片进 assets/
@@ -173,7 +176,7 @@ echo "== 闸门（续）"
 [ "$(bash "$F" next 验收 --not engb | cut -d" " -f1)" = enga ]; ok "next 会避开作者那家" $?
 bash "$F" 没这个 > "$T/o" 2>&1; a=$?; bash "$F" wt > "$T/o2" 2>&1; b=$?; bash "$F" hold 没有 条件 >/dev/null 2>&1; c=$?; bash "$F" run engb j1 "$X" 60 作着 >/dev/null 2>&1; d=$?; [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && [ $d -ne 0 ] && has "$(cat "$T/o2")" '用法：fac wt'; ok "敲错命令、参数、路径、角色都报错" $?
 bash "$F" run 没这家 j1 "$X" 60 > "$T/o" 2>&1; has "$(cat "$T/o")" 没有这家工人; ok "没接的工人说清怎么接" $?
-mkdir -p "$T/keep"; bads=""; for j in ../../keep ../x .x; do bash "$F" run engb "$j" "$X" 60 > "$T/o" 2>&1 && bads+="$j "; has "$(cat "$T/o")" 活名不对 || bads+="$j "; done; for c in "accept ../x enga $X" "go engb ../x $X" "fits local ../x" "plan ../x engb" "ready ../x" "receipt $X ../x" "cloud run ../x"; do bash "$F" $c > "$T/o" 2>&1 && bads+="[$c] "; has "$(cat "$T/o")" 活名不对 || bads+="[$c] "; done
+mkdir -p "$T/keep"; bads=""; for j in ../../keep ../x .x; do bash "$F" run engb "$j" "$X" 60 > "$T/o" 2>&1 && bads+="$j "; has "$(cat "$T/o")" 活名不对 || bads+="$j "; done; for c in "accept ../x enga $X" "go engb ../x $X" "fits local ../x" "plan ../x engb" "ready ../x" "receipt $X ../x"; do bash "$F" $c > "$T/o" 2>&1 && bads+="[$c] "; has "$(cat "$T/o")" 活名不对 || bads+="[$c] "; done
 bash "$F" plan 中文-活_1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" 活名不对 && bads+=正常名被拦; [ -z "$bads" ] && [ -d "$T/keep" ]; ok "活名带 / 或 .. 会报错，不会删到别处 $bads" $?
 # 探远程机的 ssh 不能吃掉 hosts 后面的行（替身没带 -n 就读光标准输入，和真 ssh 一样）
 CF="$HOME/.config/factory"; mkdir -p "$CF/ext" "$T/sbin"; cat > "$T/sbin/ssh" <<'E'
@@ -481,7 +484,7 @@ for f in README.md README.en.md; do echo '<a href="https://github.com/stranger">
 # npx skills add 这类工具会解开软链接、不带 .git
 mkdir -p "$T/cp"; (cd "$H" && tar -ch --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$T/cp"; bash "$T/cp/fac" version | grep -q "^$V" && bash "$T/cp/fac" update | grep -q 'npx skills update'; ok "被别的工具复制安装也能用" $?
 echo "== 场所盘点（假 ssh、假 colab，不连真机器）"
-PB="$T/probebin"; mkdir -p "$PB"; rm -rf "$HOME/.config/factory/probe" "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/cloud-slots" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
+PB="$T/probebin"; mkdir -p "$PB"; rm -rf "$HOME/.config/factory/probe" "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
 cat > "$PB/fake-remote" <<'E'
 #!/usr/bin/env bash
 # 在受控的假远程里执行真探测脚本：PATH 只放核心命令和按环境变量造出来的工具，能藏 /proc 就藏。
@@ -576,6 +579,7 @@ nf=0; last=""
 for a in "$@"; do [ "$a" = "-n" ] && nf=1; last="$a"; done
 tgt="${@:(-2):1}"
 echo "$tgt nf=$nf" >> "$SSH_LOG"
+[ -z "${SSH_ARGS_LOG:-}" ] || printf '%s\n' "$*" >> "$SSH_ARGS_LOG"   # 带了参数日志就记全参数（插件 connect 的 ssh 选项有没有用上，看这里）
 # 驱动自检只要一个持久假远程：base64 命令解开跑，git-upload-pack/receive-pack 这类原样跑；都落在 DRIVER_REMOTE_HOME。
 # git 协议要走 stdin/stdout，不能像探测替身那样先偷吃 stdin。
 if [ -n "${DRIVER_REMOTE_HOME:-}" ]; then
@@ -595,6 +599,8 @@ esac
 [ -z "${SSH_DELAY:-0}" ] || [ "${SSH_DELAY:-0}" = 0 ] || sleep "$SSH_DELAY"
 echo "Welcome banner 几行"; echo "another motd"
 FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
+# SSH_CRUD：照包了一层 pty 的通道，输出带 NUL、\r\n，标记行里还夹一个孤立的 \r；看 places.py 洗不洗
+if [ -n "${SSH_CRUD:-}" ]; then printf '\000banner\r\n'; "$FR" "$last" | sed 's/FACPROBE1 os=/FACPROBE1Xos=/' | tr 'X' '\r'; exit $?; fi
 exec "$FR" "$last"
 E
 cat > "$PB/rsync" <<'E'
@@ -605,6 +611,7 @@ args=[x for x in sys.argv[1:] if not x.startswith('-')]
 if len(args)<2: sys.exit(1)
 srcs,dest=args[:-1],args[-1]
 root=os.environ.get('DRIVER_REMOTE_HOME','')
+if os.environ.get('RSYNC_RSH_LOG'): open(os.environ['RSYNC_RSH_LOG'],'a').write(os.environ.get('RSYNC_RSH','(没设)')+'\n')
 for a_ in sys.argv[1:]:
     if ':' in a_ and not a_.startswith('/'):
         if a_.split(':',1)[0] == os.environ.get('RSYNC_FAIL_HOST',''): sys.exit(1)
@@ -648,96 +655,12 @@ s="${CURL_SLEEP:-0}"
 [ "$s" = 0 ] || sleep "$s"
 case "${PNET:-ok}" in ok) printf 200; exit 0;; *) printf 000; exit 7;; esac
 E
-cat > "$PB/devin" <<'E'
-#!/usr/bin/env bash
-# 替身 devin：devin ssh <会话号> <命令>。照真机：stdin 不是 tty 就退出；输出开头带 NUL。
-echo "${2:-}" >> "$DEVIN_LOG"
-if [ "${1:-}" = --cloud ]; then
-  echo "cloud $*" >> "$DEVIN_LOG"
-  case "${DEVIN_CLOUD_MODE:-ok}" in
-    empty) exit 0;;
-    # 命令中途断：先活 DEVIN_CLOUD_LOST_AFTER 秒（要活过确认窗，start 才写 sent），再往 stderr 写 DEVIN_CLOUD_LOST_TEXT、退出 1。真机那次的样子
-    lost) sleep "${DEVIN_CLOUD_LOST_AFTER:-2}"; printf '%s\n' "${DEVIN_CLOUD_LOST_TEXT:-Error: Devin cloud connection lost while \"session/load\" was in flight (closed by server)}" >&2; exit 1;;
-    # 会话收到了活，cli 自己正常收掉
-    exit0) sleep "${DEVIN_CLOUD_LOST_AFTER:-2}"; exit 0;;
-    # cli 一直挂着不退，等驱动自己的 hold 到点收它
-    hang) sleep 60;;
-    # hold 到点以后（stdin 已经放开）才带着非 0 退出，stderr 写 DEVIN_CLOUD_LOST_TEXT：像真 cli 被 EOF 送走，也像干到一半连接才断
-    late) sleep "$(( ${FAC_CLOUD_CLI_HOLD:-120} + 1 ))"; printf '%s\n' "${DEVIN_CLOUD_LOST_TEXT:-stdin closed}" >&2; exit "${DEVIN_CLOUD_LOST_RC:-2}";;
-    # 确认窗里 stderr 就是连接断了的样子，cli 自己还活着
-    lost-early) printf '%s\n' "${DEVIN_CLOUD_LOST_TEXT:-Error: Devin cloud connection lost}" >&2; sleep 60;;
-  esac
-  # 像真 CLI 一样先从 stdin 等确认窗口；stdin 一开始就 EOF 时安静退出，测得出 fifo 没撑住。
-  python3 -c 'import sys,time; t=time.time(); sys.stdin.read(); sys.exit(0 if time.time()-t>=0.8 else 1)' || exit 0
-  echo received
-  pf=""; prev=""; for a in "$@"; do [ "$prev" = --prompt-file ] && pf="$a"; prev="$a"; done
-  if [ "${DEVIN_CLOUD_FINISH:-}" = 1 ] && [ -n "${FAC_WORKTREE:-}" ]; then
-    # 照真工人：任务书末行的本轮令牌原样写进 [cloud-done] 的提交说明
-    tok="$(sed -n 's/^本轮令牌：\([^，]*\)，.*/\1/p' "$pf" 2>/dev/null)"; echo "token ${tok}" >> "$DEVIN_LOG"
-    git -C "$FAC_WORKTREE" -c user.name=fake -c user.email=fake@example.invalid commit -q --allow-empty -m "[cloud-done] ${FAC_JOB}：完成" -m "本轮令牌：${tok}" -m report-body 2>/dev/null || true
-    git -C "$FAC_WORKTREE" push -q -f origin "HEAD:refs/heads/cloud/$FAC_JOB" 2>/dev/null || true
-  fi
-  exit 0
-fi
-[ "${1:-}" = ssh ] || exit 1
-[ -t 0 ] || exit 4
-case "${2:-}" in devin-????*) : ;; *) exit 2;; esac
-case "${3:-}" in *base64*) : ;; *) exit 3;; esac
-printf '\000'
-FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
-PDOCKER="${PDOCKER:-ok}" PCLI_DEVIN="${PCLI_DEVIN:-yes}" exec "$FR" "$3"
-E
-cat > "$PB/script" <<'E'
-#!/usr/bin/env bash
-# 替身 script，照两种系统的真参数形状：linux 形 script -qc <命令串> /dev/null；mac 形 script -q /dev/null <命令> [参数…]。
-# 两种都开个真 pty 跑命令。形状不对（参数写错系统）就退出 1，跟真 script 一样跑不起来。
-runpty() {
-if [ ! -t 0 ]; then cat >/dev/null 2>&1 || :; fi
-python3 - "$@" <<'PY'
-import os, pty, sys
-argv = sys.argv[1:]
-if argv[:1] == ["-c"]:
-    argv = argv[1:]
-pid, fd = pty.fork()
-if pid == 0:
-    if len(argv) == 1:
-        os.execl("/bin/bash", "bash", "-c", argv[0])
-    os.execlp(argv[0], *argv)
-while True:
-    try:
-        b = os.read(fd, 4096)
-    except OSError:
-        break
-    if not b:
-        break
-    os.write(1, b)
-_, st = os.waitpid(pid, 0)
-sys.exit(os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") else os.WEXITSTATUS(st))
-PY
-}
-# 真 script 会读调用方的 stdin；不是 tty 时替身也先读光，才能测出调用处有没有显式给 /dev/null
-# 退出码也照真机：linux 形不带 -e 一律退出 0，带了 -e 才带回子进程的；macOS 自带的 script 本来就带回（它没有 -e）
-if [ "${1:-}" = "-qc" ] && [ "${3:-}" = "/dev/null" ]; then
-runpty -c "$2"
-exit 0
-fi
-if [ "${1:-}" = "-e" ] && [ "${2:-}" = "-qc" ] && [ "${4:-}" = "/dev/null" ]; then
-runpty -c "$3"
-exit $?
-fi
-if [ "${1:-}" = "-q" ] && [ "${2:-}" = "/dev/null" ] && [ -n "${3:-}" ]; then
-shift 2
-runpty "$@"
-exit $?
-fi
-exit 1
-E
 cat > "$PB/claude" <<'E'
 #!/usr/bin/env bash
 exit 0
 E
-chmod +x "$PB/colab" "$PB/curl" "$PB/devin" "$PB/script" "$PB/claude" "$PB/ssh" "$PB/fake-remote" "$PB/rsync"
-export SSH_LOG="$T/sshlog" DEVIN_LOG="$T/devinlog" CURL_LOG="$T/curllog"; : > "$SSH_LOG"; : > "$DEVIN_LOG"; : > "$CURL_LOG"
+chmod +x "$PB/colab" "$PB/curl" "$PB/claude" "$PB/ssh" "$PB/fake-remote" "$PB/rsync"
+export SSH_LOG="$T/sshlog" SSH_ARGS_LOG="$T/sshargs" CURL_LOG="$T/curllog"; : > "$SSH_LOG"; : > "$SSH_ARGS_LOG"; : > "$CURL_LOG"
 PL() { PATH="$PB:$PATH" python3 "$H/scripts/places.py" "$@"; }
 mkprobe() { printf '%s\n' "$1" > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"; }
 
@@ -844,9 +767,9 @@ PLOAD1=3.9 PYIELD=no PL --fresh --now > "$T/o2" 2>&1; grep '^pload' "$T/o2" | gr
 PLOAD1=0.5 PYIELD=yes PL --fresh --now > "$T/o3" 2>&1; grep '^pload' "$T/o3" | grep -q '重活' && c=1 || c=0
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; ok "重活探测空闲核和让路信号" $?
 
-# 7. 旧 hosts、cloud-slots 被认出
-rm -f "$HOME/.config/factory/places"; printf 'oldh1\n' > "$HOME/.config/factory/hosts"; printf 'slot1\n' > "$HOME/.config/factory/cloud-slots"; rm -rf "$HOME/.config/factory/probe"
-PL --now > "$T/o" 2>&1; grep -q '^oldh1' "$T/o" && grep -q '^slot1' "$T/o" && grep '^oldh1' "$T/o" | grep -q host && grep '^slot1' "$T/o" | grep -q devin-box; ok "旧 hosts、cloud-slots 被认出" $?
+# 7. 旧 hosts 被认出（负向核对：不再读旧文件，这一行就没了，红）
+rm -f "$HOME/.config/factory/places"; printf 'oldh1\n' > "$HOME/.config/factory/hosts"; rm -rf "$HOME/.config/factory/probe"
+PL --now > "$T/o" 2>&1; grep -q '^oldh1' "$T/o" && grep '^oldh1' "$T/o" | grep -q host; ok "旧 hosts 被认出" $?
 
 # 8. --grant 写入后不再列为未授权；批处理额度列得出
 mkprobe 'pg1 host fg'
@@ -863,49 +786,51 @@ PL --grant 'codex host auto' >/dev/null 2>&1; b=$?
 PL --grant bogus=yes >"$T/granterr" 2>&1; c=$?
 ! grep -q 'codex host auto' "$HOME/.config/factory/migrate" && ! grep -q '^bogus=' "$HOME/.config/factory/policy" && [ "$a" = 0 ] && [ "$b" -ne 0 ] && [ "$c" -ne 0 ] && grep -q 'yes/no' "$T/granterr" && grep -q '自动/先问/不许' "$T/granterr"; ok "--grant 校验工人决定和 policy 键值，报错说清认哪些值" $?
 
-# 9a. devin-box 走 script+devin ssh：输出带 NUL 和 \\r 也解析对（负向核对：不洗 pty 输出或不走 devin ssh 就红）
-printf 'dv1 devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
-PL --now > "$T/o" 2>&1; grep '^dv1' "$T/o" | grep -q '构建:docker'; ok "devin-box 经 script+devin ssh 探到，NUL 和 \\r 洗掉" $?
+# 9a. 仓库不认识的类型没有插件：登记得下，当这处不可用，resources 写明缺什么（负向核对：不认识的类型悄悄丢掉，这一行就没了，红）
+XF="$HOME/.config/factory/ext/places"; rm -rf "$XF"
+printf 'fb1 fakebox sess-1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
+PL --now > "$T/o" 2>&1; grep '^fb1' "$T/o" | grep -q '没有 fakebox 插件'; ok "不认识的场所类型没有插件：当这处不可用，写“没有 <类型> 插件”" $?
 
-# 9a1. docker 用 docker info 探：只有 --version 能跑不算（负向核对：改回 --version，version-only 这台会假绿）
-mkprobe 'pdock host fh'
-PDOCKER=ok PL --now > "$T/o" 2>&1; grep '^pdock' "$T/o" | grep -q '构建:docker '; a=$?
-PDOCKER=version-only PL --fresh --now > "$T/o" 2>&1; grep '^pdock' "$T/o" | grep -q '构建:docker ' && b=1 || b=0
-[ "$a" = 0 ] && [ "$b" = 0 ]; ok "docker info 通了才算有 Docker" $?
-
-# 9a1b. 云端位缓存键带会话号：同名位换会话不接着用旧缓存；写缓存先临时文件再换名
-printf 'dvkey devin-box devin-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
-PL --now >/dev/null 2>&1
-printf 'dvkey devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$HOME/.config/factory/places"
-PL --fresh --now >/dev/null 2>&1
-ls "$HOME/.config/factory/probe/dvkey__devin-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" >/dev/null 2>&1 && ls "$HOME/.config/factory/probe/dvkey__devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" >/dev/null 2>&1; a=$?
+# 9a1b. 假插件 fakebox 带 connect：探测走 connect 吐的 ssh 选项和主机名；通道吐的 NUL、孤立的 \r 也解析对；缓存键带类型和连接方式，先写临时文件再换名
+#      （负向核对：探测不经 connect，或 ssh 输出按文本读、把孤立的 \r 当换行，前半红；缓存键不带类型或连接方式，后半红）
+mkdir -p "$XF/fakebox"
+printf 'order.build=2\norder.worker=3\norder.light=3\npolicy=fake-as-machine\nrepo=fake-as-machine\ngroup=fakeg\nshare=half\n' > "$XF/fakebox/meta"
+cat > "$XF/fakebox/connect" <<'E'
+#!/usr/bin/env bash
+# 假 connect，照真的样子：通道自己先吐一行噪声，再打一行 ssh 选项、一行主机名，行尾带 \r
+echo "$1" >> "$CONNECT_LOG"; printf 'tunnel noise\r\n'; printf -- "-o ControlPath=${CONNECT_SOCK}/fake-$1 -o ControlMaster=no\r\nfakehost\r\n"
+E
+chmod +x "$XF/fakebox/connect"
+export CONNECT_SOCK="$T" CONNECT_LOG="$T/connectlog" SSH_ARGS_LOG="$T/sshargs"
+mkprobe 'fbk fakebox sess-aaa'; : > "$CONNECT_LOG"
+PDOCKER=ok SSH_CRUD=1 PL --now > "$T/o" 2>&1
+grep '^fbk' "$T/o" | grep -q '构建:docker' && grep -q -- "-o ControlPath=$T/fake-sess-aaa -o ControlMaster=no fakehost" "$SSH_ARGS_LOG" && grep -qx 'sess-aaa' "$CONNECT_LOG"; a=$?
+printf 'fbk fakebox sess-bbb\n' > "$HOME/.config/factory/places"; PDOCKER=ok SSH_CRUD=1 PL --fresh --now >/dev/null 2>&1
+ls "$HOME/.config/factory/probe/fbk__fakebox__sess-aaa" >/dev/null 2>&1 && ls "$HOME/.config/factory/probe/fbk__fakebox__sess-bbb" >/dev/null 2>&1; b=$?
 python3 - "$H" <<'PY'
 import os,sys
 sys.path.insert(0,sys.argv[1]+"/scripts")
 src=open(os.path.join(sys.path[0],"places.py"),encoding="utf-8").read()
 sys.exit(0 if "os.replace(tmp, path)" in src and ".tmp-" in src else 1)
 PY
-b=$?
-[ "$a" = 0 ] && [ "$b" = 0 ]; ok "云端位缓存键带会话号，缓存先写临时文件再换名" $?
+c=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; ok "场所插件带 connect：探测走它备的通道和 ssh 选项，NUL、\\r 洗掉；插件类型的缓存键带类型和连接方式，缓存先写临时文件再换名" $?
 
-# 9a1c. devin-agent 是逻辑位，不按 ssh 名探（负向核对：走 ssh 会调替身或判连不上，红）
-printf 'da1 devin-agent no-ssh-needed\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; before=$(wc -l < "$SSH_LOG" 2>/dev/null || echo 0)
-PL --now > "$T/o" 2>&1
-! tail -n +$((before+1)) "$SSH_LOG" 2>/dev/null | grep -q 'no-ssh-needed' && ! grep '^da1' "$T/o" | grep -q '连不上'; ok "devin-agent 不按 ssh 名探" $?
+# 9a1c. 插件带 status：fac health 那条路原样列出它打的几行；插件 meta 声明的 policy 键列进还没记录的授权，--grant 写得进去，值不对不写
+#      （负向核对：仓库不认插件声明的键，列不出来、也写不进去，后半红）
+printf '#!/usr/bin/env bash\necho "位 $1 空闲"\n' > "$XF/fakebox/status"; chmod +x "$XF/fakebox/status"
+PL --status > "$T/st" 2>&1; [ "$(cat "$T/st")" = '位 sess-bbb 空闲' ]; a=$?
+PL > "$T/o" 2>&1; grep -q '^  fake-as-machine=no' "$T/o" && PL --grant fake-as-machine=yes >/dev/null 2>&1 && grep -qx 'fake-as-machine=yes' "$HOME/.config/factory/policy"; b=$?
+PL --grant fake-as-machine=maybe >/dev/null 2>&1; c=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" -ne 0 ]; ok "场所插件的 status 原样列出；它声明的 policy 键能问、能 --grant，值不对不写" $?
 
-# 9a2. devin-box 探不到也进冷却：坏会话第二次不再调 devin（负向核对：parse 出 None 只靠兜底接住、不写缓存就红）
-printf 'dvx devin-box bad-session\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$DEVIN_LOG"
-PL --now > "$T/o" 2>&1; n1=$(wc -l < "$DEVIN_LOG")
-PL --now > "$T/o2" 2>&1; n2=$(wc -l < "$DEVIN_LOG")
-grep '^dvx' "$T/o2" | grep -q 冷却 && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ]; ok "devin-box 探不到也写缓存进冷却" $?
-
-# 9a3. script 不偷吃调用方 stdin：while read 里连调两次都在（负向核对：rsh_devin_box 不给 stdin=DEVNULL，替身 script 吃光管道，只剩 1 次，红）
-: > "$T/loopcount"
-printf 'a\nb\n' | while read x; do
-  PATH="$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; places.rsh_devin_box("devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", places.PROBE_SH)' >/dev/null 2>&1
-  echo x >> "$T/loopcount"
-done
-[ "$(wc -l < "$T/loopcount" | tr -d " ")" = 2 ]; ok "script 不偷吃调用方 stdin" $?
+# 9a2. 插件探不到也进冷却：第二次不再调 connect（负向核对：探不到不写缓存，每次都重连，红）
+mkprobe 'fbx fakebox bad-sess'; printf '#!/usr/bin/env bash\necho "连不上" >&2; exit 9\n' > "$XF/fakebox/connect"
+PL --now > "$T/o" 2>&1; grep '^fbx' "$T/o" | grep -q '连不上'; a=$?
+printf '#!/usr/bin/env bash\necho "$1" >> "$CONNECT_LOG"; printf -- "-o ControlPath=${CONNECT_SOCK}/fake-$1 -o ControlMaster=no\\nfakehost\\n"\n' > "$XF/fakebox/connect"
+: > "$CONNECT_LOG"; PL --now > "$T/o2" 2>&1; PL --now > "$T/o3" 2>&1; grep '^fbx' "$T/o3" | grep -q 冷却 && [ "$(wc -l < "$CONNECT_LOG" | tr -d ' ')" = 0 ]; b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "场所插件探不到也进冷却：第二次不再调 connect" $?
+rm -rf "$HOME/.config/factory/probe"
 
 # 9b. 本机有 claude 不报要核对，非本机才报（替身 claude 在 PATH 上，本机 cli 探测拿得到）
 mkprobe 'pc1 host fh'
@@ -1050,37 +975,102 @@ sys.exit(0 if len(left)==1 else 1)
 PY
 ok "PATH 里没有 flock，python3 fcntl 兜底也只剩 1 件登记" $?
 
-# 16. 排队只有一个主人：开始云端位满， ticket 只排一处；位空出来后同一循环重估并落到云端（负向核对：go/run 两处各等就回不到云端，红）
-printf 'da devin-agent slot1\n' > "$CF/places"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"; : > "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
-mkdir -p _tmp/factory/cloudq; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/cloudq/brief.md
-sleep 20 & holdpid=$!
-python3 - "$H" "$holdpid" <<'PY'
-import os,sys,time
+# 16. 假插件两种用法登记成同一处 fb：fakesess 自带 driver（派会话那类用法，exclusive），fakebox 带 connect（整处当机器，half），meta 里同一个 group
+mkdir -p "$XF/fakesess"
+smeta() { printf 'order.build=6\norder.worker=0\norder.light=4\npolicy=code-to-fake-cloud\nrepo=code-to-fake-cloud\ngroup=fakeg\nshare=exclusive\n' > "$XF/fakesess/meta"; }
+fmeta() { printf 'order.build=%s\norder.worker=%s\norder.light=%s\npolicy=fake-as-machine\nrepo=fake-as-machine\ngroup=fakeg\nshare=half\n' "$1" "$2" "$3" > "$XF/fakebox/meta"; }
+smeta; fmeta 2 3 3
+cat > "$XF/fakesess/driver" <<'E'
+#!/usr/bin/env bash
+# 假 driver，照七个动作的契约：probe 吐一行探测事实（这家装了 devin）；其余动作记下名字，第二次 poll 报做完，pull 写一份报告
+echo "$1 conn=${FAC_PLACE_CONN:-} connect=${FAC_PLACE_CONNECT:-未带}" >> "${FAKE_DRV_LOG:-/dev/null}"
+case "${1:-}" in
+  probe) echo "FACPROBE1 type=fakesess os=linux arch=x86_64 cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok cli.devin=yes" ;;
+  poll) n=$(cat "${FAC_OUT:?}/fake-n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAC_OUT/fake-n"; [ "$n" -ge 2 ] && echo "done rc=0" || echo running ;;
+  pull) printf 'fakesess 报告\n' > "${FAC_OUT:?}/stdout.txt" ;;
+esac; exit 0
+E
+chmod +x "$XF/fakesess/driver"
+# 本机占满，逼活去远程或插件场所；用完放掉
+busy_local() { python3 - "$H" "$$" <<'PYB'
+import sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing
 pid=int(sys.argv[2])
-row={"kind":"devin-session","cpu":4,"mem":16,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"holder","engine":"devin","role":"作者","project":"schedproj","place":"da","place_type":"devin-agent","conn":"slot1","group":"slot1"}
+row={"kind":"worker","cpu":99,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"busy","engine":"zcode","role":"作者","project":"schedproj","place":"本机","place_type":"local","conn":"","group":""}
 with placing.lease_lock(): placing.write_lease(row)
-PY
-env -u FAC_NO_QUEUE PATH="$PB:$PATH" FAC_QUEUE_POLL=0.2 FAC_QUEUE_MAX=5 python3 "$H/scripts/placing.py" wait --root "$SP" --job cloudq --engine devin --role 审查 --brief "$SP/_tmp/factory/cloudq/brief.md" --owner-pid $$ --only da > "$T/cloudsel" 2>"$T/clouderr" & wp=$!
-sleep 1; tickets=$(find "$CF/leases/queue" -type f 2>/dev/null | wc -l | tr -d ' ')
-rm -f "$CF/leases/da__schedproj__holder-devin"
-wait "$wp"; a=$?; kill $holdpid 2>/dev/null || :
-[ "$a" = 0 ] && [ "$tickets" = 1 ] && grep -q '"name": "da"' "$T/cloudsel"; ok "排队票只在一处登记；云端位空出来后同一循环重估并落云端" $?
+PYB
+}
+free_local() { python3 - "$H" <<'PYF'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease("本机","schedproj","busy","zcode")
+if r: placing.release_lease(r["file"],r.get("pid"))
+PYF
+}
+printf 'rh host fh\nfb fakebox sess-1\nfb fakesess sess-1\nnp nothere x\n' > "$CF/places"; rm -f "$CF/hosts"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-fake-cloud=yes\nfake-as-machine=yes\n' > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases"; free_local; busy_local
+mkdir -p _tmp/factory/pj _tmp/factory/pl; printf '# 任务\n资源：cpu=2 mem=3。\n' > _tmp/factory/pj/brief.md; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/pl/brief.md
+PP() { PCLI_ZCODE=yes PCLI_DEVIN=yes PDOCKER=ok PATH="$PB:$PATH" bash "$F" plan "$1" "$2" "$3" > "$4" 2>&1; }
+decide() { sed -n 's/^决定：//p' "$1"; }
 
-# 17. 自动落到云端位时 fac run 自己发出、自己等、自己取结果：旧 cloud.sh 只提供 run/wait，主体照样写 rc/cost
-cp "$EN/engb" "$EN/devin"; chmod +x "$EN/devin"; rm -rf "$CF/leases" "$CF/probe"
-cat > "$CF/ext/cloud.sh" <<'E'
-case "${1:-}" in
-run) echo run >> "$FAC_CLOUD_LOG";;
-wait) echo wait >> "$FAC_CLOUD_LOG"; printf '云端报告\n' > "$FAC_OUT/stdout.txt";;
-esac
-E
-mkdir -p _tmp/factory/cloudrun; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/cloudrun/brief.md
-c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
-: > "$T/cloudlog"; FAC_CLOUD_LOG="$T/cloudlog" PATH="$PB:$PATH" FAC_HOST=da bash "$F" run devin cloudrun "$SP" 60 审查 > "$T/o" 2>&1; a=$?
-c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
-[ "$a" = 0 ] && [ "$(cat _tmp/factory/cloudrun/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"cloud:da"' && [ "$(tr '\n' ' ' < "$T/cloudlog")" = 'run wait ' ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; ok "落到云端位时 fac run 阻塞到 wait 取回，主体写 rc/cost 并释放租约" $?
+# 16a. 插件 meta 的名次生效：order.worker=3 时作者活先去 host，改成 0 就先去 fakebox；轻活看 order.light；自带 driver 的场所只接它 probe 里报了装的那家工人
+#      （负向核对：名次不读 meta、写死在仓库里，改了名次决定不变，红）
+PP pj zcode 作者 "$T/o1"; fmeta 2 0 0; PP pj zcode 作者 "$T/o2"; PP pl zcode 审查 "$T/o3"
+fmeta 2 3 9; PP pl zcode 审查 "$T/o4"; PP pj zcode 作者 "$T/o5"; PP pj devin 作者 "$T/o6"
+[ "$(decide "$T/o1")" = host:rh ] && [ "$(decide "$T/o2")" = fakebox:fb ] && [ "$(decide "$T/o3")" = fakebox:fb ] && [ "$(decide "$T/o4")" = host:rh ] && [ "$(decide "$T/o6")" = fakesess:fb ] && grep '^fakesess fb' "$T/o5" | grep -q '差 工人:zcode' && ! grep '^fakesess fb' "$T/o6" | grep -q '差 工人'
+r=$?; [ $r = 0 ] || { for f in o1 o2 o3 o4 o5 o6; do echo "  [$f] $(sed -n 's/^决定：/决定=/p' "$T/$f") $(grep -E '^(fakebox|fakesess) ' "$T/$f" | cut -c1-110 | tr '\n' '|')"; done; }; ok "插件 meta 的名次生效：作者活、轻活各按 order.worker、order.light 排；自带 driver 的场所只接它 probe 里报了装的那家工人" $r
+
+# 16b. 插件 meta 的 policy、repo 键没写 yes：硬过滤，plan 里说出要哪个键；没插件的类型在 plan 里列出来、当不可用
+#      （负向核对：不认插件声明的键，没授权也派得进去，红）
+printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases"; free_local; busy_local
+PP pj zcode 作者 "$T/o7"; PP pj devin 作者 "$T/o8"
+printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-fake-cloud=yes\nfake-as-machine=yes\n' > "$CF/policy"; rm -rf "$CF/probe"; PP pj devin 作者 "$T/o9"
+[ "$(decide "$T/o7")" = host:rh ] && grep '^fakebox fb' "$T/o7" | grep -q '没授权用 fakebox（要 fake-as-machine=yes）' && grep '^fakebox fb' "$T/o7" | grep -q '仓库上不去（要 fake-as-machine=yes）' && grep -q '^决定：排队' "$T/o8" && grep '^fakesess fb' "$T/o8" | grep -q '没授权 devin 自动迁移到这个场所' && grep '^fakesess fb' "$T/o8" | grep -q '要 code-to-fake-cloud=yes' && grep -q '^nothere np：没有 nothere 插件' "$T/o7" && [ "$(decide "$T/o9")" = fakesess:fb ]
+r=$?; [ $r = 0 ] || { for f in o7 o8 o9; do echo "  [$f] $(sed -n 's/^决定：/决定=/p' "$T/$f") $(grep -E '^(fakebox|fakesess|nothere) ' "$T/$f" | cut -c1-110 | tr '\n' '|')"; done; }; ok "插件的 policy、repo 键没写 yes 就硬过滤，plan 里说出要哪个键；没插件的类型列出来当不可用；授权写全了才派得进去" $r
+free_local
+
+# 16c. 同一处的几种用法共用一份占用：exclusive 的用法有占用就不放；half 的用法在别的用法占着时工人活不许、构建活只给一半容量
+#      （负向核对：不读 meta 的 group、share，都放得进去，前半红；meta 去掉 group 以后还挡着，后半红）
+printf 'fb fakebox sess-1\nfb fakesess sess-1\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"
+PCLI_ZCODE=yes PATH="$PB:$PATH" python3 - "$H" "$SP" "$$" <<'PYG'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing, places
+pid=int(sys.argv[2]); root=sys.argv[3]
+os.makedirs(os.path.join(root,"_tmp/factory/gp"),exist_ok=True)
+def brief(name,cpu,mem):
+    p=os.path.join(root,"_tmp/factory/gp/brief-%s.md"%name); open(p,"w").write("# 任务\n资源：cpu=%s mem=%s。\n"%(cpu,mem)); return p
+def lease(typ,eng):
+    row={"kind":"worker","cpu":1,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"hold","engine":eng,"role":"作者","project":"schedproj","place":"fb","place_type":typ,"conn":"sess-1","group":"fakeg/fb"}
+    with placing.lease_lock(): return placing.write_lease(row)
+def why(job,eng,kind,b):
+    r=placing.place(root,job,eng,"作者",b,register=False,kind=kind,engine_present=True,only="fb")
+    return {e["type"]:"；".join(e["reasons"]) for e in r["evaluations"]}
+bad=""
+def need(ok_,msg):
+    global bad
+    if not ok_: bad+=msg+"；"
+w=brief("w","2","3"); b2=brief("b2","2","3"); b3=brief("b3","3","3")
+p=lease("fakesess","devin")
+r=why("q1","zcode","worker",w); need("不能整处当机器" in r.get("fakebox","") and "不能和别的用法同时用" in r.get("fakesess",""),"会话占着时")
+r=why("q2","zcode","build",b2); need(r.get("fakebox")=="" ,"会话占着时一半以内的构建活该放")
+r=why("q3","zcode","build",b3); need("只用一半" in r.get("fakebox",""),"会话占着时超过一半的构建活不该放")
+placing.release_lease(p,pid)
+p=lease("fakebox","zcode")
+r=why("q4","devin","worker",w); need("不能和别的用法同时用" in r.get("fakesess",""),"整处当着机器时不该再派会话")
+r=why("q5","zcode","build",b2); need("整台当着机器" in r.get("fakebox",""),"整处当着机器时不该接构建活")
+r=why("q6","zcode","worker",w); need(r.get("fakebox")=="" ,"同一种用法再来一个工人活该放")
+placing.release_lease(p,pid)
+for t in ("fakebox","fakesess"):
+    m=os.path.join(places.CFG,"ext/places",t,"meta"); open(m,"w").write("".join(l for l in open(m) if not l.startswith("group=")))
+p=lease("fakesess","devin")
+r=why("q7","zcode","worker",w); need(r.get("fakebox")=="" ,"meta 没有 group 时不该挡")
+placing.release_lease(p,pid)
+sys.exit(1 if bad else 0)
+PYG
+smeta; fmeta 2 3 3; ok "同一处的几种用法共用一份占用：exclusive 有占用就不放；half 的在别的用法占着时工人活不许、构建活只给一半" $?
+rm -rf "$CF/probe" "$CF/leases"
 
 # 18a. 仓库里的真 remote.sh 跑完整七个动作（只替 ssh/rsync）：相对 _tmp 工作树不重复前缀，note.sh 真到远程，输出/记账由主体收口
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
@@ -1107,30 +1097,43 @@ os.unlink(name)
 PYUNIT
 ok "需要行只认行首，正文转述不误当工具要求" $?
 
-# 18c. 仓库里的真 cloud.sh 跑完整派发：fac run 传会话号也能换回位号，wait 用同一场所；假 devin 真建 cloud 分支
-printf 'da devin-agent devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/places"; printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
-printf 'devin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"; rm -f "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
-cp "$EN/engb" "$EN/devin" 2>/dev/null || :; chmod +x "$EN/devin" 2>/dev/null || :
-mkdir -p _tmp/factory/dc1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dc1/brief.md
-: > "$T/devinlog"; c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
-DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_FINISH=1 PATH="$PB:$PATH" FAC_CLOUD_CONFIRM=1 FAC_CLOUD_CLI_HOLD=2 FAC_DRIVER_POLL=0.1 FAC_HOST=da bash "$F" run devin dc1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+# 16d. 只带 connect 的插件场所由仓库的 remote.sh 驱动：connect 打的 ssh 选项，remote.sh 的 ssh、rsync（RSYNC_RSH）、git（GIT_SSH_COMMAND）都用上了
+#      （假 ssh、假 rsync 记参数；负向核对：remote.sh 不理 connect，哪一处都看不到那串选项，红）
+printf 'rh host fh\nfb fakebox sess-1\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; printf 'fake-as-machine=yes\n' > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+git worktree add -q _tmp/wt-pl -b plw 2>/dev/null || git worktree add -q _tmp/wt-pl
+mkdir -p _tmp/factory/pd; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/pd/brief.md
+: > "$SSH_ARGS_LOG"; : > "$T/rsyncrsh"; export RSYNC_RSH_LOG="$T/rsyncrsh"
+c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fb bash "$F" run zcode pd _tmp/wt-pl 60 审查 > "$T/o" 2>&1; a=$?
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
-tk="$(sed -n 's/^token //p' "$T/devinlog" | tail -1)"   # 替身从任务书末行读到的本轮令牌：取回的报告里得原样带着
-[ "$a" = 0 ] && grep -q '^\[cloud-done\]' _tmp/factory/dc1/out-devin/stdout.txt && [ -n "$tk" ] && grep -q "本轮令牌：${tk}" _tmp/factory/dc1/out-devin/stdout.txt && [ "$(cat _tmp/factory/dc1/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"cloud:da"' && grep -q -- '-r devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' "$T/devinlog"; ok "真 cloud.sh 跑通：会话号换回位号，run/wait 同场所，任务书末行的本轮令牌跟着 [cloud-done] 取回，主体写 rc/cost" $?
+OPT="-o ControlPath=$T/fake-sess-1 -o ControlMaster=no"
+[ "$a" = 0 ] && grep -q 报告 _tmp/factory/pd/out-zcode/stdout.txt && [ "$(cat _tmp/factory/pd/out-zcode/rc 2>/dev/null)" = 0 ]; s1=$?
+[ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fakebox:fb"' && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; s2=$?
+[ -s "$SSH_ARGS_LOG" ] && ! grep -vF -- "$OPT" "$SSH_ARGS_LOG" | grep -q . && ! grep -v ' fakehost ' "$SSH_ARGS_LOG" | grep -q . && grep -F -- "$OPT" "$SSH_ARGS_LOG" | grep -q 'git-receive-pack' && grep -F -- "$OPT" "$SSH_ARGS_LOG" | grep -q 'git-upload-pack' && grep -F -- "$OPT" "$SSH_ARGS_LOG" | grep -q 'base64'; s3=$?   # 每次调 ssh 都带这串选项、都连它给的主机名；git 推和取、驱动的 rsh 都在其中（git 自己还会加 -o SendEnv）
+[ -s "$T/rsyncrsh" ] && ! grep -vF -- "$OPT" "$T/rsyncrsh" | grep -q . && ! grep -- ' -n ' "$T/rsyncrsh"; s4=$?
+b=$([ "${s1}${s2}${s3}${s4}" = 0000 ]; echo $?)
+[ "$a" = 0 ] && [ "$b" = 0 ]; rc16d=$?; [ $rc16d = 0 ] || { echo "--16d fac=$a 跑完=$s1 记账=$s2 ssh=$s3 rsync=$s4"; head -12 "$T/o"; tail -1 _tmp/factory/cost.jsonl | cut -c1-160; ls "$CF/leases"; echo "ssh 参数共 $(wc -l < "$SSH_ARGS_LOG" | tr -d ' ') 行，不带 connect 选项的："; grep -vnF -- "$OPT" "$SSH_ARGS_LOG" | cut -c1-200; echo "rsync："; head -3 "$T/rsyncrsh"; }
+ok "只带 connect 的插件场所走仓库的 remote.sh：ssh、rsync、git 都用 connect 打的 ssh 选项；主体写 rc/cost（host 记 <类型>:<名>）并释放租约" $rc16d
 
-# 18d. devin --cloud 立刻空返回就是没发出去：start 失败，不写 sent（负向核对：删掉空返回检查就红）
-rm -rf _tmp/factory/dc1/out-devin/cloud-driver; DEVIN_CLOUD_MODE=empty PATH="$PB:$PATH" FAC_CLOUD_CONFIRM=1 FAC_CLOUD_CLI_HOLD=2   FAC_JOB=dc1 FAC_WORKTREE="$SP" FAC_BRIEF="$SP/_tmp/factory/dc1/brief.md" FAC_OUT="$SP/_tmp/factory/dc1/out-devin" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_PLACE_CONN=devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb   bash "$H/scripts/drivers/cloud.sh" start > "$T/o" 2>&1; a=$?
-[ "$a" != 0 ] && grep -q '没发出去' "$T/o" && [ ! -e "_tmp/factory/dc1/out-devin/cloud-driver/sent" ]; ok "devin --cloud 立刻空返回按没发出去算，不误报已派" $?
-rm -f "$CF/cloud-slots"
+# 16e. 插件自带 driver：fac run 直接调它的七个动作，不走 remote.sh（一次 ssh、rsync 都不发）；主体照样写 rc/cost
+#      （负向核对：有 driver 还走 remote.sh，ssh 参数日志会多出几行，红）
+printf 'rh host fh\nfb fakesess sess-1\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-fake-cloud=yes\nfake-as-machine=yes\n' > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/pe; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/pe/brief.md
+: > "$SSH_ARGS_LOG"; : > "$T/rsyncrsh"; : > "$T/drvlog"; export FAKE_DRV_LOG="$T/drvlog"
+c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
+PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fb bash "$F" run devin pe _tmp/wt-pl 60 审查 > "$T/o" 2>&1; a=$?
+c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
+[ "$a" = 0 ] && grep -q fakesess _tmp/factory/pe/out-devin/stdout.txt && [ "$(cat _tmp/factory/pe/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fakesess:fb"' && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q . && [ "$(grep -v '^probe ' "$T/drvlog" | sed 's/ conn=.*//' | tr '\n' ' ')" = 'push prepare start poll poll pull destroy ' ] && ! grep -q . "$SSH_ARGS_LOG" && ! grep -q . "$T/rsyncrsh"; b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; rc16e=$?; [ $rc16e = 0 ] || { echo "--16e fac=$a"; head -20 "$T/o"; cat "$T/drvlog"; }
+ok "插件自带 driver：fac run 直接调它的七个动作，不走 remote.sh；主体写 rc/cost（host 记 <类型>:<名>）并释放租约" $rc16e
+rm -rf "$CF/ext/places/fakesess"; printf 'rh host fh\n' > "$CF/places"
 
-# 18. 真机第三轮场景：cloud-slots 真格式（<位号> devin-<32位hex>）、远程有 zcode/devin 没 node、项目有 package.json。
-#     devin 作者活派到云端位（派 Devin 用法），zcode 审查活派到远程；本机被登记占满，plan 写出容量/在用/预留各项。
-#     （负向核对：影子行不加，devin 活报“差 工人:devin”派不进云端位；明细不写，grep 容量/登记预留 红）
+# 18. 真机第三轮场景：远程有 zcode 没 node、项目有 package.json；本机被登记占满，审查活照样上没 node 的远程，plan 写出容量/在用/预留各项。
+#     （负向核对：猜的工具升回硬过滤，前半红；明细不写，grep 容量/登记预留 红）
 echo '{"name":"x"}' > package.json
 printf 'rhost host fh\n' > "$CF/places"; rm -f "$CF/hosts"
-printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
-printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\ndevin-box-as-machine=yes\n' > "$CF/policy"
-printf 'rc=0\n' > "$CF/ext/remote.sh"; : > "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"
+printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 python3 - "$H" "$$" <<'PY'
 import sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts")
@@ -1140,25 +1143,18 @@ row={"kind":"worker","cpu":99,"mem":1,"pid":pid,"proc_start":placing.process_sta
 with placing.lease_lock(): placing.write_lease(row)
 PY
 mkdir -p _tmp/factory/sq2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq2/brief.md
-PNODE=no PCLI_ZCODE=yes PCLI_DEVIN=yes PATH="$PB:$PATH" bash "$F" plan sq2 zcode 审查 > "$T/o" 2>&1
+PNODE=no PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan sq2 zcode 审查 > "$T/o" 2>&1
 grep -q '^决定：host:rhost' "$T/o" && ! grep '^远程 rhost' "$T/o" | grep -q '差 构建' && ! grep '^远程 rhost' "$T/o" | grep -q '差 工人'; a=$?
 grep '^本机' "$T/o" | grep -q '容量' && grep '^本机' "$T/o" | grep -q '登记预留' && grep '^本机' "$T/o" | grep -q '此刻在用'; b=$?
-mkdir -p _tmp/factory/sq3; printf '# 任务\n资源：cpu=2 mem=3。\n' > _tmp/factory/sq3/brief.md
-PNODE=no PCLI_ZCODE=yes PCLI_DEVIN=yes PATH="$PB:$PATH" bash "$F" plan sq3 devin 作者 > "$T/o2" 2>&1
-grep -q '^决定：cloud:1' "$T/o2" && ! grep '^云端位 1（派 Devin）' "$T/o2" | grep -q '差 工人'; c=$?
-rm -f "$CF/cloud-slots"; python3 - "$H" <<'PY'
+python3 - "$H" <<'PY'
 import sys
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing
 r=placing.find_lease("本机","schedproj","busy","zcode")
-if r: placing.release_lease(r["file"], r.get("pid"))
+if r: placing.release_lease(r["file"],r.get("pid"))
 PY
 rm package.json
-[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; ok "cloud-slots 云端位同时当机器和派 Devin：作者活上云端位，审查活上没 node 的远程；plan 写清容量/在用/预留" $?
-
-# 19. macOS 的 script 参数形状：sys.platform=darwin 时走 script -q /dev/null 命令…，替身按两种形状分别模拟
-#     （负向核对：mac 形传错参数形状替身退出 1，探不到就红）
-PATH="$PB:$PATH" python3 -c 'import sys; sys.platform="darwin"; sys.path.insert(0,"'"$H"'/scripts"); import places; rc,out=places.rsh_devin_box("devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", places.PROBE_SH); sys.exit(0 if rc==0 and places.parse_probe(out) else 1)'; ok "macOS 的 script 参数形状也探得到云端位" $?
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "远程有 zcode 没 node、项目有 package.json、本机被登记占满：审查活照样上没 node 的远程；plan 写清容量/在用/预留" $?
 
 # 返工第 3 轮：审查 NO 的两条中 + 三条小的。mklease <场所> <类型> <连接> <活名> <工人> <种类> <cpu> <mem> <属主进程号|dead> [远端 pid 文件]
 mklease() { python3 - "$H" "$SP" "$@" <<'PY'
@@ -1196,16 +1192,14 @@ rm -rf "$CF/leases" "$CF/probe"; : > "$T/drvlog"
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=5 DRV_LOG="$T/drvlog" FAC_HOST=ra bash "$F" run zcode rs2 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
 [ "$a" = 3 ] && [ "$(tr '\n' ' ' < "$T/drvlog")" = '0:ra ' ] && [ ! -d "$CF/leases/cooldowns" ] && has "$(cat "$T/o")" 'FAC_HOST 限定了 ra'; ok "限定了 FAC_HOST 时远程启动失败：不冷却、不重选，照实报失败" $?
 
-# 23. fac run 被 SIGKILL 后留下的死登记没有 pid 文件（远程、云端位各一条）：重派同名活，释放它并照样派出
+# 23. fac run 被 SIGKILL 后留下的死登记没有 pid 文件（远程一条）：重派同名活，释放它并照样派出
 #     （负向核对：没有 pid 文件改回“问不到、保守保留”，同名活登记失败、排满 FAC_QUEUE_MAX 退出 75，红）
-printf 'ra host ra\nda devin-agent slot1\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"
-printf 'rc=0\n' > "$CF/ext/remote.sh"; printf 'case "${1:-}" in run|wait) echo "$1" >> "$FAC_CLOUD_LOG";; esac\n' > "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+printf 'ra host ra\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"
+printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 mklease ra host ra sk1 zcode worker 2 3 dead
-mklease da devin-agent slot1 sk2 devin devin-session 4 16 dead
-for j in sk1 sk2; do mkdir -p "_tmp/factory/$j"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "_tmp/factory/$j/brief.md"; done
+mkdir -p _tmp/factory/sk1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sk1/brief.md
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=3 FAC_HOST=ra bash "$F" run zcode sk1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
-env -u FAC_NO_QUEUE PATH="$PB:$PATH" FAC_QUEUE_MAX=3 FAC_HOST=da FAC_CLOUD_LOG="$T/cloudlog3" bash "$F" run devin sk2 "$SP" 60 审查 > "$T/o2" 2>&1; b=$?
-[ "$a" = 0 ] && [ "$b" = 0 ] && grep -qx '场所：ra（host）' _tmp/factory/sk1/out-zcode/placement.txt && grep -qx '场所：da（devin-agent）' _tmp/factory/sk2/out-devin/placement.txt && [ -z "$(leases)" ]; ok "被 SIGKILL 留下的无 pid 文件死登记（远程、云端位）：重派同名活能释放并派出（${a} ${b}）" $?
+[ "$a" = 0 ] && grep -qx '场所：ra（host）' _tmp/factory/sk1/out-zcode/placement.txt && [ -z "$(leases)" ]; ok "被 SIGKILL 留下的无 pid 文件死登记（远程）：重派同名活能释放并派出（${a}）" $?
 
 # 24. 这处登记不上（同键的登记文件还在，属主活着，互斥不许盖）：按排序接着试下一处，不空等
 #     （负向核对：登记失败只标出来不换下一处，排满 FAC_QUEUE_MAX 退出 75，红）
@@ -1216,25 +1210,23 @@ mkdir -p _tmp/factory/reg; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=3 bash "$F" run zcode reg "$SP" 60 审查 > "$T/o" 2>&1; a=$?
 [ "$a" = 0 ] && grep -qx '场所：rb（host）' _tmp/factory/reg/out-zcode/placement.txt && [ -f "$CF/leases/ra__schedproj__reg-zcode" ] && [ "$(leases | wc -w | tr -d " ")" = 2 ]; ok "登记失败（同键登记文件还在）接着试下一个场所，不空等；活着的那条登记没被盖（${a}）" $?
 
-# 25. 云端位的登记带 pid 文件、属主已不在：远端结束了就释放，不误标失联；远端还在才标失联保留。
-#     linux 的 script 要 -e 才带回真退出码，macOS 自带的本来就带回；两种参数形状各走一遍
-#     （负向核对：linux 形去掉 -e，退出码一律 0，远端已结束的也标成失联留着，红）
-printf 'dv devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"; bads=""
-for shape in linux darwin; do
-  rm -rf "$CF/leases"; echo 999999999 > "$T/gonepid"; echo $$ > "$T/livepid"
-  mklease dv devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb gone devin worker 2 3 dead "$T/gonepid"
-  mklease dv devin-box devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb live devin worker 2 3 dead "$T/livepid"
-  PATH="$PB:$PATH" python3 - "$H" "$shape" <<'PY' || bads+="${shape} "
+# 25. 插件场所（带 connect）的登记带 pid 文件、属主已不在：问远端走 connect 备的通道，远端结束了就释放，不误标失联；远端还在才标失联保留。
+#     （负向核对：插件场所一律问不了、保守保留，前半红；不看远端在不在都释放，后半红）
+printf 'dv fakebox dev-1\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"; bads=""
+echo 999999999 > "$T/gonepid"; echo $$ > "$T/livepid"
+mklease dv fakebox dev-1 gone devin worker 2 3 dead "$T/gonepid"
+mklease dv fakebox dev-1 live devin worker 2 3 dead "$T/livepid"
+: > "$SSH_ARGS_LOG"
+PATH="$PB:$PATH" DRIVER_REMOTE_HOME="$T" python3 - "$H" <<'PY' || bads="问了远端 "
 import sys
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing, places
-if sys.argv[2]=="darwin": sys.platform="darwin"
 placing.reap_leases(places.read_places(),{})
-kept=placing.find_lease("dv","schedproj","live","devin")
-sys.exit(0 if not placing.find_lease("dv","schedproj","gone","devin") and kept and kept.get("lost") else 1)
+gone=placing.find_lease("dv","schedproj","gone","devin"); kept=placing.find_lease("dv","schedproj","live","devin")
+sys.exit(0 if not gone and kept and kept.get("lost") else 1)
 PY
-done
-[ -z "$bads" ]; ok "远端已结束就释放登记、不误标失联；远端还在才标失联保留（script 两种参数形状都拿真退出码）${bads}" $?
+grep -q -- "-o ControlPath=$T/fake-dev-1 -o ControlMaster=no" "$SSH_ARGS_LOG" || bads+="没走 connect "
+[ -z "$bads" ]; ok "插件场所的死登记：经 connect 问远端，远端已结束就释放、不误标失联；远端还在才标失联保留${bads:+（${bads}）}" $?
 
 # 26. 先来的大活在这处放不下时不挡后来放得下的小活；早票自己放得下的照旧先来后到（负向核对：去掉“早票自己放得下才让”，前半红）
 python3 - "$H" <<'PYQ'
@@ -1341,154 +1333,6 @@ r=placing.find_lease("本机","schedproj","busy","zcode")
 if r: placing.release_lease(r["file"], r.get("pid"))
 PYR
 
-# 23. 云端 push 生成本轮令牌写在任务书末行；pull 只把带本轮令牌的 [cloud-done] 及其祖先快进并回作者工作树，它后面多的提交不并
-#     （负向核对：pull 改回并分支尖上的提交，第二条红）
-#     CDR：直调仓库里的真 cloud.sh，作者工作树 _tmp/wt-dr；pushed：在 _tmp/wt-dr 上做一个提交、强推成 cloud/<活名>，工作树退回原样
-CDR() { local j="$1"; shift; DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_JOB="$j" FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/$j/brief.md" FAC_OUT="$SP/_tmp/factory/$j/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main bash "$H/scripts/drivers/cloud.sh" "$@"; }
-pushed() { local j="$1" f="$2" subj="$3" body="${4:-}"; echo x > "_tmp/wt-dr/$f"; git -C _tmp/wt-dr add "$f"; git -C _tmp/wt-dr commit -qm "$subj" ${body:+-m "$body"}; git -C _tmp/wt-dr push -q -f origin "HEAD:refs/heads/cloud/$j" 2>/dev/null; git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"; }
-mkdir -p _tmp/factory/cx1/out-devin; printf '# 任务\n' > _tmp/factory/cx1/brief.md
-CDR cx1 push > "$T/o" 2>&1; a=$?; tok="$(tr -d ' \n' < _tmp/factory/cx1/out-devin/cloud-driver/token 2>/dev/null)"
-git -C _tmp/wt-dr rev-parse HEAD > "$T/wtdr-head"
-[ "$a" = 0 ] && [ -n "$tok" ] && [ "$(tail -1 _tmp/factory/cx1/out-devin/cloud-driver/brief.cloud.md)" = "本轮令牌：${tok}，[cloud-done] 那个提交说明里原样带上；不带令牌的 [cloud-done] 会被当成别的轮次的结果，不算这轮做完。" ]; rc23a=$?; [ $rc23a = 0 ] || { echo "--23a rc=$a tok=[$tok]"; cat "$T/o"; tail -2 _tmp/factory/cx1/out-devin/cloud-driver/brief.cloud.md; }
-ok "云端 push 每轮生成一个令牌，写在任务书末行，要 [cloud-done] 的提交说明原样带上" $rc23a
-echo cfx > _tmp/wt-dr/cfx; git -C _tmp/wt-dr add cfx; git -C _tmp/wt-dr commit -qm "[cloud-done] cx1：完成" -m "本轮令牌：${tok}" -m 本轮报告
-echo after > _tmp/wt-dr/after.txt; git -C _tmp/wt-dr add after.txt; git -C _tmp/wt-dr commit -qm "done 之后多的提交"
-git -C _tmp/wt-dr push -q -f origin HEAD:refs/heads/cloud/cx1 2>/dev/null; git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"
-CDR cx1 pull > "$T/o" 2>&1
-[ -f "$SP/_tmp/wt-dr/cfx" ] && [ ! -e "$SP/_tmp/wt-dr/after.txt" ] && [ "$(head -1 _tmp/factory/cx1/out-devin/stdout.txt)" = "[cloud-done] cx1：完成" ] && has "$(cat _tmp/factory/cx1/out-devin/stdout.txt)" 本轮报告; b=$?
-[ "$b" = 0 ]; ok "云端 pull 把带本轮令牌的 [cloud-done] 及其祖先快进并回作者工作树，它后面多的提交不并" $?
-
-# 24. 云端位 status 标空闲：占用账里没有它才打“空闲”，health 认这两个字
-printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
-bash "$H/scripts/drivers/cloud.sh" status 2>/dev/null | grep -q '空闲'; a=$?
-python3 - "$H" "$$" <<'PYB'
-import sys,time
-sys.path.insert(0,sys.argv[1]+"/scripts")
-import placing
-pid=int(sys.argv[2])
-row={"kind":"devin-session","cpu":4,"mem":16,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"h","engine":"devin","role":"作者","project":"schedproj","place":"da","place_type":"devin-agent","conn":"devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","group":""}
-with placing.lease_lock(): placing.write_lease(row)
-PYB
-bash "$H/scripts/drivers/cloud.sh" status 2>/dev/null | grep -q '空闲' && b=1 || b=0
-rm -f "$CF/leases"/*h-devin 2>/dev/null; rm -f "$CF/cloud-slots"
-[ "$a" = 0 ] && [ "$b" = 0 ]; ok "云端位 status：空闲的位标出来，被占的不标" $?
-
-# 25. 云端同名再派：push 先删掉 origin 上旧的 cloud/<活名>，新活没做完 poll 不报 done
-echo old > _tmp/wt-dr/old.txt; git -C _tmp/wt-dr add old.txt; git -C _tmp/wt-dr commit -qm old
-git -C _tmp/wt-dr push -q origin HEAD:refs/heads/cloud/cx2 2>/dev/null; git -C _tmp/wt-dr reset -q --hard HEAD~1
-mkdir -p _tmp/factory/cx2; printf '# 任务\n' > _tmp/factory/cx2/brief.md
-DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_JOB=cx2 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/cx2/brief.md" FAC_OUT="$SP/_tmp/factory/cx2/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main bash "$H/scripts/drivers/cloud.sh" push > "$T/o" 2>&1; a=$?
-[ -z "$(git -C "$SP" ls-remote origin refs/heads/cloud/cx2 2>/dev/null)" ]; b=$?
-[ "$a" = 0 ] && [ "$b" = 0 ]; ok "云端同名再派：push 先删掉 origin 上旧的 cloud/<活名>" $?
-
-# 25b. 同名再派分得清是哪一轮：旧分支删掉后，上一轮的工人迟到、又 push 了同名分支（[cloud-done] 没令牌、带旧令牌）→ poll 仍 running，pull 不并回
-#      （负向核对：poll、pull 改回只看 [cloud-done] 不看令牌，这条红）
-git -C _tmp/wt-dr rev-parse HEAD > "$T/wtdr-head"; ST2=_tmp/factory/cx2/out-devin/cloud-driver
-pushed cx2 old.txt "[cloud-done] cx2：上一轮迟到的结果"; CDR cx2 poll > "$T/o1" 2>&1; CDR cx2 pull >> "$T/o1" 2>&1
-pushed cx2 old2.txt "[cloud-done] cx2：更早一轮的" "本轮令牌：20200101000000-000000000000"; CDR cx2 poll > "$T/o2" 2>&1; CDR cx2 pull >> "$T/o2" 2>&1
-[ "$(head -1 "$T/o1")" = running ] && [ "$(head -1 "$T/o2")" = running ] && [ "$(git -C _tmp/wt-dr rev-parse HEAD)" = "$(cat "$T/wtdr-head")" ] && [ ! -e _tmp/wt-dr/old.txt ] && [ ! -e _tmp/wt-dr/old2.txt ] && [ ! -e _tmp/factory/cx2/out-devin/stdout.txt ]; rc25b=$?; [ $rc25b = 0 ] || { echo "--25b"; cat "$T/o1" "$T/o2"; }
-ok "云端同名再派：上一轮迟到的旧结果（没令牌或旧令牌）poll 仍 running，不并回" $rc25b
-
-# 25c. 带本轮令牌的 [cloud-done] 才算这轮做完：poll 报 done，pull 并回它和它的祖先；它后面多的提交不并（负向核对：pull 改回并分支尖上的提交，这条红）
-tok="$(tr -d ' \n' < "$ST2/token")"
-echo new > _tmp/wt-dr/new.txt; git -C _tmp/wt-dr add new.txt; git -C _tmp/wt-dr commit -qm "[cloud-done] cx2：本轮做完" -m "本轮令牌：${tok}" -m "本轮报告全文"; git -C _tmp/wt-dr rev-parse HEAD > "$T/dsha"
-echo after > _tmp/wt-dr/after.txt; git -C _tmp/wt-dr add after.txt; git -C _tmp/wt-dr commit -qm "done 之后多的提交"
-git -C _tmp/wt-dr push -q -f origin HEAD:refs/heads/cloud/cx2 2>/dev/null; git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"
-CDR cx2 poll > "$T/o3" 2>&1; a=$?; CDR cx2 pull > "$T/o4" 2>&1
-[ "$a" = 0 ] && [ "$(cat "$T/o3")" = "done rc=0" ] && [ "$(git -C _tmp/wt-dr rev-parse HEAD)" = "$(cat "$T/dsha")" ] && [ -f _tmp/wt-dr/new.txt ] && [ ! -e _tmp/wt-dr/after.txt ] && [ "$(head -1 _tmp/factory/cx2/out-devin/stdout.txt)" = "[cloud-done] cx2：本轮做完" ] && has "$(cat _tmp/factory/cx2/out-devin/stdout.txt)" 本轮报告全文; rc25c=$?; [ $rc25c = 0 ] || { echo "--25c"; cat "$T/o3" "$T/o4"; git -C _tmp/wt-dr log --oneline -4; }
-ok "云端本轮做完：带本轮令牌的 [cloud-done] poll 报 done，pull 并回它和它的祖先" $rc25c
-
-# 25d. 删旧分支失败（远端拒绝、连接中途断）→ push 报错停下：rc 非 0、说清怎么手动删、作者工作树没动、任务书没写
-#      （负向核对：删失败改回悄悄放过，这条红）
-git -C _tmp/wt-dr rev-parse HEAD > "$T/wtdr-head"; mkdir -p _tmp/factory/cx3/out-devin; printf '# 任务\n' > _tmp/factory/cx3/brief.md
-echo stale > _tmp/wt-dr/stale.txt; git -C _tmp/wt-dr add stale.txt; git -C _tmp/wt-dr commit -qm "[cloud-done] cx3：上一轮的旧结果"
-git -C _tmp/wt-dr push -q origin HEAD:refs/heads/cloud/cx3 2>/dev/null; git -C _tmp/wt-dr reset -q --hard "$(cat "$T/wtdr-head")"
-cat > "$T/sp.git/hooks/update" <<'E'
-#!/usr/bin/env bash
-[ "$1" = refs/heads/cloud/cx3 ] && [ "$3" = 0000000000000000000000000000000000000000 ] && { echo "deletion not allowed" >&2; exit 1; }
-exit 0
-E
-chmod +x "$T/sp.git/hooks/update"; CDR cx3 push > "$T/o1" 2>&1; a=$?
-cat > "$T/sp.git/hooks/update" <<'E'
-#!/usr/bin/env bash
-[ "$1" = refs/heads/cloud/cx3 ] && [ "$3" = 0000000000000000000000000000000000000000 ] && kill -9 "$PPID"   # 照连接中途断：receive-pack 没了
-exit 0
-E
-CDR cx3 push > "$T/o2" 2>&1; b=$?; rm -f "$T/sp.git/hooks/update"
-[ "$a" != 0 ] && [ "$b" != 0 ] && has "$(cat "$T/o1")" 'push origin --delete cloud/cx3' && has "$(cat "$T/o2")" 'push origin --delete cloud/cx3' && [ "$(git -C _tmp/wt-dr rev-parse HEAD)" = "$(cat "$T/wtdr-head")" ] && [ -z "$(git -C _tmp/wt-dr status --porcelain)" ] && [ ! -e _tmp/wt-dr/stale.txt ] && [ ! -e _tmp/factory/cx3/out-devin/cloud-driver/brief.cloud.md ] && [ -n "$(git -C "$SP" ls-remote origin refs/heads/cloud/cx3 2>/dev/null)" ]; rc25d=$?; [ $rc25d = 0 ] || { echo "--25d rc=$a/$b"; cat "$T/o1" "$T/o2"; git -C _tmp/wt-dr status --porcelain; }
-ok "云端同名再派：删旧分支失败（远端拒绝、连接断）push 报错停下、说清怎么手动删，作者工作树没动" $rc25d
-for j in cx1 cx2 cx3; do git -C "$SP" push -q origin ":refs/heads/cloud/$j" 2>/dev/null; done
-
-# 25e. 云端命令中途断了（过了确认窗 cli 才带着非 0 退出，活其实没派出去）：cli 一退出，下一次 poll 就报 done rc=75，stderr 末尾那句原文跟着打出来；wait 认多行输出、照 75 退出
-#      （负向核对：poll 里去掉查 cli.rc 那道，这条红：poll 一直 running、wait 等满 FAC_TMO 撒手；wait 还拿整段输出比 done rc=，也红）
-#      CDL：直调仓库里的真 cloud.sh，假 devin 的模式和要写的那句从环境变量带进去；cdlrc：等 cli 的退出码写下来（最多 20 秒）
-printf 'da devin-agent devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/places"; printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
-printf 'devin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"; rm -f "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
-cp "$EN/engb" "$EN/devin" 2>/dev/null || :; chmod +x "$EN/devin" 2>/dev/null || :
-LOSTTXT='Error: Devin cloud connection lost while "session/load" was in flight (closed by server)'
-CDL() { local j="$1"; shift; DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_MODE="${DEVIN_CLOUD_MODE:-ok}" DEVIN_CLOUD_LOST_TEXT="${DEVIN_CLOUD_LOST_TEXT:-}" DEVIN_CLOUD_LOST_AFTER="${DEVIN_CLOUD_LOST_AFTER:-2}" PATH="$PB:$H/scripts/compat:$PATH" FAC_JOB="$j" FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/$j/brief.md" FAC_OUT="$SP/_tmp/factory/$j/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main FAC_PLACE_CONN=devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb FAC_CLOUD_CONFIRM="${FAC_CLOUD_CONFIRM:-1}" FAC_CLOUD_CLI_HOLD="${FAC_CLOUD_CLI_HOLD:-4}" FAC_TMO="${FAC_TMO:-5}" bash "$H/scripts/drivers/cloud.sh" "$@"; }   # FAC_TMO：wait 等不到结论时多久撒手（缺省是 4 小时）
-cdlrc() { local i; for i in $(seq 1 200); do [ -s "$1/cli.rc" ] && return 0; sleep 0.1; done; return 1; }
-ST1=_tmp/factory/cl1/out-devin/cloud-driver; mkdir -p _tmp/factory/cl1; printf '# 任务\n' > _tmp/factory/cl1/brief.md
-DEVIN_CLOUD_MODE=lost DEVIN_CLOUD_LOST_TEXT="$LOSTTXT" CDL cl1 push > "$T/o" 2>&1; a=$?
-DEVIN_CLOUD_MODE=lost DEVIN_CLOUD_LOST_TEXT="$LOSTTXT" CDL cl1 start > "$T/o1" 2>&1; b=$?
-cdlrc "$ST1"; rc="$(cat "$ST1/cli.rc" 2>/dev/null)"
-t0=$(date +%s); DEVIN_CLOUD_MODE=lost CDL cl1 poll > "$T/o2" 2>&1; c=$?; el=$(( $(date +%s) - t0 ))   # cli 退出后的第一次 poll
-DEVIN_CLOUD_MODE=lost CDL cl1 wait > "$T/o3" 2>&1; w=$?
-[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$(cat "$T/o1")" = sent ] && [ -e "$ST1/sent" ] && [ "$rc" = 1 ] && [ $c = 0 ] && [ "$(tail -1 "$T/o2")" = "done rc=75" ] && has "$(cat "$T/o2")" "$LOSTTXT" && [ $el -le 5 ] && [ $w = 75 ] && has "$(cat "$T/o3")" "$LOSTTXT"; rc25e=$?
-[ $rc25e = 0 ] || { echo "--25e push=$a start=$b clirc=$rc poll=$c/${el}s wait=$w"; cat "$T/o" "$T/o1" "$T/o2" "$T/o3"; }
-ok "云端命令中途断了（确认窗后 cli 带着 1 退出、活没派出去）：cli 一退出下一次 poll 就报 done rc=75，带上 stderr 末尾那句原文；wait 照 75 退出" $rc25e
-
-# 25f. cli 退出码 0（会话收到了活、cli 自己收掉）和 124（被确认窗的 hold 到点收掉）：都说不出活没发出去，poll 照旧 running
-#      （负向核对：cli.rc 一存在就当断了，或 124 不放过，这条红）
-DEVIN_CLOUD_MODE=exit0 CDL cl1 push >/dev/null 2>&1; DEVIN_CLOUD_MODE=exit0 CDL cl1 start > "$T/o1" 2>&1; b=$?; cdlrc "$ST1"; r0="$(cat "$ST1/cli.rc" 2>/dev/null)"
-DEVIN_CLOUD_MODE=exit0 CDL cl1 poll > "$T/o2" 2>&1; o2="$(cat "$T/o2")"
-FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=hang CDL cl1 push >/dev/null 2>&1; FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=hang CDL cl1 start > "$T/o3" 2>&1; b2=$?; cdlrc "$ST1"; r1="$(cat "$ST1/cli.rc" 2>/dev/null)"
-FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=hang CDL cl1 poll > "$T/o4" 2>&1; o4="$(cat "$T/o4")"
-[ "$b" = 0 ] && [ "$b2" = 0 ] && [ "$r0" = 0 ] && [ "$o2" = running ] && [ "$r1" = 124 ] && [ "$o4" = running ]; rc25f=$?
-[ $rc25f = 0 ] || { echo "--25f start=$b/$b2 clirc=$r0/$r1 poll=[$o2][$o4]"; cat "$T/o1" "$T/o3"; }
-ok "云端 cli 退出码是 0 或 124（自己收掉、被 hold 到点收掉）：poll 照旧 running，不当成没派出去" $rc25f
-# 25i. hold 到点以后（stdin 已经放开）才带着非 0 退的：真 cli 遇到 EOF 退出码是几验不了，stderr 不像断连就照旧 running；stderr 像断连（干到一半连接才断）才报 done rc=75
-#      （负向核对：到点以后退的只看退出码，前一遍红；只认到点以前退的，后一遍红）
-badi=0
-for txt in 'stdin closed, bye' "$LOSTTXT"; do
-  FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=late DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 push >/dev/null 2>&1
-  FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=late DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 start > "$T/o1" 2>&1; b=$?; cdlrc "$ST1"; r2="$(cat "$ST1/cli.rc" 2>/dev/null)"; h2="$(cat "$ST1/cli.hold" 2>/dev/null)"
-  FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=late CDL cl1 poll > "$T/o2" 2>&1; o="$(tail -1 "$T/o2")"
-  want=running; has "$txt" 'connection lost' && want="done rc=75"
-  [ "$b" = 0 ] && [ "$r2" = 2 ] && [ "$o" = "$want" ] && { [ "$want" = running ] || has "$(cat "$T/o2")" "$txt"; }; rc=$?
-  [ $rc = 0 ] || { echo "--25i start=$b clirc=$r2 hold=[$h2] poll=[$o]"; cat "$T/o2"; }
-  badi=$((badi+rc))
-done
-[ "$badi" = 0 ]; ok "云端 cli 到 hold 到点以后才带非 0 退出：stderr 不像断连照旧 running，像断连（干到一半才断）才报 done rc=75" $?
-
-# 25g. 确认窗里 stderr 已经是连接断了的样子（connection lost、closed by server、Error: 开头），cli 自己还活着：start 不再等，按没发出去算、不写 sent、把 cli 收掉；
-#      像但不是的（Warning: lost connection）不误判（负向核对：start 不查 stderr，前四遍都写 sent，这条红）
-badg=""; i=0
-for txt in "$LOSTTXT" 'Error: policy denied by org' 'warn: retrying, connection lost once' 'warn: stream closed by server'; do i=$((i+1))
-  DEVIN_CLOUD_MODE=lost-early DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 push >/dev/null 2>&1
-  DEVIN_CLOUD_MODE=lost-early DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 start > "$T/o" 2>&1; rc=$?
-  { [ $rc != 0 ] && has "$(cat "$T/o")" 没发出去 && has "$(cat "$T/o")" "$txt" && [ ! -e "$ST1/sent" ]; } || badg+="第${i}遍 rc=${rc}：$(tr '\n' '|' < "$T/o")；"
-  DEVIN_CLOUD_MODE=ok CDL cl1 destroy >/dev/null 2>&1
-done
-txt='Warning: lost connection to telemetry, retrying'
-DEVIN_CLOUD_MODE=lost-early DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 push >/dev/null 2>&1
-DEVIN_CLOUD_MODE=lost-early DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 start > "$T/o" 2>&1; rc=$?
-{ [ "$rc" = 0 ] && [ "$(cat "$T/o")" = sent ]; } || badg+="像但不是的 rc=${rc}：$(tr '\n' '|' < "$T/o")；"
-DEVIN_CLOUD_MODE=ok CDL cl1 destroy >/dev/null 2>&1
-[ -z "$badg" ]; ok "确认窗里 stderr 已是连接断了的样子（cli 还活着）：start 按没发出去算、不写 sent；像但不是的不误判${badg:+ → $badg}" $?
-
-# 25h. fac run 遇到云端命令中途断：一个轮询周期内就以 75 退出，输出里有那句原文，不白等到时限
-#      （负向核对：poll 里去掉查 cli.rc 那道，这条要等满时限才红）
-mkdir -p _tmp/factory/cl2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/cl2/brief.md
-c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
-t0=$(date +%s); DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_MODE=lost DEVIN_CLOUD_LOST_TEXT="$LOSTTXT" PATH="$PB:$PATH" FAC_CLOUD_CONFIRM=1 FAC_CLOUD_CLI_HOLD=4 FAC_DRIVER_POLL=0.1 FAC_HOST=da bash "$F" run devin cl2 "$SP" 60 审查 > "$T/o" 2>&1; a=$?; el=$(( $(date +%s) - t0 ))
-c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
-O25=_tmp/factory/cl2/out-devin
-[ "$a" = 75 ] && [ "$(cat "$O25/rc" 2>/dev/null)" = 75 ] && has "$(cat "$T/o")" "$LOSTTXT" && has "$(cat "$T/o")" 失败原因 && ! has "$(cat "$T/o")" 工人没留下错误信息 && [ "$(tail -1 "$O25/driver-poll.log" 2>/dev/null)" = "done rc=75" ] && [ $el -le 20 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"rc":75'; rc25h=$?
-[ $rc25h = 0 ] || { echo "--25h fac=$a 用时${el}s rc文件=$(cat "$O25/rc" 2>&1)"; head -30 "$T/o"; }
-ok "fac run 遇到云端命令中途断：很快以 75 退出，输出里有 stderr 那句原文，不白等到时限" $rc25h
-rm -f "$CF/cloud-slots"; for j in cl1 cl2; do git -C "$SP" push -q origin ":refs/heads/cloud/$j" 2>/dev/null; done
-
 # 26. 远程同名再派时上一轮工人还在跑：start 报错不悄悄接（记号比 pid 新=新一轮）；同一轮重试（pid 比记号新）照报 running
 mkdir -p "$DRH/fac/out/dr9"
 sleep 30 & hold9=$!; echo "$hold9" > "$DRH/fac/out/dr9/worker.pid"
@@ -1536,23 +1380,23 @@ ok "主控机没配署名：远程克隆不写、远程提交照旧失败，fac 
 grep -q '不能快进' "$H/scripts/fac"; ok "rc=0 也把不能快进留在 refs/fac 打出来" $?
 
 cd "$T/rb" 2>/dev/null || cd "$H"
-rm -f "$CF/places" "$CF/cloud-slots" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh" "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+rm -f "$CF/places" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 printf 'ph host fh
 ' > "$CF/places"   # health 的授权提示要有一处场所可问；调度段落用完的清掉
 
 # 9. fac health 提示有没问过的授权，退出码不变
 rm -f "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
 bash "$F" health > "$T/o" 2>&1; rc1=$?; grep -q '授权还没问过' "$T/o"; a=$?
-PL --grant code-to-colab=no >/dev/null 2>&1; PL --grant code-to-devin-cloud=no >/dev/null 2>&1; PL --grant code-to-kaggle=no >/dev/null 2>&1; PL --grant devin-box-as-machine=no >/dev/null 2>&1
+PL --grant code-to-colab=no >/dev/null 2>&1; PL --grant code-to-kaggle=no >/dev/null 2>&1; PL --grant fake-as-machine=no >/dev/null 2>&1; PL --grant code-to-fake-cloud=no >/dev/null 2>&1   # 后两个是假插件 meta 声明的键
 for w in devin zcode agy codex pi; do PL --grant "$w * 先问" >/dev/null 2>&1; done
 bash "$F" health > "$T/o2" 2>&1; rc2=$?; ! grep -q '授权还没问过' "$T/o2"; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ $rc1 = $rc2 ]; ok "fac health 提示没问过的授权，写全后不再提示，退出码不变" $?
-rm -f "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/cloud-slots" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"; rm -rf "$HOME/.config/factory/probe"
+rm -f "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"; rm -rf "$HOME/.config/factory/probe"
 
-# 公开仓库和本机配置的边界：本机登记过的机器名、ssh 地址、云端会话号，不许出现在仓库跟踪的文件里（CI 上没有本机登记，自然过）
+# 公开仓库和本机配置的边界：本机登记过的机器名、ssh 地址、会话号，不许出现在仓库跟踪的文件里（CI 上没有本机登记，自然过）
 RH="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"; RC="$RH/.config/factory"
-pw="$( { cat "$RC/hosts" "$RC/places" "$RC/cloud-slots" 2>/dev/null | grep -v '^#' | awk '{print $1; print $2; print $3}' | tr ',' '\n'
-  for h in $(cat "$RC/hosts" "$RC/places" 2>/dev/null | grep -v '^#' | awk '{print $1; print $3}'); do ssh -G "$h" 2>/dev/null | awk '$1=="hostname"||$1=="user"{print $2}'; done; } | grep -E '.{6,}' | grep -vxE 'devin|zcode|local|host|shared|devin-box|devin-agent|batch|colab|kaggle|ubuntu|root|localhost|[a-z-]+=[a-z]+' | sort -u)"
+pw="$( { cat "$RC/hosts" "$RC/places" 2>/dev/null | grep -v '^#' | awk '{print $1; print $2; print $3}' | tr ',' '\n'
+  for h in $(cat "$RC/hosts" "$RC/places" 2>/dev/null | grep -v '^#' | awk '{print $1; print $3}'); do ssh -G "$h" 2>/dev/null | awk '$1=="hostname"||$1=="user"{print $2}'; done; } | grep -E '.{6,}' | grep -vxE 'devin|zcode|local|host|shared|batch|colab|kaggle|ubuntu|root|localhost|[a-z-]+=[a-z]+' | sort -u)"
 hit=""; [ -n "$pw" ] && hit="$(git -C "$H" grep -nIF -f <(printf '%s\n' "$pw") -- . 2>/dev/null | head -3)"
 [ -z "$hit" ] || echo "$hit" | sed 's/^/    /'; [ -z "$hit" ]; ok "仓库里没有本机登记的机器名、地址、会话号" $?
 

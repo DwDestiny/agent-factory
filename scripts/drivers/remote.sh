@@ -15,7 +15,7 @@ BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$
 # （通道自己吐的东西在前面，取末尾两行）。之后 ssh、rsync（RSYNC_RSH）、git（GIT_SSH_COMMAND）都走这条通道；
 # 没带的照旧拿连接方式当 ssh 名。这类场所就当普通远程机驱动，仓库不知道通道是怎么备的。
 SSHX=""; if [ -n "${FAC_PLACE_CONNECT:-}" ]; then
-  cout="$("$FAC_PLACE_CONNECT" "$H")" || { echo "connect 没备好通道（退出 $?）：$H" >&2; exit 1; }
+  cout="$("$FAC_PLACE_CONNECT" "$H" </dev/null)" || { echo "connect 没备好通道（退出 $?）：$H" >&2; exit 1; }   # stdin 给 /dev/null：备通道多半要包一层 pty，会吃调用方的输入
   cout="$(printf '%s\n' "$cout" | tr -d '\r\000')"   # 通道多半包了一层 pty：行尾的 \r、NUL 不剥掉会粘进选项里
   SSHX="$(printf '%s\n' "$cout" | sed '/^[[:space:]]*$/d' | tail -n 2 | head -n 1)"
   H="$(printf '%s\n' "$cout" | sed '/^[[:space:]]*$/d' | tail -n 1)"

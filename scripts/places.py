@@ -515,7 +515,7 @@ def read_places():
     h = os.path.join(CFG, "hosts")
     if os.path.isfile(h):
         with open(h, encoding="utf-8") as f:
-            for line in h:
+            for line in f:
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
