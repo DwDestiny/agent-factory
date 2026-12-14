@@ -622,6 +622,11 @@ echo "== 安装和更新"
 V="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)"
 [ -n "$V" ] && grep -qF "\"version\": \"$V\"" "$H/package.json" && grep -q "^## $V\( \|\$\)" "$H/CHANGELOG.md"; ok "三处版本号一致（${V}）" $?
 U="$T/up"; mkdir -p "$U"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$U"; cd "$U"; git init -q; unset FAC_CHANNEL FAC_AUTO_UPDATE FAC_UPDATE_CHECK FAC_DEV
+# 从软链接叫 update.sh 和 scripts/release，认的是真文件所在的目录（去掉 readlink -f 那一版认错了：读错 SKILL.md、在错的目录读版本）。软链接旁边放一份假版本号，认错就露馅
+SL="$T/slink"; mkdir -p "$SL/real/scripts" "$SL/via/bin"; cp "$H/SKILL.md" "$SL/real/"; cp "$H/scripts/update.sh" "$H/scripts/release" "$SL/real/scripts/"; (cd "$SL/real" && git init -q)
+printf '> 假的 ·\n' > "$SL/via/SKILL.md"; ln -s "$SL/real/scripts/update.sh" "$SL/via/bin/factory-update"; ln -s ../real/scripts/release "$SL/via/release"; ln -s ../release "$SL/via/bin/factory-release"; ln -s real "$SL/linkreal"
+a="$(bash "$SL/via/bin/factory-update" version | sed 's/（.*//')"; b="$(bash "$SL/linkreal/scripts/update.sh" version | sed 's/（.*//')"; bash "$SL/via/bin/factory-release" > "$T/o" 2>&1; c=$?
+[ "$a" = "$V" ] && [ "$b" = "$V" ] && [ $c -ne 0 ] && has "$(cat "$T/o")" 要在 beta 分支上发; ok "从软链接（绝对的、相对的、套两层的、目录是软链接的）叫 update.sh 和 scripts/release，读的是真目录里的版本" $?
 rel() { sed "s/^> [0-9][^ ]* ·/> $1 ·/" SKILL.md > SKILL.md.tmp && mv SKILL.md.tmp SKILL.md; printf '# x\n\n## %s\n新的%s\n' "$1" "$1" > CHANGELOG.md; git add -A; git commit -qm "$1"; git tag "v$1"; }
 rel 0.9.0; rel 0.10.0-beta.2; export CLAUDE_CONFIG_DIR="$T/cc" FACTORY_REPO="file://$U"; D="$CLAUDE_CONFIG_DIR/skills/factory"; ni() { node "$H/scripts/install.mjs" "$@"; }
 CDX="$HOME/.agents/skills/factory"
