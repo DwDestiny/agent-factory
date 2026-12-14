@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+# Input: [仓库根目录] [--only 相对路径…] [--list] [--selftest 脚本]。Output: 没过的一条一行（文件:行、哪条规则、为什么不行、正确写法），退出 1。
+# Pos: 自检“文字”一段跑它（scripts/selfcheck.sh）。登记表是 RULES：一种已知不跨平台的写法一条——只在 Linux 的 GNU 工具、
+#      bash 4/5 下对，macOS 自带的 bash 3.2 和 BSD 工具下不对。扫全仓库的脚本（shell、python、js）和 .md 里的 bash 代码块。
+#      挨了新坑：先在 RULES 登记（为什么不行、正确写法），再改代码。一时改不了的写进同目录 portability.allow，名单只许减：
+#      名单外的新命中红，名单里已经不命中的行也红（提醒删）。行号挪了按内容认，不算红，报错里提醒改行号。
+#      引号里、echo 和 printf 后面说的命令（date -d、sed -i 这类 GNU 选项）不算在跑，查那几条以前先抹掉（blank）；真跑的照报。
+import hashlib, re, shutil, sys, tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ALLOW = "portability.allow"
+SKIP = {".git", "_tmp", "node_modules", "__pycache__", "images"}
+FENCE = {"bash", "sh", "shell", "zsh"}
+MF, RA, TC = "map" + "file", "read" + "array", "ta" + "c"   # 词拆开拼：这份脚本自己也跳过不扫，拆开是双保险；负向核对要插的那一行也从这里取
+C = r"[^\x00-\x7f]"   # 一个非 ASCII 字符：bash 3.2 和 BSD 工具都按字节认
+B = r"(^|[\s;|&(!{])"   # 命令位置：行首，或者空格、管道这些后面
+OPT = r"(-[-A-Za-z0-9]+(\s+(\"[^\"]*\"|'[^']*'|[^\s'\"]+))?\s+)*"   # 前面别的选项和它的参数，比如 date -u -d、xargs -0 -r、xargs -n 1 -r；参数可以带引号（纯字符串抹掉以后引号还在）
+P = r"(^|[\s;|&(!{'\"`])"   # 命令位置，比 B 多认引号后面：PLAIN 那几条抹过纯字符串，引号后面还在的就是真命令（sh -c "sed -i …"）
+PROBE = re.compile(r"(command -v\s+)([\w.+-]+)")   # command -v xxx 是在探有没有这个命令，正是跨平台的写法，查的时候抹掉
+# 这是常见写法的登记表，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。明知不拦的：GNU 长选项的缩写（date --dat）、
+# 反引号里的命令、把命令字符串用管道交给 sh、python 里拼出来的脚本。另有两样也不拦（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
+# timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，脚本里出现过 compat:$PATH 就一条 timeout 都不报。
+RULES = [   # 编号、正则、为什么不行、正确写法
+    ("bash4-array", re.compile(r"(^|[^a-z_])(%s|%s)([^a-z_]|$)" % (MF, RA)), "macOS 自带的 bash 3.2 没有这个内建命令",
+     '逐行读：while IFS= read -r 行变量; do …; done < 文件（读变量用 <<<"$变量"）'),
+    ("bash4-assoc", re.compile(r"\b(declare|local|typeset)\s+-[A-Za-z]*A\b"), "关联数组是 bash 4 才有的", "两个并列的普通数组按序号对，或交给 python3"),
+    ("bash43-nameref", re.compile(r"\b(declare|local|typeset)\s+-[A-Za-z]*n\b"), "变量引用（nameref）是 bash 4.3 才有的", "把变量名当参数传，取值用 ${!名}"),
+    ("bash4-case", re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?(\^|,){1,2}\}"), "${变量^^}、${变量,,} 转大小写是 bash 4 才有的", "tr '[:lower:]' '[:upper:]'"),
+    ("bash4-syn", re.compile(r"\|&|&>>|;;&|(^|[^;]);&(\s|$)"), "|&、&>>、case 里的 ;;& 和 ;& 是 bash 4 才有的写法", "2>&1 |、>> 文件 2>&1、case 里另开一支"),
+    ("var-cjk", re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*" + C), "macOS 自带的 bash 3.2 把紧跟在变量后面的中文当成变量名的一部分", "${变量}中文"),
+    ("bracket-cjk", re.compile(r"\b(grep|sed|awk)\b.*(?<!!)\[[^\]\s\"$]*" + C + r"[^\]\s\"$]*\]"), "macOS 的 BSD 工具在方括号里按字节认，全角字符配不上", "全角写在方括号外面，或改用 python3"),
+    ("tac", re.compile(r"(^|[^a-z_-])" + TC + r"([^a-z_]|$)"), "macOS 没有 tac", "sed '1!G;h;$!d'，或 awk '{a[NR]=$0} END{for(i=NR;i;i--)print a[i]}'"),
+    ("sed-i", re.compile(P + r"sed\s+" + OPT + r"(-[A-Za-z]*i(\s|$|['\"])|--in-place(\s|=|$))"), "GNU 的 sed -i 不带后缀能用，BSD 的 sed -i 把下一个参数当后缀吃掉（-i'' 也是：BSD 把两个引号当成后缀）", "perl -pi -e '…' 文件，或写到临时文件再 mv"),
+    ("touch-d", re.compile(P + r"touch\s+" + OPT + r"(-[A-Za-z]*d\b|--date\b)"), "BSD 的 touch 没有 -d", "touch -t 年月日时分.秒，或 python3 的 os.utime"),
+    ("date-d", re.compile(P + r"date\s+" + OPT + r"(-[A-Za-z]*d\b|-{1,2}date\b)"), "按字符串取时间（-d）只有 GNU 的 date 有", "python3 的 datetime；按纪秒格式化就两头试：date -d @纪秒 … || date -r 纪秒 …"),
+    ("stat-c", re.compile(P + r"stat\s+" + OPT + r"(-[A-Za-z]*c\b|--format\b)"), "按格式取文件信息（-c）只有 GNU 的 stat 有，BSD 是 -f", "python3 的 os.stat；或先试 stat -c %Y /，不通再走 stat -f %m"),
+    ("readlink-f", re.compile(P + r"readlink\s+" + OPT + r"(-[A-Za-z]*[efm]\b|--canonicalize)"), "macOS 12.3 以前带的 BSD readlink 没有 -f", '目录用 cd "$(dirname "$路径")" && pwd -P；文件本身是软链接就循环 readlink 逐级解开'),
+    ("grep-P", re.compile(P + r"grep\s+" + OPT + r"(-[A-Za-z]*P\b|--perl-regexp\b)"), "macOS 的 BSD grep 没有 -P（Perl 正则）", "grep -E，或 python3 的 re"),
+    ("xargs-r", re.compile(P + r"xargs\s+" + OPT + r"(-[A-Za-z0-9]*[rd]\b|--no-run-if-empty|--delimiter|-a\b|--arg-file)"), "BSD 的 xargs 没有 -r、-d，macOS 上直接报 illegal option", "去掉 -r（BSD 的 xargs 空输入本来就不跑；GNU 下会跑一次，命令要受得了没有参数，或先判空）"),
+    ("timeout", re.compile(r"(^|[^A-Za-z_./=-])timeout\s+[\"'`$]{0,3}[A-Za-z0-9_({-]"), "macOS 没有 timeout 命令", '由 fac 起的脚本照写 timeout（fac 已把 scripts/compat 放进 PATH）；别的脚本先 command -v timeout || export PATH="$HERE/compat:$PATH"'),
+    ("gnu-cmd", re.compile(B + r"(sha1sum|sha256sum|sha512sum|md5sum|nproc|realpath)(\s|;|$|\))"), "macOS 没有 sha1sum、md5sum、nproc、realpath", "shasum、sysctl -n hw.ncpu 两头试；核数用 getconf _NPROCESSORS_ONLN"),
+    ("wc-cmp", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bwc\s+-[A-Za-z]*l(?:[^()|]|\([^()|]*\))*\)\s*\"?\s*(=|!=|-eq|-ne|-gt|-lt|-ge|-le)\s*\"?\s*(\$\(|[0-9])"), "macOS 的 wc 输出带前导空格，按字符串比会不相等", "先 tr -d ' ' 再比，或 read -r 数 _ < <(… | wc -l) 后用 [ \"$数\" -eq N ]"),
+]
+RULE = {r[0]: r for r in RULES}
+ENT = re.compile(r"^(\S+?):(\d+):([a-z0-9-]+):([0-9a-f]{8})\s+(\S.*)$")   # 文件:行:规则:指纹 理由
+
+
+def lines_of(p):
+    """要查的行号和内容：脚本逐行（整行是注释的不要）；.md 只要 ```bash 一类的代码块（三个以上反引号或 ~~~ 开的都算）。
+    反斜杠续行先拼成一行再查，行号记第一行：不然 sed 换行接 -i 这种普通写法整条漏掉。"""
+    try: text = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError): return
+    fence, lang, buf, start = None, None, None, 0   # fence：开代码块的那串符号，None 是不在块里
+    for i, l in enumerate(text.split("\n"), 1):
+        if p.suffix == ".md":
+            m = re.match(r"^(`{3,}|~{3,})(\S*)", l)
+            if m and fence is None: fence, lang, buf = m.group(1), m.group(2), None; continue
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2): fence, lang, buf = None, None, None; continue
+            if fence is None or lang not in FENCE: continue
+        if buf is None:
+            if l.lstrip().startswith("#"): continue
+            buf, start = l, i
+        else:
+            buf += " " + l.lstrip()
+        if re.search(r"(^|[^\\])(\\\\)*\\$", buf): buf = buf[:-1]; continue   # 行尾单个反斜杠：接着拼下一行
+        yield start, buf; buf = None
+    if buf is not None: yield start, buf
+
+
+PLAIN = {"sed-i", "touch-d", "date-d", "stat-c", "readlink-f", "grep-P", "xargs-r"}   # “GNU 选项”这一类：查以前先把纯字符串抹掉（blank）。别的不抹：
+# mapfile、${变量^^}、"$变量中文"、grep '[全角]' 这些写进双引号里照样出事，按写法认的规则不抹——文里要提到就换个说法，或像 MF 那样拆开拼
+
+
+def blank(l):
+    """把纯字符串抹成空格（长度不变），只给 PLAIN 那几条规则用：引号里的、echo 和 printf 后面的参数，是在说命令，不是在跑命令。
+    挑的是最常见的写法，认了的漏报：python 里拼脚本的字符串、不加引号的 here-document、die 和 ok 这类自定义函数后面不加引号的参数。
+    照查的：$(…) 和反引号里的；sh -c、eval 后面那个引号里的，那是真命令。"""
+    o, st, arg, prev, word, i, n = list(l), [], False, "", "", 0, len(l)   # st 每进一层记一项 [引号, 抹不抹, 出来以后是不是还在 echo 的参数里]
+    while i < n:
+        c = l[i]; top = st[-1] if st else None
+        if top and top[0] == "'":   # 单引号：到下一个单引号为止，中间不看别的
+            j = l.find("'", i); j = n if j < 0 else j
+            if top[1]: o[i:j] = " " * (j - i)
+            i, st = j + 1, st[:-1]; continue
+        if c == "\\": i += 2; continue
+        if c == "$" and l.startswith("$(", i): st.append(["(", False, arg]); arg, word, prev, i = False, "", "", i + 2; continue
+        if top and c == top[0]: arg = st.pop()[2]; i += 1; continue   # 这一层关上了
+        if c == '"' or c == "`" or (c == "'" and not (top and top[0] == '"')):   # 双引号里的单引号是字面（it's）
+            st.append([c, (word or prev) not in ("-c", "eval"), arg]); word = ""; i += 1; continue
+        hide = top[1] if top else arg; cmd = not top or top[0] == "("   # cmd：在命令里，不在引号里
+        if hide and cmd and c in ";|&)": arg, hide = False, False   # 分号、管道、右括号结束 echo 的参数
+        if hide:
+            if c not in " \t": o[i] = " "
+        elif cmd and c in " \t;|&(){}<>":   # 词到头了；分号、管道、右括号结束 echo 的参数
+            if word: arg, prev, word = word in ("echo", "printf"), word, ""
+            if c in ";|&)": arg = False
+        elif cmd: word += c
+        i += 1
+    return "".join(o)
+
+
+def in_scope(p, root):
+    """仓库里所有的脚本：.sh、.py、.js，没后缀但第一行是 #! …sh 的，和 .md（只查代码块）。"""
+    if set(p.relative_to(root).parts) & SKIP or p.name in (ALLOW, Path(__file__).name): return False
+    if p.suffix in (".sh", ".py", ".js", ".mjs", ".md"): return True
+    if p.suffix: return False
+    try: head = p.open("rb").readline(200).decode("latin-1")
+    except OSError: return False
+    return head.startswith("#!") and bool(re.search(r"\b(ba|da|z|k|a)?sh\b", head))
+
+
+def fingerprint(code): return hashlib.sha1(code.strip().encode("utf-8")).hexdigest()[:8]
+
+CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报这一条规则，而且只报这一条；规则写 None 的是说了没跑的，一条都不报
+    ("bash4-syn", "  a) echo 一 ;;&"), ("bash4-syn", "  ;&"), ("bash4-syn", "  a) echo 一;;&"), ("bash4-syn", "  b) echo 二;&"), ("bash43-nameref", "typeset -n 名=别的"), ("bash43-nameref", "declare -n 名=别的"),
+    ("touch-d", "touch --date 明天 文件"), ("touch-d", "touch -d 明天 文件"),
+    ("sed-i", "sed --in-place 's/甲/乙/' 文件"), ("sed-i", "sed -i'' -e 's/甲/乙/' 文件"), ("sed-i", "sed -e 's/甲/乙/' --in-place 文件"), ("sed-i", "sed --in-place=.bak 's/甲/乙/' 文件"),
+    (None, 'echo "改成 date -d @纪秒 || date -r 纪秒"'), (None, "echo 'BSD 的 xargs -r 会报错'"), (None, 'printf "%s\\n" "用 stat -c %Y 取，sed -i s/甲/乙/ 改"'),
+    (None, "echo 用 sed -i 改，或 touch -d 明天"), (None, 'die "旧 macOS 没有 readlink -f 和 grep -P"'), (None, "echo \"it's\"; cat 文件"),
+    ("sed-i", "sh -c 'sed -i s/甲/乙/ 文件'"), ("sed-i", 'eval "sed -i s/甲/乙/ 文件"'), ("date-d", 'echo "现在：$(date -d @0)"'), ("xargs-r", "echo 删 | xargs -r rm"),
+]
+
+
+def scan(root, only=None):
+    """所有命中：(相对路径, 行号, 规则编号, 那一行的内容)。"""
+    out, seen = [], set()
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.resolve() in seen or not in_scope(p, root): continue
+        seen.add(p.resolve()); rel = p.relative_to(root).as_posix()
+        if only and rel not in only: continue
+        try: shim = "compat:$PATH" in p.read_text(encoding="utf-8")   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底
+        except (OSError, UnicodeDecodeError): shim = False
+        for i, l in lines_of(p):
+            s = PROBE.sub(lambda m: m.group(1) + " " * len(m.group(2)), l); b = blank(s)   # command -v xxx 是在探有没有这个命令，抹掉；再抹纯字符串
+            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(b if rid in PLAIN else s) and not (rid == "timeout" and shim)]
+    return out
+
+
+def check(root, only=None, quiet=False, allow=None):
+    """返回没过的说明（空就是过），没过时逐条打出来。allow 换一份名单用（负向核对用），不传就是 scripts/portability.allow。"""
+    bad, hits, moved = [], scan(root, only), []
+    keep = set()   # 允许名单放行的命中下标
+    txt = (Path(allow) if allow else HERE / ALLOW).read_text(encoding="utf-8"); ent = txt.split("\n")
+    for n, raw in enumerate(ent, 1):
+        if not raw.strip() or raw.startswith("#"): continue
+        m = ENT.match(raw)
+        if not m: bad.append("%s:%d 写法不对（文件:行:规则:指纹 理由）：%s" % (ALLOW, n, raw)); continue
+        path, line, rid, fp = m.group(1), int(m.group(2)), m.group(3), m.group(4)
+        if only and path not in only: continue
+        live = [k for k, h in enumerate(hits) if h[0] == path and h[2] == rid and fingerprint(h[3]) == fp]
+        if not live: bad.append("名单里的这一行已经不命中了，删掉：%s" % raw); continue
+        k = min(live, key=lambda x: abs(hits[x][1] - line))   # 一条只放行一处：同样内容的行有几行时取行号离得近的那个，其余的照红（照抄名单内的一行绕不过去）
+        keep.add(k)
+        if hits[k][1] != line: moved.append("%s:%d→%d" % (path, line, hits[k][1]))
+    for k, (rel, i, rid, l) in enumerate(hits):
+        if k in keep: continue
+        why, fix = RULE[rid][2:]
+        bad.append("%s:%d [%s] %s；改成：%s\n    改不了的，带理由写进 %s：%s:%d:%s:%s 理由" % (rel, i, rid, why, fix, ALLOW, rel, i, rid, fingerprint(l)))
+    cap = re.search(r"^# 上限：(\d+)", txt, re.M)
+    n_ent = sum(1 for r in ent if r.strip() and not r.startswith("#"))
+    if not only:
+        if not cap: bad.append("%s 缺“# 上限：N”这一行（只许减靠它硬拦）" % ALLOW)
+        elif n_ent > int(cap.group(1)): bad.append("%s 有 %d 条，超过上限 %s：名单只许减，新坑先改代码" % (ALLOW, n_ent, cap.group(1)))
+        elif n_ent < int(cap.group(1)) and not quiet: print("%s 只剩 %d 条，把“# 上限：%s”改成 %d" % (ALLOW, n_ent, cap.group(1), n_ent))
+    if moved and not quiet: print("名单里这些行的行号旧了，照着改 %s：%s" % (ALLOW, " ".join(moved)))
+    if bad and not quiet: print("\n".join(bad))
+    return bad
+
+
+def selftest(src):
+    """负向核对：往一份脚本的副本里插一条 mapfile，应当红，报错里要写是哪条规则、怎么改；不插应当绿。
+    过得了再核两样：名单一条只放行一处（名单内的那一行照抄一份，副本要红）；.md 第二段代码块。"""
+    d = Path(tempfile.mkdtemp(prefix="portability-")); (d / "scripts").mkdir(); cp = d / "scripts" / Path(src).name
+    try:
+        shutil.copy(src, cp); only = {"scripts/" + cp.name}
+        base = check(d, only, quiet=True)
+        if base: print("不插就红，负向核对做不了：%s" % base[0]); return 1
+        text = cp.read_text(encoding="utf-8"); hit = MF + " -t 行 < 文件\n"; cp.write_text(text + hit, encoding="utf-8")
+        bad = check(d, only, quiet=True); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 1, RULES[0][0])
+        if not (len(bad) == 1 and bad[0].startswith(want) and RULES[0][3] in bad[0]):
+            print("插了 %s 没红，或者报错里没写正确写法：%s" % (MF, bad)); return 1
+        al = d / "a.allow"; al.write_text((HERE / ALLOW).read_text(encoding="utf-8").rstrip("\n") + "\nscripts/%s:%d:%s:%s 负向核对用\n" % (cp.name, text.count("\n") + 1, RULES[0][0], fingerprint(hit)), encoding="utf-8")   # 真名单加上这一行
+        bad = check(d, only, quiet=True, allow=al)
+        if bad: print("名单里写了这一条，还红：%s" % bad[0]); return 1
+        cp.write_text(text + hit + hit, encoding="utf-8")
+        bad = check(d, only, quiet=True, allow=al); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 2, RULES[0][0])
+        if not (len(bad) == 1 and bad[0].startswith(want)):
+            print("名单里的一行放行了好几处（照抄名单内的那一行就绕过去了），一条只许放行一处：%s" % bad); return 1
+        return mdtest(d) or jointest(d) or ruletest(d)
+    finally: shutil.rmtree(d, ignore_errors=True)
+
+
+def mdtest(d):
+    """负向核对（.md）：代码块关上以后下一段还进得去——第二段 bash 代码块里的要红；不是 shell 的代码块里的不红。"""
+    hit = MF + " -t 行 < 文件"; ls = ["# t", "```bash", "echo 第一段", "```", "说明", "```text", hit, "```", "```bash", "echo 第二段", hit, "```"]
+    (d / "t.md").write_text("\n".join(ls) + "\n", encoding="utf-8")
+    bad = check(d, {"t.md"}, quiet=True); at = ls.index(hit, ls.index(hit) + 1) + 1   # 第二处（第二段 bash 里）的行号
+    if len(bad) == 1 and bad[0].startswith("t.md:%d [%s]" % (at, RULES[0][0])): return 0
+    print(".md 第二段 bash 代码块里的 %s 没红，或者把不是 shell 的代码块里的报了：%s" % (MF, bad)); return 1
+
+
+def jointest(d):
+    """负向核对：反斜杠续行拼起来查（sed 换行接 -i 要红，行号记第一行）；四个反引号开的 bash 代码块照查。"""
+    (d / "j.sh").write_text("#!/usr/bin/env bash\necho 前\nsed \\\n  -i s/甲/乙/ 文件\n", encoding="utf-8")
+    (d / "j.md").write_text("# t\n````bash\n" + MF + " -t 行 < 文件\n````\n", encoding="utf-8")
+    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"j.sh", "j.md"}))
+    if got == [("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i")]: return 0
+    print("续行拼接或四个反引号的代码块没查到：%s" % got); return 1
+
+
+def ruletest(d):
+    """登记表的用例：CASES 每样写一行，报的是那一条规则、只报那一条。"""
+    (d / "r.sh").write_text("#!/usr/bin/env bash\n" + "\n".join(l for _, l in CASES) + "\n", encoding="utf-8")
+    got = {}
+    for _, i, rid, _ in scan(d, {"r.sh"}): got[i - 2] = got.get(i - 2, []) + [rid]   # 第 1 行是 #!，不扫；下标对回 CASES
+    bad = ["要报 %s，报的是 %s：%s" % (rid or "什么都不报", got.get(k, []), l) for k, (rid, l) in enumerate(CASES) if got.get(k, []) != ([rid] if rid else [])]
+    if not bad: return 0
+    print("登记表里有写法没报、报错了规则，或者引号里、echo 后面说了句命令也报了：\n" + "\n".join(bad)); return 1
+
+
+def main(argv):
+    root, only, src = HERE.parent, set(), None
+    while argv:
+        a = argv.pop(0)
+        if a == "--list":
+            for rid, _, why, fix in RULES: print("%-13s %s；改成：%s" % (rid, why, fix))
+            return 0
+        if a == "--only" and argv: only.add(argv.pop(0))
+        elif a == "--selftest" and argv: src = argv.pop(0)
+        elif a.startswith("-"): print("不认识的参数，或者后面少了东西：%s" % a); return 2
+        else: root = Path(a).resolve()
+    if src: return selftest(src)
+    if not root.is_dir(): print("不是目录：%s" % root); return 2
+    return 1 if check(root, only or None) else 0
+
+
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

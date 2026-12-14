@@ -2,8 +2,11 @@
 # Input: update [stable|beta] | channel <stable|beta> | notice | version。Output: 升级本 skill，或一行新版提醒。Pos: 由 fac 和 npx 安装脚本调用；只连本仓库的 origin。
 set -u
 URL="https://github.com/DwDestiny/agent-factory.git"
+# 本文件所在的 skill 根目录的真路径：自己是软链接就逐级解开，目录里的软链接交给 cd 和 pwd -P。不用 readlink -f：旧 macOS 没有
+_self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
+  case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")/.." && pwd -P; }
 main() {
-  HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; CFG="$(printf %s "${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}")"
+  HERE="$(_self)"; CFG="$(printf %s "${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}")"
   export GIT_TERMINAL_PROMPT=0; command -v timeout >/dev/null 2>&1 || export PATH="$HERE/scripts/compat:$PATH"
   VER="$(ver)"; CH="${FAC_CHANNEL:-$(conf FAC_CHANNEL)}"; [ "$CH" = beta ] || CH=stable
   case "${1:-version}" in

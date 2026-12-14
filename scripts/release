@@ -3,7 +3,10 @@
 # 0.6.0-beta.1 是测试版；0.6.0 是正式版，要先有同号测试版、满 3 天、之后没改过功能；0.6.1 这种末位不是 0 的只修 bug，直接发正式版。--now 跳过测试期，理由写进发版说明。
 # 修 bug 一律从 main 开 hotfix 分支发，发完把 main 合回 beta。
 set -eu
-cd "$(dirname "$(readlink -f "$0")")/.."; die() { echo "$*" >&2; exit 1; }
+# 仓库根目录的真路径：自己是软链接就逐级解开，目录里的软链接交给 cd 和 pwd -P。不用 readlink -f：旧 macOS 没有
+_root() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
+  case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")/.." && pwd -P; }
+cd "$(_root)"; die() { echo "$*" >&2; exit 1; }
 v="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' SKILL.md | head -1)"; why=""
 [ "${1:-}" = --now ] && why="${2:?--now 后面写理由}"
 echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "版本号不对：$v"

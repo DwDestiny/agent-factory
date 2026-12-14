@@ -4,7 +4,7 @@
 set -u
 # 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
 unset ${!FAC_@}
-H="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; bad=0; n=0
+H="$(cd "$(dirname "$0")/.." && pwd -P)"; bad=0; n=0
 # nvm 装好的 node 不一定在 PATH（非交互 shell 不读 ~/.bashrc）；安装测试要跑真 install.mjs，补一串通用 nvm 路径
 if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
 ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; fi; }   # 标签里带命令替换的，先把退出码存进变量再 ok，不然命令替换会把它冲成自己的退出码，这条永远绿
@@ -12,29 +12,16 @@ has() { grep -q -- "$2" <<<"$1"; }
 touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
 
 echo "== 文字"
-# 这几个词拆开拼：后面泵那遍跨平台扫描连本文件也扫，守卫自己不能带着它们。这两条多查了 local 的 -n、touch 的 -d 和验收 skill 的 ctl，泵那遍不查，所以留着
-mf="map""file"; ra="read""array"; da="declare"" -A"; tc="ta""c"
-b4="$(grep -rnE '(^|[^a-z_])('"${mf}|${ra}"')([^a-z_]|$)|'"${da}"'|local -n ' "$H/fac" "$H/scripts" "$H/.agents/skills" --include=fac --include=*.sh --include=ctl 2>/dev/null | grep -v selfcheck.sh)"; [ -z "$b4" ]; ok "不用 macOS 自带 bash 3.2 没有的写法（${mf}、关联数组）$b4" $?
-gt="$(grep -rnE '(^|[^a-z_-])'"${tc}"'([^a-z_]|$)|sed -i( |$)|touch -d ' "$H/fac" "$H/scripts" "$H/.agents/skills" --include=fac --include=*.sh --include=ctl 2>/dev/null | grep -v 'grep -rnE')"; [ -z "$gt" ]; ok "不用 macOS 不认的 GNU 写法（${tc}、不带后缀的 sed -i、touch -d）$gt" $?
+# 跨平台写法：只在 Linux 的 GNU 工具、bash 4/5 下对、macOS 自带的 bash 3.2 和 BSD 工具下不对的写法，一条条登记在 scripts/portability.py，自检扫全仓库。
+# 挨了新坑先登记再修；一时改不了的写进 scripts/portability.allow，名单只许减：名单外的新命中红，名单里已经不命中的行也红
+port="$(python3 "$H/scripts/portability.py" "$H" 2>&1)"; rc=$?
+[ $rc = 0 ]; ok "脚本不用 macOS 自带的 bash 3.2 和 BSD 工具下不对的写法（登记表 scripts/portability.py，名单 scripts/portability.allow）$port" $?
+python3 "$H/scripts/portability.py" --selftest "$H/scripts/fac" 2>&1; ok "跨平台登记表负向核对：往 scripts/fac 的副本里插一条 bash 3.2 没有的写法就红，报错里写了正确写法；名单一条只放行一处（照抄名单内的那一行，副本照红）；.md 第二段 bash 代码块里的也红（第一段关上以后曾经整段不扫）；登记表补的几样（case 落到下一支的两种写法、typeset 的变量引用、touch 的 --date、sed 的 --in-place 和 -i 带空后缀）各写一行都报；引号里、echo 后面说的 sed -i、date -d 这些不报，真跑的（sh -c 后面、命令替换里的）照报" $?
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
 hp=0; for i in $(seq 1 20); do (set -o pipefail; bash "$H/fac" help | grep -q 'fac run') || hp=$((hp+1)); done
 [ "$hp" = 0 ]; ok "fac help 在 pipefail 管道提前关上时不带 SIGPIPE 退（连跑 20 次）" $?
 bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bash -n" $?
 [ -d "$H/.agents/skills/verify-factory" ] && bash "$H/scripts/verify-check.sh" "$H/.agents/skills/verify-factory" >/dev/null 2>&1; ok "本仓库这份 verify-factory 过 verify-check 结构体检" $?
-mb="$(python3 - "$H" <<'PYMB'
-import os,re,sys
-root=sys.argv[1]; out=[]
-pat=re.compile(r"\b(grep|sed|awk)\b.*(?<!!)\[[^\]\s\"$]*[^\x00-\x7f][^\]\s\"$]*\]")
-for dp,ds,fs in os.walk(os.path.join(root,"scripts")):
-    for fn in fs:
-        p=os.path.join(dp,fn)
-        if not (fn.endswith(".sh") or fn=="fac"): continue
-        for i,l in enumerate(open(p,encoding="utf-8",errors="replace"),1):
-            if "PYMB" in l or l.lstrip().startswith("#"): continue
-            if pat.search(l): out.append("{}:{}".format(os.path.relpath(p,root),i))
-print(" ".join(out))
-PYMB
-)"; [ -z "$mb" ]; ok "grep/sed/awk 的方括号里不放全角字符（macOS 的 BSD 工具按字节认）$mb" $?
 [ "$(wc -c < "$H/SKILL.md")" -le 9000 ]; ok "SKILL.md 不超过 9000 字节" $?
 trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"   # 发版前体验单独算：发版前才读
 issue="$(wc -c < "$H/references/issue.md")"   # 提 issue 的指引也单独算：出了毛病才读
@@ -74,7 +61,15 @@ print(ok, why)
 PY
 )"; has "$pw" '认不出' && has "$pw" '空出核不够'; ok "泵·放不下时叫醒原因里写出认不出的需要行 $pw" $?
 # 本仓库自己也带 .factory/：skill 自己的检出不算工厂项目，不然 CI 的目录名 agent-factory 被拿去搜，README 里就有，误红
-names="$(find "$HOME/work" -maxdepth 3 -type d -name .factory 2>/dev/null | xargs -r -n1 readlink -f | grep -vxF "$(readlink -f "$H")/.factory" | xargs -r -n1 dirname | xargs -r -n1 basename; cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
+names="$(python3 - "$H" "$HOME/work" <<'PYN'
+import os,sys
+own=os.path.realpath(os.path.join(sys.argv[1],".factory"))   # 本仓库自己的检出不算工厂项目
+for dp,ds,fs in os.walk(sys.argv[2]):
+    if dp.count(os.sep)-sys.argv[2].rstrip("/").count(os.sep)>=3: ds[:]=[]   # 只看三层，同 find -maxdepth 3
+    for d in ds:
+        if d == ".factory": p = os.path.realpath(os.path.join(dp, d)); p != own and print(os.path.basename(os.path.dirname(p)))
+PYN
+cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
 hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude-dir=_tmp --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
 [ -z "$hit" ]; ok "没有项目专属的名字 $hit" $?
 # 验收要不要界面是二选一（任务书 需要：界面验收/无界面，或项目 .factory/config 写 FAC_UI=yes|no）；本仓库自己是纯命令行，写 FAC_UI=no 声明，验收任务书不用每份都写（负向核对：拿掉那一行，红）
@@ -95,42 +90,7 @@ dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git -- "${dw}-bo
 miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|package.json|fac|scripts|references|assets|agents|_tmp|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
 [ -z "$miss" ]; ok "根目录没有乱放的东西 $miss" $?
 
-# macOS 自带的 bash 3.2 会把紧跟在变量后面的中文当成变量名：$名（ 要写成 ${名}（
-hit="$(cd "$H/scripts" && LC_ALL=C grep -nE '\$[A-Za-z_][A-Za-z0-9_]*[^[:print:][:space:]]' fac *.sh release engines/* box/* drivers/*.sh 2>/dev/null | grep -v -e '^[^:]*:[0-9]*:[[:space:]]*#' -e '\.md:' -e "LC_ALL=C grep" | cut -c1-60)"; [ -z "$hit" ]; ok "变量后面紧跟中文的都加了花括号 $hit" $?
 grep -q '"darwin"' "$H/package.json" && grep -q darwin "$H/scripts/install.mjs"; ok "安装配置和说明里支持的系统一致" $?
-hit="$(python3 - "$H" <<'PYX'
-import os,re,sys
-root=sys.argv[1]
-files=[os.path.join(root,"fac"),os.path.join(root,"scripts","fac"),os.path.join(root,"scripts","release")]
-sroot=os.path.join(root,"scripts")
-for dp,ds,fs in os.walk(sroot):
-    for fn in fs:
-        p=os.path.join(dp,fn)
-        rel=os.path.relpath(p,root)
-        if fn.endswith(".sh") or os.path.dirname(rel).endswith(("engines","box")):
-            files.append(p)
-maptoken="map"+"file"; readtoken="read"+"array"; tactoken="ta"+"c"
-bash4=re.compile(r"\b(?:{}|{})\b|\b(?:declare|local)\s+-[A-Za-z]*A".format(maptoken,readtoken))
-tacpat=re.compile(r"\b{}\b".format(tactoken))
-sedbad=re.compile(r"\bsed\b[^|;#]*\s-i(?:\s|$)|\bsed\b[^|;#]*--in-place")
-out=[]
-seen=set()
-for p in files:
-    if p in seen or not os.path.isfile(p):
-        continue
-    seen.add(p)
-    try:
-        lines=open(p,encoding="utf-8",errors="replace").read().splitlines()
-    except OSError:
-        continue
-    for i,line in enumerate(lines,1):
-        if "grep " in line or line.lstrip().startswith("#"):   # 守卫和注释里本来就写着这些词，查的是真在用的
-            continue
-        if bash4.search(line) or tacpat.search(line) or sedbad.search(line):
-            out.append("{}:{}:{}".format(os.path.relpath(p,root),i,line[:80]))
-print("\n".join(out))
-PYX
-)"; [ -z "$hit" ]; ok "脚本不用 bash4 才有或 macOS 没有的写法 $hit" $?
 python3 - "$H/scripts/selfcheck.sh" <<'PY'
 import sys
 needle = 'p' + 'kill'
@@ -341,7 +301,7 @@ E
 chmod +x "$T/sbin/ssh"; printf 'fh engb
 fh2 engb
 ' > "$CF/hosts"; : > "$CF/ext/remote.sh"; export SSH_MINI_LOG="$T/sshmini-log"; : > "$SSH_MINI_LOG"
-PATH="$T/sbin:$PATH" bash "$F" plan j1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" '远程 fh2：' && ! grep '^远程 fh2' "$T/o" | grep -q '连不上' && [ "$(wc -l < "$SSH_MINI_LOG")" -ge 2 ] && ! grep -q 'nf=0' "$SSH_MINI_LOG"; ok "登记了几台远程就探几台" $?; rm -f "$CF/hosts" "$CF/ext/remote.sh"
+PATH="$T/sbin:$PATH" bash "$F" plan j1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" '远程 fh2：' && ! grep '^远程 fh2' "$T/o" | grep -q '连不上' && [ "$(wc -l < "$SSH_MINI_LOG" | tr -d " ")" -ge 2 ] && ! grep -q 'nf=0' "$SSH_MINI_LOG"; ok "登记了几台远程就探几台" $?; rm -f "$CF/hosts" "$CF/ext/remote.sh"
 
 # 主检出读的 .factory 必须就是主线那份：三种不一致，health 报、land 拦，写理由才过；只有清单里的运行态（queue、pump）不算
 SVR="$PWD"
@@ -662,6 +622,11 @@ echo "== 安装和更新"
 V="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)"
 [ -n "$V" ] && grep -qF "\"version\": \"$V\"" "$H/package.json" && grep -q "^## $V\( \|\$\)" "$H/CHANGELOG.md"; ok "三处版本号一致（${V}）" $?
 U="$T/up"; mkdir -p "$U"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$U"; cd "$U"; git init -q; unset FAC_CHANNEL FAC_AUTO_UPDATE FAC_UPDATE_CHECK FAC_DEV
+# 从软链接叫 update.sh 和 scripts/release，认的是真文件所在的目录（去掉 readlink -f 那一版认错了：读错 SKILL.md、在错的目录读版本）。软链接旁边放一份假版本号，认错就露馅
+SL="$T/slink"; mkdir -p "$SL/real/scripts" "$SL/via/bin"; cp "$H/SKILL.md" "$SL/real/"; cp "$H/scripts/update.sh" "$H/scripts/release" "$SL/real/scripts/"; (cd "$SL/real" && git init -q)
+printf '> 假的 ·\n' > "$SL/via/SKILL.md"; ln -s "$SL/real/scripts/update.sh" "$SL/via/bin/factory-update"; ln -s ../real/scripts/release "$SL/via/release"; ln -s ../release "$SL/via/bin/factory-release"; ln -s real "$SL/linkreal"
+a="$(bash "$SL/via/bin/factory-update" version | sed 's/（.*//')"; b="$(bash "$SL/linkreal/scripts/update.sh" version | sed 's/（.*//')"; bash "$SL/via/bin/factory-release" > "$T/o" 2>&1; c=$?
+[ "$a" = "$V" ] && [ "$b" = "$V" ] && [ $c -ne 0 ] && has "$(cat "$T/o")" 要在 beta 分支上发; ok "从软链接（绝对的、相对的、套两层的、目录是软链接的）叫 update.sh 和 scripts/release，读的是真目录里的版本" $?
 rel() { sed "s/^> [0-9][^ ]* ·/> $1 ·/" SKILL.md > SKILL.md.tmp && mv SKILL.md.tmp SKILL.md; printf '# x\n\n## %s\n新的%s\n' "$1" "$1" > CHANGELOG.md; git add -A; git commit -qm "$1"; git tag "v$1"; }
 rel 0.9.0; rel 0.10.0-beta.2; export CLAUDE_CONFIG_DIR="$T/cc" FACTORY_REPO="file://$U"; D="$CLAUDE_CONFIG_DIR/skills/factory"; ni() { node "$H/scripts/install.mjs" "$@"; }
 CDX="$HOME/.agents/skills/factory"
@@ -896,7 +861,7 @@ rm -rf "$HOME/.config/factory/probe"; FAKE_MODE=motd-only PL --now > "$T/o" 2>&1
 printf 'pn1 host f1\npn2 host f2\npn3 host f3\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
 FAKE_MODE=motd PL --now > "$T/o" 2>&1
 a=0; for h in pn1 pn2 pn3; do grep "^$h" "$T/o" | grep -q 构建 || a=1; done
-[ "$a" = 0 ] && [ "$(wc -l < "$SSH_LOG")" -ge 3 ] && ! grep -q 'nf=0' "$SSH_LOG"; ok "3 台登记全探到、每次 ssh 都带 -n" $?
+[ "$a" = 0 ] && [ "$(wc -l < "$SSH_LOG" | tr -d " ")" -ge 3 ] && ! grep -q 'nf=0' "$SSH_LOG"; ok "3 台登记全探到、每次 ssh 都带 -n" $?
 
 # 4. 连不上进冷却：5 分钟内不再探（负向核对：冷却判断改回去，第二次又发起 ssh，这条红）
 rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
@@ -910,7 +875,7 @@ PCPU=4 PMEMFREE=8 PNET=ok PNODE=no PL --now > /dev/null 2>&1
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); k="dynamic_ts" if "dynamic_ts" in d else "ts"; d[k]-=150; json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/pcache"
 : > "$SSH_LOG"
 PCPU=99 PMEMFREE=1 PNET=no PNODE=no PL --now > "$T/o" 2>&1
-grep '^pcache' "$T/o" | grep -q '4/16G' && grep '^pcache' "$T/o" | grep -q '空闲内存不够' && grep '^pcache' "$T/o" | grep -q '出不了网' && [ "$(wc -l < "$SSH_LOG")" -ge 1 ] && grep '^pcache' "$T/o" | grep -qE '[0-9]{2}:[0-9]{2}/[0-9]{2}:[0-9]{2}'; ok "动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间" $?
+grep '^pcache' "$T/o" | grep -q '4/16G' && grep '^pcache' "$T/o" | grep -q '空闲内存不够' && grep '^pcache' "$T/o" | grep -q '出不了网' && [ "$(wc -l < "$SSH_LOG" | tr -d " ")" -ge 1 ] && grep '^pcache' "$T/o" | grep -qE '[0-9]{2}:[0-9]{2}/[0-9]{2}:[0-9]{2}'; ok "动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间" $?
 
 # 5. 缺工具且装不了时写出差什么（net=no 让“可装”股也不过）
 mkprobe 'pt1 host fh'; rm -rf "$HOME/.config/factory/probe"
@@ -1780,8 +1745,6 @@ O62=_tmp/factory/d62/out-zcode
 [ "$a" = 0 ] && grep -q '^提示：.*没配提交署名.*user.name、user.email' "$T/o" && [ ! -s "$O62/local-name.txt" ] && [ ! -s "$O62/local-email.txt" ] && [ "$(cat "$O62/commit.rc" 2>/dev/null)" != 0 ] && [ ! -s "$T/d6-gitconfig" ] && [ ! -e "$DRH/.gitconfig" ]; rc30=$?; [ $rc30 = 0 ] || { echo "--30 fac out--"; head -30 "$T/o"; for f in commit.rc local-name.txt local-email.txt; do echo "[$f] $(cat "$O62/$f" 2>&1 | tr '\n' '|')"; done; }
 ok "主控机没配署名：远程克隆不写、远程提交照旧失败，fac run 输出提示一行" $rc30
 
-# 27. macOS bash 3.2 没有 ${mf}：fac 里不许出现（负向核对：写回就红）
-! grep -q "$mf" "$H/scripts/fac"; ok "fac 不用 ${mf}（macOS bash 3.2）" $?
 
 # 28. rc=0 也把“不能快进留在 refs/fac”打出来：fac 退出打印段读 driver-pull.log（负向核对：删掉就红）
 grep -q '不能快进' "$H/scripts/fac"; ok "rc=0 也把不能快进留在 refs/fac 打出来" $?
