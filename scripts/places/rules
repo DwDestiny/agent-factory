@@ -1,14 +1,12 @@
 # 场所标签规则：一行一条，格式「标签<TAB>条件」。fac resources 按探测出的事实推，改这里就改判断。
 # 条件：竖线 | 分几股，每股里逗号隔开的检查都要过（或-与）。检查是 键<比较>值：= != >= <= > <。
 # 不带 + 的几股是“已经能跑”的或；+ 开头的是“可装”股，只差装东西时写进不能接、注明“没装，可装”。
-# 键来自探测事实：os arch cpu memtot memfree diskfree steal loadfree net node npm pnpm java mvn python3 uv docker bwrap sandbox-exec chrome claude
-#   （工具类值：ok=真能跑 no=没有）加上 cli.<工人>（devin zcode agy codex pi）、perm.worker.<工人>（migrate 里允许）、type、yieldfree（让路进程没在跑=ok）
+# 键来自探测事实：os arch cpu memtot memfree diskfree steal loadfree net chrome claude，工具类的键和 构建:<工具> 这几条标签
+#   由 scripts/places.py 的工具名单生成（加一样工具改那里，门槛也写在那里；工具类值：ok=真能跑 no=没有），加上 cli.<工人>（devin zcode agy codex pi dsh）、
+#   perm.worker.<工人>（migrate 里允许）、type、yieldfree（让路进程没在跑=ok）。
+# 调度判工具时，工人自己的启动脚本实现了 --probe 的，以它在沙箱里探到的为准（scripts/places/README.md「工人沙箱里看得到什么」）。
 # 值写法：数字按数字比，其余按字串。键探不到当不过。
 # 仓库不认识的场所类型不在这张表里：代码能不能去读它插件 meta 的 repo=（scripts/places/README.md「场所插件」）。
-构建:node	node=ok,memfree>=2 |+ node=no,net=ok,diskfree>=5,memfree>=2
-构建:java	java=ok,memfree>=3 |+ java=no,net=ok,diskfree>=5,memfree>=3
-构建:docker	docker=ok
-构建:python	python3=ok,memfree>=1
 重活	loadfree>=2,yieldfree=ok
 界面验收	chrome=ok | os=macos
 只收一次性命令	type=batch
@@ -18,3 +16,4 @@
 工人:agy	cli.agy=yes,perm.worker.agy=ok
 工人:codex	cli.codex=yes,perm.worker.codex=ok
 工人:pi	cli.pi=yes,perm.worker.pi=ok
+工人:dsh	cli.dsh=yes,perm.worker.dsh=ok

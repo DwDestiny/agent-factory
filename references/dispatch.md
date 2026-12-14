@@ -18,3 +18,6 @@
 ## 机器和工人
 - 工人每家一个启动脚本，至少两家；远程打工机、插件场所可选。接法在 `scripts/engines/README.md`、`scripts/places/README.md`；驱动在 `scripts/drivers/`，远程机器不放代码平台凭据。
 - 机器上还有别的仓库或凭据时，用 `scripts/box/devin` 这类沙箱包一层，派工前后用 `scripts/box/repos-check` 比对别的仓库没被动过。
+
+## 工人沙箱里看得到什么
+- 机器上有 Java，不等于上了沙箱的工人看得到。启动脚本实现了 `--probe` 的（`scripts/engines/README.md`「在自己的沙箱里探工具」），判 `构建:…` 以它沙箱里探到的为准，`fac plan` 会写明；工具放进 `FAC_TOOLS_DIR` 就看得到。远程在驱动的 `prepare` 里探（启动模型以前），缺了就冷却、换一处；要构建工具的远程活，不知道就按不能接。规则见 `scripts/places/README.md`「工人沙箱里看得到什么」。

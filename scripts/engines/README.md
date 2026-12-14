@@ -18,13 +18,47 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 3. 超过限时就停。照写 `timeout` 就行，macOS 上没有这个命令，`fac` 会补上。
 4. 成功退出 0，失败退出别的数。
 
+## PATH 和工具目录
+
+补 PATH 的写法只有一份：`scripts/engines/fac-path.sh`。启动脚本 source 它（`fac_path`），机器探测的远端脚本把它整个内嵌（`fac_path cli`），远程的 runner 也 source 它。别处再写一遍就是第二份，会对不上。
+
+- 工具目录 `FAC_TOOLS_DIR`：环境变量给了用它的；没给看这台机器的 `~/.config/factory/config`（项目 `.factory/config` 里的 `fac` 会带给启动脚本）；再没有用缺省 `~/fac/tools`。下面每个 `*/bin` 都加进 PATH。只认这一个变量。
+- 远程打工机不转发主控机的值，用的是**远程自己的**（远程的环境变量、远程的 `~/.config/factory/config`、再没有才缺省）。远程的 `--probe` 结果记着那边工具目录的有效值，换了对不上就重探；机器探测也带回那边的有效值（探测行的 `tools=`，`places.py` 的机器探测和这里同一段编码），那边 config 改了，两分钟内沙箱缓存就对不上、重探。本机的有效值 `places.tools_dir()` 也是问这份 `fac_tools_dir` 算的，不另写一份。
+- `fac_path` 只加工具目录；`fac_path cli` 连 `~/.local/bin` 也加（工人 CLI 多半装在那儿）。只有机器探测和远程 runner 要替 `fac` 找工人 CLI 才带 `cli`；启动脚本不带——工人看得到什么由启动脚本自己定。
+
+## 可选：在自己的沙箱里探工具（`--probe`）
+机器上有 Java，不等于工人看得到：启动脚本上了沙箱（bwrap、容器），家目录被遮住，`~/fac/tools`、`~/.m2`、`~/.local/bin` 里的工具工人就用不上。机器探测在沙箱外跑，说“能接”，工人去了却什么测试都跑不了。所以启动脚本可以多守一条约定：
+
+```
+engines/<名字> --probe <命令>
+```
+
+- 在**这家工人干活时的同一个环境**里跑这一条 shell 命令：同一个沙箱、同一条 PATH、同样的挂载。不调模型、不读任务书、不看登录态。
+- 命令的标准输出、标准错误原样写到启动脚本的标准输出、标准错误；**退出码就是命令的退出码**。自己加超时：最多 `FAC_PROBE_TIMEOUT` 秒（缺省 20），超时退出 124。
+- 命令是什么由 `fac` 定（查工具、打一行 `FACBOX1 键=值`），启动脚本不用懂。**不放开沙箱里遮住的东西**：`--probe` 看得到什么，工人就看得到什么，不多给。
+- 工具目录是 `FAC_TOOLS_DIR`，PATH 怎么补见下面「PATH 和工具目录」，别在启动脚本里自己写一遍。`--probe` 和正式干活走同一段 PATH，探到的就是工人用得到的。
+- `fac` 怎么认哪家实现了：**只看脚本里有没有 `--probe` 这个词，不执行**。老启动脚本没有这个词，`fac` 不会拿 `--probe` 去叫它：本机派工照原来的机器探测走，和以前一样；**远程要构建工具的活不放**（沙箱里看得到什么不知道，`fac plan` 写“启动脚本没实现 --probe”）。
+- 探到的结果怎么用（本机和远程都一样）：`fac` 判 `构建:…` 时以沙箱里探到的为准；探了没有，原因写“机器上探到能跑，某某的沙箱里 Java 不能跑”；探失败（超时、出错）当工具都没有，原因写明是没跑起来还是超时。结果缓存 10 分钟、跨活共用，排队的重估不重探。规则见 `scripts/places/README.md`「工人沙箱里看得到什么」。
+- 远程打工机：选场所在推 kit 之前，探不了；所以探在驱动的 `prepare` 里（启动模型以前）：`push` 把 kit 推过去，`prepare` 叫 kit 里那份启动脚本的 `--probe`，这件活明写要的工具缺了就失败，`fac run` 冷却这处、换一处重选，并把结果记进缓存。
+
+随带的 `zcode` 是不设沙箱的写法；上了 bwrap 的启动脚本在起沙箱那几行之后、`exec bwrap` 之前照抄这两段（PATH 和挂载用的是同一个有效值）：
+
+```bash
+. "${FAC_PATH_SH:-$(dirname "$(readlink -f "$0")")/fac-path.sh}"   # fac 调它时给了 FAC_PATH_SH；手动跑用同目录那份
+fac_path
+fac_tools_dir; [ -d "$FAC_TOOLS_DIR" ] && B+=(--ro-bind "$FAC_TOOLS_DIR" "$FAC_TOOLS_DIR")   # 工具目录挂进沙箱，只读就够
+if [ "${1:-}" = --probe ]; then timeout "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"; exit $?; fi
+```
+
+自己写的启动脚本放在 `~/.config/factory/engines/` 时，把 `fac-path.sh` 也拷一份到旁边（推远程时它跟着 kit 走）。
+
 ## 随带的
 | 名字 | 用的命令 | 状态 |
 |---|---|---|
 | `claude` | Claude Code 的 `claude -p` | 实测过 |
 | `devin` | Devin CLI 的 `devin -p` | 实测过 |
 | `pi` | Pi Coding Agent 的 `pi -p`，要 Node.js 22.19 以上；指定 `FAC_PI_PROVIDER` 时要同时写 `FAC_PI_MODEL` | 实测过 |
-| `zcode` | ZCode CLI 的 `zcode -p` | 实测过 |
+| `zcode` | ZCode CLI 的 `zcode -p`；支持 `--probe`，把 `FAC_TOOLS_DIR` 放进 PATH | 实测过 |
 | `dsh` | DeepSeek Harness 的 `dsh headless`，工作区沙箱，用 `--add-dir` 放开主仓库的 git 目录好提交 | **照文档写的，没实测** |
 | `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL` | 实测过（写文件并提交） |
 | `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL` | 实测过 |
@@ -46,6 +80,6 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 
 ## 可选：远程打工机
 - 登记：`~/.config/factory/places` 一行一处，写法见 `scripts/places/README.md`（旧的 `hosts` 也认）。远程机只装工人 CLI 和登录态，不放代码平台凭据；非交互 ssh 不带 `~/.local/bin`，驱动和探测都会补它。
-- 通用驱动在 `scripts/drivers/`：`remote.sh` 接 host/shared，也接只带 connect 的场所插件。它实现 `probe/push/prepare/start/poll/pull/destroy`；`run` 只是兼容组合命令。`~/.config/factory/ext/remote.sh` 存在时优先，给还没搬完的本机接法留口。
+- 通用驱动在 `scripts/drivers/`：`remote.sh` 接 host/shared，也接只带 connect 的场所插件。它实现 `probe/push/prepare/start/poll/pull/destroy`；`run` 只是兼容组合命令。`push` 把整份 kit 推到临时目录、检查能执行了再整体换名，两件同时推同一处不互相覆盖；`prepare` 是闸：远程有这家工人的命令，启动脚本实现了 `--probe` 的在它的沙箱里把工具真跑一遍，这件活要的工具（`FAC_NEED_TOOLS`）缺了就失败。`~/.config/factory/ext/remote.sh` 存在时优先，给还没搬完的本机接法留口；它没有单独的 `prepare` 这一步，当它不探，要构建工具的远程活不放（删掉旧接法就改用仓库的 `remote.sh`）。插件自带的 driver 会不会探，只在它 `meta` 的 `probe=yes` 里声明（不扫源码）；声明了就得在 `prepare` 的标准输出打一行 `FACBOXJSON {"state":…,"rc":…,"facts":…,"tools":…}`，`fac run` 记进缓存，要构建工具的活没有这一行有效的就当 `prepare` 失败。
 - 契约写在驱动文件头：fac 传场所连接方式、工作树、任务书、输出目录和工人脚本；驱动不写 `out/rc` 和 `cost.jsonl`，都由 `fac run` 主体写。仓库不认识的场所类型由本机插件接，见 `scripts/places/README.md`「场所插件」。
 - 远程机不用配提交署名：`remote.sh start` 把主控机作者工作树的 `user.name`、`user.email`（`git config` 的生效值）写进远程克隆的本地 config，不碰远程全局配置。主控机自己没配的不写，`fac run` 的输出里提示一行。

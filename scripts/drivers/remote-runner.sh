@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 远程工作区里的工人包装：remote.sh push 拷入，start 后台启动。只读 run.env，不直接和 fac 说话。
+# 远程工作区里的工人包装：remote.sh push 拷入（和 fac-path.sh 一起在 kit 里），start 后台启动。只读 run.env，不直接和 fac 说话。
 set -u
 out="$1"
 . "$out/run.env"
 cd "$HOME/$RW" || { echo 2 > "$out/rc"; exit 2; }
-export PATH="$HOME/.local/bin:$PATH"
-for d in "$HOME"/fac/tools/*/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done
+. "$HOME/$KIT/fac-path.sh"; fac_path cli   # PATH 怎么补只写在一处（fac-path.sh，kit 里那份）：工具目录按远程自己的 FAC_TOOLS_DIR
+export FAC_PATH_SH="$HOME/$KIT/fac-path.sh"   # 启动脚本从这儿补它的 PATH，和 --probe 探的时候是同一条
 export FAC_WORKER_ROLE FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL FAC_RUN_TOKEN
 mkdir -p "$out/o"
 snap() { pct="$1"

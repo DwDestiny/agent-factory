@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -74,10 +75,92 @@ def duration_text(seconds):
 TYPES = ("local", "host", "shared", "batch", "ci")   # 仓库认识的类型；别的类型要有本机插件 ext/places/<类型>/
 TYPE_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 
-# 远端探测脚本：先补 PATH（非交互 ssh 不带 ~/.local/bin），逐个工具真跑一遍，最后输出一行 FACPROBE1 键=值。
+# 工具名单，只在这一份：机器探测（远端的 shell、本机的 python）、工人沙箱里的探测（BOX_SH）、规则表的 构建:<工具>、
+# 出局原因里的人话，都从它生成或读它。加一样工具只加一行（要说它的事再加规则表里别的标签）。
+#   事实里的键  规则表里的名（空：不生成 构建: 标签，只是探）  命令  参数（空：在 PATH 上就算有）  人话  直接股里工具以外还要过的  可装股里“确实没装”以外还要过的（None：没有可装股）
+TOOLS = (
+    ("node", "node", "node", ("--version",), "Node 不能跑", "memfree>=2", "net=ok,diskfree>=5,memfree>=2"),
+    ("npm", "", "npm", ("--version",), "npm 不能跑", "", None),
+    ("pnpm", "", "pnpm", ("--version",), "pnpm 不能跑", "", None),
+    ("mvn", "", "mvn", ("--version",), "Maven 不能跑", "", None),
+    ("uv", "", "uv", ("--version",), "uv 不能跑", "", None),
+    ("bwrap", "", "bwrap", ("--version",), "bwrap 不能跑", "", None),
+    ("java", "java", "java", ("-version",), "Java 不能跑", "memfree>=3", "net=ok,diskfree>=5,memfree>=3"),
+    ("docker", "docker", "docker", ("info",), "Docker 不能跑（docker info 不通，不自动装）", "", None),
+    ("python3", "python", "python3", ("--version",), "python3 不能跑", "memfree>=1", None),
+    ("sandbox-exec", "", "sandbox-exec", (), "sandbox-exec 没有", "", None),
+)
+TOOL_KEYS = tuple(t[0] for t in TOOLS)
+TOOL_BY_KEY = {t[0]: t for t in TOOLS}
+# 标签里的名 → 事实里的键，只在这一处对上：任务书“需要：”、规则表的 构建:<工具> 写的是标签里的名（python），探测事实里的键是命令名（python3）。
+# 远程 prepare 核对工具、出局原因里找事实都问 fact_key()，别处不许拿标签的名直接去 facts 里取
+TOOL_LABELS = {t[1]: t[0] for t in TOOLS if t[1]}
+
+
+def fact_key(tool):
+    """工具在标签里的名（需要：python）换成探测事实里的键（python3）。认不出的原样带回。"""
+    return TOOL_LABELS.get(tool, tool)
+
+
+def tool_checks_sh():
+    """机器探测和工人沙箱里的探测共用的这一段：每样工具真跑一遍，打 键=ok|no。从工具名单生成，两边不会走散。"""
+    return "".join('kv {} "$(runok {} {})"\n'.format(k, c, " ".join(a)) if a else 'kv {} "$(have {} | sed s/yes/ok/)"\n'.format(k, c)
+                   for k, _l, c, a, *_ in TOOLS)
+
+
+def tool_rules():
+    """规则表里 构建:<工具> 的几条：直接股是“工具真跑得起来”加门槛；写了可装门槛的多一股“可装”（只差装东西时说“没装，可装”）。"""
+    def checks(text):
+        return [tuple(m.groups()) for c in text.split(",") if c
+                for m in [re.fullmatch(r"([A-Za-z0-9_.]+)(>=|<=|!=|=|>|<)([A-Za-z0-9_.-]+)", c)] if m]
+    out = []
+    for key, label, _c, _a, _h, need, install in TOOLS:
+        if not label:
+            continue
+        arms = [(checks(key + "=ok" + ("," + need if need else "")), False)]
+        if install is not None:
+            arms.append((checks(key + "=no," + install), True))
+        out.append(("构建:" + label, arms))
+    return out
+
+
+# PATH 怎么补只写在一处（engines/fac-path.sh）：启动脚本 source 它，下面机器探测的远端脚本把它整个内嵌，远程的 runner 也 source 它。
+# 工具目录 FAC_TOOLS_DIR 的有效值（环境变量 > 这台机器的 ~/.config/factory/config > 缺省）也只由那份里的 fac_tools_dir 算：这里不另写一份，起个 bash 问它。
+# 以前这里自己算、只认环境变量和缺省，全局 config 里写的进不了沙箱缓存的键
+PATH_SH = open(os.path.join(HERE, "engines", "fac-path.sh"), encoding="utf-8").read()
+# 有效值要进探测那一行（键值里不出空格）：空格、制表、百分号百分号编码，Python 这边 unquote 回来。机器探测的 tools= 和 prepare 的 FACBOXDIR 用同一段
+TOOLS_ENC_SH = 'fac_tools_enc() { printf \'%s\' "$1" | sed \'s/%/%25/g; s/ /%20/g; s/\t/%09/g\'; }\n'
+
+
+def tools_unquote(v):
+    from urllib.parse import unquote
+    return unquote(v or "")
+
+
+def tools_dir():
+    """FAC_TOOLS_DIR 的有效值（这台机器上的）：环境变量 > 全局 config > 缺省，只由 engines/fac-path.sh 的 fac_tools_dir 算（同 fac 给工人补 PATH 的那一份）。
+    这里起个 bash 问它，不另写一份。相对路径按当前目录补全；问不出来返回 None（缓存键不比工具目录）。"""
+    rc, out, _err = run_out([shutil.which("bash") or "/bin/bash", "-c", '. "$1"; fac_tools_dir; printf %s "$FAC_TOOLS_DIR"', "fac",
+                             os.path.join(HERE, "engines", "fac-path.sh")], PROBE_TIMEOUT)
+    v = out.strip() if rc == 0 else ""
+    return (v if os.path.isabs(v) else os.path.abspath(v)) if v else None
+
+
+# 工人沙箱里的探测：叫启动脚本的 --probe 跑这一段，只认带 FACBOX1 的那一行。不补 PATH——工人看得到什么就是什么
+# （机器探测补 ~/.local/bin、工具目录是为了找工人 CLI 和工具；工人自己的 PATH 由启动脚本给）。
+BOX_SH = (
+    'kv() { printf \' %s=%s\' "$1" "$2"; }\n'
+    'have() { command -v "$1" >/dev/null 2>&1 && echo yes || echo no; }\n'
+    'runok() { command -v "$1" >/dev/null 2>&1 && "$@" >/dev/null 2>&1 && echo ok || echo no; }\n'
+    "printf 'FACBOX1'\n" + tool_checks_sh() + "echo\n")
+BOX_MARK = "FACBOX1"
+BOX_JSON_MARK = "FACBOXJSON"   # 远程驱动 prepare 里的探测结果：标准输出一行 FACBOXJSON {…}，fac run 转手记进缓存
+BOX_TIMEOUT = 30       # 启动脚本自己 20 秒封顶（FAC_PROBE_TIMEOUT），这里多留 10 秒给起沙箱
+BOX_TTL = 10 * 60      # 沙箱探测结果自己的有效期：起一次沙箱约半秒，排队每 30 秒重估不重探，10 分钟内跨活共用
+
+# 远端探测脚本：先补 PATH（内嵌的 fac-path.sh：非交互 ssh 不带 ~/.local/bin），逐个工具真跑一遍，最后输出一行 FACPROBE1 键=值。
 # 只输出一行带标记的：登录欢迎语混进来也认得出来。键值里不出空格（值内部用逗号和下划线）。
-PROBE_SH = r'''
-export PATH="$HOME/.local/bin:$HOME"/fac/tools/*/bin:"$PATH"
+PROBE_SH = (PATH_SH + "\nfac_path cli\n" + TOOLS_ENC_SH + r'''
 kv() { printf ' %s=%s' "$1" "$2"; }
 have() { command -v "$1" >/dev/null 2>&1 && echo yes || echo no; }
 runok() { command -v "$1" >/dev/null 2>&1 && "$@" >/dev/null 2>&1 && echo ok || echo no; }
@@ -137,16 +220,12 @@ for c in chrome google-chrome chromium chromium-browser; do
   if command -v "$c" >/dev/null 2>&1 && "$c" --version >/dev/null 2>&1; then chrome=ok; break; fi
 done
 kv chrome "$chrome"
-for t in node npm pnpm mvn uv bwrap; do kv "$t" "$(runok $t --version)"; done
-kv docker "$(runok docker info)"
-kv java "$(runok java -version)"
-kv python3 "$(runok python3 --version)"
-kv sandbox-exec "$(have sandbox-exec | sed s/yes/ok/)"
-kv claude "$(have claude)"
-for w in devin zcode agy codex pi; do kv "cli.$w" "$(have $w)"; done
+kv tools "$(fac_tools_enc "$FAC_TOOLS_DIR")"   # 远程那边的工具目录按它自己的值算出来的有效值：沙箱缓存的键要比它
+'''.lstrip() + tool_checks_sh() + r'''kv claude "$(have claude)"
+for w in devin zcode agy codex pi dsh; do kv "cli.$w" "$(have $w)"; done
 [ -d "$HOME/fac/ws" ] && kv ws "$(ls "$HOME/fac/ws" 2>/dev/null | wc -l | tr -d ' ')" || kv ws 0
 echo
-'''.strip()
+'''.strip())
 
 
 def remote_cmd(script):
@@ -260,23 +339,145 @@ def status_lines(places):
     return "".join(x + "\n" for x in out)
 
 
-def parse_probe(output):
-    """只认带 FACPROBE1 标记的那一行：解析成 键->值；没有这行、字段不对都返回 None（当连不上）。"""
+def parse_marked(output, mark):
+    """只认带标记的那一行（输出里最后一条）：解析成 键->值；没有这行、字段不对都返回 None。"""
     line = None
     for x in (output or "").splitlines():
-        if x.startswith(MARK):
+        if x.startswith(mark):
             line = x
     if not line:
         return None
     facts = {}
-    for part in line[len(MARK):].split():
+    for part in line[len(mark):].split():
         k, eq, v = part.partition("=")
         if not eq or not re.fullmatch(r"[A-Za-z0-9_.-]+", k):
             return None
         facts[k] = v
-    if "os" not in facts or "cpu" not in facts:
-        return None
     return facts
+
+
+def parse_probe(output):
+    """远端探测输出：只认带 FACPROBE1 标记的那一行；没有这行、字段不对都返回 None（当连不上）。"""
+    facts = parse_marked(output, MARK)
+    if not facts or "os" not in facts or "cpu" not in facts:
+        return None
+    if "tools" in facts:
+        facts["tools"] = tools_unquote(facts["tools"])
+    return facts
+
+
+def engine_script(name):
+    """这家工人的启动脚本在哪：先本机 ~/.config/factory/engines，再仓库的 engines/（同 fac 的 engine()）。没有返回空串。"""
+    for d in (os.path.join(CFG, "engines"), os.path.join(HERE, "engines")):
+        p = os.path.join(d, name or "")
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def engine_probes(path):
+    """这家启动脚本实现了 --probe 没有：只看脚本里有没有这个词，不执行（老脚本没有这个词，就不拿 --probe 去叫它）。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "--probe" in f.read()
+    except OSError:
+        return False
+
+
+def file_sig(path):
+    """启动脚本的指纹（内容散列）：脚本改了，沙箱里上一次探到的就不作数（缓存键里有它）。"""
+    import hashlib
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()[:12]
+    except OSError:
+        return ""
+
+
+def box_probe(script):
+    """在本机这家工人自己的环境（沙箱）里把工具真跑一遍：叫启动脚本的 --probe 跑 BOX_SH。
+    命令的退出码是 0、输出里有 FACBOX1 那一行才算探到；沙箱起不来、超时、脚本没照约定回话都是 fail（按工具都没有算）。"""
+    rc, out, _err = run_out([script, "--probe", BOX_SH], BOX_TIMEOUT, env=dict(os.environ, FAC_PATH_SH=os.path.join(HERE, "engines", "fac-path.sh")))
+    facts = parse_marked(out, BOX_MARK)
+    if rc == 0 and facts:
+        return {"state": "ok", "facts": {k: facts[k] for k in TOOL_KEYS if k in facts}}
+    return {"state": "fail", "rc": rc}
+
+
+def box_cache_path(name, conn="", typ="", engine=""):
+    return os.path.join(probe_dir(), "box", os.path.basename(cache_path(name, conn, typ)) + "__" + engine)
+
+
+def box_read(name, conn="", typ="", engine=""):
+    """这一处这家工人上一次在沙箱里探到的（缓存里原样那份；新不新鲜、键还对不对，由 box_result 判）。没有返回 None。"""
+    try:
+        with open(box_cache_path(name, conn, typ, engine), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def box_write(name, conn, typ, engine, row):
+    path = box_cache_path(name, conn, typ, engine)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp-" + str(os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(row, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def machine_tools(name, conn="", typ=""):
+    """沙箱缓存键里工具目录的有效值：本机的现在算；远程的用机器探测带回来的那边的值（facts 里的 tools，每次重探机器都刷新），
+    没带回来的（探测缓存是老的、插件驱动不打这个键）就不比。"""
+    if typ == "local":
+        return tools_dir()
+    cached = read_cache(name, conn, typ)
+    return ((cached or {}).get("facts") or {}).get("tools") or None
+
+
+def box_fresh(row, sig, tools=None):
+    """这份缓存还能不能用：在有效期内、启动脚本的指纹对得上、工具目录的有效值对得上（tools 是 None 时不比）。"""
+    if not row or row.get("state") not in ("ok", "fail") or not sig or row.get("sig") != sig:
+        return False
+    if time.time() - row.get("ts", 0) >= BOX_TTL:
+        return False
+    return tools is None or row.get("tools") == tools
+
+
+def box_put(name, conn, typ, engine, res, sig):
+    """把一次探测结果记进缓存（远程的 prepare 探完由 fac run 转交）。res 是驱动打的那行 FACBOXJSON 后面的 JSON。"""
+    row = {"state": res.get("state") if res.get("state") in ("ok", "fail") else "fail", "rc": res.get("rc"),
+           "facts": {k: v for k, v in (res.get("facts") or {}).items() if k in TOOL_KEYS}, "tools": res.get("tools", ""), "sig": sig, "ts": time.time()}
+    box_write(name, conn, typ, engine, row)
+    return row
+
+
+def box_result(place, engine, sig=None):
+    """这家工人在这处自己的沙箱里看得到什么：{"state": ok|fail, facts, rc}，没有返回 None。
+    单独缓存、自己的有效期（BOX_TTL）、跨活共用；键是这处、这家工人、启动脚本的指纹、FAC_TOOLS_DIR 的有效值（本机的现在算，远程的是机器探测带回来的）——哪个变了就重探。
+    本机的缓存不作数就现在探一遍（起沙箱约半秒）；远程选场所在推 kit 之前，探不了，只读缓存：驱动 prepare 探完 fac run 记进来，没有就是 None。
+    启动脚本没实现 --probe 的不探、不读，返回 None（派工照机器探测走）。"""
+    script = engine_script(engine)
+    if not script or not engine_probes(script):
+        return None
+    name, typ, conn = place["name"], place["type"], place.get("conn", "")
+    sig = sig or file_sig(script)
+    tools = machine_tools(name, conn, typ)
+    row = box_read(name, conn, typ, engine)
+    if box_fresh(row, sig, tools):
+        return row
+    if typ != "local":
+        return None
+    row = dict(box_probe(script), tools=tools, sig=sig, ts=time.time())
+    box_write(name, conn, typ, engine, row)
+    return row
 
 
 def probe_dir():
@@ -294,7 +495,7 @@ def cache_path(name, conn="", typ=""):
     return os.path.join(probe_dir(), key)
 
 
-DYNAMIC_KEYS = {"memfree", "diskfree", "steal", "net", "loadfree", "yieldfree", "ws"}
+DYNAMIC_KEYS = {"memfree", "diskfree", "steal", "net", "loadfree", "yieldfree", "ws", "tools"}   # tools：远程改了 FAC_TOOLS_DIR，两分钟内带回来新值，沙箱缓存对不上就作数
 
 # 自检专用口子：FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" 把本机这四项读数钉成给的数，
 # 自检的结论只取决于钉的数，不取决于跑自检那台机器忙不忙。平时不设。四个键要给全、值要是非负数，写错直接报错，不悄悄退回真读数。
@@ -462,9 +663,8 @@ def local_facts(yield_pat=""):
             except (OSError, subprocess.TimeoutExpired):
                 pass
     facts["chrome"] = chrome
-    for t, args in (("node", ["--version"]), ("npm", ["--version"]), ("pnpm", ["--version"]), ("java", ["-version"]),
-                    ("mvn", ["--version"]), ("python3", ["--version"]), ("uv", ["--version"]), ("docker", ["info"]),
-                    ("bwrap", ["--version"]), ("sandbox-exec", [])):
+    for t, _label, _cmd, aargs, *_ in TOOLS:
+        args = list(aargs)
         exe = shutil.which(t)
         ok = False
         if exe and args:
@@ -476,7 +676,7 @@ def local_facts(yield_pat=""):
             ok = True
         facts[t] = "ok" if ok else "no"
     facts["claude"] = "yes" if shutil.which("claude") else "no"
-    for w in ("devin", "zcode", "agy", "codex", "pi"):
+    for w in WORKERS:
         facts["cli." + w] = "yes" if shutil.which(w) else "no"
     facts["net"] = net_probe()
     facts.update(self_local_pin())   # 自检钉了本机容量就用钉的数
@@ -497,7 +697,8 @@ def probe_script(place):
 
 
 def probe_place(place, fresh=False, now=time.time):
-    """探一处：静态/动态两份缓存各自看时效；连不上记冷却。返回 {state, facts, static, dynamic, ts...}"""
+    """探一处：静态/动态两份缓存各自看时效；连不上记冷却。返回 {state, facts, static, dynamic, ts...}。
+    只探机器。工人在自己沙箱里看得到什么另算（box_result），它有自己的缓存和有效期。"""
     name, typ, conn = place["name"], place["type"], place["conn"]
     nowt = now()
     if typ in ("batch", "ci"):
@@ -592,7 +793,7 @@ def read_places():
 
 
 def read_rules(path=None):
-    """规则表：一行「标签<TAB>条件」；条件是 | 分股、逗号分隔的 键<比较>值。"""
+    """规则表：一行「标签<TAB>条件」；条件是 | 分股、逗号分隔的 键<比较>值。构建:<工具> 这几条不在文件里手写，由工具名单生成（tool_rules）。"""
     path = path or os.path.join(HERE, "places", "rules")
     rules = []
     try:
@@ -621,7 +822,7 @@ def read_rules(path=None):
                     rules.append((label, arms))
     except OSError:
         pass
-    return rules
+    return tool_rules() + rules
 
 
 def num(x):
@@ -717,7 +918,7 @@ def read_policy():
     return out
 
 
-WORKERS = ("devin", "zcode", "agy", "codex", "pi")
+WORKERS = ("devin", "zcode", "agy", "codex", "pi", "dsh")
 POLICY_KEYS = ("code-to-colab", "code-to-kaggle")   # 仓库自己的；场所插件 meta 里 policy=、repo= 的键另算，键名由插件定
 KEY_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 
@@ -909,12 +1110,11 @@ def probe_cell(r):
 
 
 # 差因写成人话：键 → 含义。够不着的默认写法兜底
-HUMAN = {
-    "node": "Node 不能跑", "java": "Java 不能跑", "docker": "Docker 不能跑（docker info 不通，不自动装）",
-    "python3": "python3 不能跑", "memfree": "空闲内存不够", "diskfree": "磁盘剩余不够", "net": "出不了网",
+HUMAN = dict({t[0]: t[4] for t in TOOLS}, **{
+    "memfree": "空闲内存不够", "diskfree": "磁盘剩余不够", "net": "出不了网",
     "cpu": "核数不够", "loadfree": "空闲核不够", "chrome": "没有能跑的 Chrome、也不是带桌面的 macOS",
     "os": "系统不对", "steal": "被宿主机收走的 CPU 太多", "type": "场所类型不符",
-}
+})
 
 
 def human_value(v):
@@ -938,7 +1138,7 @@ def human_miss(label, key, op, want, have):
     base = HUMAN.get(key, f"{key} 不够")
     if key in ("memfree", "diskfree", "cpu", "loadfree", "steal"):
         return f"{base}（要 {op}{want}，此刻 {have}）"
-    if key in ("node", "java", "docker", "python3"):
+    if key in TOOL_BY_KEY:
         return base if have == "no" else f"{base}（此刻 {have}）"
     if key in ("os", "type"):
         return f"{base}（要 {human_value(want)}，此刻 {human_value(have)}）"

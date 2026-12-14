@@ -753,6 +753,12 @@ PY
     tail -20 "$out/driver-pull.log" >&2
     return 73
   }
+  # 启动脚本从这一份补 PATH（只此一处）；这件活明写要的构建工具交给驱动的 prepare 去核对（远程沙箱里缺就不放）
+  BOX_MARK="$(python3 - "$HERE" <<'PYM'
+import sys; sys.path.insert(0, sys.argv[1]); import places; print(places.BOX_JSON_MARK)
+PYM
+)"
+  export FAC_PATH_SH="$HERE/engines/fac-path.sh" FAC_NEED_TOOLS="$(python3 "$HERE/placing.py" tools --root "$ROOT" --brief "$b" --role "$role" 2>/dev/null)"
   run_driver_actions() {
     local drv="$1" st prc line now start_wait deadline lost_since hbline hb hts hchg hsz hhead key elapsed lim frc
     drv_rc=1; drv_stage=""; drv_notdispatched=""; finish_reason=""
@@ -760,7 +766,15 @@ PY
       if [ -n "$stop_signal" ]; then drv_rc="$(signal_rc "$stop_signal")"; finish_reason=stopped; finish_driver "$drv" stopped; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return; fi
       if [ "$st" = start ]; then FAC_RUN_TOKEN="$run_token" bash "$drv" "$st" > "$out/driver-$st.log" 2>&1; else bash "$drv" "$st" > "$out/driver-$st.log" 2>&1; fi
       drv_rc=$?
+      # prepare 在工人沙箱里探到的（成了没成都带着 FACBOXJSON 那一行）：记进缓存，下一轮选场所在启动模型以前就知道这处接不接。
+      # 要构建工具、这家工人又实现了 --probe 的，没带一行有效的就不算过（boxput 退出 1）：驱动说了会探却没打，当 prepare 失败，不然闸是空的、模型照样启动
+      boxrc=0
+      [ "$st" = prepare ] && { grep -m1 "^${BOX_MARK} " "$out/driver-prepare.log" 2>/dev/null | python3 "$HERE/placing.py" boxput --place "$place_name" --type "$place_type" --conn "$place_conn" --engine "$eng" --script "$ep" --need "${FAC_NEED_TOOLS:-}" >/dev/null 2>&1 || boxrc=$?; }
       if [ $drv_rc -ne 0 ]; then drv_stage="$st"; cat "$out/driver-$st.log" >&2; return; fi
+      if [ "$st" = prepare ] && [ "$boxrc" -ne 0 ]; then
+        echo "prepare 退出 0，标准输出却没有一行有效的 ${BOX_MARK}：要构建工具的活得靠它在工人沙箱里核对工具，当 prepare 失败" >> "$out/driver-prepare.log"
+        drv_rc=1; drv_stage=prepare; cat "$out/driver-prepare.log" >&2; return
+      fi
     done
     start_wait=$(date +%s); deadline=$((start_wait + tmo + 300)); lost_since=0
     hb_key=""; hb_since=0; hb_last=""

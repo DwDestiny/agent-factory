@@ -451,13 +451,74 @@ def own_held(leases, project, job, engine):
     return [x for x in leases or [] if x.get("held") and (x.get("project"), x.get("job"), x.get("engine")) == (project, job, engine)]
 
 
-def eval_place(place, probe, req, ctx, leases):
-    """硬过滤 8 条。返回字典：hard（资源以外是否过）、ok、reasons、free。"""
+AUTO = object()   # eval_place 的 box 没给：自己去找这处的沙箱结果（远程只读缓存，不连远端）
+BOX_NONE = "{e} 的启动脚本没实现 --probe：远程的沙箱里看得到什么不知道，按不能接"
+BOX_NOGATE = "这处的驱动在 prepare 里不探 {e} 的沙箱：看得到什么不知道，按不能接"
+BOX_FAIL = "{e} 的 --probe 没跑起来（退出 {rc}）：沙箱里看得到什么不知道，按没有算"
+BOX_TIMEOUT = "{e} 的 --probe 超时：沙箱里看得到什么不知道，按没有算"
+BOX_LACK = "机器上探到能跑，{e} 的沙箱里 {lack}"
+BOX_UNPROBED = "沙箱还没探过：到了那边启动模型以前先探，探不到就冷却、换一处"
+
+
+def box_gate(typ):
+    """这处的驱动在 prepare 里探不探工人的沙箱（标准输出打一行 FACBOXJSON，fac run 转手记进缓存）。
+    仓库的 remote.sh 探；插件自带的 driver 看它 meta 有没有 probe=yes——是声明，不扫源码（注释里带着这个词、实际没打出来的，以前也当成探）。
+    声明了却不打，要构建工具的活在 prepare 就失败（fac run 的 boxput 核）。本机 ext/remote.sh 的旧接法没有单独的 prepare 这一步，当它不探。"""
+    plug = plugin_of(typ)
+    if plug.get("driver"):
+        return (plug.get("meta") or {}).get("probe") == "yes"
+    if typ in DRIVER_TYPES:
+        return not os.path.isfile(os.path.join(CFG, "ext", "remote.sh"))
+    return bool(plug)   # 只带 connect（或两个都没带）的插件类型照旧由仓库的 remote.sh 驱动；local、batch、ci 和没插件的类型没有驱动
+
+
+def box_view(place, engine, row=AUTO):
+    """这家工人在这一处自己的沙箱里看得到什么（places.box_result 探的，只有工具这几项）。四种：
+    没实现 --probe：none——本机照机器探测算，和以前一样；远程要构建工具的活不知道，按不能接。
+    还没探到：unknown——远程头一回派，探在驱动的 prepare 里（启动模型以前）；本机不会到这一步（缓存不作数当场探）。
+    探到了：取它的事实；探了没跑起来（沙箱起不来、超时、出错）：工具全当没有——不认识当不行，原因里说明。"""
+    script = places_mod.engine_script(engine)
+    if not script or not places_mod.engine_probes(script):
+        return {"state": "none", "engine": engine}
+    if row is AUTO:
+        row = places_mod.box_result(place, engine)
+    if not row:
+        return {"state": "unknown", "engine": engine, "gate": box_gate(place.get("type", ""))}
+    if row.get("state") == "ok":
+        return {"engine": engine, "state": "ok", "facts": {k: v for k, v in (row.get("facts") or {}).items() if k in places_mod.TOOL_KEYS}}
+    return {"engine": engine, "state": "fail", "rc": row.get("rc"), "facts": dict.fromkeys(places_mod.TOOL_KEYS, "no")}
+
+
+def box_why(box, tool, label, facts, machine, typ):
+    """缺的工具和这家工人的沙箱有关系时，原因里说出来（没实现、探不了、探失败、沙箱里缺）；其余返回空串，照机器探测的说法。"""
+    e = box.get("engine", "")
+    key = places_mod.fact_key(tool)   # 标签里的名换成事实里的键（python → python3），只从 places.fact_key 走
+    if box.get("state") == "fail":
+        return (BOX_TIMEOUT if box.get("rc") in (124, -1) else BOX_FAIL).format(e=e, rc=box.get("rc"))
+    if box.get("state") == "ok" and facts.get(key) == "no" and machine.get(key) != "no":
+        return BOX_LACK.format(e=e, lack=places_mod.human_miss(label, key, "=", "ok", "no"))
+    # 机器上本来就没有的，说机器的原因；“不知道”只在机器上有、沙箱里又说不准时才拦。本机没实现 --probe 的照机器探测算，和以前一样
+    if typ == "local" or machine.get(key) != "ok":
+        return ""
+    if box.get("state") == "none":
+        return BOX_NONE.format(e=e)
+    if box.get("state") == "unknown" and not box.get("gate"):
+        return BOX_NOGATE.format(e=e)
+    return ""
+
+
+def eval_place(place, probe, req, ctx, leases, box=AUTO):
+    """硬过滤 8 条。返回字典：hard（资源以外是否过）、ok、reasons、free。
+    box 是这家工人在这处沙箱里探到的（places.box_result；本机的由调用方在锁外探好传进来，没给远程只读缓存）。"""
     typ, name = place.get("type"), place.get("name")
     plug = plugin_of(typ)
     meta = plug.get("meta") or {}
-    facts = dict((probe or {}).get("facts") or {})
+    machine = (probe or {}).get("facts") or {}
+    facts = dict(machine)
     facts["type"] = typ
+    # 这家工人自己的沙箱里探到了工具的，以它为准：机器上有不算，工人看得到才算
+    box = box_view(place, req.get("engine", ""), box)
+    facts.update(box.get("facts") or {})
     reasons = []
     hard = []
     state = (probe or {}).get("state")
@@ -476,10 +537,16 @@ def eval_place(place, probe, req, ctx, leases):
     # 2. 工人/工具链。engine_present 是 fac 已经核对过本机启动脚本，本地 cli 探测没 PATH 也不误伤。
     # 插件类型装没装这家工人看它的探测事实（connect 的照普通 ssh 探，自带 driver 的问它的 probe）。
     labels, label_miss = eval_direct_rules(facts, ctx.get("rules") or [])
+    # 要构建工具的远程活，“不知道”就按不能接：没实现 --probe、这处还没探到而驱动也不探，机器上有也不放（探在 prepare 里，启动模型以前）
     for tool in req.get("tools") or []:
         label = "构建:" + tool
-        if label not in labels:
-            hard.append("差 " + label + (("（" + label_miss.get(label) + "）") if label_miss.get(label) else ""))
+        blind = typ != "local" and (box.get("state") == "none" or (box.get("state") == "unknown" and not box.get("gate")))
+        if label in labels and not blind:
+            continue
+        why = box_why(box, tool, label, facts, machine, typ) or label_miss.get(label)
+        if not why and places_mod.fact_key(tool) in places_mod.TOOL_BY_KEY and label not in {r[0] for r in ctx.get("rules") or []}:
+            why = places_mod.human_miss(label, places_mod.fact_key(tool), "=", "ok", facts.get(places_mod.fact_key(tool), "没探到"))   # 只探不立标签的工具（npm 这些）：说它自己不能跑
+        hard.append("差 " + label + ("（" + why + "）" if why else ""))
     # 验收活要在网页上真点的（requirements 的 ui 写着依据）：这处得有“界面验收”，没有就出局，不送去白跑
     if req.get("ui") and UI_LABEL not in labels:
         hard.append("缺 " + UI_LABEL + (("（" + label_miss[UI_LABEL] + "）") if label_miss.get(UI_LABEL) else ""))
@@ -564,7 +631,8 @@ def eval_place(place, probe, req, ctx, leases):
     ok = hard_ok and not resource
     return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": facts, "labels": labels, "plugin": meta,
             "hard": hard_ok, "ok": ok, "reasons": hard + resource, "hard_reasons": hard,
-            "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0}
+            "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0,
+            "box": box["engine"] if box.get("state") == "ok" else "", "box_unknown": typ != "local" and box.get("state") == "unknown"}
 
 
 def tier(req):
@@ -789,6 +857,7 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
     # 探测全在锁外。probe_all 自己并行；调度循环每轮 fresh，远程、插件场所、本机空出来都能重新接上。
     probed = places_mod.probe_all(rows, fresh=fresh)
+    boxes = box_rows(rows, engine)   # 这家工人在本机沙箱里看得到什么：单独缓存，不作数才探，也在这儿探完（锁外）
     reap_leases(rows, probed)
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
@@ -796,8 +865,13 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
     with lease_lock():
         leases = active_leases(read_leases()) + list(extra_leases or [])
         tickets = clean_tickets(read_tickets())
-        evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases) for p in rows]
+        evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases, boxes.get((p["name"], p["type"]), AUTO)) for p in rows]
     return req, rows, probed, evs
+
+
+def box_rows(rows, engine):
+    """本机那几处的沙箱结果（places.box_result：缓存不作数就现在探）。远程的不在这儿探，eval_place 里只读缓存。"""
+    return {(p["name"], p["type"]): places_mod.box_result(p, engine) for p in rows if p["type"] == "local"}
 
 
 def no_place(root, req):
@@ -823,6 +897,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
     probed = places_mod.probe_all(rows, fresh=fresh)   # 锁外探测，锁里绝不 ssh
+    boxes = box_rows(rows, engine)   # 工人沙箱里的也在锁外探；结果自己缓存（10 分钟），排队的 fresh 重估只重探机器，不重探沙箱
     reap_leases(rows, probed)
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
@@ -834,7 +909,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         leases = active_leases(read_leases()) + list(extra_leases or [])
         held = own_held(leases, project, job, engine)   # 照旧算在用（远程的东西确实还占着），只是带回给调用方
         tickets = clean_tickets(read_tickets())
-        evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases) for p in rows]
+        evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases, boxes.get((p["name"], p["type"]), AUTO)) for p in rows]
         if ticket is not None:
             ticket.update({"cpu": req["cpu"], "mem": req["mem"], "engine": engine, "job": job,
                            "places": [x["name"] for x in evs if x.get("hard")], "ts": time.time()})
@@ -884,6 +959,8 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         beat = beat_text(ev, req, sorted((x for x in evs if x.get("ok")), key=lambda x: sort_key(x, req)))
         selected["why"] = dict({"note": note, "rule": "规则：" + order_text(ev, req) + ("，" + beat if beat else ""),
                                 "grant": "授权：" + grant_text(ev, req, ctx)}, **out_digest([x for x in evs if x is not ev]))
+        if ev.get("box"):   # 选中的这处，工具是这家工人沙箱里探到的：说明行里带一句，别让人拿 fac resources 的机器探测来对
+            selected["why"]["box"] = "工具按 {} 沙箱里探的算".format(ev["box"])
         selected["say"] = say_line(selected)
     return {"requirements": req, "evaluations": evs, "selected": selected, "project": project, "queue": queue, "held": held}
 
@@ -968,7 +1045,7 @@ def grant_text(ev, req, ctx):
 def say_line(sel, with_out=True):
     """选定场所后打的那一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改。"""
     why = sel.get("why") or {}
-    parts = ["放置：" + place_label(sel["type"], sel["name"])] + [why[k] for k in ("note", "rule", "grant", "also") if why.get(k)]
+    parts = ["放置：" + place_label(sel["type"], sel["name"])] + [why[k] for k in ("note", "rule", "grant", "box", "also") if why.get(k)]
     if with_out:   # 别处都过得去就不写出局；一处别的都没有才说一声
         if why.get("out"):
             parts.append("出局：" + why["out"])
@@ -1021,7 +1098,8 @@ def human_plan(result):
     for ev in result["evaluations"]:
         label = place_label(ev["type"], ev["name"])
         if ev.get("ok"):
-            lines.append("{}：空出 cpu {:.1f}、内存 {:.1f}G".format(label, ev.get("free_cpu", 0), ev.get("free_mem", 0)))
+            lines.append("{}：空出 cpu {:.1f}、内存 {:.1f}G{}".format(label, ev.get("free_cpu", 0), ev.get("free_mem", 0),
+                                                                      "（工具按 {} 沙箱里探的算）".format(ev["box"]) if ev.get("box") else "（{}）".format(BOX_UNPROBED) if ev.get("box_unknown") else ""))
         else:
             lines.append("{}：{}".format(label, "；".join(ev.get("reasons") or []) or "出局"))
     sel = result.get("selected")
@@ -1151,6 +1229,16 @@ def main(argv):
     p = sub.add_parser("release")
     p.add_argument("--path", required=True)
     p.add_argument("--pid")
+    p = sub.add_parser("tools")   # fac run 问这件活明写要的构建工具，交给远程驱动的 prepare 去核对
+    p.add_argument("--root", required=True)
+    p.add_argument("--brief", required=True)
+    p.add_argument("--role", default="作者")
+    p = sub.add_parser("boxput")   # fac run 在驱动的 prepare 之后调：远程沙箱里探到的（标准输入里那行 FACBOXJSON）记进缓存
+    for k in ("place", "engine", "script"):
+        p.add_argument("--" + k, required=True)
+    p.add_argument("--type", default="host")
+    p.add_argument("--conn", default="")
+    p.add_argument("--need", default="")   # 这件活明写要的构建工具。非空、这家工人又实现了 --probe 时，没有一行有效的结果就不算过（退出 1），fac run 当 prepare 失败
     p = sub.add_parser("ui")   # fac accept 建验收工作树之前先问：这件验收要不要界面定了没有
     p.add_argument("--root", required=True)
     p.add_argument("--brief", required=True)
@@ -1195,6 +1283,20 @@ def main(argv):
         row.update(driver_for(row.get("place_type", "")))
         print(json.dumps(row, ensure_ascii=False, sort_keys=True))
         return 0
+    if args.cmd == "tools":
+        print(" ".join(requirements(args.root, args.brief, args.role)["tools"]))
+        return 0
+    if args.cmd == "boxput":
+        line = next((x for x in sys.stdin.read().splitlines() if x.startswith(places_mod.BOX_JSON_MARK)), "")
+        try:
+            res = json.loads(line[len(places_mod.BOX_JSON_MARK):])
+        except ValueError:
+            res = None
+        if isinstance(res, dict):
+            places_mod.box_put(args.place, args.conn, args.type, args.engine, res, places_mod.file_sig(args.script))
+        # 闸：要构建工具、这家工人又实现了 --probe 的，结果得是一行探到了的（state=ok、带工具事实）。没打、打的不成 JSON、说没探起来，都不算过
+        valid = isinstance(res, dict) and res.get("state") == "ok" and isinstance(res.get("facts"), dict) and bool(res["facts"])
+        return 1 if args.need.strip() and places_mod.engine_probes(args.script) and not valid else 0
     if args.cmd == "cooldown":
         mark_cooldown(args.place, args.project, args.seconds, args.reason)
         return 0
