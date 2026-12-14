@@ -1400,8 +1400,9 @@ rm -rf .factory/queue .factory/pump
 rm -rf _tmp/factory
 save_engines="$FAC_ENGINES"; unset FAC_ENGINES
 pick="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
-rm -f _tmp/factory/tally.jsonl
+printf 'x\n' > _tmp/factory/tally.jsonl; chmod 000 _tmp/factory/tally.jsonl
 pick2="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
+chmod 600 _tmp/factory/tally.jsonl
 export FAC_ENGINES="$save_engines"
 { [ "$pick" = zcode ] || [ "$pick" = devin ]; } && { [ "$pick2" = zcode ] || [ "$pick2" = devin ]; }; ok "泵·新项目首次选人不会选成说明文字" $?
 
