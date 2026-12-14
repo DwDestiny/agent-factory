@@ -145,15 +145,15 @@ def shimmed(text, path=None):
     if path is not None:
         first = text.split("\n", 1)[0]
         if not (path.suffix == ".sh" or (path.suffix == "" and first.startswith("#!") and re.search(r"\b(ba)?sh\b", first))): return False
-    tag = None   # here-doc 正文（<<TAG 到 TAG 那一行）是要交给别处的文字，不是这份脚本在跑，里面写的不算
+    tag, dash = None, False   # here-doc 正文（<<TAG 到 TAG 那一行）是要交给别处的文字，不是这份脚本在跑，里面写的不算
     for l in text.split("\n"):
         if tag is not None:
-            if l.strip() == tag: tag = None
+            if (l.lstrip("\t") if dash else l) == tag: tag = None   # 结束行照 bash 的规矩：<<TAG 要整行正好是 TAG，<<-TAG 只许前面有制表符（空格不行）
             continue
         if l.lstrip().startswith("#"): continue
         at = comment_at(l); code = l if at is None else l[:at]
         hd = HEREDOC.search(code)   # 不先抹字符串：<<'TAG' 的标签本身带引号，抹了就认不出
-        if hd: tag = hd.group(2)
+        if hd: dash, tag = hd.group(1) == "-", hd.group(2)
         # 守卫得在引号外：引号里的（echo "…; command -v timeout …"）是一句话，不是在跑。抹掉纯字符串后 command -v timeout 还在原位才算
         m = SHIM.search(code.strip())
         if m and "command -v timeout" in blank(code.strip())[m.start():m.end()]: return True
@@ -306,11 +306,13 @@ def shimtest(d):
                      ("t.sh", ["#!/usr/bin/env bash", guard + "   # macOS 没有 timeout", hit]),
                      ("u.sh", ["#!/usr/bin/env bash", "export X=0; " + guard, hit]),
                      ("h.sh", ["#!/usr/bin/env bash", "cat > gen.sh <<'EOS'", guard, "EOS", hit]),
+                     ("i.sh", ["#!/usr/bin/env bash", "cat > gen.sh <<'EOS'", "  EOS", guard, "EOS", hit]),
+                     ("k.sh", ["#!/usr/bin/env bash", "cat > gen.sh <<-EOS", "\tEOS", guard, hit]),
                      ("e.sh", ["#!/usr/bin/env bash", "echo '说明; " + guard + "'", hit])):
         (d / name).write_text("\n".join(ls) + "\n", encoding="utf-8")
-    names = {"s.sh", "c.sh", "p.py", "q.py", "j.js", "m.md", "b.sh", "v.py", "t.sh", "u.sh", "h.sh", "e.sh"}
+    names = {"s.sh", "c.sh", "p.py", "q.py", "j.js", "m.md", "b.sh", "v.py", "t.sh", "u.sh", "h.sh", "e.sh", "i.sh", "k.sh"}
     got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, names))
-    want = [("b.sh", 3, "timeout"), ("c.sh", 2, "timeout"), ("e.sh", 3, "timeout"), ("h.sh", 5, "timeout"), ("j.js", 2, "timeout"), ("m.md", 4, "timeout"), ("p.py", 3, "timeout"), ("q.py", 3, "timeout"), ("s.sh", 3, "timeout"), ("v.py", 3, "timeout")]
+    want = [("b.sh", 3, "timeout"), ("c.sh", 2, "timeout"), ("e.sh", 3, "timeout"), ("h.sh", 5, "timeout"), ("i.sh", 6, "timeout"), ("j.js", 2, "timeout"), ("m.md", 4, "timeout"), ("p.py", 3, "timeout"), ("q.py", 3, "timeout"), ("s.sh", 3, "timeout"), ("v.py", 3, "timeout")]
     if got == want: return 0
     print("补 PATH 兜底认宽了（注释、python、js、markdown 里写的，或者不带 command -v 守卫的，也当成了兜底），或者 shell 代码行里的固定写法反倒不认了：\n要 %s\n得 %s" % (want, got)); return 1
 
