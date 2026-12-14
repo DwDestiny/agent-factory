@@ -41,13 +41,22 @@ engines/<名字> --probe <命令>
 - 探到的结果怎么用（本机和远程都一样）：`fac` 判 `构建:…` 时以沙箱里探到的为准；探了没有，原因写“机器上探到能跑，某某的沙箱里 Java 不能跑”；探失败（超时、出错）当工具都没有，原因写明是没跑起来还是超时。结果缓存 10 分钟、跨活共用，排队的重估不重探。规则见 `scripts/places/README.md`「工人沙箱里看得到什么」。
 - 远程打工机：选场所在推 kit 之前，探不了；所以探在驱动的 `prepare` 里（启动模型以前）：`push` 把 kit 推过去，`prepare` 叫 kit 里那份启动脚本的 `--probe`，这件活明写要的工具缺了就失败，`fac run` 冷却这处、换一处重选，并把结果记进缓存。
 
-随带的 `zcode` 是不设沙箱的写法；上了 bwrap 的启动脚本在起沙箱那几行之后、`exec bwrap` 之前照抄这两段（PATH 和挂载用的是同一个有效值）：
+随带的 `zcode` 是不设沙箱的写法；上了 bwrap 的启动脚本在起沙箱那几行之后、`exec bwrap` 之前照抄这一段（PATH 和挂载用的是同一个有效值）。推远程时 `push` 会把 `scripts/compat/`（现在只有 `timeout`）拷进 kit，放在 `fac-path.sh` 旁边，`--probe` 那一支在远程 macOS 上才封得住顶：
 
 ```bash
-. "${FAC_PATH_SH:-$(dirname "$(readlink -f "$0")")/fac-path.sh}"   # fac 调它时给了 FAC_PATH_SH；手动跑用同目录那份
+# 这份脚本所在的目录：$0 经软链接叫的，自己是软链接就循环 readlink 逐级解开，目录里的软链接交给 cd 和 pwd -P。
+# 不用 readlink -f：旧 macOS 没有。启动脚本远程也会跑，远程可能是 macOS（scripts/fac 开头、随带的 zcode 都是这两段）
+self="$0"; n=0
+while [ -L "$self" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$self")" && pwd -P)"; r="$(readlink "$self")"; case "$r" in /*) self="$r";; *) self="$d/$r";; esac; n=$((n+1)); done
+here="$(cd "$(dirname "$self")" && pwd -P)"
+. "${FAC_PATH_SH:-$here/fac-path.sh}"   # fac 调它时给了 FAC_PATH_SH；手动跑用同目录那份
 fac_path
 fac_tools_dir; [ -d "$FAC_TOOLS_DIR" ] && B+=(--ro-bind "$FAC_TOOLS_DIR" "$FAC_TOOLS_DIR")   # 工具目录挂进沙箱，只读就够
-if [ "${1:-}" = --probe ]; then timeout "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"; exit $?; fi
+if [ "${1:-}" = --probe ]; then
+  # macOS 没有 timeout 命令：本机由 fac 起时 PATH 里有 scripts/compat；远程 prepare 在 kit 里起时没有，走 kit 里带的 compat（fac-path.sh 旁边）
+  tmo=timeout; command -v timeout >/dev/null 2>&1 || tmo="$here/compat/timeout"
+  "$tmo" "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"; exit $?
+fi
 ```
 
 自己写的启动脚本放在 `~/.config/factory/engines/` 时，把 `fac-path.sh` 也拷一份到旁边（推远程时它跟着 kit 走）。
