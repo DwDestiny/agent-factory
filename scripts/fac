@@ -395,8 +395,9 @@ run)
   run_cleanup() { [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; release_lease; }
   trap run_cleanup EXIT
 
-  # 用户（或配置文件）原本限定了哪一处：泵钉它试放过的那一处（FAC_PLACE_ONLY），其次 FAC_HOST。远程分支会把 FAC_HOST 换成选中的连接名，后面判断能不能重选只能看这个
-  only="${FAC_PLACE_ONLY:-}"; [ -z "$only" ] && only="${FAC_HOST:-}"; user_host="$only"
+  # 用户（或配置文件）原本限定了哪一处。远程分支会把 FAC_HOST 换成选中的连接名，后面判断能不能重选只能看这个
+  # 泵用它试放过的地方钉住这一轮（FAC_PLACE_ONLY），只管选场所、不算用户限定：派不出去照常冷却、重试，泵下次试放自然换地方
+  user_host="${FAC_HOST:-}"; only="${FAC_PLACE_ONLY:-}"; [ -z "$only" ] && only="$user_host"
   pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$")
   [ -n "$only" ] && pl_args+=(--only "$only")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)
