@@ -6,9 +6,30 @@ out="$1"
 cd "$HOME/$RW" || { echo 2 > "$out/rc"; exit 2; }
 export PATH="$HOME/.local/bin:$PATH"
 for d in "$HOME"/fac/tools/*/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done
-export FAC_WORKER_ROLE FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL
+export FAC_WORKER_ROLE FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL FAC_RUN_TOKEN
+mkdir -p "$out/o"
+snap() { pct="$1"
+  { echo "## git status --short"; GIT_OPTIONAL_LOCKS=0 git status --short 2>/dev/null; echo; echo "## git diff --stat"; git diff --stat 2>/dev/null; git diff --cached --stat 2>/dev/null; } > "$out/o/snapshot-$pct.txt"
+}
+beat() {
+  now=$(date +%s)
+  ch=$(GIT_OPTIONAL_LOCKS=0 git status --short 2>/dev/null | wc -l | tr -d ' ')
+  osz=$(find "$out/o" -type f ! -name 'snapshot-*.txt' -exec cat {} + 2>/dev/null | wc -c | tr -d ' ')   # 输出总字节数：cat 加 wc -c 两边都对，不分 GNU、BSD 的 stat
+  head=$(git rev-parse HEAD 2>/dev/null || echo -)
+  printf '%s %s %s %s\n' "$now" "$ch" "$osz" "$head" >> "$out/heartbeat"
+}
+# 心跳每分钟追加一行（时间、工作树改动数、输出大小、HEAD）；半程、七成只写快照，不碰暂存区和 HEAD。
+( start=$(date +%s); last=0; s50=0; s70=0
+  while :; do
+    now=$(date +%s)
+    [ "$last" = 0 ] || [ $((now-last)) -ge 60 ] && { beat; last=$now; }
+    [ $s50 = 0 ] && [ $((now-start)) -ge $((TMO/2)) ] && { snap 50; s50=1; }
+    [ $s70 = 0 ] && [ $((now-start)) -ge $((TMO*7/10)) ] && { snap 70; s70=1; }
+    sleep 5
+  done ) & hbpid=$!
 bash "$HOME/$KIT/engine" "$HOME/$RW" "$out/brief.run.md" "$out/o" "$TMO"
 wrc=$?
+kill "$hbpid" 2>/dev/null; wait "$hbpid" 2>/dev/null || :
 printf '%s\n' "$wrc" > "$out/rc"
 git push -q -f origin "HEAD:refs/heads/$BRANCH" || echo $? > "$out/push.rc"
 exit "$wrc"
