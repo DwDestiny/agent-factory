@@ -3,7 +3,7 @@
 set -u
 URL="https://github.com/DwDestiny/agent-factory.git"
 main() {
-  HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; CFG="$(printf %s "${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}")"
+  HERE="$(cd "$(dirname "$0")/.." && pwd -P)"; CFG="$(printf %s "${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}")"
   export GIT_TERMINAL_PROMPT=0; command -v timeout >/dev/null 2>&1 || export PATH="$HERE/scripts/compat:$PATH"
   VER="$(ver)"; CH="${FAC_CHANNEL:-$(conf FAC_CHANNEL)}"; [ "$CH" = beta ] || CH=stable
   case "${1:-version}" in

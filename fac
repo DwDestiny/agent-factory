@@ -1,4 +1,7 @@
 #!/bin/sh
 # 快捷入口，真正的脚本在 scripts/fac
 FAC_INVOKED="${FAC_INVOKED:-$0}"; export FAC_INVOKED   # 记下从哪条路径叫的，scripts/fac 靠它认主管
-exec bash "$(dirname "$(readlink -f "$0")")/scripts/fac" "$@"
+# 自己是软链接（比如装在 ~/.local/bin）就逐级解开，目录里的软链接交给 cd 和 pwd -P。不用 readlink -f：旧 macOS 没有
+t="$0"; n=0; while [ -L "$t" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$t")" && pwd -P)" || break; r="$(readlink "$t")" || break
+  case "$r" in /*) t="$r";; *) t="$d/$r";; esac; n=$((n+1)); done
+exec bash "$(cd "$(dirname "$t")" && pwd -P)/scripts/fac" "$@"
