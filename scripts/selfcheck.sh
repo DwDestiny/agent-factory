@@ -1287,8 +1287,8 @@ env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=4 PMEMTOT=8 PMEMFREE=8 PLOAD1=0 PCLI_Z
 L="$(grep '^放置：' "$T/o")"; [ "$e" = 0 ] && has "$L" '放置：本机。设了 FAC_LOCAL_RUN=on，只看本机。' && has "$L" '授权：本机不用授权。' && has "$L" '出局：没有别的场所'; f=$?
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=4 PMEMTOT=8 PMEMFREE=8 PLOAD1=0 PCLI_ZCODE=yes FAC_PLACE_DENY=fq bash "$F" run zcode wh1 "$SP" 60 审查 > "$T/o" 2>&1; g=$?
 L="$(grep '^放置：' "$T/o")"; [ "$g" = 0 ] && has "$L" '放置：本机。' && has "$L" '出局：远程 fq（项目排除了这个场所）'; h=$?
-[ "${a}${b}${c}${d}${e}${f}${g}${h}" = 00000000 ] || { echo "--20a 限定=${a}${b} 自动=${c}${d} 只本机=${e}${f} 禁去=${g}${h}"; grep '^放置：' "$T/o" | cut -c1-300; }
-ok "fac run 选定后打一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改；收窄说清是 FAC_HOST 还是 FAC_LOCAL_RUN；FAC_PLACE_DENY 禁去写进出局原因；placement.txt 也记" $?
+r=$?; [ "$r" = 0 ] || { echo "--20a 限定=${a}${b} 自动=${c}${d} 只本机=${e}${f} 禁去=${g}${h}"; grep '^放置：' "$T/o" | cut -c1-300; }   # 退出码先存下来：诊断那组命令会把它冲成 0，退回修复时这条就假绿
+ok "fac run 选定后打一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改；收窄说清是 FAC_HOST 还是 FAC_LOCAL_RUN；FAC_PLACE_DENY 禁去写进出局原因；placement.txt 也记" $r
 
 # 20b. 排队时打一行：第几位、在等什么。两件活抢一处只够一件的场所，后来的报第 2 位；
 #      fac 的输出里实时有（fac 把 stderr 存到 3 号给 placing.py），placement.err 里也留档
