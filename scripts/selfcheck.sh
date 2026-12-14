@@ -997,10 +997,14 @@ cat > "$R/bin/pgrep" <<'F'
 case "${PYIELD:-no}" in yes|1) exit 0;; *) exit 1;; esac
 F
 chmod +x "$R/bin"/* 2>/dev/null || :
+# 驱动自检的假远程（替身 ssh 给了 FAKE_PROBE_HOME）：探测在它那个家里跑，和 push、prepare 落的是同一个家——那边 ~/.config/factory/config 写的 FAC_TOOLS_DIR 才探得到，
+# 机器探测带回的 tools= 才和 prepare 记进沙箱缓存的对得上（以前探测另起一个临时家，两边永远对不上，沙箱缓存一次也不命中，冷却那处的原因里也带不出“沙箱里缺”）。
+# 假工人命令照旧从临时家的 ~/.local/bin 找（PCLI_* 管它们），排在假远程自己的 ~/.local/bin 后面
+ph="${FAKE_PROBE_HOME:-$R/home}"; ppath="$ph/.local/bin:$R/bin:$R/home/.local/bin"
 if command -v unshare >/dev/null 2>&1 && unshare -rm true 2>/dev/null; then
-  unshare -rm sh -c 'mount --bind "$1/proc" /proc 2>/dev/null || :; HOME="$1/home" PATH="$1/bin" /bin/sh "$2"' sh "$R" "$R/script"
+  unshare -rm sh -c 'mount --bind "$1/proc" /proc 2>/dev/null || :; HOME="$3" PATH="$4" /bin/sh "$2"' sh "$R" "$R/script" "$ph" "$ppath"
 else
-  HOME="$R/home" PATH="$R/bin" /bin/sh "$R/script"
+  HOME="$ph" PATH="$ppath" /bin/sh "$R/script"
 fi
 E
 cat > "$PB/ssh" <<'E'
@@ -1031,7 +1035,7 @@ if [ -n "${DRIVER_REMOTE_HOME:-}" ]; then
   case "$last" in
   *base64*)
     b64=$(printf '%s\n' "$last" | sed -n 's/^(echo \([^ ]*\).*/\1/p')
-    if printf '%s' "$b64" | base64 -d 2>/dev/null | grep -q 'FACPROBE1'; then exec "$FR" "$last"; fi
+    if printf '%s' "$b64" | base64 -d 2>/dev/null | grep -q 'FACPROBE1'; then FAKE_PROBE_HOME="$rh" exec "$FR" "$last"; fi   # 探测也在这个家里跑：和 prepare 看到的是同一份 config
     printf '%s' "$b64" | base64 -d | bash;;
   *) bash -c "$last";;
   esac
@@ -1310,6 +1314,7 @@ PLOAD1=0.5 PYIELD=yes PL --fresh --now > "$T/o3" 2>&1; grep '^pload' "$T/o3" | g
 # 7. 旧 hosts 被认出（负向核对：不再读旧文件，这一行就没了，红）
 rm -f "$HOME/.config/factory/places"; printf 'oldh1\n' > "$HOME/.config/factory/hosts"; rm -rf "$HOME/.config/factory/probe"
 PL --now > "$T/o" 2>&1; grep -q '^oldh1' "$T/o" && grep '^oldh1' "$T/o" | grep -q host; ok "旧 hosts 被认出" $?
+rm -f "$HOME/.config/factory/hosts"   # 收走：调度那一节（12）的用例自己写 places、按名字断言哪处能放，旧 hosts 留着就多出一处“远程 oldh1”
 
 # 8. --grant 写入后不再列为未授权；批处理额度列得出
 #    授权只问探到装了的工人：这条问的是 devin，就在替身目录放一个假的 devin 命令，结论不看跑自检那台机器的 PATH 上碰巧有谁
@@ -1487,7 +1492,8 @@ rm package.json
 # 12b. 验收要不要界面是二选一：任务书必须写“需要：界面验收”或“需要：无界面”其中之一，项目 .factory/config 写了 FAC_UI=yes|no 的可以不写（任务书写了以任务书为准）。
 #      这台的替身工人带着 --probe 这个词：远程要构建工具的活只放给探得了沙箱的工人（12f），头一回派过去、由驱动的 prepare 探；这里量的是界面和工具怎么一起判
 printf '\n# --probe（替身只带这个词，真探在驱动的 prepare 里）\n' >> "$EN/zcode"
-printf 'rc=0\n' > "$CF/ext/remote.sh"   # 旧接法没有单独的 prepare，当它不探；会不会探只认插件 meta 的 probe=yes，不扫源码（12i）
+rm -f "$CF/ext/remote.sh"   # 这几条量的是选场所：远程由仓库的 remote.sh 驱动（prepare 里探沙箱，头一回派过去才探），要构建工具的活才放得下去。本机的旧接法（只回退出码、
+#      没有单独的 prepare）当它不探，要构建工具的远程活不放（12f 量的就是它），所以这里不挂；只有下面真派到 fh 的那一条临时挂一个，派完就摘
 #      两样都没有：fac plan 提示写哪一行、决定不派，fac run 退出 2、工人不起（fac accept 的拦在主项目那一节验）。不设默认（方案审：默认全要界面过保守，
 #      纯命令行项目会被无故卡住），也不按依赖、index.html、功能地图猜。判断在 placing.ui_need 一个函数里。替身两处：fh 没有 Chrome、fc 有；本机不许去，
 #      结论不看跑自检的机器装没装 Chrome。“需要：”行：多行都算（只认第一行时“需要：java”被静默丢掉，没 Java 的地方仍显示可放）；行首的全角空格、
@@ -1562,8 +1568,9 @@ printf '# 任务\n资源：cpu=0.5 mem=1。\n需要:java\n' > _tmp/factory/ua/br
 rm -rf "$CF/probe"; PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan ua zcode 审查 > "$T/o" 2>&1
 grep -q '^任务书第 3 行这行没认出来（没生效）：需要:java。需要：写在行首' "$T/o"; n1=$?
 mkdir -p _tmp/factory/un; cp _tmp/factory/ua/brief.md _tmp/factory/un/brief.md
+printf 'rc=0\n' > "$CF/ext/remote.sh"   # 真派到 fh：挂个只回退出码的旧驱动，不真推 kit
 PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_HOST=fh bash "$F" run zcode un "$SP" 60 调研 > "$T/o2" 2>&1
-grep -q '提醒：任务书第 3 行这行没认出来（没生效）：需要:java' "$T/o2"; n2=$?
+grep -q '提醒：任务书第 3 行这行没认出来（没生效）：需要:java' "$T/o2"; n2=$?; rm -f "$CF/ext/remote.sh"
 [ "${n1}${n2}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12b 没认出来 ${n1}${n2}--"; cat "$T/o" "$T/o2"; }
 ok "需要行写成认不出的样子（半角冒号、带列表符号）：fac plan 和派工时都提示“这行没认出来”并指到行，不静默丢掉" $r
 # 项目 .factory/config 写 FAC_UI=no：任务书不写也不要界面，两处都可
@@ -1611,7 +1618,7 @@ PY
 ok "要界面验收、能做的场所放不下或一处都没有：排队，提示“只有 N 处能做界面验收”和怎么写（任务书写“需要：无界面”，或项目 .factory/config 写 FAC_UI=no）；fac run 排队到点退出 75 也带着这句" $r
 # 开头写的 .factory/places（deny 本机）必须收走：后面泵那一节全在本机派活，漏下去就一处也放不下、整节红（负向核对：拿掉这一行，泵一节从“新入队”起红）
 rm -f .factory/places "$PB/hostenv/fc"; rmdir "$PB/hostenv" 2>/dev/null
-printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/ua _tmp/factory/ub _tmp/factory/uc _tmp/factory/un
+printf 'fh host fh\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/ua _tmp/factory/ub _tmp/factory/uc _tmp/factory/un   # 旧驱动挂回来：12c、12d 照旧（远程当它不探，活只看本机）
 
 # 12c. 机器上有 Java、工人的沙箱里看不到（家目录被遮住）：探测进这家工人自己的环境里跑（启动脚本的 --probe）。fac plan 报“沙箱里 Java 不能跑”、不放活；
 #      工具放进 FAC_TOOLS_DIR 就放，说明行写明“工具按 zcode 沙箱里探的算”；探测没跑起来当工具都没有；启动脚本没实现 --probe 的照机器探测走，和老行为一样。
@@ -1676,8 +1683,9 @@ ln -s "$KG/engine" "$ZB/glink/zc"
 PATH="$ZB/gbin" bash "$ZB/glink/zc" --probe 'echo 看得到; exit 5' > "$T/o5" 2> "$T/e5"; [ $? = 5 ] && grep -qx '看得到' "$T/o5" && [ ! -s "$T/e5" ]; g1=$?   # PATH 里没有 timeout：走 kit 里的 compat
 PATH="$ZB/gbin2" bash "$ZB/glink/zc" --probe 'echo 看得到' > "$T/o6" 2>&1; [ $? = 0 ] && grep -qx '看得到' "$T/o6"; g3=$?   # readlink 没有 -f（旧 macOS 的样子）
 PATH="$ZB/gbin" FAC_PROBE_TIMEOUT=1 bash "$ZB/glink/zc" --probe 'sleep 3'; [ $? = 124 ]; g4=$?   # 封顶还是 124（compat 的 timeout 超时也退 124）
-[ "${g1}${g3}${g4}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12c kit 里的 --probe ${g1}${g3}${g4}--"; cat "$T/o5" "$T/e5" "$T/o6" 2>/dev/null; }
-ok "远程在 kit 里起 --probe（没有 fac 补的 PATH，readlink 没有 -f）：走 kit 里带的 compat，输出和退出码原样带回，超时 124" $r
+PATH="$ZB/gbin" FAC_PATH_SH="$H/scripts/engines/fac-path.sh" bash "$H/scripts/engines/zcode" --probe 'echo 看得到; exit 6' > "$T/o7" 2>&1; [ $? = 6 ] && grep -qx '看得到' "$T/o7"; g5=$?   # 本机：PATH 里也没有 timeout（macOS），fac 给的 fac-path.sh 是仓库那份——compat 在它上一级（scripts/compat），不在 engines/ 旁边
+[ "${g1}${g3}${g4}${g5}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12c kit 里的 --probe ${g1}${g3}${g4}${g5}--"; cat "$T/o5" "$T/e5" "$T/o6" "$T/o7" 2>/dev/null; }
+ok "远程在 kit 里起 --probe（没有 fac 补的 PATH，readlink 没有 -f）：走 kit 里带的 compat，输出和退出码原样带回，超时 124；本机没有 timeout 命令时找仓库里的 scripts/compat" $r
 cp "$EN/engb" "$EN/zcode"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/bx1 "$HOME/sdk" "$ZT" "$ZB"
 
 # 12d. 沙箱结果单独缓存：自己的有效期（10 分钟）、跨活共用，键含这处、这家工人、FAC_TOOLS_DIR 的有效值、启动脚本的指纹。
@@ -1811,7 +1819,7 @@ cmp -s "$KD/engine" "$KD/helper.sh" && [ -x "$KD/engine" ] && [ -f "$KD/runner" 
 [ $r = 0 ] || { echo "--12g kit 并发：${kbad}；rc=${krc}；fac/kit 下有 $(ls "$DR6/fac/kit" | tr '\n' ' ')；kit 里多出 $(kitfiles | tr '\n' ' ')--"; head -3 "$T/kit-A.log" "$T/kit-B.log"; }
 ok "kit 推送是原子的：两件同时推同一处（换 kit 的窗口撑开），两件都推成，远程那份不混、不缺、不嵌套，推完不留临时目录、旧目录、锁目录" $r
 # 锁和失败路径：锁被活着的一方拿着（owner 里的 pid 还在），等到 FAC_KIT_LOCK_WAIT 秒报错退非零、临时目录删掉；旧的挪不开、新的换不上名都报错退出，kit 还是原来那一份
-KITX() { env "$@" DRIVER_REMOTE_HOME="$DR6" PATH="$MV:$PB:$PATH" KIT_MV_DIR="$T" FAC_PLACE_CONNECT=fk FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="${KITXE:-$KA/zcode}" bash "$H/scripts/drivers/remote.sh" push > "$T/kit-x.log" 2>&1; }
+KITX() { env "$@" DRIVER_REMOTE_HOME="$DR6" PATH="$MV:$PB:$PATH" KIT_MV_DIR="$T" FAC_PLACE_CONN=fk FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="${KITXE:-$KA/zcode}" bash "$H/scripts/drivers/remote.sh" push > "$T/kit-x.log" 2>&1; }
 kown() { cmp -s "$KD/engine" "$KA/zcode" && echo A || echo B; }; kown0="$(kown)"
 mkdir "$DR6/fac/kit/zcode.lock"; echo "$$ $(date +%s)" > "$DR6/fac/kit/zcode.lock/owner"; KITX FAC_JOB=kx1 FAC_OUT="$SP/_tmp/factory/kx1/out-zcode" FAC_PROJECT=kitx1 FAC_KIT_LOCK_WAIT=1; q1=$?
 [ "$q1" != 0 ] && grep -q '等另一件换 kit 的锁超过 1 秒' "$T/kit-x.log" && [ "$(ls "$DR6/fac/kit" | tr '\n' ' ')" = 'zcode zcode.lock ' ]; q=$?   # 超时报错；等的时候推上去的临时目录删了，活着的持锁方没被动

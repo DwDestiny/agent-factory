@@ -11,8 +11,12 @@ fp="${FAC_PATH_SH:-$(_self)/fac-path.sh}"; . "$fp"
 fac_path
 if [ "${1:-}" = --probe ]; then
   # 在工人干活时的同一个环境里跑一条命令：输出、退出码原样带回，不调模型、不读任务书；超时退出 124
-  # macOS 没有 timeout 命令：本机由 fac 起时 PATH 里有 scripts/compat；远程 prepare 在 kit 里起时没有，走 kit 里带的 compat（fac-path.sh 旁边，push 凑 kit 时拷的）
-  tmo=timeout; command -v timeout >/dev/null 2>&1 || tmo="$(dirname "$fp")/compat/timeout"
+  # macOS 没有 timeout 命令：fac 起工人时 PATH 里有 scripts/compat；没放时找 fac-path.sh 旁边的 compat（远程 kit 的布局，push 凑 kit 时拷的），
+  # 再找它上一级的 compat（仓库的布局：scripts/engines/fac-path.sh → scripts/compat/timeout。只认旁边那份时，本机没有 timeout 就退出 127）
+  tmo=timeout
+  if ! command -v timeout >/dev/null 2>&1; then
+    for c in "$(dirname "$fp")/compat/timeout" "$(dirname "$fp")/../compat/timeout"; do [ -x "$c" ] && { tmo="$c"; break; }; done
+  fi
   "$tmo" "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"; exit $?
 fi
 cd "$1" || exit 2; mkdir -p "$3"
