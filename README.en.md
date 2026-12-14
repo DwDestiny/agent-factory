@@ -171,7 +171,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 - **Any of three can lead:** Codex and Antigravity have both led real runs. Five workers are tested: Devin, ZCode, Pi, Antigravity and Codex.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 279 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 281 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -305,6 +305,8 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | See if a new version helps | `fac stats` |
 | Find what you've had to say twice | `fac said` |
 | Find skills nobody uses | `fac skills` |
+
+Where a job runs: `fac run` picks automatically among the places you have registered and authorized (this machine, remote worker machines, shared machines). Once placed it prints one line saying where the job went, by which rule, under which grant, why the other places were ruled out, and how to change it; while it waits in the queue it says what it is waiting for and which position it holds. To change: `FAC_LOCAL_RUN=on` keeps jobs on this machine, `FAC_HOST=<name>` pins one place, `FAC_PLACE_DENY=<name,type,*>` forbids places; a remote machine needs “自动” (auto) for that worker in `migrate`. Preview with `fac plan <task> <worker> <role>`.
 
 Adding another AI tool takes one small script: see [scripts/engines/README.md](scripts/engines/README.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
 

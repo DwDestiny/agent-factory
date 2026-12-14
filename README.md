@@ -163,7 +163,7 @@ $ fac accept split-acc claude wt-split
 - **主管换谁都行**：Codex、Antigravity 当主管都实测走通过。实测能干活的工人有 Devin、ZCode、Pi、Antigravity、Codex 五家。
 
 - **为什么要改**：我们审过自己两个项目连续 8 小时的记录。其中一个项目派了 14 次审查，一次验收都没做。它的自动测试跑了 19 次，8 次是红的。有一件活审了 5 轮，没有大问题之后，又磨了一个半小时。
-- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，279 项全过，每次改动都自动重跑。
+- **闸门真拦得住**：自检会把每道闸门都试着闯一遍，281 项全过，每次改动都自动重跑。
 - **真活走通过**：上面那个算账小工具，从派工、验收到合并，用真的 Devin 和 Claude 跑完了。
 
 ## 适合谁
@@ -297,6 +297,8 @@ npx github:DwDestiny/agent-factory
 | 看新版有没有变好 | `fac stats` |
 | 找出你说过两遍的话 | `fac said` |
 | 找出没人用的 skill | `fac skills` |
+
+活放在哪跑：`fac run` 从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：`FAC_LOCAL_RUN=on` 只在本机，`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 
 接别的 AI 工具只要写一个小脚本，见 [scripts/engines/README.md](scripts/engines/README.md)。不在 GitHub 上的项目也能用，见 [assets/templates/project-rules.md](assets/templates/project-rules.md)。
 

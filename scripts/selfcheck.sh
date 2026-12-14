@@ -1270,6 +1270,43 @@ mkdir -p _tmp/factory/to1; printf '# 任务\n资源：cpu=2 mem=3。\n' > _tmp/f
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PMEMTOT=2 PMEMFREE=2 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode to1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
 [ "$a" = 75 ] && [ "$(tail -1 "$T/o")" = '没派出去：排队超过 0 分钟，各处都放不下' ] && [ "$(cat _tmp/factory/to1/out-zcode/rc)" = 75 ] && [ ! -e _tmp/factory/to1/out-zcode/stdout.txt ]; ok "排队超时退出 75（不是 0），最后一行写明没派出去，没启动工人 $a" $?
 
+# 20a. 选定场所后打一行说明，placement.txt 也记一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改（issue #14：活放在哪说清楚）
+#      本机被占满，审查活去远程 fq。负向核对：fac 不打这行，红；说明行里少了规则、授权、改法，红
+#      lit 是定字符串匹配：期望串里的 *（“zcode * 自动”、名,类型,*）是字面的星号，当正则就匹配不上
+lit() { grep -qF -- "$2" <<<"$1"; }
+printf 'fq host fq\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mklease 本机 local '' busy zcode worker 99 1 $$
+mkdir -p _tmp/factory/wh1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/wh1/brief.md
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=4 PMEMTOT=8 PMEMFREE=8 PLOAD1=0 PCLI_ZCODE=yes FAC_HOST=fq FAC_LOCAL_RUN=off bash "$F" run zcode wh1 "$SP" 60 审查 > "$T/o1" 2>&1; a=$?
+L1="$(grep '^放置：' "$T/o1")"; P1="$(tr '\n' '|' < _tmp/factory/wh1/out-zcode/placement.txt 2>/dev/null)"
+[ "$a" = 0 ] && [ "$(printf '%s\n' "$L1" | wc -l | tr -d ' ')" = 1 ] && lit "$L1" '放置：远程 fq。你用 FAC_HOST 限定了 fq，只看这一处。规则：审查、验收、调研这类轻活' && lit "$L1" '。授权：migrate 里“zcode * 自动”。' && lit "$L1" '出局：没有别的场所。改法：FAC_LOCAL_RUN=on 只在本机；FAC_HOST=名 限定一处；FAC_PLACE_DENY=名,类型,* 禁去' && lit "$L1" '细看 fac plan wh1 zcode 审查' && lit "$P1" "$L1"; b=$?
+rm -rf "$CF/probe" "$CF/leases"; mklease 本机 local '' busy zcode worker 99 1 $$
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=4 PMEMTOT=8 PMEMFREE=8 PLOAD1=0 PCLI_ZCODE=yes bash "$F" run zcode wh1 "$SP" 60 审查 > "$T/o2" 2>&1; c=$?
+L2="$(grep '^放置：' "$T/o2")"; [ "$c" = 0 ] && lit "$L2" '放置：远程 fq。规则：' && lit "$L2" '空出核不够' && ! lit "$L2" 'FAC_HOST 限定'; d=$?
+rm -rf "$CF/leases"; rm -f .factory/config
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=4 PMEMTOT=8 PMEMFREE=8 PLOAD1=0 PCLI_ZCODE=yes FAC_LOCAL_RUN=on bash "$F" run zcode wh1 "$SP" 60 审查 > "$T/o3" 2>&1; e=$?
+L3="$(grep '^放置：' "$T/o3")"; [ "$e" = 0 ] && lit "$L3" '放置：本机。设了 FAC_LOCAL_RUN=on，只看本机。' && lit "$L3" '授权：本机不用授权。' && lit "$L3" '出局：没有别的场所'; f=$?
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=4 PMEMTOT=8 PMEMFREE=8 PLOAD1=0 PCLI_ZCODE=yes FAC_PLACE_DENY=fq bash "$F" run zcode wh1 "$SP" 60 审查 > "$T/o4" 2>&1; g=$?
+L4="$(grep '^放置：' "$T/o4")"; [ "$g" = 0 ] && lit "$L4" '放置：本机。' && lit "$L4" '出局：远程 fq（项目排除了这个场所）'; h=$?
+r=1; [ "${a}${b}${c}${d}${e}${f}${g}${h}" = 00000000 ] && r=0   # 八项合成一个退出码，先存下来再打诊断：诊断那组命令的退出码会冲掉它
+[ "$r" = 0 ] || { echo "--20a 限定=${a}${b} 自动=${c}${d} 只本机=${e}${f} 禁去=${g}${h}"; for x in "$L1" "$L2" "$L3" "$L4" "$P1"; do printf '    %s\n' "${x:0:420}"; done; }
+ok "fac run 选定后打一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改；收窄说清是 FAC_HOST 还是 FAC_LOCAL_RUN；FAC_PLACE_DENY 禁去写进出局原因；placement.txt 也记" $r
+
+# 20b. 排队时打一行：第几位、在等什么。两件活抢一处只够一件的场所，后来的报第 2 位；
+#      fac 的输出里实时有（fac 把 stderr 存到 3 号给 placing.py），placement.err 里也留档
+#      （负向核对：wait 不打这行，红；不数前面的票，q3 报第 1 位，红；fac 不给实时通道，输出里找不到，红）
+printf 'fq host fq\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; rm -f .factory/config
+mklease 本机 local '' busy zcode worker 99 1 $$
+for j in wh2 wh3; do mkdir -p "_tmp/factory/$j"; printf '# 任务\n资源：cpu=2 mem=3。\n' > "_tmp/factory/$j/brief.md"; done
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PMEMTOT=2 PMEMFREE=2 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=4 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh2 "$SP" 60 审查 > "$T/wh2" 2>&1 & wh2pid=$!
+for i in $(seq 1 40); do grep -q '排队：第 1 位（共 1 件在等）' "$T/wh2" 2>/dev/null && break; sleep 0.2; done
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PMEMTOT=2 PMEMFREE=2 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh3 "$SP" 60 审查 > "$T/wh3" 2>&1; a=$?
+wait $wh2pid 2>/dev/null || :
+grep -qF -- '排队：第 1 位（共 1 件在等）。在等空位：远程 fq（整台不够空）' "$T/wh2" && grep -qF -- '排队：第 2 位（共 2 件在等）。在等空位：远程 fq（整台不够空）' "$T/wh3" && [ "$a" = 75 ] && grep -qF -- '排队：第 2 位（共 2 件在等）' _tmp/factory/wh3/out-zcode/placement.err && [ "$(tail -1 "$T/wh3")" = '没派出去：排队超过 0 分钟，各处都放不下' ]; b=$?
+[ "$b" = 0 ] || { echo "--20b wh3 rc=${a}"; cat "$T/wh3" | cut -c1-200; }
+ok "排队时打一行：在等什么、排第几位；fac 的输出里实时有，placement.err 留档" $b
+rm -rf "$CF/leases" _tmp/factory/wh1 _tmp/factory/wh2 _tmp/factory/wh3
+
 # 21. 没限定 FAC_HOST，远程启动失败（替身驱动标 fac_stage=start，rc=3）：冷却这处、重选到下一处
 #     （负向核对：判断改回看 FAC_HOST——远程分支已把它换成连接名——就只调 1 次、没有冷却、退出 3，红）
 printf 'ra host ra\nrb host rb\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"

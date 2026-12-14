@@ -243,9 +243,9 @@ def read_project_config(root):
 
 
 def project_denies(root):
-    """项目不许去的场所。支持 .factory/config 的 FAC_PLACE_DENY=a,b 和 .factory/places 里 deny <名|类型|*>。"""
+    """项目不许去的场所。支持 FAC_PLACE_DENY=a,b（环境变量优先，其次 .factory/config）和 .factory/places 里 deny <名|类型|*>。"""
     cfg = read_project_config(root)
-    out = set(x for x in re.split(r"[,\s]+", cfg.get("FAC_PLACE_DENY", "")) if x)
+    out = set(x for x in re.split(r"[,\s]+", os.environ.get("FAC_PLACE_DENY") or cfg.get("FAC_PLACE_DENY", "")) if x)
     p = os.path.join(root, ".factory", "places")
     try:
         with open(p, encoding="utf-8") as f:
@@ -486,9 +486,21 @@ def eval_place(place, probe, req, ctx, leases):
             "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0}
 
 
+def tier(req):
+    """活的档：构建活；作者活和要 2 核以上的是重活；其余（审查、验收、调研）是轻活。排序和说明行都按它说话。"""
+    if req["kind"] == "build":
+        return "build"
+    return "heavy" if req.get("role") == "作者" or req["cpu"] >= 2 else "light"
+
+
+TIER_TEXT = {"build": "构建活先共享机、再远程打工机、最后本机",
+             "heavy": "作者活和要 2 核以上的活先远程打工机、再共享机、最后本机",
+             "light": "审查、验收、调研这类轻活，本机不忙时先本机，再远程打工机、共享机"}
+
+
 def layer_for(ev, req):
     typ = ev["type"]
-    heavy = req["kind"] == "build" or req.get("role") == "作者" or req["cpu"] >= 2
+    heavy = tier(req) == "heavy"
     steal = _f(ev.get("facts", {}).get("steal"))
     # 场所插件的名次读它的 meta：order.build（构建活）、order.worker（作者活和要 ≥2 核的活）、order.light（轻活），数字小的先
     if typ not in places_mod.TYPES:
@@ -706,8 +718,10 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
 
 
 def place(root, job, engine, role, brief, register=False, kind="worker", only="", local_only=False,
-          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None):
-    """选场所。register=True 时过滤、排序、登记在同一把锁里完成；fac plan 调同一个函数只是不登记。"""
+          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note=""):
+    """选场所。register=True 时过滤、排序、登记在同一把锁里完成；fac plan 调同一个函数只是不登记。
+    note 是调用方说的这次为什么要收窄（FAC_HOST、FAC_LOCAL_RUN、泵钉的），写进说明行。"""
+    queue = {}
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
     rows = places_mod.read_places()
@@ -734,6 +748,10 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                            "places": [x["name"] for x in evs if x.get("hard")], "ts": time.time()})
             write_ticket(ticket)
             tickets = clean_tickets(read_tickets())
+            # 我排在第几位：活的票按来的先后（和 fair_reason 同一个顺序），我前面有几张
+            rank = sorted(tickets, key=lambda x: (x.get("created", 0), x.get("pid", 0)))
+            queue = {"pos": sum(1 for x in rank if (x.get("created", 0), x.get("pid", 0)) < (ticket["created"], ticket["pid"])) + 1,
+                     "total": len(rank)}
         good = []
         for ev in evs:
             if not ev.get("ok"):
@@ -768,7 +786,14 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                     ev["ok"] = False
                     ev["reasons"].append("登记失败：" + type(e).__name__)
                     selected = None
-    return {"requirements": req, "evaluations": evs, "selected": selected, "project": project}
+    if selected:
+        # 说明行的材料：选中的那处、能用的几处按排序（同档里比什么压过后面的）、别处的出局摘要
+        ev = next(x for x in evs if (x["name"], x["type"]) == (selected["name"], selected["type"]))
+        beat = beat_text(ev, req, sorted((x for x in evs if x.get("ok")), key=lambda x: sort_key(x, req)))
+        selected["why"] = dict({"note": note, "rule": "规则：" + order_text(ev, req) + ("，" + beat if beat else ""),
+                                "grant": "授权：" + grant_text(ev, req, ctx)}, **out_digest([x for x in evs if x is not ev]))
+        selected["say"] = say_line(selected)
+    return {"requirements": req, "evaluations": evs, "selected": selected, "project": project, "queue": queue}
 
 
 def place_label(typ, name):
@@ -778,6 +803,108 @@ def place_label(typ, name):
     if typ not in places_mod.TYPES:
         return typ + " " + name
     return ("共享 " if typ == "shared" else "远程 ") + name
+
+
+# 说明行里“怎么改”的三个设置，只有这一份：fac run 打的、fac plan 打的、文档里说的都照它
+HOWTO = "改法：FAC_LOCAL_RUN=on 只在本机；FAC_HOST=名 限定一处；FAC_PLACE_DENY=名,类型,* 禁去"
+# 这些出局原因等一等不会自己变，要改设置或装东西；其余（资源、占用、冷却、让路、先来后到）等得到
+NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ")
+
+
+def brief_reason(text):
+    """出局原因的摘要：括号里的数字明细留给 fac plan；“要 某键=yes”是改法，留着。"""
+    head, sep, tail = text.partition("（")
+    return text if sep and tail.startswith("要 ") and "=yes" in tail else head
+
+
+def out_digest(evs):
+    """没选上的几处怎么说法，分成两组：也能放（过得去、只是排在后面）只列名；出局的写原因，同一处去重，最多 6 处。
+    返回 {"also": …, "out": …}，是说明行里那两段。"""
+    ok = [place_label(x["type"], x["name"]) for x in evs if x.get("ok")]
+    items = []
+    for x in evs:
+        if x.get("ok"):
+            continue
+        why = "、".join(dict.fromkeys(brief_reason(r) for r in x.get("reasons") or [])) or "出局"
+        items.append("{}（{}）".format(place_label(x["type"], x["name"]), why))
+    more = "等，共 {} 处".format(len(items)) if len(items) > 6 else ""
+    return {"also": "也能放：" + "、".join(ok[:4]) + ("等" if len(ok) > 4 else "") if ok else "",
+            "out": "、".join(items[:6]) + more}
+
+
+def order_text(ev, req):
+    """这处凭什么排在前头：插件场所的名次读它的 meta；其余按活的档（和 layer_for 同一套数）。"""
+    t = tier(req)
+    if ev["type"] not in places_mod.TYPES:
+        key = "order." + ("build" if t == "build" else "worker" if t == "heavy" else "light")
+        rank = (ev.get("plugin") or {}).get(key)
+        if rank is not None:
+            return "插件 meta 的 {}={}".format(key, rank)
+    return TIER_TEXT[t]
+
+
+def beat_text(ev, req, ranked):
+    """同一档里凭什么压过排在后面的那处：猜的工具缺得少、已有工作区、空出核多、名字在前。它在更前的一档就返回空串。"""
+    for other in ranked:
+        if (other["name"], other["type"]) == (ev["name"], ev["type"]):
+            continue
+        mine, theirs = sort_key(ev, req), sort_key(other, req)
+        if mine[0] != theirs[0]:
+            break
+        for i, text in enumerate(("猜的工具缺得少", "已有工作区", "空出核多", "名字在前")):
+            if mine[i + 1] != theirs[i + 1]:
+                return "同档里比 {} {}".format(place_label(other["type"], other["name"]), text)
+    return ""
+
+
+def grant_text(ev, req, ctx):
+    """这处靠哪项授权才用得上：本机不算迁移；其余看 migrate 的哪一行说“自动”（构建活不用）；插件、批处理另看 policy 的哪个键是 yes。"""
+    typ, meta = ev["type"], ev.get("plugin") or {}
+    if typ == "local":
+        return "本机不用授权"
+    got = []
+    dec = (ctx.get("migrate") or {}).get(req.get("engine")) or {}
+    if req["kind"] != "build" and places_mod.migrate_decision(dec, typ, ev["name"]) == "自动":
+        got.append("migrate 里“{} {} 自动”".format(req.get("engine"), next(k for k in (ev["name"], typ, "*") if k in dec)))
+    if typ not in places_mod.TYPES:
+        got += ["policy 里 {}=yes".format(k) for k in (meta.get("policy"), meta.get("repo")) if k]
+    if typ == "batch":
+        got.append("policy 里 code-to-{}=yes".format(ev.get("conn") or ev["name"]))
+    return "、".join(got) or ("构建活不算迁移，不用授权" if req["kind"] == "build" else "不用授权")
+
+
+def say_line(sel, with_out=True):
+    """选定场所后打的那一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改。"""
+    why = sel.get("why") or {}
+    parts = ["放置：" + place_label(sel["type"], sel["name"])] + [why[k] for k in ("note", "rule", "grant", "also") if why.get(k)]
+    if with_out:   # 别处都过得去就不写出局；一处别的都没有才说一声
+        if why.get("out"):
+            parts.append("出局：" + why["out"])
+        elif not why.get("also"):
+            parts.append("出局：没有别的场所")
+    return "。".join(parts + [HOWTO])
+
+
+def queue_line(last):
+    """排队时打的那一行：第几位、在等什么。等空位等得来的和要改设置才进得去的分开写。"""
+    wait, never = [], []
+    for ev in last["evaluations"]:
+        if ev.get("ok"):
+            continue
+        reasons = ev.get("reasons") or []
+        (wait if any(not r.startswith(NEVER_WAITS) for r in reasons) else never).append("{}（{}）".format(
+            place_label(ev["type"], ev["name"]), "、".join(dict.fromkeys(brief_reason(r) for r in reasons)) or "出局"))
+    q = last.get("queue") or {}
+    return "。".join(["排队：第 {} 位（共 {} 件在等）".format(q.get("pos", 0), q.get("total", 0))]
+                    + (["在等空位：" + "、".join(wait)] if wait else []) + (["要改设置才进得去：" + "、".join(never)] if never else []))
+
+
+def notice(text, fd=0):
+    """排队提示两边都到：stderr 留档（fac 把它收进 placement.err，泵读它），fd 实时打给等结果的人。"""
+    print(text, file=sys.stderr, flush=True)
+    if fd:
+        with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as f:
+            f.write(text + "\n")
 
 
 def human_plan(result):
@@ -794,6 +921,7 @@ def human_plan(result):
     if sel:
         target = "local" if sel["type"] == "local" else (sel["type"] + ":" + sel["name"] if sel["type"] not in places_mod.TYPES else "host:" + sel["name"])
         lines.append("决定：" + target)
+        lines.append(say_line(sel, with_out=False))   # 各处为什么出局上面逐处写全了，这里只说规则、授权和改法
     else:
         lines.append("决定：排队（各处都放不下，30 秒后重估）")
     return "\n".join(lines)
@@ -813,11 +941,12 @@ def wait_place(args):
     poll = float(os.environ.get("FAC_QUEUE_POLL", args.poll))
     maximum = float(os.environ.get("FAC_QUEUE_MAX", args.max_wait))
     last = None
+    shown = ""
     try:
         while True:
             last = place(args.root, args.job, args.engine, args.role, args.brief, register=True, kind=args.kind,
                          only=args.only, local_only=args.local_only, engine_present=not args.no_engine,
-                         fresh=True, ticket=ticket, owner_pid=args.owner_pid)
+                         fresh=True, ticket=ticket, owner_pid=args.owner_pid, note=args.note)
             if not last.get("evaluations"):
                 print("没派出去：没有这个场所，或收窄后一处也不剩", file=sys.stderr)
                 return 2
@@ -825,6 +954,7 @@ def wait_place(args):
                 sel = last["selected"]
                 sel["queued_s"] = int(time.time() - started)
                 sel["host"] = target_label(sel)
+                sel["say"] += "；细看 fac plan {} {} {}".format(args.job, args.engine, args.role)
                 print(json.dumps({"ok": True, "selected": sel, "requirements": last["requirements"]}, ensure_ascii=False, sort_keys=True))
                 return 0
             if os.environ.get("FAC_NO_QUEUE"):
@@ -833,6 +963,9 @@ def wait_place(args):
                 if rows:
                     ev = rows[0]
                     sel = {"name": ev["name"], "type": ev["type"], "conn": ev["conn"], "group": "", "queued_s": int(time.time() - started), "host": "local"}
+                    sel["why"] = dict({"note": (args.note + "；" if args.note else "") + "设了 FAC_NO_QUEUE，不等，直接放本机", "grant": "授权：本机不用授权"},
+                                      **out_digest([x for x in last["evaluations"] if x is not ev]))
+                    sel["say"] = say_line(sel)
                     with lease_lock():
                         row = {"kind": "worker", "cpu": last["requirements"]["cpu"], "mem": last["requirements"]["mem"], "pid": args.owner_pid or os.getpid(),
                                "proc_start": process_start(args.owner_pid or os.getpid()), "ts": time.time(), "remote_pid": "", "job": args.job,
@@ -844,6 +977,11 @@ def wait_place(args):
                             pass
                     print(json.dumps({"ok": True, "selected": sel, "requirements": last["requirements"], "forced": True}, ensure_ascii=False, sort_keys=True))
                     return 0
+            # 排队提示：头一回和内容变了才打。stderr 留档，args.notice_fd（fac 把自己的 stderr 存在那儿）实时给人看
+            line = queue_line(last) + "，{} 秒后再看，最多等 {} 分钟".format("{:g}".format(poll), int(maximum / 60))
+            if line != shown:
+                shown = line
+                notice(line, args.notice_fd)
             if time.time() - started >= maximum:
                 print(human_plan(last), file=sys.stderr)
                 # 最后一行必须一眼看出没派出去：主幕僚只看末尾，以前退出码又是 0，空等过一小时
@@ -869,6 +1007,8 @@ def add_common(p):
     p.add_argument("--local-only", action="store_true")
     p.add_argument("--no-engine", action="store_true")
     p.add_argument("--owner-pid", type=int, default=0)
+    p.add_argument("--note", default="")
+    p.add_argument("--notice-fd", type=int, default=0)
 
 
 def main(argv):
@@ -900,7 +1040,7 @@ def main(argv):
     if args.cmd == "wait":
         return wait_place(args)
     result = place(args.root, args.job, args.engine, args.role, args.brief, register=(args.cmd == "place" and args.register),
-                   kind=args.kind, only=args.only, local_only=args.local_only, engine_present=not args.no_engine, fresh=False)
+                   kind=args.kind, only=args.only, local_only=args.local_only, engine_present=not args.no_engine, fresh=False, note=args.note)
     if args.cmd == "plan":
         result["requirements"]["job"] = args.job
         result["requirements"]["engine"] = args.engine

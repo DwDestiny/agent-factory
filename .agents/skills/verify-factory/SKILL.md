@@ -58,6 +58,7 @@ HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.c
 a=$?; echo "$a" > "$VF_EV/run.rc"; cat "$VF_EV/run.txt"
 [ "$a" = 0 ] || bad=$((bad+1))
 grep -q '== fakealpha smoke 退出 0' "$VF_EV/run.txt" || bad=$((bad+1))
+grep -q '^放置：本机' "$VF_EV/run.txt" || bad=$((bad+1))   # 选定场所后的一行说明：放哪、规则、授权、改法
 grep -q 'VERIFY_FACTORY_WORKER_OK' "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stdout.txt" || bad=$((bad+1))
 [ "$(cat "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/rc" 2>/dev/null)" = 0 ] || bad=$((bad+1))
 grep -q '"job":"smoke"' "$VF_PROJECT/_tmp/factory/cost.jsonl" || bad=$((bad+1))

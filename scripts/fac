@@ -54,6 +54,12 @@ urgent() { [ -n "${FAC_URGENT:-}" ] && skiplog "$1" "$2" "急：$FAC_URGENT"; }
 wtpath() { case "$1" in /*) echo "$1";; _tmp/*) echo "$ROOT/$1";; *) echo "$ROOT/_tmp/$1";; esac; }
 # 分支名当记录的键；游离 HEAD 用第二个参数兜底
 brkey() { local b; b="$(git -C "$1" symbolic-ref -q --short HEAD)" || b="${2:-detached}"; echo "${b//\//-}"; }
+# 这次选场所收窄到哪儿、是哪个设置起的作用（FAC_LOCAL_RUN 最先，其次用户写的 FAC_HOST，最后是泵钉的那一处）：说明行、fac plan 照它说
+place_note() {
+  if [ "${FAC_LOCAL_RUN:-}" = on ]; then echo "设了 FAC_LOCAL_RUN=on，只看本机"
+  elif [ -n "${FAC_HOST:-}" ]; then echo "你用 FAC_HOST 限定了 ${FAC_HOST}，只看这一处"
+  elif [ -n "${FAC_PLACE_ONLY:-}" ]; then echo "泵钉了 ${FAC_PLACE_ONLY} 试放，只看这一处"; fi
+}
 # 改动指纹：变基不变，改动内容变了才变。验收回执绑它，不绑提交号。默认算 <工作树> 上的分支；给了范围就算这段
 # verbatim + full-index：只改缩进、只换图片也算改了
 patchid() { git -C "$1" diff --binary --full-index "${2:-origin/$BASE...HEAD}" | git patch-id --verbatim | cut -d' ' -f1; }
@@ -359,7 +365,7 @@ PY
     exit $?
   fi
   job="${1:?活名}"; eng="${2:?引擎}"; role="${3:-作者}"
-  pa=(plan --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$FD/$job/brief.md")
+  pa=(plan --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$FD/$job/brief.md" --note "$(place_note)")
   engine "$eng" >/dev/null 2>&1 || pa+=(--no-engine)
   [ -n "${FAC_HOST:-}" ] && pa+=(--only "$FAC_HOST")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pa+=(--local-only)
@@ -398,11 +404,14 @@ run)
   # 用户（或配置文件）原本限定了哪一处。远程分支会把 FAC_HOST 换成选中的连接名，后面判断能不能重选只能看这个
   # 泵用它试放过的地方钉住这一轮（FAC_PLACE_ONLY），只管选场所、不算用户限定：派不出去照常冷却、重试，泵下次试放自然换地方
   user_host="${FAC_HOST:-}"; only="${FAC_PLACE_ONLY:-}"; [ -z "$only" ] && only="$user_host"
-  pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$")
+  pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$" --note "$(place_note)")
   [ -n "$only" ] && pl_args+=(--only "$only")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)
+  # 排队提示要实时给等结果的人看：把自己的 stderr 存到 3 号，placing.py 从那儿打；它的 stderr 照旧进 placement.err 留档（泵读它认“排队超过”）
+  nfd=0; if { : >&2; } 2>/dev/null; then exec 3>&2; nfd=3; fi
   # 照常跑完再看退出码：写成 if ! …; then prc=$? 拿到的是 0，排队超时 75 显示成成功，主幕僚空等过一小时
-  python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; prc=$?
+  python3 "$HERE/placing.py" "${pl_args[@]}" --notice-fd "$nfd" > "$out/placement.json" 2> "$out/placement.err"; prc=$?
+  [ "$nfd" = 0 ] || exec 3>&-
   if [ "$prc" != 0 ]; then
     cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; echo "$prc" > "$out/rc"
     tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 ${prc}），工人没启动" >&2
@@ -411,15 +420,17 @@ run)
   pv=(); while IFS= read -r _l; do pv+=("$_l"); done < <(python3 - "$out/placement.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1],encoding="utf-8"))["selected"]
-for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0),s.get("driver"),s.get("connect")):
+for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0),s.get("driver"),s.get("connect"),s.get("say")):
     print(x or "")
 PY
 )
   place_name="${pv[0]:-}"; place_type="${pv[1]:-}"; place_conn="${pv[2]:-}"; host_label="${pv[3]:-}"; lease_file="${pv[4]:-}"; queued_s="${pv[5]:-0}"
-  place_driver="${pv[6]:-}"; place_connect="${pv[7]:-}"
+  place_driver="${pv[6]:-}"; place_connect="${pv[7]:-}"; place_say="${pv[8]:-}"
   # 头一回派才清空；自动重选来的接着写，上一处为什么失败才留得住
   [ "${FAC_RETRY:-0}" = 0 ] && : > "$out/placement.txt"
   printf '场所：%s（%s）\n' "$place_name" "$place_type" >> "$out/placement.txt"
+  # 放哪、为什么、怎么改，一行说清（措辞在 placing.py 的 say_line）：当时打给派工的人，也记进 placement.txt
+  [ -z "$place_say" ] || printf '%s\n' "$place_say" | tee -a "$out/placement.txt" >&2
   t0=$(date +%s); waited="${queued_s:-0}"; rc=1
   cost_lines() { [ -f "$FD/cost.jsonl" ] && grep -c '^' "$FD/cost.jsonl" || echo 0; }
   append_cost() { printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; }
