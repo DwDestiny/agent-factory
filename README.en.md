@@ -306,6 +306,8 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Find what you've had to say twice | `fac said` |
 | Find skills nobody uses | `fac skills` |
 
+Where a job runs: `fac run` picks automatically among the places you have registered and authorized (this machine, remote worker machines, shared machines). Once placed it prints one line saying where the job went, by which rule, under which grant, why the other places were ruled out, and how to change it; while it waits in the queue it says what it is waiting for and which position it holds. To change: `FAC_LOCAL_RUN=on` keeps jobs on this machine, `FAC_HOST=<name>` pins one place, `FAC_PLACE_DENY=<name,type,*>` forbids places; a remote machine needs “自动” (auto) for that worker in `migrate`. Preview with `fac plan <task> <worker> <role>`.
+
 Adding another AI tool takes one small script: see [scripts/engines/README.md](scripts/engines/README.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
 
 ## Never the same hole three times
