@@ -1025,6 +1025,7 @@ export FAC_ENGINES="zcode devin"
 qjob() { mkdir -p ".factory/queue/$1"; printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5" > ".factory/queue/$1/brief.md"; }
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
+killgrp() { [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || :; }   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
 waitfor() { local i; for i in $(seq 1 "${2:-40}"); do eval "$1" && return 0; sleep 0.5; done; return 1; }   # 第二个参数：最多等几个半秒
 setup_cap_host() {
   printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"
@@ -1082,7 +1083,7 @@ printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n改�
 start_pump
 waitfor 'grep -q "^派：pd（zcode" "$T/pump.out" 2>/dev/null'; e=$?
 fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("pd",{}).get("pid",""))' 2>/dev/null)
-stop_pump; [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
+stop_pump; killgrp "$fpid"
 [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·双 YES 后同名同文不重启，内容变了照派新一轮" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pd _tmp/factory/pd-验收 _tmp/factory/pd-审查 _tmp/wt-pd
 
@@ -1141,7 +1142,7 @@ cp "$T/pump.out" "$T/pump1.out"; stop_pump
 qjob ps-slow 作者 zcode 0.5 ""   # 任务书又回到队列（比如主管重放、或崩在出队前）
 start_pump; sleep 3
 n2=$(grep -c '派：ps-slow' "$T/pump.out" 2>/dev/null); n2=${n2:-0}
-stop_pump; fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("ps-slow",{}).get("pid",""))' 2>/dev/null); [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
+stop_pump; fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("ps-slow",{}).get("pid",""))' 2>/dev/null); killgrp "$fpid"
 [ $a = 0 ] && [ "$n2" = 0 ]; ok "泵矩阵·被杀重起：还在跑的不重复起（三个状态列同一规矩）" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
@@ -1213,7 +1214,7 @@ qjob depB 作者 zcode 0.5 "依赖：depA"
 start_pump
 waitfor 'grep -q "派：depB" "$T/pump.out" 2>/dev/null'; a=$?
 sleep 1; stop_pump
-fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null); [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
+fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null); killgrp "$fpid"
 [ $a = 0 ] && ! grep -q '等依赖 depA' "$T/pump.out"; ok "泵·已合并的依赖算已满足" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; rm -f _tmp/factory/landed.tsv
 
@@ -1255,7 +1256,8 @@ rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 35b. 同一轮连派两件也要等租约入账再估下一件：受控假场所 3 核已占 1 核，两件 2 核只起一件
 setup_cap_host
-python3 - "$H" "$$" <<'PYL'
+sleep 600 & HOLDPID=$!   # 伪造的占用挂在这个占位进程上，不用自检自己的进程号
+python3 - "$H" "$HOLDPID" <<'PYL'
 import sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing
@@ -1270,8 +1272,9 @@ sleep 1
 cnt=$(grep -c '^派：pcap' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 [ "$cnt" = 1 ] && { [ -f .factory/queue/pcap1-slow/brief.md ] || [ -f .factory/queue/pcap2-slow/brief.md ]; }; b=$?
 fpids=$(python3 -c 'import json; print(" ".join(str(x.get("pid","")) for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()))' 2>/dev/null)
-stop_pump; for fp in $fpids; do [ -n "$fp" ] && kill -- -"$fp" 2>/dev/null || :; done
+stop_pump; for fp in $fpids; do killgrp "$fp"; done
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·同一轮派活等租约入账，不重复估价超派" $?
+kill "$HOLDPID" 2>/dev/null; wait "$HOLDPID" 2>/dev/null
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap2-slow; clear_cap_host
 
 # 35c. 容量只够 2 件入队 3 件：泵同一时刻最多起 2 个 fac run；第 3 件等第 1 件做完才起；长跑 150 秒不算环境失败
