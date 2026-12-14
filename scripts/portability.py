@@ -19,8 +19,9 @@ OPT = r"(-[-A-Za-z0-9]+(\s+(\"[^\"]*\"|'[^']*'|[^\s'\"]+))?\s+)*"   # 前面别�
 P = r"(^|[\s;|&(!{'\"`])"   # 命令位置，比 B 多认引号后面：PLAIN 那几条抹过纯字符串，引号后面还在的就是真命令（sh -c "sed -i …"）
 PROBE = re.compile(r"(command -v\s+)([\w.+-]+)")   # command -v xxx 是在探有没有这个命令，正是跨平台的写法，查的时候抹掉
 PYARG = re.compile(r"(^|[^A-Za-z_./=-])timeout\s+(is|in|not|and|or|if|else|for)\b")   # .py 里当变量名用的 timeout（timeout is None、timeout in (1, 2)）：参数写法（timeout=3、timeout,、timeout)）后面没有空格，规则本来就认不上
-PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*[,)\]+])|\s+\1)""")   # .py 里另外两种写法，命令规则认不上、这条照报：带引号的 timeout 单独成一个元素，或者往下拼（"timeout", "5"、argv = ["timeout"]）；
-#   字符串里只装了个 timeout 再往下拼（"timeout " + 秒数）。键名不算：{"timeout": 3} 后面跟的是冒号
+PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*[,)\]+])|\s)""")   # .py 里另外两种写法，命令规则认不上、这条照报：带引号的 timeout 单独成一个元素，或者往下拼（"timeout", "5"、argv = ["timeout"]）；
+#   字符串以“timeout 空格”开头的一律报（"timeout " + 秒数、"timeout %s ssh" % 秒、"timeout {} ssh".format(秒)、f"timeout {秒} ssh"）：不逐种认拼法，开头像命令就报。
+#   键名不算：{"timeout": 3} 后面跟的是冒号。有意误报：非命令的数据列表里单独一个 "timeout"（kinds = ["timeout", "other"]）也报，带理由进名单或换个写法
 # .py 只豁免变量名、参数名那一种（PYARG）：嵌在字符串里、要到远程 shell 里跑的 timeout 命令（"timeout 5 ssh …"）照报，macOS 一样找不到。
 # 远程上没有 compat:$PATH 可加；先 command -v timeout 再用也不免报（守卫管不管用看不出），一时改不了就进名单带理由。
 # 这是按行认常见写法的启发式，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。print 里的文字、行尾注释里写“timeout 5 ssh …”也会报——
@@ -156,6 +157,7 @@ PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名�
     ("timeout", 'subprocess.run("timeout 5 ssh " + 目标, shell=True)'), ("timeout", 'script = "ssh 目标; timeout 5 uname"'),
     ("timeout", 'subprocess.run(["timeout", "5", "ssh", "主机"])'), ("timeout", "subprocess.run(['timeout', '5', 'uname'])"), ("timeout", 'subprocess.run(["ssh", 主机, "timeout", "5", "uname"])'),
     ("timeout", 'cmd = "timeout " + str(秒) + " ssh 主机"'), ("timeout", "timeout 5 ssh 目标"),
+    ("timeout", 'cmd = "timeout %s ssh 主机" % 秒'), ("timeout", 'cmd = "timeout %(s)s ssh" % d'), ("timeout", 'cmd = "timeout {} ssh".format(秒)'), ("timeout", "cmd = f'timeout {秒} ssh 主机'"),
 ]
 
 
