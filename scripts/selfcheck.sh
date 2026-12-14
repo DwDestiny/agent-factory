@@ -1051,7 +1051,7 @@ sys.exit(0 if len(left)==1 else 1)
 PY
 ok "PATH 里没有 flock，python3 fcntl 兜底也只剩 1 件登记" $?
 
-# 16. 假插件两种用法登记成同一处 fb：fakesess 自带 driver（派会话那类用法，exclusive），fakebox 带 connect（整处当机器，half），meta 里同一个 group
+# 16. 假插件两种用法登记成同一处 fb：fakesess 自带 driver（派会话那类用法，share=one），fakebox 带 connect（整处当机器，不写 share），meta 里同一个 group
 mkdir -p "$XF/fakesess"
 smeta() { printf 'order.build=6\norder.worker=0\norder.light=4\npolicy=code-to-fake-cloud\nrepo=code-to-fake-cloud\ngroup=fakeg\nshare=one\naccount_cap=no\n' > "$XF/fakesess/meta"; }
 fmeta() { printf 'order.build=%s\norder.worker=%s\norder.light=%s\npolicy=fake-as-machine\nrepo=fake-as-machine\ngroup=fakeg\naccount_cap=no\n' "$1" "$2" "$3" > "$XF/fakebox/meta"; }
