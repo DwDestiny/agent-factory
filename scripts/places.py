@@ -175,6 +175,26 @@ def cache_path(name, conn="", typ=""):
 
 DYNAMIC_KEYS = {"memfree", "diskfree", "steal", "net", "loadfree", "yieldfree", "ws"}
 
+# 自检专用口子：FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" 把本机这四项读数钉成给的数，
+# 自检的结论只取决于钉的数，不取决于跑自检那台机器忙不忙。平时不设。四个键要给全、值要是非负数，写错直接报错，不悄悄退回真读数。
+SELF_LOCAL_KEYS = ("cpu", "memtot", "memfree", "loadfree")
+
+
+def self_local_pin():
+    """本机探测的钉值。没设 FAC_SELF_LOCAL 就是空字典，探测照常读真机器。"""
+    raw = (os.environ.get("FAC_SELF_LOCAL") or "").strip()
+    if not raw:
+        return {}
+    pin = {}
+    for part in raw.split():
+        k, eq, v = part.partition("=")
+        if not eq or k not in SELF_LOCAL_KEYS or not re.fullmatch(r"\d+(?:\.\d+)?", v):
+            raise ValueError("FAC_SELF_LOCAL 只认 cpu/memtot/memfree/loadfree=非负数，收到：" + part)
+        pin[k] = v
+    if sorted(pin) != sorted(SELF_LOCAL_KEYS):
+        raise ValueError("FAC_SELF_LOCAL 四个键要给全，缺：" + "、".join(k for k in SELF_LOCAL_KEYS if k not in pin))
+    return pin
+
 
 def split_facts(facts):
     """探测事实拆成静态/动态两份：静态一天内不重复采信，动态两分钟一刷。"""
@@ -338,6 +358,7 @@ def local_facts(yield_pat=""):
     for w in ("devin", "zcode", "agy", "codex", "pi"):
         facts["cli." + w] = "yes" if shutil.which(w) else "no"
     facts["net"] = net_probe()
+    facts.update(self_local_pin())   # 自检钉了本机容量就用钉的数
     return facts
 
 

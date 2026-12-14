@@ -337,9 +337,13 @@ wt)
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
   role="${1:?角色}"; not=""; [ "${2:-}" = "--not" ] && not="${3:-}"
-  touch "$TALLY"
+  mkdir -p "$FD"; touch "$TALLY"
   # 这个角色派得最少的那家；一样多，看总数
-  pick="$(engines | grep -vxF "${not:-／}" | while read -r g; do printf '%s %s %s\n' "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\",\"role\":\"$role\"" "$TALLY")" "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\"" "$TALLY")" "$g"; done | sort -n -k1,1 -k2,2 | head -1)"
+  pick="$(engines | grep -vxF "${not:-／}" | while read -r g; do
+    a="$(grep -cE "\"engine\":\"$g(-[a-z]+)?\",\"role\":\"$role\"" "$TALLY" 2>/dev/null || :)"; a="${a:-0}"
+    b="$(grep -cE "\"engine\":\"$g(-[a-z]+)?\"" "$TALLY" 2>/dev/null || :)"; b="${b:-0}"
+    printf '%s %s %s\n' "$a" "$b" "$g"
+  done | sort -n -k1,1 -k2,2 | head -1)"
   [ -n "$pick" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
   read -r a b g <<<"$pick"; echo "$g   （$role 派过 $a 次，总共 $b 次）" ;;
 fits|plan)
@@ -402,7 +406,7 @@ run)
   trap run_cleanup EXIT
 
   # 用户（或配置文件）原本限定了哪一处。远程分支会把 FAC_HOST 换成选中的连接名，后面判断能不能重选只能看这个
-  user_host="${FAC_HOST:-}"; only="$user_host"
+  user_host="${FAC_HOST:-}"; only="${FAC_PLACE_ONLY:-$user_host}"
   pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$")
   [ -n "$only" ] && pl_args+=(--only "$only")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)
@@ -898,6 +902,9 @@ swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W=
   if [ -s "$gd/grades.tsv" ]; then python3 "$HERE/audit.py" grades "$FD" "$gd" "$W" || exit 1
   elif [ -s "$gd/sample.tsv" ] && [ ! -e "$gd/grades.done.tsv" ]; then echo "提醒：这次巡园没交过程打分（$gd/grades.tsv）"; fi
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;
+pump)
+  # 持续派活的泵：收 .factory/queue/ 里的任务书，放得下就后台起 fac run，结束按角色接下一步，要人判断就退出叫醒。fac pump [最多分钟]
+  exec python3 "$HERE/pump.py" --root "$ROOT" --minutes "${1:-0}" ;;
 status)
   echo "在跑："; for r in "$FD"/running/*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && cut -f2,3 "$r"; done
   echo "最近派工："; tail -8 "$TALLY" 2>/dev/null ;;
