@@ -16,18 +16,20 @@ C = r"[^\x00-\x7f]"   # 一个非 ASCII 字符：bash 3.2 和 BSD 工具都按�
 B = r"(^|[\s;|&(!{])"   # 命令位置：行首，或者空格、管道这些后面
 OPT = r"(-[-A-Za-z0-9]+(\s+\S+)?\s+)*"   # 前面别的选项和它的参数，比如 date -u -d、xargs -0 -r、xargs -n 1 -r
 PROBE = re.compile(r"(command -v\s+)([\w.+-]+)")   # command -v xxx 是在探有没有这个命令，正是跨平台的写法，查的时候抹掉
+# 明知漏、不硬追的两样（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
+# timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，脚本里出现过 compat:$PATH 就一条 timeout 都不报。
 RULES = [   # 编号、正则、为什么不行、正确写法
     ("bash4-array", re.compile(r"(^|[^a-z_])(%s|%s)([^a-z_]|$)" % (MF, RA)), "macOS 自带的 bash 3.2 没有这个内建命令",
      '逐行读：while IFS= read -r 行变量; do …; done < 文件（读变量用 <<<"$变量"）'),
     ("bash4-assoc", re.compile(r"\b(declare|local|typeset)\s+-[A-Za-z]*A\b"), "关联数组是 bash 4 才有的", "两个并列的普通数组按序号对，或交给 python3"),
-    ("bash43-nameref", re.compile(r"\b(declare|local)\s+-[A-Za-z]*n\b"), "变量引用（nameref）是 bash 4.3 才有的", "把变量名当参数传，取值用 ${!名}"),
+    ("bash43-nameref", re.compile(r"\b(declare|local|typeset)\s+-[A-Za-z]*n\b"), "变量引用（nameref）是 bash 4.3 才有的", "把变量名当参数传，取值用 ${!名}"),
     ("bash4-case", re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?(\^|,){1,2}\}"), "${变量^^}、${变量,,} 转大小写是 bash 4 才有的", "tr '[:lower:]' '[:upper:]'"),
-    ("bash4-syn", re.compile(r"\|&|&>>|\)\s*;+&"), "|&、&>>、;;& 是 bash 4 才有的写法", "2>&1 |、>> 文件 2>&1、case 里另开一支"),
+    ("bash4-syn", re.compile(r"\|&|&>>|(^|[\s)]);+&"), "|&、&>>、case 里的 ;;& 和 ;& 是 bash 4 才有的写法", "2>&1 |、>> 文件 2>&1、case 里另开一支"),
     ("var-cjk", re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*" + C), "macOS 自带的 bash 3.2 把紧跟在变量后面的中文当成变量名的一部分", "${变量}中文"),
     ("bracket-cjk", re.compile(r"\b(grep|sed|awk)\b.*(?<!!)\[[^\]\s\"$]*" + C + r"[^\]\s\"$]*\]"), "macOS 的 BSD 工具在方括号里按字节认，全角字符配不上", "全角写在方括号外面，或改用 python3"),
     ("tac", re.compile(r"(^|[^a-z_-])" + TC + r"([^a-z_]|$)"), "macOS 没有 tac", "sed '1!G;h;$!d'，或 awk '{a[NR]=$0} END{for(i=NR;i;i--)print a[i]}'"),
-    ("sed-i", re.compile(B + r"sed\s+" + OPT + r"-[A-Za-z]*i(\s|$)|\bsed\s+--in-place(\s|$)"), "GNU 的 sed -i 不带后缀能用，BSD 的 sed -i 把下一个参数当后缀吃掉", "perl -pi -e '…' 文件，或写到临时文件再 mv"),
-    ("touch-d", re.compile(B + r"touch\s+" + OPT + r"-[A-Za-z]*d\b"), "BSD 的 touch 没有 -d", "touch -t 年月日时分.秒，或 python3 的 os.utime"),
+    ("sed-i", re.compile(B + r"sed\s+" + OPT + r"(-[A-Za-z]*i(\s|$|['\"])|--in-place(\s|=|$))"), "GNU 的 sed -i 不带后缀能用，BSD 的 sed -i 把下一个参数当后缀吃掉（-i'' 也是：BSD 把两个引号当成后缀）", "perl -pi -e '…' 文件，或写到临时文件再 mv"),
+    ("touch-d", re.compile(B + r"touch\s+" + OPT + r"(-[A-Za-z]*d\b|--date\b)"), "BSD 的 touch 没有 -d", "touch -t 年月日时分.秒，或 python3 的 os.utime"),
     ("date-d", re.compile(B + r"date\s+" + OPT + r"(-[A-Za-z]*d\b|-{1,2}date\b)"), "按字符串取时间（-d）只有 GNU 的 date 有", "python3 的 datetime；按纪秒格式化就两头试：date -d @纪秒 … || date -r 纪秒 …"),
     ("stat-c", re.compile(B + r"stat\s+" + OPT + r"(-[A-Za-z]*c\b|--format\b)"), "按格式取文件信息（-c）只有 GNU 的 stat 有，BSD 是 -f", "python3 的 os.stat；或先试 stat -c %Y /，不通再走 stat -f %m"),
     ("readlink-f", re.compile(B + r"readlink\s+" + OPT + r"(-[A-Za-z]*[efm]\b|--canonicalize)"), "macOS 12.3 以前带的 BSD readlink 没有 -f", '目录用 cd "$(dirname "$路径")" && pwd -P；文件本身是软链接就循环 readlink 逐级解开'),
@@ -65,6 +67,12 @@ def in_scope(p, root):
 
 
 def fingerprint(code): return hashlib.sha1(code.strip().encode("utf-8")).hexdigest()[:8]
+
+CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报这一条规则，而且只报这一条
+    ("bash4-syn", "  a) echo 一 ;;&"), ("bash4-syn", "  ;&"), ("bash43-nameref", "typeset -n 名=别的"), ("bash43-nameref", "declare -n 名=别的"),
+    ("touch-d", "touch --date 明天 文件"), ("touch-d", "touch -d 明天 文件"),
+    ("sed-i", "sed --in-place 's/甲/乙/' 文件"), ("sed-i", "sed -i'' -e 's/甲/乙/' 文件"), ("sed-i", "sed -e 's/甲/乙/' --in-place 文件"), ("sed-i", "sed --in-place=.bak 's/甲/乙/' 文件"),
+]
 
 
 def scan(root, only=None):
@@ -132,7 +140,8 @@ def selftest(src):
         bad = check(d, only, quiet=True, allow=al); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 2, RULES[0][0])
         if not (len(bad) == 1 and bad[0].startswith(want)):
             print("名单里的一行放行了好几处（照抄名单内的那一行就绕过去了），一条只许放行一处：%s" % bad); return 1
-        return mdtest(d)
+        r = mdtest(d)
+        return r or ruletest(d)
     finally: shutil.rmtree(d, ignore_errors=True)
 
 
@@ -143,6 +152,16 @@ def mdtest(d):
     bad = check(d, {"t.md"}, quiet=True); at = ls.index(hit, ls.index(hit) + 1) + 1   # 第二处（第二段 bash 里）的行号
     if len(bad) == 1 and bad[0].startswith("t.md:%d [%s]" % (at, RULES[0][0])): return 0
     print(".md 第二段 bash 代码块里的 %s 没红，或者把不是 shell 的代码块里的报了：%s" % (MF, bad)); return 1
+
+
+def ruletest(d):
+    """登记表的用例：CASES 每样写一行，报的是那一条规则、只报那一条。"""
+    (d / "r.sh").write_text("#!/usr/bin/env bash\n" + "\n".join(l for _, l in CASES) + "\n", encoding="utf-8")
+    got = {}
+    for _, i, rid, _ in scan(d, {"r.sh"}): got[i - 2] = got.get(i - 2, []) + [rid]   # 第 1 行是 #!，不扫；下标对回 CASES
+    bad = ["要报 %s，报的是 %s：%s" % (rid, got.get(k, []), l) for k, (rid, l) in enumerate(CASES) if got.get(k) != [rid]]
+    if not bad: return 0
+    print("登记表里有写法没报，或者报错了规则：\n" + "\n".join(bad)); return 1
 
 
 def main(argv):
