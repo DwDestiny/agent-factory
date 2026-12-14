@@ -1470,7 +1470,8 @@ printf 'x\n' > _tmp/factory/tally.jsonl; chmod 000 _tmp/factory/tally.jsonl
 pick2="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
 chmod 600 _tmp/factory/tally.jsonl
 export FAC_ENGINES="$save_engines"
-{ [ "$pick" = zcode ] || [ "$pick" = devin ]; } && { [ "$pick2" = zcode ] || [ "$pick2" = devin ]; }; ok "泵·新项目首次选人不会选成说明文字" $?
+isengine() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ -x "$CF/engines/$1" ] || [ -x "$H/scripts/engines/$1" ]; }   # 选谁看机器上装了几家，只要求是真有启动脚本的工人名
+isengine "$pick" && isengine "$pick2"; ok "泵·新项目首次选人不会选成说明文字" $?
 
 rm -f .factory/goal.md
 unset FAC_SELF_LOCAL   # 泵这一节钉的本机容量到此为止，后面几节读真机器
