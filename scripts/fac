@@ -1129,7 +1129,7 @@ land)
         else RS[${2:-0}]=$(gate_ok "$1" "batch$sfx" >/dev/null 2>&1; echo $?); [ "${RS[${2:-0}]}" = 0 ] || tail -30 "$FD/gate-batch$sfx.log" >&2; fi; }
       # 整批那一趟（没有前缀后缀）碰上有 pull_request 触发的工作流：推完先开合并请求（标题正文是这一批的，已经有了就不重开），只等它；查元凶的前缀分支没有合并请求，照旧手动触发
       bpr() { local u; u=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url'); [ -n "$u" ] || (cd "$ROOT" && gh pr create --base "$BASE" --head "$bname" --title "$bt" --body-file "$bb" >/dev/null) || die "合并请求没建成，CI 触发不了"; }
-      bdone() { local brc sfx="${1:+-k$1}"; [ "$(forge)" = github ] || { [ "${RS[${1:-0}]}" = 0 ] || return 1; }; cireport "$ROOT" "$(ciwait "$ROOT" "$bname$sfx" "$2")" >&2; brc=$?; [ "$brc" = 3 ] && brc=1; return "$brc"; }   # 0 过；1 红、没等到（打出失败处）；4 没跑完（排队被取消，不是没过）
+      bdone() { local brc sfx="${1:+-k$1}"; [ "$(forge)" = github ] || { brc="${RS[${1:-0}]}"; [ "$brc" = 0 ]; return $?; }; cireport "$ROOT" "$(ciwait "$ROOT" "$bname$sfx" "$2")" >&2; brc=$?; [ "$brc" = 3 ] && brc=1; return "$brc"; }   # 0 过；1 红、没等到（打出失败处）；4 没跑完（排队被取消，不是没过）
       bci() { bstart "$1" "" && bdone "" "$1"; }   # 整批（剔过以后剩下的那批）跑一趟 CI
       # 整批红了找元凶：前 k 件的前缀红不红，二分找最早红的那个前缀，它最后一件就是。GitHub 上一轮同时推几条前缀分支并行跑
       # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。推一条等一条就成了串行：一轮先都推上去、触发完，再一条条等。
