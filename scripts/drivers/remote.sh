@@ -44,7 +44,8 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
   # kit 只用自己的副本：引擎脚本所在目录整个推过去，副本里写死的主控机绝对路径改写成远程 kit 路径
   kittmp="$(mktemp -d)"; trap 'rm -rf "$kittmp"' EXIT
   cp -r "$EPDIR/." "$kittmp/" 2>/dev/null || cp "$EP" "$kittmp/"
-  python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" "$ENG" <<'PYREW' || { echo "kit 清单收集失败，push 停下" >&2; exit 1; }
+  EPLOG="$(cd "$(dirname "$EP")" && pwd)"   # 没解开符号链接的写法：macOS 的临时目录在 /var → /private/var，脚本里写的是这一种
+  python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" "$ENG" "$EPLOG" <<'PYREW' || { echo "kit 清单收集失败，push 停下" >&2; exit 1; }
 import os,sys,re,shutil
 src,dst=sys.argv[1],sys.argv[2]
 kitdir=sys.argv[3]
@@ -119,8 +120,9 @@ for dp,ds,fs in os.walk(kitdir):
         changed=False
         for a,b in rew:
             if a in x: x=x.replace(a,b); changed=True
-        if src in x:
-            x=x.replace(src,dst); changed=True
+        for s_ in sorted({src, sys.argv[5] if len(sys.argv)>5 else src}, key=len, reverse=True):
+            if s_ in x:
+                x=x.replace(s_,dst); changed=True
         if changed: open(p,"w",encoding="utf-8").write(x)
 PYREW
   rsync -a "$kittmp/" "$H:$KIT/" || { rm -rf "$kittmp"; exit 1; }

@@ -13,7 +13,7 @@ touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time
 
 echo "== 文字"
 b4="$(grep -rnE '(^|[^a-z_])(mapfile|readarray)([^a-z_]|$)|declare -A|local -n ' "$H/fac" "$H/scripts" "$H/.agents/skills" --include=fac --include=*.sh --include=ctl 2>/dev/null | grep -v selfcheck.sh)"; [ -z "$b4" ]; ok "不用 macOS 自带 bash 3.2 没有的写法（mapfile、关联数组）$b4" $?
-gt="$(grep -rnE '(^|[^a-z_-])tac([^a-z_]|$)|sed -i( |$)' "$H/fac" "$H/scripts" "$H/.agents/skills" --include=fac --include=*.sh --include=ctl 2>/dev/null | grep -v 'grep -rnE')"; [ -z "$gt" ]; ok "不用 macOS 不认的 GNU 写法（tac、不带后缀的 sed -i）$gt" $?
+gt="$(grep -rnE '(^|[^a-z_-])tac([^a-z_]|$)|sed -i( |$)|touch -d ' "$H/fac" "$H/scripts" "$H/.agents/skills" --include=fac --include=*.sh --include=ctl 2>/dev/null | grep -v 'grep -rnE')"; [ -z "$gt" ]; ok "不用 macOS 不认的 GNU 写法（tac、不带后缀的 sed -i、touch -d）$gt" $?
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
 bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bash -n" $?
 [ -d "$H/.agents/skills/verify-factory" ] && bash "$H/scripts/verify-check.sh" "$H/.agents/skills/verify-factory" >/dev/null 2>&1; ok "本仓库这份 verify-factory 过 verify-check 结构体检" $?
@@ -1492,8 +1492,7 @@ rm -f "$CF/cloud-slots"; for j in cl1 cl2; do git -C "$SP" push -q origin ":refs
 # 26. 远程同名再派时上一轮工人还在跑：start 报错不悄悄接（记号比 pid 新=新一轮）；同一轮重试（pid 比记号新）照报 running
 mkdir -p "$DRH/fac/out/dr9"
 sleep 30 & hold9=$!; echo "$hold9" > "$DRH/fac/out/dr9/worker.pid"
-touch -d '5 minutes ago' "$DRH/fac/out/dr9/pushed" 2>/dev/null || touch "$DRH/fac/out/dr9/pushed"
-touch -d '10 minutes ago' "$DRH/fac/out/dr9/worker.pid"
+python3 -c 'import os,sys,time; [(open(p,"a").close(), os.utime(p,(time.time()-int(s),)*2)) for p,s in zip(sys.argv[1::2],sys.argv[2::2])]' "$DRH/fac/out/dr9/pushed" 300 "$DRH/fac/out/dr9/worker.pid" 600   # macOS 的 touch 不认 -d '5 minutes ago'
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=dr9 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/dr9/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" bash "$H/scripts/drivers/remote.sh" start > "$T/o" 2>&1; a=$?
 touch "$DRH/fac/out/dr9/worker.pid"   # pid 比 pushed 新=同一轮重试
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=dr9 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/dr9/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" bash "$H/scripts/drivers/remote.sh" start > "$T/o2" 2>&1; b=$?
