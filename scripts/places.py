@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """工厂场所盘点：探测、规则推标签、登记、授权记录。被 scripts/fac 的 resources 调用，也直接 python3 跑。
 
-Input:  ~/.config/factory/ 的 places（一行一处：<名> <类型> <连接方式> [选项]）、hosts（旧，每行当一个 host）、
-        cloud-slots（旧，每行当一个云端位）、migrate、policy；scripts/places/rules（规则表）
-Output: 场所表、工人表、批处理额度、没记录的授权项；--grant 写授权；探测缓存写 ~/.config/factory/probe/<场所>
+Input:  ~/.config/factory/ 的 places（一行一处：<名> <类型> <连接方式> [选项]；同名不同类型是同一处的几种用法）、
+        hosts（旧，每行当一个 host）、migrate、policy；scripts/places/rules（规则表）；
+        ext/places/<类型>/（场所插件：仓库不认识的类型由本机插件接）
+Output: 场所表、工人表、批处理额度、没记录的授权项；--grant 写授权；--status 给 fac health 列插件场所的空着/在用；
+        探测缓存写 ~/.config/factory/probe/<场所>
 Pos:    调度改造第 1 步：只盘点、探测、规则、登记和授权，不做派工决定。接法细节见 scripts/places/README.md
 """
 import concurrent.futures as cf
@@ -21,8 +23,11 @@ STATIC_TTL = 24 * 3600   # 静态项缓存 24 小时：工具、核数、系统�
 DYNAMIC_TTL = 2 * 60     # 动态项缓存 2 分钟：空闲内存、磁盘、steal、网络、负载
 COOLDOWN = 5 * 60        # 连不上冷却 5 分钟
 PROBE_TIMEOUT = 12       # 每处 12 秒超时（含 ssh 握手；远端脚本本身控制在几秒内）
+CONNECT_TIMEOUT = 25     # 场所插件的 connect 备通道：第一次连可能慢
+STATUS_TIMEOUT = 10      # 场所插件的 status
 MARK = "FACPROBE1"
-TYPES = ("local", "host", "shared", "devin-box", "devin-agent", "batch", "ci")
+TYPES = ("local", "host", "shared", "batch", "ci")   # 仓库认识的类型；别的类型要有本机插件 ext/places/<类型>/
+TYPE_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 
 # 远端探测脚本：先补 PATH（非交互 ssh 不带 ~/.local/bin），逐个工具真跑一遍，最后输出一行 FACPROBE1 键=值。
 # 只输出一行带标记的：登录欢迎语混进来也认得出来。键值里不出空格（值内部用逗号和下划线）。
@@ -107,37 +112,107 @@ def remote_cmd(script):
     return f"(echo {b64} | base64 -d 2>/dev/null || echo {b64} | base64 -D) | sh"
 
 
-def rsh(target, script, timeout=PROBE_TIMEOUT):
-    """ssh 包装：写死 -n -o BatchMode=yes -o ConnectTimeout=6；脚本放在命令行参数里（-n 下 stdin 是 /dev/null，喂不进去）。
-    返回 (退出码, 输出)。超时当连不上。"""
-    cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", target, remote_cmd(script)]
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        return p.returncode, p.stdout
-    except (subprocess.TimeoutExpired, OSError):
-        return -1, ""
-
-
 def clean_pty_output(out):
-    """script/devin ssh 出来的输出可能带 NUL 和 \\r：解析前去掉。"""
-    return (out or "").replace("\x00", "").replace("\r", "")
+    """经 pty 的输出：\\r\\n 换回 \\n，孤立的 \\r 和 NUL 去掉。不洗的话带标记的那一行会被切开，解析不出。"""
+    return (out or "").replace("\r\n", "\n").replace("\x00", "").replace("\r", "")
 
 
-def rsh_devin_box(session, script, timeout=20):
-    """云端位不是普通 ssh 名：走 devin ssh，一定要 pty（没 pty 报 No such device or address），用 script 包一层。
-    要拿到子进程的真退出码（问远端登记还在不在靠它）：linux 的 script 不带 -e 一律退出 0，远端已经结束也会被当成还在；
-    macOS 自带的 script 本来就带回子进程的退出码，也没有 -e 这个参数。
-    macOS 的参数形状不同（script -q /dev/null 命令…），linux 是 script -e -qc 命令 /dev/null。第一次连可能慢，给 20 秒。"""
-    inner = "devin ssh " + session + " '" + remote_cmd(script) + "'"
-    if sys.platform == "darwin":
-        cmd = ["script", "-q", "/dev/null", "devin", "ssh", session, remote_cmd(script)]
-    else:
-        cmd = ["script", "-e", "-qc", inner, "/dev/null"]
+def run_out(cmd, timeout, env=None):
+    """跑一个子进程拿它的标准输出，返回 (退出码, 洗过的标准输出, 标准错误)；超时、跑不起来都是 (-1, "", "")。
+    按字节读再自己转文本：text=True 会把孤立的 \\r 当换行，包了一层 pty 的通道（场所插件的 connect）吐的标记行就被切断了。"""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        return p.returncode, clean_pty_output(p.stdout)
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except (subprocess.TimeoutExpired, OSError):
-        return -1, ""
+        return -1, "", ""
+    return p.returncode, clean_pty_output(p.stdout.decode("utf-8", "replace")), (p.stderr or b"").decode("utf-8", "replace")
+
+
+def rsh(target, script, timeout=PROBE_TIMEOUT, ssh_opts=()):
+    """ssh 包装：写死 -n -o BatchMode=yes -o ConnectTimeout=6；脚本放在命令行参数里（-n 下 stdin 是 /dev/null，喂不进去）。
+    ssh_opts 是场所插件 connect 打出来的选项，接在写死的几项后面。返回 (退出码, 输出)。超时当连不上。"""
+    cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", *list(ssh_opts), target, remote_cmd(script)]
+    rc, out, _err = run_out(cmd, timeout)
+    return rc, out
+
+
+def plugin(typ):
+    """场所插件：仓库不认识的类型，看本机 ext/places/<类型>/ 在不在。返回 {dir, meta, connect, driver, status}，没有返回 None。
+    meta 是键值行；connect、driver、status 可选，要是可执行文件才认。"""
+    if typ in TYPES or not TYPE_RE.fullmatch(typ or ""):
+        return None
+    d = os.path.join(CFG, "ext", "places", typ)
+    if not os.path.isdir(d):
+        return None
+
+    def exe(n):
+        p = os.path.join(d, n)
+        return p if os.path.isfile(p) and os.access(p, os.X_OK) else ""
+    return {"type": typ, "dir": d, "meta": read_meta(d), "connect": exe("connect"), "driver": exe("driver"), "status": exe("status")}
+
+
+def read_meta(d):
+    """插件的 meta：一行一键值（键=值），# 开头是注释，值后面也可以带 # 注释。"""
+    out = {}
+    try:
+        with open(os.path.join(d, "meta"), encoding="utf-8") as f:
+            for line in f:
+                m = re.fullmatch(r"\s*([A-Za-z0-9_.-]+)\s*=\s*(.*?)\s*", line.split("#", 1)[0])
+                if m and m.group(1):
+                    out[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    return out
+
+
+def plugin_env(place):
+    """调插件的 connect、driver、status 时带的环境：连接方式、场所名、仓库的 scripts 目录（插件的 status 要读占用账就从这儿 import）。"""
+    env = dict(os.environ)
+    env.update({"FAC_PLACE_CONN": place.get("conn", ""), "FAC_PLACE": place.get("name", ""), "FAC_SCRIPTS": HERE})
+    return env
+
+
+def connect_ssh(plug, place):
+    """插件的 connect <连接方式> 备好一条能用的 ssh 通道，标准输出一行 ssh 选项、一行主机名（通道自己吐的东西在前面，取末尾两行）。
+    返回 (选项列表, 主机名)；没备好返回 (None, 原因)。"""
+    rc, out, err = run_out([plug["connect"], place.get("conn", "")], CONNECT_TIMEOUT, env=plugin_env(place))
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    if rc == 0 and len(lines) >= 2:
+        return shlex.split(lines[-2]), lines[-1]
+    errs = [x for x in err.splitlines() if x.strip()]
+    return None, "connect 没备好通道（退出 {}）{}".format(rc, "：" + errs[-1] if errs else "")
+
+
+def driver_probe(plug, place):
+    """插件自己带 driver（没有 connect）的类型：探测问它的 probe，契约同 drivers/remote.sh——标准输出是远端探测输出。"""
+    rc, out, _err = run_out([plug["driver"], "probe"], PROBE_TIMEOUT, env=plugin_env(place))
+    return parse_probe(out) if rc == 0 else None
+
+
+def plugins_installed():
+    """装了的场所插件（按类型名排）。"""
+    d = os.path.join(CFG, "ext", "places")
+    try:
+        names = sorted(x for x in os.listdir(d) if plugin(x))
+    except OSError:
+        return []
+    return [plugin(x) for x in names]
+
+
+def status_lines(places):
+    """fac health 用：登记了的场所，类型插件带 status 的每处调一次（参数是连接方式），它打出的几行“空着/在用”原样给。"""
+    out = []
+    for p in places:
+        plug = plugin(p["type"])
+        if not plug or not plug["status"]:
+            continue
+        try:
+            r = subprocess.run([plug["status"], p["conn"]], capture_output=True, text=True,
+                               timeout=STATUS_TIMEOUT, stdin=subprocess.DEVNULL, env=plugin_env(p))
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.strip():
+            out.append(r.stdout.strip("\n"))
+    return "".join(x + "\n" for x in out)
 
 
 def parse_probe(output):
@@ -166,10 +241,11 @@ def probe_dir():
 
 
 def cache_path(name, conn="", typ=""):
-    # 云端位的连接方式就是会话号：同名位换了会话，旧缓存不能接着用
+    # 插件类型：连接方式多半是会话号这类会换的东西，同名位换了连接方式旧缓存不能接着用；
+    # 同一处的几种用法是同名不同类型，键里不带类型会互相读到对方的缓存
     key = name.replace("/", "_")
-    if typ in ("devin-box", "devin-agent") and conn:
-        key += "__" + re.sub(r"[^A-Za-z0-9_.-]+", "_", conn)
+    if typ not in TYPES:
+        key += "__" + typ + ("__" + re.sub(r"[^A-Za-z0-9_.-]+", "_", conn) if conn else "")
     return os.path.join(probe_dir(), key)
 
 
@@ -370,12 +446,10 @@ def probe_place(place, fresh=False, now=time.time):
             except (OSError, subprocess.SubprocessError):
                 pass
         return {"state": "ok", "facts": facts, "ts": nowt, "static": {}, "dynamic": {}}
-    if typ == "devin-agent":
-        # 派 Devin 会话的逻辑位不按 ssh 名探：它不是一个 ssh 地址；能不能用由占用账和云端扩展判断。
-        return {"state": "ok", "ts": nowt, "type": typ,
-                "facts": {"type": typ, "cpu": "4", "memtot": "16", "memfree": "16", "loadfree": "4", "steal": "0", "yieldfree": "ok"},
-                "static": {"cpu": "4", "memtot": "16"}, "dynamic": {"memfree": "16", "loadfree": "4", "steal": "0", "yieldfree": "ok"},
-                "static_ts": nowt, "dynamic_ts": nowt}
+    plug = plugin(typ)
+    if typ not in TYPES and plug is None:
+        # 仓库不认识的类型要有本机插件；没有就当这处不可用。不写缓存：装上插件立刻能用
+        return {"state": "noplugin", "ts": nowt, "type": typ, "facts": {}}
     raw_cached = read_cache(name, conn, typ)
     if raw_cached and raw_cached.get("state") == "unreachable" and nowt - raw_cached.get("ts", 0) < COOLDOWN:
         return dict(raw_cached, state="cooldown")
@@ -390,10 +464,17 @@ def probe_place(place, fresh=False, now=time.time):
     script = probe_script(place)
     if typ == "local":
         facts = local_facts(yield_pattern(place))
-    elif typ == "devin-box":
-        rc, out = rsh_devin_box(conn, script)
-        facts = parse_probe(out) if rc >= 0 else None
+    elif plug and plug["connect"]:
+        # 插件备通道：connect 吐一行 ssh 选项、一行主机名，探测照普通 ssh 走
+        opts, host = connect_ssh(plug, place)
+        facts = None
+        if opts is not None:
+            rc, out = rsh(host, script, ssh_opts=opts)
+            facts = parse_probe(out) if rc >= 0 else None
+    elif plug and plug["driver"]:
+        facts = driver_probe(plug, place)
     else:
+        # 插件只改排序、授权的：连接方式就是普通 ssh 名
         rc, out = rsh(conn, script)
         facts = parse_probe(out) if rc >= 0 else None
     if facts is None:
@@ -415,10 +496,12 @@ def probe_place(place, fresh=False, now=time.time):
 
 
 def read_places():
-    """登记：places 一行一处 <名> <类型> <连接方式> [选项…]；兼容旧文件：hosts 每行当 host、cloud-slots 每行当 devin-box 云端位。"""
+    """登记：places 一行一处 <名> <类型> <连接方式> [选项…]；同名不同类型是同一处的几种用法（共用一份占用，怎么共由插件 meta 定）。
+    兼容旧文件：hosts 每行当 host。仓库不认识的类型也读进来，没有本机插件的当这处不可用（resources 里写明）。"""
     out = []
     def add(name, typ, conn, *opts):
-        out.append({"name": name, "type": typ, "conn": conn, "opts": list(opts)})
+        if not any(x["name"] == name and x["type"] == typ for x in out):
+            out.append({"name": name, "type": typ, "conn": conn, "opts": list(opts)})
     p = os.path.join(CFG, "places")
     if os.path.isfile(p):
         with open(p, encoding="utf-8") as f:
@@ -427,30 +510,18 @@ def read_places():
                 if not line or line.startswith("#"):
                     continue
                 parts = line.split()
-                if len(parts) >= 3 and parts[1] in TYPES:
+                if len(parts) >= 3 and TYPE_RE.fullmatch(parts[1]):
                     add(parts[0], parts[1], parts[2], *parts[3:])
     h = os.path.join(CFG, "hosts")
     if os.path.isfile(h):
         with open(h, encoding="utf-8") as f:
-            for line in f:
+            for line in h:
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
                 hn = line.split()[0]
                 if hn and not any(x["name"] == hn for x in out):
                     add(hn, "host", hn)
-    c = os.path.join(CFG, "cloud-slots")
-    if os.path.isfile(c):
-        with open(c, encoding="utf-8") as f:
-            for i, line in enumerate(f, 1):
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                parts = line.split()
-                nm = parts[0]
-                sess = parts[1] if len(parts) > 1 else nm   # 会话号在第二列（形如 devin-<32位十六进制>）
-                if not any(x["name"] == nm for x in out):
-                    add(nm, "devin-box", sess)
     return out
 
 
@@ -581,7 +652,18 @@ def read_policy():
 
 
 WORKERS = ("devin", "zcode", "agy", "codex", "pi")
-POLICY_KEYS = ("code-to-devin-cloud", "code-to-colab", "code-to-kaggle", "devin-box-as-machine")
+POLICY_KEYS = ("code-to-colab", "code-to-kaggle")   # 仓库自己的；场所插件 meta 里 policy=、repo= 的键另算，键名由插件定
+KEY_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+
+def policy_keys():
+    """policy 认哪些键：仓库自己的，加上装了的场所插件在 meta 里声明的（policy=、repo=）。"""
+    out = list(POLICY_KEYS)
+    for plug in plugins_installed():
+        for k in (plug["meta"].get("policy"), plug["meta"].get("repo")):
+            if k and KEY_RE.fullmatch(k) and k not in out:
+                out.append(k)
+    return tuple(out)
 
 
 def workers_seen(probed):
@@ -601,12 +683,12 @@ def cached_probe_results(places):
     for p in places:
         c = read_cache(p["name"], p.get("conn", ""), p.get("type", ""))
         if c:
-            out[p["name"]] = c
+            out[(p["name"], p["type"])] = c
     return out
 
 
 def missing_grants(places, probed=None):
-    """还没有记录的授权项，一项一行带建议值。只问哪里探到装了的工人（没装的不烦用户）；policy 的四个键照列。"""
+    """还没有记录的授权项，一项一行带建议值。只问哪里探到装了的工人（没装的不烦用户）；policy 的键照列（含场所插件声明的）。"""
     if probed is None:
         probed = cached_probe_results(places)
     seen = workers_seen(probed)
@@ -617,7 +699,7 @@ def missing_grants(places, probed=None):
             continue
         if w not in mig or not any(v in ("自动", "先问", "不许") for v in mig[w].values()):
             out.append(("migrate", f"{w} * 先问", f"工人 {w} 能不能迁移到别的场所（建议先问）"))
-    for k in POLICY_KEYS:
+    for k in policy_keys():
         if k not in pol:
             out.append(("policy", f"{k}=no", f"{k}（建议先 no，问过再改）"))
     return out
@@ -634,7 +716,8 @@ def write_grant(kv):
     os.makedirs(CFG, exist_ok=True)
     if "=" in kv:
         k, v = (x.strip() for x in kv.split("=", 1))
-        if k not in POLICY_KEYS or v not in ("yes", "no"):
+        keys = policy_keys()
+        if k not in keys or v not in ("yes", "no"):
             return None
         normalized = f"{k}={v}"
         p = os.path.join(CFG, "policy")
@@ -684,9 +767,9 @@ def probe_all(places, fresh=False):
         for fut in cf.as_completed(futs, timeout=None):
             p = futs[fut]
             try:
-                out[p["name"]] = fut.result()
+                out[(p["name"], p["type"])] = fut.result()
             except Exception as e:
-                out[p["name"]] = {"state": "unreachable", "facts": {}, "ts": time.time(), "error": type(e).__name__}
+                out[(p["name"], p["type"])] = {"state": "unreachable", "facts": {}, "ts": time.time(), "error": type(e).__name__}
     return out
 
 
@@ -802,7 +885,7 @@ def render_now(places, probed, rules):
     rows = []
     mig = read_migrate()
     for p in places:
-        r = probed.get(p["name"], {})
+        r = probed.get((p["name"], p["type"]), {})
         facts = dict(r.get("facts") or {}, type=p["type"])
         for w in WORKERS:
             facts["perm.worker." + w] = "ok" if migrate_decision(mig.get(w), p["type"], p["name"]) == "自动" else "no"
@@ -819,6 +902,9 @@ def render_now(places, probed, rules):
             if facts.get("claude") == "yes" and p["type"] != "local":
                 no = ("要核对：远程有 claude 命令；" + no) if no != "-" else "要核对：远程有 claude 命令"
             rows.append((p["name"], p["type"], hw, " ".join(yes) or "-", probe_cell(r), no))
+        elif r.get("state") == "noplugin":
+            # 仓库不认识的类型没有本机插件：这处不可用，说清缺什么
+            rows.append((p["name"], p["type"], "-", "-", "-", f"没有 {p['type']} 插件"))
         else:
             st = "冷却中（5 分钟内不再探）" if r.get("state") == "cooldown" else "连不上"
             rows.append((p["name"], p["type"], "-", "-", "-", st))
@@ -832,7 +918,7 @@ def render_now(places, probed, rules):
         lines.append("".join(pad(clip(row[i], widths[i]), widths[i]) for i in range(cols)) + row[-1])
     lines.append("== 工人")
     for w in WORKERS:
-        where = [p["name"] for p in places if (probed.get(p["name"], {}).get("facts") or {}).get("cli." + w) == "yes"]
+        where = [p["name"] for p in places if (probed.get((p["name"], p["type"]), {}).get("facts") or {}).get("cli." + w) == "yes"]
         lines.append(f"{w:<14}{('、'.join(where)) if where else '哪里都没探到（没装或 PATH 没补上）'}")
     return "\n".join(lines)
 
@@ -840,6 +926,10 @@ def render_now(places, probed, rules):
 def main(argv):
     if "--grants-missing-count" in argv:
         print(len(missing_grants(read_places())))
+        return 0
+    if "--status" in argv:
+        # fac health 用：插件场所的空着/在用，原样打出
+        sys.stdout.write(status_lines(read_places()))
         return 0
     fresh = "--fresh" in argv
     if "--grant" in argv:
@@ -851,7 +941,7 @@ def main(argv):
         for kv in kvs:
             where = write_grant(kv)
             if not where:
-                print(f"写不进去：{kv}。policy 只认 {'、'.join(POLICY_KEYS)}，值 yes/no；migrate 只认工人 {'、'.join(WORKERS)}，决定 自动/先问/不许", file=sys.stderr)
+                print(f"写不进去：{kv}。policy 只认 {'、'.join(policy_keys())}，值 yes/no；migrate 只认工人 {'、'.join(WORKERS)}，决定 自动/先问/不许", file=sys.stderr)
                 return 2
             print(f"已写进 {where}：{kv}")
         return 0

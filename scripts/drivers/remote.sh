@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 远程打工机驱动。契约（fac run ↔ 七个动作）：
+# 远程打工机驱动，也接只带 connect 的场所插件（FAC_PLACE_CONNECT，通道由它备，ssh/rsync/git 都走它）。契约（fac run ↔ 七个动作）：
 # 输入只用环境变量：FAC_PLACE_CONN/FAC_HOST=ssh 名；FAC_JOB、FAC_ENGINE、FAC_ROLE、FAC_WORKTREE、FAC_BRIEF、FAC_OUT、FAC_TMO、FAC_BASE、FAC_PROJECT_ROOT、FAC_NOTE_DIR、FAC_ENGINE_SCRIPT。
 # push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
 # 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。
@@ -11,7 +11,19 @@ JOB="${FAC_JOB:?缺 FAC_JOB}"; ENG="${FAC_ENGINE:?缺 FAC_ENGINE}"; ROLE="${FAC_
 WT="${FAC_WORKTREE:?缺 FAC_WORKTREE}"; BRIEF="${FAC_BRIEF:?缺 FAC_BRIEF}"; OUT="${FAC_OUT:?缺 FAC_OUT}"
 TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
 BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
-SSHOPTS=(-n -o BatchMode=yes -o ConnectTimeout=6)
+# 场所插件带 connect 的（fac 传 FAC_PLACE_CONNECT=<插件>/connect）：先让它把通道备好，标准输出一行 ssh 选项、一行主机名
+# （通道自己吐的东西在前面，取末尾两行）。之后 ssh、rsync（RSYNC_RSH）、git（GIT_SSH_COMMAND）都走这条通道；
+# 没带的照旧拿连接方式当 ssh 名。这类场所就当普通远程机驱动，仓库不知道通道是怎么备的。
+SSHX=""; if [ -n "${FAC_PLACE_CONNECT:-}" ]; then
+  cout="$("$FAC_PLACE_CONNECT" "$H")" || { echo "connect 没备好通道（退出 $?）：$H" >&2; exit 1; }
+  cout="$(printf '%s\n' "$cout" | tr -d '\r\000')"   # 通道多半包了一层 pty：行尾的 \r、NUL 不剥掉会粘进选项里
+  SSHX="$(printf '%s\n' "$cout" | sed '/^[[:space:]]*$/d' | tail -n 2 | head -n 1)"
+  H="$(printf '%s\n' "$cout" | sed '/^[[:space:]]*$/d' | tail -n 1)"
+  [ -n "$SSHX" ] && [ -n "$H" ] || { echo "connect 要在标准输出打一行 ssh 选项、一行主机名" >&2; exit 1; }
+fi
+SSHB=(-o BatchMode=yes -o ConnectTimeout=6)
+if [ -n "$SSHX" ]; then SSHB+=($SSHX); export RSYNC_RSH="ssh ${SSHB[*]}" GIT_SSH_COMMAND="ssh ${SSHB[*]}"; fi   # 选项按空白拆；rsync、git 靠 stdin/stdout 传数据，不带 -n
+SSHOPTS=(-n "${SSHB[@]}")
 q() { printf '%q' "$1"; }
 rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }
 envlines() {
@@ -24,11 +36,11 @@ envlines() {
 }
 case "$act" in
 probe)
-  python3 - "$HERE/.." "$H" <<'PYPROBE'
+  python3 - "$HERE/.." "$H" "$SSHX" <<'PYPROBE'
 import sys
 sys.path.insert(0,sys.argv[1])
 import places
-rc,out=places.rsh(sys.argv[2],places.PROBE_SH)
+rc,out=places.rsh(sys.argv[2],places.PROBE_SH,ssh_opts=sys.argv[3].split())
 sys.stdout.write(out)
 sys.exit(0 if rc==0 and places.parse_probe(out) else 1)
 PYPROBE

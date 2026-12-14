@@ -25,7 +25,30 @@ QUEUE_POLL = 30
 QUEUE_MAX = 3600
 STARTING_MEM_S = 120
 WORKER_CAPS = {"devin": 4, "zcode": 4}
-DRIVER_TYPES = {"host", "shared", "devin-box"}
+DRIVER_TYPES = {"host", "shared"}
+
+
+def plugin_of(typ):
+    """场所插件（仓库不认识的类型由本机 ext/places/<类型>/ 接）；仓库自己的类型返回空字典。"""
+    return places_mod.plugin(typ) or {}
+
+
+def group_key(place, meta):
+    """同一处的几种用法（登记里同名不同类型）共用一份占用：组名加场所名。插件 meta 没写 group 的不共用。"""
+    g = meta.get("group")
+    return g + "/" + place["name"] if g else ""
+
+
+def driver_for(typ):
+    """这类场所由谁驱动：插件自带 driver 就用它；否则（host、shared，和只有 connect 或只改排序授权的插件类型）用仓库的 remote.sh。
+    connect 是插件的备通道脚本，remote.sh 的 ssh、rsync、git 都走它。local 返回都是空的。"""
+    plug = plugin_of(typ)
+    d = {"driver": "", "connect": plug.get("connect") or ""}
+    if plug.get("driver"):
+        d["driver"] = plug["driver"]
+    elif typ in DRIVER_TYPES or plug:
+        d["driver"] = os.path.join(HERE, "drivers", "remote.sh")
+    return d
 
 
 def leases_dir(create=False):
@@ -310,60 +333,26 @@ def eval_direct_rules(facts, rules):
     return yes, miss
 
 
-def expand_slot_rows(rows):
-    """云端位（devin-box）一处两种用法：整位当机器 + 派 Devin 会话（devin-agent）。
-    影子行和本体同名同连接，占用互斥靠 slot_conflicts 按组挡；探测继承本体的结果（同一台机器）。"""
-    out = []
-    for p in rows:
-        out.append(p)
-        if p.get("type") == "devin-box":
-            out.append({"name": p["name"], "type": "devin-agent", "conn": p.get("conn", ""),
-                        "opts": list(p.get("opts") or []), "shadow": True})
-    return out
-
-
-def probe_for_row(place, probed):
-    """影子 devin-agent 行继承本体 devin-box 的探测：同一台机器，探不到它也上不去；
-    事实照本体（真实核数内存），只把类型换成 devin-agent。"""
-    if not place.get("shadow"):
-        return probed.get(place["name"], {})
-    base = probed.get(place["name"], {}) or {}
-    if base.get("state") != "ok":
-        return {"state": base.get("state") or "unreachable", "facts": {"type": "devin-agent"}, "ts": base.get("ts", 0)}
-    facts = dict(base.get("facts") or {})
-    facts["type"] = "devin-agent"
-    return dict(base, facts=facts)
-
-
-def slot_group(place):
-    return place.get("conn") or place.get("name") or ""
-
-
-def lease_group(place):
-    return slot_group(place)
-
-
-def slot_conflicts(place, row, leases):
-    """云端位两种用法的互斥：别家工人整位当机器和派 Devin 互斥；先有 Devin 后构建只用一半，先有构建不派 Devin。"""
-    if place.get("type") not in ("devin-box", "devin-agent"):
-        return ""
-    group = lease_group(place)
-    rows = [x for x in leases if x.get("group") == group]
+def group_conflict(place, meta, req, leases, facts):
+    """同一处的几种用法共用一份占用（插件 meta 的 group 加 share）。share 说的是这种用法在别的用法占着这处时怎么办：
+    exclusive：不许同时用，这处有占用就不放；half：这种用法是“整处当机器”，别的用法在用时工人活不许、构建活只给一半容量。
+    同一种用法已有工人在跑时也不接构建活（整台当着机器）。返回出局原因，能放返回空串。"""
+    g = group_key(place, meta)
+    rows = [x for x in leases if g and x.get("group") == g]
     if not rows:
         return ""
-    kinds = {x.get("kind") for x in rows}
-    want = row.get("kind")
-    if want == "devin-session":
-        if rows:
-            return "云端位已有占用，不能派 Devin"
-    elif want == "build":
-        if "worker" in kinds:
-            return "云端位整台当着机器"
-        if "devin-session" in kinds and (row.get("cpu", 0) > 4 or row.get("mem", 0) > 16):
-            return "云端位有 Devin 会话，构建只剩 4 核 16G"
-    elif want == "worker":
-        if "devin-session" in kinds:
-            return "云端位有 Devin 会话，别家工人不能整位当机器"
+    build = req["kind"] == "build"
+    if meta.get("share") != "half":
+        return "这处已有占用，{} 不能和别的用法同时用".format(place["type"])
+    if any(x.get("place_type") != place["type"] for x in rows):
+        if not build:
+            return "这处有别的用法在用，不能整处当机器"
+        lim_cpu = _f(facts.get("cpu")) / 2
+        lim_mem = _f(facts.get("memtot")) / 2
+        if req["cpu"] > lim_cpu or req["mem"] > lim_mem:
+            return "这处有别的用法在用，构建只用一半（最多 {} 核 {}G）".format(int(lim_cpu), int(lim_mem))
+    elif build and any(x.get("kind") == "worker" for x in rows):
+        return "这处整台当着机器，不接构建活"
     return ""
 
 
@@ -378,13 +367,15 @@ def active_leases(rows):
 def eval_place(place, probe, req, ctx, leases):
     """硬过滤 8 条。返回字典：hard（资源以外是否过）、ok、reasons、free。"""
     typ, name = place.get("type"), place.get("name")
+    plug = plugin_of(typ)
+    meta = plug.get("meta") or {}
     facts = dict((probe or {}).get("facts") or {})
     facts["type"] = typ
     reasons = []
     hard = []
     state = (probe or {}).get("state")
     if state != "ok":
-        hard.append("连不上" if state != "cooldown" else "冷却中")
+        hard.append({"cooldown": "冷却中", "noplugin": "没有 {} 插件".format(typ)}.get(state, "连不上"))
     cool = cooldown_reason(name, ctx.get("project", ""), ctx.get("now"))
     if cool:
         hard.append(cool)
@@ -392,43 +383,40 @@ def eval_place(place, probe, req, ctx, leases):
         hard.append("只列不调度")
     if typ == "batch" and req["kind"] != "build":
         hard.append("批处理只收构建活")
-    if typ in DRIVER_TYPES and not ctx.get("remote_driver"):
+    if (typ in DRIVER_TYPES or (plug and not plug.get("driver"))) and not ctx.get("remote_driver"):
         hard.append("远程驱动没接")
-    if typ == "devin-agent" and not ctx.get("cloud_driver"):
-        hard.append("云端驱动没接")
 
     # 2. 工人/工具链。engine_present 是 fac 已经核对过本机启动脚本，本地 cli 探测没 PATH 也不误伤。
+    # 插件类型装没装这家工人看它的探测事实（connect 的照普通 ssh 探，自带 driver 的问它的 probe）。
     labels, label_miss = eval_direct_rules(facts, ctx.get("rules") or [])
     for tool in req.get("tools") or []:
         label = "构建:" + tool
         if label not in labels:
             hard.append("差 " + label + (("（" + label_miss.get(label) + "）") if label_miss.get(label) else ""))
     if req["kind"] != "build":
-        has_worker = False
-        if typ == "devin-agent":
-            has_worker = req.get("engine") == "devin"
-        elif typ == "local" and req.get("engine") == ctx.get("engine") and ctx.get("engine_present"):
+        if typ == "local" and req.get("engine") == ctx.get("engine") and ctx.get("engine_present"):
             has_worker = True
         else:
             has_worker = facts.get("cli." + req.get("engine", "")) == "yes"
         if not has_worker:
             hard.append("差 工人:" + req.get("engine", ""))
 
-    # 3. 仓库上得去。devin-agent 由 policy 单独表达；其余看第一步“能放仓库”标签。
-    repo_ok = "能放仓库" in labels
-    if typ == "devin-agent":
-        repo_ok = ctx.get("policy", {}).get("code-to-devin-cloud") == "yes"
-    if not repo_ok:
+    # 3. 仓库上得去。插件类型问插件 meta 的 repo=：要 policy 里哪个键为 yes；其余看第一步“能放仓库”标签。
+    if plug:
+        repo_ok = bool(meta.get("repo")) and ctx.get("policy", {}).get(meta.get("repo")) == "yes"
+        if not repo_ok:
+            hard.append("仓库上不去" + ("（要 {}=yes）".format(meta["repo"]) if meta.get("repo") else "（插件 meta 没写 repo）"))
+    elif "能放仓库" not in labels:
         hard.append("仓库上不去")
 
     # 4. 授权和项目排除。本机不算迁移；远程工人要 migrate 写“自动”。
-    if typ != "local" and req["kind"] != "build" and not (typ == "devin-agent" and req.get("engine") == "devin"):
+    if typ != "local" and req["kind"] != "build":
         mig = places_mod.migrate_decision(ctx.get("migrate", {}).get(req.get("engine")), typ, name)
         if mig != "自动":
             hard.append("没授权 " + req.get("engine", "") + " 自动迁移到这个场所")
-    if typ == "devin-box":
-        if ctx.get("policy", {}).get("devin-box-as-machine") != "yes":
-            hard.append("没授权云端位当机器")
+    # 插件类型要 policy 里哪个键为 yes 才能用，键名由插件 meta 的 policy= 定
+    if plug and meta.get("policy") and ctx.get("policy", {}).get(meta["policy"]) != "yes":
+        hard.append("没授权用 {}（要 {}=yes）".format(typ, meta["policy"]))
     if typ == "batch":
         key = "code-to-" + (place.get("conn") or name)
         if ctx.get("policy", {}).get(key) != "yes":
@@ -439,9 +427,7 @@ def eval_place(place, probe, req, ctx, leases):
 
     place_lease_rows = [x for x in leases if x.get("place") == name]
     free_cpu, free_mem, fdet = free_detail(facts, place_lease_rows, ctx.get("now"))
-    row = {"kind": "devin-session" if typ == "devin-agent" else ("build" if req["kind"] == "build" else "worker"),
-           "cpu": req["cpu"], "mem": req["mem"]}
-    conflict = slot_conflicts(place, row, leases)
+    conflict = group_conflict(place, meta, req, leases, facts)
     if conflict:
         hard.append(conflict)
 
@@ -464,10 +450,10 @@ def eval_place(place, probe, req, ctx, leases):
             resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G）".format(
                 req["mem"], free_mem, fdet["memfree_probe"], fdet["reserved_mem"]))
 
-    # 6. 账号并发。 Devin/ZCode 全场所合计；devin-agent 一位一件由占用互斥再兜住。
+    # 6. 账号并发。 Devin/ZCode 全场所合计（构建活不算）。
     cap = ctx.get("caps", {}).get(req.get("engine"))
     if cap is not None and req["kind"] != "build":
-        count = sum(1 for x in leases if x.get("engine") == req.get("engine") and x.get("kind") in ("worker", "devin-session"))
+        count = sum(1 for x in leases if x.get("engine") == req.get("engine") and x.get("kind") != "build")
         if count >= cap:
             resource.append("{} 账号并发满了（{} 件）".format(req.get("engine"), cap))
 
@@ -486,33 +472,35 @@ def eval_place(place, probe, req, ctx, leases):
 
     hard_ok = not hard
     ok = hard_ok and not resource
-    return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": facts, "labels": labels,
+    return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": facts, "labels": labels, "plugin": meta,
             "hard": hard_ok, "ok": ok, "reasons": hard + resource, "hard_reasons": hard,
             "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0}
 
 
 def layer_for(ev, req):
     typ = ev["type"]
-    engine = req.get("engine")
     heavy = req["kind"] == "build" or req.get("role") == "作者" or req["cpu"] >= 2
     steal = _f(ev.get("facts", {}).get("steal"))
+    # 场所插件的名次读它的 meta：order.build（构建活）、order.worker（作者活和要 ≥2 核的活）、order.light（轻活），数字小的先
+    if typ not in places_mod.TYPES:
+        rank = _f((ev.get("plugin") or {}).get("order." + ("build" if req["kind"] == "build" else "worker" if heavy else "light")), None)
+        if rank is not None:
+            return rank
     if req["kind"] == "build":
-        order = {"shared": 1, "devin-box": 2, "host": 3, "local": 4, "batch": 5, "devin-agent": 6}
+        order = {"shared": 1, "host": 3, "local": 4, "batch": 5}
         if typ == "local" and steal >= 20:
             return 7
         return order.get(typ, 6)
     if heavy:
-        order = {"host": 1, "shared": 2, "devin-box": 3, "local": 4}
-        if typ == "devin-agent":
-            return 0 if engine == "devin" else 6
+        order = {"host": 1, "shared": 2, "local": 4}
         return order.get(typ, 5)
-    # 轻活：本机 steal 低时最前，否则 host/shared 先；云端位永远最后，除非别处都放不下。
+    # 轻活：本机 steal 低时最前，否则 host/shared 先；别的类型排最后，除非别处都放不下。
     if typ == "local":
         return 0 if steal < 20 else 2
     if steal < 20:
-        order = {"host": 1, "shared": 2, "devin-box": 3, "devin-agent": 4, "batch": 5}
+        order = {"host": 1, "shared": 2, "batch": 5}
     else:
-        order = {"host": 0, "shared": 1, "devin-box": 3, "devin-agent": 4, "batch": 5}
+        order = {"host": 0, "shared": 1, "batch": 5}
     return order.get(typ, 5)
 
 
@@ -617,21 +605,25 @@ def fair_reason(ev, req, tickets, self_pid):
 
 
 def poll_remote_lease(row, place_by_name):
-    """锁外问远端这条登记还在不在。返回 True/False；没法问返回 None。"""
-    place = place_by_name.get(row.get("place"), {})
+    """锁外问远端这条登记还在不在。返回 True/False；没法问返回 None。
+    普通远程和带 connect 的插件场所走 ssh；插件自带 driver 的问不了，保守保留。"""
+    place = place_by_name.get((row.get("place"), row.get("place_type")), {})
     pidfile = row.get("remote_pid") or ""
     if not pidfile:
         # 没有 pid 文件就问不了远端。走到这里的登记属主（fac 进程）已经不在，没人会来释放它：
-        # 直接当不在。保守留下的话，同一个活重派到同一处永远“登记失败”，云端位也永远算在用。
+        # 直接当不在。保守留下的话，同一个活重派到同一处永远“登记失败”，这处也永远算在用。
         return False
     script = '[ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null'
     script = 'PIDFILE={}; if [ -f "$PIDFILE" ]; then kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; else exit 1; fi'.format(places_mod.shlex.quote(pidfile))
     typ = place.get("type")
-    if typ in ("host", "shared"):
-        rc, out = places_mod.rsh(place.get("conn"), script, timeout=8)
-        return rc == 0
-    if typ == "devin-box":
-        rc, out = places_mod.rsh_devin_box(place.get("conn"), script, timeout=12)
+    plug = plugin_of(typ)
+    if typ in DRIVER_TYPES or (plug and not plug.get("driver")):
+        opts, target = (), place.get("conn")
+        if plug.get("connect"):
+            opts, target = places_mod.connect_ssh(plug, place)
+            if opts is None:
+                return None
+        rc, out = places_mod.rsh(target, script, timeout=8, ssh_opts=opts)
         return rc == 0
     return None
 
@@ -641,7 +633,7 @@ def reap_leases(place_rows, probed):
     rows = read_leases()
     if not rows:
         return
-    by_name = {p["name"]: p for p in place_rows}
+    by_name = {(p["name"], p["type"]): p for p in place_rows}
     dead = [x for x in rows if not process_alive(x.get("pid", 0), x.get("proc_start", ""))]
     for row in dead:
         running = poll_remote_lease(row, by_name)
@@ -662,8 +654,7 @@ def reap_leases(place_rows, probed):
 
 
 def driver_flags():
-    return {"remote_driver": os.path.isfile(os.path.join(CFG, "ext", "remote.sh")) or os.path.isfile(os.path.join(HERE, "drivers", "remote.sh")),
-            "cloud_driver": os.path.isfile(os.path.join(CFG, "ext", "cloud.sh")) or os.path.isfile(os.path.join(HERE, "drivers", "cloud.sh"))}
+    return {"remote_driver": os.path.isfile(os.path.join(CFG, "ext", "remote.sh")) or os.path.isfile(os.path.join(HERE, "drivers", "remote.sh"))}
 
 
 def base_context(root, engine, engine_present):
@@ -690,17 +681,16 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
-    # 探测全在锁外。probe_all 自己并行；调度循环每轮 fresh，云端/远程/本机空出来都能重新接上。
+    # 探测全在锁外。probe_all 自己并行；调度循环每轮 fresh，远程、插件场所、本机空出来都能重新接上。
     probed = places_mod.probe_all(rows, fresh=fresh)
     reap_leases(rows, probed)
-    rows = expand_slot_rows(rows)   # 探测之后再加影子行：同一位不重复探
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
     ctx["project"] = os.path.basename(os.path.abspath(root))
     with lease_lock():
         leases = active_leases(read_leases())
         tickets = clean_tickets(read_tickets())
-        evs = [eval_place(p, probe_for_row(p, probed), req, ctx, leases) for p in rows]
+        evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases) for p in rows]
     return req, rows, probed, evs
 
 
@@ -719,7 +709,6 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
     probed = places_mod.probe_all(rows, fresh=fresh)   # 锁外探测，锁里绝不 ssh
     reap_leases(rows, probed)
-    rows = expand_slot_rows(rows)   # 探测之后再加影子行：同一位不重复探
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
     project = os.path.basename(os.path.abspath(root))
@@ -728,7 +717,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     with lease_lock():
         leases = active_leases(read_leases())
         tickets = clean_tickets(read_tickets())
-        evs = [eval_place(p, probe_for_row(p, probed), req, ctx, leases) for p in rows]
+        evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases) for p in rows]
         if ticket is not None:
             ticket.update({"cpu": req["cpu"], "mem": req["mem"], "engine": engine, "job": job,
                            "places": [x["name"] for x in evs if x.get("hard")], "ts": time.time()})
@@ -748,11 +737,14 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         if good:
             selected = None
             for ev in sorted(good, key=lambda x: sort_key(x, req)):
-                selected = {"name": ev["name"], "type": ev["type"], "conn": ev["conn"], "group": lease_group({"name": ev["name"], "conn": ev["conn"]})}
+                # 占用按场所登记；插件 meta 写了 group 的，同一处的几种用法共用一份（组名加场所名）
+                selected = {"name": ev["name"], "type": ev["type"], "conn": ev["conn"],
+                            "group": group_key({"name": ev["name"]}, ev.get("plugin") or {})}
+                selected.update(driver_for(ev["type"]))
                 if not register:
                     break
                 now = time.time()
-                row = {"kind": "devin-session" if ev["type"] == "devin-agent" else ("build" if kind == "build" else "worker"),
+                row = {"kind": "build" if kind == "build" else "worker",
                        "cpu": req["cpu"], "mem": req["mem"], "pid": owner_pid or os.getpid(), "proc_start": process_start(owner_pid or os.getpid()),
                        "ts": now, "remote_pid": os.environ.get("FAC_REMOTE_PIDFILE", ""),
                        "job": job, "engine": engine, "role": role, "project": project, "place": ev["name"],
@@ -768,27 +760,39 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     return {"requirements": req, "evaluations": evs, "selected": selected, "project": project}
 
 
+def place_label(typ, name):
+    """plan 里一处场所怎么称呼：本机、远程/共享 <名>；插件场所写“<类型> <名>”，仓库不猜它是什么。"""
+    if typ == "local":
+        return "本机"
+    if typ not in places_mod.TYPES:
+        return typ + " " + name
+    return ("共享 " if typ == "shared" else "远程 ") + name
+
+
 def human_plan(result):
     req = result["requirements"]
     lines = ["这件活：{}（{}，{}）要 cpu {} 核、内存 {}G".format(
         req.get("job", ""), req.get("engine", ""), req.get("role", ""), req["cpu"], req["mem"])]
     for ev in result["evaluations"]:
-        label = "本机" if ev["type"] == "local" else ("云端位 " + ev["name"] if ev["type"].startswith("devin") else ("共享 " if ev["type"] == "shared" else "远程 ") + ev["name"])
-        if ev["type"] == "devin-agent":
-            label += "（派 Devin）"
-        elif ev["type"] == "devin-box":
-            label += "（当机器）"
+        label = place_label(ev["type"], ev["name"])
         if ev.get("ok"):
             lines.append("{}：空出 cpu {:.1f}、内存 {:.1f}G".format(label, ev.get("free_cpu", 0), ev.get("free_mem", 0)))
         else:
             lines.append("{}：{}".format(label, "；".join(ev.get("reasons") or []) or "出局"))
     sel = result.get("selected")
     if sel:
-        target = "local" if sel["type"] == "local" else ("cloud:" + sel["name"] if sel["type"] == "devin-agent" else "host:" + sel["name"])
+        target = "local" if sel["type"] == "local" else (sel["type"] + ":" + sel["name"] if sel["type"] not in places_mod.TYPES else "host:" + sel["name"])
         lines.append("决定：" + target)
     else:
         lines.append("决定：排队（各处都放不下，30 秒后重估）")
     return "\n".join(lines)
+
+
+def target_label(sel):
+    """这件活落在哪：本机 local；仓库自己的远程场所写场所名；插件场所写 <类型>:<名>（cost.jsonl 的 host 就是它）。"""
+    if sel["type"] == "local":
+        return "local"
+    return sel["type"] + ":" + sel["name"] if sel["type"] not in places_mod.TYPES else sel["name"]
 
 
 def wait_place(args):
@@ -809,7 +813,7 @@ def wait_place(args):
             if last.get("selected"):
                 sel = last["selected"]
                 sel["queued_s"] = int(time.time() - started)
-                sel["host"] = "local" if sel["type"] == "local" else ("cloud:" + sel["name"] if sel["type"] == "devin-agent" else sel["name"])
+                sel["host"] = target_label(sel)
                 print(json.dumps({"ok": True, "selected": sel, "requirements": last["requirements"]}, ensure_ascii=False, sort_keys=True))
                 return 0
             if os.environ.get("FAC_NO_QUEUE"):

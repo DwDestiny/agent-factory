@@ -75,7 +75,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 10. **教训要升层**：第二次出现就变成检查；抽掉项目细节还成立，才进本 skill。
 
 ## 两层分开
-本 skill 只放换个项目照样成立的方法。项目的放它的 `.factory/`：`plan/`、`versions.md`、`trial/`、`config`、`rules.md`、`header.md`、`weeds.md`、`evidence.sh`、`land`，写法见 `assets/templates/project-rules.md`。这台机器的放 `~/.config/factory/`：工人、打工机、云端位。
+本 skill 只放换个项目照样成立的方法。项目的放它的 `.factory/`：`plan/`、`versions.md`、`trial/`、`config`、`rules.md`、`header.md`、`weeds.md`、`evidence.sh`、`land`，写法见 `assets/templates/project-rules.md`。这台机器的放 `~/.config/factory/`：工人、打工机、场所插件。
 
 ## 命令
 ```
@@ -88,7 +88,6 @@ fac next <角色> [--not <引擎>]   选哪家；角色：作者 审查 验收 �
 fac plan <活名> <引擎> <角色>    预演场所，不登记
 fac go <引擎> <活名> <工作树> [秒] [角色]    run 别名
 fac run <引擎> <活名> <工作树> [秒] [角色]   选场所并等结果（FAC_HOST=限定）
-fac cloud status|run|wait|free   云端位
 fac watch [没动静几分钟] [最多几分钟]   后台看门，有异常就退出提醒
 fac stage [步骤]                 开工前几步走到哪、还差什么
 fac stage skip <步骤> <理由>     跳过一步
@@ -110,4 +109,4 @@ fac update [stable|beta]         更新本 skill；带参数就换到正式版�
 fac selfcheck                    改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。
-用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_OVERRULE`、`FAC_NO_DESIGN`、`FAC_NO_TRIAL`、`FAC_NO_VERIFIER`。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_CLOUD=off`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。
+用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_OVERRULE`、`FAC_NO_DESIGN`、`FAC_NO_TRIAL`、`FAC_NO_VERIFIER`。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。

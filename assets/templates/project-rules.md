@@ -14,7 +14,6 @@
 FAC_BASE=main
 FAC_CI_WORKFLOW=<工作流文件名，GitHub 才填>
 FAC_CHECK=<全量检查命令，没有 CI 才填>
-FAC_CLOUD=off
 ```
 不是 GitHub 的，再建可执行的 `land` 脚本（工作树 分支 标题 正文文件；推送、快进合并），一件一个提交、合完删分支由 fac 做。
 任务书守则写 `header.md`，派工时自动带上。
