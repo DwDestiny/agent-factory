@@ -1,0 +1,4 @@
+# 本仓库自己的工厂设置。主线是 beta（main 只由 scripts/release 推）
+FAC_BASE=beta
+# fac land 推的是功能分支，不在 CI 的 push 触发名单里：由 fac 手动触发这个工作流
+FAC_CI_WORKFLOW=check.yml
