@@ -653,6 +653,88 @@ for x in s1 s2 s3 s4 s5 s6 s7; do mkb $x; done; n0=$(cnt); bl wt-s1 wt-s2 wt-s3 
 # 批次段落留下的工作树、分支、挂着的条件收掉，后面的段落从干净的状态接着查
 for x in b5 b8 d1 d2 d3 e1 e2 f2 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 h1 h2 m5 n1 n2 o1 o2 p1 p2 q1 q2 v1 v2 v3 v4 w1 w2 z9 s1 s2 s3 s4 s5 s6 s7; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-h1; date +%s > _tmp/factory/last-sweep; true
 
+# 等 CI：一趟结论是失败、可不成功的作业都一步没跑就被取消的（排队超时）是“没跑完”，不算红：自动重跑接着等，每次说一行；重跑几次还这样，报“没跑完”、不报“没过”，退出码和红分开。
+# 真红（有作业跑了步骤才失败）照旧不合、打失败处；主线最近一趟没跑完的跳过去看上一趟；工作流对 pull_request 有触发时 land 只等合并请求那一趟，不另触发
+echo "== 等 CI：没跑完不算红"
+cok() { [ "$2" = 0 ] || { tail -12 "$T/o" 2>/dev/null | sed 's/^/      |/' | head -12; }; ok "$@"; }
+# 替身 gh：每条分支的 CI 怎么走在 $CI_Q/<分支，/ 换成 -> 里，一次查询走一行：in_progress 还在跑、fail0 一步没跑就被取消（整趟结论 failure）、red 跑了步骤才失败、ok 全绿；
+# 走完停在最后一行。运行号就是分支名，gh run view 按它当前走到哪一行答；主线最近几趟由 $CI_MAINLIST 给（运行号 结论 提交号）。每次调用记进 $CI_LOG
+mkdir -p "$T/cbin" "$T/ciq"; : > "$T/ciprs"; printf '#!/usr/bin/env bash\nexit 0\n' > "$T/cbin/sleep"   # 等 CI 不真等
+cat > "$T/cbin/gh" <<'GHEND'
+#!/usr/bin/env bash
+R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'; args="$*"; echo "$args" >> "$CI_LOG"; br=""; sha=""; ti=""; id=""; pr=""
+while [ $# -gt 0 ]; do case "$1" in -b|--branch|--head|--ref) br="$2";; --match-head-commit) sha="$2";; --title) ti="$2";; --body-file) cp "$2" "$CI_BODY";; view|rerun) id="$2";; merge) pr="$3";; esac; shift; done
+st() { [ -f "$CI_Q/$1.state" ] && cat "$CI_Q/$1.state" || echo "${CI_DEFAULT:-ok}"; }   # 这趟运行现在走到剧本的哪一行
+con() { case "$1" in fail0|red) echo failure;; *) echo success;; esac; }
+case "$args" in
+  "api repos/{owner}/{repo}") echo "$R";;
+  "run list -b main"*) echo "$CI_MAINLIST";;
+  "run list -b "*) echo 0;;   # 这个提交全绿过没有：没有
+  "run list --branch $br"*) id="${br//\//-}"; n=1; [ -f "$CI_Q/$id.pos" ] && n=$(( $(cat "$CI_Q/$id.pos") + 1 ))
+    if [ -s "$CI_Q/$id" ]; then l="$(sed -n "${n}p" "$CI_Q/$id")"; [ -n "$l" ] || { n=$((n-1)); l="$(sed -n "${n}p" "$CI_Q/$id")"; }; echo "$n" > "$CI_Q/$id.pos"; else l="${CI_DEFAULT:-ok}"; fi
+    echo "$l" > "$CI_Q/$id.state"; case "$l" in in_progress) echo "$id in_progress ";; cancelled) ;; *) echo "$id completed $(con "$l")";; esac;;
+  "run view $id --json jobs,conclusion"*) case "$(st "$id")" in fail0) echo "notrun check (macos-latest)";; *) con "$(st "$id")";; esac;;
+  "run view $id --log-failed") [ "$(st "$id")" = red ] && echo '##[error]断言坏了：assert 1 == 2';;
+  "run rerun "*) [ -z "${CI_RERUN_FAIL:-}" ] || { echo "rerun 发不出去" >&2; exit 1; };;
+  "workflow run"*) ;;
+  "pr list --head $br"*) { [ -n "${GH_PR_EXISTS:-}" ] || grep -qxF "$br" "$CI_PRS"; } && echo "${GH_PR_EXISTS:-https://github.com/x/y/pull/7}";;
+  "pr create"*" --head $br "*) echo "$br" >> "$CI_PRS"; echo "$ti" > "$CI_TITLE"; echo "https://github.com/x/y/pull/7";;
+  "pr merge"*) git -C "$CI_GIT" update-ref refs/heads/main "$sha"; echo merged;;
+  "pr view"*) echo MERGED;;
+esac; exit 0
+GHEND
+chmod +x "$T/cbin/gh"
+CIR() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/cbin:$PATH" FAC_FORGE=github CI_Q="$T/ciq" CI_LOG="$T/cilog" CI_PRS="$T/ciprs" CI_GIT="$T/o.git" CI_BODY="$T/cibody" CI_TITLE="$T/cititle" CI_MAINLIST="${CI_MAINLIST:-901 success abc1234}"; : > "$CI_LOG"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上跑一趟，输出在 $T/o，gh 的调用在 $T/cilog
+cq() { printf '%s' "$2" > "$T/ciq/factory-$1"; rm -f "$T/ciq/factory-$1.pos" "$T/ciq/factory-$1.state"; }   # 给分支 factory/<名> 换剧本，从头走
+first() { grep '^pr create\|^run list --branch\|^workflow run' "$T/cilog" | head -1 | cut -d' ' -f1-2; }   # 推上去以后头一件做的是什么：开合并请求、等，还是另触发
+# 1. 一趟 0 步取消：自动重跑一次，过了照常合（主线最近一趟也没跑完、上一趟绿：land 前查主线不算红）
+mkb r1; n0=$(cnt); cq r1 $'fail0\nok\n'; printf 'fail0\n' > "$T/ciq/902.state"; printf 'ok\n' > "$T/ciq/901.state"
+CI_MAINLIST=$'902 failure def5678\n901 success abc1234' CIR bash "$F" land wt-r1 标题-r1 "$T/body"; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && has "$(cat "$T/o")" 'check (macos-latest) 一步没跑就被取消（排队超时），算没跑，已重跑第 1 次' && ! has "$(cat "$T/o")" '第 2 次' && [ "$(grep -c '^run rerun factory-r1 --failed$' "$T/cilog")" = 1 ] && has "$(cat "$T/o")" 'PR #7 MERGED' && ! has "$(cat "$T/o")" '主线 CI 是红的' && [ ! -d _tmp/wt-r1 ]
+cok "一趟 0 步就被取消：算没跑，自动重跑一次，过了照常合；主线最近一趟没跑完、上一趟绿，land 前查主线不算红" $?
+# 2. 连续 3 次 0 步取消：重跑 2 次（缺省）还这样，报“没跑完（排队被取消 3 次）”、不报“没过”，不合，工作树留着
+mkb r2; n0=$(cnt); cq r2 $'fail0\nfail0\nfail0\n'; CIR bash "$F" land wt-r2 标题-r2 "$T/body"; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '没跑完（排队被取消 3 次），不是没过' && has "$(cat "$T/o")" '已重跑第 2 次' && ! has "$(cat "$T/o")" '第 3 次' && ! has "$(cat "$T/o")" 'CI 没过' && [ "$(grep -c '^run rerun ' "$T/cilog")" = 2 ] && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r2 ]
+cok "连续 3 次 0 步就被取消：重跑 2 次还这样，报“没跑完（排队被取消 3 次），不是没过”，不报没过，不合、不开合并请求" $?
+# fac ci 的退出码：没跑完 4，和红（1，打出失败处）、没等到（3）分开；FAC_CI_RERUN=0 一次也不重跑，照实报
+cq r2 $'fail0\nfail0\nfail0\n'; CIR bash "$F" ci wt-r2; a=$?; has "$(cat "$T/o")" '没跑完（排队被取消 3 次）'; b=$?
+cq r2 $'red\n'; CIR bash "$F" ci wt-r2; c=$?; has "$(cat "$T/o")" '断言坏了'; d=$?
+cq r2 $'in_progress\n'; FAC_CI_MIN=1 CIR bash "$F" ci wt-r2; e=$?; has "$(cat "$T/o")" 'in_progress'; f=$?
+cq r2 $'fail0\n'; FAC_CI_RERUN=0 CIR bash "$F" ci wt-r2; g=$?; has "$(cat "$T/o")" '排队被取消 1 次' && ! has "$(cat "$T/o")" '已重跑'; h=$?
+[ $a = 4 ] && [ $b = 0 ] && [ $c = 1 ] && [ $d = 0 ] && [ $e = 3 ] && [ $f = 0 ] && [ $g = 4 ] && [ $h = 0 ]; cok "fac ci 的退出码：没跑完 4，红 1（打出失败处），没等到 3；FAC_CI_RERUN=0 一次也不重跑（${a}${b}${c}${d}${e}${f}${g}${h}）" $?
+# 3. 真红：有作业跑了步骤才失败，不算没跑完，不重跑、照旧不合，打失败处
+mkb r3; n0=$(cnt); cq r3 $'red\n'; CIR bash "$F" land wt-r3 标题-r3 "$T/body"; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" 'CI 没过，不合并' && has "$(cat "$T/o")" '断言坏了' && ! has "$(cat "$T/o")" '没跑完' && ! grep -q '^run rerun' "$T/cilog" && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r3 ]
+cok "真红（作业跑了步骤才失败）：不重跑、照旧不合，打出失败处" $?
+# 4. 主线：最近一趟没跑完的跳过去看上一趟，上一趟绿就算绿；最近一趟真红照报；有结论的一趟都没有就报查不到
+printf 'fail0\n' > "$T/ciq/902.state"; printf 'ok\n' > "$T/ciq/901.state"; CI_MAINLIST=$'902 failure def5678\n901 success abc1234' CIR bash "$F" health
+has "$(cat "$T/o")" '主线 CI：绿（success abc1234）' && ! has "$(cat "$T/o")" '【要处理】主线 CI' && ! grep -q '^run view 901 ' "$T/cilog"; b=$?
+printf 'red\n' > "$T/ciq/902.state"; CI_MAINLIST=$'902 failure def5678\n901 success abc1234' CIR bash "$F" health; has "$(cat "$T/o")" '【要处理】主线 CI：failure def5678'; d=$?
+printf 'fail0\n' > "$T/ciq/903.state"; CI_MAINLIST=$'903 failure aaa1111\n902 failure bbb2222' CIR bash "$F" health; has "$(cat "$T/o")" '主线 CI：查不到' && ! has "$(cat "$T/o")" '【要处理】主线 CI'; f=$?
+[ $b = 0 ] && [ $d = 0 ] && [ $f = 0 ]; cok "主线最近一趟没跑完、上一趟绿：主线算绿；最近一趟真红照报要处理；有结论的一趟都没有就报查不到（${b}${d}${f}）" $?
+# 5. 工作流对 pull_request 有触发：land 先推、开合并请求，只等它那一趟，不另触发（单件、批次都是）；没有 pull_request 触发的、单独跑的 fac ci（不开合并请求）照旧触发
+git worktree add -q --detach "$T/fwt" origin/main; mkdir -p "$T/fwt/.github/workflows"
+printf 'name: ci\non:\n  push:\n    branches: [main]\n  pull_request:\n  workflow_dispatch:\njobs: {}\n' > "$T/fwt/.github/workflows/ci.yml"
+printf 'name: ci2\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\njobs: {}\n' > "$T/fwt/.github/workflows/ci2.yml"
+git -C "$T/fwt" add -A; git -C "$T/fwt" commit -qm 加工作流; git -C "$T/fwt" push -q origin HEAD:main; git worktree remove --force "$T/fwt"; git fetch -q
+mkb r4; n0=$(cnt); cq r4 $'ok\n'; FAC_CI_WORKFLOW=ci.yml CIR bash "$F" land wt-r4 标题-r4 "$T/body"; a=$?; f1="$(first)"
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$f1" = 'pr create' ] && ! grep -q '^workflow run' "$T/cilog" && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 1 ] && [ "$(head -1 "$T/cibody")" = 正文 ] && [ "$(cat "$T/ciprs")" = factory/r4 ] && has "$(cat "$T/o")" 'PR #7 MERGED'
+cok "工作流有 pull_request 触发：land 先推、开合并请求，只等它那一趟（按提交号找），不调 gh workflow run" $?
+mkb r6; mkb r7; n0=$(cnt); FAC_CI_WORKFLOW=ci.yml CIR bash "$F" land --batch wt-r6 wt-r7; a=$?; f1="$(first)"
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && [ "$f1" = 'pr create' ] && ! grep -q '^workflow run' "$T/cilog" && [ "$(grep -c '^pr create ' "$T/cilog")" = 1 ] && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 1 ] && has "$(cat "$T/o")" 'CI 跑了 1 次' && grep -q '^pr edit 7 --title 合 2 件：标题-r6、标题-r7' "$T/cilog" && [ "$(subs 2)" = "$(printf '标题-r7\n标题-r6')" ]
+cok "批次同单件：整批那一趟先开合并请求再等，不另触发；合并请求还是 1 个、CI 1 次，标题正文换成这一批的" $?
+mkb r5; n0=$(cnt); cq r5 $'ok\n'; FAC_CI_WORKFLOW=ci2.yml CIR bash "$F" land wt-r5 标题-r5 "$T/body"; a=$?; f1="$(first)"
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$f1" = 'workflow run ci2.yml' ] && grep -qxF 'workflow run ci2.yml --ref factory/r5' "$T/cilog"
+cok "工作流没有 pull_request 触发：land 照旧手动触发（cifire），等那一趟" $?
+mk c1 c1; CIR bash "$F" ci wt-c1; a=$?; grep -qxF 'workflow run ci.yml --ref factory/c1' "$T/cilog" && ! grep -q '^pr ' "$T/cilog"; b=$?
+[ $a = 0 ] && [ $b = 0 ]; cok "单独跑 fac ci 不开合并请求：工作流有 pull_request 触发也照旧手动触发，不然没东西可等" $?
+# 6. 批次整批没跑完：不是哪一件引起的，不查元凶、不剔件，一件不合、工作树留着，说的是没跑完不是没过
+mkb r8; mkb r9; n0=$(cnt); CI_DEFAULT=fail0 CIR bash "$F" land --batch wt-r8 wt-r9; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '整批 CI 没跑完（排队被取消），不是没过' && ! has "$(cat "$T/o")" 'CI 红' && ! has "$(cat "$T/o")" '剔出' && ! grep -q -- '--branch batch/.*-k[0-9]' "$T/cilog" && [ "$(grep -c '^run rerun ' "$T/cilog")" = 2 ] && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r8 ] && [ -d _tmp/wt-r9 ]
+cok "批次整趟没跑完：重跑 2 次还这样，停下报“没跑完”，不查元凶、不剔件，一件不合" $?
+for x in r2 r3 r8 r9 c1; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; date +%s > _tmp/factory/last-sweep; true
+
+
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; commit_factory; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
 bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?
 git worktree add -q -b done "$T/r/_tmp/wt-done" HEAD; git -C _tmp/wt-done commit -q --allow-empty -m 空; bash "$F" tidy >/dev/null; [ -d _tmp/wt-done ]; a=$?; bash "$F" tidy --yes >/dev/null; [ $a = 0 ] && [ ! -d _tmp/wt-done ] && [ -d _tmp/wt-y ]; ok "tidy 默认只列，--yes 只删合完的" $?
