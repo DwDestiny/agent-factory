@@ -242,9 +242,10 @@ FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '有 1 条�
 # 在工作树里跑 fac health：主检出没有 .factory/versions.md（.factory 是这条分支才加的）、工作树里有，读工作树那份，没评审的照报；主检出有的以它为准（负向核对：去掉 pfile 的回退，前半不报，红）
 bash "$F" wt ivw >/dev/null 2>&1; mkdir -p _tmp/wt-ivw/.factory; mv "$IV" _tmp/wt-ivw/.factory/versions.md
 FAKE_ISSUES=$'5' bash "$F" health > "$T/h0" 2>&1; r0=$?; (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); a=$?; has "$(cat "$T/o")" '有 1 条需求还没评审：#5'; b=$?
-sed 's/| 待评审 |/| 采纳 |/' _tmp/wt-ivw/.factory/versions.md > "$IV"; (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); c=$?; has "$(cat "$T/o")" '还没评审：#5'; d=$?
+sed 's/| 待评审 |/| 采纳 |/' _tmp/wt-ivw/.factory/versions.md > "$IV"; FAKE_ISSUES= bash "$F" health > /dev/null 2>&1; r1=$?   # 主检出的 .factory 这时有没提交的文件，项目配置闸会让 health 非零：基准在同一状态下另取
+(cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); c=$?; has "$(cat "$T/o")" '还没评审：#5'; d=$?
 git worktree remove --force _tmp/wt-ivw; git branch -qD factory/ivw
-[ $a = "$r0" ] && [ $b = 0 ] && [ $c = "$r0" ] && [ $d -ne 0 ]; ok "fac health 在工作树里跑：主检出没有 .factory/versions.md（这条分支才加的）就读工作树那份，没评审的照报；主检出有的以它为准（${a}${r0}${b}${c}${d}）" $?
+[ $a = "$r0" ] && [ $b = 0 ] && [ $c = "$r1" ] && [ $d -ne 0 ]; ok "fac health 在工作树里跑：主检出没有 .factory/versions.md（这条分支才加的）就读工作树那份，没评审的照报；主检出有的以它为准（${a}${r0}${b}${c}${d}）" $?
 unset FAKE_ISSUES FAC_FACTORY_MISMATCH
 rm -f "$IV"; rm -rf _tmp/factory/iv
 [ "$ycr" = 0 ]; ok "有条件的 YES 不算 YES" $?
