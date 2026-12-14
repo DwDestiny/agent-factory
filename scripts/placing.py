@@ -24,13 +24,20 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 QUEUE_POLL = 30
 QUEUE_MAX = 3600
 STARTING_MEM_S = 120
-WORKER_CAPS = {"devin": 4, "zcode": 4}
+# 账号并发上限（用户 2026-12-14）：devin 在自己机器上同时最多 6 个；zcode 不设，交给资源。
+# 插件 meta 写 account_cap=no 的场所（借来的别家机器）不算进来。要改就配 FAC_CAP_<工人>=N（环境变量或项目 config）。
+WORKER_CAPS = {"devin": 6}
 DRIVER_TYPES = {"host", "shared"}
 
 
 def plugin_of(typ):
     """场所插件（仓库不认识的类型由本机 ext/places/<类型>/ 接）；仓库自己的类型返回空字典。"""
     return places_mod.plugin(typ) or {}
+
+
+def plugin_meta(typ):
+    """插件 meta 的键值（仓库自己的类型、没装插件的返回空字典）。"""
+    return plugin_of(typ).get("meta") or {}
 
 
 def group_key(place, meta):
@@ -334,27 +341,29 @@ def eval_direct_rules(facts, rules):
 
 
 def group_conflict(place, meta, req, leases, facts):
-    """同一处的几种用法共用一份占用（插件 meta 的 group 加 share）。share 说的是这种用法在别的用法占着这处时怎么办：
-    exclusive：不许同时用，这处有占用就不放；half：这种用法是“整处当机器”，别的用法在用时工人活不许、构建活只给一半容量。
-    同一种用法已有工人在跑时也不接构建活（整台当着机器）。返回出局原因，能放返回空串。"""
+    """同一处的几种用法共用一份占用（插件 meta 的 group 加 share）。share 说这种用法怎么和同组的占用相处：
+    one：这种用法一处同时只放一件（例：一处只开得了一个会话），别的用法照常；exclusive：这处有任何占用就不放；
+    不写：只看资源。别的用法写了 exclusive 且正占着时，这种用法也不放。
+    用户 2026-12-14：一处开着会话时，别的工人照常按剩余容量用这台机器；累不累交给探到的负载和登记的占用（按大者扣）。
+    返回出局原因，能放返回空串。"""
     g = group_key(place, meta)
     rows = [x for x in leases if g and x.get("group") == g]
     if not rows:
         return ""
-    build = req["kind"] == "build"
-    if meta.get("share") != "half":
+    share = meta.get("share", "")
+    if share == "exclusive":
         return "这处已有占用，{} 不能和别的用法同时用".format(place["type"])
-    if any(x.get("place_type") != place["type"] for x in rows):
-        if not build:
-            return "这处有别的用法在用，不能整处当机器"
-        lim_cpu = _f(facts.get("cpu")) / 2
-        lim_mem = _f(facts.get("memtot")) / 2
-        if req["cpu"] > lim_cpu or req["mem"] > lim_mem:
-            return "这处有别的用法在用，构建只用一半（最多 {} 核 {}G）".format(int(lim_cpu), int(lim_mem))
-    elif build and any(x.get("kind") == "worker" for x in rows):
-        return "这处整台当着机器，不接构建活"
+    if share == "one" and any(x.get("place_type") == place["type"] for x in rows):
+        return "这处已经有一件 {} 在跑（一处一件）".format(place["type"])
+    if any(x.get("place_type") != place["type"] and plugin_meta(x.get("place_type", "")).get("share") == "exclusive" for x in rows):
+        return "这处正被一种不能和别的用法同时用的用法占着"
     return ""
 
+
+def cap_count(engine, leases):
+    """账号并发数的是自己机器上这家工人在跑的件数：构建活不算，插件 meta 写了 account_cap=no 的场所（借来的别家机器）不算。"""
+    return sum(1 for x in leases if x.get("engine") == engine and x.get("kind") != "build"
+               and plugin_meta(x.get("place_type", "")).get("account_cap") != "no")
 
 def pid_rows(rows):
     return [x for x in rows or [] if process_alive(x.get("pid", 0), x.get("proc_start", ""))]
@@ -450,10 +459,10 @@ def eval_place(place, probe, req, ctx, leases):
             resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G）".format(
                 req["mem"], free_mem, fdet["memfree_probe"], fdet["reserved_mem"]))
 
-    # 6. 账号并发。 Devin/ZCode 全场所合计（构建活不算）。
+    # 6. 账号并发：自己机器上合计（构建活、account_cap=no 的场所不算）。
     cap = ctx.get("caps", {}).get(req.get("engine"))
-    if cap is not None and req["kind"] != "build":
-        count = sum(1 for x in leases if x.get("engine") == req.get("engine") and x.get("kind") != "build")
+    if cap is not None and req["kind"] != "build" and meta.get("account_cap") != "no":
+        count = cap_count(req.get("engine"), leases)
         if count >= cap:
             resource.append("{} 账号并发满了（{} 件）".format(req.get("engine"), cap))
 
@@ -660,9 +669,11 @@ def driver_flags():
 def base_context(root, engine, engine_present):
     caps = dict(WORKER_CAPS)
     cfg = read_project_config(root)
-    for w in list(caps):
+    for w in set(caps) | ({engine} if engine else set()):
         try:
-            caps[w] = int(os.environ.get("FAC_CAP_" + w.upper()) or cfg.get("FAC_CAP_" + w.upper()) or caps[w])
+            v = os.environ.get("FAC_CAP_" + w.upper()) or cfg.get("FAC_CAP_" + w.upper())
+            if v:
+                caps[w] = int(v)
         except ValueError:
             pass
     return {"rules": places_mod.read_rules(), "migrate": places_mod.read_migrate(), "policy": places_mod.read_policy(),

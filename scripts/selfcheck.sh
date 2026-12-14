@@ -19,6 +19,20 @@ gt="$(grep -rnE '(^|[^a-z_-])'"${tc}"'([^a-z_]|$)|sed -i( |$)|touch -d ' "$H/fac
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
 bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bash -n" $?
 [ -d "$H/.agents/skills/verify-factory" ] && bash "$H/scripts/verify-check.sh" "$H/.agents/skills/verify-factory" >/dev/null 2>&1; ok "本仓库这份 verify-factory 过 verify-check 结构体检" $?
+mb="$(python3 - "$H" <<'PYMB'
+import os,re,sys
+root=sys.argv[1]; out=[]
+pat=re.compile(r"\b(grep|sed|awk)\b.*(?<!!)\[[^\]\s\"$]*[^\x00-\x7f][^\]\s\"$]*\]")
+for dp,ds,fs in os.walk(os.path.join(root,"scripts")):
+    for fn in fs:
+        p=os.path.join(dp,fn)
+        if not (fn.endswith(".sh") or fn=="fac"): continue
+        for i,l in enumerate(open(p,encoding="utf-8",errors="replace"),1):
+            if "PYMB" in l or l.lstrip().startswith("#"): continue
+            if pat.search(l): out.append("{}:{}".format(os.path.relpath(p,root),i))
+print(" ".join(out))
+PYMB
+)"; [ -z "$mb" ]; ok "grep/sed/awk 的方括号里不放全角字符（macOS 的 BSD 工具按字节认）$mb" $?
 [ "$(wc -c < "$H/SKILL.md")" -le 9000 ]; ok "SKILL.md 不超过 9000 字节" $?
 trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"   # 发版前体验单独算：发版前才读
 issue="$(wc -c < "$H/references/issue.md")"   # 提 issue 的指引也单独算：出了毛病才读
@@ -77,6 +91,8 @@ for p in files:
     except OSError:
         continue
     for i,line in enumerate(lines,1):
+        if "grep " in line or line.lstrip().startswith("#"):   # 守卫和注释里本来就写着这些词，查的是真在用的
+            continue
         if bash4.search(line) or tacpat.search(line) or sedbad.search(line):
             out.append("{}:{}:{}".format(os.path.relpath(p,root),i,line[:80]))
 print("\n".join(out))
@@ -98,7 +114,7 @@ echo "== 闸门"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
-unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
+unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_SELF_LOCAL FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
 mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
 git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
 # 替身：资源组直接执行；工人按 $FAKE_RC 退出并写报告；gh 的主线结论由 $FAKE_MAIN 给
@@ -243,6 +259,9 @@ rcp a1; [ $? -ne 0 ]; ok "没派过验收，开不了回执" $?
 rcp VERIFIED "$T/body"; [ $? -ne 0 ]; ok "主幕僚不能自己记一张" $?
 acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" $?
 acc INCONCLUSIVE enga; rcp a1; has "$(cat "$T/o")" INCONCLUSIVE; ok "INCONCLUSIVE 不算过" $?
+FAKE_SAY='第 3 条没过。verdict：NOT_VERIFIED' bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; a="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" 'verdict: No such file'; b=$?
+[ "$a" = NOT_VERIFIED ] && [ $b != 0 ]; rcv=$?; [ $rcv = 0 ] || { echo "--verdict 回退 out--"; tail -5 "$T/o"; cat _tmp/factory/a1/accept.tsv; cat _tmp/factory/a1/out-enga/stdout.txt; }
+ok "证据没带回来（工人在远处），结论从报告正文的 verdict 取，不报找不到文件" $rcv
 FAKE_RC=3 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没跑完; ok "验收人跑挂了不算过" $?
 FAKE_NOEV=1 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没留下证据; ok "没证据不算过" $?
 FAKE_REAL=真机试登录 acc VERIFIED enga; [ -s _tmp/factory/holds/factory-x ]; ok "替身验不出的自动挂成条件" $?
@@ -842,7 +861,7 @@ PL --now > "$T/o" 2>&1; grep '^fb1' "$T/o" | grep -q '没有 fakebox 插件'; ok
 # 9a1b. 假插件 fakebox 带 connect：探测走 connect 吐的 ssh 选项和主机名；通道吐的 NUL、孤立的 \r 也解析对；缓存键带类型和连接方式，先写临时文件再换名
 #      （负向核对：探测不经 connect，或 ssh 输出按文本读、把孤立的 \r 当换行，前半红；缓存键不带类型或连接方式，后半红）
 mkdir -p "$XF/fakebox"
-printf 'order.build=2\norder.worker=3\norder.light=3\npolicy=fake-as-machine\nrepo=fake-as-machine\ngroup=fakeg\nshare=half\n' > "$XF/fakebox/meta"
+printf 'order.build=2\norder.worker=3\norder.light=3\npolicy=fake-as-machine\nrepo=fake-as-machine\ngroup=fakeg\naccount_cap=no\n' > "$XF/fakebox/meta"
 cat > "$XF/fakebox/connect" <<'E'
 #!/usr/bin/env bash
 # 假 connect，照真的样子：通道自己先吐一行噪声，再打一行 ssh 选项、一行主机名，行尾带 \r
@@ -1034,8 +1053,8 @@ ok "PATH 里没有 flock，python3 fcntl 兜底也只剩 1 件登记" $?
 
 # 16. 假插件两种用法登记成同一处 fb：fakesess 自带 driver（派会话那类用法，exclusive），fakebox 带 connect（整处当机器，half），meta 里同一个 group
 mkdir -p "$XF/fakesess"
-smeta() { printf 'order.build=6\norder.worker=0\norder.light=4\npolicy=code-to-fake-cloud\nrepo=code-to-fake-cloud\ngroup=fakeg\nshare=exclusive\n' > "$XF/fakesess/meta"; }
-fmeta() { printf 'order.build=%s\norder.worker=%s\norder.light=%s\npolicy=fake-as-machine\nrepo=fake-as-machine\ngroup=fakeg\nshare=half\n' "$1" "$2" "$3" > "$XF/fakebox/meta"; }
+smeta() { printf 'order.build=6\norder.worker=0\norder.light=4\npolicy=code-to-fake-cloud\nrepo=code-to-fake-cloud\ngroup=fakeg\nshare=one\naccount_cap=no\n' > "$XF/fakesess/meta"; }
+fmeta() { printf 'order.build=%s\norder.worker=%s\norder.light=%s\npolicy=fake-as-machine\nrepo=fake-as-machine\ngroup=fakeg\naccount_cap=no\n' "$1" "$2" "$3" > "$XF/fakebox/meta"; }
 smeta; fmeta 2 3 3
 cat > "$XF/fakesess/driver" <<'E'
 #!/usr/bin/env bash
@@ -1087,46 +1106,62 @@ printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-fake-
 r=$?; [ $r = 0 ] || { for f in o7 o8 o9; do echo "  [$f] $(sed -n 's/^决定：/决定=/p' "$T/$f") $(grep -E '^(fakebox|fakesess|nothere) ' "$T/$f" | cut -c1-110 | tr '\n' '|')"; done; }; ok "插件的 policy、repo 键没写 yes 就硬过滤，plan 里说出要哪个键；没插件的类型列出来当不可用；授权写全了才派得进去" $r
 free_local
 
-# 16c. 同一处的几种用法共用一份占用：exclusive 的用法有占用就不放；half 的用法在别的用法占着时工人活不许、构建活只给一半容量
-#      （负向核对：不读 meta 的 group、share，都放得进去，前半红；meta 去掉 group 以后还挡着，后半红）
-printf 'fb fakebox sess-1\nfb fakesess sess-1\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"
+# 16c. 同一处的几种用法共用一份占用（用户 2026-12-14）：share=one 的用法一处同时只放一件，别的用法照常按剩余容量用；
+#      share=exclusive 的用法和别的用法互斥；没写 share 的只看资源。account_cap=no 的场所不算进账号并发。
+#      （负向核对：改回“会话占着整处不许当机器”，q1 红；不认 share=one，q2 红；不认 account_cap，q9 红）
+smeta; fmeta 2 3 3; printf 'fb fakebox sess-1\nfb fakesess sess-1\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"
 PCLI_ZCODE=yes PATH="$PB:$PATH" python3 - "$H" "$SP" "$$" <<'PYG'
 import os,sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing, places
-pid=int(sys.argv[2]); root=sys.argv[3]
+root=sys.argv[2]; pid=int(sys.argv[3])
 os.makedirs(os.path.join(root,"_tmp/factory/gp"),exist_ok=True)
 def brief(name,cpu,mem):
     p=os.path.join(root,"_tmp/factory/gp/brief-%s.md"%name); open(p,"w").write("# 任务\n资源：cpu=%s mem=%s。\n"%(cpu,mem)); return p
 def lease(typ,eng):
-    row={"kind":"worker","cpu":1,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"hold","engine":eng,"role":"作者","project":"schedproj","place":"fb","place_type":typ,"conn":"sess-1","group":"fakeg/fb"}
+    row={"kind":"worker","cpu":1,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"hold-"+typ,"engine":eng,"role":"作者","project":"schedproj","place":"fb","place_type":typ,"conn":"sess-1","group":placing.group_key({"name":"fb"},placing.plugin_meta(typ))}
     with placing.lease_lock(): return placing.write_lease(row)
 def why(job,eng,kind,b):
     r=placing.place(root,job,eng,"作者",b,register=False,kind=kind,engine_present=True,only="fb")
     return {e["type"]:"；".join(e["reasons"]) for e in r["evaluations"]}
+def grp(r,t): return "一处" in r.get(t,"") or "同时用" in r.get(t,"")
 bad=""
 def need(ok_,msg):
     global bad
     if not ok_: bad+=msg+"；"
-w=brief("w","2","3"); b2=brief("b2","2","3"); b3=brief("b3","3","3")
+w=brief("w","2","3"); b2=brief("b2","2","3")
 p=lease("fakesess","devin")
-r=why("q1","zcode","worker",w); need("不能整处当机器" in r.get("fakebox","") and "不能和别的用法同时用" in r.get("fakesess",""),"会话占着时")
-r=why("q2","zcode","build",b2); need(r.get("fakebox")=="" ,"会话占着时一半以内的构建活该放")
-r=why("q3","zcode","build",b3); need("只用一半" in r.get("fakebox",""),"会话占着时超过一半的构建活不该放")
+r=why("q1","zcode","worker",w); need(not grp(r,"fakebox"),"会话开着时别的工人该能当机器用：%s"%r.get("fakebox"))
+r=why("q2","devin","worker",w); need("一处" in r.get("fakesess",""),"同一处不该开第二个会话：%s"%r.get("fakesess"))
+r=why("q3","zcode","build",b2); need(not grp(r,"fakebox"),"会话开着时构建活该照资源放")
 placing.release_lease(p,pid)
 p=lease("fakebox","zcode")
-r=why("q4","devin","worker",w); need("不能和别的用法同时用" in r.get("fakesess",""),"整处当着机器时不该再派会话")
-r=why("q5","zcode","build",b2); need("整台当着机器" in r.get("fakebox",""),"整处当着机器时不该接构建活")
-r=why("q6","zcode","worker",w); need(r.get("fakebox")=="" ,"同一种用法再来一个工人活该放")
+r=why("q4","devin","worker",w); need(not grp(r,"fakesess"),"有工人在跑时也该能开会话：%s"%r.get("fakesess"))
+r=why("q5","zcode","worker",w); need(not grp(r,"fakebox"),"同一种机器用法再来一个工人活该放")
+m=os.path.join(places.CFG,"ext/places/fakesess/meta"); keep=open(m).read(); open(m,"w").write(keep.replace("share=one","share=exclusive"))
+r=why("q6","devin","worker",w); need("同时用" in r.get("fakesess",""),"exclusive 的用法碰上别的占用该挡")
 placing.release_lease(p,pid)
-for t in ("fakebox","fakesess"):
-    m=os.path.join(places.CFG,"ext/places",t,"meta"); open(m,"w").write("".join(l for l in open(m) if not l.startswith("group=")))
 p=lease("fakesess","devin")
-r=why("q7","zcode","worker",w); need(r.get("fakebox")=="" ,"meta 没有 group 时不该挡")
-placing.release_lease(p,pid)
-sys.exit(1 if bad else 0)
+r=why("q7","zcode","worker",w); need("同时用" in r.get("fakebox",""),"exclusive 的用法占着时别的用法该挡")
+placing.release_lease(p,pid); open(m,"w").write(keep)
+# 账号并发只数 account_cap 不是 no 的场所
+rows=[{"engine":"devin","kind":"worker","place_type":"fakesess"},{"engine":"devin","kind":"worker","place_type":"fakebox"},{"engine":"devin","kind":"worker","place_type":"host"},{"engine":"devin","kind":"build","place_type":"host"}]
+need(placing.cap_count("devin",rows)==1,"account_cap=no 的场所不该算进账号并发（q9）")
+print(bad) if bad else None; sys.exit(1 if bad else 0)
 PYG
-smeta; fmeta 2 3 3; ok "同一处的几种用法共用一份占用：exclusive 有占用就不放；half 的在别的用法占着时工人活不许、构建活只给一半" $?
+r=$?; ok "同一处几种用法：share=one 一处一件、别的用法照常用剩余容量；exclusive 才互斥；account_cap=no 的不算账号并发" $r
+
+# 16d. 账号并发默认（用户 2026-12-14）：devin 自己机器上 6 个；zcode 不设；FAC_CAP_<工人> 可改（负向核对：旧的 devin 4/zcode 4，这条红）
+python3 - "$H" <<'PYC'
+import os,sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+os.environ.pop("FAC_CAP_DEVIN",None); a=placing.base_context("/nonexistent","devin",True)["caps"]
+os.environ["FAC_CAP_DEVIN"]="2"; b=placing.base_context("/nonexistent","devin",True)["caps"]
+os.environ.pop("FAC_CAP_DEVIN",None)
+sys.exit(0 if a.get("devin")==6 and "zcode" not in a and b.get("devin")==2 else 1)
+PYC
+ok "账号并发：devin 默认 6、zcode 不设；配了 FAC_CAP_DEVIN 照配的来" $?
 rm -rf "$CF/probe" "$CF/leases"
 
 # 18a. 仓库里的真 remote.sh 跑完整七个动作（只替 ssh/rsync）：相对 _tmp 工作树不重复前缀，note.sh 真到远程，输出/记账由主体收口
@@ -1476,7 +1511,8 @@ export FAC_ENGINES="zcode devin"
 qjob() { mkdir -p ".factory/queue/$1"; printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5" > ".factory/queue/$1/brief.md"; }
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
-waitfor() { local i; for i in $(seq 1 40); do eval "$1" && return 0; sleep 0.5; done; return 1; }
+killgrp() { [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || :; }   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
+waitfor() { local i; for i in $(seq 1 "${2:-40}"); do eval "$1" && return 0; sleep 0.5; done; return 1; }   # 第二个参数：最多等几个半秒
 setup_cap_host() {
   printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"
   cat > "$CF/ext/remote.sh" <<'E'
@@ -1533,7 +1569,7 @@ printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n改�
 start_pump
 waitfor 'grep -q "^派：pd（zcode" "$T/pump.out" 2>/dev/null'; e=$?
 fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("pd",{}).get("pid",""))' 2>/dev/null)
-stop_pump; [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
+stop_pump; killgrp "$fpid"
 [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·双 YES 后同名同文不重启，内容变了照派新一轮" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pd _tmp/factory/pd-验收 _tmp/factory/pd-审查 _tmp/wt-pd
 
@@ -1592,7 +1628,7 @@ cp "$T/pump.out" "$T/pump1.out"; stop_pump
 qjob ps-slow 作者 zcode 0.5 ""   # 任务书又回到队列（比如主管重放、或崩在出队前）
 start_pump; sleep 3
 n2=$(grep -c '派：ps-slow' "$T/pump.out" 2>/dev/null); n2=${n2:-0}
-stop_pump; fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("ps-slow",{}).get("pid",""))' 2>/dev/null); [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
+stop_pump; fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("ps-slow",{}).get("pid",""))' 2>/dev/null); killgrp "$fpid"
 [ $a = 0 ] && [ "$n2" = 0 ]; ok "泵矩阵·被杀重起：还在跑的不重复起（三个状态列同一规矩）" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
@@ -1664,7 +1700,7 @@ qjob depB 作者 zcode 0.5 "依赖：depA"
 start_pump
 waitfor 'grep -q "派：depB" "$T/pump.out" 2>/dev/null'; a=$?
 sleep 1; stop_pump
-fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null); [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
+fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null); killgrp "$fpid"
 [ $a = 0 ] && ! grep -q '等依赖 depA' "$T/pump.out"; ok "泵·已合并的依赖算已满足" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; rm -f _tmp/factory/landed.tsv
 
@@ -1706,7 +1742,8 @@ rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 35b. 同一轮连派两件也要等租约入账再估下一件：受控假场所 3 核已占 1 核，两件 2 核只起一件
 setup_cap_host
-python3 - "$H" "$$" <<'PYL'
+sleep 600 & HOLDPID=$!   # 伪造的占用挂在这个占位进程上，不用自检自己的进程号
+python3 - "$H" "$HOLDPID" <<'PYL'
 import sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing
@@ -1721,8 +1758,9 @@ sleep 1
 cnt=$(grep -c '^派：pcap' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 [ "$cnt" = 1 ] && { [ -f .factory/queue/pcap1-slow/brief.md ] || [ -f .factory/queue/pcap2-slow/brief.md ]; }; b=$?
 fpids=$(python3 -c 'import json; print(" ".join(str(x.get("pid","")) for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()))' 2>/dev/null)
-stop_pump; for fp in $fpids; do [ -n "$fp" ] && kill -- -"$fp" 2>/dev/null || :; done
+stop_pump; for fp in $fpids; do killgrp "$fp"; done
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·同一轮派活等租约入账，不重复估价超派" $?
+kill "$HOLDPID" 2>/dev/null; wait "$HOLDPID" 2>/dev/null
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap2-slow; clear_cap_host
 
 # 35c. 容量只够 2 件入队 3 件：泵同一时刻最多起 2 个 fac run；第 3 件等第 1 件做完才起；长跑 150 秒不算环境失败
@@ -1836,10 +1874,10 @@ printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pgap/
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：验收 NO' "$T/pump.out"; b=$?
-sleep 1.5
+waitfor 'ls _tmp/factory/pgap-审查/out-*/rc >/dev/null 2>&1' 240   # 等旧审查真在空档里结束，不靠固定 sleep（忙机器上会超窗）
 qjob pgap 作者 zcode 0.5 ""
 start_pump
-c=1; for i in $(seq 1 20); do grep -q "	pgap" .factory/queue/ready.tsv 2>/dev/null && { c=0; break; }; sleep 0.5; done
+waitfor 'grep -q "	pgap" .factory/queue/ready.tsv 2>/dev/null' 240; c=$?
 stop_pump
 cnt=$(grep -c '^派：pgap-审查' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 grep -q '上一轮审查结果' "$T/pump.out"; d=$?
@@ -1918,7 +1956,8 @@ printf 'x\n' > _tmp/factory/tally.jsonl; chmod 000 _tmp/factory/tally.jsonl
 pick2="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
 chmod 600 _tmp/factory/tally.jsonl
 export FAC_ENGINES="$save_engines"
-{ [ "$pick" = zcode ] || [ "$pick" = devin ]; } && { [ "$pick2" = zcode ] || [ "$pick2" = devin ]; }; ok "泵·新项目首次选人不会选成说明文字" $?
+isengine() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ -x "$CF/engines/$1" ] || [ -x "$H/scripts/engines/$1" ]; }   # 选谁看机器上装了几家，只要求是真有启动脚本的工人名
+isengine "$pick" && isengine "$pick2"; ok "泵·新项目首次选人不会选成说明文字" $?
 
 rm -f .factory/goal.md
 unset FAC_SELF_LOCAL   # 泵这一节钉的本机容量到此为止，后面几节读真机器
