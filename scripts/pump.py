@@ -566,8 +566,11 @@ def save_and_wake(root, st, reason, action):
     wake(reason, action)
 
 
-def stale_judge_result(st, thing, info):
-    """返工作者在这条评审之后开工/交活：这条结果是上一轮的，不能进新一轮。"""
+def stale_judge_result(root, st, thing, info):
+    """返工作者已排队/在这条评审之后开工或交活：这条结果是上一轮的，不能进新一轮。"""
+    queued_brief = os.path.join(queue_dir(root), thing, "brief.md")
+    if os.path.isfile(queued_brief) and parse_brief(queued_brief).get("role") == "作者":
+        return True
     try:
         judge_started = float(info.get("started", 0))
     except (TypeError, ValueError):
@@ -632,7 +635,7 @@ def finalize_finished(root, st, children):
                 save_and_wake(root, st, "环境失败第 2 次", "{} 连派两次都起不来/超时/连不上，任务书已放回队列。看 {} 最后错误；修好机器或换家工人再起泵".format(job, outcome.get("out", "out 目录")))
             continue
         st.setdefault("env_retries", {}).pop(job, None)   # 正常做完，重派名额清零
-        if role in JUDGE_ROLES and stale_judge_result(st, thing, info):
+        if role in JUDGE_ROLES and stale_judge_result(root, st, thing, info):
             print("收：{} 是上一轮{}结果，没算进这一轮".format(job, role), flush=True)
             continue
         dedupe_successful_requeue(root, st, job, info)

@@ -996,6 +996,7 @@ rc=0; say=""
 case "$job" in
   *prace-审查) sleep 6 ;;
   *prearly-审查) sleep 2 ;;
+  *pgap-审查) sleep 1 ;;
   *prearly) sleep 3 ;;
   *slow*) sleep 10 ;;
   *medium*) sleep 1 ;;
@@ -1005,7 +1006,9 @@ case "$job" in
   *bad*) rc=3 ;;
   *prace-验收) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
   *prearly-验收) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
+  *pgap-验收) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
   *prearly-审查) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
+  *pgap-审查) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
   *no1*) say="结论：NO" ;;
   *-审查|*-验收) say="结论：YES" ;;
 esac
@@ -1355,6 +1358,25 @@ grep -q '上一轮审查结果' "$T/pump.out"; d=$?
 ! grep -q '^叫醒：审查 NO' "$T/pump.out"; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 1 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·旧审查先于返工交活结束也不叫醒不记轮" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prearly
+
+# 38d. 旧审查在两次泵之间的空档结束：返工已排队，泵重起先收旧结果也不能算新一轮
+mkdir -p .factory/queue/pgap
+printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pgap/brief.md
+printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/pgap/accept.md
+printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pgap/review.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：验收 NO' "$T/pump.out"; b=$?
+sleep 1.5
+qjob pgap 作者 zcode 0.5 ""
+start_pump
+c=1; for i in $(seq 1 20); do grep -q "	pgap" .factory/queue/ready.tsv 2>/dev/null && { c=0; break; }; sleep 0.5; done
+stop_pump
+cnt=$(grep -c '^派：pgap-审查' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
+grep -q '上一轮审查结果' "$T/pump.out"; d=$?
+! grep -q '^叫醒：审查 NO' "$T/pump.out"; e=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 1 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·旧审查在起泵空档结束也不算新一轮" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pgap
 
 # 39. 待合并表：重复的划掉，fac land 合过的划掉，不再拿旧行叫醒
 mkdir -p .factory/queue _tmp/factory; rts=$(date +%s); printf '%s\tj1\n%s\tj1\n%s\tj2\n%s\tj3\n' "$rts" "$rts" "$rts" "$rts" > .factory/queue/ready.tsv
