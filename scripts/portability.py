@@ -23,7 +23,8 @@ PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*[,)\]+])|\s+\1)""")   # .py 里�
 #   字符串里只装了个 timeout 再往下拼（"timeout " + 秒数）。键名不算：{"timeout": 3} 后面跟的是冒号
 # .py 只豁免变量名、参数名那一种（PYARG）：嵌在字符串里、要到远程 shell 里跑的 timeout 命令（"timeout 5 ssh …"）照报，macOS 一样找不到。
 # 远程上没有 compat:$PATH 可加；先 command -v timeout 再用也不免报（守卫管不管用看不出），一时改不了就进名单带理由。
-# 这是常见写法的登记表，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。明知不拦的：GNU 长选项的缩写（date --dat）、
+# 这是按行认常见写法的启发式，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。print 里的文字、行尾注释里写“timeout 5 ssh …”也会报——
+# 这种带理由进名单，或者换个说法。明知不拦的：GNU 长选项的缩写（date --dat）、
 # 反引号里的命令、把命令字符串用管道交给 sh、python 里拼出来的脚本。另有两样也不拦（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
 # timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，脚本里出现过 compat:$PATH 就一条 timeout 都不报。
 RULES = [   # 编号、正则、为什么不行、正确写法
