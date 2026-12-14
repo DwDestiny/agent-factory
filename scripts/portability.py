@@ -20,6 +20,7 @@ P = r"(^|[\s;|&(!{'\"`])"   # 命令位置，比 B 多认引号后面：PLAIN �
 PROBE = re.compile(r"(command -v\s+)([\w.+-]+)")   # command -v xxx 是在探有没有这个命令，正是跨平台的写法，查的时候抹掉
 PYARG = re.compile(r"(^|[^A-Za-z_./=-])timeout\s+(is|in|not|and|or|if|else|for)\b")   # .py 里当变量名用的 timeout（timeout is None、timeout in (1, 2)）：参数写法（timeout=3、timeout,、timeout)）后面没有空格，规则本来就认不上
 # .py 只豁免上面这一种：嵌在字符串里、要到远程 shell 里跑的 timeout 命令（"timeout 5 ssh …"）照报，macOS 一样找不到。认不上的：写成列表的（["timeout", "5"]）。
+# 远程上没有 compat:$PATH 可加；先 command -v timeout 再用也不免报（守卫管不管用看不出），一时改不了就进名单带理由。
 # 这是常见写法的登记表，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。明知不拦的：GNU 长选项的缩写（date --dat）、
 # 反引号里的命令、把命令字符串用管道交给 sh、python 里拼出来的脚本。另有两样也不拦（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
 # timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，脚本里出现过 compat:$PATH 就一条 timeout 都不报。
@@ -198,7 +199,7 @@ def selftest(src):
         for at_hint in (at, at + 7):   # 行号写对了要过；写错了也要过——行号只是提示
             al.write_text(head + "\n" + (one % at_hint) + "\n", encoding="utf-8")
             bad = check(d, only, quiet=True, allow=al)
-            if bad: print("名单里写了这一条，还红（行号写错了也该过，行号只是提示）：%s" % bad[0]); return 1
+            if bad: print("名单里写了这一条（行号%s），还红：%s" % ("写对了" if at_hint == at else "写错了，行号只是提示，不该红", bad[0])); return 1
         cp.write_text(text + hit + hit, encoding="utf-8")
         al.write_text(head + "\n" + (one % at) + "\n", encoding="utf-8"); bad = check(d, only, quiet=True, allow=al); want = "%s:%d [%s]" % ("scripts/" + cp.name, at + 1, RULES[0][0])
         if not (len(bad) == 1 and bad[0].startswith(want)):
