@@ -98,10 +98,11 @@ def parse_brief(path):
     out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text}
     seen = {}
     malformed = {}
+    key_re = "|".join(HEADER_KEYS)
     for no, line in enumerate(text.splitlines(), 1):
         if no > 80:
             break
-        m = re.match(r"^(角色|引擎|资源|需要|依赖|优先)：\s*(\S.*)?$", line)
+        m = re.match(r"^({})：\s*(\S.*)?$".format(key_re), line)
         if m:
             key, val = m.group(1), (m.group(2) or "").strip()
             if key in seen:
@@ -111,7 +112,7 @@ def parse_brief(path):
             else:
                 seen[key] = (no, val)
             continue
-        if re.match(r"^(角色|引擎|资源|需要|依赖|优先)\s*[:：]", line):
+        if re.match(r"^(?:{})\s*[:：]".format(key_re), line):
             malformed[no] = "头部行要写全角冒号、冒号前不留空"
     for no, why in malformed.items():
         line = text.splitlines()[no - 1].strip()
@@ -514,17 +515,7 @@ def child_or_process_alive(info, children):
     start = info.get("proc_start", "")
     if start:
         return placing.process_alive(pid, start)
-    try:
-        os.kill(pid, 0)
-    except (OSError, ValueError):
-        return False
-    try:
-        with open("/proc/{}/stat".format(pid)) as f:
-            if f.read().rsplit(")", 1)[1].split()[0] == "Z":
-                return False
-    except (OSError, IndexError):
-        pass
-    return True
+    return False   # 没记下启动时间的旧条目无法防进程号复用，按不在跑收掉
 
 
 def log_since(root, job, offset):
@@ -680,6 +671,7 @@ def dispatch(root, st):
     """对依赖已满足的，按优先、先来后到逐件试放；放得下就起。返回 (派了几件, 留队原因)。"""
     queue = scan_queue(root)
     ready = {r["job"] for r in prune_ready(root)}
+    landed = landed_jobs(root)
     leases = active_project_leases(root)
     inflight = set(st.get("inflight", {})) | {x.get("job") for x in leases}
     rows = sorted(queue.values(), key=lambda x: (-x["prio"], x["mtime"], x["name"]))

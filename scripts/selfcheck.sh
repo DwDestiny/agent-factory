@@ -38,7 +38,37 @@ miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CH
 # macOS 自带的 bash 3.2 会把紧跟在变量后面的中文当成变量名：$名（ 要写成 ${名}（
 hit="$(cd "$H/scripts" && LC_ALL=C grep -nE '\$[A-Za-z_][A-Za-z0-9_]*[^[:print:][:space:]]' fac *.sh release engines/* box/* 2>/dev/null | grep -v -e '^[^:]*:[0-9]*:[[:space:]]*#' -e '\.md:' -e "LC_ALL=C grep" | cut -c1-60)"; [ -z "$hit" ]; ok "变量后面紧跟中文的都加了花括号 $hit" $?
 grep -q '"darwin"' "$H/package.json" && grep -q darwin "$H/scripts/install.mjs"; ok "安装配置和说明里支持的系统一致" $?
-hit="$(cd "$H" && grep -nE '\b(mapfile|readarray)\b|declare[[:space:]]+-[A-Za-z]*A|local[[:space:]]+-[A-Za-z]*A' fac scripts/fac scripts/update.sh scripts/release scripts/engines/* scripts/box/* 2>/dev/null)"; [ -z "$hit" ]; ok "脚本不用 bash4 才有的写法 $hit" $?
+hit="$(python3 - "$H" <<'PYX'
+import os,re,sys
+root=sys.argv[1]
+files=[os.path.join(root,"fac"),os.path.join(root,"scripts","fac"),os.path.join(root,"scripts","release")]
+sroot=os.path.join(root,"scripts")
+for dp,ds,fs in os.walk(sroot):
+    for fn in fs:
+        p=os.path.join(dp,fn)
+        rel=os.path.relpath(p,root)
+        if fn.endswith(".sh") or os.path.dirname(rel).endswith(("engines","box")):
+            files.append(p)
+maptoken="map"+"file"; readtoken="read"+"array"; tactoken="ta"+"c"
+bash4=re.compile(r"\b(?:{}|{})\b|\b(?:declare|local)\s+-[A-Za-z]*A".format(maptoken,readtoken))
+tacpat=re.compile(r"\b{}\b".format(tactoken))
+sedbad=re.compile(r"\bsed\b[^|;#]*\s-i(?:\s|$)|\bsed\b[^|;#]*--in-place")
+out=[]
+seen=set()
+for p in files:
+    if p in seen or not os.path.isfile(p):
+        continue
+    seen.add(p)
+    try:
+        lines=open(p,encoding="utf-8",errors="replace").read().splitlines()
+    except OSError:
+        continue
+    for i,line in enumerate(lines,1):
+        if bash4.search(line) or tacpat.search(line) or sedbad.search(line):
+            out.append("{}:{}:{}".format(os.path.relpath(p,root),i,line[:80]))
+print("\n".join(out))
+PYX
+)"; [ -z "$hit" ]; ok "脚本不用 bash4 才有或 macOS 没有的写法 $hit" $?
 python3 - "$H/scripts/selfcheck.sh" <<'PY'
 import sys
 needle = 'p' + 'kill'
@@ -1139,6 +1169,18 @@ grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '依赖写错' "$T/
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·依赖名写错马上叫醒指明原因" $?
 rm -rf .factory/queue .factory/pump
 
+# 32b. 依赖已经 fac land 合并：就算 ready.tsv 的旧行划掉了，也算依赖满足，不再等
+mkdir -p _tmp/factory/depA
+printf 'x	v	factory-depA	0	0	0
+' > _tmp/factory/landed.tsv
+qjob depB 作者 zcode 0.5 "依赖：depA"
+start_pump
+waitfor 'grep -q "派：depB" "$T/pump.out" 2>/dev/null'; a=$?
+sleep 1; stop_pump
+fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null); [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
+[ $a = 0 ] && ! grep -q '等依赖 depA' "$T/pump.out"; ok "泵·已合并的依赖算已满足" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; rm -f _tmp/factory/landed.tsv
+
 # 33. 闸门拦下（没写退出码）：不是环境失败，叫醒带闸门原话，任务书回队
 rm -f .factory/goal.md _tmp/factory/tally.jsonl
 qjob pgate 作者 zcode 0.5 ""
@@ -1308,7 +1350,8 @@ import pump
 p=subprocess.Popen(["true"]); time.sleep(0.2)
 zombie=pump.child_or_process_alive({"pid":p.pid},{p.pid:p})
 reused=pump.child_or_process_alive({"pid":os.getpid(),"proc_start":"不是这个启动时间"},{})
-sys.exit(0 if not zombie and not reused else 1)
+nostart=pump.child_or_process_alive({"pid":os.getpid()},{})
+sys.exit(0 if not zombie and not reused and not nostart else 1)
 PYZ
 ok "泵·自己起的子进程用 waitpid 判活" $?
 
