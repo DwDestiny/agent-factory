@@ -82,11 +82,12 @@ def scan(root, only=None):
     return out
 
 
-def check(root, only=None, quiet=False):
-    """返回没过的说明（空就是过），没过时逐条打出来。"""
+def check(root, only=None, quiet=False, allow=None):
+    """返回没过的说明（空就是过），没过时逐条打出来。allow 换一份名单用（负向核对用），不传就是 scripts/portability.allow。"""
     bad, hits, moved = [], scan(root, only), []
     keep = set()   # 允许名单放行的命中下标
-    for n, raw in enumerate((HERE / ALLOW).read_text(encoding="utf-8").split("\n"), 1):
+    txt = (Path(allow) if allow else HERE / ALLOW).read_text(encoding="utf-8"); ent = txt.split("\n")
+    for n, raw in enumerate(ent, 1):
         if not raw.strip() or raw.startswith("#"): continue
         m = ENT.match(raw)
         if not m: bad.append("%s:%d 写法不对（文件:行:规则:指纹 理由）：%s" % (ALLOW, n, raw)); continue
@@ -94,15 +95,15 @@ def check(root, only=None, quiet=False):
         if only and path not in only: continue
         live = [k for k, h in enumerate(hits) if h[0] == path and h[2] == rid and fingerprint(h[3]) == fp]
         if not live: bad.append("名单里的这一行已经不命中了，删掉：%s" % raw); continue
-        keep.update(live)
-        at = min([hits[k][1] for k in live], key=lambda x: abs(x - line))   # 同样内容的行不止一行时取离得近的
-        if at != line: moved.append("%s:%d→%d" % (path, line, at))
+        k = min(live, key=lambda x: abs(hits[x][1] - line))   # 一条只放行一处：同样内容的行有几行时取行号离得近的那个，其余的照红（照抄名单内的一行绕不过去）
+        keep.add(k)
+        if hits[k][1] != line: moved.append("%s:%d→%d" % (path, line, hits[k][1]))
     for k, (rel, i, rid, l) in enumerate(hits):
         if k in keep: continue
         why, fix = RULE[rid][2:]
         bad.append("%s:%d [%s] %s；改成：%s\n    改不了的，带理由写进 %s：%s:%d:%s:%s 理由" % (rel, i, rid, why, fix, ALLOW, rel, i, rid, fingerprint(l)))
-    cap = re.search(r"^# 上限：(\d+)", (HERE / ALLOW).read_text(encoding="utf-8"), re.M)
-    n_ent = sum(1 for r in (HERE / ALLOW).read_text(encoding="utf-8").split("\n") if r.strip() and not r.startswith("#"))
+    cap = re.search(r"^# 上限：(\d+)", txt, re.M)
+    n_ent = sum(1 for r in ent if r.strip() and not r.startswith("#"))
     if not only:
         if not cap: bad.append("%s 缺“# 上限：N”这一行（只许减靠它硬拦）" % ALLOW)
         elif n_ent > int(cap.group(1)): bad.append("%s 有 %d 条，超过上限 %s：名单只许减，新坑先改代码" % (ALLOW, n_ent, cap.group(1)))
@@ -113,16 +114,24 @@ def check(root, only=None, quiet=False):
 
 
 def selftest(src):
-    """负向核对：往一份脚本的副本里插一条 mapfile，应当红，报错里要写是哪条规则、怎么改；不插应当绿。过得了再核 .md 的那一段。"""
+    """负向核对：往一份脚本的副本里插一条 mapfile，应当红，报错里要写是哪条规则、怎么改；不插应当绿。
+    过得了再核两样：名单一条只放行一处（名单内的那一行照抄一份，副本要红）；.md 第二段代码块。"""
     d = Path(tempfile.mkdtemp(prefix="portability-")); (d / "scripts").mkdir(); cp = d / "scripts" / Path(src).name
     try:
         shutil.copy(src, cp); only = {"scripts/" + cp.name}
         base = check(d, only, quiet=True)
         if base: print("不插就红，负向核对做不了：%s" % base[0]); return 1
-        text = cp.read_text(encoding="utf-8"); cp.write_text(text + MF + " -t 行 < 文件\n", encoding="utf-8")
+        text = cp.read_text(encoding="utf-8"); hit = MF + " -t 行 < 文件\n"; cp.write_text(text + hit, encoding="utf-8")
         bad = check(d, only, quiet=True); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 1, RULES[0][0])
         if not (len(bad) == 1 and bad[0].startswith(want) and RULES[0][3] in bad[0]):
             print("插了 %s 没红，或者报错里没写正确写法：%s" % (MF, bad)); return 1
+        al = d / "a.allow"; al.write_text((HERE / ALLOW).read_text(encoding="utf-8").rstrip("\n") + "\nscripts/%s:%d:%s:%s 负向核对用\n" % (cp.name, text.count("\n") + 1, RULES[0][0], fingerprint(hit)), encoding="utf-8")   # 真名单加上这一行
+        bad = check(d, only, quiet=True, allow=al)
+        if bad: print("名单里写了这一条，还红：%s" % bad[0]); return 1
+        cp.write_text(text + hit + hit, encoding="utf-8")
+        bad = check(d, only, quiet=True, allow=al); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 2, RULES[0][0])
+        if not (len(bad) == 1 and bad[0].startswith(want)):
+            print("名单里的一行放行了好几处（照抄名单内的那一行就绕过去了），一条只许放行一处：%s" % bad); return 1
         return mdtest(d)
     finally: shutil.rmtree(d, ignore_errors=True)
 
