@@ -964,12 +964,14 @@ cat > "$EN/zcode" <<'E'
 out="$3"; job=$(basename "$(dirname "$out")")
 rc=0; say=""
 case "$job" in
+  *prace-审查) sleep 6 ;;
   *slow*) sleep 10 ;;
   *medium*) sleep 1 ;;
   *) sleep 0.2 ;;
 esac
 case "$job" in
   *bad*) rc=3 ;;
+  *prace-验收) if [ -d "$out/old" ]; then say="结论：YES"; else say="结论：NO"; fi ;;
   *no1*) say="结论：NO" ;;
   *-审查|*-验收) say="结论：YES" ;;
 esac
@@ -1260,6 +1262,24 @@ sleep 3; stop_pump
 python3 -c 'import json; sys=__import__("sys"); d=json.load(open(".factory/pump/state.json")); sys.exit(0 if not d.get("rounds",{}) and not d.get("verdicts",{}) else 1)'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·上一轮旧结论不算这一轮" $?
 rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
+
+# 38b. 返工途中上一轮审查才结束：旧 YES/NO 都不算新一轮；同名同文的审查任务书不被去掉，审查要重派第二次
+mkdir -p .factory/queue/prace
+printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prace/brief.md
+printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/prace/accept.md
+printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/prace/review.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+cp "$T/pump.out" "$T/prace1.out"
+grep -q '^叫醒：验收 NO' "$T/prace1.out"; b=$?
+qjob prace 作者 zcode 0.5 ""
+start_pump
+c=1; for i in $(seq 1 120); do grep -q "	prace" .factory/queue/ready.tsv 2>/dev/null && { c=0; break; }; sleep 0.5; done
+stop_pump
+cnt=$(cat "$T/prace1.out" "$T/pump.out" 2>/dev/null | grep -c '^派：prace-审查'); cnt=${cnt:-0}
+grep -q '上一轮审查结果' "$T/pump.out"; d=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 2 ] && [ $d = 0 ]; ok "泵·返工途中旧评审结果不算，审查重派第二次" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prace
 
 # 39. 待合并表：重复的划掉，fac land 合过的划掉，不再拿旧行叫醒
 mkdir -p .factory/queue _tmp/factory; rts=$(date +%s); printf '%s\tj1\n%s\tj1\n%s\tj2\n%s\tj3\n' "$rts" "$rts" "$rts" "$rts" > .factory/queue/ready.tsv

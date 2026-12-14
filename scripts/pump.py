@@ -52,7 +52,7 @@ def load_state(root):
             st = json.load(f)
     except (OSError, ValueError):
         st = {}
-    for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {})):
+    for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {}), ("author_done", {}), ("done_briefs", {})):
         st.setdefault(key, default)
     return st
 
@@ -629,9 +629,14 @@ def finalize_finished(root, st, children):
                 save_and_wake(root, st, "环境失败第 2 次", "{} 连派两次都起不来/超时/连不上，任务书已放回队列。看 {} 最后错误；修好机器或换家工人再起泵".format(job, outcome.get("out", "out 目录")))
             continue
         st.setdefault("env_retries", {}).pop(job, None)   # 正常做完，重派名额清零
+        if role in JUDGE_ROLES and stale_judge_result(st, thing, info):
+            print("收：{} 是上一轮{}结果，没算进这一轮".format(job, role), flush=True)
+            continue
         dedupe_successful_requeue(root, st, job, info)
         if role == "作者":
             # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮
+            st.setdefault("author_done", {})[thing] = time.time()
+            st.setdefault("done_briefs", {})[thing] = info.get("brief_hash", "")
             st.setdefault("verdicts", {}).pop(thing, None)
             remove_ready(root, thing)
             enqueued = []
