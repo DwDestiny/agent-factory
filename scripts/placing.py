@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places as places_mod  # noqa: E402
 
 CFG = places_mod.CFG
+HERE = os.path.dirname(os.path.abspath(__file__))
 QUEUE_POLL = 30
 QUEUE_MAX = 3600
 STARTING_MEM_S = 120
@@ -268,7 +269,7 @@ def brief_needs(brief):
         n = re.search(r"mem=([0-9.]+)", m.group(1))
         cpu = float(c.group(1)) if c else None
         mem = float(n.group(1)) if n else None
-    m = re.search(r"需要：([^。\n]*)", text)
+    m = re.search(r"^需要：([^。\n]*)", text, re.M)
     if m:
         tools = [x for x in re.split(r"[,\s]+", m.group(1).strip()) if x]
     return cpu, mem, tools
@@ -661,8 +662,8 @@ def reap_leases(place_rows, probed):
 
 
 def driver_flags():
-    return {"remote_driver": os.path.isfile(os.path.join(CFG, "ext", "remote.sh")),
-            "cloud_driver": os.path.isfile(os.path.join(CFG, "ext", "cloud.sh"))}
+    return {"remote_driver": os.path.isfile(os.path.join(CFG, "ext", "remote.sh")) or os.path.isfile(os.path.join(HERE, "drivers", "remote.sh")),
+            "cloud_driver": os.path.isfile(os.path.join(CFG, "ext", "cloud.sh")) or os.path.isfile(os.path.join(HERE, "drivers", "cloud.sh"))}
 
 
 def base_context(root, engine, engine_present):

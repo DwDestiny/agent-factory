@@ -51,7 +51,7 @@ die() { echo "$*" >&2; exit 2; }
 block() { mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" >> "$FD/blocked.tsv"; shift 2; die "$*"; }
 # 用户正被影响的急修：FAC_URGENT=理由。只免不伤质量的几道，验收不免
 urgent() { [ -n "${FAC_URGENT:-}" ] && skiplog "$1" "$2" "急：$FAC_URGENT"; }
-wtpath() { case "$1" in /*) echo "$1";; *) echo "$ROOT/_tmp/$1";; esac; }
+wtpath() { case "$1" in /*) echo "$1";; _tmp/*) echo "$ROOT/$1";; *) echo "$ROOT/_tmp/$1";; esac; }
 # 分支名当记录的键；游离 HEAD 用第二个参数兜底
 brkey() { local b; b="$(git -C "$1" symbolic-ref -q --short HEAD)" || b="${2:-detached}"; echo "${b//\//-}"; }
 # 改动指纹：变基不变，改动内容变了才变。验收回执绑它，不绑提交号。默认算 <工作树> 上的分支；给了范围就算这段
@@ -292,9 +292,14 @@ cap)
   echo "全机在跑的工人：$(running_cnt)"
   echo "派一件新活前用 fac plan <活名> <引擎> <角色> 看放哪" ;;
 cloud)
-  # 云端工人是可选的：把脚本放在 ~/.config/factory/ext/cloud.sh（子命令 status、run、wait、free），这里读进来执行
+  # 本机 ext/cloud.sh 优先；否则用仓库 drivers/cloud.sh（同一组 status/run/wait/free 子命令）。
   [ "${1:-}" = run ] && { goal_gate 作者 "${2:-}"; design_gate 作者 "${2:-}"; }
-  [ -f "$CFG/ext/cloud.sh" ] || die "没配云端工人（$CFG/ext/cloud.sh）"; . "$CFG/ext/cloud.sh" ;;
+  if [ -f "$CFG/ext/cloud.sh" ]; then . "$CFG/ext/cloud.sh"
+  else
+    cj="${2:-}"; cout="$FD/$cj/out-cloud"; mkdir -p "$cout"
+    FAC_JOB="$cj" FAC_WORKTREE="$ROOT" FAC_BRIEF="$FD/$cj/brief.md" FAC_OUT="$cout" FAC_TMO="${FAC_TMO:-14400}" FAC_BASE="$BASE" FAC_PROJECT_ROOT="$ROOT" FAC_ROLE=作者 FAC_SKILL_ROOT="$SKD"       exec bash "$HERE/drivers/cloud.sh" "$@"
+  fi ;;
+
 resources)
   # 开局资源探测：只查有没有、够不够，不打印凭据和账号。场所盘点（登记、探测、规则、授权）的接法细节：scripts/places/README.md
   case "${1:-}" in --now|--fresh) exec python3 "$HERE/places.py" "$@";; --grant) shift; exec python3 "$HERE/places.py" --grant "$@";; esac
@@ -308,7 +313,7 @@ resources)
   ok 宿主机收走 "$(steal_pct)% 的 CPU（突发型云机器额度用完会过五成，这时本机放不了重活）"
   echo "== 工人"
   for g in $(engines); do ok "$g" "$(engine "$g" || echo '没有启动脚本')"; done
-  [ -f "$CFG/ext/cloud.sh" ] && ok 云端 "$("$0" cloud status 2>/dev/null | tr '\n' '；')"
+  { [ -f "$CFG/ext/cloud.sh" ] || [ -f "$CFG/cloud-slots" ]; } && ok 云端 "$("$0" cloud status 2>/dev/null | tr '\n' '；')"
   echo "== 代码平台和 CI"
   ok gh "$(gh auth status >/dev/null 2>&1 && echo 已登录 || echo 未登录)"
   url=$(git -C "$ROOT" remote get-url origin 2>/dev/null); ok 远端 "${url:-无}"
@@ -370,7 +375,7 @@ go)
   exec "$0" run "$@" ;;
 run)
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
-  case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
+  case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
@@ -423,33 +428,62 @@ PY
   cost_lines() { [ -f "$FD/cost.jsonl" ] && grep -c '^' "$FD/cost.jsonl" || echo 0; }
   append_cost() { printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; }
   fac_stage=""; FAC_STAGE=""
+  # 仓库驱动走七个动作；~/.config/factory/ext/ 同名文件优先，给本机还没搬完的临时接法留口。
+  export FAC_PLACE_CONN="$place_conn" FAC_PLACE="$place_name" FAC_HOST="$place_conn" FAC_JOB="$job" FAC_ENGINE="$eng" FAC_ROLE="$role"
+  export FAC_WORKTREE="$wt" FAC_BRIEF="$full" FAC_OUT="$out" FAC_TMO="$tmo" FAC_BASE="$BASE" FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)"
+  export FAC_ENGINE_SCRIPT="$ep" FAC_NOTE_DIR="$nd" FAC_SKILL_ROOT="$SKD"
+  run_driver_actions() {
+    drv_rc=1; drv_stage=""; drv="$1"
+    for st in push prepare start; do
+      bash "$drv" "$st" > "$out/driver-$st.log" 2>&1; drv_rc=$?
+      if [ $drv_rc -ne 0 ]; then drv_stage="$st"; cat "$out/driver-$st.log" >&2; return; fi
+    done
+    start_wait=$(date +%s); deadline=$((start_wait + tmo + 300)); lost_since=0
+    while :; do
+      bash "$drv" poll > "$out/driver-poll.log" 2>"$out/driver-poll.err"; prc=$?; line=$(tail -1 "$out/driver-poll.log" 2>/dev/null)
+      now=$(date +%s)
+      if [ $prc -ne 0 ]; then
+        [ "$lost_since" = 0 ] && lost_since=$now
+        if [ $((now-lost_since)) -ge 600 ]; then drv_rc=76; bash "$drv" pull >>"$out/driver-pull.log" 2>&1 || :; return; fi
+      else
+        lost_since=0
+        case "$line" in
+        done\ rc=*)
+          drv_rc="${line#done rc=}"; bash "$drv" pull > "$out/driver-pull.log" 2>&1 || :; bash "$drv" destroy >> "$out/driver-pull.log" 2>&1 || :; return ;;
+        missing)
+          drv_rc=76; bash "$drv" pull > "$out/driver-pull.log" 2>&1 || :; return ;;
+        esac
+      fi
+      if [ "$now" -ge "$deadline" ]; then drv_rc=124; bash "$drv" pull > "$out/driver-pull.log" 2>&1 || :; return; fi
+      sleep "${FAC_DRIVER_POLL:-5}"
+    done
+  }
   case "$place_type" in
   host|shared|devin-box)
-    # 远程打工机沿用现有 remote.sh 内部；选哪里、登记、释放已经由 place() 和占用账管。主体补写 rc/cost，兼容只给退出码的旧驱动。
-    [ -f "$CFG/ext/remote.sh" ] || die "没配远程打工机（$CFG/ext/remote.sh）"
-    export FAC_HOST="$place_conn" FAC_PLACE="$place_name"
     c0="$(cost_lines)"; rm -f "$out/rc"
-    rc=1; . "$CFG/ext/remote.sh"
+    if [ -f "$CFG/ext/remote.sh" ]; then
+      # 旧本机接法：整段同步跑完；主体仍补写 rc/cost。
+      rc=1; . "$CFG/ext/remote.sh"
+    else
+      run_driver_actions "$HERE/drivers/remote.sh"; rc="$drv_rc"; fac_stage="$drv_stage"
+    fi
     [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
     [ "$(cost_lines)" != "$c0" ] || append_cost
     ;;
   devin-agent)
-    # 云端位沿用现有 cloud.sh 内部：run 发出、wait 等回。对主管来说 fac run 仍阻塞到结果，退出码和记账由主体收口。
-    [ -f "$CFG/ext/cloud.sh" ] || die "没配云端工人（$CFG/ext/cloud.sh）"
-    br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"
-    git -C "$wt" push -q -f origin "HEAD:$br" || { rc=2; echo "云端派工前推送失败" >> "$out/placement.txt"; }
-    if [ "$rc" != 2 ]; then
+    br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; export FAC_CLOUD_SLOT="$place_conn" FAC_CLOUD_BASE="$br"
+    c0="$(cost_lines)"; rm -f "$out/rc"
+    if [ -f "$CFG/ext/cloud.sh" ]; then
+      # 旧本机接法：run 发出、wait 等回；主体仍补写 rc/cost。
       cloud_ext() { ( set -- "$@"; . "$CFG/ext/cloud.sh" ); }
-      c0="$(cost_lines)"; rm -f "$out/rc"
-      FAC_CLOUD_SLOT="$place_conn" FAC_CLOUD_BASE="$br" FAC_JOB="$job" FAC_OUT="$out" FAC_BRIEF="$full" FAC_TMO="$tmo" cloud_ext run "$job"
+      cloud_ext run "$job"
       rc=$?
-      if [ "$rc" = 0 ]; then
-        FAC_CLOUD_SLOT="$place_conn" FAC_CLOUD_BASE="$br" FAC_JOB="$job" FAC_OUT="$out" FAC_BRIEF="$full" FAC_TMO="$tmo" cloud_ext wait "$job"
-        rc=$?
-      fi
-      [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
-      [ "$(cost_lines)" != "$c0" ] || append_cost
+      if [ "$rc" = 0 ]; then cloud_ext wait "$job"; rc=$?; fi
+    else
+      run_driver_actions "$HERE/drivers/cloud.sh"; rc="$drv_rc"; fac_stage="$drv_stage"
     fi
+    [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
+    [ "$(cost_lines)" != "$c0" ] || append_cost
     ;;
   local)
   # 本机也是同一套场所：place() 已登记，下面只启动。systemd 有就进资源组，没有就照跑。
@@ -498,17 +532,25 @@ PY
   # 按字节取末尾可能截断首个中文字，让读取报告的客户端解码失败。
   report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")'; }
   echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; report_tail 3000 "$out/stdout.txt" 2>/dev/null
+  grep -h '不能快进' "$out/driver-pull.log" 2>/dev/null | head -2
+  grep -h '没配提交署名' "$out/driver-start.log" 2>/dev/null | head -1
   [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
     last=$( { cut -d' ' -f2 "$out/steps"; [ -e "$out/notes.md" ] && mtime "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
     echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(fmt_epoch "$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
     echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，$([ "$role" = 作者 ] && echo "写清做到哪（提交和改动都还在工作树里）" || { [ -s "$out/notes.md" ] && echo "把下面记下的写进任务书" || echo "这次一条也没记下"; })。"
-  else echo; echo "-- 失败原因（stderr 末尾）"; [ -s "$out/stderr.txt" ] && report_tail 800 "$out/stderr.txt" || echo "工人没留下错误信息"; fi
+  else echo; echo "-- 失败原因（stderr 末尾）"
+    if [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
+    elif [ -s "$out/driver-remote.log" ]; then echo "（远程 driver.log 末尾）"; report_tail 800 "$out/driver-remote.log"
+    elif [ -s "$out/driver-pull.log" ]; then report_tail 400 "$out/driver-pull.log"
+    else echo "工人没留下错误信息"; fi
+    if [ "$rc" = 127 ] && grep -q 'No such file' "$out/driver-remote.log" 2>/dev/null; then
+      echo "提示：缺的文件多半是启动脚本引用的主控机文件——把它所在目录写进 <启动脚本所在目录>/$eng.kit（每行一个），重派"; fi; fi
   if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; report_tail 3000 "$out/notes.md"; fi
   exit $rc ;;
 ci)
-  wt="${1:?工作树}"; case "$wt" in /*) ;; *) wt="$ROOT/_tmp/$wt";; esac
+  wt="${1:?工作树}"; case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; sha="$(git -C "$wt" rev-parse HEAD)"
   git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
   row="$(cirow "$wt" "$br" "$sha")"
