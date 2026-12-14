@@ -135,11 +135,11 @@ def comment_at(l):
 
 
 HEREDOC = re.compile(r"<<(-?)\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)")   # here-doc 的开头：<<TAG、<<-TAG、<<'TAG'（标签本身在引号里也一样认）
-SHIM = re.compile(r'(^|;\s*)command -v timeout\s*>\s*/dev/null\s+2>&1\s*\|\|\s*export PATH="[^"]*/compat:\$PATH"')   # 认的只有这一种固定写法
+SHIM = re.compile(r'(^|;\s*)command -v timeout\s*>\s*/dev/null\s+2>&1\s*\|\|\s*(export\s+)?PATH="[^"]*/compat:\$PATH"')   # 认的只有这一种固定写法（export 写在前面、或者后面另起一句 export PATH 都行）
 
 def shimmed(text, path=None):
     """这份 shell 脚本有没有在代码里用固定写法把 scripts/compat 放进 PATH（timeout 有兜底）：
-    command -v timeout >/dev/null 2>&1 || export PATH="…/compat:$PATH"，写在代码行开头（前面只许有别的语句加分号）。
+    command -v timeout >/dev/null 2>&1 || [export ]PATH="…/compat:$PATH"，写在代码行开头（前面只许有别的语句加分号）。
     只认 shell 脚本（.sh，或没后缀、首行是 sh/bash）；python、js、markdown 这些一律不认——它们的注释、字符串规矩各不相同，按字串认总有漏网的。
     注释里写的不算：整行 # 起头的是注释，行尾 # 起的也是。"""
     if path is not None:
