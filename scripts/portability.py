@@ -49,7 +49,7 @@ def lines_of(p):
     for i, l in enumerate(text.split("\n"), 1):
         if p.suffix == ".md":
             m = re.match(r"^```(\S*)", l)
-            if m: lang = m.group(1) if lang is None else ""; continue
+            if m: lang = m.group(1) if lang is None else None; continue   # 开了记下是哪种，关了回到 None：不然下一段的开头被当成关闭，第二段起整段不扫
             if lang not in FENCE: continue
         if not l.lstrip().startswith("#"): yield i, l
 
@@ -113,7 +113,7 @@ def check(root, only=None, quiet=False):
 
 
 def selftest(src):
-    """负向核对：往一份脚本的副本里插一条 mapfile，应当红，报错里要写是哪条规则、怎么改；不插应当绿。"""
+    """负向核对：往一份脚本的副本里插一条 mapfile，应当红，报错里要写是哪条规则、怎么改；不插应当绿。过得了再核 .md 的那一段。"""
     d = Path(tempfile.mkdtemp(prefix="portability-")); (d / "scripts").mkdir(); cp = d / "scripts" / Path(src).name
     try:
         shutil.copy(src, cp); only = {"scripts/" + cp.name}
@@ -121,9 +121,19 @@ def selftest(src):
         if base: print("不插就红，负向核对做不了：%s" % base[0]); return 1
         text = cp.read_text(encoding="utf-8"); cp.write_text(text + MF + " -t 行 < 文件\n", encoding="utf-8")
         bad = check(d, only, quiet=True); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 1, RULES[0][0])
-        if len(bad) == 1 and bad[0].startswith(want) and RULES[0][3] in bad[0]: return 0
-        print("插了 %s 没红，或者报错里没写正确写法：%s" % (MF, bad)); return 1
+        if not (len(bad) == 1 and bad[0].startswith(want) and RULES[0][3] in bad[0]):
+            print("插了 %s 没红，或者报错里没写正确写法：%s" % (MF, bad)); return 1
+        return mdtest(d)
     finally: shutil.rmtree(d, ignore_errors=True)
+
+
+def mdtest(d):
+    """负向核对（.md）：代码块关上以后下一段还进得去——第二段 bash 代码块里的要红；不是 shell 的代码块里的不红。"""
+    hit = MF + " -t 行 < 文件"; ls = ["# t", "```bash", "echo 第一段", "```", "说明", "```text", hit, "```", "```bash", "echo 第二段", hit, "```"]
+    (d / "t.md").write_text("\n".join(ls) + "\n", encoding="utf-8")
+    bad = check(d, {"t.md"}, quiet=True); at = ls.index(hit, ls.index(hit) + 1) + 1   # 第二处（第二段 bash 里）的行号
+    if len(bad) == 1 and bad[0].startswith("t.md:%d [%s]" % (at, RULES[0][0])): return 0
+    print(".md 第二段 bash 代码块里的 %s 没红，或者把不是 shell 的代码块里的报了：%s" % (MF, bad)); return 1
 
 
 def main(argv):
