@@ -107,7 +107,9 @@ echo "== 闸门"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
-unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_SELF_LOCAL FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
+export FAC_PROBE_TIMEOUT=30 FAC_PROBE_COOLDOWN=90   # 探测超时留到慢机器也站得住；冷却不真等，过期的用例直接拨缓存时间戳
+export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"   # 本机容量全程钉死；只有 1b 那条真探测脚本用例读真机
+unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
 mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
 git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
 # 替身：资源组直接执行；工人按 $FAKE_RC 退出并写报告；gh 的主线结论由 $FAKE_MAIN 给
@@ -116,9 +118,44 @@ cat > "$T/bin/systemd-run" <<'E'
 while [ "$1" != -- ]; do shift; done; shift; exec "$@"
 E
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"
-# 调度会探本机网络；自检全程不联网，先放一进去就失败的 curl。场所盘点段落用 PB/curl 覆盖它
+# 调度会探本机网络、体检会试打包；自检全程不联网，先放一进去就失败的 curl、ssh 和只认本地 dry-run 的 npm。场所盘点段落用 PB/curl、PB/ssh 覆盖前两个
 printf '#!/bin/sh\nprintf 000; exit 7\n' > "$T/bin/curl"
 # 打开的 issue 由 $FAKE_ISSUES 给（一行一个编号）；$FAKE_GH_DOWN 时 gh 报错，像没登录、连不上
+printf '#!/bin/sh\necho "自检不许真 ssh" >&2; exit 99\n' > "$T/bin/ssh"
+cat > "$T/bin/npm" <<'E'
+#!/usr/bin/env python3
+# 自检替身 npm：不联网。只实现 repo-check 用到的 pack --dry-run --json；别的子命令不许跑，免得误当真 npm。
+import fnmatch,json,os,sys
+if sys.argv[1:] == ["--version"]:
+    print("10.0.0-selfcheck"); sys.exit(0)
+args=sys.argv[1:]
+if len(args) < 3 or args[0] != "pack" or "--dry-run" not in args or "--json" not in args:
+    print("自检替身 npm 只认 pack --dry-run --json", file=sys.stderr); sys.exit(99)
+try:
+    pkg=json.load(open("package.json",encoding="utf-8"))
+except (OSError,ValueError):
+    sys.exit(1)
+def flat(x):
+    if isinstance(x,str): yield x
+    elif isinstance(x,list):
+        for y in x: yield from flat(y)
+pats=list(flat(pkg.get("files") or []))
+def always(p):
+    base=os.path.basename(p).upper()
+    return p == "package.json" or base.startswith(("README","LICENCE","LICENSE","COPYING"))
+def wanted(p):
+    if always(p) or not pats: return True
+    return any(fnmatch.fnmatch(p,pat) or p == pat.rstrip("/") or p.startswith(pat.rstrip("/") + "/") for pat in pats)
+out=[]
+for dp,ds,fs in os.walk("."):
+    ds[:]=[d for d in ds if d not in (".git","node_modules","__pycache__","_tmp")]
+    for f in fs:
+        p=os.path.normpath(os.path.join(dp,f)).replace(os.sep,"/")
+        p=p[2:] if p.startswith("./") else p
+        if p in (".npmrc",".gitignore") or f == ".DS_Store": continue
+        if wanted(p): out.append(p)
+print(json.dumps([{"name":pkg.get("name",""),"version":pkg.get("version",""),"files":[{"path":p} for p in sorted(set(out))]}]))
+E
 cat > "$T/bin/gh" <<'E'
 #!/usr/bin/env bash
 R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'   # 仓库设置的形状照 gh api 的真输出
@@ -131,6 +168,7 @@ sleep "${FAKE_SLEEP:-0}"; printf '报告 %s\n%s\n' $RANDOM "${FAKE_SAY:-}" > "$3
  echo "坏在这里" > "$3/stderr.txt"; echo "${FAKE_RC:-0}" > "$3/rc"; exit "${FAKE_RC:-0}"
 E
 cp "$EN/engb" "$EN/enga"; chmod +x "$T"/bin/* "$EN"/*; export FAC_ENGINES="enga engb"; export PATH="$T/bin:$PATH"
+shims0="$(command -v npm);$(command -v curl);$(command -v ssh)"
 git init -q --bare "$T/o.git"; git clone -q "$T/o.git" "$T/r" 2>/dev/null; cd "$T/r" || exit 2
 echo a > a; echo _tmp/ > .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 F="$H/fac"; bash "$F" init >/dev/null; mkdir -p .factory _tmp/factory/j1; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/j1/brief.md; date +%s > _tmp/factory/last-sweep
@@ -680,6 +718,7 @@ case "${POS:-linux}" in macos|Darwin) : ;; *)
   echo 'cpu  100 0 100 800 0 0 0 0 0 0' > "$R/proc/stat"
   echo "${PLOAD1:-0.50} 0.40 0.30 1/100 123" > "$R/proc/loadavg";;
 esac
+sed 's|/proc/stat|'"$R/proc/stat"'|g' "$R/script" > "$R/script.fixed" && mv "$R/script.fixed" "$R/script"
 awkp="$(command -v awk)"; cat > "$R/bin/awk" <<EOF
 #!/bin/sh
 case "\${2:-}" in
@@ -724,8 +763,14 @@ echo "/dev/x           100000000 1000000 $(( ${PDISK:-40} * 1048576 ))  1% /"
 F
 cat > "$R/bin/curl" <<'F'
 #!/bin/sh
-s="${CURL_SLEEP:-0}"
-[ "$s" = 0 ] || sleep "$s"
+if [ -n "${CURL_BARRIER:-}" ]; then
+  echo "rstart $$" >> "$CURL_LOG"
+  while [ ! -e "$CURL_BARRIER" ]; do sleep 0.05; done
+  echo "rend $$" >> "$CURL_LOG"
+else
+  s="${CURL_SLEEP:-0}"
+  [ "$s" = 0 ] || sleep "$s"
+fi
 case "${PNET:-ok}" in ok) printf 200; exit 0;; *) printf 000; exit 7;; esac
 F
 mk() { case "$2" in ok|yes) printf '#!/bin/sh\nexit 0\n' > "$R/bin/$1"; chmod +x "$R/bin/$1";; esac; }
@@ -761,11 +806,16 @@ echo "$tgt nf=$nf" >> "$SSH_LOG"
 he="$(dirname "$0")/hostenv/$tgt"; [ ! -f "$he" ] || { set -a; . "$he"; set +a; }
 [ -z "${SSH_ARGS_LOG:-}" ] || printf '%s\n' "$*" >> "$SSH_ARGS_LOG"   # 带了参数日志就记全参数（插件 connect 的 ssh 选项有没有用上，看这里）
 # 驱动自检只要一个持久假远程：base64 命令解开跑，git-upload-pack/receive-pack 这类原样跑；都落在 DRIVER_REMOTE_HOME。
+# 探测脚本（解出来带 FACPROBE1）仍交给 fake-remote：PCPU/PMEM*/PLOAD1 这些假环境生效，不读跑自检那台机器的真负载。
 # git 协议要走 stdin/stdout，不能像探测替身那样先偷吃 stdin。
+FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
 if [ -n "${DRIVER_REMOTE_HOME:-}" ]; then
   mkdir -p "$DRIVER_REMOTE_HOME"; export HOME="$DRIVER_REMOTE_HOME"; cd "$HOME" || exit 1
   case "$last" in
-  *base64*) b64=$(printf '%s\n' "$last" | sed -n 's/^(echo \([^ ]*\).*/\1/p'); printf '%s' "$b64" | base64 -d | bash;;
+  *base64*)
+    b64=$(printf '%s\n' "$last" | sed -n 's/^(echo \([^ ]*\).*/\1/p')
+    if printf '%s' "$b64" | base64 -d 2>/dev/null | grep -q 'FACPROBE1'; then exec "$FR" "$last"; fi
+    printf '%s' "$b64" | base64 -d | bash;;
   *) bash -c "$last";;
   esac
   exit $?
@@ -778,7 +828,6 @@ fail) exit 255;;
 esac
 [ -z "${SSH_DELAY:-0}" ] || [ "${SSH_DELAY:-0}" = 0 ] || sleep "$SSH_DELAY"
 echo "Welcome banner 几行"; echo "another motd"
-FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
 # SSH_CRUD：照包了一层 pty 的通道，输出带 NUL、\r\n，标记行里还夹一个孤立的 \r；看 places.py 洗不洗
 if [ -n "${SSH_CRUD:-}" ]; then printf '\000banner\r\n'; "$FR" "$last" | sed 's/FACPROBE1 os=/FACPROBE1Xos=/' | tr 'X' '\r'; exit $?; fi
 exec "$FR" "$last"
@@ -831,8 +880,14 @@ E
 cat > "$PB/curl" <<'E'
 #!/bin/sh
 echo curl >> "$CURL_LOG"
-s="${CURL_SLEEP:-0}"
-[ "$s" = 0 ] || sleep "$s"
+if [ -n "${CURL_BARRIER:-}" ]; then
+  echo "lstart $$" >> "$CURL_LOG"
+  while [ ! -e "$CURL_BARRIER" ]; do sleep 0.05; done
+  echo "lend $$" >> "$CURL_LOG"
+else
+  s="${CURL_SLEEP:-0}"
+  [ "$s" = 0 ] || sleep "$s"
+fi
 case "${PNET:-ok}" in ok) printf 200; exit 0;; *) printf 000; exit 7;; esac
 E
 cat > "$PB/claude" <<'E'
@@ -848,8 +903,9 @@ mkprobe() { printf '%s\n' "$1" > "$HOME/.config/factory/places"; rm -rf "$HOME/.
 mkprobe 'ph1 host fakeh1'
 PL --now > "$T/o" 2>&1; grep -q '^ph1' "$T/o" && grep -q 'cpu\|4/16G' "$T/o" && grep -A1 '^ph1' "$T/o" | grep -q '构建'; ok "欢迎语混进探测输出仍解析对" $?
 
-# 1b. 真探测脚本在本机跑一遍要解析得出（替身都自己吐标记行，测不到脚本本身；负向核对：脚本不打 FACPROBE1 就红）
-PATH="$PB:$PATH" python3 -c "import sys,subprocess; sys.path.insert(0,'$H/scripts'); import places; o=subprocess.run(['sh','-c',places.remote_cmd(places.PROBE_SH)],capture_output=True,text=True,timeout=30).stdout; sys.exit(0 if places.parse_probe(o) else 1)"; ok "真探测脚本本机跑一遍解析得出" $?
+# 1b. 全自检唯一读真机负载/资源的一条：真探测脚本本身要在本机跑一遍，解析得出、负载读得出；
+#      其余替身场所和本机调度都用上面钉的假值（负向核对：脚本不打 FACPROBE1 或 loadfree，这条红）
+PATH="$PB:$PATH" python3 -c "import sys,subprocess; sys.path.insert(0,'$H/scripts'); import places; o=subprocess.run(['sh','-c',places.remote_cmd(places.PROBE_SH)],capture_output=True,text=True,timeout=30).stdout; f=places.parse_probe(o); lf=(f or {}).get('loadfree',''); sys.exit(0 if lf.replace('.','',1).isdigit() else 1)"; ok "真探测脚本本机跑一遍解析得出、读得出负载" $?
 
 # 1c. 本机网络探测也走 curl，自检用假 curl 不联网（负向核对：走 urllib 真联网时 CURL_LOG 是空的，这条红）
 : > "$CURL_LOG"; PL --fresh --now >/dev/null 2>&1; grep -q curl "$CURL_LOG"; ok "本机网络探测走 curl，自检不联网" $?
@@ -863,11 +919,14 @@ FAKE_MODE=motd PL --now > "$T/o" 2>&1
 a=0; for h in pn1 pn2 pn3; do grep "^$h" "$T/o" | grep -q 构建 || a=1; done
 [ "$a" = 0 ] && [ "$(wc -l < "$SSH_LOG" | tr -d " ")" -ge 3 ] && ! grep -q 'nf=0' "$SSH_LOG"; ok "3 台登记全探到、每次 ssh 都带 -n" $?
 
-# 4. 连不上进冷却：5 分钟内不再探（负向核对：冷却判断改回去，第二次又发起 ssh，这条红）
+# 4. 连不上进冷却：冷却期内不再探，表里按实际冷却时长写；90 秒不真等，直接把缓存时间拨回 91 秒试过期
+#    （负向核对：冷却判断改回去，第二次又发起 ssh；环境变量不认，拨回 91 秒也还不重探，这条都红）
 rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
-FAKE_MODE=fail PL --now >/dev/null 2>&1; n1=$(wc -l < "$SSH_LOG")
-FAKE_MODE=motd PL --now > "$T/o" 2>&1; n2=$(wc -l < "$SSH_LOG")
-grep '^pn1' "$T/o" | grep -q 冷却 && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ]; ok "连不上进冷却，5 分钟内不再探" $?
+FAKE_MODE=fail PL --now >/dev/null 2>&1; n1=$(wc -l < "$SSH_LOG" | tr -d ' ')
+FAKE_MODE=motd PL --now > "$T/o" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' ')
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]-=91; json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/pn1"
+FAKE_MODE=motd PL --now >/dev/null 2>&1; n3=$(wc -l < "$SSH_LOG" | tr -d ' ')
+grep '^pn1' "$T/o" | grep -q '冷却中（90 秒内不再探）' && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ] && [ "$n3" -gt "$n2" ]; ok "连不上进冷却，冷却期内不再探，提示写实际冷却时长；过期靠拨缓存时间戳验" $?
 
 # 4b. 动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间（负向核对：整份冻 24 小时不会重探，动静态一起刷会把 4 核变成 99 核，都不对）
 mkprobe 'pcache host fh'
@@ -881,17 +940,97 @@ grep '^pcache' "$T/o" | grep -q '4/16G' && grep '^pcache' "$T/o" | grep -q '空�
 mkprobe 'pt1 host fh'; rm -rf "$HOME/.config/factory/probe"
 PNODE=no PNET=no PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q '构建:node'; grep '^pt1' "$T/o" | grep -q 'node'; ok "缺工具时不能接一列写出差什么" $?
 
-# 5b. 被墙机器不能误判连不上：假 ssh 握手睡 5 秒、三个网址各卡 3 秒（负向核对：网址串行探共 9 秒会顶破总超时，这条红）
+# 5b. 被墙机器不能误判连不上：三个网址并行起来才放行（看 rstart 事件，不看表）；探测超时 30 秒留足
+#     （负向核对：网址串行探时第一个 curl 卡在放行点，rstart 凑不够 3 条，这条红；rsh 不认 FAC_PROBE_TIMEOUT，前半也红）
+PATH="$PB:$PATH" python3 - "$H" <<'PYT'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import places
+seen=[]
+def fake_run(cmd, timeout, env=None):
+    seen.append(timeout)
+    return 0,"",""
+places.run_out=fake_run
+places.rsh("fake","true")
+sys.exit(0 if len(seen) == 1 and seen[0] == 30 else 1)
+PYT
+ptm=$?
 mkprobe 'pslow host fh'
-SSH_DELAY=5 CURL_SLEEP=3 PNET=no PNODE=no PJAVA=no PL --now > "$T/o" 2>&1
-grep '^pslow' "$T/o" | grep -q '出不了网' && ! grep '^pslow' "$T/o" | grep -q '连不上'; ok "被墙时超时留足：显示出不了网，不误判连不上" $?
+rm -f "$T/curl-release"; : > "$CURL_LOG"
+( export CURL_BARRIER="$T/curl-release" SSH_DELAY=1 PNET=no PNODE=no PJAVA=no; PL --now > "$T/o" 2>&1 ) & bp=$!
+for i in $(seq 1 200); do
+  [ "$(grep -c '^rstart ' "$CURL_LOG" 2>/dev/null)" -ge 3 ] && break
+  kill -0 "$bp" 2>/dev/null || break
+  sleep 0.2
+done
+rstart=$(grep -c '^rstart ' "$CURL_LOG" 2>/dev/null)
+: > "$T/curl-release"
+wait "$bp" 2>/dev/null || :
+grep '^pslow' "$T/o" | grep -q '出不了网' && [ "$rstart" -ge 3 ] && [ "$ptm" = 0 ] && ! grep '^pslow' "$T/o" | grep -q '连不上'; ok "被墙时超时留足：三个网址并行探，显示出不了网，不误判连不上" $?
 
-# 5c. 本机三个网址并行探：2 秒一个，串行至少 6 秒；留够余量给慢的 CI 机器（负向核对：改回串行这条红）
-: > "$CURL_LOG"
-start=$(date +%s)
-CURL_SLEEP=2 PNET=ok PATH="$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; sys.exit(0 if places.net_probe()=="ok" else 1)'
-elapsed=$(( $(date +%s) - start ))
-[ "$elapsed" -lt 5 ] && [ "$(wc -l < "$CURL_LOG" | tr -d " ")" -ge 1 ]; ok "本机三个网址并行探，不串行等" $?
+# 5b2. FAC_PROBE_TIMEOUT / FAC_PROBE_COOLDOWN：非法值当没设并在 stderr 提一次；冷却不大于超时时按超时两倍算
+PATH="$PB:$PATH" python3 - "$H" <<'PYV'
+import contextlib,io,os,sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import places
+bad=[]
+def check(name,val,want):
+    os.environ[name]=val
+    places.ENV_WARNED.clear()
+    err=io.StringIO()
+    with contextlib.redirect_stderr(err):
+        got=places.probe_timeout() if name=="FAC_PROBE_TIMEOUT" else places.probe_cooldown()
+        again=places.probe_timeout() if name=="FAC_PROBE_TIMEOUT" else places.probe_cooldown()
+    text=err.getvalue()
+    if got != want or again != want or text.count(name) != 1:
+        bad.append("{}={} got={}/{} err={!r}".format(name,val,got,again,text))
+os.environ["FAC_PROBE_COOLDOWN"]="90"
+for val in ("inf","-1","abc"):
+    check("FAC_PROBE_TIMEOUT",val,12)
+os.environ["FAC_PROBE_TIMEOUT"]="30"
+for val in ("inf","-1","abc"):
+    check("FAC_PROBE_COOLDOWN",val,300)
+os.environ["FAC_PROBE_COOLDOWN"]="3"
+places.ENV_WARNED.clear(); err=io.StringIO()
+with contextlib.redirect_stderr(err):
+    got=places.probe_cooldown()
+if got != 60 or "超时的两倍" not in err.getvalue():
+    bad.append("cooldown<=timeout got={} err={!r}".format(got,err.getvalue()))
+os.environ["FAC_PROBE_TIMEOUT"]="30"; os.environ["FAC_PROBE_COOLDOWN"]="90"
+if places.probe_timeout() != 30 or places.probe_cooldown() != 90:
+    bad.append("valid override got={}/{}".format(places.probe_timeout(),places.probe_cooldown()))
+if bad:
+    print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PYV
+ok "探测超时/冷却环境变量：非法值用默认并提示一次，冷却不大于超时时按两倍算" $?
+
+# 5c. 本机三个网址并行探：替身在第三个同时进场时放行；改回串行时同时在场的最多 1 个（不看表，负向核对：改回串行这条红）
+PATH="$PB:$PATH" python3 - "$H" <<'PYN'
+import shutil,subprocess,sys,threading
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import places
+lock=threading.Lock(); release=threading.Event(); state={"active":0,"max":0}
+def fake_run(cmd,*args,**kwargs):
+    with lock:
+        state["active"]+=1; state["max"]=max(state["max"],state["active"])
+        if state["active"] == 3: release.set()
+    release.wait(10)
+    with lock: state["active"]-=1
+    return type("R",(),{"stdout":"200"})()
+def watchdog():
+    if not release.wait(10): release.set()   # 串行时放开，免得坏代码把自检吊死；是否并行看 max
+threading.Thread(target=watchdog,daemon=True).start()
+old_which,old_run=shutil.which,subprocess.run
+shutil.which=lambda name: "/tmp/curl" if name == "curl" else None
+subprocess.run=fake_run
+try:
+    out=places.net_probe()
+finally:
+    shutil.which,subprocess.run=old_which,old_run
+sys.exit(0 if out == "ok" and state["max"] == 3 else 1)
+PYN
+ok "本机三个网址并行探，不串行等" $?
 
 # 6. 远程有 claude 报要核对
 mkprobe 'pt1 host fh'; PCLAUDE=yes PL --now > "$T/o" 2>&1; grep '^pt1' "$T/o" | grep -q 要核对; ok "远程有 claude 报要核对" $?
@@ -933,7 +1072,7 @@ echo 'Pages free:                             1572864.'
 echo 'Pages inactive:                             0.'
 E
 chmod +x "$MB/sysctl" "$MB/vm_stat"
-PATH="$MB:$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; sys.platform="darwin"; f=places.local_facts(); sys.exit(0 if (f.get("cpu"),f.get("memtot"),f.get("memfree")) == ("8","16","6") else 1)'; ok "Mac 当主控机也用 sysctl/vm_stat 取内存" $?
+env -u FAC_SELF_LOCAL PATH="$MB:$PB:$PATH" python3 -c 'import sys; sys.path.insert(0,"'"$H"'/scripts"); import places; sys.platform="darwin"; f=places.local_facts(); sys.exit(0 if (f.get("cpu"),f.get("memtot"),f.get("memfree")) == ("8","16","6") else 1)'; ok "Mac 当主控机也用 sysctl/vm_stat 取内存" $?
 
 # 6d. Chrome 认 chrome/google-chrome/chromium/chromium-browser 这几个命令名（负向核对：只认 chrome 时 google-chrome 这台红）
 mkprobe 'pchrome host fh'
@@ -1274,8 +1413,8 @@ kill $holdrun 2>/dev/null || :; wait $holdrun 2>/dev/null || :
 printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf _tmp/factory/tq1 _tmp/factory/tq2
 
 # 15. PATH 里没有 flock 也一样：python3 fcntl 兜底，5 个并发登记仍只有 1 条（负向核对：只认 flock 命令，这条红）
-python3 - "$H" "$CF" "$SP" "$SP/_tmp/factory/sq1/brief.md" <<'PY'
-import json,os,subprocess,sys,tempfile,time
+python3 - "$H" "$CF" "$SP" "$SP/_tmp/factory/sq1/brief.md" "$PB" <<'PY'
+import json,os,subprocess,sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing
 cf=sys.argv[2]
@@ -1286,7 +1425,7 @@ now=time.time(); facts={"type":"host","cpu":"1","memtot":"2","memfree":"2","load
 os.makedirs(os.path.join(cf,"probe"),exist_ok=True)
 json.dump({"state":"ok","ts":now,"type":"host","facts":facts,"static":facts,"dynamic":facts,"static_ts":now,"dynamic_ts":now},open(os.path.join(cf,"probe","fh"),"w"))
 code="""import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; r=placing.place(sys.argv[2],"cj","zcode","审查",sys.argv[3],register=True,only="fh"); sys.exit(0 if r.get("selected") else 1)"""
-env=dict(os.environ); empty=tempfile.mkdtemp(); env["PATH"]=empty
+env=dict(os.environ); env["PATH"]=sys.argv[5]   # 只剩替身 curl/ssh：既试没有 flock，也不给真联网留口子
 ps=[subprocess.Popen([sys.executable,"-c",code,sys.argv[1],sys.argv[3],sys.argv[4]],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) for _ in range(5)]
 for x in ps: x.wait()
 left=[x for x in os.listdir(os.path.join(cf,"leases")) if x not in (".lock","queue")]
@@ -1413,10 +1552,11 @@ DRH="$T/driver-remote-home"; mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\necho
 git worktree add -q _tmp/wt-dr -b drw 2>/dev/null || git worktree add -q _tmp/wt-dr
 mkdir -p _tmp/factory/dr1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dr1/brief.md
 c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
-DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dr1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
+DRIVER_REMOTE_HOME="$DRH" PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dr1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
-[ "$a" = 0 ] && grep -q 报告 _tmp/factory/dr1/out-zcode/stdout.txt && [ "$(cat _tmp/factory/dr1/out-zcode/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fh"' && [ -f "$DRH/fac/out/dr1/notes/note.sh" ] && [ ! -d "$DRH/fac/work/dr1" ]; rc18a=$?; [ $rc18a = 0 ] || { echo "--18a fac out--"; cat "$T/o"; ls "$DRH/fac/out/dr1" "$DRH/fac/kit/zcode" 2>&1 | head -20; cat "$DRH/fac/out/dr1/driver.log" 2>/dev/null | tail -5; }
-ok "真 remote.sh 跑通七步：_tmp 相对工作树不重复，note.sh 带到远程，主体写 rc/cost，跑完 destroy 清克隆" $rc18a
+python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["facts"]; sys.exit(0 if (f.get("cpu"),f.get("memtot"),f.get("memfree"),f.get("loadfree")) == ("7","13","9","6.0") else 1)' "$CF/probe/fh"; pf=$?
+[ "$a" = 0 ] && [ "$pf" = 0 ] && grep -q 报告 _tmp/factory/dr1/out-zcode/stdout.txt && [ "$(cat _tmp/factory/dr1/out-zcode/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fh"' && [ -f "$DRH/fac/out/dr1/notes/note.sh" ] && [ ! -d "$DRH/fac/work/dr1" ]; rc18a=$?; [ $rc18a = 0 ] || { echo "--18a fac out--"; cat "$T/o"; cat "$CF/probe/fh" 2>/dev/null; ls "$DRH/fac/out/dr1" "$DRH/fac/kit/zcode" 2>&1 | head -20; cat "$DRH/fac/out/dr1/driver.log" 2>/dev/null | tail -5; }
+ok "真 remote.sh 跑通七步：_tmp 相对工作树不重复，note.sh 带到远程，主体写 rc/cost，跑完 destroy 清克隆；探测吃注入的假资源" $rc18a
 
 # 18b. “需要”只认行首：正文转述不硬过滤；行首才硬（负向核对：改回全文 re.search，前半红）
 python3 - "$H" <<'PYUNIT'
@@ -1754,10 +1894,10 @@ cd "$SP" || exit 2
 rm -rf "$CF/leases" "$CF/probe" .factory/queue .factory/pump; rm -f "$CF/places" .factory/places   # 只剩本机一个场所：项目自己写的“不许去”也不许留着（前面几节漏下 deny 本机，这一节就一处也放不下）
 # 验收要不要界面是二选一：这一节全在本机假工人上跑，队列里的验收任务书不写需要行，假项目在 .factory/config 写 FAC_UI=no 当纯命令行，结论不看这台机器装没装 Chrome
 printf 'FAC_UI=no\n' > .factory/config
-# 本机容量钉死，不跟跑自检那台机器的忙闲走：FAC_SELF_LOCAL 是 places.py 本机探测的自检专用口子，泵的试放和它起的 fac run（现探那条路）都认。
-# 这一节钉的是 4 核全空（loadfree=4）、内存 8G 可用：要 0.5 核的活得有空位才派；要 99 核的活超过钉的 4 核，永远留队。
+# 本机容量从自检开头就钉死，不跟跑自检那台机器的忙闲走：FAC_SELF_LOCAL 是 places.py 本机探测的自检专用口子，泵的试放和它起的 fac run（现探那条路）都认。
+# 钉的是 4 核全空（loadfree=4）、内存 8G 可用：要 0.5 核的活得有空位才派；要 99 核的活超过钉的 4 核，永远留队。
 # 放得下几件只看钉的数、任务书要的数和用例自己登记的占用。35b/35c 只看假场所 fh，容量由 PCPU/PLOAD1/PMEM* 钉。
-# 换钉的数前先清探测缓存“$CF/probe”（静态项缓存一天，不清会拿旧钉的核数）；这一节跑完 unset，后面几节照常读真机器。
+# 换钉的数前先清探测缓存“$CF/probe”（静态项缓存一天，不清会拿旧钉的核数）；19z 单条命令临时改成忙机器，不改这里的全局钉值。
 export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"
 awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory   # 目标闸放行作者
 cat > "$EN/zcode" <<'E'
@@ -1765,10 +1905,26 @@ cat > "$EN/zcode" <<'E'
 out="$3"; job=$(basename "$(dirname "$out")")
 rc=0; say=""
 case "$job" in
-  *prace-审查) sleep 6 ;;
-  *prearly-审查) sleep 2 ;;
-  *pgap-审查) for i in $(seq 1 300); do [ -e "$(dirname "$(dirname "$out")")/pgap.gap" ] && break; sleep 0.1; done ;;   # 旧审查等泵退了才结束（38d 放的记号文件），一定结束在两次泵之间的空档里；原先睡 1 秒，泵那一轮慢过 1 秒就先收到 审查 NO
-  *prearly) sleep 3 ;;
+  *prace-审查) if [ ! -d "$out/old" ]; then
+    proot="${out%%/_tmp/factory/*}"
+    for i in $(seq 1 600); do [ -d "$proot/_tmp/factory/prace/out-zcode/old" ] && break; sleep 0.2; done
+  fi ;;
+  *prearly-审查) if [ ! -d "$out/old" ]; then
+    proot="${out%%/_tmp/factory/*}"
+    for i in $(seq 1 600); do [ -f "$proot/.factory/queue/prearly/brief.md" ] || [ -d "$proot/_tmp/factory/prearly/out-zcode/old" ] && break; sleep 0.2; done   # 返工入队了，或者已经开工（泵一派就出队，入队那一下可能看不到；out 里的 old/ 是持久的）
+  fi ;;
+  *pgap-审查) if [ ! -d "$out/old" ]; then
+    pgroot="${out%%/_tmp/factory/*}"
+    for i in $(seq 1 600); do [ -f "$pgroot/.factory/queue/pgap/brief.md" ] && break; sleep 0.2; done
+  fi ;;
+  *prace) if [ -d "$out/old" ]; then
+    proot="${out%%/_tmp/factory/*}"
+    for i in $(seq 1 600); do ls "$proot"/_tmp/factory/prace-审查/out-*/rc >/dev/null 2>&1 && break; sleep 0.2; done
+  fi ;;
+  *prearly) if [ -d "$out/old" ]; then
+    proot="${out%%/_tmp/factory/*}"
+    for i in $(seq 1 600); do ls "$proot"/_tmp/factory/prearly-审查/out-*/rc >/dev/null 2>&1 && break; sleep 0.2; done
+  fi ;;
   *slow*) sleep 10 ;;
   *medium*) sleep 1 ;;
   *) sleep 0.2 ;;
@@ -1792,7 +1948,9 @@ qjob() { mkdir -p ".factory/queue/$1"; printf '角色：%s\n引擎：%s\n资源�
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
 killgrp() { [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || :; }   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
-waitfor() { local i; for i in $(seq 1 "${2:-40}"); do eval "$1" && return 0; sleep 0.5; done; return 1; }   # 第二个参数：最多等几个半秒
+waitfor() { local i; for i in $(seq 1 "${2:-240}"); do eval "$1" && return 0; sleep 0.5; done; return 1; }   # 第二个参数：最多等几个半秒
+pump_settled() { python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("settled",0))' 2>/dev/null || echo 0; }
+wait_pump_settled() { local base="${1:-$(pump_settled)}"; waitfor '[ "$(pump_settled)" -gt '"$base"' ]'; }
 setup_cap_host() {
   printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"
   cat > "$CF/ext/remote.sh" <<'E'
@@ -1826,8 +1984,9 @@ rm -rf .factory/queue .factory/pump "$CF/probe" "$CF/leases"
 qjob pa 作者 zcode 0.5 ""; qjob pb 作者 zcode 0.5 "依赖：pz"; qjob pc 作者 zcode 99 ""; qjob pz 作者 zcode 99 ""
 start_pump
 waitfor 'grep -q "派：pa" "$T/pump.out" 2>/dev/null'; a=$?
-sleep 2; stop_pump
-[ $a = 0 ] && [ ! -f .factory/queue/pa/brief.md ] && [ -f .factory/queue/pb/brief.md ] && [ -f .factory/queue/pc/brief.md ] && [ -f .factory/queue/pz/brief.md ]; ok "泵矩阵·新入队：有空位派、没空位留队、依赖没满足留队" $?
+wait_pump_settled 0; w=$?
+stop_pump
+[ $a = 0 ] && [ $w = 0 ] && [ ! -f .factory/queue/pa/brief.md ] && [ -f .factory/queue/pb/brief.md ] && [ -f .factory/queue/pc/brief.md ] && [ -f .factory/queue/pz/brief.md ]; ok "泵矩阵·新入队：有空位派、没空位留队、依赖没满足留队" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 21. 一件结束 YES（作者交了）：accept.md/review.md 同时入队同一件事，派出去都不是作者那家，双 YES 进 ready.tsv
@@ -1837,8 +1996,8 @@ printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n' > .fac
 printf '角色：审查\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pd/review.md
 start_pump
 waitfor 'grep -q "	pd" .factory/queue/ready.tsv 2>/dev/null'; a=$?
-sleep 1; stop_pump
-grep -q '派：pd-审查（devin' "$T/pump.out" && grep -q '派：pd-验收（devin' "$T/pump.out"; b=$?
+waitfor 'grep -q "派：pd-审查（devin" "$T/pump.out" 2>/dev/null && grep -q "派：pd-验收（devin" "$T/pump.out" 2>/dev/null'; b=$?
+stop_pump
 [ $a = 0 ] && [ $b = 0 ]; ok "泵矩阵·结束 YES 有空位：验收审查同时入队同时派（不是作者那家），双 YES 进待合并" $?
 # 双 YES 后同名同文再入队不重跑，叫醒等合并；内容改过的照派新一轮
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
@@ -1859,8 +2018,9 @@ printf '角色：验收\n资源：cpu=99 mem=1\n# 验\n' > .factory/queue/pd2/ac
 printf '角色：审查\n资源：cpu=99 mem=1\n# 审\n' > .factory/queue/pd2/review.md
 start_pump
 waitfor '[ -f .factory/queue/pd2-验收/brief.md ] && [ -f .factory/queue/pd2-审查/brief.md ]'; a=$?
-sleep 3; stop_pump
-[ $a = 0 ] && ! ls "$CF/leases" 2>/dev/null | grep -q 'pd2-'; ok "泵矩阵·结束 YES 没空位：验收审查入队但留下排队" $?
+base=$(pump_settled); wait_pump_settled "$base"; w=$?
+stop_pump
+[ $a = 0 ] && [ $w = 0 ] && ! ls "$CF/leases" 2>/dev/null | grep -q 'pd2-'; ok "泵矩阵·结束 YES 没空位：验收审查入队但留下排队" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 23. 一件结束 NO：泵退出叫醒，最后一行写原因和要主管做什么（有空位）
@@ -1896,8 +2056,9 @@ printf '3' > _tmp/factory/pf2/out-zcode/rc; printf '报告\n' > _tmp/factory/pf2
 python3 -c 'import json,time,sys; json.dump({"inflight":{"pf2":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
 waitfor '[ -f .factory/queue/pf2/brief.md ]'; a=$?
-sleep 3; stop_pump
-[ $a = 0 ] && ! ls "$CF/leases" 2>/dev/null | grep -q pf2 && ! grep -q '^叫醒' "$T/pump.out"; ok "泵矩阵·环境失败没空位：重派回队留队，不丢不叫醒" $?
+base=$(pump_settled); wait_pump_settled "$base"; w=$?
+stop_pump
+[ $a = 0 ] && [ $w = 0 ] && ! ls "$CF/leases" 2>/dev/null | grep -q pf2 && ! grep -q '^叫醒' "$T/pump.out"; ok "泵矩阵·环境失败没空位：重派回队留队，不丢不叫醒" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pf2
 
 # 27. 泵被杀后重起：占用账里还在跑的不重复起（队列里哪怕又有它的任务书）
@@ -1906,10 +2067,11 @@ start_pump
 waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "ps-slow-zcode"'; a=$?
 cp "$T/pump.out" "$T/pump1.out"; stop_pump
 qjob ps-slow 作者 zcode 0.5 ""   # 任务书又回到队列（比如主管重放、或崩在出队前）
-start_pump; sleep 3
+start_pump
+base=$(pump_settled); wait_pump_settled "$base"; w=$?
 n2=$(grep -c '派：ps-slow' "$T/pump.out" 2>/dev/null); n2=${n2:-0}
 stop_pump; fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("ps-slow",{}).get("pid",""))' 2>/dev/null); killgrp "$fpid"
-[ $a = 0 ] && [ "$n2" = 0 ]; ok "泵矩阵·被杀重起：还在跑的不重复起（三个状态列同一规矩）" $?
+[ $a = 0 ] && [ $w = 0 ] && [ "$n2" = 0 ]; ok "泵矩阵·被杀重起：还在跑的不重复起（三个状态列同一规矩）" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 28. 待合并攒到 3 件：退出叫醒"该合一批"
@@ -1979,8 +2141,8 @@ printf 'x	v	factory-depA	0	0	0
 qjob depB 作者 zcode 0.5 "依赖：depA"
 start_pump
 waitfor 'grep -q "派：depB" "$T/pump.out" 2>/dev/null'; a=$?
-sleep 1; stop_pump
-fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null); killgrp "$fpid"
+fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null)
+stop_pump; killgrp "$fpid"
 [ $a = 0 ] && ! grep -q '等依赖 depA' "$T/pump.out"; ok "泵·已合并的依赖算已满足" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; rm -f _tmp/factory/landed.tsv
 
@@ -2029,6 +2191,21 @@ waitfor 'grep -q "重复入队已去掉" "$T/pump.out" 2>/dev/null'; b=$?
 stop_pump
 cnt=$(grep -c '^派：pdup-medium' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 [ $a = 0 ] && [ "$cnt" = 1 ] && [ $b = 0 ]; ok "泵·同名同内容入队两次只派一次" $?
+# 派出去后马上出队，不等租约登记：派出那一刻再入队的同名任务书不会被当成原件删掉（负向核对：出队挪回登记以后，红）
+pl="$(python3 - "$H" "$PWD" <<'PY' 2>&1
+import os, sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root = sys.argv[2]; q = os.path.join(root, ".factory", "queue", "pq-race"); os.makedirs(q, exist_ok=True)
+open(os.path.join(q, "brief.md"), "w").write("角色：作者\n引擎：zcode\n资源：cpu=0.1 mem=0.1\n# 任务\n旧\n")
+seen = []
+def fake_wait(root_, job, proc, *a, **k):   # 等租约登记的这一刻原件必须已出队；用户此刻改了内容再入队
+    seen.append("pre=" + ("present" if os.path.exists(os.path.join(q, "brief.md")) else "absent")); os.makedirs(q, exist_ok=True); open(os.path.join(q, "brief.md"), "w").write("角色：作者\n引擎：zcode\n资源：cpu=0.1 mem=0.1\n# 任务\n新\n"); return True
+pump.wait_lease_registered = fake_wait; pump.make_worktree = lambda root_, name: (root_, "")
+pump.fac_path = lambda: "/bin/true"; pump.save_state = lambda *a, **k: None
+st = {"inflight": {}}; spec = {"name": "pq-race", "role": "作者", "brief": os.path.join(q, "brief.md"), "_engine": "zcode"}
+pump.launch(root, "pq-race", spec, st, {})
+b = os.path.join(q, "brief.md"); print(" ".join(seen), "left=" + (open(b).read().strip().splitlines()[-1] if os.path.exists(b) else "none"))
+PY
+)"; rm -rf .factory/queue/pq-race _tmp/factory/pq-race .factory/pump/pq-race.*; has "$pl" 'pre=absent' && has "$pl" 'left=新'; ok "泵·派出那一刻再入队的同名任务书留在队里，不被当成原件删掉 $pl" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 35b. 同一轮连派两件也要等租约入账再估下一件：受控假场所 3 核已占 1 核，两件 2 核只起一件
@@ -2045,9 +2222,9 @@ PYL
 qjob pcap1-slow 作者 zcode 2 ""; qjob pcap2-slow 作者 zcode 2 ""
 start_cap_pump 3
 waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "pcap.*-slow-zcode"'; a=$?
-sleep 1
+base=$(pump_settled); wait_pump_settled "$base"; w=$?
 cnt=$(grep -c '^派：pcap' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
-[ "$cnt" = 1 ] && { [ -f .factory/queue/pcap1-slow/brief.md ] || [ -f .factory/queue/pcap2-slow/brief.md ]; }; b=$?
+[ "$w" = 0 ] && [ "$cnt" = 1 ] && { [ -f .factory/queue/pcap1-slow/brief.md ] || [ -f .factory/queue/pcap2-slow/brief.md ]; }; b=$?
 fpids=$(python3 -c 'import json; print(" ".join(str(x.get("pid","")) for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()))' 2>/dev/null)
 stop_pump; for fp in $fpids; do killgrp "$fp"; done
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·同一轮派活等租约入账，不重复估价超派" $?
@@ -2064,7 +2241,7 @@ start_cap_pump 4
     echo "$cnt" >> "$T/capcount"
     sleep 0.2
   done ) & MONCAP=$!
-a=1; for i in $(seq 1 360); do kill -0 "$PUMPPID" 2>/dev/null || { a=0; break; }; sleep 0.5; done
+a=1; for i in $(seq 1 600); do kill -0 "$PUMPPID" 2>/dev/null || { a=0; break; }; sleep 0.5; done
 wait "$MONCAP" 2>/dev/null || :; t1cap=$(date +%s)
 maxcap=$(python3 -c 'import sys; print(max([int(x) for x in open(sys.argv[1]) if x.strip()] or [0]))' "$T/capcount")
 python3 - "$T/pump.out" <<'PYO'
@@ -2115,8 +2292,9 @@ printf '0' > _tmp/factory/stale-审查/out-devin/rc; printf '报告\n结论：YE
 touch_rel -20 _tmp/factory/stale-审查/out-devin/rc
 python3 -c 'import json,time,sys; json.dump({"inflight":{"stale-审查":{"pid":int(sys.argv[1]),"engine":"devin","role":"审查","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 FAC_PUMP_STUCK_S=5 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
-sleep 3; stop_pump
-[ ! -e .factory/queue/ready.tsv ] && ! grep -q '双 YES' "$T/pump.out"; a=$?
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w=$?
+stop_pump
+[ $w = 0 ] && [ ! -e .factory/queue/ready.tsv ] && ! grep -q '双 YES' "$T/pump.out"; a=$?
 python3 -c 'import json; sys=__import__("sys"); d=json.load(open(".factory/pump/state.json")); sys.exit(0 if not d.get("rounds",{}) and not d.get("verdicts",{}) else 1)'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·上一轮旧结论不算这一轮" $?
 rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
@@ -2132,7 +2310,7 @@ cp "$T/pump.out" "$T/prace1.out"
 grep -q '^叫醒：验收 NO' "$T/prace1.out"; b=$?
 qjob prace 作者 zcode 0.5 ""
 start_pump
-c=1; for i in $(seq 1 120); do grep -q "	prace" .factory/queue/ready.tsv 2>/dev/null && { c=0; break; }; sleep 0.5; done
+waitfor 'grep -q "	prace" .factory/queue/ready.tsv 2>/dev/null' 240; c=$?
 stop_pump
 cnt=$(cat "$T/prace1.out" "$T/pump.out" 2>/dev/null | grep -c '^派：prace-审查'); cnt=${cnt:-0}
 grep -q '上一轮审查结果' "$T/pump.out"; d=$?
@@ -2149,12 +2327,13 @@ waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：验收 NO' "$T/pump.out"; b=$?
 qjob prearly 作者 zcode 0.5 ""
 start_pump
-c=1; for i in $(seq 1 30); do grep -q "	prearly" .factory/queue/ready.tsv 2>/dev/null && { c=0; break; }; sleep 0.5; done
+waitfor 'grep -q "	prearly" .factory/queue/ready.tsv 2>/dev/null' 240; c=$?
 stop_pump
 cnt=$(grep -c '^派：prearly-审查' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 grep -q '上一轮审查结果' "$T/pump.out"; d=$?
 ! grep -q '^叫醒：审查 NO' "$T/pump.out"; e=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 1 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·旧审查先于返工交活结束也不叫醒不记轮" $?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 1 ] && [ $d = 0 ] && [ $e = 0 ]; r=$?; [ $r = 0 ] || { echo "--38c $a$b$c cnt=$cnt $d$e--"; cat "$T/pump.out"; cat .factory/queue/ready.tsv 2>/dev/null; }
+ok "泵·旧审查先于返工交活结束也不叫醒不记轮" $r
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prearly
 
 # 38d. 旧审查在两次泵之间的空档结束：返工已排队，泵重起先收旧结果也不能算新一轮
@@ -2165,9 +2344,8 @@ printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pgap/
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：验收 NO' "$T/pump.out"; b=$?
-mkdir -p _tmp/factory; : > _tmp/factory/pgap.gap   # 第一只泵退了才放旧审查结束：它一定结束在空档里，泵也一定先收到 验收 NO（原先它睡 1 秒，泵那一轮循环慢过 1 秒两件都已结束、按派出的先后先收审查，叫醒成 审查 NO，这条时红时绿）
-waitfor 'ls _tmp/factory/pgap-审查/out-*/rc >/dev/null 2>&1' 240   # 等旧审查真在空档里结束，不靠固定 sleep（忙机器上会超窗）
 qjob pgap 作者 zcode 0.5 ""
+waitfor 'ls _tmp/factory/pgap-审查/out-*/rc >/dev/null 2>&1' 240   # 返工一排队旧审查就在空档里结束，不靠固定 sleep
 start_pump
 waitfor 'grep -q "	pgap" .factory/queue/ready.tsv 2>/dev/null' 240; c=$?
 stop_pump
@@ -2232,12 +2410,14 @@ rm -rf .factory/queue .factory/pump
 
 # 44. 队列信号去抖：连续改写不空转（loops 有界；去掉去抖会涨几个数量级）
 qjob pdeb 作者 zcode 99 ""
-start_pump; sleep 1
+start_pump
+wait_pump_settled 0; w0=$?
 l0=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("loops",0))')
 for i in $(seq 1 20); do touch .factory/queue/pdeb/brief.md; sleep 0.05; done
+base=$(pump_settled); wait_pump_settled "$base"; w1=$?
 l1=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("loops",0))')
 stop_pump
-[ $((l1-l0)) -lt 30 ]; ok "泵·队列信号去抖不空转" $?
+[ $w0 = 0 ] && [ $w1 = 0 ] && [ $((l1-l0)) -lt 30 ]; ok "泵·队列信号去抖不空转" $?
 rm -rf .factory/queue .factory/pump
 
 # 45. 新项目还没 fac init 时选人：装在本机的两家工人也算候选；fac next 自建/缺 tally 都输出第一个词就是工人名
@@ -2252,7 +2432,6 @@ isengine() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ -x "$CF/engine
 isengine "$pick" && isengine "$pick2"; ok "泵·新项目首次选人不会选成说明文字" $?
 
 rm -f .factory/goal.md .factory/config
-unset FAC_SELF_LOCAL   # 泵这一节钉的本机容量到此为止，后面几节读真机器
 export FAC_ENGINES="enga engb"
 
 cd "$T/rb" 2>/dev/null || cd "$H"
@@ -2278,4 +2457,6 @@ hit=""; [ -n "$pw" ] && hit="$(git -C "$H" grep -nIF -f <(printf '%s\n' "$pw") -
 
 # README 不写自检项数：每加一条用例就得改两份 README，各分支一起改必冲突（巡园台账新9）。项数只在自检输出里
 ! grep -qE '[0-9]+ 项全过|All [0-9]+ checks' "$H/README.md" "$H/README.en.md"; ok "README 不写自检项数，项数只看自检输出" $?
+shims1="$(command -v npm);$(command -v curl);$(command -v ssh)"
+[ "$shims0" = "$T/bin/npm;$T/bin/curl;$T/bin/ssh" ] && [ "$shims1" = "$shims0" ]; ok "自检全程 PATH 上的 npm/curl/ssh 都是替身" $?
 echo "== 共 $n 项，$([ $bad = 0 ] && echo 全过 || echo 有没过的)"; exit $bad

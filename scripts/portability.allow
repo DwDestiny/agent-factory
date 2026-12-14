@@ -21,4 +21,4 @@ scripts/fac:287:date-d:47bbd1e8 两头都有分支：GNU 的 date 走这支，�
 scripts/fac:288:date-d:874ae6ff 两头都有分支：GNU 的 date 走这支，不通走 BSD 的 date -r
 scripts/fac:292:gnu-cmd:6efc016e 两头都有分支：有这个命令用它，没有走 shasum、sysctl
 scripts/fac:317:gnu-cmd:c2c1092e 两头都有分支：有这个命令用它，没有走 shasum、sysctl
-scripts/places.py:44:gnu-cmd:69dcc6b1 探测脚本里 Linux 那一支（上面按 uname 分过），macOS 走 sysctl
+scripts/places.py:89:gnu-cmd:69dcc6b1 探测脚本里 Linux 那一支（上面按 uname 分过），macOS 走 sysctl
