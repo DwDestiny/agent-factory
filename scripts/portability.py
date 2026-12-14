@@ -3,7 +3,7 @@
 # Pos: 自检“文字”一段跑它（scripts/selfcheck.sh）。登记表是 RULES：一种已知不跨平台的写法一条——只在 Linux 的 GNU 工具、
 #      bash 4/5 下对，macOS 自带的 bash 3.2 和 BSD 工具下不对。扫全仓库的脚本（shell、python、js）和 .md 里的 bash 代码块。
 #      挨了新坑：先在 RULES 登记（为什么不行、正确写法），再改代码。一时改不了的写进同目录 portability.allow，名单只许减：
-#      名单外的新命中红，名单里已经不命中的行也红（提醒删）。行号挪了按内容认，不算红，报错里提醒改行号。
+#      名单外的新命中红，名单里已经不命中的行也红（提醒删）。名单按文件、规则、指纹认，行号只是提示：挪了、写错了都不算红，也不用改。
 #      引号里、echo 和 printf 后面说的命令（date -d、sed -i 这类 GNU 选项）不算在跑，查那几条以前先抹掉（blank）；真跑的照报。
 import hashlib, re, shutil, sys, tempfile
 from pathlib import Path
@@ -146,21 +146,27 @@ def scan(root, only=None):
 
 
 def check(root, only=None, quiet=False, allow=None):
-    """返回没过的说明（空就是过），没过时逐条打出来。allow 换一份名单用（负向核对用），不传就是 scripts/portability.allow。"""
-    bad, hits, moved = [], scan(root, only), []
+    """返回没过的说明（空就是过），没过时逐条打出来。allow 换一份名单用（负向核对用），不传就是 scripts/portability.allow。
+    名单按 文件+规则+指纹 认，行号只是提示：挪了、写错了都不算红，也不用回来改（别的分支在前面加几行，变基以后行号就旧了）。"""
+    bad, hits = [], scan(root, only)
     keep = set()   # 允许名单放行的命中下标
     txt = (Path(allow) if allow else HERE / ALLOW).read_text(encoding="utf-8"); ent = txt.split("\n")
+    groups = {}   # 同一文件、同一规则、同一指纹的名单条目：(名单的第几行, 提示的行号)
     for n, raw in enumerate(ent, 1):
         if not raw.strip() or raw.startswith("#"): continue
         m = ENT.match(raw)
         if not m: bad.append("%s:%d 写法不对（文件:行:规则:指纹 理由）：%s" % (ALLOW, n, raw)); continue
         path, line, rid, fp = m.group(1), int(m.group(2)), m.group(3), m.group(4)
         if only and path not in only: continue
+        groups.setdefault((path, rid, fp), []).append((n, line))
+    for (path, rid, fp), es in groups.items():
         live = [k for k, h in enumerate(hits) if h[0] == path and h[2] == rid and fingerprint(h[3]) == fp]
-        if not live: bad.append("名单里的这一行已经不命中了，删掉：%s" % raw); continue
-        k = min(live, key=lambda x: abs(hits[x][1] - line))   # 一条只放行一处：同样内容的行有几行时取行号离得近的那个，其余的照红（照抄名单内的一行绕不过去）
-        keep.add(k)
-        if hits[k][1] != line: moved.append("%s:%d→%d" % (path, line, hits[k][1]))
+        # 一条只放行一处：条目和命中按行号远近配对，近的先配，配上的放行。行号只是提示，写错了照样一一对上，几条不会挤到同一处。
+        # 命中比条目多，配不上的照红（照抄名单内的那一行绕不过去）；条目比命中多，剩下的提醒删
+        took = set()
+        for _, n, k in sorted((abs(line - hits[k][1]), n, k) for n, line in es for k in live):
+            if n not in took and k not in keep: took.add(n); keep.add(k)
+        bad += ["名单里的这一行已经不命中了，删掉：%s" % ent[n - 1] for n, _ in es if n not in took]
     for k, (rel, i, rid, l) in enumerate(hits):
         if k in keep: continue
         why, fix = RULE[rid][2:]
@@ -171,14 +177,13 @@ def check(root, only=None, quiet=False, allow=None):
         if not cap: bad.append("%s 缺“# 上限：N”这一行（只许减靠它硬拦）" % ALLOW)
         elif n_ent > int(cap.group(1)): bad.append("%s 有 %d 条，超过上限 %s：名单只许减，新坑先改代码" % (ALLOW, n_ent, cap.group(1)))
         elif n_ent < int(cap.group(1)) and not quiet: print("%s 只剩 %d 条，把“# 上限：%s”改成 %d" % (ALLOW, n_ent, cap.group(1), n_ent))
-    if moved and not quiet: print("名单里这些行的行号旧了，照着改 %s：%s" % (ALLOW, " ".join(moved)))
     if bad and not quiet: print("\n".join(bad))
     return bad
 
 
 def selftest(src):
     """负向核对：往一份脚本的副本里插一条 mapfile，应当红，报错里要写是哪条规则、怎么改；不插应当绿。
-    过得了再核两样：名单一条只放行一处（名单内的那一行照抄一份，副本要红）；.md 第二段代码块。"""
+    过得了再核两样：名单的行号写错了照样过（行号只是提示）；名单一条只放行一处（名单内的那一行照抄一份，副本要红，多出的那处红）。"""
     d = Path(tempfile.mkdtemp(prefix="portability-")); (d / "scripts").mkdir(); cp = d / "scripts" / Path(src).name
     try:
         shutil.copy(src, cp); only = {"scripts/" + cp.name}
@@ -188,13 +193,19 @@ def selftest(src):
         bad = check(d, only, quiet=True); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 1, RULES[0][0])
         if not (len(bad) == 1 and bad[0].startswith(want) and RULES[0][3] in bad[0]):
             print("插了 %s 没红，或者报错里没写正确写法：%s" % (MF, bad)); return 1
-        al = d / "a.allow"; al.write_text((HERE / ALLOW).read_text(encoding="utf-8").rstrip("\n") + "\nscripts/%s:%d:%s:%s 负向核对用\n" % (cp.name, text.count("\n") + 1, RULES[0][0], fingerprint(hit)), encoding="utf-8")   # 真名单加上这一行
-        bad = check(d, only, quiet=True, allow=al)
-        if bad: print("名单里写了这一条，还红：%s" % bad[0]); return 1
+        al = d / "a.allow"; head = (HERE / ALLOW).read_text(encoding="utf-8").rstrip("\n"); at = text.count("\n") + 1
+        one = "scripts/%s:%%d:%s:%s 负向核对用" % (cp.name, RULES[0][0], fingerprint(hit))   # 真名单加上这一行，%d 处填行号
+        for at_hint in (at, at + 7):   # 行号写对了要过；写错了也要过——行号只是提示
+            al.write_text(head + "\n" + (one % at_hint) + "\n", encoding="utf-8")
+            bad = check(d, only, quiet=True, allow=al)
+            if bad: print("名单里写了这一条，还红（行号写错了也该过，行号只是提示）：%s" % bad[0]); return 1
         cp.write_text(text + hit + hit, encoding="utf-8")
-        bad = check(d, only, quiet=True, allow=al); want = "%s:%d [%s]" % ("scripts/" + cp.name, text.count("\n") + 2, RULES[0][0])
+        al.write_text(head + "\n" + (one % at) + "\n", encoding="utf-8"); bad = check(d, only, quiet=True, allow=al); want = "%s:%d [%s]" % ("scripts/" + cp.name, at + 1, RULES[0][0])
         if not (len(bad) == 1 and bad[0].startswith(want)):
             print("名单里的一行放行了好几处（照抄名单内的那一行就绕过去了），一条只许放行一处：%s" % bad); return 1
+        al.write_text(head + "\n" + (one % (at + 7)) + "\n" + (one % (at + 9)) + "\n", encoding="utf-8")   # 两处、两条，行号都写错：一一对上，不该挤到同一处
+        bad = check(d, only, quiet=True, allow=al)
+        if bad: print("两处、两条名单，只是行号写错了就红：%s" % bad[0]); return 1
         return mdtest(d) or jointest(d) or ruletest(d)
     finally: shutil.rmtree(d, ignore_errors=True)
 
