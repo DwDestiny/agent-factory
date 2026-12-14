@@ -674,7 +674,7 @@ def base_context(root, engine, engine_present):
             "batch_floor": os.environ.get("FAC_BATCH_FLOOR", cfg.get("FAC_BATCH_FLOOR", "30")), "now": time.time()}
 
 
-def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_only=False, engine_present=True, fresh=False):
+def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_only=False, engine_present=True, fresh=False, extra_leases=None):
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
     rows = places_mod.read_places()
@@ -693,14 +693,14 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
     ctx.update(driver_flags())
     ctx["project"] = os.path.basename(os.path.abspath(root))
     with lease_lock():
-        leases = active_leases(read_leases())
+        leases = active_leases(read_leases()) + list(extra_leases or [])
         tickets = clean_tickets(read_tickets())
         evs = [eval_place(p, probe_for_row(p, probed), req, ctx, leases) for p in rows]
     return req, rows, probed, evs
 
 
 def place(root, job, engine, role, brief, register=False, kind="worker", only="", local_only=False,
-          engine_present=True, fresh=False, ticket=None, owner_pid=None):
+          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None):
     """选场所。register=True 时过滤、排序、登记在同一把锁里完成；fac plan 调同一个函数只是不登记。"""
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
@@ -721,7 +721,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     ctx["project"] = project
     selected = None
     with lease_lock():
-        leases = active_leases(read_leases())
+        leases = active_leases(read_leases()) + list(extra_leases or [])
         tickets = clean_tickets(read_tickets())
         evs = [eval_place(p, probe_for_row(p, probed), req, ctx, leases) for p in rows]
         if ticket is not None:

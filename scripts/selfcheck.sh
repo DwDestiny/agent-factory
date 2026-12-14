@@ -854,7 +854,16 @@ got=0; for i in 1 2 3 4 5 6 7 8 9 10; do cnt=$(find "$CF/leases" -maxdepth 1 -ty
 cnt=$(find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | wc -l | tr -d ' ')
 kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :
 [ "$got" = 1 ] && [ "$cnt" = 1 ]; ok "5 个并发 fac run 抢一处只够 1 件的场所：锁里登记，恰好 1 件落上去" $?
-printf 'rc=0\n' > "$CF/ext/remote.sh"
+
+# 14b. 排队超时照原码退出 75：out/rc 也写 75，不能写成成功（负向核对：退回 if ! …; then prc=$? 这条红）
+printf 'sleep 8; rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/tq1 _tmp/factory/tq2; printf '# 任务\n资源：cpu=1 mem=1。\n' > _tmp/factory/tq1/brief.md; cp _tmp/factory/tq1/brief.md _tmp/factory/tq2/brief.md
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PLOAD1=0 PMEMTOT=2 PMEMFREE=2 PCLI_ZCODE=yes FAC_HOST=fh bash "$F" run zcode tq1 "$SP" 60 审查 > "$T/tq1" 2>&1 & holdrun=$!
+for i in $(seq 1 20); do ls "$CF/leases" 2>/dev/null | grep -q 'tq1-zcode' && break; sleep 0.2; done
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PLOAD1=0 PMEMTOT=2 PMEMFREE=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fh bash "$F" run zcode tq2 "$SP" 60 审查 > "$T/tq2" 2>&1; a=$?
+kill $holdrun 2>/dev/null || :; wait $holdrun 2>/dev/null || :
+[ "$a" = 75 ] && [ "$(cat _tmp/factory/tq2/out-zcode/rc 2>/dev/null)" = 75 ] && [ ! -e _tmp/factory/tq2/out-zcode/stdout.txt ] && grep -q '排队超过' "$T/tq2"; ok "排队超时退出 75（不是 0），out/rc 也是 75" $?
+printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf _tmp/factory/tq1 _tmp/factory/tq2
 
 # 15. PATH 里没有 flock 也一样：python3 fcntl 兜底，5 个并发登记仍只有 1 条（负向核对：只认 flock 命令，这条红）
 python3 - "$H" "$CF" "$SP" "$SP/_tmp/factory/sq1/brief.md" <<'PY'
@@ -973,6 +982,21 @@ qjob() { mkdir -p ".factory/queue/$1"; printf '角色：%s\n引擎：%s\n资源�
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
 waitfor() { local i; for i in $(seq 1 40); do eval "$1" && return 0; sleep 0.5; done; return 1; }
+setup_cap_host() {
+  printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"
+  cat > "$CF/ext/remote.sh" <<'E'
+case "$job" in
+  *cap2-long*) sleep "${CAP_LONG_S:-150}" ;;
+  *slow*) sleep 3 ;;
+  *) sleep 0.5 ;;
+esac
+printf '报告\n' > "$out/stdout.txt"
+rc=0
+E
+  rm -rf "$CF/probe" "$CF/leases"
+}
+start_cap_pump() { PATH="$PB:$PATH" PCPU="${1:-4}" PLOAD1=0 PMEMTOT=8 PMEMFREE=8 PCLI_ZCODE=yes PCLI_DEVIN=yes FAC_HOST=fh FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
+clear_cap_host() { rm -f "$CF/places" "$CF/migrate" "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; }
 deadpit() { python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)'; }
 
 # 20. 新入队：有空位的派（pa 起活、出队）；没空位的留队（pc 要 99 核）；依赖没满足的留队（pb 等放不下的 pz）
@@ -1149,17 +1173,18 @@ cnt=$(grep -c '^派：pdup-medium' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 [ $a = 0 ] && [ "$cnt" = 1 ] && [ $b = 0 ]; ok "泵·同名同内容入队两次只派一次" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
-# 35b. 同一轮连派两件也要等租约入账再估下一件：本机已被占 5 核时，两件 2 核只起一件
+# 35b. 同一轮连派两件也要等租约入账再估下一件：受控假场所 3 核已占 1 核，两件 2 核只起一件
+setup_cap_host
 python3 - "$H" "$$" <<'PYL'
 import sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing
 pid=int(sys.argv[2])
-row={"kind":"worker","cpu":5,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"capbusy","engine":"zcode","role":"作者","project":"schedproj","place":"本机","place_type":"local","conn":"","group":""}
+row={"kind":"worker","cpu":1,"mem":0.2,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"capbusy","engine":"zcode","role":"作者","project":"schedproj","place":"fh","place_type":"host","conn":"fh","group":"fh"}
 with placing.lease_lock(): placing.write_lease(row)
 PYL
 qjob pcap1-slow 作者 zcode 2 ""; qjob pcap2-slow 作者 zcode 2 ""
-start_pump
+start_cap_pump 3
 waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "pcap.*-slow-zcode"'; a=$?
 sleep 1
 cnt=$(grep -c '^派：pcap' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
@@ -1167,7 +1192,36 @@ cnt=$(grep -c '^派：pcap' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 fpids=$(python3 -c 'import json; print(" ".join(str(x.get("pid","")) for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()))' 2>/dev/null)
 stop_pump; for fp in $fpids; do [ -n "$fp" ] && kill -- -"$fp" 2>/dev/null || :; done
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·同一轮派活等租约入账，不重复估价超派" $?
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap2-slow
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap2-slow; clear_cap_host
+
+# 35c. 容量只够 2 件入队 3 件：泵同一时刻最多起 2 个 fac run；第 3 件等第 1 件做完才起；长跑 150 秒不算环境失败
+setup_cap_host
+qjob cap1-short 作者 zcode 2 "优先：9"; qjob cap2-long 作者 zcode 2 "优先：8"; qjob cap3-short 作者 zcode 2 "优先：7"
+: > "$T/capcount"; caproot="$PWD"; t0cap=$(date +%s)
+start_cap_pump 4
+( while kill -0 "$PUMPPID" 2>/dev/null; do
+    cnt=$(ps -eo pgid,args= 2>/dev/null | awk -v root="$caproot/_tmp/wt-cap" 'index($0,"/scripts" "/fac run") && index($0,root) { if (!($1 in seen)) { seen[$1]=1; cnt++ } } END { print cnt+0 }')
+    echo "$cnt" >> "$T/capcount"
+    sleep 0.2
+  done ) & MONCAP=$!
+a=1; for i in $(seq 1 360); do kill -0 "$PUMPPID" 2>/dev/null || { a=0; break; }; sleep 0.5; done
+wait "$MONCAP" 2>/dev/null || :; t1cap=$(date +%s)
+maxcap=$(python3 -c 'import sys; print(max([int(x) for x in open(sys.argv[1]) if x.strip()] or [0]))' "$T/capcount")
+python3 - "$T/pump.out" <<'PYO'
+import sys
+lines=open(sys.argv[1],encoding="utf-8").read().splitlines()
+def at(prefix):
+    for i,x in enumerate(lines):
+        if x.startswith(prefix): return i
+    return -1
+s1,s2,s3,d1=at("派：cap1-short"),at("派：cap2-long"),at("派：cap3-short"),at("收：cap1-short")
+sys.exit(0 if min(s1,s2,s3,d1)>=0 and s1<d1<s3 and s2<s3 else 1)
+PYO
+ordercap=$?
+tail -1 "$T/pump.out" | grep -q '^叫醒：队列空了'; endedcap=$?
+! grep -q '环境失败' "$T/pump.out"; noenvcap=$?
+[ $a = 0 ] && [ "$maxcap" -le 2 ] && [ $ordercap = 0 ] && [ $endedcap = 0 ] && [ $noenvcap = 0 ] && [ $((t1cap-t0cap)) -ge 140 ]; ok "泵·容量只够 2 件入队 3 件：最多起 2 个，第 3 件等空位，150 秒长跑不算环境失败（峰值 ${maxcap}）" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-cap1-short _tmp/wt-cap2-long _tmp/wt-cap3-short; clear_cap_host
 
 # 36. 正常做完：环境失败重派名额清零
 dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')

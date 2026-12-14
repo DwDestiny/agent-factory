@@ -171,6 +171,27 @@ def active_project_leases(root):
     return [x for x in placing.active_leases(placing.read_leases()) if x.get("project") == proj]
 
 
+def inflight_reservations(root, st, leases):
+    """泵已经起、fac run 还没登记的占用。只给泵自己的试放扣除，不写进占用账。"""
+    leased = {x.get("job") for x in leases or []}
+    rows = []
+    for job, info in (st.get("inflight") or {}).items():
+        if job in leased or not info.get("place"):
+            continue
+        cpu, mem = info.get("cpu"), info.get("mem")
+        if cpu is None or mem is None:
+            brief = os.path.join(root, "_tmp", "factory", job, "brief.md")
+            req = placing.requirements(root, brief, info.get("role") or "作者", "worker")
+            cpu, mem = req["cpu"], req["mem"]
+        typ = info.get("place_type") or ""
+        rows.append({"kind": "devin-session" if typ == "devin-agent" else "worker", "cpu": cpu, "mem": mem,
+                     "pid": info.get("pid", 0), "proc_start": info.get("proc_start", ""), "ts": info.get("started", time.time()),
+                     "remote_pid": "", "job": job, "engine": info.get("engine", ""), "role": info.get("role", ""),
+                     "project": project_name(root), "place": info.get("place", ""), "place_type": typ,
+                     "conn": info.get("conn", ""), "group": info.get("group", "")})
+    return rows
+
+
 def read_outcome(root, job, since=0):
     """读一件活本轮的结果。只看启动后新写的 rc，防止把上一轮的旧结论算进这一轮。"""
     base = os.path.join(root, "_tmp", "factory", job)
@@ -437,7 +458,11 @@ def launch(root, job, spec, st, children):
     except OSError:
         log_offset = 0
     env = dict(os.environ)
-    env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "120")
+    env.pop("FAC_NO_QUEUE", None)   # 泵只起试放通过的活；竞争输了就退出回队，不在 fac run 里排队或硬塞本机
+    env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "0")
+    placement = spec.get("_placement") or {}
+    if placement.get("name"):
+        env["FAC_PLACE_ONLY"] = placement["name"]
     try:
         with open(logf, "ab") as lf:
             p = subprocess.Popen(["bash", fac_path(), "run", eng, job, wt, str(int(os.environ.get("FAC_PUMP_TMO", "1800"))), role],
@@ -447,7 +472,11 @@ def launch(root, job, spec, st, children):
         wake("工人起不来", "{} 的 fac run 没启动：{}。修好本机后任务书还在队列里，再起泵".format(job, e))
     children[p.pid] = p
     st["inflight"][job] = {"pid": p.pid, "proc_start": placing.process_start(p.pid), "engine": eng, "role": role,
-                           "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src)}
+                           "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src),
+                           "place": placement.get("name", ""), "place_type": placement.get("type", ""), "conn": placement.get("conn", ""),
+                           "group": placement.get("group", ""), "cpu": placement.get("cpu"), "mem": placement.get("mem")}
+    if role in JUDGE_ROLES:
+        st["inflight"][job]["author_done_at_start"] = st.get("author_done", {}).get(thing, 0)
     if role == "作者":
         st.setdefault("author_engine", {})[thing] = eng
     save_state(root, st)
@@ -456,20 +485,25 @@ def launch(root, job, spec, st, children):
     return True
 
 
-def placement_check(root, job, eng, spec):
-    """调同一个 place() 试放（不登记）。返回 (放得下, 放不下原因)。"""
+def placement_check(root, job, eng, spec, extra_leases=None):
+    """调同一个 place() 试放（不登记）。返回 (放得下, 放不下原因, 选中的位置)。"""
     try:
-        r = placing.place(root, job, eng, spec["role"], spec["brief"], register=False, kind="worker", engine_present=True)
+        r = placing.place(root, job, eng, spec["role"], spec["brief"], register=False, kind="worker",
+                          only=os.environ.get("FAC_HOST", ""), local_only=os.environ.get("FAC_LOCAL_RUN") == "on",
+                          engine_present=True, extra_leases=extra_leases)
     except Exception as e:
-        return False, "调度出错：{}".format(type(e).__name__)
-    if r.get("selected"):
-        return True, ""
+        return False, "调度出错：{}".format(type(e).__name__), None
+    sel = r.get("selected")
+    if sel:
+        req = r.get("requirements") or {}
+        return True, "", {"name": sel.get("name", ""), "type": sel.get("type", ""), "conn": sel.get("conn", ""),
+                          "group": sel.get("group", ""), "cpu": req.get("cpu"), "mem": req.get("mem")}
     parts = []
     for ev in r.get("evaluations") or []:
         why = "；".join(ev.get("reasons") or [])
         if why:
             parts.append("{}:{}".format(ev.get("name", "?"), why))
-    return False, "；".join(parts[:3]) or "各处都放不下"
+    return False, "；".join(parts[:3]) or "各处都放不下", None
 
 
 def child_or_process_alive(info, children):
@@ -525,9 +559,34 @@ def dedupe_successful_requeue(root, st, job, info):
         print("收：{} 的同名同内容重复入队已去掉，只派一次".format(job), flush=True)
 
 
+def placement_waited_out(outcome, log):
+    """fac run 竞争输了排队到点：这是等位，不是环境失败。"""
+    out = outcome.get("out") or ""
+    if not out:
+        return False
+    placement = read_text(os.path.join(out, "placement.err"))
+    if "排队超过" in placement:
+        return True
+    return outcome.get("rc") == 75 and "排队超过" in log and not os.path.exists(os.path.join(out, "stdout.txt"))
+
+
 def save_and_wake(root, st, reason, action):
     save_state(root, st)
     wake(reason, action)
+
+
+def stale_judge_result(st, thing, info):
+    """评审开工以后作者又交过一版：这条结果是上一轮的，不能进新一轮。"""
+    done = st.get("author_done", {}).get(thing, 0)
+    if not done:
+        return False
+    base = info.get("author_done_at_start")
+    if base is None:
+        base = info.get("started", 0)
+    try:
+        return float(base) < float(done)
+    except (TypeError, ValueError):
+        return True
 
 
 def finalize_finished(root, st, children):
@@ -546,6 +605,10 @@ def finalize_finished(root, st, children):
         role = info.get("role", "")
         thing = thing_of(job)
         log = log_since(root, job, info.get("log_offset", 0))
+        if placement_waited_out(outcome, log):
+            requeue_job(root, job)
+            print("收：{} 竞争后放不下，回队等位（不占重派名额）".format(job), flush=True)
+            continue
         if outcome.get("quota"):
             requeue_job(root, job)
             save_and_wake(root, st, "额度尽", "{} 的额度用尽了，任务书已放回队列。照 cost.jsonl 看哪家；换一家或等额度恢复再起泵".format(job))
@@ -643,10 +706,12 @@ def dispatch(root, st):
             blockers.append("{} 没有可选的工人".format(job))
             continue
         spec["_engine"] = eng
-        ok, why = placement_check(root, job, eng, spec)
+        extra = inflight_reservations(root, st, active_project_leases(root))
+        ok, why, placement = placement_check(root, job, eng, spec, extra)
         if not ok:
             blockers.append("{} 放不下：{}".format(job, why))
             continue
+        spec["_placement"] = placement
         if launch(root, job, spec, st, dispatch.children):
             dequeue(root, job)
             inflight.add(job)

@@ -329,12 +329,16 @@ run)
   run_cleanup() { [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; release_lease; }
   trap run_cleanup EXIT
 
-  only=""; [ -n "${FAC_HOST:-}" ] && only="${FAC_HOST}"
+  only="${FAC_PLACE_ONLY:-}"; [ -z "$only" ] && [ -n "${FAC_HOST:-}" ] && only="${FAC_HOST}"
   pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$")
   [ -n "$only" ] && pl_args+=(--only "$only")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)
-  if ! python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; then
-    prc=$?; cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; exit "$prc"
+  # 照常跑完再看退出码：写成 if ! …; then prc=$? 拿到的是 0，排队超时会显示成成功
+  python3 "$HERE/placing.py" "${pl_args[@]}" > "$out/placement.json" 2> "$out/placement.err"; prc=$?
+  if [ "$prc" != 0 ]; then
+    cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; echo "$prc" > "$out/rc"
+    tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 ${prc}），工人没启动" >&2
+    exit "$prc"
   fi
   {
     IFS= read -r place_name; IFS= read -r place_type; IFS= read -r place_conn
