@@ -4,7 +4,7 @@
 # push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出 running、done rc=N 或 missing（连不上退出 10）。“发出去才发现没派出去”写死为：poll 输出 done rc=75，并另有一行“没派出去：<原因>”。pull 取回输出、笔记、提交和 _tmp/evidence；插件通道先重连一次；FAC_SAVE_WIP=1 时先把未提交改动收成 WIP（_ref/ 不进提交）并推上，WIP 推不上算拉回失败。pull 取回后由 settle（唯一出处）回答“远程这份能不能丢”：远程工作目录的 HEAD 按提交号已在本机仓库、没有未提交的改动（有就先收成 WIP 推上、拉回再核，不看这一轮有没有 FAC_SAVE_WIP）、本轮推回的退出码是 0（runner 留的 push.rc 不是 0 就判不能丢，只有带 WIP 的那一轮重推）；三样全过才许删目录（destroy files）、释放占用、报成功，任一不过就不删、占用标保留、打恢复命令、退出非 0。恢复命令一律带 FAC_SAVE_WIP=1，执行的也是 settle。push（重派前）同样先问 settle。超时变量只许 1 到 86400 的整数，0、负数、非整数报错退出。destroy 可分两步：destroy stop 先停工人（Linux 按 /proc/*/environ、macOS 用 ps eww 兜底，按 FAC_RUN_TOKEN 找整棵进程树，含脱组孙进程）并确认没了；destroy files 后删工作区。capabilities 有 destroy-split 表示实现了这两步；老驱动不实现时 fac 照旧先 pull 后一次 destroy。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
 # prepare 是闸（启动模型以前）：启动脚本实现了 --probe 的，在这家工人自己的沙箱里把工具真跑一遍，标准输出打一行
 #   FACBOXJSON {…}（fac run 转手记进缓存，下一轮选场所用）；这件活明写要的工具（FAC_NEED_TOOLS，空格隔开）沙箱里缺、或探测没跑起来，退出非 0，fac run 冷却这处、换一处重选；
-#   不打这一行的驱动，要构建工具的活不当它能接。kit 整份先推到临时目录、检查能执行了再整体换名（换名加锁，最多等 FAC_KIT_LOCK_WAIT 秒，缺省 60）；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
+#   不打这一行的驱动，要构建工具的活不当它能接。kit 整份先推到临时目录、检查能执行了再整体换名（换名加锁，最多等 FAC_KIT_LOCK_WAIT 秒，缺省 60；锁目录里记着持锁的 pid 和时间，持锁的 pid 已经不在、或锁超过 10 分钟，等锁的当陈旧锁拆掉重拿）；kit 里带 compat（macOS 没有 timeout）poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
 # 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。 PATH 怎么补只写在一处：engines/fac-path.sh（随 kit 带过去）。
 # 每条 ssh、rsync、走 ssh 的 git 都有上限（FAC_SSH_TIMEOUT、FAC_XFER_TIMEOUT、FAC_ALIVE_TIMEOUT、FAC_CONNECT_TIMEOUT，秒），到点算这条命令失败：拉回超时就是拉回失败。
 # 复用主连接（ControlPath）每个动作开头先用一条带超时的真命令验活，不活就 -O exit 重建；push 前远程有还没回本机的提交先拉回，拉不回就停下，绝不 -f 盖掉。
@@ -282,24 +282,49 @@ for dp,ds,fs in os.walk(kitdir):
                 x=x.replace(s_,dst); changed=True
         if changed: open(p,"w",encoding="utf-8").write(x)
 PYREW
-  # 整份 kit 先在本地凑齐：启动脚本那份副本（engine）、它目录里的东西、清单带的、runner、fac-path.sh。推到远程的临时目录，
+  # 整份 kit 先在本地凑齐：启动脚本那份副本（engine）、它目录里的东西、清单带的、runner、fac-path.sh、compat（macOS 没有 timeout：启动脚本的 --probe、
+  # runner 起工人时照写的 timeout 在 kit 里找系统没有的，走这份）。推到远程的临时目录，
   # 检查能执行了再整体换名：别人要么看到旧的一份、要么看到新的一份，看不到半份。两件同时往同一处推，各推各的临时目录，换名那一步加锁，谁也不嵌进谁、
   # 谁也不盖谁（下面 swap 里）
-  { [ -f "$kittmp/engine" ] || cp "$kittmp/$(basename "$EP")" "$kittmp/engine"; } && cp "$HERE/remote-runner.sh" "$kittmp/runner" && cp "$HERE/../engines/fac-path.sh" "$kittmp/fac-path.sh" || { echo "kit 凑不齐，push 停下" >&2; exit 1; }
+  { [ -f "$kittmp/engine" ] || cp "$kittmp/$(basename "$EP")" "$kittmp/engine"; } && cp "$HERE/remote-runner.sh" "$kittmp/runner" && cp "$HERE/../engines/fac-path.sh" "$kittmp/fac-path.sh" && mkdir -p "$kittmp/compat" && cp -r "$HERE/../compat/." "$kittmp/compat/" || { echo "kit 凑不齐，push 停下" >&2; exit 1; }
   ktmp="$KIT.new.$$"
   xfer rsync -a "$kittmp/" "$H:$ktmp/" || { rm -rf "$kittmp"; exit 1; }
   rm -rf "$kittmp"
   # 换 kit 加锁（mkdir 锁目录，原子）：两件挤在“旧 kit 已移走、新 kit 未落位”的窗口时，mv 的目标已是目录，不失败（rc=0）而是把源嵌进去（k/t），
   # 留下 zcode.new.*、后到的那份没生效。拿不到锁就等，最多 FAC_KIT_LOCK_WAIT（缺省 60）秒，超时报错退非零；锁在退出时释放。
+  # 陈旧锁：拿锁和放锁之间远程 bash 被杀（ssh 断、机器重启），锁目录留下，以前之后每次 push 都等到头报错。现在拿到锁的在锁目录里留 owner（pid 和拿锁的纪秒），
+  # 等锁的发现持锁的 pid 在这台机器上已经不在、或者锁超过 10 分钟，就当陈旧的拆掉再拿（留一行日志）。
   # 换名前目标还在就先挪开，挪不开、换不上名都报错退出（换不上把旧的挪回原处），哪一步失败都不留临时目录
   swap=$(cat <<EOSS
 set -e
-t="\$HOME/$ktmp"; k="\$HOME/$KIT"; old="\$k.old.\$\$"; lock="\$k.lock"; maxwait="\${FAC_KIT_LOCK_WAIT:-60}"; begun=\$(date +%s)
+t="\$HOME/$ktmp"; k="\$HOME/$KIT"; old="\$k.old.\$\$"; lock="\$k.lock"; maxwait="\${FAC_KIT_LOCK_WAIT:-60}"; begun=\$(date +%s); stale_after=600
+# stale <pid> <拿锁的纪秒>：pid 在这台机器上已经不在，或者锁拿了 stale_after 秒还没放。两个数缺一个、不是数字的不当陈旧；判断写进 why
+stale() {
+  pid="\${1:-}"; at="\${2:-}"; [ -n "\$pid" ] && [ -n "\$at" ] || return 1
+  case "\$pid\$at" in *[!0-9]*) return 1;; esac
+  kill -0 "\$pid" 2>/dev/null || { why="持锁的 pid 在这台机器上已经不在"; return 0; }
+  age=\$(( \$(date +%s) - at )); [ "\$age" -ge "\$stale_after" ] && { why="拿了 \${age} 秒还没放"; return 0; }
+  return 1
+}
 until mkdir "\$lock" 2>/dev/null; do
-  [ \$(( \$(date +%s) - begun )) -lt "\$maxwait" ] || { echo "等另一件换 kit 的锁超过 \${maxwait} 秒：\$lock 还在。上次换 kit 被打断会留下它；确认那边没有别的 push 在换，删掉这个目录再推" >&2; rm -rf "\$t"; exit 1; }
+  if [ -f "\$lock/owner" ] && read -r pid at < "\$lock/owner" && stale "\$pid" "\$at"; then
+    # 拆以前先把锁目录改名挪开：改名是原子的，同时发现陈旧的几方只有一方挪得动；挪开以后核一遍还是刚才那个持锁者才删，
+    # 换了人（别的一方刚拆掉、刚拿上）就原样挪回去
+    gone="\$lock.gone.\$\$"
+    if mv "\$lock" "\$gone" 2>/dev/null; then
+      if read -r p2 a2 < "\$gone/owner" 2>/dev/null && [ "\$p2" = "\$pid" ] && [ "\$a2" = "\$at" ]; then
+        echo "换 kit 的锁 \$lock 是陈旧的（\${why}：pid \${pid}）：拆掉重拿" >&2; rm -rf "\$gone"
+      elif [ ! -e "\$lock" ]; then mv "\$gone" "\$lock"
+      else rm -rf "\$gone"; fi
+    fi
+    continue
+  fi
+  [ \$(( \$(date +%s) - begun )) -lt "\$maxwait" ] || { echo "等另一件换 kit 的锁超过 \${maxwait} 秒：\$lock 还在（持锁的 pid 还在、锁不满 \${stale_after} 秒，当它是活的）。换 kit 被打断留下的陈旧锁会自己拆掉；一直这样是有一件 push 卡在换 kit 里，确认以后删掉这个目录再推" >&2; rm -rf "\$t"; exit 1; }
   sleep 0.2
 done
-trap 'rmdir "\$lock" 2>/dev/null || :' EXIT
+echo "\$\$ \$(date +%s)" > "\$lock/owner"
+# 放锁只放自己那份（owner 里的 pid 是自己）：锁已经被别的一方拆掉重拿的，不动人家的
+trap 'read -r pid _ < "\$lock/owner" 2>/dev/null && [ "\$pid" = "\$\$" ] && rm -rf "\$lock"; :' EXIT
 [ -x "\$t/engine" ] || { echo "kit 里没有能执行的 engine：启动脚本引用的主控机路径没进 kit" >&2; rm -rf "\$t"; exit 1; }
 if [ -e "\$k" ] || [ -L "\$k" ]; then mv "\$k" "\$old" || { echo "旧的 kit 挪不开：\$k → \$old" >&2; rm -rf "\$t"; exit 1; }; fi
 mv "\$t" "\$k" || { echo "新 kit 换不上名：\$t → \${k}，旧的挪回原处" >&2; mv "\$old" "\$k" 2>/dev/null || :; rm -rf "\$t"; exit 1; }
