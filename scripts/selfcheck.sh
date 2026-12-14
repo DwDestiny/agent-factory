@@ -9,6 +9,29 @@ H="$(cd "$(dirname "$0")/.." && pwd -P)"; bad=0; n=0
 if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
 ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; fi; }   # 标签里带命令替换的，先把退出码存进变量再 ok，不然命令替换会把它冲成自己的退出码，这条永远绿
 has() { grep -q -- "$2" <<<"$1"; }
+token_gone() { python3 - "$1" <<'PYTOKCHK'
+import os,subprocess,sys
+tok=("FAC_RUN_TOKEN="+sys.argv[1]).encode() if len(sys.argv)>1 and sys.argv[1] else b""
+if not tok: sys.exit(1)
+found=[]
+if os.path.isdir("/proc"):
+    for n in os.listdir("/proc"):
+        if not n.isdigit(): continue
+        try:
+            st=open("/proc/%s/stat"%n,"rb").read(); rest=st[st.rfind(b")")+2:].split()
+            env=open("/proc/%s/environ"%n,"rb").read()
+        except OSError: continue
+        if rest and rest[0]!=b"Z" and tok in env.split(b"\0"): found.append(n)
+else:
+    try: out=subprocess.check_output(["ps","eww","-eo","pid=,command="],stderr=subprocess.DEVNULL).decode("utf-8","replace")
+    except (OSError,subprocess.CalledProcessError): out=""
+    for line in out.splitlines():
+        p=line.strip().split(None,1)
+        if p and p[0].isdigit() and tok.decode() in line: found.append(p[0])
+if found: print("token 进程还在："+" ".join(found),file=sys.stderr)
+sys.exit(1 if found else 0)
+PYTOKCHK
+}
 touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
 
 echo "== 文字"
@@ -589,6 +612,20 @@ printf '#!/usr/bin/env bash\nn="$1/_tmp/notes/cutoff-engn/note.sh"; bash "$n" �
 mkdir -p _tmp/factory/cutoff; cp _tmp/factory/j1/brief.md _tmp/factory/cutoff/; FAC_STEP_POLL=1 FAC_ENGINES=engn bash "$F" run engn cutoff "$X" 60 调研 > "$T/o" 2>&1; a=$?; b="$(cat "$T/o")"
 [ $a = 124 ] && has "$b" 第一条 && has "$b" 第二条 && has "$b" "掐断前 5 分钟" && has "$b" 别续原会话 && [ -s _tmp/factory/cutoff/out-engn/steps ]; ok "超时也交得出已查到的，说清最后什么时候动手" $?
 grep -q 到点了 _tmp/factory/cutoff/out-engn/said && grep -q 边查边记 _tmp/factory/cutoff/brief.run.md; ok "到七成就提醒工人收尾" $?; rm "$HOME"/.config/factory/ext/pulse-*
+# 停本机 fac run：同一套收尾——脱组孙进程按本轮令牌清掉、WIP 和 handover 回本机、占用释放
+# （负向核对：TERM 只退出不收尾，或不按令牌清孙进程，这条红）
+printf '#!/usr/bin/env bash\ncd "$1" || exit 2\necho wip-local > wip.txt\npython3 -c "import os,time; os.setsid(); time.sleep(90)" >/dev/null 2>&1 &\npython3 -c "import subprocess,sys;\ntry: subprocess.run([\"sleep\",\"90\"],timeout=float(sys.argv[1]))\nexcept subprocess.TimeoutExpired: sys.exit(124)" "$4"\n' > "$EN/engs"; chmod +x "$EN/engs"
+git worktree add -q _tmp/wt-stop -b stopw 2>/dev/null || git worktree add -q _tmp/wt-stop
+mkdir -p _tmp/factory/lstop; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/lstop/brief.md
+FAC_LOCAL_RUN=on FAC_ENGINES=engs bash "$F" run engs lstop _tmp/wt-stop 60 审查 > "$T/o" 2>&1 & lp=$!
+i=0; while [ ! -s _tmp/factory/running/lstop-engs ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+tok="$(cut -f7 _tmp/factory/running/lstop-engs 2>/dev/null)"
+i=0; while [ ! -f _tmp/wt-stop/wip.txt ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+kill "$lp"; wait "$lp"; a=$?
+wip="$(cat _tmp/factory/lstop/out-engs/fac-wip.sha 2>/dev/null)"
+[ "$a" = 143 ] && [ -n "$wip" ] && git -C _tmp/wt-stop merge-base --is-ancestor "$wip" HEAD 2>/dev/null && grep -q 'wip.txt' _tmp/factory/lstop/out-engs/fac-wip-status.txt && [ -s _tmp/factory/lstop/out-engs/handover.md ] && token_gone "$tok" && ! find "$HOME/.config/factory/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rcstop=$?
+[ "$rcstop" = 0 ] || { echo "--local stop fac=$a tok=$tok wip=$wip--"; cat "$T/o"; ls -la _tmp/factory/lstop/out-engs 2>&1; }
+ok "本机场所被停：同一套收尾（WIP、handover、脱组孙进程清掉、占用释放）" $rcstop
 # 过程打分：抽别家做的活；差评没写怎样避免就不收
 mkdir -p _tmp/factory/gj/out-enga; echo r > _tmp/factory/gj/out-enga/stdout.txt; printf '{"t":"%s","job":"gj","engine":"enga","role":"作者","rc":0,"ver":"9.9.9"}\n' "$(date -u +%FT%TZ)" >> _tmp/factory/cost.jsonl
 python3 "$H/scripts/audit.py" sample "$PWD/_tmp/factory" 50 engb > "$T/s1"; python3 "$H/scripts/audit.py" sample "$PWD/_tmp/factory" 50 enga > "$T/s2"; grep -q '^gj' "$T/s1" && ! grep -q '^gj' "$T/s2"; ok "打分要换一家" $?
@@ -798,6 +835,7 @@ cat > "$PB/ssh" <<'E'
 #!/usr/bin/env bash
 # 替身 ssh，照真机行为：带 -n 时标准输入是 /dev/null（不读 stdin）；执行的是命令行最后那个参数。
 # 命令必须是 base64 管道（探测脚本走命令行传）；是 sh/空/别的说明喂错了（比如还想从 stdin 喂脚本），当连不上。
+if [ "${1:-}" = "-G" ]; then cp=none; for a in "$@"; do case "$a" in ControlPath=*) cp="${a#ControlPath=}";; esac; done; printf 'controlpath %s\ncontrolmaster no\n' "$cp"; exit 0; fi   # 真 ssh -G 打生效的配置，这里只认选项里带的 ControlPath；不记日志
 nf=0; last=""
 for a in "$@"; do [ "$a" = "-n" ] && nf=1; last="$a"; done
 tgt="${@:(-2):1}"
@@ -805,12 +843,18 @@ echo "$tgt nf=$nf" >> "$SSH_LOG"
 # 每台假机器自己的探测参数：<替身目录>/hostenv/<主机名> 一行一个 KEY=VALUE，盖过外面给的（要一处有 Chrome、一处没有时用）
 he="$(dirname "$0")/hostenv/$tgt"; [ ! -f "$he" ] || { set -a; . "$he"; set +a; }
 [ -z "${SSH_ARGS_LOG:-}" ] || printf '%s\n' "$*" >> "$SSH_ARGS_LOG"   # 带了参数日志就记全参数（插件 connect 的 ssh 选项有没有用上，看这里）
+# 复用主连接失效（标志文件在，真机出过）：-O check 照样报活，别的命令全卡在死连接上，直到 -O exit 把旧主连接拆掉
+if [ -n "${DRIVER_REMOTE_HOME:-}" ] && [ -f "$DRIVER_REMOTE_HOME/muxdead" ]; then
+  case " $* " in *" -O exit "*) rm -f "$DRIVER_REMOTE_HOME/muxdead"; exit 0;; *" -O check "*) exit 0;; esac
+  sleep 1000
+fi
 # 驱动自检只要一个持久假远程：base64 命令解开跑，git-upload-pack/receive-pack 这类原样跑；都落在 DRIVER_REMOTE_HOME。
 # 探测脚本（解出来带 FACPROBE1）仍交给 fake-remote：PCPU/PMEM*/PLOAD1 这些假环境生效，不读跑自检那台机器的真负载。
 # git 协议要走 stdin/stdout，不能像探测替身那样先偷吃 stdin。
 FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
 if [ -n "${DRIVER_REMOTE_HOME:-}" ]; then
   mkdir -p "$DRIVER_REMOTE_HOME"; export HOME="$DRIVER_REMOTE_HOME"; cd "$HOME" || exit 1
+  [ -f "$DRIVER_REMOTE_HOME/down" ] && exit 255
   case "$last" in
   *base64*)
     b64=$(printf '%s\n' "$last" | sed -n 's/^(echo \([^ ]*\).*/\1/p')
@@ -835,7 +879,9 @@ E
 cat > "$PB/rsync" <<'E'
 #!/usr/bin/env python3
 # 替身 rsync：只认识 主机:路径，把远程侧映到 DRIVER_REMOTE_HOME；本地路径不动。
-import os,sys,shutil
+import os,sys,shutil,time
+hang=os.environ.get('RSYNC_HANG','')   # 带 RSYNC_HANG 的那一串出现在参数里就挂着不返回（真机出过：拉回的 rsync 挂了 2 小时）
+if hang and any(hang in x for x in sys.argv[1:]): time.sleep(1000)
 args=[x for x in sys.argv[1:] if not x.startswith('-')]
 if len(args)<2: sys.exit(1)
 srcs,dest=args[:-1],args[-1]
@@ -1558,6 +1604,315 @@ python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["facts"]; sys.exit(0
 [ "$a" = 0 ] && [ "$pf" = 0 ] && grep -q 报告 _tmp/factory/dr1/out-zcode/stdout.txt && [ "$(cat _tmp/factory/dr1/out-zcode/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fh"' && [ -f "$DRH/fac/out/dr1/notes/note.sh" ] && [ ! -d "$DRH/fac/work/dr1" ]; rc18a=$?; [ $rc18a = 0 ] || { echo "--18a fac out--"; cat "$T/o"; cat "$CF/probe/fh" 2>/dev/null; ls "$DRH/fac/out/dr1" "$DRH/fac/kit/zcode" 2>&1 | head -20; cat "$DRH/fac/out/dr1/driver.log" 2>/dev/null | tail -5; }
 ok "真 remote.sh 跑通七步：_tmp 相对工作树不重复，note.sh 带到远程，主体写 rc/cost，跑完 destroy 清克隆；探测吃注入的假资源" $rc18a
 
+# 19a. 远程活到点被掐断：先清本轮令牌标记的父子进程，再做 WIP、拉回核对，核对过才删远程目录
+#     （负向核对：不清令牌、不做 WIP，或核对没过也删目录，这条红）
+cp "$EN/zcode" "$T/zcode-normal"
+git worktree add -q _tmp/wt-cut -b cutw 2>/dev/null || git worktree add -q _tmp/wt-cut
+cat > "$EN/zcode" <<'EZCUT'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+echo wip-remote > wip.txt
+python3 -c "import os,time; os.setsid(); time.sleep(90)" >/dev/null 2>&1 &
+python3 -c "import subprocess,sys;
+try: subprocess.run([\"sleep\",\"90\"],timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired: sys.exit(124)" "$4"
+EZCUT
+chmod +x "$EN/zcode"
+mkdir -p _tmp/factory/dcut; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dcut/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dcut _tmp/wt-cut 2 审查 > "$T/o" 2>&1; a=$?
+tok="$(sed -n 's/^FAC_RUN_TOKEN=//p' "$DRH/fac/out/dcut/run.env" 2>/dev/null)"; wip="$(cat _tmp/factory/dcut/out-zcode/fac-wip.sha 2>/dev/null)"
+[ "$a" = 124 ] && [ -n "$wip" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$wip" HEAD 2>/dev/null && grep -q 'wip.txt' _tmp/factory/dcut/out-zcode/fac-wip-status.txt && grep -q 'fac 在被掐断时替工人保存' _tmp/factory/dcut/out-zcode/fac-wip-log.txt && [ -s _tmp/factory/dcut/out-zcode/handover.md ] && grep -q '交接清单' "$T/o" && token_gone "$tok" && [ ! -d "$DRH/fac/work/dcut" ]; rc19a=$?
+[ "$rc19a" = 0 ] || { echo "--19a fac=$a tok=$tok wip=$wip--"; cat "$T/o"; ls -la _tmp/factory/dcut/out-zcode "$DRH/fac/out/dcut" 2>&1; }
+ok "远程被掐断：WIP 和 handover 拉回，脱组孙进程清掉，核对过后才删远程目录" $rc19a
+
+# 19b/19c. 主连接断在收尾中途：拉回核对失败要退出非 0、保远程目录并给一条恢复命令；没拉回前重派同名活在 push 前先拉回，拉不回就停下；占着保留的占用时不排队
+#     （负向核对：pull 不核对、失败照删目录，这两条红；push 的两条见 19c，重派不空等见 19h）
+cat > "$EN/zcode" <<'EZCOM'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+echo worker-change > committed.txt
+git add committed.txt
+git commit -qm worker-commit
+echo remote-worker-report > "$3/stdout.txt"
+EZCOM
+chmod +x "$EN/zcode"; rm -f "$DRH/down"
+mkdir -p _tmp/factory/dcut2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dcut2/brief.md
+( i=0; while [ ! -f "$DRH/fac/out/dcut2/stop.pids" ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done; [ -f "$DRH/fac/out/dcut2/stop.pids" ] && touch "$DRH/down" ) & wp=$!
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dcut2 _tmp/wt-cut 60 审查 > "$T/o" 2>&1; a=$?
+kill "$wp" 2>/dev/null || :
+firstbad="$(cat "$T/o")"
+rhead="$(git --git-dir="$DRH/fac/schedproj.git" rev-parse cutw 2>/dev/null)"
+[ "$a" != 0 ] && has "$firstbad" '拉回失败' && has "$firstbad" '远程路径：fh:~/fac/work/dcut2' && has "$firstbad" '重连后一条命令拉回' && has "$firstbad" 'remote.sh pull' && has "$firstbad" 'FAC_RECOVER=1' && [ -d "$DRH/fac/work/dcut2" ] && find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rc19b=$?
+lf="$(python3 - "$H" <<'PYLF'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease("fh","schedproj","dcut2","zcode")
+print(r["file"] if r else "")
+PYLF
+)"
+python3 - "$H" "$lf" <<'PYHELDTEST'
+import os,sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+path=sys.argv[2]
+rows=placing.read_leases()
+row=next((x for x in rows if x.get("file")==path),None)
+assert row and row.get("held"), "拉回失败的占用没标保留"
+placing.reap_leases([{"name":"fh","type":"host","conn":"fh"}], {})
+assert os.path.exists(path), "标保留的占用被过期回收"
+assert any(x.get("file")==path for x in placing.active_leases(placing.read_leases())), "标保留的占用不算在用"
+PYHELDTEST
+rc19hold=$?
+# 19h. 同名活的占用标着保留时重派：属于这件活自己、又不会过期，排队等到超时也轮不到——当场退出 73、给出能照抄的恢复命令，不空等
+#      （负向核对：fac run 不认这份保留占用，排队到 FAC_QUEUE_MAX（或 FAC_NO_QUEUE 退回本机），退出码不是 73、没有恢复命令，这条红）
+t0=$(date +%s)
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_QUEUE_MAX=2 FAC_QUEUE_POLL=0.2 "$H/scripts/compat/timeout" 60 bash "$F" run zcode dcut2 _tmp/wt-cut 60 审查 > "$T/reheld" 2>&1; h=$?
+hel=$(( $(date +%s) - t0 )); hrep="$(cat "$T/reheld")"
+[ "$h" = 73 ] && [ "$hel" -lt 20 ] && has "$hrep" '这件活上次没收干净，不排队、不重派' && has "$hrep" '先恢复再重派' && has "$hrep" 'FAC_RECOVER=1' && has "$hrep" 'remote.sh pull' && has "$hrep" "FAC_LEASE_FILE=$lf " && [ -e "$lf" ] && [ -d "$DRH/fac/work/dcut2" ]; rc19h=$?
+[ "$rc19h" = 0 ] || { echo "--19h fac=$h 用时=${hel}s--"; cat "$T/reheld"; }
+ok "同名活的占用标保留时重派：当场退出 73、给出恢复命令，不排队空等（${hel} 秒）" $rc19h
+# 19c. 没拉回的远程提交还在时重派同名活：push 前先把它拉回本机再派；拉不回（本机分支和它分叉）就停下，远程提交不被盖掉
+#      （负向核对：push 不先拉回，前半退出非 0，红；不查远程头照 -f 推，后半的裸仓库头被换掉，红）
+rm -f "$DRH/down"
+penv="FAC_PLACE_CONN=fh FAC_JOB=dcut2 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE=$SP/_tmp/wt-cut FAC_BRIEF=$SP/_tmp/factory/dcut2/brief.run.md FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT=$SP FAC_PROJECT=schedproj DRIVER_REMOTE_HOME=$DRH"
+oldhead="$(git -C _tmp/wt-cut rev-parse HEAD)"; git -C _tmp/wt-cut commit -q --allow-empty -m 本机分叉
+env $penv FAC_OUT="$SP/_tmp/factory/dcut2/out-zcode" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push > "$T/repush" 2>&1; b=$?
+rep="$(cat "$T/repush")"
+[ "$b" != 0 ] && has "$rep" '重派保护' && has "$rep" "$rhead" && has "$rep" '不能快进' && has "$rep" '不能强推盖掉' && [ "$(git --git-dir="$DRH/fac/schedproj.git" rev-parse cutw 2>/dev/null)" = "$rhead" ] && ! git -C _tmp/wt-cut merge-base --is-ancestor "$rhead" HEAD 2>/dev/null; rc19c=$?
+git -C _tmp/wt-cut update-ref HEAD "$oldhead"
+env $penv FAC_OUT="$SP/_tmp/factory/dcut2/out-zcode" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push > "$T/repush2" 2>&1; c2=$?
+[ "$c2" = 0 ] && has "$(cat "$T/repush2")" '已先拉回' && git -C _tmp/wt-cut merge-base --is-ancestor "$rhead" HEAD 2>/dev/null && [ "$(git --git-dir="$DRH/fac/schedproj.git" rev-parse cutw 2>/dev/null)" = "$rhead" ]; rc19c2=$?
+[ "$rc19c2" = 0 ] || { echo "--19c2 push=$c2--"; cat "$T/repush2"; }
+# 19c3. runner 干完推不上裸仓库（push.rc）时重派同名活：远程工作目录的头比裸仓库的新——push 先在远程推上分支，再拉回本机，接着派
+#      （负向核对：拿掉“先在远程推上分支”那一步，远程头和裸仓库对不上，报重派保护退出 1，这条红）
+rw0="$(git -C "$DRH/fac/work/dcut2" rev-parse HEAD)"; echo runner-unpushed > "$DRH/fac/work/dcut2/runner-unpushed.txt"
+git -C "$DRH/fac/work/dcut2" add runner-unpushed.txt; git -C "$DRH/fac/work/dcut2" commit -qm runner-unpushed; rw1="$(git -C "$DRH/fac/work/dcut2" rev-parse HEAD)"
+git --git-dir="$DRH/fac/schedproj.git" update-ref refs/heads/cutw "$rw0"   # 照 runner 没推上：裸仓库的头停在上一轮
+env $penv FAC_OUT="$SP/_tmp/factory/dcut2/out-zcode" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push > "$T/repush3" 2>&1; c3=$?
+[ "$c3" = 0 ] && has "$(cat "$T/repush3")" '已先拉回' && [ "$rw1" != "$rw0" ] && [ "$(git --git-dir="$DRH/fac/schedproj.git" rev-parse cutw 2>/dev/null)" = "$rw1" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$rw1" HEAD 2>/dev/null; rc19c3=$?
+[ "$rc19c3" = 0 ] || { echo "--19c3 push=$c3--"; cat "$T/repush3"; }
+ok "runner 的提交没推上裸仓库时重派同名活：push 先在远程推上分支，再拉回本机分支，接着派" $rc19c3
+FAC_PLACE_CONN=fh FAC_JOB=dcut2 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-cut" FAC_BRIEF="$SP/_tmp/factory/dcut2/brief.run.md" FAC_OUT="$SP/_tmp/factory/dcut2/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_PROJECT=schedproj FAC_NOTE_DIR="$SP/_tmp/wt-cut/_tmp/notes/dcut2-zcode" FAC_RECOVER=1 FAC_LEASE_FILE="$lf" DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" pull > "$T/repull" 2>&1; c=$?
+[ "$c" = 0 ] && git -C _tmp/wt-cut merge-base --is-ancestor "$rhead" HEAD 2>/dev/null && [ ! -d "$DRH/fac/work/dcut2" ] && [ ! -e "$lf" ]; rc19d=$?
+[ "$rc19b" = 0 ] || { echo "--19b first fac=$a--"; cat "$T/o"; ls -la "$DRH/fac/work" "$CF/leases" 2>&1; }
+[ "$rc19c" = 0 ] || { echo "--19c repush=$b--"; cat "$T/repush"; }
+[ "$rc19d" = 0 ] || { echo "--19d repull=$c--"; cat "$T/repull"; }
+ok "断主连接后拉回核对失败：退出非 0、保远程目录和占用，重连后一条命令拉回" $rc19b
+ok "没拉回的远程提交还在、拉不回（本机分叉）：push 前停下报出提交号，远程提交不被盖掉" $rc19c
+ok "没拉回的远程提交拉得回：push 前先拉回并进本机分支，再接着派" $rc19c2
+ok "拉回失败留下的占用标保留：不被过期回收，仍算在用" $rc19hold
+ok "重连后用给出的 remote.sh pull 命令能把远程提交拉回" $rc19d
+cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"
+
+# 19i. 拉回失败留下的保留占用，远端恢复后重派同名活：run 开头先自动再拉回一次（整段有总上限、带 WIP），核对过后删远程目录、释放占用，接着把活派完
+#      （负向核对：fac run 见保留占用直接退 73、不自动拉回，这条红）
+heldlease() { python3 - "$H" "${1:-}" <<'PYHL'
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+mode=sys.argv[2]
+if mode=="make":   # 照 19b 留下的样子造一条保留占用（属主早不在了，只有 held 撑着）
+    with placing.lease_lock(): placing.write_lease({"kind":"worker","cpu":0.5,"mem":1,"pid":999999999,"proc_start":"","ts":time.time(),"remote_pid":"","job":"drec","engine":"zcode","role":"审查","project":"schedproj","place":"fh","place_type":"host","conn":"fh","group":"","held":"拉回或清理失败，待恢复"})
+    sys.exit(0)
+rows=placing.own_held(placing.active_leases(placing.read_leases()),"schedproj","drec","zcode")
+if mode=="release":
+    for r in rows: placing.release_lease(r["file"])
+    sys.exit(0)
+sys.exit(0 if rows else 1)   # 不带参数：这件活还有没有保留着的占用
+PYHL
+}
+remake_drec() { rm -rf "$DRH/fac/work/drec"; git clone -q "$DRH/fac/schedproj.git" "$DRH/fac/work/drec" -b cutw   # 远程工作目录里造一个本机没有的提交，推上裸仓库
+  ( cd "$DRH/fac/work/drec" && echo "$1" > remote-only.txt && git add remote-only.txt && git -c user.name=t -c user.email=t@t commit -qm "$1" && git push -q origin HEAD:refs/heads/cutw ); git -C "$DRH/fac/work/drec" rev-parse HEAD; }
+mkdir -p "$DRH/fac/out/drec/o" _tmp/factory/drec; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/drec/brief.md
+rsha="$(remake_drec remote-only)"; heldlease make >/dev/null
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_QUEUE_MAX=2 FAC_QUEUE_POLL=0.2 "$H/scripts/compat/timeout" 90 bash "$F" run zcode drec _tmp/wt-cut 60 审查 > "$T/reauto" 2>&1; a=$?
+[ "$a" = 0 ] && has "$(cat "$T/reauto")" '先自动再拉回一次' && has "$(cat "$T/reauto")" '自动再拉回成功' && has "$(cat _tmp/factory/drec/out-zcode/driver-recover.log 2>/dev/null)" '恢复完成' && git -C _tmp/wt-cut merge-base --is-ancestor "$rsha" HEAD 2>/dev/null && ! heldlease && [ ! -d "$DRH/fac/work/drec" ] && [ "$(grep -c '^场所：' _tmp/factory/drec/out-zcode/placement.txt)" = 1 ]; rc19i=$?
+[ "$rc19i" = 0 ] || { echo "--19i fac=$a--"; cat "$T/reauto"; cat _tmp/factory/drec/out-zcode/driver-recover.log 2>&1; ls "$CF/leases" 2>&1; }
+ok "拉回失败留下的保留占用，远端恢复后重派同名活：先自动再拉回，核对过后删远程目录、释放占用，接着派完" $rc19i
+# 19j. 没钉场所时重派保护拦下 push（远程分支头不在本机分支里、拉不回）：远程的东西还在这处，释放占用、换处重派等于把它丢在那儿——
+#      占用标保留、不冷却、不换处，照驱动的退出码非零退出（负向核对：退回“push 失败就释放、冷却、重选”，占用没了、场所换了，这条红）
+lhead="$(git -C _tmp/wt-cut rev-parse HEAD)"; git -C _tmp/wt-cut commit -q --allow-empty -m 本机分叉-19j   # 本机和远程各走一步，远程头拉不回
+rsha2="$(remake_drec remote-only-2)"
+printf 'fh host fh\nf2 host f2\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases/cooldowns"; busy_local
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_QUEUE_MAX=3 FAC_QUEUE_POLL=0.2 "$H/scripts/compat/timeout" 60 bash "$F" run zcode drec _tmp/wt-cut 60 审查 > "$T/reprot" 2>&1; b=$?
+free_local
+[ "$b" != 0 ] && [ "$b" != 75 ] && has "$(cat "$T/reprot")" '重派保护' && has "$(cat "$T/reprot")" '不释放占用、不冷却、不换处' && ! has "$(cat "$T/reprot")" '重选' && [ "$(grep -c '^场所：' _tmp/factory/drec/out-zcode/placement.txt)" = 1 ] && heldlease && ! find "$CF/leases/cooldowns" -type f 2>/dev/null | grep -q . && [ "$(git --git-dir="$DRH/fac/schedproj.git" rev-parse cutw 2>/dev/null)" = "$rsha2" ]; rc19j=$?
+[ "$rc19j" = 0 ] || { echo "--19j fac=$b--"; cat "$T/reprot"; cat _tmp/factory/drec/out-zcode/placement.txt 2>&1; ls "$CF/leases" "$CF/leases/cooldowns" 2>&1; }
+ok "没钉场所时重派保护拦下 push：占用标保留、不冷却、不换处，照实非零退出，远程提交不被盖掉" $rc19j
+heldlease release; git -C _tmp/wt-cut update-ref HEAD "$lhead"; rm -rf "$DRH/fac/work/drec" "$DRH/fac/out/drec"; printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases/cooldowns"
+
+# 19e. 停本机 fac run：它正连着的远程活也走同一套收尾（负向核对：只退出不 destroy/pull，这条红）
+cat > "$EN/zcode" <<'EZSTOPR'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+echo wip-stop > wip.txt
+python3 -c "import os,time; os.setsid(); time.sleep(90)" >/dev/null 2>&1 &
+sleep 90
+EZSTOPR
+chmod +x "$EN/zcode"
+mkdir -p _tmp/factory/dstop; printf '# 任务
+资源：cpu=0.5 mem=1。
+' > _tmp/factory/dstop/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dstop _tmp/wt-cut 60 审查 > "$T/o" 2>&1 & stopfac=$!
+running="$PWD/_tmp/factory/running/dstop-zcode"; tokstop=""; i=0
+while [ $i -lt 400 ]; do
+  [ -f "$running" ] && [ -f "$DRH/fac/work/dstop/wip.txt" ] && { tokstop="$(cut -f7 "$running")"; break; }
+  kill -0 "$stopfac" 2>/dev/null || break
+  sleep 0.1; i=$((i+1))
+done
+[ -n "$tokstop" ] && kill "$stopfac" 2>/dev/null
+wait "$stopfac"; a=$?
+wipstop="$(cat _tmp/factory/dstop/out-zcode/fac-wip.sha 2>/dev/null)"
+[ "$a" = 143 ] && [ -n "$wipstop" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$wipstop" HEAD 2>/dev/null && grep -q 'wip.txt' _tmp/factory/dstop/out-zcode/fac-wip-status.txt && [ -s _tmp/factory/dstop/out-zcode/handover.md ] && token_gone "$tokstop" && [ ! -d "$DRH/fac/work/dstop" ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rc19e=$?
+[ "$rc19e" = 0 ] || { echo "--19e stop=$a tok=$tokstop wip=$wipstop--"; cat "$T/o"; ls -la _tmp/factory/dstop/out-zcode "$DRH/fac/work" 2>&1; }
+ok "停本机 fac run：连着的远程进程没了，WIP 和 handover 回本机，占用释放" $rc19e
+cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"
+
+# 19f. 拉回的 rsync 挂住不返回（真机：挂了 2 小时没有超时）：到点算拉回失败，fac 在时限内非零退出，远程目录还在、占用标保留
+#      （负向核对：rsync 不套上限，fac 卡到外层 90 秒兜底被掐，退出码 124、用时也超，这条红）
+printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/dpull; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dpull/brief.md
+t0=$(date +%s)
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_XFER_TIMEOUT=2 RSYNC_HANG=/dpull/o/ "$H/scripts/compat/timeout" 90 bash "$F" run zcode dpull _tmp/wt-cut 60 审查 > "$T/o" 2>&1; a=$?
+el=$(( $(date +%s) - t0 )); rep="$(cat "$T/o")"
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ "$el" -lt 60 ] && has "$rep" '拉回或清理失败' && has "$rep" '超时' && has "$rep" '没释放' && has "$rep" '重连后一条命令拉回' && [ -d "$DRH/fac/work/dpull" ] && find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rc19f=$?
+[ "$rc19f" = 0 ] || { echo "--19f fac=$a 用时=${el}s--"; cat "$T/o"; ls -la "$DRH/fac/work" "$CF/leases" 2>&1; }
+ok "拉回的 rsync 挂住不返回：${el} 秒内按拉回失败非零退出，远程目录还在、占用没释放" $rc19f
+rm -rf "$CF/leases"
+
+# 19g. 复用主连接失效：-O check 照样报活，每条 ssh 都卡在死连接上（真机出过）：动作开头用带超时的真命令验活，不活就 -O exit 重建，照常做完
+#      （负向核对：验活拿掉或改成 -O check，push 的第一条 ssh 就卡死，外层 60 秒兜底把它掐掉，退出 124，这条红）
+: > "$SSH_ARGS_LOG"; touch "$DRH/muxdead"; t0=$(date +%s)
+FAC_PLACE_CONNECT="$XF/fakebox/connect" FAC_PLACE_CONN=sess-1 FAC_HOST=fh FAC_JOB=dmx FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-cut" FAC_BRIEF="$SP/_tmp/factory/dcut2/brief.run.md" FAC_OUT="$SP/_tmp/factory/dmx" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_PROJECT=schedproj FAC_ALIVE_TIMEOUT=1 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" "$H/scripts/compat/timeout" 60 bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; a=$?
+el=$(( $(date +%s) - t0 )); rm -f "$DRH/muxdead"
+[ "$a" = 0 ] && [ "$el" -lt 40 ] && grep -q -- '-O exit fakehost' "$SSH_ARGS_LOG"; rc19g=$?
+[ "$rc19g" = 0 ] || { echo "--19g push=$a 用时=${el}s--"; cat "$T/o"; grep -c . "$SSH_ARGS_LOG"; grep -- '-O exit' "$SSH_ARGS_LOG" | head -2; }
+ok "复用主连接失效：带超时的真命令验出不来就 -O exit 重建，push 照常做完（${el} 秒）" $rc19g
+
+# 19k. 事故重演：拉回的 rsync 超时后退 73、远程目录和保留占用都在（19f 已核）。照打出来的恢复命令原样执行：提交和没进提交的改动都要回本机，核对过了目录才删、占用才释放
+#      （负向核对：恢复命令不带 FAC_SAVE_WIP，或照抄执行的 pull 不核远程工作目录——没进提交的 left.txt 随目录一起没了，却打“恢复完成”，这条红）
+cat > "$EN/zcode" <<'EZK'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+for i in 1 2 3; do echo "c$i" > "c$i.txt"; git add "c$i.txt"; git commit -qm "c$i"; done
+echo uncommitted > left.txt
+echo done > "$3/stdout.txt"
+EZK
+chmod +x "$EN/zcode"; printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/drk; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/drk/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_XFER_TIMEOUT=2 RSYNC_HANG=/drk/o/ "$H/scripts/compat/timeout" 90 bash "$F" run zcode drk _tmp/wt-cut 60 审查 > "$T/o" 2>&1; a=$?
+lfk="$(python3 - "$H" <<'PYLFK'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease("fh","schedproj","drk","zcode")
+print(r["file"] if r else "")
+PYLFK
+)"
+c3="$(git -C "$DRH/fac/work/drk" rev-parse HEAD 2>/dev/null)"
+rcmd="$(grep '^  FAC_.*remote\.sh pull$' "$T/o" | tail -1)"
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "FAC_LEASE_FILE=$lfk"; rc19k1=$?
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rk" 2>&1; r=$?
+wipk="$(cat _tmp/factory/drk/out-zcode/fac-wip.sha 2>/dev/null)"
+[ "$r" = 0 ] && has "$(cat "$T/rk")" '恢复完成' && [ -n "$wipk" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$c3" HEAD 2>/dev/null && git -C _tmp/wt-cut merge-base --is-ancestor "$wipk" HEAD 2>/dev/null && [ "$(git -C _tmp/wt-cut show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drk" ] && [ ! -e "$lfk" ]; rc19k2=$?
+[ "$rc19k2" = 0 ] || { echo "--19k fac=$a recover=$r c3=$c3 wip=$wipk--"; cat "$T/o" | tail -8; cat "$T/rk"; ls "$CF/leases" 2>&1; }
+ok "拉回超时留下的保留占用：打的恢复命令带 FAC_RECOVER=1、FAC_SAVE_WIP=1 和登记文件；远程目录还在" $rc19k1
+ok "照恢复命令原样执行：3 个提交和没进提交的改动都回本机，核对过了才删远程目录、释放占用" $rc19k2
+
+# 19l. runner 干完推不上裸仓库、留下 push.rc=128（不制造卡顿）：以前 pull 只看裸仓库的分支头，fac run 照样退 0、删远程工作目录、释放占用，提交直接丢。
+#      现在“能不能丢”只问 settle：push.rc 不是 0 就判不能丢——非零退出、远程目录还在、占用标保留、打恢复命令；照恢复命令执行（带 WIP 的那一轮重推）提交才回本机
+#      （负向核对：settle 不看 push.rc，fac run 退 0、远程目录没了、占用释放了，前半红；恢复命令不重推，后半红）
+cat > "$EN/zcode" <<'EZL'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+for i in 1 2 3; do echo "u$i" > "u$i.txt"; git add "u$i.txt"; git commit -qm "u$i"; done
+echo 128 > "$(dirname "$3")/push.rc"
+echo done > "$3/stdout.txt"
+EZL
+chmod +x "$EN/zcode"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/drl; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/drl/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh "$H/scripts/compat/timeout" 90 bash "$F" run zcode drl _tmp/wt-cut 60 审查 > "$T/o" 2>&1; a=$?
+lfl="$(python3 - "$H" <<'PYLFL'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+rows=[x for x in placing.read_leases() if x.get("job")=="drl" and x.get("held")]
+print(rows[0]["file"] if rows else "")
+PYLFL
+)"
+u3="$(git -C "$DRH/fac/work/drl" rev-parse HEAD 2>/dev/null)"
+rcmd="$(grep '^  FAC_.*remote\.sh pull$' "$T/o" | tail -1)"
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drl" ] && [ -n "$lfl" ] && [ -n "$u3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$(cat "$T/o")" 'push.rc=128' && has "$(cat "$T/o")" '重连后一条命令拉回' && ! git -C _tmp/wt-cut merge-base --is-ancestor "$u3" HEAD 2>/dev/null; rc19l1=$?
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rl" 2>&1; r=$?
+[ "$r" = 0 ] && has "$(cat "$T/rl")" '恢复完成' && git -C _tmp/wt-cut merge-base --is-ancestor "$u3" HEAD 2>/dev/null && [ ! -d "$DRH/fac/work/drl" ] && [ ! -e "$lfl" ]; rc19l2=$?
+[ "$rc19l1" = 0 ] && [ "$rc19l2" = 0 ] || { echo "--19l fac=$a recover=$r u3=$u3--"; cat "$T/o" | tail -8; cat "$T/rl"; ls "$CF/leases" 2>&1; }
+ok "runner 留下 push.rc=128：fac run 非零退出，远程目录还在、占用标保留、打恢复命令，提交没丢" $rc19l1
+ok "照恢复命令执行：这一轮重推，3 个提交回本机，核对过了才删远程目录、释放占用" $rc19l2
+# 19o. 正常收尾（这一轮没有 FAC_SAVE_WIP）时远程工作目录里还留着没进提交的改动：settle 的第②样照样管——先收成 WIP 拉回本机，核过了才删远程目录
+#      （负向核对：settle 只在带 FAC_SAVE_WIP 时才看没进提交的东西，forgotten.txt 随目录一起没了、fac run 还退 0，这条红）
+cat > "$EN/zcode" <<'EZO'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+echo normal > committed.txt; git add committed.txt; git commit -qm normal-commit
+echo left-behind > forgotten.txt
+echo done > "$3/stdout.txt"
+EZO
+chmod +x "$EN/zcode"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/dro; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dro/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh "$H/scripts/compat/timeout" 90 bash "$F" run zcode dro _tmp/wt-cut 60 审查 > "$T/o" 2>&1; a=$?
+[ "$a" = 0 ] && [ "$(git -C _tmp/wt-cut show HEAD:forgotten.txt 2>/dev/null)" = left-behind ] && has "$(git -C _tmp/wt-cut log -1 --format=%s)" '替工人保存' && [ ! -d "$DRH/fac/work/dro" ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rc19o=$?
+[ "$rc19o" = 0 ] || { echo "--19o fac=$a--"; tail -6 "$T/o"; }
+ok "正常收尾时远程还有没进提交的改动：也先收成 WIP 拉回本机，核过了才删远程目录、释放占用" $rc19o
+cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"; rm -rf "$CF/leases"
+
+# 19m. 超时变量不听话的写法：0（timeout 当成不限时）、-1 和 abc（timeout 退 125，以前还误报成“重派保护”）一律报错退出，写明哪个变量、合法范围；
+#      坏值不传给 timeout（一次 ssh 都没发），fac run 也不带着它去派（负向核对：拿掉 remote.sh 的 tmo_var，FAC_XFER_TIMEOUT=0 照旧派出去、-1 和 abc 报重派保护，前三条红；
+#      拿掉 fac run 开头的校验，最后一条红）
+rm -f "$DRH/down"; nssh0="$(wc -l < "$SSH_LOG")"
+out="$(env $penv FAC_XFER_TIMEOUT=0 FAC_OUT="$SP/_tmp/factory/dmx" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push 2>&1)"; r=$?
+[ "$r" = 2 ] && has "$out" 'FAC_XFER_TIMEOUT=0' && has "$out" '1 到 86400' && ! has "$out" '重派保护'; a=$?
+out="$(env $penv FAC_XFER_TIMEOUT=-1 FAC_OUT="$SP/_tmp/factory/dmx" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push 2>&1)"; r=$?
+[ "$r" = 2 ] && has "$out" 'FAC_XFER_TIMEOUT=-1' && has "$out" '1 到 86400' && ! has "$out" '重派保护'; b=$?
+out="$(env $penv FAC_XFER_TIMEOUT=abc FAC_OUT="$SP/_tmp/factory/dmx" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push 2>&1)"; r=$?
+[ "$r" = 2 ] && has "$out" 'FAC_XFER_TIMEOUT=abc' && has "$out" '1 到 86400' && ! has "$out" '重派保护'; c=$?
+d=0; for v in FAC_SSH_TIMEOUT FAC_ALIVE_TIMEOUT FAC_CONNECT_TIMEOUT; do out="$(env $penv "$v=0" FAC_OUT="$SP/_tmp/factory/dmx" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" capabilities 2>&1)"; [ "$?" = 2 ] && has "$out" "$v=0" && has "$out" '1 到 86400' || d=1; done
+[ "$(wc -l < "$SSH_LOG")" = "$nssh0" ] || d=1
+e=0; for bv in 0 -1 abc; do out="$(DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh FAC_PULL_TIMEOUT=$bv bash "$F" run zcode drk _tmp/wt-cut 60 审查 2>&1)"; [ "$?" = 2 ] && has "$out" "FAC_PULL_TIMEOUT=$bv" && has "$out" '1 到 86400' || e=1; done
+[ "$(wc -l < "$SSH_LOG")" = "$nssh0" ] || e=1
+[ "$a" = 0 ] || { echo "--19m 0: rc=$r $out--"; }
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$e" = 0 ] || { echo "--19m abc: rc=$r d=$d e=$e $out--"; }
+ok "超时变量写 0：报错退出，写明哪个变量、合法范围（四个驱动变量都查），不当不限时、不传给 timeout" $(( a + d ))
+ok "超时变量写 -1：报错退出，不传给 timeout（退 125），不误报重派保护" $b
+ok "超时变量写 abc：报错退出，不传给 timeout，不误报重派保护；fac run 的 FAC_PULL_TIMEOUT 三种坏值同样当场报错、不去派" $(( c + e ))
+
+# 19n. fac health 列出保留着的占用：哪件活、哪处、多久了、恢复命令（和 fac run 打的是同一个出处）；释放后不再列，退出码不变
+#      （负向核对：health 不列保留占用，前两条红）
+bash "$F" health > "$T/h0" 2>&1; h0=$?
+python3 - "$H" <<'PYHL2'
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+base={"kind":"worker","cpu":0.5,"mem":1,"pid":999999999,"proc_start":"","ts":time.time()-2400,"remote_pid":"","engine":"zcode","role":"审查","project":"schedproj","place":"fh","place_type":"host","conn":"fh","group":"","held":"拉回或清理失败，待恢复","held_ts":int(time.time())-1800}
+with placing.lease_lock():
+    placing.write_lease(dict(base,job="dhl",wt="/nowhere/wt-dhl",tmo="60"))
+    placing.write_lease(dict(base,job="dhl2"))
+PYHL2
+bash "$F" health > "$T/h1" 2>&1; h1=$?; hh="$(cat "$T/h1")"
+[ "$h1" = "$h0" ] && has "$hh" '保留的占用：dhl（zcode，审查）在 fh，保留了 30 分钟：拉回或清理失败，待恢复' && has "$hh" 'FAC_WORKTREE=/nowhere/wt-dhl FAC_BRIEF=' && has "$hh" 'FAC_TMO=60 FAC_BASE=' && has "$hh" 'FAC_RECOVER=1 FAC_SAVE_WIP=1 FAC_LEASE_FILE=' && has "$hh" 'remote.sh pull' && has "$hh" 'release --path'; a=$?
+[ "$h1" = "$h0" ] && has "$hh" '保留的占用：dhl2（zcode，审查）在 fh，保留了 30 分钟' && has "$hh" '没有现成的拉回命令' && [ "$(printf '%s\n' "$hh" | grep -c '^保留的占用：')" = 2 ]; b=$?
+python3 - "$H" <<'PYHL3'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+for x in placing.read_leases():
+    if x.get("job") in ("dhl","dhl2"): placing.release_lease(x["file"])
+PYHL3
+bash "$F" health > "$T/h2" 2>&1; h2=$?; ! has "$(cat "$T/h2")" '保留的占用' && [ "$h2" = "$h0" ]; c=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] || { echo "--19n health rc=${h0}/${h1}--"; grep -A3 '保留的占用' "$T/h1"; }
+ok "fac health 列出保留占用：哪件活、哪处、多久了、恢复命令（带 WIP、带登记文件），退出码不变" $a
+ok "登记里没记工作树的保留占用：说清没有现成命令，给出释放办法；释放后不再列" $(( b + c ))
+
 # 18b. “需要”只认行首：正文转述不硬过滤；行首才硬（负向核对：改回全文 re.search，前半红）
 python3 - "$H" <<'PYUNIT'
 import sys,tempfile,os
@@ -1598,10 +1953,75 @@ mkdir -p _tmp/factory/pe; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/
 c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fb bash "$F" run devin pe _tmp/wt-pl 60 审查 > "$T/o" 2>&1; a=$?
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
-[ "$a" = 0 ] && grep -q fakesess _tmp/factory/pe/out-devin/stdout.txt && [ "$(cat _tmp/factory/pe/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fakesess:fb"' && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q . && [ "$(grep -v '^probe ' "$T/drvlog" | sed 's/ conn=.*//' | tr '\n' ' ')" = 'push prepare start poll poll pull destroy ' ] && ! grep -q . "$SSH_ARGS_LOG" && ! grep -q . "$T/rsyncrsh"; b=$?
+[ "$a" = 0 ] && grep -q fakesess _tmp/factory/pe/out-devin/stdout.txt && [ "$(cat _tmp/factory/pe/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fakesess:fb"' && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q . && [ "$(grep -v '^probe ' "$T/drvlog" | sed 's/ conn=.*//' | tr '\n' ' ')" = 'push prepare start poll poll capabilities pull destroy ' ] && ! grep -q . "$SSH_ARGS_LOG" && ! grep -q . "$T/rsyncrsh"; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; rc16e=$?; [ $rc16e = 0 ] || { echo "--16e fac=$a"; head -20 "$T/o"; cat "$T/drvlog"; }
 ok "插件自带 driver：fac run 直接调它的七个动作，不走 remote.sh；主体写 rc/cost（host 记 <类型>:<名>）并释放租约" $rc16e
 rm -rf "$CF/ext/places/fakesess"; printf 'rh host fh\n' > "$CF/places"
+
+# 16f. 心跳卡住判据：三项进展都不变到阈值就写 stall.log 和台账；任一项变了不报
+#     （负向核对：不解析 hb 第一条红；不看进展只要有 hb 就报，第二条红）
+mkdir -p "$XF/fakestall"
+printf 'order.worker=0\norder.light=0\npolicy=stall-ok\nrepo=stall-ok\naccount_cap=no\n' > "$XF/fakestall/meta"
+cat > "$XF/fakestall/driver" <<'ESTALL'
+#!/usr/bin/env bash
+case "${1:-}" in
+probe) echo "FACPROBE1 type=fakestall os=linux arch=x86_64 cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok cli.devin=yes";;
+capabilities) echo destroy-split;;
+poll) n=$(cat "${FAC_OUT:?}/fake-n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAC_OUT/fake-n"
+  case "$n" in
+  1) echo "hb 100 1 10 abc"; echo running;;
+  2) echo "hb 160 ${HBCHG:-1} 10 abc"; echo running;;
+  *) echo "done rc=0";;
+  esac;;
+pull) echo fakestall-report > "${FAC_OUT:?}/stdout.txt";;
+destroy) exit 0;;
+esac
+exit 0
+ESTALL
+chmod +x "$XF/fakestall/driver"
+printf 'fs fakestall sess\n' > "$CF/places"; printf 'devin * 自动\n' > "$CF/migrate"; printf 'stall-ok=yes\n' > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases"
+for j in st1 st2; do mkdir -p "_tmp/factory/$j"; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > "_tmp/factory/$j/brief.md"; done
+PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_STALL_MIN=0 FAC_HOST=fs bash "$F" run devin st1 _tmp/wt-pl 60 审查 > "$T/o" 2>&1; a=$?
+[ "$a" = 0 ] && grep -q '卡住：st1@fs' "$T/o" && grep -q '卡住：st1@fs' _tmp/factory/st1/out-devin/stall.log && grep '"job":"st1"' _tmp/factory/tally.jsonl | grep -q stall_min; rcst1=$?
+HBCHG=2 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_STALL_MIN=0 FAC_HOST=fs bash "$F" run devin st2 _tmp/wt-pl 60 审查 > "$T/o" 2>&1; a=$?
+[ "$a" = 0 ] && ! grep -q '卡住：st2' "$T/o" && [ ! -e _tmp/factory/st2/out-devin/stall.log ] && [ -z "$(grep '"job":"st2"' _tmp/factory/tally.jsonl 2>/dev/null | grep stall_min)" ]; rcst2=$?
+[ "$rcst1" = 0 ] || { echo '--stall positive--'; cat "$T/o"; ls _tmp/factory/st1/out-devin; }
+ok "心跳在追加但改动数、输出大小、HEAD 都不变到阈值：报卡住并记 stall.log、台账" $rcst1
+ok "心跳三项里有进展：不报卡住" $rcst2
+
+# 16g. poll 报 done rc=75 且带“没派出去”：没钉场所就冷却并换处重派一次；钉了 FAC_HOST 就不重选
+#     （负向核对：不冷却重派第一条红；钉了 FAC_HOST 也重选第二条红；排队超时那条已有冷却断言）
+mkdir -p "$XF/fake75"
+printf 'order.worker=0\norder.light=0\npolicy=nd-ok\nrepo=nd-ok\naccount_cap=no\n' > "$XF/fake75/meta"
+cat > "$XF/fake75/driver" <<'END75'
+#!/usr/bin/env bash
+case "${1:-}" in
+probe) echo "FACPROBE1 type=fake75 os=linux arch=x86_64 cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok cli.devin=yes";;
+capabilities) echo destroy-split;;
+poll) n=$(cat "${NDSTATE:?}" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$NDSTATE"
+  if [ "$n" = 1 ]; then echo '没派出去：会话一字未回'; echo 'done rc=75'; else echo 'done rc=0'; fi;;
+pull) echo fake75-report > "${FAC_OUT:?}/stdout.txt";;
+destroy) exit 0;;
+esac
+exit 0
+END75
+chmod +x "$XF/fake75/driver"
+printf 'fa fake75 one\nfb fake75 two\n' > "$CF/places"; printf 'devin * 自动\n' > "$CF/migrate"; printf 'nd-ok=yes\n' > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/nd1 _tmp/factory/nd2; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/nd1/brief.md; cp _tmp/factory/nd1/brief.md _tmp/factory/nd2/
+# 本机先占满：这件是轻活，本机空着时名次最前，会落到本机去跑真工人的启动脚本（机器上没装 devin 就退出 127，装了就真跑起来了）
+busy_local
+echo 0 > "$T/ndstate"
+NDSTATE="$T/ndstate" PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 bash "$F" run devin nd1 _tmp/wt-pl 60 审查 > "$T/o" 2>&1; a=$?
+[ "$a" = 0 ] && grep -q 'poll 没派出去（rc=75）' "$T/o" && grep -q '换处重派一次' "$T/o" && grep -qx '场所：fb（fake75）' _tmp/factory/nd1/out-devin/placement.txt && [ -f "$CF/leases/cooldowns/fa__schedproj" ] && grep -q fake75-report _tmp/factory/nd1/out-devin/stdout.txt; rcnd1=$?
+rm -rf "$CF/leases/cooldowns"; echo 0 > "$T/ndstate"
+NDSTATE="$T/ndstate" PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fa bash "$F" run devin nd2 _tmp/wt-pl 60 审查 > "$T/o2" 2>&1; a=$?
+free_local
+[ "$a" = 75 ] && grep -q 'FAC_HOST 限定了 fa' "$T/o2" && grep -q '不冷却、不重选' "$T/o2" && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && [ "$(cat "$T/ndstate")" = 1 ]; rcnd2=$?
+[ "$rcnd2" = 0 ] || { echo '--nd pin--'; cat "$T/o2"; cat _tmp/factory/nd2/out-devin/placement.txt 2>&1; }
+[ "$rcnd1" = 0 ] || { echo '--nd unpin--'; cat "$T/o"; cat _tmp/factory/nd1/out-devin/placement.txt 2>&1; ls "$CF/leases/cooldowns" 2>&1; }
+ok "poll 报没派出去且没钉场所：冷却这处、换处重派一次并成功" $rcnd1
+ok "poll 报没派出去但钉了 FAC_HOST：不冷却不重选，退出 75 报清楚" $rcnd2
+rm -rf "$XF/fakestall" "$XF/fake75"; printf 'rh host fh\n' > "$CF/places"
 
 # 18. 真机第三轮场景：远程有 zcode 没 node、项目有 package.json；本机被登记占满，审查活照样上没 node 的远程，plan 写出容量/在用/预留各项。
 #     （负向核对：猜的工具升回硬过滤，前半红；明细不写，grep 容量/登记预留 红）
@@ -1651,7 +2071,7 @@ printf 'fq host fq\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm 
 mklease 本机 local '' busy zcode worker 99 1 $$
 mkdir -p _tmp/factory/to1; printf '# 任务\n资源：cpu=2 mem=3。\n' > _tmp/factory/to1/brief.md
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PMEMTOT=2 PMEMFREE=2 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode to1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
-[ "$a" = 75 ] && [ "$(tail -1 "$T/o")" = '没派出去：排队超过 0 分钟，各处都放不下' ] && [ "$(cat _tmp/factory/to1/out-zcode/rc)" = 75 ] && [ ! -e _tmp/factory/to1/out-zcode/stdout.txt ]; ok "排队超时退出 75（不是 0），最后一行写明没派出去，没启动工人 $a" $?
+[ "$a" = 75 ] && [ "$(tail -1 "$T/o")" = '没派出去：排队超过 0 分钟，各处都放不下' ] && [ "$(cat _tmp/factory/to1/out-zcode/rc)" = 75 ] && [ ! -e _tmp/factory/to1/out-zcode/stdout.txt ] && [ ! -e "$CF/leases/cooldowns/fq__schedproj" ]; ok "排队超时退出 75（不是 0），最后一行写明没派出去，没启动工人，也不走 poll 的冷却重派 $a" $?
 
 # 20a. 选定场所后打一行说明，placement.txt 也记一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改（issue #14：活放在哪说清楚）
 #      本机被占满，审查活去远程 fq。负向核对：fac 不打这行，红；说明行里少了规则、授权、改法，红
@@ -1817,7 +2237,7 @@ mkdir -p "$DRH/fac/out/dr2"; echo 0 > "$DRH/fac/out/dr2/rc"   # 上一轮留的�
 printf 'fh host fh\n' > "$CF/places"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 mkdir -p _tmp/factory/dr2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dr2/brief.md
 DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dr2 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
-[ "$a" = 0 ] && grep -q remote-worker-report _tmp/factory/dr2/out-zcode/stdout.txt && [ -f "$SP/_tmp/wt-dr/_tmp/evidence/1.txt" ] && [ ! -d "$DRH/fac/work/dr2" ] && [ -f "$DRH/fac/out/dr2/run.env" ] && ! grep -q "FAC_DEVIN_MODEL=''" "$DRH/fac/out/dr2/run.env"; rc21=$?; [ $rc21 = 0 ] || { echo "--21 fac out--"; cat "$T/o"; ls "$DRH/fac/out/dr2" "$DRH/fac/out/dr2/o" 2>&1 | head; cat "$DRH/fac/out/dr2/driver.log" 2>/dev/null | tail -5; ls "$DRH/fac/work" 2>&1; tail -1 _tmp/factory/cost.jsonl; }
+[ "$a" = 0 ] && grep -q remote-worker-report _tmp/factory/dr2/out-zcode/stdout.txt && [ -f "$SP/_tmp/wt-dr/_tmp/evidence/1.txt" ] && [ ! -d "$DRH/fac/work/dr2" ] && [ -f "$DRH/fac/out/dr2/run.env" ] && ! grep -q "FAC_DEVIN_MODEL=''" "$DRH/fac/out/dr2/run.env"; rc21=$?; [ $rc21 = 0 ] || { echo "--21 a=$a ev=$([ -f "$SP/_tmp/wt-dr/_tmp/evidence/1.txt" ] && echo y || echo n) work=$([ -d "$DRH/fac/work/dr2" ] && echo y || echo n)--"; cat "$DRH/fac/out/dr2/run.env" 2>/dev/null; echo "--21 fac out--"; cat "$T/o"; ls "$DRH/fac/out/dr2" "$DRH/fac/out/dr2/o" 2>&1 | head; cat "$DRH/fac/out/dr2/driver.log" 2>/dev/null | tail -5; ls "$DRH/fac/work" 2>&1; tail -1 _tmp/factory/cost.jsonl; }
 ok "同名再派清旧状态重跑；evidence 取回本机；destroy 清远程克隆；run.env 不写空模型串" $rc21
 
 # 22. push/prepare/start 失败重选不带自动导出的 FAC_HOST：两台远程、头一台 push 失败、第二台接活

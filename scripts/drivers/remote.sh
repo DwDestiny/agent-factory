@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# 远程打工机驱动，也接只带 connect 的场所插件（FAC_PLACE_CONNECT，通道由它备，ssh/rsync/git 都走它）。契约（fac run ↔ 七个动作）：
-# 输入只用环境变量：FAC_PLACE_CONN/FAC_HOST=ssh 名；FAC_JOB、FAC_ENGINE、FAC_ROLE、FAC_WORKTREE、FAC_BRIEF、FAC_OUT、FAC_TMO、FAC_BASE、FAC_PROJECT_ROOT、FAC_NOTE_DIR、FAC_ENGINE_SCRIPT。
-# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
+# 远程打工机驱动，也接只带 connect 的场所插件（FAC_PLACE_CONNECT，通道由它备，ssh/rsync/git 都走它）。契约（fac run ↔ 七个动作，另可报 capabilities）：
+# 输入只用环境变量：FAC_PLACE_CONN/FAC_HOST=ssh 名；FAC_JOB、FAC_ENGINE、FAC_ROLE、FAC_WORKTREE、FAC_BRIEF、FAC_OUT、FAC_TMO、FAC_BASE、FAC_PROJECT_ROOT、FAC_NOTE_DIR、FAC_ENGINE_SCRIPT；start 还带 FAC_RUN_TOKEN；手动恢复可用 FAC_RECOVER=1 和 FAC_LEASE_FILE。
+# push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出 running、done rc=N 或 missing（连不上退出 10）。“发出去才发现没派出去”写死为：poll 输出 done rc=75，并另有一行“没派出去：<原因>”。pull 取回输出、笔记、提交和 _tmp/evidence；插件通道先重连一次；FAC_SAVE_WIP=1 时先把未提交改动收成 WIP（_ref/ 不进提交）并推上，WIP 推不上算拉回失败。pull 取回后由 settle（唯一出处）回答“远程这份能不能丢”：远程工作目录的 HEAD 按提交号已在本机仓库、没有未提交的改动（有就先收成 WIP 推上、拉回再核，不看这一轮有没有 FAC_SAVE_WIP）、本轮推回的退出码是 0（runner 留的 push.rc 不是 0 就判不能丢，只有带 WIP 的那一轮重推）；三样全过才许删目录（destroy files）、释放占用、报成功，任一不过就不删、占用标保留、打恢复命令、退出非 0。恢复命令一律带 FAC_SAVE_WIP=1，执行的也是 settle。push（重派前）同样先问 settle。超时变量只许 1 到 86400 的整数，0、负数、非整数报错退出。destroy 可分两步：destroy stop 先停工人（Linux 按 /proc/*/environ、macOS 用 ps eww 兜底，按 FAC_RUN_TOKEN 找整棵进程树，含脱组孙进程）并确认没了；destroy files 后删工作区。capabilities 有 destroy-split 表示实现了这两步；老驱动不实现时 fac 照旧先 pull 后一次 destroy。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
 # 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。
+# 每条 ssh、rsync、走 ssh 的 git 都有上限（FAC_SSH_TIMEOUT、FAC_XFER_TIMEOUT、FAC_ALIVE_TIMEOUT、FAC_CONNECT_TIMEOUT，秒），到点算这条命令失败：拉回超时就是拉回失败。
+# 复用主连接（ControlPath）每个动作开头先用一条带超时的真命令验活，不活就 -O exit 重建；push 前远程有还没回本机的提交先拉回，拉不回就停下，绝不 -f 盖掉。
 set -u
 # 文件所在目录的真路径：文件本身是软链接就逐级解开，目录里的软链接交给 cd 和 pwd -P。不用 readlink -f：旧 macOS 没有
 rdir() { local p="$1" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
   case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")" && pwd -P; }
 act="${1:?动作}"; shift || :
 HERE="$(rdir "$0")"
-H="${FAC_PLACE_CONN:-${FAC_HOST:?缺 FAC_PLACE_CONN}}"
+H="${FAC_PLACE_CONN:-${FAC_HOST:?缺 FAC_PLACE_CONN}}"; CONN0="$H"
 JOB="${FAC_JOB:?缺 FAC_JOB}"; ENG="${FAC_ENGINE:?缺 FAC_ENGINE}"; ROLE="${FAC_ROLE:-作者}"
 WT="${FAC_WORKTREE:?缺 FAC_WORKTREE}"; BRIEF="${FAC_BRIEF:?缺 FAC_BRIEF}"; OUT="${FAC_OUT:?缺 FAC_OUT}"
 TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
@@ -17,25 +19,159 @@ BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$
 # 场所插件带 connect 的（fac 传 FAC_PLACE_CONNECT=<插件>/connect）：先让它把通道备好，标准输出一行 ssh 选项、一行主机名
 # （通道自己吐的东西在前面，取末尾两行）。之后 ssh、rsync（RSYNC_RSH）、git（GIT_SSH_COMMAND）都走这条通道；
 # 没带的照旧拿连接方式当 ssh 名。这类场所就当普通远程机驱动，仓库不知道通道是怎么备的。
-SSHX=""; if [ -n "${FAC_PLACE_CONNECT:-}" ]; then
-  cout="$("$FAC_PLACE_CONNECT" "$H" </dev/null)" || { echo "connect 没备好通道（退出 $?）：$H" >&2; exit 1; }   # stdin 给 /dev/null：备通道多半要包一层 pty，会吃调用方的输入
+SSHX=""
+# 每条 ssh、rsync、走 ssh 的 git 都有上限（秒），自检里注入短值：FAC_SSH_TIMEOUT 一条远程命令（默认 300）、FAC_XFER_TIMEOUT 一次传输（rsync、git 推和取，默认 1800）、
+# FAC_ALIVE_TIMEOUT 验活那一条（默认 20）、FAC_CONNECT_TIMEOUT 插件备通道（默认 60）。到点退出 124，当这条命令失败处理。真机出过：拉回的 rsync 挂了 2 小时没人管。
+# 这四个变量只许 1 到 86400 的整数（秒），空着用默认值。0 会被 timeout 当成不限时，-1、abc 让 timeout 退 125、还会被当成别的失败：一律报错退出，写明哪个变量
+tmo_var() {   # tmo_var <变量名> <默认秒数>：合法就把秒数打出来，不合法打原因、退 2
+  local v="${!1:-$2}"
+  case "$v" in *[!0-9]*) ;; *) [ "$v" -ge 1 ] && [ "$v" -le 86400 ] && { printf '%s' "$v"; return 0; } ;; esac
+  echo "超时变量不合法：$1=${!1:-$2}。要 1 到 86400 的整数（秒），空着用默认值 $2；0、负数、非整数都不收，也不当不限时" >&2
+  return 2
+}
+T_SSH="$(tmo_var FAC_SSH_TIMEOUT 300)" || exit $?; T_XFER="$(tmo_var FAC_XFER_TIMEOUT 1800)" || exit $?
+T_ALIVE="$(tmo_var FAC_ALIVE_TIMEOUT 20)" || exit $?; T_CONN="$(tmo_var FAC_CONNECT_TIMEOUT 60)" || exit $?
+command -v timeout >/dev/null 2>&1 || PATH="$HERE/../compat:$PATH"; export PATH   # macOS 没有 timeout：fac 把 compat 放进 PATH 了，手动跑恢复命令时这里自己补
+twhy() { [ "$1" = 124 ] && printf '%s 秒内没返回（超时）' "$2" || printf '退出 %s' "$1"; }
+connect_channel() {
+  [ -n "${FAC_PLACE_CONNECT:-}" ] || return 0
+  local cout x h
+  cout="$(timeout "$T_CONN" "$FAC_PLACE_CONNECT" "$CONN0" </dev/null)" || { local rc=$?; echo "connect 没备好通道（$(twhy "$rc" "$T_CONN")）：$CONN0" >&2; return 1; }   # stdin 给 /dev/null：备通道多半要包一层 pty，会吃调用方的输入
   cout="$(printf '%s\n' "$cout" | tr -d '\r\000')"   # 通道多半包了一层 pty：行尾的 \r、NUL 不剥掉会粘进选项里
-  SSHX="$(printf '%s\n' "$cout" | sed '/^[[:space:]]*$/d' | tail -n 2 | head -n 1)"
-  H="$(printf '%s\n' "$cout" | sed '/^[[:space:]]*$/d' | tail -n 1)"
-  [ -n "$SSHX" ] && [ -n "$H" ] || { echo "connect 要在标准输出打一行 ssh 选项、一行主机名" >&2; exit 1; }
-fi
-SSHB=(-o BatchMode=yes -o ConnectTimeout=6)
-if [ -n "$SSHX" ]; then SSHB+=($SSHX); export RSYNC_RSH="ssh ${SSHB[*]}" GIT_SSH_COMMAND="ssh ${SSHB[*]}"; fi   # 选项按空白拆；rsync、git 靠 stdin/stdout 传数据，不带 -n
-SSHOPTS=(-n "${SSHB[@]}")
-q() { printf '%q' "$1"; }
-rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }
+  x="$(printf '%s\n' "$cout" | sed '/^[[:space:]]*$/d' | tail -n 2 | head -n 1)"
+  h="$(printf '%s\n' "$cout" | sed '/^[[:space:]]*$/d' | tail -n 1)"
+  [ -n "$x" ] && [ -n "$h" ] || { echo "connect 要在标准输出打一行 ssh 选项、一行主机名" >&2; return 1; }
+  SSHX="$x"; H="$h"
+  SSHB=(-o BatchMode=yes -o ConnectTimeout=6)
+  SSHB+=($SSHX); export RSYNC_RSH="ssh ${SSHB[*]}" GIT_SSH_COMMAND="ssh ${SSHB[*]}"   # 选项按空白拆；rsync、git 靠 stdin/stdout 传数据，不带 -n
+  SSHOPTS=(-n "${SSHB[@]}")
+}
+SSHB=(-o BatchMode=yes -o ConnectTimeout=6); SSHOPTS=(-n "${SSHB[@]}")
+if [ -n "${FAC_PLACE_CONNECT:-}" ]; then connect_channel || exit 1; fi
+# %q 一律在 LC_ALL=C 下打（C locale 里非 ASCII 字节一律转成八进制）：bash 3.2 按单个字节判断可不可打印，UTF-8 locale 下中文打成半截乱码
+# （审\xe6\237\xa5，行里带非法 UTF-8，macOS 的 grep 认不出这一行，恢复命令没法照抄）。C locale 下 bash 3.2 和 4 以上打出同一个结果，照抄执行原样回来
+q() { (export LC_ALL=C; printf '%q' "$1"); }
+qp() { (export LC_ALL=C; printf "$@"); }   # 一次打多个 %q 的也走这条
+sshrun() { timeout "$T_SSH" ssh "${SSHOPTS[@]}" "$@"; }   # 一条带 -n 的远程命令，到点算失败
+xfer() { timeout "$T_XFER" "$@"; }                         # 一次传输：rsync，或走 ssh 的 git
+rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); sshrun "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }
+# 复用主连接（ssh 配置里有 ControlPath）的验活：-O check 只问本机的 socket，主连接底下的 TCP 断了它照样报活，后面每条 ssh 都卡在死连接上（真机出过）。
+# 所以先发一条带超时的真命令；不活就 -O exit 拆掉失效的旧主连接（插件通道再让它重备一次）重验，还不活就停下，远程那头什么都没动。
+mux_detect() { MUX=0; case "$(ssh -G "${SSHB[@]}" "$H" 2>/dev/null | awk '$1=="controlpath"{print $2; exit}')" in ''|none) case "$SSHX" in *ontrolPath*) MUX=1;; esac;; *) MUX=1;; esac; }   # ssh -G 不可用时退回看插件给的选项
+alive() { local o; o="$(timeout "$T_ALIVE" ssh "${SSHOPTS[@]}" "$H" 'echo FAC-ALIVE-OK' 2>/dev/null | tr -d '\r\000')"; [ "$o" = FAC-ALIVE-OK ]; }
+ensure_alive() {
+  [ "$MUX" = 1 ] || return 0
+  local try
+  for try in 1 2 3; do
+    alive && { [ "$try" = 1 ] || echo "ssh 主连接验活没通过，已重建（第 ${try} 次验活才通）：$H" >&2; return 0; }   # 重建要留一行：事后能看出连接断过
+    [ "$try" = 1 ] && timeout "$T_ALIVE" ssh "${SSHOPTS[@]}" -O exit "$H" >/dev/null 2>&1
+    [ "$try" = 2 ] && [ -n "${FAC_PLACE_CONNECT:-}" ] && connect_channel >/dev/null 2>&1
+  done
+  echo "ssh 主连接不通：验活命令 ${T_ALIVE} 秒内没返回，-O exit 重建后还是不通：$H" >&2
+  return 1
+}
+mux_detect
+case "$act" in probe|push|prepare|start|poll|destroy) ensure_alive || exit $([ "$act" = poll ] && echo 10 || echo 1) ;; esac   # pull 自己开头验（要先重接插件通道）
+# 拉回失败给主幕僚一条能照抄的恢复命令：重新拉回核对；FAC_RECOVER=1 时核对过以后顺手删远程目录、释放占用。
+# 一律带 FAC_SAVE_WIP=1（不看这一轮的 save）：没进提交的东西也要收回来，runner 没推成的提交也在这一轮重推；照抄执行的还是下面同一个 settle。
+recovery_cmd() {
+  qp '  FAC_PLACE_CONN=%q FAC_JOB=%q FAC_ENGINE=%q FAC_ROLE=%q FAC_WORKTREE=%q FAC_BRIEF=%q FAC_OUT=%q FAC_TMO=%q FAC_BASE=%q FAC_PROJECT_ROOT=%q FAC_PROJECT=%q FAC_NOTE_DIR=%q FAC_RECOVER=1 FAC_SAVE_WIP=1 ' "$CONN0" "$JOB" "$ENG" "$ROLE" "$WT" "$BRIEF" "$OUT" "$TMO" "$BASE" "$ROOT" "$PROJECT" "${FAC_NOTE_DIR:-}" >&2
+  [ -n "${FAC_LEASE_FILE:-}" ] && qp 'FAC_LEASE_FILE=%q ' "$FAC_LEASE_FILE" >&2
+  [ -n "${FAC_PLACE_CONNECT:-}" ] && qp 'FAC_PLACE_CONNECT=%q ' "$FAC_PLACE_CONNECT" >&2
+  qp 'bash %q pull\n' "$HERE/remote.sh" >&2
+}
 envlines() {
-  printf 'JOB=%q\nENG=%q\nROLE=%q\nTMO=%q\nBRANCH=%q\nRW=%q\nROUT=%q\nKIT=%q\n' "$JOB" "$ENG" "$ROLE" "$TMO" "$BRANCH" "$RW" "$ROUT" "$KIT"
-  printf 'FAC_WORKER_ROLE=%q\n' "$ROLE"
+  qp 'JOB=%q\nENG=%q\nROLE=%q\nTMO=%q\nBRANCH=%q\nRW=%q\nROUT=%q\nKIT=%q\n' "$JOB" "$ENG" "$ROLE" "$TMO" "$BRANCH" "$RW" "$ROUT" "$KIT"
+  qp 'FAC_WORKER_ROLE=%q\n' "$ROLE"
+  [ -n "${FAC_RUN_TOKEN:-}" ] && qp 'FAC_RUN_TOKEN=%q\n' "$FAC_RUN_TOKEN"
   local v
   for v in FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL; do
-    [ -n "${!v:-}" ] && printf '%s=%q\n' "$v" "${!v}"
+    [ -n "${!v:-}" ] && qp '%s=%q\n' "$v" "${!v}"
   done
+}
+# ── 远程这份能不能丢：只此一处 ──
+# 正常收尾、超时收尾、恢复命令（都是 pull）、重派前拉回（push）全先问 settle（下面要 -f 推、start 要删远程工作目录重新克隆，都先问）。三样全核过才返回 0：
+#   ① 远程工作目录的 HEAD（按提交号核，不看分支名）已在本机仓库；② 远程工作目录没有未提交的改动（有就先收成 WIP、推上、拉回，再核）；
+#   ③ 本轮推回的退出码是 0（runner 留在 push.rc 的；这一轮自己推过就看这一轮的）。
+# 任一不过：不删远程工作目录、占用标保留、打恢复命令、返回 1。调用方拿到 0 以后才许删目录（destroy files）、释放占用、报成功。
+hold_lease() { [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" hold --path "$FAC_LEASE_FILE" --why "$1" --wt "$WT" --tmo "$TMO" --role "$ROLE" >/dev/null 2>&1 || :; }
+lsremote() { local f; f="$(mktemp)"; xfer git ls-remote "$H:$BARE" "refs/heads/$1" > "$f" 2>/dev/null; lsrc=$?; rhead="$(awk 'NR==1{print $1}' "$f")"; rm -f "$f"; }
+# 取回本机：取下来能快进就并进本机分支；拉不回返回非 0，原因写在 pbwhy。不动远程
+pull_back() {
+  pbwhy=""
+  xfer git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$1" 2>/dev/null || { pbwhy="取回远程分支失败（$(twhy "$?" "$T_XFER")）"; return 1; }
+  git -C "$WT" cat-file -e "$2^{commit}" 2>/dev/null || { pbwhy="远程提交 $2 没取回本机"; return 1; }
+  git -C "$WT" merge -q --ff-only "$2" 2>/dev/null && return 0
+  git -C "$WT" update-ref "refs/fac/$JOB" "$2" 2>/dev/null; pbwhy="取回的提交不能快进（本机分支和它分叉了），留在 refs/fac/$JOB"; return 1
+}
+# 远程工作目录此刻的样子：头的提交号、没进提交的东西（_ref/ 不进提交，不算）、runner 留的 push.rc；目录不在打 FAC_RW=missing。
+# 连不上、问不出返回非 0：看不清不等于干净
+rstate() {
+  local o; rwt=""; rdirty=""; pushrc=""; rwmiss=""
+  o="$(rsh "if [ -d \"\$HOME/$RW\" ]; then cd \"\$HOME/$RW\" 2>/dev/null || exit 3; printf 'FAC_RWT=%s\n' \"\$(git rev-parse HEAD 2>/dev/null)\"; GIT_OPTIONAL_LOCKS=0 git status --short --untracked-files=all 2>/dev/null | sed 's/^/FAC_DIRTY:/'; else echo FAC_RW=missing; fi
+[ -f \"\$HOME/$ROUT/push.rc\" ] && printf 'FAC_PUSHRC=%s\n' \"\$(cat \"\$HOME/$ROUT/push.rc\")\"; exit 0" 2>/dev/null)" || return 1
+  rwt="$(printf '%s\n' "$o" | sed -n 's/^FAC_RWT=//p' | tail -1)"
+  rdirty="$(printf '%s\n' "$o" | sed -n 's/^FAC_DIRTY://p' | grep -v '^..._ref/')"
+  pushrc="$(printf '%s\n' "$o" | sed -n 's/^FAC_PUSHRC=//p' | tail -1)"
+  [ -z "$(printf '%s\n' "$o" | sed -n '/^FAC_RW=missing$/p')" ] || rwmiss=1
+}
+# settle 判“不能丢”后的四件事里对外的那两件：说清原因、打恢复命令（不删目录由调用方拿返回码管，占用在 settle_fail 里标）
+settle_fail() {
+  if [ "$SETTLE_MODE" = push ]; then echo "重派保护：$1；远程工作目录保留在 $H:~/${RW}。先拉回核对再重派，不能强推盖掉" >&2
+  else echo "拉回失败：$1。远程提交号：${rhead:-取不到}；远程路径：$H:~/${RW}。远程工作目录保留。重连后一条命令拉回：" >&2; fi
+  hold_lease "$1"; recovery_cmd
+}
+# settle <pull|push>：pull 是收尾和恢复，推回带 -f（和 runner、WIP 一样）；push 是重派前，推回不带 -f（推不上就是分叉，停下）
+settle() {
+  local mode="${1:-pull}" br pflag="-f" wipscript head0="" why
+  SETTLE_MODE="$mode"; [ "$mode" = push ] && pflag=""
+  br="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"
+  rstate || { settle_fail "看不清远程工作目录（$(twhy "$?" "$T_SSH")）"; return 1; }
+  [ -n "$rwmiss" ] || [ -n "$rwt" ] || { settle_fail "取不到远程工作目录的头"; return 1; }   # 目录不在没什么可核；在却取不到头才算看不清
+  # ③ runner 的推回没成：远程工作目录里有没到裸仓库的提交。只有带 WIP 的那一轮（被掐断的收尾、恢复命令）重推；别的轮次直接判不能丢
+  if [ -n "$pushrc" ] && [ "$pushrc" != 0 ] && [ "${FAC_SAVE_WIP:-0}" != 1 ]; then
+    settle_fail "runner 的提交推不上远程裸仓库（push.rc=${pushrc}），远程工作目录的头 ${rwt:-取不到} 还没回本机"; return 1
+  fi
+  lsremote "$br"
+  [ "$lsrc" = 0 ] || { settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")），看不清远程有什么，不强推"; return 1; }
+  # ② 没进提交的先收成 WIP 并推上；头比裸仓库新的（runner 没来得及推）、带 WIP 的那一轮，也在这里推回
+  if [ -n "$rwt" ] && { [ -n "$rdirty" ] || [ "$rwt" != "$rhead" ] || [ "${FAC_SAVE_WIP:-0}" = 1 ]; }; then
+    wipscript=$(cat <<EOS
+set -e
+cd "\$HOME/$RW"
+out="\$HOME/$ROUT/o"
+mkdir -p "\$out"
+GIT_OPTIONAL_LOCKS=0 git status --short > "\$out/fac-wip-status.txt" 2>/dev/null || :
+{ git diff --stat 2>/dev/null; git diff --cached --stat 2>/dev/null; } > "\$out/fac-wip-diffstat.txt"
+before=\$(git rev-parse HEAD)
+git add -A
+git reset -q -- _ref/ 2>/dev/null || :
+if git diff --cached --quiet 2>/dev/null; then : > "\$out/fac-wip.sha"
+else git commit -q -m "fac 在被掐断时替工人保存：$JOB" >/dev/null; fi
+after=\$(git rev-parse HEAD)
+[ "\$after" != "\$before" ] && printf '%s\n' "\$after" > "\$out/fac-wip.sha"
+git log -5 --oneline > "\$out/fac-wip-log.txt" 2>/dev/null || :
+if git push -q $pflag origin "HEAD:refs/heads/$br" 2>/dev/null; then rm -f "\$HOME/$ROUT/push.rc"
+else rc=\$?; echo "\$rc" > "\$HOME/$ROUT/push.rc"; echo "WIP 提交推不上远程裸仓库（rc=\${rc}），算拉回失败" >&2; fi
+exit 0
+EOS
+)
+    rsh "$wipscript" || { settle_fail "被掐断的改动没能收成 WIP 或推不上"; return 1; }
+    rstate || { settle_fail "收完 WIP 看不清远程工作目录（$(twhy "$?" "$T_SSH")）"; return 1; }
+  fi
+  # ③ 这一轮自己推过：退出码不是 0 就不过。② 收完 WIP 远程工作目录必须干净
+  if [ -n "$pushrc" ] && [ "$pushrc" != 0 ]; then settle_fail "WIP 提交推不上远程裸仓库（rc=${pushrc}），算拉回失败"; return 1; fi
+  if [ -n "$rdirty" ]; then settle_fail "远程工作目录还有没进提交的东西：$(printf '%s\n' "$rdirty" | head -3 | tr '\n' ' ')"; return 1; fi
+  # ① 按提交号核：远程工作目录的头就是裸仓库的头（没留在远程），且已在本机仓库（能快进就并进本机分支）
+  lsremote "$br"
+  if [ "$lsrc" != 0 ] || { [ -z "$rhead" ] && [ "$mode" != push ]; }; then settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")）"; return 1; fi
+  [ -z "$rwt" ] || [ "$rwt" = "$rhead" ] || { settle_fail "远程工作目录的头 $rwt 没能推上裸仓库（分支头 ${rhead:-取不到}）"; return 1; }
+  head0="$(git -C "$WT" rev-parse HEAD)"
+  if [ -n "$rhead" ] && ! git -C "$WT" merge-base --is-ancestor "$rhead" HEAD 2>/dev/null; then
+    pull_back "$br" "$rhead" || { settle_fail "远程提交 $rhead 不在本机分支 $br 里，没能拉回：${pbwhy}"; return 1; }
+    [ "$mode" != push ] || echo "重派保护：远程分支头 $rhead 还没回本机，已先拉回并进 $br" >&2
+  fi
+  return 0
 }
 case "$act" in
 probe)
@@ -53,6 +189,9 @@ push)
   rsh "set -e
 mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
 [ -d $(q "$BARE") ] || git init -q --bare $(q "$BARE")" || exit 1
+  # 重派同名活先把远程旧状态看清楚。下面要 -f 推、start 要删远程工作目录重新克隆：远程那份能不能丢只问 settle
+  # （拉得回就先拉回本机再派，拉不回就停下报出来，绝不让 -f 把它盖掉）。不过时输出以“重派保护：”开头（fac run 认它：不释放占用、不冷却、不换处）
+  SETTLE_MODE=push; settle push || exit 1
   EP="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
   [ -x "$EP" ] || { echo "没有工人启动脚本：$EP" >&2; exit 1; }
   EPDIR="$(rdir "$EP")"
@@ -140,17 +279,17 @@ for dp,ds,fs in os.walk(kitdir):
                 x=x.replace(s_,dst); changed=True
         if changed: open(p,"w",encoding="utf-8").write(x)
 PYREW
-  rsync -a "$kittmp/" "$H:$KIT/" || { rm -rf "$kittmp"; exit 1; }
-  rsync -a "$kittmp/engine" "$H:$KIT/engine" 2>/dev/null || rsync -a "$kittmp/$(basename "$EP")" "$H:$KIT/engine" 2>/dev/null || :
+  xfer rsync -a "$kittmp/" "$H:$KIT/" || { rm -rf "$kittmp"; exit 1; }
+  xfer rsync -a "$kittmp/engine" "$H:$KIT/engine" 2>/dev/null || xfer rsync -a "$kittmp/$(basename "$EP")" "$H:$KIT/engine" 2>/dev/null || :
   rm -rf "$kittmp"
-  ssh "${SSHOPTS[@]}" "$H" "chmod +x $(q "$KIT/engine") $(q "$KIT")/*.sh 2>/dev/null; [ -x $(q "$KIT/engine") ]" || { echo "kit 里没有能执行的 engine：启动脚本引用的主控机路径没进 kit" >&2; exit 1; }
-  rsync -a "$HERE/remote-runner.sh" "$H:$KIT/runner" || exit 1
-  rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
-  [ -d "${FAC_NOTE_DIR:-}" ] && rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
-  rsync -a "$BRIEF" "$H:$ROUT/brief.run.md" || exit 1
+  sshrun "$H" "chmod +x $(q "$KIT/engine") $(q "$KIT")/*.sh 2>/dev/null; [ -x $(q "$KIT/engine") ]" || { echo "kit 里没有能执行的 engine：启动脚本引用的主控机路径没进 kit" >&2; exit 1; }
+  xfer rsync -a "$HERE/remote-runner.sh" "$H:$KIT/runner" || exit 1
+  xfer rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
+  [ -d "${FAC_NOTE_DIR:-}" ] && xfer rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
+  xfer rsync -a "$BRIEF" "$H:$ROUT/brief.run.md" || exit 1
   refs=("HEAD:refs/heads/$BRANCH")
   git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null && refs+=("refs/remotes/origin/$BASE:refs/heads/main")
-  git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1
+  xfer git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1
   rsh "touch $(q "$ROUT/pushed")" || exit 1 ;;
 prepare)
   rsh "export PATH=\"\$HOME/.local/bin:\$PATH\"; command -v $(q "$ENG") >/dev/null" || { echo "远程缺工人命令：$ENG" >&2; exit 1; } ;;
@@ -191,6 +330,7 @@ EOS
 poll)
   script=$(cat <<EOS
 out="\$HOME/$ROUT"
+[ -s "\$out/heartbeat" ] && echo "hb \$(tail -1 "\$out/heartbeat")"
 if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then echo running
 elif [ -f "\$out/rc" ]; then echo "done rc=\$(cat "\$out/rc")"
 elif [ -f "\$out/worker.pid" ]; then echo missing
@@ -200,20 +340,76 @@ EOS
   rsh "$script" || exit 10 ;;
 pull)
   mkdir -p "$OUT"
-  rsync -a "$H:$ROUT/o/" "$OUT/" 2>/dev/null || :
-  [ -d "${FAC_NOTE_DIR:-}" ] && rsync -a "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" 2>/dev/null || :
-  ssh "${SSHOPTS[@]}" "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
-  mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
-  rsync -a "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" 2>/dev/null || :
-  ssh "${SSHOPTS[@]}" "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :
-  br="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"
-  if git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$br" 2>/dev/null; then
-    git -C "$WT" merge -q --ff-only FETCH_HEAD 2>/dev/null || { git -C "$WT" update-ref "refs/fac/$JOB" FETCH_HEAD 2>/dev/null; echo "取回的提交不能快进，留在 refs/fac/$JOB" >&2; }
+  # ssh 主连接可能已经没了：插件通道先重接一次，再用带超时的真命令验活（不活就 -O exit 重建），后面的 rsync/git 才走得通
+  [ -z "${FAC_PLACE_CONNECT:-}" ] || connect_channel >/dev/null 2>&1 || :
+  mux_detect
+  ensure_alive || { echo "拉回失败：远程提交号：取不到；远程路径：$H:~/${RW}。远程工作目录保留。重连后一条命令拉回：" >&2; hold_lease "拉回失败：连不上远程"; recovery_cmd; exit 1; }
+  # 拉回失败：远程工作目录不删，占用标保留，打恢复命令（settle 判不过时也是这几件事，见 settle_fail）
+  pull_fail() { echo "拉回失败：$1远程工作目录保留在 ${H}:~/${RW}。重连后一条命令拉回：" >&2; hold_lease "$1"; recovery_cmd; }
+  xfer rsync -a "$H:$ROUT/o/" "$OUT/" 2>/dev/null || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")）远程输出没取回本机；"; exit 1; }
+  if [ -d "${FAC_NOTE_DIR:-}" ]; then xfer rsync -a "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" 2>/dev/null || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")）远程笔记没取回本机；"; exit 1; }; fi
+  sshrun "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
+  if rsh "[ -d \"\$HOME/$(q "$RW")/_tmp/evidence\" ]" >/dev/null 2>&1; then
+    mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
+    xfer rsync -a "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" 2>/dev/null || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")）远程证据没取回本机；"; exit 1; }
+  fi
+  sshrun "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :
+  # 远程这份能不能丢只问 settle：三样全核过才往下走（FAC_RECOVER 时删目录、释放占用；否则交给 fac run）。不过时它已经标保留占用、打了恢复命令
+  SETTLE_MODE=pull; settle pull || exit 1
+  # WIP 的记录（fac-wip.sha 等）是 settle 在远程写的，上面那次 rsync 之后才有：再取一次
+  xfer rsync -a "$H:$ROUT/o/" "$OUT/" 2>/dev/null || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")）WIP 的记录没取回本机；"; exit 1; }
+  if [ "${FAC_RECOVER:-0}" = 1 ]; then
+    bash "$HERE/remote.sh" destroy files >/dev/null 2>&1 || { echo "提交已拉回，但远程工作目录没删掉；占用仍保留：$H:~/${RW}" >&2; exit 1; }
+    [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" release --path "$FAC_LEASE_FILE" >/dev/null 2>&1 || { echo "提交已拉回、远程目录已删，但占用登记没释放：$FAC_LEASE_FILE" >&2; exit 1; }
+    echo "恢复完成：提交已回本机，远程工作目录已删，占用已释放"
   fi ;;
 destroy)
-  rsh "rm -rf $(q "$RW"); rm -f $(q "$ROUT/worker.pid")" ;;
+  phase="${1:-all}"
+  stopscript=$(cat <<EOS
+out="\$HOME/$ROUT"
+[ -f "\$out/run.env" ] && . "\$out/run.env"
+scanpids() {
+  tok="\${FAC_RUN_TOKEN:-}"
+  [ -n "\$tok" ] || return 0
+  if [ -d /proc ]; then
+    for envf in /proc/[0-9]*/environ; do
+      [ -r "\$envf" ] || continue
+      pid="\${envf%/environ}"; pid="\${pid#/proc/}"
+      [ "\$(sed -n 's/.*) \\([^ ]*\\).*/\\1/p' "/proc/\$pid/stat" 2>/dev/null)" = Z ] && continue
+      if tr '\\0' '\\n' < "\$envf" 2>/dev/null | grep -qxF "FAC_RUN_TOKEN=\$tok" 2>/dev/null; then printf '%s ' "\$pid"; fi
+    done
+  else
+    ps eww -eo pid=,command= 2>/dev/null | awk -v prefix="FAC_RUN_TOKEN" -v val="\$tok" '{pid=\$1; sub(/^ *[0-9]+ +/,""); key=prefix "=" val; if (index(\$0,key)) printf "%s ",pid}'
+  fi
+}
+pids="\$(scanpids)"
+if [ -z "\$pids" ] && [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then pids="\$(cat "\$out/worker.pid")"; fi
+printf '%s\n' "\$pids" > "\$out/stop.pids"
+[ -n "\$pids" ] || exit 0
+kill \$pids 2>/dev/null || :
+i=0
+while [ "\$i" -lt 5 ]; do
+  left="\$(scanpids)"
+  [ -z "\$left" ] && exit 0
+  sleep 1
+  i=\$((i+1))
+done
+kill -9 \$left 2>/dev/null || :
+sleep 1
+left="\$(scanpids)"
+if [ -n "\$left" ]; then echo "还有本轮远程工人进程没停掉：\$left" >&2; exit 3; fi
+EOS
+)
+  case "$phase" in
+  stop) rsh "$stopscript" ;;
+  files) rsh "rm -rf $(q "$RW"); rm -f $(q "$ROUT/worker.pid")" ;;
+  all) rsh "$stopscript" && rsh "rm -rf $(q "$RW"); rm -f $(q "$ROUT/worker.pid")" ;;
+  *) echo "用法：destroy [stop|files]" >&2; exit 2 ;;
+  esac ;;
+capabilities)
+  echo "destroy-split wip-pull heartbeat" ;;
 run)   # 兼容旧本机接法：完整跑一遍，仍不写 rc/cost
   "$0" push && "$0" prepare && "$0" start || exit $?
   while :; do line=$("$0" poll) || exit $?; case "$line" in done\ rc=*) rc=${line#done rc=}; "$0" pull; exit "$rc";; missing) "$0" pull; exit 76;; esac; sleep "${FAC_DRIVER_POLL:-5}"; done ;;
-*) echo "用法：remote.sh probe|push|prepare|start|poll|pull|destroy|run" >&2; exit 2 ;;
+*) echo "用法：remote.sh probe|push|prepare|start|poll|pull|destroy|capabilities|run" >&2; exit 2 ;;
 esac

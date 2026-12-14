@@ -168,6 +168,24 @@ def release_lease(path, pid=None):
         return False
 
 
+def hold_lease(path, why, **extra):
+    """标保留：远程还有没回本机的东西（拉回失败、重派保护拦下）。带 held 的登记不会过期，只有恢复命令核对通过后释放。
+    extra（工作树、时限、角色）记进登记，fac health 拼恢复命令要用；已经有了的不覆盖。"""
+    row = read_json_line(path)
+    if row is None:
+        return False
+    row["held"] = why
+    row.setdefault("held_ts", int(time.time()))
+    for k, v in extra.items():
+        if v:
+            row.setdefault(k, v)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return True
+
+
 @contextlib.contextmanager
 def lease_lock():
     """占用账唯一一把锁。fcntl/flock 是同一个内核锁；没有 flock 命令的 macOS 也能用。"""
@@ -424,7 +442,13 @@ def pid_rows(rows):
 
 
 def active_leases(rows):
-    return [x for x in rows or [] if process_alive(x.get("pid", 0), x.get("proc_start", "")) or x.get("lost")]
+    return [x for x in rows or [] if process_alive(x.get("pid", 0), x.get("proc_start", "")) or x.get("lost") or x.get("held")]
+
+
+def own_held(leases, project, job, engine):
+    """同名活上次没收干净留下的保留占用（拉回失败、远程工人没停干净）。它属于这件活自己：不会过期，
+    重派同名活时它把这处占着，排队等到超时也轮不到。调用方拿它当场说清、不空等。"""
+    return [x for x in leases or [] if x.get("held") and (x.get("project"), x.get("job"), x.get("engine")) == (project, job, engine)]
 
 
 def eval_place(place, probe, req, ctx, leases):
@@ -712,7 +736,7 @@ def reap_leases(place_rows, probed):
     if not rows:
         return
     by_name = {(p["name"], p["type"]): p for p in place_rows}
-    dead = [x for x in rows if not process_alive(x.get("pid", 0), x.get("proc_start", ""))]
+    dead = [x for x in rows if not x.get("held") and not process_alive(x.get("pid", 0), x.get("proc_start", ""))]
     for row in dead:
         running = poll_remote_lease(row, by_name)
         if running is True:
@@ -805,8 +829,10 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     project = os.path.basename(os.path.abspath(root))
     ctx["project"] = project
     selected = None
+    held = []
     with lease_lock():
         leases = active_leases(read_leases()) + list(extra_leases or [])
+        held = own_held(leases, project, job, engine)   # 照旧算在用（远程的东西确实还占着），只是带回给调用方
         tickets = clean_tickets(read_tickets())
         evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases) for p in rows]
         if ticket is not None:
@@ -859,7 +885,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         selected["why"] = dict({"note": note, "rule": "规则：" + order_text(ev, req) + ("，" + beat if beat else ""),
                                 "grant": "授权：" + grant_text(ev, req, ctx)}, **out_digest([x for x in evs if x is not ev]))
         selected["say"] = say_line(selected)
-    return {"requirements": req, "evaluations": evs, "selected": selected, "project": project, "queue": queue}
+    return {"requirements": req, "evaluations": evs, "selected": selected, "project": project, "queue": queue, "held": held}
 
 
 def place_label(typ, name):
@@ -1035,6 +1061,12 @@ def wait_place(args):
                 print(human_plan(last), file=sys.stderr)
                 print("没派出去：" + UI_ASK, file=sys.stderr)
                 return 2
+            if last.get("held"):
+                # 同名活上次没收干净留下的保留占用不会过期：接着循环只会空等到超时。当场停下（恢复命令由 fac run 打）
+                h = last["held"][0]
+                print("没派出去：这件活上次没收干净（{}），{} 的占用还保留着（{}），重派只会排队空等。先恢复再重派".format(
+                    h.get("held"), h.get("place"), h.get("file")), file=sys.stderr)
+                return 74
             if not last.get("evaluations"):
                 print("没派出去：没有这个场所，或收窄后一处也不剩", file=sys.stderr)
                 return 2
@@ -1122,6 +1154,17 @@ def main(argv):
     p = sub.add_parser("ui")   # fac accept 建验收工作树之前先问：这件验收要不要界面定了没有
     p.add_argument("--root", required=True)
     p.add_argument("--brief", required=True)
+    p = sub.add_parser("held")   # 同名活有没有保留着的占用：有一行 JSON（登记各项加这处由谁驱动），没有退出 1；--all 列出全部保留的占用，一行一个
+    p.add_argument("--root", required=True)
+    p.add_argument("--job", default="")
+    p.add_argument("--engine", default="")
+    p.add_argument("--all", action="store_true")
+    p = sub.add_parser("hold")   # 标保留：驱动和 fac run 都走它，--wt/--tmo/--role 记进登记，fac health 拼恢复命令用
+    p.add_argument("--path", required=True)
+    p.add_argument("--why", required=True)
+    p.add_argument("--wt", default="")
+    p.add_argument("--tmo", default="")
+    p.add_argument("--role", default="")
     args = ap.parse_args(argv)
     if args.cmd == "release":
         return 0 if release_lease(args.path, args.pid) else 1
@@ -1130,6 +1173,27 @@ def main(argv):
         if need is None:
             print(why + "。" + UI_ASK, file=sys.stderr)
             return 2
+        return 0
+    if args.cmd == "hold":
+        with lease_lock():
+            return 0 if hold_lease(args.path, args.why, wt=args.wt, tmo=args.tmo, role=args.role) else 1
+    if args.cmd == "held":
+        project = os.path.basename(os.path.abspath(args.root))
+        if getattr(args, "all", False):
+            with lease_lock():
+                rows = [x for x in active_leases(read_leases()) if x.get("held")]
+            for row in rows:
+                row = {k: v for k, v in row.items() if k != "lease_name"}
+                row.update(driver_for(row.get("place_type", "")))
+                print(json.dumps(row, ensure_ascii=False, sort_keys=True))
+            return 0
+        with lease_lock():
+            rows = own_held(active_leases(read_leases()), project, args.job, args.engine)
+        if not rows:
+            return 1
+        row = {k: v for k, v in rows[0].items() if k != "lease_name"}
+        row.update(driver_for(row.get("place_type", "")))
+        print(json.dumps(row, ensure_ascii=False, sort_keys=True))
         return 0
     if args.cmd == "cooldown":
         mark_cooldown(args.place, args.project, args.seconds, args.reason)

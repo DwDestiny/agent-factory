@@ -5,6 +5,7 @@
 - [选场所的说明行和排队提示](dispatch-place.md)
 - [主检出 .factory 和主线一致](factory-sync.md)
 - [fac plan：验收要不要在网页上点是二选一，没写怎么提示、放哪](plan-ui-acceptance.md)
+- [远程活收尾、卡住和没派出去](remote-lifecycle.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交
@@ -16,4 +17,4 @@
 - `fac health` 报打开的 issue 里没进 `.factory/versions.md` 需求评审表的（gh 不可用就跳过）
 - fac selfcheck 本身怎么验（改动自检脚本时）
 - 发版前体验和发版
-- 远程打工机、场所插件和沙箱派工
+- 场所插件的更多形态和沙箱派工
