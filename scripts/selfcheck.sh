@@ -1025,7 +1025,7 @@ export FAC_ENGINES="zcode devin"
 qjob() { mkdir -p ".factory/queue/$1"; printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5" > ".factory/queue/$1/brief.md"; }
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
-waitfor() { local i; for i in $(seq 1 40); do eval "$1" && return 0; sleep 0.5; done; return 1; }
+waitfor() { local i; for i in $(seq 1 "${2:-40}"); do eval "$1" && return 0; sleep 0.5; done; return 1; }   # 第二个参数：最多等几个半秒
 setup_cap_host() {
   printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"
   cat > "$CF/ext/remote.sh" <<'E'
@@ -1385,10 +1385,10 @@ printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pgap/
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：验收 NO' "$T/pump.out"; b=$?
-sleep 1.5
+waitfor 'ls _tmp/factory/pgap-审查/out-*/rc >/dev/null 2>&1' 240   # 等旧审查真在空档里结束，不靠固定 sleep（忙机器上会超窗）
 qjob pgap 作者 zcode 0.5 ""
 start_pump
-c=1; for i in $(seq 1 20); do grep -q "	pgap" .factory/queue/ready.tsv 2>/dev/null && { c=0; break; }; sleep 0.5; done
+waitfor 'grep -q "	pgap" .factory/queue/ready.tsv 2>/dev/null' 240; c=$?
 stop_pump
 cnt=$(grep -c '^派：pgap-审查' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 grep -q '上一轮审查结果' "$T/pump.out"; d=$?
