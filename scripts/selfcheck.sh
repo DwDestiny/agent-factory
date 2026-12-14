@@ -1048,7 +1048,18 @@ waitfor 'grep -q "	pd" .factory/queue/ready.tsv 2>/dev/null'; a=$?
 sleep 1; stop_pump
 grep -q '派：pd-审查（devin' "$T/pump.out" && grep -q '派：pd-验收（devin' "$T/pump.out"; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵矩阵·结束 YES 有空位：验收审查同时入队同时派（不是作者那家），双 YES 进待合并" $?
-rm -rf .factory/queue .factory/pump "$CF/leases"
+# 双 YES 后同名同文再入队不重跑，叫醒等合并；内容改过的照派新一轮
+printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; c=$?
+tail -1 "$T/pump.out" | grep -q '^叫醒：已双 YES，等合并'; d=$?
+printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n改过的内容\n' > .factory/queue/pd/brief.md
+start_pump
+waitfor 'grep -q "^派：pd（zcode" "$T/pump.out" 2>/dev/null'; e=$?
+fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("pd",{}).get("pid",""))' 2>/dev/null)
+stop_pump; [ -n "$fpid" ] && kill -- -"$fpid" 2>/dev/null || :
+[ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·双 YES 后同名同文不重启，内容变了照派新一轮" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pd _tmp/factory/pd-验收 _tmp/factory/pd-审查 _tmp/wt-pd
 
 # 22. 结束 YES 没空位：验收审查照入队但派不出去（要 99 核），留在队列里等
 mkdir -p .factory/queue/pd2; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd2/brief.md

@@ -682,12 +682,14 @@ def dispatch(root, st):
             wake("任务书写错", "{}：{}。改 .factory/queue/{}/brief.md 后再起泵".format(job, "；".join(spec["errors"]), job))
         if job in inflight:
             continue
+        if job in ready and spec.get("role") == "作者" and brief_hash(read_text(spec["brief"])) == st.get("done_briefs", {}).get(job, "不可能相同"):
+            wake("已双 YES，等合并", "{} 已经双 YES 在待合并表里，不用重跑。fac land 合并后再派后续；内容要改就改任务书".format(job))
         if not spec.get("role"):
             wake("任务书写错", "{} 缺 角色：行。补上后再起泵".format(job))
         missing = []
         waiting = []
         for d in spec.get("deps") or []:
-            if d in ready:
+            if d in ready or d in landed:
                 continue
             if dependency_known(root, d, queue, inflight, ready):
                 waiting.append(d)
