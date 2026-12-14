@@ -82,7 +82,7 @@ cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stderr.txt" "$FACTORY_ROOT/_tmp
 cp "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/rc" "$FACTORY_ROOT/_tmp/evidence/worker-rc.txt" 2>/dev/null || :
 cp "$VF_PROJECT/_tmp/factory/cost.jsonl" "$FACTORY_ROOT/_tmp/evidence/cost.jsonl" 2>/dev/null || :
 cp "$VF_EV/init.txt" "$VF_EV/run.txt" "$FACTORY_ROOT/_tmp/evidence/" 2>/dev/null || :
-printf '替身盖不住真工人 CLI、真远端和远程/云端派工，见 SKILL.md「替身盖不住的」。\n' > "$FACTORY_ROOT/_tmp/evidence/must-real.txt"
+printf '替身盖不住真工人 CLI、真远端和远程、插件场所派工，见 SKILL.md「替身盖不住的」。\n' > "$FACTORY_ROOT/_tmp/evidence/must-real.txt"
 if [ "$(cat "$VF_EV/checks.rc" 2>/dev/null)" = 0 ]; then verdict=VERIFIED; else verdict=NOT_VERIFIED; fi
 printf '%s\n' "$verdict" > "$FACTORY_ROOT/_tmp/evidence/verdict"
 ls -l "$FACTORY_ROOT/_tmp/evidence"
@@ -157,7 +157,7 @@ test -d "$VF_EV" && test -s "$VF_EV/run.txt" && ! pgrep -f "$VF/work" >/dev/null
 
 - `fakealpha/fakebeta` 只是 shell 替身：不证明真 `devin`、`zcode`、`agy`、`codex` 或 `claude` 的参数、登录态、额度、模型名和输出格式。改 `scripts/engines/`、模型/权限参数、工人登录或费用行为时，必须由主幕僚或项目负责人在有授权的机器上派一件最小的真工人活复验，留下真 `stdout/stderr/rc`。
 - 本地裸仓库和假 `gh` 不覆盖 GitHub、CI、PR、release、npx 安装更新的真网络行为。改 `scripts/release`、`install.mjs`、`update.sh`、`.github/` 或代码平台接法时，必须在真仓库/CI 上验，由维护者验。
-- 本流程不连云、不 ssh；远程打工机、云端位、沙箱 `scripts/box/`、资源 cgroup 在替身里盖不住。改这些文件时必须到对应真机器或至少目标操作系统环境复验，由主幕僚安排。
+- 本流程不连云、不 ssh；远程打工机、场所插件、沙箱 `scripts/box/`、资源 cgroup 在替身里盖不住。改这些文件时必须到对应真机器或至少目标操作系统环境复验，由主幕僚安排。
 - 同一份检出的夹具固定路径，不能并行两份；要并行就用两份独立检出。
 
 ## 安装后这份 skill 会怎样

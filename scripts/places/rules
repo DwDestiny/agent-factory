@@ -4,6 +4,7 @@
 # 键来自探测事实：os arch cpu memtot memfree diskfree steal loadfree net node npm pnpm java mvn python3 uv docker bwrap sandbox-exec chrome claude
 #   （工具类值：ok=真能跑 no=没有）加上 cli.<工人>（devin zcode agy codex pi）、perm.worker.<工人>（migrate 里允许）、type、yieldfree（让路进程没在跑=ok）
 # 值写法：数字按数字比，其余按字串。键探不到当不过。
+# 仓库不认识的场所类型不在这张表里：代码能不能去读它插件 meta 的 repo=（scripts/places/README.md「场所插件」）。
 构建:node	node=ok,memfree>=2 |+ node=no,net=ok,diskfree>=5,memfree>=2
 构建:java	java=ok,memfree>=3 |+ java=no,net=ok,diskfree>=5,memfree>=3
 构建:docker	docker=ok
@@ -11,7 +12,7 @@
 重活	loadfree>=2,yieldfree=ok
 界面验收	chrome=ok | os=macos
 只收一次性命令	type=batch
-能放仓库	type=host | type=local | type=shared | type=devin-box | type=ci
+能放仓库	type=host | type=local | type=shared | type=ci
 工人:devin	cli.devin=yes,perm.worker.devin=ok
 工人:zcode	cli.zcode=yes,perm.worker.zcode=ok
 工人:agy	cli.agy=yes,perm.worker.agy=ok

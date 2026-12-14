@@ -44,8 +44,8 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 ## 可选：看得见步数
 有的工人干完才写输出，`fac watch` 会误以为卡死。放一个可执行的 `~/.config/factory/ext/pulse-<名字>`：收到进程号，输出“`<走了几步> <最后一步的时间戳>`”。**只数真动手的步**（跑命令、读写文件）；请求模型、重试、空回复都不算，不然卡住了也看不出来。
 
-## 可选：远程和云端
-- `~/.config/factory/hosts`：一行一台，`<ssh 名字> <能跑的工人,用逗号隔开>`。远程机只装工人 CLI 和登录态，不放代码平台凭据；非交互 ssh 不带 `~/.local/bin`，驱动和探测都会补它。
-- 通用驱动在 `scripts/drivers/`：`remote.sh` 接 host/shared/devin-box，`cloud.sh` 接 devin-agent。它们实现 `probe/push/prepare/start/poll/pull/destroy`；`run/wait` 只是兼容组合命令。`~/.config/factory/ext/` 里同名文件存在时优先，给还没搬完的本机接法留口。
-- 契约写在两个驱动文件头：fac 传场所连接方式、工作树、任务书、输出目录和工人脚本；驱动不写 `out/rc` 和 `cost.jsonl`，都由 `fac run` 主体写。云端位号和 `devin-` 会话号都认，真值只放 `~/.config/factory/cloud-slots`。
+## 可选：远程打工机
+- 登记：`~/.config/factory/places` 一行一处，写法见 `scripts/places/README.md`（旧的 `hosts` 也认）。远程机只装工人 CLI 和登录态，不放代码平台凭据；非交互 ssh 不带 `~/.local/bin`，驱动和探测都会补它。
+- 通用驱动在 `scripts/drivers/`：`remote.sh` 接 host/shared，也接只带 connect 的场所插件。它实现 `probe/push/prepare/start/poll/pull/destroy`；`run` 只是兼容组合命令。`~/.config/factory/ext/remote.sh` 存在时优先，给还没搬完的本机接法留口。
+- 契约写在驱动文件头：fac 传场所连接方式、工作树、任务书、输出目录和工人脚本；驱动不写 `out/rc` 和 `cost.jsonl`，都由 `fac run` 主体写。仓库不认识的场所类型由本机插件接，见 `scripts/places/README.md`「场所插件」。
 - 远程机不用配提交署名：`remote.sh start` 把主控机作者工作树的 `user.name`、`user.email`（`git config` 的生效值）写进远程克隆的本地 config，不碰远程全局配置。主控机自己没配的不写，`fac run` 的输出里提示一行。
