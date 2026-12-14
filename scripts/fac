@@ -656,7 +656,7 @@ accept)
   # 验收 skill 常把证据放在 _tmp/evidence/<子目录>/，结论也写在那里：顶层没有就取最新一份
   [ -s "$ev/verdict" ] || { nv="$(ls -t "$ev"/*/verdict 2>/dev/null | head -1)"; [ -n "$nv" ] && cp "$nv" "$ev/verdict"; }
   # 工人在远处跑、证据没带回来时，结论从报告正文最后一处“verdict：…”取
-  [ -s "$ev/verdict" ] || { rv="$(grep -oiE 'verdict[:：][[:space:]]*(NOT_VERIFIED|VERIFIED|INCONCLUSIVE)' "$FD/$job/out-$eng/stdout.txt" 2>/dev/null | tail -1 | grep -oE 'NOT_VERIFIED|VERIFIED|INCONCLUSIVE')"; [ -n "$rv" ] && { echo "$rv" > "$ev/verdict"; echo "结论取自报告正文：证据目录里没有 verdict 文件"; }; }
+  [ -s "$ev/verdict" ] || { rv="$(grep -oiE 'verdict(:|：)[[:space:]]*(NOT_VERIFIED|VERIFIED|INCONCLUSIVE)' "$FD/$job/out-$eng/stdout.txt" 2>/dev/null | tail -1 | grep -oE 'NOT_VERIFIED|VERIFIED|INCONCLUSIVE')"; [ -n "$rv" ] && { echo "$rv" > "$ev/verdict"; echo "结论取自报告正文：证据目录里没有 verdict 文件"; }; }
   v="$(tr -d '[:space:]' 2>/dev/null < "$ev/verdict")"; case "$v" in VERIFIED|NOT_VERIFIED|INCONCLUSIVE) ;; *) v=INCONCLUSIVE;; esac
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt | wc -l | tr -d ' ')"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" > "$rec"
