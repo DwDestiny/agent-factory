@@ -19,7 +19,7 @@ OPT = r"(-[-A-Za-z0-9]+(\s+(\"[^\"]*\"|'[^']*'|[^\s'\"]+))?\s+)*"   # 前面别�
 P = r"(^|[\s;|&(!{'\"`])"   # 命令位置，比 B 多认引号后面：PLAIN 那几条抹过纯字符串，引号后面还在的就是真命令（sh -c "sed -i …"）
 PROBE = re.compile(r"(command -v\s+)([\w.+-]+)")   # command -v xxx 是在探有没有这个命令，正是跨平台的写法，查的时候抹掉
 PYARG = re.compile(r"(^|[^A-Za-z_./=-])timeout\s+(is|in|not|and|or|if|else|for)\b")   # .py 里当变量名用的 timeout（timeout is None、timeout in (1, 2)）：参数写法（timeout=3、timeout,、timeout)）后面没有空格，规则本来就认不上
-PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*[,)\]+])|\s)""")   # .py 里另外两种写法，命令规则认不上、这条照报：带引号的 timeout 单独成一个元素，或者往下拼（"timeout", "5"、argv = ["timeout"]）；
+PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*([,)\]+]|$))|\s)""")   # .py 里另外两种写法，命令规则认不上、这条照报：带引号的 timeout 单独成一个元素，或者往下拼（"timeout", "5"、argv = ["timeout"]）；
 #   字符串以“timeout 空格”开头的一律报（"timeout " + 秒数、"timeout %s ssh" % 秒、"timeout {} ssh".format(秒)、f"timeout {秒} ssh"）：不逐种认拼法，开头像命令就报。
 #   键名不算：{"timeout": 3} 后面跟的是冒号。有意误报：非命令的数据列表里单独一个 "timeout"（kinds = ["timeout", "other"]）也报，带理由进名单或换个写法
 # .py 只豁免变量名、参数名那一种（PYARG）：嵌在字符串里、要到远程 shell 里跑的 timeout 命令（"timeout 5 ssh …"）照报，macOS 一样找不到。
@@ -134,12 +134,20 @@ def comment_at(l):
     return None
 
 
-def shimmed(text):
-    """这份脚本有没有在代码里自己把 scripts/compat 放进 PATH（timeout 有兜底）。注释里写的不算：整行 # 起头的是注释，行尾 # 起的也是。"""
+SHIM = re.compile(r'(^|;\s*)command -v timeout\s*>\s*/dev/null\s+2>&1\s*\|\|\s*export PATH="[^"]*/compat:\$PATH"')   # 认的只有这一种固定写法
+
+def shimmed(text, path=None):
+    """这份 shell 脚本有没有在代码里用固定写法把 scripts/compat 放进 PATH（timeout 有兜底）：
+    command -v timeout >/dev/null 2>&1 || export PATH="…/compat:$PATH"，写在代码行开头（前面只许有别的语句加分号）。
+    只认 shell 脚本（.sh，或没后缀、首行是 sh/bash）；python、js、markdown 这些一律不认——它们的注释、字符串规矩各不相同，按字串认总有漏网的。
+    注释里写的不算：整行 # 起头的是注释，行尾 # 起的也是。"""
+    if path is not None:
+        first = text.split("\n", 1)[0]
+        if not (path.suffix == ".sh" or (path.suffix == "" and first.startswith("#!") and re.search(r"\b(ba)?sh\b", first))): return False
     for l in text.split("\n"):
         if l.lstrip().startswith("#"): continue
         at = comment_at(l)
-        if "compat:$PATH" in (l if at is None else l[:at]): return True
+        if SHIM.search((l if at is None else l[:at]).strip()): return True
     return False
 
 CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报这一条规则，而且只报这一条；规则写 None 的是说了没跑的，一条都不报
@@ -168,7 +176,7 @@ def scan(root, only=None):
         if not p.is_file() or p.resolve() in seen or not in_scope(p, root): continue
         seen.add(p.resolve()); rel = p.relative_to(root).as_posix()
         if only and rel not in only: continue
-        try: shim = shimmed(p.read_text(encoding="utf-8"))   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底；写在注释里的不算
+        try: shim = shimmed(p.read_text(encoding="utf-8"), p)   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底；写在注释里的不算
         except (OSError, UnicodeDecodeError): shim = False
         py = p.suffix == ".py"
         for i, l in lines_of(p):
@@ -275,15 +283,25 @@ def ruletest(d):
 
 
 def shimtest(d):
-    """负向核对：compat:$PATH 只认代码里的——写在注释里的（整行的、行尾的）不算兜底，timeout 照红；写在命令里的才算，一条都不报。"""
+    """负向核对：补 PATH 兜底只认 shell 脚本代码行里那一种固定写法（command -v timeout >/dev/null 2>&1 || export PATH="…/compat:$PATH"）。
+    写在注释里的（整行的、行尾的）、python 里的（哪怕是代码）、js 注释、markdown 正文里的都不算，timeout 照红；只说了句 export PATH=…compat 不带 command -v 守卫的也不算。"""
     hit, shim = "timeout 5 ssh 目标", 'export PATH="$HERE/compat:$PATH"'
-    for name, ls in (("s.sh", ["#!/usr/bin/env bash", "# " + shim, hit]), ("c.sh", ["#!/usr/bin/env bash", hit + "   # 兜底：" + shim]),
-                     ("p.py", ["#!/usr/bin/env python3", "# " + shim, 'run(["timeout", "5", "ssh"])']),
-                     ("t.sh", ["#!/usr/bin/env bash", "command -v timeout >/dev/null 2>&1 || " + shim + "   # macOS 没有 timeout", hit])):
+    guard = "command -v timeout >/dev/null 2>&1 || " + shim
+    for name, ls in (("s.sh", ["#!/usr/bin/env bash", "# " + guard, hit]), ("c.sh", ["#!/usr/bin/env bash", hit + "   # 兜底：" + guard]),
+                     ("p.py", ["#!/usr/bin/env python3", "# " + guard, 'run(["timeout", "5", "ssh"])']),
+                     ("q.py", ["#!/usr/bin/env python3", "x = 1# " + guard, 'cmd = "timeout 5 ssh"']),
+                     ("j.js", ["// " + guard, "run('timeout 5 ssh 目标')"]),
+                     ("m.md", ["说明：" + guard, "", "```bash", hit, "```"]),
+                     ("b.sh", ["#!/usr/bin/env bash", shim, hit]),
+                     ("v.py", ["#!/usr/bin/env python3", "run([", '    "timeout"', '    , "5", "uname"])']),
+                     ("t.sh", ["#!/usr/bin/env bash", guard + "   # macOS 没有 timeout", hit]),
+                     ("u.sh", ["#!/usr/bin/env bash", "export X=0; " + guard, hit])):
         (d / name).write_text("\n".join(ls) + "\n", encoding="utf-8")
-    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"s.sh", "c.sh", "p.py", "t.sh"}))
-    if got == [("c.sh", 2, "timeout"), ("p.py", 3, "timeout"), ("s.sh", 3, "timeout")]: return 0
-    print("compat:$PATH 写在注释里也当成了兜底（timeout 该红没红），或者写在命令里的反倒不算兜底了：%s" % got); return 1
+    names = {"s.sh", "c.sh", "p.py", "q.py", "j.js", "m.md", "b.sh", "v.py", "t.sh", "u.sh"}
+    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, names))
+    want = [("b.sh", 3, "timeout"), ("c.sh", 2, "timeout"), ("j.js", 2, "timeout"), ("m.md", 4, "timeout"), ("p.py", 3, "timeout"), ("q.py", 3, "timeout"), ("s.sh", 3, "timeout"), ("v.py", 3, "timeout")]
+    if got == want: return 0
+    print("补 PATH 兜底认宽了（注释、python、js、markdown 里写的，或者不带 command -v 守卫的，也当成了兜底），或者 shell 代码行里的固定写法反倒不认了：\n要 %s\n得 %s" % (want, got)); return 1
 
 
 def main(argv):
