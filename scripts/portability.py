@@ -4,6 +4,7 @@
 #      bash 4/5 下对，macOS 自带的 bash 3.2 和 BSD 工具下不对。扫全仓库的脚本（shell、python、js）和 .md 里的 bash 代码块。
 #      挨了新坑：先在 RULES 登记（为什么不行、正确写法），再改代码。一时改不了的写进同目录 portability.allow，名单只许减：
 #      名单外的新命中红，名单里已经不命中的行也红（提醒删）。行号挪了按内容认，不算红，报错里提醒改行号。
+#      引号里、echo 和 printf 后面说的命令（date -d、sed -i 这类 GNU 选项）不算在跑，查那几条以前先抹掉（blank）；真跑的照报。
 import hashlib, re, shutil, sys, tempfile
 from pathlib import Path
 
@@ -14,7 +15,8 @@ FENCE = {"bash", "sh", "shell", "zsh"}
 MF, RA, TC = "map" + "file", "read" + "array", "ta" + "c"   # 词拆开拼：这份脚本自己也跳过不扫，拆开是双保险；负向核对要插的那一行也从这里取
 C = r"[^\x00-\x7f]"   # 一个非 ASCII 字符：bash 3.2 和 BSD 工具都按字节认
 B = r"(^|[\s;|&(!{])"   # 命令位置：行首，或者空格、管道这些后面
-OPT = r"(-[-A-Za-z0-9]+(\s+\S+)?\s+)*"   # 前面别的选项和它的参数，比如 date -u -d、xargs -0 -r、xargs -n 1 -r
+OPT = r"(-[-A-Za-z0-9]+(\s+(\"[^\"]*\"|'[^']*'|[^\s'\"]+))?\s+)*"   # 前面别的选项和它的参数，比如 date -u -d、xargs -0 -r、xargs -n 1 -r；参数可以带引号（纯字符串抹掉以后引号还在）
+P = r"(^|[\s;|&(!{'\"`])"   # 命令位置，比 B 多认引号后面：PLAIN 那几条抹过纯字符串，引号后面还在的就是真命令（sh -c "sed -i …"）
 PROBE = re.compile(r"(command -v\s+)([\w.+-]+)")   # command -v xxx 是在探有没有这个命令，正是跨平台的写法，查的时候抹掉
 # 明知漏、不硬追的两样（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
 # timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，脚本里出现过 compat:$PATH 就一条 timeout 都不报。
@@ -28,13 +30,13 @@ RULES = [   # 编号、正则、为什么不行、正确写法
     ("var-cjk", re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*" + C), "macOS 自带的 bash 3.2 把紧跟在变量后面的中文当成变量名的一部分", "${变量}中文"),
     ("bracket-cjk", re.compile(r"\b(grep|sed|awk)\b.*(?<!!)\[[^\]\s\"$]*" + C + r"[^\]\s\"$]*\]"), "macOS 的 BSD 工具在方括号里按字节认，全角字符配不上", "全角写在方括号外面，或改用 python3"),
     ("tac", re.compile(r"(^|[^a-z_-])" + TC + r"([^a-z_]|$)"), "macOS 没有 tac", "sed '1!G;h;$!d'，或 awk '{a[NR]=$0} END{for(i=NR;i;i--)print a[i]}'"),
-    ("sed-i", re.compile(B + r"sed\s+" + OPT + r"(-[A-Za-z]*i(\s|$|['\"])|--in-place(\s|=|$))"), "GNU 的 sed -i 不带后缀能用，BSD 的 sed -i 把下一个参数当后缀吃掉（-i'' 也是：BSD 把两个引号当成后缀）", "perl -pi -e '…' 文件，或写到临时文件再 mv"),
-    ("touch-d", re.compile(B + r"touch\s+" + OPT + r"(-[A-Za-z]*d\b|--date\b)"), "BSD 的 touch 没有 -d", "touch -t 年月日时分.秒，或 python3 的 os.utime"),
-    ("date-d", re.compile(B + r"date\s+" + OPT + r"(-[A-Za-z]*d\b|-{1,2}date\b)"), "按字符串取时间（-d）只有 GNU 的 date 有", "python3 的 datetime；按纪秒格式化就两头试：date -d @纪秒 … || date -r 纪秒 …"),
-    ("stat-c", re.compile(B + r"stat\s+" + OPT + r"(-[A-Za-z]*c\b|--format\b)"), "按格式取文件信息（-c）只有 GNU 的 stat 有，BSD 是 -f", "python3 的 os.stat；或先试 stat -c %Y /，不通再走 stat -f %m"),
-    ("readlink-f", re.compile(B + r"readlink\s+" + OPT + r"(-[A-Za-z]*[efm]\b|--canonicalize)"), "macOS 12.3 以前带的 BSD readlink 没有 -f", '目录用 cd "$(dirname "$路径")" && pwd -P；文件本身是软链接就循环 readlink 逐级解开'),
-    ("grep-P", re.compile(B + r"grep\s+" + OPT + r"(-[A-Za-z]*P\b|--perl-regexp\b)"), "macOS 的 BSD grep 没有 -P（Perl 正则）", "grep -E，或 python3 的 re"),
-    ("xargs-r", re.compile(B + r"xargs\s+" + OPT + r"(-[A-Za-z0-9]*[rd]\b|--no-run-if-empty|--delimiter|-a\b|--arg-file)"), "BSD 的 xargs 没有 -r、-d，macOS 上直接报 illegal option", "去掉 -r（BSD 的 xargs 空输入本来就不跑；GNU 下会跑一次，命令要受得了没有参数，或先判空）"),
+    ("sed-i", re.compile(P + r"sed\s+" + OPT + r"(-[A-Za-z]*i(\s|$|['\"])|--in-place(\s|=|$))"), "GNU 的 sed -i 不带后缀能用，BSD 的 sed -i 把下一个参数当后缀吃掉（-i'' 也是：BSD 把两个引号当成后缀）", "perl -pi -e '…' 文件，或写到临时文件再 mv"),
+    ("touch-d", re.compile(P + r"touch\s+" + OPT + r"(-[A-Za-z]*d\b|--date\b)"), "BSD 的 touch 没有 -d", "touch -t 年月日时分.秒，或 python3 的 os.utime"),
+    ("date-d", re.compile(P + r"date\s+" + OPT + r"(-[A-Za-z]*d\b|-{1,2}date\b)"), "按字符串取时间（-d）只有 GNU 的 date 有", "python3 的 datetime；按纪秒格式化就两头试：date -d @纪秒 … || date -r 纪秒 …"),
+    ("stat-c", re.compile(P + r"stat\s+" + OPT + r"(-[A-Za-z]*c\b|--format\b)"), "按格式取文件信息（-c）只有 GNU 的 stat 有，BSD 是 -f", "python3 的 os.stat；或先试 stat -c %Y /，不通再走 stat -f %m"),
+    ("readlink-f", re.compile(P + r"readlink\s+" + OPT + r"(-[A-Za-z]*[efm]\b|--canonicalize)"), "macOS 12.3 以前带的 BSD readlink 没有 -f", '目录用 cd "$(dirname "$路径")" && pwd -P；文件本身是软链接就循环 readlink 逐级解开'),
+    ("grep-P", re.compile(P + r"grep\s+" + OPT + r"(-[A-Za-z]*P\b|--perl-regexp\b)"), "macOS 的 BSD grep 没有 -P（Perl 正则）", "grep -E，或 python3 的 re"),
+    ("xargs-r", re.compile(P + r"xargs\s+" + OPT + r"(-[A-Za-z0-9]*[rd]\b|--no-run-if-empty|--delimiter|-a\b|--arg-file)"), "BSD 的 xargs 没有 -r、-d，macOS 上直接报 illegal option", "去掉 -r（BSD 的 xargs 空输入本来就不跑；GNU 下会跑一次，命令要受得了没有参数，或先判空）"),
     ("timeout", re.compile(r"(^|[^A-Za-z_./=-])timeout\s+[\"'`$]{0,3}[A-Za-z0-9_({-]"), "macOS 没有 timeout 命令", '由 fac 起的脚本照写 timeout（fac 已把 scripts/compat 放进 PATH）；别的脚本先 command -v timeout || export PATH="$HERE/compat:$PATH"'),
     ("gnu-cmd", re.compile(B + r"(sha1sum|sha256sum|sha512sum|md5sum|nproc|realpath)(\s|;|$|\))"), "macOS 没有 sha1sum、md5sum、nproc、realpath", "shasum、sysctl -n hw.ncpu 两头试；核数用 getconf _NPROCESSORS_ONLN"),
     ("wc-cmp", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bwc\s+-[A-Za-z]*l(?:[^()|]|\([^()|]*\))*\)\s*\"?\s*(=|!=|-eq|-ne|-gt|-lt|-ge|-le)\s*\"?\s*(\$\(|[0-9])"), "macOS 的 wc 输出带前导空格，按字符串比会不相等", "先 tr -d ' ' 再比，或 read -r 数 _ < <(… | wc -l) 后用 [ \"$数\" -eq N ]"),
@@ -56,6 +58,38 @@ def lines_of(p):
         if not l.lstrip().startswith("#"): yield i, l
 
 
+PLAIN = {"sed-i", "touch-d", "date-d", "stat-c", "readlink-f", "grep-P", "xargs-r"}   # “GNU 选项”这一类：查以前先把纯字符串抹掉（blank）。别的不抹：
+# mapfile、${变量^^}、"$变量中文"、grep '[全角]' 这些写进双引号里照样出事，按写法认的规则不抹——文里要提到就换个说法，或像 MF 那样拆开拼
+
+
+def blank(l):
+    """把纯字符串抹成空格（长度不变），只给 PLAIN 那几条规则用：引号里的、echo 和 printf 后面的参数，是在说命令，不是在跑命令。
+    挑的是最常见的写法，认了的漏报：python 里拼脚本的字符串、不加引号的 here-document、die 和 ok 这类自定义函数后面不加引号的参数。
+    照查的：$(…) 和反引号里的；sh -c、eval 后面那个引号里的，那是真命令。"""
+    o, st, arg, prev, word, i, n = list(l), [], False, "", "", 0, len(l)   # st 每进一层记一项 [引号, 抹不抹, 出来以后是不是还在 echo 的参数里]
+    while i < n:
+        c = l[i]; top = st[-1] if st else None
+        if top and top[0] == "'":   # 单引号：到下一个单引号为止，中间不看别的
+            j = l.find("'", i); j = n if j < 0 else j
+            if top[1]: o[i:j] = " " * (j - i)
+            i, st = j + 1, st[:-1]; continue
+        if c == "\\": i += 2; continue
+        if c == "$" and l.startswith("$(", i): st.append(["(", False, arg]); arg, word, prev, i = False, "", "", i + 2; continue
+        if top and c == top[0]: arg = st.pop()[2]; i += 1; continue   # 这一层关上了
+        if c == '"' or c == "`" or (c == "'" and not (top and top[0] == '"')):   # 双引号里的单引号是字面（it's）
+            st.append([c, (word or prev) not in ("-c", "eval"), arg]); word = ""; i += 1; continue
+        hide = top[1] if top else arg; cmd = not top or top[0] == "("   # cmd：在命令里，不在引号里
+        if hide and cmd and c in ";|&)": arg, hide = False, False   # 分号、管道、右括号结束 echo 的参数
+        if hide:
+            if c not in " \t": o[i] = " "
+        elif cmd and c in " \t;|&(){}<>":   # 词到头了；分号、管道、右括号结束 echo 的参数
+            if word: arg, prev, word = word in ("echo", "printf"), word, ""
+            if c in ";|&)": arg = False
+        elif cmd: word += c
+        i += 1
+    return "".join(o)
+
+
 def in_scope(p, root):
     """仓库里所有的脚本：.sh、.py、.js，没后缀但第一行是 #! …sh 的，和 .md（只查代码块）。"""
     if set(p.relative_to(root).parts) & SKIP or p.name in (ALLOW, Path(__file__).name): return False
@@ -68,10 +102,13 @@ def in_scope(p, root):
 
 def fingerprint(code): return hashlib.sha1(code.strip().encode("utf-8")).hexdigest()[:8]
 
-CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报这一条规则，而且只报这一条
+CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报这一条规则，而且只报这一条；规则写 None 的是说了没跑的，一条都不报
     ("bash4-syn", "  a) echo 一 ;;&"), ("bash4-syn", "  ;&"), ("bash43-nameref", "typeset -n 名=别的"), ("bash43-nameref", "declare -n 名=别的"),
     ("touch-d", "touch --date 明天 文件"), ("touch-d", "touch -d 明天 文件"),
     ("sed-i", "sed --in-place 's/甲/乙/' 文件"), ("sed-i", "sed -i'' -e 's/甲/乙/' 文件"), ("sed-i", "sed -e 's/甲/乙/' --in-place 文件"), ("sed-i", "sed --in-place=.bak 's/甲/乙/' 文件"),
+    (None, 'echo "改成 date -d @纪秒 || date -r 纪秒"'), (None, "echo 'BSD 的 xargs -r 会报错'"), (None, 'printf "%s\\n" "用 stat -c %Y 取，sed -i s/甲/乙/ 改"'),
+    (None, "echo 用 sed -i 改，或 touch -d 明天"), (None, 'die "旧 macOS 没有 readlink -f 和 grep -P"'), (None, "echo \"it's\"; cat 文件"),
+    ("sed-i", "sh -c 'sed -i s/甲/乙/ 文件'"), ("sed-i", 'eval "sed -i s/甲/乙/ 文件"'), ("date-d", 'echo "现在：$(date -d @0)"'), ("xargs-r", "echo 删 | xargs -r rm"),
 ]
 
 
@@ -85,8 +122,8 @@ def scan(root, only=None):
         try: shim = "compat:$PATH" in p.read_text(encoding="utf-8")   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底
         except (OSError, UnicodeDecodeError): shim = False
         for i, l in lines_of(p):
-            s = PROBE.sub(lambda m: m.group(1) + " " * len(m.group(2)), l)
-            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(s) and not (rid == "timeout" and shim)]
+            s = blank(PROBE.sub(lambda m: m.group(1) + " " * len(m.group(2)), l))   # command -v xxx 和纯字符串抹掉
+            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(s if rid in PLAIN else l) and not (rid == "timeout" and shim)]
     return out
 
 
@@ -159,9 +196,9 @@ def ruletest(d):
     (d / "r.sh").write_text("#!/usr/bin/env bash\n" + "\n".join(l for _, l in CASES) + "\n", encoding="utf-8")
     got = {}
     for _, i, rid, _ in scan(d, {"r.sh"}): got[i - 2] = got.get(i - 2, []) + [rid]   # 第 1 行是 #!，不扫；下标对回 CASES
-    bad = ["要报 %s，报的是 %s：%s" % (rid, got.get(k, []), l) for k, (rid, l) in enumerate(CASES) if got.get(k) != [rid]]
+    bad = ["要报 %s，报的是 %s：%s" % (rid or "什么都不报", got.get(k, []), l) for k, (rid, l) in enumerate(CASES) if got.get(k, []) != ([rid] if rid else [])]
     if not bad: return 0
-    print("登记表里有写法没报，或者报错了规则：\n" + "\n".join(bad)); return 1
+    print("登记表里有写法没报、报错了规则，或者引号里、echo 后面说了句命令也报了：\n" + "\n".join(bad)); return 1
 
 
 def main(argv):

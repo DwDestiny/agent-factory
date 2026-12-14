@@ -16,7 +16,7 @@ echo "== 文字"
 # 挨了新坑先登记再修；一时改不了的写进 scripts/portability.allow，名单只许减：名单外的新命中红，名单里已经不命中的行也红
 port="$(python3 "$H/scripts/portability.py" "$H" 2>&1)"; rc=$?
 [ $rc = 0 ]; ok "脚本不用 macOS 自带的 bash 3.2 和 BSD 工具下不对的写法（登记表 scripts/portability.py，名单 scripts/portability.allow）$port" $?
-python3 "$H/scripts/portability.py" --selftest "$H/scripts/fac" 2>&1; ok "跨平台登记表负向核对：往 scripts/fac 的副本里插一条 bash 3.2 没有的写法就红，报错里写了正确写法；名单一条只放行一处（照抄名单内的那一行，副本照红）；.md 第二段 bash 代码块里的也红（第一段关上以后曾经整段不扫）；登记表补的几样（case 落到下一支的两种写法、typeset 的变量引用、touch 的 --date、sed 的 --in-place 和 -i 带空后缀）各写一行都报" $?
+python3 "$H/scripts/portability.py" --selftest "$H/scripts/fac" 2>&1; ok "跨平台登记表负向核对：往 scripts/fac 的副本里插一条 bash 3.2 没有的写法就红，报错里写了正确写法；名单一条只放行一处（照抄名单内的那一行，副本照红）；.md 第二段 bash 代码块里的也红（第一段关上以后曾经整段不扫）；登记表补的几样（case 落到下一支的两种写法、typeset 的变量引用、touch 的 --date、sed 的 --in-place 和 -i 带空后缀）各写一行都报；引号里、echo 后面说的 sed -i、date -d 这些不报，真跑的（sh -c 里、$() 里）照报" $?
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
 hp=0; for i in $(seq 1 20); do (set -o pipefail; bash "$H/fac" help | grep -q 'fac run') || hp=$((hp+1)); done
 [ "$hp" = 0 ]; ok "fac help 在 pipefail 管道提前关上时不带 SIGPIPE 退（连跑 20 次）" $?
