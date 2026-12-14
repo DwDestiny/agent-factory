@@ -26,7 +26,7 @@ PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*[,)\]+])|\s+\1)""")   # .py 里�
 # 这是按行认常见写法的启发式，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。print 里的文字、行尾注释里写“timeout 5 ssh …”也会报——
 # 这种带理由进名单，或者换个说法。明知不拦的：GNU 长选项的缩写（date --dat）、
 # 反引号里的命令、把命令字符串用管道交给 sh、python 里拼出来的脚本。另有两样也不拦（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
-# timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，脚本里出现过 compat:$PATH 就一条 timeout 都不报。
+# timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，代码里出现过 compat:$PATH 就一条 timeout 都不报；写在注释里的（整行的、行尾的）不算。
 RULES = [   # 编号、正则、为什么不行、正确写法
     ("bash4-array", re.compile(r"(^|[^a-z_])(%s|%s)([^a-z_]|$)" % (MF, RA)), "macOS 自带的 bash 3.2 没有这个内建命令",
      '逐行读：while IFS= read -r 行变量; do …; done < 文件（读变量用 <<<"$变量"）'),
@@ -118,6 +118,29 @@ def in_scope(p, root):
 
 def fingerprint(code): return hashlib.sha1(code.strip().encode("utf-8")).hexdigest()[:8]
 
+
+def comment_at(l):
+    """行尾注释从哪一格开始（# 的位置）：引号里的 # 不算，要跟在行首、空格、; | & ( 后面才算；没有注释返回 None。"""
+    q, i = None, 0
+    while i < len(l):
+        c = l[i]
+        if c == "\\": i += 2; continue
+        if q:
+            if c == q: q = None
+        elif c in "\"'": q = c
+        elif c == "#" and (i == 0 or l[i - 1] in " \t;|&("): return i
+        i += 1
+    return None
+
+
+def shimmed(text):
+    """这份脚本有没有在代码里自己把 scripts/compat 放进 PATH（timeout 有兜底）。注释里写的不算：整行 # 起头的是注释，行尾 # 起的也是。"""
+    for l in text.split("\n"):
+        if l.lstrip().startswith("#"): continue
+        at = comment_at(l)
+        if "compat:$PATH" in (l if at is None else l[:at]): return True
+    return False
+
 CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报这一条规则，而且只报这一条；规则写 None 的是说了没跑的，一条都不报
     ("bash4-syn", "  a) echo 一 ;;&"), ("bash4-syn", "  ;&"), ("bash4-syn", "  a) echo 一;;&"), ("bash4-syn", "  b) echo 二;&"), ("bash43-nameref", "typeset -n 名=别的"), ("bash43-nameref", "declare -n 名=别的"),
     ("touch-d", "touch --date 明天 文件"), ("touch-d", "touch -d 明天 文件"),
@@ -143,7 +166,7 @@ def scan(root, only=None):
         if not p.is_file() or p.resolve() in seen or not in_scope(p, root): continue
         seen.add(p.resolve()); rel = p.relative_to(root).as_posix()
         if only and rel not in only: continue
-        try: shim = "compat:$PATH" in p.read_text(encoding="utf-8")   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底
+        try: shim = shimmed(p.read_text(encoding="utf-8"))   # 自己先把 scripts/compat 放进 PATH 的脚本，timeout 有兜底；写在注释里的不算
         except (OSError, UnicodeDecodeError): shim = False
         py = p.suffix == ".py"
         for i, l in lines_of(p):
@@ -215,7 +238,7 @@ def selftest(src):
         al.write_text(head + "\n" + (one % (at + 7)) + "\n" + (one % (at + 9)) + "\n", encoding="utf-8")   # 两处、两条，行号都写错：一一对上，不该挤到同一处
         bad = check(d, only, quiet=True, allow=al)
         if bad: print("两处、两条名单，只是行号写错了就红：%s" % bad[0]); return 1
-        return mdtest(d) or jointest(d) or ruletest(d)
+        return mdtest(d) or jointest(d) or ruletest(d) or shimtest(d)
     finally: shutil.rmtree(d, ignore_errors=True)
 
 
@@ -247,6 +270,18 @@ def ruletest(d):
         bad += ["要报 %s，报的是 %s：%s" % (rid or "什么都不报", got.get(k, []), l) for k, (rid, l) in enumerate(cases) if got.get(k, []) != ([rid] if rid else [])]
     if not bad: return 0
     print("登记表里有写法没报、报错了规则，或者引号里、echo 后面说了句命令、python 里当参数名、键名用的 timeout 也报了：\n" + "\n".join(bad)); return 1
+
+
+def shimtest(d):
+    """负向核对：compat:$PATH 只认代码里的——写在注释里的（整行的、行尾的）不算兜底，timeout 照红；写在命令里的才算，一条都不报。"""
+    hit, shim = "timeout 5 ssh 目标", 'export PATH="$HERE/compat:$PATH"'
+    for name, ls in (("s.sh", ["#!/usr/bin/env bash", "# " + shim, hit]), ("c.sh", ["#!/usr/bin/env bash", hit + "   # 兜底：" + shim]),
+                     ("p.py", ["#!/usr/bin/env python3", "# " + shim, 'run(["timeout", "5", "ssh"])']),
+                     ("t.sh", ["#!/usr/bin/env bash", "command -v timeout >/dev/null 2>&1 || " + shim + "   # macOS 没有 timeout", hit])):
+        (d / name).write_text("\n".join(ls) + "\n", encoding="utf-8")
+    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"s.sh", "c.sh", "p.py", "t.sh"}))
+    if got == [("c.sh", 2, "timeout"), ("p.py", 3, "timeout"), ("s.sh", 3, "timeout")]: return 0
+    print("compat:$PATH 写在注释里也当成了兜底（timeout 该红没红），或者写在命令里的反倒不算兜底了：%s" % got); return 1
 
 
 def main(argv):
