@@ -816,11 +816,15 @@ rm -f "$HOME/.config/factory/places"; printf 'oldh1\n' > "$HOME/.config/factory/
 PL --now > "$T/o" 2>&1; grep -q '^oldh1' "$T/o" && grep '^oldh1' "$T/o" | grep -q host; ok "旧 hosts 被认出" $?
 
 # 8. --grant 写入后不再列为未授权；批处理额度列得出
+#    授权只问探到装了的工人：这条问的是 devin，就在替身目录放一个假的 devin 命令，结论不看跑自检那台机器的 PATH 上碰巧有谁
+#    （负向核对：拿掉这个替身，PATH 上有别的工人、没有 devin 的机器上这条红）
+printf '#!/bin/sh\nexit 0\n' > "$PB/devin"; chmod +x "$PB/devin"
 mkprobe 'pg1 host fg'
 PL > "$T/o" 2>&1; grep -q 'code-to-colab' "$T/o" && grep -q 'devin \*' "$T/o" && grep -q '余额 147.95 单元，每小时 0.00，0 个在跑' "$T/o"; a=$?
 PL --grant code-to-colab=no >/dev/null 2>&1 && PL --grant 'devin * 先问' >/dev/null 2>&1
 PL > "$T/o" 2>&1; ! grep -q '^  code-to-colab' "$T/o" && ! grep -q '^  devin \*' "$T/o" && grep -q '^code-to-colab=no' "$HOME/.config/factory/policy" && grep -q '^devin \* 先问' "$HOME/.config/factory/migrate"; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; ok "--grant 写进 migrate/policy 后不再列为未授权；批处理额度列得出" $?
+rm -f "$PB/devin"
 
 # 8b. --grant 校验值，替换时保留行尾注释（负向核对：codex host auto 能写入、注释被吞都红）
 printf 'devin * 先问  # 问过小李\n' > "$HOME/.config/factory/migrate"; printf 'code-to-colab=no  # 先不放\n' > "$HOME/.config/factory/policy"
