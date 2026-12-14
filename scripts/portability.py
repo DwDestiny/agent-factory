@@ -19,7 +19,9 @@ OPT = r"(-[-A-Za-z0-9]+(\s+(\"[^\"]*\"|'[^']*'|[^\s'\"]+))?\s+)*"   # 前面别�
 P = r"(^|[\s;|&(!{'\"`])"   # 命令位置，比 B 多认引号后面：PLAIN 那几条抹过纯字符串，引号后面还在的就是真命令（sh -c "sed -i …"）
 PROBE = re.compile(r"(command -v\s+)([\w.+-]+)")   # command -v xxx 是在探有没有这个命令，正是跨平台的写法，查的时候抹掉
 PYARG = re.compile(r"(^|[^A-Za-z_./=-])timeout\s+(is|in|not|and|or|if|else|for)\b")   # .py 里当变量名用的 timeout（timeout is None、timeout in (1, 2)）：参数写法（timeout=3、timeout,、timeout)）后面没有空格，规则本来就认不上
-# .py 只豁免上面这一种：嵌在字符串里、要到远程 shell 里跑的 timeout 命令（"timeout 5 ssh …"）照报，macOS 一样找不到。认不上的：写成列表的（["timeout", "5"]）。
+PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*[,)\]+])|\s+\1)""")   # .py 里另外两种写法，命令规则认不上、这条照报：带引号的 timeout 单独成一个元素，或者往下拼（"timeout", "5"、argv = ["timeout"]）；
+#   字符串里只装了个 timeout 再往下拼（"timeout " + 秒数）。键名不算：{"timeout": 3} 后面跟的是冒号
+# .py 只豁免变量名、参数名那一种（PYARG）：嵌在字符串里、要到远程 shell 里跑的 timeout 命令（"timeout 5 ssh …"）照报，macOS 一样找不到。
 # 远程上没有 compat:$PATH 可加；先 command -v timeout 再用也不免报（守卫管不管用看不出），一时改不了就进名单带理由。
 # 这是常见写法的登记表，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。明知不拦的：GNU 长选项的缩写（date --dat）、
 # 反引号里的命令、把命令字符串用管道交给 sh、python 里拼出来的脚本。另有两样也不拦（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
@@ -123,9 +125,13 @@ CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报
     (None, "echo 用 sed -i 改，或 touch -d 明天"), (None, 'die "旧 macOS 没有 readlink -f 和 grep -P"'), (None, "echo \"it's\"; cat 文件"),
     ("sed-i", "sh -c 'sed -i s/甲/乙/ 文件'"), ("sed-i", 'eval "sed -i s/甲/乙/ 文件"'), ("date-d", 'echo "现在：$(date -d @0)"'), ("xargs-r", "echo 删 | xargs -r rm"),
 ]
-PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名用的 timeout 不报；嵌在字符串里、要在 shell 里跑的 timeout 命令照报（最后一行是多行字符串里的一行）
+PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名、字典的键名用的 timeout 不报；嵌在字符串里、要在 shell 里跑的 timeout 命令照报：
+    # 带引号的 timeout 单独成一个元素的（"timeout", "5"）、字符串只装了个 timeout 再往下拼的（"timeout " + 秒数）、不加引号写在多行字符串里的一行（最后一个）
     (None, "if timeout is None:"), (None, "rc = run(cmd, timeout=3)"), (None, "f(timeout, x)"), (None, "if timeout in (1, 2):"),
-    ("timeout", 'subprocess.run("timeout 5 ssh " + 目标, shell=True)'), ("timeout", 'script = "ssh 目标; timeout 5 uname"'), ("timeout", "timeout 5 ssh 目标"),
+    (None, "def f(timeout):"), (None, "print(self.timeout)"), (None, 'x = {"timeout": 3}'),
+    ("timeout", 'subprocess.run("timeout 5 ssh " + 目标, shell=True)'), ("timeout", 'script = "ssh 目标; timeout 5 uname"'),
+    ("timeout", 'subprocess.run(["timeout", "5", "ssh", "主机"])'), ("timeout", "subprocess.run(['timeout', '5', 'uname'])"), ("timeout", 'subprocess.run(["ssh", 主机, "timeout", "5", "uname"])'),
+    ("timeout", 'cmd = "timeout " + str(秒) + " ssh 主机"'), ("timeout", "timeout 5 ssh 目标"),
 ]
 
 
@@ -142,7 +148,8 @@ def scan(root, only=None):
         for i, l in lines_of(p):
             s = PROBE.sub(lambda m: m.group(1) + " " * len(m.group(2)), l); b = blank(s)   # command -v xxx 是在探有没有这个命令，抹掉；再抹纯字符串
             t = PYARG.sub(lambda m: m.group(1) + " " * (len(m.group(0)) - len(m.group(1))), s) if py else s   # python 里当变量名用的抹掉
-            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(b if rid in PLAIN else t if rid == "timeout" else s) and not (rid == "timeout" and shim)]
+            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if (rx.search(b if rid in PLAIN else t if rid == "timeout" else s) or (py and rid == "timeout" and PYCMD.search(t)))
+                    and not (rid == "timeout" and shim)]   # .py 里写成列表元素、只装了个 timeout 的字符串，命令规则认不上，PYCMD 补上
     return out
 
 
@@ -238,7 +245,7 @@ def ruletest(d):
         for _, i, rid, _ in scan(d, {name}): got[i - 2] = got.get(i - 2, []) + [rid]   # 第 1 行是 #!，不扫；下标对回用例
         bad += ["要报 %s，报的是 %s：%s" % (rid or "什么都不报", got.get(k, []), l) for k, (rid, l) in enumerate(cases) if got.get(k, []) != ([rid] if rid else [])]
     if not bad: return 0
-    print("登记表里有写法没报、报错了规则，或者引号里、echo 后面说了句命令、python 里当变量名用的 timeout 也报了：\n" + "\n".join(bad)); return 1
+    print("登记表里有写法没报、报错了规则，或者引号里、echo 后面说了句命令、python 里当参数名、键名用的 timeout 也报了：\n" + "\n".join(bad)); return 1
 
 
 def main(argv):
