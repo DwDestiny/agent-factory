@@ -79,35 +79,35 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 
 ## 命令
 ```
-fac agents [use <工人…>]         看本机能用的工人 | 记下用户定的
-fac issue <草稿> [--send]        给工厂提 issue：先查重、给用户看，--send 才发
-fac health                       主线、巡园、挂着的条件、在跑的活、空位，一眼看全
+fac agents [use <工人…>]         看本机可用的工人 | 记下用户定的
+fac issue <草稿> [--send]        给工厂提 issue：查重、给用户看，--send 才发
+fac health                       主线、巡园、挂着的条件、在跑的活、空位
 fac init | resources | cap       建目录 | 探资源 | 看余量
 fac wt <名字>                    从主线建工作树 _tmp/wt-<名字>
 fac next <角色> [--not <引擎>]   选哪家；角色：作者 审查 验收 设计 调研
 fac plan <活名> <引擎> <角色>    预演场所，不登记
 fac go <引擎> <活名> <工作树> [秒] [角色]    run 别名
-fac run <引擎> <活名> <工作树> [秒] [角色]   选场所并等结果（FAC_HOST=限定）
+fac run <引擎> <活名> <工作树> [秒] [角色]   选场所并等结果，打印放哪、为什么
 fac pump [分钟]                   队列派活，退出叫醒
 fac watch [没动静分钟] [最多分钟]   后台看门，异常退出提醒
-fac stage [步骤]                 开工前几步走到哪、还差什么
+fac stage [步骤]                 开工前几步走到哪、差什么
 fac stage skip <步骤> <理由>     跳过一步
-fac commands [--rm]              装上或拿掉 /factory-xxx 快捷命令
+fac commands [--rm]              装、卸 /factory-xxx 快捷命令
 fac goal                         目标写清楚了没有
 fac repo                         仓库体检：拿得出手吗
-fac trial [版本]                 发版前体验的清单写全了、该修的都复验过
-fac ready <外人审活名>           发版放行（有版本规划的，先过 fac trial）
-fac verifier <引擎>              给项目建验收 skill（还没有时）
+fac trial [版本]                 发版前体验：清单写全、该修的复验过
+fac ready <外人审活名>           发版放行（排了版本先过 fac trial）
+fac verifier <引擎>              给项目建验收 skill
 fac accept <活名> <引擎> <作者工作树> [秒]   派另一家验收
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>   看过证据后开回执
-fac hold <工作树> <条件>  或  --done <怎么兑现的>   挂合并前要做到的事
+fac hold <工作树> <条件>  或  --done <怎么兑现的>   挂合并前的条件
 fac ci <工作树>                  推分支、跑 CI、等结果
-fac land <工作树> <标题> <正文文件>   过完所有闸门再合并；--batch <工作树…> 攒一批合
+fac land <工作树> <标题> <正文文件>   过完闸门再合并；--batch <工作树…> 攒一批合
 fac tidy [--yes]                 收拾合完的工作树，默认只列不删
-fac weeds | sweep | swept        台账 | 派巡园 | 记一笔巡过了
+fac weeds | sweep | swept        台账 | 派巡园 | 记一笔
 fac said | stats | gates | skills [天数]   用户纠正 | 版本效果 | 闸门 | 技能使用
-fac update [stable|beta]         更新本 skill；可换正式版或测试版
+fac update [stable|beta]         更新本 skill（正式版或测试版）
 fac selfcheck                    改了本 skill 就跑
 ```
-任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。
+任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所里自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
 用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_OVERRULE`、`FAC_NO_DESIGN`、`FAC_NO_TRIAL`、`FAC_NO_VERIFIER`。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。
