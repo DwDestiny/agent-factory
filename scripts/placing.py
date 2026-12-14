@@ -844,7 +844,7 @@ def order_text(ev, req):
 
 
 def beat_text(ev, req, ranked):
-    """同一档里凭什么压过排在后面的那处：猜的工具缺得少、没在忙、空出核多、名字在前。它在更前的一档就返回空串。"""
+    """同一档里凭什么压过排在后面的那处：猜的工具缺得少、已有工作区、空出核多、名字在前。它在更前的一档就返回空串。"""
     for other in ranked:
         if (other["name"], other["type"]) == (ev["name"], ev["type"]):
             continue
