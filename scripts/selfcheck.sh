@@ -1214,13 +1214,13 @@ ok "云端同名再派：删旧分支失败（远端拒绝、连接断）push �
 for j in cx1 cx2 cx3; do git -C "$SP" push -q origin ":refs/heads/cloud/$j" 2>/dev/null; done
 
 # 25e. 云端命令中途断了（过了确认窗 cli 才带着非 0 退出，活其实没派出去）：cli 一退出，下一次 poll 就报 done rc=75，stderr 末尾那句原文跟着打出来；wait 认多行输出、照 75 退出
-#      （负向核对：poll 里去掉查 cli.rc 那道，这条红，会一直 running 到时限；wait 还拿整段输出比 done rc=，也红）
+#      （负向核对：poll 里去掉查 cli.rc 那道，这条红：poll 一直 running、wait 等满 FAC_TMO 撒手；wait 还拿整段输出比 done rc=，也红）
 #      CDL：直调仓库里的真 cloud.sh，假 devin 的模式和要写的那句从环境变量带进去；cdlrc：等 cli 的退出码写下来（最多 20 秒）
 printf 'da devin-agent devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/places"; printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
 printf 'devin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"; rm -f "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
 cp "$EN/engb" "$EN/devin" 2>/dev/null || :; chmod +x "$EN/devin" 2>/dev/null || :
 LOSTTXT='Error: Devin cloud connection lost while "session/load" was in flight (closed by server)'
-CDL() { local j="$1"; shift; DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_MODE="${DEVIN_CLOUD_MODE:-ok}" DEVIN_CLOUD_LOST_TEXT="${DEVIN_CLOUD_LOST_TEXT:-}" DEVIN_CLOUD_LOST_AFTER="${DEVIN_CLOUD_LOST_AFTER:-2}" PATH="$PB:$H/scripts/compat:$PATH" FAC_JOB="$j" FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/$j/brief.md" FAC_OUT="$SP/_tmp/factory/$j/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main FAC_PLACE_CONN=devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb FAC_CLOUD_CONFIRM="${FAC_CLOUD_CONFIRM:-1}" FAC_CLOUD_CLI_HOLD="${FAC_CLOUD_CLI_HOLD:-4}" bash "$H/scripts/drivers/cloud.sh" "$@"; }
+CDL() { local j="$1"; shift; DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_MODE="${DEVIN_CLOUD_MODE:-ok}" DEVIN_CLOUD_LOST_TEXT="${DEVIN_CLOUD_LOST_TEXT:-}" DEVIN_CLOUD_LOST_AFTER="${DEVIN_CLOUD_LOST_AFTER:-2}" PATH="$PB:$H/scripts/compat:$PATH" FAC_JOB="$j" FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/$j/brief.md" FAC_OUT="$SP/_tmp/factory/$j/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main FAC_PLACE_CONN=devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb FAC_CLOUD_CONFIRM="${FAC_CLOUD_CONFIRM:-1}" FAC_CLOUD_CLI_HOLD="${FAC_CLOUD_CLI_HOLD:-4}" FAC_TMO="${FAC_TMO:-5}" bash "$H/scripts/drivers/cloud.sh" "$@"; }   # FAC_TMO：wait 等不到结论时多久撒手（缺省是 4 小时）
 cdlrc() { local i; for i in $(seq 1 200); do [ -s "$1/cli.rc" ] && return 0; sleep 0.1; done; return 1; }
 ST1=_tmp/factory/cl1/out-devin/cloud-driver; mkdir -p _tmp/factory/cl1; printf '# 任务\n' > _tmp/factory/cl1/brief.md
 DEVIN_CLOUD_MODE=lost DEVIN_CLOUD_LOST_TEXT="$LOSTTXT" CDL cl1 push > "$T/o" 2>&1; a=$?
