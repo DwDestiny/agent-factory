@@ -42,13 +42,24 @@ plan="$(cat "$H"/references/plan/*.md "$H"/assets/templates/plan/*.md | wc -c)" 
 [ "$plan" -le 16000 ]; ok "开工前几步的文字 $plan 字节，不超过 16000（超了先删，别调高）" $?
 [ "$trial" -le 3200 ]; ok "发版前体验的文字 $trial 字节，不超过 3200（超了先删，别调高）" $?
 [ "$issue" -le 1600 ]; ok "提 issue 的指引 $issue 字节，不超过 1600" $?
+# 排版本先跟老板对齐：做法里对齐排在定结论前面；评审表有“老板原话”一栏；示例和本仓库的评审表每行都填了（原话或“无需问：理由”），本仓库没有待补、待评审的占位
+bossrows() { LC_ALL=C awk -F'|' -v h="## 需求评审" '$0==h{p=1;next} /^## /{p=0} p&&/^\|/&&!/^\|[-| ]+$/{ if(!hd){hd=1;next} d++; s=$7; gsub(/^ +| +$/,"",s); if(s==""||s~/^</) printf "row%s ", d } END{ if(!hd) printf "no-table "; else if(!d) printf "no-rows "}' "$1"; }   # 表头之后一条数据行都没有也算没填：空表不许绿
+ba="$(grep -n '先跟老板对齐' "$H/references/replan.md" | head -1 | cut -d: -f1)"; bb="$(grep -n '逐条定结论' "$H/references/replan.md" | head -1 | cut -d: -f1)"
+[ -n "$ba" ] && [ -n "$bb" ] && [ "$ba" -lt "$bb" ] && grep -q '先跟老板对齐' "$H/SKILL.md" && grep -q '^| 来源 | 需求（一句） | 结论 | 理由 | 进哪版 | 老板原话 |$' "$H/assets/templates/plan/versions.md" && ! grep -qE '待补|待评审|还没有行|还没填|先留空' "$H/.factory/versions.md"; a=$?
+b="$(bossrows "$H/assets/examples/versions.md")$(bossrows "$H/.factory/versions.md")"
+[ "$a" = 0 ] && [ -z "$b" ]; ok "排版本先跟老板对齐：对齐排在定结论前面，评审表有“老板原话”一栏，示例和本仓库的每行都填了、不是空表或占位 $b" $?
+e="$(bossrows /dev/stdin <<<'## 需求评审
+| 来源 | 需求（一句） | 结论 | 理由 | 进哪版 | 老板原话 |
+|---|---|---|---|---|---|
+')"; has "$e" no-rows; ok "只有表头和分隔行的评审表算没填，不放行 $e" $?
 # 通用性：skill 里不许出现本机工厂项目的名字。名单从登记的项目目录现取，skill 里不写死
-names="$(find "$HOME/work" -maxdepth 3 -type d -name .factory 2>/dev/null | xargs -r -n1 dirname | xargs -r -n1 basename; cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
+# 本仓库自己也带 .factory/：skill 自己的检出不算工厂项目，不然 CI 的目录名 agent-factory 被拿去搜，README 里就有，误红
+names="$(find "$HOME/work" -maxdepth 3 -type d -name .factory 2>/dev/null | xargs -r -n1 readlink -f | grep -vxF "$(readlink -f "$H")/.factory" | xargs -r -n1 dirname | xargs -r -n1 basename; cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
 hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude-dir=_tmp --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
 [ -z "$hit" ]; ok "没有项目专属的名字 $hit" $?
 miss=""; for p in $(grep -rohE '(references|scripts|assets)/[a-z/-]+\.(md|sh)' "$H" --include=*.md --exclude-dir=_tmp | sort -u); do [ -e "$H/$p" ] || miss+="$p "; done
 [ -z "$miss" ]; ok "引用的文件都在 $miss" $?
-miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_tmp | awk '{print $2}' | sort -u); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || miss+="$c "; done
+miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_tmp | awk '{print $2}' | sort -u); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || [ "$c" = help ] || miss+="$c "; done   # help 不走 case 分支（上面直接打印 SKILL.md 的命令一节）
 [ -z "$miss" ]; ok "文里写的 fac 命令都存在 $miss" $?
 # 自检开头先把外面带进来的 FAC_ 变量全清掉：派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着会误红（负向核对：拿掉那行 unset，这条红）
 sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自检开头把 FAC_ 开头的变量全清掉，外面带来的绕闸变量不让自检误红" $?
@@ -125,10 +136,11 @@ E
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"
 # 调度会探本机网络；自检全程不联网，先放一进去就失败的 curl。场所盘点段落用 PB/curl 覆盖它
 printf '#!/bin/sh\nprintf 000; exit 7\n' > "$T/bin/curl"
+# 打开的 issue 由 $FAKE_ISSUES 给（一行一个编号）；$FAKE_GH_DOWN 时 gh 报错，像没登录、连不上
 cat > "$T/bin/gh" <<'E'
 #!/usr/bin/env bash
 R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'   # 仓库设置的形状照 gh api 的真输出
-case "$*" in "run list -b main"*) echo "$FAKE_MAIN abc1234";; "api repos/{owner}/{repo}") echo "${FAKE_REPO:-$R}";; *) echo 0;; esac
+case "$*" in "run list -b main"*) echo "$FAKE_MAIN abc1234";; "api repos/{owner}/{repo}") echo "${FAKE_REPO:-$R}";; "issue list"*) [ -n "${FAKE_GH_DOWN:-}" ] && exit 1; echo "${FAKE_ISSUES:-}";; *) echo 0;; esac
 E
 cat > "$EN/engb" <<'E'
 #!/usr/bin/env bash
@@ -176,7 +188,62 @@ FAKE_SAY='结论：NO' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; bas
 FAKE_SAY='结论：YES' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; ok "方案过了审就派" $?
 sed 's/^方案审：.*/方案审：无/' _tmp/factory/j3/brief.md > "$T/b" && cp "$T/b" _tmp/factory/j3/brief.md; mv .factory/goal.md "$T/goal"; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; ok "老项目没写目标、没有难回头的决定，照常派" $?
 rm _tmp/factory/tally.jsonl; FAC_NO_GOAL=做样子 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; a=$?; bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ] && [ $a = 0 ]; ok "放行过一次，不等于以后都放行" $?; mv "$T/goal" .factory/goal.md
-FAKE_SAY='结论：YES，但没查完' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; echo 方案审：d1 > _tmp/factory/j3/brief.md; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ]; ok "有条件的 YES 不算 YES" $?
+FAKE_SAY='结论：YES，但没查完' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; echo 方案审：d1 > _tmp/factory/j3/brief.md; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ]; # 需求评审：排过版本的项目，作者任务书点了 issue 编号的，编号得在 .factory/versions.md 的需求评审表里、结论不是“不采纳”；打开的 issue 没评审的 fac health 报出来
+IV=.factory/versions.md; mkdir -p _tmp/factory/iv; ivb() { printf '# 任务\n资源：cpu=0.1 mem=0.1。\n%s\n' "$1" > _tmp/factory/iv/brief.md; }
+ivr() { bash "$F" run engb iv "$X" 60 作者 > "$T/o" 2>&1; }
+export FAKE_ISSUES=$'1\n2\n3\n5'   # 任务书里光写 #数字 的，gh 可用时得是本仓库打开的 issue 才算：这一段让 1、2、3、5 开着
+ivb '修 #2'; ivr; a=$?; FAKE_ISSUES=$'1\n2' bash "$F" health 2>/dev/null | grep -q 还没评审; b=$?
+cat > "$IV" <<'E'
+# 版本规划
+| 版本 | 发完谁能做成什么 | 含哪几件 | 怎样算完 | 状态 |
+|---|---|---|---|---|
+| v1 | 住户能报修 | 1 | S1 走通 | 在做 |
+
+## 需求评审
+没有新需求也留着这张表。
+
+| 来源 | 需求（一句） | 结论 | 理由 | 进哪版 |
+|---|---|---|---|---|
+| issue #1 | 要导出 | 采纳 | 目标里有 | v1 |
+| issue #3 | 要评分 | 不采纳 | 目标里不评分 | 不进 |
+
+## 不放进任何版本的
+无
+
+## 告诉用户
+没回
+E
+ivb '导出，不提编号'; ivr; c=$?; ivb '修 #1'; ivr; d=$?; tb="$(grep -c '"job":"iv"' _tmp/factory/tally.jsonl)"
+ivb '修 #2'; ivr; e=$?; r="$(cat "$T/o")"; has "$r" '#2 还没评审' && has "$r" 排版本; f=$?
+ivb '修 #3'; ivr; g=$?; has "$(cat "$T/o")" '#3 不采纳'; h=$?
+ivb '做 #1、#2'; ivr; i=$?; [ "$tb" = "$(grep -c '"job":"iv"' _tmp/factory/tally.jsonl)" ]; j=$?
+[ $a = 0 ] && [ $b -ne 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e -ne 0 ] && [ $f = 0 ] && [ $g -ne 0 ] && [ $h = 0 ] && [ $i -ne 0 ] && [ $j = 0 ]; ok "需求评审闸：没排版本的项目、任务书不提编号的不受影响；提了采纳的放行，没评审的、不采纳的不派，也不记派工（${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}）" $?
+# 编号怎么认：issue #N、issue N 一定算；别的 #数字，gh 可用时 N 是本仓库打开的 issue 才算（这里开着 1、2、3、5），gh 查不到就都不算；拦下时说明规则
+ivb '第 #8 步'; ivr; k=$?; ivb '修 issue #8'; ivr; l=$?; r="$(cat "$T/o")"; has "$r" '#8 还没评审' && has "$r" '编号怎么认'; m=$?; ivb '修 issue 9'; ivr; p=$?; has "$(cat "$T/o")" '#9 还没评审'; q=$?
+FAKE_GH_DOWN=1 ivb '修 #2'; FAKE_GH_DOWN=1 ivr; s=$?
+[ $k = 0 ] && [ $l -ne 0 ] && [ $m = 0 ] && [ $p -ne 0 ] && [ $q = 0 ] && [ $s = 0 ]; ok "任务书里的编号：issue #N、issue N 一定算；别的 #数字（如“第 #8 步”），gh 可用时 N 是本仓库打开的 issue 才算；拦下时说明规则（${k}${l}${m}${p}${q}${s}）" $?
+FAC_NO_INTAKE=用户当面要的 ivb '修 #2'; FAC_NO_INTAKE=用户当面要的 ivr; a=$?; grep -q $'\t需求没评审\tiv\t用户当面要的$' _tmp/factory/bypass.tsv; b=$?
+FAC_URGENT=用户付不了款 ivb '修 #2'; FAC_URGENT=用户付不了款 ivr; c=$?; grep -q $'\t需求没评审\tiv\t急：用户付不了款$' _tmp/factory/bypass.tsv; d=$?
+LC_ALL=C awk '{print} /^\| issue #3 \|/{print "| issue #3 | 要评分 | 改了再用 | 先做打分 | v2 |"}' "$IV" > "$T/ivrow" && cp "$T/ivrow" "$IV"; ivb '修 #3'; ivr; e=$?
+bash "$F" gates > "$T/o2" 2>&1; grep -qE $'^需求\t1\t0\t1\t' "$T/o2"; g=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $g = 0 ]; ok "需求评审闸：写了理由、急修能过并进 bypass.tsv，fac gates 算得出；同一编号重评另起一行的，最后一行算（${a}${b}${c}${d}${e}${g}）" $?
+bash "$F" health > "$T/h0" 2>&1; r0=$?; FAKE_ISSUES=$'1\n2' bash "$F" health > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '有 1 条需求还没评审：#2，先回到排版本'; b=$?
+FAKE_GH_DOWN=1 FAKE_ISSUES=$'1\n2' bash "$F" health > "$T/o" 2>&1; c=$?; ! has "$(cat "$T/o")" 还没评审; d=$?
+mv "$T/bin/gh" "$T/bin/gh.off"; FAKE_ISSUES=$'1\n2' bash "$F" health > "$T/o" 2>&1; e=$?; mv "$T/bin/gh.off" "$T/bin/gh"; ! has "$(cat "$T/o")" 还没评审; f=$?
+FAKE_ISSUES=1 bash "$F" health > "$T/o" 2>&1; ! has "$(cat "$T/o")" 还没评审; g=$?
+[ $a = "$r0" ] && [ $c = "$r0" ] && [ $e = "$r0" ] && [ $b = 0 ] && [ $d = 0 ] && [ $f = 0 ] && [ $g = 0 ]; ok "fac health：排了版本的项目，打开的 issue 没进需求评审表的报出来；gh 报错、没装就跳过，退出码不变；都评审过的不报（${a}${c}${e}${r0}${b}${d}${f}${g}）" $?
+LC_ALL=C awk '{print} /^\| issue #3 \| 要评分 \| 改了再用/{print "| issue #5 | 要打印 | 待评审 | 占位，还没定 | — |"}' "$IV" > "$T/ivrow" && cp "$T/ivrow" "$IV"; tb="$(grep -c '"job":"iv"' _tmp/factory/tally.jsonl)"; ivb '修 #5'; ivr; a=$?; has "$(cat "$T/o")" '#5 结论是“待评审”'; b=$?
+FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '有 1 条需求还没评审：#5'; c=$?; [ "$tb" = "$(grep -c '"job":"iv"' _tmp/factory/tally.jsonl)" ]; d=$?
+[ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok "评审表里结论是占位的（待评审）不算评审过：不派、不记派工，fac health 照样报（${a}${b}${c}${d}）" $?
+# 在工作树里跑 fac health：主检出没有 .factory/versions.md（.factory 是这条分支才加的）、工作树里有，读工作树那份，没评审的照报；主检出有的以它为准（负向核对：去掉 pfile 的回退，前半不报，红）
+bash "$F" wt ivw >/dev/null 2>&1; mkdir -p _tmp/wt-ivw/.factory; mv "$IV" _tmp/wt-ivw/.factory/versions.md
+FAKE_ISSUES=$'5' bash "$F" health > "$T/h0" 2>&1; r0=$?; (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); a=$?; has "$(cat "$T/o")" '有 1 条需求还没评审：#5'; b=$?
+sed 's/| 待评审 |/| 采纳 |/' _tmp/wt-ivw/.factory/versions.md > "$IV"; (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); c=$?; has "$(cat "$T/o")" '还没评审：#5'; d=$?
+git worktree remove --force _tmp/wt-ivw; git branch -qD factory/ivw
+[ $a = "$r0" ] && [ $b = 0 ] && [ $c = "$r0" ] && [ $d -ne 0 ]; ok "fac health 在工作树里跑：主检出没有 .factory/versions.md（这条分支才加的）就读工作树那份，没评审的照报；主检出有的以它为准（${a}${r0}${b}${c}${d}）" $?
+unset FAKE_ISSUES
+rm -f "$IV"; rm -rf _tmp/factory/iv
+ok "有条件的 YES 不算 YES" $?
 FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
 bash "$F" run engb j1 "$X" 60 作者 > "$T/o" 2>&1; has "$(cat "$T/o")" 同名活正在跑; ok "同名活不重复派" $?; wait
 

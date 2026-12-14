@@ -24,12 +24,12 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 | 4 开发 | 按版本做 | `/factory` | 下面的流程 |
 | 每版发之前 | 问题清单 | `/factory-trial` | `references/trial.md` |
 
-前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。用户随时能跳过。
+前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。
 
 文中的 `fac` 就是 `scripts/fac`，在项目目录里用完整路径运行。
 
 ## 每次醒来先做三步
-1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。报“第一次用”就把 `fac agents`、`fac resources` 的清单给用户看，用户定了再 `fac agents use`。报有新版就告诉用户，点头了再 `fac update`。
+1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。
 2. 下表**只读当前要用的那一份**。压缩之后重读本文件，不信上下文里的旧版。
 3. 手上有活、工人空着、又不需要用户拍板：直接派下一件，不停下来等。说了“下一步做某事”，就在同一轮里动手。
 
@@ -51,8 +51,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 目标 → **①清楚了吗** → 排版本 → 每一版：定形状 → **②做法对吗** → 写 → 验收 → 合并 → 发版前体验 → 修 → **③拿得出手吗** → 发版
 
 - 三道审查各在 `references/start.md`、`feature.md`、`release.md` 的同名一节，写了什么时候做、怎样算过。
-- **排版本**：不是一个小功能的，照 `assets/templates/plan/versions.md` 写 `.factory/versions.md`：每一版发完谁能做成什么、含哪几件、怎样算完。排得合理就行，告诉用户一声，**不等点头**，没意见就照着做。同一时间只有一版“在做”。
-- **发版前体验**：每一版发之前，扮成各种用户把成品走一遍，清单告诉用户再修（`references/trial.md`）。
+- **排版本（可重入）**：需求一进来（issue、用户、业务方）或要排下一版，都回到这里：对照 `.factory/goal.md` 和用户定过的规矩，先核现状，按根因合并，**先跟老板对齐**（动方向、边界、放松监督、动用户的问清原话，执行层面的不问），再逐条定“采纳 / 改了再用 / 不采纳 / 以后”并写理由，难回头的走第二道审查；结论写进 `.factory/versions.md` 的“需求评审”表，再动版本表、拆活。做法见 `references/replan.md`。
 
 ## 谁做什么
 - **主幕僚（主会话）**：定目标和完成条件、写任务书、派工、核证据、合并、发版、复盘。不写产品代码，不在本机跑全量测试。
@@ -75,39 +74,38 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 10. **教训要升层**：第二次出现就变成检查；抽掉项目细节还成立，才进本 skill。
 
 ## 两层分开
-本 skill 只放换个项目照样成立的方法。项目的放它的 `.factory/`：`plan/`、`versions.md`、`trial/`、`config`、`rules.md`、`header.md`、`weeds.md`、`evidence.sh`、`land`，写法见 `assets/templates/project-rules.md`。这台机器的放 `~/.config/factory/`：工人、打工机、场所插件。
+本 skill 只放换个项目照样成立的方法。项目的放它的 `.factory/`（写法见 `assets/templates/project-rules.md`）。这台机器的放 `~/.config/factory/`：工人、打工机、场所插件。
 
 ## 命令
 ```
-fac agents [use <工人…>]         看本机可用的工人 | 记下用户定的
-fac issue <草稿> [--send]        给工厂提 issue：查重、给用户看，--send 才发
-fac health                       主线、巡园、挂着的条件、在跑的活、空位
-fac init | resources | cap       建目录 | 探资源 | 看余量
-fac wt <名字>                    从主线建工作树 _tmp/wt-<名字>
-fac next <角色> [--not <引擎>]   选哪家；角色：作者 审查 验收 设计 调研
-fac plan <活名> <引擎> <角色>    预演场所，不登记
-fac go <引擎> <活名> <工作树> [秒] [角色]    run 别名
-fac run <引擎> <活名> <工作树> [秒] [角色]   选场所并等结果，打印放哪、为什么
-fac pump [分钟]                   队列派活，退出叫醒
-fac watch [没动静分钟] [最多分钟]   后台看门，异常退出提醒
-fac stage [步骤]                 开工前几步走到哪、差什么
-fac stage skip <步骤> <理由>     跳过一步
-fac commands [--rm]              装、卸 /factory-xxx 快捷命令
-fac goal                         目标写清楚了没有
-fac repo                         仓库体检：拿得出手吗
-fac trial [版本]                 发版前体验：清单写全、该修的复验过
-fac ready <外人审活名>           发版放行（排了版本先过 fac trial）
-fac verifier <引擎>              给项目建验收 skill
-fac accept <活名> <引擎> <作者工作树> [秒]   派另一家验收
-fac receipt <作者工作树> <验收活名>  或  --user <用户原话>   看过证据后开回执
-fac hold <工作树> <条件>  或  --done <怎么兑现的>   挂合并前的条件
-fac ci <工作树>                  推分支、跑 CI、等结果
-fac land <工作树> <标题> <正文文件>   过完闸门再合并；--batch <工作树…> 攒一批合
-fac tidy [--yes]                 收拾合完的工作树，默认只列不删
-fac weeds | sweep | swept        台账 | 派巡园 | 记一笔
-fac said | stats | gates | skills [天数]   用户纠正 | 版本效果 | 闸门 | 技能使用
-fac update [stable|beta]         更新本 skill（正式版或测试版）
-fac selfcheck                    改了本 skill 就跑
+fac agents [use <工人…>]  看本机能用的工人 | 记下用户定的
+fac issue <草稿> [--send]  给工厂提 issue：先查重、给用户看，--send 才发
+fac health  主线、巡园、挂着的条件、在跑的活、空位，一眼看全
+fac init | resources | cap  建目录 | 探资源 | 看余量
+fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
+fac next <角色> [--not <引擎>]  选哪家；角色：作者 审查 验收 设计 调研
+fac plan <活名> <引擎> <角色>  预演场所，不登记
+fac go <引擎> <活名> <工作树> [秒] [角色]  run 别名
+fac run <引擎> <活名> <工作树> [秒] [角色]  选场所并等结果，打印放哪、为什么
+fac pump [分钟]  队列派活，退出叫醒
+fac watch [没动静分钟] [最多分钟]  后台看门，异常退出提醒
+fac stage [skip <步骤> <理由>]  开工前几步走到哪、还差什么；skip 跳过一步
+fac commands [--rm]  装上或拿掉 /factory-xxx 快捷命令
+fac goal  目标写清楚了没有
+fac repo  仓库体检：拿得出手吗
+fac trial [版本]  发版前体验的清单写全了、该修的都复验过
+fac ready <外人审活名>  发版放行（有版本规划的，先过 fac trial）
+fac verifier <引擎>  给项目建验收 skill（还没有时）
+fac accept <活名> <引擎> <作者工作树> [秒]  派另一家验收
+fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
+fac hold <工作树> <条件>  或  --done <怎么兑现的>  挂合并前要做到的事
+fac ci <工作树>  推分支、跑 CI、等结果
+fac land <工作树> <标题> <正文文件>  过完所有闸门再合并；--batch <工作树…> 攒一批合
+fac tidy [--yes]  收拾合完的工作树，默认只列不删
+fac weeds | sweep | swept  台账 | 派巡园 | 记一笔巡过了
+fac said | stats | gates | skills [天数]  用户纠正 | 版本效果 | 闸门 | 技能使用
+fac update [stable|beta]  更新本 skill；可换正式版或测试版
+fac selfcheck  改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所里自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
-用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`：`FAC_EXTRA_REVIEW`、`FAC_NO_ACCEPT`、`FAC_SKIP_SWEEP_GATE`、`FAC_FIX_MAIN`、`FAC_NO_GOAL`、`FAC_OVERRULE`、`FAC_NO_DESIGN`、`FAC_NO_TRIAL`、`FAC_NO_VERIFIER`。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。
+用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`；怎么绕，闸拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。
