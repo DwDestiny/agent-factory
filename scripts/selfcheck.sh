@@ -544,7 +544,19 @@ cat > "$PB/devin" <<'E'
 echo "${2:-}" >> "$DEVIN_LOG"
 if [ "${1:-}" = --cloud ]; then
   echo "cloud $*" >> "$DEVIN_LOG"
-  case "${DEVIN_CLOUD_MODE:-ok}" in empty) exit 0;; esac
+  case "${DEVIN_CLOUD_MODE:-ok}" in
+    empty) exit 0;;
+    # 命令中途断：先活 DEVIN_CLOUD_LOST_AFTER 秒（要活过确认窗，start 才写 sent），再往 stderr 写 DEVIN_CLOUD_LOST_TEXT、退出 1。真机那次的样子
+    lost) sleep "${DEVIN_CLOUD_LOST_AFTER:-2}"; printf '%s\n' "${DEVIN_CLOUD_LOST_TEXT:-Error: Devin cloud connection lost while \"session/load\" was in flight (closed by server)}" >&2; exit 1;;
+    # 会话收到了活，cli 自己正常收掉
+    exit0) sleep "${DEVIN_CLOUD_LOST_AFTER:-2}"; exit 0;;
+    # cli 一直挂着不退，等驱动自己的 hold 到点收它
+    hang) sleep 60;;
+    # hold 到点以后（stdin 已经放开）才带着非 0 退出，stderr 写 DEVIN_CLOUD_LOST_TEXT：像真 cli 被 EOF 送走，也像干到一半连接才断
+    late) sleep "$(( ${FAC_CLOUD_CLI_HOLD:-120} + 1 ))"; printf '%s\n' "${DEVIN_CLOUD_LOST_TEXT:-stdin closed}" >&2; exit "${DEVIN_CLOUD_LOST_RC:-2}";;
+    # 确认窗里 stderr 就是连接断了的样子，cli 自己还活着
+    lost-early) printf '%s\n' "${DEVIN_CLOUD_LOST_TEXT:-Error: Devin cloud connection lost}" >&2; sleep 60;;
+  esac
   # 像真 CLI 一样先从 stdin 等确认窗口；stdin 一开始就 EOF 时安静退出，测得出 fifo 没撑住。
   python3 -c 'import sys,time; t=time.time(); sys.stdin.read(); sys.exit(0 if time.time()-t>=0.8 else 1)' || exit 0
   echo received
@@ -1200,6 +1212,76 @@ CDR cx3 push > "$T/o2" 2>&1; b=$?; rm -f "$T/sp.git/hooks/update"
 [ "$a" != 0 ] && [ "$b" != 0 ] && has "$(cat "$T/o1")" 'push origin --delete cloud/cx3' && has "$(cat "$T/o2")" 'push origin --delete cloud/cx3' && [ "$(git -C _tmp/wt-dr rev-parse HEAD)" = "$(cat "$T/wtdr-head")" ] && [ -z "$(git -C _tmp/wt-dr status --porcelain)" ] && [ ! -e _tmp/wt-dr/stale.txt ] && [ ! -e _tmp/factory/cx3/out-devin/cloud-driver/brief.cloud.md ] && [ -n "$(git -C "$SP" ls-remote origin refs/heads/cloud/cx3 2>/dev/null)" ]; rc25d=$?; [ $rc25d = 0 ] || { echo "--25d rc=$a/$b"; cat "$T/o1" "$T/o2"; git -C _tmp/wt-dr status --porcelain; }
 ok "云端同名再派：删旧分支失败（远端拒绝、连接断）push 报错停下、说清怎么手动删，作者工作树没动" $rc25d
 for j in cx1 cx2 cx3; do git -C "$SP" push -q origin ":refs/heads/cloud/$j" 2>/dev/null; done
+
+# 25e. 云端命令中途断了（过了确认窗 cli 才带着非 0 退出，活其实没派出去）：cli 一退出，下一次 poll 就报 done rc=75，stderr 末尾那句原文跟着打出来；wait 认多行输出、照 75 退出
+#      （负向核对：poll 里去掉查 cli.rc 那道，这条红，会一直 running 到时限；wait 还拿整段输出比 done rc=，也红）
+#      CDL：直调仓库里的真 cloud.sh，假 devin 的模式和要写的那句从环境变量带进去；cdlrc：等 cli 的退出码写下来（最多 20 秒）
+printf 'da devin-agent devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/places"; printf '1 devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$CF/cloud-slots"
+printf 'devin * 自动\n' > "$CF/migrate"; printf 'code-to-devin-cloud=yes\n' > "$CF/policy"; rm -f "$CF/ext/cloud.sh"; rm -rf "$CF/probe" "$CF/leases"
+cp "$EN/engb" "$EN/devin" 2>/dev/null || :; chmod +x "$EN/devin" 2>/dev/null || :
+LOSTTXT='Error: Devin cloud connection lost while "session/load" was in flight (closed by server)'
+CDL() { local j="$1"; shift; DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_MODE="${DEVIN_CLOUD_MODE:-ok}" DEVIN_CLOUD_LOST_TEXT="${DEVIN_CLOUD_LOST_TEXT:-}" DEVIN_CLOUD_LOST_AFTER="${DEVIN_CLOUD_LOST_AFTER:-2}" PATH="$PB:$H/scripts/compat:$PATH" FAC_JOB="$j" FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/$j/brief.md" FAC_OUT="$SP/_tmp/factory/$j/out-devin" FAC_PROJECT_ROOT="$SP" FAC_BASE=main FAC_PLACE_CONN=devin-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb FAC_CLOUD_CONFIRM="${FAC_CLOUD_CONFIRM:-1}" FAC_CLOUD_CLI_HOLD="${FAC_CLOUD_CLI_HOLD:-4}" bash "$H/scripts/drivers/cloud.sh" "$@"; }
+cdlrc() { local i; for i in $(seq 1 200); do [ -s "$1/cli.rc" ] && return 0; sleep 0.1; done; return 1; }
+ST1=_tmp/factory/cl1/out-devin/cloud-driver; mkdir -p _tmp/factory/cl1; printf '# 任务\n' > _tmp/factory/cl1/brief.md
+DEVIN_CLOUD_MODE=lost DEVIN_CLOUD_LOST_TEXT="$LOSTTXT" CDL cl1 push > "$T/o" 2>&1; a=$?
+DEVIN_CLOUD_MODE=lost DEVIN_CLOUD_LOST_TEXT="$LOSTTXT" CDL cl1 start > "$T/o1" 2>&1; b=$?
+cdlrc "$ST1"; rc="$(cat "$ST1/cli.rc" 2>/dev/null)"
+t0=$(date +%s); DEVIN_CLOUD_MODE=lost CDL cl1 poll > "$T/o2" 2>&1; c=$?; el=$(( $(date +%s) - t0 ))   # cli 退出后的第一次 poll
+DEVIN_CLOUD_MODE=lost CDL cl1 wait > "$T/o3" 2>&1; w=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$(cat "$T/o1")" = sent ] && [ -e "$ST1/sent" ] && [ "$rc" = 1 ] && [ $c = 0 ] && [ "$(tail -1 "$T/o2")" = "done rc=75" ] && has "$(cat "$T/o2")" "$LOSTTXT" && [ $el -le 5 ] && [ $w = 75 ] && has "$(cat "$T/o3")" "$LOSTTXT"; rc25e=$?
+[ $rc25e = 0 ] || { echo "--25e push=$a start=$b clirc=$rc poll=$c/${el}s wait=$w"; cat "$T/o" "$T/o1" "$T/o2" "$T/o3"; }
+ok "云端命令中途断了（确认窗后 cli 带着 1 退出、活没派出去）：cli 一退出下一次 poll 就报 done rc=75，带上 stderr 末尾那句原文；wait 照 75 退出" $rc25e
+
+# 25f. cli 退出码 0（会话收到了活、cli 自己收掉）和 124（被确认窗的 hold 到点收掉）：都说不出活没发出去，poll 照旧 running
+#      （负向核对：cli.rc 一存在就当断了，或 124 不放过，这条红）
+DEVIN_CLOUD_MODE=exit0 CDL cl1 push >/dev/null 2>&1; DEVIN_CLOUD_MODE=exit0 CDL cl1 start > "$T/o1" 2>&1; b=$?; cdlrc "$ST1"; r0="$(cat "$ST1/cli.rc" 2>/dev/null)"
+DEVIN_CLOUD_MODE=exit0 CDL cl1 poll > "$T/o2" 2>&1; o2="$(cat "$T/o2")"
+FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=hang CDL cl1 push >/dev/null 2>&1; FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=hang CDL cl1 start > "$T/o3" 2>&1; b2=$?; cdlrc "$ST1"; r1="$(cat "$ST1/cli.rc" 2>/dev/null)"
+FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=hang CDL cl1 poll > "$T/o4" 2>&1; o4="$(cat "$T/o4")"
+[ "$b" = 0 ] && [ "$b2" = 0 ] && [ "$r0" = 0 ] && [ "$o2" = running ] && [ "$r1" = 124 ] && [ "$o4" = running ]; rc25f=$?
+[ $rc25f = 0 ] || { echo "--25f start=$b/$b2 clirc=$r0/$r1 poll=[$o2][$o4]"; cat "$T/o1" "$T/o3"; }
+ok "云端 cli 退出码是 0 或 124（自己收掉、被 hold 到点收掉）：poll 照旧 running，不当成没派出去" $rc25f
+# 25i. hold 到点以后（stdin 已经放开）才带着非 0 退的：真 cli 遇到 EOF 退出码是几验不了，stderr 不像断连就照旧 running；stderr 像断连（干到一半连接才断）才报 done rc=75
+#      （负向核对：到点以后退的只看退出码，前一遍红；只认到点以前退的，后一遍红）
+badi=0
+for txt in 'stdin closed, bye' "$LOSTTXT"; do
+  FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=late DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 push >/dev/null 2>&1
+  FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=late DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 start > "$T/o1" 2>&1; b=$?; cdlrc "$ST1"; r2="$(cat "$ST1/cli.rc" 2>/dev/null)"; h2="$(cat "$ST1/cli.hold" 2>/dev/null)"
+  FAC_CLOUD_CLI_HOLD=2 DEVIN_CLOUD_MODE=late CDL cl1 poll > "$T/o2" 2>&1; o="$(tail -1 "$T/o2")"
+  want=running; has "$txt" 'connection lost' && want="done rc=75"
+  [ "$b" = 0 ] && [ "$r2" = 2 ] && [ "$o" = "$want" ] && { [ "$want" = running ] || has "$(cat "$T/o2")" "$txt"; }; rc=$?
+  [ $rc = 0 ] || { echo "--25i start=$b clirc=$r2 hold=[$h2] poll=[$o]"; cat "$T/o2"; }
+  badi=$((badi+rc))
+done
+[ "$badi" = 0 ]; ok "云端 cli 到 hold 到点以后才带非 0 退出：stderr 不像断连照旧 running，像断连（干到一半才断）才报 done rc=75" $?
+
+# 25g. 确认窗里 stderr 已经是连接断了的样子（connection lost、closed by server、Error: 开头），cli 自己还活着：start 不再等，按没发出去算、不写 sent、把 cli 收掉；
+#      像但不是的（Warning: lost connection）不误判（负向核对：start 不查 stderr，前四遍都写 sent，这条红）
+badg=""; i=0
+for txt in "$LOSTTXT" 'Error: policy denied by org' 'warn: retrying, connection lost once' 'warn: stream closed by server'; do i=$((i+1))
+  DEVIN_CLOUD_MODE=lost-early DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 push >/dev/null 2>&1
+  DEVIN_CLOUD_MODE=lost-early DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 start > "$T/o" 2>&1; rc=$?
+  { [ $rc != 0 ] && has "$(cat "$T/o")" 没发出去 && has "$(cat "$T/o")" "$txt" && [ ! -e "$ST1/sent" ]; } || badg+="第${i}遍 rc=${rc}：$(tr '\n' '|' < "$T/o")；"
+  DEVIN_CLOUD_MODE=ok CDL cl1 destroy >/dev/null 2>&1
+done
+txt='Warning: lost connection to telemetry, retrying'
+DEVIN_CLOUD_MODE=lost-early DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 push >/dev/null 2>&1
+DEVIN_CLOUD_MODE=lost-early DEVIN_CLOUD_LOST_TEXT="$txt" CDL cl1 start > "$T/o" 2>&1; rc=$?
+{ [ "$rc" = 0 ] && [ "$(cat "$T/o")" = sent ]; } || badg+="像但不是的 rc=${rc}：$(tr '\n' '|' < "$T/o")；"
+DEVIN_CLOUD_MODE=ok CDL cl1 destroy >/dev/null 2>&1
+[ -z "$badg" ]; ok "确认窗里 stderr 已是连接断了的样子（cli 还活着）：start 按没发出去算、不写 sent；像但不是的不误判${badg:+ → $badg}" $?
+
+# 25h. fac run 遇到云端命令中途断：一个轮询周期内就以 75 退出，输出里有那句原文，不白等到时限
+#      （负向核对：poll 里去掉查 cli.rc 那道，这条要等满时限才红）
+mkdir -p _tmp/factory/cl2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/cl2/brief.md
+c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
+t0=$(date +%s); DEVIN_LOG="$T/devinlog" DEVIN_CLOUD_MODE=lost DEVIN_CLOUD_LOST_TEXT="$LOSTTXT" PATH="$PB:$PATH" FAC_CLOUD_CONFIRM=1 FAC_CLOUD_CLI_HOLD=4 FAC_DRIVER_POLL=0.1 FAC_HOST=da bash "$F" run devin cl2 "$SP" 60 审查 > "$T/o" 2>&1; a=$?; el=$(( $(date +%s) - t0 ))
+c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
+O25=_tmp/factory/cl2/out-devin
+[ "$a" = 75 ] && [ "$(cat "$O25/rc" 2>/dev/null)" = 75 ] && has "$(cat "$T/o")" "$LOSTTXT" && has "$(cat "$T/o")" 失败原因 && ! has "$(cat "$T/o")" 工人没留下错误信息 && [ "$(tail -1 "$O25/driver-poll.log" 2>/dev/null)" = "done rc=75" ] && [ $el -le 20 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"rc":75'; rc25h=$?
+[ $rc25h = 0 ] || { echo "--25h fac=$a 用时${el}s rc文件=$(cat "$O25/rc" 2>&1)"; head -30 "$T/o"; }
+ok "fac run 遇到云端命令中途断：很快以 75 退出，输出里有 stderr 那句原文，不白等到时限" $rc25h
+rm -f "$CF/cloud-slots"; for j in cl1 cl2; do git -C "$SP" push -q origin ":refs/heads/cloud/$j" 2>/dev/null; done
 
 # 26. 远程同名再派时上一轮工人还在跑：start 报错不悄悄接（记号比 pid 新=新一轮）；同一轮重试（pid 比记号新）照报 running
 mkdir -p "$DRH/fac/out/dr9"
