@@ -45,7 +45,9 @@ engines() { local f; [ -n "${FAC_ENGINES:-}" ] && { echo "$FAC_ENGINES" | tr ', 
 BK="${FAC_BACKUP_REMOTE:-backup}"
 proj() { basename "$ROOT"; }
 # 项目自己的规矩放在项目里：<项目根>/.factory/{rules.md,header.md,weeds.md,evidence.sh}。工厂 skill 只放通用的东西。
-pfile() { echo "$ROOT/.factory/$1"; }
+# 在工作树里跑、项目根还没有这份文件时（.factory 是这条分支才加进仓库的，还没合进主线），用工作树里那份；项目根有的以它为准
+PDR="$(git rev-parse --show-toplevel 2>/dev/null)"
+pfile() { if [ "$PDR" != "$ROOT" ] && [ ! -e "$ROOT/.factory/$1" ] && [ -e "$PDR/.factory/$1" ]; then echo "$PDR/.factory/$1"; else echo "$ROOT/.factory/$1"; fi; }
 die() { echo "$*" >&2; exit 2; }
 # 闸门拦下：记一笔再退出，fac gates 靠它算每道闸有没有用。block <闸名> <哪件活> <说明>
 block() { mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" >> "$FD/blocked.tsv"; shift 2; die "$*"; }
@@ -145,7 +147,34 @@ design_gate() { [ "$1" = 作者 ] || return 0; local d v; d="$(sed -n 's/^方案
   v="$(verdict "$d")"; [ "$v" = YES ] && return 0
   urgent 方案没过审 "$2" && return 0
   [ -n "${FAC_NO_DESIGN:-}" ] && { skiplog 方案没过审 "$2" "$FAC_NO_DESIGN"; return 0; }
-  block 方案 "$2" "方案审 $d 的结论是：${v:-还没有}。判 YES 才派（references/feature.md 第二道审查）"; }
+  block 方案 "$2" "方案审 $d 的结论是：${v:-还没有}。判 YES 才派（references/feature.md 第二道审查）。确要派：FAC_NO_DESIGN=理由"; }
+# 需求评审表：.factory/versions.md「需求评审」一节，来源一栏写着 #<编号>的那一行，取它的结论（同一编号写了几行，最后一行算）。没评审过是空的
+reviewed() { LC_ALL=C awk -F'|' -v h="## 需求评审" -v n="#$1" '$0==h{p=1;next} /^## /{p=0} p&&/^\|/&&!/^\|[-| ]+$/{s=" "$2" "; if (s ~ ("[^0-9]" n "[^0-9]")) c=$4} END{gsub(/^ +| +$/,"",c); print c}' "$(pfile versions.md)" 2>/dev/null; }
+# 本仓库打开的 issue 编号，一行一个，放进 OPEN。gh 没装、没登录、不是 GitHub 仓库、连不上：查不到就返回 1
+open_issues() { OPEN=""; command -v gh >/dev/null 2>&1 || return 1; local list
+  list="$(cd "$ROOT" && gh issue list --state open -L 200 --json number -q '.[].number' 2>/dev/null)" || return 1
+  case "$list" in *[!0-9[:space:]]*) return 1;; esac; OPEN="$list"; }
+# 任务书里的 issue 编号怎么认：issue #N、issue N（issue 字样后紧跟的编号）一定算；别的 #数字（如“第 #8 步”），gh 可用时 N 是本仓库打开的 issue 才算，查不到就都不算
+brief_issues() { local n s; s="$(grep -oiE '(^|[^A-Za-z0-9_])issue[[:space:]]*#?[0-9]+' "$1" | grep -oE '[0-9]+' | tr '\n' ' ')"
+  if open_issues; then for n in $(grep -oE '(^|[^A-Za-z0-9_])#[0-9]+' "$1" | grep -oE '[0-9]+'); do grep -qx -- "$n" <<<"$OPEN" && s="$s$n "; done; fi
+  echo "$s" | tr ' ' '\n' | sed '/^$/d' | sort -nu | tr '\n' ' '; }
+# 需求评审闸：排过版本的项目，作者任务书里点了 issue 编号的（怎么认见 brief_issues），编号得在需求评审表里、结论不是“不采纳”。没点编号的活、没排版本的项目不查。
+# 防的是：需求一进来，照它自带的“建议改法”直接拆活，被带偏了方向。先回到排版本做全局评审（SKILL.md「排版本」）
+# 结论认开头：能派活的是 采纳、改了再用、以后；不采纳、没写结论、写着“待评审”的占位都不派
+intake_ok() { case "$1" in 采纳*|改了再用*|以后*) return 0;; esac; return 1; }
+intake_gate() { [ "$1" = 作者 ] || return 0; [ -f "$(pfile versions.md)" ] || return 0
+  local b="$FD/$2/brief.md" n c why=""; [ -s "$b" ] || return 0
+  for n in $(brief_issues "$b"); do c="$(reviewed "$n")"; intake_ok "$c" && continue
+    if [ -z "$c" ]; then why="$why #$n 还没评审"; elif [ "$c" = 不采纳 ]; then why="$why #$n 不采纳"; else why="$why #$n 结论是“${c}”"; fi; done
+  [ -z "$why" ] && return 0
+  urgent 需求没评审 "$2" && return 0
+  [ -n "${FAC_NO_INTAKE:-}" ] && { skiplog 需求没评审 "$2" "$FAC_NO_INTAKE"; return 0; }
+  block 需求 "$2" "任务书点了 issue 编号，还没回到排版本评审：${why}。先对照 .factory/goal.md 和用户定过的规矩全局评审，结论写进 .factory/versions.md 的“需求评审”表，再拆活（references/replan.md）。确实要直接做：FAC_NO_INTAKE=理由。编号怎么认：写 issue #N、issue N 的一定算；别的 #数字，gh 可用时 N 是本仓库打开的 issue 才算"; }
+# 排过版本的项目，打开的 issue 里没评审过的（不在需求评审表，或结论不是四种之一），提醒回到排版本。gh 没装、没登录、不是 GitHub 仓库、连不上：查不到就跳过，不报错，退出码不变
+intake_todo() { [ -f "$(pfile versions.md)" ] || return 0; open_issues || return 0
+  local n k=0 miss=""
+  for n in $OPEN; do case "$(reviewed "$n")" in 采纳*|改了再用*|不采纳*|以后*) continue;; esac; k=$((k+1)); miss="$miss #$n"; done
+  [ "$k" = 0 ] || echo "有 $k 条需求还没评审：${miss# }，先回到排版本"; }
 review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
 # 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
@@ -178,7 +207,7 @@ land_env() { local key="$1" last now merged mc; last="$(cat "$FD/last-sweep" 2>/
   merged=$(( $(git -C "$ROOT" log "origin/$BASE" --since="@$last" --oneline 2>/dev/null | wc -l | tr -d ' ') + ${2:-1} - 1 ))
   if [ $((now-last)) -gt 86400 ] || [ "$merged" -ge 6 ]; then
     if [ -n "${FAC_SKIP_SWEEP_GATE:-}" ]; then skiplog 跳过巡园 "$key" "$FAC_SKIP_SWEEP_GATE"; elif urgent 跳过巡园 "$key"; then echo "急修，先合，合完补巡园"
-    else block 巡园 "$key" "园丁门禁：上次巡园在 $( [ "$last" = 0 ] && echo 从没巡过 || fmt_epoch "$last" '+%m-%d %H:%M' )，之后合了 $merged 个。先 fac sweep，更新台账后 fac swept。"; fi
+    else block 巡园 "$key" "园丁门禁：上次巡园在 $( [ "$last" = 0 ] && echo 从没巡过 || fmt_epoch "$last" '+%m-%d %H:%M' )，之后合了 $merged 个。先 fac sweep，更新台账后 fac swept。确要跳：FAC_SKIP_SWEEP_GATE=理由"; fi
   fi
   mc="$(mainci)"; case "$mc" in failure*|timed_out*)
     if [ -n "${FAC_FIX_MAIN:-}" ]; then skiplog 主线红时合并 "$key" "$FAC_FIX_MAIN"; else block 主线红 "$key" "主线 CI 是红的（${mc}），先修主线或重跑。这件就是来修主线的：FAC_FIX_MAIN=说明"; fi;; esac; }
@@ -379,7 +408,7 @@ run)
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
-  goal_gate "$role" "$job"; design_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
+  goal_gate "$role" "$job"; design_gate "$role" "$job"; intake_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
   rf="$FD/running/$job-$eng"; mkdir -p "$FD/running"
   [ -f "$rf" ] && kill -0 "$(cut -f1 "$rf")" 2>/dev/null && die "同名活正在跑：${job}（${eng}）"
   ep="$(engine "$eng")" || die "没有这家工人：${eng}。可用：$(engines | tr "\n" " ")。怎么加见 $SKD/scripts/engines/README.md"
@@ -837,6 +866,7 @@ health)
     mb="$(git -C "$w" merge-base HEAD "origin/$BASE" 2>/dev/null)" || continue; t="$(git -C "$w" log -1 --format=%ct "$mb")"
     [ $(( $(date +%s) - t )) -gt 172800 ] && [ -n "$(git -C "$w" log -1 --format=%h "origin/$BASE..HEAD")" ] && echo "老分支：${b}，离开主线 $(( ($(date +%s)-t)/86400 )) 天，拆小先合或者放弃"; done
   [ "$(git config user.name)" ] || echo "没配提交署名：git config user.name、user.email"
+  intake_todo
   for h in "$FD"/holds/*; do [ -s "$h" ] && echo "挂着的条件：$(basename "$h")：$(tr '\n' '；' < "$h")"; done
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; read -r sn st <<<"$(steps "$pid" "$out")"; echo "在跑：${job}（${role}）$(( ($(date +%s)-t0)/60 )) 分钟${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"; done
   python3 "$HERE/places.py" --status 2>/dev/null   # 登记了的场所类型里插件带 status 的：它打的“空着/在用”几行原样列出

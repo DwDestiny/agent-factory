@@ -56,6 +56,7 @@ If you know what you want, start building. If you don't yet, it walks you throug
 
 - If someone has already decided it's happening, skip the worth-it step. For your own ideas, do the math first.
 - Each planning step has a template and a pass bar, and nothing moves on until you agree. The version plan is the exception: it tells you the plan and **doesn't wait for your approval**.
+- **When a requirement comes in, go back to the version plan:** an issue, something you ask for on the spot, a request from the business side. It gets a global review against the goal and the rules you've set. Anything that touches product direction, boundaries, supervision or your own data is first aligned with you in plain words and your exact words go into the review table; only then does each item get a verdict (adopt, adopt with changes, reject, later) before work is split up. In a project with a version plan, `fac run` refuses a brief that cites an issue number that hasn't been reviewed, and `fac health` lists the ones still waiting.
 - A small feature you can describe in one sentence skips all this and goes straight to building.
 
 ## The expensive model directs, cheap ones build
@@ -171,7 +172,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 - **Any of three can lead:** Codex and Antigravity have both led real runs. Five workers are tested: Devin, ZCode, Pi, Antigravity and Codex.
 
 - **Why we changed it:** we audited 8 straight hours of two of our own projects. One sent out 14 code reviews and not a single hands-on check. Its automated tests ran 19 times and failed 8. One task went through 5 rounds of review, including an hour and a half after the serious problems were gone.
-- **The gates hold:** a self-check tries to break through the gates. All 281 checks pass, and they rerun on every change.
+- **The gates hold:** a self-check tries to break through the gates. All 289 checks pass, and they rerun on every change.
 - **It has done a real job:** the bill-splitting tool above went from dispatch to check to merge with real Devin and Claude.
 
 ## Is it for you?
@@ -344,13 +345,14 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - macOS support is new. The self-check runs on macOS every time; real jobs have only been run by a contributor on their own Mac.
 - Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
 - The planning steps are new. No real project has gone through all of them yet.
-- Version plans and the pre-release trial are new. We ran the trial by hand once on a real project; the command and the check arrive in this version.
+- Version plans, the pre-release trial and the requirement review are new. We ran the trial by hand once on a real project; the command and the check arrive in this version.
 - With Codex or Antigravity as the lead, history-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.
 - Dispatch puts work on this machine first when it fits; remote worker machines are used only once it is full. A remote machine needs the project's toolchain (Node, Java and so on) installed, or it cannot take work that builds. `fac resources` lists the tools on each remote machine, and `fac health` warns when the host takes back this machine's CPU (a burstable cloud instance out of credits).
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
+- The requirement review only knows numbers: a number counts only when a brief writes it as `issue #N` or `issue N` (any other `#number` counts only when `gh` is available and N is an open issue of that repo), while requests made in passing and briefs that cite no number aren't blocked. `fac health` only lists open issues on GitHub, and skips it when `gh` is unavailable.
 
 Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/issues). What we'd most like to know: **which gate made you want to sneak around it?** In Claude Code, type `/factory-issue what happened` (in Codex or Antigravity, ask it to file an issue for the factory). It works out whether a rule was skipped or the rule itself has a hole, strips private details, checks for duplicates, and shows you the draft before sending.
 

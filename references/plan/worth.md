@@ -19,6 +19,5 @@
 `worth.md`，模板 `assets/templates/plan/worth.md`，填好的样子 `assets/examples/worth.md`。
 
 ## 怎样算过
-- 每个数要么有出处，要么标了“推断”。
 - 倒推账算得通，或者明说算不通。
 - 反方的理由都答了，用户选了结论。
