@@ -10,6 +10,7 @@ Pos:    调度改造第 1 步：只盘点、探测、规则、登记和授权，
 """
 import concurrent.futures as cf
 import json
+import math
 import os
 import re
 import shlex
@@ -26,6 +27,50 @@ PROBE_TIMEOUT = 12       # 每处 12 秒超时（含 ssh 握手；远端脚本�
 CONNECT_TIMEOUT = 25     # 场所插件的 connect 备通道：第一次连可能慢
 STATUS_TIMEOUT = 10      # 场所插件的 status
 MARK = "FACPROBE1"
+
+
+ENV_WARNED = set()
+
+
+def env_seconds(name, default):
+    """秒数环境变量：正的有限数才采信，没设或写错用默认；写错在 stderr 提一次。"""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        v = float(raw)
+    except ValueError:
+        v = None
+    if v is None or not math.isfinite(v) or v <= 0:
+        if name not in ENV_WARNED:
+            print("{}={} 不是有效秒数，按没设算（默认 {} 秒）".format(name, raw, default), file=sys.stderr)
+            ENV_WARNED.add(name)
+        return default
+    return v
+
+
+def probe_timeout():
+    return env_seconds("FAC_PROBE_TIMEOUT", PROBE_TIMEOUT)
+
+
+def probe_cooldown():
+    cool = env_seconds("FAC_PROBE_COOLDOWN", COOLDOWN)
+    timeout = probe_timeout()
+    if cool <= timeout:
+        key = "FAC_PROBE_COOLDOWN<=FAC_PROBE_TIMEOUT"
+        if key not in ENV_WARNED:
+            print("FAC_PROBE_COOLDOWN 不能小于等于 FAC_PROBE_TIMEOUT，按超时的两倍 {} 秒算".format(timeout * 2), file=sys.stderr)
+            ENV_WARNED.add(key)
+        return timeout * 2
+    return cool
+
+
+def duration_text(seconds):
+    if seconds % 60 == 0:
+        return "{} 分钟".format(int(seconds // 60))
+    return "{} 秒".format(int(seconds) if seconds == int(seconds) else seconds)
+
+
 TYPES = ("local", "host", "shared", "batch", "ci")   # 仓库认识的类型；别的类型要有本机插件 ext/places/<类型>/
 TYPE_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 
@@ -127,11 +172,11 @@ def run_out(cmd, timeout, env=None):
     return p.returncode, clean_pty_output(p.stdout.decode("utf-8", "replace")), (p.stderr or b"").decode("utf-8", "replace")
 
 
-def rsh(target, script, timeout=PROBE_TIMEOUT, ssh_opts=()):
+def rsh(target, script, timeout=None, ssh_opts=()):
     """ssh 包装：写死 -n -o BatchMode=yes -o ConnectTimeout=6；脚本放在命令行参数里（-n 下 stdin 是 /dev/null，喂不进去）。
     ssh_opts 是场所插件 connect 打出来的选项，接在写死的几项后面。返回 (退出码, 输出)。超时当连不上。"""
     cmd = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", *list(ssh_opts), target, remote_cmd(script)]
-    rc, out, _err = run_out(cmd, timeout)
+    rc, out, _err = run_out(cmd, probe_timeout() if timeout is None else timeout)
     return rc, out
 
 
@@ -184,7 +229,7 @@ def connect_ssh(plug, place):
 
 def driver_probe(plug, place):
     """插件自己带 driver（没有 connect）的类型：探测问它的 probe，契约同 drivers/remote.sh——标准输出是远端探测输出。"""
-    rc, out, _err = run_out([plug["driver"], "probe"], PROBE_TIMEOUT, env=plugin_env(place))
+    rc, out, _err = run_out([plug["driver"], "probe"], probe_timeout(), env=plugin_env(place))
     return parse_probe(out) if rc == 0 else None
 
 
@@ -472,7 +517,7 @@ def probe_place(place, fresh=False, now=time.time):
         # 仓库不认识的类型要有本机插件；没有就当这处不可用。不写缓存：装上插件立刻能用
         return {"state": "noplugin", "ts": nowt, "type": typ, "facts": {}}
     raw_cached = read_cache(name, conn, typ)
-    if raw_cached and raw_cached.get("state") == "unreachable" and nowt - raw_cached.get("ts", 0) < COOLDOWN:
+    if raw_cached and raw_cached.get("state") == "unreachable" and nowt - raw_cached.get("ts", 0) < probe_cooldown():
         return dict(raw_cached, state="cooldown")
     cached = None if fresh else raw_cached
     static_fresh = dynamic_fresh = False
@@ -779,7 +824,7 @@ def write_grant(kv):
 
 
 def probe_all(places, fresh=False):
-    """并行探测，每处 12 秒超时；多处并行，整体不随着处数线性变长。"""
+    """并行探测，每处按 probe_timeout() 超时；多处并行，整体不随着处数线性变长。"""
     out = {}
     if not places:
         return out
@@ -927,7 +972,7 @@ def render_now(places, probed, rules):
             # 仓库不认识的类型没有本机插件：这处不可用，说清缺什么
             rows.append((p["name"], p["type"], "-", "-", "-", f"没有 {p['type']} 插件"))
         else:
-            st = "冷却中（5 分钟内不再探）" if r.get("state") == "cooldown" else "连不上"
+            st = "冷却中（{}内不再探）".format(duration_text(probe_cooldown())) if r.get("state") == "cooldown" else "连不上"
             rows.append((p["name"], p["type"], "-", "-", "-", st))
     heads = ("名字", "类型", "核/内存", "能接", "探测(动/静)", "不能接")
     table = [heads] + rows

@@ -133,7 +133,7 @@ def scan(root, only=None):
         except (OSError, UnicodeDecodeError): shim = False
         for i, l in lines_of(p):
             s = PROBE.sub(lambda m: m.group(1) + " " * len(m.group(2)), l); b = blank(s)   # command -v xxx 是在探有没有这个命令，抹掉；再抹纯字符串
-            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(b if rid in PLAIN else s) and not (rid == "timeout" and shim)]
+            out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if rx.search(b if rid in PLAIN else s) and not (rid == "timeout" and (shim or p.suffix == ".py"))]   # python 里的 timeout 是参数名（timeout is None），不是 shell 命令
     return out
 
 

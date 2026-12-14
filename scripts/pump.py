@@ -480,6 +480,8 @@ def launch(root, job, spec, st, children):
     except OSError as e:
         wake("工人起不来", "{} 的 fac run 没启动：{}。修好本机后任务书还在队列里，再起泵".format(job, e))
     children[p.pid] = p
+    # 起了就出队，别等租约登记完：等的那一小段里用户（或自检）再入队的同名任务书会被当成这一份删掉，改过内容的返工也悄悄丢了
+    dequeue(root, job)
     st["inflight"][job] = {"pid": p.pid, "proc_start": placing.process_start(p.pid), "engine": eng, "role": role,
                            "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src),
                            "place": placement.get("name", ""), "place_type": placement.get("type", ""), "conn": placement.get("conn", ""),
@@ -761,10 +763,9 @@ def dispatch(root, st):
             blockers.append("{} 放不下：{}".format(job, why))
             continue
         spec["_placement"] = placement
-        if launch(root, job, spec, st, dispatch.children):
+        if launch(root, job, spec, st, dispatch.children):   # 出队在 launch 里，起进程后马上做
             for w in placement.get("need_warn") or []:
                 print("提醒：{}".format(w), flush=True)   # 需要行没认出来的：派工时说出来，不许静默
-            dequeue(root, job)
             inflight.add(job)
             launched += 1
     return launched, blockers
@@ -851,6 +852,7 @@ def pump(root, minutes=0, poll=None):
             wake("队列空了", "资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵")
         launched, blockers = dispatch(root, st)
         update_stuck(root, st, launched, blockers)
+        st["settled"] = int(st.get("settled", 0)) + 1
         save_state(root, st)
         if deadline and time.time() >= deadline:
             print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
