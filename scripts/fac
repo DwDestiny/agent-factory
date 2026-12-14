@@ -247,27 +247,56 @@ round_tok() { local n r; n="$(grep -c "\"job\":\"$1\",\"engine\":\"[^\"]*\",\"ro
 # 挂合并前条件：读标准输入，一行一件，已有的一件不重复挂。hold_lines <分支键>
 hold_lines() { local hf="$FD/holds/$1" l; mkdir -p "$FD/holds"; while IFS= read -r l || [ -n "$l" ]; do [ -n "$l" ] && ! grep -qxF "$l" "$hf" 2>/dev/null && { echo "$l" >> "$hf"; echo "已挂合并前条件：$l"; }; done; return 0; }
 forge() { [ -n "${FAC_FORGE:-}" ] && { echo "$FAC_FORGE"; return; }; case "$(git -C "$ROOT" remote get-url origin 2>/dev/null)" in *github.com*) echo github;; *) echo custom;; esac; }
-# 主线 CI：最近一次有结论的（被取消的不算结论）。输出 success|failure|unknown 和提交号
-mainci() { [ "$(forge)" = github ] || { echo unknown; return; }
-  (cd "$ROOT" && gh run list -b "$BASE" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 15 --json status,conclusion,headSha -q '[.[]|select(.status=="completed" and .conclusion!="cancelled" and .conclusion!="skipped")][0]|if . then (.conclusion+" "+.headSha[0:7]) else "unknown" end' 2>/dev/null) || echo unknown; }
+# 一趟运行是不是“没跑完”：结论不是成功，可不成功的作业都是一步没跑就被取消的（排队超时），没有哪个作业跑起来真失败的。ciran_state <目录> <运行号>
+# 是就输出 notrun 和这些作业名，不是就输出它的结论，查不到输出 unknown
+ciran_state() { local st; st="$(cd "$1" && gh run view "$2" --json jobs,conclusion -q '
+def ran: [.steps[]? | select(.status != "pending" and .status != "queued" and .status != "skipped" and .conclusion != "skipped")] | length > 0;
+.conclusion as $c | [.jobs[]? | select(.conclusion != "success")] as $u
+| [$u[] | select(.conclusion == "cancelled" and (ran | not))] as $z
+| [$u[] | select((.conclusion != "cancelled" and .conclusion != "skipped") or ran)] as $r
+| if ($z | length) > 0 and ($r | length) == 0 then "notrun " + ([$z[].name] | join("、")) else $c end' 2>/dev/null)"
+  case "$st" in notrun\ *) echo "$st";; *) echo "${2:-unknown}";; esac; }   # 查不到、看着不像一趟运行的，照结论报，不替它猜成没跑完
+# 主线 CI：最近一次有结论的（被取消的不算结论；结论是失败、可一趟没跑完的也不算，跳过去看上一趟）。输出 success|failure|unknown 和提交号
+mainci() { local list id="" c="" s n=0; [ "$(forge)" = github ] || { echo unknown; return; }
+  list="$(cd "$ROOT" && gh run list -b "$BASE" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 15 --json databaseId,status,conclusion,headSha -q '.[]|select(.status=="completed" and .conclusion!="cancelled" and .conclusion!="skipped")|(.databaseId|tostring)+" "+.conclusion+" "+.headSha[0:7]' 2>/dev/null)" || { echo unknown; return; }
+  while IFS=' ' read -r id c s; do case "$id" in ''|*[!0-9]*) s="$c"; c="$id";; esac   # 运行号在前；没有运行号的（替身）整行就是“结论 提交号”
+    [ "$c" = failure ] && [ "$(ciran_state "$ROOT" "${id:-0}" | cut -d' ' -f1)" = notrun ] || break
+    id=""; n=$((n+1)); [ "$n" -lt 6 ] || break; done <<<"$list"
+  [ -n "$id" ] && echo "$c $s" || echo unknown; }
 # GitHub 仓库设置的一项：reposet allow_rebase_merge → true|false，查不到就不输出
 reposet() { (cd "$ROOT" && gh api 'repos/{owner}/{repo}' 2>/dev/null) | python3 -c 'import json,sys
 try: print(json.dumps(json.load(sys.stdin).get(sys.argv[1])))
 except Exception: pass' "$1" 2>/dev/null | grep .; }
 # 触发 CI：配了 FAC_CI_WORKFLOW（工作流只认手动触发）就发一次 workflow run，分支先推上去。cifire <目录> <分支>。触发不了不在这儿报，等的那一步等不到会说
 cifire() { [ -z "${FAC_CI_WORKFLOW:-}" ] || (cd "$1" && gh workflow run "$FAC_CI_WORKFLOW" --ref "$2" >/dev/null); return 0; }
-# 等 CI 有结论：ciwait <目录> <分支> <提交>，输出“运行号 状态 结论”，没等到是空的
-ciwait() { local i row=""
-  for i in $(seq 1 ${FAC_CI_MIN:-30}); do
-    sleep 60
-    row=$(cd "$1" && gh run list --branch "$2" -L 10 --json databaseId,headSha,status,conclusion -q ".[] | select(.headSha==\"$3\" and .conclusion!=\"cancelled\") | (.databaseId|tostring)+\" \"+.status+\" \"+(.conclusion//\"\")" 2>/dev/null | head -1)
-    case "$row" in *" completed "*) break;; esac
+# 等 CI 有结论：ciwait <目录> <分支> <提交>，输出“运行号 状态 结论”，没等到是空的。
+# 结论是失败、可一趟没跑完的（ciran_state）不算红：自动重跑没成功的作业接着等，最多 FAC_CI_RERUN 次（缺省 2），每次说一行；
+# 重跑完还是这样，输出“运行号 没跑完（排队被取消 n 次），不是没过”，调用处照实报，不当红
+ciwait() { local i row="" st id left="${FAC_CI_RERUN:-2}" n=0; case "$left" in ''|*[!0-9]*) left=2;; esac
+  while :; do
+    for i in $(seq 1 ${FAC_CI_MIN:-30}); do
+      sleep 60
+      row=$(cd "$1" && gh run list --branch "$2" -L 10 --json databaseId,headSha,status,conclusion -q ".[] | select(.headSha==\"$3\" and .conclusion!=\"cancelled\") | (.databaseId|tostring)+\" \"+.status+\" \"+(.conclusion//\"\")" 2>/dev/null | head -1)
+      case "$row" in *" completed "*) break;; esac
+    done
+    case "$row" in *" completed failure") ;; *) break;; esac; id="${row%% *}"
+    st="$(ciran_state "$1" "$id")"; case "$st" in notrun\ *) ;; *) break;; esac; n=$((n+1))
+    [ "$n" -gt "$left" ] && { row="$id 没跑完（排队被取消 ${n} 次），不是没过"; break; }
+    echo "${st#notrun } 一步没跑就被取消（排队超时），算没跑，已重跑第 ${n} 次" >&2
+    (cd "$1" && gh run rerun "$id" --failed >/dev/null 2>&1) || { row="$id 没跑完（排队被取消 ${n} 次，重跑没发出去），不是没过"; break; }
   done; echo "$row"; }
+# 等来的结果怎么说：cireport <目录> <ciwait 的输出>。过了 0；红 1，打出失败处；没跑完 4（排队被取消，不是没过）；没等到 3
+cireport() { echo "CI：${2:-没找到这个提交的运行}"
+  case "$2" in *" completed success") return 0;; *" 没跑完"*) return 4;; *" completed "*) (cd "$1" && gh run view "${2%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40); return 1;; *) return 3;; esac; }
+# 配了 FAC_CI_WORKFLOW、这个工作流对 pull_request 有触发（看这个提交里的工作流文件）：合并请求那一趟就是它的 CI，land 不另触发，同一个提交不跑两遍、不挤占机器。ci_pr <目录> <提交>
+ci_pr() { [ -n "${FAC_CI_WORKFLOW:-}" ] && git -C "$1" show "$2:.github/workflows/$FAC_CI_WORKFLOW" 2>/dev/null | grep -v '^[[:space:]]*#' | grep -qE '(^|[^A-Za-z0-9_-])pull_request([^A-Za-z0-9_-]|$)'; }
 # 等一趟 CI：触发、等结论。单件用。批次分着调（bstart 触发、bdone 等）：一轮先全触发再一条条等，不然推一条等一条
 cirow() { cifire "$1" "$2"; ciwait "$1" "$2" "$3"; }
 # 全新检出里跑一遍 FAC_CHECK（没有 CI 的仓库的全量检查）：gate_ok <提交> <日志名>。过了 0，没过 1，日志在 $FD/gate-<日志名>.log
 gate_ok() { local g="$ROOT/_tmp/wt-gate-$$-$2" rc=0; git -C "$ROOT" worktree add -q --detach "$g" "$1" >/dev/null 2>&1 || return 2
   (cd "$g" && bash -euo pipefail -c "$FAC_CHECK") > "$FD/gate-$2.log" 2>&1; rc=$?; git -C "$ROOT" worktree remove --force "$g"; return $rc; }
+# land 里 CI 没过之后的那句：cireport 的退出码 1 是红，4 是没跑完（排队被取消，不是没过），3 是没等到。ci_why <退出码> → 说完退出
+ci_why() { [ "$1" = 0 ] && return 0; case "$1" in 4) die "CI 没跑完（排队被取消），不是没过：不合并。等机器不挤了再 fac land";; 3) die "CI 没等到结果，不合并。稍后 fac land 重来";; *) die "CI 没过，不合并";; esac; }
 # 合并前每件活都要过的闸，单件和批次的每一件走同一份：项目配置、条件、巡园、主线红、变基、署名、叠分支、审查、验收
 # land_env <键> [这一回合几件]：项目配置、巡园和主线红，一批一起过，一批算几件。不过就记一笔、退出
 land_env() { local key="$1" last now merged mc; factory_gate "$key"; last="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"; now=$(date +%s)
@@ -893,9 +922,7 @@ ci)
   wt="${1:?工作树}"; case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; sha="$(git -C "$wt" rev-parse HEAD)"
   git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
-  row="$(cirow "$wt" "$br" "$sha")"
-  echo "CI：${row:-没找到这个提交的运行}"
-  case "$row" in *" completed success") exit 0;; *" completed "*) (cd "$wt" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40); exit 1;; *) exit 3;; esac ;;
+  cireport "$wt" "$(cirow "$wt" "$br" "$sha")"; exit $? ;;   # 没跑完退 4（排队被取消，不是没过），红退 1
 hold)
   # 合并前要兑现的条件（答应过的实机测试、等人确认）。没兑现，fac land 不合。
   wt="$(wtpath "${1:?工作树}")"; [ -e "$wt/.git" ] || die "没有这个工作树：$wt"; hf="$FD/holds/$(brkey "$wt")"; mkdir -p "$FD/holds"
@@ -1096,11 +1123,13 @@ land)
       bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"; btext
       # 一趟 CI 分两步：bstart 推上去（要手动触发的接着触发），bdone 只收结论。二分时一轮先把几条前缀都推上去、触发完，再一起等。<前几件>：整批是空的，查元凶的前缀是数字（分支后缀 -k<前几件>）。
       # bstart <提交> <前几件>：GitHub 上推一条分支，配了 FAC_CI_WORKFLOW 的工作流（只认手动触发）推完再触发一次；跑一趟记一趟；没接代码平台的在这儿就把 FAC_CHECK 跑了，结论记进 RS。
-      # bdone <前几件> <提交>：这一趟的结论，过了 0；没过把失败处打出来，1
-      bstart() { local sfx="${2:+-k$2}"; runs=$((runs+1)); if [ "$(forge)" = github ]; then git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname$sfx" || die "推送失败"; cifire "$ROOT" "$bname$sfx"
+      # bdone <前几件> <提交>：这一趟的结论，过了 0；没过把失败处打出来，1；没跑完（排队被取消，不是没过）4
+      bstart() { local sfx="${2:+-k$2}"; runs=$((runs+1)); if [ "$(forge)" = github ]; then git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname$sfx" || die "推送失败"
+        if [ -z "$2" ] && ci_pr "$ROOT" "$1"; then bpr; else cifire "$ROOT" "$bname$sfx"; fi
         else RS[${2:-0}]=$(gate_ok "$1" "batch$sfx" >/dev/null 2>&1; echo $?); [ "${RS[${2:-0}]}" = 0 ] || tail -30 "$FD/gate-batch$sfx.log" >&2; fi; }
-      bdone() { local row sfx="${1:+-k$1}"; [ "$(forge)" = github ] || return "${RS[${1:-0}]}"; row="$(ciwait "$ROOT" "$bname$sfx" "$2")"
-        case "$row" in *" completed success") return 0;; *" completed "*) (cd "$ROOT" && gh run view "${row%% *}" --log-failed 2>/dev/null | grep -E "FAIL|ERROR|Error|assert|##\[error\]" | head -40) >&2; return 1;; *) echo "CI：${row:-没找到这个提交的运行}" >&2; return 1;; esac; }
+      # 整批那一趟（没有前缀后缀）碰上有 pull_request 触发的工作流：推完先开合并请求（标题正文是这一批的，已经有了就不重开），只等它；查元凶的前缀分支没有合并请求，照旧手动触发
+      bpr() { local u; u=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url'); [ -n "$u" ] || (cd "$ROOT" && gh pr create --base "$BASE" --head "$bname" --title "$bt" --body-file "$bb" >/dev/null) || die "合并请求没建成，CI 触发不了"; }
+      bdone() { local brc sfx="${1:+-k$1}"; [ "$(forge)" = github ] || { [ "${RS[${1:-0}]}" = 0 ] || return 1; }; cireport "$ROOT" "$(ciwait "$ROOT" "$bname$sfx" "$2")" >&2; brc=$?; [ "$brc" = 3 ] && brc=1; return "$brc"; }   # 0 过；1 红、没等到（打出失败处）；4 没跑完（排队被取消，不是没过）
       bci() { bstart "$1" "" && bdone "" "$1"; }   # 整批（剔过以后剩下的那批）跑一趟 CI
       # 整批红了找元凶：前 k 件的前缀红不红，二分找最早红的那个前缀，它最后一件就是。GitHub 上一轮同时推几条前缀分支并行跑
       # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。推一条等一条就成了串行：一轮先都推上去、触发完，再一条条等。
@@ -1112,7 +1141,8 @@ land)
           for ((k=1;k<=per;k++)); do q="${P[k]}"; ks="$ks $q"; CH[q]="$(git -C "$ROOT" rev-parse "$tip~$(($1-q))")"; bstart "${CH[q]}" "$q"; done
           g=$((lo-1)); r=$hi
           for ((k=1;k<=per;k++)); do q="${P[k]}"
-            if bdone "$q" "${CH[q]}"; then s=过; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q; else s=红; [ "$q" -lt "$r" ] && r=$q; fi
+            bdone "$q" "${CH[q]}"; brc=$?
+            case "$brc" in 4) die "前 $q 件的前缀 CI 没跑完（排队被取消），不是哪一件引起的：这一批一件没合，稍后 fac land --batch 重来";; 0) s=过; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q;; *) s=红; [ "$q" -lt "$r" ] && r=$q;; esac
             echo "前 $q 件单独跑：$s"; done
           lo=$((g+1)); hi=$r
         done; culp=$lo; }
@@ -1120,12 +1150,15 @@ land)
       if [ "$(forge)" = github ]; then [ "$(reposet allow_rebase_merge)" = true ] || die "仓库没开变基合并，fac land --batch 靠它把一批一件一个提交地合进主线。项目负责人去仓库 Settings 勾上 Allow rebase merging（fac init 会查）"
       else [ -x "$ROOT/.factory/land" ] || die "不是 GitHub：在 .factory/land 放一个可执行脚本（参数：工作树 分支 标题 正文文件），负责推送、建合并请求、合并；.factory/config 里写 FAC_CHECK=<全量检查命令>"
         [ -n "${FAC_CHECK:-}" ] || die "没有 CI 的仓库要在 .factory/config 写 FAC_CHECK=<全量检查命令>"; fi
-      if ! bci "$tip"; then
+      bci "$tip"; brc=$?
+      if [ "$brc" != 0 ]; then
+        [ "$brc" = 4 ] && die "整批 CI 没跑完（排队被取消），不是没过、不是哪一件引起的：这一批一件没合，稍后 fac land --batch 重来"
         echo "整批 CI 红，查是哪件" >&2
         culprit "$m"; cj="${KI[culp]}"; omit "${BJ[KJ[cj]]}" "整批 CI 红是它引起的，剔掉重跑一次"
         bbuild $(for ((p=1;p<=m;p++)); do [ "$p" = "$culp" ] || echo "${KI[p]}"; done)
         [ $m -ge 1 ] || die "剔完没剩的，一件没合"
-        tip="$cur"; btext; bci "$tip" || die "剔了 ${BJ[KJ[cj]]} 重跑还是红：这一批一件没合，停下报告。剩下 $m 件里还有问题，一件件单独 fac land 看是哪件"
+        tip="$cur"; btext; bci "$tip"; brc=$?
+        [ "$brc" = 0 ] || die "剔了 ${BJ[KJ[cj]]} 重跑$( [ "$brc" = 4 ] && echo 还是没跑完（排队被取消），不是没过 || echo 还是红 )：这一批一件没合，停下报告。剩下 $m 件里还有问题，一件件单独 fac land 看是哪件"
         echo "剔了 ${BJ[KJ[cj]]} 重跑，CI 过了"
       fi
       if [ "$(forge)" = github ]; then
@@ -1159,7 +1192,14 @@ land)
   if [ "$(forge)" = github ]; then
     sha="$(git -C "$wt" rev-parse HEAD)"
     # 这个提交已经全绿过，就不再跑第二遍
-    if [ "$(cd "$wt" && gh run list -b "$br" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 10 --json headSha,conclusion -q "[.[]|select(.headSha==\"$sha\" and .conclusion==\"success\")]|length" 2>/dev/null || echo 0)" = 0 ]; then "$0" ci "$wt" || die "CI 没过，不合并"; else echo "CI：$sha 已全绿，不重跑"; fi
+    if [ "$(cd "$wt" && gh run list -b "$br" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 10 --json headSha,conclusion -q "[.[]|select(.headSha==\"$sha\" and .conclusion==\"success\")]|length" 2>/dev/null || echo 0)" = 0 ]; then
+      if ci_pr "$wt" HEAD; then   # 工作流对 pull_request 有触发：合并请求那一趟就是这次的 CI。先推、开合并请求，只等它，不另触发
+        git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
+        url=$(cd "$wt" && gh pr list --head "$br" --json url -q '.[0].url'); [ -n "$url" ] || url=$(cd "$wt" && gh pr create --base "$BASE" --head "$br" --title "$title" --body-file "$bf" | tail -1)
+        [ -n "$url" ] || die "合并请求没建成，CI 触发不了"
+        cireport "$wt" "$(ciwait "$wt" "$br" "$sha")"; ci_why $?
+      else "$0" ci "$wt"; ci_why $?; fi
+    else echo "CI：$sha 已全绿，不重跑"; fi
     cd "$wt" || exit 2; url=$(gh pr list --head "$br" --json url -q '.[0].url'); [ -n "$url" ] || url=$(gh pr create --base "$BASE" --head "$br" --title "$title" --body-file "$bf" | tail -1)
     n=$(echo "$url" | grep -oE '[0-9]+$') || die "合并请求没建成"; gh pr merge "$n" --squash --match-head-commit "$sha" --subject "$title (#$n)" --body-file "$bf" 2>&1 | tail -2   # 只有 1 个提交时 GitHub 默认用提交题，统一成 land 的标题
     st="$(gh pr view "$n" --json state -q .state)"; echo "PR #$n $st"; [ "$st" = MERGED ] || exit 1
