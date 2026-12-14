@@ -1396,10 +1396,14 @@ stop_pump
 [ $((l1-l0)) -lt 30 ]; ok "泵·队列信号去抖不空转" $?
 rm -rf .factory/queue .factory/pump
 
-# 45. 新项目还没 fac init 时选人：fac next 自建 tally 目录，输出第一个词就是工人名
+# 45. 新项目还没 fac init 时选人：装在本机的两家工人也算候选；fac next 自建/缺 tally 都输出第一个词就是工人名
 rm -rf _tmp/factory
+save_engines="$FAC_ENGINES"; unset FAC_ENGINES
 pick="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
-[ "$pick" = zcode ] || [ "$pick" = devin ]; ok "泵·新项目首次选人不会选成说明文字" $?
+rm -f _tmp/factory/tally.jsonl
+pick2="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
+export FAC_ENGINES="$save_engines"
+{ [ "$pick" = zcode ] || [ "$pick" = devin ]; } && { [ "$pick2" = zcode ] || [ "$pick2" = devin ]; }; ok "泵·新项目首次选人不会选成说明文字" $?
 
 rm -f .factory/goal.md
 export FAC_ENGINES="enga engb"

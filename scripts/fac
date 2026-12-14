@@ -267,7 +267,11 @@ next)
   role="${1:?角色}"; not=""; [ "${2:-}" = "--not" ] && not="${3:-}"
   mkdir -p "$FD"; touch "$TALLY"
   # 这个角色派得最少的那家；一样多，看总数
-  pick="$(engines | grep -vxF "${not:-／}" | while read -r g; do printf '%s %s %s\n' "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\",\"role\":\"$role\"" "$TALLY")" "$(grep -cE "\"engine\":\"$g(-[a-z]+)?\"" "$TALLY")" "$g"; done | sort -n -k1,1 -k2,2 | head -1)"
+  pick="$(engines | grep -vxF "${not:-／}" | while read -r g; do
+    a="$(grep -cE "\"engine\":\"$g(-[a-z]+)?\",\"role\":\"$role\"" "$TALLY" 2>/dev/null || :)"; a="${a:-0}"
+    b="$(grep -cE "\"engine\":\"$g(-[a-z]+)?\"" "$TALLY" 2>/dev/null || :)"; b="${b:-0}"
+    printf '%s %s %s\n' "$a" "$b" "$g"
+  done | sort -n -k1,1 -k2,2 | head -1)"
   [ -n "$pick" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
   read -r a b g <<<"$pick"; echo "$g   （$role 派过 $a 次，总共 $b 次）" ;;
 fits|plan)
