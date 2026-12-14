@@ -975,7 +975,9 @@ def notice(text, fd=0):
 
 def ui_hint(result):
     """要界面验收的活哪处都放不下时多说一句：能做界面验收的有几处。一处都没有是机器的问题（装 Chrome），有但放不下看上面各处的出局原因。"""
-    n = sum(1 for ev in result.get("evaluations") or [] if UI_LABEL in (ev.get("labels") or []))
+    # 项目排除了、没授权的场所装了 Chrome 也用不上，不算（本机常装着 Chrome，算进去就成了“只有 1 处……放不下”，误导）
+    n = sum(1 for ev in result.get("evaluations") or [] if UI_LABEL in (ev.get("labels") or [])
+            and not any(r.startswith(("项目排除了", "没授权")) for r in ev.get("reasons") or []))
     if n:
         return "只有 {} 处能做界面验收，此刻也放不下（原因见上）".format(n) + UI_FIX
     return "只有 0 处能做界面验收：给一处装上能跑的 Chrome，或用带桌面的 macOS" + UI_FIX

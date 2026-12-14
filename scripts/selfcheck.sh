@@ -1274,6 +1274,12 @@ UPL; grep -q '^决定：排队' "$T/o" && grep -q '只有 0 处能做界面验�
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_QUEUE_MAX=0 FAC_HOST=fc bash "$F" run zcode ub "$SP" 60 验收 > "$T/o2" 2>&1; h=$?
 [ "$h" = 75 ] && [ "$(cat _tmp/factory/ub/out-zcode/rc 2>/dev/null)" = 75 ] && grep -q '没派出去：排队超过' "$T/o2" && grep -q '缺 界面验收' "$T/o2" && grep -q '只有 0 处能做界面验收' "$T/o2"; [ $? = 0 ] && [ ! -e _tmp/factory/ub/out-zcode/stdout.txt ]; h2=$?
 [ "$f$g$h2" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12b 排队 $f$g rc=$h--"; cat "$T/o" "$T/o2"; }
+# 项目排除了的场所装着 Chrome 也不算“能做界面验收”（负向核对：ui_hint 不跳过项目排除的场所，红）
+ux="$(python3 - "$H" <<'PY' 2>&1
+import sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import placing
+print(placing.ui_hint({"evaluations": [{"name": "本机", "labels": ["界面验收"], "reasons": ["项目排除了这个场所"]}, {"name": "fc", "labels": [], "reasons": ["缺 界面验收"]}]}))
+PY
+)"; has "$ux" '只有 0 处能做界面验收'; ok "界面验收计数不算项目排除了的场所（本机装着 Chrome 也不算） $ux" $?
 ok "要界面验收、能做的场所放不下或一处都没有：排队，提示“只有 N 处能做界面验收”和怎么写（任务书写“需要：无界面”，或项目 .factory/config 写 FAC_UI=no）；fac run 排队到点退出 75 也带着这句" $r
 # 开头写的 .factory/places（deny 本机）必须收走：后面泵那一节全在本机派活，漏下去就一处也放不下、整节红（负向核对：拿掉这一行，泵一节从“新入队”起红）
 rm -f .factory/places "$PB/hostenv/fc"; rmdir "$PB/hostenv" 2>/dev/null
