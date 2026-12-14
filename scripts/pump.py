@@ -21,7 +21,7 @@ import placing  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
-HEADER_KEYS = ("角色", "引擎", "资源", "需要", "依赖", "优先")
+HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
 
 
 def read_text(path):
@@ -503,16 +503,24 @@ def placement_check(root, job, eng, spec, extra_leases=None):
     except Exception as e:
         return False, "调度出错：{}".format(type(e).__name__), None
     sel = r.get("selected")
+    req = r.get("requirements") or {}
     if sel:
-        req = r.get("requirements") or {}
         return True, "", {"name": sel.get("name", ""), "type": sel.get("type", ""), "conn": sel.get("conn", ""),
-                          "group": sel.get("group", ""), "cpu": req.get("cpu"), "mem": req.get("mem")}
+                          "group": sel.get("group", ""), "cpu": req.get("cpu"), "mem": req.get("mem"),
+                          "need_warn": req.get("need_warn") or []}
+    if req.get("ui_missing"):
+        return False, req["ui_missing"] + "。" + placing.UI_ASK, None   # 验收任务书没二选一：不派，说清写哪一行
     parts = []
     for ev in r.get("evaluations") or []:
         why = "；".join(ev.get("reasons") or [])
         if why:
             parts.append("{}:{}".format(ev.get("name", "?"), why))
-    return False, "；".join(parts[:3]) or "各处都放不下", None
+    why = "；".join(parts[:3]) or "各处都放不下"
+    if req.get("need_warn"):
+        why += "；" + "；".join(req["need_warn"])   # 认不出的需要行：放不下时也说出来，免得以为它已生效
+    if req.get("ui"):
+        why += "；" + placing.ui_hint(r)   # 要在网页上点的验收哪处都放不下：说清能做界面验收的有几处
+    return False, why, None
 
 
 def child_or_process_alive(info, children):
@@ -754,6 +762,8 @@ def dispatch(root, st):
             continue
         spec["_placement"] = placement
         if launch(root, job, spec, st, dispatch.children):
+            for w in placement.get("need_warn") or []:
+                print("提醒：{}".format(w), flush=True)   # 需要行没认出来的：派工时说出来，不许静默
             dequeue(root, job)
             inflight.add(job)
             launched += 1

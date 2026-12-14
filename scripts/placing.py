@@ -285,24 +285,76 @@ def project_tools(root):
     return guesses
 
 
+UI_LABEL = "界面验收"   # 规则表里的标签：有能跑的 Chrome，或是带桌面的 macOS
+UI_OFF = "无界面"       # 任务书“需要：”行里写它：这件验收不在网页上点
+UI_WORDS = (UI_LABEL, UI_OFF)
+UI_ON_WHY = "任务书写了 " + UI_LABEL
+UI_CFG = "FAC_UI"         # 被验项目 .factory/config：FAC_UI=yes 要界面验收，FAC_UI=no 不要（纯命令行项目写一次就好）
+UI_ASK = "验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一；项目 .factory/config 写了 FAC_UI=yes 或 no 的可以不写（任务书写了以任务书为准）"
+UI_FIX = "；这件验收确实不用点网页：单件的在任务书写“需要：无界面”，纯命令行项目在 .factory/config 写 FAC_UI=no"
+# 需要行：行首的空白（含全角空格）去掉再认，只认行首，正文转述不算；词到句号为止
+NEED_RE = re.compile(r"^[\s\u200b\ufeff]*需要：([^。\n]*)")
+# 看着像需要行、写法却不认的（半角冒号、前面带列表符号或加粗或反引号、没冒号直接跟英文工具名）：不许静默，派工时提示
+NEED_LIKE_RE = re.compile(r"^[\s\u200b\ufeff]*(?:(?:[-*+•`|>]|\d{1,2}[.)])\s*)*需要(?:[*`]*\s*[:：]|[ \t]+[A-Za-z])")
+
+
+def need_lines(brief):
+    """任务书所有“需要：”行的词（多行合并，一行一个都不丢）和认不出的行。返回 (词或 None, 提示的列表)；
+    没有“需要：”行时词是 None（和有一行、没写词分开）。读不到任务书两样都是空。"""
+    try:
+        with open(brief, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return None, []
+    words, unknown = None, []
+    for n, line in enumerate(lines, 1):
+        m = NEED_RE.match(line)
+        if m:
+            words = (words or []) + [x for x in re.split(r"[,，、;；\s]+", m.group(1).strip()) if x]
+        elif NEED_LIKE_RE.match(line):
+            unknown.append("任务书第 {} 行这行没认出来（没生效）：{}。需要：写在行首（前面可以有空白），冒号用全角的“：”，词用空格分开".format(n, line.strip().rstrip("。")))
+    return words, unknown
+
+
+def need_line(brief):
+    """任务书所有“需要：”行合并起来的词。没有这一行返回 None。"""
+    return need_lines(brief)[0]
+
+
 def brief_needs(brief):
     cpu = mem = None
-    tools = []
     try:
         with open(brief, encoding="utf-8") as f:
             text = f.read()
     except OSError:
-        return cpu, mem, tools
+        return cpu, mem, []
     m = re.search(r"资源：([^。\n]*)", text)
     if m:
         c = re.search(r"cpu=([0-9.]+)", m.group(1))
         n = re.search(r"mem=([0-9.]+)", m.group(1))
         cpu = float(c.group(1)) if c else None
         mem = float(n.group(1)) if n else None
-    m = re.search(r"^需要：([^。\n]*)", text, re.M)
-    if m:
-        tools = [x for x in re.split(r"[,\s]+", m.group(1).strip()) if x]
-    return cpu, mem, tools
+    # 界面验收、无界面说的是要不要在网页上点（ui_need），不是构建工具
+    return cpu, mem, [x for x in need_line(brief) or [] if x not in UI_WORDS]
+
+
+def ui_need(root, brief, role):
+    """这件活要不要“界面验收”（要在网页上真点）。验收活（fac accept、复验的角色都是验收）二选一，别的活一律不要。
+    验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一；被验项目的 .factory/config 写了 FAC_UI=yes|no 的可以不写，任务书写了以任务书为准。
+    不设默认（方案审：默认全要界面过保守，纯命令行项目会被无故卡住）：两样都没有返回 (None, 原因)，fac accept 不派、fac plan 提示写哪一行。
+    不按依赖、index.html、功能地图的文字猜。“需要：”行里的构建工具照这一行硬过滤（brief_needs），和界面这一项互不影响。
+    返回 (要不要, 依据)；依据给 fac plan 说清为什么这么判。规则写在 scripts/places/README.md「这件活要什么」。"""
+    if role != "验收":
+        return False, ""
+    words = need_line(brief) or []
+    if UI_LABEL in words:
+        return True, UI_ON_WHY
+    if UI_OFF in words:
+        return False, "任务书写了 " + UI_OFF
+    cfg = read_project_config(root).get(UI_CFG, "").lower()
+    if cfg in ("yes", "no"):
+        return cfg == "yes", "项目 .factory/config 写了 " + UI_CFG + "=" + cfg
+    return None, "任务书没写 界面验收 还是 无界面，项目 .factory/config 也没写 " + UI_CFG
 
 
 LIGHT_ROLES = ("审查", "调研")   # 轻活完全不看构建工具：第 4 步自动装之前远程都没 node，硬筛就哪都去不了
@@ -321,7 +373,9 @@ def requirements(root, brief, role, kind="worker"):
         hard = project_tools(root)
     elif not hard and role not in LIGHT_ROLES:
         soft = project_tools(root)
-    return {"cpu": float(cpu), "mem": float(mem), "tools": hard, "soft_tools": soft, "kind": kind, "role": role}
+    ui, ui_why = ui_need(root, brief, role)
+    return {"cpu": float(cpu), "mem": float(mem), "tools": hard, "soft_tools": soft, "kind": kind, "role": role,
+            "ui": ui_why if ui else "", "ui_missing": ui_why if ui is None else "", "need_warn": need_lines(brief)[1]}
 
 
 def eval_direct_rules(facts, rules):
@@ -402,6 +456,9 @@ def eval_place(place, probe, req, ctx, leases):
         label = "构建:" + tool
         if label not in labels:
             hard.append("差 " + label + (("（" + label_miss.get(label) + "）") if label_miss.get(label) else ""))
+    # 验收活要在网页上真点的（requirements 的 ui 写着依据）：这处得有“界面验收”，没有就出局，不送去白跑
+    if req.get("ui") and UI_LABEL not in labels:
+        hard.append("缺 " + UI_LABEL + (("（" + label_miss[UI_LABEL] + "）") if label_miss.get(UI_LABEL) else ""))
     if req["kind"] != "build":
         if typ == "local" and req.get("engine") == ctx.get("engine") and ctx.get("engine_present"):
             has_worker = True
@@ -696,6 +753,8 @@ def base_context(root, engine, engine_present):
 def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_only=False, engine_present=True, fresh=False, extra_leases=None):
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
+    if req.get("ui_missing"):
+        return req, [], {}, []
     rows = places_mod.read_places()
     if not any(p["type"] == "local" for p in rows):
         rows.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": []})
@@ -717,6 +776,11 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
     return req, rows, probed, evs
 
 
+def no_place(root, req):
+    """验收任务书没二选一、项目也没声明：不探测、不选场所，把要写哪一行带回给 fac plan / fac run。"""
+    return {"requirements": req, "evaluations": [], "selected": None, "project": os.path.basename(os.path.abspath(root))}
+
+
 def place(root, job, engine, role, brief, register=False, kind="worker", only="", local_only=False,
           engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note=""):
     """选场所。register=True 时过滤、排序、登记在同一把锁里完成；fac plan 调同一个函数只是不登记。
@@ -724,6 +788,8 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     queue = {}
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
+    if req.get("ui_missing"):
+        return no_place(root, req)
     rows = places_mod.read_places()
     if not any(p["type"] == "local" for p in rows):
         rows.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": []})
@@ -907,10 +973,25 @@ def notice(text, fd=0):
             f.write(text + "\n")
 
 
+def ui_hint(result):
+    """要界面验收的活哪处都放不下时多说一句：能做界面验收的有几处。一处都没有是机器的问题（装 Chrome），有但放不下看上面各处的出局原因。"""
+    # 项目排除了、没授权的场所装了 Chrome 也用不上，不算（本机常装着 Chrome，算进去就成了“只有 1 处……放不下”，误导）
+    n = sum(1 for ev in result.get("evaluations") or [] if UI_LABEL in (ev.get("labels") or [])
+            and not any(r.startswith(("项目排除了", "没授权")) for r in ev.get("reasons") or []))
+    if n:
+        return "只有 {} 处能做界面验收，此刻也放不下（原因见上）".format(n) + UI_FIX
+    return "只有 0 处能做界面验收：给一处装上能跑的 Chrome，或用带桌面的 macOS" + UI_FIX
+
+
 def human_plan(result):
     req = result["requirements"]
-    lines = ["这件活：{}（{}，{}）要 cpu {} 核、内存 {}G".format(
-        req.get("job", ""), req.get("engine", ""), req.get("role", ""), req["cpu"], req["mem"])]
+    lines = ["这件活：{}（{}，{}）要 cpu {} 核、内存 {}G{}".format(
+        req.get("job", ""), req.get("engine", ""), req.get("role", ""), req["cpu"], req["mem"],
+        "、界面验收（" + req["ui"] + "）" if req.get("ui") else "")]
+    lines += req.get("need_warn") or []
+    if req.get("ui_missing"):
+        # 验收任务书没二选一、项目也没声明：不派，说清写哪一行
+        return "\n".join(lines + [req["ui_missing"] + "。" + UI_ASK, "决定：不派（先在任务书写上这一行）"])
     for ev in result["evaluations"]:
         label = place_label(ev["type"], ev["name"])
         if ev.get("ok"):
@@ -924,6 +1005,8 @@ def human_plan(result):
         lines.append(say_line(sel, with_out=False))   # 各处为什么出局上面逐处写全了，这里只说规则、授权和改法
     else:
         lines.append("决定：排队（各处都放不下，30 秒后重估）")
+        if req.get("ui"):
+            lines.append(ui_hint(result))
     return "\n".join(lines)
 
 
@@ -947,6 +1030,11 @@ def wait_place(args):
             last = place(args.root, args.job, args.engine, args.role, args.brief, register=True, kind=args.kind,
                          only=args.only, local_only=args.local_only, engine_present=not args.no_engine,
                          fresh=True, ticket=ticket, owner_pid=args.owner_pid, note=args.note)
+            if last["requirements"].get("ui_missing"):
+                # 验收任务书没二选一、项目也没声明：不排队、不派，说清写哪一行就退
+                print(human_plan(last), file=sys.stderr)
+                print("没派出去：" + UI_ASK, file=sys.stderr)
+                return 2
             if not last.get("evaluations"):
                 print("没派出去：没有这个场所，或收窄后一处也不剩", file=sys.stderr)
                 return 2
@@ -1031,9 +1119,18 @@ def main(argv):
     p = sub.add_parser("release")
     p.add_argument("--path", required=True)
     p.add_argument("--pid")
+    p = sub.add_parser("ui")   # fac accept 建验收工作树之前先问：这件验收要不要界面定了没有
+    p.add_argument("--root", required=True)
+    p.add_argument("--brief", required=True)
     args = ap.parse_args(argv)
     if args.cmd == "release":
         return 0 if release_lease(args.path, args.pid) else 1
+    if args.cmd == "ui":
+        need, why = ui_need(args.root, args.brief, "验收")
+        if need is None:
+            print(why + "。" + UI_ASK, file=sys.stderr)
+            return 2
+        return 0
     if args.cmd == "cooldown":
         mark_cooldown(args.place, args.project, args.seconds, args.reason)
         return 0

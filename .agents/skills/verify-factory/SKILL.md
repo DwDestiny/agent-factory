@@ -114,6 +114,7 @@ mkdir -p "$VF_PROJECT/_tmp/factory/acc1"
 cat > "$VF_PROJECT/_tmp/factory/acc1/brief.md" <<'EOF'
 # 验收 acc1
 资源：cpu=0.1 mem=0.1。
+需要：无界面
 验证标记：VERIFY_FACTORY_BRIEF
 VERIFY_FACTORY_ACCEPT
 EOF
