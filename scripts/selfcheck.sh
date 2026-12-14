@@ -255,7 +255,8 @@ rcp VERIFIED "$T/body"; [ $? -ne 0 ]; ok "主幕僚不能自己记一张" $?
 acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" $?
 acc INCONCLUSIVE enga; rcp a1; has "$(cat "$T/o")" INCONCLUSIVE; ok "INCONCLUSIVE 不算过" $?
 FAKE_SAY='第 3 条没过。verdict：NOT_VERIFIED' bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; a="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" 'No such file'; b=$?
-[ "$a" = NOT_VERIFIED ] && [ $b != 0 ]; ok "证据没带回来（工人在远处），结论从报告正文的 verdict 取，不报找不到文件" $?
+[ "$a" = NOT_VERIFIED ] && [ $b != 0 ]; rcv=$?; [ $rcv = 0 ] || { echo "--verdict 回退 out--"; tail -5 "$T/o"; cat _tmp/factory/a1/accept.tsv; cat _tmp/factory/a1/out-enga/stdout.txt; }
+ok "证据没带回来（工人在远处），结论从报告正文的 verdict 取，不报找不到文件" $rcv
 FAKE_RC=3 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没跑完; ok "验收人跑挂了不算过" $?
 FAKE_NOEV=1 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没留下证据; ok "没证据不算过" $?
 FAKE_REAL=真机试登录 acc VERIFIED enga; [ -s _tmp/factory/holds/factory-x ]; ok "替身验不出的自动挂成条件" $?
