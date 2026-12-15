@@ -775,7 +775,8 @@ run)
     cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; echo "$prc" > "$out/rc"
     tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 ${prc}），工人没启动" >&2
     # 排队到点没派出去：fac 自己认的环境失败，写明原因（fac accept 只认这个文件，不按退出码猜）
-    [ "$prc" = 75 ] && tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去：排队超过' && printf '排队超时没派出去：%s\n' "$(tail -1 "$out/placement.err")" > "$out/envfail"
+    pd="$(tail -1 "$out/placement.err" 2>/dev/null)"
+    [ "$prc" = 75 ] && [ "${pd#没派出去：}" != "$pd" ] && printf '排队超时没派出去：%s\n' "${pd#没派出去：}" > "$out/envfail"
     exit "$prc"
   fi
   [ -z "$stop_signal" ] || exit "$(signal_rc "$stop_signal")"
