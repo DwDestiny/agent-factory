@@ -147,6 +147,9 @@ place_note() {
 # 改动指纹：变基不变，改动内容变了才变。验收回执绑它，不绑提交号。默认算 <工作树> 上的分支；给了范围就算这段
 # verbatim + full-index：只改缩进、只换图片也算改了
 patchid() { git -C "$1" diff --binary --full-index "${2:-origin/$BASE...HEAD}" | git patch-id --verbatim | cut -d' ' -f1; }
+# 验过的那个提交 <工作树> <提交>，搬到这条分支现在的底子上，得到的内容和分支头一字不差：改动没变过。叠在别的没合的分支上验的，
+# 下面那条合了以后指纹会变（当时把下面那条的改动也算进去了），靠这个认
+same_moved() { local b t; b="$(git -C "$1" merge-base "origin/$BASE" HEAD 2>/dev/null)" && t="$(git -C "$1" merge-tree --write-tree "$b" "$2" 2>/dev/null)" && [ "$t" = "$(git -C "$1" rev-parse 'HEAD^{tree}')" ]; }
 REF="$SKD/references"
 # 这个提交的内容是不是已经全在主线上（压成一个提交合的也认得出）
 inbase() { local t; t="$(git -C "$ROOT" merge-tree --write-tree "origin/$BASE" "$1" 2>/dev/null)" || return 1; [ "$t" = "$(git -C "$ROOT" rev-parse "origin/$BASE^{tree}")" ]; }
@@ -340,8 +343,122 @@ stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || retu
 # 轮次令牌：每派一次发一个新的，r<这件活这个角色第几次派>-<随机串>。验收、审查的结果只认同一个令牌的（round_result、fac accept）
 round_tok() { local n r; n="$(grep -c "\"job\":\"$1\",\"engine\":\"[^\"]*\",\"role\":\"$2\"" "$TALLY" 2>/dev/null)"; r="$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
   printf 'r%s-%s' "$(( ${n:-0} + 1 ))" "${r:-$$}"; }
-# 挂合并前条件：读标准输入，一行一件，已有的一件不重复挂。hold_lines <分支键>
-hold_lines() { local hf="$FD/holds/$1" l; mkdir -p "$FD/holds"; while IFS= read -r l || [ -n "$l" ]; do [ -n "$l" ] && ! grep -qxF "$l" "$hf" 2>/dev/null && { echo "$l" >> "$hf"; echo "已挂合并前条件：$l"; }; done; return 0; }
+# 条件按分支名记：holds/<分支名，/ 换 -> 合并前；加 .release 是发版前。老记录（没有 .release）就是合并前
+hold_trim() { printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+hold_clean() { hold_trim "$(printf '%s' "$1" | tr '\t' ' ')"; }
+hold_add() {   # hold_add <分支键> <merge|release> <原话>：挂一条，已有的一条不重复挂
+  local k="$1" t="${2:-merge}" s hf; s="$(hold_clean "$3")"; [ -n "$s" ] || die "条件不能空的"
+  mkdir -p "$FD/holds"; if [ "$t" = release ]; then hf="$FD/holds/$k.release"; else hf="$FD/holds/$k"; fi
+  (
+    exec 9>"$FD/holds/.lock"; hold_lock || { echo "条件记录被占着，等不到锁：$FD/holds/.lock" >&2; exit 1; }
+    grep -qxF "$s" "$hf" 2>/dev/null && exit 0
+    printf '%s\n' "$s" >> "$hf" || exit 1
+    if [ "$t" = release ]; then echo "已挂发版前条件：$s"; else echo "已挂合并前条件：$s"; fi
+  ) || die "条件没写进去：$hf"
+}
+# 读标准输入，一行一件：hold_lines <分支键> [merge|release]
+hold_lines() { local k="$1" t="${2:-merge}" l; while IFS= read -r l || [ -n "$l" ]; do l="$(hold_trim "$l")"; [ -n "$l" ] && hold_add "$k" "$t" "$l"; done; return 0; }
+# 认目标：收工作树路径或分支名；分支删了也能认，只要还有条件记录或发版条件清单里有它。设 HT_ARG/HT_BR/HT_KEY/HT_VER
+hold_target() {
+  HT_ARG="$1"; HT_BR=""; HT_KEY=""; HT_VER=""; local a="$1" w b k f
+  w="$(wtpath "$a")"
+  if [ -e "$w/.git" ] || [ -f "$w/.git" ]; then b="$(git -C "$w" symbolic-ref -q --short HEAD 2>/dev/null)" || b=""
+    if [ -n "$b" ]; then HT_BR="$b"; HT_KEY="${b//\//-}"; return 0; fi; fi
+  if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$a"; then HT_BR="$a"; HT_KEY="${a//\//-}"; return 0; fi
+  k="${a//\//-}"
+  if [ -f "$FD/holds/$k" ] || [ -f "$FD/holds/$k.release" ]; then HT_BR="$a"; HT_KEY="$k"; return 0; fi
+  case "$a" in wt-*) b="factory/${a#wt-}";; */wt-*) b="factory/${a##*/wt-}";; *) b="";; esac
+  if [ -n "$b" ]; then k="${b//\//-}"
+    if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$b" || [ -f "$FD/holds/$k" ] || [ -f "$FD/holds/$k.release" ]; then HT_BR="$b"; HT_KEY="$k"; return 0; fi; fi
+  if [ -f "$FD/release-$a.tsv" ]; then HT_VER="$a"; return 0; fi
+  for f in "$FD"/release-*.tsv; do [ -f "$f" ] || continue
+    if awk -F'\t' -v b="$a" -v k="$k" '{y=$2; gsub(/\//,"-",y); if (y==k || $2==b) f=1} END{exit !f}' "$f"; then HT_BR="$a"; HT_KEY="$k"; return 0; fi; done
+  return 1
+}
+release_ver() { local v; v="$(cur_ver 2>/dev/null)"; echo "${v:-当前}"; }
+# 合并时把这条分支挂着的发版前条件转进这一版的发版条件清单（_tmp/factory/release-<版本>.tsv）
+# 全部写进（同目录临时文件、落盘、换名）才删条件文件；写不进返回非 0、条件文件原样。重跑按分支和原话跳过已有的行，不重复
+release_move() { local key="$1" br="$2" pr="${3:--}" rf="$FD/holds/$1.release" v lf
+  [ -s "$rf" ] || return 0; v="$(release_ver)"; lf="$FD/release-$v.tsv"; mkdir -p "$FD/holds"
+  (
+    exec 9>"$FD/holds/.lock"; hold_lock || { echo "条件记录被占着，等不到锁：$FD/holds/.lock" >&2; exit 1; }
+    python3 - "$rf" "$lf" "$br" "$pr" "$v" <<'PYMOVE'
+import os, sys, stat, tempfile, datetime
+rf, lf, br, pr, v = sys.argv[1:6]
+def trim(s): return s.strip()
+def fail(msg):
+    sys.stderr.write('发版前条件清单写不进：%s\n' % msg); sys.exit(1)
+try:
+    raw = open(rf, encoding='utf-8').read().splitlines()
+except OSError as e:
+    fail('%s（%s）' % (rf, e.strerror or e))
+lines = [trim(x.replace('\t', ' ')) for x in raw]
+lines = [x for x in lines if x]
+if not lines: sys.exit(0)
+existing = []; mode = 0o644
+if os.path.exists(lf):
+    if os.path.isdir(lf): fail('%s 是个目录' % lf)
+    try:
+        st = os.stat(lf); mode = stat.S_IMODE(st.st_mode)
+        if (st.st_mode & 0o222) == 0 or not os.access(lf, os.W_OK): fail('%s 没有写权限' % lf)
+        existing = open(lf, encoding='utf-8').read().splitlines()
+    except OSError as e:
+        fail('%s（%s）' % (lf, e.strerror or e))
+have = set()
+for line in existing:
+    if not line.strip(): continue
+    cols = line.split('\t')
+    if len(cols) >= 4 and not (len(cols) > 4 and (cols[4] == '已兑现' or cols[4].startswith('已转'))): have.add((cols[1], trim(cols[3])))   # 只和还欠着的去重：兑现过的同一句再挂一次是新欠的
+now = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
+rows = []; said = []
+for o in lines:
+    if (br, o) in have: said.append('已经在发版前清单里（%s）：%s' % (v, o)); continue
+    have.add((br, o)); said.append('转进发版前条件（%s）：%s（%s，PR %s）' % (v, o, br, pr))
+    rows.append('\t'.join([now, br, pr, o, '欠着']))
+all_lines = existing + rows
+d = os.path.dirname(lf) or '.'
+tmp = None
+try:
+    fd, tmp = tempfile.mkstemp(prefix='.release-', suffix='.tmp', dir=d)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(all_lines) + '\n')
+        f.flush(); os.fsync(f.fileno())
+    try: os.chmod(tmp, mode)
+    except OSError: pass
+    os.replace(tmp, lf); tmp = None
+    try:
+        dfd = os.open(d, os.O_RDONLY)
+        try: os.fsync(dfd)
+        finally: os.close(dfd)
+    except OSError: pass
+except OSError as e:
+    if tmp:
+        try: os.unlink(tmp)
+        except OSError: pass
+    fail('%s（%s）' % (lf, e.strerror or e))
+print('\n'.join(said))
+PYMOVE
+    exit $?
+  ) || return 1
+  rm -f "$rf" || { echo "发版前条件清单已写好，但删不掉条件文件：${rf}（再跑一遍补转会跳过已转的行）" >&2; return 1; }
+  return 0; }
+# 发版放行时要拦的：所有发版条件清单里还欠着的（换版后旧清单里的照样算）
+release_pending() { local f v
+  for f in "$FD"/release-*.tsv; do [ -f "$f" ] || continue
+    v="${f##*/release-}"; v="${v%.tsv}"
+    LC_ALL=C awk -F'\t' -v v="$v" '$4!="" && $5!="已兑现" && $5 !~ /^已转/ {printf "  [%s] %s（分支 %s，PR %s）；兑现：fac hold %s --done \"%s → 做了什么 → 做到\"\n", v, $4, $2, $3, $2, $4}' "$f"
+  done; }
+hold_list() { local key="$HT_KEY" br="$HT_BR" ver="$HT_VER" f v line any=0
+  if [ -n "$ver" ]; then
+    while IFS= read -r line; do [ -n "$line" ] && { echo "发版前条件（${ver}）：$line"; any=1; }; done < <(LC_ALL=C awk -F'\t' '$4!="" && $5!="已兑现" && $5 !~ /^已转/ {print $2 "（PR " $3 "）：" $4}' "$FD/release-$ver.tsv" 2>/dev/null)
+  else
+    if [ -s "$FD/holds/$key" ]; then while IFS= read -r line || [ -n "$line" ]; do [ -n "$line" ] || continue; echo "合并前条件：$line"; any=1; done < "$FD/holds/$key"; fi
+    if [ -s "$FD/holds/$key.release" ]; then while IFS= read -r line || [ -n "$line" ]; do [ -n "$line" ] || continue; echo "发版前条件：$line"; any=1; done < "$FD/holds/$key.release"; fi
+    for f in "$FD"/release-*.tsv; do [ -f "$f" ] || continue; v="${f##*/release-}"; v="${v%.tsv}"
+      while IFS= read -r line; do [ -n "$line" ] && { echo "发版前条件（${v}）：$line"; any=1; }; done < <(LC_ALL=C awk -F'\t' -v k="$key" -v b="$br" '$4!="" && $5!="已兑现" && $5 !~ /^已转/ {y=$2; gsub(/\//,"-",y); if (y==k || $2==b) print $2 "（PR " $3 "）：" $4}' "$f")
+    done
+  fi
+  [ $any = 1 ] || echo "没有挂着的条件：${br:-$ver}"; }
 forge() { [ -n "${FAC_FORGE:-}" ] && { echo "$FAC_FORGE"; return; }; case "$(git -C "$ROOT" remote get-url origin 2>/dev/null)" in *github.com*) echo github;; *) echo custom;; esac; }
 # 一趟运行是不是“没跑完”：结论不是成功，可不成功的作业都是一步没跑就被取消的（排队超时），没有哪个作业跑起来真失败的。ciran_state <目录> <运行号>
 # 是就输出 notrun 和这些作业名，不是就输出它的结论，查不到输出 unknown
@@ -407,7 +524,7 @@ land_env() { local key="$1" last now merged mc; factory_gate "$key"; last="$(cat
 land_sign() { local bn; bn="$(badname "$1" "${3:-}")"; [ -z "$bn" ] || block 署名 "$2" "提交署名不对：${bn}。先在项目里 git config user.name、user.email，再 git -C $1 rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"; }
 # land_item <工作树> <键> [batch]：单件在这里变基工作树；批次不动工人的工作树，只查和主线冲不冲突，提交稍后在批次分支上现做
 land_item() { local wt="$1" key="$2" br bn st_ tip; br="$(git -C "$wt" symbolic-ref -q --short HEAD)"
-  [ -s "$FD/holds/$key" ] && block 条件 "$key" "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $wt --done <证据>"
+  [ -s "$FD/holds/$key" ] && block 条件 "$key" "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $br --done '<原话> → <做了什么> → 做到'" 
   if [ "${3:-}" = batch ]; then git -C "$wt" merge-tree --write-tree "origin/$BASE" HEAD >/dev/null 2>&1 || die "变基有冲突，派一件变基任务"
   else git -C "$wt" fetch -q origin || die "拉不到远端"
     git -C "$wt" rebase -q "origin/$BASE" || { git -C "$wt" rebase --abort; die "变基有冲突，派一件变基任务"; }; fi
@@ -443,7 +560,7 @@ land_content() { local key="$1" id="$2"
     else block 验收 "$key" "${3:-没有验收回执（改动变过就要重验）}。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
   fi; return 0; }
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
-landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2!="条件已兑现"{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
+landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2 !~ /^条件/{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
 land_clean() { git worktree remove "$1" 2>/dev/null && git branch -qD "$2"; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
 # 跨平台小工具（同时兼容 Linux 与 macOS，包括系统自带 bash 3.2）
 if stat -c %Y / >/dev/null 2>&1; then _GNU_STAT=1; else _GNU_STAT=0; fi
@@ -481,6 +598,8 @@ try_flock9() {
   else python3 -c 'import fcntl,sys
 try: fcntl.flock(9, fcntl.LOCK_EX|fcntl.LOCK_NB)
 except BlockingIOError: sys.exit(1)'; fi; }
+# 条件记录写操作排队：复用 try_flock9 的两种加锁办法，等到拿到为止（最多约 20 秒）
+hold_lock() { local i=0; while ! try_flock9; do i=$((i+1)); [ $i -lt 200 ] || return 1; sleep 0.1 2>/dev/null || sleep 1; done; }
 hash12() { if command -v sha1sum >/dev/null 2>&1; then sha1sum; else shasum; fi | cut -c1-12; }
 # 有的工人干完才一次写出报告，光看文件像卡死。ext/pulse-<引擎> <进程号> 可选：输出“<干到第几步> <最后一步的时间戳>”，只读它自己的日志
 steps() { local x="$CFG/ext/pulse-${2##*/out-}"; [ -x "$x" ] && timeout 20 "$x" "$1" 2>/dev/null; }
@@ -590,7 +709,7 @@ for l in sys.stdin:
     held_say "$f" "$pl" "$cn" "$drv" "$cx" "$hj" "$he" "$role" "$hwt" "$htmo"
   done
 }
-case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt|hold) need=2;; wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
+case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt) need=2;; hold|wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
 # 活名会拼进路径（任务书、输出目录、要删的旧目录），带 / 或 .. 的会跑到别处去
 okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; esac; }
 case "$cmd" in run|go|fits) okjob "${2:-}";; accept|ready|plan) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
@@ -1086,11 +1205,143 @@ ci)
   git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
   cireport "$wt" "$(cirow "$wt" "$br" "$sha")"; exit $? ;;   # 没跑完退 4（排队被取消，不是没过），红退 1
 hold)
-  # 合并前要兑现的条件（答应过的实机测试、等人确认）。没兑现，fac land 不合。
-  wt="$(wtpath "${1:?工作树}")"; [ -e "$wt/.git" ] || die "没有这个工作树：$wt"; hf="$FD/holds/$(brkey "$wt")"; mkdir -p "$FD/holds"
-  case "${2:?条件，或 --done 证据}" in
-    --done) [ -n "${3:-}" ] || die "写清怎么兑现的"; [ -f "$hf" ] || die "没有挂着的条件"; skiplog 条件已兑现 "$(basename "$hf")" "$3：$(tr '\n' ' ' < "$hf")"; rm -f "$hf"; echo "已解除" ;;
-    *) echo "$2" >> "$hf"; echo "已挂：$2" ;;
+  # 条件按分支记：缺省合并前（没兑现 fac land 不合），--release 发版前（合并不拦，合时转进这一版清单，fac ready 拦）。
+  # 第一个参数收工作树路径或分支名；工作树或分支没了，只要还有记录就能看、能退。--move-release 把没转成的发版前条件补转进清单。
+  hold_target "${1:?工作树或分支}" || die "没有这个工作树或分支，也没有挂着的条件：$1"
+  case "${2:-}" in
+    --release) [ -n "$HT_KEY" ] || die "发版条件按分支挂，不用版本名：$1"; [ -n "${3:-}" ] || die "条件不能空的"; hold_add "$HT_KEY" release "$3" ;;
+    --move-release)
+      [ -n "$HT_KEY" ] || die "发版条件按分支转，不用版本名：$1"
+      release_move "$HT_KEY" "$HT_BR" "${3:--}" || die "发版前条件没转成，条件文件还在：$FD/holds/$HT_KEY.release。修好清单位置后重跑：fac hold $HT_BR --move-release ${3:--}" ;;
+    --done) [ -n "${3:-}" ] || die "写清每条怎么兑现的：原话 → 做了什么 → 做到没有"
+      ev="$3"; shift 3 || true; for a in "$@"; do ev="$ev"$'\n'"$a"; done
+      python3 - "$FD" "$HT_KEY" "$HT_BR" "$HT_VER" "$HT_ARG" "$ev" <<'PYHOLD'
+import os, re, sys, glob, time, fcntl, datetime
+fd, key, branch, ver, arg, ev = sys.argv[1:7]
+def trim(s): return s.strip()
+def clean(s): return trim(s.replace('\t', ' '))
+lines_ev = [x.strip() for x in ev.replace('\r\n','\n').replace('\r','\n').split('\n')]
+lines_ev = [x for x in lines_ev if x]
+errors = []
+if not lines_ev: errors.append('没写怎么兑现的（只写空格不算写了）')
+holds_dir = os.path.join(fd, 'holds')
+os.makedirs(holds_dir, exist_ok=True)
+lockf = open(os.path.join(holds_dir, '.lock'), 'a+')
+for i in range(200):   # 和挂条件那边一样，最多等约 20 秒
+    try: fcntl.flock(lockf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); break
+    except OSError: time.sleep(0.1)
+else:
+    sys.stderr.write('条件记录被占着，等了 20 秒没等到：有另一个 fac hold 或 fac land 卡在改条件，等它完了再跑（记录没动）\n'); sys.exit(1)
+def read_lines(p):
+    if not p or not os.path.exists(p): return []
+    return open(p, encoding='utf-8').read().splitlines()
+merge_file = os.path.join(fd, 'holds', key) if key else None
+rel_file = os.path.join(fd, 'holds', key + '.release') if key else None
+merge_lines = [clean(x) for x in read_lines(merge_file) if clean(x)]   # 老版本挂的可能带制表符，按空格比
+rel_lines = [clean(x) for x in read_lines(rel_file) if clean(x)]
+ledger_files = []
+target_ver = ver if ver else None
+if target_ver:
+    p = os.path.join(fd, 'release-%s.tsv' % target_ver)
+    if os.path.exists(p): ledger_files = [p]
+else:
+    ledger_files = sorted(glob.glob(os.path.join(fd, 'release-*.tsv')))
+ledger_rows = []; orig_set = []
+def add_orig(o):
+    if o not in orig_set: orig_set.append(o)
+for o in merge_lines: add_orig(o)
+for o in rel_lines: add_orig(o)
+for p in ledger_files:
+    lines = open(p, encoding='utf-8').read().splitlines()
+    for i, line in enumerate(lines):
+        if not line.strip(): continue
+        cols = line.split('\t')
+        while len(cols) < 5: cols.append('')
+        st = cols[4]
+        if st == '已兑现' or st.startswith('已转'): continue
+        o = trim(cols[3])
+        if not o: continue
+        if not target_ver:
+            rb = cols[1]; rbkey = rb.replace('/', '-')
+            if not (rb == branch or rb == key or rbkey == key or rb == arg or rbkey == arg.replace('/', '-')): continue
+        ledger_rows.append((p, i, cols)); add_orig(o)
+if not orig_set:
+    sys.stderr.write('没有挂着的条件：%s\n' % (arg or branch or key)); sys.exit(2)
+actions = {}; seen = set(); line_by_orig = {}
+def has_issue(s): return re.search(r'(?:issue\s*#?\s*|#)\s*\d+', s, re.I) is not None
+for line in lines_ev:
+    if '→' in line: sep = '→'; parts = line.split('→')
+    elif '->' in line: sep = '->'; parts = line.split('->')
+    else:
+        errors.append('格式不对（每条要写成：原话 → 做了什么 → 做到没有）：' + line); continue
+    if len(parts) < 3:
+        errors.append('格式不对（每条要写成：原话 → 做了什么 → 做到没有）：' + line); continue
+    orig = clean(sep.join(parts[:-2])); did = trim(parts[-2]); status = trim(parts[-1])
+    if not orig: errors.append('原话是空的：' + line); continue
+    if orig not in orig_set: errors.append('原话对不上：' + orig); continue
+    seen.add(orig); line_by_orig.setdefault(orig, line)
+    if not did: errors.append('“做了什么”没写（只写空格不算写了）：' + orig); continue
+    if not status: errors.append('没写“做到”或“没做到”：' + orig); continue
+    if status == '做到':
+        actions[orig] = 'done'
+    elif status.startswith('没做到'):
+        rest = status[len('没做到'):].strip()
+        rel = '发版前' in rest; iss = has_issue(rest)
+        if not rest or (not rel and not iss):
+            errors.append('“没做到”要写去向（转去发版前，或开 issue 号）：' + orig); continue
+        actions[orig] = 'defer' if rel else 'issue'
+    else:
+        errors.append('没写“做到”或“没做到”：状态只认“做到”和“没做到+去向”（例如：做到 / 没做到 转去发版前 / 没做到 issue #12）：' + status)
+for o in orig_set:
+    if o not in seen: errors.append('漏了：' + o)
+if errors:
+    for e in errors: sys.stderr.write(e + '\n')
+    sys.exit(2)
+def write_lines(p, lines):
+    if p is None: return
+    if not lines:
+        if os.path.exists(p): os.remove(p)
+        return
+    tmp = p + '.tmp.%d' % os.getpid()
+    with open(tmp, 'w', encoding='utf-8') as f: f.write('\n'.join(lines) + '\n')
+    os.replace(tmp, p)
+new_merge = [o for o in merge_lines if actions.get(o) not in ('done', 'issue', 'defer')]
+new_rel = [o for o in rel_lines if actions.get(o) not in ('done', 'issue')]
+for o in merge_lines:
+    if actions.get(o) == 'defer' and o not in new_rel: new_rel.append(o)
+write_lines(merge_file, new_merge); write_lines(rel_file, new_rel)
+if ledger_rows:
+    byfile = {}
+    for p, i, cols in ledger_rows: byfile.setdefault(p, []).append((i, cols))
+    for p, rows in byfile.items():
+        all_lines = open(p, encoding='utf-8').read().splitlines()
+        for i, cols in rows:
+            o = trim(cols[3]); a = actions.get(o)
+            if a == 'done': cols[4] = '已兑现'
+            elif a == 'issue': cols[4] = '已转 issue'
+            all_lines[i] = '\t'.join(cols)
+        write_lines(p, all_lines)
+deferred = []; issued = []
+for o in orig_set:
+    a = actions.get(o)
+    if a == 'defer': deferred.append(o); print('转去发版前：' + o)
+    elif a == 'issue': issued.append(o); print('转 issue：' + o)
+if deferred:
+    if len(deferred) < len(orig_set): print('已解除其余条件；转去发版前仍欠着 %d 条' % len(deferred))
+    else: print('转去发版前，仍欠着 %d 条' % len(deferred))
+else:
+    print('已解除')
+ts = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
+target = branch or ver or arg
+with open(os.path.join(fd, 'bypass.tsv'), 'a', encoding='utf-8') as bf:
+    for o in orig_set:
+        a = actions.get(o)
+        gate = '条件已兑现' if a == 'done' else ('条件转去发版前' if a == 'defer' else ('条件转 issue' if a == 'issue' else '条件已兑现'))
+        bf.write('%s\t%s\t%s\t%s\n' % (ts, gate, target, line_by_orig.get(o, o).replace('\n', ' ')))
+PYHOLD
+      [ $? = 0 ] || exit 2 ;;
+    '') hold_list ;;
+    *) [ -n "$HT_KEY" ] || die "条件按分支挂，不用版本名：$1"; hold_add "$HT_KEY" merge "$2" ;;
   esac ;;
 goal) goal_check && echo "目标写清楚了" ;;
 issue)
@@ -1139,6 +1390,7 @@ ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
+  rp="$(release_pending)"; [ -z "$rp" ] || block 发版条件 "$sha" "这一版的发版前条件还没兑现（references/release.md）："$'\n'"$rp"
   # 有版本规划、或做过发版前体验的，都要过这关：恰好一版“在做”（没有规划就取最近一份清单），清单过了 fac trial
   scope_require; tv="$(cur_ver)"; if { [ -f "$(scope_file)" ] || [ -n "$tv" ]; } && { [ -z "$tv" ] && r="$(one_doing)" || ! r="$(trial_check "$tv")"; }; then
     if [ -n "${FAC_NO_TRIAL:-}" ]; then skiplog 没做发版前体验 "$tv" "$FAC_NO_TRIAL"; else block 体验 "$sha" "发版前体验 $tv 还没过（references/trial.md）："$'\n'"$r"$'\n'"这一版确实不用：FAC_NO_TRIAL=理由"; fi; fi
@@ -1229,8 +1481,18 @@ print((s.get("name") or "")+" "+(s.get("type") or ""))' "$FD/$job/out-$eng/place
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
   # 答应过的就是关卡：must-real.txt 不论结论是什么、验收人跑没跑完，都挂成合并前条件（顶层和子目录里的都收）；没走到的功能地图行一样挂，结论照收。
   # 只收这一轮证据目录里的，上一轮留在别处的不算
-  find "$ev" -name must-real.txt -type f -size +0 -exec cat {} + 2>/dev/null | hold_lines "$(brkey "$src")"
-  vskip "$ev/verdict" | sed 's/^/没走到的功能地图行：/' | hold_lines "$(brkey "$src")"
+  mk="$(brkey "$src")"
+  while IFS= read -r l || [ -n "$l" ]; do
+    l="$(printf '%s' "$l" | sed 's/\r$//; s/^[[:space:]]*//; s/[[:space:]]*$//')"; [ -n "$l" ] || continue
+    case "$l" in '- '*) l="$(printf '%s' "${l#- }" | sed 's/^[[:space:]]*//')";; esac
+    ty=merge
+    case "$l" in
+      发版前：*) ty=release; l="${l#发版前：}";; 发版前:*) ty=release; l="${l#发版前:}";; 【发版前】*) ty=release; l="${l#【发版前】}";;
+      合并前：*) l="${l#合并前：}";; 合并前:*) l="${l#合并前:}";; 【合并前】*) l="${l#【合并前】}";;
+    esac
+    l="$(hold_trim "$l")"; [ -n "$l" ] && hold_add "$mk" "$ty" "$l"
+  done < <(find "$ev" -name must-real.txt -type f -size +0 -exec cat {} + 2>/dev/null)
+  vskip "$ev/verdict" | sed 's/^/没走到的功能地图行：/' | hold_lines "$mk" merge
   ch="$(git -C "$w" diff --name-only "$sha"; git -C "$w" ls-files -o --exclude-standard)"; [ -n "$ch" ] && printf '验收人动过这些文件（动到产品代码，这次验收就不作数）：\n%s\n' "$ch"
   [ -z "$VSAY" ] || echo "$VSAY"
   [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 ${n1}（${pl}）；起止负载在 $ev/load.txt"
@@ -1246,7 +1508,7 @@ receipt)
     rec="$FD/$a/accept.tsv"; [ -s "$rec" ] || die "没有这件验收：${a}。先 fac accept"
     IFS=$'\t' read -r rid rsha reng rau rrc rv rn rev < "$rec"
     [ "$rrc" = 0 ] || die "验收人没跑完（退出 ${rrc}）"; [ "$rv" = VERIFIED ] || die "验收判的是 $rv"
-    [ "$rn" -ge 1 ] || die "验收没留下证据"; [ "$rid" = "$id" ] || die "验收之后改动变过，重新 fac accept"
+    [ "$rn" -ge 1 ] || die "验收没留下证据"; [ "$rid" = "$id" ] || same_moved "$wt" "$rsha" || die "验收之后改动变过，重新 fac accept"
     who="$reng 验 $rau 写的：$rev"
   fi
   mkdir -p "$FD/receipts"; printf 'VERIFIED\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(brkey "$wt")" "$who" > "$FD/receipts/$id"; echo "已记：$who" ;;
@@ -1344,6 +1606,7 @@ land)
         [ "$brc" = 0 ] || die "剔了 ${BJ[KJ[cj]]} 重跑$( [ "$brc" = 4 ] && echo 还是没跑完（排队被取消），不是没过 || echo 还是红 )：这一批一件没合，停下报告。剩下 $m 件里还有问题，一件件单独 fac land 看是哪件"
         echo "剔了 ${BJ[KJ[cj]]} 重跑，CI 过了"
       fi
+      pn="-"
       if [ "$(forge)" = github ]; then
         url=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url')
         if [ -n "$url" ]; then gh pr edit "${url##*/}" --title "$bt" --body-file "$bb" >/dev/null   # 已经有合并请求的：标题正文换成这一批重写过的
@@ -1358,9 +1621,12 @@ land)
       fi
       # 真在主线上了才收尾：每件记一笔、删工作树和分支，批次的分支（查元凶用的前缀分支也在）一起删
       cd "$ROOT" || exit 2; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支和工作树都留着没删"
-      for ((p=1;p<=m;p++)); do w="${BW[KJ[KI[p]]]}"; landed_rec "$(brkey "$w")" "$w"; land_clean "$w" "$(git -C "$w" symbolic-ref -q --short HEAD)"; done
+      for ((p=1;p<=m;p++)); do w="${BW[KJ[KI[p]]]}"; kb="$(brkey "$w")"; kbr="$(git -C "$w" symbolic-ref -q --short HEAD)"
+        landed_rec "$kb" "$w"; land_clean "$w" "$kbr"
+        release_move "$kb" "$kbr" "$pn" || nomove="${nomove:-}${nomove:+；}fac hold $kbr --move-release $pn"; done
       for nm in "$bname" $(for q in $ks; do echo "$bname-k$q"; done); do for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$nm" >/dev/null 2>&1 && git push -q "$r" --delete "$nm" 2>/dev/null; done; done; true
       echo "合了 $m 件，CI 跑了 $runs 次，主线一件一个提交、顺序同参数：$(for ((p=1;p<=m;p++)); do echo "${BJ[KJ[KI[p]]]}"; done | tr '\n' ' ')"
+      [ -z "${nomove:-}" ] || die "已经合了：这一批 $m 件都合进了 ${BASE}（PR #${pn}），但有发版前条件没转成清单，条件文件还在 $FD/holds/。修好清单位置后逐条补转（重跑不会重复）：$nomove"
       echo "接着：主线上复验一遍主线场景，再看 fac health"; exit 0
     fi
   fi
@@ -1372,6 +1638,7 @@ land)
   land_item "$wt" "$key" || exit $?
   om="$(git -C "$ROOT" rev-parse "origin/$BASE")"   # 合以前的主线：合完拿它算主线多了哪些提交
   bf="$FD/pr-$key.md"; { cat "$body"; [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bf"
+  prn="-"
   if [ "$(forge)" = github ]; then
     sha="$(git -C "$wt" rev-parse HEAD)"
     # 这个提交已经全绿过，就不再跑第二遍
@@ -1384,7 +1651,7 @@ land)
       else "$0" ci "$wt"; ci_why $?; fi
     else echo "CI：$sha 已全绿，不重跑"; fi
     cd "$wt" || exit 2; url=$(gh pr list --head "$br" --json url -q '.[0].url'); [ -n "$url" ] || url=$(gh pr create --base "$BASE" --head "$br" --title "$title" --body-file "$bf" | tail -1)
-    n=$(echo "$url" | grep -oE '[0-9]+$') || die "合并请求没建成"; gh pr merge "$n" --squash --match-head-commit "$sha" --subject "$title (#$n)" --body-file "$bf" 2>&1 | tail -2   # 只有 1 个提交时 GitHub 默认用提交题，统一成 land 的标题
+    n=$(echo "$url" | grep -oE '[0-9]+$') || die "合并请求没建成"; prn="$n"; gh pr merge "$n" --squash --match-head-commit "$sha" --subject "$title (#$n)" --body-file "$bf" 2>&1 | tail -2   # 只有 1 个提交时 GitHub 默认用提交题，统一成 land 的标题
     st="$(gh pr view "$n" --json state -q .state)"; echo "PR #$n $st"; [ "$st" = MERGED ] || exit 1
   else
     [ -x "$ROOT/.factory/land" ] || die "不是 GitHub：在 .factory/land 放一个可执行脚本（参数：工作树 分支 标题 正文文件），负责推送、建合并请求、合并；.factory/config 里写 FAC_CHECK=<全量检查命令>"
@@ -1402,6 +1669,9 @@ land)
   # 真在主线上了才收尾：删工作树、本地和远端的分支
   cd "$ROOT" || exit 2; tip="$(git rev-parse "$br")"; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支留着没删"
   landed_rec "$key" "$wt"; land_clean "$wt" "$br"
+  if ! release_move "$key" "$br" "$prn"; then
+    die "已经合了（合进 ${BASE}，PR #${prn}），但发版前条件没转成，条件文件还在：$FD/holds/$key.release。修好清单位置后跑 fac hold $br --move-release $prn 补转（重跑不会重复）"
+  fi
   echo "合进 ${BASE}：$(git log --format='%h %s' "$om..origin/$BASE" | awk '{printf "%s%s", (NR>1 ? "；" : ""), $0}')"
   echo "接着：主线上复验一遍主线场景，再看 fac health" ;;
 tidy)
@@ -1434,7 +1704,13 @@ health)
   intake_todo
   scope_health
   # 几条条件接成一行、全角分号隔开。不用 tr：它按字节切，三字节的全角分号只剩头一个字节，成了乱码
-  for h in "$FD"/holds/*; do [ -s "$h" ] && echo "挂着的条件：$(basename "$h")：$(awk '{ if (NR > 1) printf "；"; printf "%s", $0 } END { print "" }' "$h")"; done
+  for h in "$FD"/holds/*; do [ -s "$h" ] || continue; case "$h" in *.release) continue;; esac
+    echo "挂着的条件：$(basename "$h")：$(awk '{ if (NR > 1) printf "；"; printf "%s", $0 } END { print "" }' "$h")"; done
+  for h in "$FD"/holds/*.release; do [ -s "$h" ] || continue; b="${h##*/}"; b="${b%.release}"
+    echo "挂着的发版前条件：${b}：$(awk '{ if (NR > 1) printf "；"; printf "%s", $0 } END { print "" }' "$h")"; done
+  for h in "$FD"/release-*.tsv; do [ -f "$h" ] || continue; rv="${h##*/release-}"; rv="${rv%.tsv}"
+    while IFS= read -r l; do [ -n "$l" ] && echo "$l"; done < <(LC_ALL=C awk -F'\t' -v v="$rv" '$4!="" && $5!="已兑现" && $5 !~ /^已转/ {print "还欠的发版前条件（" v "）：" $2 "（PR " $3 "）：" $4}' "$h")
+  done
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 tok < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; read -r sn st <<<"$(steps "$pid" "$out")"; echo "在跑：${job}（${role}）$(( ($(date +%s)-t0)/60 )) 分钟${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"; done
   for g in $(engines); do cw="$(cooling "$g")" && echo "额度用完：${g}，${cw}。新活先派别家"; done
   for q in "$FD"/quota-wait/*; do [ -f "$q" ] || continue; IFS=$'\t' read -r qt qp qe qj qw qm qr < "$q"; [ -e "$qw/.git" ] || { rm -f "$q"; continue; }
@@ -1450,7 +1726,7 @@ health)
   st="$(steal_pct)"; [ "$st" -ge 20 ] && echo "注意：本机 CPU 有 ${st}% 被宿主机收走（多半是突发型机器额度用完了）：新活放远程打工机，本机先别加"
   [ -s "$FD/cost.jsonl" ] && awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}'
   [ -s "$FD/scope.tsv" ] && scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')" && [ "$scn" -gt 0 ] && echo "近一天说过范围变了：$scn 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"
-  [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(LC_ALL=C awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2!="条件已兑现"' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
+  [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(LC_ALL=C awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2 !~ /^条件/' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
   mg="$(python3 "$HERE/places.py" --grants-missing-count 2>/dev/null | tail -1)"; case "${mg:-0}" in ''|0) ;; *) echo "有 $mg 项授权还没问过：fac resources 末尾列着建议值，用户答完用 fac resources --grant 写进（没记录的一律按不许）";; esac
   codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || echo "快捷命令还没装：fac commands（不想要就在 $CFG/config 写 FAC_COMMANDS=off）"
   bash "$HERE/update.sh" notice
