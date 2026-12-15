@@ -342,6 +342,15 @@ rm -rf "$CF/probe"; PATH="$PB:$PATH" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 lo
 grep -q '^本机：磁盘剩余不够（要 ≥5G，此刻 1G）；inode 剩余不够（要 ≥10%，此刻 5%）$' "$T/o3"; bi3=$?
 [ "${bi1}${bi2}${bi3}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12h 出局=$bi1 health=$bi2 本机=$bi3--"; grep -E '^(远程|本机)|磁盘和 inode' "$T/o" "$T/o2" "$T/o3" | cut -c1-240; }
 ok "磁盘、inode 低于下限的场所不派，原因写清哪一样、要多少、此刻多少；fac health 本机和各处都报这两样，低于下限标【要处理】并退出 1" $r
+# 12h3. 自己加的工人（同一个 CLI 换个模型）：启动脚本写“# 用的命令：pi”，远程照 pi 找；没写的照名字找，差 工人。授权也收得下这个名字
+#      （负向核对：placing 照家名查 cli.，第一条变成差 工人:emb1，红）
+printf 'fok host fok\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"; mkdir -p "$CF/engines"
+printf '#!/usr/bin/env bash\n# 用的命令：pi\nexit 0\n' > "$CF/engines/emb1"; printf '#!/usr/bin/env bash\nexit 0\n' > "$CF/engines/emb2"; chmod +x "$CF/engines/emb1" "$CF/engines/emb2"
+python3 "$H/scripts/places.py" --grant 'emb1 * 自动' > "$T/o" 2>&1; c1=$?; printf 'emb2 * 自动\n' >> "$CF/migrate"
+for e in emb1 emb2; do PCLI_PI=yes PATH="$PB:$PATH" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80" bash "$F" plan cl1 "$e" 审查 > "$T/o-$e" 2>&1; done
+grep -q '^emb1 \* 自动' "$CF/migrate" && [ "$c1" = 0 ] && grep -q '^远程 fok：空出 cpu' "$T/o-emb1" && grep -q '^远程 fok：.*差 工人:emb2' "$T/o-emb2"; r=$?; [ $r = 0 ] || { cat "$T/o"; grep -h '^远程' "$T/o-emb1" "$T/o-emb2"; }
+ok "自己加的工人写明用的是哪个命令：远程照那个命令找、能派；没写的照名字找" $r
+rm -f "$CF/engines/emb1" "$CF/engines/emb2"; rm -rf "$CF/probe"; printf 'fok host fok\nfslow host fslow\nflow host flow\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"
 # 12h2. fac health --space 头一回（没有缓存）逐处并行探：连不上的每处要等满探测超时，串着一处处问，场所多了明显拖慢。三处各慢 5 秒，并行六七秒出齐，慢机器上十秒左右（串着问要 15 秒以上；原来各慢 2 秒、限 5 秒，macOS CI 上并行也跑了 6 秒，误红过）
 #      （负向核对：space_report 改回 for 循环逐处 probe_place，这条要 15 秒以上，红）
 rm -rf "$CF/probe"; t0="$(date +%s)"; PATH="$PB:$PATH" SSH_DELAY=5 FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80" python3 "$H/scripts/places.py" --space > "$T/o4" 2>&1; el=$(( $(date +%s) - t0 ))

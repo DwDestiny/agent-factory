@@ -944,6 +944,38 @@ def family(engine):
     return name
 
 
+def cli_of(engine):
+    """这家工人在机器上用的是哪个命令。缺省就是家名；启动脚本里写了“# 用的命令：pi”的听它——
+    自己加的工人（同一个 CLI 换个模型、换个账号）名字和命令不一样，照名字去远程找，永远是“差 工人”。"""
+    fam = family(engine)
+    for d in (CFG, HERE):
+        try:
+            with open(os.path.join(d, "engines", fam), encoding="utf-8", errors="replace") as f:
+                for line in f.read(4000).splitlines():
+                    m = re.match(r"#\s*用的命令[：:]\s*([A-Za-z0-9._-]+)\s*$", line)
+                    if m:
+                        return m.group(1)
+            return fam
+        except OSError:
+            continue
+    return fam
+
+
+def own_workers():
+    """本机自己加的、写明了用哪个命令的工人：{名字: 命令}。"""
+    out = {}
+    try:
+        names = sorted(os.listdir(os.path.join(CFG, "engines")))
+    except OSError:
+        return out
+    for n in names:
+        if n not in WORKERS and family(n) == n and os.access(os.path.join(CFG, "engines", n), os.X_OK):
+            c = cli_of(n)
+            if c != n and c in WORKERS:
+                out[n] = c
+    return out
+
+
 POLICY_KEYS = ("code-to-colab", "code-to-kaggle", "relay-github")   # 仓库自己的；场所插件 meta 里 policy=、repo= 的键另算，键名由插件定
 KEY_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 # GitHub 中转（relay-github）：把项目派活用的分支连提交历史推到用户自己 GitHub 账号下的私有仓库，缺省关、没记录等于 no。
@@ -1062,6 +1094,7 @@ def workers_seen(probed):
         for w in WORKERS:
             if facts.get("cli." + w) == "yes":
                 seen.add(w)
+        seen.update(n for n, c in own_workers().items() if facts.get("cli." + c) == "yes")
     return seen
 
 
@@ -1082,7 +1115,7 @@ def missing_grants(places, probed=None):
     seen = workers_seen(probed)
     mig, pol = read_migrate(), read_policy()
     out = []
-    for w in WORKERS:
+    for w in WORKERS + tuple(own_workers()):
         if seen and w not in seen:
             continue
         if w not in mig or not any(v in ("自动", "先问", "不许") for v in mig[w].values()):
@@ -1158,7 +1191,7 @@ def write_grant(kv, ack=""):
                 f.write(f"{stamp}\t{quote}\n")
         return "policy"
     parts = kv.split()
-    if len(parts) == 3 and parts[0] in WORKERS and parts[2] in ("自动", "先问", "不许"):
+    if len(parts) == 3 and (parts[0] in WORKERS or parts[0] in own_workers()) and parts[2] in ("自动", "先问", "不许"):
         normalized = " ".join(parts)
         p = os.path.join(CFG, "migrate")
         lines = []
@@ -1419,8 +1452,9 @@ def render_now(places, probed, rules):
     for row in rows:
         lines.append("".join(pad(clip(row[i], widths[i]), widths[i]) for i in range(cols)) + row[-1])
     lines.append("== 工人")
-    for w in WORKERS:
-        where = [p["name"] for p in places if (probed.get((p["name"], p["type"]), {}).get("facts") or {}).get("cli." + w) == "yes"]
+    own = own_workers()
+    for w in WORKERS + tuple(own):
+        where = [p["name"] for p in places if (probed.get((p["name"], p["type"]), {}).get("facts") or {}).get("cli." + own.get(w, w)) == "yes"]
         lines.append(f"{w:<14}{('、'.join(where)) if where else '哪里都没探到（没装或 PATH 没补上）'}")
     return "\n".join(lines)
 

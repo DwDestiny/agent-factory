@@ -692,7 +692,8 @@ PYMAT
 prepare)
   # 工人命令怎么找只写在一处：kit 里那份 fac-path.sh（fac_path cli：~/.local/bin 加工具目录下的 */bin，按远程自己的 FAC_TOOLS_DIR），和机器探测、远程 runner 是同一份。
   # 别处再写一遍就是第二份 PATH：工人 CLI 只装在工具目录下时，机器探测说有、这里却说缺
-  rsh ". \"\$HOME/$(q "$KIT")/fac-path.sh\"; fac_path cli; command -v $(q "$ENG") >/dev/null || command -v $(q "${ENG%-*}") >/dev/null" || { echo "远程缺工人命令：$ENG" >&2; exit 1; }
+  CLI="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import places; print(places.cli_of(sys.argv[2]))' "$HERE/.." "$ENG" 2>/dev/null)"; CLI="${CLI:-$ENG}"   # 启动脚本写了“用的命令”的照它找
+  rsh ". \"\$HOME/$(q "$KIT")/fac-path.sh\"; fac_path cli; command -v $(q "$CLI") >/dev/null || command -v $(q "$ENG") >/dev/null || command -v $(q "${ENG%-*}") >/dev/null" || { echo "远程缺工人命令：$ENG" >&2; exit 1; }
   EP2="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
   grep -q -- '--probe' "$EP2" 2>/dev/null || exit 0   # 启动脚本没实现 --probe 的没什么可探（要构建工具的活选场所时已经不放远程）
   FAC_BOX_KIT="$KIT" FAC_BOX_ENGINE="$ENG" FAC_NEED_TOOLS="${FAC_NEED_TOOLS:-}" python3 - "$HERE/.." "$H" "$SSHX" <<'PYBOX'

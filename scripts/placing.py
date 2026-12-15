@@ -1062,7 +1062,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
         if typ == "local" and req.get("engine") == ctx.get("engine") and ctx.get("engine_present"):
             has_worker = True
         else:
-            has_worker = facts.get("cli." + places_mod.family(req.get("engine"))) == "yes"
+            has_worker = facts.get("cli." + places_mod.cli_of(req.get("engine"))) == "yes"
         if not has_worker:
             hard.append("差 工人:" + req.get("engine", ""))
 
