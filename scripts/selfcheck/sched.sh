@@ -790,9 +790,10 @@ DRIVER_RC=7 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode sq1 
 outd="_tmp/factory/sq1/out-zcode"; L1="$(grep '"job":"sq1"' _tmp/factory/cost.jsonl 2>/dev/null)"
 [ "$a" = 7 ] && [ "$(cat "$outd/rc" 2>/dev/null)" = 7 ] && [ "$(printf '%s\n' "$L1" | grep -c .)" = 2 ] && [ "$(printf '%s\n' "$L1" | grep -c '"ph":"start"')" = 1 ] && printf '%s\n' "$L1" | grep '"ph":"end"' | grep -q '"host":"fh","wall_s":[0-9]*,.*"round":"r[0-9]*-[0-9a-f]*","ph":"end","br":"[^"]*","type":"小修包","batch":"b7"' && [ "$(grep -c '"job":"other"' _tmp/factory/cost.jsonl)" = 1 ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; r13=$?
 ok "只返回退出码的旧驱动也由主体落 rc/cost：开工、收工一对，别的活期间写过一行自己这行照写，收工行带分支键、类型、批次号，host 对，租约释放" $r13
-# 13b. FAC_COST=v1 记老格式：不记开工行、收工行不带这几项（退回旧做法）
+# 13b. FAC_COST=v1 记老格式：不记开工行、收工行不带这几项，照旧比总行数（退回旧做法，连那个漏记的毛病一起退回去；所以这次驱动不写别的行）
+printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"
 DRIVER_RC=0 FAC_COST=v1 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode sq1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
-v1="$(tail -2 _tmp/factory/cost.jsonl | grep '"job":"sq1"')"; [ "$a" = 0 ] && [ "$(printf '%s\n' "$v1" | grep -c .)" = 1 ] && ! printf '%s\n' "$v1" | grep -q '"ph"'; ok "FAC_COST=v1：记老格式，不记开工行、收工行不带分支键、类型、批次号" $?
+v1="$(tail -1 _tmp/factory/cost.jsonl | grep '"job":"sq1"')"; [ "$a" = 0 ] && [ "$(printf '%s\n' "$v1" | grep -c .)" = 1 ] && ! printf '%s\n' "$v1" | grep -q '"ph"'; ok "FAC_COST=v1：记老格式，不记开工行、收工行不带分支键、类型、批次号" $?
 
 # 14. 同时起 5 个 fac run，假场所只够 1 件：任一时刻恰好 1 件落在它上面（负向核对：登记不放在同一把锁里会超过 1，红）
 printf 'sleep 8; rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; : > "$T/driver-start"
