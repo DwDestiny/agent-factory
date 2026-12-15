@@ -779,10 +779,21 @@ rm -f .factory/places "$HOME/matx.txt"; for f in blocked.tsv bypass.tsv; do if [
 git update-ref -d refs/heads/matb; git update-ref -d refs/remotes/origin/beta; rm -rf "$DR1" "$DR2" "$ZD" "$MP" _tmp/factory/mother _tmp/factory/ma1 _tmp/factory/mb* _tmp/factory/me1 _tmp/factory/me2 _tmp/factory/mf1 _tmp/factory/mg1 _tmp/factory/mg2 _tmp/factory/mh1 _tmp/factory/mh2 _tmp/factory/mi0 _tmp/factory/mi1
 cp "$EN/engb" "$EN/zcode"; printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"   # 改过的登记恢复原样，后面的节接着用
 
-# 13. 旧远程驱动只给退出码：out/rc 在、cost.jsonl 恰好一行、host 是这个场所；租约释放（负向核对：主体不补写就红）
-printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/cost.jsonl
+# 13. 旧远程驱动只给退出码：out/rc 在、cost.jsonl 一轮一对（开工、收工）、host 是这个场所；租约释放。
+#     驱动跑的时候别的活写了一行（并行时漏记的那种）：自己那行收工照样写（负向核对：改回比总行数就红）。收工行带分支键、类型、批次号（任务书“类型：”“批次：”）
+printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"
+cat >> "$CF/ext/remote.sh" <<'E'
+printf '{"t":"x","job":"other","engine":"zcode","role":"作者","host":"fh","wall_s":1,"rc":0,"ver":"x"}\n' >> "$FD/cost.jsonl"
+E
+rm -rf "$CF/probe" "$CF/leases" _tmp/factory/cost.jsonl; printf '类型：小修包\n批次：b7\n' >> _tmp/factory/sq1/brief.md
 DRIVER_RC=7 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode sq1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
-outd="_tmp/factory/sq1/out-zcode"; [ "$a" = 7 ] && [ "$(cat "$outd/rc" 2>/dev/null)" = 7 ] && [ "$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null | tr -d " ")" = 1 ] && grep -q '"host":"fh"' _tmp/factory/cost.jsonl && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; ok "只返回退出码的旧驱动也由主体落 rc/cost，host 对，租约释放" $?
+outd="_tmp/factory/sq1/out-zcode"; L1="$(grep '"job":"sq1"' _tmp/factory/cost.jsonl 2>/dev/null)"
+[ "$a" = 7 ] && [ "$(cat "$outd/rc" 2>/dev/null)" = 7 ] && [ "$(printf '%s\n' "$L1" | grep -c .)" = 2 ] && [ "$(printf '%s\n' "$L1" | grep -c '"ph":"start"')" = 1 ] && printf '%s\n' "$L1" | grep '"ph":"end"' | grep -q '"host":"fh","wall_s":[0-9]*,.*"round":"r[0-9]*-[0-9a-f]*","ph":"end","br":"[^"]*","type":"小修包","batch":"b7"' && [ "$(grep -c '"job":"other"' _tmp/factory/cost.jsonl)" = 1 ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; r13=$?
+ok "只返回退出码的旧驱动也由主体落 rc/cost：开工、收工一对，别的活期间写过一行自己这行照写，收工行带分支键、类型、批次号，host 对，租约释放" $r13
+# 13b. FAC_COST=v1 记老格式：不记开工行、收工行不带这几项，照旧比总行数（退回旧做法，连那个漏记的毛病一起退回去；所以这次驱动不写别的行）
+printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"
+DRIVER_RC=0 FAC_COST=v1 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode sq1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+v1="$(tail -1 _tmp/factory/cost.jsonl | grep '"job":"sq1"')"; [ "$a" = 0 ] && [ "$(printf '%s\n' "$v1" | grep -c .)" = 1 ] && ! printf '%s\n' "$v1" | grep -q '"ph"'; ok "FAC_COST=v1：记老格式，不记开工行、收工行不带分支键、类型、批次号" $?
 
 # 14. 同时起 5 个 fac run，假场所只够 1 件：任一时刻恰好 1 件落在它上面（负向核对：登记不放在同一把锁里会超过 1，红）
 printf 'sleep 8; rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; : > "$T/driver-start"
@@ -1138,7 +1149,7 @@ DRIVER_REMOTE_HOME="$DRH" PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PCLI_ZCODE=yes P
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
 python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["facts"]; sys.exit(0 if (f.get("cpu"),f.get("memtot"),f.get("memfree"),f.get("loadfree")) == ("7","13","9","6.0") else 1)' "$CF/probe/fh"; pf=$?
 # 干完自动清理：临时文件关进 ~/fac/out/<活名>/tmp（TMPDIR），拉回核过以后结果目录连临时目录、工作目录一起删（以前结果目录从不删，几十件堆到 GB 级）
-[ "$a" = 0 ] && [ "$pf" = 0 ] && grep -q remote-worker-report _tmp/factory/dr1/out-zcode/stdout.txt && [ "$(cat _tmp/factory/dr1/out-zcode/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fh"' && [ -f "$DRH/note-reached" ] && [ "$(cat _tmp/factory/dr1/out-zcode/tmpdir.txt)" = "$(rtmpd dr1)" ] && [ ! -e "$(rtmpd dr1)" ] && [ ! -e "$DRH/fac/out/dr1" ] && [ ! -d "$DRH/fac/work/dr1" ]; rc18a=$?; [ $rc18a = 0 ] || { echo "--18a fac out--"; cat "$T/o"; cat "$CF/probe/fh" 2>/dev/null; ls "$DRH/fac/out/dr1" "$DRH/fac/kit/zcode" 2>&1 | head -20; cat "$DRH/fac/out/dr1/driver.log" 2>/dev/null | tail -5; }
+[ "$a" = 0 ] && [ "$pf" = 0 ] && grep -q remote-worker-report _tmp/factory/dr1/out-zcode/stdout.txt && [ "$(cat _tmp/factory/dr1/out-zcode/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 2 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fh"' && [ -f "$DRH/note-reached" ] && [ "$(cat _tmp/factory/dr1/out-zcode/tmpdir.txt)" = "$(rtmpd dr1)" ] && [ ! -e "$(rtmpd dr1)" ] && [ ! -e "$DRH/fac/out/dr1" ] && [ ! -d "$DRH/fac/work/dr1" ]; rc18a=$?; [ $rc18a = 0 ] || { echo "--18a fac out--"; cat "$T/o"; cat "$CF/probe/fh" 2>/dev/null; ls "$DRH/fac/out/dr1" "$DRH/fac/kit/zcode" 2>&1 | head -20; cat "$DRH/fac/out/dr1/driver.log" 2>/dev/null | tail -5; }
 ok "真 remote.sh 跑通七步：_tmp 相对工作树不重复，note.sh 带到远程，主体写 rc/cost，跑完 destroy 清克隆和结果目录（临时目录在里面）；探测吃注入的假资源" $rc18a
 cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"
 
@@ -1670,7 +1681,7 @@ DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FA
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
 OPT="-o ControlPath=$T/fake-sess-1 -o ControlMaster=no"
 [ "$a" = 0 ] && grep -q 报告 _tmp/factory/pd/out-zcode/stdout.txt && [ "$(cat _tmp/factory/pd/out-zcode/rc 2>/dev/null)" = 0 ]; s1=$?
-[ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fakebox:fb"' && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; s2=$?
+[ $((c1-c0)) = 2 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fakebox:fb"' && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q .; s2=$?
 [ -s "$SSH_ARGS_LOG" ] && ! grep -vF -- "$OPT" "$SSH_ARGS_LOG" | grep -q . && ! grep -v ' fakehost ' "$SSH_ARGS_LOG" | grep -q . && grep -F -- "$OPT" "$SSH_ARGS_LOG" | grep -q 'git-receive-pack' && grep -F -- "$OPT" "$SSH_ARGS_LOG" | grep -q 'git-upload-pack' && grep -F -- "$OPT" "$SSH_ARGS_LOG" | grep -q 'base64'; s3=$?   # 每次调 ssh 都带这串选项、都连它给的主机名；git 推和取、驱动的 rsh 都在其中（git 自己还会加 -o SendEnv）
 [ -s "$T/rsyncrsh" ] && ! grep -vF -- "$OPT" "$T/rsyncrsh" | grep -q . && ! grep -- ' -n ' "$T/rsyncrsh"; s4=$?
 b=$([ "${s1}${s2}${s3}${s4}" = 0000 ]; echo $?)
@@ -1685,7 +1696,7 @@ mkdir -p _tmp/factory/pe; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/
 c0=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c0=${c0//[[:space:]]/}
 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fb bash "$F" run devin pe _tmp/wt-pl 60 审查 > "$T/o" 2>&1; a=$?
 c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]]/}
-[ "$a" = 0 ] && grep -q fakesess _tmp/factory/pe/out-devin/stdout.txt && [ "$(cat _tmp/factory/pe/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fakesess:fb"' && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q . && [ "$(grep -v '^probe ' "$T/drvlog" | sed 's/ conn=.*//' | tr '\n' ' ')" = 'push prepare start poll poll capabilities pull destroy ' ] && ! grep -q . "$SSH_ARGS_LOG" && ! grep -q . "$T/rsyncrsh"; b=$?
+[ "$a" = 0 ] && grep -q fakesess _tmp/factory/pe/out-devin/stdout.txt && [ "$(cat _tmp/factory/pe/out-devin/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 2 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fakesess:fb"' && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | grep -q . && [ "$(grep -v '^probe ' "$T/drvlog" | sed 's/ conn=.*//' | tr '\n' ' ')" = 'push prepare start poll poll capabilities pull destroy ' ] && ! grep -q . "$SSH_ARGS_LOG" && ! grep -q . "$T/rsyncrsh"; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; rc16e=$?; [ $rc16e = 0 ] || { echo "--16e fac=$a"; head -20 "$T/o"; cat "$T/drvlog"; }
 ok "插件自带 driver：fac run 直接调它的七个动作，不走 remote.sh；主体写 rc/cost（host 记 <类型>:<名>）并释放租约" $rc16e
 rm -rf "$CF/ext/places/fakesess"; printf 'rh host fh\n' > "$CF/places"
