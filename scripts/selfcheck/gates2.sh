@@ -106,6 +106,18 @@ sync_setup; git checkout -q -b side; printf 'FAC_FACTORY_MISMATCH=永久\n' >> .
 FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; rr=$?; has "$(cat "$T/ro")" '主检出的 .factory'; ra=$?
 FAC_FACTORY_MISMATCH=一次 FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 >/dev/null 2>&1; rg=$?
 [ $rr -ne 0 ] && [ $ra = 0 ] && [ $rg = 0 ]; ok ".factory/config 里的 FAC_FACTORY_MISMATCH 不放行；只有这一次命令行环境变量放行" $?
+# 项目配置闸拦下时的话不再只叫人带环境变量：队列走的直接说该在任务书头部加哪一行；.factory/config 里那个键的提示也不叫人挪进机器配置；
+# 写进机器配置（~/.config/factory/config）照样不放行——那会让这台机器上所有项目一起放行
+# （负向核对：factory_gate 的话改回只写 FAC_FACTORY_MISMATCH=理由，c 红；pk_gate 那段提示拿掉，和机器配置那个键合回去，d 红；
+#   fac 开头不 unset 机器配置里的 FAC_FACTORY_MISMATCH，e 红）
+sync_setup; git checkout -q -b side; printf 'FAC_FACTORY_MISMATCH=项目里写的\n' >> .factory/config
+FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; rr=$?
+has "$(cat "$T/ro")" '别挪过去' && has "$(cat "$T/ro")" '绕过：项目配置 理由' && has "$(cat "$T/ro")" '主检出的 .factory' && ! has "$(cat "$T/ro")" '要设放在'; c=$?
+mcfg="$HOME/.config/factory/config"; [ -f "$mcfg" ] && cp "$mcfg" "$T/mcfg.keep"; printf 'FAC_FACTORY_MISMATCH=机器级\n' >> "$mcfg"
+FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/rm" 2>&1; rm_=$?; [ -f "$T/mcfg.keep" ] && mv "$T/mcfg.keep" "$mcfg" || rm -f "$mcfg"
+[ "$rm_" -ne 0 ] && has "$(cat "$T/rm")" '主检出的 .factory' && ! grep -q 项目配置不一致 _tmp/factory/bypass.tsv && bash "$F" sync > "$T/rs" 2>&1 && has "$(cat "$T/rs")" '切回 main' && has "$(cat "$T/rs")" '绕过：项目配置 <理由>'; e=$?
+printf 'FAC_CHECK=true\n' > .factory/config; git checkout -q main; bash "$F" sync > "$T/rs" 2>&1; [ ! -s "$T/rs" ]; f=$?
+[ $c = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "项目配置闸的话：队列走的说该加“绕过：项目配置 理由”，不叫人挪进机器配置；机器配置里写了也不放行；fac sync 一致时不啰嗦 $c$e$f" $?
 sync_setup; echo x > .factory/new.md; sync_expect '没进主线提交'; ok ".factory 有没入库的文件：health 报提交 .factory，land 拦，写理由能过" $?
 sync_setup; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; echo up > .factory/upstream.md; git add -A; git commit -qm upstream; git push -q origin HEAD:main; cd "$T/fs" || exit 2
 sync_expect '拉最新'; ok ".factory 和远端不一致：health 报拉最新，land 拦，写理由能过" $?

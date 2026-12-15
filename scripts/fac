@@ -38,24 +38,26 @@ commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同
     if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
     elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
     else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
-help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过：FAC_FACTORY_MISMATCH=理由。\n'; } 2>/dev/null || :; exit 0;; esac
+help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n'; } 2>/dev/null || :; exit 0;; esac
 [ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置闸的绕过只认这一次命令行带来的环境变量：配置文件能改项目行为，不能替用户永久开闸
 fac_mismatch_cli="${FAC_FACTORY_MISMATCH:-}"; unset FAC_FACTORY_MISMATCH
 # 项目配置 .factory/config：每行 KEY=VALUE，命令行上给的环境变量优先。按文本读，不当脚本执行。只认 FAC_ 开头、而且归“项目能写”的键（名单只有一份：places.py 的 PROJECT_KEYS）；
 # 机器级的键（授权目录、中转仓、场所、工具目录、工人、模型、闸的绕过理由这些）项目写了不算、提示一行——这份配置跟着仓库走，替不了这台机器的用户
-pk_bad=""
+pk_bad=""; pk_gate=""
 if [ -f "$ROOT/.factory/config" ]; then
   pk_re="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import places; print("|".join(places.PROJECT_KEYS))' "$HERE" 2>/dev/null)"   # 问不到名单（没有 python3）就一个都不导出
   while IFS='=' read -r k v || [ -n "$k" ]; do
     [[ "$k" =~ ^FAC_[A-Z_]+$ ]] || continue
-    if [ -n "$pk_re" ] && [[ "$k" =~ ^($pk_re)$ ]]; then [ -z "${!k:-}" ] && export "$k=$v"; else pk_bad="${pk_bad:+$pk_bad }$k"; fi
+    if [ -n "$pk_re" ] && [[ "$k" =~ ^($pk_re)$ ]]; then [ -z "${!k:-}" ] && export "$k=$v"; else case "$k" in (FAC_FACTORY_MISMATCH) pk_gate=1;; (*) pk_bad="${pk_bad:+$pk_bad }$k";; esac; fi
   done < "$ROOT/.factory/config"
 fi
 # 这台机器的配置 ~/.config/factory/config：写法一样，项目没写的才用它
 CFG="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
 [ -z "$pk_bad" ] || echo "项目 .factory/config 里这些是机器级的键，项目写了不算、没导出：${pk_bad}。要设放在 $CFG/config 或命令行上（能写的键见 scripts/places/README.md）" >&2
+# 写理由绕闸的那个键单独说：项目配置、机器配置里写了都不算（机器级的会让这台机器上所有项目一起放行），别叫人挪进 $CFG/config；只认命令行上带一次，队列走的写任务书头部
+[ -z "$pk_gate" ] || echo "项目 .factory/config 里的 FAC_FACTORY_MISMATCH 是写理由绕闸的，项目写了不算、没导出；写进 $CFG/config 也不算，别挪过去（那是机器级的，会让这台机器上所有项目一起放行）。只认命令行上带一次（FAC_FACTORY_MISMATCH=理由 fac run …）；队列派的活在任务书头部写一行“绕过：项目配置 理由”" >&2
 if [ -f "$CFG/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi
 [ -n "$fac_mismatch_cli" ] && export FAC_FACTORY_MISMATCH="$fac_mismatch_cli" || unset FAC_FACTORY_MISMATCH
@@ -132,12 +134,19 @@ factory_explain() { local k v; while IFS=$'\t' read -r k v || [ -n "$k" ]; do ca
   local) printf '.factory 有 %s 没进主线提交：提交 .factory\n' "$v";;
   ignored) printf '.factory 整个被 .gitignore 忽略：先去掉忽略规则\n';;
   remote) printf '.factory 和 origin/%s 不一致：拉最新（本地先改的，先把 .factory 的提交推上主线）\n' "$BASE";; esac; done <<<"$1"; }
+# 主检出这份不是主线上的时说的话，一处写（闸拦下、fac sync、fac dispatch join 都用）：第一行就是原因
+factory_why() { printf '主检出的 .factory 和 %s 主线对不上：\n%s\n' "$BASE" "$(factory_explain "$1")"; }
+# 这道闸怎么放行只有两处：命令行派的，这一次带上环境变量；队列派的，任务书头部加一行（泵只认队列那一份的头部，派这件时替它带上，见 scripts/pump.py 的 BYPASS_GATES）。
+# 不进任何配置文件：项目的能改项目行为，机器级的会让这台机器上所有项目一起放行
+factory_fix() { printf '确要照这份干：命令行派的这一次带上 FAC_FACTORY_MISMATCH=理由；队列派的在任务书头部加一行“绕过：项目配置 <理由>”'; }
 # 派作者、合并前的项目配置闸：确实知道主检出这份不是主线上的，写理由绕过，理由进 bypass.tsv
 factory_gate() { local r; r="$(factory_sync)"; [ -n "$r" ] || return 0
   [ -n "${FAC_FACTORY_MISMATCH:-}" ] && { skiplog 项目配置不一致 "$1" "$FAC_FACTORY_MISMATCH"; return 0; }
-  block 项目配置 "$1" "主检出的 .factory 和 $BASE 主线对不上："$'\n'"$(factory_explain "$r")"$'\n'"确要照这份干：FAC_FACTORY_MISMATCH=理由"; }
+  block 项目配置 "$1" "$(factory_why "$r")"$'\n'"$(factory_fix)"; }
 # 闸门拦下：记一笔再退出，fac gates 靠它算每道闸有没有用。block <闸名> <哪件活> <说明>
-block() { mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" >> "$FD/blocked.tsv"; shift 2; die "$*"; }
+# 拦下时说的话另留一份给泵（_tmp/factory/<活名>/blocked.txt：第一行闸名，其余原话；活名目录已存在的才留）：泵的叫醒拿它当第一句，不从一大段日志里找原因
+block() { local g="$1" j="$2"; mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$g" "$j" >> "$FD/blocked.tsv"; shift 2
+  [ ! -d "$FD/$j" ] || printf '%s\n%s\n' "$g" "$*" > "$FD/$j/blocked.txt"; die "$*"; }
 # 用户正被影响的急修：FAC_URGENT=理由。只免不伤质量的几道，验收不免
 urgent() { [ -n "${FAC_URGENT:-}" ] && skiplog "$1" "$2" "急：$FAC_URGENT"; }
 wtpath() { case "$1" in /*) echo "$1";; _tmp/*) echo "$ROOT/$1";; *) echo "$ROOT/_tmp/$1";; esac; }
@@ -364,6 +373,9 @@ sweep_say() { awk -F'：' '$2 ~ /^留/ { k[++n]=$0; p=$1; r=$3; gsub(/ [0-9]+ /,
   END { if (n<=3) { for (i=1;i<=n;i++) print k[i] } else { s=p "：留着 " n " 个没删（"; for (i=1;i<=m;i++) s=s (i>1?"、":"") o[i] " " c[o[i]]; print s "），明细在 driver-push.log" } }' "$1"; }
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
   for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail load.txt evidence.sync deliver; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+# 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
+# 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
+worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
 # 轮次令牌：每派一次发一个新的，r<这件活这个角色第几次派>-<随机串>。验收、审查的结果只认同一个令牌的（round_result、fac accept）
 round_tok() { local n r; n="$(grep -c "\"job\":\"$1\",\"engine\":\"[^\"]*\",\"role\":\"$2\"" "$TALLY" 2>/dev/null)"; r="$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
   printf 'r%s-%s' "$(( ${n:-0} + 1 ))" "${r:-$$}"; }
@@ -962,7 +974,7 @@ run)
       printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
       [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
       审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
-    cat "$b"
+    worker_brief "$b"   # 任务书头部主会话写给泵的“绕过：”行不给工人（worker_brief）
     # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
     [ -z "${FAC_REVIEW_ITEMS:-}" ] || printf '%s' "$FAC_REVIEW_ITEMS"
     [ -z "${FAC_HALFWAY:-}" ] || printf '\n## 接着上次\n上一次干到一半额度用完了，现在恢复。先看 git log、git status、git diff 和 _tmp/notes 弄清做到哪，从那儿接着做，做完的不重做。\n'
@@ -1971,6 +1983,10 @@ sweep)
 result)
   # 一件活这一轮的结果，三段制表符隔开：退出码、结论（YES、NO、判不了，没写是空）、out 目录。泵从这里读结论，不自己解析报告：读结果只此一个入口
   [ -n "${1:-}" ] || die "少了参数。用法：fac result <活名>"; okjob "$1"; round_result "$1" ;;
+sync)
+  # 只读：主检出的 .factory 和 FAC_BASE 主线对不上时，打出来对不上在哪、怎么放行（和派作者的闸、fac health 同一处判断 factory_sync）；一致时什么都不打。
+  # fac dispatch join 登记时先看它：别等到第一件作者活被拦下才发现
+  r="$(factory_sync)"; [ -n "$r" ] || exit 0; factory_why "$r"; factory_fix; exit 0 ;;
 gates) python3 "$HERE/gates.py" "$FD" "${1:-30}" ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人

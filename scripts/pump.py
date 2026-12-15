@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """持续派活的泵：主管不守着一件件等。只做机械的事——派、收、按规则接下一步；要人判断就退出叫醒。
 
-Input:  .factory/queue/<活名>/brief.md（头部行：角色：、引擎：、资源：、需要：、依赖：、优先：）；
+Input:  .factory/queue/<活名>/brief.md（头部行：角色：、引擎：、资源：、需要：、依赖：、优先：；绕过：<闸名> <理由> 只认开头几行，见 BYPASS_GATES）；
         占用账 ~/.config/factory/leases/；out 目录本轮新写的 rc 和结论行
 Output: 后台起 fac run；.factory/queue/ready.tsv 记验收审查双 YES；.factory/pump/state.json 泵的状态；
         --step 的叫醒写 .factory/pump/events.jsonl（一行一个 JSON：id、t、job、reason、action；已读游标 events.read，超 1MB 轮转成 .1）
@@ -33,6 +33,13 @@ import placing  # noqa: E402
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
 HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
+# 队列任务书头部能带理由绕的闸，只有这几道（写法：绕过：<闸名> <理由>，和角色、引擎那几行放在一起）。
+#   项目配置：主检出停在别的分支、.factory 和主线对不上时派作者被拦。活由调度室起，主会话没有命令行带 FAC_FACTORY_MISMATCH；写进项目配置不算，
+#            写进机器配置会让这台机器上所有项目一起放行。拦的是主检出的状态，不是这件活的内容，主会话比闸清楚，所以只开这一道
+# 不开的：验收、审查、合并、发版的闸一律不开（任务书是工人和外部正文都能混进来的数据，替不了回执和放行）；目标、方案、需求、复审、材料
+#   也认理由，可它们拦的就是任务书自己的内容和轮数，改任务书就行，没见过队列这条路卡住的，先不开。名单外的写了不放行，当场说（parse_brief）
+BYPASS_GATES = {"项目配置": "FAC_FACTORY_MISMATCH"}
+BYPASS_HEAD_LINES = 12   # “绕过：”只认文件开头这么多行、而且要在空行和标题以前：正文里转述这一行的（外部 issue、工人报告）不算
 
 
 def read_text(path):
@@ -134,16 +141,23 @@ def is_utf8(path):
 def parse_brief(path):
     """读队列任务书头部。头部行写错要指到行，不让它静默排队或掉进环境失败。"""
     text = read_text(path)
-    out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text}
+    out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
+           "bypass": {}, "bypass_outside": []}
     if not is_utf8(path):
         out["errors"].append("任务书不是 UTF-8 编码，另存成 UTF-8")   # 头部认得出、正文坏了也算：后面读它的每一步都按 UTF-8 读
     seen = {}
     malformed = {}
-    key_re = "|".join(HEADER_KEYS)
+    key_re = "|".join(HEADER_KEYS + ("绕过",))
+    head = True   # 还在头部：空行、标题以前，而且没超过 BYPASS_HEAD_LINES 行
     for no, line in enumerate(text.splitlines(), 1):
         if no > 80:
             break
+        if head and (no > BYPASS_HEAD_LINES or not line.strip() or line.lstrip().startswith("#")):
+            head = False
         m = re.match(r"^({})：\s*(\S.*)?$".format(key_re), line)
+        if m and m.group(1) == "绕过" and not head:
+            out["bypass_outside"].append(no)   # 正文里的不算也不拦：这道闸真拦下时，叫醒里说它为什么不算（gate_words）
+            continue
         if m:
             key, val = m.group(1), (m.group(2) or "").strip()
             if key in seen:
@@ -178,6 +192,17 @@ def parse_brief(path):
             out["prio"] = int(val)
         else:
             out["errors"].append("第 {} 行优先写错：{}（要 0-9 一位数）".format(no, val))
+    if "绕过" in seen:
+        no, val = seen["绕过"]
+        parts = val.split(None, 1)
+        gate = parts[0] if parts else ""
+        if gate not in BYPASS_GATES:
+            out["errors"].append("第 {} 行绕过写错：{} 不在能绕的名单里（任务书头部只能写 绕过：{} <理由>），这道闸照拦".format(
+                no, gate or "没写闸名", "、".join(BYPASS_GATES)))
+        elif len(parts) < 2 or not parts[1].strip():
+            out["errors"].append("第 {} 行绕过没写理由（绕过：{} <理由>），不收".format(no, gate))
+        else:
+            out["bypass"][gate] = " ".join(parts[1].split())
     if "资源" in seen:
         no, val = seen["资源"]
         rval = val.split("。", 1)[0]
@@ -650,6 +675,14 @@ def launch(root, job, spec, st, children, step_mode=False):
         log_offset = 0
     env = dict(os.environ)
     env.pop("FAC_NO_QUEUE", None)   # 泵只起试放通过的活；竞争输了就退出回队，不在 fac run 里排队或硬塞本机
+    # 任务书头部“绕过：”写的理由，由泵在命令行上带给这一次 fac run（fac 只认命令行带来的，配置文件里的不算）：只对这一件、这一版任务书有效。
+    # 泵自己环境里带来的不算，先摘掉：那是调度室启动时带的，会让这台机器上所有项目的活一起放行
+    for key in BYPASS_GATES.values():
+        env.pop(key, None)
+    bypass = spec.get("bypass") or {}
+    for gate, key in BYPASS_GATES.items():
+        if bypass.get(gate):
+            env[key] = bypass[gate]
     env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "0")
     placement = spec.get("_placement") or {}
     if placement.get("name"):
@@ -774,6 +807,35 @@ def gate_excerpt(text):
     return ""
 
 
+def gate_words(root, job, fallback, since=0):
+    """闸门拦下怎么叫醒（fac run 退 2，或者没跑起来、泵日志里有闸的原话）：返回 (原因, 要做什么)。
+    叫醒的第一句是停住的原因，日志路径放最后。原话取 fac 拦下时留下的 _tmp/factory/<活名>/blocked.txt（第一行闸名，其余是拦下时说的话，
+    要这次派起以后写的），取不到退回 fallback（泵日志的末尾）。任务书头部能放行的那几道闸（BYPASS_GATES）不再叫人带环境变量，
+    直接给出该加的那一行；任务书正文里写了“绕过：”的，说它为什么不算。"""
+    log = os.path.relpath(os.path.join(pump_dir(root), job + ".log"), root)
+    said = []
+    try:
+        if os.path.getmtime(os.path.join(root, "_tmp", "factory", job, "blocked.txt")) >= float(since or 0) - 1:
+            said = [x.strip() for x in read_text(os.path.join(root, "_tmp", "factory", job, "blocked.txt")).splitlines() if x.strip()]
+    except OSError:
+        said = []
+    gate = said[0] if said else ""
+    said = said[1:]
+    todo = ["{} 没跑起来".format(job)]
+    if gate in BYPASS_GATES:
+        said = [x for x in said if not x.startswith("确要")]   # “带上 FAC_X=理由”那句是写给命令行派的，队列这条路带不了，换成下面这行
+        todo.append("确要照这份干：在 .factory/queue/{}/brief.md 头部（角色、引擎那几行里，空行和标题以前）加一行“绕过：{} <理由>”，再起泵".format(job, gate))
+        queued = os.path.join(queue_dir(root), job, "brief.md")
+        if os.path.isfile(queued):
+            outside = parse_brief(queued).get("bypass_outside") or []
+            if outside:
+                todo.append("任务书第 {} 行有“绕过：”，但不在头部，不算：要和角色、引擎那几行放在一起，写在空行和标题以前".format("、".join(str(x) for x in outside)))
+    else:
+        todo.append("按这句改好，再起泵")
+    todo.append("日志：{}".format(log))
+    return " ".join(said) or fallback or "fac run 退出 2", "。".join(todo)
+
+
 def dedupe_successful_requeue(root, st, job, info):
     """同名同内容在跑时又入队，只算一次；内容改过才当成新的返工。"""
     q = scan_queue(root).get(job)
@@ -885,10 +947,10 @@ def finalize_one(root, st, job, children, step_mode=False):
     elif not outcome.get("fresh") or outcome.get("rc") is None:
         refusal = gate_excerpt(log)
     if refusal:
+        # 不是环境失败，换场所重派没用。叫醒第一句是闸的原话（停住的原因），该做什么、日志路径在后面（gate_words）
         requeue_job(root, job)
-        if fac_rc == 2:
-            emit(root, st, refusal, "{} 没跑起来。按这句改好，再起泵".format(job), job=job, level="suspend", step_mode=step_mode)
-        emit(root, st, "闸门拦下", "{} 没跑起来：{}。按这句改好，再起泵".format(job, refusal), job=job, level="suspend", step_mode=step_mode)
+        reason, action = gate_words(root, job, refusal, info.get("started", 0))
+        emit(root, st, reason, action, job=job, level="suspend", step_mode=step_mode)
         return
     # 旧退出码即使写着 0 也不是本轮结果：按没跑起来处理，绝不能读旧结论
     env_fail = (not outcome.get("fresh")) or outcome.get("rc") != 0
