@@ -404,7 +404,7 @@ echo more >> "$X/sh"; git -C "$X" commit -qam more
 mkdir -p _tmp/factory/asht; cp _tmp/factory/a1/brief.md _tmp/factory/asht/brief.md
 FAC_AUTHOR=主会话 FAKE_VERDICT=VERIFIED bash "$F" accept asht enga "$X" 60 --short > "$T/o" 2>&1; a=$?; oa="$(cat "$T/o")"
 grep -q '^## 短验收：只验上次 VERIFIED 以后改的几行' _tmp/factory/asht/out-enga/got.md && grep -q '^+more' _tmp/factory/asht/out-enga/got.md && grep -q '证据在 .*evidence-' _tmp/factory/asht/out-enga/got.md; b=$?
-land; c=$?; X="$YS"
+land; c=$?; date +%s > _tmp/factory/last-sweep; X="$YS"
 [ $lrc -ne 0 ] && [ $lq = 0 ] && [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && has "$oa" '短验收 VERIFIED，已记现在这份改动的回执' && [ ! -d _tmp/wt-sh ] && [ -d "$X" ]; r=$?
 [ $r = 0 ] || { echo "--短验收 $lrc/$a/$b/$c--"; cat "$T/o"; }
 ok "VERIFIED 后只改几行：land 提示短验收；短验收带差异和上次证据，VERIFIED 自动开回执并能合" $r
