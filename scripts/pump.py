@@ -832,7 +832,7 @@ def run_timeout_seconds(spec):
         if spec.get("estimate_minutes") is not None:
             minutes = min(float(spec["estimate_minutes"]) * 1.5, limit)
         else:
-            minutes = min(30.0, limit) if spec.get("type_written") else 30.0   # 六行全省时照老默认 30 分
+            minutes = limit if spec.get("type_written") else 30.0   # 六行全省时照老默认 30 分；明写类型没写预估，用这类上限
         return max(1, int(minutes * 60))
     return int(os.environ.get("FAC_PUMP_TMO", "1800"))
 

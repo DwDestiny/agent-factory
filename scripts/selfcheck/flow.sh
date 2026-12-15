@@ -182,6 +182,7 @@ os.environ.pop("FAC_FLOW",None)
 spec={"type":"小修包","estimate_minutes":10.0}
 tsec=pump.run_timeout_seconds(spec)
 tdef=pump.run_timeout_seconds({"type":"主活","estimate_minutes":None})
+tmain=pump.run_timeout_seconds({"type":"主活","type_written":True,"estimate_minutes":None})
 tdoc=pump.run_timeout_seconds({"type":"文档台账","type_written":True,"estimate_minutes":None})
 d=os.path.join(root,".factory","queue","small"); os.makedirs(d)
 p=os.path.join(d,"brief.md"); open(p,"w").write("角色：作者\n类型：小修包\n# x\n")
@@ -190,8 +191,8 @@ resdefault=open(eff,encoding="utf-8").read().splitlines()[0]
 d2=os.path.join(root,".factory","queue","plain"); os.makedirs(d2)
 p2=os.path.join(d2,"brief.md"); open(p2,"w").write("角色：作者\n# x\n")
 sp2=pump.parse_brief(p2); sp2["name"]="plain"; plain=open(pump.effective_brief(root,sp2),encoding="utf-8").read().splitlines()[0]
-print("big=%s dep=%s off=%s offparse=%s t=%s tdef=%s tdoc=%s res=%s plain=%s"%(big_reason,wait_dep,off_launched,offparse,tsec,tdef,tdoc,resdefault,plain))
+print("big=%s dep=%s off=%s offparse=%s t=%s tdef=%s tmain=%s tdoc=%s res=%s plain=%s"%(big_reason,wait_dep,off_launched,offparse,tsec,tdef,tmain,tdoc,resdefault,plain))
 PY
 )"
-has "$fdisp" "big=活太大" && has "$fdisp" "dep=True" && has "$fdisp" "off=True" && has "$fdisp" "offparse=0" && has "$fdisp" "t=900" && has "$fdisp" "tdef=1800" && has "$fdisp" "tdoc=1200" && has "$fdisp" "res=资源：cpu=1 mem=1" && has "$fdisp" "plain=角色：作者"; ok "尺度·超 60 分拒收先开路，依赖没合不派；类型给时限和缺省资源，全省略照老默认，off 回旧口径 $fdisp" $?
+has "$fdisp" "big=活太大" && has "$fdisp" "dep=True" && has "$fdisp" "off=True" && has "$fdisp" "offparse=0" && has "$fdisp" "t=900" && has "$fdisp" "tdef=1800" && has "$fdisp" "tmain=3600" && has "$fdisp" "tdoc=1200" && has "$fdisp" "res=资源：cpu=1 mem=1" && has "$fdisp" "plain=角色：作者"; ok "尺度·超 60 分拒收先开路，依赖没合不派；类型给时限和缺省资源，全省略照老默认，off 回旧口径 $fdisp" $?
 clnflow
