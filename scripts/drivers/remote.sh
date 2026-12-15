@@ -572,6 +572,9 @@ EOSS
   xfer rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
   [ -d "${FAC_NOTE_DIR:-}" ] && xfer rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
   xfer rsync -a "$BRIEF" "$H:$ROUT/brief.run.md" || exit 1
+  # 额度恢复后接着跑的验收（FAC_RESUME，同一轮）：上一段干到一半的证据已经拉回本机，这里带过去、start 放回新克隆，工人才接得上；别的都不带
+  rsh "rm -rf $(q "$ROUT/evidence-prev")" || exit 1
+  if [ "$ROLE" = 验收 ] && [ "${FAC_RESUME:-0}" != 0 ] && [ -d "$WT/_tmp/evidence" ]; then xfer rsync -a "$WT/_tmp/evidence/" "$H:$ROUT/evidence-prev/" || exit 1; fi
   refs=("HEAD:refs/heads/$BRANCH")
   git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null && refs+=("refs/remotes/origin/$BASE:refs/heads/main")
   xfer git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1
@@ -633,6 +636,9 @@ fi
 rm -f "\$out/rc" "\$out/push.rc" "\$out/driver.log" "\$out/worker.pid"
 rmdel work "\$JOB" || { echo "\$DELWHY" >&2; exit 3; }   # 上一轮的克隆：settle 核过才到这里，删以前照样过 delok（~/fac/work、这一级是软链接的就不删、不派）
 git clone -q "\$HOME/fac/$PROJECT.git" "\$HOME/\$RW" -b "\$BRANCH"
+if [ -L "\$HOME/\$RW/_tmp" ]; then echo "分支里的 _tmp 是软链接，不派：会写到、删到别处去" >&2; exit 3; fi   # fac run 派之前就拦了，这里是最后一道
+rm -rf "\$HOME/\$RW/_tmp/evidence"
+if [ -d "\$out/evidence-prev" ]; then mkdir -p "\$HOME/\$RW/_tmp"; mv "\$out/evidence-prev" "\$HOME/\$RW/_tmp/evidence"; fi
 $idconf
 mkdir -p "\$HOME/\$RW/_tmp/notes"
 ln -sfn "\$out/notes" "\$HOME/\$RW/_tmp/notes/\$JOB-\$ENG"
@@ -669,9 +675,19 @@ pull)
   pullrs "$H:$ROUT/o/" "$OUT/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程输出没取回本机；"; exit 1; }
   if [ -d "${FAC_NOTE_DIR:-}" ]; then pullrs "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程笔记没取回本机；"; exit 1; }; fi
   sshrun "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
+  rm -f "$OUT/evidence.sync"
   if rsh "[ -d \"\$HOME/$(q "$RW")/_tmp/evidence\" ]" >/dev/null 2>&1; then
+    [ ! -L "$WT/_tmp" ] || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 是软链接，拉回来会盖掉别处的文件，换成真目录再拉）远程证据没取回本机；"; exit 1; }
+    rm -rf "$WT/_tmp/evidence"
     mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
-    pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程证据没取回本机；"; exit 1; }
+    pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || { rc=$?; printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程证据没取回本机；"; exit 1; }
+    printf 'evidence-synced\t%s\n' "$(find "$WT/_tmp/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
+  else
+    printf 'evidence-none\n' > "$OUT/evidence.sync"
+  fi
+  # 设计、调研这类活把文档写在工作树的 _tmp/out/（不进提交）：一起带回来，不然远程目录一删就没了。有却取不回，和别的没取回一样算拉回失败、远程留着
+  if rsh "[ -n \"\$(find \"\$HOME/$(q "$RW")/_tmp/out\" -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
+    mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { rc=$?; rm -rf "$OUT/deliver"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
   fi
   sshrun "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :
   # 远程这份能不能丢只问 settle：三样全核过才往下走（FAC_RECOVER 时删目录、释放占用；否则交给 fac run）。不过时它已经标保留占用、打了恢复命令
