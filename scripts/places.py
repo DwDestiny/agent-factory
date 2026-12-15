@@ -1044,7 +1044,8 @@ def relay_grant():
 # 项目 .factory/config 能写哪些 FAC_ 键：名单只有这一份，fac 读项目配置、placing.read_project_config 都按它筛。
 # PROJECT_KEYS 说的是这个项目自己：主线、CI、验收、范围、合并习惯、能去哪（只会收窄，不会放宽授权）。
 # MACHINE_KEYS 是机器级的：指向本机路径、授权、账号、模型、场所、工人启动的，闸的绕过理由（只认命令行带来的），和 fac 给子进程传的运行态——
-# 项目写了不算、提示一行，放到 ~/.config/factory/config 或命令行上给。新加的键两处都要归：没归的按机器级算
+# 项目写了不算、提示一行，放到 ~/.config/factory/config 或命令行上给。新加的键两处都要归：没归的按机器级算。
+# FAC_NO_ACCEPT、FAC_ACCEPT 还留在表里只是为了认出旧配置：验收闸这两个口子已经关了，写了不起作用，fac 会明说
 PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI_RERUN", "FAC_CI_MIN", "FAC_BATCH_BISECT", "FAC_BATCH_FLOOR",
                 "FAC_MAX_REVIEWS", "FAC_PUBLIC", "FAC_SCOPE", "FAC_UI", "FAC_BUILD_TOOLS", "FAC_PR_FOOTER", "FAC_BACKUP_REMOTE",
                 "FAC_PLACE_DENY", "FAC_HOST", "FAC_LOCAL_RUN", "FAC_NO_QUEUE", "FAC_SAMPLES", "FAC_CLOUD")
