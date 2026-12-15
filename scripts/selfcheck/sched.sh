@@ -1397,7 +1397,7 @@ ok "删远程活的目录只走一处核对：~/fac 到目标哪一级是软链�
 
 # 20d. 停远程活：活名带命令行记号的，直接调驱动也不收、不执行；老版本派的活没有令牌、又不理 TERM 的，停到真没了才算停干净；不沿用环境里别人的令牌
 #      （负向核对：去掉驱动入口那条 case，inj 被建出来，红；leftpids 换回 scanpids，进程还在却退 0，红；去掉开头清空令牌那句，旁人的进程被停，红）
-rm -f "$DRH/inj"; dsh poll FAC_JOB='x$(touch inj)' FAC_OUT="$T/injo"; a=$?; dsh "destroy stop" FAC_JOB='x$(touch inj)' FAC_OUT="$T/injo"; [ "$a" = 2 ] && [ $? = 2 ] && [ ! -e "$DRH/inj" ] && [ ! -e inj ]; wa=$?
+rm -f "$DRH/inj"; dsh poll FAC_JOB='x$(touch inj)' FAC_OUT="$T/injo"; a=$?; dsh "destroy stop" FAC_JOB='x$(touch inj)' FAC_OUT="$T/injo"; b=$?; [ "$a" = 2 ] && [ "$b" = 2 ] && [ ! -e "$DRH/inj" ] && [ ! -e inj ]; wa=$?
 mkdir -p "$DRH/fac/out/notok"; bash -c 'trap "" TERM; while :; do sleep 0.2; done' & np=$!; echo $np > "$DRH/fac/out/notok/worker.pid"
 FAC_RUN_TOKEN="sc20d-$$" sleep 120 & op=$!; sleep 0.3
 dsh "destroy stop" FAC_JOB=notok FAC_RUN_TOKEN="sc20d-$$" FAC_OUT="$T/injo"; a=$?; np_st="$(ps -o stat= -p $np 2>/dev/null)"; case "$np_st" in ''|Z*) wb=0;; *) wb=1;; esac; [ "$a" = 0 ] || wb=2
