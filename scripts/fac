@@ -124,8 +124,7 @@ if "修" in title:
 print(("ui " if ui else "") + ("fix" if fix else ""))
 ' "$b")"
   names="code.md test.md"
-  case "$flags" in *ui*) names="$names ui.md";; esac
-  case "$flags" in *fix*) names="$names fix.md";; esac
+  case "$flags" in *ui*fix*) names="code.md ui.md fix.md";; *ui*) names="$names ui.md";; *fix*) names="$names fix.md";; esac   # 三份封顶：又是界面又是修，界面看截图和量数，让出 test.md
   for name in $names; do
     [ "$n" -lt 3 ] || break
     n=$((n + 1))

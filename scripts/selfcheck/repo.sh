@@ -43,7 +43,7 @@ export FAC_FACTORY_MISMATCH=理由 FAC_NO_GOAL=理由
 cb c1 '# 做个小功能
 资源：cpu=0.1 mem=0.1。'; bash "$F" run engb c1 "$X" 60 作者 >/dev/null 2>&1
 b="_tmp/factory/c1/brief.run.md";
-grep -q '先做最小能用的版本' "$b" && grep -q '测行为不测源码文字' "$b" && ! grep -q '^## 手艺：ui.md' "$b" && ! grep -q '^## 手艺：fix.md' "$b"; ok "手艺：作者活附 code.md 和 test.md，没多附 ui/fix（$(csec c1) 份）" $?
+grep -q '先做最小能用的版本' "$b" && grep -q '测行为：给输入' "$b" && ! grep -q '^## 手艺：ui.md' "$b" && ! grep -q '^## 手艺：fix.md' "$b"; ok "手艺：作者活附 code.md 和 test.md，没多附 ui/fix（$(csec c1) 份）" $?
 cb c2 '# 做个页面
 资源：cpu=0.1 mem=0.1。
 需要：界面验收'; bash "$F" run engb c2 "$X" 60 作者 >/dev/null 2>&1
