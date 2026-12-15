@@ -2433,16 +2433,18 @@ git --git-dir="$BG" update-ref refs/heads/br2 "$csha"; touch_rel -400000 "$BG/re
 git --git-dir="$BG" update-ref refs/heads/br1 "$csha"; touch_rel -400000 "$BG/refs/heads/br1"; mkdir -p "$DRH/fac/out/br1job"; printf 'BRANCH=br1\n' > "$DRH/fac/out/br1job/run.env"   # 还有结果目录记着它：留
 touch_rel -400000 "$BG/refs/heads/ghost"   # 提交主控机仓库里没有（只在裸仓库的 ghost 上）：留
 senv="FAC_PLACE_CONN=fh FAC_JOB=swp1 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE=$SP/_tmp/wt-cut FAC_BRIEF=$SP/_tmp/factory/dcut2/brief.run.md FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT=$SP FAC_PROJECT=schedproj DRIVER_REMOTE_HOME=$DRH"
-rm -rf _tmp/factory/swp1; env $senv FAC_OUT="$SP/_tmp/factory/swp1/out-zcode" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push > "$T/swpush" 2>&1; sw=$?
-swtxt="$(cat _tmp/factory/swp1/out-zcode/remote-sweep.txt 2>/dev/null)"; swb=0
-has "$swtxt" '远程 fh 残留：删 old1' && has "$swtxt" '留 rec：3 天内动过' && grep -q '留 use：工人进程 [0-9]* 还在' <<<"$swtxt" && has "$swtxt" '留 hel：主控机上有它的占用登记（在用，或待恢复）' && has "$swtxt" '留 dir：工作目录有没提交的改动' && has "$swtxt" '留 unp：工作目录的提交没推上裸仓库（或看不出）' && has "$swtxt" '删 onlyw' && has "$swtxt" '留 lnk：目录是软链接或不在 ~/fac 下' && has "$swtxt" '留 sp ace：名字不像活名' && has "$swtxt" '删材料分支 fac/mat-old' && has "$swtxt" "删分支 br2（提交 $csha 主控机仓库里有）" && has "$swtxt" '留分支 br1：还有结果目录记着它' || swb=1
-[ ! -e "$DRH/fac/out/old1" ] && [ ! -e "$DRH/fac/work/old1" ] && [ ! -e "$DRH/fac/work/onlyw" ] || swb=1
-for d in out/rec out/use out/hel out/dir work/dir out/unp work/unp "out/sp ace" out/-weird out/br1job; do [ -d "$DRH/fac/$d" ] || swb=1; done
-[ -L "$DRH/fac/out/lnk" ] && [ -d "$T/elsewhere" ] || swb=1
-git --git-dir="$BG" rev-parse -q --verify refs/heads/fac/mat-old >/dev/null 2>&1 && swb=1; git --git-dir="$BG" rev-parse -q --verify refs/heads/br2 >/dev/null 2>&1 && swb=1
-for b in main cutw fac/mat-new br1 ghost; do git --git-dir="$BG" rev-parse -q --verify "refs/heads/$b" >/dev/null 2>&1 || swb=1; done
-[ "$sw" = 0 ] || swb=1
-[ $swb = 0 ] || { echo "--20a push=$sw--"; cut -c1-300 "$T/swpush" | tail -15; ls "$DRH/fac/out" "$DRH/fac/work"; }
+rm -rf _tmp/factory/swp1; mkdir -p _tmp/factory/swp1/out-zcode   # fac run 会先建好这件活的 out 目录，扫描的说明写在这里
+env $senv FAC_OUT="$SP/_tmp/factory/swp1/out-zcode" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push > "$T/swpush" 2>&1; sw=$?
+swtxt="$(cat _tmp/factory/swp1/out-zcode/remote-sweep.txt 2>/dev/null)"; swb=""
+has "$swtxt" '远程 fh 残留：删 old1' && has "$swtxt" '留 rec：3 天内动过' && grep -q '留 use：工人进程 [0-9]* 还在' <<<"$swtxt" && has "$swtxt" '留 hel：主控机上有它的占用登记（在用，或待恢复）' && has "$swtxt" '留 dir：工作目录有没提交的改动' && has "$swtxt" '留 unp：工作目录的提交没推上裸仓库（或看不出）' && has "$swtxt" '删 onlyw' && has "$swtxt" '留 lnk：目录是软链接或不在 ~/fac 下' && has "$swtxt" '留 sp ace：名字不像活名' && has "$swtxt" '删材料分支 fac/mat-old' && has "$swtxt" "删分支 br2（提交 $csha 主控机仓库里有）" && has "$swtxt" '留分支 br1：还有结果目录记着它' || swb="${swb} 第2处;"
+[ ! -e "$DRH/fac/out/old1" ] && [ ! -e "$DRH/fac/work/old1" ] && [ ! -e "$DRH/fac/work/onlyw" ] || swb="${swb} 第3处;"
+for d in out/rec out/use out/hel out/dir work/dir out/unp work/unp "out/sp ace" out/-weird out/br1job; do [ -d "$DRH/fac/$d" ] || swb="${swb} 第4处;"; done
+[ -L "$DRH/fac/out/lnk" ] && [ -d "$T/elsewhere" ] || swb="${swb} 第5处;"
+git --git-dir="$BG" rev-parse -q --verify refs/heads/fac/mat-old >/dev/null 2>&1 && swb="${swb} 第6处;"; git --git-dir="$BG" rev-parse -q --verify refs/heads/br2 >/dev/null 2>&1 && swb="${swb} 第6处;"
+for b in main cutw fac/mat-new br1 ghost; do git --git-dir="$BG" rev-parse -q --verify "refs/heads/$b" >/dev/null 2>&1 || swb="${swb} 第7处;"; done
+[ "$sw" = 0 ] || swb="${swb} 第8处;"
+[ -n "$swb" ] && swb=1 || swb=0   # 哪处没对写进说明，退出码只看有没有
+[ "$swb" = 0 ] || { echo "--20a push=$sw 哪处没对：$swb--"; cut -c1-300 "$T/swpush" | tail -15; ls "$DRH/fac/out" "$DRH/fac/work"; }
 ok "派工前顺手扫远程：过期、没人在用、没占用登记、干净且都推上了的才删；没过期、在用、有占用、有改动、没推回、名字带空格、软链接的都留并说一句；过期材料分支删，作者分支没有对应目录、过期、提交主控机有才删 $swtxt" $swb
 kill "$upid" 2>/dev/null; rm -f "$lhel"; rm -rf "$DRH/fac/out" "$DRH/fac/work" _tmp/factory/swp1 "$T/elsewhere"
 for b in fac/mat-new br1 ghost; do git --git-dir="$BG" update-ref -d "refs/heads/$b"; done; true

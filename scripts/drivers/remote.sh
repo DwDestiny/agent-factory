@@ -234,7 +234,7 @@ sweep_branch_delete() {
 EOG
 # 派工前顺手扫这台远程机（说明见文件头）。候选分支的提交在不在主控机仓库里，回到主控机核了再删
 remote_sweep() {
-  local busyjobs skip out="" cands="" say br sha
+  local busyjobs skip out="" cands="" say del br sha
   busyjobs="$(python3 - "$HERE/.." "${FAC_PLACE:-}" "$CONN0" 2>/dev/null <<'PYBUSY'
 import sys; sys.path.insert(0, sys.argv[1]); import placing
 place, conn = sys.argv[2], sys.argv[3]
@@ -245,7 +245,10 @@ PYBUSY
   skip="$JOB $busyjobs"
   out="$(rsh "$(printf '%s\n' "$GUARD" "KEEP=$KEEP" "JOB=$(q "$JOB")" "PROJECT=$(q "$PROJECT")" "SKIP=$(q "$skip")" sweep_dirs sweep_mat sweep_branch_list)" 2>/dev/null)" || { echo "顺手扫 $H 没扫成（$(twhy "$?" "$T_SSH")），不影响派工" >&2; return 0; }
   while IFS=$'\t' read -r _ br sha; do [ -n "$br" ] && git -C "$ROOT" cat-file -e "${sha}^{commit}" 2>/dev/null && cands+="$br	$sha"$'\n'; done <<<"$out"
-  [ -z "$cands" ] || out+="$(rsh "$(printf '%s\n' "$GUARD" "PROJECT=$(q "$PROJECT")" "LIST=$(q "$cands")" sweep_branch_delete)" 2>/dev/null)"$'\n'
+  if [ -n "$cands" ]; then   # 先拼好脚本再调（嵌在 out+= 的命令替换里，自检环境下曾拼出空的 LIST）
+    del="$(rsh "$(printf '%s\n' "$GUARD" "PROJECT=$(q "$PROJECT")" "LIST=$(q "$cands")" sweep_branch_delete)" 2>/dev/null)"
+    out+=$'\n'"$del"
+  fi
   say="$(printf '%s\n' "$out" | grep -v '^CAND' | grep . | sed "s/^/远程 ${H} 残留：/")"
   [ -n "$say" ] || return 0
   { printf '%s\n' "$say" > "$OUT/remote-sweep.txt"; } 2>/dev/null; printf '%s\n' "$say" >&2
