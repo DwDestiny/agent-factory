@@ -277,6 +277,82 @@ rm -f .factory/pumpgate.tmp
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·主检出配置不一致退 2：不换场所重派，叫醒原因就是闸门原话" $?
 rm -rf .factory/queue .factory/pump
 
+# 33c. 队列任务书头部“绕过：项目配置 <理由>”：主检出停在别的分支时，带理由的那件能派、bypass.tsv 多一条，工人那份 brief.run.md 不带这一行；
+#      同一项目不带的那件照样拦：叫醒第一句是停住的原因、直接给出该加的那一行、日志路径在后面；别的项目不受影响；泵自己环境里带来的 FAC_FACTORY_MISMATCH 不算；
+#      改了任务书重新入队、没带这行的不沿用上一版的放行
+#      （负向核对：launch 不把理由带给 fac run，带理由的 bp1 也拦、a 红；摘掉 worker_brief，bp1 的 brief.run.md 里有“绕过：”，b 红；
+#        launch 不摘泵环境里的 FAC_FACTORY_MISMATCH，bp3 派出去了，f 红；放行不认任务书内容，bp1 改了没带行还派，g 红）
+rm -rf "$T/bp" "$T/bq" "$CF/leases"; git clone -q "$T/sp.git" "$T/bp"; git clone -q "$T/sp.git" "$T/bq"; cd "$T/bp" || exit 2; git checkout -q -b side
+bpcnt() { grep -c 项目配置不一致 _tmp/factory/bypass.tsv 2>/dev/null || echo 0; }
+bpfpid() { python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get(sys.argv[1],{}).get("pid",""))' "$1" 2>/dev/null; }
+qjob bp1 作者 zcode 0.5 "绕过：项目配置 主检出在 side 上，照这份干"
+start_pump
+waitfor '[ -f _tmp/factory/bp1/brief.run.md ]' 40; a=$?
+fpid="$(bpfpid bp1)"; stop_pump; killgrp "$fpid"
+grep -q '^派：bp1' "$T/pump.out" && [ -s _tmp/factory/bp1/brief.run.md ] && [ "$(bpcnt)" = 1 ] && grep -q $'^项目配置不一致\tbp1\t主检出在 side 上，照这份干$' _tmp/factory/bypass.tsv; a=$?
+[ -s _tmp/factory/bp1/brief.run.md ] && ! grep -q '绕过：' _tmp/factory/bp1/brief.run.md && grep -q '^绕过：项目配置 主检出在 side 上，照这份干$' _tmp/factory/bp1/brief.md; b=$?
+rm -rf .factory/pump "$CF/leases"; qjob bp2 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w=$?
+tail -1 "$T/pump.out" | grep -q '^叫醒：主检出的 .factory 和 main 主线对不上： 主检出现在 side，不是 main：切回 main：bp2 没跑起来' && tail -1 "$T/pump.out" | grep -q '绕过：项目配置 <理由>' && ! grep -q 'FAC_FACTORY_MISMATCH' "$T/pump.out" && [ -f .factory/queue/bp2/brief.md ] && [ "$(bpcnt)" = 1 ]; c=$?
+tail -1 "$T/pump.out" | python3 -c 'import sys; s=sys.stdin.read(); x=[s.find(k) for k in ("主检出现在 side", "绕过：项目配置 <理由>", "日志：.factory/pump/bp2.log")]; print(int(-1 not in x and x == sorted(x)))'; o=$?
+cd "$T/bq" || exit 2; git checkout -q -b side; rm -rf "$CF/leases"; qjob bq1 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w2=$?
+grep -q '^叫醒：主检出的 .factory' "$T/pump.out" && ! grep -q '^派：bq1' "$T/pump.out" && [ ! -f _tmp/factory/bypass.tsv ] && [ -z "$(grep FAC_FACTORY_MISMATCH "$HOME/.config/factory/config" 2>/dev/null)" ]; e=$?
+cd "$T/bp" || exit 2; rm -rf .factory/pump "$CF/leases"; qjob bp3 作者 zcode 0.5 ""
+FAC_FACTORY_MISMATCH=泵自己环境里带的 start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w3=$?
+grep -q '^叫醒：主检出的 .factory' "$T/pump.out" && ! grep -q '^派：bp3' "$T/pump.out" && [ "$(bpcnt)" = 1 ]; f=$?
+rm -rf .factory/pump "$CF/leases"; qjob bp1 作者 zcode 0.5 "改了内容，没带那一行"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w4=$?
+grep -q '^叫醒：主检出的 .factory' "$T/pump.out" && ! grep -q '^派：bp1' "$T/pump.out" && [ "$(bpcnt)" = 1 ]; g=$?
+rm -rf .factory/pump "$CF/leases"; qjob bp1 作者 zcode 0.5 "绕过：项目配置 改了内容，这一版也带着"
+start_pump
+waitfor '[ "$(bpcnt)" = 2 ]' 40; w5=$?
+fpid="$(bpfpid bp1)"; stop_pump; killgrp "$fpid"
+[ "$w" = 0 ] && [ "$w2" = 0 ] && [ "$w3" = 0 ] && [ "$w4" = 0 ] && [ "$w5" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$o" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ] && [ "$g" = 0 ]
+ok "泵·队列任务书头部“绕过：项目配置 <理由>”：主检出在别的分支，带理由的那件能派、bypass.tsv 多一条、工人那份不带这行；不带的照样拦，叫醒第一句是原因、给出该加的那一行、日志在后面；别的项目和泵环境里带来的都不受影响；改了没带行不沿用 $w$w2$w3$w4$w5 $a$b$c$o$e$f$g" $?
+
+# 33d. “绕过：”写错当场说、不放行：理由空的、名单外的闸（验收、合并这些一律不开）、写在正文里的都不算，也不派
+#      （负向核对：parse_brief 不查名单，bp4 派出去了、bypass.tsv 多一行，红；理由空的当写了，bp5 派出去，红；正文里的也认，bp6 派出去，红）
+rm -rf .factory/pump "$CF/leases" _tmp/factory/bp1; qjob bp4 作者 zcode 0.5 "绕过：验收 就当验过了"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w=$?
+grep -q '^叫醒：任务书写错：bp4：' "$T/pump.out" && grep -q '第 4 行绕过写错：验收 不在能绕的名单里' "$T/pump.out" && ! grep -q '^派：bp4' "$T/pump.out" && [ "$(bpcnt)" = 0 ]; a=$?
+rm -rf .factory/pump "$CF/leases"; qjob bp5 作者 zcode 0.5 "绕过：项目配置"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w2=$?
+grep -q '^叫醒：任务书写错：bp5：' "$T/pump.out" && grep -q '第 4 行绕过没写理由' "$T/pump.out" && ! grep -q '^派：bp5' "$T/pump.out" && [ "$(bpcnt)" = 0 ]; b=$?
+PYTHONPATH="$H/scripts" python3 - <<'PYB' && c=0 || c=1
+import os, sys, tempfile
+import pump
+d = tempfile.mkdtemp(); p = os.path.join(d, "brief.md")
+def parse(extra):
+    open(p, "w", encoding="utf-8").write("角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n" + extra + "# 任务\n")
+    r = pump.parse_brief(p); return r["errors"], r["bypass"]
+assert parse("绕过：项目配置   　 \n") == (["第 4 行绕过没写理由（绕过：项目配置 <理由>），不收"], {})   # 只有空格、全角空格
+e, b = parse("绕过：项目配置 两行重复\n绕过：项目配置 又一行\n"); assert len(e) == 1 and "重复的绕过行" in e[0], e   # 写两行也当场说
+e, b = parse("绕过: 项目配置 半角冒号\n"); assert b == {} and "第 4 行头部写错" in e[0], e   # 半角冒号和别的头部行一样不认
+for g in ("目标", "方案", "需求", "复审", "材料", "审查", "合并", "发版", "巡园"):
+    e, b = parse("绕过：{} 写了也不放行\n".format(g)); assert b == {} and e and "不在能绕的名单里" in e[0], (g, e, b)
+e, b = parse("绕过：项目配置 理由\t带制表符\n"); assert b == {"项目配置": "理由 带制表符"} and not e, (e, b)
+body = "\n# 任务\n绕过：项目配置 正文里转述的，不算\n绕过：项目配置 又一处\n"
+open(p, "w", encoding="utf-8").write("角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n" + body); r = pump.parse_brief(p)   # 空行、标题以后的：正文
+assert r["bypass"] == {} and not r["errors"] and r["bypass_outside"] == [6, 7], (r["bypass"], r["errors"], r["bypass_outside"])
+open(p, "w", encoding="utf-8").write("".join("补一行%d\n" % i for i in range(12)) + "绕过：项目配置 第 13 行，出了头部\n")
+r = pump.parse_brief(p); assert r["bypass"] == {} and r["bypass_outside"] == [13], (r["bypass"], r["bypass_outside"])
+print("parse ok")
+PYB
+c=$?
+rm -rf .factory/pump "$CF/leases"; mkdir -p .factory/queue/bp6; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n\n# 任务\n绕过：项目配置 正文里转述的，不算\n' > .factory/queue/bp6/brief.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w3=$?
+grep -q '^叫醒：主检出的 .factory' "$T/pump.out" && grep -q '任务书第 6 行有“绕过：”，但不在头部，不算' "$T/pump.out" && ! grep -q '^派：bp6' "$T/pump.out" && [ "$(bpcnt)" = 0 ]; d=$?
+[ "$w" = 0 ] && [ "$w2" = 0 ] && [ "$w3" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; ok "泵·“绕过：”写错当场说、不放行：理由空的、名单外的闸、写在正文里的都不算也不派 $w$w2$w3 $a$b$c$d" $?
+rm -rf "$T/bp" "$T/bq" "$CF/leases"; cd "$SP" || exit 2
+
 # 34. 永远派不出去（要 99 核，超过本机钉的 4 核）：到派不动时限叫醒，写明哪件为什么
 qjob phuge 作者 zcode 99 ""
 FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
