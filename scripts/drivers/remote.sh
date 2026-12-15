@@ -178,7 +178,8 @@ rmtmp() {   # rmtmp <活名>：这件活的临时目录。结果目录先核过�
   o="$HOME/fac/out/$1"
   [ -e "$o" ] || return 0
   if [ -e "$o/tmpdir" ] || [ -L "$o/tmpdir" ]; then
-    if [ ! -f "$o/tmpdir" ] || [ -L "$o/tmpdir" ] || ! read -r t < "$o/tmpdir" 2>/dev/null || [ "$t" != "/tmp/fac-$(id -u)/$1" ]; then
+    [ ! -f "$o/tmpdir" ] || [ -L "$o/tmpdir" ] || ! IFS= read -r t < "$o/tmpdir" 2>/dev/null || [ "$t" != "/tmp/fac-$(id -u)/$(export LC_ALL=C; printf '%q' "$1")" ] || t="/tmp/fac-$(id -u)/$1"   # 0.11 写下的中文活名是转义过的样子，认得出就是同一个目录
+    if [ ! -f "$o/tmpdir" ] || [ -L "$o/tmpdir" ] || [ "$t" != "/tmp/fac-$(id -u)/$1" ]; then
       DELWHY="不删 ${o}：里面的 tmpdir 记的不是 /tmp/fac-$(id -u)/$1 这一种写法，短临时目录说不清"; return 3
     fi
     for part in "/tmp/fac-$(id -u)" "$t"; do   # 短目录这两级在的话：不是软链接、是目录、属主是自己（/tmp 里人人都建得了）
@@ -789,9 +790,9 @@ cat > "\$out/run.env" <<'EOFENV'
 $envs
 EOFENV
 # 这件活的临时目录：~/fac/out/<活名>/tmp，活结束连结果目录一起删。路径超过 64 字节就放不下套接字了（上限 104 字节），换短的专属目录 /tmp/fac-<uid>/<活名>，路径登记在结果目录里
-t="\$HOME/fac/out/$(q "$JOB")/tmp"
-if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/$(q "$JOB")"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
-printf 'FAC_TMP=%s\n' "\$t" >> "\$out/run.env"
+t="\$HOME/fac/out/\$JOB/tmp"   # 活名走 $envs 里的 JOB：q 打的是“裸着拼”的写法，套进双引号里中文名会原样留下 $'\351…' 这串转义（2026-12-15：中文活名收尾全卡住）
+if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/\$JOB"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
+(export LC_ALL=C; printf 'FAC_TMP=%q\n' "\$t") >> "\$out/run.env"
 nohup bash "\$HOME/\$KIT/runner" "\$out" > "\$out/driver.log" 2>&1 < /dev/null &
 echo \$! > "\$out/worker.pid"
 echo started
@@ -819,7 +820,7 @@ pull)
   if [ -d "${FAC_NOTE_DIR:-}" ]; then pullrs "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程笔记没取回本机；"; exit 1; }; fi
   sshrun "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
   rm -f "$OUT/evidence.sync"
-  if rsh "[ -d \"\$HOME/$(q "$RW")/_tmp/evidence\" ]" >/dev/null 2>&1; then
+  if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
     [ ! -L "$WT/_tmp" ] || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 是软链接，拉回来会盖掉别处的文件，换成真目录再拉）远程证据没取回本机；"; exit 1; }
     rm -rf "$WT/_tmp/evidence"
     mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
@@ -829,7 +830,7 @@ pull)
     printf 'evidence-none\n' > "$OUT/evidence.sync"
   fi
   # 设计、调研这类活把文档写在工作树的 _tmp/out/（不进提交）：一起带回来，不然远程目录一删就没了。有却取不回，和别的没取回一样算拉回失败、远程留着
-  if rsh "[ -n \"\$(find \"\$HOME/$(q "$RW")/_tmp/out\" -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
+  if rsh "[ -n \"\$(find \"\$HOME/\"$(q "$RW")/_tmp/out -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
     mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { rc=$?; rm -rf "$OUT/deliver"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
   fi
   sshrun "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :

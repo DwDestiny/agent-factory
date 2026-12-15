@@ -310,7 +310,7 @@ npx github:DwDestiny/agent-factory
 | 找出没人用的 skill | `fac skills` |
 | 全部命令和开关 | `fac help` |
 
-**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。
+**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。每件活干完、判了结论、卡住了，都会叫醒主会话：主会话在项目里开着 `fac pump` 就收得到，调度室重启也不断。给多少时间照任务书里写的“时限：N 分钟”，没写是 30 分钟。
 
 活放在哪跑：`fac run` 从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：`FAC_LOCAL_RUN=on` 只在本机，`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 

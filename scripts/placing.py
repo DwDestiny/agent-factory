@@ -178,13 +178,15 @@ def release_lease(path, pid=None):
         return False
 
 
-def hold_lease(path, why, **extra):
+def hold_lease(path, why, idle=False, **extra):
     """标保留：远程还有没回本机的东西（拉回失败、重派保护拦下）。带 held 的登记不会过期，只有恢复命令核对通过后释放。
     extra（工作树、时限、角色）记进登记，fac health 拼恢复命令要用；已经有了的不覆盖。"""
     row = read_json_line(path)
     if row is None:
         return False
     row["held"] = why
+    if idle:
+        row["idle"] = True   # 工人已经停干净，只剩文件没收回：留着登记护住那份目录，不再占核、内存和名额
     row.setdefault("held_ts", int(time.time()))
     for k, v in extra.items():
         if v:
@@ -233,6 +235,8 @@ def free_detail(facts, leases, now=None):
     reserved_mem = reserved_cpu = 0.0
     res_by = []
     for row in leases or []:
+        if row.get("idle"):
+            continue
         rc = _f(row.get("cpu"))
         try:
             age = now - float(row["ts"])
@@ -920,7 +924,7 @@ def group_conflict(place, meta, req, leases, facts):
     用户 2026-12-14：一处开着会话时，别的工人照常按剩余容量用这台机器；累不累交给探到的负载和登记的占用（按大者扣）。
     返回出局原因，能放返回空串。"""
     g = group_key(place, meta)
-    rows = [x for x in leases if g and x.get("group") == g]
+    rows = [x for x in leases if g and x.get("group") == g and not x.get("idle")]
     if not rows:
         return ""
     share = meta.get("share", "")
@@ -935,7 +939,7 @@ def group_conflict(place, meta, req, leases, facts):
 
 def cap_count(engine, leases):
     """账号并发数的是自己机器上这家工人在跑的件数：构建活不算，插件 meta 写了 account_cap=no 的场所（借来的别家机器）不算。"""
-    return sum(1 for x in leases if x.get("engine") == engine and x.get("kind") != "build"
+    return sum(1 for x in leases if x.get("engine") == engine and x.get("kind") != "build" and not x.get("idle")
                and plugin_meta(x.get("place_type", "")).get("account_cap") != "no")
 
 def pid_rows(rows):
@@ -1873,6 +1877,7 @@ def main(argv):
     p.add_argument("--wt", default="")
     p.add_argument("--tmo", default="")
     p.add_argument("--role", default="")
+    p.add_argument("--idle", action="store_true")   # 工人确认停了才带
     args = ap.parse_args(argv)
     if args.cmd == "release":
         return 0 if release_lease(args.path, args.pid) else 1
@@ -1903,7 +1908,7 @@ def main(argv):
         return 0
     if args.cmd == "hold":
         with lease_lock():
-            return 0 if hold_lease(args.path, args.why, wt=args.wt, tmo=args.tmo, role=args.role) else 1
+            return 0 if hold_lease(args.path, args.why, idle=args.idle, wt=args.wt, tmo=args.tmo, role=args.role) else 1
     if args.cmd == "held":
         project = os.path.basename(os.path.abspath(args.root))
         if getattr(args, "all", False):

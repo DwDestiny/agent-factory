@@ -15,9 +15,11 @@ case "$job" in
   *) sleep 0.2 ;;
 esac
 case "$job" in
+  *nv*-验收) say='- 结论：**NOT_VERIFIED**；证据写了' ;;
   *no1*) say="结论：NO" ;;
   *-审查|*-验收) say="结论：YES" ;;
 esac
+printf '%s\n' "${4:-}" > "$out/tmo"
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
 echo "$rc" > "$out/rc"; exit "$rc"
 E
@@ -66,6 +68,65 @@ grep -q '^派：pbad' "$T/step.out"; h=$?
 J="$(jj)"; hasf "$J" '"suspended": []'; i=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ]; ok "泵一步·任务书写错挂起单件、别的活照派、改了解除、事件不重复" $?
 cln; rm -rf _tmp/wt-pbad _tmp/wt-pgood _tmp/factory/pbad _tmp/factory/pgood
+
+# ps2a. 干完就得有人知道（2026-12-15 四个项目八件活干完没通知）：① 作者交活、没配验收审查，写“交活了”；② 只排了验收、过了，写“验收 YES”；
+#       ③ 验收人写 NOT_VERIFIED 认成 NO，不再报“判不了”；④ 同一件第二轮结果和上一轮一字不差，照样再写一条；⑤ 任务书写 90 分钟就给 90 分钟，不再追加一行 30 分钟
+#      （负向核对：① 去掉那句 append_event，红；② 去掉 elif step_mode，红；③ round_result 不认三个词，红；④ 去掉 forget_events，第二轮没有新事件，红；⑤ launch 改回 1800，红）
+evr() { grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null; }
+reap1() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
+cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; runstep 1; reap1 plone 交活了 1; a=$?
+[ "$(cat _tmp/factory/plone/out-zcode/tmo)" = 5400 ] && ! grep -q '^时限：30 分钟' _tmp/factory/plone/brief.md; e=$?
+qjob plone-验收 验收 devin 0.5 ""; runstep 1; reap1 plone "验收 YES" 1; b=$?
+qjob pnv 作者 zcode 0.5 ""; runstep 1; reap1 pnv 交活了 1; qjob pnv-验收 验收 devin 0.5 ""; runstep 1; reap1 pnv "验收 NO" 1; c=$?
+qjob pnv-验收 验收 devin 0.5 "第二轮"; runstep 1; reap1 pnv "验收 NO" 2; d=$?
+qjob pdes 调研 zcode 0.5 "时限：08 分钟"; runstep 1; reap1 pdes 交活了 1 && [ "$(cat _tmp/factory/pdes/out-zcode/tmo)" = 480 ]; f=$?
+cp _tmp/factory/pnv-验收/brief.run.md "$T/brun"; sed '/^证据目录：/d' "$T/brun" > _tmp/factory/pnv-验收/brief.run.md; [ "$(bash "$F" result pnv-验收 | cut -f2)" = 判不了 ]; g=$?   # 不是验收的报告里出现这三个词，不算结论
+[ "$a$b$c$d$e$f$g" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--ps2a 调研=$f 非验收=$g 交活=$a 验收过=$b 认NO=$c 第二轮=$d 时限=$e--"; cat .factory/pump/events.jsonl "$T/step.out"; }
+ok "泵一步·干完都有通知：作者交活、单独一道验收过了、第二轮同样的结果都写事件；NOT_VERIFIED 认成 NO；时限照任务书写的给" $r
+
+# ps2b. 干完了、远程那份没收干净（占用标着保留、起它的进程已退）：结果照收、写通知，只收一次，不占核；工人没确认停的保留占用照样占着
+#      （负向核对：active_project_leases 不剔掉它，一直当在跑，没有事件，红；free_detail 不看 idle，空出核少 4，红；带 idle 的也没区分，第二条占用不扣，红）
+cln; qjob pheld 作者 zcode 0.5 ""; runstep 1; gone; mkdir -p "$CF/leases"; for i in $(seq 1 50); do ls "$CF/leases" | grep -q pheld || break; sleep 0.1; done
+printf '拉回失败：拉回或清理没成（驱动退出 3），远程工作目录保留\n' > _tmp/factory/pheld/out-zcode/envfail
+python3 - "$CF/leases/fh__r__pheld-zcode" "$(basename "$PWD")" <<'PYH'
+import json,sys,time
+json.dump({"place":"fh","place_type":"host","project":sys.argv[2],"job":"pheld","engine":"zcode","role":"作者","kind":"worker","cpu":4,"mem":4,"pid":999999,"proc_start":"1","ts":time.time()-600,"held":"拉回或清理失败，待恢复"},open(sys.argv[1],"w"))
+PYH
+touch -t 202001010000 "$T/oldrc"; python3 - "$H" "$PWD" <<'PYU' > "$T/unre"; u=$?
+import os,sys,json,time
+sys.path.insert(0,sys.argv[1]+"/scripts"); import dispatch
+rc=sys.argv[2]+"/_tmp/factory/pheld/out-zcode/rc"; now=os.path.getmtime(rc)
+print(len(dispatch.unreaped(sys.argv[2],now+400)), len(dispatch.unreaped(sys.argv[2],now+10)))
+PYU
+runstep 0; a=$?; [ "$(evr pheld 交活了)" = 1 ] && grep -q '远程没收干净（拉回失败' .factory/pump/events.jsonl; b=$?
+J="$(jj)"; hasf "$J" '"inflight": 0' && hasf "$J" '"cpu": 0.0'; c=$?
+runstep 0; runstep 0; [ "$(evr pheld 交活了)" = 1 ]; d=$?
+python3 "$H/scripts/placing.py" hold --path "$CF/leases/fh__r__pheld-zcode" --why x --idle; python3 - "$H" "$CF/leases/fh__r__pheld-zcode" <<'PYI'; e=$?
+import json,sys
+sys.path.insert(0,sys.argv[1]+"/scripts"); import placing
+f={"cpu":8,"loadfree":8,"memfree":8}; x=json.load(open(sys.argv[2])); y=dict(x); y.pop("idle")
+sys.exit(0 if placing.free_detail(f,[x])[0]==8 and placing.free_detail(f,[y])[0]<8 else 1)
+PYI
+[ "$a$b$c$d$e$u" = 000000 ] && [ "$(cat "$T/unre")" = "1 0" ]; r=$?; [ $r = 0 ] || { echo "--ps2b 步=$a 通知=$b 不占=$c 只一次=$d idle=$e 健康=$u $(cat "$T/unre")--"; cat .factory/pump/events.jsonl; }
+ok "泵一步·远程没收干净的活照样收结果、写一次通知，工人停了的不占核；干完 5 分钟没人收的 fac health 报出来" $r
+cln; rm -rf _tmp/wt-pdes _tmp/factory/pdes _tmp/wt-plone _tmp/wt-pnv _tmp/wt-pheld _tmp/factory/plone* _tmp/factory/pnv* _tmp/factory/pheld
+
+# ps2c. 调度室换版、重启断几秒：主会话等着的 fac pump 接着等，重启后来的事件照样打出来；真停了过宽限才说不在跑
+#      （负向核对：一看不在跑就退，第一条拿不到事件，红；宽限后还不退，第二条超时，红）
+cln; mkdir -p .factory/pump "$CF/dispatch"; echo '{}' > .factory/pump/state.json; qjob pwait 作者 zcode 99 ""
+alive() { python3 - "$H" "$$" <<'PYA' > "$CF/dispatch/alive"
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts"); import placing
+print(sys.argv[2], placing.process_start(int(sys.argv[2])), time.time())
+PYA
+}
+alive; timeout 60 bash "$F" pump > "$T/w1" 2>&1 & wp=$!
+sleep 3; rm -f "$CF/dispatch/alive"; sleep 4; kill -0 $wp 2>/dev/null; a=$?
+alive; echo '{"id": 1, "t": "x", "job": "pwait", "reason": "重启后的事", "action": "看看"}' > .factory/pump/events.jsonl; wait $wp; b=$?; grep -q '^叫醒：重启后的事' "$T/w1"; c=$?
+alive; ( sleep 2; rm -f "$CF/dispatch/alive" ) & FAC_PUMP_DISPATCH_GRACE_S=2 timeout 40 bash "$F" pump > "$T/w2" 2>&1; d=$?; wait; grep -q '调度室不在跑了' "$T/w2"; e=$?
+[ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--ps2c 还在等=$a 退=$b 拿到=$c 宽限后退=$d 说了=$e--"; cat "$T/w1" "$T/w2"; }
+ok "泵等事件·调度室重启断几秒接着等、重启后的事件拿得到；真停了过宽限才退" $r
+rm -rf "$CF/dispatch"; cln
 
 # ps3. 验收任务书没二选一：挂起单件（不是环境失败、不占整轮），写上“需要：无界面”自动解除照派
 #     （负向核对：当成普通放不下留队，suspended 空，红；写了行还不解除，不派，红）

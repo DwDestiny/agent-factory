@@ -214,8 +214,11 @@ def project_name(root):
 
 
 def active_project_leases(root):
+    """这个项目在跑的活的占用。标着保留、起它的进程已经没了的不算在跑：活早干完了，只是远程那份没收干净。
+    把它算在跑，结果就永远不收、没人知道它干完了（2026-12-15：五件验收因此一两个小时没有通知）。"""
     proj = project_name(root)
-    return [x for x in placing.active_leases(placing.read_leases()) if x.get("project") == proj]
+    return [x for x in placing.active_leases(placing.read_leases()) if x.get("project") == proj
+            and not (x.get("held") and not placing.process_alive(x.get("pid", 0), x.get("proc_start", "")))]
 
 
 def inflight_reservations(root, st, leases):
@@ -493,6 +496,27 @@ def append_event(root, st, job, reason, action):
     return True
 
 
+def forget_events(st, *jobs):
+    """忘掉这几件写过的事件：去重只挡同一轮里反复写，不挡下一轮。"""
+    ded = st.get("ev_dedupe") or {}
+    for k in [k for k in ded if k.split("\x00", 1)[0] in jobs]:
+        ded.pop(k, None)
+
+
+def leftover_note(outcome):
+    """活干完了、远程那份没收干净的，跟着通知说一句（证据可能还在远程）。"""
+    why = compact(read_text(os.path.join(outcome.get("out") or "", "envfail")), 160) if outcome.get("out") else ""
+    return "。远程没收干净（{}），证据可能还在那边：fac health 看恢复命令".format(why) if why else ""
+
+
+def brief_seconds(text):
+    """任务书自己写的时限（“时限：90 分钟”，前面带列表记号的也认），没写用 FAC_PUMP_TMO（缺省 30 分钟）。最长 3 小时。"""
+    m = re.search(r"(?m)^[-*\s]*时限\s*[：:]\s*(\d+)\s*分钟", text)
+    if m and int(m.group(1)) > 0:
+        return min(int(m.group(1)), 180) * 60
+    return int(os.environ.get("FAC_PUMP_TMO", "1800"))
+
+
 def read_cursor(root):
     try:
         return int(read_text(os.path.join(pump_dir(root), "events.read")).strip())
@@ -636,7 +660,7 @@ def launch(root, job, spec, st, children, step_mode=False):
     except OSError:
         pass
     env["FAC_PUMP_RC"] = rcfile
-    argv = ["bash", fac_path(), "run", eng, job, wt, str(int(os.environ.get("FAC_PUMP_TMO", "1800"))), role]
+    argv = ["bash", fac_path(), "run", eng, job, wt, str(brief_seconds(src)), role]
     # 先落盘“要派这件”（还没有 pid）：被杀在起进程前后，重启都认得出这件派过没有
     st["inflight"][job] = {"pid": 0, "proc_start": "", "launching": True, "engine": eng, "role": role,
                            "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src),
@@ -811,6 +835,7 @@ def finalize_one(root, st, job, children, step_mode=False):
     outcome = read_outcome(root, job, info.get("started", 0), info.get("round", ""))
     role = info.get("role", "")
     thing = thing_of(job)
+    forget_events(st, job, thing)   # 这是新跑完的一轮：和上一轮一字不差的结果也要再叫一次
     log = log_since(root, job, info.get("log_offset", 0))
     if placement_waited_out(outcome, log):
         requeue_job(root, job)
@@ -864,6 +889,8 @@ def finalize_one(root, st, job, children, step_mode=False):
                 text = "角色：{}\n".format(rname) + text
             enqueue(root, thing + suffix, text, rname)
             enqueued.append(rname)
+        if step_mode and not enqueued:
+            append_event(root, st, job, "交活了", "{} 做完交回来了，没配验收、审查任务书，后面不会自己接着走：看报告，再决定验收、返工还是合并。报告在 {}{}".format(job, outcome.get("out", ""), leftover_note(outcome)))
         print("收：{}（作者）交了{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步"), flush=True)
     elif role in JUDGE_ROLES:
         verdict = outcome.get("verdict") or "判不了"
@@ -877,14 +904,21 @@ def finalize_one(root, st, job, children, step_mode=False):
             if verdict == "NO":
                 emit(root, st, "{} NO".format(role), "{} 的{}判了 NO。把两边意见合成一份返工任务书重新入队，再起泵。意见在 {}".format(thing, role, outcome.get("out", "")), job=thing, level="notify", step_mode=step_mode)
                 return
-            emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵".format(thing, role, outcome.get("out", "")), job=thing, level="notify", step_mode=step_mode)
+            emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, role, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
             return
         st.setdefault("verdicts", {}).setdefault(thing, {})[role] = "YES"
         both = all(st["verdicts"][thing].get(r) == "YES" for r in JUDGE_ROLES)
         if both:
             append_ready(root, thing)
             print("收：{} 验收审查双 YES，进待合并".format(thing), flush=True)
+        elif step_mode:
+            other = "审查" if role == "验收" else "验收"
+            names = set(scan_queue(root)) | set(st.get("inflight", {}))
+            if not any(thing_of(n) == thing and n != thing and n.endswith("-" + other) for n in names):   # 另一道没排也没在跑：没人会接着走，得说一声
+                append_event(root, st, thing, "{} YES".format(role), "{} 的{}过了，{}没排：要就补一份任务书入队，不要就合并。报告在 {}{}".format(thing, role, other, outcome.get("out", ""), leftover_note(outcome)))
         save_state(root, st)
+    elif step_mode:   # 设计、调研：没有下一道，做完就得有人看
+        append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
 
 
 LAUNCH_GRACE_S = 120   # “要派”落盘后证据（占用账/running/round/.fac-rc）出现的宽限：过了还没有就当进程没起来过
@@ -1166,7 +1200,9 @@ def pump_round(root, st, step_mode=False, max_n=None):
         round_note(root, st, "该合一批", "最老的 {} 等了 60 分钟：跑一次批量合并（fac land），合完再起泵".format(rows[0]["job"]), step_mode)
     queue = scan_queue(root)
     leases = active_project_leases(root)
-    if not queue and not leases and not st.get("inflight"):
+    if queue or leases or st.get("inflight"):
+        forget_events(st, "")   # 又忙起来了：下次再空，照样叫一声
+    else:
         round_note(root, st, "队列空了", "资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", step_mode)
     launched, blockers, waiting = [], [], []
     if step_mode:
@@ -1281,6 +1317,7 @@ def ensure_registered(root):
 def wait_events(root, minutes):
     """调度室在跑时 fac pump 不派活：没读的叫醒事件来了全打出来、记成已读、退出；没有就等到分钟数到点。"""
     deadline = time.time() + minutes * 60 if minutes else None
+    grace, gone = float(os.environ.get("FAC_PUMP_DISPATCH_GRACE_S", "120")), None
     while True:
         evs = unread_events(root)
         if evs:
@@ -1295,7 +1332,11 @@ def wait_events(root, minutes):
         if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not unread_events(root):
             print("叫醒：队列空了：资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", flush=True)
             return 0
-        if not dispatch_alive():
+        if dispatch_alive():
+            gone = None
+        elif gone is None:
+            gone = time.time()   # 换版、重启会断几秒到几十秒：接着等，别让主会话以为没事了
+        elif time.time() - gone >= grace:
             print("调度室不在跑了：这次没派活也没等到事件。再跑一次 fac pump 就回到老样子自己派", flush=True)
             return 0
         time.sleep(1)

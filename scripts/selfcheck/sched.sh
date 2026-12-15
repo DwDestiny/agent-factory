@@ -1140,6 +1140,18 @@ python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["facts"]; sys.exit(0
 # 干完自动清理：临时文件关进 ~/fac/out/<活名>/tmp（TMPDIR），拉回核过以后结果目录连临时目录、工作目录一起删（以前结果目录从不删，几十件堆到 GB 级）
 [ "$a" = 0 ] && [ "$pf" = 0 ] && grep -q remote-worker-report _tmp/factory/dr1/out-zcode/stdout.txt && [ "$(cat _tmp/factory/dr1/out-zcode/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 1 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fh"' && [ -f "$DRH/note-reached" ] && [ "$(cat _tmp/factory/dr1/out-zcode/tmpdir.txt)" = "$(rtmpd dr1)" ] && [ ! -e "$(rtmpd dr1)" ] && [ ! -e "$DRH/fac/out/dr1" ] && [ ! -d "$DRH/fac/work/dr1" ]; rc18a=$?; [ $rc18a = 0 ] || { echo "--18a fac out--"; cat "$T/o"; cat "$CF/probe/fh" 2>/dev/null; ls "$DRH/fac/out/dr1" "$DRH/fac/kit/zcode" 2>&1 | head -20; cat "$DRH/fac/out/dr1/driver.log" 2>/dev/null | tail -5; }
 ok "真 remote.sh 跑通七步：_tmp 相对工作树不重复，note.sh 带到远程，主体写 rc/cost，跑完 destroy 清克隆和结果目录（临时目录在里面）；探测吃注入的假资源" $rc18a
+# 18a2. 活名带中文（“×-验收”是工厂自己起的名字）也要走完全程：证据拉得回来、远程删干净、占用放掉；0.11 写下的转义过的 tmpdir 认得出
+#      （负向核对：start 里改回 "…/$(q "$JOB")"，tmpdir 记成 $'\\351…'，收尾不干净、占用留着，红；pull 改回 "\$HOME/$(q "$RW")/_tmp/evidence"，证据算没有，红）
+cnj="dr-很长很长的中文活名-验收"; mkdir -p "_tmp/factory/$cnj"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "_tmp/factory/$cnj/brief.md"; rm -rf "$CF/leases" _tmp/wt-dr/_tmp/evidence
+printf '%s\n' 'mkdir -p _tmp/evidence _tmp/out; echo 证据 > _tmp/evidence/a.txt; echo 文档 > _tmp/out/d.md' >> "$EN/zcode"
+DRIVER_REMOTE_HOME="$DRH" PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode "$cnj" _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
+grep -q '^evidence-synced' "_tmp/factory/$cnj/out-zcode/evidence.sync" && [ "$(cat _tmp/wt-dr/_tmp/evidence/a.txt)" = 证据 ] && [ "$(cat "_tmp/factory/$cnj/out-zcode/deliver/d.md")" = 文档 ]; b=$?
+[ "$(cat "_tmp/factory/$cnj/out-zcode/tmpdir.txt")" = "$(LC_ALL=C; rtmpd "$cnj")" ] && [ ! -e "$DRH/fac/out/$cnj" ] && [ ! -e "$DRH/fac/work/$cnj" ] && [ ! -e "/tmp/fac-$(id -u)/$cnj" ] && ! ls "$CF/leases" | grep -q dr-; c=$?
+mkdir -p "$DRH/fac/out/$cnj" "/tmp/fac-$(id -u)/$cnj"; (export LC_ALL=C; printf '/tmp/fac-%s/%q\n' "$(id -u)" "$cnj") > "$DRH/fac/out/$cnj/tmpdir"
+{ sed -n "/^IFS= read -r -d '' GUARD/,/^EOG$/p" "$H/scripts/drivers/remote.sh" | sed '1d;$d'; echo "rmtmp '$cnj' || { echo \"\$DELWHY\"; exit 3; }"; } | HOME="$DRH" bash > "$T/o2" 2>&1; d=$?; [ ! -e "/tmp/fac-$(id -u)/$cnj" ]; e=$?
+[ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--18a2 fac=$a 证据=$b 收干净=$c 老记录=$d$e--"; tail -20 "$T/o"; cat "$T/o2"; cat "_tmp/factory/$cnj/out-zcode/tmpdir.txt"; ls "$CF/leases"; }
+ok "远程·活名带中文：证据和文档拉得回来，远程目录和短临时目录删干净，占用放掉；老版本写的转义 tmpdir 认得出" $r
+rm -rf "_tmp/factory/$cnj" "$DRH/fac/out/$cnj" _tmp/wt-dr/_tmp/evidence _tmp/wt-dr/_tmp/out
 cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"
 
 # 18b. 远程验收的起止负载在远程那台读：runner 起止各记一行（机器写场所名），随输出带回，fac accept 写进证据目录的 load.txt；忙不忙、记不记环境失败只看远程那台。

@@ -215,7 +215,10 @@ round_result() { local tok o r l v="" lt; tok="$(cat "$FD/$1/round" 2>/dev/null)
     [ "$r" = 0 ] && { l="$(grep -e 结论： -e 结论: "$o/stdout.txt" 2>/dev/null | tail -1 | tr -d '*# \r' | sed 's/。$//')"
       lt="$(vfield "$o/stdout.txt" 轮次：)"
       if [ -n "$tok" ] && [ -n "$lt" ] && [ "$lt" != "$tok" ]; then v=判不了
-      else case "$l" in 结论：YES|结论:YES) v=YES;; 结论：NO|结论:NO) v=NO;; '') ;; *) v=判不了;; esac; fi; }
+      else case "$l" in 结论：YES|结论:YES) v=YES;; 结论：NO|结论:NO) v=NO;; '') ;; *) v=判不了;; esac
+        # 验收写的是 VERIFIED、NOT_VERIFIED、INCONCLUSIVE（references/acceptance-verify.md）：折成 YES、NO、判不了；写了两种的取最差的。只认验收（任务书头部有证据目录那一行），审查照旧只认 YES、NO
+        case "$v" in YES|NO) ;; *) l=""; ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(tr -d '*`#\r' < "$o/stdout.txt" 2>/dev/null | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
+          [ -z "$l" ] || case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac; fi; }
     printf '%s\t%s\t%s\n' "$r" "$v" "$o"; return 0; done; }
 # 一件活的结论（YES、NO、判不了，没有是空）：审查、设计审、发版前的外人审都从这里取。按位置取第 2 段：read 会把连着的空列吞掉
 verdict() { round_result "$1" | awk -F'\t' '{print $2}'; }
@@ -876,9 +879,12 @@ go)
 run)
   # fac run 自己的退出码（工人的退出码原样透传，不算在内）：2 用法错、闸门拦下；70 工人进程没确认停干净；73 上次没收干净、不重派；74 同上（选场所时发现）；
   # 75 排队超时，或发出去才发现没派出去且不再重派；76 远程失联；77 任务书点名的材料读不到（工作树外的路径、提交、分支），没派；124 限时到了被掐断
-  eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
-  case "$tmo" in 作者|审查|验收|设计|调研) role="$tmo"; tmo="${5:-3600}";; esac   # 秒可以省：第 4 个直接写角色也认
-  case "$tmo" in ''|*[!0-9]*) die "时限要写整数秒，给的是“${tmo}”。用法：fac run <引擎> <活名> <工作树> [秒] [角色]";; esac
+  eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-}"; role="${5:-作者}"
+  case "$tmo" in 作者|审查|验收|设计|调研) role="$tmo"; tmo="${5:-}";; esac   # 秒可以省：第 4 个直接写角色也认
+  # 没给秒的照任务书写的“时限：N 分钟”，任务书也没写的一小时
+  bmin="$(sed -nE 's/^[-* ]*时限(：|:) *([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
+  [ -n "$tmo" ] || { [ -n "$bmin" ] && [ "$bmin" -gt 0 ] && tmo=$((10#$bmin*60)) || tmo=3600; }
+  case "$tmo" in *[!0-9]*) die "时限要写整数秒，给的是“${tmo}”。用法：fac run <引擎> <活名> <工作树> [秒] [角色]";; esac
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
@@ -943,12 +949,12 @@ run)
   # 要推到远程裸仓库（都推成 fac/mat-<提交号>）、在驱动的 prepare 里核的提交和分支（一行 JSON），scripts/drivers/remote.sh 读
   export FAC_MATERIAL="$(printf '%s\n' "$mat" | sed -n $'s/^JSON\t//p')"
   printf '%s\n' "$mat" | sed -n $'s/^HINT\t//p' >&2   # 正文里顺带提到的外部文件：只提醒
-  grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
+  [ -n "$bmin" ] || grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
   # 这一轮的令牌：写在任务书头部和 out 目录（_tmp/factory/<活名>/round 也记一份）。验收的 verdict 要照抄“轮次：”这一行，fac 只收同一令牌的；
   # 证据目录只有一个地方：工作树的 _tmp/evidence/（相对工作树的路径，不写主控机绝对路径；本机、沙箱、远端、插件一样）
   # 自动重选场所（FAC_RETRY）、等额度恢复后接着跑（FAC_RESUME）是同一条 exec 链：沿用第一次发的令牌，泵开工时已经记下它，换一个就对不上
   if { [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_RESUME:-0}" -gt 0 ]; } && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
-  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
+  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; [ -z "$bmin" ] || [ "$((10#$bmin*60))" = "$tmo" ] || printf '\n这一轮实际给 %s 分钟，和下面写的时限不一样时以这行为准。\n' "$((tmo/60))"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
     case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\nverdict 文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
       printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
       [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
@@ -970,7 +976,7 @@ run)
   lease_file=""; sp=""; keep_lease=""
   release_lease() { [ -z "$lease_file" ] || python3 "$HERE/placing.py" release --path "$lease_file" --pid "$$" >/dev/null 2>&1 || :; }
   # 标保留只有一个出处 placing.py hold（驱动判“不能丢”时也调它）：工作树、时限、角色记进登记，fac health 才拼得出恢复命令
-  hold_lease() { [ -z "$lease_file" ] || python3 "$HERE/placing.py" hold --path "$lease_file" --why "$1" --wt "$wt" --tmo "$tmo" --role "$role" >/dev/null 2>&1 || :; }
+  hold_lease() { [ -z "$lease_file" ] || python3 "$HERE/placing.py" hold --path "$lease_file" --why "$1" --wt "$wt" --tmo "$tmo" --role "$role" ${2:+"$2"} >/dev/null 2>&1 || :; }
   # 这件活的临时目录 $out/tmp（TMPDIR 指给本机工人，见 local 一支）：成功、失败、超时、被停都走到 EXIT，一并删掉
   run_cleanup() { [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; [ -z "${jt:-}" ] || rm -rf "$jt"; [ -n "$keep_lease" ] || release_lease; }
   trap run_cleanup EXIT
@@ -1052,7 +1058,8 @@ PY
       bash "$drv" destroy >>"$out/driver-pull.log" 2>&1 || :
     fi
     [ $prc -eq 0 ] && return 0
-    keep_lease=1; pull_failed=1; hold_lease "拉回或清理失败，待恢复"
+    keep_lease=1; pull_failed=1; idle=""; [ "$split" != 1 ] || idle=--idle   # 上面 destroy stop 过了才走到这：工人停干净了，只剩文件
+    hold_lease "拉回或清理失败，待恢复" $idle
     echo "-- 拉回或清理失败（驱动退出 ${prc}）：远程工作目录保留，占用没释放。日志末尾：" >&2
     tail -20 "$out/driver-pull.log" >&2
     printf '拉回失败：拉回或清理没成（驱动退出 %s），远程工作目录保留\n' "$prc" > "$out/envfail"
