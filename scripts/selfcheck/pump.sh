@@ -549,7 +549,7 @@ CELLS = {"wait": "A 一边 NO、另一半还在跑：等，不派、不记轮", 
          "no_after_yes": "D 两边几乎同时收工（YES 先收、NO 后收）：立刻派，只派一次", "crash_before": "E 记了决定、还没入队时被杀：重启补入队一次，再重启不重复", "crash_after": "F 入队后、没划掉时被杀：重启不重写、不再派",
          "crash_running": "G 重启时返工作者已在跑：不再入队", "round2": "H 第 2 轮没过：自动再派，任务书带前几轮的问题，原任务书不套娃", "round3": "I 第 3 轮没过：叫醒主控、不入队",
          "shape": "J 返工件：活名不变、类型：返工、回原作者那家、原任务书全文和上一轮报告位置都在，指纹和状态不丢", "off": "K FAC_AUTO_REWORK=off：NO 照旧通知主控，不要审查的件仍要两样 YES", "judge_only": "P 手工放的判件（没有作者任务书）：照旧通知主控",
-         "gen_accept": "L 没放 accept.md：按模板加原任务书判据自动生成验收；风险不是无才生成审查；已放的照用；没判据不生成；FAC_AUTO_ACCEPT=off 不生成", "single_yes": "M 不要审查的件：验收 YES 单独进待合并",
+         "gen_accept": "L 没放 accept.md：按模板加原任务书判据自动生成验收；风险不是无才生成审查；已放的照用；没判据不生成；FAC_AUTO_ACCEPT=off、FAC_AUTO_REVIEW=off 不生成", "single_yes": "M 不要审查的件：验收 YES 单独进待合并",
          "no_verdict": "N 没交结论：重派一次不算一轮、说清哪台缺什么；第二次叫醒", "no_verdict_off": "O FAC_NOVERDICT_RETRY=off：判不了照旧记一轮叫醒", "event": "Q --step 下自动返工只写通知事件，不叫醒、这轮接着走"}
 print(CELLS[cell])
 OUT, DISK, NOTES, CRASH = {}, {}, [], [""]
@@ -678,6 +678,9 @@ elif cell == "gen_accept":
     os.environ["FAC_AUTO_ACCEPT"] = "off"
     try:
         st = fresh("rl5", risk="数据", running=False); w, o = author_done(st, "rl5"); assert not qtext("rl5-验收") and qtext("rl5-审查") and st["judges"]["rl5"] == ["审查"]
+        os.environ["FAC_AUTO_REVIEW"] = "off"
+        st = fresh("rl6", risk="数据", running=False); w, o = author_done(st, "rl6"); assert not qtext("rl6-验收") and not qtext("rl6-审查") and st["judges"]["rl6"] == []
+        os.environ.pop("FAC_AUTO_REVIEW")
     finally:
         os.environ.pop("FAC_AUTO_ACCEPT")
 elif cell == "single_yes":
