@@ -16,6 +16,7 @@ case "$job" in
 esac
 case "$job" in
   *no1*) say="结论：NO" ;;
+  praw-验收) if [ -f "$(dirname "$out")/again" ]; then say="结论：YES"; else say=$'结论：NO\n[阻断] a.py:3 保存时丢字段。怎样算改好：保存后字段还在'; : > "$(dirname "$out")/again"; fi ;;   # 第一次 NO、返工后 YES
   *-审查|*-验收) say="结论：YES" ;;
 esac
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
@@ -34,6 +35,7 @@ for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()
     try: os.kill(int(x.get("pid") or 0) or 999999999, 0); sys.exit(1)
     except (OSError, OverflowError): pass'"'"'' 40; }
 killgrp() { [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || :; }
+nofly() { python3 -c 'import json,sys; sys.exit(0 if not json.load(open(".factory/pump/state.json")).get("inflight") else 1)'; }   # 在跑的都收完了
 killsteps() { local fp; for fp in $(python3 -c 'import json; print(" ".join(str(x.get("pid","")) for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()))' 2>/dev/null); do killgrp "$fp"; done; }
 evc() { wc -l < .factory/pump/events.jsonl 2>/dev/null | tr -d ' '; }
 cln() { killsteps; rm -rf .factory/queue .factory/pump "$CF/leases"; }
@@ -124,6 +126,25 @@ grep -q '"reason": "审查 NO"' .factory/pump/events.jsonl; d=$?
 python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pjno1")==1 else 1)'; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w = 0 ]; ok "泵一步·审查 NO 只通知不挂起不停轮，记一轮" $?
 cln; rm -rf _tmp/wt-pjno1 _tmp/factory/pjno1-审查
+
+# ps6b. 泵接返工（--step，真走 fac run + 假工人）：作者交工没放 accept.md、任务书有判据 → 自动生成验收；验收 NO → 返工任务书入队、派回作者那一家（zcode）、
+#      写“自动返工”通知事件不叫醒、这轮接着走；返工交工再验 YES → 这件不要审查，验收 YES 单独进待合并。全程只有“自动返工”一件事件
+cln
+mkdir -p .factory/queue/praw; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n## 判据\n- A 能跑\n' > .factory/queue/praw/brief.md
+runstep 1; a=$?; waitfor nofly 120; w1=$?
+runstep 1; b=$?; waitfor nofly 120; w2=$?   # 收作者 → 入队 praw-验收 并派出去
+hasf "$(cat "$T/step.out")" 'praw-验收'; b2=$?
+runstep 1; c=$?   # 收验收 NO → 返工任务书入队并派回作者
+waitfor 'grep -q "类型：返工（第 1 轮）" _tmp/factory/praw/brief.md 2>/dev/null' 120; d=$?; waitfor nofly 120; w3=$?
+hasf "$(cat "$T/step.out")" 'praw（zcode，作者）'; d2=$?
+hasf "$(cat _tmp/factory/praw/rework-1.md)" '[阻断] a.py:3' && hasf "$(cat _tmp/factory/praw/rework-1.md)" '引擎：zcode' && hasf "$(cat _tmp/factory/praw/rework-1.md)" '## 判据'; d3=$?
+runstep 1; e=$?; waitfor nofly 120; w4=$?   # 收返工作者 → 再派验收
+runstep 1; f=$?; waitfor 'grep -q "	praw" .factory/queue/ready.tsv 2>/dev/null' 120; g=$?
+hasf "$(python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); print(json.dumps({"rounds": d.get("rounds"), "rework": d.get("rework")}, ensure_ascii=False, sort_keys=True))')" '"praw": 1' && hasf "$(python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); print(json.dumps({"rounds": d.get("rounds"), "rework": d.get("rework")}, ensure_ascii=False, sort_keys=True))')" '"rework": {}'; h=$?
+grep -c '"reason": "自动返工"' .factory/pump/events.jsonl | grep -qx 1 && ! grep -qE '"reason": "(.* NO|.*判不了|第 3 轮|没交出结论)' .factory/pump/events.jsonl; i=$?
+[ -d .factory/queue/praw ] || [ -d .factory/queue/praw-验收 ]; j=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $b2 = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $d2 = 0 ] && [ $d3 = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ] && [ $j = 1 ] && [ $w1 = 0 ] && [ $w2 = 0 ] && [ $w3 = 0 ] && [ $w4 = 0 ]; ok "泵一步·返工：没放 accept.md 自动生成验收，NO 后自动派回作者那家并只写通知事件，再验 YES 单独进待合并" $?
+cln
 
 # ps7. 队列派不动：项目本轮停试；队列/占用账签名没变不再重复试，变了再试；签名没变也够 5 分钟（用例调短）重试一次
 #     （负向核对：不看签名每轮重试，第三步 waiting 的 why 是“放不下”而不是停试原因，红；签名变了还不试，pnew 不派，红；到点不重试，l 步没有“放不下”，红）

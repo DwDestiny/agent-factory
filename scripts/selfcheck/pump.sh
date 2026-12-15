@@ -509,24 +509,201 @@ grep -q '派：pm-ext-审查（devin' "$T/pump.out"; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·验收审查自带引擎行也避开作者那家" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
-# 43. 没写结论/判不了：当没过叫醒并记一轮
+# 43. 没交结论：收工了报告里没有这一轮的结论，按环境失败换场所重派一次，不算一轮；第二次叫醒，说清哪台、缺什么（FAC_NOVERDICT_RETRY=off 退回“判不了算没过记一轮”）
 qjob pinc 审查 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：没交出结论第 2 次' "$T/pump.out" && grep -q 'zcode（' "$T/pump.out" && grep -q '缺：报告里没有“结论：”一行' "$T/pump.out"; b=$?
+cnt=$(grep -c '^派：pinc（' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
+python3 -c 'import json,sys; sys.exit(0 if "pinc" not in json.load(open(".factory/pump/state.json")).get("rounds",{}) else 1)'; c=$?
+[ "$cnt" = 2 ]; d=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok "泵·没交结论：重派一次不算一轮，第二次叫醒说清哪台、缺什么（派了 $cnt 次）" $?
+rm -rf .factory/queue .factory/pump "$CF/leases"
+FAC_NOVERDICT_RETRY=off FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; qjob pinc2 审查 zcode 0.5 ""
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：审查 判不了' "$T/pump.out"; b=$?
-python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pinc")==1 else 1)'; c=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·判不了当没过叫醒" $?
+python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pinc2")==1 else 1)'; c=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·没交结论退回老做法（FAC_NOVERDICT_RETRY=off）：判不了当没过叫醒、记一轮" $?
 rm -rf .factory/queue .factory/pump
 
-# 43b. 报告第一行写着别的轮的轮次（这一轮发的是 r1-*），末尾“结论：YES”：泵走 round_result 读结论，记判不了叫醒，不记 YES、不进待合并
-#      （负向核对：read_outcome 退回自己解析 stdout.txt，读到 YES，泵到时限才退、没叫醒，红）
+# 43b. 报告第一行写着别的轮的轮次（这一轮发的是 r1-*），末尾“结论：YES”：泵走 round_result 读结论，没交出这一轮的结论，重派一次，第二次叫醒说缺的是“轮次对不上”，不记 YES、不进待合并
 qjob pround-审查 审查 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?; stop_pump
-grep -q '^叫醒：审查 判不了' "$T/pump.out" && ! grep -q '^收：pround' "$T/pump.out" && [ ! -s .factory/queue/ready.tsv ]; b=$?
+grep -q '^叫醒：没交出结论第 2 次' "$T/pump.out" && grep -q '轮次和这一轮对不上' "$T/pump.out" && ! grep -q '^收：pround' "$T/pump.out" && [ ! -s .factory/queue/ready.tsv ]; b=$?
+cnt=$(grep -c '^派：pround-审查' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 python3 -c 'import json,sys; v=json.load(open(".factory/pump/state.json")).get("verdicts",{}).get("pround",{}); sys.exit(0 if v.get("审查")!="YES" else 1)'; c=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·报告写着别的轮的轮次：这一轮记判不了叫醒，不记 YES" $?
+[ "$cnt" = 2 ]; d=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok "泵·报告写着别的轮的轮次：没交出这一轮的结论，重派一次后叫醒，不记 YES" $?
 rm -rf .factory/queue .factory/pump
+
+# 46. 泵接返工的情况表（scripts/pump_rework.py）：调度程序重启、工人中途被杀、同一轮两边几乎同时收工，都不重复派返工、不漏派。一格一条用例；
+#     全用替身：finalize_one 直接调，read_outcome 换成假的，不起工人。（负向核对：FAC_AUTO_REWORK=off 时 B～J 全红，见 K 格和报告）
+rework_cells="wait both_no yes_after_no no_after_yes crash_before crash_after crash_running round2 round3 shape off judge_only gen_accept single_yes no_verdict no_verdict_off event"
+cat > "$T/rwcells.py" <<'PYR'
+import copy, io, json, os, shutil, sys, time, contextlib
+H, root, cell = sys.argv[1:4]
+sys.path.insert(0, H + "/scripts")
+import pump, pump_rework as rw
+CELLS = {"wait": "A 一边 NO、另一半还在跑：等，不派、不记轮", "both_no": "B 另一半回来也是 NO：两边问题合成一份返工任务书，派一次、记一轮", "yes_after_no": "C 另一半回来是 YES：仍派返工（YES 那边没问题），YES 记着不丢",
+         "no_after_yes": "D 两边几乎同时收工（YES 先收、NO 后收）：立刻派，只派一次", "crash_before": "E 记了决定、还没入队时被杀：重启补入队一次，再重启不重复", "crash_after": "F 入队后、没划掉时被杀：重启不重写、不再派",
+         "crash_running": "G 重启时返工作者已在跑：不再入队", "round2": "H 第 2 轮没过：自动再派，任务书带前几轮的问题，原任务书不套娃", "round3": "I 第 3 轮没过：叫醒主控、不入队",
+         "shape": "J 返工件：活名不变、类型：返工、回原作者那家、原任务书全文和上一轮报告位置都在，指纹和状态不丢", "off": "K FAC_AUTO_REWORK=off：NO 照旧通知主控，不要审查的件仍要两样 YES", "judge_only": "P 手工放的判件（没有作者任务书）：照旧通知主控",
+         "gen_accept": "L 没放 accept.md：按模板加原任务书判据自动生成验收；风险不是无才生成审查；已放的照用；没判据不生成；FAC_AUTO_ACCEPT=off 不生成", "single_yes": "M 不要审查的件：验收 YES 单独进待合并",
+         "no_verdict": "N 没交结论：重派一次不算一轮、说清哪台缺什么；第二次叫醒", "no_verdict_off": "O FAC_NOVERDICT_RETRY=off：判不了照旧记一轮叫醒", "event": "Q --step 下自动返工只写通知事件，不叫醒、这轮接着走"}
+print(CELLS[cell])
+OUT, DISK, NOTES, CRASH = {}, {}, [], [""]
+TH = ""
+def save(root_, st_): DISK.update(copy.deepcopy(st_))
+def note(root_, st_, job, reason, action): NOTES.append((job, reason))
+def ctx(step=False): return rw.ctx_of(pump.emit, step, set(), pump.requeue_job, save, note)
+real_enq = rw.enqueue
+def enq(root_, job, text):
+    if CRASH[0] == "before" and job == TH: raise RuntimeError("被杀：入队前")
+    real_enq(root_, job, text)
+    if CRASH[0] == "after" and job == TH: raise RuntimeError("被杀：入队后")
+rw.enqueue = enq
+pump.read_outcome = lambda root_, job, since=0, round_id="": OUT[job]
+def qtext(job):
+    p = rw.queue_brief(root, job); return open(p, encoding="utf-8").read() if os.path.isfile(p) else ""
+READY = os.path.join(root, ".factory", "queue", "ready.tsv")
+def fresh(name, review=True, risk="", engine_line=True, key=1000.0, bare=False, running=True):
+    global TH; TH = name
+    for d in (".factory/queue", ".factory/pump"): shutil.rmtree(os.path.join(root, d), ignore_errors=True)
+    for j in (name, name + "-验收", name + "-审查"): shutil.rmtree(os.path.join(root, "_tmp/factory", j), ignore_errors=True)
+    t = "角色：作者\n" + ("引擎：zcode\n" if engine_line else "") + "资源：cpu=1 mem=1\n" + ("风险：" + risk + "\n" if risk else "") + "# 任务\n"
+    if not bare: t += "## 要做（列全）\n1. 做 A\n\n## 判据\n- A 能跑\n"
+    fd = os.path.join(root, "_tmp/factory", name); os.makedirs(fd); open(fd + "/brief.md", "w", encoding="utf-8").write(t)
+    st = {"inflight": {}, "author_done": {name: key}, "author_engine": {name: "zcode"}, "done_briefs": {name: "指纹"}, "verdicts": {}, "rounds": {}, "env_retries": {}, "judges": {name: ["验收", "审查"] if review else ["验收"]}}
+    for role in rw.ROLES:
+        d = os.path.join(root, "_tmp/factory", name + rw.SUFFIX[role]); os.makedirs(d); open(d + "/brief.md", "w", encoding="utf-8").write("角色：" + role + "\n")
+        if running and (review or role == "验收"): judge(st, name + rw.SUFFIX[role], role, key)
+    return st
+def judge(st, j, role, key=1000.0, engine="devin", place=""):
+    st["inflight"][j] = {"pid": 0, "engine": engine, "place": place, "role": role, "started": time.time(), "log_offset": 0, "brief_hash": "h" + j, "author_done_at_start": key}
+def report(j, text, verdict):
+    d = os.path.join(root, "_tmp/factory", j, "out-" + j); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "stdout.txt"), "w", encoding="utf-8").write(text); OUT[j] = {"rc": 0, "verdict": verdict, "quota": False, "fresh": True, "out": d}
+def run(st, j, step=False):
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as cap:
+            pump.finalize_one(root, st, j, {}, step_mode=step)
+        return None, cap.getvalue()
+    except pump.Wake as w:
+        return w, ""
+def runv(st, j, text, verdict, step=False):
+    report(j, text, verdict); return run(st, j, step)
+def author_again(st, name, key):   # 返工作者又交了一轮：泵派它时写进结果目录的就是返工件，队列里那份出队
+    open(os.path.join(root, "_tmp/factory", name, "brief.md"), "w", encoding="utf-8").write(qtext(name))
+    shutil.rmtree(os.path.dirname(rw.queue_brief(root, name))); st["author_done"][name] = key; st["verdicts"].pop(name, None); judge(st, name + "-验收", "验收", key)
+def author_done(st, name):
+    judge(st, name, "作者", st["author_done"][name], engine="zcode"); OUT[name] = {"rc": 0, "verdict": "", "quota": False, "fresh": True, "out": os.path.join(root, "_tmp/factory", name, "out-zcode")}
+    return run(st, name)
+NO_A = "结论：NO\n[阻断] a.py:3 保存时丢字段。复现：存一次再看。怎样算改好：保存后字段还在\n[低] a.py:9 名字拼错\n"
+NO_R = "结论：NO\n[中] b.py:12 没判空 → 崩。怎样算改好：空值返回 0\n"
+YES = "结论：YES\n"
+def ready_has(name): return os.path.isfile(READY) and name in open(READY, encoding="utf-8").read()
+
+if cell == "wait":
+    st = fresh("ra"); w, o = runv(st, "ra-验收", NO_A, "NO")
+    assert not w and not qtext("ra") and "ra" not in st["rounds"] and "等 ra-审查" in o and st["rework"]["ra"]["parts"]["验收"]["verdict"] == "NO"
+elif cell == "both_no":
+    st = fresh("rb"); w, o = runv(st, "rb-验收", NO_A, "NO"); assert not w and not qtext("rb")
+    w, o = runv(st, "rb-审查", NO_R, "NO"); t = qtext("rb")
+    assert not w and t and st["rounds"]["rb"] == 1 and "a.py:3" in t and "b.py:12" in t and "自动返工" in o and "rb" not in st["rework"]
+elif cell == "yes_after_no":
+    st = fresh("rc"); runv(st, "rc-验收", NO_A, "NO"); w, o = runv(st, "rc-审查", YES, "YES"); t = qtext("rc")
+    assert not w and t and "a.py:3" in t and st["rounds"]["rc"] == 1 and st["verdicts"]["rc"] == {"审查": "YES"} and not ready_has("rc")
+elif cell == "no_after_yes":
+    st = fresh("rd"); runv(st, "rd-审查", YES, "YES"); assert not qtext("rd"); w, o = runv(st, "rd-验收", NO_A, "NO")
+    assert not w and qtext("rd") and st["rounds"]["rd"] == 1 and not ready_has("rd")
+elif cell == "crash_before":
+    st = fresh("re"); runv(st, "re-验收", NO_A, "NO"); CRASH[0] = "before"
+    try:
+        runv(st, "re-审查", NO_R, "NO"); sys.exit("没被杀")
+    except RuntimeError:
+        pass
+    CRASH[0] = ""
+    on_disk = json.load(open(os.path.join(root, ".factory/pump/state.json"), encoding="utf-8"))   # 被杀那一刻盘上的状态
+    assert not qtext("re") and on_disk["rounds"]["re"] == 1 and on_disk["rework"]["re"]["state"] == "todo"
+    st2 = on_disk; rw.handoff(root, st2, ctx())
+    assert qtext("re") and st2["rounds"]["re"] == 1 and st2["rework_done"]["re"] == 1000.0 and "re" not in st2["rework"]
+    first = qtext("re"); rw.handoff(root, st2, ctx()); assert qtext("re") == first and st2["rounds"]["re"] == 1
+elif cell == "crash_after":
+    st = fresh("rf"); runv(st, "rf-验收", NO_A, "NO"); CRASH[0] = "after"
+    try:
+        runv(st, "rf-审查", NO_R, "NO"); sys.exit("没被杀")
+    except RuntimeError:
+        pass
+    CRASH[0] = ""
+    assert qtext("rf")
+    first = qtext("rf"); st2 = json.load(open(os.path.join(root, ".factory/pump/state.json"), encoding="utf-8")); assert st2["rework"]["rf"]["state"] == "todo"
+    rw.handoff(root, st2, ctx())
+    assert qtext("rf") == first and "rf" not in st2["rework"] and st2["rounds"]["rf"] == 1
+elif cell == "crash_running":
+    st = fresh("rg"); runv(st, "rg-验收", NO_A, "NO"); runv(st, "rg-审查", NO_R, "NO"); assert qtext("rg")
+    st2 = copy.deepcopy(st); shutil.rmtree(os.path.dirname(rw.queue_brief(root, "rg"))); judge(st2, "rg", "作者", engine="zcode")
+    st2["rework"]["rg"] = {"key": 1000.0, "state": "todo", "round": 1, "file": os.path.join(root, "_tmp/factory/rg/rework-1.md"), "parts": {}}
+    rw.handoff(root, st2, ctx()); assert not qtext("rg") and "rg" not in st2["rework"] and st2["rounds"]["rg"] == 1
+elif cell == "round2":
+    st = fresh("rh"); runv(st, "rh-验收", NO_A, "NO"); runv(st, "rh-审查", NO_R, "NO"); author_again(st, "rh", 2000.0)
+    w, o = runv(st, "rh-验收", NO_A, "NO"); t = qtext("rh")
+    assert not w and t and st["rounds"]["rh"] == 2 and "类型：返工（第 2 轮）" in t and "前几轮的问题" in t and "第 1 轮 审查" in t and t.count("# 任务") == 1 and t.count(rw.REWORK_MARK) == 1
+elif cell == "round3":
+    st = fresh("ri", review=False); st["rounds"]["ri"] = 2; w, o = runv(st, "ri-验收", NO_A, "NO")
+    assert w and w.reason == "第 3 轮还不过" and not qtext("ri") and st["rounds"]["ri"] == 3 and "a.py:3" in w.action and "ri" not in st["rework"]
+elif cell == "shape":
+    st = fresh("rj", engine_line=False); runv(st, "rj-验收", NO_A, "NO"); runv(st, "rj-审查", NO_R, "NO"); t = qtext("rj")
+    assert pump.thing_of("rj") == "rj" and t.startswith("角色：作者\n引擎：zcode\n类型：返工（第 1 轮）\n资源：cpu=1 mem=1\n") and "上一轮作者报告：_tmp/factory/rj/" in t
+    assert "验收 判了 NO（devin；报告全文：_tmp/factory/rj-验收/" in t and "1. [阻断] a.py:3" in t and t.split(rw.REWORK_MARK)[1].lstrip("\n").startswith("# 任务\n") and t.index("角色：作者") < t.index("# 返工") and "## 判据\n- A 能跑" in t
+    assert st["done_briefs"]["rj"] == "指纹" and st["author_done"]["rj"] == 1000.0 and st["author_engine"]["rj"] == "zcode"
+elif cell == "off":
+    os.environ["FAC_AUTO_REWORK"] = "off"
+    try:
+        st = fresh("rk"); w, o = runv(st, "rk-验收", NO_A, "NO"); assert w and w.reason == "验收 NO" and not qtext("rk") and st["rounds"]["rk"] == 1
+        st = fresh("rk2", review=False); w, o = runv(st, "rk2-验收", YES, "YES"); assert not w and not ready_has("rk2")
+    finally:
+        os.environ.pop("FAC_AUTO_REWORK")
+elif cell == "judge_only":
+    st = fresh("rp"); shutil.rmtree(os.path.join(root, "_tmp/factory/rp")); w, o = runv(st, "rp-审查", NO_R, "NO")
+    assert w and w.reason == "审查 NO" and not qtext("rp")
+elif cell == "gen_accept":
+    st = fresh("rl", running=False); w, o = author_done(st, "rl"); ta = qtext("rl-验收")
+    assert not w and ta.startswith("角色：验收\n资源：cpu=1 mem=1\n类型：单件验收\n") and "## 判据\n- A 能跑" in ta and "_tmp/wt-rl" in ta and "验收 自动生成" in o and not qtext("rl-审查") and st["judges"]["rl"] == ["验收"]
+    st = fresh("rl2", risk="数据", running=False); w, o = author_done(st, "rl2"); tr = qtext("rl2-审查")
+    assert tr.startswith("角色：审查\n") and "重点：数据" in tr and qtext("rl2-验收") and st["judges"]["rl2"] == ["验收", "审查"] and "验收、审查 自动生成" in o
+    st = fresh("rl3", running=False); os.makedirs(rw.queue_brief(root, "rl3").rsplit("/", 1)[0]); open(rw.queue_brief(root, "rl3").replace("brief.md", "accept.md"), "w", encoding="utf-8").write("# 自写的\n")
+    w, o = author_done(st, "rl3"); assert "# 自写的" in qtext("rl3-验收") and "自动生成" not in o and qtext("rl3-验收").startswith("角色：验收\n")
+    st = fresh("rl4", bare=True, running=False); w, o = author_done(st, "rl4"); assert not qtext("rl4-验收") and "不接下一步" in o
+    os.environ["FAC_AUTO_ACCEPT"] = "off"
+    try:
+        st = fresh("rl5", risk="数据", running=False); w, o = author_done(st, "rl5"); assert not qtext("rl5-验收") and qtext("rl5-审查") and st["judges"]["rl5"] == ["审查"]
+    finally:
+        os.environ.pop("FAC_AUTO_ACCEPT")
+elif cell == "single_yes":
+    st = fresh("rm", review=False); w, o = runv(st, "rm-验收", YES, "YES"); assert not w and ready_has("rm") and "不要审查" in o
+elif cell == "no_verdict":
+    st = fresh("rn", review=False); st["inflight"]["rn-验收"]["place"] = "fh"; w, o = runv(st, "rn-验收", "报告\n没有结论\n", "")
+    assert not w and qtext("rn-验收") and st["noverdict"]["rn-验收"]["n"] == 1 and "rn" not in st["rounds"] and "devin（fh）；缺：报告里没有“结论：”一行" in o and not qtext("rn")
+    judge(st, "rn-验收", "验收"); st["inflight"]["rn-验收"]["place"] = "fh"; w, o = runv(st, "rn-验收", "报告\n", "")
+    assert w and w.reason == "没交出结论第 2 次" and "devin（fh）" in w.action and "缺：" in w.action and "rn" not in st["rounds"]
+elif cell == "no_verdict_off":
+    os.environ["FAC_NOVERDICT_RETRY"] = "off"
+    try:
+        st = fresh("ro", review=False); w, o = runv(st, "ro-验收", "报告\n", ""); assert w and w.reason == "验收 判不了" and st["rounds"]["ro"] == 1
+    finally:
+        os.environ.pop("FAC_NOVERDICT_RETRY")
+elif cell == "event":
+    st = fresh("rs"); w, o = runv(st, "rs-验收", NO_A, "NO", True); w2, o2 = runv(st, "rs-审查", NO_R, "NO", True)
+    ev = open(os.path.join(root, ".factory/pump/events.jsonl"), encoding="utf-8").read()
+    assert not w and not w2 and qtext("rs") and '"reason": "自动返工"' in ev and '"job": "rs"' in ev and "NO" not in ev
+PYR
+for c in $rework_cells; do   # heredoc 先落成文件再跑：命令替换里套长 heredoc，bash 5.1 的 -n 会认错引号
+  out="$(python3 "$T/rwcells.py" "$H" "$PWD" "$c" 2>&1)"; rc=$?
+  ok "泵·返工·$(printf '%s\n' "$out" | head -1)" $rc
+  [ $rc -ne 0 ] && { printf '%s\n' "$out" | tail -6; } || :
+done
+rm -rf .factory/queue .factory/pump _tmp/factory/r[a-s] _tmp/factory/r[a-s]-验收 _tmp/factory/r[a-s]-审查
 
 # 44. 队列信号去抖：连续改写不空转（loops 有界；去掉去抖会涨几个数量级）
 qjob pdeb 作者 zcode 99 ""

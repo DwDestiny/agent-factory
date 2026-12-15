@@ -171,23 +171,34 @@ def gen_review(thing, text, engine, risk):
             "## 原任务书全文\n{text}\n").format(header=judge_header(text, "审查", "对抗审"), thing=thing, engine=engine or "另一家", risk=risk, text=text)
 
 
+def split_body(lines):
+    """任务书分成头部行和正文：第一个标题行（# 开头）起是正文。"""
+    for i, line in enumerate(lines):
+        if re.match(r"^#{1,6}\s", line):
+            return lines[:i], "\n".join(lines[i:])
+    return lines, ""
+
+
 def gen_rework(thing, n, parts, author_text, engine, hist):
-    """返工任务书：原任务书全文（以前派过的返工件只取它后面那份原本的，不一层层套）、这一轮两边的问题逐条、上一轮作者报告的位置。
-    活名不变（thing_of 还认得是同一件、同一条分支），只把类型行写成“返工”，引擎行写回原作者那家（额度、冷却由 choose_engine 换家）。"""
-    orig = author_text.split(REWORK_MARK, 1)[1].lstrip("\n") if REWORK_MARK in author_text else author_text
-    orig = set_type_line(orig, "返工（第 {} 轮）".format(n))
+    """返工任务书：原任务书全文、这一轮两边的问题逐条、上一轮作者报告的位置。
+    头部行（角色、引擎、类型、资源…）永远在最前面：parse_brief 只认前 80 行。返工一节放中间，原任务书正文放在记号后面；
+    以前派过的返工件只取记号后面那份原本的，不一层层套。活名不变（thing_of 还认得是同一件、同一条分支），类型行写成“返工”，
+    引擎行写回原作者那家（额度、冷却由 choose_engine 换家）。"""
+    lines, body = split_body(author_text.split("\n"))   # 头部行只到第一个标题（上一份返工件的“# 返工”那一节不算头部）
+    orig_tail = author_text.split(REWORK_MARK, 1)[1].lstrip("\n") if REWORK_MARK in author_text else body
+    head = set_type_line("\n".join(lines), "返工（第 {} 轮）".format(n))
     if engine and re.match(r"^[A-Za-z0-9_-]+$", engine):
-        lines = orig.split("\n")
+        hl = head.split("\n")
         hit = False
-        for i, line in enumerate(lines[:80]):
+        for i, line in enumerate(hl[:80]):
             if re.match(r"^引擎：", line):
-                lines[i] = "引擎：" + engine
+                hl[i] = "引擎：" + engine
                 hit = True
                 break
         if not hit:
-            lines.insert(1 if lines and lines[0].startswith("角色：") else 0, "引擎：" + engine)
-        orig = "\n".join(lines)
-    body = ["# 返工（第 {} 轮）：{} 上一轮验收或审查没过\n".format(n, thing),
+            hl.insert(1 if hl and hl[0].startswith("角色：") else 0, "引擎：" + engine)
+        head = "\n".join(hl)
+    body = ["# 返工（第 {} 轮）：{} 上一轮验收或审查没过".format(n, thing),
             "- 分支、工作树不变：_tmp/wt-{}（factory/{}），在上一轮的提交上接着改，别从头做".format(thing, thing),
             "- 上一轮作者报告：{}".format(latest_report_dir(thing)),
             "- 每条问题带着级别、文件:行、怎样算改好；缺哪样按原任务书的完成条件补。报告里逐条回应：问题编号、改了哪、怎么验的", ""]
@@ -198,8 +209,8 @@ def gen_rework(thing, n, parts, author_text, engine, hist):
         body.append("## {} 判了 {}（{}；报告全文：{}）".format(role, part.get("verdict"), part.get("engine") or "工人没记下", part.get("report") or "报告没找到"))
         if part.get("note"):
             body.append(part["note"])
-        for i, line in enumerate(part.get("problems") or ["（报告里没抄到问题行，看上面的报告全文）"], 1):
-            body.append("{}. {}".format(i, line))
+        for k, line in enumerate(part.get("problems") or ["（报告里没抄到问题行，看上面的报告全文）"], 1):
+            body.append("{}. {}".format(k, line))
         body.append("")
     if hist:
         body.append("## 前几轮的问题（照过一遍，别改回去；同一处第二次出问题要在报告里说明）")
@@ -207,7 +218,7 @@ def gen_rework(thing, n, parts, author_text, engine, hist):
             body.append("- " + line)
         body.append("")
     body.append("判据照原任务书；报告末尾单独一行写这一轮逐条回应了哪些问题。")
-    return "\n".join(body) + "\n\n" + REWORK_MARK + "\n" + orig
+    return head + "\n\n" + "\n".join(body) + "\n\n" + REWORK_MARK + "\n" + orig_tail + "\n"
 
 
 def missing_verdict(out):
@@ -254,10 +265,14 @@ def judge_failed(root, st, thing, job, info, out, verdict, role, ctx):
     if verdict not in FAIL:
         if not on("FAC_NOVERDICT_RETRY"):
             return False
-        retries = st.setdefault("env_retries", {}).get(job, 0)
+        nv = st.setdefault("noverdict", {}).get(job) or {}
+        try:
+            retries = int(nv.get("n", 0)) if float(nv.get("key", 0)) == float(st.get("author_done", {}).get(thing, 0) or 0) else 0   # 作者换了一轮就归零
+        except (TypeError, ValueError):
+            retries = 0
         ctx["requeue"](root, job)
         if retries < 1:
-            st["env_retries"][job] = retries + 1
+            st["noverdict"][job] = {"n": retries + 1, "key": st.get("author_done", {}).get(thing, 0)}
             print("收：{} 收工了没交出这一轮的结论（{}；缺：{}），换场所重派一次，不算一轮".format(job, where(info), missing_verdict(out)), flush=True)
             ctx["save"](root, st)
             return True

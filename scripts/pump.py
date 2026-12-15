@@ -551,6 +551,7 @@ def rework_note(root, st, job, reason, action, step_mode=False):
         append_event(root, st, job, reason, action)
 
 
+def round_note(root, st, reason, action, step_mode):
     """只通知类的整轮叫醒（该合一批、队列空了）：老泵抛给顶层退出；--step 写事件，这轮接着走。"""
     if step_mode:
         append_event(root, st, "", reason, action)
@@ -882,7 +883,7 @@ def finalize_one(root, st, job, children, step_mode=False):
     elif role in JUDGE_ROLES:
         verdict = outcome.get("verdict") or "判不了"
         lease_jobs = {x.get("job") for x in active_project_leases(root)}
-        rctx = pump_rework.ctx_of(emit, step_mode, lease_jobs, requeue_job, save_state, rework_note)
+        rctx = pump_rework.ctx_of(emit, step_mode, lease_jobs, requeue_job, save_state, lambda r, s, j, reason, action: rework_note(r, s, j, reason, action, step_mode))
         if verdict != "YES" and pump_rework.judge_failed(root, st, thing, job, info, outcome.get("out", ""), verdict, role, rctx):
             return   # 自动返工，或者没交出结论按环境失败重派了一次（scripts/pump_rework.py）；要叫醒的已经经 emit 抛出
         if verdict != "YES":
@@ -982,7 +983,7 @@ def finalize_finished(root, st, children, step_mode=False):
     lease_jobs = {x.get("job") for x in leases}
     resolve_launching(root, st, leases)
     try:
-        pump_rework.handoff(root, st, pump_rework.ctx_of(emit, step_mode, lease_jobs, requeue_job, save_state, rework_note))   # 上次被杀在“记了要入队、还没入队”的返工件补上，只补一次
+        pump_rework.handoff(root, st, pump_rework.ctx_of(emit, step_mode, lease_jobs, requeue_job, save_state, lambda r, s, j, reason, action: rework_note(r, s, j, reason, action, step_mode)))   # 上次被杀在“记了要入队、还没入队”的返工件补上，只补一次
     except Exception as e:
         append_event(root, st, "", "返工件入队出错", "补入返工件时出错（{}：{}）。再看一眼 .factory/pump/state.json 的 rework".format(type(e).__name__, compact(str(e), 200)))
     for job in list(st.get("inflight", {})):
