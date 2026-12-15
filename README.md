@@ -302,6 +302,8 @@ npx github:DwDestiny/agent-factory
 
 活放在哪跑：`fac run` 从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：`FAC_LOCAL_RUN=on` 只在本机，`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 
+干完自动清理，磁盘和 inode 别用光：每件活的临时文件关在它自己的目录里（本机在 `_tmp/factory/<活名>/out-<工人>/tmp`，远程在 `~/fac/out/<活名>/tmp`），活一结束就删；远程的结果拉回、核对过以后，`~/fac/out/<活名>` 和 `~/fac/work/<活名>` 一起删，拉回失败、等恢复的留着，恢复成功再删。每次往远程派工前顺手扫一遍：几天没动、没人在用、主控机上没有它的占用登记、工作目录没有未提交改动也没有没推回的提交的残留才删，有一样说不准就留下并说一句；裸仓库里过期的 `fac/mat-<提交号>` 材料分支也删。保留天数 `FAC_KEEP_DAYS`（缺省 3）。磁盘剩余、inode 剩余低于下限的场所不派（`FAC_DISK_MIN` 缺省 5G，`FAC_INODE_MIN` 缺省 10%），`fac health` 把本机和各处的这两样都列出来，低于下限标【要处理】。
+
 `fac` 读的是主检出的 `.factory`：主检出停在别的分支、`.factory` 有没入库的文件，或和 `origin` 上的主线不一致时，`fac health` 会报，派作者和合并会拦；只有运行态 `queue/`、`pump/` 不用入库，被 `.gitignore` 排除的其他 `.factory` 文件照样算没入库。确要绕过，每次都要带 `FAC_FACTORY_MISMATCH=理由`。
 
 接别的 AI 工具只要写一个小脚本，见 [scripts/engines/README.md](scripts/engines/README.md)。不在 GitHub 上的项目也能用，见 [assets/templates/project-rules.md](assets/templates/project-rules.md)。
@@ -345,6 +347,7 @@ npx github:DwDestiny/agent-factory
 - 三道审查刚加上，发布前的放行要在发布前自己跑 `fac ready`，或写进项目的发布脚本；直接发布拦不住。
 - 仓库体检里，装包入口只会查 npm 的。
 - 派工先放本机，放不下才用远程打工机；远程机要自己装好项目用的工具链（Node、Java 等），没装的接不了要构建的活。`fac resources` 会列出每台远程机有哪些工具，`fac health` 会提示本机 CPU 被宿主机收走（突发型云机器额度用完）。
+- 工人自己的沙箱把 `~/fac` 遮住的远程活，临时目录退回系统临时目录（远程 `driver.log` 里有一行说明），这种工人的临时文件收不住。过期的残留只在下次往那台机器派工时才扫，不派工就一直留着。
 - 派验收前任务书必须二选一：写 `需要：界面验收`（只放到能开浏览器的地方）或 `需要：无界面`；纯命令行项目在 `.factory/config` 写一次 `FAC_UI=no` 就可以不写。两样都没有 `fac accept` 不派，`fac plan` 会提示写哪一行；哪处都放不下时 `fac plan` 会说只有几处能做界面验收。
 - 直接用 `gh pr merge` 可以绕过闸门。想彻底堵住，给 GitHub 主线加保护规则。
 - GitHub 上的合并这一段还没在真仓库里试过，上面走通的是普通 Git 仓库。

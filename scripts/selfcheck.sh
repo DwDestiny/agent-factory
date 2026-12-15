@@ -266,9 +266,9 @@ echo 报告 > "$3/stdout.txt"
 E
 chmod +x "$EN/engt"; ltb=0
 for st in ok fail cut; do mkdir -p "_tmp/factory/lt-$st"; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > "_tmp/factory/lt-$st/brief.md"
-  lo="_tmp/factory/lt-$st/out-engt"; rm -rf "$lo"; bash "$F" run engt "lt-$st" "$X" 60 审查 > "$T/o" 2>&1; lr=$?
-  [ "$lr" = 0 ] && [ "$st" = ok ] || [ "$lr" != 0 ] && [ "$st" != ok ]; [ $? = 0 ] || ltb=1
-  [ "$(cat "$lo/tmpdir.txt" 2>/dev/null)" = "$T/r/$lo/tmp" ] && [ -f "$lo/stdout.txt" -o -f "$lo/stderr.txt" ] && [ ! -e "$lo/tmp" ] || ltb=1; done
+  lo="_tmp/factory/lt-$st/out-engt"; rm -rf "$lo"; bash "$F" run engt "lt-$st" "$X" 60 调研 > "$T/o" 2>&1; lr=$?   # 用调研：审查按分支数轮数，占了会让后面 j1 的复审闸错位
+  case "$st" in ok) [ "$lr" = 0 ];; *) [ "$lr" != 0 ];; esac || { ltb=1; echo "--lt-$st fac=$lr"; }
+  [ "$(cat "$lo/tmpdir.txt" 2>/dev/null)" = "$T/r/$lo/tmp" ] && [ -s "$lo/rc" ] && [ ! -e "$lo/tmp" ] || { ltb=1; tail -4 "$T/o" | cut -c1-240; }; done
 ok "本机：临时文件关进这件活自己的 out 目录，正常结束、失败、到点被掐断三种都不留 tmp $([ $ltb = 0 ] || { echo "--"; for st in ok fail cut; do cat "_tmp/factory/lt-$st/out-engt/tmpdir.txt" 2>&1; ls -d "_tmp/factory/lt-$st/out-engt/tmp" 2>&1; done; })" $ltb
 [ -d _tmp/factory/j1/out-engb/old ]; ok "重派前旧结果挪走" $?
 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "失败的那轮不占名额" $?
@@ -559,7 +559,8 @@ acc "" enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没
 FAKE_SUB=sub FAKE_REAL=真机再走一遍 acc NOT_VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; grep -qx '真机再走一遍' _tmp/factory/holds/factory-x; q=$?; [ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ]; ok "must-real.txt 不论结论是什么都挂成合并前条件，证据子目录里的也挂" $?
 FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; [ "$(cut -f6 _tmp/factory/a1/accept.tsv)" = VERIFIED ]; ok "照规矩写的 VERIFIED 收得到" $?
 grep -q 验收守则 _tmp/factory/a1/out-enga/got.md; ok "验收人拿到守则" $?
-[ "$(git -C _tmp/wt-acc-a1 rev-parse HEAD)" = "$(git -C "$X" rev-parse HEAD)" ]; ok "验的是作者那份提交" $?
+# 出了结论，验收工作树和 acc/ 分支就收掉（结论、报告、台账在 _tmp/factory/<活名> 下留着）：验的是哪份提交看 accept.tsv 第 2 列（负向核对：accept 结尾不收工作树，“工作树不在了”红）
+[ "$(cut -f2 _tmp/factory/a1/accept.tsv)" = "$(git -C "$X" rev-parse HEAD)" ] && [ ! -e _tmp/wt-acc-a1 ] && ! git rev-parse -q --verify refs/heads/acc/a1 >/dev/null 2>&1 && [ -s _tmp/factory/a1/accept.tsv ] && [ -d _tmp/factory/a1/evidence-*/ ]; ok "验的是作者那份提交（记在 accept.tsv）；出了结论验收工作树和分支收掉，证据和台账留着" $?
 rcp a1; ok "真验过的能开回执" $?
 # 同一轮出现两种结论不放行，取最差的（NOT_VERIFIED > INCONCLUSIVE > VERIFIED），说明“结论冲突”：同一份 verdict 里先写 VERIFIED 后写 NOT_VERIFIED；
 # 顶层 VERIFIED、证据子目录里带同一轮令牌的 NOT_VERIFIED（或 INCONCLUSIVE）；报告正文里先后写了两种。只认带这一轮令牌的 verdict，别的轮留下的不进来
@@ -2982,14 +2983,14 @@ DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k5 FAC_ENGI
 grep -q "$T/masterkit4" "$T/victim-link-target"; ok "副本里的符号链接不改写：主控机原文件没被写坏" $?
 
 # 21. 同名活再派同一处：旧 rc 不挡新一轮（start 幂等只看 pid）；顺带核 run.env 不写空模型串、evidence 取回、destroy 清克隆
-printf '#!/usr/bin/env bash\nmkdir -p "$1/_tmp/evidence"; echo ev > "$1/_tmp/evidence/1.txt"; echo remote-worker-report > "$3/stdout.txt"\n' > "$EN/zcode"; chmod +x "$EN/zcode"
+printf '#!/usr/bin/env bash\nmkdir -p "$1/_tmp/evidence"; echo ev > "$1/_tmp/evidence/1.txt"; echo remote-worker-report > "$3/stdout.txt"; cp "$(dirname "$3")/run.env" "$3/run.env.got"\n' > "$EN/zcode"; chmod +x "$EN/zcode"   # run.env 带回本机一份：远程的结果目录跑完会删
 rm -rf "$DRH/fac/out/dr2" "$DRH/fac/work/dr2" "$SP/_tmp/wt-dr/_tmp/evidence"
 mkdir -p "$DRH/fac/out/dr2"; echo 0 > "$DRH/fac/out/dr2/rc"   # 上一轮留的旧 rc：不该挡新一轮
 printf 'fh host fh\n' > "$CF/places"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 mkdir -p _tmp/factory/dr2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dr2/brief.md
 DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dr2 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
-[ "$a" = 0 ] && grep -q remote-worker-report _tmp/factory/dr2/out-zcode/stdout.txt && [ -f "$SP/_tmp/wt-dr/_tmp/evidence/1.txt" ] && [ ! -d "$DRH/fac/work/dr2" ] && [ -f "$DRH/fac/out/dr2/run.env" ] && ! grep -q "FAC_DEVIN_MODEL=''" "$DRH/fac/out/dr2/run.env"; rc21=$?; [ $rc21 = 0 ] || { echo "--21 a=$a ev=$([ -f "$SP/_tmp/wt-dr/_tmp/evidence/1.txt" ] && echo y || echo n) work=$([ -d "$DRH/fac/work/dr2" ] && echo y || echo n)--"; cat "$DRH/fac/out/dr2/run.env" 2>/dev/null; echo "--21 fac out--"; cat "$T/o"; ls "$DRH/fac/out/dr2" "$DRH/fac/out/dr2/o" 2>&1 | head; cat "$DRH/fac/out/dr2/driver.log" 2>/dev/null | tail -5; ls "$DRH/fac/work" 2>&1; tail -1 _tmp/factory/cost.jsonl; }
-ok "同名再派清旧状态重跑；evidence 取回本机；destroy 清远程克隆；run.env 不写空模型串" $rc21
+[ "$a" = 0 ] && grep -q remote-worker-report _tmp/factory/dr2/out-zcode/stdout.txt && [ -f "$SP/_tmp/wt-dr/_tmp/evidence/1.txt" ] && [ ! -d "$DRH/fac/work/dr2" ] && [ ! -e "$DRH/fac/out/dr2" ] && ! grep -q "FAC_DEVIN_MODEL=''" _tmp/factory/dr2/out-zcode/run.env.got; rc21=$?; [ $rc21 = 0 ] || { echo "--21 a=$a ev=$([ -f "$SP/_tmp/wt-dr/_tmp/evidence/1.txt" ] && echo y || echo n) work=$([ -d "$DRH/fac/work/dr2" ] && echo y || echo n)--"; cat "$DRH/fac/out/dr2/run.env" 2>/dev/null; echo "--21 fac out--"; cat "$T/o"; ls "$DRH/fac/out/dr2" "$DRH/fac/out/dr2/o" 2>&1 | head; cat "$DRH/fac/out/dr2/driver.log" 2>/dev/null | tail -5; ls "$DRH/fac/work" 2>&1; tail -1 _tmp/factory/cost.jsonl; }
+ok "同名再派清旧状态重跑；evidence 取回本机；destroy 清远程克隆和结果目录；run.env 不写空模型串" $rc21
 
 # 22. push/prepare/start 失败重选不带自动导出的 FAC_HOST：两台远程、头一台 push 失败、第二台接活
 printf 'fh1 host fh1\nfh2 host fh2\n' > "$CF/places"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"

@@ -179,6 +179,7 @@ sweep_dirs() {
       if ! okname "$n"; then echo "留 ${n}：名字不像活名"; continue; fi
       o="$HOME/fac/out/$n"; w="$HOME/fac/work/$n"
       if [ -L "$o" ] || [ -L "$w" ] || { [ -e "$o" ] && ! facroot "$o"; } || { [ -e "$w" ] && ! facroot "$w"; }; then echo "留 ${n}：目录是软链接或不在 ~/fac 下"; continue; fi
+      [ "$n" = "$JOB" ] && continue   # 这次要派的活自己：不算残留，不用说
       if inuse "$n"; then echo "留 ${n}：主控机上有它的占用登记（在用，或待恢复）"; continue; fi
       if why="$(busy "$o" "$w")"; then echo "留 ${n}：$why"; continue; fi
       if touched "$o" || touched "$w"; then echo "留 ${n}：${KEEP} 天内动过"; continue; fi
@@ -246,7 +247,7 @@ PYBUSY
   [ -z "$cands" ] || out+="$(rsh "$(printf '%s\n' "$GUARD" "PROJECT=$(q "$PROJECT")" "LIST=$(q "$cands")" sweep_branch_delete)" 2>/dev/null)"$'\n'
   say="$(printf '%s\n' "$out" | grep -v '^CAND' | grep . | sed "s/^/远程 ${H} 残留：/")"
   [ -n "$say" ] || return 0
-  printf '%s\n' "$say" > "$OUT/remote-sweep.txt" 2>/dev/null; printf '%s\n' "$say" >&2
+  { printf '%s\n' "$say" > "$OUT/remote-sweep.txt"; } 2>/dev/null; printf '%s\n' "$say" >&2
 }
 hold_lease() { [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" hold --path "$FAC_LEASE_FILE" --why "$1" --wt "$WT" --tmo "$TMO" --role "$ROLE" >/dev/null 2>&1 || :; }
 lsremote() { local f; f="$(mktemp)"; xfer git ls-remote "$H:$BARE" "refs/heads/$1" > "$f" 2>/dev/null; lsrc=$?; rhead="$(awk 'NR==1{print $1}' "$f")"; rm -f "$f"; }
