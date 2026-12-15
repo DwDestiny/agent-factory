@@ -177,6 +177,37 @@ vskip() { awk -v p='跳过的地图行：' 'index($0,p)==1{s=1; v=substr($0,leng
 # vwords <文件> 列出这份 verdict 里写到的结论词（只认行首的，前面可带“verdict：”“结论：”；说明句里提到的不算，一行一个）：同一份里写了两个词就是结论冲突。vworst <几个词，空格隔开> 挑最差的
 vwords() { LC_ALL=C awk 'match($0, /^[ \t]*((verdict|VERDICT|结论)(:|：)[ \t]*)?(NOT_VERIFIED|INCONCLUSIVE|VERIFIED)([^A-Za-z0-9_]|$)/) { w=substr($0,RSTART,RLENGTH); sub(/^.*(:|：)[ \t]*/,"",w); gsub(/[^A-Z_]/,"",w); print w }' "$1" 2>/dev/null; }
 vworst() { case " $1 " in *" NOT_VERIFIED "*) echo NOT_VERIFIED;; *" INCONCLUSIVE "*) echo INCONCLUSIVE;; *) echo VERIFIED;; esac; }
+# 受控样板（项目在 .factory/config 写 FAC_SAMPLES=<项目根相对或绝对路径>，脱敏的真数据）：samples_path 写出绝对路径，没设不打；samples_ok 设了却不存在就停下说清
+samples_path() { local p="${FAC_SAMPLES:-}"; [ -n "$p" ] || return 0; case "$p" in /*) echo "$p";; *) echo "$ROOT/$p";; esac; }
+samples_ok() { local p; p="$(samples_path)"; [ -z "$p" ] || [ -e "$p" ] || die "受控样板的路径不存在：${p}（.factory/config 的 FAC_SAMPLES，写项目根相对或绝对路径）"; }
+# 上一轮审查的阻断和中，原样附进验收任务书（复审闸转交验收时，验收人要知道重跑哪些复现）。reviews.tsv 里这条分支最后一轮的活名 → 那件活这一轮的 out 目录 → stdout.txt。
+# 找不到报告说一句，不拦。只附行首 [阻断]、[中] 的行（前面带列表记号的也算），[低] 的不附
+prev_review() { local k="$1" j tok d o="" items; j="$(awk -F'\t' -v k="$k" '$1==k{j=$3}END{print j}' "$FD/reviews.tsv" 2>/dev/null)"
+  printf '\n## 上一轮审查的阻断项，逐条重跑复现\n'
+  if [ -z "$j" ]; then printf '没找到上一轮审查报告。\n'; return 0; fi
+  tok="$(cat "$FD/$j/round" 2>/dev/null)"
+  for d in "$FD/$j"/out-*; do [ -s "$d/stdout.txt" ] || continue
+    if [ -n "$tok" ]; then [ "$(cat "$d/round" 2>/dev/null)" = "$tok" ] && { o="$d"; break; }
+    elif [ -z "$o" ] || [ "$d" -nt "$o" ]; then o="$d"; fi; done
+  if [ -z "$o" ]; then printf '没找到上一轮审查报告。\n'; return 0; fi
+  bt='[阻断]'; zd='[中]'   # 两个要找的记号走变量：方括号里带中文的写法在 macOS 的 BSD 工具下按字节认，配不上
+  items="$(awk -v b="$bt" -v m="$zd" '{ s=$0; sub(/^[ \t]*/,"",s); sub(/^(-|\*|[0-9]+\.)[ \t]*/,"",s); if (index(s,b)==1 || index(s,m)==1) print }' "$o/stdout.txt" 2>/dev/null)"
+  if [ -z "$items" ]; then printf '上一轮审查报告（%s）里没有 [阻断]、[中]。\n' "$j"; return 0; fi
+  printf '下面是这条分支上一轮审查报告（%s）里 [阻断]、[中] 的行，原样抄来。每一条都照它写的“怎样算改好”重跑复现：修好了的，写怎么跑的；还在的，进你的 verdict。\n%s\n' "$j" "$items"; }
+# 验收起止各记一次负载进证据目录 load.txt（验收人自己并发跑别的会把机器压满，结果被污染，事后要查得到）：时间、loadavg、核数、正在跑的 fac 活。
+# 打出 loadavg 的第一个数，忙不忙拿它和核数比。FAC_LOADAVG 是自检钉负载用的
+load_note() {   # load_note <证据目录> <开始|结束>
+  local l="" r="" f _p _j _role _x; [ -z "${FAC_LOADAVG:-}" ] || l="$FAC_LOADAVG"; [ -n "$l" ] || l="$(loadavg)"
+  for f in "$FD"/running/*; do [ -f "$f" ] || continue; kill -0 "$(cut -f1 "$f")" 2>/dev/null || continue; read -r _p _j _role _x < "$f" && r="$r ${_j}（${_role}）"; done
+  [ -n "$r" ] || r=" 无"; printf '%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n' "$2" "$(date -u +%FT%TZ)" "${l:-拿不到}" "$(ncpu)" "${r# }" >> "$1/load.txt"; set -- $l; echo "${1:-}"; }
+# 第 3 次不过（references/bug-fix.md「第 3 轮还不过」）：同一分支在 accepts.tsv 里已有 2 轮以上没过（这次就是第 3 次），先写“这几轮的共同前提”才派，不许原样再派。
+# 行尾标了“环境失败”的不算一轮，没标的全算。写了放行并点出三条规矩；没写拦（照别的闸记 blocked.tsv）；FAC_NO_PREMISE=理由 放行并记 bypass.tsv
+premise_gate() { local k="$1" job="$2" n; n="$(awk -F'\t' -v k="$k" '$3==k && $5!="VERIFIED" && $6!="环境失败"{c++}END{print c+0}' "$FD/accepts.tsv" 2>/dev/null)"
+  [ "${n:-0}" -ge 2 ] || return 0
+  printf '共同前提闸：%s 已经 %s 轮验收没过，这是第 %s 次，不许原样再派。三条规矩：环境失败不算一轮，修环境重跑；常规测试不做耗时判断；第 3 轮还不过先反查任务书和方案，同处错两次换层（references/bug-fix.md）。\n' "$k" "$n" "$((n+1))"
+  [ -s "$FD/$job/premise.md" ] && return 0
+  [ -n "${FAC_NO_PREMISE:-}" ] && { skiplog 没写共同前提 "$k" "$FAC_NO_PREMISE"; return 0; }
+  block 共同前提 "$k" "还没写 $FD/$job/premise.md：这几轮的共同前提（前几轮的任务书都假定了什么、哪条不成立、这次改了什么），照它改任务书再派。确要直接派：FAC_NO_PREMISE=理由"; }
 # 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
 goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
 design_more() { scope_require; goal_check && doc_check "$(scope_file)" "$SKD/assets/templates/plan/versions.md"; }
@@ -632,6 +663,7 @@ run)
   for tv in FAC_PULL_TIMEOUT:600 FAC_SSH_TIMEOUT:300 FAC_XFER_TIMEOUT:1800 FAC_ALIVE_TIMEOUT:20 FAC_CONNECT_TIMEOUT:60; do fac_tmo "${tv%%:*}" "${tv#*:}" || exit 2; done
   [ "$role" = 作者 ] && factory_gate "$job"
   goal_gate "$role" "$job"; design_gate "$role" "$job"; intake_gate "$role" "$job"; review_gate "$role" "$wt" "$job"
+  [ "$role" != 验收 ] || samples_ok   # 受控样板设了却不在：不派，说清
   rf="$FD/running/$job-$eng"; mkdir -p "$FD/running"
   [ -f "$rf" ] && kill -0 "$(cut -f1 "$rf")" 2>/dev/null && die "同名活正在跑：${job}（${eng}）"
   ep="$(engine "$eng")" || die "没有这家工人：${eng}。可用：$(engines | tr "\n" " ")。怎么加见 $SKD/scripts/engines/README.md"
@@ -676,9 +708,12 @@ run)
   if [ "${FAC_RETRY:-0}" -gt 0 ] && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
   full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
     case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\nverdict 文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
-      [ -n "${FAC_EVIDENCE_DIR:-}" ] && printf '证据目录：%s\nverdict、must-real.txt 和证据都放这里；写不进去就放工作树的 _tmp/evidence/，fac 会去那儿找。\n' "$FAC_EVIDENCE_DIR" || printf '证据目录：工作树的 _tmp/evidence/\nverdict、must-real.txt 和证据都放这里。\n';;
+      [ -n "${FAC_EVIDENCE_DIR:-}" ] && printf '证据目录：%s\nverdict、must-real.txt 和证据都放这里；写不进去就放工作树的 _tmp/evidence/，fac 会去那儿找。\n' "$FAC_EVIDENCE_DIR" || printf '证据目录：工作树的 _tmp/evidence/\nverdict、must-real.txt 和证据都放这里。\n'
+      [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
       审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
     cat "$b"
+    # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
+    [ -z "${FAC_REVIEW_ITEMS:-}" ] || printf '%s' "$FAC_REVIEW_ITEMS"
     # 只读的活没有提交可留，让工人边查边记
     [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次，写结论，别写“读完了”：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
   nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
@@ -1032,6 +1067,7 @@ accept)
   [ -s "$FD/$job/brief.md" ] || die "先照 templates/brief-acceptance.md 写 $FD/$job/brief.md"
   # 验收要不要界面是二选一：任务书没写、项目 .factory/config 也没声明，就不建验收工作树、不派，说清写哪一行（判断和 fac plan 同在 placing.ui_need）
   python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$FD/$job/brief.md" || exit $?
+  samples_ok   # 受控样板（FAC_SAMPLES）设了却不在：停下说清，不派
   [ -z "$(git -C "$src" status --porcelain)" ] || die "作者的工作树不干净，先提交"
   git -C "$ROOT" fetch -q origin || die "拉不到远端"
   sha="$(git -C "$src" rev-parse HEAD)"; id="$(patchid "$src")"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
@@ -1044,6 +1080,7 @@ accept)
     if [ -n "${FAC_NO_VERIFIER:-}" ]; then skiplog 没有验收skill "$(brkey "$src")" "$FAC_NO_VERIFIER"
     else block 验收skill "$(brkey "$src")" "这个项目的验收 skill 和功能地图还不齐（$(echo "$vm" | head -3 | tr '\n' ' ')），验收走不全。先 fac verifier <引擎>；空仓库先做能启动的最小程序：FAC_NO_VERIFIER=理由"; fi
   fi
+  premise_gate "$(brkey "$src")" "$job"   # 第 3 次不过：先写共同前提才派
   w="$ROOT/_tmp/wt-acc-$job"; ts="$(date +%m%d-%H%M%S)-$$"
   [ -f "$FD/running/$job-$eng" ] && kill -0 "$(cut -f1 "$FD/running/$job-$eng")" 2>/dev/null && die "这件验收正在跑"
   [ -d "$w" ] && { git -C "$ROOT" worktree remove "$w" || die "上一轮验收目录里有没提交的东西，先看一眼：$w"; }
@@ -1052,7 +1089,12 @@ accept)
   rec="$FD/$job/accept.tsv"; rm -f "$rec" "$FD/$job/round"
   # 证据目录先定下来，绝对路径由 fac run 写进验收任务书头部（FAC_EVIDENCE_DIR）：工人能写就直接写进去，写不进去（沙箱、远处）的写工作树的 _tmp/evidence
   ev="$FD/$job/evidence-$ts"; mkdir -p "$ev"
-  FAC_EVIDENCE_DIR="$ev" "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
+  # 起止负载记进证据（load.txt）；派的时候把上一轮审查的阻断和中带上
+  l0="$(load_note "$ev" 开始)"
+  FAC_EVIDENCE_DIR="$ev" FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")" "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
+  l1="$(load_note "$ev" 结束)"; busy=0; [ -n "$l1" ] && awk -v l="$l1" -v c="$(ncpu)" 'BEGIN{exit !(l+0>c+0)}' && busy=1
+  # 环境失败不算一轮（references/bug-fix.md）：工人没派出去、丢了、没拉回来（75、76、73），或者结束时机器忙。行尾记上，数验收轮次时不算
+  env=""; case "$rc" in 75|76|73) env=环境失败;; esac; [ "$busy" = 0 ] || env=环境失败
   tok="$(cat "$FD/$job/round" 2>/dev/null)"; [ -d "$w/_tmp/evidence" ] && cp -a "$w/_tmp/evidence/." "$ev/"
   # verdict 找两处：fac 的证据目录（含子目录，验收 skill 常把证据放 _tmp/evidence/<子目录>/），和被验收的工作树 _tmp/evidence。
   # 带这一轮令牌的第一份才算（VF）；都没有就留第一份，好说出为什么不算。在被验收的工作树里找到的，证据整份搬进证据目录。
@@ -1078,15 +1120,17 @@ accept)
     # 同一轮出现两种结论（同一份 verdict 里写了两个词，或者顶层和证据子目录里带同一令牌的 verdict 不一样）：不放行，取最差的
     [ -z "$why" ] && [ "$(printf '%s' "$VW" | wc -w)" -ge 2 ] && { v="$(vworst "$VW")"; conf="结论冲突：这一轮的 verdict 里写了两种结论（${VW% }），取最差的 ${v}"; }
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
-  n="$(find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt | wc -l | tr -d ' ')"
+  n="$(find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" > "$rec"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" >> "$FD/accepts.tsv"
+  printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
   # 答应过的就是关卡：must-real.txt 不论结论是什么、验收人跑没跑完，都挂成合并前条件（顶层和子目录里的都收）；没走到的功能地图行一样挂，结论照收。
   # 只收这一轮证据目录里的，上一轮留在别处的不算
   find "$ev" -name must-real.txt -type f -size +0 -exec cat {} + 2>/dev/null | hold_lines "$(brkey "$src")"
   vskip "$ev/verdict" | sed 's/^/没走到的功能地图行：/' | hold_lines "$(brkey "$src")"
   ch="$(git -C "$w" diff --name-only "$sha"; git -C "$w" ls-files -o --exclude-standard)"; [ -n "$ch" ] && printf '验收人动过这些文件（动到产品代码，这次验收就不作数）：\n%s\n' "$ch"
   [ -z "$VSAY" ] || echo "$VSAY"
+  [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 $(ncpu)；起止负载在 $ev/load.txt"
+  [ -z "$env" ] || echo "记了一笔${env}：这一轮不算一轮，修好环境重跑"
   echo "== 验收 ${job}：${v}（$eng 验 $au 写的，$n 份证据，${ev}）${why:+。记 INCONCLUSIVE：$why}${conf:+。$conf}"
   [ "$v" = VERIFIED ] && [ $rc -eq 0 ] && echo "看过证据再开回执：fac receipt $src $job"; [ "$v" = VERIFIED ] && [ $rc -eq 0 ] ;;
 receipt)
