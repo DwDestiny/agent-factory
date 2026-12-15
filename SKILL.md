@@ -80,7 +80,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 ```
 fac agents [use <工人…>]  看本机能用的工人 | 记下用户定的
 fac issue <草稿> [--send]  给工厂提 issue：先查重、给用户看，--send 才发
-fac health [--drop <活名> <工人>]  主线、巡园、合并前/发版前条件、在跑的活、空位，看全；--drop 丢掉远程没拉回的那份
+fac health [--drop <活名> <工人>]  主线、条件、在跑、空位；--drop 丢远程副本
 fac init | resources | cap  建目录 | 探资源 | 看余量
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
 fac next <角色> [--not <引擎>] [--fast]  选哪家；角色：作者 审查 验收 设计 调研
@@ -88,9 +88,11 @@ fac plan <活名> <引擎> <角色>  预演场所，不登记
 fac go  run 别名（参数同 run）
 fac run <引擎> <活名> <工作树> [秒] [角色]  选场所并等结果，打印放哪、为什么
 fac pump [分钟]  队列派活，或等叫醒
+fac types  活的类型表
+fac split  拆活七步、尺度线，查队列
 fac dispatch  调度室：全厂常驻循环按份额派活
 fac watch [没动静分钟] [最多分钟]  后台看门，异常退出提醒
-fac stage [skip <步骤> <理由>]  开工前几步走到哪、还差什么；skip 跳过一步
+fac stage [skip <步骤> <理由>]  开工前几步走到哪、还差什么
 fac commands [--rm]  装上或拿掉 /factory-xxx 快捷命令
 fac goal  目标写清楚了没有
 fac repo  仓库体检：拿得出手吗
@@ -108,5 +110,5 @@ fac said | stats | gates | skills [天数]  用户纠正 | 版本效果 | 闸门
 fac update [stable|beta] [--drain]  更新本 skill；可换正式版或测试版
 fac selfcheck  改了本 skill 就跑
 ```
-任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
-用户正被影响的急修：`FAC_URGENT=理由`。绕闸要写理由，记进 `bypass.tsv`；怎么绕，拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
+任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认自动选授权场所；`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
+急修：`FAC_URGENT=理由`。绕闸记进 `bypass.tsv`，拦下时会写怎么绕。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。

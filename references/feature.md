@@ -3,11 +3,10 @@
 1. **问该不该做**（原则 1）。三问答不出，先找用户对齐。
 2. **定形状**。容易改的直接写；难回头的过第二道审查（见下）。
 3. **写约定**：`assets/templates/contract.md`，写死用户场景、验收入口、停止线。
-4. **按并行拆**：拆成能单独验证、单独合并的模块；共用的接口先合一件薄骨架，其余一次放进队列，别互相等。
-5. **写任务书**：作者照 `assets/templates/brief-author.md`，过 `references/dispatch.md` 的三问闸；验收的同时写好。
-6. **工人先交复述**：要解决什么、怎么判定做完。对不上就叫停。
-7. **作者交了，验收和评审同时派**。验收照 `references/acceptance.md`、模板 `assets/templates/brief-acceptance.md`，报“跑通”附地图走了几行。评审照 `assets/templates/brief-review.md`。
-8. 两边的问题合成一张单退给作者，一次改完；都过了就合（`references/integrate.md`）。
+4. **拆活入队**：照 `fac split` 的七步和尺度线，整波写好任务书。
+5. **工人先交复述**：要解决什么、怎么判定做完。对不上就叫停。
+6. **作者交了，验收和评审同时派**。验收照 `references/acceptance.md`、模板 `assets/templates/brief-acceptance.md`，报“跑通”附地图走了几行。评审照 `assets/templates/brief-review.md`。
+7. 两边的问题合成一张单退给作者，一次改完；都过了就合（`references/integrate.md`）。
 
 ## 第二道审查：做法对吗
 防代码每行都对、搭法错了。**难回头的才做**：数据格式、对外接口、权限、拆成几个包几个服务、公开哪些名字；还有新项目的第一版骨架。
