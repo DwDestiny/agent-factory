@@ -775,7 +775,17 @@ mkdir -p _tmp/factory/cutoff; cp _tmp/factory/j1/brief.md _tmp/factory/cutoff/; 
 grep -q 到点了 _tmp/factory/cutoff/out-engn/said && grep -q 边查边记 _tmp/factory/cutoff/brief.run.md; ok "到七成就提醒工人收尾" $?; rm "$HOME"/.config/factory/ext/pulse-*
 # 停本机 fac run：同一套收尾——脱组孙进程按本轮令牌清掉、WIP 和 handover 回本机、占用释放
 # （负向核对：TERM 只退出不收尾，或不按令牌清孙进程，这条红）
-printf '#!/usr/bin/env bash\ncd "$1" || exit 2\necho wip-local > wip.txt\npython3 -c "import os,time; os.setsid(); time.sleep(90)" >/dev/null 2>&1 &\npython3 -c "import subprocess,sys;\ntry: subprocess.run([\"sleep\",\"90\"],timeout=float(sys.argv[1]))\nexcept subprocess.TimeoutExpired: sys.exit(124)" "$4"\n' > "$EN/engs"; chmod +x "$EN/engs"
+# 用 here-doc 写：printf 的格式串里写 \" 时，macOS 的 bash 3.2 会把它转成 "，python 拿到 [sleep,90] 当场报错退出，这条就看运气
+cat > "$EN/engs" <<'ENGS'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+echo wip-local > wip.txt
+python3 -c "import os,time; os.setsid(); time.sleep(90)" >/dev/null 2>&1 &
+python3 -c 'import subprocess,sys
+try: subprocess.run(["sleep","90"],timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired: sys.exit(124)' "$4"
+ENGS
+chmod +x "$EN/engs"
 git worktree add -q _tmp/wt-stop -b stopw 2>/dev/null || git worktree add -q _tmp/wt-stop
 mkdir -p _tmp/factory/lstop; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/lstop/brief.md
 FAC_LOCAL_RUN=on FAC_ENGINES=engs bash "$F" run engs lstop _tmp/wt-stop 60 审查 > "$T/o" 2>&1 & lp=$!
