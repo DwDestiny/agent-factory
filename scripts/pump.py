@@ -1009,7 +1009,12 @@ def finalize_one(root, st, job, children, step_mode=False):
         print("收：{}（作者）交了{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步"), flush=True)
     elif role in JUDGE_ROLES:
         acc = accept_outcome(root, job, info) if role == "验收" else None
-        verdict = acc["mapped"] if acc else (outcome.get("verdict") or "判不了")
+        if acc:
+            verdict = acc["mapped"]
+        elif role == "验收":
+            verdict = "判不了"   # 验收没有机器核过的台账就不能拿报告 stdout 顶
+        else:
+            verdict = outcome.get("verdict") or "判不了"
         if verdict != "YES":
             rounds = st.setdefault("rounds", {})
             rounds[thing] = rounds.get(thing, 0) + 1
@@ -1036,6 +1041,8 @@ def finalize_one(root, st, job, children, step_mode=False):
                         why = "判了 INCONCLUSIVE：{}".format(vf.get("detail") or "理由写在 verdict")
                     action = "{} 的验收结果：{}（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, why, acc["record"].get("evidence") or outcome.get("out", ""), leftover_note(outcome))
                 emit(root, st, "验收 判不了", action, job=thing, level="notify", step_mode=step_mode)
+            elif role == "验收":
+                emit(root, st, "验收 判不了", "{} 的验收收尾没写下 accept.tsv（算没过）。看 {} 和泵日志，修好验收收尾后重新入队，再起泵{}".format(thing, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
             else:
                 emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, role, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
             return
