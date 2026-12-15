@@ -1160,7 +1160,7 @@ cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"
 git worktree add -q _tmp/wt-accr -b factory/accr 2>/dev/null || git worktree add -q _tmp/wt-accr
 mkdir -p _tmp/wt-accr/.agents/skills; cp -r "$T/r/.agents/skills/verify-x" _tmp/wt-accr/.agents/skills/; echo acc > _tmp/wt-accr/acc.txt
 git -C _tmp/wt-accr add -A; git -C _tmp/wt-accr commit -qm acc
-mkdir -p _tmp/factory/racc; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n' > _tmp/factory/racc/brief.md
+mkdir -p _tmp/factory/racc; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/racc/brief.md
 RACC() { printf '%s\n' "$2" > "$DRH/loadavg"; rm -rf "$CF/leases"; FAKE_VERDICT=VERIFIED DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_AUTHOR=devin FAC_LOADAVG="$1" bash "$F" accept racc zcode _tmp/wt-accr 60 > "$T/o" 2>&1; }
 RACC '0.1 0.1 0.1' '0.1 0.1 0.1'; a=$?; ev="$(ls -td _tmp/factory/racc/evidence-* | head -1)"
 [ "$a" = 0 ] && has "$(cat "$T/o")" '== 验收 racc：VERIFIED' && [ "$(cut -f1,2 "$ev/load.txt" | tr '\n\t' '  ')" = "开始 fh 结束 fh " ] && { read -r badn _ < <(awk -F'\t' 'NF!=6||$4!="0.1 0.1 0.1"||$5!~/^[0-9]+$/' "$ev/load.txt" | wc -l); [ "$badn" -eq 0 ]; }; r1=$?
@@ -2344,7 +2344,7 @@ grep -q '不能快进' "$H/scripts/fac"; ok "rc=0 也把不能快进留在 refs/
 # 31. 验收证据一律写工作树 _tmp/evidence（相对路径），远端真走 push/start/pull 拉回本机；任务书头部不出现主控机绝对路径。
 #     负向核对真做：把 scripts/fac 副本改回写主控机绝对路径，同一条相对路径检查红
 newacc() { local n="$1"; git worktree add -q "_tmp/wt-$n" -b "factory/$n" 2>/dev/null || git worktree add -q "_tmp/wt-$n" -b "factory/$n"; mkdir -p "_tmp/wt-$n/.agents/skills"; cp -r "$T/r/.agents/skills/verify-x" "_tmp/wt-$n/.agents/skills/"; echo "$n" > "_tmp/wt-$n/a-$n.txt"; git -C "_tmp/wt-$n" add -A; git -C "_tmp/wt-$n" commit -qm "$n"; }
-evbrief() { mkdir -p "_tmp/factory/$1"; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n' > "_tmp/factory/$1/brief.md"; }
+evbrief() { mkdir -p "_tmp/factory/$1"; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$1/brief.md"; }
 EVACC() { local job="$1" wt="$2" fac="${3:-$F}"; DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_AUTHOR=devin FAC_LOADAVG='0.1 0.1 0.1' bash "$fac" accept "$job" zcode "$wt" 60 > "$T/o$job" 2>&1; }
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 cat > "$EN/zcode" <<'EZW1'

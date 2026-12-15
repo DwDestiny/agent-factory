@@ -298,6 +298,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Queue jobs and fill free slots automatically | `fac pump` |
 | Share one machine fairly between projects | `fac dispatch join` in each project, then `fac dispatch on` |
 | Have another AI check it | `fac accept <task> <worker> <worktree>` |
+| Check a few lines changed after approval | `fac accept <task> <worker> <worktree> --short` |
 | Approve the check | `fac receipt <worktree> <task>` |
 | Merge | `fac land <worktree> <title> <body file>`; `fac land --batch` merges several at once |
 | Put a condition on a branch | `fac hold <branch> <condition>` blocks the merge; `--release` blocks the release instead |
@@ -370,6 +371,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - The checkup only knows how to verify package entry points for npm.
 - Dispatch puts work on this machine first when it fits; remote worker machines are used only once it is full. A remote machine needs the project's toolchain (Node, Java and so on) installed, or it cannot take work that builds. `fac resources` lists the tools on each remote machine, and `fac health` warns when the host takes back this machine's CPU (a burstable cloud instance out of credits).
 - For a remote job whose worker sandbox hides `~/fac`, the temporary directory falls back to the system temp directory (one line in the remote `driver.log` says so), so that worker's temporary files are not collected. Leftovers are swept only when the next job is dispatched to that machine; with no dispatch they stay.
+- Acceptance cannot be bypassed with a reason: merging and releasing both need a VERIFIED receipt for that change. Changes to ordinary documents or version numbers only are recognised by a script and merge directly; a few lines changed after approval get `--short`, which checks only the difference; if you looked at it yourself, use `fac receipt <worktree> --user <your words>`. The acceptance brief needs a section `照样要能用的` (what must still work); write `没有收紧` when no permission or guard was tightened.
 - Before dispatching acceptance, the brief must pick one: `需要：界面验收` (clicks through real pages, so it only goes to a place that can open a browser) or `需要：无界面`. A command-line-only project declares `FAC_UI=no` once in `.factory/config` and can leave the line out. With neither, `fac accept` does not dispatch and `fac plan` says which line to write; when nowhere fits, `fac plan` says how many places can do UI acceptance.
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.

@@ -74,7 +74,7 @@ echo "$rc" > "$out/rc"; exit "$rc"
 E
 cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
-qjob() { mkdir -p ".factory/queue/$1"; printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5" > ".factory/queue/$1/brief.md"; }
+qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
 killgrp() { local i; [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || return 0; for i in $(seq 100); do kill -0 -- -"$1" 2>/dev/null || return 0; sleep 0.1; done; }   # 等整组真退了才往下走：它的 git 还占着 index.lock，下一条一提交就撞上（苹果 CI 上撞到过）   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
@@ -122,7 +122,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases"
 # 21. 一件结束 YES（作者交了）：accept.md/review.md 同时入队同一件事，派出去都不是作者那家，双 YES 进 ready.tsv
 #     （三件各要 0.5 核 1G，本机钉 4 核空 4、内存 8G，够同时派）
 mkdir -p .factory/queue/pd; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
-printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/pd/accept.md
+printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pd/accept.md
 printf '角色：审查\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pd/review.md
 start_pump
 waitfor 'grep -q "	pd" .factory/queue/ready.tsv 2>/dev/null'; a=$?
@@ -144,7 +144,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pd _tmp/factory/pd
 
 # 22. 结束 YES 没空位：验收审查照入队但派不出去（要 99 核，超过本机钉的 4 核），留在队列里等
 mkdir -p .factory/queue/pd2; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd2/brief.md
-printf '角色：验收\n资源：cpu=99 mem=1\n# 验\n' > .factory/queue/pd2/accept.md
+printf '角色：验收\n资源：cpu=99 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pd2/accept.md
 printf '角色：审查\n资源：cpu=99 mem=1\n# 审\n' > .factory/queue/pd2/review.md
 start_pump
 waitfor '[ -f .factory/queue/pd2-验收/brief.md ] && [ -f .factory/queue/pd2-审查/brief.md ]'; a=$?
@@ -518,7 +518,7 @@ rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
 # 38b. 返工途中上一轮审查才结束：旧 YES/NO 都不算新一轮；同名同文的审查任务书不被去掉，审查要重派第二次
 mkdir -p .factory/queue/prace
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prace/brief.md
-printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/prace/accept.md
+printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/prace/accept.md
 printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/prace/review.md
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
@@ -536,7 +536,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prace
 # 38c. 旧审查在返工还没交时就先结束：也不能把上一轮 NO 叫醒/记一轮
 mkdir -p .factory/queue/prearly
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prearly/brief.md
-printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/prearly/accept.md
+printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/prearly/accept.md
 printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/prearly/review.md
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
@@ -555,7 +555,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prearly
 # 38d. 旧审查在两次泵之间的空档结束：返工已排队，泵重起先收旧结果也不能算新一轮
 mkdir -p .factory/queue/pgap
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pgap/brief.md
-printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/pgap/accept.md
+printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pgap/accept.md
 printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pgap/review.md
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
@@ -675,6 +675,18 @@ cnt=$(grep -c '^派：pdirty-验收' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 grep -q '作者的工作树不干净，先提交' "$T/pump.out" && ! grep -q '换场所重派' "$T/pump.out" && [ "$cnt" = 1 ] && [ -f .factory/queue/pdirty-验收/brief.md ] && [ ! -e _tmp/factory/pdirty-验收/accept.tsv ]; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵派验收被 fac accept 拒派：叫醒原原因，不当环境失败重派" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdirty-验收 _tmp/wt-pdirty; git branch -qD factory/pdirty 2>/dev/null || :
+
+# 队列里的老验收任务书还没有“照样要能用的”：不卡死在反复重派，第一句说缺哪节、照哪两行补，任务书留在队里
+mk pold pold; printf '{"t":"x","job":"pold","engine":"zcode","role":"作者","br":"factory-pold","ver":"x"}\n' >> _tmp/factory/tally.jsonl
+qjob pold-验收 验收 zcode 0.5 "需要：无界面"
+python3 -c 'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("## 照样要能用的\n没有收紧\n",""); open(p,"w",encoding="utf-8").write(s)' .factory/queue/pold-验收/brief.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+cnt=$(grep -c '^派：pold-验收' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
+grep -q '缺“照样要能用的”一节' "$T/pump.out" && grep -q '没有收紧写“没有收紧”' "$T/pump.out" && grep -q '.factory/queue/<活名>/brief.md' "$T/pump.out" && ! grep -q '换场所重派' "$T/pump.out" && [ "$cnt" = 1 ] && [ -f .factory/queue/pold-验收/brief.md ]; b=$?
+[ $a = 0 ] && [ $b = 0 ] || { echo "--老验收任务书 a=$a b=$b cnt=$cnt--"; cat "$T/pump.out"; }
+ok "队列老验收任务书缺“照样要能用的”：叫醒说清照哪两行补，不反复重派" $(( a | b ))
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pold-验收 _tmp/wt-pold; git branch -qD factory/pold 2>/dev/null || :
 
 # 43. 没写结论/判不了：当没过叫醒并记一轮
 qjob pinc 审查 zcode 0.5 ""

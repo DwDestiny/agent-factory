@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35   # macOS 那台慢的时候要跑 20 分钟出头，卡着 20 分钟会把没错的也掐红
     steps:
       - uses: actions/checkout@v4
       - run: ./fac selfcheck

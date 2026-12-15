@@ -62,6 +62,12 @@ CFG="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
 [ -z "$pk_loc" ] || echo "项目 .factory/config 里写了 FAC_FACTORY_LOCAL（.factory 只放本地）：这条项目自己写了不算，得这台机器的用户点头，在这个项目里跑 fac factory local --ack <用户原话> 才记" >&2
 if [ -f "$CFG/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi
+# 验收闸的两个旧口子关了。环境变量、机器配置里还写着的，明说不起作用；配置能传进子进程，这句只打一次
+if [ -z "${FAC_CLOSED_NOTE:-}" ]; then
+  [ -z "${FAC_NO_ACCEPT:-}" ] || echo "FAC_NO_ACCEPT 这个口子关了：设了也不放行。正路：fac accept（验收后只改几行带 --short）；纯文档/版本号 land 自己认定；用户本人看过用 fac receipt <树> --user 原话" >&2
+  [ "${FAC_ACCEPT:-on}" != off ] || echo "FAC_ACCEPT=off 这个口子关了：设了也不放行。正路：fac accept（验收后只改几行带 --short）；纯文档/版本号 land 自己认定；用户本人看过用 fac receipt <树> --user 原话" >&2
+  export FAC_CLOSED_NOTE=1
+fi
 [ -n "$fac_mismatch_cli" ] && export FAC_FACTORY_MISMATCH="$fac_mismatch_cli" || unset FAC_FACTORY_MISMATCH
 BASE="${FAC_BASE:-main}"
 # 本 skill 的版本，跟着每条派工、合并记录走，fac stats 按它分组
@@ -169,6 +175,25 @@ urgent() { [ -n "${FAC_URGENT:-}" ] && skiplog "$1" "$2" "急：$FAC_URGENT"; }
 wtpath() { case "$1" in /*) echo "$1";; _tmp/*) echo "$ROOT/$1";; *) echo "$ROOT/_tmp/$1";; esac; }
 # 分支名当记录的键；游离 HEAD 用第二个参数兜底
 brkey() { local b; b="$(git -C "$1" symbolic-ref -q --short HEAD)" || b="${2:-detached}"; echo "${b//\//-}"; }
+# 这条分支最近一次验收记录（accept.tsv 第 9 段是分支键；老记录没有就不认）。accept_last <键>，读到返回 0，字段在 LA_*
+accept_last() { local f line k="$1"; LA_ID=""; LA_SHA=""; LA_ENG=""; LA_AU=""; LA_RC=""; LA_V=""; LA_N=""; LA_EV=""
+  for f in $(ls -t "$FD"/*/accept.tsv 2>/dev/null); do
+    line="$(LC_ALL=C awk -F'\t' -v k="$k" 'NF>=9 && $9==k {print; exit}' "$f" 2>/dev/null)"
+    [ -z "$line" ] || { IFS=$'\t' read -r LA_ID LA_SHA LA_ENG LA_AU LA_RC LA_V LA_N LA_EV _ <<<"$line"; return 0; }
+  done; return 1; }
+# 验收任务书必带“照样要能用的”：有这一节、下一节标题前有实质内容才算
+brief_still_ok() { python3 - "$1" <<'PYSTILL'
+import re,sys
+try: text=open(sys.argv[1],encoding="utf-8").read()
+except OSError: sys.exit(1)
+m=re.search(r"(?m)^#{2,6}[ \t]*照样要能用的[ \t]*$",text)
+if not m: sys.exit(1)
+rest=text[m.end():]
+n=re.search(r"(?m)^#{1,6}[ \t]+",rest)
+body=rest[:n.start() if n else len(rest)].strip()
+sys.exit(0 if body else 1)
+PYSTILL
+}
 # 这次选场所收窄到哪儿、是哪个设置起的作用（FAC_LOCAL_RUN 最先，其次用户写的 FAC_HOST，最后是泵钉的那一处）：说明行、fac plan 照它说
 place_note() {
   if [ "${FAC_LOCAL_RUN:-}" = on ]; then echo "设了 FAC_LOCAL_RUN=on，只看本机"
@@ -193,6 +218,10 @@ receipt_state() { local z="$1" ctx="$2" legacy="$3" f first fz fctx fcode st; f=
   cut -f1 "$FD/receipts/$legacy" 2>/dev/null; }
 # 只看这张回执开出去没有（批次里用它判断“原来有回执、摘出来对不上”），不作有效性的结论
 receipt_known() { local z="$1" legacy="$2"; [ -s "$FD/receipts/v2-$z" ] && { echo VERIFIED; return 0; }; cut -f1 "$FD/receipts/$legacy" 2>/dev/null; }
+# 写一张回执。receipt_write <目录> <范围> <谁开的>：指纹照这份范围现算，免得验收期间又变了也照写
+receipt_write() { local who; receipt_parts "$1" "$2"; [ -n "$R_ZERO" ] || return 1
+  who="$(printf '%s' "$3" | tr '\t' ' ')"; mkdir -p "$FD/receipts"
+  printf 'VERIFIED\t%s\t%s\t%s\tv2\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "${4:-$(brkey "$1")}" "$who" "$R_CODE" "$R_CTX" "$R_ZERO" > "$FD/receipts/v2-$R_ZERO"; }
 # 验过的那个提交 <工作树> <提交>，搬到这条分支现在的底子上，得到的内容和分支头一字不差：改动没变过。叠在别的没合的分支上验的，
 # 下面那条合了以后指纹会变（当时把下面那条的改动也算进去了），靠这个认。整棵树一字不差的直接算（验的就是这一份）；
 # 两条改到相邻几行的，三方合并会报冲突：退一步，从验过的提交往回找内容已经全在底子里的那一层，看它上面那段改动的指纹变没变
@@ -623,10 +652,16 @@ land_content() { local key="$1" src="$2" range="$3" pre="${4:-}" rst
   if [ "$(LC_ALL=C awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$R_LEGACY" ]; then
     if [ -n "${FAC_OVERRULE:-}" ]; then skiplog 驳回审查 "$key" "$FAC_OVERRULE"; else block 审查 "$key" "审查判的是 NO，之后没改过。改好再来；核过是它错了：FAC_OVERRULE=理由"; fi; fi
   rst="$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")"
-  if [ "${FAC_ACCEPT:-on}" != off ] && [ "$rst" != VERIFIED ]; then
+  if [ "$rst" != VERIFIED ]; then
+    cls="$(python3 "$HERE/receiptid.py" --classify "$src" "$range" 2>/dev/null | head -1)"
+    case "$cls" in
+      docs|version)
+        receipt_write "$src" "$range" "脚本认定：$([ "$cls" = docs ] && printf '纯文档' || printf '纯版本号')" "$key" && { rst=VERIFIED; echo "脚本认定：$([ "$cls" = docs ] && printf '纯文档' || printf '纯版本号')，已记验收回执"; };;
+    esac
+  fi
+  if [ "$rst" != VERIFIED ]; then
     [ -n "$pre" ] || { [ "$rst" = STALE ] && pre="验收以后代码周围的上下文变了，回执不作数，要重验" || pre="没有验收回执（改动变过就要重验）"; }
-    if [ -n "${FAC_NO_ACCEPT:-}" ]; then skiplog 没验收就合 "$key" "$FAC_NO_ACCEPT"
-    else block 验收 "$key" "${pre}。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
+    block 验收 "$key" "${pre}。fac accept 派另一家验，过了再 fac receipt；验收后只改了几行：fac accept <活名> <另一家> <工作树> --short 派短验收；只改文档或版本号的，脚本认定的直接合；用户本人看过：fac receipt $src --user 原话"
   fi; return 0; }
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
 landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2 !~ /^条件/{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
@@ -1536,6 +1571,19 @@ ready)
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
+  # 发版放行也是验收闸：分支相对主线还有改动，这份改动也要有 VERIFIED 回执；纯文档/版本号照 land 一样脚本认定。主线自己 diff 是空的，进主线时单件已经各自过闸
+  if [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BASE" ] && git rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then
+    rt="$(git rev-parse --show-toplevel)"
+    receipt_parts "$rt" ""
+    if [ -n "$R_ZERO" ]; then
+      rrst="$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")"
+      if [ "$rrst" != VERIFIED ]; then
+        rcls="$(python3 "$HERE/receiptid.py" --classify "$rt" "origin/$BASE...HEAD" 2>/dev/null | head -1)"
+        case "$rcls" in docs|version) receipt_write "$rt" "" "脚本认定：$([ "$rcls" = docs ] && printf '纯文档' || printf '纯版本号')" "$(brkey "$rt")" && rrst=VERIFIED;; esac
+      fi
+      [ "$rrst" = VERIFIED ] || block 验收 "$(brkey "$rt")" "发版放行也要有这份改动的 VERIFIED 回执。fac accept 派另一家验，过了再 fac receipt；验收后只改了几行用 --short 派短验收；用户本人看过：fac receipt $rt --user 原话"
+    fi
+  fi
   [ -f "$(scope_file)" ] || [ -n "$tv" ] || echo "提醒：这个项目没排版本，也没做过发版前体验，所以这关没查。修 bug 的小版本不用做；不是的话，先做发版前体验（references/trial.md）" >&2
   printf '%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" "${beta:+$'\t'$beta}" >> "$FD/ready.tsv"; echo "放行${beta:+（只够发${beta}）}：$sha" ;;
 verifier)
@@ -1545,9 +1593,14 @@ verifier)
   "$0" run "$eng" "$job" "$w" "${2:-1800}" 作者; rc=$?
   for d in "$w"/.agents/skills/verify-*; do bash "$HERE/verify-check.sh" "$d" || rc=1; done; exit $rc ;;
 accept)
-  # 派验收：在作者那份提交上另建工作树，换一家来验。验的是哪份改动、谁写谁验、判定和证据都记下，回执据此开。
+  # 派验收：在作者那份提交上另建工作树，换一家来验。验的是哪份改动、谁写谁验、判定和证据都记下，回执据此开。--short（或任务书写“短验收：”）只验上次 VERIFIED 以后新改的差异
+  short=0; AA=(); i=0
+  for a in "$@"; do case "$a" in --short) short=1;; *) i=$((i+1)); AA[i]="$a";; esac; done
+  set --; for ((i=1;i<=${#AA[@]};i++)); do set -- "$@" "${AA[i]}"; done
   job="${1:?活名}"; eng="${2:?引擎}"; src="$(wtpath "${3:?作者的工作树}")"; tmo="${4:-3600}"
   [ -s "$FD/$job/brief.md" ] || die "先照 templates/brief-acceptance.md 写 $FD/$job/brief.md"
+  brief_still_ok "$FD/$job/brief.md" || block 验收任务书 "$job" "验收任务书缺“照样要能用的”一节（或这一节是空的），没开工。收紧权限、护栏、沙箱、路径判定时，逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”。照这样补进任务书正文："$'\n'"## 照样要能用的"$'\n'"没有收紧"$'\n'"队列里已有的老任务书也照这两行补进 .factory/queue/<活名>/brief.md 正文，再让泵派"
+  grep -q '^短验收：' "$FD/$job/brief.md" 2>/dev/null && short=1
   # 验收要不要界面是二选一：任务书没写、项目 .factory/config 也没声明，就不建验收工作树、不派，说清写哪一行（判断和 fac plan 同在 placing.ui_need）
   python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$FD/$job/brief.md" || exit $?
   samples_ok   # 受控样板（FAC_SAMPLES）设了却不在：停下说清，不派
@@ -1557,6 +1610,17 @@ accept)
   au="${FAC_AUTHOR:-$(grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$src")\"" "$TALLY" 2>/dev/null | tail -1 | sed 's/.*"engine":"\([^"]*\)".*/\1/')}"; au="${au%-cloud}"
   [ -n "$au" ] || die "查不到这份改动是哪家写的，加 FAC_AUTHOR=<引擎名或 主会话>"
   [ "$(fam "$au")" != "$(fam "$eng")" ] || die "$eng 就是作者$([ "$au" = "$eng" ] || echo "那一家（作者是 ${au}）")，换一家验"
+  short_note=""
+  if [ "$short" = 1 ]; then
+    bk="$(brkey "$src")"; accept_last "$bk" || die "走不了短验收：这条分支上次没有验收记录。重新派全量验收（去掉 --short）"
+    [ "$LA_V" = VERIFIED ] || die "走不了短验收：这条分支上一次验收是 ${LA_V:-没有结论}，不是 VERIFIED。改好后重新派全量验收（去掉 --short）"
+    [ "$LA_RC" = 0 ] || die "走不了短验收：上一次验收人没跑完（退出 ${LA_RC}）。重新派全量验收（去掉 --short）"
+    git -C "$src" merge-base --is-ancestor "$LA_SHA" HEAD 2>/dev/null || die "走不了短验收：上次验过的提交不在现在这条线上（变基/重写过）。重新派全量验收（去掉 --short）"
+    [ "$LA_SHA" != "$sha" ] || die "上次 VERIFIED 以后没有新改动，不用短验收：直接 fac receipt $src 开回执；回执不认就重新全量验收"
+    sdiff="$(git -C "$src" diff --binary --full-index "$LA_SHA..HEAD" -- 2>/dev/null)"; [ -n "$sdiff" ] || die "走不了短验收：上次验过的提交到现在没有差异"
+    [ "$(printf '%s' "$sdiff" | wc -c | tr -d ' ')" -le 20000 ] || die "上次 VERIFIED 以后的差异太大，不叫作几行：重新派全量验收（去掉 --short）"
+    short_note="$(printf '\n## 短验收：只验上次 VERIFIED 以后改的几行\n上次 VERIFIED：%s 验 %s 写的，验到提交 %s，证据在 %s。下面“```diff”框里是上次验过的提交到现在的差异，只验这段；它把原来验过的行为弄坏的，也写进 verdict。\n````diff\n%s\n````\n' "$LA_ENG" "$LA_AU" "$LA_SHA" "$LA_EV" "$sdiff")"
+  fi
   # 没有验收 skill 和功能地图，验收人只能自己划范围，测一条就收工。先建（fac verifier）；建它的那件活本身带着它，过得去
   vs=""; vm="没有 .agents/skills/verify-*"; for p in "$src"/.agents/skills/verify-* "$src"/.claude/skills/verify-*; do [ -d "$p" ] || continue; vm="$(bash "$HERE/verify-check.sh" "$p" 2>&1)" && { vs=1; break; }; done
   if [ -z "$vs" ]; then
@@ -1574,7 +1638,7 @@ accept)
   ev="$FD/$job/evidence-$ts"; mkdir -p "$ev"
   # 起止负载先在主控机各取一次攥着（load_cap），派完知道落在哪台机器上了再写 load.txt（load_lines）；派的时候把上一轮审查的阻断和中带上
   c0="$(load_cap)"
-  FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")" "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
+  FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")$short_note" "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
   c1="$(load_cap)"
   # 这一轮落在哪：最后一次选场所的结果（场所名、类型、连接、驱动、通道、占用）。没选上就是没派出去，没有执行机
   IFS=$'\x1f' read -r pl ty pconn pdrv pcx plf < <(python3 - "$FD/$job/out-$eng/placement.json" <<'PYSEL' 2>/dev/null
@@ -1683,7 +1747,7 @@ PYSEL
     [ -z "$why" ] && [ "$(printf '%s' "$VW" | wc -w)" -ge 2 ] && { v="$(vworst "$VW")"; conf="结论冲突：这一轮的 verdict 里写了两种结论（${VW% }），取最差的 ${v}"; }
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" > "$rec"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" "$(brkey "$src")" > "$rec"
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
   # 答应过的就是关卡：must-real.txt 不论结论是什么、验收人跑没跑完，都挂成合并前条件（顶层和子目录里的都收）；没走到的功能地图行一样挂，结论照收。
@@ -1705,7 +1769,14 @@ PYSEL
   [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 ${n1}（${pl}）；起止负载在 $ev/load.txt"
   [ -z "$env" ] || echo "记了一笔${env}（${envwhy}）：这一轮不算一轮，修好环境重跑"
   echo "== 验收 ${job}：${v}（$eng 验 $au 写的，$n 份证据，${ev}）${why:+。记 INCONCLUSIVE：$why}${conf:+。$conf}"
-  [ "$v" = VERIFIED ] && [ $rc -eq 0 ] && echo "看过证据再开回执：fac receipt $src $job"
+  if [ "$v" = VERIFIED ] && [ $rc -eq 0 ]; then
+    if [ "$short" = 1 ]; then
+      receipt_parts "$src" ""
+      if [ "$n" -lt 1 ]; then echo "短验收 VERIFIED 但没留下证据，回执没开：验收人留证据后重跑短验收"
+      elif [ "$R_ZERO" = "$id" ] && [ "$R_CTX" = "$acc_ctx" ] && receipt_write "$src" "" "短验收：$eng 验 $au 写的：$ev" "$(brkey "$src")"; then echo "短验收 VERIFIED，已记现在这份改动的回执"
+      else echo "验收期间这份改动变过，短验收回执没开：确认后重跑短验收"; fi
+    else echo "看过证据再开回执：fac receipt $src $job"; fi
+  fi
   # 出了结论就收掉这一轮的验收工作树和分支（结论、报告、台账都在 _tmp/factory/<活名> 下留着；证据刚才已经搬进证据目录）。验收人动过文件的留着给人看
   if [ -z "$ch" ]; then git -C "$ROOT" worktree remove "$w" 2>/dev/null && git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null; else echo "验收工作树留着（验收人动过文件）：$w"; fi
   [ "$v" = VERIFIED ] && [ $rc -eq 0 ] ;;
@@ -1716,8 +1787,8 @@ receipt)
   if [ "$a" = --user ]; then who="用户：${3:?用户的原话}"
   else
     rec="$FD/$a/accept.tsv"; [ -s "$rec" ] || die "没有这件验收：${a}。先 fac accept"
-    IFS=$'\t' read -r rid rsha reng rau rrc rv rn rev < "$rec"
-    [ "$rrc" = 0 ] || die "验收人没跑完（退出 ${rrc}）"; [ "$rv" = VERIFIED ] || die "验收判的是 $rv"
+    IFS=$'\t' read -r rid rsha reng rau rrc rv rn rev rbr < "$rec"
+    [ "$rrc" = 0 ] || die "验收人没跑完（退出 ${rrc}）"; [ "$rv" = VERIFIED ] || die "验收判的是 ${rv}。认为判错了：把理由写进任务书，换一家重验；主会话不能自己裁定放行"
     [ "$rn" -ge 1 ] || die "验收没留下证据"
     ok=0
     if [ "$rid" = "$id" ]; then
@@ -1992,6 +2063,9 @@ health)
   [ -s "$FD/cost.jsonl" ] && awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}'
   [ -s "$FD/scope.tsv" ] && scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')" && [ "$scn" -gt 0 ] && echo "近一天说过范围变了：$scn 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"
   [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(LC_ALL=C awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2 !~ /^条件/' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
+  uvb="$FD/bypass.tsv"; uvl="$FD/landed.tsv"; [ -f "$uvb" ] || uvb=/dev/null; [ -f "$uvl" ] || uvl=/dev/null
+  uv="$(LC_ALL=C awk -F'\t' 'NR==FNR{ if($2=="没验收就合") bad[$3]=1; next } !($3 in seen){seen[$3]=1; if($3 in bad){n++; names=names" "$3}} END{print n+0 "\t" names}' "$uvb" "$uvl" 2>/dev/null)"
+  IFS=$'\t' read -r uvn uvnames <<<"${uv:-0	}"; echo "合进主线但没有 VERIFIED 的分支：${uvn:-0} 件${uvnames:+（${uvnames# }）}"
   mg="$(python3 "$HERE/places.py" --grants-missing-count 2>/dev/null | tail -1)"; case "${mg:-0}" in ''|0) ;; *) echo "有 $mg 项授权还没问过：fac resources 末尾列着建议值，用户答完用 fac resources --grant 写进（没记录的一律按不许）";; esac
   # 调度室：在册而没在跑（或 5 分钟没动）、没读的叫醒太老，标【要处理】；各项目一行。没开过调度室的这步不输出、退出码不变
   dh="$(python3 "$HERE/dispatch.py" health 2>/dev/null)"; dhrc=$?
