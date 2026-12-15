@@ -593,12 +593,13 @@ FAKE_RC=75 acc VERIFIED enga; awk -F'\t' 'END{exit !($5=="VERIFIED" && $6=="")}'
 # （负向核对：fac run 不写 envfail，这条红）
 cp _tmp/factory/a1/brief.md "$T/a1brief"; printf '# 验收\n资源：cpu=99 mem=1。\n需要：无界面\n' > _tmp/factory/a1/brief.md; prem
 env -u FAC_NO_QUEUE FAC_QUEUE_MAX=0 FAC_QUEUE_POLL=0.2 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; e=$?; cp "$T/a1brief" _tmp/factory/a1/brief.md
-[ "$e" = 75 ] && [ "$(tail -1 "$T/o")" = '没派出去：排队超过 0 分钟，各处都放不下' ] && [ -s _tmp/factory/a1/out-enga/envfail ] && has "$(cat "$T/o")" '记了一笔环境失败（排队超时没派出去：排队超过 0 分钟' && awk -F'\t' 'END{exit !($5=="INCONCLUSIVE" && $6=="环境失败")}' _tmp/factory/accepts.tsv; f=$?
+[ "$e" = 1 ] && [ "$(cat _tmp/factory/a1/out-enga/rc)" = 75 ] && grep -q '^没派出去：排队超过 0 分钟，各处都放不下$' "$T/o" && [ -s _tmp/factory/a1/out-enga/envfail ] && has "$(cat "$T/o")" '记了一笔环境失败（排队超时没派出去：排队超过 0 分钟' && awk -F'\t' 'END{exit !($5=="INCONCLUSIVE" && $6=="环境失败")}' _tmp/factory/accepts.tsv; f=$?   # fac accept 自己的退出码：不是 VERIFIED 就是 1；工人的 75 在 rc 里
 ev="$(ls -td _tmp/factory/a1/evidence-* | head -1)"; [ "$(cut -f1,2 "$ev/load.txt" | tr '\n' ' ')" = "开始 没派出去 结束 没派出去 " ] && [ "$(awk -F'\t' '$1=="结束"{print $4}' "$ev/load.txt")" = 读不到 ]; g=$?
 [ $(( a | b | c | d | f | g )) = 0 ]; ok "验收起止各记一次负载进 load.txt（起止、机器、时间、loadavg、核数、在跑的 fac 活）；结束时执行机负载超过核数提醒、记环境失败。环境失败只认 fac 自己写下的原因：排队到点没派出去记、本地工人自己退 75 不记；没派出去的 load.txt 写“没派出去”“读不到”（${a}${b}${c}${d}${f}${g}）" $?
 # 远程验收的 load.txt：远程那台自己记的两行原样抄进来，没带回来的行写“读不到”，不拿主控机的顶替（真远程那一段另验；负向核对：load_lines 缺行时不补“读不到”，这条红）
 ll="$(d="$(mktemp -d)"; mkdir -p "$d/ro" "$d/ev"; printf '开始\tfh\t2026-01-01T00:00:00Z\t9.5 1 1\t4\t在跑的 fac 活：远程机上看不到\n' > "$d/ro/load.txt"
-bash -c "$(sed -n '/^load_lines() {/,/^}/p' "$H/scripts/fac")"'; load_lines "$1/ev" "$1/ro" fh host $'t0\t1 1 1\t8\t无' $'t1\t1 1 1\t8\t无'; cat "$1/ev/load.txt"; rm -rf "$1"' _ "$d")"
+bash -c "$(sed -n '/^load_lines() {/,/^}/p' "$H/scripts/fac")
+load_lines \"\$1/ev\" \"\$1/ro\" fh host \"\$2\" \"\$3\"; cat \"\$1/ev/load.txt\"; rm -rf \"\$1\"" _ "$d" $'t0\t1 1 1\t8\t无' $'t1\t1 1 1\t8\t无')"
 [ "$(printf '%s\n' "$ll" | cut -f1,2,4 | tr '\n' ' ')" = "开始 fh 9.5 1 1 结束 fh 读不到 " ]; ok "远程验收的 load.txt：远程自己记的行原样抄进来，没带回来的行写“读不到”，不拿主控机的顶替 $ll" $?
 rm -rf _tmp/factory/slp
 FAKE_RC=3 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没跑完; ok "验收人跑挂了不算过" $?

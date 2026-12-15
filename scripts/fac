@@ -206,7 +206,7 @@ load_cap() { local l="" r="" f _p _j _role _x; [ -z "${FAC_LOADAVG:-}" ] || l="$
 load_lines() { local ev="$1" ro="$2" pl="${3:-}" ty="${4:-}" c0="$5" c1="$6" t0 l0 n0 r0 t1 l1 n1 r1 ln
   IFS=$'\t' read -r t0 l0 n0 r0 <<<"$c0"; IFS=$'\t' read -r t1 l1 n1 r1 <<<"$c1"
   if [ -z "$pl" ]; then printf '开始\t没派出去\t%s\t读不到\t读不到\t在跑的 fac 活：%s\n结束\t没派出去\t%s\t读不到\t读不到\t在跑的 fac 活：%s\n' "$t0" "$r0" "$t1" "$r1" > "$ev/load.txt"; return 0; fi
-  if [ "$ty" = local ]; then printf '开始\t%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n结束\t%s\t%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n' "$pl" "$t0" "$l0" "$n0" "$r0" "$pl" "$t1" "$l1" "$n1" "$r1" > "$ev/load.txt"; return 0; fi
+  if [ "$ty" = local ]; then printf '开始\t%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n结束\t%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n' "$pl" "$t0" "$l0" "$n0" "$r0" "$pl" "$t1" "$l1" "$n1" "$r1" > "$ev/load.txt"; return 0; fi
   for ln in 开始 结束; do awk -F'\t' -v p="$ln" '$1==p && NF>=6 {print; f=1; exit} END{exit !f}' "$ro/load.txt" 2>/dev/null || printf '%s\t%s\t%s\t读不到\t读不到\t在跑的 fac 活：远程机上看不到\n' "$ln" "$pl" "$([ "$ln" = 开始 ] && echo "$t0" || echo "$t1")"; done > "$ev/load.txt"
 }
 # 第 3 次不过（references/bug-fix.md「第 3 轮还不过」）：同一分支在 accepts.tsv 里已有 2 轮以上没过（这次就是第 3 次），先写“这几轮的共同前提”才派，不许原样再派。
