@@ -38,19 +38,19 @@ commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同
     if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
     elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
     else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
-help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n'; } 2>/dev/null || :; exit 0;; esac
+help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
 [ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置闸的绕过只认这一次命令行带来的环境变量：配置文件能改项目行为，不能替用户永久开闸
 fac_mismatch_cli="${FAC_FACTORY_MISMATCH:-}"; unset FAC_FACTORY_MISMATCH
 # 项目配置 .factory/config：每行 KEY=VALUE，命令行上给的环境变量优先。按文本读，不当脚本执行。只认 FAC_ 开头、而且归“项目能写”的键（名单只有一份：places.py 的 PROJECT_KEYS）；
 # 机器级的键（授权目录、中转仓、场所、工具目录、工人、模型、闸的绕过理由这些）项目写了不算、提示一行——这份配置跟着仓库走，替不了这台机器的用户
-pk_bad=""; pk_gate=""
+pk_bad=""; pk_gate=""; pk_loc=""
 if [ -f "$ROOT/.factory/config" ]; then
   pk_re="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import places; print("|".join(places.PROJECT_KEYS))' "$HERE" 2>/dev/null)"   # 问不到名单（没有 python3）就一个都不导出
   while IFS='=' read -r k v || [ -n "$k" ]; do
     [[ "$k" =~ ^FAC_[A-Z_]+$ ]] || continue
-    if [ -n "$pk_re" ] && [[ "$k" =~ ^($pk_re)$ ]]; then [ -z "${!k:-}" ] && export "$k=$v"; else case "$k" in (FAC_FACTORY_MISMATCH) pk_gate=1;; (*) pk_bad="${pk_bad:+$pk_bad }$k";; esac; fi
+    if [ -n "$pk_re" ] && [[ "$k" =~ ^($pk_re)$ ]]; then [ -z "${!k:-}" ] && export "$k=$v"; else case "$k" in (FAC_FACTORY_MISMATCH) pk_gate=1;; (FAC_FACTORY_LOCAL|FAC_FACTORY_LOCAL_ONLY) pk_loc=1;; (*) pk_bad="${pk_bad:+$pk_bad }$k";; esac; fi
   done < "$ROOT/.factory/config"
 fi
 # 这台机器的配置 ~/.config/factory/config：写法一样，项目没写的才用它
@@ -58,6 +58,8 @@ CFG="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
 [ -z "$pk_bad" ] || echo "项目 .factory/config 里这些是机器级的键，项目写了不算、没导出：${pk_bad}。要设放在 $CFG/config 或命令行上（能写的键见 scripts/places/README.md）" >&2
 # 写理由绕闸的那个键单独说：项目配置、机器配置里写了都不算（机器级的会让这台机器上所有项目一起放行），别叫人挪进 $CFG/config；只认命令行上带一次，队列走的写任务书头部
 [ -z "$pk_gate" ] || echo "项目 .factory/config 里的 FAC_FACTORY_MISMATCH 是写理由绕闸的，项目写了不算、没导出；写进 $CFG/config 也不算，别挪过去（那是机器级的，会让这台机器上所有项目一起放行）。只认命令行上带一次（FAC_FACTORY_MISMATCH=理由 fac run …）；队列派的活在任务书头部写一行“绕过：项目配置 理由”" >&2
+# .factory 进不进 Git 是这台机器的用户定的：项目自己的配置说了不算（它跟着仓库走）。要算，用户点头后在这个项目里跑 fac factory local --ack <用户原话>
+[ -z "$pk_loc" ] || echo "项目 .factory/config 里写了 FAC_FACTORY_LOCAL（.factory 只放本地）：这条项目自己写了不算，得这台机器的用户点头，在这个项目里跑 fac factory local --ack <用户原话> 才记" >&2
 if [ -f "$CFG/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi
 [ -n "$fac_mismatch_cli" ] && export FAC_FACTORY_MISMATCH="$fac_mismatch_cli" || unset FAC_FACTORY_MISMATCH
@@ -112,8 +114,21 @@ factory_tree_has() { git -C "$ROOT" ls-tree -r --name-only "$1" -- .factory 2>/d
 factory_fetch() { git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || return 1
   GIT_TERMINAL_PROMPT=0 timeout 10 git -C "$ROOT" fetch --no-tags -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" >/dev/null 2>&1; }
 base_missing() { ! git -C "$ROOT" rev-parse -q --verify "refs/heads/$BASE" >/dev/null 2>&1 && ! git -C "$ROOT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; }
+# 目录的真实路径（解开软链接）；目录不在了就解开它上一级的
+real_dir() { if [ -d "$1" ]; then (cd "$1" 2>/dev/null && pwd -P); else (cd "$(dirname "$1")" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$(basename "$1")"); fi; }
+# 这个项目的 .factory 只放本地（不进 Git）：本机 $CFG/factory-local 一行一个项目（<项目根的真实路径>	<日期>	<用户原话>），用户点头后 fac factory local --ack <原话> 写的。
+# 项目自己的 .factory/config 写了不算（那份跟着仓库走，说了不算）。按项目根的真实路径认：主检出、别的工作树、子目录里跑 fac 认得出同一份。输出那一行；没声明退出 1
+factory_local() { local r p rest; [ -s "$CFG/factory-local" ] || return 1; r="$(real_dir "$ROOT")"
+  while IFS=$'\t' read -r p rest || [ -n "$p" ]; do [ "$p" = "$r" ] && { printf '%s\t%s\n' "$p" "$rest"; return 0; }; done < "$CFG/factory-local"; return 1; }
+# 只放本地的 .factory 该有的文件：项目规矩 rules.md 和给 fac 读的 config（references/start.md：先写 config，闸才接得上）。缺哪个列哪个，不缺不输出
+factory_local_missing() { local f miss=""; for f in rules.md config; do [ -s "$ROOT/.factory/$f" ] || miss="${miss:+${miss}、}$f"; done; printf '%s' "$miss"; }
 # 主检出读的 .factory 是不是主线那份。输出一行一条：branch/local/remote；不适用或一致就不输出。远端拿不到时跳过 remote，不报错。
-factory_sync() { local br st n ex
+# 声明了只放本地的项目不和主线比，只查本地那份齐不齐（thin）；可 HEAD 或 origin/FAC_BASE 上有一份 .factory 就是两头打架（both），下面照没声明的接着比、照拦
+factory_sync() { local br st n ex loc
+  if loc="$(factory_local)"; then
+    if ! factory_tree_has HEAD && { ! factory_fetch || ! factory_tree_has "origin/$BASE"; }; then
+      loc="$(factory_local_missing)"; [ -z "$loc" ] || printf 'thin\t%s\n' "$loc"; return 0; fi
+    printf 'both\t\n'; fi
   st="$(git -C "$ROOT" status --porcelain --ignored --untracked-files=all -- .factory $(factory_excludes) 2>/dev/null)"
   [ -n "$st" ] || git -C "$ROOT" ls-files -- .factory $(factory_excludes) 2>/dev/null | grep -q . || factory_tree_has HEAD || factory_tree_has "origin/$BASE" || return 0
   br="$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)"
@@ -133,9 +148,11 @@ factory_explain() { local k v; while IFS=$'\t' read -r k v || [ -n "$k" ]; do ca
   branch) if base_missing; then printf '主检出现在 %s，不是 %s；FAC_BASE=%s 可能拼错，本地和远端都没有 %s\n' "$v" "$BASE" "$BASE" "$BASE"; else printf '主检出现在 %s，不是 %s：切回 %s\n' "$v" "$BASE" "$BASE"; fi;;
   local) printf '.factory 有 %s 没进主线提交：提交 .factory\n' "$v";;
   ignored) printf '.factory 整个被 .gitignore 忽略：先去掉忽略规则\n';;
-  remote) printf '.factory 和 origin/%s 不一致：拉最新（本地先改的，先把 .factory 的提交推上主线）\n' "$BASE";; esac; done <<<"$1"; }
-# 主检出这份不是主线上的时说的话，一处写（闸拦下、fac sync、fac dispatch join 都用）：第一行就是原因
-factory_why() { printf '主检出的 .factory 和 %s 主线对不上：\n%s\n' "$BASE" "$(factory_explain "$1")"; }
+  remote) printf '.factory 和 origin/%s 不一致：拉最新（本地先改的，先把 .factory 的提交推上主线）\n' "$BASE";;
+  both) printf '这个项目登记了 .factory 只放本地（本机 %s/factory-local，用户定的），%s 上却有一份 .factory：两头打架。以哪个为准由用户定：不只放本地了就 fac factory rm 撤掉登记，照下面几行办；只放本地就把 .factory 从主线上拿掉\n' "$CFG" "${BASE}";;
+  thin) printf '只放本地的 .factory 缺 %s：该有的要有，照 %s/assets/templates/project-rules.md 建在项目根的 .factory/ 下，补上再来\n' "$v" "$SKD";; esac; done <<<"$1"; }
+# 主检出这份不是主线上的时说的话，一处写（闸拦下、fac sync、fac dispatch join 都用）：第一行就是原因。只放本地却不全的，第一句换成“不全”
+factory_why() { case "$1" in (thin*) printf '只放本地的 .factory 不全：\n%s\n' "$(factory_explain "$1")";; (*) printf '主检出的 .factory 和 %s 主线对不上：\n%s\n' "$BASE" "$(factory_explain "$1")";; esac; }
 # 这道闸怎么放行只有两处：命令行派的，这一次带上环境变量；队列派的，任务书头部加一行（泵只认队列那一份的头部，派这件时替它带上，见 scripts/pump.py 的 BYPASS_GATES）。
 # 不进任何配置文件：项目的能改项目行为，机器级的会让这台机器上所有项目一起放行
 factory_fix() { printf '确要照这份干：命令行派的这一次带上 FAC_FACTORY_MISMATCH=理由；队列派的在任务书头部加一行“绕过：项目配置 <理由>”'; }
@@ -1932,7 +1949,8 @@ health)
   # 一眼看全：主线、没读的巡园、挂着的条件、在跑的活、插件场所空着还是在用。主幕僚每次醒来先跑它。有要马上处理的退出 1。
   # 新用户第一次用：还没定用哪些工人、这台机器也没派过活
   [ -z "${FAC_ENGINES:-}" ] && [ ! -d "$CFG/running" ] && echo "【第一次用】先跑 fac agents 和 fac resources，把能用的工人和机器列给用户看；用户定了用哪些，再 fac agents use <工人名…>"
-  bad=0; fs="$(factory_sync)"; if [ -n "$fs" ]; then echo "【要处理】主检出的 .factory 和 $BASE 主线对不上："; factory_explain "$fs" | sed 's/^/  /'; bad=1; fi
+  bad=0; fs="$(factory_sync)"; if [ -n "$fs" ]; then case "$fs" in (thin*) echo "【要处理】只放本地的 .factory 不全：";; (*) echo "【要处理】主检出的 .factory 和 $BASE 主线对不上：";; esac; factory_explain "$fs" | sed 's/^/  /'; bad=1; fi
+  loc="$(factory_local)" && { IFS=$'\t' read -r _ ld _ <<<"$loc"; echo ".factory 只放本地（用户 ${ld} 定），不拿它和 $BASE 主线比"; }
   base_missing && { echo "【要处理】FAC_BASE=$BASE 可能拼错，本地和远端都没有 $BASE"; bad=1; }
   mc="$(mainci)"; case "$mc" in success*) echo "主线 CI：绿（${mc}）";; unknown*) echo "主线 CI：查不到";; *) echo "【要处理】主线 CI：$mc"; bad=1;; esac
   nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; ls_="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"
@@ -2028,6 +2046,36 @@ sync)
   # 只读：主检出的 .factory 和 FAC_BASE 主线对不上时，打出来对不上在哪、怎么放行（和派作者的闸、fac health 同一处判断 factory_sync）；一致时什么都不打。
   # fac dispatch join 登记时先看它：别等到第一件作者活被拦下才发现
   r="$(factory_sync)"; [ -n "$r" ] || exit 0; factory_why "$r"; factory_fix; exit 0 ;;
+factory)
+  # .factory 只放本地的项目，登记在本机 $CFG/factory-local（一行一个：项目根的真实路径、登记日期、用户原话）。fac factory 列；fac factory local [项目根] --ack <用户原话> 记；
+  # fac factory rm [项目根] 撤。不给项目根就是当前这个项目。记和撤只动登记里的一行，不碰项目里的文件；缺用户原话不收（公开仓库里 .factory 进不进 Git 是用户定的）
+  lf="$CFG/factory-local"; fsub="${1:-list}"; fp=""; fack=""
+  case "$fsub" in (list) ;;
+    (local|rm) shift; while [ $# -gt 0 ]; do case "$1" in (--ack) [ $# -ge 2 ] || die "--ack 后面要跟用户点头时说的话"; fack="$2"; shift 2;;
+        (-*) die "不认识的参数：$1。用法：fac factory local [项目根] --ack <用户原话>；fac factory rm [项目根]";;
+        (*) [ -z "$fp" ] || die "只认一个项目根：${fp} 和 $1 只能留一个"; fp="$1"; shift;; esac; done
+      [ "$fsub" = rm ] || [ -n "$fack" ] || die "没写进去：fac factory local 要带 --ack <用户点头时说的话>（从此不拿这个项目的 .factory 和主线比，得用户定）";;
+    (*) die "用法：fac factory（列）| fac factory local [项目根] --ack <用户原话>（记）| fac factory rm [项目根]（撤）";; esac
+  if [ -n "$fp" ]; then fgiven="$fp"; [ -d "$fp" ] || die "没有这个目录：$fp"
+    fp="$(git -C "$fp" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')"
+    [ -n "$fp" ] || die "${fgiven} 不在 git 仓库里：项目根是 git 仓库的主检出"; fp="$(real_dir "$fp")"; fi
+  [ -n "$fp" ] || fp="$(real_dir "$ROOT")"
+  if [ "$fsub" = list ]; then
+    if [ ! -s "$lf" ]; then echo "没有登记 .factory 只放本地的项目。要记：在项目里跑 fac factory local --ack <用户原话>"; exit 0; fi
+    echo "只放本地的 .factory（${lf}，一行一个：项目根、登记日期、用户原话）："
+    while IFS=$'\t' read -r flp fld flq || [ -n "$flp" ]; do [ -n "$flp" ] || continue; fmark=""; [ "$flp" != "$fp" ] || fmark="	← 这个项目"
+      echo "  ${flp}	${fld}	${flq}${fmark}"; done < "$lf"; exit 0; fi
+  mkdir -p "$CFG" || die "建不了 $CFG"
+  # 登记里有没有这个项目（fhad）；fl_drop 把它那一行摘掉，写进 $lf.new
+  fhad=0; if [ -s "$lf" ]; then while IFS=$'\t' read -r flp _ || [ -n "$flp" ]; do [ "$flp" != "$fp" ] || fhad=1; done < "$lf"; fi
+  fl_drop() { : > "$lf.new"; while IFS= read -r fline || [ -n "$fline" ]; do [ "$(printf '%s' "$fline" | cut -f1)" != "$fp" ] || continue; printf '%s\n' "$fline"; done < "$lf" >> "$lf.new"; return 0; }
+  if [ "$fsub" = rm ]; then
+    [ "$fhad" = 1 ] || { echo "没登记过：$fp 的 .factory 照旧要和 $BASE 主线一致（不一致时派作者、合并会拦，fac sync 看哪里对不上）"; exit 1; }
+    fl_drop && mv "$lf.new" "$lf" || { rm -f "$lf.new"; die "改不了 $lf"; }
+    echo "撤了：$fp 的 .factory 不再按“只放本地”算，照旧要和 $BASE 主线一致；不一致时派作者、合并会拦，fac sync 看哪里对不上"; exit 0; fi
+  flq="$(printf '%s' "$fack" | tr '\t\r\n' '   ' | sed 's/^ *//; s/ *$//')"; [ -n "$flq" ] || die "没写进去：--ack 后面只有空格，要写用户点头时说的话"
+  [ -f "$lf" ] || : > "$lf"; fl_drop && printf '%s\t%s\t%s\n' "$fp" "$(date +%F)" "$flq" >> "$lf.new" && mv "$lf.new" "$lf" || { rm -f "$lf.new"; die "写不进 $lf"; }
+  fwas=""; [ "$fhad" = 1 ] && fwas="，换掉原来那一行"; echo "记下了${fwas}：$fp 的 .factory 只放本地（$(date +%F)，用户原话：${flq}）。这个项目派作者、合并不用再写理由，也不拿 .factory 和主线比，只查本地那份齐不齐；主线上又出现一份 .factory 会两头打架、照拦。撤：fac factory rm $fp" ;;
 gates) python3 "$HERE/gates.py" "$FD" "${1:-30}" ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
