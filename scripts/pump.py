@@ -677,8 +677,8 @@ def finalize_finished(root, st, children):
             requeue_job(root, job)
             save_and_wake(root, st, "额度尽", "{} 的额度用尽了，任务书已放回队列。照 cost.jsonl 看哪家；换一家或等额度恢复再起泵".format(job))
         refusal = ""
-        if fac_rc == 2:
-            refusal = compact(log) or "fac run 退出 2"
+        if fac_rc in (2, placing.MAT_RC):   # 2：用法错、闸门拦下；77：任务书点名的材料读不到。都不是环境失败：换场所重派没用，照日志里的话叫醒
+            refusal = compact(log) or "fac run 退出 {}".format(fac_rc)
         elif not outcome.get("fresh") or outcome.get("rc") is None:
             refusal = gate_excerpt(log)
         if refusal:

@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -416,6 +417,424 @@ def need_line(brief):
     return need_lines(brief)[0]
 
 
+# ── 任务书点名的材料：工作树外的路径、提交、分支。派之前核读不读得到（本机派以前核，远程在驱动的 prepare 里核），fac plan 说得出 ──
+MAT_RC = 77   # fac run 的退出码：材料读不到，没派（70、73–76、124 另有主，见 scripts/fac run 的注释）
+MAT_MARK = "FACMAT1"   # 启动脚本的 --probe 跑材料核对时打的标记行
+MAT_FIX = "拷进工作树的 _ref/ 再派；改任务书；确要派写 FAC_NO_MATERIAL_CHECK=理由"
+MAT_REMOTE_WHY = "任务书点名的 {ps}在工作树外，远程读不到：拷进工作树（_ref/）提交上去，或只在本机派"
+MAT_READ_WHY = "材料读不到：{items}"
+MAT_PROBE_FAIL = "{e} 的 --probe 没跑起来（退出 {rc}）：材料读没读到不知道，按读不到算"
+MAT_NO_PROBE = "{e} 没实现 --probe，沙箱里能不能读到没核"
+MAT_SKIP_WHY = "任务书点名的 {what}远程克隆里没有（prepare 核的，材料的事，不冷却）"
+MAT_EMPTY = {"paths": [], "commits": [], "branches": []}
+MAT_RO_STATE = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "FAC_HOME")   # 工人登录态、机器登记挪到别处时写的变量（没写就在家目录下点开头的目录里）
+# 路径从哪儿起头：~、/home、/Users、/tmp（光杆的 /tmp、~/ 不算：说的是一类地方，不是一份材料）
+MAT_HEAD = r"(?:~/|/home/|/Users/|/tmp/)"
+MAT_HEAD_RE = re.compile(MAT_HEAD)
+# 中文标点：引号、破折号、省略号、句读、括号。引号里的路径到它为止，空格和中英文括号不断
+MAT_CJK = r"\u2010-\u2027\u3000-\u303f\uff00-\uffef"
+MAT_CJK_RE = re.compile("[" + MAT_CJK + "]")
+# 裸写的路径到这儿为止：空白、中文标点、反引号、引号、中英文括号、<> | *（这几个字符在引号里不断）；前面紧挨着路径字符的不算（/var/home/u 里的 /home/u）
+MAT_BARE_RE = re.compile(r"(?<![A-Za-z0-9_./\\~\-])" + MAT_HEAD + r"[^\s" + MAT_CJK + r"`\"'()\[\]{}<>|*]+")
+MAT_QUOTES = {"`": "`", '"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019"}   # 开引号 → 闭引号
+# 前面紧挨着这些话的路径是要躲开的，不是材料（“不读 /x/y（线上实例，有凭据）”）
+MAT_SKIP_BEFORE = ("不读", "不要读", "别读", "不许读", "不用读", "不看", "不要看", "别碰", "不碰", "不要碰", "不进", "不删", "不要删")
+MAT_SKIP_TAIL = re.compile(r"[\s:：，,、" + "".join(MAT_QUOTES) + r"]+$")   # “不读”和路径之间的空白、标点、引号都去掉再比（“不读 `/x/y`”和裸写的一样躲开）
+MAT_HEX_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")   # 像提交号的词：前后不紧挨字母数字（提交3c1319c，也认）
+MAT_WORD_RE = re.compile(r"[A-Za-z0-9._/\-]+")   # 分支名由这些字符组成
+# 控制字符（换行、制表、退格这些）和两种行分隔符：文件名里带了，一行一个的 FAC_RO_PATHS 写不下（带换行的会被截成两条），日志、tsv 也给截坏——当读不到
+MAT_CTRL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _git(root, args, inp=None):
+    """在项目主检出里跑一条只读的 git，返回标准输出；跑不起来、不是仓库、出错都返回 None。"""
+    cmd = ["git", "-C", root] + list(args)
+    try:
+        if inp is None:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        else:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=20, input=inp)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _cfg(key):
+    """本机 ~/.config/factory/config 里的一个值：环境里有了用环境的（fac 已经读过这份、导出了），没有自己读一遍（直接调 placing.py 的时候）。"""
+    v = (os.environ.get(key) or "").strip()
+    if v:
+        return v
+    try:
+        with open(os.path.join(CFG, "config"), encoding="utf-8") as f:
+            for line in f:
+                k, sep, val = line.rstrip("\n").partition("=")
+                if sep and k.strip() == key:
+                    return val.strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _in(p, d):
+    """p 在 d 里面（含相等）。"""
+    return p == d or p.startswith(d.rstrip(os.sep) + os.sep)
+
+
+def ro_home():
+    """家目录的真路径（realpath、软链接解开以后的）：家目录本身是软链接的机器上，判断两头都要用解开以后的。"""
+    return os.path.realpath(os.path.expanduser("~"))
+
+
+def ro_never(p, home=None):
+    """一律不挂的路径，返回是哪一样，不是返回空串。p 要先解开成真路径。白名单怎么写都不管用（box/devin 里另有一份，两处都能单独挡住）：
+    /；家目录本身和它的上级（挂了就连家目录一起挂进去）；家目录里紧挨家目录那一级点开头的目录和文件（~/.config、~/.ssh、各家的登录态、.netrc 都在里面）；
+    /etc/ssh；登录态、机器登记挪到别处时写的变量（MAT_RO_STATE）指到的目录"""
+    home = home or ro_home()
+    if p == os.sep:
+        return "/"
+    if _in(home, p):
+        return "家目录"
+    if _in(p, home) and os.path.relpath(p, home).split(os.sep)[0].startswith("."):
+        return "家目录下点开头的目录"
+    states = [os.path.realpath(os.environ[k]) for k in MAT_RO_STATE if os.path.isabs(os.environ.get(k) or "")]
+    if _in(p, "/etc/ssh"):
+        return "ssh 目录"
+    if any(_in(p, d) for d in states):
+        return "工人登录态"
+    return ""
+
+
+def ro_allow(root, home=None):
+    """只读挂载的白名单（都是真路径，软链接解开以后的目录），只有两处来，任务书写不进来：
+    ① 缺省一类：本项目 _tmp/factory/ 下面的某个具体任务目录（不含 _tmp/factory 本身，ro_verdict 里要求比它深一级）；
+    ② 本机 ~/.config/factory/config 的 FAC_RO_ALLOW（冒号分隔的绝对路径；环境里给了用环境的）。一律不挂的条目不收。"""
+    home = home or ro_home()
+    fac = os.path.join(os.path.realpath(root), "_tmp", "factory")
+    out = [fac]   # 照字面拼：_tmp 或 _tmp/factory 自己是软链接（指到家目录就等于整个家目录都放了），真路径不在它下面，一条也不挂
+    for x in _cfg("FAC_RO_ALLOW").split(":"):
+        if x.startswith("/") and not ro_never(os.path.realpath(x), home):
+            out.append(os.path.realpath(x))
+    return out
+
+
+def ro_verdict(full, real, home, allow):
+    """这条路径只读挂不挂，只有这一处判，返回 (挂不挂, 为什么)：mount 挂；allow 白名单里（本机没有就只是没得挂）；never 一律不挂；outside 白名单外，不挂。
+    full 是任务书里写的（~ 展开过），real 是它的真路径（realpath、软链接解开以后的）。先看一律不挂的——两个样子有一个踩上就不挂；再看真路径在不在白名单里，软链接指出去的不算。"""
+    for p in (full, real):
+        why = ro_never(p, home)
+        if why:
+            return "never", why
+    fac = allow[0]
+    if real != fac and _in(real, fac):   # _tmp/factory/<活名>/…：紧挨着的那一级得是个在的目录（才是任务目录；直接搁在 _tmp/factory 下面的文件不算）
+        first = os.path.relpath(real, fac).split(os.sep)[0]
+        return ("mount", "") if os.path.isdir(os.path.join(fac, first)) else ("outside", "白名单外")
+    if any(_in(real, d) for d in allow[1:]):
+        return "mount", ""
+    return "outside", "白名单外"
+
+
+def mat_path_info(full, home, allow):
+    """一条工作树外的路径：本机有没有、只读挂不挂（ro_verdict）。path 是展开过 ~ 的，核对、试读、挂载都用它；real 是真路径（realpath），挂载挂它。"""
+    real = os.path.realpath(full)
+    ro, why = ro_verdict(full, real, home, allow)
+    exists = os.path.exists(full)
+    if ro == "mount" and not exists:
+        ro = "allow"
+    return {"path": full, "real": real, "exists": exists, "ro": ro, "why": why}
+
+
+def mat_paths(line):
+    """任务书一行里像路径的词：(写在任务书里的样子, 它前面的文字)。只有这一处认。
+    反引号、引号里整段是一条，原样取：闭引号找到了，到闭引号为止（可带空格、中文标点；两头的空白不算）；闭引号没找到的不算引号里，照裸写的到中文标点为止（跨行的见 mat_cross）。
+    引号里不是整条路径的（句子里带的引号）也照裸写的找：遇空白、中英文括号和标点结束。引号里那条词前面的话留在第二项里（“不读 `/x/y`”和裸写的一样躲开）。"""
+    out = []
+    i, stop, n = 0, len(line), len(line)
+    while i < n:
+        if i == stop:   # 闭引号：跳过它接着往下
+            i, stop = i + 1, n
+            continue
+        c = line[i]
+        if c in MAT_QUOTES:
+            j = line.find(MAT_QUOTES[c], i + 1, stop)
+            shut = j >= 0   # 闭引号找到了
+            j = stop if j < 0 else j
+            k = i + 1
+            while k < j and line[k] in " \t":
+                k += 1
+            if k < j and MAT_HEAD_RE.match(line, k):
+                hit = MAT_CJK_RE.search(line, k, j)
+                e = j if shut or hit is None else hit.start()
+                out.append((line[k:e].rstrip(), line[:k]))
+                i, stop = e, j   # 引号里中文标点后面的照裸写的找，找到闭引号为止
+                continue
+            i += 1
+            continue
+        m = MAT_BARE_RE.match(line, i)
+        if m:
+            e = min(m.end(), stop)
+            out.append((line[i:e], line[:i]))
+            i = e
+            continue
+        i += 1
+    return out
+
+
+def mat_cross(text):
+    """引号里的路径跨了行（开引号在这行、闭引号在后面几行）：整段原样算一条，里面的换行是文件名的一部分。按行扫的那遍（mat_paths）到行尾就断了，
+    会把它认成一个短的、别的路径，所以先在这儿找出来。返回 (这种段 [(整段, 开引号前面的文字)], {行号: [这一行从哪一列起扫, 扫到哪一列止]}；跨在引号里的行不扫)"""
+    lines, starts, off, out, cut = text.split("\n"), [], 0, [], {}
+    for l in lines:
+        starts.append(off)
+        off += len(l) + 1
+    for o, c in MAT_QUOTES.items():
+        for m in re.finditer(re.escape(o) + "([^" + re.escape(c) + "]*)" + re.escape(c), text):
+            k = m.start(1)
+            while k < m.end(1) and text[k] in " \t":
+                k += 1
+            if "\n" not in m.group(1) or not MAT_HEAD_RE.match(text, k):
+                continue
+            a = max(n for n, s in enumerate(starts) if s <= m.start())   # 开引号所在的行
+            b = max(n for n, s in enumerate(starts) if s <= m.end() - 1)   # 闭引号所在的行
+            out.append((text[k:m.end(1)].rstrip(), lines[a][:m.start() - starts[a]]))
+            for n in range(a + 1, b):
+                cut[n] = [len(lines[n]), len(lines[n])]   # 整行都在引号里
+            cut[a] = [0, min(cut.get(a, [0, len(lines[a])])[1], m.start() - starts[a])]
+            cut[b] = [max(cut.get(b, [0, 0])[0], m.end() - starts[b]), len(lines[b])]
+    return out, cut
+
+
+def mat_ctrl(tok):
+    """路径里带控制字符的，返回是哪一种，没有返回空串。"""
+    if not MAT_CTRL.search(tok):
+        return ""
+    return "名字里带换行" if "\n" in tok else "名字里带控制字符"
+
+
+def mat_show(p):
+    """路径写给人看的样子：控制字符写成 \\n、\\t、\\x1b（原样打出来，一行一个的日志、tsv 就断了）"""
+    return "".join("\\n" if ch == "\n" else "\\r" if ch == "\r" else "\\t" if ch == "\t" else "\\x%02x" % ord(ch) if MAT_CTRL.match(ch) else ch
+                   for ch in p)
+
+
+def mat_path_say(p):
+    """fac plan 的“材料：”一行里，每条路径后面括号里的话：挂不挂、本机有没有。"""
+    if p.get("ro") == "bad":
+        return "（" + p["why"] + "：不挂，当读不到）"
+    if not p["exists"]:
+        return "（本机也没有）" if p["ro"] == "allow" else "（本机也没有，不挂）"
+    return {"mount": "（只读挂进沙箱）", "allow": "（白名单里）",
+            "never": "（一律不挂：" + p["why"] + "；沙箱里读得到才派）"}.get(p["ro"], "（白名单外，不挂；沙箱里读得到才派）")
+
+
+# 材料要明写才算：行首（可带列表记号）“材料：”起一段，到空行、标题、下一个“某某：”行为止。正文里顺带提到的路径、提交、分支不算——复审任务书引上一轮的例子、
+# 写“绝不碰 ~/.config/…”、写还没生成的输出路径都是平常事，猜着拦会把这些活全拦下，还会让它们去不了远程（2026-12-15 审查 g1r3 拿真任务书试出来的）
+# 冒号全角半角都认，小标题加粗也认。“- 参考资料：<路径>”这种带小标题的列表项：材料那行自己不是列表项时，它是材料里的一条；自己也是列表项时，它是并列的下一项，到此为止
+MAT_LINE = re.compile(r"^[ \t]*([-*][ \t]+)?(?:\*\*)?材料(?:\*\*)?[：:]")
+MAT_STOP = re.compile(r"^(?:[ \t]*$|[ \t]*#|[ \t]*```|[ \t]*(?:\*\*)?[\u4e00-\u9fff]{1,8}(?:\*\*)?[：:])")
+MAT_ITEM = re.compile(r"^[ \t]*[-*][ \t]+(?:\*\*)?[\u4e00-\u9fff]{1,8}(?:\*\*)?[：:]")
+
+
+def mat_split(text):
+    """(明写成材料的那几段, 其余的文字)：行数都不变，不归自己的行留空。"""
+    hard, rest, on, item = [], [], False, False
+    for line in text.lstrip("\ufeff").split("\n"):
+        m = MAT_LINE.match(line)
+        if m:
+            on, item = True, bool(m.group(1))
+        elif on and (MAT_STOP.match(line) or (item and MAT_ITEM.match(line))):
+            on = False
+        hard.append(line if on else "")
+        rest.append("" if on else line)
+    return "\n".join(hard), "\n".join(rest)
+
+
+def mat_hint(root, job, brief, wt=""):
+    """正文里顺带提到、本机真有的工作树外路径：工人多半看不到。只提醒，不拦、不影响放哪。返回一行话，没有就是空串。"""
+    try:
+        with open(brief, encoding="utf-8") as f:
+            rest = mat_split(f.read())[1]
+    except OSError:
+        return ""
+    inside = [os.path.normpath(x) for x in (wt, root, os.path.expanduser("~/.config/factory")) if x]
+    out = []
+    for line in rest.split("\n"):
+        for tok, before in mat_paths(line):
+            p = os.path.normpath(os.path.expanduser(re.sub(r":\d+(-\d+)?$", "", tok).rstrip(".,;:!?'")))
+            if "$" in tok or mat_ctrl(tok) or p in out or any(_in(p, i) for i in inside) or any(MAT_SKIP_TAIL.sub("", before).endswith(w) for w in MAT_SKIP_BEFORE):
+                continue
+            if os.path.isfile(p):
+                out.append(p)
+    if not out:
+        return ""
+    return "提醒：任务书提到工作树外的 " + "、".join(out[:3]) + ("等 {} 个文件".format(len(out)) if len(out) > 3 else "") + "，工人多半看不到。要它读的，单起一行“材料：<路径>”，派前会试读；或拷进工作树的 _ref/"
+
+
+def brief_materials(root, job, brief, wt=""):
+    """任务书点名的材料（“材料：”那几段，见 mat_split），只有这一处认。返回 {"paths": [{"path", "real", "exists", "ro", "why"}], "commits": [{"name", "sha"}], "branches": [{"name", "ref", "sha"}]}。
+    (a) 路径：~、/home、/Users、/tmp 开头的（怎么断词见 mat_paths：引号里原样取；~ 当场展开，核对、试读、挂载是同一条）；本活工作树里（wt）、本活自己的 _tmp/factory/<活名>/ 里的不算外部。
+        每条带只读挂不挂（ro_verdict）：缺省只挂本项目 _tmp/factory/<活名>/… 里的，别的要在本机 config 的 FAC_RO_ALLOW 里；一律不挂的（家目录、/、~/.config、登录态、ssh）白名单怎么写都不挂；
+        名字里带换行、控制字符的 ro=bad：一行一个的只读清单写不下，不核、不挂，mat_local 当读不到。
+    (b) 提交：7–40 位十六进制、本机仓库 git cat-file -e <X>^{commit} 认得的；认不得的当普通文字，不拦（issue 号、颜色值不误拦）。
+    (c) 分支：本机 refs/heads 或 refs/remotes 认得的名字（含 origin/beta 这种写法），带当时的提交号（远程推成 fac/mat-<提交号>，用它核）。
+    设了 FAC_NO_MATERIAL_CHECK（确要派）一样都不认：不核、远程也不出局，理由由 fac run 记进 bypass.tsv。"""
+    try:
+        with open(brief, encoding="utf-8") as f:
+            text = mat_split(f.read())[0]
+    except OSError:
+        return {"paths": [], "commits": [], "branches": []}
+    if os.environ.get("FAC_NO_MATERIAL_CHECK"):
+        return {"paths": [], "commits": [], "branches": []}
+    # 本活的工作树：fac run 给了 wt 就只算它；fac plan 不知道是哪个，项目登记的工作树（主检出、_tmp/wt-*）里的都算在里面
+    wtlist = _git(root, ["worktree", "list", "--porcelain"]) or "" if not wt else ""
+    inside = [os.path.normpath(x) for x in ([wt] if wt else [l[len("worktree "):] for l in wtlist.split("\n") if l.startswith("worktree ")])
+               + [os.path.join(root, "_tmp", "factory", job)] if x]
+    home, allow = ro_home(), ro_allow(root)
+    paths, seen = [], []
+    cross, cut = mat_cross(text)
+
+    def add(tok, before):
+        if "$" in tok or any(MAT_SKIP_TAIL.sub("", before).endswith(w) for w in MAT_SKIP_BEFORE):
+            return   # 带变量的到哪儿才知道；前面紧挨着“不读”“别碰”的是要躲开的
+        bad = mat_ctrl(tok)
+        p = tok if bad else re.sub(r":\d+(-\d+)?$", "", tok).rstrip(".,;:!?'" + "。")   # 文件:行 的行号、结尾的标点
+        full = os.path.normpath(os.path.expanduser(p))
+        if full in seen or any(_in(full, i) for i in inside):
+            return
+        seen.append(full)
+        if bad:   # 名字里带换行、控制字符的：一行一个的只读清单写不下。不核、不挂（ro 不是 mount），mat_local 当读不到
+            full = mat_show(full)
+            paths.append({"path": full, "real": full, "exists": False, "ro": "bad", "why": bad})
+            return
+        paths.append(mat_path_info(full, home, allow))
+
+    for n, line in enumerate(text.split("\n")):
+        a, e = cut.get(n, [0, len(line)])
+        for tok, before in mat_paths(line[a:e]):
+            add(tok, line[:a] + before)
+    for tok, before in cross:
+        add(tok, before)
+    words = MAT_WORD_RE.findall(text)
+    commits, branches = [], []
+    if MAT_HEX_RE.search(text) or words:
+        refs = (_git(root, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]) or "").split("\n")
+        names, shas = {}, {}
+        for r in refs:
+            parts = r.strip().split()
+            if parts:
+                for n in dict.fromkeys((re.sub(r"^refs/(heads|remotes)/", "", parts[0]), parts[0])):
+                    names.setdefault(n, parts[0])
+                shas[parts[0]] = parts[1] if len(parts) > 1 else ""
+        hexes = list(dict.fromkeys(MAT_HEX_RE.findall(text)))
+        out = _git(root, ["cat-file", "--batch-check"], inp="".join(x + "^{commit}\n" for x in hexes)) if hexes else None
+        rows = (out or "").split("\n")
+        for i, x in enumerate(hexes):
+            if i < len(rows) and re.fullmatch(r"[0-9a-f]{40} commit( [0-9]+)?", rows[i].strip()):
+                commits.append({"name": x, "sha": rows[i].split()[0]})
+        for w in words:
+            w = w.lstrip("-").rstrip(".")
+            if w in names and not any(b["name"] == w for b in branches):
+                branches.append({"name": w, "ref": names[w], "sha": shas.get(names[w], "")})
+    return {"paths": paths, "commits": commits, "branches": branches}
+
+
+def mat_items(mat):
+    """要逐条试读的：(路径|提交|分支, 写在任务书里的样子)。"""
+    return ([("路径", p["path"]) for p in mat.get("paths") or []] + [("提交", c["name"]) for c in mat.get("commits") or []]
+            + [("分支", b["name"]) for b in mat.get("branches") or []])
+
+
+def mat_script(items, repo):
+    """给启动脚本的 --probe 跑的一条命令：逐条试读，打一行 FACMAT1 0=ok 1=no…（路径 test -r，提交和分支在工作树里 git rev-parse --verify）。"""
+    lines = ["r() { if \"$@\" >/dev/null 2>&1; then echo ok; else echo no; fi; }", "printf '%s'" % MAT_MARK]
+    for i, (kind, x) in enumerate(items):
+        cmd = ["test", "-r", x] if kind == "路径" else ["git", "-C", repo, "rev-parse", "--verify", "-q", x + "^{commit}"]
+        lines.append("printf ' %s=%s' %d \"$(r %s)\"" % ("%s", "%s", i, " ".join(shlex.quote(c) for c in cmd)))
+    return "\n".join(lines) + "\necho\n"
+
+
+def mat_probe(script, items, repo, ro=()):
+    """在工人自己的沙箱里一次跑完（别一条一叫）。要挂的只读清单（ro_paths）在这里交给沙箱，不靠调用的人先导出：fac plan、fac run 算出来才一样。命令退出 0、标记行每条都有才算探到；没跑起来当都读不到（不认识当不行）。"""
+    rc, out, _err = places_mod.run_out([script, "--probe", mat_script(items, repo)], places_mod.BOX_TIMEOUT,
+                                       env=dict(os.environ, FAC_PATH_SH=os.path.join(HERE, "engines", "fac-path.sh"), FAC_RO_PATHS="\n".join(ro)))
+    facts = places_mod.parse_marked(out, MAT_MARK)
+    if rc == 0 and facts and all(str(i) in facts for i in range(len(items))):
+        return {"state": "ok", "bad": [x for i, x in enumerate(items) if facts[str(i)] != "ok"]}
+    return {"state": "fail", "bad": list(items), "rc": rc}
+
+
+def readable_here(kind, x, repo):
+    p = os.path.expanduser(x) if kind == "路径" else ""
+    return os.access(p, os.R_OK) if kind == "路径" else _git(repo, ["rev-parse", "--verify", "-q", x + "^{commit}"]) is not None
+
+
+def mat_local(engine, mat, repo):
+    """本机派之前核对材料读不读得到。启动脚本实现了 --probe 的，在它自己的沙箱里逐条试读；没实现的在本机直接试读，并带一句“沙箱里能不能读到没核”。
+    返回 None（没材料，或都读得到、也不用提醒）或 {"why": 本机的出局原因（读得到时是空串）, "note": 提醒}。"""
+    items = mat_items(mat)
+    named = [("路径", p["path"]) for p in mat.get("paths") or [] if p.get("ro") == "bad"]   # 名字里带换行、控制字符的：一行一个的清单写不下，不试读，当读不到
+    items = [x for x in items if x not in named]
+    if not items and not named:
+        return None
+    script = places_mod.engine_script(engine)
+    probed = bool(script and places_mod.engine_probes(script))
+    if probed and items:
+        res = mat_probe(script, items, repo, ro_paths(mat))
+        if res["state"] != "ok":
+            return {"why": MAT_READ_WHY.format(items="、".join(k + " " + x for k, x in items)) + "（" + MAT_PROBE_FAIL.format(e=engine, rc=res["rc"]) + "）", "note": ""}
+        bad = res["bad"]
+    elif not probed:
+        bad = [x for x in items if not readable_here(x[0], x[1], repo)]
+    else:
+        bad = []
+    bad = named + bad
+
+    def how(kind, x):   # 在哪读不到：本机就没有的路径；挂了的在沙箱里读不到；不挂的说清为什么不挂（白名单外、一律不挂的）；名字带控制字符的当读不到
+        where = "在 {} 的沙箱里读不到".format(engine) if probed else "本机读不到"
+        if kind != "路径":
+            return where
+        p = next((q for q in mat.get("paths") or [] if q["path"] == x), {})
+        if p.get("ro") == "bad":
+            return p["why"] + "，一行一个的只读清单写不下，当读不到"
+        if not p.get("exists"):
+            return "本机就没有"
+        if p.get("ro") == "mount":
+            return where
+        return ("一律不挂（" + p["why"] + "）：" if p.get("ro") == "never" else p.get("why", "白名单外") + "，不挂：") + where
+    if bad:
+        return {"why": MAT_READ_WHY.format(items="、".join(k + " " + x + "（" + how(k, x) + "）" for k, x in bad)), "note": ""}
+    if probed:
+        return None
+    return {"why": "", "note": "任务书点名的 " + "、".join(k + " " + x for k, x in items) + " 本机都读得到；" + MAT_NO_PROBE.format(e=engine)}
+
+
+def ro_paths(mat):
+    """FAC_RO_PATHS，一行一个：任务书点名的、本机有的、白名单里的工作树外路径（ro=mount）。缺省只认本项目 _tmp/factory/<活名>/…，别的要本机 config 的 FAC_RO_ALLOW；
+    一律不挂的（ro_never）不在里面，box/devin 还会自己再拦一遍。白名单外的路径不挂：沙箱里读得到就照派，读不到拦（mat_local）。"""
+    return [p["real"] for p in mat.get("paths") or [] if p.get("ro") == "mount"]
+
+
+def mat_skip():
+    """这一轮远程克隆里没有材料的场所（prepare 核出来的；fac run 换处时经 FAC_MAT_SKIP 带过来）：{场所名: 缺了什么}。材料的事不冷却，只是这件活不再选它。"""
+    out = {}
+    for line in (os.environ.get("FAC_MAT_SKIP") or "").split("\n"):
+        name, sep, what = line.partition("\t")
+        if sep and name.strip():
+            out[name.strip()] = what
+    return out
+
+
+def mat_text(req):
+    """fac plan 的“材料：”一行：任务书点名了什么、在哪儿核。"""
+    m = req.get("mat") or {}
+    bits = []
+    if m.get("paths"):
+        bits.append("工作树外的路径 " + "、".join(p["path"] + mat_path_say(p) for p in m["paths"]) + "（远程一律出局，只在本机派）")
+    if m.get("commits") or m.get("branches"):
+        bits.append("、".join(["提交 " + c["name"] for c in m["commits"]] + ["分支 " + b["name"] for b in m["branches"]])
+                    + "（本机派以前核；远程到了那边在 prepare 里核，缺了不冷却、换处或排队）")
+    return "材料：任务书点名了 " + "；".join(bits) if bits else ""
+
+
 def brief_needs(brief):
     cpu = mem = None
     try:
@@ -604,6 +1023,13 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     cool = cooldown_reason(name, ctx.get("project", ""), ctx.get("now"))
     if cool:
         hard.append(cool)
+    # 任务书点了工作树外的路径：远程只同步 git 提交，读不到，一律出局——本机有没有都一样（本机没有的写明），不然解析歪了的路径会让远程带着缺材料照派。
+    # 提交、分支不让远程出局：推到那边（fac/mat-<提交号>），prepare 里核
+    outside = [p["path"] + ("" if p.get("exists") else "（" + (p["why"] if p.get("ro") == "bad" else "本机也没有") + "）") for p in (req.get("mat") or {}).get("paths") or []]
+    if typ != "local" and outside:
+        hard.append(MAT_REMOTE_WHY.format(ps="、".join(outside) + ("" if outside[-1].endswith("）") else " ")))   # 末条带着括号的，后面不空格
+    if typ == "local" and (ctx.get("mat_local") or {}).get("why"):
+        hard.append(ctx["mat_local"]["why"])
     if typ == "ci":
         hard.append("只列不调度")
     if typ == "batch" and req["kind"] != "build":
@@ -966,12 +1392,14 @@ def no_place(root, req):
 
 
 def place(root, job, engine, role, brief, register=False, kind="worker", only="", local_only=False,
-          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note=""):
+          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note="", wt=""):
     """选场所。register=True 时过滤、排序、登记在同一把锁里完成；fac plan 调同一个函数只是不登记。
-    note 是调用方说的这次为什么要收窄（FAC_HOST、FAC_LOCAL_RUN、泵钉的），写进说明行。"""
+    note 是调用方说的这次为什么要收窄（FAC_HOST、FAC_LOCAL_RUN、泵钉的），写进说明行。
+    wt 是本活的工作树：任务书点名它里面的路径不算外部，提交、分支也在它里面试读（没给就在项目主检出里）。"""
     queue = {}
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
+    req["mat"] = brief_materials(root, job, brief, wt)
     if req.get("ui_missing"):
         return no_place(root, req)
     rows = places_mod.read_places()
@@ -982,11 +1410,17 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
-    probed = places_mod.probe_all(rows, fresh=fresh)   # 锁外探测，锁里绝不 ssh
+    skip = mat_skip()   # 远程克隆里没有材料的场所不再探、不再选（材料的事，不冷却）
+    probed = places_mod.probe_all([p for p in rows if p["name"] not in skip], fresh=fresh)   # 锁外探测，锁里绝不 ssh
     boxes = box_rows(rows, engine)   # 工人沙箱里的也在锁外探；结果自己缓存（10 分钟），排队的 fresh 重估只重探机器，不重探沙箱
+    # 任务书点名的材料在本机读不读得到，也在锁外核（起了沙箱的 --probe 一次跑完）；有本机这处、有材料才核
+    matl = mat_local(engine, req["mat"], wt or root) if req["mat"] != MAT_EMPTY and any(p["type"] == "local" for p in rows) else None
+    if (matl or {}).get("note"):
+        req["need_warn"] = list(req.get("need_warn") or []) + [matl["note"]]
     reap_leases(rows, probed)
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
+    ctx["mat_local"] = matl
     project = os.path.basename(os.path.abspath(root))
     ctx["project"] = project
     selected = None
@@ -996,6 +1430,10 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         held = own_held(leases, project, job, engine)   # 照旧算在用（远程的东西确实还占着），只是带回给调用方
         tickets = clean_tickets(read_tickets())
         evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases, boxes.get((p["name"], p["type"]), AUTO)) for p in rows]
+        for ev in evs:
+            if ev["name"] in skip:
+                why = MAT_SKIP_WHY.format(what=skip[ev["name"]].strip() + " ")
+                ev.update(hard=False, ok=False, reasons=[why], hard_reasons=[why])
         if ticket is not None:
             ticket.update({"cpu": req["cpu"], "mem": req["mem"], "engine": engine, "job": job,
                            "places": [x["name"] for x in evs if x.get("hard")], "ts": time.time()})
@@ -1063,11 +1501,13 @@ def place_label(typ, name):
 # 说明行里“怎么改”的三个设置，只有这一份：fac run 打的、fac plan 打的、文档里说的都照它
 HOWTO = "改法：FAC_LOCAL_RUN=on 只在本机；FAC_HOST=名 限定一处；FAC_PLACE_DENY=名,类型,* 禁去"
 # 这些出局原因等一等不会自己变，要改设置或装东西；其余（资源、占用、冷却、让路、先来后到）等得到
-NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ", RELAY_OUT)
+NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ", RELAY_OUT, "任务书点名", "材料读不到")
 
 
 def brief_reason(text):
     """出局原因的摘要：括号里的数字明细留给 fac plan；“要 某键=yes”是改法，留着。"""
+    if text.startswith("任务书点名"):
+        return text   # 怎么办写在括号里（_ref/），不截
     head, sep, tail = text.partition("（")
     return text if sep and tail.startswith("要 ") and "=yes" in tail else head
 
@@ -1174,11 +1614,22 @@ def ui_hint(result):
     return "只有 0 处能做界面验收：给一处装上能跑的 Chrome，或用带桌面的 macOS" + UI_FIX
 
 
+def mat_unreadable(result):
+    """本机因为“材料读不到”出局的。读不到是定下的事，等也不会变：fac run 这时不排队、照 77 退，fac plan 照实说不派（两个说法只有这一处判）。"""
+    rows = (result or {}).get("evaluations") or []
+    if any(x["type"] == "local" and any(r.startswith("材料读不到") for r in x.get("reasons") or []) for x in rows):
+        return True
+    # 限定了只去远程（FAC_HOST）、点名的又是工作树外的路径：远程读不到也是定下的事，别当成“现在放不下”去排队
+    return bool(rows) and not (result or {}).get("selected") and all(any(r.startswith(("材料读不到", "任务书点名")) for r in x.get("reasons") or []) for x in rows)
+
+
 def human_plan(result):
     req = result["requirements"]
     lines = ["这件活：{}（{}，{}）要 cpu {} 核、内存 {}G{}".format(
         req.get("job", ""), req.get("engine", ""), req.get("role", ""), req["cpu"], req["mem"],
         "、界面验收（" + req["ui"] + "）" if req.get("ui") else "")]
+    if mat_text(req):
+        lines.append(mat_text(req))
     lines += req.get("need_warn") or []
     if req.get("ui_missing"):
         # 验收任务书没二选一、项目也没声明：不派，说清写哪一行
@@ -1191,7 +1642,10 @@ def human_plan(result):
         else:
             lines.append("{}：{}".format(label, "；".join(ev.get("reasons") or []) or "出局"))
     sel = result.get("selected")
-    if sel:
+    if mat_unreadable(result):
+        # 本机读不到材料等不来（fac run 这时不排队、照 77 退，远程选上了也不派）：不说排队，照实说不派、怎么办
+        lines.append("决定：不派：材料读不到（等也不会变，不排队；" + MAT_FIX + "）")
+    elif sel:
         target = "local" if sel["type"] == "local" else (sel["type"] + ":" + sel["name"] if sel["type"] not in places_mod.TYPES else "host:" + sel["name"])
         lines.append("决定：" + target)
         lines.append(say_line(sel, with_out=False))   # 各处为什么出局上面逐处写全了，这里只说规则、授权和改法
@@ -1221,7 +1675,7 @@ def wait_place(args):
         while True:
             last = place(args.root, args.job, args.engine, args.role, args.brief, register=True, kind=args.kind,
                          only=args.only, local_only=args.local_only, engine_present=not args.no_engine,
-                         fresh=True, ticket=ticket, owner_pid=args.owner_pid, note=args.note)
+                         fresh=True, ticket=ticket, owner_pid=args.owner_pid, note=args.note, wt=args.wt)
             if last["requirements"].get("ui_missing"):
                 # 验收任务书没二选一、项目也没声明：不排队、不派，说清写哪一行就退
                 print(human_plan(last), file=sys.stderr)
@@ -1236,6 +1690,11 @@ def wait_place(args):
             if not last.get("evaluations"):
                 print("没派出去：没有这个场所，或收窄后一处也不剩", file=sys.stderr)
                 return 2
+            # 任务书点名的材料在本机读不到：等不来，不排队。没登记、没占位，说清哪一条、怎么办，照材料读不到的退出码退
+            if mat_unreadable(last):
+                print(human_plan(last), file=sys.stderr)
+                print("没派出去：任务书点名的材料在本机读不到。" + MAT_FIX, file=sys.stderr)
+                return MAT_RC
             if last.get("selected"):
                 sel = last["selected"]
                 sel["queued_s"] = int(time.time() - started)
@@ -1295,6 +1754,7 @@ def add_common(p):
     p.add_argument("--owner-pid", type=int, default=0)
     p.add_argument("--note", default="")
     p.add_argument("--notice-fd", type=int, default=0)
+    p.add_argument("--wt", default="")   # 本活的工作树：任务书点名它里面的路径不算外部
 
 
 def main(argv):
@@ -1327,6 +1787,10 @@ def main(argv):
     p.add_argument("--type", default="host")
     p.add_argument("--conn", default="")
     p.add_argument("--need", default="")   # 这件活明写要的构建工具。非空、这家工人又实现了 --probe 时，没有一行有效的结果就不算过（退出 1），fac run 当 prepare 失败
+    p = sub.add_parser("material")   # fac run 问任务书点名的材料：FAC_RO_PATHS 只读挂哪些（RO 一行一个）、推到远程并在 prepare 里核的提交和分支（JSON 一行）
+    for k in ("root", "job", "brief"):
+        p.add_argument("--" + k, required=True)
+    p.add_argument("--wt", default="")
     p = sub.add_parser("ui")   # fac accept 建验收工作树之前先问：这件验收要不要界面定了没有
     p.add_argument("--root", required=True)
     p.add_argument("--brief", required=True)
@@ -1344,6 +1808,25 @@ def main(argv):
     args = ap.parse_args(argv)
     if args.cmd == "release":
         return 0 if release_lease(args.path, args.pid) else 1
+    if args.cmd == "material":
+        saved = os.environ.pop("FAC_NO_MATERIAL_CHECK", None)
+        try:
+            n = len(mat_items(brief_materials(args.root, args.job, args.brief, args.wt)))   # 数材料不看绕闸：点了材料又写 FAC_NO_MATERIAL_CHECK 的，fac run 要记一笔
+            if saved is not None:
+                os.environ["FAC_NO_MATERIAL_CHECK"] = saved
+            mat = brief_materials(args.root, args.job, args.brief, args.wt)
+        except (UnicodeDecodeError, OSError, ValueError, KeyError, IndexError) as e:
+            # 没核成就是没核：退非 0，fac run 拒派、带出这一行原文，不当成没有材料
+            print("材料核对没跑起来，没核成（任务书 {} 读不成：{}）".format(args.brief, e), file=sys.stderr)
+            return 1
+        print("材料数={}".format(n))
+        for x in ro_paths(mat):
+            print("RO\t" + x)
+        print("JSON\t" + json.dumps({"commits": mat["commits"], "branches": mat["branches"]}, ensure_ascii=False))
+        hint = mat_hint(args.root, args.job, args.brief, args.wt)
+        if hint:
+            print("HINT\t" + hint)
+        return 0
     if args.cmd == "ui":
         need, why = ui_need(args.root, args.brief, "验收")
         if need is None:
@@ -1391,13 +1874,13 @@ def main(argv):
     if args.cmd == "wait":
         return wait_place(args)
     result = place(args.root, args.job, args.engine, args.role, args.brief, register=(args.cmd == "place" and args.register),
-                   kind=args.kind, only=args.only, local_only=args.local_only, engine_present=not args.no_engine, fresh=False, note=args.note)
+                   kind=args.kind, only=args.only, local_only=args.local_only, engine_present=not args.no_engine, fresh=False, note=args.note, wt=args.wt)
     if args.cmd == "plan":
         result["requirements"]["job"] = args.job
         result["requirements"]["engine"] = args.engine
         result["requirements"]["role"] = args.role
         print(human_plan(result))
-        return 0 if result.get("selected") else 1
+        return MAT_RC if mat_unreadable(result) else 0 if result.get("selected") else 1   # 材料读不到照 fac run 的 77 退
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0 if result.get("selected") else 1
 

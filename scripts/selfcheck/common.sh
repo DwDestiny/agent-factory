@@ -38,7 +38,7 @@ PYTOKCHK
 touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
 
 sc_fixture() {   # 公共夹具：每片自己建一遍——临时目录、假家目录、替身、一次性仓库，片和片之间不共享
-T="$(mktemp -d)"; trap 'rm -rf "$T"; rm -f "$SC_LINES"' EXIT
+T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"; rm -f "$SC_LINES"' EXIT
 printf '%s\n' "$T" > "${SC_TFILE:-/dev/null}"   # 把临时目录告诉调度器：片被硬杀、自己的收尾没跑到时由调度器删
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队

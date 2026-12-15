@@ -35,11 +35,15 @@ engines/<名字> --probe <命令>
 
 - 在**这家工人干活时的同一个环境**里跑这一条 shell 命令：同一个沙箱、同一条 PATH、同样的挂载。不调模型、不读任务书、不看登录态。
 - 命令的标准输出、标准错误原样写到启动脚本的标准输出、标准错误；**退出码就是命令的退出码**。自己加超时：最多 `FAC_PROBE_TIMEOUT` 秒（缺省 20），超时退出 124。
-- 命令是什么由 `fac` 定（查工具、打一行 `FACBOX1 键=值`），启动脚本不用懂。**不放开沙箱里遮住的东西**：`--probe` 看得到什么，工人就看得到什么，不多给。
+- 命令是什么由 `fac` 定（查工具、打一行 `FACBOX1 键=值`；派前核任务书点名的材料、打一行 `FACMAT1 键=值`），启动脚本不用懂。**不放开沙箱里遮住的东西**：`--probe` 看得到什么，工人就看得到什么，不多给。
 - 工具目录是 `FAC_TOOLS_DIR`，PATH 怎么补见下面「PATH 和工具目录」，别在启动脚本里自己写一遍。`--probe` 和正式干活走同一段 PATH，探到的就是工人用得到的。
 - `fac` 怎么认哪家实现了：**只看脚本里有没有 `--probe` 这个词，不执行**。老启动脚本没有这个词，`fac` 不会拿 `--probe` 去叫它：本机派工照原来的机器探测走，和以前一样；**远程要构建工具的活不放**（沙箱里看得到什么不知道，`fac plan` 写“启动脚本没实现 --probe”）。
 - 探到的结果怎么用（本机和远程都一样）：`fac` 判 `构建:…` 时以沙箱里探到的为准；探了没有，原因写“机器上探到能跑，某某的沙箱里 Java 不能跑”；探失败（超时、出错）当工具都没有，原因写明是没跑起来还是超时。结果缓存 10 分钟、跨活共用，排队的重估不重探。规则见 `scripts/places/README.md`「工人沙箱里看得到什么」。
 - 远程打工机：选场所在推 kit 之前，探不了；所以探在驱动的 `prepare` 里（启动模型以前）：`push` 把 kit 推过去，`prepare` 叫 kit 里那份启动脚本的 `--probe`，这件活明写要的工具缺了就失败，`fac run` 冷却这处、换一处重选，并把结果记进缓存。
+
+## 沙箱里只读挂进 FAC_RO_PATHS
+
+`fac` 派工时导出 `FAC_RO_PATHS`（一行一个、都是真路径）：**白名单里的**任务书点名的路径——缺省只有一类，项目主检出的 `_tmp/factory/<活名>/…`（不含 `_tmp/factory` 本身）；要多放，写本机 `~/.config/factory/config` 的 `FAC_RO_ALLOW`（冒号分隔的绝对路径，带冒号的写不进），任务书写不进来。家目录、`/`、家目录下点开头的目录（`~/.config`、`~/.ssh`、各家的登录态）白名单怎么写都不挂。上了沙箱（bwrap、容器）的启动脚本要把它们**只读**挂进去，挂在工作树、git 目录、输出目录这些可写挂载**之前**（同一路径后挂的赢，本活自己的输出目录才仍是可写）；`--probe` 也要挂，不然核材料的 `--probe` 看到的和工人看到的不一样。启动脚本要像 `scripts/box/devin` 那样自己再按这份白名单拦一遍（两处都能单独挡住；控制字符、相对路径的也不挂）。白名单外的路径不挂，派前在工人的沙箱里逐条试读，读得到照派、读不到不派（规则见 `scripts/places/README.md`「任务书点名的材料」）。
 
 随带的 `zcode` 是不设沙箱的写法；上了 bwrap 的启动脚本在起沙箱那几行之后、`exec bwrap` 之前照抄这一段（PATH 和挂载用的是同一个有效值）。推远程时 `push` 会把 `scripts/compat/`（现在只有 `timeout`）拷进 kit，放在 `fac-path.sh` 旁边，`--probe` 那一支在远程 macOS 上才封得住顶（本机没有 `timeout` 命令时找仓库里的 `scripts/compat`）：
 
@@ -109,6 +113,6 @@ fi
 
 ## 可选：远程打工机
 - 登记：`~/.config/factory/places` 一行一处，写法见 `scripts/places/README.md`（旧的 `hosts` 也认）。远程机只装工人 CLI 和登录态，不放代码平台凭据；非交互 ssh 不带 `~/.local/bin`，驱动和探测都会补它。
-- 通用驱动在 `scripts/drivers/`：`remote.sh` 接 host/shared，也接只带 connect 的场所插件。它实现 `probe/push/prepare/start/poll/pull/destroy`；`run` 只是兼容组合命令。`push` 把整份 kit 推到临时目录、检查能执行了再整体换名，两件同时推同一处不互相覆盖；`prepare` 是闸：远程有这家工人的命令，启动脚本实现了 `--probe` 的在它的沙箱里把工具真跑一遍，这件活要的工具（`FAC_NEED_TOOLS`）缺了就失败。`~/.config/factory/ext/remote.sh` 存在时优先，给还没搬完的本机接法留口；它没有单独的 `prepare` 这一步，当它不探，要构建工具的远程活不放（删掉旧接法就改用仓库的 `remote.sh`）。插件自带的 driver 会不会探，只在它 `meta` 的 `probe=yes` 里声明（不扫源码）；声明了就得在 `prepare` 的标准输出打一行 `FACBOXJSON {"state":…,"rc":…,"facts":…,"tools":…}`，`fac run` 记进缓存，要构建工具的活没有这一行有效的就当 `prepare` 失败。
+- 通用驱动在 `scripts/drivers/`：`remote.sh` 接 host/shared，也接只带 connect 的场所插件。它实现 `probe/push/prepare/start/poll/pull/destroy`；`run` 只是兼容组合命令。`push` 把整份 kit 推到临时目录、检查能执行了再整体换名，两件同时推同一处不互相覆盖；`prepare` 是闸：远程有这家工人的命令，启动脚本实现了 `--probe` 的在它的沙箱里把工具真跑一遍，这件活要的工具（`FAC_NEED_TOOLS`）缺了就失败；任务书点名的提交、分支（`FAC_MATERIAL`）都推成远程裸仓库的 `fac/mat-<提交号>`（各推各的，不强推共用名），克隆里缺了也失败，按材料报（不冷却，契约见 `remote.sh` 文件头）。`~/.config/factory/ext/remote.sh` 存在时优先，给还没搬完的本机接法留口；它没有单独的 `prepare` 这一步，当它不探，要构建工具的远程活不放（删掉旧接法就改用仓库的 `remote.sh`）。插件自带的 driver 会不会探，只在它 `meta` 的 `probe=yes` 里声明（不扫源码）；声明了就得在 `prepare` 的标准输出打一行 `FACBOXJSON {"state":…,"rc":…,"facts":…,"tools":…}`，`fac run` 记进缓存，要构建工具的活没有这一行有效的就当 `prepare` 失败。
 - 契约写在驱动文件头：fac 传场所连接方式、工作树、任务书、输出目录和工人脚本；驱动不写 `out/rc` 和 `cost.jsonl`，都由 `fac run` 主体写。仓库不认识的场所类型由本机插件接，见 `scripts/places/README.md`「场所插件」。
 - 远程机不用配提交署名：`remote.sh start` 把主控机作者工作树的 `user.name`、`user.email`（`git config` 的生效值）写进远程克隆的本地 config，不碰远程全局配置。主控机自己没配的不写，`fac run` 的输出里提示一行。
