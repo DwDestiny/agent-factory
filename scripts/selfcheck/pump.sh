@@ -534,7 +534,7 @@ rm -rf .factory/queue .factory/pump
 qjob pround-审查 审查 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?; stop_pump
-grep -q '^叫醒：没交出结论第 2 次' "$T/pump.out" && grep -q '轮次和这一轮对不上' "$T/pump.out" && ! grep -q '^收：pround' "$T/pump.out" && [ ! -s .factory/queue/ready.tsv ]; b=$?
+grep -q '^叫醒：没交出结论第 2 次' "$T/pump.out" && grep -q '轮次和这一轮对不上' "$T/pump.out" && ! grep -q '双 YES' "$T/pump.out" && [ ! -s .factory/queue/ready.tsv ]; b=$?
 cnt=$(grep -c '^派：pround-审查' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 python3 -c 'import json,sys; v=json.load(open(".factory/pump/state.json")).get("verdicts",{}).get("pround",{}); sys.exit(0 if v.get("审查")!="YES" else 1)'; c=$?
 [ "$cnt" = 2 ]; d=$?
