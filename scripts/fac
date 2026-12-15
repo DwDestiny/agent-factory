@@ -986,7 +986,7 @@ run)
   # 自动重选场所（FAC_RETRY）、等额度恢复后接着跑（FAC_RESUME）是同一条 exec 链：沿用第一次发的令牌，泵开工时已经记下它，换一个就对不上
   if { [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_RESUME:-0}" -gt 0 ]; } && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
   full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; [ -z "$bmin" ] || [ "$((10#$bmin*60))" = "$tmo" ] || printf '\n这一轮实际给 %s 分钟，和下面写的时限不一样时以这行为准。\n' "$((tmo/60))"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
-    case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\nverdict 文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
+    case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\n结论文件名就是 verdict、不带扩展名（写成 verdict.txt、verdict.md 也认）：文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
       printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
       [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
       审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
@@ -1574,7 +1574,7 @@ PYSEL
     git -C "$ROOT" worktree remove --force "$w" 2>/dev/null && git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null; exit "$rc"; fi
   # 证据只有一个出处：验收工作树的 _tmp/evidence/。fac accept 收尾搬进自己的证据目录；远端那份由驱动 pull 带回工作树
   copy_ev() { [ -d "$w/_tmp/evidence" ] && { mkdir -p "$ev"; cp -a "$w/_tmp/evidence/." "$ev/" 2>/dev/null || :; }; return 0; }
-  ev_n() { find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt ! -name load.txt 2>/dev/null | wc -l | tr -d ' '; }
+  ev_n() { find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt 2>/dev/null | wc -l | tr -d ' '; }
   ev_all() { find "$ev" -type f ! -name load.txt 2>/dev/null | wc -l | tr -d ' '; }
   # 驱动由 placement.json 给出（带 connect 的插件场所是仓库的 remote.sh）；老本机 ext/remote.sh 没有单独的 pull 动作
   accdrv=""
@@ -1633,12 +1633,19 @@ PYSEL
   # verdict 找两处：fac 的证据目录（含子目录，验收 skill 常把证据放 _tmp/evidence/<子目录>/），和被验收的工作树 _tmp/evidence。
   # 带这一轮令牌的第一份才算（VF）；都没有就留第一份，好说出为什么不算。在被验收的工作树里找到的，证据整份搬进证据目录。
   # 带这一轮令牌的每一份都记进 VRL（一行一个路径）：同一轮出现两种结论要查（见下面“结论冲突”）
-  pick_verdict() { local f first=1; VF=""; VSAY=""; VRL=""
+  # 文件名认三个：verdict 优先，其次 verdict.txt、verdict.md（验收人常这么写）。令牌、体检、多份冲突照样核；选中的那份归档成证据目录里的 verdict
+  pick_verdict() { local f first=1 vn; VF=""; VSAY=""; VRL=""
     while IFS= read -r f; do [ -s "$f" ] || continue; [ -n "$VF" ] || VF="$f"
       { [ -n "$tok" ] && [ "$(vfield "$f" 轮次：)" = "$tok" ]; } || continue; VRL="$VRL$f"$'\n'
       [ "$first" = 1 ] || continue; first=0; VF="$f"
       case "$f" in "$src"/*) cp -a "$src/_tmp/evidence/." "$ev/"; VSAY="verdict 写在被验收的工作树 ${src}/_tmp/evidence，已搬进证据目录（原件留着）";; esac; done < <(
-      printf '%s\n' "$ev/verdict"; ls -t "$ev"/*/verdict 2>/dev/null; printf '%s\n' "$src/_tmp/evidence/verdict"; ls -t "$src/_tmp/evidence"/*/verdict 2>/dev/null); return 0; }
+      for f in "$ev" "$src/_tmp/evidence"; do printf '%s\n' "$f/verdict" "$f/verdict.txt" "$f/verdict.md"; done
+      for vn in verdict verdict.txt verdict.md; do ls -t "$ev"/*/"$vn" "$src/_tmp/evidence"/*/"$vn" 2>/dev/null; done); return 0; }
+  # 一份都没认出来时，把证据目录里像结论的文件列出来（一行一个，相对证据目录）：名字里带 verdict 的，或者第一行就是结论词的（result.txt 这类）
+  verdict_alike() { local f w; while IFS= read -r f; do f="${f#./}"; w="$(head -c 400 "$ev/$f" 2>/dev/null | vword /dev/stdin)"; printf '  %s%s\n' "$f" "${w:+（第一行是 ${w}）}"; done < <(
+    (cd "$ev" 2>/dev/null && find . -type f -size +0 ! -name load.txt) | while IFS= read -r f; do
+      case "${f##*/}" in *[vV][eE][rR][dD][iI][cC][tT]*) echo "$f"; continue;; esac
+      case "$(head -c 400 "$ev/$f" 2>/dev/null | vword /dev/stdin)" in VERIFIED|NOT_VERIFIED|INCONCLUSIVE) echo "$f";; esac; done | head -5); }
   pick_verdict; [ -n "$VF" ] && [ "$VF" != "$ev/verdict" ] && cp "$VF" "$ev/verdict"
   conf=""; VW="$(printf '%s' "$VRL" | while IFS= read -r f; do vwords "$f"; done | sort -u | tr '\n' ' ')"
   # 结论只认 verdict 文件。报告正文里写的不补成 verdict，只在说原因时带一句，给人参考
@@ -1651,12 +1658,14 @@ PYSEL
     if [ "$ty" = local ]; then why="没有这一轮的 verdict（证据目录和被验收的工作树 _tmp/evidence 里都没有）"
     else why="拉回来了但没有这一轮的 verdict（证据目录和被验收的工作树 _tmp/evidence 里都没有这一轮的）"; fi
     why="$why$vsaid"
+    # 证据目录里有像结论、名字却不对的（result.txt、verdict_final.md）：点名，说清该叫什么
+    vlike="$(verdict_alike)"; [ -z "$vlike" ] || why="${why}。证据目录里有像结论的文件没认出来："$'\n'"$vlike"$'\n'"结论文件名要叫 verdict（不带扩展名；verdict.txt、verdict.md 也认），照任务书头部写"
   else case "$v" in VERIFIED|NOT_VERIFIED|INCONCLUSIVE) ;; *) v=INCONCLUSIVE; why="verdict 第一行不是 VERIFIED、NOT_VERIFIED、INCONCLUSIVE 之一";; esac
     [ -z "$why" ] && { if [ -n "$tok" ] && [ "$(vfield "$ev/verdict" 轮次：)" = "$tok" ]; then :; else got="$(vfield "$ev/verdict" 轮次：)"; v=INCONCLUSIVE; why="verdict 轮次不对：没带这一轮的令牌（轮次：${tok:-这一轮没发出去}，这份写的是 ${got:-没写}），是别的轮留下的或没照任务书抄"; fi; }
     # 同一轮出现两种结论（同一份 verdict 里写了两个词，或者顶层和证据子目录里带同一令牌的 verdict 不一样）：不放行，取最差的
     [ -z "$why" ] && [ "$(printf '%s' "$VW" | wc -w)" -ge 2 ] && { v="$(vworst "$VW")"; conf="结论冲突：这一轮的 verdict 里写了两种结论（${VW% }），取最差的 ${v}"; }
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
-  n="$(find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据
+  n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" > "$rec"
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"

@@ -293,6 +293,40 @@ FAKE_SAY=$'先 verdict：NOT_VERIFIED，重跑后 verdict：VERIFIED' acc "" eng
 # verdict 只认行首的结论词：说明句里提到别的结论词不算冲突（负向核对：vwords 改回“整词出现就算”，红）
 vw="$(bash -c "$(sed -n '/^vwords() {/p' "$H/scripts/fac")"'; d=$(mktemp -d); printf "VERIFIED\n说明：上一轮是 NOT_VERIFIED，这轮修好了\n" > "$d/a"; vwords "$d/a"; rm -rf "$d"')"; [ "$vw" = VERIFIED ]; ok "verdict 说明句里提到别的结论词不算冲突，只认行首的（${vw}）" $?
 accv $'VERIFIED\n再说一遍：VERIFIED'; w="$(cut -f6 _tmp/factory/a1/accept.tsv)"; ! has "$(cat "$T/o")" '结论冲突' && [ "$w" = VERIFIED ]; ok "同一轮写的都是同一个结论词（写了两遍）不算冲突，照收" $?
+# 验收人把结论文件写成 verdict.txt、verdict.md：照样认。归档成证据目录里的 verdict（泵的 verdict_file_info 读的就是它），不另算一份证据；回执照开
+# （负向核对：pick_verdict 的候选名单改回只有 verdict，记 INCONCLUSIVE，红；证据份数不排除 verdict.txt，份数成了 2，红）
+accn() { prem; FAKE_VERDICT="$1" FAKE_VNAME="$2" bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; }
+accn VERIFIED verdict.txt; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; en="$(cut -f7 _tmp/factory/a1/accept.tsv)"; evd="$(cut -f8 _tmp/factory/a1/accept.tsv)"
+[ -s "$evd/verdict" ] && [ "$(sed -n 1p "$evd/verdict")" = VERIFIED ] && [ "$(sed -n 1p "$evd/verdict.txt")" = VERIFIED ]; q=$?
+pvi="$(python3 - "$H" "$PWD" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+info = pump.verdict_file_info(pump.accept_record(sys.argv[2], "a1"))
+tok = open(os.path.join(sys.argv[2], "_tmp", "factory", "a1", "round")).read().strip()
+print(int(bool(info["exists"])), info["first"], int(info["round"] == tok), info["detail"] or "-")
+PY
+)"
+[ "$pvi" = '1 VERIFIED 1 -' ]; r=$?; rcp a1; s=$?
+[ "$p" = VERIFIED ] && [ "$en" = 1 ] && [ "$q" = 0 ] && [ "$r" = 0 ] && [ "$s" = 0 ]; ok "只有一份合格的 verdict.txt：记成它写的结论，归档成证据目录里的 verdict（泵读得到这一轮的令牌），不算证据份数，回执照开（${p}、${en} 份、泵=${pvi}）" $?
+accn NOT_VERIFIED verdict.md; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; evd="$(cut -f8 _tmp/factory/a1/accept.tsv)"; [ "$p" = NOT_VERIFIED ] && [ -s "$evd/verdict" ] && [ "$(sed -n 1p "$evd/verdict")" = NOT_VERIFIED ]; q=$?
+FAKE_NOTOK=1 accn VERIFIED verdict.txt; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌'; u=$?
+FAKE_CHECK=2 accn VERIFIED verdict.md; t="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '体检退出码是 2，不是 0'; v=$?
+[ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ] && [ "$t" = INCONCLUSIVE ] && [ "$u" = 0 ] && [ "$v" = 0 ]; ok "verdict.md 一样认；写成 verdict.txt、verdict.md 的，令牌不对、体检不是 0 照样不算 VERIFIED（${p}、${r}、${t}）" $?
+# 多份冲突照样核：verdict.txt 写 VERIFIED、证据子目录的 verdict 写 NOT_VERIFIED（同一轮令牌），取最差的；名字正好叫 verdict、令牌却是旧轮的，输给带这一轮令牌的 verdict.txt（verdict 优先让位给令牌对得上）
+FAKE_SUBV=NOT_VERIFIED accn VERIFIED verdict.txt; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; q=$?
+cat > "$EN/engc" <<'E'
+#!/usr/bin/env bash
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; mkdir -p "$1/_tmp/evidence"; cp "$2" "$3/got.md"
+printf 'VERIFIED\n轮次：%s\n体检：0\n' "$tok" > "$1/_tmp/evidence/verdict.txt"; printf 'NOT_VERIFIED\n轮次：r0-旧的\n体检：0\n' > "$1/_tmp/evidence/verdict"
+echo 截图 > "$1/_tmp/evidence/1.txt"; echo 0 > "$3/rc"
+E
+chmod +x "$EN/engc"; prem; bash "$F" accept a1 engc "$X" 60 > "$T/o" 2>&1; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; ! has "$(cat "$T/o")" '结论冲突'; s=$?; rm -f "$EN/engc"
+[ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ] && [ "$r" = VERIFIED ] && [ "$s" = 0 ]; ok "verdict.txt 和子目录的 verdict 同一轮写了两种结论：照样算冲突，取最差的（${p}）；名字叫 verdict 但带的是旧令牌的，输给带这一轮令牌的 verdict.txt（${r}）" $?
+# 名字写成 result.txt：不认，记 INCONCLUSIVE，提示里点名这个文件、说清该叫什么；派验收的任务书头部写明文件名是 verdict、不带扩展名
+# （负向核对：认名字像结论的文件当 verdict，记成 VERIFIED，红；提示不列像结论的文件，第一句红；头部那句拿掉，第三句红）
+accn VERIFIED result.txt; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '像结论的文件没认出来' && has "$(cat "$T/o")" 'result.txt（第一行是 VERIFIED）' && has "$(cat "$T/o")" '结论文件名要叫 verdict（不带扩展名'; u=$?
+grep -q '^结论文件名就是 verdict、不带扩展名（写成 verdict.txt、verdict.md 也认）' _tmp/factory/a1/out-enga/got.md; v=$?
+[ "$p" = INCONCLUSIVE ] && [ "$u" = 0 ] && [ "$v" = 0 ]; ok "名字写成 result.txt：不认，记 INCONCLUSIVE，提示里点名它、说清该叫什么（${p}）；任务书头部写明文件名是 verdict、不带扩展名" $?
 bash "$F" hold "$X" --done $'真机试登录 → 试过 → 做到\n真机再走一遍 → 试过 → 做到\n没走到的功能地图行：下单｜小程序入口 → 走过 → 做到' >/dev/null
 bash "$F" hold "$X" 实机走一遍 >/dev/null; land; has "$(cat "$T/o")" 有条件没兑现; ok "答应过的条件没兑现不合" $?
 bash "$F" hold "$X" --done '实机走一遍 → 走过了 → 做到' >/dev/null
