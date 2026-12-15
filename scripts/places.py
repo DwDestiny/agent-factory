@@ -4,7 +4,7 @@
 Input:  ~/.config/factory/ 的 places（一行一处：<名> <类型> <连接方式> [选项]；同名不同类型是同一处的几种用法）、
         hosts（旧，每行当一个 host）、migrate、policy；scripts/places/rules（规则表）；
         ext/places/<类型>/（场所插件：仓库不认识的类型由本机插件接）
-Output: 场所表、工人表、批处理额度、没记录的授权项；--grant 写授权；--status 给 fac health 列插件场所的空着/在用；
+Output: 场所表、工人表、批处理额度、没记录的授权项；--grant 写授权；--status 给 fac health 列插件场所的空着/在用；--space 给 fac health 报磁盘、inode 剩余；
         探测缓存写 ~/.config/factory/probe/<场所>
 Pos:    调度改造第 1 步：只盘点、探测、规则、登记和授权，不做派工决定。接法细节见 scripts/places/README.md
 """
@@ -183,6 +183,11 @@ else
   memfree=$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
 fi
 diskfree=$(df -k "$HOME" 2>/dev/null | awk 'NR==2{printf "%d", $4/1048576}' || echo 0)
+# inode 剩余（百分比）。df -i 的列 macOS 和 Linux 不一样，但末尾四列都是 已用、可用、已用百分比、挂载点：从右往左数。
+# 文件系统不按 inode 记的（btrfs，或数字是 - 的）当不知道（na），不据此出局。真机出过：磁盘只用 25%，inode 用光 100%
+ifree=na
+di=$(df -i "$HOME" 2>/dev/null | awk 'END{print $(NF-3), $(NF-2)}')
+case "$di" in ''|*[!0-9\ ]*) ;; *) ifree=$(printf '%s\n' "$di" | awk '{ if ($1+$2 > 0) printf "%d", $2*100/($1+$2); else print "na" }');; esac
 if [ "$os" = macos ]; then
   load1=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}')
 else
@@ -214,7 +219,7 @@ if command -v curl >/dev/null 2>&1; then
   case "$netout" in *ok*) net=ok;; esac
 fi
 printf 'FACPROBE1'
-kv os "$os"; kv arch "$arch"; kv cpu "$cpu"; kv memtot "$memtot"; kv memfree "$memfree"; kv diskfree "$diskfree"; kv steal "$steal"; kv net "$net"; kv loadfree "$loadfree"; kv yieldfree "$yieldfree"
+kv os "$os"; kv arch "$arch"; kv cpu "$cpu"; kv memtot "$memtot"; kv memfree "$memfree"; kv diskfree "$diskfree"; kv inodefree "$ifree"; kv steal "$steal"; kv net "$net"; kv loadfree "$loadfree"; kv yieldfree "$yieldfree"
 chrome=no
 for c in chrome google-chrome chromium chromium-browser; do
   if command -v "$c" >/dev/null 2>&1 && "$c" --version >/dev/null 2>&1; then chrome=ok; break; fi
@@ -495,11 +500,13 @@ def cache_path(name, conn="", typ=""):
     return os.path.join(probe_dir(), key)
 
 
-DYNAMIC_KEYS = {"memfree", "diskfree", "steal", "net", "loadfree", "yieldfree", "ws", "tools"}   # tools：远程改了 FAC_TOOLS_DIR，两分钟内带回来新值，沙箱缓存对不上就作数
+DYNAMIC_KEYS = {"memfree", "diskfree", "inodefree", "steal", "net", "loadfree", "yieldfree", "ws", "tools"}   # tools：远程改了 FAC_TOOLS_DIR，两分钟内带回来新值，沙箱缓存对不上就作数
 
 # 自检专用口子：FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" 把本机这四项读数钉成给的数，
-# 自检的结论只取决于钉的数，不取决于跑自检那台机器忙不忙。平时不设。四个键要给全、值要是非负数，写错直接报错，不悄悄退回真读数。
+# 自检的结论只取决于钉的数，不取决于跑自检那台机器忙不闲、磁盘空不空。平时不设。四个键要给全、值要是非负数，写错直接报错，不悄悄退回真读数；
+# diskfree（G）、inodefree（%）两个键可选，钉了才测得出“不够就不派”
 SELF_LOCAL_KEYS = ("cpu", "memtot", "memfree", "loadfree")
+SELF_LOCAL_OPT = ("diskfree", "inodefree")
 
 
 def self_local_pin():
@@ -510,10 +517,10 @@ def self_local_pin():
     pin = {}
     for part in raw.split():
         k, eq, v = part.partition("=")
-        if not eq or k not in SELF_LOCAL_KEYS or not re.fullmatch(r"\d+(?:\.\d+)?", v):
-            raise ValueError("FAC_SELF_LOCAL 只认 cpu/memtot/memfree/loadfree=非负数，收到：" + part)
+        if not eq or k not in SELF_LOCAL_KEYS + SELF_LOCAL_OPT or not re.fullmatch(r"\d+(?:\.\d+)?", v):
+            raise ValueError("FAC_SELF_LOCAL 只认 cpu/memtot/memfree/loadfree=非负数（另可带 diskfree、inodefree），收到：" + part)
         pin[k] = v
-    if sorted(pin) != sorted(SELF_LOCAL_KEYS):
+    if any(k not in pin for k in SELF_LOCAL_KEYS):
         raise ValueError("FAC_SELF_LOCAL 四个键要给全，缺：" + "、".join(k for k in SELF_LOCAL_KEYS if k not in pin))
     return pin
 
@@ -634,8 +641,11 @@ def local_facts(yield_pat=""):
     try:
         st = os.statvfs(os.path.expanduser("~"))
         facts["diskfree"] = str(int(st.f_bavail * st.f_frsize / 1073741824))
+        # inode 剩余（百分比）；文件系统不按 inode 记的（f_files 是 0）当不知道
+        facts["inodefree"] = str(int(st.f_favail * 100 / st.f_files)) if st.f_files else "na"
     except OSError:
         facts["diskfree"] = "0"
+        facts["inodefree"] = "na"
     facts["steal"] = "0"
     try:
         load1 = os.getloadavg()[0]
@@ -1111,10 +1121,84 @@ def probe_cell(r):
 
 # 差因写成人话：键 → 含义。够不着的默认写法兜底
 HUMAN = dict({t[0]: t[4] for t in TOOLS}, **{
-    "memfree": "空闲内存不够", "diskfree": "磁盘剩余不够", "net": "出不了网",
+    "memfree": "空闲内存不够", "diskfree": "磁盘剩余不够", "inodefree": "inode 剩余不够", "net": "出不了网",
     "cpu": "核数不够", "loadfree": "空闲核不够", "chrome": "没有能跑的 Chrome、也不是带桌面的 macOS",
     "os": "系统不对", "steal": "被宿主机收走的 CPU 太多", "type": "场所类型不符",
 })
+
+
+def floor_number(name, default):
+    """下限类的环境变量（FAC_DISK_MIN、FAC_INODE_MIN）：非负的有限数才采信，没设或写错用默认；写错在 stderr 提一次。"""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        v = float(raw)
+    except ValueError:
+        v = None
+    if v is None or not math.isfinite(v) or v < 0:
+        if name not in ENV_WARNED:
+            print("{}={} 不是非负数，按没设算（默认 {}）".format(name, raw, default), file=sys.stderr)
+            ENV_WARNED.add(name)
+        return default
+    return v
+
+
+DISK_MIN_GB = 5        # 磁盘剩余下限（G），和规则表里 构建:<工具> 的门槛同一个数；FAC_DISK_MIN 可改
+INODE_MIN_PCT = 10     # inode 剩余下限（%）；FAC_INODE_MIN 可改
+
+
+def _num(v):
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _show(v):
+    return str(int(v)) if float(v).is_integer() else "{:.1f}".format(v)
+
+
+def low_space(facts):
+    """这台机器的磁盘剩余、inode 剩余够不够派活（下限见 DISK_MIN_GB、INODE_MIN_PCT）。不够的一条一句原因，写清是哪一样、要多少、此刻多少；
+    够了、探不到的（键没有，或值是 na）不说。探测和体检只看剩余空间不看 inode 的毛病出过：磁盘才用 25%，inode 已经 100%"""
+    out = []
+    d, dm = _num((facts or {}).get("diskfree")), floor_number("FAC_DISK_MIN", DISK_MIN_GB)
+    if d is not None and d < dm:
+        out.append("磁盘剩余不够（要 ≥{}G，此刻 {}G）".format(_show(dm), _show(d)))
+    i, im = _num((facts or {}).get("inodefree")), floor_number("FAC_INODE_MIN", INODE_MIN_PCT)
+    if i is not None and i < im:
+        out.append("inode 剩余不够（要 ≥{}%，此刻 {}%）".format(_show(im), _show(i)))
+    return out
+
+
+def space_line(name, facts):
+    """fac health 的一行：这处剩多少磁盘、inode；低于下限的写清哪一样、要多少。返回 (行, 低于下限没有)"""
+    d, i = _num((facts or {}).get("diskfree")), _num((facts or {}).get("inodefree"))
+    have = "磁盘剩 {}、inode 剩 {}".format(_show(d) + "G" if d is not None else "不知道",
+                                        _show(i) + "%" if i is not None else "不知道")
+    low = low_space(facts)
+    return ("【要处理】磁盘和 inode：{} {}（下限 {}G、{}%）".format(name, "；".join(low), _show(floor_number("FAC_DISK_MIN", DISK_MIN_GB)), _show(floor_number("FAC_INODE_MIN", INODE_MIN_PCT))) if low
+            else "磁盘和 inode：{} {}".format(name, have)), bool(low)
+
+
+def space_report(fresh=False):
+    """--space：本机和各处的磁盘、inode 剩余各一行，低于下限的标【要处理】并退出 1。探测走缓存（动态项两分钟），不另起一轮"""
+    places = read_places()
+    if not any(p["type"] == "local" for p in places):
+        places.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": []})
+    bad = 0
+    for p in places:
+        if p["type"] in ("batch", "ci"):
+            continue
+        r = probe_place(p, fresh=fresh)
+        if r.get("state") != "ok":
+            print("磁盘和 inode：{} 连不上，剩多少不知道".format(p["name"]))
+            continue
+        line, low = space_line(p["name"], r.get("facts") or {})
+        print(line)
+        bad += int(low)
+    return 1 if bad else 0
 
 
 def human_value(v):
@@ -1136,7 +1220,7 @@ def human_miss(label, key, op, want, have):
     if key == "yieldfree":
         return "让路进程在跑" if have == "no" else "没探到让路信号"
     base = HUMAN.get(key, f"{key} 不够")
-    if key in ("memfree", "diskfree", "cpu", "loadfree", "steal"):
+    if key in ("memfree", "diskfree", "inodefree", "cpu", "loadfree", "steal"):
         return f"{base}（要 {op}{want}，此刻 {have}）"
     if key in TOOL_BY_KEY:
         return base if have == "no" else f"{base}（此刻 {have}）"
@@ -1193,6 +1277,9 @@ def main(argv):
     if "--grants-missing-count" in argv:
         print(len(missing_grants(read_places())))
         return 0
+    if "--space" in argv:
+        # fac health 用：本机、各处的磁盘和 inode 剩余，低于下限的标出来（退出 1）
+        return space_report(fresh="--fresh" in argv)
     if "--status" in argv:
         # fac health 用：插件场所的空着/在用，原样打出
         sys.stdout.write(status_lines(read_places()))

@@ -5,6 +5,13 @@ set -u
 # 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
 unset ${!FAC_@}
 H="$(cd "$(dirname "$0")/.." && pwd -P)"; bad=0; n=0; SC_FAILS=0
+# 认不出仓库根就不跑：H 下要有 SKILL.md、scripts/fac、scripts/selfcheck.sh，H 不是 /、不是家目录。有人把这一份拷到别处跑，H 推成了 /，
+# 下面“把整个 skill 拷进临时目录”那一步把整盘（连 /proc）拷了进去，一台机器的 inode 就是这么用光的。核不过就退出 2，这以前不建任何文件
+# （负向核对：拿掉这一段，下面“拷到别处跑自检”那条用例红）
+hc="$(cd "$HOME" 2>/dev/null && pwd -P)"
+case "$H" in /) echo "自检不跑：按脚本位置推出来的目录是 /（这份自检被拷到了别处）。在仓库根目录跑 ./fac selfcheck" >&2; exit 2;; esac
+if [ -n "$hc" ] && [ "$H" = "$hc" ]; then echo "自检不跑：按脚本位置推出来的目录是家目录 ${hc}（这份自检被拷到了别处）。在仓库根目录跑 ./fac selfcheck" >&2; exit 2; fi
+if [ ! -f "$H/SKILL.md" ] || [ ! -f "$H/scripts/fac" ] || [ ! -f "$H/scripts/selfcheck.sh" ]; then echo "自检不跑：${H} 下没有 SKILL.md、scripts/fac、scripts/selfcheck.sh，不是这个 skill 的根目录（这份自检被拷到了别处）。在仓库根目录跑 ./fac selfcheck" >&2; exit 2; fi
 # macOS 没有 timeout：fac selfcheck 起的已经放了 compat，直接 bash scripts/selfcheck.sh 跑的这里补（下面的替身、假远程都照写 timeout）
 command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"
 SC_LINES="$(mktemp)"; trap 'rm -f "$SC_LINES"' EXIT   # ok 每调一次记一笔，结尾核对这个行数和 n（见文件末尾）
@@ -167,9 +174,15 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"; rm -f "$SC_LINES"' EXIT
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
 export FAC_PROBE_TIMEOUT=30 FAC_PROBE_COOLDOWN=90   # 探测超时留到慢机器也站得住；冷却不真等，过期的用例直接拨缓存时间戳
-export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"   # 本机容量全程钉死；只有 1b 那条真探测脚本用例读真机
+export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80"   # 本机容量全程钉死（磁盘、inode 也在内：低于下限就不派）；只有 1b 那条真探测脚本用例读真机
 unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
 mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
+# 自检认不出仓库根就不跑（12-13 有人把这一份拷到 /tmp 跑，按脚本位置推出来的根成了 /，把整盘拷进临时目录，一台机器的 inode 用光）：
+# 拷到别处的、拷到家目录根的，都退出 2、说清原因，临时目录里一个文件不建（负向核对：拿掉开头核对根目录的那一段，退出码不是 2、临时目录里多出文件，红）
+scx="$T/sc-else"; mkdir -p "$scx/a/scripts" "$scx/b/scripts" "$scx/tmp"; cp "$H/scripts/selfcheck.sh" "$scx/a/scripts/"; cp "$H/scripts/selfcheck.sh" "$H/scripts/fac" "$scx/b/scripts/"; cp "$H/SKILL.md" "$scx/b/"
+sca="$(TMPDIR="$scx/tmp" timeout 20 bash "$scx/a/scripts/selfcheck.sh" 2>&1)"; ra=$?
+scb="$(HOME="$scx/b" TMPDIR="$scx/tmp" timeout 20 bash "$scx/b/scripts/selfcheck.sh" 2>&1)"; rb=$?
+[ "$ra" = 2 ] && [ "$rb" = 2 ] && has "$sca" '自检不跑' && has "$sca" '拷到了别处' && has "$scb" '自检不跑' && has "$scb" '家目录' && [ -z "$(ls -A "$scx/tmp")" ] && [ "$(ls -A "$scx/a")" = scripts ] && [ "$(ls -A "$scx/b" | sort | tr '\n' ' ')" = "SKILL.md scripts " ]; ok "自检认不出仓库根（拷到别处、拷到家目录根）就不跑：退出 2、说清原因，临时目录里一个文件不建 $sca | $scb" $?
 git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
 # 替身：资源组直接执行；工人按 $FAKE_RC 退出并写报告；gh 的主线结论由 $FAKE_MAIN 给
 cat > "$T/bin/systemd-run" <<'E'
@@ -1073,6 +1086,13 @@ echo 'Pages inactive:                             0.'
 F
 cat > "$R/bin/df" <<'F'
 #!/bin/sh
+# -i 的列照 Linux（macOS 的少一列已用百分比）：探测从右往左数末尾四列（已用、可用、百分比、挂载点），两边一样。PDISK=- 时给 -：不按 inode 记的文件系统
+if [ "${1:-}" = -i ]; then
+  if [ "${PDISK:-}" = - ]; then echo 'Filesystem      Inodes  IUsed  IFree IUse% Mounted on'; echo "/dev/x                 -      -      -     - /"; exit 0; fi
+  echo 'Filesystem      Inodes  IUsed  IFree IUse% Mounted on'
+  echo "/dev/x           1000000 $(( 1000000 - ${PIFREE:-800000} )) ${PIFREE:-800000}  $(( (1000000 - ${PIFREE:-800000}) / 10000 ))% /"
+  exit 0
+fi
 echo 'Filesystem     1K-blocks    Used Available Use% Mounted on'
 echo "/dev/x           100000000 1000000 $(( ${PDISK:-40} * 1048576 ))  1% /"
 F
@@ -1927,6 +1947,21 @@ grep -q '^远程 fh1：差 构建:java（这处的驱动在 prepare 里不探 zc
 [ "${b}${c}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12f 没实现=$b 驱动不探=$c--"; head -8 "$T/o" | cut -c1-260; }
 ok "要构建工具的远程活，不知道就按不能接：工人没实现 --probe、驱动不探工人沙箱各写一句；本机照旧按机器探测算" $r
 rm -f "$CF/ext/remote.sh"; rm -rf "$CF/leases" "$CF/probe"
+
+# 12h. 磁盘剩余、inode 剩余都有下限（FAC_DISK_MIN 缺省 5G、FAC_INODE_MIN 缺省 10%）：低于下限的场所不派，出局原因写清是哪一样、要多少、此刻多少；
+#      fac health 本机和各处都报这两样，低于下限的标【要处理】并退出 1（真机出过：磁盘只用 25%，inode 用光 100%，探测只看剩余空间）
+#      （负向核对：eval_place 不调 places.low_space，头一条里 fslow、flow 照旧“空出”，红；fac health 不列 --space 的输出，后两条红）
+pl_bak="$(cat "$CF/places" 2>/dev/null)"; mg_bak="$(cat "$CF/migrate" 2>/dev/null)"; mkdir -p "$PB/hostenv"; printf 'PIFREE=10000\n' > "$PB/hostenv/fslow"; printf 'PDISK=2\n' > "$PB/hostenv/flow"   # fslow 的 inode 只剩 1%；flow 的磁盘只剩 2G
+printf 'fok host fok\nfslow host fslow\nflow host flow\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80" bash "$F" plan bi1 zcode 审查 > "$T/o" 2>&1
+grep -q '^远程 fslow：inode 剩余不够（要 ≥10%，此刻 1%）$' "$T/o" && grep -q '^远程 flow：磁盘剩余不够（要 ≥5G，此刻 2G）$' "$T/o" && grep -q '^远程 fok：空出 cpu' "$T/o" && ! grep -q 'inode' <(grep '^远程 fok' "$T/o"); bi1=$?
+PATH="$PB:$PATH" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80" bash "$F" health > "$T/o2" 2>&1; bi2=$?
+has "$(cat "$T/o2")" '磁盘和 inode：本机 磁盘剩 40G、inode 剩 80%' && has "$(cat "$T/o2")" '【要处理】磁盘和 inode：fslow inode 剩余不够（要 ≥10%，此刻 1%）（下限 5G、10%）' && has "$(cat "$T/o2")" '【要处理】磁盘和 inode：flow 磁盘剩余不够（要 ≥5G，此刻 2G）（下限 5G、10%）' && [ "$bi2" = 1 ]; bi2=$?
+rm -rf "$CF/probe"; PATH="$PB:$PATH" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=1 inodefree=5" bash "$F" plan bi2 zcode 审查 > "$T/o3" 2>&1   # 本机的读数走探测缓存：换了钉的数要先清缓存
+grep -q '^本机：磁盘剩余不够（要 ≥5G，此刻 1G）；inode 剩余不够（要 ≥10%，此刻 5%）$' "$T/o3"; bi3=$?
+[ "${bi1}${bi2}${bi3}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12h 出局=$bi1 health=$bi2 本机=$bi3--"; grep -E '^(远程|本机)|磁盘和 inode' "$T/o" "$T/o2" "$T/o3" | cut -c1-240; }
+ok "磁盘、inode 低于下限的场所不派，原因写清哪一样、要多少、此刻多少；fac health 本机和各处都报这两样，低于下限标【要处理】并退出 1" $r
+printf '%s\n' "$pl_bak" > "$CF/places"; printf '%s\n' "$mg_bak" > "$CF/migrate"; rm -f "$PB/hostenv/fslow" "$PB/hostenv/flow"; rm -rf "$CF/probe" "$CF/leases"
 
 # 12g. kit 推送是原子的：两件同时往同一处推不同的 kit，远程那份要么全是甲、要么全是乙，推的中途也看不到半份；推完不留临时目录、旧目录；
 #      换名加锁：两件挤在“旧 kit 已移走、新 kit 未落位”的窗口时，mv 的目标已是目录，rc=0 却把源嵌进去（k/t），留下 zcode.new.*、后到的那份没生效
@@ -2942,7 +2977,7 @@ printf 'FAC_UI=no\n' > .factory/config
 # 钉的是 4 核全空（loadfree=4）、内存 8G 可用：要 0.5 核的活得有空位才派；要 99 核的活超过钉的 4 核，永远留队。
 # 放得下几件只看钉的数、任务书要的数和用例自己登记的占用。35b/35c 只看假场所 fh，容量由 PCPU/PLOAD1/PMEM* 钉。
 # 换钉的数前先清探测缓存“$CF/probe”（静态项缓存一天，不清会拿旧钉的核数）；19z 单条命令临时改成忙机器，不改这里的全局钉值。
-export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"
+export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80"
 awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory   # 目标闸放行作者
 cat > "$EN/zcode" <<'E'
 #!/usr/bin/env bash
