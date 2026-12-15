@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:   # 同一分支（或同一个 PR）推了新提交，旧的那轮没跑完就不跑了，免得排队占着机器；main 的每一轮都留着
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   selfcheck:
     strategy:

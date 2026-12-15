@@ -8,7 +8,7 @@
 | `SKILL.md` | 入口：谁做什么、遇到什么读哪份 |
 | `references/` | 原则、分场景流程、验收守则、候选教训（`candidates.md`）；`plan/` 是开工前几步的做法 |
 | `scripts/` | `fac` 和它调用的脚本；`engines/` 工人启动脚本和接法说明，`box/` 沙箱 |
-| `scripts/selfcheck.sh` | 自检。改了任何文件都跑 `fac selfcheck` |
+| `scripts/selfcheck.sh`、`scripts/selfcheck/` | 自检，按节切片并行跑（各节正文在 `selfcheck/<节>.sh`，分片表在 `common.sh`）。改了任何文件都跑 `fac selfcheck`；改了哪一节先只跑它：`fac selfcheck --only <节名>`（`--list` 列节名） |
 | `scripts/install.mjs`、`update.sh`、`release` | npx 安装、更新、维护者发版 |
 | `scripts/repo-check.py` | 仓库体检，`fac repo` 调用 |
 | `.agents/skills/verify-factory/` | 本仓库的验收 skill；`.claude/skills/verify-factory` 是相对软链接 |

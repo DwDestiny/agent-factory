@@ -1,0 +1,146 @@
+# 自检的公共部分，不单独跑：各片的开头（run.sh 先 source 它）、公共夹具 sc_fixture、分片表 sc_shards、各片的结尾 sc_wrap。调度器是上一级的 selfcheck.sh
+# 每一节的正文在同目录 <节>.sh；哪一片按什么顺序跑哪几节，列在下面的 sc_shards
+set -u
+# 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
+unset ${!FAC_@}
+export FAC_LOADAVG='0.1 0.1 0.1'   # 跑自检的机器自己忙（CI 上常有），会把验收记成环境失败；缺省钉成不忙，要测忙的那几条自己写 9999
+H="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"; bad=0; n=0; SC_FAILS=0
+# macOS 没有 timeout：fac selfcheck 起的已经放了 compat，直接 bash scripts/selfcheck.sh 跑的这里补（下面的替身、假远程都照写 timeout）
+command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"
+SC_LINES="$(mktemp)"; trap 'rm -f "$SC_LINES"' EXIT   # ok 每调一次记一笔，结尾核对这个行数和 n（见文件末尾）
+# nvm 装好的 node 不一定在 PATH（非交互 shell 不读 ~/.bashrc）；安装测试要跑真 install.mjs，补一串通用 nvm 路径
+if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
+ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; SC_FAILS=$((SC_FAILS+1)); fi; echo x >> "$SC_LINES"; }   # 结果只看 SC_FAILS：用例里拿 bad 当临时变量（bad=""）清不掉前面的红   # 标签里带命令替换的，先把退出码存进变量再 ok，不然命令替换会把它冲成自己的退出码，这条永远绿
+has() { grep -q -- "$2" <<<"$1"; }
+token_gone() { python3 - "$1" <<'PYTOKCHK'
+import os,subprocess,sys
+tok=("FAC_RUN_TOKEN="+sys.argv[1]).encode() if len(sys.argv)>1 and sys.argv[1] else b""
+if not tok: sys.exit(1)
+found=[]
+if os.path.isdir("/proc"):
+    for n in os.listdir("/proc"):
+        if not n.isdigit(): continue
+        try:
+            st=open("/proc/%s/stat"%n,"rb").read(); rest=st[st.rfind(b")")+2:].split()
+            env=open("/proc/%s/environ"%n,"rb").read()
+        except OSError: continue
+        if rest and rest[0]!=b"Z" and tok in env.split(b"\0"): found.append(n)
+else:
+    try: out=subprocess.check_output(["ps","eww","-eo","pid=,command="],stderr=subprocess.DEVNULL).decode("utf-8","replace")
+    except (OSError,subprocess.CalledProcessError): out=""
+    for line in out.splitlines():
+        p=line.strip().split(None,1)
+        if p and p[0].isdigit() and tok.decode() in line: found.append(p[0])
+if found: print("token 进程还在："+" ".join(found),file=sys.stderr)
+sys.exit(1 if found else 0)
+PYTOKCHK
+}
+touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
+
+sc_fixture() {   # 公共夹具：每片自己建一遍——临时目录、假家目录、替身、一次性仓库，片和片之间不共享
+T="$(mktemp -d)"; trap 'rm -rf "$T"; rm -f "$SC_LINES"' EXIT
+printf '%s\n' "$T" > "${SC_TFILE:-/dev/null}"   # 把临时目录告诉调度器：片被硬杀、自己的收尾没跑到时由调度器删
+export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
+export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
+export FAC_PROBE_TIMEOUT=30 FAC_PROBE_COOLDOWN=90   # 探测超时留到慢机器也站得住；冷却不真等，过期的用例直接拨缓存时间戳
+export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"   # 本机容量全程钉死；只有 1b 那条真探测脚本用例读真机
+unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
+mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
+git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
+# 替身：资源组直接执行；工人按 $FAKE_RC 退出并写报告；gh 的主线结论由 $FAKE_MAIN 给
+cat > "$T/bin/systemd-run" <<'E'
+#!/usr/bin/env bash
+while [ "$1" != -- ]; do shift; done; shift; exec "$@"
+E
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"
+# 调度会探本机网络、体检会试打包；自检全程不联网，先放一进去就失败的 curl、ssh 和只认本地 dry-run 的 npm。场所盘点段落用 PB/curl、PB/ssh 覆盖前两个
+printf '#!/bin/sh\nprintf 000; exit 7\n' > "$T/bin/curl"
+# 打开的 issue 由 $FAKE_ISSUES 给（一行一个编号）；$FAKE_GH_DOWN 时 gh 报错，像没登录、连不上
+printf '#!/bin/sh\necho "自检不许真 ssh" >&2; exit 99\n' > "$T/bin/ssh"
+cat > "$T/bin/npm" <<'E'
+#!/usr/bin/env python3
+# 自检替身 npm：不联网。只实现 repo-check 用到的 pack --dry-run --json；别的子命令不许跑，免得误当真 npm。
+import fnmatch,json,os,sys
+if sys.argv[1:] == ["--version"]:
+    print("10.0.0-selfcheck"); sys.exit(0)
+args=sys.argv[1:]
+if len(args) < 3 or args[0] != "pack" or "--dry-run" not in args or "--json" not in args:
+    print("自检替身 npm 只认 pack --dry-run --json", file=sys.stderr); sys.exit(99)
+try:
+    pkg=json.load(open("package.json",encoding="utf-8"))
+except (OSError,ValueError):
+    sys.exit(1)
+def flat(x):
+    if isinstance(x,str): yield x
+    elif isinstance(x,list):
+        for y in x: yield from flat(y)
+pats=list(flat(pkg.get("files") or []))
+def always(p):
+    base=os.path.basename(p).upper()
+    return p == "package.json" or base.startswith(("README","LICENCE","LICENSE","COPYING"))
+def wanted(p):
+    if always(p) or not pats: return True
+    return any(fnmatch.fnmatch(p,pat) or p == pat.rstrip("/") or p.startswith(pat.rstrip("/") + "/") for pat in pats)
+out=[]
+for dp,ds,fs in os.walk("."):
+    ds[:]=[d for d in ds if d not in (".git","node_modules","__pycache__","_tmp")]
+    for f in fs:
+        p=os.path.normpath(os.path.join(dp,f)).replace(os.sep,"/")
+        p=p[2:] if p.startswith("./") else p
+        if p in (".npmrc",".gitignore") or f == ".DS_Store": continue
+        if wanted(p): out.append(p)
+print(json.dumps([{"name":pkg.get("name",""),"version":pkg.get("version",""),"files":[{"path":p} for p in sorted(set(out))]}]))
+E
+cat > "$T/bin/gh" <<'E'
+#!/usr/bin/env bash
+R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'   # 仓库设置的形状照 gh api 的真输出
+case "$*" in "run list -b main"*) echo "$FAKE_MAIN abc1234";; "api repos/{owner}/{repo}") echo "${FAKE_REPO:-$R}";; "issue list"*) [ -n "${FAKE_GH_DOWN:-}" ] && exit 1; echo "${FAKE_ISSUES:-}";; *) echo 0;; esac
+E
+cat > "$EN/engb" <<'E'
+#!/usr/bin/env bash
+sleep "${FAKE_SLEEP:-0}"; printf '报告 %s\n%s\n' $RANDOM "${FAKE_SAY:-}" > "$3/stdout.txt"; cp "$2" "$3/got.md"
+# 验收活照真验收人：verdict 第一行是结论，后面带这一轮的令牌（抄任务书头部的“轮次：”）、体检退出码、没走到的地图行；证据默认写工作树的 _tmp/evidence
+[ -n "${FAKE_VERDICT:-}" ] && { tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; [ -n "${FAKE_NOTOK:-}" ] && [ "${FAKE_NOTOK:-}" != none ] && tok=r0-别的轮
+  d="${FAKE_EVD:-$1/_tmp/evidence}${FAKE_SUB:+/$FAKE_SUB}"; mkdir -p "$d"
+  { printf '%s\n' "$FAKE_VERDICT"; [ "${FAKE_NOTOK:-}" = none ] || printf '轮次：%s\n' "$tok"; [ "${FAKE_CHECK:-0}" != none ] && printf '体检：%s\n' "${FAKE_CHECK:-0}"; [ -n "${FAKE_SKIP:-}" ] && printf '跳过的地图行：\n- %s\n' "$FAKE_SKIP"; true; } > "$d/verdict"
+  [ -n "${FAKE_NOEV:-}" ] || echo 截图 > "$d/1.txt"; [ -n "${FAKE_REAL:-}" ] && echo "$FAKE_REAL" > "$d/must-real.txt"; }
+# 同一轮多出一份结论不一样的 verdict：放在证据子目录里，带同一轮的令牌
+[ -n "${FAKE_SUBV:-}" ] && { s="${FAKE_EVD:-$1/_tmp/evidence}/sub"; mkdir -p "$s"; printf '%s\n轮次：%s\n体检：0\n' "$FAKE_SUBV" "$(sed -n 's/^轮次：//p' "$2" | head -1)" > "$s/verdict"; }
+ echo "坏在这里" > "$3/stderr.txt"; echo "${FAKE_RC:-0}" > "$3/rc"; exit "${FAKE_RC:-0}"
+E
+cp "$EN/engb" "$EN/enga"; chmod +x "$T"/bin/* "$EN"/*; export FAC_ENGINES="enga engb"; export PATH="$T/bin:$PATH"
+shims0="$(command -v npm);$(command -v curl);$(command -v ssh)"
+git init -q --bare "$T/o.git"; git clone -q "$T/o.git" "$T/r" 2>/dev/null; cd "$T/r" || exit 2
+echo a > a; echo _tmp/ > .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+F="$H/fac"; bash "$F" init >/dev/null; mkdir -p .factory _tmp/factory/j1; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/j1/brief.md; date +%s > _tmp/factory/last-sweep
+commit_factory() { [ -d .factory ] || return 0; git add -A -- .factory && { git diff --cached --quiet || { git commit -qm 项目配置 >/dev/null && git fetch -q origin && git rebase -q origin/main && git push -q origin HEAD:main; }; } && git fetch -q origin; }
+mk() { bash "$F" wt "$1" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$1/$1"; git -C "_tmp/wt-$1" add -A; git -C "_tmp/wt-$1" commit -qm "$1"; }
+mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
+}
+
+sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计秒数。带 + 的只搭状态、不报结果（ok 换成空的），不带的照常报；每一节只在一片里报结果
+               # 输出按编号的顺序打，和起的先后无关；估计长的先起。只跑一节：fac selfcheck --only <节名或编号>
+  printf '%s\n' \
+    "1	text.sh	2" \
+    "2	gates.sh	53" \
+    "3	+goal.sh plan.sh	12" \
+    "4	+gates.sh gates2.sh	112" \
+    "5	batch.sh	27" \
+    "6	+batch.sh +goal.sh +cipre.sh ci.sh	80" \
+    "7	repo.sh	3" \
+    "8	install.sh	4" \
+    "9	places.sh	33" \
+    "10	+places.sh sched.sh	163" \
+    "11	+places.sh +schedproj.sh +rb.sh pump.sh	133"
+}
+
+sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）
+# 计数守卫：ok 每调一次打一行“过/没过”，也往 SC_LINES 记一笔，两个数要相等。不等就是计数被冲掉了——ok 在子 shell（$( )、管道、( ) 里）里调，
+# 或者哪条用例拿 n 当了临时变量——那以后没过的也不让整份变红（真出过：打了 362 行，结尾只报 113 项）。不等当没过
+scl="$(wc -l < "$SC_LINES" | tr -d ' ')"; [ "$scl" = "$n" ]; r=$?
+[ $r = 0 ] || { echo "  没过 自检计数：ok 打了 ${scl} 行“过/没过”，n 只记了 ${n}（有 ok 在子 shell 里调，或哪条用例拿 n 当了临时变量）"; bad=1; SC_FAILS=$((SC_FAILS+1)); }
+echo "== 片「${SC_SHARD}」共 $n 项，$([ "$SC_FAILS" = 0 ] && [ "$bad" = 0 ] && echo 全过 || echo "有没过的（ok 记了 $SC_FAILS 项，bad=${bad}）")"
+sc_r=0; [ "$SC_FAILS" = 0 ] && [ "$bad" = 0 ] || sc_r=1
+printf '%s\t%s\t%s\n' "$n" "$SC_FAILS" "$bad" > "$SC_STATUS"
+exit "$sc_r"
+}
