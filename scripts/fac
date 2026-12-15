@@ -96,6 +96,45 @@ proj() { basename "$ROOT"; }
 # 在工作树里跑、项目根还没有这份文件时（.factory 是这条分支才加进仓库的，还没合进主线），用工作树里那份；项目根有的以它为准
 PDR="$(git rev-parse --show-toplevel 2>/dev/null)"
 pfile() { if [ "$PDR" != "$ROOT" ] && [ ! -e "$ROOT/.factory/$1" ] && [ -e "$PDR/.factory/$1" ]; then echo "$PDR/.factory/$1"; else echo "$ROOT/.factory/$1"; fi; }
+# 教工人的手艺短文：按活的类型附在常设规矩后面。作者活附 code.md 和 test.md；任务书“需要：”里有界面验收加 ui.md；
+# 类型是返工、急修或任务书标题含“修”的加 fix.md；每次最多三份。项目在 .factory/craft/<同名>.md 放了自己的，接在通用那份后面。FAC_CRAFT=off 关掉
+craft_attach() {   # $1 角色 $2 任务书 $3 项目根
+  local role="$1" b="$2" names name p1 p2 n=0 flags
+  case "${FAC_CRAFT:-}" in [Oo][Ff][Ff]) return 0;; esac
+  [ "$role" = 作者 ] || return 0
+  flags="$(python3 -c '
+import re, sys
+try:
+    text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    text = ""
+ui = fix = False
+title = ""
+for line in text.splitlines():
+    if not title and line.startswith("# ") and not line.startswith("# 常设规则"):
+        title = line[2:]
+    m = re.match(r"^[\s\u200b\ufeff]*需要：([^。\n]*)", line)
+    if m and "界面验收" in [x for x in re.split(r"[,，、;；\s]+", m.group(1).strip()) if x]:
+        ui = True
+    m = re.match(r"^[\s\u200b\ufeff]*类型：\s*(返工|急修)", line)
+    if m:
+        fix = True
+if "修" in title:
+    fix = True
+print(("ui " if ui else "") + ("fix" if fix else ""))
+' "$b")"
+  names="code.md test.md"
+  case "$flags" in *ui*) names="$names ui.md";; esac
+  case "$flags" in *fix*) names="$names fix.md";; esac
+  for name in $names; do
+    [ "$n" -lt 3 ] || break
+    n=$((n + 1))
+    # 四份通用短文：assets/craft/code.md assets/craft/test.md assets/craft/ui.md assets/craft/fix.md
+    p1="$SKD/assets/craft/$name"; p2="$(pfile "craft/$name")"
+    if [ -f "$p1" ]; then printf '\n## 手艺：%s\n' "$name"; cat "$p1"; echo; fi
+    if [ -f "$p2" ]; then printf '\n## 手艺：%s（项目自己的）\n' "$name"; cat "$p2"; echo; fi
+  done
+}
 # 范围表只有一处：FAC_SCOPE 指到哪就是哪（相对项目根或绝对路径），缺省 .factory/versions.md。缺省那份沿用 pfile 的工作树回退
 scope_file() { if [ -z "${FAC_SCOPE:-}" ]; then pfile versions.md; else case "$FAC_SCOPE" in /*) echo "$FAC_SCOPE";; *) echo "$ROOT/${FAC_SCOPE#./}";; esac; fi; }
 # 显式指到的范围表读不到：报出来，不当成“没排版本”静默跳过。缺省那份没有，仍按没排版本
@@ -949,6 +988,7 @@ run)
   # 自动重选场所（FAC_RETRY）、等额度恢复后接着跑（FAC_RESUME）是同一条 exec 链：沿用第一次发的令牌，泵开工时已经记下它，换一个就对不上
   if { [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_RESUME:-0}" -gt 0 ]; } && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
   full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
+    craft_attach "$role" "$b" "$ROOT"
     case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\nverdict 文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
       printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
       [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
