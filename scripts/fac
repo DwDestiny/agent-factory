@@ -1742,8 +1742,8 @@ PYSEL
   # 一份都没认出来时，把证据目录里像结论的文件列出来（一行一个，相对证据目录）：名字里带 verdict 的，或者第一行就是结论词的（result.txt 这类）
   verdict_alike() { local f w; while IFS= read -r f; do f="${f#./}"; w="$(head -c 400 "$ev/$f" 2>/dev/null | vword /dev/stdin)"; printf '  %s%s\n' "$f" "${w:+（第一行是 ${w}）}"; done < <(
     (cd "$ev" 2>/dev/null && find . -type f -size +0 ! -name load.txt) | while IFS= read -r f; do
-      case "${f##*/}" in *[vV][eE][rR][dD][iI][cC][tT]*) echo "$f"; continue;; esac
-      case "$(head -c 400 "$ev/$f" 2>/dev/null | vword /dev/stdin)" in VERIFIED|NOT_VERIFIED|INCONCLUSIVE) echo "$f";; esac; done | head -5); }
+      case "${f##*/}" in (*[vV][eE][rR][dD][iI][cC][tT]*) echo "$f"; continue;; esac   # 分支前面的左括号别省：在 <( ) 里，macOS 的 bash 3.2 会报语法错，整个 fac 跑不起来
+      case "$(head -c 400 "$ev/$f" 2>/dev/null | vword /dev/stdin)" in (VERIFIED|NOT_VERIFIED|INCONCLUSIVE) echo "$f";; esac; done | head -5); }
   pick_verdict; [ -n "$VF" ] && [ "$VF" != "$ev/verdict" ] && cp "$VF" "$ev/verdict"
   conf=""; VW="$(printf '%s' "$VRL" | while IFS= read -r f; do vwords "$f"; done | sort -u | tr '\n' ' ')"
   # 结论只认 verdict 文件。报告正文里写的不补成 verdict，只在说原因时带一句，给人参考
