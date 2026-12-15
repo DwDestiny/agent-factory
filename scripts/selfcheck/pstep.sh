@@ -46,7 +46,7 @@ echo "$rc" > "$out/rc"; exit "$rc"
 E
 cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
-qjob() { mkdir -p ".factory/queue/$1"; printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5" > ".factory/queue/$1/brief.md"; }
+qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
 runstep() { bash "$F" pump --step --max "${1:-1}" > "$T/step.out" 2>&1; }
 hasf() { grep -qF -- "$2" <<<"$1"; }
 jj() { python3 -c 'import json,sys; print(json.dumps(json.loads(open(sys.argv[1], encoding="utf-8").read().strip().splitlines()[-1]), ensure_ascii=False, sort_keys=True))' "$T/step.out"; }
@@ -189,7 +189,7 @@ J="$(jj)"; hasf "$J" '"pbx"' && hasf "$J" '"suspended": []'; f=$?
 waitfor '[ -s _tmp/factory/pbx/brief.run.md ] && grep -q pbx _tmp/factory/bypass.tsv 2>/dev/null' 60
 grep -q $'\t项目配置不一致\tpbx\t这一份就这么干$' _tmp/factory/bypass.tsv && [ -s _tmp/factory/pbx/brief.run.md ] && ! grep -q '绕过：' _tmp/factory/pbx/brief.run.md && grep -q '^绕过：项目配置 这一份就这么干$' _tmp/factory/pbx/brief.md; g=$?
 killsteps; rm -f .factory/pb.tmp; cln
-mkdir -p .factory/queue/pbz; printf '角色：验收\n引擎：devin\n资源：cpu=0.5 mem=1\n需要：无界面\n绕过：验收 就当验过了\n# 验\n' > .factory/queue/pbz/brief.md
+mkdir -p .factory/queue/pbz; printf '角色：验收\n引擎：devin\n资源：cpu=0.5 mem=1\n需要：无界面\n绕过：验收 就当验过了\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pbz/brief.md
 runstep; h=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pbz"]' && hasf "$J" '"launched": []' && grep -q '"job": "pbz", "reason": "任务书写错"' .factory/pump/events.jsonl && grep -q '不在能绕的名单里' .factory/pump/events.jsonl && ! grep -q pbz _tmp/factory/bypass.tsv 2>/dev/null; h=$?
 [ $a = 0 ] && [ "$i" = 0 ] && [ "$a2" = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ]; ok "泵一步·主检出 .factory 不一致：挂起，叫醒第一句是原因、给出该加的那一行、日志在后面；头部写了“绕过：项目配置 <理由>”自动解除照派，工人那份不带这行；名单外的闸写了照样挂起 $a$i$a2$b$c$d$e$f$g$h" $?
@@ -197,11 +197,11 @@ cln
 # ps3. 验收任务书没二选一：挂起单件（不是环境失败、不占整轮），写上“需要：无界面”自动解除照派
 #     （负向核对：当成普通放不下留队，suspended 空，红；写了行还不解除，不派，红）
 rm -f .factory/config
-mkdir -p .factory/queue/pui; printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/pui/brief.md
+mkdir -p .factory/queue/pui; printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pui/brief.md
 runstep 1; a=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pui"]' && hasf "$J" '"launched": []' && hasf "$J" '"stop": ""'; b=$?
 grep -q '"reason": "ui 没二选一"' .factory/pump/events.jsonl; c=$?
-printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n需要：无界面\n# 验\n' > .factory/queue/pui/brief.md
+printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n需要：无界面\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pui/brief.md
 runstep 1; d=$?
 grep -q '^派：pui' "$T/step.out"; e=$?
 printf 'FAC_UI=no\n' > .factory/config

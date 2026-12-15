@@ -1760,7 +1760,7 @@ receipt)
   else
     rec="$FD/$a/accept.tsv"; [ -s "$rec" ] || die "没有这件验收：${a}。先 fac accept"
     IFS=$'\t' read -r rid rsha reng rau rrc rv rn rev rbr < "$rec"
-    [ "$rrc" = 0 ] || die "验收人没跑完（退出 ${rrc}）"; [ "$rv" = VERIFIED ] || die "验收判的是 $rv。认为判错了：把理由写进任务书，换一家重验；主会话不能自己裁定放行"
+    [ "$rrc" = 0 ] || die "验收人没跑完（退出 ${rrc}）"; [ "$rv" = VERIFIED ] || die "验收判的是 ${rv}。认为判错了：把理由写进任务书，换一家重验；主会话不能自己裁定放行"
     [ "$rn" -ge 1 ] || die "验收没留下证据"
     ok=0
     if [ "$rid" = "$id" ]; then
