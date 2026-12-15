@@ -817,15 +817,16 @@ next)
   all="$(engines | while read -r g; do [ "$(fam "$g")" = "${not:-／}" ] || echo "$g"; done)"
   # 按项目的代码放在哪分工人：规则后面带 @主机名 的，只对 origin 在那个主机上的项目生效（公司的代码平台和 github.com 分开管）
   ohost="$(git -C "$ROOT" remote get-url origin 2>/dev/null | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#^[^/@]*@##; s#[:/].*##' | tr '[:upper:]' '[:lower:]')"
-  here() { case "$1" in *@*) [ -n "$ohost" ] && [ "${1##*@}" = "$ohost" ];; *) return 0;; esac; }
-  # FAC_AVOID=甲@主机名：这类项目自动选人时不选它；除了它没别人了才选，说一声
-  av=""; for g in $all; do for p in ${FAC_AVOID:-}; do [ "${p%%@*}" = "$g" ] && here "$p" && av="$av $g"; done; done
+  here() { case "$1" in *@*) [ -n "$ohost" ] && [ "$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')" = "$ohost" ];; *) return 0;; esac; }
+  # FAC_AVOID=甲@主机名：这类项目自动选人时不选它那一家（快速档也算）；除了它没别人了才选，说一声
+  avf=" "; for p in ${FAC_AVOID:-}; do here "$p" && avf="$avf$(fam "${p%%@*}") "; done
+  av=""; for g in $all; do case "$avf" in *" $(fam "$g") "*) av="$av $g";; esac; done
   if [ -n "$av" ]; then q="$(for g in $all; do case " $av " in *" $g "*) ;; *) echo "$g";; esac; done)"
     if [ -n "$q" ]; then all="$q"; echo "这个项目不自动选：${av# }（FAC_AVOID 定的）" >&2; else echo "FAC_AVOID 说不选${av}，可是没有别家了，照旧选" >&2; fi; fi
   ok="$(for g in $all; do cooling "$g" >/dev/null || echo "$g"; done)"
   for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; done
   if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
-    q="$(for g in $(engines); do f="$(fam "$g")-fast"; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && echo "$f"; done | sort -u)"
+    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in *" ${f%-fast} "*) continue;; esac; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && echo "$f"; done | sort -u)"
     if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
   fi
   [ -n "$ok" ] || ok="$all"
@@ -876,6 +877,8 @@ run)
   # fac run 自己的退出码（工人的退出码原样透传，不算在内）：2 用法错、闸门拦下；70 工人进程没确认停干净；73 上次没收干净、不重派；74 同上（选场所时发现）；
   # 75 排队超时，或发出去才发现没派出去且不再重派；76 远程失联；77 任务书点名的材料读不到（工作树外的路径、提交、分支），没派；124 限时到了被掐断
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
+  case "$tmo" in 作者|审查|验收|设计|调研) role="$tmo"; tmo="${5:-3600}";; esac   # 秒可以省：第 4 个直接写角色也认
+  case "$tmo" in ''|*[!0-9]*) die "时限要写整数秒，给的是“${tmo}”。用法：fac run <引擎> <活名> <工作树> [秒] [角色]";; esac
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac

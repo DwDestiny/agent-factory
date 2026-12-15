@@ -27,7 +27,8 @@ case "$c" in
   "auth git-credential") exit 1;;   # 不给 git 任何凭据：推到 github.com 的那一步在这台机器上不许真连
   "repo view") have || no404 "$3"; case "$fields" in
     # 真 gh 只给点了名的字段：没要 name 就没有它（以前替身总是给，漏要的在真 GitHub 上一律“查不到中转仓”）
-    *nameWithOwner*) gn=""; case ",$fields," in *,name,*) gn="$fn";; esac; printf '{"nameWithOwner":"%s/%s","owner":{"login":"%s"},"name":"%s","visibility":"%s","isFork":%s,"url":"%s"}\n' "$fo" "$fn" "$fo" "$gn" "${FAKE_VIS:-PRIVATE}" "${FAKE_FORK:-false}" "$FAKE_URL";;
+    *nameWithOwner*) o=""; add() { case ",$fields," in *",$1,"*) o="$o${o:+,}\"$1\":$2";; esac; }
+      add name "\"$fn\""; add nameWithOwner "\"$fo/$fn\""; add owner "{\"login\":\"$fo\"}"; add visibility "\"${FAKE_VIS:-PRIVATE}\""; add isFork "${FAKE_FORK:-false}"; add url "\"$FAKE_URL\""; echo "{$o}";;
     *visibility*) echo "${FAKE_VIS:-PRIVATE}";; *url*) echo "$FAKE_URL";; *) echo '{"name":"fac-relay"}';; esac;;
   *) PATH="${PATH#*:}" exec gh "$@";;
 esac

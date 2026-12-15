@@ -226,7 +226,7 @@ pd="$T/proj/pd"; mkdir -p "$pd" "$pa"; qj "$pa" a1
 python3 "$DPY" --root "$pd" join >/dev/null; python3 "$DPY" --root "$pa" join >/dev/null
 CAP=1 run_disp
 rm -rf "$pd"
-waitfor '! grep -q pd "$DD/projects"' 300; r1=$?
+waitfor '! grep -q "/pd$" "$DD/projects"' 300; r1=$?
 ok "划掉：项目目录没了自动退出登记" "$r1"
 waitfor '[ "$(launched_n pa)" -ge 1 ]'; r1=$?
 ok "划掉：别的项目照派" "$r1"
@@ -245,7 +245,7 @@ chmod +x "$T/rmstep.sh"
 FAC_DISPATCH_STEP="$T/rmstep.sh" STEPREG="$T/reg.json" STEPLOG="$T/steplog" CAP=1 \
 FAC_DISPATCH_ROUND_S=0.8 FAC_DISPATCH_POLL=0.2 FAC_DISPATCH_VERBOSE=1 \
 python3 "$DPY" run > "$T/disp.out" 2>&1 & DPID=$!
-waitfor '! grep -q pd "$DD/projects"' 300; r1=$?
+waitfor '! grep -q "/pd$" "$DD/projects"' 300; r1=$?
 [ ! -d "$pd" ]; r2=$?
 stop_disp
 [ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "划掉：一步出错时目录已经没了，不建回来、照样划掉" $?

@@ -16,13 +16,15 @@ PYFAM
 a=1; b=1; [ "$(FAC_PREFER='走查=engb 验收=engb' bash "$F" next 验收 | cut -d" " -f1)" = engb ] && [ "$(FAC_PREFER='走查=enga' bash "$F" next 走查 | cut -d" " -f1)" = enga ] && a=0
 [ "$(FAC_PREFER='验收=engb' bash "$F" next 验收 --not engb | cut -d" " -f1)" = enga ] && b=0
 [ "$a$b" = 00 ]; ok "FAC_PREFER：这类活先给点名的那家，是作者就让开 $a$b" $?
+bash "$F" run enga nosuch "$X" 30m > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '时限要写整数秒' && [ "$a" = 2 ] && bash "$F" run enga nosuch "$X" 审查 2>&1 | grep -q '任务书不存在'; ok "fac run：秒写错当场说，不等推完代码才报；秒省了直接写角色也认" $?
 nx() { bash "$F" next 验收 2>"$T/o" | cut -d" " -f1; }; oo="$(git remote get-url origin 2>/dev/null)"; [ -n "$oo" ] || git remote add origin x; r=""
 for u in https://u:p@Code.Example.com/a/b.git git@code.example.com:a/b.git ssh://git@code.example.com:22/a/b; do git remote set-url origin "$u"
   [ "$(FAC_PREFER='验收=engb@github.com 验收=enga' nx)" = enga ] && r="${r}1"; [ "$(FAC_AVOID='enga@code.example.com' nx)" = engb ] && has "$(cat "$T/o")" '不自动选：enga' && r="${r}1"; [ "$(FAC_AVOID='engb@code.example.com' nx)" = enga ] && r="${r}1"; done
 git remote set-url origin https://github.com/a/b; [ "$(FAC_PREFER='验收=engb@github.com 验收=enga' nx)" = engb ] && r="${r}1"; FAC_AVOID='enga@code.example.com' nx >/dev/null; has "$(cat "$T/o")" 不自动选 || r="${r}1"
 git remote set-url origin https://code.example.com/a/b; [ "$(FAC_AVOID='enga@code.example.com engb@code.example.com' nx)" != '' ] && has "$(cat "$T/o")" 没有别家了 && r="${r}1"
+printf '#!/bin/sh\n' > "$EN/enga-fast"; chmod +x "$EN/enga-fast"; [ "$(FAC_AVOID='enga@Code.Example.COM' bash "$F" next 验收 --fast 2>/dev/null | cut -d" " -f1)" = engb ] && r="${r}1"; rm -f "$EN/enga-fast"
 if [ -n "$oo" ]; then git remote set-url origin "$oo"; else git remote remove origin; fi
-[ "$r" = 111111111111 ]; ok "FAC_PREFER、FAC_AVOID 带 @主机名的只管 origin 在那儿的项目（三种地址写法都认）；全被排掉时照旧选一家 $r" $?
+[ "$r" = 1111111111111 ]; ok "FAC_PREFER、FAC_AVOID 带 @主机名的只管 origin 在那儿的项目（三种地址写法都认、主机不分大小写、快速档也避开）；全被排掉时照旧选一家 $r" $?
 cp _tmp/factory/tally.jsonl "$T/tally.keep" 2>/dev/null; python3 -c 'import sys
 for i in range(40): print("{\"t\":\"x\",\"job\":\"o%d\",\"engine\":\"enga\",\"role\":\"调研\"}"%i)
 for i in range(24): print("{\"t\":\"x\",\"job\":\"n%d\",\"engine\":\"engb\",\"role\":\"调研\"}"%i)' > _tmp/factory/tally.jsonl

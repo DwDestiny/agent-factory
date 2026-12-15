@@ -186,7 +186,8 @@ def inflight_jobs(root):
             st = json.load(f)
     except (OSError, ValueError):
         return set()
-    return set((st.get("inflight") or {}).keys())
+    fl = st.get("inflight") if isinstance(st, dict) else None
+    return set(fl) if isinstance(fl, dict) else set()
 
 
 def lease_marks():
