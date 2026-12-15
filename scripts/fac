@@ -180,16 +180,17 @@ vworst() { case " $1 " in *" NOT_VERIFIED "*) echo NOT_VERIFIED;; *" INCONCLUSIV
 # 受控样板（项目在 .factory/config 写 FAC_SAMPLES=<项目根相对或绝对路径>，脱敏的真数据）：samples_path 写出绝对路径，没设不打；samples_ok 设了却不存在就停下说清
 samples_path() { local p="${FAC_SAMPLES:-}"; [ -n "$p" ] || return 0; case "$p" in /*) echo "$p";; *) echo "$ROOT/$p";; esac; }
 samples_ok() { local p; p="$(samples_path)"; [ -z "$p" ] || [ -e "$p" ] || die "受控样板的路径不存在：${p}（.factory/config 的 FAC_SAMPLES，写项目根相对或绝对路径）"; }
-# 上一轮审查的阻断和中，原样附进验收任务书（复审闸转交验收时，验收人要知道重跑哪些复现）。reviews.tsv 里这条分支最后一轮的活名 → 那件活这一轮的 out 目录 → stdout.txt。
+# 上一轮审查的阻断和中，原样附进验收任务书（复审闸转交验收时，验收人要知道重跑哪些复现）。reviews.tsv 里这条分支最后一轮完成的审查 → 那一轮的 out 目录 → stdout.txt。
+# 那一轮的令牌记在 reviews.tsv 第 7 段（老记录没有）。报告和令牌放在一起，同名审查再派时一起挪进 out-*/old/：照令牌到当前 out 目录和 old/ 里找，不看它是不是“当前这一轮”
+# （只看当前 round：上一轮刚被重派、还没跑完，就找不到最新完成的那份）。没令牌的老记录、照令牌找不到的，退回挑最新的一份（当前的 out 目录和 old/ 一起看）。
 # 找不到报告说一句，不拦。只附行首 [阻断]、[中] 的行（前面带列表记号的也算），[低] 的不附
-prev_review() { local k="$1" j tok d o="" items; j="$(awk -F'\t' -v k="$k" '$1==k{j=$3}END{print j}' "$FD/reviews.tsv" 2>/dev/null)"
+prev_review() { local k="$1" j tok d o="" items; read -r j tok < <(awk -F'\t' -v k="$k" '$1==k{j=$3; t=$7}END{print j " " t}' "$FD/reviews.tsv" 2>/dev/null)
   printf '\n## 上一轮审查的阻断项，逐条重跑复现\n'
   if [ -z "$j" ]; then printf '没找到上一轮审查报告。\n'; return 0; fi
-  tok="$(cat "$FD/$j/round" 2>/dev/null)"
-  for d in "$FD/$j"/out-*; do [ -s "$d/stdout.txt" ] || continue
+  for d in "$FD/$j"/out-* "$FD/$j"/out-*/old/*; do [ -s "$d/stdout.txt" ] || continue
     if [ -n "$tok" ]; then [ "$(cat "$d/round" 2>/dev/null)" = "$tok" ] && { o="$d"; break; }
-    elif [ -z "$o" ] || [ "$d" -nt "$o" ]; then o="$d"; fi; done
-  if [ -z "$o" ]; then printf '没找到上一轮审查报告。\n'; return 0; fi
+    elif [ -z "$o" ] || [ "$d/stdout.txt" -nt "$o/stdout.txt" ]; then o="$d"; fi; done
+  if [ -z "$o" ]; then [ -z "$tok" ] && printf '没找到上一轮审查报告。\n' || printf '没找到上一轮审查报告（%s 那一轮的输出不在了）。\n' "$tok"; return 0; fi
   bt='[阻断]'; zd='[中]'   # 两个要找的记号走变量：方括号里带中文的写法在 macOS 的 BSD 工具下按字节认，配不上
   items="$(awk -v b="$bt" -v m="$zd" '{ s=$0; sub(/^[ \t]*/,"",s); sub(/^(-|\*|[0-9]+\.)[ \t]*/,"",s); if (index(s,b)==1 || index(s,m)==1) print }' "$o/stdout.txt" 2>/dev/null)"
   if [ -z "$items" ]; then printf '上一轮审查报告（%s）里没有 [阻断]、[中]。\n' "$j"; return 0; fi
@@ -273,7 +274,8 @@ intake_todo() { local sm; sm="$(scope_missing)" && { echo "$sm"; return 0; }; [ 
   local n k=0 miss=""
   for n in $OPEN; do case "$(reviewed "$n")" in 采纳*|改了再用*|不采纳*|以后*) continue;; esac; k=$((k+1)); miss="$miss #$n"; done
   [ "$k" = 0 ] || echo "有 $k 条需求还没评审：${miss# }，先回到排版本"; }
-review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
+# 第 7 段是这一轮的令牌（老记录没有）：上一轮审查报告照它找（prev_review），重派同名审查也不丢
+review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" "$(cat "${out:-}/round" 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
 # 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果（上一轮的令牌 round 一起挪走，新一轮另发一个）
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
   for f in rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt round; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }

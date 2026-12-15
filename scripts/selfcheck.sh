@@ -242,6 +242,7 @@ mk() { bash "$F" wt "$1" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$1/$1"; git -C "_
 mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
 
 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "第一轮审查放行" $?
+awk -F'\t' 'END{exit !(NF==7 && $7 ~ /^r[0-9]+-/)}' _tmp/factory/reviews.tsv && [ "$(awk -F'\t' 'END{print $7}' _tmp/factory/reviews.tsv)" = "$(cat _tmp/factory/j1/out-engb/round)" ]; ok "审查完成一轮，reviews.tsv 第 7 段记下这一轮的令牌（老记录是 6 段）" $?
 FAKE_RC=3 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" 坏在这里; ok "工人失败时打出原因" $?
 [ -d _tmp/factory/j1/out-engb/old ]; ok "重派前旧结果挪走" $?
 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "失败的那轮不占名额" $?
@@ -529,6 +530,15 @@ acc VERIFIED enga; a=$?; has "$(cat "$T/o")" '共同前提闸'; b=$?
 bt='[阻断] a.py:3 空输入 → 崩。跑 python a.py 空。加判空'; zm='- [中] b.py:4 文案看错。截图对照'
 grep -qF "$bt" _tmp/factory/a1/out-enga/got.md && grep -qF -- "$zm" _tmp/factory/a1/out-enga/got.md && ! grep -qF 'c.py:5' _tmp/factory/a1/out-enga/got.md; c=$?
 ok "写了共同前提放行，三条规矩照点；上一轮审查的阻断和中（带列表记号的也算）原样附进验收任务书，[低] 的不附（${a}${b}${c}）" $(( a | b | c ))
+# 上一轮审查完成后同名审查又被派（这一轮没跑完或还在跑）：上一轮的报告和令牌已经挪进 old/，当前 round 是新一轮的。reviews.tsv 记着完成那一轮的令牌，照它到 old/ 里找，
+# 阻断和中照样附进验收任务书（负向核对：prev_review 退回只看当前 round、只查顶层 out-*，头一条红）；老记录没令牌的挑 old/ 里最新的一份；真找不到才说找不到
+mv _tmp/factory/rvb/out-enga/stdout.txt _tmp/factory/rvb/out-enga/round "$T/"; mkdir -p _tmp/factory/rvb/out-enga/old/0101-000000; mv "$T/stdout.txt" "$T/round" _tmp/factory/rvb/out-enga/old/0101-000000/
+printf 'r10-cccc\n' > _tmp/factory/rvb/out-enga/round; printf 'r10-cccc\n' > _tmp/factory/rvb/round
+awk -F'\t' -v OFS='\t' '$1=="factory-x"&&$3=="rvb"{$7="r9-bbbb"} 1' _tmp/factory/reviews.tsv > "$T/rev2"; cp "$T/rev2" _tmp/factory/reviews.tsv
+acc VERIFIED enga; a=$?; grep -qF "$bt" _tmp/factory/a1/out-enga/got.md && grep -qF -- "$zm" _tmp/factory/a1/out-enga/got.md && ! has "$(cat _tmp/factory/a1/out-enga/got.md)" '没找到上一轮审查报告'; b=$?
+awk -F'\t' -v OFS='\t' '$1=="factory-x"&&$3=="rvb"{$7=""; NF=6} 1' _tmp/factory/reviews.tsv > "$T/rev2"; cp "$T/rev2" _tmp/factory/reviews.tsv
+acc VERIFIED enga; c=$?; grep -qF "$bt" _tmp/factory/a1/out-enga/got.md && grep -qF -- "$zm" _tmp/factory/a1/out-enga/got.md; d=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; ok "上一轮审查报告：同名审查被重派、报告挪进 old/ 以后照 reviews.tsv 记的令牌照样找得到，阻断和中不漏；老记录没令牌的挑最新的一份（${a}${b}${c}${d}）" $?
 rm -f _tmp/factory/a1/premise.md; FAKE_VERDICT=VERIFIED FAC_NO_PREMISE=夹具里连着验 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; a=$?; grep -q $'\t没写共同前提\tfactory-x\t夹具里连着验$' _tmp/factory/bypass.tsv; b=$?
 ok "写了理由直接派：放行，理由进 bypass.tsv（${a}${b}）" $(( a | b ))
 # 只数没过的：VERIFIED 的不算；行尾标了“环境失败”的也不算一轮（修环境重跑），没标的全算（负向核对：数轮次时不看结论、不看行尾的标记，头两条也被拦，红）
