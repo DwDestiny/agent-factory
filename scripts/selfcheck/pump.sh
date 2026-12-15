@@ -562,11 +562,45 @@ printf 'ph host fh
 # 9. fac health 提示有没问过的授权，退出码不变
 rm -f "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
 bash "$F" health > "$T/o" 2>&1; rc1=$?; grep -q '授权还没问过' "$T/o"; a=$?
-PL --grant code-to-colab=no >/dev/null 2>&1; PL --grant code-to-kaggle=no >/dev/null 2>&1; PL --grant fake-as-machine=no >/dev/null 2>&1; PL --grant code-to-fake-cloud=no >/dev/null 2>&1   # 后两个是假插件 meta 声明的键
+PL --grant code-to-colab=no >/dev/null 2>&1; PL --grant code-to-kaggle=no >/dev/null 2>&1; PL --grant relay-github=no >/dev/null 2>&1; PL --grant fake-as-machine=no >/dev/null 2>&1; PL --grant code-to-fake-cloud=no >/dev/null 2>&1   # 后两个是假插件 meta 声明的键
 for w in devin zcode agy codex pi dsh; do PL --grant "$w * 先问" >/dev/null 2>&1; done   # 工人清单里有 dsh，它也要记一笔才不再提示
 bash "$F" health > "$T/o2" 2>&1; rc2=$?; ! grep -q '授权还没问过' "$T/o2"; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ $rc1 = $rc2 ]; ok "fac health 提示没问过的授权，写全后不再提示，退出码不变" $?
 rm -f "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"; rm -rf "$HOME/.config/factory/probe"
+
+# 9b. fac health 列中转仓里这个项目还剩几条分支、最老多少天（按分支头那个提交的时间）：有效授权在才列（手写的 relay-github=yes 不算），满 3 天提醒清掉并给出 drop 命令；
+#     没开不出声；中转仓查不到（gh 没登录、连不上）说出来，不悄悄过；退出码不变；分支多于一页（100 条）也列全
+#     项目 .factory/config 里写机器级的键（审查：FAC_HOME 能把授权目录指到项目自己控制的位置，policy、policy.ack 都能伪造）：fac 不导出、提示一行，伪造的那份当没开
+#     （负向核对：health 不调 relay.sh stale，b、c 红；relay.sh stale 只看 policy 里的 yes，a3 红；stale 不按项目前缀筛，别的项目的分支算进来，b 红；不满 3 天也提醒，b 红；
+#       副本的 stale 不翻页、fac 副本读项目配置不看名单，d、i 各红——这两个负向核对真做）
+. "$H/scripts/selfcheck/relayfix.sh"   # 假的 gh、中转仓：REnv、RLB
+git clone -q "$RLB" "$T/rlwork" 2>/dev/null
+RPX="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import placing; print(placing.relay_prefix(sys.argv[2], sys.argv[3]))' "$H/scripts" "$T/rb" rb)"   # fac 给 relay.sh 的项目前缀
+old="$(python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5 * 86400)))')"; RLB="$T/rl.git"   # 一条分支头上的提交在 5 天前（git 的提交时间只认绝对时间，不认“5 days ago”这样的相对写法；取时间用 python3，不用 GNU 的 date -d）
+( cd "$T/rlwork" && git checkout -q -b t 2>/dev/null; GIT_COMMITTER_DATE="$old" git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m old && git push -q origin "HEAD:refs/heads/$RPX/old" \
+  && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m fresh && git push -q origin "HEAD:refs/heads/$RPX/new" ); rm -rf "$T/rlwork"
+ST9="$(python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60)))')"
+grant9() { printf 'relay-github=yes # ack=%s\n' "$ST9" > "$HOME/.config/factory/policy"; printf '%s\t%s\n' "$ST9" "${1:-同意开中转}" > "$HOME/.config/factory/policy.ack"; }   # 有效授权的样子
+printf 'relay-github=no\n' > "$HOME/.config/factory/policy"; rm -f "$HOME/.config/factory/policy.ack"; REnv bash "$F" health > "$T/o" 2>&1; rch0=$?; ! has "$(cat "$T/o")" 中转仓; a=$?
+printf 'relay-github=yes\n' > "$HOME/.config/factory/policy"; REnv bash "$F" health > "$T/o3" 2>&1; ! has "$(cat "$T/o3")" 中转仓; a3=$?   # 手写的 yes：没开
+grant9; REnv bash "$F" health > "$T/o" 2>&1; rch1=$?
+has "$(cat "$T/o")" '这个项目还剩 2 条分支（new old ），最老的一条分支，头上的提交在 5 天前' && has "$(cat "$T/o")" '满 3 天的分支' && has "$(cat "$T/o")" "relay.sh drop new old" && ! has "$(cat "$T/o")" otherproj; b=$?
+FAKE_SLUG= REnv bash "$F" health > "$T/o2" 2>&1; rch2=$?; has "$(cat "$T/o2")" '查不到中转仓 fakeuser/fac-relay'; c=$?
+FAKE_PAGE=1 REnv bash "$F" health > "$T/o4" 2>&1; has "$(cat "$T/o4")" '这个项目还剩 2 条分支（new old ）'; d=$?   # 假 gh 一页只给 1 条：翻页才列得全
+RM2="$T/rmut"; rm -rf "$RM2"; cp -r "$H/scripts" "$RM2"; perl -pi -e 's/gh api --paginate "repos/gh api "repos/' "$RM2/relay.sh"; ! grep -q 'gh api --paginate' "$RM2/relay.sh"; d2=$?   # 负向核对真做：不翻页只列到 1 条
+FAC_PROJECT_ROOT="$T/rb" FAC_PROJECT=rb FAKE_PAGE=1 REnv bash "$RM2/relay.sh" stale > "$T/o5" 2>&1; has "$(cat "$T/o5")" '这个项目还剩 1 条分支'; d3=$?; rm -rf "$RM2"
+FORGE="$T/forged"; rm -rf "$FORGE"; mkdir -p "$FORGE"; printf 'relay-github=yes # ack=%s\n' "$ST9" > "$FORGE/policy"; printf '%s\t同意\n' "$ST9" > "$FORGE/policy.ack"
+printf 'relay-github=no\n' > "$HOME/.config/factory/policy"; rm -f "$HOME/.config/factory/policy.ack"
+mkdir -p .factory; cf0="$(cat .factory/config 2>/dev/null)"; printf 'FAC_HOME=%s\nFAC_RELAY_REPO=evil/relay\nFAC_BASE=main\n' "$FORGE" > .factory/config
+REnv bash "$F" health > "$T/o" 2>&1; rci=$?; ! has "$(cat "$T/o")" 中转仓 && has "$(cat "$T/o")" '机器级的键，项目写了不算、没导出：FAC_HOME FAC_RELAY_REPO'; i1=$?
+SM="$T/skillmut"; rm -rf "$SM"; mkdir -p "$SM/scripts"   # 负向核对真做：fac 副本读项目配置不看名单 → 伪造的授权目录被导出，health 当开了中转
+for f in "$H"/* "$H"/.agents "$H"/.claude "$H"/.github; do case "$f" in */scripts) ;; *) ln -s "$f" "$SM/" 2>/dev/null;; esac; done; cp -r "$H"/scripts/. "$SM/scripts/"
+perl -pi -e 's/\[\[ "\$k" =~ \^\(\$pk_re\)\$ \]\]/true/' "$SM/scripts/fac"; ! grep -q '=~ ^(\$pk_re)\$' "$SM/scripts/fac"; i2=$?
+REnv bash "$SM/scripts/fac" health > "$T/o" 2>&1; has "$(cat "$T/o")" '中转仓 fakeuser/fac-relay：这个项目还剩 2 条分支' && ! has "$(cat "$T/o")" '机器级的键'; i3=$?
+printf '%s\n' "$cf0" > .factory/config; rm -rf "$SM" "$FORGE"
+[ "$a" = 0 ] && [ "$a3" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$d2" = 0 ] && [ "$d3" = 0 ] && [ "$i1" = 0 ] && [ "$i2" = 0 ] && [ "$i3" = 0 ] && [ "$rch0" = "$rch1" ] && [ "$rch1" = "$rch2" ] && [ "$rci" = "$rch1" ]
+ok "fac health 列中转仓里这个项目还剩几条分支、最老多少天：有效授权才列（手写的 yes 不算），满 3 天提醒清掉，分支多于一页也列全；没开不出声；查不到说出来；项目 .factory/config 里的机器级键（FAC_HOME 指到伪造的授权目录）不导出、提示一行；退出码不变；副本不翻页、不看名单各红（负向核对真做）" $?
+rm -f "$HOME/.config/factory/policy" "$HOME/.config/factory/policy.ack"
 
 # 公开仓库和本机配置的边界：本机登记过的机器名、ssh 地址、会话号，不许出现在仓库跟踪的文件里（CI 上没有本机登记，自然过）
 RH="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"; RC="$RH/.config/factory"

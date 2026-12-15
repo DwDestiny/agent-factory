@@ -42,9 +42,19 @@
 
 ## 授权
 
-- `migrate` 每行 `<工人> <场所类型或名字|*> <自动|先问|不许>`；几行都合用时任一“不许”先否掉，否则按名字 > 类型 > `*`。`policy` 每行 `<键>=<yes|no>`，键：仓库自己的 code-to-colab、code-to-kaggle，加上装了的场所插件在 meta 里声明的（`policy=`、`repo=`），键名由插件定。
+- `migrate` 每行 `<工人> <场所类型或名字|*> <自动|先问|不许>`；几行都合用时任一“不许”先否掉，否则按名字 > 类型 > `*`。`policy` 每行 `<键>=<yes|no>`，键：仓库自己的 code-to-colab、code-to-kaggle、relay-github（GitHub 中转，见下面那一节），加上装了的场所插件在 meta 里声明的（`policy=`、`repo=`），键名由插件定。
 - `fac resources` 末尾列还没记录的授权项；`fac health` 提示一行但退出码不变。没有记录的一律按“不许”。
-- 用户答完用 `fac resources --grant` 写进：policy 只认这些键和 yes/no；migrate 只认已知的工人和 `自动/先问/不许`。写错会明说认哪些值；替换已有行保留行尾注释。
+- 用户答完用 `fac resources --grant` 写进：policy 只认这些键和 yes/no；migrate 只认已知的工人和 `自动/先问/不许`。写错会明说认哪些值；替换已有行保留行尾注释。例外只有一个：`relay-github=yes` 必须同时带 `--relay-ack <用户同意时说的话>`（见下面「GitHub 中转」）。
+
+## GitHub 中转（`relay-github`，缺省关）
+
+有的场所不是主控机把代码推过去，而是那边自己去 origin 拉、把结果推回来（插件 meta 写 `needs_origin=yes`，给插件自带的 `driver` 用）。origin 在公司内部代码平台上时，那边没有凭据、拉不到代码，活派过去白占一个位。中转把要派的那一支推到用户自己 GitHub 账号下的一个私有仓库，那边从这儿拉、推回这儿，用完删分支。代码因此离开公司的代码平台，所以缺省关、用户同意才开：
+
+- 开：`fac resources --grant relay-github=yes --relay-ack "<用户同意时说的话>"`。原话和时间记进 `~/.config/factory/policy.ack`，policy 这一行行尾同时记下这一次的时间；不带原话写不进去，会打出警告（全文在 `scripts/places.py` 的 `RELAY_WHY`，只有装了 needs_origin 插件的机器才在 `fac resources` 末尾列这一项，说明也是它）。有效授权只认它写出来的三样：policy 里 yes、这一行带记号、`policy.ack` 里有一行对得上的非空白原话和时间（判断只在 `relay_grant` 一处，`relay.sh`、`fac plan` 都问它）；手工写的 yes、关掉以后手改回 yes 的都当没开。关：`fac resources --grant relay-github=no`，随时，再开要新原话。
+- 没开时这种场所在 `fac plan` 里出局，理由“那边拉不到这个项目的代码；要用得开 GitHub 中转（先问用户）”，归“要改设置才进得去”。项目 origin 在 github.com 上（地址里带用户名口令的、`ssh.github.com:443` 的也算）或是本地路径的不受影响，不用中转。
+- `scripts/relay.sh`（给插件 driver 调，也能手动跑；动作和规矩写在它的文件头）：`url` 打中转仓地址；`ensure` 没有就用 gh 建私有的（`FAC_RELAY_REPO`，缺省 `<登录账号>/fac-relay`，只能是自己账号下的）；`push <本地提交> <分支>`、`fetch <分支>`、`drop <分支>…` 的分支在中转仓里一律带项目前缀 `<项目名>-<散列>/`（散列取项目根的真实路径，清洗后撞成同一个名字的两个项目不会互相覆盖、取错、删错）。`push`、`ensure` 每次先核：有效授权；gh 查到的中转仓真是当前登录账号自己的（组织账号暂不支持）、PRIVATE、不是 fork，名字和地址以 gh 查到的为准。`push` 只推这一条分支（不带标签、不跑钩子、不理会 git 配置里的 `push.*`、`remote.*`），推完核一遍自己名下只多了这一条。`drop` 只删自己项目前缀下的。任何输出都不打地址里的用户名口令。
+- `fac health`：有效授权在就列这个项目在中转仓还剩几条分支、最老多少天，满 3 天提醒清掉；没开不出声。
+- 仓库自己的 `drivers/remote.sh` 不走中转：它是主控机经 ssh、rsync 把代码推到那边的，用不着。删分支不等于彻底抹掉：GitHub 可能保留一段时间的旧对象。
 
 ## 场所插件：仓库不认识的类型
 
@@ -52,7 +62,7 @@
 
 | 文件 | 要不要 | 做什么 |
 |---|---|---|
-| `meta` | 要 | 一行一键值。`order.build=`、`order.worker=`、`order.light=`：构建活、作者活和要 ≥2 核的活、轻活各排第几层，数字小的先。`policy=<键>`：policy 里这个键为 yes 才能用。`repo=<键>`：代码能不能去，同理。`group=<名>` 加 `share=one\|exclusive`：同一处的几种用法共用一份占用；one 是这种用法一处同时只放一件，exclusive 是和别的用法互斥，不写只看资源。`account_cap=no`：这里跑的活不算进工人账号并发（借来的别家机器）。`probe=yes`：自带 `driver` 的 `prepare` 会在工人沙箱里探工具、打一行 `FACBOXJSON`（见 `driver` 一行） |
+| `meta` | 要 | 一行一键值。`order.build=`、`order.worker=`、`order.light=`：构建活、作者活和要 ≥2 核的活、轻活各排第几层，数字小的先。`policy=<键>`：policy 里这个键为 yes 才能用。`repo=<键>`：代码能不能去，同理。`group=<名>` 加 `share=one\|exclusive`：同一处的几种用法共用一份占用；one 是这种用法一处同时只放一件，exclusive 是和别的用法互斥，不写只看资源。`account_cap=no`：这里跑的活不算进工人账号并发（借来的别家机器）。`probe=yes`：自带 `driver` 的 `prepare` 会在工人沙箱里探工具、打一行 `FACBOXJSON`（见 `driver` 一行）。`needs_origin=yes`：那边自己去 origin 拉代码，不是主控机推过去的。项目 origin 不在 github.com 上、又不是本地路径时那边没有凭据拉不到：policy 里 `relay-github=yes`（GitHub 中转，先问过用户）才放，不然出局、归进“要改设置才进得去”（见下面「GitHub 中转」） |
 | `connect` | 可选，可执行 | `connect <连接方式>` 备好一条能用的 ssh 通道，标准输出一行 `ssh 选项…`、一行主机名（通道自己吐的东西写在前面也行，只认末尾两行）。驱动的 ssh、rsync（`RSYNC_RSH`）、git（`GIT_SSH_COMMAND`）都用它 |
 | `driver` | 可选，可执行 | 完整七个动作的驱动，契约同 `scripts/drivers/remote.sh` 文件头。`probe` 的标准输出要有一行能解析的 `FACPROBE1 键=值`（至少 `os`、`cpu`；能跑哪家工人写 `cli.<工人>=yes`）。`prepare` 里在工人沙箱里探了工具的，要在 `meta` 里写 `probe=yes` 声明，标准输出再打一行 `FACBOXJSON {"state":"ok或fail","rc":退出码,"facts":{工具:ok或no},"tools":远程的FAC_TOOLS_DIR}`（探测行的 `tools=`、FACBOXJSON 的 `tools` 带空格时百分号编码；两处对不上，沙箱缓存就作数），`fac run` 转手记进缓存。会不会探只认这个声明，不扫源码（注释里带着这个词不算）；声明了却没打出一行有效的，要构建工具的活在 `prepare` 就失败（冷却、换处） |
 | `status` | 可选，可执行 | `fac health` 对每处调一次 `status <连接方式>`，它打出的几行“空着/在用”原样列出 |
@@ -106,6 +116,7 @@
 - **授权**：本机不算迁移；其余写 `migrate` 里哪一行说“自动”（构建活不算迁移）；插件场所、批处理另写 `policy` 里哪个键要是 yes。
 - **也能放、出局**：过得去、只是排在后面的只列名；出局的写原因摘要（括号里的数字明细只在 `fac plan` 里，要哪个键 `=yes` 的留着），最多 6 处。别处都能放就没有“出局”这段。
 - **改法**：`FAC_LOCAL_RUN=on` 只在本机；`FAC_HOST=名` 限定一处；`FAC_PLACE_DENY=名,类型,*` 禁去（环境变量或 `.factory/config`，环境变量优先）。
+- 项目 `.factory/config` 只许写项目自己的键，名单只一份：`scripts/places.py` 的 `PROJECT_KEYS`（`FAC_BASE`、`FAC_CHECK`、`FAC_CI_WORKFLOW`、`FAC_UI`、`FAC_SCOPE`、`FAC_PLACE_DENY` 这些）。指向本机路径、授权、账号、模型、场所的机器级键（`FAC_HOME`、`FAC_RELAY_REPO`、`FAC_TOOLS_DIR`、`FAC_ENGINES` 这些，`MACHINE_KEYS`）项目写了不算、`fac` 提示一行，放到 `~/.config/factory/config` 或命令行上。
 
 排不上时每轮重估后打一行排队提示：第几位（活的票按来的先后）、共几件在等；“在等空位”是资源、占用、冷却、让路、先来后到这些等得到的原因，“要改设置才进得去”是差授权、差工人、项目排除这些等不来的。头一回和内容变了才打，不每 30 秒刷一行。它写进 `placement.err`（泵读它认“排队超过”），也从 `fac run` 的 stderr 实时打出来（`fac` 把自己的 stderr 存到 3 号描述符交给 `placing.py`）。设了 `FAC_NO_QUEUE` 不排队，直接退回本机，说明行里写明。
 

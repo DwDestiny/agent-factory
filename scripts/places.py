@@ -2,12 +2,14 @@
 """工厂场所盘点：探测、规则推标签、登记、授权记录。被 scripts/fac 的 resources 调用，也直接 python3 跑。
 
 Input:  ~/.config/factory/ 的 places（一行一处：<名> <类型> <连接方式> [选项]；同名不同类型是同一处的几种用法）、
-        hosts（旧，每行当一个 host）、migrate、policy；scripts/places/rules（规则表）；
+        hosts（旧，每行当一个 host）、migrate、policy（GitHub 中转的有效授权 relay_grant 一处判断：这一行带的时间记号和 policy.ack 里对得上的原话）；
+        scripts/places/rules（规则表）；
         ext/places/<类型>/（场所插件：仓库不认识的类型由本机插件接）
 Output: 场所表、工人表、批处理额度、没记录的授权项；--grant 写授权；--status 给 fac health 列插件场所的空着/在用；
         探测缓存写 ~/.config/factory/probe/<场所>
 Pos:    调度改造第 1 步：只盘点、探测、规则、登记和授权，不做派工决定。接法细节见 scripts/places/README.md
 """
+import calendar
 import concurrent.futures as cf
 import json
 import math
@@ -932,8 +934,104 @@ def family(engine):
     return name
 
 
-POLICY_KEYS = ("code-to-colab", "code-to-kaggle")   # 仓库自己的；场所插件 meta 里 policy=、repo= 的键另算，键名由插件定
+POLICY_KEYS = ("code-to-colab", "code-to-kaggle", "relay-github")   # 仓库自己的；场所插件 meta 里 policy=、repo= 的键另算，键名由插件定
 KEY_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+# GitHub 中转（relay-github）：把项目派活用的分支连提交历史推到用户自己 GitHub 账号下的私有仓库，缺省关、没记录等于 no。
+# 开它要用户点头：--grant relay-github=yes 必须带 --relay-ack <用户同意时说的话>，原话和时间记进 policy.ack；不带就拒绝、打这段警告。
+# 警告全文只有这一份：fac resources 末尾列建议值的说明、--grant 被拒时打的，都是它。中转怎么用在 scripts/relay.sh 文件头
+RELAY_KEY = "relay-github"
+RELAY_ACK_FILE = "policy.ack"   # 一行一条：<开它那一次的时间>\t<用户原话>
+RELAY_STAMP = "%Y-%m-%dT%H:%M:%SZ"
+RELAY_WHY = ("要开 GitHub 中转（relay-github=yes），先看清楚这几件事：\n"
+             "1. 会把这个项目派活用的分支，连同它的提交历史，推到你自己 GitHub 账号下的一个私有仓库。\n"
+             "2. 代码因此离开公司的代码平台。公司可能有规定，你自己确认能不能这样做。\n"
+             "3. 用完会删分支，但 GitHub 可能保留一段时间的旧对象，删分支不等于彻底抹掉。\n"
+             "4. 随时可以 fac resources --grant relay-github=no 关掉。")
+
+
+def relay_stamp():
+    """policy 里 relay-github 这一行行尾的 ack=<时间>（开它那一次由 write_grant 记的；关它时抹掉）。没有返回空串。"""
+    p = os.path.join(CFG, "policy")
+    stamp = ""
+    try:
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                k, _, rest = line.partition("=")
+                if k.strip() == RELAY_KEY:
+                    m = re.search(r"(?:^|\s)ack=(\S+)", rest.split("#", 1)[1]) if "#" in rest else None
+                    stamp = m.group(1) if m else ""
+    except OSError:
+        pass
+    return stamp
+
+
+def relay_grant():
+    """GitHub 中转有没有有效授权：判断只在这一处，relay.sh、placing.py 都问它，别处不许只看 policy 里的 yes。
+    返回 (有没有, 缺了什么)。三样都要有：policy 里 relay-github=yes；这一行行尾带着开它那一次的时间（ack=…，fac resources --grant --relay-ack 写的，
+    手工写的、旧文件留下的没有）；policy.ack 里有一行时间一样、原话不是空白、时间不晚于现在。缺一样都算没授权。
+    改成 no 时记号抹掉，旧的同意作废，再开要新原话。"""
+    pol = read_policy()
+    if pol.get(RELAY_KEY) != "yes":
+        return False, "policy 里 relay-github={}，没开".format(pol.get(RELAY_KEY) or "没记录")
+    stamp = relay_stamp()
+    if not stamp:
+        return False, "policy 里 relay-github=yes，可这一行没带同意的记号（不是 fac resources --grant relay-github=yes --relay-ack 写的；手工写的不算）"
+    quote, found = "", False
+    try:
+        with open(os.path.join(CFG, RELAY_ACK_FILE), encoding="utf-8") as f:
+            for line in f:
+                t, _, q = line.rstrip("\n").partition("\t")
+                if t == stamp:
+                    quote, found = q, True
+                    break
+    except OSError:
+        pass
+    if not found:
+        return False, "policy.ack 里没有对得上的原话（要 {} 这一条）".format(stamp)
+    if not quote.strip():
+        return False, "policy.ack 里那一条原话是空白"
+    try:
+        t = calendar.timegm(time.strptime(stamp, RELAY_STAMP))
+    except (ValueError, OverflowError):
+        return False, "policy.ack 里那一条时间不对（{}）".format(stamp)
+    if t > time.time() + 300:   # 写下的是 UTC；比现在还晚的不算（留 5 分钟给时钟的小偏差）
+        return False, "policy.ack 里那一条时间比现在还晚（{}）".format(stamp)
+    return True, ""
+
+
+# 项目 .factory/config 能写哪些 FAC_ 键：名单只有这一份，fac 读项目配置、placing.read_project_config 都按它筛。
+# PROJECT_KEYS 说的是这个项目自己：主线、CI、验收、范围、合并习惯、能去哪（只会收窄，不会放宽授权）。
+# MACHINE_KEYS 是机器级的：指向本机路径、授权、账号、模型、场所、工人启动的，闸的绕过理由（只认命令行带来的），和 fac 给子进程传的运行态——
+# 项目写了不算、提示一行，放到 ~/.config/factory/config 或命令行上给。新加的键两处都要归：没归的按机器级算
+PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI_RERUN", "FAC_CI_MIN", "FAC_BATCH_BISECT", "FAC_BATCH_FLOOR",
+                "FAC_MAX_REVIEWS", "FAC_PUBLIC", "FAC_SCOPE", "FAC_UI", "FAC_BUILD_TOOLS", "FAC_PR_FOOTER", "FAC_BACKUP_REMOTE",
+                "FAC_PLACE_DENY", "FAC_HOST", "FAC_LOCAL_RUN", "FAC_NO_QUEUE", "FAC_SAMPLES", "FAC_CLOUD")
+MACHINE_KEYS = ("FAC_HOME", "FAC_RELAY_REPO", "FAC_RELAY_TIMEOUT", "FAC_TOOLS_DIR", "FAC_ENGINES", "FAC_LEAD", "FAC_CAP_",   # FAC_CAP_<工人>：账号并发
+                "FAC_PLACE", "FAC_PLACE_CONN", "FAC_PLACE_CONNECT", "FAC_PLACE_ONLY", "FAC_YIELD", "FAC_SELF_LOCAL", "FAC_AUTO_UPDATE", "FAC_UPDATE_CHECK",
+                "FAC_CHANNEL", "FAC_COMMANDS", "FAC_FACTORY_MISMATCH", "FAC_URGENT", "FAC_OVERRULE", "FAC_NO_ACCEPT", "FAC_NO_DESIGN", "FAC_NO_GOAL",
+                "FAC_NO_INTAKE", "FAC_NO_TRIAL", "FAC_NO_VERIFIER", "FAC_EXTRA_REVIEW", "FAC_FIX_MAIN", "FAC_SKIP_SWEEP_GATE", "FAC_ISSUE_REPO",
+                "FAC_PROBE_TIMEOUT", "FAC_PROBE_COOLDOWN", "FAC_CONNECT_TIMEOUT", "FAC_SSH_TIMEOUT", "FAC_PULL_TIMEOUT", "FAC_XFER_TIMEOUT",
+                "FAC_ALIVE_TIMEOUT", "FAC_STALL_MIN", "FAC_DRIVER_POLL", "FAC_QUEUE_MAX", "FAC_QUEUE_POLL", "FAC_STEP_POLL", "FAC_WATCH_POLL",
+                "FAC_PUMP_POLL", "FAC_PUMP_QUEUE_MAX", "FAC_PUMP_TMO", "FAC_PUMP_RC", "FAC_PUMP_STUCK_S", "FAC_PUMP_BATCH_S", "FAC_RETRY", "FAC_POLL_RETRY",
+                "FAC_AGY_MODEL", "FAC_CLAUDE_MODEL", "FAC_CODEX_MODEL", "FAC_DEVIN_MODEL", "FAC_PI_MODEL", "FAC_PI_PROVIDER", "FAC_PI_THINKING",
+                "FAC_ZCODE_MODE", "FAC_ZCODE_MODEL", "FAC_ZCODE_TOOLSEARCH",
+                "FAC_ACCEPT", "FAC_AUTHOR", "FAC_ENGINE", "FAC_ENGINE_SCRIPT", "FAC_JOB", "FAC_ROLE", "FAC_BRIEF", "FAC_OUT", "FAC_WORKTREE",
+                "FAC_TMO", "FAC_PROJECT", "FAC_PROJECT_ROOT", "FAC_NEED_TOOLS", "FAC_STAGE", "FAC_ROUND", "FAC_GRADE_N", "FAC_SLICE", "FAC_RECOVER",
+                "FAC_SAVE_WIP", "FAC_RUN_TOKEN", "FAC_LEASE_FILE", "FAC_REMOTE_PIDFILE", "FAC_NOTE_DIR", "FAC_EVIDENCE_DIR", "FAC_KIT_LOCK_WAIT",
+                "FAC_INVOKED", "FAC_PATH_SH", "FAC_SCRIPTS", "FAC_SKILL_ROOT", "FAC_SCOPE_OK", "FAC_NEW_SCOPE", "FAC_WORKER_ROLE", "FAC_RW", "FAC_RWT",
+                "FAC_PUSHRC", "FAC_DEV", "FAC_DIRTY", "FAC_BOX_CMD", "FAC_BOX_ENGINE", "FAC_BOX_KIT", "FAC_BOX_OUT")
+
+
+def key_class(k):
+    """一个 FAC_ 键归哪类：project（项目能写）、machine（只有本机能写；FAC_CAP_ 这种带下划线结尾的是前缀）、空串（名单里还没归）。"""
+    if k in PROJECT_KEYS:
+        return "project"
+    return "machine" if k in MACHINE_KEYS or any(k.startswith(x) for x in MACHINE_KEYS if x.endswith("_")) else ""
+
+
+def project_key(k):
+    """项目 .factory/config 里这一行键名许不许。没归进名单的也按不许算。"""
+    return key_class(k) == "project"
 
 
 def policy_keys():
@@ -980,9 +1078,31 @@ def missing_grants(places, probed=None):
         if w not in mig or not any(v in ("自动", "先问", "不许") for v in mig[w].values()):
             out.append(("migrate", f"{w} * 先问", f"工人 {w} 能不能迁移到别的场所（建议先问）"))
     for k in policy_keys():
-        if k not in pol:
-            out.append(("policy", f"{k}=no", f"{k}（建议先 no，问过再改）"))
+        if k in pol:
+            continue
+        # 中转只有装了 needs_origin 插件的机器才用得上：没装的不问。这一项的说明就是警告全文（多行，fac resources 接着这一行往下列）
+        if k == RELAY_KEY and not relay_used():
+            continue
+        out.append(("policy", f"{k}=no", RELAY_WHY if k == RELAY_KEY else f"{k}（建议先 no，问过再改）"))
     return out
+
+
+def relay_used():
+    """这台机器装了“那边自己去 origin 拉代码”的场所插件（meta 写 needs_origin=yes）没有：只有装了才用得上 GitHub 中转。"""
+    return any(p["meta"].get("needs_origin") == "yes" for p in plugins_installed())
+
+
+def is_relay_yes(kv):
+    """这一项 --grant 是不是开 GitHub 中转。"""
+    k, _, v = (x.strip() for x in kv.partition("="))
+    return (k, v) == (RELAY_KEY, "yes")
+
+
+def grant_refusal(kv, ack=""):
+    """--grant 某一项该不该拒：只有 relay-github=yes 要带用户同意的原话（--relay-ack）。拒就返回要打给用户的话，不拒返回空串。"""
+    if is_relay_yes(kv) and not (ack or "").strip():
+        return "没写进去：--grant relay-github=yes 必须同时带 --relay-ack <用户同意时说的话>。\n" + RELAY_WHY
+    return ""
 
 
 def inline_comment(line):
@@ -991,8 +1111,9 @@ def inline_comment(line):
     return m.group(0) if m else ""
 
 
-def write_grant(kv):
-    """--grant <键>=<值>：带 = 的写 policy；三段（工人 场所 决定）写 migrate。值不合法不写。返回写进哪个文件。"""
+def write_grant(kv, ack=""):
+    """--grant <键>=<值>：带 = 的写 policy；三段（工人 场所 决定）写 migrate。值不合法不写。返回写进哪个文件。
+    relay-github=yes 带了原话的，原话和时间另记进 policy.ack（调用方先问过 grant_refusal，没带原话的到不了这里）。"""
     os.makedirs(CFG, exist_ok=True)
     if "=" in kv:
         k, v = (x.strip() for x in kv.split("=", 1))
@@ -1005,15 +1126,26 @@ def write_grant(kv):
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
                 lines = f.read().splitlines()
+        stamp = time.strftime(RELAY_STAMP, time.gmtime()) if (k, v) == (RELAY_KEY, "yes") else ""
         done = False
         for i, line in enumerate(lines):
             if line.split("=")[0].strip() == k:
-                lines[i] = normalized + inline_comment(line)
+                c = inline_comment(line)
+                if k == RELAY_KEY:   # 行尾的 ack 记号只有这一种写法：开它（带原话）时记下这次的时间，关它时抹掉——改成 no 以后旧的同意作废，再开要新原话
+                    c = re.sub(r"\s*ack=\S*", "", c)
+                    c = c if c.strip(" #\t") else ""
+                    if stamp:
+                        c = (c or " #") + " ack=" + stamp
+                lines[i] = normalized + c
                 done = True
         if not done:
-            lines.append(normalized)
+            lines.append(normalized + (" # ack=" + stamp if stamp else ""))
         with open(p, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
+        if stamp:
+            quote = " ".join((ack or "").split())   # 原话压成一行：这个文件一行一条
+            with open(os.path.join(CFG, RELAY_ACK_FILE), "a", encoding="utf-8") as f:
+                f.write(f"{stamp}\t{quote}\n")
         return "policy"
     parts = kv.split()
     if len(parts) == 3 and parts[0] in WORKERS and parts[2] in ("自动", "先问", "不许"):
@@ -1213,16 +1345,38 @@ def main(argv):
     fresh = "--fresh" in argv
     if "--grant" in argv:
         i = argv.index("--grant")
-        kvs = argv[i + 1:]
+        # --grant 后面一项一个 键=值；--relay-ack <原话> 是给 relay-github=yes 带的用户同意原话，不占键值的位置
+        kvs, ack, want_ack = [], "", False
+        for a in argv[i + 1:]:
+            if want_ack:
+                ack, want_ack = a, False
+            elif a == "--relay-ack":
+                want_ack = True
+            elif a.startswith("-"):
+                print(f"不认识的参数：{a}。--grant 后面一项一个 <键>=<值>，relay-github=yes 另带 --relay-ack <用户同意时说的话>", file=sys.stderr)
+                return 2
+            else:
+                kvs.append(a)
         if not kvs:
-            print("用法：resources --grant <键>=<值>… 或 --grant '<工人> <场所> <自动|先问|不许>'", file=sys.stderr)
+            print("用法：resources --grant <键>=<值>… 或 --grant '<工人> <场所> <自动|先问|不许>'；开 GitHub 中转要 --grant relay-github=yes --relay-ack <用户同意时说的话>", file=sys.stderr)
             return 2
+        if want_ack:
+            print("没写进去：--relay-ack 后面要跟用户同意时说的话", file=sys.stderr)
+            return 2
+        # 先核完再写：有一项要拒（relay-github=yes 没带原话）就一项都不写，警告打给用户
         for kv in kvs:
-            where = write_grant(kv)
+            why = grant_refusal(kv, ack)
+            if why:
+                print(why, file=sys.stderr)
+                return 2
+        for kv in kvs:
+            where = write_grant(kv, ack)
             if not where:
                 print(f"写不进去：{kv}。policy 只认 {'、'.join(policy_keys())}，值 yes/no；migrate 只认工人 {'、'.join(WORKERS)}，决定 自动/先问/不许", file=sys.stderr)
                 return 2
             print(f"已写进 {where}：{kv}")
+        if ack and any(is_relay_yes(kv) for kv in kvs):
+            print(f"用户同意的原话和时间记进了 {RELAY_ACK_FILE}")
         return 0
     places = read_places()
     if not any(p["type"] == "local" for p in places):
@@ -1241,7 +1395,10 @@ def main(argv):
     if missing:
         print("== 还没有记录的授权（一项一行带建议值；用户答完用 fac resources --grant 写进）")
         for where, sug, note in missing:
-            print(f"  {sug}    # {note}")
+            head, *rest = note.split("\n")   # 中转那项的说明是整段警告：第一行跟着建议值，其余的缩进往下列
+            print(f"  {sug}    # {head}")
+            for line in rest:
+                print("      " + line)
     else:
         print("== 授权都有记录")
     return 0

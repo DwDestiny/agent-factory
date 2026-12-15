@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """工厂派工调度：一个 place() 选场所，占用账、锁、排队票都在这里。
 
-Input:  场所表（places.py）、任务书资源/需要行、项目 .factory 配置、~/.config/factory/leases/
+Input:  场所表（places.py）、任务书资源/需要行、项目 .factory 配置、~/.config/factory/leases/、项目 origin 的地址（只读本地 git 配置，不联网）
 Output: place() 的结构化决定；wait 循环帮 fac run 排队；leases/ 下一行一条 JSON 占用登记
 Pos:    调度改造第 2 步。fac plan 调它不登记，fac run 调它登记；fac go 只是 fac run 的别名。
 """
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -30,7 +31,7 @@ STARTING_MEM_S = 120
 STARTING_CPU_S = 300
 SETTLED_CPU_SHARE = 0.45
 # 账号并发上限（用户 2026-12-14）：devin 在自己机器上同时最多 6 个；zcode 不设，交给资源。
-# 插件 meta 写 account_cap=no 的场所（借来的别家机器）不算进来。要改就配 FAC_CAP_<工人>=N（环境变量或项目 config）。
+# 插件 meta 写 account_cap=no 的场所（借来的别家机器）不算进来。要改就配 FAC_CAP_<工人>=N（环境变量或这台机器的 ~/.config/factory/config；账号并发是机器级的，项目 config 里写了不算）。
 WORKER_CAPS = {"devin": 6}
 DRIVER_TYPES = {"host", "shared"}
 
@@ -253,6 +254,7 @@ def free_after_leases(facts, leases, now=None):
 
 
 def read_project_config(root):
+    """项目 .factory/config。只带回项目能写的键（名单在 places.PROJECT_KEYS）：机器级的键这里不认，fac 读这份时也不导出。"""
     out = {}
     p = os.path.join(root, ".factory", "config")
     try:
@@ -261,7 +263,8 @@ def read_project_config(root):
                 line = line.strip()
                 if "=" in line and not line.startswith("#"):
                     k, v = line.split("=", 1)
-                    out[k.strip()] = v.strip()
+                    if places_mod.project_key(k.strip()):
+                        out[k.strip()] = v.strip()
     except OSError:
         pass
     return out
@@ -308,6 +311,73 @@ def project_tools(root):
     if os.path.exists(os.path.join(root, "pyproject.toml")) or os.path.exists(os.path.join(root, "requirements.txt")):
         guesses.append("python")
     return guesses
+
+
+# ── 项目 origin 在哪、要不要 GitHub 中转：判断只在这一处，relay.sh 也问这里 ──
+RELAY_OUT = "那边拉不到这个项目的代码；要用得开 GitHub 中转（先问用户）"
+
+
+def origin_url(root):
+    """项目 origin 的地址（git remote get-url origin，只读本地配置，不联网）；没有 origin 返回空串。"""
+    try:
+        r = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def origin_kind(url):
+    """origin 在哪，三种：github（主机名是 github.com）、local（本地路径，含 file:// 和 Windows 盘符路径）、
+    other（别的代码平台，或者根本没有 origin）。地址里带的用户名、口令不影响判断。"""
+    u = (url or "").strip()
+    if not u:
+        return "other"
+    if re.match(r"^[A-Za-z]:[\\/]", u):
+        return "local"
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)", u)
+    if m:
+        if m.group(1).lower() == "file":
+            return "local"
+        host = m.group(2).rsplit("@", 1)[-1]
+    elif "://" not in u and ":" in u.split("/", 1)[0]:   # scp 的写法：git@主机:路径
+        host = u.split(":", 1)[0].rsplit("@", 1)[-1]
+    else:
+        return "local"
+    host = host.lower().rstrip(".")
+    if host.startswith("["):   # [IPv6 地址]:端口
+        return "github" if host[1:].split("]", 1)[0] == "github.com" else "other"
+    name, port = (host.rsplit(":", 1) + [""])[:2]   # 没带 :端口 的，端口是空
+    if name == "ssh.github.com":   # GitHub 官方的 ssh over https 端口写法：ssh://git@ssh.github.com:443/o/r
+        return "github" if port in ("", "443") else "other"
+    return "github" if name == "github.com" else "other"
+
+
+def github_slug(url):
+    """GitHub 地址里的 owner/repo（https://github.com/o/r.git、git@github.com:o/r、ssh.github.com:443、带端口和用户名的都认）；不是 github.com 上的仓库返回空串。"""
+    if origin_kind(url) != "github":
+        return ""
+    u = url.strip()
+    m = re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/]+/([^?#]*)", u)
+    path = (m.group(1) if m else u.split(":", 1)[1]).strip("/")
+    path = path[:-4] if path.endswith(".git") else path
+    parts = path.split("/")
+    return path if len(parts) == 2 and all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts) else ""
+
+
+def relay_prefix(root, name):
+    """中转仓里这个项目的分支前缀：<清洗过的项目名>-<项目根真实路径的短散列>。名字只留字母数字点横线下划线（开头的点和横线去掉，当不了分支名的用 proj-散列）；
+    散列不管清洗前后变没变都加——两个项目清洗以后撞成同一个名字也不会互相覆盖、取错、删错。"""
+    base = (name or "").rstrip("/")
+    n = re.sub(r"[^A-Za-z0-9._-]", "", os.path.basename(base)).lstrip(".-")
+    if not n or n.endswith(".lock"):
+        n = "proj-" + hashlib.sha1(os.path.basename(base).encode("utf-8")).hexdigest()[:8]
+    return n + "-" + hashlib.sha1(os.path.realpath(root).encode("utf-8")).hexdigest()[:8]
+
+
+def relay_needed(meta, ctx):
+    """这处是“那边自己去 origin 拉代码”的场所（插件 meta 写 needs_origin=yes），而这个项目的 origin 它拉不到：
+    不在 github.com 上、也不是本地路径（那边没有公司代码平台的凭据）。这种场所要有 GitHub 中转的有效授权才放。"""
+    return meta.get("needs_origin") == "yes" and ctx.get("origin_kind", "other") == "other"
 
 
 UI_LABEL = "界面验收"   # 规则表里的标签：有能跑的 Chrome，或是带桌面的 macOS
@@ -572,6 +642,10 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
             hard.append("仓库上不去" + ("（要 {}=yes）".format(meta["repo"]) if meta.get("repo") else "（插件 meta 没写 repo）"))
     elif "能放仓库" not in labels:
         hard.append("仓库上不去")
+    # 那边自己去 origin 拉代码的场所（插件 meta 写 needs_origin=yes）：origin 不在 github.com 上、又不是本地路径的，那边没有凭据、拉不到代码，
+    # 活派过去白占一个位。要有 GitHub 中转的有效授权（places.relay_grant：policy 里 yes 且带着用户同意的原话）才放
+    if relay_needed(meta, ctx) and not ctx.get("relay"):
+        hard.append(RELAY_OUT)
 
     # 4. 授权和项目排除。本机不算迁移；远程工人要 migrate 写“自动”。
     if typ != "local" and req["kind"] != "build":
@@ -847,7 +921,8 @@ def base_context(root, engine, engine_present):
             pass
     return {"rules": places_mod.read_rules(), "migrate": places_mod.read_migrate(), "policy": places_mod.read_policy(),
             "denies": project_denies(root), "caps": caps, "engine": engine, "engine_present": engine_present,
-            "batch_floor": os.environ.get("FAC_BATCH_FLOOR", cfg.get("FAC_BATCH_FLOOR", "30")), "now": time.time()}
+            "batch_floor": os.environ.get("FAC_BATCH_FLOOR", cfg.get("FAC_BATCH_FLOOR", "30")), "now": time.time(),
+            "origin_kind": origin_kind(origin_url(root)), "relay": places_mod.relay_grant()[0]}   # 锁外算一次（只读本地 git 配置和授权文件）；eval_place 里不跑 git
 
 
 def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_only=False, engine_present=True, fresh=False, extra_leases=None):
@@ -985,7 +1060,7 @@ def place_label(typ, name):
 # 说明行里“怎么改”的三个设置，只有这一份：fac run 打的、fac plan 打的、文档里说的都照它
 HOWTO = "改法：FAC_LOCAL_RUN=on 只在本机；FAC_HOST=名 限定一处；FAC_PLACE_DENY=名,类型,* 禁去"
 # 这些出局原因等一等不会自己变，要改设置或装东西；其余（资源、占用、冷却、让路、先来后到）等得到
-NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ")
+NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ", RELAY_OUT)
 
 
 def brief_reason(text):
@@ -1045,6 +1120,8 @@ def grant_text(ev, req, ctx):
         got.append("migrate 里“{} {} 自动”".format(places_mod.family(req.get("engine")), next(k for k in (ev["name"], typ, "*") if k in dec)))
     if typ not in places_mod.TYPES:
         got += ["policy 里 {}=yes".format(k) for k in (meta.get("policy"), meta.get("repo")) if k]
+        if relay_needed(meta, ctx):   # 靠中转才进得去的场所，授权这一段也点出来
+            got.append("policy 里 {}=yes".format(places_mod.RELAY_KEY))
     if typ == "batch":
         got.append("policy 里 code-to-{}=yes".format(ev.get("conn") or ev["name"]))
     return "、".join(got) or ("构建活不算迁移，不用授权" if req["kind"] == "build" else "不用授权")

@@ -626,6 +626,188 @@ PYC
 ok "账号并发：devin 默认 6、zcode 不设；配了 FAC_CAP_DEVIN 照配的来" $?
 rm -rf "$CF/probe" "$CF/leases"
 
+# 16e. 插件 meta 写 needs_origin=yes（那边自己去 origin 拉代码）：项目 origin 不在 github.com 上、也不是本地路径的，policy 里没有 relay-github=yes 就出局，
+#      理由是“那边拉不到这个项目的代码；要用得开 GitHub 中转（先问用户）”，归进“要改设置才进得去”；origin 在 github.com 上（地址里带用户名口令的也算）、
+#      本地路径的不受影响；有效授权（places.relay_grant：yes 带记号、policy.ack 有原话）在才放，说明行授权那一段点出来它；手写的 relay-github=yes 没有原话照样出局；meta 没写 needs_origin 的插件不看这条
+#      （负向核对：eval_place 不加这条，b 红；NEVER_WAITS 不带这条原因，b 的后半红；relay_needed 不看 origin_kind，a、c、d 红；不看 meta 的 needs_origin，f 红）
+mkdir -p "$XF/puller"; printf 'order.worker=0\npolicy=pull-ok\nrepo=pull-ok\nneeds_origin=yes\n' > "$XF/puller/meta"
+printf '#!/usr/bin/env bash\ncase "${1:-}" in probe) echo "FACPROBE1 type=puller os=linux cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok cli.devin=yes" ;; esac; exit 0\n' > "$XF/puller/driver"; chmod +x "$XF/puller/driver"
+printf 'pl puller sess-1\n' > "$CF/places"; printf 'devin * 自动\n' > "$CF/migrate"; o0="$(git -C "$SP" remote get-url origin)"
+python3 - "$H" "$SP" "$SP/_tmp/factory/pj/brief.md" <<'PYN'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+root,brief=sys.argv[2],sys.argv[3]
+LOCAL,COMPANY,GHUB,GHUBPW=placing.origin_url(root),"https://git.example.com/team/schedproj.git","https://github.com/someone/schedproj.git","https://u:hunter2@github.com/someone/schedproj.git"
+OUT=placing.RELAY_OUT; bad=[]
+def need(ok_,msg):
+    if not ok_: bad.append(msg)
+def set_origin(u): need(os.system('git -C "%s" remote set-url origin "%s"'%(root,u))==0,"改不了测试项目的 origin")
+def policy(relay,honest=True):   # 有效授权的样子：policy 里 yes 且这一行带记号、policy.ack 里有对得上的原话；honest=False 是手写的 yes
+    if relay=="yes" and honest:
+        st=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())
+        with open(os.path.join(placing.places_mod.CFG,"policy"),"w") as f: f.write("pull-ok=yes\nrelay-github=yes # ack=%s\n"%st)
+        with open(os.path.join(placing.places_mod.CFG,"policy.ack"),"w") as f: f.write("%s\t同意\n"%st)
+    else:
+        with open(os.path.join(placing.places_mod.CFG,"policy"),"w") as f: f.write("pull-ok=yes\nrelay-github=%s\n"%relay)
+def run():
+    r=placing.place(root,"nr","devin","作者",brief,register=False,only="pl",engine_present=True)
+    ev=r["evaluations"][0] if r["evaluations"] else {}
+    return r,"；".join(ev.get("reasons") or []),bool(r.get("selected"))
+need(placing.origin_kind(LOCAL)=="local","这个用例的测试项目 origin 该是本地路径：%r"%LOCAL)
+policy("no"); set_origin(LOCAL); r,why,sel=run(); need(sel and OUT not in why,"a 本地 origin 不该出局：%s"%why)
+set_origin(COMPANY); r,why,sel=run(); need((not sel) and why==OUT,"b 公司平台的 origin、没开中转该出局并写原因：%s"%why)
+q=placing.queue_line(r); need("要改设置才进得去：puller pl（那边拉不到这个项目的代码" in q and "在等空位" not in q,"b 这条该归进要改设置才进得去：%s"%q)
+set_origin(GHUB); r,why,sel=run(); need(sel and OUT not in why,"c GitHub 上的 origin 不该出局：%s"%why)
+set_origin(GHUBPW); r,why,sel=run(); need(sel and OUT not in why,"d 带用户名口令的 GitHub origin 不该出局：%s"%why)
+need("hunter2" not in placing.human_plan(r),"d 口令不该出现在 fac plan 的输出里")
+set_origin(COMPANY); policy("yes",honest=False); r,why,sel=run(); need((not sel) and why==OUT,"e0 手写的 yes、没有同意的原话：照样出局：%s"%why)
+set_origin(COMPANY); policy("yes"); r,why,sel=run(); need(sel and OUT not in why and "policy 里 relay-github=yes" in (r.get("selected") or {}).get("why",{}).get("grant",""),"e 开了中转该放、授权那一段点出来：%s"%why)
+policy("no"); m=os.path.join(placing.places_mod.CFG,"ext/places/puller/meta"); keep=open(m).read(); open(m,"w").write(keep.replace("needs_origin=yes\n",""))
+r,why,sel=run(); need(sel,"f meta 没写 needs_origin 的插件不看这条：%s"%why); open(m,"w").write(keep)
+set_origin("ssh://git@ssh.github.com:443/someone/schedproj.git"); policy("no"); r,why,sel=run(); need(sel and OUT not in why,"g ssh.github.com:443 是 GitHub 官方的写法，算 GitHub：%s"%why)
+print("\n".join(bad)) if bad else None; sys.exit(1 if bad else 0)
+PYN
+r=$?; git -C "$SP" remote set-url origin "$o0"; rm -rf "$XF/puller" "$CF/probe"; rm -f "$CF/policy.ack"; printf 'code-to-fake-cloud=yes\nfake-as-machine=yes\n' > "$CF/policy"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"   # 用完还原：后面的用例照旧
+ok "插件 meta 写 needs_origin=yes：origin 在公司平台上、没开 GitHub 中转就出局（写明原因、归进要改设置才进得去），手写的 relay-github=yes 没有原话也照样出局；origin 在 github.com 上（带口令的也算）、ssh.github.com:443 或本地路径的不受影响；有效授权在才放、说明行点出授权" $r
+
+# 16g. GitHub 中转 scripts/relay.sh（gh 用假的、记每次调用；中转仓和 origin 都是本地裸库，不联网）。审查 NO 的每条阻断各有一条回归用例，照审查的复现方式写：
+#      a 没有效授权不推：没记录、写了 no；a2 手工写的 yes（完全没有 ack）、yes 带记号可 policy.ack 没有、原话空白、时间比现在晚、开过又关掉再手改回 yes（旧 ack 还在）——裸库里一条都没有
+#      b 中转仓靠不住就拒推：PUBLIC、查不到、别人的、组织的、fork；改名过：按 gh 查到的真实名字和地址推
+#      c 自己账号的私有仓：只推到带项目前缀的分支 <项目名>-<散列8>/<分支>，打出一行“分支 提交号”；c2 用户 git 配置里 push.followTags=true、remote.*.mirror、push.recurseSubmodules，
+#        仓库里有注释标签、pre-push 钩子在那儿：只多这一条分支，标签没出去，钩子没跑；c3 推完核一遍自己名下只多了这一条，多的删掉并报错
+#      d drop 只删自己前缀下的：别的项目的（清洗后同名、散列不同）、不带前缀的分支不碰，已经不在的算成功；分支名想爬出自己前缀的 push、drop 都不收
+#      e fetch 取到本地 refs/fac/relay/<分支>；f ensure：没有效授权不建；仓库没有就建私有的（建仓的调用带 --private），有了只核；别人的、组织的仓不去建
+#      g 地址里的口令不出现在任何输出里（url、列不出中转仓时 git 的报错；推的那一步指向本机没人听的端口，不连外网）
+#      h 两个项目清洗后撞成同一个名字（“a b”和“ab”）：前缀的散列不同，同一条分支名互不覆盖，drop 各删各的
+#      （负向核对真做：副本里 push 的闸拿掉，a 红的情形出现——没授权也推得进去，ng；副本只看 policy 里的 yes 不看原话，a2 的第一条推得进去，nx；
+#        副本核归属时拿登录账号比自己，别人的仓也推得进去，nb；副本多推一个标签，c3 报错并删掉，np；副本的前缀不带散列，h 两条撞成一条互相覆盖，nh）
+. "$H/scripts/selfcheck/relayfix.sh"   # 假的 gh、中转仓：REnv、RLY、RLB
+oco="$(git -C "$SP" remote get-url origin)"; git -C "$SP" remote set-url origin https://git.example.com/team/schedproj.git; pol0="$(cat "$CF/policy")"; rm -f "$CF/policy.ack"
+refs() { git -C "$RLB" for-each-ref --format='%(refname)' | sort | tr '\n' ' '; }
+clean() { [ -z "$(refs)" ]; }   # 中转仓（裸库）是空的
+PX="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import placing; print(placing.relay_prefix(sys.argv[2], sys.argv[3]))' "$H/scripts" "$SP" schedproj)"   # relay.sh 自己算的项目前缀
+ST="$(python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60)))')"
+grant() { printf 'relay-github=yes # ack=%s\n' "$ST" > "$CF/policy"; printf '%s\t%s\n' "$ST" "${1:-同意开中转}" > "$CF/policy.ack"; }   # 有效授权的样子（fac resources --grant --relay-ack 写出来的）
+# a. 没授权不推：没记录、写了 no 两种
+rm -f "$CF/policy"; REnv bash "$RLY" push HEAD feat/x > "$T/rlo" 2>&1; ra=$?; clean; a1=$?
+printf 'relay-github=no\n' > "$CF/policy"; REnv bash "$RLY" push HEAD feat/x > "$T/rlo2" 2>&1; ra2=$?; clean && has "$(cat "$T/rlo2")" '没开 GitHub 中转'; a2=$?
+# a2. 手工写的、旧文件留下的 yes 等等：都当没授权，说缺哪样
+printf 'relay-github=yes\n' > "$CF/policy"; REnv bash "$RLY" push HEAD feat/x > "$T/rlo3" 2>&1; x1=$?; has "$(cat "$T/rlo3")" '没带同意的记号'; x2=$?
+printf 'relay-github=yes # ack=%s\n' "$ST" > "$CF/policy"; rm -f "$CF/policy.ack"; REnv bash "$RLY" push HEAD feat/x > "$T/rlo3" 2>&1; x3=$?; has "$(cat "$T/rlo3")" '没有对得上的原话'; x4=$?
+printf '%s\t   \n' "$ST" > "$CF/policy.ack"; REnv bash "$RLY" push HEAD feat/x > "$T/rlo3" 2>&1; x5=$?; has "$(cat "$T/rlo3")" '原话是空白'; x6=$?
+printf 'relay-github=yes # ack=2999-01-01T00:00:00Z\n' > "$CF/policy"; printf '2999-01-01T00:00:00Z\t同意\n' > "$CF/policy.ack"; REnv bash "$RLY" push HEAD feat/x > "$T/rlo3" 2>&1; x7=$?; has "$(cat "$T/rlo3")" '比现在还晚'; x8=$?
+PL --grant relay-github=yes --relay-ack '同意开中转' >/dev/null 2>&1; PL --grant relay-github=no >/dev/null 2>&1; sed 's/=no/=yes/' "$CF/policy" > "$T/pol"; cp "$T/pol" "$CF/policy"   # 开过又关掉、旧 ack 还在，手改回 yes
+REnv bash "$RLY" push HEAD feat/x > "$T/rlo3" 2>&1; x9=$?; has "$(cat "$T/rlo3")" '没带同意的记号'; x10=$?
+clean; a3=$?
+# b. 授权有效，可中转仓靠不住：PUBLIC、查不到、别人的、组织的、fork → 拒推
+grant
+FAKE_VIS=PUBLIC REnv bash "$RLY" push HEAD feat/x > "$T/rlo" 2>&1; rb1=$?; has "$(cat "$T/rlo")" '不是私有仓库'; b1=$?
+FAKE_SLUG= REnv bash "$RLY" push HEAD feat/x > "$T/rlo" 2>&1; rb2=$?; has "$(cat "$T/rlo")" '查不到中转仓'; b2=$?
+FAC_RELAY_REPO=someoneelse/relay FAKE_OWNER=someoneelse REnv bash "$RLY" push HEAD feat/x > "$T/rlo" 2>&1; rb4=$?; has "$(cat "$T/rlo")" '在 someoneelse 名下，不是当前 gh 登录账号 fakeuser 的'; b4=$?
+FAKE_OWNER=bigorg FAKE_OTYPE=Organization REnv bash "$RLY" push HEAD feat/x > "$T/rlo" 2>&1; rb5=$?; has "$(cat "$T/rlo")" '在组织 bigorg 名下：组织账号的中转暂不支持'; b5=$?
+FAKE_FORK=true REnv bash "$RLY" push HEAD feat/x > "$T/rlo" 2>&1; rb6=$?; has "$(cat "$T/rlo")" '是个 fork'; b6=$?
+clean; b3=$?
+# c. 自己账号的私有仓：推到带项目前缀的分支
+REnv bash "$RLY" push HEAD feat/x > "$T/rlo" 2>&1; rc1=$?; [ "$(cat "$T/rlo")" = "refs/heads/$PX/feat/x $(git -C "$SP" rev-parse HEAD)" ] && [ "$(refs)" = "refs/heads/$PX/feat/x " ]; c1=$?
+case "$PX" in schedproj-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) c2=0;; *) c2=1;; esac   # 前缀 = 清洗过的项目名-项目根路径的 8 位散列，不管清洗变没变都加
+# c2. 用户 git 配置、钩子左右不了：push.followTags=true、remote.*.mirror、remote.*.push、push.recurseSubmodules、push.gpgSign，仓库里有一个注释标签，pre-push 钩子在那儿；--force 也不扩到标签
+git -C "$SP" -c user.name=t -c user.email=t@example.com tag -a relaytest -m relaytest
+for k in push.followTags push.autoSetupRemote push.gpgSign remote.origin.mirror; do git -C "$SP" config "$k" true; done; git -C "$SP" config push.recurseSubmodules on-demand; git -C "$SP" config remote.origin.push 'refs/tags/*:refs/tags/*'
+mkdir -p "$SP/.git/hooks"; printf '#!/bin/sh\necho HOOKRAN\n' > "$SP/.git/hooks/pre-push"; chmod +x "$SP/.git/hooks/pre-push"
+REnv bash "$RLY" push HEAD feat/x --force > "$T/rlo" 2>&1; rc2=$?; [ "$(refs)" = "refs/heads/$PX/feat/x " ] && ! has "$(cat "$T/rlo")" HOOKRAN; c3=$?
+git -C "$SP" tag -d relaytest >/dev/null; rm -f "$SP/.git/hooks/pre-push"
+for k in push.followTags push.autoSetupRemote push.recurseSubmodules push.gpgSign remote.origin.mirror remote.origin.push; do git -C "$SP" config --unset "$k"; done
+# c3. 推完核一遍：自己名下只许多出这一条（负向核对真做：副本多推一个标签，报错、标签删掉、退出非 0；正本同样推一次只多这一条）
+git -C "$SP" tag extra HEAD
+RLM="$T/rlmut"; rm -rf "$RLM"; cp -r "$H/scripts" "$RLM"; perl -pi -e 's/"\$force\$sha:\$ref"/"\$force\$sha:\$ref" "\$sha:refs\/tags\/extra"/' "$RLM/relay.sh"
+grep -q 'sha:refs/tags/extra' "$RLM/relay.sh"; pm=$?
+REnv bash "$RLM/relay.sh" push HEAD feat/y > "$T/rlo" 2>&1; rp=$?; has "$(cat "$T/rlo")" '多出了不该有的引用' && ! git -C "$RLB" show-ref --verify -q refs/tags/extra; p1=$?
+REnv bash "$RLY" drop feat/y >/dev/null 2>&1; git -C "$SP" tag -d extra >/dev/null
+[ "$(refs)" = "refs/heads/$PX/feat/x " ]; p2=$?
+# d. drop 只删自己前缀下的；爬出前缀的分支名不收
+git -C "$RLB" update-ref refs/heads/otherproj/feat/x "$(git -C "$SP" rev-parse HEAD)"; git -C "$RLB" update-ref refs/heads/main "$(git -C "$SP" rev-parse HEAD)"
+git -C "$RLB" update-ref refs/heads/otherproj2/feat/x "$(git -C "$SP" rev-parse HEAD)"   # 清洗后同名、散列不同的另一个项目
+OTHER="refs/heads/main refs/heads/otherproj/feat/x refs/heads/otherproj2/feat/x "
+REnv bash "$RLY" push HEAD ../../otherproj/feat/x > "$T/rlo" 2>&1; rd0=$?; [ "$(refs)" = "${OTHER}refs/heads/$PX/feat/x " ]; d0=$?
+REnv bash "$RLY" drop feat/x > "$T/rlo" 2>&1; rd1=$?; [ "$(refs)" = "$OTHER" ]; d1=$?
+REnv bash "$RLY" drop feat/x > "$T/rlo2" 2>&1; rd2=$?; has "$(cat "$T/rlo2")" '已经不在了'; d2=$?
+# e. fetch：那边在中转分支上加了提交，取到 refs/fac/relay/<分支>
+git clone -q "$RLB" "$T/rlwork" 2>/dev/null; ( cd "$T/rlwork" && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m r2 && git push -q origin "HEAD:refs/heads/$PX/feat/y" ); sha2="$(git -C "$T/rlwork" rev-parse HEAD)"
+REnv bash "$RLY" fetch feat/y > "$T/rlo" 2>&1; re=$?; [ "$(cat "$T/rlo")" = "refs/fac/relay/feat/y $sha2" ] && [ "$(git -C "$SP" rev-parse refs/fac/relay/feat/y)" = "$sha2" ]; e1=$?
+git -C "$SP" update-ref -d refs/fac/relay/feat/y; rm -rf "$T/rlwork"; REnv bash "$RLY" drop feat/y >/dev/null 2>&1
+# f. ensure：没有效授权不建；仓库没有就建私有的；有了只核；别人的、组织的仓不去建
+: > "$GH_LOG"; rm -f "$T/rl.made"; printf 'relay-github=no\n' > "$CF/policy"; FAKE_SLUG= REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf0=$?; [ ! -e "$T/rl.made" ] && ! grep -q '^repo create' "$GH_LOG"; f0=$?
+grant; FAKE_SLUG= REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf1=$?; grep -q '^repo create fakeuser/fac-relay --private ' "$GH_LOG" && [ "$(cat "$T/rlo" | tail -n 1)" = "$RLB" ]; f1=$?
+REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf2=$?; has "$(cat "$T/rlo")" '已经有了' && [ "$(grep -c '^repo create' "$GH_LOG")" = 1 ]; f2=$?
+: > "$GH_LOG"; rm -f "$T/rl.made"; FAC_RELAY_REPO=bigorg/relay FAKE_SLUG= REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf3=$?; [ "$rf3" -ne 0 ] && ! grep -q '^repo create' "$GH_LOG" && has "$(cat "$T/rlo")" '只能建在当前 gh 登录账号'; f3=$?
+# g. origin 地址里带口令（在 github.com 上，中转仓就是 origin）：url 打出来是抹掉的；列不出中转仓时 git 的报错也先抹再打
+git -C "$SP" remote set-url origin https://alice:hunter2@github.com/alice/schedproj.git
+FAKE_URL="https://alice:hunter2@github.com/alice/schedproj.git" REnv bash "$RLY" url > "$T/rlo" 2>&1; rg1=$?; [ "$(cat "$T/rlo")" = "https://github.com/alice/schedproj.git" ]; g1=$?
+git -C "$SP" remote set-url origin https://git.example.com/team/schedproj.git
+FAKE_URL="https://alice:hunter2@127.0.0.1:9/o/r" REnv bash "$RLY" push HEAD feat/z > "$T/rlo2" 2>&1; rg2=$?; ! has "$(cat "$T/rlo" "$T/rlo2")" hunter2; g2=$?
+# h. 两个项目清洗后撞成同一个名字：“a b”和“ab”都是 ab，散列不同 → 各推各的，互不覆盖，drop 各删各的
+rm -rf "$T/a b" "$T/ab"
+for d in "$T/a b" "$T/ab"; do git init -q "$d"; git -C "$d" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init; git -C "$d" remote add origin https://git.example.com/team/x.git; done
+git -C "$T/a b" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m second; s1="$(git -C "$T/a b" rev-parse HEAD)"; s2="$(git -C "$T/ab" rev-parse HEAD)"
+FAC_PROJECT_ROOT="$T/a b" REnv bash "$RLY" push HEAD same/b > "$T/rlo" 2>&1; h1=$?; r1="$(cut -d' ' -f1 "$T/rlo")"
+FAC_PROJECT_ROOT="$T/ab" REnv bash "$RLY" push HEAD same/b > "$T/rlo2" 2>&1; h2=$?; r2="$(cut -d' ' -f1 "$T/rlo2")"
+case "$r1" in refs/heads/ab-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/same/b) h3=0;; *) h3=1;; esac
+[ "$r1" != "$r2" ] && [ "$(git -C "$RLB" rev-parse "$r1")" = "$s1" ] && [ "$(git -C "$RLB" rev-parse "$r2")" = "$s2" ]; h4=$?
+FAC_PROJECT_ROOT="$T/ab" REnv bash "$RLY" drop same/b >/dev/null 2>&1; [ "$(git -C "$RLB" rev-parse --verify -q "$r1")" = "$s1" ] && ! git -C "$RLB" show-ref --verify -q "$r2"; h5=$?
+# 负向核对真做。副本里 push 的闸拿掉：没授权也推得进去（上面 a 就是这么红的）
+rm -rf "$RLM"; cp -r "$H/scripts" "$RLM"; perl -pi -e 's/; gate \|\| exit 1$/; relay_url || exit 1/' "$RLM/relay.sh"
+printf 'relay-github=no\n' > "$CF/policy"; REnv bash "$RLM/relay.sh" push HEAD feat/x > "$T/rlo" 2>&1; ng=$?; has "$(cat "$T/rlo")" "refs/heads/$PX/feat/x"; ng2=$?
+# 副本只看 policy 里的 yes、不看记号和原话：手工写的 yes 推得进去
+rm -rf "$RLM"; cp -r "$H/scripts" "$RLM"; perl -pi -e 's/ok, why = places\.relay_grant\(\);/ok, why = (places.read_policy().get(places.RELAY_KEY) == "yes", "");/' "$RLM/relay.sh"; grep -q 'read_policy().get(places.RELAY_KEY)' "$RLM/relay.sh"; nx3=$?
+printf 'relay-github=yes\n' > "$CF/policy"; REnv bash "$RLM/relay.sh" push HEAD feat/x > "$T/rlo" 2>&1; nx=$?; has "$(cat "$T/rlo")" "refs/heads/$PX/feat/x"; nx2=$?
+# 副本核归属时拿登录账号比自己：别人的仓也推得进去
+rm -rf "$RLM"; cp -r "$H/scripts" "$RLM"; perl -pi -e 's/\(lower "\$OWNER"\)/(lower "\$LOGIN")/' "$RLM/relay.sh"; grep -c 'lower "\$OWNER"' "$RLM/relay.sh" > "$T/nb3"; [ "$(cat "$T/nb3")" = 0 ]; nb3=$?
+grant; FAC_RELAY_REPO=someoneelse/relay FAKE_OWNER=someoneelse REnv bash "$RLM/relay.sh" push HEAD feat/x > "$T/rlo" 2>&1; nb=$?; has "$(cat "$T/rlo")" "refs/heads/$PX/feat/x"; nb2=$?
+# 副本的前缀不带散列：两个项目撞成一条，后推的覆盖先推的
+rm -rf "$RLM"; cp -r "$H/scripts" "$RLM"; perl -pi -e 's/placing\.relay_prefix\(/placing.relay_prefix_old(/' "$RLM/relay.sh"
+printf '\ndef relay_prefix_old(root, name):\n    return relay_prefix(root, name).rsplit("-", 1)[0]\n' >> "$RLM/placing.py"; grep -q relay_prefix_old "$RLM/relay.sh"; nh3=$?
+FAC_PROJECT_ROOT="$T/a b" REnv bash "$RLM/relay.sh" push HEAD same/b > "$T/rlo" 2>&1; FAC_PROJECT_ROOT="$T/ab" REnv bash "$RLM/relay.sh" push HEAD same/b --force > "$T/rlo2" 2>&1; nh=$?
+[ "$(cut -d' ' -f1 "$T/rlo")" = "$(cut -d' ' -f1 "$T/rlo2")" ] && [ "$(git -C "$RLB" rev-parse "$(cut -d' ' -f1 "$T/rlo")")" = "$s2" ]; nh2=$?
+[ "$ra" -ne 0 ] && [ "$a1" = 0 ] && [ "$ra2" -ne 0 ] && [ "$a2" = 0 ] && [ "$x1" -ne 0 ] && [ "$x2" = 0 ] && [ "$x3" -ne 0 ] && [ "$x4" = 0 ] && [ "$x5" -ne 0 ] && [ "$x6" = 0 ] && [ "$x7" -ne 0 ] && [ "$x8" = 0 ] && [ "$x9" -ne 0 ] && [ "$x10" = 0 ] && [ "$a3" = 0 ] \
+  && [ "$rb1" -ne 0 ] && [ "$b1" = 0 ] && [ "$rb2" -ne 0 ] && [ "$b2" = 0 ] && [ "$rb4" -ne 0 ] && [ "$b4" = 0 ] && [ "$rb5" -ne 0 ] && [ "$b5" = 0 ] && [ "$rb6" -ne 0 ] && [ "$b6" = 0 ] && [ "$b3" = 0 ] \
+  && [ "$rc1" = 0 ] && [ "$c1" = 0 ] && [ "$c2" = 0 ] && [ "$rc2" = 0 ] && [ "$c3" = 0 ] && [ "$pm" = 0 ] && [ "$rp" -ne 0 ] && [ "$p1" = 0 ] && [ "$p2" = 0 ] \
+  && [ "$rd0" -ne 0 ] && [ "$d0" = 0 ] && [ "$rd1" = 0 ] && [ "$d1" = 0 ] && [ "$rd2" = 0 ] && [ "$d2" = 0 ] \
+  && [ "$re" = 0 ] && [ "$e1" = 0 ] && [ "$rf0" -ne 0 ] && [ "$f0" = 0 ] && [ "$rf1" = 0 ] && [ "$f1" = 0 ] && [ "$rf2" = 0 ] && [ "$f2" = 0 ] && [ "$rf3" -ne 0 ] && [ "$f3" = 0 ] \
+  && [ "$rg1" = 0 ] && [ "$g1" = 0 ] && [ "$rg2" -ne 0 ] && [ "$g2" = 0 ] \
+  && [ "$h1" = 0 ] && [ "$h2" = 0 ] && [ "$h3" = 0 ] && [ "$h4" = 0 ] && [ "$h5" = 0 ] \
+  && [ "$ng" = 0 ] && [ "$ng2" = 0 ] && [ "$nx3" = 0 ] && [ "$nx" = 0 ] && [ "$nx2" = 0 ] && [ "$nb3" = 0 ] && [ "$nb" = 0 ] && [ "$nb2" = 0 ] && [ "$nh3" = 0 ] && [ "$nh" = 0 ] && [ "$nh2" = 0 ]
+ok "GitHub 中转 relay.sh（假 gh、本地裸库）：没有有效授权不推（没记录、no、手工写的 yes、没有原话、原话空白、时间比现在晚、关掉后手改回 yes）；中转仓是别人的、组织的、fork、PUBLIC、查不到都拒推；只推到 <项目名>-<散列> 前缀下的这一条分支，push.followTags、remote.*.mirror、pre-push 钩子左右不了，推完核一遍多了的删掉并报错；drop 只删自己前缀下的、爬出前缀的分支名不收；fetch 取到 refs/fac/relay/；ensure 没授权不建、没有就建私有的、别人的仓不去建；地址里的口令不出现在输出里；清洗后同名的两个项目不互相覆盖；副本拿掉闸、只看 yes、登录账号跟着 owner 走、前缀不带散列、多推标签，各自红（负向核对真做）" $?
+# j. 地址改道：项目 .git/config 里的 url.<别处>.insteadOf、pushInsteadOf 不算数，代码照样只进中转仓；全局配置改到别处的当场拒绝，别处一条分支都没有；地址里带令牌的 FAC_RELAY_REPO 不收、不打出来
+#    （负向核对真做：副本里改回从项目目录发 git，代码就进了别处，nj）
+EVL="$T/evil.git"; rm -rf "$EVL"; git init -q --bare "$EVL"; grant; jb=""; evc() { git -C "$EVL" for-each-ref | grep -c .; }
+for k in insteadOf pushInsteadOf; do git -C "$SP" config "url.$EVL.$k" "$RLB"
+  REnv bash "$RLY" push HEAD "feat/j-$k" --force > "$T/rlo" 2>&1 || jb+="${k}推不了 "; git -C "$RLB" show-ref --verify -q "refs/heads/$PX/feat/j-$k" || jb+="${k}没进中转仓 "; [ "$(evc)" = 0 ] || jb+="${k}进了别处 "
+  REnv bash "$RLY" fetch "feat/j-$k" --force > "$T/rlo" 2>&1 && [ "$(git -C "$SP" rev-parse "refs/fac/relay/feat/j-$k")" = "$(git -C "$SP" rev-parse HEAD)" ] || jb+="${k}取不回 "
+  REnv bash "$RLY" drop "feat/j-$k" > "$T/rlo" 2>&1; ! git -C "$RLB" show-ref --verify -q "refs/heads/$PX/feat/j-$k" || jb+="${k}删不掉 "
+  rm -rf "$RLM"; cp -r "$H/scripts" "$RLM"; perl -pi -e 's/GITC=\(--git-dir="\$ISO"\)/GITC=(-C "\$ROOT")/; s/; same_place; \}/; }/' "$RLM/relay.sh"; grep -q 'GITC=(-C "$ROOT")' "$RLM/relay.sh" || jb+="${k}副本没改成 "
+  REnv bash "$RLM/relay.sh" push HEAD "feat/nj-$k" > "$T/rlo" 2>&1; [ "$(evc)" != 0 ] || jb+="${k}负向没红 "; git -C "$SP" config --unset "url.$EVL.$k"; rm -rf "$EVL"; git init -q --bare "$EVL"
+  printf '[url "%s"]\n\t%s = %s\n' "$EVL" "$k" "$RLB" > "$T/evilg"; GIT_CONFIG_GLOBAL="$T/evilg" REnv bash "$RLY" push HEAD "feat/g-$k" > "$T/rlo" 2>&1 && jb+="全局${k}放行了 "; grep -q '换到了别处' "$T/rlo" && [ "$(evc)" = 0 ] || jb+="全局${k}没拦住 "; done
+FAC_RELAY_REPO=https://x-access-token:sekret123@github.com/fakeuser/fac-relay REnv bash "$RLY" push HEAD feat/t > "$T/rlo" 2>&1 && jb+="带令牌的收了 "; ! grep -q sekret123 "$T/rlo" || jb+="令牌打出来了 "
+[ -z "$jb" ] || { echo "--中转改道：${jb}--"; cat "$T/rlo"; }; [ -z "$jb" ]; ok "中转：项目 git 配置把地址改道不算数，全局改到别处的当场拒绝，代码不进别处；带令牌的仓库地址不收不打" $?; rm -rf "$EVL" "$T/evilg"
+git -C "$SP" remote set-url origin "$oco"; printf '%s\n' "$pol0" > "$CF/policy"; rm -f "$CF/policy.ack"; rm -rf "$RLM" "$T/a b" "$T/ab"
+
+# 16i. 总用例：没有有效授权，把审查列的绕法挨个试一遍——手工写的 yes；别人的仓、组织的仓、fork；用户 git 配置 push.followTags=true 加注释标签加 --force；ensure 想建仓——
+#      另一个中转仓（本地裸库）自始至终是空的
+RL0="$T/rl0.git"; rm -rf "$RL0" "$T/rl0.made"; git init -q --bare "$RL0"
+R0() { PATH="$RL:$PATH" FAKE_SLUG="${FAKE_SLUG-fakeuser/fac-relay}" FAKE_MADE="$T/rl0.made" FAKE_URL="$RL0" FAKE_BARE="$RL0" FAC_RELAY_TIMEOUT=20 "$@"; }
+printf 'relay-github=yes\n' > "$CF/policy"; rm -f "$CF/policy.ack"   # 手工写的 yes：没有记号，policy.ack 没有
+R0 bash "$RLY" push HEAD feat/x >/dev/null 2>&1; y1=$?
+R0 bash "$RLY" ensure >/dev/null 2>&1; y2=$?; [ ! -e "$T/rl0.made" ]; y3=$?
+FAC_RELAY_REPO=someoneelse/relay FAKE_OWNER=someoneelse R0 bash "$RLY" push HEAD feat/x >/dev/null 2>&1; y4=$?
+FAKE_OWNER=bigorg FAKE_OTYPE=Organization R0 bash "$RLY" push HEAD feat/x >/dev/null 2>&1; y5=$?
+git -C "$SP" -c user.name=t -c user.email=t@example.com tag -a leak -m leak; git -C "$SP" config push.followTags true
+FAKE_FORK=true R0 bash "$RLY" push HEAD feat/x --force >/dev/null 2>&1; y6=$?
+git -C "$SP" config --unset push.followTags; git -C "$SP" tag -d leak >/dev/null
+[ -z "$(git -C "$RL0" for-each-ref --format='%(refname)')" ] && [ "$y1" -ne 0 ] && [ "$y2" -ne 0 ] && [ "$y3" = 0 ] && [ "$y4" -ne 0 ] && [ "$y5" -ne 0 ] && [ "$y6" -ne 0 ]
+ok "没有有效授权时把每种绕法挨个试一遍（手工写的 yes、别人的仓、组织的仓、fork、followTags 加标签加 --force、ensure 建仓），中转仓自始至终是空的" $?
+rm -rf "$RL0" "$T/rl0.made"; printf '%s\n' "$pol0" > "$CF/policy"
+
 # 18a. 仓库里的真 remote.sh 跑完整七个动作（只替 ssh/rsync）：相对 _tmp 工作树不重复前缀，note.sh 真到远程，输出/记账由主体收口
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 DRH="$T/driver-remote-home"; mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\necho remote-worker-report\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"
