@@ -4,9 +4,16 @@ sc_fixture
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
 export FAC_PROBE_TIMEOUT=30 FAC_PROBE_COOLDOWN=90   # 探测超时留到慢机器也站得住；冷却不真等，过期的用例直接拨缓存时间戳
-export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4"   # 本机容量全程钉死；只有 1b 那条真探测脚本用例读真机
+export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80"   # 本机容量全程钉死；只有 1b 那条真探测脚本用例读真机
 unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
 mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
+command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"   # macOS 没有 timeout
+# 自检认不出仓库根就不跑（12-13 有人把这一份拷到 /tmp 跑，按脚本位置推出来的根成了 /，把整盘拷进临时目录，一台机器的 inode 用光）：
+# 拷到别处的、拷到家目录根的，都退出 2、说清原因，临时目录里一个文件不建（负向核对：拿掉开头核对根目录的那一段，退出码不是 2、临时目录里多出文件，红）
+scx="$T/sc-else"; mkdir -p "$scx/a/scripts" "$scx/b/scripts" "$scx/tmp"; cp "$H/scripts/selfcheck.sh" "$scx/a/scripts/"; cp "$H/scripts/selfcheck.sh" "$H/scripts/fac" "$scx/b/scripts/"; cp "$H/SKILL.md" "$scx/b/"
+sca="$(TMPDIR="$scx/tmp" timeout 20 bash "$scx/a/scripts/selfcheck.sh" 2>&1)"; ra=$?
+scb="$(HOME="$scx/b" TMPDIR="$scx/tmp" timeout 20 bash "$scx/b/scripts/selfcheck.sh" 2>&1)"; rb=$?
+[ "$ra" = 2 ] && [ "$rb" = 2 ] && has "$sca" '自检不跑' && has "$sca" '拷到了别处' && has "$scb" '自检不跑' && has "$scb" '家目录' && [ -z "$(ls -A "$scx/tmp")" ] && [ "$(ls -A "$scx/a")" = scripts ] && [ "$(ls -A "$scx/b" | LC_ALL=C sort | tr '\n' ' ')" = "SKILL.md scripts " ]; ok "自检认不出仓库根（拷到别处、拷到家目录根）就不跑：退出 2、说清原因，临时目录里一个文件不建 $sca | $scb" $?
 git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
 # 替身：资源组直接执行；工人按 $FAKE_RC 退出并写报告；gh 的主线结论由 $FAKE_MAIN 给
 cat > "$T/bin/systemd-run" <<'E'
@@ -81,6 +88,20 @@ mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "第一轮审查放行" $?
 awk -F'\t' 'END{exit !(NF==7 && $7 ~ /^r[0-9]+-/)}' _tmp/factory/reviews.tsv && [ "$(awk -F'\t' 'END{print $7}' _tmp/factory/reviews.tsv)" = "$(cat _tmp/factory/j1/out-engb/round)" ]; ok "审查完成一轮，reviews.tsv 第 7 段记下这一轮的令牌（老记录是 6 段）" $?
 FAKE_RC=3 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" 坏在这里; ok "工人失败时打出原因" $?
+# 本机：这件活的临时文件关进自己的目录（TMPDIR 指到 _tmp/factory/<活名>/out-<工人>/tmp），正常结束、失败、到点被掐断三种都不留
+# （负向核对：local 那一支不给工人 TMPDIR，头一处红；run_cleanup 不删它，后三处红）
+cat > "$EN/engt" <<'E'
+#!/usr/bin/env bash
+cd "$1" || exit 2; mkdir -p "$3"; printf '%s\n' "${TMPDIR:-}" > "$3/tmpdir.txt"; echo 留下的临时文件 > "${TMPDIR:-/tmp}/fac-tmp-probe.txt"
+case "$FAC_JOB" in *-fail) echo 坏在这里 > "$3/stderr.txt"; echo 3 > "$3/rc"; exit 3;; *-cut) sleep 1; echo 124 > "$3/rc"; exit 124;; esac
+echo 报告 > "$3/stdout.txt"
+E
+chmod +x "$EN/engt"; ltb=0
+for st in ok fail cut; do mkdir -p "_tmp/factory/lt-$st"; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > "_tmp/factory/lt-$st/brief.md"
+  lo="_tmp/factory/lt-$st/out-engt"; rm -rf "$lo"; bash "$F" run engt "lt-$st" "$X" 60 调研 > "$T/o" 2>&1; lr=$?   # 用调研：审查按分支数轮数，占了会让后面 j1 的复审闸错位
+  case "$st" in ok) [ "$lr" = 0 ];; *) [ "$lr" != 0 ];; esac || { ltb=1; echo "--lt-$st fac=$lr"; }
+  [ "$(cat "$lo/tmpdir.txt" 2>/dev/null)" = "$(cd "$T/r" && pwd -P)/$lo/tmp" ] && [ -s "$lo/rc" ] && [ ! -e "$lo/tmp" ] || { ltb=1; tail -4 "$T/o" | cut -c1-240; }; done
+ok "本机：临时文件关进这件活自己的 out 目录，正常结束、失败、到点被掐断三种都不留 tmp $([ $ltb = 0 ] || { echo "--"; for st in ok fail cut; do cat "_tmp/factory/lt-$st/out-engt/tmpdir.txt" 2>&1; ls -d "_tmp/factory/lt-$st/out-engt/tmp" 2>&1; done; })" $ltb
 [ -d _tmp/factory/j1/out-engb/old ]; ok "重派前旧结果挪走" $?
 bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; ok "失败的那轮不占名额" $?
 bash "$F" run engb j1 "$X" 60 审查 > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 复审闸; ok "第三轮审查拦住" $?

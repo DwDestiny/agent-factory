@@ -57,6 +57,13 @@ echo 'Pages inactive:                             0.'
 F
 cat > "$R/bin/df" <<'F'
 #!/bin/sh
+# -i 的列照 Linux（macOS 的少一列已用百分比）：探测从右往左数末尾四列（已用、可用、百分比、挂载点），两边一样。PDISK=- 时给 -：不按 inode 记的文件系统
+if [ "${1:-}" = -i ]; then
+  if [ "${PDISK:-}" = - ]; then echo 'Filesystem      Inodes  IUsed  IFree IUse% Mounted on'; echo "/dev/x                 -      -      -     - /"; exit 0; fi
+  echo 'Filesystem      Inodes  IUsed  IFree IUse% Mounted on'
+  echo "/dev/x           1000000 $(( 1000000 - ${PIFREE:-800000} )) ${PIFREE:-800000}  $(( (1000000 - ${PIFREE:-800000}) / 10000 ))% /"
+  exit 0
+fi
 echo 'Filesystem     1K-blocks    Used Available Use% Mounted on'
 echo "/dev/x           100000000 1000000 $(( ${PDISK:-40} * 1048576 ))  1% /"
 F
@@ -127,6 +134,11 @@ if [ -n "${DRIVER_REMOTE_HOME:-}" ]; then
   case "$last" in
   *base64*)
     b64=$(printf '%s\n' "$last" | sed -n 's/^(echo \([^ ]*\).*/\1/p')
+    # 顺手扫那两条远程命令（20c）：带了 SSH_LOG_TIMEOUT 就记下外层 timeout 给了几秒（ssh 的父进程就是它）；带了 SSH_HANG_SWEEP 就装死
+    case "$(printf '%s' "$b64" | base64 -d 2>/dev/null)" in *sweep_*)
+      [ -z "${SSH_LOG_TIMEOUT:-}" ] || ps -o args= -p "$PPID" >> "$SSH_LOG_TIMEOUT"
+      [ -z "${SSH_HANG_SWEEP:-}" ] || sleep 1000;;
+    esac
     if printf '%s' "$b64" | base64 -d 2>/dev/null | grep -q 'FACPROBE1'; then FAKE_PROBE_HOME="$rh" exec "$FR" "$last"; fi   # 探测也在这个家里跑：和 prepare 看到的是同一份 config
     printf '%s' "$b64" | base64 -d | bash;;
   *) bash -c "$last";;

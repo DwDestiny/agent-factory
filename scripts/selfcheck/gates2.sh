@@ -245,7 +245,8 @@ rm -f _tmp/factory/holds/factory-rlz _tmp/factory/holds/factory-rlz.release; git
 [ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ] && [ "$r" = 0 ]; ok "must-real.txt 行首“发版前：”经 fac accept 挂到发版前，不挂合并前" $?
 FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; [ "$(cut -f6 _tmp/factory/a1/accept.tsv)" = VERIFIED ]; ok "照规矩写的 VERIFIED 收得到" $?
 grep -q 验收守则 _tmp/factory/a1/out-enga/got.md; ok "验收人拿到守则" $?
-[ "$(git -C _tmp/wt-acc-a1 rev-parse HEAD)" = "$(git -C "$X" rev-parse HEAD)" ]; ok "验的是作者那份提交" $?
+# 出了结论，验收工作树和 acc/ 分支就收掉（结论、报告、台账在 _tmp/factory/<活名> 下留着）：验的是哪份提交看 accept.tsv 第 2 列（负向核对：accept 结尾不收工作树，“工作树不在了”红）
+[ "$(cut -f2 _tmp/factory/a1/accept.tsv)" = "$(git -C "$X" rev-parse HEAD)" ] && [ ! -e _tmp/wt-acc-a1 ] && ! git rev-parse -q --verify refs/heads/acc/a1 >/dev/null 2>&1 && [ -s _tmp/factory/a1/accept.tsv ] && [ -n "$(ls -d _tmp/factory/a1/evidence-*/ 2>/dev/null)" ]; ok "验的是作者那份提交（记在 accept.tsv）；出了结论验收工作树和分支收掉，证据和台账留着" $?
 rcp a1; ok "真验过的能开回执" $?
 # 同一轮出现两种结论不放行，取最差的（NOT_VERIFIED > INCONCLUSIVE > VERIFIED），说明“结论冲突”：同一份 verdict 里先写 VERIFIED 后写 NOT_VERIFIED；
 # 顶层 VERIFIED、证据子目录里带同一轮令牌的 NOT_VERIFIED（或 INCONCLUSIVE）；报告正文里先后写了两种。只认带这一轮令牌的 verdict，别的轮留下的不进来
