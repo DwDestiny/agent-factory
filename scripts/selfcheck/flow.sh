@@ -56,7 +56,7 @@ PY
 )"
 has "$fs" "old:5 hot:5"; ok "排序·每等 30 分钟加 1 分，低分活不被高分活永远压着 $fs" $?
 
-# f3b. 本项目可用位照方案算：13 个工位五个项目平分，别人闲时到 5；别人占了就回落到保底 2（负向核对：不算份额和闲位，p0/pbusy 不是 5/2，红）
+# f3b. 本项目可用位照方案算：13 个工位五个项目平分，别人闲时可借到上限；别人真占满了仍留保底 2（负向核对：不算份额和闲位，p0/pfull 不是 13/2，红）
 fseat="$(python3 - "$H" <<'PY' 2>&1
 import os,sys
 sys.path.insert(0,sys.argv[1]+"/scripts"); import flow
@@ -73,10 +73,10 @@ try:
     os.environ["FAC_SEATS"]="13"
     p0=flow.project_positions("pa",{})
     pbusy=flow.project_positions("pa",{"pb":2,"pc":2})
-    pactive=flow.project_positions("pa",{"pa":1})
+    pfull=flow.project_positions("pa",{"pb":4,"pc":4,"pd":3})
     specs=[{"name":str(i),"type":"主活","role":"作者","territory":["x%d/**"%i]} for i in range(5)]
     dec=flow.width_decision([{"type":"主活","role":"作者","territory":[]}],specs,0,"/none",project="pa",active_projects={"pa":1})
-    print("p0=%s pbusy=%s pactive=%s limit=%s"%(p0,pbusy,pactive,dec["limit"]))
+    print("p0=%s pbusy=%s pfull=%s limit=%s"%(p0,pbusy,pfull,dec["limit"]))
 finally:
     os.environ.pop("FAC_SEATS",None)
     for p,old in ((pp,op),(sp,oshr)):
@@ -86,7 +86,7 @@ finally:
         else: open(p,"wb").write(old)
 PY
 )"
-has "$fseat" "p0=5" && has "$fseat" "pbusy=2" && has "$fseat" "pactive=4" && has "$fseat" "limit=4"; ok "宽度·本项目可用位=全厂工位×0.75×份额+别人没用的位，在跑的扣掉 $fseat" $?
+has "$fseat" "p0=13" && has "$fseat" "pbusy=9" && has "$fseat" "pfull=2" && has "$fseat" "limit=4"; ok "宽度·本项目可用位=保底份额+别人没用的位，别人占满仍留保底，在跑的扣掉 $fseat" $?
 
 # f4. 同波并行：地盘不重叠的两件一起放，重叠的留队；state.json 写 width（负向核对：不做地盘互斥 fa3 也派出，红；不写 width，红）
 clnflow

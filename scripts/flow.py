@@ -35,6 +35,7 @@ WIDTH_EXEMPT_TYPES = {"返工", "单件验收", "批次走查", "对抗审"}
 RISKS = ("无", "数据", "权限", "对外接口", "钱", "难回头")
 BATCHES = ("自动", "单独")
 DEFAULT_WIDTH = 5
+MAX_AUTHOR_ESTIMATE = 60
 STARVE_STEP_S = 1800
 
 
@@ -229,7 +230,7 @@ def seat_total(env=None):
             pass
     seats = 0
     for eng in (env.get("FAC_ENGINES") or "").split():
-        key = re.sub(r"[^A-Za-z0-9]", "", eng.split("@", 1)[0]).upper()
+        key = eng.split("@", 1)[0].upper().replace("-", "_")
         capraw = (env.get("FAC_CAP_" + key) or "").strip()
         try:
             n = int(capraw) if capraw else 1
@@ -270,16 +271,17 @@ def project_weights(project):
 
 
 def project_positions(project, active_projects=None, env=None):
-    """本项目还剩下的可用位：全厂工位×0.75×份额是保底位，别的项目没用的位可以加进来；本项目在跑的扣掉。"""
+    """本项目还剩下的可用位：全厂工位×0.75×份额是保底位；别的项目没用的位可以借，别人真占了仍留住保底位。本项目在跑的扣掉。"""
     total = seat_total(env)
     weights = project_weights(project)
     tw = sum(weights.values()) or 1.0
-    reserved = {n: int(math.ceil(total * 0.75 * w / tw)) for n, w in weights.items()}
+    share = weights.get(project, 1.0) / tw
+    guaranteed = max(1, int(math.ceil(total * 0.75 * share)))
     active_projects = active_projects or {}
     mine_active = int(active_projects.get(project, 0) or 0)
     other_active = sum(int(v or 0) for n, v in active_projects.items() if n != project)
-    free_pool = max(0, total - sum(reserved.values()) - other_active)
-    return max(0, reserved.get(project, 1) + free_pool - mine_active)
+    total_allowed = max(guaranteed, total - other_active)
+    return max(0, total_allowed - mine_active)
 
 
 def width_decision(active_specs, queued_specs, control_count, accepts_path, cap=None, project="", active_projects=None):
@@ -351,8 +353,8 @@ def inspect_rows(rows):
     for r in rows:
         name = r.get("name", "")
         emin, elines = r.get("estimate_minutes"), r.get("estimate_lines")
-        if emin is not None and emin > 60:
-            notes[name].append("太大：预估 {:g} 分超过 60，先派开路活".format(emin))
+        if emin is not None and emin > MAX_AUTHOR_ESTIMATE:
+            notes[name].append("太大：预估 {:g} 分超过 {:g}，先派开路活".format(emin, MAX_AUTHOR_ESTIMATE))
         cc, found = criteria_count(r.get("text", ""))
         if not found or cc == 0:
             notes[name].append("缺判据：没有“## 判据”或里面没有条目")

@@ -1313,8 +1313,8 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
     if deps_waiting:
         return "waiting", "等依赖 {}".format("、".join(deps_waiting))
     if flow.enabled():
-        if spec.get("role") == "作者" and spec.get("estimate_minutes") is not None and float(spec["estimate_minutes"]) > 60:
-            emit(root, st, "活太大", "{} 预估 {:g} 分，超过 60 分不收。先派一件开路活：读代码，交拆分清单（件、结果、地盘、依赖、预估）和接口骨架，再按清单入队".format(job, float(spec["estimate_minutes"])), job=job, level="suspend", step_mode=step_mode)
+        if spec.get("role") == "作者" and spec.get("estimate_minutes") is not None and float(spec["estimate_minutes"]) > flow.MAX_AUTHOR_ESTIMATE:
+            emit(root, st, "活太大", "{} 预估 {:g} 分，超过 {:g} 分不收。先派一件开路活：读代码，交拆分清单（件、结果、地盘、依赖、预估）和接口骨架，再按清单入队".format(job, float(spec["estimate_minutes"]), flow.MAX_AUTHOR_ESTIMATE), job=job, level="suspend", step_mode=step_mode)
         remind_territory_once(root, st, spec)
         running = (flow_ctx or {}).get("running") or []
         blocked_by = territory_block(spec, running)
