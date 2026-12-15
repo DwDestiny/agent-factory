@@ -541,7 +541,7 @@ printf '{"t":"x","job":"prcpt","engine":"zcode","role":"作者","br":"factory-pr
 ' >> _tmp/factory/tally.jsonl
 qjob prcpt-验收 验收 zcode 0.5 "需要：无界面"
 start_pump
-waitfor '[ -s _tmp/factory/prcpt-验收/accept.tsv ]'; a=$?
+waitfor '[ -s _tmp/factory/prcpt-验收/accept.tsv ] || ! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; b=$?
 stop_pump
 accst="$(cut -f6 _tmp/factory/prcpt-验收/accept.tsv 2>/dev/null)"
