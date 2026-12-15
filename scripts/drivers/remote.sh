@@ -207,6 +207,13 @@ cmdof() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>
 # 只读对象、不是工人，不算有人在用；真要删目录时先收掉，不然它攥着已删的文件，空间还不回来
 githelper() { case "$(cmdof "$1")" in "git cat-file --batch"*|"git check-ignore "*--stdin*) return 0;; esac; return 1; }   # githelper <pid>：只认从标准输入收问题的只读 git 助手
 reap() { local p CW; CW="$(cwds)" || return 0; for p in $(inside "$1"); do githelper "$p" && kill "$p" 2>/dev/null; done; return 0; }   # reap <目录>：收掉停在里面的 git 助手
+# reapgone [活名]：停掉工作目录已经删了还在跑的进程（工人自己开的浏览器、服务，没带这一轮的令牌，按令牌停不到）。2026-12-15：一个无头浏览器留在删掉的目录里画三维画了
+# 一小时四十多分钟，占着 6.5 个核，派活的以为那台机器满了。只认 ~/fac/work/ 底下、系统标了“已删”的；不给活名就是这台上所有的。只有 /proc 的系统标得出，别处不做
+reapgone() { local r p ps="" CW; [ -d /proc/self ] && CW="$(cwds)" && r="$(cd "$HOME" 2>/dev/null && pwd -P)/fac/work/" || return 0
+  ps="$(printf '%s\n' "$CW" | awk -v r="$r" -v j="${1:-}" '{p=$1; sub(/^[0-9]+ /,"")} index($0,r)==1 && / \(deleted\)$/ {n=substr($0,length(r)+1); sub(/ \(deleted\)$/,"",n); sub(/\/.*/,"",n); if (j=="" || n==j) print p}')"
+  [ -n "$ps" ] || return 0
+  kill $ps 2>/dev/null; sleep 1; for p in $ps; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done
+  echo "停掉 $(printf '%s\n' "$ps" | grep -c .) 个进程：工作目录已经删了还在跑"; return 0; }
 rmjob() {   # rmjob <活名>：结果目录（连临时目录）、工作目录一起删，destroy files、扫残留都从这里走。短临时目录先清：它的路径记在结果目录里，结果目录一删就找不到了
   rmtmp "$1" || return
   rmdel out "$1" || return
@@ -346,7 +353,7 @@ print(" ".join(sorted({str(x.get("job") or "") for x in placing.active_leases(pl
 PYBUSY
 )"
   skip="$JOB $busyjobs"
-  out="$(rsh_t "$tsw" "$(printf '%s\n' "$GUARD" "KEEP=$KEEP" "JOB=$(q "$JOB")" "PROJECT=$(q "$PROJECT")" "SKIP=$(q "$skip")" "CTL=$(q "$CTLID")" sweep_dirs sweep_mat sweep_branch_list)" 2>/dev/null)" || { echo "顺手扫 $H 没扫成（$(twhy "$?" "$tsw")），不影响派工" >&2; return 0; }
+  out="$(rsh_t "$tsw" "$(printf '%s\n' "$GUARD" "KEEP=$KEEP" "JOB=$(q "$JOB")" "PROJECT=$(q "$PROJECT")" "SKIP=$(q "$skip")" "CTL=$(q "$CTLID")" reapgone sweep_dirs sweep_mat sweep_branch_list)" 2>/dev/null)" || { echo "顺手扫 $H 没扫成（$(twhy "$?" "$tsw")），不影响派工" >&2; return 0; }
   # 候选分支的提交要被主控机的有效引用包含（分支、远程分支、标签上都算）才算“主控机仓库里有”：游离对象（以前的分支删了、对象还留着）不算，
   # 不然删了远程这份分支，这个提交在主控机就只剩没人引用的对象，会被 git 回收
   while IFS=$'\t' read -r _ br sha; do [ -n "$br" ] && [ -n "$(git -C "$ROOT" for-each-ref --contains "$sha" --format='%(refname)' 2>/dev/null | head -1)" ] && cands+="$br	$sha"$'\n'; done <<<"$out"
@@ -460,17 +467,17 @@ drop_cmd() {
   discard_env || :
   echo "  远程的提交留在本机 refs/fac/${JOB}，没丢。不要远程这份就丢弃：fac health --drop ${JOB} ${ENG}（删以前会再核一遍远程工人没在跑、工作目录干净）" >&2
 }
-# 工人在远程另开的分支、stash，远程目录一删就没了：内容不在当前分支和克隆来的分支里的，先推回裸仓库、再取进本机 refs/fac/<活名>-extra/，取不回就当没收回、不许删。
+# 工人在远程另开的分支、标签、stash，远程目录一删就没了：内容不在当前分支和克隆来的分支里的，先推回裸仓库、再取进本机 refs/fac/<活名>-extra/，取不回就当没收回、不许删。
 # 被 .gitignore 挡住的文件按规矩不算成果（提交、_tmp/out、_tmp/evidence 才算），只列出来说一声；装出来的依赖、缓存不列
 save_extra() {
   local o kept ign rc
   rm -f "$OUT/extra.txt"; [ -z "$rwmiss" ] || return 0
   o="$(rsh "cd \"\$HOME/\"$(q "$RW") 2>/dev/null || exit 3
 cur=\"\$(git symbolic-ref -q HEAD || :)\"
-{ git for-each-ref --format='%(refname) %(objectname)' refs/heads; git stash list --format='stash %H' 2>/dev/null; } | { i=0; while read -r r c; do
+{ git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags; git stash list --format='stash %H' 2>/dev/null; } | { i=0; while read -r r c; do
   [ \"\$r\" != \"\$cur\" ] || continue
   [ -n \"\$(git rev-list -n1 \"\$c\" --not HEAD --remotes 2>/dev/null)\" ] || continue
-  i=\$((i+1)); n=\"\${r#refs/heads/}\"; [ \"\$r\" != stash ] || n=\"stash-\$i\"
+  i=\$((i+1)); n=\"\${r#refs/heads/}\"; n=\"\${n#refs/}\"; [ \"\$r\" != stash ] || n=\"stash-\$i\"
   git push -qf origin \"\$c:refs/fac-extra/\"$(q "$JOB")\"/\$n\" >/dev/null 2>&1 || exit 4; printf 'FAC_KEEP:%s\n' \"\$n\"
 done; } || exit 4
 git status --short --ignored 2>/dev/null | sed -n 's/^!! /FAC_IGN:/p' | grep -vE '(^FAC_IGN:|/)(_tmp|_ref|node_modules|target|dist|build|out|coverage|vendor|[.]venv|venv|__pycache__|[^/]*cache[^/]*|[.]next|[.]gradle|[.]idea|[.]DS_Store)(/|$)|[.](pyc|class|o|log)$' | head -8; exit 0" 2>/dev/null)"; rc=$?
@@ -894,6 +901,7 @@ FAC_RUN_TOKEN=""   # 只认这件活登记的令牌：从环境里继承来的�
 out="\$HOME/$ROUT"
 [ -f "\$out/run.env" ] && . "\$out/run.env"
 scanpids() {
+  CW="\$(cwds)" && inside "\$HOME/fac/work/\$JOB" | grep -vx "\$\$" | tr '\n' ' '   # 工作目录停在这件活里的也算：工人自己起的浏览器、服务不一定带着令牌
   tok="\${FAC_RUN_TOKEN:-}"
   [ -n "\$tok" ] || return 0
   if [ -d /proc ]; then
@@ -931,7 +939,8 @@ left="\$(leftpids)"
 if [ -n "\$left" ]; then echo "还有本轮远程工人进程没停掉：\$left" >&2; exit 3; fi
 EOS
   # 只许在 settle 核过以后调（fac run 收尾、FAC_RECOVER 的 pull）：结果目录连临时目录、工作目录一起删，远程那头只走 rmjob（delok 验过才删；核不过退 3，目录都留着）
-  rmscript="$(printf '%s\n' "$GUARD" "JOB=$(q "$JOB")" 'rmjob "$JOB" || { echo "${DELWHY}：远程目录没删，占用别释放" >&2; exit 3; }')"
+  rmscript="$(printf '%s\n' "$GUARD" "JOB=$(q "$JOB")" 'rmjob "$JOB" || { echo "${DELWHY}：远程目录没删，占用别释放" >&2; exit 3; }; reapgone "$JOB"')"
+  stopscript="$(printf '%s\n' "$GUARD" "JOB=$(q "$JOB")"; printf '%s' "$stopscript")"
   case "$phase" in
   stop) rsh "$stopscript" ;;
   files) rsh "$rmscript" ;;

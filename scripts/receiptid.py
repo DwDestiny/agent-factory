@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 DOC_EXT = (".md", ".markdown", ".mdown", ".rst", ".adoc")   # .txt 不算：requirements.txt、CMakeLists.txt 是程序读的
-DOC_NAME = ("changelog", "readme", "notice", "license", "copying")
+DOC_NAME = ("changelog", "news", "history", "readme", "notice", "license", "copying")
 
 
 def run(argv, data=None):

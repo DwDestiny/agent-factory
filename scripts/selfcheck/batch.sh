@@ -115,7 +115,7 @@ echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; FAC_CHECK=true bash "$F" 
 python3 - "$H/scripts" <<'PYD'
 import sys; sys.path.insert(0, sys.argv[1]); from receiptid import is_doc
 assert not any(map(is_doc, ("a/changelog.py", "readme.js", "requirements.txt", "CMakeLists.txt", "license_check.sh", "NOTICE.go")))
-assert all(map(is_doc, ("CHANGELOG.md", "README", "README.en.md", "LICENSE", "license.txt", "docs/a.rst")))
+assert all(map(is_doc, ("CHANGELOG.md", "README", "README.en.md", "LICENSE", "license.txt", "NEWS.txt", "docs/a.rst")))
 PYD
 bok "名字像文档的代码照代码认，只有真文档才免查上下文" $?
 # 旧算法开在扁平文件名下的回执继续认（负向核对：删了 legacy 兜底，oldr 没有 v2 文件可认，红）

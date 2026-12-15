@@ -1405,6 +1405,18 @@ kill -0 $op 2>/dev/null; wc=$?; kill -9 $np $op 2>/dev/null; wait $np $op 2>/dev
 [ "$wa$wb$wc" = 000 ]; r=$?; [ $r = 0 ] || { echo "--20d 活名=$wa 没令牌的停净=$wb 旁人的没动=$wc--"; cat "$T/c3out"; }
 ok "停远程活：带命令行记号的活名驱动也不收；没令牌又不理 TERM 的停到真没了才算停；环境里别人的令牌不沿用" $r
 
+# 20d2. 工人自己起的浏览器、服务不带令牌：停活时按工作目录认得出；目录已经删了还在跑的，删目录时、下次派活前停掉；别的活的不动（2026-12-15：一个无头浏览器留在删掉的目录里占了 6.5 个核一小时四十多分钟）
+#       （负向核对：scanpids 去掉按目录认的那句，第一半红；reapgone 直接返回，第二半红；去掉“已删”的判断，别的活的进程被停，红）
+for x in cwdj othj; do mkdir -p "$DRH/fac/work/$x/sub" "$DRH/fac/out/$x"; done
+p1="$(cd "$DRH/fac/work/cwdj/sub" && { env -u FAC_RUN_TOKEN sleep 300 >/dev/null 2>&1 & echo $!; })"; p2="$(cd "$DRH/fac/work/othj" && { sleep 300 >/dev/null 2>&1 & echo $!; })"
+dead() { local s; s="$(ps -o stat= -p "$1" 2>/dev/null)"; case "$s" in ''|Z*) return 0;; esac; return 1; }
+dsh "destroy stop" FAC_JOB=cwdj FAC_OUT="$T/injo2"; a=$?; dead "$p1"; b=$?; dead "$p2" && c=1 || c=0
+d=0; if [ -d /proc/self ]; then
+  p3="$(cd "$DRH/fac/work/cwdj/sub" && { sleep 300 >/dev/null 2>&1 & echo $!; })"; rm -rf "$DRH/fac/work/cwdj"; gsh 'reapgone' > "$T/o"; dead "$p3" && has "$(cat "$T/o")" '停掉 1 个进程' || d=1; dead "$p2" && d=2; kill -9 "$p3" 2>/dev/null; fi
+kill -9 "$p1" "$p2" 2>/dev/null; rm -rf "$DRH/fac/work/cwdj" "$DRH/fac/work/othj" "$DRH/fac/out/cwdj" "$DRH/fac/out/othj" "$T/injo2"
+[ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--20d2 停=$a 按目录认=$b 旁人的没动=$c 已删的=$d--"; cat "$T/c3out" "$T/o"; }
+ok "工人自己起的、不带令牌的进程：停活时按工作目录停掉；工作目录已经删了还在跑的也停；别的活的不动" $r
+
 ref4="$T/ref4"; : > "$ref4"; touch_rel -345600 "$ref4"; ref20="$T/ref20"; : > "$ref20"; touch_rel -1728000 "$ref20"   # 4 天前（过了 3 天、没过 14 天）、20 天前
 OTHER=fedcba9876543210
 mkout2() { mkdir -p "$DRH/fac/out/$1/o"; echo x > "$DRH/fac/out/$1/o/stdout.txt"; [ -z "${2:-}" ] || printf 'FAC_CTL=%s\nFAC_AT=1\n' "$2" > "$DRH/fac/out/$1/fac-ctl"; }
