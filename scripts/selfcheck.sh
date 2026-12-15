@@ -594,7 +594,7 @@ printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\n### 操作步�
 # 范围清单棘轮：land 只看本分支相对主线新加的 .md 行；命中就拦，写理由才合并进 bypass.tsv
 # （负向核对：land_item 不调 scope_gate，第一次就合上，前半红；扫整份文件而不是新增行，后面的棘轮用例红；FAC_SCOPE_OK 不记账，后半红）
 mcnt() { git fetch -q; git rev-list --count origin/main; }
-sl() { X="$T/r/_tmp/wt-$1"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
+sl() { local xw="$T/r/_tmp/wt-$1"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; bash "$F" land "$xw" 标题 "$T/body" > "$T/o" 2>&1; }
 mk sc1 sc1; W="$T/r/_tmp/wt-sc1"; printf '# 说明\n\n本版不做：后台\n' > "$W/note.md"; git -C "$W" add note.md; git -C "$W" commit -qm 范围说法
 bash "$F" receipt wt-sc1 --user 看过了 >/dev/null; q=$?
 n0=$(mcnt); sl sc1; a=$?; r="$(cat "$T/o")"; has "$r" 'note.md:3' && has "$r" '本版不做：后台' && has "$r" '范围只写在' && has "$r" '这里放链接'; b=$?; n1=$(mcnt)
