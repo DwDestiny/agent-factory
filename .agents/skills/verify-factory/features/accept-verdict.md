@@ -44,7 +44,8 @@ one() {  # one <变量设置…> <输出里要有的一句>：派一次验收，
   grep -qF -- "$want" "$VF_EV/verdict$n.txt" || { echo "第 $n 次没看到：$want"; bad=$((bad+1)); }
 }
 mkdir -p "$VF_PROJECT/_tmp/factory"
-brief() { mkdir -p "$VF_PROJECT/_tmp/factory/accv$1"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n验证标记：VERIFY_FACTORY_BRIEF\nVERIFY_FACTORY_ACCEPT\n' > "$VF_PROJECT/_tmp/factory/accv$1/brief.md"; }
+brief() { mkdir -p "$VF_PROJECT/_tmp/factory/accv$1"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n验证标记：VERIFY_FACTORY_BRIEF\nVERIFY_FACTORY_ACCEPT\n' > "$VF_PROJECT/_tmp/factory/accv$1/brief.md"
+  printf '# 这几轮的共同前提\n夹具：同一条分支连派八次，验的是 verdict 怎么核，不是返工。这是第 %s 次派。\n' "$1" > "$VF_PROJECT/_tmp/factory/accv$1/premise.md"; }   # 同一分支两轮没过，第 3 次起 fac accept 先要共同前提（_tmp/factory/<活名>/premise.md）才派，而且每多一轮没过它必须换过（和上次放行时一个字不差就拦）：这里是夹具连派，每次写一份不一样的
 for i in 1 2 3 4 5 6 7 8; do brief $i; done
 grep -q '^轮次：r[0-9]*-' "$VF_PROJECT/_tmp/factory/accv1/brief.md" 2>/dev/null && bad=$((bad+1))   # 没派过之前任务书里还没有令牌
 rm -f "$VF_PROJECT/_tmp/factory/holds/factory-authorx"; rm -rf "$VF_PROJECT/_tmp/wt-authorx/_tmp/evidence"

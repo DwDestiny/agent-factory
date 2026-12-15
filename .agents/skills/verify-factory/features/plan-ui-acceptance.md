@@ -53,7 +53,7 @@ PY
 grep -q 'UI_RULE_OK' "$VF_EV/ui0.txt" || bad=$((bad+1)); rm -rf "$u"
 facrun resources --now > "$VF_EV/resources.txt" 2>&1
 # 本机能不能做界面验收看 resources.txt 的“能接”一栏，下面 plan1、plan5 两种都对
-if awk '$1=="本机"{for(i=4;i<=NF;i++) if($i=="界面验收") f=1} END{exit !f}' "$VF_EV/resources.txt"; then localui=1; else localui=0; fi
+if LC_ALL=C awk '$1=="本机"{for(i=4;i<=NF;i++) if($i=="界面验收") f=1} END{exit !f}' "$VF_EV/resources.txt"; then localui=1; else localui=0; fi
 mkdir -p "$VF_PROJECT/_tmp/factory/uip"
 # 1. 任务书写 界面验收：要界面，只去有浏览器的地方
 printf '# 验收 uip\n资源：cpu=0.1 mem=0.1。\n需要：界面验收\n' > "$VF_PROJECT/_tmp/factory/uip/brief.md"

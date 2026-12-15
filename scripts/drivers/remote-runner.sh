@@ -9,6 +9,13 @@ command -v timeout >/dev/null 2>&1 || PATH="$HOME/$KIT/compat:$PATH"; export PAT
 export FAC_PATH_SH="$HOME/$KIT/fac-path.sh"   # 启动脚本从这儿补它的 PATH，和 --probe 探的时候是同一条
 export FAC_WORKER_ROLE FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL FAC_RUN_TOKEN
 mkdir -p "$out/o"
+# 验收活的起止负载记在 $out/o/load.txt，随输出带回主控机（fac accept 只拿它判忙不忙，不拿主控机的顶替）：每行 起止、机器（场所名）、时间、loadavg、核数、在跑的 fac 活，
+# 和主控机 fac 记的同一格式。在哪台机器上跑就在哪台读；读不到写“读不到”。FAC_LOADAVG 是自检钉负载用的（这台机器自己的环境里设了才算，驱动不传）
+loadavg() { if [ -r /proc/loadavg ]; then cut -d' ' -f1-3 /proc/loadavg; else sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1,$2,$3}'; fi; }
+ncpu() { getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1; }
+loadline() { local l="" c; [ -z "${FAC_LOADAVG:-}" ] || l="$FAC_LOADAVG"; [ -n "$l" ] || l="$(loadavg)"; c="$(ncpu)"
+  printf '%s\t%s\t%s\t%s\t%s\t在跑的 fac 活：远程机上看不到\n' "$1" "${FAC_PLACE:-远程}" "$(date -u +%FT%TZ)" "${l:-读不到}" "${c:-读不到}"; }
+[ "$ROLE" = 验收 ] && loadline 开始 > "$out/o/load.txt"   # 每轮重写：上一轮留下的不冒充这一轮
 snap() { pct="$1"
   { echo "## git status --short"; GIT_OPTIONAL_LOCKS=0 git status --short 2>/dev/null; echo; echo "## git diff --stat"; git diff --stat 2>/dev/null; git diff --cached --stat 2>/dev/null; } > "$out/o/snapshot-$pct.txt"
 }
@@ -30,6 +37,7 @@ beat() {
   done ) & hbpid=$!
 bash "$HOME/$KIT/engine" "$HOME/$RW" "$out/brief.run.md" "$out/o" "$TMO"
 wrc=$?
+[ "$ROLE" = 验收 ] && loadline 结束 >> "$out/o/load.txt"
 kill "$hbpid" 2>/dev/null; wait "$hbpid" 2>/dev/null || :
 printf '%s\n' "$wrc" > "$out/rc"
 git push -q -f origin "HEAD:refs/heads/$BRANCH" || echo $? > "$out/push.rc"

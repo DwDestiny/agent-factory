@@ -26,7 +26,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 
 前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。
 
-文中的 `fac` 就是 `scripts/fac`，在项目目录里用完整路径运行。
+文中 `fac` 就是 `scripts/fac`，在项目目录里用完整路径运行。
 
 ## 每次醒来先做三步
 1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。
@@ -107,5 +107,5 @@ fac said | stats | gates | skills [天数]  用户纠正 | 版本效果 | 闸门
 fac update [stable|beta]  更新本 skill；可换正式版或测试版
 fac selfcheck  改了本 skill 就跑
 ```
-任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所里自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
-用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`；怎么绕，闸拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`。
+任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
+用户正被影响的急修：`FAC_URGENT=理由`。绕闸要写理由，记进 `bypass.tsv`；怎么绕，拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
