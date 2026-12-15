@@ -68,7 +68,7 @@ def behavior_doc(path):
 VER = r"\d+(?:\.\d+)+(?:[-+.][0-9A-Za-z.-]+)?"
 VER_FULL = re.compile(r"^" + VER + r"$")
 VER_ASSIGN = re.compile(
-    r"^(?:#\s*define\s+|export\s+)?[\"']?(?:__)?version(?:__)?[\"']?\s*[:=]\s*(\"[^\"]+\"|'[^']+'|[^\s,;#]+)[,;]?\s*(?:(?:#|//).*)?$",
+    r"^(?:#\s*define\s+|export\s+)?[\"']?(?:__)?version(?:__)?[\"']?(?:\s*[:=]\s*|\s+)(\"[^\"]+\"|'[^']+'|[^\s,;#]+)[,;]?\s*(?:(?:#|//).*)?$",
     re.IGNORECASE,
 )
 
