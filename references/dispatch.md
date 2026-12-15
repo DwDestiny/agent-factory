@@ -16,5 +16,5 @@
 - **慢不等于卡死**：`fac health` 步数还涨就等着。确认卡死才换一家；再卡就拆小重派。报告只读结论和阻断、中等问题。额度尽了换一家。
 
 ## 机器和工人
-- 工人每家一个启动脚本，至少两家；远程打工机、插件场所可选。接法在 `scripts/engines/README.md`、`scripts/places/README.md`；驱动在 `scripts/drivers/`，远程机器不放代码平台凭据。
-- 机器上还有别的仓库或凭据时，用 `scripts/box/devin` 这类沙箱包一层，派工前后用 `scripts/box/repos-check` 比对别的仓库没被动过。
+- 工人每家一个启动脚本，至少两家；远程打工机、插件场所可选。接法在 `scripts/engines/README.md`（含 `--probe`）、`scripts/places/README.md`；驱动在 `scripts/drivers/`，远程机器不放代码平台凭据。
+- 机器上还有别的仓库或凭据时，用 `scripts/box/devin` 包一层，派工前后用 `scripts/box/repos-check` 核别的仓库没动。

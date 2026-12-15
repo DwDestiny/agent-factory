@@ -4,10 +4,13 @@
 set -u
 # 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
 unset ${!FAC_@}
-H="$(cd "$(dirname "$0")/.." && pwd -P)"; bad=0; n=0
+H="$(cd "$(dirname "$0")/.." && pwd -P)"; bad=0; n=0; SC_FAILS=0
+# macOS 没有 timeout：fac selfcheck 起的已经放了 compat，直接 bash scripts/selfcheck.sh 跑的这里补（下面的替身、假远程都照写 timeout）
+command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"
+SC_LINES="$(mktemp)"; trap 'rm -f "$SC_LINES"' EXIT   # ok 每调一次记一笔，结尾核对这个行数和 n（见文件末尾）
 # nvm 装好的 node 不一定在 PATH（非交互 shell 不读 ~/.bashrc）；安装测试要跑真 install.mjs，补一串通用 nvm 路径
 if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
-ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; fi; }   # 标签里带命令替换的，先把退出码存进变量再 ok，不然命令替换会把它冲成自己的退出码，这条永远绿
+ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; SC_FAILS=$((SC_FAILS+1)); fi; echo x >> "$SC_LINES"; }   # 结果只看 SC_FAILS：用例里拿 bad 当临时变量（bad=""）清不掉前面的红   # 标签里带命令替换的，先把退出码存进变量再 ok，不然命令替换会把它冲成自己的退出码，这条永远绿
 has() { grep -q -- "$2" <<<"$1"; }
 token_gone() { python3 - "$1" <<'PYTOKCHK'
 import os,subprocess,sys
@@ -48,7 +51,8 @@ bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bas
 [ "$(wc -c < "$H/SKILL.md")" -le 9000 ]; ok "SKILL.md 不超过 9000 字节" $?
 trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"   # 发版前体验单独算：发版前才读
 issue="$(wc -c < "$H/references/issue.md")"   # 提 issue 的指引也单独算：出了毛病才读
-total="$(( $(cat "$H"/SKILL.md "$H"/references/*.md "$H"/assets/templates/*.md | wc -c) - trial - issue ))"
+# 递归算：references、templates 下的子目录都算进来（以前只数顶层，designs/ 这种子目录里放多长都没人管）；开工前几步那两份子目录有自己的额度，不重复算
+total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
 [ "$total" -le 48000 ]; ok "文字总量 $total 字节，不超过 48000（超了先删，别调高）" $?
 plan="$(cat "$H"/references/plan/*.md "$H"/assets/templates/plan/*.md | wc -c)"   # 开工前几步单独算：用到才读，不占开发那份的额度
 [ "$plan" -le 16000 ]; ok "开工前几步的文字 $plan 字节，不超过 16000（超了先删，别调高）" $?
@@ -159,7 +163,7 @@ grep -q 'poll or 60' "$H/scripts/pump.py" && grep -q 'min(poll, 60)' "$H/scripts
 ! grep -qE 'place_fails|^[[:space:]]*have[[:space:]]*=|st\["dispatched"\]' "$H/scripts/pump.py"; ok "泵里没有死代码字段" $?
 
 echo "== 闸门"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d)"; trap 'rm -rf "$T"; rm -f "$SC_LINES"' EXIT
 export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig"; unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; unset FAC_FORGE FAC_CHECK FAC_ACCEPT FAC_MAX_REVIEWS FAC_EXTRA_REVIEW FAC_NO_ACCEPT FAC_SKIP_SWEEP_GATE FAC_FIX_MAIN FAC_HOST FAC_BASE FAC_ENGINES
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
 export FAC_PROBE_TIMEOUT=30 FAC_PROBE_COOLDOWN=90   # 探测超时留到慢机器也站得住；冷却不真等，过期的用例直接拨缓存时间戳
@@ -322,6 +326,12 @@ FAKE_ISSUES=1 bash "$F" health > "$T/o" 2>&1; ! has "$(cat "$T/o")" 还没评审
 LC_ALL=C awk '{print} /^\| issue #3 \| 要评分 \| 改了再用/{print "| issue #5 | 要打印 | 待评审 | 占位，还没定 | — |"}' "$IV" > "$T/ivrow" && cp "$T/ivrow" "$IV"; tb="$(grep -c '"job":"iv"' _tmp/factory/tally.jsonl)"; ivb '修 #5'; ivr; a=$?; has "$(cat "$T/o")" '#5 结论是“待评审”'; b=$?
 FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '有 1 条需求还没评审：#5'; c=$?; [ "$tb" = "$(grep -c '"job":"iv"' _tmp/factory/tally.jsonl)" ]; d=$?
 [ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok "评审表里结论是占位的（待评审）不算评审过：不派、不记派工，fac health 照样报（${a}${b}${c}${d}）" $?
+# fac health：登记了远程场所时，点名没接 --probe 的工人启动脚本（负向核对：去掉 health 里那段，这条红）
+EQ="$HOME/.config/factory/engines"; mkdir -p "$EQ"; printf '#!/usr/bin/env bash\nexit 0\n' > "$EQ/engq"; printf '#!/usr/bin/env bash\n[ "$1" = --probe ] && exit 0\nexit 0\n' > "$EQ/engp"; chmod +x "$EQ/engq" "$EQ/engp"
+hq=0; [ -s "$HOME/.config/factory/hosts" ] || { echo "qhost 127.0.0.1" > "$HOME/.config/factory/hosts"; hq=1; }
+FAC_ENGINES=engq,engp bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '工人 engq 的启动脚本没接 --probe'; a=$?; has "$(cat "$T/o")" '工人 engp'; b=$?
+[ $hq = 1 ] && rm -f "$HOME/.config/factory/hosts"; FAC_ENGINES=engq bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '没接 --probe'; c=$?; [ $hq = 1 ] || c=1
+rm -f "$EQ/engq" "$EQ/engp"; [ $a = 0 ] && [ $b != 0 ] && [ $c != 0 ]; ok "fac health 点名没接 --probe 的工人：有远程场所才说，接了的不说（${a}${b}${c}）" $?
 # 在工作树里跑 fac health：主检出没有 .factory/versions.md（.factory 是这条分支才加的）、工作树里有，读工作树那份，没评审的照报；主检出有的以它为准（负向核对：去掉 pfile 的回退，前半不报，红）
 bash "$F" wt ivw >/dev/null 2>&1; mkdir -p _tmp/wt-ivw/.factory; mv "$IV" _tmp/wt-ivw/.factory/versions.md
 FAKE_ISSUES=$'5' bash "$F" health > "$T/h0" 2>&1; r0=$?; (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); a=$?; has "$(cat "$T/o")" '有 1 条需求还没评审：#5'; b=$?
@@ -996,10 +1006,15 @@ cat > "$R/bin/pgrep" <<'F'
 case "${PYIELD:-no}" in yes|1) exit 0;; *) exit 1;; esac
 F
 chmod +x "$R/bin"/* 2>/dev/null || :
+# 驱动自检的假远程（替身 ssh 给了 FAKE_PROBE_HOME）：探测在它那个家里跑，和 push、prepare 落的是同一个家——那边 ~/.config/factory/config 写的 FAC_TOOLS_DIR 才探得到，
+# 机器探测带回的 tools= 才和 prepare 记进沙箱缓存的对得上（以前探测另起一个临时家，两边永远对不上，沙箱缓存一次也不命中，冷却那处的原因里也带不出“沙箱里缺”）。
+# 假工人命令照旧从临时家的 ~/.local/bin 找（PCLI_* 管它们），排在假远程自己的 ~/.local/bin 后面。没给假远程的家时 PATH 和以前一模一样：
+# ~/.local/bin 只由 fac_path cli 补（“探测脚本补 ~/.local/bin”那条负向核对靠它）
+if [ -n "${FAKE_PROBE_HOME:-}" ]; then ph="$FAKE_PROBE_HOME"; ppath="$ph/.local/bin:$R/bin:$R/home/.local/bin"; else ph="$R/home"; ppath="$R/bin"; fi
 if command -v unshare >/dev/null 2>&1 && unshare -rm true 2>/dev/null; then
-  unshare -rm sh -c 'mount --bind "$1/proc" /proc 2>/dev/null || :; HOME="$1/home" PATH="$1/bin" /bin/sh "$2"' sh "$R" "$R/script"
+  unshare -rm sh -c 'mount --bind "$1/proc" /proc 2>/dev/null || :; HOME="$3" PATH="$4" /bin/sh "$2"' sh "$R" "$R/script" "$ph" "$ppath"
 else
-  HOME="$R/home" PATH="$R/bin" /bin/sh "$R/script"
+  HOME="$ph" PATH="$ppath" /bin/sh "$R/script"
 fi
 E
 cat > "$PB/ssh" <<'E'
@@ -1024,12 +1039,13 @@ fi
 # git 协议要走 stdin/stdout，不能像探测替身那样先偷吃 stdin。
 FR="$(cd "$(dirname "$0")" && pwd)/fake-remote"
 if [ -n "${DRIVER_REMOTE_HOME:-}" ]; then
-  mkdir -p "$DRIVER_REMOTE_HOME"; export HOME="$DRIVER_REMOTE_HOME"; cd "$HOME" || exit 1
-  [ -f "$DRIVER_REMOTE_HOME/down" ] && exit 255
+  eval "rh=\${DRIVER_REMOTE_HOME_$tgt:-\$DRIVER_REMOTE_HOME}"   # 一台一个家：登记了 DRIVER_REMOTE_HOME_<主机名> 就用它（两台假远程行为不一样的用例）
+  mkdir -p "$rh"; export HOME="$rh"; cd "$HOME" || exit 1
+  [ -f "$rh/down" ] && exit 255
   case "$last" in
   *base64*)
     b64=$(printf '%s\n' "$last" | sed -n 's/^(echo \([^ ]*\).*/\1/p')
-    if printf '%s' "$b64" | base64 -d 2>/dev/null | grep -q 'FACPROBE1'; then exec "$FR" "$last"; fi
+    if printf '%s' "$b64" | base64 -d 2>/dev/null | grep -q 'FACPROBE1'; then FAKE_PROBE_HOME="$rh" exec "$FR" "$last"; fi   # 探测也在这个家里跑：和 prepare 看到的是同一份 config
     printf '%s' "$b64" | base64 -d | bash;;
   *) bash -c "$last";;
   esac
@@ -1057,6 +1073,7 @@ args=[x for x in sys.argv[1:] if not x.startswith('-')]
 if len(args)<2: sys.exit(1)
 srcs,dest=args[:-1],args[-1]
 root=os.environ.get('DRIVER_REMOTE_HOME','')
+slow=float(os.environ.get('RSYNC_SLOW','0') or 0)   # 每拷一个文件歇一下：两件同时推同一处时，才看得出中途有没有半份
 if os.environ.get('RSYNC_RSH_LOG'): open(os.environ['RSYNC_RSH_LOG'],'a').write(os.environ.get('RSYNC_RSH','(没设)')+'\n')
 for a_ in sys.argv[1:]:
     if ':' in a_ and not a_.startswith('/'):
@@ -1064,7 +1081,7 @@ for a_ in sys.argv[1:]:
 def mp(p):
     if ':' in p and not p.startswith('/'):
         h,r=p.split(':',1)
-        return os.path.join(root,r)
+        return os.path.join(os.environ.get('DRIVER_REMOTE_HOME_'+h) or root,r)
     return p
 dest=mp(dest)
 multi=len(srcs)>1 or dest.endswith('/') or os.path.isdir(dest)
@@ -1077,6 +1094,7 @@ for s in srcs:
         for x in os.listdir(s):
             if x == 'note.sh': continue
             a=os.path.join(s,x); b=os.path.join(dest,x)
+            if slow: time.sleep(slow)
             if os.path.isdir(a): shutil.copytree(a,b,dirs_exist_ok=True)
             else: shutil.copy2(a,b)
     elif os.path.isdir(s): shutil.copytree(s,os.path.join(dest,base) if multi else dest,dirs_exist_ok=True)
@@ -1257,7 +1275,7 @@ cmd=$(python3 - "$H" <<'PY'
 import base64,sys
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import places
-line='export PATH="$HOME/.local/bin:$HOME"/fac/tools/*/bin:"$PATH"\n'
+line="fac_path cli\n"   # 补 PATH 的只有这一处调用（内嵌的 fac-path.sh）：拿掉它，~/.local/bin 里的工人 CLI 就探不到
 script=places.PROBE_SH.replace(line,"")
 b64=base64.b64encode(script.encode()).decode()
 print(f"(echo {b64} | base64 -d 2>/dev/null || echo {b64} | base64 -D) | sh")
@@ -1306,6 +1324,7 @@ PLOAD1=0.5 PYIELD=yes PL --fresh --now > "$T/o3" 2>&1; grep '^pload' "$T/o3" | g
 # 7. 旧 hosts 被认出（负向核对：不再读旧文件，这一行就没了，红）
 rm -f "$HOME/.config/factory/places"; printf 'oldh1\n' > "$HOME/.config/factory/hosts"; rm -rf "$HOME/.config/factory/probe"
 PL --now > "$T/o" 2>&1; grep -q '^oldh1' "$T/o" && grep '^oldh1' "$T/o" | grep -q host; ok "旧 hosts 被认出" $?
+rm -f "$HOME/.config/factory/hosts"   # 收走：调度那一节（12）的用例自己写 places、按名字断言哪处能放，旧 hosts 留着就多出一处“远程 oldh1”
 
 # 8. --grant 写入后不再列为未授权；批处理额度列得出
 #    授权只问探到装了的工人：这条问的是 devin，就在替身目录放一个假的 devin 命令，结论不看跑自检那台机器的 PATH 上碰巧有谁
@@ -1481,6 +1500,10 @@ printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md
 rm package.json
 
 # 12b. 验收要不要界面是二选一：任务书必须写“需要：界面验收”或“需要：无界面”其中之一，项目 .factory/config 写了 FAC_UI=yes|no 的可以不写（任务书写了以任务书为准）。
+#      这台的替身工人带着 --probe 这个词：远程要构建工具的活只放给探得了沙箱的工人（12f），头一回派过去、由驱动的 prepare 探；这里量的是界面和工具怎么一起判
+printf '\n# --probe（替身只带这个词，真探在驱动的 prepare 里）\n' >> "$EN/zcode"
+rm -f "$CF/ext/remote.sh"   # 这几条量的是选场所：远程由仓库的 remote.sh 驱动（prepare 里探沙箱，头一回派过去才探），要构建工具的活才放得下去。本机的旧接法（只回退出码、
+#      没有单独的 prepare）当它不探，要构建工具的远程活不放（12f 量的就是它），所以这里不挂；只有下面真派到 fh 的那一条临时挂一个，派完就摘
 #      两样都没有：fac plan 提示写哪一行、决定不派，fac run 退出 2、工人不起（fac accept 的拦在主项目那一节验）。不设默认（方案审：默认全要界面过保守，
 #      纯命令行项目会被无故卡住），也不按依赖、index.html、功能地图猜。判断在 placing.ui_need 一个函数里。替身两处：fh 没有 Chrome、fc 有；本机不许去，
 #      结论不看跑自检的机器装没装 Chrome。“需要：”行：多行都算（只认第一行时“需要：java”被静默丢掉，没 Java 的地方仍显示可放）；行首的全角空格、
@@ -1555,8 +1578,9 @@ printf '# 任务\n资源：cpu=0.5 mem=1。\n需要:java\n' > _tmp/factory/ua/br
 rm -rf "$CF/probe"; PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan ua zcode 审查 > "$T/o" 2>&1
 grep -q '^任务书第 3 行这行没认出来（没生效）：需要:java。需要：写在行首' "$T/o"; n1=$?
 mkdir -p _tmp/factory/un; cp _tmp/factory/ua/brief.md _tmp/factory/un/brief.md
+printf 'rc=0\n' > "$CF/ext/remote.sh"   # 真派到 fh：挂个只回退出码的旧驱动，不真推 kit
 PATH="$PB:$PATH" PCLI_ZCODE=yes FAC_HOST=fh bash "$F" run zcode un "$SP" 60 调研 > "$T/o2" 2>&1
-grep -q '提醒：任务书第 3 行这行没认出来（没生效）：需要:java' "$T/o2"; n2=$?
+grep -q '提醒：任务书第 3 行这行没认出来（没生效）：需要:java' "$T/o2"; n2=$?; rm -f "$CF/ext/remote.sh"
 [ "${n1}${n2}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12b 没认出来 ${n1}${n2}--"; cat "$T/o" "$T/o2"; }
 ok "需要行写成认不出的样子（半角冒号、带列表符号）：fac plan 和派工时都提示“这行没认出来”并指到行，不静默丢掉" $r
 # 项目 .factory/config 写 FAC_UI=no：任务书不写也不要界面，两处都可
@@ -1604,7 +1628,309 @@ PY
 ok "要界面验收、能做的场所放不下或一处都没有：排队，提示“只有 N 处能做界面验收”和怎么写（任务书写“需要：无界面”，或项目 .factory/config 写 FAC_UI=no）；fac run 排队到点退出 75 也带着这句" $r
 # 开头写的 .factory/places（deny 本机）必须收走：后面泵那一节全在本机派活，漏下去就一处也放不下、整节红（负向核对：拿掉这一行，泵一节从“新入队”起红）
 rm -f .factory/places "$PB/hostenv/fc"; rmdir "$PB/hostenv" 2>/dev/null
-printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/ua _tmp/factory/ub _tmp/factory/uc _tmp/factory/un
+printf 'fh host fh\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/ua _tmp/factory/ub _tmp/factory/uc _tmp/factory/un   # 旧驱动挂回来：12c、12d 照旧（远程当它不探，活只看本机）
+
+# 替身沙箱的 PATH 只放点名的几个命令。macOS 没有原生 timeout，PATH 里那个是 scripts/compat/timeout（python3 脚本）：
+# 只链它的话沙箱里没有 python3，一跑就 127。这时写个小包装，用绝对路径叫 python3，沙箱里照样看不到 python3
+sysln() { local d="$1" c p; shift; mkdir -p "$d"; for c in "$@"; do p="$(command -v "$c")"
+  if [ "$c" = timeout ] && { [ -z "$p" ] || [ "$p" = "$H/scripts/compat/timeout" ]; }; then rm -f "$d/timeout"; printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v python3)" "$H/scripts/compat/timeout" > "$d/timeout"; chmod +x "$d/timeout"
+  else ln -sf "$p" "$d/$c"; fi; done; }
+# 12c. 机器上有 Java、工人的沙箱里看不到（家目录被遮住）：探测进这家工人自己的环境里跑（启动脚本的 --probe）。fac plan 报“沙箱里 Java 不能跑”、不放活；
+#      工具放进 FAC_TOOLS_DIR 就放，说明行写明“工具按 zcode 沙箱里探的算”；探测没跑起来当工具都没有；启动脚本没实现 --probe 的照机器探测走，和老行为一样。
+#      替身沙箱不靠跑自检的机器装了什么：工人只看得到开放的工具目录（FAC_TOOLS_DIR 下的 */bin）和旁边 sys/ 里的几个核心命令，
+#      机器上的 java、node 一律看不到——不用真 bwrap、不碰真凭据。
+#      （负向核对：placing 不拿沙箱结果盖工具，a 红；没实现 --probe 的启动脚本也去叫，c 红；探测没跑起来仍照机器算，d 红；
+#        fac resources 又去探工人沙箱、表里又注“沙箱里缺”，e 红；随带的 zcode 的 --probe 不带 FAC_TOOLS_DIR、不原样回退出码、或去调模型，f 红）
+ZT="$T/boxt"; ZB="$T/zb"; mkdir -p "$HOME/sdk/jdk/bin" "$ZT/sys" "$ZB/tools/jdk/bin" "$ZB/bin"
+printf '#!/bin/sh\nexit 0\n' > "$HOME/sdk/jdk/bin/java"; chmod +x "$HOME/sdk/jdk/bin/java"
+sysln "$ZT/sys" bash sh sed timeout
+cat > "$ZT/zcode" <<'E'
+#!/usr/bin/env bash
+# 替身沙箱：工人只看得到开放的工具目录（FAC_TOOLS_DIR 下的 */bin）和 FAKE_BOX_SYS 里的几个核心命令；--probe 在同一个沙箱里跑
+set -u
+np="${FAKE_BOX_SYS:?替身沙箱要 FAKE_BOX_SYS 指给它的核心命令目录}"
+for d in "${FAC_TOOLS_DIR:-$HOME/fac/tools}"/*/bin; do [ -d "$d" ] && np="$np:$d"; done
+[ "${1:-}" = --probe ] || { echo "替身沙箱只接 --probe" >&2; exit 2; }
+PATH="$np"; export PATH
+timeout "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"
+E
+chmod +x "$ZT/zcode"; cp "$ZT/zcode" "$EN/zcode"
+mkdir -p _tmp/factory/bx1; printf '# 任务\n资源：cpu=0.5 mem=1。\n需要：java\n' > _tmp/factory/bx1/brief.md
+BX() { rm -rf "$CF/probe" "$CF/leases"; env PATH="$HOME/sdk/jdk/bin:$PB:$PATH" FAKE_BOX_SYS="$ZT/sys" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" FAC_LOCAL_RUN=on "$@" bash "$F" plan bx1 zcode 审查 > "$T/o" 2>&1; }
+BX; a1=$?
+grep -q '^本机：差 构建:java（机器上探到能跑，zcode 的沙箱里 Java 不能跑）' "$T/o" && grep -q '^决定：排队' "$T/o" && [ "$a1" = 1 ]; a=$?
+BX FAC_TOOLS_DIR="$HOME/sdk"; b1=$?
+grep -q '^本机：空出 cpu 4.0、内存 8.0G（工具按 zcode 沙箱里探的算）' "$T/o" && grep -q '^决定：local' "$T/o" && [ "$b1" = 0 ]; b=$?
+[ "${a1}${b1}${a}${b}" = 1000 ]; r=$?; [ $r = 0 ] || { echo "--12c 沙箱 ${a1}${b1}${a}${b}--"; cat "$T/o"; }
+ok "机器上有 Java、工人的沙箱里看不到：fac plan 报“沙箱里 Java 不能跑”不放活；工具放进 FAC_TOOLS_DIR 就放，并写明工具按沙箱里探的算" $r
+# c. 没实现 --probe 的启动脚本（老脚本）：不拿 --probe 去叫它，工具照机器探测算（负向核对：engine_probes 恒真，c 红）
+cp "$EN/engb" "$EN/zcode"; BX; c1=$?
+grep -q '^本机：空出 cpu 4.0、内存 8.0G$' "$T/o" && grep -q '^决定：local' "$T/o" && ! grep -q '沙箱' "$T/o" && [ "$c1" = 0 ]; c=$?
+[ "${c1}${c}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12c 老脚本 ${c1}${c}--"; cat "$T/o"; }
+ok "启动脚本没实现 --probe：fac 不叫它，派工照原来的机器探测走" $r
+# d. 探测没跑起来（沙箱起不来）：不认识当不行，原因里写明
+printf '#!/usr/bin/env bash\n[ "$1" = --probe ] && exit 3\nexit 2\n' > "$EN/zcode"; chmod +x "$EN/zcode"; BX; d1=$?
+grep -q '^本机：差 构建:java（zcode 的 --probe 没跑起来（退出 3）：沙箱里看得到什么不知道，按没有算）' "$T/o" && grep -q '^决定：排队' "$T/o" && [ "$d1" = 1 ]; d=$?
+[ "${d1}${d}" = 10 ]; r=$?; [ $r = 0 ] || { echo "--12c 探测失败 ${d1}${d}--"; cat "$T/o"; }
+ok "工人的 --probe 没跑起来：工具当都没有，不放活，原因写明退出码" $r
+# e. fac resources 不探工人沙箱、表里不留“沙箱里缺”的注记：沙箱结果单独缓存，只在派工判 构建:… 时用（负向核对：probe_all 再探工人沙箱、render_now 再注一行，e 红）
+cp "$ZT/zcode" "$EN/zcode"; rm -rf "$CF/probe"
+PATH="$HOME/sdk/jdk/bin:$PB:$PATH" FAKE_BOX_SYS="$ZT/sys" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" python3 "$H/scripts/places.py" --now > "$T/o2" 2>&1
+grep '^本机' "$T/o2" | grep -q '构建:java' && ! grep '^本机' "$T/o2" | grep -q '沙箱' && [ ! -e "$CF/probe/box" ]; e=$?
+ok "fac resources 不探工人沙箱，表里不留“沙箱里缺”的旧注记" $e
+# f. 随带的 zcode 的 --probe：FAC_TOOLS_DIR 下的 */bin 进 PATH；输出、退出码原样带回；不调模型（PATH 上放一个会留记号的假 zcode）
+printf '#!/bin/sh\necho fake-fac-tool\n' > "$ZB/tools/jdk/bin/facfake"; printf '#!/bin/sh\necho called >> "%s/called"\n' "$ZB" > "$ZB/bin/zcode"; chmod +x "$ZB/tools/jdk/bin/facfake" "$ZB/bin/zcode"
+PATH="$ZB/bin:/usr/bin:/bin" FAC_TOOLS_DIR="$ZB/tools" "$H/scripts/engines/zcode" --probe 'facfake; echo 看得到' > "$T/o3" 2>&1; f1=$?
+grep -qx 'fake-fac-tool' "$T/o3" && grep -qx '看得到' "$T/o3" && [ "$f1" = 0 ]; f2=$?
+PATH="$ZB/bin:/usr/bin:/bin" "$H/scripts/engines/zcode" --probe 'facfake' >/dev/null 2>&1; [ $? = 127 ]; f3=$?   # 没设 FAC_TOOLS_DIR：工具目录不放进来
+PATH="$ZB/bin:/usr/bin:/bin" "$H/scripts/engines/zcode" --probe 'echo err >&2; exit 7' > "$T/o4" 2> "$T/e4"; [ $? = 7 ] && grep -qx err "$T/e4"; f4=$?
+FAC_PROBE_TIMEOUT=1 "$H/scripts/engines/zcode" --probe 'sleep 3'; [ $? = 124 ]; f5=$?
+[ ! -e "$ZB/called" ]; f6=$?
+[ "${f1}${f2}${f3}${f4}${f5}${f6}" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--12c zcode ${f1}${f2}${f3}${f4}${f5}${f6}--"; cat "$T/o3" "$T/o4" "$T/e4" 2>/dev/null; }
+ok "随带的 zcode 的 --probe：FAC_TOOLS_DIR 进 PATH，输出和退出码原样带回，超时 124，不调模型" $r
+# g. 远程 prepare 在 kit 里起 --probe：没有 fac 补的 PATH（远程可能是 macOS：没有 timeout 命令，readlink 也没有 -f）。走 kit 里带的 compat
+#    （fac-path.sh 旁边的 compat/timeout，push 凑 kit 时拷的），经软链接叫也找得到 fac-path.sh（负向核对：--probe 照写 timeout、拿 readlink -f 找目录，g 红）
+KG="$ZB/kitg"; mkdir -p "$KG/compat" "$ZB/gbin" "$ZB/gbin2" "$ZB/glink"
+cp "$H/scripts/engines/fac-path.sh" "$KG/"; cp "$H/scripts/compat/timeout" "$KG/compat/"; cp "$H/scripts/engines/zcode" "$KG/engine"
+for b in gbin gbin2; do for c in bash sed dirname sleep python3 cat mkdir env; do ln -s "$(command -v $c)" "$ZB/$b/$c"; done; done; ln -s "$(command -v readlink)" "$ZB/gbin/readlink"
+printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -f) echo "readlink: illegal option -- f" >&2; exit 1;; esac; done\nexec %s "$@"\n' "$(command -v readlink)" > "$ZB/gbin2/readlink-nof"; chmod +x "$ZB/gbin2/readlink-nof"; ln -s "$ZB/gbin2/readlink-nof" "$ZB/gbin2/readlink"
+ln -s "$KG/engine" "$ZB/glink/zc"
+PATH="$ZB/gbin" bash "$ZB/glink/zc" --probe 'echo 看得到; exit 5' > "$T/o5" 2> "$T/e5"; [ $? = 5 ] && grep -qx '看得到' "$T/o5" && [ ! -s "$T/e5" ]; g1=$?   # PATH 里没有 timeout：走 kit 里的 compat
+PATH="$ZB/gbin2" bash "$ZB/glink/zc" --probe 'echo 看得到' > "$T/o6" 2>&1; [ $? = 0 ] && grep -qx '看得到' "$T/o6"; g3=$?   # readlink 没有 -f（旧 macOS 的样子）
+PATH="$ZB/gbin" FAC_PROBE_TIMEOUT=1 bash "$ZB/glink/zc" --probe 'sleep 3'; [ $? = 124 ]; g4=$?   # 封顶还是 124（compat 的 timeout 超时也退 124）
+PATH="$ZB/gbin" FAC_PATH_SH="$H/scripts/engines/fac-path.sh" bash "$H/scripts/engines/zcode" --probe 'echo 看得到; exit 6' > "$T/o7" 2>&1; [ $? = 6 ] && grep -qx '看得到' "$T/o7"; g5=$?   # 本机：PATH 里也没有 timeout（macOS），fac 给的 fac-path.sh 是仓库那份——compat 在它上一级（scripts/compat），不在 engines/ 旁边
+[ "${g1}${g3}${g4}${g5}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12c kit 里的 --probe ${g1}${g3}${g4}${g5}--"; cat "$T/o5" "$T/e5" "$T/o6" "$T/o7" 2>/dev/null; }
+ok "远程在 kit 里起 --probe（没有 fac 补的 PATH，readlink 没有 -f）：走 kit 里带的 compat，输出和退出码原样带回，超时 124；本机没有 timeout 命令时找仓库里的 scripts/compat" $r
+cp "$EN/engb" "$EN/zcode"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/bx1 "$HOME/sdk" "$ZT" "$ZB"
+
+# 12d. 沙箱结果单独缓存：自己的有效期（10 分钟）、跨活共用，键含这处、这家工人、FAC_TOOLS_DIR 的有效值、启动脚本的指纹。
+#      排队每轮 fresh 重估只重探机器，不重探沙箱；工具目录换了、启动脚本改了才重探（负向核对：fresh 也重探沙箱，g 红；缓存键不带工具目录，h 红；不带指纹，i 红）
+mkdir -p "$HOME/sdk/jdk/bin" "$HOME/sdk2"; printf '#!/bin/sh\nexit 0\n' > "$HOME/sdk/jdk/bin/java"; chmod +x "$HOME/sdk/jdk/bin/java"
+ZD="$T/boxd"; mkdir -p "$ZD/sys" "$ZD/eng"; sysln "$ZD/sys" bash sh sed timeout mkdir
+# 替身沙箱（本机和远程 kit 里同一份）：工人只看得到开放的工具目录和几个核心命令（本机 FAKE_BOX_SYS，远程 ~/fac/sys），PATH 照 fac-path.sh 补；--probe 在同一个沙箱里跑，每叫一次记一笔
+mkzd() { cat > "$ZD/eng/zcode" <<E
+#!/usr/bin/env bash
+# $1
+set -u
+[ "\${1:-}" != --probe ] || echo probe >> "\${BOX_LOG:-/dev/null}"
+fp="\${FAC_PATH_SH:-\$(cd "\$(dirname "\$0")" && pwd -P)/fac-path.sh}"
+PATH="\${FAKE_BOX_SYS:-\$HOME/fac/sys}"; export PATH   # 家目录整个遮住：PATH 里只剩几个核心命令，再照 fac-path.sh 把工具目录加进来
+. "\$fp"
+fac_path
+[ "\${1:-}" = --probe ] || { mkdir -p "\$3"; echo 替身工人报告 > "\$3/stdout.txt"; exit 0; }
+if [ -e "\$HOME/.probe-hang" ]; then timeout 2 bash -c "sleep 9"; else timeout 2 bash -c "\${2:-:}"; fi   # 挂了标记的家：探测命令卡住，靠启动脚本自己的封顶超时退出 124
+E
+chmod +x "$ZD/eng/zcode"; cp "$ZD/eng/zcode" "$EN/zcode"; }
+mkzd "替身沙箱"
+# mkhome <假远程的家> <沙箱里看得到的核心命令>：这台假远程有工人命令；工人只看得到 ~/fac/sys 里列的几个命令
+mkhome() { d="$1"; shift; mkdir -p "$d/.local/bin" "$d/fac/sys" "$d/.config/factory"; printf '#!/bin/sh\necho x\n' > "$d/.local/bin/zcode"; chmod +x "$d/.local/bin/zcode"; sysln "$d/fac/sys" "$@"; }
+mkdir -p _tmp/factory/bx1; printf '# 任务\n资源：cpu=0.5 mem=1。\n需要：java\n' > _tmp/factory/bx1/brief.md
+BXD() { rm -rf "$CF/leases"; env PATH="$HOME/sdk/jdk/bin:$PB:$PATH" FAKE_BOX_SYS="$ZD/sys" BOX_LOG="$T/boxlog" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" FAC_LOCAL_RUN=on "$@" bash "$F" plan bx1 zcode 审查 > "$T/o" 2>&1; }
+cnt() { wc -l < "$T/boxlog" | tr -d ' '; }
+: > "$T/boxlog"; rm -rf "$CF/probe"; BXD FAC_TOOLS_DIR="$HOME/sdk"; [ "$(cnt)" = 1 ] && grep -q '^决定：local' "$T/o"; f=$?
+BXD FAC_TOOLS_DIR="$HOME/sdk"; [ "$(cnt)" = 1 ]; g=$?   # 换了工具目录、改了启动脚本才重探；排队的每轮重估走的也是这个 box_result，它没有 fresh
+BXD FAC_TOOLS_DIR="$HOME/sdk2"; [ "$(cnt)" = 2 ] && grep -q '^本机：差 构建:java（机器上探到能跑，zcode 的沙箱里 Java 不能跑）' "$T/o"; h=$?   # sdk2 里没有 java：缓存键变了重探，不放，说沙箱里缺
+mkzd "替身沙箱，改过一行"; BXD FAC_TOOLS_DIR="$HOME/sdk2"; [ "$(cnt)" = 3 ]; i=$?   # 启动脚本改了：指纹变了，重探
+python3 - "$H" <<'PYBOXD'
+import inspect,sys
+sys.path.insert(0,sys.argv[1]+"/scripts"); import places, placing
+sys.exit(0 if "fresh" not in inspect.signature(places.box_result).parameters and "box" not in inspect.signature(places.probe_all).parameters and "box" not in inspect.signature(places.probe_place).parameters else 1)
+PYBOXD
+j=$?   # 沙箱探测不从机器探测走：机器探测的 fresh、缓存文件都碰不到它（负向核对：box_result 认 fresh，或 probe_place 又带 box，红）
+# 全局 config 里的 FAC_TOOLS_DIR 也进有效值：没给环境变量时读它（只由 fac-path.sh 的 fac_tools_dir 算，places.tools_dir 问的是同一个函数），沙箱缓存的键跟着变
+#      （负向核对：places.tools_dir 退回自己算、只认环境变量，n 红；box_result 的键不带它，m 红）
+mv "$CF/config" "$T/config.keep" 2>/dev/null || :; rm -rf "$CF/probe"; : > "$T/boxlog"; printf 'FAC_TOOLS_DIR=%s\n' "$HOME/sdk" > "$CF/config"
+BXD; [ "$(cnt)" = 1 ] && grep -q '^决定：local' "$T/o"; k=$?   # 没给环境变量：读全局 config，沙箱里看得到 java，放
+BXD; [ "$(cnt)" = 1 ]; l=$?   # 值没变：缓存命中，不重探
+printf 'FAC_TOOLS_DIR=%s\n' "$HOME/sdk2" > "$CF/config"; : > "$T/boxlog"; BXD; [ "$(cnt)" = 1 ] && grep -q '^本机：差 构建:java（机器上探到能跑，zcode 的沙箱里 Java 不能跑）' "$T/o"; m=$?   # 改了全局 config：同一处的缓存不再命中，重探，sdk2 里没有 java
+env -u FAC_TOOLS_DIR python3 -c 'import sys; sys.path.insert(0, sys.argv[1]+"/scripts"); import places; sys.exit(0 if places.tools_dir() == sys.argv[2] else 1)' "$H" "$HOME/sdk2"; nq=$?   # fac 没经手（它会把 config 里的值导出成环境变量）也读得到：问的是 fac_tools_dir
+printf 'FAC_TOOLS_DIR=%s\n' "$HOME/sdk" > "$CF/config"; : > "$T/boxlog"; BXD FAC_TOOLS_DIR="$HOME/sdk2"; [ "$(cnt)" = 0 ] && grep -q '^本机：差 构建:java（机器上探到能跑，zcode 的沙箱里 Java 不能跑）' "$T/o"; o=$?   # 环境变量盖过全局 config：有效值还是 sdk2，上面那份缓存接着用，不重探
+rm -f "$CF/config"; [ -e "$T/config.keep" ] && mv "$T/config.keep" "$CF/config"
+mkzd "替身沙箱"
+[ "${f}${g}${h}${i}${j}${k}${l}${m}${nq}${o}" = 0000000000 ]; r=$?; [ $r = 0 ] || { echo "--12d 缓存 放=$f 再估=$g 换目录=$h 改脚本=$i 不走机器探测=$j 读config=$k 同值命中=$l 改config=$m 直接问=$nq 环境变量优先=$o--"; cat "$T/o"; }
+ok "沙箱结果单独缓存：再估一回不重探沙箱（排队的 fresh 重估同一条路）；换了 FAC_TOOLS_DIR（环境变量的、全局 config 里的）、改了启动脚本才重探" $r
+
+# 12e. 远程 prepare 闸（启动模型以前）：先按机器事实选场所、推 kit；驱动的 prepare 在这家工人自己的沙箱里把工具真跑一遍，这件活明写要的工具缺了就失败——
+#      冷却这处、换一处重选，结果进缓存给下一轮选场所用（负向核对：prepare 不探（grep --probe 那行改成直接 exit 0），fh1 不冷却、第一回就白跑，b 红；fac run 不转交结果（boxput 那行拿掉），plan 还说 fh1 能放，c 红）
+DRH="${DRH:-$T/driver-remote-home}"; git worktree add -q _tmp/wt-dr -b drw 2>/dev/null || git worktree add -q _tmp/wt-dr
+mkdir -p "$DRH/.local/bin" "$DRH/fac/sys"; printf '#!/bin/sh\necho x\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"
+sysln "$DRH/fac/sys" bash sh sed timeout mkdir
+# 远程工具目录按远程自己的值：fh2 的 ~/.config/factory/config 写了 FAC_TOOLS_DIR，它的沙箱里看得到 java；fh1 没写，看不到
+DR2="$T/driver-remote-home2"; mkhome "$DR2" bash sh sed timeout mkdir; mkdir -p "$DR2/fac/sdk/jdk/bin"; printf '#!/bin/sh\nexit 0\n' > "$DR2/fac/sdk/jdk/bin/java"; chmod +x "$DR2/fac/sdk/jdk/bin/java"; printf 'FAC_TOOLS_DIR=~/fac/sdk\n' > "$DR2/.config/factory/config"
+printf 'fh1 host fh1\nfh2 host fh2\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/rb1; printf '# 任务\n资源：cpu=0.5 mem=1。\n需要：java\n' > _tmp/factory/rb1/brief.md
+DRIVER_REMOTE_HOME="$DRH" DRIVER_REMOTE_HOME_fh2="$DR2" PJAVA=ok PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 env -u FAC_NO_QUEUE FAC_QUEUE_MAX=5 bash "$F" run zcode rb1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
+O71=_tmp/factory/rb1/out-zcode
+[ "$a" = 0 ] && grep -qx '场所：fh2（host）' "$O71/placement.txt" && grep -q 'prepare 失败' "$O71/placement.txt" && [ -f "$CF/leases/cooldowns/fh1__schedproj" ] && grep -q 替身工人报告 "$O71/stdout.txt" && grep -q '"java": "ok"' "$CF/probe/box/fh2__zcode" && grep -q "\"tools\": \"$DR2/fac/sdk\"" "$CF/probe/box/fh2__zcode"; b=$?
+PJAVA=ok PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan rb1 zcode 审查 > "$T/o2" 2>&1
+grep -q '^远程 fh1：prepare 失败；这个项目在这处冷却 [0-9]* 秒；差 构建:java（机器上探到能跑，zcode 的沙箱里 Java 不能跑）' "$T/o2" && grep -q '^远程 fh2：空出 cpu .*（工具按 zcode 沙箱里探的算）' "$T/o2" && grep -q '^决定：host:fh2' "$T/o2"; c=$?
+[ "${b}${c}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12e 闸 ${a} 流程=$b plan=$c--"; head -30 "$T/o" | cut -c1-300; cat "$O71/placement.txt" 2>/dev/null | cut -c1-300; head -8 "$T/o2" | cut -c1-300; head -c 600 "$O71/driver-prepare.log" 2>/dev/null; }
+ok "远程 prepare 闸：沙箱里缺这件活要的工具就失败，冷却这处、换一处重选；结果进缓存，fac plan 下一轮直接说沙箱里缺；远程工具目录按远程自己的值" $r
+# 远程那边的有效值由机器探测带回来（探测行的 tools=），prepare 记进沙箱缓存的和它对得上；那边改了 config，机器重探带回新值，同一处的沙箱缓存不再命中
+#      （负向核对：探测脚本不打 tools，d1 红；box_result 不拿机器探测的值比，d2、d3 红）
+grep -q "\"tools\": \"$DR2/fac/sdk\"" "$CF/probe/fh2" && grep -q "\"tools\": \"$DR2/fac/sdk\"" "$CF/probe/box/fh2__zcode"; d1=$?
+PATH="$PB:$PATH" PCLI_ZCODE=yes DRIVER_REMOTE_HOME="$DRH" DRIVER_REMOTE_HOME_fh2="$DR2" python3 - "$H" <<'PYBXT'; d2=$?
+import sys; sys.path.insert(0, sys.argv[1]+"/scripts"); import places
+p = {"name": "fh2", "type": "host", "conn": "fh2", "opts": []}
+sys.exit(0 if places.box_result(p, "zcode") else 1)   # 值对得上：命中
+PYBXT
+printf 'FAC_TOOLS_DIR=~/fac/nosuch\n' > "$DR2/.config/factory/config"   # 那边改了 config
+PATH="$PB:$PATH" PCLI_ZCODE=yes DRIVER_REMOTE_HOME="$DRH" DRIVER_REMOTE_HOME_fh2="$DR2" python3 - "$DR2" "$H" <<'PYBXT'; d3=$?
+import sys; sys.path.insert(0, sys.argv[2]+"/scripts"); import places
+p = {"name": "fh2", "type": "host", "conn": "fh2", "opts": []}
+r = places.probe_place(p, fresh=True)   # 机器重探：带回来那边的有效值
+sys.exit(0 if (r.get("facts") or {}).get("tools") == sys.argv[1]+"/fac/nosuch" else 1)
+PYBXT
+PATH="$PB:$PATH" PCLI_ZCODE=yes DRIVER_REMOTE_HOME="$DRH" DRIVER_REMOTE_HOME_fh2="$DR2" python3 - "$H" <<'PYBXT'; d4=$?
+import sys; sys.path.insert(0, sys.argv[1]+"/scripts"); import places
+p = {"name": "fh2", "type": "host", "conn": "fh2", "opts": []}
+sys.exit(0 if places.box_result(p, "zcode") is None else 1)   # 对不上了：同一处的沙箱缓存不再命中
+PYBXT
+[ "${d1}${d2}${d3}${d4}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12e 工具目录 探测带回=$d1 命中=$d2 重探=$d3 不再命中=$d4--"; }
+ok "远程的 FAC_TOOLS_DIR 有效值由机器探测带回来：prepare 记的和它对得上；那边改了 config，机器重探后同一处的沙箱缓存不再命中" $r
+rm -rf "$CF/leases" "$CF/probe"
+
+# 12f. 要构建工具的远程活，“不知道”就按不能接，三种原因各一句：探失败（出错、超时）、工人没实现 --probe、驱动不探工人沙箱（负向核对：不知道也放，各自红）
+mkhome "$T/drh-err" bash sh sed mkdir; touch "$T/drh-err/.probe-hang2"   # 没有 timeout：--probe 起不来，退出 127
+mkhome "$T/drh-hang" bash sh sed timeout mkdir sleep; touch "$T/drh-hang/.probe-hang"   # --probe 卡住：2 秒封顶，退出 124
+printf 'fb host fb\n' > "$CF/places"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/rb2; printf '# 任务\n资源：cpu=0.5 mem=1。\n需要：java\n' > _tmp/factory/rb2/brief.md
+DRIVER_REMOTE_HOME="$T/drh-err" PJAVA=ok PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 env -u FAC_NO_QUEUE bash "$F" run zcode rb2 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
+grep -q '^远程 fb：prepare 失败；这个项目在这处冷却 [0-9]* 秒；差 构建:java（zcode 的 --probe 没跑起来（退出 127）：沙箱里看得到什么不知道，按没有算）' _tmp/factory/rb2/out-zcode/placement.err && [ "$a" = 75 ]; b=$?
+rm -rf "$CF/leases" "$CF/probe"; printf 'fc host fc\n' > "$CF/places"
+DRIVER_REMOTE_HOME="$T/drh-hang" PJAVA=ok PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 env -u FAC_NO_QUEUE bash "$F" run zcode rb2 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; c=$?
+grep -q '^远程 fc：prepare 失败；这个项目在这处冷却 [0-9]* 秒；差 构建:java（zcode 的 --probe 超时：沙箱里看得到什么不知道，按没有算）' _tmp/factory/rb2/out-zcode/placement.err && [ "$c" = 75 ]; d=$?
+[ "${b}${d}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12f 探失败 出错=$b 超时=${d}（${a} ${c}）--"; tail -5 _tmp/factory/rb2/out-zcode/placement.err 2>/dev/null | cut -c1-260; head -12 "$T/o" | cut -c1-260; }
+ok "远程探失败（出错、超时）：当工具都没有，不放，原因写明是没跑起来还是超时" $r
+rm -rf "$CF/leases" "$CF/probe"; printf 'fh1 host fh1\n' > "$CF/places"; rm -f "$CF/ext/remote.sh"; cp "$EN/engb" "$EN/zcode"
+PJAVA=ok PCLI_ZCODE=yes PATH="$HOME/sdk/jdk/bin:$PB:$PATH" FAKE_BOX_SYS="$ZD/sys" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" bash "$F" plan rb2 zcode 审查 > "$T/o" 2>&1
+grep -q '^远程 fh1：差 构建:java（zcode 的启动脚本没实现 --probe：远程的沙箱里看得到什么不知道，按不能接）' "$T/o" && grep -q '^本机：空出 cpu 4.0、内存 8.0G$' "$T/o" && grep -q '^决定：local' "$T/o"; b=$?   # 本机照旧按机器探测算
+mkzd "替身沙箱"; printf 'rc=0\n' > "$CF/ext/remote.sh"
+rm -rf "$CF/probe"; PJAVA=ok PCLI_ZCODE=yes PATH="$HOME/sdk/jdk/bin:$PB:$PATH" FAKE_BOX_SYS="$ZD/sys" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" bash "$F" plan rb2 zcode 审查 > "$T/o" 2>&1
+grep -q '^远程 fh1：差 构建:java（这处的驱动在 prepare 里不探 zcode 的沙箱：看得到什么不知道，按不能接）' "$T/o" && grep -q '^本机：差 构建:java（机器上探到能跑，zcode 的沙箱里 Java 不能跑）' "$T/o" && grep -q '^决定：排队' "$T/o"; c=$?
+[ "${b}${c}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12f 没实现=$b 驱动不探=$c--"; head -8 "$T/o" | cut -c1-260; }
+ok "要构建工具的远程活，不知道就按不能接：工人没实现 --probe、驱动不探工人沙箱各写一句；本机照旧按机器探测算" $r
+rm -f "$CF/ext/remote.sh"; rm -rf "$CF/leases" "$CF/probe"
+
+# 12g. kit 推送是原子的：两件同时往同一处推不同的 kit，远程那份要么全是甲、要么全是乙，推的中途也看不到半份；推完不留临时目录、旧目录；
+#      换名加锁：两件挤在“旧 kit 已移走、新 kit 未落位”的窗口时，mv 的目标已是目录，rc=0 却把源嵌进去（k/t），留下 zcode.new.*、后到的那份没生效
+#      （负向核对：换 kit 不加锁、目标在也直接 mv，替换身 mv 把窗口撑开，kit 里多出 zcode/、fac/kit 下留着 zcode.new.*，红）
+#      锁拿不到就等，等到 FAC_KIT_LOCK_WAIT 秒报错退非零；旧的挪不开、新的换不上名都报错，kit 还是原来那一份（负向核对：超时、挪不开不报错，红）
+#      陈旧锁（拿锁和放锁之间远程 bash 被杀留下的：owner 里的 pid 已经不在，或者锁拿了 600 秒以上）：等锁的拆掉重拿、留一行日志，push 不等到头（负向核对：不认陈旧锁，红）
+KA="$T/kitA"; KB="$T/kitB"; mkdir -p "$KA" "$KB"; printf '#!/bin/sh\nA\n' > "$KA/zcode"; printf '#!/bin/sh\nA\n' > "$KA/helper.sh"; printf '#!/bin/sh\nB\n' > "$KB/zcode"; printf '#!/bin/sh\nB\n' > "$KB/helper.sh"; chmod +x "$KA"/* "$KB"/*
+DR6="$T/drh-kit"; mkhome "$DR6" bash sh sed timeout mkdir; mkdir -p "$SP/_tmp/factory/dr1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$SP/_tmp/factory/dr1/brief.md"
+KD="$DR6/fac/kit/zcode"; pids=""; kbad=""; krc=""
+MV="$T/mvslow"; mkdir -p "$MV"; printf '#!/usr/bin/env bash\n# 替身 mv：换 kit 那几步之间歇 KIT_MV_SLOW 秒，把“旧 kit 已移走、新 kit 未落位”的窗口撑开；KIT_MV_FAIL_ON=n：这一侧第 n 次调用不动、退出 1\nn=$(cat "$KIT_MV_DIR/n.$PPID" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$KIT_MV_DIR/n.$PPID"\n[ -z "${KIT_MV_FAIL_ON:-}" ] || [ "$n" != "$KIT_MV_FAIL_ON" ] || exit 1\n[ -z "${KIT_MV_SLOW:-}" ] || sleep "$KIT_MV_SLOW"\nexec "%s" "$@"\n' "$(command -v mv)" > "$MV/mv"; chmod +x "$MV/mv"
+kitok() { [ -f "$KD/engine" ] && [ -f "$KD/helper.sh" ] && [ -f "$KD/runner" ] && [ -f "$KD/fac-path.sh" ] && [ -f "$KD/compat/timeout" ] && cmp -s "$KD/compat/timeout" "$H/scripts/compat/timeout" && cmp -s "$KD/engine" "$KD/helper.sh"; }   # 整份一起换上：engine 在，runner、fac-path.sh、compat/timeout（远程 macOS 没有 timeout）就在，而且和 engine 是同一份的
+for k in "$KA" "$KB"; do DRIVER_REMOTE_HOME="$DR6" RSYNC_SLOW=0.15 PATH="$MV:$PB:$PATH" KIT_MV_DIR="$T" KIT_MV_SLOW=1 FAC_PLACE_CONN=fk FAC_JOB=kg FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/kg/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_PROJECT="kitp${k##*/kit}" FAC_ENGINE_SCRIPT="$k/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/kit-${k##*/kit}.log" 2>&1 & pids+="$! "; done   # 各推各的裸仓库：两件同时推同一个裸仓库会撞引用锁，那是 git 的事，这里量的是 kit
+while kill -0 $pids 2>/dev/null; do   # 整份一起换上：engine 在，runner、fac-path.sh、helper.sh 就在，而且和 engine 是同一份的
+  if [ -e "$KD/engine" ] || [ -e "$KD/helper.sh" ]; then kitok || { sleep 0.05   # 刚看完 engine 在，这份 kit 正被整体换走（目录改名那一瞬）：稍等再核一遍，不在了（旧的挪走了、新的还没落位）或对得上都算过，还在又对不上才算半份
+    { { [ ! -e "$KD/engine" ] && [ ! -e "$KD/helper.sh" ]; } || kitok; } || kbad="中途对不上或缺件"; }; fi
+done
+for p in $pids; do wait "$p" 2>/dev/null; krc+="$? "; done   # 两件都推成：后到的等锁，等到了整体换上去，不是“换不上去就用先到的”
+for k in A B; do [ -s "$T/kit-$k.log" ] && kbad="${kbad} $(basename "$T/kit-$k.log" .log)有输出"; done
+kitfiles() { find "$KD" -mindepth 1 ! -type f ! -path "$KD/compat"; }   # kit 里除了 compat/ 不该有目录：多出 zcode.new.*（mv 把另一份嵌进去了）就是坏了
+cmp -s "$KD/engine" "$KD/helper.sh" && [ -x "$KD/engine" ] && [ -f "$KD/runner" ] && [ -z "$kbad" ] && [ -z "$(kitfiles)" ] && [ "$krc" = "0 0 " ] && [ "$(ls "$DR6/fac/kit" | tr '\n' ' ')" = 'zcode ' ]; r=$?
+[ $r = 0 ] || { echo "--12g kit 并发：${kbad}；rc=${krc}；fac/kit 下有 $(ls "$DR6/fac/kit" | tr '\n' ' ')；kit 里多出 $(kitfiles | tr '\n' ' ')--"; head -3 "$T/kit-A.log" "$T/kit-B.log"; }
+ok "kit 推送是原子的：两件同时推同一处（换 kit 的窗口撑开），两件都推成，远程那份不混、不缺、不嵌套，推完不留临时目录、旧目录、锁目录" $r
+# 锁和失败路径：锁被活着的一方拿着（owner 里的 pid 还在），等到 FAC_KIT_LOCK_WAIT 秒报错退非零、临时目录删掉；旧的挪不开、新的换不上名都报错退出，kit 还是原来那一份
+KITX() { env "$@" DRIVER_REMOTE_HOME="$DR6" PATH="$MV:$PB:$PATH" KIT_MV_DIR="$T" FAC_PLACE_CONN=fk FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="${KITXE:-$KA/zcode}" bash "$H/scripts/drivers/remote.sh" push > "$T/kit-x.log" 2>&1; }
+kown() { cmp -s "$KD/engine" "$KA/zcode" && echo A || echo B; }; kown0="$(kown)"
+mkdir "$DR6/fac/kit/zcode.lock"; echo "$$ $(date +%s)" > "$DR6/fac/kit/zcode.lock/owner"; KITX FAC_JOB=kx1 FAC_OUT="$SP/_tmp/factory/kx1/out-zcode" FAC_PROJECT=kitx1 FAC_KIT_LOCK_WAIT=1; q1=$?
+[ "$q1" != 0 ] && grep -q '等另一件换 kit 的锁超过 1 秒' "$T/kit-x.log" && [ "$(ls "$DR6/fac/kit" | tr '\n' ' ')" = 'zcode zcode.lock ' ]; q=$?   # 超时报错；等的时候推上去的临时目录删了，活着的持锁方没被动
+rm -rf "$DR6/fac/kit/zcode.lock"
+KITX FAC_JOB=kx2 FAC_OUT="$SP/_tmp/factory/kx2/out-zcode" FAC_PROJECT=kitx2 KIT_MV_FAIL_ON=1; s1=$?   # 旧的 kit 挪不开
+[ "$s1" != 0 ] && grep -q '旧的 kit 挪不开' "$T/kit-x.log" && [ "$(kown)" = "$kown0" ]; s=$?
+KITX FAC_JOB=kx3 FAC_OUT="$SP/_tmp/factory/kx3/out-zcode" FAC_PROJECT=kitx3 KIT_MV_FAIL_ON=2; u1=$?   # 新的换不上名：旧的挪回原处
+[ "$u1" != 0 ] && grep -q '新 kit 换不上名' "$T/kit-x.log" && [ "$(kown)" = "$kown0" ] && [ -z "$(kitfiles)" ] && [ "$(ls "$DR6/fac/kit" | tr '\n' ' ')" = 'zcode ' ]; u=$?   # 哪一步失败都不留 zcode.new.*、zcode.old.*、锁目录
+[ "${q}${s}${u}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12g 锁 超时=${q}（rc=${q1}） 挪不开=${s}（rc=${s1}） 换不上=${u}（rc=${u1}）；fac/kit 下有 $(ls "$DR6/fac/kit" | tr '\n' ' ')；kit 里多出 $(kitfiles | tr '\n' ' ')--"; head -3 "$T/kit-x.log"; }
+ok "换 kit 的锁：拿不到就等，等到头报错退非零、不留临时目录；旧的挪不开、新的换不上名都报错退出，kit 还是原来那一份、锁释放" $r
+# 陈旧锁：拿锁和放锁之间远程 bash 被杀，锁目录留下（owner 里的 pid 已经不在）。以前之后每次 push 都等到头报错；现在等锁的当它陈旧，拆掉重拿，
+# 留一行日志，不等满 FAC_KIT_LOCK_WAIT（这里没设，缺省 60），kit 照常换上。owner 里的 pid 还在、只是锁拿了 600 秒以上的，一样当陈旧的
+mkdir "$DR6/fac/kit/zcode.lock"; echo "2147483646 0" > "$DR6/fac/kit/zcode.lock/owner"; ts=$(date +%s)
+KITXE="$KB/zcode"; KITX FAC_JOB=kx4 FAC_OUT="$SP/_tmp/factory/kx4/out-zcode" FAC_PROJECT=kitx4; v1=$?; tv=$(( $(date +%s) - ts ))
+[ "$v1" = 0 ] && [ "$tv" -lt 30 ] && grep -q '陈旧的（持锁的 pid 在这台机器上已经不在' "$T/kit-x.log" && cmp -s "$KD/engine" "$KB/zcode" && [ "$(ls "$DR6/fac/kit" | tr '\n' ' ')" = 'zcode ' ]; v=$?   # 没等到头；换成乙了；锁、挪开的旧锁都没留
+mkdir "$DR6/fac/kit/zcode.lock"; echo "$$ $(( $(date +%s) - 601 ))" > "$DR6/fac/kit/zcode.lock/owner"; KITXE="$KA/zcode"
+KITX FAC_JOB=kx5 FAC_OUT="$SP/_tmp/factory/kx5/out-zcode" FAC_PROJECT=kitx5 FAC_KIT_LOCK_WAIT=5; w1=$?
+[ "$w1" = 0 ] && grep -q '陈旧的（拿了 6[0-9][0-9] 秒还没放' "$T/kit-x.log" && cmp -s "$KD/engine" "$KA/zcode" && [ "$(ls "$DR6/fac/kit" | tr '\n' ' ')" = 'zcode ' ]; w=$?   # 持锁的 pid 还在（是自检自己）、锁拿了 601 秒：一样拆。不认的话 5 秒就报错
+[ "${v1}${v}${w1}${w}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12g 陈旧锁 ${v1}${v}（${tv} 秒） ${w1}${w}--"; head -3 "$T/kit-x.log"; }
+ok "换 kit 的陈旧锁：持锁的 pid 已经不在、或锁拿了 600 秒以上，等锁的拆掉重拿、留一行日志，push 不等到头，kit 照常换上" $r
+cp "$EN/engb" "$EN/zcode"; printf 'fh host fh\n' > "$CF/places"   # 这几节改过的登记恢复原样，后面的节接着用
+rm -rf "$HOME/sdk" "$HOME/sdk2" "$ZD" "$T/drh-err" "$T/drh-hang" "$DR2" "$DR6" "$KA" "$KB" _tmp/factory/bx1 _tmp/factory/rb1 _tmp/factory/rb2
+
+# 12h. 标签里的名到事实里的键只对一处（places.fact_key）：任务书写“需要：python”，机器探测和沙箱探测的事实里都是 python3。
+#      远程机器上有、工人的沙箱里也有 python3 就放；沙箱里没有才拦，原因里写“沙箱里 python3 不能跑”（负向核对：prepare 还拿标签的名去 facts 里取，
+#      必报“缺 python”、冷却重选，a 红；box_why 还拿标签的名找事实，原因里丢了“沙箱里”那句，b、c 红）
+ZD="$T/boxp"; mkdir -p "$ZD/sys" "$ZD/eng"; sysln "$ZD/sys" bash sh sed timeout mkdir
+mkzd "替身沙箱"; DRP="$T/drh-py"; mkhome "$DRP" bash sh sed timeout mkdir python3   # 这台假远程的沙箱里看得到 python3
+[ -e _tmp/wt-dr ] || git worktree add -q _tmp/wt-dr -b drw 2>/dev/null || git worktree add -q _tmp/wt-dr
+printf 'dp host dp\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/rp1 _tmp/factory/rp2; printf '# 任务\n资源：cpu=0.5 mem=1。\n需要：python\n' > _tmp/factory/rp1/brief.md; cp _tmp/factory/rp1/brief.md _tmp/factory/rp2/brief.md
+DRIVER_REMOTE_HOME="$DRP" PPYTHON3=ok PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 env -u FAC_NO_QUEUE FAC_QUEUE_MAX=5 bash "$F" run zcode rp1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a1=$?
+O9=_tmp/factory/rp1/out-zcode
+grep -qx '场所：dp（host）' "$O9/placement.txt" && ! grep -q '失败' "$O9/placement.txt" && grep -q 替身工人报告 "$O9/stdout.txt" && grep -q '"python3": "ok"' "$CF/probe/box/dp__zcode" && [ ! -e "$CF/leases/cooldowns/dp__schedproj" ]; a2=$?
+[ "${a1}${a2}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12h 需要 python ${a1} 放=${a2}--"; head -12 "$T/o" | cut -c1-260; cat "$O9/placement.txt" 2>/dev/null | cut -c1-260; head -c 400 "$O9/driver-prepare.log" 2>/dev/null; }
+ok "需要：python 照事实里的 python3 核对：远程机器上有、工人的沙箱里也有就放，不冷却、不重选" $r
+rm -f "$DRP/fac/sys/python3"   # 沙箱里看不到 python3 了：prepare 失败、冷却；fac plan 的原因里说沙箱里 python3 不能跑
+DRIVER_REMOTE_HOME="$DRP" PPYTHON3=ok PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 env -u FAC_NO_QUEUE bash "$F" run zcode rp2 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; b1=$?
+O9=_tmp/factory/rp2/out-zcode
+grep -q '远程 zcode 的沙箱里缺 python：机器上有、工人看不到' "$O9/driver-prepare.log" && [ -f "$CF/leases/cooldowns/dp__schedproj" ] && [ "$b1" = 75 ] && [ ! -e "$O9/stdout.txt" ]; b2=$?
+PPYTHON3=ok PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan rp2 zcode 审查 > "$T/o2" 2>&1
+grep -q '^远程 dp：prepare 失败；这个项目在这处冷却 [0-9]* 秒；差 构建:python（机器上探到能跑，zcode 的沙箱里 python3 不能跑）' "$T/o2" && grep -q '^决定：排队' "$T/o2"; b3=$?
+rm -rf "$CF/probe"   # 本机重探一遍：上面两回派工时没给本机的替身沙箱指核心命令，记下的那份不作数
+PCLI_ZCODE=yes PATH="$PB:$PATH" FAKE_BOX_SYS="$ZD/sys" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" FAC_LOCAL_RUN=on bash "$F" plan rp2 zcode 审查 > "$T/o3" 2>&1
+grep -q '^本机：差 构建:python（机器上探到能跑，zcode 的沙箱里 python3 不能跑）' "$T/o3" && grep -q '^决定：排队' "$T/o3"; c=$?
+[ "$b1" = 75 ] && [ "${b2}${b3}${c}" = "000" ]; r=$?; [ $r = 0 ] || { echo "--12h 沙箱里没有 rc=${b1} 闸=${b2} plan=${b3} 本机=${c}--"; head -c 400 "$O9/driver-prepare.log" 2>/dev/null; head -8 "$T/o2" "$T/o3" | cut -c1-260; }
+ok "需要：python、沙箱里没有 python3：prepare 失败、冷却这处；fac plan 本机和远程的原因都写“机器上探到能跑，zcode 的沙箱里 python3 不能跑”" $r
+cp "$EN/engb" "$EN/zcode"; printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases" "$ZD" "$DRP" _tmp/factory/rp1 _tmp/factory/rp2   # 改过的登记恢复原样，后面的节接着用
+
+# 12i. 驱动会不会探工人沙箱是声明，不扫源码：插件 driver 的源码里带着 FACBOXJSON 这个词不算数，只认它 meta 的 probe=yes。
+#      没声明：要构建工具的活不放（“这处的驱动在 prepare 里不探”）；声明了却没打出一行有效的（没打、不成 JSON）：prepare 退出 0 也当失败，冷却、重选，模型不启动；
+#      打了有效的：放，结果进缓存（负向核对：box_gate 退回扫源码，a 红；fac run 不核 boxput 的退出码，b 红）
+ZD="$T/boxi"; mkdir -p "$ZD/sys" "$ZD/eng"; sysln "$ZD/sys" bash sh sed timeout mkdir; mkzd "替身沙箱"   # 工人带着 --probe；本机替身沙箱里没有 python3，逼活去插件场所
+mkdir -p "$XF/pbox"; PBOX_LOG="$T/pblog"; : > "$PBOX_LOG"
+cat > "$XF/pbox/driver" <<'E'
+#!/usr/bin/env bash
+# 假的插件驱动，照七个动作的契约。prepare 听 PBOX_PREPARE：没给或 silent，退出 0 什么都不打；bad 打一行不成 JSON 的；line 打一行有效的
+# （源码里带着 FACBOXJSON 这个词：会不会探只认 meta 的 probe=yes，不扫源码）
+echo "$1" >> "${PBOX_LOG:?}"
+case "${1:-}" in
+  probe) echo "FACPROBE1 type=pbox os=linux arch=x86_64 cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok python3=ok cli.zcode=yes" ;;
+  prepare) case "${PBOX_PREPARE:-silent}" in bad) echo 'FACBOXJSON {坏的';; line) echo 'FACBOXJSON {"state": "ok", "rc": 0, "facts": {"python3": "ok"}, "tools": ""}';; esac ;;
+  start) printf '替身插件工人报告\n' > "${FAC_OUT:?}/stdout.txt"; echo started ;;
+  poll) echo "done rc=0" ;;
+esac; exit 0
+E
+chmod +x "$XF/pbox/driver"
+printf 'order.build=6\norder.worker=0\norder.light=0\npolicy=fake-p\nrepo=fake-p\n' > "$XF/pbox/meta"   # 先不写 probe=yes
+printf 'pb pbox pb-x\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; printf 'fake-p=yes\n' > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/pb1 _tmp/factory/pb2; printf '# 任务\n资源：cpu=0.5 mem=1。\n需要：python\n' > _tmp/factory/pb1/brief.md; cp _tmp/factory/pb1/brief.md _tmp/factory/pb2/brief.md
+PCLI_ZCODE=yes PATH="$PB:$PATH" FAKE_BOX_SYS="$ZD/sys" PBOX_LOG="$PBOX_LOG" bash "$F" plan pb1 zcode 审查 > "$T/o" 2>&1
+grep -q '^pbox pb：差 构建:python（这处的驱动在 prepare 里不探 zcode 的沙箱：看得到什么不知道，按不能接）' "$T/o" && grep -q '^决定：排队' "$T/o"; a=$?
+printf 'probe=yes\n' >> "$XF/pbox/meta"
+PBR() { rm -rf "$CF/leases"; PCLI_ZCODE=yes PATH="$PB:$PATH" FAKE_BOX_SYS="$ZD/sys" FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_DRIVER_POLL=0.1 PBOX_LOG="$PBOX_LOG" env -u FAC_NO_QUEUE PBOX_PREPARE="$1" bash "$F" run zcode pb2 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; }
+O9=_tmp/factory/pb2/out-zcode
+PBR silent; b1=$?
+grep -q 'prepare 退出 0，标准输出却没有一行有效的 FACBOXJSON' "$O9/driver-prepare.log" && ! grep -qx start "$PBOX_LOG" && [ -f "$CF/leases/cooldowns/pb__schedproj" ] && [ "$b1" = 75 ] && [ ! -e "$O9/stdout.txt" ]; b2=$?
+PBR bad; b3=$?
+grep -q 'prepare 退出 0，标准输出却没有一行有效的 FACBOXJSON' "$O9/driver-prepare.log" && ! grep -qx start "$PBOX_LOG" && [ "$b3" = 75 ]; b4=$?
+rm -rf "$CF/probe"; PBR line; c1=$?
+grep -qx start "$PBOX_LOG" && grep -q 替身插件工人报告 "$O9/stdout.txt" && [ "$c1" = 0 ] && [ ! -e "$CF/leases/cooldowns/pb__schedproj" ] && grep -q '"python3": "ok"' "$CF/probe/box/pb__pbox__pb-x__zcode"; c2=$?
+[ "${a}${b2}${b4}${c2}" = 0000 ] && [ "${b1}${b3}${c1}" = 75750 ]; r=$?; [ $r = 0 ] || { echo "--12i 没声明=${a} 没打=${b1}/${b2} 不成JSON=${b3}/${b4} 有效=${c1}/${c2}--"; head -6 "$T/o" | cut -c1-260; head -c 400 "$O9/driver-prepare.log" 2>/dev/null; cat "$PBOX_LOG" | tr '\n' ' '; echo; }
+ok "驱动会不会探工人沙箱只认插件 meta 的 probe=yes：没声明不放要构建工具的活；声明了却没打出一行有效的 FACBOXJSON，prepare 退出 0 也当失败（冷却、重选、模型不启动）；打了有效的才放、结果进缓存" $r
+cp "$EN/engb" "$EN/zcode"; printf 'fh host fh\n' > "$CF/places"; : > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases" "$XF/pbox" "$ZD" _tmp/factory/pb1 _tmp/factory/pb2   # 改过的登记恢复原样，后面的节接着用
+
+# 12j. prepare 找工人命令用的是 kit 里那份 fac-path.sh（fac_path cli），和机器探测、远程 runner 同一份 PATH：工人 CLI 只装在远程工具目录（FAC_TOOLS_DIR/*/bin）下、
+#      ~/.local/bin 里没有时，机器探测说有，prepare 也找得到，活照派（负向核对：prepare 第一步退回只补 ~/.local/bin，报“远程缺工人命令”、红）
+DRQ="$T/drh-cli"; mkdir -p "$DRQ/fac/tools/cli/bin" "$DRQ/.config/factory" "$DRQ/fac/sys"; printf '#!/bin/sh\necho x\n' > "$DRQ/fac/tools/cli/bin/zcode"; chmod +x "$DRQ/fac/tools/cli/bin/zcode"
+printf 'FAC_TOOLS_DIR=~/fac/tools\n' > "$DRQ/.config/factory/config"; sysln "$DRQ/fac/sys" bash sh sed timeout mkdir   # 家里没有 .local/bin/zcode
+printf 'dq host dq\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/rq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/rq1/brief.md
+DRIVER_REMOTE_HOME="$DRQ" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=dq bash "$F" run zcode rq1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
+grep -qx '场所：dq（host）' _tmp/factory/rq1/out-zcode/placement.txt && ! grep -q '远程缺工人命令' "$T/o" && grep -q '^报告' _tmp/factory/rq1/out-zcode/stdout.txt && [ "$a" = 0 ]; b=$?
+[ "${a}${b}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12j rc=${a} 核=${b}--"; grep -a -v '^排队' "$T/o" | head -6 | cut -c1-260; }
+ok "prepare 用 kit 里的 fac-path.sh（fac_path cli）找工人命令：CLI 只装在远程工具目录下也找得到，不再报“远程缺工人命令”" $r
+printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases" "$DRQ" _tmp/factory/rq1   # 改过的登记恢复原样，后面的节接着用
 
 # 13. 旧远程驱动只给退出码：out/rc 在、cost.jsonl 恰好一行、host 是这个场所；租约释放（负向核对：主体不补写就红）
 printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/cost.jsonl
@@ -3045,7 +3371,7 @@ printf 'ph host fh
 rm -f "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"
 bash "$F" health > "$T/o" 2>&1; rc1=$?; grep -q '授权还没问过' "$T/o"; a=$?
 PL --grant code-to-colab=no >/dev/null 2>&1; PL --grant code-to-kaggle=no >/dev/null 2>&1; PL --grant fake-as-machine=no >/dev/null 2>&1; PL --grant code-to-fake-cloud=no >/dev/null 2>&1   # 后两个是假插件 meta 声明的键
-for w in devin zcode agy codex pi; do PL --grant "$w * 先问" >/dev/null 2>&1; done
+for w in devin zcode agy codex pi dsh; do PL --grant "$w * 先问" >/dev/null 2>&1; done   # 工人清单里有 dsh，它也要记一笔才不再提示
 bash "$F" health > "$T/o2" 2>&1; rc2=$?; ! grep -q '授权还没问过' "$T/o2"; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ $rc1 = $rc2 ]; ok "fac health 提示没问过的授权，写全后不再提示，退出码不变" $?
 rm -f "$HOME/.config/factory/places" "$HOME/.config/factory/hosts" "$HOME/.config/factory/migrate" "$HOME/.config/factory/policy"; rm -rf "$HOME/.config/factory/probe"
@@ -3061,4 +3387,9 @@ hit=""; [ -n "$pw" ] && hit="$(git -C "$H" grep -nIF -f <(printf '%s\n' "$pw") -
 ! grep -qE '[0-9]+ 项全过|All [0-9]+ checks' "$H/README.md" "$H/README.en.md"; ok "README 不写自检项数，项数只看自检输出" $?
 shims1="$(command -v npm);$(command -v curl);$(command -v ssh)"
 [ "$shims0" = "$T/bin/npm;$T/bin/curl;$T/bin/ssh" ] && [ "$shims1" = "$shims0" ]; ok "自检全程 PATH 上的 npm/curl/ssh 都是替身" $?
-echo "== 共 $n 项，$([ $bad = 0 ] && echo 全过 || echo 有没过的)"; exit $bad
+# 计数守卫：ok 每调一次打一行“过/没过”，也往 SC_LINES 记一笔，两个数要相等。不等就是计数被冲掉了——ok 在子 shell（$( )、管道、( ) 里）里调，
+# 或者哪条用例拿 n 当了临时变量——那以后没过的也不让整份变红（真出过：打了 362 行，结尾只报 113 项）。不等当没过
+scl="$(wc -l < "$SC_LINES" | tr -d ' ')"; [ "$scl" = "$n" ]; r=$?
+[ $r = 0 ] || { echo "  没过 自检计数：ok 打了 ${scl} 行“过/没过”，n 只记了 ${n}（有 ok 在子 shell 里调，或哪条用例拿 n 当了临时变量）"; bad=1; SC_FAILS=$((SC_FAILS+1)); }
+# 两样都得干净：ok 记的 SC_FAILS，和几处直接写 bad=1 的；bad 被哪条用例改成别的值（例：bad=""）也当没过，不放过
+echo "== 共 $n 项，$([ "$SC_FAILS" = 0 ] && [ "$bad" = 0 ] && echo 全过 || echo "有没过的（ok 记了 $SC_FAILS 项，bad=${bad}）")"; [ "$SC_FAILS" = 0 ] && [ "$bad" = 0 ]

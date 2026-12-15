@@ -2,7 +2,10 @@
 # 远程打工机驱动，也接只带 connect 的场所插件（FAC_PLACE_CONNECT，通道由它备，ssh/rsync/git 都走它）。契约（fac run ↔ 七个动作，另可报 capabilities）：
 # 输入只用环境变量：FAC_PLACE_CONN/FAC_HOST=ssh 名；FAC_JOB、FAC_ENGINE、FAC_ROLE、FAC_WORKTREE、FAC_BRIEF、FAC_OUT、FAC_TMO、FAC_BASE、FAC_PROJECT_ROOT、FAC_NOTE_DIR、FAC_ENGINE_SCRIPT；start 还带 FAC_RUN_TOKEN；手动恢复可用 FAC_RECOVER=1 和 FAC_LEASE_FILE。
 # push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出 running、done rc=N 或 missing（连不上退出 10）。“发出去才发现没派出去”写死为：poll 输出 done rc=75，并另有一行“没派出去：<原因>”。pull 取回输出、笔记、提交和 _tmp/evidence；插件通道先重连一次；FAC_SAVE_WIP=1 时先把未提交改动收成 WIP（_ref/ 不进提交）并推上，WIP 推不上算拉回失败。pull 取回后由 settle（唯一出处）回答“远程这份能不能丢”：远程工作目录的 HEAD 按提交号已在本机仓库、没有未提交的改动（有就先收成 WIP 推上、拉回再核，不看这一轮有没有 FAC_SAVE_WIP）、本轮推回的退出码是 0（runner 留的 push.rc 不是 0 就判不能丢，只有带 WIP 的那一轮重推）；三样全过才许删目录（destroy files）、释放占用、报成功，任一不过就不删、占用标保留、打恢复命令、退出非 0。恢复命令一律带 FAC_SAVE_WIP=1，执行的也是 settle。push（重派前）同样先问 settle。超时变量只许 1 到 86400 的整数，0、负数、非整数报错退出。destroy 可分两步：destroy stop 先停工人（Linux 按 /proc/*/environ、macOS 用 ps eww 兜底，按 FAC_RUN_TOKEN 找整棵进程树，含脱组孙进程）并确认没了；destroy files 后删工作区。capabilities 有 destroy-split 表示实现了这两步；老驱动不实现时 fac 照旧先 pull 后一次 destroy。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
-# 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。
+# prepare 是闸（启动模型以前）：启动脚本实现了 --probe 的，在这家工人自己的沙箱里把工具真跑一遍，标准输出打一行
+#   FACBOXJSON {…}（fac run 转手记进缓存，下一轮选场所用）；这件活明写要的工具（FAC_NEED_TOOLS，空格隔开）沙箱里缺、或探测没跑起来，退出非 0，fac run 冷却这处、换一处重选；
+#   不打这一行的驱动，要构建工具的活不当它能接。kit 整份先推到临时目录、检查能执行了再整体换名（换名加锁，最多等 FAC_KIT_LOCK_WAIT 秒，缺省 60；锁目录里记着持锁的 pid 和时间，持锁的 pid 已经不在、或锁超过 10 分钟，等锁的当陈旧锁拆掉重拿）；kit 里带 compat（macOS 没有 timeout）poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
+# 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。 PATH 怎么补只写在一处：engines/fac-path.sh（随 kit 带过去）。
 # 每条 ssh、rsync、走 ssh 的 git 都有上限（FAC_SSH_TIMEOUT、FAC_XFER_TIMEOUT、FAC_ALIVE_TIMEOUT、FAC_CONNECT_TIMEOUT，秒），到点算这条命令失败：拉回超时就是拉回失败。
 # 复用主连接（ControlPath）每个动作开头先用一条带超时的真命令验活，不活就 -O exit 重建；push 前远程有还没回本机的提交先拉回，拉不回就停下，绝不 -f 盖掉。
 set -u
@@ -136,7 +139,7 @@ settle() {
   [ "$lsrc" = 0 ] || { settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")），看不清远程有什么，不强推"; return 1; }
   # ② 没进提交的先收成 WIP 并推上；头比裸仓库新的（runner 没来得及推）、带 WIP 的那一轮，也在这里推回
   if [ -n "$rwt" ] && { [ -n "$rdirty" ] || [ "$rwt" != "$rhead" ] || [ "${FAC_SAVE_WIP:-0}" = 1 ]; }; then
-    wipscript=$(cat <<EOS
+    IFS= read -r -d '' wipscript <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 cd "\$HOME/$RW"
 out="\$HOME/$ROUT/o"
@@ -155,7 +158,6 @@ if git push -q $pflag origin "HEAD:refs/heads/$br" 2>/dev/null; then rm -f "\$HO
 else rc=\$?; echo "\$rc" > "\$HOME/$ROUT/push.rc"; echo "WIP 提交推不上远程裸仓库（rc=\${rc}），算拉回失败" >&2; fi
 exit 0
 EOS
-)
     rsh "$wipscript" || { settle_fail "被掐断的改动没能收成 WIP 或推不上"; return 1; }
     rstate || { settle_fail "收完 WIP 看不清远程工作目录（$(twhy "$?" "$T_SSH")）"; return 1; }
   fi
@@ -279,11 +281,55 @@ for dp,ds,fs in os.walk(kitdir):
                 x=x.replace(s_,dst); changed=True
         if changed: open(p,"w",encoding="utf-8").write(x)
 PYREW
-  xfer rsync -a "$kittmp/" "$H:$KIT/" || { rm -rf "$kittmp"; exit 1; }
-  xfer rsync -a "$kittmp/engine" "$H:$KIT/engine" 2>/dev/null || xfer rsync -a "$kittmp/$(basename "$EP")" "$H:$KIT/engine" 2>/dev/null || :
+  # 整份 kit 先在本地凑齐：启动脚本那份副本（engine）、它目录里的东西、清单带的、runner、fac-path.sh、compat（macOS 没有 timeout：启动脚本的 --probe、
+  # runner 起工人时照写的 timeout 在 kit 里找系统没有的，走这份）。推到远程的临时目录，
+  # 检查能执行了再整体换名：别人要么看到旧的一份、要么看到新的一份，看不到半份。两件同时往同一处推，各推各的临时目录，换名那一步加锁，谁也不嵌进谁、
+  # 谁也不盖谁（下面 swap 里）
+  { [ -f "$kittmp/engine" ] || cp "$kittmp/$(basename "$EP")" "$kittmp/engine"; } && cp "$HERE/remote-runner.sh" "$kittmp/runner" && cp "$HERE/../engines/fac-path.sh" "$kittmp/fac-path.sh" && mkdir -p "$kittmp/compat" && cp -r "$HERE/../compat/." "$kittmp/compat/" || { echo "kit 凑不齐，push 停下" >&2; exit 1; }
+  ktmp="$KIT.new.$$"
+  xfer rsync -a "$kittmp/" "$H:$ktmp/" || { rm -rf "$kittmp"; exit 1; }
   rm -rf "$kittmp"
-  sshrun "$H" "chmod +x $(q "$KIT/engine") $(q "$KIT")/*.sh 2>/dev/null; [ -x $(q "$KIT/engine") ]" || { echo "kit 里没有能执行的 engine：启动脚本引用的主控机路径没进 kit" >&2; exit 1; }
-  xfer rsync -a "$HERE/remote-runner.sh" "$H:$KIT/runner" || exit 1
+  # 换 kit 加锁（mkdir 锁目录，原子）：两件挤在“旧 kit 已移走、新 kit 未落位”的窗口时，mv 的目标已是目录，不失败（rc=0）而是把源嵌进去（k/t），
+  # 留下 zcode.new.*、后到的那份没生效。拿不到锁就等，最多 FAC_KIT_LOCK_WAIT（缺省 60）秒，超时报错退非零；锁在退出时释放。
+  # 陈旧锁：拿锁和放锁之间远程 bash 被杀（ssh 断、机器重启），锁目录留下，以前之后每次 push 都等到头报错。现在拿到锁的在锁目录里留 owner（pid 和拿锁的纪秒），
+  # 等锁的发现持锁的 pid 在这台机器上已经不在、或者锁超过 10 分钟，就当陈旧的拆掉再拿（留一行日志）。
+  # 换名前目标还在就先挪开，挪不开、换不上名都报错退出（换不上把旧的挪回原处），哪一步失败都不留临时目录
+  IFS= read -r -d '' swap <<EOSS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
+set -e
+t="\$HOME/$ktmp"; k="\$HOME/$KIT"; old="\$k.old.\$\$"; lock="\$k.lock"; maxwait="\${FAC_KIT_LOCK_WAIT:-60}"; begun=\$(date +%s); stale_after=600
+# stale <pid> <拿锁的纪秒>：pid 在这台机器上已经不在，或者锁拿了 stale_after 秒还没放。两个数缺一个、不是数字的不当陈旧；判断写进 why
+stale() {
+  pid="\${1:-}"; at="\${2:-}"; [ -n "\$pid" ] && [ -n "\$at" ] || return 1
+  case "\$pid\$at" in *[!0-9]*) return 1;; esac
+  kill -0 "\$pid" 2>/dev/null || { why="持锁的 pid 在这台机器上已经不在"; return 0; }
+  age=\$(( \$(date +%s) - at )); [ "\$age" -ge "\$stale_after" ] && { why="拿了 \${age} 秒还没放"; return 0; }
+  return 1
+}
+until mkdir "\$lock" 2>/dev/null; do
+  if [ -f "\$lock/owner" ] && read -r pid at < "\$lock/owner" && stale "\$pid" "\$at"; then
+    # 拆以前先把锁目录改名挪开：改名是原子的，同时发现陈旧的几方只有一方挪得动；挪开以后核一遍还是刚才那个持锁者才删，
+    # 换了人（别的一方刚拆掉、刚拿上）就原样挪回去
+    gone="\$lock.gone.\$\$"
+    if mv "\$lock" "\$gone" 2>/dev/null; then
+      if read -r p2 a2 < "\$gone/owner" 2>/dev/null && [ "\$p2" = "\$pid" ] && [ "\$a2" = "\$at" ]; then
+        echo "换 kit 的锁 \$lock 是陈旧的（\${why}：pid \${pid}）：拆掉重拿" >&2; rm -rf "\$gone"
+      elif [ ! -e "\$lock" ]; then mv "\$gone" "\$lock"
+      else rm -rf "\$gone"; fi
+    fi
+    continue
+  fi
+  [ \$(( \$(date +%s) - begun )) -lt "\$maxwait" ] || { echo "等另一件换 kit 的锁超过 \${maxwait} 秒：\$lock 还在（持锁的 pid 还在、锁不满 \${stale_after} 秒，当它是活的）。换 kit 被打断留下的陈旧锁会自己拆掉；一直这样是有一件 push 卡在换 kit 里，确认以后删掉这个目录再推" >&2; rm -rf "\$t"; exit 1; }
+  sleep 0.2
+done
+echo "\$\$ \$(date +%s)" > "\$lock/owner"
+# 放锁只放自己那份（owner 里的 pid 是自己）：锁已经被别的一方拆掉重拿的，不动人家的
+trap 'read -r pid _ < "\$lock/owner" 2>/dev/null && [ "\$pid" = "\$\$" ] && rm -rf "\$lock"; :' EXIT
+[ -x "\$t/engine" ] || { echo "kit 里没有能执行的 engine：启动脚本引用的主控机路径没进 kit" >&2; rm -rf "\$t"; exit 1; }
+if [ -e "\$k" ] || [ -L "\$k" ]; then mv "\$k" "\$old" || { echo "旧的 kit 挪不开：\$k → \$old" >&2; rm -rf "\$t"; exit 1; }; fi
+mv "\$t" "\$k" || { echo "新 kit 换不上名：\$t → \${k}，旧的挪回原处" >&2; mv "\$old" "\$k" 2>/dev/null || :; rm -rf "\$t"; exit 1; }
+rm -rf "\$old"
+EOSS
+  rsh "$swap" || exit 1
   xfer rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
   [ -d "${FAC_NOTE_DIR:-}" ] && xfer rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
   xfer rsync -a "$BRIEF" "$H:$ROUT/brief.run.md" || exit 1
@@ -292,7 +338,36 @@ PYREW
   xfer git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1
   rsh "touch $(q "$ROUT/pushed")" || exit 1 ;;
 prepare)
-  rsh "export PATH=\"\$HOME/.local/bin:\$PATH\"; command -v $(q "$ENG") >/dev/null" || { echo "远程缺工人命令：$ENG" >&2; exit 1; } ;;
+  # 工人命令怎么找只写在一处：kit 里那份 fac-path.sh（fac_path cli：~/.local/bin 加工具目录下的 */bin，按远程自己的 FAC_TOOLS_DIR），和机器探测、远程 runner 是同一份。
+  # 别处再写一遍就是第二份 PATH：工人 CLI 只装在工具目录下时，机器探测说有、这里却说缺
+  rsh ". \"\$HOME/$(q "$KIT")/fac-path.sh\"; fac_path cli; command -v $(q "$ENG") >/dev/null" || { echo "远程缺工人命令：$ENG" >&2; exit 1; }
+  EP2="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
+  grep -q -- '--probe' "$EP2" 2>/dev/null || exit 0   # 启动脚本没实现 --probe 的没什么可探（要构建工具的活选场所时已经不放远程）
+  FAC_BOX_KIT="$KIT" FAC_BOX_ENGINE="$ENG" FAC_NEED_TOOLS="${FAC_NEED_TOOLS:-}" python3 - "$HERE/.." "$H" "$SSHX" <<'PYBOX'
+import json, os, shlex, sys
+sys.path.insert(0, sys.argv[1])
+import places
+kit, eng = os.environ["FAC_BOX_KIT"], os.environ["FAC_BOX_ENGINE"]
+need = [t for t in os.environ.get("FAC_NEED_TOOLS", "").split() if t]
+# 远程那边：PATH、工具目录按 kit 里那份 fac-path.sh 算（fac_path cli，和 runner 给工人的是同一条；远程自己的 FAC_TOOLS_DIR），先打一行有效值，再叫启动脚本的 --probe（它自己 20 秒封顶）
+qkit = shlex.quote(kit)   # kit 路径不带空格和引号（fac/kit/<工人>）；下面用拼的，$HOME 要留在远程展开
+script = '. "$HOME/' + qkit + '/fac-path.sh"; fac_path cli\n' + places.TOOLS_ENC_SH   # 有效值百分号编码（带空格的路径不切断这一行），和机器探测的 tools= 同一段
+script += 'printf \'FACBOXDIR tools=%s\\n\' "$(fac_tools_enc "$FAC_TOOLS_DIR")"\n'
+script += 'bash "$HOME/' + qkit + '/engine" --probe ' + shlex.quote(places.BOX_SH)
+rc, out = places.rsh(sys.argv[2], script, timeout=places.BOX_TIMEOUT + 10, ssh_opts=sys.argv[3].split())
+facts = places.parse_marked(out, places.BOX_MARK)
+res = {"state": "ok" if rc == 0 and facts else "fail", "rc": rc, "facts": {k: facts[k] for k in places.TOOL_KEYS if k in facts} if facts else {},
+       "tools": places.tools_unquote((places.parse_marked(out, "FACBOXDIR") or {}).get("tools", ""))}
+print(places.BOX_JSON_MARK + " " + json.dumps(res, ensure_ascii=False))
+if res["state"] != "ok":
+    print("远程 %s 的沙箱里看得到什么不知道，不放这件活：%s" % (eng, "--probe 超时" if rc in (124, -1) else "--probe 没跑起来（退出 %s）" % rc), file=sys.stderr)
+    sys.exit(1)
+lack = [t for t in need if res["facts"].get(places.fact_key(t)) != "ok"]   # 标签里的名换成事实里的键（python → python3），只从 places.fact_key 走
+if lack:
+    print("远程 %s 的沙箱里缺 %s：机器上有、工人看不到。工具放进那边的 FAC_TOOLS_DIR=%s 再派" % (eng, "、".join(lack), res["tools"]), file=sys.stderr)
+    sys.exit(1)
+PYBOX
+  exit $? ;;
 start)
   BRANCH="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"; envs="$(envlines)"
   # 远程机多半没配署名，工人第一次提交报 Author identity unknown：把主控机作者工作树的 user.name、user.email（生效值）写进远程克隆的本地 config，不碰远程全局配置。
@@ -302,7 +377,7 @@ start)
   [ -n "$git_name" ] && idconf+="git -C \"\$HOME/\$RW\" config user.name $(q "$git_name")"$'\n' || idmiss="user.name"
   [ -n "$git_email" ] && idconf+="git -C \"\$HOME/\$RW\" config user.email $(q "$git_email")"$'\n' || idmiss="${idmiss:+${idmiss}、}user.email"
   [ -z "$idmiss" ] || echo "提示：主控机作者工作树没配提交署名（差 ${idmiss}），远程克隆没写这几项，远程工人提交会报 Author identity unknown 或自己猜一个：在作者工作树 git config 设好再派" >&2
-  script=$(cat <<EOS
+  IFS= read -r -d '' script <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 $envs
 out="\$HOME/\$ROUT"
@@ -325,10 +400,9 @@ nohup bash "\$HOME/\$KIT/runner" "\$out" > "\$out/driver.log" 2>&1 < /dev/null &
 echo \$! > "\$out/worker.pid"
 echo started
 EOS
-)
   rsh "$script" ;;
 poll)
-  script=$(cat <<EOS
+  IFS= read -r -d '' script <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 out="\$HOME/$ROUT"
 [ -s "\$out/heartbeat" ] && echo "hb \$(tail -1 "\$out/heartbeat")"
 if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then echo running
@@ -336,7 +410,6 @@ elif [ -f "\$out/rc" ]; then echo "done rc=\$(cat "\$out/rc")"
 elif [ -f "\$out/worker.pid" ]; then echo missing
 else echo missing; fi
 EOS
-)
   rsh "$script" || exit 10 ;;
 pull)
   mkdir -p "$OUT"
@@ -365,7 +438,7 @@ pull)
   fi ;;
 destroy)
   phase="${1:-all}"
-  stopscript=$(cat <<EOS
+  IFS= read -r -d '' stopscript <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 out="\$HOME/$ROUT"
 [ -f "\$out/run.env" ] && . "\$out/run.env"
 scanpids() {
@@ -399,7 +472,6 @@ sleep 1
 left="\$(scanpids)"
 if [ -n "\$left" ]; then echo "还有本轮远程工人进程没停掉：\$left" >&2; exit 3; fi
 EOS
-)
   case "$phase" in
   stop) rsh "$stopscript" ;;
   files) rsh "rm -rf $(q "$RW"); rm -f $(q "$ROUT/worker.pid")" ;;
