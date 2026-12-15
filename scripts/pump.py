@@ -137,7 +137,7 @@ def parse_brief(path):
     """读队列任务书头部。头部行写错要指到行，不让它静默排队或掉进环境失败。"""
     text = read_text(path)
     out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
-           "type": "主活", "territory": [], "territory_raw": "", "territory_written": False,
+           "type": "主活", "type_written": False, "territory": [], "territory_raw": "", "territory_written": False,
            "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
            "resource_written": False}
     if not is_utf8(path):
@@ -194,6 +194,7 @@ def parse_brief(path):
         t = val.split()[0] if val.split() else ""
         if t in flow.TYPE_TABLE:
             out["type"] = t
+            out["type_written"] = True
         elif val:
             out["errors"].append("第 {} 行类型写错：{}（只有 {}）".format(no, val, flow.type_names()))
     if "地盘" in seen:
@@ -253,7 +254,7 @@ def scan_queue(root):
             except Exception as e:
                 # 一件的任务书读不了不许拖垮整步：当“任务书写错”挂起那件，别的活照派
                 row = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": b, "text": "",
-                       "type": "主活", "territory": [], "territory_raw": "", "territory_written": False,
+                       "type": "主活", "type_written": False, "territory": [], "territory_raw": "", "territory_written": False,
                        "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
                        "resource_written": False, "errors": ["任务书读不了（{}）".format(type(e).__name__)], "mtime": 0}
             row["name"] = name
@@ -801,7 +802,7 @@ def wait_lease_registered(root, job, proc, seconds=3):
 
 def effective_brief(root, spec):
     """类型表给缺省资源：不改队列里的原文，泵生成一份生效稿供试放和工人读。"""
-    if not flow.enabled() or spec.get("resource_written"):
+    if not flow.enabled() or spec.get("resource_written") or not spec.get("type_written"):
         return spec["brief"]
     resource = flow.type_info(spec.get("type")).get("resource", "")
     if not re.search(r"(?:^|\s)cpu=\d", resource):
@@ -825,9 +826,10 @@ def run_timeout_seconds(spec):
         return int(os.environ["FAC_PUMP_TMO"])
     if flow.enabled():
         limit = float(flow.type_info(spec.get("type")).get("minutes", 60))
-        minutes = limit
         if spec.get("estimate_minutes") is not None:
             minutes = min(float(spec["estimate_minutes"]) * 1.5, limit)
+        else:
+            minutes = min(30.0, limit) if spec.get("type_written") else 30.0   # 六行全省时照老默认 30 分
         return max(1, int(minutes * 60))
     return int(os.environ.get("FAC_PUMP_TMO", "1800"))
 
