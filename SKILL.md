@@ -80,7 +80,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 ```
 fac agents [use <工人…>]  看本机能用的工人 | 记下用户定的
 fac issue <草稿> [--send]  给工厂提 issue：先查重、给用户看，--send 才发
-fac health  主线、巡园、挂着的条件、在跑的活、空位，一眼看全
+fac health  主线、巡园、挂着的合并前/发版前条件、在跑的活、空位，一眼看全
 fac init | resources | cap  建目录 | 探资源 | 看余量
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
 fac next <角色> [--not <引擎>] [--fast]  选哪家；角色：作者 审查 验收 设计 调研
@@ -98,7 +98,7 @@ fac ready <外人审活名>  发版放行（有版本规划的，先过 fac tria
 fac verifier <引擎>  给项目建验收 skill（还没有时）
 fac accept <活名> <引擎> <作者工作树> [秒]  派另一家验收
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
-fac hold <工作树> <条件>  或  --done <怎么兑现的>  挂合并前要做到的事
+fac hold <工作树或分支> <条件>|--release <条件>|--done <逐条>  挂合并前/发版前条件
 fac ci <工作树>  推分支、跑 CI、等结果
 fac land <工作树> <标题> <正文文件>  过完所有闸门再合并；--batch <工作树…> 攒一批合
 fac tidy [--yes]  收拾合完的工作树，默认只列不删

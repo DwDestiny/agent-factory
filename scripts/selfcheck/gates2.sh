@@ -237,6 +237,12 @@ FAKE_EVD="$X/_tmp/evidence" acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/acce
 acc "" enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌'; q=$?; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ]; ok "上一轮留下的 verdict 不算这一轮的：这一轮没写就记 INCONCLUSIVE" $?
 # must-real.txt 不论结论是什么都挂成合并前条件，放在证据子目录里的也挂（负向核对：只收顶层的 must-real.txt，红）
 FAKE_SUB=sub FAKE_REAL=真机再走一遍 acc NOT_VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; grep -qx '真机再走一遍' _tmp/factory/holds/factory-x; q=$?; [ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ]; ok "must-real.txt 不论结论是什么都挂成合并前条件，证据子目录里的也挂" $?
+# must-real.txt 行首“发版前：”经 fac accept 挂到发版前，不挂合并前（负向核对：accept 不认行首“发版前：”，就挂成合并前，红）
+mk rlz rlz; RZ="$T/r/_tmp/wt-rlz"
+FAC_AUTHOR=engb FAKE_VERDICT=NOT_VERIFIED FAKE_REAL='发版前：真机看新版' bash "$F" accept a1 enga "$RZ" 60 > "$T/o" 2>&1; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"
+grep -qx '真机看新版' _tmp/factory/holds/factory-rlz.release; q=$?; ! grep -qx '真机看新版' _tmp/factory/holds/factory-rlz 2>/dev/null; r=$?
+rm -f _tmp/factory/holds/factory-rlz _tmp/factory/holds/factory-rlz.release; git worktree remove --force "$RZ" 2>/dev/null; git branch -qD factory/rlz 2>/dev/null
+[ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ] && [ "$r" = 0 ]; ok "must-real.txt 行首“发版前：”经 fac accept 挂到发版前，不挂合并前" $?
 FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; [ "$(cut -f6 _tmp/factory/a1/accept.tsv)" = VERIFIED ]; ok "照规矩写的 VERIFIED 收得到" $?
 grep -q 验收守则 _tmp/factory/a1/out-enga/got.md; ok "验收人拿到守则" $?
 [ "$(git -C _tmp/wt-acc-a1 rev-parse HEAD)" = "$(git -C "$X" rev-parse HEAD)" ]; ok "验的是作者那份提交" $?
@@ -255,13 +261,77 @@ FAKE_SAY=$'先 verdict：NOT_VERIFIED，重跑后 verdict：VERIFIED' acc "" eng
 # verdict 只认行首的结论词：说明句里提到别的结论词不算冲突（负向核对：vwords 改回“整词出现就算”，红）
 vw="$(bash -c "$(sed -n '/^vwords() {/p' "$H/scripts/fac")"'; d=$(mktemp -d); printf "VERIFIED\n说明：上一轮是 NOT_VERIFIED，这轮修好了\n" > "$d/a"; vwords "$d/a"; rm -rf "$d"')"; [ "$vw" = VERIFIED ]; ok "verdict 说明句里提到别的结论词不算冲突，只认行首的（${vw}）" $?
 accv $'VERIFIED\n再说一遍：VERIFIED'; w="$(cut -f6 _tmp/factory/a1/accept.tsv)"; ! has "$(cat "$T/o")" '结论冲突' && [ "$w" = VERIFIED ]; ok "同一轮写的都是同一个结论词（写了两遍）不算冲突，照收" $?
-bash "$F" hold "$X" --done 试过了 >/dev/null
+bash "$F" hold "$X" --done $'真机试登录 → 试过 → 做到\n真机再走一遍 → 试过 → 做到\n没走到的功能地图行：下单｜小程序入口 → 走过 → 做到' >/dev/null
 bash "$F" hold "$X" 实机走一遍 >/dev/null; land; has "$(cat "$T/o")" 有条件没兑现; ok "答应过的条件没兑现不合" $?
-bash "$F" hold "$X" --done 走过了 >/dev/null
+bash "$F" hold "$X" --done '实机走一遍 → 走过了 → 做到' >/dev/null
 # fac health 把挂着的几条条件接成一行，用全角分号隔开：tr 按字节切，三字节的全角分号只剩头一个字节，是乱码（负向核对：换回 tr '\n' '；'，这行对不上，红）
 bash "$F" hold "$X" 实机下单 >/dev/null; bash "$F" hold "$X" 再看一眼退款 >/dev/null
 [ "$(bash "$F" health 2>/dev/null | grep '^挂着的条件：factory-x：')" = "挂着的条件：factory-x：实机下单；再看一眼退款" ]; ok "fac health 挂着的几条条件接成一行，全角分号不乱码" $?
-bash "$F" hold "$X" --done 自检挂的，清掉 >/dev/null
+bash "$F" hold "$X" --done $'实机下单 → 做了 → 做到\n再看一眼退款 → 看了 → 做到' >/dev/null
+# 条件按分支记：工作树、分支删了还能看、能挂、能退；旧记录（holds/<分支键>）认得到（负向核对：先删工作树和分支再操作，路径式写法会红）
+mk hb hb; bash "$F" hold wt-hb 实机下单 >/dev/null; bash "$F" hold wt-hb 再看一眼退款 >/dev/null; bash "$F" hold wt-hb --release 装上新版看一眼 >/dev/null
+git worktree remove --force _tmp/wt-hb; git branch -qD factory/hb
+bash "$F" hold factory/hb > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" 实机下单 && has "$(cat "$T/o")" 装上新版看一眼; b=$?
+bash "$F" hold factory/hb 补一条 >/dev/null; c=$?; grep -qx 补一条 _tmp/factory/holds/factory-hb; d=$?
+bash "$F" hold factory/hb --done $'实机下单 → 做了 → 做到\n再看一眼退款 → 看了 → 做到\n补一条 → 做了 → 做到\n装上新版看一眼 → 看了 → 做到' >/dev/null; e=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ ! -e _tmp/factory/holds/factory-hb ] && [ ! -e _tmp/factory/holds/factory-hb.release ]; ok "条件按分支记：工作树和分支都删了，还能看、能挂、能逐条退" $?
+rm -f _tmp/factory/holds/factory-old; echo 旧条件原话 > _tmp/factory/holds/factory-old
+bash "$F" health > "$T/o" 2>&1; grep -q '^挂着的条件：factory-old：旧条件原话$' "$T/o"; a=$?
+bash "$F" hold factory/old --done '旧条件原话 → 做了 → 做到' >/dev/null; b=$?; [ $a = 0 ] && [ $b = 0 ] && [ ! -e _tmp/factory/holds/factory-old ]; ok "旧记录（holds/分支键）读得到，自动认到分支上，能退" $?
+# --done 逐条对照原话：漏一条、改一个字、没写做到/没做到、空格理由、没写去向都拒，记录不动（负向核对：每条坏输入都真跑，并 cmp 原记录）
+mk hd hd; bash "$F" hold wt-hd 条件甲 >/dev/null; bash "$F" hold wt-hd 条件乙 >/dev/null; cp _tmp/factory/holds/factory-hd "$T/hd.bak"
+badf=""
+bash "$F" hold factory/hd --done '条件甲 → 做了 → 做到' > "$T/o" 2>&1 && badf+="漏一条也过 "; has "$(cat "$T/o")" 漏了 && has "$(cat "$T/o")" 条件乙 || badf+="漏了没说清 "
+bash "$F" hold factory/hd --done $'条件甲 → 做了 → 做到\n条件已 → 做了 → 做到' > "$T/o" 2>&1 && badf+="改字也过 "; has "$(cat "$T/o")" 原话对不上 || badf+="改字没说清 "
+bash "$F" hold factory/hd --done $'条件甲 → 做了 → 完成了\n条件乙 → 做了 → 做到' > "$T/o" 2>&1 && badf+="没写做到也过 "; has "$(cat "$T/o")" 没写“做到” || badf+="没写做到没说清 "
+bash "$F" hold factory/hd --done $'条件甲 →    → 做到\n条件乙 → 做了 → 做到' > "$T/o" 2>&1 && badf+="空格理由也过 "; has "$(cat "$T/o")" 只写空格不算写了 || badf+="空格没说清 "
+bash "$F" hold factory/hd --done '   ' > "$T/o" 2>&1 && badf+="全空格也过 "; has "$(cat "$T/o")" 只写空格不算写了 || badf+="全空格没说清 "
+bash "$F" hold factory/hd --done $'条件甲 → 没做 → 没做到   \n条件乙 → 做了 → 做到' > "$T/o" 2>&1 && badf+="没去向也过 "; has "$(cat "$T/o")" 去向 || badf+="去向没说清 "
+for st in 没完全做到 未做到 部分做到 差不多; do
+  bash "$F" hold factory/hd --done $'条件甲 → 做了 → '"$st"$'\n条件乙 → 做了 → 做到' > "$T/o" 2>&1 && badf+="$st 也过 "
+  has "$(cat "$T/o")" '只认“做到”' || badf+="$st 没说清 "
+done
+cmp -s "$T/hd.bak" _tmp/factory/holds/factory-hd || badf+="坏输入改了记录 "
+[ -z "$badf" ]; ok "--done 逐条核：漏一条、改一个字、没写做到/没做到、空格理由、没写去向、状态不是两种写法都拒且记录不动 $badf" $?
+# 没做到写了去向（挂到发版前）才收，真转进发版前条件
+bash "$F" hold factory/hd --done $'条件甲 → 没做 → 没做到（挂到发版前）\n条件乙 → 做了 → 做到' > "$T/o" 2>&1; a=$?
+grep -qx 条件甲 _tmp/factory/holds/factory-hd.release; b=$?; [ $a = 0 ] && [ $b = 0 ] && [ ! -e _tmp/factory/holds/factory-hd ]; ok "没做到写了去向（挂到发版前）：收下并转进发版前条件" $?
+bash "$F" hold factory/hd --done '条件甲 → 做了 → 做到' >/dev/null; [ ! -e _tmp/factory/holds/factory-hd.release ]; ok "转进发版前的那条也能用 --done 退掉" $?
+# 原话里带 →：按最后两个 → 切，原话照得上（负向核对：按全部 → 切，原话就多了后半截，红）
+mk hw hw; bash "$F" hold wt-hw '机器 A → 机器 B 通' >/dev/null
+bash "$F" hold factory/hw --done '机器 A → 机器 B 通 → 试过 → 做到' > "$T/o" 2>&1; a=$?
+[ $a = 0 ] && [ ! -e _tmp/factory/holds/factory-hw ]; ok "原话里带 → 的条件能兑现（按最后两个 → 切）" $?
+# 原话里的制表符换成空格再存（负向核对：不换，存进去带制表符，红）
+mk ht ht; bash "$F" hold wt-ht $'原话\t带制表符' >/dev/null
+grep -qx '原话 带制表符' _tmp/factory/holds/factory-ht; a=$?
+bash "$F" hold factory/ht --done '原话 带制表符 → 做了 → 做到' >/dev/null; b=$?
+printf '老记录\t带制表符\n' > _tmp/factory/holds/factory-ht; bash "$F" hold factory/ht --done '老记录 带制表符 → 做了 → 做到' >/dev/null 2>&1; c=$?   # 老版本存下的带制表符，也退得掉
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ ! -e _tmp/factory/holds/factory-ht ]; ok "原话里的制表符换成空格再存，老版本存下的也能兑现" $?
+# 并发 --done 同一份发版清单（不同分支各一行）：加锁排队写，6 条都兑现，不丢更新（负向核对：去掉锁，后写的盖掉先写的，红）
+: > _tmp/factory/release-v9.tsv
+for x in 甲 乙 丙 丁 戊 己; do printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "factory/c$x" 7 "并发条件$x" 欠着 >> _tmp/factory/release-v9.tsv; done
+pids=""
+for x in 甲 乙 丙 丁 戊 己; do bash "$F" hold "factory/c$x" --done "并发条件$x → 做了$x → 做到" > "$T/cc-$x" 2>&1 & pids="$pids $!"; done
+allrc=0; for pid in $pids; do wait "$pid" || allrc=1; done
+[ $allrc = 0 ] && [ "$(LC_ALL=C awk -F'\t' '$5=="已兑现"' _tmp/factory/release-v9.tsv | wc -l | tr -d ' ')" = 6 ] && [ "$(grep -l 已解除 "$T"/cc-* | wc -l | tr -d ' ')" = 6 ]; ok "并发 --done 同一份清单：加锁排队，6 条都兑现、都报已解除，不丢更新" $?
+rm -f _tmp/factory/release-v9.tsv
+# 同时挂同一条：加锁去重，只留一行（负向核对：去掉锁，grep 后 append 可能重复，红）
+mk hz hz; pids=""
+for i in 1 2 3 4 5 6 7 8; do bash "$F" hold wt-hz 同一条 > "$T/hzout$i" 2>&1 & pids="$pids $!"; done
+allrc=0; for pid in $pids; do wait "$pid" || allrc=1; done
+[ $allrc = 0 ] && [ "$(wc -l < _tmp/factory/holds/factory-hz | tr -d ' ')" = 1 ] && grep -qx 同一条 _tmp/factory/holds/factory-hz; a=$?
+[ $allrc = 0 ] && [ $a = 0 ]; ok "并发挂同一条条件：加锁去重，只留一行" $?
+# “没做到 挂到发版前”说“转去发版前”，日志照实记；已经是发版前条件时仍欠着，不报已解除、不记条件已兑现（负向核对：照旧说挂到发版前/已解除/条件已兑现，红）
+mk hdef hdef; bash "$F" hold wt-hdef 没做到的甲 >/dev/null
+bash "$F" hold factory/hdef --done '没做到的甲 → 试了 → 没做到 挂到发版前' > "$T/o" 2>&1; a=$?
+grep -qx 没做到的甲 _tmp/factory/holds/factory-hdef.release; b=$?
+has "$(cat "$T/o")" 转去发版前 && ! has "$(cat "$T/o")" 挂到发版前 && ! has "$(cat "$T/o")" 已解除 && grep -q $'\t条件转去发版前\t.*没做到的甲' _tmp/factory/bypass.tsv && ! grep -q $'\t条件已兑现\t.*没做到的甲' _tmp/factory/bypass.tsv; c=$?
+bash "$F" hold factory/hdef --done '没做到的甲 → 又试了 → 没做到 挂到发版前' > "$T/o" 2>&1; d=$?
+grep -qx 没做到的甲 _tmp/factory/holds/factory-hdef.release; e=$?
+has "$(cat "$T/o")" 转去发版前 && ! has "$(cat "$T/o")" 已解除 && ! has "$(cat "$T/o")" 挂到发版前 && grep -q $'\t条件转去发版前\t.*又试了' _tmp/factory/bypass.tsv && ! grep -q $'\t条件已兑现\t.*又试了' _tmp/factory/bypass.tsv; f=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "“没做到 挂到发版前”说“转去发版前”，日志照实写；已经是发版前条件时仍欠着、不报已解除" $?
+rm -f _tmp/factory/holds/factory-hdef.release
+for x in hd hw ht hz hdef; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-hz; true
 echo 0 > _tmp/factory/last-sweep; land; has "$(cat "$T/o")" 园丁门禁; ok "没巡园不合" $?; date +%s > _tmp/factory/last-sweep
 FAC_FORGE=github FAKE_MAIN=failure land; has "$(cat "$T/o")" "主线 CI 是红的"; ok "主线红不合" $?
 land; has "$(cat "$T/o")" .factory/land; ok "没接代码平台时说清怎么接" $?
@@ -282,6 +352,12 @@ bash "$F" stats > "$T/o"; grep -q "^$V_" "$T/o" && has "$(cat "$T/o")" 还不稳
 [ ! -d "$X" ] && ! git rev-parse -q --verify refs/heads/factory/x >/dev/null; ok "合完删工作树和分支" $?
 mk y two; X="$T/r/_tmp/wt-y"; FAC_AUTHOR=主会话 acc VERIFIED enga; rcp a1; ok "说明作者是谁后能验" $?
 sed 's/^/    /' "$X/y" > "$X/y.tmp" && mv "$X/y.tmp" "$X/y"; git -C "$X" commit -qam indent; rcp a1; has "$(cat "$T/o")" 改动变过; ok "只改缩进也要重验" $?
+# 叠在没合的分支上验过：下面那条压成一个提交合了、这条搬到新主线，内容一字没变，回执照开；搬完又改了一个字，照样要重验（负向核对：拿掉 same_moved，前一条说改动变过，红）
+XO="$X"; mk st0 底下那条; mk st 上面这条; X="$T/r/_tmp/wt-st"; git -C "$X" rebase -q factory/st0; FAC_AUTHOR=主会话 acc VERIFIED enga
+c="$(git commit-tree "$(git merge-tree --write-tree origin/main factory/st0)" -p origin/main -m 压成一个)"; git push -q origin "$c:main"; git fetch -q; git -C "$X" rebase -q --onto origin/main factory/st0; rcp a1; a=$?; [ $a = 0 ] || cat "$T/o"
+echo 改 >> "$X/st"; git -C "$X" commit -qam 改一个字; rcp a1; has "$(cat "$T/o")" 改动变过; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "叠着验过的，下面那条合了、搬到新主线内容没变，回执照开；改了一个字就要重验（${a}${b}）" $?
+for x in st st0; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; X="$XO"
 rcp --user 我用过了可以; ok "用户本人验过也算" $?
 FAKE_SAY='结论：NO' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; land; has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，没改就不合" $?
 echo x >> "$X/y"; git -C "$X" commit -qam x; land; ! has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，改过就不拦" $?; git -C "$X" reset -q --hard HEAD~1
