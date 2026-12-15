@@ -117,7 +117,7 @@ FAKE_SAY='结论：YES' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1
 sed 's/^方案审：.*/方案审：无/' _tmp/factory/j3/brief.md > "$T/b" && cp "$T/b" _tmp/factory/j3/brief.md; mv .factory/goal.md "$T/goal"; commit_factory; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; ok "老项目没写目标、没有难回头的决定，照常派" $?
 rm _tmp/factory/tally.jsonl; FAC_NO_GOAL=做样子 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; a=$?; bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ] && [ $a = 0 ]; ok "放行过一次，不等于以后都放行" $?; mv "$T/goal" .factory/goal.md; commit_factory
 FAKE_SAY='结论：YES，但没查完' bash "$F" run engb d1 "$X" 60 设计 >/dev/null 2>&1; echo 方案审：d1 > _tmp/factory/j3/brief.md; bash "$F" run engb j3 "$X" 60 作者 >/dev/null 2>&1; [ $? -ne 0 ]; ycr=$?; # 需求评审：排过版本的项目，作者任务书点了 issue 编号的，编号得在 .factory/versions.md 的需求评审表里、结论不是“不采纳”；打开的 issue 没评审的 fac health 报出来
-export FAC_FACTORY_MISMATCH=自检这一段改 .factory/versions.md 不提交，只看需求评审闸
+export FAC_FACTORY_MISMATCH='自检这一段改 .factory/versions.md 不提交，只看需求评审闸'
 IV=.factory/versions.md; mkdir -p _tmp/factory/iv; ivb() { printf '# 任务\n资源：cpu=0.1 mem=0.1。\n%s\n' "$1" > _tmp/factory/iv/brief.md; }
 ivr() { bash "$F" run engb iv "$X" 60 作者 > "$T/o" 2>&1; }
 export FAKE_ISSUES=$'1\n2\n3\n5'   # 任务书里光写 #数字 的，gh 可用时得是本仓库打开的 issue 才算：这一段让 1、2、3、5 开着

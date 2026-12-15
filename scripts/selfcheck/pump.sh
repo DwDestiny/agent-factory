@@ -57,7 +57,7 @@ export FAC_ENGINES="zcode devin"
 qjob() { mkdir -p ".factory/queue/$1"; printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5" > ".factory/queue/$1/brief.md"; }
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
-killgrp() { [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || :; }   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
+killgrp() { local i; [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || return 0; for i in $(seq 100); do kill -0 -- -"$1" 2>/dev/null || return 0; sleep 0.1; done; }   # 等整组真退了才往下走：它的 git 还占着 index.lock，下一条一提交就撞上（苹果 CI 上撞到过）   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
 waitfor() { local i; for i in $(seq 1 $(( ${2:-240} * 5 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 第二个参数：最多等几个半秒（里面改成每 0.1 秒看一次，总时长不变、平均少等 0.2 秒）
 pump_settled() { python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("settled",0))' 2>/dev/null || echo 0; }
 wait_pump_settled() { local base="${1:-$(pump_settled)}"; waitfor '[ "$(pump_settled)" -gt '"$base"' ]'; }
