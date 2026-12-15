@@ -139,7 +139,7 @@ settle() {
   [ "$lsrc" = 0 ] || { settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")），看不清远程有什么，不强推"; return 1; }
   # ② 没进提交的先收成 WIP 并推上；头比裸仓库新的（runner 没来得及推）、带 WIP 的那一轮，也在这里推回
   if [ -n "$rwt" ] && { [ -n "$rdirty" ] || [ "$rwt" != "$rhead" ] || [ "${FAC_SAVE_WIP:-0}" = 1 ]; }; then
-    wipscript=$(cat <<EOS
+    IFS= read -r -d '' wipscript <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 cd "\$HOME/$RW"
 out="\$HOME/$ROUT/o"
@@ -158,7 +158,6 @@ if git push -q $pflag origin "HEAD:refs/heads/$br" 2>/dev/null; then rm -f "\$HO
 else rc=\$?; echo "\$rc" > "\$HOME/$ROUT/push.rc"; echo "WIP 提交推不上远程裸仓库（rc=\${rc}），算拉回失败" >&2; fi
 exit 0
 EOS
-)
     rsh "$wipscript" || { settle_fail "被掐断的改动没能收成 WIP 或推不上"; return 1; }
     rstate || { settle_fail "收完 WIP 看不清远程工作目录（$(twhy "$?" "$T_SSH")）"; return 1; }
   fi
@@ -295,7 +294,7 @@ PYREW
   # 陈旧锁：拿锁和放锁之间远程 bash 被杀（ssh 断、机器重启），锁目录留下，以前之后每次 push 都等到头报错。现在拿到锁的在锁目录里留 owner（pid 和拿锁的纪秒），
   # 等锁的发现持锁的 pid 在这台机器上已经不在、或者锁超过 10 分钟，就当陈旧的拆掉再拿（留一行日志）。
   # 换名前目标还在就先挪开，挪不开、换不上名都报错退出（换不上把旧的挪回原处），哪一步失败都不留临时目录
-  swap=$(cat <<EOSS
+  IFS= read -r -d '' swap <<EOSS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 t="\$HOME/$ktmp"; k="\$HOME/$KIT"; old="\$k.old.\$\$"; lock="\$k.lock"; maxwait="\${FAC_KIT_LOCK_WAIT:-60}"; begun=\$(date +%s); stale_after=600
 # stale <pid> <拿锁的纪秒>：pid 在这台机器上已经不在，或者锁拿了 stale_after 秒还没放。两个数缺一个、不是数字的不当陈旧；判断写进 why
@@ -330,7 +329,6 @@ if [ -e "\$k" ] || [ -L "\$k" ]; then mv "\$k" "\$old" || { echo "旧的 kit 挪
 mv "\$t" "\$k" || { echo "新 kit 换不上名：\$t → \${k}，旧的挪回原处" >&2; mv "\$old" "\$k" 2>/dev/null || :; rm -rf "\$t"; exit 1; }
 rm -rf "\$old"
 EOSS
-)
   rsh "$swap" || exit 1
   xfer rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
   [ -d "${FAC_NOTE_DIR:-}" ] && xfer rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
@@ -379,7 +377,7 @@ start)
   [ -n "$git_name" ] && idconf+="git -C \"\$HOME/\$RW\" config user.name $(q "$git_name")"$'\n' || idmiss="user.name"
   [ -n "$git_email" ] && idconf+="git -C \"\$HOME/\$RW\" config user.email $(q "$git_email")"$'\n' || idmiss="${idmiss:+${idmiss}、}user.email"
   [ -z "$idmiss" ] || echo "提示：主控机作者工作树没配提交署名（差 ${idmiss}），远程克隆没写这几项，远程工人提交会报 Author identity unknown 或自己猜一个：在作者工作树 git config 设好再派" >&2
-  script=$(cat <<EOS
+  IFS= read -r -d '' script <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 $envs
 out="\$HOME/\$ROUT"
@@ -402,10 +400,9 @@ nohup bash "\$HOME/\$KIT/runner" "\$out" > "\$out/driver.log" 2>&1 < /dev/null &
 echo \$! > "\$out/worker.pid"
 echo started
 EOS
-)
   rsh "$script" ;;
 poll)
-  script=$(cat <<EOS
+  IFS= read -r -d '' script <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 out="\$HOME/$ROUT"
 [ -s "\$out/heartbeat" ] && echo "hb \$(tail -1 "\$out/heartbeat")"
 if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then echo running
@@ -413,7 +410,6 @@ elif [ -f "\$out/rc" ]; then echo "done rc=\$(cat "\$out/rc")"
 elif [ -f "\$out/worker.pid" ]; then echo missing
 else echo missing; fi
 EOS
-)
   rsh "$script" || exit 10 ;;
 pull)
   mkdir -p "$OUT"
@@ -442,7 +438,7 @@ pull)
   fi ;;
 destroy)
   phase="${1:-all}"
-  stopscript=$(cat <<EOS
+  IFS= read -r -d '' stopscript <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 out="\$HOME/$ROUT"
 [ -f "\$out/run.env" ] && . "\$out/run.env"
 scanpids() {
@@ -476,7 +472,6 @@ sleep 1
 left="\$(scanpids)"
 if [ -n "\$left" ]; then echo "还有本轮远程工人进程没停掉：\$left" >&2; exit 3; fi
 EOS
-)
   case "$phase" in
   stop) rsh "$stopscript" ;;
   files) rsh "rm -rf $(q "$RW"); rm -f $(q "$ROUT/worker.pid")" ;;
