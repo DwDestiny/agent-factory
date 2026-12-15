@@ -48,7 +48,33 @@ ok "工人活跑稳后 CPU 预留打折，刚起步的和构建活照登记全�
 
 # 11. 造一个调度专用项目：角色用审查，不碰目标/方案闸；zcode 是替身工人
 SP="$T/schedproj"; git init -q --bare "$T/sp.git"; git clone -q "$T/sp.git" "$SP" 2>/dev/null; cd "$SP" || exit 2
-echo a > a; echo _tmp/ > .gitignore; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+echo a > a; echo _tmp/ > .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---
+name: verify-x
+description: 验收 x
+---
+## 启动
+x
+## 体检
+x
+## 操作
+x
+## 证据
+x
+## 收尾
+x
+## 替身盖不住的
+x
+' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图
+- [下单](order.md)
+' > .agents/skills/verify-x/features/README.md; printf '## 子功能
+x
+## 怎么到这里
+x
+## 怎么操作
+x
+## 容易看错的地方
+x
+' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"
 mkdir -p .factory _tmp/factory/sq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"

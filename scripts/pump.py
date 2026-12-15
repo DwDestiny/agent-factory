@@ -287,6 +287,84 @@ def fac_verdict(root, job):
     return parts[1] if len(parts) > 1 else ""
 
 
+def accept_record(root, job):
+    """fac accept 收尾写下的验收台账（accept.tsv）：泵派验收的结论只认它，不认报告 stdout。"""
+    path = os.path.join(root, "_tmp", "factory", job, "accept.tsv")
+    parts = read_text(path).splitlines()[0].split("\t") if read_text(path).splitlines() else []
+    if len(parts) < 8:
+        return None
+    try:
+        rc = int(parts[4])
+    except ValueError:
+        rc = None
+    return {"id": parts[0], "sha": parts[1], "engine": parts[2], "author": parts[3], "rc": rc,
+            "verdict": parts[5], "evidence_n": parts[6], "evidence": parts[7], "path": path}
+
+
+def fresh_accept_record(root, job, info):
+    """这一轮派的验收写下的台账。fac accept 拒派（同一家的、工作树不干净）不会写到这一步，旧台账不能顶。"""
+    rec = accept_record(root, job)
+    if not rec:
+        return None
+    try:
+        if os.path.getmtime(rec["path"]) < float(info.get("started", 0) or 0) - 1:
+            return None
+    except (OSError, TypeError, ValueError):
+        return None
+    round_now = read_text(os.path.join(root, "_tmp", "factory", job, "round")).strip()
+    want = info.get("round", "")
+    if want and round_now and round_now != want:
+        return None
+    return rec
+
+
+def verdict_file_info(rec):
+    """验收 verdict 文件里能给人看的一句话。`没过：`是标准字段；没有的挑第一行不是机器字段的说明。"""
+    path = os.path.join(rec.get("evidence") or "", "verdict")
+    text = read_text(path)
+    lines = text.splitlines()
+    first = ""
+    for line in lines:
+        if line.strip():
+            first = line.strip()
+            break
+    fields = {}
+    free = []
+    in_skips = False
+    for line in lines[1:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if "：" in stripped:
+            key, val = stripped.split("：", 1)
+            if key in ("轮次", "体检", "跳过的地图行", "没过", "未过", "失败", "问题", "原因", "说明"):
+                fields[key] = val.strip()
+                in_skips = key == "跳过的地图行"
+                continue
+        if in_skips and stripped.startswith("-"):
+            continue
+        in_skips = False
+        free.append(stripped.lstrip("- ").strip())
+    detail = ""
+    for key in ("没过", "未过", "失败", "问题", "原因", "说明"):
+        if fields.get(key):
+            detail = fields[key]
+            break
+    if not detail and free:
+        detail = free[0]
+    return {"path": path, "exists": bool(text), "first": first, "round": fields.get("轮次", ""), "detail": compact(detail, 180)}
+
+
+def accept_outcome(root, job, info):
+    """泵派验收的结果：accept.tsv 是机器核后的唯一出处；折成泵沿用的 YES/NO/判不了。"""
+    rec = fresh_accept_record(root, job, info)
+    if not rec or rec.get("rc") != 0:
+        return None
+    verdict = rec.get("verdict") or ""
+    mapped = "YES" if verdict == "VERIFIED" else ("NO" if verdict == "NOT_VERIFIED" else "判不了")
+    return {"record": rec, "verdict": verdict, "mapped": mapped, "file": verdict_file_info(rec)}
+
+
 def fac_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
 
@@ -620,7 +698,7 @@ def wait_lease_registered(root, job, proc, seconds=3):
 
 
 def launch(root, job, spec, st, children, step_mode=False):
-    """后台起 fac run；同一件不起两次。落盘顺序保证被杀在任何一句都不丢不重：
+    """后台起 fac run（验收走 fac accept，accept 内部再起同一个 fac run）；同一件不起两次。落盘顺序保证被杀在任何一句都不丢不重：
     先把“要派这件”记进 inflight 落盘（任务书指纹、时刻、放哪，还没有 pid）→ 起进程 → 记下 pid 再落盘 → 出队。
     重启后 resolve_launching 拿占用账、running 登记、round 文件核它到底起来没有：起来了接管，没起来才重派。"""
     eng = spec.get("_engine") or choose_engine(root, job, spec, st)
@@ -660,7 +738,10 @@ def launch(root, job, spec, st, children, step_mode=False):
     except OSError:
         pass
     env["FAC_PUMP_RC"] = rcfile
-    argv = ["bash", fac_path(), "run", eng, job, wt, str(brief_seconds(src)), role]
+    if role == "验收":
+        argv = ["bash", fac_path(), "accept", job, eng, wt, str(brief_seconds(src))]
+    else:
+        argv = ["bash", fac_path(), "run", eng, job, wt, str(brief_seconds(src)), role]
     # 先落盘“要派这件”（还没有 pid）：被杀在起进程前后，重启都认得出这件派过没有
     st["inflight"][job] = {"pid": 0, "proc_start": "", "launching": True, "engine": eng, "role": role,
                            "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src),
@@ -926,7 +1007,8 @@ def finalize_one(root, st, job, children, step_mode=False):
             append_event(root, st, job, "交活了", "{} 做完交回来了，没配验收、审查任务书，后面不会自己接着走：看报告，再决定验收、返工还是合并。报告在 {}{}".format(job, outcome.get("out", ""), leftover_note(outcome)))
         print("收：{}（作者）交了{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步"), flush=True)
     elif role in JUDGE_ROLES:
-        verdict = outcome.get("verdict") or "判不了"
+        acc = accept_outcome(root, job, info) if role == "验收" else None
+        verdict = acc["mapped"] if acc else (outcome.get("verdict") or "判不了")
         if verdict != "YES":
             rounds = st.setdefault("rounds", {})
             rounds[thing] = rounds.get(thing, 0) + 1
@@ -935,9 +1017,26 @@ def finalize_one(root, st, job, children, step_mode=False):
                 emit(root, st, "第 3 轮还不过", "{} 第 3 轮返工还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派".format(thing), job=thing, level="notify", step_mode=step_mode)
                 return
             if verdict == "NO":
-                emit(root, st, "{} NO".format(role), "{} 的{}判了 NO。把两边意见合成一份返工任务书重新入队，再起泵。意见在 {}".format(thing, role, outcome.get("out", "")), job=thing, level="notify", step_mode=step_mode)
+                if acc:
+                    detail = acc["file"].get("detail") or "verdict 没写“没过：”那一条"
+                    emit(root, st, "验收 NO", "{} 的验收判了 NOT_VERIFIED：{}。把两边意见合成一份返工任务书重新入队，再起泵。结论和证据在 {}".format(thing, detail, acc["record"].get("evidence", "")), job=thing, level="notify", step_mode=step_mode)
+                else:
+                    emit(root, st, "{} NO".format(role), "{} 的{}判了 NO。把两边意见合成一份返工任务书重新入队，再起泵。意见在 {}".format(thing, role, outcome.get("out", "")), job=thing, level="notify", step_mode=step_mode)
                 return
-            emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, role, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
+            if acc:
+                vf = acc["file"]
+                if not vf.get("exists"):
+                    action = "{} 的验收没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, outcome.get("out", ""), leftover_note(outcome))
+                else:
+                    want_round = info.get("round", "")
+                    if want_round and vf.get("round") and vf.get("round") != want_round:
+                        why = "verdict 轮次不对（这份是 {}，这一轮是 {}；原结论 {}），不算数".format(vf.get("round"), want_round, vf.get("first") or "没认出来")
+                    else:
+                        why = "判了 INCONCLUSIVE：{}".format(vf.get("detail") or "理由写在 verdict")
+                    action = "{} 的验收结果：{}（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, why, acc["record"].get("evidence") or outcome.get("out", ""), leftover_note(outcome))
+                emit(root, st, "验收 判不了", action, job=thing, level="notify", step_mode=step_mode)
+            else:
+                emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, role, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
             return
         st.setdefault("verdicts", {}).setdefault(thing, {})[role] = "YES"
         both = all(st["verdicts"][thing].get(r) == "YES" for r in JUDGE_ROLES)
