@@ -2285,6 +2285,7 @@ git worktree add -q _tmp/wt-cut -b cutw 2>/dev/null || git worktree add -q _tmp/
 cat > "$EN/zcode" <<'EZCUT'
 #!/usr/bin/env bash
 cd "$1" || exit 2
+printf '%s\n' "${FAC_RUN_TOKEN:-}" > "$HOME/saw-token"   # 结果目录跑完会删：本轮令牌另存一份在远程的家里，收尾后核对进程清干净了没有
 echo wip-remote > wip.txt
 python3 -c "import os,time; os.setsid(); time.sleep(90)" >/dev/null 2>&1 &
 python3 -c "import subprocess,sys;
@@ -2294,7 +2295,7 @@ EZCUT
 chmod +x "$EN/zcode"
 mkdir -p _tmp/factory/dcut; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dcut/brief.md
 DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode dcut _tmp/wt-cut 2 审查 > "$T/o" 2>&1; a=$?
-tok="$(sed -n 's/^FAC_RUN_TOKEN=//p' "$DRH/fac/out/dcut/run.env" 2>/dev/null)"; wip="$(cat _tmp/factory/dcut/out-zcode/fac-wip.sha 2>/dev/null)"
+tok="$(cat "$DRH/saw-token" 2>/dev/null)"; wip="$(cat _tmp/factory/dcut/out-zcode/fac-wip.sha 2>/dev/null)"
 [ "$a" = 124 ] && [ -n "$wip" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$wip" HEAD 2>/dev/null && grep -q 'wip.txt' _tmp/factory/dcut/out-zcode/fac-wip-status.txt && grep -q 'fac 在被掐断时替工人保存' _tmp/factory/dcut/out-zcode/fac-wip-log.txt && [ -s _tmp/factory/dcut/out-zcode/handover.md ] && grep -q '交接清单' "$T/o" && token_gone "$tok" && [ ! -d "$DRH/fac/work/dcut" ] && [ ! -e "$DRH/fac/out/dcut" ]; rc19a=$?
 [ "$rc19a" = 0 ] || { echo "--19a fac=$a tok=$tok wip=$wip--"; cat "$T/o"; ls -la _tmp/factory/dcut/out-zcode "$DRH/fac/out/dcut" 2>&1; }
 ok "远程被掐断：WIP 和 handover 拉回，脱组孙进程清掉，核对过后才删远程目录" $rc19a
@@ -2387,13 +2388,13 @@ cd "$1" || exit 2
 mkdir -p "$3"; echo 留下的临时文件 > "${TMPDIR:-/tmp}/fac-tmp-probe.txt"; printf '%s\n' "${TMPDIR:-}" > "$3/tmpdir.txt"
 case "$FAC_JOB" in *-fail) echo 坏在这里 > "$3/stderr.txt"; exit 3;; *-cut) python3 -c "import subprocess,sys
 try: subprocess.run(['sleep','90'],timeout=float(sys.argv[1]))
-except subprocess.TimeoutExpired: sys.exit(124)" "$4";; esac
+except subprocess.TimeoutExpired: sys.exit(124)" "$4"; exit $?;; esac
 echo remote-tmp-report > "$3/stdout.txt"
 EZT20
 chmod +x "$EN/zcode"; tmr=""
 for st in ok fail cut; do job="tm-$st"; mkdir -p "_tmp/factory/$job"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "_tmp/factory/$job/brief.md"
   tmo=60; [ "$st" != cut ] || tmo=2
-  DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode "$job" _tmp/wt-cut "$tmo" 审查 > "$T/o" 2>&1; a=$?
+  DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode "$job" _tmp/wt-cut "$tmo" 调研 > "$T/o" 2>&1; a=$?   # 用调研：审查按分支数轮数，成功一轮会让后面用这根工作树的复审闸错位
   case "$st" in ok) [ "$a" = 0 ];; fail) [ "$a" != 0 ] && [ "$a" != 124 ];; cut) [ "$a" = 124 ];; esac || tmr+=" ${st}:fac=$a"
   [ "$(cat "_tmp/factory/$job/out-zcode/tmpdir.txt" 2>/dev/null)" = "$DRH/fac/out/$job/tmp" ] && [ ! -e "$DRH/fac/out/$job" ] && [ ! -e "$DRH/fac/work/$job" ] || tmr+=" ${st}:目录或 tmpdir.txt 不对（$(cat "_tmp/factory/$job/out-zcode/tmpdir.txt" 2>/dev/null)）"; done
 [ -z "$tmr" ] || { echo "--20b $tmr--"; tail -12 "$T/o" | cut -c1-300; }
@@ -2430,7 +2431,7 @@ git --git-dir="$BG" update-ref refs/heads/fac/mat-old "$csha"; touch_rel -400000
 git --git-dir="$BG" update-ref refs/heads/fac/mat-new "$csha"   # 没过期：留
 git --git-dir="$BG" update-ref refs/heads/br2 "$csha"; touch_rel -400000 "$BG/refs/heads/br2"   # 作者分支：没有对应目录、过期、提交主控机仓库里有：删
 git --git-dir="$BG" update-ref refs/heads/br1 "$csha"; touch_rel -400000 "$BG/refs/heads/br1"; mkdir -p "$DRH/fac/out/br1job"; printf 'BRANCH=br1\n' > "$DRH/fac/out/br1job/run.env"   # 还有结果目录记着它：留
-git --git-dir="$BG" update-ref refs/heads/ghost "$gsha"; touch_rel -400000 "$BG/refs/heads/ghost"   # 提交主控机仓库里没有：留
+git -C "$DRH/fac/work/unp" push -q "$BG" HEAD:refs/heads/ghost; touch_rel -400000 "$BG/refs/heads/ghost"   # 提交主控机仓库里没有（只推到了裸仓库的 ghost 上）：留
 senv="FAC_PLACE_CONN=fh FAC_JOB=swp1 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE=$SP/_tmp/wt-cut FAC_BRIEF=$SP/_tmp/factory/dcut2/brief.run.md FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT=$SP FAC_PROJECT=schedproj DRIVER_REMOTE_HOME=$DRH"
 rm -rf _tmp/factory/swp1; env $senv FAC_OUT="$SP/_tmp/factory/swp1/out-zcode" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push > "$T/swpush" 2>&1; sw=$?
 swtxt="$(cat _tmp/factory/swp1/out-zcode/remote-sweep.txt 2>/dev/null)"; swb=0
