@@ -270,7 +270,7 @@ FAKE_NOTOK=1 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "
 # VERIFIED 还要体检退出码是 0：不是 0、没写都降成 INCONCLUSIVE；NOT_VERIFIED 写了非 0 照收（负向核对：拿掉查体检那一段，前两条仍判 VERIFIED，红）
 FAKE_CHECK=2 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '体检退出码是 2，不是 0'; q=$?; FAKE_CHECK=none acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没写体检的退出码'; s2=$?
 FAKE_CHECK=1 acc NOT_VERIFIED enga; t="$(cut -f6 _tmp/factory/a1/accept.tsv)"; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ] && [ "$s2" = 0 ] && [ "$t" = NOT_VERIFIED ]; ok "VERIFIED 但体检退出码不是 0、没写：降成 INCONCLUSIVE；NOT_VERIFIED 不降（${p}、${r}、${t}）" $?
-land; nvrc=$?; nvmsg="$(cat "$T/o")"
+mv _tmp/factory/holds/factory-x "$T/holdx-nv"; land; nvrc=$?; nvmsg="$(cat "$T/o")"; mv "$T/holdx-nv" _tmp/factory/holds/factory-x
 [ $ilrc -ne 0 ] && [ $nvrc -ne 0 ] && has "$ilmsg" '没有验收回执' && has "$nvmsg" '没有验收回执'; rnv=$?
 ok "末轮是 INCONCLUSIVE、NOT_VERIFIED 的分支没有回执，land 一样拒绝" $rnv
 # 写了没走到的地图行：照收 VERIFIED，每行挂成合并前条件（负向核对：拿掉 vskip 那一行，holds 里没有这一行，红）
