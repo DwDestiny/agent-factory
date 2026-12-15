@@ -1580,6 +1580,20 @@ placing.reap_leases([],{})
 assert not os.path.exists(path)
 PY
 ok "lease_name 唯一出处；内存预留 120 秒不重复扣；过期按进程号加启动时间回收" $?
+# 10b. 工人活跑稳以后 CPU 预留打折：登记 2 核的两件跑了 5 分钟，4 核机器还放得下第三件；刚起步的、构建活、没写登记时间的照登记全扣；机器实测更忙按实测
+#      （负向核对：SETTLED_CPU_SHARE 改成 1，第一条断言红；实测不取大者，最后一条红）
+PYTHONPATH="$H/scripts" python3 - <<'PY'
+import placing
+now=10000.0; f={"cpu":"4","memfree":"8","loadfree":"4"}
+def cpu(rows,facts=f): return placing.free_after_leases(facts,rows,now)[0]
+old={"cpu":2,"mem":1,"ts":now-301,"kind":"worker","job":"a"}; new=dict(old,ts=now-10)
+assert cpu([old,old])==2.2, cpu([old,old])
+assert cpu([new,new])==0.0
+assert cpu([dict(old,kind="build")])==2.0
+assert cpu([{"cpu":2,"mem":1}])==2.0
+assert cpu([old,old],dict(f,loadfree="0.5"))==0.5
+PY
+ok "工人活跑稳后 CPU 预留打折，刚起步的和构建活照登记全扣，机器实测更忙按实测" $?
 
 # 11. 造一个调度专用项目：角色用审查，不碰目标/方案闸；zcode 是替身工人
 SP="$T/schedproj"; git init -q --bare "$T/sp.git"; git clone -q "$T/sp.git" "$SP" 2>/dev/null; cd "$SP" || exit 2

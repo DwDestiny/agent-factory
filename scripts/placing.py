@@ -24,6 +24,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 QUEUE_POLL = 30
 QUEUE_MAX = 3600
 STARTING_MEM_S = 120
+# 工人活的 CPU：起步这么多秒按登记全扣，之后按登记的这个比例扣（机器实测占用更高就按实测，见 free_detail）。
+# 依据（2026-12-15，9 个项目 793 件活的账）：作者活登记 2 核，平均用量中位 0.15 到 0.41 核、九成不到 0.91 核，大半时间在等模型；
+# 一直按登记扣，机器七成闲着也排队。构建活照登记扣到底
+STARTING_CPU_S = 300
+SETTLED_CPU_SHARE = 0.45
 # 账号并发上限（用户 2026-12-14）：devin 在自己机器上同时最多 6 个；zcode 不设，交给资源。
 # 插件 meta 写 account_cap=no 的场所（借来的别家机器）不算进来。要改就配 FAC_CAP_<工人>=N（环境变量或项目 config）。
 WORKER_CAPS = {"devin": 6}
@@ -213,27 +218,29 @@ def _f(x, default=0.0):
 
 
 def free_detail(facts, leases, now=None):
-    """预留口径唯一出处。CPU 取实测占用和预留合计的大者；内存只扣登记不满 120 秒、还没起来的预留。
+    """预留口径唯一出处。CPU 取实测占用和预留合计的大者，跑稳的工人活预留打折（STARTING_CPU_S、SETTLED_CPU_SHARE）；内存只扣登记不满 120 秒、还没起来的预留。
     返回 (cpu 空出, mem 空出, 明细)，明细给 plan 写清每一项怎么扣的。"""
     now = time.time() if now is None else now
     total_cpu = _f((facts or {}).get("cpu"), 0.0)
     probe_free_cpu = _f((facts or {}).get("loadfree"), total_cpu)
     measured_used = max(0.0, total_cpu - probe_free_cpu)
-    reserved_cpu = sum(_f(x.get("cpu")) for x in leases or [])
-    cpu_free = max(0.0, total_cpu - max(measured_used, reserved_cpu))
     mem_total_free = _f((facts or {}).get("memfree"), 0.0)
-    reserved_mem = 0.0
+    reserved_mem = reserved_cpu = 0.0
     res_by = []
     for row in leases or []:
         rc = _f(row.get("cpu"))
+        try:
+            age = now - float(row["ts"])
+        except (KeyError, TypeError, ValueError):
+            age = 0.0   # 没写登记时间的当刚起步，全扣
+        if age >= STARTING_CPU_S and row.get("kind") != "build":
+            rc *= SETTLED_CPU_SHARE
+        reserved_cpu += rc
         if rc:
             res_by.append("{} {:.1f}".format(row.get("job") or "?", rc))
-        try:
-            age = now - float(row.get("ts", 0))
-        except (TypeError, ValueError):
-            age = 0.0
         if age < STARTING_MEM_S:
             reserved_mem += _f(row.get("mem"))
+    cpu_free = max(0.0, total_cpu - max(measured_used, reserved_cpu))
     mem_free = mem_total_free - reserved_mem
     detail = {"total_cpu": total_cpu, "measured_used": measured_used, "reserved_cpu": reserved_cpu,
               "reserved_by": res_by, "memfree_probe": mem_total_free, "reserved_mem": reserved_mem}
