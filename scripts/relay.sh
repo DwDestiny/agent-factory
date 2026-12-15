@@ -96,7 +96,7 @@ relay_slug() {   # 中转仓的候选 owner/repo：origin 在 github.com 上就�
 }
 gh_login() { LOGIN="$(g gh api user -q .login 2>"$WD/err")"; RC=$?; [ "$RC" = 0 ] && [ -n "$LOGIN" ] || { say "问不到 gh 的登录账号（$(twhy "$RC")）$(tail -n 1 "$WD/err" | redact)。不动"; return 1; }; }
 lookup() {   # 问 gh 中转仓的真相（改名、转移过以后以 gh 说的为准）：真实 owner、名字、可见性、是不是 fork、地址 → SLUG、URL、OWNER、VIS、FORK。查不到返回 1
-  g gh repo view "$SLUG" --json nameWithOwner,owner,visibility,isFork,url >"$WD/info" 2>"$WD/err"; RC=$?
+  g gh repo view "$SLUG" --json name,nameWithOwner,owner,visibility,isFork,url >"$WD/info" 2>"$WD/err"; RC=$?
   [ "$RC" = 0 ] || return 1
   ask 'import json,sys
 d = json.load(open(sys.argv[2])); o = d.get("owner") or {}

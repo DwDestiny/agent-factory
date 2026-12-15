@@ -815,6 +815,13 @@ next)
   mkdir -p "$FD"; touch "$TALLY"
   # 候选：去掉作者那一家（按家算）；额度用完还没恢复的先不选，全都用完了才照旧给一个
   all="$(engines | while read -r g; do [ "$(fam "$g")" = "${not:-／}" ] || echo "$g"; done)"
+  # 按项目的代码放在哪分工人：规则后面带 @主机名 的，只对 origin 在那个主机上的项目生效（公司的代码平台和 github.com 分开管）
+  ohost="$(git -C "$ROOT" remote get-url origin 2>/dev/null | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#^[^/@]*@##; s#[:/].*##' | tr '[:upper:]' '[:lower:]')"
+  here() { case "$1" in *@*) [ -n "$ohost" ] && [ "${1##*@}" = "$ohost" ];; *) return 0;; esac; }
+  # FAC_AVOID=甲@主机名：这类项目自动选人时不选它；除了它没别人了才选，说一声
+  av=""; for g in $all; do for p in ${FAC_AVOID:-}; do [ "${p%%@*}" = "$g" ] && here "$p" && av="$av $g"; done; done
+  if [ -n "$av" ]; then q="$(for g in $all; do case " $av " in *" $g "*) ;; *) echo "$g";; esac; done)"
+    if [ -n "$q" ]; then all="$q"; echo "这个项目不自动选：${av# }（FAC_AVOID 定的）" >&2; else echo "FAC_AVOID 说不选${av}，可是没有别家了，照旧选" >&2; fi; fi
   ok="$(for g in $all; do cooling "$g" >/dev/null || echo "$g"; done)"
   for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; done
   if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
@@ -823,8 +830,8 @@ next)
   fi
   [ -n "$ok" ] || ok="$all"
   [ -n "$ok" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
-  # 配置里写了这类活优先给谁：FAC_PREFER=走查=甲 验收=甲
-  [ -n "$fast" ] || for p in ${FAC_PREFER:-}; do [ "${p%%=*}" = "$role" ] && grep -qxF "${p#*=}" <<<"$ok" && { echo "${p#*=}   （$role 优先给它，FAC_PREFER 定的）"; exit 0; }; done
+  # 配置里写了这类活优先给谁：FAC_PREFER=走查=甲 验收=乙@github.com，写在前面的先试
+  [ -n "$fast" ] || for p in ${FAC_PREFER:-}; do q="${p#*=}"; [ "${p%%=*}" = "$role" ] && here "$q" && grep -qxF "${q%%@*}" <<<"$ok" && { echo "${q%%@*}   （$role 优先给它，FAC_PREFER 定的）"; exit 0; }; done
   # 这个角色最近派得最少的那家；一样多，看最近总数。只数最近的：按全部历史数，新装的一家会把活全揽走，直到追平老的
   tail -n 400 "$TALLY" 2>/dev/null | grep -F "\"role\":\"$role\"" | tail -n 24 > "$FD/.next-role.$$" || :; tail -n 60 "$TALLY" 2>/dev/null > "$FD/.next-all.$$" || :
   pick="$(for g in $ok; do f="$(fam "$g")"
