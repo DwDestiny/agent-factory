@@ -59,6 +59,7 @@
 | F3 拆活和选活 | 任务书头六行、类型表、地盘互斥、宽度和两个刹车、选活顺序；子命令 `types`、子命令 `split` | 新文件 `scripts/flow.py`、`scripts/pump.py` 派活那一半、`brief-author.md` 头部 | 1 |
 | F4 监控 | 每次派工的开工收工都记全；每小时一行指标；`fac dispatch report` | `scripts/dispatch.py`、`scripts/fac` 记账那几处 | 1 |
 | F5 手艺送到工人面前 | 写代码、写测试、做界面的通用做法，按活的类型自动附进任务书 | 新目录 `assets/craft/` | 1 |
+| F8 对齐提示词 | 初始化时扫出全局说明、项目说明、记忆、skill 里和工厂相背的规则（默认单线程、少派工、主会话自己写代码……），列单子、备份、用户点头后清，能复查能还原（用户 2026-12-15：“找出所有与工厂模式相背的地方，然后并且把它清理掉”） | 新文件 `scripts/align.py`，子命令 `align` | 1 |
 | F6 批次发车 | 泵关批、批次 CI、走查和对抗审、按件归因按件剔，完了叫醒主控一条命令合 | `scripts/pump.py`、`scripts/fac` land --batch | 2 |
 | F7 自进化 | 问题归类入账、第 2 次出现自动排园丁活、规矩按地盘送、管不管用能查 | `scripts/fac`、`scripts/audit.py`、`learn.md` | 2 |
 
