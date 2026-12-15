@@ -195,12 +195,20 @@ prev_review() { local k="$1" j tok d o="" items; read -r j tok < <(awk -F'\t' -v
   items="$(awk -v b="$bt" -v m="$zd" '{ s=$0; sub(/^[ \t]*/,"",s); sub(/^(-|\*|[0-9]+\.)[ \t]*/,"",s); if (index(s,b)==1 || index(s,m)==1) print }' "$o/stdout.txt" 2>/dev/null)"
   if [ -z "$items" ]; then printf '上一轮审查报告（%s）里没有 [阻断]、[中]。\n' "$j"; return 0; fi
   printf '下面是这条分支上一轮审查报告（%s）里 [阻断]、[中] 的行，原样抄来。每一条都照它写的“怎样算改好”重跑复现：修好了的，写怎么跑的；还在的，进你的 verdict。\n%s\n' "$j" "$items"; }
-# 验收起止各记一次负载进证据目录 load.txt（验收人自己并发跑别的会把机器压满，结果被污染，事后要查得到）：时间、loadavg、核数、正在跑的 fac 活。
-# 打出 loadavg 的第一个数，忙不忙拿它和核数比。FAC_LOADAVG 是自检钉负载用的
-load_note() {   # load_note <证据目录> <开始|结束>
-  local l="" r="" f _p _j _role _x; [ -z "${FAC_LOADAVG:-}" ] || l="$FAC_LOADAVG"; [ -n "$l" ] || l="$(loadavg)"
+# 验收起止各记一次负载进证据目录 load.txt（验收人自己并发跑别的会把机器压满，结果被污染，事后要查得到）。load_cap 在主控机取一次：时间、loadavg、核数、正在跑的 fac 活，
+# 打在一行里、制表符隔开；load_lines 照这件活落在哪台机器上写 load.txt，每行：起止、机器（场所名）、时间、loadavg、核数、在跑的 fac 活。
+# 本机验收主控机就是执行的那台，照旧记主控机取的两次；远程验收只认远程那台自己记的（runner 起止各记一行，随输出带回到 out 目录的 load.txt），缺的行、读不到的写“读不到”，
+# 不拿主控机的顶替；没派出去的没有执行机。打出 loadavg 的第一个数是给 fac accept 判忙用的，忙不忙只看执行那台机器“结束”那一行，拿它和核数比。FAC_LOADAVG 是自检钉负载用的
+load_cap() { local l="" r="" f _p _j _role _x; [ -z "${FAC_LOADAVG:-}" ] || l="$FAC_LOADAVG"; [ -n "$l" ] || l="$(loadavg)"
   for f in "$FD"/running/*; do [ -f "$f" ] || continue; kill -0 "$(cut -f1 "$f")" 2>/dev/null || continue; read -r _p _j _role _x < "$f" && r="$r ${_j}（${_role}）"; done
-  [ -n "$r" ] || r=" 无"; printf '%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n' "$2" "$(date -u +%FT%TZ)" "${l:-拿不到}" "$(ncpu)" "${r# }" >> "$1/load.txt"; set -- $l; echo "${1:-}"; }
+  [ -n "$r" ] || r=" 无"; printf '%s\t%s\t%s\t%s' "$(date -u +%FT%TZ)" "${l:-拿不到}" "$(ncpu)" "${r# }"; }
+# load_lines <证据目录> <这一轮的 out 目录> <场所名> <场所类型> <开始取的> <结束取的>
+load_lines() { local ev="$1" ro="$2" pl="${3:-}" ty="${4:-}" c0="$5" c1="$6" t0 l0 n0 r0 t1 l1 n1 r1 ln
+  IFS=$'\t' read -r t0 l0 n0 r0 <<<"$c0"; IFS=$'\t' read -r t1 l1 n1 r1 <<<"$c1"
+  if [ -z "$pl" ]; then printf '开始\t没派出去\t%s\t读不到\t读不到\t在跑的 fac 活：%s\n结束\t没派出去\t%s\t读不到\t读不到\t在跑的 fac 活：%s\n' "$t0" "$r0" "$t1" "$r1" > "$ev/load.txt"; return 0; fi
+  if [ "$ty" = local ]; then printf '开始\t%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n结束\t%s\t%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n' "$pl" "$t0" "$l0" "$n0" "$r0" "$pl" "$t1" "$l1" "$n1" "$r1" > "$ev/load.txt"; return 0; fi
+  for ln in 开始 结束; do awk -F'\t' -v p="$ln" '$1==p && NF>=6 {print; f=1; exit} END{exit !f}' "$ro/load.txt" 2>/dev/null || printf '%s\t%s\t%s\t读不到\t读不到\t在跑的 fac 活：远程机上看不到\n' "$ln" "$pl" "$([ "$ln" = 开始 ] && echo "$t0" || echo "$t1")"; done > "$ev/load.txt"
+}
 # 第 3 次不过（references/bug-fix.md「第 3 轮还不过」）：同一分支在 accepts.tsv 里已有 2 轮以上没过（这次就是第 3 次），先写“这几轮的共同前提”才派，不许原样再派。
 # 行尾标了“环境失败”的不算一轮，没标的全算。写了放行并点出三条规矩；没写拦（照别的闸记 blocked.tsv）；FAC_NO_PREMISE=理由 放行并记 bypass.tsv
 # 绑轮次：放行时（写了文件的、写了理由的都算）把“当时没过几轮”和 premise.md 的指纹记进 premise.tsv，按分支记。之后每多一轮没过，premise.md 必须变过：
@@ -288,9 +296,10 @@ intake_todo() { local sm; sm="$(scope_missing)" && { echo "$sm"; return 0; }; [ 
   [ "$k" = 0 ] || echo "有 $k 条需求还没评审：${miss# }，先回到排版本"; }
 # 第 7 段是这一轮的令牌（老记录没有）：上一轮审查报告照它找（prev_review），重派同名审查也不丢
 review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" "$(cat "${out:-}/round" 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
-# 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果（上一轮的令牌 round 一起挪走，新一轮另发一个）
+# 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果（上一轮的令牌 round 一起挪走，新一轮另发一个）。
+# envfail（fac 自己写下的环境失败原因）和 round 放在一起挪：fac accept 只认这一轮的
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt round; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt round envfail load.txt; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 轮次令牌：每派一次发一个新的，r<这件活这个角色第几次派>-<随机串>。验收、审查的结果只认同一个令牌的（round_result、fac accept）
 round_tok() { local n r; n="$(grep -c "\"job\":\"$1\",\"engine\":\"[^\"]*\",\"role\":\"$2\"" "$TALLY" 2>/dev/null)"; r="$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
   printf 'r%s-%s' "$(( ${n:-0} + 1 ))" "${r:-$$}"; }
@@ -765,6 +774,8 @@ run)
   if [ "$prc" != 0 ]; then
     cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; echo "$prc" > "$out/rc"
     tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 ${prc}），工人没启动" >&2
+    # 排队到点没派出去：fac 自己认的环境失败，写明原因（fac accept 只认这个文件，不按退出码猜）
+    [ "$prc" = 75 ] && tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去：排队超过' && printf '排队超时没派出去：%s\n' "$(tail -1 "$out/placement.err")" > "$out/envfail"
     exit "$prc"
   fi
   [ -z "$stop_signal" ] || exit "$(signal_rc "$stop_signal")"
@@ -803,7 +814,8 @@ PY
       # 新契约：先停本轮进程并确认没了，再按需做 WIP、拉回核对，全过才删远程目录
       bash "$drv" destroy stop > "$out/driver-stop.log" 2>&1; prc=$?
       if [ $prc -ne 0 ]; then
-        keep_lease=1; hold_lease "停远程工人没停干净"; echo "-- 停远程工人没停干净（destroy stop 退出 ${prc}）：远程目录保留，占用没释放" >&2; tail -20 "$out/driver-stop.log" >&2; return 73
+        keep_lease=1; hold_lease "停远程工人没停干净"; echo "-- 停远程工人没停干净（destroy stop 退出 ${prc}）：远程目录保留，占用没释放" >&2; tail -20 "$out/driver-stop.log" >&2
+        printf '收尾失败：停远程工人没停干净（destroy stop 退出 %s）\n' "$prc" > "$out/envfail"; return 73
       fi
       FAC_SAVE_WIP=$save bash "$drv" pull > "$out/driver-pull.log" 2>&1; prc=$?
       if [ $prc -eq 0 ]; then
@@ -820,6 +832,7 @@ PY
     keep_lease=1; pull_failed=1; hold_lease "拉回或清理失败，待恢复"
     echo "-- 拉回或清理失败（驱动退出 ${prc}）：远程工作目录保留，占用没释放。日志末尾：" >&2
     tail -20 "$out/driver-pull.log" >&2
+    printf '拉回失败：拉回或清理没成（驱动退出 %s），远程工作目录保留\n' "$prc" > "$out/envfail"
     return 73
   }
   # 启动脚本从这一份补 PATH（只此一处）；这件活明写要的构建工具交给驱动的 prepare 去核对（远程沙箱里缺就不放）
@@ -828,6 +841,8 @@ import sys; sys.path.insert(0, sys.argv[1]); import places; print(places.BOX_JSO
 PYM
 )"
   export FAC_PATH_SH="$HERE/engines/fac-path.sh" FAC_NEED_TOOLS="$(python3 "$HERE/placing.py" tools --root "$ROOT" --brief "$b" --role "$role" 2>/dev/null)"
+  # fac 自己认下的环境失败，原因只写在这个文件里（fac accept 只认它，不按退出码猜：工人契约只说失败退非零，本地工人自己退 75 未必是“没派出去”）
+  envfail() { printf '%s\n' "$1" > "$out/envfail"; }
   run_driver_actions() {
     local drv="$1" st prc line now start_wait deadline lost_since hbline hb hts hchg hsz hhead key elapsed lim frc
     drv_rc=1; drv_stage=""; drv_notdispatched=""; finish_reason=""
@@ -868,7 +883,7 @@ PYM
       fi
       if [ $prc -ne 0 ]; then
         [ "$lost_since" = 0 ] && lost_since=$now
-        if [ $((now-lost_since)) -ge 600 ]; then drv_rc=76; finish_reason=missing; finish_driver "$drv" missing; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return; fi
+        if [ $((now-lost_since)) -ge 600 ]; then drv_rc=76; finish_reason=missing; envfail "远程丢失：连续 600 秒问不到 ${place_name}（驱动 poll 一直失败）"; finish_driver "$drv" missing; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return; fi
       else
         lost_since=0
         case "$line" in
@@ -879,7 +894,7 @@ PYM
           else finish_reason=normal; fi
           finish_driver "$drv" "$finish_reason"; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return ;;
         missing)
-          drv_rc=76; finish_reason=missing; finish_driver "$drv" missing; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return ;;
+          drv_rc=76; finish_reason=missing; envfail "远程丢失：驱动报 missing（${place_name} 上这轮的工人进程不在了，没留退出码）"; finish_driver "$drv" missing; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return ;;
         esac
       fi
       if [ "$now" -ge "$deadline" ]; then drv_rc=124; finish_reason=cutoff; finish_driver "$drv" cutoff; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return; fi
@@ -890,8 +905,9 @@ PYM
   host|shared)
     c0="$(cost_lines)"; rm -f "$out/rc"
     if [ -f "$CFG/ext/remote.sh" ]; then
-      # 旧本机接法：整段同步跑完；主体仍补写 rc/cost。
+      # 旧本机接法：整段同步跑完；主体仍补写 rc/cost。fac 看不到驱动的细节：76（远程丢失）、73（拉回失败）照旧当环境失败，75 不猜（多半是工人自己的退出码）
       rc=1; . "$CFG/ext/remote.sh"
+      case "$rc" in 76|73) envfail "旧本机接法的驱动退出 ${rc}（fac 看不到细节，照退出码记）";; esac
     else
       run_driver_actions "${place_driver:-$HERE/drivers/remote.sh}"; rc="$drv_rc"; fac_stage="$drv_stage"
       case "$finish_reason" in cutoff|stopped) write_handover "$out" "$finish_reason";; esac
@@ -969,6 +985,7 @@ PYM
   esac
   if [ "$drv_notdispatched" = 1 ]; then
     ndwhy="$(grep '^没派出去：' "$out/driver-poll.log" 2>/dev/null | tail -1)"
+    envfail "没派出去：驱动说这一轮没派出去（${ndwhy#没派出去：}）"   # 换处重派的那一支新起一轮，这份随上一处的结果挪进 old/
     if [ -n "$user_host" ]; then echo "poll 没派出去（rc=75）：${ndwhy#没派出去：}；你用 FAC_HOST 限定了 ${user_host}，不冷却、不重选" | tee -a "$out/placement.txt" >&2
     elif [ "${FAC_POLL_RETRY:-0}" -ge 1 ]; then echo "poll 没派出去（rc=75）：${ndwhy#没派出去：}；已换处重派 1 次仍没派出去" | tee -a "$out/placement.txt" >&2
     else
@@ -1103,12 +1120,23 @@ accept)
   rec="$FD/$job/accept.tsv"; rm -f "$rec" "$FD/$job/round"
   # 证据目录先定下来，绝对路径由 fac run 写进验收任务书头部（FAC_EVIDENCE_DIR）：工人能写就直接写进去，写不进去（沙箱、远处）的写工作树的 _tmp/evidence
   ev="$FD/$job/evidence-$ts"; mkdir -p "$ev"
-  # 起止负载记进证据（load.txt）；派的时候把上一轮审查的阻断和中带上
-  l0="$(load_note "$ev" 开始)"
+  # 起止负载先在主控机各取一次攥着（load_cap），派完知道落在哪台机器上了再写 load.txt（load_lines）；派的时候把上一轮审查的阻断和中带上
+  c0="$(load_cap)"
   FAC_EVIDENCE_DIR="$ev" FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")" "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
-  l1="$(load_note "$ev" 结束)"; busy=0; [ -n "$l1" ] && awk -v l="$l1" -v c="$(ncpu)" 'BEGIN{exit !(l+0>c+0)}' && busy=1
-  # 环境失败不算一轮（references/bug-fix.md）：工人没派出去、丢了、没拉回来（75、76、73），或者结束时机器忙。行尾记上，数验收轮次时不算
-  env=""; case "$rc" in 75|76|73) env=环境失败;; esac; [ "$busy" = 0 ] || env=环境失败
+  c1="$(load_cap)"
+  # 这一轮落在哪：最后一次选场所的结果（场所名、类型）。没选上就是没派出去，没有执行机
+  read -r pl ty < <(python3 -c 'import json,sys
+try: s=json.load(open(sys.argv[1],encoding="utf-8")).get("selected") or {}
+except Exception: s={}
+print((s.get("name") or "")+" "+(s.get("type") or ""))' "$FD/$job/out-$eng/placement.json" 2>/dev/null)
+  load_lines "$ev" "$FD/$job/out-$eng" "$pl" "$ty" "$c0" "$c1"
+  # 忙不忙只看执行那台机器“结束”那一行（第 4 段负载的第一个数、第 5 段核数）；读不到的不判
+  l1=""; n1=""; { read -r l1 n1 || true; } < <(awk -F'\t' '$1=="结束"{split($4,a," "); print a[1], $5}' "$ev/load.txt" 2>/dev/null)
+  busy=0; [ -n "$l1" ] && awk -v l="$l1" -v c="${n1:-0}" 'BEGIN{exit !(l+0>c+0)}' && busy=1
+  # 环境失败不算一轮（references/bug-fix.md），只认两样：fac run 自己写下的原因（这一轮 out 目录里的 envfail：排队超时没派出去、驱动说没派出去、远程丢失、拉回或清理失败），
+  # 和执行那台机器结束时的负载。不按退出码一概而论：工人契约只说失败退非零，本地工人自己退 75 未必是“没派出去”，照算一轮。行尾记上，数验收轮次时不算
+  envwhy="$(cat "$(round_result "$job" | awk -F'\t' '{print $3}')/envfail" 2>/dev/null)"
+  env=""; [ -z "$envwhy" ] || env=环境失败; [ "$busy" = 0 ] || { env=环境失败; [ -n "$envwhy" ] || envwhy="验收结束时${pl}负载 ${l1}，超过核数 ${n1}"; }
   tok="$(cat "$FD/$job/round" 2>/dev/null)"; [ -d "$w/_tmp/evidence" ] && cp -a "$w/_tmp/evidence/." "$ev/"
   # verdict 找两处：fac 的证据目录（含子目录，验收 skill 常把证据放 _tmp/evidence/<子目录>/），和被验收的工作树 _tmp/evidence。
   # 带这一轮令牌的第一份才算（VF）；都没有就留第一份，好说出为什么不算。在被验收的工作树里找到的，证据整份搬进证据目录。
@@ -1143,8 +1171,8 @@ accept)
   vskip "$ev/verdict" | sed 's/^/没走到的功能地图行：/' | hold_lines "$(brkey "$src")"
   ch="$(git -C "$w" diff --name-only "$sha"; git -C "$w" ls-files -o --exclude-standard)"; [ -n "$ch" ] && printf '验收人动过这些文件（动到产品代码，这次验收就不作数）：\n%s\n' "$ch"
   [ -z "$VSAY" ] || echo "$VSAY"
-  [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 $(ncpu)；起止负载在 $ev/load.txt"
-  [ -z "$env" ] || echo "记了一笔${env}：这一轮不算一轮，修好环境重跑"
+  [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 ${n1}（${pl}）；起止负载在 $ev/load.txt"
+  [ -z "$env" ] || echo "记了一笔${env}（${envwhy}）：这一轮不算一轮，修好环境重跑"
   echo "== 验收 ${job}：${v}（$eng 验 $au 写的，$n 份证据，${ev}）${why:+。记 INCONCLUSIVE：$why}${conf:+。$conf}"
   [ "$v" = VERIFIED ] && [ $rc -eq 0 ] && echo "看过证据再开回执：fac receipt $src $job"; [ "$v" = VERIFIED ] && [ $rc -eq 0 ] ;;
 receipt)
