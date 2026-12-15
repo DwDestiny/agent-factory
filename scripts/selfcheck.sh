@@ -324,6 +324,12 @@ FAKE_ISSUES=1 bash "$F" health > "$T/o" 2>&1; ! has "$(cat "$T/o")" 还没评审
 LC_ALL=C awk '{print} /^\| issue #3 \| 要评分 \| 改了再用/{print "| issue #5 | 要打印 | 待评审 | 占位，还没定 | — |"}' "$IV" > "$T/ivrow" && cp "$T/ivrow" "$IV"; tb="$(grep -c '"job":"iv"' _tmp/factory/tally.jsonl)"; ivb '修 #5'; ivr; a=$?; has "$(cat "$T/o")" '#5 结论是“待评审”'; b=$?
 FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '有 1 条需求还没评审：#5'; c=$?; [ "$tb" = "$(grep -c '"job":"iv"' _tmp/factory/tally.jsonl)" ]; d=$?
 [ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok "评审表里结论是占位的（待评审）不算评审过：不派、不记派工，fac health 照样报（${a}${b}${c}${d}）" $?
+# fac health：登记了远程场所时，点名没接 --probe 的工人启动脚本（负向核对：去掉 health 里那段，这条红）
+EQ="$HOME/.config/factory/engines"; mkdir -p "$EQ"; printf '#!/usr/bin/env bash\nexit 0\n' > "$EQ/engq"; printf '#!/usr/bin/env bash\n[ "$1" = --probe ] && exit 0\nexit 0\n' > "$EQ/engp"; chmod +x "$EQ/engq" "$EQ/engp"
+hq=0; [ -s "$HOME/.config/factory/hosts" ] || { echo "qhost 127.0.0.1" > "$HOME/.config/factory/hosts"; hq=1; }
+FAC_ENGINES=engq,engp bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '工人 engq 的启动脚本没接 --probe'; a=$?; has "$(cat "$T/o")" '工人 engp'; b=$?
+[ $hq = 1 ] && rm -f "$HOME/.config/factory/hosts"; FAC_ENGINES=engq bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '没接 --probe'; c=$?; [ $hq = 1 ] || c=1
+rm -f "$EQ/engq" "$EQ/engp"; [ $a = 0 ] && [ $b != 0 ] && [ $c != 0 ]; ok "fac health 点名没接 --probe 的工人：有远程场所才说，接了的不说（${a}${b}${c}）" $?
 # 在工作树里跑 fac health：主检出没有 .factory/versions.md（.factory 是这条分支才加的）、工作树里有，读工作树那份，没评审的照报；主检出有的以它为准（负向核对：去掉 pfile 的回退，前半不报，红）
 bash "$F" wt ivw >/dev/null 2>&1; mkdir -p _tmp/wt-ivw/.factory; mv "$IV" _tmp/wt-ivw/.factory/versions.md
 FAKE_ISSUES=$'5' bash "$F" health > "$T/h0" 2>&1; r0=$?; (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); a=$?; has "$(cat "$T/o")" '有 1 条需求还没评审：#5'; b=$?
