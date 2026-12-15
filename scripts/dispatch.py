@@ -715,6 +715,27 @@ def cmd_health():
     return rc
 
 
+def factory_mismatch(root):
+    """主检出的 .factory 和 FAC_BASE 主线对不上时 fac 说的话（bash fac sync：和派作者的那道闸、fac health 同一处判断）。
+    一致、或者问不到（不是 git 仓库、fac 起不来、超时）返回空，不碍着 join。"""
+    try:
+        p = subprocess.run(["bash", fac_path(), "sync"], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ""
+    return (p.stdout or "").strip() if p.returncode == 0 else ""
+
+
+def join_say(root):
+    """登记时先把派作者要过的“项目配置”一致检查跑一遍：对不上当场说清（别等第一件作者活被拦下、在队列里停着才发现），
+    join 本身照样成功；一致时什么都不多说。退出码照旧是 0。"""
+    said = factory_mismatch(root)
+    if said:
+        print("【要处理】这个项目的作者活会被“项目配置”闸拦下，队列里排着也派不出去：")
+        for line in said.splitlines():
+            print("  " + line)
+    return 0
+
+
 def cmd_join(root):
     if not root:
         print("要在项目里跑（git 仓库里）", file=sys.stderr)
@@ -726,7 +747,7 @@ def cmd_join(root):
         write_projects(existing)
     if root in existing:
         print("已在册：{}".format(root))
-        return 0
+        return join_say(root)
     name = proj_name(root)
     for r in existing:
         if proj_name(r) == name:
@@ -734,7 +755,7 @@ def cmd_join(root):
             return 2
     write_projects(existing + [root])
     print("已登记：{}。{}".format(root, "调度室在跑就会往里派活" if dispatch_alive() else "调度室没在跑：fac dispatch on 常驻，或前台 fac dispatch run"))
-    return 0
+    return join_say(root)
 
 
 def cmd_leave(root):
