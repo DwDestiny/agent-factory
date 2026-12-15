@@ -22,7 +22,7 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 
 补 PATH 的写法只有一份：`scripts/engines/fac-path.sh`。启动脚本 source 它（`fac_path`），机器探测的远端脚本把它整个内嵌（`fac_path cli`），远程的 runner 也 source 它。别处再写一遍就是第二份，会对不上。
 
-- 工具目录 `FAC_TOOLS_DIR`：环境变量给了用它的；没给看这台机器的 `~/.config/factory/config`（项目 `.factory/config` 里的 `fac` 会带给启动脚本）；再没有用缺省 `~/fac/tools`。下面每个 `*/bin` 都加进 PATH。只认这一个变量。
+- 工具目录 `FAC_TOOLS_DIR`：环境变量给了用它的；没给看这台机器的 `~/.config/factory/config`（项目 `.factory/config` 里写了不算，那是机器级的键）；再没有用缺省 `~/fac/tools`。下面每个 `*/bin` 都加进 PATH。只认这一个变量。
 - 远程打工机不转发主控机的值，用的是**远程自己的**（远程的环境变量、远程的 `~/.config/factory/config`、再没有才缺省）。远程的 `--probe` 结果记着那边工具目录的有效值，换了对不上就重探；机器探测也带回那边的有效值（探测行的 `tools=`，`places.py` 的机器探测和这里同一段编码），那边 config 改了，两分钟内沙箱缓存就对不上、重探。本机的有效值 `places.tools_dir()` 也是问这份 `fac_tools_dir` 算的，不另写一份。
 - `fac_path` 只加工具目录；`fac_path cli` 连 `~/.local/bin` 也加（工人 CLI 多半装在那儿）。只有机器探测和远程 runner 要替 `fac` 找工人 CLI 才带 `cli`；启动脚本不带——工人看得到什么由启动脚本自己定。
 
