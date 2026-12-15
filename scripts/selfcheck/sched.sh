@@ -1740,3 +1740,185 @@ ok "主控机没配署名：远程克隆不写、远程提交照旧失败，fac 
 # 28. rc=0 也把“不能快进留在 refs/fac”打出来：fac 退出打印段读 driver-pull.log（负向核对：删掉就红）
 grep -q '不能快进' "$H/scripts/fac"; ok "rc=0 也把不能快进留在 refs/fac 打出来" $?
 
+
+# 31. 验收证据一律写工作树 _tmp/evidence（相对路径），远端真走 push/start/pull 拉回本机；任务书头部不出现主控机绝对路径。
+#     负向核对真做：把 scripts/fac 副本改回写主控机绝对路径，同一条相对路径检查红
+newacc() { local n="$1"; git worktree add -q "_tmp/wt-$n" -b "factory/$n" 2>/dev/null || git worktree add -q "_tmp/wt-$n" -b "factory/$n"; mkdir -p "_tmp/wt-$n/.agents/skills"; cp -r "$T/r/.agents/skills/verify-x" "_tmp/wt-$n/.agents/skills/"; echo "$n" > "_tmp/wt-$n/a-$n.txt"; git -C "_tmp/wt-$n" add -A; git -C "_tmp/wt-$n" commit -qm "$n"; }
+evbrief() { mkdir -p "_tmp/factory/$1"; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n' > "_tmp/factory/$1/brief.md"; }
+EVACC() { local job="$1" wt="$2" fac="${3:-$F}"; DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_AUTHOR=devin FAC_LOADAVG='0.1 0.1 0.1' bash "$fac" accept "$job" zcode "$wt" 60 > "$T/o$job" 2>&1; }
+printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+cat > "$EN/zcode" <<'EZW1'
+#!/usr/bin/env bash
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
+cp "$2" "$3/got.md"; mkdir -p "$1/_tmp/evidence"
+echo 截图 > "$1/_tmp/evidence/1.txt"
+printf 'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok" > "$1/_tmp/evidence/verdict"
+echo remote-worker-report > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW1
+chmod +x "$EN/zcode"
+newacc ae1; evbrief ev1; EVACC ev1 _tmp/wt-ae1; a=$?; ev="$(ls -td _tmp/factory/ev1/evidence-* | head -1)"
+hdr="$(sed -n 's/^证据目录：//p' _tmp/factory/ev1/out-zcode/got.md | head -1)"
+[ "$a" = 0 ] && has "$(cat "$T/oev1")" '== 验收 ev1：VERIFIED' && [ "$hdr" = '_tmp/evidence/' ] && ! grep -q "^证据目录：/" _tmp/factory/ev1/out-zcode/got.md && [ -s "$ev/verdict" ] && [ -f "$ev/1.txt" ]; rc31=$?
+[ "$rc31" = 0 ] || { echo "--31 fac=$a hdr=$hdr ev=$ev--"; cat "$T/oev1"; ls -la "$ev" 2>&1; }
+ok "远端验收：任务书头部只写工作树的相对路径 _tmp/evidence/，不出现主控机绝对路径；远端 verdict 和证据随 pull 带回本机，结论 VERIFIED" $rc31
+# 负向核对真做：改回写主控机绝对路径，同一条检查要红
+MUT="$T/facmut"; mkdir -p "$MUT"; cp -R "$H/scripts" "$H/assets" "$H/references" "$H/agents" "$H/fac" "$MUT/"
+python3 - "$MUT/scripts/fac" <<'PYMUT'
+import sys
+p=sys.argv[1]; s=open(p,encoding='utf-8').read()
+old="printf '证据目录：_tmp/evidence/\\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\\n'"
+new="printf '证据目录：%s/_tmp/evidence/\\nverdict、must-real.txt 和证据都放这里。\\n' \"$ROOT\""
+assert old in s
+open(p,'w',encoding='utf-8').write(s.replace(old,new))
+PYMUT
+newacc ae1m; evbrief ev1m; EVACC ev1m _tmp/wt-ae1m "$MUT/fac"; a=$?; hdrm="$(sed -n 's/^证据目录：//p' _tmp/factory/ev1m/out-zcode/got.md | head -1)"
+[ "$hdrm" != '_tmp/evidence/' ] && grep -q "^证据目录：/" _tmp/factory/ev1m/out-zcode/got.md; rc31n=$?
+[ "$rc31n" = 0 ] || { echo "--31负向 a=$a hdrm=$hdrm--"; cat "$T/oev1m" 2>/dev/null; }
+ok "负向核对：把证据目录改回写主控机绝对路径，任务书头部相对路径用例红（${hdrm}）" $rc31n
+rm -rf "$MUT"
+
+# 32. 派验收前清掉验收工作树的 _tmp/evidence，远端那份也不带着上一轮的（含被分支跟踪的旧 evidence 文件）
+newacc ae2; mkdir -p "_tmp/wt-ae2/_tmp/evidence"; echo 上一轮 > "_tmp/wt-ae2/_tmp/evidence/old.txt"; git -C _tmp/wt-ae2 add -f _tmp/evidence/old.txt; git -C _tmp/wt-ae2 commit -qm 上一轮证据
+evbrief ev2
+cat > "$EN/zcode" <<'EZW2'
+#!/usr/bin/env bash
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
+cp "$2" "$3/got.md"; [ -e "$1/_tmp/evidence/old.txt" ] && echo old-present > "$3/old-check.txt"
+mkdir -p "$1/_tmp/evidence"; echo 新的 > "$1/_tmp/evidence/new.txt"
+printf 'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok" > "$1/_tmp/evidence/verdict"
+echo remote-worker-report > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW2
+chmod +x "$EN/zcode"; EVACC ev2 _tmp/wt-ae2; a=$?; ev="$(ls -td _tmp/factory/ev2/evidence-* | head -1)"
+[ "$a" = 0 ] && ! grep -q '验收人动过' "$T/oev2" && [ ! -e _tmp/factory/ev2/out-zcode/old-check.txt ] && [ ! -e "$ev/old.txt" ] && [ -f "$ev/new.txt" ] && has "$(cat "$T/oev2")" '== 验收 ev2：VERIFIED'; rc32=$?
+[ "$rc32" = 0 ] || { echo "--32 a=$a--"; cat "$T/oev2"; ls -la "$ev" 2>&1; cat _tmp/factory/ev2/out-zcode/old-check.txt 2>&1; }
+ok "派验收前清掉验收工作树和远端的 _tmp/evidence，上一轮留下的不混进来" $rc32
+# 32b. 验收人改了产品文件、加了新文件：本机、远程都要报出来，证据目录里的不报（负向核对：排除证据目录的写法 git 不认，一条也报不出来，红。2026-12-15 验收 e1a 抓到的）
+cat > "$EN/zcode" <<'EZW2B'
+#!/usr/bin/env bash
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; for f in "$1"/a-*.txt; do echo 动了 >> "$f"; done; echo x > "$1/product-new.txt"
+mkdir -p "$1/_tmp/evidence"; echo 新的 > "$1/_tmp/evidence/new.txt"; printf 'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok" > "$1/_tmp/evidence/verdict"
+echo 报告 > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW2B
+chmod +x "$EN/zcode"; newacc ae2b; w2=""; for j in ev2r ev2l; do evbrief $j; if [ $j = ev2r ]; then EVACC $j _tmp/wt-ae2b; else rm -rf "$CF/probe" "$CF/leases"; FAC_LOCAL_RUN=on FAC_AUTHOR=devin FAC_LOADAVG='0.1 0.1 0.1' PATH="$PB:$PATH" bash "$F" accept $j zcode _tmp/wt-ae2b 60 > "$T/o$j" 2>&1; fi
+  n2="$(sed -n '/^验收人动过这些文件/,/^==/p' "$T/o$j")"; has "$n2" a-ae2b.txt && has "$n2" product-new.txt && ! has "$n2" _tmp/evidence && ! has "$(cat "$T/o$j")" 'fatal:' || w2="$w2 $j"; done
+[ -z "$w2" ]; r=$?; [ $r = 0 ] || { echo "--32b$w2--"; tail -12 "$T/oev2r"; tail -12 "$T/oev2l"; }
+ok "验收人动了产品文件、加了新文件：本机、远程都报出来，证据目录里的不报" $r
+
+# 33. 证据没拉回：写明哪台、失败原因、怎么再取一次，真的再取一次再下结论；没拉回不算工人没验完（退出码用工人的 0、记环境失败）
+cat > "$EN/zcode" <<'EZW3'
+#!/usr/bin/env bash
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
+mkdir -p "$1/_tmp/evidence"; echo 截图 > "$1/_tmp/evidence/1.txt"
+printf 'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok" > "$1/_tmp/evidence/verdict"
+echo remote-worker-report > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW3
+chmod +x "$EN/zcode"; newacc ae3; evbrief ev3; echo 6 > "$T/evcut"
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_AUTHOR=devin FAC_LOADAVG='0.1 0.1 0.1' RSYNC_CUT='fac/work/ev3/_tmp/evidence/='"$T/evcut" bash "$F" accept ev3 zcode _tmp/wt-ae3 60 > "$T/oev3" 2>&1; a=$?
+line3="$(grep '== 验收 ev3：' "$T/oev3")"; cmd3="$(printf '%s\n' "$line3" | sed 's/.*怎么再取一次：//')"
+rrc3="$(cut -f5 _tmp/factory/ev3/accept.tsv)"; env3="$(LC_ALL=C awk -F'\t' '$3=="factory-ae3"{v=$6}END{print v}' _tmp/factory/accepts.tsv)"
+[ "$a" = 1 ] && has "$line3" '== 验收 ev3：INCONCLUSIVE' && has "$line3" '证据没拉回' && has "$line3" 'fh' && has "$line3" '远程证据没取回本机' && has "$line3" '怎么再取一次' && has "$line3" 'remote.sh' && ! has "$line3" '没找到 verdict' && ! has "$line3" '拉回来了但没有' && [ "$rrc3" = 0 ] && [ "$env3" = 环境失败 ] && [ "$(cat "$T/evcut")" = 0 ]; rc33=$?
+[ "$rc33" = 0 ] || { echo "--33 a=$a rrc=$rrc3 env=$env3 cut=$(cat "$T/evcut")--"; cat "$T/oev3"; cat _tmp/factory/ev3/accept.tsv 2>&1; }
+ok "证据没拉回：写明哪台 fh、失败原因、怎么再取一次，并真的再取一次再下结论；不算工人没验完（验收记工人退出码 0，环境失败）" $rc33
+# 照输出里的“怎么再取一次”真跑一次，证据和 verdict 取回来
+eval "DRIVER_REMOTE_HOME=\$DRH PATH=\$PB:\$PATH $cmd3" > "$T/ev3rec" 2>&1; r3=$?; evw="_tmp/wt-acc-ev3/_tmp/evidence"
+[ "$r3" = 0 ] && [ -s "$evw/verdict" ] && [ -f "$evw/1.txt" ]; rc33b=$?
+[ "$rc33b" = 0 ] || { echo "--33b rc=$r3 cmd=$cmd3--"; cat "$T/ev3rec"; ls -la "$evw" 2>&1; }
+ok "按“怎么再取一次”的命令照抄执行能把证据和 verdict 拉回来" $rc33b
+
+# 34. 拉回来了但没有这一轮的 verdict（证据文件有，verdict 没有）：和“证据没拉回”“verdict 轮次不对”分开说
+cat > "$EN/zcode" <<'EZW4'
+#!/usr/bin/env bash
+mkdir -p "$1/_tmp/evidence"; echo 截图 > "$1/_tmp/evidence/pic.txt"
+echo remote-worker-report > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW4
+chmod +x "$EN/zcode"; newacc ae4; evbrief ev4; EVACC ev4 _tmp/wt-ae4; a=$?; ev="$(ls -td _tmp/factory/ev4/evidence-* | head -1)"
+line4="$(grep '== 验收 ev4：' "$T/oev4")"
+[ "$a" = 1 ] && has "$line4" '== 验收 ev4：INCONCLUSIVE' && has "$line4" '拉回来了但没有这一轮的 verdict' && ! has "$line4" '证据没拉回' && [ "$(cut -f7 _tmp/factory/ev4/accept.tsv)" = 1 ] && [ -f "$ev/pic.txt" ]; rc34=$?
+[ "$rc34" = 0 ] || { echo "--34 a=$a--"; cat "$T/oev4"; ls -la "$ev" 2>&1; cat _tmp/factory/ev4/accept.tsv 2>&1; }
+ok "拉回来了但没有这一轮的 verdict：有证据文件、没有 verdict，记 INCONCLUSIVE 并这么说明" $rc34
+
+# 35. verdict 有但轮次不对：和“拉回来了但没有这一轮的 verdict”分开说
+cat > "$EN/zcode" <<'EZW5'
+#!/usr/bin/env bash
+mkdir -p "$1/_tmp/evidence"; echo 截图 > "$1/_tmp/evidence/1.txt"
+printf 'VERIFIED\n轮次：r0-别的轮\n体检：0\n' > "$1/_tmp/evidence/verdict"
+echo remote-worker-report > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW5
+chmod +x "$EN/zcode"; newacc ae5; evbrief ev5; EVACC ev5 _tmp/wt-ae5; a=$?; line5="$(grep '== 验收 ev5：' "$T/oev5")"
+[ "$a" = 1 ] && has "$line5" '== 验收 ev5：INCONCLUSIVE' && has "$line5" 'verdict 轮次不对' && has "$line5" '没带这一轮的令牌' && ! has "$line5" '拉回来了但没有' && ! has "$line5" '证据没拉回'; rc35=$?
+[ "$rc35" = 0 ] || { echo "--35 a=$a--"; cat "$T/oev5"; }
+ok "verdict 有但轮次不对：记 INCONCLUSIVE，写明轮次不对（不是“没找到 verdict”）" $rc35
+
+# 36. 工人退出 0、证据 0 份、场所不是本机：驱动有 pull 就再调一次 pull 再数；插件没带回来算证据没拉回
+mkdir -p "$XF/evplug"; : > "$T/evpluglog"
+printf 'order.worker=0\norder.light=0\npolicy=ev-ok\nrepo=ev-ok\naccount_cap=no\n' > "$XF/evplug/meta"
+cat > "$XF/evplug/driver" <<'EVP'
+#!/usr/bin/env bash
+echo "$1" >> "${EVPLUG_LOG:?}"
+case "${1:-}" in
+  probe) echo "FACPROBE1 type=evplug os=linux arch=x86_64 cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok cli.zcode=yes" ;;
+  start) echo started ;;
+  poll) echo "done rc=0" ;;
+  pull) echo evplug-report > "${FAC_OUT:?}/stdout.txt" ;;
+  capabilities) echo destroy-split ;;
+  destroy) exit 0 ;;
+esac
+exit 0
+EVP
+chmod +x "$XF/evplug/driver"
+printf 'ep evplug sess\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; printf 'ev-ok=yes\n' > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases"
+newacc ae6; evbrief ev6
+EVPLUG_LOG="$T/evpluglog" PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=ep FAC_AUTHOR=devin FAC_LOADAVG='0.1 0.1 0.1' bash "$F" accept ev6 zcode _tmp/wt-ae6 60 > "$T/oev6" 2>&1; a=$?
+line6="$(grep '== 验收 ev6：' "$T/oev6")"; npull="$(grep -c '^pull' "$T/evpluglog")"
+[ "$a" = 1 ] && [ "$npull" = 2 ] && has "$line6" '== 验收 ev6：INCONCLUSIVE' && has "$line6" '证据没拉回' && has "$line6" '场所插件没带回来' && has "$line6" '怎么再取一次'; rc36=$?
+[ "$rc36" = 0 ] || { echo "--36 a=$a pull=$npull--"; cat "$T/oev6"; cat "$T/evpluglog"; }
+ok "工人退出 0、证据 0 份、场所不是本机：驱动有 pull 就再调一次再数（pull 调了 2 次）；插件没带回来算“证据没拉回：场所插件没带回来”" $rc36
+rm -rf "$XF/evplug"; printf 'fh host fh\n' > "$CF/places"; : > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases"
+
+# 37. 额度恢复后接着跑（FAC_RESUME，同一轮）：干到一半的证据不清，本机、远程都接得上；新的一轮照清
+#     （负向核对：清之前不看 FAC_RESUME，本机那条红；push 不带 evidence-prev，远程那条红）
+cat > "$EN/zcode" <<'EZW7'
+#!/usr/bin/env bash
+if [ -f "$1/_tmp/evidence/half.txt" ]; then echo 接上了 > "$3/half.txt"; else echo 没有 > "$3/half.txt"; fi
+mkdir -p "$1/_tmp/evidence" "$1/_tmp/out"; echo 后半 > "$1/_tmp/evidence/rest.txt"; echo 方案 > "$1/_tmp/out/plan.md"
+echo 报告 > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW7
+chmod +x "$EN/zcode"; newacc ae7; evbrief ev7; mkdir -p _tmp/wt-ae7/_tmp/evidence
+ev7() { rm -rf "$CF/probe" "$CF/leases"; echo 前半 > _tmp/wt-ae7/_tmp/evidence/half.txt; env "$@" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 bash "$F" run zcode ev7 _tmp/wt-ae7 60 验收 > "$T/oev7" 2>&1; cat _tmp/factory/ev7/out-zcode/half.txt 2>/dev/null; }
+h1="$(ev7 FAC_LOCAL_RUN=on FAC_RESUME=1 FAC_ROUND=r1-fixed)"; h2="$(ev7 FAC_HOST=fh FAC_RESUME=1 FAC_ROUND=r1-fixed)"; o2="$(cat "$T/oev7")"
+[ -f _tmp/wt-ae7/_tmp/evidence/half.txt ] && [ -f _tmp/wt-ae7/_tmp/evidence/rest.txt ]; e7=$?
+h3="$(ev7 FAC_LOCAL_RUN=on)"; h4="$(ev7 FAC_HOST=fh)"
+[ "$h1$h2$h3$h4" = 接上了接上了没有没有 ] && [ "$e7" = 0 ]; rc37=$?; [ "$rc37" = 0 ] || { echo "--37 本机续=$h1 远程续=$h2 本机新=$h3 远程新=$h4 拉回=$e7--"; printf '%s\n' "$o2" | tail -8; tail -5 "$T/oev7"; }
+ok "额度恢复后接着跑的验收：干到一半的证据本机、远程都还在，跑完两段一起拉回；新的一轮照清" $rc37
+# 远程工人写在 _tmp/out/ 的文档跟着拉回来（负向核对：pull 不取 _tmp/out，红。2026-12-15 一份方案就这么丢的）
+[ "$(cat _tmp/factory/ev7/out-zcode/deliver/plan.md 2>/dev/null)" = 方案 ] && has "$(cat "$T/oev7")" '交付物（工人写在 _tmp/out/ 的）'; ok "远程工人写在 _tmp/out/ 的文档拉回 out 目录的 deliver/，fac run 说在哪" $?
+
+# 38. _tmp 是软链接就不派，别处的文件一个不动（负向核对：tmp_real 空着，别处的 KEEP 没了、被盖掉，红）：工作树里是的（验收）、提交进分支的（哪个角色都不派）；
+#     干到一半被换成软链接的，拉回时不写过去，算拉回失败、远程留着
+mkdir -p "$T/victim/evidence"; echo KEEP > "$T/victim/evidence/1.txt"; newacc ae8; evbrief ev8; rm -rf _tmp/wt-ae8/_tmp; ln -s "$T/victim" _tmp/wt-ae8/_tmp
+REV() { rm -rf "$CF/probe" "$CF/leases"; env "${@:4}" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 bash "$F" run zcode "$1" "_tmp/wt-$2" 60 "$3" > "$T/oev8" 2>&1; }
+w8=""; for h in FAC_LOCAL_RUN=on FAC_HOST=fh; do REV ev8 ae8 验收 $h; [ $? != 0 ] && has "$(cat "$T/oev8")" '_tmp 是软链接' || w8="$w8 验收$h"; done
+git -C _tmp/wt-ae8 add -f _tmp; git -C _tmp/wt-ae8 commit -qm 软链接进了分支
+REV ev8 ae8 调研 FAC_HOST=fh; [ $? != 0 ] && has "$(cat "$T/oev8")" '分支里的 _tmp 是软链接' || w8="$w8 进分支"
+cat > "$EN/zcode" <<'EZW8'
+#!/usr/bin/env bash
+mkdir -p "$1/_tmp/evidence"; echo 远程的 > "$1/_tmp/evidence/1.txt"; rm -rf "$SWAP8/_tmp"; ln -s "$VIC8" "$SWAP8/_tmp"; echo 报告 > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW8
+chmod +x "$EN/zcode"; newacc ae9; evbrief ev9; sed -i.bak "s#\$SWAP8#$SP/_tmp/wt-ae9#g; s#\$VIC8#$T/victim#g" "$EN/zcode"; rm -f "$EN/zcode.bak"
+REV ev9 ae9 验收 FAC_HOST=fh; [ $? != 0 ] && has "$(cat "$T/oev8")" '_tmp 是软链接' && [ -f "$DRH/fac/work/ev9/_tmp/evidence/1.txt" ] || w8="$w8 中途换"
+[ "$(cat "$T/victim/evidence/1.txt")" = KEEP ] && [ "$(ls "$T/victim/evidence")" = 1.txt ] || w8="$w8 别处被动过"
+[ -z "$w8" ]; r=$?; [ $r = 0 ] || { echo "--38$w8--"; ls -R "$T/victim"; tail -6 "$T/oev8"; }
+ok "_tmp 是软链接：验收不派、提交进分支的哪个角色都不派，中途换成软链接的不写过去、远程留着，别处的文件一个没动" $r
+
+# 39. 远程写在 _tmp/out/ 的文档取不回：算拉回失败、远程留着，不说有交付物；没写文档的不说（负向核对：取不回只提醒一句，远程目录被删，红）
+cat > "$EN/zcode" <<'EZW9'
+#!/usr/bin/env bash
+mkdir -p "$1/_tmp/out"; [ "$FAC_JOB" = ev11 ] || echo 方案 > "$1/_tmp/out/plan.md"; echo 报告 > "$3/stdout.txt"; echo 0 > "$3/rc"
+EZW9
+chmod +x "$EN/zcode"; newacc ae10; evbrief ev10; evbrief ev11; echo 9 > "$T/evcut"
+REV ev10 ae10 调研 FAC_HOST=fh RSYNC_CUT="fac/work/ev10/_tmp/out/=$T/evcut"; a=$?; o10="$(cat "$T/oev8")"
+[ "$a" != 0 ] && has "$o10" '_tmp/out 里的文档没取回本机' && ! has "$o10" '交付物（' && [ -f "$DRH/fac/work/ev10/_tmp/out/plan.md" ]; r1=$?
+REV ev11 ae10 调研 FAC_HOST=fh; a=$?; [ "$a" = 0 ] && ! has "$(cat "$T/oev8")" '交付物（'; r2=$?
+[ "${r1}${r2}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--39 取不回=$r1 没写=$r2--"; printf '%s\n' "$o10" | tail -8; tail -5 "$T/oev8"; }
+ok "远程 _tmp/out/ 里的文档取不回：算拉回失败、远程那份留着，不谎报有交付物；没写文档的也不报" $r
+for x in ae7 ae8 ae9 ae10; do rm -f "_tmp/wt-$x/_tmp" 2>/dev/null; git worktree remove --force "_tmp/wt-$x" 2>/dev/null; done; rm -rf "$T/victim" "$CF/probe" "$CF/leases" "$DRH/fac/work/ev9" "$DRH/fac/work/ev10" "$DRH/fac/out/ev9" "$DRH/fac/out/ev10"

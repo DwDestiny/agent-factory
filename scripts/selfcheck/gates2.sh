@@ -128,8 +128,8 @@ acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" 
 cp "$EN/engb" "$EN/engb-fast"; FAC_AUTHOR=engb acc VERIFIED engb-fast; has "$(cat "$T/o")" '就是作者那一家（作者是 engb）'; ok "作者本家的快速档也不能验" $?; rm -f "$EN/engb-fast"
 acc INCONCLUSIVE enga; rcp a1; has "$(cat "$T/o")" INCONCLUSIVE; ok "INCONCLUSIVE 不算过" $?
 FAKE_SAY='第 3 条没过。verdict：NOT_VERIFIED' bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; a="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" 'verdict: No such file'; b=$?
-[ "$a" = NOT_VERIFIED ] && [ $b != 0 ]; rcv=$?; [ $rcv = 0 ] || { echo "--verdict 回退 out--"; tail -5 "$T/o"; cat _tmp/factory/a1/accept.tsv; cat _tmp/factory/a1/out-enga/stdout.txt; }
-ok "证据没带回来（工人在远处），结论从报告正文的 verdict 取，不报找不到文件" $rcv
+[ "$a" = INCONCLUSIVE ] && [ $b != 0 ] && has "$(cat "$T/o")" '报告正文里写的是 NOT_VERIFIED，只当参考'; rcv=$?; [ $rcv = 0 ] || { echo "--只在正文里写结论 out--"; tail -5 "$T/o"; cat _tmp/factory/a1/accept.tsv; cat _tmp/factory/a1/out-enga/stdout.txt; }
+ok "没有 verdict 文件：正文里写了结论也不算数，判 INCONCLUSIVE、把正文写的带一句给人参考（负向核对：从正文补 verdict，判成 NOT_VERIFIED，红）" $rcv
 # 上一轮审查的阻断和中，原样附进验收任务书（复审闸转交验收时，验收人要知道重跑哪些复现）：这条分支最近一轮审查的报告里，行首 [阻断]、[中] 的附上（带列表记号的也算），[低] 的不附。
 # 上面两轮审的都是 j1，报告里没有阻断和中：这一节照写，说没有（负向核对：拿掉 accept 往 run 传 FAC_REVIEW_ITEMS 那一处，任务书里没有这一节，红）
 cp _tmp/factory/reviews.tsv "$T/rev.bak"
@@ -190,7 +190,7 @@ acc VERIFIED enga; a=$?; has "$(cat _tmp/factory/a1/out-enga/got.md)" '没找到
 cp "$T/rev.bak" _tmp/factory/reviews.tsv; rm -rf _tmp/factory/rvb; ok "找不到上一轮审查报告：验收任务书里说一句，照派不拦（${a}${b}）" $(( a | b ))
 # 受控样板：.factory/config 写 FAC_SAMPLES=<项目根相对或绝对路径>，验收任务书头部列出来（只读）；路径不存在停下说清、不派（负向核对：拿掉 run 里那一行，头部没有这一行，红）
 mkdir -p _tmp/samples; printf 'FAC_SAMPLES=_tmp/samples\n' > .factory/config; acc VERIFIED enga; a=$?
-root="$(dirname "$(dirname "$(dirname "$(sed -n 's/^证据目录：//p' _tmp/factory/a1/out-enga/got.md | head -1)")")")"   # 证据目录往上三层是项目的 _tmp/
+root="$PWD/_tmp"   # 证据目录只写工作树的相对路径；项目根下的 _tmp 就是受控样板所在
 grep -qF "受控样板：$root/samples（只读，不改、不拷出仓库）" _tmp/factory/a1/out-enga/got.md && [ "$(grep -n '^受控样板：' _tmp/factory/a1/out-enga/got.md | cut -d: -f1)" -lt "$(grep -n -x -F '# 验收' _tmp/factory/a1/out-enga/got.md | cut -d: -f1)" ]; b=$?
 printf 'FAC_SAMPLES=%s\n' "$root/samples" > .factory/config; acc VERIFIED enga; grep -qF "受控样板：$root/samples（只读，不改、不拷出仓库）" _tmp/factory/a1/out-enga/got.md; c=$?
 printf 'FAC_SAMPLES=_tmp/no-such-samples\n' > .factory/config; nb0="$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)"; bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; d=$?; has "$(cat "$T/o")" '受控样板的路径不存在' && [ "$d" = 2 ] && [ "$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)" = "$nb0" ]; e=$?; d=0
@@ -222,8 +222,14 @@ rm -rf _tmp/factory/slp
 FAKE_RC=3 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没跑完; ok "验收人跑挂了不算过" $?
 FAKE_NOEV=1 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没留下证据; ok "没证据不算过" $?
 FAKE_REAL=真机试登录 acc VERIFIED enga; [ -s _tmp/factory/holds/factory-x ]; ok "替身验不出的自动挂成条件" $?
-# fac accept 机器核 verdict（references/acceptance.md「fac accept 怎么核」）。任务书头部写这一轮的令牌和证据目录的绝对路径
-evd="$(sed -n 's/^证据目录：//p' _tmp/factory/a1/out-enga/got.md | head -1)"; grep -q '^轮次：r[0-9]*-' _tmp/factory/a1/out-enga/got.md && case "$evd" in "$PWD"/_tmp/factory/a1/evidence-*|"$(pwd -P)"/_tmp/factory/a1/evidence-*) ;; *) false;; esac && [ -d "$evd" ]; ok "验收任务书头部写了这一轮的令牌和证据目录的绝对路径 $evd" $?
+# fac accept 机器核 verdict（references/acceptance.md「fac accept 怎么核」）。任务书头部只写工作树的相对路径 _tmp/evidence/，不出现主控机绝对路径
+evd="$(sed -n 's/^证据目录：//p' _tmp/factory/a1/out-enga/got.md | head -1)"; grep -q '^轮次：r[0-9]*-' _tmp/factory/a1/out-enga/got.md && [ "$evd" = '_tmp/evidence/' ] && ! grep -q "$PWD" _tmp/factory/a1/out-enga/got.md && [ -d "$(ls -td _tmp/factory/a1/evidence-* | head -1)" ]; ok "验收任务书头部只给工作树的相对路径 _tmp/evidence/，不出现主控机绝对路径（${evd}）" $?
+# 派验收前把验收工作树的 _tmp/evidence 清掉，上一轮的不混进来（负向核对：拿掉 fac run 里清 _tmp/evidence 那一行，这条红）
+mk ce ce; mkdir -p _tmp/factory/ce _tmp/wt-ce/_tmp/evidence; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n' > _tmp/factory/ce/brief.md; echo 上一轮 > _tmp/wt-ce/_tmp/evidence/old.txt
+bash "$F" run engb ce _tmp/wt-ce 60 验收 > "$T/o" 2>&1; a=$?
+[ ! -e _tmp/wt-ce/_tmp/evidence/old.txt ] && [ "$a" = 0 ]; rcce=$?; [ "$rcce" = 0 ] || { echo "--清证据 a=$a--"; cat "$T/o"; ls -la _tmp/wt-ce/_tmp/evidence 2>&1; }
+ok "派验收前清掉验收工作树的 _tmp/evidence，上一轮的不混进来" $rcce
+rm -rf _tmp/wt-ce; git branch -qD factory/ce 2>/dev/null || :
 # 没带这一轮令牌的 verdict 不算：带别的轮的令牌、没带令牌，都记 INCONCLUSIVE 并说为什么（负向核对：拿掉 accept 里查令牌那一段，前两条仍判 VERIFIED，红）
 FAKE_NOTOK=1 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌'; q=$?; FAKE_NOTOK=none acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ]; ok "verdict 带别的轮的令牌、没带令牌：不算这一轮的，记 INCONCLUSIVE（${p}、${r}）" $?
 # VERIFIED 还要体检退出码是 0：不是 0、没写都降成 INCONCLUSIVE；NOT_VERIFIED 写了非 0 照收（负向核对：拿掉查体检那一段，前两条仍判 VERIFIED，红）
@@ -249,16 +255,16 @@ grep -q 验收守则 _tmp/factory/a1/out-enga/got.md; ok "验收人拿到守则"
 [ "$(cut -f2 _tmp/factory/a1/accept.tsv)" = "$(git -C "$X" rev-parse HEAD)" ] && [ ! -e _tmp/wt-acc-a1 ] && ! git rev-parse -q --verify refs/heads/acc/a1 >/dev/null 2>&1 && [ -s _tmp/factory/a1/accept.tsv ] && [ -n "$(ls -d _tmp/factory/a1/evidence-*/ 2>/dev/null)" ]; ok "验的是作者那份提交（记在 accept.tsv）；出了结论验收工作树和分支收掉，证据和台账留着" $?
 rcp a1; ok "真验过的能开回执" $?
 # 同一轮出现两种结论不放行，取最差的（NOT_VERIFIED > INCONCLUSIVE > VERIFIED），说明“结论冲突”：同一份 verdict 里先写 VERIFIED 后写 NOT_VERIFIED；
-# 顶层 VERIFIED、证据子目录里带同一轮令牌的 NOT_VERIFIED（或 INCONCLUSIVE）；报告正文里先后写了两种。只认带这一轮令牌的 verdict，别的轮留下的不进来
+# 顶层 VERIFIED、证据子目录里带同一轮令牌的 NOT_VERIFIED（或 INCONCLUSIVE）；只在报告正文里写的不算 verdict。只认带这一轮令牌的 verdict，别的轮留下的不进来
 # （负向核对：拿掉 accept 里查冲突那一段，头两条仍判 VERIFIED，红）
 # 同一份里两个词的走 accv，不走 acc：acc 会把 FAKE_VERDICT 换成自己的第一个参数
 accv() { prem; FAKE_VERDICT="$1" bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; }
 accv $'VERIFIED\nNOT_VERIFIED'; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; q=$?
 FAKE_SUBV=NOT_VERIFIED acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; s2=$?
 FAKE_SUBV=INCONCLUSIVE acc VERIFIED enga; t="$(cut -f6 _tmp/factory/a1/accept.tsv)"
-rm -rf "$X/_tmp/evidence"   # 被验收的工作树里上一轮留下的 verdict 先清掉：留着它，就不去报告正文里取结论
-FAKE_SAY=$'先 verdict：NOT_VERIFIED，重跑后 verdict：VERIFIED' acc "" enga; u="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; s3=$?
-[ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ] && [ "$r" = NOT_VERIFIED ] && [ "$s2" = 0 ] && [ "$t" = INCONCLUSIVE ] && [ "$u" = NOT_VERIFIED ] && [ "$s3" = 0 ]; ok "同一轮出现两种结论（同一份里、顶层和证据子目录、报告正文）：不放行，取最差的，说明结论冲突（${p}、${r}、${t}、${u}）" $?
+rm -rf "$X/_tmp/evidence"   # 被验收的工作树里上一轮留下的 verdict 先清掉：不留着混淆下一条
+FAKE_SAY=$'先 verdict：NOT_VERIFIED，重跑后 verdict：VERIFIED' acc "" enga; u="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '只当参考'; s3=$?
+[ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ] && [ "$r" = NOT_VERIFIED ] && [ "$s2" = 0 ] && [ "$t" = INCONCLUSIVE ] && [ "$u" = INCONCLUSIVE ] && [ "$s3" = 0 ]; ok "同一轮出现两种结论（同一份里、顶层和证据子目录）：不放行，取最差的，说明结论冲突；只写在正文里的不算（${p}、${r}、${t}、${u}）" $?
 # verdict 只认行首的结论词：说明句里提到别的结论词不算冲突（负向核对：vwords 改回“整词出现就算”，红）
 vw="$(bash -c "$(sed -n '/^vwords() {/p' "$H/scripts/fac")"'; d=$(mktemp -d); printf "VERIFIED\n说明：上一轮是 NOT_VERIFIED，这轮修好了\n" > "$d/a"; vwords "$d/a"; rm -rf "$d"')"; [ "$vw" = VERIFIED ]; ok "verdict 说明句里提到别的结论词不算冲突，只认行首的（${vw}）" $?
 accv $'VERIFIED\n再说一遍：VERIFIED'; w="$(cut -f6 _tmp/factory/a1/accept.tsv)"; ! has "$(cat "$T/o")" '结论冲突' && [ "$w" = VERIFIED ]; ok "同一轮写的都是同一个结论词（写了两遍）不算冲突，照收" $?
