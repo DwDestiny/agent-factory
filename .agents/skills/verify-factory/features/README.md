@@ -3,6 +3,7 @@
 ## 已写
 - [派一件审查活并取回结果](dispatch-review.md)
 - [选场所的说明行和排队提示](dispatch-place.md)
+- [调度室：全厂一个循环按份额派活](dispatch-room.md)
 - [主检出 .factory 和主线一致](factory-sync.md)
 - [fac plan：验收要不要在网页上点是二选一，没写怎么提示、放哪](plan-ui-acceptance.md)
 - [远程活收尾、卡住和没派出去](remote-lifecycle.md)

@@ -342,11 +342,11 @@ rm -rf "$CF/probe"; PATH="$PB:$PATH" FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 lo
 grep -q '^本机：磁盘剩余不够（要 ≥5G，此刻 1G）；inode 剩余不够（要 ≥10%，此刻 5%）$' "$T/o3"; bi3=$?
 [ "${bi1}${bi2}${bi3}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12h 出局=$bi1 health=$bi2 本机=$bi3--"; grep -E '^(远程|本机)|磁盘和 inode' "$T/o" "$T/o2" "$T/o3" | cut -c1-240; }
 ok "磁盘、inode 低于下限的场所不派，原因写清哪一样、要多少、此刻多少；fac health 本机和各处都报这两样，低于下限标【要处理】并退出 1" $r
-# 12h2. fac health --space 头一回（没有缓存）逐处并行探：连不上的每处要等满探测超时，串着一处处问，场所多了明显拖慢。三处各慢 2 秒，并行三四秒出齐（串着问要 6 秒以上）
-#      （负向核对：space_report 改回 for 循环逐处 probe_place，这条要 6 秒以上，红）
-rm -rf "$CF/probe"; t0="$(date +%s)"; PATH="$PB:$PATH" SSH_DELAY=2 FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80" python3 "$H/scripts/places.py" --space > "$T/o4" 2>&1; el=$(( $(date +%s) - t0 ))
-[ "$el" -lt 5 ] && [ "$(grep -c '磁盘和 inode：' "$T/o4")" = 4 ] && grep -q '磁盘和 inode：本机 磁盘剩 40G' "$T/o4"; r=$?; [ $r = 0 ] || { echo "--12h2 并行 用时=${el}秒--"; cut -c1-200 "$T/o4"; }
-ok "fac health --space 头一回逐处并行探：三处各慢 2 秒，${el} 秒出齐，行序不变（本机在前）" $r
+# 12h2. fac health --space 头一回（没有缓存）逐处并行探：连不上的每处要等满探测超时，串着一处处问，场所多了明显拖慢。三处各慢 5 秒，并行六七秒出齐，慢机器上十秒左右（串着问要 15 秒以上；原来各慢 2 秒、限 5 秒，macOS CI 上并行也跑了 6 秒，误红过）
+#      （负向核对：space_report 改回 for 循环逐处 probe_place，这条要 15 秒以上，红）
+rm -rf "$CF/probe"; t0="$(date +%s)"; PATH="$PB:$PATH" SSH_DELAY=5 FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80" python3 "$H/scripts/places.py" --space > "$T/o4" 2>&1; el=$(( $(date +%s) - t0 ))
+[ "$el" -lt 14 ] && [ "$(grep -c '磁盘和 inode：' "$T/o4")" = 4 ] && grep -q '磁盘和 inode：本机 磁盘剩 40G' "$T/o4"; r=$?; [ $r = 0 ] || { echo "--12h2 并行 用时=${el}秒--"; cut -c1-200 "$T/o4"; }
+ok "fac health --space 头一回逐处并行探：三处各慢 5 秒，${el} 秒出齐，行序不变（本机在前）" $r
 printf '%s\n' "$pl_bak" > "$CF/places"; printf '%s\n' "$mg_bak" > "$CF/migrate"; rm -f "$PB/hostenv/fslow" "$PB/hostenv/flow"; rm -rf "$CF/probe" "$CF/leases"
 
 # 12g. kit 推送是原子的：两件同时往同一处推不同的 kit，远程那份要么全是甲、要么全是乙，推的中途也看不到半份；推完不留临时目录、旧目录；
@@ -1784,8 +1784,18 @@ leases() { find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | sor
 printf 'fq host fq\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 mklease 本机 local '' busy zcode worker 99 1 $$
 mkdir -p _tmp/factory/to1; printf '# 任务\n资源：cpu=2 mem=3。\n' > _tmp/factory/to1/brief.md
-env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PMEMTOT=2 PMEMFREE=2 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode to1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode to1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
 [ "$a" = 75 ] && [ "$(tail -1 "$T/o")" = '没派出去：排队超过 0 分钟，各处都放不下' ] && [ "$(cat _tmp/factory/to1/out-zcode/rc)" = 75 ] && [ ! -e _tmp/factory/to1/out-zcode/stdout.txt ] && [ ! -e "$CF/leases/cooldowns/fq__schedproj" ]; ok "排队超时退出 75（不是 0），最后一行写明没派出去，没启动工人，也不走 poll 的冷却重派 $a" $?
+
+# 20-大. 没有一处整台装得下的：当场退 2、说清改哪一行，不排队空等；正文里引用的“资源：cpu=99”不算这件活的要求
+#      （负向核对：拿掉 nowhere_fits，退 75 而且说的是排队超过，红；资源行不锚行首，plan 说要 99 核，红）
+mkdir -p _tmp/factory/tb1 _tmp/factory/tb2; printf '# 任务\n资源：cpu=99 mem=3。\n' > _tmp/factory/tb1/brief.md
+printf '# 复审\n上一轮的复现：`printf "资源：cpu=99 mem=1"`\n- 引用一句：资源：cpu=99 mem=1\n资源：cpu=1 mem=1。\n' > _tmp/factory/tb2/brief.md
+rm -rf "$CF/probe" "$CF/leases"; env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode tb1 "$SP" 60 审查 > "$T/o" 2>&1; a=$?
+has "$(tail -1 "$T/o")" '没有一处整台装得下' && has "$(cat "$T/o")" '整台都装不下（要 99 核、3G，整台 2 核、4G）'; b=$?
+PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=0 PCLI_ZCODE=yes bash "$F" plan tb2 zcode 审查 > "$T/o2" 2>&1; has "$(cat "$T/o2")" '要 cpu 1.0 核、内存 1.0G'; c=$?
+[ "$a" = 2 ] && [ "$b" = 0 ] && [ "$c" = 0 ] || { echo "--装不下 a=$a b=$b c=$c--"; cat "$T/o" "$T/o2"; }
+[ "$a" = 2 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; ok "没有一处整台装得下：当场退 2 说清改资源行，不排队；正文引用的资源不算数" $?
 
 # 20a. 选定场所后打一行说明，placement.txt 也记一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改（issue #14：活放在哪说清楚）
 #      本机被占满，审查活去远程 fq。负向核对：fac 不打这行，红；说明行里少了规则、授权、改法，红
@@ -1815,9 +1825,9 @@ ok "fac run 选定后打一行：放哪、哪条规则、哪项授权、别处�
 printf 'fq host fq\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; rm -f .factory/config
 mklease 本机 local '' busy zcode worker 99 1 $$
 for j in wh2 wh3; do mkdir -p "_tmp/factory/$j"; printf '# 任务\n资源：cpu=2 mem=3。\n' > "_tmp/factory/$j/brief.md"; done
-env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PMEMTOT=2 PMEMFREE=2 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=4 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh2 "$SP" 60 审查 > "$T/wh2" 2>&1 & wh2pid=$!
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=4 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh2 "$SP" 60 审查 > "$T/wh2" 2>&1 & wh2pid=$!
 for i in $(seq 1 40); do grep -q '排队：第 1 位（共 1 件在等）' "$T/wh2" 2>/dev/null && break; sleep 0.2; done
-env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=1 PMEMTOT=2 PMEMFREE=2 PLOAD1=0 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh3 "$SP" 60 审查 > "$T/wh3" 2>&1; a=$?
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh3 "$SP" 60 审查 > "$T/wh3" 2>&1; a=$?
 wait $wh2pid 2>/dev/null || :
 grep -qF -- '排队：第 1 位（共 1 件在等）。在等空位：远程 fq（整台不够空）' "$T/wh2" && grep -qF -- '排队：第 2 位（共 2 件在等）。在等空位：远程 fq（整台不够空）' "$T/wh3" && [ "$a" = 75 ] && grep -qF -- '排队：第 2 位（共 2 件在等）' _tmp/factory/wh3/out-zcode/placement.err && [ "$(tail -1 "$T/wh3")" = '没派出去：排队超过 0 分钟，各处都放不下' ]; b=$?
 [ "$b" = 0 ] || { echo "--20b wh3 rc=${a}"; cat "$T/wh3" | cut -c1-200; }

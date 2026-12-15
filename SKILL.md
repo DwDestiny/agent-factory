@@ -85,9 +85,10 @@ fac init | resources | cap  建目录 | 探资源 | 看余量
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
 fac next <角色> [--not <引擎>] [--fast]  选哪家；角色：作者 审查 验收 设计 调研
 fac plan <活名> <引擎> <角色>  预演场所，不登记
-fac go <引擎> <活名> <工作树> [秒] [角色]  run 别名
+fac go  run 别名（参数同 run）
 fac run <引擎> <活名> <工作树> [秒] [角色]  选场所并等结果，打印放哪、为什么
-fac pump [分钟]  队列派活，退出叫醒
+fac pump [分钟]  队列派活，或等叫醒
+fac dispatch  调度室：全厂常驻循环按份额派活
 fac watch [没动静分钟] [最多分钟]  后台看门，异常退出提醒
 fac stage [skip <步骤> <理由>]  开工前几步走到哪、还差什么；skip 跳过一步
 fac commands [--rm]  装上或拿掉 /factory-xxx 快捷命令
@@ -104,7 +105,7 @@ fac land <工作树> <标题> <正文文件>  过完所有闸门再合并；--ba
 fac tidy [--yes]  收拾合完的工作树，默认只列不删
 fac weeds | sweep | swept  台账 | 派巡园 | 记一笔巡过了
 fac said | stats | gates | skills [天数]  用户纠正 | 版本效果 | 闸门 | 技能使用
-fac update [stable|beta]  更新本 skill；可换正式版或测试版
+fac update [stable|beta] [--drain]  更新本 skill；可换正式版或测试版
 fac selfcheck  改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。

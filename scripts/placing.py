@@ -87,7 +87,9 @@ def lease_path(place, project, job, engine):
 
 
 def process_start(pid):
-    """进程启动时间。Linux 用 /proc 的 boot 后滴答数；别的系统用 ps 的启动时间文本。"""
+    """进程启动时间。Linux 用 /proc 的 boot 后滴答数；别的系统用 ps 的启动时间文本。
+    返回值一定是一个词：alive、pause 这些文件按空格分栏，ps 的“Mon Dec 15 …”带空格，原样写进去就分错栏，
+    Mac 上的调度室会永远被当成没在跑（2026-12-15 CI 抓到的）。语言和时区写死：systemd 和终端里设的不同，比出来会对不上。"""
     pid = int(pid)
     stat = "/proc/{}/stat".format(pid)
     try:
@@ -97,8 +99,9 @@ def process_start(pid):
     except (OSError, IndexError):
         pass
     try:
-        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=3)
-        return " ".join((p.stdout or "").split())
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=3,
+                           env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+        return "_".join((p.stdout or "").split())
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
@@ -842,7 +845,9 @@ def brief_needs(brief):
             text = f.read()
     except OSError:
         return cpu, mem, []
-    m = re.search(r"资源：([^。\n]*)", text)
+    # 只认行首（前面可以有空白、列表符号），和“需要：”一个规矩：正文引用别的任务书、复现命令里的“资源：cpu=99”不是这件活要的
+    # （2026-12-15 一件审查引了一句，要等一台 99 核全空的机器，白排 18 分钟）
+    m = re.search(r"^[\s\u200b\ufeff]*(?:[-*+•][ \t]*)?资源：([^。\n]*)", text, re.M)
     if m:
         c = re.search(r"cpu=([0-9.]+)", m.group(1))
         n = re.search(r"mem=([0-9.]+)", m.group(1))
@@ -1101,7 +1106,9 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     whole = (total_cpu and req["cpu"] > total_cpu * 0.7) or (total_mem and req["mem"] > total_mem * 0.7)
     resource = []
     if whole:
-        if place_rows:
+        if (total_cpu and req["cpu"] > total_cpu) or (total_mem and req["mem"] > total_mem):
+            resource.append("整台都装不下（要 {:g} 核、{:g}G，整台 {:g} 核、{:g}G）".format(req["cpu"], req["mem"], total_cpu or 0, total_mem or 0))
+        elif place_rows:
             resource.append("要超过整机七成，整台空着才接")
         elif free_cpu < req["cpu"] or free_mem < req["mem"]:
             resource.append("整台不够空")
@@ -1255,23 +1262,63 @@ def write_ticket(ticket):
     return path
 
 
+TICKET_INHERIT_S = 600   # 排队票续命：前一张的进程没了、10 分钟内的，新票继承它最早的 created
+
+
 def clean_tickets(rows):
     out = []
+    now = time.time()
     for row in rows or []:
         if process_alive(row.get("pid", 0), row.get("proc_start", "")):
             out.append(row)
         else:
+            # 死票留 10 分钟当墓碑再删：排队票续命（inherit_created）还要读它最早的 created——
+            # 试放的 clean 跑在新 fac run 继承之前，删了就续不上。墓碑不在返回里，先来后到只算活票
             try:
-                os.unlink(row["file"])
-            except OSError:
-                pass
+                c = float(row.get("created", 0))
+            except (TypeError, ValueError):
+                c = 0.0
+            if not c or now - c > TICKET_INHERIT_S:
+                try:
+                    os.unlink(row["file"])
+                except OSError:
+                    pass
     return out
 
 
-def fair_reason(ev, req, tickets, self_pid):
-    """先来后到：更早的票列了这个场所，就给它留资源；扣掉它的需求还放得下才许后来的上。
+def inherit_created(job, engine, project, now):
+    """同项目同活同工人的旧票：进程没了、10 分钟内的，继承它最早的 created（排队位置不丢，不从头排）。"""
+    best = None
+    for row in read_tickets():
+        if row.get("job") != job or row.get("engine") != engine:
+            continue
+        if (row.get("project") or "") != (project or ""):
+            continue
+        if process_alive(row.get("pid", 0), row.get("proc_start", "")):
+            continue   # 还在排队的票不算：它自己排着
+        try:
+            c = float(row.get("created", 0))
+        except (TypeError, ValueError):
+            continue
+        if now - c > TICKET_INHERIT_S:
+            continue
+        best = c if best is None else min(best, c)
+    return best
+
+
+def fair_reason(ev, req, tickets, self_pid, self_created=None):
+    """先来后到就一条规矩：票按 created 比（同刻比 pid），早的先。比我早的票列了这个场所，就给它留资源；
+    扣掉它的需求还放得下才许我上。晚于我的票不挡我——两张活票各让一步互等就是这么来的。
+    self_created 是 None 的试放（泵 --step 没票的）当最晚：凡是列了这处的活票都算早票。
     早票的活自己在这处都放不下（大活等大地方）时不算：让了它也上不去，别拉着后来放得下的小活一起等到超时。"""
-    earlier = sorted((x for x in tickets or [] if int(x.get("pid", 0)) != int(self_pid)), key=lambda x: (x.get("created", 0), x.get("pid", 0)))
+    earlier = []
+    for x in tickets or []:
+        if int(x.get("pid", 0)) == int(self_pid):
+            continue
+        if self_created is not None and (x.get("created", 0), x.get("pid", 0)) >= (self_created, self_pid):
+            continue   # 晚票（或同刻 pid 更大的）不挡早的
+        earlier.append(x)
+    earlier.sort(key=lambda x: (x.get("created", 0), x.get("pid", 0)))
     for t in earlier:
         if ev["name"] not in (t.get("places") or []):
             continue
@@ -1392,10 +1439,11 @@ def no_place(root, req):
 
 
 def place(root, job, engine, role, brief, register=False, kind="worker", only="", local_only=False,
-          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note="", wt=""):
+          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note="", wt="", fair=False):
     """选场所。register=True 时过滤、排序、登记在同一把锁里完成；fac plan 调同一个函数只是不登记。
     note 是调用方说的这次为什么要收窄（FAC_HOST、FAC_LOCAL_RUN、泵钉的），写进说明行。
-    wt 是本活的工作树：任务书点名它里面的路径不算外部，提交、分支也在它里面试读（没给就在项目主检出里）。"""
+    wt 是本活的工作树：任务书点名它里面的路径不算外部，提交、分支也在它里面试读（没给就在项目主检出里）。
+    fair：没票的试放要不要也看排队票。只有泵 --step 的试放传 True（不空起一次 fac run）；fac plan 和老泵不看票，保持老行为。"""
     queue = {}
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
@@ -1444,15 +1492,17 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
             queue = {"pos": sum(1 for x in rank if (x.get("created", 0), x.get("pid", 0)) < (ticket["created"], ticket["pid"])) + 1,
                      "total": len(rank)}
         good = []
+        self_pid = int(ticket.get("pid", 0)) if ticket is not None else int(owner_pid or 0)
+        self_created = float(ticket.get("created", 0)) if ticket is not None else None
         for ev in evs:
             if not ev.get("ok"):
                 continue
-            if ticket is not None:
-                why = fair_reason(ev, req, tickets, ticket.get("pid", 0))
-                if why:
-                    ev["ok"] = False
-                    ev["reasons"].append(why)
-                    continue
+            # 有票的排队（fac run 等位）一定要看票；没票的试放只有泵 --step 点名才看，fac plan 和老泵不看（保持老行为）
+            why = fair_reason(ev, req, tickets, self_pid, self_created) if (ticket is not None or fair) else ""
+            if why:
+                ev["ok"] = False
+                ev["reasons"].append(why)
+                continue
             good.append(ev)
         if good:
             selected = None
@@ -1501,7 +1551,15 @@ def place_label(typ, name):
 # 说明行里“怎么改”的三个设置，只有这一份：fac run 打的、fac plan 打的、文档里说的都照它
 HOWTO = "改法：FAC_LOCAL_RUN=on 只在本机；FAC_HOST=名 限定一处；FAC_PLACE_DENY=名,类型,* 禁去"
 # 这些出局原因等一等不会自己变，要改设置或装东西；其余（资源、占用、冷却、让路、先来后到）等得到
-NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ", RELAY_OUT, "任务书点名", "材料读不到")
+NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ", RELAY_OUT, "任务书点名", "材料读不到", "整台都装不下")
+TOO_BIG = "整台都装不下"
+
+
+def nowhere_fits(evaluations):
+    """每一处要么嫌活太大、要么是设置上就不让去，其中有嫌大的：再等也没用，当场停。只是差工人、差工具的那处不算——装得下，装上或再探一次就能放，照旧排着。"""
+    fixable = ("差 ", "没有 ")
+    bad = [[r for r in ev.get("reasons") or [] if r.startswith(NEVER_WAITS) and not r.startswith(fixable)] for ev in evaluations]
+    return bool(bad) and all(bad) and any(r.startswith(TOO_BIG) for rs in bad for r in rs)
 
 
 def brief_reason(text):
@@ -1667,6 +1725,11 @@ def wait_place(args):
     started = time.time()
     pid = os.getpid()
     ticket = {"job": args.job, "engine": args.engine, "pid": pid, "proc_start": process_start(pid), "created": started, "places": []}
+    project = os.path.basename(os.path.abspath(args.root))
+    ticket["project"] = project
+    inherited = inherit_created(args.job, args.engine, project, started)
+    if inherited is not None:
+        ticket["created"] = inherited   # 排队票续命：上次排到一半进程没了（10 分钟内），不从头排
     poll = float(os.environ.get("FAC_QUEUE_POLL", args.poll))
     maximum = float(os.environ.get("FAC_QUEUE_MAX", args.max_wait))
     last = None
@@ -1702,6 +1765,11 @@ def wait_place(args):
                 sel["say"] += "；细看 fac plan {} {} {}".format(args.job, args.engine, args.role)
                 print(json.dumps({"ok": True, "selected": sel, "requirements": last["requirements"]}, ensure_ascii=False, sort_keys=True))
                 return 0
+            if nowhere_fits(last["evaluations"]):
+                print(human_plan(last), file=sys.stderr)
+                print("没派出去：要 cpu {:g} 核、内存 {:g}G，没有一处整台装得下，排队也等不来。改任务书的“资源：”一行".format(
+                    last["requirements"]["cpu"], last["requirements"]["mem"]), file=sys.stderr)
+                return 2
             if os.environ.get("FAC_NO_QUEUE"):
                 # 自检和紧急替身用：显式说不要排队时退回本机，不让测试真等。正常派工不设这个键。
                 rows = [x for x in last["evaluations"] if x["type"] == "local"]

@@ -29,6 +29,7 @@ codex_lead() { [ "${FAC_LEAD:-}" = codex ]; }
 case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
+dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
 commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
   case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
   if codex_lead; then echo 'Codex 用 $factory 加步骤名，如 $factory 定义业务。无需安装快捷命令。'; exit 0; fi
@@ -1895,6 +1896,10 @@ health)
   [ -s "$FD/scope.tsv" ] && scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')" && [ "$scn" -gt 0 ] && echo "近一天说过范围变了：$scn 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"
   [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(LC_ALL=C awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2 !~ /^条件/' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
   mg="$(python3 "$HERE/places.py" --grants-missing-count 2>/dev/null | tail -1)"; case "${mg:-0}" in ''|0) ;; *) echo "有 $mg 项授权还没问过：fac resources 末尾列着建议值，用户答完用 fac resources --grant 写进（没记录的一律按不许）";; esac
+  # 调度室：在册而没在跑（或 5 分钟没动）、没读的叫醒太老，标【要处理】；各项目一行。没开过调度室的这步不输出、退出码不变
+  dh="$(python3 "$HERE/dispatch.py" health 2>/dev/null)"; dhrc=$?
+  [ -n "$dh" ] && echo "$dh"
+  [ "$dhrc" = 1 ] && bad=1
   codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || echo "快捷命令还没装：fac commands（不想要就在 $CFG/config 写 FAC_COMMANDS=off）"
   bash "$HERE/update.sh" notice
   exit $bad ;;
@@ -1963,7 +1968,8 @@ swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W=
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;
 pump)
   # 持续派活的泵：收 .factory/queue/ 里的任务书，放得下就后台起 fac run，结束按角色接下一步，要人判断就退出叫醒。fac pump [最多分钟]
-  exec python3 "$HERE/pump.py" --root "$ROOT" --minutes "${1:-0}" ;;
+  # --step --max N：调度室每轮叫一次的一步（打一行 JSON）；调度室在跑时不带 --step 的 fac pump 只等叫醒事件（见 pump.py 文件头）
+  exec python3 "$HERE/pump.py" --root "$ROOT" "$@" ;;
 status)
   echo "在跑："; for r in "$FD"/running/*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && cut -f2,3 "$r"; done
   echo "最近派工："; tail -8 "$TALLY" 2>/dev/null ;;

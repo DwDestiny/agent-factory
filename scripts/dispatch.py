@@ -1,0 +1,911 @@
+#!/usr/bin/env python3
+"""调度室：全厂一个常驻循环，对在册的每个项目叫一次“走一步”（fac pump --step），按份额决定谁先派。
+
+Input:  ~/.config/factory/dispatch/{projects,alive,pause,lock}、~/.config/factory/shares、占用账 leases/、各项目 .factory/queue/
+Output: alive 每轮刷新；状态行给 fac dispatch 和 fac health；一步超时/出错时往项目 .factory/pump/events.jsonl 追加一行
+Pos:    调度改造“调度室”这一半。泵那一半（--step、事件、挂起、fac pump 只等事件）在 scripts/pump.py 和 scripts/fac。
+
+调度室不在自己进程里碰项目的活：每步是一个子进程，在那个项目的根目录、带那个项目自己的配置跑；
+一个项目出错不拖垮别的。测试不等泵那一半：FAC_DISPATCH_STEP 指到别的可执行文件就改叫 <它> --step --max N（cwd=项目根）。
+
+两半写死的接口（不许单边改）：
+- bash scripts/fac pump --step --max N：标准输出最后一行 JSON
+  {"launched":[活名…],"waiting":[{"job","why","since":进队 epoch}],"inflight":N,"cpu":这个项目在用的核数（含起了还没登记的）,
+   "suspended":[活名…],"events":没读的事件数,"stop":"本轮整个项目停试的原因，没有就空"}；
+  退出 0 正常，11 是拿不到本项目的泵锁，其它非 0 是这一步自己出错。
+- 事件文件 <项目>/.factory/pump/events.jsonl，一行 {"id":递增整数,"t":"UTC 时间","job":"","reason":"","action":""}；
+  已读游标 <项目>/.factory/pump/events.read 只有一个整数（写临时文件再换名）。
+- 调度室在不在跑：dispatch/alive 一行 “<pid> <启动时间标识> <最后一轮 epoch>”，判活用 placing.process_alive，且最后一轮在 5 分钟内。
+- 项目在不在册：dispatch/projects，一行一个项目根的真实路径。
+- 暂停标记 dispatch/pause，一行 “<pid> <启动时间标识> <原因>”：有它且写它的进程还在，调度室只收结果（--max 0）不派新活；
+  进程没了标记不算（fac update --drain 中途被杀也不留死标记）。
+"""
+import argparse
+import fcntl
+import getpass
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import placing  # noqa: E402
+
+ROUND_S = 20.0       # 没变化多少秒一轮（FAC_DISPATCH_ROUND_S 可改，自检调小）
+POLL_S = 1.0         # 等变化时每多少秒看一眼签名（FAC_DISPATCH_POLL 可改）
+STEP_TMO = 120.0     # 一步最长多少秒，超了杀掉这一步（不杀活），记事件，下一轮再来（FAC_DISPATCH_STEP_TMO 可改）
+STARVE_S = 1800.0    # 一件活等位超过多少秒，它的项目提到最前（FAC_DISPATCH_STARVE_S 可改，自检调小）
+ALIVE_S = 300.0      # 最后一轮超过这么多秒没动，算调度室没在跑
+EVENTS_OLD_S = 7200  # 没读的叫醒最老超过这么多秒，fac health 标【要处理】
+ROUND_MAX = 300      # 一轮最多叫几步（兜底防死循环；FAC_DISPATCH_ROUND_MAX 可改）
+
+
+def fac_home():
+    return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
+
+def xdg_config():
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+
+
+def dispatch_dir(create=False):
+    d = os.path.join(fac_home(), "dispatch")
+    if create:
+        os.makedirs(d, exist_ok=True)
+    return d
+
+
+def projects_path():
+    return os.path.join(dispatch_dir(), "projects")
+
+
+def alive_path():
+    return os.path.join(dispatch_dir(), "alive")
+
+
+def pause_path():
+    return os.path.join(dispatch_dir(), "pause")
+
+
+def shares_path():
+    return os.path.join(fac_home(), "shares")
+
+
+def fac_path():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
+
+
+def proj_name(root):
+    return os.path.basename(root)
+
+
+def atomic_write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def read_projects():
+    try:
+        with open(projects_path(), encoding="utf-8") as f:
+            return [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+    except OSError:
+        return []
+
+
+def write_projects(roots):
+    atomic_write(projects_path(), "".join(r + "\n" for r in roots))
+
+
+def read_shares():
+    out = {}
+    try:
+        with open(shares_path(), encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and not line.lstrip().startswith("#"):
+                    try:
+                        out[parts[0]] = float(parts[1])
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return out
+
+
+def write_alive():
+    atomic_write(alive_path(), "%d %s %d\n" % (os.getpid(), placing.process_start(os.getpid()), int(time.time())))
+
+
+def dispatch_alive():
+    """在跑返回 (pid, 最后一轮 epoch)，不然 None。最后一轮超过 5 分钟没动也算没在跑。"""
+    try:
+        with open(alive_path(), encoding="utf-8") as f:
+            parts = f.read().split()
+    except OSError:
+        return None
+    if len(parts) < 3:
+        return None
+    try:
+        pid = int(parts[0])
+        last = float(parts[2])
+    except ValueError:
+        return None
+    if not placing.process_alive(pid, parts[1]):
+        return None
+    if time.time() - last > ALIVE_S:
+        return None
+    return pid, last
+
+
+def pause_reason():
+    """暂停派新活的原因；没在暂停返回空串。写标记的进程没了（fac update --drain 中途被杀）标记不算。"""
+    try:
+        with open(pause_path(), encoding="utf-8") as f:
+            parts = f.read().split(None, 2)
+    except OSError:
+        return ""
+    if len(parts) < 2:
+        return ""
+    try:
+        pid = int(parts[0])
+    except ValueError:
+        return ""
+    if placing.process_alive(pid, parts[1]):
+        return parts[2].strip() if len(parts) > 2 else "暂停派新活"
+    return ""
+
+
+def queue_entries(root):
+    """队列里的活：(名, brief 的 mtime)。只看目录和文件时间，不读项目配置。"""
+    qd = os.path.join(root, ".factory", "queue")
+    out = []
+    try:
+        names = os.listdir(qd)
+    except OSError:
+        return out
+    for n in names:
+        b = os.path.join(qd, n, "brief.md")
+        try:
+            if os.path.isfile(b):
+                out.append((n, os.path.getmtime(b)))
+        except OSError:
+            pass
+    return out
+
+
+def inflight_jobs(root):
+    """泵状态里还没收掉的活。读泵的状态文件（运行态，不是项目配置）。"""
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    return set((st.get("inflight") or {}).keys())
+
+
+def lease_marks():
+    """占用账的文件名清单（不读内容）：文件名里带着项目名。"""
+    try:
+        return [n for n in os.listdir(placing.leases_dir()) if not n.startswith(".") and not n.endswith(".tmp") and n != "queue"]
+    except OSError:
+        return []
+
+
+def project_busy(root):
+    """这个项目有没有要调度室管的事：排队、占用账里有它、泵没收完。只看文件时间和目录，不起子进程、不读项目配置。
+    宁可误判成忙（多叫一步，一步自己发现没事就完）不放过真忙。"""
+    if queue_entries(root):
+        return True
+    mark = "__" + proj_name(root) + "__"
+    if any(mark in n for n in lease_marks()):
+        return True
+    return bool(inflight_jobs(root))
+
+
+def active_project_leases(proj):
+    return [x for x in placing.active_leases(placing.read_leases()) if x.get("project") == proj]
+
+
+def cpu_from_leases(proj):
+    """全机占用账里这个项目的 cpu 预留合计（还没叫到第一步时的估计；叫到以后用 --step 回的 cpu，含起了还没登记的）。"""
+    total = 0.0
+    for x in active_project_leases(proj):
+        try:
+            total += float(x.get("cpu") or 0)
+        except (TypeError, ValueError):
+            pass
+    return total
+
+
+def signature(roots):
+    """轻量变动签名：占用账、各项目队列、登记表、暂停标记的文件时间。泵的状态文件不算（一步自己也写它，算进去会自己叫醒自己）。"""
+    parts = []
+    bases = [placing.leases_dir()]
+    for r in roots:
+        bases.append(os.path.join(r, ".factory", "queue"))
+    for base in bases:
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames.sort()
+            for name in sorted(filenames):
+                if name.endswith(".tmp"):
+                    continue
+                p = os.path.join(dirpath, name)
+                try:
+                    parts.append("{}:{}".format(p, os.path.getmtime(p)))
+                except OSError:
+                    pass
+    for tag, p in (("proj", projects_path()), ("pause", pause_path())):
+        try:
+            parts.append("{}:{}".format(tag, os.path.getmtime(p)))
+        except OSError:
+            pass
+    return "|".join(parts)
+
+
+def step_argv(root, maxn):
+    step = os.environ.get("FAC_DISPATCH_STEP")
+    if step:
+        return [step, "--step", "--max", str(maxn)]
+    return ["bash", fac_path(), "pump", "--step", "--max", str(maxn)]
+
+
+def read_tail(path, limit=65536):
+    """只读文件末尾 limit 字节：一步的输出整份读进内存，替身吐几百 MB 时调度室跟着胖。要的是末尾那行 JSON，开头被截掉的半行无碍。"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - limit))
+            data = f.read()
+    except OSError:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
+def run_step(root, maxn):
+    """对项目叫一次“走一步”。超了 STEP_TMO 杀掉这一步（它起的活各开一个会话，不在它这一棵进程里，不受影响）。
+    输出进临时文件不进管道：管道会被它起的活（独立会话）攥住，杀掉这一步以后还占着写端，communicate 就得等活做完。"""
+    tmo = float(os.environ.get("FAC_DISPATCH_STEP_TMO", STEP_TMO))
+    outp = os.path.join(dispatch_dir(create=True), "step.%d.out" % os.getpid())
+    errp = outp[:-4] + ".err"
+    try:
+        of = open(outp, "w", encoding="utf-8")
+        ef = open(errp, "w", encoding="utf-8")
+    except OSError as e:
+        return {"error": "临时文件开不了：{}".format(e)}
+    try:
+        try:
+            p = subprocess.Popen(step_argv(root, maxn), cwd=root, stdin=subprocess.DEVNULL, stdout=of, stderr=ef)
+        except OSError as e:
+            return {"error": "步子起不来：{}".format(e)}
+        timed_out = False
+        try:
+            p.wait(timeout=tmo)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            p.terminate()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    return {"error": "步子杀不掉（多半卡在挂死的盘上），先不等它"}   # 卡在系统调用里的进程杀不死，等它就把全厂的循环也卡住
+    finally:
+        of.close()
+        ef.close()
+    out = read_tail(outp)
+    err = read_tail(errp)
+    for x in (outp, errp):
+        try:
+            os.unlink(x)
+        except OSError:
+            pass
+    if timed_out:
+        return {"tmo": True, "out": out}
+    if p.returncode == 11:
+        return {"lockbusy": True}
+    line = ""
+    for l in (out or "").splitlines():
+        if l.strip():
+            line = l
+    try:
+        d = json.loads(line)
+    except ValueError:
+        d = None
+    if p.returncode != 0 or not isinstance(d, dict):
+        tail = " ".join((err or out or "").split())[-300:]
+        return {"error": "退出 {}{}{}".format(p.returncode, "：" if tail else "", tail)}
+    d.setdefault("launched", [])
+    d.setdefault("waiting", [])
+    d.setdefault("suspended", [])
+    d.setdefault("stop", "")
+    return d
+
+
+def events_paths(root):
+    d = os.path.join(root, ".factory", "pump")
+    return os.path.join(d, "events.jsonl"), os.path.join(d, "events.read")
+
+
+def read_cursor(root):
+    try:
+        with open(events_paths(root)[1], encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def events_rows(root):
+    path, _ = events_paths(root)
+    rows = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict):
+                    rows.append(d)
+    except OSError:
+        pass
+    return rows
+
+
+def append_event(root, reason, action, job=""):
+    """调度室写的事件（一步超时、一步出错）。和泵写的一样：一行一条、id 递增；同一件同一原因还没读的不再写。
+    项目目录没了不写更不建：建回去目录就划不掉了，永远在册。"""
+    if not os.path.isdir(root):
+        return False
+    cursor = read_cursor(root)
+    rows = events_rows(root)
+    for d in rows:
+        try:
+            unread = int(d.get("id") or 0) > cursor
+        except (TypeError, ValueError):
+            unread = True
+        if unread and d.get("reason") == reason and (d.get("job") or "") == job:
+            return False
+    maxid = 0
+    for d in rows:
+        try:
+            maxid = max(maxid, int(d.get("id") or 0))
+        except (TypeError, ValueError):
+            pass
+    evdir = os.path.join(root, ".factory", "pump")
+    os.makedirs(evdir, exist_ok=True)
+    line = json.dumps({"id": maxid + 1, "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                       "job": job, "reason": reason, "action": action}, ensure_ascii=False)
+    with open(events_paths(root)[0], "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    return True
+
+
+def events_unread(root):
+    """没读的事件数和最老那条的 epoch（认不出写的时间就用文件时间）。供状态和 health。"""
+    cursor = read_cursor(root)
+    path, _ = events_paths(root)
+    try:
+        fmtime = os.path.getmtime(path)
+    except OSError:
+        return 0, None
+    count = 0
+    oldest = None
+    for d in events_rows(root):
+        try:
+            unread = int(d.get("id") or 0) > cursor
+        except (TypeError, ValueError):
+            unread = True
+        if not unread:
+            continue
+        count += 1
+        t = None
+        try:
+            t = time.mktime(time.strptime(str(d.get("t", "")), "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+        except (ValueError, TypeError, OverflowError):
+            t = None
+        if t is None or t <= 0:
+            t = fmtime
+        if oldest is None or t < oldest:
+            oldest = t
+    return count, oldest
+
+
+def fmt_dur(sec):
+    m = int(max(0, sec) // 60)
+    if m < 1:
+        return "不到 1 分钟"
+    if m < 120:
+        return "%d 分钟" % m
+    return "%d 小时" % (m // 60)
+
+
+def weight_of(weights, root):
+    try:
+        w = float(weights.get(proj_name(root), 1.0))
+    except (TypeError, ValueError):
+        w = 1.0
+    return w if w > 0 else 1.0
+
+
+def order_key(root, info, weights):
+    """份额排序键：在用的核数除以权重，小的先派一件；派完重算。平手让最久没派的先来（只按项目名的话，名字靠前的会连占两个位子），再平手按项目名。"""
+    cpu = (info.get(root) or {}).get("cpu")
+    if cpu is None:
+        cpu = cpu_from_leases(proj_name(root))
+    try:
+        cpu = float(cpu)
+    except (TypeError, ValueError):
+        cpu = 0.0
+    return (cpu / weight_of(weights, root), (info.get(root) or {}).get("last", 0.0), proj_name(root))
+
+
+def pick_boost(choices, info, now, starve_s, consumed):
+    """一件活等位超过 STARVE_S，它的项目提到最前；一次只提一个（等得最久的那个），派出一件就回到正常次序。"""
+    best = None
+    best_since = None
+    for r in choices:
+        if r in consumed:
+            continue
+        for w in ((info.get(r) or {}).get("waiting") or []):
+            try:
+                since = float(w.get("since"))
+            except (TypeError, ValueError):
+                continue
+            if now - since >= starve_s and (best_since is None or since < best_since):
+                best, best_since = r, since
+    return best
+
+
+def one_round(roots, weights, info, paused, verbose):
+    """一整圈：小的先派一件、派完重算，直到谁都派不出去（或都在暂停/停试/出错）。返回 (派了几件, 叫了几步)。"""
+    now = time.time()
+    starve_s = float(os.environ.get("FAC_DISPATCH_STARVE_S", STARVE_S))
+    max_steps = int(os.environ.get("FAC_DISPATCH_ROUND_MAX", ROUND_MAX))
+    cands = []
+    for r in roots:
+        if not os.path.isdir(r):
+            continue   # 一轮里目录没了：这轮不叫它，下一轮开头划掉
+        if not project_busy(r):
+            continue   # 没排队也没在跑的项目跳过，不起子进程
+        d = info.setdefault(r, {})
+        d["cpu"] = cpu_from_leases(proj_name(r))   # 每轮先从占用账重估；叫过一步的马上被 --step 回的数盖掉
+        cands.append(r)
+    if not cands:
+        return 0, 0
+    shelved = set()
+    consumed = set()
+    called = set()
+    launched_total = 0
+    steps = 0
+    while steps < max_steps:
+        choices = [r for r in cands if r not in shelved]
+        if not choices:
+            break
+        target = pick_boost(choices, info, now, starve_s, consumed)
+        boosted = bool(target)
+        if not target:
+            for r in choices:
+                if r not in called:
+                    info[r]["cpu"] = cpu_from_leases(proj_name(r))   # 这轮还没叫到的：它的活可能刚做完，选之前再看一眼账，别拿开头那一眼排
+            target = min(choices, key=lambda r: order_key(r, info, weights))
+        called.add(target)
+        maxn = 0 if paused else 1
+        steps += 1
+        if verbose:
+            print("步：{}（--max {}{}）".format(proj_name(target), maxn, "，提到最前" if boosted else ""), flush=True)
+        res = run_step(target, maxn)
+        if res.get("tmo"):
+            append_event(target, "一步超时", "这一步跑了 %d 秒没完，已杀掉这一步（在跑的活没动），下一轮再来；总超时的看 .factory/pump/ 里这件的日志" % int(float(os.environ.get("FAC_DISPATCH_STEP_TMO", STEP_TMO))))
+            print("一步超时：{}，已杀掉这一步（在跑的活没动），记了事件".format(proj_name(target)), flush=True)
+            shelved.add(target)
+            continue
+        if res.get("lockbusy"):
+            if verbose:
+                print("步：{} 拿不到泵锁，本轮跳过".format(proj_name(target)), flush=True)
+            shelved.add(target)
+            continue
+        if res.get("error"):
+            append_event(target, "这一步出错", "fac pump --step 没跑成：{}。这个项目这轮先不试，别的项目照派；修好它再看".format(res["error"]))
+            print("这一步出错：{}（{}），记了事件，本轮先跳过这个项目".format(proj_name(target), res["error"][:120]), flush=True)
+            shelved.add(target)
+            continue
+        info[target].update(res)
+        if paused or res.get("stop"):
+            shelved.add(target)   # 暂停只收结果（--max 0 一件不派）；项目本轮停试
+            continue
+        n = len(res.get("launched") or [])
+        launched_total += n
+        if n:
+            info[target]["last"] = time.time()
+            if boosted:
+                consumed.add(target)   # 提到最前的派出一件，回到正常次序
+        else:
+            shelved.add(target)   # 派不出去的本轮不再试
+    return launched_total, steps
+
+
+def lock_dispatch():
+    """全机一把锁：只有一个调度室。锁随进程退出自动释放。"""
+    path = os.path.join(dispatch_dir(create=True), "lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "fac")   # 换版本盯这几个的修改时间
+
+
+def self_sig():
+    """换版本签名：SKILL.md 的版本行 + scripts 下调度室这一半和泵那一半、放置、场所、fac 的修改时间。
+    fac update 换新版时至少一个变（只盯 dispatch.py 自己的话，新版没动它就换不了旧的 placing.py）。"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    parts = []
+    try:
+        with open(os.path.join(root, "SKILL.md"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith(">"):
+                    parts.append("ver:" + line.strip())
+                    break
+    except OSError:
+        pass
+    for name in WATCHED_FILES:
+        try:
+            st = os.stat(os.path.join(root, "scripts", name))
+            parts.append("{}:{}:{}".format(name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            parts.append(name + ":-")
+    return "|".join(parts)
+
+
+def cmd_run(service=False):
+    lock_fd = lock_dispatch()
+    if lock_fd is None:
+        print("已有调度室在跑：{}".format(os.path.join(dispatch_dir(), "lock")))
+        return 2
+    info = {}
+    selfsig = self_sig()
+    verbose = bool(os.environ.get("FAC_DISPATCH_VERBOSE"))
+    round_s = float(os.environ.get("FAC_DISPATCH_ROUND_S", ROUND_S))
+    poll = float(os.environ.get("FAC_DISPATCH_POLL", POLL_S))
+    write_alive()
+    print("调度室在跑：pid {}，登记在 {}（off 停掉；在跑的活不受影响）".format(os.getpid(), projects_path()), flush=True)
+    try:
+        while True:
+            roots = read_projects()
+            existing = [r for r in roots if os.path.isdir(r)]
+            if len(existing) != len(roots):
+                write_projects(existing)   # 目录没了自动划掉
+            weights = read_shares()
+            paused = pause_reason()
+            launched, steps = one_round(existing, weights, info, paused, verbose)
+            write_alive()
+            if verbose or launched:
+                print("一轮完：{} 步，派 {} 件{}".format(steps, launched, "（暂停中，只收结果）" if paused else ""), flush=True)
+            if self_sig() != selfsig:
+                if service:   # 认单元启动命令带的 --service。不认 INVOCATION_ID：从别的 systemd 服务里开的终端（云主机、CI 常这样）也带着它，前台跑的会谎称有人拉起
+                    print("调度室的文件变了（多半是 fac update 换了新版），这一轮完退出；systemd 会拉起新的", flush=True)
+                else:
+                    print("调度室的文件变了（多半是 fac update 换了新版），这一轮完退出。前台跑的不会自己起来：重新起一次（fac dispatch run，或 fac dispatch on 装常驻）", flush=True)
+                return 0
+            sig = signature(existing)
+            end = time.time() + round_s
+            while time.time() < end:
+                time.sleep(min(poll, max(0.05, end - time.time())))
+                if signature(existing) != sig:
+                    time.sleep(0.2)   # 一连串写入时等它安静一下再进下一轮
+                    break
+    finally:
+        try:
+            os.unlink(alive_path())
+        except OSError:
+            pass
+
+
+def project_summary(root, weights):
+    name = proj_name(root)
+    q = queue_entries(root)
+    running = {x.get("job") for x in active_project_leases(name)} | inflight_jobs(root)
+    now = time.time()
+    longest = max((now - mt for _n, mt in q), default=None)
+    unread, oldest = events_unread(root)
+    return {"name": name, "root": root, "queued": len(q), "running": len(running),
+            "longest": longest, "weight": weight_of(weights, root), "unread": unread, "oldest_unread": oldest}
+
+
+def cmd_status():
+    weights = read_shares()
+    roots = [r for r in read_projects() if os.path.isdir(r)]
+    alive = dispatch_alive()
+    if alive:
+        print("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
+    elif roots:
+        print("调度室没在跑（在册 {} 个项目）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
+    else:
+        print("调度室没在跑，也没有在册的项目：项目里跑 fac dispatch join 登记")
+    paused = pause_reason()
+    if paused:
+        print("暂停派新活中：{}".format(paused))
+    for r in roots:
+        s = project_summary(r, weights)
+        longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
+        print("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
+            s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
+    return 0
+
+
+def cmd_health():
+    """fac health 的那几行：有【要处理】的退出 1。"""
+    weights = read_shares()
+    roots = [r for r in read_projects() if os.path.isdir(r)]
+    if not roots and not os.path.exists(alive_path()):
+        return 0
+    rc = 0
+    if roots and not dispatch_alive():
+        print("【要处理】在册 {} 个项目但调度室没在跑（或最后一轮超过 5 分钟没动）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
+        rc = 1
+    now = time.time()
+    for r in roots:
+        s = project_summary(r, weights)
+        longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
+        print("调度·{}：在跑 {}，排队 {}{}，权重 {:g}".format(s["name"], s["running"], s["queued"], longest, s["weight"]))
+        if s["oldest_unread"] is not None and now - s["oldest_unread"] > EVENTS_OLD_S:
+            print("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
+            rc = 1
+    return rc
+
+
+def cmd_join(root):
+    if not root:
+        print("要在项目里跑（git 仓库里）", file=sys.stderr)
+        return 2
+    root = os.path.realpath(root)
+    roots = read_projects()
+    existing = [r for r in roots if os.path.isdir(r)]
+    if len(existing) != len(roots):
+        write_projects(existing)
+    if root in existing:
+        print("已在册：{}".format(root))
+        return 0
+    name = proj_name(root)
+    for r in existing:
+        if proj_name(r) == name:
+            print("登记不上：{} 和在册的 {} 目录同名。占用账按目录名记项目，同名的分不出谁占的，调度会乱。改一个项目的目录名，或先 fac dispatch leave 另一个".format(root, r), file=sys.stderr)
+            return 2
+    write_projects(existing + [root])
+    print("已登记：{}。{}".format(root, "调度室在跑就会往里派活" if dispatch_alive() else "调度室没在跑：fac dispatch on 常驻，或前台 fac dispatch run"))
+    return 0
+
+
+def cmd_leave(root):
+    if not root:
+        print("要在项目里跑（git 仓库里）", file=sys.stderr)
+        return 2
+    root = os.path.realpath(root)
+    roots = read_projects()
+    write_projects([r for r in roots if r != root])
+    print("已退出：{}（在跑的活不受影响；这个项目的泵回到老样子）".format(root))
+    return 0
+
+
+def cmd_share(args):
+    if len(args) != 2:
+        print("用法：fac dispatch share <项目> <权重>。权重没写的是 1；调度室按 在用核数/权重 排，小的先派一件", file=sys.stderr)
+        return 2
+    name, raw = args
+    try:
+        w = float(raw)
+    except ValueError:
+        print("权重是个数：{} 认不出".format(raw), file=sys.stderr)
+        return 2
+    if not (0 < w <= 1000):
+        print("权重要大于 0、不超过 1000：{}".format(raw), file=sys.stderr)
+        return 2
+    shares = read_shares()
+    shares[name] = w
+    atomic_write(shares_path(), "".join("{} {:g}\n".format(k, v) for k, v in sorted(shares.items())))
+    print("记下了：{} 权重 {:g}（没写的是 1）".format(name, w))
+    return 0
+
+
+def systemctl_user_ok():
+    """systemd 用户总线通不通（show-environment 成不成）。用户管理器 degraded（有单元失败过）也算通：
+    is-system-running 那种判法按手册退 1，会把 degraded 错当成没有会话。"""
+    try:
+        p = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=10)
+        return p.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def linger_on():
+    try:
+        user = os.environ.get("USER") or getpass.getuser()
+    except Exception:
+        user = ""
+    if not user:
+        return False
+    try:
+        p = subprocess.run(["loginctl", "show-user", user, "--property=Linger"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    for line in p.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("Linger="):
+            return line == "Linger=yes"
+    return False
+
+
+def unit_path():
+    return os.path.join(xdg_config(), "systemd", "user", "factory-dispatch.service")
+
+
+UNIT_ENV_KEYS = ("PATH", "XDG_RUNTIME_DIR",
+                 "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+                 "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+
+
+def systemd_escape(v):
+    return v.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+
+
+def env_for_unit(k, v):
+    """这个变量能不能写进单元文件：名字带令牌/密钥类字眼的不写；代理地址带口令（://…@）的不写——单元文件可能被别的用户读到。"""
+    if not v:
+        return False
+    ku = k.upper()
+    if any(t in ku for t in ("TOKEN", "KEY", "SECRET", "PASS", "CRED")):
+        return False
+    if "://" in v and "@" in v.split("://", 1)[1].split("/")[0]:
+        return False
+    return True
+
+
+def write_unit():
+    """写用户服务单元。Restart=always 常驻；KillMode=process：重启调度室只停它自己，不杀在跑的活（活用 systemd-run --scope 起时本来就不在它的组里）。
+    Environment 只写当时的 PATH、代理变量、XDG_RUNTIME_DIR——令牌、密钥类变量、带口令的代理一律不进单元文件；单元文件 0600 只自己可读。
+    返回没写进去的变量名清单（cmd_on 说给用户）。"""
+    python3 = shutil.which("python3") or "/usr/bin/python3"
+    env_parts = []
+    skipped = []
+    for k in UNIT_ENV_KEYS:
+        v = os.environ.get(k)
+        if not v:
+            continue
+        if env_for_unit(k, v):
+            env_parts.append('"%s=%s"' % (k, systemd_escape(v)))
+        else:
+            skipped.append(k)
+    text = """[Unit]
+Description=agent-factory 调度室（全厂一个常驻调度）
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart={} {} --service run
+Restart=always
+RestartSec=3
+KillMode=process
+Environment={}
+
+[Install]
+WantedBy=default.target
+""".format(python3, os.path.abspath(__file__), " ".join(env_parts))
+    path = unit_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+    return skipped
+
+
+def cmd_on():
+    if not systemctl_user_ok():
+        print("这台机器没有 systemd 用户会话，装不了常驻服务。用自己的常驻方式跑前台：fac dispatch run")
+        return 1
+    if not linger_on():
+        user = os.environ.get("USER") or ""
+        print("没开 linger：登出后用户服务会被停，调度室常驻不了。开：loginctl enable-linger {}；或者用前台方式跑 fac dispatch run".format(user))
+        return 1
+    alive = dispatch_alive()
+    if alive:   # 前台那个攥着锁，服务起来就退、systemd 每 3 秒再拉一次：先说清，不装
+        act = subprocess.run(["systemctl", "--user", "is-active", "factory-dispatch.service"], capture_output=True, text=True, timeout=30)
+        if act.stdout.strip() != "active":
+            print("已有前台的调度室在跑（pid {}）：先停掉它（在跑的活不受影响），再 fac dispatch on".format(alive[0]))
+            return 1
+    skipped = write_unit()
+    if skipped:
+        print("注意：{} 没写进单元文件（名字像密钥或代理地址带口令，落了别人可能读到）。调度室要用代理：口令写进 ~/.config/factory/config 由泵自己带，或改用不带口令的本地代理".format("、".join(skipped)))
+    for argv in (["systemctl", "--user", "daemon-reload"],
+                 ["systemctl", "--user", "enable", "--now", "factory-dispatch.service"]):
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+        if p.returncode != 0:
+            print("装上了单元但起服务没成：{}".format(" ".join((p.stderr or p.stdout or "").split())[:200]), file=sys.stderr)
+            return 1
+    print("调度室已常驻：systemd 用户服务 factory-dispatch.service（重启只停调度室自己，在跑的活不受影响）。停掉：fac dispatch off")
+    return 0
+
+
+def cmd_off():
+    did = False
+    if os.path.exists(unit_path()):
+        bus = systemctl_user_ok()   # degraded 也算通；真不通才停不了服务本体
+        if bus:
+            subprocess.run(["systemctl", "--user", "disable", "--now", "factory-dispatch.service"], capture_output=True, text=True, timeout=30)
+        try:
+            os.unlink(unit_path())
+        except OSError:
+            pass
+        if bus:
+            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, timeout=30)
+        else:
+            print("单元文件删了，但 systemd 用户总线不通，停不了服务本体：服务真在跑的话还会按 Restart=always 拉起调度室", file=sys.stderr)
+        did = True
+    alive = dispatch_alive()
+    if alive:
+        try:
+            os.kill(alive[0], signal.SIGTERM)   # 前台跑的调度室自己退；在跑的活不受影响
+        except OSError:
+            pass
+        did = True
+        for _ in range(50):   # 核进程真退了：SIGTERM 后给它几秒收尾
+            if not dispatch_alive():
+                break
+            time.sleep(0.1)
+        if dispatch_alive():
+            print("调度室进程 {} 还没退：再看一眼或 kill {}".format(alive[0], alive[0]), file=sys.stderr)
+    if did:
+        print("调度室停了：在跑的活不受影响，各项目的泵回到老样子（fac pump 自己派）")
+    else:
+        print("调度室没在跑，也没装服务")
+    return 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default="")
+    ap.add_argument("--service", action="store_true")   # 只有 on 写的用户服务单元带它
+    ap.add_argument("cmd", nargs="?", default="status")
+    ap.add_argument("args", nargs="*")
+    args = ap.parse_args(argv)
+    root = os.path.abspath(args.root) if args.root else ""
+    if args.cmd in ("status", ""):
+        return cmd_status()
+    if args.cmd == "health":
+        return cmd_health()
+    if args.cmd == "run":
+        return cmd_run(args.service)
+    if args.cmd == "on":
+        return cmd_on()
+    if args.cmd == "off":
+        return cmd_off()
+    if args.cmd == "join":
+        return cmd_join(root)
+    if args.cmd == "leave":
+        return cmd_leave(root)
+    if args.cmd == "share":
+        return cmd_share(args.args)
+    print("不认识的 dispatch 子命令：{}。用法：fac dispatch [status] | on | off | run | join | leave | share <项目> <权重>".format(args.cmd), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
