@@ -1166,6 +1166,11 @@ cat > "$PB/rsync" <<'E'
 import os,sys,shutil,time
 hang=os.environ.get('RSYNC_HANG','')   # 带 RSYNC_HANG 的那一串出现在参数里就挂着不返回（真机出过：拉回的 rsync 挂了 2 小时）
 if hang and any(hang in x for x in sys.argv[1:]): time.sleep(1000)
+cut=os.environ.get('RSYNC_CUT','')     # <参数里的一串>=<次数文件>：文件里的数大于 0 就减一、装成连接断了（退出 12）；没带 -z 的永远断（真机：大文件不压缩每次断在同一处）
+if cut and any(cut.split('=')[0] in x for x in sys.argv[1:]):
+    f=cut.split('=',1)[1]; n=int(open(f).read())
+    if n>0 or '-az' not in sys.argv:
+        open(f,'w').write(str(n-1)); sys.stderr.write('rsync: connection unexpectedly closed (1599005 bytes received so far)\n'); sys.exit(12)
 args=[x for x in sys.argv[1:] if not x.startswith('-')]
 if len(args)<2: sys.exit(1)
 srcs,dest=args[:-1],args[-1]
@@ -2373,6 +2378,17 @@ el=$(( $(date +%s) - t0 )); rep="$(cat "$T/o")"
 [ "$a" != 0 ] && [ "$a" != 124 ] && [ "$el" -lt 60 ] && has "$rep" '拉回或清理失败' && has "$rep" '超时' && has "$rep" '没释放' && has "$rep" '重连后一条命令拉回' && [ -d "$DRH/fac/work/dpull" ] && find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rc19f=$?
 [ "$rc19f" = 0 ] || { echo "--19f fac=$a 用时=${el}s--"; cat "$T/o"; ls -la "$DRH/fac/work" "$CF/leases" 2>&1; }
 ok "拉回的 rsync 挂住不返回：${el} 秒内按拉回失败非零退出，远程目录还在、占用没释放" $rc19f
+rm -rf "$CF/leases"
+
+# 19f2. 拉回中途连接断：断两次第三次拉成，这件活照常做完；一直断就按拉回失败，原始报错带出来
+#      （负向核对：pullrs 改回一次 rsync -a，前半红；报错照旧扔掉，后半红）
+rcut() { echo "$2" > "$T/cut"; mkdir -p "_tmp/factory/$1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "_tmp/factory/$1/brief.md"
+  DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh RSYNC_CUT="/$1/o/=$T/cut" "$H/scripts/compat/timeout" 90 bash "$F" run zcode "$1" _tmp/wt-cut 60 调研 > "$T/o" 2>&1; }   # 用调研：审查会占这条分支的审查轮数，后面的用例就被复审闸拦了
+rcut dcutz 2; a=$?; n1="$(cat "$T/cut")"; rm -rf "$CF/leases"
+rcut dcutx 99; b=$?; rep="$(cat "$T/o")"
+[ "$a" = 0 ] && [ "$n1" = 0 ] && [ "$b" = 73 ] && [ "$(cat "$T/cut")" -le 96 ] && has "$rep" 'connection unexpectedly closed' && [ -d "$DRH/fac/work/dcutx" ]; rc19f2=$?
+[ "$rc19f2" = 0 ] || { echo "--19f2 a=$a n1=$n1 b=$b--"; tail -20 "$T/o"; }
+ok "拉回中途连接断：重试拉成；一直断按拉回失败，带原始报错，远程目录还在" $rc19f2
 rm -rf "$CF/leases"
 
 # 19g. 复用主连接失效：-O check 照样报活，每条 ssh 都卡在死连接上（真机出过）：动作开头用带超时的真命令验活，不活就 -O exit 重建，照常做完

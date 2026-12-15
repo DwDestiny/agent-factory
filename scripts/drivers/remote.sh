@@ -57,6 +57,19 @@ q() { (export LC_ALL=C; printf '%q' "$1"); }
 qp() { (export LC_ALL=C; printf "$@"); }   # 一次打多个 %q 的也走这条
 sshrun() { timeout "$T_SSH" ssh "${SSHOPTS[@]}" "$@"; }   # 一条带 -n 的远程命令，到点算失败
 xfer() { timeout "$T_XFER" "$@"; }                         # 一次传输：rsync，或走 ssh 的 git
+# 拉回用的 rsync：压缩、断了留半份接着传；连接断（退出码 10、12、255）重连后再试，共 3 次。超时不重试。原始报错的末行放进 PERR，别吞掉。
+# 真机出过（2026-12-15）：有的通道一条连接传到一两兆就断，34 兆的工人日志每次断在同一处，重连再拉也一样；压缩后 4 秒传完
+pullrs() {
+  local try rc=0 e
+  PERR=""
+  for try in 1 2 3; do
+    e="$(xfer rsync -az --partial "$@" 2>&1 >/dev/null)"; rc=$?
+    [ "$rc" = 0 ] && return 0
+    PERR="$(printf '%s\n' "$e" | grep -v '^$' | tail -1 | cut -c1-200)"
+    case "$rc" in 10|12|255) [ "$try" = 3 ] || ensure_alive || return "$rc";; *) return "$rc";; esac
+  done
+  return "$rc"
+}
 rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); sshrun "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }
 # 复用主连接（ssh 配置里有 ControlPath）的验活：-O check 只问本机的 socket，主连接底下的 TCP 断了它照样报活，后面每条 ssh 都卡在死连接上（真机出过）。
 # 所以先发一条带超时的真命令；不活就 -O exit 拆掉失效的旧主连接（插件通道再让它重备一次）重验，还不活就停下，远程那头什么都没动。
@@ -419,18 +432,18 @@ pull)
   ensure_alive || { echo "拉回失败：远程提交号：取不到；远程路径：$H:~/${RW}。远程工作目录保留。重连后一条命令拉回：" >&2; hold_lease "拉回失败：连不上远程"; recovery_cmd; exit 1; }
   # 拉回失败：远程工作目录不删，占用标保留，打恢复命令（settle 判不过时也是这几件事，见 settle_fail）
   pull_fail() { echo "拉回失败：$1远程工作目录保留在 ${H}:~/${RW}。重连后一条命令拉回：" >&2; hold_lease "$1"; recovery_cmd; }
-  xfer rsync -a "$H:$ROUT/o/" "$OUT/" 2>/dev/null || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")）远程输出没取回本机；"; exit 1; }
-  if [ -d "${FAC_NOTE_DIR:-}" ]; then xfer rsync -a "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" 2>/dev/null || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")）远程笔记没取回本机；"; exit 1; }; fi
+  pullrs "$H:$ROUT/o/" "$OUT/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程输出没取回本机；"; exit 1; }
+  if [ -d "${FAC_NOTE_DIR:-}" ]; then pullrs "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程笔记没取回本机；"; exit 1; }; fi
   sshrun "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
   if rsh "[ -d \"\$HOME/$(q "$RW")/_tmp/evidence\" ]" >/dev/null 2>&1; then
     mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
-    xfer rsync -a "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" 2>/dev/null || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")）远程证据没取回本机；"; exit 1; }
+    pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程证据没取回本机；"; exit 1; }
   fi
   sshrun "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :
   # 远程这份能不能丢只问 settle：三样全核过才往下走（FAC_RECOVER 时删目录、释放占用；否则交给 fac run）。不过时它已经标保留占用、打了恢复命令
   SETTLE_MODE=pull; settle pull || exit 1
   # WIP 的记录（fac-wip.sha 等）是 settle 在远程写的，上面那次 rsync 之后才有：再取一次
-  xfer rsync -a "$H:$ROUT/o/" "$OUT/" 2>/dev/null || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")）WIP 的记录没取回本机；"; exit 1; }
+  pullrs "$H:$ROUT/o/" "$OUT/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）WIP 的记录没取回本机；"; exit 1; }
   if [ "${FAC_RECOVER:-0}" = 1 ]; then
     bash "$HERE/remote.sh" destroy files >/dev/null 2>&1 || { echo "提交已拉回，但远程工作目录没删掉；占用仍保留：$H:~/${RW}" >&2; exit 1; }
     [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" release --path "$FAC_LEASE_FILE" >/dev/null 2>&1 || { echo "提交已拉回、远程目录已删，但占用登记没释放：$FAC_LEASE_FILE" >&2; exit 1; }
