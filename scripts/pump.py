@@ -290,7 +290,8 @@ def fac_verdict(root, job):
 def accept_record(root, job):
     """fac accept 收尾写下的验收台账（accept.tsv）：泵派验收的结论只认它，不认报告 stdout。"""
     path = os.path.join(root, "_tmp", "factory", job, "accept.tsv")
-    parts = read_text(path).splitlines()[0].split("\t") if read_text(path).splitlines() else []
+    lines = read_text(path).splitlines()
+    parts = lines[0].split("\t") if lines else []
     if len(parts) < 8:
         return None
     try:
