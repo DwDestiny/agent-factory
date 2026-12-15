@@ -1,0 +1,198 @@
+
+# 等 CI：一趟结论是失败、可不成功的作业都一步没跑就被取消的（排队超时）是“没跑完”，不算红：自动重跑接着等，每次说一行；重跑几次还这样，报“没跑完”、不报“没过”，退出码和红分开。
+# 真红（有作业跑了步骤才失败）照旧不合、打失败处；主线最近一趟没跑完的跳过去看上一趟；工作流对 pull_request 有触发时 land 只等合并请求那一趟，不另触发
+echo "== 等 CI：没跑完不算红"
+cok() { [ "$2" = 0 ] || { tail -12 "$T/o" 2>/dev/null | sed 's/^/      |/' | head -12; }; ok "$@"; }
+# 替身 gh：每条分支的 CI 怎么走在 $CI_Q/<分支，/ 换成 -> 里，一次查询走一行：in_progress 还在跑、fail0 一步没跑就被取消（整趟结论 failure）、red 跑了步骤才失败、ok 全绿；
+# 走完停在最后一行。运行号就是分支名，gh run view 按它当前走到哪一行答；主线最近几趟由 $CI_MAINLIST 给（运行号 结论 提交号）。每次调用记进 $CI_LOG
+mkdir -p "$T/cbin" "$T/ciq"; : > "$T/ciprs"; printf '#!/usr/bin/env bash\nexit 0\n' > "$T/cbin/sleep"   # 等 CI 不真等
+cat > "$T/cbin/gh" <<'GHEND'
+#!/usr/bin/env bash
+R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'; args="$*"; echo "$args" >> "$CI_LOG"; br=""; sha=""; ti=""; id=""; pr=""
+while [ $# -gt 0 ]; do case "$1" in -b|--branch|--head|--ref) br="$2";; --match-head-commit) sha="$2";; --title) ti="$2";; --body-file) cp "$2" "$CI_BODY";; view|rerun) id="$2";; merge) pr="$3";; esac; shift; done
+st() { [ -f "$CI_Q/$1.state" ] && cat "$CI_Q/$1.state" || echo "${CI_DEFAULT:-ok}"; }   # 这趟运行现在走到剧本的哪一行
+con() { case "$1" in fail0|red) echo failure;; *) echo success;; esac; }
+case "$args" in
+  "api repos/{owner}/{repo}") echo "$R";;
+  "run list -b main"*) echo "$CI_MAINLIST";;
+  "run list -b "*) echo 0;;   # 这个提交全绿过没有：没有
+  "run list --branch $br"*) id="${br//\//-}"; n=1; [ -f "$CI_Q/$id.pos" ] && n=$(( $(cat "$CI_Q/$id.pos") + 1 ))
+    if [ -s "$CI_Q/$id" ]; then l="$(sed -n "${n}p" "$CI_Q/$id")"; [ -n "$l" ] || { n=$((n-1)); l="$(sed -n "${n}p" "$CI_Q/$id")"; }; echo "$n" > "$CI_Q/$id.pos"; else l="${CI_DEFAULT:-ok}"; fi
+    echo "$l" > "$CI_Q/$id.state"; case "$l" in in_progress) echo "$id in_progress ";; cancelled) ;; *) echo "$id completed $(con "$l")";; esac;;
+  "run view $id --json jobs,conclusion"*) case "$(st "$id")" in fail0) echo "notrun check (macos-latest)";; *) con "$(st "$id")";; esac;;
+  "run view $id --log-failed") [ "$(st "$id")" = red ] && echo '##[error]断言坏了：assert 1 == 2';;
+  "run rerun "*) [ -z "${CI_RERUN_FAIL:-}" ] || { echo "rerun 发不出去" >&2; exit 1; };;
+  "workflow run"*) ;;
+  "pr list --head $br"*) { [ -n "${GH_PR_EXISTS:-}" ] || grep -qxF "$br" "$CI_PRS"; } && echo "${GH_PR_EXISTS:-https://github.com/x/y/pull/7}";;
+  "pr create"*" --head $br "*) echo "$br" >> "$CI_PRS"; echo "$ti" > "$CI_TITLE"; echo "https://github.com/x/y/pull/7";;
+  "pr merge"*) git -C "$CI_GIT" update-ref refs/heads/main "$sha"; echo merged;;
+  "pr view"*) echo MERGED;;
+esac; exit 0
+GHEND
+chmod +x "$T/cbin/"*
+CIR() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/cbin:$PATH" FAC_FORGE=github CI_Q="$T/ciq" CI_LOG="$T/cilog" CI_PRS="$T/ciprs" CI_GIT="$T/o.git" CI_BODY="$T/cibody" CI_TITLE="$T/cititle" CI_MAINLIST="${CI_MAINLIST:-901 success abc1234}"; : > "$CI_LOG"; : > "$CI_PRS"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上跑一趟，输出在 $T/o，gh 的调用在 $T/cilog
+cq() { printf '%s' "$2" > "$T/ciq/factory-$1"; rm -f "$T/ciq/factory-$1.pos" "$T/ciq/factory-$1.state"; }   # 给分支 factory/<名> 换剧本，从头走
+first() { grep '^pr create\|^run list --branch\|^workflow run' "$T/cilog" | head -1 | cut -d' ' -f1-2; }   # 推上去以后头一件做的是什么：开合并请求、等，还是另触发
+# 1. 一趟 0 步取消：自动重跑一次，过了照常合（主线最近一趟也没跑完、上一趟绿：land 前查主线不算红）
+mkb r1; n0=$(cnt); cq r1 $'fail0\nok\n'; printf 'fail0\n' > "$T/ciq/902.state"; printf 'ok\n' > "$T/ciq/901.state"
+CI_MAINLIST=$'902 failure def5678\n901 success abc1234' CIR bash "$F" land wt-r1 标题-r1 "$T/body"; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && has "$(cat "$T/o")" 'check (macos-latest) 一步没跑就被取消（排队超时），算没跑，已重跑第 1 次' && ! has "$(cat "$T/o")" '第 2 次' && [ "$(grep -c '^run rerun factory-r1 --failed$' "$T/cilog")" = 1 ] && has "$(cat "$T/o")" 'PR #7 MERGED' && ! has "$(cat "$T/o")" '主线 CI 是红的' && [ ! -d _tmp/wt-r1 ]
+cok "一趟 0 步就被取消：算没跑，自动重跑一次，过了照常合；主线最近一趟没跑完、上一趟绿，land 前查主线不算红" $?
+# 2. 连续 3 次 0 步取消：重跑 2 次（缺省）还这样，报“没跑完（排队被取消 3 次）”、不报“没过”，不合，工作树留着
+mkb r2; n0=$(cnt); cq r2 $'fail0\nfail0\nfail0\n'; CIR bash "$F" land wt-r2 标题-r2 "$T/body"; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '没跑完（排队被取消 3 次），不是没过' && has "$(cat "$T/o")" '已重跑第 2 次' && ! has "$(cat "$T/o")" '第 3 次' && ! has "$(cat "$T/o")" 'CI 没过' && [ "$(grep -c '^run rerun ' "$T/cilog")" = 2 ] && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r2 ]
+cok "连续 3 次 0 步就被取消：重跑 2 次还这样，报“没跑完（排队被取消 3 次），不是没过”，不报没过，不合、不开合并请求" $?
+# fac ci 的退出码：没跑完 4，和红（1，打出失败处）、没等到（3）分开；FAC_CI_RERUN=0 一次也不重跑，照实报
+cq r2 $'fail0\nfail0\nfail0\n'; CIR bash "$F" ci wt-r2; a=$?; has "$(cat "$T/o")" '没跑完（排队被取消 3 次）'; b=$?
+cq r2 $'red\n'; CIR bash "$F" ci wt-r2; c=$?; has "$(cat "$T/o")" '断言坏了'; d=$?
+cq r2 $'in_progress\n'; FAC_CI_MIN=1 CIR bash "$F" ci wt-r2; e=$?; has "$(cat "$T/o")" 'in_progress'; f=$?
+cq r2 $'fail0\n'; FAC_CI_RERUN=0 CIR bash "$F" ci wt-r2; g=$?; has "$(cat "$T/o")" '排队被取消 1 次' && ! has "$(cat "$T/o")" '已重跑'; h=$?
+[ $a = 4 ] && [ $b = 0 ] && [ $c = 1 ] && [ $d = 0 ] && [ $e = 3 ] && [ $f = 0 ] && [ $g = 4 ] && [ $h = 0 ]; cok "fac ci 的退出码：没跑完 4，红 1（打出失败处），没等到 3；FAC_CI_RERUN=0 一次也不重跑（${a}${b}${c}${d}${e}${f}${g}${h}）" $?
+# 3. 真红：有作业跑了步骤才失败，不算没跑完，不重跑、照旧不合，打失败处
+mkb r3; n0=$(cnt); cq r3 $'red\n'; CIR bash "$F" land wt-r3 标题-r3 "$T/body"; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" 'CI 没过，不合并' && has "$(cat "$T/o")" '断言坏了' && ! has "$(cat "$T/o")" '没跑完' && ! grep -q '^run rerun' "$T/cilog" && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r3 ]
+cok "真红（作业跑了步骤才失败）：不重跑、照旧不合，打出失败处" $?
+# 4. 主线：最近一趟没跑完的跳过去看上一趟，上一趟绿就算绿；最近一趟真红照报；有结论的一趟都没有就报查不到
+printf 'fail0\n' > "$T/ciq/902.state"; printf 'ok\n' > "$T/ciq/901.state"; CI_MAINLIST=$'902 failure def5678\n901 success abc1234' CIR bash "$F" health
+has "$(cat "$T/o")" '主线 CI：绿（success abc1234）' && ! has "$(cat "$T/o")" '【要处理】主线 CI' && ! grep -q '^run view 901 ' "$T/cilog"; b=$?
+printf 'red\n' > "$T/ciq/902.state"; CI_MAINLIST=$'902 failure def5678\n901 success abc1234' CIR bash "$F" health; has "$(cat "$T/o")" '【要处理】主线 CI：failure def5678'; d=$?
+printf 'fail0\n' > "$T/ciq/903.state"; printf 'fail0\n' > "$T/ciq/902.state"; CI_MAINLIST=$'903 failure aaa1111\n902 failure bbb2222' CIR bash "$F" health; has "$(cat "$T/o")" '主线 CI：查不到' && ! has "$(cat "$T/o")" '【要处理】主线 CI'; f=$?
+[ $b = 0 ] && [ $d = 0 ] && [ $f = 0 ]; cok "主线最近一趟没跑完、上一趟绿：主线算绿；最近一趟真红照报要处理；有结论的一趟都没有就报查不到（${b}${d}${f}）" $?
+# 5. 工作流对 pull_request 有触发：land 先推、开合并请求，只等它那一趟，不另触发（单件、批次都是）；没有 pull_request 触发的、单独跑的 fac ci（不开合并请求）照旧触发
+git worktree add -q --detach "$T/fwt" origin/main; mkdir -p "$T/fwt/.github/workflows"
+printf 'name: ci\non:\n  push:\n    branches: [main]\n  pull_request:\n  workflow_dispatch:\njobs: {}\n' > "$T/fwt/.github/workflows/ci.yml"
+printf 'name: ci2\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\njobs: {}\n' > "$T/fwt/.github/workflows/ci2.yml"
+git -C "$T/fwt" add -A; git -C "$T/fwt" commit -qm 加工作流; git -C "$T/fwt" push -q origin HEAD:main; git worktree remove --force "$T/fwt"; git fetch -q
+mkb r4; n0=$(cnt); cq r4 $'ok\n'; FAC_CI_WORKFLOW=ci.yml CIR bash "$F" land wt-r4 标题-r4 "$T/body"; a=$?; f1="$(first)"
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$f1" = 'pr create' ] && ! grep -q '^workflow run' "$T/cilog" && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 1 ] && [ "$(head -1 "$T/cibody")" = 正文 ] && [ "$(cat "$T/ciprs")" = factory/r4 ] && has "$(cat "$T/o")" 'PR #7 MERGED'
+cok "工作流有 pull_request 触发：land 先推、开合并请求，只等它那一趟（按提交号找），不调 gh workflow run" $?
+mkb r6; mkb r7; n0=$(cnt); FAC_CI_WORKFLOW=ci.yml CIR bash "$F" land --batch wt-r6 wt-r7; a=$?; f1="$(first)"
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && [ "$f1" = 'pr create' ] && ! grep -q '^workflow run' "$T/cilog" && [ "$(grep -c '^pr create ' "$T/cilog")" = 1 ] && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 1 ] && has "$(cat "$T/o")" 'CI 跑了 1 次' && grep -q '^pr edit 7 --title 合 2 件：标题-r6、标题-r7' "$T/cilog" && [ "$(subs 2)" = "$(printf '标题-r6\n标题-r7')" ]
+cok "批次同单件：整批那一趟先开合并请求再等，不另触发；合并请求还是 1 个、CI 1 次，标题正文换成这一批的" $?
+mkb r5; n0=$(cnt); cq r5 $'ok\n'; FAC_CI_WORKFLOW=ci2.yml CIR bash "$F" land wt-r5 标题-r5 "$T/body"; a=$?; f1="$(first)"
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ "$f1" = 'workflow run' ] && grep -qxF 'workflow run ci2.yml --ref factory/r5' "$T/cilog"
+cok "工作流没有 pull_request 触发：land 照旧手动触发（cifire），等那一趟" $?
+mk c1 ci1; FAC_CI_WORKFLOW=ci.yml CIR bash "$F" ci wt-c1; a=$?; grep -qxF 'workflow run ci.yml --ref factory/c1' "$T/cilog" && ! grep -q '^pr ' "$T/cilog"; b=$?
+[ $a = 0 ] && [ $b = 0 ]; cok "单独跑 fac ci 不开合并请求：工作流有 pull_request 触发也照旧手动触发，不然没东西可等" $?
+# 6. 批次整批没跑完：不是哪一件引起的，不查元凶、不剔件，一件不合、工作树留着，说的是没跑完不是没过
+mkb r8; mkb r9; n0=$(cnt); CI_DEFAULT=fail0 CIR bash "$F" land --batch wt-r8 wt-r9; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '整批 CI 没跑完（排队被取消），不是没过' && ! has "$(cat "$T/o")" 'CI 红' && ! has "$(cat "$T/o")" '剔出' && ! grep -q -- '--branch batch/.*-k[0-9]' "$T/cilog" && [ "$(grep -c '^run rerun ' "$T/cilog")" = 2 ] && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r8 ] && [ -d _tmp/wt-r9 ]
+cok "批次整趟没跑完：重跑 2 次还这样，停下报“没跑完”，不查元凶、不剔件，一件不合" $?
+for x in r2 r3 r8 r9 c1; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; date +%s > _tmp/factory/last-sweep; true
+
+
+mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; commit_factory; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
+bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?
+git worktree add -q -b done "$T/r/_tmp/wt-done" HEAD; git -C _tmp/wt-done commit -q --allow-empty -m 空; bash "$F" tidy >/dev/null; [ -d _tmp/wt-done ]; a=$?; bash "$F" tidy --yes >/dev/null; [ $a = 0 ] && [ ! -d _tmp/wt-done ] && [ -d _tmp/wt-y ]; ok "tidy 默认只列，--yes 只删合完的" $?
+bash "$F" swept >/dev/null 2>&1; [ $? -ne 0 ]; ok "台账没更新不给记巡园" $?
+cp .factory/weeds.md "$T/weeds"; touch_rel 9 .factory/weeds.md; bash "$F" swept > "$T/o" 2>&1; has "$(cat "$T/o")" 'fac said'; ok "没看用户说过的话不给记巡园" $?
+unset CLAUDE_CONFIG_DIR; L="$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$L"; now="$(date -u +%FT%TZ)"
+python3 - "$(pwd -P)" "$now" > "$L/a.jsonl" <<'E'
+import json,sys
+r,t=sys.argv[1:]
+def p(**k): print(json.dumps(dict(timestamp=t,cwd=r,**k),ensure_ascii=False,separators=(",",":")))
+p(type="user",uuid="1",origin={"kind":"human"},message={"content":"说过了别用表格"})
+p(type="user",uuid="2",message={"content":"系统塞进来的 human"})
+p(type="user",uuid="3",origin={"kind":"human"},message={"content":"旧话"},**{}) if 0 else print(json.dumps(dict(type="user",uuid="3",timestamp="2020-01-01T00:00:00Z",cwd=r,origin={"kind":"human"},message={"content":"很久以前的话"}),ensure_ascii=False))
+p(type="assistant",message={"content":[{"type":"tool_use","input":{"file_path":"/x/skills/sk-used/SKILL.md"}}]})
+p(type="assistant",message={"content":[{"type":"tool_use","input":{"command":"说说 sk-idle 是什么"}}]})
+E
+bash "$F" said > "$T/o"; has "$(cat "$T/o")" 别用表格 && ! has "$(cat "$T/o")" 系统塞 && ! has "$(cat "$T/o")" 很久以前; ok "said 只列用户最近亲口说的" $?
+bash "$F" swept >/dev/null 2>&1; ok "看过之后能记巡园" $?; cp "$T/weeds" .factory/weeds.md; touch_rel -9 .factory/weeds.md; echo 0 > _tmp/factory/last-sweep
+for s in used idle named; do mkdir -p "$HOME/.claude/skills/sk-$s"; printf -- '---\nname: sk-%s\ndescription: 干活用\n---\n' $s > "$HOME/.claude/skills/sk-$s/SKILL.md"; done
+python3 -c 'import sys; p=sys.argv[1]; ls=open(p).readlines(); ls.insert(3,"disable-model-invocation: true\n"); open(p,"w").writelines(ls)' "$HOME/.claude/skills/sk-named/SKILL.md"; touch_rel -5184000 "$HOME"/.claude/skills/sk-*/SKILL.md
+bash "$F" skills > "$T/o"; grep -q $'^用过\t.*sk-used' "$T/o" && grep -q $'^可删\t.*sk-idle' "$T/o" && grep -q $'^不占\t0\t.*sk-named' "$T/o"; ok "skills 分得清用过、没用过、不占地方" $?
+bash "$F" health > "$T/o"; [ $? = 1 ] && has "$(cat "$T/o")" 巡园结果没读; ok "health 报没读的巡园" $?
+# 这三处照旧固定睡 3 秒、替身工人睡 6 秒（试过改成等登记上：三条全红）：看门的要这件活起了一会儿、输出不再变，才把它算“没动静”；
+# 刚登记上就去看，头两遍之间它的输出还在长。等的是活安静下来，不是等登记
+FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1; [ $? = 1 ] && has "$(cat "$T/o")" 没动静; ok "watch 抓到没动静的活" $?; wait
+FAC_WATCH_POLL=1 bash "$F" watch 1 1 >/dev/null 2>&1; ok "没活时 watch 正常退出" $?
+# 干完才写报告的工人：步数在涨就不算没动静
+mkdir -p "$HOME/.config/factory/ext"; printf '#!/bin/sh\npython3 -c "import time; print(time.time_ns(), int(time.time()))"\n' > "$HOME/.config/factory/ext/pulse-engb"; chmod +x "$HOME/.config/factory/ext/pulse-engb"
+FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+bash "$F" health | grep -q 'j1.*走了'; a=$?; FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1 && ! has "$(cat "$T/o")" 没动静; ok "步数在涨，watch 不误报" $(( $? + a )); wait; rm "$HOME/.config/factory/ext/pulse-engb"
+# 卡住的工人：只有时间在变、步数不涨，要报出来
+printf '#!/bin/sh\ndate +"5 %%s"\n' > "$HOME/.config/factory/ext/pulse-engb"; chmod +x "$HOME/.config/factory/ext/pulse-engb"
+FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1; [ $? = 1 ] && has "$(cat "$T/o")" 没动静; ok "只是重试、步数不涨，watch 报得出" $?; wait
+# 只读的活被掐断：记下的要留得住
+printf '#!/usr/bin/env bash\nn="$1/_tmp/notes/cutoff-engn/note.sh"; bash "$n" 第一条 >/dev/null; echo 0 > "$(dirname "$n")/limit"; bash "$n" 第二条 > "$3/said"; python3 -c "import os,sys,time; t=time.time()-330; os.utime(sys.argv[1],(t,t))" "${n%%/note.sh}/notes.md"; sleep 2; exit 124\n' > "$EN/engn"; chmod +x "$EN/engn"; printf '#!/bin/sh\necho 5 $(($(date +%%s)-330))\n' > "$HOME/.config/factory/ext/pulse-engn"; chmod +x "$HOME/.config/factory/ext/pulse-engn"
+mkdir -p _tmp/factory/cutoff; cp _tmp/factory/j1/brief.md _tmp/factory/cutoff/; FAC_STEP_POLL=1 FAC_ENGINES=engn bash "$F" run engn cutoff "$X" 60 调研 > "$T/o" 2>&1; a=$?; b="$(cat "$T/o")"
+[ $a = 124 ] && has "$b" 第一条 && has "$b" 第二条 && has "$b" "掐断前 5 分钟" && has "$b" 别续原会话 && [ -s _tmp/factory/cutoff/out-engn/steps ]; ok "超时也交得出已查到的，说清最后什么时候动手" $?
+grep -q 到点了 _tmp/factory/cutoff/out-engn/said && grep -q 边查边记 _tmp/factory/cutoff/brief.run.md; ok "到七成就提醒工人收尾" $?; rm "$HOME"/.config/factory/ext/pulse-*
+# 停本机 fac run：同一套收尾——脱组孙进程按本轮令牌清掉、WIP 和 handover 回本机、占用释放
+# （负向核对：TERM 只退出不收尾，或不按令牌清孙进程，这条红）
+# 用 here-doc 写：printf 的格式串里写 \" 时，macOS 的 bash 3.2 会把它转成 "，python 拿到 [sleep,90] 当场报错退出，这条就看运气
+cat > "$EN/engs" <<'ENGS'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+echo wip-local > wip.txt
+python3 -c "import os,time; os.setsid(); time.sleep(90)" >/dev/null 2>&1 &
+python3 -c 'import subprocess,sys
+try: subprocess.run(["sleep","90"],timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired: sys.exit(124)' "$4"
+ENGS
+chmod +x "$EN/engs"
+git worktree add -q _tmp/wt-stop -b stopw 2>/dev/null || git worktree add -q _tmp/wt-stop
+mkdir -p _tmp/factory/lstop; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/lstop/brief.md
+FAC_LOCAL_RUN=on FAC_ENGINES=engs bash "$F" run engs lstop _tmp/wt-stop 60 审查 > "$T/o" 2>&1 & lp=$!
+i=0; while [ ! -s _tmp/factory/running/lstop-engs ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+tok="$(cut -f7 _tmp/factory/running/lstop-engs 2>/dev/null)"
+i=0; while [ ! -f _tmp/wt-stop/wip.txt ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+kill "$lp"; wait "$lp"; a=$?
+wip="$(cat _tmp/factory/lstop/out-engs/fac-wip.sha 2>/dev/null)"
+[ "$a" = 143 ] && [ -n "$wip" ] && git -C _tmp/wt-stop merge-base --is-ancestor "$wip" HEAD 2>/dev/null && grep -q 'wip.txt' _tmp/factory/lstop/out-engs/fac-wip-status.txt && [ -s _tmp/factory/lstop/out-engs/handover.md ] && token_gone "$tok" && ! find "$HOME/.config/factory/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rcstop=$?
+[ "$rcstop" = 0 ] || { echo "--local stop fac=$a tok=$tok wip=$wip--"; cat "$T/o"; ls -la _tmp/factory/lstop/out-engs 2>&1; }
+ok "本机场所被停：同一套收尾（WIP、handover、脱组孙进程清掉、占用释放）" $rcstop
+# 过程打分：抽别家做的活；差评没写怎样避免就不收
+mkdir -p _tmp/factory/gj/out-enga; echo r > _tmp/factory/gj/out-enga/stdout.txt; printf '{"t":"%s","job":"gj","engine":"enga","role":"作者","rc":0,"ver":"9.9.9"}\n' "$(date -u +%FT%TZ)" >> _tmp/factory/cost.jsonl
+python3 "$H/scripts/audit.py" sample "$PWD/_tmp/factory" 50 engb > "$T/s1"; python3 "$H/scripts/audit.py" sample "$PWD/_tmp/factory" 50 enga > "$T/s2"; grep -q '^gj' "$T/s1" && ! grep -q '^gj' "$T/s2"; ok "打分要换一家" $?
+S=_tmp/factory/garden-sweep-2; mkdir -p "$S"; echo w > "$S/weeds-new.md"; touch_rel 3 "$S/weeds-new.md"; cp "$T/s1" "$S/sample.tsv"; touch_rel 9 .factory/weeds.md; date +%s > _tmp/factory/last-said
+printf 'gj\tenga\t效率\t不过\t重复读五次\t\n' > "$S/grades.tsv"; bash "$F" swept > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 怎样能避免; ok "差评没写怎样避免，不给记巡园" $?
+printf 'gj\tenga\t效率\t不过\t重复读五次\t任务书里给出文件位置\n' > "$S/grades.tsv"; bash "$F" swept > "$T/o" 2>&1 && bash "$F" stats | grep -q '^9.9.9.*0%(0/1)' && ! python3 "$H/scripts/audit.py" sample "$PWD/_tmp/factory" 50 engb | grep -q '^gj'; ok "打分进总账，不重复打" $?
+bash "$F" weeds | grep -q '过程差评·效率：任务书里给出文件位置'; ok "差评自动进台账" $?
+# 随带的每家工人都守约定：在工作树里跑、读到任务书、报告和错误分开写、退出码原样带回、超时 124
+mkdir -p "$T/ebin" "$T/ewt"; echo 任务书正文 > "$T/eb.md"; printf '#!/usr/bin/env bash\n[ "$1" = --help ] && { echo "$FAKE_HELP"; exit; }\nsleep "${FAKE_SLEEP:-0}"; { basename "$PWD"; echo "$@"; cat; }; echo 出错 >&2; exit 7\n' > "$T/ebin/cli"; chmod +x "$T/ebin/cli"; bads=""; export FAKE_HELP=
+for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; b="${e##*/}"; if [ "$b" = agy ]; then
+    cp "$H/scripts/fake-agy.py" "$T/ebin/agy"; chmod +x "$T/ebin/agy"
+    old_path="$PATH"; export PATH="$T/ebin:$H/scripts/compat:$PATH"
+    FAC_AGY_MODEL=fixture "$e" "$T/ewt" "$T/eb.md" "$T/eo-agy" 10 && grep -Fxq 'ewt 任务书正文' "$T/eo-agy/stdout.txt" || bads+="agy "
+    echo PERMISSION_TEST > "$T/agy.md"; "$e" "$T/ewt" "$T/agy.md" "$T/eo-agy" 10 && [ -s "$T/eo-agy/stdout.txt" ] || bads+="agy-PERMISSION "
+    for scenario in NOALLOW EMPTY CANCEL FAIL DELAY; do
+      want=1; limit=10
+      if [ "$scenario" = DELAY ]; then want=124; limit=1; fi
+      echo "${scenario}_TEST" > "$T/agy.md"; "$e" "$T/ewt" "$T/agy.md" "$T/eo-agy" "$limit"; r=$?
+      [ "$r" = "$want" ] && [ ! -s "$T/eo-agy/stdout.txt" ] || bads+="agy-$scenario(rc=$r) "
+    done
+    export PATH="$old_path"; continue
+  fi
+  cp "$T/ebin/cli" "$T/ebin/$b"; PATH="$T/ebin:$H/scripts/compat:$PATH" "$e" "$T/ewt" "$T/eb.md" "$T/eo-$b" 20; r=$?; o="$(cat "$T/eo-$b/stdout.txt")"
+  [ $r = 7 ] && has "$o" ewt && { has "$o" 任务书正文 || has "$o" eb.md; } && has "$(cat "$T/eo-$b/stderr.txt")" 出错 || bads+="$b "
+  FAKE_SLEEP=5 PATH="$T/ebin:$H/scripts/compat:$PATH" "$e" "$T/ewt" "$T/eb.md" "$T/eo-$b" 1; [ $? = 124 ] || bads+="${b}超时 "; done
+[ -z "$bads" ]; ok "随带的工人都守约定 $bads" $?
+# 两份工作树，两份报告。只用替身和一次性仓库，配置过备份和远程也不外派。
+(
+  export PATH="$T/ebin:$PATH" FAC_CODEX_MODEL=test-model FAC_LOCAL_RUN=on FAC_HOST=unused
+  git init -q --bare "$T/backup.git" && git remote add backup "$T/backup.git" || exit 1
+  for i in 1 2; do
+    git worktree add -qb "probe$i" "$T/slot $i" || exit 1
+    mkdir -p "_tmp/factory/probe$i"; echo "task$i" > "_tmp/factory/probe$i/brief.md"
+    FAKE_SLEEP=1 bash "$F" run codex "probe$i" "$T/slot $i" 20 调研 >/dev/null 2>&1 &
+  done
+  wait
+  for i in 1 2; do
+    o="_tmp/factory/probe$i/out-codex"; [ "$(cat "$o/rc")" = 7 ] && grep -Fxq "slot $i" "$o/stdout.txt" &&
+      grep -Fxq "task$i" "$o/stdout.txt" && grep -Fxq 'exec --ephemeral --dangerously-bypass-approvals-and-sandbox --model test-model -' "$o/stdout.txt" || exit 1
+  done
+  [ -z "$(git -C "$T/backup.git" for-each-ref)" ]
+); ok "Codex 并行派工不串任务、模型参数和退出码正确、本机模式不推备份" $?
+git remote remove backup
+# 用确有差异的分支验证，防止空改动先被拦。
+echo change > "$T/slot 1/change"; git -C "$T/slot 1" add change; git -C "$T/slot 1" commit -qm change
+! FAC_AUTHOR=codex PATH="$T/ebin:$PATH" bash "$F" accept a1 codex "$T/slot 1" > "$T/o" 2>&1 && grep -q '就是作者' "$T/o"; ok "Codex 不能给自己验收" $?
+PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q yolo "$T/eo-zcode/stdout.txt" && ! grep -q toolsearch "$T/eo-zcode/stdout.txt"; a=$?; FAKE_HELP='--toolsearch-mode' PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/eb.md" "$T/eo-zcode" 20; grep -q 'toolsearch-mode auto' "$T/eo-zcode/stdout.txt" && [ $a = 0 ]; ok "旧版 ZCode 不带它不认识的参数" $?
+"$H/scripts/compat/timeout" 1 bash -c "(sleep 3; echo 还活着 > '$T/leak') & wait"; r=$?; sleep 3; [ $r = 124 ] && [ ! -e "$T/leak" ]; ok "没有 timeout 的机器，超时也停得干净" $?
+mk nv nv; : > _tmp/wt-nv/.agents/skills/verify-x/features/README.md; git -C _tmp/wt-nv commit -qam 功能地图是空的; mk nv2 nv2; git -C _tmp/wt-nv2 rm -rqf .agents && git -C _tmp/wt-nv2 commit -qm 没验收skill; mkdir -p _tmp/factory/nv2acc; printf '验收\n需要：无界面\n' > _tmp/factory/nv2acc/brief.md; FAC_AUTHOR=enga bash "$F" accept nv2acc engb wt-nv2 > "$T/o2" 2>&1 && bad=1; mkdir -p _tmp/factory/nvacc; printf '验收\n需要：无界面\n' > _tmp/factory/nvacc/brief.md
+FAC_AUTHOR=enga bash "$F" accept nvacc engb wt-nv > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '验收 skill 和功能地图还不齐' && has "$(cat "$T/o2")" '验收 skill 和功能地图还不齐'; b=$?; FAC_NO_VERIFIER=空仓库 FAC_AUTHOR=enga bash "$F" accept nvacc engb wt-nv > "$T/o" 2>&1; ! has "$(cat "$T/o")" '还不齐' && [ $a -ne 0 ] && [ $b = 0 ] && grep -q 没有验收skill _tmp/factory/bypass.tsv; ok "验收 skill 没有或不齐（空功能地图）不派验收，绕过要写理由" $?
+for w in nv nv2 acc-nvacc acc-nv2acc; do git worktree remove --force _tmp/wt-$w 2>/dev/null; done; git branch -qD nv nv2 2>/dev/null; true

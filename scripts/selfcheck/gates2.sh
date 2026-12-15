@@ -1,0 +1,328 @@
+echo "== 闸门（续）"
+
+[ "$(bash "$F" next 验收 --not engb | cut -d" " -f1)" = enga ]; ok "next 会避开作者那家" $?
+bash "$F" 没这个 > "$T/o" 2>&1; a=$?; bash "$F" wt > "$T/o2" 2>&1; b=$?; bash "$F" hold 没有 条件 >/dev/null 2>&1; c=$?; bash "$F" run engb j1 "$X" 60 作着 >/dev/null 2>&1; d=$?; [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && [ $d -ne 0 ] && has "$(cat "$T/o2")" '用法：fac wt'; ok "敲错命令、参数、路径、角色都报错" $?
+bash "$F" run 没这家 j1 "$X" 60 > "$T/o" 2>&1; has "$(cat "$T/o")" 没有这家工人; ok "没接的工人说清怎么接" $?
+mkdir -p "$T/keep"; bads=""; for j in ../../keep ../x .x; do bash "$F" run engb "$j" "$X" 60 > "$T/o" 2>&1 && bads+="$j "; has "$(cat "$T/o")" 活名不对 || bads+="$j "; done; for c in "accept ../x enga $X" "go engb ../x $X" "fits local ../x" "plan ../x engb" "ready ../x" "receipt $X ../x"; do bash "$F" $c > "$T/o" 2>&1 && bads+="[$c] "; has "$(cat "$T/o")" 活名不对 || bads+="[$c] "; done
+bash "$F" plan 中文-活_1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" 活名不对 && bads+=正常名被拦; [ -z "$bads" ] && [ -d "$T/keep" ]; ok "活名带 / 或 .. 会报错，不会删到别处 $bads" $?
+# 探远程机的 ssh 不能吃掉 hosts 后面的行（替身没带 -n 就读光标准输入，和真 ssh 一样）
+CF="$HOME/.config/factory"; mkdir -p "$CF/ext" "$T/sbin"; cat > "$T/sbin/ssh" <<'E'
+#!/usr/bin/env bash
+nf=0; last=""; for a in "$@"; do [ "$a" = "-n" ] && nf=1; last="$a"; done
+tgt="${@:(-2):1}"; echo "$tgt nf=$nf" >> "$SSH_MINI_LOG"
+[ "$nf" = 0 ] && cat >/dev/null 2>&1 || true
+printf 'FACPROBE1 os=linux arch=x86_64 cpu=4 memtot=8 memfree=8 loadfree=4 steal=0 yieldfree=ok diskfree=40 net=ok node=ok java=ok python3=ok docker=no chrome=no cli.engb=yes cli.devin=no cli.zcode=no cli.agy=no cli.codex=no cli.pi=no\n'
+E
+chmod +x "$T/sbin/ssh"; printf 'fh engb
+fh2 engb
+' > "$CF/hosts"; : > "$CF/ext/remote.sh"; export SSH_MINI_LOG="$T/sshmini-log"; : > "$SSH_MINI_LOG"
+PATH="$T/sbin:$PATH" bash "$F" plan j1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" '远程 fh2：' && ! grep '^远程 fh2' "$T/o" | grep -q '连不上' && [ "$(wc -l < "$SSH_MINI_LOG" | tr -d " ")" -ge 2 ] && ! grep -q 'nf=0' "$SSH_MINI_LOG"; ok "登记了几台远程就探几台" $?; rm -f "$CF/hosts" "$CF/ext/remote.sh"
+
+# 主检出读的 .factory 必须就是主线那份：三种不一致，health 报、land 拦，写理由才过；只有清单里的运行态（queue、pump）不算
+SVR="$PWD"
+sync_setup() {
+  rm -rf "$T/fs.git" "$T/fs" "$T/fs-up"
+  git init -q --bare "$T/fs.git"; git clone -q "$T/fs.git" "$T/fs" 2>/dev/null; cd "$T/fs" || exit 2
+  if [ "${1:-}" = ignoreall ]; then printf '_tmp/\n.factory/\n' > .gitignore; else printf '_tmp/\n.factory/local.tmp\n' > .gitignore; fi; mkdir -p .factory
+  printf 'FAC_CHECK=true\n' > .factory/config
+  cat > .factory/land <<'E'
+#!/usr/bin/env bash
+git -C "$1" push -q origin "HEAD:main"
+E
+  chmod +x .factory/land
+  [ "${1:-}" = noskill ] || { mkdir -p .agents/skills/verify-x; echo x > .agents/skills/verify-x/SKILL.md; }
+  awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md
+  git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+  bash "$F" wt x >/dev/null 2>&1; echo x > _tmp/wt-x/x; git -C _tmp/wt-x add x; git -C _tmp/wt-x commit -qm x
+  bash "$F" receipt wt-x --user 看过了 >/dev/null 2>&1; date +%s > _tmp/factory/last-sweep
+  mkdir -p _tmp/factory/sj; printf '资源：cpu=0.1 mem=0.1。\n# 任务\n' > _tmp/factory/sj/brief.md; echo 正文 > "$T/sync-body"
+}
+sync_expect() {
+  bash "$F" health > "$T/o" 2>&1; h=$?; has "$(cat "$T/o")" "$1"; a=$?
+  bash "$F" land _tmp/wt-x 标题 "$T/sync-body" > "$T/o2" 2>&1; l=$?; has "$(cat "$T/o2")" '主检出的 .factory'; b=$?
+  FAC_FACTORY_MISMATCH=试 bash "$F" land _tmp/wt-x 标题 "$T/sync-body" > "$T/o3" 2>&1; r=$?; grep -q 项目配置不一致 _tmp/factory/bypass.tsv; g=$?; bash "$F" gates 2>/dev/null | grep -q '^项目配置	'; p=$?
+  [ $h -ne 0 ] && [ $a = 0 ] && [ $l -ne 0 ] && [ $b = 0 ] && [ $r = 0 ] && [ $g = 0 ] && [ $p = 0 ]
+}
+sync_setup; mkdir -p .factory/queue/rt .factory/pump; echo x > .factory/queue/rt/brief.md; echo x > .factory/pump/state.json
+bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o"; b=$?; FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 >/dev/null 2>&1; c=$?; bash "$F" land _tmp/wt-x 标题 "$T/sync-body" >/dev/null 2>&1; d=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok ".factory 和主线一致时不报不拦；queue、pump 运行态不算没入库（${a}${b}${c}${d}）" $?
+sync_setup; echo x > .factory/local.tmp; sync_expect '没进主线提交'; ok "被 .gitignore 排除的非运行态 .factory 文件照样算没入库（退回豁免忽略文件这条红）" $?
+sync_setup ignoreall; sync_expect '先去掉忽略规则'; ok ".factory 被 .gitignore 整个忽略、从没入库：health 报先去掉忽略规则，land 拒" $?
+sync_setup; git checkout -q -b side
+bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; rr=$?; has "$(cat "$T/ro")" '主检出的 .factory'; ra=$?; FAC_FACTORY_MISMATCH=试 FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 >/dev/null 2>&1; rg=$?
+[ $rr -ne 0 ] && [ $ra = 0 ] && [ $rg = 0 ]; ra=$?; sync_expect '切回 main'; rb=$?; [ $ra = 0 ] && [ $rb = 0 ]; ok "主检出在别的分支：health 报怎么切回，派作者和 land 拦，写理由能过" $?
+sync_setup; git checkout -q -b side; printf 'FAC_FACTORY_MISMATCH=永久\n' >> .factory/config
+FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; rr=$?; has "$(cat "$T/ro")" '主检出的 .factory'; ra=$?
+FAC_FACTORY_MISMATCH=一次 FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 >/dev/null 2>&1; rg=$?
+[ $rr -ne 0 ] && [ $ra = 0 ] && [ $rg = 0 ]; ok ".factory/config 里的 FAC_FACTORY_MISMATCH 不放行；只有这一次命令行环境变量放行" $?
+sync_setup; echo x > .factory/new.md; sync_expect '没进主线提交'; ok ".factory 有没入库的文件：health 报提交 .factory，land 拦，写理由能过" $?
+sync_setup; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; echo up > .factory/upstream.md; git add -A; git commit -qm upstream; git push -q origin HEAD:main; cd "$T/fs" || exit 2
+sync_expect '拉最新'; ok ".factory 和远端不一致：health 报拉最新，land 拦，写理由能过" $?
+git fetch -q origin; git remote set-url origin "$T/no-such-remote"; bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o"; b=$?; [ $a = 0 ] && [ $b = 0 ]; ok "远端拿不到时跳过和远端一致这一项，不拿旧缓存报错" $?
+sync_setup noskill; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; mkdir -p .agents/skills/verify-x; echo x > .agents/skills/verify-x/SKILL.md; git add -A; git commit -qm verifier; git push -q origin HEAD:main; cd "$T/fs" || exit 2
+bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '主检出落后' "$T/o"; b=$?; ! grep -q '还没有验收 skill' "$T/o"; c=$?; [ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "主线上已有验收 skill、主检出落后时，health 不说没有，说主检出落后" $?
+sync_setup noskill; git rm -rq .factory; git commit -qm nofactory; git push -q origin HEAD:main; git fetch -q origin
+rm -rf "$T/fs-up"; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; mkdir -p .agents/skills/verify-x; echo x > .agents/skills/verify-x/SKILL.md; git add -A; git commit -qm verifier; git push -q origin HEAD:main; cd "$T/fs" || exit 2
+bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '主检出落后' "$T/o"; b=$?; ! grep -q '还没有验收 skill' "$T/o"; c=$?; [ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "没有 .factory 的项目判断验收 skill 前也先 fetch，主检出落后不说没有" $?
+git checkout -q -b side; bash "$F" health > "$T/o" 2>&1; ! grep -q '主检出的 .factory' "$T/o"; ok "没有 .factory 的项目停在别的分支也不受这道闸影响" $?
+sync_setup; FAC_BASE=nosuch bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '可能拼错，本地和远端都没有 nosuch' "$T/o"; b=$?; [ $a -ne 0 ] && [ $b = 0 ]; ok "FAC_BASE 写成不存在的分支：health 提示可能拼错" $?
+FAC_BASE=nosuch bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/o" 2>&1; a=$?; grep -q '可能拼错，本地和远端都没有 nosuch' "$T/o"; b=$?; grep -q '切回 nosuch' "$T/o"; c=$?; [ $a -ne 0 ] && [ $b = 0 ] && [ $c != 0 ]; ok "FAC_BASE 拼错时派作者的拒绝也说可能拼错，不叫人切回不存在的分支" $?
+cd "$SVR" || exit 2
+
+land() { bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
+land; has "$(cat "$T/o")" 没有验收回执; ok "没验收不合" $?
+mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n' > _tmp/factory/a1/brief.md
+acc() { FAKE_VERDICT="$1" bash "$F" accept a1 "$2" "$X" 60 > "$T/o" 2>&1; }
+rcp() { bash "$F" receipt "$X" "$@" > "$T/o" 2>&1; }
+# 验收任务书没写界面要不要、项目也没声明：fac accept 不建验收工作树、不派、不记回执，说清写哪一行
+mkdir -p _tmp/factory/ax; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/ax/brief.md
+FAC_AUTHOR=enga bash "$F" accept ax enga "$X" 60 > "$T/o" 2>&1; a=$?
+[ "$a" = 2 ] && has "$(cat "$T/o")" '验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一' && [ ! -e _tmp/wt-acc-ax ] && [ ! -e _tmp/factory/ax/accept.tsv ] && ! grep -q ax _tmp/factory/accepts.tsv 2>/dev/null; b=$?
+[ "$a" = 2 ] && [ "$b" = 0 ] || { echo "--二选一缺失 rc=$a--"; cat "$T/o"; }; rm -rf _tmp/factory/ax _tmp/wt-acc-ax; git branch -D acc/ax >/dev/null 2>&1
+[ "$a" = 2 ] && [ "$b" = 0 ]; ok "验收任务书没写界面要不要、项目 .factory/config 也没声明：fac accept 不派，提示写“需要：界面验收”或“需要：无界面”" $?
+rcp a1; [ $? -ne 0 ]; ok "没派过验收，开不了回执" $?
+rcp VERIFIED "$T/body"; [ $? -ne 0 ]; ok "主幕僚不能自己记一张" $?
+acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" $?
+acc INCONCLUSIVE enga; rcp a1; has "$(cat "$T/o")" INCONCLUSIVE; ok "INCONCLUSIVE 不算过" $?
+FAKE_SAY='第 3 条没过。verdict：NOT_VERIFIED' bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; a="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" 'verdict: No such file'; b=$?
+[ "$a" = NOT_VERIFIED ] && [ $b != 0 ]; rcv=$?; [ $rcv = 0 ] || { echo "--verdict 回退 out--"; tail -5 "$T/o"; cat _tmp/factory/a1/accept.tsv; cat _tmp/factory/a1/out-enga/stdout.txt; }
+ok "证据没带回来（工人在远处），结论从报告正文的 verdict 取，不报找不到文件" $rcv
+# 上一轮审查的阻断和中，原样附进验收任务书（复审闸转交验收时，验收人要知道重跑哪些复现）：这条分支最近一轮审查的报告里，行首 [阻断]、[中] 的附上（带列表记号的也算），[低] 的不附。
+# 上面两轮审的都是 j1，报告里没有阻断和中：这一节照写，说没有（负向核对：拿掉 accept 往 run 传 FAC_REVIEW_ITEMS 那一处，任务书里没有这一节，红）
+cp _tmp/factory/reviews.tsv "$T/rev.bak"
+has "$(cat _tmp/factory/a1/out-enga/got.md)" '上一轮审查报告（j1）里没有'; a=$?; [ "$(grep -c '^## 上一轮审查的阻断项，逐条重跑复现' _tmp/factory/a1/out-enga/got.md)" = 1 ]; b=$?
+ok "上一轮审查报告里没有阻断和中：验收任务书里这一节照写，说没有，一节只出一遍（${a}${b}）" $(( a | b ))
+mkdir -p _tmp/factory/rvb/out-enga; printf 'r9-bbbb\n' > _tmp/factory/rvb/round; printf 'r9-bbbb\n' > _tmp/factory/rvb/out-enga/round
+printf '轮次：r9-bbbb\n看了全部\n[阻断] a.py:3 空输入 → 崩。跑 python a.py 空。加判空\n- [中] b.py:4 文案看错。截图对照\n[低] c.py:5 命名\n结论：NO\n' > _tmp/factory/rvb/out-enga/stdout.txt
+printf 'factory-x\t%s\trvb\tNO\tx\t%s\n' "$(date -u +%FT%TZ)" "$(git -C "$X" rev-parse HEAD)" >> _tmp/factory/reviews.tsv
+# 第 3 次不过：同一分支在 accepts.tsv 里已有 2 轮没过，再派先写 _tmp/factory/<活名>/premise.md 的共同前提；没写拦下、点出三条规矩（负向核对：拿掉 accept 里的 premise_gate 那一行，头一条照样派出去，红）
+nb0="$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)"; na0="$(wc -l < _tmp/factory/accepts.tsv | tr -d ' ')"
+acc VERIFIED enga; a=$?; has "$(cat "$T/o")" '共同前提闸：factory-x 已经 2 轮验收没过，这是第 3 次' && has "$(cat "$T/o")" '环境失败不算一轮' && has "$(cat "$T/o")" '常规测试不做耗时判断' && has "$(cat "$T/o")" '同处错两次换层' && has "$(cat "$T/o")" 'premise.md'; b=$?
+[ "$a" = 2 ] && [ "$b" = 0 ] && [ "$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)" = "$nb0" ] && [ "$(wc -l < _tmp/factory/accepts.tsv | tr -d ' ')" = "$na0" ] && grep -q $'\t共同前提\tfactory-x$' _tmp/factory/blocked.tsv; ok "第 3 次验收没写共同前提：拦下不派、不记派工和轮次，点出三条规矩，说清写哪个文件（${a}${b}）" $?
+printf '# 这几轮的共同前提\n前两轮都假定替身一定写 verdict。\n' > _tmp/factory/a1/premise.md
+acc VERIFIED enga; a=$?; has "$(cat "$T/o")" '共同前提闸'; b=$?
+bt='[阻断] a.py:3 空输入 → 崩。跑 python a.py 空。加判空'; zm='- [中] b.py:4 文案看错。截图对照'
+grep -qF "$bt" _tmp/factory/a1/out-enga/got.md && grep -qF -- "$zm" _tmp/factory/a1/out-enga/got.md && ! grep -qF 'c.py:5' _tmp/factory/a1/out-enga/got.md; c=$?
+ok "写了共同前提放行，三条规矩照点；上一轮审查的阻断和中（带列表记号的也算）原样附进验收任务书，[低] 的不附（${a}${b}${c}）" $(( a | b | c ))
+# 上一轮审查完成后同名审查又被派（这一轮没跑完或还在跑）：上一轮的报告和令牌已经挪进 old/，当前 round 是新一轮的。reviews.tsv 记着完成那一轮的令牌，照它到 old/ 里找，
+# 阻断和中照样附进验收任务书（负向核对：prev_review 退回只看当前 round、只查顶层 out-*，头一条红）；老记录没令牌的挑 old/ 里最新的一份；真找不到才说找不到
+mv _tmp/factory/rvb/out-enga/stdout.txt _tmp/factory/rvb/out-enga/round "$T/"; mkdir -p _tmp/factory/rvb/out-enga/old/0101-000000; mv "$T/stdout.txt" "$T/round" _tmp/factory/rvb/out-enga/old/0101-000000/
+printf 'r10-cccc\n' > _tmp/factory/rvb/out-enga/round; printf 'r10-cccc\n' > _tmp/factory/rvb/round
+awk -F'\t' -v OFS='\t' '$1=="factory-x"&&$3=="rvb"{$7="r9-bbbb"} 1' _tmp/factory/reviews.tsv > "$T/rev2"; cp "$T/rev2" _tmp/factory/reviews.tsv
+acc VERIFIED enga; a=$?; grep -qF "$bt" _tmp/factory/a1/out-enga/got.md && grep -qF -- "$zm" _tmp/factory/a1/out-enga/got.md && ! has "$(cat _tmp/factory/a1/out-enga/got.md)" '没找到上一轮审查报告'; b=$?
+awk -F'\t' -v OFS='\t' '$1=="factory-x"&&$3=="rvb"{$7=""; NF=6} 1' _tmp/factory/reviews.tsv > "$T/rev2"; cp "$T/rev2" _tmp/factory/reviews.tsv
+acc VERIFIED enga; c=$?; grep -qF "$bt" _tmp/factory/a1/out-enga/got.md && grep -qF -- "$zm" _tmp/factory/a1/out-enga/got.md; d=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; ok "上一轮审查报告：同名审查被重派、报告挪进 old/ 以后照 reviews.tsv 记的令牌照样找得到，阻断和中不漏；老记录没令牌的挑最新的一份（${a}${b}${c}${d}）" $?
+rm -f _tmp/factory/a1/premise.md; FAKE_VERDICT=VERIFIED FAC_NO_PREMISE=夹具里连着验 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; a=$?; grep -q $'\t没写共同前提\tfactory-x\t夹具里连着验$' _tmp/factory/bypass.tsv; b=$?
+ok "写了理由直接派：放行，理由进 bypass.tsv（${a}${b}）" $(( a | b ))
+# 只数没过的：VERIFIED 的不算；行尾标了“环境失败”的也不算一轮（修环境重跑），没标的全算（负向核对：数轮次时不看结论、不看行尾的标记，头两条也被拦，红）
+cp _tmp/factory/accepts.tsv "$T/acc.bak"; printf 't\tv\tfactory-x\te\tVERIFIED\nt\tv\tfactory-x\te\tVERIFIED\n' > _tmp/factory/accepts.tsv
+acc VERIFIED enga; a=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\tfactory-x\te\tNOT_VERIFIED\nt\tv\tfactory-x\te\tNOT_VERIFIED\t环境失败\n' > _tmp/factory/accepts.tsv
+acc VERIFIED enga; b=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' >> _tmp/factory/accepts.tsv; acc VERIFIED enga; c=$?; has "$(cat "$T/o")" '共同前提闸'; d=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 2 ] && [ "$d" = 0 ]; ok "数验收轮次只数没过的：VERIFIED 的不算，标了环境失败的不算，两轮没过才拦（${a}${b}${c}）" $?
+cp "$T/acc.bak" _tmp/factory/accepts.tsv; printf '# 这几轮的共同前提\n自检后面的用例接着用这条分支验。\n' > _tmp/factory/a1/premise.md
+# 共同前提绑轮次：放行时把“当时没过几轮”和 premise.md 的指纹记进 premise.tsv（按分支记）。之后又没过一轮，文件一个字没改就拦（第 4 次），改过才放行；第 5 次同理；
+# 换个活名把旧文件原样拷过去也算原样；写了理由照旧放行、记 bypass.tsv（负向核对：premise_gate 退回只核“非空存在”，第 4 次、换活名两条红）
+acc VERIFIED enga; a=$?; has "$(cat "$T/o")" '共同前提闸'; e=$?                                       # 第 3 次放行：记下当时 2 轮、这份文件的指纹
+printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' >> _tmp/factory/accepts.tsv                                 # 第 3 次也没过
+nb1="$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)"; acc VERIFIED enga; b=$?; has "$(cat "$T/o")" '又没过了 1 轮' && has "$(cat "$T/o")" '一个字没改' && ! has "$(cat "$T/o")" '还没写'; f=$?
+[ "$b" = 2 ] && [ "$nb1" = "$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)" ] && grep -q $'\t共同前提\tfactory-x$' _tmp/factory/blocked.tsv; g=$?
+mkdir -p _tmp/factory/a2; cp _tmp/factory/a1/brief.md _tmp/factory/a2/brief.md; cp _tmp/factory/a1/premise.md _tmp/factory/a2/premise.md   # 换个活名，旧文件原样拷过去
+nb2="$(grep -c '"job":"a2"' _tmp/factory/tally.jsonl)"; FAKE_VERDICT=VERIFIED bash "$F" accept a2 enga "$X" 60 > "$T/o" 2>&1; c=$?; has "$(cat "$T/o")" '又没过了 1 轮' && [ "$nb2" = "$(grep -c '"job":"a2"' _tmp/factory/tally.jsonl)" ] && [ ! -e _tmp/factory/a2/accept.tsv ]; h=$?
+rm -rf _tmp/factory/a2
+printf '\n这次改了：第 3 次没过是因为任务书没写清要带令牌。\n' >> _tmp/factory/a1/premise.md                   # 照新没过的那一轮更新过
+acc VERIFIED enga; d=$?; has "$(cat "$T/o")" '共同前提闸'; i=$?                                         # 第 4 次放行：记下 3 轮、新指纹
+printf 't\tv\tfactory-x\te\tINCONCLUSIVE\n' >> _tmp/factory/accepts.tsv                                 # 第 4 次也没过
+acc VERIFIED enga; j=$?; has "$(cat "$T/o")" '又没过了 1 轮'; k=$?                                       # 第 5 次：原样再派又拦
+nb3="$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)"; FAKE_VERDICT=VERIFIED FAC_NO_PREMISE=第5次夹具 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; l=$?
+grep -q $'\t没写共同前提\tfactory-x\t第5次夹具$' _tmp/factory/bypass.tsv && [ "$l" = 0 ] && [ "$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)" = $((nb3+1)) ]; m=$?
+[ "$a" = 0 ] && [ "$b" = 2 ] && [ "$c" = 2 ] && [ "$d" = 0 ] && [ "$j" = 2 ] && [ "${e}${f}${g}${h}${i}${k}${m}" = 0000000 ]; ok "共同前提绑轮次：第 3 次放行时记下没过几轮和文件指纹，第 3 次也没过后原样再派（第 4 次）拦下，更新过才放行，第 5 次同理；换活名拷旧文件一样拦；写了理由放行并记 bypass.tsv（${a}${b}${c}${d}${j}）" $?
+cp "$T/acc.bak" _tmp/factory/accepts.tsv
+# 这道闸验完了：后面的用例验的是 verdict 怎么核，同一条分支还会没过好几轮，每次派之前换一份共同前提（闸要求每多一轮没过就更新）
+prem() { pc=$(( ${pc:-0} + 1 )); printf '# 这几轮的共同前提\n自检夹具：第 %s 次派验收，每派一次换一份。\n' "$pc" > _tmp/factory/a1/premise.md; }
+acc() { prem; FAKE_VERDICT="$1" bash "$F" accept a1 "$2" "$X" 60 > "$T/o" 2>&1; }
+# 找不到上一轮审查报告（这条分支没审过）：任务书里说一句，不拦（负向核对：找不到就拦，红）
+grep -v $'^factory-x\t' _tmp/factory/reviews.tsv > "$T/rev"; cp "$T/rev" _tmp/factory/reviews.tsv   # 不接 &&：表里只有这条分支的行时 grep 一行没选中、退出 1，照换空表
+acc VERIFIED enga; a=$?; has "$(cat _tmp/factory/a1/out-enga/got.md)" '没找到上一轮审查报告'; b=$?
+cp "$T/rev.bak" _tmp/factory/reviews.tsv; rm -rf _tmp/factory/rvb; ok "找不到上一轮审查报告：验收任务书里说一句，照派不拦（${a}${b}）" $(( a | b ))
+# 受控样板：.factory/config 写 FAC_SAMPLES=<项目根相对或绝对路径>，验收任务书头部列出来（只读）；路径不存在停下说清、不派（负向核对：拿掉 run 里那一行，头部没有这一行，红）
+mkdir -p _tmp/samples; printf 'FAC_SAMPLES=_tmp/samples\n' > .factory/config; acc VERIFIED enga; a=$?
+root="$(dirname "$(dirname "$(dirname "$(sed -n 's/^证据目录：//p' _tmp/factory/a1/out-enga/got.md | head -1)")")")"   # 证据目录往上三层是项目的 _tmp/
+grep -qF "受控样板：$root/samples（只读，不改、不拷出仓库）" _tmp/factory/a1/out-enga/got.md && [ "$(grep -n '^受控样板：' _tmp/factory/a1/out-enga/got.md | cut -d: -f1)" -lt "$(grep -n -x -F '# 验收' _tmp/factory/a1/out-enga/got.md | cut -d: -f1)" ]; b=$?
+printf 'FAC_SAMPLES=%s\n' "$root/samples" > .factory/config; acc VERIFIED enga; grep -qF "受控样板：$root/samples（只读，不改、不拷出仓库）" _tmp/factory/a1/out-enga/got.md; c=$?
+printf 'FAC_SAMPLES=_tmp/no-such-samples\n' > .factory/config; nb0="$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)"; bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; d=$?; has "$(cat "$T/o")" '受控样板的路径不存在' && [ "$d" = 2 ] && [ "$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)" = "$nb0" ]; e=$?; d=0
+rm -f .factory/config; acc VERIFIED enga; ! grep -q '^受控样板：' _tmp/factory/a1/out-enga/got.md; f=$?
+ok "受控样板：项目根相对、绝对路径都写进验收任务书头部；路径不存在停下说清、不派；没设不写（${a}${b}${c}${d}${e}${f}）" $(( a | b | c | d | e | f ))
+# 验收起止的负载记进证据目录 load.txt：时间、loadavg、核数、正在跑的 fac 活，起止各一条；结束时负载超过核数提醒、行尾记环境失败；工人没派出去也记（负向核对：拿掉 load_note 那两行，load.txt 不在，红）
+mkdir -p _tmp/factory/slp; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/slp/brief.md; FAKE_SLEEP=8 bash "$F" run engb slp "$X" 60 调研 >/dev/null 2>&1 &
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -f _tmp/factory/running/slp-engb ] && break; sleep 1; done
+acc VERIFIED enga; wait; ev="$(ls -td _tmp/factory/a1/evidence-* | head -1)"
+read -r badl _ < <(LC_ALL=C awk -F'\t' 'NF!=6||$2!="本机"||$4!~/^[0-9.]+ [0-9.]+ [0-9.]+$/||$5!~/^[0-9]+$/||$1=="开始"&&index($6,"slp（调研）")==0' "$ev/load.txt" | wc -l)   # load.txt 每行六段：起止、机器（本机验收是“本机”）、时间、loadavg、核数、在跑的活
+[ "$(cut -f1 "$ev/load.txt" | tr '\n' ' ')" = "开始 结束 " ] && [ "$badl" -eq 0 ]; a=$?
+! has "$(cat "$T/o")" '验收时机器忙'; b=$?
+FAC_LOADAVG='9999 1 1' acc VERIFIED enga; has "$(cat "$T/o")" '验收时机器忙，结果可能受影响：结束时负载 9999' && has "$(cat "$T/o")" "核数 $(getconf _NPROCESSORS_ONLN)（本机）" && LC_ALL=C awk -F'\t' 'END{exit !($5=="VERIFIED" && $6=="环境失败")}' _tmp/factory/accepts.tsv; c=$?
+# 环境失败只认 fac run 自己写下的原因，不按退出码一概而论：本地工人自己退 75 不算（工人契约只说失败退非零），照算一轮（负向核对：accept 退回 case "$rc" in 75|76|73，这条红）
+FAKE_RC=75 acc VERIFIED enga; awk -F'\t' 'END{exit !($5=="VERIFIED" && $6=="")}' _tmp/factory/accepts.tsv && ! has "$(cat "$T/o")" '记了一笔环境失败'; d=$?
+# fac 自己写下的原因之一：排队到点没派出去（placing 退 75、末行“没派出去：排队超过”）→ out 目录里有 envfail，记环境失败、不算一轮；没派出去就没有执行机，load.txt 的机器写“没派出去”、负载写“读不到”
+# （负向核对：fac run 不写 envfail，这条红）
+cp _tmp/factory/a1/brief.md "$T/a1brief"; printf '# 验收\n资源：cpu=99 mem=1。\n需要：无界面\n' > _tmp/factory/a1/brief.md; prem
+env -u FAC_NO_QUEUE FAC_QUEUE_MAX=0 FAC_QUEUE_POLL=0.2 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; e=$?; cp "$T/a1brief" _tmp/factory/a1/brief.md
+[ "$e" = 1 ] && [ "$(cat _tmp/factory/a1/out-enga/rc)" = 75 ] && grep -q '^没派出去：排队超过 0 分钟，各处都放不下$' "$T/o" && [ -s _tmp/factory/a1/out-enga/envfail ] && has "$(cat "$T/o")" '记了一笔环境失败（排队超时没派出去：排队超过 0 分钟' && LC_ALL=C awk -F'\t' 'END{exit !($5=="INCONCLUSIVE" && $6=="环境失败")}' _tmp/factory/accepts.tsv; f=$?   # fac accept 自己的退出码：不是 VERIFIED 就是 1；工人的 75 在 rc 里
+ev="$(ls -td _tmp/factory/a1/evidence-* | head -1)"; [ "$(cut -f1,2 "$ev/load.txt" | tr '\n\t' '  ')" = "开始 没派出去 结束 没派出去 " ] && [ "$(LC_ALL=C awk -F'\t' '$1=="结束"{print $4}' "$ev/load.txt")" = 读不到 ]; g=$?
+[ $(( a | b | c | d | f | g )) = 0 ]; ok "验收起止各记一次负载进 load.txt（起止、机器、时间、loadavg、核数、在跑的 fac 活）；结束时执行机负载超过核数提醒、记环境失败。环境失败只认 fac 自己写下的原因：排队到点没派出去记、本地工人自己退 75 不记；没派出去的 load.txt 写“没派出去”“读不到”（${a}${b}${c}${d}${f}${g}）" $?
+# 远程验收的 load.txt：远程那台自己记的两行原样抄进来，没带回来的行写“读不到”，不拿主控机的顶替（真远程那一段另验；负向核对：load_lines 缺行时不补“读不到”，这条红）
+ll="$(d="$(mktemp -d)"; mkdir -p "$d/ro" "$d/ev"; printf '开始\tfh\t2026-01-01T00:00:00Z\t9.5 1 1\t4\t在跑的 fac 活：远程机上看不到\n' > "$d/ro/load.txt"
+bash -c "$(sed -n '/^load_lines() {/,/^}/p' "$H/scripts/fac")
+load_lines \"\$1/ev\" \"\$1/ro\" fh host \"\$2\" \"\$3\"; cat \"\$1/ev/load.txt\"; rm -rf \"\$1\"" _ "$d" $'t0\t1 1 1\t8\t无' $'t1\t1 1 1\t8\t无')"
+[ "$(printf '%s\n' "$ll" | cut -f1,2,4 | tr '\n\t' '  ')" = "开始 fh 9.5 1 1 结束 fh 读不到 " ]; ok "远程验收的 load.txt：远程自己记的行原样抄进来，没带回来的行写“读不到”，不拿主控机的顶替 $ll" $?
+rm -rf _tmp/factory/slp
+FAKE_RC=3 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没跑完; ok "验收人跑挂了不算过" $?
+FAKE_NOEV=1 acc VERIFIED enga; rcp a1; has "$(cat "$T/o")" 没留下证据; ok "没证据不算过" $?
+FAKE_REAL=真机试登录 acc VERIFIED enga; [ -s _tmp/factory/holds/factory-x ]; ok "替身验不出的自动挂成条件" $?
+# fac accept 机器核 verdict（references/acceptance.md「fac accept 怎么核」）。任务书头部写这一轮的令牌和证据目录的绝对路径
+evd="$(sed -n 's/^证据目录：//p' _tmp/factory/a1/out-enga/got.md | head -1)"; grep -q '^轮次：r[0-9]*-' _tmp/factory/a1/out-enga/got.md && case "$evd" in "$PWD"/_tmp/factory/a1/evidence-*|"$(pwd -P)"/_tmp/factory/a1/evidence-*) ;; *) false;; esac && [ -d "$evd" ]; ok "验收任务书头部写了这一轮的令牌和证据目录的绝对路径 $evd" $?
+# 没带这一轮令牌的 verdict 不算：带别的轮的令牌、没带令牌，都记 INCONCLUSIVE 并说为什么（负向核对：拿掉 accept 里查令牌那一段，前两条仍判 VERIFIED，红）
+FAKE_NOTOK=1 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌'; q=$?; FAKE_NOTOK=none acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ]; ok "verdict 带别的轮的令牌、没带令牌：不算这一轮的，记 INCONCLUSIVE（${p}、${r}）" $?
+# VERIFIED 还要体检退出码是 0：不是 0、没写都降成 INCONCLUSIVE；NOT_VERIFIED 写了非 0 照收（负向核对：拿掉查体检那一段，前两条仍判 VERIFIED，红）
+FAKE_CHECK=2 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '体检退出码是 2，不是 0'; q=$?; FAKE_CHECK=none acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没写体检的退出码'; s2=$?
+FAKE_CHECK=1 acc NOT_VERIFIED enga; t="$(cut -f6 _tmp/factory/a1/accept.tsv)"; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ] && [ "$s2" = 0 ] && [ "$t" = NOT_VERIFIED ]; ok "VERIFIED 但体检退出码不是 0、没写：降成 INCONCLUSIVE；NOT_VERIFIED 不降（${p}、${r}、${t}）" $?
+# 写了没走到的地图行：照收 VERIFIED，每行挂成合并前条件（负向核对：拿掉 vskip 那一行，holds 里没有这一行，红）
+FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; grep -qx '没走到的功能地图行：下单｜小程序入口' _tmp/factory/holds/factory-x; q=$?; [ "$p" = VERIFIED ] && [ "$q" = 0 ]; ok "verdict 写了没走到的地图行：照收 VERIFIED，每行挂成合并前条件" $?
+# verdict 找两处：写进被验收的工作树 _tmp/evidence 也收得到，搬进证据目录并说一声（负向核对：pick_verdict 不看被验收的工作树，红）
+FAKE_EVD="$X/_tmp/evidence" acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '已搬进证据目录'; q=$?; [ "$(cut -f7 _tmp/factory/a1/accept.tsv)" -ge 1 ] && [ "$p" = VERIFIED ] && [ "$q" = 0 ]; ok "verdict 写在被验收的工作树 _tmp/evidence：搬进证据目录、说一声，照收" $?
+# 上一轮留在被验收的工作树里的 verdict（旧令牌），这一轮验收人没写 verdict：不能拿它顶（负向核对：同查令牌那一段）
+acc "" enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌'; q=$?; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ]; ok "上一轮留下的 verdict 不算这一轮的：这一轮没写就记 INCONCLUSIVE" $?
+# must-real.txt 不论结论是什么都挂成合并前条件，放在证据子目录里的也挂（负向核对：只收顶层的 must-real.txt，红）
+FAKE_SUB=sub FAKE_REAL=真机再走一遍 acc NOT_VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; grep -qx '真机再走一遍' _tmp/factory/holds/factory-x; q=$?; [ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ]; ok "must-real.txt 不论结论是什么都挂成合并前条件，证据子目录里的也挂" $?
+FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; [ "$(cut -f6 _tmp/factory/a1/accept.tsv)" = VERIFIED ]; ok "照规矩写的 VERIFIED 收得到" $?
+grep -q 验收守则 _tmp/factory/a1/out-enga/got.md; ok "验收人拿到守则" $?
+[ "$(git -C _tmp/wt-acc-a1 rev-parse HEAD)" = "$(git -C "$X" rev-parse HEAD)" ]; ok "验的是作者那份提交" $?
+rcp a1; ok "真验过的能开回执" $?
+# 同一轮出现两种结论不放行，取最差的（NOT_VERIFIED > INCONCLUSIVE > VERIFIED），说明“结论冲突”：同一份 verdict 里先写 VERIFIED 后写 NOT_VERIFIED；
+# 顶层 VERIFIED、证据子目录里带同一轮令牌的 NOT_VERIFIED（或 INCONCLUSIVE）；报告正文里先后写了两种。只认带这一轮令牌的 verdict，别的轮留下的不进来
+# （负向核对：拿掉 accept 里查冲突那一段，头两条仍判 VERIFIED，红）
+# 同一份里两个词的走 accv，不走 acc：acc 会把 FAKE_VERDICT 换成自己的第一个参数
+accv() { prem; FAKE_VERDICT="$1" bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; }
+accv $'VERIFIED\nNOT_VERIFIED'; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; q=$?
+FAKE_SUBV=NOT_VERIFIED acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; s2=$?
+FAKE_SUBV=INCONCLUSIVE acc VERIFIED enga; t="$(cut -f6 _tmp/factory/a1/accept.tsv)"
+rm -rf "$X/_tmp/evidence"   # 被验收的工作树里上一轮留下的 verdict 先清掉：留着它，就不去报告正文里取结论
+FAKE_SAY=$'先 verdict：NOT_VERIFIED，重跑后 verdict：VERIFIED' acc "" enga; u="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '结论冲突'; s3=$?
+[ "$p" = NOT_VERIFIED ] && [ "$q" = 0 ] && [ "$r" = NOT_VERIFIED ] && [ "$s2" = 0 ] && [ "$t" = INCONCLUSIVE ] && [ "$u" = NOT_VERIFIED ] && [ "$s3" = 0 ]; ok "同一轮出现两种结论（同一份里、顶层和证据子目录、报告正文）：不放行，取最差的，说明结论冲突（${p}、${r}、${t}、${u}）" $?
+# verdict 只认行首的结论词：说明句里提到别的结论词不算冲突（负向核对：vwords 改回“整词出现就算”，红）
+vw="$(bash -c "$(sed -n '/^vwords() {/p' "$H/scripts/fac")"'; d=$(mktemp -d); printf "VERIFIED\n说明：上一轮是 NOT_VERIFIED，这轮修好了\n" > "$d/a"; vwords "$d/a"; rm -rf "$d"')"; [ "$vw" = VERIFIED ]; ok "verdict 说明句里提到别的结论词不算冲突，只认行首的（${vw}）" $?
+accv $'VERIFIED\n再说一遍：VERIFIED'; w="$(cut -f6 _tmp/factory/a1/accept.tsv)"; ! has "$(cat "$T/o")" '结论冲突' && [ "$w" = VERIFIED ]; ok "同一轮写的都是同一个结论词（写了两遍）不算冲突，照收" $?
+bash "$F" hold "$X" --done 试过了 >/dev/null
+bash "$F" hold "$X" 实机走一遍 >/dev/null; land; has "$(cat "$T/o")" 有条件没兑现; ok "答应过的条件没兑现不合" $?
+bash "$F" hold "$X" --done 走过了 >/dev/null
+# fac health 把挂着的几条条件接成一行，用全角分号隔开：tr 按字节切，三字节的全角分号只剩头一个字节，是乱码（负向核对：换回 tr '\n' '；'，这行对不上，红）
+bash "$F" hold "$X" 实机下单 >/dev/null; bash "$F" hold "$X" 再看一眼退款 >/dev/null
+[ "$(bash "$F" health 2>/dev/null | grep '^挂着的条件：factory-x：')" = "挂着的条件：factory-x：实机下单；再看一眼退款" ]; ok "fac health 挂着的几条条件接成一行，全角分号不乱码" $?
+bash "$F" hold "$X" --done 自检挂的，清掉 >/dev/null
+echo 0 > _tmp/factory/last-sweep; land; has "$(cat "$T/o")" 园丁门禁; ok "没巡园不合" $?; date +%s > _tmp/factory/last-sweep
+FAC_FORGE=github FAKE_MAIN=failure land; has "$(cat "$T/o")" "主线 CI 是红的"; ok "主线红不合" $?
+land; has "$(cat "$T/o")" .factory/land; ok "没接代码平台时说清怎么接" $?
+printf '#!/usr/bin/env bash\ngit -C "$1" push -q origin "HEAD:main"\n' > .factory/land; chmod +x .factory/land; commit_factory
+echo 'FAC_CHECK=false' > .factory/config; commit_factory; land; has "$(cat "$T/o")" 全新检出里没过; ok "全新检出没过不合" $?
+echo 'FAC_CHECK=test -f x' > .factory/config; commit_factory; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep
+# 主线往前走一步再变基：改动内容没变，回执仍有效
+echo b > b; git add b; git commit -qm b; git push -q origin HEAD:main; git fetch -q
+git -C "$X" -c user.name=Ubuntu commit -q --amend --no-edit --reset-author; land; has "$(cat "$T/o")" 署名不对; rcsg=$?; [ $rcsg = 0 ] || { echo "--署名 land out--"; cat "$T/o"; git -C "$X" log --format='%an <%ae>' origin/main..HEAD 2>&1 | head -3; }
+ok "机器默认署名不合" $rcsg
+git -C "$X" commit -q --amend --no-edit --reset-author; git branch feat/under factory/x; land; has "$(cat "$T/o")" 叠在没合的分支上; ok "叠分支不合" $?; git branch -qD feat/under
+(if command -v flock >/dev/null 2>&1; then flock 9; sleep 4; else python3 -c 'import fcntl,time; fcntl.flock(9, fcntl.LOCK_EX); time.sleep(4)'; fi) 9>_tmp/factory/land.lock & sleep 1; land; has "$(cat "$T/o")" 一次只合一件; ok "两件不同时合" $?; wait
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/noop"; cp .factory/land "$T/land"; cp "$T/noop" .factory/land; chmod +x .factory/land; commit_factory; land; has "$(cat "$T/o")" 主线; [ $? = 0 ] && [ -d "$X" ]; ok "嘴上说合了、主线上没有，不收尾" $?; cp "$T/land" .factory/land; commit_factory
+git -C "$X" commit -q --allow-empty -m 多一个提交; land; r=$?; git fetch -q; [ $r = 0 ] && git cat-file -e origin/main:x && [ "$(grep -F '合进 main：' "$T/o")" = "合进 main：$(git log -1 --format=%h origin/main) 标题" ]; ok "变基后回执仍有效，合并成功；合完说清合进了什么（主线新提交号和 land 给的标题）" $?
+[ "$(git rev-list --count HEAD..origin/main)" = 1 ]; ok "多个提交压成一个" $?
+V_="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)"; [ "$(awk -F'\t' -v v="$V_" 'NF==6 && $2==v && $3=="factory-x"' _tmp/factory/landed.tsv | wc -l | tr -d ' ')" = 1 ] && grep -q "\"ver\":\"$V_\"" _tmp/factory/cost.jsonl; ok "派工和合并都记了版本" $?
+bash "$F" stats > "$T/o"; grep -q "^$V_" "$T/o" && has "$(cat "$T/o")" 还不稳; ok "stats 按版本出数，样本少会提醒" $?
+[ ! -d "$X" ] && ! git rev-parse -q --verify refs/heads/factory/x >/dev/null; ok "合完删工作树和分支" $?
+mk y two; X="$T/r/_tmp/wt-y"; FAC_AUTHOR=主会话 acc VERIFIED enga; rcp a1; ok "说明作者是谁后能验" $?
+sed 's/^/    /' "$X/y" > "$X/y.tmp" && mv "$X/y.tmp" "$X/y"; git -C "$X" commit -qam indent; rcp a1; has "$(cat "$T/o")" 改动变过; ok "只改缩进也要重验" $?
+rcp --user 我用过了可以; ok "用户本人验过也算" $?
+FAKE_SAY='结论：NO' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; land; has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，没改就不合" $?
+echo x >> "$X/y"; git -C "$X" commit -qam x; land; ! has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，改过就不拦" $?; git -C "$X" reset -q --hard HEAD~1
+grep -q 审查守则 _tmp/factory/j1/out-engb/got.md; ok "审查人拿到守则" $?
+# 审查任务书里行首的“轮次：”只有一行，就是 fac 写的真令牌，说明文字紧跟在它后面：守则报告示例里那一行排在真令牌前面，工人容易照抄示例
+# （负向核对：把示例那一行加回 review.md，就不止一行，红）
+g="_tmp/factory/j1/out-engb/got.md"; [ "$(grep -c '^轮次：' "$g")" = 1 ] && [ "$(sed -n 's/^轮次：//p' "$g")" = "$(cat _tmp/factory/j1/round)" ] && grep -A1 '^轮次：' "$g" | sed -n '2p' | grep -q '报告第一行照抄上面的'; ok "审查任务书里行首的“轮次：”只有 fac 写的那一行真令牌，说明文字在它后面" $?
+FAKE_SAY='结论：YES' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; cp _tmp/factory/last-sweep "$T/ls"; echo 0 > _tmp/factory/last-sweep; FAC_URGENT=用户付不了款 land; a=$?; b="$(cat "$T/o")"; cp "$T/ls" _tmp/factory/last-sweep; ! has "$b" '审查判的是' && has "$b" 急修 && ! has "$b" 园丁门禁 && grep -q 急：用户付不了款 _tmp/factory/bypass.tsv; ok "急修免巡园，留记录" $?
+bash "$F" gates > "$T/o"; grep -qE $'^验收\t[1-9]' "$T/o" && grep -qE $'^巡园\t(1\t0\t1|1\t1\t1|2\t1\t1)' "$T/o"; ok "每道闸的拦截和绕过都算得出" $?
+mk y three; X="$T/r/_tmp/wt-y"; rcp --user 又用过了可以; echo more >> "$X/y"; git -C "$X" commit -qam more; land; has "$(cat "$T/o")" 没有验收回执; ok "改了内容回执作废" $?
+mkdir -p "$T/v/features"; V="$H/scripts/verify-check.sh"; printf -- '---\nname: v\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 替身盖不住的\nx\n' > "$T/v/SKILL.md"; printf '[a](a.md)\n' > "$T/v/features/README.md"; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"
+bash "$V" "$T/v" >/dev/null; [ $? -ne 0 ]; ok "验收 skill 缺节查得出" $?
+echo '## 收尾' >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null && bad=1; echo 只关自己起的 >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null; a=$?; printf '## 子功能\n## 怎么到这里\n## 怎么操作\n## 容易看错的地方\n' > "$T/v/features/b.md"; echo '[b](b.md)' >> "$T/v/features/README.md"; bash "$V" "$T/v" >/dev/null; b=$?; rm "$T/v/features/b.md"; sed '$d' "$T/v/features/README.md" > "$T/s" && cp "$T/s" "$T/v/features/README.md"
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\n### 操作步骤\n### 网页入口\n点下单\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"; bash "$V" "$T/v" >/dev/null; c=$?
+[ $a = 0 ] && [ $b -ne 0 ] && [ $c = 0 ]; ok "验收 skill 齐了放行；只有标题没内容的空壳不放；按入口分小标题写的算写了" $?
+
+# 范围清单棘轮：land 只看本分支相对主线新加的 .md 行；命中就拦，写理由才合并进 bypass.tsv
+# （负向核对：land_item 不调 scope_gate，第一次就合上，前半红；扫整份文件而不是新增行，后面的棘轮用例红；FAC_SCOPE_OK 不记账，后半红）
+mcnt() { git fetch -q; git rev-list --count origin/main; }
+sl() { local xw="$T/r/_tmp/wt-$1"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; bash "$F" land "$xw" 标题 "$T/body" > "$T/o" 2>&1; }
+mk sc1 sc1; W="$T/r/_tmp/wt-sc1"; printf '# 说明\n\n本版不做：后台\n' > "$W/note.md"; git -C "$W" add note.md; git -C "$W" commit -qm 范围说法
+bash "$F" receipt wt-sc1 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); sl sc1; a=$?; r="$(cat "$T/o")"; has "$r" 'note.md:3' && has "$r" '本版不做：后台' && has "$r" '范围只写在' && has "$r" '这里放链接'; b=$?; n1=$(mcnt)
+FAC_SCOPE_OK=用户确认保留 sl sc1; c=$?; n2=$(mcnt); grep -q $'\t范围清单\tfactory-sc1\t用户确认保留$' _tmp/factory/bypass.tsv; d=$?
+[ $q = 0 ] && [ $a -ne 0 ] && [ $b = 0 ] && [ "$n1" = "$n0" ] && [ $c = 0 ] && [ "$n2" = $((n0+1)) ] && [ $d = 0 ] && [ ! -d "$W" ]; ok "land 拦新增的范围清单说法，列出文件行号和原文；FAC_SCOPE_OK 放行并记账（${a}${b}${c}${d}，主线 ${n0}/${n1}/${n2}）" $?
+# 只认写成清单的：列表项、行首词带冒号、表格格、标题，和这类标题下面的列表项；句子中间顺口带到的、“下一版本号”不算（负向核对：词表改回裸子串匹配，这条红）
+SS="$T/ss"; git init -q "$SS"; cat > "$SS/a.md" <<'SSE'
+修完随下一版发出去。
+版本号：下一版本号由 release 算。
+- 排进下一版再说
+- 下一版做登录
+本版不做：导出
+| 后置 | 报表 |
+## 本版不做
+- 导出报表
+普通一段话。
+SSE
+git -C "$SS" add a.md; r="$(python3 "$H/scripts/scope-scan.py" --root "$SS" --scope-file "$SS/none.md" --tree | cut -f1 | cut -d: -f2 | tr '\n' ' ')"
+[ "$r" = "4 5 6 7 8 " ]; ok "范围清单只认写成清单的行，正常叙述不拦（命中 ${r}）" $?
+# 放行规则：范围表本身（这里是 FAC_SCOPE 指到的共享表）、CHANGELOG.md、.factory 台账、行里或所在小节标题带“历史”的
+# （负向核对：豁免名单漏一类，这一类所在的这一件就合不上，红）
+printf '# 共享范围\n' > scope-table.md
+mk sc2 sc2; W="$T/r/_tmp/wt-sc2"
+cat > "$W/CHANGELOG.md" <<'E'
+# 变更
+
+## 下一版
+
+- 记一下
+E
+cat > "$W/scope-table.md" <<'E'
+# 共享范围
+
+本版不做：写在这里是允许的
+E
+cat > "$W/history.md" <<'E'
+# 记录
+
+## 历史
+
+后置：以前就是这样写
+E
+cat > "$W/inline.md" <<'E'
+# 说明
+
+这一行是历史：next release 只作记录
+E
+mkdir -p "$W/.factory"; cat > "$W/.factory/weeds.md" <<'E'
+# 台账
+
+deferred：旧台账
+E
+git -C "$W" add CHANGELOG.md scope-table.md history.md inline.md .factory/weeds.md; git -C "$W" commit -qm 放行规则
+bash "$F" receipt wt-sc2 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); FAC_SCOPE=scope-table.md sl sc2; a=$?; r="$(cat "$T/o")"; n1=$(mcnt); rm -f scope-table.md; git rebase -q origin/main; rb=$?
+[ $q = 0 ] && [ $a = 0 ] && [ "$n1" = $((n0+1)) ] && [ $rb = 0 ] && ! has "$r" '范围清单'; ok "land 放行范围表、CHANGELOG、.factory 台账、行内和历史小节里的范围说法" $?
+# 棘轮：主线上本来有的范围说法不拦；这次只加一行普通说明，照合
+mk sc3 sc3; W="$T/r/_tmp/wt-sc3"; printf '补充说明\n' >> "$W/note.md"; git -C "$W" add note.md; git -C "$W" commit -qm 补充说明
+bash "$F" receipt wt-sc3 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); sl sc3; a=$?; n1=$(mcnt)
+[ $q = 0 ] && [ $a = 0 ] && [ "$n1" = $((n0+1)) ]; ok "land 棘轮：老文档里本来就有的范围说法不拦，只查这次新增行" $?
+# fac health 用同一套放行规则扫全仓库跟踪的 .md，列条数和前 5 处，只报告不改退出码
+# （负向核对：health 不调 scope_health，条数行没有，红；只扫 diff 不扫全仓库，两处都列不出来，红；把结果接进 bad，退出码变非 0，红）
+bash "$F" health > "$T/hscope" 2>&1; a=$?; hs="$(cat "$T/hscope")"; has "$hs" '范围清单说法：全仓库 2 处' && has "$hs" 'note.md:3' && has "$hs" 'scope-table.md:3'; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "fac health 列出全仓库范围清单说法的条数和位置，只报告不改退出码" $?
+
+# 攒一批合（fac land --batch）：每件照单件过闸，整批一次 CI，主线一件一个提交、顺序同参数；红了二分剔一件重跑一次

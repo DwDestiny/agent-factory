@@ -18,7 +18,7 @@ if [ -z "${FAC_LEAD:-}" ]; then
 fi; export FAC_LEAD; unset FAC_INVOKED
 codex_lead() { [ "${FAC_LEAD:-}" = codex ]; }
 case "${1:-help}" in
-selfcheck) exec bash "$HERE/selfcheck.sh";;
+selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
 commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
   case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
