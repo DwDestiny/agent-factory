@@ -217,7 +217,7 @@ premise_gate() { local k="$1" job="$2" n fp rec rn stale=""; n="$(awk -F'\t' -v 
   [ "${n:-0}" -ge 2 ] || return 0
   printf '共同前提闸：%s 已经 %s 轮验收没过，这是第 %s 次，不许原样再派。三条规矩：环境失败不算一轮，修环境重跑；常规测试不做耗时判断；第 3 轮还不过先反查任务书和方案，同处错两次换层（references/bug-fix.md）。\n' "$k" "$n" "$((n+1))"
   if [ -s "$FD/$job/premise.md" ]; then fp="$(hash12 < "$FD/$job/premise.md")"
-    rec="$(awk -F'\t' -v k="$k" '$1==k{r=$4"\t"$5}END{print r}' "$FD/premise.tsv" 2>/dev/null)"; rn="${rec%%$'\t'*}"
+    rec="$(awk -F'\t' -v k="$k" '$2==k{r=$4"\t"$5}END{print r}' "$FD/premise.tsv" 2>/dev/null)"; rn="${rec%%$'\t'*}"
     [ "${rec#*$'\t'}" = "$fp" ] && [ "$n" -gt "${rn:-0}" ] && stale=$((n-rn))
   else fp=-; fi
   if [ -n "$stale" ]; then   # 上次放行以后又没过了，文件没动：这就是原样再派
