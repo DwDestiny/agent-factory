@@ -560,7 +560,7 @@ FAKE_SUB=sub FAKE_REAL=真机再走一遍 acc NOT_VERIFIED enga; p="$(cut -f6 _t
 FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; [ "$(cut -f6 _tmp/factory/a1/accept.tsv)" = VERIFIED ]; ok "照规矩写的 VERIFIED 收得到" $?
 grep -q 验收守则 _tmp/factory/a1/out-enga/got.md; ok "验收人拿到守则" $?
 # 出了结论，验收工作树和 acc/ 分支就收掉（结论、报告、台账在 _tmp/factory/<活名> 下留着）：验的是哪份提交看 accept.tsv 第 2 列（负向核对：accept 结尾不收工作树，“工作树不在了”红）
-[ "$(cut -f2 _tmp/factory/a1/accept.tsv)" = "$(git -C "$X" rev-parse HEAD)" ] && [ ! -e _tmp/wt-acc-a1 ] && ! git rev-parse -q --verify refs/heads/acc/a1 >/dev/null 2>&1 && [ -s _tmp/factory/a1/accept.tsv ] && [ -d _tmp/factory/a1/evidence-*/ ]; ok "验的是作者那份提交（记在 accept.tsv）；出了结论验收工作树和分支收掉，证据和台账留着" $?
+[ "$(cut -f2 _tmp/factory/a1/accept.tsv)" = "$(git -C "$X" rev-parse HEAD)" ] && [ ! -e _tmp/wt-acc-a1 ] && ! git rev-parse -q --verify refs/heads/acc/a1 >/dev/null 2>&1 && [ -s _tmp/factory/a1/accept.tsv ] && [ -n "$(ls -d _tmp/factory/a1/evidence-*/ 2>/dev/null)" ]; ok "验的是作者那份提交（记在 accept.tsv）；出了结论验收工作树和分支收掉，证据和台账留着" $?
 rcp a1; ok "真验过的能开回执" $?
 # 同一轮出现两种结论不放行，取最差的（NOT_VERIFIED > INCONCLUSIVE > VERIFIED），说明“结论冲突”：同一份 verdict 里先写 VERIFIED 后写 NOT_VERIFIED；
 # 顶层 VERIFIED、证据子目录里带同一轮令牌的 NOT_VERIFIED（或 INCONCLUSIVE）；报告正文里先后写了两种。只认带这一轮令牌的 verdict，别的轮留下的不进来
@@ -2415,7 +2415,7 @@ mkout rec   # 没过期：留
 mkout use; sleep 60 & upid=$!; echo "$upid" > "$DRH/fac/out/use/worker.pid"; age "$DRH/fac/out/use"   # 工人进程还在：留
 mkout hel; age "$DRH/fac/out/hel"   # 主控机上有保留的占用登记：留
 mkout dir; mkwork dir; echo 改动 > "$DRH/fac/work/dir/dirty.txt"; age "$DRH/fac/out/dir"; age "$DRH/fac/work/dir"   # 有没提交的改动：留
-mkout unp; mkwork unp; echo 没推 > "$DRH/fac/work/unp/unpushed.txt"; git -C "$DRH/fac/work/unp" add unpushed.txt; git -C "$DRH/fac/work/unp" commit -qm unpushed; age "$DRH/fac/out/unp"; age "$DRH/fac/work/unp"   # 提交没推上裸仓库：留
+mkout unp; mkwork unp; echo 没推 > "$DRH/fac/work/unp/unpushed.txt"; git -C "$DRH/fac/work/unp" add unpushed.txt; git -C "$DRH/fac/work/unp" commit -qm unpushed; git -C "$DRH/fac/work/unp" push -q "$BG" HEAD:refs/heads/ghost; age "$DRH/fac/out/unp"; age "$DRH/fac/work/unp"   # 提交没推上裸仓库的 cutw（只在 ghost 上）：留；ghost 的提交主控机仓库里没有
 mkwork onlyw; age "$DRH/fac/work/onlyw"   # 只剩工作目录，干净、都推上了：删
 mkout lnk; rm -rf "$DRH/fac/out/lnk"; ln -s "$T/elsewhere" "$DRH/fac/out/lnk"   # 软链接：不碰
 mkout "sp ace"; age "$DRH/fac/out/sp ace"; mkdir -p "$DRH/fac/out/-weird"; age "$DRH/fac/out/-weird"   # 名字带空格、- 开头：不像活名，留
@@ -2431,7 +2431,7 @@ git --git-dir="$BG" update-ref refs/heads/fac/mat-old "$csha"; touch_rel -400000
 git --git-dir="$BG" update-ref refs/heads/fac/mat-new "$csha"   # 没过期：留
 git --git-dir="$BG" update-ref refs/heads/br2 "$csha"; touch_rel -400000 "$BG/refs/heads/br2"   # 作者分支：没有对应目录、过期、提交主控机仓库里有：删
 git --git-dir="$BG" update-ref refs/heads/br1 "$csha"; touch_rel -400000 "$BG/refs/heads/br1"; mkdir -p "$DRH/fac/out/br1job"; printf 'BRANCH=br1\n' > "$DRH/fac/out/br1job/run.env"   # 还有结果目录记着它：留
-git -C "$DRH/fac/work/unp" push -q "$BG" HEAD:refs/heads/ghost; touch_rel -400000 "$BG/refs/heads/ghost"   # 提交主控机仓库里没有（只推到了裸仓库的 ghost 上）：留
+touch_rel -400000 "$BG/refs/heads/ghost"   # 提交主控机仓库里没有（只在裸仓库的 ghost 上）：留
 senv="FAC_PLACE_CONN=fh FAC_JOB=swp1 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE=$SP/_tmp/wt-cut FAC_BRIEF=$SP/_tmp/factory/dcut2/brief.run.md FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT=$SP FAC_PROJECT=schedproj DRIVER_REMOTE_HOME=$DRH"
 rm -rf _tmp/factory/swp1; env $senv FAC_OUT="$SP/_tmp/factory/swp1/out-zcode" PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push > "$T/swpush" 2>&1; sw=$?
 swtxt="$(cat _tmp/factory/swp1/out-zcode/remote-sweep.txt 2>/dev/null)"; swb=0

@@ -178,6 +178,7 @@ sweep_dirs() {
       n="${p##*/}"
       if ! okname "$n"; then echo "留 ${n}：名字不像活名"; continue; fi
       o="$HOME/fac/out/$n"; w="$HOME/fac/work/$n"
+      if [ "$d" = "$HOME/fac/work" ] && [ -e "$o" ]; then continue; fi   # 结果目录还在的，out 那一轮按一对核过、说过了
       if [ -L "$o" ] || [ -L "$w" ] || { [ -e "$o" ] && ! facroot "$o"; } || { [ -e "$w" ] && ! facroot "$w"; }; then echo "留 ${n}：目录是软链接或不在 ~/fac 下"; continue; fi
       [ "$n" = "$JOB" ] && continue   # 这次要派的活自己：不算残留，不用说
       if inuse "$n"; then echo "留 ${n}：主控机上有它的占用登记（在用，或待恢复）"; continue; fi
