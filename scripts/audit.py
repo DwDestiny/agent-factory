@@ -3,6 +3,9 @@
 import glob, json, os, re, sys, time
 from datetime import datetime
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import metrics  # noqa: E402
+
 HOME = os.path.expanduser("~")
 C = os.environ.get("CLAUDE_CONFIG_DIR") or HOME + "/.claude"
 
@@ -187,7 +190,7 @@ def sample(fd, n, grader):
     import random
     done = {(r[2], r[3], r[0]) for r in tsv(f"{fd}/grades.tsv") if len(r) > 3}
     last = {}
-    for d in jsonl(f"{fd}/cost.jsonl"):
+    for d in metrics.end_rows(f"{fd}/cost.jsonl"):
         last[(d.get("job"), d.get("engine"))] = d
     week, pool = time.time() - 7 * 86400, []
     for (job, eng), d in last.items():
@@ -247,7 +250,7 @@ def stats(fd):
     V, NO = {}, "没记版本"
     def at(v):
         return V.setdefault(v or NO, dict(run=0, fail=0, land=0, rev=0, au=0, acc=0, ok=0, byp=0, g=0, gok=0))
-    for d in jsonl(f"{fd}/cost.jsonl"):
+    for d in metrics.end_rows(f"{fd}/cost.jsonl"):
         x = at(d.get("ver"))
         x["run"] += 1
         x["fail"] += d.get("rc") != 0
