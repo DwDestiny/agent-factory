@@ -10,11 +10,12 @@
 | 本机命令行 × verdict 写了没走到的地图行 | 本文件覆盖 |
 | 本机命令行 × must-real.txt 在证据子目录里，结论是 NOT_VERIFIED | 本文件覆盖 |
 | 本机命令行 × verdict 写在被验收的工作树 `_tmp/evidence/` | 本文件覆盖 |
-| 远程、插件场所 × 证据没带回来、结论取自报告正文 | 还没写，改了先补（要真远程，见“容易看错的地方”） |
+| 没有 verdict 文件、结论只写在报告正文里 | 判 INCONCLUSIVE，正文那句只带出来给人参考；`fac selfcheck` 用替身验了 |
+| 远程、插件场所 × 证据没带回来 | 还没写，改了先补（要真远程，见“容易看错的地方”） |
 
 ## 怎么到这里
 
-主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`。`fac` 每派一次发一个新的轮次令牌，连同证据目录的绝对路径写进验收任务书头部，令牌另记在 `_tmp/factory/<活名>/round`。验收人照 `references/acceptance-verify.md`「交什么」写 `verdict`。收结果时只认带同一令牌的 verdict；体检退出码不是 0 或没写，VERIFIED 记成 INCONCLUSIVE；同一轮出现两种结论（同一份里写了两个词、顶层和证据子目录里不一样、报告正文里两处不一样）不放行，取最差的并说明结论冲突；没走到的地图行照收，但每行挂成合并前条件；`must-real.txt` 不论结论是什么都挂，行首标“发版前：”的挂发版前，没标按合并前。规则在 `references/acceptance.md`「fac accept 怎么核」，代码在 `scripts/fac` 的 `accept` 一节和 `round_result`。
+主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`。`fac` 每派一次发一个新的轮次令牌，连同证据目录（工作树的相对路径 `_tmp/evidence/`）写进验收任务书头部，令牌另记在 `_tmp/factory/<活名>/round`。验收人照 `references/acceptance-verify.md`「交什么」写 `verdict`。收结果时只认带同一令牌的 verdict；体检退出码不是 0 或没写，VERIFIED 记成 INCONCLUSIVE；同一轮出现两种结论（同一份里写了两个词、顶层和证据子目录里不一样、报告正文里两处不一样）不放行，取最差的并说明结论冲突；没走到的地图行照收，但每行挂成合并前条件；`must-real.txt` 不论结论是什么都挂，行首标“发版前：”的挂发版前，没标按合并前。规则在 `references/acceptance.md`「fac accept 怎么核」，代码在 `scripts/fac` 的 `accept` 一节和 `round_result`。
 
 ## 怎么操作
 
@@ -50,7 +51,7 @@ for i in 1 2 3 4 5 6 7 8; do brief $i; done
 grep -q '^轮次：r[0-9]*-' "$VF_PROJECT/_tmp/factory/accv1/brief.md" 2>/dev/null && bad=$((bad+1))   # 没派过之前任务书里还没有令牌
 rm -f "$VF_PROJECT/_tmp/factory/holds/factory-authorx"; rm -rf "$VF_PROJECT/_tmp/wt-authorx/_tmp/evidence"
 one '== 验收 accv1：VERIFIED' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n跳过的地图行：无\n'
-grep -q '^轮次：r1-' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && grep -q "^证据目录：$VF_PROJECT/_tmp/factory/accv1/evidence-" "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" || bad=$((bad+1))   # 任务书头部：令牌、证据目录的绝对路径
+grep -q '^轮次：r1-' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && grep -qx '证据目录：_tmp/evidence/' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && ! grep -q "$VF_PROJECT" "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" || bad=$((bad+1))   # 任务书头部：令牌、证据目录只写工作树相对路径
 one '记 INCONCLUSIVE：verdict 没带这一轮的令牌' FAKE_V='VERIFIED\n轮次：r0-别的轮\n体检：0\n'
 one '体检退出码是 2，不是 0' FAKE_V='VERIFIED\n轮次：TOK\n体检：2\n'
 one 'verdict 没写体检的退出码' FAKE_V='VERIFIED\n轮次：TOK\n'
@@ -73,4 +74,4 @@ mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdic
 
 - “记 INCONCLUSIVE”后面的原因才是这次验的依据（没带令牌、体检不是 0、没写体检），只看到 INCONCLUSIVE 不算分得清。
 - 挂上的条件在 `_tmp/factory/holds/<分支名>`（合并前）和同目录的 `.release`（发版前）；一块跑完要再看一眼：跳过的行带“没走到的功能地图行：”前缀，`must-real.txt` 的行原样。不兑现，`fac land` 不合合并前那类，`fac ready` 拦发版前那类。
-- 工人那边看不到 `_tmp/factory/` 时，verdict 写进工作树的 `_tmp/evidence/` 一样收得到；结论取自报告正文那条路（证据没带回来）这里没盖到，只有 `fac selfcheck` 用替身验了。
+- 证据一律写工作树 `_tmp/evidence/`（相对路径，不写主控机绝对路径）；本机、沙箱、远端、插件一样，拉回时带回，`fac accept` 收尾搬进证据目录。证据没拉回、拉回来了但没有这一轮的 verdict、verdict 轮次不对是三种结果。
