@@ -60,10 +60,10 @@ quota_wait() {
     echo "没派出去：$eng 额度用完，${why}。$([ "${FAC_RESUME:-0}" -ge 5 ] && echo "已经接着派过 5 次" || echo "等不到那么久")，换一家：fac next $role" >&2; exit 75; fi
   # 等之前就把这一轮的令牌定下来，恢复以后还用它：泵开工时记下的就是这个，换一个它会当成没跑起来、再派一遍
   [ "${FAC_RESUME:-0}" -gt 0 ] || [ -n "${FAC_HALFWAY:-}" ] || export FAC_ROUND="$(round_tok "$job" "$role")"; printf '%s\n' "$FAC_ROUND" > "$FD/$job/round"
+  # 等的时候被停（Ctrl-C、kill）：自己那份登记带走，不留一条“没人等着”的在体检里。要在写登记以前挂上：写完才挂，信号落在中间就直接死，登记留下（2026-12-15 macOS CI 红过）
+  stop_signal=""; trap 'stop_signal=TERM' TERM; trap 'stop_signal=INT' INT; trap 'stop_signal=HUP' HUP
   mkdir -p "$FD/quota-wait"; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$t" "$$" "$eng" "$job" "$wt" "$tmo" "$role" > "$qf"
   echo "${job}：$eng 额度用完，${why}，到点自动接着跑，进度留在工作树里。等不及就换一家派同名活，这边会自己退出" >&2
-  # 等的时候被停（Ctrl-C、kill）：自己那份登记带走，不留一条“没人等着”的在体检里
-  stop_signal=""; trap 'stop_signal=TERM' TERM; trap 'stop_signal=INT' INT; trap 'stop_signal=HUP' HUP
   t=$((t + ${FAC_QUOTA_JITTER:-$((20 + RANDOM % 100))}))   # 错开几十秒，别一到点全挤上去又被限流
   while [ "$(date +%s)" -lt "$t" ]; do
     fac_sleep "${FAC_QUOTA_POLL:-15}"
