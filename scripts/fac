@@ -315,7 +315,7 @@ land_env() { local key="$1" last now merged mc; factory_gate "$key"; last="$(cat
 # 署名闸：单件查工作树上的分支；批里的件还查摘出来、要进主线的那一个提交。land_sign <工作树> <键> [范围]
 land_sign() { local bn; bn="$(badname "$1" "${3:-}")"; [ -z "$bn" ] || block 署名 "$2" "提交署名不对：${bn}。先在项目里 git config user.name、user.email，再 git -C $1 rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"; }
 # land_item <工作树> <键> [batch]：单件在这里变基工作树；批次不动工人的工作树，只查和主线冲不冲突，提交稍后在批次分支上现做
-land_item() { local wt="$1" key="$2" br bn st_; br="$(git -C "$wt" symbolic-ref -q --short HEAD)"
+land_item() { local wt="$1" key="$2" br bn st_ tip; br="$(git -C "$wt" symbolic-ref -q --short HEAD)"
   [ -s "$FD/holds/$key" ] && block 条件 "$key" "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $wt --done <证据>"
   if [ "${3:-}" = batch ]; then git -C "$wt" merge-tree --write-tree "origin/$BASE" HEAD >/dev/null 2>&1 || die "变基有冲突，派一件变基任务"
   else git -C "$wt" fetch -q origin || die "拉不到远端"
@@ -323,10 +323,25 @@ land_item() { local wt="$1" key="$2" br bn st_; br="$(git -C "$wt" symbolic-ref 
   land_sign "$wt" "$key"
   st_="$(git -C "$wt" for-each-ref --merged HEAD --no-merged "origin/$BASE" --format='%(refname:short)' refs/heads | grep -vxF "$br" | grep -v '^acc/')"
   [ -z "$st_" ] || block 叠分支 "$key" "叠在没合的分支上：$(echo $st_)。先合底下那条，再合这条"
-  # 批里的件的提交稍后才做，查改动的两道闸等摘出来再查（land_content），查的是进主线的那一个
-  [ "${3:-}" = batch ] || land_content "$key" "$(patchid "$wt")"; return 0; }
+  # 批里的件的提交稍后才做，范围清单和查改动的两道闸等摘出来再查（land_content），查的是进主线的那一个
+  if [ "${3:-}" != batch ]; then tip="$(git -C "$wt" rev-parse HEAD)"; scope_gate "$key" "origin/$BASE...$tip" "$tip"; land_content "$key" "$(patchid "$wt")"; fi; return 0; }
 # 这个改动指纹有没有验收回执：有就输出 VERIFIED。vrec <改动指纹>
 vrec() { cut -f1 "$FD/receipts/$1" 2>/dev/null; }
+# 范围清单的扫描只在 scripts/scope-scan.py 一处：diff 查新增行（棘轮），tree 查全仓库。scope_gate <键> <范围> <新提交>
+scope_scan() { python3 "$HERE/scope-scan.py" --root "$ROOT" --scope-file "$(scope_file)" "$@"; }
+scope_gate() { local key="$1" range="$2" newrev="$3" out sf rc; scope_require; sf="$(scope_file)"
+  out="$(scope_scan --diff "$range" --newrev "$newrev" 2>&1)"; rc=$?
+  [ "$rc" = 0 ] || die "范围清单检查没跑成：$out"
+  [ -n "$out" ] || return 0
+  [ -n "${FAC_SCOPE_OK:-}" ] && { skiplog 范围清单 "$key" "$FAC_SCOPE_OK"; return 0; }
+  block 范围清单 "$key" "这次改动新加的 .md 行里写了范围清单。范围只写在 ${sf}；这里放链接："$'\n'"$(printf '%s\n' "$out" | sed 's/^/  /')"$'\n'"确要合：FAC_SCOPE_OK=理由"; }
+# fac health 只列全仓库还有多少处，不改退出码
+scope_health() { local out rc cnt sf; sf="$(scope_file)"; out="$(scope_scan --tree 2>&1)"; rc=$?
+  [ "$rc" = 0 ] || { echo "范围清单检查没跑成：$out"; return 0; }
+  [ -n "$out" ] || return 0
+  cnt="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+  echo "范围清单说法：全仓库 ${cnt} 处；前 5 处（范围只写在 ${sf}；别的文档放链接）："
+  printf '%s\n' "$out" | sed -n '1,5s/^/  /'; }
 # 查改动本身的闸，认改动指纹：最近一次审查判了 NO、之后一个字没改；有验收回执。单件查变基后的分支；批里的件查摘出来要进主线的那个提交，
 # 变基、叠在前面的改动上以后内容变了的，原回执不作数。land_content <键> <改动指纹> [没有回执时先说什么]
 land_content() { local key="$1" id="$2"
@@ -1130,6 +1145,7 @@ land)
         for j in "$@"; do
           if ! t="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null)"; then f="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null | sed -n '2,/^$/p' | cut -f2 | grep . | sort -u | head -5 | tr '\n' ' ')"; omit "${BJ[KJ[j]]}" "和前面的冲突（${f% }），这批合完再单独 fac land"; continue; fi
           c="$(aucommit "$cur" "$t" "${BM[KJ[j]]}" "${SQ[j]}")"
+          r="$(scope_gate "$(brkey "${BW[KJ[j]]}")" "$cur..$c" "$c" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
           r="$(land_sign "${BW[KJ[j]]}" "$(brkey "${BW[KJ[j]]}")" "$cur..$c" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
           id="$(patchid "$ROOT" "$cur..$c")"; why=""; [ -z "$(vrec "${PID[j]}")" ] || why="验收以后改动变了，回执不作数，要重验（变基到新主线、叠在前面的改动上，进主线的改动和验收时的不一样）。先 git -C ${BW[KJ[j]]} rebase origin/$BASE"
           r="$(land_content "$(brkey "${BW[KJ[j]]}")" "$id" "$why" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
@@ -1268,6 +1284,7 @@ health)
     [ $(( $(date +%s) - t )) -gt 172800 ] && [ -n "$(git -C "$w" log -1 --format=%h "origin/$BASE..HEAD")" ] && echo "老分支：${b}，离开主线 $(( ($(date +%s)-t)/86400 )) 天，拆小先合或者放弃"; done
   [ "$(git config user.name)" ] || echo "没配提交署名：git config user.name、user.email"
   intake_todo
+  scope_health
   # 几条条件接成一行、全角分号隔开。不用 tr：它按字节切，三字节的全角分号只剩头一个字节，成了乱码
   for h in "$FD"/holds/*; do [ -s "$h" ] && echo "挂着的条件：$(basename "$h")：$(awk '{ if (NR > 1) printf "；"; printf "%s", $0 } END { print "" }' "$h")"; done
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 tok < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; read -r sn st <<<"$(steps "$pid" "$out")"; echo "在跑：${job}（${role}）$(( ($(date +%s)-t0)/60 )) 分钟${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"; done
