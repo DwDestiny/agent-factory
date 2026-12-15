@@ -203,12 +203,24 @@ load_note() {   # load_note <证据目录> <开始|结束>
   [ -n "$r" ] || r=" 无"; printf '%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n' "$2" "$(date -u +%FT%TZ)" "${l:-拿不到}" "$(ncpu)" "${r# }" >> "$1/load.txt"; set -- $l; echo "${1:-}"; }
 # 第 3 次不过（references/bug-fix.md「第 3 轮还不过」）：同一分支在 accepts.tsv 里已有 2 轮以上没过（这次就是第 3 次），先写“这几轮的共同前提”才派，不许原样再派。
 # 行尾标了“环境失败”的不算一轮，没标的全算。写了放行并点出三条规矩；没写拦（照别的闸记 blocked.tsv）；FAC_NO_PREMISE=理由 放行并记 bypass.tsv
-premise_gate() { local k="$1" job="$2" n; n="$(awk -F'\t' -v k="$k" '$3==k && $5!="VERIFIED" && $6!="环境失败"{c++}END{print c+0}' "$FD/accepts.tsv" 2>/dev/null)"
+# 绑轮次：放行时（写了文件的、写了理由的都算）把“当时没过几轮”和 premise.md 的指纹记进 premise.tsv，按分支记。之后每多一轮没过，premise.md 必须变过：
+# 和上次放行时一个字不差就拦。不然只挡一次，第 4、5 次原样再派照样烧钱。按分支记，换个活名、把旧文件原样拷过去也算原样
+premise_gate() { local k="$1" job="$2" n fp rec rn stale=""; n="$(awk -F'\t' -v k="$k" '$3==k && $5!="VERIFIED" && $6!="环境失败"{c++}END{print c+0}' "$FD/accepts.tsv" 2>/dev/null)"
   [ "${n:-0}" -ge 2 ] || return 0
   printf '共同前提闸：%s 已经 %s 轮验收没过，这是第 %s 次，不许原样再派。三条规矩：环境失败不算一轮，修环境重跑；常规测试不做耗时判断；第 3 轮还不过先反查任务书和方案，同处错两次换层（references/bug-fix.md）。\n' "$k" "$n" "$((n+1))"
-  [ -s "$FD/$job/premise.md" ] && return 0
-  [ -n "${FAC_NO_PREMISE:-}" ] && { skiplog 没写共同前提 "$k" "$FAC_NO_PREMISE"; return 0; }
+  if [ -s "$FD/$job/premise.md" ]; then fp="$(hash12 < "$FD/$job/premise.md")"
+    rec="$(awk -F'\t' -v k="$k" '$1==k{r=$4"\t"$5}END{print r}' "$FD/premise.tsv" 2>/dev/null)"; rn="${rec%%$'\t'*}"
+    [ "${rec#*$'\t'}" = "$fp" ] && [ "$n" -gt "${rn:-0}" ] && stale=$((n-rn))
+  else fp=-; fi
+  if [ -n "$stale" ]; then   # 上次放行以后又没过了，文件没动：这就是原样再派
+    [ -n "${FAC_NO_PREMISE:-}" ] || block 共同前提 "$k" "上次放行以后又没过了 ${stale} 轮（现在一共 ${n} 轮），$FD/$job/premise.md 一个字没改，这就是原样再派。照新没过的那几轮更新它：这几轮的任务书都假定了什么、哪条不成立、这次改了什么，再派。确要直接派：FAC_NO_PREMISE=理由"
+    skiplog 没写共同前提 "$k" "$FAC_NO_PREMISE"; premise_rec "$k" "$job" "$n" "$fp"; return 0
+  fi
+  [ -s "$FD/$job/premise.md" ] && { premise_rec "$k" "$job" "$n" "$fp"; return 0; }
+  [ -n "${FAC_NO_PREMISE:-}" ] && { skiplog 没写共同前提 "$k" "$FAC_NO_PREMISE"; premise_rec "$k" "$job" "$n" "$fp"; return 0; }
   block 共同前提 "$k" "还没写 $FD/$job/premise.md：这几轮的共同前提（前几轮的任务书都假定了什么、哪条不成立、这次改了什么），照它改任务书再派。确要直接派：FAC_NO_PREMISE=理由"; }
+# 共同前提放行记录 premise.tsv：时间、分支、活名、当时没过几轮、premise.md 的指纹（没写文件是 -）
+premise_rec() { mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$4" >> "$FD/premise.tsv"; }
 # 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
 goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
 design_more() { scope_require; goal_check && doc_check "$(scope_file)" "$SKD/assets/templates/plan/versions.md"; }
