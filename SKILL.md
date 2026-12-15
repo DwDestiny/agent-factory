@@ -26,7 +26,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 
 前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。
 
-文中 `fac` 就是 `scripts/fac`，在项目目录里用完整路径运行。
+文中 `fac` 就是 `scripts/fac`，用完整路径运行。
 
 ## 每次醒来先做三步
 1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。
@@ -85,7 +85,7 @@ fac init | resources | cap  建目录 | 探资源 | 看余量
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
 fac next <角色> [--not <引擎>] [--fast]  选哪家；角色：作者 审查 验收 设计 调研
 fac plan <活名> <引擎> <角色>  预演场所，不登记
-fac go  run 别名（参数同 run）
+fac factory [local --ack <原话> | rm]  .factory 只放本地：列 | 记 | 撤
 fac run <引擎> <活名> <工作树> [秒] [角色]  选场所并等结果，打印放哪、为什么
 fac pump [分钟]  队列派活，或等叫醒
 fac dispatch  调度室：全厂常驻循环按份额派活

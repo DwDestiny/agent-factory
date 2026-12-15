@@ -102,7 +102,7 @@ sleep "${FAKE_SLEEP:-0}"; printf '报告 %s\n%s\n' $RANDOM "${FAKE_SAY:-}" > "$3
 # 验收活照真验收人：verdict 第一行是结论，后面带这一轮的令牌（抄任务书头部的“轮次：”）、体检退出码、没走到的地图行；证据默认写工作树的 _tmp/evidence
 [ -n "${FAKE_VERDICT:-}" ] && { tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; [ -n "${FAKE_NOTOK:-}" ] && [ "${FAKE_NOTOK:-}" != none ] && tok=r0-别的轮
   d="${FAKE_EVD:-$1/_tmp/evidence}${FAKE_SUB:+/$FAKE_SUB}"; mkdir -p "$d"
-  { printf '%s\n' "$FAKE_VERDICT"; [ "${FAKE_NOTOK:-}" = none ] || printf '轮次：%s\n' "$tok"; [ "${FAKE_CHECK:-0}" != none ] && printf '体检：%s\n' "${FAKE_CHECK:-0}"; [ -n "${FAKE_SKIP:-}" ] && printf '跳过的地图行：\n- %s\n' "$FAKE_SKIP"; true; } > "$d/verdict"
+  { printf '%s\n' "$FAKE_VERDICT"; [ "${FAKE_NOTOK:-}" = none ] || printf '轮次：%s\n' "$tok"; [ "${FAKE_CHECK:-0}" != none ] && printf '体检：%s\n' "${FAKE_CHECK:-0}"; [ -n "${FAKE_SKIP:-}" ] && printf '跳过的地图行：\n- %s\n' "$FAKE_SKIP"; true; } > "$d/${FAKE_VNAME:-verdict}"   # FAKE_VNAME：验收人把结论文件写成别的名字（verdict.txt、result.txt）
   [ -n "${FAKE_NOEV:-}" ] || echo 截图 > "$d/1.txt"; [ -n "${FAKE_REAL:-}" ] && echo "$FAKE_REAL" > "$d/must-real.txt"; }
 # 同一轮多出一份结论不一样的 verdict：放在证据子目录里，带同一轮的令牌
 [ -n "${FAKE_SUBV:-}" ] && { s="${FAKE_EVD:-$1/_tmp/evidence}/sub"; mkdir -p "$s"; printf '%s\n轮次：%s\n体检：0\n' "$FAKE_SUBV" "$(sed -n 's/^轮次：//p' "$2" | head -1)" > "$s/verdict"; }
