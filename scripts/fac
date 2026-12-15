@@ -218,6 +218,23 @@ receipt_state() { local z="$1" ctx="$2" legacy="$3" f first fz fctx fcode st; f=
   cut -f1 "$FD/receipts/$legacy" 2>/dev/null; }
 # 只看这张回执开出去没有（批次里用它判断“原来有回执、摘出来对不上”），不作有效性的结论
 receipt_known() { local z="$1" legacy="$2"; [ -s "$FD/receipts/v2-$z" ] && { echo VERIFIED; return 0; }; cut -f1 "$FD/receipts/$legacy" 2>/dev/null; }
+# 发版分支不要求整段只有一张回执：一段一段认（单件验过的各自有回执，后面跟升版本号、补文档的提交由脚本认定，合主线进来的不算自己的改动）。
+# 都认得出返回 0；认不出把第一个没着落的提交写进 UNCOV
+receipts_cover() { local d="$1" c s e n i far r=""; local -a C R; C=(); UNCOV=""
+  while read -r c; do C+=("$c"); done < <(git -C "$d" rev-list --first-parent --reverse "origin/$BASE..HEAD"); n=${#C[@]}; R[0]=1; far=0
+  for ((s=0;s<n;s++)); do [ "${R[s]:-}" = 1 ] || continue
+    for ((e=s;e<n && e<s+12;e++)); do [ "${R[e+1]:-}" = 1 ] && continue; r="${C[s]}^..${C[e]}"
+      if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
+      elif receipt_parts "$d" "$r"; [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then :
+      elif [ "$e" = "$s" ] && [ -n "$(python3 "$HERE/receiptid.py" --classify "$d" "$r" 2>/dev/null | head -1)" ]; then :
+      elif [ "$e" = "$s" ] && base_merge "$d" "${C[e]}"; then :
+      else continue; fi
+      R[e+1]=1; [ "$far" -gt "$e" ] || far=$((e+1)); done; done
+  [ "${R[n]:-}" = 1 ] || { UNCOV="$(git -C "$d" log -1 --format='%h %s' "${C[far]}")"; return 1; }; }
+# 只是把主线合进来、没手动改过：另一头的提交都在主线上，而且自动合的结果和这个提交一模一样（git 太旧没有 merge-tree --write-tree 的，当成改过）
+base_merge() { local p; p="$(git -C "$1" rev-parse -q --verify "$2^2")" || return 1
+  git -C "$1" merge-base --is-ancestor "$p" "origin/$BASE" || return 1
+  [ "$(git -C "$1" merge-tree --write-tree "$2^1" "$2^2" 2>/dev/null)" = "$(git -C "$1" rev-parse "$2^{tree}")" ]; }
 # 写一张回执。receipt_write <目录> <范围> <谁开的>：指纹照这份范围现算，免得验收期间又变了也照写
 receipt_write() { local who; receipt_parts "$1" "$2"; [ -n "$R_ZERO" ] || return 1
   who="$(printf '%s' "$3" | tr '\t' ' ')"; mkdir -p "$FD/receipts"
@@ -1571,7 +1588,7 @@ ready)
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
-  # 发版放行也是验收闸：分支相对主线还有改动，这份改动也要有 VERIFIED 回执；纯文档/版本号照 land 一样脚本认定。主线自己 diff 是空的，进主线时单件已经各自过闸
+  # 发版放行也是验收闸：分支相对主线还有改动，这份改动也要有 VERIFIED 回执：整段一张，或者里面每一段各有着落（receipts_cover）；纯文档/版本号照 land 一样脚本认定。就在主线上放行的不查：单件进主线时已经各自过闸
   if [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BASE" ] && git rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then
     rt="$(git rev-parse --show-toplevel)"
     receipt_parts "$rt" ""
@@ -1581,7 +1598,7 @@ ready)
         rcls="$(python3 "$HERE/receiptid.py" --classify "$rt" "origin/$BASE...HEAD" 2>/dev/null | head -1)"
         case "$rcls" in docs|version) receipt_write "$rt" "" "脚本认定：$([ "$rcls" = docs ] && printf '纯文档' || printf '纯版本号')" "$(brkey "$rt")" && rrst=VERIFIED;; esac
       fi
-      [ "$rrst" = VERIFIED ] || block 验收 "$(brkey "$rt")" "发版放行也要有这份改动的 VERIFIED 回执。fac accept 派另一家验，过了再 fac receipt；验收后只改了几行用 --short 派短验收；用户本人看过：fac receipt $rt --user 原话"
+      [ "$rrst" = VERIFIED ] || receipts_cover "$rt" || block 验收 "$(brkey "$rt")" "发版放行也要有这份改动的 VERIFIED 回执：${UNCOV} 没验过。fac accept 派另一家验，过了再 fac receipt；验收后只改了几行用 --short 派短验收；用户本人看过：fac receipt $rt --user 原话"
     fi
   fi
   [ -f "$(scope_file)" ] || [ -n "$tv" ] || echo "提醒：这个项目没排版本，也没做过发版前体验，所以这关没查。修 bug 的小版本不用做；不是的话，先做发版前体验（references/trial.md）" >&2

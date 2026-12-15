@@ -60,7 +60,7 @@ def behavior_doc(path):
     base = parts[-1] if parts else ""
     if base in ("skill.md", "agents.md", "claude.md", "gemini.md", "claude.local.md"):
         return True
-    if any(x in ("references", ".agents", ".claude", ".codex", ".cursor", ".factory", "commands", "prompts", "skills", "agents") for x in parts[:-1]):
+    if base == "copilot-instructions.md" or any((x.startswith(".") and x != ".github") or x in ("references", "commands", "prompts", "instructions", "skills", "agents") for x in parts[:-1]):   # 点开头的目录多是各家工具的规矩，一律从严
         return True
     return "templates" in parts   # 任务书、计划、报告模板都改智能体怎么干活；别的模板也从严
 
