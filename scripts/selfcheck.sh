@@ -5,6 +5,8 @@ set -u
 # 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
 unset ${!FAC_@}
 H="$(cd "$(dirname "$0")/.." && pwd -P)"; bad=0; n=0; SC_FAILS=0
+# macOS 没有 timeout：fac selfcheck 起的已经放了 compat，直接 bash scripts/selfcheck.sh 跑的这里补（下面的替身、假远程都照写 timeout）
+command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"
 SC_LINES="$(mktemp)"; trap 'rm -f "$SC_LINES"' EXIT   # ok 每调一次记一笔，结尾核对这个行数和 n（见文件末尾）
 # nvm 装好的 node 不一定在 PATH（非交互 shell 不读 ~/.bashrc）；安装测试要跑真 install.mjs，补一串通用 nvm 路径
 if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
