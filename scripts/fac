@@ -341,7 +341,7 @@ scope_health() { local out rc cnt sf; sf="$(scope_file)"; out="$(scope_scan --tr
   [ -n "$out" ] || return 0
   cnt="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
   echo "范围清单说法：全仓库 ${cnt} 处；前 5 处（范围只写在 ${sf}；别的文档放链接）："
-  printf '%s\n' "$out" | sed -n '1,5s/^/  /'; }
+  printf '%s\n' "$out" | sed -n '1,5s/^/  /p'; }
 # 查改动本身的闸，认改动指纹：最近一次审查判了 NO、之后一个字没改；有验收回执。单件查变基后的分支；批里的件查摘出来要进主线的那个提交，
 # 变基、叠在前面的改动上以后内容变了的，原回执不作数。land_content <键> <改动指纹> [没有回执时先说什么]
 land_content() { local key="$1" id="$2"
