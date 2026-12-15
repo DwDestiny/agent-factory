@@ -13,7 +13,7 @@
 5. **出产品方案**：页面清单、主流程怎么一页页点过去、关键页做成能点的样子（派人做时加 `FAC_NO_GOAL=做样子`）。空着、加载中、出错、没权限时看见什么，都写。
 6. **挑刺**：换一家扮五种人来用：不看说明的、赶时间的、想钻空子的、只有手机的、出错后回来的。每条写在哪一步、看见什么、怎么办不成，照 `references/review.md` 定级。改完只复核，最多两轮；用户后加的功能算新一轮（`FAC_NEW_SCOPE`）。改到了业务流程，回去改 `map.md`。
 7. **搭架构**：先盘点现有的系统、机器、账号，归谁管、让不让用。再定每块干什么、每份数据以谁为准、依赖谁、它坏了怎么办、怎么上线和退回。难回头的过第二道审查（`references/feature.md`）。
-8. **出施工单、排版本**：拆成能单独合并的几件，第一件是主场景里最薄的一条，从头走到尾。再照 `assets/templates/plan/versions.md` 写 `.factory/versions.md`，把几件分进几版。需求再进来照 `references/replan.md` 重评。
+8. **出施工单、排版本**：拆成能单独合并的几件，第一件是主场景里最薄的一条，从头走到尾。再照 `assets/templates/plan/versions.md` 写范围表（缺省 `.factory/versions.md`），把几件分进几版。需求再进来照 `references/replan.md` 重评。
 
 ## 交什么
 `design.md`，模板 `assets/templates/plan/design.md`，填好的样子 `assets/examples/design.md`；能点的样子；`.factory/goal.md`；`.factory/versions.md`。

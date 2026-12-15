@@ -7,7 +7,12 @@ import re
 import subprocess
 import sys
 
-TERMS = re.compile(r"本版不做|下一版|下个版本|后置|不在本版|范围外|out\s+of\s+scope|next\s+release|deferred", re.I)
+T = r"(?:本版不做|下一版(?!本号)|下个版本|后置|不在本版|范围外|out\s+of\s+scope|next\s+release|deferred)"
+# 只认写成清单的：词在行首（列表项、加粗、正文都算）、词后面几个字内跟冒号、单独占一个表格格、写在标题里；
+# 还有落在这类标题下面的列表项和表格行。句子中间顺口带到的（“修完随下一版发”）不算，不然改到老叙述就拦一次
+LIST = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)、]\s*)?(?:\*\*|__)?" + T + r"|" + T + r"[^:：|。；;]{0,6}(?:\*\*|__)?\s*[:：]|\|\s*(?:\*\*)?" + T + r"(?:\*\*)?\s*(?=\|)", re.I)
+TERMS = re.compile(T, re.I)
+ITEM = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)、]\s*|\|)")
 HEADING = re.compile(r"^#{1,6}\s+")
 LEDGER = re.compile(r"weeds?|candidates?|history|ledger|台账|历史", re.I)
 
@@ -53,16 +58,18 @@ def headings(lines):
 
 
 def hit(path, num, line, heads):
-    if not TERMS.search(line):
-        return False
-    if "历史" in line:
-        return False
     here = ""
     for hn, htext in heads:
         if hn > num:
             break
         here = htext
-    return "历史" not in here
+    if "历史" in line or "历史" in here:
+        return False
+    if HEADING.match(line):
+        return bool(TERMS.search(line))
+    if LIST.search(line):
+        return True
+    return bool(TERMS.search(here) and ITEM.match(line) and not re.match(r"^\s*\|[-:| ]+\|?\s*$", line))
 
 
 def scan_lines(path, lines, wanted=None):
