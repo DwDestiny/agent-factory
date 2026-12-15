@@ -357,7 +357,14 @@ XO="$X"; mk st0 底下那条; mk st 上面这条; X="$T/r/_tmp/wt-st"; git -C "$
 c="$(git commit-tree "$(git merge-tree --write-tree origin/main factory/st0)" -p origin/main -m 压成一个)"; git push -q origin "$c:main"; git fetch -q; git -C "$X" rebase -q --onto origin/main factory/st0; rcp a1; a=$?; [ $a = 0 ] || cat "$T/o"
 echo 改 >> "$X/st"; git -C "$X" commit -qam 改一个字; rcp a1; has "$(cat "$T/o")" 改动变过; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "叠着验过的，下面那条合了、搬到新主线内容没变，回执照开；改了一个字就要重验（${a}${b}）" $?
-for x in st st0; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; X="$XO"
+git worktree remove --force _tmp/wt-st; git branch -qD factory/st
+# 两条改到同一处（上面那条接着改下面那条新加的文件），下面那条合了、主线又多了别的：三方合并报冲突，也要认得出没变过（负向核对：same_moved 只留三方合并那一句，说改动变过，红）
+m0="$(git rev-parse origin/main)"; mk st1 又一条底下的; mk st 上面这条; X="$T/r/_tmp/wt-st"; git -C "$X" rebase -q factory/st1; echo 接着改 >> "$X/st1"; git -C "$X" commit -qam 接着改; FAC_AUTHOR=主会话 acc VERIFIED enga
+c="$(git commit-tree "$(git merge-tree --write-tree origin/main factory/st1)" -p origin/main -m 压成一个)"; git push -q origin "$c:main"; mk st2 不相干的; git push -q origin factory/st2:main; git fetch -q; git -C "$X" rebase -q --onto origin/main factory/st1; rcp a1; a=$?; [ $a = 0 ] || cat "$T/o"
+echo 改 >> "$X/st1"; git -C "$X" commit -qam 改一个字; rcp a1; has "$(cat "$T/o")" 改动变过; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "上下两条改到同一处的，下面那条合了以后回执也照开；改了一个字就要重验（${a}${b}）" $?
+git push -qf origin "$m0:main"; git fetch -q   # 主线退回去：多推的提交会让后面碰上园丁门禁的个数
+for x in st st0 st1 st2; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; X="$XO"
 rcp --user 我用过了可以; ok "用户本人验过也算" $?
 FAKE_SAY='结论：NO' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; land; has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，没改就不合" $?
 echo x >> "$X/y"; git -C "$X" commit -qam x; land; ! has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，改过就不拦" $?; git -C "$X" reset -q --hard HEAD~1
