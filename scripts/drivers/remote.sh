@@ -8,6 +8,14 @@
 # 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。 PATH 怎么补只写在一处：engines/fac-path.sh（随 kit 带过去）。
 # 每条 ssh、rsync、走 ssh 的 git 都有上限（FAC_SSH_TIMEOUT、FAC_XFER_TIMEOUT、FAC_ALIVE_TIMEOUT、FAC_CONNECT_TIMEOUT，秒），到点算这条命令失败：拉回超时就是拉回失败。
 # 复用主连接（ControlPath）每个动作开头先用一条带超时的真命令验活，不活就 -O exit 重建；push 前远程有还没回本机的提交先拉回，拉不回就停下，绝不 -f 盖掉。
+# 干完自动清理（磁盘、inode 别用光）：每件活的临时文件关进自己的目录——start 把 FAC_TMP 写进 run.env（~/fac/out/<活名>/tmp；路径超过 64 字节放不下套接字就换 /tmp/fac-<uid>/<活名>，
+# 路径登记在 <结果目录>/tmpdir），runner 能建能写才导出成 TMPDIR（工人自己的沙箱把它遮住了的，照旧落系统临时目录，driver.log 里说一行）。
+# pull 取回、settle 核过以后 destroy files 把 ~/fac/out/<活名>（连临时目录）和 ~/fac/work/<活名> 一起删；拉回失败、占用标保留的不删（恢复命令还要用），恢复成功后再删。
+# push 在派工前顺手扫这台远程机（扫失败不影响派工，每条远程命令最长 60 秒）：~/fac/out、~/fac/work 里超过 FAC_KEEP_DAYS 天没动、没有进程在用、主控机上没有占用登记、
+# 工作目录没有未提交的改动、没有被忽略的文件（依赖缓存 node_modules、.venv、__pycache__ 这类和 fac 拷进去的 _ref/ 不算，_tmp/evidence 算）、也没有没推上裸仓库的提交的，删；
+# 只删这台主控机自己派的（push 在 ~/fac/out/<活名>/fac-ctl 记主控机编号，随机生成、不写机器名），别的主控机派的不碰，没有标记的老目录超过 14 天才动。
+# 这个项目裸仓库里过期的材料分支 fac/mat-<提交号> 删，作者分支要没有对应的工作目录、过期、提交被主控机仓库的有效引用包含才删；
+# 有一样说不准就留下并说一句（进 $FAC_OUT/remote-sweep.txt）。别的目录、/tmp 里不是自己登记过的东西不碰。远程删活的目录以前先验，只此 remote.sh 里 GUARD 一段。
 set -u
 # 文件所在目录的真路径：文件本身是软链接就逐级解开，目录里的软链接交给 cd 和 pwd -P。不用 readlink -f：旧 macOS 没有
 rdir() { local p="$1" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
@@ -19,6 +27,10 @@ JOB="${FAC_JOB:?缺 FAC_JOB}"; ENG="${FAC_ENGINE:?缺 FAC_ENGINE}"; ROLE="${FAC_
 WT="${FAC_WORKTREE:?缺 FAC_WORKTREE}"; BRIEF="${FAC_BRIEF:?缺 FAC_BRIEF}"; OUT="${FAC_OUT:?缺 FAC_OUT}"
 TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
 BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
+# 活名会拼进远程的路径（~/fac/out/<活名>、~/fac/work/<活名>），删目录、扫残留都按它拼：带 / 或 .. 的会跑到别处去
+case "$JOB" in ''|.*|*/*|*..*|-*) echo "活名不对：${JOB}。不能带 / 和 ..，也不能用 . 或 - 开头" >&2; exit 2;; esac
+# 派工前顺手扫这台远程机时，几天没动才算过期：FAC_KEEP_DAYS（缺省 3；不是正整数按 3）
+KEEP="${FAC_KEEP_DAYS:-3}"; case "$KEEP" in ''|*[!0-9]*|0) KEEP=3;; esac
 # 场所插件带 connect 的（fac 传 FAC_PLACE_CONNECT=<插件>/connect）：先让它把通道备好，标准输出一行 ssh 选项、一行主机名
 # （通道自己吐的东西在前面，取末尾两行）。之后 ssh、rsync（RSYNC_RSH）、git（GIT_SSH_COMMAND）都走这条通道；
 # 没带的照旧拿连接方式当 ssh 名。这类场所就当普通远程机驱动，仓库不知道通道是怎么备的。
@@ -70,7 +82,8 @@ pullrs() {
   done
   return "$rc"
 }
-rsh() { local script="$1" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); sshrun "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }
+rsh_t() { local t="$1" script="$2" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); timeout "$t" ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }   # rsh_t <秒> <脚本>：这条远程命令自己的上限
+rsh() { rsh_t "$T_SSH" "$1"; }   # 一条带 -n 的远程命令，到点算失败
 # 复用主连接（ssh 配置里有 ControlPath）的验活：-O check 只问本机的 socket，主连接底下的 TCP 断了它照样报活，后面每条 ssh 都卡在死连接上（真机出过）。
 # 所以先发一条带超时的真命令；不活就 -O exit 拆掉失效的旧主连接（插件通道再让它重备一次）重验，还不活就停下，远程那头什么都没动。
 mux_detect() { MUX=0; case "$(ssh -G "${SSHB[@]}" "$H" 2>/dev/null | awk '$1=="controlpath"{print $2; exit}')" in ''|none) case "$SSHX" in *ontrolPath*) MUX=1;; esac;; *) MUX=1;; esac; }   # ssh -G 不可用时退回看插件给的选项
@@ -111,6 +124,224 @@ envlines() {
 #   ① 远程工作目录的 HEAD（按提交号核，不看分支名）已在本机仓库；② 远程工作目录没有未提交的改动（有就先收成 WIP、推上、拉回，再核）；
 #   ③ 本轮推回的退出码是 0（runner 留在 push.rc 的；这一轮自己推过就看这一轮的）。
 # 任一不过：不删远程工作目录、占用标保留、打恢复命令、返回 1。调用方拿到 0 以后才许删目录（destroy files）、释放占用、报成功。
+# ── 远程那头删活的目录以前先验，只此一处（GUARD 嵌进每条要删东西的远程脚本，在远程的 bash 里跑）：宁可少删不可错删 ──
+# 删 ~/fac/out/<活名>、~/fac/work/<活名>、短临时目录的只有 rmdel、rmtmp（rmjob、sweep_dirs、start 重派前删旧克隆都从这两个走），别处不再自己 rm -rf 这几种目录
+#   （换 kit 时拆的是这次脚本自己刚建的临时目录、锁目录，不在此列）。okname <活名>：活名合规。delok <out|work> <活名>：只核不删——路径只能是 ~/fac/out/<活名>、
+#   ~/fac/work/<活名>（活名那一级下面不再有路径），从 ~/fac 起到目标逐级不许是软链接、不许不是目录（家目录自己是不是软链接不管），真路径要等于家目录真路径拼出来的
+#   那一个。核不过把原因放进 DELWHY、返回非 0，什么都不动。rmdel 同 delok，核过才删。rmtmp <活名>：结果目录核过才读它的 tmpdir，短临时目录只认 /tmp/fac-<uid>/<活名>、
+#   逐级不是软链接、属主是自己。owner、leftover、busy、touched：扫残留时问“哪台主控机派的、有被忽略的文件吗、有人在用吗、最近动过吗”
+IFS= read -r -d '' GUARD <<'EOG' || :
+okname() { case "$1" in ''|.*|*/*|*..*|-*|*' '*|*$'\t'*) return 1;; esac; return 0; }   # 和 fac 的 okjob 同一条，另加：带空格、制表的不算活名（拼进远程脚本、挨个删时不跟这种名字）
+DELWHY=""
+delok() {
+  local kind="$1" rel p part hr real
+  DELWHY=""
+  case "$kind" in out) rel="fac/out/$2";; work) rel="fac/work/$2";; *) DELWHY="不删：只认 out、work 两种，收到的是 ${kind}"; return 3;; esac
+  p="$HOME/$rel"
+  { [ -n "${HOME:-}" ] && [ "$HOME" != / ] && okname "$2"; } || { DELWHY="不删 ${p}：家目录或活名说不清"; return 3; }
+  for part in "$HOME/fac" "${p%/*/*}" "${p%/*}" "$p"; do   # ~/fac、~/fac/out、~/fac/out/<活名>：哪一级是软链接都会删到别处去
+    if [ -L "$part" ]; then DELWHY="不删 ${p}：${part} 是软链接，删下去会删到别处"; return 3; fi
+    if [ -e "$part" ] && [ ! -d "$part" ]; then DELWHY="不删 ${p}：${part} 不是目录"; return 3; fi
+  done
+  [ -e "$p" ] || return 0   # 已经不在了：没什么可删
+  hr="$(cd "$HOME" 2>/dev/null && pwd -P)" && real="$(cd "$p" 2>/dev/null && pwd -P)" || { DELWHY="不删 ${p}：进不去，看不清真路径"; return 3; }
+  [ "$real" = "$hr/$rel" ] || { DELWHY="不删 ${p}：真路径是 ${real}，不是 ${hr}/${rel}"; return 3; }
+  return 0
+}
+# rmin <父目录> <名字…>：先进父目录、核真路径，再按相对名删。核完以后父目录哪一级被换成软链接，进去的就不是它，不删；进去以后再换也影响不到已经站进来的这一个
+rmin() {
+  local d="$1" hr; shift
+  case "$d" in "$HOME/"*) hr="$(cd "$HOME" 2>/dev/null && pwd -P)" || return 1; hr="$hr/${d#"$HOME/"}";; /tmp/*) hr="$(cd /tmp 2>/dev/null && pwd -P)" || return 1; hr="$hr/${d#/tmp/}";; *) return 1;; esac
+  ( cd "$d" 2>/dev/null && [ "$(pwd -P)" = "$hr" ] || exit 1; for n in "$@"; do rm -rf -- "./$n" || exit 1; done )
+}
+rmdel() {   # rmdel <out|work> <活名>：delok 核过才删；核不过 DELWHY 里有原因，返回非 0
+  delok "$@" || return 3
+  [ -e "$HOME/fac/$1/$2" ] || return 0
+  [ "$1" != work ] || reap "$HOME/fac/work/$2"
+  rmin "$HOME/fac/$1" "$2" || { DELWHY="删不掉 $HOME/fac/$1/$2（或核完以后目录被换过）"; return 4; }
+  return 0
+}
+rmtmp() {   # rmtmp <活名>：这件活的临时目录。结果目录先核过才读它里面的 tmpdir；短临时目录（start 路径太长时登记的）只认 /tmp/fac-<uid>/<活名>
+  local o t="" part
+  delok out "$1" || { DELWHY="${DELWHY}（临时目录在它里面，也不碰）"; return 3; }
+  o="$HOME/fac/out/$1"
+  [ -e "$o" ] || return 0
+  if [ -e "$o/tmpdir" ] || [ -L "$o/tmpdir" ]; then
+    if [ ! -f "$o/tmpdir" ] || [ -L "$o/tmpdir" ] || ! read -r t < "$o/tmpdir" 2>/dev/null || [ "$t" != "/tmp/fac-$(id -u)/$1" ]; then
+      DELWHY="不删 ${o}：里面的 tmpdir 记的不是 /tmp/fac-$(id -u)/$1 这一种写法，短临时目录说不清"; return 3
+    fi
+    for part in "/tmp/fac-$(id -u)" "$t"; do   # 短目录这两级在的话：不是软链接、是目录、属主是自己（/tmp 里人人都建得了）
+      if [ -L "$part" ] || { [ -e "$part" ] && { [ ! -d "$part" ] || [ ! -O "$part" ]; }; }; then DELWHY="不删 ${o}：短临时目录 ${t} 这两级里有软链接、不是目录、或不是自己的"; return 3; fi
+    done
+    [ ! -e "$t" ] || rmin "${t%/*}" "$1" || { DELWHY="删不掉短临时目录 ${t}（或核完以后目录被换过）"; return 4; }
+  fi
+  rmin "$o" tmp tmpdir || { DELWHY="删不掉 ${o} 里的临时目录（或核完以后目录被换过）"; return 4; }
+  return 0
+}
+# cwds：这台机器上每个进程的工作目录，一行“<pid> <目录>”，一次列完。有 /proc 用它，没有（macOS）用 lsof；两样都没有，或列出来的连自己都不在里面，返回非 0——看不清，调用的人按“有人在用”算
+cwds() { local l=""
+  if [ -d /proc/self ]; then l="$(ls -l /proc/[0-9]*/cwd 2>/dev/null | sed -n 's#^.* /proc/\([0-9]*\)/cwd -> #\1 #p')"
+  elif command -v lsof >/dev/null 2>&1; then l="$(lsof -a -d cwd -Fpn 2>/dev/null | awk '/^p/{p=substr($0,2)} /^n/{print p " " substr($0,2)}')"; fi
+  case "
+$l" in *"
+$$ "*) printf '%s\n' "$l";; *) return 1;; esac; }
+inside() { local r; for d in "$@"; do r="$(cd "$d" 2>/dev/null && pwd -P)" || continue; printf '%s\n' "$CW" | awk -v r="$r" '{p=$1; sub(/^[0-9]+ /,""); if ($0==r || index($0, r "/")==1) print p}'; done; }   # inside <目录…>：CW（cwds 的输出）里站在这几个目录里的 pid，按真路径比
+cmdof() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; else ps -o command= -p "$1" 2>/dev/null; fi; }
+# 有的云端机器自带后台服务，看到新克隆就往里放 git cat-file --batch…、git check-ignore --stdin 这类助手，工作目录停在克隆里、几个小时不退（2026-12-15 查实，一台上有 20 多个）：
+# 只读对象、不是工人，不算有人在用；真要删目录时先收掉，不然它攥着已删的文件，空间还不回来
+githelper() { case "$(cmdof "$1")" in "git cat-file --batch"*|"git check-ignore "*--stdin*) return 0;; esac; return 1; }   # githelper <pid>：只认从标准输入收问题的只读 git 助手
+reap() { local p CW; CW="$(cwds)" || return 0; for p in $(inside "$1"); do githelper "$p" && kill "$p" 2>/dev/null; done; return 0; }   # reap <目录>：收掉停在里面的 git 助手
+rmjob() {   # rmjob <活名>：结果目录（连临时目录）、工作目录一起删，destroy files、扫残留都从这里走。短临时目录先清：它的路径记在结果目录里，结果目录一删就找不到了
+  rmtmp "$1" || return
+  rmdel out "$1" || return
+  rmdel work "$1"
+}
+inuse() { case " $SKIP " in *" $1 "*) return 0;; esac; return 1; }
+busy() {   # busy <结果目录> <工作目录>：有人在用打出是谁、返回 0；看不清也算在用。路过的不算：刚起来那一瞬命令行还是空的、认不出是不是助手，一闪而过的查询也会撞上，隔 0.3 秒再看，最多 3 次
+  local o="$1" w="$2" p left i CW
+  if [ -f "$o/worker.pid" ] && read -r pid < "$o/worker.pid" 2>/dev/null && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "工人进程 ${pid} 还在"; return 0; fi
+  for i in 1 2 3 4; do
+    CW="$(cwds)" || { echo "看不清有没有进程在用（没有 /proc，也没有 lsof）"; return 0; }
+    left=""; for p in $(inside "$o" "$w"); do githelper "$p" || left="$p"; done
+    [ -n "$left" ] || return 1; [ "$i" = 4 ] || sleep 0.3; done
+  echo "有进程的工作目录在里面（$left $(cmdof "$left" | cut -c1-60)）"; return 0
+}
+touched() { local n; n="$(find "$1" -type f -mtime "-$2" -print 2>/dev/null | head -1)"; [ -n "$n" ]; }   # touched <目录> <天数>：这么多天内有文件动过
+fresh_ref() { local n; n="$(find "$1" -mtime "-$KEEP" -print 2>/dev/null | head -1)"; [ -n "$n" ]; }
+owner() {   # owner <结果目录>：哪台主控机派的。没打过标记的（老目录、只剩工作目录）打 old；打过、读得出打主控机编号；标记在却读不出打 bad
+  local m
+  [ -e "$1/fac-ctl" ] || [ -L "$1/fac-ctl" ] || { echo old; return 0; }
+  if [ -f "$1/fac-ctl" ] && [ ! -L "$1/fac-ctl" ] && read -r m < "$1/fac-ctl" 2>/dev/null && [ "${m#FAC_CTL=}" != "$m" ] && [ -n "${m#FAC_CTL=}" ]; then echo "${m#FAC_CTL=}"; return 0; fi
+  echo bad
+}
+# 工作目录里被 .gitignore 忽略的也算没取回的东西：_tmp/evidence 单独看（_tmp/ 整个被忽略时 git 只报目录名，看不到里面）；别的被忽略的，除了依赖缓存
+# （node_modules、.venv、__pycache__、target、dist、build 这类目录）和 fac 自己拷进去的参考资料 _ref/，还有就留。看不出有哪些被忽略的也算留。原因放 LEFT，返回 0 是留
+leftover() {
+  local st
+  LEFT=""
+  if [ -e "$1/_tmp/evidence" ]; then LEFT="有 _tmp/evidence（证据没取回）"; return 0; fi
+  if ! st="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" status --porcelain --ignored=matching 2>/dev/null)"; then LEFT="看不出有哪些被忽略的文件"; return 0; fi
+  st="$(printf '%s\n' "$st" | sed -n 's/^!! //p' | sed 's:/$::' | grep -v -E '^(_ref|([^/]+/)*(node_modules|\.venv|venv|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|target|dist|build))$')"
+  [ -n "$st" ] || return 1
+  LEFT="有被忽略的文件没取回：$(printf '%s\n' "$st" | head -3 | tr '\n' ' ')"; return 0
+}
+# 没有标记的老目录凭什么算自己派的：结果目录里要有派工留下的文件（run.env、pushed、brief.run.md 之一）；只剩工作目录的，要是从 ~/fac 里的裸仓库克隆出来的。都没有就是别人放的，不碰
+ours() { local x; if [ -e "$1" ]; then for x in run.env pushed brief.run.md; do [ -f "$1/$x" ] && return 0; done; return 1; fi; ourbare "$2"; }   # ours <结果目录> <工作目录>
+ourbare() { local b hr; b="$(git -C "$1" remote get-url origin 2>/dev/null)" && b="$(cd "$b" 2>/dev/null && pwd -P)" && hr="$(cd "$HOME" 2>/dev/null && pwd -P)" || return 1; case "$b" in "$hr"/fac/*.git) return 0;; esac; return 1; }
+OLD_DAYS=14   # 没有标记的老目录（不知道是哪台主控机派的）超过这么多天才动
+sweep_dirs() {
+  local d p n o w why st br bare bh ctl days
+  for d in "$HOME/fac/out" "$HOME/fac/work"; do
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    for p in "$d"/*; do
+      [ -e "$p" ] || [ -L "$p" ] || continue
+      n="${p##*/}"
+      if ! okname "$n"; then echo "留 ${n}：名字不像活名"; continue; fi
+      o="$HOME/fac/out/$n"; w="$HOME/fac/work/$n"
+      if [ "$d" = "$HOME/fac/work" ] && [ -e "$o" ]; then continue; fi   # 结果目录还在的，out 那一轮按一对核过、说过了
+      if ! delok out "$n" || ! delok work "$n"; then echo "留 ${n}：${DELWHY#不删 "$p"：}"; continue; fi   # 软链接、不在 ~/fac 下：一对都不碰
+      [ "$n" = "$JOB" ] && continue   # 这次要派的活自己：不算残留，不用说
+      ctl=old; [ -e "$o" ] && ctl="$(owner "$o")"; days="$KEEP"
+      if [ "$ctl" = bad ]; then echo "留 ${n}：结果目录里的标记读不出，不知道是哪台主控机派的"; continue; fi
+      if [ "$ctl" = old ]; then days=$(( KEEP > OLD_DAYS ? KEEP : OLD_DAYS )); else [ "$ctl" = "$CTL" ] || { echo "留 ${n}：是别的主控机（${ctl}）派的，它自己会扫"; continue; }; fi
+      if [ "$ctl" = old ] && ! ours "$o" "$w"; then echo "留 ${n}：没有标记，也没有派工留下的文件，不像工厂建的"; continue; fi
+      if inuse "$n"; then echo "留 ${n}：主控机上有它的占用登记（在用，或待恢复）"; continue; fi
+      if why="$(busy "$o" "$w")"; then echo "留 ${n}：$why"; continue; fi
+      if touched "$o" "$days" || touched "$w" "$days"; then
+        if [ "$ctl" = old ]; then echo "留 ${n}：没有标记的老目录，${days} 天内动过"; else echo "留 ${n}：${days} 天内动过"; fi; continue
+      fi
+      if [ -e "$w" ]; then
+        if [ ! -d "$w/.git" ]; then echo "留 ${n}：工作目录不是 git 克隆，看不出东西回来没有"; continue; fi
+        if ! st="$(GIT_OPTIONAL_LOCKS=0 git -C "$w" status --porcelain --untracked-files=all 2>/dev/null)"; then echo "留 ${n}：看不出工作目录干不干净"; continue; fi
+        if [ -n "$(printf '%s\n' "$st" | grep -v '^..._ref/')" ]; then echo "留 ${n}：工作目录有没提交的改动"; continue; fi
+        if leftover "$w"; then echo "留 ${n}：工作目录里${LEFT}"; continue; fi
+        if ! ourbare "$w"; then echo "留 ${n}：工作目录不是从 ~/fac 里的裸仓库克隆的"; continue; fi
+        br="$(git -C "$w" symbolic-ref -q --short HEAD 2>/dev/null)"; bare="$(git -C "$w" remote get-url origin 2>/dev/null)"
+        bh=""; if [ -n "$br" ] && [ -n "$bare" ]; then bh="$(git --git-dir="$bare" rev-parse -q --verify "refs/heads/$br" 2>/dev/null)"; fi
+        if [ -z "$bh" ] || ! git -C "$w" merge-base --is-ancestor HEAD "$bh" 2>/dev/null; then echo "留 ${n}：工作目录的提交没推上裸仓库（或看不出）"; continue; fi
+      fi
+      if rmjob "$n" 2>/dev/null; then echo "删 ${n}"; else echo "留 ${n}：${DELWHY}"; fi
+    done
+  done
+}
+sweep_mat() {
+  local b f name sha
+  b="$HOME/fac/$PROJECT.git"; [ -d "$b/refs/heads/fac" ] || return 0
+  for f in "$b"/refs/heads/fac/mat-*; do
+    [ -f "$f" ] || continue
+    fresh_ref "$f" && continue
+    name="fac/${f##*/}"; sha="$(git --git-dir="$b" rev-parse -q --verify "refs/heads/$name" 2>/dev/null)"; [ -n "$sha" ] || continue
+    if git --git-dir="$b" update-ref -d "refs/heads/$name" "$sha" 2>/dev/null; then echo "删材料分支 ${name}"; else echo "留材料分支 ${name}：删的时候分支头变了，没删"; fi
+  done
+  return 0
+}
+sweep_branch_list() {
+  local b f br sha w has wts
+  b="$HOME/fac/$PROJECT.git"; [ -d "$b/refs/heads" ] || return 0
+  wts="$(git --git-dir="$b" worktree list --porcelain 2>/dev/null)" || { echo "留全部作者分支：看不出裸仓库有没有挂别的工作树"; return 0; }   # 裸仓库可能挂着别处的工作树（git worktree add），正检出的分支不删
+  while IFS= read -r f; do
+    br="${f#"$b/refs/heads/"}"
+    case "$br" in main|fac/mat-*|-*|*' '*|*$'\t'*) continue;; esac
+    fresh_ref "$f" && continue
+    sha="$(git --git-dir="$b" rev-parse -q --verify "refs/heads/$br" 2>/dev/null)"; [ -n "$sha" ] || continue
+    has=""; for w in "$HOME"/fac/work/*; do [ -e "$w" ] || continue; [ "$(git -C "$w" symbolic-ref -q --short HEAD 2>/dev/null)" = "$br" ] && has=1; done
+    if [ -n "$has" ]; then echo "留分支 ${br}：还有工作目录在它上面"; continue; fi
+    if grep -qFx "branch refs/heads/$br" <<<"$wts"; then echo "留分支 ${br}：裸仓库挂着的工作树正检出它"; continue; fi
+    if grep -qsFx "BRANCH=$br" "$HOME"/fac/out/*/run.env 2>/dev/null; then echo "留分支 ${br}：还有结果目录记着它"; continue; fi
+    printf 'CAND\t%s\t%s\n' "$br" "$sha"
+  done < <(find "$b/refs/heads" -type f 2>/dev/null)
+  return 0
+}
+sweep_branch_delete() {
+  local b br sha
+  b="$HOME/fac/$PROJECT.git"
+  printf '%s\n' "$LIST" | while IFS=$'\t' read -r br sha; do
+    [ -n "$br" ] || continue
+    if git --git-dir="$b" update-ref -d "refs/heads/$br" "$sha" 2>/dev/null; then echo "删分支 ${br}（提交 ${sha} 主控机仓库里有）"; else echo "留分支 ${br}：删的时候分支头变了，没删"; fi
+  done
+  return 0
+}
+EOG
+# 这台主控机的随机编号（16 位十六进制，不写机器名）：记在 FAC_HOME/ctl-id，头一回用时生成。共用一台远程机的几台主控机各有一个：push 把它写进远程
+# ~/fac/out/<活名>/fac-ctl（哪台主控机、什么时候派的），顺手扫只删自己这台派的；没有标记的老目录（以前的版本派的、只剩工作目录的）超过 14 天才动。
+# 写不下来（目录只读）就空着：不写标记，远程这类目录都当老目录
+ctl_id() {
+  local d="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}" id=""
+  [ -r "$d/ctl-id" ] && read -r id < "$d/ctl-id" 2>/dev/null
+  case "$id" in *[!0-9a-f]*|'') id="";; *) [ "${#id}" = 16 ] || id="";; esac
+  [ -n "$id" ] && { printf '%s' "$id"; return 0; }
+  mkdir -p "$d" 2>/dev/null || return 1
+  id="$(head -c 8 /dev/urandom 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+  case "$id" in *[!0-9a-f]*|'') id="$(printf '%04x%04x%04x%04x' "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM")";; esac
+  printf '%s\n' "$id" > "$d/ctl-id.$$" 2>/dev/null || return 1
+  mv -f "$d/ctl-id.$$" "$d/ctl-id" 2>/dev/null || { rm -f "$d/ctl-id.$$"; return 1; }
+  read -r id < "$d/ctl-id" 2>/dev/null; printf '%s' "${id:-}"
+}
+CTLID="$(ctl_id)" || CTLID=""
+# 派工前顺手扫这台远程机（说明见文件头）。候选分支的提交在不在主控机仓库里，回到主控机核了再删
+remote_sweep() {
+  local busyjobs skip out="" cands="" say del br sha tsw
+  tsw=$(( T_SSH < 60 ? T_SSH : 60 ))   # 顺手扫的两条远程命令各最长 60 秒：扫不成不影响派工，不让一处卡住整次 push
+  busyjobs="$(python3 - "$HERE/.." "${FAC_PLACE:-}" "$CONN0" 2>/dev/null <<'PYBUSY'
+import sys; sys.path.insert(0, sys.argv[1]); import placing
+place, conn = sys.argv[2], sys.argv[3]
+print(" ".join(sorted({str(x.get("job") or "") for x in placing.active_leases(placing.read_leases())
+                       if x.get("job") and ((place and x.get("place") == place) or (conn and x.get("conn") == conn))})))
+PYBUSY
+)"
+  skip="$JOB $busyjobs"
+  out="$(rsh_t "$tsw" "$(printf '%s\n' "$GUARD" "KEEP=$KEEP" "JOB=$(q "$JOB")" "PROJECT=$(q "$PROJECT")" "SKIP=$(q "$skip")" "CTL=$(q "$CTLID")" sweep_dirs sweep_mat sweep_branch_list)" 2>/dev/null)" || { echo "顺手扫 $H 没扫成（$(twhy "$?" "$tsw")），不影响派工" >&2; return 0; }
+  # 候选分支的提交要被主控机的有效引用包含（分支、远程分支、标签上都算）才算“主控机仓库里有”：游离对象（以前的分支删了、对象还留着）不算，
+  # 不然删了远程这份分支，这个提交在主控机就只剩没人引用的对象，会被 git 回收
+  while IFS=$'\t' read -r _ br sha; do [ -n "$br" ] && [ -n "$(git -C "$ROOT" for-each-ref --contains "$sha" --format='%(refname)' 2>/dev/null | head -1)" ] && cands+="$br	$sha"$'\n'; done <<<"$out"
+  if [ -n "$cands" ]; then   # 先拼好脚本再调（嵌在 out+= 的命令替换里，自检环境下曾拼出空的 LIST）
+    del="$(rsh_t "$tsw" "$(printf '%s\n' "$GUARD" "PROJECT=$(q "$PROJECT")" "LIST=$(q "$cands")" sweep_branch_delete)" 2>/dev/null)"
+    out+=$'\n'"$del"
+  fi
+  say="$(printf '%s\n' "$out" | grep -v '^CAND' | grep . | sed "s/^/远程 ${H} 残留：/")"
+  [ -n "$say" ] || return 0
+  { printf '%s\n' "$say" > "$OUT/remote-sweep.txt"; } 2>/dev/null; printf '%s\n' "$say" >&2
+}
 hold_lease() { [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" hold --path "$FAC_LEASE_FILE" --why "$1" --wt "$WT" --tmo "$TMO" --role "$ROLE" >/dev/null 2>&1 || :; }
 lsremote() { local f; f="$(mktemp)"; xfer git ls-remote "$H:$BARE" "refs/heads/$1" > "$f" 2>/dev/null; lsrc=$?; rhead="$(awk 'NR==1{print $1}' "$f")"; rm -f "$f"; }
 # 取回本机：取下来能快进就并进本机分支；拉不回返回非 0，原因写在 pbwhy。不动远程
@@ -208,6 +439,7 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
   # 重派同名活先把远程旧状态看清楚。下面要 -f 推、start 要删远程工作目录重新克隆：远程那份能不能丢只问 settle
   # （拉得回就先拉回本机再派，拉不回就停下报出来，绝不让 -f 把它盖掉）。不过时输出以“重派保护：”开头（fac run 认它：不释放占用、不冷却、不换处）
   SETTLE_MODE=push; settle push || exit 1
+  remote_sweep
   EP="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
   [ -x "$EP" ] || { echo "没有工人启动脚本：$EP" >&2; exit 1; }
   EPDIR="$(rdir "$EP")"
@@ -343,7 +575,9 @@ EOSS
   refs=("HEAD:refs/heads/$BRANCH")
   git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null && refs+=("refs/remotes/origin/$BASE:refs/heads/main")
   xfer git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1
-  rsh "touch $(q "$ROUT/pushed")" || exit 1 ;;
+  # 整份推过去以后才写 pushed 和“哪台主控机派的”标记（FAC_CTL，见 ctl_id）：推到一半失败的不留标记，扫的时候当老目录
+  ctlw=""; [ -z "$CTLID" ] || ctlw="; printf 'FAC_CTL=%s\nFAC_AT=%s\n' $(q "$CTLID") \"\$(date +%s)\" > $(q "$ROUT/fac-ctl")"
+  rsh "touch $(q "$ROUT/pushed")$ctlw" || exit 1 ;;
 prepare)
   # 工人命令怎么找只写在一处：kit 里那份 fac-path.sh（fac_path cli：~/.local/bin 加工具目录下的 */bin，按远程自己的 FAC_TOOLS_DIR），和机器探测、远程 runner 是同一份。
   # 别处再写一遍就是第二份 PATH：工人 CLI 只装在工具目录下时，机器探测说有、这里却说缺
@@ -386,8 +620,10 @@ start)
   [ -z "$idmiss" ] || echo "提示：主控机作者工作树没配提交署名（差 ${idmiss}），远程克隆没写这几项，远程工人提交会报 Author identity unknown 或自己猜一个：在作者工作树 git config 设好再派" >&2
   IFS= read -r -d '' script <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
+$GUARD
 $envs
 out="\$HOME/\$ROUT"
+rmtmp "\$JOB" || { echo "\$DELWHY" >&2; exit 3; }   # 上一轮留下的临时目录（同名活重派）先清掉；结果目录是软链接、不在 ~/fac/out 下的就不清、不派
 if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then
   if [ -f "\$out/pushed" ] && [ "\$out/pushed" -nt "\$out/worker.pid" ]; then
     echo "上一轮的远端工人还在跑（pid \$(cat "\$out/worker.pid")），不悄悄接旧活：等它完再派，或 ssh 上去掐掉再派" >&2; exit 3
@@ -395,7 +631,7 @@ if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null
   echo running; exit 0
 fi
 rm -f "\$out/rc" "\$out/push.rc" "\$out/driver.log" "\$out/worker.pid"
-rm -rf "\$HOME/\$RW"
+rmdel work "\$JOB" || { echo "\$DELWHY" >&2; exit 3; }   # 上一轮的克隆：settle 核过才到这里，删以前照样过 delok（~/fac/work、这一级是软链接的就不删、不派）
 git clone -q "\$HOME/fac/$PROJECT.git" "\$HOME/\$RW" -b "\$BRANCH"
 $idconf
 mkdir -p "\$HOME/\$RW/_tmp/notes"
@@ -403,6 +639,10 @@ ln -sfn "\$out/notes" "\$HOME/\$RW/_tmp/notes/\$JOB-\$ENG"
 cat > "\$out/run.env" <<'EOFENV'
 $envs
 EOFENV
+# 这件活的临时目录：~/fac/out/<活名>/tmp，活结束连结果目录一起删。路径超过 64 字节就放不下套接字了（上限 104 字节），换短的专属目录 /tmp/fac-<uid>/<活名>，路径登记在结果目录里
+t="\$HOME/fac/out/$(q "$JOB")/tmp"
+if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/$(q "$JOB")"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
+printf 'FAC_TMP=%s\n' "\$t" >> "\$out/run.env"
 nohup bash "\$HOME/\$KIT/runner" "\$out" > "\$out/driver.log" 2>&1 < /dev/null &
 echo \$! > "\$out/worker.pid"
 echo started
@@ -479,10 +719,12 @@ sleep 1
 left="\$(scanpids)"
 if [ -n "\$left" ]; then echo "还有本轮远程工人进程没停掉：\$left" >&2; exit 3; fi
 EOS
+  # 只许在 settle 核过以后调（fac run 收尾、FAC_RECOVER 的 pull）：结果目录连临时目录、工作目录一起删，远程那头只走 rmjob（delok 验过才删；核不过退 3，目录都留着）
+  rmscript="$(printf '%s\n' "$GUARD" "JOB=$(q "$JOB")" 'rmjob "$JOB" || { echo "${DELWHY}：远程目录没删，占用别释放" >&2; exit 3; }')"
   case "$phase" in
   stop) rsh "$stopscript" ;;
-  files) rsh "rm -rf $(q "$RW"); rm -f $(q "$ROUT/worker.pid")" ;;
-  all) rsh "$stopscript" && rsh "rm -rf $(q "$RW"); rm -f $(q "$ROUT/worker.pid")" ;;
+  files) rsh "$rmscript" ;;
+  all) rsh "$stopscript" && rsh "$rmscript" ;;
   *) echo "用法：destroy [stop|files]" >&2; exit 2 ;;
   esac ;;
 capabilities)

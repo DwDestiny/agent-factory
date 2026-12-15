@@ -5,6 +5,14 @@ set -u
 # 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
 SC_JOBS="${FAC_SC_JOBS:-}"   # 片数要在清以前记下
 unset ${!FAC_@}
+H="$(cd "$(dirname "$0")/.." && pwd -P)"
+# 认不出仓库根就不跑：H 下要有 SKILL.md、scripts/fac、scripts/selfcheck.sh，H 不是 /、不是家目录。有人把这一份拷到别处跑，H 推成了 /，
+# 下面“把整个 skill 拷进临时目录”那一步把整盘（连 /proc）拷了进去，一台机器的 inode 就是这么用光的。核不过就退出 2，这以前不建任何文件
+# （负向核对：拿掉这一段，下面“拷到别处跑自检”那条用例红）
+hc="$(cd "$HOME" 2>/dev/null && pwd -P)"
+case "$H" in /) echo "自检不跑：按脚本位置推出来的目录是 /（这份自检被拷到了别处）。在仓库根目录跑 ./fac selfcheck" >&2; exit 2;; esac
+if [ -n "$hc" ] && [ "$H" = "$hc" ]; then echo "自检不跑：按脚本位置推出来的目录是家目录 ${hc}（这份自检被拷到了别处）。在仓库根目录跑 ./fac selfcheck" >&2; exit 2; fi
+if [ ! -f "$H/SKILL.md" ] || [ ! -f "$H/scripts/fac" ] || [ ! -f "$H/scripts/selfcheck.sh" ]; then echo "自检不跑：${H} 下没有 SKILL.md、scripts/fac、scripts/selfcheck.sh，不是这个 skill 的根目录（这份自检被拷到了别处）。在仓库根目录跑 ./fac selfcheck" >&2; exit 2; fi
 . "$(cd "$(dirname "$0")" && pwd -P)/selfcheck/common.sh"
 # 整份按节切片并行跑：每一节的正文在 scripts/selfcheck/<节>.sh，哪一片按什么顺序跑哪几节见 common.sh 的 sc_shards。
 # 每片自己的临时目录、假家目录，互不共享；输出按片的固定顺序打，不交错；哪一片没跑到结尾算没过。
