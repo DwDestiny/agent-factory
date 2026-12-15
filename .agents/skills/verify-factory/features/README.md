@@ -15,7 +15,7 @@
 - fac plan 的容量/在用/预留明细写得对不对（决定行、说明行已写）
 - fac health 巡检显示
 - 需求进来先评审：作者任务书提了没评审、或不采纳的 issue 编号不派；写理由（`FAC_NO_INTAKE`）能过并进 `bypass.tsv`，`fac gates` 算得出
-- `fac health` 报打开的 issue 里没进 `.factory/versions.md` 需求评审表的（gh 不可用就跳过）
+- `fac health` 报打开的 issue 里没进范围表（`FAC_SCOPE`，缺省 `.factory/versions.md`）需求评审表的（gh 不可用就跳过）
 - fac selfcheck 本身怎么验（改动自检脚本时）
 - 发版前体验和发版
 - 场所插件的更多形态和沙箱派工

@@ -339,6 +339,33 @@ sed 's/| 待评审 |/| 采纳 |/' _tmp/wt-ivw/.factory/versions.md > "$IV"; FAKE
 (cd _tmp/wt-ivw && FAKE_ISSUES=$'5' bash "$F" health > "$T/o" 2>&1); c=$?; has "$(cat "$T/o")" '还没评审：#5'; d=$?
 git worktree remove --force _tmp/wt-ivw; git branch -qD factory/ivw
 [ $a = "$r0" ] && [ $b = 0 ] && [ $c = "$r1" ] && [ $d -ne 0 ]; ok "fac health 在工作树里跑：主检出没有 .factory/versions.md（这条分支才加的）就读工作树那份，没评审的照报；主检出有的以它为准（${a}${r0}${b}${c}${d}）" $?
+# FAC_SCOPE 指向共享范围表：doing/cur_ver（fac trial 选哪版）和需求评审都读那一份；显式指到不存在的文件要报读不到，不能当没排版本跳过
+# （负向核对：scope_file 不认 FAC_SCOPE，或哪个入口还在直接 pfile versions.md，前两条红；scope_require 去掉，后三条红）
+mkdir -p shared _tmp/factory/sciv
+cat > shared/scope.md <<'E'
+# 版本规划
+
+| 版本 | 发完谁能做成什么 | 含哪几件 | 怎样算完 | 状态 |
+|---|---|---|---|---|
+| vC | 住户能导出记录 | 7 | S1 走通 | 在做 |
+
+## 需求评审
+没有新需求也留着这张表。
+
+| 来源 | 需求（一句） | 结论 | 理由 | 进哪版 |
+|---|---|---|---|---|
+| issue #7 | 要导出 | 采纳 | 目标里有 | vC |
+E
+printf 'FAC_SCOPE=shared/scope.md\n' > .factory/config
+bash "$F" trial > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" 'trial/vC.md'; b=$?
+printf '# 任务\n资源：cpu=0.1 mem=0.1。\n修 #7\n' > _tmp/factory/sciv/brief.md
+bash "$F" run engb sciv "$X" 60 作者 > "$T/o2" 2>&1; c=$?
+printf 'FAC_SCOPE=shared/no.md\n' > .factory/config
+bash "$F" trial > "$T/o" 2>&1; d=$?; has "$(cat "$T/o")" '范围表' && has "$(cat "$T/o")" '读不到（FAC_SCOPE=shared/no.md）'; e=$?
+bash "$F" run engb sciv "$X" 60 作者 > "$T/o" 2>&1; f=$?; has "$(cat "$T/o")" '读不到（FAC_SCOPE=shared/no.md）'; g=$?
+bash "$F" health > "$T/o" 2>&1; has "$(cat "$T/o")" '读不到（FAC_SCOPE=shared/no.md）'; h=$?
+rm -f .factory/config; rm -rf shared _tmp/factory/sciv
+[ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d -ne 0 ] && [ $e = 0 ] && [ $f -ne 0 ] && [ $g = 0 ] && [ $h = 0 ]; ok "FAC_SCOPE 指向共享范围表：选版本和需求评审都读它；指到不存在的文件，trial、派工、health 都报读不到（${a}${b}${c}${d}${e}${f}${g}${h}）" $?
 unset FAKE_ISSUES FAC_FACTORY_MISMATCH
 rm -f "$IV"; rm -rf _tmp/factory/iv
 [ "$ycr" = 0 ]; ok "有条件的 YES 不算 YES" $?
@@ -563,6 +590,76 @@ bash "$V" "$T/v" >/dev/null; [ $? -ne 0 ]; ok "验收 skill 缺节查得出" $?
 echo '## 收尾' >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null && bad=1; echo 只关自己起的 >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null; a=$?; printf '## 子功能\n## 怎么到这里\n## 怎么操作\n## 容易看错的地方\n' > "$T/v/features/b.md"; echo '[b](b.md)' >> "$T/v/features/README.md"; bash "$V" "$T/v" >/dev/null; b=$?; rm "$T/v/features/b.md"; sed '$d' "$T/v/features/README.md" > "$T/s" && cp "$T/s" "$T/v/features/README.md"
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\n### 操作步骤\n### 网页入口\n点下单\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"; bash "$V" "$T/v" >/dev/null; c=$?
 [ $a = 0 ] && [ $b -ne 0 ] && [ $c = 0 ]; ok "验收 skill 齐了放行；只有标题没内容的空壳不放；按入口分小标题写的算写了" $?
+
+# 范围清单棘轮：land 只看本分支相对主线新加的 .md 行；命中就拦，写理由才合并进 bypass.tsv
+# （负向核对：land_item 不调 scope_gate，第一次就合上，前半红；扫整份文件而不是新增行，后面的棘轮用例红；FAC_SCOPE_OK 不记账，后半红）
+mcnt() { git fetch -q; git rev-list --count origin/main; }
+sl() { local xw="$T/r/_tmp/wt-$1"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; bash "$F" land "$xw" 标题 "$T/body" > "$T/o" 2>&1; }
+mk sc1 sc1; W="$T/r/_tmp/wt-sc1"; printf '# 说明\n\n本版不做：后台\n' > "$W/note.md"; git -C "$W" add note.md; git -C "$W" commit -qm 范围说法
+bash "$F" receipt wt-sc1 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); sl sc1; a=$?; r="$(cat "$T/o")"; has "$r" 'note.md:3' && has "$r" '本版不做：后台' && has "$r" '范围只写在' && has "$r" '这里放链接'; b=$?; n1=$(mcnt)
+FAC_SCOPE_OK=用户确认保留 sl sc1; c=$?; n2=$(mcnt); grep -q $'\t范围清单\tfactory-sc1\t用户确认保留$' _tmp/factory/bypass.tsv; d=$?
+[ $q = 0 ] && [ $a -ne 0 ] && [ $b = 0 ] && [ "$n1" = "$n0" ] && [ $c = 0 ] && [ "$n2" = $((n0+1)) ] && [ $d = 0 ] && [ ! -d "$W" ]; ok "land 拦新增的范围清单说法，列出文件行号和原文；FAC_SCOPE_OK 放行并记账（${a}${b}${c}${d}，主线 ${n0}/${n1}/${n2}）" $?
+# 只认写成清单的：列表项、行首词带冒号、表格格、标题，和这类标题下面的列表项；句子中间顺口带到的、“下一版本号”不算（负向核对：词表改回裸子串匹配，这条红）
+SS="$T/ss"; git init -q "$SS"; cat > "$SS/a.md" <<'SSE'
+修完随下一版发出去。
+版本号：下一版本号由 release 算。
+- 排进下一版再说
+- 下一版做登录
+本版不做：导出
+| 后置 | 报表 |
+## 本版不做
+- 导出报表
+普通一段话。
+SSE
+git -C "$SS" add a.md; r="$(python3 "$H/scripts/scope-scan.py" --root "$SS" --scope-file "$SS/none.md" --tree | cut -f1 | cut -d: -f2 | tr '\n' ' ')"
+[ "$r" = "4 5 6 7 8 " ]; ok "范围清单只认写成清单的行，正常叙述不拦（命中 ${r}）" $?
+# 放行规则：范围表本身（这里是 FAC_SCOPE 指到的共享表）、CHANGELOG.md、.factory 台账、行里或所在小节标题带“历史”的
+# （负向核对：豁免名单漏一类，这一类所在的这一件就合不上，红）
+printf '# 共享范围\n' > scope-table.md
+mk sc2 sc2; W="$T/r/_tmp/wt-sc2"
+cat > "$W/CHANGELOG.md" <<'E'
+# 变更
+
+## 下一版
+
+- 记一下
+E
+cat > "$W/scope-table.md" <<'E'
+# 共享范围
+
+本版不做：写在这里是允许的
+E
+cat > "$W/history.md" <<'E'
+# 记录
+
+## 历史
+
+后置：以前就是这样写
+E
+cat > "$W/inline.md" <<'E'
+# 说明
+
+这一行是历史：next release 只作记录
+E
+mkdir -p "$W/.factory"; cat > "$W/.factory/weeds.md" <<'E'
+# 台账
+
+deferred：旧台账
+E
+git -C "$W" add CHANGELOG.md scope-table.md history.md inline.md .factory/weeds.md; git -C "$W" commit -qm 放行规则
+bash "$F" receipt wt-sc2 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); FAC_SCOPE=scope-table.md sl sc2; a=$?; r="$(cat "$T/o")"; n1=$(mcnt); rm -f scope-table.md; git rebase -q origin/main; rb=$?
+[ $q = 0 ] && [ $a = 0 ] && [ "$n1" = $((n0+1)) ] && [ $rb = 0 ] && ! has "$r" '范围清单'; ok "land 放行范围表、CHANGELOG、.factory 台账、行内和历史小节里的范围说法" $?
+# 棘轮：主线上本来有的范围说法不拦；这次只加一行普通说明，照合
+mk sc3 sc3; W="$T/r/_tmp/wt-sc3"; printf '补充说明\n' >> "$W/note.md"; git -C "$W" add note.md; git -C "$W" commit -qm 补充说明
+bash "$F" receipt wt-sc3 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); sl sc3; a=$?; n1=$(mcnt)
+[ $q = 0 ] && [ $a = 0 ] && [ "$n1" = $((n0+1)) ]; ok "land 棘轮：老文档里本来就有的范围说法不拦，只查这次新增行" $?
+# fac health 用同一套放行规则扫全仓库跟踪的 .md，列条数和前 5 处，只报告不改退出码
+# （负向核对：health 不调 scope_health，条数行没有，红；只扫 diff 不扫全仓库，两处都列不出来，红；把结果接进 bad，退出码变非 0，红）
+bash "$F" health > "$T/hscope" 2>&1; a=$?; hs="$(cat "$T/hscope")"; has "$hs" '范围清单说法：全仓库 2 处' && has "$hs" 'note.md:3' && has "$hs" 'scope-table.md:3'; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "fac health 列出全仓库范围清单说法的条数和位置，只报告不改退出码" $?
 
 # 攒一批合（fac land --batch）：每件照单件过闸，整批一次 CI，主线一件一个提交、顺序同参数；红了二分剔一件重跑一次
 echo "== 攒一批合"

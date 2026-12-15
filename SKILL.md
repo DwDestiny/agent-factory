@@ -51,7 +51,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 目标 → **①清楚了吗** → 排版本 → 每一版：定形状 → **②做法对吗** → 写 → 验收 → 合并 → 发版前体验 → 修 → **③拿得出手吗** → 发版
 
 - 三道审查各在 `references/start.md`、`feature.md`、`release.md` 的同名一节，写了什么时候做、怎样算过。
-- **排版本（可重入）**：需求一进来（issue、用户、业务方）或要排下一版，都回到这里：对照 `.factory/goal.md` 和用户定过的规矩，先核现状，按根因合并，**先跟老板对齐**（动方向、边界、放松监督、动用户的问清原话，执行层面的不问），再逐条定“采纳 / 改了再用 / 不采纳 / 以后”并写理由，难回头的走第二道审查；结论写进 `.factory/versions.md` 的“需求评审”表，再动版本表、拆活。做法见 `references/replan.md`。
+- **排版本（可重入）**：需求一进来（issue、用户、业务方）或要排新版，都回到这里：对照 `.factory/goal.md` 和用户定过的规矩，先核现状，按根因合并，**先跟老板对齐**（动方向、边界、放松监督、动用户的问清原话，执行层面的不问），再逐条定“采纳 / 改了再用 / 不采纳 / 以后”并写理由，难回头的走第二道审查；结论写进范围表的“需求评审”表，再动版本表、拆活。做法见 `references/replan.md`。
 
 ## 谁做什么
 - **主幕僚（主会话）**：定目标和完成条件、写任务书、派工、核证据、合并、发版、复盘。不写产品代码，不在本机跑全量测试。
@@ -108,4 +108,4 @@ fac update [stable|beta]  更新本 skill；可换正式版或测试版
 fac selfcheck  改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所里自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
-用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`；怎么绕，闸拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`。
+用户正被影响的急修：`FAC_URGENT=理由`。跳过闸门要写理由，会记进 `bypass.tsv`；怎么绕，闸拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`。

@@ -54,6 +54,11 @@ proj() { basename "$ROOT"; }
 # 在工作树里跑、项目根还没有这份文件时（.factory 是这条分支才加进仓库的，还没合进主线），用工作树里那份；项目根有的以它为准
 PDR="$(git rev-parse --show-toplevel 2>/dev/null)"
 pfile() { if [ "$PDR" != "$ROOT" ] && [ ! -e "$ROOT/.factory/$1" ] && [ -e "$PDR/.factory/$1" ]; then echo "$PDR/.factory/$1"; else echo "$ROOT/.factory/$1"; fi; }
+# 范围表只有一处：FAC_SCOPE 指到哪就是哪（相对项目根或绝对路径），缺省 .factory/versions.md。缺省那份沿用 pfile 的工作树回退
+scope_file() { if [ -z "${FAC_SCOPE:-}" ]; then pfile versions.md; else case "$FAC_SCOPE" in /*) echo "$FAC_SCOPE";; *) echo "$ROOT/${FAC_SCOPE#./}";; esac; fi; }
+# 显式指到的范围表读不到：报出来，不当成“没排版本”静默跳过。缺省那份没有，仍按没排版本
+scope_missing() { local s; s="$(scope_file)"; [ -f "$s" ] && return 1; [ -n "${FAC_SCOPE:-}" ] || return 1; printf '范围表 %s 读不到（FAC_SCOPE=%s）\n' "$s" "$FAC_SCOPE"; }
+scope_require() { local e; e="$(scope_missing)" && die "$e"; return 0; }
 die() { echo "$*" >&2; exit 2; }
 # .factory 里的运行态清单只放这一处：queue 是泵的进出队，pump 是泵的状态。别的 .factory 文件就算被 .gitignore 排除，也照算没入库。
 factory_runtime_dirs='queue pump'
@@ -174,7 +179,7 @@ vwords() { LC_ALL=C awk 'match($0, /^[ \t]*((verdict|VERDICT|结论)(:|：)[ \t]
 vworst() { case " $1 " in *" NOT_VERIFIED "*) echo NOT_VERIFIED;; *" INCONCLUSIVE "*) echo INCONCLUSIVE;; *) echo VERIFIED;; esac; }
 # 目标写清楚没有：每一节都填了，没有“待定：”“猜的：”。“先这么假设”那一节随便猜
 goal_check() { doc_check "$(pfile goal.md)" "$SKD/assets/templates/goal.md"; }
-design_more() { goal_check && doc_check "$(pfile versions.md)" "$SKD/assets/templates/plan/versions.md"; }
+design_more() { scope_require; goal_check && doc_check "$(scope_file)" "$SKD/assets/templates/plan/versions.md"; }
 # 泳道图要真放一张图进来，不拿 mermaid 套 subgraph 冒充
 map_more() { local m p n=0 bad=""; m="$(pfile plan)/map.md"
   while IFS= read -r p; do n=$((n+1)); [ -s "$(dirname "$m")/$p" ] || [ -s "$p" ] || bad+="$p "; done < <(LC_ALL=C awk '/^## /{s=$0; next} s=="## 泳道图"' "$m" | sed 's/`[^`]*`//g' | grep -oE '!\[[^]]*\]\([^)]+\.(png|svg|webp)\)' | sed -E 's/.*\(([^)]+)\)$/\1/')
@@ -185,10 +190,10 @@ stage_more() { local P; P="$(pfile plan)"; case "$1" in
   design) design_more && has_in "$P/design.md" 系统和模块 '^```mermaid' "系统和模块：要一张 Mermaid 图，画法见 assets/examples/README.md" && has_in "$P/design.md" 页面和流程 '^```mermaid' "页面和流程：要一张主流程的页面流程图";;
   map) map_more && has_in "$P/map.md" 场景 'S1' "场景：要编号 S1、S2……，后面要引用";; esac; }
 # 版本规划里状态（最后一格）是“在做”的版本，一行一个；cur_ver 只在恰好一版时给出
-doing() { LC_ALL=C awk -F'|' '/^\|/{s=$(NF-1); gsub(/^ +| +$/,"",s); if(s=="在做"){v=$2; gsub(/^ +| +$/,"",v); print v}}' "$(pfile versions.md)" 2>/dev/null; }
-cur_ver() { local d; if [ -f "$(pfile versions.md)" ]; then d="$(doing)"; [ "$(printf '%s\n' "$d" | grep -c .)" = 1 ] && echo "$d"
+doing() { LC_ALL=C awk -F'|' '/^\|/{s=$(NF-1); gsub(/^ +| +$/,"",s); if(s=="在做"){v=$2; gsub(/^ +| +$/,"",v); print v}}' "$(scope_file)" 2>/dev/null; }
+cur_ver() { local d; if [ -f "$(scope_file)" ]; then d="$(doing)"; [ "$(printf '%s\n' "$d" | grep -c .)" = 1 ] && echo "$d"
   else d="$(ls -t "$(pfile trial)"/*.md 2>/dev/null | head -1)"; [ -z "$d" ] || basename "$d" .md; fi; }   # 没有版本规划就看最近一份体验清单
-one_doing() { echo "$(pfile versions.md) 里要恰好一版标“在做”，现在是：$(doing | tr '\n' ' ' | grep . || echo 没有)"; }
+one_doing() { echo "$(scope_file) 里要恰好一版标“在做”，现在是：$(doing | tr '\n' ' ' | grep . || echo 没有)"; }
 # 发版前体验：清单写全了，“这版修”每条最后一格是“复验过”，“告诉用户”写了日子
 trial_check() { local g r; case "$1" in */*|.*|'') echo "版本名不对：$1"; return 1;; esac; g="$(pfile "trial/$1.md")"
   doc_check "$g" "$SKD/assets/templates/trial.md" || return 1
@@ -210,8 +215,8 @@ design_gate() { [ "$1" = 作者 ] || return 0; local d v; d="$(sed -n 's/^方案
   urgent 方案没过审 "$2" && return 0
   [ -n "${FAC_NO_DESIGN:-}" ] && { skiplog 方案没过审 "$2" "$FAC_NO_DESIGN"; return 0; }
   block 方案 "$2" "方案审 $d 的结论是：${v:-还没有}。判 YES 才派（references/feature.md 第二道审查）。确要派：FAC_NO_DESIGN=理由"; }
-# 需求评审表：.factory/versions.md「需求评审」一节，来源一栏写着 #<编号>的那一行，取它的结论（同一编号写了几行，最后一行算）。没评审过是空的
-reviewed() { LC_ALL=C awk -F'|' -v h="## 需求评审" -v n="#$1" '$0==h{p=1;next} /^## /{p=0} p&&/^\|/&&!/^\|[-| ]+$/{s=" "$2" "; if (s ~ ("[^0-9]" n "[^0-9]")) c=$4} END{gsub(/^ +| +$/,"",c); print c}' "$(pfile versions.md)" 2>/dev/null; }
+# 需求评审表：范围表（缺省 .factory/versions.md）「需求评审」一节，来源一栏写着 #<编号>的那一行，取它的结论（同一编号写了几行，最后一行算）。没评审过是空的
+reviewed() { LC_ALL=C awk -F'|' -v h="## 需求评审" -v n="#$1" '$0==h{p=1;next} /^## /{p=0} p&&/^\|/&&!/^\|[-| ]+$/{s=" "$2" "; if (s ~ ("[^0-9]" n "[^0-9]")) c=$4} END{gsub(/^ +| +$/,"",c); print c}' "$(scope_file)" 2>/dev/null; }
 # 本仓库打开的 issue 编号，一行一个，放进 OPEN。gh 没装、没登录、不是 GitHub 仓库、连不上：查不到就返回 1
 open_issues() { OPEN=""; command -v gh >/dev/null 2>&1 || return 1; local list
   list="$(cd "$ROOT" && gh issue list --state open -L 200 --json number -q '.[].number' 2>/dev/null)" || return 1
@@ -224,16 +229,16 @@ brief_issues() { local n s; s="$(grep -oiE '(^|[^A-Za-z0-9_])issue[[:space:]]*#?
 # 防的是：需求一进来，照它自带的“建议改法”直接拆活，被带偏了方向。先回到排版本做全局评审（SKILL.md「排版本」）
 # 结论认开头：能派活的是 采纳、改了再用、以后；不采纳、没写结论、写着“待评审”的占位都不派
 intake_ok() { case "$1" in 采纳*|改了再用*|以后*) return 0;; esac; return 1; }
-intake_gate() { [ "$1" = 作者 ] || return 0; [ -f "$(pfile versions.md)" ] || return 0
+intake_gate() { [ "$1" = 作者 ] || return 0; scope_require; [ -f "$(scope_file)" ] || return 0
   local b="$FD/$2/brief.md" n c why=""; [ -s "$b" ] || return 0
   for n in $(brief_issues "$b"); do c="$(reviewed "$n")"; intake_ok "$c" && continue
     if [ -z "$c" ]; then why="$why #$n 还没评审"; elif [ "$c" = 不采纳 ]; then why="$why #$n 不采纳"; else why="$why #$n 结论是“${c}”"; fi; done
   [ -z "$why" ] && return 0
   urgent 需求没评审 "$2" && return 0
   [ -n "${FAC_NO_INTAKE:-}" ] && { skiplog 需求没评审 "$2" "$FAC_NO_INTAKE"; return 0; }
-  block 需求 "$2" "任务书点了 issue 编号，还没回到排版本评审：${why}。先对照 .factory/goal.md 和用户定过的规矩全局评审，结论写进 .factory/versions.md 的“需求评审”表，再拆活（references/replan.md）。确实要直接做：FAC_NO_INTAKE=理由。编号怎么认：写 issue #N、issue N 的一定算；别的 #数字，gh 可用时 N 是本仓库打开的 issue 才算"; }
+  block 需求 "$2" "任务书点了 issue 编号，还没回到排版本评审：${why}。先对照 .factory/goal.md 和用户定过的规矩全局评审，结论写进 $(scope_file) 的“需求评审”表，再拆活（references/replan.md）。确实要直接做：FAC_NO_INTAKE=理由。编号怎么认：写 issue #N、issue N 的一定算；别的 #数字，gh 可用时 N 是本仓库打开的 issue 才算"; }
 # 排过版本的项目，打开的 issue 里没评审过的（不在需求评审表，或结论不是四种之一），提醒回到排版本。gh 没装、没登录、不是 GitHub 仓库、连不上：查不到就跳过，不报错，退出码不变
-intake_todo() { [ -f "$(pfile versions.md)" ] || return 0; open_issues || return 0
+intake_todo() { local sm; sm="$(scope_missing)" && { echo "$sm"; return 0; }; [ -f "$(scope_file)" ] || return 0; open_issues || return 0
   local n k=0 miss=""
   for n in $OPEN; do case "$(reviewed "$n")" in 采纳*|改了再用*|不采纳*|以后*) continue;; esac; k=$((k+1)); miss="$miss #$n"; done
   [ "$k" = 0 ] || echo "有 $k 条需求还没评审：${miss# }，先回到排版本"; }
@@ -310,7 +315,7 @@ land_env() { local key="$1" last now merged mc; factory_gate "$key"; last="$(cat
 # 署名闸：单件查工作树上的分支；批里的件还查摘出来、要进主线的那一个提交。land_sign <工作树> <键> [范围]
 land_sign() { local bn; bn="$(badname "$1" "${3:-}")"; [ -z "$bn" ] || block 署名 "$2" "提交署名不对：${bn}。先在项目里 git config user.name、user.email，再 git -C $1 rebase origin/$BASE --exec 'git commit -q --amend --no-edit --reset-author'"; }
 # land_item <工作树> <键> [batch]：单件在这里变基工作树；批次不动工人的工作树，只查和主线冲不冲突，提交稍后在批次分支上现做
-land_item() { local wt="$1" key="$2" br bn st_; br="$(git -C "$wt" symbolic-ref -q --short HEAD)"
+land_item() { local wt="$1" key="$2" br bn st_ tip; br="$(git -C "$wt" symbolic-ref -q --short HEAD)"
   [ -s "$FD/holds/$key" ] && block 条件 "$key" "有条件没兑现：$(cat "$FD/holds/$key")。兑现后 fac hold $wt --done <证据>"
   if [ "${3:-}" = batch ]; then git -C "$wt" merge-tree --write-tree "origin/$BASE" HEAD >/dev/null 2>&1 || die "变基有冲突，派一件变基任务"
   else git -C "$wt" fetch -q origin || die "拉不到远端"
@@ -318,10 +323,25 @@ land_item() { local wt="$1" key="$2" br bn st_; br="$(git -C "$wt" symbolic-ref 
   land_sign "$wt" "$key"
   st_="$(git -C "$wt" for-each-ref --merged HEAD --no-merged "origin/$BASE" --format='%(refname:short)' refs/heads | grep -vxF "$br" | grep -v '^acc/')"
   [ -z "$st_" ] || block 叠分支 "$key" "叠在没合的分支上：$(echo $st_)。先合底下那条，再合这条"
-  # 批里的件的提交稍后才做，查改动的两道闸等摘出来再查（land_content），查的是进主线的那一个
-  [ "${3:-}" = batch ] || land_content "$key" "$(patchid "$wt")"; return 0; }
+  # 批里的件的提交稍后才做，范围清单和查改动的两道闸等摘出来再查（land_content），查的是进主线的那一个
+  if [ "${3:-}" != batch ]; then tip="$(git -C "$wt" rev-parse HEAD)"; scope_gate "$key" "origin/$BASE...$tip" "$tip"; land_content "$key" "$(patchid "$wt")"; fi; return 0; }
 # 这个改动指纹有没有验收回执：有就输出 VERIFIED。vrec <改动指纹>
 vrec() { cut -f1 "$FD/receipts/$1" 2>/dev/null; }
+# 范围清单的扫描只在 scripts/scope-scan.py 一处：diff 查新增行（棘轮），tree 查全仓库。scope_gate <键> <范围> <新提交>
+scope_scan() { python3 "$HERE/scope-scan.py" --root "$ROOT" --scope-file "$(scope_file)" "$@"; }
+scope_gate() { local key="$1" range="$2" newrev="$3" out sf rc; scope_require; sf="$(scope_file)"
+  out="$(scope_scan --diff "$range" --newrev "$newrev" 2>&1)"; rc=$?
+  [ "$rc" = 0 ] || die "范围清单检查没跑成：$out"
+  [ -n "$out" ] || return 0
+  [ -n "${FAC_SCOPE_OK:-}" ] && { skiplog 范围清单 "$key" "$FAC_SCOPE_OK"; return 0; }
+  block 范围清单 "$key" "这次改动新加的 .md 行里写了范围清单。范围只写在 ${sf}；这里放链接："$'\n'"$(printf '%s\n' "$out" | sed 's/^/  /')"$'\n'"确要合：FAC_SCOPE_OK=理由"; }
+# fac health 只列全仓库还有多少处，不改退出码
+scope_health() { local out rc cnt sf; sf="$(scope_file)"; out="$(scope_scan --tree 2>&1)"; rc=$?
+  [ "$rc" = 0 ] || { echo "范围清单检查没跑成：$out"; return 0; }
+  [ -n "$out" ] || return 0
+  cnt="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+  echo "范围清单说法：全仓库 ${cnt} 处；前 5 处（范围只写在 ${sf}；别的文档放链接）："
+  printf '%s\n' "$out" | sed -n '1,5s/^/  /p'; }
 # 查改动本身的闸，认改动指纹：最近一次审查判了 NO、之后一个字没改；有验收回执。单件查变基后的分支；批里的件查摘出来要进主线的那个提交，
 # 变基、叠在前面的改动上以后内容变了的，原回执不作数。land_content <键> <改动指纹> [没有回执时先说什么]
 land_content() { local key="$1" id="$2"
@@ -983,8 +1003,8 @@ stage)
     echo "$(sname "$s")（$(shortcut "$s")）：$st"; done
   if [ -z "$nx" ]; then echo "下一步：$(shortcut '')"; else echo "下一步：$(shortcut "$nx")；想直接开工就 $(shortcut '')"; ex "$nx"; fi ;;
 trial)
-  # 发版前体验过没过。不写版本就取 versions.md 里“在做”的那一版
-  v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>。$(one_doing)"
+  # 发版前体验过没过。不写版本就取范围表里“在做”的那一版
+  scope_require; v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>。$(one_doing)"
   trial_check "$v" || exit 1; echo "发版前体验 ${v}：过了" ;;
 repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" ;;
 ready)
@@ -992,13 +1012,13 @@ ready)
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
   # 有版本规划、或做过发版前体验的，都要过这关：恰好一版“在做”（没有规划就取最近一份清单），清单过了 fac trial
-  tv="$(cur_ver)"; if { [ -f "$(pfile versions.md)" ] || [ -n "$tv" ]; } && { [ -z "$tv" ] && r="$(one_doing)" || ! r="$(trial_check "$tv")"; }; then
+  scope_require; tv="$(cur_ver)"; if { [ -f "$(scope_file)" ] || [ -n "$tv" ]; } && { [ -z "$tv" ] && r="$(one_doing)" || ! r="$(trial_check "$tv")"; }; then
     if [ -n "${FAC_NO_TRIAL:-}" ]; then skiplog 没做发版前体验 "$tv" "$FAC_NO_TRIAL"; else block 体验 "$sha" "发版前体验 $tv 还没过（references/trial.md）："$'\n'"$r"$'\n'"这一版确实不用：FAC_NO_TRIAL=理由"; fi; fi
   [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 ${sha}），判 YES 后跑 fac ready <活名>"
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
-  [ -f "$(pfile versions.md)" ] || [ -n "$tv" ] || echo "提醒：这个项目没排版本，也没做过发版前体验，所以这关没查。修 bug 的小版本不用做；不是的话，先做发版前体验（references/trial.md）" >&2
+  [ -f "$(scope_file)" ] || [ -n "$tv" ] || echo "提醒：这个项目没排版本，也没做过发版前体验，所以这关没查。修 bug 的小版本不用做；不是的话，先做发版前体验（references/trial.md）" >&2
   printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$sha" "$job" >> "$FD/ready.tsv"; echo "放行：$sha" ;;
 verifier)
   # 给项目建验收 skill：派一个工人照通用守则建。建好后当普通改动验收、合并。
@@ -1125,6 +1145,7 @@ land)
         for j in "$@"; do
           if ! t="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null)"; then f="$(git -C "$ROOT" merge-tree --write-tree "$cur" "${SQ[j]}" 2>/dev/null | sed -n '2,/^$/p' | cut -f2 | grep . | sort -u | head -5 | tr '\n' ' ')"; omit "${BJ[KJ[j]]}" "和前面的冲突（${f% }），这批合完再单独 fac land"; continue; fi
           c="$(aucommit "$cur" "$t" "${BM[KJ[j]]}" "${SQ[j]}")"
+          r="$(scope_gate "$(brkey "${BW[KJ[j]]}")" "$cur..$c" "$c" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
           r="$(land_sign "${BW[KJ[j]]}" "$(brkey "${BW[KJ[j]]}")" "$cur..$c" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
           id="$(patchid "$ROOT" "$cur..$c")"; why=""; [ -z "$(vrec "${PID[j]}")" ] || why="验收以后改动变了，回执不作数，要重验（变基到新主线、叠在前面的改动上，进主线的改动和验收时的不一样）。先 git -C ${BW[KJ[j]]} rebase origin/$BASE"
           r="$(land_content "$(brkey "${BW[KJ[j]]}")" "$id" "$why" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
@@ -1263,6 +1284,7 @@ health)
     [ $(( $(date +%s) - t )) -gt 172800 ] && [ -n "$(git -C "$w" log -1 --format=%h "origin/$BASE..HEAD")" ] && echo "老分支：${b}，离开主线 $(( ($(date +%s)-t)/86400 )) 天，拆小先合或者放弃"; done
   [ "$(git config user.name)" ] || echo "没配提交署名：git config user.name、user.email"
   intake_todo
+  scope_health
   # 几条条件接成一行、全角分号隔开。不用 tr：它按字节切，三字节的全角分号只剩头一个字节，成了乱码
   for h in "$FD"/holds/*; do [ -s "$h" ] && echo "挂着的条件：$(basename "$h")：$(awk '{ if (NR > 1) printf "；"; printf "%s", $0 } END { print "" }' "$h")"; done
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 tok < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; read -r sn st <<<"$(steps "$pid" "$out")"; echo "在跑：${job}（${role}）$(( ($(date +%s)-t0)/60 )) 分钟${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"; done
