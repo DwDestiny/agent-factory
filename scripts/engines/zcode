@@ -1,28 +1,25 @@
 #!/usr/bin/env bash
-# ZCode CLI 当工人。参数：工作树 任务书 输出目录 限时秒数；--probe <命令> 在这家工人自己的环境里跑一条命令（约定见 README.md「在自己的沙箱里探工具」）。
+# ZCode CLI 当工人。参数：工作树 任务书 输出目录 限时秒数；--probe <命令> 在工人环境里探工具。共用部分在 engine-lib.sh，机器配置在 ~/.config/factory/engines.d/zcode.env。
 set -u
-# 本文件所在的目录（找旁边的 fac-path.sh）：$0 经软链接叫的，自己是软链接就循环 readlink 逐级解开，目录里的软链接交给 cd 和 pwd -P。
-# 不用 readlink -f：旧 macOS 没有（scripts/fac 开头是同一段）。工人启动脚本远程也会跑，远程可能是 macOS
 _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
   case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")" && pwd -P; }
-# PATH 怎么补只写在一处（旁边的 fac-path.sh：工具目录 FAC_TOOLS_DIR 下每个 */bin）：工人和 --probe 用同一条 PATH，探到的就是工人用得到的。
-# fac 调它时给了 FAC_PATH_SH；手动跑、远程 prepare 在 kit 里起，用同目录那份
-fp="${FAC_PATH_SH:-$(_self)/fac-path.sh}"; . "$fp"
-fac_path
-if [ "${1:-}" = --probe ]; then
-  # 在工人干活时的同一个环境里跑一条命令：输出、退出码原样带回，不调模型、不读任务书；超时退出 124
-  # macOS 没有 timeout 命令：fac 起工人时 PATH 里有 scripts/compat；没放时找 fac-path.sh 旁边的 compat（远程 kit 的布局，push 凑 kit 时拷的），
-  # 再找它上一级的 compat（仓库的布局：scripts/engines/fac-path.sh → scripts/compat/timeout。只认旁边那份时，本机没有 timeout 就退出 127）
-  tmo=timeout
-  if ! command -v timeout >/dev/null 2>&1; then
-    for c in "$(dirname "$fp")/compat/timeout" "$(dirname "$fp")/../compat/timeout"; do [ -x "$c" ] && { tmo="$c"; break; }; done
-  fi
-  "$tmo" "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"; exit $?
+FACENG_LIBDIR="$(_self)"; fp="${FAC_PATH_SH:-$FACENG_LIBDIR/fac-path.sh}"; . "$fp"; fac_path
+. "$FACENG_LIBDIR/engine-lib.sh"
+faceng_init zcode "${3:-}" || exit $?
+if [ "${ENGINE_LEGACY:-0}" = 1 ]; then
+  cd "$1" || exit 2; mkdir -p "$3"
+  args=(--cwd "$1" --mode "${FAC_ZCODE_MODE:-yolo}" --no-color)
+  help="$(timeout 20 zcode --help 2>/dev/null < /dev/null)"; case "$help" in *--toolsearch-mode*) args+=(--toolsearch-mode "${FAC_ZCODE_TOOLSEARCH:-auto}");; esac
+  if [ "$(wc -c < "$2")" -lt 120000 ]; then args+=(-p "$(cat "$2")"); else args+=(--attach "$2" -p "请阅读并严格执行附件任务书中的全部要求。"); fi
+  timeout "$4" zcode "${args[@]}" < /dev/null > "$3/stdout.txt" 2> "$3/stderr.txt"
+  exit $?
 fi
-cd "$1" || exit 2; mkdir -p "$3"
-args=(--cwd "$1" --mode "${FAC_ZCODE_MODE:-yolo}" --no-color)
-# 按需加载工具，免得一开场就把所有插件的说明灌进上下文。旧版没有这个参数，带上会报错
-help="$(timeout 20 zcode --help 2>/dev/null < /dev/null)"; case "$help" in *--toolsearch-mode*) args+=(--toolsearch-mode "${FAC_ZCODE_TOOLSEARCH:-auto}");; esac
-# 一个参数最长 128KB，任务书太长就当附件
-if [ "$(wc -c < "$2")" -lt 120000 ]; then args+=(-p "$(cat "$2")"); else args+=(--attach "$2" -p "请阅读并严格执行附件任务书中的全部要求。"); fi
-timeout "$4" zcode "${args[@]}" < /dev/null > "$3/stdout.txt" 2> "$3/stderr.txt"
+if [ "${1:-}" = --probe ]; then faceng_probe "${2:-:}"; exit $?; fi
+[ $# -ge 4 ] || { echo "用法：zcode <工作树> <任务书> <输出目录> <秒>，或 zcode --probe <命令>" >&2; exit 2; }
+mkdir -p "$3/tmp" || exit 2
+faceng_prompt "$2" "$3" || exit 2
+args=(--cwd "$1" --mode "${ENGINE_MODE:-yolo}" --no-color)
+tmo_help="$(faceng_timeout_cmd)"
+help="$("$tmo_help" 20 "$ENGINE_CMD" --help 2>/dev/null < /dev/null)"; case "$help" in *--toolsearch-mode*) args+=(--toolsearch-mode "${ENGINE_TOOLSEARCH:-auto}");; esac
+if [ "$(wc -c < "$FACENG_PROMPT")" -lt 120000 ]; then args+=(-p "$(cat "$FACENG_PROMPT")"); else args+=(--attach "$FACENG_PROMPT" -p "请阅读并严格执行附件任务书中的全部要求。"); fi
+faceng_run "$1" "$2" "$3" "$4" nostdin "$ENGINE_CMD" "${args[@]}"
