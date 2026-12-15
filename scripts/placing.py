@@ -688,6 +688,9 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
             resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G）".format(
                 req["mem"], free_mem, fdet["memfree_probe"], fdet["reserved_mem"]))
 
+    # 剩余空间和 inode 都有下限（places.low_space，只此一处）：低于下限的不派，原因写清是哪一样、要多少、此刻多少
+    resource.extend(places_mod.low_space(facts))
+
     # 6. 账号并发：自己机器上合计（构建活、account_cap=no 的场所不算）。
     cap = ctx.get("caps", {}).get(req.get("engine"))
     if cap is not None and req["kind"] != "build" and meta.get("account_cap") != "no":
