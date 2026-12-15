@@ -11,12 +11,16 @@ out="$3"; job=$(basename "$(dirname "$out")")
 rc=0; say=""
 case "$job" in
   *sbad*) rc=3 ;;
+  prst) if [ "${FAC_WORKER_ROLE:-}" = 作者 ] && grep -q '^类型：返工' "$2" 2>/dev/null; then sleep 3; else sleep 0.2; fi ;;   # 返工那件留时间杀泵
+  pmm*) sleep 1 ;;
   *slow*) sleep 4 ;;
   *) sleep 0.2 ;;
 esac
 case "$job" in
   *no1*) say="结论：NO" ;;
-  praw-验收) if [ -f "$(dirname "$out")/again" ]; then say="结论：YES"; else say=$'结论：NO\n[阻断] a.py:3 保存时丢字段。怎样算改好：保存后字段还在'; : > "$(dirname "$out")/again"; fi ;;   # 第一次 NO、返工后 YES
+  praw-验收|prst-验收) if [ -f "$(dirname "$out")/again" ]; then say="结论：YES"; else say=$'结论：NO\n[阻断] a.py:3 保存时丢字段。怎样算改好：保存后字段还在'; : > "$(dirname "$out")/again"; fi ;;   # 第一次 NO、返工后 YES
+  pnv-验收) if [ -f "$(dirname "$out")/nv1" ]; then say="结论：YES"; else say=""; : > "$(dirname "$out")/nv1"; fi ;;   # 第一次没结论、重派后 YES
+  p3no-验收) say=$'结论：NO\n[阻断] c.py:1 还是错。怎样算改好：改对 c.py' ;;
   *-审查|*-验收) say="结论：YES" ;;
 esac
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
@@ -144,6 +148,76 @@ grep -c '"reason": "自动返工"' .factory/pump/events.jsonl | grep -qx 1 && ! 
 [ -d .factory/queue/praw ] || [ -d .factory/queue/praw-验收 ]; j=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $b2 = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $d2 = 0 ] && [ $d3 = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ] && [ $j = 1 ] && [ $w1 = 0 ] && [ $w2 = 0 ] && [ $w3 = 0 ] && [ $w4 = 0 ]; ok "泵一步·返工：没放 accept.md 自动生成验收，NO 后自动派回作者那家并只写通知事件，再验 YES 单独进待合并" $?
 cln
+
+# ps6c. 验收收工没交结论：按环境失败换场所重派一次、不算一轮；第二次有结论就进待合并
+#      （真走 fac run + 假工人。负向核对：不重派，tally 只有 1 次验收、ready 没有 pnv，红；算一轮，rounds 里有 pnv，红）
+cln
+mkdir -p .factory/queue/pnv; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n## 判据\n- A 能跑\n' > .factory/queue/pnv/brief.md
+runstep 1; a=$?; waitfor gone 120; w1=$?
+runstep 1; b=$?; waitfor gone 120; w2=$?   # 收作者 → 派第一次验收（不写结论）
+runstep 1; c=$?; cp "$T/step.out" "$T/pnv-retry.out"; waitfor gone 120; w3=$?   # 收没结论 → 重派第二次验收（YES）
+runstep 1; d=$?; waitfor 'grep -q "	pnv" .factory/queue/ready.tsv 2>/dev/null' 120; e=$?
+grep -q '没交出这一轮的结论' "$T/pnv-retry.out" && grep -q '换场所重派一次，不算一轮' "$T/pnv-retry.out" && grep -q '^派：pnv-验收' "$T/pnv-retry.out"; f=$?
+tnv=$(grep -c '"job":"pnv-验收"' _tmp/factory/tally.jsonl 2>/dev/null); tnv=${tnv:-0}
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("noverdict",{}).get("pnv-验收",{}).get("n")==1 and "pnv" not in d.get("rounds",{}) else 1)'; g=$?
+! grep -q '没交出结论第 2 次' .factory/pump/events.jsonl 2>/dev/null; h=$?
+[ "$tnv" = 2 ] && [ ! -d .factory/queue/pnv-验收 ]; i=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ] && [ $w1 = 0 ] && [ $w2 = 0 ] && [ $w3 = 0 ]; ok "泵一步·验收没交结论重派一次不算一轮，重派后有结论进待合并" $?
+cln; rm -rf _tmp/wt-pnv _tmp/factory/pnv _tmp/factory/pnv-验收
+
+# ps6d. 连续三轮 NO：前两轮自动返工，第三轮叫醒主控，不再把返工件入队
+#      （负向核对：第三轮还自动返工，自动返工事件变 3、队列里又有 p3no，红；不叫醒，events 没有“第 3 轮还不过”，红）
+cln
+mkdir -p .factory/queue/p3no; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n## 判据\n- A 能跑\n' > .factory/queue/p3no/brief.md
+runstep 1; a1=$?; waitfor gone 120; w1=$?   # 作者
+runstep 1; a2=$?; waitfor gone 120; w2=$?   # 第 1 次验收 NO
+runstep 1; a3=$?; waitfor gone 120; w3=$?   # 第 1 轮返工
+runstep 1; a4=$?; waitfor gone 120; w4=$?   # 第 2 次验收 NO
+runstep 1; a5=$?; waitfor gone 120; w5=$?   # 第 2 轮返工
+runstep 1; a6=$?; waitfor gone 120; w6=$?   # 第 3 次验收 NO
+runstep 1; a7=$?
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("rounds",{}).get("p3no")==3 and "p3no" not in d.get("inflight",{}) and "p3no" not in (d.get("rework") or {}) else 1)'; b=$?
+[ "$(grep -c '"reason": "自动返工"' .factory/pump/events.jsonl 2>/dev/null)" = 2 ]; c=$?
+grep -q '"reason": "第 3 轮还不过"' .factory/pump/events.jsonl; d=$?
+[ ! -f .factory/queue/p3no/brief.md ] && [ ! -e _tmp/factory/p3no/rework-3.md ] && ! grep -q '^派：p3no（' "$T/step.out"; e=$?
+[ $a1 = 0 ] && [ $a2 = 0 ] && [ $a3 = 0 ] && [ $a4 = 0 ] && [ $a5 = 0 ] && [ $a6 = 0 ] && [ $a7 = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w1 = 0 ] && [ $w2 = 0 ] && [ $w3 = 0 ] && [ $w4 = 0 ] && [ $w5 = 0 ] && [ $w6 = 0 ]; ok "泵一步·连续三轮 NO：第三轮叫醒主控，不再自动返工" $?
+cln; rm -rf _tmp/wt-p3no _tmp/factory/p3no _tmp/factory/p3no-验收
+
+# ps6e. 返工刚派出去泵被杀：重启接管在跑的那一件，不重派；返工做完再验 YES 进待合并
+#      （负向核对：重启重派，作者 tally 变 3、输出里第三次“派：prst（zcode，作者）”，红）
+cln; rm -rf _tmp/wt-prst _tmp/factory/prst _tmp/factory/prst-验收
+mkdir -p .factory/queue/prst; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n## 判据\n- A 能跑\n' > .factory/queue/prst/brief.md
+FAC_PUMP_POLL=0.2 bash "$F" pump > "$T/prst1.out" 2>&1 & PP1=$!
+waitfor '[ "$(grep -c "^派：prst（zcode，作者）" "$T/prst1.out" 2>/dev/null)" = 2 ]' 120; a=$?
+kill "$PP1" 2>/dev/null; wait "$PP1" 2>/dev/null || :
+python3 -c 'import json,os,sys; x=json.load(open(".factory/pump/state.json")).get("inflight",{}).get("prst",{}); os.kill(int(x.get("pid") or 0), 0)'; b=$?   # 杀的是泵，返工的 fac run 还在
+FAC_PUMP_POLL=0.2 bash "$F" pump > "$T/prst2.out" 2>&1 & PP2=$!
+waitfor '! kill -0 "$PP2" 2>/dev/null' 120; c=$?; wait "$PP2" 2>/dev/null || :
+cat "$T/prst1.out" "$T/prst2.out" > "$T/prst-all.out"
+cnt=$(grep -c '^派：prst（zcode，作者）' "$T/prst-all.out" 2>/dev/null); cnt=${cnt:-0}
+ta=$(grep -c '"job":"prst","engine":"zcode","role":"作者"' _tmp/factory/tally.jsonl 2>/dev/null); ta=${ta:-0}
+tv=$(grep -c '"job":"prst-验收"' _tmp/factory/tally.jsonl 2>/dev/null); tv=${tv:-0}
+waitfor 'grep -q "	prst" .factory/queue/ready.tsv 2>/dev/null' 120; d=$?
+[ "$cnt" = 2 ] && [ "$ta" = 2 ] && [ "$tv" = 2 ] && ! grep -q '环境失败' "$T/prst-all.out"; e=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·返工派出后被杀重启：接管不重复派，再验 YES 进待合并" $?
+cln; rm -rf _tmp/wt-prst _tmp/factory/prst _tmp/factory/prst-验收
+
+# ps6f. 主控手工 fac run 的活：泵只避开它，收工后不把它当成自己派的作者活去接验收/返工
+#      （负向核对：收进就接，_tmp/factory/pmm-验收 或 author_done 出现，红）
+cln; rm -rf _tmp/wt-pmm _tmp/factory/pmm _tmp/factory/pmm-验收
+mk pmm one
+mkdir -p _tmp/factory/pmm .factory/pump; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n## 判据\n- A 能跑\n' > _tmp/factory/pmm/brief.md
+printf '0\n' > .factory/pump/pmm.fac-rc; touch_rel -20 .factory/pump/pmm.fac-rc   # 旧泵留的退出码不能证明这次手工活是泵派的
+bash "$F" run zcode pmm "$PWD/_tmp/wt-pmm" 60 作者 > "$T/pmm-manual.out" 2>&1 & MPID=$!
+waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "pmm-zcode"' 120; a=$?
+runstep 1; b=$?   # 泵起一步时手工活还在跑：不占队列、不派验收
+waitfor '! kill -0 "$MPID" 2>/dev/null' 120; w1=$?; wait "$MPID" 2>/dev/null; mrc=$?
+runstep 1; c=$?   # 收工后泵也不接下一步
+grep -q '不是泵发起' "$T/step.out"; d=$?
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pmm" not in d.get("author_done",{}) and "pmm" not in d.get("judges",{}) else 1)'; e=$?
+[ ! -e _tmp/factory/pmm-验收/brief.md ] && [ ! -d .factory/queue/pmm-验收 ] && ! grep -q '^派：pmm-验收' "$T/step.out" && ! grep -q '收：pmm（作者）交了' "$T/step.out" && ! grep -q '	pmm' .factory/queue/ready.tsv 2>/dev/null; f=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $w1 = 0 ] && [ $mrc = 0 ]; ok "泵一步·主控手工 fac run 收工后泵不接手" $?
+cln; rm -rf _tmp/wt-pmm _tmp/factory/pmm _tmp/factory/pmm-验收
 
 # ps7. 队列派不动：项目本轮停试；队列/占用账签名没变不再重复试，变了再试；签名没变也够 5 分钟（用例调短）重试一次
 #     （负向核对：不看签名每轮重试，第三步 waiting 的 why 是“放不下”而不是停试原因，红；签名变了还不试，pnew 不派，红；到点不重试，l 步没有“放不下”，红）

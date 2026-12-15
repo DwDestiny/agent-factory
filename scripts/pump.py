@@ -805,6 +805,16 @@ def stale_judge_result(root, st, thing, info):
         return True
 
 
+def pump_owned_finish(root, job, info):
+    """从占用账收进来的活，是不是泵自己包一层起的：泵包的 fac run 收尾会写新鲜的 .fac-rc；主控手工 run 不写，旧文件也比这次开工早。"""
+    if not info.get("recovered"):
+        return True
+    try:
+        return os.path.getmtime(os.path.join(pump_dir(root), job + ".fac-rc")) >= float(info.get("started", 0) or 0) - 1
+    except (OSError, TypeError, ValueError):
+        return False
+
+
 def finalize_one(root, st, job, children, step_mode=False):
     """收一件跑完的活，按角色接下一步。要叫醒走 emit：老泵抛出去退出，--step 写事件由外层按级别兜。"""
     info = st["inflight"][job]
@@ -819,6 +829,9 @@ def finalize_one(root, st, job, children, step_mode=False):
     role = info.get("role", "")
     thing = thing_of(job)
     log = log_since(root, job, info.get("log_offset", 0))
+    if not pump_owned_finish(root, job, info):
+        print("收：{} 不是泵发起的 fac run，泵不接下一步".format(job), flush=True)
+        return
     if placement_waited_out(outcome, log):
         requeue_job(root, job)
         print("收：{} 竞争后放不下，回队等位（不占重派名额）".format(job), flush=True)

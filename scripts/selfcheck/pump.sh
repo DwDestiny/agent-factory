@@ -674,8 +674,10 @@ elif cell == "judge_only":
 elif cell == "gen_accept":
     st = fresh("rl", running=False); w, o = author_done(st, "rl"); ta = qtext("rl-验收")
     assert not w and ta.startswith("角色：验收\n资源：cpu=1 mem=1\n类型：单件验收\n") and "## 判据\n- A 能跑" in ta and "_tmp/wt-rl" in ta and "验收 自动生成" in o and not qtext("rl-审查") and st["judges"]["rl"] == ["验收"]
+    pa = rw.queue_brief(root, "rl-验收"); assert not pump.parse_brief(pa)["errors"] and not pump.parse_brief(pa)["engine"] and "> 引擎：zcode" in ta and "\n引擎：zcode" not in ta   # 嵌原任务书不能顶格：不然角色/资源重复、验收被钉回作者那家
     st = fresh("rl2", risk="数据", running=False); w, o = author_done(st, "rl2"); tr = qtext("rl2-审查")
     assert tr.startswith("角色：审查\n") and "重点：数据" in tr and qtext("rl2-验收") and st["judges"]["rl2"] == ["验收", "审查"] and "验收、审查 自动生成" in o
+    pr = rw.queue_brief(root, "rl2-审查"); assert not pump.parse_brief(pr)["errors"] and not pump.parse_brief(pr)["engine"] and "> 引擎：zcode" in tr and "\n引擎：zcode" not in tr   # 风险件自动审查同一条嵌入规矩
     st = fresh("rl3", running=False); os.makedirs(rw.queue_brief(root, "rl3").rsplit("/", 1)[0]); open(rw.queue_brief(root, "rl3").replace("brief.md", "accept.md"), "w", encoding="utf-8").write("# 自写的\n")
     w, o = author_done(st, "rl3"); assert "# 自写的" in qtext("rl3-验收") and "自动生成" not in o and qtext("rl3-验收").startswith("角色：验收\n")
     st = fresh("rl4", bare=True, running=False); w, o = author_done(st, "rl4"); assert not qtext("rl4-验收") and "不接下一步" in o
