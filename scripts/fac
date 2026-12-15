@@ -1556,14 +1556,15 @@ ready)
   v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   # 发版放行也是验收闸：分支相对主线还有改动，这份改动也要有 VERIFIED 回执；纯文档/版本号照 land 一样脚本认定。主线自己 diff 是空的，进主线时单件已经各自过闸
   if [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BASE" ] && git rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then
-    receipt_parts "$ROOT" ""
+    rt="$(git rev-parse --show-toplevel)"
+    receipt_parts "$rt" ""
     if [ -n "$R_ZERO" ]; then
       rrst="$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")"
       if [ "$rrst" != VERIFIED ]; then
-        rcls="$(python3 "$HERE/receiptid.py" --classify "$ROOT" "origin/$BASE...HEAD" 2>/dev/null | head -1)"
-        case "$rcls" in docs|version) receipt_write "$ROOT" "" "脚本认定：$([ "$rcls" = docs ] && printf '纯文档' || printf '纯版本号')" "$(brkey "$ROOT")" && rrst=VERIFIED;; esac
+        rcls="$(python3 "$HERE/receiptid.py" --classify "$rt" "origin/$BASE...HEAD" 2>/dev/null | head -1)"
+        case "$rcls" in docs|version) receipt_write "$rt" "" "脚本认定：$([ "$rcls" = docs ] && printf '纯文档' || printf '纯版本号')" "$(brkey "$rt")" && rrst=VERIFIED;; esac
       fi
-      [ "$rrst" = VERIFIED ] || block 验收 "$(brkey "$ROOT")" "发版放行也要有这份改动的 VERIFIED 回执。fac accept 派另一家验，过了再 fac receipt；验收后只改了几行用 --short 派短验收；用户本人看过：fac receipt $ROOT --user 原话"
+      [ "$rrst" = VERIFIED ] || block 验收 "$(brkey "$rt")" "发版放行也要有这份改动的 VERIFIED 回执。fac accept 派另一家验，过了再 fac receipt；验收后只改了几行用 --short 派短验收；用户本人看过：fac receipt $rt --user 原话"
     fi
   fi
   [ -f "$(scope_file)" ] || [ -n "$tv" ] || echo "提醒：这个项目没排版本，也没做过发版前体验，所以这关没查。修 bug 的小版本不用做；不是的话，先做发版前体验（references/trial.md）" >&2

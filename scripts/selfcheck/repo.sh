@@ -48,4 +48,11 @@ bash "$F" ready relx > "$T/o" 2>&1; d=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && has "$oa" '发版放行也要有这份改动的 VERIFIED 回执' && has "$ob" '这个口子关了' && has "$ob" 'VERIFIED 回执' && [ $c = 0 ] && [ $d = 0 ]; r=$?
 [ $r = 0 ] || { echo "--ready验收闸 $a/$b/$c/$d--"; cat "$T/o"; git branch --show-current; ls _tmp/factory/receipts 2>&1; cat _tmp/factory/receipts/v2-* 2>&1; python3 "$H/scripts/receiptid.py" . '' 2>&1 | cat -v; }
 ok "发版放行也要 VERIFIED 回执：旧口子不放行，用户本人原话开回执后放行" $r
+# ready 从连着的工作树里跑也查这棵树，不看主检出（负向核对：照 $ROOT 算，主检出没改动，这条直接放过，红）
+git worktree add -q -b relw "$T/relw" relx; echo w >> "$T/relw/i.js"; git -C "$T/relw" commit -qam w
+mkdir -p _tmp/factory/relw; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git -C "$T/relw" rev-parse HEAD)" > _tmp/factory/relw/brief.md
+FAKE_SAY='结论：YES' bash "$F" run engb relw "$T/relw" 60 审查 >/dev/null 2>&1
+(cd "$T/relw" && bash "$F" ready relw) > "$T/o" 2>&1; a=$?; oa="$(cat "$T/o")"
+[ $a -ne 0 ] && has "$oa" 'VERIFIED 回执'; ok "发版放行从工作树里跑也查这棵树的回执" $?
+git worktree remove --force "$T/relw"; git branch -qD relw; rm -rf _tmp/factory/relw
 popd >/dev/null
