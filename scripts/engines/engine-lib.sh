@@ -198,8 +198,8 @@ faceng_sandbox_setup() {   # faceng_sandbox_setup <工作树> <输出目录> <�
   faceng_add_bind --bind "$out" "$out"
   # 要盖住的路径：通用凭据、~/.config/factory/box-hidden、engines.d 里的 ENGINE_HIDE/ENGINE_HIDDEN。放最后，别的工作挂载盖不开
   { printf '%s\n' "$HOME/.ssh" "$HOME/.config/gh" "$HOME/.npmrc" "$HOME/.git-credentials" "$HOME/.netrc"; faceng_list_file "$FACENG_CFG/box-hidden"; printf '%s\n' "$FACENG_HIDE_LINES"; printf '%s\n' "${ENGINE_HIDDEN:-}" | tr ':' '\n';
-    while IFS= read -r line || [ -n "$line" ]; do [ -n "$line" ] || continue; IFS='|' read -r _ln _lu lk _rest <<< "$line"; [ -z "$lk" ] || printf '%s\n' "$(faceng_xpath "$lk")"; done <<< "$FACENG_LINES"
-    [ -z "${ENGINE_KEY_FILE:-}" ] || printf '%s\n' "$(faceng_xpath "$ENGINE_KEY_FILE")"
+    while IFS= read -r line || [ -n "$line" ]; do [ -n "$line" ] || continue; IFS='|' read -r _ln _lu lk _rest <<< "$line"; [ -z "$lk" ] || { kp="$(faceng_xpath "$lk")"; printf '%s\n' "$kp"; kr="$(faceng_realp "$kp" 2>/dev/null)" && [ "$kr" != "$kp" ] && printf '%s\n' "$kr"; }; done <<< "$FACENG_LINES"
+    [ -z "${ENGINE_KEY_FILE:-}" ] || { kp="$(faceng_xpath "$ENGINE_KEY_FILE")"; printf '%s\n' "$kp"; kr="$(faceng_realp "$kp" 2>/dev/null)" && [ "$kr" != "$kp" ] && printf '%s\n' "$kr"; }
   } | while IFS= read -r p; do
     [ -n "$p" ] || continue
     p="$(faceng_xpath "$p")"

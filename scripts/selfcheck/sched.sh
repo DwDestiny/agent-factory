@@ -208,7 +208,7 @@ ok "随带的 zcode 的 --probe：FAC_TOOLS_DIR 进 PATH，输出和退出码原
 # g. 远程 prepare 在 kit 里起 --probe：没有 fac 补的 PATH（远程可能是 macOS：没有 timeout 命令，readlink 也没有 -f）。走 kit 里带的 compat
 #    （fac-path.sh 旁边的 compat/timeout，push 凑 kit 时拷的），经软链接叫也找得到 fac-path.sh（负向核对：--probe 照写 timeout、拿 readlink -f 找目录，g 红）
 KG="$ZB/kitg"; mkdir -p "$KG/compat" "$ZB/gbin" "$ZB/gbin2" "$ZB/glink"
-cp "$H/scripts/engines/fac-path.sh" "$KG/"; cp "$H/scripts/compat/timeout" "$KG/compat/"; cp "$H/scripts/engines/zcode" "$KG/engine"
+cp "$H/scripts/engines/fac-path.sh" "$KG/"; cp "$H/scripts/compat/timeout" "$KG/compat/"; cp "$H/scripts/engines/zcode" "$KG/engine"; cp "$H/scripts/engines/engine-lib.sh" "$H/scripts/engines/engine-relay.py" "$H/scripts/engines/engine-prompt.py" "$H/scripts/engines/engine-classify.py" "$H/scripts/engines/safety-header.md" "$KG/"
 for b in gbin gbin2; do sysln "$ZB/$b" bash sed dirname sleep python3 cat mkdir env; done; ln -s "$(command -v readlink)" "$ZB/gbin/readlink"
 printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -f) echo "readlink: illegal option -- f" >&2; exit 1;; esac; done\nexec %s "$@"\n' "$(command -v readlink)" > "$ZB/gbin2/readlink-nof"; chmod +x "$ZB/gbin2/readlink-nof"; ln -s "$ZB/gbin2/readlink-nof" "$ZB/gbin2/readlink"
 ln -s "$KG/engine" "$ZB/glink/zc"

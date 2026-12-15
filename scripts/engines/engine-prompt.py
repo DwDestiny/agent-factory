@@ -12,7 +12,10 @@ def main():
     extra = []
     for line in read(safety).splitlines():
         if line.strip() and line not in base and line not in extra: extra.append(line)
-    if extra:
+    lines = [line for line in read(safety).splitlines() if line.strip()]
+    if len(extra) == len(lines):
+        text = read(safety).rstrip() + "\n\n" + base
+    elif extra:
         text = "# 工人安全规则（启动脚本补充）\n" + "\n".join(extra) + "\n\n" + base
     else:
         text = base

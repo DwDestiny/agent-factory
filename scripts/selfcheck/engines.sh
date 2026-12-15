@@ -128,3 +128,16 @@ mkdir -p "$T/o-var"; ln -s "$H/scripts/engines/pi" "$EN/pi-free"; mkdir -p "$HOM
 env -i HOME="$HOME" PATH="$ENGP" bash "$EN/pi-free" "$T/wt-e" "$T/brief.md" "$T/o-var" 20 >/dev/null 2>/dev/null; a=$?
 [ "$a" = 0 ] && grep -q -- '--model free-m' "$T/o-var/stdout.txt"; ok "同一个命令用软链接加几行配置当另一个名字" $?
 rm -f "$EN/pi-free" "$HOME/.config/factory/engines.d/pi-free.env"
+# 自定义命令前缀：本机企业包装这类接法不进仓库，配置给在命令前面
+mkdir -p "$T/o-prefix"; cat > "$T/prefix" <<'EPR'
+#!/usr/bin/env bash
+echo prefix-ran >> "$FAKE_PREFIX_LOG"
+exec "$@"
+EPR
+chmod +x "$T/prefix"; mkdir -p "$HOME/.config/factory/engines.d"; printf 'ENGINE_CMD_PREFIX=%s
+ENGINE_SANDBOX=off
+' "$T/prefix" > "$HOME/.config/factory/engines.d/pi.env"
+FAKE_PREFIX_LOG="$T/prefix.log"; export FAKE_PREFIX_LOG
+env -i HOME="$HOME" PATH="$ENGP" FAKE_PREFIX_LOG="$T/prefix.log" bash "$H/scripts/engines/pi" "$T/wt-e" "$T/brief.md" "$T/o-prefix" 20 >/dev/null 2>/dev/null; a=$?
+[ "$a" = 0 ] && grep -q prefix-ran "$T/prefix.log" && grep -q report-pi "$T/o-prefix/stdout.txt"; ok "自定义命令前缀由本机配置给" $?
+rm -f "$HOME/.config/factory/engines.d/pi.env"

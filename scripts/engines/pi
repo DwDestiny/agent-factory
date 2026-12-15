@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Pi Coding Agent 当工人。参数：工作树 任务书 输出目录 限时秒数；--probe <命令> 在工人环境里探工具。共用部分在 engine-lib.sh，机器配置在 ~/.config/factory/engines.d/pi.env。
+# 用的命令：pi
 set -u
 _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
   case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")" && pwd -P; }
