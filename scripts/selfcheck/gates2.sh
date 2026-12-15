@@ -1,6 +1,48 @@
 echo "== 闸门（续）"
 
 [ "$(bash "$F" next 验收 --not engb | cut -d" " -f1)" = enga ]; ok "next 会避开作者那家" $?
+printf '# 活\n需要：无\n' > "$T/nb.md"; python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import placing; w=placing.brief_needs(sys.argv[2])[2]; sys.exit(0 if w==[] else 1)' "$H/scripts" "$T/nb.md"; ok "“需要：无”当不要工具，不会排队等一台有“无”的机器" $?
+# 同一家的快速档、优先给谁、额度用完到点接着跑（用户 2026-12-15）
+cp "$EN/engb" "$EN/engb-fast"; a=1; b=1; d=1
+[ "$(bash "$F" next 作者 --fast | cut -d" " -f1)" = engb-fast ] && a=0
+! bash "$F" next 验收 --not engb-fast | grep -q '^engb' && bash "$F" next 验收 --not engb --fast 2>&1 | grep -q '没有能用的快速档' && b=0
+bash "$F" agents | grep -q 'engb-fast.*快速档' && ! FAC_ENGINES="enga engb" bash "$F" next 作者 | grep -q fast && d=0
+FAC_ENGINES="enga engb" python3 - "$H/scripts" <<'PYFAM' || b=1   # 泵里写死同一家的另一档去验，也要换一家
+import sys; sys.path.insert(0, sys.argv[1]); import places, pump
+assert places.family("engb-fast") == "engb" and places.family("no-such") == "no-such"
+pump.find_author_engine = lambda *a: "engb"; assert pump.choose_engine(".", "xv", {"role": "验收", "engine": "engb-fast"}, {}) == "enga"
+PYFAM
+[ "$a$b$d" = 000 ]; ok "快速档：--fast 才选，按本家避开作者，不进自动候选 $a$b$d" $?; rm -f "$EN/engb-fast"
+a=1; b=1; [ "$(FAC_PREFER='走查=engb 验收=engb' bash "$F" next 验收 | cut -d" " -f1)" = engb ] && [ "$(FAC_PREFER='走查=enga' bash "$F" next 走查 | cut -d" " -f1)" = enga ] && a=0
+[ "$(FAC_PREFER='验收=engb' bash "$F" next 验收 --not engb | cut -d" " -f1)" = enga ] && b=0
+[ "$a$b" = 00 ]; ok "FAC_PREFER：这类活先给点名的那家，是作者就让开 $a$b" $?
+cp _tmp/factory/tally.jsonl "$T/tally.keep" 2>/dev/null; python3 -c 'import sys
+for i in range(40): print("{\"t\":\"x\",\"job\":\"o%d\",\"engine\":\"enga\",\"role\":\"调研\"}"%i)
+for i in range(24): print("{\"t\":\"x\",\"job\":\"n%d\",\"engine\":\"engb\",\"role\":\"调研\"}"%i)' > _tmp/factory/tally.jsonl
+[ "$(bash "$F" next 调研 | cut -d" " -f1)" = enga ]; ok "均着派只数最近的：老账再多，最近派得少的那家先来" $?; mv "$T/tally.keep" _tmp/factory/tally.jsonl 2>/dev/null || rm -f _tmp/factory/tally.jsonl
+QC="$HOME/.config/factory/cooldown"; mkdir -p "$QC"; echo "$(( $(date +%s)+900 )) 五小时额度" > "$QC/engb"; a=1; b=1; c=1; d=1
+[ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 2>"$T/o" | cut -d" " -f1)" = enga ] && has "$(cat "$T/o")" 'engb 先不选：到 ' && a=0
+echo "$(( $(date +%s)-5 )) 过期了" > "$QC/engb"; [ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 | cut -d" " -f1)" = engb ] && b=0
+echo "$(( $(date +%s)+90000 )) 周额度" > "$QC/engb"; FAC_QUOTA_WAIT_H=6 bash "$F" run engb j1 "$X" 60 调研 > "$T/o" 2>&1; [ $? = 75 ] && has "$(cat "$T/o")" '等不到那么久' && c=0
+echo "garbage" > "$QC/engb"; bash "$F" next 作者 >/dev/null 2>&1 && d=0; echo "$(( $(date +%s)+9000000 )) 写坏了" > "$QC/engb"; [ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 | cut -d" " -f1)" = engb ] || d=1; rm -f "$QC/engb"
+[ "$a$b$c$d" = 0000 ]; ok "额度用完：fac next 绕开、过点自动恢复、等太久就不等、坏文件不碍事 $a$b$c$d" $?
+cat > "$EN/engz" <<'ZZ'
+#!/usr/bin/env bash
+cd "$1"; mkdir -p "$3"
+if [ -f _tmp/half ]; then grep -q '## 接着上次' "$2" && echo "接上了 $(cat _tmp/half)" > "$3/stdout.txt"; exit 0; fi
+mkdir -p _tmp; echo 做了一半 > _tmp/half; cp "$3/round" _tmp/round1; echo "$(( $(date +%s)+6 )) 五小时额度" > "$3/cooldown"; echo 额度没了 > "$3/stderr.txt"; exit 1
+ZZ
+chmod +x "$EN/engz"; mkdir -p _tmp/factory/qz; printf '# 查\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/qz/brief.md; a=1; b=1; c=1
+FAC_LOCAL_RUN=on FAC_QUOTA_JITTER=1 FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o" 2>&1; [ $? = 0 ] && has "$(cat "$T/o")" '到点自动接着跑' && has "$(cat "$T/o")" '接上了 做了一半' && [ -z "$(ls _tmp/factory/quota-wait 2>/dev/null)" ] && [ -s "$X/_tmp/round1" ] && cmp -s "$X/_tmp/round1" _tmp/factory/qz/out-engz/round && a=0 || cat "$T/o"   # 恢复以后还是原来那一轮的令牌：换了泵会当没跑起来、再派一遍
+rm -f "$X/_tmp/half"; echo "$(( $(date +%s)+600 )) 五小时额度" > "$QC/engz"
+FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
+for i in $(seq 50); do [ -f _tmp/factory/quota-wait/qz@engz ] && break; sleep 0.1; done; bash "$F" health 2>&1 | grep -q '等额度：qz（engz' && b=0
+printf '%s\t1\tengz\tqz@b\t%s\t60\t调研\n' "$(date +%s)" "$X" > _tmp/factory/quota-wait/qz@b@engz
+FAC_LOCAL_RUN=on bash "$F" run enga qz "$X" 60 调研 > "$T/o" 2>&1; wait "$qp"; [ $? = 75 ] && has "$(cat "$T/o2")" '已经换别家接手' && [ ! -f "$X/_tmp/half" ] && [ -f _tmp/factory/quota-wait/qz@b@engz ] && c=0; rm -f _tmp/factory/quota-wait/qz@b@engz "$X/_tmp/round1"
+d=1; FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
+for i in $(seq 50); do [ -f _tmp/factory/quota-wait/qz@engz ] && break; sleep 0.1; done; kill -TERM "$qp"; wait "$qp"; [ $? = 143 ] && [ -z "$(ls _tmp/factory/quota-wait 2>/dev/null)" ] && has "$(cat "$T/o2")" '不等了' && d=0   # 等的时候被停，登记带走（负向核对：不删登记就红）
+[ "$a$b$c$d" = 0000 ]; ok "额度用完的活：到点自己接着跑、health 看得到、换一家接手这边就退、被停不留登记 $a$b$c$d" $?
+rm -f "$EN/engz" "$QC/engz" "$X/_tmp/half"; rm -rf _tmp/factory/qz
 bash "$F" 没这个 > "$T/o" 2>&1; a=$?; bash "$F" wt > "$T/o2" 2>&1; b=$?; bash "$F" hold 没有 条件 >/dev/null 2>&1; c=$?; bash "$F" run engb j1 "$X" 60 作着 >/dev/null 2>&1; d=$?; [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && [ $d -ne 0 ] && has "$(cat "$T/o2")" '用法：fac wt'; ok "敲错命令、参数、路径、角色都报错" $?
 bash "$F" run 没这家 j1 "$X" 60 > "$T/o" 2>&1; has "$(cat "$T/o")" 没有这家工人; ok "没接的工人说清怎么接" $?
 mkdir -p "$T/keep"; bads=""; for j in ../../keep ../x .x; do bash "$F" run engb "$j" "$X" 60 > "$T/o" 2>&1 && bads+="$j "; has "$(cat "$T/o")" 活名不对 || bads+="$j "; done; for c in "accept ../x enga $X" "go engb ../x $X" "fits local ../x" "plan ../x engb" "ready ../x" "receipt $X ../x"; do bash "$F" $c > "$T/o" 2>&1 && bads+="[$c] "; has "$(cat "$T/o")" 活名不对 || bads+="[$c] "; done
@@ -83,6 +125,7 @@ FAC_AUTHOR=enga bash "$F" accept ax enga "$X" 60 > "$T/o" 2>&1; a=$?
 rcp a1; [ $? -ne 0 ]; ok "没派过验收，开不了回执" $?
 rcp VERIFIED "$T/body"; [ $? -ne 0 ]; ok "主幕僚不能自己记一张" $?
 acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" $?
+cp "$EN/engb" "$EN/engb-fast"; FAC_AUTHOR=engb acc VERIFIED engb-fast; has "$(cat "$T/o")" '就是作者那一家（作者是 engb）'; ok "作者本家的快速档也不能验" $?; rm -f "$EN/engb-fast"
 acc INCONCLUSIVE enga; rcp a1; has "$(cat "$T/o")" INCONCLUSIVE; ok "INCONCLUSIVE 不算过" $?
 FAKE_SAY='第 3 条没过。verdict：NOT_VERIFIED' bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; a="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" 'verdict: No such file'; b=$?
 [ "$a" = NOT_VERIFIED ] && [ $b != 0 ]; rcv=$?; [ $rcv = 0 ] || { echo "--verdict 回退 out--"; tail -5 "$T/o"; cat _tmp/factory/a1/accept.tsv; cat _tmp/factory/a1/out-enga/stdout.txt; }

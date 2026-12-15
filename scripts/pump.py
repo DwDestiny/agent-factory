@@ -17,6 +17,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import places  # noqa: E402
 import placing  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
@@ -79,6 +80,15 @@ def lock_pump(root):
 
 def fac_home():
     return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
+
+def cooling(name):
+    """这家额度用完还没恢复（scripts/fac 的 cooling 同一份文件：<恢复时刻> <原因>）。"""
+    try:
+        with open(os.path.join(fac_home(), "cooldown", name), encoding="utf-8") as f:
+            return time.time() < int(f.read().split()[0]) < time.time() + 691200   # 超过 8 天的是写坏了，不算
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def engine_known(name):
@@ -420,10 +430,10 @@ def choose_engine(root, job, spec, st):
     thing = thing_of(job)
     avoid = find_author_engine(root, thing, st) if role in JUDGE_ROLES else ""
     eng = spec.get("engine") or ""
-    if role in JUDGE_ROLES and eng and eng == avoid:
+    if role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid):
         eng = ""   # 验收审查写回作者那家也无效：换一家
-    if not eng:
-        eng = pick_engine(root, role, avoid)
+    if not eng or cooling(eng):
+        eng = pick_engine(root, role, avoid) or eng   # 写死的那家额度用完了，先给别家；都没有才照写的，由 fac run 等到恢复
     return eng
 
 
@@ -502,7 +512,8 @@ def launch(root, job, spec, st, children):
     wait_lease_registered(root, job, p)
     # 这一轮的令牌 fac run 已经写在 _tmp/factory/<活名>/round：记下来，收结果只认同一个令牌的 out 目录（read_outcome）
     try:
-        round_id = read_text(os.path.join(fd, "round")).strip()
+        rp = os.path.join(fd, "round")   # 只认这次起的进程写的；还没写（等得久）就留空，收的时候按时间认
+        round_id = read_text(rp).strip() if os.path.getmtime(rp) >= st["inflight"][job].get("started", 0) - 1 else ""
     except OSError:
         round_id = ""
     if round_id:
