@@ -1,0 +1,187 @@
+echo "== 拆活和选活（类型、地盘、宽度、排序；全用替身，不连真机器）"
+CF="$HOME/.config/factory"
+cd "$T/r" || exit 2
+rm -rf "$CF/leases" "$CF/probe" .factory/queue .factory/pump; rm -f "$CF/places" .factory/places
+printf 'FAC_UI=no\n' > .factory/config
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory
+export FAC_ENGINES="enga engb"
+
+waitfor() { local i; for i in $(seq 1 $(( ${2:-240} * 5 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+clnflow() { rm -rf .factory/queue .factory/pump "$CF/leases"; rm -rf _tmp/wt-fa* _tmp/wt-fb* _tmp/wt-fc* _tmp/factory/fa* _tmp/factory/fb* _tmp/factory/fc* _tmp/factory/accepts.tsv; }
+qflow() { local n="$1" role="$2" typ="$3" terr="$4" extra="$5"; mkdir -p ".factory/queue/$n"
+  { printf '角色：%s\n类型：%s\n资源：cpu=0.5 mem=1\n' "$role" "$typ"
+    [ -z "$terr" ] || printf '地盘：%s\n' "$terr"
+    [ -z "$extra" ] || printf '%s\n' "$extra"
+    printf '# %s\n\n## 判据\n- 一\n- 二\n' "$n"; } > ".factory/queue/$n/brief.md"; }
+runflow() { FAKE_SLEEP=1 bash "$F" pump --step --max "${1:-1}" > "$T/flow-step.out" 2>&1; }
+jflow() { python3 -c 'import json,sys; print(json.dumps(json.loads(open(sys.argv[1], encoding="utf-8").read().strip().splitlines()[-1]), ensure_ascii=False, sort_keys=True))' "$T/flow-step.out"; }
+launch_has() { python3 -c 'import json,sys; d=json.loads(open(sys.argv[1], encoding="utf-8").read().strip().splitlines()[-1]); sys.exit(0 if sys.argv[2] in (d.get("launched") or []) else 1)' "$T/flow-step.out" "$1"; }
+
+# f1. 六个新头字段都认；缺省照旧；写错指到行和写法（负向核对：少认一个字段、错误不说行号或不说怎么写，红）
+fp="$(python3 - "$H" <<'PY' 2>&1
+import os,sys,tempfile
+sys.path.insert(0,os.path.join(sys.argv[1],"scripts")); import pump
+d=tempfile.mkdtemp(); p=os.path.join(d,"brief.md")
+open(p,"w",encoding="utf-8").write("角色：作者\n类型：小修包\n地盘：app/perms/** tests/test_perms*\n预估：35 分 300 行\n风险：无\n急：是 用户等着\n批：单独\n资源：cpu=1 mem=1\n# x\n")
+r=pump.parse_brief(p)
+a=(r["type"],r["territory"],r["estimate_minutes"],r["estimate_lines"],r["risk"],r["urgent"],r["urgent_reason"],r["batch"],r["errors"])
+open(p,"w",encoding="utf-8").write("角色：作者\n类型： nonsense\n预估：abc\n急：是\n批：x\n")
+e=pump.parse_brief(p)["errors"]
+print("good=%r errors=%d bad=%s" % (a, len(r["errors"]), " | ".join(e)))
+PY
+)"
+has "$fp" "小修包" && has "$fp" "app/perms/**" && has "$fp" "35.0" && has "$fp" "用户等着" && has "$fp" "errors=0" && has "$fp" "第 2 行类型写错" && has "$fp" "第 3 行预估写错" && has "$fp" "写法：预估：35 分 300 行" && has "$fp" "第 4 行急写错" && has "$fp" "第 5 行批写错"; ok "任务书头·六行都认、缺省照旧，写错指到行并写怎么写 $fp" $?
+
+# f2. fac types/split：类型表和拆活七步从命令出来；队列逐件查太大、太碎、地盘重叠、缺判据（负向核对：split 不读队列或漏一类，红）
+clnflow
+mkdir -p .factory/queue/fbig .factory/queue/fs1 .factory/queue/fs2
+printf '角色：作者\n资源：cpu=1 mem=1\n预估：70 分\n地盘：a/** b/** c/** d/**\n# x\n' > .factory/queue/fbig/brief.md
+printf '角色：作者\n资源：cpu=1 mem=1\n预估：5 分 20 行\n地盘：app/x/**\n# x\n## 判据\n- 一\n' > .factory/queue/fs1/brief.md
+printf '角色：作者\n资源：cpu=1 mem=1\n预估：6 分 30 行\n地盘：app/x/**\n# x\n## 判据\n- 一\n' > .factory/queue/fs2/brief.md
+typesout="$(bash "$F" types 2>&1)"; splitout="$(bash "$F" split 2>&1)"
+has "$typesout" "| 主活 | 60 分" && has "$typesout" "FAC_FLOW=off" && has "$typesout" "单件验收" && ! grep -qE '(^|[| ])devin([| ]|$)|(^|[| ])zcode([| ]|$)|(^|[| ])claude([| ]|$)' <<<"$typesout"; a=$?
+has "$splitout" "拆活七步" && has "$splitout" "尺度线" && has "$splitout" "fbig：太大" && has "$splitout" "缺判据" && has "$splitout" "地盘重叠" && has "$splitout" "太碎"; b=$?
+[ "$(printf '%s\n' "$splitout" | sed -n '1,/尺度线：/p' | wc -l | tr -d ' ')" -le 16 ]; c=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "命令·fac types 打类型表、fac split 打七步尺度线并逐件查队列" $?
+clnflow
+
+# f3. 排序分不饿死：类型底分低的等满 90 分钟能追平返工，同分先来先上（负向核对：不加等待分，hot 在前，红）
+fs="$(python3 - "$H" <<'PY' 2>&1
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts"); import flow
+now=time.time()
+rows=[{"name":"hot","type":"返工","deps":[],"mtime":now},{"name":"old","type":"主活","deps":[],"mtime":now-3*1800}]
+print(" ".join("%s:%s"%(x["name"],x["score"]) for x in flow.sort_specs(rows,now)))
+PY
+)"
+has "$fs" "old:5 hot:5"; ok "排序·每等 30 分钟加 1 分，低分活不被高分活永远压着 $fs" $?
+
+# f3b. 本项目可用位照方案算：13 个工位五个项目平分，别人闲时到 5；别人占了就回落到保底 2（负向核对：不算份额和闲位，p0/pbusy 不是 5/2，红）
+fseat="$(python3 - "$H" <<'PY' 2>&1
+import os,sys
+sys.path.insert(0,sys.argv[1]+"/scripts"); import flow
+home=flow.fac_home(); dd=os.path.join(home,"dispatch"); os.makedirs(dd,exist_ok=True)
+pp=os.path.join(dd,"projects"); sp=os.path.join(home,"shares")
+def rd(p):
+    try: return open(p,"rb").read()
+    except OSError: return None
+op,oshr=rd(pp),rd(sp)
+try:
+    open(pp,"w").write("/x/pa\n/x/pb\n/x/pc\n/x/pd\n/x/pe\n")
+    try: os.unlink(sp)
+    except OSError: pass
+    os.environ["FAC_SEATS"]="13"
+    p0=flow.project_positions("pa",{})
+    pbusy=flow.project_positions("pa",{"pb":2,"pc":2})
+    pactive=flow.project_positions("pa",{"pa":1})
+    specs=[{"name":str(i),"type":"主活","role":"作者","territory":["x%d/**"%i]} for i in range(5)]
+    dec=flow.width_decision([{"type":"主活","role":"作者","territory":[]}],specs,0,"/none",project="pa",active_projects={"pa":1})
+    print("p0=%s pbusy=%s pactive=%s limit=%s"%(p0,pbusy,pactive,dec["limit"]))
+finally:
+    os.environ.pop("FAC_SEATS",None)
+    for p,old in ((pp,op),(sp,oshr)):
+        if old is None:
+            try: os.unlink(p)
+            except OSError: pass
+        else: open(p,"wb").write(old)
+PY
+)"
+has "$fseat" "p0=5" && has "$fseat" "pbusy=2" && has "$fseat" "pactive=4" && has "$fseat" "limit=4"; ok "宽度·本项目可用位=全厂工位×0.75×份额+别人没用的位，在跑的扣掉 $fseat" $?
+
+# f4. 同波并行：地盘不重叠的两件一起放，重叠的留队；state.json 写 width（负向核对：不做地盘互斥 fa3 也派出，红；不写 width，红）
+clnflow
+qflow fa1 作者 主活 'app/a/**' ''; qflow fa2 作者 主活 'app/b/**' ''; qflow fa3 作者 主活 'app/a/**' ''
+FAC_WIDTH=2 runflow 3; a=$?; J="$(jflow)"
+launch_has fa1 && launch_has fa2 && ! launch_has fa3 && has "$J" '地盘和在跑的 fa1 重叠'; b=$?
+ws="$(python3 -c 'import json; print(json.dumps(json.load(open(".factory/pump/state.json")).get("width"), ensure_ascii=False, sort_keys=True))' 2>/dev/null)"
+has "$ws" '"limit": 2' && has "$ws" '"why": ""'; c=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fa1|fa2"' 40; w=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "派工·宽度内放地盘不重叠的件，重叠件留队并写明，state 记录 width $J $ws" $?
+clnflow
+
+# f5. 刹车二：最近几件验收一次过不到 3，宽度降到 2；第三件同波不进（负向核对：不踩刹，fb3 也派出，红）
+clnflow
+mkdir -p _tmp/factory
+for i in 1 2 3 4; do printf 't\tv\tbr%s\tenga\tNOT_VERIFIED\n' "$i" >> _tmp/factory/accepts.tsv; done
+qflow fb1 作者 主活 'fb/a/**' ''; qflow fb2 作者 主活 'fb/b/**' ''; qflow fb3 作者 主活 'fb/c/**' ''
+runflow 3; a=$?; J="$(jflow)"
+launch_has fb1 && launch_has fb2 && ! launch_has fb3 && has "$J" '宽度：'; b=$?
+ws="$(python3 -c 'import json; print(json.dumps(json.load(open(".factory/pump/state.json")).get("width"), ensure_ascii=False, sort_keys=True))' 2>/dev/null)"
+has "$ws" '"limit": 2' && has "$ws" '不到 3 件'; c=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fb1|fb2"' 40; w=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "刹车·验收一次过太少时宽度降到 2，原因写进 state.width $J $ws" $?
+clnflow
+
+# f6. 刹车一：等主控处理到 3 件不放新作者；验收不受宽度和刹车限制；FAC_FLOW=off 回旧做法（负向核对：验收也被刹住或 off 还拦，红）
+clnflow
+mkdir -p .factory/queue
+printf '%s\told1\n%s\told2\n%s\told3\n' "$(date +%s)" "$(date +%s)" "$(date +%s)" > .factory/queue/ready.tsv
+qflow fc-main 作者 主活 'fc/a/**' ''
+qflow fc-acc 验收 单件验收 '' ''
+runflow 2; a=$?; J="$(jflow)"
+launch_has fc-acc && ! launch_has fc-main && has "$J" '等主控处理'; b=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -q fc-acc' 40; w=$?
+FAC_FLOW=off runflow 1; d=$?; J2="$(jflow)"
+launch_has fc-main; e=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -q fc-main' 40; w2=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $w = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w2 = 0 ]; ok "刹车·等主控到 3 不放新作者，验收不受限；FAC_FLOW=off 回旧做法 $J $J2" $?
+clnflow
+
+# f7. 自动选工人：空位优先；FAC_PREFER、FAC_AVOID、账号上限照旧；返工回原作者那家，验收避开作者家（负向核对：busy 的 enga 被选中、上限被忽略或返工换家，红）
+fe="$(python3 - "$H" <<'PY' 2>&1
+import os,sys,tempfile
+sys.path.insert(0,sys.argv[1]+"/scripts"); import pump,placing
+os.environ["FAC_ENGINES"]="enga engb"; os.environ.pop("FAC_PREFER",None); os.environ.pop("FAC_AVOID",None); os.environ.pop("FAC_CAP_ENGA",None)
+placing.origin_url=lambda root:""
+placing.read_leases=lambda: []
+root=tempfile.mkdtemp(); st={"inflight":{"x":{"engine":"enga","role":"作者"}},"author_engine":{"j":"enga"}}
+out=["idle="+pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st)]
+os.environ["FAC_PREFER"]="作者=enga"; out.append("prefer="+pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st))
+del os.environ["FAC_PREFER"]
+out.append("rework="+pump.choose_engine(root,"j",{"role":"作者","type":"返工"},st))
+out.append("judge="+pump.choose_engine(root,"j-验收",{"role":"验收","type":"单件验收"},st))
+os.environ["FAC_CAP_ENGA"]="1"
+row={"engine":"enga","kind":"worker","place_type":"local","lost":True,"job":"x"}
+placing.read_leases=lambda:[row]
+st={"inflight":{},"author_engine":{"j":"enga"}}
+out.append("cap="+pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st))
+os.environ.pop("FAC_CAP_ENGA",None); os.environ["FAC_AVOID"]="engb"
+out.append("avoid="+pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st))
+print(" ".join(out))
+PY
+)"
+has "$fe" "idle=engb" && has "$fe" "prefer=enga" && has "$fe" "rework=enga" && has "$fe" "judge=engb" && has "$fe" "cap=engb" && has "$fe" "avoid=enga"; ok "选人·空位优先，配置和上限照旧，返工回原作者、验收换一家 $fe" $?
+
+# f8. 超大拒收、依赖没合不派、类型时限和缺省资源；FAC_FLOW=off 时依赖照旧认 ready（负向核对：61 分照派、ready 依赖在新口径放行，红）
+fdisp="$(python3 - "$H" <<'PY' 2>&1
+import os,sys,tempfile,time
+sys.path.insert(0,sys.argv[1]+"/scripts"); import pump,placing,flow
+os.environ["FAC_ENGINES"]="enga engb"; os.environ.pop("FAC_FLOW",None); os.environ.pop("FAC_WIDTH",None)
+placing.origin_url=lambda root:""; placing.read_leases=lambda: []
+pump.placement_check=lambda *a,**k:(True,"",{"name":"本机","type":"local"})
+pump.pick_engine=lambda *a,**k:"enga"
+launched=[]
+pump.launch=lambda root,job,spec,st,children,step_mode=False:(launched.append(job) or True)
+root=tempfile.mkdtemp(); os.makedirs(os.path.join(root,".factory","queue"))
+def q(name,extra=""):
+    d=os.path.join(root,".factory","queue",name); os.makedirs(d)
+    open(os.path.join(d,"brief.md"),"w",encoding="utf-8").write("角色：作者\n资源：cpu=0.5 mem=1\n地盘：z/%s/**\n%s\n# x\n## 判据\n- 一\n- 二\n"%(name,extra))
+q("big","预估：61 分"); q("depB","依赖：depA")
+open(os.path.join(root,".factory","queue","ready.tsv"),"w").write("%s\tdepA\n"%time.time())
+st=pump.load_state(root); res=pump.dispatch(root,st,step_mode=True,max_n=None)
+big_reason=(st.get("suspended",{}).get("big") or {}).get("reason","")
+wait_dep=any(x.get("job")=="depB" and "等依赖 depA" in x.get("why","") for x in res[2])
+os.environ["FAC_FLOW"]="off"; launched[:]=[]; st=pump.load_state(root); res2=pump.dispatch(root,st,step_mode=True,max_n=None)
+off_launched="depB" in launched
+os.environ.pop("FAC_FLOW",None)
+spec={"type":"小修包","estimate_minutes":10.0}
+tsec=pump.run_timeout_seconds(spec)
+d=os.path.join(root,".factory","queue","small"); os.makedirs(d)
+p=os.path.join(d,"brief.md"); open(p,"w").write("角色：作者\n类型：小修包\n# x\n")
+sp=pump.parse_brief(p); sp["name"]="small"; eff=pump.effective_brief(root,sp)
+resdefault=open(eff,encoding="utf-8").read().splitlines()[0]
+print("big=%s dep=%s off=%s t=%s res=%s"%(big_reason,wait_dep,off_launched,tsec,resdefault))
+PY
+)"
+has "$fdisp" "big=活太大" && has "$fdisp" "dep=True" && has "$fdisp" "off=True" && has "$fdisp" "t=900" && has "$fdisp" "res=资源：cpu=1 mem=1"; ok "尺度·超 60 分拒收先开路，依赖没合不派；类型给时限和缺省资源，off 回旧依赖口径 $fdisp" $?
+clnflow

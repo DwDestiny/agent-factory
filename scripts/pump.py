@@ -1251,13 +1251,25 @@ def remind_territory_once(root, st, spec):
     print("提醒：{} 没写地盘，不参与互斥；补一行 地盘：<目录或通配>".format(job), flush=True)
 
 
+def flow_active_projects(root, running):
+    """各项目正占着几个工位。本项目按能还原类型的 running 算（返工、验收、审查不占宽度位）；别的项目只能看占用账，保守按一件一位。"""
+    proj = project_name(root)
+    counts = {proj: sum(1 for x in running if flow.width_counts(x))}
+    for lease in placing.active_leases(placing.read_leases()):
+        other = lease.get("project") or ""
+        if other and other != proj and lease.get("kind") != "build":
+            counts[other] = counts.get(other, 0) + 1
+    return counts
+
+
 def flow_dispatch_context(root, st, rows):
     """这一轮的新派工口径：在跑件、宽度、刹车。state.json 的 width 只写 limit/why 两键，fac dispatch status 由后续件展示。"""
     leases = active_project_leases(root)
     running = running_flow_specs(root, st, leases)
     ctrl = flow.control_waiting_count([r["job"] for r in ready_rows(root)], st.get("suspended", {}), unread_events(root))
     accepts = os.path.join(root, "_tmp", "factory", "accepts.tsv")
-    decision = flow.width_decision(running, rows, ctrl, accepts)
+    active_projects = flow_active_projects(root, running)
+    decision = flow.width_decision(running, rows, ctrl, accepts, project=project_name(root), active_projects=active_projects)
     st["width"] = {"limit": decision["limit"], "why": decision["why"]}
     return {"running": running, "decision": decision, "left": decision["limit"], "control": ctrl}
 

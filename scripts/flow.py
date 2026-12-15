@@ -5,10 +5,15 @@
 FAC_FLOW=off 回到 0.12 前的派工口径；FAC_WIDTH 改宽度上限（缺省 5）。
 """
 import fnmatch
+import math
 import os
 import re
 import sys
 import time
+
+def fac_home():
+    return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
 
 TYPE_ORDER = ("开路", "主活", "小修包", "返工", "文档台账", "单件验收", "批次走查", "对抗审", "调研", "设计", "园丁", "急修")
 TYPE_TABLE = {
@@ -213,7 +218,71 @@ def acceptance_first_pass(path, sample=10, minimum=3):
     return passed, total, total >= minimum and passed < 3
 
 
-def width_decision(active_specs, queued_specs, control_count, accepts_path, cap=None):
+def seat_total(env=None):
+    """全厂工位。明写 FAC_SEATS 优先；缺省按登记的工人账号算，一家一个位，FAC_CAP_<工人> 写了就按它。"""
+    env = os.environ if env is None else env
+    raw = (env.get("FAC_SEATS") or "").strip()
+    if raw:
+        try:
+            return max(1, int(float(raw)))
+        except ValueError:
+            pass
+    seats = 0
+    for eng in (env.get("FAC_ENGINES") or "").split():
+        key = re.sub(r"[^A-Za-z0-9]", "", eng.split("@", 1)[0]).upper()
+        capraw = (env.get("FAC_CAP_" + key) or "").strip()
+        try:
+            n = int(capraw) if capraw else 1
+        except ValueError:
+            n = 1
+        seats += max(1, n)
+    return max(1, seats)
+
+
+def _read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def project_weights(project):
+    """调度室登记的份额：没写的按 1；当前项目没登记也照 1 参加，单独跑泵时也有份。"""
+    home = fac_home()
+    names = set()
+    for line in _read_lines(os.path.join(home, "dispatch", "projects")):
+        line = line.strip()
+        if line:
+            names.add(os.path.basename(os.path.normpath(line)))
+    if project:
+        names.add(project)
+    weights = {n: 1.0 for n in names}
+    for line in _read_lines(os.path.join(home, "shares")):
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in weights:
+            try:
+                if float(parts[1]) > 0:
+                    weights[parts[0]] = float(parts[1])
+            except ValueError:
+                pass
+    return weights
+
+
+def project_positions(project, active_projects=None, env=None):
+    """本项目还剩下的可用位：全厂工位×0.75×份额是保底位，别的项目没用的位可以加进来；本项目在跑的扣掉。"""
+    total = seat_total(env)
+    weights = project_weights(project)
+    tw = sum(weights.values()) or 1.0
+    reserved = {n: int(math.ceil(total * 0.75 * w / tw)) for n, w in weights.items()}
+    active_projects = active_projects or {}
+    mine_active = int(active_projects.get(project, 0) or 0)
+    other_active = sum(int(v or 0) for n, v in active_projects.items() if n != project)
+    free_pool = max(0, total - sum(reserved.values()) - other_active)
+    return max(0, reserved.get(project, 1) + free_pool - mine_active)
+
+
+def width_decision(active_specs, queued_specs, control_count, accepts_path, cap=None, project="", active_projects=None):
     """这一轮还能放几件计宽的新件。返工、验收、审查不计宽，免得刹车把自己卡死。"""
     cap = width_cap() if cap is None else cap
     active_specs = list(active_specs or [])
@@ -238,19 +307,25 @@ def width_decision(active_specs, queued_specs, control_count, accepts_path, cap=
     if quality_brake:
         effective = min(effective, 2)
         why.append("最近 10 件单件验收一次过 {}/{}，不到 3 件，宽度降到 2".format(passed, total))
-    positions = max(0, effective - active_count)
+    cap_left = max(0, effective - active_count)
+    if project:
+        positions = project_positions(project, active_projects)
+    else:
+        positions = cap_left
+    positions = min(positions, cap_left)
     limit = min(positions, len(nonoverlap), effective)
     if control_count >= 3:
         limit = 0
         why.insert(0, "等主控处理的件到 {} 件（线 3），不放新件".format(control_count))
-    return {"limit": limit, "cap": effective, "active": active_count, "nonoverlap": len(nonoverlap), "why": "；".join(why),
+    return {"limit": limit, "cap": effective, "active": active_count, "nonoverlap": len(nonoverlap), "positions": positions, "why": "；".join(why),
             "accept_passed": passed, "accept_total": total}
 
 
 def control_waiting_count(ready_jobs, suspended, events):
     keys = set(ready_jobs or ()) | set((suspended or {}).keys())
     for ev in events or []:
-        keys.add(ev.get("job") or ev.get("reason") or "")
+        if ev.get("job"):
+            keys.add(ev["job"])
     keys.discard("")
     return len(keys)
 
@@ -305,7 +380,7 @@ def inspect_rows(rows):
 
 
 def types_text():
-    lines = ["类型表（FAC_FLOW=off 回旧做法；FAC_WIDTH 改宽度上限，缺省 5）", "",
+    lines = ["类型表（FAC_FLOW=off 回旧做法；FAC_WIDTH 改宽度上限，缺省 5；FAC_SEATS 明写全厂工位）", "",
              "| 类型 | 时限上限 | 缺省资源 | 工人配比 | 单件的闸 | 进批次吗 |", "|---|---|---|---|---|---|"]
     for name in TYPE_ORDER:
         x = TYPE_TABLE[name]
@@ -322,6 +397,7 @@ def split_guide():
 3 找共用：共用接口/表/配置先派开路活，只合骨架和约定测试。
 4 分波：地盘不重叠、互不依赖的同波；重叠写依赖。
 5 定宽：宽度=min(本项目可用位,地盘不重叠件数,5)，FAC_WIDTH 可改。
+  本项目可用位=全厂工位×0.75×份额+别人没用的位；FAC_SEATS 明写工位。
 6 写任务书：结果和判据、地盘、共用接口、不做；加类型、预估、风险。
 7 整波入队：下一波也写入并标依赖，队列深度不低于空位。
 尺度线：一件工人 20～45 分钟、150～400 行、不超过 12 个文件。
