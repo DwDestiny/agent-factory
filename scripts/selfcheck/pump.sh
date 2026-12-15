@@ -549,7 +549,7 @@ python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.j
 bash "$F" receipt wt-prcpt prcpt-验收 > "$T/rcp.out" 2>&1; d=$?
 echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep
 bash "$F" land wt-prcpt 标题 "$T/body" > "$T/land.out" 2>&1; e=$?
-[ $a = 0 ] && [ $b = 0 ] && [ "$accst" = VERIFIED ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && grep -q '== 验收 prcpt-验收：VERIFIED' "$T/pump.out" && git cat-file -e origin/main:prcpt 2>/dev/null; r=$?
+[ $a = 0 ] && [ $b = 0 ] && [ "$accst" = VERIFIED ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && grep -q '== 验收 prcpt-验收：VERIFIED' "$T/pump.out" && git --git-dir="$T/sp.git" cat-file -e main:prcpt 2>/dev/null; r=$?
 [ $r = 0 ] || { echo "--42x accept=$accst rcps=$a,$b,$c,$d,$e--"; cat "$T/pump.out" "$T/rcp.out" "$T/land.out" 2>/dev/null | tail -60; }
 ok "泵派验收 VERIFIED：accept.tsv、泵状态、receipt、land 验收闸全走通" $r
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/prcpt-验收; rm -f _tmp/factory/holds/factory-prcpt
