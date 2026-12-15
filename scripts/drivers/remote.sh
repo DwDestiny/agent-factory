@@ -210,7 +210,7 @@ reap() { local p CW; CW="$(cwds)" || return 0; for p in $(inside "$1"); do githe
 # reapgone [活名]：停掉工作目录已经删了还在跑的进程（工人自己开的浏览器、服务，没带这一轮的令牌，按令牌停不到）。2026-12-15：一个无头浏览器留在删掉的目录里画三维画了
 # 一小时四十多分钟，占着 6.5 个核，派活的以为那台机器满了。只认 ~/fac/work/ 底下、系统标了“已删”的；不给活名就是这台上所有的。只有 /proc 的系统标得出，别处不做
 reapgone() { local r p ps="" CW; [ -d /proc/self ] && CW="$(cwds)" && r="$(cd "$HOME" 2>/dev/null && pwd -P)/fac/work/" || return 0
-  ps="$(printf '%s\n' "$CW" | awk -v r="$r" -v j="${1:-}" '{p=$1; sub(/^[0-9]+ /,"")} index($0,r)==1 && / \(deleted\)$/ {n=substr($0,length(r)+1); sub(/ \(deleted\)$/,"",n); sub(/\/.*/,"",n); if (j=="" || n==j) print p}')"
+  ps="$(printf '%s\n' "$CW" | awk -v r="$r" -v j="${1:-}" '{p=$1; sub(/^[0-9]+ /,"")} index($0,r)==1 && / \(deleted\)$/ {n=substr($0,length(r)+1); sub(/ \(deleted\)$/,"",n); sub(/\/.*/,"",n); if (j=="" || n==j) print p " " n}' | while read -r p n; do [ -e "$r$n" ] || echo "$p"; done)"   # 活的目录还在就不动：只是进程待过的子目录删了又建（重新构建），那件活多半还在跑
   [ -n "$ps" ] || return 0
   kill $ps 2>/dev/null; sleep 1; for p in $ps; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done
   echo "停掉 $(printf '%s\n' "$ps" | grep -c .) 个进程：工作目录已经删了还在跑"; return 0; }
@@ -901,7 +901,7 @@ FAC_RUN_TOKEN=""   # 只认这件活登记的令牌：从环境里继承来的�
 out="\$HOME/$ROUT"
 [ -f "\$out/run.env" ] && . "\$out/run.env"
 scanpids() {
-  CW="\$(cwds)" && inside "\$HOME/fac/work/\$JOB" | grep -vx "\$\$" | tr '\n' ' '   # 工作目录停在这件活里的也算：工人自己起的浏览器、服务不一定带着令牌
+  [ ! -L "\$HOME/fac/work/\$JOB" ] && CW="\$(cwds)" && inside "\$HOME/fac/work/\$JOB" | grep -vx "\$\$" | tr '\n' ' '   # 工作目录停在这件活里的也算：工人自己起的浏览器、服务不一定带着令牌
   tok="\${FAC_RUN_TOKEN:-}"
   [ -n "\$tok" ] || return 0
   if [ -d /proc ]; then

@@ -1412,7 +1412,8 @@ p1="$(cd "$DRH/fac/work/cwdj/sub" && { env -u FAC_RUN_TOKEN sleep 300 >/dev/null
 dead() { local s; s="$(ps -o stat= -p "$1" 2>/dev/null)"; case "$s" in ''|Z*) return 0;; esac; return 1; }
 dsh "destroy stop" FAC_JOB=cwdj FAC_OUT="$T/injo2"; a=$?; dead "$p1"; b=$?; dead "$p2" && c=1 || c=0
 d=0; if [ -d /proc/self ]; then
-  p3="$(cd "$DRH/fac/work/cwdj/sub" && { sleep 300 >/dev/null 2>&1 & echo $!; })"; rm -rf "$DRH/fac/work/cwdj"; gsh 'reapgone' > "$T/o"; dead "$p3" && has "$(cat "$T/o")" '停掉 1 个进程' || d=1; dead "$p2" && d=2; kill -9 "$p3" 2>/dev/null; fi
+  p3="$(cd "$DRH/fac/work/cwdj/sub" && { sleep 300 >/dev/null 2>&1 & echo $!; })"; rm -rf "$DRH/fac/work/cwdj"; gsh 'reapgone' > "$T/o"; dead "$p3" && has "$(cat "$T/o")" '停掉 1 个进程' || d=1; dead "$p2" && d=2; kill -9 "$p3" 2>/dev/null
+  mkdir -p "$DRH/fac/work/othj/build"; p4="$(cd "$DRH/fac/work/othj/build" && { sleep 300 >/dev/null 2>&1 & echo $!; })"; rm -rf "$DRH/fac/work/othj/build"; mkdir "$DRH/fac/work/othj/build"; gsh 'reapgone' > "$T/o"; dead "$p4" && d=3; kill -9 "$p4" 2>/dev/null; fi   # 子目录重建过、活的目录还在：不动
 kill -9 "$p1" "$p2" 2>/dev/null; rm -rf "$DRH/fac/work/cwdj" "$DRH/fac/work/othj" "$DRH/fac/out/cwdj" "$DRH/fac/out/othj" "$T/injo2"
 [ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--20d2 停=$a 按目录认=$b 旁人的没动=$c 已删的=$d--"; cat "$T/c3out" "$T/o"; }
 ok "工人自己起的、不带令牌的进程：停活时按工作目录停掉；工作目录已经删了还在跑的也停；别的活的不动" $r
