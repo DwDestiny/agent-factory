@@ -29,6 +29,7 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places  # noqa: E402
 import placing  # noqa: E402
+import pump_rework  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
@@ -544,7 +545,12 @@ def emit(root, st, reason, action, job="", level="notify", step_mode=False):
     wake(reason, action, job, level)
 
 
-def round_note(root, st, reason, action, step_mode):
+def rework_note(root, st, job, reason, action, step_mode=False):
+    """自动返工的通知事件（scripts/pump_rework.py 调）：--step 写事件、这轮接着走；老泵只打印，不叫醒（老泵一叫醒整个进程就退了，返工就断了）。"""
+    if step_mode:
+        append_event(root, st, job, reason, action)
+
+
     """只通知类的整轮叫醒（该合一批、队列空了）：老泵抛给顶层退出；--step 写事件，这轮接着走。"""
     if step_mode:
         append_event(root, st, "", reason, action)
@@ -864,9 +870,21 @@ def finalize_one(root, st, job, children, step_mode=False):
                 text = "角色：{}\n".format(rname) + text
             enqueue(root, thing + suffix, text, rname)
             enqueued.append(rname)
-        print("收：{}（作者）交了{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步"), flush=True)
+        # 没放的：验收按模板加原任务书的完成条件自动生成，审查只给风险不是“无”的件（scripts/pump_rework.py 的 gen_judges，FAC_AUTO_ACCEPT/FAC_AUTO_REVIEW 退回）
+        generated = []
+        for rname, text in pump_rework.gen_judges(root, thing, read_text(os.path.join(root, "_tmp", "factory", job, "brief.md")), find_author_engine(root, thing, st), enqueued):
+            enqueue(root, thing + pump_rework.SUFFIX[rname], text, rname)
+            enqueued.append(rname)
+            generated.append(rname)
+        st.setdefault("judges", {})[thing] = list(enqueued)   # 这一轮要哪几样 YES（不要审查的件，验收 YES 就进待合并表）
+        print("收：{}（作者）交了{}{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步",
+                                         "（{} 自动生成）".format("、".join(generated)) if generated else ""), flush=True)
     elif role in JUDGE_ROLES:
         verdict = outcome.get("verdict") or "判不了"
+        lease_jobs = {x.get("job") for x in active_project_leases(root)}
+        rctx = pump_rework.ctx_of(emit, step_mode, lease_jobs, requeue_job, save_state, rework_note)
+        if verdict != "YES" and pump_rework.judge_failed(root, st, thing, job, info, outcome.get("out", ""), verdict, role, rctx):
+            return   # 自动返工，或者没交出结论按环境失败重派了一次（scripts/pump_rework.py）；要叫醒的已经经 emit 抛出
         if verdict != "YES":
             rounds = st.setdefault("rounds", {})
             rounds[thing] = rounds.get(thing, 0) + 1
@@ -880,11 +898,18 @@ def finalize_one(root, st, job, children, step_mode=False):
             emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵".format(thing, role, outcome.get("out", "")), job=thing, level="notify", step_mode=step_mode)
             return
         st.setdefault("verdicts", {}).setdefault(thing, {})[role] = "YES"
-        both = all(st["verdicts"][thing].get(r) == "YES" for r in JUDGE_ROLES)
+        # 要哪几样 YES：这一轮入队了哪几样判的活；退回老做法（FAC_AUTO_REWORK=off）照旧两样都要
+        need = pump_rework.expected(st, thing) if pump_rework.on("FAC_AUTO_REWORK") else list(JUDGE_ROLES)
+        both = all(st["verdicts"][thing].get(r) == "YES" for r in need)
         if both:
             append_ready(root, thing)
-            print("收：{} 验收审查双 YES，进待合并".format(thing), flush=True)
+            st.setdefault("rework_hist", {}).pop(thing, None)
+            print("收：{} 验收审查双 YES，进待合并".format(thing) if set(need) == set(JUDGE_ROLES) else "收：{} {} YES（这件不要审查），进待合并".format(thing, "、".join(need)), flush=True)
+            save_state(root, st)
+            return
         save_state(root, st)
+        # 另一半的 NO 在等：现在两边都回来了，合成返工任务书
+        pump_rework.after_yes(root, st, thing, rctx)
 
 
 LAUNCH_GRACE_S = 120   # “要派”落盘后证据（占用账/running/round/.fac-rc）出现的宽限：过了还没有就当进程没起来过
@@ -956,6 +981,10 @@ def finalize_finished(root, st, children, step_mode=False):
     leases = active_project_leases(root)
     lease_jobs = {x.get("job") for x in leases}
     resolve_launching(root, st, leases)
+    try:
+        pump_rework.handoff(root, st, pump_rework.ctx_of(emit, step_mode, lease_jobs, requeue_job, save_state, rework_note))   # 上次被杀在“记了要入队、还没入队”的返工件补上，只补一次
+    except Exception as e:
+        append_event(root, st, "", "返工件入队出错", "补入返工件时出错（{}：{}）。再看一眼 .factory/pump/state.json 的 rework".format(type(e).__name__, compact(str(e), 200)))
     for job in list(st.get("inflight", {})):
         if st["inflight"][job].get("launching"):
             continue   # “要派”还没接上进程或证据：resolve_launching 每轮重核，不收不丢不重派
