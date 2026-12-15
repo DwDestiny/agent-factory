@@ -139,7 +139,8 @@ $ fac accept split-acc claude wt-split
 - Question for you: every error prints the same usage line and
   never says what went wrong. You asked for a message people can
   understand. Is this good enough?
-== split-acc: VERIFIED (claude checked devin's work, 1 piece of evidence)
+== split-acc: VERIFIED (claude checked devin's work, 1 piece of evidence, _tmp/factory/split-acc/evidence-…)
+Look at the evidence, then approve: fac receipt wt-split split-acc
 ```
 
 That last question is the valuable part. Passing tests would never tell you that users might be confused.
@@ -156,7 +157,7 @@ That last question is the valuable part. Passing tests would never tell you that
 | Rules live in a prompt and get forgotten | **Rules live in a script** that won't let you past |
 | Retesting after a change is a judgment call | Change one space and **the approval is void** |
 | Reviews never end, or never commit | **Two rounds at most, and a plain YES or NO**; when the user adds scope midway, the new part starts again at round one |
-| "I'll test it before merging" gets forgotten | It becomes **a condition that blocks the merge** |
+| "I'll test it before merging" gets forgotten | It becomes **a condition that blocks the merge or the release** |
 | An agent hangs and nobody notices | Remote work heartbeats every minute; no change in edits, output or commits for 20 minutes **triggers an alert** |
 | A long review gets cut off and leaves nothing | **Findings are saved as they come** (for work run on this machine) |
 | Work is stopped or times out midway | The worker is stopped cleanly, **uncommitted work becomes a WIP commit**, and a handover note says where to continue |
@@ -199,8 +200,9 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 |---|---|
 | Linux / macOS | Windows isn't supported yet |
 | A lead | [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/skills/) or Antigravity CLI, all tested |
-| One more AI coding tool as a worker | [Devin CLI](https://devin.ai), ZCode CLI, [Pi](https://pi.dev) (needs Node.js 22.19+), Antigravity CLI and Codex CLI are tested; DeepSeek Harness follows its docs and is not tested yet. It installs without one, but then nothing can cross-check the work |
+| One more AI coding tool as a worker | [Devin CLI](https://devin.ai), ZCode CLI, [Pi](https://pi.dev) (needs Node.js 22.19+), Antigravity CLI and Codex CLI are tested; DeepSeek Harness follows its docs and is not tested yet. It installs without one, but then nothing can cross-check the work. Once it is installed and signed in, it should show up in `fac agents` |
 | Git 2.39+, Node.js 18+, Python 3 | |
+| A remote called `origin` | Every job branches from the main line on the remote. For a local-only project, a bare repository on the same machine will do |
 | `gh`, signed in | Only for projects on GitHub |
 
 > [!WARNING]
@@ -234,7 +236,7 @@ Both have led real runs, and they work the same way: in a new session, ask the f
 
 **Antigravity:** install with the `npx skills add` command above, open Antigravity in your project and say “start the factory”.
 
-**Codex:** pass `--codex` to the repository installer to install into `~/.agents/skills/factory`. Run it again to check for updates. Manage existing symlinks in their original checkout.
+**Codex:** pass `--codex` to the repository installer to install into `~/.agents/skills/factory`. After that, update with `~/.agents/skills/factory/fac update`. If that directory is a symlink you made yourself, the installer leaves it alone; update the checkout it points to.
 
 ```bash
 npx github:DwDestiny/agent-factory --codex
@@ -269,7 +271,7 @@ Use our own installer instead. If you've already installed, delete `~/.claude/sk
 npx github:DwDestiny/agent-factory
 ```
 
-From then on, update with `~/.claude/skills/factory/fac update`. If a new version won't start, it rolls back. Files you've edited are never overwritten.
+What follows applies only to this way of installing. Update with `~/.claude/skills/factory/fac update`; if the dispatcher is on, add `--drain` to wait for running jobs first. If a new version won't start, it rolls back. Files you've edited are never overwritten.
 
 | To get | Do this |
 |---|---|
@@ -283,16 +285,23 @@ To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/conf
 
 ## Commands
 
+You rarely need to type these: say "start the factory" and the lead runs them. To do it by hand, run `fac init` first, then write a brief from [assets/templates/](assets/templates/) and save it as `_tmp/factory/<task>/brief.md`. A "task" is the name you give a job, a "worktree" is the copy of the code that `fac wt` makes, and a "receipt" is the approval you record after a check.
+
 Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your project directory. Below we call it `fac`.
 
 | To do this | Run |
 |---|---|
 | See where things stand | `fac health` |
-| Start a branch | `fac wt <name>` |
-| Have an AI write it | `fac run <worker> <task> <worktree>` |
+| Create the folders, see what's missing | `fac init` |
+| Start a branch | `fac wt <name>`, created in `_tmp/wt-<name>` |
+| Have an AI write it | `fac run <worker> <task> <worktree>`, e.g. `fac run devin split wt-split` |
+| Queue jobs and fill free slots automatically | `fac pump` |
+| Share one machine fairly between projects | `fac dispatch join` in each project, then `fac dispatch on` |
 | Have another AI check it | `fac accept <task> <worker> <worktree>` |
 | Approve the check | `fac receipt <worktree> <task>` |
-| Merge | `fac land <worktree> <title> <body file>` |
+| Merge | `fac land <worktree> <title> <body file>`; `fac land --batch` merges several at once |
+| Put a condition on a branch | `fac hold <branch> <condition>` blocks the merge; `--release` blocks the release instead |
+| Give up on a remote copy that can't be pulled back | `fac health --drop <task> <worker>` |
 | See which planning steps are done | `fac stage` |
 | Check whether the goal is clear | `fac goal` |
 | Give the repository a checkup | `fac repo` |
@@ -302,11 +311,14 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Clear a release for publishing | `fac ready <review task>` |
 | Set up checks for a project | `fac verifier <worker>` |
 | Watch for stuck workers | `fac watch` |
-| Clean up merged work | `fac tidy --yes` |
+| Clean up merged work | `fac tidy` lists it, `--yes` deletes it |
 | See which gates earn their keep | `fac gates` |
 | See if a new version helps | `fac stats` |
 | Find what you've had to say twice | `fac said` |
 | Find skills nobody uses | `fac skills` |
+| Every command and switch | `fac help` |
+
+**The dispatcher**: with several projects open on one machine, each used to dispatch for itself and the quickest took every slot. With the dispatcher on, one resident loop hands out jobs for all of them. Shares are equal unless you change them with `fac dispatch share <project> <weight>`, a job that has waited too long goes first, and one broken project doesn't hold up the rest. `fac dispatch status` shows who is waiting and for how long; `fac dispatch off` stops it. `on` needs systemd on Linux; on a Mac, keep `fac dispatch run` open in a terminal.
 
 Where a job runs: `fac run` picks automatically among the places you have registered and authorized (this machine, remote worker machines, shared machines). Once placed it prints one line saying where the job went, by which rule, under which grant, why the other places were ruled out, and how to change it; while it waits in the queue it says what it is waiting for and which position it holds. To change: `FAC_LOCAL_RUN=on` keeps jobs on this machine, `FAC_HOST=<name>` pins one place, `FAC_PLACE_DENY=<name,type,*>` forbids places; a remote machine needs “自动” (auto) for that worker in `migrate`. Preview with `fac plan <task> <worker> <role>`.
 

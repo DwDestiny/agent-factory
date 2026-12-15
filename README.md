@@ -133,7 +133,8 @@ $ fac accept split-acc claude wt-split
 - 手滑用法：人数为 0、金额“一百”、负数、缺参数……全部不放行
 - 需求疑问（请你定）：所有错误都只打印同一行用法，不说具体哪里错了。
   你要的是“一句看得懂的话”，这行算不算够？
-== 验收 split-acc：VERIFIED（claude 验 devin 写的，1 份证据）
+== 验收 split-acc：VERIFIED（claude 验 devin 写的，1 份证据，_tmp/factory/split-acc/evidence-…）
+看过证据再开回执：fac receipt wt-split split-acc
 ```
 
 最后那条疑问最值钱：测试全绿，它也不会告诉你“用户可能看不懂”。（输出是真的，有删节。）
@@ -148,7 +149,7 @@ $ fac accept split-acc claude wt-split
 | 规矩写在提示词里，忙起来就忘 | **写进脚本**，不合规矩就过不去 |
 | 改完重测还是不重测，凭感觉 | 改动变了一个空格，**验收自动作废** |
 | 审查越审越多，还说不清能不能合 | **最多两轮，只给 YES 或 NO**；用户中途加了功能，新加的部分从第一轮算 |
-| 答应“合并前会测”，后来忘了 | **挂成条件**，没兑现就合不了 |
+| 答应“合并前会测”，后来忘了 | **挂成条件**，没兑现就合不了，或者发不了版 |
 | AI 卡住了，你不知道 | 远程每分钟记心跳；改动、输出、提交 20 分钟都没变就**提醒** |
 | 查了半天被掐断，什么都没留下 | **查到一条记一条**，断了也在（本机跑的） |
 | 写到一半到点或被停 | 先停干净工人，**剩余改动收成 WIP 提交**，交接清单写清下一步 |
@@ -191,8 +192,9 @@ $ fac accept split-acc claude wt-split
 |---|---|
 | Linux / macOS | Windows 还不支持 |
 | 一个当主管的 | [Claude Code](https://claude.com/claude-code)、[Codex](https://developers.openai.com/codex/skills/)、Antigravity CLI 任选一个，都实测过 |
-| 再加一家 AI 编程工具当工人 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI 都实测过；DeepSeek Harness 是照文档接的，还没实测。没有也能装，但没法换一家验收 |
+| 再加一家 AI 编程工具当工人 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI 都实测过；DeepSeek Harness 是照文档接的，还没实测。没有也能装，但没法换一家验收。装好登录以后，`fac agents` 看得到才算接上 |
 | Git 2.39、Node.js 18、Python 3 以上 | |
+| 项目有个叫 `origin` 的远端 | 每件活从远端主线开分支。纯本地项目建一个本机裸仓库当远端就行 |
 | `gh`，装好并登录 | 项目在 GitHub 上才需要 |
 
 > [!WARNING]
@@ -226,7 +228,7 @@ npx skills add DwDestiny/agent-factory -g
 
 **Antigravity**：用上面的 `npx skills add` 装好，在项目里打开 Antigravity，说“开工厂”。
 
-**Codex**：用本仓库安装器时加 `--codex`，安装到 `~/.agents/skills/factory`。再跑一次检查更新。已有软链接请在原目录管理版本。
+**Codex**：用本仓库安装器时加 `--codex`，安装到 `~/.agents/skills/factory`。以后更新跑 `~/.agents/skills/factory/fac update`。这个目录如果是你自己建的软链接，安装器不动它，到它指向的那份里更新。
 
 ```bash
 npx github:DwDestiny/agent-factory --codex
@@ -261,7 +263,7 @@ npx skills update factory -g
 npx github:DwDestiny/agent-factory
 ```
 
-之后用 `~/.claude/skills/factory/fac update` 更新。新版跑不起来会自动退回旧版，你自己改过的文件不会被覆盖。
+下面这些只对这种装法有效。更新用 `~/.claude/skills/factory/fac update`；开着调度室时加 `--drain`，等在跑的活做完再换。新版跑不起来会自动退回旧版，你自己改过的文件不会被覆盖。
 
 | 想要 | 怎么做 |
 |---|---|
@@ -275,16 +277,23 @@ npx github:DwDestiny/agent-factory
 
 ## 常用命令
 
+平时不用自己敲，说“开工厂”主管会替你跑。想自己来，先 `fac init` 建好目录，再照 [assets/templates/](assets/templates/) 写任务书，放进 `_tmp/factory/<活名>/brief.md`。“活名”是你给这件活起的名字，“工作树”是 `fac wt` 建的那份代码副本，“回执”是验过以后开的凭据。
+
 在项目目录里运行。下文的 `fac` 指 `~/.claude/skills/factory/fac` 或 `~/.agents/skills/factory/fac`。
 
 | 想做什么 | 命令 |
 |---|---|
 | 看看现在怎么样 | `fac health` |
-| 开一条新分支 | `fac wt <名字>` |
-| 派人写 | `fac run <工人> <活名> <工作树>` |
+| 建目录，查缺什么 | `fac init` |
+| 开一条新分支 | `fac wt <名字>`，建在 `_tmp/wt-<名字>` |
+| 派人写 | `fac run <工人> <活名> <工作树>`，例：`fac run devin split wt-split` |
+| 排一串活，空出位子自动派 | `fac pump` |
+| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on` |
 | 换人验 | `fac accept <活名> <工人> <工作树>` |
 | 认可验收 | `fac receipt <工作树> <活名>` |
-| 合并 | `fac land <工作树> <标题> <正文文件>` |
+| 合并 | `fac land <工作树> <标题> <正文文件>`；攒几件一起合用 `fac land --batch` |
+| 给分支挂个条件，没兑现就拦 | `fac hold <分支> <条件>`；`--release` 是发版时才拦 |
+| 远程那份拉不回来，不要了 | `fac health --drop <活名> <工人>` |
 | 看开工前几步走到哪了 | `fac stage` |
 | 查目标说清楚没有 | `fac goal` |
 | 给仓库做体检 | `fac repo` |
@@ -294,11 +303,14 @@ npx github:DwDestiny/agent-factory
 | 发布前放行 | `fac ready <审查活名>` |
 | 给项目建验收手段 | `fac verifier <工人>` |
 | 盯着有没有卡住 | `fac watch` |
-| 清掉合完的 | `fac tidy --yes` |
+| 清掉合完的 | `fac tidy` 先列出来，加 `--yes` 才删 |
 | 看哪道闸门没用 | `fac gates` |
 | 看新版有没有变好 | `fac stats` |
 | 找出你说过两遍的话 | `fac said` |
 | 找出没人用的 skill | `fac skills` |
+| 全部命令和开关 | `fac help` |
+
+**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。
 
 活放在哪跑：`fac run` 从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：`FAC_LOCAL_RUN=on` 只在本机，`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 
