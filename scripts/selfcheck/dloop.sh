@@ -525,5 +525,90 @@ has "$(cat "$T/notice7.out")" "你自己改过的东西"; r2=$?
 [ ! -e "$CF/update-drain.log" ]; r3=$?
 [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "自动更新：下次 notice/update 把失败原因说出来，说完删掉" $?
 rm -f "$CF/config" 2>/dev/null; true
+# 14. 监控：每小时一行 metrics.jsonl、采样出错不拖循环、FAC_METRICS=off 关掉；report 对着 3.7 的目标标【要处理】；status 打宽度原因（全用假项目和手写的账）
+MP="$T/mp"; mkdir -p "$MP/.factory/queue/q1" "$MP/.factory/pump" "$MP/_tmp/factory"; printf '# 任务\n' > "$MP/.factory/queue/q1/brief.md"
+python3 - "$MP" <<'E'
+import json, os, sys, time
+r = sys.argv[1]; now = time.time(); fd = os.path.join(r, "_tmp", "factory"); iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def row(t, job, role, wall, rc, br=None, ph=None):
+    d = {"t": iso(t), "job": job, "engine": "engb", "role": role, "host": "本机", "wall_s": wall, "cpu_s": None, "queued_s": 0, "rc": rc, "ver": "9.9.9"}
+    if ph: d.update({"round": "r1-x", "ph": ph, "br": br, "type": "主活", "batch": ""})
+    return json.dumps(d, ensure_ascii=False)
+with open(os.path.join(fd, "cost.jsonl"), "w") as f:   # 作者收工到验收开工隔 1500 秒；一行老格式（没有 ph）照算收工行；只有开工行的 a2 不算收工
+    f.write(row(now - 1800, "a1", "作者", 100, 0, "fac-a1", "end") + "\n" + row(now - 300, "a1", "验收", 0, None, "fac-a1", "start") + "\n")
+    f.write(row(now - 100, "a1", "验收", 200, 0, "fac-a1", "end") + "\n" + row(now - 60, "a2", "作者", 0, None, "fac-a2", "start") + "\n")
+    f.write('{"t":"%s","job":"a3","engine":"engb","role":"作者","host":"本机","wall_s":100,"rc":0,"ver":"9.9.9"}\n' % iso(now - 50))
+with open(os.path.join(fd, "landed.tsv"), "w") as f: f.write("%s\t9.9.9\tfac-old\t0\t1\t0\n" % iso(now - 500))
+with open(os.path.join(fd, "bypass.tsv"), "w") as f: f.write("%s\t目标\tfac-old\tx\n" % iso(now - 500))
+with open(os.path.join(fd, "accepts.tsv"), "w") as f:   # 最近 20 个分支的第一次验收：1 个过、1 个没交结论、18 个没过
+    for i in range(18): f.write("%s\t9.9.9\tfac-n%d\tengb\tNOT_VERIFIED\n" % (iso(now - 4000 - i * 1000), i))
+    f.write("%s\t9.9.9\tfac-ok\tengb\tVERIFIED\n" % iso(now - 3000)); f.write("%s\t9.9.9\tfac-a1\tengb\tINCONCLUSIVE\n" % iso(now - 200))
+with open(os.path.join(r, ".factory", "queue", "ready.tsv"), "w") as f:
+    for i in range(4): f.write("%s\tsha%d\tj%d\n" % (iso(now - 100 * i), i, i))
+json.dump({"inflight": {"old1": {"pid": 1, "started": now - 6000, "role": "作者"}}}, open(os.path.join(r, ".factory", "pump", "state.json"), "w"))
+E
+rm -f "$DD/metrics.jsonl" "$DD/metrics.jsonl.1" "$DD/metrics.last.json"
+python3 -c 'import sys; open(sys.argv[1], "w").write((chr(123) + chr(34) + "t" + chr(34) + ":" + chr(34) + "x" + chr(34) + "," + chr(34) + "pad" + chr(34) + ":" + chr(34) + "x" * 200 + chr(34) + "}" + chr(10)) * 30000)' "$DD/metrics.jsonl"   # 6MB 多：采一次要轮转
+# 账先写坏：出一次错只记一行、不抛；一小时里第二次出错不再记
+python3 - "$H/scripts" "$MP" <<'E' > "$T/mtick.out" 2>&1; r1=$?
+import sys, time; sys.path.insert(0, sys.argv[1]); import metrics
+now = time.time(); mp = sys.argv[2]; info = {mp: {"waiting": [{"job": "w1", "why": "没工位", "since": now - 1200}]}}
+metrics.collect = lambda *a: 1 / 0; metrics.tick([mp], info, now); metrics.tick([mp], info, now + 400)
+sys.exit(0)
+E
+[ "$r1" = 0 ] && [ -s "$DD/metrics.jsonl.1" ] && [ "$(grep -c '"error"' "$DD/metrics.jsonl")" = 1 ] && [ "$(wc -l < "$DD/metrics.jsonl" | tr -d ' ')" = 1 ]; ok "监控：采样出错不抛，一小时只记一行出错；文件超 5MB 轮转成 .1" $?; [ $? = 0 ] || cat "$T/mtick.out"
+rm -f "$DD/metrics.jsonl" "$DD/metrics.jsonl.1" "$DD/metrics.last.json"
+python3 - "$H/scripts" "$MP" <<'E'; r1=$?
+import json, sys, time; sys.path.insert(0, sys.argv[1]); import metrics
+now = time.time(); mp = sys.argv[2]; info = {mp: {"waiting": [{"job": "w1", "why": "没工位", "since": now - 1200}]}}
+metrics.tick([mp], info, now); rows = [json.loads(l) for l in open(metrics.metrics_path(), encoding="utf-8")]; row = rows[-1]
+ok = (row["done"]["n"] == 3 and abs(row["review_ratio"] - 1.0) < 1e-6 and row["landed"] == 1 and row["bypass"] == 1
+      and row["handoff"] == {"n": 1, "med_s": 1500, "p80_s": 1500, "max_s": 1500} and row["first_pass"] == {"n": 20, "pct": 5.0} and row["inconclusive"] == 1
+      and row["projects"]["mp"] == {"running": 1, "queued": 1, "held": 0, "ready": 4})
+metrics.tick([mp], info, now + 10); ok = ok and len([json.loads(l) for l in open(metrics.metrics_path(), encoding="utf-8")]) == 1   # 没到采样间隔、没满一小时：不再写
+if not ok: print(json.dumps(row, ensure_ascii=False)[:600])
+sys.exit(0 if ok else 1)
+E
+ok "监控：一小时一行——收工只数收工行（开工行不算、老格式照认）、审验比、合并、绕闸、交接等待、一次过（最近 20 件）、没交结论、各项目件数" $r1
+python3 "$DPY" report > "$T/mrep.out" 2>&1; r1=$?
+grep -q "工位占用率：量不到" "$T/mrep.out"; a1=$?; has "$(cat "$T/mrep.out")" "【要处理】查主控哪一步接得慢"; a2=$?; has "$(cat "$T/mrep.out")" "【要处理】宽度降到 2"; a3=$?
+has "$(cat "$T/mrep.out")" "【要处理】看是返工多还是验收范围宽"; a4=$?; has "$(cat "$T/mrep.out")" "【要处理】等主控处理的超过 3 件"; a5=$?; has "$(cat "$T/mrep.out")" "【要处理】泵按环境失败自动重派一次"; a6=$?
+has "$(cat "$T/mrep.out")" "【要处理】连续两天没升"; a7=$?; has "$(cat "$T/mrep.out")" "mp / old1（作者）：跑了 1 小时"; a8=$?; grep -qE "mp / w1：等了 2[01] 分，没工位" "$T/mrep.out"; a9=$?
+[ "$r1" = 1 ] && [ "$a1" = 0 ] && [ "$a2" = 0 ] && [ "$a3" = 0 ] && [ "$a4" = 0 ] && [ "$a5" = 0 ] && [ "$a6" = 0 ] && [ "$a7" = 0 ] && [ "$a8" = 0 ] && [ "$a9" = 0 ]; ok "report：偏了的逐条标【要处理】并写该做什么，跑了超 90 分钟、排了超 15 分钟的单子列出来，退出 1" $?; [ $? = 0 ] || cat "$T/mrep.out"
+[ "$(grep -c '^要处理 [0-9]* 项' "$T/mrep.out")" = 1 ]; ok "report：末行汇总要处理几项" $?
+MH2="$T/mh2"; mkdir -p "$MH2/dispatch"; python3 - "$MH2" <<'E'
+import json, sys, time; now = time.time(); iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+row = {"t": iso(now - 30), "from": now - 3600, "to": now - 30, "occ": {"used": 5, "total": 8, "pct": 62, "unknown_places": []}, "places": {"本机": {"used": 5, "jobs": 2, "total": 8, "type": "local"}},
+       "projects": {"p": {"running": 2, "queued": 3, "held": 0, "ready": 0}}, "done": {"n": 5, "med_s": 1500, "p80_s": 2000, "sum_s": 8000}, "review_ratio": 0.3, "landed": 4, "bypass": 1,
+       "handoff": {"n": 3, "med_s": 120, "p80_s": 300, "max_s": 500}, "first_pass": {"n": 20, "pct": 60}, "inconclusive": 0}
+open(sys.argv[1] + "/dispatch/metrics.jsonl", "w").write(json.dumps(row) + "\n")
+E
+FAC_HOME="$MH2" python3 "$DPY" report > "$T/mrep2.out" 2>&1; r1=$?; has "$(cat "$T/mrep2.out")" "工位占用率：62%"; a1=$?; has "$(cat "$T/mrep2.out")" "都在目标内"; a2=$?; has "$(cat "$T/mrep2.out")" "【要处理】"; a3=$?
+[ "$r1" = 0 ] && [ "$a1" = 0 ] && [ "$a2" = 0 ] && [ "$a3" = 1 ]; ok "report：都在目标内的一条不标，退出 0" $?; [ $? = 0 ] || cat "$T/mrep2.out"
+FAC_HOME="$MH2" python3 "$DPY" report abc >/dev/null 2>&1; [ $? = 2 ]; ok "report：小时不是数就退出 2" $?
+# 做完超过 30 分钟没人接的：分支上有没合的提交才算；压成一个提交合掉的看 landed.tsv，不报
+UP="$T/up"; rm -rf "$UP"; git init -q "$UP" && git -C "$UP" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C "$UP" branch -q -M main 2>/dev/null; git -C "$UP" worktree add -q -b up/b1 "$UP/_tmp/wt-uj" main 2>/dev/null
+git -C "$UP/_tmp/wt-uj" -c user.name=t -c user.email=t@t commit -q --allow-empty -m work
+python3 - "$UP" <<'E'
+import json, os, sys, time; r = sys.argv[1]; os.makedirs(os.path.join(r, ".factory", "pump")); json.dump({"inflight": {}, "author_done": {"uj": time.time() - 2400, "gone": time.time() - 2400}}, open(os.path.join(r, ".factory", "pump", "state.json"), "w"))
+E
+u1="$(python3 -c 'import sys,time; sys.path.insert(0, sys.argv[1]); import metrics; print(metrics.unpicked([sys.argv[2]], time.time()))' "$H/scripts" "$UP" 2>"$T/mun.err")"; [ "$u1" = "[('up', 'uj', 1, 40)]" ]; r1=$?; [ $r1 = 0 ] || { cat "$T/mun.err"; echo "got: $u1"; }
+mkdir -p "$UP/_tmp/factory"; printf '%s\t9.9.9\tup-b1\t0\t1\t0\n' "$(date -u +%FT%TZ)" > "$UP/_tmp/factory/landed.tsv"
+u2="$(python3 -c 'import sys,time; sys.path.insert(0, sys.argv[1]); import metrics; print(metrics.unpicked([sys.argv[2]], time.time()))' "$H/scripts" "$UP" 2>>"$T/mun.err")"; [ "$u2" = "[]" ]; r2=$?; [ $r2 = 0 ] || cat "$T/mun.err"
+[ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "做完超过 30 分钟没人接：有没合的提交才列；landed.tsv 记了这条分支的不列；工作树收了的不列" $?
+git worktree remove --force "$UP/_tmp/wt-uj" 2>/dev/null; git -C "$UP" branch -qD up/b1 2>/dev/null
+# 调度室在循环里叫采样（间隔、一小时都调小）；FAC_METRICS=off 一个字不写（负向核对：循环里不叫它就红）
+python3 "$DPY" --root "$MP" join >/dev/null 2>&1; rm -f "$DD/metrics.jsonl" "$DD/metrics.last.json"; stop_disp
+FAC_METRICS_SAMPLE_S=0.3 FAC_METRICS_HOUR_S=0.6 run_disp; waitfor '[ "$(wc -l < "$DD/metrics.jsonl" 2>/dev/null || echo 0)" -ge 2 ]' 150; r1=$?; stop_disp
+[ "$r1" = 0 ] && [ -s "$DD/metrics.last.json" ] && grep -q '"projects"' "$DD/metrics.jsonl"; ok "调度室循环里采：到点写小时行和快照" $?
+rm -f "$DD/metrics.jsonl" "$DD/metrics.last.json"; FAC_METRICS=off run_disp; sleep 2; stop_disp; [ ! -e "$DD/metrics.jsonl" ] && [ ! -e "$DD/metrics.last.json" ]; ok "FAC_METRICS=off：不采不写" $?
+python3 "$DPY" --root "$MP" leave >/dev/null 2>&1
+# status：泵写了 width 且 why 非空，多打一行；没这个键、why 空的不打也不报错（负向核对：去掉那行就红）
+printf '{"inflight":{},"width":{"limit":2,"why":"最近 10 件一次过的不到 3 件"}}\n' > "$MP/.factory/pump/state.json"; python3 "$DPY" --root "$MP" join >/dev/null 2>&1
+python3 "$DPY" status > "$T/mst.out" 2>&1; r1=$?; has "$(cat "$T/mst.out")" "不放新活：宽度 2，最近 10 件一次过的不到 3 件"; a1=$?
+printf '{"inflight":{},"width":{"limit":2,"why":"  "}}\n' > "$MP/.factory/pump/state.json"; python3 "$DPY" status > "$T/mst.out" 2>&1; r2=$?; has "$(cat "$T/mst.out")" "不放新活"; a2=$?
+printf '[1]\n' > "$MP/.factory/pump/state.json"; python3 "$DPY" status > "$T/mst.out" 2>&1; r3=$?; has "$(cat "$T/mst.out")" "不放新活"; a3=$?
+[ "$r1" = 0 ] && [ "$a1" = 0 ] && [ "$r2" = 0 ] && [ "$a2" = 1 ] && [ "$r3" = 0 ] && [ "$a3" = 1 ]; ok "dispatch status：有 width 且 why 非空多打一行为什么不放新活；没有这个键、写坏了不报错" $?
+python3 "$DPY" --root "$MP" leave >/dev/null 2>&1; rm -rf "$MP" "$MH2" "$UP"
 stop_disp
 cd "$T/r" || exit 2

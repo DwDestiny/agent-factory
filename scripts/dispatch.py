@@ -596,6 +596,7 @@ def cmd_run(service=False):
             paused = pause_reason()
             launched, steps = one_round(existing, weights, info, paused, verbose)
             write_alive()
+            metrics_tick(existing, info)
             if verbose or launched:
                 print("一轮完：{} 步，派 {} 件{}".format(steps, launched, "（暂停中，只收结果）" if paused else ""), flush=True)
             if self_sig() != selfsig:
@@ -645,6 +646,35 @@ def held(root):
     return out
 
 
+_METRICS_SAID = False
+
+
+def metrics_tick(roots, info):
+    """监控采样（metrics.py：每 5 分钟采一次、每小时写一行，FAC_METRICS=off 关）。到点才真采；那边自己兜住所有错，不拖循环。"""
+    global _METRICS_SAID
+    try:
+        import metrics
+        metrics.tick(roots, info)
+    except Exception as e:   # 连 import 都不成：说一次，别每轮刷一屏
+        if not _METRICS_SAID:
+            _METRICS_SAID = True
+            print("监控采样起不来：{}".format(str(e)[:200]), file=sys.stderr, flush=True)
+
+
+def width_why(root):
+    """泵在 state.json 写了 width={"limit":N,"why":"…"} 且 why 非空：status 每项目多打一行为什么不放新活。没这个键、写坏了都不吭声。"""
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
+            w = json.load(fh).get("width")
+    except (OSError, ValueError, AttributeError):
+        return []
+    if not isinstance(w, dict) or not str(w.get("why") or "").strip():
+        return []
+    why = "".join(c if c.isprintable() else " " for c in str(w.get("why")))
+    lim = w.get("limit")
+    return ["  不放新活：宽度 {}，{}".format(lim if isinstance(lim, int) else "?", why if len(why) <= 160 else why[:160] + "…")]
+
+
 def cmd_status():
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
@@ -664,6 +694,8 @@ def cmd_status():
         print("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
+            print(x)
+        for x in width_why(r):
             print(x)
     return 0
 
@@ -924,7 +956,10 @@ def main(argv):
         return cmd_leave(root)
     if args.cmd == "share":
         return cmd_share(args.args)
-    print("不认识的 dispatch 子命令：{}。用法：fac dispatch [status] | on | off | run | join | leave | share <项目> <权重>".format(args.cmd), file=sys.stderr)
+    if args.cmd == "report":
+        import metrics
+        return metrics.cmd_report(args.args)
+    print("不认识的 dispatch 子命令：{}。用法：fac dispatch [status] | report [小时] | on | off | run | join | leave | share <项目> <权重>".format(args.cmd), file=sys.stderr)
     return 2
 
 
