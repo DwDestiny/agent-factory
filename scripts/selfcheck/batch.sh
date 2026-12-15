@@ -111,6 +111,13 @@ mkdoc dch3 btop; mkdoc dch4 bend; n0=$(cnt); : > "$T/cin"; bl wt-dch3 wt-dch4; a
 mkdoc dmod end; python3 -c 'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("- dmod\n","- dmod-改过了\n",1); open(p,"w",encoding="utf-8").write(s)' _tmp/wt-dmod/CHANGELOG.md; git -C _tmp/wt-dmod commit -qam 改自己那行; n0=$(cnt)
 echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; FAC_CHECK=true bash "$F" land wt-dmod 标题 "$T/body" > "$T/o" 2>&1; a=$?
 [ $a -ne 0 ] && has "$(cat "$T/o")" '没有验收回执' && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-dmod ]; bok "变基后又真改了 CHANGELOG 一行：内容指纹变，回执作废，land 拦下" $?
+# 名字像文档的代码（changelog.py、readme.js、requirements.txt）照代码认：周围换了就作废（负向核对：按名字开头认文档，红）
+python3 - "$H/scripts" <<'PYD'
+import sys; sys.path.insert(0, sys.argv[1]); from receiptid import is_doc
+assert not any(map(is_doc, ("a/changelog.py", "readme.js", "requirements.txt", "CMakeLists.txt", "license_check.sh", "NOTICE.go")))
+assert all(map(is_doc, ("CHANGELOG.md", "README", "README.en.md", "LICENSE", "license.txt", "docs/a.rst")))
+PYD
+bok "名字像文档的代码照代码认，只有真文档才免查上下文" $?
 # 旧算法开在扁平文件名下的回执继续认（负向核对：删了 legacy 兜底，oldr 没有 v2 文件可认，红）
 mkdoc oldr end; oldz="$(python3 "$H/scripts/receiptid.py" "_tmp/wt-oldr" 'origin/main...HEAD' | python3 -c 'import sys; print(sys.stdin.read().rstrip("\n").split("\x1f")[0])')"; oldl="$(git -C _tmp/wt-oldr diff --binary --full-index origin/main...HEAD | git patch-id --verbatim | cut -d' ' -f1)"
 rm -f "_tmp/factory/receipts/v2-$oldz"; printf 'VERIFIED\t%s\tfactory-oldr\t旧验收\n' "$(date -u +%FT%TZ)" > "_tmp/factory/receipts/$oldl"; n0=$(cnt)

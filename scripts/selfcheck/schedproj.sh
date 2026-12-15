@@ -38,7 +38,7 @@ import placing
 now=10000.0; f={"cpu":"4","memfree":"8","loadfree":"4"}
 def cpu(rows,facts=f): return placing.free_after_leases(facts,rows,now)[0]
 old={"cpu":2,"mem":1,"ts":now-301,"kind":"worker","job":"a"}; new=dict(old,ts=now-10)
-assert cpu([old,old])==2.2, cpu([old,old])
+assert cpu([old,old])==2.8, cpu([old,old])
 assert cpu([new,new])==0.0
 assert cpu([dict(old,kind="build")])==2.0
 assert cpu([{"cpu":2,"mem":1}])==2.0

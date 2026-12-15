@@ -143,6 +143,10 @@ FAC_AUTHOR=enga bash "$F" accept ax enga "$X" 60 > "$T/o" 2>&1; a=$?
 [ "$a" = 2 ] && has "$(cat "$T/o")" '验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一' && [ ! -e _tmp/wt-acc-ax ] && [ ! -e _tmp/factory/ax/accept.tsv ] && ! grep -q ax _tmp/factory/accepts.tsv 2>/dev/null; b=$?
 [ "$a" = 2 ] && [ "$b" = 0 ] || { echo "--二选一缺失 rc=$a--"; cat "$T/o"; }; rm -rf _tmp/factory/ax _tmp/wt-acc-ax; git branch -D acc/ax >/dev/null 2>&1
 [ "$a" = 2 ] && [ "$b" = 0 ]; ok "验收任务书没写界面要不要、项目 .factory/config 也没声明：fac accept 不派，提示写“需要：界面验收”或“需要：无界面”" $?
+# 任务书点名的材料读不到：accept 把 fac run 的 77 原样交出去，泵才认得出是“改了任务书再来”（负向核对：收尾照旧折成 1，红）
+mkdir -p _tmp/factory/axm; printf '# 验\n需要：无界面\n材料：%s/没有这份.txt\n' "$T" > _tmp/factory/axm/brief.md
+FAC_AUTHOR=enga bash "$F" accept axm engb "$X" 60 > "$T/o" 2>&1; a=$?
+[ "$a" = 77 ] && has "$(cat "$T/o")" 材料读不到; r=$?; [ $r = 0 ] || { echo "--axm a=$a--"; tail -12 "$T/o"; }; ok "验收的材料读不到：fac accept 退出 77，不折成 1" $r; git worktree remove --force _tmp/wt-acc-axm 2>/dev/null; git branch -qD acc/axm 2>/dev/null; rm -rf _tmp/factory/axm
 rcp a1; [ $? -ne 0 ]; ok "没派过验收，开不了回执" $?
 rcp VERIFIED "$T/body"; [ $? -ne 0 ]; ok "主幕僚不能自己记一张" $?
 acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" $?

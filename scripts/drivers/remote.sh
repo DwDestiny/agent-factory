@@ -83,11 +83,14 @@ sshrun() { timeout "$T_SSH" ssh "${SSHOPTS[@]}" "$@"; }   # 一条带 -n 的远�
 xfer() { timeout "$T_XFER" "$@"; }                         # 一次传输：rsync，或走 ssh 的 git
 # 拉回用的 rsync：压缩、断了留半份接着传；连接断（退出码 10、12、255）重连后再试，共 3 次。超时不重试。原始报错的末行放进 PERR，别吞掉。
 # 真机出过（2026-12-15）：有的通道一条连接传到一两兆就断，34 兆的工人日志每次断在同一处，重连再拉也一样；压缩后 4 秒传完
+# 插件通道（FAC_PLACE_CONNECT）限速：几件活共用一条主连接，一气儿传大包会把它冲断，同一台上别的活跟着掉线（2026-12-15：42 MB 不限速断两次、
+# 还连累隔壁一件，限到每秒 1.5 MB 一次传完）。FAC_PULL_BW 改这个数（KB/s）
+BW=""; [ -z "${FAC_PLACE_CONNECT:-}" ] || BW="${FAC_PULL_BW:-1500}"; case "$BW" in *[!0-9]*) BW=1500;; esac
 pullrs() {
   local try rc=0 e
   PERR=""
   for try in 1 2 3; do
-    e="$(xfer rsync -az --partial "$@" 2>&1 >/dev/null)"; rc=$?
+    e="$(xfer rsync -az --partial ${BW:+--bwlimit=$BW} "$@" 2>&1 >/dev/null)"; rc=$?
     [ "$rc" = 0 ] && return 0
     PERR="$(printf '%s\n' "$e" | grep -v '^$' | tail -1 | cut -c1-200)"
     case "$rc" in 10|12|255) [ "$try" = 3 ] || ensure_alive || return "$rc";; *) return "$rc";; esac
@@ -358,9 +361,20 @@ PYBUSY
 hold_lease() { [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" hold --path "$FAC_LEASE_FILE" --why "$1" --wt "$WT" --tmo "$TMO" --role "$ROLE" >/dev/null 2>&1 || :; }
 lsremote() { local f; f="$(mktemp)"; xfer git ls-remote "$H:$BARE" "refs/heads/$1" > "$f" 2>/dev/null; lsrc=$?; rhead="$(awk 'NR==1{print $1}' "$f")"; rm -f "$f"; }
 # 取回本机：取下来能快进就并进本机分支；拉不回返回非 0，原因写在 pbwhy。不动远程
+# 打成一个包再用 rsync 取：断了能续传、能限速，git 直接取两样都不行。只打本机没有的那截（远程认得本机的头时）
+pull_bundle() {   # pull_bundle <分支> <提交>
+  local f="$OUT/pull.bundle" rc=0 base
+  base="$(git -C "$WT" merge-base HEAD "refs/remotes/origin/$BASE" 2>/dev/null)"
+  rsh "cd \"\$HOME/\"$(q "$BARE") && mkdir -p \"\$HOME/\"$(q "$ROUT") && set -- $(q "refs/heads/$1") && for b in $(git -C "$WT" rev-parse HEAD) $base; do git cat-file -e \"\$b^{commit}\" 2>/dev/null && set -- \"\$@\" \"^\$b\"; done; git bundle create \"\$HOME/\"$(q "$ROUT/pull.bundle") \"\$@\"" >/dev/null 2>&1 || return 1
+  pullrs "$H:$ROUT/pull.bundle" "$f" && git -C "$WT" fetch -q "$f" "refs/heads/$1" 2>/dev/null; rc=$?
+  rm -f "$f"; rsh "rm -f \"\$HOME/\"$(q "$ROUT/pull.bundle")" >/dev/null 2>&1 || :
+  return "$rc"
+}
 pull_back() {
-  pbwhy=""
-  xfer git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$1" 2>/dev/null || { pbwhy="取回远程分支失败（$(twhy "$?" "$T_XFER")）"; return 1; }
+  pbwhy=""; pbnone=""
+  # 插件通道先走打包那条（直接取会冲断共用的连接）；普通 ssh 先直接取。一条不成换另一条
+  if [ -n "$BW" ]; then pull_bundle "$1" "$2" || xfer git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$1" 2>/dev/null
+  else xfer git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$1" 2>/dev/null || { [ "$?" != 124 ] && ensure_alive && pull_bundle "$1" "$2"; }; fi || { pbwhy="取回远程分支失败（$(twhy "$?" "$T_XFER")）"; pbnone=1; return 1; }
   git -C "$WT" cat-file -e "$2^{commit}" 2>/dev/null || { pbwhy="远程提交 $2 没取回本机"; return 1; }
   git -C "$WT" merge -q --ff-only "$2" 2>/dev/null && return 0
   git -C "$WT" update-ref "refs/fac/$JOB" "$2" 2>/dev/null; pbwhy="取回的提交不能快进（本机分支和它分叉了），留在 refs/fac/$JOB"; return 1
@@ -446,8 +460,34 @@ drop_cmd() {
   discard_env || :
   echo "  远程的提交留在本机 refs/fac/${JOB}，没丢。不要远程这份就丢弃：fac health --drop ${JOB} ${ENG}（删以前会再核一遍远程工人没在跑、工作目录干净）" >&2
 }
-# settle <pull|push>：pull 是收尾和恢复，推回带 -f（和 runner、WIP 一样）；push 是重派前，推回不带 -f（推不上就是分叉，停下）
-settle() {
+# 工人在远程另开的分支、stash，远程目录一删就没了：内容不在当前分支和克隆来的分支里的，先推回裸仓库、再取进本机 refs/fac/<活名>-extra/，取不回就当没收回、不许删。
+# 被 .gitignore 挡住的文件按规矩不算成果（提交、_tmp/out、_tmp/evidence 才算），只列出来说一声；装出来的依赖、缓存不列
+save_extra() {
+  local o kept ign rc
+  rm -f "$OUT/extra.txt"; [ -z "$rwmiss" ] || return 0
+  o="$(rsh "cd \"\$HOME/\"$(q "$RW") 2>/dev/null || exit 3
+cur=\"\$(git symbolic-ref -q HEAD || :)\"
+{ git for-each-ref --format='%(refname) %(objectname)' refs/heads; git stash list --format='stash %H' 2>/dev/null; } | { i=0; while read -r r c; do
+  [ \"\$r\" != \"\$cur\" ] || continue
+  [ -n \"\$(git rev-list -n1 \"\$c\" --not HEAD --remotes 2>/dev/null)\" ] || continue
+  i=\$((i+1)); n=\"\${r#refs/heads/}\"; [ \"\$r\" != stash ] || n=\"stash-\$i\"
+  git push -qf origin \"\$c:refs/fac-extra/\"$(q "$JOB")\"/\$n\" >/dev/null 2>&1 || exit 4; printf 'FAC_KEEP:%s\n' \"\$n\"
+done; } || exit 4
+git status --short --ignored 2>/dev/null | sed -n 's/^!! /FAC_IGN:/p' | grep -vE '(^FAC_IGN:|/)(_tmp|_ref|node_modules|target|dist|build|out|coverage|vendor|[.]venv|venv|__pycache__|[^/]*cache[^/]*|[.]next|[.]gradle|[.]idea|[.]DS_Store)(/|$)|[.](pyc|class|o|log)$' | head -8; exit 0" 2>/dev/null)"; rc=$?
+  [ "$rc" = 0 ] || { settle_fail "工人另开的分支或 stash 没能推回，或看不清有没有（$(twhy "$rc" "$T_SSH")）"; return 1; }
+  kept="$(printf '%s\n' "$o" | sed -n 's/^FAC_KEEP://p')"; ign="$(printf '%s\n' "$o" | sed -n 's/^FAC_IGN://p' | tr '\n' ' ')"
+  if [ -n "$kept" ]; then
+    xfer git -C "$WT" fetch -q "$H:$BARE" "+refs/fac-extra/$JOB/*:refs/fac/$JOB-extra/*" 2>/dev/null || { settle_fail "工人另开的分支或 stash 没取回本机（$(twhy "$?" "$T_XFER")）"; return 1; }
+    rsh "cd \"\$HOME/\"$(q "$BARE") && git for-each-ref --format='delete %(refname)' refs/fac-extra/$(q "$JOB")/ | git update-ref --stdin" >/dev/null 2>&1 || :
+    printf '工人另外留了没并进来的分支或 stash，取回本机了，在 refs/fac/%s-extra/ 下：%s\n' "$JOB" "$(printf '%s' "$kept" | tr '\n' ' ')" > "$OUT/extra.txt"
+  fi
+  [ -z "$ign" ] || printf '这些文件被 .gitignore 挡住、工人没提交，没带回来：%s\n' "$ign" >> "$OUT/extra.txt"
+  [ ! -s "$OUT/extra.txt" ] || cat "$OUT/extra.txt" >&2
+  return 0
+}
+settle() { settle_head "$@" && save_extra; }
+# settle_head <pull|push>：pull 是收尾和恢复，推回带 -f（和 runner、WIP 一样）；push 是重派前，推回不带 -f（推不上就是分叉，停下）
+settle_head() {
   local mode="${1:-pull}" br pflag="-f" wipscript head0="" why keep="" home=""
   SETTLE_MODE="$mode"; SETTLE_DIFF=0; [ "$mode" = push ] && pflag=""
   br="$(wbranch "$(git -C "$WT" rev-parse --abbrev-ref HEAD)")"   # 远程干活的分支（见 wbranch）：核远程的头、拉回都按它
@@ -497,6 +537,7 @@ EOS
     if ! pull_back "$br" "$rhead"; then
       # 快进不了先比内容（same_work）：对得上就当已拉回，放行；对不上才拦，拦下时说清差在哪几个文件、怎么比、怎么丢（settle_fail）。
       # 放行以前把远程这个提交另存进本机 refs/fac/<活名>-<短提交号>：refs/fac/<活名> 会被下一轮同名活覆盖，这个按提交号起名，不会。判错了也找得回来，存不下不放行
+      if [ -n "$pbnone" ]; then settle_fail "远程提交 $rhead 还没取回本机：$pbwhy"; return 1; fi   # 根本没取回来：不比内容，也不说“留在本机、没丢”
       if same_work "$rhead"; then
         keep="refs/fac/$JOB-$(git -C "$WT" rev-parse --short "$rhead" 2>/dev/null)"
         if [ -n "${keep##*-}" ] && git -C "$WT" update-ref "$keep" "$rhead" 2>/dev/null; then

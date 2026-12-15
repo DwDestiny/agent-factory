@@ -1253,7 +1253,7 @@ PYM
       fi
       echo "prepare 失败（rc=${rc}）：${matsay}。不冷却 ${place_name}，这件活这一轮不再选它，换处重选（没处可换就排队）" | tee -a "$out/placement.txt" >&2
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
-      unset FAC_HOST FAC_PLACE
+      unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
       FAC_MAT_SKIP="${FAC_MAT_SKIP:+$FAC_MAT_SKIP$'\n'}$place_name"$'\t'"$(grep -m1 '^FACMATSKIP ' "$out/driver-prepare.log" | cut -d' ' -f2-)" FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
     fi
     if [ "$prot" = 1 ]; then
@@ -1270,7 +1270,7 @@ PYM
       echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
       python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
-      unset FAC_HOST FAC_PLACE   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
+      unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
       FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
     fi ;;
   esac
@@ -1283,7 +1283,7 @@ PYM
       echo "poll 没派出去（rc=75）：${ndwhy#没派出去：}；释放登记，$place_name 对这个项目冷却 10 分钟，换处重派一次" | tee -a "$out/placement.txt" >&2
       python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "poll 没派出去" >/dev/null 2>&1 || :
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
-      unset FAC_HOST FAC_PLACE
+      unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
       FAC_POLL_RETRY=1 exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
     fi
   fi
@@ -1299,7 +1299,7 @@ PYM
   if [ $rc -ne 0 ] && read -r cu cw 2>/dev/null < "$out/cooldown" && case "$cu" in ''|*[!0-9]*) false;; esac && [ "$cu" -gt "$(date +%s)" ] && [ "$cu" -lt $(( $(date +%s) + 691200 )) ]; then   # 最多记 8 天，写错了也不会永远不派
     mkdir -p "$CFG/cooldown" && printf '%s %s\n' "$cu" "$cw" > "$CFG/cooldown/$eng"
     if [ -z "$keep_lease" ]; then   # 远程没收干净的不自动接，占用也不放：照恢复命令先收回来，再派同名活也会先自动拉
-      release_lease; lease_file=""; rm -f "$rf" "$rg_"; [ -z "$user_host" ] && unset FAC_HOST FAC_PLACE; unset FAC_RETRY FAC_POLL_RETRY
+      release_lease; lease_file=""; rm -f "$rf" "$rg_"; [ -z "$user_host" ] && unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY; unset FAC_RETRY FAC_POLL_RETRY
       export FAC_HALFWAY=1; quota_wait; fi; fi
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
@@ -1678,6 +1678,8 @@ PYSEL
   [ "$v" = VERIFIED ] && [ $rc -eq 0 ] && echo "看过证据再开回执：fac receipt $src $job"
   # 出了结论就收掉这一轮的验收工作树和分支（结论、报告、台账都在 _tmp/factory/<活名> 下留着；证据刚才已经搬进证据目录）。验收人动过文件的留着给人看
   if [ -z "$ch" ]; then git -C "$ROOT" worktree remove "$w" 2>/dev/null && git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null; else echo "验收工作树留着（验收人动过文件）：$w"; fi
+  # 没派出去就被拦下的（77 材料读不到；2 闸门、用法，还没选场所）照原退出码交出去：泵按它认“改了再来”，不当环境失败换场所重派
+  if [ "$rc" = 77 ] || { [ "$rc" = 2 ] && [ -z "$pl" ]; }; then exit "$rc"; fi
   [ "$v" = VERIFIED ] && [ $rc -eq 0 ] ;;
 receipt)
   # 开验收回执。绑改动内容指纹：变基后仍有效，改了内容就作废；代码另核上下文指纹。只认真跑过的验收，或用户本人的原话。

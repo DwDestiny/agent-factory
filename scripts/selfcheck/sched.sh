@@ -1699,6 +1699,26 @@ b=$([ "${s1}${s2}${s3}${s4}" = 0000 ]; echo $?)
 [ "$a" = 0 ] && [ "$b" = 0 ]; rc16d=$?; [ $rc16d = 0 ] || { echo "--16d fac=$a 跑完=$s1 记账=$s2 ssh=$s3 rsync=$s4"; head -12 "$T/o"; tail -1 _tmp/factory/cost.jsonl | cut -c1-160; ls "$CF/leases"; echo "ssh 参数共 $(wc -l < "$SSH_ARGS_LOG" | tr -d ' ') 行，不带 connect 选项的："; grep -vnF -- "$OPT" "$SSH_ARGS_LOG" | cut -c1-200; echo "rsync："; head -3 "$T/rsyncrsh"; }
 ok "只带 connect 的插件场所走仓库的 remote.sh：ssh、rsync、git 都用 connect 打的 ssh 选项；主体写 rc/cost（host 记 <类型>:<名>）并释放租约" $rc16d
 
+# 16d2. 插件通道拉提交：打成一个包、限速取（几件活共用一条连接，直接取大包会冲断，同一台上别的活跟着掉线），包里只有本机没有的那截，取完两头都不留；
+#       打不了包的退回直接取；怎么都取不回来的，说“还没取回本机”，不说“留在本机、没丢”（负向核对：pull_back 改回只有 git fetch，前半红；去掉 pbnone，后半红）
+cp "$EN/zcode" "$T/zcode-16d2"; cat > "$EN/zcode" <<'E'
+#!/usr/bin/env bash
+cd "$1" || exit 2; echo "$3" > "big-$(basename "$(dirname "$3")").txt"; git add -A; git commit -qm 大截图
+case "$3" in *bnd1*) b="$(git symbolic-ref --short HEAD)"; git checkout -q -b side; echo s > side.txt; git add side.txt; git commit -qm 旁支的活; git checkout -q "$b"; echo 暂存 > st.txt; git stash push -qu -m x; printf '.env\n' >> "$(git rev-parse --git-path info/exclude)"; echo k > .env;; esac
+echo 报告 > "$3/stdout.txt"; echo 0 > "$3/rc"
+E
+chmod +x "$EN/zcode"; git worktree add -q _tmp/wt-bnd -b bndw 2>/dev/null
+bnd() { mkdir -p "_tmp/factory/$1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "_tmp/factory/$1/brief.md"; : > "$T/rsargs"
+  RSYNC_ARGS_LOG="$T/rsargs" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$2:$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fb bash "$F" run zcode "$1" _tmp/wt-bnd 60 调研 > "$T/o" 2>&1; }
+bnd bnd1 "$PB"; a=$?; [ "$(git -C _tmp/wt-bnd log -1 --format=%s)" = 大截图 ] && grep -q -- '--bwlimit=1500.*bnd1/pull.bundle' "$T/rsargs"; b=$?; [ ! -e _tmp/factory/bnd1/out-zcode/pull.bundle ] && [ ! -e "$DRH/fac/out/bnd1" ]; c=$?
+[ "$(git log -1 --format=%s refs/fac/bnd1-extra/side 2>/dev/null)" = 旁支的活 ] && git rev-parse -q --verify refs/fac/bnd1-extra/stash-2 >/dev/null && git show 'refs/fac/bnd1-extra/stash-2^3:st.txt' 2>/dev/null | grep -q 暂存 && grep -q 'side' _tmp/factory/bnd1/out-zcode/extra.txt && grep -q '没带回来：.env' _tmp/factory/bnd1/out-zcode/extra.txt && [ -z "$(git --git-dir="$DRH/fac/schedproj.git" for-each-ref refs/fac-extra)" ]; x=$?
+ok "工人在远程另开的分支和 stash 删目录以前取回本机（refs/fac/<活名>-extra/），被 .gitignore 挡住的文件点名说一声" $x; [ $x = 0 ] || { echo "--16d2x--"; tail -15 "$T/o"; cat _tmp/factory/bnd1/out-zcode/extra.txt; git for-each-ref refs/fac; }
+mkdir -p "$T/nofetch"; printf '#!/usr/bin/env bash\nfor x in "$@"; do case "$x" in fetch) exit 128;; esac; done\nexec %s "$@"\n' "$(command -v git)" > "$T/nofetch/git"; chmod +x "$T/nofetch/git"
+h0="$(git -C _tmp/wt-bnd rev-parse HEAD)"; bnd bnd2 "$T/nofetch"; d=$?; has "$(cat "$T/o")" '还没取回本机' && ! has "$(cat "$T/o")" '没丢' && [ -d "$DRH/fac/work/bnd2" ] && [ "$(git -C _tmp/wt-bnd rev-parse HEAD)" = "$h0" ]; e=$?
+[ "$a$b$c$e" = 0000 ] && [ "$d" != 0 ]; r=$?; [ $r = 0 ] || { echo "--16d2 跑=$a 打包限速=$b 不留包=$c 取不回=$d$e--"; tail -15 "$T/o"; cat "$T/rsargs"; }
+ok "插件通道拉提交：打包、限速取回，两头不留包；取不回来照实说，远程那份留着" $r
+cp "$T/zcode-16d2" "$EN/zcode"; chmod +x "$EN/zcode"; rm -rf "$CF/leases" "$DRH/fac/work/bnd2" "$DRH/fac/out/bnd2"; git worktree remove --force _tmp/wt-bnd 2>/dev/null; git branch -qD bndw 2>/dev/null
+
 # 16e. 插件自带 driver：fac run 直接调它的七个动作，不走 remote.sh（一次 ssh、rsync 都不发）；主体照样写 rc/cost
 #      （负向核对：有 driver 还走 remote.sh，ssh 参数日志会多出几行，红）
 printf 'rh host fh\nfb fakesess sess-1\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"; printf 'code-to-fake-cloud=yes\nfake-as-machine=yes\n' > "$CF/policy"; rm -rf "$CF/probe" "$CF/leases"

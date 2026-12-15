@@ -7,7 +7,7 @@
   3. 旧指纹：全量 diff 的 git patch-id（旧版回执按它开）
   4. 有没有代码文件：1/0
 
-文档（更新日志、README、Markdown/文本类）只按内容指纹认：同节各自加一行是常事，不能互相卡死。
+文档（Markdown 一类，和没有扩展名或 .txt 的更新日志、README、许可证）只按内容指纹认：同节各自加一行是常事，不能互相卡死。
 代码 conservatively 另认上下文指纹：同样几行挪到别处、周围实现被别人换掉，都可能让原来验过的行为变了；这种保守作废、重验，
 理由是验收证明的是“这几行放在当时的代码里能用”，不是这几行脱离上下文永远安全。
 """
@@ -16,7 +16,7 @@ import os
 import subprocess
 import sys
 
-DOC_EXT = (".md", ".markdown", ".mdown", ".rst", ".txt", ".adoc")
+DOC_EXT = (".md", ".markdown", ".mdown", ".rst", ".adoc")   # .txt 不算：requirements.txt、CMakeLists.txt 是程序读的
 DOC_NAME = ("changelog", "readme", "notice", "license", "copying")
 
 
@@ -50,7 +50,7 @@ def changed_paths(wt, range_spec):
 def is_doc(path):
     base = os.path.basename(path).lower()
     stem, ext = os.path.splitext(base)
-    return ext in DOC_EXT or base.startswith(DOC_NAME) or stem.startswith(DOC_NAME)
+    return ext in DOC_EXT or (stem in DOC_NAME and ext in ("", ".txt"))   # changelog.py、readme.js 是代码，按名字开头认会放过去
 
 
 def main(argv):
