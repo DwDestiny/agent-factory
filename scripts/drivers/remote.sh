@@ -124,7 +124,7 @@ envlines() {
 # okname <活名>：活名合规。facroot <绝对路径>：只认 ~/fac/out/<活名>、~/fac/work/<活名> 这两种（活名那一级下面不再有路径），家目录非空、不是 /，
 #   而且软链接解开以后还在 ~/fac 里面（是跳出去的软链接就不删）。rmtmp <结果目录> <活名>：这件活的临时目录。busy、recent：扫残留时问“有人在用吗、最近动过吗”
 IFS= read -r -d '' GUARD <<'EOG' || :
-okname() { case "$1" in ''|.*|*/*|*..*|-*) return 1;; esac; return 0; }
+okname() { case "$1" in ''|.*|*/*|*..*|-*|*' '*|*$'\t'*) return 1;; esac; return 0; }   # 和 fac 的 okjob 同一条，另加：带空格、制表的不算活名（拼进远程脚本、挨个删时不跟这种名字）
 facroot() {
   local rel p real hf
   [ -n "${HOME:-}" ] && [ "$HOME" != / ] || return 1
