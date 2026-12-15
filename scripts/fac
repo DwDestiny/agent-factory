@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # fac — 工厂模式的派工、CI、落地小工具。在项目根（或其工作树）里执行。见同目录 SKILL.md。
+# 授权键 relay-github（~/.config/factory/policy，缺省关、没记录等于 no、用户同意才开）：有的场所那边自己去 origin 拉代码（场所插件 meta 写 needs_origin=yes），
+#   origin 在公司内部代码平台上时那边拉不到，要用用户自己 GitHub 账号下的一个私有仓库中转（代码因此离开公司的代码平台）。开：fac resources --grant relay-github=yes
+#   --relay-ack <用户同意时说的话>（原话和时间记进 ~/.config/factory/policy.ack；不带原话写不进去，会打出警告）；关：fac resources --grant relay-github=no。
+#   有效授权只认这样写出来的（places.py 的 relay_grant 一处判断）：手工写进 policy 的 yes、旧文件留下的 ack 都不算开。
+#   没开时这种场所在 fac plan 里出局，理由“那边拉不到这个项目的代码；要用得开 GitHub 中转（先问用户）”。中转脚本是 scripts/relay.sh，动作和规矩写在它的文件头
 set -u
 # 本文件所在目录的真路径：自己是软链接就逐级解开，目录里的软链接交给 cd 和 pwd -P。不用 readlink -f：旧 macOS 没有
 _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
@@ -33,11 +38,19 @@ help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置闸的绕过只认这一次命令行带来的环境变量：配置文件能改项目行为，不能替用户永久开闸
 fac_mismatch_cli="${FAC_FACTORY_MISMATCH:-}"; unset FAC_FACTORY_MISMATCH
-# 项目配置 .factory/config：每行 KEY=VALUE，只认 FAC_ 开头的键；命令行上给的环境变量优先。按文本读，不当脚本执行。
-if [ -f "$ROOT/.factory/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
-  [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$ROOT/.factory/config"; fi
+# 项目配置 .factory/config：每行 KEY=VALUE，命令行上给的环境变量优先。按文本读，不当脚本执行。只认 FAC_ 开头、而且归“项目能写”的键（名单只有一份：places.py 的 PROJECT_KEYS）；
+# 机器级的键（授权目录、中转仓、场所、工具目录、工人、模型、闸的绕过理由这些）项目写了不算、提示一行——这份配置跟着仓库走，替不了这台机器的用户
+pk_bad=""
+if [ -f "$ROOT/.factory/config" ]; then
+  pk_re="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import places; print("|".join(places.PROJECT_KEYS))' "$HERE" 2>/dev/null)"   # 问不到名单（没有 python3）就一个都不导出
+  while IFS='=' read -r k v || [ -n "$k" ]; do
+    [[ "$k" =~ ^FAC_[A-Z_]+$ ]] || continue
+    if [ -n "$pk_re" ] && [[ "$k" =~ ^($pk_re)$ ]]; then [ -z "${!k:-}" ] && export "$k=$v"; else pk_bad="${pk_bad:+$pk_bad }$k"; fi
+  done < "$ROOT/.factory/config"
+fi
 # 这台机器的配置 ~/.config/factory/config：写法一样，项目没写的才用它
 CFG="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
+[ -z "$pk_bad" ] || echo "项目 .factory/config 里这些是机器级的键，项目写了不算、没导出：${pk_bad}。要设放在 $CFG/config 或命令行上（能写的键见 scripts/places/README.md）" >&2
 if [ -f "$CFG/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
   [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi
 [ -n "$fac_mismatch_cli" ] && export FAC_FACTORY_MISMATCH="$fac_mismatch_cli" || unset FAC_FACTORY_MISMATCH
@@ -1433,6 +1446,7 @@ health)
   if [ -s "$CFG/places" ] || [ -s "$CFG/hosts" ]; then for e in $(engines); do p="$(engine "$e")" || continue
     grep -q -- '--probe' "$p" 2>/dev/null || echo "工人 $e 的启动脚本没接 --probe（${p}）：远程要构建工具的活放不过去，照 $HERE/engines/README.md「在自己的沙箱里探工具」补上"; done; fi
   python3 "$HERE/places.py" --status 2>/dev/null   # 登记了的场所类型里插件带 status 的：它打的“空着/在用”几行原样列出
+  FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)" bash "$HERE/relay.sh" stale 2>/dev/null || :   # 开了 GitHub 中转（relay-github=yes）：这个项目在中转仓还剩几条分支、满 3 天提醒清掉；没开不出声
   st="$(steal_pct)"; [ "$st" -ge 20 ] && echo "注意：本机 CPU 有 ${st}% 被宿主机收走（多半是突发型机器额度用完了）：新活放远程打工机，本机先别加"
   [ -s "$FD/cost.jsonl" ] && awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}'
   [ -s "$FD/scope.tsv" ] && scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')" && [ "$scn" -gt 0 ] && echo "近一天说过范围变了：$scn 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"

@@ -432,6 +432,40 @@ PL --grant 'codex host auto' >/dev/null 2>&1; b=$?
 PL --grant bogus=yes >"$T/granterr" 2>&1; c=$?
 ! grep -q 'codex host auto' "$HOME/.config/factory/migrate" && ! grep -q '^bogus=' "$HOME/.config/factory/policy" && [ "$a" = 0 ] && [ "$b" -ne 0 ] && [ "$c" -ne 0 ] && grep -q 'yes/no' "$T/granterr" && grep -q '自动/先问/不许' "$T/granterr"; ok "--grant 校验工人决定和 policy 键值，报错说清认哪些值" $?
 
+# 8c. GitHub 中转的授权 relay-github：没记录等于 no；只有装了 needs_origin 插件的机器才列进“还没有记录的授权”（没装的不问），列出来时说明就是警告全文；
+#     --grant relay-github=yes 不带用户同意的原话被拒（退出非 0、同一次给的别的键也一项不写）并打出警告；带了 --relay-ack 才写进 policy——这一行行尾记下时间（ack=…），原话和时间记进 policy.ack；=no 不用带
+#     有效授权只有一个判断 places.relay_grant：policy 里 yes、这一行带记号、policy.ack 里有对得上的非空白原话和时间，缺一样都算没授权并说缺哪样；关掉以后记号抹掉，手改回 yes 也不算
+#     （负向核对：grant_refusal 恒返回空串，b、c、d 红；missing_grants 不看装没装 needs_origin 插件，a0 红；relay_grant 只看 yes 不看记号和原话，g1 到 g6 全红；write_grant 关的时候不抹记号，g6 红）
+rm -f "$HOME/.config/factory/policy" "$HOME/.config/factory/policy.ack"; mkprobe 'pr1 host fh'
+PL > "$T/o" 2>&1; ! grep -q '^  relay-github=' "$T/o"; a0=$?   # 没装 needs_origin 插件：不问中转
+XF="$HOME/.config/factory/ext/places"; mkdir -p "$XF/asker"; printf 'needs_origin=yes\n' > "$XF/asker/meta"
+PL > "$T/o" 2>&1; grep -q '^  relay-github=no' "$T/o" && grep -q '^      1\. 会把这个项目派活用的分支' "$T/o" && grep -q '^      3\. 用完会删分支' "$T/o" && grep -q '^      4\. 随时可以 fac resources --grant relay-github=no 关掉' "$T/o"; a=$?
+rm -rf "$XF/asker"
+PL --grant relay-github=yes > "$T/grantno" 2>&1; b=$?
+PL --grant code-to-kaggle=yes relay-github=yes >/dev/null 2>&1; c=$?; [ ! -e "$HOME/.config/factory/policy" ]; d=$?
+PL --grant relay-github=yes --relay-ack '同意开中转  # 这是我说的' > "$T/grantok" 2>&1; e=$?
+grep -q '^relay-github=yes # ack=[0-9T:Z-]\{20\}$' "$HOME/.config/factory/policy"; e2=$?   # 这一行带着开它那一次的时间（下一步就写成 no 了，所以要现在记）
+stamp="$(sed -n 's/^relay-github=yes # ack=//p' "$HOME/.config/factory/policy")"
+rg() { python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import places; ok, why = places.relay_grant(); print("yes" if ok else "no"); print(why)' "$H/scripts"; }   # 有效授权的判断只此一处
+rg > "$T/rg"; [ "$(sed -n 1p "$T/rg")" = yes ]; e3=$?   # 刚开：有效
+grep -q 'Z	同意开中转 # 这是我说的$' "$HOME/.config/factory/policy.ack"; e4=$?
+PL --grant relay-github=no >/dev/null 2>&1; f=$?; PL > "$T/o2" 2>&1; grep -qx 'relay-github=no' "$HOME/.config/factory/policy" && ! grep -q '^  relay-github=' "$T/o2"; f2=$?   # 这一刻 policy 里是 no（后面用例要手改它，所以现在记）
+rg > "$T/rg"; [ "$(sed -n 1p "$T/rg")" = no ] && has "$(sed -n 2p "$T/rg")" 'relay-github=no，没开'; g0=$?
+printf 'relay-github=yes\n' > "$HOME/.config/factory/policy"; rg > "$T/rg"   # 手工写的、旧文件留下的 yes：没有记号
+[ "$(sed -n 1p "$T/rg")" = no ] && has "$(sed -n 2p "$T/rg")" '没带同意的记号'; g1=$?
+printf 'relay-github=yes # ack=%s\n' "$stamp" > "$HOME/.config/factory/policy"; rm -f "$HOME/.config/factory/policy.ack"; rg > "$T/rg"
+[ "$(sed -n 1p "$T/rg")" = no ] && has "$(sed -n 2p "$T/rg")" '没有对得上的原话'; g2=$?
+printf '%s\t   \n' "$stamp" > "$HOME/.config/factory/policy.ack"; rg > "$T/rg"; [ "$(sed -n 1p "$T/rg")" = no ] && has "$(sed -n 2p "$T/rg")" '原话是空白'; g3=$?
+printf 'relay-github=yes # ack=2999-01-01T00:00:00Z\n' > "$HOME/.config/factory/policy"; printf '2999-01-01T00:00:00Z\t同意\n' > "$HOME/.config/factory/policy.ack"; rg > "$T/rg"
+[ "$(sed -n 1p "$T/rg")" = no ] && has "$(sed -n 2p "$T/rg")" '比现在还晚'; g4=$?
+PL --grant relay-github=yes --relay-ack '同意开中转  # 这是我说的' >/dev/null 2>&1; rg > "$T/rg"; [ "$(sed -n 1p "$T/rg")" = yes ]; g5=$?
+PL --grant relay-github=no >/dev/null 2>&1; sed 's/=no/=yes/' "$HOME/.config/factory/policy" > "$T/pol"; cp "$T/pol" "$HOME/.config/factory/policy"; rg > "$T/rg"   # 开过又关掉、旧 ack 还在，手改回 yes
+[ "$(sed -n 1p "$T/rg")" = no ] && has "$(sed -n 2p "$T/rg")" '没带同意的记号'; g6=$?
+[ "$a0" = 0 ] && [ "$a" = 0 ] && [ "$b" -ne 0 ] && has "$(cat "$T/grantno")" '必须同时带 --relay-ack' && has "$(cat "$T/grantno")" '离开公司的代码平台' && has "$(cat "$T/grantno")" '删分支不等于彻底抹掉' \
+  && [ "$c" -ne 0 ] && [ "$d" = 0 ] && [ "$e" = 0 ] && [ "$e2" = 0 ] && [ "$e3" = 0 ] && [ "$e4" = 0 ] && has "$(cat "$T/grantok")" 'policy.ack' \
+  && [ "$f" = 0 ] && [ "$f2" = 0 ] \
+  && [ "$g0" = 0 ] && [ "$g1" = 0 ] && [ "$g2" = 0 ] && [ "$g3" = 0 ] && [ "$g4" = 0 ] && [ "$g5" = 0 ] && [ "$g6" = 0 ]
+ok "GitHub 中转的授权：没记录等于 no；装了 needs_origin 插件才列在缺记录清单里（说明是警告全文），没装的不问；--grant relay-github=yes 不带原话被拒并打出警告，带了才写、这一行记下时间、原话和时间记进 policy.ack；有效授权只看 places.relay_grant：手工写的 yes、没有原话、原话空白、时间比现在晚、关掉后手改回 yes 都算没授权并说缺哪样" $?
 # 9a. 仓库不认识的类型没有插件：登记得下，当这处不可用，resources 写明缺什么（负向核对：不认识的类型悄悄丢掉，这一行就没了，红）
 XF="$HOME/.config/factory/ext/places"; rm -rf "$XF"
 printf 'fb1 fakebox sess-1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
