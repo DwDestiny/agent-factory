@@ -967,12 +967,12 @@ run)
   # 在这台机器上登记一下，fac update 看到有活在跑就不换版本（没有 systemd 的机器也管用）
   # 占用登记选在这个 fac 进程名下。placing.py 只负责排队、过滤、排序、登记；登记完它就退出，租约仍归启动工人的本进程。
   rg_="$CFG/running/$$"; mkdir -p "$CFG/running" && : > "$rg_"
-  lease_file=""; sp=""; keep_lease=""
+  lease_file=""; sp=""; keep_lease=""; img_pid=""; img_fifo=""; img_fd_open=""
   release_lease() { [ -z "$lease_file" ] || python3 "$HERE/placing.py" release --path "$lease_file" --pid "$$" >/dev/null 2>&1 || :; }
   # 标保留只有一个出处 placing.py hold（驱动判“不能丢”时也调它）：工作树、时限、角色记进登记，fac health 才拼得出恢复命令
   hold_lease() { [ -z "$lease_file" ] || python3 "$HERE/placing.py" hold --path "$lease_file" --why "$1" --wt "$wt" --tmo "$tmo" --role "$role" >/dev/null 2>&1 || :; }
   # 这件活的临时目录 $out/tmp（TMPDIR 指给本机工人，见 local 一支）：成功、失败、超时、被停都走到 EXIT，一并删掉
-  run_cleanup() { [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; [ -z "${jt:-}" ] || rm -rf "$jt"; [ -n "$keep_lease" ] || release_lease; }
+  run_cleanup() { [ -z "${img_pid:-}" ] || stop_image_relay; [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; [ -z "${jt:-}" ] || rm -rf "$jt"; [ -n "$keep_lease" ] || release_lease; }
   trap run_cleanup EXIT
   stop_signal=""; term_child=""
   trap 'stop_signal=TERM; [ -z "$term_child" ] || kill "$term_child" 2>/dev/null || :' TERM
@@ -1006,12 +1006,12 @@ run)
 import json,sys
 d=json.load(open(sys.argv[1],encoding="utf-8")); s=d["selected"]
 for w in (d.get("requirements") or {}).get("need_warn") or []: print("提醒："+w, file=sys.stderr)   # 需要行没认出来的：派工时说出来，不许静默
-for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0),s.get("driver"),s.get("connect"),s.get("say")):
+for x in (s.get("name"),s.get("type"),s.get("conn"),s.get("host"),s.get("lease_file"),s.get("queued_s",0),s.get("driver"),s.get("connect"),s.get("say"),"1" if (d.get("requirements") or {}).get("image") else ""):
     print(x or "")
 PY
 )
   place_name="${pv[0]:-}"; place_type="${pv[1]:-}"; place_conn="${pv[2]:-}"; host_label="${pv[3]:-}"; lease_file="${pv[4]:-}"; queued_s="${pv[5]:-0}"
-  place_driver="${pv[6]:-}"; place_connect="${pv[7]:-}"; place_say="${pv[8]:-}"
+  place_driver="${pv[6]:-}"; place_connect="${pv[7]:-}"; place_say="${pv[8]:-}"; want_image="${pv[9]:-}"
   # 头一回派才清空；自动重选来的接着写，上一处为什么失败才留得住
   [ "${FAC_RETRY:-0}" = 0 ] && : > "$out/placement.txt"
   printf '场所：%s（%s）\n' "$place_name" "$place_type" >> "$out/placement.txt"
@@ -1064,8 +1064,47 @@ import sys; sys.path.insert(0, sys.argv[1]); import places; print(places.BOX_JSO
 PYM
 )"
   export FAC_PATH_SH="$HERE/engines/fac-path.sh" FAC_NEED_TOOLS="$(python3 "$HERE/placing.py" tools --root "$ROOT" --brief "$b" --role "$role" 2>/dev/null)"
+  # 任务书写了“需要：生图”：转发进程在沙箱外由 fac 起，密钥只在它里面；工人只拿这次的一次性令牌和回环地址。
+  # scripts/ui/img.py 和 scripts/ui/sources.py 是工人侧客户端和来源表核对（fac ui 的通用转发由界面件接）。
+  start_image_relay() {
+    [ "$want_image" = 1 ] || return 0
+    [ "$place_type" = local ] || { echo "没有生图：这件活没放在配了生图的主控机，工人没启动" >&2; return 1; }
+    command -v python3 >/dev/null 2>&1 || { echo "没有生图：主控机没有 python3，转发起不来" >&2; return 1; }
+    img_token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')" || return 1
+    img_fifo="$out/image-relay-$$.fifo"; img_log="$out/image-relay.log"; : > "$img_log"
+    mkfifo "$img_fifo" 2>/dev/null || { echo "没有生图：转发控制管道建不起来" >&2; return 1; }
+    exec 7<>"$img_fifo"; img_fd_open=1
+    ( exec 7>&-; env FAC_IMG_TOKEN="$img_token" FAC_IMG_LEDGER="$FD/$job/images.jsonl" python3 "$HERE/ui/image-relay.py" <"$img_fifo" >"$img_log" 2>&1 ) & img_pid=$!
+    img_url=""; for ir in $(seq 1 50); do
+      img_url="$(sed -n 's/^FAC_IMG_URL=//p' "$img_log" 2>/dev/null | head -1)"
+      [ -n "$img_url" ] && break
+      kill -0 "$img_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if [ -z "$img_url" ]; then
+      stop_image_relay
+      echo "没有生图：转发进程没起来$(sed -n 's/^这台机器没有生图$/（这台机器没有生图）/p' "$img_log" 2>/dev/null | head -1)" >&2
+      return 1
+    fi
+    export FAC_IMG_URL="$img_url" FAC_IMG_TOKEN="$img_token" FAC_IMG_SOURCE_ROOT="$wt"
+    echo "生图转发：已起（只听本机回环，只认这件活的令牌；密钥不进沙箱）" >&2
+    return 0
+  }
+  stop_image_relay() {
+    [ -n "${img_fd_open:-}" ] && exec 7>&-; img_fd_open=""
+    [ -z "${img_pid:-}" ] && { [ -z "${img_fifo:-}" ] || rm -f "$img_fifo"; return 0; }
+    for ir in $(seq 1 20); do kill -0 "$img_pid" 2>/dev/null || break; sleep 0.05; done
+    kill -0 "$img_pid" 2>/dev/null && kill "$img_pid" 2>/dev/null || :
+    wait "$img_pid" 2>/dev/null || :
+    img_pid=""; [ -z "${img_fifo:-}" ] || rm -f "$img_fifo"; img_fifo=""
+    unset FAC_IMG_URL FAC_IMG_TOKEN FAC_IMG_SOURCE_ROOT
+    return 0
+  }
   # fac 自己认下的环境失败，原因只写在这个文件里（fac accept 只认它，不按退出码猜：工人契约只说失败退非零，本地工人自己退 75 未必是“没派出去”）
   envfail() { printf '%s\n' "$1" > "$out/envfail"; }
+  if [ "$want_image" = 1 ]; then
+    if ! start_image_relay; then envfail "没有生图：转发进程没起来，工人没启动"; echo 75 > "$out/rc"; exit 75; fi
+  fi
   run_driver_actions() {
     local drv="$1" st prc line now start_wait deadline lost_since hbline hb hts hchg hsz hhead key elapsed lim frc
     drv_rc=1; drv_stage=""; drv_notdispatched=""; finish_reason=""
@@ -1152,7 +1191,7 @@ PYM
   jt="$out/tmp"; mkdir -p "$jt"
   work_start=$(date +%s)
   # 隔一会儿记一次工人走到哪，被掐断后才说得出它最后什么时候动过手；半程、七成只留只读快照，不碰提交
-  ( s50=0; s70=0; while sleep "${FAC_STEP_POLL:-30}"; do kill -0 $$ || break; s="$(steps $$ "$out")" && [ -n "$s" ] && echo "$s" > "$out/steps"; now=$(date +%s); [ $s50 = 0 ] && [ $((now-work_start)) -ge $((tmo/2)) ] && { write_snapshot "$wt" "$out" 50; s50=1; }; [ $s70 = 0 ] && [ $((now-work_start)) -ge $((tmo*7/10)) ] && { write_snapshot "$wt" "$out" 70; s70=1; }; done ) </dev/null >/dev/null 2>&1 & sp=$!
+  ( s50=0; s70=0; while sleep "${FAC_STEP_POLL:-30}"; do kill -0 $$ || break; s="$(steps $$ "$out")" && [ -n "$s" ] && echo "$s" > "$out/steps"; now=$(date +%s); [ $s50 = 0 ] && [ $((now-work_start)) -ge $((tmo/2)) ] && { write_snapshot "$wt" "$out" 50; s50=1; }; [ $s70 = 0 ] && [ $((now-work_start)) -ge $((tmo*7/10)) ] && { write_snapshot "$wt" "$out" 70; s70=1; }; done ) </dev/null >/dev/null 2>&1 7>&- & sp=$!
   export FAC_RUN_TOKEN="$run_token"
   if systemd-run --user --scope --quiet -- true 2>/dev/null; then
   # 工人关进一个资源组：合起来最多用七成 CPU 和内存
@@ -1163,11 +1202,11 @@ PYM
   fi
   systemd-run --user --scope --quiet --slice="$sl" --unit="$unit" -- env TMPDIR="$jt" nice -n 10 bash -c '
     "$@"; rc=$?; cg=$(cut -d: -f3 /proc/self/cgroup)
-    awk "/^usage_usec/{print int(\$2/1000000)}" "/sys/fs/cgroup$cg/cpu.stat" > "'"$out"'/cpu_s" 2>/dev/null; exit $rc' _ "${w[@]}" &
+    awk "/^usage_usec/{print int(\$2/1000000)}" "/sys/fs/cgroup$cg/cpu.stat" > "'"$out"'/cpu_s" 2>/dev/null; exit $rc' _ "${w[@]}" 7>&- &
   worker_pid=$!
   use_systemd=1
   else   # 没有 systemd 用户会话（多半是容器）：照跑，只是没有资源上限
-    env TMPDIR="$jt" nice -n 10 "${w[@]}" &
+    env TMPDIR="$jt" nice -n 10 "${w[@]}" 7>&- &
     worker_pid=$!
     use_systemd=0
   fi
@@ -1179,7 +1218,7 @@ PYM
   if [ -n "$stop_signal" ]; then wait "$worker_pid" 2>/dev/null; rc="$(signal_rc "$stop_signal")"; finish_reason=stopped; else rc=$wrc; [ "$rc" = 124 ] && finish_reason=cutoff || finish_reason=normal; fi
   [ "$cleanup_ok" = 1 ] || { echo "-- 本轮工人进程没确认停干净，不做 WIP 提交，免得边写边收" >&2; rc=70; }
   case "$finish_reason" in cutoff|stopped) [ "$cleanup_ok" = 1 ] && { save_wip_local "$wt" "$out" "$job" || echo "-- WIP 提交没做成（多半是提交署名或 git 写不进去），改动还在 $wt" >&2; }; write_handover "$out" "$finish_reason";; esac
-  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; sp=""; [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; sp=""; stop_image_relay; [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
   append_cost
   ;;
   *)

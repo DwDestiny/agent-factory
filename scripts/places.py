@@ -104,6 +104,53 @@ def fact_key(tool):
     return TOOL_LABELS.get(tool, tool)
 
 
+def simple_env_file(path):
+    """按文本读 KEY=VALUE（不当 shell 执行）：生图配置只看齐不齐，不把密钥内容放进任何输出。"""
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                if re.fullmatch(r"[A-Za-z0-9_]+", k):
+                    out[k] = v
+    except (OSError, UnicodeDecodeError):
+        pass
+    return out
+
+
+def env_pick(data, names):
+    for k in names:
+        if (data.get(k) or "").strip():
+            return data[k].strip()
+    return ""
+
+
+def image_configured():
+    """这台主控机配没配生图：只核 image.env 的上游、密钥文件、型号三样齐不齐；密钥内容不读进探测事实。"""
+    path = os.path.join(CFG, "image.env")
+    if not os.path.isfile(path):
+        return False
+    data = simple_env_file(path)
+    upstream = env_pick(data, ("UPSTREAM", "BASE_URL", "IMAGE_UPSTREAM", "FAC_IMAGE_UPSTREAM", "FAC_IMG_UPSTREAM"))
+    key_file = env_pick(data, ("KEY_FILE", "IMAGE_KEY_FILE", "FAC_IMAGE_KEY_FILE", "FAC_IMG_KEY_FILE"))
+    models = env_pick(data, ("MODELS", "IMAGE_MODELS", "FAC_IMAGE_MODELS", "FAC_IMG_MODELS", "MODEL", "IMAGE_MODEL", "FAC_IMAGE_MODEL", "FAC_IMG_MODEL"))
+    if not upstream or not key_file or not models or not upstream.startswith(("http://", "https://")):
+        return False
+    key_file = os.path.expanduser(key_file)
+    if not os.path.isabs(key_file):
+        key_file = os.path.join(os.path.dirname(path), key_file)
+    try:
+        return os.path.isfile(key_file) and os.path.getsize(key_file) > 0
+    except OSError:
+        return False
+
+
 def tool_checks_sh():
     """机器探测和工人沙箱里的探测共用的这一段：每样工具真跑一遍，打 键=ok|no。从工具名单生成，两边不会走散。"""
     return "".join('kv {} "$(runok {} {})"\n'.format(k, c, " ".join(a)) if a else 'kv {} "$(have {} | sed s/yes/ok/)"\n'.format(k, c)
@@ -502,7 +549,7 @@ def cache_path(name, conn="", typ=""):
     return os.path.join(probe_dir(), key)
 
 
-DYNAMIC_KEYS = {"memfree", "diskfree", "inodefree", "steal", "net", "loadfree", "yieldfree", "ws", "tools"}   # tools：远程改了 FAC_TOOLS_DIR，两分钟内带回来新值，沙箱缓存对不上就作数
+DYNAMIC_KEYS = {"memfree", "diskfree", "inodefree", "steal", "net", "loadfree", "yieldfree", "ws", "tools", "image"}   # tools：远程改了 FAC_TOOLS_DIR，两分钟内带回来新值，沙箱缓存对不上就作数；image 是本机生图配置，改了不该等一天
 
 # 自检专用口子：FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" 把本机这四项读数钉成给的数，
 # 自检的结论只取决于钉的数，不取决于跑自检那台机器忙不闲、磁盘空不空。平时不设。四个键要给全、值要是非负数，写错直接报错，不悄悄退回真读数；
@@ -675,6 +722,7 @@ def local_facts(yield_pat=""):
             except (OSError, subprocess.TimeoutExpired):
                 pass
     facts["chrome"] = chrome
+    facts["image"] = "ok" if image_configured() else "no"
     for t, _label, _cmd, aargs, *_ in TOOLS:
         args = list(aargs)
         exe = shutil.which(t)
@@ -1301,7 +1349,7 @@ def probe_cell(r):
 HUMAN = dict({t[0]: t[4] for t in TOOLS}, **{
     "memfree": "空闲内存不够", "diskfree": "磁盘剩余不够", "inodefree": "inode 剩余不够", "net": "出不了网",
     "cpu": "核数不够", "loadfree": "空闲核不够", "chrome": "没有能跑的 Chrome、也不是带桌面的 macOS",
-    "os": "系统不对", "steal": "被宿主机收走的 CPU 太多", "type": "场所类型不符",
+    "os": "系统不对", "steal": "被宿主机收走的 CPU 太多", "type": "场所类型不符", "image": "没有生图",
 })
 
 
