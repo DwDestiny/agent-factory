@@ -1019,8 +1019,18 @@ PY
   [ -z "$place_say" ] || printf '%s\n' "$place_say" | tee -a "$out/placement.txt" >&2
   printf '%s\n' "$place_name" > "$out/place"
   t0=$(date +%s); waited="${queued_s:-0}"; rc=1
+  # 记账一轮一对：开工一行（ph=start）、收工一行（ph=end），带同一个轮次令牌。收工行写没写按“这一轮自己那一行有没有”判，不比总行数——
+  # 同项目别的活在这期间写过一行，自己这行就不写了，并行越多漏得越多。收工行带分支键、类型、批次号（任务书“类型：”“批次：”，没有写空）。
+  # 读 cost.jsonl 只数收工行（没有 ph 的老格式就是收工行）。FAC_COST=v1 记老格式：不记开工行、不带这几项、照旧比总行数
   cost_lines() { [ -f "$FD/cost.jsonl" ] && grep -c '^' "$FD/cost.jsonl" || echo 0; }
-  append_cost() { printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; }
+  cbr="$(brkey "$wt" "$job")"; cty="$(sed -n 's/^类型：[[:space:]]*//p' "$b" 2>/dev/null | head -1 | tr -d '"\\' | sed 's/[[:space:]]*$//')"; cbt="${FAC_BATCH_ID:-$(sed -n 's/^批次：[[:space:]]*//p' "$b" 2>/dev/null | head -1 | tr -d '"\\' | sed 's/[[:space:]]*$//')}"
+  cost_done() { local n; if [ "${FAC_COST:-}" = v1 ]; then [ "$(cost_lines)" != "$c0" ]; return; fi
+    n="$(grep -cF "\"round\":\"$tok\",\"ph\":\"end\"" "$FD/cost.jsonl" 2>/dev/null)" || :; [ "${n:-0}" != 0 ]; }
+  append_cost() { local ph="${1:-end}" w
+    if [ "${FAC_COST:-}" = v1 ]; then [ "$ph" = end ] || return 0
+      printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; return 0; fi
+    [ "$ph" = start ] && w=0 || w=$(( $(date +%s)-t0 ))
+    printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s","round":"%s","ph":"%s","br":"%s","type":"%s","batch":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" "$w" "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" "$tok" "$ph" "${cbr//\"/}" "$cty" "$cbt" >> "$FD/cost.jsonl"; }
   fac_stage=""; FAC_STAGE=""
   # 驱动走七个动作。host/shared 的 ~/.config/factory/ext/remote.sh 同名文件优先，给本机还没搬完的临时接法留口。
   # 仓库不认识的场所类型由本机插件接（ext/places/<类型>/，placing.py 选场所时给出用谁驱动）：插件自带 driver 就调它；
@@ -1131,7 +1141,7 @@ PYM
   [ "$role" = 验收 ] && [ "${FAC_RESUME:-0}" = 0 ] && rm -rf "$wt/_tmp/evidence"
   case "$place_type" in
   host|shared)
-    c0="$(cost_lines)"; rm -f "$out/rc"
+    c0="$(cost_lines)"; append_cost start; rm -f "$out/rc"
     if [ -f "$CFG/ext/remote.sh" ]; then
       # 旧本机接法：整段同步跑完；主体仍补写 rc/cost。fac 看不到驱动的细节：76（远程丢失）、73（拉回失败）照旧当环境失败，75 不猜（多半是工人自己的退出码）
       rc=1; . "$CFG/ext/remote.sh"
@@ -1141,13 +1151,13 @@ PYM
       case "$finish_reason" in cutoff|stopped) write_handover "$out" "$finish_reason";; esac
     fi
     [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
-    [ "$(cost_lines)" != "$c0" ] || append_cost
+    cost_done || append_cost
     ;;
   local)
   # 本机也是同一套场所：place() 已登记，下面只启动。systemd 有就进资源组，没有就照跑。
   unit="fac-$(echo "$job" | tr -c 'A-Za-z0-9_-' '-')-$$"
   export FAC_WORKER_ROLE="$role"
-  w=("$ep" "$wt" "$full" "$out" "$tmo"); rm -f "$out/rc"
+  w=("$ep" "$wt" "$full" "$out" "$tmo"); append_cost start; rm -f "$out/rc"
   # 这件活的临时文件关进自己的目录：TMPDIR 指到 <out>/tmp，本机工人和它的子孙认 TMPDIR 的都落在这里，活结束由 run_cleanup 删（散在系统临时目录的，进程被强杀就没人收）
   jt="$out/tmp"; mkdir -p "$jt"
   work_start=$(date +%s)
@@ -1185,11 +1195,11 @@ PYM
   *)
     # 插件场所：插件自带 driver 的直接调它，不走 remote.sh
     [ -n "$place_driver" ] || die "这类场所还没接驱动：${place_type}（没有 $CFG/ext/places/${place_type}/ 插件，或插件里没有 connect、driver）"
-    c0="$(cost_lines)"; rm -f "$out/rc"
+    c0="$(cost_lines)"; append_cost start; rm -f "$out/rc"
     run_driver_actions "$place_driver"; rc="$drv_rc"; fac_stage="$drv_stage"
     case "$finish_reason" in cutoff|stopped) write_handover "$out" "$finish_reason";; esac
     [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
-    [ "$(cost_lines)" != "$c0" ] || append_cost ;;
+    cost_done || append_cost ;;
   esac
   stage="${fac_stage:-${FAC_STAGE:-}}"
   case "$stage:$rc" in
@@ -1908,7 +1918,7 @@ health)
   sp="$(python3 "$HERE/places.py" --space 2>/dev/null)"; sprc=$?
   [ -z "$sp" ] || printf '%s\n' "$sp"; [ "$sprc" = 0 ] || bad=1
   st="$(steal_pct)"; [ "$st" -ge 20 ] && echo "注意：本机 CPU 有 ${st}% 被宿主机收走（多半是突发型机器额度用完了）：新活放远程打工机，本机先别加"
-  [ -s "$FD/cost.jsonl" ] && awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}'
+  [ -s "$FD/cost.jsonl" ] && awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -v '"ph":"start"' | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}'
   [ -s "$FD/scope.tsv" ] && scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')" && [ "$scn" -gt 0 ] && echo "近一天说过范围变了：$scn 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"
   [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(LC_ALL=C awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2 !~ /^条件/' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
   mg="$(python3 "$HERE/places.py" --grants-missing-count 2>/dev/null | tail -1)"; case "${mg:-0}" in ''|0) ;; *) echo "有 $mg 项授权还没问过：fac resources 末尾列着建议值，用户答完用 fac resources --grant 写进（没记录的一律按不许）";; esac
