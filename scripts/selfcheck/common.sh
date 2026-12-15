@@ -134,7 +134,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "11	+places.sh +schedproj.sh +rb.sh pump.sh	133" \
     "12	pstep.sh	90" \
     "13	dloop.sh	90" \
-    "14	uipair.sh	2"
+    "14	uipair.sh	2" \
     "15	uimeasure.sh	6"
 }
 
