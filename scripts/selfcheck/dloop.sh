@@ -96,7 +96,7 @@ python3 "$DPY" --root "$pa" join >/dev/null 2>&1; r1=$?; [ "$r1" = 0 ] && [ "$(g
 # 登记时先过一遍“项目配置”一致检查（和派作者的那道闸同一个判断）：一致时什么都不多说；主检出停在别的分支，join 照样成功（退 0、进了 projects），
 # 当场说清对不上在哪、队列任务书该加哪一行
 # （负向核对：拿掉 join_say，pj 在 side 上那次 o 里没有“主检出的 .factory”，b 红；一致时也多说，a 的后半红）
-pj="$T/proj/pj"; git init -q --bare "$T/pj.git"; git clone -q "$T/pj.git" "$pj" 2>/dev/null; mkdir -p "$pj/.factory"
+pj="$T/proj/pj"; git init -q --bare "$T/pj.git"; git clone -q "$T/pj.git" "$pj" 2>/dev/null; mkdir -p "$pj/.factory"; printf 'FAC_CHECK=true\n' > "$pj/.factory/config"   # 没有 .factory 的项目不受这道闸管，所以放一个进去
 git -C "$pj" add -A; git -C "$pj" commit -qm init; git -C "$pj" push -q origin HEAD:main; git -C "$pj" fetch -q origin
 o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r1=$?
 [ "$r1" = 0 ] && grep -q "$pj" "$DD/projects" && has "$o" "已登记" && ! has "$o" "主检出的 .factory"; a=$?

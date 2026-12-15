@@ -151,10 +151,12 @@ rm -rf "$CF/dispatch"; cln
 #      （负向核对：launch 不把理由带给 fac run，加了解除以后又拦一次、launched 里没有 pbx，f 红；摘掉 worker_brief，g 红；名单加进“验收”，h 的 pbz 派出去了，红）
 cln; echo x > .factory/pb.tmp
 mkdir -p .factory/queue/pbx; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pbx/brief.md
-runstep; a=$?
+runstep; a=$?   # 这一步派出去，fac run 一起动就被闸拦下（退 2）；结果是下一步才收的
+waitfor '[ -s .factory/pump/pbx.fac-rc ]' 60; i=$?
+runstep; a2=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pbx"]' && hasf "$J" '"launched": []'; b=$?
 python3 -c 'import json,sys; rows=[json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]; e=[r for r in rows if r.get("job")=="pbx"][-1]; print(e["reason"]); print(e["action"])' .factory/pump/events.jsonl > "$T/pbx.ev"; c=$?
-grep -q '^主检出的 .factory 和 main 主线对不上： .factory 有 1 个文件（.factory/pb.tmp）没进主线提交：提交 .factory$' "$T/pbx.ev" && grep -q '^pbx 没跑起来。确要照这份干：.*绕过：项目配置 <理由>.*。日志：.factory/pump/pbx.log$' "$T/pbx.ev"; d=$?
+grep -q '^主检出的 .factory 和 main 主线对不上： .factory 有 1 个文件（.factory/pb.tmp） *没进主线提交：提交 .factory$' "$T/pbx.ev" && grep -q '^pbx 没跑起来。确要照这份干：.*绕过：项目配置 <理由>.*。日志：.factory/pump/pbx.log$' "$T/pbx.ev"; d=$?
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n绕过：项目配置 这一份就这么干\n# 任务\n' > .factory/queue/pbx/brief.md
 runstep; e=$?
 J="$(jj)"; hasf "$J" '"pbx"' && hasf "$J" '"suspended": []'; f=$?
@@ -164,7 +166,7 @@ killsteps; rm -f .factory/pb.tmp; cln
 mkdir -p .factory/queue/pbz; printf '角色：验收\n引擎：devin\n资源：cpu=0.5 mem=1\n需要：无界面\n绕过：验收 就当验过了\n# 验\n' > .factory/queue/pbz/brief.md
 runstep; h=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pbz"]' && hasf "$J" '"launched": []' && grep -q '"job": "pbz", "reason": "任务书写错"' .factory/pump/events.jsonl && grep -q '不在能绕的名单里' .factory/pump/events.jsonl && ! grep -q pbz _tmp/factory/bypass.tsv 2>/dev/null; h=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ]; ok "泵一步·主检出 .factory 不一致：挂起，叫醒第一句是原因、给出该加的那一行、日志在后面；头部写了“绕过：项目配置 <理由>”自动解除照派，工人那份不带这行；名单外的闸写了照样挂起 $a$b$c$d$e$f$g$h" $?
+[ $a = 0 ] && [ "$i" = 0 ] && [ "$a2" = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ]; ok "泵一步·主检出 .factory 不一致：挂起，叫醒第一句是原因、给出该加的那一行、日志在后面；头部写了“绕过：项目配置 <理由>”自动解除照派，工人那份不带这行；名单外的闸写了照样挂起 $a$i$a2$b$c$d$e$f$g$h" $?
 cln
 # ps3. 验收任务书没二选一：挂起单件（不是环境失败、不占整轮），写上“需要：无界面”自动解除照派
 #     （负向核对：当成普通放不下留队，suspended 空，红；写了行还不解除，不派，红）
