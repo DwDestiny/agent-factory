@@ -790,7 +790,7 @@ cat > "\$out/run.env" <<'EOFENV'
 $envs
 EOFENV
 # 这件活的临时目录：~/fac/out/<活名>/tmp，活结束连结果目录一起删。路径超过 64 字节就放不下套接字了（上限 104 字节），换短的专属目录 /tmp/fac-<uid>/<活名>，路径登记在结果目录里
-t="\$HOME/fac/out/\$JOB/tmp"   # 活名走 $envs 里的 JOB：q 打的是“裸着拼”的写法，套进双引号里中文名会原样留下 $'\351…' 这串转义（2026-12-15：中文活名收尾全卡住）
+t="\$HOME/fac/out/\$JOB/tmp"   # 活名用上面写进 run.env 的 JOB 变量，不在双引号里拼转义过的活名：中文会留下一串转义，收尾时对不上目录（2026-12-15）
 if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/\$JOB"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
 (export LC_ALL=C; printf 'FAC_TMP=%q\n' "\$t") >> "\$out/run.env"
 nohup bash "\$HOME/\$KIT/runner" "\$out" > "\$out/driver.log" 2>&1 < /dev/null &
@@ -846,6 +846,7 @@ pull)
 destroy)
   phase="${1:-all}"
   IFS= read -r -d '' stopscript <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
+FAC_RUN_TOKEN=""   # 只认这件活登记的令牌：从环境里继承来的是别人的，照它停会停错（2026-12-15：审查测这段时把自己停了）
 out="\$HOME/$ROUT"
 [ -f "\$out/run.env" ] && . "\$out/run.env"
 scanpids() {

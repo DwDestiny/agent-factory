@@ -511,7 +511,7 @@ def leftover_note(outcome):
 
 def brief_seconds(text):
     """任务书自己写的时限（“时限：90 分钟”，前面带列表记号的也认），没写用 FAC_PUMP_TMO（缺省 30 分钟）。最长 3 小时。"""
-    m = re.search(r"(?m)^[-*\s]*时限\s*[：:]\s*(\d+)\s*分钟", text)
+    m = re.search(r"(?m)^[-*\s]*时限\s*[：:][^\d\n]{0,8}(\d+)\s*分钟", text)
     if m and int(m.group(1)) > 0:
         return min(int(m.group(1)), 180) * 60
     return int(os.environ.get("FAC_PUMP_TMO", "1800"))
@@ -822,6 +822,36 @@ def stale_judge_result(root, st, thing, info):
         return True
 
 
+def pump_owned(root, job, info):
+    """从占用账收进来的活是不是泵起的。泵起的会写自己的日志和 .fac-rc；主会话自己 fac run 的不写，旧文件也比这次开工早。
+    主会话派的它自己收得到结果，泵接过来会重派它刚停掉的活。"""
+    if not info.get("recovered"):
+        return True
+    for ext in (".fac-rc", ".log"):
+        try:
+            if os.path.getmtime(os.path.join(pump_dir(root), job + ext)) >= float(info.get("started", 0) or 0) - 1:
+                return True
+        except (OSError, TypeError, ValueError):
+            pass
+    return False
+
+
+WRAPUP_S = 600   # 工人的退出码写下这么久、起它的进程还没退：收尾卡住了
+
+
+def wrapup_stuck(root, st, job):
+    """活干完了，收尾（拉回、清理、备份）卡住不退：结果先不收，但得让主会话知道。一轮只说一次。"""
+    info = st["inflight"][job]
+    o = read_outcome(root, job, info.get("started", 0), info.get("round", "")) if not info.get("wrapup_said") and pump_owned(root, job, info) else {}
+    try:
+        secs = time.time() - os.path.getmtime(os.path.join(o["out"], "rc")) if o.get("fresh") else 0
+    except OSError:
+        return
+    if secs > float(os.environ.get("FAC_PUMP_WRAPUP_S", WRAPUP_S)):
+        info["wrapup_said"] = True
+        append_event(root, st, job, "收尾卡住", "{} 的工人 {} 分钟前就干完了，收尾一直没完：报告先看 {}；要放掉就停掉进程 {}".format(job, int(secs / 60), o["out"], info.get("pid") or "（没记下）"))
+
+
 def finalize_one(root, st, job, children, step_mode=False):
     """收一件跑完的活，按角色接下一步。要叫醒走 emit：老泵抛出去退出，--step 写事件由外层按级别兜。"""
     info = st["inflight"][job]
@@ -835,6 +865,9 @@ def finalize_one(root, st, job, children, step_mode=False):
     outcome = read_outcome(root, job, info.get("started", 0), info.get("round", ""))
     role = info.get("role", "")
     thing = thing_of(job)
+    if not pump_owned(root, job, info):
+        print("收：{} 是主会话自己派的，泵不接下一步".format(job), flush=True)
+        return
     forget_events(st, job, thing)   # 这是新跑完的一轮：和上一轮一字不差的结果也要再叫一次
     log = log_since(root, job, info.get("log_offset", 0))
     if placement_waited_out(outcome, log):
@@ -993,9 +1026,9 @@ def finalize_finished(root, st, children, step_mode=False):
     for job in list(st.get("inflight", {})):
         if st["inflight"][job].get("launching"):
             continue   # “要派”还没接上进程或证据：resolve_launching 每轮重核，不收不丢不重派
-        if job in lease_jobs:
-            continue
-        if child_or_process_alive(st["inflight"][job], children):
+        if job in lease_jobs or child_or_process_alive(st["inflight"][job], children):
+            if step_mode:
+                wrapup_stuck(root, st, job)
             continue
         if not step_mode:
             finalize_one(root, st, job, children)

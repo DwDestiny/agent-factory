@@ -732,7 +732,7 @@ for l in sys.stdin:
 }
 case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt) need=2;; hold|wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
 # 活名会拼进路径（任务书、输出目录、要删的旧目录），带 / 或 .. 的会跑到别处去
-okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; esac; }
+okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; *[\$\`\"\'\\\;\&\|\<\>\(\)\*\?]*) die "活名不对：${1}。不能带引号、\$ 和别的命令行记号（它要拼进远程脚本）";; esac; }
 case "$cmd" in run|go|fits) okjob "${2:-}";; accept|ready|plan) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
 [ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in
@@ -882,7 +882,7 @@ run)
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-}"; role="${5:-作者}"
   case "$tmo" in 作者|审查|验收|设计|调研) role="$tmo"; tmo="${5:-}";; esac   # 秒可以省：第 4 个直接写角色也认
   # 没给秒的照任务书写的“时限：N 分钟”，任务书也没写的一小时
-  bmin="$(sed -nE 's/^[-* ]*时限(：|:) *([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
+  bmin="$(sed -nE 's/^[-* ]*时限(：|:)[^0-9]{0,24}([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
   [ -n "$tmo" ] || { [ -n "$bmin" ] && [ "$bmin" -gt 0 ] && tmo=$((10#$bmin*60)) || tmo=3600; }
   case "$tmo" in *[!0-9]*) die "时限要写整数秒，给的是“${tmo}”。用法：fac run <引擎> <活名> <工作树> [秒] [角色]";; esac
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
