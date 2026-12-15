@@ -1560,7 +1560,7 @@ ready)
     if [ -n "$R_ZERO" ]; then
       rrst="$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")"
       if [ "$rrst" != VERIFIED ]; then
-        rcls="$(python3 "$HERE/receiptid.py" --classify "$ROOT" "" 2>/dev/null | head -1)"
+        rcls="$(python3 "$HERE/receiptid.py" --classify "$ROOT" "origin/$BASE...HEAD" 2>/dev/null | head -1)"
         case "$rcls" in docs|version) receipt_write "$ROOT" "" "脚本认定：$([ "$rcls" = docs ] && printf '纯文档' || printf '纯版本号')" "$(brkey "$ROOT")" && rrst=VERIFIED;; esac
       fi
       [ "$rrst" = VERIFIED ] || block 验收 "$(brkey "$ROOT")" "发版放行也要有这份改动的 VERIFIED 回执。fac accept 派另一家验，过了再 fac receipt；验收后只改了几行用 --short 派短验收；用户本人看过：fac receipt $ROOT --user 原话"
