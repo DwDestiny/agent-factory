@@ -387,7 +387,7 @@ review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(br
 sweep_say() { awk -F'：' '$2 ~ /^留/ { k[++n]=$0; p=$1; r=$3; gsub(/ [0-9]+ /,"",r); sub(/，.*/,"",r); sub(/（.*/,"",r); sub(/ .*/,"",r); if (!(r in c)) o[++m]=r; c[r]++; next } { print }
   END { if (n<=3) { for (i=1;i<=n;i++) print k[i] } else { s=p "：留着 " n " 个没删（"; for (i=1;i<=m;i++) s=s (i>1?"、":"") o[i] " " c[o[i]]; print s "），明细在 driver-push.log" } }' "$1"; }
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail load.txt evidence.sync deliver; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail load.txt evidence.sync deliver not-sent; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -1249,7 +1249,7 @@ PYM
       matsay="$(grep -m1 '^材料缺：' "$out/driver-prepare.log")"
       if [ -n "$user_host" ]; then
         echo "prepare 失败（rc=${rc}）：${matsay}；你用 FAC_HOST 限定了 ${user_host}，不冷却、不换处" | tee -a "$out/placement.txt" >&2
-        mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 材料 "$job" >> "$FD/blocked.tsv"; echo 77 > "$out/rc"; exit 77
+        mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 材料 "$job" >> "$FD/blocked.tsv"; echo 77 > "$out/rc"; : > "$out/not-sent"; exit 77
       fi
       echo "prepare 失败（rc=${rc}）：${matsay}。不冷却 ${place_name}，这件活这一轮不再选它，换处重选（没处可换就排队）" | tee -a "$out/placement.txt" >&2
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
@@ -1569,7 +1569,7 @@ PYSEL
 )
   o="$FD/$job/out-$eng"; tok="$(cat "$FD/$job/round" 2>/dev/null)"
   # 没派出去就被拦下的（77 材料读不到；2 闸门、用法）：不记台账、不算一轮没过，照原退出码交出去——泵按它认“改了任务书再来”，不当环境失败换场所重派
-  if { [ "$rc" = 77 ] && [ -z "$pl" ]; } || { [ "$rc" = 2 ] && { [ -z "$tok" ] || [ -z "$pl" ]; }; }; then
+  if { [ "$rc" = 77 ] && { [ -z "$pl" ] || [ -e "$o/not-sent" ]; }; } || { [ "$rc" = 2 ] && { [ -z "$tok" ] || [ -z "$pl" ]; }; }; then
     echo "== 验收 $job 没派出去（退出 ${rc}），不算一轮，原因在上面"; rmdir "$ev" 2>/dev/null
     git -C "$ROOT" worktree remove --force "$w" 2>/dev/null && git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null; exit "$rc"; fi
   # 证据只有一个出处：验收工作树的 _tmp/evidence/。fac accept 收尾搬进自己的证据目录；远端那份由驱动 pull 带回工作树

@@ -1096,11 +1096,13 @@ def finalize_one(root, st, job, children, step_mode=False):
                 if not vf.get("exists"):
                     action = "{} 的验收没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, outcome.get("out", ""), leftover_note(outcome))
                 else:
-                    want_round = info.get("round", "")
+                    # 派得快收得快时，这一轮的令牌没来得及记进在跑的账：读活目录里那份
+                    want_round = info.get("round", "") or read_text(os.path.join(root, "_tmp", "factory", job, "round")).strip()
                     if want_round and vf.get("round") and vf.get("round") != want_round:
                         why = "verdict 轮次不对（这份是 {}，这一轮是 {}；原结论 {}），不算数".format(vf.get("round"), want_round, vf.get("first") or "没认出来")
                     else:
-                        why = "判了 INCONCLUSIVE：{}".format(vf.get("detail") or "理由写在 verdict")
+                        said = re.search(r"记 INCONCLUSIVE：(.+)", log)   # 验收收尾机器核出来的原因（体检不是 0、证据没拉回……）
+                        why = "判了 INCONCLUSIVE：{}".format(compact(said.group(1), 180) if said else vf.get("detail") or "理由写在 verdict")
                     action = "{} 的验收结果：{}（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, why, acc["record"].get("evidence") or outcome.get("out", ""), leftover_note(outcome))
                 emit(root, st, "验收 判不了", action, job=thing, level="notify", step_mode=step_mode)
             elif role == "验收":

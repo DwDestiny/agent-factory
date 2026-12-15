@@ -761,7 +761,7 @@ O=_tmp/factory/mi1/out-zcode
 [ "$k1" = 75 ] && LC_ALL=C grep -q '^远程 fa：任务书点名的 提交 '"$ms2"' 远程克隆里没有（prepare 核的，材料的事，不冷却）' "$O/placement.err" && LC_ALL=C grep -q '^没派出去：排队超过 0 分钟' "$O/placement.err" && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && [ ! -e "$O/stdout.txt" ]; k2=$?
 rm -rf "$CF/probe" "$CF/leases" _tmp/factory/mi1; mb mi1 "基线 ${ms2}，照分支 origin/beta 改。"
 DRIVER_REMOTE_HOME="$DR1" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fa FAC_DRIVER_POLL=0.1 FAC_QUEUE_MAX=3 FAC_QUEUE_POLL=0.2 env -u FAC_NO_QUEUE bash "$F" run zcode mi1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; k3=$?   # 排队封顶 3 秒：改坏了（又去冷却）也不挂着等冷却过期
-[ "$k3" = 77 ] && LC_ALL=C grep -q "材料缺：远程 zcode 的克隆里没有任务书点名的 提交 $ms2" "$T/o" && LC_ALL=C grep -q '你用 FAC_HOST 限定了 fa，不冷却、不换处' "$T/o" && [ "$(cat "$O/rc" 2>/dev/null)" = 77 ] && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && nolease && hasrow _tmp/factory/blocked.tsv 材料 mi1; k4=$?
+[ "$k3" = 77 ] && LC_ALL=C grep -q "材料缺：远程 zcode 的克隆里没有任务书点名的 提交 $ms2" "$T/o" && LC_ALL=C grep -q '你用 FAC_HOST 限定了 fa，不冷却、不换处' "$T/o" && [ "$(cat "$O/rc" 2>/dev/null)" = 77 ] && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && nolease && hasrow _tmp/factory/blocked.tsv 材料 mi1 && [ -e "$O/not-sent" ]; k4=$?   # not-sent：fac accept 靠它认出没派出去，不算一轮
 [ "$k1" = 75 ] && [ "$k2$k3$k4" = 0770 ]; r=$?; [ $r = 0 ] || { echo "--12k 远程排队=${k1}${k2} 钉住=${k3}${k4}--"; tail -5 "$O/placement.err" 2>/dev/null | cut -c1-300; tail -4 "$T/o" | cut -c1-300; }
 ok "远程缺提交、没处可换：排队到点退出 75，原因照写，这处没被冷却；钉了 FAC_HOST：不冷却、不换处，照材料读不到退 77" $r
 # n. box/devin 把白名单里的只读挂进去：读得到、写不了；本活自己的输出目录（在任务目录下面）仍可写。要真 bwrap 起得了沙箱才跑，起不了就跳过、照实说
