@@ -1432,16 +1432,17 @@ DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FA
 [ "$a" = 0 ] && has "$(cat "$T/reauto")" '先自动再拉回一次' && has "$(cat "$T/reauto")" '自动再拉回成功' && has "$(cat _tmp/factory/drec/out-zcode/driver-recover.log 2>/dev/null)" '恢复完成' && git -C _tmp/wt-cut merge-base --is-ancestor "$rsha" HEAD 2>/dev/null && ! heldlease && [ ! -d "$DRH/fac/work/drec" ] && [ "$(grep -c '^场所：' _tmp/factory/drec/out-zcode/placement.txt)" = 1 ]; rc19i=$?
 [ "$rc19i" = 0 ] || { echo "--19i fac=$a--"; cat "$T/reauto"; cat _tmp/factory/drec/out-zcode/driver-recover.log 2>&1; ls "$CF/leases" 2>&1; }
 ok "拉回失败留下的保留占用，远端恢复后重派同名活：先自动再拉回，核对过后删远程目录、释放占用，接着派完" $rc19i
-# 19j. 没钉场所时重派保护拦下 push（远程分支头不在本机分支里、拉不回）：远程的东西还在这处，释放占用、换处重派等于把它丢在那儿——
-#      占用标保留、不冷却、不换处，照驱动的退出码非零退出（负向核对：退回“push 失败就释放、冷却、重选”，占用没了、场所换了，这条红）
+# 19j. 没钉场所时重派保护拦下 push（远程分支头不在本机分支里、内容也和本机不同，比过内容才拦的）：不冷却、不换处，照驱动的退出码非零退出，远程提交不被盖掉，
+#      已取回、留在本机 refs/fac/活名。被拦的这一轮没启动过工人，它自己的占用释放（以前标保留又不过期，名额一直占着）；丢弃命令留在 out 目录
+#      （负向核对：退回“push 失败就冷却、重选”，场所换了、有冷却记录，这条红；退回“被拦的占用标保留”，这条也红）
 lhead="$(git -C _tmp/wt-cut rev-parse HEAD)"; git -C _tmp/wt-cut commit -q --allow-empty -m 本机分叉-19j   # 本机和远程各走一步，远程头拉不回
 rsha2="$(remake_drec remote-only-2)"
 printf 'fh host fh\nf2 host f2\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases/cooldowns"; busy_local
 DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_QUEUE_MAX=3 FAC_QUEUE_POLL=0.2 "$H/scripts/compat/timeout" 60 bash "$F" run zcode drec _tmp/wt-cut 60 审查 > "$T/reprot" 2>&1; b=$?
 free_local
-[ "$b" != 0 ] && [ "$b" != 75 ] && has "$(cat "$T/reprot")" '重派保护' && has "$(cat "$T/reprot")" '不释放占用、不冷却、不换处' && ! has "$(cat "$T/reprot")" '重选' && [ "$(grep -c '^场所：' _tmp/factory/drec/out-zcode/placement.txt)" = 1 ] && heldlease && ! find "$CF/leases/cooldowns" -type f 2>/dev/null | grep -q . && [ "$(git --git-dir="$DRH/fac/schedproj.git" rev-parse cutw 2>/dev/null)" = "$rsha2" ]; rc19j=$?
+[ "$b" != 0 ] && [ "$b" != 75 ] && has "$(cat "$T/reprot")" '重派保护' && has "$(cat "$T/reprot")" '占用已释放；不冷却、不换处' && ! has "$(cat "$T/reprot")" '重选' && [ "$(grep -c '^场所：' _tmp/factory/drec/out-zcode/placement.txt)" = 1 ] && ! heldlease && ! find "$CF/leases/cooldowns" -type f 2>/dev/null | grep -q . && [ "$(git --git-dir="$DRH/fac/schedproj.git" rev-parse cutw 2>/dev/null)" = "$rsha2" ] && [ "$(git -C _tmp/wt-cut rev-parse refs/fac/drec 2>/dev/null)" = "$rsha2" ] && [ -s _tmp/factory/drec/out-zcode/discard.env ]; rc19j=$?
 [ "$rc19j" = 0 ] || { echo "--19j fac=$b--"; cat "$T/reprot"; cat _tmp/factory/drec/out-zcode/placement.txt 2>&1; ls "$CF/leases" "$CF/leases/cooldowns" 2>&1; }
-ok "没钉场所时重派保护拦下 push：占用标保留、不冷却、不换处，照实非零退出，远程提交不被盖掉" $rc19j
+ok "没钉场所时重派保护拦下 push（内容真不同）：不冷却、不换处，照实非零退出，远程提交不被盖掉、留在本机 refs/fac；这轮没启动过工人，占用释放" $rc19j
 heldlease release; git -C _tmp/wt-cut update-ref HEAD "$lhead"; rm -rf "$DRH/fac/work/drec" "$DRH/fac/out/drec"; printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases/cooldowns"
 
 # 19e. 停本机 fac run：它正连着的远程活也走同一套收尾（负向核对：只退出不 destroy/pull，这条红）
@@ -2018,6 +2019,228 @@ O62=_tmp/factory/d62/out-zcode
 [ "$a" = 0 ] && grep -q '^提示：.*没配提交署名.*user.name、user.email' "$T/o" && [ ! -s "$O62/local-name.txt" ] && [ ! -s "$O62/local-email.txt" ] && [ "$(cat "$O62/commit.rc" 2>/dev/null)" != 0 ] && [ ! -s "$T/d6-gitconfig" ] && [ ! -e "$DRH/.gitconfig" ]; rc30=$?; [ $rc30 = 0 ] || { echo "--30 fac out--"; head -30 "$T/o"; for f in commit.rc local-name.txt local-email.txt; do echo "[$f] $(cat "$O62/$f" 2>&1 | tr '\n' '|')"; done; }
 ok "主控机没配署名：远程克隆不写、远程提交照旧失败，fac run 输出提示一行" $rc30
 
+
+# ===== B1：#34 同名分支、推送必败；#35 压提交后重派、比内容、丢弃 =====
+DRH="$T/driver-remote-home"; mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\necho remote-worker-report\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"
+RUNJ() { (cd "$1" && FAC_HOST="${NOHOST:-fh}" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 "$H/scripts/compat/timeout" 150 bash "$F" run zcode "${@:2}"); }
+DROP() { (cd "$1" && FAC_HOST="${NOHOST:-fh}" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 bash "$F" health --drop "$2" "${3:-zcode}") ; }
+LEASE() { python3 - "$H" "$1" "$2" "$3" "$4" <<'PYL'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
+print((r["file"]+" held="+str(bool(r.get("held")))) if r else "")
+PYL
+}
+cat > "$EN/zcode" <<'EZB1'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+git rev-parse --abbrev-ref HEAD > "$3/branch.txt"; git rev-parse HEAD > "$3/start-head.txt"; git rev-parse origin/main > "$3/baseline.txt" 2>/dev/null
+j="$(basename "$(dirname "$3")")"; echo "change-$j" > "committed-$j.txt"; git add "committed-$j.txt"; git commit -qm "工人提交 $j"
+git rev-parse HEAD > "$3/end-head.txt"; echo remote-worker-report > "$3/stdout.txt"
+[ -f "$HOME/slow" ] && { touch "$(dirname "$3")/committed"; sleep 10; }; exit 0
+EZB1
+chmod +x "$EN/zcode"
+printf 'zcode * 自动\n' > "$CF/migrate"; printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases" "$DRH/fac"
+
+# 34a. 主检出停在主线分支 main（和基线同名）派远程：只推工作树的 HEAD 一份，推得上、跑得完（负向核对：同名时照旧把 HEAD 和 origin 那份推到同一个目标，
+#      或 wbranch 不改用活名分支，这条红：远程报 dst ref … more than one src，或者工人在 main 上提交）
+SM="$T/sameproj"; git clone -q "$T/sp.git" "$SM" 2>/dev/null
+echo local-ahead > "$SM/ahead.txt"; git -C "$SM" add -A; git -C "$SM" commit -qm 本机超前未推
+mkdir -p "$SM/.factory" "$SM/_tmp/factory/sm1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$SM/_tmp/factory/sm1/brief.md"
+h0="$(git -C "$SM" rev-parse HEAD)"
+RUNJ "$SM" sm1 "$SM" 60 调研 > "$T/o" 2>&1; a=$?
+OM="$SM/_tmp/factory/sm1/out-zcode"; w1="$(git -C "$SM" rev-parse HEAD)"; BAR="--git-dir=$DRH/fac/sameproj.git"
+[ "$a" = 0 ] && [ "$(cat "$OM/branch.txt" 2>/dev/null)" = fac/sm1 ] && [ "$(cat "$OM/baseline.txt" 2>/dev/null)" = "$h0" ] && [ "$(cat "$OM/start-head.txt" 2>/dev/null)" = "$h0" ] && [ "$(git -C "$SM" rev-parse HEAD~1)" = "$h0" ] && [ "$(git $BAR rev-parse main)" = "$h0" ] && [ "$(git $BAR rev-parse fac/sm1)" = "$w1" ] && [ "$(cat "$OM/end-head.txt" 2>/dev/null)" = "$w1" ] && [ ! -d "$DRH/fac/work/sm1" ] && ! has "$(cat "$T/o")" 'more than one src' && ! has "$(cat "$T/o")" 'dst ref'; rc34a=$?
+[ "$rc34a" = 0 ] || { echo "--34a fac=$a branch=$(cat "$OM/branch.txt" 2>&1) base=$(cat "$OM/baseline.txt" 2>&1) h0=$h0--"; head -40 "$T/o"; git $BAR for-each-ref; }
+ok "34a 主检出停在主线分支（和基线同名）派远程：只推工作树的 HEAD 一份，推得上、跑得完；工人在活名分支上，看到的基线是工作树的 HEAD，远程的 main 不被工人动" $rc34a
+
+# 34b. 换哪处都一样失败的推送（这里用“工作树一个提交也没有”：refspec 类）：不冷却、不换处、当场停，git 原文带进失败原因，占用释放
+#      （负向核对：fac run 不认“推送必败：”，冷却 fh、换到 fh2 重试，placement.txt 里有两处场所，这条红；结尾不带驱动 push 的输出，仍说“工人没留下错误信息”，也红）
+UB="$T/unborn"; git init -q "$UB"; mkdir -p "$UB/_tmp/factory/ub1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$UB/_tmp/factory/ub1/brief.md"
+NOHOST= DRIVER_REMOTE_HOME_fh2="$T/drh-fh2" RUNJ "$UB" ub1 "$UB" 60 调研 > "$T/o" 2>&1; a=$?
+OU="$UB/_tmp/factory/ub1/out-zcode"; ubrep="$(cat "$T/o")"
+[ "$a" != 0 ] && has "$ubrep" '推送必败' && has "$ubrep" 'src refspec' && has "$ubrep" '不冷却、不重选' && has "$ubrep" '（驱动 push 的输出末尾）' && ! has "$ubrep" '工人没留下错误信息' && [ "$(grep -c '^场所：' "$OU/placement.txt" 2>/dev/null)" = 1 ] && ! grep -q fh2 "$OU/placement.txt" && [ -z "$(ls "$CF/leases/cooldowns" 2>/dev/null)" ] && [ -z "$(LEASE fh unborn ub1 zcode)" ]; rc34b=$?
+[ "$rc34b" = 0 ] || { echo "--34b fac=$a--"; head -40 "$T/o"; echo "[placement]"; cat "$OU/placement.txt"; echo "[leases]"; LEASE fh unborn ub1 zcode; ls "$CF/leases" "$CF/leases/cooldowns" 2>&1; }
+python3 - "$H" <<'PYR'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease("本机","unborn","busy","zcode")
+if r: placing.release_lease(r["file"], r.get("pid"))
+PYR
+ok "34b 工作树一个提交也没有（refspec 类，换哪处都一样）：不冷却、不换处，当场停；git 原文带进失败原因；占用释放" $rc34b
+
+# 35a. 作者活交回 → 压成一个提交 → 同一工作树另派新活名到同一台：树一样当已拉回，派得出去（负向核对：settle 不比内容，照旧报重派保护，这条红）
+printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"
+SQ="$T/sq35"; git clone -q "$T/sp.git" "$SQ" 2>/dev/null; git -C "$SQ" checkout -q -b sqw; mkdir -p "$SQ/.factory"
+mkb35() { mkdir -p "$SQ/_tmp/factory/$1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$SQ/_tmp/factory/$1/brief.md"; }
+BS="--git-dir=$DRH/fac/sq35.git"
+mkb35 sq1; RUNJ "$SQ" sq1 "$SQ" 60 调研 > "$T/o" 2>&1; a1=$?; r1="$(git $BS rev-parse sqw)"   # 作者活交回：远程裸仓库的分支头 r1 已并进本机
+git -C "$SQ" reset -q --soft origin/main; git -C "$SQ" commit -qm 压成一个; s1="$(git -C "$SQ" rev-parse HEAD)"
+mkb35 sq2; RUNJ "$SQ" sq2 "$SQ" 60 调研 > "$T/o2" 2>&1; a2=$?; r2="$(cat "$T/o2")"
+[ "$a1" = 0 ] && [ "$a2" = 0 ] && ! git -C "$SQ" merge-base --is-ancestor "$r1" HEAD && [ "$(git -C "$SQ" rev-parse "$s1^{tree}")" = "$(git -C "$SQ" rev-parse "${r1}^{tree}")" ] && has "$(cat "$SQ/_tmp/factory/sq2/out-zcode/driver-push.log" 2>/dev/null)" "当已拉回" && has "$(cat "$SQ/_tmp/factory/sq2/out-zcode/driver-push.log" 2>/dev/null)" "树和本机提交" && git -C "$SQ" merge-base --is-ancestor "$s1" HEAD && [ "$(git -C "$SQ" rev-parse "refs/fac/sq2-$(git -C "$SQ" rev-parse --short "$r1")" 2>/dev/null)" = "$r1" ] && has "$(cat "$SQ/_tmp/factory/sq2/out-zcode/driver-push.log" 2>/dev/null)" "refs/fac/sq2-"; rc35a=$?
+[ "$rc35a" = 0 ] || { echo "--35a a1=$a1 a2=$a2--"; head -40 "$T/o2"; }
+ok "35a 作者活交回、压成一个提交后，同一工作树另派新活名到同一台：树一样当已拉回，派得出去；放行前远程的提交另存进本机 refs/fac/活名-短提交号" $rc35a
+
+# 35b. 本机变基过（主线前进、树不一样，逐个提交 patch-id 对得上）：当已拉回，派得出去（负向核对：same_work 只认树、不比 patch-id，这条红）
+# 主线前进一个带内容的提交（临时索引造，不动工作树），本机分支变基上去：提交的树和远程的不一样了，改动还是那些
+echo base-moved > "$T/base.txt"; bi="$(git -C "$SQ" hash-object -w "$T/base.txt")"; export GIT_INDEX_FILE="$T/sq35.idx"
+git -C "$SQ" read-tree origin/main; git -C "$SQ" update-index --add --cacheinfo "100644,$bi,base.txt"; nb="$(git -C "$SQ" commit-tree "$(git -C "$SQ" write-tree)" -p origin/main -m 主线前进)"; unset GIT_INDEX_FILE
+git -C "$SQ" update-ref refs/remotes/origin/main "$nb"; git -C "$SQ" rebase -q origin/main
+mkb35 sq3; r3pre="$(git $BS rev-parse sqw 2>/dev/null)"; RUNJ "$SQ" sq3 "$SQ" 60 调研 > "$T/o3" 2>&1; a3=$?; r3="$(cat "$T/o3")"; w3="$(git -C "$SQ" rev-parse HEAD)"
+[ "$a3" = 0 ] && has "$(cat "$SQ/_tmp/factory/sq3/out-zcode/driver-push.log" 2>/dev/null)" "当已拉回" && has "$(cat "$SQ/_tmp/factory/sq3/out-zcode/driver-push.log" 2>/dev/null)" "patch-id" && [ "$(git -C "$SQ" rev-parse "$s1^{tree}")" != "$(git -C "$SQ" rev-parse "HEAD~1^{tree}")" ] && [ -n "$r3pre" ] && [ "$(git -C "$SQ" rev-parse "refs/fac/sq3-$(git -C "$SQ" rev-parse --short "$r3pre")" 2>/dev/null)" = "$r3pre" ] && has "$(cat "$SQ/_tmp/factory/sq3/out-zcode/driver-push.log" 2>/dev/null)" "refs/fac/sq3-"; rc35b=$?
+[ "$rc35b" = 0 ] || { echo "--35b a3=$a3 r3pre=$r3pre--"; head -40 "$T/o3"; cat "$SQ/_tmp/factory/sq3/out-zcode/driver-push.log" 2>/dev/null; }
+ok "35b 本机变基过（树不一样、逐个提交 patch-id 对得上）：当已拉回，派得出去；远程的提交另存进本机 refs/fac/活名-短提交号" $rc35b
+
+# 35c. 真有差异才拦：报出远程提交号、差的文件、比较命令、丢弃命令；提交留在 refs/fac/活名；被拦的新活不留占用，原来保留的照旧
+#      （负向核对：比内容不比就放行，退出 0、不报重派保护，红；fac run 把被拦这轮的占用标保留，“不留占用”红）
+oh="$(python3 - "$H" "$$" <<'PYO'
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+pid=int(sys.argv[2])
+row={"kind":"worker","cpu":1,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"oldheld","engine":"zcode","role":"作者","project":"sq35","place":"fh","place_type":"host","conn":"fh","group":""}
+with placing.lease_lock(): p=placing.write_lease(row)
+print(p)
+PYO
+)"; python3 "$H/scripts/placing.py" hold --path "$oh" --why 测试保留 --wt "$SQ" --tmo 60 --role 作者 >/dev/null 2>&1
+git -C "$SQ" reset -q --hard origin/main; echo other > "$SQ/other.txt"; git -C "$SQ" add other.txt; git -C "$SQ" commit -qm 本机另改   # 和远程分叉、内容也不同
+mkb35 sq4; RUNJ "$SQ" sq4 "$SQ" 60 调研 > "$T/o4" 2>&1; a4=$?; r4="$(cat "$T/o4")"
+[ "$a4" != 0 ] && has "$r4" "重派保护：远程提交 $w3" && has "$r4" '内容也不同' && has "$r4" 'committed-sq1.txt' && has "$r4" 'committed-sq3.txt' && has "$r4" '比较：git -C' && has "$r4" 'fac health --drop sq4' && [ "$(git -C "$SQ" rev-parse refs/fac/sq4)" = "$w3" ] && [ "$(git $BS rev-parse sqw)" = "$w3" ] && has "$r4" '占用已释放' && [ -z "$(LEASE fh sq35 sq4 zcode)" ] && [ -n "$oh" ] && [ -e "$oh" ] && [ -s "$SQ/_tmp/factory/sq4/out-zcode/discard.env" ] && ! has "$r4" '或照抄'; rc35c=$?
+[ "$rc35c" = 0 ] || { echo "--35c a4=$a4 oh=$oh--"; head -40 "$T/o4"; echo "[lease sq4] $(LEASE fh sq35 sq4 zcode)"; ls "$CF/leases" 2>&1 | head; }
+ok "35c 真有差异才拦：报出远程提交号、差的文件、比较命令、丢弃命令；提交留在 refs/fac/活名；被拦的新活不留占用，原来保留的照旧" $rc35c
+
+# 35d. 丢弃命令：本机没有引用就拒绝、远程不动；有引用才删远程分支，别的活的保留不动（负向核对：discard 不核本机引用，前半红；核了却不删远程分支，后半红）
+git -C "$SQ" update-ref -d refs/fac/sq4; DROP "$SQ" sq4 > "$T/od" 2>&1; d1=$?; rd="$(cat "$T/od")"
+[ "$d1" != 0 ] && has "$rd" '不丢' && [ "$(git $BS rev-parse sqw)" = "$w3" ]; rc35d1=$?
+git -C "$SQ" update-ref refs/fac/sq4 "$w3"; DROP "$SQ" sq4 > "$T/od2" 2>&1; d2=$?; rd2="$(cat "$T/od2")"
+! git $BS rev-parse -q --verify refs/heads/sqw >/dev/null 2>&1 && has "$rd2" '丢弃完成' && [ -e "$oh" ]; rc35d2=$?
+[ "$rc35d1" = 0 ] && [ "$rc35d2" = 0 ]; rc35d=$?
+[ "$rc35d" = 0 ] || { echo "--35d d1=$d1 d2=$d2--"; cat "$T/od"; echo ---; cat "$T/od2"; }
+ok "35d 丢弃命令：本机没有引用就拒绝、远程不动；有引用才删远程分支（别的活的保留不动）" $rc35d
+
+# 35e. 收尾时拦下（fac run 退出 73）：占用标保留、留下丢弃命令；丢弃后远程分支、远程工作目录、占用一起清
+#      （负向核对：收尾拦下的不标保留，或 discard 不删远程工作目录、不释放占用，这条红）
+# 收尾时拦下的那轮：占用标保留、给丢弃命令；丢弃后远程工作目录和占用一起清
+touch "$DRH/slow"; mkb35 sq5
+RUNJ "$SQ" sq5 "$SQ" 60 调研 > "$T/o5" 2>&1 & p5=$!
+i=0; while [ ! -f "$DRH/fac/out/sq5/committed" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+git -C "$SQ" commit -q --allow-empty -m 本机分叉
+wait "$p5" 2>/dev/null; a5=$?; rm -f "$DRH/slow"; r5="$(cat "$T/o5")"; w5="$(git $BS rev-parse sqw 2>/dev/null)"
+lh="$(LEASE fh sq35 sq5 zcode)"
+[ "$a5" = 73 ] && has "$r5" '内容也不同' && [ -d "$DRH/fac/work/sq5" ] && has "$lh" 'held=True' && [ -s "$SQ/_tmp/factory/sq5/out-zcode/discard.env" ] && [ -n "$w5" ]; rc35e=$?
+# 35j. discard 删以前重核远程（审查：只核分支头，没核远程工作目录）：工人还在跑、工作目录有没跟踪的东西、头本机没有（看不出是不是要丢的提交的祖先）、连不上——
+#      各自拒绝、说清哪条，远程分支、工作目录、占用、丢弃记录都还在（负向核对：不核就删，这几条各自把远程分支或工作目录删掉，红）
+RW5="$DRH/fac/work/sq5"; sleep 30 & sp=$!
+printf '%s\n' "$sp" > "$DRH/fac/out/sq5/worker.pid"; DROP "$SQ" sq5 > "$T/oj" 2>&1; j1=$?; rm -f "$DRH/fac/out/sq5/worker.pid"; kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+f5="$(git -C "$RW5" ls-files | head -1)"; echo edit >> "$RW5/$f5"; DROP "$SQ" sq5 > "$T/ojm" 2>&1; jm=$?; git -C "$RW5" reset -q --hard HEAD
+echo left-behind > "$RW5/untracked.txt"; DROP "$SQ" sq5 > "$T/oj2" 2>&1; j2=$?; rm -f "$RW5/untracked.txt"
+git -C "$RW5" commit -q --allow-empty -m 远程多出的提交; DROP "$SQ" sq5 > "$T/oj3" 2>&1; j3=$?
+git -C "$RW5" push -q "$DRH/fac/sq35.git" HEAD:refs/heads/fac-extra; git -C "$SQ" fetch -q "$DRH/fac/sq35.git" refs/heads/fac-extra; git --git-dir="$DRH/fac/sq35.git" update-ref -d refs/heads/fac-extra
+DROP "$SQ" sq5 > "$T/oj3b" 2>&1; j3b=$?; git -C "$RW5" reset -q --hard HEAD~1
+touch "$DRH/down"; DROP "$SQ" sq5 > "$T/oj4" 2>&1; j4=$?; rm -f "$DRH/down"
+[ "$j1" != 0 ] && has "$(cat "$T/oj")" '还在跑' && [ "$jm" != 0 ] && has "$(cat "$T/ojm")" '没提交' && [ "$j2" != 0 ] && has "$(cat "$T/oj2")" '没跟踪' && [ "$j3" != 0 ] && has "$(cat "$T/oj3")" '本机没有' && [ "$j3b" != 0 ] && has "$(cat "$T/oj3b")" '也不是它的祖先' && [ "$j4" != 0 ] && has "$(cat "$T/oj4")" '取不到远程分支' && [ -d "$RW5" ] && [ "$(git $BS rev-parse sqw)" = "$w5" ] && [ -e "$SQ/_tmp/factory/sq5/out-zcode/discard.env" ] && [ -n "$(LEASE fh sq35 sq5 zcode)" ]; rc35j=$?
+[ "$rc35j" = 0 ] || { echo "--35j j=$j1/$jm/$j2/$j3/$j3b/$j4--"; cat "$T/oj" "$T/ojm" "$T/oj2" "$T/oj3" "$T/oj3b" "$T/oj4"; }
+ok "35j 丢弃前重核远程：工人还在跑、有没提交的改动、有没跟踪的东西、头本机没有（看不出是不是祖先）、头不是要丢的提交也不是祖先、连不上，各自拒绝并说清哪条，远程分支、工作目录、占用、记录都还在" $rc35j
+DROP "$SQ" sq5 > "$T/od5" 2>&1; d5=$?; rd5="$(cat "$T/od5")"
+[ "$d5" = 0 ] && has "$rd5" '丢弃完成' && [ ! -d "$DRH/fac/work/sq5" ] && [ -z "$(LEASE fh sq35 sq5 zcode)" ] && ! git $BS rev-parse -q --verify refs/heads/sqw >/dev/null 2>&1; rc35f=$?
+[ "$rc35e" = 0 ] && [ "$rc35f" = 0 ]; rc35e=$?
+[ "$rc35e" = 0 ] || { echo "--35e a5=$a5 d5=$d5 lh=$lh--"; tail -30 "$T/o5"; echo ---; cat "$T/od5"; }
+ok "35e 收尾时拦下：占用标保留、留下丢弃命令；丢弃后远程分支、远程工作目录、占用一起清" $rc35e
+
+# 35i. 审查复现：fac health --drop ../../evil 把活名拼进路径、bash -c 执行读到的 discard.cmd（项目里一个文件的内容被执行了）。
+#      现在记录只是数据、不执行：活名过 okjob、工人名只许字母数字下划线减号、文件解开软链接要在本项目 _tmp/factory/<活名>/out-<工人>/ 里、
+#      键要白名单、值不带控制字符、活名工人要对得上、工作树是本项目登记的（负向核对：改回 bash -c 执行记录，前三条各自留下标记文件，红）
+mkdir -p "$SQ/evil/out-x" "$T/elsewhere"; printf 'touch %s\n' "$T/evil1" > "$SQ/evil/out-x/discard.cmd"
+DROP "$SQ" ../../evil > "$T/oi" 2>&1; i1=$?
+DROP "$SQ" sq5 "zcode;touch $T/evil2" > "$T/oi2" 2>&1; i2=$?
+P="$SQ/_tmp/factory/sqpoison/out-zcode"; mkdir -p "$P"
+printf 'FAC_PLACE_CONN=fh\nFAC_JOB=sqpoison\nFAC_ENGINE=zcode\nFAC_WORKTREE=%s\nFAC_TMO=60\nFAC_DROP_SHA=%s\nFAC_EVIL=$(touch %s)\n' "$SQ" "$w3" "$T/evil3" > "$P/discard.env"
+DROP "$SQ" sqpoison > "$T/oi3" 2>&1; i3=$?
+printf 'FAC_PLACE_CONN=fh\r\nFAC_JOB=sqpoison\nFAC_ENGINE=zcode\nFAC_WORKTREE=%s\nFAC_TMO=60\nFAC_DROP_SHA=%s\n' "$SQ" "$w3" > "$P/discard.env"; DROP "$SQ" sqpoison > "$T/oi4" 2>&1; i4=$?
+printf 'FAC_PLACE_CONN=fh\nFAC_JOB=otherjob\nFAC_ENGINE=zcode\nFAC_WORKTREE=%s\nFAC_TMO=60\nFAC_DROP_SHA=%s\n' "$SQ" "$w3" > "$P/discard.env"; DROP "$SQ" sqpoison > "$T/oi5" 2>&1; i5=$?
+REC='FAC_PLACE_CONN=fh\nFAC_JOB=sqpoison\nFAC_ENGINE=zcode\nFAC_WORKTREE=%s\nFAC_TMO=60\nFAC_DROP_SHA=%s\n'
+printf "$REC" "$T" "$w3" > "$P/discard.env"; DROP "$SQ" sqpoison > "$T/oi6" 2>&1; i6=$?
+printf "$REC" "$SQ" "$w3" > "$T/elsewhere/discard.env"; mkdir -p "$SQ/_tmp/factory/sqsym"; ln -s "$T/elsewhere" "$SQ/_tmp/factory/sqsym/out-zcode"
+DROP "$SQ" sqsym > "$T/oi7" 2>&1; i7=$?; rm -rf "$SQ/_tmp/factory/sqsym"
+printf 'FAC_PLACE_CONN=fh\000\n' > "$P/discard.env"; DROP "$SQ" sqpoison > "$T/oi8" 2>&1; i8=$?
+printf "$REC" "$SQ" "$w3" > "$P/discard.env"; { printf 'FAC_PLACE_CONN=fh\n'; cat "$P/discard.env"; } > "$P/d2"; mv "$P/d2" "$P/discard.env"; DROP "$SQ" sqpoison > "$T/oi9" 2>&1; i9=$?
+printf 'touch %s\n' "$T/evil9" > "$P/discard.cmd"; rm -f "$P/discard.env"; DROP "$SQ" sqpoison > "$T/oi10" 2>&1; i10=$?
+[ "$i1" != 0 ] && has "$(cat "$T/oi")" '活名不对' && [ "$i2" != 0 ] && has "$(cat "$T/oi2")" '工人名不对' && [ "$i3" != 0 ] && has "$(cat "$T/oi3")" '不在白名单里' && [ "$i4" != 0 ] && has "$(cat "$T/oi4")" '控制字符' && [ "$i5" != 0 ] && has "$(cat "$T/oi5")" '对不上' && [ "$i6" != 0 ] && has "$(cat "$T/oi6")" '不是本项目登记的工作树' && [ "$i7" != 0 ] && has "$(cat "$T/oi7")" '解开软链接' && [ "$i8" != 0 ] && has "$(cat "$T/oi8")" 'NUL' && [ "$i9" != 0 ] && has "$(cat "$T/oi9")" '出现了两次' && [ "$i10" != 0 ] && has "$(cat "$T/oi10")" '没有可丢的' && [ ! -e "$T/evil1" ] && [ ! -e "$T/evil2" ] && [ ! -e "$T/evil3" ] && [ ! -e "$T/evil9" ] && ! git $BS rev-parse -q --verify refs/heads/sqw >/dev/null 2>&1; rc35i=$?
+[ "$rc35i" = 0 ] || { echo "--35i i=$i1/$i2/$i3/$i4/$i5/$i6/$i7/$i8/$i9/$i10--"; for f in "$T"/oi*; do echo "[$f]"; cat "$f"; done; }
+ok "35i fac health --drop 不执行记录：../../evil 被拒、坏工人名被拒、白名单外的键、控制字符、活名对不上、别处的工作树、软链接指到别处、NUL、重复的键各自拒绝，远程没动" $rc35i
+rm -rf "$SQ/evil" "$SQ/_tmp/factory/sqpoison" "$T/elsewhere"
+
+# 35f. 审查阻断的复现：远程两个相同 patch-id 的提交（重复块里各改一处）、本机只有一个。以前查清单不消耗，两份都放行，push -f 盖掉远程独有的改动。
+#      现在远程每个提交要对上本机一份还没用过的：第二份没有，算对不上，拦；丢弃后重派得出去（负向核对：改回 grep 查清单，退出 0、远程分支头被换掉，红）
+cat > "$EN/zcode" <<'EZD'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+j="$(basename "$(dirname "$3")")"
+dup() { { printf 'top\ntop2\ntop3\ntop4\n'; printf 'p1\np2\np3\n%s\nq1\nq2\nq3\n' "$1"; printf 's1\ns2\ns3\ns4\ns5\ns6\ns7\ns8\ns9\ns10\n'; printf 'p1\np2\np3\n%s\nq1\nq2\nq3\n' "$2"; printf 'end\nend2\nend3\n'; } > dup.txt; }
+case "$j" in
+dq1) dup 'x = 1' 'x = 1'; git add dup.txt; git commit -qm 加文件; dup 'x = 3' 'x = 1'; git commit -qam 改第一块; dup 'x = 3' 'x = 3'; git commit -qam 改第二块 ;;
+dm1) echo a > a.txt; git add a.txt; git commit -qm 加a; m="$(git commit-tree 'HEAD^{tree}' -p HEAD -p HEAD~1 -m 空合并)"; git reset -q --hard "$m" ;;
+bh1) printf 'x\000y\000X' > bin.dat; git add bin.dat; git commit -qm 二进制 ;;
+bh3) printf 'm\n' > mode.txt; git add mode.txt; git commit -qm 加; chmod +x mode.txt; git commit -qam 改权限 ;;
+bh5) echo old > old.txt; git add old.txt; git commit -qm 加; git mv old.txt new.txt; git commit -qm 改名 ;;
+esac
+echo remote-worker-report > "$3/stdout.txt"
+EZD
+chmod +x "$EN/zcode"
+printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"
+DQ="$T/dq35"; git clone -q "$T/sp.git" "$DQ" 2>/dev/null; git -C "$DQ" checkout -q -b dqw; mkdir -p "$DQ/.factory"; DB="--git-dir=$DRH/fac/dq35.git"
+mkdq() { mkdir -p "$DQ/_tmp/factory/$1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$DQ/_tmp/factory/$1/brief.md"; }
+dup35() { { printf 'top\ntop2\ntop3\ntop4\n'; printf 'p1\np2\np3\n%s\nq1\nq2\nq3\n' "$1"; printf 's1\ns2\ns3\ns4\ns5\ns6\ns7\ns8\ns9\ns10\n'; printf 'p1\np2\np3\n%s\nq1\nq2\nq3\n' "$2"; printf 'end\nend2\nend3\n'; } > "$DQ/dup.txt"; }
+mkdq dq1; RUNJ "$DQ" dq1 "$DQ" 60 调研 > "$T/o" 2>&1; a1=$?; rq="$(git $DB rev-parse dqw 2>/dev/null)"   # 远程三份提交（加文件、改第一块、改第二块），都并进了本机
+pid35() { git -C "$DQ" diff-tree -p --no-color "$1" | git patch-id --stable | cut -d' ' -f1; }
+samepid() { [ "$(pid35 "$rq^")" = "$(pid35 "$rq")" ]; }   # 前提：改第一块、改第二块两份提交的 patch-id 一样，不一样这条用例没考到东西
+git -C "$DQ" reset -q --hard origin/main; dup35 'x = 1' 'x = 1'; git -C "$DQ" add dup.txt; git -C "$DQ" commit -qm 本机加文件; dup35 'x = 3' 'x = 1'; git -C "$DQ" commit -qam 本机改第一块; lq="$(git -C "$DQ" rev-parse HEAD)"   # 本机只留前两份
+mkdq dq2; RUNJ "$DQ" dq2 "$DQ" 60 调研 > "$T/o6" 2>&1; a6=$?; r6="$(cat "$T/o6")"
+[ "$a1" = 0 ] && samepid && [ "$a6" != 0 ] && [ "$a6" != 75 ] && has "$r6" "重派保护：远程提交 $rq" && has "$r6" '内容也不同' && has "$r6" 'dup.txt' && [ "$(git $DB rev-parse dqw)" = "$rq" ] && [ "$(git -C "$DQ" rev-parse HEAD)" = "$lq" ] && [ "$(git -C "$DQ" rev-parse refs/fac/dq2)" = "$rq" ] && ! git -C "$DQ" rev-parse -q --verify "refs/fac/dq2-$(git -C "$DQ" rev-parse --short "$rq")" >/dev/null 2>&1 && [ -s "$DQ/_tmp/factory/dq2/out-zcode/discard.env" ]; rc35f=$?
+[ "$rc35f" = 0 ] || { samepid; sp=$?; echo "--35f a1=$a1 a6=$a6 samepid=$sp pidrq=$(pid35 "$rq") pidrqp=$(pid35 "$rq^")--"; head -40 "$T/o6"; }
+ok "35f 远程两个相同 patch-id 的提交（重复块里各改一处）、本机只有一个：算对不上，拦下、不被 -f 盖掉；提交留在本机 refs/fac/活名，留下丢弃记录" $rc35f
+DROP "$DQ" dq2 > "$T/od6" 2>&1; d6=$?; gone6=0; git $DB rev-parse -q --verify refs/heads/dqw >/dev/null 2>&1 || gone6=1
+mkdq dq3; RUNJ "$DQ" dq3 "$DQ" 60 调研 > "$T/o7" 2>&1; a7=$?
+[ "$d6" = 0 ] && has "$(cat "$T/od6")" '丢弃完成' && [ "$gone6" = 1 ] && [ "$a7" = 0 ] && [ "$(git $DB rev-parse dqw 2>/dev/null)" = "$lq" ] && [ ! -d "$DRH/fac/work/dq3" ]; rc35f2=$?
+[ "$rc35f2" = 0 ] || { echo "--35f2 d6=$d6 gone6=$gone6 a7=$a7--"; cat "$T/od6"; head -40 "$T/o7"; }
+ok "35f2 丢掉以后同名分支重派得出去：远程分支头就是本机的头，远程工作目录收尾后删掉" $rc35f2
+
+# 35g. 远程带着合并提交（哪怕是空的：合并已经合过的分支）：一律算对不上，不放行（负向核对：空合并当没带改动跳过，放行、push -f 盖掉，红）
+git $DB update-ref -d refs/heads/dqw; git -C "$DQ" reset -q --hard origin/main
+mkdq dm1; RUNJ "$DQ" dm1 "$DQ" 60 调研 > "$T/o8" 2>&1; a8=$?; rm1="$(git $DB rev-parse dqw 2>/dev/null)"
+git -C "$DQ" reset -q --hard origin/main; echo a > "$DQ/a.txt"; git -C "$DQ" add a.txt; GIT_COMMITTER_DATE='2026-01-02T00:00:00Z' git -C "$DQ" commit -qm 加a --date='2026-01-02T00:00:00Z'; lm="$(git -C "$DQ" rev-parse HEAD)"   # 本机只有加a那一份，没有那个合并
+mkdq dm2; RUNJ "$DQ" dm2 "$DQ" 60 调研 > "$T/o9" 2>&1; a9=$?; r9="$(cat "$T/o9")"
+[ "$a8" = 0 ] && [ "$a9" != 0 ] && [ "$a9" != 75 ] && has "$r9" "重派保护：远程提交 $rm1" && has "$r9" '内容也不同' && [ "$(git $DB rev-parse dqw)" = "$rm1" ] && [ "$(git -C "$DQ" rev-parse HEAD)" = "$lm" ]; rc35g=$?
+[ "$rc35g" = 0 ] || { echo "--35g a8=$a8 a9=$a9--"; head -40 "$T/o9"; }
+ok "35g 远程带着合并提交（空的也算）：算对不上，拦下、不被 -f 盖掉" $rc35g
+DROP "$DQ" dm2 > "$T/od9" 2>&1; d9=$?
+[ "$d9" = 0 ] && has "$(cat "$T/od9")" '丢弃完成' && [ -z "$(LEASE fh dq35 dm2 zcode)" ]; rc35g2=$?
+ok "35g2 丢弃合并那份：丢弃完成、占用不留" $rc35g2
+
+# 35h. 二进制、改权限、改名也要进比对：内容指纹另外带改动的路径/前后权限/增删改和二进制前后内容号，光凭 patch-id 不算对得上
+#      （负向核对：pid_sig 只留 patch-id 时，同路径同大小二进制、纯改权限、改名各自当对不上这条红）
+git -C "$DQ" reset -q --hard origin/main
+mkdq bh1; RUNJ "$DQ" bh1 "$DQ" 60 调研 > "$T/oh1" 2>&1; h1=$?; rb="$(git $DB rev-parse dqw 2>/dev/null)"
+git -C "$DQ" reset -q --hard origin/main; printf 'x\000y\000Y' > "$DQ/bin.dat"; git -C "$DQ" add bin.dat; git -C "$DQ" commit -qm 本机二进制; lb="$(git -C "$DQ" rev-parse HEAD)"
+mkdq bh2; RUNJ "$DQ" bh2 "$DQ" 60 调研 > "$T/oh2" 2>&1; h2=$?; rh2="$(cat "$T/oh2")"; rb2="$(git $DB rev-parse dqw 2>/dev/null)"; lb2="$(git -C "$DQ" rev-parse HEAD)"
+DROP "$DQ" bh2 >/dev/null 2>&1
+git -C "$DQ" reset -q --hard origin/main
+mkdq bh3; RUNJ "$DQ" bh3 "$DQ" 60 调研 > "$T/oh3" 2>&1; h3=$?; rmode="$(git $DB rev-parse dqw 2>/dev/null)"
+git -C "$DQ" reset -q --hard origin/main; printf 'm\n' > "$DQ/mode.txt"; git -C "$DQ" add mode.txt; git -C "$DQ" commit -qm 本机加; lmode="$(git -C "$DQ" rev-parse HEAD)"
+mkdq bh4; RUNJ "$DQ" bh4 "$DQ" 60 调研 > "$T/oh4" 2>&1; h4=$?; rh4="$(cat "$T/oh4")"; rm2="$(git $DB rev-parse dqw 2>/dev/null)"; lm2="$(git -C "$DQ" rev-parse HEAD)"
+DROP "$DQ" bh4 >/dev/null 2>&1
+git -C "$DQ" reset -q --hard origin/main
+mkdq bh5; RUNJ "$DQ" bh5 "$DQ" 60 调研 > "$T/oh5" 2>&1; h5=$?; rren="$(git $DB rev-parse dqw 2>/dev/null)"
+git -C "$DQ" reset -q --hard origin/main; echo old > "$DQ/old.txt"; git -C "$DQ" add old.txt; git -C "$DQ" commit -qm 本机加; lren="$(git -C "$DQ" rev-parse HEAD)"
+mkdq bh6; RUNJ "$DQ" bh6 "$DQ" 60 调研 > "$T/oh6" 2>&1; h6=$?; rh6="$(cat "$T/oh6")"; rr2="$(git $DB rev-parse dqw 2>/dev/null)"; lr2="$(git -C "$DQ" rev-parse HEAD)"
+DROP "$DQ" bh6 >/dev/null 2>&1
+[ "$h1" = 0 ] && [ "$h2" != 0 ] && [ "$h2" != 75 ] && has "$rh2" '内容也不同' && [ "$rb2" = "$rb" ] && [ "$lb2" = "$lb" ] && [ "$h3" = 0 ] && [ "$h4" != 0 ] && has "$rh4" '内容也不同' && [ "$rm2" = "$rmode" ] && [ "$lm2" = "$lmode" ] && [ "$h5" = 0 ] && [ "$h6" != 0 ] && has "$rh6" '内容也不同' && [ "$rr2" = "$rren" ] && [ "$lr2" = "$lren" ]; rc35h=$?
+[ "$rc35h" = 0 ] || { echo "--35h h=$h1/$h2/$h3/$h4/$h5/$h6 rb=[$rb/$rb2] rmode=[$rmode/$rm2] rren=[$rren/$rr2]--"; head -30 "$T/oh2" "$T/oh4" "$T/oh6"; }
+ok "35h 二进制、改权限、改名：内容对不上算对不上，拦下不被 -f 盖掉" $rc35h
+python3 "$H/scripts/placing.py" release --path "$oh" >/dev/null 2>&1
+printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"; cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"; cd "$SP"
 
 # 28. rc=0 也把“不能快进留在 refs/fac”打出来：fac 退出打印段读 driver-pull.log（负向核对：删掉就红）
 grep -q '不能快进' "$H/scripts/fac"; ok "rc=0 也把不能快进留在 refs/fac 打出来" $?

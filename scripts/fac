@@ -1181,9 +1181,12 @@ PYM
   case "$stage:$rc" in
   push:*[1-9]*|prepare:*[1-9]*|start:*[1-9]*)
     tryn=${FAC_RETRY:-0}; prot=0
+    # 换哪处都一样失败的推送（驱动输出里有“推送必败：”开头的行：refspec 冲突、对象缺失、工作树没有提交，不是网络、权限、磁盘）：冷却、换处只是空转，
+    # 释放占用、照驱动的退出码非零退出；git 原文在 driver-push.log，结尾的失败原因里带出来
+    if [ "$stage" = push ] && grep -q '^推送必败：' "$out/driver-push.log" 2>/dev/null; then why="换哪处都一样会失败，见下面失败原因里的 git 原文"
     # 重派保护拦下的 push（驱动输出里有“重派保护：”开头的行）：远程还有没回本机的东西，释放占用、换处重派等于把它丢在那处。
     # 占用标保留（不释放、不过期），不冷却、不换处，照驱动自己的退出码非零退出；再派同名活时 run 开头先自动再拉回
-    if [ "$stage" = push ] && grep -q '^重派保护：' "$out/driver-push.log" 2>/dev/null; then prot=1; why=""
+    elif [ "$stage" = push ] && grep -q '^重派保护：' "$out/driver-push.log" 2>/dev/null; then prot=1; why=""
     elif [ "$stage" = prepare ] && grep -q '^材料缺：' "$out/driver-prepare.log" 2>/dev/null; then why="material"   # 排在钉场所前面：钉了也按材料报（不冷却，照 77 退）
     elif [ -n "$user_host" ]; then why="你用 FAC_HOST 限定了 $user_host"
     elif [ "$tryn" -ge 2 ]; then why="自动重选 2 次已用完"
@@ -1202,8 +1205,14 @@ PYM
       FAC_MAT_SKIP="${FAC_MAT_SKIP:+$FAC_MAT_SKIP$'\n'}$place_name"$'\t'"$(grep -m1 '^FACMATSKIP ' "$out/driver-prepare.log" | cut -d' ' -f2-)" FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
     fi
     if [ "$prot" = 1 ]; then
+      if grep -q '^重派保护：.*内容也不同' "$out/driver-push.log" 2>/dev/null; then
+        # 远程分支上的提交内容不在本机（驱动比过内容）：被拦的这一轮没启动过工人，它自己的占用释放，不占名额；原来那一轮没拉回的保留照旧。
+        # 提交留在本机 refs/fac/<活名>，不要了用驱动打的丢弃命令（fac health --drop <活名> <工人>）
+        echo "push 失败（rc=${rc}）：重派保护拦下，远程分支上的提交内容不在本机（提交号、差的文件、比较命令、丢弃命令见上）。这轮没启动过工人，占用已释放；不冷却、不换处" | tee -a "$out/placement.txt" >&2
+      else
       keep_lease=1; hold_lease "重派保护拦下 push：远程的东西待拉回"
       echo "push 失败（rc=${rc}）：重派保护拦下，远程还有没回本机的东西。不释放占用、不冷却、不换处；再派同名活会先自动再拉回" | tee -a "$out/placement.txt" >&2
+      fi
     elif [ -n "$why" ]; then echo "$stage 失败（rc=${rc}）：${why}，不冷却、不重选" | tee -a "$out/placement.txt" >&2
     else
       echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
@@ -1249,6 +1258,8 @@ PYM
     if [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
     elif [ -s "$out/driver-remote.log" ]; then echo "（远程 driver.log 末尾）"; report_tail 800 "$out/driver-remote.log"
     elif [ -s "$out/driver-pull.log" ]; then report_tail 400 "$out/driver-pull.log"
+    # push/prepare/start 没过：驱动那一步的输出末尾带出来（推送失败的 git 原文在里面），不说“工人没留下错误信息”
+    elif [ -n "$stage" ] && [ -s "$out/driver-$stage.log" ]; then echo "（驱动 $stage 的输出末尾）"; report_tail 800 "$out/driver-$stage.log"
     else echo "工人没留下错误信息"; fi
     if [ "$rc" = 127 ] && grep -q 'No such file' "$out/driver-remote.log" 2>/dev/null; then
       echo "提示：缺的文件多半是启动脚本引用的主控机文件——把它所在目录写进 <启动脚本所在目录>/$eng.kit（每行一个），重派"; fi; fi
@@ -1798,6 +1809,46 @@ tidy)
     elif [ "${1:-}" = --yes ]; then git -C "$ROOT" worktree remove "$w" && { [ -z "$b" ] || git -C "$ROOT" branch -qD "$b"; echo "已删 $n"; }
     else echo "可删 $n"; fi; done ;;
 health)
+  # fac health --drop <活名> <工人>：丢弃远程没拉回的分支。重派保护说内容真不同的那次，驱动留下 _tmp/factory/<活名>/out-<工人>/discard.env。
+  # 那份记录只是数据（逐行 键=值），不执行：这里只读白名单里的键，值逐个核过，按值传环境变量，调本 skill 自己的 remote.sh discard
+  # （核对、删除、释放都在驱动里：删以前重核远程，核不上拒绝、远程不动）。驱动、输出目录、任务书、仓库名这些路径由这里现算，不从记录里来；
+  # 记录解开软链接必须还在本项目的 _tmp/factory/<活名>/out-<工人>/ 里
+  if [ "${1:-}" = --drop ]; then
+    dj="${2:?写清活名和工人：fac health --drop <活名> <工人>}"; wk="${3:?写清工人：fac health --drop ${2:-} <工人>}"; okjob "$dj"
+    case "$wk" in ''|*[!A-Za-z0-9_-]*) die "工人名不对：${wk}。只许字母、数字、下划线、减号";; esac
+    # 真路径（同 _self）：文件本身是软链接就逐级解开，目录里的交给 cd 和 pwd -P
+    rpath() { local p="$1" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" || break; r="$(readlink "$p")" || break
+        case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done
+      if [ -d "$p" ]; then (cd "$p" 2>/dev/null && pwd -P); else d="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" && printf '%s/%s\n' "$d" "$(basename "$p")"; fi; }
+    fdir="$(rpath "$FD")/$dj/out-$wk"; f="$fdir/discard.env"
+    [ -d "$fdir" ] && [ -f "$f" ] || die "没有可丢的：${dj}（${wk}）没被重派保护以“内容也不同”拦过，或已经丢过"
+    [ "$(rpath "$f")" = "$fdir/discard.env" ] || die "不丢：丢弃记录 ${FD}/${dj}/out-${wk}/discard.env 解开软链接以后不在本项目 _tmp/factory/${dj}/out-${wk}/ 里"
+    sz="$(wc -c < "$f" | tr -d ' ')"; [ "$sz" -le 16384 ] || die "不丢：丢弃记录有 ${sz} 字节，不像驱动写的，远程没动"
+    tr -d '\000' < "$f" | cmp -s - "$f" || die "不丢：丢弃记录里有 NUL 字节，远程没动"
+    wl=' FAC_PLACE_CONN FAC_JOB FAC_ENGINE FAC_WORKTREE FAC_TMO FAC_DROP_SHA FAC_LEASE_FILE FAC_PLACE_CONNECT '; seen=' '; de=()
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in FAC_[A-Z_]*=*) ;; *) die "不丢：丢弃记录里有不是 键=值 的行，远程没动";; esac
+      k="${line%%=*}"; v="${line#*=}"
+      case "$wl" in *" $k "*) ;; *) die "不丢：丢弃记录里的键 $k 不在白名单里，远程没动";; esac
+      case "$seen" in *" $k "*) die "不丢：丢弃记录里的键 $k 出现了两次，远程没动";; esac; seen="${seen}${k} "
+      case "$v" in -*|*[[:cntrl:]]*) die "不丢：丢弃记录里 ${k} 的值带控制字符或以 - 开头，远程没动";; esac
+      case "$k" in
+      FAC_JOB) [ "$v" = "$dj" ] || die "不丢：记录里记的活名是 ${v}，和 ${dj} 对不上，远程没动";;
+      FAC_ENGINE) [ "$v" = "$wk" ] || die "不丢：记录里记的工人是 ${v}，和 ${wk} 对不上，远程没动";;
+      FAC_PLACE_CONN) case "$v" in ''|*[!A-Za-z0-9_.@:+-]*) die "不丢：记录里的连接名不对：${v}，远程没动";; esac;;
+      FAC_TMO) case "$v" in ''|*[!0-9]*) die "不丢：记录里的 FAC_TMO 不是整数，远程没动";; esac; { [ "$v" -ge 1 ] && [ "$v" -le 86400 ]; } || die "不丢：记录里的 FAC_TMO=${v} 不在 1 到 86400，远程没动";;
+      FAC_DROP_SHA) { [ "${#v}" = 40 ] || [ "${#v}" = 64 ]; } && case "$v" in *[!0-9a-f]*) die "不丢：记录里的提交号不是十六进制：${v}，远程没动";; esac || die "不丢：记录里的提交号长度不对：${v}，远程没动";;
+      FAC_WORKTREE) wtok=0; while IFS= read -r w; do [ -n "$w" ] && [ "$(rpath "$w")" = "$(rpath "$v")" ] && wtok=1; done < <(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+        [ "$wtok" = 1 ] || die "不丢：记录里的工作树 ${v} 不是本项目登记的工作树，远程没动";;
+      FAC_LEASE_FILE) [ ! -e "$v" ] || case "$(rpath "$v")" in "$(rpath "$CF/leases")/"*) ;; *) die "不丢：记录里的占用登记 ${v} 不在本机 leases 目录里，远程没动";; esac;;
+      FAC_PLACE_CONNECT) cxok=0; for c in "$CFG"/ext/places/*/connect "$HERE"/places/*/connect; do [ -e "$c" ] && [ "$(rpath "$c")" = "$(rpath "$v")" ] && cxok=1; done
+        [ "$cxok" = 1 ] || die "不丢：记录里的 connect ${v} 不是本机登记的场所插件带的，远程没动";;
+      esac
+      de+=("$k=$v")
+    done < "$f"
+    for r in FAC_PLACE_CONN FAC_JOB FAC_ENGINE FAC_WORKTREE FAC_DROP_SHA; do case "$seen" in *" $r "*) ;; *) die "不丢：丢弃记录里缺 ${r}，远程没动";; esac; done
+    env "${de[@]}" FAC_ROLE=作者 FAC_BRIEF="$FD/$dj/brief.run.md" FAC_OUT="$FD/$dj/out-$wk" FAC_BASE="$BASE" FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)" FAC_NOTE_DIR="$FD/$dj/out-$wk" bash "$HERE/drivers/remote.sh" discard; exit $?
+  fi
   # 一眼看全：主线、没读的巡园、挂着的条件、在跑的活、插件场所空着还是在用。主幕僚每次醒来先跑它。有要马上处理的退出 1。
   # 新用户第一次用：还没定用哪些工人、这台机器也没派过活
   [ -z "${FAC_ENGINES:-}" ] && [ ! -d "$CFG/running" ] && echo "【第一次用】先跑 fac agents 和 fac resources，把能用的工人和机器列给用户看；用户定了用哪些，再 fac agents use <工人名…>"
