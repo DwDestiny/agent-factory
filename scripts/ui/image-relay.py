@@ -211,9 +211,10 @@ def parse_image_response(status, headers, body, conf):
             return base64.b64decode(first["b64_json"], validate=True)
         except (ValueError, TypeError):
             raise UpstreamFailed("上游回的图像数据解不开")
-    url = first.get("url") or data.get("url") if isinstance(data, dict) else ""
+    url = (first.get("url") or data.get("url")) if isinstance(data, dict) else ""
     if url:
-        req = urllib.request.Request(url)   # 结果地址多半自带签名；不把密钥转给它
+        url = urllib.parse.urljoin(conf["upstream"] + "/", url)   # 上游回相对地址也接得住；多半自带签名，不把密钥转给它
+        req = urllib.request.Request(url)
         st, _h, blob = http_open(req, conf["timeout_s"], conf["key"])
         if 200 <= st < 300 and blob:
             return blob

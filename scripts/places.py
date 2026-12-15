@@ -787,6 +787,11 @@ def probe_place(place, fresh=False, now=time.time):
             static_fresh = nowt - cached.get("static_ts", 0) < STATIC_TTL
             dynamic_fresh = nowt - cached.get("dynamic_ts", 0) < DYNAMIC_TTL
             if static_fresh and dynamic_fresh:
+                if typ == "local":
+                    cached = dict(cached)
+                    facts_now = dict(cached.get("facts") or {})
+                    facts_now["image"] = "ok" if image_configured() else "no"   # 生图配置派工时现看，不吃两分钟缓存
+                    cached["facts"] = facts_now
                 return cached
     script = probe_script(place)
     if typ == "local":
