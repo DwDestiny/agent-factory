@@ -546,9 +546,9 @@ waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; b=$?
 stop_pump
 accst="$(cut -f6 _tmp/factory/prcpt-验收/accept.tsv 2>/dev/null)"
 python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.json")).get("verdicts",{}).get("prcpt",{}).get("验收")=="YES" else 1)'; c=$?
-bash "$F" receipt "$T/r/_tmp/wt-prcpt" prcpt-验收 > "$T/rcp.out" 2>&1; d=$?
+bash "$F" receipt wt-prcpt prcpt-验收 > "$T/rcp.out" 2>&1; d=$?
 echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep
-bash "$F" land "$T/r/_tmp/wt-prcpt" 标题 "$T/body" > "$T/land.out" 2>&1; e=$?
+bash "$F" land wt-prcpt 标题 "$T/body" > "$T/land.out" 2>&1; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ "$accst" = VERIFIED ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && grep -q '== 验收 prcpt-验收：VERIFIED' "$T/pump.out" && git cat-file -e origin/main:prcpt 2>/dev/null; r=$?
 [ $r = 0 ] || { echo "--42x accept=$accst rcps=$a,$b,$c,$d,$e--"; cat "$T/pump.out" "$T/rcp.out" "$T/land.out" 2>/dev/null | tail -60; }
 ok "泵派验收 VERIFIED：accept.tsv、泵状态、receipt、land 验收闸全走通" $r
