@@ -66,6 +66,58 @@ for x in n1 n2; do bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done; 
 [ $a = 0 ] && has "$(cat "$T/o")" '剔出 n2：验收以后改动变了' && has "$(cat "$T/o")" 'rebase origin/main' && ! has "$(cat "$T/o")" '没有验收回执' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git show origin/main:f | tr '\n' ' ')" = 'l1 l2x l3 l4 l5 l6 l7 l8 ' ] && [ -d _tmp/wt-n2 ] && [ "$(cat "$T/landtitle")" = '合 1 件：标题-n1' ] && [ "$(LC_ALL=C awk -F'\t' '$2=="验收"&&$3=="factory-n2"' _tmp/factory/blocked.tsv | wc -l | tr -d " ")" = 1 ]; bok "批里两件改得近：后一件叠在前一件上合并不冲突，但进主线的改动和验收时的不一样（指纹变了），原回执不作数，剔出并说清要先变基再重验；前一件照合" $?
 mk o1 o1; mkdir -p _tmp/factory/o1; printf '标题-o1\n\n做了 o1，验过\n' > _tmp/factory/o1/land.md; bash "$F" receipt wt-o1 --user 看过了 >/dev/null; FAKE_SAY='结论：NO' bash "$F" run engb j1 "$T/r/_tmp/wt-o1" 60 审查 >/dev/null 2>&1; mkb o2; n0=$(cnt); bl wt-o1 wt-o2; a=$?
 [ $a = 0 ] && has "$(cat "$T/o")" '剔出 o1：审查判的是 NO，之后没改过' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log --format=%s -1 origin/main)" = '标题-o2' ] && [ "$(LC_ALL=C awk -F'\t' '$2=="审查"&&$3=="factory-o1"' _tmp/factory/blocked.tsv | wc -l | tr -d " ")" = 1 ]; bok "批里的件照单件查审查：判了 NO 之后没改过的剔出，其余照合" $?
+# 回执指纹按“自己改的内容”认：两件都在 CHANGELOG 同一节加行，先合一件，另一件变基后回执照样有效；单件和批次都过
+# （负向核对：land 退回只按带 3 行上下文的旧指纹查回执，变基后上下文变了，dch2 和批里的 dch4 都被拦，红）
+git worktree add -q --detach "$T/cwt" origin/main
+printf '# 更新日志
+
+## 未发
+
+- 原有
+
+## 0.1
+
+- 旧版
+' > "$T/cwt/CHANGELOG.md"
+git -C "$T/cwt" add CHANGELOG.md; git -C "$T/cwt" commit -qm 加更新日志; git -C "$T/cwt" push -q origin HEAD:main; git worktree remove --force "$T/cwt"; git fetch -q
+mkdoc() { bash "$F" wt "$1" >/dev/null 2>&1; python3 - "_tmp/wt-$1/CHANGELOG.md" "$1" "$2" <<'PYDOC'
+import sys
+path, name, where = sys.argv[1:4]
+nl = chr(10)
+text = open(path, encoding="utf-8").read()
+line = "- %s" % name + nl
+if where == "top":
+    text = text.replace("## 未发" + nl, "## 未发" + nl + nl + line, 1)
+elif where == "btop":
+    text = text.replace("## 批合" + nl, "## 批合" + nl + nl + line, 1)
+elif where == "bend":
+    text = text.replace("- 批原" + nl, "- 批原" + nl + line, 1)
+else:
+    text = text.replace("- 原有" + nl, "- 原有" + nl + line, 1)
+open(path, "w", encoding="utf-8").write(text)
+PYDOC
+  git -C "_tmp/wt-$1" add CHANGELOG.md; git -C "_tmp/wt-$1" commit -qm "$1"; mkdir -p "_tmp/factory/$1"; printf '标题-%s\n\n做了 %s，验过\n' "$1" "$1" > "_tmp/factory/$1/land.md"; bash "$F" receipt "wt-$1" --user 看过了 >/dev/null; }
+mkdoc dch1 top; mkdoc dch2 end; n0=$(cnt)
+echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; FAC_CHECK=true bash "$F" land wt-dch1 标题 "$T/body" > "$T/o" 2>&1; a=$?
+git -C _tmp/wt-dch2 fetch -q origin; git -C _tmp/wt-dch2 rebase -q origin/main > "$T/rebase.out" 2>&1; rb=$?
+echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; FAC_CHECK=true bash "$F" land wt-dch2 标题 "$T/body" > "$T/o" 2>&1; b=$?
+[ $a = 0 ] && [ $rb = 0 ] && [ $b = 0 ] && [ "$(cnt)" = $((n0+2)) ] && git show origin/main:CHANGELOG.md | grep -q '^- dch1$' && git show origin/main:CHANGELOG.md | grep -q '^- dch2$'; c=$?
+[ $c = 0 ] || { echo "--dch a=$a rb=$rb b=$b--"; cat "$T/rebase.out" "$T/o" 2>/dev/null | tail -30; }
+bok "CHANGELOG 同一节各加一行：先合一件，另一件变基没冲突、自己改的内容没变，回执照样有效" $c
+git worktree add -q --detach "$T/cwt" origin/main; python3 -c 'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("\n## 0.1\n","\n## 批合\n\n- 批原\n\n## 0.1\n",1); open(p,"w",encoding="utf-8").write(s)' "$T/cwt/CHANGELOG.md"; git -C "$T/cwt" add CHANGELOG.md; git -C "$T/cwt" commit -qm 加批合小节; git -C "$T/cwt" push -q origin HEAD:main; git worktree remove --force "$T/cwt"; git fetch -q
+mkdoc dch3 btop; mkdoc dch4 bend; n0=$(cnt); : > "$T/cin"; bl wt-dch3 wt-dch4; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && git show origin/main:CHANGELOG.md | grep -q '^- dch3$' && git show origin/main:CHANGELOG.md | grep -q '^- dch4$'; bok "CHANGELOG 同一节两件走 --batch：叠进批次后内容没变，两张回执都认，整批照合" $?
+# 自己改的那一行真变了：内容指纹变，回执作废（负向核对：只看零上下文还不比零指纹本身，会误放，红）
+mkdoc dmod end; python3 -c 'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("- dmod\n","- dmod-改过了\n",1); open(p,"w",encoding="utf-8").write(s)' _tmp/wt-dmod/CHANGELOG.md; git -C _tmp/wt-dmod commit -qam 改自己那行; n0=$(cnt)
+echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; FAC_CHECK=true bash "$F" land wt-dmod 标题 "$T/body" > "$T/o" 2>&1; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '没有验收回执' && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-dmod ]; bok "变基后又真改了 CHANGELOG 一行：内容指纹变，回执作废，land 拦下" $?
+# 旧算法开在扁平文件名下的回执继续认（负向核对：删了 legacy 兜底，oldr 没有 v2 文件可认，红）
+mkdoc oldr end; oldz="$(python3 "$H/scripts/receiptid.py" "_tmp/wt-oldr" 'origin/main...HEAD' | python3 -c 'import sys; print(sys.stdin.read().rstrip("\n").split("\x1f")[0])')"; oldl="$(git -C _tmp/wt-oldr diff --binary --full-index origin/main...HEAD | git patch-id --verbatim | cut -d' ' -f1)"
+rm -f "_tmp/factory/receipts/v2-$oldz"; printf 'VERIFIED\t%s\tfactory-oldr\t旧验收\n' "$(date -u +%FT%TZ)" > "_tmp/factory/receipts/$oldl"; n0=$(cnt)
+echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; FAC_CHECK=true bash "$F" land wt-oldr 标题 "$T/body" > "$T/o" 2>&1; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ]; bok "旧算法开的回执继续认：扁平文件名还在就有效，不要求重开" $?
+rm -rf _tmp/wt-dmod; git branch -qD factory/dmod 2>/dev/null || :
+
 # 摘进批次的提交保住原作者：执行人是机器默认的署名，主线上的提交还是各件自己的作者
 for x in w1 w2; do mk $x $x; git -C "_tmp/wt-$x" -c user.name="Worker-$x" -c user.email="$x@example.invalid" commit -q --amend --no-edit --reset-author; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s，验过\n' $x $x > "_tmp/factory/$x/land.md"; bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done
 d1="$(git -C _tmp/wt-w1 log -1 --format=%at)"; n0=$(cnt); GIT_AUTHOR_NAME=Ubuntu GIT_AUTHOR_EMAIL=ubuntu@localhost GIT_COMMITTER_NAME=Ubuntu GIT_COMMITTER_EMAIL=ubuntu@localhost bl wt-w1 wt-w2; a=$?

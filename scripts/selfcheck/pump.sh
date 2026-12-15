@@ -49,6 +49,26 @@ case "$job" in
   *no1*) say="结论：NO" ;;
   *-审查|*-验收) say="结论：YES" ;;
 esac
+case "$job" in
+  *-审查|*-验收) ;;   # 评审、验收不改产品代码
+  *) echo "$job $RANDOM" >> "$1/change.txt"; git -C "$1" add change.txt 2>/dev/null && git -C "$1" commit -qm "$job 作者改动" 2>/dev/null || : ;;
+esac
+case "$job" in
+  *-验收)
+    vd=VERIFIED; tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; fail=""
+    case "$job" in
+      *novd*) vd= ;;
+      *wronground*) tok=r0-别的轮 ;;
+      *nv*|*no1*) vd=NOT_VERIFIED; fail="没过：下单走不通" ;;
+      *prace-验收|*prearly-验收|*pgap-验收) [ -d "$out/old" ] || { vd=NOT_VERIFIED; fail="没过：下单走不通"; } ;;
+    esac
+    if [ -n "$vd" ]; then
+      ed="$1/_tmp/evidence"; mkdir -p "$ed"; echo 步骤 > "$ed/1.txt"
+      { printf '%s\n' "$vd"; printf '轮次：%s\n' "$tok"; printf '体检：0\n'; [ -z "$fail" ] || printf '%s\n' "$fail"; printf '跳过的地图行：无\n'; } > "$ed/verdict"
+    else
+      mkdir -p "$1/_tmp/evidence"; echo 步骤 > "$1/_tmp/evidence/1.txt"
+    fi ;;
+esac
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
 echo "$rc" > "$out/rc"; exit "$rc"
 E
@@ -584,6 +604,67 @@ stop_pump
 grep -q '派：pm-ext-审查（devin' "$T/pump.out"; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·验收审查自带引擎行也避开作者那家" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
+
+# 42x. 队列里的验收走 fac accept 的同一套收尾：VERIFIED 记进 accept.tsv 和泵状态，回执能开，land 的验收闸能过
+printf 'FAC_UI=no
+FAC_CHECK=test -f prcpt
+' > .factory/config
+printf '#!/usr/bin/env bash
+git -C "$1" push -q origin "HEAD:main"
+' > .factory/land; chmod +x .factory/land; commit_factory
+mk prcpt prcpt
+printf '{"t":"x","job":"prcpt","engine":"zcode","role":"作者","br":"factory-prcpt","ver":"x"}
+' >> _tmp/factory/tally.jsonl
+qjob prcpt-验收 验收 zcode 0.5 "需要：无界面"
+start_pump
+waitfor '[ -s _tmp/factory/prcpt-验收/accept.tsv ] || ! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; b=$?
+stop_pump
+accst="$(cut -f6 _tmp/factory/prcpt-验收/accept.tsv 2>/dev/null)"
+python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.json")).get("verdicts",{}).get("prcpt",{}).get("验收")=="YES" else 1)'; c=$?
+bash "$F" receipt wt-prcpt prcpt-验收 > "$T/rcp.out" 2>&1; d=$?
+echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep
+bash "$F" land wt-prcpt 标题 "$T/body" > "$T/land.out" 2>&1; e=$?
+[ $a = 0 ] && [ $b = 0 ] && [ "$accst" = VERIFIED ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && grep -q '== 验收 prcpt-验收：VERIFIED' ".factory/pump/prcpt-验收.log" && git --git-dir="$T/sp.git" cat-file -e main:prcpt 2>/dev/null; r=$?
+[ $r = 0 ] || { echo "--42x accept=$accst rcps=$a,$b,$c,$d,$e--"; cat "$T/pump.out" "$T/rcp.out" "$T/land.out" 2>/dev/null | tail -60; }
+ok "泵派验收 VERIFIED：accept.tsv、泵状态、receipt、land 验收闸全走通" $r
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/prcpt-验收; rm -f _tmp/factory/holds/factory-prcpt
+
+# 42y. NOT_VERIFIED：叫醒带原结论和 verdict 里没过的是哪一条；不写 verdict 才说没写出能认的结论；轮次不对不算数
+mkacc() { mk "$1" "$1"; printf '{"t":"x","job":"%s","engine":"zcode","role":"作者","br":"factory-%s","ver":"x"}
+' "$1" "$1" >> _tmp/factory/tally.jsonl; qjob "$1-验收" 验收 zcode 0.5 "需要：无界面"; }
+mkacc pnv
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：验收 NO' "$T/pump.out" && grep -q 'NOT_VERIFIED：下单走不通' "$T/pump.out" && ! grep -q '没写出能认的结论' "$T/pump.out" && [ "$(cut -f6 _tmp/factory/pnv-验收/accept.tsv)" = NOT_VERIFIED ]; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵派验收 NOT_VERIFIED：叫醒写原结论和没过的一条" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pnv-验收 _tmp/wt-pnv; git branch -qD factory/pnv 2>/dev/null || :
+mkacc pnovd
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：验收 判不了' "$T/pump.out" && grep -q '没写出能认的结论' "$T/pump.out" && [ "$(cut -f6 _tmp/factory/pnovd-验收/accept.tsv)" = INCONCLUSIVE ]; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵派验收没写 verdict：才说没写出能认的结论" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pnovd-验收 _tmp/wt-pnovd; git branch -qD factory/pnovd 2>/dev/null || :
+mkacc wronground
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+grep -q '^叫醒：验收 判不了' "$T/pump.out" && grep -q '轮次不对' "$T/pump.out" && [ "$(cut -f6 _tmp/factory/wronground-验收/accept.tsv)" = INCONCLUSIVE ]; b=$?
+python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.json")).get("verdicts",{}).get("wronground",{}).get("验收")!="YES" else 1)'; c=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵派验收 verdict 轮次不对：不算数，不记 YES" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/wronground-验收 _tmp/wt-wronground; git branch -qD factory/wronground 2>/dev/null || :
+
+# 42z. fac accept 拒派的（作者工作树没提交干净）：泵不换场所重派，叫醒说清原原因，任务书回队
+mk pdirty pdirty
+printf '{"t":"x","job":"pdirty","engine":"zcode","role":"作者","br":"factory-pdirty","ver":"x"}
+' >> _tmp/factory/tally.jsonl
+echo 没提交 >> _tmp/wt-pdirty/pdirty
+qjob pdirty-验收 验收 zcode 0.5 "需要：无界面"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+cnt=$(grep -c '^派：pdirty-验收' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
+grep -q '作者的工作树不干净，先提交' "$T/pump.out" && ! grep -q '换场所重派' "$T/pump.out" && [ "$cnt" = 1 ] && [ -f .factory/queue/pdirty-验收/brief.md ] && [ ! -e _tmp/factory/pdirty-验收/accept.tsv ]; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "泵派验收被 fac accept 拒派：叫醒原原因，不当环境失败重派" $?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdirty-验收 _tmp/wt-pdirty; git branch -qD factory/pdirty 2>/dev/null || :
 
 # 43. 没写结论/判不了：当没过叫醒并记一轮
 qjob pinc 审查 zcode 0.5 ""

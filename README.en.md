@@ -326,7 +326,7 @@ When the project's origin is on a company-internal code platform and a place plu
 
 Cleanup after every job, so disk and inodes don't run out: each job's temporary files live in its own directory (`_tmp/factory/<job>/out-<worker>/tmp` on this machine, `~/fac/out/<job>/tmp` on a remote machine) and are deleted as soon as the job ends. On a remote machine, once the results are pulled back and checked, `~/fac/out/<job>` and `~/fac/work/<job>` go together; after a failed pull, or while a recovery is pending, they stay and go once the recovery succeeds. Before every dispatch to a remote machine it sweeps leftovers: only those untouched for days, not used by any process, with no lease on the controller, and with no uncommitted changes, no ignored files (dependency caches such as `node_modules` do not count) and no unpushed commits in the work directory are deleted; if anything is unclear it is kept and said. Only leftovers dispatched by this same controller are swept (the result directory records a random controller id); another controller's are left alone, and old directories without that mark wait 14 days. Expired `fac/mat-<commit>` material branches in the bare repository go too. Days to keep: `FAC_KEEP_DAYS` (default 3). A place whose free disk or free inodes are under the floor takes no jobs (`FAC_DISK_MIN` default 5G, `FAC_INODE_MIN` default 10%), and `fac health` lists both for this machine and every place, flagging anything under the floor.
 
-`fac` reads `.factory` from the main checkout. If that checkout is on another branch, `.factory` has files not committed into the repository, or it differs from the main branch on `origin`, `fac health` reports it and author dispatch and merging stop. Only runtime state under `queue/` and `pump/` is exempt; other `.factory` files still count as uncommitted even when `.gitignore` excludes them. To bypass once, set `FAC_FACTORY_MISMATCH=<reason>`.
+`fac` reads `.factory` from the main checkout. If that checkout is on another branch, `.factory` has files not committed into the repository, or it differs from the main branch on `origin`, `fac health` reports it and author dispatch and merging stop. Only runtime state under `queue/` and `pump/` is exempt; other `.factory` files still count as uncommitted even when `.gitignore` excludes them. To bypass once, set `FAC_FACTORY_MISMATCH=<reason>`. For a queued job, put `绕过：项目配置 <reason>` in the brief header: it covers that job and that version of the brief only, and never opens the acceptance, review, merge or release gates.
 
 Adding another AI tool takes one small script: see [scripts/engines/README.md](scripts/engines/README.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
 
@@ -346,7 +346,7 @@ Lauren Tan ([@poteto](https://x.com/poteto)), known to Chinese developers as "Si
 |---|---|
 | Trust first, then parallelize | The first task goes all the way through before a second starts |
 | Give each project its own verification skill | One command, `fac verifier`, has an AI build it |
-| A verdict belongs to a specific change | Approvals are tied to the change's fingerprint: rebase is fine, edits are not |
+| A verdict belongs to a specific change | Approvals are tied to the change's fingerprint: rebase is fine, edits or changed surrounding code are not |
 | Turn lessons into checks, not documents | Repeated mistakes move up a step |
 | Load instructions by situation | Small guides, each read only when needed |
 

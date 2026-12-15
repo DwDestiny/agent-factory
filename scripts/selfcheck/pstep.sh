@@ -21,6 +21,26 @@ case "$job" in
   *-审查|*-验收) say="结论：YES" ;;
 esac
 printf '%s\n' "${4:-}" > "$out/tmo"
+case "$job" in
+  *-审查|*-验收) ;;   # 评审、验收不改产品代码
+  *) echo "$job $RANDOM" >> "$1/change.txt"; git -C "$1" add change.txt 2>/dev/null && git -C "$1" commit -qm "$job 作者改动" 2>/dev/null || : ;;
+esac
+case "$job" in
+  *-验收)
+    vd=VERIFIED; tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; fail=""
+    case "$job" in
+      *novd*) vd= ;;
+      *wronground*) tok=r0-别的轮 ;;
+      *nv*|*no1*) vd=NOT_VERIFIED; fail="没过：下单走不通" ;;
+      *prace-验收|*prearly-验收|*pgap-验收) [ -d "$out/old" ] || { vd=NOT_VERIFIED; fail="没过：下单走不通"; } ;;
+    esac
+    if [ -n "$vd" ]; then
+      ed="$1/_tmp/evidence"; mkdir -p "$ed"; echo 步骤 > "$ed/1.txt"
+      { printf '%s\n' "$vd"; printf '轮次：%s\n' "$tok"; printf '体检：0\n'; [ -z "$fail" ] || printf '%s\n' "$fail"; printf '跳过的地图行：无\n'; } > "$ed/verdict"
+    else
+      mkdir -p "$1/_tmp/evidence"; echo 步骤 > "$1/_tmp/evidence/1.txt"
+    fi ;;
+esac
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
 echo "$rc" > "$out/rc"; exit "$rc"
 E

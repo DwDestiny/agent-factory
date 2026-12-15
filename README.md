@@ -318,7 +318,7 @@ npx github:DwDestiny/agent-factory
 
 干完自动清理，磁盘和 inode 别用光：每件活的临时文件关在它自己的目录里（本机在 `_tmp/factory/<活名>/out-<工人>/tmp`，远程在 `~/fac/out/<活名>/tmp`），活一结束就删；远程的结果拉回、核对过以后，`~/fac/out/<活名>` 和 `~/fac/work/<活名>` 一起删，拉回失败、等恢复的留着，恢复成功再删。每次往远程派工前顺手扫一遍：几天没动、没人在用、主控机上没有它的占用登记、工作目录没有未提交改动、没有被忽略的文件（`node_modules` 这类依赖缓存不算）、也没有没推回的提交的残留才删，有一样说不准就留下并说一句；只删这台主控机自己派的（结果目录里记着随机生成的主控机编号），别的机器派的不碰，没有标记的老目录满 14 天才动；裸仓库里过期的 `fac/mat-<提交号>` 材料分支也删。保留天数 `FAC_KEEP_DAYS`（缺省 3）。磁盘剩余、inode 剩余低于下限的场所不派（`FAC_DISK_MIN` 缺省 5G，`FAC_INODE_MIN` 缺省 10%），`fac health` 把本机和各处的这两样都列出来，低于下限标【要处理】。
 
-`fac` 读的是主检出的 `.factory`：主检出停在别的分支、`.factory` 有没入库的文件，或和 `origin` 上的主线不一致时，`fac health` 会报，派作者和合并会拦；只有运行态 `queue/`、`pump/` 不用入库，被 `.gitignore` 排除的其他 `.factory` 文件照样算没入库。确要绕过，每次都要带 `FAC_FACTORY_MISMATCH=理由`。
+`fac` 读的是主检出的 `.factory`：主检出停在别的分支、`.factory` 有没入库的文件，或和 `origin` 上的主线不一致时，`fac health` 会报，派作者和合并会拦；只有运行态 `queue/`、`pump/` 不用入库，被 `.gitignore` 排除的其他 `.factory` 文件照样算没入库。确要绕过，每次都要带 `FAC_FACTORY_MISMATCH=理由`；队列派的活在任务书头部写一行 `绕过：项目配置 <理由>`，只对这一件、这一版有效，验收、审查、合并、发版的闸不开。
 
 接别的 AI 工具只要写一个小脚本，见 [scripts/engines/README.md](scripts/engines/README.md)。不在 GitHub 上的项目也能用，见 [assets/templates/project-rules.md](assets/templates/project-rules.md)。
 
@@ -338,7 +338,7 @@ npx github:DwDestiny/agent-factory
 |---|---|
 | 先可信，再并行 | 第一件活从头走通，才开第二条线 |
 | 给每个项目建一份验收 skill | `fac verifier` 一条命令派人去建 |
-| 验收结论要跟着改动走 | 用改动的指纹开回执，变基不用重验，改内容就要 |
+| 验收结论要跟着改动走 | 用改动的指纹开回执，变基不用重验，改内容、代码周围的实现变了就要 |
 | 教训变成检查，别写成文字 | 反复出错就往上搬一级 |
 | 按场景读流程，不一次全塞给 AI | 流程拆成小份，用到哪份读哪份 |
 
