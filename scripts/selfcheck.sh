@@ -538,7 +538,8 @@ acc VERIFIED enga; b=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\t
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 2 ] && [ "$d" = 0 ]; ok "数验收轮次只数没过的：VERIFIED 的不算，标了环境失败的不算，两轮没过才拦（${a}${b}${c}）" $?
 cp "$T/acc.bak" _tmp/factory/accepts.tsv; printf '# 这几轮的共同前提\n自检后面的用例接着用这条分支验。\n' > _tmp/factory/a1/premise.md
 # 找不到上一轮审查报告（这条分支没审过）：任务书里说一句，不拦（负向核对：找不到就拦，红）
-grep -v $'^factory-x\t' _tmp/factory/reviews.tsv > "$T/rev" && cp "$T/rev" _tmp/factory/reviews.tsv; acc VERIFIED enga; a=$?; has "$(cat _tmp/factory/a1/out-enga/got.md)" '没找到上一轮审查报告'; b=$?
+grep -v $'^factory-x\t' _tmp/factory/reviews.tsv > "$T/rev"; cp "$T/rev" _tmp/factory/reviews.tsv   # 不接 &&：表里只有这条分支的行时 grep 一行没选中、退出 1，照换空表
+acc VERIFIED enga; a=$?; has "$(cat _tmp/factory/a1/out-enga/got.md)" '没找到上一轮审查报告'; b=$?
 cp "$T/rev.bak" _tmp/factory/reviews.tsv; rm -rf _tmp/factory/rvb; ok "找不到上一轮审查报告：验收任务书里说一句，照派不拦（${a}${b}）" $(( a | b ))
 # 受控样板：.factory/config 写 FAC_SAMPLES=<项目根相对或绝对路径>，验收任务书头部列出来（只读）；路径不存在停下说清、不派（负向核对：拿掉 run 里那一行，头部没有这一行，红）
 mkdir -p _tmp/samples; printf 'FAC_SAMPLES=_tmp/samples\n' > .factory/config; acc VERIFIED enga; a=$?
