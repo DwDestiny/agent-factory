@@ -9,7 +9,25 @@ mkdir -p _tmp/factory/rel; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n
 FAKE_SAY='结论：NO' bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" "结论是：NO"; ok "外人判 NO 就不放行" $?
 FAKE_SAY='**结论：YES**' bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1; bash "$F" ready rel > "$T/o" 2>&1; ok "外人判 YES 就放行" $?
 has "$(cat "$T/o")" '没做过发版前体验'; ok "没排版本也没做过体验的，放行时提醒一句" $?
-echo .factory/ >> .git/info/exclude; mkdir -p .factory; printf '| 版本 | 状态 |\n|---|---|\n| v1 | 在做 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; FAC_NO_TRIAL=急 bash "$F" ready rel >/dev/null 2>&1; [ $? = 0 ] && [ $a -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v1 还没过'; ok "有版本规划的，发版前体验没过不放行" $?
+# 发版前条件没兑现：ready 拦并列出哪几条、怎么兑现；空格理由拒且清单不动；兑现后放行（负向核对：空格真跑并 cmp 清单）
+grep -qxF '.factory/' .git/info/exclude || echo .factory/ >> .git/info/exclude; mkdir -p .factory _tmp/factory
+printf '| 版本 | 状态 |\n|---|---|\n| v1 | 在做 |\n' > .factory/versions.md
+printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" factory/rel 7 发版前看一眼 欠着 > _tmp/factory/release-v1.tsv
+bash "$F" ready rel > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '这一版的发版前条件还没兑现' && has "$(cat "$T/o")" 发版前看一眼 && has "$(cat "$T/o")" 'fac hold factory/rel --done'; b=$?
+cp _tmp/factory/release-v1.tsv "$T/rv.bak"; bash "$F" hold factory/rel --done '发版前看一眼 →    → 做到' > "$T/o" 2>&1 && c=1 || c=0; cmp -s "$T/rv.bak" _tmp/factory/release-v1.tsv; d=$?
+bash "$F" hold factory/rel --done '发版前看一眼 → 装上看过 → 做到' > "$T/o" 2>&1; e=$?; grep -q 已兑现 _tmp/factory/release-v1.tsv; f=$?
+FAC_NO_TRIAL=急 bash "$F" ready rel > "$T/o" 2>&1; g=$?
+[ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ]; ok "发版前条件没兑现 ready 拦并列出哪几条、怎么兑现；空格理由拒且清单不动；兑现后放行（${a}${b}${c}${d}${e}${f}${g}）" $?
+# 换版后旧清单里没兑现的照样算：当前版没欠的，旧清单欠着 health 也列、ready 也拦；没版本号时 ready 也看（负向核对：只扫当前版，两条都过，红）
+printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" factory/oldrel 8 旧版欠着 欠着 > _tmp/factory/release-v0.tsv
+printf '| 版本 | 状态 |\n|---|---|\n| v1 | 已发 |\n| v2 | 在做 |\n' > .factory/versions.md
+bash "$F" health > "$T/o" 2>&1; grep -q '^还欠的发版前条件（v0）：factory/oldrel（PR 8）：旧版欠着$' "$T/o"; a=$?
+bash "$F" ready rel > "$T/o" 2>&1; b=$?; has "$(cat "$T/o")" '发版前条件还没兑现' && has "$(cat "$T/o")" 旧版欠着; c=$?
+rm -f .factory/versions.md
+bash "$F" ready rel > "$T/o" 2>&1; d=$?; has "$(cat "$T/o")" 旧版欠着; e=$?
+[ $a = 0 ] && [ $b -ne 0 ] && [ $c = 0 ] && [ $d -ne 0 ] && [ $e = 0 ]; ok "换版后旧清单里没兑现的照样算：health 列所有清单，ready 换版后、没版本号时都拦" $?
+rm -f _tmp/factory/release-v0.tsv _tmp/factory/release-v1.tsv .factory/versions.md
+mkdir -p .factory; printf '| 版本 | 状态 |\n|---|---|\n| v1 | 在做 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; FAC_NO_TRIAL=急 bash "$F" ready rel >/dev/null 2>&1; [ $? = 0 ] && [ $a -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v1 还没过'; ok "有版本规划的，发版前体验没过不放行" $?
 printf '| 版本 | 状态 |\n|---|---|\n| v1 | 已发 |\n| v2 | 没开始，在做准备 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; printf '| v3 | 在做 |\n| v4 | 在做 |\n' >> .factory/versions.md; bash "$F" ready rel > "$T/o2" 2>&1; b=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && has "$(cat "$T/o")" '恰好一版' && has "$(cat "$T/o2")" 'v3 v4'; ok "版本规划里没有或有两版“在做”，都不放行" $?; rm -f .factory/versions.md
 mkdir -p .factory/trial; printf '## 这版修\n| 编号 | 状态 |\n|---|---|\n| T1 | 待修 |\n' > .factory/trial/v9.md; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v9'; ok "没有版本规划、做过体验的，体验没过也不放行" $?; rm -rf .factory

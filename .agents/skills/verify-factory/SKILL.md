@@ -72,7 +72,7 @@ printf '%s\n' "$sumrc" > "$VF_EV/checks.rc"
 
 ## 证据
 
-`fac accept` 的实际流程：主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`，`fac` 从作者工作树切出验收工作树 `_tmp/wt-acc-<活名>`，验收工人就在**那个目录**里干活——那时 `$FACTORY_ROOT` 就是验收工作树本身。证据目录的绝对路径和这一轮的令牌由 `fac` 写在验收任务书头部。工人结束后 `fac` 先读自己的证据目录，再读验收工作树的 `_tmp/evidence/`（和被验收的工作树的 `_tmp/evidence/`，找到就搬进证据目录）：`verdict` 第一行是 VERIFIED/NOT_VERIFIED/INCONCLUSIVE，其余非空文件算证据份数（`must-real.txt` 不算份数，但每行挂成合并前条件）。所以 verdict 和证据一律写进 **`$FACTORY_ROOT/_tmp/evidence/`**——自己这棵被验的工作树。夹具假项目 `$VF_PROJECT` 只是原料产地，`fac` 不会去读它里面的 `_tmp/evidence`。操作步骤的最后一步：
+`fac accept` 的实际流程：主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`，`fac` 从作者工作树切出验收工作树 `_tmp/wt-acc-<活名>`，验收工人就在**那个目录**里干活——那时 `$FACTORY_ROOT` 就是验收工作树本身。证据目录的绝对路径和这一轮的令牌由 `fac` 写在验收任务书头部。工人结束后 `fac` 先读自己的证据目录，再读验收工作树的 `_tmp/evidence/`（和被验收的工作树的 `_tmp/evidence/`，找到就搬进证据目录）：`verdict` 第一行是 VERIFIED/NOT_VERIFIED/INCONCLUSIVE，其余非空文件算证据份数（`must-real.txt` 不算份数，但每行挂成条件，行首标“发版前：”的挂发版前、没标按合并前）。所以 verdict 和证据一律写进 **`$FACTORY_ROOT/_tmp/evidence/`**——自己这棵被验的工作树。夹具假项目 `$VF_PROJECT` 只是原料产地，`fac` 不会去读它里面的 `_tmp/evidence`。操作步骤的最后一步：
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF:-}" ] && [ -n "${VF_HOME:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
@@ -90,7 +90,7 @@ printf '%s\n轮次：%s\n体检：%s\n跳过的地图行：无\n' "$verdict" "$V
 ls -l "$FACTORY_ROOT/_tmp/evidence"
 ```
 
-`verdict` 第一行只能是 `VERIFIED`、`NOT_VERIFIED` 或 `INCONCLUSIVE` 一个词——是验收人自己核完上面每条检查后的结论，不是照抄；后面三行是这一轮的令牌（fac 只收带这一轮令牌的，上一轮留下的不作数）、体检的退出码（VERIFIED 时不是 0 或没写，fac 降成 INCONCLUSIVE）、没走到的地图行（照收 VERIFIED，但每行挂成合并前条件）。写法总表在 `references/acceptance-verify.md`「交什么」。`checks.rc` 为 0 才写 `VERIFIED`；任何一条没过、没跑到或汇总文件不在，都写 `NOT_VERIFIED`。`must-real.txt` 写清哪些事替身盖不住、要谁复验。副作用要核 `cost.jsonl`；只看终端输出不算验过。
+`verdict` 第一行只能是 `VERIFIED`、`NOT_VERIFIED` 或 `INCONCLUSIVE` 一个词——是验收人自己核完上面每条检查后的结论，不是照抄；后面三行是这一轮的令牌（fac 只收带这一轮令牌的，上一轮留下的不作数）、体检的退出码（VERIFIED 时不是 0 或没写，fac 降成 INCONCLUSIVE）、没走到的地图行（照收 VERIFIED，但每行挂成合并前条件）。写法总表在 `references/acceptance-verify.md`「交什么」。`checks.rc` 为 0 才写 `VERIFIED`；任何一条没过、没跑到或汇总文件不在，都写 `NOT_VERIFIED`。`must-real.txt` 写清哪些事替身盖不住、要谁复验，每行开头标“合并前：”或“发版前：”。副作用要核 `cost.jsonl`；只看终端输出不算验过。
 
 夹具的 fakealpha/fakebeta 任务书带 `VERIFY_FACTORY_ACCEPT` 时，会照这一节的样子把 `verdict` 和证据写进**它自己干活的工作树**的 `_tmp/evidence/`——所以用假工人真跑 `fac accept` 能走通收证据、判 VERIFIED、开回执的全链。这份备查流水同时留 `$VF_EV`（`_tmp/verify-factory/evidence/`，不进 Git）：`init.txt`、`init.rc`、`run.txt`、`run.rc` 直接落在那里。
 
