@@ -1395,6 +1395,16 @@ rm -f "$ST"; [ "$hadst" = 1 ] && rmdir "${ST%/*}" 2>/dev/null; rm -rf "$SO" "$DR
 [ "${wa}${wb}${wc}${we}${wf}${wg}${wr}" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--20c 删目录核对 活名级软链=$wa out链到fac=$wb destroy=$wc 短目录=$we 记错=$wf 短目录软链=$wg 中途换目录=$wr--"; cut -c1-260 "$T/c1" "$T/c2" "$T/c4" "$T/c3out"; }
 ok "删远程活的目录只走一处核对：~/fac 到目标哪一级是软链接都不删、说清哪一级（rmtmp、rmjob、destroy files），核完到删之间被换掉也不删错；登记过短临时目录的一起清，记的不是那一种写法、那一级是软链接的都不删" $r
 
+# 20d. 停远程活：活名带命令行记号的，直接调驱动也不收、不执行；老版本派的活没有令牌、又不理 TERM 的，停到真没了才算停干净；不沿用环境里别人的令牌
+#      （负向核对：去掉驱动入口那条 case，inj 被建出来，红；leftpids 换回 scanpids，进程还在却退 0，红；去掉开头清空令牌那句，旁人的进程被停，红）
+rm -f "$DRH/inj"; dsh poll FAC_JOB='x$(touch inj)' FAC_OUT="$T/injo"; a=$?; dsh "destroy stop" FAC_JOB='x$(touch inj)' FAC_OUT="$T/injo"; [ "$a" = 2 ] && [ $? = 2 ] && [ ! -e "$DRH/inj" ] && [ ! -e inj ]; wa=$?
+mkdir -p "$DRH/fac/out/notok"; bash -c 'trap "" TERM; while :; do sleep 0.2; done' & np=$!; echo $np > "$DRH/fac/out/notok/worker.pid"
+FAC_RUN_TOKEN="sc20d-$$" sleep 120 & op=$!; sleep 0.3
+dsh "destroy stop" FAC_JOB=notok FAC_RUN_TOKEN="sc20d-$$" FAC_OUT="$T/injo"; a=$?; np_st="$(ps -o stat= -p $np 2>/dev/null)"; case "$np_st" in ''|Z*) wb=0;; *) wb=1;; esac; [ "$a" = 0 ] || wb=2
+kill -0 $op 2>/dev/null; wc=$?; kill -9 $np $op 2>/dev/null; wait $np $op 2>/dev/null; rm -rf "$DRH/fac/out/notok" "$T/injo"
+[ "$wa$wb$wc" = 000 ]; r=$?; [ $r = 0 ] || { echo "--20d 活名=$wa 没令牌的停净=$wb 旁人的没动=$wc--"; cat "$T/c3out"; }
+ok "停远程活：带命令行记号的活名驱动也不收；没令牌又不理 TERM 的停到真没了才算停；环境里别人的令牌不沿用" $r
+
 ref4="$T/ref4"; : > "$ref4"; touch_rel -345600 "$ref4"; ref20="$T/ref20"; : > "$ref20"; touch_rel -1728000 "$ref20"   # 4 天前（过了 3 天、没过 14 天）、20 天前
 OTHER=fedcba9876543210
 mkout2() { mkdir -p "$DRH/fac/out/$1/o"; echo x > "$DRH/fac/out/$1/o/stdout.txt"; [ -z "${2:-}" ] || printf 'FAC_CTL=%s\nFAC_AT=1\n' "$2" > "$DRH/fac/out/$1/fac-ctl"; }

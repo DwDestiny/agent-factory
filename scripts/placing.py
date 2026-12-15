@@ -178,6 +178,19 @@ def release_lease(path, pid=None):
         return False
 
 
+def worker_done_at(out, since=0):
+    """工人这一轮什么时候干完的（时间戳，没干完是 0）。远程的活先写 worker-rc，拉回、清理全完才写 rc，所以两个都看，取早的。"""
+    ts = []
+    for f in ("worker-rc", "rc"):
+        try:
+            mt = os.path.getmtime(os.path.join(out, f))
+            if mt >= float(since or 0) - 1:
+                ts.append(mt)
+        except (OSError, TypeError, ValueError):
+            pass
+    return min(ts) if ts else 0
+
+
 def hold_lease(path, why, idle=False, **extra):
     """标保留：远程还有没回本机的东西（拉回失败、重派保护拦下）。带 held 的登记不会过期，只有恢复命令核对通过后释放。
     extra（工作树、时限、角色）记进登记，fac health 拼恢复命令要用；已经有了的不覆盖。"""

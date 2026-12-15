@@ -842,14 +842,14 @@ WRAPUP_S = 600   # 工人的退出码写下这么久、起它的进程还没退�
 def wrapup_stuck(root, st, job):
     """活干完了，收尾（拉回、清理、备份）卡住不退：结果先不收，但得让主会话知道。一轮只说一次。"""
     info = st["inflight"][job]
-    o = read_outcome(root, job, info.get("started", 0), info.get("round", "")) if not info.get("wrapup_said") and pump_owned(root, job, info) else {}
-    try:
-        secs = time.time() - os.path.getmtime(os.path.join(o["out"], "rc")) if o.get("fresh") else 0
-    except OSError:
+    if info.get("wrapup_said") or not pump_owned(root, job, info):
         return
+    out = os.path.join(root, "_tmp", "factory", job, "out-" + str(info.get("engine", "")))
+    done = placing.worker_done_at(out, info.get("started", 0))
+    secs = time.time() - done if done else 0
     if secs > float(os.environ.get("FAC_PUMP_WRAPUP_S", WRAPUP_S)):
         info["wrapup_said"] = True
-        append_event(root, st, job, "收尾卡住", "{} 的工人 {} 分钟前就干完了，收尾一直没完：报告先看 {}；要放掉就停掉进程 {}".format(job, int(secs / 60), o["out"], info.get("pid") or "（没记下）"))
+        append_event(root, st, job, "收尾卡住", "{} 的工人 {} 分钟前就干完了，收尾一直没完：报告先看 {}；要放掉就停掉进程 {}".format(job, int(secs / 60), out, info.get("pid") or "（没记下）"))
 
 
 def finalize_one(root, st, job, children, step_mode=False):
@@ -943,6 +943,8 @@ def finalize_one(root, st, job, children, step_mode=False):
         both = all(st["verdicts"][thing].get(r) == "YES" for r in JUDGE_ROLES)
         if both:
             append_ready(root, thing)
+            if step_mode:
+                append_event(root, st, thing, "可以合了", "{} 的验收、审查都过了，等你合并（fac land）。报告在 {}{}".format(thing, outcome.get("out", ""), leftover_note(outcome)))
             print("收：{} 验收审查双 YES，进待合并".format(thing), flush=True)
         elif step_mode:
             other = "审查" if role == "验收" else "验收"

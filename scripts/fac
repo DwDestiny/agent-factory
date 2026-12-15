@@ -213,13 +213,16 @@ round_result() { local tok o r l v="" lt; tok="$(cat "$FD/$1/round" 2>/dev/null)
     [ -z "$tok" ] || [ "$(cat "$o/round" 2>/dev/null)" = "$tok" ] || continue
     [ -s "$o/rc" ] || continue; r="$(tr -d '[:space:]' < "$o/rc")"
     [ "$r" = 0 ] && { l="$(grep -e 结论： -e 结论: "$o/stdout.txt" 2>/dev/null | tail -1 | tr -d '*# \r' | sed 's/。$//')"
-      lt="$(vfield "$o/stdout.txt" 轮次：)"
+      lt="$(vfield "$o/stdout.txt" 轮次： | sed 's/^[ 	`*]*//')"; case "$lt" in [A-Za-z0-9]*) lt="$(printf '%s' "$lt" | LC_ALL=C sed 's/[^A-Za-z0-9_-].*//')";; esac   # 同一行后面接着写“；体检：0”的，只取令牌
       if [ -n "$tok" ] && [ -n "$lt" ] && [ "$lt" != "$tok" ]; then v=判不了
       else case "$l" in 结论：YES|结论:YES) v=YES;; 结论：NO|结论:NO) v=NO;; '') ;; *) v=判不了;; esac
-        # 验收写的是 VERIFIED、NOT_VERIFIED、INCONCLUSIVE（references/acceptance-verify.md）：折成 YES、NO、判不了；写了两种的取最差的。只认验收（任务书头部有证据目录那一行），审查照旧只认 YES、NO
-        case "$v" in YES|NO) ;; *) l=""; ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(tr -d '*`#\r' < "$o/stdout.txt" 2>/dev/null | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
-          [ -z "$l" ] || case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac; fi; }
+        # 验收写的是 VERIFIED、NOT_VERIFIED、INCONCLUSIVE（references/acceptance-verify.md）：折成 YES、NO、判不了；写了两种的取最差的。只认验收（任务书头部有证据目录那一行），审查照旧只认 YES、NO。代码块、引用里的是例子或别人的话，不算；最后一行“结论：”写的不是这几个词，照那行算判不了
+        case "$v" in YES|NO) ;; *) case "$l" in ''|*VERIFIED*|*INCONCLUSIVE*) l="";; esac
+          [ -n "$l" ] || ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(prose "$o/stdout.txt" | tr -d '*`#\r' | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
+          case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi; }
     printf '%s\t%s\t%s\n' "$r" "$v" "$o"; return 0; done; }
+# prose <文件>：去掉代码块（``` 或 ~~~ 围起来的，没收尾的一直算到底）和引用行，剩下的正文
+prose() { LC_ALL=C awk '/^[ \t]*(```|~~~)/{f=!f; next} f{next} /^[ \t]*>/{next} {print}' "$1" 2>/dev/null; }
 # 一件活的结论（YES、NO、判不了，没有是空）：审查、设计审、发版前的外人审都从这里取。按位置取第 2 段：read 会把连着的空列吞掉
 verdict() { round_result "$1" | awk -F'\t' '{print $2}'; }
 # verdict 文件（验收人写的，写法见 references/acceptance-verify.md）：第一行是结论那个词；后面每个字段一行，字段名加全角冒号。
@@ -732,7 +735,7 @@ for l in sys.stdin:
 }
 case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt) need=2;; hold|wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
 # 活名会拼进路径（任务书、输出目录、要删的旧目录），带 / 或 .. 的会跑到别处去
-okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; *[\$\`\"\'\\\;\&\|\<\>\(\)\*\?]*) die "活名不对：${1}。不能带引号、\$ 和别的命令行记号（它要拼进远程脚本）";; esac; }
+okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; *[[:space:]]*|*[\$\`\"\'\\\;\&\|\<\>\(\)\*\?]*) die "活名不对：${1}。不能带空格、引号、\$ 和别的命令行记号（它要拼进远程脚本）";; esac; }
 case "$cmd" in run|go|fits) okjob "${2:-}";; accept|ready|plan) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
 [ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in

@@ -15,6 +15,7 @@ case "$job" in
   *) sleep 0.2 ;;
 esac
 case "$job" in
+  *fen*-验收) say="$(printf '上一轮写的是：\n```\nVERIFIED\n```\n> VERIFIED\n结论：判不了')" ;;
   *nv*-验收) say='- 结论：**NOT_VERIFIED**；证据写了' ;;
   *no1*) say="结论：NO" ;;
   *-审查|*-验收) say="结论：YES" ;;
@@ -70,7 +71,7 @@ J="$(jj)"; hasf "$J" '"suspended": []'; i=$?
 cln; rm -rf _tmp/wt-pbad _tmp/wt-pgood _tmp/factory/pbad _tmp/factory/pgood
 
 # ps2a. 干完就得有人知道（2026-12-15 四个项目八件活干完没通知）：① 作者交活、没配验收审查，写“交活了”；② 只排了验收、过了，写“验收 YES”；
-#       ③ 验收人写 NOT_VERIFIED 认成 NO，不再报“判不了”；④ 同一件第二轮结果和上一轮一字不差，照样再写一条；⑤ 任务书写 90 分钟就给 90 分钟，不再追加一行 30 分钟
+#       ③ 验收人写 NOT_VERIFIED 认成 NO，不再报“判不了”；④ 同一件第二轮结果和上一轮一字不差，照样再写一条；两道都过了写“可以合了”；代码块里的 VERIFIED 不算过；⑤ 任务书写 90 分钟就给 90 分钟，不再追加一行 30 分钟
 #      （负向核对：① 去掉那句 append_event，红；② 去掉 elif step_mode，红；③ round_result 不认三个词，红；④ 去掉 forget_events，第二轮没有新事件，红；⑤ launch 改回 1800，红）
 evr() { grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null; }
 reap1() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
@@ -79,6 +80,10 @@ cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; ru
 qjob plone-验收 验收 devin 0.5 ""; runstep 1; reap1 plone "验收 YES" 1; b=$?
 qjob pnv 作者 zcode 0.5 ""; runstep 1; reap1 pnv 交活了 1; qjob pnv-验收 验收 devin 0.5 ""; runstep 1; reap1 pnv "验收 NO" 1; c=$?
 qjob pnv-验收 验收 devin 0.5 "第二轮"; runstep 1; reap1 pnv "验收 NO" 2; d=$?
+qjob pfen-验收 验收 devin 0.5 ""; runstep 1; reap1 pfen "验收 判不了" 1; d=$((d+$?))   # 代码块、引用里的 VERIFIED 不算过
+printf '%s\n' '```' VERIFIED '```' > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ -z "$(bash "$F" result pfen-验收 | cut -f2)" ]; d=$((d+$?))
+printf 'VERIFIED\n轮次：%s；体检：0；跳过的地图行：无\n' "$(cat _tmp/factory/pfen-验收/round)" > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" = YES ]; d=$((d+$?))   # 轮次后面同一行接着写别的
+qjob pnv-审查 审查 devin 0.5 ""; qjob ptwo-验收 验收 devin 0.5 ""; qjob ptwo-审查 审查 devin 0.5 ""; runstep 3; reap1 ptwo 可以合了 1; b=$((b+$?)); cln   # 两道都过了也要说一声
 qjob pdes 调研 zcode 0.5 "时限：08 分钟"; runstep 1; reap1 pdes 交活了 1 && [ "$(cat _tmp/factory/pdes/out-zcode/tmo)" = 480 ]; f=$?
 cp _tmp/factory/pnv-验收/brief.run.md "$T/brun"; sed '/^证据目录：/d' "$T/brun" > _tmp/factory/pnv-验收/brief.run.md; [ "$(bash "$F" result pnv-验收 | cut -f2)" = 判不了 ]; g=$?   # 不是验收的报告里出现这三个词，不算结论
 [ "$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; print([pump.brief_seconds(x)//60 for x in ("时限：大约 90 分钟","- 时限：45 分钟（到七成收尾）","时限：0 分钟","时限：9999 分钟","没写")])' "$H")" = "[90, 45, 30, 180, 30]" ]; g=$((g+$?))
@@ -123,6 +128,7 @@ mkl pman $sp1 5; runstep 0; hasf "$(jj)" '"inflight": 1'; a=$?
 kill $sp1; wait $sp1 2>/dev/null; rm -f "$CF"/leases/*pman*; runstep 0; [ ! -e .factory/queue/pman ] && ! grep -q pman .factory/pump/events.jsonl; b=$?
 sleep 300 & sp2=$!; mkdir -p _tmp/factory/pstk/out-zcode; echo '# x' > _tmp/factory/pstk/brief.md; mkl pstk $sp2 900; : > .factory/pump/pstk.log; echo 0 > _tmp/factory/pstk/out-zcode/rc; echo 好 > _tmp/factory/pstk/out-zcode/stdout.txt
 runstep 0; [ "$(evr pstk 收尾卡住)" = 0 ]; c=$?; FAC_PUMP_WRAPUP_S=0 runstep 0; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 1 ]; d=$?
+mv _tmp/factory/pstk/out-zcode/rc _tmp/factory/pstk/out-zcode/worker-rc; echo '{}' > .factory/pump/state.json; rm -f .factory/pump/events.jsonl; FAC_PUMP_WRAPUP_S=0 runstep 0; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 1 ]; d=$((d+$?))   # 远程的活收尾中只有 worker-rc，没有 rc
 kill $sp2; wait $sp2 2>/dev/null; rm -f "$CF"/leases/*pstk*
 [ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps2d 认出=$a 不重派=$b 没到点不说=$c 说一次=$d--"; cat .factory/pump/events.jsonl "$T/step.out"; ls .factory/queue; }
 ok "泵一步·主会话自己派的活停掉以后泵不接手、不重派；工人干完、收尾卡住的写一次事件" $r

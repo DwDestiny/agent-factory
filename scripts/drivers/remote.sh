@@ -34,7 +34,8 @@ WT="${FAC_WORKTREE:?缺 FAC_WORKTREE}"; BRIEF="${FAC_BRIEF:?缺 FAC_BRIEF}"; OUT
 TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
 BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
 # 活名会拼进远程的路径（~/fac/out/<活名>、~/fac/work/<活名>），删目录、扫残留都按它拼：带 / 或 .. 的会跑到别处去
-case "$JOB" in ''|.*|*/*|*..*|-*) echo "活名不对：${JOB}。不能带 / 和 ..，也不能用 . 或 - 开头" >&2; exit 2;; esac
+case "$JOB" in ''|.*|*/*|*..*|-*) echo "活名不对：${JOB}。不能带 / 和 ..，也不能用 . 或 - 开头" >&2; exit 2;;
+  *[[:space:]]*|*[\$\`\"\'\\\;\&\|\<\>\(\)\*\?]*) echo "活名不对：${JOB}。不能带空格、引号、\$ 和别的命令行记号（它要拼进远程脚本）" >&2; exit 2;; esac   # fac 入口拦过一道；恢复命令、手工调驱动走不到那里，这里再拦
 # 派工前顺手扫这台远程机时，几天没动才算过期：FAC_KEEP_DAYS（缺省 3；不是正整数按 3）
 KEEP="${FAC_KEEP_DAYS:-3}"; case "$KEEP" in ''|*[!0-9]*|0) KEEP=3;; esac
 # 远程裸仓库里基线那份固定叫 main（工人在远程拿 origin/main 当基线）。工人干活的分支：平常就是本机当前分支名，拉回、重派保护都按它找远程的头。
@@ -863,6 +864,12 @@ scanpids() {
     ps eww -eo pid=,command= 2>/dev/null | awk -v prefix="FAC_RUN_TOKEN" -v val="\$tok" '{pid=\$1; sub(/^ *[0-9]+ +/,""); key=prefix "=" val; if (index(\$0,key)) printf "%s ",pid}'
   fi
 }
+# 还活着的：带令牌的，加上这次动手停的那几个（老版本派的活没有令牌，只认得 worker.pid，光扫令牌会当成停干净了）
+leftpids() {
+  scanpids
+  for p in \$pids; do kill -0 "\$p" 2>/dev/null || continue
+    case "\$(ps -o stat= -p "\$p" 2>/dev/null)" in (Z*) ;; (*) printf '%s ' "\$p";; esac; done
+}
 pids="\$(scanpids)"
 if [ -z "\$pids" ] && [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then pids="\$(cat "\$out/worker.pid")"; fi
 printf '%s\n' "\$pids" > "\$out/stop.pids"
@@ -870,14 +877,14 @@ printf '%s\n' "\$pids" > "\$out/stop.pids"
 kill \$pids 2>/dev/null || :
 i=0
 while [ "\$i" -lt 5 ]; do
-  left="\$(scanpids)"
+  left="\$(leftpids)"
   [ -z "\$left" ] && exit 0
   sleep 1
   i=\$((i+1))
 done
 kill -9 \$left 2>/dev/null || :
 sleep 1
-left="\$(scanpids)"
+left="\$(leftpids)"
 if [ -n "\$left" ]; then echo "还有本轮远程工人进程没停掉：\$left" >&2; exit 3; fi
 EOS
   # 只许在 settle 核过以后调（fac run 收尾、FAC_RECOVER 的 pull）：结果目录连临时目录、工作目录一起删，远程那头只走 rmjob（delok 验过才删；核不过退 3，目录都留着）
