@@ -88,6 +88,10 @@ text = open(path, encoding="utf-8").read()
 line = "- %s" % name + nl
 if where == "top":
     text = text.replace("## 未发" + nl, "## 未发" + nl + nl + line, 1)
+elif where == "btop":
+    text = text.replace("## 批合" + nl, "## 批合" + nl + nl + line, 1)
+elif where == "bend":
+    text = text.replace("- 批原" + nl, "- 批原" + nl + line, 1)
 else:
     text = text.replace("- 原有" + nl, "- 原有" + nl + line, 1)
 open(path, "w", encoding="utf-8").write(text)
@@ -100,7 +104,8 @@ echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; FAC_CHECK=true bash "$F" 
 [ $a = 0 ] && [ $rb = 0 ] && [ $b = 0 ] && [ "$(cnt)" = $((n0+2)) ] && git show origin/main:CHANGELOG.md | grep -q '^- dch1$' && git show origin/main:CHANGELOG.md | grep -q '^- dch2$'; c=$?
 [ $c = 0 ] || { echo "--dch a=$a rb=$rb b=$b--"; cat "$T/rebase.out" "$T/o" 2>/dev/null | tail -30; }
 bok "CHANGELOG 同一节各加一行：先合一件，另一件变基没冲突、自己改的内容没变，回执照样有效" $c
-mkdoc dch3 top; mkdoc dch4 end; n0=$(cnt); : > "$T/cin"; bl wt-dch3 wt-dch4; a=$?
+git worktree add -q --detach "$T/cwt" origin/main; python3 -c 'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("\n## 0.1\n","\n## 批合\n\n- 批原\n\n## 0.1\n",1); open(p,"w",encoding="utf-8").write(s)' "$T/cwt/CHANGELOG.md"; git -C "$T/cwt" add CHANGELOG.md; git -C "$T/cwt" commit -qm 加批合小节; git -C "$T/cwt" push -q origin HEAD:main; git worktree remove --force "$T/cwt"; git fetch -q
+mkdoc dch3 btop; mkdoc dch4 bend; n0=$(cnt); : > "$T/cin"; bl wt-dch3 wt-dch4; a=$?
 [ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && git show origin/main:CHANGELOG.md | grep -q '^- dch3$' && git show origin/main:CHANGELOG.md | grep -q '^- dch4$'; bok "CHANGELOG 同一节两件走 --batch：叠进批次后内容没变，两张回执都认，整批照合" $?
 # 自己改的那一行真变了：内容指纹变，回执作废（负向核对：只看零上下文还不比零指纹本身，会误放，红）
 mkdoc dmod end; python3 -c 'import sys; p=sys.argv[1]; s=open(p,encoding="utf-8").read().replace("- dmod\n","- dmod-改过了\n",1); open(p,"w",encoding="utf-8").write(s)' _tmp/wt-dmod/CHANGELOG.md; git -C _tmp/wt-dmod commit -qam 改自己那行; n0=$(cnt)
