@@ -34,7 +34,8 @@ import flow  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
-HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先", "类型", "地盘", "预估", "风险", "急", "批")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
+OLD_HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先")
+HEADER_KEYS = OLD_HEADER_KEYS + ("类型", "地盘", "预估", "风险", "急", "批")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
 
 
 def read_text(path):
@@ -144,7 +145,7 @@ def parse_brief(path):
         out["errors"].append("任务书不是 UTF-8 编码，另存成 UTF-8")   # 头部认得出、正文坏了也算：后面读它的每一步都按 UTF-8 读
     seen = {}
     malformed = {}
-    key_re = "|".join(HEADER_KEYS)
+    key_re = "|".join(HEADER_KEYS if flow.enabled() else OLD_HEADER_KEYS)   # FAC_FLOW=off 时六个新头完全不认，连校验也回到旧做法
     for no, line in enumerate(text.splitlines(), 1):
         if no > 80:
             break
@@ -773,6 +774,8 @@ def choose_engine(root, job, spec, st):
         eng = ""   # 验收审查写回作者那家也无效：换一家
     if eng and not cooling(eng):
         return eng
+    if not pick_engine(root, role, avoid):
+        return ""   # fac next 一家都选不出（没装/初始化失败）时，新口径也不许绕过它硬挑
     candidates = known_engines()
     if avoid:
         candidates = [x for x in candidates if places.family(x) != places.family(avoid)]
