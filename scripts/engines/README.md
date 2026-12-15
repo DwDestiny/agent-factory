@@ -7,6 +7,59 @@
 ## .kit 清单（远程打工用）
 启动脚本若引用主控机上的外部文件（比如一行包装 `exec bash "$HOME/.../x-run.sh"`），在启动脚本旁边放一份 `<引擎>.kit`：每行一个要带上的目录或文件，允许 `$HOME/`、`${HOME}/`、`~/` 或绝对路径，`#` 注释和空行忽略。推远程时只拷清单里列的（进 `kit/refsN`），启动脚本和拷过去的文件里对这些路径的引用改写成远程 kit 路径；清单之外的路径一律不碰——登录态目录、缓存是远程机自己那份的事。清单项是整个 HOME、根目录、符号链接、或超过 50M 的目录会报错停下。
 
+## 每机配置：`engines.d/<工人>.env`
+
+机器专属的接法不写进公开仓库，也不写死在启动脚本里。放这台机器的 `~/.config/factory/engines.d/<工人>.env`（`FAC_HOME`/`XDG_CONFIG_HOME` 改了就跟着改）。格式是 `KEY=VALUE` 一行一条，`#` 开头是注释；只按文本读，不当 shell 执行。同一个键先环境变量、再变体配置、再本家配置。可重复写的只有 `ENGINE_LINE`、`ENGINE_ENV`、`ENGINE_HIDE`。
+
+| 键 | 意思 |
+|---|---|
+| `ENGINE_CMD` | 真正调的命令；可以写绝对路径（安装位置）。缺省是本家名 |
+| `ENGINE_CMD_PREFIX` | 放在命令前面的自定义前缀（shell 式引号，按词拆，不当 shell 跑）；企业版或本机包装用它 |
+| `ENGINE_INSTALL` | 命令安装目录或文件。上沙箱时只读挂进去；命令在家目录下、没配它，只挂解开的命令本体，不够就配安装目录 |
+| `ENGINE_MODEL`、`ENGINE_PROVIDER`、`ENGINE_THINKING`、`ENGINE_MODE`、`ENGINE_TOOLSEARCH` | 型号和各家自己的参数；不写就不带 |
+| `ENGINE_EXTRA_ARGS` | 追加给命令的参数（shell 式引号） |
+| `ENGINE_ENV` | 额外给工人的 `NAME=VALUE`，可重复；环境里的 `*KEY*`、`*TOKEN*`、`*SECRET*`、`*AUTH*` 启动前一律清掉，只有这里显式写的进去 |
+| `ENGINE_HIDE` / `ENGINE_HIDDEN` | 要盖住的路径；前者可重复一行一个，后者冒号分隔。借用机器的令牌文件路径写本机 `~/.config/factory/box-hidden`，不进仓库 |
+| `ENGINE_MEM_MB`、`ENGINE_CPU_LIMIT` | 资源上限：内存 MiB（`ulimit -v`）、CPU 秒（`ulimit -t`）；没配不加 |
+| `ENGINE_SANDBOX` | `auto` 缺省；`off` 不上沙箱；`on` 时 bwrap 起不来就不启动 |
+| `ENGINE_RATE_RETRIES`、`ENGINE_RATE_WAIT`、`ENGINE_COOLDOWN_SECONDS` | 限流后同一工作树重跑次数、间隔秒、额度用完缺省冷却秒 |
+| `ENGINE_LEGACY=1` | 退回旧薄脚本的跑法（迁移期用） |
+
+没有 bwrap、没有 systemd 的机器（macOS）照跑：没有沙箱时在标准错误说一句“没上沙箱”，退回直接跑；`--probe` 和正式跑仍走同一条 PATH、同一份清洗后的环境。有 bwrap 时家目录换成本活临时假家目录，真家目录里的密钥、登录态进不去；`~/.config/factory/box-hidden` 和配置里的路径再盖一层。
+
+### 线路、密钥和型号白名单
+
+密钥值不写配置、不进命令行。转发进程在沙箱外读密钥文件，工人只拿到 `127.0.0.1` 的转发地址。一条线路一行：
+
+```
+ENGINE_BASE_ENV=OPENAI_BASE_URL     # 工人命令用哪个环境变量收转发地址，按这家 CLI 填
+ENGINE_TOKEN_ENV=OPENAI_API_KEY     # 需要令牌占位时填这个变量名；值只是 factory-relay
+ENGINE_AUTH_HEADER=Authorization
+ENGINE_AUTH_PREFIX=Bearer 
+ENGINE_MODEL=free-small
+ENGINE_MODELS=free-small,free-large
+ENGINE_LINE=线路一|https://api.example.invalid/v1|~/keys/line-one
+```
+
+`ENGINE_LINE` 可重复，格式 `名字|上游地址|密钥文件`。上游限流（429）或额度不足（402）会换下一条；全都不行，冷却时刻写进 `<输出目录>/cooldown`，`fac` 到点接着派。配了 `ENGINE_MODELS` 就必须配一个白名单里的 `ENGINE_MODEL`；转发进程还会检查 JSON 请求里的 `model`，白名单外直接 403。配错就不启动。单行旧写法 `ENGINE_UPSTREAM` + `ENGINE_KEY_FILE` 也认。密钥文件本身自动从沙箱里盖住；日志只写线路名、状态码和路径，不写密钥。
+
+### 同一个 CLI 当另一个名字
+
+不用再抄脚本。例：Pi 走免费线路叫 `pi-free`：
+
+```
+ln -s <工厂>/scripts/engines/pi ~/.config/factory/engines/pi-free
+cat > ~/.config/factory/engines.d/pi-free.env <<'EOF'
+ENGINE_MODEL=free-small
+ENGINE_MODELS=free-small
+ENGINE_BASE_ENV=OPENAI_BASE_URL
+ENGINE_TOKEN_ENV=OPENAI_API_KEY
+ENGINE_LINE=免费一|https://api.example.invalid/v1|~/keys/free-one
+EOF
+```
+
+变体配置没有写的键回退读 `pi.env`。换一家验收仍按本家名算。远程派工会把符号链接解开的正文和共用层一起进 kit，`engine` 里带上这个变体名；远程读的是**远程机器自己的** `engines.d`，主控机的密钥和机器配置不推过去。`ENGINE_CMD_PREFIX` 或安装目录在启动脚本目录以外时，把所在路径写进 `<启动脚本所在目录>/<工人>.kit`（见上节）；不写就不拷。
+
 ## 约定
 `fac` 这样叫它：
 

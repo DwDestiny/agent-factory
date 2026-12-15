@@ -47,7 +47,7 @@ faceng_init() {   # faceng_init <家> [输出目录]：定工人名、读配置�
   local fam="$1" outd="${2:-}" base cf
   FACENG_FAMILY="$fam"
   base="${0##*/}"
-  case "$outd" in */out-*) FACENG_NAME="${outd##*/out-}";; *) FACENG_NAME="$base";; esac
+  if [ -z "${FACENG_NAME:-}" ]; then case "$outd" in */out-*) FACENG_NAME="${outd##*/out-}";; *) FACENG_NAME="$base";; esac; fi
   case "${FACENG_NAME}" in ''|engine|pi|zcode|devin) ;; *) ;; esac
   [ -n "${FACENG_NAME}" ] || FACENG_NAME="$fam"
   [ "${FACENG_NAME}" = engine ] && FACENG_NAME="$fam"
@@ -296,6 +296,14 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
   if [ -n "${ENGINE_CMD_PREFIX:-}" ]; then faceng_make_words "$ENGINE_CMD_PREFIX" || { echo "${FACENG_NAME}：ENGINE_CMD_PREFIX 引号没合上，不启动" >&2; return 2; }; for x in "${FACENG_WORDS[@]}"; do FACENG_CMDLINE+=("$x"); done; fi
   for x in "$@"; do FACENG_CMDLINE+=("$x"); done
   if [ -n "${ENGINE_EXTRA_ARGS:-}" ]; then faceng_make_words "$ENGINE_EXTRA_ARGS" || { echo "${FACENG_NAME}：ENGINE_EXTRA_ARGS 引号没合上，不启动" >&2; return 2; }; for x in "${FACENG_WORDS[@]}"; do FACENG_CMDLINE+=("$x"); done; fi
+  # 资源上限是每机配置：ENGINE_MEM_MB 用 ulimit -v（KiB），ENGINE_CPU_LIMIT 用 ulimit -t（CPU 秒）。没配不加；macOS 的 bash 也认这两个 ulimit
+  if [ -n "${ENGINE_MEM_MB:-}" ] || [ -n "${ENGINE_CPU_LIMIT:-}" ]; then
+    case "${ENGINE_MEM_MB:-0}${ENGINE_CPU_LIMIT:-0}" in *[!0-9]*) echo "${FACENG_NAME}：ENGINE_MEM_MB、ENGINE_CPU_LIMIT 要写正整数" >&2; return 2;; esac
+    lim=""
+    [ -z "${ENGINE_MEM_MB:-}" ] || lim="ulimit -v $((ENGINE_MEM_MB*1024)) 2>/dev/null || :; "
+    [ -z "${ENGINE_CPU_LIMIT:-}" ] || lim="${lim}ulimit -t $ENGINE_CPU_LIMIT 2>/dev/null || :; "
+    FACENG_CMDLINE=(bash -c "${lim}"'exec "$@"' faceng-resource "${FACENG_CMDLINE[@]}")
+  fi
   relay=""
   faceng_relay_start "$out"; rr=$?
   case "$rr" in 0) relay="$FACENG_RELAY_URL";; 1) ;; *) return "$rr";; esac

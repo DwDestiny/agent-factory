@@ -19,6 +19,7 @@ if [ "${1:-}" = --probe ]; then faceng_probe "${2:-:}"; exit $?; fi
 mkdir -p "$3/tmp" || exit 2
 faceng_prompt "$2" "$3" || exit 2
 args=(--cwd "$1" --mode "${ENGINE_MODE:-yolo}" --no-color)
+[ -n "${ENGINE_MODEL:-}" ] && args+=(--model "$ENGINE_MODEL")
 tmo_help="$(faceng_timeout_cmd)"
 help="$("$tmo_help" 20 "$ENGINE_CMD" --help 2>/dev/null < /dev/null)"; case "$help" in *--toolsearch-mode*) args+=(--toolsearch-mode "${ENGINE_TOOLSEARCH:-auto}");; esac
 if [ "$(wc -c < "$FACENG_PROMPT")" -lt 120000 ]; then args+=(-p "$(cat "$FACENG_PROMPT")"); else args+=(--attach "$FACENG_PROMPT" -p "请阅读并严格执行附件任务书中的全部要求。"); fi
