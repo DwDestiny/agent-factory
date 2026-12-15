@@ -583,18 +583,18 @@ ok "受控样板：项目根相对、绝对路径都写进验收任务书头部�
 mkdir -p _tmp/factory/slp; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/slp/brief.md; FAKE_SLEEP=8 bash "$F" run engb slp "$X" 60 调研 >/dev/null 2>&1 &
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -f _tmp/factory/running/slp-engb ] && break; sleep 1; done
 acc VERIFIED enga; wait; ev="$(ls -td _tmp/factory/a1/evidence-* | head -1)"
-read -r badl _ < <(awk -F'\t' 'NF!=6||$2!="本机"||$4!~/^[0-9.]+ [0-9.]+ [0-9.]+$/||$5!~/^[0-9]+$/||$1=="开始"&&index($6,"slp（调研）")==0' "$ev/load.txt" | wc -l)   # load.txt 每行六段：起止、机器（本机验收是“本机”）、时间、loadavg、核数、在跑的活
+read -r badl _ < <(LC_ALL=C awk -F'\t' 'NF!=6||$2!="本机"||$4!~/^[0-9.]+ [0-9.]+ [0-9.]+$/||$5!~/^[0-9]+$/||$1=="开始"&&index($6,"slp（调研）")==0' "$ev/load.txt" | wc -l)   # load.txt 每行六段：起止、机器（本机验收是“本机”）、时间、loadavg、核数、在跑的活
 [ "$(cut -f1 "$ev/load.txt" | tr '\n' ' ')" = "开始 结束 " ] && [ "$badl" -eq 0 ]; a=$?
 ! has "$(cat "$T/o")" '验收时机器忙'; b=$?
-FAC_LOADAVG='9999 1 1' acc VERIFIED enga; has "$(cat "$T/o")" '验收时机器忙，结果可能受影响：结束时负载 9999' && has "$(cat "$T/o")" "核数 $(getconf _NPROCESSORS_ONLN)（本机）" && awk -F'\t' 'END{exit !($5=="VERIFIED" && $6=="环境失败")}' _tmp/factory/accepts.tsv; c=$?
+FAC_LOADAVG='9999 1 1' acc VERIFIED enga; has "$(cat "$T/o")" '验收时机器忙，结果可能受影响：结束时负载 9999' && has "$(cat "$T/o")" "核数 $(getconf _NPROCESSORS_ONLN)（本机）" && LC_ALL=C awk -F'\t' 'END{exit !($5=="VERIFIED" && $6=="环境失败")}' _tmp/factory/accepts.tsv; c=$?
 # 环境失败只认 fac run 自己写下的原因，不按退出码一概而论：本地工人自己退 75 不算（工人契约只说失败退非零），照算一轮（负向核对：accept 退回 case "$rc" in 75|76|73，这条红）
 FAKE_RC=75 acc VERIFIED enga; awk -F'\t' 'END{exit !($5=="VERIFIED" && $6=="")}' _tmp/factory/accepts.tsv && ! has "$(cat "$T/o")" '记了一笔环境失败'; d=$?
 # fac 自己写下的原因之一：排队到点没派出去（placing 退 75、末行“没派出去：排队超过”）→ out 目录里有 envfail，记环境失败、不算一轮；没派出去就没有执行机，load.txt 的机器写“没派出去”、负载写“读不到”
 # （负向核对：fac run 不写 envfail，这条红）
 cp _tmp/factory/a1/brief.md "$T/a1brief"; printf '# 验收\n资源：cpu=99 mem=1。\n需要：无界面\n' > _tmp/factory/a1/brief.md; prem
 env -u FAC_NO_QUEUE FAC_QUEUE_MAX=0 FAC_QUEUE_POLL=0.2 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; e=$?; cp "$T/a1brief" _tmp/factory/a1/brief.md
-[ "$e" = 1 ] && [ "$(cat _tmp/factory/a1/out-enga/rc)" = 75 ] && grep -q '^没派出去：排队超过 0 分钟，各处都放不下$' "$T/o" && [ -s _tmp/factory/a1/out-enga/envfail ] && has "$(cat "$T/o")" '记了一笔环境失败（排队超时没派出去：排队超过 0 分钟' && awk -F'\t' 'END{exit !($5=="INCONCLUSIVE" && $6=="环境失败")}' _tmp/factory/accepts.tsv; f=$?   # fac accept 自己的退出码：不是 VERIFIED 就是 1；工人的 75 在 rc 里
-ev="$(ls -td _tmp/factory/a1/evidence-* | head -1)"; [ "$(cut -f1,2 "$ev/load.txt" | tr '\n\t' '  ')" = "开始 没派出去 结束 没派出去 " ] && [ "$(awk -F'\t' '$1=="结束"{print $4}' "$ev/load.txt")" = 读不到 ]; g=$?
+[ "$e" = 1 ] && [ "$(cat _tmp/factory/a1/out-enga/rc)" = 75 ] && grep -q '^没派出去：排队超过 0 分钟，各处都放不下$' "$T/o" && [ -s _tmp/factory/a1/out-enga/envfail ] && has "$(cat "$T/o")" '记了一笔环境失败（排队超时没派出去：排队超过 0 分钟' && LC_ALL=C awk -F'\t' 'END{exit !($5=="INCONCLUSIVE" && $6=="环境失败")}' _tmp/factory/accepts.tsv; f=$?   # fac accept 自己的退出码：不是 VERIFIED 就是 1；工人的 75 在 rc 里
+ev="$(ls -td _tmp/factory/a1/evidence-* | head -1)"; [ "$(cut -f1,2 "$ev/load.txt" | tr '\n\t' '  ')" = "开始 没派出去 结束 没派出去 " ] && [ "$(LC_ALL=C awk -F'\t' '$1=="结束"{print $4}' "$ev/load.txt")" = 读不到 ]; g=$?
 [ $(( a | b | c | d | f | g )) = 0 ]; ok "验收起止各记一次负载进 load.txt（起止、机器、时间、loadavg、核数、在跑的 fac 活）；结束时执行机负载超过核数提醒、记环境失败。环境失败只认 fac 自己写下的原因：排队到点没派出去记、本地工人自己退 75 不记；没派出去的 load.txt 写“没派出去”“读不到”（${a}${b}${c}${d}${f}${g}）" $?
 # 远程验收的 load.txt：远程那台自己记的两行原样抄进来，没带回来的行写“读不到”，不拿主控机的顶替（真远程那一段另验；负向核对：load_lines 缺行时不补“读不到”，这条红）
 ll="$(d="$(mktemp -d)"; mkdir -p "$d/ro" "$d/ev"; printf '开始\tfh\t2026-01-01T00:00:00Z\t9.5 1 1\t4\t在跑的 fac 活：远程机上看不到\n' > "$d/ro/load.txt"
@@ -804,7 +804,7 @@ mkb g1; mkb g2; mkb g3; n0=$(cnt); GHB bash "$F" land --batch wt-g1 wt-g2 wt-g3;
 mkb p1; mkb p2; n0=$(cnt); GH_PR_EXISTS='https://github.com/x/y/pull/7' GHB bash "$F" land --batch wt-p1 wt-p2; a=$?
 [ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && ! grep -q '^pr create' "$T/ghlog" && grep -q "^pr edit 7 --title 合 2 件：标题-p1、标题-p2 --body-file" "$T/ghlog" && [ "$(grep -c '^## ' "$T/prbody")" = 2 ] && grep -q '^pr merge 7 --rebase' "$T/ghlog"; bok "批次的分支上已经有合并请求：不重开，标题正文换成这一批写的" $?
 mkb b4; mk b5 b5; mkdir -p _tmp/factory/b5; printf '标题-b5\n\n做了 b5\n' > _tmp/factory/b5/land.md; mkb b6; n0=$(cnt); bl wt-b4 wt-b5 wt-b6; a=$?
-[ $a = 0 ] && has "$(cat "$T/o")" '剔出 b5：没有验收回执' && [ "$(cnt)" = $((n0+2)) ] && [ "$(subs 2)" = "$(printf '标题-b4\n标题-b6')" ] && [ -d _tmp/wt-b5 ] && [ "$(awk -F'\t' '$2=="验收"&&$3=="factory-b5"' _tmp/factory/blocked.tsv | wc -l | tr -d " ")" = 1 ]; bok "1 件没有验收回执：剔出并说明，另 2 件照合" $?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 b5：没有验收回执' && [ "$(cnt)" = $((n0+2)) ] && [ "$(subs 2)" = "$(printf '标题-b4\n标题-b6')" ] && [ -d _tmp/wt-b5 ] && [ "$(LC_ALL=C awk -F'\t' '$2=="验收"&&$3=="factory-b5"' _tmp/factory/blocked.tsv | wc -l | tr -d " ")" = 1 ]; bok "1 件没有验收回执：剔出并说明，另 2 件照合" $?
 for x in b7 b8; do mk $x $x; echo $x > "_tmp/wt-$x/a"; git -C "_tmp/wt-$x" commit -qam 改a; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s\n' $x $x > "_tmp/factory/$x/land.md"; bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done
 n0=$(cnt); bl wt-b7 wt-b8; a=$?; [ $a = 0 ] && has "$(cat "$T/o")" '剔出 b8：和前面的冲突（a）' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log --format=%s -1 origin/main)" = '标题-b7' ] && [ -d _tmp/wt-b8 ]; bok "1 件和前面的冲突：剔出并说明冲突的文件，前面的照合（两个提交压成一个）" $?
 mkb c1; mkb c2; bad c2; mkb c3; : > "$T/cin"; n0=$(cnt); bl wt-c1 wt-c2 wt-c3; a=$?
@@ -815,9 +815,9 @@ mkb g4; mkb g5; bad g5; mkb g6; mkb g7; n0=$(cnt); GHB bash "$F" land --batch wt
 git worktree add -q --detach "$T/fwt" origin/main; printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n' > "$T/fwt/f"; git -C "$T/fwt" add f; git -C "$T/fwt" commit -qm 加f; git -C "$T/fwt" push -q origin HEAD:main; git worktree remove --force "$T/fwt"; git fetch -q
 for x in n1 n2; do mk $x $x; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s，验过\n' $x $x > "_tmp/factory/$x/land.md"; done; perl -pi -e 's/^l2$/l2x/' _tmp/wt-n1/f; git -C _tmp/wt-n1 commit -qam 改l2; perl -pi -e 's/^l4$/l4x/' _tmp/wt-n2/f; git -C _tmp/wt-n2 commit -qam 改l4
 for x in n1 n2; do bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done; n0=$(cnt); bl wt-n1 wt-n2; a=$?
-[ $a = 0 ] && has "$(cat "$T/o")" '剔出 n2：验收以后改动变了' && has "$(cat "$T/o")" 'rebase origin/main' && ! has "$(cat "$T/o")" '没有验收回执' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git show origin/main:f | tr '\n' ' ')" = 'l1 l2x l3 l4 l5 l6 l7 l8 ' ] && [ -d _tmp/wt-n2 ] && [ "$(cat "$T/landtitle")" = '合 1 件：标题-n1' ] && [ "$(awk -F'\t' '$2=="验收"&&$3=="factory-n2"' _tmp/factory/blocked.tsv | wc -l | tr -d " ")" = 1 ]; bok "批里两件改得近：后一件叠在前一件上合并不冲突，但进主线的改动和验收时的不一样（指纹变了），原回执不作数，剔出并说清要先变基再重验；前一件照合" $?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 n2：验收以后改动变了' && has "$(cat "$T/o")" 'rebase origin/main' && ! has "$(cat "$T/o")" '没有验收回执' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git show origin/main:f | tr '\n' ' ')" = 'l1 l2x l3 l4 l5 l6 l7 l8 ' ] && [ -d _tmp/wt-n2 ] && [ "$(cat "$T/landtitle")" = '合 1 件：标题-n1' ] && [ "$(LC_ALL=C awk -F'\t' '$2=="验收"&&$3=="factory-n2"' _tmp/factory/blocked.tsv | wc -l | tr -d " ")" = 1 ]; bok "批里两件改得近：后一件叠在前一件上合并不冲突，但进主线的改动和验收时的不一样（指纹变了），原回执不作数，剔出并说清要先变基再重验；前一件照合" $?
 mk o1 o1; mkdir -p _tmp/factory/o1; printf '标题-o1\n\n做了 o1，验过\n' > _tmp/factory/o1/land.md; bash "$F" receipt wt-o1 --user 看过了 >/dev/null; FAKE_SAY='结论：NO' bash "$F" run engb j1 "$T/r/_tmp/wt-o1" 60 审查 >/dev/null 2>&1; mkb o2; n0=$(cnt); bl wt-o1 wt-o2; a=$?
-[ $a = 0 ] && has "$(cat "$T/o")" '剔出 o1：审查判的是 NO，之后没改过' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log --format=%s -1 origin/main)" = '标题-o2' ] && [ "$(awk -F'\t' '$2=="审查"&&$3=="factory-o1"' _tmp/factory/blocked.tsv | wc -l | tr -d " ")" = 1 ]; bok "批里的件照单件查审查：判了 NO 之后没改过的剔出，其余照合" $?
+[ $a = 0 ] && has "$(cat "$T/o")" '剔出 o1：审查判的是 NO，之后没改过' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log --format=%s -1 origin/main)" = '标题-o2' ] && [ "$(LC_ALL=C awk -F'\t' '$2=="审查"&&$3=="factory-o1"' _tmp/factory/blocked.tsv | wc -l | tr -d " ")" = 1 ]; bok "批里的件照单件查审查：判了 NO 之后没改过的剔出，其余照合" $?
 # 摘进批次的提交保住原作者：执行人是机器默认的署名，主线上的提交还是各件自己的作者
 for x in w1 w2; do mk $x $x; git -C "_tmp/wt-$x" -c user.name="Worker-$x" -c user.email="$x@example.invalid" commit -q --amend --no-edit --reset-author; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s，验过\n' $x $x > "_tmp/factory/$x/land.md"; bash "$F" receipt "wt-$x" --user 看过了 >/dev/null; done
 d1="$(git -C _tmp/wt-w1 log -1 --format=%at)"; n0=$(cnt); GIT_AUTHOR_NAME=Ubuntu GIT_AUTHOR_EMAIL=ubuntu@localhost GIT_COMMITTER_NAME=Ubuntu GIT_COMMITTER_EMAIL=ubuntu@localhost bl wt-w1 wt-w2; a=$?
@@ -2320,7 +2320,7 @@ RACC '0.1 0.1 0.1' '0.1 0.1 0.1'; a=$?; ev="$(ls -td _tmp/factory/racc/evidence-
 [ "$a" = 0 ] && has "$(cat "$T/o")" '== 验收 racc：VERIFIED' && [ "$(cut -f1,2 "$ev/load.txt" | tr '\n\t' '  ')" = "开始 fh 结束 fh " ] && { read -r badn _ < <(awk -F'\t' 'NF!=6||$4!="0.1 0.1 0.1"||$5!~/^[0-9]+$/' "$ev/load.txt" | wc -l); [ "$badn" -eq 0 ]; }; r1=$?
 [ $(( a | r1 )) = 0 ] || { echo "--18b 一 fac=$a--"; cat "$T/o"; cat "$ev/load.txt" 2>&1; }
 RACC '0.1 0.1 0.1' '9999 1 1'; b=$?; ev="$(ls -td _tmp/factory/racc/evidence-* | head -1)"
-has "$(cat "$T/o")" '验收时机器忙，结果可能受影响：结束时负载 9999' && has "$(cat "$T/o")" '（fh）' && has "$(cat "$T/o")" '记了一笔环境失败' && awk -F'\t' '$3=="factory-accr"{l=$6}END{exit !(l=="环境失败")}' _tmp/factory/accepts.tsv; r2=$?
+has "$(cat "$T/o")" '验收时机器忙，结果可能受影响：结束时负载 9999' && has "$(cat "$T/o")" '（fh）' && has "$(cat "$T/o")" '记了一笔环境失败' && LC_ALL=C awk -F'\t' '$3=="factory-accr"{l=$6}END{exit !(l=="环境失败")}' _tmp/factory/accepts.tsv; r2=$?
 RACC '9999 1 1' '0.1 0.1 0.1'; c=$?; ev="$(ls -td _tmp/factory/racc/evidence-* | head -1)"
 ! has "$(cat "$T/o")" '验收时机器忙' && ! has "$(cat "$T/o")" '记了一笔环境失败' && awk -F'\t' '$3=="factory-accr"{l=$6}END{exit !(l=="")}' _tmp/factory/accepts.tsv && ! grep -q 9999 "$ev/load.txt"; r3=$?
 [ $(( a | r1 | b | r2 | c | r3 )) = 0 ] || { echo "--18b 二 fac=${b} 三 fac=${c}--"; tail -5 "$T/o"; cat "$ev/load.txt" 2>&1; }

@@ -37,6 +37,7 @@ RULES = [   # 编号、正则、为什么不行、正确写法
     ("bash4-syn", re.compile(r"\|&|&>>|;;&|(^|[^;]);&(\s|$)"), "|&、&>>、case 里的 ;;& 和 ;& 是 bash 4 才有的写法", "2>&1 |、>> 文件 2>&1、case 里另开一支"),
     ("var-cjk", re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*" + C), "macOS 自带的 bash 3.2 把紧跟在变量后面的中文当成变量名的一部分", "${变量}中文"),
     ("bracket-cjk", re.compile(r"\b(grep|sed|awk)\b.*(?<!!)\[[^\]\s\"$]*" + C + r"[^\]\s\"$]*\]"), "macOS 的 BSD 工具在方括号里按字节认，全角字符配不上", "全角写在方括号外面，或改用 python3"),
+    ("awk-cjk-eq", re.compile(r"(?<!LC_ALL=C )(?<![\w./-])awk(?=(\s+-\w+[^\s']*('[^']*')?|\s+\w+=\S+)*\s+'[^']*[!=]=\s*\"[^\"']*" + C + ")"), "macOS 自带的 awk 按语言的排序规则比字符串，不同的中文会算相等，空串和中文也算相等", "LC_ALL=C awk …；拿变量比、变量里可能是中文的也一样"),
     ("tac", re.compile(r"(^|[^a-z_-])" + TC + r"([^a-z_]|$)"), "macOS 没有 tac", "sed '1!G;h;$!d'，或 awk '{a[NR]=$0} END{for(i=NR;i;i--)print a[i]}'"),
     ("sed-i", re.compile(P + r"sed\s+" + OPT + r"(-[A-Za-z]*i(\s|$|['\"])|--in-place(\s|=|$))"), "GNU 的 sed -i 不带后缀能用，BSD 的 sed -i 把下一个参数当后缀吃掉（-i'' 也是：BSD 把两个引号当成后缀）", "perl -pi -e '…' 文件，或写到临时文件再 mv"),
     ("touch-d", re.compile(P + r"touch\s+" + OPT + r"(-[A-Za-z]*d\b|--date\b)"), "BSD 的 touch 没有 -d", "touch -t 年月日时分.秒，或 python3 的 os.utime"),
@@ -167,6 +168,7 @@ CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报
     (None, 'echo "改成 date -d @纪秒 || date -r 纪秒"'), (None, "echo 'BSD 的 xargs -r 会报错'"), (None, 'printf "%s\\n" "用 stat -c %Y 取，sed -i s/甲/乙/ 改"'),
     (None, "echo 用 sed -i 改，或 touch -d 明天"), (None, 'die "旧 macOS 没有 readlink -f 和 grep -P"'), (None, "echo \"it's\"; cat 文件"),
     ("heredoc-cmdsub", "x=$(cat <<EOS"), ("heredoc-cmdsub", "  swap=$( cat <<'EOSS'"), (None, "IFS= read -r -d '' x <<EOS || :"),
+    ("awk-cjk-eq", "awk -F'\\t' '$1==\"结束\"{print}' 文件"), ("awk-cjk-eq", "n=$(awk -F'\\t' -v k=\"$k\" '$3==k && $6!=\"环境失败\"{c++}END{print c}' 文件)"), (None, "LC_ALL=C awk -F'\\t' '$1==\"结束\"' 文件"), (None, "awk '$1==\"end\"{print}' 文件"),
     ("sed-i", "sh -c 'sed -i s/甲/乙/ 文件'"), ("sed-i", 'eval "sed -i s/甲/乙/ 文件"'), ("date-d", 'echo "现在：$(date -d @0)"'), ("xargs-r", "echo 删 | xargs -r rm"),
 ]
 PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名、字典的键名用的 timeout 不报；嵌在字符串里、要在 shell 里跑的 timeout 命令照报：

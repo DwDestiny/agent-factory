@@ -119,13 +119,13 @@ skiplog() { mkdir -p "$FD"; printf '%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$1" 
 # 审过几轮：reviews <分支名> [工作树]。只算这一代：同名分支上一代结束以前的不算。上一代结束的记号有两个：
 # 这个分支名 fac land 合过（landed.tsv），或某一轮审的提交内容已经在主线上（发版要审的就是发出去的那个提交）——那一轮和它以前的都是上一代。
 # 老记录没有提交号，退回按时间：只算这条分支最早一个提交之后的。最后从最近一次说“范围变了”之后算（scope.tsv 第 6 列是当时一共几行）
-allrev() { awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
+allrev() { LC_ALL=C awk -F'\t' -v k="$1" '$1==k{n++}END{print n+0}' "$FD/reviews.tsv" 2>/dev/null | head -1 | grep . || echo 0; }
 born() { [ -n "${1:-}" ] && TZ=UTC git -C "$1" log --reverse --format=%ad --date=format-local:%Y-%m-%dT%H:%M:%SZ "origin/$BASE..HEAD" 2>/dev/null | head -1; }
 reviews() { local k="$1" w="${2:-}" s b lt i=0 j cut=0 n=0 key t c; local -a T C; [ -f "$FD/reviews.tsv" ] || { echo 0; return; }
-  s="$(awk -F'\t' -v k="$k" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; b="$(born "$w")"; lt="$(awk -F'\t' -v k="$k" '$3==k{t=$1}END{print t}' "$FD/landed.tsv" 2>/dev/null)"
+  s="$(LC_ALL=C awk -F'\t' -v k="$k" '$1==k{s=$6}END{print s+0}' "$FD/scope.tsv" 2>/dev/null)"; b="$(born "$w")"; lt="$(LC_ALL=C awk -F'\t' -v k="$k" '$3==k{t=$1}END{print t}' "$FD/landed.tsv" 2>/dev/null)"
   # 用 awk 拆列：read 按制表符拆会把连着的空列吞掉，提交号就错位了。老的五列记录没有提交号，记成空；六列但提交号是空的记成 ?（照算，不按时间放过）
   while IFS='|' read -r t c; do i=$((i+1)); T[i]="$t"; C[i]="$c"; case "$c" in ''|'?') ;; *) inbase "$c" && cut=$i;; esac
-  done < <(awk -F'\t' -v k="$k" '$1==k{print $2 "|" (NF<6 ? "" : ($6=="" ? "?" : $6))}' "$FD/reviews.tsv")
+  done < <(LC_ALL=C awk -F'\t' -v k="$k" '$1==k{print $2 "|" (NF<6 ? "" : ($6=="" ? "?" : $6))}' "$FD/reviews.tsv")
   [ "${s:-0}" -gt "$cut" ] && cut="$s"
   for ((j=cut+1; j<=i; j++)); do t="${T[j]}"; [ -n "$lt" ] && [[ ! "$t" > "$lt" ]] && continue; [ -z "${C[j]}" ] && [ -n "$b" ] && [[ "$t" < "$b" ]] && continue; n=$((n+1)); done; echo "$n"; }
 # 范围变了（用户在审过以后加了功能、改了入口）：新加的部分没审过，从第一轮重新算。
@@ -137,8 +137,8 @@ drop_old_scope() { LC_ALL=C awk '$0 == "## 这轮范围变了" { h = 1; next }
   { if (bl != "") printf "%s", bl; bl = ""; print }
   END { if (h) { printf "%s", bl; print "## 这轮范围变了"; bl = "" } if (bl != "") printf "%s", bl }' "$1" > "$1.tmp" && mv "$1.tmp" "$1" || rm -f "$1.tmp"; }
 new_scope() { local k="$1" wt="$2" b="$FD/$3/brief.md" last
-  [ "$(awk -F'\t' -v k="$k" '$1==k{t=$4}END{print t}' "$FD/scope.tsv" 2>/dev/null)" != "$FAC_NEW_SCOPE" ] || block 范围 "$k" "这个范围上次已经说过了：${FAC_NEW_SCOPE}。只是复核旧问题，就照复审闸的话做"
-  local lc; last="$(awk -F'\t' -v k="$k" '$1==k{p=$5}END{print p}' "$FD/reviews.tsv" 2>/dev/null)"; lc="$(awk -F'\t' -v k="$k" '$1==k{c=$6}END{print c}' "$FD/reviews.tsv" 2>/dev/null)"
+  [ "$(LC_ALL=C awk -F'\t' -v k="$k" '$1==k{t=$4}END{print t}' "$FD/scope.tsv" 2>/dev/null)" != "$FAC_NEW_SCOPE" ] || block 范围 "$k" "这个范围上次已经说过了：${FAC_NEW_SCOPE}。只是复核旧问题，就照复审闸的话做"
+  local lc; last="$(LC_ALL=C awk -F'\t' -v k="$k" '$1==k{p=$5}END{print p}' "$FD/reviews.tsv" 2>/dev/null)"; lc="$(LC_ALL=C awk -F'\t' -v k="$k" '$1==k{c=$6}END{print c}' "$FD/reviews.tsv" 2>/dev/null)"
   [ -z "$last" ] || [ "$last" != "$(patchid "$wt")" ] || block 范围 "$k" "上次审完以后没改过东西（先提交新加的部分），不算范围变了"
   # 一条分支头一回说范围变了不算绕闸；再说就记一笔，常这么说的在 fac health 里看得见
   grep -q "^$k	" "$FD/scope.tsv" 2>/dev/null && skiplog 范围又变了 "$k" "$FAC_NEW_SCOPE"
@@ -172,7 +172,7 @@ verdict() { round_result "$1" | awk -F'\t' '{print $2}'; }
 # vword 取结论；vfield <文件> <字段名：> 取一个字段；vskip 取没走到的功能地图行（“跳过的地图行：”后面一行一条），没有就不输出
 vword() { awk 'NF{gsub(/^[ \t]+|[ \t]+$/,""); print; exit}' "$1" 2>/dev/null; }
 vfield() { sed -n "s/^$2//p" "$1" 2>/dev/null | head -1 | tr -d '\r'; }
-vskip() { awk -v p='跳过的地图行：' 'index($0,p)==1{s=1; v=substr($0,length(p)+1); gsub(/^[ \t]+|[ \t]+$/,"",v); if(v!="" && v!="无")print v; next}
+vskip() { LC_ALL=C awk -v p='跳过的地图行：' 'index($0,p)==1{s=1; v=substr($0,length(p)+1); gsub(/^[ \t]+|[ \t]+$/,"",v); if(v!="" && v!="无")print v; next}
   s && /^[ \t]*$/{next} s && /^[ \t]*-/{sub(/^[ \t]*-[ \t]*/,""); print; next} s{s=0}' "$1" 2>/dev/null; }
 # vwords <文件> 列出这份 verdict 里写到的结论词（只认行首的，前面可带“verdict：”“结论：”；说明句里提到的不算，一行一个）：同一份里写了两个词就是结论冲突。vworst <几个词，空格隔开> 挑最差的
 vwords() { LC_ALL=C awk 'match($0, /^[ \t]*((verdict|VERDICT|结论)(:|：)[ \t]*)?(NOT_VERIFIED|INCONCLUSIVE|VERIFIED)([^A-Za-z0-9_]|$)/) { w=substr($0,RSTART,RLENGTH); sub(/^.*(:|：)[ \t]*/,"",w); gsub(/[^A-Z_]/,"",w); print w }' "$1" 2>/dev/null; }
@@ -184,7 +184,7 @@ samples_ok() { local p; p="$(samples_path)"; [ -z "$p" ] || [ -e "$p" ] || die "
 # 那一轮的令牌记在 reviews.tsv 第 7 段（老记录没有）。报告和令牌放在一起，同名审查再派时一起挪进 out-*/old/：照令牌到当前 out 目录和 old/ 里找，不看它是不是“当前这一轮”
 # （只看当前 round：上一轮刚被重派、还没跑完，就找不到最新完成的那份）。没令牌的老记录、照令牌找不到的，退回挑最新的一份（当前的 out 目录和 old/ 一起看）。
 # 找不到报告说一句，不拦。只附行首 [阻断]、[中] 的行（前面带列表记号的也算），[低] 的不附
-prev_review() { local k="$1" j tok d o="" items; read -r j tok < <(awk -F'\t' -v k="$k" '$1==k{j=$3; t=$7}END{print j " " t}' "$FD/reviews.tsv" 2>/dev/null)
+prev_review() { local k="$1" j tok d o="" items; read -r j tok < <(LC_ALL=C awk -F'\t' -v k="$k" '$1==k{j=$3; t=$7}END{print j " " t}' "$FD/reviews.tsv" 2>/dev/null)
   printf '\n## 上一轮审查的阻断项，逐条重跑复现\n'
   if [ -z "$j" ]; then printf '没找到上一轮审查报告。\n'; return 0; fi
   for d in "$FD/$j"/out-* "$FD/$j"/out-*/old/*; do [ -s "$d/stdout.txt" ] || continue
@@ -207,17 +207,17 @@ load_lines() { local ev="$1" ro="$2" pl="${3:-}" ty="${4:-}" c0="$5" c1="$6" t0 
   IFS=$'\t' read -r t0 l0 n0 r0 <<<"$c0"; IFS=$'\t' read -r t1 l1 n1 r1 <<<"$c1"
   if [ -z "$pl" ]; then printf '开始\t没派出去\t%s\t读不到\t读不到\t在跑的 fac 活：%s\n结束\t没派出去\t%s\t读不到\t读不到\t在跑的 fac 活：%s\n' "$t0" "$r0" "$t1" "$r1" > "$ev/load.txt"; return 0; fi
   if [ "$ty" = local ]; then printf '开始\t%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n结束\t%s\t%s\t%s\t%s\t在跑的 fac 活：%s\n' "$pl" "$t0" "$l0" "$n0" "$r0" "$pl" "$t1" "$l1" "$n1" "$r1" > "$ev/load.txt"; return 0; fi
-  for ln in 开始 结束; do awk -F'\t' -v p="$ln" '$1==p && NF>=6 {print; f=1; exit} END{exit !f}' "$ro/load.txt" 2>/dev/null || printf '%s\t%s\t%s\t读不到\t读不到\t在跑的 fac 活：远程机上看不到\n' "$ln" "$pl" "$([ "$ln" = 开始 ] && echo "$t0" || echo "$t1")"; done > "$ev/load.txt"
+  for ln in 开始 结束; do LC_ALL=C awk -F'\t' -v p="$ln" '$1==p && NF>=6 {print; f=1; exit} END{exit !f}' "$ro/load.txt" 2>/dev/null || printf '%s\t%s\t%s\t读不到\t读不到\t在跑的 fac 活：远程机上看不到\n' "$ln" "$pl" "$([ "$ln" = 开始 ] && echo "$t0" || echo "$t1")"; done > "$ev/load.txt"
 }
 # 第 3 次不过（references/bug-fix.md「第 3 轮还不过」）：同一分支在 accepts.tsv 里已有 2 轮以上没过（这次就是第 3 次），先写“这几轮的共同前提”才派，不许原样再派。
 # 行尾标了“环境失败”的不算一轮，没标的全算。写了放行并点出三条规矩；没写拦（照别的闸记 blocked.tsv）；FAC_NO_PREMISE=理由 放行并记 bypass.tsv
 # 绑轮次：放行时（写了文件的、写了理由的都算）把“当时没过几轮”和 premise.md 的指纹记进 premise.tsv，按分支记。之后每多一轮没过，premise.md 必须变过：
 # 和上次放行时一个字不差就拦。不然只挡一次，第 4、5 次原样再派照样烧钱。按分支记，换个活名、把旧文件原样拷过去也算原样
-premise_gate() { local k="$1" job="$2" n fp rec rn stale=""; n="$(awk -F'\t' -v k="$k" '$3==k && $5!="VERIFIED" && $6!="环境失败"{c++}END{print c+0}' "$FD/accepts.tsv" 2>/dev/null)"
+premise_gate() { local k="$1" job="$2" n fp rec rn stale=""; n="$(LC_ALL=C awk -F'\t' -v k="$k" '$3==k && $5!="VERIFIED" && $6!="环境失败"{c++}END{print c+0}' "$FD/accepts.tsv" 2>/dev/null)"
   [ "${n:-0}" -ge 2 ] || return 0
   printf '共同前提闸：%s 已经 %s 轮验收没过，这是第 %s 次，不许原样再派。三条规矩：环境失败不算一轮，修环境重跑；常规测试不做耗时判断；第 3 轮还不过先反查任务书和方案，同处错两次换层（references/bug-fix.md）。\n' "$k" "$n" "$((n+1))"
   if [ -s "$FD/$job/premise.md" ]; then fp="$(hash12 < "$FD/$job/premise.md")"
-    rec="$(awk -F'\t' -v k="$k" '$2==k{r=$4"\t"$5}END{print r}' "$FD/premise.tsv" 2>/dev/null)"; rn="${rec%%$'\t'*}"
+    rec="$(LC_ALL=C awk -F'\t' -v k="$k" '$2==k{r=$4"\t"$5}END{print r}' "$FD/premise.tsv" 2>/dev/null)"; rn="${rec%%$'\t'*}"
     [ "${rec#*$'\t'}" = "$fp" ] && [ "$n" -gt "${rn:-0}" ] && stale=$((n-rn))
   else fp=-; fi
   if [ -n "$stale" ]; then   # 上次放行以后又没过了，文件没动：这就是原样再派
@@ -399,14 +399,14 @@ scope_health() { local out rc cnt sf; sf="$(scope_file)"; out="$(scope_scan --tr
 # 查改动本身的闸，认改动指纹：最近一次审查判了 NO、之后一个字没改；有验收回执。单件查变基后的分支；批里的件查摘出来要进主线的那个提交，
 # 变基、叠在前面的改动上以后内容变了的，原回执不作数。land_content <键> <改动指纹> [没有回执时先说什么]
 land_content() { local key="$1" id="$2"
-  if [ "$(awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$id" ]; then
+  if [ "$(LC_ALL=C awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$id" ]; then
     if [ -n "${FAC_OVERRULE:-}" ]; then skiplog 驳回审查 "$key" "$FAC_OVERRULE"; else block 审查 "$key" "审查判的是 NO，之后没改过。改好再来；核过是它错了：FAC_OVERRULE=理由"; fi; fi
   if [ "${FAC_ACCEPT:-on}" != off ] && [ "$(vrec "$id")" != VERIFIED ]; then
     if [ -n "${FAC_NO_ACCEPT:-}" ]; then skiplog 没验收就合 "$key" "$FAC_NO_ACCEPT"
     else block 验收 "$key" "${3:-没有验收回执（改动变过就要重验）}。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
   fi; return 0; }
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
-landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(awk -F'\t' -v k="$1" '$3==k && $2!="条件已兑现"{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
+landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2!="条件已兑现"{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
 land_clean() { git worktree remove "$1" 2>/dev/null && git branch -qD "$2"; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
 # 跨平台小工具（同时兼容 Linux 与 macOS，包括系统自带 bash 3.2）
 if stat -c %Y / >/dev/null 2>&1; then _GNU_STAT=1; else _GNU_STAT=0; fi
@@ -1054,7 +1054,7 @@ stage)
     elif codex_lead; then printf '$factory %s' "$(sname "$1")"
     else printf '/factory-%s' "$1"; fi
   }
-  skipped() { awk -F'\t' -v s="$1" '$2==s{r=$3}END{print r}' "$P/skip.tsv" 2>/dev/null; }
+  skipped() { LC_ALL=C awk -F'\t' -v s="$1" '$2==s{r=$3}END{print r}' "$P/skip.tsv" 2>/dev/null; }
   s="${1:-}"; [ "$s" = skip ] && s="${2:-}"
   [ -z "${1:-}" ] || sname "$s" >/dev/null || die "没有这一步：${s}。只有 define worth map design"
   if [ "${1:-}" = skip ]; then [ -n "${3:-}" ] || die "写一句为什么跳过：fac stage skip $s <理由>"
@@ -1132,7 +1132,7 @@ except Exception: s={}
 print((s.get("name") or "")+" "+(s.get("type") or ""))' "$FD/$job/out-$eng/placement.json" 2>/dev/null)
   load_lines "$ev" "$FD/$job/out-$eng" "$pl" "$ty" "$c0" "$c1"
   # 忙不忙只看执行那台机器“结束”那一行（第 4 段负载的第一个数、第 5 段核数）；读不到的不判
-  l1=""; n1=""; { read -r l1 n1 || true; } < <(awk -F'\t' '$1=="结束"{split($4,a," "); print a[1], $5}' "$ev/load.txt" 2>/dev/null)
+  l1=""; n1=""; { read -r l1 n1 || true; } < <(LC_ALL=C awk -F'\t' '$1=="结束"{split($4,a," "); print a[1], $5}' "$ev/load.txt" 2>/dev/null)
   busy=0; [ -n "$l1" ] && awk -v l="$l1" -v c="${n1:-0}" 'BEGIN{exit !(l+0>c+0)}' && busy=1
   # 环境失败不算一轮（references/bug-fix.md），只认两样：fac run 自己写下的原因（这一轮 out 目录里的 envfail：排队超时没派出去、驱动说没派出去、远程丢失、拉回或清理失败），
   # 和执行那台机器结束时的负载。不按退出码一概而论：工人契约只说失败退非零，本地工人自己退 75 未必是“没派出去”，照算一轮。行尾记上，数验收轮次时不算
@@ -1384,7 +1384,7 @@ health)
   st="$(steal_pct)"; [ "$st" -ge 20 ] && echo "注意：本机 CPU 有 ${st}% 被宿主机收走（多半是突发型机器额度用完了）：新活放远程打工机，本机先别加"
   [ -s "$FD/cost.jsonl" ] && awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}'
   [ -s "$FD/scope.tsv" ] && scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')" && [ "$scn" -gt 0 ] && echo "近一天说过范围变了：$scn 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"
-  [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2!="条件已兑现"' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
+  [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(LC_ALL=C awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2!="条件已兑现"' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
   mg="$(python3 "$HERE/places.py" --grants-missing-count 2>/dev/null | tail -1)"; case "${mg:-0}" in ''|0) ;; *) echo "有 $mg 项授权还没问过：fac resources 末尾列着建议值，用户答完用 fac resources --grant 写进（没记录的一律按不许）";; esac
   codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || echo "快捷命令还没装：fac commands（不想要就在 $CFG/config 写 FAC_COMMANDS=off）"
   bash "$HERE/update.sh" notice
