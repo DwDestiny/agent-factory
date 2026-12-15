@@ -11,7 +11,7 @@ case "$mode" in
   quota) echo 'exceeded your current quota, retry after 2 seconds' >&2; exit 9 ;;
   empty) exit 0 ;;
   envtest)
-    printf 'token=%s sandbox=%s secret=%s key=%s\n' "${FAKE_API_TOKEN:-none}" "${FACENG_SANDBOXED:-?}" "$([ -e "$HOME/secret" ] && echo visible || echo hidden)" "$([ -r "$FAKE_KEY_PATH" ] && echo visible || echo hidden)"
+    printf 'token=%s runtoken=%s sandbox=%s secret=%s key=%s\n' "${FAKE_API_TOKEN:-none}" "${FAC_RUN_TOKEN:-none}" "${FACENG_SANDBOXED:-?}" "$([ -e "$HOME/secret" ] && echo visible || echo hidden)" "$([ -r "$FAKE_KEY_PATH" ] && echo visible || echo hidden)"
     echo report; exit 0 ;;
   apitest)
     python3 - <<'PYAPI'
@@ -52,16 +52,19 @@ mkdir -p "$T/o-rate"; : > "$T/rate.mark"; rm "$T/rate.mark"; FAKE_MARK="$T/rate.
 mkdir -p "$T/o-quota"; runpi quota "$T/o-quota" 20; a=$?; read -r cu cw < "$T/o-quota/cooldown" 2>/dev/null; [ "$a" != 0 ] && [ "$cu" -gt "$(date +%s)" ] && [ -n "$cw" ]; ok "额度用完写 cooldown（恢复时刻和原因）" $?
 # 自己退 0 但没出报告：按失败处理
 mkdir -p "$T/o-empty"; runpi empty "$T/o-empty" 20; a=$?; [ "$a" = 41 ] && grep -q '没出报告' "$T/o-empty/stderr.txt"; ok "工人退 0 但没出报告按失败处理" $?
-# 环境里的令牌不跟进去；git stash 被拦；没上沙箱时说一声（这条不依赖 bwrap）
+# 环境里的令牌不跟进去；git stash 被拦；真把 bwrap 从 PATH 里拿掉时退回直接跑、说一句没上沙箱
+NB="$T/no-bwrap"; mkdir -p "$NB"; for c in bash env python3 sed git cat mkdir dirname readlink sleep wc date rm cp tr grep awk cut tail head chmod mktemp touch ls basename; do command -v "$c" >/dev/null 2>&1 && ln -s "$(command -v "$c")" "$NB/$c"; done
+[ ! -e "$NB/bwrap" ] || rm "$NB/bwrap"
 echo secret > "$HOME/secret"; mkdir -p "$T/o-env"
-env -i HOME="$HOME" PATH="$ENGP" ENGINE_SANDBOX=off FAKE_API_TOKEN=fake-token FAKE_MODE=envtest bash "$H/scripts/engines/pi" "$T/wt-e" "$T/brief.md" "$T/o-env" 20 >/dev/null 2>"$T/o-env.callerr"; a=$?
-grep -q 'token=none' "$T/o-env/stdout.txt" && grep -q '没上沙箱' "$T/o-env.callerr"; b=$?
+env -i HOME="$HOME" PATH="$NB:$EB" ENGINE_SANDBOX=auto FAKE_API_TOKEN=fake-token FAC_RUN_TOKEN=fac-run FAKE_MODE=envtest bash "$H/scripts/engines/pi" "$T/wt-e" "$T/brief.md" "$T/o-env" 20 >/dev/null 2>"$T/o-env.callerr"; a=$?
+grep -q 'token=none' "$T/o-env/stdout.txt" && grep -q 'runtoken=fac-run' "$T/o-env/stdout.txt" && grep -q '没上沙箱' "$T/o-env.callerr"; b=$?
 printf 'if git stash list >/dev/null 2>&1; then echo stash-ok; else echo stash-blocked; fi\necho report\n' > "$T/stashprobe"
 env -i HOME="$HOME" PATH="$ENGP" ENGINE_SANDBOX=off bash "$H/scripts/engines/pi" --probe 'if git stash list >/dev/null 2>&1; then echo stash-ok; else echo stash-blocked; fi' > "$T/probe.out" 2>/dev/null; grep -q stash-blocked "$T/probe.out"; c=$?
+[ "$a$b$c" = 000 ] || { echo "--envtest rc=$a$b$c--"; cat "$T/o-env.callerr" "$T/o-env.callout" 2>/dev/null; }
 [ "$a$b$c" = 000 ]; ok "环境里的假令牌没跟进去；git stash 被拦；没有沙箱的退路有一句说明" $?
 # --probe 和正式跑看到的环境一致：同在直接跑退路时 token、FACENG_SANDBOXED 一样
 env -i HOME="$HOME" PATH="$ENGP" ENGINE_SANDBOX=off FAKE_API_TOKEN=fake-token bash "$H/scripts/engines/pi" --probe 'printf "token=%s sandbox=%s\n" "${FAKE_API_TOKEN:-none}" "${FACENG_SANDBOXED:-?}"' > "$T/probe.env" 2>/dev/null
-grep -q '^token=none sandbox=0' "$T/probe.env" && grep -q '^token=none sandbox=0' "$T/o-env/stdout.txt"; ok "--probe 和正式跑看到的环境一致" $?
+grep -Eq '^token=none( .*)? sandbox=0' "$T/probe.env" && grep -Eq '^token=none( .*)? sandbox=0' "$T/o-env/stdout.txt"; ok "--probe 和正式跑看到的环境一致" $?
 # 沙箱：真家目录里的假密钥读不到，配置盖住的文件读不到。机器 bwrap 起不了时跳过但照实说
 mkdir -p "$T/o-sbox" "$T/hidden-dir"; echo cloud-token > "$T/hidden-dir/token"; mkdir -p "$HOME/.config/factory/engines.d"; printf 'ENGINE_HIDE=%s\n' "$T/hidden-dir/token" > "$HOME/.config/factory/engines.d/pi.env"
 if bwrap --dev-bind / / -- true >/dev/null 2>&1; then

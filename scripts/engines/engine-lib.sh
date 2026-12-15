@@ -351,8 +351,11 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
 }
 
 faceng_probe() {   # faceng_probe <命令>：和正式跑同一个沙箱、同一条 PATH、同一份清洗后的环境；输出和退出码原样带回
-  local cmd="${1:-:}" T out wt home relay tmo_cmd rc cmdpath
-  T="$(mktemp -d)" || return 2; out="$T/out"; mkdir -p "$out"; wt="$(pwd -P)"
+  local cmd="${1:-:}" T out wt home relay tmo_cmd rc cmdpath tbase i
+  # 不用 mktemp：远程 prepare 给的 PATH 很薄也有 mkdir；TMPDIR 末尾多一个斜杠无碍
+  tbase="${TMPDIR:-/tmp}"; T="$tbase/faceng-probe.$$"; i=0
+  while ! mkdir "$T" 2>/dev/null; do i=$((i+1)); [ "$i" -lt 20 ] || return 2; T="$tbase/faceng-probe.$$.$i"; done
+  out="$T/out"; mkdir -p "$out"; wt="$(pwd -P)"
   faceng_git_shim "$out" || { rm -rf "$T"; return 2; }
   cmdpath="$(command -v "$ENGINE_CMD" 2>/dev/null)" || cmdpath=""
   relay=""
