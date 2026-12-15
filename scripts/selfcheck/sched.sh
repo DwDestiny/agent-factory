@@ -1409,6 +1409,15 @@ has "$sw2txt" "留 oth：是别的主控机（${OTHER}）派的" && [ -d "$DRH/f
 [ "$sw2" = 0 ] && [ "$(head -1 "$DRH/fac/out/swp2/fac-ctl" 2>/dev/null)" = "FAC_CTL=$MYCTL" ] && grep -q '^FAC_AT=[0-9]' "$DRH/fac/out/swp2/fac-ctl"; wk=$?   # push 把自己这台主控机的标记写进了这件活的结果目录
 [ "${wh}${wi}${wj}${wk}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--20c 扫残留 被忽略=$wh 游离提交=$wi 主控标记=$wj 写标记=$wk push=$sw2--"; cut -c1-260 "$T/sw2push" | tail -12; ls "$DRH/fac/out" "$DRH/fac/work"; }
 ok "顺手扫：被忽略的文件也算没取回的（_tmp/evidence、非依赖缓存的留并报出来，只有 node_modules、__pycache__ 这类才删）；只删自己这台主控机派的（fac-ctl 标记，push 写），别的主控机派的不碰，没有标记的老目录不满 14 天不动、没有派工留下的文件的不动；候选分支的提交要被主控机的有效引用包含，游离提交不删，裸仓库挂着的工作树正检出的也不删。$sw2txt" $r
+# 派工时说给人听的那份：删了的逐条说，留下的多于 3 个收成一行（一台机器常年躺着几十个老目录，每派一件都列一遍，要紧的话就被刷没了）
+{ for i in 1 2 3 4; do echo "远程 fh 残留：留 o${i}：没有标记的老目录，14 天内动过"; done; echo "远程 fh 残留：删 old1"; echo "远程 fh 残留：留 use：工人进程 17 还在"; } > "$T/swsay"
+( eval "$(sed -n '/^sweep_say() {/,/^  END/p' "$H/scripts/fac")"; sweep_say "$T/swsay"; echo ==; sed -n 1,2p "$T/swsay" > "$T/swsay2"; sweep_say "$T/swsay2" ) > "$T/swsayo" 2>&1
+[ "$(cat "$T/swsayo")" = "远程 fh 残留：删 old1
+远程 fh 残留：留着 5 个没删（没有标记的老目录 4、工人进程还在 1），明细在 driver-push.log
+==
+远程 fh 残留：留 o1：没有标记的老目录，14 天内动过
+远程 fh 残留：留 o2：没有标记的老目录，14 天内动过" ]; r=$?; [ $r = 0 ] || cat "$T/swsayo"
+ok "派工时说远程残留：删了的逐条说，留着的多于 3 个收成一行、写各种原因几个" $r
 [ "$sw2" = 0 ] && grep -qE '(^|[/ ])timeout 60 ssh ' "$T/swtmo" && ! grep -qE '(^|[/ ])timeout 300 ' "$T/swtmo"; wm=$?
 env $senv FAC_JOB=swp2 "$SWO" SSH_HANG_SWEEP=1 FAC_SSH_TIMEOUT=2 PATH="$PB:$PATH" bash "$H/scripts/drivers/remote.sh" push > "$T/sw3push" 2>&1; sw3=$?
 [ "$sw3" = 0 ] && has "$(cat "$T/sw3push")" '顺手扫 fh 没扫成（2 秒内没返回（超时）），不影响派工' && [ -f "$DRH/fac/out/swp2/pushed" ]; wn=$?

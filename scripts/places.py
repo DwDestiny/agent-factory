@@ -1500,7 +1500,7 @@ def main(argv):
         for kv in kvs:
             where = write_grant(kv, ack)
             if not where:
-                print(f"写不进去：{kv}。policy 只认 {'、'.join(policy_keys())}，值 yes/no；migrate 只认工人 {'、'.join(WORKERS)}，决定 自动/先问/不许", file=sys.stderr)
+                print(f"写不进去：{kv}。policy 只认 {'、'.join(policy_keys())}，值 yes/no；migrate 只认工人 {'、'.join(list(WORKERS) + sorted(own_workers()))}，决定 自动/先问/不许", file=sys.stderr)
                 return 2
             print(f"已写进 {where}：{kv}")
         if ack and any(is_relay_yes(kv) for kv in kvs):
