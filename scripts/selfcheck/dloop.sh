@@ -354,7 +354,11 @@ pj="$T/proj/pj"; mkdir -p "$pj"; python3 "$DPY" --root "$pj" join >/dev/null
 o="$(python3 "$DPY" health 2>&1)"; r1=$?
 [ "$r1" = 1 ] && has "$o" "【要处理】在册"; ok "health：在册而调度室没在跑，标【要处理】" $?
 has "$o" "调度·pj：在跑 0，排队 0，权重 1"; ok "health：各项目一行（在跑、排队、权重）" $?
-mkdir -p "$pj/.factory/pump"
+mkdir -p "$pj/.factory/pump" "$pj/.factory/queue/heldjob" "$pj/.factory/queue/freejob"; : > "$pj/.factory/queue/heldjob/brief.md"; : > "$pj/.factory/queue/freejob/brief.md"
+echo '{"suspended":{"heldjob":{"hash":"x","reason":"目标还没说清\u001b[31m"},"gonejob":{"hash":"x","reason":"旧的"}}}' > "$pj/.factory/pump/state.json"; r=""
+for c in health status; do o="$(python3 "$DPY" $c 2>&1)"; has "$o" "停着：heldjob，目标还没说清" && ! has "$o" gonejob && ! has "$o" "停着：freejob" && ! has "$o" "$(printf '\033')" && r="${r}1"; done
+echo '[1]' > "$pj/.factory/pump/state.json"; python3 "$DPY" status >/dev/null 2>&1 && r="${r}1"; rm -rf "$pj/.factory/queue" "$pj/.factory/pump/state.json"
+[ "$r" = 111 ]; ok "health、status：被拦下停着的活写出名字和原因，不只算排队；记录写坏了不报错 $r" $?
 python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()-10800)))' > "$T/oldt"
 printf '{"id":1,"t":"%s","job":"","reason":"闸门拦下","action":"看任务书"}\n' "$(cat "$T/oldt")" > "$pj/.factory/pump/events.jsonl"
 o="$(python3 "$DPY" health 2>&1)"; r1=$?

@@ -628,6 +628,22 @@ def project_summary(root, weights):
             "longest": longest, "weight": weight_of(weights, root), "unread": unread, "oldest_unread": oldest}
 
 
+def held(root):
+    """队列里被拦下停着的活和原因：任务书没改就一直不派。只数“排队 1”的话，看着像没机器。"""
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
+            sus = json.load(fh).get("suspended")
+    except (OSError, ValueError, AttributeError):
+        return []
+    sus = sus if isinstance(sus, dict) else {}
+    out = []
+    for n, _mt in queue_entries(root):
+        if isinstance(sus.get(n), dict):
+            why = "".join(c if c.isprintable() else " " for c in str(sus[n].get("reason") or "没写原因"))
+            out.append("  停着：{}，{}".format(n, why if len(why) <= 160 else why[:160] + "…"))
+    return out
+
+
 def cmd_status():
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
@@ -646,6 +662,8 @@ def cmd_status():
         longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
         print("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
+        for x in held(r):
+            print(x)
     return 0
 
 
@@ -664,6 +682,8 @@ def cmd_health():
         s = project_summary(r, weights)
         longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
         print("调度·{}：在跑 {}，排队 {}{}，权重 {:g}".format(s["name"], s["running"], s["queued"], longest, s["weight"]))
+        for x in held(r):
+            print(x)
         if s["oldest_unread"] is not None and now - s["oldest_unread"] > EVENTS_OLD_S:
             print("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
             rc = 1
