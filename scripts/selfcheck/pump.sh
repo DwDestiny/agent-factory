@@ -308,9 +308,9 @@ bpfpid() { python3 -c 'import json; print(json.load(open(".factory/pump/state.js
 bpq() { rm -rf .factory/queue .factory/pump "$CF/leases"; }   # 被拦下的活会回队：每段从空队列开始
 bpq; qjob bp1 作者 zcode 0.5 "绕过：项目配置 主检出在 side 上，照这份干"
 start_pump
-waitfor '[ -s _tmp/factory/bp1/brief.run.md ]' 40; w=$?
+waitfor '[ -s _tmp/factory/bp1/brief.run.md ] && [ "$(bpcnt)" -ge 1 ]' 40; w=$?
 fpid="$(bpfpid bp1)"; stop_pump; killgrp "$fpid"
-grep -q '^派：bp1' "$T/pump.out" && [ "$(bpcnt)" = 1 ] && grep -q $'^项目配置不一致\tbp1\t主检出在 side 上，照这份干$' _tmp/factory/bypass.tsv; a=$?
+grep -q '^派：bp1' "$T/pump.out" && [ "$(bpcnt)" = 1 ] && grep -q $'\t项目配置不一致\tbp1\t主检出在 side 上，照这份干$' _tmp/factory/bypass.tsv; a=$?
 [ -s _tmp/factory/bp1/brief.run.md ] && ! grep -q '绕过：' _tmp/factory/bp1/brief.run.md && grep -q '^绕过：项目配置 主检出在 side 上，照这份干$' _tmp/factory/bp1/brief.md; b=$?
 bpq; qjob bp2 作者 zcode 0.5 ""
 start_pump
@@ -331,9 +331,9 @@ waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w5=$?
 grep -q '^叫醒：主检出的 .factory' "$T/pump.out" && [ -f .factory/queue/bp1/brief.md ] && [ "$(bpcnt)" = 1 ]; g=$?
 bpq; qjob bp1 作者 zcode 0.5 "绕过：项目配置 改了内容，这一版也带着"
 start_pump
-waitfor '[ "$(bpcnt)" = 2 ] && [ _tmp/factory/bp1/brief.run.md -nt _tmp/factory/bp1/brief.md ]' 40; w6=$?
+waitfor '[ "$(bpcnt)" = 2 ] && grep -q "^绕过：项目配置 改了内容" _tmp/factory/bp1/brief.md && [ -s _tmp/factory/bp1/brief.run.md ]' 40; w6=$?
 fpid="$(bpfpid bp1)"; stop_pump; killgrp "$fpid"
-grep -q $'^项目配置不一致\tbp1\t改了内容，这一版也带着$' _tmp/factory/bypass.tsv && ! grep -q '绕过：' _tmp/factory/bp1/brief.run.md; h=$?
+grep -q $'\t项目配置不一致\tbp1\t改了内容，这一版也带着$' _tmp/factory/bypass.tsv && ! grep -q '绕过：' _tmp/factory/bp1/brief.run.md; h=$?
 [ "$w" = 0 ] && [ "$w2" = 0 ] && [ "$w3" = 0 ] && [ "$w4" = 0 ] && [ "$w5" = 0 ] && [ "$w6" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$o" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ] && [ "$g" = 0 ] && [ "$h" = 0 ]
 ok "泵·队列任务书头部“绕过：项目配置 <理由>”：主检出在别的分支，带理由的那件能派、bypass.tsv 多一条、工人那份不带这行；不带的照样拦，叫醒第一句是原因、给出该加的那一行、日志在后面；别的项目和泵环境里带来的都不受影响；改了没带行不沿用 $w$w2$w3$w4$w5$w6 $a$b$c$o$e$f$g$h" $?
 

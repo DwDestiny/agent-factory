@@ -146,7 +146,7 @@ FAC_AUTHOR=enga bash "$F" accept ax enga "$X" 60 > "$T/o" 2>&1; a=$?
 # 任务书点名的材料读不到：accept 把 fac run 的 77 原样交出去，泵才认得出是“改了任务书再来”（负向核对：收尾照旧折成 1，红）
 mkdir -p _tmp/factory/axm; printf '# 验\n需要：无界面\n材料：%s/没有这份.txt\n' "$T" > _tmp/factory/axm/brief.md
 FAC_AUTHOR=enga bash "$F" accept axm engb "$X" 60 > "$T/o" 2>&1; a=$?
-[ "$a" = 77 ] && has "$(cat "$T/o")" 材料读不到; r=$?; [ $r = 0 ] || { echo "--axm a=$a--"; tail -12 "$T/o"; }; ok "验收的材料读不到：fac accept 退出 77，不折成 1" $r; git worktree remove --force _tmp/wt-acc-axm 2>/dev/null; git branch -qD acc/axm 2>/dev/null; rm -rf _tmp/factory/axm
+[ "$a" = 77 ] && has "$(cat "$T/o")" 材料读不到 && [ ! -e _tmp/factory/axm/accept.tsv ] && [ ! -e _tmp/wt-acc-axm ] && [ ! -s _tmp/factory/accepts.tsv ]; r=$?; [ $r = 0 ] || { echo "--axm a=$a--"; tail -12 "$T/o"; }; ok "验收的材料读不到：fac accept 退出 77，不折成 1，不记台账、不算没过一轮" $r; git worktree remove --force _tmp/wt-acc-axm 2>/dev/null; git branch -qD acc/axm 2>/dev/null; rm -rf _tmp/factory/axm
 rcp a1; [ $? -ne 0 ]; ok "没派过验收，开不了回执" $?
 rcp VERIFIED "$T/body"; [ $? -ne 0 ]; ok "主幕僚不能自己记一张" $?
 acc VERIFIED engb; has "$(cat "$T/o")" 就是作者; ok "作者那家不能验" $?

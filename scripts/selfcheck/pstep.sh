@@ -29,7 +29,7 @@ case "$job" in
   *-验收)
     vd=VERIFIED; tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; fail=""
     case "$job" in
-      *novd*) vd= ;;
+      *novd*|*fen*) vd= ;;
       *wronground*) tok=r0-别的轮 ;;
       *nv*|*no1*) vd=NOT_VERIFIED; fail="没过：下单走不通" ;;
       *prace-验收|*prearly-验收|*pgap-验收) [ -d "$out/old" ] || { vd=NOT_VERIFIED; fail="没过：下单走不通"; } ;;
@@ -100,10 +100,10 @@ cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; ru
 qjob plone-验收 验收 devin 0.5 ""; runstep 1; reap1 plone "验收 YES" 1; b=$?
 qjob pnv 作者 zcode 0.5 ""; runstep 1; reap1 pnv 交活了 1; qjob pnv-验收 验收 devin 0.5 ""; runstep 1; reap1 pnv "验收 NO" 1; c=$?
 qjob pnv-验收 验收 devin 0.5 "第二轮"; runstep 1; reap1 pnv "验收 NO" 2; d=$?
-qjob pfen-验收 验收 devin 0.5 ""; runstep 1; reap1 pfen "验收 判不了" 1; d=$((d+$?))   # 代码块、引用里的 VERIFIED 不算过
+qjob pfen 作者 zcode 0.5 ""; runstep 1; reap1 pfen 交活了 1; qjob pfen-验收 验收 devin 0.5 ""; runstep 1; reap1 pfen "验收 判不了" 1; d=$((d+$?))   # 代码块、引用里的 VERIFIED 不算过
 printf '%s\n' '```' VERIFIED '```' > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ -z "$(bash "$F" result pfen-验收 | cut -f2)" ]; d=$((d+$?))
 printf 'VERIFIED\n轮次：%s；体检：0；跳过的地图行：无\n' "$(cat _tmp/factory/pfen-验收/round)" > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" = YES ]; d=$((d+$?))   # 轮次后面同一行接着写别的
-qjob pnv-审查 审查 devin 0.5 ""; qjob ptwo-验收 验收 devin 0.5 ""; qjob ptwo-审查 审查 devin 0.5 ""; runstep 3; reap1 ptwo 可以合了 1; b=$((b+$?)); cln   # 两道都过了也要说一声
+qjob ptwo 作者 zcode 0.5 ""; runstep 1; reap1 ptwo 交活了 1; qjob pnv-审查 审查 devin 0.5 ""; qjob ptwo-验收 验收 devin 0.5 ""; qjob ptwo-审查 审查 devin 0.5 ""; runstep 3; reap1 ptwo 可以合了 1; b=$((b+$?)); cln   # 两道都过了也要说一声
 qjob pdes 调研 zcode 0.5 "时限：08 分钟"; runstep 1; reap1 pdes 交活了 1 && [ "$(cat _tmp/factory/pdes/out-zcode/tmo)" = 480 ]; f=$?
 cp _tmp/factory/pnv-验收/brief.run.md "$T/brun"; sed '/^证据目录：/d' "$T/brun" > _tmp/factory/pnv-验收/brief.run.md; [ "$(bash "$F" result pnv-验收 | cut -f2)" = 判不了 ]; g=$?   # 不是验收的报告里出现这三个词，不算结论
 [ "$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; print([pump.brief_seconds(x)//60 for x in ("时限：大约 90 分钟","- 时限：45 分钟（到七成收尾）","时限：0 分钟","时限：9999 分钟","没写")])' "$H")" = "[90, 45, 30, 180, 30]" ]; g=$((g+$?))
@@ -186,8 +186,8 @@ grep -q '^主检出的 .factory 和 main 主线对不上： .factory 有 1 个�
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n绕过：项目配置 这一份就这么干\n# 任务\n' > .factory/queue/pbx/brief.md
 runstep; e=$?
 J="$(jj)"; hasf "$J" '"pbx"' && hasf "$J" '"suspended": []'; f=$?
-waitfor '[ -s _tmp/factory/pbx/brief.run.md ]' 60
-grep -q $'^项目配置不一致\tpbx\t这一份就这么干$' _tmp/factory/bypass.tsv && [ -s _tmp/factory/pbx/brief.run.md ] && ! grep -q '绕过：' _tmp/factory/pbx/brief.run.md && grep -q '^绕过：项目配置 这一份就这么干$' _tmp/factory/pbx/brief.md; g=$?
+waitfor '[ -s _tmp/factory/pbx/brief.run.md ] && grep -q pbx _tmp/factory/bypass.tsv 2>/dev/null' 60
+grep -q $'\t项目配置不一致\tpbx\t这一份就这么干$' _tmp/factory/bypass.tsv && [ -s _tmp/factory/pbx/brief.run.md ] && ! grep -q '绕过：' _tmp/factory/pbx/brief.run.md && grep -q '^绕过：项目配置 这一份就这么干$' _tmp/factory/pbx/brief.md; g=$?
 killsteps; rm -f .factory/pb.tmp; cln
 mkdir -p .factory/queue/pbz; printf '角色：验收\n引擎：devin\n资源：cpu=0.5 mem=1\n需要：无界面\n绕过：验收 就当验过了\n# 验\n' > .factory/queue/pbz/brief.md
 runstep; h=$?
