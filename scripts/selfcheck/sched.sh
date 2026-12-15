@@ -332,15 +332,14 @@ rm -f "$CF/ext/remote.sh"; rm -rf "$CF/leases" "$CF/probe"
 #      换名加锁：两件挤在“旧 kit 已移走、新 kit 未落位”的窗口时，mv 的目标已是目录，rc=0 却把源嵌进去（k/t），留下 zcode.new.*、后到的那份没生效
 #      （负向核对：换 kit 不加锁，两种加锁都换成空操作，5 件同时推就红，见本节末）
 #      锁是内核锁（Linux 用 flock，没有 flock 命令的走 python3 的 fcntl；macOS 作业跑的是后一条），挂在换 kit 那个 bash 的描述符上，进程一退内核就放：
-#      不留 owner、不判陈旧。锁文件 zcode.lock 和 kit 并排，推完留着不删。拿不到就等到 FAC_KIT_LOCK_WAIT 秒报错退非零；
+#      不留 owner、不判陈旧。锁文件 zcode.flock 和 kit 并排，推完留着不删。拿不到就等到 FAC_KIT_LOCK_WAIT 秒报错退非零；
 #      旧的挪不开、新的换不上名都报错，kit 还是原来那一份。占锁的进程被杀（SIGKILL，什么都没来得及清）下一件照常换上；
-#      老版本留下的锁目录（同名，里面记着 owner）：持锁的 pid 不在了的清掉、不卡新版本；还在的等它放，等到头报错
 KA="$T/kitA"; KB="$T/kitB"; mkdir -p "$KA" "$KB"; printf '#!/bin/sh\nA\n' > "$KA/zcode"; printf '#!/bin/sh\nA\n' > "$KA/helper.sh"; printf '#!/bin/sh\nB\n' > "$KB/zcode"; printf '#!/bin/sh\nB\n' > "$KB/helper.sh"; chmod +x "$KA"/* "$KB"/*
 DR6="$T/drh-kit"; mkhome "$DR6" bash sh sed timeout mkdir; mkdir -p "$SP/_tmp/factory/dr1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$SP/_tmp/factory/dr1/brief.md"
-KD="$DR6/fac/kit/zcode"; KL="$DR6/fac/kit/zcode.lock"; pids=""; kbad=""; krc=""
+KD="$DR6/fac/kit/zcode"; KL="$DR6/fac/kit/zcode.flock"; pids=""; kbad=""; krc=""
 MV="$T/mvslow"; mkdir -p "$MV"; printf '#!/usr/bin/env bash\n# 替身 mv：换 kit 那几步之间歇 KIT_MV_SLOW 秒，把“旧 kit 已移走、新 kit 未落位”的窗口撑开；KIT_MV_FAIL_ON=n：这一侧第 n 次调用不动、退出 1\nn=$(cat "$KIT_MV_DIR/n.$PPID" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$KIT_MV_DIR/n.$PPID"\n[ -z "${KIT_MV_FAIL_ON:-}" ] || [ "$n" != "$KIT_MV_FAIL_ON" ] || exit 1\n[ -z "${KIT_MV_SLOW:-}" ] || sleep "$KIT_MV_SLOW"\nexec "%s" "$@"\n' "$(command -v mv)" > "$MV/mv"; chmod +x "$MV/mv"
 kitok() { [ -f "$KD/engine" ] && [ -f "$KD/helper.sh" ] && [ -f "$KD/runner" ] && [ -f "$KD/fac-path.sh" ] && [ -f "$KD/compat/timeout" ] && cmp -s "$KD/compat/timeout" "$H/scripts/compat/timeout" && cmp -s "$KD/engine" "$KD/helper.sh"; }   # 整份一起换上：engine 在，runner、fac-path.sh、compat/timeout（远程 macOS 没有 timeout）就在，而且和 engine 是同一份的
-kitlist() { [ "$(ls "$DR6/fac/kit" | tr '\n' ' ')" = 'zcode zcode.lock ' ] && [ -f "$KL" ]; }   # fac/kit 下只有 kit 和锁文件（普通文件，内核锁要它）：没有临时目录、旧目录、老版本的锁目录
+kitlist() { [ "$(ls "$DR6/fac/kit" | tr '\n' ' ')" = 'zcode zcode.flock ' ] && [ -f "$KL" ]; }   # fac/kit 下只有 kit 和锁文件（普通文件，内核锁要它）：没有临时目录、旧目录
 for k in "$KA" "$KB"; do DRIVER_REMOTE_HOME="$DR6" RSYNC_SLOW=0.15 PATH="$MV:$PB:$PATH" KIT_MV_DIR="$T" KIT_MV_SLOW=1 FAC_PLACE_CONN=fk FAC_JOB=kg FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/kg/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_PROJECT="kitp${k##*/kit}" FAC_ENGINE_SCRIPT="$k/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/kit-${k##*/kit}.log" 2>&1 & pids+="$! "; done   # 各推各的裸仓库：两件同时推同一个裸仓库会撞引用锁，那是 git 的事，这里量的是 kit
 while kill -0 $pids 2>/dev/null; do   # 整份一起换上：engine 在，runner、fac-path.sh、helper.sh 就在，而且和 engine 是同一份的
   if [ -e "$KD/engine" ] || [ -e "$KD/helper.sh" ]; then kitok || { sleep 0.05   # 刚看完 engine 在，这份 kit 正被整体换走（目录改名那一瞬）：稍等再核一遍，不在了（旧的挪走了、新的还没落位）或对得上都算过，还在又对不上才算半份
@@ -351,7 +350,7 @@ for k in A B; do [ -s "$T/kit-$k.log" ] && kbad="${kbad} $(basename "$T/kit-$k.l
 kitfiles() { find "$KD" -mindepth 1 ! -type f ! -path "$KD/compat"; }   # kit 里除了 compat/ 不该有目录：多出 zcode.new.*（mv 把另一份嵌进去了）就是坏了
 cmp -s "$KD/engine" "$KD/helper.sh" && [ -x "$KD/engine" ] && [ -f "$KD/runner" ] && [ -z "$kbad" ] && [ -z "$(kitfiles)" ] && [ "$krc" = "0 0 " ] && kitlist; r=$?
 [ $r = 0 ] || { echo "--12g kit 并发：${kbad}；rc=${krc}；fac/kit 下有 $(ls "$DR6/fac/kit" | tr '\n' ' ')；kit 里多出 $(kitfiles | tr '\n' ' ')--"; head -3 "$T/kit-A.log" "$T/kit-B.log"; }
-ok "kit 推送是原子的：两件同时推同一处（换 kit 的窗口撑开），两件都推成，远程那份不混、不缺、不嵌套，推完不留临时目录、旧目录，锁文件 zcode.lock 留着（内核锁要它）" $r
+ok "kit 推送是原子的：两件同时推同一处（换 kit 的窗口撑开），两件都推成，远程那份不混、不缺、不嵌套，推完不留临时目录、旧目录，锁文件 zcode.flock 留着（内核锁要它）" $r
 # 锁和失败路径：锁被活着的一方拿着（一个 python3 进程用 fcntl 占着锁文件——和 flock 是同一个内核锁），等到 FAC_KIT_LOCK_WAIT 秒报错退非零、临时目录删掉；
 # 旧的挪不开、新的换不上名都报错退出，kit 还是原来那一份
 KITX() { env "$@" DRIVER_REMOTE_HOME="$DR6" PATH="$MV:$PB:$PATH" KIT_MV_DIR="$T" FAC_PLACE_CONN=fk FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="${KITXE:-$KA/zcode}" bash "$H/scripts/drivers/remote.sh" push > "$T/kit-x.log" 2>&1; }
@@ -372,22 +371,9 @@ ok "换 kit 的锁：拿不到就等，等到头报错退非零、不留临时�
 khold 300; kill -9 "$khp" 2>/dev/null; wait "$khp" 2>/dev/null; ts=$(date +%s)
 KITXE="$KB/zcode"; KITX FAC_JOB=kx4 FAC_OUT="$SP/_tmp/factory/kx4/out-zcode" FAC_PROJECT=kitx4; v1=$?; tv=$(( $(date +%s) - ts ))
 [ "$v1" = 0 ] && [ "$tv" -lt 30 ] && ! grep -q '等另一件换 kit 的锁' "$T/kit-x.log" && cmp -s "$KD/engine" "$KB/zcode" && kitlist; v=$?   # 没等；换成乙了；没有陈旧锁可认，也不用认
-# 老版本留下的锁目录（同名 zcode.lock，里面记着 owner）：持锁的 pid 已经不在的，清掉重拿，不等；持锁的 pid 还在的（老版本正在换 kit），等到 FAC_KIT_LOCK_WAIT 秒报错，目录不动
-rm -f "$KL"; mkdir "$KL"; echo "2147483646 0" > "$KL/owner"; ts=$(date +%s)
-KITXE="$KA/zcode"; KITX FAC_JOB=kx5 FAC_OUT="$SP/_tmp/factory/kx5/out-zcode" FAC_PROJECT=kitx5; w1=$?; tw=$(( $(date +%s) - ts ))
-[ "$w1" = 0 ] && [ "$tw" -lt 30 ] && grep -q '清掉老版本留下的换 kit 锁目录' "$T/kit-x.log" && cmp -s "$KD/engine" "$KA/zcode" && kitlist; w=$?   # 没等；换成甲了；目录清了，换成锁文件
-kownA="$(kown)"; rm -f "$KL"; mkdir "$KL"; echo "$$ $(date +%s)" > "$KL/owner"; KITXE="$KB/zcode"
-KITX FAC_JOB=kx6 FAC_OUT="$SP/_tmp/factory/kx6/out-zcode" FAC_PROJECT=kitx6 FAC_KIT_LOCK_WAIT=1; x1=$?
-[ "$x1" != 0 ] && grep -q '等老版本换 kit 的锁超过 1 秒' "$T/kit-x.log" && [ -d "$KL" ] && [ -s "$KL/owner" ] && [ "$(kown)" = "$kownA" ]; x=$?   # 活着的老持锁人：等到头报错，锁目录和 kit 都没动
-[ "$x1" != 0 ] && x1=0 || x1=1
-# owner 没写、写一半、写坏：老版本可能正停在 mkdir 和写 owner 之间，不能当死的清（负向核对：把 10 秒那句改成 0，这条红）
-y=""; for o in '' "$$" 'abc def'; do rm -f "$KL/owner"; [ -z "$o" ] || echo "$o" > "$KL/owner"
-  KITX FAC_JOB=kx7 FAC_OUT="$SP/_tmp/factory/kx7/out-zcode" FAC_PROJECT=kitx7 FAC_KIT_LOCK_WAIT=1 && y+="放行了[$o] "; [ -d "$KL" ] && [ "$(kown)" = "$kownA" ] || y+="动了[$o] "; done
-rm -f "$KL/owner"; KITX FAC_JOB=kx8 FAC_OUT="$SP/_tmp/factory/kx8/out-zcode" FAC_PROJECT=kitx8 && kitlist || y+="一直没 owner 的没清 "   # 死在空当里的：10 秒后清掉，不永远卡着
-rm -rf "$KL"
-[ -z "$y" ] || { echo "--12g 老锁目录 owner 读不出：${y}--"; x=1; }
-[ "${v1}${v}${w1}${w}${x1}${x}" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--12g 被杀 ${v1}${v}（${tv} 秒） 老锁目录 ${w1}${w}（${tw} 秒） 活着的老持锁人 ${x1}${x}--"; head -3 "$T/kit-x.log"; }
-ok "换 kit 的锁是内核锁：占锁的进程被杀，下一件不等就换上；老版本留下的锁目录：持锁的 pid 不在了的清掉、不卡，还在的等它放、等到头报错" $r
+w=""; for o in 0 0.5 abc; do KITX FAC_JOB=kx5 FAC_OUT="$SP/_tmp/factory/kx5/out-zcode" FAC_PROJECT=kitx5 FAC_KIT_LOCK_WAIT=$o && w+="${o}放行了 "; grep -q '要写 1 以上的整数秒' "$T/kit-x.log" || w+="${o}没说清 "; done; kitlist || w+=留了东西
+[ "${v1}${v}" = 00 ] && [ -z "$w" ]; r=$?; [ $r = 0 ] || { echo "--12g 被杀 ${v1}${v}（${tv} 秒） 等锁秒数 ${w}--"; head -3 "$T/kit-x.log"; }
+ok "换 kit 的锁是内核锁：占锁的进程被杀，下一件不等就换上；等锁秒数写错当场报错、不留临时目录" $r
 # 5 件同时推同一处，连推几轮：以前两个进程挤不进同一个临界区，三个以上才会（等锁的把别人刚拿上的锁当陈旧的挪走）——5 件、每轮都有人先推完退出，才撞得上
 pids5=""; k5rc=""; k5bad=""
 KIT5() { local dr="${1:-$H/scripts/drivers/remote.sh}" i p kk; k5rc=""; k5bad=""

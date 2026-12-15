@@ -308,32 +308,13 @@ PYREW
   # 拿不到锁就等，最多 FAC_KIT_LOCK_WAIT（缺省 60）秒，超时报错退非零。锁挂在换 kit 这个 bash 的文件描述符 9 上，进程一退（被杀也算）内核就放：
   # 不留 owner、不判陈旧、不拆锁。以前那套 mkdir 锁目录 + 认陈旧锁的有窗口：等锁的把已经正常放掉的锁判成陈旧，挪走的却是别人刚拿上的活锁，
   # 两边一起进临界区（12g）。
-  # 锁文件（zcode.lock，和 kit 并排）推完留着不删：占着锁的那份文件一删，等它的和后来的就落在两份文件上，一起进临界区。
-  # 老版本的锁是同名目录（里面记着 owner）：拿锁以前先清掉，持锁的 pid 还在就等它放，不然新版本永远卡在老版本留下的锁目录上
+  # 锁文件（zcode.flock，和 kit 并排）推完留着不删：占着锁的那份文件一删，等它的和后来的就落在两份文件上，一起进临界区。
   # 换名前目标还在就先挪开，挪不开、换不上名都报错退出（换不上把旧的挪回原处），哪一步失败都不留临时目录
   IFS= read -r -d '' swap <<EOSS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
-t="\$HOME/$ktmp"; k="\$HOME/$KIT"; old="\$k.old.\$\$"; lock="\$k.lock"; maxwait="\${FAC_KIT_LOCK_WAIT:-60}"; begun=\$(date +%s)
+t="\$HOME/$ktmp"; k="\$HOME/$KIT"; old="\$k.old.\$\$"; lock="\$k.flock"; maxwait="\${FAC_KIT_LOCK_WAIT:-60}"
 lockfail() { echo "等另一件换 kit 的锁超过 \${maxwait} 秒：\$lock 还被占着（占着它的进程还活着）。占锁的进程一退内核就放，不用手拆；一直这样是有一件 push 卡在换 kit 里，看远程还在跑的 bash" >&2; rm -rf "\$t"; exit 1; }
-case "\$maxwait" in ''|*[!0-9]*) echo "FAC_KIT_LOCK_WAIT 要写整数秒：\$maxwait" >&2; rm -rf "\$t"; exit 1;; esac
-# 老版本留下的锁目录（mkdir 锁，里面有 owner，写着 pid 和拿锁时刻）：持锁的 pid 还在的是老版本正在换 kit，等它放；读到完整的 owner、pid 不在了才清。
-# owner 没有、只写了一半、写坏了的：老版本 mkdir 和写 owner 之间有空当，可能正活着，先等；连着 10 秒还是这样，是死在那个空当里的，清掉
-if [ -d "\$lock" ]; then
-  unk=0
-  while [ -d "\$lock" ]; do
-    opid=""; oat=""; read -r opid oat 2>/dev/null < "\$lock/owner" || :   # 2>/dev/null 写在前面：写在后面拦不住“打不开 owner”的报错（几方同时清这个目录时会有）
-    case "\$opid.\$oat" in
-      .*|*.|*[!0-9.]*) opid=""; [ "\$unk" != 0 ] || unk=\$(date +%s); [ \$(( \$(date +%s) - unk )) -lt 10 ] || break;;
-      *) unk=0; kill -0 "\$opid" 2>/dev/null || break;;
-    esac
-    [ \$(( \$(date +%s) - begun )) -lt "\$maxwait" ] || { echo "等老版本换 kit 的锁超过 \${maxwait} 秒：\$lock 是老版本留下的锁目录，持锁的 pid \${opid:-（还没写，或写坏了）} 还在。它退了会自己放；一直这样就确认以后删掉这个目录再推" >&2; rm -rf "\$t"; exit 1; }
-    sleep 0.2
-  done
-  # 只删目录里的 owner 再 rmdir，不用 rm -rf 锁路径：几方同时清的时候，慢的那方会把快的那方刚建好的锁文件删掉，各自再建一份，锁就落在两份文件上。
-  # rmdir 失败以后已经不是目录了，是别的一方清完建上的锁文件，也算清掉
-  echo "清掉老版本留下的换 kit 锁目录：\${lock}（换 kit 的锁换成了锁文件，占锁的进程一退内核就放）" >&2
-  rm -f "\$lock/owner" 2>/dev/null || :; rmdir "\$lock" 2>/dev/null || [ ! -d "\$lock" ] || { echo "老版本留下的换 kit 锁目录 \${lock} 清不掉（里面还有别的东西，或者没权限）：挪开它再推" >&2; rm -rf "\$t"; exit 1; }
-fi
+case "\$maxwait" in ''|0|*[!0-9]*) echo "FAC_KIT_LOCK_WAIT 要写 1 以上的整数秒：\$maxwait" >&2; rm -rf "\$t"; exit 1;; esac
 { : 9>"\$lock"; } 2>/dev/null || { echo "换 kit 的锁文件 \$lock 开不了（不是普通文件，或者目录写不了）：挪开它或者修好权限再推" >&2; rm -rf "\$t"; exit 1; }
 if command -v flock >/dev/null 2>&1; then
   exec 9>"\$lock"; flock -w "\$maxwait" 9 || lockfail
