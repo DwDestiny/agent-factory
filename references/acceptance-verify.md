@@ -28,8 +28,8 @@
   VERIFIED
   轮次：<照抄任务书头部的轮次令牌>
   体检：<验收 skill「体检」的退出码>
-  没过：<NOT_VERIFIED 时写没过的是哪一条，一句话；VERIFIED 不写这行>
+  没过：<NOT_VERIFIED 时写哪条没过>
   跳过的地图行：无
   ```
-  第一行只写一个词：VERIFIED、NOT_VERIFIED 或 INCONCLUSIVE（有场景不对 NOT_VERIFIED；没不对但有场景没走成 INCONCLUSIVE）。NOT_VERIFIED 时用一行“没过：”写清没过的是哪一条。没走到的地图行一行一条，写在 `- ` 后面。fac 只收带这一轮令牌的，体检不是 0 或没写、同一轮两种结论都不算 VERIFIED；跳过的行照收，挂成合并前条件。
+  第一行只写一个词：VERIFIED、NOT_VERIFIED 或 INCONCLUSIVE。没走到的地图行一行一条，写在 `- ` 后面。fac 只收带这一轮令牌的，体检不是 0 或没写、同一轮两种结论都不算 VERIFIED；跳过的行照收，挂成合并前条件。
 - `must-real.txt`（有才写）：**这次改动碰到了**、替身却验不出的，一行一件，行首标“合并前：”或“发版前：”，写清要谁在哪试什么。不论结论都挂上，没标按合并前。
