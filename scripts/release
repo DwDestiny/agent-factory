@@ -28,9 +28,12 @@ if [ -n "$ls" ]; then since="$(git log -1 --format=%cI "$ls")"; own="$(gh repo v
   for u in $(echo "$au" | sort -u); do
     case "$u" in "$own"|app/*|*\[bot\]) continue;; esac
     for f in README.md README.en.md; do grep -qF "github.com/$u\"" "$f" || die "$u 的 PR 合进来了，$f 的贡献者墙上还没有他。照前面的样子加一行再发"; done; done; fi
-[ -n "${READY_OK:-}" ] || grep -qsF "$(git rev-parse HEAD)" "$(git rev-parse --path-format=absolute --git-common-dir | sed 's#/\.git$##')/_tmp/factory/ready.tsv" || die "这个提交还没放行：先派外人审，再 ./fac ready <活名>。只改文字的：READY_OK=理由"
+# 按测试版放行的（ready.tsv 第 4 格写着“测试版”）只够发测试版，发正式版要重新放行
+rdy="$(grep -sF "$(git rev-parse HEAD)" "$(git rev-parse --path-format=absolute --git-common-dir | sed 's#/\.git$##')/_tmp/factory/ready.tsv" || true)"; case "$v" in *-beta.*) ;; *) rdy="$(printf '%s\n' "$rdy" | grep -v '测试版$' || true)";; esac
+[ -n "${READY_OK:-}" ] || [ -n "$rdy" ] || die "这个提交还没放行：先派外人审，再 ./fac ready <活名>。只改文字的：READY_OK=理由"
 python3 scripts/repo-check.py . || die "仓库体检没过"
-ci="$(gh run list -c "$(git rev-parse HEAD)" -w check -L 1 --json conclusion -q '.[0].conclusion')"; [ "$ci" = success ] || die "这个提交的 CI 还没绿（${ci:-没跑}）"
+# 同一个提交绿过一次就认：先在分支上跑绿、再原样推到 beta 的，不等它重跑一遍。有一趟红的就不认（偶发的去那一趟上点重跑）
+ci="$(gh run list -c "$(git rev-parse HEAD)" -w check -L 20 --json conclusion -q '[.[].conclusion]|if any(.[]; . == "failure" or . == "timed_out" or . == "startup_failure") then "有一趟红的" elif index("success") then "success" else "" end')"; [ "$ci" = success ] || die "这个提交的 CI 还没绿（${ci:-没跑完}）"
 case "$v" in
 *-beta.*) pre=--prerelease ;;
 *) pre=--latest

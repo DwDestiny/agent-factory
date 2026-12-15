@@ -95,7 +95,7 @@ fac commands [--rm]  装上或拿掉 /factory-xxx 快捷命令
 fac goal  目标写清楚了没有
 fac repo  仓库体检：拿得出手吗
 fac trial [版本]  发版前体验的清单写全了、该修的都复验过
-fac ready <外人审活名>  发版放行（有版本规划的，先过 fac trial）
+fac ready <外人审活名> [--beta]  发版放行；--beta 是测试版，体验和条件转正再查
 fac verifier <引擎>  给项目建验收 skill（还没有时）
 fac accept <活名> <引擎> <作者工作树> [秒]  派另一家验收
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
