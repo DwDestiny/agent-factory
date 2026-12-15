@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """持续派活的泵：主管不守着一件件等。只做机械的事——派、收、按规则接下一步；要人判断就退出叫醒。
 
-Input:  .factory/queue/<活名>/brief.md（头部行：角色：、引擎：、资源：、需要：、依赖：、优先：）；
+Input:  .factory/queue/<活名>/brief.md（头部行：角色：、引擎：、资源：、需要：、依赖：、优先：、类型：、地盘：、预估：、风险：、急：、批：）；
         占用账 ~/.config/factory/leases/；out 目录本轮新写的 rc 和结论行
 Output: 后台起 fac run；.factory/queue/ready.tsv 记验收审查双 YES；.factory/pump/state.json 泵的状态；
         --step 的叫醒写 .factory/pump/events.jsonl（一行一个 JSON：id、t、job、reason、action；已读游标 events.read，超 1MB 轮转成 .1）
@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -29,10 +30,11 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places  # noqa: E402
 import placing  # noqa: E402
+import flow  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
-HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
+HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先", "类型", "地盘", "预估", "风险", "急", "批")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
 
 
 def read_text(path):
@@ -71,7 +73,7 @@ def load_state(root):
     except (OSError, ValueError):
         st = {}
     for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {}), ("author_done", {}), ("done_briefs", {}),
-                         ("suspended", {}), ("ev_dedupe", {})):
+                         ("suspended", {}), ("ev_dedupe", {}), ("flow_reminded", {})):
         st.setdefault(key, default)
     return st
 
@@ -134,7 +136,10 @@ def is_utf8(path):
 def parse_brief(path):
     """读队列任务书头部。头部行写错要指到行，不让它静默排队或掉进环境失败。"""
     text = read_text(path)
-    out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text}
+    out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
+           "type": "主活", "territory": [], "territory_raw": "", "territory_written": False,
+           "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
+           "resource_written": False}
     if not is_utf8(path):
         out["errors"].append("任务书不是 UTF-8 编码，另存成 UTF-8")   # 头部认得出、正文坏了也算：后面读它的每一步都按 UTF-8 读
     seen = {}
@@ -180,9 +185,54 @@ def parse_brief(path):
             out["errors"].append("第 {} 行优先写错：{}（要 0-9 一位数）".format(no, val))
     if "资源" in seen:
         no, val = seen["资源"]
+        out["resource_written"] = bool(val)
         rval = val.split("。", 1)[0]
         if not (re.search(r"(?:^|\s)cpu=\d+(?:\.\d+)?(?:\s|$)", rval) and re.search(r"(?:^|\s)mem=\d+(?:\.\d+)?(?:\s|$)", rval)):
             out["errors"].append("第 {} 行资源写错：{}（要有 cpu=<核> mem=<GB>）".format(no, val))
+    if "类型" in seen:
+        no, val = seen["类型"]
+        t = val.split()[0] if val.split() else ""
+        if t in flow.TYPE_TABLE:
+            out["type"] = t
+        elif val:
+            out["errors"].append("第 {} 行类型写错：{}（只有 {}）".format(no, val, flow.type_names()))
+    if "地盘" in seen:
+        no, val = seen["地盘"]
+        out["territory_raw"] = val
+        out["territory"] = flow.split_territory(val)
+        out["territory_written"] = bool(val)
+        if val and not out["territory"]:
+            out["errors"].append("第 {} 行地盘写错：{}（写目录或通配，空白分开，如：app/perms/** tests/test_perms*）".format(no, val))
+    if "预估" in seen:
+        no, val = seen["预估"]
+        minutes, lines, why = flow.parse_estimate(val)
+        if why and val:
+            out["errors"].append("第 {} 行预估写错：{}（{}）".format(no, val, why))
+        else:
+            out["estimate_minutes"], out["estimate_lines"] = minutes, lines
+    if "风险" in seen:
+        no, val = seen["风险"]
+        risk = val.split()[0] if val.split() else ""
+        if risk in flow.RISKS:
+            out["risk"] = risk
+        elif val:
+            out["errors"].append("第 {} 行风险写错：{}（只有 {}）".format(no, val, "、".join(flow.RISKS)))
+    if "急" in seen:
+        no, val = seen["急"]
+        if val == "否":
+            pass
+        elif val.startswith("是") and val[1:].strip(" ，,：:"):
+            out["urgent"] = True
+            out["urgent_reason"] = val[1:].strip(" ，,：:")
+        elif val:
+            out["errors"].append("第 {} 行急写错：{}（写 否，或 是 <原因>）".format(no, val))
+    if "批" in seen:
+        no, val = seen["批"]
+        batch = val.split()[0] if val.split() else ""
+        if batch in flow.BATCHES:
+            out["batch"] = batch
+        elif val:
+            out["errors"].append("第 {} 行批写错：{}（只有 {}）".format(no, val, "、".join(flow.BATCHES)))
     return out
 
 
@@ -203,7 +253,9 @@ def scan_queue(root):
             except Exception as e:
                 # 一件的任务书读不了不许拖垮整步：当“任务书写错”挂起那件，别的活照派
                 row = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": b, "text": "",
-                       "errors": ["任务书读不了（{}）".format(type(e).__name__)], "mtime": 0}
+                       "type": "主活", "territory": [], "territory_raw": "", "territory_written": False,
+                       "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
+                       "resource_written": False, "errors": ["任务书读不了（{}）".format(type(e).__name__)], "mtime": 0}
             row["name"] = name
             out[name] = row
     return out
@@ -571,16 +623,168 @@ def find_author_engine(root, thing, st):
     return ""
 
 
+def known_engines():
+    """本机自动候选工人。和 scripts/fac 的 engines() 同一口径：FAC_ENGINES 优先，其次本机登记，再其次仓库自带且命令在 PATH。"""
+    env = os.environ.get("FAC_ENGINES", "")
+    if env.strip():
+        return sorted(dict.fromkeys(x for x in re.split(r"[,\s]+", env) if x))
+    out = []
+    cfgd = os.path.join(fac_home(), "engines")
+    try:
+        for name in sorted(os.listdir(cfgd)):
+            if os.access(os.path.join(cfgd, name), os.X_OK):
+                out.append(name)
+    except OSError:
+        pass
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engines")
+    try:
+        for name in sorted(os.listdir(here)):
+            if os.access(os.path.join(here, name), os.X_OK) and shutil.which(name):
+                out.append(name)
+    except OSError:
+        pass
+    return sorted(dict.fromkeys(out))
+
+
+def origin_host(root):
+    url = placing.origin_url(root)
+    m = re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*)", url)
+    if m:
+        return m.group(1).rsplit("@", 1)[-1].split(":", 1)[0].lower()
+    if "@" in url and ":" in url:
+        return url.split("@", 1)[1].split(":", 1)[0].lower()
+    return ""
+
+
+def rule_here(rule, ohost):
+    if "@" not in rule:
+        return True
+    return bool(ohost) and rule.rsplit("@", 1)[1].lower() == ohost
+
+
+def avoid_families(root):
+    ohost = origin_host(root)
+    out = set()
+    for rule in os.environ.get("FAC_AVOID", "").split():
+        if rule_here(rule, ohost):
+            out.add(places.family(rule.split("@", 1)[0]))
+    return out
+
+
+def engine_rows_for_caps(root, st):
+    leases = placing.active_leases(placing.read_leases())
+    return leases + inflight_reservations(root, st, active_project_leases(root))
+
+
+def engine_cap(engine):
+    key = "FAC_CAP_" + engine.upper().replace("-", "_")
+    try:
+        if os.environ.get(key):
+            return int(os.environ[key])
+    except ValueError:
+        pass
+    return placing.WORKER_CAPS.get(engine)
+
+
+def narrow_engines(candidates, pred):
+    """有替代就按硬限制/偏好收窄；一个都不剩时留原名单，让试放说出真实原因（额度、并发、避免）而不是装成没有工人。"""
+    narrowed = [x for x in candidates if pred(x)]
+    return narrowed or list(candidates)
+
+
+def busy_engine_families(root, st):
+    fams = set()
+    for row in placing.active_leases(placing.read_leases()):
+        if row.get("engine"):
+            fams.add(places.family(row["engine"]))
+    for info in (st.get("inflight") or {}).values():
+        if info.get("engine"):
+            fams.add(places.family(info["engine"]))
+    return fams
+
+
+def tally_counts(root, role):
+    """fac next 的配比口径：最近 24 件同角色、最近 60 件全角色，按家计。"""
+    path = os.path.join(root, "_tmp", "factory", "tally.jsonl")
+    rows = []
+    for line in read_text(path).splitlines()[-400:]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    role_rows = [x for x in rows if x.get("role") == role][-24:]
+    all_rows = rows[-60:]
+    out = {}
+    for source, idx in ((role_rows, 0), (all_rows, 1)):
+        for row in source:
+            fam = places.family(row.get("engine", ""))
+            if not fam:
+                continue
+            out.setdefault(fam, [0, 0])[idx] += 1
+    return out
+
+
+def prefer_engine(root, role, typ, candidates):
+    ohost = origin_host(root)
+    rules = []
+    for item in os.environ.get("FAC_PREFER", "").split():
+        if "=" in item:
+            rules.append(item.split("=", 1))
+    for wanted in (role, typ):
+        for key, val in rules:
+            eng = val.split("@", 1)[0]
+            if key == wanted and rule_here(val, ohost) and eng in candidates:
+                return eng
+    return ""
+
+
+def balanced_engine(root, role, candidates, busy):
+    if not candidates:
+        return ""
+    idle = [x for x in candidates if places.family(x) not in busy]
+    pool = idle or list(candidates)
+    counts = tally_counts(root, role)
+
+    def key(eng):
+        got = counts.get(places.family(eng), [0, 0])
+        return (got[0], got[1], eng)
+
+    return sorted(pool, key=key)[0]
+
+
 def choose_engine(root, job, spec, st):
     role = spec.get("role", "")
     thing = thing_of(job)
-    avoid = find_author_engine(root, thing, st) if role in JUDGE_ROLES else ""
+    author = find_author_engine(root, thing, st)
+    avoid = author if role in JUDGE_ROLES else ""
     eng = spec.get("engine") or ""
+    if not flow.enabled():
+        if role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid):
+            eng = ""   # 验收审查写回作者那家也无效：换一家
+        if not eng or cooling(eng):
+            eng = pick_engine(root, role, avoid) or eng   # 写死的那家额度用完了，先给别家；都没有才照写的，由 fac run 等到恢复
+        return eng
+    if spec.get("type") == "返工" and author:
+        return author   # 返工回原作者那一家：它最清楚上一轮改到哪
     if role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid):
         eng = ""   # 验收审查写回作者那家也无效：换一家
-    if not eng or cooling(eng):
-        eng = pick_engine(root, role, avoid) or eng   # 写死的那家额度用完了，先给别家；都没有才照写的，由 fac run 等到恢复
-    return eng
+    if eng and not cooling(eng):
+        return eng
+    candidates = known_engines()
+    if avoid:
+        candidates = [x for x in candidates if places.family(x) != places.family(avoid)]
+    avoided = avoid_families(root)
+    candidates = narrow_engines(candidates, lambda x: places.family(x) not in avoided)
+    rows = engine_rows_for_caps(root, st)
+    candidates = narrow_engines(candidates, lambda x: engine_cap(x) is None or placing.cap_count(x, rows) < engine_cap(x))
+    candidates = narrow_engines(candidates, lambda x: not cooling(x))
+    preferred = prefer_engine(root, role, spec.get("type", "主活"), candidates)
+    if preferred:
+        return preferred
+    chosen = balanced_engine(root, role, candidates, busy_engine_families(root, st))
+    return chosen or eng
 
 
 def wait_lease_registered(root, job, proc, seconds=3):
@@ -593,6 +797,39 @@ def wait_lease_registered(root, job, proc, seconds=3):
             return False
         time.sleep(0.05)
     return False
+
+
+def effective_brief(root, spec):
+    """类型表给缺省资源：不改队列里的原文，泵生成一份生效稿供试放和工人读。"""
+    if not flow.enabled() or spec.get("resource_written"):
+        return spec["brief"]
+    resource = flow.type_info(spec.get("type")).get("resource", "")
+    if not re.search(r"(?:^|\s)cpu=\d", resource):
+        return spec["brief"]
+    text = spec.get("text") or read_text(spec["brief"])
+    try:
+        path = os.path.join(pump_dir(root), "effective-" + re.sub(r"[^A-Za-z0-9_.\-\u4e00-\u9fff]+", "_", spec.get("name", "job")) + ".md")
+        content = "资源：{}\n".format(resource) + text
+        if read_text(path) != content:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(content)
+            os.replace(tmp, path)
+        return path
+    except OSError:
+        return spec["brief"]
+
+
+def run_timeout_seconds(spec):
+    if os.environ.get("FAC_PUMP_TMO"):
+        return int(os.environ["FAC_PUMP_TMO"])
+    if flow.enabled():
+        limit = float(flow.type_info(spec.get("type")).get("minutes", 60))
+        minutes = limit
+        if spec.get("estimate_minutes") is not None:
+            minutes = min(float(spec["estimate_minutes"]) * 1.5, limit)
+        return max(1, int(minutes * 60))
+    return int(os.environ.get("FAC_PUMP_TMO", "1800"))
 
 
 def launch(root, job, spec, st, children, step_mode=False):
@@ -616,7 +853,8 @@ def launch(root, job, spec, st, children, step_mode=False):
         emit(root, st, "工作树建不出", "{} 开工树失败{}{}。修好仓库/分支后任务书还在队列里，再起泵".format(job, "：" if err else "", err), job=job, level="stop", step_mode=step_mode)
     fd = os.path.join(root, "_tmp", "factory", job)
     os.makedirs(fd, exist_ok=True)
-    src = read_text(spec["brief"])
+    src_orig = read_text(spec["brief"])
+    src = read_text(effective_brief(root, spec)) or src_orig
     with open(os.path.join(fd, "brief.md"), "w", encoding="utf-8") as f:
         f.write(src)
     logf = os.path.join(pump_dir(root), job + ".log")
@@ -636,10 +874,10 @@ def launch(root, job, spec, st, children, step_mode=False):
     except OSError:
         pass
     env["FAC_PUMP_RC"] = rcfile
-    argv = ["bash", fac_path(), "run", eng, job, wt, str(int(os.environ.get("FAC_PUMP_TMO", "1800"))), role]
+    argv = ["bash", fac_path(), "run", eng, job, wt, str(run_timeout_seconds(spec)), role]
     # 先落盘“要派这件”（还没有 pid）：被杀在起进程前后，重启都认得出这件派过没有
     st["inflight"][job] = {"pid": 0, "proc_start": "", "launching": True, "engine": eng, "role": role,
-                           "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src),
+                           "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src_orig),
                            "place": placement.get("name", ""), "place_type": placement.get("type", ""), "conn": placement.get("conn", ""),
                            "group": placement.get("group", ""), "cpu": placement.get("cpu"), "mem": placement.get("mem")}
     if role in JUDGE_ROLES:
@@ -680,7 +918,7 @@ def placement_check(root, job, eng, spec, extra_leases=None, fair=False):
     """调同一个 place() 试放（不登记）。返回 (放得下, 放不下原因, 选中的位置)。
     fair 只有 --step 的试放传 True（前面有人在等同一处就当放不下，不空起一次 fac run）；老泵不看票，照老样子起 fac run 让它自己去排。"""
     try:
-        r = placing.place(root, job, eng, spec["role"], spec["brief"], register=False, kind="worker",
+        r = placing.place(root, job, eng, spec["role"], effective_brief(root, spec), register=False, kind="worker",
                           only=os.environ.get("FAC_HOST", ""), local_only=os.environ.get("FAC_LOCAL_RUN") == "on",
                           engine_present=True, extra_leases=extra_leases, fair=fair)
     except Exception as e:
@@ -985,7 +1223,58 @@ def dependency_known(root, dep, queue, inflight, ready):
     return os.path.isdir(os.path.join(root, "_tmp", "factory", dep))
 
 
-def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, launched_n):
+def running_flow_specs(root, st, leases):
+    """本项目在跑件的任务书头部（地盘互斥和宽度用）。占用账里接管过来的也算。"""
+    jobs = []
+    for job in list((st.get("inflight") or {}).keys()) + [x.get("job") for x in leases or []]:
+        if job and job not in jobs:
+            jobs.append(job)
+    out = []
+    for job in jobs:
+        brief = os.path.join(root, "_tmp", "factory", job, "brief.md")
+        row = parse_brief(brief) if os.path.isfile(brief) else {"role": (st.get("inflight", {}).get(job) or {}).get("role", ""),
+                                                                 "type": "主活", "territory": [], "text": "", "deps": []}
+        row["name"] = job
+        out.append(row)
+    return out
+
+
+def remind_territory_once(root, st, spec):
+    if spec.get("territory_written") or not flow.width_counts(spec):
+        return
+    key = brief_hash(spec.get("text") or read_text(spec.get("brief", "")))
+    rem = st.setdefault("flow_reminded", {})
+    job = spec.get("name", "")
+    if rem.get(job) == key:
+        return
+    rem[job] = key
+    print("提醒：{} 没写地盘，不参与互斥；补一行 地盘：<目录或通配>".format(job), flush=True)
+
+
+def flow_dispatch_context(root, st, rows):
+    """这一轮的新派工口径：在跑件、宽度、刹车。state.json 的 width 只写 limit/why 两键，fac dispatch status 由后续件展示。"""
+    leases = active_project_leases(root)
+    running = running_flow_specs(root, st, leases)
+    ctrl = flow.control_waiting_count([r["job"] for r in ready_rows(root)], st.get("suspended", {}), unread_events(root))
+    accepts = os.path.join(root, "_tmp", "factory", "accepts.tsv")
+    decision = flow.width_decision(running, rows, ctrl, accepts)
+    st["width"] = {"limit": decision["limit"], "why": decision["why"]}
+    return {"running": running, "decision": decision, "left": decision["limit"], "control": ctrl}
+
+
+def territory_block(spec, running):
+    terr = list(spec.get("territory") or [])
+    if not terr:
+        return ""
+    for other in running or []:
+        if other.get("name") == spec.get("name"):
+            continue
+        if flow.territory_overlap(terr, other.get("territory") or []):
+            return other.get("name", "")
+    return ""
+
+
+def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, launched_n, flow_ctx=None):
     """试放一件。返回 ("launched"/"skip"/"waiting", 留队原因)。叫醒走 emit，由 dispatch 按级别兜。"""
     job = spec["name"]
     if spec.get("errors"):
@@ -999,7 +1288,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
     missing = []
     deps_waiting = []
     for d in spec.get("deps") or []:
-        if d in ready or d in landed:
+        if d in landed or (not flow.enabled() and d in ready):
             continue
         if dependency_known(root, d, queue, inflight, ready):
             deps_waiting.append(d)
@@ -1009,6 +1298,17 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         emit(root, st, "任务书写错", "{} 的依赖写错：{} 不在队列、在跑活或结果目录里。改依赖行后再起泵".format(job, "、".join(missing)), job=job, level="suspend", step_mode=step_mode)
     if deps_waiting:
         return "waiting", "等依赖 {}".format("、".join(deps_waiting))
+    if flow.enabled():
+        if spec.get("role") == "作者" and spec.get("estimate_minutes") is not None and float(spec["estimate_minutes"]) > 60:
+            emit(root, st, "活太大", "{} 预估 {:g} 分，超过 60 分不收。先派一件开路活：读代码，交拆分清单（件、结果、地盘、依赖、预估）和接口骨架，再按清单入队".format(job, float(spec["estimate_minutes"])), job=job, level="suspend", step_mode=step_mode)
+        remind_territory_once(root, st, spec)
+        running = (flow_ctx or {}).get("running") or []
+        blocked_by = territory_block(spec, running)
+        if blocked_by:
+            return "waiting", "地盘和在跑的 {} 重叠".format(blocked_by)
+        if flow.width_counts(spec) and flow_ctx is not None and flow_ctx.get("left", 0) <= 0:
+            why = (flow_ctx.get("decision") or {}).get("why") or "宽度到顶，或在跑的地盘已占满这波"
+            return "waiting", "宽度：{}".format(why)
     eng = choose_engine(root, job, spec, st)
     if not eng:
         emit(root, st, "没有可选的工人", "装一家工人或写好引擎行（fac agents use），{} 留在队列里，再起泵".format(job), job=job, level="stop", step_mode=step_mode)
@@ -1027,6 +1327,10 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         for w in placement.get("need_warn") or []:
             print("提醒：{}".format(w), flush=True)   # 需要行没认出来的：派工时说出来，不许静默
         inflight.add(job)
+        if flow.enabled() and flow_ctx is not None:
+            flow_ctx.setdefault("running", []).append(spec)   # 同一轮后面那件马上看到它的地盘，不等下一轮占用账
+            if flow.width_counts(spec):
+                flow_ctx["left"] = max(0, int(flow_ctx.get("left", 0)) - 1)
         return "launched", ""
     return "skip", ""
 
@@ -1040,20 +1344,30 @@ def dispatch(root, st, step_mode=False, max_n=None):
     leases = active_project_leases(root)
     inflight = set(st.get("inflight", {})) | {x.get("job") for x in leases}
     rows = sorted(queue.values(), key=lambda x: (-x["prio"], x["mtime"], x["name"]))
+    if step_mode:
+        kept = []
+        for spec in rows:
+            sus = st.get("suspended", {}).get(spec["name"])
+            if sus and brief_hash(read_text(spec["brief"])) == sus.get("hash"):
+                continue   # 挂起中：任务书没变就不再试，也不算进这一波的宽度
+            if sus:
+                st["suspended"].pop(spec["name"], None)   # 任务书改了，自动解除
+            kept.append(spec)
+        rows = kept
+    flow_ctx = None
+    if flow.enabled():
+        rows = flow.sort_specs(rows)
+        flow_ctx = flow_dispatch_context(root, st, rows)
+    else:
+        st.pop("width", None)
     launched, waiting, stop = [], [], ""
     for spec in rows:
         job = spec["name"]
-        if step_mode:
-            sus = st.get("suspended", {}).get(job)
-            if sus:
-                if brief_hash(read_text(spec["brief"])) == sus.get("hash"):
-                    continue   # 挂起中：任务书没变就不再试
-                st["suspended"].pop(job, None)   # 任务书改了，自动解除
         if not step_mode:
-            code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched))
+            code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched), flow_ctx)
         else:
             try:
-                code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched))
+                code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched), flow_ctx)
             except Wake as w:
                 if w.level == "suspend":
                     suspend_job(root, st, w.job or job, w.reason)

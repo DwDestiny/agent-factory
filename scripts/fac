@@ -29,6 +29,7 @@ codex_lead() { [ "${FAC_LEAD:-}" = codex ]; }
 case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
+types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
 commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
   case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
@@ -1962,6 +1963,7 @@ result)
   # 一件活这一轮的结果，三段制表符隔开：退出码、结论（YES、NO、判不了，没写是空）、out 目录。泵从这里读结论，不自己解析报告：读结果只此一个入口
   [ -n "${1:-}" ] || die "少了参数。用法：fac result <活名>"; okjob "$1"; round_result "$1" ;;
 gates) python3 "$HERE/gates.py" "$FD" "${1:-30}" ;;
+split) exec python3 "$HERE/flow.py" split "$ROOT" ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
   if codex_lead; then
