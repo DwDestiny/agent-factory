@@ -36,7 +36,7 @@
       parts.unshift(s);
       if (attr(e, "id")) break;
     }
-    return parts.join(" > ");
+    return parts.length ? parts.join(" > ") : tag(el).toLowerCase();   // 文档根这些没有路径的，写标签
   }
 
   function color(str) {   // rgb()/rgba() 认得出；别的写法（oklch、color() 函数）返回 null
@@ -167,10 +167,11 @@
 
     // 6. 同一排兄弟：顶边、高度、圆角。只比标签和类完全一样的；同一排 = 竖向重叠过半、横着不叠
     for (const { el: par } of els) {
-      const kid = els.filter((e) => e.el.parentNode === par && e.s.position !== "absolute" && e.s.position !== "fixed" && e.s.display !== "inline" && e.s.cssFloat !== "none");
+      const kid = els.filter((e) => e.el.parentNode === par && e.s.position !== "absolute" && e.s.position !== "fixed" && e.s.display !== "inline" && e.s.cssFloat === "none");
       const rows = [];
       for (const k of kid) {
-        const row = rows.find((R) => R.every((o) => { const c = inter(o.b, k.b); return c && c[3] >= 0.5 * Math.min(o.b[3], k.b[3]) && !inter([o.b[0], 0, o.b[2], 1], [k.b[0], 0, k.b[2], 1]); }));
+        const row = rows.find((R) => R.every((o) => Math.min(o.b[1] + o.b[3], k.b[1] + k.b[3]) - Math.max(o.b[1], k.b[1]) >= 0.5 * Math.min(o.b[3], k.b[3])
+          && Math.min(o.b[0] + o.b[2], k.b[0] + k.b[2]) - Math.max(o.b[0], k.b[0]) <= 0));
         if (row) row.push(k); else rows.push([k]);
       }
       for (const R of rows) {
@@ -228,7 +229,7 @@
         const key = S.el + "|" + X.el + "|" + X.kind + "|" + S.kind;
         if (seen.has(key)) continue;
         seen.add(key);
-        push("overlap", S.el, S.b, "被 " + selector(X.el) + " 盖住 " + Math.round(f * 100) + "%" + (X.kind === "text" ? "（两处文字叠在一起）" : ""), S.kind === "text" ? f >= 0.3 : f >= 0.5 ? "卡点" : "改善", S.text);
+        push("overlap", S.el, S.b, "被 " + selector(X.el) + " 盖住 " + Math.round(f * 100) + "%" + (X.kind === "text" ? "（两处文字叠在一起）" : ""), (S.kind === "text" ? f >= 0.3 : f >= 0.5) ? "卡点" : "改善", S.text);
       }
     }
 
