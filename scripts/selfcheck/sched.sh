@@ -2133,6 +2133,18 @@ mkb35 sq2; RUNJ "$SQ" sq2 "$SQ" 60 调研 > "$T/o2" 2>&1; a2=$?; r2="$(cat "$T/o
 [ "$rc35a" = 0 ] || { echo "--35a a1=$a1 a2=$a2--"; head -40 "$T/o2"; }
 ok "35a 作者活交回、压成一个提交后，同一工作树另派新活名到同一台：树一样当已拉回，派得出去；放行前远程的提交另存进本机 refs/fac/活名-短提交号" $rc35a
 
+# 35a2. 早先那轮在远程留下的旧目录：里面干净、头早在本机分支里（本机已经往前走了），同名活照样派得出去；目录里有没提交的东西，照样拦
+#      （负向核对：settle 去掉 home 那一段，旧提交往回推、推不动，报重派保护退出 1，这条红；home 不看 rdirty，第二半红）
+OD="$T/od35"; git clone -q "$T/sp.git" "$OD" 2>/dev/null; git -C "$OD" checkout -q -b odw; mkdir -p "$OD/.factory" "$OD/_tmp/factory/od1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$OD/_tmp/factory/od1/brief.md"; BO="$DRH/fac/od35.git"
+RUNJ "$OD" od1 "$OD" 60 调研 > "$T/o" 2>&1; a=$?; od0="$(git -C "$OD" rev-parse HEAD)"
+git -C "$OD" commit -q --allow-empty -m 本机往前走; git -C "$OD" push -q "$BO" HEAD:refs/heads/odw
+odold() { rm -rf "$DRH/fac/work/od1" "$DRH/fac/out/od1"; git clone -q "$BO" "$DRH/fac/work/od1" 2>/dev/null; git -C "$DRH/fac/work/od1" checkout -q -B odw "$od0"; mkdir -p "$DRH/fac/out/od1"; echo 1 > "$DRH/fac/out/od1/push.rc"; }
+odold; RUNJ "$OD" od1 "$OD" 60 调研 > "$T/o2" 2>&1; b=$?; [ ! -e "$DRH/fac/work/od1" ]; c=$?
+git -C "$OD" push -qf "$BO" HEAD:refs/heads/odw; odold; echo 没提交的 > "$DRH/fac/work/od1/left.txt"; RUNJ "$OD" od1 "$OD" 60 调研 > "$T/o3" 2>&1; d=$?; has "$(cat "$T/o3")" 重派保护 && [ -e "$DRH/fac/work/od1/left.txt" ]; e=$?
+[ "$a$b$c$e" = 0000 ] && [ "$d" != 0 ]; r=$?; [ $r = 0 ] || { echo "--35a2 头轮=$a 旧目录再派=$b 收干净=$c 有没提交的拦=$d$e--"; tail -25 "$T/o2"; echo ----; tail -25 "$T/o3"; }
+ok "35a2 远程留着早先那轮的旧目录、里面的提交早在本机：同名活照样派得出去；目录里有没提交的东西照样拦、不删" $r
+rm -rf "$DRH/fac/work/od1" "$DRH/fac/out/od1" "$CF/leases"
+
 # 35b. 本机变基过（主线前进、树不一样，逐个提交 patch-id 对得上）：当已拉回，派得出去（负向核对：same_work 只认树、不比 patch-id，这条红）
 # 主线前进一个带内容的提交（临时索引造，不动工作树），本机分支变基上去：提交的树和远程的不一样了，改动还是那些
 echo base-moved > "$T/base.txt"; bi="$(git -C "$SQ" hash-object -w "$T/base.txt")"; export GIT_INDEX_FILE="$T/sq35.idx"

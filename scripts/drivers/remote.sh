@@ -448,19 +448,21 @@ drop_cmd() {
 }
 # settle <pull|push>：pull 是收尾和恢复，推回带 -f（和 runner、WIP 一样）；push 是重派前，推回不带 -f（推不上就是分叉，停下）
 settle() {
-  local mode="${1:-pull}" br pflag="-f" wipscript head0="" why keep=""
+  local mode="${1:-pull}" br pflag="-f" wipscript head0="" why keep="" home=""
   SETTLE_MODE="$mode"; SETTLE_DIFF=0; [ "$mode" = push ] && pflag=""
   br="$(wbranch "$(git -C "$WT" rev-parse --abbrev-ref HEAD)")"   # 远程干活的分支（见 wbranch）：核远程的头、拉回都按它
   rstate || { settle_fail "看不清远程工作目录（$(twhy "$?" "$T_SSH")）"; return 1; }
   [ -n "$rwmiss" ] || [ -n "$rwt" ] || { settle_fail "取不到远程工作目录的头"; return 1; }   # 目录不在没什么可核；在却取不到头才算看不清
+  lsremote "$br"
+  [ "$lsrc" = 0 ] || { settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")），看不清远程有什么，不强推"; return 1; }
+  # 早先那轮留下的旧目录：里面干净、头又早在本机分支里，就没有东西要收。别把旧提交往回推：推不动会被当成“没收回”，这件活再也派不出去（2026-12-15 真事）
+  if [ -n "$rwt" ] && [ -z "$rdirty" ] && { [ "$rwt" != "$rhead" ] || { [ -n "$pushrc" ] && [ "$pushrc" != 0 ]; }; } && git -C "$WT" merge-base --is-ancestor "$rwt" HEAD 2>/dev/null; then home=1; pushrc=""; fi
   # ③ runner 的推回没成：远程工作目录里有没到裸仓库的提交。只有带 WIP 的那一轮（被掐断的收尾、恢复命令）重推；别的轮次直接判不能丢
   if [ -n "$pushrc" ] && [ "$pushrc" != 0 ] && [ "${FAC_SAVE_WIP:-0}" != 1 ]; then
     settle_fail "runner 的提交推不上远程裸仓库（push.rc=${pushrc}），远程工作目录的头 ${rwt:-取不到} 还没回本机"; return 1
   fi
-  lsremote "$br"
-  [ "$lsrc" = 0 ] || { settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")），看不清远程有什么，不强推"; return 1; }
   # ② 没进提交的先收成 WIP 并推上；头比裸仓库新的（runner 没来得及推）、带 WIP 的那一轮，也在这里推回
-  if [ -n "$rwt" ] && { [ -n "$rdirty" ] || [ "$rwt" != "$rhead" ] || [ "${FAC_SAVE_WIP:-0}" = 1 ]; }; then
+  if [ -z "$home" ] && [ -n "$rwt" ] && { [ -n "$rdirty" ] || [ "$rwt" != "$rhead" ] || [ "${FAC_SAVE_WIP:-0}" = 1 ]; }; then
     IFS= read -r -d '' wipscript <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 cd "\$HOME/$RW"
@@ -489,7 +491,7 @@ EOS
   # ① 按提交号核：远程工作目录的头就是裸仓库的头（没留在远程），且已在本机仓库（能快进就并进本机分支）
   lsremote "$br"
   if [ "$lsrc" != 0 ] || { [ -z "$rhead" ] && [ "$mode" != push ]; }; then settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")）"; return 1; fi
-  [ -z "$rwt" ] || [ "$rwt" = "$rhead" ] || { settle_fail "远程工作目录的头 $rwt 没能推上裸仓库（分支头 ${rhead:-取不到}）"; return 1; }
+  [ -n "$home" ] || [ -z "$rwt" ] || [ "$rwt" = "$rhead" ] || { settle_fail "远程工作目录的头 $rwt 没能推上裸仓库（分支头 ${rhead:-取不到}）"; return 1; }
   head0="$(git -C "$WT" rev-parse HEAD)"
   if [ -n "$rhead" ] && ! git -C "$WT" merge-base --is-ancestor "$rhead" HEAD 2>/dev/null; then
     if ! pull_back "$br" "$rhead"; then
