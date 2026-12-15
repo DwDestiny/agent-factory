@@ -97,6 +97,42 @@ for x in s1 s2 s3 s4 s5 s6 s7; do mkb $x; done; n0=$(cnt); bl wt-s1 wt-s2 wt-s3 
 [ $a -ne 0 ] && has "$(cat "$T/o")" '之后合了 6 个' && [ "$(cnt)" = $n0 ] && [ -d _tmp/wt-s1 ]; bok "巡园闸按一批几件算：合了这批会超过 6 个，整批先去巡园" $?
 # 批次段落留下的工作树、分支、挂着的条件收掉，后面的段落从干净的状态接着查
 for x in b5 b8 d1 d2 d3 e1 e2 f2 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 h1 h2 m5 n1 n2 o1 o2 p1 p2 q1 q2 v1 v2 v3 v4 w1 w2 z9 s1 s2 s3 s4 s5 s6 s7; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-h1; date +%s > _tmp/factory/last-sweep; true
+# 发版前条件：不拦合并；合时转进这一版的发版条件清单（带分支、PR 号、原话）；health 列出；--done 兑现（负向核对：空格理由真跑，清单 cmp 不变）
+printf '# 版本规划\n| 版本 | 状态 |\n|---|---|\n| vR | 在做 |\n' > _tmp/factory/ver-rel.md
+export FAC_SCOPE=_tmp/factory/ver-rel.md
+mkb rl1; bash "$F" hold wt-rl1 --release 装上新版看一眼 >/dev/null
+n0=$(cnt); bl wt-rl1; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ ! -e _tmp/factory/holds/factory-rl1.release ] && [ -s _tmp/factory/release-vR.tsv ] && LC_ALL=C awk -F'\t' '$2=="factory/rl1" && $3=="-" && $4=="装上新版看一眼" && $5=="欠着"{f=1} END{exit !f}' _tmp/factory/release-vR.tsv; b=$?
+bash "$F" health > "$T/o" 2>&1; grep -q '^还欠的发版前条件（vR）：factory/rl1（PR -）：装上新版看一眼$' "$T/o"; c=$?
+cp _tmp/factory/release-vR.tsv "$T/rv.bak"; bash "$F" hold factory/rl1 --done '装上新版看一眼 →    → 做到' > "$T/o" 2>&1 && d=1 || d=0; cmp -s "$T/rv.bak" _tmp/factory/release-vR.tsv; e=$?
+bash "$F" hold factory/rl1 --done '装上新版看一眼 → 装上看过 → 做到' > "$T/o" 2>&1; f=$?; grep -q 已兑现 _tmp/factory/release-vR.tsv; g=$?
+bash "$F" health > "$T/o" 2>&1; ! grep -q '还欠的发版前条件（vR）：factory/rl1' "$T/o"; h=$?
+mkb gr1; mkb gr2; bash "$F" hold wt-gr1 --release 发版前看日志 >/dev/null
+n0=$(cnt); GHB bash "$F" land --batch wt-gr1 wt-gr2; i=$?
+LC_ALL=C awk -F'\t' '$2=="factory/gr1" && $3=="7" && $4=="发版前看日志" && $5=="欠着"{f=1} END{exit !f}' _tmp/factory/release-vR.tsv; j=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ] && [ "$(cnt)" = $((n0+2)) ] && [ $j = 0 ]; ok "发版前条件不拦合并，合时转进这一版清单（带分支、PR 号、原话），health 列出；空格理由拒且清单不动，兑现后不再欠（${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}）" $?
+# 发版前条件转清单写不进：halt 报错、已合要说清、条件文件原样；修好后 --move-release 补转、重跑不重复（负向核对：清单位置设成目录，真写不进）
+mkb rm1; bash "$F" hold wt-rm1 --release 条件转清单失败 >/dev/null
+rm -f _tmp/factory/release-vR.tsv; mkdir _tmp/factory/release-vR.tsv
+n0=$(cnt); bl wt-rm1; a=$?
+[ $a -ne 0 ] && [ "$(cnt)" = $((n0+1)) ] && has "$(cat "$T/o")" '已经合了' && has "$(cat "$T/o")" '条件没转成' && has "$(cat "$T/o")" 'fac hold factory/rm1 --move-release -' && grep -qx '条件转清单失败' _tmp/factory/holds/factory-rm1.release && [ -d _tmp/factory/release-vR.tsv ]; b=$?
+rmdir _tmp/factory/release-vR.tsv
+bash "$F" hold factory/rm1 --move-release - > "$T/o" 2>&1; c=$?
+[ $c = 0 ] && [ ! -e _tmp/factory/holds/factory-rm1.release ] && [ "$(LC_ALL=C awk -F'\t' '$2=="factory/rm1" && $4=="条件转清单失败" && NF==5{n++} END{print n+0}' _tmp/factory/release-vR.tsv)" = 1 ]; d=$?
+printf '%s\n' '条件转清单失败' > _tmp/factory/holds/factory-rm1.release
+bash "$F" hold factory/rm1 --move-release - > "$T/o" 2>&1; e=$?
+[ $e = 0 ] && [ ! -e _tmp/factory/holds/factory-rm1.release ] && [ "$(LC_ALL=C awk -F'\t' '$2=="factory/rm1" && $4=="条件转清单失败" && NF==5{n++} END{print n+0}' _tmp/factory/release-vR.tsv)" = 1 ]; f=$?
+grep -q $'\tfactory-rm1\t' _tmp/factory/landed.tsv && [ ! -e _tmp/wt-rm1 ]; g=$?   # 条件没转成也是合了：照样记一笔、收工作树
+bash "$F" hold factory/rm1 --done '条件转清单失败 → 看过 → 做到' >/dev/null 2>&1; printf '%s\n' '条件转清单失败' > _tmp/factory/holds/factory-rm1.release
+bash "$F" hold factory/rm1 --move-release - > "$T/o" 2>&1; [ "$(LC_ALL=C awk -F'\t' '$2=="factory/rm1" && $5=="欠着"{n++} END{print n+0}' _tmp/factory/release-vR.tsv)" = 1 ]; h=$?   # 兑现过的同一句再挂是新欠的（负向核对：和已兑现的去重，欠着的 0 行，条件没了，红）
+[ $a -ne 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ]; ok "发版前条件转清单写不进：报错退非 0、说清已经合了、条件文件原样；修好后 --move-release 补转，重跑不重复；兑现过的同一句再挂算新欠的（${a}${b}${c}${d}${e}${f}${g}${h}）" $?
+git worktree remove --force _tmp/wt-rm1 2>/dev/null; git branch -qD factory/rm1 2>/dev/null
+# 发版前条件原话带制表符：进清单前换成空格，不把一行切成多列
+mkb tb1; bash "$F" hold wt-tb1 --release $'转进清单\t带制表符' >/dev/null
+n0=$(cnt); bl wt-tb1; a=$?
+LC_ALL=C awk -F'\t' '$2=="factory/tb1" && $4=="转进清单 带制表符" && NF==5{f=1} END{exit !f}' _tmp/factory/release-vR.tsv; b=$?
+[ $a = 0 ] && [ $b = 0 ] && [ ! -e _tmp/factory/holds/factory-tb1.release ]; ok "发版前条件原话带制表符：进清单前换成空格，不切成多列" $?
+rm -f _tmp/factory/release-vR.tsv _tmp/factory/ver-rel.md; unset FAC_SCOPE
 
 # 等 CI：一趟结论是失败、可不成功的作业都一步没跑就被取消的（排队超时）是“没跑完”，不算红：自动重跑接着等，每次说一行；重跑几次还这样，报“没跑完”、不报“没过”，退出码和红分开。
 # 真红（有作业跑了步骤才失败）照旧不合、打失败处；主线最近一趟没跑完的跳过去看上一趟；工作流对 pull_request 有触发时 land 只等合并请求那一趟，不另触发
