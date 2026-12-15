@@ -148,8 +148,14 @@ place_note() {
 # verbatim + full-index：只改缩进、只换图片也算改了
 patchid() { git -C "$1" diff --binary --full-index "${2:-origin/$BASE...HEAD}" | git patch-id --verbatim | cut -d' ' -f1; }
 # 验过的那个提交 <工作树> <提交>，搬到这条分支现在的底子上，得到的内容和分支头一字不差：改动没变过。叠在别的没合的分支上验的，
-# 下面那条合了以后指纹会变（当时把下面那条的改动也算进去了），靠这个认
-same_moved() { local b t; b="$(git -C "$1" merge-base "origin/$BASE" HEAD 2>/dev/null)" && t="$(git -C "$1" merge-tree --write-tree "$b" "$2" 2>/dev/null)" && [ "$t" = "$(git -C "$1" rev-parse 'HEAD^{tree}')" ]; }
+# 下面那条合了以后指纹会变（当时把下面那条的改动也算进去了），靠这个认。整棵树一字不差的直接算（验的就是这一份）；
+# 两条改到相邻几行的，三方合并会报冲突：退一步，从验过的提交往回找内容已经全在底子里的那一层，看它上面那段改动的指纹变没变
+same_moved() { local b t h a id; h="$(git -C "$1" rev-parse 'HEAD^{tree}' 2>/dev/null)" || return 1; [ "$(git -C "$1" rev-parse "$2^{tree}" 2>/dev/null)" != "$h" ] || return 0
+  b="$(git -C "$1" merge-base "origin/$BASE" HEAD 2>/dev/null)" || return 1; t="$(git -C "$1" merge-tree --write-tree "$b" "$2" 2>/dev/null)" && [ "$t" = "$h" ] && return 0
+  id="$(patchid "$1" "$b..HEAD")"; [ -n "$id" ] || return 1; t="$(git -C "$1" rev-parse "$b^{tree}")"
+  for a in $(git -C "$1" rev-list "$b..$2" 2>/dev/null | tail -n +2); do
+    [ "$(git -C "$1" merge-tree --write-tree "$b" "$a" 2>/dev/null)" = "$t" ] || continue
+    [ "$(patchid "$1" "$a..$2")" = "$id" ]; return; done; return 1; }
 REF="$SKD/references"
 # 这个提交的内容是不是已经全在主线上（压成一个提交合的也认得出）
 inbase() { local t; t="$(git -C "$ROOT" merge-tree --write-tree "origin/$BASE" "$1" 2>/dev/null)" || return 1; [ "$t" = "$(git -C "$ROOT" rev-parse "origin/$BASE^{tree}")" ]; }
@@ -409,7 +415,7 @@ for line in existing:
     if not line.strip(): continue
     cols = line.split('\t')
     if len(cols) >= 4 and not (len(cols) > 4 and (cols[4] == '已兑现' or cols[4].startswith('已转'))): have.add((cols[1], trim(cols[3])))   # 只和还欠着的去重：兑现过的同一句再挂一次是新欠的
-now = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
+now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 rows = []; said = []
 for o in lines:
     if (br, o) in have: said.append('已经在发版前清单里（%s）：%s' % (v, o)); continue
@@ -1331,7 +1337,7 @@ if deferred:
     else: print('转去发版前，仍欠着 %d 条' % len(deferred))
 else:
     print('已解除')
-ts = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
+ts = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 target = branch or ver or arg
 with open(os.path.join(fd, 'bypass.tsv'), 'a', encoding='utf-8') as bf:
     for o in orig_set:
