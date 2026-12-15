@@ -862,6 +862,8 @@ go)
   # 兼容旧写法：只当别名，决定全部交给 fac run 里的同一个 place() 循环
   exec "$0" run "$@" ;;
 run)
+  # fac run 自己的退出码（工人的退出码原样透传，不算在内）：2 用法错、闸门拦下；70 工人进程没确认停干净；73 上次没收干净、不重派；74 同上（选场所时发现）；
+  # 75 排队超时，或发出去才发现没派出去且不再重派；76 远程失联；77 任务书点名的材料读不到（工作树外的路径、提交、分支），没派；124 限时到了被掐断
   eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-3600}"; role="${5:-作者}"
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
@@ -911,8 +913,22 @@ run)
     fi
   fi
   if cw="$(cooling "$eng")" && [ -z "${FAC_NO_COOLDOWN:-}" ]; then quota_wait; fi
-  # 有沙箱的工人只看得到自己的工作树：任务书点名的外部路径，派之前就提醒
-  for p in $(grep -oE '/(home|Users)/[A-Za-z0-9_./-]+' "$b" | sort -u); do case "$p" in "$wt"*|"$ROOT"*|"$FD"*) ;; *) [ -e "$p" ] && echo "提醒：任务书里的 $p 在工作树外，沙箱里可能看不到，拷进 _ref/ 再派" >&2;; esac; done
+  # 任务书点名的材料（工作树外的路径、提交、分支），派之前核，清单只认一处（placing.brief_materials）。选场所在 placing.py 里做：工作树外的路径远程出局；
+  # 本机在工人的沙箱里逐条试读，读不到不登记、不排队，退出 77。确要派写 FAC_NO_MATERIAL_CHECK=理由，照别的闸记进 bypass.tsv
+  # 材料核对没跑成（任务书不是 UTF-8、placing.py 出错、没打出“材料数=”）就拒派，错误原文带出来。以前失败当“材料数=0”，材料闸整个跳过
+  materr="$(mktemp)" || die "mktemp 失败"
+  mat="$(python3 "$HERE/placing.py" material --root "$ROOT" --job "$job" --brief "$b" --wt "$wt" 2>"$materr")"; matrc=$?
+  case "$mat" in 材料数=[0-9]*) ;; *) [ "$matrc" != 0 ] || matrc=1;; esac
+  if [ "$matrc" != 0 ]; then matwhy="$(cat "$materr")"; rm -f "$materr"; die "任务书点名的材料没核成，不派（placing.py material 退出 ${matrc}）：${matwhy:-它没说什么}"; fi
+  rm -f "$materr"
+  [ "${mat#材料数=0}" = "$mat" ] && [ -n "${FAC_NO_MATERIAL_CHECK:-}" ] && skiplog 材料没核 "$job" "$FAC_NO_MATERIAL_CHECK"
+  # 只读挂载的清单交给上了沙箱的启动脚本（scripts/box/devin 照它 --ro-bind，自己再拦一遍；--probe 也挂，约定见 scripts/engines/README.md）：
+  # 只有白名单里的（缺省一类：项目主检出的 _tmp/factory/<活名>/…；本机 config 的 FAC_RO_ALLOW 要多放的），任务书点名的别的路径不挂、按沙箱里试读的结果说话。
+  # 要在选场所以前导出：派前核对材料的 --probe 跑在同一个环境里
+  export FAC_RO_PATHS="$(printf '%s\n' "$mat" | sed -n $'s/^RO\t//p')"
+  # 要推到远程裸仓库（都推成 fac/mat-<提交号>）、在驱动的 prepare 里核的提交和分支（一行 JSON），scripts/drivers/remote.sh 读
+  export FAC_MATERIAL="$(printf '%s\n' "$mat" | sed -n $'s/^JSON\t//p')"
+  printf '%s\n' "$mat" | sed -n $'s/^HINT\t//p' >&2   # 正文里顺带提到的外部文件：只提醒
   grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
   # 这一轮的令牌：写在任务书头部和 out 目录（_tmp/factory/<活名>/round 也记一份）。验收的 verdict 要照抄“轮次：”这一行，fac 只收同一令牌的；
   # 证据目录只有一个地方：工作树的 _tmp/evidence/（相对工作树的路径，不写主控机绝对路径；本机、沙箱、远端、插件一样）
@@ -952,7 +968,7 @@ run)
   # 用户（或配置文件）原本限定了哪一处。远程分支会把 FAC_HOST 换成选中的连接名，后面判断能不能重选只能看这个
   # 泵用它试放过的地方钉住这一轮（FAC_PLACE_ONLY），只管选场所、不算用户限定：派不出去照常冷却、重试，泵下次试放自然换地方
   user_host="${FAC_HOST:-}"; only="${FAC_PLACE_ONLY:-}"; [ -z "$only" ] && only="$user_host"
-  pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$" --note "$(place_note)")
+  pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$" --note "$(place_note)" --wt "$wt")
   [ -n "$only" ] && pl_args+=(--only "$only")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)
   # 排队提示要实时给等结果的人看：把自己的 stderr 存到 3 号，placing.py 从那儿打；它的 stderr 照旧进 placement.err 留档（泵读它认“排队超过”）
@@ -964,6 +980,7 @@ run)
   [ -z "$stop_signal" ] || exit "$(signal_rc "$stop_signal")"
   if [ "$prc" != 0 ]; then
     cat "$out/placement.err" >&2; cp "$out/placement.err" "$out/placement.txt" 2>/dev/null || :; echo "$prc" > "$out/rc"
+    [ "$prc" != 77 ] || { mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 材料 "$job" >> "$FD/blocked.tsv"; }   # 材料读不到也是拦下：记一笔，fac gates 才看得到这道闸；退出码照 77，不走 block 的 2
     tail -1 "$out/placement.err" 2>/dev/null | grep -q '^没派出去' || echo "没派出去：选场所这步没跑完（退出 ${prc}），工人没启动" >&2
     # 排队到点没派出去：fac 自己认的环境失败，写明原因（fac accept 只认这个文件，不按退出码猜）
     pd="$(tail -1 "$out/placement.err" 2>/dev/null)"
@@ -1167,9 +1184,23 @@ PYM
     # 重派保护拦下的 push（驱动输出里有“重派保护：”开头的行）：远程还有没回本机的东西，释放占用、换处重派等于把它丢在那处。
     # 占用标保留（不释放、不过期），不冷却、不换处，照驱动自己的退出码非零退出；再派同名活时 run 开头先自动再拉回
     if [ "$stage" = push ] && grep -q '^重派保护：' "$out/driver-push.log" 2>/dev/null; then prot=1; why=""
+    elif [ "$stage" = prepare ] && grep -q '^材料缺：' "$out/driver-prepare.log" 2>/dev/null; then why="material"   # 排在钉场所前面：钉了也按材料报（不冷却，照 77 退）
     elif [ -n "$user_host" ]; then why="你用 FAC_HOST 限定了 $user_host"
     elif [ "$tryn" -ge 2 ]; then why="自动重选 2 次已用完"
     else why=""; fi
+    if [ "$why" = material ]; then
+      # 任务书点名的提交、分支远程克隆里没有（prepare 核的）：材料的事不是机器的事——不冷却这一处；这件活这一轮不再选它（FAC_MAT_SKIP 带到下一轮），
+      # 换处重选，没处可换就排队。钉了场所没处可换：照材料读不到退（这条分支不写 ;;：它自己就退出，下面的 if 链接着走）
+      matsay="$(grep -m1 '^材料缺：' "$out/driver-prepare.log")"
+      if [ -n "$user_host" ]; then
+        echo "prepare 失败（rc=${rc}）：${matsay}；你用 FAC_HOST 限定了 ${user_host}，不冷却、不换处" | tee -a "$out/placement.txt" >&2
+        mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 材料 "$job" >> "$FD/blocked.tsv"; echo 77 > "$out/rc"; exit 77
+      fi
+      echo "prepare 失败（rc=${rc}）：${matsay}。不冷却 ${place_name}，这件活这一轮不再选它，换处重选（没处可换就排队）" | tee -a "$out/placement.txt" >&2
+      release_lease; lease_file=""; rm -f "$rf" "$rg_"
+      unset FAC_HOST FAC_PLACE
+      FAC_MAT_SKIP="${FAC_MAT_SKIP:+$FAC_MAT_SKIP$'\n'}$place_name"$'\t'"$(grep -m1 '^FACMATSKIP ' "$out/driver-prepare.log" | cut -d' ' -f2-)" FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
+    fi
     if [ "$prot" = 1 ]; then
       keep_lease=1; hold_lease "重派保护拦下 push：远程的东西待拉回"
       echo "push 失败（rc=${rc}）：重派保护拦下，远程还有没回本机的东西。不释放占用、不冷却、不换处；再派同名活会先自动再拉回" | tee -a "$out/placement.txt" >&2

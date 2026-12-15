@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # box/devin — 把 devin 关进 bwrap：别人的代码目录只读，只放开本活的工作树、所属仓库的 git 目录和派工输出目录；遮住凭据。
 # 用法：PATH=<工厂 skill>/scripts/box:$PATH fac run devin …   机器上有别人的仓库、要防误改时用。
+# 只读挂进去的还有 fac 派工时导出的 FAC_RO_PATHS，只挂白名单里的（见下面 ro_never、ro_ok；任务书写不进来），本活自己的输出目录仍可写。
 # 配置（一行一个路径，可用 ~）：~/.config/factory/box-readonly 整体只读的目录（缺省：仓库的上一级目录）；
 #                              ~/.config/factory/box-hidden   要遮住的目录和文件（下面的常见凭据总会遮）。
 set -u
@@ -13,11 +14,58 @@ list() { [ -f "$1" ] && sed -e '/^#/d' -e '/^$/d' -e "s#^~#$HOME#" "$1"; }
 RO="$(list "$CFG/box-readonly")"; [ -n "$RO" ] || RO="$(dirname "$ROOT")"
 B=(--die-with-parent --dev-bind / /)
 while read -r d; do [ -d "$d" ] && B+=(--ro-bind "$d" "$d"); done <<< "$RO"
+# fac 派工时导出的只读清单 FAC_RO_PATHS（一行一个，约定见 engines/README.md「沙箱里只读挂进 FAC_RO_PATHS」）只挂白名单里的：这儿自己判一遍，
+# 不靠 fac 那头筛过——两处（placing.py 的 ro_never、ro_verdict 和这里）各自都能单独挡住，改一处要改另一处：
+#   一律不挂，白名单怎么写都不管用：/；家目录本身和它的上级（挂了就连家目录一起挂进去）；家目录里紧挨家目录那一级点开头的目录和文件（~/.config、~/.ssh、各家的登录态）；/etc/ssh；
+#     登录态、机器登记挪到别处时写的变量（下面 STATES，和 placing.py 的 MAT_RO_STATE 同一份名单，自检核对）指到的目录
+#   白名单：缺省只有一类——本项目 _tmp/factory/<活名>/…（不含 _tmp/factory 本身）；要多放的写本机 ~/.config/factory/config 的 FAC_RO_ALLOW（冒号分隔的绝对路径，带冒号的目录写不进）
+#   按 realpath 判：软链接指出去的不算。名字里带控制字符的、不是绝对路径的（一行一个的清单里带了换行，截开的后半截）也不挂。不挂的那行照实说，不悄悄略过
+# 挂在下面工作树、git 目录、输出目录这些可写挂载之前：同一路径后挂的赢，本活自己的输出目录（在 _tmp/factory 下面）才仍是可写
+realp() {   # 路径的真路径：不用 readlink 的 -f（旧 macOS 的 BSD readlink 没有）。本身是软链接就逐级解开，目录里的软链接交给 cd 和 pwd -P
+  local p="${1:-.}" d r n=0
+  [ "$p" != / ] || { echo /; return 0; }
+  while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || return 1; r="$(readlink "$p")" || return 1
+    case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done
+  d="$(cd "$(dirname "$p")" && pwd -P)" || return 1; printf '%s/%s\n' "${d%/}" "$(basename "$p")"; }   # 上级就是 / 的别打成 //x：ro_never 认不出来
+STATES="CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME FAC_HOME"   # 登录态、机器登记挪到别处时写的变量：和 placing.py 的 MAT_RO_STATE 同一份名单（自检核对两份一致），改一处要改另一处
+ro_never() {   # ro_never <真路径>：一律不挂的返回 0
+  local r="$1" home rel v x
+  home="$(cd "$HOME" 2>/dev/null && pwd -P)" || return 1
+  [ "$r" != / ] || return 0
+  case "$home/" in "$r/"*) return 0;; esac   # 家目录在它里面：它就是家目录或家目录的上级
+  case "$r" in "$home"/*) rel="${r#"$home"/}"; case "$rel" in .*) return 0;; esac;; esac
+  case "$r" in /etc/ssh|/etc/ssh/*) return 0;; esac
+  for v in $STATES; do x="${!v:-}"; case "$x" in /*) x="$(realp "$x")" || x="${!v}";; *) continue;; esac   # 没写、不是绝对路径的不算
+    case "$r" in "$x"|"$x"/*) return 0;; esac; done   # 登录态、机器登记挪到别处的：它和它里面的一律不挂
+  return 1; }
+ro_ok() {   # ro_ok <真路径>：白名单里的返回 0
+  local r="$1" fac d x
+  fac="$(cd "$ROOT" 2>/dev/null && pwd -P)/_tmp/factory"   # 照字面拼：_tmp、_tmp/factory 自己是软链接的，真路径不在它下面，一条也不挂（和 placing.py 的 ro_allow 一样）
+  [ -n "$fac" ] && [ "$r" != "$fac" ] && case "$r" in "$fac"/*) rel="${r#"$fac"/}"; [ -d "$fac/${rel%%/*}" ] && return 0;; esac   # 紧挨着的那一级得是个在的目录
+  [ -n "${FAC_RO_ALLOW:-}" ] || FAC_RO_ALLOW="$(sed -n 's/^FAC_RO_ALLOW=//p' "$CFG/config" 2>/dev/null | sed -n 1p | sed 's/[[:space:]]*$//')"
+  nl=$'\n'   # 替换串里直接写 $'…'，老 bash 不认，先放进变量
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    x="$(realp "$d")" || continue
+    ro_never "$x" && continue   # 一律不挂的条目不收
+    case "$r" in "$x"|"$x"/*) return 0;; esac
+  done <<< "${FAC_RO_ALLOW//:/$nl}"   # 冒号拆开，一行一个
+  return 1; }
+while read -r p; do
+  [ -n "$p" ] || continue
+  if (LC_ALL=C; case "$p" in *[[:cntrl:]]*) exit 0;; esac; exit 1); then echo "box/devin: 不挂 $(LC_ALL=C; printf '%s' "${p//[[:cntrl:]]/?}")：名字里带控制字符，一行一个的 FAC_RO_PATHS 写不下" >&2; continue; fi   # 按 C 的字节的认：UTF-8 的 locale 下中文的字节会被当成控制字符
+  case "$p" in /*) ;; *) echo "box/devin: 不挂 ${p}：不是绝对路径（清单一行一个、都是真路径，名字里带换行的被截开，后半截就成这样）" >&2; continue;; esac
+  [ -e "$p" ] || continue
+  rp="$(realp "$p")" || rp="$p"
+  if ro_never "$rp"; then echo "box/devin: 不挂 ${p}：一律不挂的（/、家目录和它的上级、家目录下点开头的目录和文件、/etc/ssh、登录态变量指到的目录）" >&2
+  elif ro_ok "$rp"; then B+=(--ro-bind "$rp" "$rp")
+  else echo "box/devin: 不挂 ${p}：白名单外（缺省只认 $ROOT/_tmp/factory/<活名>/…；要多放的写 ~/.config/factory/config 的 FAC_RO_ALLOW）" >&2; fi
+done <<< "${FAC_RO_PATHS:-}"
 [ -d "$HOME/.claude" ] && B+=(--ro-bind "$HOME/.claude" "$HOME/.claude")
 mkdir -p "$ROOT/_tmp/factory"
 B+=(--bind "$WT" "$WT" --bind "$GITDIR" "$GITDIR" --ro-bind "$GITDIR/config" "$GITDIR/config")
 [ -d "$GITDIR/hooks" ] && B+=(--ro-bind "$GITDIR/hooks" "$GITDIR/hooks")
-[ -n "${FAC_BOX_OUT:-}" ] && B+=(--bind "$FAC_BOX_OUT" "$FAC_BOX_OUT")
+[ -n "${FAC_BOX_OUT:-}" ] && { bo="$(realp "$FAC_BOX_OUT")" || bo="$FAC_BOX_OUT"; B+=(--bind "$bo" "$bo"); }   # 挂真路径：路径里带软链接（家目录是软链接的机器）时 bwrap 建不出上级、起不来
 while read -r p; do
   if [ -d "$p" ]; then B+=(--tmpfs "$p"); elif [ -e "$p" ]; then B+=(--ro-bind /dev/null "$p"); fi
 done <<< "$(printf '%s\n' "$HOME/.ssh" "$HOME/.config/gh" "$HOME/.npmrc" "$HOME/.git-credentials" "$HOME/.netrc"; list "$CFG/box-hidden")"

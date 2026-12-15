@@ -4,7 +4,9 @@
 # push/prepare/start 返回 0 才算这步成功；poll 查询成功时输出 running、done rc=N 或 missing（连不上退出 10）。“发出去才发现没派出去”写死为：poll 输出 done rc=75，并另有一行“没派出去：<原因>”。pull 取回输出、笔记、提交和 _tmp/evidence（验收活的起止负载由 runner 在远程那台记进 o/load.txt，随输出带回，主控机不替它读）；插件通道先重连一次；FAC_SAVE_WIP=1 时先把未提交改动收成 WIP（_ref/ 不进提交）并推上，WIP 推不上算拉回失败。pull 取回后由 settle（唯一出处）回答“远程这份能不能丢”：远程工作目录的 HEAD 按提交号已在本机仓库、没有未提交的改动（有就先收成 WIP 推上、拉回再核，不看这一轮有没有 FAC_SAVE_WIP）、本轮推回的退出码是 0（runner 留的 push.rc 不是 0 就判不能丢，只有带 WIP 的那一轮重推）；三样全过才许删目录（destroy files）、释放占用、报成功，任一不过就不删、占用标保留、打恢复命令、退出非 0。恢复命令一律带 FAC_SAVE_WIP=1，执行的也是 settle。push（重派前）同样先问 settle。超时变量只许 1 到 86400 的整数，0、负数、非整数报错退出。destroy 可分两步：destroy stop 先停工人（Linux 按 /proc/*/environ、macOS 用 ps eww 兜底，按 FAC_RUN_TOKEN 找整棵进程树，含脱组孙进程）并确认没了；destroy files 后删工作区。capabilities 有 destroy-split 表示实现了这两步；老驱动不实现时 fac 照旧先 pull 后一次 destroy。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
 # prepare 是闸（启动模型以前）：启动脚本实现了 --probe 的，在这家工人自己的沙箱里把工具真跑一遍，标准输出打一行
 #   FACBOXJSON {…}（fac run 转手记进缓存，下一轮选场所用）；这件活明写要的工具（FAC_NEED_TOOLS，空格隔开）沙箱里缺、或探测没跑起来，退出非 0，fac run 冷却这处、换一处重选；
-#   不打这一行的驱动，要构建工具的活不当它能接。kit 整份先推到临时目录、检查能执行了再整体换名（换名加锁：内核锁，Linux 用 flock、没有 flock 命令的用 python3 的 fcntl，占锁的进程一退内核就放；最多等 FAC_KIT_LOCK_WAIT 秒，缺省 60）；kit 里带 compat（macOS 没有 timeout）poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
+#   任务书点名的提交、分支（FAC_MATERIAL，都带提交号）push 一律推成裸仓库的 refs/heads/fac/mat-<提交号>（名字带提交号、各推各的，不带 -f、不推共用名：并发任务同一个叶名、分支在窗口期移动都盖不着别人），
+#   工人要用的原名（origin/beta、某条本机分支）由 start 克隆以后在远程工作目录里按引用全名建本地引用（已有的不动）。prepare 在裸仓库里核这个名字指着那个提交，和沙箱探测同一次 --probe：缺了退出非 0，标准错误一行“材料缺：”、标准输出一行“FACMATSKIP 提交 x、分支 y”，
+#   fac run 认它——材料的事不是机器的事，不冷却这处、这件活这一轮不再选它。插件自带的 driver 同样约定。不打这一行的驱动，要构建工具的活不当它能接。kit 整份先推到临时目录、检查能执行了再整体换名（换名加锁：内核锁，Linux 用 flock、没有 flock 命令的用 python3 的 fcntl，占锁的进程一退内核就放；最多等 FAC_KIT_LOCK_WAIT 秒，缺省 60）；kit 里带 compat（macOS 没有 timeout）poll 查询成功时输出一行 running、done rc=N 或 missing（连不上退出 10）；pull 取回输出、笔记、提交和 _tmp/evidence；destroy 清工作区。start 幂等只看 pid 文件：在跑才不重复启动，上一轮留下的 rc 不挡新一轮。start 把主控机作者工作树的 user.name、user.email 写进远程克隆的本地 config（取不到不写、提示一行）。kit 只用自己的副本：引擎目录整个推过去，主控机绝对路径改写成远程 kit 路径；要带上的外部目录或文件写在启动脚本旁边的 <引擎>.kit 清单里（每行一个），只拷清单列的进 kit/refsN 并改写引用，清单之外一律不碰。
 # 驱动不写 out/rc、不写 cost.jsonl：fac run 主体统一写。机器名只在 ~/.config/factory 登记，脚本里不写死。 PATH 怎么补只写在一处：engines/fac-path.sh（随 kit 带过去）。
 # 每条 ssh、rsync、走 ssh 的 git 都有上限（FAC_SSH_TIMEOUT、FAC_XFER_TIMEOUT、FAC_ALIVE_TIMEOUT、FAC_CONNECT_TIMEOUT，秒），到点算这条命令失败：拉回超时就是拉回失败。
 # 复用主连接（ControlPath）每个动作开头先用一条带超时的真命令验活，不活就 -O exit 重建；push 前远程有还没回本机的提交先拉回，拉不回就停下，绝不 -f 盖掉。
@@ -578,6 +580,18 @@ EOSS
   refs=("HEAD:refs/heads/$BRANCH")
   git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null && refs+=("refs/remotes/origin/$BASE:refs/heads/main")
   xfer git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" || exit 1
+  # 任务书点名的提交、分支（FAC_MATERIAL，fac 给的一行 JSON：commits、branches，都带提交号）也推到裸仓库，远程克隆才有（只有它们的活不让远程出局）。
+  # 一律推成 refs/heads/fac/mat-<提交号>：名字带提交号，各推各的——并发任务引用同一个远端叶名、分支在窗口期移动，谁也盖不了谁，所以不带 -f、不推共用名
+  # （以前把本机 origin/beta 强推成远程的 beta，和主干推的 refs/heads/main 抢名字）。工人要用的原名在 start 里建本地引用。一条一推、推不上不在这儿拦：prepare 核得到，按材料报
+  [ -z "${FAC_MATERIAL:-}" ] || python3 - <<'PYMAT' | while IFS= read -r spec; do [ -n "$spec" ] && { xfer git -C "$WT" push -q "$H:$BARE" "$spec" >/dev/null 2>&1 </dev/null || :; }; done
+import json, os, re, sys
+try: mat = json.loads(os.environ.get("FAC_MATERIAL") or "{}")
+except ValueError: mat = {}
+seen = set()
+for x in (mat.get("branches") or []) + (mat.get("commits") or []):
+    sha = x.get("sha") or ""
+    if re.fullmatch(r"[0-9a-f]{40}", sha) and sha not in seen: seen.add(sha); print("%s:refs/heads/fac/mat-%s" % (sha, sha[:12]))
+PYMAT
   # 整份推过去以后才写 pushed 和“哪台主控机派的”标记（FAC_CTL，见 ctl_id）：推到一半失败的不留标记，扫的时候当老目录
   ctlw=""; [ -z "$CTLID" ] || ctlw="; printf 'FAC_CTL=%s\nFAC_AT=%s\n' $(q "$CTLID") \"\$(date +%s)\" > $(q "$ROUT/fac-ctl")"
   rsh "touch $(q "$ROUT/pushed")$ctlw" || exit 1 ;;
@@ -597,7 +611,20 @@ need = [t for t in os.environ.get("FAC_NEED_TOOLS", "").split() if t]
 qkit = shlex.quote(kit)   # kit 路径不带空格和引号（fac/kit/<工人>）；下面用拼的，$HOME 要留在远程展开
 script = '. "$HOME/' + qkit + '/fac-path.sh"; fac_path cli\n' + places.TOOLS_ENC_SH   # 有效值百分号编码（带空格的路径不切断这一行），和机器探测的 tools= 同一段
 script += 'printf \'FACBOXDIR tools=%s\\n\' "$(fac_tools_enc "$FAC_TOOLS_DIR")"\n'
-script += 'bash "$HOME/' + qkit + '/engine" --probe ' + shlex.quote(places.BOX_SH)
+# 任务书点名的提交、分支（FAC_MATERIAL，fac 给的一行 JSON，都带提交号）在远程裸仓库里核（克隆就从它来）：和工具探测同一次 --probe，在工人的沙箱里跑。
+# 核的是 push 推上去的 refs/heads/fac/mat-<提交号> 指着那个提交（不推共用名，各推各的）。缺了打 FACMATMISS 行，按材料报（标准错误“材料缺：”、标准输出 FACMATSKIP），
+# fac run 不冷却这处、这一轮不再选它。名字、提交号不对样的一概当缺（不拿去拼命令）
+import re
+try: mat = json.loads(os.environ.get("FAC_MATERIAL") or "{}")
+except ValueError: mat = {}
+chk = [(kind, x.get("name") or "", x.get("sha") or "") for kind, key in (("分支", "branches"), ("提交", "commits")) for x in mat.get(key) or []]
+chk = [(k, n, h) for k, n, h in chk if re.fullmatch(r"[0-9a-f]{40}", h) and re.fullmatch(r"[A-Za-z0-9._/\-]+", n)]
+matsh = ""
+if chk:
+    matsh += 'mg() { [ "$(git --git-dir="$HOME/fac/"' + shlex.quote(os.environ.get("FAC_PROJECT") or "") + '".git" rev-parse --verify -q "$1^{commit}")" = "$2" ]; }\n'
+    for kind, name, sha in chk:
+        matsh += 'mg %s %s || echo "FACMATMISS %s %s"\n' % (shlex.quote("refs/heads/fac/mat-" + sha[:12]), sha, kind, name)
+script += 'bash "$HOME/' + qkit + '/engine" --probe ' + shlex.quote(places.BOX_SH + matsh)
 rc, out = places.rsh(sys.argv[2], script, timeout=places.BOX_TIMEOUT + 10, ssh_opts=sys.argv[3].split())
 facts = places.parse_marked(out, places.BOX_MARK)
 res = {"state": "ok" if rc == 0 and facts else "fail", "rc": rc, "facts": {k: facts[k] for k in places.TOOL_KEYS if k in facts} if facts else {},
@@ -610,6 +637,11 @@ lack = [t for t in need if res["facts"].get(places.fact_key(t)) != "ok"]   # 标
 if lack:
     print("远程 %s 的沙箱里缺 %s：机器上有、工人看不到。工具放进那边的 FAC_TOOLS_DIR=%s 再派" % (eng, "、".join(lack), res["tools"]), file=sys.stderr)
     sys.exit(1)
+miss = [l[len("FACMATMISS "):] for l in out.split("\n") if l.startswith("FACMATMISS ")]
+if miss:
+    print("FACMATSKIP " + "、".join(miss), flush=True)
+    print("材料缺：远程 %s 的克隆里没有任务书点名的 %s：拷进工作树（_ref/）提交上去并推上分支，或改任务书，或只在本机派（FAC_LOCAL_RUN=on）" % (eng, "、".join(miss)), file=sys.stderr)
+    sys.exit(1)
 PYBOX
   exit $? ;;
 start)
@@ -621,6 +653,22 @@ start)
   [ -n "$git_name" ] && idconf+="git -C \"\$HOME/\$RW\" config user.name $(q "$git_name")"$'\n' || idmiss="user.name"
   [ -n "$git_email" ] && idconf+="git -C \"\$HOME/\$RW\" config user.email $(q "$git_email")"$'\n' || idmiss="${idmiss:+${idmiss}、}user.email"
   [ -z "$idmiss" ] || echo "提示：主控机作者工作树没配提交署名（差 ${idmiss}），远程克隆没写这几项，远程工人提交会报 Author identity unknown 或自己猜一个：在作者工作树 git config 设好再派" >&2
+  # 任务书点名的分支（FAC_MATERIAL，fac 给的一行 JSON，带提交号）：工人要用任务书里写的名字（origin/beta、某条本机分支），push 推上去的却是 fac/mat-<提交号>，克隆里没有那个名字。
+  # 克隆以后在远程工作目录里按引用全名建本地引用，指到那个提交。只建没有的：克隆自己带的、已检出的分支不动（动了工人的工作分支），指着别的提交的说一行
+  matref=""; matf="$(mktemp)" && python3 - > "$matf" <<'PYREF'
+import json, os, re
+try: mat = json.loads(os.environ.get("FAC_MATERIAL") or "{}")
+except ValueError: mat = {}
+for b in mat.get("branches") or []:
+    ref, sha = b.get("ref") or "", b.get("sha") or ""   # 引用全名是本机 git 给的，提交号是 fac 解析那个引用得到的；不对样的不建
+    if re.fullmatch(r"refs/(heads|remotes)/[A-Za-z0-9._/\-]+", ref) and re.fullmatch(r"[0-9a-f]{40}", sha): print(ref + " " + sha)
+PYREF
+  while read -r mref msha; do
+    [ -n "$mref" ] && [ -n "$msha" ] || continue
+    # 远程那段是 set -e：没这个引用时 rev-parse 退 1，光写 r=$(…) 整段就停在这儿（第二台的 start 失败、排队到点）。接一句 || r="" 才走得到 update-ref
+    matref+="r=\$(git -C \"\$HOME/\$RW\" rev-parse --verify -q $(q "$mref^{commit}") 2>/dev/null) || r=\"\"; [ -n \"\$r\" ] || git -C \"\$HOME/\$RW\" update-ref $(q "$mref") $(q "$msha")"$'\n'
+    matref+="[ -z \"\$r\" ] || [ \"\$r\" = $(q "$msha") ] || echo \"引用 $(q "$mref") 克隆里已经有、指着别的提交 \${r}，没动：任务书说的那个在 refs/heads/fac/mat-* 上\" >&2"$'\n'
+  done < "$matf"; rm -f "$matf"
   IFS= read -r -d '' script <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 $GUARD
@@ -639,7 +687,7 @@ git clone -q "\$HOME/fac/$PROJECT.git" "\$HOME/\$RW" -b "\$BRANCH"
 if [ -L "\$HOME/\$RW/_tmp" ]; then echo "分支里的 _tmp 是软链接，不派：会写到、删到别处去" >&2; exit 3; fi   # fac run 派之前就拦了，这里是最后一道
 rm -rf "\$HOME/\$RW/_tmp/evidence"
 if [ -d "\$out/evidence-prev" ]; then mkdir -p "\$HOME/\$RW/_tmp"; mv "\$out/evidence-prev" "\$HOME/\$RW/_tmp/evidence"; fi
-$idconf
+$idconf$matref
 mkdir -p "\$HOME/\$RW/_tmp/notes"
 ln -sfn "\$out/notes" "\$HOME/\$RW/_tmp/notes/\$JOB-\$ENG"
 cat > "\$out/run.env" <<'EOFENV'

@@ -148,8 +148,9 @@ printf 'fh host fh\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm 
 
 # 替身沙箱的 PATH 只放点名的几个命令。macOS 没有原生 timeout，PATH 里那个是 scripts/compat/timeout（python3 脚本）：
 # 只链它的话沙箱里没有 python3，一跑就 127。这时写个小包装，用绝对路径叫 python3，沙箱里照样看不到 python3
-sysln() { local d="$1" c p; shift; mkdir -p "$d"; for c in "$@"; do p="$(command -v "$c")"
-  if [ "$c" = timeout ] && { [ -z "$p" ] || [ "$p" = "$H/scripts/compat/timeout" ]; }; then rm -f "$d/timeout"; printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v python3)" "$H/scripts/compat/timeout" > "$d/timeout"; chmod +x "$d/timeout"
+sysln() { local d="$1" c p py; shift; py="$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null)"; case "$py" in /*) ;; *) py="$(command -v python3)";; esac   # pyenv 的 shim 自己还要 grep/awk/tr，受控 PATH 里跑不起来；放解释器真身
+  mkdir -p "$d"; for c in "$@"; do p="$(command -v "$c")"; [ "$c" = python3 ] && p="$py"
+  if [ "$c" = timeout ] && { [ -z "$p" ] || [ "$p" = "$H/scripts/compat/timeout" ]; }; then rm -f "$d/timeout"; printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$py" "$H/scripts/compat/timeout" > "$d/timeout"; chmod +x "$d/timeout"
   else ln -sf "$p" "$d/$c"; fi; done; }
 # 12c. 机器上有 Java、工人的沙箱里看不到（家目录被遮住）：探测进这家工人自己的环境里跑（启动脚本的 --probe）。fac plan 报“沙箱里 Java 不能跑”、不放活；
 #      工具放进 FAC_TOOLS_DIR 就放，说明行写明“工具按 zcode 沙箱里探的算”；探测没跑起来当工具都没有；启动脚本没实现 --probe 的照机器探测走，和老行为一样。
@@ -208,7 +209,7 @@ ok "随带的 zcode 的 --probe：FAC_TOOLS_DIR 进 PATH，输出和退出码原
 #    （fac-path.sh 旁边的 compat/timeout，push 凑 kit 时拷的），经软链接叫也找得到 fac-path.sh（负向核对：--probe 照写 timeout、拿 readlink -f 找目录，g 红）
 KG="$ZB/kitg"; mkdir -p "$KG/compat" "$ZB/gbin" "$ZB/gbin2" "$ZB/glink"
 cp "$H/scripts/engines/fac-path.sh" "$KG/"; cp "$H/scripts/compat/timeout" "$KG/compat/"; cp "$H/scripts/engines/zcode" "$KG/engine"
-for b in gbin gbin2; do for c in bash sed dirname sleep python3 cat mkdir env; do ln -s "$(command -v $c)" "$ZB/$b/$c"; done; done; ln -s "$(command -v readlink)" "$ZB/gbin/readlink"
+for b in gbin gbin2; do sysln "$ZB/$b" bash sed dirname sleep python3 cat mkdir env; done; ln -s "$(command -v readlink)" "$ZB/gbin/readlink"
 printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -f) echo "readlink: illegal option -- f" >&2; exit 1;; esac; done\nexec %s "$@"\n' "$(command -v readlink)" > "$ZB/gbin2/readlink-nof"; chmod +x "$ZB/gbin2/readlink-nof"; ln -s "$ZB/gbin2/readlink-nof" "$ZB/gbin2/readlink"
 ln -s "$KG/engine" "$ZB/glink/zc"
 PATH="$ZB/gbin" bash "$ZB/glink/zc" --probe 'echo 看得到; exit 5' > "$T/o5" 2> "$T/e5"; [ $? = 5 ] && grep -qx '看得到' "$T/o5" && [ ! -s "$T/e5" ]; g1=$?   # PATH 里没有 timeout：走 kit 里的 compat
@@ -488,6 +489,286 @@ grep -qx '场所：dq（host）' _tmp/factory/rq1/out-zcode/placement.txt && ! g
 [ "${a}${b}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12j rc=${a} 核=${b}--"; grep -a -v '^排队' "$T/o" | head -6 | cut -c1-260; }
 ok "prepare 用 kit 里的 fac-path.sh（fac_path cli）找工人命令：CLI 只装在远程工具目录下也找得到，不再报“远程缺工人命令”" $r
 printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases" "$DRQ" _tmp/factory/rq1   # 改过的登记恢复原样，后面的节接着用
+
+# 12k. 任务书点名的材料（工作树外的路径、提交、分支）：派之前核读不读得到，清单只认 placing.brief_materials 一处。
+#      本机：选场所以前在工人的沙箱里逐条试读（启动脚本的 --probe 一次跑完，只报读得到、读不到），读不到就不放——不登记、不排队，fac run 退出 77，列出哪一条、是什么、在哪读不到、怎么办；
+#      没实现 --probe 的在本机直接试读、提醒“沙箱里能不能读到没核”。材料核对命令没跑成（任务书不是 UTF-8）就拒派、带出错误原文，不当成没有材料。
+#      只读挂载是白名单，任务书写不进来：缺省只认本项目 _tmp/factory/<活名>/…（不含 _tmp/factory 本身），要多放的写本机 ~/.config/factory/config 的 FAC_RO_ALLOW；
+#      家目录、/、家目录下点开头的目录（~/.config、~/.ssh、登录态）、指向家目录的软链接一律不挂，placing.py（ro_never、ro_verdict）和 box/devin 各拦一遍。
+#      白名单外的路径不挂，按沙箱里试读的真实结果说话：读得到照派，读不到拦。路径断词：反引号、引号里原样取（中文标点不截），裸写的遇空白、中英文括号和标点结束，~ 当场展开。
+#      名字里带换行（引号跨了行）、控制字符的当读不到、不派、说清原因，不进 FAC_RO_PATHS，box/devin 收到控制字符、相对路径的也不挂。本机读不到材料：fac plan 不说排队，照实说“不派：材料读不到”、退 77（和 fac run 一致）。
+#      点了工作树外的路径（本机有没有都一样）远程一律出局；提交、分支推到远程（refs/heads/fac/mat-<提交号>，各推各的、不强推共用名，start 在远程工作目录里按原名建本地引用）、prepare 里核，缺了不冷却、换处。
+#      替身沙箱：FAKE_BOX_HIDE 里列的路径、提交号、分支名，沙箱里的 test、git 碰到就说不（机器上有，只是沙箱里看不见）——不用真 bwrap；每台假远程可以自己写 ~/.boxhide。
+#      长的中文模式一律 LC_ALL=C 去配：UTF-8 的 locale 下 grep 配不上带两层全角括号的那一句（按字节配才稳）。
+#      （负向核对：mat_probe 不看 FACMAT1 那行、当都读得到，c 红；ro_never 不认家目录，g、h 红；ro_verdict 不看白名单，a、b、g 红；box/devin 去掉 ro_never 或 ro_ok，h 红；
+#        fac 把 material 的失败当“材料数=0”，i 红；eval_place 让本机没有的路径不拦远程，j 红；push 回到按叶名 -f 推，l 红；读不到还去排队或登记，c 的退出码和登记红；
+#        引号里的路径到中文标点就截、“不读”后面带引号的不躲开、控制字符的当读得到，f 红；box/devin 的 ro_never 去掉登录态那几行，f、h 红；名单两处不一致，红；start 里 rev-parse 失败就停，l 红）
+ZD="$T/boxm"; mkdir -p "$ZD/eng"
+mkzm() { cat > "$ZD/eng/zcode" <<E
+#!/usr/bin/env bash
+# $1
+set -u
+[ -z "\${FAKE_BOX_HIDE:-}" ] && [ -f "\$HOME/.boxhide" ] && FAKE_BOX_HIDE="\$(cat "\$HOME/.boxhide")"
+if [ "\${1:-}" = --probe ]; then FAKE_BOX_HIDE="\${FAKE_BOX_HIDE:-}" timeout 2 bash -c 'hid="\${FAKE_BOX_HIDE:-}"; test() { for h in \$hid; do case "\$*" in *"\$h"*) return 1;; esac; done; for h in \${FAKE_BOX_UNMOUNTED:-}; do case "\${FAC_RO_PATHS:-}" in *"\$h"*) continue;; esac; case "\$*" in *"\$h"*) return 1;; esac; done; command test "\$@"; }; git() { for h in \$hid; do case "\$*" in *"\$h"*) return 1;; esac; done; command git "\$@"; }; '"\${2:-:}"; exit \$?; fi
+mkdir -p "\$3"; printf '%s\n' "\${FAC_RO_PATHS:-}" > "\$3/ro.txt"; git -C "\$1" rev-parse --verify -q 'origin/beta^{commit}' > "\$3/ref.txt" 2>/dev/null; echo 替身工人报告 > "\$3/stdout.txt"
+E
+chmod +x "$ZD/eng/zcode"; cp "$ZD/eng/zcode" "$EN/zcode"; }
+mkzm "替身沙箱"
+MP="$T/matdir"; mkdir -p "$MP"; echo ref > "$MP/ref.txt"   # 工作树外、白名单外（不在项目 _tmp/factory 下面）、本机存在的路径
+mkdir -p _tmp/factory/mother; echo 别的活的报告 > _tmp/factory/mother/report.md   # 白名单里的：别的活的任务目录
+rpath() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+MR="$(rpath _tmp/factory/mother/report.md)"   # 挂载挂的是真路径
+echo x > "$SP/x"; git add -f x; mt="$(git write-tree)"; git rm -q --cached x; rm -f "$SP/x"
+mc1="$(git commit-tree "$mt" -p main -m matx)"; mc2="$(git commit-tree "$mt" -p "$mc1" -m maty)"; git update-ref refs/heads/matb "$mc2"; git update-ref refs/remotes/origin/beta main
+ms1="$(printf %s "$mc1" | cut -c1-7)"; ms2="$(printf %s "$mc2" | cut -c1-7)"; MSHA="$(git rev-parse main)"   # mc2 在本机分支 matb 上，不在推上去的 drw、main 里
+mb() { mkdir -p "_tmp/factory/$1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n材料：%s\n' "$2" > "_tmp/factory/$1/brief.md"; }
+printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -f "$CF/ext/remote.sh" .factory/places; rm -rf "$CF/probe" "$CF/leases"
+for f in blocked.tsv bypass.tsv; do rm -f "$T/keep-$f"; [ ! -e "_tmp/factory/$f" ] || cp "_tmp/factory/$f" "$T/keep-$f"; done   # 这一节往里记了几行，收尾还原（后面的节按原来的账算）
+[ -e _tmp/wt-dr ] || git worktree add -q _tmp/wt-dr -b drw
+# 本机派（只在本机）；MHB 是沙箱里看不见的那一样
+ML() { local job="$1"; shift; rm -rf "$CF/probe" "$CF/leases"; env PATH="$PB:$PATH" FAC_LOCAL_RUN=on FAKE_BOX_HIDE="${MHB:-}" "$@" bash "$F" run zcode "$job" _tmp/wt-dr 60 审查 > "$T/o" 2>&1; }
+nolease() { ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock | LC_ALL=C grep -q .; }
+hasrow() { awk -F'\t' -v a="$2" -v b="$3" -v c="${4:-}" '$2==a && $3==b && (c=="" || $4==c)' "$1" | LC_ALL=C grep -q .; }   # blocked.tsv、bypass.tsv 的行以时间开头，按列认
+PLAN() { local job="$1"; shift; rm -rf "$CF/probe" "$CF/leases"; env PATH="$PB:$PATH" FAC_LOCAL_RUN=on FAKE_BOX_HIDE="${MHB:-}" "$@" bash "$F" plan "$job" zcode 审查 > "$T/op" 2>&1; }
+# a. 白名单里的路径（别的活的任务目录）、提交、分支在沙箱里都读得到：照派，FAC_RO_PATHS 只有这一条（挂真路径）；material 把分支的提交号也给了远程驱动
+mb ma1 "先读 $SP/_tmp/factory/mother/report.md（材料），基线 ${ms2}，照分支 origin/beta 改。"
+m1="$(PATH="$PB:$PATH" python3 "$H/scripts/placing.py" material --root "$SP" --job ma1 --brief _tmp/factory/ma1/brief.md --wt "$SP/_tmp/wt-dr")"; u1=$?
+LC_ALL=C grep -qx '材料数=3' <<<"$m1" && [ "$(printf '%s\n' "$m1" | sed -n $'/^RO\t/p' | grep -c .)" = 1 ] && LC_ALL=C grep -qx "RO.$MR" <<<"$m1" && LC_ALL=C grep -q "^JSON..*\"name\": \"origin/beta\", \"ref\": \"refs/remotes/origin/beta\", \"sha\": \"$MSHA\"" <<<"$m1" && [ "$u1" = 0 ]; a0=$?
+PLAN ma1; p0=$?
+LC_ALL=C grep -q '^决定：local' "$T/op" && ! LC_ALL=C grep -q '材料读不到' "$T/op" && [ "$p0" = 0 ]; p=$?
+ML ma1; a1=$?; O=_tmp/factory/ma1/out-zcode
+[ "$a1" = 0 ] && LC_ALL=C grep -q 替身工人报告 "$O/stdout.txt" && [ "$(grep -c . "$O/ro.txt")" = 1 ] && LC_ALL=C grep -qx "$MR" "$O/ro.txt"; a2=$?
+[ "${a0}${p}${a1}${a2}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12k 白名单里 material=${a0} plan=$p rc=$a1 派=$a2--"; head -6 "$T/op" | cut -c1-300; head -8 "$T/o" | cut -c1-300; printf '%s\n' "$m1" | cut -c1-200; cat "$O/ro.txt" 2>/dev/null; }
+ok "任务书点名了白名单里的路径（别的活的任务目录）、提交、分支，沙箱里都读得到：照派，FAC_RO_PATHS 只有这一条（挂真路径），分支带着提交号交给远程驱动" $r
+# b. 白名单外的路径：不挂，按沙箱里试读的真实结果说话——读得到照派（FAC_RO_PATHS 是空的）；本机 config 的 FAC_RO_ALLOW 放了才挂；家目录、家目录下点开头的写了 FAC_RO_ALLOW 也不挂
+mb mb0 "先读 $MP/ref.txt（材料）。"
+PLAN mb0; b1=$?
+LC_ALL=C grep -q "^材料：任务书点名了 工作树外的路径 $MP/ref.txt（白名单外，不挂；沙箱里读得到才派）（远程一律出局，只在本机派）$" "$T/op" && LC_ALL=C grep -q '^决定：local' "$T/op" && [ "$b1" = 0 ]; b2=$?
+ML mb0; b3=$?; O=_tmp/factory/mb0/out-zcode
+[ "$b3" = 0 ] && LC_ALL=C grep -q 替身工人报告 "$O/stdout.txt" && [ "$(grep -c . "$O/ro.txt")" = 0 ]; b4=$?
+echo matx > "$HOME/matx.txt"; MH="$(rpath "$HOME/matx.txt")"
+mb mb0 "读 ~/. ，再读 ~/matx.txt。"
+PLAN mb0 FAC_RO_ALLOW="$MH:$HOME:$HOME/.config"; b5=$?
+LC_ALL=C grep -q "^材料：任务书点名了 工作树外的路径 ${HOME}（一律不挂：家目录；沙箱里读得到才派）、$HOME/matx.txt（只读挂进沙箱）（远程一律出局，只在本机派）$" "$T/op" && [ "$b5" = 0 ]; b6=$?
+PLAN mb0; b7=$?
+LC_ALL=C grep -q "^材料：任务书点名了 工作树外的路径 ${HOME}（一律不挂：家目录；沙箱里读得到才派）、$HOME/matx.txt（白名单外，不挂；沙箱里读得到才派）（远程一律出局，只在本机派）$" "$T/op"; b8=$?
+ML mb0 FAC_RO_ALLOW="$MH:$HOME:$HOME/.config"; b9=$?
+[ "$b9" = 0 ] && LC_ALL=C grep -qx "$MH" _tmp/factory/mb0/out-zcode/ro.txt && [ "$(grep -c . _tmp/factory/mb0/out-zcode/ro.txt)" = 1 ]; b10=$?
+# 沙箱里看不见、靠 FAC_RO_ALLOW 挂进去才读得到的：fac plan 和 fac run 说法一样，都能派；没放的都不派（负向核对：试读时不把要挂的清单交给沙箱，plan 说材料读不到、退 77，红。2026-12-15 验收 g1a 抓到的）
+mb mb0 "读 ~/matx.txt。"; PLAN mb0 FAKE_BOX_UNMOUNTED=matx.txt FAC_RO_ALLOW="$MH"; c1=$?; ML mb0 FAKE_BOX_UNMOUNTED=matx.txt FAC_RO_ALLOW="$MH"; c2=$?; PLAN mb0 FAKE_BOX_UNMOUNTED=matx.txt; c3=$?; ML mb0 FAKE_BOX_UNMOUNTED=matx.txt; c4=$?
+[ "$c1 $c2 $c3 $c4" = "0 0 77 77" ] || { b10="$b10 plan和run不一样：$c1 $c2 $c3 $c4"; }
+mb mb0 "读 ~/. ，再读 ~/matx.txt。"
+# 项目自己的 .factory/config 写 FAC_RO_ALLOW 不算数：不挂，打一行说明（负向核对：fac 不跳过这个键，红）
+rm -f "$T/keep-pcfg"; [ ! -e .factory/config ] || cp .factory/config "$T/keep-pcfg"; mkdir -p .factory; printf '\nFAC_RO_ALLOW=%s\n' "$MH" >> .factory/config
+PLAN mb0; b11=$?
+LC_ALL=C grep -q "$HOME/matx.txt（白名单外，不挂" "$T/op" && LC_ALL=C grep -q '项目写了不算、没导出：.*FAC_RO_ALLOW' "$T/op" && [ "$b11" = 0 ]; b12=$?
+rm -f .factory/config; [ ! -e "$T/keep-pcfg" ] || cp "$T/keep-pcfg" .factory/config
+rm -f "$HOME/matx.txt"
+[ "${b1}${b2}${b3}${b4}${b5}${b6}${b7}${b8}${b9}${b10}${b12}" = 00000000000 ]; r=$?; [ $r = 0 ] || { echo "--12k 白名单外 plan=${b1}${b2} 派=${b3}${b4} 放行=${b5}${b6}${b8} 项目写的不算=$b12 挂=$b10 rc=$b9--"; grep '^材料：' "$T/op" | cut -c1-300; tail -4 "$T/o" | cut -c1-300; cat _tmp/factory/mb0/out-zcode/ro.txt 2>/dev/null; }
+ok "白名单外的路径不挂，按沙箱里试读的结果说话：读得到照派、FAC_RO_PATHS 里没有它；本机 config 的 FAC_RO_ALLOW 放了才挂，项目 .factory/config 写的不算；任务书写 ~/. 是家目录，家目录、家目录下点开头的目录写了 FAC_RO_ALLOW 也不挂" $r
+# c、d. 路径（白名单外不挂的、白名单里挂了的）、提交、分支各有一条读不到就不派：列出那一条、是什么、在哪读不到；退出 77、工人不起、不登记；fac plan 不说排队，照实说“不派：材料读不到”、也退 77
+#    （what 是消息里那一条的样子：路径照写，提交是提交号，分支是分支名）。负向核对：human_plan 回到说“排队”，c 的 plan 红；fac plan 不照 77 退，c 的 plan 红
+for cs in "路径|$MP/ref.txt|$MP/ref.txt|mb1|白名单外，不挂：|$MP/ref.txt" "路径|$SP/_tmp/factory/mother/report.md|$SP/_tmp/factory/mother/report.md|mb1b||$SP/_tmp/factory/mother/report.md" "提交|$ms1|$MP/ref.txt|mb2||$ms1" "分支|origin/beta|$MP/ref.txt|mb3||origin/beta"; do
+  IFS='|' read -r kind hide path job why what <<<"$cs"
+  mb "$job" "先读 ${path}（材料），基线 ${ms1}，照分支 origin/beta 改。"
+  g1=0; [ "$job" = mb1b ] || { MHB="$hide" PLAN "$job"; p1=$?; g1=1; LC_ALL=C grep -q "^本机：材料读不到：$kind ${what}（${why}在 zcode 的沙箱里读不到）$" "$T/op" && LC_ALL=C grep -qx '决定：不派：材料读不到（等也不会变，不排队；拷进工作树的 _ref/ 再派；改任务书；确要派写 FAC_NO_MATERIAL_CHECK=理由）' "$T/op" && [ "$p1" = 77 ] && g1=0; }   # mb1b 的路径在主检出里，fac plan 不知道是哪个工作树，不列；只看派
+  MHB="$hide" ML "$job"; rc=$?; O=_tmp/factory/$job/out-zcode
+  LC_ALL=C grep -qF "材料读不到：$kind ${what}（${why}在 zcode 的沙箱里读不到）" "$T/o" && [ "$(tail -1 "$T/o")" = "没派出去：任务书点名的材料在本机读不到。拷进工作树的 _ref/ 再派；改任务书；确要派写 FAC_NO_MATERIAL_CHECK=理由" ] && [ "$rc" = 77 ] && [ "$(cat "$O/rc" 2>/dev/null)" = 77 ] && [ ! -e "$O/stdout.txt" ] && nolease; g2=$?
+  hasrow _tmp/factory/blocked.tsv 材料 "$job"; g3=$?   # 拦下记一笔（fac gates 才看得到这道闸）
+  [ "$g1${g2}${g3}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12k $kind plan=$g1 派=$g2 rc=$rc 记=$g3--"; head -6 "$T/op" | cut -c1-300; tail -4 "$T/o" | cut -c1-300; }
+  ok "$kind 有一条读不到（机器上有、沙箱里看不见）就不派：不挂的说清不挂、挂了的照样读不到也拦；fac run 退出 77、工人不起、不登记，最后一句说清拷进 _ref/ 再派；fac plan 照实说“不派：材料读不到”、也退 77" $r
+done
+MHB=""
+# e. 没实现 --probe 的启动脚本：本机直接试读，全读得到照派并提醒“沙箱里能不能读到没核”；本机就没有的路径照样不派
+cp "$EN/engb" "$EN/zcode"
+mb me1 "先读 $MP/ref.txt（材料）。"; ML me1; e1=$?
+LC_ALL=C grep -q "^报告 " _tmp/factory/me1/out-zcode/stdout.txt 2>/dev/null && LC_ALL=C grep -q "^提醒：任务书点名的 路径 $MP/ref.txt 本机都读得到；zcode 没实现 --probe，沙箱里能不能读到没核$" "$T/o" && [ "$e1" = 0 ]; e2=$?
+mb me2 "先读 $MP/nope.txt（材料）。"; ML me2; e3=$?
+LC_ALL=C grep -q '材料读不到：路径 '"$MP"'/nope.txt（本机就没有）' "$T/o" && [ "$e3" = 77 ] && [ ! -e _tmp/factory/me2/out-zcode/stdout.txt ] && nolease; e4=$?
+mkzm "替身沙箱"
+[ "$e1$e2$e4" = 000 ] && [ "$e3" = 77 ]; r=$?; [ $r = 0 ] || { echo "--12k 没 --probe rc=${e1}${e3} 提醒=$e2 拦=$e4--"; tail -4 "$T/o" | cut -c1-300; }
+ok "启动脚本没实现 --probe：本机直接试读，全读得到照派并提醒“沙箱里能不能读到没核”；本机就没有的路径照样不派（退出 77）" $r
+# f. 说明文字里像提交号的普通文字不误拦：颜色值、issue 号、版本号、时间戳、deadbeef 都不是本机仓库认得的提交；光杆的 /tmp、“不读”后面的路径不算材料
+mb mf1 "颜色 #ff0000，issue #36，版本 0.10.3，时间 20261215000000，词 deadbeef，编号 1234567。放在 /tmp 下，不读 $MP/ref.txt。"
+m0="$(PATH="$PB:$PATH" python3 "$H/scripts/placing.py" material --root "$SP" --job mf1 --brief _tmp/factory/mf1/brief.md --wt "$SP/_tmp/wt-dr")"
+ML mf1; f1=$?
+LC_ALL=C grep -qx '材料数=0' <<<"$m0" && LC_ALL=C grep -q 替身工人报告 _tmp/factory/mf1/out-zcode/stdout.txt 2>/dev/null && [ "$f1" = 0 ]; f2=$?
+# 断词：反引号、引号里的整段算一条（可带空格、ASCII 括号），裸写的遇 ASCII 括号、中文标点结束；~ 当场展开，核对用的是展开以后的。7 位以下的不算提交，本机认得的才算；
+# 工作树里、本活自己的 _tmp/factory/<活名>/ 里的路径、“不读”后面的不算；分支带着当时的提交号
+PATH="$PB:$PATH" python3 - "$H" "$SP" "$T" "$ms1" "$mc2" "$MSHA" <<'PYMAT'
+import os, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts"); import placing
+root, tmp, ms1, mc2, msha = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
+fd, name = tempfile.mkstemp(); os.close(fd)
+def mat(text, job="mx", wt=""):
+    open(name, "w", encoding="utf-8").write("材料：" + text); return placing.brief_materials(root, job, name, wt)
+sp = tmp + "/x/with space.txt"; os.makedirs(tmp + "/x", exist_ok=True); open(sp, "w").write("x")
+sp2 = tmp + "/x/second one.txt"; open(sp2, "w").write("x"); cjk = tmp + "/x/a，b"; open(cjk, "w").write("x"); open(tmp + "/x/a", "w").write("x")   # 文件名里带中文逗号的
+my = os.path.expanduser("~/maty.txt"); open(my, "w").write("y")
+try:
+    m = mat("先读 `%s`（材料），再读 %s/x/a.txt(材料)，读 ~/maty.txt，不读 `%s/x/secret`\n" % (sp, tmp, sp))
+    assert [(p["path"], p["exists"]) for p in m["paths"]] == [(sp, True), (tmp + "/x/a.txt", False), (my, True)], m["paths"]
+    assert [p["path"] for p in mat('读 "%s"，再 `cat "%s"`\n' % (sp, sp2))["paths"]] == [sp, sp2], "双引号、引号里套引号"   # 两个文件：同一条点两遍只算一条，用同一个文件测不出第二种引号
+    assert [(p["path"], p["exists"]) for p in mat("先读 `%s`（材料），再读 %s\n" % (cjk, cjk))["paths"]] == [(cjk, True), (tmp + "/x/a", True)], "引号里原样取，中文标点不截；裸写的到中文标点为止"
+    m = mat("先读 `%s/x/a\n中间这行 /tmp/in/quote\nb`（材料），再读 `%s/x/a\tb.txt`\n" % (tmp, tmp))
+    assert [(p["path"], p["exists"], p["ro"], p["why"]) for p in m["paths"]] == [(tmp + "/x/a\\tb.txt", False, "bad", "名字里带控制字符"), (tmp + "/x/a\\n中间这行 /tmp/in/quote\\nb", False, "bad", "名字里带换行")], m["paths"]   # 跨行的引号整段算一条，中间那行不单独扫；写给人看的样子里控制字符是转义的
+    r = placing.mat_local("eng-noprobe", m, tmp); assert r["why"] == "材料读不到：路径 " + m["paths"][0]["path"] + "（名字里带控制字符，一行一个的只读清单写不下，当读不到）、路径 " + m["paths"][1]["path"] + "（名字里带换行，一行一个的只读清单写不下，当读不到）" and placing.ro_paths(m) == [], r
+    assert [p["path"] for p in mat('他说："看 %s/x/a，然后\n' % tmp)["paths"]] == [tmp + "/x/a"], "闭引号没找到的不算引号里，照裸写的到中文标点为止"
+    assert [p["path"] for p in mat('不读 "%s/x/a"，别碰 `%s/x/a`\n' % (tmp, tmp))["paths"]] == [], "双引号、反引号前面的不读、别碰也躲开"
+finally:
+    os.remove(my)
+m = mat("看 %s 和 1234567（已核），分支 origin/beta、matb；先读 %s/matdir/ref.txt，再读 %s/matdir/nope.txt\n不读 %s/matdir/secret\n放 /tmp 下\n" % (ms1, tmp, tmp, tmp))
+assert [c["name"] for c in m["commits"]] == [ms1] and [(b["name"], b["sha"]) for b in m["branches"]] == [("origin/beta", msha), ("matb", mc2)], m   # 本机仓库认得的才是提交（7 位的 1234567 认不得）；分支认 refs/heads、refs/remotes，带提交号
+assert [(p["path"], p["exists"], p["ro"]) for p in m["paths"]] == [(tmp + "/matdir/ref.txt", True, "outside"), (tmp + "/matdir/nope.txt", False, "outside")], m["paths"]   # 光杆的 /tmp、“不读”后面的不算；白名单外的不挂
+assert mat("读 %s/_tmp/factory/mz/brief.md\n" % root, job="mz")["paths"] == []        # 本活自己的 _tmp/factory/<活名>/ 里的不算外部
+assert mat("读 %s/x.md、%s/_tmp/wt-dr/y.md\n" % (root, root), job="my")["paths"] == []   # 项目的工作树（主检出、_tmp/wt-*）里的不算
+os.environ["FAC_NO_MATERIAL_CHECK"] = "确要派"; assert mat("读 %s\n" % root, wt=root) == {"paths": [], "commits": [], "branches": []}; os.environ.pop("FAC_NO_MATERIAL_CHECK")
+os.unlink(name)
+PYMAT
+f3=$?
+# 白名单（ro_verdict）：~、家目录、/、~/.ssh、~/.config、指向家目录的软链接一律不挂；_tmp/factory 本身、它直接下面的文件、软链接指出白名单的不算；合法的任务目录才挂；
+# 本机 config 的 FAC_RO_ALLOW 能多放，一律不挂的条目不收；本机没有的只是没得挂
+PATH="$PB:$PATH" python3 - "$H" "$SP" "$T" "$MP" <<'PYRO'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import placing
+root, tmp, mp = sys.argv[2], sys.argv[3], sys.argv[4]
+home = placing.ro_home(); allow = placing.ro_allow(root); fac = os.path.realpath(root + "/_tmp/factory")
+def ro(p):
+    i = placing.mat_path_info(os.path.normpath(os.path.expanduser(p)), home, allow); return i["ro"], i["why"]
+os.makedirs(fac + "/mz", exist_ok=True); open(fac + "/zz.tsv", "w").write("x")
+for ln, to in ((fac + "/mz/home", home), (fac + "/mz/out", mp)):          # 任务目录里的软链接：一个指向家目录，一个指出白名单
+    os.path.islink(ln) or os.symlink(to, ln)
+assert ro("~/.") == ("never", "家目录") and ro("~") == ("never", "家目录") and ro("/.") == ("never", "/"), "家目录、/"
+assert ro("~/.ssh") == ro("~/.ssh/id_rsa") == ("never", "家目录下点开头的目录") and ro("~/.config")[:1] == ro("~/.config/factory/places")[:1] == ("never",), "~/.ssh、~/.config"
+assert ro(fac + "/mz/home") == ("never", "家目录") and ro(fac + "/mz/home/.ssh")[:1] == ("never",), "软链接指向家目录：realpath 以后判"
+assert ro(fac + "/mz/out") == ro(fac + "/mz/out/ref.txt") == ("outside", "白名单外"), "软链接指出白名单的不算"
+assert ro(fac) == ("outside", "白名单外") and ro(fac + "/zz.tsv") == ("outside", "白名单外"), "_tmp/factory 本身、它直接下面的文件不是任务目录"
+assert ro(fac + "/mz") == ("mount", "") and ro(fac + "/mz/home/x") == ("outside", "白名单外") and ro(fac + "/mz/nope.txt") == ("allow", ""), "合法的任务目录"   # 任务目录里的软链接指到家目录里不点开头的路径：按真路径判，不算在任务目录里（白名单外，不是一律不挂）
+os.environ["FAC_RO_ALLOW"] = mp + ":" + home + ":" + home + "/.config" + ":/"
+allow = placing.ro_allow(root); assert allow == [fac, mp], allow                           # 一律不挂的条目不收
+assert ro(mp + "/ref.txt") == ("mount", "") and ro(home)[:1] == ("never",) and ro(home + "/.config")[:1] == ("never",) and ro("/") == ("never", "/")
+os.environ["CLAUDE_CONFIG_DIR"] = mp                                                     # 登录态挪到别处：它和它里面的一律不挂，FAC_RO_ALLOW 写了也不收（负向核对：ro_never 不看这几个变量，红）
+try:
+    assert placing.ro_allow(root) == [fac] and ro(mp)[:1] == ro(mp + "/ref.txt")[:1] == ("never",), "登录态变量指到的目录"
+finally: os.environ.pop("CLAUDE_CONFIG_DIR")
+os.environ.pop("FAC_RO_ALLOW")
+import shutil; shutil.rmtree(fac + "/mz"); os.unlink(fac + "/zz.tsv")
+PYRO
+f4=$?
+[ "${f1}${f2}${f3}${f4}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12k 不误拦 rc=${f1} 派=$f2 断词=$f3 白名单=$f4--"; tail -4 "$T/o" | cut -c1-300; }
+ok "说明文字里像提交号的普通文字不误拦；路径断词：反引号、引号里整段算一条（可带空格），裸写的遇中英文括号、标点结束，~ 当场展开；白名单：~、家目录、/、~/.ssh、~/.config、指向家目录的软链接一律不挂，_tmp/factory 本身不算，只有 _tmp/factory/<活名>/… 挂，FAC_RO_ALLOW 能多放" $r
+# f2. 正文里顺带提到的不算材料：复审引的例子（本机没有的）、“绝不碰 ~/.config/…”、提交和分支都照派，远程也不出局；本机真有的文件提醒一行。“材料：”一段到空行、标题、下一个“某某：”为止
+#     （负向核对：brief_materials 不走 mat_split、整篇都认，退 77、远程出局，红；mat_hint 留空，提醒那行红）
+mkdir -p _tmp/factory/mf2; printf '# 复审\n资源：cpu=0.5 mem=1。\n绝不碰真 ~/.config/factory。上一轮说 /tmp/facnope/x.txt 读不到，输出写 /tmp/facnope/out.md。参考 %s。基线 %s，分支 origin/beta。\n' "$MP/ref.txt" "$ms1" > _tmp/factory/mf2/brief.md
+m2="$(PATH="$PB:$PATH" python3 "$H/scripts/placing.py" material --root "$SP" --job mf2 --brief _tmp/factory/mf2/brief.md --wt "$SP/_tmp/wt-dr")"
+MHB="$MP/ref.txt" ML mf2; f5=$?
+LC_ALL=C grep -qx '材料数=0' <<<"$m2" && LC_ALL=C grep -q 替身工人报告 _tmp/factory/mf2/out-zcode/stdout.txt 2>/dev/null && LC_ALL=C grep -q "^提醒：任务书提到工作树外的 $MP/ref.txt，工人多半看不到" "$T/o" && ! LC_ALL=C grep -q '^提醒：.*facnope' "$T/o" && [ "$f5" = 0 ]; f6=$?
+printf 'deny 本机\n' > .factory/places; rm -rf "$CF/probe" "$CF/leases"; PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan mf2 zcode 审查 > "$T/op" 2>&1; rm -f .factory/places
+LC_ALL=C grep -q '^决定：host:fh' "$T/op"; f7=$?
+printf '# 任务\n材料：\n- %s\n- origin/beta\n\n正文提到 /tmp/facnope/a。\n- 材料：%s\n判据：看 /tmp/facnope/b\n' "$MP/ref.txt" "$ms1" > _tmp/factory/mf2/brief.md
+[ "$(PATH="$PB:$PATH" python3 "$H/scripts/placing.py" material --root "$SP" --job mf2 --brief _tmp/factory/mf2/brief.md --wt "$SP/_tmp/wt-dr" | head -1)" = 材料数=3 ]; f8=$?
+printf '# 任务\n**材料:** /tmp/facnope/a\n- 参考资料：/tmp/facnope/b\n资源:cpu=1\n正文 /tmp/facnope/c\n' > _tmp/factory/mf2/brief.md   # 半角冒号、加粗、带小标题的列表项都认，后面那项半角冒号也收得住
+[ "$(PATH="$PB:$PATH" python3 "$H/scripts/placing.py" material --root "$SP" --job mf2 --brief _tmp/factory/mf2/brief.md --wt "$SP/_tmp/wt-dr" | head -1)" = 材料数=2 ] || f8=1
+# 限定了只去远程、材料又在工作树外：当场说不派、退 77，不去排队（负向核对：mat_unreadable 只看本机那一行，一直排到超时，红。2026-12-15 真机上试出来的）
+rm -rf "$CF/probe" "$CF/leases"; DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fh FAC_QUEUE_MAX=3 bash "$F" run zcode mf2 _tmp/wt-dr 60 审查 > "$T/o2" 2>&1; f9=$?; [ "$f9" = 77 ] && ! LC_ALL=C grep -q '决定：排队' "$T/o2" || f8=1
+[ "${f6}${f7}${f8}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12k 顺带提到 派=$f6 远程=$f7 分段=$f8 rc=$f5--"; tail -4 "$T/o" | cut -c1-300; head -5 "$T/op" | cut -c1-300; }
+ok "正文里顺带提到的路径、提交、分支不算材料：照派、远程不出局，本机真有的文件提醒一行；“材料：”可以一段多行，到空行或下一个“某某：”为止" $r
+rm -rf _tmp/factory/mf2
+# g. 确要派：FAC_NO_MATERIAL_CHECK=理由 放行（不核、远程也不出局），理由记进 bypass.tsv；任务书没点材料时不记
+mb mg1 "先读 $MP/ref.txt（材料）。"; MHB="$MP/ref.txt" ML mg1 FAC_NO_MATERIAL_CHECK="线上实例只看一眼"; g1=$?
+LC_ALL=C grep -q 替身工人报告 _tmp/factory/mg1/out-zcode/stdout.txt 2>/dev/null && hasrow _tmp/factory/bypass.tsv 材料没核 mg1 "线上实例只看一眼" && [ "$g1" = 0 ]; g2=$?
+mb mg2 "没有材料。"; ML mg2 FAC_NO_MATERIAL_CHECK="顺手写的"; ! LC_ALL=C grep -q mg2 _tmp/factory/bypass.tsv; g3=$?
+[ "${g1}${g2}${g3}" = 000 ]; r=$?; [ $r = 0 ] || { echo "--12k 绕闸 rc=${g1} 记=$g2 没材料=$g3--"; tail -4 "$T/o" | cut -c1-300; }
+ok "确要派写 FAC_NO_MATERIAL_CHECK=理由：读不到也放行，理由记进 bypass.tsv（fac gates 里是“材料没核”）；任务书没点材料的不记" $r
+# h. box/devin 自己再拦一遍，不靠 fac 那头筛过：FAC_RO_PATHS 里直接塞了家目录、~/.config、/、指向家目录的软链接、_tmp/factory 本身，一条不挂，照实说；
+#    白名单里的（_tmp/factory/<活名>/）和 FAC_RO_ALLOW 放的照挂（挂真路径）。用替身 bwrap 记参数，这台机器的 bwrap 起不起得了沙箱都跑得了
+#    登录态变量（CLAUDE_CONFIG_DIR）指到的目录里的文件，FAC_RO_ALLOW 放了也不挂（负向核对：box/devin 的 ro_never 去掉登录态那几行，它进了 --ro-bind，红）；
+#    名字里带控制字符的不挂、说的时候控制字符写成 ?（负向核对：去掉控制字符那一句，红）；带换行的名字被一行一个的清单截开，后半截不是绝对路径，不挂、照实说
+git worktree add -q _tmp/wt-bw -b bww 2>/dev/null || :
+BW="$T/bw"; SB="$T/stubbw"; rm -rf "$BW" "$SB"; mkdir -p "$BW/home/.config/factory" "$BW/home/.local/bin" "$BW/ro" "$BW/state" "$SB" "$SP/_tmp/factory/mbw/out-devin"
+echo x > "$BW/ro/ref.txt"; echo t > "$BW/state/token"; printf 'x' > "$BW/ro/a"$'\t'"b.txt"; echo y > "$SP/_tmp/factory/mbw/ref.txt"; ln -sfn "$BW/home" "$SP/_tmp/factory/mbw/homelink"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/args"; echo 替身沙箱\n' "$BW" > "$SB/bwrap"; chmod +x "$SB/bwrap"
+(cd "$SP/_tmp/wt-bw" && HOME="$BW/home" CLAUDE_CONFIG_DIR="$BW/state" FAC_RO_ALLOW="$BW/ro:$BW/home:$BW/home/.config:$BW/state" FAC_RO_PATHS="$SP/_tmp/factory/mbw"$'\n'"$BW/state/token"$'\n'"$BW/ro"$'\n'"$BW/ro/a"$'\t'"b.txt"$'\n'"$BW/ro/x"$'\n'"tail"$'\n'"$BW/home"$'\n'"$BW/home/.config"$'\n'/$'\n'"$SP/_tmp/factory/mbw/homelink"$'\n'"$SP/_tmp/factory"$'\n'"$SP/.factory" PATH="$SB:$H/scripts/box:$PATH" bash "$H/scripts/box/devin" x) > "$T/o" 2>&1; h1=$?
+args="$(tr '\n' ' ' < "$BW/args" 2>/dev/null)"; RM="$(rpath "$SP/_tmp/factory/mbw")"; RB="$(rpath "$BW/ro")"; RH="$(rpath "$BW/home")"
+case "$args" in *"--ro-bind $RM $RM "*"--ro-bind $RB $RB "*) h2=0;; *) h2=1;; esac
+[ "$(grep -cx -- "$RH" "$BW/args")" = 0 ] && [ "$(grep -cx -- "$RH/.config" "$BW/args")" = 0 ] && [ "$(grep -cx -- "$SP/_tmp/factory/mbw/homelink" "$BW/args")" = 0 ] && [ "$(grep -cx -- "$SP/_tmp/factory" "$BW/args")" = 0 ] && [ "$(grep -cx -- "$SP/.factory" "$BW/args")" = 0 ] && [ "$(grep -cx -- "$BW/state/token" "$BW/args")" = 0 ] && [ "$(grep -c -- "$BW/ro/a"$'\t'"b.txt" "$BW/args")" = 0 ]; h3=$?
+case "$args" in *"--ro-bind / / "*) h3=1;; esac   # / 自己也不挂（--dev-bind / / 是它本来就有的）
+[ "$(grep -c 'box/devin: 不挂 ' "$T/o")" = 9 ] && LC_ALL=C grep -q "box/devin: 不挂 $RH/.config：一律不挂的" "$T/o" && LC_ALL=C grep -q "box/devin: 不挂 $SP/_tmp/factory：白名单外" "$T/o" && LC_ALL=C grep -q "box/devin: 不挂 $BW/state/token：一律不挂的" "$T/o" && LC_ALL=C grep -qF "box/devin: 不挂 $BW/ro/a?b.txt：名字里带控制字符" "$T/o" && LC_ALL=C grep -q "box/devin: 不挂 tail：不是绝对路径" "$T/o"; h4=$?
+[ "${h1}${h2}${h3}${h4}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12k box/devin rc=${h1} 挂=$h2 不挂=/=$h3 说话=$h4--"; cat "$T/o" | cut -c1-200 | head -12; printf '%s\n' "$args" | cut -c1-600; }
+ok "box/devin 自己再拦一遍：FAC_RO_PATHS 里的家目录、~/.config、/、指向家目录的软链接一律不挂，_tmp/factory 本身、.factory 白名单外不挂，都照实说；_tmp/factory/<活名>/… 和 FAC_RO_ALLOW 放的照挂（挂真路径）——fac 那头筛不筛都挡得住；登录态变量指到的目录里的文件 FAC_RO_ALLOW 放了也不挂；名字带控制字符的不挂，带换行的截开以后后半截不挂、照实说" $r
+# 登录态、机器登记挪到别处时写的变量，两处各有一份名单（placing.py 的 MAT_RO_STATE、scripts/box/devin 的 STATES）：名字、个数都得一样，改一处要改另一处（负向核对：任一处删一个、多一个，红）
+python3 - "$H" <<'PYST'; st=$?
+import re, sys
+h = sys.argv[1]
+py = re.search(r"^MAT_RO_STATE = \(([^)]*)\)", open(h + "/scripts/placing.py", encoding="utf-8").read(), re.M)
+sh = re.search(r'^STATES="([^"]*)"', open(h + "/scripts/box/devin", encoding="utf-8").read(), re.M)
+a = re.findall(r'"([A-Z_]+)"', py.group(1)) if py else []
+b = sh.group(1).split() if sh else []
+sys.exit(0 if a and sorted(a) == sorted(b) and len(set(a)) == len(a) else 1)
+PYST
+ok "登录态、机器登记挪到别处时写的变量，placing.py（MAT_RO_STATE）和 scripts/box/devin（STATES）两份名单一致" $st
+# i. 材料核对命令没跑成（任务书不是 UTF-8）：拒派、错误原文带出来，不当成没有材料。退出 2、工人不起、不登记
+mkdir -p _tmp/factory/mi0; { printf '# 任务\n资源：cpu=0.5 mem=1。\n读 '; printf '\377\376'; printf ' 不是 UTF-8。\n'; } > _tmp/factory/mi0/brief.md
+ML mi0; i1=$?
+LC_ALL=C grep -q '任务书点名的材料没核成，不派（placing.py material 退出 1）：材料核对没跑起来，没核成（任务书 .* 读不成：' "$T/o" && [ "$i1" = 2 ] && [ ! -e _tmp/factory/mi0/out-zcode/stdout.txt ] && nolease; i2=$?
+[ "${i1}${i2}" = 20 ]; r=$?; [ $r = 0 ] || { echo "--12k material 失败 rc=$i1 核=$i2--"; tail -4 "$T/o" | cut -c1-300; }
+ok "材料核对命令没跑成（任务书不是 UTF-8）：fac run 拒派、退出 2、错误原文带出来，工人不起、不登记——不当成没有材料" $r
+# j. 点了工作树外的路径：远程一律出局，本机有没有都一样，本机没有的写明“本机也没有”；fac plan 和派工时的原因照写全（括号里的“_ref/”不截）；本机读得到就落本机
+printf 'deny 本机\n' > .factory/places; mb mh1 "先读 $MP/ref.txt，照分支 origin/beta 改。"; rm -rf "$CF/probe" "$CF/leases"
+PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan mh1 zcode 审查 > "$T/op" 2>&1; h1=$?
+LC_ALL=C grep -q "^远程 fh：任务书点名的 $MP/ref.txt 在工作树外，远程读不到：拷进工作树（_ref/）提交上去，或只在本机派$" "$T/op" && LC_ALL=C grep -q '^决定：排队' "$T/op" && [ "$h1" = 1 ]; h2=$?
+mb mh2 "先读 $MP/nope.txt，照分支 origin/beta 改。"; rm -rf "$CF/probe" "$CF/leases"
+PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan mh2 zcode 审查 > "$T/op" 2>&1; h3=$?
+LC_ALL=C grep -q "^远程 fh：任务书点名的 $MP/nope.txt（本机也没有）在工作树外，远程读不到：拷进工作树（_ref/）提交上去，或只在本机派$" "$T/op" && LC_ALL=C grep -qx '决定：不派：材料读不到（等也不会变，不排队；拷进工作树的 _ref/ 再派；改任务书；确要派写 FAC_NO_MATERIAL_CHECK=理由）' "$T/op" && [ "$h3" = 77 ]; h4=$?   # 本机也没有的：本机这处“材料读不到”，fac plan 照实说不派、退 77（和 fac run 一样），不说排队；括号后面不多空格（负向核对：ps 结尾照旧加空格，红）
+rm -f .factory/places; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/mh1; mb mh1 "先读 $MP/ref.txt，照分支 origin/beta 改。"; PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" run zcode mh1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1   # 派工时的那一行（stderr 和 placement.txt）
+LC_ALL=C grep -q '出局：远程 fh（任务书点名的 '"$MP"'/ref.txt 在工作树外，远程读不到：拷进工作树（_ref/）提交上去，或只在本机派）。改法：' _tmp/factory/mh1/out-zcode/placement.txt && LC_ALL=C grep -qx '场所：本机（local）' _tmp/factory/mh1/out-zcode/placement.txt; h5=$?
+[ "$h1" = 1 ] && [ "$h2" = 0 ] && [ "$h3" = 77 ] && [ "$h4" = 0 ] && [ "$h5" = 0 ]; r=$?; [ $r = 0 ] || { echo "--12k 远程出局 plan=${h1}${h2} 没有=${h3}${h4} 本机=$h5--"; head -6 "$T/op" | cut -c1-300; tail -5 "$T/o" | cut -c1-300; }
+ok "任务书点了工作树外的路径：远程一律出局（本机有没有都一样，本机没有的写明），fac plan 和派工时的原因照写全“任务书点名的 <路径> 在工作树外，远程读不到：拷进工作树（_ref/）提交上去，或只在本机派”；本机读得到就落本机；本机也没有的说不派、退 77，不说排队" $r
+# k. 只点了提交、分支的不让远程出局：照放远程（推到那边、prepare 里核，见下面 l）
+mb mi1 "基线 ${ms2}，照分支 origin/beta 改。"; printf 'deny 本机\n' > .factory/places; rm -rf "$CF/probe" "$CF/leases"
+PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan mi1 zcode 审查 > "$T/op" 2>&1; i1=$?
+LC_ALL=C grep -q '^远程 fh：空出' "$T/op" && LC_ALL=C grep -q '^决定：host:fh' "$T/op" && ! LC_ALL=C grep -q '在工作树外' "$T/op" && [ "$i1" = 0 ]; i2=$?
+[ "${i1}${i2}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12k 只有分支 plan=${i1}${i2}--"; head -6 "$T/op" | cut -c1-300; }
+ok "只点了提交、分支的不让远程出局：远程照放，fac plan 写明远程到了那边在 prepare 里核" $r
+# l. 远程核对：push 把点名的提交、分支都推成 fac/mat-<提交号>（各推各的，不带 -f，共用名一个不推——以前把本机 origin/beta 强推成远程的 beta，和主干推的 refs/heads/main 抢名字）；
+#    prepare 核这个名字指着那个提交，和沙箱探测同一次 --probe 在工人的沙箱里跑；start 克隆以后在远程工作目录里按任务书写的名字建本地引用，工人照 origin/beta 读得到那个提交。
+#    远程克隆里没有就 prepare 失败、原因写明缺哪条；材料的事不是机器的事——不冷却这处，这件活这一轮不再选它（换处：第二台接活跑完）
+#    （负向核对：prepare 不核材料（PYBOX 里 chk 留空），fh 照常启动模型，l 红；fac run 照旧冷却、重选，l、m 的冷却文件红；FAC_MAT_SKIP 不带到下一轮，fh 被再选一次、m 不排队，l、m 红）
+DR1="$T/drh-mat1"; DR2="$T/drh-mat2"; mkhome "$DR1" bash sh sed timeout mkdir git; mkhome "$DR2" bash sh sed timeout mkdir git
+printf 'fa host fa\nfb host fb\n' > "$CF/places"; printf "$ms2\n" > "$DR1/.boxhide"   # fa 的沙箱里看不见这个提交；名字排在前头，头一回先选它
+DRIVER_REMOTE_HOME="$DR1" DRIVER_REMOTE_HOME_fb="$DR2" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_QUEUE_MAX=5 env -u FAC_NO_QUEUE bash "$F" run zcode mi1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; j1=$?
+O=_tmp/factory/mi1/out-zcode; B1="$DR1/fac/schedproj.git"; B2="$DR2/fac/schedproj.git"
+[ "$j1" = 0 ] && LC_ALL=C grep -qx '场所：fb（host）' "$O/placement.txt" && LC_ALL=C grep -q "prepare 失败（rc=1）：材料缺：远程 zcode 的克隆里没有任务书点名的 提交 ${ms2}：" "$O/placement.txt" && LC_ALL=C grep -q "不冷却 fa，这件活这一轮不再选它，换处重选" "$O/placement.txt" && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && LC_ALL=C grep -q 替身工人报告 "$O/stdout.txt"; j2=$?
+LC_ALL=C grep -q '远程 fa（任务书点名的 提交 '"$ms2"' 远程克隆里没有（prepare 核的，材料的事，不冷却））' "$O/placement.txt"; j2b=$?
+# 推上去的：提交、分支各一个，都叫 fac/mat-<提交号>、指着那个提交（两台假远程都推了）；共用名 beta 一个没有；工人在远程工作目录里照任务书写的名字 origin/beta 读得到主干的提交
+[ "$(git --git-dir="$B2" rev-parse --verify -q "refs/heads/fac/mat-${mc2:0:12}^{commit}")" = "$mc2" ] && [ "$(git --git-dir="$B2" rev-parse --verify -q "refs/heads/fac/mat-${MSHA:0:12}^{commit}")" = "$MSHA" ] && [ "$(git --git-dir="$B1" rev-parse --verify -q "refs/heads/fac/mat-${mc2:0:12}^{commit}")" = "$mc2" ] \
+  && ! git --git-dir="$B2" rev-parse --verify -q "refs/heads/beta" >/dev/null 2>&1 && ! git --git-dir="$B1" rev-parse --verify -q "refs/heads/beta" >/dev/null 2>&1 && [ "$(cat "$O/ref.txt" 2>/dev/null)" = "$MSHA" ]; j3=$?
+[ "${j1}${j2}${j2b}${j3}" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--12k 远程换处 rc=$j1 流程=${j2}${j2b} 推=$j3--"; head -12 "$T/o" | cut -c1-300; cat "$O/placement.txt" 2>/dev/null | cut -c1-300; head -c 400 "$O/driver-prepare.log" 2>/dev/null; cat "$O/ref.txt" 2>/dev/null; git --git-dir="$B2" for-each-ref 2>/dev/null | cut -c1-120; }
+ok "远程核任务书点名的提交、分支：push 一律推成 fac/mat-<提交号>（各推各的、不带 -f、共用名不推），start 在远程工作目录里按原名建本地引用（工人照 origin/beta 读得到）；prepare 核它指着那个提交，缺了 prepare 失败、原因写明缺哪条，不冷却这处，这件活这一轮不再选它——换处（第二台接活跑完）" $r
+# m. 远程缺提交、没有别的处可换：排队到点退出 75，原因照写；这一处没被冷却。钉了 FAC_HOST：不换处，照材料读不到退 77
+printf 'fa host fa\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/mi1; mb mi1 "基线 ${ms2}，照分支 origin/beta 改。"
+DRIVER_REMOTE_HOME="$DR1" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 env -u FAC_NO_QUEUE bash "$F" run zcode mi1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; k1=$?
+O=_tmp/factory/mi1/out-zcode
+[ "$k1" = 75 ] && LC_ALL=C grep -q '^远程 fa：任务书点名的 提交 '"$ms2"' 远程克隆里没有（prepare 核的，材料的事，不冷却）' "$O/placement.err" && LC_ALL=C grep -q '^没派出去：排队超过 0 分钟' "$O/placement.err" && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && [ ! -e "$O/stdout.txt" ]; k2=$?
+rm -rf "$CF/probe" "$CF/leases" _tmp/factory/mi1; mb mi1 "基线 ${ms2}，照分支 origin/beta 改。"
+DRIVER_REMOTE_HOME="$DR1" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fa FAC_DRIVER_POLL=0.1 FAC_QUEUE_MAX=3 FAC_QUEUE_POLL=0.2 env -u FAC_NO_QUEUE bash "$F" run zcode mi1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; k3=$?   # 排队封顶 3 秒：改坏了（又去冷却）也不挂着等冷却过期
+[ "$k3" = 77 ] && LC_ALL=C grep -q "材料缺：远程 zcode 的克隆里没有任务书点名的 提交 $ms2" "$T/o" && LC_ALL=C grep -q '你用 FAC_HOST 限定了 fa，不冷却、不换处' "$T/o" && [ "$(cat "$O/rc" 2>/dev/null)" = 77 ] && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && nolease && hasrow _tmp/factory/blocked.tsv 材料 mi1; k4=$?
+[ "$k1" = 75 ] && [ "$k2$k3$k4" = 0770 ]; r=$?; [ $r = 0 ] || { echo "--12k 远程排队=${k1}${k2} 钉住=${k3}${k4}--"; tail -5 "$O/placement.err" 2>/dev/null | cut -c1-300; tail -4 "$T/o" | cut -c1-300; }
+ok "远程缺提交、没处可换：排队到点退出 75，原因照写，这处没被冷却；钉了 FAC_HOST：不冷却、不换处，照材料读不到退 77" $r
+# n. box/devin 把白名单里的只读挂进去：读得到、写不了；本活自己的输出目录（在任务目录下面）仍可写。要真 bwrap 起得了沙箱才跑，起不了就跳过、照实说
+printf '#!/bin/sh\nfor p in $FAC_RO_PATHS; do cat "$p/ref.txt" >/dev/null 2>&1 || { echo "读不到 $p"; exit 3; }; touch "$p/zz" 2>/dev/null && { echo "写进去了 $p"; exit 4; }; done\ntouch "$FAC_BOX_OUT/w" 2>/dev/null || { echo "输出目录写不了"; exit 5; }\necho 读得到、写不了\n' > "$BW/home/.local/bin/devin"; chmod +x "$BW/home/.local/bin/devin"
+if bwrap --dev-bind / / --dev /dev --die-with-parent -- /bin/true >/dev/null 2>&1; then
+  (cd "$SP/_tmp/wt-bw" && HOME="$BW/home" FAC_RO_ALLOW="$BW/ro" FAC_RO_PATHS="$SP/_tmp/factory/mbw"$'\n'"$BW/ro" FAC_BOX_OUT="$SP/_tmp/factory/mbw/out-devin" PATH="$H/scripts/box:$PATH" bash "$H/scripts/box/devin" x) > "$T/o" 2>&1; l1=$?
+  LC_ALL=C grep -qx '读得到、写不了' "$T/o" && [ -e "$SP/_tmp/factory/mbw/out-devin/w" ] && [ ! -e "$BW/ro/zz" ] && [ ! -e "$SP/_tmp/factory/mbw/zz" ]; l2=$?
+  [ "${l1}${l2}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--12k box rc=$l1 核=$l2--"; cat "$T/o" | head -5; }
+  ok "box/devin 把白名单里的只读挂进去（_tmp/factory/<活名>/…、FAC_RO_ALLOW 放的）：读得到、写不了；本活自己的输出目录仍可写（负向核对：box/devin 不挂 FAC_RO_PATHS，读不到，红）" $r
+else
+  ok "跳过 box/devin 把白名单里的只读挂进去：这台机器的 bwrap 起不了沙箱（用户命名空间不让用），没核；有 bwrap 的机器上 CI 会跑" 0
+fi
+git worktree remove --force _tmp/wt-bw 2>/dev/null; git branch -qD bww 2>/dev/null; rm -rf "$BW" "$SB"
+rm -f .factory/places "$HOME/matx.txt"; for f in blocked.tsv bypass.tsv; do if [ -e "$T/keep-$f" ]; then cp "$T/keep-$f" "_tmp/factory/$f"; else rm -f "_tmp/factory/$f"; fi; done   # 开头写的 deny 本机必须收走：后面还有只在本机派的活，漏下去就一处也放不下（12b 也这么提醒）
+git update-ref -d refs/heads/matb; git update-ref -d refs/remotes/origin/beta; rm -rf "$DR1" "$DR2" "$ZD" "$MP" _tmp/factory/mother _tmp/factory/ma1 _tmp/factory/mb* _tmp/factory/me1 _tmp/factory/me2 _tmp/factory/mf1 _tmp/factory/mg1 _tmp/factory/mg2 _tmp/factory/mh1 _tmp/factory/mh2 _tmp/factory/mi0 _tmp/factory/mi1
+cp "$EN/engb" "$EN/zcode"; printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"   # 改过的登记恢复原样，后面的节接着用
 
 # 13. 旧远程驱动只给退出码：out/rc 在、cost.jsonl 恰好一行、host 是这个场所；租约释放（负向核对：主体不补写就红）
 printf 'rc="${DRIVER_RC:-0}"\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases" _tmp/factory/cost.jsonl
