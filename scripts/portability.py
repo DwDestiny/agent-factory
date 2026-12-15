@@ -49,6 +49,7 @@ RULES = [   # 编号、正则、为什么不行、正确写法
     ("timeout", re.compile(r"(^|[^A-Za-z_./=-])timeout\s+[\"'`$]{0,3}[A-Za-z0-9_({-]"), "macOS 没有 timeout 命令", '由 fac 起的脚本照写 timeout（fac 已把 scripts/compat 放进 PATH）；别的脚本先 command -v timeout || export PATH="$HERE/compat:$PATH"'),
     ("gnu-cmd", re.compile(B + r"(sha1sum|sha256sum|sha512sum|md5sum|nproc|realpath)(\s|;|$|\))"), "macOS 没有 sha1sum、md5sum、nproc、realpath", "shasum、sysctl -n hw.ncpu 两头试；核数用 getconf _NPROCESSORS_ONLN"),
     ("heredoc-cmdsub", re.compile(r"\$\(\s*cat\s+<<"), "macOS 自带的 bash 3.2 在 $( ) 里的 here-doc 碰到 case 分支的 ) 会当成命令替换结束，后半段当命令跑（return 报错、语法错）", "IFS= read -r -d '' 变量 <<标签 || :"),
+    ("case-cmdsub", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bcase\s[^()]*\sin\s+(?!\()[^\s()][^()]*\)"), "macOS 自带的 bash 3.2 在 $( ) 里碰到 case 分支的 ) 会当成命令替换结束，后半段认错", "分支前面也写左括号：case 某 in (甲) …;; (*) …;; esac"),
     ("wc-cmp", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bwc\s+-[A-Za-z]*l(?:[^()|]|\([^()|]*\))*\)\s*\"?\s*(=|!=|-eq|-ne|-gt|-lt|-ge|-le)\s*\"?\s*(\$\(|[0-9])"), "macOS 的 wc 输出带前导空格，按字符串比会不相等", "先 tr -d ' ' 再比，或 read -r 数 _ < <(… | wc -l) 后用 [ \"$数\" -eq N ]"),
 ]
 RULE = {r[0]: r for r in RULES}

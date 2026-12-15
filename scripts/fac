@@ -821,12 +821,12 @@ next)
   # FAC_AVOID=甲@主机名：这类项目自动选人时不选它那一家（快速档也算）；除了它没别人了才选，说一声
   avf=" "; for p in ${FAC_AVOID:-}; do here "$p" && avf="$avf$(fam "${p%%@*}") "; done
   av=""; for g in $all; do case "$avf" in *" $(fam "$g") "*) av="$av $g";; esac; done
-  if [ -n "$av" ]; then q="$(for g in $all; do case " $av " in *" $g "*) ;; *) echo "$g";; esac; done)"
+  if [ -n "$av" ]; then q="$(for g in $all; do case " $av " in (*" $g "*) ;; (*) echo "$g";; esac; done)"
     if [ -n "$q" ]; then all="$q"; echo "这个项目不自动选：${av# }（FAC_AVOID 定的）" >&2; else echo "FAC_AVOID 说不选${av}，可是没有别家了，照旧选" >&2; fi; fi
   ok="$(for g in $all; do cooling "$g" >/dev/null || echo "$g"; done)"
   for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; done
   if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
-    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in *" ${f%-fast} "*) continue;; esac; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && echo "$f"; done | sort -u)"
+    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && echo "$f"; done | sort -u)"
     if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
   fi
   [ -n "$ok" ] || ok="$all"
