@@ -172,7 +172,7 @@ mkver ver1; mkb dok; n0=$(cnt); bl wt-ver1 wt-dok; d=$?; od="$(cat "$T/o")"
 [ "$r1$r2$r3" = 000 ]; bok "纯 README、纯版本号脚本认定直接合并记回执；混代码、改 SKILL.md 仍要验收（${r1}${r2}${r3}）" $?
 # 认定不放过夹带的：版本号旁边多一行“++i;”（diff 里是 +++i;，长得像文件头）、改可执行位、写给智能体看的 CLAUDE.md 和 .factory/ 都不算（负向核对：文件头不按 @@ 分，第一条认成纯版本号，红）
 CR="$T/clsrepo"; git init -q "$CR"; mkdir "$CR/.factory"; for f in CLAUDE.md README.md .factory/rules.md; do echo x > "$CR/$f"; done; echo 'version = "1.0.0"' > "$CR/a.py"; git -C "$CR" add -A; git -C "$CR" -c user.name=t -c user.email=t@t commit -qm a
-cl() { python3 "$(dirname "$F")/receiptid.py" --classify "$CR" HEAD; git -C "$CR" checkout -q .; }
+cl() { python3 "$H/scripts/receiptid.py" --classify "$CR" HEAD; git -C "$CR" checkout -q .; }
 echo 'version = "1.0.1"' > "$CR/a.py"; k="$(cl)"; printf 'version = "1.0.1"\n++i;\n' > "$CR/a.py"; k="$k,$(cl)"; chmod +x "$CR/a.py"; k="$k,$(cl)"; for f in CLAUDE.md .factory/rules.md README.md; do echo y > "$CR/$f"; k="$k,$(cl)"; done
 [ "$k" = version,,,,,docs ]; bok "脚本认定不放过夹带的代码行、改可执行位、CLAUDE.md 和 .factory 的改动（${k}）" $?
 for x in nb1 nb2 mix1 skd doc1 ver1 dok; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done
