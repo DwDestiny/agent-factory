@@ -152,6 +152,21 @@ place_note() {
 # 改动指纹：变基不变，改动内容变了才变。验收回执绑它，不绑提交号。默认算 <工作树> 上的分支；给了范围就算这段
 # verbatim + full-index：只改缩进、只换图片也算改了
 patchid() { git -C "$1" diff --binary --full-index "${2:-origin/$BASE...HEAD}" | git patch-id --verbatim | cut -d' ' -f1; }
+# 验收回执的指纹：receipt_ids 输出四列（内容、代码上下文、旧算法、有没有代码），算法和取舍写在 scripts/receiptid.py 文件头。
+# 内容指纹认“自己改的几行”，文档和更新日志变基后隔壁行变了不误伤；代码另认带上下文那份，周围被换掉就重验。
+receipt_ids() { python3 "$HERE/receiptid.py" "$1" "${2:-origin/$BASE...HEAD}" 2>/dev/null; }
+receipt_parts() { local out; out="$(receipt_ids "$1" "$2")"; R_ZERO=""; R_CTX=""; R_LEGACY=""; R_CODE=""; IFS=$'\x1f' read -r R_ZERO R_CTX R_LEGACY R_CODE <<<"$out"; }
+# 回执状态：只看内容指纹对应的 v2 回执；代码文件另核上下文指纹，不一致当 STALE。旧算法开在 flat 文件名下的回执继续认。
+receipt_state() { local z="$1" ctx="$2" legacy="$3" f first fz fctx fcode st; f="$FD/receipts/v2-$z"
+  if [ -s "$f" ]; then
+    first="$(sed -n '1p' "$f")"; fz="$(printf '%s' "$first" | LC_ALL=C awk -F'\t' '{print $8}')"; fctx="$(printf '%s' "$first" | LC_ALL=C awk -F'\t' '{print $7}')"; fcode="$(printf '%s' "$first" | LC_ALL=C awk -F'\t' '{print $6}')"
+    [ "$fz" = "$z" ] || return 1
+    if [ "$fcode" = 1 ] && [ "$fctx" != "$ctx" ]; then echo STALE; return 1; fi
+    printf '%s\n' "${first%%$'\t'*}"; return 0
+  fi
+  cut -f1 "$FD/receipts/$legacy" 2>/dev/null; }
+# 只看这张回执开出去没有（批次里用它判断“原来有回执、摘出来对不上”），不作有效性的结论
+receipt_known() { local z="$1" legacy="$2"; [ -s "$FD/receipts/v2-$z" ] && { echo VERIFIED; return 0; }; cut -f1 "$FD/receipts/$legacy" 2>/dev/null; }
 # 验过的那个提交 <工作树> <提交>，搬到这条分支现在的底子上，得到的内容和分支头一字不差：改动没变过。叠在别的没合的分支上验的，
 # 下面那条合了以后指纹会变（当时把下面那条的改动也算进去了），靠这个认。整棵树一字不差的直接算（验的就是这一份）；
 # 两条改到相邻几行的，三方合并会报冲突：退一步，从验过的提交往回找内容已经全在底子里的那一层，看它上面那段改动的指纹变没变
@@ -553,9 +568,7 @@ land_item() { local wt="$1" key="$2" br bn st_ tip; br="$(git -C "$wt" symbolic-
   st_="$(git -C "$wt" for-each-ref --merged HEAD --no-merged "origin/$BASE" --format='%(refname:short)' refs/heads | grep -vxF "$br" | grep -v '^acc/')"
   [ -z "$st_" ] || block 叠分支 "$key" "叠在没合的分支上：$(echo $st_)。先合底下那条，再合这条"
   # 批里的件的提交稍后才做，范围清单和查改动的两道闸等摘出来再查（land_content），查的是进主线的那一个
-  if [ "${3:-}" != batch ]; then tip="$(git -C "$wt" rev-parse HEAD)"; scope_gate "$key" "origin/$BASE...$tip" "$tip"; land_content "$key" "$(patchid "$wt")"; fi; return 0; }
-# 这个改动指纹有没有验收回执：有就输出 VERIFIED。vrec <改动指纹>
-vrec() { cut -f1 "$FD/receipts/$1" 2>/dev/null; }
+  if [ "${3:-}" != batch ]; then tip="$(git -C "$wt" rev-parse HEAD)"; scope_gate "$key" "origin/$BASE...$tip" "$tip"; land_content "$key" "$wt" "origin/$BASE...HEAD"; fi; return 0; }
 # 范围清单的扫描只在 scripts/scope-scan.py 一处：diff 查新增行（棘轮），tree 查全仓库。scope_gate <键> <范围> <新提交>
 scope_scan() { python3 "$HERE/scope-scan.py" --root "$ROOT" --scope-file "$(scope_file)" "$@"; }
 scope_gate() { local key="$1" range="$2" newrev="$3" out sf rc; scope_require; sf="$(scope_file)"
@@ -572,13 +585,16 @@ scope_health() { local out rc cnt sf; sf="$(scope_file)"; out="$(scope_scan --tr
   echo "范围清单说法：全仓库 ${cnt} 处；前 5 处（范围只写在 ${sf}；别的文档放链接）："
   printf '%s\n' "$out" | sed -n '1,5s/^/  /p'; }
 # 查改动本身的闸，认改动指纹：最近一次审查判了 NO、之后一个字没改；有验收回执。单件查变基后的分支；批里的件查摘出来要进主线的那个提交，
-# 变基、叠在前面的改动上以后内容变了的，原回执不作数。land_content <键> <改动指纹> [没有回执时先说什么]
-land_content() { local key="$1" id="$2"
-  if [ "$(LC_ALL=C awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$id" ]; then
+# 变基、叠在前面的改动上以后内容变了的，原回执不作数。land_content <键> <目录> <diff 范围> [没有回执时先说什么]
+land_content() { local key="$1" src="$2" range="$3" pre="${4:-}" rst
+  receipt_parts "$src" "$range"
+  if [ "$(LC_ALL=C awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$R_LEGACY" ]; then
     if [ -n "${FAC_OVERRULE:-}" ]; then skiplog 驳回审查 "$key" "$FAC_OVERRULE"; else block 审查 "$key" "审查判的是 NO，之后没改过。改好再来；核过是它错了：FAC_OVERRULE=理由"; fi; fi
-  if [ "${FAC_ACCEPT:-on}" != off ] && [ "$(vrec "$id")" != VERIFIED ]; then
+  rst="$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")"
+  if [ "${FAC_ACCEPT:-on}" != off ] && [ "$rst" != VERIFIED ]; then
+    [ -n "$pre" ] || { [ "$rst" = STALE ] && pre="验收以后代码周围的上下文变了，回执不作数，要重验" || pre="没有验收回执（改动变过就要重验）"; }
     if [ -n "${FAC_NO_ACCEPT:-}" ]; then skiplog 没验收就合 "$key" "$FAC_NO_ACCEPT"
-    else block 验收 "$key" "${3:-没有验收回执（改动变过就要重验）}。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
+    else block 验收 "$key" "${pre}。fac accept 派另一家验，过了再 fac receipt；用户看不到的改动：FAC_NO_ACCEPT=理由"; fi
   fi; return 0; }
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
 landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2 !~ /^条件/{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
@@ -1505,7 +1521,7 @@ accept)
   samples_ok   # 受控样板（FAC_SAMPLES）设了却不在：停下说清，不派
   [ -z "$(git -C "$src" status --porcelain)" ] || die "作者的工作树不干净，先提交"
   git -C "$ROOT" fetch -q origin || die "拉不到远端"
-  sha="$(git -C "$src" rev-parse HEAD)"; id="$(patchid "$src")"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
+  sha="$(git -C "$src" rev-parse HEAD)"; receipt_parts "$src" ""; id="$R_ZERO"; acc_ctx="$R_CTX"; acc_legacy="$R_LEGACY"; acc_code="$R_CODE"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
   au="${FAC_AUTHOR:-$(grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$src")\"" "$TALLY" 2>/dev/null | tail -1 | sed 's/.*"engine":"\([^"]*\)".*/\1/')}"; au="${au%-cloud}"
   [ -n "$au" ] || die "查不到这份改动是哪家写的，加 FAC_AUTHOR=<引擎名或 主会话>"
   [ "$(fam "$au")" != "$(fam "$eng")" ] || die "$eng 就是作者$([ "$au" = "$eng" ] || echo "那一家（作者是 ${au}）")，换一家验"
@@ -1522,7 +1538,7 @@ accept)
   git -C "$ROOT" rev-parse -q --verify "refs/heads/acc/$job" >/dev/null && git -C "$ROOT" branch -m "acc/$job" "acc/$job-old-$ts"
   git -C "$ROOT" worktree add -q -b "acc/$job" "$w" "$sha" || die "建不出验收工作树"
   tmp_real "$w" 验收; rm -rf "$w/_tmp/evidence"   # 派验收前清掉上一轮的不混进来（远端 start 也清）
-  rec="$FD/$job/accept.tsv"; rm -f "$rec" "$FD/$job/round"
+  rec="$FD/$job/accept.tsv"; rm -f "$rec" "$rec.fingerprint" "$FD/$job/round"
   ev="$FD/$job/evidence-$ts"; mkdir -p "$ev"
   # 起止负载先在主控机各取一次攥着（load_cap），派完知道落在哪台机器上了再写 load.txt（load_lines）；派的时候把上一轮审查的阻断和中带上
   c0="$(load_cap)"
@@ -1623,6 +1639,7 @@ PYSEL
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" > "$rec"
+  printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
   # 答应过的就是关卡：must-real.txt 不论结论是什么、验收人跑没跑完，都挂成合并前条件（顶层和子目录里的都收）；没走到的功能地图行一样挂，结论照收。
   # 只收这一轮证据目录里的，上一轮留在别处的不算
@@ -1648,18 +1665,29 @@ PYSEL
   if [ -z "$ch" ]; then git -C "$ROOT" worktree remove "$w" 2>/dev/null && git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null; else echo "验收工作树留着（验收人动过文件）：$w"; fi
   [ "$v" = VERIFIED ] && [ $rc -eq 0 ] ;;
 receipt)
-  # 开验收回执。绑改动指纹：变基后仍有效，改了内容就作废。只认真跑过的验收，或用户本人的原话。
+  # 开验收回执。绑改动内容指纹：变基后仍有效，改了内容就作废；代码另核上下文指纹。只认真跑过的验收，或用户本人的原话。
   wt="$(wtpath "${1:?工作树}")"; a="${2:?验收活名，或 --user 用户原话}"
-  id="$(patchid "$wt")"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
+  receipt_parts "$wt" ""; id="$R_ZERO"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
   if [ "$a" = --user ]; then who="用户：${3:?用户的原话}"
   else
     rec="$FD/$a/accept.tsv"; [ -s "$rec" ] || die "没有这件验收：${a}。先 fac accept"
     IFS=$'\t' read -r rid rsha reng rau rrc rv rn rev < "$rec"
     [ "$rrc" = 0 ] || die "验收人没跑完（退出 ${rrc}）"; [ "$rv" = VERIFIED ] || die "验收判的是 $rv"
-    [ "$rn" -ge 1 ] || die "验收没留下证据"; [ "$rid" = "$id" ] || same_moved "$wt" "$rsha" || die "验收之后改动变过，重新 fac accept"
+    [ "$rn" -ge 1 ] || die "验收没留下证据"
+    ok=0
+    if [ "$rid" = "$id" ]; then
+      ok=1
+      if [ -s "$rec.fingerprint" ]; then
+        az=""; actx=""; alegacy=""; acode=""; IFS=$'\x1f' read -r az actx alegacy acode < "$rec.fingerprint"
+        [ "$acode" != 1 ] || [ "$actx" = "$R_CTX" ] || die "验收之后代码周围的上下文变过，重新 fac accept（同样几行挪到别处、周围实现被换掉都可能让原来验过的行为变了）"
+      fi
+    elif [ "$rid" = "$R_LEGACY" ]; then ok=1   # 旧算法开的验收记录：分支没动过照样认
+    elif same_moved "$wt" "$rsha"; then ok=1
+    fi
+    [ "$ok" = 1 ] || die "验收之后改动变过，重新 fac accept"
     who="$reng 验 $rau 写的：$rev"
   fi
-  mkdir -p "$FD/receipts"; printf 'VERIFIED\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(brkey "$wt")" "$who" > "$FD/receipts/$id"; echo "已记：$who" ;;
+  who="$(printf '%s' "$who" | tr '\t' ' ')"; mkdir -p "$FD/receipts"; printf 'VERIFIED\t%s\t%s\t%s\tv2\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(brkey "$wt")" "$who" "$R_CODE" "$R_CTX" "$id" > "$FD/receipts/v2-$id"; echo "已记：$who" ;;
 land)
   if [ "${1:-}" = --batch ]; then
     # 攒一批合：整批只跑一次 CI，主线还是一件一个提交、顺序同参数。每件 <工作树>[=<说明文件>]，说明文件默认
@@ -1684,7 +1712,7 @@ land)
       # 照原提交的作者（名字、邮箱、时间）做提交 <父亲> <树> <说明文件> <照它的作者>：摘进批次的提交不变成执行人的
       aucommit() { local an ae ad; IFS=$'\x1f' read -r an ae ad <<<"$(git -C "$ROOT" log -1 --format='%an%x1f%ae%x1f%aI' "$4")"
         GIT_AUTHOR_NAME="$an" GIT_AUTHOR_EMAIL="$ae" GIT_AUTHOR_DATE="$ad" git -C "$ROOT" commit-tree "$2" -p "$1" -F "$3"; }
-      unset SQ KJ PID; n=0
+      unset SQ KJ PID PLEG; n=0
       for ((j=1;j<=i;j++)); do
         w="${BW[j]}"; mf="${BM[j]}"; key="$(brkey "$w")"
         br="$(git -C "$w" symbolic-ref -q --short HEAD)" || { omit "${BJ[j]}" "游离 HEAD，不合"; continue; }
@@ -1693,7 +1721,7 @@ land)
         [ -s "$mf" ] || { omit "${BJ[j]}" "没有说明文件 ${mf}（第一行标题，空一行，正文）"; continue; }
         r="$(land_item "$w" "$key" batch 2>&1)" || { omit "${BJ[j]}" "$r"; continue; }
         t="$(git -C "$w" merge-tree --write-tree "origin/$BASE" HEAD 2>/dev/null)" || { omit "${BJ[j]}" "变基有冲突，派一件变基任务"; continue; }
-        n=$((n+1)); SQ[n]="$(aucommit "origin/$BASE" "$t" "$mf" "$(git -C "$w" rev-parse HEAD)")"; KJ[n]="$j"; PID[n]="$(patchid "$w")"
+        n=$((n+1)); SQ[n]="$(aucommit "origin/$BASE" "$t" "$mf" "$(git -C "$w" rev-parse HEAD)")"; KJ[n]="$j"; receipt_parts "$w" ""; PID[n]="$R_ZERO"; PLEG[n]="$R_LEGACY"
       done
       [ $n -ge 1 ] || die "这一批 $i 件全剔光了，一件没合（原因见上）"
       bbase="$(git -C "$ROOT" rev-parse "origin/$BASE")"
@@ -1705,8 +1733,8 @@ land)
           c="$(aucommit "$cur" "$t" "${BM[KJ[j]]}" "${SQ[j]}")"
           r="$(scope_gate "$(brkey "${BW[KJ[j]]}")" "$cur..$c" "$c" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
           r="$(land_sign "${BW[KJ[j]]}" "$(brkey "${BW[KJ[j]]}")" "$cur..$c" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
-          id="$(patchid "$ROOT" "$cur..$c")"; why=""; [ -z "$(vrec "${PID[j]}")" ] || why="验收以后改动变了，回执不作数，要重验（变基到新主线、叠在前面的改动上，进主线的改动和验收时的不一样）。先 git -C ${BW[KJ[j]]} rebase origin/$BASE"
-          r="$(land_content "$(brkey "${BW[KJ[j]]}")" "$id" "$why" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
+          receipt_parts "$ROOT" "$cur..$c"; why=""; [ -z "$(receipt_known "${PID[j]}" "${PLEG[j]}")" ] || why="验收以后改动变了，回执不作数，要重验（变基到新主线、叠在前面的改动上，进主线的改动和验收时的不一样）。先 git -C ${BW[KJ[j]]} rebase origin/$BASE"
+          r="$(land_content "$(brkey "${BW[KJ[j]]}")" "$ROOT" "$cur..$c" "$why" 2>&1)" || { omit "${BJ[KJ[j]]}" "$r"; continue; }
           cur="$c"; m=$((m+1)); BP[m]="$cur"; KI[m]="$j"
         done; }
       # 合并说明（标题、正文）按留在批里的件写。每回重摘完都要重写：剔过件的，说明里不许再有它
