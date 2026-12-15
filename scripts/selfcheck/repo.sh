@@ -43,7 +43,7 @@ export FAC_FACTORY_MISMATCH=理由 FAC_NO_GOAL=理由
 cb c1 '# 做个小功能
 资源：cpu=0.1 mem=0.1。'; bash "$F" run engb c1 "$X" 60 作者 >/dev/null 2>&1
 b="_tmp/factory/c1/brief.run.md";
-grep -q '先做最小能用的版本' "$b" && grep -q '测行为：给输入' "$b" && ! grep -q '^## 手艺：ui.md' "$b" && ! grep -q '^## 手艺：fix.md' "$b"; ok "手艺：作者活附 code.md 和 test.md，没多附 ui/fix（$(csec c1) 份）" $?
+grep -q '先做最小能用的版本' "$b" && grep -q '测行为：给输入' "$b" && ! grep -q '^## 手艺：ui.md' "$b" && ! grep -q '^## 手艺：fix.md' "$b"; r=$?; ok "手艺：作者活附 code.md 和 test.md，没多附 ui/fix（$(csec c1) 份）" $r
 cb c2 '# 做个页面
 资源：cpu=0.1 mem=0.1。
 需要：界面验收'; bash "$F" run engb c2 "$X" 60 作者 >/dev/null 2>&1
@@ -62,7 +62,7 @@ cb c6 '# 修界面
 资源：cpu=0.1 mem=0.1。
 需要：界面验收
 类型：返工'; bash "$F" run engb c6 "$X" 60 作者 >/dev/null 2>&1
-[ "$(csec c6)" = 3 ] && grep -q '^## 手艺：code.md' _tmp/factory/c6/brief.run.md && grep -q '^## 手艺：test.md' _tmp/factory/c6/brief.run.md && grep -q '^## 手艺：ui.md' _tmp/factory/c6/brief.run.md && ! grep -q '^## 手艺：fix.md' _tmp/factory/c6/brief.run.md; ok "手艺：四种都命中时每次最多三份（$(csec c6) 份）" $?
+[ "$(csec c6)" = 3 ] && grep -q '^## 手艺：code.md' _tmp/factory/c6/brief.run.md && grep -q '^## 手艺：fix.md' _tmp/factory/c6/brief.run.md && grep -q '^## 手艺：ui.md' _tmp/factory/c6/brief.run.md && ! grep -q '^## 手艺：test.md' _tmp/factory/c6/brief.run.md; r=$?; ok "手艺：四种都命中时每次最多三份（$(csec c6) 份）" $r
 cb c7 '# 审查一件事
 资源：cpu=0.1 mem=0.1。'; bash "$F" run engb c7 "$X" 60 审查 >/dev/null 2>&1
 [ "$(csec c7)" = 0 ]; ok "手艺：不是作者活不附" $?
@@ -77,5 +77,7 @@ cb c9 '# 做个小功能
 rm -rf .factory
 unset FAC_FACTORY_MISMATCH FAC_NO_GOAL
 over=""; for f in code test ui fix; do bytes="$(wc -c < "$H/assets/craft/$f.md" | tr -d ' ')"; [ -n "$bytes" ] && [ "$bytes" -le 2500 ] || over+="$f=${bytes:-缺} "; done; [ -z "$over" ]; ok "手艺：四份短文各不超 2500 字节 $over" $?
-lost="$(python3 "$H/scripts/orphans.py" "$H")"; lr=$?; [ "$lr" = 0 ] && [ -z "$lost" ]; ok "没有孤儿文件 $(echo $lost)" $?
+lost="$(python3 "$H/scripts/orphans.py" "$H")"; lr=$?; [ "$lr" = 0 ] && [ -z "$lost" ]; r=$?; ok "没有孤儿文件 $(echo $lost)" $r
 miss=""; for f in code test ui fix; do grep -q "assets/craft/$f.md" "$H/scripts/fac" || miss+="$f "; done; [ -z "$miss" ]; ok "手艺短文都能从 fac 顺着找到 $miss" $?
+# ok 的说明里有 $( )，后面的 $? 就是它的退出码，不是前面那串判断的：用例永远绿（2026-12-15 这样的有三条，其中“没有孤儿文件”一直没查到东西）
+fakeok="$(grep -nE 'ok "[^"]*[$][(][^"]*" [$][?]' "$H"/scripts/selfcheck/*.sh | grep -v 'fakeok=' | cut -d: -f1,2 | tr '\n' ' ')"; [ -z "$fakeok" ]; ok "自检里没有“说明带命令替换、又拿 \$? 当结果”的假绿写法 $fakeok" $?
