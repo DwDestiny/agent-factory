@@ -335,7 +335,7 @@ def need_lines(brief):
     for n, line in enumerate(lines, 1):
         m = NEED_RE.match(line)
         if m:
-            words = (words or []) + [x for x in re.split(r"[,，、;；\s]+", m.group(1).strip()) if x]
+            words = (words or []) + [x for x in re.split(r"[,，、;；\s]+", m.group(1).strip()) if x and x not in ("无", "没有", "none")]   # “需要：无”就是不要工具，不是一种叫“无”的工具
         elif NEED_LIKE_RE.match(line):
             unknown.append("任务书第 {} 行这行没认出来（没生效）：{}。需要：写在行首（前面可以有空白），冒号用全角的“：”，词用空格分开".format(n, line.strip().rstrip("。")))
     return words, unknown
@@ -561,7 +561,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
         if typ == "local" and req.get("engine") == ctx.get("engine") and ctx.get("engine_present"):
             has_worker = True
         else:
-            has_worker = facts.get("cli." + req.get("engine", "")) == "yes"
+            has_worker = facts.get("cli." + places_mod.family(req.get("engine"))) == "yes"
         if not has_worker:
             hard.append("差 工人:" + req.get("engine", ""))
 
@@ -575,7 +575,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
 
     # 4. 授权和项目排除。本机不算迁移；远程工人要 migrate 写“自动”。
     if typ != "local" and req["kind"] != "build":
-        mig = places_mod.migrate_decision(ctx.get("migrate", {}).get(req.get("engine")), typ, name)
+        mig = places_mod.migrate_decision(ctx.get("migrate", {}).get(places_mod.family(req.get("engine"))), typ, name)
         if mig != "自动":
             hard.append("没授权 " + req.get("engine", "") + " 自动迁移到这个场所")
     # 插件类型要 policy 里哪个键为 yes 才能用，键名由插件 meta 的 policy= 定
@@ -839,7 +839,8 @@ def base_context(root, engine, engine_present):
     cfg = read_project_config(root)
     for w in set(caps) | ({engine} if engine else set()):
         try:
-            v = os.environ.get("FAC_CAP_" + w.upper()) or cfg.get("FAC_CAP_" + w.upper())
+            key = "FAC_CAP_" + w.upper().replace("-", "_")
+            v = os.environ.get(key) or cfg.get(key)
             if v:
                 caps[w] = int(v)
         except ValueError:
@@ -1039,9 +1040,9 @@ def grant_text(ev, req, ctx):
     if typ == "local":
         return "本机不用授权"
     got = []
-    dec = (ctx.get("migrate") or {}).get(req.get("engine")) or {}
+    dec = (ctx.get("migrate") or {}).get(places_mod.family(req.get("engine"))) or {}
     if req["kind"] != "build" and places_mod.migrate_decision(dec, typ, ev["name"]) == "自动":
-        got.append("migrate 里“{} {} 自动”".format(req.get("engine"), next(k for k in (ev["name"], typ, "*") if k in dec)))
+        got.append("migrate 里“{} {} 自动”".format(places_mod.family(req.get("engine")), next(k for k in (ev["name"], typ, "*") if k in dec)))
     if typ not in places_mod.TYPES:
         got += ["policy 里 {}=yes".format(k) for k in (meta.get("policy"), meta.get("repo")) if k]
     if typ == "batch":

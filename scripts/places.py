@@ -919,6 +919,19 @@ def read_policy():
 
 
 WORKERS = ("devin", "zcode", "agy", "codex", "pi", "dsh")
+
+
+def family(engine):
+    """同一家的不同档（<家>-<档>，如 devin-fast）用的是同一个命令、同一份登录和迁移授权，按家查；账号并发按档各算各的。"""
+    name = engine or ""
+    if name.endswith("-cloud"):
+        return name[:-len("-cloud")]
+    base = name.rsplit("-", 1)[0]   # 和 scripts/fac 的 fam() 同一条规矩：家自己有启动脚本才算档
+    if base != name and any(os.access(os.path.join(d, "engines", base), os.X_OK) for d in (CFG, HERE)):
+        return base
+    return name
+
+
 POLICY_KEYS = ("code-to-colab", "code-to-kaggle")   # 仓库自己的；场所插件 meta 里 policy=、repo= 的键另算，键名由插件定
 KEY_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 

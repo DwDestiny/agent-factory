@@ -48,6 +48,30 @@ VER="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$SKD/SKILL.md" | head -1)"
 engine() { local d; for d in "$CFG/engines" "$HERE/engines"; do [ -x "$d/$1" ] && { echo "$d/$1"; return 0; }; done; return 1; }
 engines() { local f; [ -n "${FAC_ENGINES:-}" ] && { echo "$FAC_ENGINES" | tr ', ' '\n\n' | sed '/^$/d'; return; }
   { for f in "$CFG"/engines/*; do [ -x "$f" ] && basename "$f"; done; for f in "$HERE"/engines/*; do [ -x "$f" ] && command -v "$(basename "$f")" >/dev/null && basename "$f"; done; } | sort -u; }
+# 同一家的不同档：<家>-<档>，如 devin-fast（快速档）、devin-cloud（云端）。家自己有启动脚本才算档；换一家验、均着派都按家算
+fam() { case "$1" in *-cloud) echo "${1%-cloud}";; *-*) if engine "${1%-*}" >/dev/null; then echo "${1%-*}"; else echo "$1"; fi;; *) echo "$1";; esac; }
+# 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；过了点自动失效
+cooling() { local t w; read -r t w 2>/dev/null < "$CFG/cooldown/$1" || return 1; case "$t" in ''|*[!0-9]*) return 1;; esac; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（${w:-额度用完}）"; }
+# 额度用完的活不丢：工作树里的进度留着，等到恢复的时刻自己接着派。等得太久（缺省超过 6 小时）或连着 5 次都没跑完才停下。
+# 登记 <工厂目录>/quota-wait/<活>@<引擎>：不想等就换一家派同名活，登记被删掉，这边自己退出。health 列着谁在等、哪件没人等了
+quota_wait() {
+  local t w qf why now; read -r t w 2>/dev/null < "$CFG/cooldown/$eng"; qf="$FD/quota-wait/$job@$eng"; why="$(cooling "$eng")"; now=$(date +%s)
+  if [ $((t-now)) -gt $(( ${FAC_QUOTA_WAIT_H:-6}*3600 )) ] || [ "${FAC_RESUME:-0}" -ge 5 ]; then
+    echo "没派出去：$eng 额度用完，${why}。$([ "${FAC_RESUME:-0}" -ge 5 ] && echo "已经接着派过 5 次" || echo "等不到那么久")，换一家：fac next $role" >&2; exit 75; fi
+  # 等之前就把这一轮的令牌定下来，恢复以后还用它：泵开工时记下的就是这个，换一个它会当成没跑起来、再派一遍
+  [ "${FAC_RESUME:-0}" -gt 0 ] || [ -n "${FAC_HALFWAY:-}" ] || export FAC_ROUND="$(round_tok "$job" "$role")"; printf '%s\n' "$FAC_ROUND" > "$FD/$job/round"
+  mkdir -p "$FD/quota-wait"; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$t" "$$" "$eng" "$job" "$wt" "$tmo" "$role" > "$qf"
+  echo "${job}：$eng 额度用完，${why}，到点自动接着跑，进度留在工作树里。等不及就换一家派同名活，这边会自己退出" >&2
+  # 等的时候被停（Ctrl-C、kill）：自己那份登记带走，不留一条“没人等着”的在体检里
+  stop_signal=""; trap 'stop_signal=TERM' TERM; trap 'stop_signal=INT' INT; trap 'stop_signal=HUP' HUP
+  t=$((t + ${FAC_QUOTA_JITTER:-$((20 + RANDOM % 100))}))   # 错开几十秒，别一到点全挤上去又被限流
+  while [ "$(date +%s)" -lt "$t" ]; do
+    fac_sleep "${FAC_QUOTA_POLL:-15}"
+    [ -z "$stop_signal" ] || { [ "$(cut -f2 "$qf" 2>/dev/null)" != "$$" ] || rm -f "$qf"; echo "${job}：不等了，进度留在工作树里" >&2; exit "$(signal_rc "$stop_signal")"; }
+    [ "$(cut -f2 "$qf" 2>/dev/null)" = "$$" ] || { echo "${job}：已经换别家接手，这边不等了" >&2; exit 75; }
+  done
+  rm -f "$qf"; FAC_RESUME=$(( ${FAC_RESUME:-0} + 1 )) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
+}
 BK="${FAC_BACKUP_REMOTE:-backup}"
 proj() { basename "$ROOT"; }
 # 项目自己的规矩放在项目里：<项目根>/.factory/{rules.md,header.md,weeds.md,evidence.sh}。工厂 skill 只放通用的东西。
@@ -299,7 +323,7 @@ review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(br
 # 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果（上一轮的令牌 round 一起挪走，新一轮另发一个）。
 # envfail（fac 自己写下的环境失败原因）和 round 放在一起挪：fac accept 只认这一轮的
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt round envfail load.txt; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail load.txt; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 轮次令牌：每派一次发一个新的，r<这件活这个角色第几次派>-<随机串>。验收、审查的结果只认同一个令牌的（round_result、fac accept）
 round_tok() { local n r; n="$(grep -c "\"job\":\"$1\",\"engine\":\"[^\"]*\",\"role\":\"$2\"" "$TALLY" 2>/dev/null)"; r="$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
   printf 'r%s-%s' "$(( ${n:-0} + 1 ))" "${r:-$$}"; }
@@ -573,6 +597,8 @@ agents)
     elif [ "$ep" = "$HERE/engines/$g" ] && ! command -v "$g" >/dev/null; then echo "${g}：缺少命令"
     else echo "${g}：$ep"; count=$((count+1)); fi
   done < <(printf '%s\n' "$candidates" | sed '/^$/d')
+  for g in $(for g in $candidates; do f="$(fam "$g")-fast"; grep -qxF "$f" <<<"$candidates" || { engine "$f" >/dev/null && echo "$f"; }; done | sort -u); do echo "${g}：$(engine "$g")（快速档，不自动选：点名派，或 fac next <角色> --fast）"; done
+  for g in $candidates; do cw="$(cooling "$g")" && echo "${g}：额度用完，$cw"; done
   if command -v codex >/dev/null && ! grep -qx codex <<<"$candidates"; then echo '发现 Codex CLI，未列入自动候选。检查 FAC_ENGINES。'; fi
   [ "$count" -ge 2 ] || echo "本机候选不足两家，无法自动换一家验收"
   echo '原生子 Agent 由主管管理，不计入工人。不同脚本也可能用同一模型，验收前请核对。' ;;
@@ -633,16 +659,28 @@ wt)
   git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || die "这个仓库没配 origin 远端。工厂从远端主线开分支，先 git remote add origin <地址> 并推上主线"
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
-  role="${1:?角色}"; not=""; [ "${2:-}" = "--not" ] && not="${3:-}"
+  role="${1:?角色}"; shift; not=""; fast=""
+  while [ $# -gt 0 ]; do case "$1" in --not) not="$(fam "${2:-}")"; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>] [--fast]";; esac; done
   mkdir -p "$FD"; touch "$TALLY"
-  # 这个角色派得最少的那家；一样多，看总数
-  pick="$(engines | grep -vxF "${not:-／}" | while read -r g; do
-    a="$(grep -cE "\"engine\":\"$g(-[a-z]+)?\",\"role\":\"$role\"" "$TALLY" 2>/dev/null || :)"; a="${a:-0}"
-    b="$(grep -cE "\"engine\":\"$g(-[a-z]+)?\"" "$TALLY" 2>/dev/null || :)"; b="${b:-0}"
-    printf '%s %s %s\n' "$a" "$b" "$g"
-  done | sort -n -k1,1 -k2,2 | head -1)"
-  [ -n "$pick" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
-  read -r a b g <<<"$pick"; echo "$g   （$role 派过 $a 次，总共 $b 次）" ;;
+  # 候选：去掉作者那一家（按家算）；额度用完还没恢复的先不选，全都用完了才照旧给一个
+  all="$(engines | while read -r g; do [ "$(fam "$g")" = "${not:-／}" ] || echo "$g"; done)"
+  ok="$(for g in $all; do cooling "$g" >/dev/null || echo "$g"; done)"
+  for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; done
+  if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
+    q="$(for g in $(engines); do f="$(fam "$g")-fast"; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && echo "$f"; done | sort -u)"
+    if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
+  fi
+  [ -n "$ok" ] || ok="$all"
+  [ -n "$ok" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
+  # 配置里写了这类活优先给谁：FAC_PREFER=走查=甲 验收=甲
+  [ -n "$fast" ] || for p in ${FAC_PREFER:-}; do [ "${p%%=*}" = "$role" ] && grep -qxF "${p#*=}" <<<"$ok" && { echo "${p#*=}   （$role 优先给它，FAC_PREFER 定的）"; exit 0; }; done
+  # 这个角色最近派得最少的那家；一样多，看最近总数。只数最近的：按全部历史数，新装的一家会把活全揽走，直到追平老的
+  tail -n 400 "$TALLY" 2>/dev/null | grep -F "\"role\":\"$role\"" | tail -n 24 > "$FD/.next-role.$$" || :; tail -n 60 "$TALLY" 2>/dev/null > "$FD/.next-all.$$" || :
+  pick="$(for g in $ok; do f="$(fam "$g")"
+    a="$(grep -cE "\"engine\":\"$f(-[a-z]+)?\"" "$FD/.next-role.$$" 2>/dev/null || :)"; b="$(grep -cE "\"engine\":\"$f(-[a-z]+)?\"" "$FD/.next-all.$$" 2>/dev/null || :)"
+    printf '%s %s %s\n' "${a:-0}" "${b:-0}" "$g"
+  done | sort -n -k1,1 -k2,2 | head -1)"; rm -f "$FD/.next-role.$$" "$FD/.next-all.$$"
+  read -r a b g <<<"$pick"; echo "$g   （最近的${role}里派过 $a 次，各角色合计 $b 次）" ;;
 fits|plan)
   # 调度只有 placing.py 一处决定。fac plan 调同一个 place()，只是不登记；fits 是旧的资源查询，留着看单处够不够。
   if [ "$cmd" = fits ]; then
@@ -690,6 +728,8 @@ run)
   rf="$FD/running/$job-$eng"; mkdir -p "$FD/running"
   [ -f "$rf" ] && kill -0 "$(cut -f1 "$rf")" 2>/dev/null && die "同名活正在跑：${job}（${eng}）"
   ep="$(engine "$eng")" || die "没有这家工人：${eng}。可用：$(engines | tr "\n" " ")。怎么加见 $SKD/scripts/engines/README.md"
+  # 同名活还有一份在等额度的：这次接手，那边看到登记没了就自己退，不会两家写同一个工作树
+  for qf in "$FD/quota-wait/$job"@*; do [ -f "$qf" ] && [ "$(cut -f4 "$qf")" = "$job" ] && rm -f "$qf"; done   # 按登记里写的活名对，活名自己带 @ 的不误删
   # 同名活上次没收干净（拉回失败、远程工人没停干净、重派保护拦下）留下的占用标着保留：它属于这件活自己，又不会过期，
   # 重派只会排队空等到超时、到不了驱动的重派保护。这处由仓库的 remote.sh 驱动的，先自动再拉一次（FAC_PULL_TIMEOUT 秒内，
   # 整段照下面的恢复命令，带 WIP：没进提交的东西也收回来，不让 FAC_RECOVER 删掉）：拉回来了就接着派；
@@ -722,13 +762,14 @@ run)
       exit 73
     fi
   fi
+  if cw="$(cooling "$eng")" && [ -z "${FAC_NO_COOLDOWN:-}" ]; then quota_wait; fi
   # 有沙箱的工人只看得到自己的工作树：任务书点名的外部路径，派之前就提醒
   for p in $(grep -oE '/(home|Users)/[A-Za-z0-9_./-]+' "$b" | sort -u); do case "$p" in "$wt"*|"$ROOT"*|"$FD"*) ;; *) [ -e "$p" ] && echo "提醒：任务书里的 $p 在工作树外，沙箱里可能看不到，拷进 _ref/ 再派" >&2;; esac; done
   grep -q '^时限：' "$b" || printf '\n时限：%s 分钟。到七成时间就收尾：提交已完成的部分并按格式交报告，没做完的列在报告里。\n' $((tmo/60)) >> "$b"
   # 这一轮的令牌：写在任务书头部和 out 目录（_tmp/factory/<活名>/round 也记一份）。验收的 verdict 要照抄“轮次：”这一行，fac 只收同一令牌的；
   # 证据目录由 fac accept 定（FAC_EVIDENCE_DIR，沙箱里的工人写不进去就写工作树的 _tmp/evidence）
-  # 自动重选场所是同一条 exec 链（FAC_RETRY）：沿用第一次发的令牌，泵开工时已经记下它，换一个就对不上
-  if [ "${FAC_RETRY:-0}" -gt 0 ] && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
+  # 自动重选场所（FAC_RETRY）、等额度恢复后接着跑（FAC_RESUME）是同一条 exec 链：沿用第一次发的令牌，泵开工时已经记下它，换一个就对不上
+  if { [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_RESUME:-0}" -gt 0 ]; } && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
   full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
     case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\nverdict 文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
       [ -n "${FAC_EVIDENCE_DIR:-}" ] && printf '证据目录：%s\nverdict、must-real.txt 和证据都放这里；写不进去就放工作树的 _tmp/evidence/，fac 会去那儿找。\n' "$FAC_EVIDENCE_DIR" || printf '证据目录：工作树的 _tmp/evidence/\nverdict、must-real.txt 和证据都放这里。\n'
@@ -737,6 +778,7 @@ run)
     cat "$b"
     # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
     [ -z "${FAC_REVIEW_ITEMS:-}" ] || printf '%s' "$FAC_REVIEW_ITEMS"
+    [ -z "${FAC_HALFWAY:-}" ] || printf '\n## 接着上次\n上一次干到一半额度用完了，现在恢复。先看 git log、git status、git diff 和 _tmp/notes 弄清做到哪，从那儿接着做，做完的不重做。\n'
     # 只读的活没有提交可留，让工人边查边记
     [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次，写结论，别写“读完了”：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
   nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
@@ -809,7 +851,7 @@ PY
   pull_failed=""; drv_notdispatched=""; finish_reason=""
   finish_driver() {
     local drv="$1" why="$2" save=0 prc caps split drc
-    case "$why" in cutoff|stopped|missing) save=1;; esac
+    case "$why" in cutoff|stopped|missing|failed) save=1;; esac
     caps="$(bash "$drv" capabilities 2>/dev/null)"; split=0; case "$caps" in *destroy-split*) split=1;; esac
     if [ "$split" = 1 ]; then
       # 新契约：先停本轮进程并确认没了，再按需做 WIP、拉回核对，全过才删远程目录
@@ -892,6 +934,7 @@ PYM
           drv_rc="${line#done rc=}"
           if [ "$drv_rc" = 75 ] && grep -q '^没派出去：' "$out/driver-poll.log" 2>/dev/null; then drv_notdispatched=1; finish_reason=notdispatched
           elif [ "$drv_rc" = 124 ]; then finish_reason=cutoff
+          elif [ "$drv_rc" != 0 ] && [ "$role" = 作者 ]; then finish_reason=failed   # 出错退出（多半是额度、限流）也把没提交的收回来，接着跑才有东西可接
           else finish_reason=normal; fi
           finish_driver "$drv" "$finish_reason"; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return ;;
         missing)
@@ -1005,6 +1048,11 @@ PYM
   grep -h '没配提交署名' "$out/driver-start.log" 2>/dev/null | head -1
   [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
   [ -s "$out/handover.md" ] && echo "-- 交接清单：$out/handover.md"
+  if [ $rc -ne 0 ] && read -r cu cw 2>/dev/null < "$out/cooldown" && case "$cu" in ''|*[!0-9]*) false;; esac && [ "$cu" -gt "$(date +%s)" ] && [ "$cu" -lt $(( $(date +%s) + 691200 )) ]; then   # 最多记 8 天，写错了也不会永远不派
+    mkdir -p "$CFG/cooldown" && printf '%s %s\n' "$cu" "$cw" > "$CFG/cooldown/$eng"
+    if [ -z "$keep_lease" ]; then   # 远程没收干净的不自动接，占用也不放：照恢复命令先收回来，再派同名活也会先自动拉
+      release_lease; lease_file=""; rm -f "$rf" "$rg_"; [ -z "$user_host" ] && unset FAC_HOST FAC_PLACE; unset FAC_RETRY FAC_POLL_RETRY
+      export FAC_HALFWAY=1; quota_wait; fi; fi
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
     last=$( { cut -d' ' -f2 "$out/steps"; [ -e "$out/notes.md" ] && mtime "$out/notes.md"; } 2>/dev/null | sort -n | tail -1)
@@ -1105,7 +1153,7 @@ accept)
   sha="$(git -C "$src" rev-parse HEAD)"; id="$(patchid "$src")"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
   au="${FAC_AUTHOR:-$(grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$src")\"" "$TALLY" 2>/dev/null | tail -1 | sed 's/.*"engine":"\([^"]*\)".*/\1/')}"; au="${au%-cloud}"
   [ -n "$au" ] || die "查不到这份改动是哪家写的，加 FAC_AUTHOR=<引擎名或 主会话>"
-  [ "$au" != "$eng" ] || die "$eng 就是作者，换一家验"
+  [ "$(fam "$au")" != "$(fam "$eng")" ] || die "$eng 就是作者$([ "$au" = "$eng" ] || echo "那一家（作者是 ${au}）")，换一家验"
   # 没有验收 skill 和功能地图，验收人只能自己划范围，测一条就收工。先建（fac verifier）；建它的那件活本身带着它，过得去
   vs=""; vm="没有 .agents/skills/verify-*"; for p in "$src"/.agents/skills/verify-* "$src"/.claude/skills/verify-*; do [ -d "$p" ] || continue; vm="$(bash "$HERE/verify-check.sh" "$p" 2>&1)" && { vs=1; break; }; done
   if [ -z "$vs" ]; then
@@ -1375,6 +1423,10 @@ health)
   # 几条条件接成一行、全角分号隔开。不用 tr：它按字节切，三字节的全角分号只剩头一个字节，成了乱码
   for h in "$FD"/holds/*; do [ -s "$h" ] && echo "挂着的条件：$(basename "$h")：$(awk '{ if (NR > 1) printf "；"; printf "%s", $0 } END { print "" }' "$h")"; done
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 tok < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; read -r sn st <<<"$(steps "$pid" "$out")"; echo "在跑：${job}（${role}）$(( ($(date +%s)-t0)/60 )) 分钟${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"; done
+  for g in $(engines); do cw="$(cooling "$g")" && echo "额度用完：${g}，${cw}。新活先派别家"; done
+  for q in "$FD"/quota-wait/*; do [ -f "$q" ] || continue; IFS=$'\t' read -r qt qp qe qj qw qm qr < "$q"; [ -e "$qw/.git" ] || { rm -f "$q"; continue; }
+    if kill -0 "$qp" 2>/dev/null; then echo "等额度：${qj}（${qe}，${qr}），到 $(fmt_epoch "$qt" +%H:%M) 自动接着跑"
+    else echo "【要处理】等额度的 ${qj}（${qe}）没人等着了，接着派：fac run $qe $qj $qw $qm $qr"; bad=1; fi; done
   # 保留着的占用：远程还有没回本机的东西（拉回失败、重派保护拦下、停不干净），不会过期、要人恢复。哪件活、哪处、多久了、恢复命令；只列，不改退出码
   held_list
   # 登记了远程场所时：哪家工人的启动脚本没接 --probe（fac 只看脚本里有没有这个词）。没接的，远程要构建工具的活（需要：python 之类）永远排队，原因只在排队那行里，不提前说就要等撞上才知道
