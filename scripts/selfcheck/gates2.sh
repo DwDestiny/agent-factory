@@ -408,6 +408,17 @@ land; c=$?; date +%s > _tmp/factory/last-sweep; X="$YS"
 [ $lrc -ne 0 ] && [ $lq = 0 ] && [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && has "$oa" '短验收 VERIFIED，已记现在这份改动的回执' && [ ! -d _tmp/wt-sh ] && [ -d "$X" ]; r=$?
 [ $r = 0 ] || { echo "--短验收 $lrc/$a/$b/$c--"; cat "$T/o"; }
 ok "VERIFIED 后只改几行：land 提示短验收；短验收带差异和上次证据，VERIFIED 自动开回执并能合" $r
+# 短验收自动开回执也认证据：这轮 VERIFIED 没留证据就不开（负向核对：不查证据数，这份会开出回执，红）
+mk sev sev; mkdir -p _tmp/factory/asev; cp _tmp/factory/a1/brief.md _tmp/factory/asev/brief.md
+FAC_AUTHOR=主会话 FAKE_VERDICT=VERIFIED bash "$F" accept asev enga _tmp/wt-sev 60 >/dev/null 2>&1
+echo more >> _tmp/wt-sev/sev; git -C _tmp/wt-sev commit -qam more
+mkdir -p _tmp/factory/asev2; cp _tmp/factory/a1/brief.md _tmp/factory/asev2/brief.md
+nr=$(ls _tmp/factory/receipts/v2-* 2>/dev/null | wc -l | tr -d ' ')
+FAC_AUTHOR=主会话 FAKE_NOEV=1 FAKE_VERDICT=VERIFIED bash "$F" accept asev2 enga _tmp/wt-sev 60 --short > "$T/o" 2>&1; a=$?; oa="$(cat "$T/o")"
+nr2=$(ls _tmp/factory/receipts/v2-* 2>/dev/null | wc -l | tr -d ' ')
+[ $a = 0 ] && has "$oa" '没留下证据，回执没开' && [ "$nr2" = "$nr" ]; r=$?
+ok "短验收 VERIFIED 没留证据：不自动开回执" $r
+git worktree remove --force _tmp/wt-sev 2>/dev/null; git branch -qD factory/sev 2>/dev/null; rm -rf _tmp/factory/asev _tmp/factory/asev2
 # 上次不是 VERIFIED、或根本没验过：不许走短验收（负向核对：accept_last 不看结论，这两条会派出去，红）
 mk sn sn; mkdir -p _tmp/factory/asn; cp _tmp/factory/a1/brief.md _tmp/factory/asn/brief.md
 FAC_AUTHOR=主会话 FAKE_VERDICT=NOT_VERIFIED bash "$F" accept asn enga _tmp/wt-sn 60 >/dev/null 2>&1

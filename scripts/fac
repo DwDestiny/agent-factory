@@ -1745,7 +1745,8 @@ PYSEL
   if [ "$v" = VERIFIED ] && [ $rc -eq 0 ]; then
     if [ "$short" = 1 ]; then
       receipt_parts "$src" ""
-      if [ "$R_ZERO" = "$id" ] && [ "$R_CTX" = "$acc_ctx" ] && receipt_write "$src" "" "短验收：$eng 验 $au 写的：$ev" "$(brkey "$src")"; then echo "短验收 VERIFIED，已记现在这份改动的回执"
+      if [ "$n" -lt 1 ]; then echo "短验收 VERIFIED 但没留下证据，回执没开：验收人留证据后重跑短验收"
+      elif [ "$R_ZERO" = "$id" ] && [ "$R_CTX" = "$acc_ctx" ] && receipt_write "$src" "" "短验收：$eng 验 $au 写的：$ev" "$(brkey "$src")"; then echo "短验收 VERIFIED，已记现在这份改动的回执"
       else echo "验收期间这份改动变过，短验收回执没开：确认后重跑短验收"; fi
     else echo "看过证据再开回执：fac receipt $src $job"; fi
   fi
