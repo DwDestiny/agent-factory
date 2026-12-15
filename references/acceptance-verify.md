@@ -30,5 +30,5 @@
   体检：<验收 skill「体检」的退出码>
   跳过的地图行：无
   ```
-  第一行只写一个词：VERIFIED、NOT_VERIFIED 或 INCONCLUSIVE。有场景不对是 NOT_VERIFIED；没有不对、但有场景没走成是 INCONCLUSIVE。没走到的地图行一行一条，写在 `- ` 后面。fac 只收带这一轮令牌的 verdict；体检不是 0 或没写，VERIFIED 降成 INCONCLUSIVE；同一轮写了两种结论的取最差的；跳过的行照收，但每行挂成合并前条件。
-- `must-real.txt`（有才写）：**这次改动碰到了**、替身却验不出的，一行一件，写清要谁在哪试什么。和这次无关的不写。不论结论是什么都挂成合并前条件。
+  第一行只写一个词：VERIFIED、NOT_VERIFIED 或 INCONCLUSIVE。有场景不对是 NOT_VERIFIED；没有不对、但有场景没走成是 INCONCLUSIVE。没走到的地图行一行一条，写在 `- ` 后面。fac 只收带这一轮令牌的 verdict；体检不是 0 或没写、同一轮写了两种结论，都不算 VERIFIED；跳过的行照收，但每行挂成合并前条件。
+- `must-real.txt`（有才写）：**这次改动碰到了**、替身却验不出的，一行一件，写清要谁在哪试什么。不论结论是什么都挂成合并前条件。
