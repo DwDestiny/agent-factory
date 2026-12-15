@@ -410,6 +410,8 @@ python3 -c 'import json; sys=__import__("sys"); d=json.load(open(".factory/pump/
 rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
 
 # 38b. 返工途中上一轮审查才结束：旧 YES/NO 都不算新一轮；同名同文的审查任务书不被去掉，审查要重派第二次
+#      （38b～38d 测的是主控手工返工那条老路，关掉自动返工跑：FAC_AUTO_REWORK=off。新缺省下泵自己等另一半、派返工，见 46 的情况表）
+export FAC_AUTO_REWORK=off
 mkdir -p .factory/queue/prace
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prace/brief.md
 printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n' > .factory/queue/prace/accept.md
@@ -464,6 +466,8 @@ grep -q '上一轮审查结果' "$T/pump.out"; d=$?
 ! grep -q '^叫醒：审查 NO' "$T/pump.out"; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ "$cnt" = 1 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·旧审查在起泵空档结束也不算新一轮" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pgap _tmp/factory/pgap.gap
+unset FAC_AUTO_REWORK
+
 
 # 39. 待合并表：重复的划掉，fac land 合过的划掉，不再拿旧行叫醒
 mkdir -p .factory/queue _tmp/factory; rts=$(date +%s); printf '%s\tj1\n%s\tj1\n%s\tj2\n%s\tj3\n' "$rts" "$rts" "$rts" "$rts" > .factory/queue/ready.tsv
