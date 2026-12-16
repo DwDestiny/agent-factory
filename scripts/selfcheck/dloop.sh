@@ -158,6 +158,36 @@ ok "份额：权重 2:1、3 个工位，pb 两件 pa 一件" "$r1"
 sleep 1
 [ "$(launched_n pa)" = 1 ] && [ "$(launched_n pb)" = 2 ]; ok "份额：权重比就是工位比（2:1 分 3 个工位）" $?
 
+# --- 一件活一起来就退、又回到队列：不许把一轮占住，别的项目照样轮到；每走一步都报活着
+# 负向：去掉 again 那一段 → pa 走满 300 步 pb 才轮到，红；write_alive 只在一轮末尾写 → alive 不在，红
+o="$(python3 - "$H/scripts" "$T/proj" <<'E' 2>&1
+import os, sys
+sys.path.insert(0, sys.argv[1]); import dispatch
+pa, pb = (os.path.join(sys.argv[2], x) for x in ("pa", "pb"))
+for p in (pa, pb): os.makedirs(p, exist_ok=True)
+dispatch.project_busy = lambda r: True
+dispatch.cpu_from_leases = lambda n: 0.0 if n == "pa" else 1.0
+seq = []; alive = []; evs = []; left = [1]
+dispatch.append_event = lambda root, reason, action, job="": evs.append(os.path.basename(root) + reason)
+def step(root, maxn):
+    n = os.path.basename(root); seq.append(n); alive.append(os.path.exists(dispatch.alive_path()))
+    got = ["flap"] if n == "pa" else (["b"] if left[0] else [])
+    if n == "pb": left[0] = 0
+    return {"launched": got, "waiting": [], "cpu": 0.0 if n == "pa" else 1.0, "stop": ""}
+dispatch.run_step = step
+try: os.unlink(dispatch.alive_path())
+except OSError: pass
+dispatch.one_round([pa, pb], {}, {}, "", False); os.unlink(dispatch.alive_path())
+print(len(seq), "pb" in seq, all(alive), evs)
+E
+)"; [ "$(printf '%s\n' "$o" | tail -1)" = "4 True True ['pa一件活反复起']" ]; r1=$?; ok "一轮：同一件活反复起就放下这个项目，别的项目照样轮到，每步都报活着" "$r1"; [ "$r1" = 0 ] || echo "$o"
+
+# --- 等额度的活，status 说清在等什么、到几点，不让人以为卡死（负向：held 不看 quota-wait，红）
+mkdir -p "$pa/_tmp/factory/quota-wait"; printf '4102444800\t1\tdevin\twj\t/x\t60\t作者\n' > "$pa/_tmp/factory/quota-wait/wj@devin"
+o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"
+has "$o" "等额度：wj，devin 额度用完，到 "; r1=$?; ok "状态：等额度的活说清哪家、到几点" "$r1"
+rm -rf "$pa/_tmp"
+
 # --- 闲项目不起子进程
 # 负向：project_busy 的跳过删掉（谁都叫一步）→ steplog 里出现闲项目，红
 reset_disp

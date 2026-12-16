@@ -300,7 +300,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Have another AI check it | `fac accept <task> <worker> <worktree>` |
 | Check a few lines changed after approval | `fac accept <task> <worker> <worktree> --short` |
 | Approve the check | `fac receipt <worktree> <task>` |
-| Merge | `fac land <worktree> <title> <body file>`; `fac land --batch` merges several at once |
+| Merge | `fac land <worktree> <title> <body file>`; `fac land --batch` merges several at once. If the remote copy is already safe locally, it is cleaned up after the merge |
 | Put a condition on a branch | `fac hold <branch> <condition>` blocks the merge; `--release` blocks the release instead |
 | Give up on a remote copy that can't be pulled back | `fac health --drop <task> <worker>` |
 | See which planning steps are done | `fac stage` |

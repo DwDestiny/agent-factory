@@ -223,7 +223,7 @@ rm -rf .factory/queue .factory/pump
 dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')
 mkdir -p _tmp/factory/pq/out-zcode .factory/pump
 printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > _tmp/factory/pq/brief.md
-printf '0' > _tmp/factory/pq/out-zcode/rc; : > _tmp/factory/pq/out-zcode/quota-exhausted.txt
+printf '1' > _tmp/factory/pq/out-zcode/rc; : > _tmp/factory/pq/out-zcode/quota-exhausted.txt
 python3 -c 'import json,time,sys; json.dump({"inflight":{"pq":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?

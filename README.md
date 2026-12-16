@@ -288,11 +288,11 @@ npx github:DwDestiny/agent-factory
 | 开一条新分支 | `fac wt <名字>`，建在 `_tmp/wt-<名字>` |
 | 派人写 | `fac run <工人> <活名> <工作树>`，例：`fac run devin split wt-split` |
 | 排一串活，空出位子自动派 | `fac pump` |
-| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on` |
+| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on`；`fac dispatch status` 看谁在跑、在排、在等额度 |
 | 换人验 | `fac accept <活名> <工人> <工作树>` |
 | 验过后又改了几行 | `fac accept <活名> <工人> <工作树> --short` |
 | 认可验收 | `fac receipt <工作树> <活名>` |
-| 合并 | `fac land <工作树> <标题> <正文文件>`；攒几件一起合用 `fac land --batch` |
+| 合并 | `fac land <工作树> <标题> <正文文件>`；攒几件一起合用 `fac land --batch`。远程那份已经取回来的，合完顺手清掉 |
 | 给分支挂个条件，没兑现就拦 | `fac hold <分支> <条件>`；`--release` 是发版时才拦 |
 | 远程那份拉不回来，不要了 | `fac health --drop <活名> <工人>` |
 | 看开工前几步走到哪了 | `fac stage` |

@@ -40,6 +40,7 @@ STEP_TMO = 120.0     # 一步最长多少秒，超了杀掉这一步（不杀活
 STARVE_S = 1800.0    # 一件活等位超过多少秒，它的项目提到最前（FAC_DISPATCH_STARVE_S 可改，自检调小）
 ALIVE_S = 300.0      # 最后一轮超过这么多秒没动，算调度室没在跑
 EVENTS_OLD_S = 7200  # 没读的叫醒最老超过这么多秒，fac health 标【要处理】
+PROJ_MAX = 20         # 一轮里一个项目最多派几件，到了就让别的项目先走，下一轮接着派
 ROUND_MAX = 300      # 一轮最多叫几步（兜底防死循环；FAC_DISPATCH_ROUND_MAX 可改）
 
 
@@ -487,6 +488,8 @@ def one_round(roots, weights, info, paused, verbose):
         return 0, 0
     shelved = set()
     consumed = set()
+    seen = set()    # 这一轮派过的（项目，活名）
+    taken = {}      # 这一轮每个项目派了几件
     called = set()
     launched_total = 0
     steps = 0
@@ -506,6 +509,7 @@ def one_round(roots, weights, info, paused, verbose):
         steps += 1
         if verbose:
             print("步：{}（--max {}{}）".format(proj_name(target), maxn, "，提到最前" if boosted else ""), flush=True)
+        write_alive()   # 每走一步报一次活着：一轮长的时候，别的项目不会误以为调度室停了
         res = run_step(target, maxn)
         if res.get("tmo"):
             append_event(target, "一步超时", "这一步跑了 %d 秒没完，已杀掉这一步（在跑的活没动），下一轮再来；总超时的看 .factory/pump/ 里这件的日志" % int(float(os.environ.get("FAC_DISPATCH_STEP_TMO", STEP_TMO))))
@@ -527,6 +531,14 @@ def one_round(roots, weights, info, paused, verbose):
             shelved.add(target)   # 暂停只收结果（--max 0 一件不派）；项目本轮停试
             continue
         n = len(res.get("launched") or [])
+        again = [j for j in res.get("launched") or [] if (target, j) in seen]
+        seen.update((target, j) for j in res.get("launched") or [])
+        taken[target] = taken.get(target, 0) + n
+        if again:   # 同一轮里又派了同一件：它一起来就退，再派还是这样。这个项目本轮先放下，别把别的项目一起拖住
+            append_event(target, "一件活反复起", "{} 这一轮派出去又马上退回来。别的项目先走，下一轮再试；看 .factory/pump/{}.log 为什么起不住".format("、".join(again), again[0]))
+            print("一件活反复起：{} 的 {}，这个项目本轮先放下".format(proj_name(target), "、".join(again)), flush=True)
+        if again or taken[target] >= PROJ_MAX:
+            shelved.add(target)
         launched_total += n
         if n:
             info[target]["last"] = time.time()
@@ -631,13 +643,25 @@ def project_summary(root, weights):
 
 def held(root):
     """队列里被拦下停着的活和原因：任务书没改就一直不派。只数“排队 1”的话，看着像没机器。"""
+    sus = {}
     try:
         with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
             sus = json.load(fh).get("suspended")
     except (OSError, ValueError, AttributeError):
-        return []
+        pass
     sus = sus if isinstance(sus, dict) else {}
     out = []
+    try:   # 等额度的：fac run 自己在等恢复，占着名字没在干。不说的话看着像跑了几个小时、卡死了
+        names = sorted(os.listdir(os.path.join(root, "_tmp", "factory", "quota-wait")))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(root, "_tmp", "factory", "quota-wait", name), encoding="utf-8") as fh:
+                f = fh.read().rstrip("\n").split("\t")
+            out.append("  等额度：{}，{} 额度用完，到 {} 自动接着跑".format(f[3], f[2], time.strftime("%H:%M", time.localtime(int(f[0])))))
+        except (OSError, ValueError, IndexError):
+            continue
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):
             why = "".join(c if c.isprintable() else " " for c in str(sus[n].get("reason") or "没写原因"))
