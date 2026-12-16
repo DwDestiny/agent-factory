@@ -145,6 +145,9 @@ envlines() {
 #   ~/fac/work/<活名>（活名那一级下面不再有路径），从 ~/fac 起到目标逐级不许是软链接、不许不是目录（家目录自己是不是软链接不管），真路径要等于家目录真路径拼出来的
 #   那一个。核不过把原因放进 DELWHY、返回非 0，什么都不动。rmdel 同 delok，核过才删。rmtmp <活名>：结果目录核过才读它的 tmpdir，短临时目录只认 /tmp/fac-<uid>/<活名>、
 #   逐级不是软链接、属主是自己。owner、leftover、busy、touched：扫残留时问“哪台主控机派的、有被忽略的文件吗、有人在用吗、最近动过吗”
+# 没进提交的东西里去掉 fac 拷进去的参考资料 _ref/（git status 短格式，一行一个）。文件名带中文、空格时 git 给整个路径加引号，也认。
+# 改名、复制的行（头两格有 R 或 C）一律留着：从 _ref/ 改名出去的是产品改动，当成参考资料滤掉，没提交的代码就跟着远程目录一起删了
+not_ref() { grep -v '^[^RC][^RC] "\{0,1\}_ref/'; }
 IFS= read -r -d '' GUARD <<'EOG' || :
 okname() { case "$1" in ''|.*|*/*|*..*|-*|*' '*|*$'\t'*) return 1;; esac; return 0; }   # 和 fac 的 okjob 同一条，另加：带空格、制表的不算活名（拼进远程脚本、挨个删时不跟这种名字）
 DELWHY=""
@@ -276,7 +279,7 @@ sweep_dirs() {
       if [ -e "$w" ]; then
         if [ ! -d "$w/.git" ]; then echo "留 ${n}：工作目录不是 git 克隆，看不出东西回来没有"; continue; fi
         if ! st="$(GIT_OPTIONAL_LOCKS=0 git -C "$w" status --porcelain --untracked-files=all 2>/dev/null)"; then echo "留 ${n}：看不出工作目录干不干净"; continue; fi
-        if [ -n "$(printf '%s\n' "$st" | grep -v '^.. "\{0,1\}_ref/')" ]; then echo "留 ${n}：工作目录有没提交的改动"; continue; fi
+        if [ -n "$(printf '%s\n' "$st" | not_ref)" ]; then echo "留 ${n}：工作目录有没提交的改动"; continue; fi
         if leftover "$w"; then echo "留 ${n}：工作目录里${LEFT}"; continue; fi
         if ! ourbare "$w"; then echo "留 ${n}：工作目录不是从 ~/fac 里的裸仓库克隆的"; continue; fi
         br="$(git -C "$w" symbolic-ref -q --short HEAD 2>/dev/null)"; bare="$(git -C "$w" remote get-url origin 2>/dev/null)"
@@ -325,6 +328,7 @@ sweep_branch_delete() {
   return 0
 }
 EOG
+GUARD="$(declare -f not_ref)"$'\n'"$GUARD"   # 本机收尾（rstate）和远程扫残留用同一份 not_ref：只放进一边，另一边就是“没有这个命令”，没提交的改动全当成干净
 # 这台主控机的随机编号（16 位十六进制，不写机器名）：记在 FAC_HOME/ctl-id，头一回用时生成。共用一台远程机的几台主控机各有一个：push 把它写进远程
 # ~/fac/out/<活名>/fac-ctl（哪台主控机、什么时候派的），顺手扫只删自己这台派的；没有标记的老目录（以前的版本派的、只剩工作目录的）超过 14 天才动。
 # 写不下来（目录只读）就空着：不写标记，远程这类目录都当老目录
@@ -393,7 +397,7 @@ rstate() {
   o="$(rsh "if [ -d \"\$HOME/$RW\" ]; then cd \"\$HOME/$RW\" 2>/dev/null || exit 3; h=\"\$(git rev-parse HEAD 2>/dev/null)\" || exit 4; printf 'FAC_RWT=%s\n' \"\$h\"; d=\"\$(GIT_OPTIONAL_LOCKS=0 git status --short --untracked-files=all 2>/dev/null)\" || exit 4; [ -z \"\$d\" ] || printf '%s\n' \"\$d\" | sed 's/^/FAC_DIRTY:/'; else echo FAC_RW=missing; fi
 [ -f \"\$HOME/$ROUT/push.rc\" ] && printf 'FAC_PUSHRC=%s\n' \"\$(cat \"\$HOME/$ROUT/push.rc\")\"; exit 0" 2>/dev/null)" || return 1
   rwt="$(printf '%s\n' "$o" | sed -n 's/^FAC_RWT=//p' | tail -1)"
-  rdirty="$(printf '%s\n' "$o" | sed -n 's/^FAC_DIRTY://p' | grep -v '^.. "\{0,1\}_ref/')"   # 文件名带中文、空格时 git 会给整个路径加引号，引号里的 _ref/ 也是参考资料
+  rdirty="$(printf '%s\n' "$o" | sed -n 's/^FAC_DIRTY://p' | not_ref)"
   pushrc="$(printf '%s\n' "$o" | sed -n 's/^FAC_PUSHRC=//p' | tail -1)"
   [ -z "$(printf '%s\n' "$o" | sed -n '/^FAC_RW=missing$/p')" ] || rwmiss=1
 }

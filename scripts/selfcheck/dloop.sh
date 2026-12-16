@@ -185,7 +185,9 @@ E
 # --- 等额度的活，status 说清在等什么、到几点，不让人以为卡死（负向：held 不看 quota-wait，红）
 mkdir -p "$pa/_tmp/factory/quota-wait"; printf '4102444800\t1\tdevin\twj\t/x\t60\t作者\n' > "$pa/_tmp/factory/quota-wait/wj@devin"
 o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"
-has "$o" "等额度：wj，devin 额度用完，到 "; r1=$?; ok "状态：等额度的活说清哪家、到几点" "$r1"
+has "$o" "等额度：wj，devin 额度用完，到 "; r1=$?
+printf '4102444800\t2147483000\tdevin\twj\t/x\t60\t作者\n' > "$pa/_tmp/factory/quota-wait/wj@devin"; o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"
+has "$o" "没人等了"; r1=$((r1+$?)); ok "状态：等额度的活说清哪家、到几点" "$r1"
 rm -rf "$pa/_tmp"
 
 # --- 闲项目不起子进程

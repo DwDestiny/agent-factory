@@ -184,14 +184,25 @@ PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名�
 ]
 
 
-OPENSUB, QUOTED = re.compile(r"[<$]\(\s*$"), re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+OPENSUB, QUOTED = re.compile(r"[<$]\("), re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 BARECASE = re.compile(r"\bcase\s.*?\sin\s+(?!\()[^\s()][^()]*\)")
 CASEOPEN = re.compile(r"\bcase\s+.*\bin\s*(?:;|$)")   # case 写完整、分支另起一行：下一行第一个分支没写左括号也算
 BRANCH = re.compile(r"^\s*(?!\()[^()]*\)")   # 下一行不以 ( 开头、又带一个 )：第一个分支没写左括号（模式里的空格、引号不算数，引号在上面已抹成 q）
 
 
+def unclosed(s):
+    """这一行里第一个到行尾还没关上的 $( 或 <(：(它后面那段, 还差几个右括号)；都关上了是 ("", 0)。"""
+    for m in OPENSUB.finditer(s):
+        depth = 0
+        for ch in s[m.end() - 1:]:
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0: break
+        if depth > 0: return s[m.end():], depth
+    return "", 0
+
+
 def opensub_case(lines):
-    """$( 或 <( 开在行尾、下面几行里的 case 分支没写左括号：case-cmdsub 按一行认，跨行的看不见。bash 3.2 整份脚本报语法错（2026-12-15 出过：fac 在 macOS 上一启动就退）。
+    """$( 或 <( 在这一行开了没关（后面跟着半截命令的也算，如 x=$(case "$a" in）、下面几行里的 case 分支没写左括号：case-cmdsub 按一行认，跨行的看不见。bash 3.2 整份脚本报语法错（2026-12-15 出过：fac 在 macOS 上一启动就退）。
     行尾注释和 here-doc 正文是文字，里面的括号不算；case 的 in 写在行尾时，看下一行第一个分支。"""
     depth, tag, dash, caseopen = 0, None, False, False
     for i, l in lines:
@@ -211,7 +222,9 @@ def opensub_case(lines):
             if CASEOPEN.search(s): caseopen = True
             depth += s.count("(") - s.count(")")
             if depth <= 0: caseopen = False
-        if depth <= 0: depth = 1 if OPENSUB.search(s) else 0
+        if depth <= 0:
+            rest, depth = unclosed(s)
+            caseopen = bool(depth and CASEOPEN.search(rest))
 
 
 def scan(root, only=None):
@@ -319,8 +332,10 @@ def jointest(d):
     (d / "r.sh").write_text('#!/usr/bin/env bash\ncat <(case "$a" in 甲) echo x;; esac)\n', encoding="utf-8")   # 单行的进程替换也认
     (d / "k.sh").write_text('#!/usr/bin/env bash\nx=$(\n  foo   # 行尾注释里落了半个 (\n)\ncase "$a" in 乙) :;; esac\n', encoding="utf-8")   # 注释里的 ( 不算：$( 早就关上了，括号外面的 case 不报
     (d / "s.sh").write_text('#!/usr/bin/env bash\nx=$(\n  case "$f" in\n    "a b") echo x;;\n  esac\n)\n', encoding="utf-8")   # 另起一行的分支，模式里带空格
-    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"j.sh", "j.md", "o.sh", "p.sh", "n.sh", "c.sh", "h.sh", "r.sh", "k.sh", "s.sh"}))
-    want = [("c.sh", 4, "case-cmdsub"), ("h.sh", 7, "case-cmdsub"), ("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i"), ("n.sh", 4, "case-cmdsub"), ("o.sh", 4, "case-cmdsub"), ("r.sh", 2, "case-cmdsub"), ("s.sh", 4, "case-cmdsub")]
+    (d / "x.sh").write_text('#!/usr/bin/env bash\nx=$(case "$a" in\n  甲) echo x;;\nesac)\n', encoding="utf-8")   # $( 后面直接跟 case，分支另起一行
+    (d / "y.sh").write_text('#!/usr/bin/env bash\ncat <(foo | case "$a" in\n  甲) echo x;;\nesac)\ny=$(foo)\ncase "$a" in\n  乙) :;;\nesac\nz=$(case "$a" in\n  (甲) echo x;;\nesac)\n', encoding="utf-8")   # 进程替换同理；同一行关上了的、写了左括号的不报
+    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"x.sh", "y.sh", "j.sh", "j.md", "o.sh", "p.sh", "n.sh", "c.sh", "h.sh", "r.sh", "k.sh", "s.sh"}))
+    want = [("c.sh", 4, "case-cmdsub"), ("h.sh", 7, "case-cmdsub"), ("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i"), ("n.sh", 4, "case-cmdsub"), ("o.sh", 4, "case-cmdsub"), ("r.sh", 2, "case-cmdsub"), ("s.sh", 4, "case-cmdsub"), ("x.sh", 3, "case-cmdsub"), ("y.sh", 3, "case-cmdsub")]
     if got == want: return 0
     print("续行拼接、四个反引号的代码块、跨行命令替换或进程替换没查对：%s" % got); return 1
 

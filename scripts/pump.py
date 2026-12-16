@@ -1145,7 +1145,7 @@ def wrapup_stuck(root, st, job):
     info = st["inflight"][job]
     if info.get("wrapup_said") or not pump_owned(root, job, info):
         return
-    if os.path.exists(os.path.join(root, "_tmp", "factory", "quota-wait", "{}@{}".format(job, info.get("engine", "")))):
+    if placing.quota_waiting(root, job, info.get("engine", "")):
         return   # 额度用完在等恢复：上一段的退出码留着，人没走，到点自己接着跑
     out = os.path.join(root, "_tmp", "factory", job, "out-" + str(info.get("engine", "")))
     done = placing.worker_done_at(out, info.get("started", 0))

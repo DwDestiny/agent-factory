@@ -178,6 +178,25 @@ def release_lease(path, pid=None):
         return False
 
 
+def quota_waiting(root, job, engine):
+    """这件活是不是真有进程在等额度恢复：登记在，等的那个进程还活着，恢复时刻也没过去太久。进程被强杀会留下登记，光看文件在不在，真卡住的就被瞒掉了。"""
+    try:
+        with open(os.path.join(root, "_tmp", "factory", "quota-wait", "{}@{}".format(job, engine)), encoding="utf-8") as fh:
+            f = fh.read().rstrip("\n").split("\t")
+        return quota_row_alive(f)
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def quota_row_alive(f, grace=900):
+    """等额度登记的一行（恢复时刻、进程号、…）还算不算数。到点以后有一两分钟错开，宽放一刻钟。"""
+    try:
+        until, pid = int(f[0]), int(f[1])
+    except (ValueError, IndexError):
+        return False
+    return pid > 0 and time.time() <= until + grace and process_start(pid) != ""
+
+
 def worker_done_at(out, since=0):
     """工人这一轮什么时候干完的（时间戳，没干完是 0）。远程的活先写 worker-rc，拉回、清理全完才写 rc，所以两个都看，取早的。"""
     ts = []
