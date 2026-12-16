@@ -1642,7 +1642,7 @@ echo done > "$3/stdout.txt"
 EZO2
 chmod +x "$EN/zcode"; rm -rf "$CF/probe" "$CF/leases"
 mkdir -p _tmp/factory/dro2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dro2/brief.md
-DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh "$H/scripts/compat/timeout" 90 bash "$F" run zcode dro2 _tmp/wt-cut 60 审查 > "$T/o" 2>&1; a=$?
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh "$H/scripts/compat/timeout" 90 bash "$F" run zcode dro2 _tmp/wt-cut 60 调研 > "$T/o" 2>&1; a=$?
 [ "$(git -C _tmp/wt-cut show HEAD:moved.txt 2>/dev/null)" = 原来是参考 ] || [ "$(git -C "$DRH/fac/work/dro2" show :moved.txt 2>/dev/null)" = 原来是参考 ]; rc19o2=$?
 [ "$rc19o2" = 0 ] || { echo "--19o2 fac=$a--"; tail -6 "$T/o"; git -C _tmp/wt-cut log --oneline -4; }
 ok "从参考资料改名出来的产品文件没提交：不当参考资料丢掉，收回本机或留在远程" $rc19o2
