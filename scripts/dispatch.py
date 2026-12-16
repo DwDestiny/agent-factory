@@ -682,6 +682,8 @@ def unreaped(root, now):
     out = []
     for n, info in sorted(fl.items()):
         try:
+            if os.path.exists(os.path.join(root, "_tmp", "factory", "quota-wait", "{}@{}".format(n, info.get("engine", "")))):
+                continue   # 在等额度恢复，不是没人收
             mt = placing.worker_done_at(os.path.join(root, "_tmp", "factory", n, "out-" + str(info.get("engine", ""))), info.get("started", 0))
             if mt and now - mt > UNREAPED_S:
                 out.append((n, now - mt))

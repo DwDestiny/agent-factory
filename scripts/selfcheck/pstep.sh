@@ -148,7 +148,9 @@ PYL
 mkl pman $sp1 5; runstep 0; hasf "$(jj)" '"inflight": 1'; a=$?
 kill $sp1; wait $sp1 2>/dev/null; rm -f "$CF"/leases/*pman*; runstep 0; [ ! -e .factory/queue/pman ] && ! grep -q pman .factory/pump/events.jsonl; b=$?
 sleep 300 & sp2=$!; mkdir -p _tmp/factory/pstk/out-zcode; echo '# x' > _tmp/factory/pstk/brief.md; mkl pstk $sp2 900; : > .factory/pump/pstk.log; echo 0 > _tmp/factory/pstk/out-zcode/rc; echo 好 > _tmp/factory/pstk/out-zcode/stdout.txt
-runstep 0; [ "$(evr pstk 收尾卡住)" = 0 ]; c=$?; FAC_PUMP_WRAPUP_S=0 runstep 0; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 1 ]; d=$?
+runstep 0; [ "$(evr pstk 收尾卡住)" = 0 ]; c=$?
+mkdir -p _tmp/factory/quota-wait; : > _tmp/factory/quota-wait/pstk@zcode; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 0 ]; c=$((c+$?)); rm -rf _tmp/factory/quota-wait   # 在等额度恢复的不算收尾卡住（负向核对：不看 quota-wait，红）
+FAC_PUMP_WRAPUP_S=0 runstep 0; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 1 ]; d=$?
 mv _tmp/factory/pstk/out-zcode/rc _tmp/factory/pstk/out-zcode/worker-rc; echo '{}' > .factory/pump/state.json; rm -f .factory/pump/events.jsonl; FAC_PUMP_WRAPUP_S=0 runstep 0; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 1 ]; d=$((d+$?))   # 远程的活收尾中只有 worker-rc，没有 rc
 kill $sp2; wait $sp2 2>/dev/null; rm -f "$CF"/leases/*pstk*
 [ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps2d 认出=$a 不重派=$b 没到点不说=$c 说一次=$d--"; cat .factory/pump/events.jsonl "$T/step.out"; ls .factory/queue; }
