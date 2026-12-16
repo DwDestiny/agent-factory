@@ -1,0 +1,12 @@
+# 边界闸的旧例外名单，scripts/boundary.py 读。一行一条：文件:行:规则:那一行内容的指纹 理由。
+# 只许减：名单外的新写法（绕开 placing.py 的 safe_text / read_uint / guard_remove）自检红；修好或改掉后这一行不命中也红，提醒删。
+# 行号只是提示，按 文件+规则+指纹 认；一条只放行一处（照抄名单里的行会红）。
+# 删和拷回：走 placing.guard_path / guard_remove（fac 里 safe_rm_rf / safe_worktree_rm），取真路径，只碰本项目 _tmp/.factory 或工厂自己的远程目录，在用的、看不清的留着。
+# 从文件读数：走 placing.read_uint（fac 里 read_uint），只收非负整数，写坏的当没有。给人看的文字：走 placing.safe_text（fac 里 safe_text），控制字符不进终端，换行保留。
+scripts/drivers/remote.sh:722:raw-delete:7718f20c 远程上一轮证据备份在 ~/fac/out/<活名> 下，路径由活名和一个固定名拼出（GUARD 的 delok 管的是 out/<活名> 整项，不单删里面的备份）
+scripts/drivers/remote.sh:842:raw-delete:38ff2e3b 远程 start 克隆以后先查过 _tmp 不是软链接才清上一轮证据，路径固定在这次克隆的 _tmp/evidence
+scripts/fac:220:raw-worktree:bc4cbd1a 这一行就是边界闸在工作树上的入口 safe_worktree_rm 本身（先 guard 核过才调 git worktree remove）
+scripts/placing.py:2109:raw-esc:ddf9af83 边界闸 safe_text 的实现本身：这条正则就是用来删掉 ANSI 转义序列的
+scripts/placing.py:2285:raw-rmtree:3ee71ba3 边界闸 guard_remove 的实现本身：guard_path 核过真路径、在用和软链接以后才 rmtree
+scripts/portability.py:311:raw-rmtree:33c26720 portability.py 负向核对自己 mktemp 的临时目录，收尾删掉
+# 上限：6

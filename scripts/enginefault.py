@@ -13,6 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places  # noqa: E402
+import placing  # noqa: E402
 
 DOWN = "下架"
 AUTH = "登录失效"
@@ -62,7 +63,7 @@ def read_text(path, limit=200000):
 
 
 def compact(text, limit=180):
-    text = " ".join((text or "").split())
+    text = " ".join(placing.safe_text(text or "").split())
     text = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "sk-…", text)
     text = re.sub(r"(?i)\b(api[\s_-]?key|token|authorization|bearer)([=:\s]+)[^\s,;]+", r"\1\2…", text)
     return text[:limit]
@@ -114,11 +115,11 @@ def update_state(family, fn):
 
 def read_cooldown(name, at=None):
     at = at or now()
-    try:
-        row = read_text(cooldown_path(name), 1000).split(None, 1)
-        t = int(row[0])
-    except (OSError, ValueError, IndexError):
+    text = read_text(cooldown_path(name), 1000)
+    t = placing.read_uint_text(text, 1, None)
+    if t is None:
         return None
+    row = text.split(None, 1)
     if at < t < at + 691200:
         return {"until": t, "reason": row[1].strip() if len(row) > 1 else ""}
     return None
@@ -331,10 +332,10 @@ def record_success(family, job="", engine=""):
             pass
         st.update({"failures": [], "strikes": 0, "until": 0, "kind": "", "reason": "", "trial": None, "login_warned": False, "healed_at": now()})
         try:
-            row = read_text(cooldown_path(family), 1000).split(None, 1)
-            if row and int(row[0]) == until:
+            t = placing.read_uint(cooldown_path(family), 1, None)
+            if t is not None and t == until:
                 os.unlink(cooldown_path(family))
-        except (OSError, ValueError, IndexError):
+        except OSError:
             pass
         return True
     return bool(update_state(family, win))
@@ -452,12 +453,13 @@ def status_rows(at=None):
         st = x["state"]
         cool = x.get("cooling")
         tr = x.get("trial")
-        kind = st.get("kind") or (cool or {}).get("kind") or UPSTREAM
+        kind = placing.safe_text(st.get("kind") or (cool or {}).get("kind") or UPSTREAM, False)
         why = compact(st.get("reason") or (cool or {}).get("reason") or "", 100)
+        fam = placing.safe_text(fam, False)
         if cool:
             rows.append("歇着：{}，{}{}，到 {}".format(fam, kind, "（{}）".format(why) if why else "", time.strftime("%H:%M", time.localtime(cool["until"]))))
         elif tr:
-            rows.append("歇够试跑：{}，{}，{} 正在试，成了清掉".format(fam, kind, tr.get("job") or "一件活"))
+            rows.append("歇够试跑：{}，{}，{} 正在试，成了清掉".format(fam, kind, placing.safe_text(tr.get("job") or "一件活", False)))
         else:
             rows.append("歇够待试：{}，{}，下一件只放一件试，成了清掉".format(fam, kind))
     return rows

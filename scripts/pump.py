@@ -116,14 +116,14 @@ def fac_home():
 
 def cooling_file(name):
     """cooldown/<名字> 里还在将来的 (时刻, 原因)。工人故障和额度共用这一套文件。"""
-    try:
-        with open(os.path.join(fac_home(), "cooldown", name), encoding="utf-8") as f:
-            row = f.read().split(None, 1)
-        t = int(row[0])
-        if time.time() < t < time.time() + 691200:   # 超过 8 天的是写坏了，不算
-            return t, (row[1].strip() if len(row) > 1 else "")
-    except (OSError, ValueError, IndexError):
-        pass
+    path = os.path.join(fac_home(), "cooldown", name)
+    text = read_text(path)
+    t = placing.read_uint_text(text, 1, None)
+    if t is None:
+        return None
+    row = text.split(None, 1)
+    if time.time() < t < time.time() + 691200:   # 超过 8 天的是写坏了，不算
+        return t, (row[1].strip() if len(row) > 1 else "")
     return None
 
 
@@ -142,13 +142,9 @@ def near_limit(root, name):
         win = float(os.environ.get("FAC_NEAR_LIMIT_S", 1800))
     except ValueError:
         win = 1800.0
-    try:
-        row = read_text(os.path.join(fac_home(), "near-limit", name)).split()
-        t = float(row[0])
-        if now - win < t <= now + 300:
-            return "最近一次限流，额度快用完，先让别家"
-    except (OSError, ValueError, IndexError):
-        pass
+    t = placing.read_uint(os.path.join(fac_home(), "near-limit", name), 1, None)
+    if t is not None and now - win < t <= now + 300:
+        return "最近一次限流，额度快用完，先让别家"
     return ""
 
 
@@ -159,10 +155,9 @@ QUOTA_RETRY_S = 900   # 额度用完、又没写恢复时刻的，隔这么久�
 def quota_until(name):
     """这家到几点再试：有恢复时刻用它，没有就隔 QUOTA_RETRY_S。"""
     if name and cooling(name):
-        try:
-            return int(read_text(os.path.join(fac_home(), "cooldown", name)).split()[0])
-        except (ValueError, IndexError):
-            pass
+        t = placing.read_uint(os.path.join(fac_home(), "cooldown", name), 1, None)
+        if t is not None:
+            return t
     return int(time.time() + float(os.environ.get("FAC_PUMP_QUOTA_RETRY_S", QUOTA_RETRY_S)))
 
 
@@ -627,9 +622,18 @@ def pick_engine(root, role, not_engine="", typ="", exclude=()):
         return ""
 
 
+def tmp_root_ok(root):
+    """本项目的 _tmp 必须是项目里真的目录（不能是软链接指到外面）：写工作树、删东西、拷回都只碰它下面。"""
+    rr = os.path.realpath(root)
+    tr = os.path.realpath(os.path.join(root, "_tmp"))
+    return tr == os.path.join(rr, "_tmp") or tr.startswith(os.path.join(rr, "_tmp") + os.sep)
+
+
 def make_worktree(root, job):
     """作者活开工树：照 fac wt 从远端主线开分支。已有就直接用（返工/续派）。"""
     w = os.path.join(root, "_tmp", "wt-" + job)
+    if os.path.islink(w):
+        return "", "工作树是软链接（{}）：不建、不删，先换成真目录".format(w)
     if os.path.exists(os.path.join(w, ".git")):
         return w, ""
     base = os.environ.get("FAC_BASE", "main")
@@ -760,9 +764,9 @@ def append_ready(root, job):
 
 class Wake(Exception):
     def __init__(self, reason, action, job="", level="notify"):
-        self.reason = reason
-        self.action = action
-        self.job = job
+        self.reason = placing.safe_text(reason)   # 给人看的文字（可能是工人报告里抄来的）：控制字符不走终端
+        self.action = placing.safe_text(action)
+        self.job = placing.safe_text(job, False)
         self.level = level   # notify 只通知什么都不停；suspend 挂起单件；stop 本项目本轮停试
 
 
@@ -806,6 +810,7 @@ def wake_fingerprint(reason, action):
 
 def append_event(root, st, job, reason, action):
     """写一行事件。同一件同一句话 1 小时最多写一次；内容变了才随时再写。返回到底写没写。"""
+    job, reason, action = placing.safe_text(job, False), placing.safe_text(reason), placing.safe_text(action)
     key = job + "\x00" + reason
     content = wake_fingerprint(reason, action)
     ded = st.setdefault("ev_dedupe", {})
@@ -873,10 +878,7 @@ def brief_seconds(text):
 
 
 def read_cursor(root):
-    try:
-        return int(read_text(os.path.join(pump_dir(root), "events.read")).strip())
-    except ValueError:
-        return 0
+    return placing.read_uint_text(read_text(os.path.join(pump_dir(root), "events.read")), 1, 0)
 
 
 def unread_in(path, cur):
@@ -1070,6 +1072,8 @@ def launch(root, job, spec, st, children, step_mode=False):
     if enginefault.needs_trial(fam_eng) and not enginefault.start_trial(fam_eng, job, eng, root):
         print("派工：{} 这家歇够了，已有一件在试，{} 留在队列里等它出结果".format(fam_eng, job), flush=True)
         return False
+    if not tmp_root_ok(root):
+        emit(root, st, "工作树建不出", "本项目的 _tmp 是软链接或不在项目里（{}）：写工作树、删和拷回只碰项目里的真 _tmp，换成真目录再来".format(os.path.realpath(os.path.join(root, "_tmp"))), job=job, level="stop", step_mode=step_mode)
     role = spec["role"]
     thing = thing_of(job)
     # 头部点了名的树照用，不另建。点了名还去 _tmp/wt-<活名> 从主线新建一棵，审的就是空改动，照样能判 YES
@@ -1231,7 +1235,7 @@ def log_since(root, job, offset):
 
 
 def compact(text, limit=500):
-    return " ".join((text or "").split())[-limit:]
+    return " ".join(placing.safe_text(text or "").split())[-limit:]
 
 
 def launch_rc(root, job):
@@ -2068,9 +2072,11 @@ def dispatch_alive():
     if len(parts) < 3:
         return False
     try:
-        last = float(parts[2])
+        last = float(parts[2])   # 写的是 epoch 秒，自检夹具带小数；float() 只认数、不执行字
         pid = int(parts[0])
     except ValueError:
+        return False
+    if not (last == last and 0 <= last < 10 ** 11) or pid < 0:   # nan、负数、inf 都当没有
         return False
     if time.time() - last > 300:
         return False
@@ -2097,7 +2103,7 @@ def wait_events(root, minutes):
         if evs:
             seen = {}
             for e in evs:
-                k = (e.get("job"), e.get("reason", ""), e.get("action", ""))
+                k = (placing.safe_text(e.get("job"), False), placing.safe_text(e.get("reason", "")), placing.safe_text(e.get("action", "")))
                 seen[k] = seen.get(k, 0) + 1
             for (_job, reason, action), n in seen.items():   # 先打印后记已读：打到一半断了，没打出来的下回还是没读。一字不差的合成一行
                 print("叫醒：{}：{}{}".format(reason, action, "（同样的 {} 条）".format(n) if n > 1 else ""), flush=True)

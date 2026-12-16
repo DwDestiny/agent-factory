@@ -75,6 +75,8 @@ connect_channel() {
 }
 SSHB=(-o BatchMode=yes -o ConnectTimeout=6); SSHOPTS=(-n "${SSHB[@]}")
 if [ -n "${FAC_PLACE_CONNECT:-}" ]; then connect_channel || exit 1; fi
+# 删、拷回本机这一侧也走和 fac 同一个边界闸（scripts/placing.py guard）：只碰本项目 _tmp/.factory 或工厂远程目录，在用、看不清、软链接的不动
+guard_local() { local op="$1" path="$2"; shift 2; python3 "$HERE/../placing.py" guard --root "${FAC_PROJECT_ROOT:-$WT}" --op "$op" --path "$path" "$@" 2>&1; }
 # %q 一律在 LC_ALL=C 下打（C locale 里非 ASCII 字节一律转成八进制）：bash 3.2 按单个字节判断可不可打印，UTF-8 locale 下中文打成半截乱码
 # （审\xe6\237\xa5，行里带非法 UTF-8，macOS 的 grep 认不出这一行，恢复命令没法照抄）。C locale 下 bash 3.2 和 4 以上打出同一个结果，照抄执行原样回来
 q() { (export LC_ALL=C; printf '%q' "$1"); }
@@ -575,6 +577,7 @@ PYPROBE
   ;;
 push)
   lbr="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"; BRANCH="$(wbranch "$lbr")"   # lbr：本机当前分支名；BRANCH：远程干活的分支（见 wbranch）
+  guard_local copy "$OUT" >/dev/null || { echo "输出目录不在本项目 _tmp 里（软链接指到别处？）：$OUT" >&2; exit 1; }
   rm -f "$OUT/discard.env" 2>/dev/null   # 上一轮拦下留下的丢弃记录不作数了（这一轮 push 会重新判）
   rsh "set -e
 mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
@@ -864,6 +867,7 @@ else echo missing; fi
 EOS
   rsh "$script" || exit 10 ;;
 pull)
+  guard_local copy "$OUT" >/dev/null || { echo "拉回失败：输出目录不在本项目 _tmp 里（软链接指到别处？）：$OUT" >&2; exit 1; }
   mkdir -p "$OUT"
   # ssh 主连接可能已经没了：插件通道先重接一次，再用带超时的真命令验活（不活就 -O exit 重建），后面的 rsync/git 才走得通
   [ -z "${FAC_PLACE_CONNECT:-}" ] || connect_channel >/dev/null 2>&1 || :
@@ -877,7 +881,8 @@ pull)
   rm -f "$OUT/evidence.sync"
   if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
     [ ! -L "$WT/_tmp" ] || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 是软链接，拉回来会盖掉别处的文件，换成真目录再拉）远程证据没取回本机；"; exit 1; }
-    rm -rf "$WT/_tmp/evidence"
+    guard_local copy "$WT/_tmp/evidence" >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 不在本项目 _tmp 里，真路径指到别处，拉回来会盖掉别处的文件）远程证据没取回本机；"; exit 1; }
+    if [ -e "$WT/_tmp/evidence" ] || [ -L "$WT/_tmp/evidence" ]; then guard_local delete "$WT/_tmp/evidence" --apply >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp/evidence 删不得：$(guard_local delete "$WT/_tmp/evidence")）远程证据没取回本机；"; exit 1; }; fi
     mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
     pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || { rc=$?; printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程证据没取回本机；"; exit 1; }
     printf 'evidence-synced\t%s\n' "$(find "$WT/_tmp/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
@@ -886,7 +891,8 @@ pull)
   fi
   # 设计、调研这类活把文档写在工作树的 _tmp/out/（不进提交）：一起带回来，不然远程目录一删就没了。有却取不回，和别的没取回一样算拉回失败、远程留着
   if rsh "[ -n \"\$(find \"\$HOME/\"$(q "$RW")/_tmp/out -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
-    mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { rc=$?; rm -rf "$OUT/deliver"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
+    guard_local copy "$OUT/deliver" >/dev/null || { pull_fail "（交付物目录不在本项目 _tmp 里，软链接指到别处，不写过去）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
+    mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { rc=$?; guard_local delete "$OUT/deliver" --apply >/dev/null 2>&1 || :; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
   fi
   sshrun "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :
   # 远程这份能不能丢只问 settle：三样全核过才往下走（FAC_RECOVER 时删目录、释放占用；否则交给 fac run）。不过时它已经标保留占用、打了恢复命令

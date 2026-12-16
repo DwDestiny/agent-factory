@@ -91,12 +91,22 @@ def proj_name(root):
     return os.path.basename(root)
 
 
+class StateDirError(Exception):
+    """调度室的目录写不了：main 把它变成一句人话、非 0 退出，不留 Traceback。"""
+
+
 def atomic_write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
     os.replace(tmp, path)
+
+
+def _state_dir_message(d, err):
+    why = getattr(err, "strerror", None) or str(err) or type(err).__name__
+    return ("调度室的目录写不了：{}（{}）。改法：确认这个目录在能写的盘上、有剩余空间，"
+            "用 chmod u+rwx {} 放行（或换一个能写的目录：FAC_HOME=/可写的目录 或 XDG_CONFIG_HOME=/可写的目录），再起调度室").format(d, why, d)
 
 
 def read_projects():
@@ -128,7 +138,17 @@ def read_shares():
 
 
 def write_alive():
-    atomic_write(alive_path(), "%d %s %d\n" % (os.getpid(), placing.process_start(os.getpid()), int(time.time())))
+    try:
+        atomic_write(alive_path(), "%d %s %d\n" % (os.getpid(), placing.process_start(os.getpid()), int(time.time())))
+    except OSError as e:
+        try:
+            if os.path.exists(alive_path() + ".tmp"):
+                os.unlink(alive_path() + ".tmp")
+        except OSError:
+            pass
+        # 一句人话、退出码非 0，不留 Traceback（直接调 write_alive 也一样）
+        print(_state_dir_message(dispatch_dir(), e), file=sys.stderr)
+        raise SystemExit(2)
 
 
 def read_running_rows(path=None):
@@ -620,8 +640,13 @@ def one_round(roots, weights, info, paused, verbose):
 
 def lock_dispatch():
     """全机一把锁：只有一个调度室。锁随进程退出自动释放。"""
-    path = os.path.join(dispatch_dir(create=True), "lock")
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    d = dispatch_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "lock")
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        raise StateDirError(_state_dir_message(d, e))
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -726,7 +751,7 @@ def held(root):
         swn = {}
 
     def clean(s):
-        s = "".join(c if c.isprintable() else " " for c in str(s))
+        s = " ".join(placing.safe_text(s).split())   # 控制字符（工人报告里抄来的）不进终端：和别处同一个函数
         return s if len(s) <= 160 else s[:160] + "…"
     out = []
     try:   # 等额度的：fac run 自己在等恢复，占着名字没在干。不说的话看着像跑了几个小时、卡死了
@@ -830,35 +855,39 @@ def today_engine_counts(extra_root=""):
     return counts
 
 
+def say(text):
+    print(placing.safe_text(str(text)))   # 给人看的行：控制字符 / 转义序列不进终端
+
+
 def cmd_status(root=""):
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     alive = dispatch_alive()
     if alive:
-        print("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
+        say("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
     elif roots:
-        print("调度室没在跑（在册 {} 个项目）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
+        say("调度室没在跑（在册 {} 个项目）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
     else:
-        print("调度室没在跑，也没有在册的项目：项目里跑 fac dispatch join 登记")
+        say("调度室没在跑，也没有在册的项目：项目里跑 fac dispatch join 登记")
     paused = pause_reason()
     if paused:
-        print("暂停派新活中：{}".format(paused))
+        say("暂停派新活中：{}".format(paused))
     for r in roots:
         s = project_summary(r, weights)
         longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
-        print("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
+        say("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
-            print(x)
+            say(x)
     rows = enginefault.status_rows()
     if rows:
-        print("工人故障冷却：{}".format("；".join(rows)))
+        say("工人故障冷却：{}".format("；".join(rows)))
     counts = today_engine_counts(root)
     names = sorted(set(engine_names()) | set(counts))
     if names:
-        print("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
+        say("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
     else:
-        print("今天各家接的件数：还没有")
+        say("今天各家接的件数：还没有")
     return 0
 
 
@@ -870,20 +899,20 @@ def cmd_health():
         return 0
     rc = 0
     if roots and not dispatch_alive():
-        print("【要处理】在册 {} 个项目但调度室没在跑（或最后一轮超过 5 分钟没动）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
+        say("【要处理】在册 {} 个项目但调度室没在跑（或最后一轮超过 5 分钟没动）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
         rc = 1
     now = time.time()
     for r in roots:
         s = project_summary(r, weights)
         longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
-        print("调度·{}：在跑 {}，排队 {}{}，权重 {:g}".format(s["name"], s["running"], s["queued"], longest, s["weight"]))
+        say("调度·{}：在跑 {}，排队 {}{}，权重 {:g}".format(s["name"], s["running"], s["queued"], longest, s["weight"]))
         for x in held(r):
-            print(x)
+            say(x)
         for n, secs in unreaped(r, now):
-            print("【要处理】{} 的 {} 干完 {} 了还没人收，主会话不知道：看 .factory/pump/{}.log，报给工厂维护的人".format(s["name"], n, fmt_dur(secs), n))
+            say("【要处理】{} 的 {} 干完 {} 了还没人收，主会话不知道：看 .factory/pump/{}.log，报给工厂维护的人".format(s["name"], n, fmt_dur(secs), n))
             rc = 1
         if s["oldest_unread"] is not None and now - s["oldest_unread"] > EVENTS_OLD_S:
-            print("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
+            say("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
             rc = 1
     return rc
 
@@ -1131,7 +1160,14 @@ def main(argv):
     if args.cmd == "health":
         return cmd_health()
     if args.cmd == "run":
-        return cmd_run(args.service)
+        try:
+            return cmd_run(args.service)
+        except StateDirError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        except OSError as e:
+            print(_state_dir_message(dispatch_dir(), e), file=sys.stderr)
+            return 2
     if args.cmd == "on":
         return cmd_on()
     if args.cmd == "off":

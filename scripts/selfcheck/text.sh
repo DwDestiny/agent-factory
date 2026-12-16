@@ -146,3 +146,91 @@ o2="$(printf '%s\n' "$tbl" | python3 "$scp" --dir "$d" --check 2>&1)"; r2=$?
 o3="$(printf '%s\n' "$tbl" | awk -F'\t' 'BEGIN{OFS="\t"} $1==18{$2="queue.sh"} {print}' | python3 "$scp" --dir "$H/scripts/selfcheck" --check 2>&1)"; r3=$?
 r4="$(grep -c -- '--dir "$H/scripts/selfcheck" --check' "$H/scripts/selfcheck.sh")"; rm -rf "$d"
 [ "$r1" = 2 ] && has "$o1" 'gates2c.sh 在目录里，分片表没有它' && [ "$r2" = 2 ] && has "$o2" 'zz-new.sh 在目录里，分片表没有它' && [ "$r3" = 2 ] && has "$o3" 'queue.sh 在第 16 行和第 18 行都报结果' && [ "$r4" -ge 1 ]; ok "分片表漏了一节、一节报了两遍结果：核对不过（退出 2，说出是哪一节），自检开头就停（${r1}${r2}${r3}）$o1|$o2|$o3" $?
+
+# 边界闸：新写的代码绕开三个函数就红，老的逐条列在 scripts/boundary.allow
+# （负向核对：往副本里插 rm -rf "$wt/_tmp/evidence"、$(( $(cat 文件) ))、原样打 ESC 各一条都红；名单一条只放行一处）
+bout="$(python3 "$H/scripts/boundary.py" "$H" 2>&1)"; rc=$?
+[ $rc = 0 ]; ok "边界闸棘轮：删和拷回走 guard、从文件读数走 read_uint、给人看的文字走 safe_text，绕开的新代码红，老的例外逐条列 scripts/boundary.allow $bout" $?
+python3 "$H/scripts/boundary.py" --selftest "$H" 2>&1; ok "边界闸负向核对：临时副本里插一条绕开边界闸的写法（rmtree、算术里用 \$(cat)、原样 ESC）就红，报错里写明怎么改；原样不插是绿的；名单一条只放行一处（照抄名单里的行照样红）" $?
+
+# 三个入口的行为：删/拷回取真路径（_tmp、out 目录、工作树三处是软链接指到外面都不碰，在用的、没有 /proc 看不清的留着）；
+# 从文件读数只收非负整数（x[$(touch 标记)] 当没有，标记不出现）；给人看的文字去掉控制字符、换行保留
+# （负向核对：guard_path 不核真路径 → 三处外面文件少/被删，红；read_uint 用 shell 展开或 float → 标记出现，红；safe_text 不删 ESC → 红）
+python3 - "$H" <<'PYB'
+import os, sys, tempfile, subprocess, shutil
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import placing, pump
+
+def noesc(s):
+    return "\x1b" not in s and all((ord(c) >= 32 or c == "\n") for c in s)
+
+# 文字：ESC 序列、退格、CR 去掉，换行保留
+t = placing.safe_text("第一行\x1b[31m红\x1b[0m\x1b[2J\b\r\n第二行\t完")
+assert "第一行红" in t and "第二行 完" in t and t.count("\n") == 1 and noesc(t), repr(t)
+assert noesc(pump.compact("坏\x1b[31m报告\x1b[0m"))
+assert noesc(pump.Wake("验收 NO：坏\x1b[31m报告", "看看\x1b[2J").reason)
+
+d = tempfile.mkdtemp(prefix="edgegate-")
+try:
+    root = os.path.join(d, "proj"); out = os.path.join(d, "outside")
+    os.makedirs(os.path.join(root, "_tmp", "factory", "j", "out-e", "sub")); os.makedirs(out)
+    open(os.path.join(out, "KEEP"), "w").write("K")
+    # A2 读数：x[$(touch 标记)] 当没有，不执行
+    mark = os.path.join(d, "MARK")
+    bad = os.path.join(d, "n"); open(bad, "w").write("x[$(touch %s)] 原因\n" % mark)
+    assert placing.read_uint(bad) is None and placing.read_uint(bad, col=2) is None and not os.path.exists(mark), "read_uint 不该执行文件里的字"
+    good = os.path.join(d, "g"); open(good, "w").write("42 原因\n")
+    assert placing.read_uint(good) == 42 and placing.read_uint(good, col=2) is None
+    # A1 三处软链接指到外面：guard 不碰外面
+    realtmp = os.path.join(d, "realtmp"); os.rename(os.path.join(root, "_tmp"), realtmp)
+    os.symlink(realtmp, os.path.join(root, "_tmp"))
+    assert not placing.guard_path(root, os.path.join(root, "_tmp", "factory", "j", "out-e", "sub"), "delete")[0]
+    os.unlink(os.path.join(root, "_tmp")); os.makedirs(os.path.join(root, "_tmp", "factory", "j"))
+    os.symlink(out, os.path.join(root, "_tmp", "factory", "j", "out-e"))
+    assert not placing.guard_path(root, os.path.join(root, "_tmp", "factory", "j", "out-e"), "delete")[0]
+    assert not placing.guard_write(root, os.path.join(root, "_tmp", "factory", "j", "out-e", "new"))[0]
+    realwt = os.path.join(d, "realwt"); os.makedirs(realwt); open(os.path.join(realwt, "KEEP"), "w").write("K")
+    os.symlink(realwt, os.path.join(root, "_tmp", "wt-j"))
+    assert not placing.guard_path(root, os.path.join(root, "_tmp", "wt-j"), "delete")[0]
+    # 正常目录能删
+    okd = os.path.join(root, "_tmp", "factory", "j", "ok"); os.makedirs(okd); open(os.path.join(okd, "x"), "w").write("x")
+    assert placing.guard_remove(root, okd)[0] and not os.path.exists(okd)
+    # A3 在用的目录不删；没有 /proc 又没 lsof（看不清）也不删
+    busy = os.path.join(root, "_tmp", "factory", "j", "busy"); os.makedirs(busy)
+    p = subprocess.Popen(["sleep", "30"], cwd=busy)
+    try:
+        r = placing.guard_path(root, busy, "delete")
+        assert not r[0] and ("在用" in r[2] or "看不清" in r[2]), r
+    finally:
+        p.terminate(); p.wait()
+    old = placing._proc_cwds; placing._proc_cwds = lambda: None
+    try:
+        r = placing.guard_path(root, busy, "delete")
+        assert not r[0] and "看不清" in r[2], r
+    finally:
+        placing._proc_cwds = old
+    assert os.path.exists(os.path.join(out, "KEEP")) and os.path.exists(os.path.join(realwt, "KEEP"))
+finally:
+    shutil.rmtree(d, ignore_errors=True)
+print("gate-ok")
+PYB
+ok "边界闸三个入口：文字去控制字符保留换行；从文件读数只收非负整数、x[\$(touch 标记)] 不执行；删/拷回取真路径，_tmp/out/工作树软链接指外面不碰，在用和没有 /proc 看不清的留着" $?
+
+# 调度室目录写不进去（只读、满了、alive 是目录）：write_alive() 不再抛 PermissionError 留 Traceback，改成一句人话（哪个目录、怎么改）、退出码非 0
+# （负向核对：write_alive 不包 OSError 或照旧抛出去 → Traceback 出来、退出码还是 0，红）
+walive="$(python3 - "$H" <<'PYW'
+import os, subprocess, sys, tempfile
+d = tempfile.mkdtemp(prefix="walive-"); home = os.path.join(d, "home"); cfg = os.path.join(d, "cfg")
+os.makedirs(os.path.join(cfg, "dispatch", "alive")); os.makedirs(home)
+env = dict(os.environ, HOME=home, FAC_HOME=cfg, XDG_CONFIG_HOME=cfg)
+p = subprocess.run([sys.executable, os.path.join(sys.argv[1], "scripts", "dispatch.py"), "run"], env=env,
+                   capture_output=True, text=True, timeout=10)
+out = (p.stdout or "") + (p.stderr or "")
+bad = []
+if p.returncode == 0: bad.append("退出码是 0")
+if "Traceback" in out: bad.append("有 Traceback")
+if os.path.join(cfg, "dispatch") not in out: bad.append("没说哪个目录")
+if "chmod" not in out and "FAC_HOME" not in out: bad.append("没说怎么改")
+print("walive-ok" if not bad else "walive-bad：" + "、".join(bad) + "；输出=" + out[:200])
+PYW
+)"; [ "$walive" = walive-ok ]; ok "调度室目录写不进去：一句人话说清哪个目录写不了、怎么改，退出码非 0，不留 Traceback $walive" $?

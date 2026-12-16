@@ -44,7 +44,6 @@ COOLDOWN_MAX_S = 691200
 QUOTA_MARKERS = ("quota-exhausted.txt", "ratelimit.txt", "cooldown")
 JUDGE_ROLES = ("审查", "验收")
 NOT_STARTED_RCS = (2, 73, 74, 75, 77, 125, 126, 127)
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def fac_home():
@@ -56,10 +55,8 @@ def default_out():
 
 
 def clean_text(value, limit=None):
-    """所有从文件来的文字进页面前都过这里：去 ANSI、去控制字符、压空白、按需截断。"""
-    s = ANSI_RE.sub("", str(value if value is not None else ""))
-    s = "".join(" " if c in "\r\n\t" else c for c in s)
-    s = "".join(c for c in s if unicodedata.category(c)[0] != "C" and c.isprintable())
+    """所有从文件来的文字进页面前都过这里：去 ANSI、去控制字符、压空白、按需截断（和终端输出共用 placing.safe_text）。"""
+    s = placing.safe_text(value, keep_newlines=False)
     s = " ".join(s.split())
     if limit and len(s) > limit:
         s = s[:limit] + "…"

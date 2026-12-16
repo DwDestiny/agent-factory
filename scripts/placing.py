@@ -841,7 +841,7 @@ def mat_ctrl(tok):
 
 
 def mat_show(p):
-    """路径写给人看的样子：控制字符写成 \\n、\\t、\\x1b（原样打出来，一行一个的日志、tsv 就断了）"""
+    """路径写给人看的样子：控制字符写成反斜杠转义（原样打出来，一行一个的日志、tsv 就断了）"""
     return "".join("\\n" if ch == "\n" else "\\r" if ch == "\r" else "\\t" if ch == "\t" else "\\x%02x" % ord(ch) if MAT_CTRL.match(ch) else ch
                    for ch in p)
 
@@ -2105,6 +2105,196 @@ def wait_place(args):
                 pass
 
 
+# ── 边界闸：给人看的文字、从文件读数、删和拷回，各走一个入口（全仓只此一份，别处绕开的逐条列在自检名单里） ──
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x9b[0-?]*[ -/]*[@-~]")
+
+
+def safe_text(value, keep_newlines=True):
+    """给人看的文字去掉控制字符和 ANSI 转义序列：换行保留（keep_newlines），制表换成空格，别的控制字符（ESC、退格、清屏、C1、行分隔符）删掉。"""
+    s = _ANSI_RE.sub("", str(value if value is not None else ""))
+    s = s.replace("\r\n", "\n")
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch == "\n":
+            if keep_newlines:
+                out.append(ch)
+        elif ch == "\t":
+            out.append(" ")
+        elif o < 32 or 0x7f <= o <= 0x9f or ch in "\u2028\u2029":
+            continue
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+clean_text = safe_text   # 有人按旧名字叫：同一份写法
+
+
+def parse_uint(value, default=None):
+    """一个值只收非负整数（十进制数字串），别的当没有（返回 default）。不把文件里的字拿去算账、展开。"""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value if value >= 0 else default
+    s = str(value if value is not None else "").strip()
+    return int(s) if re.fullmatch(r"[0-9]+", s) else default
+
+
+def read_uint_text(text, col=1, default=None, last=False):
+    """从一段文字里取第 col 列（从 1 起）：只收非负整数，别的当没有。"""
+    lines = [x for x in str(text if text is not None else "").splitlines() if x.strip()]
+    if last:
+        lines = list(reversed(lines))
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= col:
+            v = parse_uint(parts[col - 1], None)
+            if v is not None:
+                return v
+            if not last:
+                return default
+    return default
+
+
+def read_uint(path, col=1, default=None, last=False):
+    """从文件里读一个非负整数（文件读不到、写坏、不是纯数字都当没有，返回 default）。全仓从文件读数只走这个。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return read_uint_text(f.read(), col=col, default=default, last=last)
+    except OSError:
+        return default
+
+
+def _under(p, d):
+    return p == d or p.startswith(d.rstrip(os.sep) + os.sep)
+
+
+def boundary_roots(root, remote=False):
+    """删和拷回只许落在这些真路径里：本项目 _tmp、.factory；remote=True 时再加工厂自己的远程目录（~/fac/out/<活名>、~/fac/work/<活名>、/tmp/fac-<uid>/<活名>，由远程驱动用）。"""
+    rr = os.path.realpath(os.path.abspath(root or "."))
+    out = [os.path.join(rr, "_tmp"), os.path.join(rr, ".factory")]
+    if remote:
+        hr = os.path.realpath(os.path.expanduser("~"))
+        out += [os.path.join(hr, "fac", "out"), os.path.join(hr, "fac", "work"),
+                os.path.join(os.path.realpath("/tmp"), "fac-%d" % os.getuid())]
+    return out
+
+
+def _proc_cwds():
+    """所有进程的工作目录（真路径）：有 /proc 用 /proc，没有（macOS）用 lsof；两样都没有返回 None（看不清）。"""
+    if os.path.isdir("/proc/self"):
+        out = []
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return None
+        for n in names:
+            if not n.isdigit():
+                continue
+            try:
+                c = os.readlink("/proc/%s/cwd" % n)
+            except OSError:
+                continue
+            out.append(os.path.realpath(c[:-10] if c.endswith(" (deleted)") else c))
+        return out
+    try:
+        p = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0 and not (p.stdout or "").strip():
+        return None
+    out, cur = [], ""
+    for line in (p.stdout or "").splitlines():
+        if line.startswith("p"):
+            cur = line[1:]
+        elif line.startswith("n") and line[1:]:
+            out.append(os.path.realpath(line[1:]))
+    return out
+
+
+def path_in_use(root, real):
+    """这个目录/文件现在是不是在用：在用或看不清都返回一句人话，没用返回空串。"""
+    rr = os.path.realpath(os.path.abspath(root or "."))
+    # 本项目正在跑的活：running/* 记着 pid、工作树、out 目录；pump 状态里还有 inflight
+    try:
+        names = os.listdir(os.path.join(rr, "_tmp", "factory", "running"))
+    except OSError:
+        names = []
+    for n in names:
+        try:
+            with open(os.path.join(rr, "_tmp", "factory", "running", n), encoding="utf-8", errors="replace") as f:
+                parts = f.read().rstrip("\n").split("\t")
+            pid = parse_uint(parts[0] if parts else "", 0)
+            if not pid or pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                continue
+            for i in (3, 4):
+                if len(parts) > i and parts[i]:
+                    rp = os.path.realpath(parts[i])
+                    if _under(rp, real) or _under(real, rp):
+                        return "在用：进程 %d（%s）还在这件活里" % (pid, n)
+        except OSError:
+            continue
+    # 进程当前工作目录在里面也算在用；没有 /proc 也没有 lsof 就是看不清，留着
+    cw = _proc_cwds()
+    if cw is None:
+        return "看不清有没有进程在用（没有 /proc，也没有 lsof）"
+    for c in cw:
+        if c and _under(c, real):
+            return "在用：有进程的工作目录在里面"
+    return ""
+
+
+def guard_path(root, path, op="delete", remote=False):
+    """删和拷回走同一个函数：取真路径，必须在本项目 _tmp、.factory 或工厂自己的远程目录里；在用的、看不清的留着。
+    返回 (行不行, 真路径, 为什么不行/留着的说明)。op：delete 删除，copy 拷回/写入。"""
+    if op not in ("delete", "copy", "copy-back", "write"):
+        return False, "", "不认识的动作：%s" % op
+    p = os.path.abspath(str(path or ""))
+    if not path:
+        return False, "", "路径为空"
+    real = os.path.realpath(p)
+    roots = boundary_roots(root, remote=remote)
+    if not any(_under(real, d) for d in roots):
+        return False, real, "不在本项目 _tmp、.factory 或工厂自己的远程目录里（真路径 %s）" % real
+    if op == "delete":
+        why = path_in_use(root, real)
+        if why:
+            return False, real, why
+        # 目标本身是软链接：删链接不删目标，但说不清它指哪就留着（远程删目录那套也不碰软链接）
+        if os.path.islink(p):
+            return False, real, "是软链接，删下去会删到别处：%s" % p
+    return True, real, ""
+
+
+def guard_remove(root, path):
+    """按 guard_path 核过再删。返回 (删没删成, 说明)。不存在当成功。"""
+    if not os.path.lexists(path):
+        return True, ""
+    ok, real, why = guard_path(root, path, "delete")
+    if not ok:
+        return False, why
+    try:
+        if os.path.islink(path):
+            os.unlink(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+        return True, ""
+    except OSError as e:
+        return False, "删不掉：%s" % e
+
+
+def guard_write(root, path):
+    """拷回/写入前的核对（和删除同一个 guard_path）。返回 (行不行, 真路径, 说明)。"""
+    return guard_path(root, path, "copy")
+
+
 def add_common(p):
     p.add_argument("--root", required=True)
     p.add_argument("--job", required=True)
@@ -2180,7 +2370,48 @@ def main(argv):
     p.add_argument("--tmo", default="")
     p.add_argument("--role", default="")
     p.add_argument("--idle", action="store_true")   # 工人确认停了才带
+    p = sub.add_parser("safe-text")   # 给人看的文字走同一个函数去掉控制字符（换行保留）：标准输入到标准输出，给 shell 用
+    p = sub.add_parser("read-uint")   # 从文件或 --text 里读非负整数：读不到或写坏退 1，不打数
+    p.add_argument("--text", default=None)
+    p.add_argument("--col", type=int, default=1)
+    p.add_argument("--last", action="store_true")
+    p.add_argument("path", nargs="?")
+    p = sub.add_parser("guard")   # 删和拷回走同一个函数：--op delete 删除（--apply 真删），--op copy 核拷回目标
+    p.add_argument("--root", required=True)
+    p.add_argument("--op", default="delete")
+    p.add_argument("--path", required=True)
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--remote", action="store_true")
     args = ap.parse_args(argv)
+    if args.cmd == "safe-text":
+        sys.stdout.write(safe_text(sys.stdin.buffer.read().decode("utf-8", "replace")))
+        return 0
+    if args.cmd == "read-uint":
+        if args.text is not None:
+            n = read_uint_text(args.text, col=args.col, default=None, last=args.last)
+        elif args.path:
+            n = read_uint(args.path, col=args.col, default=None, last=args.last)
+        else:
+            return 1
+        if n is None:
+            return 1
+        print(n)
+        return 0
+    if args.cmd == "guard":
+        if args.op == "delete" and args.apply:
+            ok, real, why = guard_path(args.root, args.path, "delete", remote=args.remote)
+            if ok:
+                ok, why = guard_remove(args.root, args.path)
+            if not ok:
+                print(why, file=sys.stderr)
+                return 1
+            return 0
+        ok, real, why = guard_path(args.root, args.path, args.op, remote=args.remote)
+        if not ok:
+            print(why, file=sys.stderr)
+            return 1
+        print(real)
+        return 0
     if args.cmd == "release":
         return 0 if release_lease(args.path, args.pid) else 1
     if args.cmd == "placetype":

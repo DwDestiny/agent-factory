@@ -890,16 +890,16 @@ def _heartbeat_ts(path):
             lines = [x.strip() for x in f if x.strip()]
     except OSError:
         return None
+    import placing   # 从文件读非负整数走同一个函数（这里延迟导入，避免 placing↔places 循环）
     for line in reversed(lines):
         if line.startswith("hb "):
             line = line[3:].strip()
         tok = line.split()[0] if line.split() else ""
-        try:
-            ts = float(tok)
-        except ValueError:
+        ts = placing.parse_uint(tok, None)
+        if ts is None:
             continue
         if ts > 10 ** 12:
-            ts /= 1000.0
+            ts = ts / 1000.0
         if 0 < ts < 10 ** 11:
             return ts
         break
