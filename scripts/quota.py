@@ -667,8 +667,12 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
         if x and x not in out:
             out.append(x)
 
-    for x in (extra or "").split():
-        add(x)
+    explicit = [x for x in (extra or "").split() if x]
+    if explicit:
+        # 任务书/命令行明写了改动作者：照写的算，不再拿 out-* 反推（验收人自己的输出目录也会在 out-* 里）
+        for x in explicit:
+            add(x)
+        return out
     if wt and not br:
         br = _branch_key_from_wt(wt)
     if thing and not br:
