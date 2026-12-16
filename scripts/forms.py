@@ -849,6 +849,22 @@ def cmd_verdict(args):
     return rc
 
 
+def cmd_mark_prose(args):
+    if len(args) != 2 or args[1] not in ("YES", "NO", "判不了"):
+        return 2
+    path, verdict = args
+    res, err = load_json_file(path)
+    if err or not isinstance(res, dict):
+        return 1
+    if res.get("source") != "none":
+        return 0
+    res["source"] = "prose"
+    res["status"] = prose_status(verdict)
+    res["why"] = "旧散文报告兜底；这一版把判定抄进结果表"
+    atomic_write(path, canonical(res) + "\n")
+    return 0
+
+
 def cmd_source(args):
     if len(args) != 1:
         return 2
@@ -888,6 +904,8 @@ def main(argv):
         return cmd_collect(args)
     if cmd == "verdict":
         return cmd_verdict(args)
+    if cmd == "mark-prose":
+        return cmd_mark_prose(args)
     if cmd == "source":
         return cmd_source(args)
     if cmd == "state":

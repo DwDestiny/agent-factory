@@ -389,11 +389,12 @@ round_result() { local tok o r l v="" lt; tok="$(cat "$FD/$1/round" 2>/dev/null)
           [ -n "$l" ] || ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(prose "$o/stdout.txt" | tr -d '*`#\r' | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
           case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi; }
     rsrc="$(python3 "$HERE/forms.py" source "$o/result.json" 2>/dev/null)"
-    if [ ! -s "$o/result.json" ] || [ "$rsrc" = prose ] || [ "$rsrc" = none ]; then
+    if [ ! -s "$o/result.json" ]; then
       fr="$(sed -n 's/^角色：//p' "$FD/$1/brief.run.md" 2>/dev/null | head -1)"; [ -n "$fr" ] || fr=作者
       fs="$(python3 "$HERE/forms.py" rolestep "$fr" 2>/dev/null)"; [ -n "$fs" ] || fs=build
       python3 "$HERE/forms.py" collect --job "$1" --step "$fs" --round "${tok:-unknown}" --out "$o/result.json" --brief "$FD/$1/brief.run.md" --worker-rc "$r" --prose-verdict "$v" >/dev/null 2>&1 || :
     fi
+    case "$v" in YES|NO|判不了) python3 "$HERE/forms.py" mark-prose "$o/result.json" "$v" >/dev/null 2>&1 || :;; esac
     fv="$(python3 "$HERE/forms.py" verdict "$o/result.json" 2>/dev/null)"
     case "$fv" in YES|NO|判不了) v="$fv";; esac
     printf '%s\t%s\t%s\n' "$r" "$v" "$o"; return 0; done; }
