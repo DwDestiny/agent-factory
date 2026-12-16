@@ -20,7 +20,7 @@ CHECK_KINDS = ("测试", "接口")
 KINDS = ("测试", "接口", "界面", "实机", "人看")
 SEVERITIES = ("阻断", "中", "轻")
 CATEGORIES = ("界面", "逻辑", "缺功能", "交互", "文案", "安全")
-SOURCES = ("form", "prose", "none")
+SOURCES = ("form", "prose", "factory", "none")   # factory：没有工人的那一道（CI），由工厂自己写同样的一份
 AID_RE = re.compile(r"^A[1-9][0-9]*$")
 FID_RE = re.compile(r"^F[1-9][0-9]*$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
@@ -838,6 +838,22 @@ def result_verdict(path):
     if source == "form" and res.get("valid") is not True:
         return 0, "判不了"
     return 0, {"PASS": "YES", "FAIL": "NO", "BLOCKED": "判不了", "ENV": "判不了"}.get(res.get("status"), "判不了")
+
+
+def result_status(path):
+    """结果表的状态本身（PASS、FAIL、BLOCKED、ENV），泵按它决定往下走、重跑还是叫人。工人没交表是空串；
+    交了表可核不过（像手改过）是 BLOCKED：这种重跑没用，得人看。"""
+    rc, _ = result_verdict(path)
+    if rc:
+        return 1, ""
+    res, err = load_json_file(path)
+    if err or not isinstance(res, dict):
+        return 1, ""
+    if res.get("source") == "none":
+        return 0, ""
+    if res.get("source") == "form" and res.get("valid") is not True:
+        return 0, "BLOCKED"
+    return 0, res.get("status") if res.get("status") in STATUSES else ""
 
 
 def cmd_verdict(args):

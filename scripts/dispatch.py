@@ -830,6 +830,45 @@ def today_engine_counts(extra_root=""):
     return counts
 
 
+def check_lines(root):
+    """检查走到哪了，一件事一行：“改完 → 审查过 → 验收在跑 → CI 绿”。读泵的检查表（.factory/pump/state.json 的 checks，pump.py 的 plan_checks 排的）。"""
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return []
+    landed = set()
+    try:
+        with open(os.path.join(root, "_tmp", "factory", "landed.tsv"), encoding="utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) >= 3:
+                    landed.add(parts[2])
+    except OSError:
+        pass
+    infl = st.get("inflight") or {}
+    out = []
+    for thing, plan in sorted((st.get("checks") or {}).items()):
+        steps = plan.get("steps") if isinstance(plan, dict) else None
+        if not steps or "factory-" + thing in landed:
+            continue
+        words = []
+        for step in ("审查", "验收", "走查", "CI"):
+            x = steps.get(step)
+            if not isinstance(x, dict):
+                continue
+            s = x.get("status")
+            if step == "CI" and s in ("PASS", "FAIL"):
+                words.append("CI 绿" if s == "PASS" else "CI 红")
+                continue
+            words.append(step + {"PASS": "过", "FAIL": "没过", "BLOCKED": "卡住", "SKIP": "跳过", "STOPPED": "没开工"}.get(
+                s, "在跑" if x.get("job") in infl else "排队"))
+        bad = [x for x in steps.values() if isinstance(x, dict) and x.get("status") in ("FAIL", "BLOCKED")]
+        end = (" → 要返工（草稿在 _tmp/factory/{}/）".format(thing) if bad else " → 可以合了（fac land）") if plan.get("said") else ""
+        out.append("  {}：改完 → {}{}".format(thing, " → ".join(words), end))
+    return out
+
+
 def cmd_status(root=""):
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
@@ -849,6 +888,8 @@ def cmd_status(root=""):
         print("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
+            print(x)
+        for x in check_lines(r):   # 检查这一段走到哪：改完 → 审查过 → 验收在跑 → CI 绿
             print(x)
     rows = enginefault.status_rows()
     if rows:
