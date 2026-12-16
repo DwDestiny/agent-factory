@@ -366,6 +366,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
 - The planning steps are new. No real project has gone through all of them yet.
 - Version plans, the pre-release trial and the requirement review are new. We ran the trial by hand once on a real project; the command and the check arrive in this version.
+- The sweep (`fac sweep`) runs on this machine only: it reads the local ledger and job records, and queues when the machine is busy. A sweep that produced no result does not count.
 - With Codex or Antigravity as the lead, history-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.

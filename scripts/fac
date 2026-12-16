@@ -556,6 +556,27 @@ review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(br
 # 远程残留说给派工的人听：一台机器上常年躺着几十个老目录，每派一件都列一遍，要紧的话就被刷没了
 sweep_say() { awk -F'：' '$2 ~ /^留/ { k[++n]=$0; p=$1; r=$3; gsub(/ [0-9]+ /,"",r); sub(/，.*/,"",r); sub(/（.*/,"",r); sub(/ .*/,"",r); if (!(r in c)) o[++m]=r; c[r]++; next } { print }
   END { if (n<=3) { for (i=1;i<=n;i++) print k[i] } else { s=p "：留着 " n " 个没删（"; for (i=1;i<=m;i++) s=s (i>1?"、":"") o[i] " " c[o[i]]; print s "），明细在 driver-push.log" } }' "$1"; }
+# 巡园（fac sweep 派的）三处认同一套：活名 garden-sweep-*；最近一次巡园的活目录（sweep_last）；要交的产出 weeds-new.md 就在那一个目录里。
+# 以前的毛病：巡园被派到远程，工人读不到本机台账、产出也回不来，却退出 0；fac swept 捡了更早一次留下的 weeds-new.md，记成“巡过了”
+sweep_job() { case "$1" in (garden-sweep-*) return 0;; (*) return 1;; esac; }
+sweep_last() {   # 最近一次巡园的活名：garden-sweep-月日-时分，按活名里的时间排（跨年也认：比当月晚六个月以上的算去年）；名字里没带时间的排在它们前面、按名字排。一次都没巡过就是空
+  local d k m best="" bk="" nowm; nowm="$(date +%m)"
+  for d in "$FD"/garden-sweep-*; do
+    [ -d "$d" ] || continue; k="${d##*/}"; m="${k#garden-sweep-}"
+    case "$m" in ([0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9])
+      m="${m:0:2}"; m=$((10#$m)); [ "$m" -le $((10#$nowm + 6)) ] || m=$((m - 12)); k="$(printf '1%02d-%s' "$m" "$k")";;
+      (*) k="0$k";; esac
+    [ "$k" \< "$bk" ] || { best="${d##*/}"; bk="$k"; }
+  done
+  printf '%s' "$best"
+}
+sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，一样一行：巡园的工作树就是主检出，推过去的是它的 HEAD，提交在 HEAD 里的才带得过去。参数：台账、_tmp/factory
+  local w="$1" fd="$2" d n=0
+  for d in "$fd"/*/out-*; do [ -d "$d" ] && n=$((n + 1)); done
+  case "$w" in ("$ROOT"/*) git -C "$ROOT" cat-file -e "HEAD:${w#"$ROOT"/}" 2>/dev/null || printf '  台账 %s（没提交进 HEAD）\n' "$w";; (*) printf '  台账 %s（不在仓库里）\n' "$w";; esac
+  [ ! -e "$fd/cost.jsonl" ] || printf '  费用记录 %s\n' "$fd/cost.jsonl"
+  [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
+}
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
   for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail load.txt evidence.sync deliver not-sent; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
@@ -1275,7 +1296,7 @@ PY
   export FAC_PLACE_CONN="$place_conn" FAC_PLACE="$place_name" FAC_HOST="$place_conn" FAC_JOB="$job" FAC_ENGINE="$eng" FAC_ROLE="$role" FAC_LEASE_FILE="$lease_file"
   export FAC_WORKTREE="$wt" FAC_BRIEF="$full" FAC_OUT="$out" FAC_TMO="$tmo" FAC_BASE="$BASE" FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)"
   export FAC_ENGINE_SCRIPT="$ep" FAC_NOTE_DIR="$nd" FAC_SKILL_ROOT="$SKD" FAC_PLACE_CONNECT="$place_connect" FAC_SCRIPTS="$HERE"
-  pull_failed=""; drv_notdispatched=""; finish_reason=""
+  pull_failed=""; drv_notdispatched=""; finish_reason=""; sweep_noout=""
   finish_driver() {
     local drv="$1" why="$2" save=0 prc caps split drc
     case "$why" in cutoff|stopped|missing|failed) save=1;; esac
@@ -1439,6 +1460,12 @@ PYM
     [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
     [ "$(cost_lines)" != "$c0" ] || append_cost ;;
   esac
+  # 巡园（fac sweep 派的，活名 garden-sweep-*）收尾核产出：这一次的活目录里有 weeds-new.md 才算做成。工人退出 0 却没交（放到了读不到本机台账的地方就会这样）
+  # 照样算失败：退出码改成 1，out/rc 一起改（fac result、泵读的是它），不说“巡过了”
+  if sweep_job "$job" && [ "$rc" = 0 ] && [ ! -s "$FD/$job/weeds-new.md" ]; then
+    sweep_noout=1; rc=1; echo "$rc" > "$out/rc"
+    echo "巡园没交产出：这一次的活目录里没有 weeds-new.md（$FD/$job/weeds-new.md）；放在 ${place_name}，读不到它要的本机台账时就会这样。不算巡过，重跑：fac sweep" | tee -a "$out/placement.txt" >&2
+  fi
   stage="${fac_stage:-${FAC_STAGE:-}}"
   case "$stage:$rc" in
   push:*[1-9]*|prepare:*[1-9]*|start:*[1-9]*)
@@ -1517,7 +1544,8 @@ PYM
     echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(fmt_epoch "$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
     echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，$([ "$role" = 作者 ] && echo "写清做到哪（提交和改动都还在工作树里）" || { [ -s "$out/notes.md" ] && echo "把下面记下的写进任务书" || echo "这次一条也没记下"; })。"
   else echo; echo "-- 失败原因（stderr 末尾）"
-    if [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
+    if [ -n "$sweep_noout" ]; then echo "巡园没交产出：$FD/$job/weeds-new.md 不在。不算巡过，重跑 fac sweep"
+    elif [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
     elif [ -s "$out/driver-remote.log" ]; then echo "（远程 driver.log 末尾）"; report_tail 800 "$out/driver-remote.log"
     elif [ -s "$out/driver-pull.log" ]; then report_tail 400 "$out/driver-pull.log"
     # push/prepare/start 没过：驱动那一步的输出末尾带出来（推送失败的 git 原文在里面），不说“工人没留下错误信息”
@@ -2182,8 +2210,9 @@ health)
   loc="$(factory_local)" && { IFS=$'\t' read -r _ ld _ <<<"$loc"; echo ".factory 只放本地（用户 ${ld} 定），不拿它和 $BASE 主线比"; }
   base_missing && { echo "【要处理】FAC_BASE=$BASE 可能拼错，本地和远端都没有 $BASE"; bad=1; }
   mc="$(mainci)"; case "$mc" in success*) echo "主线 CI：绿（${mc}）";; unknown*) echo "主线 CI：查不到";; *) echo "【要处理】主线 CI：$mc"; bad=1;; esac
-  nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; ls_="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"
-  [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ] && { echo "【要处理】巡园结果没读：$nw"; bad=1; }
+  nw=""; sl="$(sweep_last)"; [ -z "$sl" ] || nw="$FD/$sl/weeds-new.md"; ls_="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"
+  if [ -n "$sl" ] && [ ! -s "$nw" ] && [ "$FD/$sl" -nt "$FD/last-sweep" ]; then echo "【要处理】最近一次巡园 ${sl} 还没交产出（${nw} 不在；还在跑的等它结束）：fac swept 不记它，没交就重跑：fac sweep"; bad=1
+  elif [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ]; then echo "【要处理】巡园结果没读：$nw"; bad=1; fi
   if [ -z "$(ls -d "$ROOT"/.agents/skills/verify-* "$ROOT"/.claude/skills/verify-* 2>/dev/null)" ]; then
     factory_fetch
     if git -C "$ROOT" ls-tree --name-only "origin/$BASE" .agents/skills/ .claude/skills/ 2>/dev/null | grep -q '/verify-'; then echo "【要处理】主检出落后：origin/$BASE 上已经有验收 skill，先拉最新"; bad=1
@@ -2260,8 +2289,23 @@ weeds)
   [ -f "$W" ] || die "还没有草类台账，照 $SKD/assets/templates/weeds.md 建 $W"
   echo "台账：$W"; grep -E '^\| ' "$W" | grep -v -e '^| 类' -e '^|---' | grep -v -E '已拦|已合' | cut -c1-200 ;;
 sweep)
-  eng="${1:-$("$0" next 调研 | cut -d' ' -f1)}"; job="garden-sweep-$(date +%m%d-%H%M)"; mkdir -p "$FD/$job"
-  W="$(pfile weeds.md)"
+  eng="${1:-$("$0" next 调研 | cut -d' ' -f1)}"; W="$(pfile weeds.md)"
+  # 巡园读的是本机台账（台账、费用和过程记录、抽样活的 brief.run.md 和 out-*），都不在仓库里，带不到远程：以前派到远程，工人读不到、产出也回不来，却退出 0。
+  # 没明写去哪儿就只放本机，本机放不下就排队，不去远程；明写了场所（FAC_HOST、FAC_PLACE_ONLY）照办，但先核对这些材料带不带得过去：带不齐不派、说缺什么
+  # （放在建活目录以前：不给 fac swept 留下一次空巡园）
+  sw_host="${FAC_HOST:-${FAC_PLACE_ONLY:-}}"
+  if [ -z "$sw_host" ]; then
+    [ "${FAC_LOCAL_RUN:-}" = on ] || { export FAC_LOCAL_RUN=on; echo "巡园只放本机：它读的是本机的台账，本机放不下就排队等。要去别处写明：FAC_HOST=名 fac sweep" >&2; }
+  else
+    sw_ty="$(python3 "$HERE/placing.py" placetype --name "$sw_host" 2>/dev/null)"
+    if [ -n "$sw_ty" ] && [ "$sw_ty" != local ]; then
+      sw_miss="$(sweep_uncarried "$W" "$FD")"
+      [ -z "$sw_miss" ] || die "巡园不去 ${sw_host}：它要读的本机台账带不过去，派了也读不到。缺这几样：
+${sw_miss}
+巡园默认只放本机。确要它去：先把这些拷进工作树（_ref/）再改任务书；要去本机：FAC_HOST=local fac sweep"
+    fi
+  fi
+  job="garden-sweep-$(date +%m%d-%H%M)"; mkdir -p "$FD/$job"
   ev="$FD/$job/prod-evidence.txt"; : > "$ev"
   # 线上证据：项目 reference 里定的命令（主幕僚身份跑，工人读不到线上实例），输出只给脱敏摘要
   PE="$(pfile evidence.sh)"; [ -x "$PE" ] && "$PE" > "$ev" 2>&1
@@ -2322,10 +2366,14 @@ skills)
   # 每个 skill 占多少、最近用没用过。只列，不删
   codex_lead && die "使用统计只支持 Claude Code，不读取 Codex 历史"
   python3 "$HERE/audit.py" skills "$ROOT" "${1:-30}" ;;
-swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W="$(pfile weeds.md)"
-  [ -n "$nw" ] && [ "$nw" -nt "$W" ] && die "台账比巡园结果旧：先读 ${nw}，把结论并进 ${W}，再 fac swept"
+swept) sl="$(sweep_last)"; W="$(pfile weeds.md)"
+  # 只认最近一次巡园目录里的产出。以前按文件新旧捡 weeds-new.md：最近一次没交，就捡了更早一次留下的，记成“巡过了”
+  [ -n "$sl" ] || die "还没巡过园：先 fac sweep，读完结果并进 ${W}，再 fac swept"
+  nw="$FD/$sl/weeds-new.md"
+  [ -s "$nw" ] || die "最近一次巡园 ${sl} 没交产出（${nw} 不在，或是空的），更早那几次留下的不作数。先重跑：fac sweep"
+  [ "$nw" -nt "$W" ] && die "台账比巡园结果旧：先读 ${nw}，把结论并进 ${W}，再 fac swept"
   [ "$(cat "$FD/last-said" 2>/dev/null || echo 0)" -ge "$(cat "$FD/last-sweep" 2>/dev/null || echo 0)" ] && [ -f "$FD/last-said" ] || die "还没看用户说过的话：先跑 fac said，把纠正过两次的记进 ${W}，再 fac swept"
-  gd="$(dirname "${nw:-/}")"
+  gd="$FD/$sl"
   if [ -s "$gd/grades.tsv" ]; then python3 "$HERE/audit.py" grades "$FD" "$gd" "$W" || exit 1
   elif [ -s "$gd/sample.tsv" ] && [ ! -e "$gd/grades.done.tsv" ]; then echo "提醒：这次巡园没交过程打分（$gd/grades.tsv）"; fi
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;
