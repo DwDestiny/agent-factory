@@ -32,7 +32,7 @@ for i in range(24): print("{\"t\":\"x\",\"job\":\"n%d\",\"engine\":\"engb\",\"ro
 QC="$HOME/.config/factory/cooldown"; mkdir -p "$QC"; echo "$(( $(date +%s)+900 )) 五小时额度" > "$QC/engb"; a=1; b=1; c=1; d=1
 [ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 2>"$T/o" | cut -d" " -f1)" = enga ] && has "$(cat "$T/o")" 'engb 先不选：到 ' && a=0
 echo "$(( $(date +%s)-5 )) 过期了" > "$QC/engb"; [ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 | cut -d" " -f1)" = engb ] && b=0
-echo "$(( $(date +%s)+90000 )) 周额度" > "$QC/engb"; FAC_QUOTA_WAIT_H=6 bash "$F" run engb j1 "$X" 60 调研 > "$T/o" 2>&1; [ $? = 75 ] && has "$(cat "$T/o")" '等不到那么久' && c=0
+echo "$(( $(date +%s)+90000 )) 周额度" > "$QC/engb"; FAC_ENGINES=engb FAC_QUOTA_WAIT_H=6 bash "$F" run engb j1 "$X" 60 调研 > "$T/o" 2>&1; [ $? = 75 ] && has "$(cat "$T/o")" '等不到那么久' && c=0
 echo "garbage" > "$QC/engb"; bash "$F" next 作者 >/dev/null 2>&1 && d=0; echo "$(( $(date +%s)+9000000 )) 写坏了" > "$QC/engb"; [ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 | cut -d" " -f1)" = engb ] || d=1; rm -f "$QC/engb"
 [ "$a$b$c$d" = 0000 ]; ok "额度用完：fac next 绕开、过点自动恢复、等太久就不等、坏文件不碍事 $a$b$c$d" $?
 cat > "$EN/engz" <<'ZZ'

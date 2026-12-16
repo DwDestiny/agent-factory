@@ -1988,23 +1988,26 @@ accept)
   [ -n "$au_extra" ] || au_extra="$(sed -n 's/^改动作者：[[:space:]]*//p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
   au="$(python3 "$HERE/quota.py" authors --root "$ROOT" --job "$job" --br "$(brkey "$src")" --wt "$src" --extra "$au_extra" 2>/dev/null)"
   [ -n "$au" ] || die "查不到这份改动是哪家写的：验收任务书头部加一行“改动作者：<引擎名或 主会话>”"
-  au_fams=""; same_au=0
+  au_fams=""; au_match=""; same_au=0
   for a in $au; do
     fa="$(fam "$a")"; [ -n "$fa" ] || continue
     case " $au_fams " in (*" $fa "*) ;; (*) au_fams="$au_fams $fa";; esac
-    [ "$fa" = "$(fam "$eng")" ] && same_au=1
+    if [ "$fa" = "$(fam "$eng")" ]; then same_au=1; case " $au_match " in (*" $a "*) ;; (*) au_match="${au_match:+$au_match }$a";; esac; fi
   done
   samefam=""
   if [ "$same_au" = 1 ]; then
     # 有第二家装在本机：照旧必须换家；第二家只是额度用完/在歇的，等它，不降级同家
     others=""; for g in $(engines); do case " $au_fams " in (*" $(fam "$g") "*) ;; (*) others="${others:+$others }$g";; esac; done
+    fam_n="$(engines | while read -r g; do fam "$g"; echo; done | sed '/^$/d' | sort -u | wc -l | tr -d ' ')"
+    au_disp="$([ "$au_match" = "$eng" ] || echo "那一家（作者是 ${au_match:-$au}）")"
     if [ -n "$others" ]; then
       capped="$(python3 "$HERE/placing.py" capfull 2>/dev/null || :)"
       allrest=1
       for g in $others; do cooling "$g" >/dev/null || nearlimit "$g" >/dev/null || grep -qxF -- "$g" <<<"$capped" || allrest=0; done
       if [ "$allrest" = 1 ]; then die "$eng 就是作者那一家（${au}）；另一家（${others}）额度用完/在歇：等它，不降级同家验收（换一家验）"; fi
-      die "$eng 就是作者$([ "$au" = "$eng" ] || echo "那一家（作者是 ${au}）")，换一家验"
+      die "$eng 就是作者${au_disp}，换一家验"
     fi
+    [ "$fam_n" = 1 ] || die "$eng 就是作者${au_disp}，换一家验"
     # 真只装了一家：用同一家新开的会话来验；同家有别的档/模型就换一个
     alt=""; for g in $(engines); do [ "$g" = "$eng" ] && continue
       case " $au " in (*" $g "*) continue;; esac
@@ -2151,6 +2154,11 @@ PYSEL
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" "$(brkey "$src")" "$([ -n "$samefam" ] && echo 同家验收)" > "$rec"
+  # 免费的作者验收没过：同一件活记一笔，下一次自动换订阅的
+  if [ "$v" = NOT_VERIFIED ]; then
+    athing="$job"; case "$athing" in *-验收) athing="${athing%-验收}";; esac
+    for _a in $au; do python3 "$HERE/quota.py" mark-free-fail --root "$ROOT" --thing "$athing" --engine "$_a" >/dev/null 2>&1 || :; done
+  fi
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
   # 答应过的就是关卡：must-real.txt 不论结论是什么、验收人跑没跑完，都挂成合并前条件（顶层和子目录里的都收）；没走到的功能地图行一样挂，结论照收。

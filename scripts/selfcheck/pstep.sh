@@ -1034,6 +1034,7 @@ printf '%s %s\n' "$(( $(date +%s) + dur ))" "额度用完" > "$out/cooldown"
 exit 1
 EW
 chmod +x "$EN/w"
+oldpf="$FAC_ENGINES"; export FAC_ENGINES=w   # 这里专测等额度这条队；有别家能接会马上换（另有用例）
 export FAC_QUOTA_POLL=0.2 FAC_QUOTA_JITTER=0
 regq() { [ -n "$(ls _tmp/factory/quota-wait/$1@w 2>/dev/null)" ]; }
 supq() { python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["inflight"][sys.argv[2]].get("superseded") else 1)' .factory/pump/state.json "$1"; }
@@ -1044,7 +1045,7 @@ cln; rm -f _tmp/factory/tally.jsonl "$CF/cooldown/w" "$CF/near-limit/w"; rm -rf 
 qjob psq1 作者 w 0.5 ""
 runstep 1; waitfor 'regq psq1' 120; a=$?
 python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; sys.exit(0 if placing.quota_waiting(sys.argv[2],"psq1","w") else 1)' "$H" "$PWD"; b=$?
-mkdir -p .factory/queue/psq1; printf '角色：作者\n引擎：w 自检\n资源：cpu=0.5 mem=1\n# 任务\n第二轮\n' > .factory/queue/psq1/brief.md
+mkdir -p .factory/queue/psq1; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n第二轮\n' > .factory/queue/psq1/brief.md
 runstep 1
 regq psq1 && c=1 || c=0
 supq psq1; d=$?
@@ -1101,6 +1102,7 @@ ok "泵一步·恰好醒了已在干活：登记没了不顶、不派第二份�
 unset W_SLEEP
 killsteps; cln; rm -f "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq3 _tmp/factory/psq3
 unset FAC_QUOTA_POLL FAC_QUOTA_JITTER
+export FAC_ENGINES="$oldpf"
 
 cln; rm -rf "$CF/dispatch"; printf 'FAC_UI=no\n' > .factory/config
 

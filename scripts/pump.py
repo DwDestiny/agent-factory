@@ -1027,6 +1027,7 @@ def choose_engine(root, job, spec, st):
             avoid_fams.append(f)
     orig = spec.get("engine") or ""
     reason = spec.get("engine_reason") or ""
+    named_reason = bool(orig and reason.strip())
     only_that = "只有那家能做" in reason
     excluded = fault_exclusions(st, job)
     bad_judge = bool(role in JUDGE_ROLES and orig and places.family(orig) in avoid_fams)
@@ -1047,9 +1048,13 @@ def choose_engine(root, job, spec, st):
             hard.append("额度")
         if places.family(orig) in ff and quota.cost_of(orig) == "免费":
             hard.append("免费做砸")
+        if not named_reason and near_limit(root, orig):
+            hard.append("最近限流")
         s = quota.quota_summary(quota.read_quota(orig))
         if s and s["max_used"] >= quota.STOP_PCT:
             hard.append("额度95")
+        elif s and s["max_used"] >= quota.HIGH_PCT and not priority and not named_reason:
+            hard.append("额度85")
     if orig and not hard:
         # 带理由点名的只是最近限过流不换（只在真用完、故障、避开、免费做砸时才换）
         return orig

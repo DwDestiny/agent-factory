@@ -135,8 +135,15 @@ def _finite_num(v):
     return x
 
 
+def _safe_text(x):
+    s = str(x or "")
+    s = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "…", s)
+    s = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "…", s)
+    return s
+
+
 def validate_quota(obj):
-    """收接口约定那一份 JSON；结构不对当查不到。"""
+    """收接口约定那一份 JSON；结构不对当查不到。plan、name 里的邮箱/密钥字样也遮掉，不打印出去。"""
     if not isinstance(obj, dict):
         return None
     plan = obj.get("plan")
@@ -145,7 +152,7 @@ def validate_quota(obj):
     wins = obj.get("windows")
     if not isinstance(wins, list):
         return None
-    out = {"plan": plan.strip(), "windows": []}
+    out = {"plan": _safe_text(plan.strip()), "windows": []}
     if "left_usd" in obj and obj.get("left_usd") is not None:
         x = _finite_num(obj.get("left_usd"))
         if x is None:
@@ -161,7 +168,7 @@ def validate_quota(obj):
             return None
         if used < 0:
             return None
-        item = {"name": name.strip(), "used_pct": used, "resets_at": w.get("resets_at")}
+        item = {"name": _safe_text(name.strip()), "used_pct": used, "resets_at": w.get("resets_at")}
         for k in ("window_s", "length_s", "duration_s"):
             if k in w and _finite_num(w.get(k)) is not None:
                 item[k] = _finite_num(w.get(k))
@@ -339,8 +346,7 @@ def query_engine(engine, wait_s=None):
     proc = None
     try:
         proc = subprocess.Popen([script, "--quota"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, cwd=os.path.expanduser("~"), env=env,
-                                start_new_session=True)
+                                stderr=subprocess.DEVNULL, env=env, start_new_session=True)
         try:
             out, _ = proc.communicate(timeout=wait_s)
         except subprocess.TimeoutExpired:
@@ -665,8 +671,11 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
         add(x)
     if wt and not br:
         br = _branch_key_from_wt(wt)
-    if thing:
-        # 作者分支通常叫 factory/<活名>，没有工作树时按这个查 tally
+    if thing and not br:
+        # 先看这件活自己的工作树实际在哪个分支；没有工作树时按 factory/<活名> 查 tally
+        wtc = os.path.join(root, "_tmp", "wt-" + thing)
+        if os.path.exists(os.path.join(wtc, ".git")):
+            br = _branch_key_from_wt(wtc)
         if not br:
             br = "factory-" + thing
     jobs = set()
@@ -714,7 +723,6 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         f = places.family(x)
         if f:
             notfams.add(f)
-        notfams.add(x)
     cand = [g for g in all_names if places.family(g) not in notfams and g not in notfams]
     if not cand and len(notfams) == 1 and not no_single_fallback:
         fams = {places.family(g) for g in all_names}
@@ -736,7 +744,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         q = []
         for g in list_engines():
             f = places.family(g) + "-fast"
-            if f in avf or places.family(f) in notfams:
+            if f in avf or places.family(f) in avf or places.family(f) in notfams:
                 continue
             if f in q or not engine_script(f):
                 continue
@@ -1040,14 +1048,17 @@ def main(argv):
     p.add_argument("--engine", action="append", default=[])
     args = ap.parse_args(argv)
     if args.cmd == "next":
-        meta = _brief_meta(args.brief) if args.brief else {}
+        bpath = args.brief
+        if not bpath and args.job and args.root:
+            for cand in (os.path.join(args.root, ".factory", "queue", args.job, "brief.md"),
+                         os.path.join(args.root, "_tmp", "factory", args.job, "brief.md")):
+                if os.path.isfile(cand):
+                    bpath = cand
+                    break
+        meta = _brief_meta(bpath) if bpath else {}
         prio = bool(args.priority or args.front or meta.get("priority"))
         typ = args.type or meta.get("type", "")
-        thing = args.job or (_thing_of(args.brief.rsplit("/", 1)[-1]) if False else "")
-        if args.job:
-            thing = _thing_of(args.job)
-        if meta.get("engine") and not args.brief:
-            pass
+        thing = _thing_of(args.job) if args.job else ""
         res = select_engine(args.root, args.role, typ=typ, nots=args.nots, fast=args.fast,
                             priority=prio, job_thing=thing, no_single_fallback=args.no_fallback)
         _print_msg(res.get("stderr"))
