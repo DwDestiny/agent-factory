@@ -254,14 +254,14 @@ FAKE_MODE=motd PL --now > "$T/o" 2>&1
 a=0; for h in pn1 pn2 pn3; do grep "^$h" "$T/o" | grep -q 构建 || a=1; done
 [ "$a" = 0 ] && [ "$(wc -l < "$SSH_LOG" | tr -d " ")" -ge 3 ] && ! grep -q 'nf=0' "$SSH_LOG"; ok "3 台登记全探到、每次 ssh 都带 -n" $?
 
-# 4. 连不上进冷却：冷却期内不再探，表里按实际冷却时长写；90 秒不真等，直接把缓存时间拨回 91 秒试过期
-#    （负向核对：冷却判断改回去，第二次又发起 ssh；环境变量不认，拨回 91 秒也还不重探，这条都红）
+# 4. 连不上进冷却：第一次失败只冷却 60 秒，冷却期内不再探，表里写还剩多少秒再试；过期靠拨缓存时间戳验
+#    （负向核对：冷却判断改回去，第二次又发起 ssh；第一次就冷却 5 分钟，提示不是 60 秒；拨回 61 秒还不重探，这条都红）
 rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
 FAKE_MODE=fail PL --now >/dev/null 2>&1; n1=$(wc -l < "$SSH_LOG" | tr -d ' ')
 FAKE_MODE=motd PL --now > "$T/o" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' ')
-python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]-=91; json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/pn1"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]-=61; json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/pn1"
 FAKE_MODE=motd PL --now >/dev/null 2>&1; n3=$(wc -l < "$SSH_LOG" | tr -d ' ')
-grep '^pn1' "$T/o" | grep -q '冷却中（90 秒内不再探）' && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ] && [ "$n3" -gt "$n2" ]; ok "连不上进冷却，冷却期内不再探，提示写实际冷却时长；过期靠拨缓存时间戳验" $?
+grep '^pn1' "$T/o" | grep -qE '冷却中（[0-9]+ 秒后再试）' && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ] && [ "$n3" -gt "$n2" ]; ok "连不上进冷却（第一次只 60 秒），冷却期内不再探，提示写还剩多少秒再试；过期靠拨缓存时间戳验" $?
 
 # 4b. 动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间（负向核对：整份冻 24 小时不会重探，动静态一起刷会把 4 核变成 99 核，都不对）
 mkprobe 'pcache host fh'

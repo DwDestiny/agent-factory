@@ -26,6 +26,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_TTL = 24 * 3600   # 静态项缓存 24 小时：工具、核数、系统、总内存
 DYNAMIC_TTL = 2 * 60     # 动态项缓存 2 分钟：空闲内存、磁盘、steal、网络、负载
 COOLDOWN = 5 * 60        # 连不上冷却 5 分钟
+FIRST_COOLDOWN = 60      # 第一次、第二次连着探不到只冷却 60 秒
+FULL_FAILS = 3           # 连着 3 次探不到才冷却 5 分钟
+HEARTBEAT_FRESH_S = 3 * 60   # 占用账里这台机器上的活心跳在最近 3 分钟内更新过，就不算连不上
+MASTER_SLOW_NOTE = "主控机太忙，探测慢"
+TIMEOUT_ALIVE_NOTE = "探测超时，但上面的活还在动"
 PROBE_TIMEOUT = 12       # 每处 12 秒超时（含 ssh 握手；远端脚本本身控制在几秒内）
 CONNECT_TIMEOUT = 25     # 场所插件的 connect 备通道：第一次连可能慢
 STATUS_TIMEOUT = 10      # 场所插件的 status
@@ -508,7 +513,7 @@ DYNAMIC_KEYS = {"memfree", "diskfree", "inodefree", "steal", "net", "loadfree", 
 # 自检的结论只取决于钉的数，不取决于跑自检那台机器忙不闲、磁盘空不空。平时不设。四个键要给全、值要是非负数，写错直接报错，不悄悄退回真读数；
 # diskfree（G）、inodefree（%）两个键可选，钉了才测得出“不够就不派”
 SELF_LOCAL_KEYS = ("cpu", "memtot", "memfree", "loadfree")
-SELF_LOCAL_OPT = ("diskfree", "inodefree")
+SELF_LOCAL_OPT = ("diskfree", "inodefree", "steal", "load")
 
 
 def self_local_pin():
@@ -520,7 +525,7 @@ def self_local_pin():
     for part in raw.split():
         k, eq, v = part.partition("=")
         if not eq or k not in SELF_LOCAL_KEYS + SELF_LOCAL_OPT or not re.fullmatch(r"\d+(?:\.\d+)?", v):
-            raise ValueError("FAC_SELF_LOCAL 只认 cpu/memtot/memfree/loadfree=非负数（另可带 diskfree、inodefree），收到：" + part)
+            raise ValueError("FAC_SELF_LOCAL 只认 cpu/memtot/memfree/loadfree=非负数（另可带 diskfree、inodefree、steal、load），收到：" + part)
         pin[k] = v
     if any(k not in pin for k in SELF_LOCAL_KEYS):
         raise ValueError("FAC_SELF_LOCAL 四个键要给全，缺：" + "、".join(k for k in SELF_LOCAL_KEYS if k not in pin))
@@ -648,7 +653,7 @@ def local_facts(yield_pat=""):
     except OSError:
         facts["diskfree"] = "0"
         facts["inodefree"] = "na"
-    facts["steal"] = "0"
+    facts["steal"] = _num_text(_local_steal_pct(with_sample=True))
     try:
         load1 = os.getloadavg()[0]
         free = max(0.0, float(facts.get("cpu") or 0) - load1)
@@ -708,13 +713,364 @@ def probe_script(place):
     return ("FAC_YIELD=" + shlex.quote(pat) + "\n" + PROBE_SH) if pat else PROBE_SH
 
 
-def probe_place(place, fresh=False, now=time.time):
+def _fnum(v, default=0.0):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _num_text(v):
+    return str(int(v)) if float(v).is_integer() else "{:.1f}".format(v)
+
+
+def probe_fail_cooldown(fails):
+    """连着探不到几次冷却多久：1、2 次只 60 秒，连着 3 次起按配置的满冷却（默认 5 分钟）。"""
+    return probe_cooldown() if fails >= FULL_FAILS else FIRST_COOLDOWN
+
+
+def slow_marker_path():
+    return os.path.join(CFG, "probe", ".master-slow")
+
+
+def master_slow_until(nowt=None):
+    nowt = time.time() if nowt is None else nowt
+    try:
+        with open(slow_marker_path(), encoding="utf-8") as f:
+            return float(f.read().strip()) > nowt
+    except (OSError, ValueError):
+        return False
+
+
+def mark_master_slow(nowt=None, ttl=120):
+    nowt = time.time() if nowt is None else nowt
+    try:
+        os.makedirs(os.path.dirname(slow_marker_path()), exist_ok=True)
+        with open(slow_marker_path(), "w", encoding="utf-8") as f:
+            f.write(str(nowt + ttl) + "\n")
+    except OSError:
+        pass
+
+
+_STEAL_CACHE = {"t": 0.0, "v": 0.0}
+
+
+def _local_steal_pct(with_sample=True):
+    raw = (os.environ.get("FAC_SELF_STEAL") or "").strip()
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    try:
+        pin = self_local_pin()
+    except ValueError:
+        pin = {}
+    if "steal" in pin:
+        return _fnum(pin.get("steal"))
+    if pin or not with_sample:
+        return 0.0
+    nowf = time.time()
+    if nowf - _STEAL_CACHE["t"] < 2.0:
+        return _STEAL_CACHE["v"]
+    try:
+        def read_stat():
+            with open("/proc/stat", encoding="utf-8") as f:
+                parts = f.readline().split()[1:]
+            steal = int(parts[7]) if len(parts) > 7 else 0
+            total = sum(int(x) for x in parts[:8] if x.isdigit())
+            return steal, total
+        s1, t1 = read_stat()
+        time.sleep(0.1)
+        s2, t2 = read_stat()
+        if t2 > t1:
+            v = max(0.0, (s2 - s1) * 100.0 / (t2 - t1))
+            _STEAL_CACHE.update({"t": nowf, "v": v})
+            return v
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0.0
+
+
+def master_stats(with_steal=True):
+    """主控机自己的核数、负载、steal：自检钉值（FAC_SELF_LOCAL）、FAC_LOADAVG / FAC_SELF_STEAL 优先。"""
+    try:
+        pin = self_local_pin()
+    except ValueError:
+        pin = {}
+    cores = _fnum(pin.get("cpu")) or float(os.cpu_count() or 1)
+    load = None
+    raw = (os.environ.get("FAC_LOADAVG") or "").strip()
+    if raw:
+        try:
+            load = float(raw.split()[0])
+        except (ValueError, IndexError):
+            load = None
+    if load is None and "load" in pin:
+        load = _fnum(pin.get("load"))
+    if load is None and "loadfree" in pin:
+        load = max(0.0, cores - _fnum(pin.get("loadfree")))
+    if load is None:
+        try:
+            load = float(os.getloadavg()[0])
+        except (OSError, AttributeError, ValueError):
+            try:
+                with open("/proc/loadavg", encoding="utf-8") as f:
+                    load = float(f.read().split()[0])
+            except (OSError, ValueError, IndexError):
+                load = 0.0
+    steal = _local_steal_pct(with_steal)
+    return {"cores": cores, "load": load, "steal": steal}
+
+
+def master_busy(with_steal=True):
+    """主控机自己太忙：负载超过核数两倍，或宿主机收走的 CPU 高（≥20%）。"""
+    st = master_stats(with_steal)
+    return st["load"] > 2 * st["cores"] or st["steal"] >= 20
+
+
+CONN_FAIL_RE = re.compile(r"秒内没返回（超时）|超时|timed out|timeout|连不上|不通|Connection|connection|ssh: connect|kex_exchange|Broken pipe|Could not resolve|No route|Network is unreachable|Operation timed out|connect 没备好通道|ssh 主连接|hung up|unexpectedly closed", re.I)
+
+
+def log_is_connection_failure(text, stage=""):
+    """驱动 push/prepare/start 的输出是不是连不上/超时这一类。材料、沙箱探测、推送必败、重派保护不算。"""
+    t = text or ""
+    if stage == "prepare" and any(x in t for x in ("--probe", "沙箱里", "FACBOX", "FACMAT", "材料缺", "远程缺工人命令")):
+        return False
+    if "推送必败" in t or "重派保护" in t:
+        return False
+    return bool(CONN_FAIL_RE.search(t))
+
+
+def stage_failure_verdict(place_name, log_text, rc=None, root="", stage="", now=None):
+    """fac run 的 push/prepare/start 失败了要不要冷却这处：和探测同一个判断——
+    这台机器上占用账里的活心跳还在最近 3 分钟内，或主控机自己太忙，就别当成机器连不上冷却。"""
+    conn = log_is_connection_failure(log_text, stage) or (rc == 124 and stage in ("push", "start"))
+    if not conn:
+        return {"cool": True, "note": ""}
+    nowt = time.time() if now is None else now
+    hb_ts, _row = place_heartbeat(place_name, root, nowt)
+    if hb_ts is not None:
+        return {"cool": False, "note": TIMEOUT_ALIVE_NOTE}
+    if master_busy():
+        mark_master_slow(nowt)
+        return {"cool": False, "note": MASTER_SLOW_NOTE}
+    return {"cool": True, "note": ""}
+
+
+def _lease_rows():
+    d = os.path.join(CFG, "leases")
+    out = []
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for n in names:
+        if n.startswith(".") or n == "queue" or n.endswith(".tmp"):
+            continue
+        path = os.path.join(d, n)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                row = json.loads(f.readline())
+            if isinstance(row, dict):
+                out.append(row)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _heartbeat_ts(path):
+    """心跳文件的时刻：最后一条有效的第一列（Unix 秒），没有可解析的行才退回文件修改时间。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = [x.strip() for x in f if x.strip()]
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if line.startswith("hb "):
+            line = line[3:].strip()
+        tok = line.split()[0] if line.split() else ""
+        try:
+            ts = float(tok)
+        except ValueError:
+            continue
+        if ts > 10 ** 12:
+            ts /= 1000.0
+        if 0 < ts < 10 ** 11:
+            return ts
+        break
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def place_heartbeat(place_name, root="", now=None):
+    """占用账里这台机器上有没有活、它的心跳最近 3 分钟内更新过。返回 (心跳时刻, 登记行) 或 (None, None)。
+    心跳文件按项目根找：显式 root、登记行的 root/out、dispatch/projects 在册项目、当前目录。"""
+    nowt = time.time() if now is None else now
+    rows = [r for r in _lease_rows() if r.get("place") == place_name and not r.get("idle")]
+    if not rows:
+        return None, None
+    roots = []
+    def add_root(x):
+        if x and os.path.isdir(str(x)):
+            p = os.path.abspath(str(x))
+            if p not in roots:
+                roots.append(p)
+    add_root(root)
+    add_root(os.environ.get("FAC_PROJECT_ROOT"))
+    add_root(os.getcwd())
+    try:
+        with open(os.path.join(CFG, "dispatch", "projects"), encoding="utf-8") as f:
+            for line in f:
+                if line.strip() and not line.lstrip().startswith("#"):
+                    add_root(line.strip())
+    except OSError:
+        pass
+    for r in rows:
+        for k in ("root", "project_root", "root_path"):
+            add_root(r.get(k))
+        if str(r.get("project") or "").startswith("/"):
+            add_root(r.get("project"))
+    best_ts, best_row = None, None
+    for r in rows:
+        for k in ("heartbeat", "heartbeat_ts", "hb"):
+            try:
+                ts = float(r.get(k))
+            except (TypeError, ValueError):
+                continue
+            if nowt - ts <= HEARTBEAT_FRESH_S and (not best_ts or ts > best_ts):
+                best_ts, best_row = ts, r
+        job, eng = r.get("job") or "", r.get("engine") or ""
+        cands = []
+        if r.get("heartbeat_file"):
+            cands.append(r["heartbeat_file"])
+        for k in ("out", "out_dir"):
+            if r.get(k):
+                cands.append(os.path.join(r[k], "heartbeat"))
+        if job:
+            for base in roots:
+                if eng:
+                    cands.append(os.path.join(base, "_tmp", "factory", job, "out-" + eng, "heartbeat"))
+                try:
+                    tf = os.path.join(base, "_tmp", "factory", job)
+                    for d in os.listdir(tf):
+                        if d.startswith("out-"):
+                            cands.append(os.path.join(tf, d, "heartbeat"))
+                except OSError:
+                    pass
+        for p in cands:
+            ts = _heartbeat_ts(p)
+            if ts is not None and nowt - ts <= HEARTBEAT_FRESH_S and (not best_ts or ts > best_ts):
+                best_ts, best_row = ts, r
+    return best_ts, best_row
+
+
+def place_lease_rows(place_name):
+    return [r for r in _lease_rows() if r.get("place") == place_name and not r.get("idle")]
+
+
+def _dynamic_from_leases(place_name, static, prev_dynamic=None):
+    """重置静态结果时动态项按占用账算：空闲核/内存扣掉这台机器上登记的活，其余沿用上一份动态。"""
+    dyn = dict(prev_dynamic or {})
+    rows = place_lease_rows(place_name)
+    cpu = _fnum(static.get("cpu"), None)
+    memtot = _fnum(static.get("memtot"), None)
+    used_cpu = sum(_fnum(r.get("cpu")) for r in rows)
+    used_mem = sum(_fnum(r.get("mem")) for r in rows)
+    if cpu is not None:
+        dyn["loadfree"] = _num_text(max(0.0, cpu - used_cpu))
+    if memtot is not None:
+        dyn["memfree"] = _num_text(max(0.0, memtot - used_mem))
+    dyn.setdefault("steal", "0")
+    dyn.setdefault("yieldfree", "ok")
+    return dyn
+
+
+def _cached_static(raw):
+    static, ts = {}, 0
+    if not isinstance(raw, dict):
+        return static, ts
+    if isinstance(raw.get("static"), dict):
+        static = dict(raw["static"])
+        ts = raw.get("static_ts", raw.get("ts", 0))
+    elif raw.get("state") == "ok" and isinstance(raw.get("facts"), dict):
+        static, _dyn = split_facts(raw.get("facts") or {})
+        ts = raw.get("static_ts", raw.get("ts", 0))
+    return static, ts
+
+
+def _cached_dynamic(raw):
+    if isinstance(raw, dict) and isinstance(raw.get("dynamic"), dict):
+        return dict(raw["dynamic"])
+    if isinstance(raw, dict) and raw.get("state") == "ok" and isinstance(raw.get("facts"), dict):
+        _st, dyn = split_facts(raw.get("facts") or {})
+        return dyn
+    return {}
+
+
+def _store_cache(name, data, conn, typ):
+    write_cache(name, {k: v for k, v in data.items() if not str(k).startswith("_")}, conn, typ)
+
+
+def _rescue_data(place, nowt, raw_cached, hb_ts):
+    name, typ, conn = place["name"], place["type"], place["conn"]
+    static, static_ts = _cached_static(raw_cached)
+    if not static:
+        return None
+    dyn = _dynamic_from_leases(name, static, _cached_dynamic(raw_cached))
+    data = {"state": "ok", "ts": nowt, "type": typ, "facts": dict(static, **dyn),
+            "static": static, "dynamic": dyn, "static_ts": static_ts or nowt, "dynamic_ts": nowt,
+            "probe_note": TIMEOUT_ALIVE_NOTE, "heartbeat_ts": hb_ts}
+    _store_cache(name, data, conn, typ)
+    return data
+
+
+def _slow_data(place, nowt, raw_cached, fails_prev=0):
+    name, typ, conn = place["name"], place["type"], place["conn"]
+    static, static_ts = _cached_static(raw_cached)
+    dyn = _cached_dynamic(raw_cached)
+    data = {"state": "slow", "ts": nowt, "type": typ, "facts": dict(static, **dyn),
+            "probe_note": MASTER_SLOW_NOTE}
+    if static:
+        data.update({"static": static, "static_ts": static_ts or nowt, "dynamic": dyn})
+    if fails_prev:
+        data["fails"] = fails_prev
+    data["_timed_out"] = True
+    data["_prev_fails"] = fails_prev
+    _store_cache(name, data, conn, typ)
+    return data
+
+
+def _probe_attempt(place, script, timeout, plug):
+    """探一次。返回 (facts 或 None, 是不是超时, 退出码)。"""
+    typ = place.get("type")
+    if typ == "local":
+        return local_facts(yield_pattern(place)), False, 0
+    if plug and plug.get("connect"):
+        opts, host = connect_ssh(plug, place)
+        if opts is None:
+            return None, ("退出 -1" in host or "超时" in host), -1
+        rc, out = rsh(host, script, timeout=timeout, ssh_opts=opts)
+        return (parse_probe(out) if rc >= 0 else None), rc in (-1, 124), rc
+    if plug and plug.get("driver"):
+        rc, out, _err = run_out([plug["driver"], "probe"], timeout, env=plugin_env(place))
+        return (parse_probe(out) if rc == 0 else None), rc in (-1, 124), rc
+    rc, out = rsh(place.get("conn", ""), script, timeout=timeout)
+    return (parse_probe(out) if rc >= 0 else None), rc in (-1, 124), rc
+
+
+def probe_place(place, fresh=False, now=time.time, root="", timeout=None):
     """探一处：静态/动态两份缓存各自看时效；连不上记冷却。返回 {state, facts, static, dynamic, ts...}。
+    第一次失败立刻用两倍限时再探一次；连着三次才冷却满时长。探不到时先看占用账：这台机器上有活、心跳在最近 3 分钟内，
+    不算连不上，沿用上一份静态结果、动态按占用账算。同一轮两台以上超时或主控机自己太忙，按主控机慢处理、不冷却。
     只探机器。工人在自己沙箱里看得到什么另算（box_result），它有自己的缓存和有效期。"""
     name, typ, conn = place["name"], place["type"], place["conn"]
     nowt = now()
     if typ in ("batch", "ci"):
-        # 批处理和 ci 不是机器，不探测；不留探测时间，免得表里像刚探过。批处理额度只是一行事实，调度拿来硬过滤。
         facts = {"type": typ}
         if typ == "batch":
             try:
@@ -727,38 +1083,58 @@ def probe_place(place, fresh=False, now=time.time):
         return {"state": "ok", "facts": facts, "ts": nowt, "static": {}, "dynamic": {}}
     plug = plugin(typ)
     if typ not in TYPES and plug is None:
-        # 仓库不认识的类型要有本机插件；没有就当这处不可用。不写缓存：装上插件立刻能用
         return {"state": "noplugin", "ts": nowt, "type": typ, "facts": {}}
     raw_cached = read_cache(name, conn, typ)
-    if raw_cached and raw_cached.get("state") == "unreachable" and nowt - raw_cached.get("ts", 0) < probe_cooldown():
-        return dict(raw_cached, state="cooldown")
+    if raw_cached and raw_cached.get("state") == "unreachable":
+        cool_s = _fnum(raw_cached.get("cooldown"), probe_cooldown())
+        if cool_s <= 0:
+            cool_s = probe_cooldown()
+        elapsed = nowt - _fnum(raw_cached.get("ts"), 0)
+        if elapsed < cool_s:
+            rem = max(1, int(math.ceil(cool_s - elapsed)))
+            return dict(raw_cached, state="cooldown", cooldown=cool_s, cooldown_remaining=rem)
     cached = None if fresh else raw_cached
     static_fresh = dynamic_fresh = False
     if cached:
         if cached.get("state") == "ok":
             static_fresh = nowt - cached.get("static_ts", 0) < STATIC_TTL
             dynamic_fresh = nowt - cached.get("dynamic_ts", 0) < DYNAMIC_TTL
-            if static_fresh and dynamic_fresh:
+            if static_fresh and dynamic_fresh and not cached.get("probe_note"):
                 return cached
     script = probe_script(place)
-    if typ == "local":
-        facts = local_facts(yield_pattern(place))
-    elif plug and plug["connect"]:
-        # 插件备通道：connect 吐一行 ssh 选项、一行主机名，探测照普通 ssh 走
-        opts, host = connect_ssh(plug, place)
-        facts = None
-        if opts is not None:
-            rc, out = rsh(host, script, ssh_opts=opts)
-            facts = parse_probe(out) if rc >= 0 else None
-    elif plug and plug["driver"]:
-        facts = driver_probe(plug, place)
-    else:
-        # 插件只改排序、授权的：连接方式就是普通 ssh 名
-        rc, out = rsh(conn, script)
-        facts = parse_probe(out) if rc >= 0 else None
+    base_timeout = timeout if timeout is not None else probe_timeout() * (2 if master_slow_until(nowt) else 1)
+    facts, timed_out, rc = _probe_attempt(place, script, base_timeout, plug)
+    hb_ts = None
     if facts is None:
-        data = {"state": "unreachable", "ts": nowt, "type": typ, "facts": {}}
-        write_cache(name, data, conn, typ)
+        hb_ts, _hb_row = place_heartbeat(name, root, nowt)
+        if hb_ts is not None:
+            rescued = _rescue_data(place, nowt, raw_cached, hb_ts)
+            if rescued is not None:
+                return rescued
+        facts, timed_out2, rc2 = _probe_attempt(place, script, base_timeout * 2, plug)
+        timed_out = timed_out or timed_out2
+        if facts is None:
+            hb_ts, _hb_row = place_heartbeat(name, root, nowt)
+            if hb_ts is not None:
+                rescued = _rescue_data(place, nowt, raw_cached, hb_ts)
+                if rescued is not None:
+                    return rescued
+    if facts is None:
+        fails_prev = int(_fnum((raw_cached or {}).get("fails"), 1 if (raw_cached or {}).get("state") == "unreachable" else 0))
+        if timed_out and (master_busy() or master_slow_until(nowt)):
+            mark_master_slow(nowt)
+            return _slow_data(place, nowt, raw_cached, fails_prev)
+        fails = fails_prev + 1
+        cool_s = probe_fail_cooldown(fails)
+        data = {"state": "unreachable", "ts": nowt, "type": typ, "facts": {}, "fails": fails,
+                "cooldown": cool_s, "cooldown_remaining": int(math.ceil(cool_s))}
+        static, static_ts = _cached_static(raw_cached)
+        if static:
+            data.update({"static": static, "static_ts": static_ts or nowt,
+                         "dynamic": _cached_dynamic(raw_cached)})
+        data["_timed_out"] = timed_out
+        data["_prev_fails"] = fails_prev
+        _store_cache(name, data, conn, typ)
         return data
     probed_static, dynamic = split_facts(facts)
     if cached and cached.get("state") == "ok" and static_fresh:
@@ -770,7 +1146,7 @@ def probe_place(place, fresh=False, now=time.time):
     merged = dict(static, **dynamic)
     data = {"state": "ok", "ts": nowt, "type": typ, "facts": merged,
             "static": static, "dynamic": dynamic, "static_ts": static_ts, "dynamic_ts": nowt}
-    write_cache(name, data, conn, typ)
+    _store_cache(name, data, conn, typ)
     return data
 
 
@@ -1275,19 +1651,42 @@ def write_grant(kv, ack=""):
     return None
 
 
-def probe_all(places, fresh=False):
-    """并行探测，每处按 probe_timeout() 超时；多处并行，整体不随着处数线性变长。"""
+def probe_all(places, fresh=False, root=""):
+    """并行探测，每处按 probe_timeout() 超时；多处并行，整体不随着处数线性变长。
+    同一轮两台以上超时、或主控机自己 steal 高/负载超过核数两倍：按主控机慢处理，自动放宽限时，不冷却这些机器。"""
     out = {}
     if not places:
         return out
+    busy0 = master_busy(with_steal=False)
+    base = probe_timeout() * (2 if (busy0 or master_slow_until()) else 1)
     with cf.ThreadPoolExecutor(max_workers=min(8, len(places))) as ex:
-        futs = {ex.submit(probe_place, p, fresh): p for p in places}
+        futs = {ex.submit(probe_place, p, fresh, time.time, root, base): p for p in places}
         for fut in cf.as_completed(futs, timeout=None):
             p = futs[fut]
             try:
                 out[(p["name"], p["type"])] = fut.result()
             except Exception as e:
                 out[(p["name"], p["type"])] = {"state": "unreachable", "facts": {}, "ts": time.time(), "error": type(e).__name__}
+    timed = [k for k, v in out.items() if v.get("_timed_out") and v.get("state") != "ok"]
+    nowt = time.time()
+    busy = busy0 or master_busy(with_steal=bool(timed))
+    already_slow = any((out.get(k) or {}).get("state") == "slow" for k in timed)
+    if timed and (len(timed) >= 2 or busy or already_slow):
+        mark_master_slow(nowt)
+        by_key = {(p["name"], p["type"]): p for p in places}
+        for k in timed:
+            if (out.get(k) or {}).get("state") == "slow":
+                continue
+            p = by_key.get(k)
+            v = out.get(k) or {}
+            prev_fails = int(_fnum(v.get("_prev_fails"), 0))
+            raw = {"state": "slow", "static": v.get("static") or {},
+                   "static_ts": v.get("static_ts", 0), "dynamic": v.get("dynamic") or {}}
+            out[k] = _slow_data(p, nowt, raw, prev_fails)
+    for v in out.values():
+        for k in list(v):
+            if str(k).startswith("_"):
+                v.pop(k, None)
     return out
 
 
@@ -1499,12 +1898,20 @@ def render_now(places, probed, rules):
             no = "；".join(parts) or "-"
             if facts.get("claude") == "yes" and p["type"] != "local":
                 no = ("要核对：远程有 claude 命令；" + no) if no != "-" else "要核对：远程有 claude 命令"
+            if r.get("probe_note"):
+                no = r["probe_note"] if no == "-" else no + "；" + r["probe_note"]
             rows.append((p["name"], p["type"], hw, " ".join(yes) or "-", probe_cell(r), no))
         elif r.get("state") == "noplugin":
-            # 仓库不认识的类型没有本机插件：这处不可用，说清缺什么
             rows.append((p["name"], p["type"], "-", "-", "-", f"没有 {p['type']} 插件"))
+        elif r.get("state") == "slow":
+            rows.append((p["name"], p["type"], "-", "-", "-", r.get("probe_note") or MASTER_SLOW_NOTE))
         else:
-            st = "冷却中（{}内不再探）".format(duration_text(probe_cooldown())) if r.get("state") == "cooldown" else "连不上"
+            if r.get("state") == "cooldown":
+                left = int(r.get("cooldown_remaining") or probe_cooldown())
+                st = "连不上，冷却中（{} 秒后再试）".format(left)
+            else:
+                left = int(r.get("cooldown_remaining") or r.get("cooldown") or 0)
+                st = "连不上" + ("，{} 秒后再试".format(left) if left else "")
             rows.append((p["name"], p["type"], "-", "-", "-", st))
     heads = ("名字", "类型", "核/内存", "能接", "探测(动/静)", "不能接")
     table = [heads] + rows

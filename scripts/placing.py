@@ -1294,7 +1294,21 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     hard = []
     state = (probe or {}).get("state")
     if state != "ok":
-        hard.append({"cooldown": "冷却中", "noplugin": "没有 {} 插件".format(typ)}.get(state, "连不上"))
+        # 探不到/冷却/主控机慢的这处没有可信事实：只报连不上（或慢）和几点再试，不拿空事实推“差 工人/差 构建/核不够”的假原因
+        if state == "cooldown":
+            left = int((probe or {}).get("cooldown_remaining") or (probe or {}).get("cooldown") or 0)
+            why = "连不上，{} 秒后再试".format(left) if left else "连不上"
+        elif state == "slow":
+            why = (probe or {}).get("probe_note") or places_mod.MASTER_SLOW_NOTE
+        elif state == "noplugin":
+            why = "没有 {} 插件".format(typ)
+        else:
+            left = int((probe or {}).get("cooldown_remaining") or (probe or {}).get("cooldown") or 0)
+            why = "连不上" + ("，{} 秒后再试".format(left) if left else "")
+        return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": {}, "labels": [], "plugin": meta,
+                "hard": False, "ok": False, "reasons": [why], "hard_reasons": [why],
+                "free_cpu": 0.0, "free_mem": 0.0, "hot": False, "box": "", "box_unknown": False,
+                "probe_note": (probe or {}).get("probe_note") or ""}
     cool = cooldown_reason(name, ctx.get("project", ""), ctx.get("now"))
     if cool:
         hard.append(cool)
@@ -1419,7 +1433,8 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": facts, "labels": labels, "plugin": meta,
             "hard": hard_ok, "ok": ok, "reasons": hard + resource, "hard_reasons": hard,
             "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0,
-            "box": box["engine"] if box.get("state") == "ok" else "", "box_unknown": typ != "local" and box.get("state") == "unknown"}
+            "box": box["engine"] if box.get("state") == "ok" else "", "box_unknown": typ != "local" and box.get("state") == "unknown",
+            "probe_note": (probe or {}).get("probe_note") or ""}
 
 
 def tier(req):
@@ -1685,7 +1700,7 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
     # 探测全在锁外。probe_all 自己并行；调度循环每轮 fresh，远程、插件场所、本机空出来都能重新接上。
-    probed = places_mod.probe_all(rows, fresh=fresh)
+    probed = places_mod.probe_all(rows, fresh=fresh, root=root)
     boxes = box_rows(rows, engine)   # 这家工人在本机沙箱里看得到什么：单独缓存，不作数才探，也在这儿探完（锁外）
     reap_leases(rows, probed)
     ctx = base_context(root, engine, engine_present)
@@ -1729,7 +1744,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
     skip = mat_skip()   # 远程克隆里没有材料的场所不再探、不再选（材料的事，不冷却）
-    probed = places_mod.probe_all([p for p in rows if p["name"] not in skip], fresh=fresh)   # 锁外探测，锁里绝不 ssh
+    probed = places_mod.probe_all([p for p in rows if p["name"] not in skip], fresh=fresh, root=root)   # 锁外探测，锁里绝不 ssh
     boxes = box_rows(rows, engine)   # 工人沙箱里的也在锁外探；结果自己缓存（10 分钟），排队的 fresh 重估只重探机器，不重探沙箱
     # 任务书点名的材料在本机读不读得到，也在锁外核（起了沙箱的 --probe 一次跑完）；有本机这处、有材料才核
     matl = mat_local(engine, req["mat"], wt or root) if req["mat"] != MAT_EMPTY and any(p["type"] == "local" for p in rows) else None
@@ -1787,7 +1802,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                 row = {"kind": "build" if kind == "build" else "worker",
                        "cpu": req["cpu"], "mem": req["mem"], "pid": owner_pid or os.getpid(), "proc_start": process_start(owner_pid or os.getpid()),
                        "ts": now, "remote_pid": os.environ.get("FAC_REMOTE_PIDFILE", ""),
-                       "job": job, "engine": engine, "role": role, "project": project, "place": ev["name"],
+                       "job": job, "engine": engine, "role": role, "project": project, "root": os.path.abspath(root), "place": ev["name"],
                        "place_type": ev["type"], "conn": ev["conn"], "group": selected["group"]}
                 try:
                     selected["lease_file"] = write_lease(row)
@@ -1805,6 +1820,8 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                                 "grant": "授权：" + grant_text(ev, req, ctx)}, **out_digest([x for x in evs if x is not ev]))
         if ev.get("box"):   # 选中的这处，工具是这家工人沙箱里探到的：说明行里带一句，别让人拿 fac resources 的机器探测来对
             selected["why"]["box"] = "工具按 {} 沙箱里探的算".format(ev["box"])
+        if ev.get("probe_note"):
+            selected["why"]["probe_note"] = ev["probe_note"]
         selected["say"] = say_line(selected)
     return {"requirements": req, "evaluations": evs, "selected": selected, "project": project, "queue": queue, "held": held}
 
@@ -1901,7 +1918,7 @@ def grant_text(ev, req, ctx):
 def say_line(sel, with_out=True):
     """选定场所后打的那一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改。"""
     why = sel.get("why") or {}
-    parts = ["放置：" + place_label(sel["type"], sel["name"])] + [why[k] for k in ("note", "rule", "grant", "box", "also") if why.get(k)]
+    parts = ["放置：" + place_label(sel["type"], sel["name"])] + [why[k] for k in ("note", "probe_note", "rule", "grant", "box", "also") if why.get(k)]
     if with_out:   # 别处都过得去就不写出局；一处别的都没有才说一声
         if why.get("out"):
             parts.append("出局：" + why["out"])
@@ -1968,8 +1985,9 @@ def human_plan(result):
     for ev in result["evaluations"]:
         label = place_label(ev["type"], ev["name"])
         if ev.get("ok"):
-            lines.append("{}：空出 cpu {:.1f}、内存 {:.1f}G{}".format(label, ev.get("free_cpu", 0), ev.get("free_mem", 0),
-                                                                      "（工具按 {} 沙箱里探的算）".format(ev["box"]) if ev.get("box") else "（{}）".format(BOX_UNPROBED) if ev.get("box_unknown") else ""))
+            lines.append("{}：空出 cpu {:.1f}、内存 {:.1f}G{}{}".format(label, ev.get("free_cpu", 0), ev.get("free_mem", 0),
+                                                                      "（工具按 {} 沙箱里探的算）".format(ev["box"]) if ev.get("box") else "（{}）".format(BOX_UNPROBED) if ev.get("box_unknown") else "",
+                                                                      "（{}）".format(ev["probe_note"]) if ev.get("probe_note") else ""))
         else:
             lines.append("{}：{}".format(label, "；".join(ev.get("reasons") or []) or "出局"))
     sel = result.get("selected")
@@ -2060,8 +2078,8 @@ def wait_place(args):
                     with lease_lock():
                         row = {"kind": "worker", "cpu": last["requirements"]["cpu"], "mem": last["requirements"]["mem"], "pid": args.owner_pid or os.getpid(),
                                "proc_start": process_start(args.owner_pid or os.getpid()), "ts": time.time(), "remote_pid": "", "job": args.job,
-                               "engine": args.engine, "role": args.role, "project": last["project"], "place": ev["name"],
-                               "place_type": ev["type"], "conn": ev["conn"], "group": ""}
+                               "engine": args.engine, "role": args.role, "project": last["project"], "root": os.path.abspath(args.root),
+                               "place": ev["name"], "place_type": ev["type"], "conn": ev["conn"], "group": ""}
                         try:
                             sel["lease_file"] = write_lease(row)
                         except OSError:
@@ -2121,6 +2139,10 @@ def main(argv):
     p.add_argument("--project", required=True)
     p.add_argument("--seconds", type=int, default=600)
     p.add_argument("--reason", default="启动失败")
+    p.add_argument("--check-log", default="")   # fac run 的 push/prepare/start 失败：先按同一个判断看要不要冷却
+    p.add_argument("--root", default="")
+    p.add_argument("--stage", default="")
+    p.add_argument("--rc", type=int, default=None)
     p = sub.add_parser("release")
     p.add_argument("--path", required=True)
     p.add_argument("--pid")
@@ -2238,6 +2260,16 @@ def main(argv):
         valid = isinstance(res, dict) and res.get("state") == "ok" and isinstance(res.get("facts"), dict) and bool(res["facts"])
         return 1 if args.need.strip() and places_mod.engine_probes(args.script) and not valid else 0
     if args.cmd == "cooldown":
+        if getattr(args, "check_log", ""):
+            try:
+                with open(args.check_log, encoding="utf-8", errors="replace") as f:
+                    log_text = f.read()
+            except OSError:
+                log_text = ""
+            verdict = places_mod.stage_failure_verdict(args.place, log_text, args.rc, args.root, args.stage)
+            if not verdict.get("cool"):
+                print(verdict.get("note") or places_mod.MASTER_SLOW_NOTE)
+                return 3
         mark_cooldown(args.place, args.project, args.seconds, args.reason)
         return 0
     if args.cmd == "wait":
