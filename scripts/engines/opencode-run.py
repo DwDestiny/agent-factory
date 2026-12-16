@@ -106,6 +106,14 @@ def classify_engine_fault(text):
     return "", ""
 
 
+def note_engine_fault(events=(), extra=""):
+    """最后几个事件和 stderr 一起看，认得出上游明说的毛病就写 engine-fault.txt；认不出、普通错误不写。返回种类。"""
+    fk, fd = classify_engine_fault("\n".join([json.dumps(x, ensure_ascii=False) for x in list(events)[-3:]] + [extra or ""]))
+    if fk:
+        write_engine_fault(fk, fd)
+    return fk
+
+
 # 配置文件内容（OPENCODE_CONFIG_CONTENT）：把这一轮锁死在选定的模型上。
 # 键名依据官方配置文档 https://opencode.ai/docs/config （沙箱不联网，按已知的 1.19.x schema 写）：
 #   model、small_model 选默认模型；agent.compaction / agent.title（以及 summary）是压缩、起标题等内建 agent 的模型；
@@ -630,23 +638,20 @@ if exit_rc and not stop_seen:
     said = last_text or "\n".join(plain_out)
     if said.strip():
         write_text(STDOUT, said if said.endswith("\n") else said + "\n")
+    if last_event_type == "error":   # 上游回 404/401/502 时 opencode 就是带着错误码退的：这一条也要明说，泵才不会只当成“一步没干就退”
+        note_engine_fault(attempt_events)
     raw_f.close()
     write_usage()
     sys.exit(exit_rc)
 if last_event_type == "error":
     say_err("最后一个是 error 事件，不算做成。请看 raw.ndjson 和 stderr.txt")
-    blob = "\n".join([json.dumps(x, ensure_ascii=False) for x in attempt_events[-3:]] + [read_text_file(STDERR)])
-    fk, fd = classify_engine_fault(blob)
-    if fk:
-        write_engine_fault(fk, fd)
+    note_engine_fault(attempt_events)
     raw_f.close()
     write_usage()
     sys.exit(1)
 if not last_text.strip():
     say_err("opencode 没有返回报告（没有非空的 text 事件），不算做成")
-    fk, fd = classify_engine_fault(read_text_file(STDERR))
-    if fk:
-        write_engine_fault(fk, fd)
+    note_engine_fault((), read_text_file(STDERR))
     raw_f.close()
     write_usage()
     sys.exit(1)
