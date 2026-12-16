@@ -72,7 +72,7 @@ add("d15 窄屏上两个 14×14 的图标链接挨着", 1, () => { const a = E({
   const out = page([a, b])(390); const f = of(out, "tap-size"); return f.length === 2 && f[0].level === "卡点" && f[0].width === 390 && String(f[0].detail).indexOf("14×14") === 0; });
 // 真排版页上查出来的三处（2026-12-16）：多行文字的框合并错了（三行以上把左、上边界重复加进去，报成横向截断；一行时竖向的根本不比）；
 // 文字被自己所在那一块里面的子元素（定位的色块、角标）压住，被 related 一刀跳过
-add("d16 三行文字，第三行被切", 1, () => { const c = E({ x: 10, y: 10, w: 200, h: 36, cs: { overflowY: "hidden" } }); T(c, "一二三四五六七八九十", [[10, 10, 192, 19], [10, 28, 192, 19], [10, 46, 16, 19]]);
+add("d16 三行文字，第三行被切", 1, () => { const c = E({ x: 10, y: 10, w: 200, h: 36, cs: { overflowX: "hidden", overflowY: "hidden" } }); T(c, "一二三四五六七八九十", [[10, 10, 192, 19], [10, 28, 192, 19], [10, 46, 16, 19]]);
   const out = page([c])(); const f = of(out, "clipped"); return f.length === 1 && String(f[0].detail).indexOf("竖向截断") === 0 && f[0].level === "卡点" && shape(out); });
 add("d17 一行字被竖向切掉", 1, () => { const c = E({ x: 10, y: 10, w: 200, h: 12, cs: { overflowY: "hidden" } }); T(c, "一行字", [[10, 14, 64, 19]]);
   const out = page([c])(); const f = of(out, "clipped"); return f.length === 1 && String(f[0].detail).indexOf("竖向截断") === 0 && f[0].level === "卡点" && shape(out); });
@@ -113,7 +113,7 @@ add("n13 data-measure=ignore 里的不量", 0, () => { const w = E({ x: 0, y: 0,
 add("n14 大字对比度 3.3：够了", 0, () => { const c = E({ x: 0, y: 0, w: 400, h: 40, cs: { color: "rgb(142, 142, 142)", fontSize: "24px" } }); T(c, "大标题", [[10, 10, 200, 32]]);
   return page([c])().length === 0; });
 add("n15 宽屏不量点击区域", 0, () => page([E({ x: 10, y: 10, w: 14, h: 14, tag: "a", attrs: { href: "#" } }), E({ x: 26, y: 10, w: 14, h: 14, tag: "a", attrs: { href: "#" } })])(1440).filter((f) => f.kind === "tap-size").length === 0);
-add("n16 三行文字都在框里", 0, () => { const c = E({ x: 10, y: 10, w: 200, h: 60, cs: { overflowY: "hidden" } }); T(c, "一二三四五六七八九十", [[10, 10, 192, 19], [10, 28, 192, 19], [10, 46, 16, 19]]); return page([c])().length === 0; });
+add("n16 三行文字都在框里", 0, () => { const c = E({ x: 10, y: 10, w: 200, h: 60, cs: { overflowX: "hidden", overflowY: "hidden" } }); T(c, "一二三四五六七八九十", [[10, 10, 192, 19], [10, 28, 192, 19], [10, 46, 16, 19]]); return page([c])().length === 0; });
 add("n17 文字下面垫着的色块（自己那块的子元素，没写定位）", 0, () => { const p = E({ x: 100, y: 600, w: 176, h: 20 }); T(p, "这是一段要读的说明文字", [[100, 600, 176, 19]]);
   const t = E({ x: 100, y: 600, w: 176, h: 20, cls: "bg", cs: WHITE }); p.childNodes.push(t); t.parentNode = p;   // 没写定位的子元素画在字下面，挡不着
   return page([p])().length === 0; });
