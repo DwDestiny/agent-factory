@@ -2340,7 +2340,7 @@ ok "35h 二进制、改权限、改名：内容对不上算对不上，拦下不
 LND() { (cd "$SQ" && FAC_FACTORY_MISMATCH=自检 FAC_HOST="${NOHOST:-fh}" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 bash "$F" land "$1" 标题 "$T/lhbody"); }
 LH="$SQ/_tmp/wt-lh"; git -C "$SQ" worktree add -q -b factory/lh "$LH" origin/main; mkb35 lh
 touch "$DRH/slow"; RUNJ "$SQ" lh _tmp/wt-lh 60 调研 > "$T/ok1" 2>&1 & pk=$!
-i=0; while [ ! -f "$DRH/fac/out/lh/committed" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while [ ! -f "$DRH/fac/out/lh/committed" ] && [ $i -lt 1500 ]; do sleep 0.1; i=$((i+1)); done   # 等到工人在远程落了提交再叫本机分叉；机器慢时派活走到工人要几十秒，上限照那次派活自己的时限（150 秒）
 git -C "$LH" commit -q --allow-empty -m 本机分叉; wait "$pk" 2>/dev/null; k1=$?; rm -f "$DRH/slow"
 wl="$(git -C "$SQ" rev-parse -q --verify refs/fac/lh 2>/dev/null)"; lhf="$(LEASE fh sq35 lh zcode)"
 idle="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("idle"))' "${lhf%% *}" 2>/dev/null)"
