@@ -127,7 +127,8 @@ fac_add_pre() {   # fac_add_pre <活名> <任务书> <角色>
   for r in "$FD/running/$job"-*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && die "同名活正在跑：${job}。等它做完，或换个活名"; done
   [ "$role" != 验收 ] || { brief_still_ok "$src" || die "验收任务书缺“照样要能用的”一节（或这一节是空的），没放进队列。收紧权限、护栏、沙箱、路径判定时逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”"
     python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$src" || exit $?; }   # 要不要界面没二选一：placing.ui_need 说出该写哪一行
-  for k in 作者工作树 工作树; do v="$(sed -n "s/^${k}：[[:space:]]*//p" "$src" | head -1)"; [ -z "$v" ] || [ -e "$v/.git" ] || die "任务书头部的${k}不是工作树（没有 .git）：${v}写项目根相对的路径或绝对路径"; done; return 0; }
+  for k in 作者工作树 工作树; do v="$(awk -v k="${k}：" '/^[[:space:]]*(#|$)/ { exit } index($0, k) == 1 { v = substr($0, length(k) + 1); sub(/^[[:space:]]+/, "", v); print v; exit }' "$src")"   # 只看头部：正文里拿“工作树：”开头说事的不算
+    [ -z "$v" ] || [ -e "$v/.git" ] || die "任务书头部的${k}不是工作树（没有 .git）：${v}。写项目根相对的路径或绝对路径"; done; return 0; }
 # 旧写法过渡一版：从外面敲 fac run、fac accept，不起工人，转成放进队列（派活只留这一个入口）。命令行上的照旧带过去，写成任务书头部；
 # 环境变量只有两个能转（FAC_FACTORY_MISMATCH → 绕过：项目配置、FAC_HOST → 场所：），别的名字点出来，不许悄悄丢。
 # 退出 64：排进去了、这件活还没跑（和跑完的退出码分开，等结果的主控分得清）

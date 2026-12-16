@@ -92,7 +92,7 @@ printf '角色：调研\n引擎：qenv\n资源：cpu=0.1 mem=0.1\n\n# 查\n' | q
 
 # 7. 内部入口照旧：巡园、建验收 skill 是 fac 自己起 run，照样真跑（不转队列）
 : > "$T/sw.out"; bash "$F" sweep enga > "$T/sw.out" 2>&1; a=$?
-has "$(cat "$T/sw.out")" '== enga garden-sweep-' && has "$(cat "$T/sw.out")" '退出 0' && ! has "$(cat "$T/sw.out")" '旧写法' && [ "$(ls -d "$Q"/garden-sweep-* 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; ok "巡园：fac sweep 自己起 run 照旧真跑，不转进队列" $(( a != 0 ? 1 : 0 ))
+[ $a = 1 ] && has "$(cat "$T/sw.out")" '== enga garden-sweep-' && has "$(cat "$T/sw.out")" '巡园没交产出' && ! has "$(cat "$T/sw.out")" '旧写法' && [ "$(ls -d "$Q"/garden-sweep-* 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; ok "巡园：fac sweep 自己起 run 照旧真跑（替身不写结果，跑完说没交产出），不转进队列" $?
 bash "$F" verifier enga > "$T/vf.out" 2>&1; a=$?
 has "$(cat "$T/vf.out")" '== enga verifier 退出 0' && ! has "$(cat "$T/vf.out")" '旧写法' && [ ! -e "$Q/verifier" ]; ok "建验收 skill：fac verifier 自己起 run 照旧真跑" $(( a != 0 ? 1 : 0 ))
 rm -rf "$Q/qg"
