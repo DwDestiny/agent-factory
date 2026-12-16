@@ -204,7 +204,7 @@ scope_missing() { local s; s="$(scope_file)"; [ -f "$s" ] && return 1; [ -n "${F
 scope_require() { local e; e="$(scope_missing)" && die "$e"; return 0; }
 die() { echo "$*" >&2; exit 2; }
 # .factory 里的运行态清单只放这一处：queue 是泵的进出队，pump 是泵的状态。别的 .factory 文件就算被 .gitignore 排除，也照算没入库。
-factory_runtime_dirs='queue pump start.json'   # start.json 是 fac start 的运行记录，不算项目配置没入库
+factory_runtime_dirs='queue pump'
 factory_excludes() { local d; for d in $factory_runtime_dirs; do printf ':(exclude).factory/%s\n' "$d"; done; }
 factory_tree_has() { git -C "$ROOT" ls-tree -r --name-only "$1" -- .factory 2>/dev/null | while read -r f; do
   for d in $factory_runtime_dirs; do case "$f" in ".factory/$d"|".factory/$d/"*) continue 2;; esac; done; echo x; break; done | grep -q .; }
@@ -1960,11 +1960,11 @@ ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交。
   # --beta 发测试版：测试期就是拿来给人试的，发版前条件和整版体验只提醒、不拦，转正式版时再拦
   beta=""; ra=(); for a in "$@"; do case "$a" in --beta) beta=测试版;; *) ra+=("$a");; esac; done; set -- ${ra[@]+"${ra[@]}"}
-  if [ -s "$ROOT/.factory/start.json" ] && python3 -c 'import json,sys
+  if [ -s "$FD/start.json" ] && python3 -c 'import json,sys
 try: d=json.load(open(sys.argv[1],encoding="utf-8"))
 except Exception: sys.exit(1)
-sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$ROOT/.factory/start.json" 2>/dev/null; then
-    die "小活一档不许发版（.factory/start.json 的档位是 tiny/small）：要发版改用全量开工流程：fac start --full"
+sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$FD/start.json" 2>/dev/null; then
+    die "小活一档不许发版（_tmp/factory/start.json 的档位是 tiny/small）：要发版改用全量开工流程：fac start --full"
   fi
   later() { echo "转正式版前要补：$1" >&2; }
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
