@@ -787,10 +787,19 @@ def next_event_id(root, st):
     return max(nid, read_cursor(root) + 1, last + 1)
 
 
+def wake_fingerprint(reason, action):
+    """同一句话的指纹：只差钟点（“到 12-16 10:15 自动再试”里的那种）的算同一句。
+    额度尽那句带着下次再试的时刻，每过一分钟换个时刻，不去掉钟点就又算新话、又叫一次。"""
+    text = reason + "\n" + action
+    text = re.sub(r"\d{1,2}-\d{1,2} \d{1,2}:\d{2}", "某时", text)
+    text = re.sub(r"\d{1,2}:\d{2}(?::\d{2})?", "某时", text)
+    return brief_hash(text)
+
+
 def append_event(root, st, job, reason, action):
     """写一行事件。同一件同一句话 1 小时最多写一次；内容变了才随时再写。返回到底写没写。"""
     key = job + "\x00" + reason
-    content = brief_hash(reason + "\n" + action)
+    content = wake_fingerprint(reason, action)
     ded = st.setdefault("ev_dedupe", {})
     ent = ded.get(key)
     if isinstance(ent, dict):
