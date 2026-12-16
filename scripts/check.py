@@ -210,7 +210,7 @@ def run_script(rid, cmd):
         '$SID sh -c "$CMD" < /dev/null &', "pid=$!", "echo \"$pid\" > \"$RD/run.pid\"; rm -f \"$RD/run.rc\"",
         "# 看门狗：这条连接没了（父进程换了）就停掉它，不留远程孤儿",
         'p0="$PPID"',
-        "( while kill -0 \"$pid\" 2>/dev/null; do [ \"$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')\" = \"$p0\" ] || { kill -TERM -- \"-$pid\" 2>/dev/null || kill -TERM \"$pid\" 2>/dev/null; break; }; sleep 2; done ) &",
+        "( while kill -0 \"$pid\" 2>/dev/null; do [ \"$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')\" = \"$p0\" ] || { kill -s TERM -- \"-$pid\" 2>/dev/null || kill -s TERM \"$pid\" 2>/dev/null; break; }; sleep 2; done ) &",
         "wait \"$pid\"; rc=$?", "echo \"$rc\" > \"$RD/run.rc\"", "exit \"$rc\""])
 
 
@@ -221,9 +221,9 @@ def kill_script(rid):
         "kids() { ps -eo pid=,ppid= 2>/dev/null | awk -v p=\"$1\" '$2==p{print $1}'; }",
         "tree() { for c in $(kids \"$1\"); do tree \"$c\"; done; printf '%s\\n' \"$1\"; }",
         "list=\"$(tree \"$pid\")\"", "[ -n \"$list\" ] || exit 0",
-        "for p in $list; do kill -TERM -- \"-$p\" 2>/dev/null; kill -TERM \"$p\" 2>/dev/null; done",
+        "for p in $list; do kill -s TERM -- \"-$p\" 2>/dev/null; kill -s TERM \"$p\" 2>/dev/null; done",
         "i=0; while [ \"$i\" -lt 20 ]; do left=0; for p in $list; do kill -0 \"$p\" 2>/dev/null && left=1; done; [ \"$left\" = 0 ] && break; sleep 0.25; i=$((i+1)); done",
-        "for p in $list; do kill -0 \"$p\" 2>/dev/null && { kill -KILL -- \"-$p\" 2>/dev/null; kill -KILL \"$p\" 2>/dev/null; }; done",
+        "for p in $list; do kill -0 \"$p\" 2>/dev/null && { kill -s KILL -- \"-$p\" 2>/dev/null; kill -s KILL \"$p\" 2>/dev/null; }; done",
         "rm -f \"$RD/run.pid\""])
 
 

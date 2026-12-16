@@ -59,13 +59,13 @@ ckreset; mkdir -p "$CF/ext/places/boxp"; printf 'repo=code-to-boxp\norder.build=
 bash "$F" check -- true > "$T/o" 2> "$T/e"; r=$?
 [ "$r" = 78 ] && has "$(cat "$T/e")" '要 code-to-boxp=yes' && ! grep -q 'up=1' "$SSHLOG" && ckclean; ok "A3 没授权的场所不传，说清差哪条（code-to-boxp=yes）" $?
 rm -rf "$CF/ext/places/boxp"
-# A4 中途 Ctrl-C：远程进程停掉，占用释放，退出 130
+# A4 中途 Ctrl-C：远程进程和它的子进程停掉，占用释放，退出 130
 ckreset; printf 'ra host ra\n' > "$CF/places"
-bash "$F" check -- sh -c 'echo $$ > "$HOME/job.pid"; sleep 60' > "$T/o" 2> "$T/e" & ckpid=$!
-for i in $(seq 1 100); do [ -s "$RH/ra/job.pid" ] && break; sleep 0.1; done
+bash "$F" check -- sh -c 'echo $$ > "$HOME/job.pid"; sleep 60 & echo $! > "$HOME/kid.pid"; wait' > "$T/o" 2> "$T/e" & ckpid=$!
+for i in $(seq 1 100); do [ -s "$RH/ra/job.pid" ] && [ -s "$RH/ra/kid.pid" ] && break; sleep 0.1; done
 kill -INT "$ckpid"; wait "$ckpid"; r=$?
-jp="$(cat "$RH/ra/job.pid" 2>/dev/null)"; [ -n "$jp" ] && ! alive "$jp"; a=$?; [ "$r" = 130 ] && ckclean; b=$?
-ok "A4 Ctrl-C：退 130，远程进程停了，占用释放（$r$a$b）" $((a + b))
+jp="$(cat "$RH/ra/job.pid" 2>/dev/null)"; kp="$(cat "$RH/ra/kid.pid" 2>/dev/null)"; [ -n "$jp" ] && ! alive "$jp" && [ -n "$kp" ] && ! alive "$kp"; a=$?; [ "$r" = 130 ] && ckclean; b=$?
+ok "A4 Ctrl-C：退 130，远程进程和子进程停了，占用释放（${r}${a}${b}）" $((a + b))
 # A5 没登记远程 → 本机跑，不烦；--local 有远程也在本机跑，不连远程
 ckreset; rm -f "$CF/places"; bash "$F" check -- 'pwd' > "$T/o" 2> "$T/e"; r=$?
 [ "$r" = 0 ] && [ "$(cat "$T/o")" = "$PWD" ] && has "$(cat "$T/e")" 没登记远程打工机 && [ ! -s "$SSHLOG" ]; ok "A5 没登记远程：在本机跑" $?
