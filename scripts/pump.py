@@ -1750,6 +1750,7 @@ def step(root, max_n):
     recover_inflight(root, st)
     save_state(root, st)
     res = pump_round(root, st, step_mode=True, max_n=max_n)
+    st["waiting"] = {w["job"]: w["why"] for w in res["waiting"]}   # fac dispatch status、health 照这个说排着的在等什么
     save_state(root, st)
     out = {"launched": res["launched"], "waiting": res["waiting"], "inflight": len(st.get("inflight", {})),
            "cpu": project_cpu(root, st), "suspended": sorted(st.get("suspended", {}).keys()),

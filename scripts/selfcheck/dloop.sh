@@ -187,6 +187,9 @@ mkdir -p "$pa/_tmp/factory/quota-wait"; printf '4102444800\t1\tdevin\twj\t/x\t60
 o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"
 has "$o" "等额度：wj，devin 额度用完，到 "; r1=$?
 printf '4102444800\t2147483000\tdevin\twj\t/x\t60\t作者\n' > "$pa/_tmp/factory/quota-wait/wj@devin"; o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"
+has "$o" "没人等了"; r1=$((r1+$?))
+# 进程号被别的进程顶了（启动时间对不上）：也算没人等（负向：不比启动时间，红）
+printf '4102444800\t1\tdevin\twj\t/x\t60\t作者\t别的时候起的\n' > "$pa/_tmp/factory/quota-wait/wj@devin"; o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"
 has "$o" "没人等了"; r1=$((r1+$?)); ok "状态：等额度的活说清哪家、到几点" "$r1"
 rm -rf "$pa/_tmp"
 
@@ -405,6 +408,9 @@ has "$o" "调度·pj：在跑 0，排队 0，权重 1"; ok "health：各项目�
 mkdir -p "$pj/.factory/pump" "$pj/.factory/queue/heldjob" "$pj/.factory/queue/freejob"; : > "$pj/.factory/queue/heldjob/brief.md"; : > "$pj/.factory/queue/freejob/brief.md"
 echo '{"suspended":{"heldjob":{"hash":"x","reason":"目标还没说清\u001b[31m"},"gonejob":{"hash":"x","reason":"旧的"}}}' > "$pj/.factory/pump/state.json"; r=""
 for c in health status; do o="$(python3 "$DPY" $c 2>&1)"; has "$o" "停着：heldjob，目标还没说清" && ! has "$o" gonejob && ! has "$o" "停着：freejob" && ! has "$o" "$(printf '\033')" && r="${r}1"; done
+# 排着的说清在等什么：等的活在跑就写在跑；已经在跑的不写（负向：held 不看 waiting，红）
+echo '{"waiting":{"freejob":"等依赖 depa、depb","heldjob":"放不下：满了"},"inflight":{"depa":{},"heldjob":{}}}' > "$pj/.factory/pump/state.json"
+o="$(python3 "$DPY" status 2>&1)"; has "$o" "排着：freejob，等 depa（在跑）、depb 先做完" && ! has "$o" "排着：heldjob"; ok "status：排着的活写出在等什么、等的那件在不在跑" $?
 echo '[1]' > "$pj/.factory/pump/state.json"; python3 "$DPY" status >/dev/null 2>&1 && r="${r}1"; rm -rf "$pj/.factory/queue" "$pj/.factory/pump/state.json"
 [ "$r" = 111 ]; ok "health、status：被拦下停着的活写出名字和原因，不只算排队；记录写坏了不报错 $r" $?
 python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()-10800)))' > "$T/oldt"

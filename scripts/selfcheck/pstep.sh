@@ -284,7 +284,7 @@ cln
 # ps6b. 作者和它的验收一起放进队列，验收写“依赖：<作者活>”：作者交活验收就派，不等合并；不报“没配验收”（#66）
 #      （负向核对：去掉 own_author_done，验收一直等，红；不看队列，多一条“交活了”，红）
 qjob pown 作者 zcode 0.5 ""; qjob pown-验收 验收 devin 0.5 "依赖：pown"
-runstep 2; J="$(jj)"; hasf "$J" '"launched": ["pown"]' && hasf "$J" '等依赖 pown'; a=$?
+runstep 2; J="$(jj)"; hasf "$J" '"launched": ["pown"]' && hasf "$J" '等依赖 pown' && hasf "$(python3 -c 'import json; print(list(json.load(open(".factory/pump/state.json"))["waiting"].values()))')" '等依赖 pown'; a=$?   # 原因也落进 state.json，status 照它说（负向核对：step 不写 waiting，红）
 waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pown' 100; gone; runstep 2; hasf "$(jj)" '"launched": ["pown-验收"]'; b=$?
 [ "$(evr pown 交活了)" != 1 ]; c=$?; reap1 pown "验收 YES" 1; d=$?
 [ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps6b 先等=$a 交活就派=$b 不误报=$c 验收收到=$d--"; cat .factory/pump/events.jsonl "$T/step.out"; }

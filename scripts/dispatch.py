@@ -642,14 +642,19 @@ def project_summary(root, weights):
 
 
 def held(root):
-    """队列里被拦下停着的活和原因：任务书没改就一直不派。只数“排队 1”的话，看着像没机器。"""
-    sus = {}
+    """队列里停着的、排着的各在等什么。停着的：被拦下，任务书没改就一直不派。排着的：泵上一步试放时没放下的原因。
+    只数“排队 1、等了 39 分钟”的话，看着像没机器或卡死了。"""
+    st = {}
     try:
         with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
-            sus = json.load(fh).get("suspended")
-    except (OSError, ValueError, AttributeError):
+            st = json.load(fh)
+    except (OSError, ValueError):
         pass
-    sus = sus if isinstance(sus, dict) else {}
+    sus, wai, fl = [x if isinstance(x, dict) else {} for x in ((st.get(k) if isinstance(st, dict) else {}) for k in ("suspended", "waiting", "inflight"))]
+
+    def clean(s):
+        s = "".join(c if c.isprintable() else " " for c in str(s))
+        return s if len(s) <= 160 else s[:160] + "…"
     out = []
     try:   # 等额度的：fac run 自己在等恢复，占着名字没在干。不说的话看着像跑了几个小时、卡死了
         names = sorted(os.listdir(os.path.join(root, "_tmp", "factory", "quota-wait")))
@@ -667,8 +672,12 @@ def held(root):
             continue
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):
-            why = "".join(c if c.isprintable() else " " for c in str(sus[n].get("reason") or "没写原因"))
-            out.append("  停着：{}，{}".format(n, why if len(why) <= 160 else why[:160] + "…"))
+            out.append("  停着：{}，{}".format(n, clean(sus[n].get("reason") or "没写原因")))
+        elif wai.get(n) and n not in fl:
+            why = str(wai[n])
+            if why.startswith("等依赖 "):   # 依赖的活在跑就说在跑：是在等人交活，不是没机器
+                why = "等 " + "、".join(d + ("（在跑）" if d in fl else "") for d in why[4:].split("、")) + " 先做完"
+            out.append("  排着：{}，{}".format(n, clean(why)))
     return out
 
 

@@ -194,7 +194,10 @@ def quota_row_alive(f, grace=900):
         until, pid = int(f[0]), int(f[1])
     except (ValueError, IndexError):
         return False
-    return pid > 0 and time.time() <= until + grace and process_start(pid) != ""
+    start = process_start(pid) if pid > 0 else ""
+    if len(f) > 7 and f[7] and start != f[7]:
+        return False   # 进程号被别的进程顶了：等的那个早不在了
+    return start != "" and time.time() <= until + grace
 
 
 def worker_done_at(out, since=0):
