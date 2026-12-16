@@ -3,7 +3,7 @@
 set -u
 # 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
 unset ${!FAC_@}
-export FAC_LOADAVG='0.1 0.1 0.1'   # 跑自检的机器自己忙（CI 上常有），会把验收记成环境失败；缺省钉成不忙，要测忙的那几条自己写 9999
+export FAC_LOADAVG='0.1 0.1 0.1'; export FAC_DRIVER_POLL=0.1   # 自检里不等默认的 15 秒问一次进度，夹具明写小的   # 跑自检的机器自己忙（CI 上常有），会把验收记成环境失败；缺省钉成不忙，要测忙的那几条自己写 9999
 H="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"; bad=0; n=0; SC_FAILS=0
 # macOS 没有 timeout：fac selfcheck 起的已经放了 compat，直接 bash scripts/selfcheck.sh 跑的这里补（下面的替身、假远程都照写 timeout）
 command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"
@@ -137,7 +137,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "11	+places.sh +schedproj.sh +rb.sh pump.sh	133" \
     "12	pstep.sh	90" \
     "13	dloop.sh	90" \
-    "14	queue.sh	50"
+    "14	queue.sh	50" \
+    "15	pick.sh	60"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）

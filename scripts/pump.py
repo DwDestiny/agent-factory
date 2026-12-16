@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """持续派活的泵：主管不守着一件件等。只做机械的事——派、收、按规则接下一步；要人判断就退出叫醒。
 
-Input:  .factory/queue/<活名>/brief.md（头部行：角色：、引擎：、资源：、需要：、依赖：、优先：、时限：、最前：、场所：、工作树：、作者工作树：、短验收：，写法见 parse_brief；
+Input:  .factory/queue/<活名>/brief.md（头部行：角色：、引擎：<名字> <理由>（不写由泵按规矩挑）、类型：小改、资源：、需要：、依赖：、优先：、时限：、最前：、场所：、工作树：、作者工作树：、短验收：，写法见 parse_brief；
         绕过：<闸名> <理由> 只认开头几行，见 BYPASS_GATES）；
         占用账 ~/.config/factory/leases/；out 目录本轮新写的 rc 和结论行
 Output: 后台起 fac run；.factory/queue/ready.tsv 记验收审查双 YES；.factory/pump/state.json 泵的状态；
@@ -33,7 +33,7 @@ import placing  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
-HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先", "时限", "最前", "场所", "工作树", "作者工作树", "短验收")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
+HEADER_KEYS = ("角色", "引擎", "类型", "资源", "依赖", "优先", "时限", "最前", "场所", "工作树", "作者工作树", "短验收")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
 # 头部各行的写法（写错了照这个说）：fac add 放进队列以前核一遍，泵扫队列时也核（parse_brief 一处认）
 YES_NO = ("是", "否")
 TICKET_DIR = "internal"   # 内部记号的票放 <本机配置>/internal/<票号>：谁能真把一件活跑起来只认它（scripts/fac 的 internal_ok）
@@ -118,6 +118,37 @@ def cooling(name):
             return time.time() < int(f.read().split()[0]) < time.time() + 691200   # 超过 8 天的是写坏了，不算
     except (OSError, ValueError, IndexError):
         return False
+
+
+def near_limit(root, name):
+    """这家额度快用完：有最近的限流记录（本机 near-limit/<工人>，或本项目输出目录里的 ratelimit/quota-exhausted）。"""
+    now = time.time()
+    try:
+        win = float(os.environ.get("FAC_NEAR_LIMIT_S", 1800))
+    except ValueError:
+        win = 1800.0
+    try:
+        row = read_text(os.path.join(fac_home(), "near-limit", name)).split()
+        t = float(row[0])
+        if now - win < t <= now + 300:
+            return "最近一次限流，额度快用完，先让别家"
+    except (OSError, ValueError, IndexError):
+        pass
+    base = os.path.join(root, "_tmp", "factory")
+    try:
+        jobs = os.listdir(base)
+    except OSError:
+        jobs = []
+    cutoff = now - win
+    for j in jobs:
+        for fn in ("ratelimit.txt", "quota-exhausted.txt"):
+            p = os.path.join(base, j, "out-" + name, fn)
+            try:
+                if os.path.isfile(p) and os.path.getmtime(p) >= cutoff:
+                    return "最近一次限流，额度快用完，先让别家"
+            except OSError:
+                pass
+    return ""
 
 
 QUOTA_TIMES = 4       # 同一件连着这么多次因为额度没跑完，就停下来叫人
@@ -219,6 +250,12 @@ def parse_brief(path):
             out["engine"] = ""
         else:
             out["engine_reason"] = " ".join(ep[1:])
+    if "类型" in seen:
+        no, val = seen["类型"]
+        if len(val.split()) != 1:
+            out["errors"].append("第 {} 行类型写错：{}（写一个词，如“类型：小改”）".format(no, val))
+        else:
+            out["type"] = val
     if "依赖" in seen:
         out["deps"] = [x for x in re.split(r"[,\s]+", seen["依赖"][1]) if x]
     if "优先" in seen:
@@ -549,11 +586,13 @@ def fac_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
 
 
-def pick_engine(root, role, not_engine=""):
+def pick_engine(root, role, not_engine="", typ=""):
     """没写引擎就问 fac next；审查、验收不选作者那家。"""
     cmd = ["bash", fac_path(), "next", role]
     if not_engine:
         cmd += ["--not", not_engine]
+    if typ:
+        cmd += ["--type", typ]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=root)
         first = (p.stdout or "").strip().split()
@@ -853,15 +892,45 @@ def find_author_engine(root, thing, st):
     return ""
 
 
+def origin_host(root):
+    """项目 origin 的主机名（和 fac next 的写法一致，主机不分大小写）。"""
+    try:
+        p = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    u = (p.stdout or "").strip()
+    u = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", u)
+    u = re.sub(r"^[^/@]*@", "", u)
+    return re.split(r"[:/]", u, 1)[0].lower()
+
+
+def avoided_engine(root, eng):
+    """这个项目的地址在 FAC_AVOID 里排掉了这家（带 @主机名的只对 origin 在那儿的项目生效）。"""
+    ohost = origin_host(root)
+    for p in os.environ.get("FAC_AVOID", "").split():
+        name, sep, host = p.partition("@")
+        if sep and (not ohost or host.lower() != ohost):
+            continue
+        if places.family(name) == places.family(eng):
+            return True
+    return False
+
+
 def choose_engine(root, job, spec, st):
     role = spec.get("role", "")
     thing = thing_of(job)
     avoid = find_author_engine(root, thing, st) if role in JUDGE_ROLES else ""
-    eng = spec.get("engine") or ""
-    if role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid):
+    orig = spec.get("engine") or ""
+    eng = orig
+    bad_judge = bool(role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid))
+    if bad_judge:
         eng = ""   # 验收审查写回作者那家也无效：换一家
-    if not eng or cooling(eng):
-        eng = pick_engine(root, role, avoid) or eng   # 写死的那家额度用完了，先给别家；都没有才照写的，由 fac run 等到恢复
+    if not eng or cooling(eng) or near_limit(root, eng) or avoided_engine(root, eng):
+        alt = pick_engine(root, role, avoid, spec.get("type", ""))
+        if alt:
+            eng = alt   # 写死的那家额度快用完/用完了、或者被 FAC_AVOID 排掉，先给别家；都没有才照写的
+        elif orig and not bad_judge:
+            eng = orig
     return eng
 
 
