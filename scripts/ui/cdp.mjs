@@ -224,16 +224,17 @@ function waitChildExit(child, timeoutMs) {
 }
 
 export class ChromeBrowser {
-  constructor({ child, userDir, client, chromePath }) {
+  constructor({ child, userDir, client, chromePath, detached }) {
     this.child = child;
     this.pid = child.pid;
     this.userDir = userDir;
     this.client = client;
     this.chromePath = chromePath;
+    this.detached = !!detached;
     this.closed = false;
     this.exitCleanup = () => {
       if (this.closed) return;
-      try { if (this.pid) process.kill(this.pid, 'SIGKILL'); } catch {}
+      try { killChrome(this); } catch {}
       try { fs.rmSync(this.userDir, { recursive: true, force: true }); } catch {}
     };
     process.on('exit', this.exitCleanup);
@@ -244,18 +245,36 @@ export class ChromeBrowser {
     this.closed = true;
     process.removeListener('exit', this.exitCleanup);
     try { this.client.close(); } catch {}
-    if (this.pid && this.child.exitCode === null && this.child.signalCode === null) {
-      try { process.kill(this.pid, 'SIGTERM'); } catch {}
-      if (!(await waitChildExit(this.child, 1800))) {
-        try { process.kill(this.pid, 'SIGKILL'); } catch {}
-        await waitChildExit(this.child, 1000);
+    if (this.pid) {
+      try { process.kill(this.detached ? -this.pid : this.pid, 'SIGTERM'); } catch {}
+      if (this.child.exitCode === null && this.child.signalCode === null) {
+        await waitChildExit(this.child, 1800);
       }
+      try { process.kill(this.detached ? -this.pid : this.pid, 'SIGKILL'); } catch {}
+      await waitChildExit(this.child, 2000);
     }
-    try { fs.rmSync(this.userDir, { recursive: true, force: true }); } catch {}
+    await removeDir(this.userDir);
   }
 }
 
-export async function launchChrome({ chromePath = null, timeoutMs = 10000, extraArgs = [] } = {}) {
+function killChrome(b) {
+  if (!b.pid) return;
+  try { process.kill(b.detached ? -b.pid : b.pid, 'SIGKILL'); } catch {}
+  try { process.kill(b.pid, 'SIGKILL'); } catch {}
+}
+
+const delayMs = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function removeDir(dir, tries = 30) {
+  for (let i = 0; i < tries; i++) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    if (!fs.existsSync(dir)) return true;
+    await delayMs(100);
+  }
+  return !fs.existsSync(dir);
+}
+
+export async function launchChrome({ chromePath = null, timeoutMs = 30000, extraArgs = [] } = {}) {
   if (typeof WebSocket === 'undefined') throw new Error('node 没有自带 WebSocket：要 node 22 以上');
   const resolved = chromePath || findChrome();
   if (!resolved) throw new Error('找不到本机的 Chrome 或 Chromium：可设 FAC_CHROME=<路径>');
@@ -268,7 +287,8 @@ export async function launchChrome({ chromePath = null, timeoutMs = 10000, extra
     ...extraArgs, 'about:blank',
   ];
   if (process.getuid && process.getuid() === 0) args.unshift('--no-sandbox');
-  const child = spawn(resolved, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const detached = process.platform !== 'win32';
+  const child = spawn(resolved, args, { stdio: ['ignore', 'ignore', 'pipe'], detached });
   let stderr = '';
   let browser = null;
   try {
@@ -292,13 +312,14 @@ export async function launchChrome({ chromePath = null, timeoutMs = 10000, extra
       });
     });
     const client = await CDPClient.connect(wsUrl, Math.min(timeoutMs, 5000));
-    browser = new ChromeBrowser({ child, userDir, client, chromePath: resolved });
+    browser = new ChromeBrowser({ child, userDir, client, chromePath: resolved, detached });
     return browser;
   } catch (err) {
     if (!browser) {
+      try { if (child.pid) process.kill(detached ? -child.pid : child.pid, 'SIGKILL'); } catch {}
       try { if (child.pid) process.kill(child.pid, 'SIGKILL'); } catch {}
       await waitChildExit(child, 800);
-      try { fs.rmSync(userDir, { recursive: true, force: true }); } catch {}
+      await removeDir(userDir);
     }
     throw err;
   }
