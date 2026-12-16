@@ -401,12 +401,11 @@ def read_cooldown(name, now):
     parts = line.split()
     if not parts:
         return None
-    try:
-        until = int(parts[0])
-    except ValueError:
+    until = placing.read_uint_text(line, 1, None)
+    if until is None:
         return None
     if now < until < now + COOLDOWN_MAX_S:
-        return {"until": float(until), "reason": " ".join(parts[1:]) or "额度用完"}
+        return {"until": float(until), "reason": placing.safe_text(" ".join(parts[1:]), False) or "额度用完"}
     return None
 
 
@@ -551,15 +550,12 @@ def read_quota_waits(root):
                 parts = f.read().rstrip("\n").split("\t")
             if len(parts) < 4:
                 continue
-            int(parts[0])
-            int(parts[1])
+            if placing.parse_uint(parts[0]) is None or placing.parse_uint(parts[1]) is None:
+                continue
         except (OSError, ValueError, IndexError):
             continue
-        try:
-            until = int(parts[0])
-            if not 0 < until < 10 ** 10:
-                continue
-        except (TypeError, ValueError):
+        until = placing.parse_uint(parts[0], None)
+        if until is None or not 0 < until < 10 ** 10:
             continue
         job = clean_text(parts[3]) or clean_text(name.split("@")[0])
         engine = clean_text(parts[2])
