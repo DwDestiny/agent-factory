@@ -1773,6 +1773,15 @@ c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]
 ok "插件自带 driver：fac run 直接调它的七个动作，不走 remote.sh；主体写 rc/cost（host 记 <类型>:<名>）并释放租约" $rc16e
 rm -rf "$CF/ext/places/fakesess"; printf 'rh host fh\n' > "$CF/places"
 
+# 16e2. 心跳的进展数：往证据目录写、接着改已经改过的文件，都算在动（_tmp 被忽略、改动文件数不变）；什么都没写的不变
+#       （负向核对：beat 不算证据目录，第二个数不变，红；不算 git diff，第三个数不变，红）
+mkdir -p "$T/hb/wt/_tmp/evidence" "$T/hb/out/o"
+(cd "$T/hb/wt" && git init -q && echo _tmp > .gitignore && echo a > f && git add -A && git -c user.name=t -c user.email=t@t commit -qm a && echo b >> f
+  out="$T/hb/out"; eval "$(sed -n '/^beat() {/,/^}/p' "$H/scripts/drivers/remote-runner.sh")"
+  beat; beat; echo 证据 > _tmp/evidence/e; beat; echo c >> f; beat)
+read -r h1 h2 h3 h4 _ <<<"$(awk '{printf "%s ", $2 ":" $3}' "$T/hb/out/heartbeat")"
+[ -n "$h4" ] && [ "$h1" = "$h2" ] && [ "$h2" != "$h3" ] && [ "$h3" != "$h4" ]; ok "心跳：往证据目录写、接着改同一个文件都算有进展，没动的不算（${h1} ${h2} ${h3} ${h4}）" $?
+
 # 16f. 心跳卡住判据：三项进展都不变到阈值就写 stall.log 和台账；任一项变了不报
 #     （负向核对：不解析 hb 第一条红；不看进展只要有 hb 就报，第二条红）
 mkdir -p "$XF/fakestall"
@@ -1926,10 +1935,10 @@ ok "fac run 选定后打一行：放哪、哪条规则、哪项授权、别处�
 printf 'fq host fq\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; rm -f .factory/config
 mklease 本机 local '' busy zcode worker 99 1 $$
 for j in wh2 wh3; do mkdir -p "_tmp/factory/$j"; printf '# 任务\n资源：cpu=2 mem=3。\n' > "_tmp/factory/$j/brief.md"; done
-env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=4 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh2 "$SP" 60 审查 > "$T/wh2" 2>&1 & wh2pid=$!
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=120 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh2 "$SP" 60 审查 > "$T/wh2" 2>&1 & wh2pid=$!
 for i in $(seq 1 40); do grep -q '排队：第 1 位（共 1 件在等）' "$T/wh2" 2>/dev/null && break; sleep 0.2; done
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh3 "$SP" 60 审查 > "$T/wh3" 2>&1; a=$?
-wait $wh2pid 2>/dev/null || :
+kill -TERM $wh2pid 2>/dev/null; wait $wh2pid 2>/dev/null || :   # 前一件一直排到后一件看完再收掉：只等 4 秒的话，慢机器上后一件起来时它已经不排了（2026-12-16 macOS CI 红过）
 grep -qF -- '排队：第 1 位（共 1 件在等）。在等空位：远程 fq（整台不够空）' "$T/wh2" && grep -qF -- '排队：第 2 位（共 2 件在等）。在等空位：远程 fq（整台不够空）' "$T/wh3" && [ "$a" = 75 ] && grep -qF -- '排队：第 2 位（共 2 件在等）' _tmp/factory/wh3/out-zcode/placement.err && [ "$(tail -1 "$T/wh3")" = '没派出去：排队超过 0 分钟，各处都放不下' ]; b=$?
 [ "$b" = 0 ] || { echo "--20b wh3 rc=${a}"; cat "$T/wh3" | cut -c1-200; }
 ok "排队时打一行：在等什么、排第几位；fac 的输出里实时有，placement.err 留档" $b

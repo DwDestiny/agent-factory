@@ -136,13 +136,15 @@ fac_ticket() { local d="$CFG/internal" id; id="t-$(od -An -N8 -tx1 /dev/urandom 
 fac_ancestor() { local p="$PPID" i; for ((i = 0; i < 200; i++)); do [ "$p" -gt 1 ] || return 1; [ "$p" = "$1" ] && return 0
   p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; case "$p" in ''|*[!0-9]*) return 1;; esac; done; return 1; }
 # 换版本当口：老版本的 fac 正等额度、正换场所重选，到点会用新版脚本接着跑（exec "$0" run），手里没有票。只认泵派出去的那一个：
-# 自己是泵账上这件活那个进程的子孙，引擎、角色也对得上。别的（主控以前手敲的、外面冒充的）照样转进队列，活不丢。过渡一版，下一版删
-internal_resume() {   # internal_resume <活名> <引擎> <角色>
+# 自己是泵账上这件活那个进程的子孙，引擎、角色、工作树也对得上（验收不比工作树：账上记的是作者那棵，跑在另建的那棵里）。别的（主控以前手敲的、外面冒充的）照样转进队列，活不丢。过渡一版，下一版删
+internal_resume() {   # internal_resume <活名> <引擎> <角色> <工作树>
   local p
   { [ "${FAC_RESUME:-0}" -gt 0 ] || [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_POLL_RETRY:-0}" -gt 0 ]; } 2>/dev/null || return 1
-  p="$(python3 -c 'import json, sys
+  p="$(python3 -c 'import json, os, sys
 x = (json.load(open(sys.argv[1], encoding="utf-8")).get("inflight") or {}).get(sys.argv[2]) or {}
-print(int(x.get("pid") or 0) if x.get("engine") == sys.argv[3] and x.get("role") == sys.argv[4] else 0)' "$ROOT/.factory/pump/state.json" "$1" "$2" "$3" 2>/dev/null)"
+wt = x.get("worktree") or ""
+same = sys.argv[4] == "验收" or (wt and os.path.realpath(wt) == os.path.realpath(sys.argv[5]))
+print(int(x.get("pid") or 0) if same and x.get("engine") == sys.argv[3] and x.get("role") == sys.argv[4] else 0)' "$ROOT/.factory/pump/state.json" "$1" "$2" "$3" "$4" 2>/dev/null)"
   [ "${p:-0}" -gt 1 ] 2>/dev/null && fac_ancestor "$p"; }
 internal_ok() { local f v; [ -n "$fac_internal" ] || { internal_resume "$@"; return $?; }; case "$fac_internal" in *[!A-Za-z0-9_-]*) return 1;; esac
   f="$CFG/internal/$fac_internal"; [ -f "$f" ] || return 1; v="$(head -1 "$f" 2>/dev/null)"
@@ -1267,7 +1269,7 @@ run)
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   # 外面敲的（没有泵发的票）：不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
-  internal_ok "$job" "$eng" "$role" || { tq=("角色=$role" "引擎=$eng 命令行点名" "$([ "$role" = 验收 ] && echo 作者工作树 || echo 工作树)=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
+  internal_ok "$job" "$eng" "$role" "$wt" || { tq=("角色=$role" "引擎=$eng 命令行点名" "$([ "$role" = 验收 ] && echo 作者工作树 || echo 工作树)=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
     [ -z "$fac_mismatch_cli" ] || tq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || tq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$b" "$role" "${tq[@]}"; }
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
@@ -1964,7 +1966,7 @@ accept)
   brief_still_ok "$FD/$job/brief.md" || block 验收任务书 "$job" "验收任务书缺“照样要能用的”一节（或这一节是空的），没开工。收紧权限、护栏、沙箱、路径判定时，逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”。照这样补进任务书正文："$'\n'"## 照样要能用的"$'\n'"没有收紧"$'\n'"队列里已有的老任务书也照这两行补进 .factory/queue/<活名>/brief.md 正文，再让泵派"
   grep -q '^短验收：' "$FD/$job/brief.md" 2>/dev/null && short=1
   # 外面敲的（没有泵发的票）：不建验收工作树、不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
-  internal_ok "$job" || { aq=("角色=验收" "引擎=$eng 命令行点名" "作者工作树=$src"); bmin="$(sed -nE 's/^[-* ]*时限(：|:)[^0-9]{0,24}([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
+  internal_ok "$job" "$eng" 验收 "$src" || { aq=("角色=验收" "引擎=$eng 命令行点名" "作者工作树=$src"); bmin="$(sed -nE 's/^[-* ]*时限(：|:)[^0-9]{0,24}([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
     { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && aq+=("时限=$(( (tmo + 59) / 60 )) 分钟"); [ "$short" = 0 ] || aq+=("短验收=是"); [ -z "${FAC_AUTHOR:-}" ] || aq+=("改动作者=$FAC_AUTHOR")
     [ -z "$fac_mismatch_cli" ] || aq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || aq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$FD/$job/brief.md" 验收 "${aq[@]}"; }
   # 验收要不要界面是二选一：任务书没写、项目 .factory/config 也没声明，就不建验收工作树、不派，说清写哪一行（判断和 fac plan 同在 placing.ui_need）

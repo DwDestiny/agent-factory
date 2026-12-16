@@ -68,6 +68,7 @@ reset_disp() { stop_disp; GEN=$((GEN+1)); export STEPGEN=$GEN
   python3 -c 'import fcntl,sys; p=sys.argv[1]; lk=open(p+".lock","w"); fcntl.flock(lk, fcntl.LOCK_EX); open(p+".gen","w").write(sys.argv[2])' "$T/reg.json" "$GEN"
   rm -f "$DD/projects" "$DD/pause" "$CF/shares" "$T/reg.json" "$T/steplog" "$T/disp.out"; rm -rf "$T/proj"; mkdir -p "$T/proj"; }
 run_disp() {   # 前台起调度室（后台跑着），轮间隔调小、签名变化立刻进下一轮
+  rm -f "$T/disp.out"   # 同 run_vdisp：别让后面的等待读到上一次的输出
   FAC_DISPATCH_STEP="$T/step.py" STEPREG="$T/reg.json" STEPLOG="$T/steplog" CAP="${CAP:-2}" \
   FAC_DISPATCH_ROUND_S=0.8 FAC_DISPATCH_POLL=0.2 FAC_DISPATCH_VERBOSE=1 \
   FAC_DISPATCH_STARVE_S="${STARVE:-1800}" FAC_DISPATCH_STEP_TMO="${STMO:-120}" \
@@ -380,7 +381,8 @@ for f in dispatch.py placing.py places.py pump.py fac; do cp "$H/scripts/$f" "$v
 cp "$H/scripts/engines/fac-path.sh" "$vs/scripts/engines/"   # places.py 进口时要读它
 printf '# x\n> 9.9.8 · t\n' > "$vs/SKILL.md"
 reset_disp
-run_vdisp() {   # 参数照传（--service：systemd 装的）。INVOCATION_ID 一直带着：从别的 systemd 服务里开的终端就有它，前台跑的不能因此说“会拉起新的”（负向核对：认它，前一条红。2026-12-15 CI 抓到的）
+run_vdisp() {   # 先删上一次的输出：留着的话，新进程还没起来就会读到旧的“调度室在跑”，抢先改了版本行，新进程起来看到的已经是新版本，永远不退（2026-12-16 远程机上挂了 25 分钟）
+  rm -f "$T/vdisp.out"   # 参数照传（--service：systemd 装的）。INVOCATION_ID 一直带着：从别的 systemd 服务里开的终端就有它，前台跑的不能因此说“会拉起新的”（负向核对：认它，前一条红。2026-12-15 CI 抓到的）
   env FAC_DISPATCH_STEP="$T/step.py" STEPREG="$T/reg.json" STEPLOG="$T/steplog" CAP=1 \
   FAC_DISPATCH_ROUND_S=0.8 FAC_DISPATCH_POLL=0.2 INVOCATION_ID=x \
   python3 "$vs/scripts/dispatch.py" "$@" run > "$T/vdisp.out" 2>&1 & DPID=$!
@@ -388,13 +390,13 @@ run_vdisp() {   # 参数照传（--service：systemd 装的）。INVOCATION_ID �
 run_vdisp
 waitfor 'grep -q "调度室在跑" "$T/vdisp.out"' 100; r1=$?
 touch "$vs/scripts/pump.py"   # 换版本动了泵那一半，dispatch.py 一个字没动
-waitfor 'grep -q "重新起一次" "$T/vdisp.out"' 300; r2=$?
+waitfor 'grep -q "重新起一次" "$T/vdisp.out"' 300; r2=$?; [ "$r2" = 0 ] || kill "$DPID"   # 没等到就收掉，不陪它等到整片超时
 wait "$DPID" 2>/dev/null; r3=$?; DPID=""
 [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "换版本：动了 pump.py（dispatch.py 没动）一轮完干净退出，前台的说重新起一次" $?
 run_vdisp --service
 waitfor 'grep -q "调度室在跑" "$T/vdisp.out"' 100; r1=$?
 printf '# x\n> 9.9.9 · t\n' > "$vs/SKILL.md"   # 只改版本行，scripts 一个没动
-waitfor 'grep -q "systemd 会拉起新的" "$T/vdisp.out"' 300; r2=$?
+waitfor 'grep -q "systemd 会拉起新的" "$T/vdisp.out"' 300; r2=$?; [ "$r2" = 0 ] || kill "$DPID"
 grep -q "重新起一次" "$T/vdisp.out"; r3=$?
 wait "$DPID" 2>/dev/null; r4=$?; DPID=""
 [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" != 0 ] && [ "$r4" = 0 ]; ok "换版本：只改 SKILL.md 版本行也退出；systemd 装的只说会拉起新的" $?

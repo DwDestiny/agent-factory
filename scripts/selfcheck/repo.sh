@@ -98,13 +98,15 @@ for c, l in zip(cs, out):   # 每个提交各一张回执，照单件验过的�
     z, x, lg, code = l.split("\x1f")
     open(rd + "/v2-" + z, "w").write("VERIFIED\t%s\t%s\t自检\tv2\t%s\t%s\t%s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), br, code, x, z))
 PY40
-p40=$?; t0="$(now)"; o="$(rcv . main)"; t1="$(now)"; ms=$((t1-t0))
+p40=$?; mkdir -p "$T/cnt"; : > "$T/cnt.log"   # 数起了多少次 python3，不卡秒表：慢机器上同样的活能差五六倍（2026-12-16 macOS CI 红过）
+for c in python3; do printf '#!/bin/sh\necho %s >> "%s"\nexec "%s" "$@"\n' "$c" "$T/cnt.log" "$(command -v $c)" > "$T/cnt/$c"; chmod +x "$T/cnt/$c"; done
+o="$(PATH="$T/cnt:$PATH"; rcv . main)"; calls="$(wc -l < "$T/cnt.log" | tr -d ' ')"
 git checkout -q -b rel13 origin/main; for i in $(seq 1 13); do echo "m$i" >> i.js; git commit -qam "q$i"; done
 bash "$F" receipt "$PWD" --user 十三件看过 >/dev/null 2>&1; o13="$(rcv . main)"
 git checkout -q -b reld origin/main; mkdir -p docs; echo 说明 > docs/guide.md; git add docs/guide.md; git commit -qm 先改说明; echo k >> i.js; git commit -qam 再改功能   # 第一件是纯文档（脚本认定），和后一件合开一张：认了第一件也要接着试整段（负向核对：认下就不试，红）
 bash "$F" receipt "$PWD" --user 两件看过 >/dev/null 2>&1; od="$(rcv . main)"
-has "$o" 'rc=0 UNCOV=\[\]' && [ "$ms" -lt 5000 ] && has "$o13" 'rc=0 UNCOV=\[\]' && has "$od" 'rc=0 UNCOV=\[\]'; r=$?; [ $r = 0 ] || { echo "--认回执快慢 p40=$p40 ms=$ms--"; cat "$T/rp40"; echo "$o"; echo "$o13"; echo "$od"; }
-ok "40 件各有回执的 5 秒内认完（这次 ${ms} 毫秒）；13 件合开一张回执的也认得出；第一件是纯文档、和后一件合开一张的也认" $r
+has "$o" 'rc=0 UNCOV=\[\]' && [ "$calls" -gt 0 ] && [ "$calls" -lt 10 ] && has "$o13" 'rc=0 UNCOV=\[\]' && has "$od" 'rc=0 UNCOV=\[\]'; r=$?; [ $r = 0 ] || { echo "--认回执快慢 p40=$p40 起了 $calls 次--"; cat "$T/rp40"; echo "$o"; echo "$o13"; echo "$od"; }
+ok "40 件各有回执的一次算完，不是一件起一遍 python3（共起 ${calls} 次，负向核对：改回一件一件算，红）；13 件合开一张回执的也认得出；第一件是纯文档、和后一件合开一张的也认" $r
 git checkout -q relx; git branch -qD relc relp rel13 reld 2>/dev/null; for f in _tmp/factory/receipts/v2-*; do [ -e "$f" ] || continue; grep -qxF "$f" "$T/rc.before" || rm -f "$f"; done
 git checkout -q relx; git branch -qD relm relo; rm -rf _tmp/factory/relm[123]
 popd >/dev/null
