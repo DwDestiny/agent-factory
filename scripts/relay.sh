@@ -11,7 +11,9 @@
 # 中转仓：origin 在 github.com 上就是 origin 自己；否则 FAC_RELAY_REPO（只能是自己账号下的），缺省 <gh 的登录账号>/fac-relay。地址、名字都以 gh 查到的为准（改名、转移过也对）
 # 动作：
 #   url                              打出中转仓地址（不带用户名口令）
-#   ensure                           中转仓没有就用 gh 建一个私有的；已经有了、或 origin 本来就在 GitHub 上：只核不放。打出一行中转仓地址
+#   check                            一站式依赖与 GitHub 权限体检：逐项查 gh 安装、登录、repo 权限，项目 origin 类型，有效授权和候选私有中转仓状态；都就绪退出 0，缺东西退出 1 并列出修复命令
+#   resolve                          给 needs_origin=yes 场所插件 driver 的统一入口：origin 已在 GitHub 上输出 mode=origin + 脱敏 URL + 空前缀；否则校验授权，没有中转仓就建私有仓（带默认分支），输出 mode=relay + URL + 项目前缀
+#   ensure                           中转仓没有就用 gh 建一个私有的（带 README 生成默认分支，临时分支才能干净删掉）；已经有了、或 origin 本来就在 GitHub 上：只核不放。打出一行中转仓地址
 #   push <本地提交> <分支> [--force]  推到中转仓的 <项目前缀>/<分支>，打出一行“<中转仓里的分支> <提交号>”。--force 只许用在自己项目前缀下的这一条
 #   fetch <分支> [--force]           把中转仓的 <项目前缀>/<分支> 取到本地 refs/fac/relay/<分支>，打出一行“<本地引用> <提交号>”。不看授权：关了以后也要能把那边推回来的东西取走
 #   drop <分支>…                     删中转仓里这个项目的这几条分支，只删 <项目前缀>/ 前缀下的；已经不在的说一声算成功，删不掉说出来、退出非 0。不看授权
@@ -21,7 +23,7 @@
 # 任何输出不打凭据：地址里带的用户名口令一律抹掉，git、gh 的报错也先抹再打；不让 git、gh 交互式问口令。
 # 中转仓走 http、https 时只认 gh 的登录态（credential.helper 只留 gh auth git-credential）；origin 自己带着凭据的，照它的用。
 # 环境变量：FAC_PROJECT_ROOT（项目根，缺省当前仓库的根）、FAC_PROJECT（项目名，缺省根目录名）、FAC_RELAY_REPO（中转仓，owner/repo 或 repo；也可以写在
-#   ~/.config/factory/config）、FAC_RELAY_TIMEOUT（一条 gh、git 几秒没返回算失败，缺省 60，1 到 86400 的整数）。
+#   ~/.config/factory/config）、FAC_RELAY_TIMEOUT（一条 gh、git 几秒没返回算失败，缺省 60，1 到 86400 的整数；没设环境变量时读 ~/.config/factory/config）。
 set -u
 # 文件所在目录的真路径：文件本身是软链接就逐级解开。不用 readlink -f：旧 macOS 没有
 rdir() { local p="$1" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
@@ -38,10 +40,15 @@ mkdir "$WD/nohooks"   # 推的时候 core.hooksPath 指到这个空目录：pre-
 say() { if [ "$act" = stale ]; then printf '%s\n' "$*"; else printf '%s\n' "$*" >&2; fi; }   # stale 的结果给 fac health 原样列出，走标准输出
 die() { say "中转：$*"; exit 1; }
 # 地址里的用户名口令抹掉：https://用户:口令@主机/… → https://主机/…
-redact() { sed -E 's#://[^/@ ]+@#://#g'; }
+redact() { sed -E 's#://[^/@ ]+@#://#g; s#([Hh][Tt][Tt][Pp][Ss]?://[^[:space:]?#]+)[?#][^[:space:]]*#\1#g'; }
 # 一条 gh、git 最多 FAC_RELAY_TIMEOUT 秒，到点退出 124 当失败。只许 1 到 86400 的整数：0 会被 timeout 当成不限时，负数、小数让它退 125
-T_RELAY="${FAC_RELAY_TIMEOUT:-60}"
-case "$T_RELAY" in *[!0-9]*|'') say "超时变量不合法：FAC_RELAY_TIMEOUT=${FAC_RELAY_TIMEOUT:-空}。要 1 到 86400 的整数（秒），空着用默认值 60"; exit 2;; esac
+if [ -n "${FAC_RELAY_TIMEOUT:-}" ]; then T_RELAY="$FAC_RELAY_TIMEOUT"; T_SHOW="$FAC_RELAY_TIMEOUT"
+else
+  T_RELAY="$(grep -m1 '^FAC_RELAY_TIMEOUT=' "$CFG/config" 2>/dev/null | cut -d= -f2- | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  T_SHOW="${T_RELAY:-空}"
+  [ -n "$T_RELAY" ] || T_RELAY=60
+fi
+case "$T_RELAY" in *[!0-9]*|'') say "超时变量不合法：FAC_RELAY_TIMEOUT=${T_SHOW}。要 1 到 86400 的整数（秒），空着用默认值 60"; exit 2;; esac
 if [ "$T_RELAY" -lt 1 ] || [ "$T_RELAY" -gt 86400 ]; then say "超时变量不合法：FAC_RELAY_TIMEOUT=${T_RELAY}。要 1 到 86400 的整数（秒），空着用默认值 60"; exit 2; fi
 g() { timeout "$T_RELAY" "$@"; }
 twhy() { if [ "$1" = 124 ]; then printf '%s 秒内没返回（超时）' "$T_RELAY"; else printf '退出 %s' "$1"; fi; }
@@ -106,6 +113,7 @@ print("|".join([o.get("login") or "", d.get("name") or "", d.get("visibility") o
   SLUG="$OWNER/$NAME"
   case "$URL" in http://*|https://*) GITC+=(-c credential.helper= -c 'credential.helper=!gh auth git-credential');; esac   # 走 http、https 的只认 gh 的登录态
 }
+not_found_err() { grep -qiE 'HTTP 404|404: Not Found|Could not resolve to a Repository' "$WD/err" 2>/dev/null; }   # 明确是仓库不存在，不是 5xx/超时/网络/权限异常
 relay_url() { lookup || die "查不到中转仓 ${SLUG}（$(twhy "$RC")）$(tail -n 1 "$WD/err" | redact)。先 relay.sh ensure，或看 gh 登录了没有"; same_place; }
 same_place() {   # 全局 git 配置里的 insteadOf、pushInsteadOf 也会换地址：换成 ssh 这类、还是同一个仓库的放行，换到别处的不动
   local u k s
@@ -159,17 +167,119 @@ ensure)
   granted || { say "没开 GitHub 中转（${G_WHY}），不动。要用得先问用户，再 fac resources --grant relay-github=yes --relay-ack <用户同意时说的话>"; exit 1; }
   relay_slug
   if [ "$kind" = github ]; then relay_url; repo_ok || exit 1; say "origin 本来就在 GitHub 上，不用另建中转仓"
-  elif g gh repo view "$SLUG" --json name >/dev/null 2>&1; then relay_url; repo_ok || exit 1; say "中转仓已经有了"
-  else
+  elif lookup; then relay_url; repo_ok || exit 1; say "中转仓已经有了"
+  elif not_found_err; then
     # 建以前先核名字：只许建在当前登录账号自己名下（组织账号暂不支持），别人的、组织的建不了也不去试
     case "$SLUG" in */*) ;; *) gh_login || exit 1; SLUG="$LOGIN/${SLUG:-fac-relay}";; esac
     gh_login || exit 1
     [ "$(lower "${SLUG%%/*}")" = "$(lower "$LOGIN")" ] || die "中转仓只能建在当前 gh 登录账号 ${LOGIN} 自己名下，FAC_RELAY_REPO 给的是 ${SLUG}；组织账号的中转暂不支持"
-    g gh repo create "$SLUG" --private --description 'fac 中转：派活用的分支，用完就删' >"$WD/out" 2>"$WD/err" </dev/null; rc=$?
+    g gh repo create "$SLUG" --private --add-readme --description 'fac 中转：派活用的分支，用完就删' >"$WD/out" 2>"$WD/err" </dev/null; rc=$?
     [ "$rc" = 0 ] || { redact < "$WD/err" | tail -n 5 >&2; die "建不了中转仓 ${SLUG}（$(twhy "$rc")）"; }
     relay_url; repo_ok || exit 1; say "建好了私有中转仓"
+  else
+    die "查不到中转仓 ${SLUG}（$(twhy "$RC")）$(tail -n 1 "$WD/err" | redact)。不是 404，先确认网络和 gh 服务正常，不盲目建仓"
   fi
   printf '%s\n' "$(printf '%s' "$URL" | redact)";;
+check)
+  fail=0
+  say "GitHub 中转体检："
+  if command -v gh >/dev/null 2>&1; then
+    say "  gh：已安装"
+    g gh auth status >"$WD/auth" 2>&1; arc=$?
+    if [ "$arc" = 0 ]; then
+      say "  gh 登录：已登录"
+      if grep -q 'Token scopes:' "$WD/auth"; then
+        if grep 'Token scopes:' "$WD/auth" | grep -qE "'repo'|(^|[^[:alnum:]_:])repo([^[:alnum:]_:]|$)"; then
+          say "  Token 权限：包含 repo"
+          scope_ok=1
+        else
+          say "  Token 权限：缺少 repo（请跑 gh auth refresh -s repo，否则无法自动建私有中转仓）"
+          scope_ok=0; fail=1
+        fi
+      else
+        say "  Token 权限：未列出 scopes（细粒度令牌），请确认具备私有仓创建与读写权限"
+        scope_ok=1
+      fi
+      gh_ready=1
+    else
+      say "  gh 登录：未登录（请跑 gh auth login -s repo）"
+      gh_ready=0; scope_ok=0; fail=1
+    fi
+  else
+    say "  gh：未安装（先装：brew install gh，或看 https://cli.github.com/ ，再跑 gh auth login -s repo）"
+    gh_ready=0; scope_ok=0; fail=1
+  fi
+  if [ "$kind" = github ]; then
+    slug="$(py_slug "$origin")"
+    if [ -z "$slug" ]; then
+      say "  项目 origin：在 GitHub 上，但地址缺少 owner/repo，无法识别仓库"
+      fail=1
+    else
+      say "  项目 origin：已在 GitHub，无需中转"
+      exit 0
+    fi
+  fi
+  if granted; then
+    say "  中转授权：已开启"
+  else
+    say "  中转授权：未开启（${G_WHY}）。需要时先问用户，再跑 fac resources --grant relay-github=yes --relay-ack \"<用户同意时说的话>\""
+    fail=1
+  fi
+  if [ "$gh_ready" = 1 ] && [ "$scope_ok" = 1 ]; then
+    gh_login || { say "  中转仓：问不到登录账号，先修好 gh 登录"; fail=1; }
+    if [ -n "${LOGIN:-}" ]; then
+      r="${FAC_RELAY_REPO:-}"
+      [ -n "$r" ] || r="$(grep -m1 '^FAC_RELAY_REPO=' "$CFG/config" 2>/dev/null | cut -d= -f2- | tr -d '\r')"
+      r="$(printf '%s' "$r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      case "$r" in
+        *://*|*@*) say "  中转仓：FAC_RELAY_REPO 只写 owner/repo 或 repo，不写地址和令牌"; fail=1;;
+        */*) SLUG="$r";;
+        *) SLUG="$LOGIN/${r:-fac-relay}";;
+      esac
+      if [ -n "${SLUG:-}" ]; then
+        if lookup; then
+          if repo_ok; then say "  中转仓 ${SLUG}：已存在且合规（私有、不是 fork、在当前登录账号名下）"
+          else say "  中转仓 ${SLUG}：不合规，按上面提示处理（或换一个自己的私有仓库 FAC_RELAY_REPO=${LOGIN}/<仓库名>）"; fail=1; fi
+        elif not_found_err; then
+          if [ "$(lower "${SLUG%%/*}")" = "$(lower "$LOGIN")" ]; then
+            say "  中转仓 ${SLUG}：尚未创建，将在首次 ensure/resolve 时通过 GitHub API 自动新建私有仓（自带默认分支）"
+          else
+            say "  中转仓 ${SLUG}：不在当前 gh 登录账号自己名下，建不了；用 ${LOGIN}/<仓库名>"; fail=1
+          fi
+        else
+          say "  中转仓 ${SLUG}：查询失败（$(twhy "$RC")）$(tail -n 1 "$WD/err" | redact)。不是仓库不存在，先确认网络和 gh 服务正常"; fail=1
+        fi
+      fi
+    fi
+  else
+    say "  中转仓：先修好 gh 安装、登录和 repo 权限，再看候选中转仓状态"
+  fi
+  if [ "$fail" = 0 ]; then say " 全部就绪：可直接用 GitHub 中转"; exit 0; fi
+  say " 还有没就绪的，按上面提示修："
+  say "  - 装 gh：brew install gh（macOS）或 https://cli.github.com/ （Linux）"
+  say "  - 首次授权：gh auth login -s repo；已登录缺权限：gh auth refresh -s repo"
+  say "  - 开中转授权（先问用户）：fac resources --grant relay-github=yes --relay-ack \"<用户同意时说的话>\""
+  exit 1;;
+resolve)
+  if [ "$kind" = github ]; then
+    SLUG="$(py_slug "$origin")" || die "origin 在哪判不了"
+    [ -n "$SLUG" ] || die "origin 的地址里认不出 owner/repo：$(printf '%s' "$origin" | redact)"
+    printf 'mode=origin\nurl=%s\nprefix=\n' "$(printf '%s' "$origin" | redact)"; exit 0
+  fi
+  granted || { say "没开 GitHub 中转（${G_WHY}），不动。要用得先问用户，再 fac resources --grant relay-github=yes --relay-ack <用户同意时说的话>"; exit 1; }
+  relay_slug
+  if lookup; then relay_url; repo_ok || exit 1
+  elif not_found_err; then
+    case "$SLUG" in */*) ;; *) gh_login || exit 1; SLUG="$LOGIN/${SLUG:-fac-relay}";; esac
+    gh_login || exit 1
+    [ "$(lower "${SLUG%%/*}")" = "$(lower "$LOGIN")" ] || die "中转仓只能建在当前 gh 登录账号 ${LOGIN} 自己名下，FAC_RELAY_REPO 给的是 ${SLUG}；组织账号的中转暂不支持"
+    g gh repo create "$SLUG" --private --add-readme --description 'fac 中转：派活用的分支，用完就删' >"$WD/out" 2>"$WD/err" </dev/null; rc=$?
+    [ "$rc" = 0 ] || { redact < "$WD/err" | tail -n 5 >&2; die "建不了中转仓 ${SLUG}（$(twhy "$rc")）"; }
+    relay_url; repo_ok || exit 1
+  else
+    die "查不到中转仓 ${SLUG}（$(twhy "$RC")）$(tail -n 1 "$WD/err" | redact)。不是 404，先确认网络和 gh 服务正常，不盲目建仓"
+  fi
+  printf 'mode=relay\nurl=%s\nprefix=%s\n' "$(printf '%s' "$URL" | redact)" "$P";;
 push)
   [ $# -ge 2 ] && [ $# -le 3 ] || die "用法：relay.sh push <本地提交> <分支> [--force]"
   force=""; if [ -n "${3:-}" ]; then [ "$3" = --force ] || die "push 只认 --force"; force=+; fi   # --force 只加在这一条的前面，不波及别的引用

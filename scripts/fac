@@ -1054,9 +1054,34 @@ resources)
   echo "== 工人"
   for g in $(engines); do ok "$g" "$(engine "$g" || echo '没有启动脚本')"; done
   echo "== 代码平台和 CI"
-  ok gh "$(gh auth status >/dev/null 2>&1 && echo 已登录 || echo 未登录)"
-  url=$(git -C "$ROOT" remote get-url origin 2>/dev/null); ok 远端 "${url:-无}"
-  if [ -n "$url" ] && gh auth status >/dev/null 2>&1; then
+  # gh 状态只分四种说法，不打印账号名和 Token：未装、未登录、已登录但缺 repo 权限、已登录（无 scopes 列表的细粒度令牌按已登录算）
+  if ! command -v gh >/dev/null 2>&1; then
+    ok gh "未安装（如需 GitHub 中转/CI/PR，先装 gh 再跑 gh auth login -s repo）"; gh_logged=0
+  else
+    ghout="$(gh auth status 2>&1)"; ghrc=$?
+    if [ "$ghrc" != 0 ]; then
+      ok gh "未登录（如需 GitHub 中转/CI/PR，请先跑 gh auth login -s repo 授权）"; gh_logged=0
+    elif printf '%s\n' "$ghout" | grep -q 'Token scopes:'; then
+      if printf '%s\n' "$ghout" | grep 'Token scopes:' | grep -qE "'repo'|(^|[^[:alnum:]_:])repo([^[:alnum:]_:]|$)"; then
+        ok gh "已登录"; gh_logged=1
+      else
+        ok gh "已登录，但缺少 repo 权限（请跑 gh auth refresh -s repo，否则无法自动建私有中转仓）"; gh_logged=1
+      fi
+    else
+      ok gh "已登录"; gh_logged=1
+    fi
+  fi
+  url=$(git -C "$ROOT" remote get-url origin 2>/dev/null); ok 远端 "$(printf '%s' "${url:-无}" | sed -E 's#://[^/@ ]+@#://#g; s#([Hh][Tt][Tt][Pp][Ss]?://[^[:space:]?#]+)[?#][^[:space:]]*#\1#g')"
+  okind="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import placing; print(placing.origin_kind(sys.argv[2]))' "$HERE" "$url" 2>/dev/null || echo other)"
+  relay_ctx="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import places; print("yes" if places.relay_used() or places.RELAY_KEY in places.read_policy() else "no")' "$HERE" 2>/dev/null || echo no)"
+  if [ "$okind" != github ] && [ "$relay_ctx" = yes ]; then
+    if python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import places; sys.exit(0 if places.relay_grant()[0] else 1)' "$HERE" 2>/dev/null; then
+      ok GitHub中转 "已开授权：可跑 scripts/relay.sh check，首次派工自动识别 origin 并按需建私有中转仓"
+    else
+      ok GitHub中转 "未开授权：项目 origin 不在 GitHub；要用先问用户，再 fac resources --grant relay-github=yes --relay-ack \"<用户同意时说的话>\""
+    fi
+  fi
+  if [ -n "$url" ] && [ "${gh_logged:-0}" = 1 ]; then
     vis=$(cd "$ROOT" && gh repo view --json visibility -q .visibility 2>/dev/null); ok 仓库可见性 "${vis:-查不到}（PUBLIC：GitHub 自带机器免费；PRIVATE：按分钟计费）"
     wf=$(ls "$ROOT"/.github/workflows/*.y*ml 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' '); ok 工作流 "${wf:-没有}"
     grep -ls workflow_dispatch "$ROOT"/.github/workflows/*.y*ml >/dev/null 2>&1 && ok 手动触发 "支持" || ok 手动触发 "不支持（fac ci 只能靠 push 触发）"

@@ -1048,7 +1048,7 @@ REnv bash "$RLY" fetch feat/y > "$T/rlo" 2>&1; re=$?; [ "$(cat "$T/rlo")" = "ref
 git -C "$SP" update-ref -d refs/fac/relay/feat/y; rm -rf "$T/rlwork"; REnv bash "$RLY" drop feat/y >/dev/null 2>&1
 # f. ensure：没有效授权不建；仓库没有就建私有的；有了只核；别人的、组织的仓不去建
 : > "$GH_LOG"; rm -f "$T/rl.made"; printf 'relay-github=no\n' > "$CF/policy"; FAKE_SLUG= REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf0=$?; [ ! -e "$T/rl.made" ] && ! grep -q '^repo create' "$GH_LOG"; f0=$?
-grant; FAKE_SLUG= REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf1=$?; grep -q '^repo create fakeuser/fac-relay --private ' "$GH_LOG" && [ "$(cat "$T/rlo" | tail -n 1)" = "$RLB" ]; f1=$?
+grant; FAKE_SLUG= REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf1=$?; grep -q '^repo create fakeuser/fac-relay --private ' "$GH_LOG" && grep -q '^repo create fakeuser/fac-relay --private --add-readme ' "$GH_LOG" && [ "$(cat "$T/rlo" | tail -n 1)" = "$RLB" ]; f1=$?
 REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf2=$?; has "$(cat "$T/rlo")" '已经有了' && [ "$(grep -c '^repo create' "$GH_LOG")" = 1 ]; f2=$?
 : > "$GH_LOG"; rm -f "$T/rl.made"; FAC_RELAY_REPO=bigorg/relay FAKE_SLUG= REnv bash "$RLY" ensure > "$T/rlo" 2>&1; rf3=$?; [ "$rf3" -ne 0 ] && ! grep -q '^repo create' "$GH_LOG" && has "$(cat "$T/rlo")" '只能建在当前 gh 登录账号'; f3=$?
 # g. origin 地址里带口令（在 github.com 上，中转仓就是 origin）：url 打出来是抹掉的；列不出中转仓时 git 的报错也先抹再打
@@ -1065,6 +1065,95 @@ FAC_PROJECT_ROOT="$T/ab" REnv bash "$RLY" push HEAD same/b > "$T/rlo2" 2>&1; h2=
 case "$r1" in refs/heads/ab-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/same/b) h3=0;; *) h3=1;; esac
 [ "$r1" != "$r2" ] && [ "$(git -C "$RLB" rev-parse "$r1")" = "$s1" ] && [ "$(git -C "$RLB" rev-parse "$r2")" = "$s2" ]; h4=$?
 FAC_PROJECT_ROOT="$T/ab" REnv bash "$RLY" drop same/b >/dev/null 2>&1; [ "$(git -C "$RLB" rev-parse --verify -q "$r1")" = "$s1" ] && ! git -C "$RLB" show-ref --verify -q "$r2"; h5=$?
+# i2. relay.sh 的 check / resolve 与 FAC_RELAY_TIMEOUT 读 $CF/config（本机通用：所有新电脑首次安装的权限体检和自动识别入口）
+#     FAC_RELAY_TIMEOUT：环境变量没设时从 config 读（去空白和 \r），环境变量优先；resolve：origin 已在 GitHub 直接返回 mode=origin 不要求中转授权、不建仓，
+#     无 origin 或原不在 GitHub 时校验授权并按需自动建带默认分支的私有中转仓，返回 mode=relay + url + prefix；check 覆盖未登录、缺 repo 权限、未授权、已就绪、已有 GitHub origin
+gr_cfgbak="$T/rlcfgbak"; gr_cfghad=0
+if [ -f "$CF/config" ]; then cp "$CF/config" "$gr_cfgbak"; gr_cfghad=1; else rm -f "$gr_cfgbak"; fi
+printf 'FAC_RELAY_TIMEOUT=0\n' > "$CF/config"
+REnv env -u FAC_RELAY_TIMEOUT bash "$RLY" url > "$T/rlo" 2>&1; gr_t1=$?; has "$(cat "$T/rlo")" '超时变量不合法'; gr_t1b=$?
+REnv bash "$RLY" url > "$T/rlo2" 2>&1; gr_t2=$?; ! has "$(cat "$T/rlo2")" '超时变量不合法'; gr_t2b=$?
+printf 'FAC_RELAY_TIMEOUT= 20 \r\n' > "$CF/config"
+REnv env -u FAC_RELAY_TIMEOUT bash "$RLY" url > "$T/rlo3" 2>&1; gr_t3=$?
+if [ "$gr_cfghad" = 1 ]; then cp "$gr_cfgbak" "$CF/config"; else rm -f "$CF/config"; fi
+gr_t3b=1; [ "$gr_t3" = 0 ] && ! has "$(cat "$T/rlo3")" '超时变量不合法'; gr_t3c=$?
+# check：未登录、缺 repo scope、未授权、已就绪、已有 GitHub origin、候选仓未建
+FAKE_GH_AUTH=no REnv bash "$RLY" check > "$T/rlo" 2>&1; gr_c1=$?; has "$(cat "$T/rlo")" 'gh auth login -s repo'; gr_c1b=$?
+FAKE_GH_SCOPES="'read:org'" REnv bash "$RLY" check > "$T/rlo" 2>&1; gr_c2=$?; has "$(cat "$T/rlo")" 'gh auth refresh -s repo'; gr_c2b=$?
+printf 'relay-github=no\n' > "$CF/policy"; rm -f "$CF/policy.ack"
+REnv bash "$RLY" check > "$T/rlo" 2>&1; gr_c3=$?; has "$(cat "$T/rlo")" 'fac resources --grant relay-github=yes --relay-ack'; gr_c3b=$?
+grant; REnv bash "$RLY" check > "$T/rlo" 2>&1; gr_c4=$?; has "$(cat "$T/rlo")" '已存在且合规'; gr_c4b=$?
+rm -f "$T/rl.made"; FAKE_SLUG= REnv bash "$RLY" check > "$T/rlo" 2>&1; gr_c4c=$?; has "$(cat "$T/rlo")" '尚未创建' && has "$(cat "$T/rlo")" '自动新建私有仓'; gr_c4cb=$?
+: > "$T/rl.made"
+# resolve：已有 GitHub origin（带口令也脱敏输出），不要求授权、不调 repo create
+git -C "$SP" remote set-url origin "https://alice:hunter2@github.com/alice/schedproj.git"
+printf 'relay-github=no\n' > "$CF/policy"; rm -f "$CF/policy.ack"; : > "$GH_LOG"
+REnv bash "$RLY" resolve > "$T/rlo" 2>/dev/null; gr_r1=$?
+gr_r1b=1
+if [ "$(sed -n 1p "$T/rlo")" = "mode=origin" ] && [ "$(sed -n 2p "$T/rlo")" = "url=https://github.com/alice/schedproj.git" ] && [ "$(sed -n 3p "$T/rlo")" = "prefix=" ] && [ "$(wc -l < "$T/rlo" | tr -d ' ')" = 3 ]; then gr_r1b=0; fi
+! grep -q '^repo create' "$GH_LOG"; gr_r1c=$?
+# resolve：非 GitHub origin、无中转仓时自动建私有仓，返回 mode=relay + url + prefix
+git -C "$SP" remote set-url origin "https://git.example.com/team/schedproj.git"; grant; : > "$GH_LOG"; rm -f "$T/rl.made"
+FAKE_SLUG= REnv bash "$RLY" resolve > "$T/rlo" 2>/dev/null; gr_r2=$?
+gr_r2b=1
+if [ "$(sed -n 1p "$T/rlo")" = "mode=relay" ] && [ "$(sed -n 2p "$T/rlo")" = "url=$RLB" ] && [ "$(sed -n 3p "$T/rlo")" = "prefix=$PX" ] && [ "$(wc -l < "$T/rlo" | tr -d ' ')" = 3 ]; then gr_r2b=0; fi
+grep -q '^repo create fakeuser/fac-relay --private --add-readme ' "$GH_LOG"; gr_r2c=$?
+# resolve：项目完全没有 origin，仓库已存在时也不重复建仓，照样返回 mode=relay
+git -C "$SP" remote remove origin; : > "$GH_LOG"
+REnv bash "$RLY" resolve > "$T/rlo" 2>/dev/null; gr_r3=$?
+gr_r3b=1
+if [ "$(sed -n 1p "$T/rlo")" = "mode=relay" ] && [ "$(sed -n 2p "$T/rlo")" = "url=$RLB" ] && [ "$(sed -n 3p "$T/rlo")" = "prefix=$PX" ]; then gr_r3b=0; fi
+! grep -q '^repo create' "$GH_LOG"; gr_r3c=$?
+git -C "$SP" remote add origin "https://git.example.com/team/schedproj.git"
+[ "$gr_t1" -ne 0 ] && [ "$gr_t1b" = 0 ] && [ "$gr_t2" = 0 ] && [ "$gr_t2b" = 0 ] && [ "$gr_t3" = 0 ] && [ "$gr_t3c" = 0 ] \
+  && [ "$gr_c1" -ne 0 ] && [ "$gr_c1b" = 0 ] && [ "$gr_c2" -ne 0 ] && [ "$gr_c2b" = 0 ] && [ "$gr_c3" -ne 0 ] && [ "$gr_c3b" = 0 ] \
+  && [ "$gr_c4" = 0 ] && [ "$gr_c4b" = 0 ] && [ "$gr_c4c" = 0 ] && [ "$gr_c4cb" = 0 ] \
+  && [ "$gr_r1" = 0 ] && [ "$gr_r1b" = 0 ] && [ "$gr_r1c" = 0 ] && [ "$gr_r2" = 0 ] && [ "$gr_r2b" = 0 ] && [ "$gr_r2c" = 0 ] \
+  && [ "$gr_r3" = 0 ] && [ "$gr_r3b" = 0 ] && [ "$gr_r3c" = 0 ]
+ok "GitHub 中转 check/resolve/超时配置：FAC_RELAY_TIMEOUT 从 config 读且环境变量优先；check 覆盖未登录、缺 repo 权限、未授权、已就绪、已有 GitHub origin、候选仓未建；resolve 已有 GitHub origin 返回 mode=origin 脱敏 URL 且不要求授权不建仓，无 origin/非 GitHub origin 按需自动建带默认分支的私有仓返回 mode=relay+url+prefix；ensure 建仓带 --private --add-readme" $?
+
+# i3. 上游 PR 边界回归：区分仓库不存在（404）与服务/网络错误（5xx）；GitHub origin 缺 owner/repo 不放过；fac resources 远端地址脱敏口令
+#     （负向核对：lookup 失败不区分原因时，check 误报“尚未创建/全部就绪”，ensure/resolve 误调 repo create；origin 缺仓库名时 check 仍 exit 0；resources 直打 url）
+: > "$GH_LOG"; FAKE_VIEW_ERR=1 REnv bash "$RLY" check > "$T/rlo" 2>&1; ge_c=$?
+! has "$(cat "$T/rlo")" '全部就绪' && ! has "$(cat "$T/rlo")" '尚未创建' && has "$(cat "$T/rlo")" '查询失败'; ge_cb=$?
+: > "$GH_LOG"; FAKE_VIEW_ERR=1 REnv bash "$RLY" ensure > "$T/rlo2" 2>&1; ge_e=$?
+[ "$ge_e" -ne 0 ] && ! grep -q '^repo create' "$GH_LOG" && has "$(cat "$T/rlo2")" '查不到中转仓'; ge_eb=$?
+: > "$GH_LOG"; FAKE_VIEW_ERR=1 REnv bash "$RLY" resolve > "$T/rlo3" 2>&1; ge_r=$?
+[ "$ge_r" -ne 0 ] && ! grep -q '^repo create' "$GH_LOG" && has "$(cat "$T/rlo3")" '查不到中转仓'; ge_rb=$?
+git -C "$SP" remote set-url origin https://github.com/onlyowner
+REnv bash "$RLY" check > "$T/rlo" 2>&1; ge_i=$?
+[ "$ge_i" -ne 0 ] && has "$(cat "$T/rlo")" '地址缺少 owner/repo，无法识别仓库'; ge_ib=$?
+git -C "$SP" remote set-url origin https://git.example.com/team/schedproj.git
+: > "$GH_LOG"; FAKE_VIEW_ERR=dns REnv bash "$RLY" check > "$T/rlo" 2>&1; ge_dc=$?
+! has "$(cat "$T/rlo")" '全部就绪' && ! has "$(cat "$T/rlo")" '尚未创建' && has "$(cat "$T/rlo")" '查询失败'; ge_dcb=$?
+: > "$GH_LOG"; FAKE_VIEW_ERR=dns REnv bash "$RLY" ensure > "$T/rlo2" 2>&1; ge_de=$?
+[ "$ge_de" -ne 0 ] && ! grep -q '^repo create' "$GH_LOG" && has "$(cat "$T/rlo2")" '查不到中转仓'; ge_deb=$?
+: > "$GH_LOG"; FAKE_VIEW_ERR=dns REnv bash "$RLY" resolve > "$T/rlo3" 2>&1; ge_dr=$?
+[ "$ge_dr" -ne 0 ] && ! grep -q '^repo create' "$GH_LOG" && has "$(cat "$T/rlo3")" '查不到中转仓'; ge_drb=$?
+git -C "$SP" remote set-url origin "https://alice:hunter2@github.com/alice/schedproj.git?access_token=secret_tok_123"
+REnv bash "$RLY" resolve > "$T/rlo" 2>/dev/null; ge_qr=$?
+! has "$(cat "$T/rlo")" 'secret_tok_123' && ! has "$(cat "$T/rlo")" 'access_token' && ! has "$(cat "$T/rlo")" hunter2 && has "$(cat "$T/rlo")" 'url=https://github.com/alice/schedproj.git'; ge_qrb=$?
+if [ -f "$CF/places" ]; then cp "$CF/places" "$T/plsave"; fi; : > "$CF/places"
+PATH="$RL:$PATH" bash "$F" resources > "$T/rlo" 2>&1; ge_f=$?
+! has "$(cat "$T/rlo")" hunter2 && ! has "$(cat "$T/rlo")" 'secret_tok_123' && ! has "$(cat "$T/rlo")" 'access_token' && has "$(cat "$T/rlo")" 'https://github.com/alice/schedproj.git'; ge_fb=$?
+git -C "$SP" remote set-url origin "HTTPS://alice:hunter2@github.com/alice/schedproj.git?access_token=secret_tok_123"
+REnv bash "$RLY" resolve > "$T/rlo4" 2>/dev/null; ge_ur=$?
+! has "$(cat "$T/rlo4")" 'secret_tok_123' && ! has "$(cat "$T/rlo4")" 'access_token' && ! has "$(cat "$T/rlo4")" hunter2 && has "$(cat "$T/rlo4")" 'HTTPS://github.com/alice/schedproj.git'; ge_urb=$?
+PATH="$RL:$PATH" bash "$F" resources > "$T/rlo5" 2>&1; ge_uf=$?
+! has "$(cat "$T/rlo5")" hunter2 && ! has "$(cat "$T/rlo5")" 'secret_tok_123' && ! has "$(cat "$T/rlo5")" 'access_token'; ge_ufb=$?
+git -C "$SP" remote set-url origin "HtTpS://alice:hunter2@github.com/alice/schedproj.git#access_token=secret_tok_456"
+REnv bash "$RLY" resolve > "$T/rlo6" 2>/dev/null; ge_vr=$?
+! has "$(cat "$T/rlo6")" 'secret_tok_456' && ! has "$(cat "$T/rlo6")" 'access_token' && ! has "$(cat "$T/rlo6")" hunter2 && has "$(cat "$T/rlo6")" 'HtTpS://github.com/alice/schedproj.git'; ge_vrb=$?
+PATH="$RL:$PATH" bash "$F" resources > "$T/rlo7" 2>&1; ge_vf=$?
+! has "$(cat "$T/rlo7")" hunter2 && ! has "$(cat "$T/rlo7")" 'secret_tok_456' && ! has "$(cat "$T/rlo7")" 'access_token'; ge_vfb=$?
+if [ -f "$T/plsave" ]; then cp "$T/plsave" "$CF/places"; rm -f "$T/plsave"; fi
+git -C "$SP" remote set-url origin https://git.example.com/team/schedproj.git
+[ "$ge_c" -ne 0 ] && [ "$ge_cb" = 0 ] && [ "$ge_e" -ne 0 ] && [ "$ge_eb" = 0 ] && [ "$ge_r" -ne 0 ] && [ "$ge_rb" = 0 ] \
+  && [ "$ge_i" -ne 0 ] && [ "$ge_ib" = 0 ] && [ "$ge_dc" -ne 0 ] && [ "$ge_dcb" = 0 ] && [ "$ge_de" -ne 0 ] && [ "$ge_deb" = 0 ] \
+  && [ "$ge_dr" -ne 0 ] && [ "$ge_drb" = 0 ] && [ "$ge_qr" = 0 ] && [ "$ge_qrb" = 0 ] && [ "$ge_fb" = 0 ] \
+  && [ "$ge_ur" = 0 ] && [ "$ge_urb" = 0 ] && [ "$ge_ufb" = 0 ] && [ "$ge_vr" = 0 ] && [ "$ge_vrb" = 0 ] && [ "$ge_vfb" = 0 ]
+ok "GitHub 中转边界：gh 服务错误（500/DNS 解析失败）时 check 不报全部就绪/尚未创建、ensure 和 resolve 不盲目建仓；GitHub origin 缺 owner/repo 时 check 报地址不完整并退出非 0；resolve 和 fac resources 远端地址脱敏口令与查询参数里的令牌（含大小写 scheme）、不打印 gh 账号和 Token" $?
+
 # 负向核对真做。副本里 push 的闸拿掉：没授权也推得进去（上面 a 就是这么红的）
 rm -rf "$RLM"; cp -r "$H/scripts" "$RLM"; perl -pi -e 's/; gate \|\| exit 1$/; relay_url || exit 1/' "$RLM/relay.sh"
 printf 'relay-github=no\n' > "$CF/policy"; REnv bash "$RLM/relay.sh" push HEAD feat/x > "$T/rlo" 2>&1; ng=$?; has "$(cat "$T/rlo")" "refs/heads/$PX/feat/x"; ng2=$?

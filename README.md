@@ -195,7 +195,7 @@ $ fac accept split-acc claude wt-split
 | 再加一家 AI 编程工具当工人 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI 都实测过；DeepSeek Harness 是照文档接的，还没实测。没有也能装，但没法换一家验收。装好登录以后，`fac agents` 看得到才算接上 |
 | Git 2.39、Node.js 18、Python 3 以上 | |
 | 项目有个叫 `origin` 的远端 | 每件活从远端主线开分支。纯本地项目建一个本机裸仓库当远端就行 |
-| `gh`，装好并登录 | 项目在 GitHub 上才需要 |
+| `gh`，装好并登录 | 项目在 GitHub 上，或用 GitHub 私有中转仓/CI/PR 才需要；首次装好运行 `gh auth login -s repo` 完成授权 |
 
 > [!WARNING]
 > **工人会自己执行命令，不再问你**。请在没有重要东西的机器或容器里用，先拿小项目试。
@@ -315,7 +315,7 @@ npx github:DwDestiny/agent-factory
 
 活放在哪跑：`fac run` 从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：`FAC_LOCAL_RUN=on` 只在本机，`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 
-项目 origin 在公司内部代码平台上、而某个场所插件是自己去 origin 拉代码的（meta 写 `needs_origin=yes`）：那边没有凭据、拉不到，默认不派过去。要用你自己 GitHub 账号下的私有仓库中转，得你点头：`fac resources --grant relay-github=yes --relay-ack "<你同意时说的话>"`（原话和时间记进 `~/.config/factory/policy.ack`；手工改 policy 写的 yes 不算开），随时 `fac resources --grant relay-github=no` 关掉。代码会离开公司的代码平台，开之前自己确认公司允不允许；用完会删分支，但删分支不等于彻底抹掉。`fac health` 会列中转仓里还剩几条分支，满 3 天提醒清掉。接法见 [`scripts/places/README.md`](scripts/places/README.md)。
+项目 origin 在公司内部代码平台上、而某个场所插件是自己去 origin 拉代码的（meta 写 `needs_origin=yes`）：那边没有凭据、拉不到，默认不派过去。首次使用 GitHub 相关能力先装好 `gh` 并运行 `gh auth login -s repo`（或 `fac resources` 看当前状态和下一步，`scripts/relay.sh check` 可逐项体检）。要用你自己 GitHub 账号下的私有仓库中转，得你点头：`fac resources --grant relay-github=yes --relay-ack "<你同意时说的话>"`（原话和时间记进 `~/.config/factory/policy.ack`；手工改 policy 写的 yes 不算开），随时 `fac resources --grant relay-github=no` 关掉。授权后首次派工或 `scripts/relay.sh resolve` 会自动识别项目 origin：已在 GitHub 就直接用 origin；没有 origin 或不在 GitHub 时才按需自动新建私有中转仓（带默认分支，临时分支用完能干净删掉）。代码会离开公司的代码平台，开之前自己确认公司允不允许；用完会删分支，但删分支不等于彻底抹掉。`fac health` 会列中转仓里还剩几条分支，满 3 天提醒清掉。接法见 [`scripts/places/README.md`](scripts/places/README.md)。
 
 干完自动清理，磁盘和 inode 别用光：每件活的临时文件关在它自己的目录里（本机在 `_tmp/factory/<活名>/out-<工人>/tmp`，远程在 `~/fac/out/<活名>/tmp`），活一结束就删；远程的结果拉回、核对过以后，`~/fac/out/<活名>` 和 `~/fac/work/<活名>` 一起删，拉回失败、等恢复的留着，恢复成功再删。每次往远程派工前顺手扫一遍：几天没动、没人在用、主控机上没有它的占用登记、工作目录没有未提交改动、没有被忽略的文件（`node_modules` 这类依赖缓存不算）、也没有没推回的提交的残留才删，有一样说不准就留下并说一句；只删这台主控机自己派的（结果目录里记着随机生成的主控机编号），别的机器派的不碰，没有标记的老目录满 14 天才动；裸仓库里过期的 `fac/mat-<提交号>` 材料分支也删。保留天数 `FAC_KEEP_DAYS`（缺省 3）。磁盘剩余、inode 剩余低于下限的场所不派（`FAC_DISK_MIN` 缺省 5G，`FAC_INODE_MIN` 缺省 10%），`fac health` 把本机和各处的这两样都列出来，低于下限标【要处理】。
 
