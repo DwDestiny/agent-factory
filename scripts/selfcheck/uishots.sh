@@ -93,7 +93,7 @@ class H(BaseHTTPRequestHandler):
         code = 200
         extra = ''
         if mock == 'empty':
-            body = '<h1>空状态</h1><p>现在没有要跟进的人</p>'
+            body = '<h1>空状态</h1><p style="color:#eee;background:#fff">现在没有要跟进的人</p>'
         elif mock == 'slow':
             body = '<h1>加载</h1><div id=slow>加载中</div><script>fetch("/slow-data").then(r=>r.text()).then(t=>{document.querySelector("#slow").textContent=t})</script>'
         elif mock == 'error':
@@ -160,11 +160,14 @@ assert any(x.get('status') == 404 for x in err['failedRequests'])
 assert any('fixture console boom' in x.get('text','') for x in err['consoleErrors'])
 out = next(x for x in home if x['state'] == 'outside' and x['width'] == 390)
 assert any('example.invalid' in x.get('url','') and x.get('action') == 'blocked' for x in out['external'])
-assert json.load(open(os.path.join(root, 'measure.json'), encoding='utf-8')) == []
+rows = json.load(open(os.path.join(root, 'measure.json'), encoding='utf-8'))   # 仓库自带的 measure.js 真的被调到：空状态那行浅灰字量得出来
+assert any(r['kind'] == 'contrast' and r['state'] == 'empty' and r['width'] == 390 and '现在没有要跟进的人' in r['text'] for r in rows), rows
+assert not any(x.get('measureError') for x in entries), [x.get('measureError') for x in entries]
 PY
     ui_main_pyrc=$?
     ui_main_text="$(cat "$T/ui-main.out")"
-    [ "$ui_main_rc" = 1 ] && [ "$ui_main_pyrc" = 0 ] && has "$ui_main_text" '总结：20 张成，2 张坏' && has "$ui_main_text" 'bad/normal' && has "$ui_main_text" '没有 scripts/ui/measure.js，跳过量数'; ok "按清单截每页每状态每宽度、steps 连拍 5 帧；控制台和失败请求进 manifest；坏页隔离开；外链只记不访问" $?
+    [ "$ui_main_rc" = 1 ] && [ "$ui_main_pyrc" = 0 ] && has "$ui_main_text" '总结：20 张成，2 张坏' && has "$ui_main_text" 'bad/normal'; r=$?; [ $r = 0 ] || { echo "--18 main rc=$ui_main_rc py=$ui_main_pyrc--"; tail -3 "$T/ui-main.pyout" "$T/ui-main.out"; }
+    [ $r = 0 ]; ok "按清单截每页每状态每宽度、steps 连拍 5 帧；控制台和失败请求进 manifest；坏页隔离开；外链只记不访问；自带的量数真的跑到，量得出看不清的字" $?
 
     PATH="$ui_ndir:$PATH" bash "$H/scripts/fac" ui shots --list "$T/uifix/ui-tiny.json" --out "$T/out-only" --only home --commit abc123 >"$T/ui-only.out" 2>&1; ui_only_rc=$?
     python3 - "$T/out-only" <<'PY' >"$T/ui-only.pyout" 2>&1

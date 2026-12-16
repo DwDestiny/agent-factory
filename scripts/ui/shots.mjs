@@ -288,9 +288,11 @@ function failureEntry(ctx, commit, err, rec) {
   return finishEntry(entry, rec);
 }
 
-function measureExpression(source) {
+// measure.js 两种写法都认：直接返回数组；或者只定义 uiMeasure（仓库自带的就是），这里带上页面、状态、宽度去调。两样都没有算出错，不当成“没毛病”
+function measureExpression(source, ctx) {
   return `(async function(){
     const src = ${JSON.stringify(source)};
+    const ctx = ${JSON.stringify({ page: ctx.page, state: ctx.state, width: ctx.width })};
     const arr = async v => {
       v = await v;
       return Array.isArray(v) ? v : (v && Array.isArray(v.default) ? v.default : undefined);
@@ -301,15 +303,17 @@ function measureExpression(source) {
     } catch (e) {}
     try {
       const asBody = await arr((new Function('return (async function(){\\n' + src + '\\n})()'))());
-      return asBody || [];
+      if (asBody) return asBody;
+      if (typeof globalThis.uiMeasure === 'function') return await arr(globalThis.uiMeasure(ctx));
+      return undefined;
     } catch (e) {
       throw new Error('measure.js 执行失败：' + (e && e.message || e));
     }
   })()`;
 }
 
-async function runMeasure(cdp, sessionId, source) {
-  const value = await evaluate(cdp, sessionId, measureExpression(source), 15000);
+async function runMeasure(cdp, sessionId, source, ctx) {
+  const value = await evaluate(cdp, sessionId, measureExpression(source, ctx), 15000);
   if (!Array.isArray(value)) throw new Error('measure.js 没返回数组');
   return value;
 }
@@ -322,7 +326,7 @@ async function shoot(cdp, sessionId, outDir, ctx, commit, rec, measureSource, me
   try {
     if (measureSource) {
       try {
-        const rows = await runMeasure(cdp, sessionId, measureSource);
+        const rows = await runMeasure(cdp, sessionId, measureSource, ctx);
         for (const row of rows) {
           if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
           const enriched = { page: ctx.page, state: ctx.state, width: ctx.width, file: fileRel, ...row };

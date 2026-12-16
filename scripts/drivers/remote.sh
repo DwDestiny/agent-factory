@@ -677,7 +677,7 @@ PYREW
   # 谁也不盖谁（下面 swap 里）
   # engine 是启动脚本正文，前面补一行导出工人名：远程 runner 调的是固定名字 engine，变体（pi-free 这类）靠这一行仍读自己的 engines.d 配置
   qeng="$(printf '%s' "$ENG" | sed "s/'/'\\''/g")"
-  { printf "export FACENG_NAME='%s'\n" "$qeng"; cat "$kittmp/$(basename "$EP")"; } > "$kittmp/engine.new" && mv "$kittmp/engine.new" "$kittmp/engine" && chmod +x "$kittmp/engine" && cp "$HERE/remote-runner.sh" "$kittmp/runner" && cp "$HERE/../engines/fac-path.sh" "$kittmp/fac-path.sh" && mkdir -p "$kittmp/compat" && cp -r "$HERE/../compat/." "$kittmp/compat/" || { echo "kit 凑不齐，push 停下" >&2; exit 1; }
+  { printf "export FACENG_NAME='%s'\n" "$qeng"; cat "$kittmp/$(basename "$EP")"; } > "$kittmp/engine.new" && cp "$kittmp/engine.new" "$kittmp/engine" && rm -f "$kittmp/engine.new" && chmod +x "$kittmp/engine" && cp "$HERE/remote-runner.sh" "$kittmp/runner" && cp "$HERE/../engines/fac-path.sh" "$kittmp/fac-path.sh" && mkdir -p "$kittmp/compat" && cp -r "$HERE/../compat/." "$kittmp/compat/" || { echo "kit 凑不齐，push 停下" >&2; exit 1; }
   ktmp="$KIT.new.$$"
   xfer rsync -a "$kittmp/" "$H:$ktmp/" || { rm -rf "$kittmp"; exit 1; }
   rm -rf "$kittmp"
