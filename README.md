@@ -153,6 +153,7 @@ $ fac accept split-acc claude wt-split
 | AI 卡住了，你不知道 | 远程每分钟记心跳；改动、输出、提交 20 分钟都没变就**提醒** |
 | 查了半天被掐断，什么都没留下 | **查到一条记一条**，断了也在（本机跑的） |
 | 写到一半到点或被停 | 先停干净工人，**剩余改动收成 WIP 提交**，交接清单写清下一步 |
+| 工人那边模型下架、登录失效、服务器出错 | **自动换一家接着做**，不用你盯着 |
 | 做了半天，不是你要的 | **先说清楚再开工**，没说清不派人写 |
 | 功能一件件都验过，合起来给人用还是别扭 | 每版发之前**扮成各种用户走一遍**，清单先给你看 |
 | 发出去才发现目录乱、装不上 | **发布前体检**，再有人从头装一遍 |
@@ -192,10 +193,18 @@ $ fac accept split-acc claude wt-split
 |---|---|
 | Linux / macOS | Windows 还不支持 |
 | 一个当主管的 | [Claude Code](https://claude.com/claude-code)、[Codex](https://developers.openai.com/codex/skills/)、Antigravity CLI 任选一个，都实测过 |
-| 一家 AI 编程工具当工人（有两家就能换家验） | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI、[OpenCode CLI](https://opencode.ai)（免费模型，不用登录，推荐先装它）都实测过；DeepSeek Harness 是照文档接的，还没实测。只装一家也能开工：用同家新开的会话验收并标“同家验收”；第二家只是额度用完在歇就等它，不降级。装好登录以后，`fac agents` 看得到才算接上 |
+| 一家 AI 编程工具当工人（有两家就能换家验） | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI、[OpenCode CLI](https://opencode.ai)（免费模型，不用登录，推荐先装它）都实测过；DeepSeek Harness 是照文档接的，还没实测。只装一家也能开工：用同家新开的会话验收并标“同家验收”；第二家只是额度用完在歇就等它，不降级。装好登录以后，`fac agents` 看得到才算接上。没有免费工人时 `fac init`/`fac agents` 会提示装 OpenCode（不用登录，默认模型 `opencode/deepseek-v4.1-flash-free`；数据留存的官方说法是 OpenCode does not store any of your data，不存储你的任何数据；免费模型会突然下架，建议至少两个不同模型的免费工人） |
 | Git 2.39、Node.js 18、Python 3 以上 | |
 | 项目有个叫 `origin` 的远端 | 每件活从远端主线开分支。纯本地项目建一个本机裸仓库当远端就行 |
 | `gh`，装好并登录 | 项目在 GitHub 上才需要 |
+
+没有免费工人时，`fac init` / `fac agents` 会建议先装 OpenCode（一条命令，不用登录，默认模型 `opencode/deepseek-v4.1-flash-free`）：
+
+```bash
+curl -fsSL https://opencode.ai/install | bash
+```
+
+数据留存的官方说法：OpenCode does not store any of your data（不存储你的任何数据）。免费模型会突然下架，建议至少装两个不同模型的免费工人；第二个模型可在 `~/.config/factory/engines/` 放一个写 `# 同一家：` 和 `# 收费：免费` 的小包装，见 [工人说明](scripts/engines/README.md)。
 
 > [!WARNING]
 > **工人会自己执行命令，不再问你**。请在没有重要东西的机器或容器里用，先拿小项目试。
@@ -313,7 +322,9 @@ npx github:DwDestiny/agent-factory
 | 找出没人用的 skill | `fac skills` |
 | 全部命令和开关 | `fac help` |
 
-**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。每件活干完、判了结论、卡住了，都会叫醒主会话：主会话在项目里开着 `fac pump` 就收得到，调度室重启也不断。给多少时间照任务书里写的“时限：N 分钟”，没写是 30 分钟。
+**挑工人和额度**：每家启动脚本开头写一行 `# 收费：免费|订阅|按量`（本机配置 `FAC_COST_<家>` 可盖过，没标按订阅）；启动脚本支持 `--quota`，20 秒内打一行 JSON（`plan`、`windows` 的 `name`/`used_pct`/`resets_at`，可选 `left_usd`），查不了退 3，不打印密钥或邮箱。泵每 10 分钟查一次，存 `~/.config/factory/quota/<家>.json`，过期 30 分钟不算数，查询失败不影响派活。选人先避开作者那组、在歇的、并发满的：免费先（几家免费轮着来，不同模型优先岔开）→ 订阅按“剩余比例 ÷ 离重置还剩的时间比例”最紧的那个窗口从大到小（快重置还剩很多的先用）→ 按量最后；任一窗口用过 85% 只留给标了 `优先`/`最前` 的活，95% 停派；查不到额度的按最近派过的件数排；`FAC_PREFER` 点名的仍最先，过 85% 时让开。免费的同一件活没做成（不是工人自己的毛病）或验收没过，下一次自动换订阅的；额度用完有别家能接就马上换，不在 `fac run` 里原地等，没有别家才等。写过这条分支的工人记成一组，派审查、验收都避开：`改动作者：` 可以写空格隔开的几家，没写的从 tally 记录和 `out-*` 目录查全。带理由点名的工人只是最近限过流不换，真用完才换；理由是“只有那家能做”的等它恢复，不换。`fac agents` 和 `fac dispatch status` 每家一行，列收费方式、各窗口用了多少、几点重置和按现在的用法哪天用完。
+
+**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。每件活干完、判了结论、卡住了，都会叫醒主会话：主会话在项目里开着 `fac pump` 就收得到，调度室重启也不断；叫醒会按项目现在的真实状态判还作不作数（那件活后来又派了、在跑、过了、合并了或从队列拿走了就过期），读取时先打还作数的、一件一条，过期的合成一行并可用 `fac pump --expired` 看明细，同一件活只留最新一条、同一句没读只更新次数和最后时间，主控超过 30 分钟没读时不再往账里加、等有人读了按当时状态生成。给多少时间照任务书里写的“时限：N 分钟”，没写是 30 分钟。
 
 活放在哪跑：泵从队列派活时，从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：任务书头部写 `场所：名` 限定一处，或 `FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
+# 收费：订阅
 # Pi Coding Agent 当工人。参数：工作树 任务书 输出目录 限时秒数。约定见 README.md。
 set -u
+if [ "${1:-}" = --quota ]; then
+  # 这个客户端没有可离线查询的额度接口：查不了按约定退 3，不打印登录态或账号信息
+  exit 3
+fi
 cd "$1" || exit 2; mkdir -p "$3"
 args=(-p --no-session)
 [ -n "${FAC_PI_PROVIDER:-}" ] && args+=(--provider "$FAC_PI_PROVIDER")

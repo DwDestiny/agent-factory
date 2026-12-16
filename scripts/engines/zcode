@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
+# 收费：订阅
 # ZCode CLI 当工人。参数：工作树 任务书 输出目录 限时秒数；--probe <命令> 在这家工人自己的环境里跑一条命令（约定见 README.md「在自己的沙箱里探工具」）。
 set -u
+if [ "${1:-}" = --quota ]; then
+  # 这个客户端没有可离线查询的额度接口：查不了按约定退 3，不打印登录态或账号信息
+  exit 3
+fi
 # 本文件所在的目录（找旁边的 fac-path.sh）：$0 经软链接叫的，自己是软链接就循环 readlink 逐级解开，目录里的软链接交给 cd 和 pwd -P。
 # 不用 readlink -f：旧 macOS 没有（scripts/fac 开头是同一段）。工人启动脚本远程也会跑，远程可能是 macOS
 _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
