@@ -83,7 +83,7 @@ git -C "$1" push -q origin "HEAD:main"
 E
 chmod +x .factory/land
 landsetup() { printf 'FAC_CHECK=%s\n' "$1" > .factory/config; commit_factory   # landsetup <FAC_CHECK> <活名>
-  rm -rf "_tmp/wt-$2"; bash "$F" wt "$2" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$2/$2"; git -C "_tmp/wt-$2" add -A; git -C "_tmp/wt-$2" commit -qm "$2"
+  rm -rf "_tmp/wt-$2"; bash "$F" wt "$2" >/dev/null 2>&1; echo "$2" > "_tmp/wt-${2}/${2}"; git -C "_tmp/wt-$2" add -A; git -C "_tmp/wt-$2" commit -qm "$2"
   bash "$F" receipt "wt-$2" --user 看过了 >/dev/null 2>&1; date +%s > _tmp/factory/last-sweep; : > "$SSHLOG"; }
 landsetup '远程：test -f b' c1; bash "$F" land _tmp/wt-c1 标题 "$T/body" > "$T/o" 2>&1; a=$?; grep -q 'up=1' "$SSHLOG"; b=$?
 landsetup 'test -f b' c2; bash "$F" land _tmp/wt-c2 标题 "$T/body" > "$T/o" 2>&1; c=$?; ! grep -q 'up=1' "$SSHLOG"; d=$?
