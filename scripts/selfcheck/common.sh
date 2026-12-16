@@ -137,17 +137,14 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "11	+places.sh +schedproj.sh +rb.sh pump.sh	133" \
     "12	pstep.sh	90" \
     "13	dloop.sh	90" \
-<<<<<<< HEAD
-    "14	uipair.sh	2" \
-    "15	uimeasure.sh	6" \
-    "16	flow.sh	25" \
-    "17	engines.sh	35" \
-    "18	uishots.sh	35" \
-    "19	uiimg.sh	24"
-=======
     "14	queue.sh	50" \
-    "15	pick.sh	60"
->>>>>>> factory/b8status
+    "15	pick.sh	60" \
+    "16	uipair.sh	2" \
+    "17	uimeasure.sh	6" \
+    "18	flow.sh	25" \
+    "19	engines.sh	35" \
+    "20	uishots.sh	35" \
+    "21	uiimg.sh	24"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）

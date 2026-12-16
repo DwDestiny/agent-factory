@@ -796,17 +796,14 @@ def cmd_status(root=""):
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
             print(x)
-<<<<<<< HEAD
         for x in width_why(r):
             print(x)
-=======
     counts = today_engine_counts(root)
     names = sorted(set(engine_names()) | set(counts))
     if names:
         print("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
     else:
         print("今天各家接的件数：还没有")
->>>>>>> factory/b8status
     return 0
 
 

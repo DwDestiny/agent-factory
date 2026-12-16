@@ -173,12 +173,9 @@ CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报
     ("heredoc-cmdsub", "x=$(cat <<EOS"), ("heredoc-cmdsub", "  swap=$( cat <<'EOSS'"), (None, "IFS= read -r -d '' x <<EOS || :"),
     ("awk-cjk-eq", "awk -F'\\t' '$1==\"结束\"{print}' 文件"), ("awk-cjk-eq", "n=$(awk -F'\\t' -v k=\"$k\" '$3==k && $6!=\"环境失败\"{c++}END{print c}' 文件)"), (None, "LC_ALL=C awk -F'\\t' '$1==\"结束\"' 文件"), (None, "awk '$1==\"end\"{print}' 文件"),
     ("sed-i", "sh -c 'sed -i s/甲/乙/ 文件'"), ("sed-i", 'eval "sed -i s/甲/乙/ 文件"'), ("date-d", 'echo "现在：$(date -d @0)"'), ("xargs-r", "echo 删 | xargs -r rm"),
-<<<<<<< HEAD
     ("ok-cmdsub-status", 'ok "量数：都抓到 $(cat "$T/um/sum.390" | head -c 600)" $?'), ("ok-cmdsub-status", 'die "没抓到：$(grep -c 没有 文件)" $?'),
     (None, 'r=$?; ok "量数：都抓到 $(cat "$T/um/sum.390" | head -c 600)" $r'), (None, 'has "$(cat "$T/um/fake.out")" "误报 0"; ok "量数：假页面 $n" $?'),
-=======
     ("case-cmdsub", 'cat <(case "$a" in 甲) echo x;; esac)'),
->>>>>>> factory/b8status
 ]
 PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名、字典的键名用的 timeout 不报；嵌在字符串里、要在 shell 里跑的 timeout 命令照报：
     # 带引号的 timeout 单独成一个元素的（"timeout", "5"）、字符串只装了个 timeout 再往下拼的（"timeout " + 秒数）、不加引号写在多行字符串里的一行（最后一个）

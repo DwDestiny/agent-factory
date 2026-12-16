@@ -1,4 +1,5 @@
 echo "== 派活只走队列"
+export FAC_FLOW=off   # 这一节验的是 beta 的队列入口（类型、宽度、刹车在 flow 一节验）：别让 0.12 的宽度/刹车把这串旧用例拦住
 sc_fixture
 waitfor() { local i; for i in $(seq 1 $(( ${2:-30} * 10 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 第二个参数：最多等几秒
 steps() { local i; for i in $(seq 1 "${1:-6}"); do outside bash "$F" pump --step --max 3 >> "$T/steps.log" 2>&1 || return $?; sleep 0.3; done; return 0; }   # 调度室那样一步一步走，泵自己不带夹具的常票：它派的活得靠它自己发的票（负向核对：launch 不带 FAC_INTERNAL，泵派的活又转回队列，三条红）
@@ -54,7 +55,7 @@ has "$(cat "$T/o")" 'fac run 是旧写法' && has "$(cat "$T/o")" '下一版删�
 [ ! -e _tmp/factory/qr1/out-enga ] && [ -z "$(ls _tmp/factory/running 2>/dev/null)" ] && ! grep -q '"job":"qr1"' _tmp/factory/tally.jsonl; d=$?
 [ $a = 64 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; r=$?; ok "外面敲 fac run：不起工人、转进队列，角色引擎工作树秒数 FAC_HOST 都在头部，退出 64 $([ $a = 64 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] || echo "rc=$a 头部=$b 说=$c 没起工人=$d")" $r
 rm -rf "$Q/qr1"
-printf '# 审\n' | qb qr2; outside bash "$F" run enga qr2 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; steps 5; waitfor '[ -f _tmp/factory/qr2/out-enga/rc ]' 30; b=$?; steps 8
+printf '# 审\n' | qb qr2; outside bash "$F" run enga qr2 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; FAKE_SAY='结论：YES' steps 5; waitfor '[ -f _tmp/factory/qr2/out-enga/rc ]' 30; b=$?; FAKE_SAY='结论：YES' steps 8
 [ ! -e _tmp/wt-qr2 ] && [ "$(cat _tmp/factory/qr2/head 2>/dev/null)" = "$(git -C "$X" rev-parse HEAD)" ]; ok "审查审的是头部“工作树：”点名的那棵，不另从主线建一棵空的（负向核对：launch 里审查不看 named，红）" $?
 [ $a = 64 ] && [ $b = 0 ] && [ "$(cat _tmp/factory/qr2/out-enga/rc 2>/dev/null)" = 0 ] && [ ! -e "$Q/qr2/brief.md" ] && has "$(cat ".factory/pump/qr2.log")" '== enga qr2 退出 0' && ! has "$(cat ".factory/pump/qr2.log")" '旧写法'; ok "转进队列的活泵派出去就真跑，不会又转回队列（死循环）" $?
 printf '# 审\n' | qb qr3; FAC_FACTORY_MISMATCH=理由 outside bash "$F" run enga qr3 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; grep -qx '绕过：项目配置 理由' "$Q/qr3/brief.md" && has "$(cat "$T/o")" '环境变量带不进队列' && has "$(cat "$T/o")" 'FAC_NO_QUEUE' && [ $a = 64 ]; r=$?; ok "FAC_FACTORY_MISMATCH 转成头部“绕过：项目配置 <理由>”；带不过去的环境变量点名说出（rc=${a}）" $r

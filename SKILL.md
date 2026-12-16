@@ -5,7 +5,7 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 
 # 工厂模式
 
-> 0.11.0-beta.8 · 2026-12-16 · 通用方法，不含项目内容
+> 0.12.0-beta.1 · 2026-12-16 · 通用方法，不含项目内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
@@ -109,10 +109,5 @@ fac said | stats | gates | skills [天数]  用户纠正 | 版本效果 | 闸门
 fac update [stable|beta] [--drain]  更新本 skill；可换正式版或测试版
 fac selfcheck  改了本 skill 就跑
 ```
-<<<<<<< HEAD
-任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
-急修：`FAC_URGENT=理由`。验收闸不能绕；能绕的闸要写理由，记进 `bypass.tsv`，拦下时会写怎么绕。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
-=======
-任务书放 `_tmp/factory/<活名>/brief.md`，开头几行是头部：角色、时限、类型。`fac add` 放进队列；`fac run`、`fac accept` 敲了也转进来（退出 64）。场所默认自动选；`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
+任务书放 `_tmp/factory/<活名>/brief.md`，开头几行是头部：角色、时限、类型；`fac add` 放进队列（`fac run`、`fac accept` 敲了也转进来，退出 64）。场所默认自动选；`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
 用户正被影响的急修：`FAC_URGENT=理由`。验收闸不能绕；能绕的闸要写理由，记进 `bypass.tsv`，怎么绕拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
->>>>>>> factory/b8status

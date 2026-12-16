@@ -17,7 +17,7 @@ runflow() { FAKE_SLEEP=1 bash "$F" pump --step --max "${1:-1}" > "$T/flow-step.o
 jflow() { python3 -c 'import json,sys; print(json.dumps(json.loads(open(sys.argv[1], encoding="utf-8").read().strip().splitlines()[-1]), ensure_ascii=False, sort_keys=True))' "$T/flow-step.out"; }
 launch_has() { python3 -c 'import json,sys; d=json.loads(open(sys.argv[1], encoding="utf-8").read().strip().splitlines()[-1]); sys.exit(0 if sys.argv[2] in (d.get("launched") or []) else 1)' "$T/flow-step.out" "$1"; }
 
-# f1. 六个新头字段都认；缺省照旧；写错指到行和写法（负向核对：少认一个字段、错误不说行号或不说怎么写，红）
+# f1. 六个新头字段都认；缺省照旧；写错指到行和写法；表外的类型词当主活、原词留给 fac next；括号忽略；这些行只认头部（负向核对：少认一个字段、错误不说行号或不说怎么写、表外类型报错、正文里的当头部，红）
 fp="$(python3 - "$H" <<'PY' 2>&1
 import os,sys,tempfile
 sys.path.insert(0,os.path.join(sys.argv[1],"scripts")); import pump
@@ -25,12 +25,17 @@ d=tempfile.mkdtemp(); p=os.path.join(d,"brief.md")
 open(p,"w",encoding="utf-8").write("角色：作者\n类型：小修包\n地盘：app/perms/** tests/test_perms*\n预估：35 分 300 行\n风险：无\n急：是 用户等着\n批：单独\n资源：cpu=1 mem=1\n# x\n")
 r=pump.parse_brief(p)
 a=(r["type"],r["territory"],r["estimate_minutes"],r["estimate_lines"],r["risk"],r["urgent"],r["urgent_reason"],r["batch"],r["errors"])
-open(p,"w",encoding="utf-8").write("角色：作者\n类型： nonsense\n预估：abc\n急：是\n批：x\n")
-e=pump.parse_brief(p)["errors"]
-print("good=%r errors=%d bad=%s" % (a, len(r["errors"]), " | ".join(e)))
+open(p,"w",encoding="utf-8").write("角色：作者\n类型： 小改（说明)\n预估：abc\n急：是\n批：x\n")
+rb=pump.parse_brief(p)
+e=rb["errors"]
+open(p,"w",encoding="utf-8").write("角色：作者\n类型：返工（第 9 轮）\n# x\n")
+rw=pump.parse_brief(p)
+open(p,"w",encoding="utf-8").write("角色：作者\n\n# x\n类型：小修包\n预估：70 分\n急：是 正文\n")
+bd=pump.parse_brief(p)
+print("good=%r errors=%d bad=%s unknown=%r raw=%r rework=%r body=%r" % (a, len(r["errors"]), " | ".join(e), rb["type"], rb["type_raw"], rw["type"], (bd["type"], bd["type_written"], bd["estimate_minutes"], bd["urgent"], len(bd["errors"]))))
 PY
 )"
-has "$fp" "小修包" && has "$fp" "app/perms/**" && has "$fp" "35.0" && has "$fp" "用户等着" && has "$fp" "errors=0" && has "$fp" "第 2 行类型写错" && has "$fp" "第 3 行预估写错" && has "$fp" "写法：预估：35 分 300 行" && has "$fp" "第 4 行急写错" && has "$fp" "第 5 行批写错"; ok "任务书头·六行都认、缺省照旧，写错指到行并写怎么写 $fp" $?
+has "$fp" "小修包" && has "$fp" "app/perms/**" && has "$fp" "35.0" && has "$fp" "用户等着" && has "$fp" "errors=0" && has "$fp" "第 3 行预估写错" && has "$fp" "写法：预估：35 分 300 行" && has "$fp" "第 4 行急写错" && has "$fp" "第 5 行批写错" && ! has "$fp" "类型写错" && has "$fp" "unknown='主活' raw='小改'" && has "$fp" "rework='返工'" && has "$fp" "body=('主活', False, None, False, 0)"; ok "任务书头·六行都认、缺省照旧，表外类型当主活留原词、括号忽略、只认头部，写错指到行并写怎么写 $fp" $?
 
 # f2. fac types/split：类型表和拆活七步从命令出来；队列逐件查太大、太碎、地盘重叠、缺判据（负向核对：split 不读队列或漏一类，红）
 clnflow
@@ -127,33 +132,33 @@ waitfor '! ls "$CF/leases" 2>/dev/null | grep -q fc-main' 40; w2=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $w = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w2 = 0 ]; ok "刹车·等主控到 3 不放新作者，验收不受限；FAC_FLOW=off 回旧做法 $J $J2" $?
 clnflow
 
-# f7. 自动选工人：空位优先；FAC_PREFER、FAC_AVOID、账号上限照旧；返工回原作者那家，验收避开作者家（负向核对：busy 的 enga 被选中、上限被忽略或返工换家，红）
+# f7. 选人走 beta 口径，留 0.12 的两条：返工回原作者那家（冷却或 FAC_AVOID 排掉时换）、验收避开作者家、表外类型原词传给 fac next、选不出不硬挑
+#     （负向核对：返工没回原作者/冷却不换、验收没避作者、原词没传、选不出硬挑，红）
 fe="$(python3 - "$H" <<'PY' 2>&1
 import os,sys,tempfile
-sys.path.insert(0,sys.argv[1]+"/scripts"); import pump,placing
-os.environ["FAC_ENGINES"]="enga engb"; os.environ.pop("FAC_PREFER",None); os.environ.pop("FAC_AVOID",None); os.environ.pop("FAC_CAP_ENGA",None)
-placing.origin_url=lambda root:""
-placing.read_leases=lambda: []
-pump.pick_engine=lambda *a,**k:"enga"
-root=tempfile.mkdtemp(); st={"inflight":{"x":{"engine":"enga","role":"作者"}},"author_engine":{"j":"enga"}}
-out=["idle="+pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st)]
-os.environ["FAC_PREFER"]="作者=enga"; out.append("prefer="+pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st))
-del os.environ["FAC_PREFER"]
-out.append("rework="+pump.choose_engine(root,"j",{"role":"作者","type":"返工"},st))
+sys.path.insert(0,sys.argv[1]+"/scripts"); import pump
+os.environ["FAC_ENGINES"]="enga engb"; os.environ.pop("FAC_PREFER",None); os.environ.pop("FAC_AVOID",None)
+root=tempfile.mkdtemp(); st={"author_engine":{"j":"enga"}}
+calls=[]
+def pick(r, role, not_engine="", typ=""):
+    calls.append((role, not_engine, typ))
+    return "engb"
+pump.pick_engine=pick
+out=["rework="+pump.choose_engine(root,"j",{"role":"作者","type":"返工"},st)]
 out.append("judge="+pump.choose_engine(root,"j-验收",{"role":"验收","type":"单件验收"},st))
-os.environ["FAC_CAP_ENGA"]="1"
-row={"engine":"enga","kind":"worker","place_type":"local","lost":True,"job":"x"}
-placing.read_leases=lambda:[row]
-st={"inflight":{},"author_engine":{"j":"enga"}}
-out.append("cap="+pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st))
-os.environ.pop("FAC_CAP_ENGA",None); os.environ["FAC_AVOID"]="engb"
-out.append("avoid="+pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st))
+out.append("judgenot="+str(calls[-1][1]))
+out.append("typename="+pump.choose_engine(root,"n",{"role":"作者","type":"主活","type_raw":"小改"},st))
+out.append("typecall="+calls[-1][2])
+oc=pump.cooling; pump.cooling=lambda n: n=="enga"
+out.append("rewcool="+pump.choose_engine(root,"j",{"role":"作者","type":"返工"},st))
+pump.cooling=oc; os.environ["FAC_AVOID"]="enga"
+out.append("rewavoid="+pump.choose_engine(root,"j",{"role":"作者","type":"返工"},st))
 os.environ.pop("FAC_AVOID",None); pump.pick_engine=lambda *a,**k:""
 out.append("none="+(pump.choose_engine(root,"n",{"role":"作者","type":"主活"},st) or "empty"))
 print(" ".join(out))
 PY
 )"
-has "$fe" "idle=engb" && has "$fe" "prefer=enga" && has "$fe" "rework=enga" && has "$fe" "judge=engb" && has "$fe" "cap=engb" && has "$fe" "avoid=enga" && has "$fe" "none=empty"; ok "选人·空位优先，配置和上限照旧，返工回原作者、验收换一家；选不出不硬挑 $fe" $?
+has "$fe" "rework=enga" && has "$fe" "judge=engb" && has "$fe" "judgenot=enga" && has "$fe" "typename=engb" && has "$fe" "typecall=小改" && has "$fe" "rewcool=engb" && has "$fe" "rewavoid=engb" && has "$fe" "none=empty"; ok "选人·返工回原作者（冷却/避开时换），验收避开作者家，表外类型原词传给 fac next，选不出不硬挑 $fe" $?
 
 # f8. 超大拒收、依赖没合不派、类型时限和缺省资源；FAC_FLOW=off 时依赖照旧认 ready（负向核对：61 分照派、ready 依赖在新口径放行，红）
 fdisp="$(python3 - "$H" <<'PY' 2>&1
