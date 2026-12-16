@@ -4,6 +4,7 @@
 #      bash 4/5 下对，macOS 自带的 bash 3.2 和 BSD 工具下不对。扫全仓库的脚本（shell、python、js）和 .md 里的 bash 代码块。
 #      挨了新坑：先在 RULES 登记（为什么不行、正确写法），再改代码。一时改不了的写进同目录 portability.allow，名单只许减：
 #      名单外的新命中红，名单里已经不命中的行也红（提醒删）。名单按文件、规则、指纹认，行号只是提示：挪了、写错了都不算红，也不用改。
+#      另有一条不是跨平台的（ok-cmdsub-status）：查自检脚本里“名字里带命令替换、后面直接跟退出码”的写法，那种判断结果会丢、永远绿（2026-12-16 量数那一节出过）。
 #      引号里、echo 和 printf 后面说的命令（date -d、sed -i 这类 GNU 选项）不算在跑，查那几条以前先抹掉（blank）；真跑的照报。
 import hashlib, re, shutil, sys, tempfile
 from pathlib import Path
@@ -51,6 +52,7 @@ RULES = [   # 编号、正则、为什么不行、正确写法
     ("heredoc-cmdsub", re.compile(r"\$\(\s*cat\s+<<"), "macOS 自带的 bash 3.2 在 $( ) 里的 here-doc 碰到 case 分支的 ) 会当成命令替换结束，后半段当命令跑（return 报错、语法错）", "IFS= read -r -d '' 变量 <<标签 || :"),
     ("case-cmdsub", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bcase\s[^()]*\sin\s+(?!\()[^\s()][^()]*\)"), "macOS 自带的 bash 3.2 在 $( ) 里碰到 case 分支的 ) 会当成命令替换结束，后半段认错", "分支前面也写左括号：case 某 in (甲) …;; (*) …;; esac"),
     ("wc-cmp", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bwc\s+-[A-Za-z]*l(?:[^()|]|\([^()|]*\))*\)\s*\"?\s*(=|!=|-eq|-ne|-gt|-lt|-ge|-le)\s*\"?\s*(\$\(|[0-9])"), "macOS 的 wc 输出带前导空格，按字符串比会不相等", "先 tr -d ' ' 再比，或 read -r 数 _ < <(… | wc -l) 后用 [ \"$数\" -eq N ]"),
+    ("ok-cmdsub-status", re.compile(r"""\$\((?:[^()]|\([^()]*\))*\)[^"]*"\s*\$\?"""), "名字里带命令替换的后面直接跟 $?，取到的是名字里最后那条命令（cat、head）的退出码，不是前一句的：判断结果丢了，这条永远绿", "退出码先存再用，存的就是前一句的：前一句; r=$?; ok \"名字 $(…)\" $r"),
 ]
 RULE = {r[0]: r for r in RULES}
 ENT = re.compile(r"^(\S+?):(\d+):([a-z0-9-]+):([0-9a-f]{8})\s+(\S.*)$")   # 文件:行:规则:指纹 理由
@@ -171,6 +173,8 @@ CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报
     ("heredoc-cmdsub", "x=$(cat <<EOS"), ("heredoc-cmdsub", "  swap=$( cat <<'EOSS'"), (None, "IFS= read -r -d '' x <<EOS || :"),
     ("awk-cjk-eq", "awk -F'\\t' '$1==\"结束\"{print}' 文件"), ("awk-cjk-eq", "n=$(awk -F'\\t' -v k=\"$k\" '$3==k && $6!=\"环境失败\"{c++}END{print c}' 文件)"), (None, "LC_ALL=C awk -F'\\t' '$1==\"结束\"' 文件"), (None, "awk '$1==\"end\"{print}' 文件"),
     ("sed-i", "sh -c 'sed -i s/甲/乙/ 文件'"), ("sed-i", 'eval "sed -i s/甲/乙/ 文件"'), ("date-d", 'echo "现在：$(date -d @0)"'), ("xargs-r", "echo 删 | xargs -r rm"),
+    ("ok-cmdsub-status", 'ok "量数：都抓到 $(cat "$T/um/sum.390" | head -c 600)" $?'), ("ok-cmdsub-status", 'die "没抓到：$(grep -c 没有 文件)" $?'),
+    (None, 'r=$?; ok "量数：都抓到 $(cat "$T/um/sum.390" | head -c 600)" $r'), (None, 'has "$(cat "$T/um/fake.out")" "误报 0"; ok "量数：假页面 $n" $?'),
 ]
 PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名、字典的键名用的 timeout 不报；嵌在字符串里、要在 shell 里跑的 timeout 命令照报：
     # 带引号的 timeout 单独成一个元素的（"timeout", "5"）、字符串只装了个 timeout 再往下拼的（"timeout " + 秒数）、不加引号写在多行字符串里的一行（最后一个）
