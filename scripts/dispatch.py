@@ -664,11 +664,12 @@ def held(root):
         try:
             with open(os.path.join(root, "_tmp", "factory", "quota-wait", name), encoding="utf-8") as fh:
                 f = fh.read().rstrip("\n").split("\t")
+            at = time.strftime("%H:%M", time.localtime(int(f[0])))
             if not placing.quota_row_alive(f):
-                out.append("  等额度的 {} 没人等了（{} 到 {} 恢复，等的进程不在）：重派一次，进度在工作树里".format(f[3], f[2], time.strftime("%H:%M", time.localtime(int(f[0])))))
+                out.append("  等额度的 {} 没人等了（{} 到 {} 恢复，等的进程不在）：重派一次，进度在工作树里".format(clean(f[3]), clean(f[2]), at))
                 continue
-            out.append("  等额度：{}，{} 额度用完，到 {} 自动接着跑".format(f[3], f[2], time.strftime("%H:%M", time.localtime(int(f[0])))))
-        except (OSError, ValueError, IndexError):
+            out.append("  等额度：{}，{} 额度用完，到 {} 自动接着跑".format(clean(f[3]), clean(f[2]), at))
+        except (OSError, ValueError, IndexError, OverflowError):   # 写坏的一行跳过，不拖垮整张状态
             continue
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):

@@ -46,6 +46,9 @@ FAC_LOCAL_RUN=on FAC_QUOTA_JITTER=1 FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 
 rm -f "$X/_tmp/half"; echo "$(( $(date +%s)+600 )) 五小时额度" > "$QC/engz"
 FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
 for i in $(seq 50); do [ -f _tmp/factory/quota-wait/qz@engz ] && break; sleep 0.1; done; bash "$F" health 2>&1 | grep -q '等额度：qz（engz' && b=0
+# 进程号被别的进程顶了、登记写坏了：health 说没人等着了，不说“自动接着跑”（负向核对：只 kill -0，红）
+printf '4102444800\t%s\tengz\tqzp\t%s\t60\t调研\t别的时候起的\n' "$$" "$X" > _tmp/factory/quota-wait/qzp@engz; printf '坏的\t%s\tengz\tqzq\t%s\t60\t调研\n' "$$" "$X" > _tmp/factory/quota-wait/qzq@engz
+bash "$F" health > "$T/oq" 2>&1; has "$(cat "$T/oq")" '等额度的 qzp（engz）没人等着了' && has "$(cat "$T/oq")" '等额度的 qzq（engz）没人等着了' || b=1; rm -f _tmp/factory/quota-wait/qzp@engz _tmp/factory/quota-wait/qzq@engz
 printf '%s\t1\tengz\tqz@b\t%s\t60\t调研\n' "$(date +%s)" "$X" > _tmp/factory/quota-wait/qz@b@engz
 FAC_LOCAL_RUN=on bash "$F" run enga qz "$X" 60 调研 > "$T/o" 2>&1; wait "$qp"; [ $? = 75 ] && has "$(cat "$T/o2")" '已经换别家接手' && [ ! -f "$X/_tmp/half" ] && [ -f _tmp/factory/quota-wait/qz@b@engz ] && c=0; rm -f _tmp/factory/quota-wait/qz@b@engz "$X/_tmp/round1"
 d=1; FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!

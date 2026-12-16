@@ -1704,6 +1704,9 @@ def pump_round(root, st, step_mode=False, max_n=None):
     else:
         launched, blockers, waiting, stop = dispatch(root, st)
         update_stuck(root, st, len(launched), blockers)
+    # fac dispatch status、health 照这个说排着的在等什么（调度室叫的一步、自己常驻的泵都走这里）。--max 0 没试放，上次试出来的原因留着
+    old = st.get("waiting") if max_n == 0 and isinstance(st.get("waiting"), dict) else {}
+    st["waiting"] = {w["job"]: old.get(w["job"]) or w["why"] for w in waiting}
     return {"launched": launched, "blockers": blockers, "waiting": waiting, "stop": stop}
 
 
@@ -1750,7 +1753,6 @@ def step(root, max_n):
     recover_inflight(root, st)
     save_state(root, st)
     res = pump_round(root, st, step_mode=True, max_n=max_n)
-    st["waiting"] = {w["job"]: w["why"] for w in res["waiting"]}   # fac dispatch status、health 照这个说排着的在等什么
     save_state(root, st)
     out = {"launched": res["launched"], "waiting": res["waiting"], "inflight": len(st.get("inflight", {})),
            "cpu": project_cpu(root, st), "suspended": sorted(st.get("suspended", {}).keys()),

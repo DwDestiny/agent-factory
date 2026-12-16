@@ -190,7 +190,10 @@ printf '4102444800\t2147483000\tdevin\twj\t/x\t60\t作者\n' > "$pa/_tmp/factory
 has "$o" "没人等了"; r1=$((r1+$?))
 # 进程号被别的进程顶了（启动时间对不上）：也算没人等（负向：不比启动时间，红）
 printf '4102444800\t1\tdevin\twj\t/x\t60\t作者\t别的时候起的\n' > "$pa/_tmp/factory/quota-wait/wj@devin"; o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"
-has "$o" "没人等了"; r1=$((r1+$?)); ok "状态：等额度的活说清哪家、到几点" "$r1"
+has "$o" "没人等了"; r1=$((r1+$?))
+# 写坏的时刻跳过、别的照列；活名里的控制字符不进终端（负向：不拦 OverflowError 或不洗，红）
+printf '999999999999999999999\t1\tdevin\tbad\t/x\t60\t作者\n' > "$pa/_tmp/factory/quota-wait/a@devin"; printf '4102444800\t1\tdevin\tw\033[31mk\t/x\t60\t作者\n' > "$pa/_tmp/factory/quota-wait/wj@devin"
+o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"; has "$o" "等额度：w" && ! has "$o" "$(printf '\033')"; r1=$((r1+$?)); ok "状态：等额度的活说清哪家、到几点" "$r1"
 rm -rf "$pa/_tmp"
 
 # --- 闲项目不起子进程
@@ -408,6 +411,14 @@ has "$o" "调度·pj：在跑 0，排队 0，权重 1"; ok "health：各项目�
 mkdir -p "$pj/.factory/pump" "$pj/.factory/queue/heldjob" "$pj/.factory/queue/freejob"; : > "$pj/.factory/queue/heldjob/brief.md"; : > "$pj/.factory/queue/freejob/brief.md"
 echo '{"suspended":{"heldjob":{"hash":"x","reason":"目标还没说清\u001b[31m"},"gonejob":{"hash":"x","reason":"旧的"}}}' > "$pj/.factory/pump/state.json"; r=""
 for c in health status; do o="$(python3 "$DPY" $c 2>&1)"; has "$o" "停着：heldjob，目标还没说清" && ! has "$o" gonejob && ! has "$o" "停着：freejob" && ! has "$o" "$(printf '\033')" && r="${r}1"; done
+# 原因落盘在 pump_round 里：项目自己常驻的泵和调度室叫的一步都写；--max 0 没试放，上次的原因留着（负向：只在 step 里写，红；--max 0 盖掉，红）
+o="$(python3 - "$H/scripts" "$pj" <<'PYW' 2>&1
+import sys; sys.path.insert(0, sys.argv[1]); import pump
+pump.finalize_finished = lambda *a: ""; pump.prune_ready = lambda r: []; pump.active_project_leases = lambda r: []; pump.update_stuck = lambda *a, **k: ""
+pump.scan_queue = lambda r: {"j": {"name": "j", "prio": 5, "mtime": 1}}; pump.dispatch = lambda *a, **k: ([], [], [{"job": "j", "why": "等依赖 d", "since": 1}], "")
+st = {}; pump.pump_round(sys.argv[2], st); a = st["waiting"]; pump.pump_round(sys.argv[2], st, step_mode=True, max_n=0); print(a, st["waiting"])
+PYW
+)"; [ "$o" = "{'j': '等依赖 d'} {'j': '等依赖 d'}" ]; ok "排着的原因：常驻的泵也写，只收结果的一步不盖掉" $?
 # 排着的说清在等什么：等的活在跑就写在跑；已经在跑的不写（负向：held 不看 waiting，红）
 echo '{"waiting":{"freejob":"等依赖 depa、depb","heldjob":"放不下：满了"},"inflight":{"depa":{},"heldjob":{}}}' > "$pj/.factory/pump/state.json"
 o="$(python3 "$DPY" status 2>&1)"; has "$o" "排着：freejob，等 depa（在跑）、depb 先做完" && ! has "$o" "排着：heldjob"; ok "status：排着的活写出在等什么、等的那件在不在跑" $?
