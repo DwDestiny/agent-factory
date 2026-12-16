@@ -461,6 +461,88 @@ def need_line(brief):
     return need_lines(brief)[0]
 
 
+def _split_tool_names(text):
+    return [x for x in re.split(r"[,\s]+", text or "") if x]
+
+
+def registered_tool_names(root=None):
+    """显式登记过的构建工具名（不是按构建文件猜的）：项目 .factory/build-tools、项目 .factory/config 的 FAC_BUILD_TOOLS、
+    本机 ~/.config/factory/config 的 FAC_BUILD_TOOLS（也读环境里的，fac 会把配置导进去）。"""
+    names = []
+
+    def add(text):
+        for x in _split_tool_names(text):
+            if x not in names:
+                names.append(x)
+
+    add(os.environ.get("FAC_BUILD_TOOLS", ""))
+    if root:
+        add(read_project_config(root).get("FAC_BUILD_TOOLS", ""))
+        try:
+            with open(os.path.join(root, ".factory", "build-tools"), encoding="utf-8") as f:
+                add(f.read())
+        except OSError:
+            pass
+    try:
+        with open(os.path.join(CFG, "config"), encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("FAC_BUILD_TOOLS="):
+                    add(line.split("=", 1)[1].split("#", 1)[0])
+    except OSError:
+        pass
+    return names
+
+
+def known_need_words(root=None):
+    """“需要：”认得的词：直接从现有的工具名单（TOOLS 的标签名和事实键）和界面二选一取的，外加显式登记过的工具名。"""
+    words = []
+    for t in places_mod.TOOLS:
+        for w in (t[1], t[0]):
+            if w and w not in words:
+                words.append(w)
+    for w in UI_WORDS + tuple(registered_tool_names(root)):
+        if w and w not in words:
+            words.append(w)
+    return words
+
+
+def need_suggestion(word, known):
+    """最像的认得词；浏览器这类明显指界面验收的给界面验收。"""
+    low = word.lower()
+    if any(x in low for x in ("浏览", "网页", "前端", "browser", "chrome")) and UI_LABEL in known:
+        return UI_LABEL
+    import difflib
+    tools = [x for x in known if x not in UI_WORDS] or list(known)
+    hits = difflib.get_close_matches(word, tools, n=1, cutoff=0.45) or difflib.get_close_matches(word, list(known), n=1, cutoff=0.6)
+    return hits[0] if hits else ""
+
+
+def need_word_message(word, known, suggestion):
+    if suggestion:
+        tip = "最像的是：{}".format(suggestion)
+        if suggestion == UI_LABEL:
+            tip += "（要在网页上点就写“界面验收”；不用就删掉这个词，不用写）"
+        else:
+            tip += "（要用就写“{}”；不用就删掉这个词，不用写）".format(suggestion)
+    else:
+        tip = "最像的：没有（不用就删掉这个词，不用写）"
+    return "“需要：”里的“{}”不认识。{}。认得的词：{}".format(word, tip, "、".join(known))
+
+
+def need_errors(brief, root=None):
+    """任务书“需要：”行里不认识的词（不在工具名单、界面二选一里，也没在配置里显式登记过）。每个词一条说明。"""
+    words = need_line(brief) or []
+    known = known_need_words(root)
+    out, seen = [], set()
+    for w in words:
+        if w in known or w in seen:
+            continue
+        seen.add(w)
+        out.append(need_word_message(w, known, need_suggestion(w, known)))
+    return out
+
+
 # ── 任务书点名的材料：工作树外的路径、提交、分支。派之前核读不读得到（本机派以前核，远程在驱动的 prepare 里核），fac plan 说得出 ──
 MAT_RC = 77   # fac run 的退出码：材料读不到，没派（70、73–76、124 另有主，见 scripts/fac run 的注释）
 MAT_MARK = "FACMAT1"   # 启动脚本的 --probe 跑材料核对时打的标记行
@@ -935,7 +1017,8 @@ def requirements(root, brief, role, kind="worker"):
         soft = project_tools(root)
     ui, ui_why = ui_need(root, brief, role)
     return {"cpu": float(cpu), "mem": float(mem), "tools": hard, "soft_tools": soft, "kind": kind, "role": role,
-            "ui": ui_why if ui else "", "ui_missing": ui_why if ui is None else "", "need_warn": need_lines(brief)[1]}
+            "ui": ui_why if ui else "", "ui_missing": ui_why if ui is None else "", "need_warn": need_lines(brief)[1],
+            "need_errors": need_errors(brief, root)}
 
 
 def eval_direct_rules(facts, rules):
@@ -1487,7 +1570,7 @@ def base_context(root, engine, engine_present):
 def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_only=False, engine_present=True, fresh=False, extra_leases=None):
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
-    if req.get("ui_missing"):
+    if req.get("need_errors") or req.get("ui_missing"):
         return req, [], {}, []
     rows = places_mod.read_places()
     if not any(p["type"] == "local" for p in rows):
@@ -1531,7 +1614,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
     req["mat"] = brief_materials(root, job, brief, wt)
-    if req.get("ui_missing"):
+    if req.get("need_errors") or req.get("ui_missing"):
         return no_place(root, req)
     rows = places_mod.read_places()
     if not any(p["type"] == "local" for p in rows):
@@ -1772,6 +1855,9 @@ def human_plan(result):
     if mat_text(req):
         lines.append(mat_text(req))
     lines += req.get("need_warn") or []
+    lines += req.get("need_errors") or []
+    if req.get("need_errors"):
+        return "\n".join(lines + ["决定：不派（先把“需要：”行里不认识的词改掉或删掉，不用写）"])
     if req.get("ui_missing"):
         # 验收任务书没二选一、项目也没声明：不派，说清写哪一行
         return "\n".join(lines + [req["ui_missing"] + "。" + UI_ASK, "决定：不派（先在任务书写上这一行）"])
@@ -1822,6 +1908,11 @@ def wait_place(args):
             last = place(args.root, args.job, args.engine, args.role, args.brief, register=True, kind=args.kind,
                          only=args.only, local_only=args.local_only, engine_present=not args.no_engine,
                          fresh=True, ticket=ticket, owner_pid=args.owner_pid, note=args.note, wt=args.wt)
+            if last["requirements"].get("need_errors"):
+                # “需要：”写了不认识的词：不排队、不派，说清改哪个词就退
+                print(human_plan(last), file=sys.stderr)
+                print("没派出去：任务书的“需要：”行里有不认识的词。改掉或删掉那个词再派", file=sys.stderr)
+                return 2
             if last["requirements"].get("ui_missing"):
                 # 验收任务书没二选一、项目也没声明：不排队、不派，说清写哪一行就退
                 print(human_plan(last), file=sys.stderr)
@@ -1933,6 +2024,9 @@ def main(argv):
     p.add_argument("--root", required=True)
     p.add_argument("--brief", required=True)
     p.add_argument("--role", default="作者")
+    p = sub.add_parser("needs")   # fac add / 泵收活时问：“需要：”里有没有不认识的词（不在工具名单、界面二选一，也没登记过）
+    p.add_argument("--root", required=True)
+    p.add_argument("--brief", required=True)
     p = sub.add_parser("boxput")   # fac run 在驱动的 prepare 之后调：远程沙箱里探到的（标准输入里那行 FACBOXJSON）记进缓存
     for k in ("place", "engine", "script"):
         p.add_argument("--" + k, required=True)
@@ -2020,6 +2114,11 @@ def main(argv):
         row.update(driver_for(row.get("place_type", "")))
         print(json.dumps(row, ensure_ascii=False, sort_keys=True))
         return 0
+    if args.cmd == "needs":
+        errs = need_errors(args.brief, args.root)
+        for e in errs:
+            print(e, file=sys.stderr)
+        return 2 if errs else 0
     if args.cmd == "tools":
         print(" ".join(requirements(args.root, args.brief, args.role)["tools"]))
         return 0

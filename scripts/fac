@@ -139,9 +139,10 @@ fac_irun() { local t; t="$(fac_ticket "${2:-}")" || die "发不出内部票：�
 fac_child() { local t="$1"; shift; t="$(fac_ticket "$t")" || die "发不出内部票：写不进 $CFG/internal。看一眼这个目录的权限"; FAC_INTERNAL="$t" "$0" "$@"; }   # fac 自己起子进程（verifier、accept 里的 run）
 # 放进队列以前当场核（fac add、旧写法转队列共用）：同名已在队、在跑；验收活要有“需要：”二选一和“照样要能用的”；头部点名的树要在。过不了的不放，说清怎么改
 fac_add_pre() {   # fac_add_pre <活名> <任务书> <角色>
-  local job="$1" src="$2" role="$3" r k v
+  local job="$1" src="$2" role="$3" r k v ne
   [ ! -e "$ROOT/.factory/queue/$job/brief.md" ] || die "同名已在队列里：${job}（.factory/queue/${job}/brief.md）。要改内容直接改那份，泵按改过的派；要换成 ${src} 这份，先删掉队列里那份再来"
   for r in "$FD/running/$job"-*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && die "同名活正在跑：${job}。等它做完，或换个活名"; done
+  ne="$(python3 "$HERE/placing.py" needs --root "$ROOT" --brief "$src" 2>&1)" || { printf '%s\n' "$ne" >&2; die "任务书没放进队列：“需要：”行里有不认识的词，改成认得的词或删掉那个词（不用写）"; }
   [ "$role" != 验收 ] || { brief_still_ok "$src" || die "验收任务书缺“照样要能用的”一节（或这一节是空的），没放进队列。收紧权限、护栏、沙箱、路径判定时逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”"
     python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$src" || exit $?; }   # 要不要界面没二选一：placing.ui_need 说出该写哪一行
   # 只核这个角色真会用的那一行（和 pump.py 的 named_tree 一样）：验收、审查看作者工作树，审查写了工作树的以它为准，别的角色看工作树
