@@ -379,6 +379,13 @@ def queue_order(x):
     return (not x.get("front"), -x["prio"], x["mtime"], x["name"])
 
 
+def named_tree(spec):
+    """头部点名的是哪棵树：验收看“作者工作树：”；审查看“工作树：”，没写用“作者工作树：”；别的角色看“工作树：”。没点名是空。"""
+    if spec.get("role") == "验收":
+        return spec.get("author_wt") or ""
+    return spec.get("worktree") or (spec.get("author_wt") if spec.get("role") == "审查" else "") or ""
+
+
 def scan_queue(root):
     """队列里所有活：.factory/queue/<活名>/brief.md。"""
     qd = queue_dir(root)
@@ -393,9 +400,9 @@ def scan_queue(root):
             try:
                 row = parse_brief(b)
                 row["mtime"] = os.path.getmtime(b)
-                for key, field in (("工作树", "worktree"), ("作者工作树", "author_wt")):   # 排着的时候树被清掉了：挂起这一件说清楚，不当成“工作树建不出”拖住整个项目
-                    if row[field] and not os.path.exists(os.path.join(root, row[field], ".git")):
-                        row["errors"].append("头部的{}不在（没有 .git）：{}".format(key, row[field]))
+                tree = named_tree(row)   # 排着的时候树被清掉了：挂起这一件说清楚，不当成“工作树建不出”拖住整个项目
+                if tree and not os.path.exists(os.path.join(root, tree, ".git")):
+                    row["errors"].append("头部点名的工作树不在（没有 .git）：{}".format(tree))
             except Exception as e:
                 # 一件的任务书读不了不许拖垮整步：当“任务书写错”挂起那件，别的活照派
                 row = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": b, "text": "",
@@ -944,9 +951,8 @@ def launch(root, job, spec, st, children, step_mode=False):
         emit(root, st, "没有可选的工人", "装一家工人或写好引擎行，再起泵", job=job, level="stop", step_mode=step_mode)
     role = spec["role"]
     thing = thing_of(job)
-    # 头部点了名的树照用，不另建：审查是“工作树：”（没写用“作者工作树：”），验收是“作者工作树：”，别的角色是“工作树：”。
-    # 点了名还去 _tmp/wt-<活名> 从主线新建一棵，审的就是空改动，照样能判 YES
-    named = spec.get("author_wt") if role == "验收" else (spec.get("worktree") or (spec.get("author_wt") if role == "审查" else ""))
+    # 头部点了名的树照用，不另建。点了名还去 _tmp/wt-<活名> 从主线新建一棵，审的就是空改动，照样能判 YES
+    named = named_tree(spec)
     if named:
         wt, err = (named if os.path.isabs(named) else os.path.join(root, named)), ""   # 树不在的，scan_queue 已经当任务书写错挂起
     elif role in JUDGE_ROLES and thing != job:

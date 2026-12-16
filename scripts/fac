@@ -117,9 +117,16 @@ fac_ticket() { local d="$CFG/internal" id; id="t-$(od -An -N8 -tx1 /dev/urandom 
   mkdir -p "$d" && printf '%s\n' "$1" > "$d/$id" && echo "$id"; }
 fac_ancestor() { local p="$PPID" i; for ((i = 0; i < 200; i++)); do [ "$p" -gt 1 ] || return 1; [ "$p" = "$1" ] && return 0
   p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; case "$p" in ''|*[!0-9]*) return 1;; esac; done; return 1; }
-# 换版本当口：老版本的 fac 正等额度、正换场所重选，到点会用新版脚本接着跑（exec "$0" run），手里没有票。它带着这一轮的令牌，和活目录里记的对得上就认，不转回队列。过渡一版，下一版删
-internal_resume() { { [ "${FAC_RESUME:-0}" -gt 0 ] || [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_POLL_RETRY:-0}" -gt 0 ]; } 2>/dev/null && [ -n "${FAC_ROUND:-}" ] && [ "$FAC_ROUND" = "$(cat "$FD/$1/round" 2>/dev/null)" ]; }
-internal_ok() { local f v; [ -n "$fac_internal" ] || { internal_resume "$1"; return $?; }; case "$fac_internal" in *[!A-Za-z0-9_-]*) return 1;; esac
+# 换版本当口：老版本的 fac 正等额度、正换场所重选，到点会用新版脚本接着跑（exec "$0" run），手里没有票。只认泵派出去的那一个：
+# 自己是泵账上这件活那个进程的子孙，引擎、角色也对得上。别的（主控以前手敲的、外面冒充的）照样转进队列，活不丢。过渡一版，下一版删
+internal_resume() {   # internal_resume <活名> <引擎> <角色>
+  local p
+  { [ "${FAC_RESUME:-0}" -gt 0 ] || [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_POLL_RETRY:-0}" -gt 0 ]; } 2>/dev/null || return 1
+  p="$(python3 -c 'import json, sys
+x = (json.load(open(sys.argv[1], encoding="utf-8")).get("inflight") or {}).get(sys.argv[2]) or {}
+print(int(x.get("pid") or 0) if x.get("engine") == sys.argv[3] and x.get("role") == sys.argv[4] else 0)' "$ROOT/.factory/pump/state.json" "$1" "$2" "$3" 2>/dev/null)"
+  [ "${p:-0}" -gt 1 ] 2>/dev/null && fac_ancestor "$p"; }
+internal_ok() { local f v; [ -n "$fac_internal" ] || { internal_resume "$@"; return $?; }; case "$fac_internal" in *[!A-Za-z0-9_-]*) return 1;; esac
   f="$CFG/internal/$fac_internal"; [ -f "$f" ] || return 1; v="$(head -1 "$f" 2>/dev/null)"
   case "$v" in
     (自检\ *) fac_ancestor "${v#自检 }"; return $?;;
@@ -135,7 +142,9 @@ fac_add_pre() {   # fac_add_pre <活名> <任务书> <角色>
   for r in "$FD/running/$job"-*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && die "同名活正在跑：${job}。等它做完，或换个活名"; done
   [ "$role" != 验收 ] || { brief_still_ok "$src" || die "验收任务书缺“照样要能用的”一节（或这一节是空的），没放进队列。收紧权限、护栏、沙箱、路径判定时逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”"
     python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$src" || exit $?; }   # 要不要界面没二选一：placing.ui_need 说出该写哪一行
-  for k in 作者工作树 工作树; do v="$(awk -v k="${k}：" '/^[[:space:]]*(#|$)/ { exit } index($0, k) == 1 { v = substr($0, length(k) + 1); sub(/^[[:space:]]+/, "", v); print v; exit }' "$src")"   # 只看头部：正文里拿“工作树：”开头说事的不算
+  # 只核这个角色真会用的那一行（和 pump.py 的 named_tree 一样）：验收、审查看作者工作树，审查写了工作树的以它为准，别的角色看工作树
+  local ks=工作树; case "$role" in 验收) ks=作者工作树;; 审查) grep -q '^工作树：' "$src" || ks=作者工作树;; esac
+  for k in $ks; do v="$(awk -v k="${k}：" '/^[[:space:]]*(#|$)/ { exit } index($0, k) == 1 { v = substr($0, length(k) + 1); sub(/^[[:space:]]+/, "", v); print v; exit }' "$src")"   # 只看头部：正文里拿“工作树：”开头说事的不算
     case "$v" in ''|/*) ;; *) v="$ROOT/$v";; esac   # 相对的从项目根算，和泵一样；不看是在哪个目录敲的
     [ -z "$v" ] || [ -e "$v/.git" ] || die "任务书头部的${k}不是工作树（没有 .git）：${v}。写项目根相对的路径或绝对路径"; done; return 0; }
 # 旧写法过渡一版：从外面敲 fac run、fac accept，不起工人，转成放进队列（派活只留这一个入口）。命令行上的照旧带过去，写成任务书头部；
@@ -1202,7 +1211,7 @@ run)
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   # 外面敲的（没有泵发的票）：不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
-  internal_ok "$job" || { tq=("角色=$role" "引擎=$eng 命令行点名" "$([ "$role" = 验收 ] && echo 作者工作树 || echo 工作树)=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
+  internal_ok "$job" "$eng" "$role" || { tq=("角色=$role" "引擎=$eng 命令行点名" "$([ "$role" = 验收 ] && echo 作者工作树 || echo 工作树)=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
     [ -z "$fac_mismatch_cli" ] || tq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || tq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$b" "$role" "${tq[@]}"; }
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
