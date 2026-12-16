@@ -132,7 +132,19 @@ assert (wt["pi"]["done"], wt["pi"]["total"], wt["pi"]["merged"], wt["pi"]["rate"
 assert "enga" in wt and "engb" in wt, sorted(wt)
 assert (wt["enga"]["done"], wt["enga"]["total"], wt["enga"]["cooldown_until"], wt["enga"]["status"]) == (0, 0, None, "能接活"), wt["enga"]
 assert wt["engb"]["status"] == "额度用完" and int(wt["engb"]["cooldown_until"]) == int(now + 3600), wt["engb"]
-assert wt["zcode"]["status"] == "能接活", wt["zcode"]   # 冷却文件写坏不算
+assert wt["zcode"]["status"] == "已停用", wt["zcode"]   # zcode 干过活但不在 FAC_ENGINES 启用名单里
+# 名单里写了、启动脚本已经没了的，也是已停用（负向核对：只看名单不看脚本，engmissing 会是“能接活”，红）
+old_fe = os.environ.get("FAC_ENGINES")
+os.environ["FAC_ENGINES"] = "enga engb engmissing"
+try:
+    wt2 = {r["name"]: r for r in board.collect(now=now)["worker_table"]}
+    assert wt2["engmissing"]["status"] == "已停用", wt2["engmissing"]
+    assert wt2["enga"]["status"] == "能接活", wt2["enga"]
+finally:
+    if old_fe is None:
+        os.environ.pop("FAC_ENGINES", None)
+    else:
+        os.environ["FAC_ENGINES"] = old_fe
 # 冷却按 fac cooling() 口径：过点或超过 8 天不算
 assert board.read_cooldown("engb", now + 3601) is None
 assert int(board.read_cooldown("engb", now)["until"]) == int(now + 3600)
@@ -179,7 +191,7 @@ assert "<th>项目</th>" not in jslice and "等：等" not in page
 assert "等：放不下：满了" in page and "等 zcode 额度恢复" in page
 assert "没有要你处理的" not in page and "停着：" in page and "等额度没人等了" in page
 # 按工人表现在这一列：冷却显示 + 没用过的也列
-assert "额度用完，到" in page and "恢复" in page and "能接活" in page
+assert "额度用完，到" in page and "恢复" in page and "能接活" in page and ">已停用</td>" in page
 assert "data-until=\"%d\"" % (int(now) + 3600) in page
 # 短表头，手机宽度不折行
 for hdr in ("<th>做成</th>", "<th>合了</th>", "<th>没合</th>", "<th>做成率</th>", "<th>通常多久</th>"):

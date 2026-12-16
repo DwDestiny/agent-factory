@@ -435,6 +435,17 @@ def enabled_engines():
     return sorted(names)
 
 
+def engine_script_present(name):
+    """这家工人的启动脚本还在不在（和 fac 的 engine() 同一套查找顺序）。"""
+    if not name or name == "—":
+        return False
+    for d in (os.path.join(fac_home(), "engines"), os.path.join(HERE, "engines")):
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return True
+    return False
+
+
 def local_branches(root):
     try:
         p = subprocess.run(["git", "-C", root, "for-each-ref", "--format=%(refname:short)", "refs/heads/"],
@@ -914,15 +925,18 @@ def collect(now=None):
         pass
     wnames.discard("")
     worker_table = []
+    enabled = set(enabled_engines())
     for eng in wnames:
         rows = [c for c in costs if (c["engine"] or "—") == eng and cut7 <= c["t"] <= now + 1]
         done, total, rate, med = summarize(rows)
         cool = read_cooldown(eng, now)
+        disabled = eng not in enabled or not engine_script_present(eng)
+        status = "已停用" if disabled else ("额度用完" if cool else "能接活")
         worker_table.append({"name": eng, "done": done, "total": total,
                              "merged": merged_by_engine.get(eng, 0), "rate": rate, "median": med,
                              "cooldown_until": cool["until"] if cool else None,
                              "cooldown_reason": cool["reason"] if cool else "",
-                             "status": "额度用完" if cool else "能接活"})
+                             "status": status})
     worker_table.sort(key=lambda r: (-r["total"], r["name"]))
 
     alerts.sort(key=lambda a: (a["project"], a["job"]))
@@ -1359,7 +1373,9 @@ def _render_week_table(rows, first_col, kind="project"):
     for r in rows:
         med = fmt_duration(r["median"]) if r.get("median") is not None else "—"
         if kind == "worker":
-            if r.get("cooldown_until"):
+            if r.get("status") == "已停用":
+                now_html = '<td class="muted">已停用</td>'
+            elif r.get("cooldown_until"):
                 until = float(r["cooldown_until"])
                 # 文字放 <time> 里由浏览器按当地时区换成 HH:MM；服务端先给本机时区的 HH:MM 兜底
                 try:
