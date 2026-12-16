@@ -1750,7 +1750,7 @@ def finalize_finished(root, st, children, step_mode=False):
     return stop
 
 
-QUOTA_WHY = "等额度恢复"
+QUOTA_WHY = quota.WAIT_WHY
 
 
 def own_author_done(root, job, role, dep, st, queue, inflight):
@@ -1898,6 +1898,8 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         if not ur["installed"]:
             emit(root, st, "没有可选的工人", "装一家工人或写好引擎行（fac agents use），{} 留在队列里，再起泵".format(job), job=job, level="stop", step_mode=step_mode)
         if ur["items"] and all(x["kind"] in quota.QUOTA_STALL_KINDS for x in ur["items"]):
+            resets = [int(x.get("until") or 0) for x in ur["items"] if int(x.get("until") or 0) > time.time()]
+            spec["_wait_until"] = min(resets) if resets else 0
             return "waiting", "{}：{}".format(QUOTA_WHY, "；".join(ur["lines"]))
         if ur["lines"]:
             act = "{}。{} 留在队列里，再起泵".format("；".join(ur["lines"]), job)
@@ -1906,6 +1908,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         emit(root, st, "没有可选的工人", act, job=job, level="stop", step_mode=step_mode)
     until = quota_held(st, job, eng, read_text(spec["brief"]))
     if until:
+        spec["_wait_until"] = until
         return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, time.strftime("%H:%M", time.localtime(until)))
     if max_n is not None and launched_n >= max_n:
         return "waiting", "本轮派件名额已满（--max {}）".format(max_n)
@@ -1963,7 +1966,8 @@ def dispatch(root, st, step_mode=False, max_n=None):
         if code == "launched":
             launched.append(job)
         elif code == "waiting":
-            waiting.append({"job": job, "why": why, "since": int(spec.get("mtime", 0))})
+            # until：等额度的那几家最早几点重置（dispatch_one 记在 spec 上）；自己常驻的泵睡到这个点就醒，不多等一整个兜底
+            waiting.append({"job": job, "why": why, "since": int(spec.get("mtime", 0)), "until": int(spec.get("_wait_until") or 0)})
     blockers = ["{} {}".format(w["job"], w["why"]) for w in waiting if not w["why"].startswith(QUOTA_WHY) and not w["why"].startswith("等依赖 ")]   # 等额度的到点自己会派；依赖在跑/在排是正常排队，都不算“队列派不动”
     return launched, blockers, waiting, stop
 
@@ -2103,6 +2107,20 @@ def pump_round(root, st, step_mode=False, max_n=None):
     return {"launched": launched, "blockers": blockers, "waiting": waiting, "stop": stop}
 
 
+def waiting_text(by_job):
+    """排着的活在等什么，写成一行（哪件、为什么、几点）：{活名: 原因}。没有在等的返回空。"""
+    rows = ["{} {}".format(j, why) for j, why in sorted((by_job or {}).items()) if why]
+    return "在等：" + "；".join(rows) if rows else ""
+
+
+def say_waiting(said, by_job):
+    """有活在等、又没东西可派：打一行在等什么。原因变了才再打（返回现在打过的这句），不刷屏；不算叫醒，不退出。"""
+    text = waiting_text(by_job)
+    if text and text != said:
+        print(text, flush=True)
+    return text
+
+
 def pump(root, minutes=0, poll=None):
     lock_fd = lock_pump(root)
     if lock_fd is None:
@@ -2114,15 +2132,22 @@ def pump(root, minutes=0, poll=None):
     started = time.time()
     poll = float(os.environ.get("FAC_PUMP_POLL", poll or 60))
     deadline = started + minutes * 60 if minutes else None
+    said = ""
     while True:
         st["loops"] = int(st.get("loops", 0)) + 1
-        pump_round(root, st)
+        res = pump_round(root, st) or {}
         st["settled"] = int(st.get("settled", 0)) + 1
         save_state(root, st)
         if deadline and time.time() >= deadline:
             print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
             return 0
-        wait_for_trigger(root, min(poll, 60))
+        said = say_waiting(said, {w["job"]: w["why"] for w in res.get("waiting") or []})
+        # 等额度的到点自己会派：重置时刻文件变动看不出来，只睡到最早那个重置点，别多等一整个兜底
+        rest = min(poll, 60)
+        resets = [float(w.get("until") or 0) for w in res.get("waiting") or [] if w.get("until")]
+        if resets:
+            rest = min(rest, max(0.2, min(resets) - time.time()))
+        wait_for_trigger(root, rest)
 
 
 def project_cpu(root, st):
@@ -2185,9 +2210,11 @@ def ensure_registered(root):
 
 
 def wait_events(root, minutes):
-    """调度室在跑时 fac pump 不派活：没读的叫醒事件来了全打出来、记成已读、退出；没有就等到分钟数到点。"""
+    """调度室在跑时 fac pump 不派活：没读的叫醒事件来了全打出来、记成已读、退出；没有就等到分钟数到点。
+    排着的活在等什么（调度室叫的那一步记在状态里）也打一行，变了才再打：不算叫醒，不退出。"""
     deadline = time.time() + minutes * 60 if minutes else None
     grace, gone = float(os.environ.get("FAC_PUMP_DISPATCH_GRACE_S", "120")), None
+    said = ""
     while True:
         evs = unread_events(root)
         if evs:
@@ -2202,6 +2229,7 @@ def wait_events(root, minutes):
         if deadline and time.time() >= deadline:
             print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
             return 0
+        said = say_waiting(said, load_state(root).get("waiting") or {})
         # 调度室不给空闲的项目走步子，“队列空了”没人写事件：自己看一眼，没排队、没在跑就照老样子叫醒
         if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not unread_events(root):
             print("叫醒：队列空了：资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", flush=True)
