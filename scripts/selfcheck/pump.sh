@@ -719,6 +719,31 @@ stop_pump
 [ $w0 = 0 ] && [ $w1 = 0 ] && [ $((l1-l0)) -lt 30 ]; ok "泵·队列信号去抖不空转" $?
 rm -rf .factory/queue .factory/pump
 
+# 44b. 自己常驻的泵（不带 --step，兜底 60 秒）：有活在等额度、又没东西可派时打一行在等什么（哪件、为什么、几点），原因不变不重复；
+#     不算叫醒、不退出；重置到点就派（不等满兜底），派完照常收尾退出
+#     （负向核对：pump 不睡到重置点，pwaitq 要等满 60 秒兜底才派，“重置后 10 秒内”红；say_waiting 每轮都打，“只打一次”红）
+rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq; mkdir -p .factory/queue/pwaitq "$HOME/.config/factory/quota"
+printf '角色：调研\n引擎：zcode 只有那家能做\n资源：cpu=0.5 mem=1\n\n# 任务\n' > .factory/queue/pwaitq/brief.md
+pres="$(python3 - "$HOME/.config/factory/quota/zcode.json" <<'PYQW'
+import datetime, json, sys, time
+reset = int(time.time()) + 10
+iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
+print(reset)
+PYQW
+)"
+FAC_PUMP_POLL=60 bash "$F" pump > "$T/pumpw.out" 2>&1 & PUMPPID=$!
+waitfor 'grep -q "^在等：pwaitq 等额度恢复" "$T/pumpw.out"' 60; a=$?
+sleep 2   # 兜底里多待两秒：原因没变不该再打，也不该退出
+grep -q '等 zcode 的额度恢复' "$T/pumpw.out" && grep -q '重置' "$T/pumpw.out" && [ "$(grep -c '^在等：' "$T/pumpw.out")" = 1 ]; b=$?
+kill -0 "$PUMPPID" 2>/dev/null && [ ! -e _tmp/factory/pwaitq/out-zcode/rc ] && ! grep -q '^叫醒：' "$T/pumpw.out"; c=$?
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 200; d=$?; te=$(date +%s); stop_pump
+[ $(( te - pres )) -le 10 ]; e=$?
+grep -q '派：pwaitq（zcode，调研）' "$T/pumpw.out" && [ -f _tmp/factory/pwaitq/out-zcode/rc ] && grep -q '^叫醒：' "$T/pumpw.out"; f=$?
+rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq "$HOME/.config/factory/quota/zcode.json"
+[ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--44b 在等=$a 一行=$b 没退=$c 收尾=$d 秒数=$(( te - pres ))（重置 ${pres}） 派出=$f--"; cat "$T/pumpw.out" | head -30; }
+ok "泵自己常驻·等额度：打一行在等哪件、为什么、几点重置，原因不变不重复、不算叫醒不退出；重置到点就派（不等满 60 秒兜底），派完照常收尾退出 $a$b$c$d$e$f" $r
+
 # 45. 新项目还没 fac init 时选人：装在本机的两家工人也算候选；fac next 自建/缺 tally 都输出第一个词就是工人名
 rm -rf _tmp/factory
 save_engines="$FAC_ENGINES"; unset FAC_ENGINES
@@ -781,30 +806,6 @@ printf '%s\n' "$cf0" > .factory/config; rm -rf "$SM" "$FORGE"
 ok "fac health 列中转仓里这个项目还剩几条分支、最老多少天：有效授权才列（手写的 yes 不算），满 3 天提醒清掉，分支多于一页也列全；没开不出声；查不到说出来；项目 .factory/config 里的机器级键（FAC_HOME 指到伪造的授权目录）不导出、提示一行；退出码不变；副本不翻页、不看名单各红（负向核对真做）" $?
 rm -f "$HOME/.config/factory/policy" "$HOME/.config/factory/policy.ack"
 
-# 44. 自己常驻的泵（不带 --step，兜底 60 秒）：有活在等额度、又没东西可派时打一行在等什么（哪件、为什么、几点），原因不变不重复；
-#     不算叫醒、不退出；重置到点就派（不等满兜底），派完照常收尾退出
-#     （负向核对：pump 不睡到重置点，pwaitq 要等满 60 秒兜底才派，“重置后 10 秒内”红；say_waiting 每轮都打，“只打一次”红）
-rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq; mkdir -p .factory/queue/pwaitq "$HOME/.config/factory/quota"
-printf '角色：调研\n引擎：zcode 只有那家能做\n资源：cpu=0.5 mem=1\n\n# 任务\n' > .factory/queue/pwaitq/brief.md
-pres="$(python3 - "$HOME/.config/factory/quota/zcode.json" <<'PYQW'
-import datetime, json, sys, time
-reset = int(time.time()) + 10
-iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
-print(reset)
-PYQW
-)"
-FAC_PUMP_POLL=60 bash "$F" pump > "$T/pumpw.out" 2>&1 & PUMPPID=$!
-waitfor 'grep -q "^在等：pwaitq 等额度恢复" "$T/pumpw.out"' 60; a=$?
-sleep 2   # 兜底里多待两秒：原因没变不该再打，也不该退出
-grep -q '等 zcode 的额度恢复' "$T/pumpw.out" && grep -q '重置' "$T/pumpw.out" && [ "$(grep -c '^在等：' "$T/pumpw.out")" = 1 ]; b=$?
-kill -0 "$PUMPPID" 2>/dev/null && [ ! -e _tmp/factory/pwaitq/out-zcode/rc ] && ! grep -q '^叫醒：' "$T/pumpw.out"; c=$?
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 200; d=$?; te=$(date +%s); stop_pump
-[ $(( te - pres )) -le 10 ]; e=$?
-grep -q '派：pwaitq（zcode，调研）' "$T/pumpw.out" && [ -f _tmp/factory/pwaitq/out-zcode/rc ] && grep -q '^叫醒：' "$T/pumpw.out"; f=$?
-rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq "$HOME/.config/factory/quota/zcode.json"
-[ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--44 在等=$a 一行=$b 没退=$c 收尾=$d 秒数=$(( te - pres ))（重置 ${pres}） 派出=$f--"; cat "$T/pumpw.out" | head -30; }
-ok "泵自己常驻·等额度：打一行在等哪件、为什么、几点重置，原因不变不重复、不算叫醒不退出；重置到点就派（不等满 60 秒兜底），派完照常收尾退出 $a$b$c$d$e$f" $r
 
 # 公开仓库和本机配置的边界：本机登记过的机器名、ssh 地址、会话号，不许出现在仓库跟踪的文件里（CI 上没有本机登记，自然过）
 RH="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"; RC="$RH/.config/factory"
