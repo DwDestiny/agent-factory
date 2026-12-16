@@ -613,7 +613,7 @@ def pick_engine(root, role, not_engine="", typ="", exclude=(), priority=False, t
     """和 fac next 调同一个选人函数（scripts/quota.py 的 select_engine）。审查、验收不选作者那组。"""
     nots = []
     vals = []
-    for x in [not_engine] + list(avoid or []) + list(exclude or []):
+    for x in [not_engine] + list(exclude or []):
         if isinstance(x, (list, tuple, set)):
             vals.extend(x)
         elif x:
@@ -622,7 +622,13 @@ def pick_engine(root, role, not_engine="", typ="", exclude=(), priority=False, t
         fam = places.family(x) if x else ""
         if fam and fam not in nots:
             nots.append(fam)
-    res = quota.select_engine(root, role, typ=typ, nots=nots, priority=priority, job_thing=thing, demote_free=demote_free)
+    auths = []
+    for x in avoid or []:
+        for y in (x if isinstance(x, (list, tuple, set)) else [x]):
+            if y and y not in auths:
+                auths.append(y)
+    res = quota.select_engine(root, role, typ=typ, nots=nots, priority=priority, job_thing=thing,
+                              demote_free=demote_free, authors=auths)
     return res.get("engine") or ""
 
 
@@ -1890,6 +1896,11 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         suspend_job(root, st, job, "开工没过")
         emit(root, st, "开工没过", "{}。先跑 fac start，过了这一步再来".format(gmsg.replace("\n", "；")[:400]), job=job, level="suspend", step_mode=step_mode)
     eng = choose_engine(root, job, spec, st)
+    if eng and "只有那家能做" in (spec.get("engine_reason") or "") and not avoided_engine(root, eng):
+        # 点名“只有那家能做”的：额度缓存到 95% 或真在冷却时留在队列里等恢复，不换别家也不起工人；重置到点自动派
+        line, kind, _until = quota.engine_block_line(root, eng, role=spec.get("role", ""), priority=True, now=time.time())
+        if kind in ("quota95", "cooling") and line:
+            return "waiting", "{}：{}".format(QUOTA_WHY, line)
     if not eng:
         bad = set((st.get("engine_bad", {}).get(job) or {}))
         rest = set(enginefault.resting_families())
@@ -1904,7 +1915,19 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
             emit(root, st, "没有别家可派", "{} 试过 {}；没有别家可派，任务书还在队列里。修好其中一家或装一家别家工人后再起泵".format(job, tried), job=job, level="notify", step_mode=step_mode)
         if st.get("engine_faults", {}).get(job) and candidates and candidates <= rest:
             return "waiting", "等工人冷却/试用结束（{}）".format("、".join(sorted(candidates)))
-        emit(root, st, "没有可选的工人", "装一家工人或写好引擎行（fac agents use），{} 留在队列里，再起泵".format(job), job=job, level="stop", step_mode=step_mode)
+        ur = quota.unavailable_reasons(root, role=spec.get("role", ""), typ=spec.get("type", ""),
+                                      priority=bool(spec.get("front") or spec.get("priority_marked")),
+                                      job_thing=thing, authors=avoid, exclude_fams=sorted(fault_exclusions(st, job)),
+                                      now=time.time())
+        if not ur["installed"]:
+            emit(root, st, "没有可选的工人", "装一家工人或写好引擎行（fac agents use），{} 留在队列里，再起泵".format(job), job=job, level="stop", step_mode=step_mode)
+        if ur["items"] and all(x["kind"] in quota.QUOTA_STALL_KINDS for x in ur["items"]):
+            return "waiting", "{}：{}".format(QUOTA_WHY, "；".join(ur["lines"]))
+        if ur["lines"]:
+            act = "{}。{} 留在队列里，再起泵".format("；".join(ur["lines"]), job)
+        else:
+            act = "{} 留在队列里，再起泵".format(job)
+        emit(root, st, "没有可选的工人", act, job=job, level="stop", step_mode=step_mode)
     until = quota_held(st, job, eng, read_text(spec["brief"]))
     if until:
         return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, time.strftime("%H:%M", time.localtime(until)))

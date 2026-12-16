@@ -754,6 +754,28 @@ def held(root):
             ts = now
         if note and now - ts < 86400:
             out.append("  换工人：{}，{}".format(clean(n), clean(note)))
+    def block_reasons(n):
+        """队列里这一件按同一处（quota.engine_block_line）逐家说清为什么派不了；能派或读不出返回空。"""
+        try:
+            brief = os.path.join(root, ".factory", "queue", n, "brief.md")
+            meta = quota._brief_meta(brief)
+            role = meta.get("role") or ""
+            if not role:
+                return ""
+            stt = st if isinstance(st, dict) else {}
+            authors = quota.authors_for_job(root, role, job=n, brief=brief, st=stt)
+            exfams = sorted(set((stt.get("engine_bad") or {}).get(n) or {}))
+            ur = quota.unavailable_reasons(root, role=role, typ=meta.get("type", ""),
+                                           priority=bool(meta.get("priority")), job_thing=quota._thing_of(n),
+                                           authors=authors, exclude_fams=exfams)
+            if ur["items"] and all(x["kind"] in quota.QUOTA_STALL_KINDS for x in ur["items"]):
+                return "等额度恢复：{}".format("；".join(ur["lines"]))
+            if ur["lines"]:
+                return "；".join(ur["lines"])
+        except Exception:
+            pass
+        return ""
+
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):
             out.append("  停着：{}，{}".format(clean(n), clean(sus[n].get("reason") or "没写原因")))
@@ -763,7 +785,13 @@ def held(root):
             why = str(wai[n])
             if why.startswith("等依赖 "):   # 依赖的活在跑就说在跑：是在等人交活，不是没机器
                 why = "等 " + "、".join(d + ("（在跑）" if d in fl else "") for d in why[4:].split("、")) + " 先做完"
+            elif why == "没有可选的工人":
+                why = block_reasons(n) or why
             out.append("  排着：{}，{}".format(clean(n), clean(why)))
+        elif n not in fl and not isinstance(sus.get(n), dict):
+            why = block_reasons(n)
+            if why:
+                out.append("  排着：{}，{}".format(clean(n), clean(why)))
     return out
 
 
@@ -834,6 +862,11 @@ def today_engine_counts(extra_root=""):
 def cmd_status(root=""):
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
+    if root and os.path.isdir(root):
+        rr = os.path.realpath(root)
+        if rr not in [os.path.realpath(r) for r in roots] and (
+                os.path.isdir(os.path.join(root, ".factory", "queue")) or os.path.isdir(os.path.join(root, ".factory", "pump"))):
+            roots.append(root)   # 当前项目还没 join 也把它排着的活和原因显出来
     alive = dispatch_alive()
     if alive:
         print("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
