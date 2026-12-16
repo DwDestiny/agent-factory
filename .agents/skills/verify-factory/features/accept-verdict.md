@@ -16,7 +16,7 @@
 
 ## 怎么到这里
 
-主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`。`fac` 每派一次发一个新的轮次令牌，连同证据目录（工作树的相对路径 `_tmp/evidence/`）写进验收任务书头部，令牌另记在 `_tmp/factory/<活名>/round`。验收人照 `references/acceptance-verify.md`「交什么」写 `verdict`。收结果时只认带同一令牌的 verdict；体检退出码不是 0 或没写，VERIFIED 记成 INCONCLUSIVE；同一轮出现两种结论（同一份里写了两个词、顶层和证据子目录里不一样、报告正文里两处不一样）不放行，取最差的并说明结论冲突；没走到的地图行照收，挂成合并前条件：行尾写着“与本改动无关”的几行并成一条“验收人判定无关的地图行（N 行）：甲、乙”，主幕僚兑现这一条就行；没写原因的、写走不到的、地图里对不上这一行的照旧逐条挂；这份改动碰到的文件在地图那一行（`features/README.md` 那一行和它指向的说明）里列着却写成无关的，不并进汇总，单独挂并点名“改动碰到了 <文件>”（`hold_skips`）；`must-real.txt` 不论结论是什么都挂，行首标“发版前：”的挂发版前，没标按合并前。规则在 `references/acceptance.md`「fac accept 怎么核」，代码在 `scripts/fac` 的 `accept` 一节和 `round_result`。
+主幕僚把验收任务书 `fac add` 进队列，泵在内部派 `fac accept`（从外面敲 `fac accept` 只会转进队列）。`fac` 每派一次发一个新的轮次令牌，连同证据目录（工作树的相对路径 `_tmp/evidence/`）写进验收任务书头部，令牌另记在 `_tmp/factory/<活名>/round`。验收人照 `references/acceptance-verify.md`「交什么」写 `verdict`。收结果时只认带同一令牌的 verdict；体检退出码不是 0 或没写，VERIFIED 记成 INCONCLUSIVE；同一轮出现两种结论（同一份里写了两个词、顶层和证据子目录里不一样、报告正文里两处不一样）不放行，取最差的并说明结论冲突；没走到的地图行照收，挂成合并前条件：行尾写着“与本改动无关”的几行并成一条“验收人判定无关的地图行（N 行）：甲、乙”，主幕僚兑现这一条就行；没写原因的、写走不到的、地图里对不上这一行的照旧逐条挂；这份改动碰到的文件在地图那一行（`features/README.md` 那一行和它指向的说明）里列着却写成无关的，不并进汇总，单独挂并点名“改动碰到了 <文件>”（`hold_skips`）；`must-real.txt` 不论结论是什么都挂，行首标“发版前：”的挂发版前，没标按合并前。规则在 `references/acceptance.md`「fac accept 怎么核」，代码在 `scripts/fac` 的 `accept` 一节和 `round_result`。
 
 ## 怎么操作
 
@@ -38,34 +38,35 @@ printf '%b' "$FAKE_V" | sed "s/轮次：TOK/轮次：$tok/" > "$d/verdict"
 E
 chmod +x "$VF_HOME/.config/factory/engines/fakeverdict"
 bad=0; n=0
-one() {  # one <变量设置…> <输出里要有的一句>：派一次验收，记输出和退出码
+one() {  # one <输出里要有的一句> <变量设置…>：放进队列、让泵派一次验收，记泵日志（fac accept 的终端记录）
   n=$((n+1)); local want="$1"; shift
-  env "$@" HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta fakeverdict' FAC_AUTHOR=fakealpha \
-    bash "$FACTORY_ROOT/scripts/fac" accept "accv$n" fakeverdict "$VF_PROJECT/_tmp/wt-authorx" 60 > "$VF_EV/verdict$n.txt" 2>&1
-  echo "$?" > "$VF_EV/verdict$n.rc"; tail -2 "$VF_EV/verdict$n.txt"
+  vfac() { env "$@" HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta fakeverdict' bash "$FACTORY_ROOT/scripts/fac" $vcmd; }
+  vcmd="add accv$n" vfac "$@" > "$VF_EV/verdict$n.add" 2>&1 || { cat "$VF_EV/verdict$n.add"; bad=$((bad+1)); }
+  vcmd="pump 3" vfac "$@" > "$VF_EV/verdict$n.pump" 2>&1
+  cp "$VF_PROJECT/.factory/pump/accv$n.log" "$VF_EV/verdict$n.txt" 2>/dev/null; tail -2 "$VF_EV/verdict$n.txt"
   grep -qF -- "$want" "$VF_EV/verdict$n.txt" || { echo "第 $n 次没看到：$want"; bad=$((bad+1)); }
 }
 mkdir -p "$VF_PROJECT/_tmp/factory"
-brief() { mkdir -p "$VF_PROJECT/_tmp/factory/accv$1"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n验证标记：VERIFY_FACTORY_BRIEF\nVERIFY_FACTORY_ACCEPT\n' > "$VF_PROJECT/_tmp/factory/accv$1/brief.md"
+brief() { mkdir -p "$VF_PROJECT/_tmp/factory/accv$1"; printf '角色：验收\n引擎：fakeverdict 示例点名\n作者工作树：%s\n时限：5 分钟\n\n# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n验证标记：VERIFY_FACTORY_BRIEF\nVERIFY_FACTORY_ACCEPT\n\n## 照样要能用的\n没有收紧\n' "$VF_PROJECT/_tmp/wt-authorx" > "$VF_PROJECT/_tmp/factory/accv$1/brief.md"
   printf '# 这几轮的共同前提\n夹具：同一条分支连派八次，验的是 verdict 怎么核，不是返工。这是第 %s 次派。\n' "$1" > "$VF_PROJECT/_tmp/factory/accv$1/premise.md"; }   # 同一分支两轮没过，第 3 次起 fac accept 先要共同前提（_tmp/factory/<活名>/premise.md）才派，而且每多一轮没过它必须换过（和上次放行时一个字不差就拦）：这里是夹具连派，每次写一份不一样的
 for i in 1 2 3 4 5 6 7 8; do brief $i; done
-grep -q '^轮次：r[0-9]*-' "$VF_PROJECT/_tmp/factory/accv1/brief.md" 2>/dev/null && bad=$((bad+1))   # 没派过之前任务书里还没有令牌
+grep -q '^轮次：r[0-9]*-' "$VF_PROJECT/_tmp/factory/accv1/brief.md" 2>/dev/null && { echo "没过：开派前任务书里已有令牌"; bad=$((bad+1)); }   # 没派过之前任务书里还没有令牌
 rm -f "$VF_PROJECT/_tmp/factory/holds/factory-authorx"; rm -rf "$VF_PROJECT/_tmp/wt-authorx/_tmp/evidence"
 one '== 验收 accv1：VERIFIED' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n跳过的地图行：无\n'
-grep -q '^轮次：r1-' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && grep -qx '证据目录：_tmp/evidence/' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && ! grep -q "$VF_PROJECT" "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" || bad=$((bad+1))   # 任务书头部：令牌、证据目录只写工作树相对路径
-one '记 INCONCLUSIVE：verdict 没带这一轮的令牌' FAKE_V='VERIFIED\n轮次：r0-别的轮\n体检：0\n'
+grep -q '^轮次：r1-' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && grep -qx '证据目录：_tmp/evidence/' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && ! grep -v '^作者工作树：' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" | grep -q "$VF_PROJECT" || { echo "没过：accv1 任务书头部的令牌、证据目录不对"; bad=$((bad+1)); }   # 任务书头部：令牌、证据目录只写工作树相对路径
+one '记 INCONCLUSIVE：verdict 轮次不对' FAKE_V='VERIFIED\n轮次：r0-别的轮\n体检：0\n'
 one '体检退出码是 2，不是 0' FAKE_V='VERIFIED\n轮次：TOK\n体检：2\n'
 one 'verdict 没写体检的退出码' FAKE_V='VERIFIED\n轮次：TOK\n'
 one '== 验收 accv5：VERIFIED' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n跳过的地图行：\n- 下单｜小程序入口\n'
-grep -qx '没走到的功能地图行：下单｜小程序入口' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || bad=$((bad+1))
+grep -qx '没走到的功能地图行：下单｜小程序入口' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || { echo "没过：accv5 没走到的地图行没挂上"; bad=$((bad+1)); }
 one '== 验收 accv6：NOT_VERIFIED' FAKE_V='NOT_VERIFIED\n轮次：TOK\n体检：0\n' FAKE_SUB=sub FAKE_REAL='真机上点一次下单'
-grep -qx '真机上点一次下单' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || bad=$((bad+1))   # 结论不是 VERIFIED、must-real.txt 在子目录里：照挂
+grep -qx '真机上点一次下单' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || { echo "没过：accv6 must-real 没挂上"; bad=$((bad+1)); }   # 结论不是 VERIFIED、must-real.txt 在子目录里：照挂
 one '已搬进证据目录' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n' FAKE_WHERE="$VF_PROJECT/_tmp/wt-authorx"
-[ "$(cat "$VF_EV/verdict7.rc")" = 0 ] || bad=$((bad+1))
+grep -q '== 验收 accv7：VERIFIED' "$VF_EV/verdict7.txt" || { echo "没过：accv7 没判 VERIFIED"; bad=$((bad+1)); }
 one '记 INCONCLUSIVE' FAKE_V=   # 上一轮留在被验收的工作树里的 verdict（旧令牌）：这一轮没写 verdict，不能拿它顶
-grep -q '没带这一轮的令牌' "$VF_EV/verdict8.txt" || bad=$((bad+1))
-for i in 2 3 4 8; do [ "$(cat "$VF_EV/verdict$i.rc")" = 1 ] || bad=$((bad+1)); done   # 不是 VERIFIED 的，fac accept 退出 1
-mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdict*.rc "$FACTORY_ROOT/_tmp/evidence/"
+grep -q 'verdict 轮次不对' "$VF_EV/verdict8.txt" || { echo "没过：accv8 没说轮次不对"; bad=$((bad+1)); }
+for i in 2 3 4 8; do ! grep -q "== 验收 accv${i}：VERIFIED" "$VF_EV/verdict$i.txt" || { echo "第 $i 次不该判 VERIFIED"; bad=$((bad+1)); }; done
+mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdict*.pump "$FACTORY_ROOT/_tmp/evidence/"
 [ "$bad" = 0 ]
 ```
 
