@@ -559,24 +559,43 @@ def read_quota_waits(root):
     return alive_rows, dead_rows
 
 
+def machine_key(name, typ=""):
+    """机器表的归一键：占用账和登记里“local/本机”两种写法都是主控机。"""
+    n = str(name or "")
+    if typ == "local" or n in ("local", "本机"):
+        return "local"
+    return n
+
+
 def probe_cpu(name, conn="", typ=""):
     """只读探测缓存里的总核数；不创建目录、不探测、不连远程。"""
     home = fac_home()
     probe = os.path.join(home, "probe")
     if not os.path.isdir(probe):
         return None
-    key = str(name or "").replace("/", "_")
-    if typ and typ not in places_mod.TYPES:
-        key += "__" + str(typ)
-        if conn:
-            key += "__" + re.sub(r"[^A-Za-z0-9_.-]+", "_", str(conn))
-    candidates = [os.path.join(probe, key)]
-    if not typ:
-        try:
-            candidates += [os.path.join(probe, n) for n in sorted(os.listdir(probe))
-                           if n.startswith(key + "__")]
-        except OSError:
-            pass
+    names = [str(name or "")]
+    if typ == "local" or names[0] in ("local", "本机"):
+        names = []
+        for n in (str(name or ""), "本机", "local"):
+            if n and n not in names:
+                names.append(n)
+    candidates = []
+    for base in names:
+        key = base.replace("/", "_")
+        if typ and typ not in places_mod.TYPES:
+            key += "__" + str(typ)
+            if conn:
+                key += "__" + re.sub(r"[^A-Za-z0-9_.-]+", "_", str(conn))
+        one = [os.path.join(probe, key)]
+        if not typ:
+            try:
+                one += [os.path.join(probe, n) for n in sorted(os.listdir(probe))
+                        if n.startswith(key + "__")]
+            except OSError:
+                pass
+        for path in one:
+            if path not in candidates:
+                candidates.append(path)
     for path in candidates:
         try:
             with open(path, encoding="utf-8") as f:
@@ -764,26 +783,34 @@ def collect(now=None):
         seen_wait.add(key)
         waiting.append(r)
 
-    # 机器名字和总核数：登记表 + 占用账；总核数只读缓存
+    # 机器名字和总核数：登记表 + 占用账；总核数只读缓存。本机在两边可能一个叫 local、一个叫 本机，先归一再汇总
     registered = {}
     try:
         for p in places_mod.read_places():
-            registered[p.get("name")] = p
+            key = machine_key(p.get("name"), p.get("type"))
+            if key not in registered or p.get("type") == "local":
+                registered[key] = p
     except Exception:
         registered = {}
+    rows_by_machine = {}
+    for r in running:
+        if not r["place"]:
+            continue
+        rows_by_machine.setdefault(machine_key(r["place"], r.get("place_type")), []).append(r)
     machine_names = set(registered)
-    machine_names.update(r["place"] for r in running if r["place"])
+    machine_names.update(rows_by_machine)
     machine_names.add("local")
     machines = []
     for name in sorted(machine_names, key=lambda n: (0 if n == "local" else 1, n)):
         p = registered.get(name) or {}
-        rows = [r for r in running if r["place"] == name]
+        rows = rows_by_machine.get(name, [])
         used = sum(r["cpu"] for r in rows)
         typ = p.get("type") or (rows[0]["place_type"] if rows else "")
         conn = p.get("conn") or (rows[0]["conn"] if rows else "")
-        total = probe_cpu(name, conn, typ)
+        probe_name = p.get("name") or name
+        total = probe_cpu(probe_name, conn, typ)
         if total is None and rows:
-            total = probe_cpu(name, rows[0]["conn"], rows[0]["place_type"])
+            total = probe_cpu(probe_name, rows[0]["conn"], rows[0]["place_type"])
         machines.append({"name": name, "display": "本机" if name == "local" else name,
                          "running": len(rows), "used": used, "total": total})
 

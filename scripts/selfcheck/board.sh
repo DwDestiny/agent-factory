@@ -193,6 +193,45 @@ print("ok")
 PY
 [ $? = 0 ]; ok "数字和版式：24 小时做成 6/合 3、7 天比例和中间用时、转义、UTC、内联图、60 秒刷新；数字不上色；图无缩放文字、标题和柔和色；本机排第一；去掉项目列；短表头（负向核对：ghost、旧记录、坏行混进数字、原始标签进页面、旧表头出现都红）" $?
 
+# 本机在占用账和登记里的两个名字（local、本机）合成一行：件数和核数加在一起，总核数照写
+# 负向核对：不归一就出来两行都显示“本机”，local 那行还读不到总核数；两条断言都红
+mv "$CF/leases" "$T/leases.localbak"; mkdir -p "$CF/leases"
+cp "$CF/places" "$T/places.localbak"
+printf '本机 local -\nm1 host m1\nm2 host m2\n' > "$CF/places"
+python3 - <<'PY'
+import json, os
+CF, T, now, bpid = os.environ["CF"], os.environ["T"], int(os.environ["ANCHOR"]), int(os.environ["BPID"])
+import sys
+sys.path.insert(0, os.path.join(os.environ["H"], "scripts"))
+import placing
+start = placing.process_start(bpid)
+json.dump({"state": "ok", "facts": {"cpu": 4}}, open(os.path.join(CF, "probe", "本机"), "w"))
+for i, place in enumerate(("local", "本机")):
+    row = {"kind": "worker", "mem": 1, "pid": bpid, "proc_start": start, "ts": now - 100,
+           "place": place, "place_type": "local" if place == "本机" else "", "conn": "",
+           "project": "p_normal", "job": "home%d" % i, "engine": "zcode", "role": "作者", "cpu": 1}
+    open(os.path.join(CF, "leases", "home%d" % i), "w").write(json.dumps(row, ensure_ascii=False) + "\n")
+PY
+python3 - "$H" "$ANCHOR" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import board
+d = board.collect(now=float(sys.argv[2]))
+ms = [m for m in d["machines"] if m["display"] == "本机"]
+assert len(ms) == 1, d["machines"]
+m = ms[0]
+assert (m["running"], m["used"], m["total"]) == (2, 2, 4), m
+page = board.render(d)
+sec = page.split("<h2>机器</h2>", 1)[1].split("<h2>", 1)[0]
+assert sec.count("<tr><td>本机</td>") == 1, sec
+assert "2 / 4 核" in sec, sec
+print("ok")
+PY
+r1=$?
+cp "$T/places.localbak" "$CF/places"
+rm -rf "$CF/leases"; mv "$T/leases.localbak" "$CF/leases"
+[ "$r1" = 0 ]; ok "机器表：占用账里的 local 和登记里的本机合成一行，件数、占核加总，总核数照写（负向：两行“本机”或总核数丢了就红）" $?
+
 # 分口径的数：验收/审查 NO 算做成、单独数验收没过；额度用完/转进队列不算做成也不算没做成；其余按原因分
 # 下面几段各看一个独立项目：先把占用账挪开，免得别的项目里的在跑活干扰图上的同时数；测完再放回
 mv "$CF/leases" "$T/leases.bak"
