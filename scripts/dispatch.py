@@ -652,7 +652,7 @@ def recover_due_held(roots=None, now=None, verbose=False):
                 if isinstance(fresh, dict) and fresh.get("held"):
                     tries = int(fresh.get("recov_tries") or 0) + 1
                     placing.update_lease(lf, recov_tries=tries, recov_last=int(now),
-                                         recov_next=int(now + placing.held_backoff(tries)))
+                                         recov_next=round(now + placing.held_backoff(tries), 3))
             continue
         tag = hashlib.sha1(os.path.abspath(lf).encode("utf-8")).hexdigest()[:16]
         lpath = os.path.join(dispatch_dir(create=True), "recover-lease-" + tag + ".lock")
@@ -671,7 +671,7 @@ def recover_due_held(roots=None, now=None, verbose=False):
                 continue
             tries = int(fresh.get("recov_tries") or 0) + 1
             placing.update_lease(lf, recov_tries=tries, recov_last=int(now),
-                                 recov_next=int(now + placing.held_backoff(tries)))
+                                 recov_next=round(now + placing.held_backoff(tries), 3))
         logp = os.path.join(dispatch_dir(create=True), "recover.log")
         try:
             logfh = open(logp, "a", encoding="utf-8")

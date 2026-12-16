@@ -222,18 +222,19 @@ HELD_RETRY_MAX_S = 6 * 3600   # 之后每次翻倍，最长隔 6 小时
 def held_retry_first():
     """头一次自动再收的间隔（秒）。环境变量可调短，只认 1 到 86400 的整数。"""
     for k in ("FAC_DISPATCH_HELD_FIRST_S", "FAC_DISPATCH_HELD_RETRY_S", "FAC_DISPATCH_HELD_S",
-              "FAC_HELD_RETRY_FIRST_S", "FAC_HELD_RETRY_S", "FAC_HELD_FIRST_S", "FAC_HELD_RETRY_BASE_S",
-              "FAC_HELD_RECHECK_S", "FAC_HELD_RECOVER_S", "FAC_RECOVER_RETRY_S",
-              "FAC_DISPATCH_RECOVER_FIRST_S", "FAC_DISPATCH_RECOVER_S", "FAC_DISPATCH_RETRY_S"):
+              "FAC_DISPATCH_HELD_RETRY_FIRST_S", "FAC_HELD_RETRY_FIRST_S", "FAC_HELD_RETRY_S",
+              "FAC_HELD_FIRST_S", "FAC_HELD_RETRY_BASE_S", "FAC_HELD_RECHECK_S", "FAC_HELD_RECOVER_S",
+              "FAC_RECOVER_RETRY_S", "FAC_DISPATCH_RECOVER_FIRST_S", "FAC_DISPATCH_RECOVER_S",
+              "FAC_DISPATCH_RETRY_S"):
         v = os.environ.get(k)
         if v:
             try:
-                n = int(v)
+                n = float(v)
             except ValueError:
-                n = 0
-            if 1 <= n <= 86400:
+                n = 0.0
+            if 0 < n <= 86400:
                 return n
-    return HELD_RETRY_FIRST_S
+    return float(HELD_RETRY_FIRST_S)
 
 
 def held_next_time(row, now=None):
@@ -285,9 +286,7 @@ def hold_lease(path, why, idle=False, **extra):
         return False
     row["held"] = why
     if idle:
-        row["idle"] = True   # 工人已经停干净，只剩文件没收回：留着登记护住那份目录，不再占核、内存和名额
-        row["cpu"] = 0       # 只记远程目录还留着，不占核和内存
-        row["mem"] = 0
+        row["idle"] = True   # 工人已经停干净，只剩文件没收回：留着登记护住那份目录，不再占核、内存和名额（free_detail、cap_count 都跳过它）
     row.setdefault("held_ts", int(time.time()))
     for k, v in extra.items():
         if not v:
