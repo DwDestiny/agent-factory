@@ -1617,12 +1617,14 @@ DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rl" 2>&1; r=$?
 ok "runner 留下 push.rc=128：fac run 非零退出，远程目录还在、占用标保留、打恢复命令，提交没丢" $rc19l1
 ok "照恢复命令执行：这一轮重推，3 个提交回本机，核对过了才删远程目录、释放占用" $rc19l2
 # 19o. 正常收尾（这一轮没有 FAC_SAVE_WIP）时远程工作目录里还留着没进提交的改动：settle 的第②样照样管——先收成 WIP 拉回本机，核过了才删远程目录
-#      （负向核对：settle 只在带 FAC_SAVE_WIP 时才看没进提交的东西，forgotten.txt 随目录一起没了、fac run 还退 0，这条红）
+#      （负向核对：settle 只在带 FAC_SAVE_WIP 时才看没进提交的东西，forgotten.txt 随目录一起没了、fac run 还退 0，这条红）。
+#      参考资料 _ref/ 里有中文、带空格的文件名，也认得出是参考资料，不算没收干净（负向核对：grep 改回不认引号，远程目录和占用都留着，红）
 cat > "$EN/zcode" <<'EZO'
 #!/usr/bin/env bash
 cd "$1" || exit 2
 echo normal > committed.txt; git add committed.txt; git commit -qm normal-commit
 echo left-behind > forgotten.txt
+mkdir -p _ref; echo 参考 > "_ref/部署 说明.md"
 echo done > "$3/stdout.txt"
 EZO
 chmod +x "$EN/zcode"; rm -rf "$CF/probe" "$CF/leases"

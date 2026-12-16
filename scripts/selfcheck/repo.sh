@@ -95,8 +95,10 @@ PY40
 p40=$?; t0="$(now)"; o="$(rcv . main)"; t1="$(now)"; ms=$((t1-t0))
 git checkout -q -b rel13 origin/main; for i in $(seq 1 13); do echo "m$i" >> i.js; git commit -qam "q$i"; done
 bash "$F" receipt "$PWD" --user 十三件看过 >/dev/null 2>&1; o13="$(rcv . main)"
-has "$o" 'rc=0 UNCOV=\[\]' && [ "$ms" -lt 5000 ] && has "$o13" 'rc=0 UNCOV=\[\]'; r=$?; [ $r = 0 ] || { echo "--认回执快慢 p40=$p40 ms=$ms--"; cat "$T/rp40"; echo "$o"; echo "$o13"; }
-ok "40 件各有回执的 5 秒内认完（这次 ${ms} 毫秒）；13 件合开一张回执的也认得出" $r
-git checkout -q relx; git branch -qD relc relp rel13 2>/dev/null; for f in _tmp/factory/receipts/v2-*; do [ -e "$f" ] || continue; grep -qxF "$f" "$T/rc.before" || rm -f "$f"; done
+git checkout -q -b reld origin/main; mkdir -p docs; echo 说明 > docs/guide.md; git add docs/guide.md; git commit -qm 先改说明; echo k >> i.js; git commit -qam 再改功能   # 第一件是纯文档（脚本认定），和后一件合开一张：认了第一件也要接着试整段（负向核对：认下就不试，红）
+bash "$F" receipt "$PWD" --user 两件看过 >/dev/null 2>&1; od="$(rcv . main)"
+has "$o" 'rc=0 UNCOV=\[\]' && [ "$ms" -lt 5000 ] && has "$o13" 'rc=0 UNCOV=\[\]' && has "$od" 'rc=0 UNCOV=\[\]'; r=$?; [ $r = 0 ] || { echo "--认回执快慢 p40=$p40 ms=$ms--"; cat "$T/rp40"; echo "$o"; echo "$o13"; echo "$od"; }
+ok "40 件各有回执的 5 秒内认完（这次 ${ms} 毫秒）；13 件合开一张回执的也认得出；第一件是纯文档、和后一件合开一张的也认" $r
+git checkout -q relx; git branch -qD relc relp rel13 reld 2>/dev/null; for f in _tmp/factory/receipts/v2-*; do [ -e "$f" ] || continue; grep -qxF "$f" "$T/rc.before" || rm -f "$f"; done
 git checkout -q relx; git branch -qD relm relo; rm -rf _tmp/factory/relm[123]
 popd >/dev/null

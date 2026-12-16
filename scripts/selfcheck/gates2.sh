@@ -333,7 +333,7 @@ skacc() { rm -f _tmp/factory/holds/factory-sk1; FAC_AUTHOR=engb FAKE_VERDICT=VER
 skn() { grep -c . _tmp/factory/holds/factory-sk1 2>/dev/null || echo 0; }
 skacc $'支付：与本改动无关\n- 下单：与本改动无关\n- 登录：环境起不来\n- 退款：与本改动无关'; ra=$?
 [ "$(skn)" = 4 ] && grep -qx '验收人判定无关的地图行（1 行）：支付' _tmp/factory/holds/factory-sk1 && grep -qx '没走到的功能地图行：下单：与本改动无关（改动碰到了 x）' _tmp/factory/holds/factory-sk1 && grep -qx '没走到的功能地图行：登录：环境起不来' _tmp/factory/holds/factory-sk1 && grep -qx '没走到的功能地图行：退款：与本改动无关' _tmp/factory/holds/factory-sk1 && has "$(cat "$T/o")" '合成了一条合并前条件' && has "$(cat "$T/o")" '改动碰到了地图那一行里列着的文件' && has "$(cat "$T/o")" '地图里对不上这几行'; ra=$?
-skacc $'支付：与本改动无关\n- 登录：与本改动无关\n- 下单：环境起不来'
+skacc $'支付: 与本改动无关\n- 登录：与本改动无关\n- 下单：环境起不来'
 [ "$(skn)" = 2 ] && grep -qx '验收人判定无关的地图行（2 行）：支付、登录' _tmp/factory/holds/factory-sk1 && grep -qx '没走到的功能地图行：下单：环境起不来' _tmp/factory/holds/factory-sk1 && [ "$(cut -f6 _tmp/factory/sk1/accept.tsv)" = VERIFIED ] && has "$(cat "$T/o")" '验收人判定无关的地图行（2 行）：支付、登录'; rb=$?
 bash "$F" land _tmp/wt-sk1 标题 "$T/body" > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" 有条件没兑现; c1=$?
 bash "$F" hold factory/sk1 --done '没走到的功能地图行：下单：环境起不来 → 起来了 → 做到' >/dev/null 2>&1; [ "$(skn)" = 1 ]

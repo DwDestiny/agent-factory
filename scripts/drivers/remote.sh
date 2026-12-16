@@ -276,7 +276,7 @@ sweep_dirs() {
       if [ -e "$w" ]; then
         if [ ! -d "$w/.git" ]; then echo "留 ${n}：工作目录不是 git 克隆，看不出东西回来没有"; continue; fi
         if ! st="$(GIT_OPTIONAL_LOCKS=0 git -C "$w" status --porcelain --untracked-files=all 2>/dev/null)"; then echo "留 ${n}：看不出工作目录干不干净"; continue; fi
-        if [ -n "$(printf '%s\n' "$st" | grep -v '^..._ref/')" ]; then echo "留 ${n}：工作目录有没提交的改动"; continue; fi
+        if [ -n "$(printf '%s\n' "$st" | grep -v '^.. "\{0,1\}_ref/')" ]; then echo "留 ${n}：工作目录有没提交的改动"; continue; fi
         if leftover "$w"; then echo "留 ${n}：工作目录里${LEFT}"; continue; fi
         if ! ourbare "$w"; then echo "留 ${n}：工作目录不是从 ~/fac 里的裸仓库克隆的"; continue; fi
         br="$(git -C "$w" symbolic-ref -q --short HEAD 2>/dev/null)"; bare="$(git -C "$w" remote get-url origin 2>/dev/null)"
@@ -393,7 +393,7 @@ rstate() {
   o="$(rsh "if [ -d \"\$HOME/$RW\" ]; then cd \"\$HOME/$RW\" 2>/dev/null || exit 3; h=\"\$(git rev-parse HEAD 2>/dev/null)\" || exit 4; printf 'FAC_RWT=%s\n' \"\$h\"; d=\"\$(GIT_OPTIONAL_LOCKS=0 git status --short --untracked-files=all 2>/dev/null)\" || exit 4; [ -z \"\$d\" ] || printf '%s\n' \"\$d\" | sed 's/^/FAC_DIRTY:/'; else echo FAC_RW=missing; fi
 [ -f \"\$HOME/$ROUT/push.rc\" ] && printf 'FAC_PUSHRC=%s\n' \"\$(cat \"\$HOME/$ROUT/push.rc\")\"; exit 0" 2>/dev/null)" || return 1
   rwt="$(printf '%s\n' "$o" | sed -n 's/^FAC_RWT=//p' | tail -1)"
-  rdirty="$(printf '%s\n' "$o" | sed -n 's/^FAC_DIRTY://p' | grep -v '^..._ref/')"
+  rdirty="$(printf '%s\n' "$o" | sed -n 's/^FAC_DIRTY://p' | grep -v '^.. "\{0,1\}_ref/')"   # 文件名带中文、空格时 git 会给整个路径加引号，引号里的 _ref/ 也是参考资料
   pushrc="$(printf '%s\n' "$o" | sed -n 's/^FAC_PUSHRC=//p' | tail -1)"
   [ -z "$(printf '%s\n' "$o" | sed -n '/^FAC_RW=missing$/p')" ] || rwmiss=1
 }

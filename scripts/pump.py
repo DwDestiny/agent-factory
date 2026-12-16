@@ -1112,7 +1112,7 @@ def finalize_one(root, st, job, children, step_mode=False):
             enqueue(root, thing + suffix, text, rname)
             enqueued.append(rname)
         waiting = scan_queue(root)   # 主会话和作者活一起放进队列的验收、审查，也算配了
-        enqueued += [r for s, r in (("-验收", "验收"), ("-审查", "审查")) if r not in enqueued and thing + s in waiting]
+        enqueued += [r for s, r in (("-验收", "验收"), ("-审查", "审查"), ("-accept", "验收"), ("-review", "审查")) if r not in enqueued and thing + s in waiting]
         if step_mode and not enqueued:
             append_event(root, st, job, "交活了", "{} 做完交回来了，没配验收、审查任务书，后面不会自己接着走：看报告，再决定验收、返工还是合并。报告在 {}{}".format(job, outcome.get("out", ""), leftover_note(outcome)))
         print("收：{}（作者）交了{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步"), flush=True)

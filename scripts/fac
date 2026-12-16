@@ -222,7 +222,7 @@ receipt_known() { local z="$1" legacy="$2"; [ -s "$FD/receipts/v2-$z" ] && { ech
 # 先一件件认，单件的指纹一次算出来（一个 python 进程）；单件认下了，从它起的多件段就不试了——40 件各有回执的以前每件还要试 11 段，要 20 秒。
 # 单件认不下的才试从它起的多件段（一段最多 16 件：13 件合开一张回执的也认得出）。都认得出返回 0；认不出把第一个没着落的提交写进 UNCOV。
 # rev-list 没跑成（仓库坏了、主线分支名不对）和“确实没有提交”分开：出错也算没着落，不能当成没有东西要认
-receipts_cover() { local d="$1" c s e n i far r tf ef lrc z x l cd; local -a C R SZ SX SL; C=(); UNCOV=""
+receipts_cover() { local d="$1" c s e n i far r tf ef lrc z x l cd; local -a C R SZ SX SL SV; C=(); UNCOV=""
   tf="$(mktemp "${TMPDIR:-/tmp}/fac-rlist.XXXXXX")" || return 1; ef="$(mktemp "${TMPDIR:-/tmp}/fac-rlist.XXXXXX")" || { rm -f "$tf"; return 1; }
   git -C "$d" rev-list --first-parent --reverse "origin/$BASE..HEAD" > "$tf" 2> "$ef"; lrc=$?
   while read -r c; do C+=("$c"); done < "$tf"; r="$(head -1 "$ef")"; rm -f "$tf" "$ef"
@@ -233,9 +233,9 @@ receipts_cover() { local d="$1" c s e n i far r tf ef lrc z x l cd; local -a C R
   fi
   for ((s=0;s<n;s++)); do [ "${R[s]:-}" = 1 ] || continue
     for ((e=s;e<n && e<s+16;e++)); do
-      [ "$e" = "$s" ] || [ "${R[s+1]:-}" != 1 ] || break   # 单件认下了：从它起的多件段不试
+      [ "$e" = "$s" ] || [ "${SV[s+1]:-}" != 1 ] || break   # 单件自己有回执：从它起的多件段不试。纯文档、合主线这类脚本认定的照试：后面几件可能和它合开一张
       [ "${R[e+1]:-}" = 1 ] && continue
-      if [ "$e" = "$s" ]; then r="${C[e]}^..${C[e]}"
+      if [ "$e" = "$s" ]; then r="${C[e]}^..${C[e]}"; R_VER=""
         if [ -n "${SZ[e+1]+x}" ]; then R_ZERO="${SZ[e+1]}"; R_CTX="${SX[e+1]}"; R_LEGACY="${SL[e+1]}"; else receipt_parts "$d" "$r"; fi
         if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
         elif receipt_single "$d" "$r" "${C[e]}"; then :
@@ -244,11 +244,12 @@ receipts_cover() { local d="$1" c s e n i far r tf ef lrc z x l cd; local -a C R
         if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
         elif receipt_parts "$d" "$r"; [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then :
         else continue; fi; fi
+      [ "$e" != "$s" ] || [ -z "$R_VER" ] || SV[e+1]=1
       R[e+1]=1; [ "$far" -gt "$e" ] || far=$((e+1)); done; done
   [ "${R[n]:-}" = 1 ] || { UNCOV="$(git -C "$d" log -1 --format='%h %s' "${C[far]}")"; return 1; }
   return 0; }
 # 一个单件提交认不认：有这张回执（指纹已经在 R_ZERO、R_CTX、R_LEGACY 里）；纯文档、纯版本号的脚本认定；只是把主线合进来的
-receipt_single() { if [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then return 0; fi
+receipt_single() { R_VER=""; if [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then R_VER=1; return 0; fi
   [ -n "$(python3 "$HERE/receiptid.py" --classify "$1" "$2" 2>/dev/null | head -1)" ] || base_merge "$1" "$3"; }
 # 只是把主线合进来、没手动改过：另一头的提交都在主线上，而且自动合的结果和这个提交一模一样（git 太旧没有 merge-tree --write-tree 的，当成改过）
 base_merge() { local p; p="$(git -C "$1" rev-parse -q --verify "$2^2")" || return 1
@@ -347,7 +348,7 @@ hold_skips() {
   local k="$1" w="$2" sha="$3" l t kind name row tag detail pool="" pn=0 nhit=0 nnomap=0 nnc="" ju="、"
   t="$(mktemp -d "${TMPDIR:-/tmp}/fac-skips.XXXXXX")" || { sed 's/^/没走到的功能地图行：/' | hold_lines "$k" merge; return 0; }
   while IFS= read -r l || [ -n "$l" ]; do
-    case "$l" in (*：与本改动无关|*:与本改动无关|*：与本改动无关。|*:与本改动无关。) printf '%s\n' "$l" >> "$t/rel";;
+    case "$l" in (*：与本改动无关|*:与本改动无关|*：与本改动无关。|*:与本改动无关。|*'： 与本改动无关'|*': 与本改动无关'|*'： 与本改动无关。'|*': 与本改动无关。') printf '%s\n' "$l" >> "$t/rel";;
       (*) printf '没走到的功能地图行：%s\n' "$l";; esac
   done > "$t/out"
   if [ -s "$t/rel" ]; then
