@@ -62,7 +62,7 @@ open(p, 'w', encoding='utf-8').write(json.dumps(x, ensure_ascii=False, indent=2)
 PYT
     ;;
   unicode)
-    form check A1 -- python3 -c 'import os; os.write(1,b"x"*70000+b"\xff"+"中文\"q\"\n".encode())' > "$3/fcheck.log" 2>&1 || exit 9
+    form check A1 -- python3 -c $'import os\nos.write(1,b"x"*70000+b"\\xff"+"中文\\"q\\"\\n".encode())' > "$3/fcheck.log" 2>&1 || exit 9
     printf '截图\n' > _tmp/evidence/u2.txt
     form item A2 PASS --got $'看到“引号”\n第二行' --evidence _tmp/evidence/u2.txt > "$3/fitem.log" 2>&1 || exit 9
     printf '人看记录\n' > _tmp/evidence/u3.txt
@@ -144,11 +144,15 @@ def bad(args, *words):
     assert rc != 0, (args, out)
     for w in words: assert w in out, (args, w, out)
     return out
+bad(['form', 'submit', 'PASSX', '--why', '写错值'], '能选', 'PASS|FAIL|BLOCKED|ENV')
+bad(['form', 'submit', 'FAIL', '--why', '长' * 201], '200')
 bad(['form', 'submit', 'PASS', '--why', '空表'], '少编号', 'A1', '逐条补')
 bad(['form', 'item', 'A9', 'PASS', '--got', 'x'], '没有这个判据编号', 'A9')
 bad(['form', 'item', 'A2', 'BAD', '--got', 'x'], '能选', 'PASS|FAIL|SKIP')
 bad(['form', 'item', 'A2', 'PASS', '--got', 'x', '--evidence', '_tmp/evidence/no-such'], '证据文件不在')
+bad(['form', 'item', 'A2', 'PASS', '--got', 'x', '--evidence', '_tmp/evidence/../x.txt'], '爬出工作树')
 bad(['form', 'item', 'A1', 'PASS', '--got', '我跑了'], '是[测试]', 'form check A1')
+bad(['form', 'finding', 'F1', '--criterion', 'A9', '--severity', '轻', '--category', '界面', '--where', 'x', '--what', 'x', '--expect', 'x'], 'criterion', 'A1')
 bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '低', '--category', '界面', '--where', 'x', '--what', 'x', '--expect', 'x'], 'severity', '阻断|中|轻')
 bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '轻', '--category', '别的', '--where', 'x', '--what', 'x', '--expect', 'x'], 'category', '界面|逻辑|缺功能|交互|文案|安全')
 bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '轻', '--category', '界面', '--where', 'x'], '缺', '--what')
@@ -186,9 +190,15 @@ assert (y['source'], y['status']) == ('prose', 'PASS'), y
 assert (n['source'], n['status']) == ('prose', 'FAIL'), n
 PY
 e=$?
-ry="$(bash "$F" result lry 2>/dev/null | awk -F'\t' '{print $2}')"; rn="$(bash "$F" result lrn 2>/dev/null | awk -F'\t' '{print $2}')"
-[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$e" = 0 ] && [ "$ry" = YES ] && [ "$rn" = NO ]; r=$?
-[ $r = 0 ] || { echo "--兜底 a=$a b=$b c=$c d=$d e=$e ry=$ry rn=$rn--"; cat "$T/noform.out"; cat _tmp/factory/noform/out-zcode/form-collect.log 2>/dev/null; }
+ry="$(bash "$F" result lry 2>/dev/null | awk -F'\t' '{print $2}')"; rn="$(bash "$F" result lrn 2>/dev/null | awk -F'\t' '{print $2}')"; bash "$F" result noform >/dev/null 2>&1
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/noform/out-zcode/result.json', encoding='utf-8'))
+assert x['source'] == 'none' and x['commit'] and 'noformw' in x['files'], x
+PY
+g=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$e" = 0 ] && [ "$g" = 0 ] && [ "$ry" = YES ] && [ "$rn" = NO ]; r=$?
+[ $r = 0 ] || { echo "--兜底 a=$a b=$b c=$c d=$d e=$e g=$g ry=$ry rn=$rn--"; cat "$T/noform.out"; cat _tmp/factory/noform/out-zcode/form-collect.log 2>/dev/null; }
 ok "A4 兜底：作者没交表照收不硬算 PASS；旧散文 YES/NO 判定不变，结果标 source=none/prose" $r
 
 # f5. A4 兜底二：verdict、verdict.txt 验收旧路判定不变并标 prose；有结构表时它优先，写 VERIFIED 的旧文件不能把 FAIL 兜底翻过来

@@ -375,7 +375,7 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
 # 每派一次 fac run 发一个新令牌（轮次号-随机串），记在 _tmp/factory/<活名>/round 和那一轮 out 目录的 round 里；只认 round 和它一样的那个 out 目录，
 # 别的轮留下的 rc、报告不算这一轮。结论取那份报告里最后写的“结论：×”；没跑完的不算。报告里写了“轮次：”却和令牌对不上的，是别的轮的报告，记判不了。
 # 老版本派的活没有令牌，退回看最新的 out 目录。泵不自己解析报告，走 fac result <活名> 进来（scripts/pump.py 的 fac_verdict）
-round_result() { local tok o r l v="" lt; tok="$(cat "$FD/$1/round" 2>/dev/null)"
+round_result() { local tok o r l v="" lt fr fs fv; tok="$(cat "$FD/$1/round" 2>/dev/null)"
   for o in "$FD/$1"/out-*; do
     [ -d "$o" ] || continue; [ -n "$tok" ] || { [ "$o" = "$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)" ] || continue; }
     [ -z "$tok" ] || [ "$(cat "$o/round" 2>/dev/null)" = "$tok" ] || continue
@@ -388,7 +388,6 @@ round_result() { local tok o r l v="" lt; tok="$(cat "$FD/$1/round" 2>/dev/null)
         case "$v" in YES|NO) ;; *) case "$l" in ''|*VERIFIED*|*INCONCLUSIVE*) l="";; esac
           [ -n "$l" ] || ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(prose "$o/stdout.txt" | tr -d '*`#\r' | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
           case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi; }
-    rsrc="$(python3 "$HERE/forms.py" source "$o/result.json" 2>/dev/null)"
     if [ ! -s "$o/result.json" ]; then
       fr="$(sed -n 's/^角色：//p' "$FD/$1/brief.run.md" 2>/dev/null | head -1)"; [ -n "$fr" ] || fr=作者
       fs="$(python3 "$HERE/forms.py" rolestep "$fr" 2>/dev/null)"; [ -n "$fs" ] || fs=build

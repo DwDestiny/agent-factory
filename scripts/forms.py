@@ -893,7 +893,7 @@ def cmd_state(args):
 
 def main(argv):
     if len(argv) < 2:
-        sys.stderr.write("用法：forms.py <worker|config|collect|verdict> …\n")
+        sys.stderr.write("用法：forms.py <worker|config|collect|verdict|source|state|mark-prose|rolestep> …\n")
         return 2
     cmd, args = argv[1], argv[2:]
     if cmd == "worker":
