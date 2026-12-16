@@ -120,6 +120,31 @@ def cooling(name):
         return False
 
 
+QUOTA_TIMES = 4       # 同一件连着这么多次因为额度没跑完，就停下来叫人
+QUOTA_RETRY_S = 900   # 额度用完、又没写恢复时刻的，隔这么久再试一次
+
+
+def quota_until(name):
+    """这家到几点再试：有恢复时刻用它，没有就隔 QUOTA_RETRY_S。"""
+    if name and cooling(name):
+        try:
+            return int(read_text(os.path.join(fac_home(), "cooldown", name)).split()[0])
+        except (ValueError, IndexError):
+            pass
+    return int(time.time() + float(os.environ.get("FAC_PUMP_QUOTA_RETRY_S", QUOTA_RETRY_S)))
+
+
+def quota_held(st, job, eng, brief_text):
+    """这件刚因为额度退回来、还没到点、又没别家能接：返回再试的时刻，先不派。任务书改了、换到别家了就照派。"""
+    h = (st.get("quota_hold") or {}).get(job)
+    if not isinstance(h, dict):
+        return 0
+    if h.get("engine") == eng and h.get("hash") == brief_hash(brief_text) and time.time() < float(h.get("until", 0) or 0):
+        return float(h["until"])
+    st["quota_hold"].pop(job, None)
+    return 0
+
+
 def engine_known(name):
     if not name or not re.match(r"^[A-Za-z0-9_-]+$", name):
         return False
@@ -380,6 +405,13 @@ def inflight_reservations(root, st, leases):
     return rows
 
 
+def marker_fresh(path, since):
+    try:
+        return os.path.getmtime(path) >= since - 1
+    except OSError:
+        return False
+
+
 def read_outcome(root, job, since=0, round_id=""):
     """读一件活本轮的结果，泵里只此一个入口。fac run 每派一次发一个轮次令牌（记在 _tmp/factory/<活名>/round 和那一轮 out 目录的 round）：
     给了 round_id 就只看 round 和它一样的 out 目录，别的轮留下的 rc、结论不算这一轮；再只看启动后新写的 rc。
@@ -406,7 +438,9 @@ def read_outcome(root, job, since=0, round_id=""):
         rc_mtime = os.path.getmtime(rc_path)
     except OSError:
         pass
-    quota = os.path.exists(os.path.join(o, "quota-exhausted.txt")) or os.path.exists(os.path.join(o, "ratelimit.txt"))
+    # 额度尽要两样都有：没正常做完，而且标记是这一轮写的。中途限流、等一会儿接着跑完的也留着标记（退出 0），被闸拦下没起来的会看见上一轮的标记，
+    # 这两种都当成额度尽的话，做完的结果被丢掉，同一件一直重派（2026-12-16 全机停派 15 分钟）
+    quota = rc != 0 and any(marker_fresh(os.path.join(o, n), since) for n in ("quota-exhausted.txt", "ratelimit.txt", "cooldown"))
     verdict = fac_verdict(root, job) if rc == 0 else ""
     return {"rc": rc, "verdict": verdict, "quota": quota, "out": o, "fresh": bool(rc_mtime and rc_mtime >= since - 1)}
 
@@ -1108,6 +1142,8 @@ def wrapup_stuck(root, st, job):
     info = st["inflight"][job]
     if info.get("wrapup_said") or not pump_owned(root, job, info):
         return
+    if os.path.exists(os.path.join(root, "_tmp", "factory", "quota-wait", "{}@{}".format(job, info.get("engine", "")))):
+        return   # 额度用完在等恢复：上一段的退出码留着，人没走，到点自己接着跑
     out = os.path.join(root, "_tmp", "factory", job, "out-" + str(info.get("engine", "")))
     done = placing.worker_done_at(out, info.get("started", 0))
     secs = time.time() - done if done else 0
@@ -1141,7 +1177,16 @@ def finalize_one(root, st, job, children, step_mode=False):
     if outcome.get("quota"):
         # 额度用完不当失败：fac run 自己等恢复（quota_wait）；真退出来了就回队只通知，不挂起、不停轮
         requeue_job(root, job)
-        emit(root, st, "额度尽", "{} 的额度用尽了，任务书已放回队列。照 cost.jsonl 看哪家；换一家或等额度恢复再起泵".format(job), job=job, level="notify", step_mode=step_mode)
+        eng = info.get("engine", "")
+        times = st.setdefault("quota_times", {}).get(job, 0) + 1
+        st["quota_times"][job] = times
+        if times >= QUOTA_TIMES:   # 连着几次都这样：多半不只是额度，别一直重跑
+            st["quota_times"].pop(job, None)
+            emit(root, st, "额度尽第 {} 次".format(times), "{} 连着 {} 次都因为 {} 额度没跑完，先停下，任务书在队列里。换一家或拆小，改了任务书自动再派".format(job, times, eng or "工人"), job=job, level="suspend", step_mode=step_mode)
+        until = quota_until(eng)
+        st.setdefault("quota_hold", {})[job] = {"until": until, "engine": eng, "hash": brief_hash(read_text(os.path.join(queue_dir(root), job, "brief.md")))}
+        emit(root, st, "额度尽", "{} 用的 {} 额度用完了，任务书已放回队列，到 {} 自动再派；有别家能接会先给别家。急的话把任务书里的引擎换一家".format(
+            job, eng or "那家工人", time.strftime("%m-%d %H:%M", time.localtime(until))), job=job, level="notify", step_mode=step_mode)
         return
     refusal = ""
     if fac_rc in (2, placing.MAT_RC):   # 2：用法错、闸门拦下；77：任务书点名的材料读不到。都不是环境失败：换场所重派没用，照日志里的话叫醒
@@ -1166,6 +1211,8 @@ def finalize_one(root, st, job, children, step_mode=False):
             emit(root, st, "环境失败第 2 次", "{} 连派两次都起不来/超时/连不上，任务书已放回队列。看 {} 最后错误；修好机器或换家工人再起泵".format(job, outcome.get("out", "out 目录")), job=job, level="suspend", step_mode=step_mode)
         return
     st.setdefault("env_retries", {}).pop(job, None)   # 正常做完，重派名额清零
+    for k in ("quota_times", "quota_hold"):
+        (st.get(k) or {}).pop(job, None)
     if role in JUDGE_ROLES and stale_judge_result(root, st, thing, info):
         print("收：{} 是上一轮{}结果，没算进这一轮".format(job, role), flush=True)
         return
@@ -1186,6 +1233,8 @@ def finalize_one(root, st, job, children, step_mode=False):
                 text = "角色：{}\n".format(rname) + text
             enqueue(root, thing + suffix, text, rname)
             enqueued.append(rname)
+        waiting = scan_queue(root)   # 主会话和作者活一起放进队列的验收、审查，也算配了
+        enqueued += [r for s, r in (("-验收", "验收"), ("-审查", "审查"), ("-accept", "验收"), ("-review", "审查")) if r not in enqueued and thing + s in waiting]
         if step_mode and not enqueued:
             append_event(root, st, job, "交活了", "{} 做完交回来了，没配验收、审查任务书，后面不会自己接着走：看报告，再决定验收、返工还是合并。报告在 {}{}".format(job, outcome.get("out", ""), leftover_note(outcome)))
         print("收：{}（作者）交了{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步"), flush=True)
@@ -1339,6 +1388,23 @@ def finalize_finished(root, st, children, step_mode=False):
     return stop
 
 
+QUOTA_WHY = "等额度恢复"
+
+
+def own_author_done(root, job, role, dep, st, queue, inflight):
+    """验收、审查的依赖写了自己验的那件作者活：等的是它交活，不是合并（合并要先过这件验收，照合并等就互相等到永远，#66）。"""
+    if role not in JUDGE_ROLES or dep != thing_of(job) or dep == job or dep in queue or dep in inflight:
+        return False
+    if st.get("author_done", {}).get(dep):
+        return True
+    base = os.path.join(root, "_tmp", "factory", dep)   # 主会话自己派的作者活，泵没记：看最近那家的退出码
+    try:
+        rcs = [os.path.join(base, x, "rc") for x in os.listdir(base) if x.startswith("out-")]
+        return read_text(max(rcs, key=lambda p: os.path.getmtime(os.path.dirname(p)))).strip() == "0"
+    except (OSError, ValueError):
+        return False
+
+
 def dependency_known(root, dep, queue, inflight, ready):
     if dep in ready or dep in queue or dep in inflight:
         return True
@@ -1359,7 +1425,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
     missing = []
     deps_waiting = []
     for d in spec.get("deps") or []:
-        if d in ready or d in landed:
+        if d in ready or d in landed or own_author_done(root, job, spec.get("role"), d, st, queue, inflight):
             continue
         if dependency_known(root, d, queue, inflight, ready):
             deps_waiting.append(d)
@@ -1372,6 +1438,9 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
     eng = choose_engine(root, job, spec, st)
     if not eng:
         emit(root, st, "没有可选的工人", "装一家工人或写好引擎行（fac agents use），{} 留在队列里，再起泵".format(job), job=job, level="stop", step_mode=step_mode)
+    until = quota_held(st, job, eng, read_text(spec["brief"]))
+    if until:
+        return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, time.strftime("%H:%M", time.localtime(until)))
     if max_n is not None and launched_n >= max_n:
         return "waiting", "本轮派件名额已满（--max {}）".format(max_n)
     spec["_engine"] = eng
@@ -1428,7 +1497,7 @@ def dispatch(root, st, step_mode=False, max_n=None):
             launched.append(job)
         elif code == "waiting":
             waiting.append({"job": job, "why": why, "since": int(spec.get("mtime", 0))})
-    blockers = ["{} {}".format(w["job"], w["why"]) for w in waiting]
+    blockers = ["{} {}".format(w["job"], w["why"]) for w in waiting if not w["why"].startswith(QUOTA_WHY)]   # 等额度的到点自己会派，不算“队列派不动”
     return launched, blockers, waiting, stop
 
 
@@ -1647,8 +1716,12 @@ def wait_events(root, minutes):
     while True:
         evs = unread_events(root)
         if evs:
-            for e in evs:   # 先打印后记已读：打到一半断了，没打出来的下回还是没读
-                print("叫醒：{}：{}".format(e.get("reason", ""), e.get("action", "")), flush=True)
+            seen = {}
+            for e in evs:
+                k = (e.get("job"), e.get("reason", ""), e.get("action", ""))
+                seen[k] = seen.get(k, 0) + 1
+            for (_job, reason, action), n in seen.items():   # 先打印后记已读：打到一半断了，没打出来的下回还是没读。一字不差的合成一行
+                print("叫醒：{}：{}{}".format(reason, action, "（同样的 {} 条）".format(n) if n > 1 else ""), flush=True)
             mark_read(root, max(int(e.get("id", 0)) for e in evs))
             return 0
         if deadline and time.time() >= deadline:

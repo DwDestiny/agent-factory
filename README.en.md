@@ -300,7 +300,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Have another AI check it | In the acceptance brief header write `角色：验收` and `作者工作树：<worktree>`, then `fac add <task>` |
 | Check a few lines changed after approval | Add `短验收：是` to the acceptance brief header, then `fac add <task>` |
 | Approve the check | `fac receipt <worktree> <task>` |
-| Merge | `fac land <worktree> <title> <body file>`; `fac land --batch` merges several at once |
+| Merge | `fac land <worktree> <title> <body file>`; `fac land --batch` merges several at once. If the remote copy is already safe locally, it is cleaned up after the merge |
 | Put a condition on a branch | `fac hold <branch> <condition>` blocks the merge; `--release` blocks the release instead |
 | Give up on a remote copy that can't be pulled back | `fac health --drop <task> <worker>` |
 | See which planning steps are done | `fac stage` |
@@ -366,6 +366,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
 - The planning steps are new. No real project has gone through all of them yet.
 - Version plans, the pre-release trial and the requirement review are new. We ran the trial by hand once on a real project; the command and the check arrive in this version.
+- The sweep (`fac sweep`) runs on this machine only: it reads the local ledger and job records, and queues when the machine is busy. A sweep that produced no result does not count.
 - With Codex or Antigravity as the lead, history-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
 - The checkup only knows how to verify package entry points for npm.

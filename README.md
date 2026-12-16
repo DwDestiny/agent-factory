@@ -288,11 +288,11 @@ npx github:DwDestiny/agent-factory
 | 开一条新分支 | `fac wt <名字>`，建在 `_tmp/wt-<名字>` |
 | 派人写 | 任务书开头几行写角色、引擎、时限，`fac add <活名>` 放进队列（`fac run` 是旧写法，敲了也转进队列，退出 64） |
 | 等结果，空出位子自动派下一件 | `fac pump` |
-| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on` |
+| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on`；`fac dispatch status` 看谁在跑、在排、在等额度 |
 | 换人验 | 验收任务书头部写 `角色：验收`、`作者工作树：<工作树>`，`fac add <活名>` |
 | 验过后又改了几行 | 验收任务书头部加一行 `短验收：是`，`fac add <活名>` |
 | 认可验收 | `fac receipt <工作树> <活名>` |
-| 合并 | `fac land <工作树> <标题> <正文文件>`；攒几件一起合用 `fac land --batch` |
+| 合并 | `fac land <工作树> <标题> <正文文件>`；攒几件一起合用 `fac land --batch`。远程那份已经取回来的，合完顺手清掉 |
 | 给分支挂个条件，没兑现就拦 | `fac hold <分支> <条件>`；`--release` 是发版时才拦 |
 | 远程那份拉不回来，不要了 | `fac health --drop <活名> <工人>` |
 | 看开工前几步走到哪了 | `fac stage` |
@@ -358,6 +358,7 @@ npx github:DwDestiny/agent-factory
 - 没有 systemd 的环境（比如 macOS、容器）能跑，但不限制工人占多少资源。沙箱脚本也只能在 Linux 上用。
 - 开工前的三步刚加上，还没有真实项目从头走完。
 - 版本规划、发版前体验和“需求进来先全局评审”刚加上。体验的做法在一个真实项目上手动走过一次，命令和检查是这一版才有的。
+- 巡园（`fac sweep`）只在本机跑：它要读本机的台账和过程记录，本机忙就排队。没交结果的不算巡过。
 - Codex、Antigravity 当主管时，不读会话历史做技能统计。巡园时在当前会话核对用户纠正、记入台账后用 `fac said --reviewed` 确认。
 - 三道审查刚加上，发布前的放行要在发布前自己跑 `fac ready`，或写进项目的发布脚本；直接发布拦不住。
 - 仓库体检里，装包入口只会查 npm 的。

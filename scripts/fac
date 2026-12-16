@@ -258,18 +258,38 @@ receipt_state() { local z="$1" ctx="$2" legacy="$3" f first fz fctx fcode st; f=
 # 只看这张回执开出去没有（批次里用它判断“原来有回执、摘出来对不上”），不作有效性的结论
 receipt_known() { local z="$1" legacy="$2"; [ -s "$FD/receipts/v2-$z" ] && { echo VERIFIED; return 0; }; cut -f1 "$FD/receipts/$legacy" 2>/dev/null; }
 # 发版分支不要求整段只有一张回执：一段一段认（单件验过的各自有回执，后面跟升版本号、补文档的提交由脚本认定，合主线进来的不算自己的改动）。
-# 都认得出返回 0；认不出把第一个没着落的提交写进 UNCOV
-receipts_cover() { local d="$1" c s e n i far r=""; local -a C R; C=(); UNCOV=""
-  while read -r c; do C+=("$c"); done < <(git -C "$d" rev-list --first-parent --reverse "origin/$BASE..HEAD"); n=${#C[@]}; R[0]=1; far=0
+# 先一件件认，单件的指纹一次算出来（一个 python 进程）；单件认下了，从它起的多件段就不试了——40 件各有回执的以前每件还要试 11 段，要 20 秒。
+# 单件认不下的才试从它起的多件段（一段最多 16 件：13 件合开一张回执的也认得出）。都认得出返回 0；认不出把第一个没着落的提交写进 UNCOV。
+# rev-list 没跑成（仓库坏了、主线分支名不对）和“确实没有提交”分开：出错也算没着落，不能当成没有东西要认
+receipts_cover() { local d="$1" c s e n i far r tf ef lrc z x l cd; local -a C R SZ SX SL SV; C=(); UNCOV=""
+  tf="$(mktemp "${TMPDIR:-/tmp}/fac-rlist.XXXXXX")" || return 1; ef="$(mktemp "${TMPDIR:-/tmp}/fac-rlist.XXXXXX")" || { rm -f "$tf"; return 1; }
+  git -C "$d" rev-list --first-parent --reverse "origin/$BASE..HEAD" > "$tf" 2> "$ef"; lrc=$?
+  while read -r c; do C+=("$c"); done < "$tf"; r="$(head -1 "$ef")"; rm -f "$tf" "$ef"
+  [ "$lrc" = 0 ] || { UNCOV="${r:-git rev-list 退出 ${lrc}}（这段有哪些提交看不清）"; return 1; }
+  n=${#C[@]}; R[0]=1; far=0
+  if [ "$n" -gt 0 ]; then i=0   # 每个单件提交的四列：下标是“到这一件为止”的段尾，和 R 对齐。没算出来的（python 没跑成）下面按老办法现算
+    while IFS=$'\x1f' read -r z x l cd; do i=$((i+1)); SZ[i]="$z"; SX[i]="$x"; SL[i]="$l"; done < <(printf '%s\n' "${C[@]}" | sed 's/.*/&^..&/' | python3 "$HERE/receiptid.py" --each "$d" 2>/dev/null)
+  fi
   for ((s=0;s<n;s++)); do [ "${R[s]:-}" = 1 ] || continue
-    for ((e=s;e<n && e<s+12;e++)); do [ "${R[e+1]:-}" = 1 ] && continue; r="${C[s]}^..${C[e]}"
-      if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
-      elif receipt_parts "$d" "$r"; [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then :
-      elif [ "$e" = "$s" ] && [ -n "$(python3 "$HERE/receiptid.py" --classify "$d" "$r" 2>/dev/null | head -1)" ]; then :
-      elif [ "$e" = "$s" ] && base_merge "$d" "${C[e]}"; then :
-      else continue; fi
+    for ((e=s;e<n && e<s+16;e++)); do
+      [ "$e" = "$s" ] || [ "${SV[s+1]:-}" != 1 ] || break   # 单件自己有回执：从它起的多件段不试。纯文档、合主线这类脚本认定的照试：后面几件可能和它合开一张
+      [ "${R[e+1]:-}" = 1 ] && continue
+      if [ "$e" = "$s" ]; then r="${C[e]}^..${C[e]}"; R_VER=""
+        if [ -n "${SZ[e+1]+x}" ]; then R_ZERO="${SZ[e+1]}"; R_CTX="${SX[e+1]}"; R_LEGACY="${SL[e+1]}"; else receipt_parts "$d" "$r"; fi
+        if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
+        elif receipt_single "$d" "$r" "${C[e]}"; then :
+        else continue; fi
+      else r="${C[s]}^..${C[e]}"
+        if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
+        elif receipt_parts "$d" "$r"; [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then :
+        else continue; fi; fi
+      [ "$e" != "$s" ] || [ -z "$R_VER" ] || SV[e+1]=1
       R[e+1]=1; [ "$far" -gt "$e" ] || far=$((e+1)); done; done
-  [ "${R[n]:-}" = 1 ] || { UNCOV="$(git -C "$d" log -1 --format='%h %s' "${C[far]}")"; return 1; }; }
+  [ "${R[n]:-}" = 1 ] || { UNCOV="$(git -C "$d" log -1 --format='%h %s' "${C[far]}")"; return 1; }
+  return 0; }
+# 一个单件提交认不认：有这张回执（指纹已经在 R_ZERO、R_CTX、R_LEGACY 里）；纯文档、纯版本号的脚本认定；只是把主线合进来的
+receipt_single() { R_VER=""; if [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then R_VER=1; return 0; fi
+  [ -n "$(python3 "$HERE/receiptid.py" --classify "$1" "$2" 2>/dev/null | head -1)" ] || base_merge "$1" "$3"; }
 # 只是把主线合进来、没手动改过：另一头的提交都在主线上，而且自动合的结果和这个提交一模一样（git 太旧没有 merge-tree --write-tree 的，当成改过）
 base_merge() { local p; p="$(git -C "$1" rev-parse -q --verify "$2^2")" || return 1
   git -C "$1" merge-base --is-ancestor "$p" "origin/$BASE" || return 1
@@ -358,6 +378,93 @@ vfield() { sed -n "s/^$2//p" "$1" 2>/dev/null | head -1 | tr -d '\r'; }
 vskip() { LC_ALL=C awk -v p='跳过的地图行：' 'index($0,p)==1{s=1; v=substr($0,length(p)+1); gsub(/^[ \t]+|[ \t]+$/,"",v); if(v!="" && v!="无")print v; next}
   s && /^[ \t]*$/{next} s && /^[ \t]*-/{sub(/^[ \t]*-[ \t]*/,""); print; next} s{s=0}' "$1" 2>/dev/null; }
 # vwords <文件> 列出这份 verdict 里写到的结论词（只认行首的，前面可带“verdict：”“结论：”；说明句里提到的不算，一行一个）：同一份里写了两个词就是结论冲突。vworst <几个词，空格隔开> 挑最差的
+# 没走到的地图行挂成合并前条件（hold_skips <分支键> <验收工作树> <被验的提交>，vskip 的输出从标准输入来）。原因写着“与本改动无关”的合成一条
+# “验收人判定无关的地图行（N 行）：甲、乙、丙”，开回执前主幕僚兑现这一条就行；没写原因的、写走不到的，照旧逐条挂。
+# 防滥用：这份改动碰到的文件，在功能地图那一行（验收 skill 的地图 README 那一行和它指向的 features 说明）里列着，却写成无关的，不并进汇总，
+# 单独挂并点名“改动碰到了 <文件>”。地图读不到、改动看不清、地图里对不上这一行的，也照旧逐条挂，别放过。
+# 对行名、查文件在下面一段 python 里；数不对、python 没跑成，写着无关的也全部逐条挂，一行不丢
+hold_skips() {
+  local k="$1" w="$2" sha="$3" l t kind name row tag detail pool="" pn=0 nhit=0 nnomap=0 nnc="" ju="、"
+  t="$(mktemp -d "${TMPDIR:-/tmp}/fac-skips.XXXXXX")" || { sed 's/^/没走到的功能地图行：/' | hold_lines "$k" merge; return 0; }
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in (*：与本改动无关|*:与本改动无关|*：与本改动无关。|*:与本改动无关。|*'： 与本改动无关'|*': 与本改动无关'|*'： 与本改动无关。'|*': 与本改动无关。') printf '%s\n' "$l" >> "$t/rel";;
+      (*) printf '没走到的功能地图行：%s\n' "$l";; esac
+  done > "$t/out"
+  if [ -s "$t/rel" ]; then
+    python3 - "$w" "$sha" "$BASE" "$t/rel" > "$t/res" 2>/dev/null <<'PYSKIP'
+import os, re, subprocess, sys
+wt, sha, base, relf = sys.argv[1:5]
+rows = [x.strip() for x in open(relf, encoding="utf-8").read().split("\n") if x.strip()]
+REL = re.compile(r"^(.+?)[：:]\s*与本改动无关[。．.！!～~\s]*$")   # 行名：原因。原因就是“与本改动无关”这一个写法（句末带个句号也算），带着别的话的不算
+SEP = "｜|：:×（("
+def cut(s): return re.split("[" + SEP + "]", s, 1)[0].strip()   # 行名里的功能名：第一个分隔符以前
+def git(*a):
+    p = subprocess.run(["git", "-C", wt] + list(a), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return p.returncode, p.stdout.decode("utf-8", "replace")
+def bounded(text, p):   # text 里写到 p 这个路径：前后不能再接路径里的字符（a 不算写在 scripts/fac 里）
+    i = text.find(p)
+    while i >= 0:
+        b = text[i - 1] if i > 0 else "\n"; a = text[i + len(p)] if i + len(p) < len(text) else "\n"
+        if not re.match(r"[A-Za-z0-9_./-]", b) and not re.match(r"[A-Za-z0-9_./-]", a): return True
+        i = text.find(p, i + 1)
+    return False
+def emit(*f): print("\x1f".join(f))
+rc, out = git("diff", "--name-only", "-z", "origin/%s...%s" % (base, sha))
+files = [x for x in out.split("\0") if x] if rc == 0 else None   # None：改动看不清
+# 功能地图：每个验收 skill 的 features/README.md，从被验的那个提交里读（地图跟着改动一起改）。摊成一项一项：功能名、它指向的说明文件、README 那一行
+rc, out = git("ls-tree", "-r", "--name-only", sha, "--", ".agents/skills", ".claude/skills")
+readmes = [x for x in out.split("\n") if x.endswith("/features/README.md")] if rc == 0 else []
+ents = []; docs = {}
+def doc(path):
+    if path not in docs:
+        rc, tx = git("show", "%s:%s" % (sha, path)); docs[path] = tx if rc == 0 else ""
+    return docs[path]
+for r in readmes:
+    d = os.path.dirname(r); rc, text = git("show", "%s:%s" % (sha, r))
+    if rc != 0: continue
+    for line in text.split("\n"):
+        links = re.findall(r"\[([^\]]+)\]\(([^)\s]+)\)", line)
+        plain = [os.path.normpath(os.path.join(d, x)) for x in re.findall(r"[\w./-]+\.md\b", line)]   # 没写成链接、直接写了路径的说明
+        for name, target in links:
+            if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target) or target.startswith("#"): continue
+            ents.append((name.strip(), [os.path.normpath(os.path.join(d, target.split("#")[0]))] + plain, line))
+        if not links:
+            nm = re.sub(r"^[\s|*\-+•\d.]+", "", line).strip().rstrip("|").strip()
+            if nm and not line.lstrip().startswith("#"): ents.append((nm, plain, line))
+for row in rows:
+    m = REL.match(row); name = m.group(1).strip() if m else row; feat = cut(name)
+    # 对行名：和地图里的功能名一样；或者去掉分隔符后面的部分一样（下单｜小程序入口、下单：小程序入口 都对到“下单”）；或者整行原样写在那一行、它指向的说明里
+    cands = [e for e in ents if e[0] == name or (feat and cut(e[0]) == feat) or name in e[2] or any(name in doc(p) for p in e[1])]
+    if files is None: emit("single", name, row, "nofiles", ""); continue
+    if not readmes: emit("single", name, row, "nomap", ""); continue
+    if not cands: emit("single", name, row, "nc", ""); continue
+    text = "\n".join(e[2] + "\n" + "\n".join(doc(p) for p in e[1]) for e in cands)
+    hits = []
+    for f in files:
+        parts = f.split("/")
+        ds = [f] + ["/".join(parts[:i]) + "/" for i in range(2, len(parts))]   # 文件本身；地图写了它上两级起的目录（带斜杠）也算列着
+        if any(bounded(text, x) for x in ds): hits.append(f)
+    if hits: emit("single", name, row, "hit", "、".join(hits[:5]) + ("等 %d 个" % len(hits) if len(hits) > 5 else ""))
+    else: emit("pool", name, "", "", "")
+PYSKIP
+    [ "$?" = 0 ] && [ "$(wc -l < "$t/res" | tr -d ' ')" = "$(wc -l < "$t/rel" | tr -d ' ')" ] || : > "$t/res"   # 没跑成、行数对不上：当作没有汇总，逐条挂
+    [ -s "$t/res" ] || while IFS= read -r row; do printf 'single\037\037%s\037nc\037\n' "$row"; done < "$t/rel" > "$t/res"
+    while IFS=$'\x1f' read -r kind name row tag detail; do    # 分隔符用单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个
+      case "$kind ${tag:-x}" in
+        (pool\ *) pool="${pool:+$pool$ju}$name"; pn=$((pn+1));;   # 顿号放在变量里：变量后面紧跟中文，bash 3.2 会把它当成变量名的一部分
+        ("single hit") nhit=$((nhit+1)); printf '没走到的功能地图行：%s（改动碰到了 %s）\n' "$row" "$detail";;
+        ("single nomap"|"single nofiles") nnomap=$((nnomap+1)); printf '没走到的功能地图行：%s\n' "$row";;
+        (*) nnc="${nnc:+$nnc$ju}$name"; printf '没走到的功能地图行：%s\n' "$row";;
+      esac
+    done < "$t/res" >> "$t/out"
+  fi
+  [ "$pn" = 0 ] || printf '验收人判定无关的地图行（%s 行）：%s\n' "$pn" "$pool" >> "$t/out"
+  hold_lines "$k" merge < "$t/out"; rm -rf "$t"
+  [ "$pn" = 0 ] || echo "地图行里 ${pn} 行验收人写着“与本改动无关”，合成了一条合并前条件，开回执前兑现它就行"
+  [ "$nhit" = 0 ] || echo "其中 ${nhit} 行写着无关，但这份改动碰到了地图那一行里列着的文件，没并进汇总、照旧单独挂，条件里点着名"
+  [ "$nnomap" = 0 ] || echo "功能地图读不到（或这份改动的文件看不清）：写着无关的 ${nnomap} 行照旧逐条挂"
+  [ -z "$nnc" ] || echo "地图里对不上这几行，照旧逐条挂：${nnc}（行名照 .agents/skills/verify-*/features/README.md 的写法）"
+  return 0; }
 vwords() { LC_ALL=C awk 'match($0, /^[ \t]*((verdict|VERDICT|结论)(:|：)[ \t]*)?(NOT_VERIFIED|INCONCLUSIVE|VERIFIED)([^A-Za-z0-9_]|$)/) { w=substr($0,RSTART,RLENGTH); sub(/^.*(:|：)[ \t]*/,"",w); gsub(/[^A-Z_]/,"",w); print w }' "$1" 2>/dev/null; }
 vworst() { case " $1 " in *" NOT_VERIFIED "*) echo NOT_VERIFIED;; *" INCONCLUSIVE "*) echo INCONCLUSIVE;; *) echo VERIFIED;; esac; }
 # 受控样板（项目在 .factory/config 写 FAC_SAMPLES=<项目根相对或绝对路径>，脱敏的真数据）：samples_path 写出绝对路径，没设不打；samples_ok 设了却不存在就停下说清
@@ -488,6 +595,27 @@ review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(br
 # 远程残留说给派工的人听：一台机器上常年躺着几十个老目录，每派一件都列一遍，要紧的话就被刷没了
 sweep_say() { awk -F'：' '$2 ~ /^留/ { k[++n]=$0; p=$1; r=$3; gsub(/ [0-9]+ /,"",r); sub(/，.*/,"",r); sub(/（.*/,"",r); sub(/ .*/,"",r); if (!(r in c)) o[++m]=r; c[r]++; next } { print }
   END { if (n<=3) { for (i=1;i<=n;i++) print k[i] } else { s=p "：留着 " n " 个没删（"; for (i=1;i<=m;i++) s=s (i>1?"、":"") o[i] " " c[o[i]]; print s "），明细在 driver-push.log" } }' "$1"; }
+# 巡园（fac sweep 派的）三处认同一套：活名 garden-sweep-*；最近一次巡园的活目录（sweep_last）；要交的产出 weeds-new.md 就在那一个目录里。
+# 以前的毛病：巡园被派到远程，工人读不到本机台账、产出也回不来，却退出 0；fac swept 捡了更早一次留下的 weeds-new.md，记成“巡过了”
+sweep_job() { case "$1" in (garden-sweep-*) return 0;; (*) return 1;; esac; }
+sweep_last() {   # 最近一次巡园的活名：garden-sweep-月日-时分，按活名里的时间排（跨年也认：比当月晚六个月以上的算去年）；名字里没带时间的排在它们前面、按名字排。一次都没巡过就是空
+  local d k m best="" bk="" nowm; nowm="$(date +%m)"
+  for d in "$FD"/garden-sweep-*; do
+    [ -d "$d" ] || continue; k="${d##*/}"; m="${k#garden-sweep-}"
+    case "$m" in ([0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9])
+      m="${m:0:2}"; m=$((10#$m)); [ "$m" -le $((10#$nowm + 6)) ] || m=$((m - 12)); k="$(printf '1%02d-%s' "$m" "$k")";;
+      (*) k="0$k";; esac
+    [ "$k" \< "$bk" ] || { best="${d##*/}"; bk="$k"; }
+  done
+  printf '%s' "$best"
+}
+sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，一样一行：巡园的工作树就是主检出，推过去的是它的 HEAD，提交在 HEAD 里的才带得过去。参数：台账、_tmp/factory
+  local w="$1" fd="$2" d n=0
+  for d in "$fd"/*/out-*; do [ -d "$d" ] && n=$((n + 1)); done
+  case "$w" in ("$ROOT"/*) git -C "$ROOT" cat-file -e "HEAD:${w#"$ROOT"/}" 2>/dev/null || printf '  台账 %s（没提交进 HEAD）\n' "$w";; (*) printf '  台账 %s（不在仓库里）\n' "$w";; esac
+  [ ! -e "$fd/cost.jsonl" ] || printf '  费用记录 %s\n' "$fd/cost.jsonl"
+  [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
+}
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
   for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail load.txt evidence.sync deliver not-sent; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
@@ -722,6 +850,40 @@ land_content() { local key="$1" src="$2" range="$3" pre="${4:-}" rst
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
 landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2 !~ /^条件/{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
 land_clean() { git worktree remove "$1" 2>/dev/null && git branch -qD "$2"; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
+# 这件活的活名：派工账里这条分支最后一次作者活记的活名；没记的（旧项目）取工作树目录名去掉 wt-
+land_job() { local jb; jb="$(grep -F "\"role\":\"作者\",\"br\":\"$2\"" "$TALLY" 2>/dev/null | tail -1 | sed -n 's/.*"job":"\([^"]*\)".*/\1/p')"; echo "${jb:-${1##*/wt-}}"; }
+# 合成功以后，这件活还留着“只剩文件”的占用（登记标着 held、idle：远程拉回失败，登记护着远程的目录），就顺手收掉：远程那份提交已经在本机
+# refs/fac/<活名>、对得上丢弃记录里的提交号，就走现成的 fac health --drop（删以前驱动把远程再核一遍：工人没在跑、目录干净）。
+# 对不上、连不上、没有丢弃记录、工人没确认停干净的，留着并说清留了什么、怎么收。收不掉不影响合并。
+# 要删工作树以前调：丢弃命令核记录里的工作树是本项目登记着的。land_held <活名>
+land_held() {
+  local job="$1" rows f pl why he hts idle dsha lsha mins="不知多久" rco how
+  case "$job" in ''|.*|*/*|*..*|-*) return 0;; esac
+  rows="$(python3 "$HERE/placing.py" held --all --root "$ROOT" 2>/dev/null | python3 -c '
+import json, os, sys
+proj = os.path.basename(os.path.abspath(sys.argv[1])); job = sys.argv[2]
+for l in sys.stdin:
+    try: r = json.loads(l)
+    except ValueError: continue
+    if r.get("project") != proj or r.get("job") != job: continue
+    print("\x1f".join("True" if k == "idle" and r.get(k) else str(r.get(k) or "") for k in ("file", "place", "held", "engine", "held_ts", "idle")))' "$ROOT" "$job")" || return 0
+  [ -n "$rows" ] || return 0
+  while IFS=$'\x1f' read -r f pl why he hts idle; do    # 分隔符用单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个
+    [ -n "$f" ] || continue
+    # 合完 land 就删工作树；删了以后 fac health --drop 核不了记录里的工作树，会拒绝。所以留着没收掉的那几处，说清以后只能怎么收
+    how="合完工作树就删了，以后 fac health --drop 会拒绝：照 fac health 列的恢复命令拉回，或确认远端不要了再释放占用、自己删远程目录：python3 $HERE/placing.py release --path $f"
+    case "$hts" in ''|*[!0-9]*) ;; (*) mins="$(( ($(date +%s) - hts) / 60 )) 分钟";; esac
+    case "$he" in ''|*[!A-Za-z0-9_-]*) continue;; esac   # 工人名会拼进丢弃记录的路径，和 fac health --drop 一个规矩
+    if [ "$idle" != True ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。工人没确认停干净，不是只剩文件，合并不收它。${how}"
+    elif [ -z "$(sed -n 's/^FAC_DROP_SHA=//p' "$FD/$job/out-$he/discard.env" 2>/dev/null | head -1)" ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。没有丢弃记录（$FD/${job}/out-${he}/discard.env），走不了 fac health --drop。${how}"
+    else
+      dsha="$(sed -n 's/^FAC_DROP_SHA=//p' "$FD/$job/out-$he/discard.env" | head -1)"; lsha="$(git -C "$ROOT" rev-parse -q --verify "refs/fac/$job^{commit}" 2>/dev/null)"
+      if [ -z "$lsha" ] || [ "$lsha" != "$dsha" ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。丢弃记录里的提交 ${dsha} 和本机 refs/fac/${job} 里的${lsha:+ }${lsha:-（没有）}对不上，远程没动。两份差在哪：git -C $ROOT diff --stat ${lsha:-$dsha} ${dsha}。${how}"
+      elif rco="$("$0" health --drop "$job" "$he" 2>&1)"; then echo "顺手收掉只剩文件的占用：${job}（${he}）在 ${pl}。远程的提交 ${dsha} 本机 refs/fac/${job} 里有，远程目录和占用都收了"
+      else echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。想走 fac health --drop 没收掉（多半是连不上）：$(printf '%s\n' "$rco" | tail -1)。${how}"; fi
+    fi
+  done <<<"$rows"
+  return 0; }
 # 跨平台小工具（同时兼容 Linux 与 macOS，包括系统自带 bash 3.2）
 if stat -c %Y / >/dev/null 2>&1; then _GNU_STAT=1; else _GNU_STAT=0; fi
 mtime() { if [ "$_GNU_STAT" = 1 ]; then stat -c %Y "$1" 2>/dev/null; else stat -f %m "$1" 2>/dev/null; fi || echo 0; }
@@ -1176,7 +1338,7 @@ PY
   export FAC_PLACE_CONN="$place_conn" FAC_PLACE="$place_name" FAC_HOST="$place_conn" FAC_JOB="$job" FAC_ENGINE="$eng" FAC_ROLE="$role" FAC_LEASE_FILE="$lease_file"
   export FAC_WORKTREE="$wt" FAC_BRIEF="$full" FAC_OUT="$out" FAC_TMO="$tmo" FAC_BASE="$BASE" FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)"
   export FAC_ENGINE_SCRIPT="$ep" FAC_NOTE_DIR="$nd" FAC_SKILL_ROOT="$SKD" FAC_PLACE_CONNECT="$place_connect" FAC_SCRIPTS="$HERE"
-  pull_failed=""; drv_notdispatched=""; finish_reason=""
+  pull_failed=""; drv_notdispatched=""; finish_reason=""; sweep_noout=""
   finish_driver() {
     local drv="$1" why="$2" save=0 prc caps split drc
     case "$why" in cutoff|stopped|missing|failed) save=1;; esac
@@ -1340,6 +1502,12 @@ PYM
     [ -e "$out/rc" ] || echo "$rc" > "$out/rc"
     [ "$(cost_lines)" != "$c0" ] || append_cost ;;
   esac
+  # 巡园（fac sweep 派的，活名 garden-sweep-*）收尾核产出：这一次的活目录里有 weeds-new.md 才算做成。工人退出 0 却没交（放到了读不到本机台账的地方就会这样）
+  # 照样算失败：退出码改成 1，out/rc 一起改（fac result、泵读的是它），不说“巡过了”
+  if sweep_job "$job" && [ "$rc" = 0 ] && [ ! -s "$FD/$job/weeds-new.md" ]; then
+    sweep_noout=1; rc=1; echo "$rc" > "$out/rc"
+    echo "巡园没交产出：这一次的活目录里没有 weeds-new.md（$FD/$job/weeds-new.md）；放在 ${place_name}，读不到它要的本机台账时就会这样。不算巡过，重跑：fac sweep" | tee -a "$out/placement.txt" >&2
+  fi
   stage="${fac_stage:-${FAC_STAGE:-}}"
   case "$stage:$rc" in
   push:*[1-9]*|prepare:*[1-9]*|start:*[1-9]*)
@@ -1418,7 +1586,8 @@ PYM
     echo; echo "-- 失败原因：限时 $((tmo/60)) 分钟到了，被掐断。最后一次动手：$([ -n "$last" ] && echo "$(fmt_epoch "$last" +%H:%M)，掐断前 $(( ($(date +%s)-last)/60 )) 分钟" || echo 看不出来)"
     echo "下一步：别续原会话，它可能卡在压缩上下文。拆小，用新活名重派，$([ "$role" = 作者 ] && echo "写清做到哪（提交和改动都还在工作树里）" || { [ -s "$out/notes.md" ] && echo "把下面记下的写进任务书" || echo "这次一条也没记下"; })。"
   else echo; echo "-- 失败原因（stderr 末尾）"
-    if [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
+    if [ -n "$sweep_noout" ]; then echo "巡园没交产出：$FD/$job/weeds-new.md 不在。不算巡过，重跑 fac sweep"
+    elif [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
     elif [ -s "$out/driver-remote.log" ]; then echo "（远程 driver.log 末尾）"; report_tail 800 "$out/driver-remote.log"
     elif [ -s "$out/driver-pull.log" ]; then report_tail 400 "$out/driver-pull.log"
     # push/prepare/start 没过：驱动那一步的输出末尾带出来（推送失败的 git 原文在里面），不说“工人没留下错误信息”
@@ -1826,7 +1995,7 @@ PYSEL
     esac
     l="$(hold_trim "$l")"; [ -n "$l" ] && hold_add "$mk" "$ty" "$l"
   done < <(find "$ev" -name must-real.txt -type f -size +0 -exec cat {} + 2>/dev/null)
-  vskip "$ev/verdict" | sed 's/^/没走到的功能地图行：/' | hold_lines "$mk" merge
+  vskip "$ev/verdict" | hold_skips "$mk" "$w" "$sha"
   ch="$(git -C "$w" diff --name-only "$sha" -- . ':(exclude)_tmp/evidence' && git -C "$w" ls-files -o --exclude-standard -- . ':(exclude)_tmp/evidence' || echo "（git 没跑成，看不清动没动过）")"; [ -n "$ch" ] && printf '验收人动过这些文件（动到产品代码，这次验收就不作数）：\n%s\n' "$ch"
   [ -z "$VSAY" ] || echo "$VSAY"
   [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 ${n1}（${pl}）；起止负载在 $ev/load.txt"
@@ -1977,7 +2146,7 @@ land)
       # 真在主线上了才收尾：每件记一笔、删工作树和分支，批次的分支（查元凶用的前缀分支也在）一起删
       cd "$ROOT" || exit 2; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支和工作树都留着没删"
       for ((p=1;p<=m;p++)); do w="${BW[KJ[KI[p]]]}"; kb="$(brkey "$w")"; kbr="$(git -C "$w" symbolic-ref -q --short HEAD)"
-        landed_rec "$kb" "$w"; land_clean "$w" "$kbr"
+        landed_rec "$kb" "$w"; land_held "${BJ[KJ[KI[p]]]}"; land_clean "$w" "$kbr"
         release_move "$kb" "$kbr" "$pn" || nomove="${nomove:-}${nomove:+；}fac hold $kbr --move-release $pn"; done
       for nm in "$bname" $(for q in $ks; do echo "$bname-k$q"; done); do for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$nm" >/dev/null 2>&1 && git push -q "$r" --delete "$nm" 2>/dev/null; done; done; true
       echo "合了 $m 件，CI 跑了 $runs 次，主线一件一个提交、顺序同参数：$(for ((p=1;p<=m;p++)); do echo "${BJ[KJ[KI[p]]]}"; done | tr '\n' ' ')"
@@ -2023,7 +2192,7 @@ land)
   fi
   # 真在主线上了才收尾：删工作树、本地和远端的分支
   cd "$ROOT" || exit 2; tip="$(git rev-parse "$br")"; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支留着没删"
-  landed_rec "$key" "$wt"; land_clean "$wt" "$br"
+  landed_rec "$key" "$wt"; land_held "$(land_job "$wt" "$key")"; land_clean "$wt" "$br"
   if ! release_move "$key" "$br" "$prn"; then
     die "已经合了（合进 ${BASE}，PR #${prn}），但发版前条件没转成，条件文件还在：$FD/holds/$key.release。修好清单位置后跑 fac hold $br --move-release $prn 补转（重跑不会重复）"
   fi
@@ -2087,8 +2256,9 @@ health)
   loc="$(factory_local)" && { IFS=$'\t' read -r _ ld _ <<<"$loc"; echo ".factory 只放本地（用户 ${ld} 定），不拿它和 $BASE 主线比"; }
   base_missing && { echo "【要处理】FAC_BASE=$BASE 可能拼错，本地和远端都没有 $BASE"; bad=1; }
   mc="$(mainci)"; case "$mc" in success*) echo "主线 CI：绿（${mc}）";; unknown*) echo "主线 CI：查不到";; *) echo "【要处理】主线 CI：$mc"; bad=1;; esac
-  nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; ls_="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"
-  [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ] && { echo "【要处理】巡园结果没读：$nw"; bad=1; }
+  nw=""; sl="$(sweep_last)"; [ -z "$sl" ] || nw="$FD/$sl/weeds-new.md"; ls_="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"
+  if [ -n "$sl" ] && [ ! -s "$nw" ] && [ "$FD/$sl" -nt "$FD/last-sweep" ]; then echo "【要处理】最近一次巡园 ${sl} 还没交产出（${nw} 不在；还在跑的等它结束）：fac swept 不记它，没交就重跑：fac sweep"; bad=1
+  elif [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ]; then echo "【要处理】巡园结果没读：$nw"; bad=1; fi
   if [ -z "$(ls -d "$ROOT"/.agents/skills/verify-* "$ROOT"/.claude/skills/verify-* 2>/dev/null)" ]; then
     factory_fetch
     if git -C "$ROOT" ls-tree --name-only "origin/$BASE" .agents/skills/ .claude/skills/ 2>/dev/null | grep -q '/verify-'; then echo "【要处理】主检出落后：origin/$BASE 上已经有验收 skill，先拉最新"; bad=1
@@ -2165,8 +2335,23 @@ weeds)
   [ -f "$W" ] || die "还没有草类台账，照 $SKD/assets/templates/weeds.md 建 $W"
   echo "台账：$W"; grep -E '^\| ' "$W" | grep -v -e '^| 类' -e '^|---' | grep -v -E '已拦|已合' | cut -c1-200 ;;
 sweep)
-  eng="${1:-$("$0" next 调研 | cut -d' ' -f1)}"; job="garden-sweep-$(date +%m%d-%H%M)"; mkdir -p "$FD/$job"
-  W="$(pfile weeds.md)"
+  eng="${1:-$("$0" next 调研 | cut -d' ' -f1)}"; W="$(pfile weeds.md)"
+  # 巡园读的是本机台账（台账、费用和过程记录、抽样活的 brief.run.md 和 out-*），都不在仓库里，带不到远程：以前派到远程，工人读不到、产出也回不来，却退出 0。
+  # 没明写去哪儿就只放本机，本机放不下就排队，不去远程；明写了场所（FAC_HOST、FAC_PLACE_ONLY）照办，但先核对这些材料带不带得过去：带不齐不派、说缺什么
+  # （放在建活目录以前：不给 fac swept 留下一次空巡园）
+  sw_host="${FAC_HOST:-${FAC_PLACE_ONLY:-}}"
+  if [ -z "$sw_host" ]; then
+    [ "${FAC_LOCAL_RUN:-}" = on ] || { export FAC_LOCAL_RUN=on; echo "巡园只放本机：它读的是本机的台账，本机放不下就排队等。要去别处写明：FAC_HOST=名 fac sweep" >&2; }
+  else
+    sw_ty="$(python3 "$HERE/placing.py" placetype --name "$sw_host" 2>/dev/null)"
+    if [ -n "$sw_ty" ] && [ "$sw_ty" != local ]; then
+      sw_miss="$(sweep_uncarried "$W" "$FD")"
+      [ -z "$sw_miss" ] || die "巡园不去 ${sw_host}：它要读的本机台账带不过去，派了也读不到。缺这几样：
+${sw_miss}
+巡园默认只放本机。确要它去：先把这些拷进工作树（_ref/）再改任务书；要去本机：FAC_HOST=local fac sweep"
+    fi
+  fi
+  job="garden-sweep-$(date +%m%d-%H%M)"; mkdir -p "$FD/$job"
   ev="$FD/$job/prod-evidence.txt"; : > "$ev"
   # 线上证据：项目 reference 里定的命令（主幕僚身份跑，工人读不到线上实例），输出只给脱敏摘要
   PE="$(pfile evidence.sh)"; [ -x "$PE" ] && "$PE" > "$ev" 2>&1
@@ -2227,10 +2412,14 @@ skills)
   # 每个 skill 占多少、最近用没用过。只列，不删
   codex_lead && die "使用统计只支持 Claude Code，不读取 Codex 历史"
   python3 "$HERE/audit.py" skills "$ROOT" "${1:-30}" ;;
-swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W="$(pfile weeds.md)"
-  [ -n "$nw" ] && [ "$nw" -nt "$W" ] && die "台账比巡园结果旧：先读 ${nw}，把结论并进 ${W}，再 fac swept"
+swept) sl="$(sweep_last)"; W="$(pfile weeds.md)"
+  # 只认最近一次巡园目录里的产出。以前按文件新旧捡 weeds-new.md：最近一次没交，就捡了更早一次留下的，记成“巡过了”
+  [ -n "$sl" ] || die "还没巡过园：先 fac sweep，读完结果并进 ${W}，再 fac swept"
+  nw="$FD/$sl/weeds-new.md"
+  [ -s "$nw" ] || die "最近一次巡园 ${sl} 没交产出（${nw} 不在，或是空的），更早那几次留下的不作数。先重跑：fac sweep"
+  [ "$nw" -nt "$W" ] && die "台账比巡园结果旧：先读 ${nw}，把结论并进 ${W}，再 fac swept"
   [ "$(cat "$FD/last-said" 2>/dev/null || echo 0)" -ge "$(cat "$FD/last-sweep" 2>/dev/null || echo 0)" ] && [ -f "$FD/last-said" ] || die "还没看用户说过的话：先跑 fac said，把纠正过两次的记进 ${W}，再 fac swept"
-  gd="$(dirname "${nw:-/}")"
+  gd="$FD/$sl"
   if [ -s "$gd/grades.tsv" ]; then python3 "$HERE/audit.py" grades "$FD" "$gd" "$W" || exit 1
   elif [ -s "$gd/sample.tsv" ] && [ ! -e "$gd/grades.done.tsv" ]; then echo "提醒：这次巡园没交过程打分（$gd/grades.tsv）"; fi
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;

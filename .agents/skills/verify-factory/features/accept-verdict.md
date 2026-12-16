@@ -8,6 +8,7 @@
 | 本机命令行 × verdict 带别的轮的令牌、没带令牌 | 本文件覆盖 |
 | 本机命令行 × VERIFIED 但体检退出码不是 0、没写 | 本文件覆盖 |
 | 本机命令行 × verdict 写了没走到的地图行 | 本文件覆盖 |
+| 本机命令行 × 没走到的地图行写着“与本改动无关”：并成一条；改动碰到了那一行里列着的文件 | `fac selfcheck` 的闸门（续）一节用替身验了，改了先补这里 |
 | 本机命令行 × must-real.txt 在证据子目录里，结论是 NOT_VERIFIED | 本文件覆盖 |
 | 本机命令行 × verdict 写在被验收的工作树 `_tmp/evidence/` | 本文件覆盖 |
 | 没有 verdict 文件、结论只写在报告正文里 | 判 INCONCLUSIVE，正文那句只带出来给人参考；`fac selfcheck` 用替身验了 |
@@ -15,7 +16,7 @@
 
 ## 怎么到这里
 
-主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`。`fac` 每派一次发一个新的轮次令牌，连同证据目录（工作树的相对路径 `_tmp/evidence/`）写进验收任务书头部，令牌另记在 `_tmp/factory/<活名>/round`。验收人照 `references/acceptance-verify.md`「交什么」写 `verdict`。收结果时只认带同一令牌的 verdict；体检退出码不是 0 或没写，VERIFIED 记成 INCONCLUSIVE；同一轮出现两种结论（同一份里写了两个词、顶层和证据子目录里不一样、报告正文里两处不一样）不放行，取最差的并说明结论冲突；没走到的地图行照收，但每行挂成合并前条件；`must-real.txt` 不论结论是什么都挂，行首标“发版前：”的挂发版前，没标按合并前。规则在 `references/acceptance.md`「fac accept 怎么核」，代码在 `scripts/fac` 的 `accept` 一节和 `round_result`。
+主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`。`fac` 每派一次发一个新的轮次令牌，连同证据目录（工作树的相对路径 `_tmp/evidence/`）写进验收任务书头部，令牌另记在 `_tmp/factory/<活名>/round`。验收人照 `references/acceptance-verify.md`「交什么」写 `verdict`。收结果时只认带同一令牌的 verdict；体检退出码不是 0 或没写，VERIFIED 记成 INCONCLUSIVE；同一轮出现两种结论（同一份里写了两个词、顶层和证据子目录里不一样、报告正文里两处不一样）不放行，取最差的并说明结论冲突；没走到的地图行照收，挂成合并前条件：行尾写着“与本改动无关”的几行并成一条“验收人判定无关的地图行（N 行）：甲、乙”，主幕僚兑现这一条就行；没写原因的、写走不到的、地图里对不上这一行的照旧逐条挂；这份改动碰到的文件在地图那一行（`features/README.md` 那一行和它指向的说明）里列着却写成无关的，不并进汇总，单独挂并点名“改动碰到了 <文件>”（`hold_skips`）；`must-real.txt` 不论结论是什么都挂，行首标“发版前：”的挂发版前，没标按合并前。规则在 `references/acceptance.md`「fac accept 怎么核」，代码在 `scripts/fac` 的 `accept` 一节和 `round_result`。
 
 ## 怎么操作
 
@@ -73,5 +74,5 @@ mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdic
 ## 容易看错的地方
 
 - “记 INCONCLUSIVE”后面的原因才是这次验的依据（没带令牌、体检不是 0、没写体检），只看到 INCONCLUSIVE 不算分得清。
-- 挂上的条件在 `_tmp/factory/holds/<分支名>`（合并前）和同目录的 `.release`（发版前）；一块跑完要再看一眼：跳过的行带“没走到的功能地图行：”前缀，`must-real.txt` 的行原样。不兑现，`fac land` 不合合并前那类，`fac ready` 拦发版前那类。
+- 挂上的条件在 `_tmp/factory/holds/<分支名>`（合并前）和同目录的 `.release`（发版前）；一块跑完要再看一眼：逐条挂的地图行带“没走到的功能地图行：”前缀（改动碰到地图里列着的文件的，后面点着“改动碰到了 <文件>”），写着无关的只有一条“验收人判定无关的地图行（N 行）：…”，`must-real.txt` 的行原样。不兑现，`fac land` 不合合并前那类，`fac ready` 拦发版前那类。
 - 证据一律写工作树 `_tmp/evidence/`（相对路径，不写主控机绝对路径）；本机、沙箱、远端、插件一样，拉回时带回，`fac accept` 收尾搬进证据目录。证据没拉回、拉回来了但没有这一轮的 verdict、verdict 轮次不对是三种结果。

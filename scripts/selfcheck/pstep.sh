@@ -9,6 +9,7 @@ cat > "$EN/zcode" <<'E'
 #!/usr/bin/env bash
 out="$3"; job=$(basename "$(dirname "$out")")
 rc=0; say=""
+case "$job" in *pqlim*) : > "$out/ratelimit.txt" ;; *pqout*) rc=1; : > "$out/quota-exhausted.txt" ;; esac
 case "$job" in
   *sbad*) rc=3 ;;
   *slow*) sleep 4 ;;
@@ -147,7 +148,9 @@ PYL
 mkl pman $sp1 5; runstep 0; hasf "$(jj)" '"inflight": 1'; a=$?
 kill $sp1; wait $sp1 2>/dev/null; rm -f "$CF"/leases/*pman*; runstep 0; [ ! -e .factory/queue/pman ] && ! grep -q pman .factory/pump/events.jsonl; b=$?
 sleep 300 & sp2=$!; mkdir -p _tmp/factory/pstk/out-zcode; echo '# x' > _tmp/factory/pstk/brief.md; mkl pstk $sp2 900; : > .factory/pump/pstk.log; echo 0 > _tmp/factory/pstk/out-zcode/rc; echo 好 > _tmp/factory/pstk/out-zcode/stdout.txt
-runstep 0; [ "$(evr pstk 收尾卡住)" = 0 ]; c=$?; FAC_PUMP_WRAPUP_S=0 runstep 0; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 1 ]; d=$?
+runstep 0; [ "$(evr pstk 收尾卡住)" = 0 ]; c=$?
+mkdir -p _tmp/factory/quota-wait; : > _tmp/factory/quota-wait/pstk@zcode; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 0 ]; c=$((c+$?)); rm -rf _tmp/factory/quota-wait   # 在等额度恢复的不算收尾卡住（负向核对：不看 quota-wait，红）
+FAC_PUMP_WRAPUP_S=0 runstep 0; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 1 ]; d=$?
 mv _tmp/factory/pstk/out-zcode/rc _tmp/factory/pstk/out-zcode/worker-rc; echo '{}' > .factory/pump/state.json; rm -f .factory/pump/events.jsonl; FAC_PUMP_WRAPUP_S=0 runstep 0; FAC_PUMP_WRAPUP_S=0 runstep 0; [ "$(evr pstk 收尾卡住)" = 1 ]; d=$((d+$?))   # 远程的活收尾中只有 worker-rc，没有 rc
 kill $sp2; wait $sp2 2>/dev/null; rm -f "$CF"/leases/*pstk*
 [ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps2d 认出=$a 不重派=$b 没到点不说=$c 说一次=$d--"; cat .factory/pump/events.jsonl "$T/step.out"; ls .factory/queue; }
@@ -251,6 +254,41 @@ grep -q '"reason": "审查 NO"' .factory/pump/events.jsonl; d=$?
 python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pjno1")==1 else 1)'; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w = 0 ]; ok "泵一步·审查 NO 只通知不挂起不停轮，记一轮" $?
 cln; rm -rf _tmp/wt-pjno1 _tmp/factory/pjno1-审查
+
+# ps6a. 额度（2026-12-16 全机停派 15 分钟）：① 中途限流、最后做完的（退出 0、留着 ratelimit.txt）照收，不当额度尽退回重派；② 真用完的回队，到点前不再派、
+#       只写一条、别的活照派、不报“队列派不动”，任务书改了马上再派；③ 上一轮留下的标记不算这一轮的；④ 一字不差的旧叫醒合成一行
+#      （负向核对：① quota 不看 rc，pqlim 回到队列，红；② 去掉 quota_held，第二步又派 pqout，红；③ 不看标记时间，红）
+cln; qjob pqlim 作者 zcode 0.5 ""; runstep 1; reap1 pqlim 交活了 1 && [ ! -e .factory/queue/pqlim ] && [ "$(evr pqlim 额度尽)" = 0 ]; a=$?
+qjob pqout 作者 zcode 0.5 ""; runstep 1; gone; reap1 pqout 额度尽 1 && [ -f .factory/queue/pqout/brief.md ]; b=$?
+qjob pqok 作者 zcode 0.5 ""; FAC_PUMP_STUCK_S=0 runstep 2; J="$(jj)"; hasf "$J" '"launched": ["pqok"]' && hasf "$J" '等额度恢复'; c=$?
+reap1 pqok 交活了 1; FAC_PUMP_STUCK_S=0 runstep 1; FAC_PUMP_STUCK_S=0 runstep 1; J="$(jj)"; hasf "$J" '"launched": []' && hasf "$J" '"stop": ""' && [ "$(evr pqout 额度尽)" = 1 ] && ! grep -q 队列派不动 .factory/pump/events.jsonl; d=$?
+printf '改了一句\n' >> .factory/queue/pqout/brief.md; runstep 1; hasf "$(jj)" '"launched": ["pqout"]'; e=$?
+python3 - "$H" "$T/qm" <<'PYQ'; f=$?
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts"); import pump
+o=sys.argv[2]+"/_tmp/factory/j/out-zcode"; os.makedirs(o); now=time.time()
+for n,t in (("rc","1"),("ratelimit.txt","")): open(o+"/"+n,"w").write(t)
+r=[pump.read_outcome(sys.argv[2],"j",now)["quota"]]
+os.utime(o+"/ratelimit.txt",(now-900,now-900)); r.append(pump.read_outcome(sys.argv[2],"j",now)["quota"])
+sys.exit(0 if r==[True,False] else 1)
+PYQ
+python3 -c 'import json
+with open(".factory/pump/events.jsonl","a") as f:
+    for i in range(900,905): f.write(json.dumps({"id":i,"t":"x","job":"pq","reason":"额度尽","action":"一样的"},ensure_ascii=False)+"\n")'
+python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; pump.wait_events(sys.argv[2],1)' "$H" "$PWD" > "$T/same.out" 2>&1; [ "$(grep -c '一样的' "$T/same.out")" = 1 ] && grep -q '同样的 5 条' "$T/same.out"; g=$?
+[ "$a$b$c$d$e$f$g" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--ps6a 限流做完=$a 用完回队=$b 别的照派=$c 只一条不停轮=$d 改了再派=$e 旧标记=$f 合成一行=$g--"; cat .factory/pump/events.jsonl "$T/step.out" "$T/same.out"; }
+ok "泵一步·额度：中途限流但做完的照收；真用完的等到点再派、只说一次、不拖别的活；上一轮的标记不算；同样的旧叫醒合成一行" $r
+cln
+
+# ps6b. 作者和它的验收一起放进队列，验收写“依赖：<作者活>”：作者交活验收就派，不等合并；不报“没配验收”（#66）
+#      （负向核对：去掉 own_author_done，验收一直等，红；不看队列，多一条“交活了”，红）
+qjob pown 作者 zcode 0.5 ""; qjob pown-验收 验收 devin 0.5 "依赖：pown"
+runstep 2; J="$(jj)"; hasf "$J" '"launched": ["pown"]' && hasf "$J" '等依赖 pown'; a=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pown' 100; gone; runstep 2; hasf "$(jj)" '"launched": ["pown-验收"]'; b=$?
+[ "$(evr pown 交活了)" != 1 ]; c=$?; reap1 pown "验收 YES" 1; d=$?
+[ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps6b 先等=$a 交活就派=$b 不误报=$c 验收收到=$d--"; cat .factory/pump/events.jsonl "$T/step.out"; }
+ok "泵一步·作者和它的验收一起入队、验收依赖作者活：交活就派验收，不等合并，不误报没配验收" $r
+cln
 
 # ps7. 队列派不动：项目本轮停试；队列/占用账签名没变不再重复试，变了再试；签名没变也够 5 分钟（用例调短）重试一次
 #     （负向核对：不看签名每轮重试，第三步 waiting 的 why 是“放不下”而不是停试原因，红；签名变了还不试，pnew 不派，红；到点不重试，l 步没有“放不下”，红）

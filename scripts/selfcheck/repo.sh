@@ -62,5 +62,43 @@ git checkout -qb relo origin/main; echo o > other.js; git add other.js; git comm
 echo n > new.js; git add new.js; git commit -qm 夹带一件; echo 0.1.0 > VERSION; git commit -qam 再升版本; rdy; c=$?; oc="$(cat "$T/o")"
 [ $a = 0 ] && [ $b = 0 ] && [ $c -ne 0 ] && has "$oc" '夹带一件 没验过'; r=$?; [ $r = 0 ] || { echo "--分段 $a/$b/$c--"; printf '%s\n' "$oc"; tail -15 "$T/rdy"; }
 ok "发版分支按段认回执：验过的修复加升版本号、合进主线都放行；夹一件没验的照拦并点名" $r
+# 发版按段认回执再核三处：合主线的提交里手动夹带一行代码的要拦；回执的上下文指纹改了（STALE）要拦；rev-list 没跑成算没着落，和“确实没有提交”分开；
+# 40 件各有回执的 5 秒内认完，13 件合开一张回执的也认得出。直接把 fac 里那几个函数取出来跑（负向核对：base_merge 不比树，第一条红；receipt_state 不核上下文，第二条红；换回一段段都试的老算法，时间那条红）
+rcvf() { awk -v names="receipts_cover receipt_single receipt_state receipt_parts receipt_ids base_merge" 'BEGIN{n=split(names,a," ")} !f{for(i=1;i<=n;i++) if(index($0,a[i]"() {")==1){f=1;break}} f{print; o+=gsub(/\{/,"{"); c+=gsub(/\}/,"}"); if(o==c){f=0;o=0;c=0}}' "$H/scripts/fac"; }
+rcv() { (cd "$1" && FD="$PWD/_tmp/factory" HERE="$H/scripts" BASE="${2:-main}" bash -c "$(rcvf)
+receipts_cover .; rc=\$?; echo \"rc=\$rc UNCOV=[\$UNCOV]\""); }
+now() { python3 -c 'import time; print(int(time.time()*1000))'; }
+git checkout -q -b relc relx; git merge -q --no-commit origin/main; echo 夹带一行 >> i.js; git add i.js; git commit -qm 合主线夹带
+o="$(rcv . main)"; has "$o" 'rc=1' && has "$o" '合主线夹带'; a=$?
+git checkout -q relx; rz="$(python3 "$H/scripts/receiptid.py" . 'origin/main...HEAD' | cut -d"$(printf '\037')" -f1)"; rf="_tmp/factory/receipts/v2-$rz"
+cp "$rf" "$T/rf.bak" && awk 'BEGIN{FS=OFS="\t"} NR==1{$7="0"} {print}' "$T/rf.bak" > "$rf"; o="$(rcv . main)"; has "$o" 'rc=1'; b=$?
+cp "$T/rf.bak" "$rf"; o="$(rcv . main)"; has "$o" 'rc=0 UNCOV=\[\]'; b2=$?
+o="$(rcv . nosuch)"; has "$o" 'rc=1' && has "$o" '看不清'; c=$?
+git checkout -q main; o="$(rcv . main)"; has "$o" 'rc=0 UNCOV=\[\]'; d=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $b2 = 0 ] && [ $c = 0 ] && [ $d = 0 ]; r=$?; [ $r = 0 ] || { echo "--认回执三处 $a/$b/$b2/$c/$d--"; }
+ok "发版按段认回执：合主线的提交里夹带一行代码的拦并点名；回执上下文指纹改了（STALE）拦，改回去就认；rev-list 没跑成算没着落，确实没有提交才算都认得" $r
+ls _tmp/factory/receipts/v2-* 2>/dev/null > "$T/rc.before"
+git checkout -q -b relp origin/main; for i in $(seq 1 40); do echo "l$i" >> i.js; git commit -qam "p$i"; done
+python3 - "$H" . _tmp/factory/receipts > "$T/rp40" 2>&1 <<'PY40'
+import subprocess, sys, time
+H, wt, rd = sys.argv[1:4]
+cs = subprocess.check_output(["git", "-C", wt, "rev-list", "--reverse", "origin/main..HEAD"], text=True).split()
+br = subprocess.check_output(["git", "-C", wt, "rev-parse", "--abbrev-ref", "HEAD"], text=True).strip().replace("/", "-")
+out = subprocess.check_output([sys.executable, H + "/scripts/receiptid.py", "--each", wt], input="\n".join(c + "^.." + c for c in cs), text=True).strip().split("\n")
+assert len(out) == len(cs)
+first = subprocess.check_output([sys.executable, H + "/scripts/receiptid.py", wt, cs[0] + "^.." + cs[0]], text=True).strip()
+assert first == out[0]   # 一次算 40 段和单算一段的结果一样
+for c, l in zip(cs, out):   # 每个提交各一张回执，照单件验过的样子写
+    z, x, lg, code = l.split("\x1f")
+    open(rd + "/v2-" + z, "w").write("VERIFIED\t%s\t%s\t自检\tv2\t%s\t%s\t%s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), br, code, x, z))
+PY40
+p40=$?; t0="$(now)"; o="$(rcv . main)"; t1="$(now)"; ms=$((t1-t0))
+git checkout -q -b rel13 origin/main; for i in $(seq 1 13); do echo "m$i" >> i.js; git commit -qam "q$i"; done
+bash "$F" receipt "$PWD" --user 十三件看过 >/dev/null 2>&1; o13="$(rcv . main)"
+git checkout -q -b reld origin/main; mkdir -p docs; echo 说明 > docs/guide.md; git add docs/guide.md; git commit -qm 先改说明; echo k >> i.js; git commit -qam 再改功能   # 第一件是纯文档（脚本认定），和后一件合开一张：认了第一件也要接着试整段（负向核对：认下就不试，红）
+bash "$F" receipt "$PWD" --user 两件看过 >/dev/null 2>&1; od="$(rcv . main)"
+has "$o" 'rc=0 UNCOV=\[\]' && [ "$ms" -lt 5000 ] && has "$o13" 'rc=0 UNCOV=\[\]' && has "$od" 'rc=0 UNCOV=\[\]'; r=$?; [ $r = 0 ] || { echo "--认回执快慢 p40=$p40 ms=$ms--"; cat "$T/rp40"; echo "$o"; echo "$o13"; echo "$od"; }
+ok "40 件各有回执的 5 秒内认完（这次 ${ms} 毫秒）；13 件合开一张回执的也认得出；第一件是纯文档、和后一件合开一张的也认" $r
+git checkout -q relx; git branch -qD relc relp rel13 reld 2>/dev/null; for f in _tmp/factory/receipts/v2-*; do [ -e "$f" ] || continue; grep -qxF "$f" "$T/rc.before" || rm -f "$f"; done
 git checkout -q relx; git branch -qD relm relo; rm -rf _tmp/factory/relm[123]
 popd >/dev/null
