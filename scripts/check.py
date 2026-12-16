@@ -322,13 +322,13 @@ def choose(root, job, brief, pid, local_only):
             if local_only:
                 return None, ""   # --local：本机忙不排队，照跑
             if not evs:
-                print(placing.human_plan(last), file=sys.stderr)
+                print(placing.human_plan(last, queue_ok=False), file=sys.stderr)
                 return NOWHERE, "没有登记远程打工机，也没有一处能去"
             if placing.nowhere_fits(evs):
-                print(placing.human_plan(last), file=sys.stderr)
+                print(placing.human_plan(last, queue_ok=False), file=sys.stderr)
                 return NOWHERE, "没有一处整台装得下"
             if all(not ev.get("hard") for ev in evs):
-                print(placing.human_plan(last), file=sys.stderr)
+                print(placing.human_plan(last, queue_ok=False), file=sys.stderr)
                 return NOWHERE, "各处都连不上、没授权或缺工具，等不来"
             line = placing.queue_line(last) + "，{:g} 秒后再看，最多等 {} 分钟".format(poll, int(maximum / 60))
             if line != getattr(choose, "shown", ""):

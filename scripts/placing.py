@@ -1972,7 +1972,8 @@ def mat_unreadable(result):
     return bool(rows) and not (result or {}).get("selected") and all(any(r.startswith(("材料读不到", "任务书点名")) for r in x.get("reasons") or []) for x in rows)
 
 
-def human_plan(result):
+def human_plan(result, queue_ok=True):
+    """各处为什么出局、决定去哪。queue_ok=False：调用方会当场退出、不排队，就不写“决定：排队”那一行。"""
     req = result["requirements"]
     lines = ["这件活：{}（{}，{}）要 cpu {} 核、内存 {}G{}".format(
         req.get("job", ""), req.get("engine", ""), req.get("role", ""), req["cpu"], req["mem"],
@@ -2003,7 +2004,8 @@ def human_plan(result):
         lines.append("决定：" + target)
         lines.append(say_line(sel, with_out=False))   # 各处为什么出局上面逐处写全了，这里只说规则、授权和改法
     else:
-        lines.append("决定：排队（各处都放不下，30 秒后重估）")
+        if queue_ok:
+            lines.append("决定：排队（各处都放不下，30 秒后重估）")
         if req.get("ui"):
             lines.append(ui_hint(result))
     return "\n".join(lines)

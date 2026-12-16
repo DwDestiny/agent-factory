@@ -40,7 +40,7 @@ ok "A1 断线换机：换一台重跑完，断掉那台的进程停了、目录�
 ckreset; export FAKE_SSH_DOWN="ra rb"
 bash "$F" check -- 'echo should-not-run' > "$T/o" 2> "$T/e"; r=$?; unset FAKE_SSH_DOWN
 [ -n "${CK_DEBUG:-}" ] && cat "$T/e" >&2
-[ "$r" = 78 ] && [ ! -s "$T/o" ] && has "$(cat "$T/e")" '没有一台机器能跑这个检查' && has "$(cat "$T/e")" 连不上 && ckclean; ok "A1 都连不上：退 78、说清哪台连不上，没在本机跑" $?
+[ "$r" = 78 ] && [ ! -s "$T/o" ] && has "$(cat "$T/e")" '没有一台机器能跑这个检查' && has "$(cat "$T/e")" 连不上 && ! has "$(cat "$T/e")" '决定：排队' && ckclean; ok "A1 都连不上：退 78、说清哪台连不上，没有矛盾的“决定：排队”，没在本机跑" $?
 # A2 跟踪的、改了的、中文带空格的新文件到；被忽略的、.env、内容里有真密钥的不到
 ckreset; echo changed > a; printf '新 内容\n' > "新 文件.txt"; printf 'SECRET=1\n' > .env; printf 'x\n' > ignored.log; printf '*.log\n' >> .gitignore; git add -f ignored.log
 mkdir keys; printf 'token=github_pat_abcdefghijklmnopqrstuvwx\n' > cfg.txt; printf 'KEY=sk-abcdefghijklmnopqrstuvwx\n' > keys/id_ed25519
