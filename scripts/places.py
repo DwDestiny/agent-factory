@@ -1007,9 +1007,9 @@ def cli_of(engine):
         cmd = _header_match(own, CLI_LINE_RE)
         if cmd:
             return cmd
-        if half_marker := _header_match(own, SAME_FAMILY_RE):
+        if _header_match(own, SAME_FAMILY_RE):
             return engine
-    fam = fam_name = family(engine)
+    fam = family(engine)
     for d in (CFG, HERE):
         try:
             with open(os.path.join(d, "engines", fam), encoding="utf-8", errors="replace") as f:
@@ -1017,7 +1017,7 @@ def cli_of(engine):
                     m = CLI_LINE_RE.match(line)
                     if m:
                         return m.group(1)
-            return fam_name
+            return fam
         except OSError:
             continue
     return fam

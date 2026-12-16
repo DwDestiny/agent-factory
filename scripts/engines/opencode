@@ -9,13 +9,13 @@ _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd
 here="$(_self)"
 fp="${FAC_PATH_SH:-$here/fac-path.sh}"; . "$fp"
 fac_path
+tmo=timeout
+if ! command -v timeout >/dev/null 2>&1; then
+  for c in "$(dirname "$fp")/compat/timeout" "$(dirname "$fp")/../compat/timeout"; do [ -x "$c" ] && { tmo="$c"; break; }; done
+fi
 if [ "${1:-}" = --probe ]; then
-  tmo=timeout
-  if ! command -v timeout >/dev/null 2>&1; then
-    for c in "$(dirname "$fp")/compat/timeout" "$(dirname "$fp")/../compat/timeout"; do [ -x "$c" ] && { tmo="$c"; break; }; done
-  fi
   "$tmo" "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"; exit $?
 fi
 cd "$1" || exit 2; mkdir -p "$3" || exit 2
 model="${FAC_OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}"
-exec timeout "$4" python3 "$here/opencode-run.py" "$1" "$2" "$3" "$4" "$model"
+exec "$tmo" "$4" python3 "$here/opencode-run.py" "$1" "$2" "$3" "$4" "$model"
