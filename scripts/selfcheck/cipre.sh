@@ -1,4 +1,4 @@
 # 只搭状态、不报结果的一节（分片表里带 + 的）：等 CI 那一片里有三条用例要的——验收活 a1 的任务书、一件没合的工作树 wt-y。
 # 整份里这两样是闸门（续）那一片建的（不重跑闸门（续）：那一节连同它前面的闸门要 110 多秒）；那一节改了怎么建，这里跟着改
-mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n' > _tmp/factory/a1/brief.md
+mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/a1/brief.md
 mk y two

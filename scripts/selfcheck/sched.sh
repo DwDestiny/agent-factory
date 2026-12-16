@@ -761,7 +761,7 @@ O=_tmp/factory/mi1/out-zcode
 [ "$k1" = 75 ] && LC_ALL=C grep -q '^远程 fa：任务书点名的 提交 '"$ms2"' 远程克隆里没有（prepare 核的，材料的事，不冷却）' "$O/placement.err" && LC_ALL=C grep -q '^没派出去：排队超过 0 分钟' "$O/placement.err" && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && [ ! -e "$O/stdout.txt" ]; k2=$?
 rm -rf "$CF/probe" "$CF/leases" _tmp/factory/mi1; mb mi1 "基线 ${ms2}，照分支 origin/beta 改。"
 DRIVER_REMOTE_HOME="$DR1" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_HOST=fa FAC_DRIVER_POLL=0.1 FAC_QUEUE_MAX=3 FAC_QUEUE_POLL=0.2 env -u FAC_NO_QUEUE bash "$F" run zcode mi1 _tmp/wt-dr 60 审查 > "$T/o" 2>&1; k3=$?   # 排队封顶 3 秒：改坏了（又去冷却）也不挂着等冷却过期
-[ "$k3" = 77 ] && LC_ALL=C grep -q "材料缺：远程 zcode 的克隆里没有任务书点名的 提交 $ms2" "$T/o" && LC_ALL=C grep -q '你用 FAC_HOST 限定了 fa，不冷却、不换处' "$T/o" && [ "$(cat "$O/rc" 2>/dev/null)" = 77 ] && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && nolease && hasrow _tmp/factory/blocked.tsv 材料 mi1; k4=$?
+[ "$k3" = 77 ] && LC_ALL=C grep -q "材料缺：远程 zcode 的克隆里没有任务书点名的 提交 $ms2" "$T/o" && LC_ALL=C grep -q '你用 FAC_HOST 限定了 fa，不冷却、不换处' "$T/o" && [ "$(cat "$O/rc" 2>/dev/null)" = 77 ] && [ ! -e "$CF/leases/cooldowns/fa__schedproj" ] && nolease && hasrow _tmp/factory/blocked.tsv 材料 mi1 && [ -e "$O/not-sent" ]; k4=$?   # not-sent：fac accept 靠它认出没派出去，不算一轮
 [ "$k1" = 75 ] && [ "$k2$k3$k4" = 0770 ]; r=$?; [ $r = 0 ] || { echo "--12k 远程排队=${k1}${k2} 钉住=${k3}${k4}--"; tail -5 "$O/placement.err" 2>/dev/null | cut -c1-300; tail -4 "$T/o" | cut -c1-300; }
 ok "远程缺提交、没处可换：排队到点退出 75，原因照写，这处没被冷却；钉了 FAC_HOST：不冷却、不换处，照材料读不到退 77" $r
 # n. box/devin 把白名单里的只读挂进去：读得到、写不了；本活自己的输出目录（在任务目录下面）仍可写。要真 bwrap 起得了沙箱才跑，起不了就跳过、照实说
@@ -1151,6 +1151,18 @@ python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["facts"]; sys.exit(0
 # 干完自动清理：临时文件关进 ~/fac/out/<活名>/tmp（TMPDIR），拉回核过以后结果目录连临时目录、工作目录一起删（以前结果目录从不删，几十件堆到 GB 级）
 [ "$a" = 0 ] && [ "$pf" = 0 ] && grep -q remote-worker-report _tmp/factory/dr1/out-zcode/stdout.txt && [ "$(cat _tmp/factory/dr1/out-zcode/rc 2>/dev/null)" = 0 ] && [ $((c1-c0)) = 2 ] && tail -1 _tmp/factory/cost.jsonl | grep -q '"host":"fh"' && [ -f "$DRH/note-reached" ] && [ "$(cat _tmp/factory/dr1/out-zcode/tmpdir.txt)" = "$(rtmpd dr1)" ] && [ ! -e "$(rtmpd dr1)" ] && [ ! -e "$DRH/fac/out/dr1" ] && [ ! -d "$DRH/fac/work/dr1" ]; rc18a=$?; [ $rc18a = 0 ] || { echo "--18a fac out--"; cat "$T/o"; cat "$CF/probe/fh" 2>/dev/null; ls "$DRH/fac/out/dr1" "$DRH/fac/kit/zcode" 2>&1 | head -20; cat "$DRH/fac/out/dr1/driver.log" 2>/dev/null | tail -5; }
 ok "真 remote.sh 跑通七步：_tmp 相对工作树不重复，note.sh 带到远程，主体写 rc/cost，跑完 destroy 清克隆和结果目录（临时目录在里面）；探测吃注入的假资源" $rc18a
+# 18a2. 活名带中文（“×-验收”是工厂自己起的名字）也要走完全程：证据拉得回来、远程删干净、占用放掉；0.11 写下的转义过的 tmpdir 认得出
+#      （负向核对：start 里改回 "…/$(q "$JOB")"，tmpdir 记成 $'\\351…'，收尾不干净、占用留着，红；pull 改回 "\$HOME/$(q "$RW")/_tmp/evidence"，证据算没有，红）
+cnj="dr-很长很长的中文活名-验收"; mkdir -p "_tmp/factory/$cnj"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "_tmp/factory/$cnj/brief.md"; rm -rf "$CF/leases" _tmp/wt-dr/_tmp/evidence
+printf '%s\n' 'mkdir -p _tmp/evidence _tmp/out; echo 证据 > _tmp/evidence/a.txt; echo 文档 > _tmp/out/d.md' >> "$EN/zcode"
+DRIVER_REMOTE_HOME="$DRH" PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh bash "$F" run zcode "$cnj" _tmp/wt-dr 60 审查 > "$T/o" 2>&1; a=$?
+grep -q '^evidence-synced' "_tmp/factory/$cnj/out-zcode/evidence.sync" && [ "$(cat _tmp/wt-dr/_tmp/evidence/a.txt)" = 证据 ] && [ "$(cat "_tmp/factory/$cnj/out-zcode/deliver/d.md")" = 文档 ]; b=$?
+[ "$(cat "_tmp/factory/$cnj/out-zcode/tmpdir.txt")" = "$(LC_ALL=C; rtmpd "$cnj")" ] && [ ! -e "$DRH/fac/out/$cnj" ] && [ ! -e "$DRH/fac/work/$cnj" ] && [ ! -e "/tmp/fac-$(id -u)/$cnj" ] && ! ls "$CF/leases" | grep -q dr-; c=$?
+mkdir -p "$DRH/fac/out/$cnj" "/tmp/fac-$(id -u)/$cnj"; (export LC_ALL=C; printf '/tmp/fac-%s/%q\n' "$(id -u)" "$cnj") > "$DRH/fac/out/$cnj/tmpdir"
+{ sed -n "/^IFS= read -r -d '' GUARD/,/^EOG$/p" "$H/scripts/drivers/remote.sh" | sed '1d;$d'; echo "rmtmp '$cnj' || { echo \"\$DELWHY\"; exit 3; }"; } | HOME="$DRH" bash > "$T/o2" 2>&1; d=$?; [ ! -e "/tmp/fac-$(id -u)/$cnj" ]; e=$?
+[ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--18a2 fac=$a 证据=$b 收干净=$c 老记录=$d$e--"; tail -20 "$T/o"; cat "$T/o2"; cat "_tmp/factory/$cnj/out-zcode/tmpdir.txt"; ls "$CF/leases"; }
+ok "远程·活名带中文：证据和文档拉得回来，远程目录和短临时目录删干净，占用放掉；老版本写的转义 tmpdir 认得出" $r
+rm -rf "_tmp/factory/$cnj" "$DRH/fac/out/$cnj" _tmp/wt-dr/_tmp/evidence _tmp/wt-dr/_tmp/out
 cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"
 
 # 18b. 远程验收的起止负载在远程那台读：runner 起止各记一行（机器写场所名），随输出带回，fac accept 写进证据目录的 load.txt；忙不忙、记不记环境失败只看远程那台。
@@ -1159,7 +1171,7 @@ cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"
 git worktree add -q _tmp/wt-accr -b factory/accr 2>/dev/null || git worktree add -q _tmp/wt-accr
 mkdir -p _tmp/wt-accr/.agents/skills; cp -r "$T/r/.agents/skills/verify-x" _tmp/wt-accr/.agents/skills/; echo acc > _tmp/wt-accr/acc.txt
 git -C _tmp/wt-accr add -A; git -C _tmp/wt-accr commit -qm acc
-mkdir -p _tmp/factory/racc; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n' > _tmp/factory/racc/brief.md
+mkdir -p _tmp/factory/racc; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/racc/brief.md
 RACC() { printf '%s\n' "$2" > "$DRH/loadavg"; rm -rf "$CF/leases"; FAKE_VERDICT=VERIFIED DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_AUTHOR=devin FAC_LOADAVG="$1" bash "$F" accept racc zcode _tmp/wt-accr 60 > "$T/o" 2>&1; }
 RACC '0.1 0.1 0.1' '0.1 0.1 0.1'; a=$?; ev="$(ls -td _tmp/factory/racc/evidence-* | head -1)"
 [ "$a" = 0 ] && has "$(cat "$T/o")" '== 验收 racc：VERIFIED' && [ "$(cut -f1,2 "$ev/load.txt" | tr '\n\t' '  ')" = "开始 fh 结束 fh " ] && { read -r badn _ < <(awk -F'\t' 'NF!=6||$4!="0.1 0.1 0.1"||$5!~/^[0-9]+$/' "$ev/load.txt" | wc -l); [ "$badn" -eq 0 ]; }; r1=$?
@@ -1393,6 +1405,29 @@ dsh "destroy files" FAC_JOB="$LJ" "$SWO"; e3=$?
 rm -f "$ST"; [ "$hadst" = 1 ] && rmdir "${ST%/*}" 2>/dev/null; rm -rf "$SO" "$DRH/fac/work/$LJ"
 [ "${wa}${wb}${wc}${we}${wf}${wg}${wr}" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--20c 删目录核对 活名级软链=$wa out链到fac=$wb destroy=$wc 短目录=$we 记错=$wf 短目录软链=$wg 中途换目录=$wr--"; cut -c1-260 "$T/c1" "$T/c2" "$T/c4" "$T/c3out"; }
 ok "删远程活的目录只走一处核对：~/fac 到目标哪一级是软链接都不删、说清哪一级（rmtmp、rmjob、destroy files），核完到删之间被换掉也不删错；登记过短临时目录的一起清，记的不是那一种写法、那一级是软链接的都不删" $r
+
+# 20d. 停远程活：活名带命令行记号的，直接调驱动也不收、不执行；老版本派的活没有令牌、又不理 TERM 的，停到真没了才算停干净；不沿用环境里别人的令牌
+#      （负向核对：去掉驱动入口那条 case，inj 被建出来，红；leftpids 换回 scanpids，进程还在却退 0，红；去掉开头清空令牌那句，旁人的进程被停，红）
+rm -f "$DRH/inj"; dsh poll FAC_JOB='x$(touch inj)' FAC_OUT="$T/injo"; a=$?; dsh "destroy stop" FAC_JOB='x$(touch inj)' FAC_OUT="$T/injo"; b=$?; [ "$a" = 2 ] && [ "$b" = 2 ] && [ ! -e "$DRH/inj" ] && [ ! -e inj ]; wa=$?
+mkdir -p "$DRH/fac/out/notok"; bash -c 'trap "" TERM; while :; do sleep 0.2; done' & np=$!; echo $np > "$DRH/fac/out/notok/worker.pid"
+FAC_RUN_TOKEN="sc20d-$$" sleep 120 & op=$!; sleep 0.3
+dsh "destroy stop" FAC_JOB=notok FAC_RUN_TOKEN="sc20d-$$" FAC_OUT="$T/injo"; a=$?; np_st="$(ps -o stat= -p $np 2>/dev/null)"; case "$np_st" in ''|Z*) wb=0;; *) wb=1;; esac; [ "$a" = 0 ] || wb=2
+kill -0 $op 2>/dev/null; wc=$?; kill -9 $np $op 2>/dev/null; wait $np $op 2>/dev/null; rm -rf "$DRH/fac/out/notok" "$T/injo"
+[ "$wa$wb$wc" = 000 ]; r=$?; [ $r = 0 ] || { echo "--20d 活名=$wa 没令牌的停净=$wb 旁人的没动=$wc--"; cat "$T/c3out"; }
+ok "停远程活：带命令行记号的活名驱动也不收；没令牌又不理 TERM 的停到真没了才算停；环境里别人的令牌不沿用" $r
+
+# 20d2. 工人自己起的浏览器、服务不带令牌：停活时按工作目录认得出；目录已经删了还在跑的，删目录时、下次派活前停掉；别的活的不动（2026-12-15：一个无头浏览器留在删掉的目录里占了 6.5 个核一小时四十多分钟）
+#       （负向核对：scanpids 去掉按目录认的那句，第一半红；reapgone 直接返回，第二半红；去掉“已删”的判断，别的活的进程被停，红）
+for x in cwdj othj; do mkdir -p "$DRH/fac/work/$x/sub" "$DRH/fac/out/$x"; done
+p1="$(cd "$DRH/fac/work/cwdj/sub" && { env -u FAC_RUN_TOKEN sleep 300 >/dev/null 2>&1 & echo $!; })"; p2="$(cd "$DRH/fac/work/othj" && { sleep 300 >/dev/null 2>&1 & echo $!; })"
+dead() { local s; s="$(ps -o stat= -p "$1" 2>/dev/null)"; case "$s" in ''|Z*) return 0;; esac; return 1; }
+dsh "destroy stop" FAC_JOB=cwdj FAC_OUT="$T/injo2"; a=$?; dead "$p1"; b=$?; dead "$p2" && c=1 || c=0
+d=0; if [ -d /proc/self ]; then
+  p3="$(cd "$DRH/fac/work/cwdj/sub" && { sleep 300 >/dev/null 2>&1 & echo $!; })"; rm -rf "$DRH/fac/work/cwdj"; gsh 'reapgone' > "$T/o"; dead "$p3" && has "$(cat "$T/o")" '停掉 1 个进程' || d=1; dead "$p2" && d=2; kill -9 "$p3" 2>/dev/null
+  mkdir -p "$DRH/fac/work/othj/build"; p4="$(cd "$DRH/fac/work/othj/build" && { sleep 300 >/dev/null 2>&1 & echo $!; })"; rm -rf "$DRH/fac/work/othj/build"; mkdir "$DRH/fac/work/othj/build"; gsh 'reapgone' > "$T/o"; dead "$p4" && d=3; kill -9 "$p4" 2>/dev/null; fi   # 子目录重建过、活的目录还在：不动
+kill -9 "$p1" "$p2" 2>/dev/null; rm -rf "$DRH/fac/work/cwdj" "$DRH/fac/work/othj" "$DRH/fac/out/cwdj" "$DRH/fac/out/othj" "$T/injo2"
+[ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--20d2 停=$a 按目录认=$b 旁人的没动=$c 已删的=$d--"; cat "$T/c3out" "$T/o"; }
+ok "工人自己起的、不带令牌的进程：停活时按工作目录停掉；工作目录已经删了还在跑的也停；别的活的不动" $r
 
 ref4="$T/ref4"; : > "$ref4"; touch_rel -345600 "$ref4"; ref20="$T/ref20"; : > "$ref20"; touch_rel -1728000 "$ref20"   # 4 天前（过了 3 天、没过 14 天）、20 天前
 OTHER=fedcba9876543210
@@ -1687,6 +1722,26 @@ OPT="-o ControlPath=$T/fake-sess-1 -o ControlMaster=no"
 b=$([ "${s1}${s2}${s3}${s4}" = 0000 ]; echo $?)
 [ "$a" = 0 ] && [ "$b" = 0 ]; rc16d=$?; [ $rc16d = 0 ] || { echo "--16d fac=$a 跑完=$s1 记账=$s2 ssh=$s3 rsync=$s4"; head -12 "$T/o"; tail -1 _tmp/factory/cost.jsonl | cut -c1-160; ls "$CF/leases"; echo "ssh 参数共 $(wc -l < "$SSH_ARGS_LOG" | tr -d ' ') 行，不带 connect 选项的："; grep -vnF -- "$OPT" "$SSH_ARGS_LOG" | cut -c1-200; echo "rsync："; head -3 "$T/rsyncrsh"; }
 ok "只带 connect 的插件场所走仓库的 remote.sh：ssh、rsync、git 都用 connect 打的 ssh 选项；主体写 rc/cost（host 记 <类型>:<名>）并释放租约" $rc16d
+
+# 16d2. 插件通道拉提交：打成一个包、限速取（几件活共用一条连接，直接取大包会冲断，同一台上别的活跟着掉线），包里只有本机没有的那截，取完两头都不留；
+#       打不了包的退回直接取；怎么都取不回来的，说“还没取回本机”，不说“留在本机、没丢”（负向核对：pull_back 改回只有 git fetch，前半红；去掉 pbnone，后半红）
+cp "$EN/zcode" "$T/zcode-16d2"; cat > "$EN/zcode" <<'E'
+#!/usr/bin/env bash
+cd "$1" || exit 2; echo "$3" > "big-$(basename "$(dirname "$3")").txt"; git add -A; git commit -qm 大截图
+case "$3" in *bnd1*) b="$(git symbolic-ref --short HEAD)"; git checkout -q -b side; echo s > side.txt; git add side.txt; git commit -qm 旁支的活; git checkout -q "$b"; echo 暂存 > st.txt; git stash push -qu -m x; printf '.env\n' >> "$(git rev-parse --git-path info/exclude)"; echo k > .env;; esac
+echo 报告 > "$3/stdout.txt"; echo 0 > "$3/rc"
+E
+chmod +x "$EN/zcode"; git worktree add -q _tmp/wt-bnd -b bndw 2>/dev/null
+bnd() { mkdir -p "_tmp/factory/$1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "_tmp/factory/$1/brief.md"; : > "$T/rsargs"
+  RSYNC_ARGS_LOG="$T/rsargs" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$2:$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fb bash "$F" run zcode "$1" _tmp/wt-bnd 60 调研 > "$T/o" 2>&1; }
+bnd bnd1 "$PB"; a=$?; [ "$(git -C _tmp/wt-bnd log -1 --format=%s)" = 大截图 ] && grep -q -- '--bwlimit=1500.*bnd1/pull.bundle' "$T/rsargs"; b=$?; [ ! -e _tmp/factory/bnd1/out-zcode/pull.bundle ] && [ ! -e "$DRH/fac/out/bnd1" ]; c=$?
+[ "$(git log -1 --format=%s refs/fac/bnd1-extra/side 2>/dev/null)" = 旁支的活 ] && git rev-parse -q --verify refs/fac/bnd1-extra/stash-2 >/dev/null && git show 'refs/fac/bnd1-extra/stash-2^3:st.txt' 2>/dev/null | grep -q 暂存 && grep -q 'side' _tmp/factory/bnd1/out-zcode/extra.txt && grep -q '没带回来：.env' _tmp/factory/bnd1/out-zcode/extra.txt && [ -z "$(git --git-dir="$DRH/fac/schedproj.git" for-each-ref refs/fac-extra)" ]; x=$?
+ok "工人在远程另开的分支和 stash 删目录以前取回本机（refs/fac/<活名>-extra/），被 .gitignore 挡住的文件点名说一声" $x; [ $x = 0 ] || { echo "--16d2x--"; tail -15 "$T/o"; cat _tmp/factory/bnd1/out-zcode/extra.txt; git for-each-ref refs/fac; }
+mkdir -p "$T/nofetch"; printf '#!/usr/bin/env bash\nfor x in "$@"; do case "$x" in fetch) exit 128;; esac; done\nexec %s "$@"\n' "$(command -v git)" > "$T/nofetch/git"; chmod +x "$T/nofetch/git"
+h0="$(git -C _tmp/wt-bnd rev-parse HEAD)"; bnd bnd2 "$T/nofetch"; d=$?; has "$(cat "$T/o")" '还没取回本机' && ! has "$(cat "$T/o")" '没丢' && [ -d "$DRH/fac/work/bnd2" ] && [ "$(git -C _tmp/wt-bnd rev-parse HEAD)" = "$h0" ]; e=$?
+[ "$a$b$c$e" = 0000 ] && [ "$d" != 0 ]; r=$?; [ $r = 0 ] || { echo "--16d2 跑=$a 打包限速=$b 不留包=$c 取不回=$d$e--"; tail -15 "$T/o"; cat "$T/rsargs"; }
+ok "插件通道拉提交：打包、限速取回，两头不留包；取不回来照实说，远程那份留着" $r
+cp "$T/zcode-16d2" "$EN/zcode"; chmod +x "$EN/zcode"; rm -rf "$CF/leases" "$DRH/fac/work/bnd2" "$DRH/fac/out/bnd2"; git worktree remove --force _tmp/wt-bnd 2>/dev/null; git branch -qD bndw 2>/dev/null
 
 # 16e. 插件自带 driver：fac run 直接调它的七个动作，不走 remote.sh（一次 ssh、rsync 都不发）；主体照样写 rc/cost
 #      （负向核对：有 driver 还走 remote.sh，ssh 参数日志会多出几行，红）
@@ -2122,6 +2177,18 @@ mkb35 sq2; RUNJ "$SQ" sq2 "$SQ" 60 调研 > "$T/o2" 2>&1; a2=$?; r2="$(cat "$T/o
 [ "$rc35a" = 0 ] || { echo "--35a a1=$a1 a2=$a2--"; head -40 "$T/o2"; }
 ok "35a 作者活交回、压成一个提交后，同一工作树另派新活名到同一台：树一样当已拉回，派得出去；放行前远程的提交另存进本机 refs/fac/活名-短提交号" $rc35a
 
+# 35a2. 早先那轮在远程留下的旧目录：里面干净、头早在本机分支里（本机已经往前走了），同名活照样派得出去；目录里有没提交的东西，照样拦
+#      （负向核对：settle 去掉 home 那一段，旧提交往回推、推不动，报重派保护退出 1，这条红；home 不看 rdirty，第二半红）
+OD="$T/od35"; git clone -q "$T/sp.git" "$OD" 2>/dev/null; git -C "$OD" checkout -q -b odw; mkdir -p "$OD/.factory" "$OD/_tmp/factory/od1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$OD/_tmp/factory/od1/brief.md"; BO="$DRH/fac/od35.git"
+RUNJ "$OD" od1 "$OD" 60 调研 > "$T/o" 2>&1; a=$?; od0="$(git -C "$OD" rev-parse HEAD)"
+git -C "$OD" commit -q --allow-empty -m 本机往前走; git -C "$OD" push -q "$BO" HEAD:refs/heads/odw
+odold() { rm -rf "$DRH/fac/work/od1" "$DRH/fac/out/od1"; git clone -q "$BO" "$DRH/fac/work/od1" 2>/dev/null; git -C "$DRH/fac/work/od1" checkout -q -B odw "$od0"; mkdir -p "$DRH/fac/out/od1"; echo 1 > "$DRH/fac/out/od1/push.rc"; }
+odold; RUNJ "$OD" od1 "$OD" 60 调研 > "$T/o2" 2>&1; b=$?; [ ! -e "$DRH/fac/work/od1" ]; c=$?
+git -C "$OD" push -qf "$BO" HEAD:refs/heads/odw; odold; echo 没提交的 > "$DRH/fac/work/od1/left.txt"; RUNJ "$OD" od1 "$OD" 60 调研 > "$T/o3" 2>&1; d=$?; has "$(cat "$T/o3")" 重派保护 && [ -e "$DRH/fac/work/od1/left.txt" ]; e=$?
+[ "$a$b$c$e" = 0000 ] && [ "$d" != 0 ]; r=$?; [ $r = 0 ] || { echo "--35a2 头轮=$a 旧目录再派=$b 收干净=$c 有没提交的拦=$d$e--"; tail -25 "$T/o2"; echo ----; tail -25 "$T/o3"; }
+ok "35a2 远程留着早先那轮的旧目录、里面的提交早在本机：同名活照样派得出去；目录里有没提交的东西照样拦、不删" $r
+rm -rf "$DRH/fac/work/od1" "$DRH/fac/out/od1" "$CF/leases"
+
 # 35b. 本机变基过（主线前进、树不一样，逐个提交 patch-id 对得上）：当已拉回，派得出去（负向核对：same_work 只认树、不比 patch-id，这条红）
 # 主线前进一个带内容的提交（临时索引造，不动工作树），本机分支变基上去：提交的树和远程的不一样了，改动还是那些
 echo base-moved > "$T/base.txt"; bi="$(git -C "$SQ" hash-object -w "$T/base.txt")"; export GIT_INDEX_FILE="$T/sq35.idx"
@@ -2288,7 +2355,7 @@ grep -q '不能快进' "$H/scripts/fac"; ok "rc=0 也把不能快进留在 refs/
 # 31. 验收证据一律写工作树 _tmp/evidence（相对路径），远端真走 push/start/pull 拉回本机；任务书头部不出现主控机绝对路径。
 #     负向核对真做：把 scripts/fac 副本改回写主控机绝对路径，同一条相对路径检查红
 newacc() { local n="$1"; git worktree add -q "_tmp/wt-$n" -b "factory/$n" 2>/dev/null || git worktree add -q "_tmp/wt-$n" -b "factory/$n"; mkdir -p "_tmp/wt-$n/.agents/skills"; cp -r "$T/r/.agents/skills/verify-x" "_tmp/wt-$n/.agents/skills/"; echo "$n" > "_tmp/wt-$n/a-$n.txt"; git -C "_tmp/wt-$n" add -A; git -C "_tmp/wt-$n" commit -qm "$n"; }
-evbrief() { mkdir -p "_tmp/factory/$1"; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n' > "_tmp/factory/$1/brief.md"; }
+evbrief() { mkdir -p "_tmp/factory/$1"; printf '# 验收\n资源：cpu=0.5 mem=1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$1/brief.md"; }
 EVACC() { local job="$1" wt="$2" fac="${3:-$F}"; DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PCPU=7 PMEMTOT=13 PMEMFREE=9 PLOAD1=1 PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_AUTHOR=devin FAC_LOADAVG='0.1 0.1 0.1' bash "$fac" accept "$job" zcode "$wt" 60 > "$T/o$job" 2>&1; }
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 cat > "$EN/zcode" <<'EZW1'

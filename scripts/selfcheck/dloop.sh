@@ -92,6 +92,22 @@ grep -q "$pa" "$DD/projects" 2>/dev/null; r2=$?
 o="$(python3 "$DPY" --root "$T/other/pa" join 2>&1)"; r1=$?
 [ "$r1" != 0 ] && has "$o" "目录同名" && ! grep -q "other/pa" "$DD/projects"; ok "登记：两个项目目录同名，拒绝第二个并说清为什么" $?
 python3 "$DPY" --root "$pa" join >/dev/null 2>&1; r1=$?; [ "$r1" = 0 ] && [ "$(grep -c "$pa" "$DD/projects" | tr -d ' ')" = 1 ]; ok "登记：重复 join 不重复登记" $?
+
+# 登记时先过一遍“项目配置”一致检查（和派作者的那道闸同一个判断）：一致时什么都不多说；主检出停在别的分支，join 照样成功（退 0、进了 projects），
+# 当场说清对不上在哪、队列任务书该加哪一行
+# （负向核对：拿掉 join_say，pj 在 side 上那次 o 里没有“主检出的 .factory”，b 红；一致时也多说，a 的后半红）
+pj="$T/proj/pj"; git init -q --bare "$T/pj.git"; git clone -q "$T/pj.git" "$pj" 2>/dev/null; mkdir -p "$pj/.factory"; printf 'FAC_CHECK=true\n' > "$pj/.factory/config"   # 没有 .factory 的项目不受这道闸管，所以放一个进去
+git -C "$pj" add -A; git -C "$pj" commit -qm init; git -C "$pj" push -q origin HEAD:main; git -C "$pj" fetch -q origin
+o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r1=$?
+[ "$r1" = 0 ] && grep -q "$pj" "$DD/projects" && has "$o" "已登记" && ! has "$o" "主检出的 .factory"; a=$?
+git -C "$pj" checkout -q -b side
+o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r2=$?
+[ "$r2" = 0 ] && has "$o" "已在册" && has "$o" "主检出现在 side，不是 main：切回 main" && has "$o" '绕过：项目配置 <理由>' && has "$o" "队列里排着也派不出去"; b=$?
+git -C "$pj" checkout -q main
+o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r3=$?
+[ "$r3" = 0 ] && ! has "$o" "主检出的 .factory"; c=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; ok "登记：join 先过项目配置一致检查——不一致当场说清对不上在哪、该加哪一行，join 照样成功；一致时不啰嗦 $a$b$c" $?
+python3 "$DPY" --root "$pj" leave >/dev/null 2>&1
 python3 "$DPY" share pb 2 >/dev/null 2>&1; r1=$?
 [ "$r1" = 0 ] && grep -q '^pb 2$' "$CF/shares"; ok "份额：share 把权重写进 ~/.config/factory/shares" $?
 python3 "$DPY" share pb 0 >/dev/null 2>&1; r1=$?; [ "$r1" != 0 ]; ok "份额：权重 0 拒绝（权重要大于 0）" $?

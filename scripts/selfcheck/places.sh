@@ -173,6 +173,7 @@ if len(args)<2: sys.exit(1)
 srcs,dest=args[:-1],args[-1]
 root=os.environ.get('DRIVER_REMOTE_HOME','')
 slow=float(os.environ.get('RSYNC_SLOW','0') or 0)   # 每拷一个文件歇一下：两件同时推同一处时，才看得出中途有没有半份
+if os.environ.get('RSYNC_ARGS_LOG'): open(os.environ['RSYNC_ARGS_LOG'],'a').write(' '.join(sys.argv[1:])+'\n')
 if os.environ.get('RSYNC_RSH_LOG'): open(os.environ['RSYNC_RSH_LOG'],'a').write(os.environ.get('RSYNC_RSH','(没设)')+'\n')
 for a_ in sys.argv[1:]:
     if ':' in a_ and not a_.startswith('/'):

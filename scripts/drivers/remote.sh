@@ -34,7 +34,8 @@ WT="${FAC_WORKTREE:?缺 FAC_WORKTREE}"; BRIEF="${FAC_BRIEF:?缺 FAC_BRIEF}"; OUT
 TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
 BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
 # 活名会拼进远程的路径（~/fac/out/<活名>、~/fac/work/<活名>），删目录、扫残留都按它拼：带 / 或 .. 的会跑到别处去
-case "$JOB" in ''|.*|*/*|*..*|-*) echo "活名不对：${JOB}。不能带 / 和 ..，也不能用 . 或 - 开头" >&2; exit 2;; esac
+case "$JOB" in ''|.*|*/*|*..*|-*) echo "活名不对：${JOB}。不能带 / 和 ..，也不能用 . 或 - 开头" >&2; exit 2;;
+  *[[:space:]]*|*[\$\`\"\'\\\;\&\|\<\>\(\)\*\?]*) echo "活名不对：${JOB}。不能带空格、引号、\$ 和别的命令行记号（它要拼进远程脚本）" >&2; exit 2;; esac   # fac 入口拦过一道；恢复命令、手工调驱动走不到那里，这里再拦
 # 派工前顺手扫这台远程机时，几天没动才算过期：FAC_KEEP_DAYS（缺省 3；不是正整数按 3）
 KEEP="${FAC_KEEP_DAYS:-3}"; case "$KEEP" in ''|*[!0-9]*|0) KEEP=3;; esac
 # 远程裸仓库里基线那份固定叫 main（工人在远程拿 origin/main 当基线）。工人干活的分支：平常就是本机当前分支名，拉回、重派保护都按它找远程的头。
@@ -82,11 +83,14 @@ sshrun() { timeout "$T_SSH" ssh "${SSHOPTS[@]}" "$@"; }   # 一条带 -n 的远�
 xfer() { timeout "$T_XFER" "$@"; }                         # 一次传输：rsync，或走 ssh 的 git
 # 拉回用的 rsync：压缩、断了留半份接着传；连接断（退出码 10、12、255）重连后再试，共 3 次。超时不重试。原始报错的末行放进 PERR，别吞掉。
 # 真机出过（2026-12-15）：有的通道一条连接传到一两兆就断，34 兆的工人日志每次断在同一处，重连再拉也一样；压缩后 4 秒传完
+# 插件通道（FAC_PLACE_CONNECT）限速：几件活共用一条主连接，一气儿传大包会把它冲断，同一台上别的活跟着掉线（2026-12-15：42 MB 不限速断两次、
+# 还连累隔壁一件，限到每秒 1.5 MB 一次传完）。FAC_PULL_BW 改这个数（KB/s）
+BW=""; [ -z "${FAC_PLACE_CONNECT:-}" ] || BW="${FAC_PULL_BW:-1500}"; case "$BW" in *[!0-9]*) BW=1500;; esac
 pullrs() {
   local try rc=0 e
   PERR=""
   for try in 1 2 3; do
-    e="$(xfer rsync -az --partial "$@" 2>&1 >/dev/null)"; rc=$?
+    e="$(xfer rsync -az --partial ${BW:+--bwlimit=$BW} "$@" 2>&1 >/dev/null)"; rc=$?
     [ "$rc" = 0 ] && return 0
     PERR="$(printf '%s\n' "$e" | grep -v '^$' | tail -1 | cut -c1-200)"
     case "$rc" in 10|12|255) [ "$try" = 3 ] || ensure_alive || return "$rc";; *) return "$rc";; esac
@@ -178,7 +182,8 @@ rmtmp() {   # rmtmp <活名>：这件活的临时目录。结果目录先核过�
   o="$HOME/fac/out/$1"
   [ -e "$o" ] || return 0
   if [ -e "$o/tmpdir" ] || [ -L "$o/tmpdir" ]; then
-    if [ ! -f "$o/tmpdir" ] || [ -L "$o/tmpdir" ] || ! read -r t < "$o/tmpdir" 2>/dev/null || [ "$t" != "/tmp/fac-$(id -u)/$1" ]; then
+    [ ! -f "$o/tmpdir" ] || [ -L "$o/tmpdir" ] || ! IFS= read -r t < "$o/tmpdir" 2>/dev/null || [ "$t" != "/tmp/fac-$(id -u)/$(export LC_ALL=C; printf '%q' "$1")" ] || t="/tmp/fac-$(id -u)/$1"   # 0.11 写下的中文活名是转义过的样子，认得出就是同一个目录
+    if [ ! -f "$o/tmpdir" ] || [ -L "$o/tmpdir" ] || [ "$t" != "/tmp/fac-$(id -u)/$1" ]; then
       DELWHY="不删 ${o}：里面的 tmpdir 记的不是 /tmp/fac-$(id -u)/$1 这一种写法，短临时目录说不清"; return 3
     fi
     for part in "/tmp/fac-$(id -u)" "$t"; do   # 短目录这两级在的话：不是软链接、是目录、属主是自己（/tmp 里人人都建得了）
@@ -202,6 +207,13 @@ cmdof() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>
 # 只读对象、不是工人，不算有人在用；真要删目录时先收掉，不然它攥着已删的文件，空间还不回来
 githelper() { case "$(cmdof "$1")" in "git cat-file --batch"*|"git check-ignore "*--stdin*) return 0;; esac; return 1; }   # githelper <pid>：只认从标准输入收问题的只读 git 助手
 reap() { local p CW; CW="$(cwds)" || return 0; for p in $(inside "$1"); do githelper "$p" && kill "$p" 2>/dev/null; done; return 0; }   # reap <目录>：收掉停在里面的 git 助手
+# reapgone [活名]：停掉工作目录已经删了还在跑的进程（工人自己开的浏览器、服务，没带这一轮的令牌，按令牌停不到）。2026-12-15：一个无头浏览器留在删掉的目录里画三维画了
+# 一小时四十多分钟，占着 6.5 个核，派活的以为那台机器满了。只认 ~/fac/work/ 底下、系统标了“已删”的；不给活名就是这台上所有的。只有 /proc 的系统标得出，别处不做
+reapgone() { local r p ps="" CW; [ -d /proc/self ] && CW="$(cwds)" && r="$(cd "$HOME" 2>/dev/null && pwd -P)/fac/work/" || return 0
+  ps="$(printf '%s\n' "$CW" | awk -v r="$r" -v j="${1:-}" '{p=$1; sub(/^[0-9]+ /,"")} index($0,r)==1 && / \(deleted\)$/ {n=substr($0,length(r)+1); sub(/ \(deleted\)$/,"",n); sub(/\/.*/,"",n); if (j=="" || n==j) print p " " n}' | while read -r p n; do [ -e "$r$n" ] || echo "$p"; done)"   # 活的目录还在就不动：只是进程待过的子目录删了又建（重新构建），那件活多半还在跑
+  [ -n "$ps" ] || return 0
+  kill $ps 2>/dev/null; sleep 1; for p in $ps; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done
+  echo "停掉 $(printf '%s\n' "$ps" | grep -c .) 个进程：工作目录已经删了还在跑"; return 0; }
 rmjob() {   # rmjob <活名>：结果目录（连临时目录）、工作目录一起删，destroy files、扫残留都从这里走。短临时目录先清：它的路径记在结果目录里，结果目录一删就找不到了
   rmtmp "$1" || return
   rmdel out "$1" || return
@@ -341,7 +353,7 @@ print(" ".join(sorted({str(x.get("job") or "") for x in placing.active_leases(pl
 PYBUSY
 )"
   skip="$JOB $busyjobs"
-  out="$(rsh_t "$tsw" "$(printf '%s\n' "$GUARD" "KEEP=$KEEP" "JOB=$(q "$JOB")" "PROJECT=$(q "$PROJECT")" "SKIP=$(q "$skip")" "CTL=$(q "$CTLID")" sweep_dirs sweep_mat sweep_branch_list)" 2>/dev/null)" || { echo "顺手扫 $H 没扫成（$(twhy "$?" "$tsw")），不影响派工" >&2; return 0; }
+  out="$(rsh_t "$tsw" "$(printf '%s\n' "$GUARD" "KEEP=$KEEP" "JOB=$(q "$JOB")" "PROJECT=$(q "$PROJECT")" "SKIP=$(q "$skip")" "CTL=$(q "$CTLID")" reapgone sweep_dirs sweep_mat sweep_branch_list)" 2>/dev/null)" || { echo "顺手扫 $H 没扫成（$(twhy "$?" "$tsw")），不影响派工" >&2; return 0; }
   # 候选分支的提交要被主控机的有效引用包含（分支、远程分支、标签上都算）才算“主控机仓库里有”：游离对象（以前的分支删了、对象还留着）不算，
   # 不然删了远程这份分支，这个提交在主控机就只剩没人引用的对象，会被 git 回收
   while IFS=$'\t' read -r _ br sha; do [ -n "$br" ] && [ -n "$(git -C "$ROOT" for-each-ref --contains "$sha" --format='%(refname)' 2>/dev/null | head -1)" ] && cands+="$br	$sha"$'\n'; done <<<"$out"
@@ -356,9 +368,20 @@ PYBUSY
 hold_lease() { [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" hold --path "$FAC_LEASE_FILE" --why "$1" --wt "$WT" --tmo "$TMO" --role "$ROLE" >/dev/null 2>&1 || :; }
 lsremote() { local f; f="$(mktemp)"; xfer git ls-remote "$H:$BARE" "refs/heads/$1" > "$f" 2>/dev/null; lsrc=$?; rhead="$(awk 'NR==1{print $1}' "$f")"; rm -f "$f"; }
 # 取回本机：取下来能快进就并进本机分支；拉不回返回非 0，原因写在 pbwhy。不动远程
+# 打成一个包再用 rsync 取：断了能续传、能限速，git 直接取两样都不行。只打本机没有的那截（远程认得本机的头时）
+pull_bundle() {   # pull_bundle <分支> <提交>
+  local f="$OUT/pull.bundle" rc=0 base
+  base="$(git -C "$WT" merge-base HEAD "refs/remotes/origin/$BASE" 2>/dev/null)"
+  rsh "cd \"\$HOME/\"$(q "$BARE") && mkdir -p \"\$HOME/\"$(q "$ROUT") && set -- $(q "refs/heads/$1") && for b in $(git -C "$WT" rev-parse HEAD) $base; do git cat-file -e \"\$b^{commit}\" 2>/dev/null && set -- \"\$@\" \"^\$b\"; done; git bundle create \"\$HOME/\"$(q "$ROUT/pull.bundle") \"\$@\"" >/dev/null 2>&1 || return 1
+  pullrs "$H:$ROUT/pull.bundle" "$f" && git -C "$WT" fetch -q "$f" "refs/heads/$1" 2>/dev/null; rc=$?
+  rm -f "$f"; rsh "rm -f \"\$HOME/\"$(q "$ROUT/pull.bundle")" >/dev/null 2>&1 || :
+  return "$rc"
+}
 pull_back() {
-  pbwhy=""
-  xfer git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$1" 2>/dev/null || { pbwhy="取回远程分支失败（$(twhy "$?" "$T_XFER")）"; return 1; }
+  pbwhy=""; pbnone=""
+  # 插件通道先走打包那条（直接取会冲断共用的连接）；普通 ssh 先直接取。一条不成换另一条
+  if [ -n "$BW" ]; then pull_bundle "$1" "$2" || xfer git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$1" 2>/dev/null
+  else xfer git -C "$WT" fetch -q "$H:$BARE" "refs/heads/$1" 2>/dev/null || { [ "$?" != 124 ] && ensure_alive && pull_bundle "$1" "$2"; }; fi || { pbwhy="取回远程分支失败（$(twhy "$?" "$T_XFER")）"; pbnone=1; return 1; }
   git -C "$WT" cat-file -e "$2^{commit}" 2>/dev/null || { pbwhy="远程提交 $2 没取回本机"; return 1; }
   git -C "$WT" merge -q --ff-only "$2" 2>/dev/null && return 0
   git -C "$WT" update-ref "refs/fac/$JOB" "$2" 2>/dev/null; pbwhy="取回的提交不能快进（本机分支和它分叉了），留在 refs/fac/$JOB"; return 1
@@ -444,21 +467,49 @@ drop_cmd() {
   discard_env || :
   echo "  远程的提交留在本机 refs/fac/${JOB}，没丢。不要远程这份就丢弃：fac health --drop ${JOB} ${ENG}（删以前会再核一遍远程工人没在跑、工作目录干净）" >&2
 }
-# settle <pull|push>：pull 是收尾和恢复，推回带 -f（和 runner、WIP 一样）；push 是重派前，推回不带 -f（推不上就是分叉，停下）
-settle() {
-  local mode="${1:-pull}" br pflag="-f" wipscript head0="" why keep=""
+# 工人在远程另开的分支、标签、stash，远程目录一删就没了：内容不在当前分支和克隆来的分支里的，先推回裸仓库、再取进本机 refs/fac/<活名>-extra/，取不回就当没收回、不许删。
+# 被 .gitignore 挡住的文件按规矩不算成果（提交、_tmp/out、_tmp/evidence 才算），只列出来说一声；装出来的依赖、缓存不列
+save_extra() {
+  local o kept ign rc
+  rm -f "$OUT/extra.txt"; [ -z "$rwmiss" ] || return 0
+  o="$(rsh "cd \"\$HOME/\"$(q "$RW") 2>/dev/null || exit 3
+cur=\"\$(git symbolic-ref -q HEAD || :)\"
+{ git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags; git stash list --format='stash %H' 2>/dev/null; } | { i=0; while read -r r c; do
+  [ \"\$r\" != \"\$cur\" ] || continue
+  [ -n \"\$(git rev-list -n1 \"\$c\" --not HEAD --remotes 2>/dev/null)\" ] || continue
+  i=\$((i+1)); n=\"\${r#refs/heads/}\"; n=\"\${n#refs/}\"; [ \"\$r\" != stash ] || n=\"stash-\$i\"
+  git push -qf origin \"\$c:refs/fac-extra/\"$(q "$JOB")\"/\$n\" >/dev/null 2>&1 || exit 4; printf 'FAC_KEEP:%s\n' \"\$n\"
+done; } || exit 4
+git status --short --ignored 2>/dev/null | sed -n 's/^!! /FAC_IGN:/p' | grep -vE '(^FAC_IGN:|/)(_tmp|_ref|node_modules|target|dist|build|out|coverage|vendor|[.]venv|venv|__pycache__|[^/]*cache[^/]*|[.]next|[.]gradle|[.]idea|[.]DS_Store)(/|$)|[.](pyc|class|o|log)$' | head -8; exit 0" 2>/dev/null)"; rc=$?
+  [ "$rc" = 0 ] || { settle_fail "工人另开的分支或 stash 没能推回，或看不清有没有（$(twhy "$rc" "$T_SSH")）"; return 1; }
+  kept="$(printf '%s\n' "$o" | sed -n 's/^FAC_KEEP://p')"; ign="$(printf '%s\n' "$o" | sed -n 's/^FAC_IGN://p' | tr '\n' ' ')"
+  if [ -n "$kept" ]; then
+    xfer git -C "$WT" fetch -q "$H:$BARE" "+refs/fac-extra/$JOB/*:refs/fac/$JOB-extra/*" 2>/dev/null || { settle_fail "工人另开的分支或 stash 没取回本机（$(twhy "$?" "$T_XFER")）"; return 1; }
+    rsh "cd \"\$HOME/\"$(q "$BARE") && git for-each-ref --format='delete %(refname)' refs/fac-extra/$(q "$JOB")/ | git update-ref --stdin" >/dev/null 2>&1 || :
+    printf '工人另外留了没并进来的分支或 stash，取回本机了，在 refs/fac/%s-extra/ 下：%s\n' "$JOB" "$(printf '%s' "$kept" | tr '\n' ' ')" > "$OUT/extra.txt"
+  fi
+  [ -z "$ign" ] || printf '这些文件被 .gitignore 挡住、工人没提交，没带回来：%s\n' "$ign" >> "$OUT/extra.txt"
+  [ ! -s "$OUT/extra.txt" ] || cat "$OUT/extra.txt" >&2
+  return 0
+}
+settle() { settle_head "$@" && save_extra; }
+# settle_head <pull|push>：pull 是收尾和恢复，推回带 -f（和 runner、WIP 一样）；push 是重派前，推回不带 -f（推不上就是分叉，停下）
+settle_head() {
+  local mode="${1:-pull}" br pflag="-f" wipscript head0="" why keep="" home=""
   SETTLE_MODE="$mode"; SETTLE_DIFF=0; [ "$mode" = push ] && pflag=""
   br="$(wbranch "$(git -C "$WT" rev-parse --abbrev-ref HEAD)")"   # 远程干活的分支（见 wbranch）：核远程的头、拉回都按它
   rstate || { settle_fail "看不清远程工作目录（$(twhy "$?" "$T_SSH")）"; return 1; }
   [ -n "$rwmiss" ] || [ -n "$rwt" ] || { settle_fail "取不到远程工作目录的头"; return 1; }   # 目录不在没什么可核；在却取不到头才算看不清
+  lsremote "$br"
+  [ "$lsrc" = 0 ] || { settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")），看不清远程有什么，不强推"; return 1; }
+  # 早先那轮留下的旧目录：里面干净、头又早在本机分支里，就没有东西要收。别把旧提交往回推：推不动会被当成“没收回”，这件活再也派不出去（2026-12-15 真事）
+  if [ -n "$rwt" ] && [ -z "$rdirty" ] && { [ "$rwt" != "$rhead" ] || { [ -n "$pushrc" ] && [ "$pushrc" != 0 ]; }; } && git -C "$WT" merge-base --is-ancestor "$rwt" HEAD 2>/dev/null; then home=1; pushrc=""; fi
   # ③ runner 的推回没成：远程工作目录里有没到裸仓库的提交。只有带 WIP 的那一轮（被掐断的收尾、恢复命令）重推；别的轮次直接判不能丢
   if [ -n "$pushrc" ] && [ "$pushrc" != 0 ] && [ "${FAC_SAVE_WIP:-0}" != 1 ]; then
     settle_fail "runner 的提交推不上远程裸仓库（push.rc=${pushrc}），远程工作目录的头 ${rwt:-取不到} 还没回本机"; return 1
   fi
-  lsremote "$br"
-  [ "$lsrc" = 0 ] || { settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")），看不清远程有什么，不强推"; return 1; }
   # ② 没进提交的先收成 WIP 并推上；头比裸仓库新的（runner 没来得及推）、带 WIP 的那一轮，也在这里推回
-  if [ -n "$rwt" ] && { [ -n "$rdirty" ] || [ "$rwt" != "$rhead" ] || [ "${FAC_SAVE_WIP:-0}" = 1 ]; }; then
+  if [ -z "$home" ] && [ -n "$rwt" ] && { [ -n "$rdirty" ] || [ "$rwt" != "$rhead" ] || [ "${FAC_SAVE_WIP:-0}" = 1 ]; }; then
     IFS= read -r -d '' wipscript <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 cd "\$HOME/$RW"
@@ -487,12 +538,13 @@ EOS
   # ① 按提交号核：远程工作目录的头就是裸仓库的头（没留在远程），且已在本机仓库（能快进就并进本机分支）
   lsremote "$br"
   if [ "$lsrc" != 0 ] || { [ -z "$rhead" ] && [ "$mode" != push ]; }; then settle_fail "取不到远程分支头（$(twhy "$lsrc" "$T_XFER")）"; return 1; fi
-  [ -z "$rwt" ] || [ "$rwt" = "$rhead" ] || { settle_fail "远程工作目录的头 $rwt 没能推上裸仓库（分支头 ${rhead:-取不到}）"; return 1; }
+  [ -n "$home" ] || [ -z "$rwt" ] || [ "$rwt" = "$rhead" ] || { settle_fail "远程工作目录的头 $rwt 没能推上裸仓库（分支头 ${rhead:-取不到}）"; return 1; }
   head0="$(git -C "$WT" rev-parse HEAD)"
   if [ -n "$rhead" ] && ! git -C "$WT" merge-base --is-ancestor "$rhead" HEAD 2>/dev/null; then
     if ! pull_back "$br" "$rhead"; then
       # 快进不了先比内容（same_work）：对得上就当已拉回，放行；对不上才拦，拦下时说清差在哪几个文件、怎么比、怎么丢（settle_fail）。
       # 放行以前把远程这个提交另存进本机 refs/fac/<活名>-<短提交号>：refs/fac/<活名> 会被下一轮同名活覆盖，这个按提交号起名，不会。判错了也找得回来，存不下不放行
+      if [ -n "$pbnone" ]; then settle_fail "远程提交 $rhead 还没取回本机：$pbwhy"; return 1; fi   # 根本没取回来：不比内容，也不说“留在本机、没丢”
       if same_work "$rhead"; then
         keep="refs/fac/$JOB-$(git -C "$WT" rev-parse --short "$rhead" 2>/dev/null)"
         if [ -n "${keep##*-}" ] && git -C "$WT" update-ref "$keep" "$rhead" 2>/dev/null; then
@@ -789,9 +841,9 @@ cat > "\$out/run.env" <<'EOFENV'
 $envs
 EOFENV
 # 这件活的临时目录：~/fac/out/<活名>/tmp，活结束连结果目录一起删。路径超过 64 字节就放不下套接字了（上限 104 字节），换短的专属目录 /tmp/fac-<uid>/<活名>，路径登记在结果目录里
-t="\$HOME/fac/out/$(q "$JOB")/tmp"
-if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/$(q "$JOB")"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
-printf 'FAC_TMP=%s\n' "\$t" >> "\$out/run.env"
+t="\$HOME/fac/out/\$JOB/tmp"   # 活名用上面写进 run.env 的 JOB 变量，不在双引号里拼转义过的活名：中文会留下一串转义，收尾时对不上目录（2026-12-15）
+if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/\$JOB"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
+(export LC_ALL=C; printf 'FAC_TMP=%q\n' "\$t") >> "\$out/run.env"
 nohup bash "\$HOME/\$KIT/runner" "\$out" > "\$out/driver.log" 2>&1 < /dev/null &
 echo \$! > "\$out/worker.pid"
 echo started
@@ -819,7 +871,7 @@ pull)
   if [ -d "${FAC_NOTE_DIR:-}" ]; then pullrs "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程笔记没取回本机；"; exit 1; }; fi
   sshrun "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
   rm -f "$OUT/evidence.sync"
-  if rsh "[ -d \"\$HOME/$(q "$RW")/_tmp/evidence\" ]" >/dev/null 2>&1; then
+  if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
     [ ! -L "$WT/_tmp" ] || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 是软链接，拉回来会盖掉别处的文件，换成真目录再拉）远程证据没取回本机；"; exit 1; }
     rm -rf "$WT/_tmp/evidence"
     mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
@@ -829,7 +881,7 @@ pull)
     printf 'evidence-none\n' > "$OUT/evidence.sync"
   fi
   # 设计、调研这类活把文档写在工作树的 _tmp/out/（不进提交）：一起带回来，不然远程目录一删就没了。有却取不回，和别的没取回一样算拉回失败、远程留着
-  if rsh "[ -n \"\$(find \"\$HOME/$(q "$RW")/_tmp/out\" -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
+  if rsh "[ -n \"\$(find \"\$HOME/\"$(q "$RW")/_tmp/out -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
     mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { rc=$?; rm -rf "$OUT/deliver"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
   fi
   sshrun "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :
@@ -845,9 +897,11 @@ pull)
 destroy)
   phase="${1:-all}"
   IFS= read -r -d '' stopscript <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
+FAC_RUN_TOKEN=""   # 只认这件活登记的令牌：从环境里继承来的是别人的，照它停会停错（2026-12-15：审查测这段时把自己停了）
 out="\$HOME/$ROUT"
 [ -f "\$out/run.env" ] && . "\$out/run.env"
 scanpids() {
+  [ ! -L "\$HOME/fac/work/\$JOB" ] && CW="\$(cwds)" && inside "\$HOME/fac/work/\$JOB" | grep -vx "\$\$" | tr '\n' ' '   # 工作目录停在这件活里的也算：工人自己起的浏览器、服务不一定带着令牌
   tok="\${FAC_RUN_TOKEN:-}"
   [ -n "\$tok" ] || return 0
   if [ -d /proc ]; then
@@ -861,6 +915,12 @@ scanpids() {
     ps eww -eo pid=,command= 2>/dev/null | awk -v prefix="FAC_RUN_TOKEN" -v val="\$tok" '{pid=\$1; sub(/^ *[0-9]+ +/,""); key=prefix "=" val; if (index(\$0,key)) printf "%s ",pid}'
   fi
 }
+# 还活着的：带令牌的，加上这次动手停的那几个（老版本派的活没有令牌，只认得 worker.pid，光扫令牌会当成停干净了）
+leftpids() {
+  scanpids
+  for p in \$pids; do kill -0 "\$p" 2>/dev/null || continue
+    case "\$(ps -o stat= -p "\$p" 2>/dev/null)" in (Z*) ;; (*) printf '%s ' "\$p";; esac; done
+}
 pids="\$(scanpids)"
 if [ -z "\$pids" ] && [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then pids="\$(cat "\$out/worker.pid")"; fi
 printf '%s\n' "\$pids" > "\$out/stop.pids"
@@ -868,18 +928,19 @@ printf '%s\n' "\$pids" > "\$out/stop.pids"
 kill \$pids 2>/dev/null || :
 i=0
 while [ "\$i" -lt 5 ]; do
-  left="\$(scanpids)"
+  left="\$(leftpids)"
   [ -z "\$left" ] && exit 0
   sleep 1
   i=\$((i+1))
 done
 kill -9 \$left 2>/dev/null || :
 sleep 1
-left="\$(scanpids)"
+left="\$(leftpids)"
 if [ -n "\$left" ]; then echo "还有本轮远程工人进程没停掉：\$left" >&2; exit 3; fi
 EOS
   # 只许在 settle 核过以后调（fac run 收尾、FAC_RECOVER 的 pull）：结果目录连临时目录、工作目录一起删，远程那头只走 rmjob（delok 验过才删；核不过退 3，目录都留着）
-  rmscript="$(printf '%s\n' "$GUARD" "JOB=$(q "$JOB")" 'rmjob "$JOB" || { echo "${DELWHY}：远程目录没删，占用别释放" >&2; exit 3; }')"
+  rmscript="$(printf '%s\n' "$GUARD" "JOB=$(q "$JOB")" 'rmjob "$JOB" || { echo "${DELWHY}：远程目录没删，占用别释放" >&2; exit 3; }; reapgone "$JOB"')"
+  stopscript="$(printf '%s\n' "$GUARD" "JOB=$(q "$JOB")"; printf '%s' "$stopscript")"
   case "$phase" in
   stop) rsh "$stopscript" ;;
   files) rsh "$rmscript" ;;

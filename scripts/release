@@ -7,6 +7,8 @@ set -eu
 _root() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
   case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")/.." && pwd -P; }
 cd "$(_root)"; die() { echo "$*" >&2; exit 1; }
+[ -z "${FAC_NO_ACCEPT:-}" ] || echo "FAC_NO_ACCEPT 这个口子关了：设了也不放行。正路：fac accept（验收后只改几行带 --short）；纯文档/版本号 land 自己认定；用户本人看过用 fac receipt <树> --user 原话" >&2
+[ "${FAC_ACCEPT:-on}" != off ] || echo "FAC_ACCEPT=off 这个口子关了：设了也不放行。正路：fac accept（验收后只改几行带 --short）；纯文档/版本号 land 自己认定；用户本人看过用 fac receipt <树> --user 原话" >&2
 v="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' SKILL.md | head -1)"; why=""
 [ "${1:-}" = --now ] && why="${2:?--now 后面写理由}"
 echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "版本号不对：$v"

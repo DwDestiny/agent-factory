@@ -290,6 +290,7 @@ npx github:DwDestiny/agent-factory
 | 排一串活，空出位子自动派 | `fac pump` |
 | 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on` |
 | 换人验 | `fac accept <活名> <工人> <工作树>` |
+| 验过后又改了几行 | `fac accept <活名> <工人> <工作树> --short` |
 | 认可验收 | `fac receipt <工作树> <活名>` |
 | 合并 | `fac land <工作树> <标题> <正文文件>`；攒几件一起合用 `fac land --batch` |
 | 给分支挂个条件，没兑现就拦 | `fac hold <分支> <条件>`；`--release` 是发版时才拦 |
@@ -310,7 +311,7 @@ npx github:DwDestiny/agent-factory
 | 找出没人用的 skill | `fac skills` |
 | 全部命令和开关 | `fac help` |
 
-**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。
+**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。每件活干完、判了结论、卡住了，都会叫醒主会话：主会话在项目里开着 `fac pump` 就收得到，调度室重启也不断。给多少时间照任务书里写的“时限：N 分钟”，没写是 30 分钟。
 
 活放在哪跑：`fac run` 从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：`FAC_LOCAL_RUN=on` 只在本机，`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 
@@ -318,7 +319,7 @@ npx github:DwDestiny/agent-factory
 
 干完自动清理，磁盘和 inode 别用光：每件活的临时文件关在它自己的目录里（本机在 `_tmp/factory/<活名>/out-<工人>/tmp`，远程在 `~/fac/out/<活名>/tmp`），活一结束就删；远程的结果拉回、核对过以后，`~/fac/out/<活名>` 和 `~/fac/work/<活名>` 一起删，拉回失败、等恢复的留着，恢复成功再删。每次往远程派工前顺手扫一遍：几天没动、没人在用、主控机上没有它的占用登记、工作目录没有未提交改动、没有被忽略的文件（`node_modules` 这类依赖缓存不算）、也没有没推回的提交的残留才删，有一样说不准就留下并说一句；只删这台主控机自己派的（结果目录里记着随机生成的主控机编号），别的机器派的不碰，没有标记的老目录满 14 天才动；裸仓库里过期的 `fac/mat-<提交号>` 材料分支也删。保留天数 `FAC_KEEP_DAYS`（缺省 3）。磁盘剩余、inode 剩余低于下限的场所不派（`FAC_DISK_MIN` 缺省 5G，`FAC_INODE_MIN` 缺省 10%），`fac health` 把本机和各处的这两样都列出来，低于下限标【要处理】。
 
-`fac` 读的是主检出的 `.factory`：主检出停在别的分支、`.factory` 有没入库的文件，或和 `origin` 上的主线不一致时，`fac health` 会报，派作者和合并会拦；只有运行态 `queue/`、`pump/` 不用入库，被 `.gitignore` 排除的其他 `.factory` 文件照样算没入库。确要绕过，每次都要带 `FAC_FACTORY_MISMATCH=理由`。
+`fac` 读的是主检出的 `.factory`：主检出停在别的分支、`.factory` 有没入库的文件，或和 `origin` 上的主线不一致时，`fac health` 会报，派作者和合并会拦；只有运行态 `queue/`、`pump/` 不用入库，被 `.gitignore` 排除的其他 `.factory` 文件照样算没入库。确要绕过，每次都要带 `FAC_FACTORY_MISMATCH=理由`；队列派的活在任务书头部写一行 `绕过：项目配置 <理由>`，只对这一件、这一版有效，验收、审查、合并、发版的闸不开。公开仓库里 `.factory` 不进 Git、只放本地的，你点头后跑一次 `fac factory local --ack <你的原话>`：以后不和主线比，只查本地那份齐不齐；`fac factory` 列出来，`fac factory rm` 撤掉。
 
 接别的 AI 工具只要写一个小脚本，见 [scripts/engines/README.md](scripts/engines/README.md)。不在 GitHub 上的项目也能用，见 [assets/templates/project-rules.md](assets/templates/project-rules.md)。
 
@@ -338,7 +339,7 @@ npx github:DwDestiny/agent-factory
 |---|---|
 | 先可信，再并行 | 第一件活从头走通，才开第二条线 |
 | 给每个项目建一份验收 skill | `fac verifier` 一条命令派人去建 |
-| 验收结论要跟着改动走 | 用改动的指纹开回执，变基不用重验，改内容就要 |
+| 验收结论要跟着改动走 | 用改动的指纹开回执，变基不用重验，改内容、代码周围的实现变了就要 |
 | 教训变成检查，别写成文字 | 反复出错就往上搬一级 |
 | 按场景读流程，不一次全塞给 AI | 流程拆成小份，用到哪份读哪份 |
 
@@ -362,6 +363,7 @@ npx github:DwDestiny/agent-factory
 - 仓库体检里，装包入口只会查 npm 的。
 - 派工先放本机，放不下才用远程打工机；远程机要自己装好项目用的工具链（Node、Java 等），没装的接不了要构建的活。`fac resources` 会列出每台远程机有哪些工具，`fac health` 会提示本机 CPU 被宿主机收走（突发型云机器额度用完）。
 - 工人自己的沙箱把 `~/fac` 遮住的远程活，临时目录退回系统临时目录（远程 `driver.log` 里有一行说明），这种工人的临时文件收不住。过期的残留只在下次往那台机器派工时才扫，不派工就一直留着。
+- 验收不能用一句理由绕过：合并、发版前都要有这份改动的 VERIFIED 回执。只改普通文档、版本号的由脚本认定，直接合；验过后又改了几行，用 `--short` 只验差异；你本人看过的，用 `fac receipt <工作树> --user <你的原话>`。验收任务书要写一节“照样要能用的”，没有收紧权限、护栏就写“没有收紧”。
 - 派验收前任务书必须二选一：写 `需要：界面验收`（只放到能开浏览器的地方）或 `需要：无界面`；纯命令行项目在 `.factory/config` 写一次 `FAC_UI=no` 就可以不写。两样都没有 `fac accept` 不派，`fac plan` 会提示写哪一行；哪处都放不下时 `fac plan` 会说只有几处能做界面验收。
 - 直接用 `gh pr merge` 可以绕过闸门。想彻底堵住，给 GitHub 主线加保护规则。
 - GitHub 上的合并这一段还没在真仓库里试过，上面走通的是普通 Git 仓库。

@@ -3,7 +3,7 @@
 # 改了 skill 里任何文件都跑一遍：fac selfcheck；只跑一节（连同它要的夹具）：fac selfcheck --only <节名或编号>；看有哪些节：fac selfcheck --list
 set -u
 # 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
-SC_JOBS="${FAC_SC_JOBS:-}"   # 片数要在清以前记下
+SC_JOBS="${FAC_SC_JOBS:-}"; SC_MAX="${FAC_SC_MAX:-}"   # 片数、单片时限要在清以前记下
 unset ${!FAC_@}
 H="$(cd "$(dirname "$0")/.." && pwd -P)"
 # 认不出仓库根就不跑：H 下要有 SKILL.md、scripts/fac、scripts/selfcheck.sh，H 不是 /、不是家目录。有人把这一份拷到别处跑，H 推成了 /，
@@ -71,6 +71,14 @@ if [ -n "$only" ]; then
   [ "$pick" -ge 0 ] || { echo "--only 没有这一节：${only}（--list 看有哪些）" >&2; exit 2; }
 fi
 
+# 先用现在这个 bash 过一遍语法；机器上有 bash3.2（macOS 自带的那版）的再用它过一遍。语法错的 fac 一启动就退，后面的片会一直等它写不出来的文件：
+# 2026-12-15 苹果机上两片各等了二十多分钟，被 CI 掐掉，日志里一个字没有
+synbad=""
+for shx in bash bash3.2; do command -v "$shx" >/dev/null 2>&1 || continue
+  for f in "$H"/scripts/fac "$H"/scripts/release "$H"/scripts/*.sh "$H"/scripts/*/*.sh; do [ -f "$f" ] || continue
+    e="$("$shx" -n "$f" 2>&1)" || synbad="${synbad}${shx}：${e}"$'\n'; done; done
+[ -z "$synbad" ] || { printf '  没过 脚本有语法错，后面的不跑了：\n%s' "$synbad"; exit 1; }
+
 cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"
 case "$cores" in ''|*[!0-9]*|0) cores=4;; esac
 count=0
@@ -108,6 +116,10 @@ trap 'sc_stop; sc_cleanup' EXIT
 trap 'sc_stop; exit 130' INT TERM
 export PYTHONUNBUFFERED=1   # 片的输出先各进各的文件：python 的标准输出照在终端上那样逐行刷，和错误输出先后的次序不乱
 
+SC_MAX="${SC_MAX:-1500}"; case "$SC_MAX" in ''|*[!0-9]*|0) SC_MAX=1500;; esac   # 一片最多跑这么久（秒）：卡死的整组停掉，它的输出照打、算没跑到结尾，不干等到 CI 掐（掐了什么都看不到）
+sc_overdue() { local i now; now="$(date +%s)"; for ((i = 0; i < N; i++)); do
+  if [ -n "${pids[$i]}" ] && [ $((now - ${t0[$i]})) -gt "$SC_MAX" ] && kill -0 "${pids[$i]}" 2>/dev/null; then echo "   片「${names[$i]}」跑了超过 ${SC_MAX} 秒，停掉" >&2; echo "  （跑了超过 ${SC_MAX} 秒被停掉，上面最后一条之后的那条卡住了）" >> "$SC_OUT/${ids[$i]}.out"; kill -KILL -- "-${pids[$i]}" 2>/dev/null; fi; done; return 0; }
+
 # 估计秒数长的先起，几路排得匀；输出的次序不看这里
 order=()
 for ((i = 0; i < N; i++)); do
@@ -120,7 +132,7 @@ echo "== 自检：分 $count 片，同时跑 $SC_JOBS 片（FAC_SC_JOBS 可改�
 T_ALL="$(date +%s)"
 for i in "${order[@]}"; do
   while :; do   # 满了就等一路空出来（bash 3.2 没有 wait -n，按片号问一句）
-    sc_alive; [ "$alive" -lt "$SC_JOBS" ] && break; sleep 0.1
+    sc_alive; [ "$alive" -lt "$SC_JOBS" ] && break; sc_overdue; sleep 0.1
   done
   sc_launch "$i"
 done
@@ -129,6 +141,7 @@ while :; do
   for ((i = 0; i < N; i++)); do   # 刚退的那一片报一声
     if [ -n "${pids[$i]}" ] && ! kill -0 "${pids[$i]}" 2>/dev/null; then pids[$i]=""; sc_progress "$i"; fi
   done
+  sc_overdue
   sleep 0.1
 done
 

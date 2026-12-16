@@ -49,6 +49,7 @@ RULES = [   # 编号、正则、为什么不行、正确写法
     ("timeout", re.compile(r"(^|[^A-Za-z_./=-])timeout\s+[\"'`$]{0,3}[A-Za-z0-9_({-]"), "macOS 没有 timeout 命令", '由 fac 起的脚本照写 timeout（fac 已把 scripts/compat 放进 PATH）；别的脚本先 command -v timeout || export PATH="$HERE/compat:$PATH"'),
     ("gnu-cmd", re.compile(B + r"(sha1sum|sha256sum|sha512sum|md5sum|nproc|realpath)(\s|;|$|\))"), "macOS 没有 sha1sum、md5sum、nproc、realpath", "shasum、sysctl -n hw.ncpu 两头试；核数用 getconf _NPROCESSORS_ONLN"),
     ("heredoc-cmdsub", re.compile(r"\$\(\s*cat\s+<<"), "macOS 自带的 bash 3.2 在 $( ) 里的 here-doc 碰到 case 分支的 ) 会当成命令替换结束，后半段当命令跑（return 报错、语法错）", "IFS= read -r -d '' 变量 <<标签 || :"),
+    ("case-cmdsub", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bcase\s[^()]*\sin\s+(?!\()[^\s()][^()]*\)"), "macOS 自带的 bash 3.2 在 $( ) 里碰到 case 分支的 ) 会当成命令替换结束，后半段认错", "分支前面也写左括号：case 某 in (甲) …;; (*) …;; esac"),
     ("wc-cmp", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bwc\s+-[A-Za-z]*l(?:[^()|]|\([^()|]*\))*\)\s*\"?\s*(=|!=|-eq|-ne|-gt|-lt|-ge|-le)\s*\"?\s*(\$\(|[0-9])"), "macOS 的 wc 输出带前导空格，按字符串比会不相等", "先 tr -d ' ' 再比，或 read -r 数 _ < <(… | wc -l) 后用 [ \"$数\" -eq N ]"),
 ]
 RULE = {r[0]: r for r in RULES}
@@ -182,6 +183,21 @@ PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名�
 ]
 
 
+OPENSUB, QUOTED = re.compile(r"[<$]\(\s*$"), re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+BARECASE = re.compile(r"\bcase\s.*?\sin\s+(?!\()[^\s()][^()]*\)")
+
+
+def opensub_case(lines):
+    """$( 或 <( 开在行尾、下面几行里的 case 分支没写左括号：case-cmdsub 按一行认，跨行的看不见。bash 3.2 整份脚本报语法错（2026-12-15 出过：fac 在 macOS 上一启动就退）。"""
+    depth = 0
+    for i, l in lines:
+        s = QUOTED.sub(lambda m: "q" * len(m.group(0)), l)
+        if depth > 0:
+            if BARECASE.search(s): yield i, l; depth = 0; continue
+            depth += s.count("(") - s.count(")")
+        if depth <= 0: depth = 1 if OPENSUB.search(s) else 0
+
+
 def scan(root, only=None):
     """所有命中：(相对路径, 行号, 规则编号, 那一行的内容)。"""
     out, seen = [], set()
@@ -197,6 +213,7 @@ def scan(root, only=None):
             t = PYARG.sub(lambda m: m.group(1) + " " * (len(m.group(0)) - len(m.group(1))), s) if py else s   # python 里当变量名用的抹掉
             out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if (rx.search(b if rid in PLAIN else t if rid == "timeout" else s) or (py and rid == "timeout" and PYCMD.search(t)))
                     and not (rid == "timeout" and shim)]   # .py 里写成列表元素、只装了个 timeout 的字符串，命令规则认不上，PYCMD 补上
+        if not py and p.suffix != ".js": out += [(rel, i, "case-cmdsub", l) for i, l in opensub_case(lines_of(p))]
     return out
 
 
@@ -278,9 +295,11 @@ def jointest(d):
     """负向核对：反斜杠续行拼起来查（sed 换行接 -i 要红，行号记第一行）；四个反引号开的 bash 代码块照查。"""
     (d / "j.sh").write_text("#!/usr/bin/env bash\necho 前\nsed \\\n  -i s/甲/乙/ 文件\n", encoding="utf-8")
     (d / "j.md").write_text("# t\n````bash\n" + MF + " -t 行 < 文件\n````\n", encoding="utf-8")
-    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"j.sh", "j.md"}))
-    if got == [("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i")]: return 0
-    print("续行拼接或四个反引号的代码块没查到：%s" % got); return 1
+    (d / "o.sh").write_text('#!/usr/bin/env bash\ndone < <(\n  (cd x && ls) | while read -r f; do\n    case "$f" in *甲*) echo "$f";; esac; done)\n', encoding="utf-8")   # 跨行的 <( ) 里，分支没写左括号
+    (d / "p.sh").write_text('#!/usr/bin/env bash\ndone < <(\n  case "$f" in (*甲*) echo "$f";; esac)\ncase "$f" in 乙) :;; esac\n', encoding="utf-8")   # 写了左括号的、括号外面的不算
+    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"j.sh", "j.md", "o.sh", "p.sh"}))
+    if got == [("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i"), ("o.sh", 4, "case-cmdsub")]: return 0
+    print("续行拼接、四个反引号的代码块或跨行的命令替换没查对：%s" % got); return 1
 
 
 def ruletest(d):

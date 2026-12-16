@@ -5,7 +5,7 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 
 # 工厂模式
 
-> 0.11.0-beta.1 · 2026-12-15 · 通用方法，不含项目内容
+> 0.11.0-beta.4 · 2026-12-15 · 通用方法，不含项目内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
@@ -26,7 +26,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 
 前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。
 
-文中 `fac` 就是 `scripts/fac`，在项目目录里用完整路径运行。
+文中 `fac` 就是 `scripts/fac`，用完整路径运行。
 
 ## 每次醒来先做三步
 1. 跑 `fac health`，标“要处理”的先处理：主线红了、巡园结果没读。
@@ -85,7 +85,7 @@ fac init | resources | cap  建目录 | 探资源 | 看余量
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
 fac next <角色> [--not <引擎>] [--fast]  选哪家；角色：作者 审查 验收 设计 调研
 fac plan <活名> <引擎> <角色>  预演场所，不登记
-fac go  run 别名（参数同 run）
+fac factory [local --ack <原话> | rm]  .factory 只放本地：列 | 记 | 撤
 fac run <引擎> <活名> <工作树> [秒] [角色]  选场所并等结果，打印放哪、为什么
 fac pump [分钟]  队列派活，或等叫醒
 fac dispatch  调度室：全厂常驻循环按份额派活
@@ -97,7 +97,7 @@ fac repo  仓库体检：拿得出手吗
 fac trial [版本]  发版前体验的清单写全了、该修的都复验过
 fac ready <外人审活名> [--beta]  发版放行；--beta 是测试版，体验和条件转正再查
 fac verifier <引擎>  给项目建验收 skill（还没有时）
-fac accept <活名> <引擎> <作者工作树> [秒]  派另一家验收
+fac accept <活名> <引擎> <作者工作树> [秒] [--short]  派另一家验收
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
 fac hold <工作树或分支> <条件>|--release <条件>|--done <逐条>  挂合并前/发版前条件
 fac ci <工作树>  推分支、跑 CI、等结果
@@ -109,4 +109,4 @@ fac update [stable|beta] [--drain]  更新本 skill；可换正式版或测试�
 fac selfcheck  改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
-用户正被影响的急修：`FAC_URGENT=理由`。绕闸要写理由，记进 `bypass.tsv`；怎么绕，拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
+用户正被影响的急修：`FAC_URGENT=理由`。验收闸不能绕；能绕的闸要写理由，记进 `bypass.tsv`，怎么绕拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。

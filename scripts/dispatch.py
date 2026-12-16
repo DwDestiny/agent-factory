@@ -675,6 +675,27 @@ def width_why(root):
     return ["  不放新活：宽度 {}，{}".format(lim if isinstance(lim, int) else "?", why if len(why) <= 160 else why[:160] + "…")]
 
 
+UNREAPED_S = 300   # 工人的退出码写下这么久、泵还记着它在跑：收尾漏了
+
+
+def unreaped(root, now):
+    """干完了却没收的活：(活名, 干完多久)。只看泵状态里在跑的几件和它们这一轮的 worker-rc、rc 文件。"""
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
+            fl = json.load(fh).get("inflight") or {}
+    except (OSError, ValueError, AttributeError):
+        return []
+    out = []
+    for n, info in sorted(fl.items()):
+        try:
+            mt = placing.worker_done_at(os.path.join(root, "_tmp", "factory", n, "out-" + str(info.get("engine", ""))), info.get("started", 0))
+            if mt and now - mt > UNREAPED_S:
+                out.append((n, now - mt))
+        except (OSError, TypeError, ValueError, AttributeError):
+            continue
+    return out
+
+
 def cmd_status():
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
@@ -717,10 +738,34 @@ def cmd_health():
         print("调度·{}：在跑 {}，排队 {}{}，权重 {:g}".format(s["name"], s["running"], s["queued"], longest, s["weight"]))
         for x in held(r):
             print(x)
+        for n, secs in unreaped(r, now):
+            print("【要处理】{} 的 {} 干完 {} 了还没人收，主会话不知道：看 .factory/pump/{}.log，报给工厂维护的人".format(s["name"], n, fmt_dur(secs), n))
+            rc = 1
         if s["oldest_unread"] is not None and now - s["oldest_unread"] > EVENTS_OLD_S:
             print("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
             rc = 1
     return rc
+
+
+def factory_mismatch(root):
+    """主检出的 .factory 和 FAC_BASE 主线对不上时 fac 说的话（bash fac sync：和派作者的那道闸、fac health 同一处判断）。
+    一致、或者问不到（不是 git 仓库、fac 起不来、超时）返回空，不碍着 join。"""
+    try:
+        p = subprocess.run(["bash", fac_path(), "sync"], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ""
+    return (p.stdout or "").strip() if p.returncode == 0 else ""
+
+
+def join_say(root):
+    """登记时先把派作者要过的“项目配置”一致检查跑一遍：对不上当场说清（别等第一件作者活被拦下、在队列里停着才发现），
+    join 本身照样成功；一致时什么都不多说。退出码照旧是 0。"""
+    said = factory_mismatch(root)
+    if said:
+        print("【要处理】这个项目的作者活会被“项目配置”闸拦下，队列里排着也派不出去：")
+        for line in said.splitlines():
+            print("  " + line)
+    return 0
 
 
 def cmd_join(root):
@@ -734,7 +779,7 @@ def cmd_join(root):
         write_projects(existing)
     if root in existing:
         print("已在册：{}".format(root))
-        return 0
+        return join_say(root)
     name = proj_name(root)
     for r in existing:
         if proj_name(r) == name:
@@ -742,7 +787,7 @@ def cmd_join(root):
             return 2
     write_projects(existing + [root])
     print("已登记：{}。{}".format(root, "调度室在跑就会往里派活" if dispatch_alive() else "调度室没在跑：fac dispatch on 常驻，或前台 fac dispatch run"))
-    return 0
+    return join_say(root)
 
 
 def cmd_leave(root):

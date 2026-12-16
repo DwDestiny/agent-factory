@@ -129,26 +129,56 @@ def gen_judges(root, thing, author_text, engine, placed):
     审查：缺省不生成（对抗审挪到批次）；任务书“风险：”不是“无”的才生成。"""
     out = []
     if "验收" not in placed and on("FAC_AUTO_ACCEPT") and (section(author_text, ("完成条件", "判据", "验收标准", "验收条件")) or section(author_text, ("要做",))):
-        out.append(("验收", gen_accept(thing, author_text, engine)))
+        out.append(("验收", gen_accept(root, thing, author_text, engine)))
     risk = header_value(author_text, "风险")
     if "审查" not in placed and on("FAC_AUTO_REVIEW") and risk and risk.split()[0] != "无":
         out.append(("审查", gen_review(thing, author_text, engine, risk)))
     return out
 
 
-def gen_accept(thing, text, engine):
+def ui_default(root, text):
+    """生成的验收件要补的“需要：”行。验收件界面这一项二选一必写（缺了泵不派）：作者任务书的需要行里有“界面验收”或“无界面”、
+    项目 .factory/config 写了 FAC_UI 的不补（空串）；都没有补“无界面”（作者活没要界面）。"""
+    import placing
+    words = []
+    for line in text.splitlines()[:80]:
+        m = re.match(r"^需要：\s*(.*)$", line)
+        if m:
+            words += [x for x in re.split(r"[,，、;；\s]+", m.group(1).strip()) if x]
+    if placing.UI_LABEL in words or placing.UI_OFF in words:
+        return ""
+    cfg = ""
+    try:
+        with open(os.path.join(root, ".factory", "config"), encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == placing.UI_CFG:
+                    cfg = v.strip().lower()
+    except (OSError, ValueError):
+        cfg = ""
+    return "" if cfg in ("yes", "no") else "需要：" + placing.UI_OFF + "\n"
+
+
+def gen_accept(root, thing, text, engine):
+    """几节照 assets/templates/brief-acceptance.md。“照样要能用的”必带（fac accept 缺了不开工）：作者任务书里有这一节就照抄，没有写“没有收紧”。"""
     conds = section(text, ("完成条件", "判据", "验收标准", "验收条件"))
     todo = section(text, ("要做",))
-    return ("{header}\n# 验收：{thing}（泵自动生成：作者收工时队列目录没放 accept.md）\n\n"
+    still = section(text, ("照样要能用",)) or "## 照样要能用的\n没有收紧（作者任务书没写收紧什么；作者报告里说收紧了权限、护栏的，先列出平时能什么，再核改完还能不能）"
+    return ("{header}{need}# 验收：{thing}（泵自动生成：作者收工时队列目录没放 accept.md）\n\n"
             "工作树 _tmp/wt-{thing}（分支 factory/{thing}），和 origin/main 比。作者是 {engine}，你不许是它。\n"
             "- 作者任务书：_tmp/factory/{thing}/brief.md（全文附在最后，完成条件以它为准）\n"
             "- 作者报告：{report}\n\n"
             "## 完成条件（逐条核：每条有没有证据）\n{conds}\n\n## 要做的事（逐条核做了没）\n{todo}\n\n"
             "## 这次改动碰到的功能\n任务书没写功能地图：按完成条件逐条核，走不通的记下来；范围外的发现记下来另开，不打回。\n\n"
+            "{still}\n\n"
             "## 只有真环境才验得出的\n替身验不出的写进 must-real.txt；没有写“无”。\n\n"
             "报告里问题按“[阻断|中|低] 文件:行 什么情况下 → 出什么错。证据。怎样算改好”一行一条；末尾单独一行“结论：YES”或“结论：NO”。\n\n"
             "## 原任务书全文\n{text}\n").format(header=judge_header(text, "验收", "单件验收"), thing=thing, engine=engine or "另一家",
-                                                   report=latest_report_dir(thing), conds=conds or "（任务书没单列判据，按“要做”逐条核）", todo=todo or "（任务书没列）", text=text)
+                                                   report=latest_report_dir(thing), conds=conds or "（任务书没单列判据，按“要做”逐条核）", todo=todo or "（任务书没列）", text=text,
+                                                   need=ui_default(root, text), still=still)
 
 
 def latest_report_dir(thing):

@@ -35,7 +35,35 @@ mkdir -p _tmp/factory/relb; cp _tmp/factory/rel/brief.md _tmp/factory/relb/; FAK
 printf '| 版本 | 状态 |\n|---|---|\n| v1 | 已发 |\n| v2 | 没开始，在做准备 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; printf '| v3 | 在做 |\n| v4 | 在做 |\n' >> .factory/versions.md; bash "$F" ready rel > "$T/o2" 2>&1; b=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && has "$(cat "$T/o")" '恰好一版' && has "$(cat "$T/o2")" 'v3 v4'; ok "版本规划里没有或有两版“在做”，都不放行" $?; rm -f .factory/versions.md
 mkdir -p .factory/trial; printf '## 这版修\n| 编号 | 状态 |\n|---|---|\n| T1 | 待修 |\n' > .factory/trial/v9.md; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v9'; ok "没有版本规划、做过体验的，体验没过也不放行" $?; rm -rf .factory
-echo b >> i.js; git commit -qam d; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 不是现在这个提交; ok "审完又改过要重审" $?; popd >/dev/null
+echo b >> i.js; git commit -qam d; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 不是现在这个提交; ok "审完又改过要重审" $?
+# 发版放行也过验收闸：分支相对主线还有改动就要 VERIFIED 回执，旧绕口不放行；用户本人原话开回执的正路还在（负向核对：ready 不查回执，前两条放行，红）
+echo 0.0.1 > VERSION; git add VERSION; git commit -qm 版本号; git init -q --bare "$T/rel.git"; git remote add origin "$T/rel.git"; git push -q origin HEAD:main; git fetch -q origin
+git checkout -qb relx; echo c >> i.js; git commit -qam e
+mkdir -p _tmp/factory/relx; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse HEAD)" > _tmp/factory/relx/brief.md
+FAKE_SAY='结论：YES' bash "$F" run engb relx "$PWD" 60 审查 >/dev/null 2>&1
+bash "$F" ready relx > "$T/o" 2>&1; a=$?; oa="$(cat "$T/o")"
+FAC_NO_ACCEPT=理由 bash "$F" ready relx > "$T/o" 2>&1; b=$?; ob="$(cat "$T/o")"
+bash "$F" receipt "$PWD" --user 我试过 >/dev/null 2>&1; c=$?
+bash "$F" ready relx > "$T/o" 2>&1; d=$?
+[ $a -ne 0 ] && [ $b -ne 0 ] && has "$oa" '发版放行也要有这份改动的 VERIFIED 回执' && has "$ob" '这个口子关了' && has "$ob" 'VERIFIED 回执' && [ $c = 0 ] && [ $d = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ready验收闸 $a/$b/$c/$d--"; cat "$T/o"; git branch --show-current; ls _tmp/factory/receipts 2>&1; cat _tmp/factory/receipts/v2-* 2>&1; python3 "$H/scripts/receiptid.py" . '' 2>&1 | cat -v; }
+ok "发版放行也要 VERIFIED 回执：旧口子不放行，用户本人原话开回执后放行" $r
+# ready 从连着的工作树里跑也查这棵树，不看主检出（负向核对：照 $ROOT 算，主检出没改动，这条直接放过，红）
+git worktree add -q -b relw "$T/relw" relx; echo w >> "$T/relw/i.js"; git -C "$T/relw" commit -qam w
+mkdir -p _tmp/factory/relw; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git -C "$T/relw" rev-parse HEAD)" > _tmp/factory/relw/brief.md
+FAKE_SAY='结论：YES' bash "$F" run engb relw "$T/relw" 60 审查 >/dev/null 2>&1
+(cd "$T/relw" && bash "$F" ready relw) > "$T/o" 2>&1; a=$?; oa="$(cat "$T/o")"
+[ $a -ne 0 ] && has "$oa" 'VERIFIED 回执'; ok "发版放行从工作树里跑也查这棵树的回执" $?
+git worktree remove --force "$T/relw"; git branch -qD relw; rm -rf _tmp/factory/relw
+# 发版分支按段认：验过的修复后面跟升版本号、再把主线合进来，都有着落就放行；中间夹一件没验过的照拦并点名（负向核对：只认整段一张回执，第一条红）
+rn=0; rdy() { rn=$((rn+1)); mkdir -p _tmp/factory/relm$rn; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse HEAD)" > _tmp/factory/relm$rn/brief.md; FAKE_SAY='结论：YES' FAC_EXTRA_REVIEW=自检 bash "$F" run engb relm$rn "$PWD" 60 审查 > "$T/rdy" 2>&1; bash "$F" ready relm$rn > "$T/o" 2>&1; }
+git checkout -qb relm relx; echo 0.0.9 > VERSION; git commit -qam 升版本; rdy; a=$?
+git checkout -qb relo origin/main; echo o > other.js; git add other.js; git commit -qm 主线别的活; git push -q origin HEAD:main; git fetch -q origin; git checkout -q relm; git merge -q --no-edit origin/main; rdy; b=$?
+echo n > new.js; git add new.js; git commit -qm 夹带一件; echo 0.1.0 > VERSION; git commit -qam 再升版本; rdy; c=$?; oc="$(cat "$T/o")"
+[ $a = 0 ] && [ $b = 0 ] && [ $c -ne 0 ] && has "$oc" '夹带一件 没验过'; r=$?; [ $r = 0 ] || { echo "--分段 $a/$b/$c--"; printf '%s\n' "$oc"; tail -15 "$T/rdy"; }
+ok "发版分支按段认回执：验过的修复加升版本号、合进主线都放行；夹一件没验的照拦并点名" $r
+git checkout -q relx; git branch -qD relm relo; rm -rf _tmp/factory/relm[123]
+popd >/dev/null
 # 手艺短文：按活附在常设规则后面（作者附 code+test，需要界面验收加 ui，返工/急修/标题含修加 fix，最多三份）；项目自己的接在通用后面；FAC_CRAFT=off 关掉；四份各不超字节；不是孤儿
 cb() { mkdir -p "_tmp/factory/$1"; printf '%s\n' "$2" > "_tmp/factory/$1/brief.md"; }
 csec() { grep -c '^## 手艺：' "_tmp/factory/$1/brief.run.md"; }
