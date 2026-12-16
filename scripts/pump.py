@@ -34,6 +34,7 @@ import placing  # noqa: E402
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
 HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先", "时限", "最前", "场所", "工作树", "作者工作树", "短验收")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
+HEAD_ONLY_KEYS = ("时限", "最前", "场所", "工作树", "作者工作树", "短验收")   # 这几样只认头部那几行：老任务书正文里早就有人这么开头写说明，当成头部行会误拦
 # 头部各行的写法（写错了照这个说）：fac add 放进队列以前核一遍，泵扫队列时也核（parse_brief 一处认）
 YES_NO = ("是", "否")
 TICKET_DIR = "internal"   # 内部记号的票放 <本机配置>/internal/<票号>：谁能真把一件活跑起来只认它（scripts/fac 的 internal_ok）
@@ -184,6 +185,8 @@ def parse_brief(path):
         if head and (no > BYPASS_HEAD_LINES or not line.strip() or line.lstrip().startswith("#")):
             head = False
         m = re.match(r"^({})：\s*(\S.*)?$".format(key_re), line)
+        if not head and re.match(r"^(?:{})\s*[:：]".format("|".join(HEAD_ONLY_KEYS)), line):
+            continue   # 正文里说事用的（“工作树：…”“时限：30 分钟。到七成时间就收尾…”，后一句是 fac run 自己补进任务书的），不是头部行。时限写在正文里照样算数，见 brief_seconds
         if m and m.group(1) == "绕过" and not head:
             out["bypass_outside"].append(no)   # 正文里的不算也不拦：这道闸真拦下时，叫醒里说它为什么不算（gate_words）
             continue
@@ -249,9 +252,9 @@ def parse_brief(path):
         out["errors"].append("第 {} 行短验收写错：只有验收活能写“短验收：是”，{} 的任务书删掉这一行".format(seen["短验收"][0], out["role"]))
     if "时限" in seen:
         no, val = seen["时限"]
-        m = re.match(r"^(\d+)\s*分钟$", val)
-        if not m or not 1 <= int(m.group(1)) <= 180:
-            out["errors"].append("第 {} 行时限写错：{}（要写“时限：90 分钟”，1 到 180 的整数）".format(no, val))
+        m = re.match(r"^(\d+)\s*分钟", val)   # 后面跟一句说明的照认（“90 分钟。单个测试别超 10 分钟”）；超过 3 小时的照 brief_seconds 按 3 小时算
+        if not m or int(m.group(1)) < 1:
+            out["errors"].append("第 {} 行时限写错：{}（要写“时限：90 分钟”，后面可以再跟说明）".format(no, val))
     if "场所" in seen:
         no, val = seen["场所"]
         if len(val.split()) != 1:

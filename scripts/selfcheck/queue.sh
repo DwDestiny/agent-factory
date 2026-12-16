@@ -22,6 +22,8 @@ steps 4; waitfor '[ -f _tmp/factory/qa/out-enga/rc ]' 30; d=$?; steps 8
 # 2. 缺项、写错、同名：当场拒，队列不变（负向核对：parse_brief 拿掉“缺 角色：行”那条，b 红；fac_add_pre 拿掉同名的判断，f、g 红）
 printf '引擎：enga\n\n# 任务\n' | qb qb1; outside bash "$F" add qb1 > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '缺 角色：行'; b=$?
 printf '角色：作者\n引擎：enga\n时限：一会\n\n# 任务\n' | qb qc1; outside bash "$F" add qc1 > "$T/o2" 2>&1; c=$?; has "$(cat "$T/o2")" '时限写错' && has "$(cat "$T/o2")" '时限：90 分钟'; d=$?
+# 时限后面跟一句说明的、正文里拿“时限：”“工作树：”开头说事的（老任务书大多这样，fac run 自己也会补一句），照收（负向核对：时限改回整行只许“N 分钟”，红；HEAD_ONLY_KEYS 清空，红）
+printf '角色：作者\n引擎：enga\n时限：2 分钟。到七成时间就收尾。\n\n# 任务\n工作树：就在你现在这棵，别乱跑\n时限：2 分钟。到七成时间就收尾：提交已完成的部分。\n' | qb qc2; outside bash "$F" add qc2 > "$T/o6" 2>&1; ok "时限后面带说明、正文里用头部的词开头说事：照样放得进队列" $?; rm -rf "$Q/qc2"
 printf '角色：作者\n引擎：enga\n资源：cpu=1 mem=1\n\n# 任务\n' | qb qd1; outside bash "$F" add qd1 >/dev/null 2>&1; cp "$Q/qd1/brief.md" "$T/qd1.keep"
 printf '角色：审查\n引擎：engb\n资源：cpu=1 mem=1\n\n# 任务\n' | qb qd1; outside bash "$F" add qd1 > "$T/o3" 2>&1; e=$?; has "$(cat "$T/o3")" '同名已在队列里：qd1'; f=$?
 cmp -s "$T/qd1.keep" "$Q/qd1/brief.md" && [ ! -e "$Q/qb1" ] && [ ! -e "$Q/qc1" ] && [ "$(qjobs)" = qd1 ]; g=$?
