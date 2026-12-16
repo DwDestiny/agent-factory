@@ -170,7 +170,7 @@ def is_utf8(path):
 def parse_brief(path):
     """读队列任务书头部。头部行写错要指到行，不让它静默排队或掉进环境失败。"""
     text = read_text(path)
-    out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
+    out = {"role": "", "engine": "", "engine_named": "", "engine_reason": "", "type": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
            "bypass": {}, "bypass_outside": [], "front": False, "place": "", "worktree": "", "author_wt": "", "short": False}
     if not is_utf8(path):
         out["errors"].append("任务书不是 UTF-8 编码，另存成 UTF-8")   # 头部认得出、正文坏了也算：后面读它的每一步都按 UTF-8 读
@@ -210,9 +210,15 @@ def parse_brief(path):
         out["errors"].append("缺 角色：行")
     if "引擎" in seen:
         no, val = seen["引擎"]
-        out["engine"] = val.split()[0] if val.split() else ""
+        ep = val.split()
+        out["engine"] = ep[0] if ep else ""
         if not engine_known(out["engine"]):
             out["errors"].append("第 {} 行引擎写错：{}（没有这个工人的启动脚本）".format(no, val))
+        elif len(ep) < 2:
+            out["engine_named"] = out["engine"]   # 只写名字没写理由：不算数，当没写，由调度室按规矩挑
+            out["engine"] = ""
+        else:
+            out["engine_reason"] = " ".join(ep[1:])
     if "依赖" in seen:
         out["deps"] = [x for x in re.split(r"[,\s]+", seen["依赖"][1]) if x]
     if "优先" in seen:
@@ -338,6 +344,8 @@ def queue_add(root, job, src, sets=()):
     ahead = names[:names.index(job)] if job in names else []
     print("已放进队列：{}（{}，{}）。前面还有 {} 件{}。等结果用 fac pump".format(
         job, spec["role"], spec["engine"] or "泵自己选", len(ahead), "：" + "、".join(ahead) if ahead else ""))
+    if spec.get("engine_named") and not spec.get("engine"):
+        print("任务书写了 {} 没写理由，不算数，派工时按优先、余量、最近派过多少来挑".format(spec["engine_named"]))
     if not dispatch_alive():
         print("调度室没在跑：fac pump 自己会从队列派；要常驻按份额派，fac dispatch on 拉起来")
     return 0
@@ -955,7 +963,10 @@ def launch(root, job, spec, st, children, step_mode=False):
     # 记下 pid 落盘后才出队，别等租约登记完：等的那一小段里用户（或自检）再入队的同名任务书会被当成这一份删掉，改过内容的返工也悄悄丢了；
     # 被杀在“记 pid”和这句之间时，队列里那份和 inflight 同指纹，重启收编时去掉（recover_inflight）
     dequeue(root, job)
-    print("派：{}（{}，{}） pid {}".format(job, eng, role, p.pid), flush=True)
+    note = ""
+    if spec.get("engine_named") and not spec.get("engine"):
+        note = "（任务书写了 {} 没写理由，按规矩挑了 {}）".format(spec["engine_named"], eng)
+    print("派：{}（{}，{}） pid {}{}".format(job, eng, role, p.pid, note), flush=True)
     wait_lease_registered(root, job, p)
     # 这一轮的令牌 fac run 已经写在 _tmp/factory/<活名>/round：记下来，收结果只认同一个令牌的 out 目录（read_outcome）
     try:

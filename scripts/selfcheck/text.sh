@@ -35,7 +35,7 @@ pq="$(python3 - "$H" <<'PY' 2>&1
 import os, sys, tempfile
 sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
 d = tempfile.mkdtemp(); p = os.path.join(d, "brief.md")
-open(p, "w").write("角色：作者\n引擎：zcode\n资源：cpu=1 mem=1\n需要：node\n需要：java\n# 任务\n")
+open(p, "w").write("角色：作者\n引擎：zcode 自检\n资源：cpu=1 mem=1\n需要：node\n需要：java\n# 任务\n")
 print("errors=%d" % len(pump.parse_brief(p)["errors"]))
 PY
 )"; has "$pq" errors=0; ok "泵·队列任务书写两行“需要：”照派，不当重复头部拒绝 $pq" $?
