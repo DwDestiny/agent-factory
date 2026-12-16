@@ -125,14 +125,14 @@ Write the acceptance brief, fac add it to the queue, and a different AI checks i
 **Blocked.** Could Devin check its own work?
 
 ```console
-$ fac add split-acc   # brief header says 引擎：devin
+$ fac add split-acc   # brief header names devin (with a reason)
 devin is the author. Pick a different one.
 ```
 
 **Also no.** So Claude checked it:
 
 ```console
-$ fac add split-acc   # brief header now says 引擎：claude
+$ fac add split-acc   # brief header now names claude (with a reason)
 - Main case: 100 3 → 33.34 / 33.33 / 33.33, adds up exactly
 - Bad input: zero people, text as the amount, negatives,
   missing arguments… all rejected
@@ -294,7 +294,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | See where things stand | `fac health` |
 | Create the folders, see what's missing | `fac init` |
 | Start a branch | `fac wt <name>`, created in `_tmp/wt-<name>` |
-| Have an AI write it | Put role, engine and time limit in the first lines of the brief, then `fac add <task>` (`fac run` is the old spelling: it now only queues the job, exit 64) |
+| Have an AI write it | Put role and time limit in the first lines of the brief (leave engine out by default; name one only with a reason), then `fac add <task>` (`fac run` is the old spelling: it now only queues the job, exit 64) |
 | Queue jobs and fill free slots automatically | `fac pump` |
 | Share one machine fairly between projects | `fac dispatch join` in each project, then `fac dispatch on` |
 | Have another AI check it | In the acceptance brief header write `角色：验收` and `作者工作树：<worktree>`, then `fac add <task>` |

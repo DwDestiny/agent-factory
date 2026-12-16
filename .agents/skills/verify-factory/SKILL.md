@@ -50,7 +50,7 @@ bad=0
 mkdir -p "$VF_PROJECT/_tmp/factory/smoke"
 cat > "$VF_PROJECT/_tmp/factory/smoke/brief.md" <<EOF
 角色：审查
-引擎：fakealpha
+引擎：fakealpha 示例点名
 工作树：$VF_PROJECT
 时限：5 分钟
 
@@ -107,7 +107,7 @@ ls -l "$FACTORY_ROOT/_tmp/evidence"
 
 ### fac accept：主幕僚派验收
 
-主幕僚在**项目根目录**（夹具里是 `$VF_PROJECT`）把验收任务书头部写上 `角色：验收`、`引擎：`、`作者工作树：`，`fac add <验收活名>` 放进队列，`fac pump` 等结果（泵在内部派 `fac accept`）。下面这块先造一个带验收 skill 的作者工作树和一件假改动。
+主幕僚在**项目根目录**（夹具里是 `$VF_PROJECT`）把验收任务书头部写上 `角色：验收`、`作者工作树：`（引擎默认不写，点名要带理由），`fac add <验收活名>` 放进队列，`fac pump` 等结果（泵在内部派 `fac accept`）。下面这块先造一个带验收 skill 的作者工作树和一件假改动。
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF:-}" ] && [ -n "${VF_HOME:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
@@ -125,7 +125,7 @@ git -C "$VF_PROJECT/_tmp/wt-authorx" -c user.name=verify-factory -c user.email=v
 mkdir -p "$VF_PROJECT/_tmp/factory/acc1"
 cat > "$VF_PROJECT/_tmp/factory/acc1/brief.md" <<EOF
 角色：验收
-引擎：fakebeta
+引擎：fakebeta 示例点名
 作者工作树：$VF_PROJECT/_tmp/wt-authorx
 时限：10 分钟
 
