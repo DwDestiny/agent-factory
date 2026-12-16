@@ -89,11 +89,12 @@ case "$job" in
     { printf 'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok"; } > "$1/_tmp/evidence/verdict"
     echo 步骤 > "$1/_tmp/evidence/1.txt" ;;
   *-审查) ;;
+  verifier) mkdir -p "$1/.agents/skills"; cp -r @VSRC@ "$1/.agents/skills/"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm '验收 skill' ;;
   *) echo "开工试跑 $job" > "$1/start-$job.txt"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm "$job 作者改动" ;;
 esac
 echo 0 > "$3/rc"; exit 0
 E
-chmod +x "$EN/$nm"; done
+sed "s#@VSRC@#'$T/r/.agents/skills/verify-x'#" "$EN/$nm" > "$EN/$nm.t" && mv "$EN/$nm.t" "$EN/$nm"; chmod +x "$EN/$nm"; done
 
 # ---------- A1 空仓库 fac add：不收、没登记、说清第一步、退出码固定 78 ----------
 # 负向核对：queue_add 不调 gate_job 时这件会放进队列并返回 0，红
@@ -297,3 +298,30 @@ FAC_ENGINES=waga bash "$F" land _tmp/wt-risky 标题 "$T/a9.body" > "$T/a9.7" 2>
 [ $h = 0 ] && [ $k = 0 ]; r=$?; [ $r = 0 ] || { echo "--a9 risk2 i=$i j=$j--"; cat "$T/a9.6" "$T/a9.7"; }
 ok "A9 风险是数据的活只有同家验收：合并前拦下要用户原话；fac receipt --user 后来才放行合并" $r
 cd "$T/r" || exit 2
+
+# ---------- A10 从空仓库开始，只照它打印的“敲：”一条条敲，能走到头 ----------
+# 要人写的只有目标、版本、合并脚本三样，别的一律照抄它给的命令（<引擎> 换成 waga）。同一条命令敲完还叫敲同一条就是原地打转
+# 负向核对：去掉 built_verifier，P5 一直叫 fac verifier，红；need_push 不分情形，只放本地那一轮叫人推送，红
+walk() {  # walk <项目> <输出>：走到头返回 0
+  local i=0 out cmd last="" at
+  while [ $i -lt 12 ]; do i=$((i+1))
+    out="$(runf env FAC_ENGINES='waga wagb' bash "$F" start 2>&1)" && { echo "走到头：第 $i 次" >> "$2"; return 0; }
+    at="$(printf '%s\n' "$out" | sed -n 's/^停在 \(P[0-9]\|M[0-9]\).*/\1/p' | head -1)"; cmd="$(printf '%s\n' "$out" | sed -n 's/^敲：//p' | head -1)"
+    printf '%s\n----\n' "$out" >> "$2"
+    case "$at" in P3) addgoal; last=""; continue;; P4) addvers; last=""; continue;; esac
+    case "$out" in *.factory/land*) [ -x .factory/land ] || { addland; git add -A; git commit -qm land; [ -n "${3:-}" ] || git push -q origin HEAD:main; last=""; continue; };; esac
+    [ "$cmd" != "$last" ] || { echo "原地打转：$cmd" >> "$2"; return 1; }
+    last="$cmd"; cmd="$(printf '%s' "$cmd" | sed "s#<引擎>#waga#g; s#^fac #runf env FAC_ENGINES='waga wagb' bash '$F' #")"
+    eval "$cmd" >> "$2" 2>&1 < /dev/null
+  done; return 1; }
+np a10; : > "$T/a10"; walk a10 "$T/a10"; r=$?
+git ls-tree -r --name-only origin/main | grep -q '^.agents/skills/verify-x/SKILL.md' || r=1
+grep -q '^敲：git add .factory' "$T/a10" && grep -q '^敲：git merge --no-ff .* factory/verifier' "$T/a10" || r=1
+[ $r = 0 ] || { echo "--a10--"; cat "$T/a10"; }
+ok "A10 空仓库只照打印的命令敲：推上主线、建验收 skill、合进主线、试跑，走到头，不打转" $r
+# 只放本地的项目同样走一遍：不许叫它把 .factory 推上去，缺 rules.md 时给的是能照抄的一条
+np a11; runf bash "$F" factory local --ack 用户说只放本地 >/dev/null 2>&1; printf '.factory/\n' >> .git/info/exclude; : > "$T/a11"; walk a11 "$T/a11" local; r=$?
+grep -q '^敲：git add .factory' "$T/a11" && r=1; git ls-tree -r --name-only origin/main | grep -q '^.factory/' && r=1
+grep -q '^敲：cp .*/assets/templates/project-rules.md .factory/rules.md' "$T/a11" || r=1
+[ $r = 0 ] || { echo "--a11--"; cat "$T/a11"; }
+ok "A10 .factory 只放本地的项目照着敲也走到头：不叫推 .factory，缺 rules.md 给能照抄的命令" $r
