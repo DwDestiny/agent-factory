@@ -7,7 +7,7 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 
 > 0.11.0-beta.12 · 2026-12-16 · 通用方法，不含项目内容
 
-**一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
+**一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍并留下证据。
 
 ## 什么时候不用
 改错字、单行改动、只有一件 20 分钟内能做完的活：主会话自己做，不开工厂。
@@ -79,8 +79,8 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 ## 命令
 ```
 fac agents [use <工人…>]  看本机能用的工人 | 记下用户定的
-fac issue <草稿> [--send]  给工厂提 issue：先查重、给用户看，--send 才发
-fac health [--drop <活名> <工人>]  主线、巡园、条件、在跑、空位看全；--drop 丢掉远程没拉回的那份
+fac issue <草稿> [--send]  提 issue：先查重、给用户看，--send 才发
+fac health [--drop <活名> <工人>]  主线、巡园、条件、在跑、空位看全；--drop 丢远程没拉回的
 fac init | resources | cap  建目录 | 探资源 | 看余量
 fac start [--json] [--小活] [--user <原话>]  开工流程
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
@@ -88,21 +88,21 @@ fac plan <活名> <引擎> <角色>  预演放哪，不登记
 fac factory [local --ack <原话> | rm]  .factory 只放本地：列 | 记 | 撤
 fac add <活名>  核任务书头部和开工流程，放进队列
 fac pump [分钟]  队列派活，或等叫醒
-fac dispatch  调度室：全厂常驻循环按份额派活
+fac dispatch  调度室：常驻循环按份额派活
 fac board [--out 文件] [--serve [端口] [--key-file 文件]]  厂况
 fac watch [没动静分钟] [最多分钟]  后台看门，异常退出提醒
-fac stage [skip <步骤> <理由>]  开工前几步走到哪；skip 跳过一步
+fac stage [skip <步骤> <理由>]  开工前几步进度；skip 跳过一步
 fac commands [--rm]  装/拿快捷命令
 fac goal  目标写清了没
 fac repo  仓库体检
-fac trial [版本]  体验清单写全、该修的都复验过
+fac trial [版本]  体验清单写全、该修的复验过
 fac ready <外人审活名> [--beta]  发版放行；--beta 测试版
 fac verifier <引擎>  建验收 skill
-fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
+fac receipt <作者工作树> <验收活名> | --user <用户原话>  看证据开回执
 fac hold <树或分支> <条件>|--release <条件>|--done <逐条>  挂条件
 fac ci <工作树>  推分支、跑 CI、等结果
 fac check [选项] -- <命令>  整套测试送打工机跑
-fac land <工作树> <标题> <正文文件>  过完闸门再合并；--batch 攒一批合
+fac land <工作树> <标题> <正文文件>  过闸门再合并；--batch 攒一批合
 fac tidy [--yes]  收拾合完的工作树，默认只列
 fac weeds | sweep | swept  台账 | 巡园 | 记巡过了
 fac said | stats | gates | skills [天数]  用户纠正 | 效果 | 闸门 | 技能

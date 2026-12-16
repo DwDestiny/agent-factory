@@ -49,7 +49,7 @@ bash "$F" check -- sh -c 'ls -1A > "$HOME/../list.txt"; cat a >> "$HOME/../list.
 L="$(cat "$RH/list.txt" 2>/dev/null)"; a=$?
 has "$L" changed && has "$L" '新 文件.txt' && has "$L" b && ! has "$L" .env && ! has "$L" ignored.log && ! has "$L" cfg.txt && ! has "$L" id_ed25519; b=$?
 has "$(cat "$T/e")" '带密钥的文件' && has "$(cat "$T/e")" '被 Git 忽略的' && [ "$r" = 0 ]; c=$?
-ok "A2 该传的到了（未提交改动、中文带空格的文件名），.env、被忽略的、带密钥的没到，打了说明（$r$a$b$c）" $((a + b + c))
+ok "A2 该传的到了（未提交改动、中文带空格的文件名），.env、被忽略的、带密钥的没到，打了说明（${r}${a}${b}${c}）" $((a + b + c))
 # --committed 只传已提交的：上面那些没提交的一样都不去
 ckreset; bash "$F" check --committed -- 'ls -1A > "$HOME/../list2.txt"' >/dev/null 2>&1; r=$?
 L="$(cat "$RH/list2.txt" 2>/dev/null)"; [ "$r" = 0 ] && has "$L" b && ! has "$L" changed && ! has "$L" '新 文件.txt' && ! has "$L" cfg.txt; ok "A2 --committed 读 HEAD：未提交的改动不传" $?
@@ -87,7 +87,7 @@ landsetup() { printf 'FAC_CHECK=%s\n' "$1" > .factory/config; commit_factory   #
   bash "$F" receipt "wt-$2" --user 看过了 >/dev/null 2>&1; date +%s > _tmp/factory/last-sweep; : > "$SSHLOG"; }
 landsetup '远程：test -f b' c1; bash "$F" land _tmp/wt-c1 标题 "$T/body" > "$T/o" 2>&1; a=$?; grep -q 'up=1' "$SSHLOG"; b=$?
 landsetup 'test -f b' c2; bash "$F" land _tmp/wt-c2 标题 "$T/body" > "$T/o" 2>&1; c=$?; ! grep -q 'up=1' "$SSHLOG"; d=$?
-[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; ok "A6 “远程：…”走远程、老写法照旧，都合进去了（$a$b$c$d）" $?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; ok "A6 “远程：…”走远程、老写法照旧，都合进去了（${a}${b}${c}${d}）" $?
 landsetup '远程：test -f no-such-file' c3; bash "$F" land _tmp/wt-c3 标题 "$T/body" > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" 全新检出里没过; b=$?
-[ "$a" != 0 ] && [ "$b" = 0 ]; ok "A6 远程那趟没过就不合（$a$b）" $?
+[ "$a" != 0 ] && [ "$b" = 0 ]; ok "A6 远程那趟没过就不合（${a}${b}）" $?
 rm -rf .factory/land _tmp/wt-c3; ckreset; printf 'ra host ra\nrb host rb\n' > "$CF/places"
