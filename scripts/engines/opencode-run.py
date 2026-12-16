@@ -221,6 +221,19 @@ def find_session(obj):
     return ""
 
 
+def is_synthetic(ev):
+    """opencode 自己塞进去的话（不是模型说的）。"""
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+    return part.get("synthetic") is True
+
+
+def is_compaction_continue(ev):
+    """上下文满了自动压缩：先出一段摘要、一条 stop，再由 opencode 自己塞一句“接着干”，然后开新的一步。"""
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+    meta = part.get("metadata") if isinstance(part.get("metadata"), dict) else {}
+    return bool(meta.get("compaction_continue"))
+
+
 RL_RE = re.compile(r"(?i)(\b429\b|rate[\s_-]*limit|too[\s_-]*many[\s_-]*requests)")
 ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?")
 
@@ -478,8 +491,15 @@ while True:
                             txt = part.get("text")
                         if txt is None:
                             txt = ev.get("text")
-                        if isinstance(txt, str) and txt.strip():
+                        if is_compaction_continue(ev):
+                            last_text = ""          # 前一句是压缩摘要，不是报告；后面还要接着干
+                            stop_seen_at = None
+                            attempt_stop_finished = False
+                        elif isinstance(txt, str) and txt.strip() and not is_synthetic(ev):
                             last_text = txt
+                    elif typ in ("step_start", "tool_use"):
+                        stop_seen_at = None         # 说完以后又开始干活（上下文满了自动压缩就是这样）：没做完，不倒计时
+                        attempt_stop_finished = False
                     elif typ == "step_finish":
                         part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
                         if isinstance(part.get("tokens"), dict):
@@ -535,8 +555,13 @@ while True:
                     if typ == "text":
                         part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
                         txt = part.get("text", ev.get("text"))
-                        if isinstance(txt, str) and txt.strip():
+                        if is_compaction_continue(ev):
+                            last_text = ""
+                            attempt_stop_finished = False
+                        elif isinstance(txt, str) and txt.strip() and not is_synthetic(ev):
                             last_text = txt
+                    elif typ in ("step_start", "tool_use"):
+                        attempt_stop_finished = False
                     elif typ == "step_finish":
                         part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
                         if isinstance(part.get("tokens"), dict):

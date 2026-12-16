@@ -1,0 +1,345 @@
+echo "== 结果表（本机、远程、沙箱都是假工人；不改真服务）"
+CF="$HOME/.config/factory"; cd "$T/r" || exit 2
+rm -rf "$CF/leases" "$CF/probe" "$CF/dispatch" .factory/queue .factory/pump; rm -f "$CF/places" "$CF/migrate" "$CF/policy" "$CF/ext/remote.sh"
+export FAC_ENGINES="zcode enga engb"
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory
+
+# f1. 判据语法只在 forms.py 一份：两种行首都认，缩进/别的种类不认；重复编号同一处报错。fac 只调 forms.py，不另写一份解析
+#     （负向核对：缩进的 A3、种类写错的 A4 也认，rows 变长，红；fac 里再写解析正则，红）
+python3 - "$H" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import forms
+text = 'A1 [测试] python3 -c "print(1)" → 退出 0\n- A2 [界面] 打开页面看按钮 → 按钮显示\n  A3 [测试] 缩进的不算 → 不算\nA4 [别的] 种类不对 → 不算\n'
+rows = forms.parse_criteria_text(text)
+assert [r["id"] for r in rows] == ["A1", "A2"], rows
+assert rows[0]["kind"] == "测试" and rows[0]["how"] == 'python3 -c "print(1)"' and rows[0]["expect"] == "退出 0"
+assert rows[1]["kind"] == "界面" and rows[1]["line"] == 2
+assert forms.parse_criteria_text('前言\n没有判据\n') == []
+try:
+    forms.parse_criteria_text('A1 [测试] x → y\n- A1 [界面] x → y\n')
+    raise AssertionError('重复编号没报')
+except ValueError as e:
+    assert 'A1' in str(e) and '第 1 行' in str(e) and '第 2 行' in str(e), e
+fac = open(sys.argv[1] + "/scripts/fac", encoding="utf-8").read()
+assert 'CRITERION_RE' not in fac and 'parse_criteria_text' not in fac
+PY
+ok "判据语法只在 forms.py 一份：两种行首认、缩进和错种类不认、重复编号同一处报" $?
+
+# 本节的替身工人：按活名走正路、坏路、只提交不交表、远程路。每条命令的失败先写进 out，不让工人自己提前失败——那样测的是 fac 不是 form
+cat > "$EN/zcode" <<'E'
+#!/usr/bin/env bash
+set -u
+job="$(basename "$(dirname "$3")")"
+cd "$1" || exit 2
+mkdir -p "$3"
+case "$job" in
+  fok)
+    command -v form > "$3/formpath" || exit 8
+    echo "作者改动 $RANDOM" >> fokw; git add fokw; git commit -qm 'fok 作者改动' || exit 8
+    form check A1 -- python3 -c 'print(1)' > "$3/fcheck.log" 2>&1 || exit 9
+    printf '按钮显示\n' > _tmp/evidence/a2.txt
+    form item A2 PASS --got '按钮显示' --evidence _tmp/evidence/a2.txt > "$3/fitem.log" 2>&1 || exit 9
+    printf '人看记录\n' > _tmp/evidence/a3.txt
+    form item A3 PASS --got '人也看过' --evidence _tmp/evidence/a3.txt > "$3/fitem3.log" 2>&1 || exit 9
+    form submit PASS --why '三条都过' > "$3/fsubmit.log" 2>&1 || exit 9 ;;
+  noform)
+    echo "只提交 $RANDOM" >> noformw; git add noformw; git commit -qm 'noform 作者改动' || exit 8 ;;
+  tamper)
+    form check A1 -- false >/dev/null 2>&1
+    printf '看过\n' > _tmp/evidence/a2.txt
+    form item A2 PASS --got '看过' --evidence _tmp/evidence/a2.txt >/dev/null 2>&1
+    printf '人看记录\n' > _tmp/evidence/a3.txt
+    form item A3 PASS --got '看过' --evidence _tmp/evidence/a3.txt >/dev/null 2>&1
+    form submit FAIL --why 'A1 没过' >/dev/null 2>&1 || exit 9
+    python3 - <<'PYT'
+import json
+p = '_tmp/evidence/result.json'
+x = json.load(open(p, encoding='utf-8'))
+x['status'] = 'PASS'
+for it in x.get('items', []): it['status'] = 'PASS'
+open(p, 'w', encoding='utf-8').write(json.dumps(x, ensure_ascii=False, indent=2) + '\n')
+PYT
+    ;;
+  unicode)
+    form check A1 -- python3 -c $'import os\nos.write(1,b"x"*70000+b"\\xff"+"中文\\"q\\"\\n".encode())' > "$3/fcheck.log" 2>&1 || exit 9
+    printf '截图\n' > _tmp/evidence/u2.txt
+    form item A2 PASS --got $'看到“引号”\n第二行' --evidence _tmp/evidence/u2.txt > "$3/fitem.log" 2>&1 || exit 9
+    printf '人看记录\n' > _tmp/evidence/u3.txt
+    form item A3 PASS --got '人看正常' --evidence _tmp/evidence/u3.txt >/dev/null 2>&1 || exit 9
+    form finding F1 --criterion A2 --severity 轻 --category 文案 --where '页面/首页' --what $'文案有句“引号”\n第二行' --expect '不改结论' > "$3/ffinding.log" 2>&1 || exit 9
+    form submit PASS --why $'为什么带“引号”\n第二行' > "$3/fsubmit.log" 2>&1 || exit 9 ;;
+  rform)
+    command -v form > "$3/formpath" || exit 8
+    echo "远程改动 $RANDOM" >> rformw; git add rformw; git commit -qm 'rform 远程改动' || exit 8
+    form check A1 -- python3 -c 'print(7)' > "$3/fcheck.log" 2>&1 || exit 9
+    form submit PASS --why '远程一条过' > "$3/fsubmit.log" 2>&1 || exit 9 ;;
+esac
+printf '报告\n' > "$3/stdout.txt"
+echo 0 > "$3/rc"
+exit 0
+E
+chmod +x "$EN/zcode"
+
+# f2. A1 本机正路端到端：任务书里的三条判据进运行时任务书，form/form.json 送到工作树；工人逐条填、提交；
+#     主控收 result.json，提交号/改的文件以主控 git 为准，机器记录的退出码、输出末尾、证据路径都在
+#     （负向核对：脚本没送到，formpath 空，红；主控不重核提交号，断言 commit 红；少一条 item，valid 不真，红）
+mk fokw seed
+mkdir -p _tmp/factory/fok
+cat > _tmp/factory/fok/brief.md <<'E'
+# 作者活
+资源：cpu=0.1 mem=0.1。
+
+A1 [测试] python3 -c "print(1)" → 退出 0
+A2 [界面] 打开页面看按钮 → 按钮显示
+- A3 [人看] 人工看一遍 → 没别扭
+E
+FAC_LOCAL_RUN=on bash "$F" run zcode fok _tmp/wt-fokw 60 作者 > "$T/fok.out" 2>&1; a=$?
+python3 - "$PWD" <<'PY'
+import json, os, subprocess, sys
+root = sys.argv[1]
+out = os.path.join(root, '_tmp/factory/fok/out-zcode')
+wt = os.path.join(root, '_tmp/wt-fokw')
+x = json.load(open(os.path.join(out, 'result.json'), encoding='utf-8'))
+head = subprocess.check_output(['git', '-C', wt, 'rev-parse', 'HEAD'], text=True).strip()
+assert x['source'] == 'form' and x['valid'] is True and x['status'] == 'PASS', x
+assert x['job'] == 'fok' and x['step'] == 'build' and x['commit'] == head and x['controller']['commit'] == head
+assert 'fokw' in x['files'], x['files']
+assert len(x['items']) == 3 and [i['status'] for i in x['items']] == ['PASS', 'PASS', 'PASS']
+a1 = x['items'][0]
+assert a1['check']['exit_code'] == 0 and '1' in a1['check']['output_tail'] and a1['check']['duration_seconds'] >= 0
+for it in x['items']:
+    ep = it.get('evidence') or it.get('check', {}).get('log')
+    assert ep and os.path.exists(os.path.join(wt, ep)), (it, ep)
+runbrief = open(os.path.join(root, '_tmp/factory/fok/brief.run.md'), encoding='utf-8').read()
+assert '## 结果表' in runbrief and 'form check A1 --' in runbrief
+nd = os.path.join(wt, '_tmp/notes/fok-zcode')
+assert os.path.exists(os.path.join(nd, 'form')) and os.path.exists(os.path.join(nd, 'forms.py')) and os.path.exists(os.path.join(nd, 'form.json'))
+fp = open(os.path.join(out, 'formpath'), encoding='utf-8').read()
+assert '/_tmp/bin/form' in fp, fp
+PY
+b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--fok rc=$a 核=$b--"; tail -25 "$T/fok.out" | cut -c1-240; cat _tmp/factory/fok/out-zcode/fsubmit.log 2>/dev/null; cat _tmp/factory/fok/out-zcode/form-collect.log 2>/dev/null; }
+ok "A1 本机端到端：脚本和判据送到、工人逐条填、主控 git 重核、三份证据链回 result.json" $r
+
+# f3. A2 立即拒：少编号、没证据、枚举错、编号不认识、测试项手写、FAIL 夹在 PASS 里、记完后代码又改；
+#     每次退出非零并写清怎么补/能选什么（负向核对：哪一条照常收下，对应 rc 变 0，红）
+python3 - "$PWD" <<'PY'
+import os, shutil, subprocess, sys
+root = sys.argv[1]
+wt = os.path.join(root, '_tmp/wt-fokw')
+src = os.path.join(wt, '_tmp/notes/fok-zcode')
+box = os.path.join(root, '_tmp/form-cli')
+shutil.rmtree(box, ignore_errors=True); os.makedirs(box)
+for n in ('form', 'forms.py', 'form.json'): shutil.copy2(os.path.join(src, n), os.path.join(box, n))
+env = dict(os.environ); env['PATH'] = box + os.pathsep + env.get('PATH', '')
+for oldf in ('form-state.json', 'result.json'):
+    try: os.unlink(os.path.join(wt, '_tmp/evidence', oldf))
+    except FileNotFoundError: pass
+def run(*args):
+    p = subprocess.run(args, cwd=wt, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return p.returncode, p.stdout
+def bad(args, *words):
+    rc, out = run(*args)
+    assert rc != 0, (args, out)
+    for w in words: assert w in out, (args, w, out)
+    return out
+bad(['form', 'submit', 'PASSX', '--why', '写错值'], '能选', 'PASS|FAIL|BLOCKED|ENV')
+bad(['form', 'submit', 'FAIL', '--why', '长' * 201], '200')
+bad(['form', 'submit', 'PASS', '--why', '空表'], '少编号', 'A1', '逐条补')
+bad(['form', 'item', 'A9', 'PASS', '--got', 'x'], '没有这个判据编号', 'A9')
+bad(['form', 'item', 'A2', 'BAD', '--got', 'x'], '能选', 'PASS|FAIL|SKIP')
+bad(['form', 'item', 'A2', 'PASS', '--got', 'x', '--evidence', '_tmp/evidence/no-such'], '证据文件不在')
+bad(['form', 'item', 'A2', 'PASS', '--got', 'x', '--evidence', '_tmp/evidence/../x.txt'], '爬出工作树')
+bad(['form', 'item', 'A1', 'PASS', '--got', '我跑了'], '是[测试]', 'form check A1')
+bad(['form', 'finding', 'F1', '--criterion', 'A9', '--severity', '轻', '--category', '界面', '--where', 'x', '--what', 'x', '--expect', 'x'], 'criterion', 'A1')
+bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '低', '--category', '界面', '--where', 'x', '--what', 'x', '--expect', 'x'], 'severity', '阻断|中|轻')
+bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '轻', '--category', '别的', '--where', 'x', '--what', 'x', '--expect', 'x'], 'category', '界面|逻辑|缺功能|交互|文案|安全')
+bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '轻', '--category', '界面', '--where', 'x'], '缺', '--what')
+rc, out = run('form', 'check', 'A1', '--', 'false')
+assert rc == 0, out   # check 命令本身没过也记账成功；最后 submit 才拦
+open(os.path.join(wt, '_tmp/evidence/a2.txt'), 'w', encoding='utf-8').write('看过\n')
+open(os.path.join(wt, '_tmp/evidence/a3.txt'), 'w', encoding='utf-8').write('人看\n')
+for a in (['form', 'item', 'A2', 'PASS', '--got', '看过', '--evidence', '_tmp/evidence/a2.txt'], ['form', 'item', 'A3', 'PASS', '--got', '看过', '--evidence', '_tmp/evidence/a3.txt']):
+    rc, out = run(*a); assert rc == 0, (a, out)
+bad(['form', 'submit', 'PASS', '--why', '混着说'], 'PASS 里夹着没过的', 'A1')
+open(os.path.join(wt, 'fokw'), 'a', encoding='utf-8').write('记完又改\n')
+bad(['form', 'submit', 'PASS', '--why', '代码动了'], '记完后代码又改过', '重跑或重填')
+assert not os.path.exists(os.path.join(wt, '_tmp/evidence/result.json'))
+PY
+ok "A2 立即拒：少编号、没证据、枚举错、编号不认识、测试项手写、FAIL 夹 PASS、记完又改，都写清怎么补" $?
+
+# f4. A4 兜底一：作者提交了代码但没交 result.json 照收，source=none、不算 PASS；旧散文 YES/NO 仍照原样判并标 source=prose
+#     （负向核对：没表也硬当 PASS，source/status 变，红；散文被漏标，source 不是 prose，红）
+mk noformw seed; mkdir -p _tmp/factory/noform; printf '# 作者活\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/noform/brief.md
+FAC_LOCAL_RUN=on bash "$F" run zcode noform _tmp/wt-noformw 60 作者 > "$T/noform.out" 2>&1; a=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/noform/out-zcode/result.json', encoding='utf-8'))
+assert x['source'] == 'none' and x['valid'] is True and x['status'] == 'BLOCKED', x
+PY
+b=$?
+mkdir -p _tmp/factory/lry _tmp/factory/lrn; printf '# 审查\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/lry/brief.md; cp _tmp/factory/lry/brief.md _tmp/factory/lrn/brief.md
+FAKE_SAY='结论：YES' FAC_LOCAL_RUN=on bash "$F" run engb lry "$X" 60 审查 > /dev/null 2>&1; c=$?
+FAKE_SAY='结论：NO' FAC_LOCAL_RUN=on bash "$F" run engb lrn "$X" 60 审查 > /dev/null 2>&1; d=$?
+python3 - <<'PY'
+import json
+y = json.load(open('_tmp/factory/lry/out-engb/result.json', encoding='utf-8'))
+n = json.load(open('_tmp/factory/lrn/out-engb/result.json', encoding='utf-8'))
+assert (y['source'], y['status']) == ('prose', 'PASS'), y
+assert (n['source'], n['status']) == ('prose', 'FAIL'), n
+PY
+e=$?
+ry="$(bash "$F" result lry 2>/dev/null | awk -F'\t' '{print $2}')"; rn="$(bash "$F" result lrn 2>/dev/null | awk -F'\t' '{print $2}')"; bash "$F" result noform >/dev/null 2>&1
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/noform/out-zcode/result.json', encoding='utf-8'))
+assert x['source'] == 'none' and x['commit'] and 'noformw' in x['files'], x
+PY
+g=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$e" = 0 ] && [ "$g" = 0 ] && [ "$ry" = YES ] && [ "$rn" = NO ]; r=$?
+[ $r = 0 ] || { echo "--兜底 a=$a b=$b c=$c d=$d e=$e g=$g ry=$ry rn=$rn--"; cat "$T/noform.out"; cat _tmp/factory/noform/out-zcode/form-collect.log 2>/dev/null; }
+ok "A4 兜底：作者没交表照收不硬算 PASS；旧散文 YES/NO 判定不变，结果标 source=none/prose" $r
+
+# f5. A4 兜底二：verdict、verdict.txt 验收旧路判定不变并标 prose；有结构表时它优先，写 VERIFIED 的旧文件不能把 FAIL 兜底翻过来
+#     （负向核对：verdict.txt 不认、或结构表无效/FAIL 还落回 VERIFIED，结论断言红）
+mkdir -p _tmp/factory/lacc; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/lacc/brief.md
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept lacc enga "$X" 60 > "$T/lacc.out" 2>&1; a=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/lacc/out-enga/result.json', encoding='utf-8'))
+assert x['source'] == 'prose' and x['status'] == 'PASS', x
+PY
+b=$?
+v1="$(cut -f6 _tmp/factory/lacc/accept.tsv 2>/dev/null)"
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED FAKE_VNAME=verdict.txt bash "$F" accept lacc enga "$X" 60 > "$T/lacct.out" 2>&1; c=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/lacc/out-enga/result.json', encoding='utf-8'))
+assert x['source'] == 'prose' and x['status'] == 'PASS', x
+PY
+d=$?
+v2="$(cut -f6 _tmp/factory/lacc/accept.tsv 2>/dev/null)"
+cat > "$EN/engf" <<'E'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
+mkdir -p _tmp/evidence
+printf 'VERIFIED\n轮次：%s\n体检：0\n' "$tok" > _tmp/evidence/verdict
+echo 截图 > _tmp/evidence/1.txt
+form check A1 -- false >/dev/null 2>&1
+form submit FAIL --why '机器记录没过' >/dev/null 2>&1 || exit 9
+printf '报告\n' > "$3/stdout.txt"; echo 0 > "$3/rc"; exit 0
+E
+chmod +x "$EN/engf"
+mkdir -p _tmp/factory/sacc; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n\nA1 [测试] false → 退出 0\n' > _tmp/factory/sacc/brief.md
+FAC_AUTHOR=engb bash "$F" accept sacc engf "$X" 60 > "$T/sacc.out" 2>&1; e=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/sacc/out-engf/result.json', encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is True and x['status'] == 'FAIL', x
+PY
+f=$?
+v3="$(cut -f6 _tmp/factory/sacc/accept.tsv 2>/dev/null)"
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$e" != 0 ] && [ "$f" = 0 ] && [ "$v1" = VERIFIED ] && [ "$v2" = VERIFIED ] && [ "$v3" = NOT_VERIFIED ]; r=$?
+[ $r = 0 ] || { echo "--验收旧路 ${a}${b}${c}${d}${e}${f} v=${v1}/${v2}/${v3}--"; tail -8 "$T/lacc.out" "$T/lacct.out" "$T/sacc.out" 2>/dev/null | cut -c1-240; cat _tmp/factory/sacc/out-engf/form-collect.log 2>/dev/null; }
+ok "verdict、verdict.txt 旧验收路判定不变并标 prose；结构表 FAIL 优先于写着 VERIFIED 的旧 verdict" $r
+
+# f6. A3 篡改结果表：工人把 FAIL 改成 PASS，主控按机器回执/状态指纹认出无效，结论判不了，不落回散文也不按 PASS 算
+#     （负向核对：只信 JSON 字段，valid 变真或 fac result 变 YES，红）
+mk tamperw seed; mkdir -p _tmp/factory/tamper; cp _tmp/factory/fok/brief.md _tmp/factory/tamper/brief.md
+FAC_LOCAL_RUN=on bash "$F" run zcode tamper _tmp/wt-tamperw 60 作者 > "$T/tamper.out" 2>&1; a=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/tamper/out-zcode/result.json', encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is False and x['status'] == 'PASS', x
+assert x['errors'] and any(('回执' in e or '对不上' in e) for e in x['errors']), x['errors']
+PY
+b=$?
+tv="$(bash "$F" result tamper 2>/dev/null | awk -F'\t' '{print $2}')"
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$tv" = 判不了 ]; r=$?
+[ $r = 0 ] || { echo "--tamper a=$a b=$b tv=$tv--"; cat _tmp/factory/tamper/out-zcode/form-collect.log 2>/dev/null; cat _tmp/factory/tamper/out-zcode/result.json 2>/dev/null | head -20; }
+ok "A3 篡改结果表：主控复核认无效，结论判不了，不按 PASS 算也不落回散文" $r
+
+# f7. A6 中文、引号、换行、非 UTF-8 字节、7 万字节输出：JSON 照解析，输出末尾限长，日志明说截断，证据路径不写坏
+#     （负向核对：按字节 decode 抛错或 JSON 写坏，json.load/assert 红；不截尾，长度断言红）
+mk unicodew seed; mkdir -p _tmp/factory/unicode; cp _tmp/factory/fok/brief.md _tmp/factory/unicode/brief.md
+FAC_LOCAL_RUN=on bash "$F" run zcode unicode _tmp/wt-unicodew 60 作者 > "$T/unicode.out" 2>&1; a=$?
+python3 - "$PWD" <<'PY'
+import json, os, sys
+root = sys.argv[1]
+x = json.load(open('_tmp/factory/unicode/out-zcode/result.json', encoding='utf-8'))
+assert x['valid'] is True and x['status'] == 'PASS', x.get('errors')
+a1 = x['items'][0]
+t = a1['check']['output_tail']
+assert len(t) <= 4000 and '中文"q"' in t and '\ufffd' in t, repr(t[-100:])
+assert x['items'][1]['got'] == '看到“引号”\n第二行'
+assert x['why'] == '为什么带“引号”\n第二行'
+assert x['findings'][0]['what'] == '文案有句“引号”\n第二行'
+log = os.path.join(root, '_tmp/wt-unicodew', a1['evidence'])
+s = open(log, encoding='utf-8').read()
+assert len(s) < 70000 and '输出超过' in s and '中文"q"' in s
+json.load(open(os.path.join(root, '_tmp/wt-unicodew/_tmp/evidence/result.json'), encoding='utf-8'))
+PY
+b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--unicode a=$a b=$b--"; cat _tmp/factory/unicode/out-zcode/fcheck.log 2>/dev/null; cat _tmp/factory/unicode/out-zcode/form-collect.log 2>/dev/null; }
+ok "A6 中文引号换行、非 UTF-8、超长输出：JSON 不炸、输出末尾限长、日志明说截断" $r
+
+# f8. A5 远程：假 ssh/rsync 把 form、forms.py、form.json 带过去，工人在远程填表；pull 把 evidence/result.json 拿回，主控重核有效
+#     （负向核对：只带 note.sh 不带 form，远程 command -v form 空，工人退 8，红；pull 拿不回，result.json 不存在，红）
+mk rformw seed; mkdir -p _tmp/factory/rform; cat > _tmp/factory/rform/brief.md <<'E'
+# 远程审查
+资源：cpu=0.5 mem=1。
+
+A1 [测试] python3 -c "print(7)" → 退出 0
+E
+printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -rf "$CF/probe" "$CF/leases"; DRH="$T/forms-remote-home"
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PPYTHON3=ok PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode rform _tmp/wt-rformw 60 审查 > "$T/rform.out" 2>&1; a=$?
+python3 - "$PWD" <<'PY'
+import json, os, sys
+root = sys.argv[1]
+out = os.path.join(root, '_tmp/factory/rform/out-zcode')
+x = json.load(open(os.path.join(out, 'result.json'), encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is True and x['status'] == 'PASS', x
+assert x['items'][0]['check']['exit_code'] == 0 and '7' in x['items'][0]['check']['output_tail']
+fp = open(os.path.join(out, 'formpath'), encoding='utf-8').read()
+assert '/_tmp/bin/form' in fp, fp
+wt = os.path.join(root, '_tmp/wt-rformw')
+assert os.path.exists(os.path.join(wt, '_tmp/evidence/result.json'))
+PY
+b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--rform a=$a b=$b--"; tail -30 "$T/rform.out" | cut -c1-260; cat _tmp/factory/rform/out-zcode/placement.txt 2>/dev/null | cut -c1-260; cat _tmp/factory/rform/out-zcode/driver-start.log 2>/dev/null | tail -20 | cut -c1-260; cat _tmp/factory/rform/out-zcode/form-collect.log 2>/dev/null; }
+ok "A5 远程假 ssh/rsync：填表脚本带到、结果和证据拿回，主控重核有效" $r
+
+# f9. A5 沙箱：box/devin 里 form 可执行，结果写回本活工作树；出来以后主控 collect 复核有效。bwrap 起不了的机器照老规矩跳过并明说
+#     （负向核对：沙箱里看不到 form，工人退 8，红；结果没落回工作树，collect 没表，红）
+mk boxw seed
+if bwrap --dev-bind / / --dev /dev --die-with-parent -- /bin/true >/dev/null 2>&1; then
+  BW="$T/forms-box"; mkdir -p "$BW/home/.local/bin"
+  nd="_tmp/wt-boxw/_tmp/notes/boxz-zcode"; mkdir -p "$nd" "_tmp/wt-boxw/_tmp/bin"
+  cp "$H/scripts/form" "$H/scripts/forms.py" "$nd/"; chmod +x "$nd/form"; ln -sfn "../notes/boxz-zcode/form" "_tmp/wt-boxw/_tmp/bin/form"
+  cat > "$T/boxbrief.md" <<'E'
+A1 [测试] python3 -c "print(9)" → 退出 0
+E
+  python3 "$H/scripts/forms.py" config --job boxz --step review --round r-box --brief "$T/boxbrief.md" --dir "$nd"
+  cat > "$BW/home/.local/bin/devin" <<'E'
+#!/usr/bin/env bash
+command -v form >/dev/null || exit 8
+form check A1 -- python3 -c 'print(9)' || exit 9
+form submit PASS --why '沙箱里一条过' || exit 9
+echo 沙箱结果表写完
+E
+  chmod +x "$BW/home/.local/bin/devin"
+  (cd "_tmp/wt-boxw" && HOME="$BW/home" PATH="$PWD/_tmp/bin:$PATH" bash "$H/scripts/box/devin" x) > "$T/box.out" 2>&1; a=$?
+  python3 "$H/scripts/forms.py" collect --job boxz --step review --round r-box --out "$T/box-result.json" --brief "$T/boxbrief.md" --worktree "_tmp/wt-boxw" --base origin/main --worker-rc 0 > "$T/box-collect.log" 2>&1; b=$?
+  python3 - "$T/box-result.json" <<'PY'
+import json, sys
+x = json.load(open(sys.argv[1], encoding='utf-8'))
+assert x['valid'] is True and x['status'] == 'PASS' and x['items'][0]['check']['exit_code'] == 0, x
+PY
+  c=$?
+  [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ $r = 0 ] || { echo "--box a=$a b=$b c=$c--"; cat "$T/box.out" "$T/box-collect.log" 2>/dev/null | cut -c1-260; }
+  ok "A5 沙箱：box/devin 里 form 可执行，结果写回工作树，主控 collect 复核有效" $r
+else
+  ok "跳过 A5 沙箱结果表：这台机器的 bwrap 起不了沙箱，没核；有 bwrap 的机器上 CI 会跑" 0
+fi

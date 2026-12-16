@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 工人手里的填表入口：真正的表结构、核对和写法都在同目录 forms.py（正本 scripts/forms.py，派工时一起拷进工作树）。
+set -u
+p="$0"; n=0
+while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break; case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done
+d="$(cd "$(dirname "$p")" && pwd -P)"
+exec python3 "$d/forms.py" worker "$@"

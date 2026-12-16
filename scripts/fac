@@ -423,7 +423,7 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
 # 每派一次 fac run 发一个新令牌（轮次号-随机串），记在 _tmp/factory/<活名>/round 和那一轮 out 目录的 round 里；只认 round 和它一样的那个 out 目录，
 # 别的轮留下的 rc、报告不算这一轮。结论取那份报告里最后写的“结论：×”；没跑完的不算。报告里写了“轮次：”却和令牌对不上的，是别的轮的报告，记判不了。
 # 老版本派的活没有令牌，退回看最新的 out 目录。泵不自己解析报告，走 fac result <活名> 进来（scripts/pump.py 的 fac_verdict）
-round_result() { local tok o r l v="" lt; tok="$(cat "$FD/$1/round" 2>/dev/null)"
+round_result() { local tok o r l v="" lt fr fs fv; tok="$(cat "$FD/$1/round" 2>/dev/null)"
   for o in "$FD/$1"/out-*; do
     [ -d "$o" ] || continue; [ -n "$tok" ] || { [ "$o" = "$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)" ] || continue; }
     [ -z "$tok" ] || [ "$(cat "$o/round" 2>/dev/null)" = "$tok" ] || continue
@@ -436,6 +436,15 @@ round_result() { local tok o r l v="" lt; tok="$(cat "$FD/$1/round" 2>/dev/null)
         case "$v" in YES|NO) ;; *) case "$l" in ''|*VERIFIED*|*INCONCLUSIVE*) l="";; esac
           [ -n "$l" ] || ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(prose "$o/stdout.txt" | tr -d '*`#\r' | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
           case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi; }
+    if [ ! -s "$o/result.json" ]; then
+      fr="$(sed -n 's/^角色：//p' "$FD/$1/brief.run.md" 2>/dev/null | head -1)"; [ -n "$fr" ] || fr=作者
+      fs="$(python3 "$HERE/forms.py" rolestep "$fr" 2>/dev/null)"; [ -n "$fs" ] || fs=build
+      python3 "$HERE/forms.py" collect --job "$1" --step "$fs" --round "${tok:-unknown}" --out "$o/result.json" --brief "$FD/$1/brief.run.md" --worker-rc "$r" --prose-verdict "$v" >/dev/null 2>&1 || :
+    fi
+    case "$v" in YES|NO|判不了) python3 "$HERE/forms.py" mark-prose "$o/result.json" "$v" >/dev/null 2>&1 || :;; esac
+    fv="$(python3 "$HERE/forms.py" verdict "$o/result.json" 2>/dev/null)"
+    # 工人填的表才盖过报告；没有表时每次按报告现认（头一回读到的可能是还没拉全的报告，不许记死），报告里也没写的才用收活时记下的
+    if [ -z "$v" ] || [ "$(python3 "$HERE/forms.py" source "$o/result.json" 2>/dev/null)" = form ]; then case "$fv" in YES|NO|判不了) v="$fv";; esac; fi
     printf '%s\t%s\t%s\n' "$r" "$v" "$o"; return 0; done; }
 # prose <文件>：去掉代码块（``` 或 ~~~ 围起来的，没收尾的一直算到底）和引用行，剩下的正文
 prose() { LC_ALL=C awk '/^[ \t]*(```|~~~)/{f=!f; next} f{next} /^[ \t]*>/{next} {print}' "$1" 2>/dev/null; }
@@ -725,7 +734,7 @@ sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，�
   [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
 }
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -1382,13 +1391,25 @@ run)
       [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
       审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
     [ "$role" = 验收 ] && [ "${FAC_SAME_FAMILY:-}" = 1 ] && printf '\n## 同家验收\n机器上只装了这一家工人，这次用同一家新开的会话来验。不要读作者的报告（_tmp/factory/%s/out-*/stdout.txt 之类），只看工作树里的改动和证据；有别的模型就换模型。回执会标“同家验收”。\n' "$job"
+    printf '\n## 结果表（任务书里有 A<数字> 判据才要交）\n'
+    printf '%s\n' '证据先写进 _tmp/evidence/；form 已在 PATH。逐条记完再交，别手改 result.json 和 form-state.json。'
+    printf '%s\n' '[测试]只认机器记录：form check A1 -- <命令>（脚本自己记退出码、用时、输出末尾、提交号）。'
+    printf '%s\n' '别的验法：form item A2 PASS|FAIL|SKIP --got "看到什么" --evidence _tmp/evidence/<文件>。'
+    printf '%s\n' '发现问题：form finding F1 --criterion A1 --severity 阻断|中|轻 --category 界面|逻辑|缺功能|交互|文案|安全 --where <文件:行 或 页面> --what "问题" --expect "应该怎样"。'
+    printf '%s\n' '最后：form submit PASS|FAIL|BLOCKED|ENV --why "一句话说明，200 字内"。'
+    printf '%s\n' '例子：form check A1 -- python3 -c "print(1)"；printf 看到按钮 > _tmp/evidence/a2.txt；form item A2 PASS --got "按钮显示" --evidence _tmp/evidence/a2.txt；form submit PASS --why "A1、A2 都过"。'
     worker_brief "$b"   # 任务书头部主会话写给泵的“绕过：”行不给工人（worker_brief）
     # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
     [ -z "${FAC_REVIEW_ITEMS:-}" ] || printf '%s' "$FAC_REVIEW_ITEMS"
     [ -z "${FAC_HALFWAY:-}" ] || printf '\n## 接着上次\n上一次干到一半额度用完了，现在恢复。先看 git log、git status、git diff 和 _tmp/notes 弄清做到哪，从那儿接着做，做完的不重做。\n'
     # 只读的活没有提交可留，让工人边查边记
     [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次，写结论，别写“读完了”：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
-  nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
+  nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; mkdir -p "$nd" || { echo "填表脚本目录建不了：$nd" >&2; exit 2; }
+  cp "$HERE/form" "$HERE/forms.py" "$nd/" || { echo "填表脚本拷不进 $nd" >&2; exit 2; }
+  [ "$role" = 作者 ] || { cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
+  fstep="$(python3 "$HERE/forms.py" rolestep "$role" 2>/dev/null)"
+  python3 "$HERE/forms.py" config --brief "$full" --job "$job" --step "$fstep" --round "$tok" --dir "$nd" || { echo "任务书里的判据编号读不出来（重复编号、不是行首 A<数字> [验法] 怎么做 → 期望），这件活没派" >&2; exit 2; }
+  mkdir -p "$wt/_tmp/bin"; ln -sfn "../notes/$job-$eng/form" "$wt/_tmp/bin/form"
   swjson="$(python3 -c 'import json,os
 for k, v in (("switched_from", os.environ.get("FAC_SWITCHED_FROM", "")), ("switched_family", os.environ.get("FAC_SWITCHED_FAMILY", "")), ("switch_why", os.environ.get("FAC_SWITCH_WHY", "")), ("switch_detail", os.environ.get("FAC_SWITCH_DETAIL", ""))):
     if v: print("," + json.dumps(k, ensure_ascii=False) + ":" + json.dumps(v, ensure_ascii=False), end="")' 2>/dev/null)"
@@ -1594,13 +1615,13 @@ PYM
     mt=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
     systemctl --user set-property "$sl" CPUQuota=$(( $(ncpu)*70 ))% CPUWeight=20 MemoryHigh=$((mt*65/100))M MemoryMax=$((mt*70/100))M >/dev/null 2>&1
   fi
-  systemd-run --user --scope --quiet --slice="$sl" --unit="$unit" -- env TMPDIR="$jt" nice -n 10 bash -c '
+  systemd-run --user --scope --quiet --slice="$sl" --unit="$unit" -- env TMPDIR="$jt" PATH="$wt/_tmp/bin:$PATH" nice -n 10 bash -c '
     "$@"; rc=$?; cg=$(cut -d: -f3 /proc/self/cgroup)
     awk "/^usage_usec/{print int(\$2/1000000)}" "/sys/fs/cgroup$cg/cpu.stat" > "'"$out"'/cpu_s" 2>/dev/null; exit $rc' _ "${w[@]}" &
   worker_pid=$!
   use_systemd=1
   else   # 没有 systemd 用户会话（多半是容器）：照跑，只是没有资源上限
-    env TMPDIR="$jt" nice -n 10 "${w[@]}" &
+    env TMPDIR="$jt" PATH="$wt/_tmp/bin:$PATH" nice -n 10 "${w[@]}" &
     worker_pid=$!
     use_systemd=0
   fi
@@ -1704,6 +1725,8 @@ PYM
     fi
   fi
   if [ "${FAC_LOCAL_RUN:-}" != on ] && git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
+  # 工人在工作树里交的结果表收进这一轮 out，并用主控机的 git 状态重核；收不进不盖掉工人的退出码，照旧退回散文报告
+  python3 "$HERE/forms.py" collect --job "$job" --step "$fstep" --round "$tok" --out "$out/result.json" --brief "$full" --worktree "$wt" --base "origin/$BASE" --worker-rc "$rc" > "$out/form-collect.log" 2>&1 || echo "-- 结果表没收进（详见 $out/form-collect.log），照散文报告兜底" >&2
   # 按字节取末尾可能截断首个中文字，让读取报告的客户端解码失败。
   report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")'; }
   [ -z "$(find "$out/deliver" -type f 2>/dev/null | head -1)" ] || echo "-- 交付物（工人写在 _tmp/out/ 的）：$out/deliver"
@@ -2167,6 +2190,17 @@ PYSEL
     # 同一轮出现两种结论（同一份 verdict 里写了两个词，或者顶层和证据子目录里带同一令牌的 verdict 不一样）：不放行，取最差的
     [ -z "$why" ] && [ "$(printf '%s' "$VW" | wc -w)" -ge 2 ] && { v="$(vworst "$VW")"; conf="结论冲突：这一轮的 verdict 里写了两种结论（${VW% }），取最差的 ${v}"; }
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
+  # 结构表优先：这一轮有 form submit 交的表（不管过没过主控复核），verdict/verdict.txt 只当没有表时的旧路；表无效不落回散文
+  form_src=""; form_valid=""; form_status=""; read -r form_src form_valid form_status <<EOFTRI
+$(python3 "$HERE/forms.py" state "$o/result.json" 2>/dev/null)
+EOFTRI
+  if [ "$form_src" = form ]; then
+    conf=""
+    if [ "$form_valid" != true ]; then v=INCONCLUSIVE; why="结果表没通过主控复核（$o/result.json 的 errors 逐条写着），verdict 文件不兜底"
+    elif [ "$form_status" = PASS ]; then v=VERIFIED; why=""
+    elif [ "$form_status" = FAIL ]; then v=NOT_VERIFIED; why=""
+    else v=INCONCLUSIVE; why="结果表结论是 ${form_status}，不是 PASS/FAIL"; fi
+  fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" "$(brkey "$src")" "$([ -n "$samefam" ] && echo 同家验收)" > "$rec"
   # 免费的作者验收没过：同一件活记一笔，下一次自动换订阅的
@@ -2176,6 +2210,11 @@ PYSEL
   fi
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
+  # 旧 verdict/verdict.txt 路也把最终判定写回结果表并标 source=prose；结构表那一路不重写，保留主控复核出来的 errors/mismatches
+  if [ "$form_src" != form ]; then
+    case "$v" in VERIFIED) pv=YES;; NOT_VERIFIED) pv=NO;; *) pv=判不了;; esac
+    python3 "$HERE/forms.py" collect --job "$job" --step accept --round "${tok:-unknown}" --out "$o/result.json" --brief "$FD/$job/brief.run.md" --worktree "$w" --base "origin/$BASE" --worker-rc "$rc" --prose-verdict "$pv" > "$o/form-collect.log" 2>&1 || :
+  fi
   # 答应过的就是关卡：must-real.txt 不论结论是什么、验收人跑没跑完，都挂成合并前条件（顶层和子目录里的都收）；没走到的功能地图行一样挂，结论照收。
   # 只收这一轮证据目录里的，上一轮留在别处的不算
   mk="$(brkey "$src")"

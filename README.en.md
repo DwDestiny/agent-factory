@@ -161,6 +161,7 @@ That last question is the valuable part. Passing tests would never tell you that
 | An agent hangs and nobody notices | Remote work heartbeats every minute; no change in edits, output or commits for 20 minutes **triggers an alert** |
 | A long review gets cut off and leaves nothing | **Findings are saved as they come** (for work run on this machine) |
 | Work is stopped or times out midway | The worker is stopped cleanly, **uncommitted work becomes a WIP commit**, and a handover note says where to continue |
+| A worker's model is retired, its login expires, or its server fails | **Another worker takes over automatically**, and nobody has to watch |
 | Hours of work, and it isn't what you wanted | **Agree on the goal first**, or nobody starts coding |
 | Every piece was checked, yet the whole thing is still awkward to use | **Different kinds of user try each version** before it ships, and you see the list first |
 | You publish, then notice the mess | **A checkup before publishing**, plus a fresh install by someone new |
