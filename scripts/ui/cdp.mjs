@@ -284,6 +284,8 @@ export async function launchChrome({ chromePath = null, timeoutMs = 30000, extra
     '--headless', '--disable-gpu', '--disable-dev-shm-usage', '--hide-scrollbars', '--mute-audio',
     '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking',
     '--disable-component-update', '--disable-sync', '--metrics-recording-only',
+    // 不碰系统钥匙串：macOS 上没人点“允许”，读 cookie 会一直等，所有网络请求跟着卡住
+    '--use-mock-keychain', '--password-store=basic',
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${userDir}`,
     ...extraArgs, 'about:blank',
   ];
