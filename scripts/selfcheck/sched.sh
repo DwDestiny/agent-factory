@@ -1578,7 +1578,7 @@ print(r["file"] if r else "")
 PYLFK
 )"
 c3="$(git -C "$DRH/fac/work/drk" rev-parse HEAD 2>/dev/null)"
-rcmd="$(grep '^  FAC_.*remote\.sh pull$' "$T/o" | tail -1)"
+rcmd="$(grep '^  env FAC_.*remote\.sh pull$' "$T/o" | tail -1)"
 [ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "FAC_LEASE_FILE=$lfk"; rc19k1=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rk" 2>&1; r=$?
 wipk="$(cat _tmp/factory/drk/out-zcode/fac-wip.sha 2>/dev/null)"
@@ -1609,7 +1609,7 @@ print(rows[0]["file"] if rows else "")
 PYLFL
 )"
 u3="$(git -C "$DRH/fac/work/drl" rev-parse HEAD 2>/dev/null)"
-rcmd="$(grep '^  FAC_.*remote\.sh pull$' "$T/o" | tail -1)"
+rcmd="$(grep '^  env FAC_.*remote\.sh pull$' "$T/o" | tail -1)"
 [ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drl" ] && [ -n "$lfl" ] && [ -n "$u3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$(cat "$T/o")" 'push.rc=128' && has "$(cat "$T/o")" '重连后一条命令拉回' && ! git -C _tmp/wt-cut merge-base --is-ancestor "$u3" HEAD 2>/dev/null; rc19l1=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rl" 2>&1; r=$?
 [ "$r" = 0 ] && has "$(cat "$T/rl")" '恢复完成' && git -C _tmp/wt-cut merge-base --is-ancestor "$u3" HEAD 2>/dev/null && [ ! -d "$DRH/fac/work/drl" ] && [ ! -e "$lfl" ]; rc19l2=$?
@@ -1694,6 +1694,32 @@ bash "$F" health > "$T/h2" 2>&1; h2=$?; ! has "$(cat "$T/h2")" '保留的占用'
 [ "$a" = 0 ] && [ "$b" = 0 ] || { echo "--19n health rc=${h0}/${h1}--"; grep -A3 '保留的占用' "$T/h1"; }
 ok "fac health 列出保留占用：哪件活、哪处、多久了、恢复命令（带 WIP、带登记文件），退出码不变" $a
 ok "登记里没记工作树的保留占用：说清没有现成命令，给出释放办法；释放后不再列" $(( b + c ))
+
+# 19n2. 照 fac health 打的恢复命令原样用 bash -c 跑（角色、活名、路径带中文，路径还带空格）：命令前面加 env，照抄真能跑起来
+#      （负向核对：恢复命令不带 env，中文/空格让 %q 整段引起来，shell 当成命令名报 command not found，跑不通、收不干净）
+rm -f "$CF/ext/remote.sh"
+WTCN="$SP/_tmp/wt-中文 空间"; JOBCN="恢复-中文活"
+git -C "$SP" worktree add -q -b factory/hfcn "$WTCN" || { rm -rf "$WTCN"; git -C "$SP" worktree prune 2>/dev/null; git -C "$SP" branch -qD factory/hfcn 2>/dev/null; git -C "$SP" worktree add -q -b factory/hfcn "$WTCN"; }
+git -C "$WTCN" push -q "$DRH/fac/schedproj.git" "HEAD:refs/heads/factory/hfcn"
+rm -rf "$DRH/fac/work/$JOBCN" "$DRH/fac/out/$JOBCN"
+git clone -q "$DRH/fac/schedproj.git" "$DRH/fac/work/$JOBCN" -b factory/hfcn
+( cd "$DRH/fac/work/$JOBCN" && echo cn > cn.txt && git add cn.txt && git -c user.name=t -c user.email=t@t commit -qm cn && git push -q origin HEAD:refs/heads/factory/hfcn && echo left-cn > left-cn.txt )
+cnsha="$(git -C "$DRH/fac/work/$JOBCN" rev-parse HEAD)"
+lcn="$(python3 - "$H" "$SP" "$WTCN" "$JOBCN" <<'PYCN'
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts"); import placing
+root,wt,job=sys.argv[2],sys.argv[3],sys.argv[4]
+with placing.lease_lock():
+    p=placing.write_lease({"kind":"worker","cpu":0.5,"mem":1,"pid":999999999,"proc_start":"","ts":time.time()-600,"remote_pid":"","job":job,"engine":"zcode","role":"审查","project":"schedproj","root":root,"wt":wt,"tmo":"60","place":"fh","place_type":"host","conn":"fh","group":"","held":"拉回或清理失败，待恢复","held_ts":int(time.time())-300})
+print(p)
+PYCN
+)"
+rcmd="$(bash "$F" health 2>/dev/null | grep '^  env FAC_.*remote\.sh pull$' | tail -1)"
+( cd "$SP" && DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" ) > "$T/rcn.out" 2>&1; crc=$?
+[ -n "$rcmd" ] && has "$rcmd" 'env FAC_PLACE_CONN=' && [ "$crc" = 0 ] && has "$(cat "$T/rcn.out")" '恢复完成' && git -C "$WTCN" merge-base --is-ancestor "$cnsha" HEAD 2>/dev/null && [ "$(git -C "$WTCN" show HEAD:left-cn.txt 2>/dev/null)" = left-cn ] && [ ! -d "$DRH/fac/work/$JOBCN" ] && [ ! -e "$lcn" ]; a=$?
+[ "$a" = 0 ] || { echo "--19n2 rc=$crc lcn=$lcn rcmd=$rcmd--"; tail -12 "$T/rcn.out"; cat "$T/rcn.out" | head -5; }
+git -C "$SP" worktree remove --force "$WTCN" 2>/dev/null; git -C "$SP" branch -qD factory/hfcn 2>/dev/null; git --git-dir="$DRH/fac/schedproj.git" update-ref -d refs/heads/factory/hfcn 2>/dev/null; rm -rf "$DRH/fac/work/$JOBCN" "$DRH/fac/out/$JOBCN" "$SP/_tmp/factory/$JOBCN"
+ok "照 fac health 打的恢复命令原样 bash -c 跑（角色、活名、路径带中文、路径带空格）：env 让赋值生效，提交和没提交的改动都收回、占用释放" $a
 
 # 18b. “需要”只认行首：正文转述不硬过滤；行首才硬（负向核对：改回全文 re.search，前半红）
 python3 - "$H" <<'PYUNIT'
