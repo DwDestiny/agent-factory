@@ -209,7 +209,7 @@ ok "随带的 zcode 的 --probe：FAC_TOOLS_DIR 进 PATH，输出和退出码原
 #    （fac-path.sh 旁边的 compat/timeout，push 凑 kit 时拷的），经软链接叫也找得到 fac-path.sh（负向核对：--probe 照写 timeout、拿 readlink -f 找目录，g 红）
 KG="$ZB/kitg"; mkdir -p "$KG/compat" "$ZB/gbin" "$ZB/gbin2" "$ZB/glink"
 cp "$H/scripts/engines/fac-path.sh" "$KG/"; cp "$H/scripts/compat/timeout" "$KG/compat/"; cp "$H/scripts/engines/zcode" "$KG/engine"; cp "$H/scripts/engines/engine-lib.sh" "$H/scripts/engines/engine-relay.py" "$H/scripts/engines/engine-prompt.py" "$H/scripts/engines/engine-classify.py" "$H/scripts/engines/safety-header.md" "$KG/"
-for b in gbin gbin2; do sysln "$ZB/$b" bash sed dirname sleep python3 cat mkdir env; done; ln -s "$(command -v readlink)" "$ZB/gbin/readlink"
+for b in gbin gbin2; do sysln "$ZB/$b" bash sed dirname sleep python3 cat mkdir env rm; done; ln -s "$(command -v readlink)" "$ZB/gbin/readlink"   # 探测自己建的临时目录收尾要用 rm（engine-lib.sh 的 faceng_probe），薄 PATH 里也得有
 printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -f) echo "readlink: illegal option -- f" >&2; exit 1;; esac; done\nexec %s "$@"\n' "$(command -v readlink)" > "$ZB/gbin2/readlink-nof"; chmod +x "$ZB/gbin2/readlink-nof"; ln -s "$ZB/gbin2/readlink-nof" "$ZB/gbin2/readlink"
 ln -s "$KG/engine" "$ZB/glink/zc"
 PATH="$ZB/gbin" bash "$ZB/glink/zc" --probe 'echo 看得到; exit 5' > "$T/o5" 2> "$T/e5"; [ $? = 5 ] && grep -qx '看得到' "$T/o5" && [ ! -s "$T/e5" ]; g1=$?   # PATH 里没有 timeout：走 kit 里的 compat
