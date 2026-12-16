@@ -37,6 +37,8 @@ PYTOKCHK
 }
 touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
 
+sc_ticket() {   # 自检夹具的内部入口，只在夹具里成立：给本进程发一张常票（fac 的 internal_ok 只认本进程的子孙带着它）。真环境里只有泵和 fac 自己发票，外面敲 run、accept 转进队列
+  mkdir -p "$HOME/.config/factory/internal"; FAC_INTERNAL="sc-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"; printf '自检 %s\n' "$$" > "$HOME/.config/factory/internal/$FAC_INTERNAL"; export FAC_INTERNAL; }
 sc_fixture() {   # 公共夹具：每片自己建一遍——临时目录、假家目录、替身、一次性仓库，片和片之间不共享
 T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"; rm -f "$SC_LINES"' EXIT
 printf '%s\n' "$T" > "${SC_TFILE:-/dev/null}"   # 把临时目录告诉调度器：片被硬杀、自己的收尾没跑到时由调度器删
@@ -109,6 +111,7 @@ sleep "${FAKE_SLEEP:-0}"; printf '报告 %s\n%s\n' $RANDOM "${FAKE_SAY:-}" > "$3
  echo "坏在这里" > "$3/stderr.txt"; echo "${FAKE_RC:-0}" > "$3/rc"; exit "${FAKE_RC:-0}"
 E
 cp "$EN/engb" "$EN/enga"; chmod +x "$T"/bin/* "$EN"/*; export FAC_ENGINES="enga engb"; export PATH="$T/bin:$PATH"
+sc_ticket   # 各节从外面敲 run、accept 的量大：夹具发了下面这张常票，照旧真跑
 shims0="$(command -v npm);$(command -v curl);$(command -v ssh)"
 git init -q --bare "$T/o.git"; git clone -q "$T/o.git" "$T/r" 2>/dev/null; cd "$T/r" || exit 2
 echo a > a; echo 0.0.1 > VERSION; echo _tmp/ > .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
@@ -133,7 +136,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "10	+places.sh sched.sh	163" \
     "11	+places.sh +schedproj.sh +rb.sh pump.sh	133" \
     "12	pstep.sh	90" \
-    "13	dloop.sh	90"
+    "13	dloop.sh	90" \
+    "14	queue.sh	50"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）

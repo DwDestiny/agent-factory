@@ -10,6 +10,8 @@
 #     （scripts/drivers/remote.sh 的 push）。在用的、主控机上有占用登记的、工作目录有没提交改动或没推回的提交的，一律留着
 #   FAC_DISK_MIN（缺省 5，G）、FAC_INODE_MIN（缺省 10，%）：磁盘剩余、inode 剩余的下限，低于它的场所不派（scripts/places.py 的 low_space）
 set -u
+# 内部记号只在这里读一次、读完马上从环境里摘掉：工人、placing.py、驱动这些子进程的环境里永远不带它（工人沙箱里跑自检、跑 fac 照外面的规矩）。谁发的票见 internal_ok
+fac_internal="${FAC_INTERNAL:-}"; unset FAC_INTERNAL
 # 本文件所在目录的真路径：自己是软链接就逐级解开，目录里的软链接交给 cd 和 pwd -P。不用 readlink -f：旧 macOS 没有
 _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
   case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")" && pwd -P; }
@@ -61,7 +63,7 @@ CFG="${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"
 # .factory 进不进 Git 是这台机器的用户定的：项目自己的配置说了不算（它跟着仓库走）。要算，用户点头后在这个项目里跑 fac factory local --ack <用户原话>
 [ -z "$pk_loc" ] || echo "项目 .factory/config 里写了 FAC_FACTORY_LOCAL（.factory 只放本地）：这条项目自己写了不算，得这台机器的用户点头，在这个项目里跑 fac factory local --ack <用户原话> 才记" >&2
 if [ -f "$CFG/config" ]; then while IFS='=' read -r k v || [ -n "$k" ]; do
-  [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi
+  [[ "$k" =~ ^FAC_[A-Z_]+$ ]] && [ "$k" != FAC_INTERNAL ] && [ -z "${!k:-}" ] && export "$k=$v"; done < "$CFG/config"; fi   # 内部记号不收：配置文件里写了不算，只有泵和 fac 自己发票
 # 验收闸的两个旧口子关了。环境变量、机器配置里还写着的，明说不起作用；配置能传进子进程，这句只打一次
 if [ -z "${FAC_CLOSED_NOTE:-}" ]; then
   [ -z "${FAC_NO_ACCEPT:-}" ] || echo "FAC_NO_ACCEPT 这个口子关了：设了也不放行。正路：fac accept（验收后只改几行带 --short）；纯文档/版本号 land 自己认定；用户本人看过用 fac receipt <树> --user 原话" >&2
@@ -98,9 +100,46 @@ quota_wait() {
     [ -z "$stop_signal" ] || { [ "$(cut -f2 "$qf" 2>/dev/null)" != "$$" ] || rm -f "$qf"; echo "${job}：不等了，进度留在工作树里" >&2; exit "$(signal_rc "$stop_signal")"; }
     [ "$(cut -f2 "$qf" 2>/dev/null)" = "$$" ] || { echo "${job}：已经换别家接手，这边不等了" >&2; exit 75; }
   done
-  rm -f "$qf"; FAC_RESUME=$(( ${FAC_RESUME:-0} + 1 )) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
+  rm -f "$qf"; FAC_RESUME=$(( ${FAC_RESUME:-0} + 1 )) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
 }
 BK="${FAC_BACKUP_REMOTE:-backup}"
+# 内部记号：能把一件活真正跑起来（run、accept 收尾）的只有泵、调度室起的泵和 fac 自己；外面敲的转进队列（派活只留这一个入口）。
+# 记号是一张票：发的人把票号交给 FAC_INTERNAL 带过来，票在 <本机配置>/internal/<票号> 里写着给哪件活（泵发：pump.py 的 internal_ticket）；
+# fac 到手看一眼就撕掉，一张票只用一次。外面环境里带来的值没有票、票不是给这件活的，都不算（internal_ok）。
+# 写着“自检 <进程号>”的是自检夹具的常票（scripts/selfcheck/common.sh 发）：只认那个进程的子孙带着，各节从外面敲 run、accept 才照旧真跑
+fac_ticket() { local d="$CFG/internal" id; id="t-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"; [ -n "${id#t-}" ] || return 1
+  mkdir -p "$d" && printf '%s\n' "$1" > "$d/$id" && echo "$id"; }
+fac_ancestor() { local p="$PPID" i; for ((i = 0; i < 200; i++)); do [ "$p" -gt 1 ] || return 1; [ "$p" = "$1" ] && return 0
+  p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; case "$p" in ''|*[!0-9]*) return 1;; esac; done; return 1; }
+internal_ok() { local f v; case "$fac_internal" in ''|*[!A-Za-z0-9_-]*) return 1;; esac
+  f="$CFG/internal/$fac_internal"; [ -f "$f" ] || return 1; v="$(head -1 "$f" 2>/dev/null)"
+  case "$v" in
+    (自检\ *) fac_ancestor "${v#自检 }"; return $?;;
+    ("$1") rm -f "$f"; return 0;;
+    (*) return 1;;
+  esac; }
+fac_irun() { local t; t="$(fac_ticket "$1")" || die "发不出内部票：写不进 $CFG/internal。看一眼这个目录的权限"; FAC_INTERNAL="$t" exec "$0" run "$@"; }   # fac 自己重起一轮 run（换场所、等额度恢复）：新发一张票带着走
+fac_child() { local t="$1"; shift; t="$(fac_ticket "$t")" || die "发不出内部票：写不进 $CFG/internal。看一眼这个目录的权限"; FAC_INTERNAL="$t" "$0" "$@"; }   # fac 自己起子进程（verifier、accept 里的 run）
+# 放进队列以前当场核（fac add、旧写法转队列共用）：同名已在队、在跑；验收活要有“需要：”二选一和“照样要能用的”；头部点名的树要在。过不了的不放，说清怎么改
+fac_add_pre() {   # fac_add_pre <活名> <任务书> <角色>
+  local job="$1" src="$2" role="$3" r k v
+  [ ! -e "$ROOT/.factory/queue/$job/brief.md" ] || die "同名已在队列里：${job}（.factory/queue/${job}/brief.md）。要改内容直接改那份，泵按改过的派；要换成 ${src} 这份，先删掉队列里那份再来"
+  for r in "$FD/running/$job"-*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && die "同名活正在跑：${job}。等它做完，或换个活名"; done
+  [ "$role" != 验收 ] || { brief_still_ok "$src" || die "验收任务书缺“照样要能用的”一节（或这一节是空的），没放进队列。收紧权限、护栏、沙箱、路径判定时逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”"
+    python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$src" || exit $?; }   # 要不要界面没二选一：placing.ui_need 说出该写哪一行
+  for k in 作者工作树 工作树; do v="$(sed -n "s/^${k}：[[:space:]]*//p" "$src" | head -1)"; [ -z "$v" ] || [ -e "$v/.git" ] || die "任务书头部的${k}不是工作树（没有 .git）：${v}写项目根相对的路径或绝对路径"; done; return 0; }
+# 旧写法过渡一版：从外面敲 fac run、fac accept，不起工人，转成放进队列（派活只留这一个入口）。命令行上的照旧带过去，写成任务书头部；
+# 环境变量只有两个能转（FAC_FACTORY_MISMATCH → 绕过：项目配置、FAC_HOST → 场所：），别的名字点出来，不许悄悄丢。
+# 退出 64：排进去了、这件活还没跑（和跑完的退出码分开，等结果的主控分得清）
+fac_toqueue() {   # fac_toqueue <活名> <任务书> <角色> <KEY=VALUE>…
+  local job="$1" src="$2" role="$3" lost rc; shift 3
+  fac_add_pre "$job" "$src" "$role"
+  lost="$(env | cut -d= -f1 | grep '^FAC_' | grep -vxE 'FAC_FACTORY_MISMATCH|FAC_HOST|FAC_LEAD|FAC_CLOSED_NOTE' | sort | tr '\n' ' ')"
+  local kv; tqs=(); for kv in "$@"; do tqs+=(--set "$kv"); done
+  python3 "$HERE/pump.py" --root "$ROOT" --add "$job" "$src" ${tqs[@]+"${tqs[@]}"}; rc=$?; [ "$rc" = 0 ] || exit "$rc"
+  echo "fac $cmd 是旧写法，下一版删掉：这次没起工人。新写法：角色、引擎、时限这些写在任务书头部，fac add $job 放进队列，fac pump 等结果"
+  [ -z "$lost" ] || echo "这些环境变量带不进队列，这次没起作用（泵起这件活时读不到你现在的环境）：${lost}。能写进任务书头部的只有 角色、引擎、资源、需要、依赖、优先、时限、最前、场所、工作树、作者工作树、短验收、绕过：项目配置 <理由>"
+  exit 64; }
 proj() { basename "$ROOT"; }
 # 项目自己的规矩放在项目里：<项目根>/.factory/{rules.md,header.md,weeds.md,evidence.sh}。工厂 skill 只放通用的东西。
 # 在工作树里跑、项目根还没有这份文件时（.factory 是这条分支才加进仓库的，还没合进主线），用工作树里那份；项目根有的以它为准
@@ -830,10 +869,10 @@ for l in sys.stdin:
     held_say "$f" "$pl" "$cn" "$drv" "$cx" "$hj" "$he" "$role" "$hwt" "$htmo"
   done
 }
-case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt) need=2;; hold|wt|next|ci|verifier|plan|issue) need=1;; *) need=0;; esac
+case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt) need=2;; hold|wt|next|ci|verifier|plan|issue|add) need=1;; *) need=0;; esac
 # 活名会拼进路径（任务书、输出目录、要删的旧目录），带 / 或 .. 的会跑到别处去
 okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; *[[:space:]]*|*[\$\`\"\'\\\;\&\|\<\>\(\)\*\?]*) die "活名不对：${1}。不能带空格、引号、\$ 和别的命令行记号（它要拼进远程脚本）";; esac; }
-case "$cmd" in run|go|fits) okjob "${2:-}";; accept|ready|plan) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
+case "$cmd" in run|go|fits) okjob "${2:-}";; accept|ready|plan|add) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
 [ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in
 agents)
@@ -979,14 +1018,17 @@ go)
 run)
   # fac run 自己的退出码（工人的退出码原样透传，不算在内）：2 用法错、闸门拦下；70 工人进程没确认停干净；73 上次没收干净、不重派；74 同上（选场所时发现）；
   # 75 排队超时，或发出去才发现没派出去且不再重派；76 远程失联；77 任务书点名的材料读不到（工作树外的路径、提交、分支），没派；124 限时到了被掐断
-  eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-}"; role="${5:-作者}"
-  case "$tmo" in 作者|审查|验收|设计|调研) role="$tmo"; tmo="${5:-}";; esac   # 秒可以省：第 4 个直接写角色也认
+  eng="${1:?引擎}"; job="${2:?活名}"; wt="${3:?工作树}"; tmo="${4:-}"; role="${5:-作者}"; tmo_arg="$tmo"
+  case "$tmo" in 作者|审查|验收|设计|调研) role="$tmo"; tmo="${5:-}"; tmo_arg="";; esac   # 秒可以省：第 4 个直接写角色也认
   # 没给秒的照任务书写的“时限：N 分钟”，任务书也没写的一小时
   bmin="$(sed -nE 's/^[-* ]*时限(：|:)[^0-9]{0,24}([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
   [ -n "$tmo" ] || { [ -n "$bmin" ] && [ "$bmin" -gt 0 ] && tmo=$((10#$bmin*60)) || tmo=3600; }
   case "$tmo" in *[!0-9]*) die "时限要写整数秒，给的是“${tmo}”。用法：fac run <引擎> <活名> <工作树> [秒] [角色]";; esac
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
+  # 外面敲的（没有泵发的票）：不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
+  internal_ok "$job" || { tq=("角色=$role" "引擎=$eng" "工作树=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
+    [ -z "$fac_mismatch_cli" ] || tq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || tq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$b" "$role" "${tq[@]}"; }
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
   tmp_real "$wt" "$role"
@@ -1323,7 +1365,7 @@ PYM
       echo "prepare 失败（rc=${rc}）：${matsay}。不冷却 ${place_name}，这件活这一轮不再选它，换处重选（没处可换就排队）" | tee -a "$out/placement.txt" >&2
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
       unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
-      FAC_MAT_SKIP="${FAC_MAT_SKIP:+$FAC_MAT_SKIP$'\n'}$place_name"$'\t'"$(grep -m1 '^FACMATSKIP ' "$out/driver-prepare.log" | cut -d' ' -f2-)" FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
+      FAC_MAT_SKIP="${FAC_MAT_SKIP:+$FAC_MAT_SKIP$'\n'}$place_name"$'\t'"$(grep -m1 '^FACMATSKIP ' "$out/driver-prepare.log" | cut -d' ' -f2-)" FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
     fi
     if [ "$prot" = 1 ]; then
       if grep -q '^重派保护：.*内容也不同' "$out/driver-push.log" 2>/dev/null; then
@@ -1340,7 +1382,7 @@ PYM
       python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
       unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
-      FAC_RETRY=$((tryn+1)) exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
+      FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
     fi ;;
   esac
   if [ "$drv_notdispatched" = 1 ]; then
@@ -1353,7 +1395,7 @@ PYM
       python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "poll 没派出去" >/dev/null 2>&1 || :
       release_lease; lease_file=""; rm -f "$rf" "$rg_"
       unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
-      FAC_POLL_RETRY=1 exec "$0" run "$eng" "$job" "$wt" "$tmo" "$role"
+      FAC_POLL_RETRY=1 fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
     fi
   fi
   if [ "${FAC_LOCAL_RUN:-}" != on ] && git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
@@ -1607,17 +1649,21 @@ verifier)
   # 给项目建验收 skill：派一个工人照通用守则建。建好后当普通改动验收、合并。
   eng="${1:?引擎}"; job=verifier; w="$ROOT/_tmp/wt-$job"; [ -d "$w" ] || "$0" wt "$job" || die "建不出工作树"
   mkdir -p "$FD/$job"; { cat "$REF/acceptance-build.md"; printf '\n## 这次\n项目名：%s。工作树：%s。\n' "$(proj)" "$w"; [ -s "$FD/$job/extra.md" ] && cat "$FD/$job/extra.md"; } > "$FD/$job/brief.md"
-  "$0" run "$eng" "$job" "$w" "${2:-1800}" 作者; rc=$?
+  fac_child "$job" run "$eng" "$job" "$w" "${2:-1800}" 作者; rc=$?
   for d in "$w"/.agents/skills/verify-*; do bash "$HERE/verify-check.sh" "$d" || rc=1; done; exit $rc ;;
 accept)
   # 派验收：在作者那份提交上另建工作树，换一家来验。验的是哪份改动、谁写谁验、判定和证据都记下，回执据此开。--short（或任务书写“短验收：”）只验上次 VERIFIED 以后新改的差异
   short=0; AA=(); i=0
   for a in "$@"; do case "$a" in --short) short=1;; *) i=$((i+1)); AA[i]="$a";; esac; done
   set --; for ((i=1;i<=${#AA[@]};i++)); do set -- "$@" "${AA[i]}"; done
-  job="${1:?活名}"; eng="${2:?引擎}"; src="$(wtpath "${3:?作者的工作树}")"; tmo="${4:-3600}"
+  job="${1:?活名}"; eng="${2:?引擎}"; src="$(wtpath "${3:?作者的工作树}")"; tmo="${4:-3600}"; tmo_arg="${4:-}"
   [ -s "$FD/$job/brief.md" ] || die "先照 templates/brief-acceptance.md 写 $FD/$job/brief.md"
   brief_still_ok "$FD/$job/brief.md" || block 验收任务书 "$job" "验收任务书缺“照样要能用的”一节（或这一节是空的），没开工。收紧权限、护栏、沙箱、路径判定时，逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”。照这样补进任务书正文："$'\n'"## 照样要能用的"$'\n'"没有收紧"$'\n'"队列里已有的老任务书也照这两行补进 .factory/queue/<活名>/brief.md 正文，再让泵派"
   grep -q '^短验收：' "$FD/$job/brief.md" 2>/dev/null && short=1
+  # 外面敲的（没有泵发的票）：不建验收工作树、不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
+  internal_ok "$job" || { aq=("角色=验收" "引擎=$eng" "作者工作树=$src"); bmin="$(sed -nE 's/^[-* ]*时限(：|:)[^0-9]{0,24}([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
+    { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && aq+=("时限=$(( (tmo + 59) / 60 )) 分钟"); [ "$short" = 0 ] || aq+=("短验收=是")
+    [ -z "$fac_mismatch_cli" ] || aq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || aq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$FD/$job/brief.md" 验收 "${aq[@]}"; }
   # 验收要不要界面是二选一：任务书没写、项目 .factory/config 也没声明，就不建验收工作树、不派，说清写哪一行（判断和 fac plan 同在 placing.ui_need）
   python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$FD/$job/brief.md" || exit $?
   samples_ok   # 受控样板（FAC_SAMPLES）设了却不在：停下说清，不派
@@ -1655,7 +1701,7 @@ accept)
   ev="$FD/$job/evidence-$ts"; mkdir -p "$ev"
   # 起止负载先在主控机各取一次攥着（load_cap），派完知道落在哪台机器上了再写 load.txt（load_lines）；派的时候把上一轮审查的阻断和中带上
   c0="$(load_cap)"
-  FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")$short_note" "$0" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
+  FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")$short_note" fac_child "$job" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
   c1="$(load_cap)"
   # 这一轮落在哪：最后一次选场所的结果（场所名、类型、连接、驱动、通道、占用）。没选上就是没派出去，没有执行机
   IFS=$'\x1f' read -r pl ty pconn pdrv pcx plf < <(python3 - "$FD/$job/out-$eng/placement.json" <<'PYSEL' 2>/dev/null
@@ -2129,7 +2175,7 @@ sweep)
   # 抽几件最近干完的活，换一家给过程打分
   python3 "$HERE/audit.py" sample "$FD" "${FAC_GRADE_N:-3}" "$eng" > "$FD/$job/sample.tsv"
   [ -s "$FD/$job/sample.tsv" ] && { sed "s#<产出>#$FD/$job/grades.tsv#g" "$SKD/assets/templates/brief-grade.md"; sed 's/^/- /' "$FD/$job/sample.tsv"; } >> "$FD/$job/brief.md"
-  echo "派 $eng 巡园：$job"; echo "等结果时自己看一遍：fac said"; exec "$0" run "$eng" "$job" "$ROOT" 2700 调研 ;;
+  echo "派 $eng 巡园：$job"; echo "等结果时自己看一遍：fac said"; FAC_INTERNAL="$(fac_ticket "$job")" exec "$0" run "$eng" "$job" "$ROOT" 2700 调研 ;;
 result)
   # 一件活这一轮的结果，三段制表符隔开：退出码、结论（YES、NO、判不了，没写是空）、out 目录。泵从这里读结论，不自己解析报告：读结果只此一个入口
   [ -n "${1:-}" ] || die "少了参数。用法：fac result <活名>"; okjob "$1"; round_result "$1" ;;
@@ -2188,8 +2234,15 @@ swept) nw="$(ls -t "$FD"/garden-sweep-*/weeds-new.md 2>/dev/null | head -1)"; W=
   if [ -s "$gd/grades.tsv" ]; then python3 "$HERE/audit.py" grades "$FD" "$gd" "$W" || exit 1
   elif [ -s "$gd/sample.tsv" ] && [ ! -e "$gd/grades.done.tsv" ]; then echo "提醒：这次巡园没交过程打分（$gd/grades.tsv）"; fi
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;
+add)
+  # 派活只有一个入口：放进队列。任务书写在 _tmp/factory/<活名>/brief.md，角色、引擎、时限、放哪台、急不急、短验收都在开头几行（写法见 assets/templates/brief-author.md），
+  # 这里核一遍、写错当场说，再放进 .factory/queue/<活名>/。泵和调度室从队列派；等结果用 fac pump。真正的派工（run、accept 收尾）成了内部零件，外面敲的也转到这里
+  job="${1:?活名}"; [ $# -eq 1 ] || die "用法：fac add <活名>。角色、引擎、时限这些写在任务书头部，命令行不带"
+  src="$FD/$job/brief.md"; [ -s "$src" ] || die "任务书不存在或为空：${src}照 $SKD/assets/templates/brief-author.md 写好再来"
+  fac_add_pre "$job" "$src" "$(sed -n 's/^角色：[[:space:]]*//p' "$src" | head -1 | awk '{print $1}')"
+  python3 "$HERE/pump.py" --root "$ROOT" --add "$job" "$src"; exit $? ;;
 pump)
-  # 持续派活的泵：收 .factory/queue/ 里的任务书，放得下就后台起 fac run，结束按角色接下一步，要人判断就退出叫醒。fac pump [最多分钟]
+  # 持续派活的泵：收 .factory/queue/ 里的任务书（fac add 放进来的），放得下就后台起 fac run，结束按角色接下一步，要人判断就退出叫醒。fac pump [最多分钟]
   # --step --max N：调度室每轮叫一次的一步（打一行 JSON）；调度室在跑时不带 --step 的 fac pump 只等叫醒事件（见 pump.py 文件头）
   exec python3 "$HERE/pump.py" --root "$ROOT" "$@" ;;
 status)
