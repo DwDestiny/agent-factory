@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """验收回执的改动指纹：一份按改动内容（不看上下文），一份给代码留上下文。
 
-用法：receiptid.py <工作树> [diff 范围]。输出四列，用单元分隔符（\\x1f）隔开；receiptid.py --classify <工作树> [diff 范围] 只打认定结果（docs/version，都不是就空行）：
+用法：receiptid.py <工作树> [diff 范围]。输出四列，用单元分隔符（\\x1f）隔开；receiptid.py --classify <工作树> [diff 范围] 只打认定结果（docs/version，都不是就空行）；
+     receiptid.py --each <工作树>：范围从标准输入一行一个读，一行范围出一行四列（一次算几十段，比一段起一次进程快得多，结果和一段一段算的一样）：
   1. 内容指纹：U0 diff 的 git patch-id（行号、上下文不参与；文档变基后隔壁行变了也不变）
   2. 代码上下文指纹：只取非文档文件，带默认 3 行上下文的原始 diff 摘要（行号也在内，任何挪动、周围被换都变）
   3. 旧指纹：全量 diff 的 git patch-id（旧版回执按它开）
@@ -124,11 +125,27 @@ def classify(wt, range_spec, paths):
     return ""
 
 
+def ids(wt, range_spec):
+    """一个范围的四列：内容指纹、代码上下文指纹、旧指纹、有没有代码文件。"""
+    paths = changed_paths(wt, range_spec)
+    zero = patch_id(diff_bytes(wt, range_spec, 0))
+    legacy = patch_id(diff_bytes(wt, range_spec))
+    code = [p for p in paths if not is_doc(p)]
+    code_diff = diff_bytes(wt, range_spec, None, code) if code else b""
+    ctx = hashlib.sha256(code_diff).hexdigest() if code_diff.strip() else ""
+    return "\x1f".join((zero, ctx, legacy, "1" if code else "0"))
+
+
 def main(argv):
     classify_mode = len(argv) > 1 and argv[1] == "--classify"
     args = argv[2:] if classify_mode else argv[1:]
+    if len(argv) > 2 and argv[1] == "--each":
+        wt = argv[2]
+        for range_spec in sys.stdin.read().split("\n"):
+            if range_spec.strip(): print(ids(wt, range_spec.strip()))
+        return 0
     if len(args) < 1 or len(args) > 2:
-        sys.stderr.write("用法：receiptid.py [--classify] <工作树> [diff 范围]\n")
+        sys.stderr.write("用法：receiptid.py [--classify] <工作树> [diff 范围]；--each <工作树> 的范围从标准输入一行一个读\n")
         return 2
     wt = args[0]
     range_spec = args[1] if len(args) == 2 else "HEAD"
@@ -136,12 +153,7 @@ def main(argv):
     if classify_mode:
         print(classify(wt, range_spec, paths))
         return 0
-    zero = patch_id(diff_bytes(wt, range_spec, 0))
-    legacy = patch_id(diff_bytes(wt, range_spec))
-    code = [p for p in paths if not is_doc(p)]
-    code_diff = diff_bytes(wt, range_spec, None, code) if code else b""
-    ctx = hashlib.sha256(code_diff).hexdigest() if code_diff.strip() else ""
-    print("\x1f".join((zero, ctx, legacy, "1" if code else "0")))
+    print(ids(wt, range_spec))
     return 0
 
 

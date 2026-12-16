@@ -178,6 +178,30 @@ def release_lease(path, pid=None):
         return False
 
 
+def quota_waiting(root, job, engine):
+    """这件活是不是真有进程在等额度恢复：登记在，等的那个进程还活着，恢复时刻也没过去太久。进程被强杀会留下登记，光看文件在不在，真卡住的就被瞒掉了。"""
+    try:
+        with open(os.path.join(root, "_tmp", "factory", "quota-wait", "{}@{}".format(job, engine)), encoding="utf-8") as fh:
+            f = fh.read().rstrip("\n").split("\t")
+        return quota_row_alive(f)
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def quota_row_alive(f, grace=900):
+    """等额度登记的一行（恢复时刻、进程号、…）还算不算数。到点以后有一两分钟错开，宽放一刻钟。"""
+    try:
+        until, pid = int(f[0]), int(f[1])
+    except (ValueError, IndexError):
+        return False
+    if not 0 < until < 10 ** 10:
+        return False   # 时刻写坏了
+    start = process_start(pid) if pid > 0 else ""
+    if len(f) > 7 and f[7] and start != f[7]:
+        return False   # 进程号被别的进程顶了：等的那个早不在了
+    return start != "" and time.time() <= until + grace
+
+
 def worker_done_at(out, since=0):
     """工人这一轮什么时候干完的（时间戳，没干完是 0）。远程的活先写 worker-rc，拉回、清理全完才写 rc，所以两个都看，取早的。"""
     ts = []
@@ -956,6 +980,48 @@ def cap_count(engine, leases):
     """账号并发数的是自己机器上这家工人在跑的件数：构建活不算，插件 meta 写了 account_cap=no 的场所（借来的别家机器）不算。"""
     return sum(1 for x in leases if x.get("engine") == engine and x.get("kind") != "build" and not x.get("idle")
                and plugin_meta(x.get("place_type", "")).get("account_cap") != "no")
+
+
+def cap_limit(engine):
+    """这家工人的账号并发上限：FAC_CAP_<工人>（环境变量优先，其次本机 config），没配就照 WORKER_CAPS 的缺省。"""
+    if engine in WORKER_CAPS:
+        cap = WORKER_CAPS[engine]
+    else:
+        cap = None
+    v = _cfg("FAC_CAP_" + engine.upper().replace("-", "_"))
+    if v:
+        try:
+            cap = int(v)
+        except ValueError:
+            pass
+    return cap
+
+
+def cap_full_engines():
+    """同时上限已满的工人（给 fac next 选人时绕开）。"""
+    names = set(WORKER_CAPS)
+    names.update((os.environ.get("FAC_ENGINES") or "").replace(",", " ").split())
+    for k in list(os.environ) + _cfg_keys():
+        if k.startswith("FAC_CAP_"):
+            names.add(k[8:].lower().replace("_", "-"))
+    leases = active_leases(read_leases())
+    for x in leases:
+        if x.get("engine"):
+            names.add(x["engine"])
+    full = []
+    for n in sorted(names):
+        cap = cap_limit(n)
+        if cap is not None and cap_count(n, leases) >= cap:
+            full.append(n)
+    return full
+
+
+def _cfg_keys():
+    try:
+        with open(os.path.join(CFG, "config"), encoding="utf-8") as f:
+            return [line.split("=", 1)[0].strip() for line in f if "=" in line]
+    except OSError:
+        return []
 
 def pid_rows(rows):
     return [x for x in rows or [] if process_alive(x.get("pid", 0), x.get("proc_start", ""))]
@@ -1859,6 +1925,7 @@ def main(argv):
     add_common(p)
     p.add_argument("--poll", type=float, default=QUEUE_POLL)
     p.add_argument("--max-wait", type=float, default=QUEUE_MAX)
+    p = sub.add_parser("capfull")   # fac next 选人前问：哪些家同时上限满了（一行一个名字）
     p = sub.add_parser("cooldown")
     p.add_argument("--place", required=True)
     p.add_argument("--project", required=True)
@@ -1884,6 +1951,8 @@ def main(argv):
     p = sub.add_parser("ui")   # fac accept 建验收工作树之前先问：这件验收要不要界面定了没有
     p.add_argument("--root", required=True)
     p.add_argument("--brief", required=True)
+    p = sub.add_parser("placetype")   # fac sweep 用：这个名字的场所是哪一类（local 是本机；没登记的名字打空行，由 fac run 去说没有这个场所）
+    p.add_argument("--name", required=True)
     p = sub.add_parser("held")   # 同名活有没有保留着的占用：有一行 JSON（登记各项加这处由谁驱动），没有退出 1；--all 列出全部保留的占用，一行一个
     p.add_argument("--root", required=True)
     p.add_argument("--job", default="")
@@ -1899,6 +1968,17 @@ def main(argv):
     args = ap.parse_args(argv)
     if args.cmd == "release":
         return 0 if release_lease(args.path, args.pid) else 1
+    if args.cmd == "placetype":
+        # local（fac run 也认这个写法）就是本机；别的按登记里的名字找，同名几类的都打出来（一行一类）。没登记的不在这儿报错
+        rows = places_mod.read_places()
+        types = ["local"] if args.name == "local" else sorted({x["type"] for x in rows if x["name"] == args.name})
+        for t in types:
+            print(t)
+        return 0
+    if args.cmd == "capfull":
+        for n in cap_full_engines():
+            print(n)
+        return 0
     if args.cmd == "material":
         saved = os.environ.pop("FAC_NO_MATERIAL_CHECK", None)
         try:

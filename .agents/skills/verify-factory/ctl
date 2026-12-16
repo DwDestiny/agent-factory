@@ -53,7 +53,7 @@ check)
   bash -n "$root/scripts/fac" || die "scripts/fac 过不了 bash -n"
   [ -x "$root/scripts/fac" ] || die "scripts/fac 没有可执行位"
   git -C "$root" ls-files --error-unmatch scripts/fac >/dev/null 2>&1 || die "scripts/fac 不是这个工作树的跟踪文件"
-  HOME="$w/home" XDG_CONFIG_HOME="$w/home/.config" XDG_RUNTIME_DIR="$w/run" FAC_COMMANDS=off bash "$root/scripts/fac" help 2>/dev/null | grep -q 'fac run' || die "fac help 里没有 fac run 入口"
+  HOME="$w/home" XDG_CONFIG_HOME="$w/home/.config" XDG_RUNTIME_DIR="$w/run" FAC_COMMANDS=off bash "$root/scripts/fac" help 2>/dev/null | grep -q 'fac add' || die "fac help 里没有 fac add 入口"
   [ -d "$w" ] || die "夹具不在：${w}（先 ctl setup）"
   for eng in fakealpha fakebeta; do
     f="$w/home/.config/factory/engines/$eng"

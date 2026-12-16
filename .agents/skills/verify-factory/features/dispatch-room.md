@@ -12,7 +12,7 @@
 
 ## 怎么到这里
 
-`ctl setup` 的假家目录里放两个假项目，各自 `fac init`、写 `.factory/goal.md`，`fac dispatch join`，再往各自 `.factory/queue/<活名>/brief.md` 放任务书（头部“角色：”“引擎：”“资源：”）。调度室用前台方式 `fac dispatch run`，日志落文件。**不碰真 `~/.config/factory`，不在验收机上 `fac dispatch on`**：它装的是真的用户服务。
+`ctl setup` 的假家目录里放两个假项目，各自 `fac init`、写 `.factory/goal.md`，`fac dispatch join`，再往各自 `.factory/queue/<活名>/brief.md` 放任务书（头部“角色：”“类型：”“资源：”）。调度室用前台方式 `fac dispatch run`，日志落文件。**不碰真 `~/.config/factory`，不在验收机上 `fac dispatch on`**：它装的是真的用户服务。
 
 ## 怎么操作
 

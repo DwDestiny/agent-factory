@@ -46,6 +46,9 @@ FAC_LOCAL_RUN=on FAC_QUOTA_JITTER=1 FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 
 rm -f "$X/_tmp/half"; echo "$(( $(date +%s)+600 )) 五小时额度" > "$QC/engz"
 FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
 for i in $(seq 50); do [ -f _tmp/factory/quota-wait/qz@engz ] && break; sleep 0.1; done; bash "$F" health 2>&1 | grep -q '等额度：qz（engz' && b=0
+# 进程号被别的进程顶了、登记写坏了：health 说没人等着了，不说“自动接着跑”（负向核对：只 kill -0，红）
+printf '4102444800\t%s\tengz\tqzp\t%s\t60\t调研\t别的时候起的\n' "$$" "$X" > _tmp/factory/quota-wait/qzp@engz; printf '坏的\t%s\tengz\tqzq\t%s\t60\t调研\n' "$$" "$X" > _tmp/factory/quota-wait/qzq@engz; printf '999999999999999999999\t%s\tengz\tqzr\t%s\t60\t调研\n' "$$" "$X" > _tmp/factory/quota-wait/qzr@engz
+bash "$F" health > "$T/oq" 2>&1; has "$(cat "$T/oq")" '等额度的 qzp（engz）没人等着了' && has "$(cat "$T/oq")" '等额度的 qzq（engz）没人等着了' && has "$(cat "$T/oq")" '等额度的 qzr（engz）没人等着了' || b=1; rm -f _tmp/factory/quota-wait/qzr@engz _tmp/factory/quota-wait/qzp@engz _tmp/factory/quota-wait/qzq@engz
 printf '%s\t1\tengz\tqz@b\t%s\t60\t调研\n' "$(date +%s)" "$X" > _tmp/factory/quota-wait/qz@b@engz
 FAC_LOCAL_RUN=on bash "$F" run enga qz "$X" 60 调研 > "$T/o" 2>&1; wait "$qp"; [ $? = 75 ] && has "$(cat "$T/o2")" '已经换别家接手' && [ ! -f "$X/_tmp/half" ] && [ -f _tmp/factory/quota-wait/qz@b@engz ] && c=0; rm -f _tmp/factory/quota-wait/qz@b@engz "$X/_tmp/round1"
 d=1; FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
@@ -322,6 +325,26 @@ mv _tmp/factory/holds/factory-x "$T/holdx-nv"; land; nvrc=$?; nvmsg="$(cat "$T/o
 ok "末轮是 INCONCLUSIVE、NOT_VERIFIED 的分支没有回执，land 一样拒绝" $rnv
 # 写了没走到的地图行：照收 VERIFIED，每行挂成合并前条件（负向核对：拿掉 vskip 那一行，holds 里没有这一行，红）
 FAKE_SKIP='下单｜小程序入口' acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; grep -qx '没走到的功能地图行：下单｜小程序入口' _tmp/factory/holds/factory-x; q=$?; [ "$p" = VERIFIED ] && [ "$q" = 0 ]; ok "verdict 写了没走到的地图行：照收 VERIFIED，每行挂成合并前条件" $?
+# 没走到的地图行里原因写着“与本改动无关”的合成一条（验收人判定无关的地图行（N 行）：甲、乙），开回执前主幕僚兑现这一条就行；没写原因的、写走不到的、地图里对不上这一行的照旧逐条挂；
+# 改动碰到的文件在地图那一行（README 那一行和它指向的说明）里列着却写成无关的，不并进汇总、单独挂并点名改动碰到了哪个文件；汇总那条没兑现合并照拦
+# （负向核对：hold_skips 换回逐条挂，汇总那条没有，第一句红；去掉查文件那一步，“改动碰到了 x”那句红；合并不拦，后两句红）
+mk sk1 sk1; echo 两遍 > _tmp/wt-sk1/x; printf -- '- [支付](pay.md)\n- [登录](login.md)\n' >> _tmp/wt-sk1/.agents/skills/verify-x/features/README.md
+for fd in pay login; do printf '## 子功能\n走一遍\n## 怎么到这里\ny\n## 怎么操作\ny\n## 容易看错的地方\ny\n' > "_tmp/wt-sk1/.agents/skills/verify-x/features/$fd.md"; done
+git -C _tmp/wt-sk1 add -A; git -C _tmp/wt-sk1 commit -qm 地图
+mkdir -p _tmp/factory/sk1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/sk1/brief.md
+skacc() { rm -f _tmp/factory/holds/factory-sk1; FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED FAKE_SKIP="$1" bash "$F" accept sk1 enga _tmp/wt-sk1 60 > "$T/o" 2>&1; }
+skn() { grep -c . _tmp/factory/holds/factory-sk1 2>/dev/null || echo 0; }
+skacc $'支付：与本改动无关\n- 下单：与本改动无关\n- 登录：环境起不来\n- 退款：与本改动无关'; ra=$?
+[ "$(skn)" = 4 ] && grep -qx '验收人判定无关的地图行（1 行）：支付' _tmp/factory/holds/factory-sk1 && grep -qx '没走到的功能地图行：下单：与本改动无关（改动碰到了 x）' _tmp/factory/holds/factory-sk1 && grep -qx '没走到的功能地图行：登录：环境起不来' _tmp/factory/holds/factory-sk1 && grep -qx '没走到的功能地图行：退款：与本改动无关' _tmp/factory/holds/factory-sk1 && has "$(cat "$T/o")" '合成了一条合并前条件' && has "$(cat "$T/o")" '改动碰到了地图那一行里列着的文件' && has "$(cat "$T/o")" '地图里对不上这几行'; ra=$?
+skacc $'支付: 与本改动无关\n- 登录：与本改动无关\n- 下单：环境起不来'
+[ "$(skn)" = 2 ] && grep -qx '验收人判定无关的地图行（2 行）：支付、登录' _tmp/factory/holds/factory-sk1 && grep -qx '没走到的功能地图行：下单：环境起不来' _tmp/factory/holds/factory-sk1 && [ "$(cut -f6 _tmp/factory/sk1/accept.tsv)" = VERIFIED ] && has "$(cat "$T/o")" '验收人判定无关的地图行（2 行）：支付、登录'; rb=$?
+bash "$F" land _tmp/wt-sk1 标题 "$T/body" > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" 有条件没兑现; c1=$?
+bash "$F" hold factory/sk1 --done '没走到的功能地图行：下单：环境起不来 → 起来了 → 做到' >/dev/null 2>&1; [ "$(skn)" = 1 ]
+bash "$F" land _tmp/wt-sk1 标题 "$T/body" > "$T/o" 2>&1; a2=$?; has "$(cat "$T/o")" '验收人判定无关的地图行（2 行）：支付、登录'; c2=$?
+[ $ra = 0 ] && [ $rb = 0 ] && [ $a -ne 0 ] && [ $c1 = 0 ] && [ $a2 -ne 0 ] && [ $c2 = 0 ]; r=$?
+[ $r = 0 ] || { echo "--地图行汇总 $ra/$rb/$a/$c1/$a2/$c2--"; cat "$T/o"; cat _tmp/factory/holds/factory-sk1 2>&1; }
+ok "没走到的地图行写着“与本改动无关”的合成一条，其余照旧逐条挂；改动碰到地图那一行里列着的文件的不并进汇总、点名；汇总那条没兑现合并照拦" $r
+git worktree remove --force _tmp/wt-sk1 2>/dev/null; git branch -qD factory/sk1 2>/dev/null; rm -rf _tmp/factory/sk1 _tmp/factory/holds/factory-sk1
 # verdict 找两处：写进被验收的工作树 _tmp/evidence 也收得到，搬进证据目录并说一声（负向核对：pick_verdict 不看被验收的工作树，红）
 FAKE_EVD="$X/_tmp/evidence" acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '已搬进证据目录'; q=$?; [ "$(cut -f7 _tmp/factory/a1/accept.tsv)" -ge 1 ] && [ "$p" = VERIFIED ] && [ "$q" = 0 ]; ok "verdict 写在被验收的工作树 _tmp/evidence：搬进证据目录、说一声，照收" $?
 # 上一轮留在被验收的工作树里的 verdict（旧令牌），这一轮验收人没写 verdict：不能拿它顶（负向核对：同查令牌那一段）

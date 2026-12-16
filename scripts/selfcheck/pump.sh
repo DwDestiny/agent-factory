@@ -74,7 +74,7 @@ echo "$rc" > "$out/rc"; exit "$rc"
 E
 cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
-qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
+qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
 killgrp() { local i; [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || return 0; for i in $(seq 100); do kill -0 -- -"$1" 2>/dev/null || return 0; sleep 0.1; done; }   # 等整组真退了才往下走：它的 git 还占着 index.lock，下一条一提交就撞上（苹果 CI 上撞到过）   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
@@ -121,20 +121,20 @@ rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 21. 一件结束 YES（作者交了）：accept.md/review.md 同时入队同一件事，派出去都不是作者那家，双 YES 进 ready.tsv
 #     （三件各要 0.5 核 1G，本机钉 4 核空 4、内存 8G，够同时派）
-mkdir -p .factory/queue/pd; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
-printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pd/accept.md
-printf '角色：审查\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pd/review.md
+mkdir -p .factory/queue/pd; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
+printf '角色：验收\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pd/accept.md
+printf '角色：审查\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pd/review.md
 start_pump
 waitfor 'grep -q "	pd" .factory/queue/ready.tsv 2>/dev/null'; a=$?
 waitfor 'grep -q "派：pd-审查（devin" "$T/pump.out" 2>/dev/null && grep -q "派：pd-验收（devin" "$T/pump.out" 2>/dev/null'; b=$?
 stop_pump
 [ $a = 0 ] && [ $b = 0 ]; ok "泵矩阵·结束 YES 有空位：验收审查同时入队同时派（不是作者那家），双 YES 进待合并" $?
 # 双 YES 后同名同文再入队不重跑，叫醒等合并；内容改过的照派新一轮
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd/brief.md
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; c=$?
 tail -1 "$T/pump.out" | grep -q '^叫醒：已双 YES，等合并'; d=$?
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n改过的内容\n' > .factory/queue/pd/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n改过的内容\n' > .factory/queue/pd/brief.md
 start_pump
 waitfor 'grep -q "^派：pd（zcode" "$T/pump.out" 2>/dev/null'; e=$?
 fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("pd",{}).get("pid",""))' 2>/dev/null)
@@ -143,7 +143,7 @@ stop_pump; killgrp "$fpid"
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pd _tmp/factory/pd-验收 _tmp/factory/pd-审查 _tmp/wt-pd
 
 # 22. 结束 YES 没空位：验收审查照入队但派不出去（要 99 核，超过本机钉的 4 核），留在队列里等
-mkdir -p .factory/queue/pd2; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd2/brief.md
+mkdir -p .factory/queue/pd2; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pd2/brief.md
 printf '角色：验收\n资源：cpu=99 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pd2/accept.md
 printf '角色：审查\n资源：cpu=99 mem=1\n# 审\n' > .factory/queue/pd2/review.md
 start_pump
@@ -181,7 +181,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases"
 # 26. 环境失败重派后没空位（活要 99 核）：任务书回到队列里等，不丢、不重起、不叫醒
 dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')
 mkdir -p _tmp/factory/pf2/out-zcode .factory/pump
-printf '角色：作者\n引擎：zcode\n资源：cpu=99 mem=1\n# 任务\n' > _tmp/factory/pf2/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=99 mem=1\n# 任务\n' > _tmp/factory/pf2/brief.md
 printf '3' > _tmp/factory/pf2/out-zcode/rc; printf '报告\n' > _tmp/factory/pf2/out-zcode/stdout.txt
 python3 -c 'import json,time,sys; json.dump({"inflight":{"pf2":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
@@ -222,8 +222,8 @@ rm -rf .factory/queue .factory/pump
 # 30. 额度尽：结束的活带 quota-exhausted 标记，退出叫醒
 dp=$(python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)')
 mkdir -p _tmp/factory/pq/out-zcode .factory/pump
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > _tmp/factory/pq/brief.md
-printf '0' > _tmp/factory/pq/out-zcode/rc; : > _tmp/factory/pq/out-zcode/quota-exhausted.txt
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > _tmp/factory/pq/brief.md
+printf '1' > _tmp/factory/pq/out-zcode/rc; : > _tmp/factory/pq/out-zcode/quota-exhausted.txt
 python3 -c 'import json,time,sys; json.dump({"inflight":{"pq":{"pid":int(sys.argv[1]),"engine":"zcode","role":"作者","started":time.time()}},"env_retries":{},"verdicts":{},"rounds":{}},open(".factory/pump/state.json","w"))' "$dp"
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
@@ -232,7 +232,7 @@ tail -1 "$T/pump.out" | grep -q '^叫醒：额度尽'; b=$?
 rm -rf .factory/queue .factory/pump _tmp/factory/pq
 
 # 31. 头部写错：指明哪一行；角色或引擎写错叫任务书写错，不叫修好机器
-mkdir -p .factory/queue/ph1; printf '角色: 审查\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/ph1/brief.md
+mkdir -p .factory/queue/ph1; printf '角色: 审查\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/ph1/brief.md
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '第 1 行' "$T/pump.out"; b=$?
@@ -247,7 +247,7 @@ start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; e=$?
 grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '角色写错' "$T/pump.out" && ! grep -q '修好机器' "$T/pump.out"; f=$?
 rm -rf .factory/queue .factory/pump
-mkdir -p .factory/queue/ph0; printf '引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/ph0/brief.md
+mkdir -p .factory/queue/ph0; printf '引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/ph0/brief.md
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; g=$?
 grep -q '^叫醒：任务书写错' "$T/pump.out" && grep -q '缺 角色：行' "$T/pump.out" && ! grep -q '修好机器' "$T/pump.out"; h=$?
@@ -362,7 +362,7 @@ import os, sys, tempfile
 import pump
 d = tempfile.mkdtemp(); p = os.path.join(d, "brief.md")
 def parse(extra):
-    open(p, "w", encoding="utf-8").write("角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n" + extra + "# 任务\n")
+    open(p, "w", encoding="utf-8").write("角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n" + extra + "# 任务\n")
     r = pump.parse_brief(p); return r["errors"], r["bypass"], r["bypass_outside"]
 assert parse("绕过：项目配置   　 \n") == (["第 4 行绕过没写理由（绕过：项目配置 <理由>），不收"], {}, [])   # 只有空格、全角空格
 e, b, _ = parse("绕过：项目配置 两行重复\n绕过：项目配置 又一行\n"); assert len(e) == 1 and "重复的绕过行" in e[0], e   # 写两行也当场说
@@ -370,14 +370,14 @@ e, b, _ = parse("绕过: 项目配置 半角冒号\n"); assert b == {} and "第 
 for g in ("目标", "方案", "需求", "复审", "材料", "审查", "合并", "发版", "巡园"):
     e, b, _ = parse("绕过：{} 写了也不放行\n".format(g)); assert b == {} and e and "不在能绕的名单里" in e[0], (g, e, b)
 e, b, _ = parse("绕过：项目配置 理由\t带制表符\n"); assert b == {"项目配置": "理由 带制表符"} and not e, (e, b)
-open(p, "w", encoding="utf-8").write("角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n\n# 任务\n绕过：项目配置 正文里转述的，不算\n绕过：项目配置 又一处\n")
+open(p, "w", encoding="utf-8").write("角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n\n# 任务\n绕过：项目配置 正文里转述的，不算\n绕过：项目配置 又一处\n")
 r = pump.parse_brief(p); assert r["bypass"] == {} and not r["errors"] and r["bypass_outside"] == [6, 7], (r["bypass"], r["errors"], r["bypass_outside"])   # 空行、标题以后的：正文
 open(p, "w", encoding="utf-8").write("".join("补一行%d\n" % i for i in range(12)) + "绕过：项目配置 第 13 行，出了头部\n")
 r = pump.parse_brief(p); assert r["bypass"] == {} and r["bypass_outside"] == [13], (r["bypass"], r["bypass_outside"])
 print("parse ok")
 PYB
 c=$?
-bpq; mkdir -p .factory/queue/bp6; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n\n# 任务\n绕过：项目配置 正文里转述的，不算\n' > .factory/queue/bp6/brief.md
+bpq; mkdir -p .factory/queue/bp6; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n\n# 任务\n绕过：项目配置 正文里转述的，不算\n' > .factory/queue/bp6/brief.md
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; u3=$?
 grep -q '^叫醒：主检出的 .factory' "$T/pump.out" && grep -q '任务书第 6 行有“绕过：”，但不在头部，不算' "$T/pump.out" && [ -f .factory/queue/bp6/brief.md ] && [ "$(bpcnt)" = "$n0" ]; d=$?
@@ -411,10 +411,10 @@ cnt=$(grep -c '^派：pdup-medium' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
 pl="$(python3 - "$H" "$PWD" <<'PY' 2>&1
 import os, sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
 root = sys.argv[2]; q = os.path.join(root, ".factory", "queue", "pq-race"); os.makedirs(q, exist_ok=True)
-open(os.path.join(q, "brief.md"), "w").write("角色：作者\n引擎：zcode\n资源：cpu=0.1 mem=0.1\n# 任务\n旧\n")
+open(os.path.join(q, "brief.md"), "w").write("角色：作者\n引擎：zcode 自检\n资源：cpu=0.1 mem=0.1\n# 任务\n旧\n")
 seen = []
 def fake_wait(root_, job, proc, *a, **k):   # 等租约登记的这一刻原件必须已出队；用户此刻改了内容再入队
-    seen.append("pre=" + ("present" if os.path.exists(os.path.join(q, "brief.md")) else "absent")); os.makedirs(q, exist_ok=True); open(os.path.join(q, "brief.md"), "w").write("角色：作者\n引擎：zcode\n资源：cpu=0.1 mem=0.1\n# 任务\n新\n"); return True
+    seen.append("pre=" + ("present" if os.path.exists(os.path.join(q, "brief.md")) else "absent")); os.makedirs(q, exist_ok=True); open(os.path.join(q, "brief.md"), "w").write("角色：作者\n引擎：zcode 自检\n资源：cpu=0.1 mem=0.1\n# 任务\n新\n"); return True
 pump.wait_lease_registered = fake_wait; pump.make_worktree = lambda root_, name: (root_, "")
 pump.fac_path = lambda: "/bin/true"; pump.save_state = lambda *a, **k: None
 st = {"inflight": {}}; spec = {"name": "pq-race", "role": "作者", "brief": os.path.join(q, "brief.md"), "_engine": "zcode"}
@@ -519,7 +519,7 @@ rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
 #      （38b～38d 测的是主控手工返工那条老路，关掉自动返工跑：FAC_AUTO_REWORK=off。新缺省下泵自己等另一半、派返工，见 46 的情况表）
 export FAC_AUTO_REWORK=off
 mkdir -p .factory/queue/prace
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prace/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prace/brief.md
 printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/prace/accept.md
 printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/prace/review.md
 start_pump
@@ -537,7 +537,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prace
 
 # 38c. 旧审查在返工还没交时就先结束：也不能把上一轮 NO 叫醒/记一轮
 mkdir -p .factory/queue/prearly
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prearly/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/prearly/brief.md
 printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/prearly/accept.md
 printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/prearly/review.md
 start_pump
@@ -556,7 +556,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-prearly
 
 # 38d. 旧审查在两次泵之间的空档结束：返工已排队，泵重起先收旧结果也不能算新一轮
 mkdir -p .factory/queue/pgap
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pgap/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pgap/brief.md
 printf '角色：验收\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pgap/accept.md
 printf '角色：审查\n资源：cpu=0.5 mem=1\n# 审\n' > .factory/queue/pgap/review.md
 start_pump

@@ -40,6 +40,7 @@ STEP_TMO = 120.0     # 一步最长多少秒，超了杀掉这一步（不杀活
 STARVE_S = 1800.0    # 一件活等位超过多少秒，它的项目提到最前（FAC_DISPATCH_STARVE_S 可改，自检调小）
 ALIVE_S = 300.0      # 最后一轮超过这么多秒没动，算调度室没在跑
 EVENTS_OLD_S = 7200  # 没读的叫醒最老超过这么多秒，fac health 标【要处理】
+PROJ_MAX = 20         # 一轮里一个项目最多派几件，到了就让别的项目先走，下一轮接着派
 ROUND_MAX = 300      # 一轮最多叫几步（兜底防死循环；FAC_DISPATCH_ROUND_MAX 可改）
 
 
@@ -487,6 +488,8 @@ def one_round(roots, weights, info, paused, verbose):
         return 0, 0
     shelved = set()
     consumed = set()
+    seen = set()    # 这一轮派过的（项目，活名）
+    taken = {}      # 这一轮每个项目派了几件
     called = set()
     launched_total = 0
     steps = 0
@@ -506,6 +509,7 @@ def one_round(roots, weights, info, paused, verbose):
         steps += 1
         if verbose:
             print("步：{}（--max {}{}）".format(proj_name(target), maxn, "，提到最前" if boosted else ""), flush=True)
+        write_alive()   # 每走一步报一次活着：一轮长的时候，别的项目不会误以为调度室停了
         res = run_step(target, maxn)
         if res.get("tmo"):
             append_event(target, "一步超时", "这一步跑了 %d 秒没完，已杀掉这一步（在跑的活没动），下一轮再来；总超时的看 .factory/pump/ 里这件的日志" % int(float(os.environ.get("FAC_DISPATCH_STEP_TMO", STEP_TMO))))
@@ -527,6 +531,14 @@ def one_round(roots, weights, info, paused, verbose):
             shelved.add(target)   # 暂停只收结果（--max 0 一件不派）；项目本轮停试
             continue
         n = len(res.get("launched") or [])
+        again = [j for j in res.get("launched") or [] if (target, j) in seen]
+        seen.update((target, j) for j in res.get("launched") or [])
+        taken[target] = taken.get(target, 0) + n
+        if again:   # 同一轮里又派了同一件：它一起来就退，再派还是这样。这个项目本轮先放下，别把别的项目一起拖住
+            append_event(target, "一件活反复起", "{} 这一轮派出去又马上退回来。别的项目先走，下一轮再试；看 .factory/pump/{}.log 为什么起不住".format("、".join(again), again[0]))
+            print("一件活反复起：{} 的 {}，这个项目本轮先放下".format(proj_name(target), "、".join(again)), flush=True)
+        if again or taken[target] >= PROJ_MAX:
+            shelved.add(target)
         launched_total += n
         if n:
             info[target]["last"] = time.time()
@@ -631,18 +643,43 @@ def project_summary(root, weights):
 
 
 def held(root):
-    """队列里被拦下停着的活和原因：任务书没改就一直不派。只数“排队 1”的话，看着像没机器。"""
+    """队列里停着的、排着的各在等什么。停着的：被拦下，任务书没改就一直不派。排着的：泵上一步试放时没放下的原因。
+    只数“排队 1、等了 39 分钟”的话，看着像没机器或卡死了。"""
+    st = {}
     try:
         with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
-            sus = json.load(fh).get("suspended")
-    except (OSError, ValueError, AttributeError):
-        return []
-    sus = sus if isinstance(sus, dict) else {}
+            st = json.load(fh)
+    except (OSError, ValueError):
+        pass
+    sus, wai, fl = [x if isinstance(x, dict) else {} for x in ((st.get(k) if isinstance(st, dict) else {}) for k in ("suspended", "waiting", "inflight"))]
+
+    def clean(s):
+        s = "".join(c if c.isprintable() else " " for c in str(s))
+        return s if len(s) <= 160 else s[:160] + "…"
     out = []
+    try:   # 等额度的：fac run 自己在等恢复，占着名字没在干。不说的话看着像跑了几个小时、卡死了
+        names = sorted(os.listdir(os.path.join(root, "_tmp", "factory", "quota-wait")))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(root, "_tmp", "factory", "quota-wait", name), encoding="utf-8") as fh:
+                f = fh.read().rstrip("\n").split("\t")
+            at = time.strftime("%H:%M", time.localtime(int(f[0])))
+            if not placing.quota_row_alive(f):
+                out.append("  等额度的 {} 没人等了（{} 到 {} 恢复，等的进程不在）：重派一次，进度在工作树里".format(clean(f[3]), clean(f[2]), at))
+                continue
+            out.append("  等额度：{}，{} 额度用完，到 {} 自动接着跑".format(clean(f[3]), clean(f[2]), at))
+        except (OSError, ValueError, IndexError, OverflowError):   # 写坏的一行跳过，不拖垮整张状态
+            continue
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):
-            why = "".join(c if c.isprintable() else " " for c in str(sus[n].get("reason") or "没写原因"))
-            out.append("  停着：{}，{}".format(n, why if len(why) <= 160 else why[:160] + "…"))
+            out.append("  停着：{}，{}".format(clean(n), clean(sus[n].get("reason") or "没写原因")))
+        elif wai.get(n) and n not in fl:
+            why = str(wai[n])
+            if why.startswith("等依赖 "):   # 依赖的活在跑就说在跑：是在等人交活，不是没机器
+                why = "等 " + "、".join(d + ("（在跑）" if d in fl else "") for d in why[4:].split("、")) + " 先做完"
+            out.append("  排着：{}，{}".format(clean(n), clean(why)))
     return out
 
 
@@ -688,6 +725,8 @@ def unreaped(root, now):
     out = []
     for n, info in sorted(fl.items()):
         try:
+            if placing.quota_waiting(root, n, info.get("engine", "")):
+                continue   # 在等额度恢复，不是没人收
             mt = placing.worker_done_at(os.path.join(root, "_tmp", "factory", n, "out-" + str(info.get("engine", ""))), info.get("started", 0))
             if mt and now - mt > UNREAPED_S:
                 out.append((n, now - mt))
@@ -696,7 +735,48 @@ def unreaped(root, now):
     return out
 
 
-def cmd_status():
+def engine_names():
+    names = set((os.environ.get("FAC_ENGINES") or "").replace(",", " ").split())
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.path.join(fac_home(), "engines"), os.path.join(here, "engines")):
+        try:
+            for n in os.listdir(d):
+                p = os.path.join(d, n)
+                if os.path.isfile(p) and os.access(p, os.X_OK):
+                    names.add(n)
+        except OSError:
+            pass
+    return names
+
+
+def today_engine_counts(extra_root=""):
+    """今天（按 UTC 或本机日期）各个工人接了几件：各登记项目派工账 tally.jsonl 里今天的派工行。"""
+    todays = {time.strftime("%Y-%m-%d", time.gmtime()), time.strftime("%Y-%m-%d")}
+    counts = {}
+    roots = [r for r in read_projects() if os.path.isdir(r)]
+    if extra_root and os.path.isdir(extra_root) and extra_root not in roots:
+        roots.append(extra_root)
+    for r in roots:
+        p = os.path.join(r, "_tmp", "factory", "tally.jsonl")
+        try:
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("stall_min") is not None:
+                        continue
+                    eng = row.get("engine") or ""
+                    if not eng or str(row.get("t", ""))[:10] not in todays:
+                        continue
+                    counts[eng] = counts.get(eng, 0) + 1
+        except OSError:
+            pass
+    return counts
+
+
+def cmd_status(root=""):
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     alive = dispatch_alive()
@@ -716,8 +796,17 @@ def cmd_status():
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
             print(x)
+<<<<<<< HEAD
         for x in width_why(r):
             print(x)
+=======
+    counts = today_engine_counts(root)
+    names = sorted(set(engine_names()) | set(counts))
+    if names:
+        print("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
+    else:
+        print("今天各家接的件数：还没有")
+>>>>>>> factory/b8status
     return 0
 
 
@@ -986,7 +1075,7 @@ def main(argv):
     args = ap.parse_args(argv)
     root = os.path.abspath(args.root) if args.root else ""
     if args.cmd in ("status", ""):
-        return cmd_status()
+        return cmd_status(root)
     if args.cmd == "health":
         return cmd_health()
     if args.cmd == "run":

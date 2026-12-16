@@ -5,7 +5,7 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 
 # 工厂模式
 
-> 0.11.0-beta.4 · 2026-12-15 · 通用方法，不含项目内容
+> 0.11.0-beta.8 · 2026-12-16 · 通用方法，不含项目内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
@@ -86,7 +86,7 @@ fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
 fac next <角色> [--not <引擎>] [--fast]  选哪家；角色：作者 审查 验收 设计 调研
 fac plan <活名> <引擎> <角色>  预演场所，不登记
 fac factory [local --ack <原话> | rm]  .factory 只放本地：列 | 记 | 撤
-fac run <引擎> <活名> <工作树> [秒] [角色]  选场所并等结果，打印放哪、为什么
+fac add <活名>  核任务书头部，放进队列
 fac pump [分钟]  队列派活，或等叫醒
 fac types  活的类型表
 fac split  拆活七步、尺度线，查队列
@@ -99,7 +99,6 @@ fac repo  仓库体检：拿得出手吗
 fac trial [版本]  发版前体验的清单写全了、该修的都复验过
 fac ready <外人审活名> [--beta]  发版放行；--beta 是测试版，体验和条件转正再查
 fac verifier <引擎>  给项目建验收 skill（还没有时）
-fac accept <活名> <引擎> <作者工作树> [秒] [--short]  派另一家验收
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
 fac hold <工作树或分支> <条件>|--release <条件>|--done <逐条>  挂合并前/发版前条件
 fac ci <工作树>  推分支、跑 CI、等结果
@@ -110,5 +109,10 @@ fac said | stats | gates | skills [天数]  用户纠正 | 版本效果 | 闸门
 fac update [stable|beta] [--drain]  更新本 skill；可换正式版或测试版
 fac selfcheck  改了本 skill 就跑
 ```
+<<<<<<< HEAD
 任务书放 `_tmp/factory/<活名>/brief.md`，模板在 `assets/templates/`。默认在登记又授权的场所自动选。`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
 急修：`FAC_URGENT=理由`。验收闸不能绕；能绕的闸要写理由，记进 `bypass.tsv`，拦下时会写怎么绕。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
+=======
+任务书放 `_tmp/factory/<活名>/brief.md`，开头几行是头部：角色、时限、类型。`fac add` 放进队列；`fac run`、`fac accept` 敲了也转进来（退出 64）。场所默认自动选；`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
+用户正被影响的急修：`FAC_URGENT=理由`。验收闸不能绕；能绕的闸要写理由，记进 `bypass.tsv`，怎么绕拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
+>>>>>>> factory/b8status

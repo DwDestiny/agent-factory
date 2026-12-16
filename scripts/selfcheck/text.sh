@@ -5,7 +5,7 @@ port="$(python3 "$H/scripts/portability.py" "$H" 2>&1)"; rc=$?
 [ $rc = 0 ]; ok "脚本不用 macOS 自带的 bash 3.2 和 BSD 工具下不对的写法（登记表 scripts/portability.py，名单 scripts/portability.allow）$port" $?
 python3 "$H/scripts/portability.py" --selftest "$H/scripts/fac" 2>&1; ok "跨平台登记表负向核对：往 scripts/fac 的副本里插一条 bash 3.2 没有的写法就红，报错里写了正确写法；名单按文件、规则、指纹认，行号只是提示（写错了照样过）；名单一条只放行一处（照抄名单内的那一行，副本照红）；.md 第二段 bash 代码块里的也红（第一段关上以后曾经整段不扫）；登记表补的几样（case 落到下一支的两种写法、typeset 的变量引用、touch 的 --date、sed 的 --in-place 和 -i 带空后缀）各写一行都报；引号里、echo 后面说的 sed -i、date -d 这些不报，真跑的（sh -c 后面、命令替换里的）照报；.py 里当参数名、变量名、键名用的 timeout（判空、赋默认值那种写法）不报，嵌在字符串里要到 shell 里跑的 timeout 命令照报，带引号的 timeout 单独成一个元素的、字符串只装了个 timeout 再往下拼的也报；补 PATH 兜底只认 shell 脚本代码行里那一种固定写法，注释里、python 和 markdown 里写的都不算，timeout 照红" $?
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
-hp=0; for i in $(seq 1 20); do (set -o pipefail; bash "$H/fac" help | grep -q 'fac run') || hp=$((hp+1)); done
+hp=0; for i in $(seq 1 20); do (set -o pipefail; bash "$H/fac" help | grep -q 'fac add') || hp=$((hp+1)); done
 [ "$hp" = 0 ]; ok "fac help 在 pipefail 管道提前关上时不带 SIGPIPE 退（连跑 20 次）" $?
 bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bash -n" $?
 [ -d "$H/.agents/skills/verify-factory" ] && bash "$H/scripts/verify-check.sh" "$H/.agents/skills/verify-factory" >/dev/null 2>&1; ok "本仓库这份 verify-factory 过 verify-check 结构体检" $?
@@ -35,7 +35,7 @@ pq="$(python3 - "$H" <<'PY' 2>&1
 import os, sys, tempfile
 sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
 d = tempfile.mkdtemp(); p = os.path.join(d, "brief.md")
-open(p, "w").write("角色：作者\n引擎：zcode\n资源：cpu=1 mem=1\n需要：node\n需要：java\n# 任务\n")
+open(p, "w").write("角色：作者\n引擎：zcode 自检\n资源：cpu=1 mem=1\n需要：node\n需要：java\n# 任务\n")
 print("errors=%d" % len(pump.parse_brief(p)["errors"]))
 PY
 )"; has "$pq" errors=0; ok "泵·队列任务书写两行“需要：”照派，不当重复头部拒绝 $pq" $?
