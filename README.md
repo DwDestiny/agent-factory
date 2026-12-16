@@ -192,7 +192,7 @@ $ fac accept split-acc claude wt-split
 |---|---|
 | Linux / macOS | Windows 还不支持 |
 | 一个当主管的 | [Claude Code](https://claude.com/claude-code)、[Codex](https://developers.openai.com/codex/skills/)、Antigravity CLI 任选一个，都实测过 |
-| 再加一家 AI 编程工具当工人 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI 都实测过；DeepSeek Harness 是照文档接的，还没实测。没有也能装，但没法换一家验收。装好登录以后，`fac agents` 看得到才算接上 |
+| 再加一家 AI 编程工具当工人 | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI、[OpenCode CLI](https://opencode.ai)（免费模型，实测过（写文件并提交））都实测过；DeepSeek Harness 是照文档接的，还没实测。没有也能装，但没法换一家验收。装好登录以后，`fac agents` 看得到才算接上 |
 | Git 2.39、Node.js 18、Python 3 以上 | |
 | 项目有个叫 `origin` 的远端 | 每件活从远端主线开分支。纯本地项目建一个本机裸仓库当远端就行 |
 | `gh`，装好并登录 | 项目在 GitHub 上才需要 |

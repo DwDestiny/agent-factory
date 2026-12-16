@@ -200,7 +200,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 |---|---|
 | Linux / macOS | Windows isn't supported yet |
 | A lead | [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/skills/) or Antigravity CLI, all tested |
-| One more AI coding tool as a worker | [Devin CLI](https://devin.ai), ZCode CLI, [Pi](https://pi.dev) (needs Node.js 22.19+), Antigravity CLI and Codex CLI are tested; DeepSeek Harness follows its docs and is not tested yet. It installs without one, but then nothing can cross-check the work. Once it is installed and signed in, it should show up in `fac agents` |
+| One more AI coding tool as a worker | [Devin CLI](https://devin.ai), ZCode CLI, [Pi](https://pi.dev) (needs Node.js 22.19+), Antigravity CLI, Codex CLI and [OpenCode CLI](https://opencode.ai) (free models, tested (wrote a file and committed)) are tested; DeepSeek Harness follows its docs and is not tested yet. It installs without one, but then nothing can cross-check the work. Once it is installed and signed in, it should show up in `fac agents` |
 | Git 2.39+, Node.js 18+, Python 3 | |
 | A remote called `origin` | Every job branches from the main line on the remote. For a local-only project, a bare repository on the same machine will do |
 | `gh`, signed in | Only for projects on GitHub |

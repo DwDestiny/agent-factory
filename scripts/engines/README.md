@@ -2,7 +2,17 @@
 
 一家工人就是一个可执行脚本，文件名就是工人的名字。放 `~/.config/factory/engines/`（自己的）或本目录（随 skill 带的），前者优先。
 
-同一个 CLI 换个模型、换个账号当另一家工人：启动脚本里写一行 `# 用的命令：pi`（独占一行，顶格，写在文件开头）。命令只能是工厂认得的那几家（`fac agents` 列的），只写名字，不写路径。`fac` 照它去各台机器上找命令，不写就照名字找，远程一律“差 工人”。两个名字背后是同一个模型的，合成一个工人，不然会互相验收。
+同一个 CLI 换个模型、换个账号当另一家工人：启动脚本里写一行 `# 用的命令：pi`（独占一行，顶格，写在文件开头）。命令只能是工厂认得的那几家（`fac agents` 列的），只写名字，不写路径。`fac` 照它去各台机器上找命令，不写就照名字找，远程一律“差 工人”。两个名字背后是同一个模型的，合成一个工人，不然会互相验收：启动脚本开头再写一行 `# 同一家：pi`（独占一行、顶格，和 `# 用的命令：` 同一种读法；`fac` 的 `fam()` 和 `scripts/places.py` 的 `family()` 都认）。写了它，验收、审查、选人、返工避开、发版放行都按这家比；但额度冷却、并发上限、派过几件仍按各自的名字算，命令和登录也查自己的脚本（不拿 pi 的命令去远程找）。甲写乙、乙写丙会顺着链走，指向自己或转圈的不会卡死（圈里取名字最小的那个）。没写这一行的和以前一样（`<家>-<档>` 算本家）。仓库随带的 `opencode` 默认不写这一行：它用的 DeepSeek V4.1 Flash 是单独一个模型；你另接的包装如果和别家其实同一个模型（或同一份登录），就写上对应那家，免得两家互相验收。名字里带 `-` 的包装照旧算成前缀那家（如 `opencode-ember` 算 `opencode` 那家）；它背后换了另一个模型、要单独算一家时，写一行 `# 同一家：ember`（写什么就按什么算，不是已有工人名就是自己一家）就照写的来。
+
+例：把 OpenCode 换成另一个免费模型 Muse Ember 1.1（`~/.config/factory/engines/opencode-ember`，记得 `chmod +x`；它是另一个模型，所以 `# 同一家：ember` 把它从 `opencode` 那家分出来；装的路径按实际那份 skill 改）：
+
+```bash
+#!/usr/bin/env bash
+# 同一家：ember
+# 用的命令：opencode
+export FAC_OPENCODE_MODEL=opencode/muse-ember-1.1-free
+exec "${FAC_SKILL_DIR:-$HOME/.claude/skills/factory}/scripts/engines/opencode" "$@"
+```
 
 ## .kit 清单（远程打工用）
 启动脚本若引用主控机上的外部文件（比如一行包装 `exec bash "$HOME/.../x-run.sh"`），在启动脚本旁边放一份 `<引擎>.kit`：每行一个要带上的目录或文件，允许 `$HOME/`、`${HOME}/`、`~/` 或绝对路径，`#` 注释和空行忽略。推远程时只拷清单里列的（进 `kit/refsN`），启动脚本和拷过去的文件里对这些路径的引用改写成远程 kit 路径；清单之外的路径一律不碰——登录态目录、缓存是远程机自己那份的事。清单项是整个 HOME、根目录、符号链接、或超过 50M 的目录会报错停下。
@@ -81,6 +91,7 @@ fi
 | `dsh` | DeepSeek Harness 的 `dsh headless`，工作区沙箱，用 `--add-dir` 放开主仓库的 git 目录好提交 | **照文档写的，没实测** |
 | `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL` | 实测过（写文件并提交） |
 | `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL` | 实测过 |
+| `opencode` | OpenCode CLI 的 `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free --format json`，可设 `FAC_OPENCODE_MODEL`；每轮用 `OPENCODE_CONFIG_CONTENT` 把模型和压缩、起标题 agent 锁同一模型并只放行它的 provider；支持 `--probe`；429 短限流自动等一会儿用 `-s` 接上，撞过写 `ratelimit.txt`，一直限流写 `cooldown`+`quota-exhausted.txt` | 实测过（写文件并提交） |
 
 装了对应命令的自动算在内。第一次用工厂时，主幕僚会跑 `fac agents` 和 `fac resources`，把能用的工人和机器列给你看；你说用哪几家，它用 `fac agents use <名字…>` 记下（写进 `~/.config/factory/config` 的 `FAC_ENGINES`）。
 
