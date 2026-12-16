@@ -219,18 +219,37 @@ receipt_state() { local z="$1" ctx="$2" legacy="$3" f first fz fctx fcode st; f=
 # 只看这张回执开出去没有（批次里用它判断“原来有回执、摘出来对不上”），不作有效性的结论
 receipt_known() { local z="$1" legacy="$2"; [ -s "$FD/receipts/v2-$z" ] && { echo VERIFIED; return 0; }; cut -f1 "$FD/receipts/$legacy" 2>/dev/null; }
 # 发版分支不要求整段只有一张回执：一段一段认（单件验过的各自有回执，后面跟升版本号、补文档的提交由脚本认定，合主线进来的不算自己的改动）。
-# 都认得出返回 0；认不出把第一个没着落的提交写进 UNCOV
-receipts_cover() { local d="$1" c s e n i far r=""; local -a C R; C=(); UNCOV=""
-  while read -r c; do C+=("$c"); done < <(git -C "$d" rev-list --first-parent --reverse "origin/$BASE..HEAD"); n=${#C[@]}; R[0]=1; far=0
+# 先一件件认，单件的指纹一次算出来（一个 python 进程）；单件认下了，从它起的多件段就不试了——40 件各有回执的以前每件还要试 11 段，要 20 秒。
+# 单件认不下的才试从它起的多件段（一段最多 16 件：13 件合开一张回执的也认得出）。都认得出返回 0；认不出把第一个没着落的提交写进 UNCOV。
+# rev-list 没跑成（仓库坏了、主线分支名不对）和“确实没有提交”分开：出错也算没着落，不能当成没有东西要认
+receipts_cover() { local d="$1" c s e n i far r tf ef lrc z x l cd; local -a C R SZ SX SL; C=(); UNCOV=""
+  tf="$(mktemp "${TMPDIR:-/tmp}/fac-rlist.XXXXXX")" || return 1; ef="$(mktemp "${TMPDIR:-/tmp}/fac-rlist.XXXXXX")" || { rm -f "$tf"; return 1; }
+  git -C "$d" rev-list --first-parent --reverse "origin/$BASE..HEAD" > "$tf" 2> "$ef"; lrc=$?
+  while read -r c; do C+=("$c"); done < "$tf"; r="$(head -1 "$ef")"; rm -f "$tf" "$ef"
+  [ "$lrc" = 0 ] || { UNCOV="${r:-git rev-list 退出 ${lrc}}（这段有哪些提交看不清）"; return 1; }
+  n=${#C[@]}; R[0]=1; far=0
+  if [ "$n" -gt 0 ]; then i=0   # 每个单件提交的四列：下标是“到这一件为止”的段尾，和 R 对齐。没算出来的（python 没跑成）下面按老办法现算
+    while IFS=$'\x1f' read -r z x l cd; do i=$((i+1)); SZ[i]="$z"; SX[i]="$x"; SL[i]="$l"; done < <(printf '%s\n' "${C[@]}" | sed 's/.*/&^..&/' | python3 "$HERE/receiptid.py" --each "$d" 2>/dev/null)
+  fi
   for ((s=0;s<n;s++)); do [ "${R[s]:-}" = 1 ] || continue
-    for ((e=s;e<n && e<s+12;e++)); do [ "${R[e+1]:-}" = 1 ] && continue; r="${C[s]}^..${C[e]}"
-      if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
-      elif receipt_parts "$d" "$r"; [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then :
-      elif [ "$e" = "$s" ] && [ -n "$(python3 "$HERE/receiptid.py" --classify "$d" "$r" 2>/dev/null | head -1)" ]; then :
-      elif [ "$e" = "$s" ] && base_merge "$d" "${C[e]}"; then :
-      else continue; fi
+    for ((e=s;e<n && e<s+16;e++)); do
+      [ "$e" = "$s" ] || [ "${R[s+1]:-}" != 1 ] || break   # 单件认下了：从它起的多件段不试
+      [ "${R[e+1]:-}" = 1 ] && continue
+      if [ "$e" = "$s" ]; then r="${C[e]}^..${C[e]}"
+        if [ -n "${SZ[e+1]+x}" ]; then R_ZERO="${SZ[e+1]}"; R_CTX="${SX[e+1]}"; R_LEGACY="${SL[e+1]}"; else receipt_parts "$d" "$r"; fi
+        if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
+        elif receipt_single "$d" "$r" "${C[e]}"; then :
+        else continue; fi
+      else r="${C[s]}^..${C[e]}"
+        if git -C "$d" diff --quiet "$r" -- 2>/dev/null; then :
+        elif receipt_parts "$d" "$r"; [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then :
+        else continue; fi; fi
       R[e+1]=1; [ "$far" -gt "$e" ] || far=$((e+1)); done; done
-  [ "${R[n]:-}" = 1 ] || { UNCOV="$(git -C "$d" log -1 --format='%h %s' "${C[far]}")"; return 1; }; }
+  [ "${R[n]:-}" = 1 ] || { UNCOV="$(git -C "$d" log -1 --format='%h %s' "${C[far]}")"; return 1; }
+  return 0; }
+# 一个单件提交认不认：有这张回执（指纹已经在 R_ZERO、R_CTX、R_LEGACY 里）；纯文档、纯版本号的脚本认定；只是把主线合进来的
+receipt_single() { if [ -n "$R_ZERO" ] && [ "$(receipt_state "$R_ZERO" "$R_CTX" "$R_LEGACY")" = VERIFIED ]; then return 0; fi
+  [ -n "$(python3 "$HERE/receiptid.py" --classify "$1" "$2" 2>/dev/null | head -1)" ] || base_merge "$1" "$3"; }
 # 只是把主线合进来、没手动改过：另一头的提交都在主线上，而且自动合的结果和这个提交一模一样（git 太旧没有 merge-tree --write-tree 的，当成改过）
 base_merge() { local p; p="$(git -C "$1" rev-parse -q --verify "$2^2")" || return 1
   git -C "$1" merge-base --is-ancestor "$p" "origin/$BASE" || return 1
