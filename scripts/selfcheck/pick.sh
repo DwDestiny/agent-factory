@@ -548,3 +548,107 @@ PYSW
 [ "$sw_out" = ok ]; b=$?
 clnq; rm -rf _tmp/factory/sw1; rm -f "$EN/freea"
 [ "$a$b" = 00 ]; ok "泵发起的 fac run 开工时发现在歇、有别家能接：退 75 交回来，泵回队换人（不占环境失败名额、不把在歇的免费工人记成做砸），只白换一次 $sw_out" $b
+
+# 13. 到 95% 真停派（点名“只有那家能做”、标优先、标最前都不起工人，留队写等谁恢复几点重置，到点自动派）；
+#     派不了逐家说真原因（作者那组不能验自己的；只有一家过 85% 只留给优先的活+几点重置），泵的叫醒、fac next、dispatch status 同一处话；
+#     因额度让开的不叫醒，到点自动派；真没装工人才说去装；fac next 验收/审查 --job 也照作者那组避开，预览和真派同一家
+#     （负向核对：dispatch_one 不拦 only_that 的额度 95，p13a 起工人，红；unavailable_reasons 不写作者那组/85 原因，事件和状态没有那几句，红；
+#      next 不按 --job 收集作者那组，预览给 suba，红）
+cat > "$EN/suba" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+ES
+cat > "$EN/subb" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+ES
+chmod +x "$EN/suba" "$EN/subb"
+clnq; rm -rf "$CF/quota" "$CF/cooldown" "$CF/near-limit" _tmp/factory/p13a* _tmp/factory/p13q* _tmp/factory/p13v* _tmp/factory/p13aj*
+python3 - "$CF/quota/suba.json" <<'PYQ13'
+import datetime, json, os, sys, time
+d = os.path.dirname(sys.argv[1]); os.makedirs(d, exist_ok=True)
+reset = int(time.time()) + 3
+iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
+open(os.path.join(d, ".p13reset"), "w").write(str(reset))
+PYQ13
+for j in p13a p13b p13c; do
+  extra=""; [ "$j" = p13b ] && extra=$'优先：5\n'; [ "$j" = p13c ] && extra=$'最前：是\n'
+  printf '角色：调研\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n%s\n# 查\n' "$extra" | qb "$j"
+  outside env FAC_ENGINES='suba subb' bash "$F" add "$j" > "$T/p13add" 2>&1 || : 
+done
+outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13step1" 2>&1; a=$?
+[ ! -e _tmp/factory/p13a/out-suba ] && [ ! -e _tmp/factory/p13b/out-suba ] && [ ! -e _tmp/factory/p13c/out-suba ] && \
+  [ ! -e _tmp/factory/p13a/out-subb ] && [ ! -e _tmp/factory/p13b/out-subb ] && [ ! -e _tmp/factory/p13c/out-subb ] && \
+  [ -f .factory/queue/p13a/brief.md ] && [ -f .factory/queue/p13b/brief.md ] && [ -f .factory/queue/p13c/brief.md ]; b=$?
+nres="$(grep -o '等 suba 的额度恢复' "$T/p13step1" | wc -l | tr -d ' ')"; [ "$nres" -ge 3 ] && grep -q '重置' "$T/p13step1"; c=$?
+clk="$(date +%H:%M)"; ds="$(FAC_ENGINES='suba subb' bash "$F" dispatch status 2>&1)"; has "$ds" '等 suba 的额度恢复'; d=$?
+while [ "$(date +%s)" -le "$(( $(cat "$CF/quota/.p13reset") + 1 ))" ]; do sleep 0.2; done
+outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13step2" 2>&1; e=$?
+waitfor '[ -f _tmp/factory/p13a/out-suba/rc ] && [ -f _tmp/factory/p13b/out-suba/rc ] && [ -f _tmp/factory/p13c/out-suba/rc ]' 30; f=$?
+[ ! -e _tmp/factory/p13a/out-subb ] && [ ! -e _tmp/factory/p13b/out-subb ] && [ ! -e _tmp/factory/p13c/out-subb ]; g=$?
+idle; clnq; rm -rf "$CF/quota" _tmp/factory/p13a* _tmp/factory/p13b* _tmp/factory/p13c*
+[ "$a$b$c$d$e$f$g" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--13a rc=$a$b 留队=$c 原因=$d 到点=$e$f 没换=$g--"; cat "$T/p13step1" "$T/p13step2" "$ds" 2>/dev/null; }
+ok "95% 真停派：点名只有那家能做、标优先、标最前都不起工人，留队写等 suba 额度恢复到几点重置，到点自动派且不换别家" $r
+
+# 13b. 全是作者那两家：泵叫醒一次逐家说清，fac next 和 dispatch status 同一处话，不叫去装工人
+qb p13aj; printf '角色：审查\n改动作者：suba subb\n工作树：_tmp/wt-x\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 审\n' > _tmp/factory/p13aj/brief.md
+outside env FAC_ENGINES='suba subb' bash "$F" add p13aj > "$T/p13ajadd" 2>&1; a=$?
+outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 1 > "$T/p13ajstep" 2>&1; b=$?
+evline="$(cat .factory/pump/events.jsonl 2>/dev/null)"
+has "$evline" '"reason": "没有可选的工人"' && has "$evline" 'suba：写过这条分支，不能验自己的' && has "$evline" 'subb：写过这条分支，不能验自己的' && ! has "$evline" '装一家工人'; c=$?
+outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 1 >> "$T/p13ajstep" 2>&1; d=$?
+[ "$(grep -c '"reason": "没有可选的工人"' .factory/pump/events.jsonl 2>/dev/null)" = 1 ]; e=$?
+st="$(FAC_ENGINES='suba subb' bash "$F" dispatch status 2>&1)"; has "$st" 'suba：写过这条分支，不能验自己的' && has "$st" 'subb：写过这条分支，不能验自己的'; f=$?
+nx="$(FAC_ENGINES='suba subb' bash "$F" next 审查 --job p13aj 2>&1)"; has "$nx" 'suba：写过这条分支，不能验自己的' && has "$nx" 'subb：写过这条分支，不能验自己的' && ! has "$nx" '装一家'; g=$?
+[ ! -e _tmp/factory/p13aj/out-suba ] && [ ! -e _tmp/factory/p13aj/out-subb ]; h=$?
+[ "$a$b$c$d$e$f$g$h" = 00000000 ]; r=$?; [ $r = 0 ] || { echo "--13b 加=$a 步=$b 叫醒=$c 再步=$d$e 状态=$f next=$g 没起=$h--"; cat "$T/p13ajadd" "$T/p13ajstep" "$st" "$nx" 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
+ok "全是作者派不了：泵叫醒一次逐家写“写过这条分支，不能验自己的”，fac next 和 dispatch status 同一处话，不叫去装" $r
+clnq; rm -rf _tmp/factory/p13aj
+
+# 13c. 只有一家且过 85%：不叫醒，逐家说清只留给标了优先的活、几点重置，到点自动派；真没装工人才说去装
+mkdir -p "$CF/quota"; python3 - "$CF/quota/suba.json" <<'PYQ13C'
+import datetime, json, os, sys, time
+reset = int(time.time()) + 3
+iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 85.0, "resets_at": iso}]}))
+open(os.path.join(os.path.dirname(sys.argv[1]), ".p13reset"), "w").write(str(reset))
+PYQ13C
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13q
+outside env FAC_ENGINES='suba' bash "$F" add p13q >/dev/null 2>&1; a=$?
+outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 > "$T/p13qstep" 2>&1; b=$?
+[ ! -e _tmp/factory/p13q/out-suba ] && [ -f .factory/queue/p13q/brief.md ]; c=$?
+grep -q 'suba：额度用过 85%，只留给标了优先的活' "$T/p13qstep" && grep -q '重置' "$T/p13qstep"; d=$?
+! grep -q '"reason": "没有可选的工人"' .factory/pump/events.jsonl 2>/dev/null; e=$?
+stq="$(FAC_ENGINES='suba' bash "$F" dispatch status 2>&1)"; has "$stq" 'suba：额度用过 85%，只留给标了优先的活'; f=$?
+while [ "$(date +%s)" -le "$(( $(cat "$CF/quota/.p13reset") + 1 ))" ]; do sleep 0.2; done
+outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 >> "$T/p13qstep" 2>&1; g=$?
+waitfor '[ -f _tmp/factory/p13q/out-suba/rc ]' 30; h=$?
+idle; clnq; rm -rf _tmp/factory/p13q "$CF/quota"
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13none
+outside env FAC_ENGINES='' bash "$F" add p13none >/dev/null 2>&1; i=$?
+outside env FAC_ENGINES='' bash "$F" pump --step --max 1 > "$T/p13none" 2>&1; j=$?
+evn="$(cat .factory/pump/events.jsonl 2>/dev/null)"; has "$evn" '"reason": "没有可选的工人"' && has "$evn" '装一家工人'; k=$?
+clnq; rm -rf _tmp/factory/p13none
+[ "$a$b$c$d$e$f$g$h$i$j$k" = 00000000000 ]; r=$?; [ $r = 0 ] || { echo "--13c 加=$a 步=$b 留队=$c 85话=$d 不叫=$e 状态=$f 到点=$g$h none=$i$j$k--"; cat "$T/p13qstep" "$T/p13none" "$stq" 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
+ok "只有一家过 85%：不叫醒，写清只留给标了优先的活和几点重置，到点自动派；真没装工人才说去装" $r
+
+# 13d. fac next 验收/审查 --job 照作者那组避开：预览和真派同一家
+clnq; rm -rf _tmp/factory/p13v*
+for r in 审查 验收; do
+  j="p13v-$r"; qb "$j"
+  if [ "$r" = 审查 ]; then printf '角色：审查\n改动作者：suba\n工作树：_tmp/wt-x\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 审\n' > "_tmp/factory/$j/brief.md"
+  else printf '角色：验收\n改动作者：suba\n作者工作树：_tmp/wt-x\n资源：cpu=0.1 mem=0.1\n需要：无界面\n时限：2 分钟\n\n# 验\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$j/brief.md"; fi
+done
+pv="$(FAC_ENGINES='suba subb' bash "$F" next 审查 --job p13v-审查 2>/dev/null | cut -d' ' -f1)"; a=$?
+pa="$(FAC_ENGINES='suba subb' bash "$F" next 验收 --job p13v-验收 2>/dev/null | cut -d' ' -f1)"; b=$?
+[ "$pv" = subb ] && [ "$pa" = subb ]; c=$?
+outside env FAC_ENGINES='suba subb' bash "$F" add p13v-审查 > "$T/p13vadd" 2>&1; d=$?
+outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 1 > "$T/p13vstep" 2>&1; e=$?
+waitfor '[ -f _tmp/factory/p13v-审查/out-subb/rc ]' 30; f=$?
+[ ! -e _tmp/factory/p13v-审查/out-suba ] && grep -q '派：p13v-审查（subb' "$T/p13vstep"; g=$?
+idle; clnq; rm -rf _tmp/factory/p13v-* "$EN/suba" "$EN/subb"
+[ "$a$b$c$d$e$f$g" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--13d 预览审=$pv 预览验=$pa 同=$c 加=$d 步=$e 跑完=$f 真派=$g--"; cat "$T/p13vadd" "$T/p13vstep" 2>/dev/null; }
+ok "fac next 审查/验收 --job 照作者那组避开：预览和真派的是同一家（${pv} / ${pa}）" $r
