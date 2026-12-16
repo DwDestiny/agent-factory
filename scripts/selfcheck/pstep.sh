@@ -311,7 +311,7 @@ runstep 1; a7=$?
 python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); s=d.get("suspended") or {}; sys.exit(0 if d.get("rounds",{}).get("p3no")==2 and "p3no" not in d.get("inflight",{}) and "p3no" not in (d.get("rework") or {}) and "p3no-验收" in s and "共同前提闸" in s["p3no-验收"].get("reason","") else 1)'; b=$?
 [ "$(grep -c '"reason": "自动返工"' .factory/pump/events.jsonl 2>/dev/null)" = 2 ]; c=$?
 grep -q '"reason": "共同前提闸' .factory/pump/events.jsonl; d=$?
-[ -f .factory/queue/p3no-验收/brief.md ] && [ ! -e _tmp/factory/p3no/rework-3.md ] && [ "$(grep -c '^派：p3no-验收' "$T/step.out")" = 2 ]; e=$?
+[ -f .factory/queue/p3no-验收/brief.md ] && [ ! -e _tmp/factory/p3no/rework-3.md ] && ! grep -q '^派：p3no（' "$T/step.out"; e=$?
 [ $a1 = 0 ] && [ $a2 = 0 ] && [ $a3 = 0 ] && [ $a4 = 0 ] && [ $a5 = 0 ] && [ $a6 = 0 ] && [ $a7 = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w1 = 0 ] && [ $w2 = 0 ] && [ $w3 = 0 ] && [ $w4 = 0 ] && [ $w5 = 0 ] && [ $w6 = 0 ]; ok "泵一步·连续三轮不过：前两轮自动返工，第 3 次验收被共同前提闸拦下、叫醒主控，不再自动返工" $?
 cln; rm -rf _tmp/wt-p3no _tmp/factory/p3no _tmp/factory/p3no-验收
 
