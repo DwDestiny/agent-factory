@@ -111,6 +111,7 @@ qjob pnv-验收 验收 devin 0.5 "第二轮"; runstep 1; reap1 pnv "验收 NO" 2
 qjob pfen 作者 zcode 0.5 ""; runstep 1; reap1 pfen 交活了 1; qjob pfen-验收 验收 devin 0.5 ""; runstep 1; reap1 pfen "验收 判不了" 1; d=$((d+$?))   # 代码块、引用里的 VERIFIED 不算过
 printf '%s\n' '```' VERIFIED '```' > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ -z "$(bash "$F" result pfen-验收 | cut -f2)" ]; d=$((d+$?))
 printf 'VERIFIED\n轮次：%s；体检：0；跳过的地图行：无\n' "$(cat _tmp/factory/pfen-验收/round)" > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" = YES ]; d=$((d+$?))   # 轮次后面同一行接着写别的
+python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; r=sys.argv[2]; pump.mark_read(r, max([int(e.get("id",0)) for e in pump.unread_events(r)] or [0]))' "$H" "$PWD"   # 主控把前面的事件读掉了（fac pump 等事件时做的事）：泵按类型派活以后，等主控处理的件（没读的事件算）满 3 个就刹车、不放新的作者活
 qjob ptwo 作者 zcode 0.5 ""; runstep 1; reap1 ptwo 交活了 1; qjob pnv-审查 审查 devin 0.5 ""; qjob ptwo-验收 验收 devin 0.5 ""; qjob ptwo-审查 审查 devin 0.5 ""; runstep 3; reap1 ptwo 可以合了 1; b=$((b+$?)); cln   # 两道都过了也要说一声
 qjob pdes 调研 zcode 0.5 "时限：08 分钟"; runstep 1; reap1 pdes 交活了 1 && [ "$(cat _tmp/factory/pdes/out-zcode/tmo)" = 480 ]; f=$?
 cp _tmp/factory/pnv-验收/brief.run.md "$T/brun"; sed '/^证据目录：/d' "$T/brun" > _tmp/factory/pnv-验收/brief.run.md; [ "$(bash "$F" result pnv-验收 | cut -f2)" = 判不了 ]; g=$?   # 不是验收的报告里出现这三个词，不算结论
@@ -295,8 +296,9 @@ python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ "$tnv" = 1 ] && [ $g = 0 ] && [ $h = 0 ] && [ $w1 = 0 ] && [ $w2 = 0 ]; ok "泵一步·验收没写结论：台账记 INCONCLUSIVE，照原因叫醒、记一轮，不重派（派了 $tnv 次）" $?
 cln; rm -rf _tmp/wt-pnov _tmp/factory/pnov _tmp/factory/pnov-验收
 
-# ps6d. 连续三轮 NO：前两轮自动返工，第三轮叫醒主控，不再把返工件入队
-#      （负向核对：第三轮还自动返工，自动返工事件变 3、队列里又有 p3no，红；不叫醒，events 没有“第 3 轮还不过”，红）
+# ps6d. 连续三轮不过：前两轮自动返工；第 3 次验收派出以前被共同前提闸拦下（同分支第 3 次验收要先写共同前提，references/acceptance.md），
+#      泵不再自动返工，把闸的原话叫醒主控，验收件挂起在队列里
+#      （负向核对：闸拦不住、第 3 次照派，自动返工事件变 3，红；不叫醒，events 里没有共同前提闸，红）
 cln
 mkdir -p .factory/queue/p3no; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n## 判据\n- A 能跑\n' > .factory/queue/p3no/brief.md
 runstep 1; a1=$?; waitfor gone 120; w1=$?   # 作者
@@ -304,13 +306,13 @@ runstep 1; a2=$?; waitfor gone 120; w2=$?   # 第 1 次验收 NO
 runstep 1; a3=$?; waitfor gone 120; w3=$?   # 第 1 轮返工
 runstep 1; a4=$?; waitfor gone 120; w4=$?   # 第 2 次验收 NO
 runstep 1; a5=$?; waitfor gone 120; w5=$?   # 第 2 轮返工
-runstep 1; a6=$?; waitfor gone 120; w6=$?   # 第 3 次验收 NO
+runstep 1; a6=$?; waitfor gone 120; w6=$?   # 收第 2 轮返工 → 第 3 次验收要派，被共同前提闸拦下
 runstep 1; a7=$?
-python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("rounds",{}).get("p3no")==3 and "p3no" not in d.get("inflight",{}) and "p3no" not in (d.get("rework") or {}) else 1)'; b=$?
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); s=d.get("suspended") or {}; sys.exit(0 if d.get("rounds",{}).get("p3no")==2 and "p3no" not in d.get("inflight",{}) and "p3no" not in (d.get("rework") or {}) and "p3no-验收" in s and "共同前提闸" in s["p3no-验收"].get("reason","") else 1)'; b=$?
 [ "$(grep -c '"reason": "自动返工"' .factory/pump/events.jsonl 2>/dev/null)" = 2 ]; c=$?
-grep -q '"reason": "第 3 轮还不过"' .factory/pump/events.jsonl; d=$?
-[ ! -f .factory/queue/p3no/brief.md ] && [ ! -e _tmp/factory/p3no/rework-3.md ] && ! grep -q '^派：p3no（' "$T/step.out"; e=$?
-[ $a1 = 0 ] && [ $a2 = 0 ] && [ $a3 = 0 ] && [ $a4 = 0 ] && [ $a5 = 0 ] && [ $a6 = 0 ] && [ $a7 = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w1 = 0 ] && [ $w2 = 0 ] && [ $w3 = 0 ] && [ $w4 = 0 ] && [ $w5 = 0 ] && [ $w6 = 0 ]; ok "泵一步·连续三轮 NO：第三轮叫醒主控，不再自动返工" $?
+grep -q '"reason": "共同前提闸' .factory/pump/events.jsonl; d=$?
+[ -f .factory/queue/p3no-验收/brief.md ] && [ ! -e _tmp/factory/p3no/rework-3.md ] && [ "$(grep -c '^派：p3no-验收' "$T/step.out")" = 2 ]; e=$?
+[ $a1 = 0 ] && [ $a2 = 0 ] && [ $a3 = 0 ] && [ $a4 = 0 ] && [ $a5 = 0 ] && [ $a6 = 0 ] && [ $a7 = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w1 = 0 ] && [ $w2 = 0 ] && [ $w3 = 0 ] && [ $w4 = 0 ] && [ $w5 = 0 ] && [ $w6 = 0 ]; ok "泵一步·连续三轮不过：前两轮自动返工，第 3 次验收被共同前提闸拦下、叫醒主控，不再自动返工" $?
 cln; rm -rf _tmp/wt-p3no _tmp/factory/p3no _tmp/factory/p3no-验收
 
 # ps6e. 返工刚派出去泵被杀：重启接管在跑的那一件，不重派；返工做完再验 YES 进待合并
