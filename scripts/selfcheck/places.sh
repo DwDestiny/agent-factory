@@ -303,6 +303,37 @@ grep -h '^pref' "$T/o" "$T/o2" | grep -q '连不上，60 秒后再试' && grep -
 [ "$a" = 0 ] || { echo "--4r ${n1}/${n2} $((t1 - t0))s--"; grep -h '^pref' "$T/o" "$T/o2"; }
 ok "真的连不上（立刻拒接）照旧冷却：主控机忙也不放宽，冷却里不再探" "$a"
 
+# 4s. fac run 传文件、开跑那几步连不上时，冷却走探测同一个判断：这处上有活、心跳新鲜，或主控机太忙，就不冷却这台机器
+#     （负向核对：日志里有“连不上”就一律冷却，前两条红；材料、沙箱探测、推送必败这类失败也算连不上，后两条红）
+rm -rf "$HOME/.config/factory/leases" "$HOME/.config/factory/probe"; mkdir -p "$HOME/.config/factory/leases" "$T/vroot"
+python3 - "$H" "$T/vroot" <<'PYV'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import places
+CF=places.CFG; root=sys.argv[2]; os.environ.pop("FAC_SELF_STEAL",None)
+def lease(job):
+    with open(os.path.join(CF,"leases",job),"w") as f:
+        f.write('{"place":"fh","job":"%s","engine":"zcode"}\n' % job)
+def beat(job,ago):
+    d=os.path.join(root,"_tmp","factory",job,"out-zcode"); os.makedirs(d,exist_ok=True)
+    open(os.path.join(d,"heartbeat"),"w").write("%d 3 1200 abc\n" % int(time.time()-ago))
+def unlease():
+    for x in os.listdir(os.path.join(CF,"leases")): os.unlink(os.path.join(CF,"leases",x))
+V=places.stage_failure_verdict; conn="ssh: connect to host fh port 22: Connection timed out"
+beat("vj",60); lease("vj")
+a=V("fh",conn,255,root,"push")=={"cool":False,"note":places.TIMEOUT_ALIVE_NOTE}
+beat("vj",600)
+b=V("fh",conn,255,root,"push")=={"cool":True,"note":""}
+unlease(); os.environ["FAC_SELF_STEAL"]="50"
+c=V("fh","",124,root,"start")=={"cool":False,"note":places.MASTER_SLOW_NOTE}
+os.environ["FAC_SELF_STEAL"]="0"; lease("vj"); beat("vj",60)
+d=V("fh","推送必败：远程 origin 拒收",1,root,"push")=={"cool":True,"note":""} and V("fh","zcode 的 --probe 退出 3：沙箱里看得到什么不知道",1,root,"prepare")=={"cool":True,"note":""}
+sys.exit(0 if all((a,b,c,d)) else 1)
+PYV
+r=$?; [ "$r" = 0 ] || echo "--4s--"
+ok "fac run 传文件、开跑连不上时冷却走探测同一个判断：心跳新鲜或主控机太忙就不冷却，别的失败照旧冷却" "$r"
+rm -rf "$HOME/.config/factory/leases" "$HOME/.config/factory/probe" "$T/vroot"
+
 # 4b. 动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间（负向核对：整份冻 24 小时不会重探，动静态一起刷会把 4 核变成 99 核，都不对）
 mkprobe 'pcache host fh'
 PCPU=4 PMEMFREE=8 PNET=ok PNODE=no PL --now > /dev/null 2>&1
