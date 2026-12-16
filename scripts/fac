@@ -1179,10 +1179,13 @@ next)
   ok="$(for g in $all; do cooling "$g" >/dev/null && continue; enginetrial "$g" && continue; nearlimit "$g" >/dev/null && continue; grep -qxF -- "$g" <<<"$capped" && continue; echo "$g"; done)"
   for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; enginetrial "$g" && echo "$g 先不选：工人故障歇够后已有一件在试，成了才恢复" >&2; why="$(nearlimit "$g")" && echo "$g 先不选：$why" >&2; grep -qxF -- "$g" <<<"$capped" && echo "$g 先不选：同时上限满了（账号并发）" >&2; done
   if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
-    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; case "$nots" in *" $(fam "$g") "*) false;; (*) true;; esac && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
+    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; case "$nots" in *" $(fam "$g") "*) false;; (*) true;; esac && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! enginetrial "$f" && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
     if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
   fi
-  [ -n "$ok" ] || ok="$all"
+  if [ -z "$ok" ]; then
+    q="$(for g in $all; do enginetrial "$g" || echo "$g"; done)"   # 额度兜底可以照旧给一个；工人故障试用中的那家不能吃这个兜底
+    [ -n "$q" ] && ok="$q"
+  fi
   [ -n "$ok" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
   # 配置里写了这类活优先给谁：FAC_PREFER=小改=甲 验收=乙@github.com，写在前面的先试；角色名、任务书的“类型：”都认
   [ -n "$fast" ] || for p in ${FAC_PREFER:-}; do k="${p%%=*}"; q="${p#*=}"
