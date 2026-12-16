@@ -31,6 +31,23 @@ selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
 types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
+ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增子命令不用改这里
+  udir="$HERE/ui"; usub="${2:-}"
+  ui_list() {
+    for uf in "$udir"/*.py "$udir"/*.mjs; do
+      [ -f "$uf" ] || continue
+      uname="${uf##*/}"; uname="${uname%.*}"
+      udesc="$(awk 'NR==1 && /^#!/ {next} /^[[:space:]]*#/ {sub(/^[[:space:]]*#[[:space:]]?/,""); print; exit} /^[[:space:]]*\/\// {sub(/^[[:space:]]*\/\/[[:space:]]?/,""); print; exit} /^[[:space:]]*"""/ {line=$0; sub(/^[[:space:]]*"""[[:space:]]?/,"",line); sub(/"""[[:space:]]*$/,"",line); if(line!="")print line; exit} NR==2 {exit}' "$uf")"
+      [ -n "$udesc" ] || udesc='（没有说明）'
+      printf '%s\t%s\n' "$uname" "$udesc"
+    done | sort | awk -F '\t' '!seen[$1]++'
+  }
+  case "$usub" in ''|*[!A-Za-z0-9_-]*)
+    echo "用法：fac ui <子命令> [参数…]。有这些：" >&2; ui_list >&2; exit 2;;
+  esac
+  if [ -f "$udir/$usub.py" ]; then exec python3 "$udir/$usub.py" "${@:3}"; fi
+  if [ -f "$udir/$usub.mjs" ]; then exec node "$udir/$usub.mjs" "${@:3}"; fi
+  echo "没有这个界面子命令：${usub}。有这些：" >&2; ui_list >&2; exit 2;;
 commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
   case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
   if codex_lead; then echo 'Codex 用 $factory 加步骤名，如 $factory 定义业务。无需安装快捷命令。'; exit 0; fi
