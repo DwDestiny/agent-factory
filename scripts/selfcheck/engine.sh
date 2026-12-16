@@ -32,6 +32,15 @@ if mode == "last_error":
     emit({"type": "text", "sessionID": sid, "part": {"text": "做了一半"}})
     emit({"type": "error", "sessionID": sid, "error": {"name": "OtherError", "message": "boom"}})
     sys.exit(0)
+if mode == "down404":
+    emit({"type": "error", "sessionID": sid, "error": {"name": "APIError", "message": "404 model_not_found: model is not found"}})
+    sys.exit(1)
+if mode == "up502":
+    emit({"type": "error", "sessionID": sid, "error": {"name": "APIError", "message": "502 Bad Gateway from upstream"}})
+    sys.exit(1)
+if mode == "auth401":
+    emit({"type": "error", "sessionID": sid, "error": {"name": "APIError", "message": "401 Unauthorized: invalid api key"}})
+    sys.exit(1)
 if mode == "retry_once":
     p = os.environ.get("FAKE_OC_STATE", "")
     n = 0
@@ -90,6 +99,18 @@ FAKE_OC_MODE=empty "$OC" "$T/owt" "$T/obrief.md" "$T/ocout2" 20 >/dev/null 2>&1;
 FAKE_OC_MODE=last_error "$OC" "$T/owt" "$T/obrief.md" "$T/ocout3" 20 >/dev/null 2>&1; c=$?
 [ "$c" != 0 ] && [ ! -s "$T/ocout3/stdout.txt" ] && grep -q '最后一个是 error' "$T/ocout3/stderr.txt"; d=$?
 [ "$b" = 0 ] && [ "$d" = 0 ]; ok "opencode 空回复、最后是 error 事件：都不算做成，退出非 0，stdout.txt 是空的（空=$a 错=${c}）" $?
+
+# 2e. 上游明说工人毛病：404 model_not_found 写“下架”，502 写“上游故障”，401 写“登录失效”到 engine-fault.txt；普通的 error 事件不写
+#     （负向核对：classify_engine_fault 少认一类，对应文件没有或种类错，红；普通 boom 也写，红）
+mkdir -p "$T/ocfault1" "$T/ocfault2" "$T/ocfault3"
+FAKE_OC_MODE=down404 "$OC" "$T/owt" "$T/obrief.md" "$T/ocfault1" 20 >/dev/null 2>&1; e1=$?
+FAKE_OC_MODE=up502 "$OC" "$T/owt" "$T/obrief.md" "$T/ocfault2" 20 >/dev/null 2>&1; e2=$?
+FAKE_OC_MODE=auth401 "$OC" "$T/owt" "$T/obrief.md" "$T/ocfault3" 20 >/dev/null 2>&1; e3=$?
+grep -q '^下架 .*404 model_not_found' "$T/ocfault1/engine-fault.txt"; f1=$?
+grep -q '^上游故障 .*502 Bad Gateway' "$T/ocfault2/engine-fault.txt"; f2=$?
+grep -q '^登录失效 .*401 Unauthorized' "$T/ocfault3/engine-fault.txt"; f3=$?
+[ ! -e "$T/ocout3/engine-fault.txt" ]; f4=$?
+[ "$e1" != 0 ] && [ "$e2" != 0 ] && [ "$e3" != 0 ] && [ "$f1$f2$f3$f4" = 0000 ]; ok "opencode 工人故障明说：404 下架、502 上游故障、401 登录失效写 engine-fault.txt；普通错误不写（码=${e1}${e2}${e3} 文=${f1}${f2}${f3}${f4}）" $?
 
 # 3. 每轮用 OPENCODE_CONFIG_CONTENT 把模型锁死：model、small_model、压缩和起标题 agent 都同一个，provider 只放行这一个；
 #    FAC_OPENCODE_MODEL 可换；带“-”的小脚本（opencode-ember）真正跑得通、模型按它的环境变量来
@@ -179,7 +200,8 @@ t = int(open(sys.argv[1], encoding="utf-8").read().split()[0]); now = int(sys.ar
 assert now + 3500 <= t <= now + 3700, (now, t)
 PYCD2
 e=$?
-[ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" != 0 ] && [ "$e" = 0 ]; ok "opencode 一直 429：最多接 4 次后写 cooldown（有恢复时刻用它、没有记一小时）和 quota-exhausted.txt，非 0 退出（限=$a 文=$b 恢复=$c 默认=$d${e}）" $?
+[ ! -e "$T/ocout6/engine-fault.txt" ]; qn=$?
+[ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" != 0 ] && [ "$e" = 0 ] && [ "$qn" = 0 ]; ok "opencode 一直 429：最多接 4 次后写 cooldown（有恢复时刻用它、没有记一小时）和 quota-exhausted.txt，非 0 退出；额度不算工人故障（限=$a 文=$b 恢复=$c 默认=$d${e} 不写=${qn}）" $?
 
 # 5. 回复完不退：看到最后一条 step_finish reason=stop 后再等 FAC_OPENCODE_EXIT_GRACE（缺省 60）秒还不退，收掉整组进程，按做成算
 #    （负向核对：看到 stop 不等、把没收掉当失败、或把假进程留成孤儿，下面红）

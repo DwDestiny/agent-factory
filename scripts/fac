@@ -105,8 +105,10 @@ fam() { local cur="${1:-}" next path=" " tier=0 x min cyc seen
     fi
     echo "$cur"; return 0
   done; }
-# 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；过了点自动失效
-cooling() { local t w; read -r t w 2>/dev/null < "$CFG/cooldown/$1" || return 1; case "$t" in ''|*[!0-9]*) return 1;; esac; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（${w:-额度用完}）"; }
+# 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；工人故障也按家写进同一套（scripts/enginefault.py）；过了点自动失效
+cooling_file() { local t w; read -r t w 2>/dev/null < "$CFG/cooldown/$1" || return 1; case "$t" in ''|*[!0-9]*) return 1;; esac; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（${w:-额度用完}）"; }
+cooling() { cooling_file "$1" && return 0; local f; f="$(fam "$1")"; [ -n "$f" ] && [ "$f" != "$1" ] && cooling_file "$f"; }
+enginetrial() { python3 "$HERE/enginefault.py" trial-active "$1" >/dev/null 2>&1; }
 # 额度快用完：最近一次限流（启动脚本留下的 ratelimit.txt，哪怕这次最后做完了）或这轮没写恢复时间就退的 quota-exhausted，记在 near-limit/<工人>，一段时间内先给别家
 nearlimit() { local t="" w="" now win; now=$(date +%s); win="${FAC_NEAR_LIMIT_S:-1800}"; case "$win" in ''|*[!0-9]*) win=1800;; esac
   read -r t w 2>/dev/null < "$CFG/near-limit/$1" || :
@@ -663,7 +665,7 @@ sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，�
   [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
 }
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail load.txt evidence.sync deliver not-sent; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -1160,11 +1162,11 @@ wt)
   git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || die "这个仓库没配 origin 远端。工厂从远端主线开分支，先 git remote add origin <地址> 并推上主线"
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
-  role="${1:?角色}"; shift; not=""; fast=""; typ=""
-  while [ $# -gt 0 ]; do case "$1" in --not) not="$(fam "${2:-}")"; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; --type) typ="${2:-}"; [ -n "$typ" ] || die "--type 后面要写类型名，如 --type 小改"; shift; [ $# -eq 0 ] || shift;; --type=*) typ="${1#--type=}"; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>] [--fast] [--type <类型>]";; esac; done
+  role="${1:?角色}"; shift; nots=" "; fast=""; typ=""
+  while [ $# -gt 0 ]; do case "$1" in --not) nf="$(fam "${2:-}")"; [ -z "$nf" ] || nots="${nots}${nf} "; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; --type) typ="${2:-}"; [ -n "$typ" ] || die "--type 后面要写类型名，如 --type 小改"; shift; [ $# -eq 0 ] || shift;; --type=*) typ="${1#--type=}"; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>]… [--fast] [--type <类型>]";; esac; done
   mkdir -p "$FD"; touch "$TALLY"
-  # 候选：去掉作者那一家（按家算）；额度用完还没恢复的先不选，全都用完了才照旧给一个
-  all="$(engines | while read -r g; do [ "$(fam "$g")" = "${not:-／}" ] || echo "$g"; done)"
+  # 候选：去掉作者那一家和泵排除的家（按家算，可传多个 --not）；额度用完还没恢复的先不选，全都用完了才照旧给一个
+  all="$(engines | while read -r g; do case "$nots" in *" $(fam "$g") "*) ;; (*) echo "$g";; esac; done)"
   # 按项目的代码放在哪分工人：规则后面带 @主机名 的，只对 origin 在那个主机上的项目生效（公司的代码平台和 github.com 分开管）
   ohost="$(git -C "$ROOT" remote get-url origin 2>/dev/null | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#^[^/@]*@##; s#[:/].*##' | tr '[:upper:]' '[:lower:]')"
   here() { case "$1" in *@*) [ -n "$ohost" ] && [ "$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')" = "$ohost" ];; *) return 0;; esac; }
@@ -1174,10 +1176,10 @@ next)
   if [ -n "$av" ]; then q="$(for g in $all; do case " $av " in (*" $g "*) ;; (*) echo "$g";; esac; done)"
     if [ -n "$q" ]; then all="$q"; echo "这个项目不自动选：${av# }（FAC_AVOID 定的）" >&2; else echo "FAC_AVOID 说不选${av}，可是没有别家了，照旧选" >&2; fi; fi
   capped="$(python3 "$HERE/placing.py" capfull 2>/dev/null || :)"
-  ok="$(for g in $all; do cooling "$g" >/dev/null && continue; nearlimit "$g" >/dev/null && continue; grep -qxF -- "$g" <<<"$capped" && continue; echo "$g"; done)"
-  for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; why="$(nearlimit "$g")" && echo "$g 先不选：$why" >&2; grep -qxF -- "$g" <<<"$capped" && echo "$g 先不选：同时上限满了（账号并发）" >&2; done
+  ok="$(for g in $all; do cooling "$g" >/dev/null && continue; enginetrial "$g" && continue; nearlimit "$g" >/dev/null && continue; grep -qxF -- "$g" <<<"$capped" && continue; echo "$g"; done)"
+  for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; enginetrial "$g" && echo "$g 先不选：工人故障歇够后已有一件在试，成了才恢复" >&2; why="$(nearlimit "$g")" && echo "$g 先不选：$why" >&2; grep -qxF -- "$g" <<<"$capped" && echo "$g 先不选：同时上限满了（账号并发）" >&2; done
   if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
-    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
+    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; case "$nots" in *" $(fam "$g") "*) false;; (*) true;; esac && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
     if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
   fi
   [ -n "$ok" ] || ok="$all"
@@ -1323,8 +1325,11 @@ run)
     # 只读的活没有提交可留，让工人边查边记
     [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次，写结论，别写“读完了”：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
   nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
-  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" >> "$TALLY"
-  out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"; git -C "$wt" rev-parse HEAD > "$FD/$job/head"; printf '%s\n' "$tok" > "$out/round"; printf '%s\n' "$tok" > "$FD/$job/round"
+  swjson="$(python3 -c 'import json,os
+for k, v in (("switched_from", os.environ.get("FAC_SWITCHED_FROM", "")), ("switched_family", os.environ.get("FAC_SWITCHED_FAMILY", "")), ("switch_why", os.environ.get("FAC_SWITCH_WHY", "")), ("switch_detail", os.environ.get("FAC_SWITCH_DETAIL", ""))):
+    if v: print("," + json.dumps(k, ensure_ascii=False) + ":" + json.dumps(v, ensure_ascii=False), end="")' 2>/dev/null)"
+  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"%s}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" "$swjson" >> "$TALLY"
+  out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"; rm -f "$out/engine-fault.txt" "$out/relay.log"; git -C "$wt" rev-parse HEAD > "$FD/$job/head"; printf '%s\n' "$tok" > "$out/round"; printf '%s\n' "$tok" > "$FD/$job/round"
   run_token="facrun-$$-$(date +%s)-$RANDOM"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" "$run_token" > "$rf"
   # 在这台机器上登记一下，fac update 看到有活在跑就不换版本（没有 systemd 的机器也管用）

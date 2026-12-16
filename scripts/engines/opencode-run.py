@@ -30,6 +30,7 @@ USAGE = os.path.join(outdir, "usage.json")
 RATELIMIT = os.path.join(outdir, "ratelimit.txt")
 COOLDOWN = os.path.join(outdir, "cooldown")
 QUOTA = os.path.join(outdir, "quota-exhausted.txt")
+ENGINE_FAULT = os.path.join(outdir, "engine-fault.txt")
 
 try:
     exit_grace = float(os.environ.get("FAC_OPENCODE_EXIT_GRACE", "60"))
@@ -56,12 +57,51 @@ def write_text(path, text):
         f.write(text)
 
 
+def read_text_file(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 def say_err(text):
     try:
         with open(STDERR, "a", encoding="utf-8") as f:
             f.write(text if text.endswith("\n") else text + "\n")
     except OSError:
         pass
+
+
+def write_engine_fault(kind, detail):
+    """工人/上游的毛病明说给泵（约定见 scripts/engines/README.md）：一行“<种类> <原话>”，不抄密钥。"""
+    try:
+        detail = " ".join(str(detail).split())
+        detail = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "sk-…", detail)
+        detail = re.sub(r"(?i)\b(api[\s_-]?key|token|authorization|bearer)([=:\s]+)[^\s,;]+", r"\1\2…", detail)[:240]
+        write_text(ENGINE_FAULT, "{} {}\n".format(kind, detail or kind))
+    except OSError:
+        pass
+
+
+def classify_engine_fault(text):
+    low = (text or "").lower()
+    def line():
+        for x in (text or "").splitlines():
+            if x.strip():
+                return " ".join(x.split())[:220]
+        return ""
+    if re.search(r"model[_ -]?not[_ -]?found", low) or ("404" in low and "model" in low and ("not found" in low or "does not exist" in low)):
+        return "下架", line() or "404 model_not_found"
+    if re.search(r"\b401\b|unauthorized|invalid[\s_-]*(?:api[\s_-]*)?key|authentication|token[\s_-]*expired", low):
+        return "登录失效", line() or "401"
+    if re.search(r"\b403\b|forbidden", low):
+        return "登录失效", line() or "403"
+    if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|upstream|internal[\s_-]*server[\s_-]*error", low):
+        return "上游故障", line() or "上游 5xx"
+    if re.search(r"connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|econnrefused|etimedout", low):
+        return "上游故障", line() or "连不上上游"
+    return "", ""
 
 
 # 配置文件内容（OPENCODE_CONFIG_CONTENT）：把这一轮锁死在选定的模型上。
@@ -96,7 +136,7 @@ else:
     prompt = "请阅读并严格执行任务书文件 %s 中的全部要求。" % brief_abs
 
 # 清掉上一轮留在同一输出目录里的这些文件（fac 通常会换新目录，手动跑时也能重来）
-for p in (RAW, STDOUT, STDERR, USAGE, RATELIMIT, COOLDOWN, QUOTA):
+for p in (RAW, STDOUT, STDERR, USAGE, RATELIMIT, COOLDOWN, QUOTA, ENGINE_FAULT):
     try:
         os.remove(p)
     except OSError:
@@ -341,6 +381,7 @@ while True:
         )
     except OSError as e:
         say_err("起不来 opencode：%s" % e)
+        write_engine_fault("起不来", "opencode 启动失败：%s" % e)
         write_usage()
         sys.exit(127)
     current_proc = proc
@@ -575,11 +616,18 @@ if exhausted:
 
 if last_event_type == "error":
     say_err("最后一个是 error 事件，不算做成。请看 raw.ndjson 和 stderr.txt")
+    blob = "\n".join([json.dumps(x, ensure_ascii=False) for x in attempt_events[-3:]] + [read_text_file(STDERR)])
+    fk, fd = classify_engine_fault(blob)
+    if fk:
+        write_engine_fault(fk, fd)
     raw_f.close()
     write_usage()
     sys.exit(1)
 if not last_text.strip():
     say_err("opencode 没有返回报告（没有非空的 text 事件），不算做成")
+    fk, fd = classify_engine_fault(read_text_file(STDERR))
+    if fk:
+        write_engine_fault(fk, fd)
     raw_f.close()
     write_usage()
     sys.exit(1)

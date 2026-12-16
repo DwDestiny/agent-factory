@@ -42,6 +42,19 @@ case "$job" in
       mkdir -p "$1/_tmp/evidence"; echo 步骤 > "$1/_tmp/evidence/1.txt"
     fi ;;
 esac
+engn="${out##*/out-}"
+case "$job" in
+  *efdown*|*ef502*|*ef401*|*efquick*|*efexpl*) if [ "$engn" = zcode ]; then
+    case "$job" in
+      *efdown*) printf 'HTTP 404 model_not_found: model is not found\n' > "$out/stderr.txt" ;;
+      *ef502*) printf 'HTTP 502 Bad Gateway from upstream\n' > "$out/stderr.txt" ;;
+      *ef401*) printf 'HTTP 401 Unauthorized: invalid api key\n' > "$out/stderr.txt" ;;
+      *efexpl*) printf '上游故障 明说 relay 502\n' > "$out/engine-fault.txt" ;;
+      *efquick*) : ;;
+    esac
+    echo 1 > "$out/rc"; exit 1
+  fi ;;
+esac
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
 echo "$rc" > "$out/rc"; exit "$rc"
 E
@@ -61,6 +74,7 @@ killgrp() { [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || :; }
 killsteps() { local fp; for fp in $(python3 -c 'import json; print(" ".join(str(x.get("pid","")) for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()))' 2>/dev/null); do killgrp "$fp"; done; }
 evc() { wc -l < .factory/pump/events.jsonl 2>/dev/null | tr -d ' '; }
 cln() { killsteps; rm -rf .factory/queue .factory/pump "$CF/leases" "$CF/near-limit"; }
+clnef() { rm -rf "$CF/engine-faults"; rm -f "$CF/cooldown/zcode" "$CF/cooldown/devin"; }
 
 # ps1. 一步的 JSON 形状：最后一行是 JSON 带全部键；队列空了事件只写一次；拿不到泵锁退 11
 #     （负向核对：不写 dedupe，第二步再写一行“队列空了”，evc 变 2，红；不拿锁或不退 11，调度室和主幕僚的泵双派，rc!=11，红）
@@ -176,6 +190,146 @@ ok "泵等事件·调度室重启断几秒接着等、重启后的事件拿得�
 rm -rf "$CF/dispatch"; cln
 
 
+# pse0. 工人故障识别：明说 engine-fault.txt 先信；没写从 stderr 认下架/502/401；一步没干就退认起不来；
+#      认不出的、已经写 envfail 的机器毛病都不能认成工人故障（负向核对：少认一类或把 envfail 也认进去，红）
+cln; clnef
+PYTHONPATH="$H/scripts" python3 - <<'PYE0'
+import os, tempfile, time
+import enginefault
+
+def case(files, rc=1):
+    d = tempfile.mkdtemp()
+    for name, text in files.items():
+        open(os.path.join(d, name), "w", encoding="utf-8").write(text)
+    open(os.path.join(d, "rc"), "w", encoding="utf-8").write(str(rc))   # 真收尾一定有它；没有它光凭参数不能证明工人那支跑过
+    return enginefault.classify(d, rc, time.time())
+assert case({"engine-fault.txt": "下架 明说模型不存在\n"})["kind"] == "下架"
+assert case({"stderr.txt": "HTTP 404 model_not_found: no such model\n"})["kind"] == "下架"
+assert case({"stderr.txt": "HTTP 502 Bad Gateway from upstream\n"})["kind"] == "上游故障"
+assert case({"stderr.txt": "HTTP 401 Unauthorized: invalid api key\n"})["kind"] == "登录失效"
+assert case({"stderr.txt": "HTTP 403 Forbidden\n"})["kind"] == "登录失效"
+assert case({}, 1)["kind"] == "起不来"   # 本机工人一个字没写、一步没干就退
+assert case({"stderr.txt": "task failed for a task reason\n"}) is None   # 认不出照旧环境失败，不乱换工人
+assert case({"stderr.txt": "HTTP 502 Bad Gateway\n", "envfail": "远程连不上\n"}) is None   # 机器的毛病照旧换场所
+print("classify ok")
+PYE0
+e0=$?
+ok "工人故障识别·engine-fault.txt 明说先信；下架/502/401/一步没干就退认得出，认不出和机器毛病不乱认 $e0" $e0
+
+# pse1. 点名 zcode 的活碰到下架：这一件马上排除这家换 devin；账上记原点名谁、为什么换；status 写 zcode 在歇和到几点、这件换成谁
+#      （负向核对：choose_engine 不排除 engine_bad，仍派 zcode，红；tally 不写 switched_from/switch_why，红；status 不读 engine-faults，红）
+cln; clnef
+qjob pefdown 作者 zcode 0.5 ""
+runstep 1; cp "$T/step.out" "$T/ef1a"; waitfor '[ -f _tmp/factory/pefdown/out-zcode/rc ]' 60; w1=$?; gone
+runstep 1; cp "$T/step.out" "$T/ef1b"; s1=$?
+waitfor '[ -f _tmp/factory/pefdown/out-devin/rc ]' 60; w2=$?; gone; runstep 0
+grep -q '排除 zcode 这家' "$T/ef1b"; e1=$?
+grep -q '^派：pefdown（devin' "$T/ef1b" && grep -q 'zcode 下架，已换 devin' "$T/ef1b"; e2=$?
+python3 - <<'PYT1'
+import json
+rows=[json.loads(x) for x in open("_tmp/factory/tally.jsonl", encoding="utf-8") if x.strip()]
+row=[x for x in rows if x.get("job")=="pefdown" and x.get("engine")=="devin"][-1]
+assert row.get("switched_from") == "zcode" and row.get("switch_why") == "下架", row
+print("tally ok")
+PYT1
+e3=$?
+mkdir -p "$CF/dispatch"; pjb="$CF/dispatch/projects"; [ ! -f "$pjb" ] || cp "$pjb" "$T/projects.keep"; printf '%s\n' "$PWD" >> "$pjb"
+ds="$(bash "$F" dispatch status 2>&1)"; if [ -f "$T/projects.keep" ]; then mv "$T/projects.keep" "$pjb"; else rm -f "$pjb"; fi
+hasf "$ds" '工人故障冷却：' && hasf "$ds" '歇着：zcode，下架' && hasf "$ds" '换工人：pefdown，zcode 下架，已换 devin'; e4=$?
+! grep -q '没有别家可派' .factory/pump/events.jsonl 2>/dev/null; e5=$?
+[ "$w1$w2$s1$e1$e2$e3$e4$e5" = 00000000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse1 w=$w1$w2 步=$s1 排除=$e1 换=$e2 账=$e3 状态=$e4 没乱叫=$e5--"; cat "$T/ef1a" "$T/ef1b" .factory/pump/events.jsonl 2>/dev/null; echo "$ds"; }
+ok "工人故障·点名的工人下架也自动换：排除这家、账上记原点和换因，status 写明在歇到几点和换工人" $rr
+cln; clnef; rm -rf _tmp/wt-pefdown _tmp/factory/pefdown
+
+# pse2. 登录失效：只说一次；同一步里这件已经排除 zcode 换 devin，人只需要去重新登录
+#      （负向核对：每步都写“登录失效”，第二条出现，红；emit 挡住房一轮后面的 dispatch，out-devin 不存在，红）
+cln; clnef
+qjob pef401 作者 zcode 0.5 ""
+runstep 1; waitfor '[ -f _tmp/factory/pef401/out-zcode/rc ]' 60; gone
+runstep 1; cp "$T/step.out" "$T/ef2b"; s2=$?
+waitfor '[ -f _tmp/factory/pef401/out-devin/rc ]' 60; w3=$?
+[ "$(grep -c '"reason": "登录失效"' .factory/pump/events.jsonl 2>/dev/null)" = 1 ]; l1=$?
+runstep 0; runstep 0; [ "$(grep -c '"reason": "登录失效"' .factory/pump/events.jsonl 2>/dev/null)" = 1 ]; l2=$?
+grep -q '排除 zcode 这家' "$T/ef2b" && grep -q '^派：pef401（devin' "$T/ef2b"; l3=$?
+[ "$s2$w3$l1$l2$l3" = 00000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse2 步=$s2 换完=$w3 一次=$l1$l2 自动换=$l3--"; cat "$T/ef2b" .factory/pump/events.jsonl 2>/dev/null; }
+ok "工人故障·登录失效只叫醒一次，件活不等修好、同一步自动换别家" $rr
+cln; clnef; rm -rf _tmp/wt-pef401 _tmp/factory/pef401
+
+# pse3. 没有别家：只装 zcode 时明说 engine-fault.txt 的上游故障，换无可换才写“没有别家可派”，一句话列试过谁和原因；连走几步不重复写
+#      （负向核对：不看 engine-fault.txt，变“环境失败”而没有这条事件，红；不去重，连走几步第二条出现，红）
+cln; clnef
+qjob pefexpl 作者 zcode 0.5 ""
+FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef3a" 2>&1; waitfor '[ -f _tmp/factory/pefexpl/out-zcode/rc ]' 60; gone
+FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef3b" 2>&1; s3=$?
+grep -q '"reason": "没有别家可派"' .factory/pump/events.jsonl && grep -q '试过 zcode（上游故障：明说 relay 502）' .factory/pump/events.jsonl; n1=$?
+FAC_ENGINES=zcode bash "$F" pump --step --max 1 > /dev/null 2>&1; [ "$(grep -c '"reason": "没有别家可派"' .factory/pump/events.jsonl)" = 1 ]; n2=$?
+[ -f .factory/queue/pefexpl/brief.md ]; n3=$?
+PYTHONPATH="$H/scripts" python3 - "$PWD" <<'PYDUP'
+import os, sys, time
+import pump
+root = sys.argv[1]
+st = pump.load_state(root)
+assert pump.append_event(root, st, "dupj", "同一类", "同一句话") is True
+pump.forget_events(st, "dupj")   # 225 次那条路就是收尾时把去重账忘了：现在忘掉也不许一小时内重写
+assert pump.append_event(root, st, "dupj", "同一类", "同一句话") is False
+assert pump.append_event(root, st, "dupj", "同一类", "另一句话") is True   # 内容变了照写
+key = "dupj\x00同一类"; st["ev_dedupe"][key]["t"] = time.time() - 3700
+assert pump.append_event(root, st, "dupj", "同一类", "同一句话") is True   # 过一小时才许再说同一句话
+print("dedupe ok")
+PYDUP
+n4=$?
+[ "$s3$n1$n2$n3$n4" = 00000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse3 步=$s3 事件=$n1 去重=$n2 留队=$n3 一小时=$n4--"; cat "$T/ef3a" "$T/ef3b" .factory/pump/events.jsonl 2>/dev/null; }
+ok "工人故障·没有别家才叫醒：一句话列试过谁和原因；同一句话一小时最多一次，连走几步不重复" $rr
+cln; clnef; rm -rf _tmp/wt-pefexpl _tmp/factory/pefexpl
+
+# pse4. 上游故障 10 分钟内在两件活上倒第 2 次：zcode 全厂歇 15 分钟；把冷却拨到点后只放一件试，试成彻底清账，试用中另一件不偷跑
+#      （负向核对：不记跨活的两次，cooldown/zcode 不出现，红；冷却刚过就无限制派，pefwait 在第一件试跑时也派出去了，红；试成不清，strike 还在，红）
+cln; clnef
+qjob pef502a 作者 zcode 0.5 ""; runstep 1; waitfor '[ -f _tmp/factory/pef502a/out-zcode/rc ]' 60; gone; runstep 1
+waitfor '[ -f _tmp/factory/pef502a/out-devin/rc ]' 60; gone; runstep 0
+qjob pef502b 作者 zcode 0.5 ""; runstep 1; waitfor '[ -f _tmp/factory/pef502b/out-zcode/rc ]' 60; gone; runstep 1; cp "$T/step.out" "$T/ef4b"
+waitfor '[ -f _tmp/factory/pef502b/out-devin/rc ]' 60; gone; runstep 0
+[ -f "$CF/cooldown/zcode" ] && grep -q '上游故障' "$CF/cooldown/zcode"; c1=$?
+python3 - <<'PYC1'
+import json, os
+st=json.load(open(os.path.expandvars("$HOME/.config/factory/engine-faults/zcode.json"), encoding="utf-8"))
+assert st.get("strikes") == 1 and float(st.get("until") or 0) > 0, st
+print("cooling ok")
+PYC1
+c2=$?
+python3 - <<'PYX'
+import json, os, time
+cf=os.path.expandvars("$HOME/.config/factory")
+sp=os.path.join(cf,"engine-faults","zcode.json"); st=json.load(open(sp, encoding="utf-8")); st["until"]=time.time()-1
+open(sp,"w",encoding="utf-8").write(json.dumps(st, ensure_ascii=False)+"\n")
+cp=os.path.join(cf,"cooldown","zcode"); row=open(cp, encoding="utf-8").read().split(None,1); open(cp,"w",encoding="utf-8").write(str(int(time.time()-1))+" "+row[1])
+PYX
+qjob pefheal-slow 作者 zcode 0.5 ""; runstep 1; cp "$T/step.out" "$T/ef4trial"
+python3 - <<'PYTR'
+import json, os
+st=json.load(open(os.path.expandvars("$HOME/.config/factory/engine-faults/zcode.json"), encoding="utf-8"))
+assert (st.get("trial") or {}).get("job") == "pefheal-slow", st
+print("trial ok")
+PYTR
+t1=$?
+qjob pefwait 作者 zcode 0.5 ""
+FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef4wait" 2>&1
+[ -f .factory/queue/pefwait/brief.md ] && [ ! -e _tmp/factory/pefwait/out-zcode/rc ]; t2=$?
+waitfor '[ -f _tmp/factory/pefheal-slow/out-zcode/rc ]' 80; gone; runstep 0
+python3 - <<'PYOK'
+import json, os
+cf=os.path.expandvars("$HOME/.config/factory")
+st=json.load(open(os.path.join(cf,"engine-faults","zcode.json"), encoding="utf-8"))
+assert not st.get("strikes") and not st.get("trial") and not os.path.exists(os.path.join(cf,"cooldown","zcode")), st
+print("healed ok")
+PYOK
+t3=$?
+FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef4after" 2>&1; waitfor '[ -e _tmp/factory/pefwait/out-zcode ]' 40; t4=$?
+grep -q '工人冷却：zcode' "$T/ef4b"; t5=$?
+[ "$c1$c2$t1$t2$t3$t4$t5" = 0000000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse4 冷却=$c1$c2 试登=$t1 不偷跑=$t2 清账=$t3 再派=$t4 日志=$t5--"; cat "$T/ef4b" "$T/ef4trial" "$T/ef4wait" "$T/ef4after"; ls -la "$CF/engine-faults" "$CF/cooldown" 2>/dev/null; }
+ok "工人故障·同一家两件活倒 2 次全厂歇；到点只放一件试，试成彻底清掉" $rr
+cln; clnef; rm -rf _tmp/wt-pef502a _tmp/wt-pef502b _tmp/wt-pefheal-slow _tmp/wt-pefwait _tmp/factory/pef502a _tmp/factory/pef502b _tmp/factory/pefheal-slow _tmp/factory/pefwait
+
 # psb. 主检出 .factory 不一致走队列这条路（调度室叫的一步）：挂起单件，事件第一句是闸的原话、带着该加的那一行、日志路径在后面；
 #      任务书头部加了“绕过：项目配置 <理由>”自动解除照派，bypass.tsv 多一条，工人那份 brief.run.md 不带这一行；list 里别的闸照样挂起
 #      （负向核对：launch 不把理由带给 fac run，加了解除以后又拦一次、launched 里没有 pbx，f 红；摘掉 worker_brief，g 红；名单加进“验收”，h 的 pbz 派出去了，红）
@@ -290,6 +444,32 @@ waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pown' 100; gone; runstep 2; has
 [ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps6b 先等=$a 交活就派=$b 不误报=$c 验收收到=$d--"; cat .factory/pump/events.jsonl "$T/step.out"; }
 ok "泵一步·作者和它的验收一起入队、验收依赖作者活：交活就派验收，不等合并，不误报没配验收" $r
 cln
+
+# ps6c. “等依赖”是正常排队：依赖还在跑，超过派不动时限也不叫“队列派不动”；等它停了或不存在才照原路叫醒
+#      （负向核对：blockers 不把“等依赖 ”剔出去，第二步写出“队列派不动”，红；依赖不存在不叫，ps6b/泵矩阵 32 红）
+cln
+export FAC_PUMP_STUCK_S=1
+qjob pdepbase-slow 作者 zcode 0.5 ""; qjob pdepwait 作者 zcode 0.5 "依赖：pdepbase-slow"
+runstep 2; cp "$T/step.out" "$T/dep1"; sleep 1.3
+runstep 2; cp "$T/step.out" "$T/dep2"; dp=$?
+[ ! -e .factory/pump/events.jsonl ] || ! grep -q '"reason": "队列派不动"' .factory/pump/events.jsonl; d1=$?
+[ ! -e .factory/pump/events.jsonl ] || ! grep -q '"reason": "依赖停着"' .factory/pump/events.jsonl; d2=$?
+hasf "$(cat "$T/dep2")" '等依赖 pdepbase-slow'; d3=$?
+unset FAC_PUMP_STUCK_S
+[ "$dp$d1$d2$d3" = 0000 ]; rr=$?; [ $rr = 0 ] || { echo "--ps6c 步=$dp 不派不动=$d1 不误停=$d2 原因=$d3--"; cat "$T/dep1" "$T/dep2" .factory/pump/events.jsonl 2>/dev/null; }
+ok "等依赖不叫醒·依赖在跑是正常排队，超过派不动时限也不写队列派不动" $rr
+killsteps; cln; rm -rf _tmp/wt-pdepbase-slow _tmp/wt-pdepwait _tmp/factory/pdepbase-slow _tmp/factory/pdepwait
+
+# ps6d. 依赖停着才叫醒：依赖那件自己挂起（这里缺 角色：）时，等它的这件写“依赖停着”，不当成正常排队干等
+#      （负向核对：把在队里的依赖一律当正常排队，事件没有，红）
+mkdir -p .factory/queue/pdepaa; printf '引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pdepaa/brief.md
+qjob pdepzz 作者 zcode 0.5 "依赖：pdepaa"
+runstep 2; runstep 2
+grep -q '"reason": "依赖停着"' .factory/pump/events.jsonl && grep -q 'pdepzz 在等 pdepaa' .factory/pump/events.jsonl; ds1=$?
+[ -f .factory/queue/pdepzz/brief.md ]; ds2=$?
+[ "$ds1$ds2" = 00 ]; rr=$?; [ $rr = 0 ] || { echo "--ps6d 叫了=$ds1 留队=$ds2--"; cat .factory/pump/events.jsonl "$T/step.out" 2>/dev/null; }
+ok "等依赖·依赖停着才叫醒：等它的活留在队列里并写明先处理哪件" $rr
+cln; rm -rf _tmp/wt-pdepzz _tmp/factory/pdepzz
 
 # ps7. 队列派不动：项目本轮停试；队列/占用账签名没变不再重复试，变了再试；签名没变也够 5 分钟（用例调短）重试一次
 #     （负向核对：不看签名每轮重试，第三步 waiting 的 why 是“放不下”而不是停试原因，红；签名变了还不试，pnew 不派，红；到点不重试，l 步没有“放不下”，红）

@@ -33,6 +33,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import placing  # noqa: E402
+import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障冷却和试用
 
 ROUND_S = 20.0       # 没变化多少秒一轮（FAC_DISPATCH_ROUND_S 可改，自检调小）
 POLL_S = 1.0         # 等变化时每多少秒看一眼签名（FAC_DISPATCH_POLL 可改）
@@ -651,6 +652,9 @@ def held(root):
     except (OSError, ValueError):
         pass
     sus, wai, fl = [x if isinstance(x, dict) else {} for x in ((st.get(k) if isinstance(st, dict) else {}) for k in ("suspended", "waiting", "inflight"))]
+    swn = st.get("switch_note") if isinstance(st, dict) else {}
+    if not isinstance(swn, dict):
+        swn = {}
 
     def clean(s):
         s = "".join(c if c.isprintable() else " " for c in str(s))
@@ -671,6 +675,15 @@ def held(root):
             out.append("  等额度：{}，{} 额度用完，到 {} 自动接着跑".format(clean(f[3]), clean(f[2]), at))
         except (OSError, ValueError, IndexError, OverflowError):   # 写坏的一行跳过，不拖垮整张状态
             continue
+    now = time.time()
+    for n, x in sorted(swn.items()):
+        note = x.get("note") if isinstance(x, dict) else str(x)
+        try:
+            ts = float(x.get("t", now) if isinstance(x, dict) else now)
+        except (TypeError, ValueError):
+            ts = now
+        if note and now - ts < 86400:
+            out.append("  换工人：{}，{}".format(clean(n), clean(note)))
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):
             out.append("  停着：{}，{}".format(clean(n), clean(sus[n].get("reason") or "没写原因")))
@@ -768,6 +781,9 @@ def cmd_status(root=""):
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
             print(x)
+    rows = enginefault.status_rows()
+    if rows:
+        print("工人故障冷却：{}".format("；".join(rows)))
     counts = today_engine_counts(root)
     names = sorted(set(engine_names()) | set(counts))
     if names:
