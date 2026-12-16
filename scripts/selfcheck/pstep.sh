@@ -149,7 +149,7 @@ runstep 1; a=$?
 J="$(jj)"; hasf "$J" '"suspended": ["psus"]' && hasf "$J" '"launched": []'; b=$?
 mkdir -p _tmp/factory/psus; printf '# 这几轮的共同前提\n这次改了任务书没写清的地方\n' > _tmp/factory/psus/premise.md
 runstep 1; c=$?
-grep -q '^派：psus' "$T/step.out" && grep -q '挂起解除：psus（任务书改了或闸要的文件补上或改过了）' "$T/step.out"; d=$?
+grep -q '^派：psus' "$T/step.out" && grep -q '挂起解除：psus（闸要的文件补上或改过了）' "$T/step.out"; d=$?
 J="$(jj)"; hasf "$J" '"suspended": []'; e=$?
 [ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--ps2-sus a=$a b=$b c=$c d=$d e=$e--"; cat "$T/step.out"; }
 ok "泵一步·闸要的文件（premise.md）补上，挂起自动解除照派，不用改任务书" $r

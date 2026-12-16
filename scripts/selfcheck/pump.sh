@@ -766,7 +766,7 @@ case "$args" in
 esac
 E
 chmod +x "$cigh/gh"
-cirun() { rm -f "$cigh/list.n" "$cigh/rerun.log"; PATH="$cigh:$PATH" FAKE_CI_DIR="$cigh" FAC_CI_POLL_S=0.05 FAC_CI_WAIT_S=2 FAC_CI_TRIGGER_S=0.2 python3 "$H/scripts/pump.py" --ci "$ciroot" "${1:-cij}" --root "$ciroot" > "$T/ci.out" 2>&1; }
+cirun() { rm -f "$cigh/list.n" "$cigh/rerun.log" "$ciroot/_tmp/factory/${1:-cij}-ci/ci.json"; PATH="$cigh:$PATH" FAKE_CI_DIR="$cigh" FAC_CI_POLL_S=0.05 FAC_CI_WAIT_S=2 FAC_CI_TRIGGER_S=0.2 python3 "$H/scripts/pump.py" --ci "$ciroot" "${1:-cij}" --root "$ciroot" > "$T/ci.out" 2>&1; }
 cires() { python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["status"], r.get("why", ""), r.get("notes", ""))' "$ciroot/_tmp/factory/$1-ci/out-ci/result.json"; }
 printf '101 completed success\n' > "$cigh/list.txt"; printf 'selfcheck success ran\n' > "$cigh/jobs.txt"
 cirun cij; c1=$?; ci1="$(cires cij)"
