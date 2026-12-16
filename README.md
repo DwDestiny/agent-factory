@@ -288,7 +288,7 @@ npx github:DwDestiny/agent-factory
 | 开一条新分支 | `fac wt <名字>`，建在 `_tmp/wt-<名字>` |
 | 派人写 | 任务书开头几行写角色、时限（引擎默认不写，点名要带理由），`fac add <活名>` 放进队列（`fac run` 是旧写法，敲了也转进队列，退出 64） |
 | 等结果，空出位子自动派下一件 | `fac pump` |
-| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on`；`fac dispatch status` 看谁在跑、在排、在等额度 |
+| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on`；`fac dispatch status` 看谁在跑、在排（在等什么）、在等额度 |
 | 换人验 | 验收任务书头部写 `角色：验收`、`作者工作树：<工作树>`，`fac add <活名>` |
 | 验过后又改了几行 | 验收任务书头部加一行 `短验收：是`，`fac add <活名>` |
 | 认可验收 | `fac receipt <工作树> <活名>` |
