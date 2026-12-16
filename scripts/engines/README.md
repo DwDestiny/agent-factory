@@ -4,11 +4,12 @@
 
 同一个 CLI 换个模型、换个账号当另一家工人：启动脚本里写一行 `# 用的命令：pi`（独占一行，顶格，写在文件开头）。命令只能是工厂认得的那几家（`fac agents` 列的），只写名字，不写路径。`fac` 照它去各台机器上找命令，不写就照名字找，远程一律“差 工人”。两个名字背后是同一个模型的，合成一个工人，不然会互相验收：启动脚本开头再写一行 `# 同一家：pi`（独占一行、顶格，和 `# 用的命令：` 同一种读法；`fac` 的 `fam()` 和 `scripts/places.py` 的 `family()` 都认）。写了它，验收、审查、选人、返工避开、发版放行都按这家比；但额度冷却、并发上限、派过几件仍按各自的名字算，命令和登录也查自己的脚本（不拿 pi 的命令去远程找）。甲写乙、乙写丙会顺着链走，指向自己或转圈的不会卡死（圈里取名字最小的那个）。没写这一行的和以前一样（`<家>-<档>` 算本家）。仓库随带的 `opencode` 默认不写这一行：它用的 DeepSeek V4.1 Flash 是单独一个模型；你另接的包装如果和别家其实同一个模型（或同一份登录），就写上对应那家，免得两家互相验收。名字里带 `-` 的包装照旧算成前缀那家（如 `opencode-ember` 算 `opencode` 那家）；它背后换了另一个模型、要单独算一家时，写一行 `# 同一家：ember`（写什么就按什么算，不是已有工人名就是自己一家）就照写的来。
 
-例：把 OpenCode 换成另一个免费模型 Muse Ember 1.1（`~/.config/factory/engines/opencode-ember`，记得 `chmod +x`；它是另一个模型，所以 `# 同一家：ember` 把它从 `opencode` 那家分出来；装的路径按实际那份 skill 改）：
+例：把 OpenCode 换成另一个免费模型 Muse Ember 1.1（`~/.config/factory/engines/opencode-ember`，记得 `chmod +x`；它是另一个模型，所以 `# 同一家：ember` 把它从 `opencode` 那家分出来，收费得自己再写一行，没写的按订阅；装的路径按实际那份 skill 改）：
 
 ```bash
 #!/usr/bin/env bash
 # 同一家：ember
+# 收费：免费
 # 用的命令：opencode
 export FAC_OPENCODE_MODEL=opencode/muse-ember-1.1-free
 exec "${FAC_SKILL_DIR:-$HOME/.claude/skills/factory}/scripts/engines/opencode" "$@"
