@@ -115,7 +115,7 @@ sc_ticket   # 各节从外面敲 run、accept 的量大：夹具发了下面这�
 shims0="$(command -v npm);$(command -v curl);$(command -v ssh)"
 git init -q --bare "$T/o.git"; git clone -q "$T/o.git" "$T/r" 2>/dev/null; cd "$T/r" || exit 2
 echo a > a; echo 0.0.1 > VERSION; echo _tmp/ > .gitignore; mkdir -p .agents/skills/verify-x/features; printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md; printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
-F="$H/fac"; bash "$F" init >/dev/null; mkdir -p .factory _tmp/factory/j1; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/j1/brief.md; date +%s > _tmp/factory/last-sweep
+F="$H/fac"; bash "$F" init >/dev/null; mkdir -p .factory _tmp/factory/j1; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/j1/brief.md; date +%s > _tmp/factory/last-sweep; : > _tmp/factory/.legacy-start
 commit_factory() { [ -d .factory ] || return 0; git add -A -- .factory && { git diff --cached --quiet || { git commit -qm 项目配置 >/dev/null && git fetch -q origin && git rebase -q origin/main && git push -q origin HEAD:main; }; } && git fetch -q origin; }
 mk() { bash "$F" wt "$1" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$1/$1"; git -C "_tmp/wt-$1" add -A; git -C "_tmp/wt-$1" commit -qm "$1"; }
 mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
@@ -138,7 +138,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "12	pstep.sh	90" \
     "13	dloop.sh	90" \
     "14	queue.sh	50" \
-    "15	pick.sh	60"
+    "15	pick.sh	60" \
+    "16	start.sh	70"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）

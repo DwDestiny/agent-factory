@@ -101,7 +101,7 @@ pj="$T/proj/pj"; git init -q --bare "$T/pj.git"; git clone -q "$T/pj.git" "$pj" 
 git -C "$pj" add -A; git -C "$pj" commit -qm init; git -C "$pj" push -q origin HEAD:main; git -C "$pj" fetch -q origin
 o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r1=$?
 [ "$r1" = 0 ] && grep -q "$pj" "$DD/projects" && has "$o" "已登记" && ! has "$o" "主检出的 .factory"; a=$?
-git -C "$pj" checkout -q -b side
+git -C "$pj" checkout -q -b side; echo '# side' >> "$pj/.factory/config"; git -C "$pj" add .factory/config; git -C "$pj" commit -qm side配置不同
 o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r2=$?
 [ "$r2" = 0 ] && has "$o" "已在册" && has "$o" "主检出现在 side，不是 main：切回 main" && has "$o" '绕过：项目配置 <理由>' && has "$o" "队列里排着也派不出去"; b=$?
 git -C "$pj" checkout -q main
