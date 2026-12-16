@@ -16,19 +16,21 @@ def rows(inp):
         if not line.strip():
             continue
         c = line.split("\t")
+        if len(c) == 2:
+            c.append("")   # 估计秒数可以不写：当 0
         if len(c) != 3:
             die("第 %d 行不是 3 栏" % no)
         rid, secs, est = c
         if not rid or any(ch.isspace() for ch in rid):
             die("第 %d 行编号不对：%s" % (no, rid))
-        if not est.isdigit():
+        if est and not est.isdigit():
             die("第 %d 行估计秒数不是整数：%s" % (no, est))
         files = secs.split()
         own = [x[1:] if x.startswith("+") else x for x in files]
         rep = [x for x in files if not x.startswith("+")]
         if len(rep) != 1:
             die("第 %d 行要有正好一节报结果，现在是 %d 节" % (no, len(rep)))
-        out.append({"id": rid, "files": files, "own": own, "report": rep[0], "est": int(est), "no": no})
+        out.append({"id": rid, "files": files, "own": own, "report": rep[0], "est": int(est or 0), "no": no})
     if not out:
         die("是空的")
     return out
