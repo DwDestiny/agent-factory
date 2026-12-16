@@ -513,8 +513,8 @@ mk_skill() {   # 一次性小 skill 仓库：9.9.8 是“现在”，9.9.9 是�
   local src="$T/sksrc"
   rm -rf "$src" "$T/sk.git"; mkdir -p "$src"; cd "$src" || exit 2
   git init -q .; mkdir -p scripts assets/commands scripts/engines
-  cp "$H/scripts/update.sh" "$H/scripts/fac" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/dispatch.py" scripts/
-  cp "$H/scripts/engines/fac-path.sh" scripts/engines/   # disp_alive 进口 dispatch→placing→places，places 进口时读它
+  cp "$H/scripts/update.sh" "$H/scripts/fac" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/dispatch.py" "$H/scripts/enginefault.py" scripts/
+  cp "$H/scripts/engines/fac-path.sh" scripts/engines/   # disp_alive 进口 dispatch→enginefault/placing→places，places 进口时读它
   cp -r "$H/scripts/compat" "$H/scripts/places" scripts/
   cp "$H/fac" .; cp "$H/.gitignore" . 2>/dev/null || :
   printf '# x\n> 9.9.8 · t\n## 命令\nfac run x\n' > SKILL.md

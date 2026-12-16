@@ -12,6 +12,7 @@ rc=0; say=""
 case "$job" in *pqlim*) : > "$out/ratelimit.txt" ;; *pqout*) rc=1; : > "$out/quota-exhausted.txt" ;; esac
 case "$job" in
   *sbad*) rc=3 ;;
+  *slowlong*) sleep 12 ;;
   *slow*) sleep 4 ;;
   *) sleep 0.2 ;;
 esac
@@ -191,7 +192,7 @@ rm -rf "$CF/dispatch"; cln
 
 
 # pse0. 工人故障识别：明说 engine-fault.txt 先信；没写从 stderr 认下架/502/401；一步没干就退认起不来；
-#      认不出的、已经写 envfail 的机器毛病都不能认成工人故障（负向核对：少认一类或把 envfail 也认进去，红）
+#      认不出的、已经写 envfail 的机器毛病都不能认成工人故障（负向核对：少认一类、把 envfail 也认进去、冷却不翻倍或不封顶，红）
 cln; clnef
 PYTHONPATH="$H/scripts" python3 - <<'PYE0'
 import os, tempfile, time
@@ -211,6 +212,21 @@ assert case({"stderr.txt": "HTTP 403 Forbidden\n"})["kind"] == "登录失效"
 assert case({}, 1)["kind"] == "起不来"   # 本机工人一个字没写、一步没干就退
 assert case({"stderr.txt": "task failed for a task reason\n"}) is None   # 认不出照旧环境失败，不乱换工人
 assert case({"stderr.txt": "HTTP 502 Bad Gateway\n", "envfail": "远程连不上\n"}) is None   # 机器的毛病照旧换场所
+
+# 冷却时长本身：下架一次 24 小时；上游故障两件起 15 分钟，试用再倒逐次翻倍，到 4 小时封顶
+r = enginefault.record_failure("efsev", "eng", "j1", "下架", "404")
+assert 86390 < r["until"] - time.time() <= 86400, r
+assert not enginefault.record_failure("efup", "eng", "j1", "上游故障", "502")["cooled"]
+r = enginefault.record_failure("efup", "eng", "j2", "上游故障", "502")
+assert r["cooled"]
+durs = [r["until"] - time.time()]
+for i in range(5):
+    st = enginefault.read_state("efup"); st["until"] = time.time() - 1; enginefault.write_state("efup", st)
+    assert enginefault.start_trial("efup", "jt%d" % i, "eng")
+    r = enginefault.record_failure("efup", "eng", "jt%d" % i, "上游故障", "502")
+    durs.append(r["until"] - time.time())
+for got, want in zip(durs, (900, 1800, 3600, 7200, 14400, 14400)):
+    assert abs(got - want) < 8, (durs, want)
 print("classify ok")
 PYE0
 e0=$?
@@ -329,6 +345,27 @@ grep -q '工人冷却：zcode' "$T/ef4b"; t5=$?
 [ "$c1$c2$t1$t2$t3$t4$t5" = 0000000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse4 冷却=$c1$c2 试登=$t1 不偷跑=$t2 清账=$t3 再派=$t4 日志=$t5--"; cat "$T/ef4b" "$T/ef4trial" "$T/ef4wait" "$T/ef4after"; ls -la "$CF/engine-faults" "$CF/cooldown" 2>/dev/null; }
 ok "工人故障·同一家两件活倒 2 次全厂歇；到点只放一件试，试成彻底清掉" $rr
 cln; clnef; rm -rf _tmp/wt-pef502a _tmp/wt-pef502b _tmp/wt-pefheal-slow _tmp/wt-pefwait _tmp/factory/pef502a _tmp/factory/pef502b _tmp/factory/pefheal-slow _tmp/factory/pefwait
+
+# pse5. 已经开跑的不强杀：同一家另一件判了下架、全厂开始歇，先跑的那件继续跑到自然做完；它倒了才照换工人
+#      （负向核对：判冷却时把在跑的杀掉，prunslowlong 活不到收尾或 rc 不是 0，红）
+cln; clnef
+qjob prunslowlong 作者 zcode 0.5 ""; runstep 1
+qjob pefdownrun 作者 zcode 0.5 ""; runstep 1
+waitfor '[ -f _tmp/factory/pefdownrun/out-zcode/rc ]' 60; k1=$?
+runstep 1
+python3 - <<'PYALIVE' >/dev/null 2>&1
+import json, os
+st = json.load(open(".factory/pump/state.json", encoding="utf-8"))
+pid = int((st.get("inflight", {}).get("prunslowlong") or {}).get("pid") or 0)
+os.kill(pid, 0)
+PYALIVE
+k2=$?
+waitfor '[ -f _tmp/factory/prunslowlong/out-zcode/rc ]' 60; k3=$?
+runstep 0
+[ "$(cat _tmp/factory/prunslowlong/out-zcode/rc 2>/dev/null)" = 0 ] && grep -q '^报告' _tmp/factory/prunslowlong/out-zcode/stdout.txt; k4=$?
+[ "$k1$k2$k3$k4" = 0000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse5 故障=${k1} 活着=${k2} 跑完=${k3} 结果=${k4}--"; cat .factory/pump/state.json "$T/step.out" 2>/dev/null; }
+ok "工人故障·已经在跑的不强杀：同一家判下架后，先前那件继续跑到自然结束" $rr
+cln; clnef; rm -rf _tmp/wt-prunslowlong _tmp/wt-pefdownrun _tmp/factory/prunslowlong _tmp/factory/pefdownrun
 
 # psb. 主检出 .factory 不一致走队列这条路（调度室叫的一步）：挂起单件，事件第一句是闸的原话、带着该加的那一行、日志路径在后面；
 #      任务书头部加了“绕过：项目配置 <理由>”自动解除照派，bypass.tsv 多一条，工人那份 brief.run.md 不带这一行；list 里别的闸照样挂起
