@@ -221,7 +221,7 @@ json.dump({"state": "ok", "facts": {"cpu": 4}}, open(os.path.join(CF, "probe", "
 for i, place in enumerate(("local", "本机")):
     row = {"kind": "worker", "mem": 1, "pid": bpid, "proc_start": start, "ts": now - 100,
            "place": place, "place_type": "local" if place == "本机" else "", "conn": "",
-           "project": "p_normal", "job": "home%d" % i, "engine": "zcode", "role": "作者", "cpu": 1}
+           "project": "p_normal", "job": "home%d" % i, "engine": "zcode", "role": "作者", "cpu": 2}
     open(os.path.join(CF, "leases", "home%d" % i), "w").write(json.dumps(row, ensure_ascii=False) + "\n")
 PY
 python3 - "$H" "$ANCHOR" <<'PY'
@@ -232,17 +232,19 @@ d = board.collect(now=float(sys.argv[2]))
 ms = [m for m in d["machines"] if m["display"] == "本机"]
 assert len(ms) == 1, d["machines"]
 m = ms[0]
-assert (m["running"], m["used"], m["total"]) == (2, 2, 4), m
+assert (m["running"], m["used"], m["total"]) == (2, 4, 4), m
 page = board.render(d)
 sec = page.split("<h2>机器</h2>", 1)[1].split("<h2>", 1)[0]
 assert sec.count("<tr><td>本机</td>") == 1, sec
-assert "2 / 4 核" in sec, sec
+assert "4 / 4 核" in sec and "width:100.0%" in sec, sec
+row = sec.split("<tr><td>本机</td>", 1)[1].split("</tr>", 1)[0]
+assert 'class="meter over"' not in row, row   # 正好占满不是坏事；超过 4 核才标橙
 print("ok")
 PY
 r1=$?
 cp "$T/places.localbak" "$CF/places"
 rm -rf "$CF/leases"; mv "$T/leases.localbak" "$CF/leases"
-[ "$r1" = 0 ]; ok "机器表：占用账里的 local 和登记里的本机合成一行，件数、占核加总，总核数照写（负向：两行“本机”或总核数丢了就红）" $?
+[ "$r1" = 0 ]; ok "机器表：占用账里的 local 和登记里的本机合成一行，件数、占核加总，总核数照写；正好占满不标橙（负向：两行“本机”、总核数丢了或 4/4 标橙就红）" $?
 
 # 分口径的数：验收/审查 NO 算做成、单独数验收没过；额度用完/转进队列不算做成也不算没做成；其余按原因分
 # 下面几段各看一个独立项目：先把占用账挪开，免得别的项目里的在跑活干扰图上的同时数；测完再放回

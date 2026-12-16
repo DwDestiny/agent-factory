@@ -1125,7 +1125,7 @@ def _render_machines(data):
         total = m.get("total")
         if total:
             ratio = min(100.0, max(0.0, m["used"] * 100.0 / total))
-            over = m["used"] >= total - 1e-9
+            over = m["used"] > total + 1e-9
             cell = '{} / {} 核<span class="meter{}"><span style="width:{:.1f}%"></span></span>'.format(
                 esc(used), esc(fmt_num(total)), " over" if over else "", ratio)
         else:
