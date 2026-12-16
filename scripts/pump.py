@@ -1706,7 +1706,7 @@ def step_result(root, role, outcome, acc):
                     r["why"] = "判了 INCONCLUSIVE：{}".format(detail or "理由写在 verdict")
             elif r["status"] == "BLOCKED" and source != "form" and source != "factory":
                 r["status"] = "ENV"   # 旧散文兜底的“判不了”：证据没拉回、没写结论、令牌不对，自动重跑
-                r["why"] = r["why"] or "判了 INCONCLUSIVE：{}".format(detail or "没写出能认的结论")
+                r["why"] = "判了 INCONCLUSIVE：{}".format(detail or "没写出能认的结论")
             elif acc["mapped"] == "NO" and r["status"] not in ("FAIL", "BLOCKED"):
                 r["status"] = "FAIL"
             if r["status"] == "PASS":
@@ -1722,7 +1722,8 @@ def step_result(root, role, outcome, acc):
             r["why"] = r["why"] or "验收收尾没写下能认的结论：证据没拉回，或没写出结论"
     if r["status"] == "BLOCKED" and source not in ("form", "factory"):
         r["status"] = "ENV"   # 老式报告里的“判不了”就是没写结论：重跑，不叫人
-        r["why"] = r["why"] or "报告里没写能认的结论"
+        if not r["why"] or "旧散文报告兜底" in r["why"]:
+            r["why"] = "报告里没写能认的结论"
     elif not r["status"]:
         r["status"] = "ENV"
         r["why"] = r["why"] or "没交结果表，报告里也没写结论"

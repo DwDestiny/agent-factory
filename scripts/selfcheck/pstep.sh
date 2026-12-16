@@ -7,8 +7,21 @@ printf 'FAC_UI=no\n' > .factory/config   # 缺省当纯命令行项目；ui 那�
 awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory
 cat > "$EN/zcode" <<'E'
 #!/usr/bin/env bash
-out="$3"; job=$(basename "$(dirname "$out")")
+wt="$1"; brf="$2"; out="$3"; job=$(basename "$(dirname "$out")")
 rc=0; say=""
+submit_form() {   # $1 PASS/FAIL $2 why：用真 form 交结果表（forms.py 核）
+  local st="$1" why="$2" aid kind
+  mkdir -p "$wt/_tmp/evidence"; echo 步骤 > "$wt/_tmp/evidence/1.txt"
+  for aid in $(grep -E '^(- )?A[1-9][0-9]* \[[^]]+\] ' "$brf" | sed -n 's/^\(- \)\?\(A[0-9]*\) .*/\2/p'); do
+    kind="$(grep -E "^(- )?$aid \[[^]]+\]" "$brf" | sed -n 's/^.*\[\([^]]*\)\].*/\1/p' | head -1)"
+    if [ "$kind" = "测试" ]; then
+      if [ "$st" = PASS ]; then ( cd "$wt" && form check "$aid" -- true >/dev/null 2>&1 ); else ( cd "$wt" && form check "$aid" -- false >/dev/null 2>&1 ); fi
+    else
+      if [ "$st" = PASS ]; then ( cd "$wt" && form item "$aid" PASS --got "看到了" --evidence _tmp/evidence/1.txt >/dev/null 2>&1 ); else ( cd "$wt" && form item "$aid" FAIL --got "没过" --evidence _tmp/evidence/1.txt >/dev/null 2>&1 ); fi
+    fi
+  done
+  ( cd "$wt" && form submit "$st" --why "$why" --notes "自检替身" >/dev/null 2>&1 )
+}
 case "$job" in *pqlim*) : > "$out/ratelimit.txt" ;; *pqout*) rc=1; : > "$out/quota-exhausted.txt" ;; esac
 case "$job" in
   *sbad*) rc=3 ;;
@@ -20,15 +33,15 @@ case "$job" in
   *fen*-验收) say="$(printf '上一轮写的是：\n```\nVERIFIED\n```\n> VERIFIED\n结论：判不了')" ;;
   *nv*-验收) say='- 结论：**NOT_VERIFIED**；证据写了' ;;
   *no1*) say="结论：NO" ;;
-  *-审查|*-验收) say="结论：YES" ;;
+  *-审查|*-验收|*-走查) say="结论：YES" ;;
 esac
 printf '%s\n' "${4:-}" > "$out/tmo"
 case "$job" in
-  *-审查|*-验收) ;;   # 评审、验收不改产品代码
+  *-审查|*-验收|*-走查) ;;   # 评审、验收、走查不改产品代码
   *) echo "$job $RANDOM" >> "$1/change.txt"; git -C "$1" add change.txt 2>/dev/null && git -C "$1" commit -qm "$job 作者改动" 2>/dev/null || : ;;
 esac
 case "$job" in
-  *-验收)
+  *-验收|*-走查)
     vd=VERIFIED; tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"; fail=""
     case "$job" in
       *novd*|*fen*) vd= ;;
@@ -43,6 +56,15 @@ case "$job" in
       mkdir -p "$1/_tmp/evidence"; echo 步骤 > "$1/_tmp/evidence/1.txt"
     fi ;;
 esac
+# 结果表（forms.py）：有判据就逐条记，再交表；故意没结论的那几类不交
+if [ "${FAC_WORKER_ROLE:-}" != "作者" ]; then
+  case "$job" in
+    *pround*|*pinc*|*fen*|*novd*|*wronground*) ;;
+    *nv*|*no1*) submit_form FAIL "下单走不通" ;;
+    *-审查|*-验收|*-走查) submit_form PASS "逐条核过" ;;
+    *) case "${FAC_WORKER_ROLE:-}" in 审查|验收|走查) submit_form PASS "逐条核过" ;; esac ;;
+  esac
+fi
 engn="${out##*/out-}"
 case "$job" in
   *efdown*|*ef502*|*ef401*|*efquick*|*efexpl*|*efmachine*) if [ "$engn" = zcode ]; then
@@ -112,25 +134,52 @@ J="$(jj)"; hasf "$J" '"suspended": []'; i=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ]; ok "泵一步·任务书写错挂起单件、别的活照派、改了解除、事件不重复" $?
 cln; rm -rf _tmp/wt-pbad _tmp/wt-pgood _tmp/factory/pbad _tmp/factory/pgood
 
-# ps2a. 干完就得有人知道（2026-12-15 四个项目八件活干完没通知）：① 作者交活、没配验收审查，写“交活了”；② 只排了验收、过了，写“验收 YES”；
-#       ③ 验收人写 NOT_VERIFIED 认成 NO，不再报“判不了”；④ 同一件第二轮结果和上一轮一字不差，照样再写一条；两道都过了写“可以合了”；代码块里的 VERIFIED 不算过；⑤ 任务书写 90 分钟就给 90 分钟，不再追加一行 30 分钟
-#      （负向核对：① 去掉那句 append_event，红；② 去掉 elif step_mode，红；③ round_result 不认三个词，红；④ 去掉 forget_events，第二轮没有新事件，红；⑤ launch 改回 1800，红）
-evr() { grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null; }
+# ps2-sus. 闸要的文件补上自动解除挂起（#72）：任务书一个字没改，挂起中不派；补上 _tmp/factory/<活名>/premise.md 后自动解除照派
+#          （负向核对：挂起只认任务书指纹，补了 premise.md 还停着，第二条红）
+cln; qjob psus 作者 zcode 0.5 ""
+python3 - "$H" "$PWD" <<'PYSUS'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+root = sys.argv[2]
+st = pump.load_state(root)
+pump.suspend_job(root, st, "psus", "共同前提")
+pump.save_state(root, st)
+PYSUS
+runstep 1; a=$?
+J="$(jj)"; hasf "$J" '"suspended": ["psus"]' && hasf "$J" '"launched": []'; b=$?
+mkdir -p _tmp/factory/psus; printf '# 这几轮的共同前提\n这次改了任务书没写清的地方\n' > _tmp/factory/psus/premise.md
+runstep 1; c=$?
+grep -q '^派：psus' "$T/step.out" && grep -q '挂起解除：psus（任务书改了或闸要的文件补上或改过了）' "$T/step.out"; d=$?
+J="$(jj)"; hasf "$J" '"suspended": []'; e=$?
+[ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--ps2-sus a=$a b=$b c=$c d=$d e=$e--"; cat "$T/step.out"; }
+ok "泵一步·闸要的文件（premise.md）补上，挂起自动解除照派，不用改任务书" $r
+killsteps; cln; rm -rf _tmp/wt-psus _tmp/factory/psus
+
+# ps2a. 检查这一段全归工厂（第 2 轮）：作者交活不再写“交活了”叫醒，工厂自动排审查、验收；各道有结果只写一条合并结论事件
+#       （① 作者交活自动排、时限照任务书给的 90 分钟；② 全过只写一条“可以合了”，没有单独的审查/验收 YES；③ NOT_VERIFIED 认成没过，
+#        合并结论“要返工”带问题草稿，不报判不了；④ 同一件第二轮同样的没过照样再写一条事件；⑤ 判不了没结论自动重跑 2 次才叫人）
+#      （负向核对：① 不排检查或写“交活了”，红；② 各道单独写事件，事件数不对，红；③ NOT_VERIFIED 当判不了，红；④ 去重不掉第二轮事件，红）
+evr() { local n; n="$(grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null || :)"; echo "${n:-0}"; }
 reap1() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
-cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; runstep 1; reap1 plone 交活了 1; a=$?
+reapn() { local i; for i in $(seq 1 120); do gone; runstep 2; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
+cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; runstep 1; gone; runstep 0
+[ -f .factory/queue/plone-审查/brief.md ] && [ -f .factory/queue/plone-验收/brief.md ] && [ "$(evr plone 交活了)" = 0 ]; a=$?
 [ "$(cat _tmp/factory/plone/out-zcode/tmo)" = 5400 ] && ! grep -q '^时限：30 分钟' _tmp/factory/plone/brief.md; e=$?
-qjob plone-验收 验收 devin 0.5 ""; runstep 1; reap1 plone "验收 YES" 1; b=$?
-qjob pnv 作者 zcode 0.5 ""; runstep 1; reap1 pnv 交活了 1; qjob pnv-验收 验收 devin 0.5 ""; runstep 1; reap1 pnv "验收 NO" 1; c=$?
-qjob pnv-验收 验收 devin 0.5 "第二轮"; runstep 1; reap1 pnv "验收 NO" 2; d=$?
-qjob pfen 作者 zcode 0.5 ""; runstep 1; reap1 pfen 交活了 1; qjob pfen-验收 验收 devin 0.5 ""; runstep 1; reap1 pfen "验收 判不了" 1; d=$((d+$?))   # 代码块、引用里的 VERIFIED 不算过
-printf '%s\n' '```' VERIFIED '```' > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ -z "$(bash "$F" result pfen-验收 | cut -f2)" ]; d=$((d+$?))
-printf 'VERIFIED\n轮次：%s；体检：0；跳过的地图行：无\n' "$(cat _tmp/factory/pfen-验收/round)" > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" = YES ]; d=$((d+$?))   # 轮次后面同一行接着写别的
-qjob ptwo 作者 zcode 0.5 ""; runstep 1; reap1 ptwo 交活了 1; qjob pnv-审查 审查 devin 0.5 ""; qjob ptwo-验收 验收 devin 0.5 ""; qjob ptwo-审查 审查 devin 0.5 ""; runstep 3; reap1 ptwo 可以合了 1; b=$((b+$?)); cln   # 两道都过了也要说一声
+runstep 2; reap1 plone 可以合了 1; b=$?
+[ "$(evr plone 可以合了)" = 1 ] && [ "$(evr plone 验收 YES)" = 0 ] && [ "$(evr plone 审查 YES)" = 0 ] && grep -q 'plone' .factory/queue/ready.tsv; b=$((b+$?))
+cln; qjob pnv 作者 zcode 0.5 ""; runstep 1; gone; runstep 0; runstep 2; reap1 pnv 要返工 1; c=$?
+[ "$(cut -f6 _tmp/factory/pnv-验收/accept.tsv)" = NOT_VERIFIED ] && [ "$(evr pnv 验收 判不了)" = 0 ] && grep -q '下单走不通' _tmp/factory/pnv/rework-1.md; c=$((c+$?))
+qjob pnv 作者 zcode 0.5 ""; runstep 1; gone; runstep 0; runstep 2; reap1 pnv 要返工 2; d=$?   # 第二轮同样的结果照样再写一条
+cln; qjob ptwo 作者 zcode 0.5 ""; runstep 1; gone; runstep 0; runstep 2; reap1 ptwo 可以合了 1; b=$((b+$?))
+[ "$(evr ptwo 可以合了)" = 1 ] && [ "$(evr ptwo 审查 YES)" = 0 ] && [ "$(evr ptwo 验收 YES)" = 0 ]; b=$((b+$?))
+cln; qjob pfen 作者 zcode 0.5 ""; runstep 1; gone; runstep 0; runstep 2; reapn pfen 要决定 1; d=$((d+$?))
+[ "$(cut -f6 _tmp/factory/pfen-验收/accept.tsv)" = INCONCLUSIVE ] && [ "$(evr pfen 可以合了)" = 0 ] && [ "$(evr pfen 验收 判不了)" = 0 ]; d=$((d+$?))
+rm -f _tmp/factory/pfen-验收/out-devin/result.json; printf '%s\n' '```' VERIFIED '```' > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ -z "$(bash "$F" result pfen-验收 | cut -f2)" ]; h=$?   # 代码块、引用里的 VERIFIED 不算过
+rm -f _tmp/factory/pfen-验收/out-devin/result.json; printf 'VERIFIED\n轮次：%s；体检：0；跳过的地图行：无\n' "$(cat _tmp/factory/pfen-验收/round)" > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" = YES ]; h=$((h+$?))   # 轮次后面同一行接着写别的
 qjob pdes 调研 zcode 0.5 "时限：08 分钟"; runstep 1; reap1 pdes 交活了 1 && [ "$(cat _tmp/factory/pdes/out-zcode/tmo)" = 480 ]; f=$?
-cp _tmp/factory/pnv-验收/brief.run.md "$T/brun"; sed '/^证据目录：/d' "$T/brun" > _tmp/factory/pnv-验收/brief.run.md; [ "$(bash "$F" result pnv-验收 | cut -f2)" = 判不了 ]; g=$?   # 不是验收的报告里出现这三个词，不算结论
-[ "$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; print([pump.brief_seconds(x)//60 for x in ("时限：大约 90 分钟","- 时限：45 分钟（到七成收尾）","时限：0 分钟","时限：9999 分钟","没写")])' "$H")" = "[90, 45, 30, 180, 30]" ]; g=$((g+$?))
-[ "$a$b$c$d$e$f$g" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--ps2a 调研=$f 非验收或时限写法=$g 交活=$a 验收过=$b 认NO=$c 第二轮=$d 时限=$e--"; cat .factory/pump/events.jsonl "$T/step.out"; }
-ok "泵一步·干完都有通知：作者交活、单独一道验收过了、第二轮同样的结果都写事件；NOT_VERIFIED 认成 NO；时限照任务书写的给" $r
+[ "$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; print([pump.brief_seconds(x)//60 for x in ("时限：大约 90 分钟","- 时限：45 分钟（到七成收尾）","时限：0 分钟","时限：9999 分钟","没写")])' "$H")" = "[90, 45, 30, 180, 30]" ]; g=$?
+[ "$a$b$c$d$e$f$g$h" = 00000000 ]; r=$?; [ $r = 0 ] || { echo "--ps2a 调研=$f 非验收或时限写法=$g a=$a b=$b c=$c d=$d 时限=$e h=$h--"; cat .factory/pump/events.jsonl "$T/step.out"; }
+ok "泵一步·检查归工厂：作者交活自动排检查不叫醒；全过只写一条可以合了；NOT_VERIFIED 认成没过进返工草稿；第二轮同样结果照样再写；没结论自动重跑 2 次才叫人；时限照任务书写的给" $r
 
 # ps2b. 干完了、远程那份没收干净（占用标着保留、起它的进程已退）：结果照收、写通知，只收一次，不占核；工人没确认停的保留占用照样占着
 #      （负向核对：active_project_leases 不剔掉它，一直当在跑，没有事件，红；free_detail 不看 idle，空出核少 4，红；带 idle 的也没区分，第二条占用不扣，红）
@@ -146,17 +195,17 @@ sys.path.insert(0,sys.argv[1]+"/scripts"); import dispatch
 rc=sys.argv[2]+"/_tmp/factory/pheld/out-zcode/rc"; now=os.path.getmtime(rc)
 print(len(dispatch.unreaped(sys.argv[2],now+400)), len(dispatch.unreaped(sys.argv[2],now+10)))
 PYU
-runstep 0; a=$?; [ "$(evr pheld 交活了)" = 1 ] && grep -q '远程没收干净（拉回失败' .factory/pump/events.jsonl; b=$?
+runstep 0; a=$?; python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("author_done",{}).get("pheld") and d.get("checks",{}).get("pheld") else 1)'; b=$?
 J="$(jj)"; hasf "$J" '"inflight": 0' && hasf "$J" '"cpu": 0.0'; c=$?
-runstep 0; runstep 0; [ "$(evr pheld 交活了)" = 1 ]; d=$?
+runstep 0; runstep 0; o1="$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("author_done",{}).get("pheld",0))')"; [ -n "$o1" ] && [ "$o1" = "$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("author_done",{}).get("pheld",0))')" ] && [ "$(evr pheld 交活了)" = 0 ] && [ -f .factory/queue/pheld-审查/brief.md ]; d=$?
 python3 "$H/scripts/placing.py" hold --path "$CF/leases/fh__r__pheld-zcode" --why x --idle; python3 - "$H" "$CF/leases/fh__r__pheld-zcode" <<'PYI'; e=$?
 import json,sys
 sys.path.insert(0,sys.argv[1]+"/scripts"); import placing
 f={"cpu":8,"loadfree":8,"memfree":8}; x=json.load(open(sys.argv[2])); y=dict(x); y.pop("idle")
 sys.exit(0 if placing.free_detail(f,[x])[0]==8 and placing.free_detail(f,[y])[0]<8 else 1)
 PYI
-[ "$a$b$c$d$e$u" = 000000 ] && [ "$(cat "$T/unre")" = "1 0" ]; r=$?; [ $r = 0 ] || { echo "--ps2b 步=$a 通知=$b 不占=$c 只一次=$d idle=$e 健康=$u $(cat "$T/unre")--"; cat .factory/pump/events.jsonl; }
-ok "泵一步·远程没收干净的活照样收结果、写一次通知，工人停了的不占核；干完 5 分钟没人收的 fac health 报出来" $r
+[ "$a$b$c$d$e$u" = 000000 ] && [ "$(cat "$T/unre")" = "1 0" ]; r=$?; [ $r = 0 ] || { echo "--ps2b 步=$a 收结果=$b 不占=$c 只一次=$d idle=$e 健康=$u $(cat "$T/unre")--"; cat .factory/pump/events.jsonl 2>/dev/null; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("checks"))' 2>/dev/null; }
+ok "泵一步·远程没收干净的活照样收结果、排后续检查只收一次，工人停了的不占核；干完 5 分钟没人收的 fac health 报出来" $r
 # ps2d. 主会话自己 fac run 的活：被它停掉以后，泵不塞回队列重派、不写事件（负向核对：pump_owned 总回 True，队列里多出这件，红）。
 #       工人干完了、起它的进程一直不退：写一次“收尾卡住”（负向核对：去掉 wrapup_stuck，没有事件，红）
 cln; mkdir -p _tmp/factory/pman; printf '角色：作者\n资源：cpu=0.5 mem=1\n# 任务\n' > _tmp/factory/pman/brief.md; mkdir -p .factory/pump "$CF/leases"; echo '{}' > .factory/pump/state.json
@@ -241,7 +290,7 @@ ok "工人故障识别·engine-fault.txt 明说先信；下架/502/401/一步没
 # pse1. 点名 zcode 的活碰到下架：这一件马上排除这家换 devin；账上记原点名谁、为什么换；status 写 zcode 在歇和到几点、这件换成谁
 #      （负向核对：choose_engine 不排除 engine_bad，仍派 zcode，红；tally 不写 switched_from/switch_why，红；status 不读 engine-faults，红）
 cln; clnef
-qjob pefdown 作者 zcode 0.5 ""
+qjob pefdown 调研 zcode 0.5 ""
 runstep 1; cp "$T/step.out" "$T/ef1a"; waitfor '[ -f _tmp/factory/pefdown/out-zcode/rc ]' 60; w1=$?; gone
 runstep 1; cp "$T/step.out" "$T/ef1b"; s1=$?
 waitfor '[ -f _tmp/factory/pefdown/out-devin/rc ]' 60; w2=$?; gone; runstep 0
@@ -266,7 +315,7 @@ cln; clnef; rm -rf _tmp/wt-pefdown _tmp/factory/pefdown
 # pse2. 登录失效：只说一次；同一步里这件已经排除 zcode 换 devin，人只需要去重新登录
 #      （负向核对：每步都写“登录失效”，第二条出现，红；emit 挡住房一轮后面的 dispatch，out-devin 不存在，红）
 cln; clnef
-qjob pef401 作者 zcode 0.5 ""
+qjob pef401 调研 zcode 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pef401/out-zcode/rc ]' 60; gone
 runstep 1; cp "$T/step.out" "$T/ef2b"; s2=$?
 waitfor '[ -f _tmp/factory/pef401/out-devin/rc ]' 60; w3=$?
@@ -280,7 +329,7 @@ cln; clnef; rm -rf _tmp/wt-pef401 _tmp/factory/pef401
 # pse3. 没有别家：只装 zcode 时明说 engine-fault.txt 的上游故障，换无可换才写“没有别家可派”，一句话列试过谁和原因；连走几步不重复写
 #      （负向核对：不看 engine-fault.txt，变“环境失败”而没有这条事件，红；不去重，连走几步第二条出现，红）
 cln; clnef
-qjob pefexpl 作者 zcode 0.5 ""
+qjob pefexpl 调研 zcode 0.5 ""
 FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef3a" 2>&1; waitfor '[ -f _tmp/factory/pefexpl/out-zcode/rc ]' 60; gone
 FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef3b" 2>&1; s3=$?
 grep -q '"reason": "没有别家可派"' .factory/pump/events.jsonl && grep -q '试过 zcode（上游故障：明说 relay 502）' .factory/pump/events.jsonl; n1=$?
@@ -307,9 +356,9 @@ cln; clnef; rm -rf _tmp/wt-pefexpl _tmp/factory/pefexpl
 # pse4. 上游故障 10 分钟内在两件活上倒第 2 次：zcode 全厂歇 15 分钟；把冷却拨到点后只放一件试，试成彻底清账，试用中另一件不偷跑
 #      （负向核对：不记跨活的两次，cooldown/zcode 不出现，红；冷却刚过就无限制派，pefwait 在第一件试跑时也派出去了，红；试成不清，strike 还在，红）
 cln; clnef
-qjob pef502a 作者 zcode 0.5 ""; runstep 1; waitfor '[ -f _tmp/factory/pef502a/out-zcode/rc ]' 60; gone; runstep 1
+qjob pef502a 调研 zcode 0.5 ""; runstep 1; waitfor '[ -f _tmp/factory/pef502a/out-zcode/rc ]' 60; gone; runstep 1
 waitfor '[ -f _tmp/factory/pef502a/out-devin/rc ]' 60; gone; runstep 0
-qjob pef502b 作者 zcode 0.5 ""; runstep 1; waitfor '[ -f _tmp/factory/pef502b/out-zcode/rc ]' 60; gone; runstep 1; cp "$T/step.out" "$T/ef4b"
+qjob pef502b 调研 zcode 0.5 ""; runstep 1; waitfor '[ -f _tmp/factory/pef502b/out-zcode/rc ]' 60; gone; runstep 1; cp "$T/step.out" "$T/ef4b"
 waitfor '[ -f _tmp/factory/pef502b/out-devin/rc ]' 60; gone; runstep 0
 [ -f "$CF/cooldown/zcode" ] && grep -q '上游故障' "$CF/cooldown/zcode"; c1=$?
 python3 - <<'PYC1'
@@ -326,7 +375,7 @@ sp=os.path.join(cf,"engine-faults","zcode.json"); st=json.load(open(sp, encoding
 open(sp,"w",encoding="utf-8").write(json.dumps(st, ensure_ascii=False)+"\n")
 cp=os.path.join(cf,"cooldown","zcode"); row=open(cp, encoding="utf-8").read().split(None,1); open(cp,"w",encoding="utf-8").write(str(int(time.time()-1))+" "+row[1])
 PYX
-qjob pefheal-slow 作者 zcode 0.5 ""; runstep 1; cp "$T/step.out" "$T/ef4trial"
+qjob pefheal-slow 调研 zcode 0.5 ""; runstep 1; cp "$T/step.out" "$T/ef4trial"
 python3 - <<'PYTR'
 import json, os
 st=json.load(open(os.path.expandvars("$HOME/.config/factory/engine-faults/zcode.json"), encoding="utf-8"))
@@ -334,7 +383,7 @@ assert (st.get("trial") or {}).get("job") == "pefheal-slow", st
 print("trial ok")
 PYTR
 t1=$?
-qjob pefwait 作者 zcode 0.5 ""
+qjob pefwait 调研 zcode 0.5 ""
 FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef4wait" 2>&1
 [ -f .factory/queue/pefwait/brief.md ] && [ ! -e _tmp/factory/pefwait/out-zcode/rc ]; t2=$?
 waitfor '[ -f _tmp/factory/pefheal-slow/out-zcode/rc ]' 80; gone; runstep 0
@@ -355,8 +404,8 @@ cln; clnef; rm -rf _tmp/wt-pef502a _tmp/wt-pef502b _tmp/wt-pefheal-slow _tmp/wt-
 # pse5. 已经开跑的不强杀：同一家另一件判了下架、全厂开始歇，先跑的那件继续跑到自然做完；它倒了才照换工人
 #      （负向核对：判冷却时把在跑的杀掉，prunslowlong 活不到收尾或 rc 不是 0，红）
 cln; clnef
-qjob prunslowlong 作者 zcode 0.5 ""; runstep 1
-qjob pefdownrun 作者 zcode 0.5 ""; runstep 1
+qjob prunslowlong 调研 zcode 0.5 ""; runstep 1
+qjob pefdownrun 调研 zcode 0.5 ""; runstep 1
 waitfor '[ -f _tmp/factory/pefdownrun/out-zcode/rc ]' 60; k1=$?
 runstep 1
 python3 - <<'PYALIVE' >/dev/null 2>&1
@@ -373,19 +422,19 @@ runstep 0
 ok "工人故障·已经在跑的不强杀：同一家判下架后，先前那件继续跑到自然结束" $rr
 cln; clnef; rm -rf _tmp/wt-prunslowlong _tmp/wt-pefdownrun _tmp/factory/prunslowlong _tmp/factory/pefdownrun
 
-efevr() { grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null; }
+efevr() { local n; n="$(grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null || :)"; echo "${n:-0}"; }
 efreap() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(efevr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
 # pse6. 一步没干就退（泵这一级）：zcode 一个字没写、退 1，认“起不来”，这一件排除 zcode 换 devin，不占“环境失败”；
 #       同样退 1 但 fac 已写 envfail（机器、远程的毛病）照旧走“环境失败”换场所重派一次，不当工人故障、不排除这家
 #      （负向核对：infer_fault 去掉一步没干那段，pefquick 变环境失败、out-devin 不出现，红；去掉 envfail 那句早退，pefmachine 也被排除 zcode，红）
 cln; clnef
-qjob pefquick 作者 zcode 0.5 ""
+qjob pefquick 调研 zcode 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pefquick/out-zcode/rc ]' 60; q1=$?; gone
 runstep 1; cp "$T/step.out" "$T/ef6a"; q2=$?
 waitfor '[ -f _tmp/factory/pefquick/out-devin/rc ]' 60; q3=$?; gone; runstep 0
 grep -q '收：pefquick 起不来' "$T/ef6a" && grep -q '^派：pefquick（devin' "$T/ef6a"; q4=$?
 ! grep -q '"job": "pefquick", "reason": "环境失败' .factory/pump/events.jsonl 2>/dev/null; q5=$?
-qjob pefmachine 作者 zcode 0.5 ""
+qjob pefmachine 调研 zcode 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pefmachine/out-zcode/rc ]' 60; q6=$?; gone
 runstep 1; cp "$T/step.out" "$T/ef6b"; q7=$?
 grep -q '收：pefmachine 环境失败' "$T/ef6b" && grep -q '^派：pefmachine（zcode' "$T/ef6b" && ! grep -q '排除 zcode 这家' "$T/ef6b"; q8=$?
@@ -398,7 +447,9 @@ cln; clnef; rm -rf _tmp/wt-pefquick _tmp/wt-pefmachine _tmp/factory/pefquick _tm
 #       只装两家时换无可换，写“没有别家可派”，也不派给作者那家
 #      （负向核对：pick_engine 不把作者那家放进 --not，审查派到 devin，红；算“还有没有别家”时不刨掉作者那家，两家的那条不写“没有别家可派”、派给了 devin，红）
 cln; clnef; cp "$EN/zcode" "$EN/pi"; chmod +x "$EN/pi"
-qjob pefdownj 作者 devin 0.5 ""; runstep 1; efreap pefdownj 交活了 1; j1=$?
+qjob pefdownj 作者 devin 0.5 ""; runstep 1; waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pefdownj' 60; gone; runstep 0
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("author_done",{}).get("pefdownj") else 1)'; j1=$?
+rm -rf .factory/queue/pefdownj-审查 .factory/queue/pefdownj-验收
 export FAC_ENGINES="zcode devin pi"
 qjob pefdownj-审查 审查 zcode 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pefdownj-审查/out-zcode/rc ]' 60; j2=$?; gone
@@ -406,7 +457,9 @@ runstep 1; cp "$T/step.out" "$T/ef7a"; j3=$?
 waitfor '[ -f _tmp/factory/pefdownj-审查/out-pi/rc ]' 60; j4=$?; gone; runstep 0
 grep -q '^派：pefdownj-审查（pi' "$T/ef7a" && ! grep -q '^派：pefdownj-审查（devin' "$T/ef7a" && grep -q 'zcode 下架，已换 pi' "$T/ef7a"; j5=$?
 cln; clnef; rm -f "$EN/pi"; export FAC_ENGINES="zcode devin"; rm -rf _tmp/wt-pefdownj _tmp/wt-pefdownj-审查 _tmp/factory/pefdownj _tmp/factory/pefdownj-审查
-qjob pefdownk 作者 devin 0.5 ""; runstep 1; efreap pefdownk 交活了 1; j6=$?
+qjob pefdownk 作者 devin 0.5 ""; runstep 1; waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pefdownk' 60; gone; runstep 0
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("author_done",{}).get("pefdownk") else 1)'; j6=$?
+rm -rf .factory/queue/pefdownk-审查 .factory/queue/pefdownk-验收
 qjob pefdownk-审查 审查 zcode 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pefdownk-审查/out-zcode/rc ]' 60; j7=$?; gone
 runstep 1; cp "$T/step.out" "$T/ef7b"; j8=$?
@@ -418,7 +471,7 @@ cln; clnef; rm -rf _tmp/wt-pefdownk _tmp/wt-pefdownk-审查 _tmp/factory/pefdown
 # pse8. 两家都倒过才算没有别家：zcode 下架换 devin，devin 又登录失效，才写“没有别家可派”，一句话写清试过谁、各是什么原因；这件留在队列里
 #      （负向核对：fault_tried_text 只留最后一家，事件里没有 zcode 那半句，红；第二家倒了就写“没有可选的工人”，红）
 cln; clnef
-qjob pefboth 作者 zcode 0.5 ""
+qjob pefboth 调研 zcode 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pefboth/out-zcode/rc ]' 60; b1=$?; gone
 runstep 1; waitfor '[ -f _tmp/factory/pefboth/out-devin/rc ]' 60; b2=$?; gone
 runstep 1; cp "$T/step.out" "$T/ef8a"; b3=$?
@@ -432,7 +485,7 @@ cln; clnef; rm -rf _tmp/wt-pefboth _tmp/factory/pefboth
 #       每次“到几点再试”的钟点还不一样，一小时内“额度尽”也只写一条；连着第 4 次那句不一样，照写、停下
 #      （负向核对：wake_fingerprint 不去钟点，第二条“额度尽”出现，红；append_event 不拦同一句，第二条出现，红）
 cln; clnef
-qjob pefpqout 作者 zcode 0.5 ""
+qjob pefpqout 调研 zcode 0.5 ""
 unhold() { python3 -c 'import json,sys; p=".factory/pump/state.json"; d=json.load(open(p, encoding="utf-8")); d.get("quota_hold",{}).pop(sys.argv[1],None); json.dump(d,open(p,"w",encoding="utf-8"))' "$1"; }
 for s in 900 960 1020 1080; do FAC_ENGINES=zcode runstep 1; gone; FAC_ENGINES=zcode FAC_PUMP_QUOTA_RETRY_S=$s runstep 0; unhold pefpqout; done
 [ "$(efevr pefpqout 额度尽)" = 1 ]; g1=$?
@@ -492,41 +545,42 @@ grep -q '^派：pdy' "$T/step.out"; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵一步·双 YES 同名同文挂起不重跑，内容变了照派新一轮" $?
 cln; rm -rf _tmp/wt-pdy _tmp/factory/pdy
 
-# ps5. 环境失败第 2 次挂起单件；任何一件的错不中止整轮：同项目别的活照派照收，退出码照 0
-#     （负向核对：第 2 次不挂起，下一步又重派，红；一件的错中止整轮，psok 收不到或 rc 非 0，红）
-qjob psbad 作者 zcode 0.5 ""; qjob psok 作者 zcode 0.5 ""
+# ps5. 环境失败重派 2 次不算一轮；第 3 次挂起单件并写事件；任何一件的错不中止整轮：同项目别的活照派照收，退出码照 0
+#     （负向核对：第 3 次不挂起，下一步又重派，红；只重派 1 次就叫人，次数不对，红；一件的错中止整轮，psok 收不到或 rc 非 0，红）
+qjob psbad 作者 zcode 0.5 ""; qjob psok 调研 zcode 0.5 ""
 runstep 2; a=$?   # 两件都派出去
-waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "psbad|psok"' 100; w1=$?; gone
-runstep 2; b=$?   # psbad 第 1 次环境失败重派；psok 正常做完收掉
-grep -q '收：psok（作者）交了' "$T/step.out"; c=$?
-waitfor '! ls "$CF/leases" 2>/dev/null | grep -q psbad' 100; w2=$?; gone
-runstep 2; d=$?   # psbad 第 2 次失败：挂起写事件
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -q psbad' 100; w1=$?; gone
+ps5i=0; ps5d=""
+while [ $ps5i -lt 8 ]; do
+  gone; runstep 2; ps5d="$ps5d$?"; grep -q '"reason": "环境失败第 3 次"' .factory/pump/events.jsonl 2>/dev/null && break
+  waitfor '! ls "$CF/leases" 2>/dev/null | grep -q psbad' 100; gone; ps5i=$((ps5i+1)); done
+[ "$(evr psok 交活了)" = 1 ]; c=$?
 J="$(jj)"; hasf "$J" '"suspended": ["psbad"]'; e=$?
-grep -q '"reason": "环境失败第 2 次"' .factory/pump/events.jsonl; f=$?
-[ "$(grep -c '环境失败第 2 次' .factory/pump/events.jsonl)" = 1 ]; g=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $w1 = 0 ] && [ $w2 = 0 ]; r=$?
-[ $r = 0 ] || { echo "--ps5 a=$a b=$b c=$c d=$d e=$e f=$f g=$g w1=$w1 w2=$w2--"; cat "$T/step.out" .factory/pump/state.json; ls "$CF/leases"; tail -5 _tmp/factory/psbad/*.log; }
-ok "泵一步·环境失败第 2 次挂起，一件的错不中止整轮、别的活照派照收" $r
+grep -q '"reason": "环境失败第 3 次"' .factory/pump/events.jsonl && [ "$(grep -c '环境失败第 3 次' .factory/pump/events.jsonl)" = 1 ]; f=$?
+grep -q '换场所重派第 2 次' .factory/pump/events.jsonl 2>/dev/null; g=$?
+[ "$a" = 0 ] && [ "$ps5d" = "000" ] && [ $c = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $w1 = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps5 a=$a steps=$ps5d c=$c e=$e f=$f w1=$w1--"; cat "$T/step.out" .factory/pump/state.json .factory/pump/events.jsonl 2>/dev/null; }
+ok "泵一步·环境失败重派 2 次不算一轮、第 3 次挂起写事件，一件的错不中止整轮、别的活照派照收" $r
 cln; rm -rf _tmp/wt-psbad _tmp/wt-psok _tmp/factory/psbad _tmp/factory/psok
 
-# ps6. 审查 NO 只通知：不挂起、不停轮、记一轮，别的活照派
-#     （负向核对：当失败挂起，suspended 非空，红；中止整轮，rc 非 0，红）
+# ps6. 审查没过只进合并结论：不挂起、不停轮，只写一条“要返工”，记一轮，别的活照派
+#     （负向核对：当失败挂起，suspended 非空，红；中止整轮，rc 非 0，红；还单独写“审查 NO”，红）
 qjob pjno1-审查 审查 zcode 0.5 ""
 runstep 1; a=$?
 waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pjno1' 100; w=$?; gone
-runstep 1; b=$?   # 收：判 NO → 只写事件
+runstep 1; b=$?   # 收：没过 → 合并结论要返工事件
 J="$(jj)"; hasf "$J" '"suspended": []' && hasf "$J" '"stop": ""'; c=$?
-grep -q '"reason": "审查 NO"' .factory/pump/events.jsonl; d=$?
+grep -q '"reason": "要返工"' .factory/pump/events.jsonl && ! grep -q '"reason": "审查 NO"' .factory/pump/events.jsonl; d=$?
 python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pjno1")==1 else 1)'; e=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w = 0 ]; ok "泵一步·审查 NO 只通知不挂起不停轮，记一轮" $?
+[ "$a$b$c$d$e$w" = 000000 ]; ok "泵一步·审查没过只进合并结论不挂起不停轮，记一轮，不再单独叫审查 NO" $?
 cln; rm -rf _tmp/wt-pjno1 _tmp/factory/pjno1-审查
 
 # ps6a. 额度（2026-12-16 全机停派 15 分钟）：① 中途限流、最后做完的（退出 0、留着 ratelimit.txt）照收，不当额度尽退回重派；② 真用完的回队，到点前不再派、
 #       只写一条、别的活照派、不报“队列派不动”，任务书改了马上再派；③ 上一轮留下的标记不算这一轮的；④ 一字不差的旧叫醒合成一行
 #      （负向核对：① quota 不看 rc，pqlim 回到队列，红；② 去掉 quota_held，第二步又派 pqout，红；③ 不看标记时间，红）
-cln; qjob pqlim 作者 zcode 0.5 ""; runstep 1; reap1 pqlim 交活了 1 && [ ! -e .factory/queue/pqlim ] && [ "$(evr pqlim 额度尽)" = 0 ]; a=$?
-qjob pqout 作者 zcode 0.5 ""; runstep 1; gone; reap1 pqout 额度尽 1 && [ -f .factory/queue/pqout/brief.md ]; b=$?
-qjob pqok 作者 zcode 0.5 ""; FAC_PUMP_STUCK_S=0 runstep 2; J="$(jj)"; hasf "$J" '"launched": ["pqok"]' && hasf "$J" '等额度恢复'; c=$?
+cln; qjob pqlim 调研 zcode 0.5 ""; runstep 1; reap1 pqlim 交活了 1 && [ ! -e .factory/queue/pqlim ] && [ "$(evr pqlim 额度尽)" = 0 ]; a=$?
+qjob pqout 调研 zcode 0.5 ""; runstep 1; gone; reap1 pqout 额度尽 1 && [ -f .factory/queue/pqout/brief.md ]; b=$?
+qjob pqok 调研 zcode 0.5 ""; FAC_PUMP_STUCK_S=0 runstep 2; J="$(jj)"; hasf "$J" '"launched": ["pqok"]' && hasf "$J" '等额度恢复'; c=$?
 reap1 pqok 交活了 1; FAC_PUMP_STUCK_S=0 runstep 1; FAC_PUMP_STUCK_S=0 runstep 1; J="$(jj)"; hasf "$J" '"launched": []' && hasf "$J" '"stop": ""' && [ "$(evr pqout 额度尽)" = 1 ] && ! grep -q 队列派不动 .factory/pump/events.jsonl; d=$?
 printf '改了一句\n' >> .factory/queue/pqout/brief.md; runstep 1; hasf "$(jj)" '"launched": ["pqout"]'; e=$?
 python3 - "$H" "$T/qm" <<'PYQ'; f=$?
@@ -546,13 +600,17 @@ python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; 
 ok "泵一步·额度：中途限流但做完的照收；真用完的等到点再派、只说一次、不拖别的活；上一轮的标记不算；同样的旧叫醒合成一行" $r
 cln
 
-# ps6b. 作者和它的验收一起放进队列，验收写“依赖：<作者活>”：作者交活验收就派，不等合并；不报“没配验收”（#66）
+# ps6b. 作者和它的验收一起放进队列，验收写“依赖：<作者活>”：作者交活验收就派，不等合并；不误报“没配验收”，合并结论只出一次
 #      （负向核对：去掉 own_author_done，验收一直等，红；不看队列，多一条“交活了”，红）
 qjob pown 作者 zcode 0.5 ""; qjob pown-验收 验收 devin 0.5 "依赖：pown"
 runstep 2; J="$(jj)"; hasf "$J" '"launched": ["pown"]' && hasf "$J" '等依赖 pown' && hasf "$(python3 -c 'import json; print(list(json.load(open(".factory/pump/state.json"))["waiting"].values()))')" '等依赖 pown'; a=$?   # 原因也落进 state.json，status 照它说（负向核对：step 不写 waiting，红）
-waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pown' 100; gone; runstep 2; hasf "$(jj)" '"launched": ["pown-验收"]'; b=$?
-[ "$(evr pown 交活了)" != 1 ]; c=$?; reap1 pown "验收 YES" 1; d=$?
-[ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps6b 先等=$a 交活就派=$b 不误报=$c 验收收到=$d--"; cat .factory/pump/events.jsonl "$T/step.out"; }
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pown' 100; gone; runstep 0
+[ "$(evr pown 交活了)" = 0 ] && [ -f .factory/queue/pown-验收/brief.md ] && [ -f .factory/queue/pown-审查/brief.md ]; c=$?
+runstep 1; hasf "$(jj)" '"launched": ["pown-验收"]'; b=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pown-验收' 100; gone
+q1=0; for i in $(seq 1 60); do runstep 2; [ "$(evr pown 可以合了)" = 1 ] && { q1=0; break; }; sleep 0.2; q1=1; done
+[ "$(evr pown 交活了)" = 0 ] && [ "$(evr pown 可以合了)" = 1 ] && [ "$(evr pown 验收 YES)" = 0 ]; d=$?
+[ "$a$b$c$d$q1" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--ps6b 先等=$a 交活就派=$b 不误报=$c 结论=$d q=$q1--"; cat .factory/pump/events.jsonl "$T/step.out"; }
 ok "泵一步·作者和它的验收一起入队、验收依赖作者活：交活就派验收，不等合并，不误报没配验收" $r
 cln
 
@@ -623,14 +681,14 @@ cln
 
 # ps9. 一步死了再跑（调度室被杀再起）：在跑的活不重派，结果照收
 #     （负向核对：重派，第二步 launched 非空，红；结果收不到，第三步 inflight 不是 0，红）
-qjob pslow 作者 zcode 0.5 ""
+qjob pslow 调研 zcode 0.5 ""
 runstep 1; a=$?
 J="$(jj)"; hasf "$J" '"launched": ["pslow"]' && hasf "$J" '"inflight": 1'; b=$?
 runstep 1; c=$?
 J="$(jj)"; hasf "$J" '"launched": []' && hasf "$J" '"inflight": 1'; d=$?
 waitfor '[ -f _tmp/factory/pslow/out-zcode/rc ] && ! ls "$CF/leases" 2>/dev/null | grep -q pslow' 100; e=$?; gone
 runstep 1; f=$?
-grep -q '收：pslow（作者）交了' "$T/step.out"; g=$?
+[ "$(evr pslow 交活了)" = 1 ]; g=$?
 J="$(jj)"; hasf "$J" '"inflight": 0'; h=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ]; ok "泵一步·死了再跑不重派、结果照收" $?
 cln; rm -rf _tmp/wt-pslow _tmp/factory/pslow
@@ -792,7 +850,7 @@ sys.exit(pump.main(["--root", sys.argv[2], "--step", "--max", "1"]))
 PYK
 tallyn() { local tn; tn="$(grep -c '"job":"pjrec"' _tmp/factory/tally.jsonl 2>/dev/null)"; echo "${tn:-0}"; }
 cln; rm -rf _tmp/wt-pjrec _tmp/factory/pjrec; rm -f _tmp/factory/tally.jsonl
-qjob pjrec 作者 zcode 0.5 ""
+qjob pjrec 调研 zcode 0.5 ""
 python3 "$T/kstep.py" "$H" "$PWD" before > "$T/ks1.out" 2>&1; k1=$?
 [ "$k1" != 0 ] && [ "$(tallyn)" = 0 ]; a=$?   # 被杀；进程没起过
 export FAC_PUMP_LAUNCH_GRACE_S=0
@@ -801,28 +859,28 @@ unset FAC_PUMP_LAUNCH_GRACE_S
 J="$(jj)"; hasf "$J" '"launched": ["pjrec"]'; c=$?
 waitfor '[ -f _tmp/factory/pjrec/out-zcode/rc ] && ! ls "$CF/leases" 2>/dev/null | grep -q pjrec' 100; w1=$?; gone
 runstep 1
-grep -q '收：pjrec（作者）交了' "$T/step.out"; d=$?
+[ "$(evr pjrec 交活了)" = 1 ]; d=$?
 [ "$(tallyn)" = 1 ]; e=$?   # 总共只真派过一次
 ok1=$(( a + b + c + d + e + w1 ))
 cln; rm -rf _tmp/factory/pjrec; rm -f _tmp/factory/tally.jsonl   # 工作树留着：返工/续派本来就复用，重建会撞上“分支已被删掉的工作树占着”
-qjob pjrec 作者 zcode 0.5 ""
+qjob pjrec 调研 zcode 0.5 ""
 python3 "$T/kstep.py" "$H" "$PWD" after > "$T/ks2.out" 2>&1; k2=$?
 [ "$k2" != 0 ]; f=$?
 waitfor '[ -f .factory/pump/pjrec.fac-rc ]' 100; w2=$?   # 它真起来了（跑完写出 rc）
 runstep 1; g=$?   # 恢复：接管（按 rc 收），不重派
 J="$(jj)"; hasf "$J" '"launched": []'; h=$?
-grep -q '收：pjrec（作者）交了' "$T/step.out"; i=$?
+[ "$(evr pjrec 交活了)" = 1 ]; i=$?
 [ "$(tallyn)" = 1 ]; j=$?
 ok2=$(( f + g + h + i + j + w2 ))
 cln; rm -rf _tmp/factory/pjrec; rm -f _tmp/factory/tally.jsonl
-qjob pjrec 作者 zcode 0.5 ""
+qjob pjrec 调研 zcode 0.5 ""
 python3 "$T/kstep.py" "$H" "$PWD" afterpid > "$T/ks3.out" 2>&1; k3=$?
 [ "$k3" != 0 ] && [ -f .factory/queue/pjrec/brief.md ]; l=$?   # 被杀在出队前：队列里那份还在
 waitfor '[ -f .factory/pump/pjrec.fac-rc ]' 100; w3=$?
 runstep 1; m=$?
 J="$(jj)"; hasf "$J" '"launched": []'; nn=$?
 [ ! -f .factory/queue/pjrec/brief.md ]; o=$?   # 收编时去掉了队列里那份（同指纹是自己）
-grep -q '收：pjrec（作者）交了' "$T/step.out"; p=$?
+[ "$(evr pjrec 交活了)" = 1 ]; p=$?
 [ "$(tallyn)" = 1 ]; q=$?
 ok3=$(( l + m + nn + o + p + q + w3 ))
 [ "$ok1" = 0 ] && [ "$ok2" = 0 ] && [ "$ok3" = 0 ]; ok "泵一步·派出那一步可恢复：杀在起前重派不丢、杀在起后接管不重、杀在出队前不重且收编" $?
@@ -998,10 +1056,10 @@ cln; rm -rf "$CF/dispatch" "$T/r2"; mkdir -p "$CF/dispatch"; git clone -q "$(git
 jroom() { env -u FAC_NO_QUEUE FAC_DISPATCH_ROUND_S=1 FAC_DISPATCH_POLL=0.2 FAC_DISPATCH_VERBOSE=1 bash "$F" dispatch run >> "$T/room.out" 2>&1 & JR=$!; }
 jstop() { [ -n "${JR:-}" ] && { pkill -P "$JR" 2>/dev/null; kill "$JR" 2>/dev/null; wait "$JR" 2>/dev/null; }; JR=""; return 0; }
 : > "$T/room.out"; for d in "$PWD" "$T/r2"; do (cd "$d" && pwd -P) >> "$CF/dispatch/projects"; done
-qjob pjone 作者 zcode 0.5 ""; (cd "$T/r2" && qjob pjtwo 作者 zcode 0.5 "")
+qjob pjone 调研 zcode 0.5 ""; (cd "$T/r2" && qjob pjtwo 调研 zcode 0.5 "")
 jroom
 waitfor '[ -s _tmp/factory/pjone/out-zcode/rc ] && [ -s "$T/r2/_tmp/factory/pjtwo/out-zcode/rc" ]' 60; a=$?
-qjob pjslow 作者 zcode 0.5 ""; waitfor 'grep -q pjslow .factory/pump/state.json 2>/dev/null && [ -d _tmp/factory/pjslow/out-zcode ]' 60; b=$?
+qjob pjslow 调研 zcode 0.5 ""; waitfor 'grep -q pjslow .factory/pump/state.json 2>/dev/null && [ -d _tmp/factory/pjslow/out-zcode ]' 60; b=$?
 jstop; waitfor '[ -s _tmp/factory/pjslow/out-zcode/rc ]' 60; c=$?   # 循环没了，活照样做完
 jroom; waitfor '! grep -q "\"pjslow\"" .factory/pump/state.json 2>/dev/null || python3 -c "import json,sys; sys.exit(\"pjslow\" in json.load(open(\".factory/pump/state.json\")).get(\"inflight\",{}))"' 60; d=$?
 [ "$(grep -c '"job":"pjslow"' _tmp/factory/tally.jsonl)" = 1 ]; e=$?
