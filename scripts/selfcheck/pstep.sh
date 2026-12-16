@@ -100,6 +100,7 @@ cln; rm -rf _tmp/wt-pbad _tmp/wt-pgood _tmp/factory/pbad _tmp/factory/pgood
 # ps2a. 干完就得有人知道（2026-12-15 四个项目八件活干完没通知）：① 作者交活、没配验收审查，写“交活了”；② 只排了验收、过了，写“验收 YES”；
 #       ③ 验收人写 NOT_VERIFIED 认成 NO，不再报“判不了”；④ 同一件第二轮结果和上一轮一字不差，照样再写一条；两道都过了写“可以合了”；代码块里的 VERIFIED 不算过；⑤ 任务书写 90 分钟就给 90 分钟，不再追加一行 30 分钟
 #      （负向核对：① 去掉那句 append_event，红；② 去掉 elif step_mode，红；③ round_result 不认三个词，红；④ 去掉 forget_events，第二轮没有新事件，红；⑤ launch 改回 1800，红）
+export FAC_AUTO_REWORK=off   # 这条验的是通知。自动返工开着时，有作者任务书的件判了 NO 走返工、不叫醒，队列里也会多出返工件（见 ps6b）；这里关掉它照老做法验
 evr() { grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null; }
 reap1() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
 cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; runstep 1; reap1 plone 交活了 1; a=$?
@@ -116,6 +117,7 @@ cp _tmp/factory/pnv-验收/brief.run.md "$T/brun"; sed '/^证据目录：/d' "$T
 [ "$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; print([pump.brief_seconds(x)//60 for x in ("时限：大约 90 分钟","- 时限：45 分钟（到七成收尾）","时限：0 分钟","时限：9999 分钟","没写")])' "$H")" = "[90, 45, 30, 180, 30]" ]; g=$((g+$?))
 [ "$a$b$c$d$e$f$g" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--ps2a 调研=$f 非验收或时限写法=$g 交活=$a 验收过=$b 认NO=$c 第二轮=$d 时限=$e--"; cat .factory/pump/events.jsonl "$T/step.out"; }
 ok "泵一步·干完都有通知：作者交活、单独一道验收过了、第二轮同样的结果都写事件；NOT_VERIFIED 认成 NO；时限照任务书写的给" $r
+unset FAC_AUTO_REWORK
 
 # ps2b. 干完了、远程那份没收干净（占用标着保留、起它的进程已退）：结果照收、写通知，只收一次，不占核；工人没确认停的保留占用照样占着
 #      （负向核对：active_project_leases 不剔掉它，一直当在跑，没有事件，红；free_detail 不看 idle，空出核少 4，红；带 idle 的也没区分，第二条占用不扣，红）
