@@ -1913,10 +1913,10 @@ ok "fac run 选定后打一行：放哪、哪条规则、哪项授权、别处�
 printf 'fq host fq\n' > "$CF/places"; printf 'rc=0\n' > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; rm -f .factory/config
 mklease 本机 local '' busy zcode worker 99 1 $$
 for j in wh2 wh3; do mkdir -p "_tmp/factory/$j"; printf '# 任务\n资源：cpu=2 mem=3。\n' > "_tmp/factory/$j/brief.md"; done
-env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=4 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh2 "$SP" 60 审查 > "$T/wh2" 2>&1 & wh2pid=$!
+env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=120 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh2 "$SP" 60 审查 > "$T/wh2" 2>&1 & wh2pid=$!
 for i in $(seq 1 40); do grep -q '排队：第 1 位（共 1 件在等）' "$T/wh2" 2>/dev/null && break; sleep 0.2; done
 env -u FAC_NO_QUEUE PATH="$PB:$PATH" PCPU=2 PMEMTOT=4 PMEMFREE=4 PLOAD1=2 PCLI_ZCODE=yes FAC_QUEUE_MAX=1 FAC_QUEUE_POLL=0.2 FAC_HOST=fq bash "$F" run zcode wh3 "$SP" 60 审查 > "$T/wh3" 2>&1; a=$?
-wait $wh2pid 2>/dev/null || :
+kill -TERM $wh2pid 2>/dev/null; wait $wh2pid 2>/dev/null || :   # 前一件一直排到后一件看完再收掉：只等 4 秒的话，慢机器上后一件起来时它已经不排了（2026-12-16 macOS CI 红过）
 grep -qF -- '排队：第 1 位（共 1 件在等）。在等空位：远程 fq（整台不够空）' "$T/wh2" && grep -qF -- '排队：第 2 位（共 2 件在等）。在等空位：远程 fq（整台不够空）' "$T/wh3" && [ "$a" = 75 ] && grep -qF -- '排队：第 2 位（共 2 件在等）' _tmp/factory/wh3/out-zcode/placement.err && [ "$(tail -1 "$T/wh3")" = '没派出去：排队超过 0 分钟，各处都放不下' ]; b=$?
 [ "$b" = 0 ] || { echo "--20b wh3 rc=${a}"; cat "$T/wh3" | cut -c1-200; }
 ok "排队时打一行：在等什么、排第几位；fac 的输出里实时有，placement.err 留档" $b
