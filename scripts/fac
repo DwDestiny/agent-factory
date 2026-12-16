@@ -873,7 +873,11 @@ ci_pr() { [ -n "${FAC_CI_WORKFLOW:-}" ] && git -C "$1" show "$2:.github/workflow
 cirow() { cifire "$1" "$2"; ciwait "$1" "$2" "$3"; }
 # 全新检出里跑一遍 FAC_CHECK（没有 CI 的仓库的全量检查）：gate_ok <提交> <日志名>。过了 0，没过 1，日志在 $FD/gate-<日志名>.log
 gate_ok() { local g="$ROOT/_tmp/wt-gate-$$-$2" rc=0; git -C "$ROOT" worktree add -q --detach "$g" "$1" >/dev/null 2>&1 || return 2
-  (cd "$g" && bash -euo pipefail -c "$FAC_CHECK") > "$FD/gate-$2.log" 2>&1; rc=$?; git -C "$ROOT" worktree remove --force "$g"; return $rc; }
+  fac_check "$g" > "$FD/gate-$2.log" 2>&1; rc=$?; git -C "$ROOT" worktree remove --force "$g"; return $rc; }
+# 全量检查在哪跑只有这一处：FAC_CHECK 写“远程：<命令>”的走 fac check（送去有空位的打工机，只传已提交的，见 scripts/check.py）；别的写法在本机这个检出里跑
+fac_check() { local c="${FAC_CHECK#远程：}"
+  if [ "$c" != "$FAC_CHECK" ]; then (cd "$1" && bash "$HERE/fac" check --in "$1" --committed -- "$c")
+  else (cd "$1" && bash -euo pipefail -c "$FAC_CHECK"); fi; }
 # land 里 CI 没过之后的那句：cireport 的退出码 1 是红，4 是没跑完（排队被取消，不是没过），3 是没等到。ci_why <退出码> → 说完退出
 ci_why() { [ "$1" = 0 ] && return 0; case "$1" in 4) die "CI 没跑完（排队被取消），不是没过：不合并。等机器不挤了再 fac land";; 3) die "CI 没等到结果，不合并。稍后 fac land 重来";; *) die "CI 没过，不合并";; esac; }
 # 合并前每件活都要过的闸，单件和批次的每一件走同一份：项目配置、条件、巡园、主线红、变基、署名、叠分支、审查、验收
@@ -1122,6 +1126,7 @@ okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / �
 case "$cmd" in run|go|fits) okjob "${2:-}";; accept|ready|plan|add) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
 [ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in
+check) exec python3 "$HERE/check.py" --root "$ROOT" --scripts "$HERE" "$@";;   # 整套测试送去有空位的打工机跑（scripts/check.py）
 agents)
   if [ "${1:-}" = use ]; then   # 用户看过清单、定了用哪几家：记进本机配置，以后自动选人只在这里面选
     shift; [ $# -ge 1 ] || die "用法：fac agents use <工人名…>，先跑 fac agents 看有哪些"
@@ -2286,7 +2291,7 @@ land)
       echo "压成一个提交（原来的在 $(git -C "$wt" rev-parse --short HEAD)）"; git -C "$wt" reset -q --soft "origin/$BASE" && git -C "$wt" commit -qF "$FD/msg-$key.txt" || die "压提交失败"
     else git -C "$wt" commit -q --amend -F "$FD/msg-$key.txt" || die "写提交说明失败"; fi
     g="$ROOT/_tmp/wt-gate-$$"; git -C "$ROOT" worktree add -q --detach "$g" "$(git -C "$wt" rev-parse HEAD)" || die "建不出全新检出"
-    (cd "$g" && bash -euo pipefail -c "$FAC_CHECK") > "$FD/gate-$key.log" 2>&1; grc=$?; git -C "$ROOT" worktree remove --force "$g"
+    fac_check "$g" > "$FD/gate-$key.log" 2>&1; grc=$?; git -C "$ROOT" worktree remove --force "$g"
     [ $grc -eq 0 ] || { tail -30 "$FD/gate-$key.log" >&2; block 全新检出 "$key" "全新检出里没过，不合并"; }
     "$ROOT/.factory/land" "$wt" "$br" "$title" "$bf" || die "项目的 land 脚本失败"
   fi

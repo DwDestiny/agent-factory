@@ -1316,9 +1316,10 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     # 插件类型装没装这家工人看它的探测事实（connect 的照普通 ssh 探，自带 driver 的问它的 probe）。
     labels, label_miss = eval_direct_rules(facts, ctx.get("rules") or [])
     # 要构建工具的远程活，“不知道”就按不能接：没实现 --probe、这处还没探到而驱动也不探，机器上有也不放（探在 prepare 里，启动模型以前）
+    # 没有工人的构建活（fac check）没有工人沙箱这一层，按机器探测算
     for tool in req.get("tools") or []:
         label = "构建:" + tool
-        blind = typ != "local" and (box.get("state") == "none" or (box.get("state") == "unknown" and not box.get("gate")))
+        blind = bool(req.get("engine")) and typ != "local" and (box.get("state") == "none" or (box.get("state") == "unknown" and not box.get("gate")))
         if label in labels and not blind:
             continue
         why = box_why(box, tool, label, facts, machine, typ) or label_miss.get(label)
@@ -1709,11 +1710,12 @@ def no_place(root, req):
 
 
 def place(root, job, engine, role, brief, register=False, kind="worker", only="", local_only=False,
-          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note="", wt="", fair=False):
+          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note="", wt="", fair=False, skip_local=False):
     """选场所。register=True 时过滤、排序、登记在同一把锁里完成；fac plan 调同一个函数只是不登记。
     note 是调用方说的这次为什么要收窄（FAC_HOST、FAC_LOCAL_RUN、泵钉的），写进说明行。
     wt 是本活的工作树：任务书点名它里面的路径不算外部，提交、分支也在它里面试读（没给就在项目主检出里）。
-    fair：没票的试放要不要也看排队票。只有泵 --step 的试放传 True（不空起一次 fac run）；fac plan 和老泵不看票，保持老行为。"""
+    fair：没票的试放要不要也看排队票。只有泵 --step 的试放传 True（不空起一次 fac run）；fac plan 和老泵不看票，保持老行为。
+    skip_local：本机不进候选（fac check 缺省不退回本机）。"""
     queue = {}
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
@@ -1728,6 +1730,8 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
+    if skip_local:
+        rows = [p for p in rows if p["type"] != "local"]
     skip = mat_skip()   # 远程克隆里没有材料的场所不再探、不再选（材料的事，不冷却）
     probed = places_mod.probe_all([p for p in rows if p["name"] not in skip], fresh=fresh)   # 锁外探测，锁里绝不 ssh
     boxes = box_rows(rows, engine)   # 工人沙箱里的也在锁外探；结果自己缓存（10 分钟），排队的 fresh 重估只重探机器，不重探沙箱
