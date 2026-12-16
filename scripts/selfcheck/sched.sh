@@ -2527,7 +2527,9 @@ for x in ae7 ae8 ae9 ae10; do rm -f "_tmp/wt-$x/_tmp" 2>/dev/null; git worktree 
 # ===== 巡园（#34 后半）：默认只放本机、本机放不下就排队；明写去远程先核台账带不带得过去；收尾核产出；fac swept 只认最近一次 =====
 # 用自己的一份干净项目 swproj：台账在仓库里，一开始没有远程机。活名里的时间用替身 date 钉住（FAKE_SWEEP_STAMP）：几次巡园各是一个目录，不挤在同一分钟里
 SWP="$T/swproj"; git clone -q "$T/o.git" "$SWP" 2>/dev/null; git init -q --bare "$T/sw.git"; git -C "$SWP" remote set-url origin "$T/sw.git"
-mkdir -p "$SWP/.factory"; printf '# 台账\n| 类 | 出现 |\n|---|---|\n' > "$SWP/.factory/weeds.md"; git -C "$SWP" add -A; git -C "$SWP" commit -qm 台账进仓库; git -C "$SWP" push -q origin HEAD:main; git -C "$SWP" fetch -q
+mkdir -p "$SWP/.factory"; printf '# 台账\n| 类 | 出现 |\n|---|---|\n' > "$SWP/.factory/weeds.md"
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > "$SWP/.factory/goal.md"   # 作者活有“目标没说清不派”的闸：照别的用例的写法填一份
+ git -C "$SWP" add -A; git -C "$SWP" commit -qm 台账进仓库; git -C "$SWP" push -q origin HEAD:main; git -C "$SWP" fetch -q
 cat > "$EN/sgp" <<'EZS'
 #!/usr/bin/env bash
 printf '巡园报告\n' > "$3/stdout.txt"; [ -n "${FAKE_SWEEP_OUT:-}" ] && printf '| 类 | 出现 |\n|---|---|\n| 甲 | 两次 |\n' > "$(dirname "$3")/weeds-new.md"; echo 0 > "$3/rc"; exit 0
