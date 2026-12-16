@@ -44,6 +44,8 @@ if retry_base < 0:
     retry_base = 0.0
 MAX_RETRIES = 4
 
+variant = os.environ.get("FAC_OPENCODE_VARIANT") or "max"   # 思考档，缺省最高：low、high、max
+
 start_mono = time.monotonic()
 deadline = start_mono + tmo
 
@@ -348,6 +350,9 @@ for _s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         pass
 
 last_text = ""
+plain_out = []   # 不是事件的输出（起不来、参数不认时的报错原文），没有报告时留给人看
+exit_rc = 0
+stop_seen = False
 last_event_type = None
 session_id = ""
 rate_limited_any = False
@@ -362,7 +367,7 @@ while True:
         timed_out = True
         break
     attempt = retries_done + 1
-    args = ["opencode", "run", "--pure", "--auto", "-m", model, "--format", "json"]
+    args = ["opencode", "run", "--pure", "--auto", "-m", model, "--variant", variant, "--format", "json"]
     if session_id:
         args += ["-s", session_id]
     elif attempt > 1:
@@ -482,6 +487,7 @@ while True:
                             attempt_rl_event = True
                             last_rl_events.append(ev)
                 else:
+                    plain_out.append(line_s)
                     if RL_RE.search(line_s):
                         attempt_rl_event = True
         elif kind == "err":
@@ -535,6 +541,8 @@ while True:
                         if RL_RE.search(blob):
                             attempt_rl_event = True
                             last_rl_events.append(ev)
+                else:
+                    plain_out.append(line_s)
         elif kind == "err":
             line_s = line.rstrip("\n").rstrip("\r")
             attempt_stderr_all += line_s + "\n"
@@ -550,6 +558,8 @@ while True:
             kill_proc(proc)
             rc = proc.poll()
     current_proc = None
+    exit_rc = rc if isinstance(rc, int) and rc > 0 else (1 if rc else 0)
+    stop_seen = attempt_stop_finished
 
     if timed_out:
         say_err("限时 %s 秒到了，收掉 opencode" % tmo_s)
@@ -614,6 +624,15 @@ if exhausted:
     write_usage()
     sys.exit(75)
 
+# 没走到正常收尾（step_finish 且 reason=stop）就带着错误码退了：不算做成，退出码原样带回。说过几句话也不算
+if exit_rc and not stop_seen:
+    say_err("opencode 中途退出，退出码 %d，不算做成" % exit_rc)
+    said = last_text or "\n".join(plain_out)
+    if said.strip():
+        write_text(STDOUT, said if said.endswith("\n") else said + "\n")
+    raw_f.close()
+    write_usage()
+    sys.exit(exit_rc)
 if last_event_type == "error":
     say_err("最后一个是 error 事件，不算做成。请看 raw.ndjson 和 stderr.txt")
     blob = "\n".join([json.dumps(x, ensure_ascii=False) for x in attempt_events[-3:]] + [read_text_file(STDERR)])

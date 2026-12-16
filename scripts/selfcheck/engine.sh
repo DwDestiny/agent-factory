@@ -41,6 +41,9 @@ if mode == "up502":
 if mode == "auth401":
     emit({"type": "error", "sessionID": sid, "error": {"name": "APIError", "message": "401 Unauthorized: invalid api key"}})
     sys.exit(1)
+if mode == "die_midway":   # 说了句话就带着错误码退，没有 step_finish
+    emit({"type": "text", "sessionID": sid, "part": {"text": "我先看看"}})
+    sys.exit(3)
 if mode == "retry_once":
     p = os.environ.get("FAKE_OC_STATE", "")
     n = 0
@@ -99,6 +102,11 @@ FAKE_OC_MODE=empty "$OC" "$T/owt" "$T/obrief.md" "$T/ocout2" 20 >/dev/null 2>&1;
 FAKE_OC_MODE=last_error "$OC" "$T/owt" "$T/obrief.md" "$T/ocout3" 20 >/dev/null 2>&1; c=$?
 [ "$c" != 0 ] && [ ! -s "$T/ocout3/stdout.txt" ] && grep -q '最后一个是 error' "$T/ocout3/stderr.txt"; d=$?
 [ "$b" = 0 ] && [ "$d" = 0 ]; ok "opencode 空回复、最后是 error 事件：都不算做成，退出非 0，stdout.txt 是空的（空=$a 错=${c}）" $?
+# 2b. 中途带着错误码退：说过几句话也不算做成，退出码原样带回；思考档缺省 max，能换
+FAKE_OC_MODE=die_midway "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 2>&1; a=$?
+FAKE_OC_LOG="$T/ocvar" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 2>&1; FAC_OPENCODE_VARIANT=high FAKE_OC_LOG="$T/ocvar" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 2>&1
+b="$(grep -oE '"--variant", "[a-z]+"' "$T/ocvar" | tr -d '"\n ')"
+[ "$a" = 3 ] && [ "$b" = "--variant,max--variant,high" ]; ok "opencode 中途带错误码退：说过话也不算做成，退出码照带；思考档缺省 max（rc=$a 档=${b}）" $?
 
 # 2e. 上游明说工人毛病：404 model_not_found 写“下架”，502 写“上游故障”，401 写“登录失效”到 engine-fault.txt；普通的 error 事件不写
 #     （负向核对：classify_engine_fault 少认一类，对应文件没有或种类错，红；普通 boom 也写，红）

@@ -24,6 +24,7 @@ import argparse
 import fcntl
 import getpass
 import json
+import math
 import os
 import shutil
 import signal
@@ -43,6 +44,8 @@ ALIVE_S = 300.0      # 最后一轮超过这么多秒没动，算调度室没在
 EVENTS_OLD_S = 7200  # 没读的叫醒最老超过这么多秒，fac health 标【要处理】
 PROJ_MAX = 20         # 一轮里一个项目最多派几件，到了就让别的项目先走，下一轮接着派
 ROUND_MAX = 300      # 一轮最多叫几步（兜底防死循环；FAC_DISPATCH_ROUND_MAX 可改）
+RUNNING_SAMPLE_S = 60.0   # 在跑件数采样：每一轮都看，最多每分钟落一行
+RUNNING_KEEP_S = 8 * 86400   # running.tsv 只留 8 天
 
 
 def fac_home():
@@ -66,6 +69,10 @@ def projects_path():
 
 def alive_path():
     return os.path.join(dispatch_dir(), "alive")
+
+
+def running_path():
+    return os.path.join(dispatch_dir(), "running.tsv")
 
 
 def pause_path():
@@ -122,6 +129,67 @@ def read_shares():
 
 def write_alive():
     atomic_write(alive_path(), "%d %s %d\n" % (os.getpid(), placing.process_start(os.getpid()), int(time.time())))
+
+
+def read_running_rows(path=None):
+    """running.tsv 里的 (时刻, 件数)。坏行跳过；时刻是 Unix 秒。"""
+    rows = []
+    try:
+        with open(path or running_path(), encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return rows
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            t = float(parts[0])
+            n = int(float(parts[1]))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(t) and 0 < t < 10 ** 10 and n >= 0:
+            rows.append((t, n))
+    rows.sort(key=lambda x: x[0])
+    return rows
+
+
+def live_lease_count():
+    """占用账里还真在干的件数：失联的远程活算；只留着待恢复文件的 held/idle 不算。"""
+    n = 0
+    for row in placing.active_leases(placing.read_leases()):
+        if row.get("idle"):
+            continue
+        alive_proc = placing.process_alive(row.get("pid", 0), row.get("proc_start", ""))
+        if row.get("held") and not alive_proc:
+            continue
+        n += 1
+    return n
+
+
+def append_running_sample(now=None):
+    """每一轮采一次在跑件数，最多每分钟一行，只留 8 天。任何写失败都不许影响派活。"""
+    try:
+        now = float(time.time() if now is None else now)
+        rows = read_running_rows()
+        if rows and now - max(t for t, _n in rows) < RUNNING_SAMPLE_S:
+            return False
+        count = live_lease_count()
+        cutoff = now - RUNNING_KEEP_S
+        rows = [(t, n) for t, n in rows if t >= cutoff]
+        rows.append((now, count))
+        text = "".join("{:.3f}\t{}\n".format(t, n) for t, n in rows)
+        try:
+            atomic_write(running_path(), text)
+        except OSError:
+            try:
+                os.unlink(running_path() + ".tmp")
+            except OSError:
+                pass
+            return False
+        return True
+    except Exception:
+        return False
 
 
 def dispatch_alive():
@@ -608,6 +676,7 @@ def cmd_run(service=False):
             weights = read_shares()
             paused = pause_reason()
             launched, steps = one_round(existing, weights, info, paused, verbose)
+            append_running_sample()
             write_alive()
             if verbose or launched:
                 print("一轮完：{} 步，派 {} 件{}".format(steps, launched, "（暂停中，只收结果）" if paused else ""), flush=True)

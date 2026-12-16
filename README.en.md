@@ -292,7 +292,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | To do this | Run |
 |---|---|
 | See where things stand | `fac health` |
-| See the factory at a glance (one page) | `fac board` writes `~/.config/factory/board/index.html`; `fac board --serve` serves it on this machine (port 8790 by default) |
+| See the factory at a glance (one page) | `fac board` writes `~/.config/factory/board/index.html`; `fac board --serve` listens only on 127.0.0.1 (port 8790 by default) and says at startup whether to open it directly or use a tunnel. On a remote machine the user's agent chooses ssh -L or an existing tunnel/reverse proxy; before public access, tell the user and require `--key-file <file>` (one line, at least 24 characters, mode 600), then open `/?k=<key>` once to get a cookie |
 | Create the folders, see what's missing | `fac init` |
 | Start a branch | `fac wt <name>`, created in `_tmp/wt-<name>` |
 | Have an AI write it | Put role and time limit in the first lines of the brief (leave engine out by default; name one only with a reason), then `fac add <task>` (`fac run` is the old spelling: it now only queues the job, exit 64) |
@@ -377,7 +377,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - Before dispatching acceptance, the brief must pick one: `需要：界面验收` (clicks through real pages, so it only goes to a place that can open a browser) or `需要：无界面`. A command-line-only project declares `FAC_UI=no` once in `.factory/config` and can leave the line out. With neither, `fac add` does not take the brief and nothing is dispatched; `fac plan` says which line to write; when nowhere fits, `fac plan` says how many places can do UI acceptance.
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
-- The requirement review only knows numbers: a number counts only when a brief writes it as `issue #N` or `issue N` (any other `#number` counts only when `gh` is available and N is an open issue of that repo), while requests made in passing and briefs that cite no number aren't blocked. `fac health` only lists open issues on GitHub, and skips it when `gh` is unavailable.
+- The requirement review only knows numbers: a number counts only when a brief writes it as `issue #N` or `issue N` (any other `#number` counts only when `gh` is available and N is an open issue of that repo; numbers qualified by another repository, links to another repository's issue, or preceded by “upstream” don't count), while requests made in passing and briefs that cite no number aren't blocked. `fac health` only lists open issues on GitHub, and skips it when `gh` is unavailable.
 
 Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/issues). What we'd most like to know: **which gate made you want to sneak around it?** In Claude Code, type `/factory-issue what happened` (in Codex or Antigravity, ask it to file an issue for the factory). It works out whether a rule was skipped or the rule itself has a hole, strips private details, checks for duplicates, and shows you the draft before sending.
 

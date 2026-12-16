@@ -123,3 +123,24 @@ printf '# 查\n' | qb qres; mkdir -p "$HOME/.config/factory/cooldown"; echo "$((
 FAC_QUOTA_JITTER=0 FAC_QUOTA_POLL=0.2 bash "$F" run engb qres _tmp/wt-x 30 调研 > "$T/o" 2>&1; a=$?; rm -f "$HOME/.config/factory/cooldown/engb"
 [ $a = 0 ] && has "$(cat "$T/o")" '== engb qres 退出 0' && [ ! -e "$Q/qres/brief.md" ] && has "$(cat "$T/o")" '到点自动接着跑'; ok "等额度恢复后接着跑：fac 自己重起的那一轮还是内部的，照旧跑完、不转进队列（rc=${a}）" $?
 rm -rf "$Q/qres"
+
+# 9. “需要：”写了不认识的词：fac add 当场拒、说清哪个词不认识/认得的词/最像的；直接放进队列的，泵收活时挂起并叫醒主控
+#    （负向核对：fac_add_pre 去掉 needs 校验，a、c 红；scan_queue 不接 need_errors，泵那两条红）
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.1 mem=0.1\n需要：浏览器\n\n# 任务\n' | qb qbad
+outside bash "$F" add qbad > "$T/o" 2>&1; a=$?
+has "$(cat "$T/o")" '浏览器' && has "$(cat "$T/o")" '不认识' && has "$(cat "$T/o")" '认得的词' && has "$(cat "$T/o")" 'node' && has "$(cat "$T/o")" '界面验收' && has "$(cat "$T/o")" '最像' && has "$(cat "$T/o")" '不用写'; b=$?
+[ $a = 2 ] && [ $b = 0 ] && [ ! -e "$Q/qbad" ] && [ ! -e "$Q/qbad/brief.md" ]; c=$?
+# 显式登记过的工具名算认得（按项目 .factory/build-tools 登记，不是按构建文件猜）
+printf 'mybuild\n' > .factory/build-tools
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.1 mem=0.1\n需要：mybuild\n\n# 任务\n' | qb qreg
+outside bash "$F" add qreg > "$T/o2" 2>&1; d=$?; [ -e "$Q/qreg/brief.md" ]; e=$?
+rm -rf "$Q/qreg" .factory/build-tools
+# 直接放进队列：泵收活时挂起单件、写叫醒事件，话里带同样的信息，不派出去
+mkdir -p "$Q/qdirect"; printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.1 mem=0.1\n需要：浏览器\n\n# 任务\n' > "$Q/qdirect/brief.md"
+outside bash "$F" pump --step --max 1 > "$T/o3" 2>&1; f=$?
+grep -q '"job": "qdirect"' .factory/pump/events.jsonl && grep -q '"reason": "任务书写错"' .factory/pump/events.jsonl && grep -q '浏览器' .factory/pump/events.jsonl && grep -q '认得的词' .factory/pump/events.jsonl && grep -q '界面验收' .factory/pump/events.jsonl && grep -q '最像' .factory/pump/events.jsonl; g=$?
+! grep -q '"qdirect"' "$T/o3" || ! grep -q '"launched": \["qdirect"\]' "$T/o3"; h=$?
+[ ! -e _tmp/factory/qdirect/out-enga ] && [ "$(python3 -c 'import json,sys; print("yes" if "qdirect" in json.load(open(sys.argv[1])).get("suspended",{}) else "no")' .factory/pump/state.json)" = yes ]; i=$?
+rm -rf "$Q/qdirect"
+[ "$a$b$c$d$e$f$g$h$i" = "200000000" ]; r=$?; [ $r = 0 ] || echo "--qbad rc=$a 话=$b 队列=$c 登记=$d/$e 泵=$f 事件=$g 没派=$h 挂起=$i--"
+ok "“需要：”写了工厂不认识的词：fac add 当场拒，说清哪个词、认得的词、最像的；显式登记过的算认得；直接放进队列的泵收活时挂起并叫醒主控" $r
