@@ -1879,6 +1879,8 @@ def main(argv):
     p = sub.add_parser("ui")   # fac accept 建验收工作树之前先问：这件验收要不要界面定了没有
     p.add_argument("--root", required=True)
     p.add_argument("--brief", required=True)
+    p = sub.add_parser("placetype")   # fac sweep 用：这个名字的场所是哪一类（local 是本机；没登记的名字打空行，由 fac run 去说没有这个场所）
+    p.add_argument("--name", required=True)
     p = sub.add_parser("held")   # 同名活有没有保留着的占用：有一行 JSON（登记各项加这处由谁驱动），没有退出 1；--all 列出全部保留的占用，一行一个
     p.add_argument("--root", required=True)
     p.add_argument("--job", default="")
@@ -1894,6 +1896,13 @@ def main(argv):
     args = ap.parse_args(argv)
     if args.cmd == "release":
         return 0 if release_lease(args.path, args.pid) else 1
+    if args.cmd == "placetype":
+        # local（fac run 也认这个写法）就是本机；别的按登记里的名字找，同名几类的都打出来（一行一类）。没登记的不在这儿报错
+        rows = places_mod.read_places()
+        types = ["local"] if args.name == "local" else sorted({x["type"] for x in rows if x["name"] == args.name})
+        for t in types:
+            print(t)
+        return 0
     if args.cmd == "material":
         saved = os.environ.pop("FAC_NO_MATERIAL_CHECK", None)
         try:
