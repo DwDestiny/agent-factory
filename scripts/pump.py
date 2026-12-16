@@ -623,10 +623,12 @@ def pick_engine(root, role, not_engine="", typ="", exclude=()):
 
 
 def tmp_root_ok(root):
-    """本项目的 _tmp 必须是项目里真的目录（不能是软链接指到外面）：写工作树、删东西、拷回都只碰它下面。"""
+    """本项目的 _tmp 和 _tmp/factory 必须是项目里真的目录（不能是软链接指到外面）：写工作树、删东西、拷回都只碰它们下面。"""
     rr = os.path.realpath(root)
+    tmp = os.path.join(rr, "_tmp")
     tr = os.path.realpath(os.path.join(root, "_tmp"))
-    return tr == os.path.join(rr, "_tmp") or tr.startswith(os.path.join(rr, "_tmp") + os.sep)
+    fr = os.path.realpath(os.path.join(root, "_tmp", "factory"))
+    return (tr == tmp or tr.startswith(tmp + os.sep)) and (fr == os.path.join(tmp, "factory") or fr.startswith(os.path.join(tmp, "factory") + os.sep))
 
 
 def make_worktree(root, job):

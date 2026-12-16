@@ -219,7 +219,8 @@ safe_rm_rf() { local p="$1" out; [ -e "$p" ] || [ -L "$p" ] || return 0
   echo "留 ${p}：${out}" >&2; return 1; }
 safe_worktree_rm() { local w="$1" force="${2:-}" out; if out="$(python3 "$HERE/placing.py" guard --root "$ROOT" --op delete --path "$w" 2>&1)"; then git -C "$ROOT" worktree remove ${force:+"$force"} "$w"; else echo "留 ${w}：${out}" >&2; return 1; fi; }
 # 本项目的 _tmp 必须是项目里真的目录（不能是软链接指到外面）：一切删、拷回、写输出都在它下面
-tmp_root_ok() { local rr tr; rr="$(real_dir "$ROOT")"; tr="$(real_dir "$ROOT/_tmp")"; case "$tr" in "$rr/_tmp"|"$rr/_tmp/"*) ;; *) die "本项目的 _tmp 是软链接或不在项目里（${ROOT}/_tmp → ${tr}）：删和拷回只碰项目里的真 _tmp，换成真目录再来";; esac; }
+tmp_root_ok() { local rr tr fr; rr="$(real_dir "$ROOT")"; tr="$(real_dir "$ROOT/_tmp")"; case "$tr" in "$rr/_tmp"|"$rr/_tmp/"*) ;; *) die "本项目的 _tmp 是软链接或不在项目里（${ROOT}/_tmp → ${tr}）：删和拷回只碰项目里的真 _tmp，换成真目录再来";; esac
+  fr="$(real_dir "$ROOT/_tmp/factory")"; [ -n "$fr" ] || fr="$tr/factory"; case "$fr" in "$tr/factory"|"$tr/"*) ;; *) die "本项目的 _tmp/factory 是软链接或不在 _tmp 里（${ROOT}/_tmp/factory → ${fr}）：不写、不删，换成真目录再来";; esac; }
 # 这个项目的 .factory 只放本地（不进 Git）：本机 $CFG/factory-local 一行一个项目（<项目根的真实路径>	<日期>	<用户原话>），用户点头后 fac factory local --ack <原话> 写的。
 # 项目自己的 .factory/config 写了不算（那份跟着仓库走，说了不算）。按项目根的真实路径认：主检出、别的工作树、子目录里跑 fac 认得出同一份。输出那一行；没声明退出 1
 factory_local() { local r p rest; [ -s "$CFG/factory-local" ] || return 1; r="$(real_dir "$ROOT")"
@@ -1123,7 +1124,7 @@ write_handover() { local out="$1" why="$2" wip when src
     echo "## 改动清单"; [ -s "$out/fac-wip-status.txt" ] && cat "$out/fac-wip-status.txt" || echo "（没取回改动清单）"; echo
     echo "## diff 统计"; [ -s "$out/fac-wip-diffstat.txt" ] && cat "$out/fac-wip-diffstat.txt" || echo "（没取回 diff 统计）"; echo
     echo "## 最后 5 个提交"; [ -s "$out/fac-wip-log.txt" ] && cat "$out/fac-wip-log.txt" || echo "（没取回提交清单）"; echo
-    echo "## 工人输出末尾 40 行"; echo '```'; src="$out/stdout.txt"; [ -s "$src" ] || src="$out/stderr.txt"; tail -40 "$src" 2>/dev/null; echo '```'
+    echo "## 工人输出末尾 40 行"; echo '```'; src="$out/stdout.txt"; [ -s "$src" ] || src="$out/stderr.txt"; tail -40 "$src" 2>/dev/null | safe_text; echo '```'
   } > "$out/handover.md"; }
 # 卡住只提示不停工人：同一个没进展时段只报一次，输出目录和台账各留一行。
 stall_note() { local key="$1" job="$2" eng="$3" role="$4" place="$5" mins="$6" out="$7" line
@@ -1352,6 +1353,7 @@ run)
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
   tmp_root_ok
   tmp_real "$wt" "$role"
+  guard_need_write "$FD/$job" "这件活的目录写不了（软链接指到外面不行）"
   # 超时变量先校验再往下走：不合法当场报错退出，不带着坏值去派（不然 push 失败还会冷却场所、重选）
   for tv in FAC_PULL_TIMEOUT:600 FAC_SSH_TIMEOUT:300 FAC_XFER_TIMEOUT:1800 FAC_ALIVE_TIMEOUT:20 FAC_CONNECT_TIMEOUT:60; do fac_tmo "${tv%%:*}" "${tv#*:}" || exit 2; done
   [ "$role" = 作者 ] && factory_gate "$job"
@@ -1521,7 +1523,7 @@ PY
       # 新契约：先停本轮进程并确认没了，再按需做 WIP、拉回核对，全过才删远程目录
       bash "$drv" destroy stop > "$out/driver-stop.log" 2>&1; prc=$?
       if [ $prc -ne 0 ]; then
-        keep_lease=1; hold_lease "停远程工人没停干净"; echo "-- 停远程工人没停干净（destroy stop 退出 ${prc}）：远程目录保留，占用没释放" >&2; tail -20 "$out/driver-stop.log" >&2
+        keep_lease=1; hold_lease "停远程工人没停干净"; echo "-- 停远程工人没停干净（destroy stop 退出 ${prc}）：远程目录保留，占用没释放" >&2; tail -20 "$out/driver-stop.log" 2>/dev/null | safe_text >&2
         printf '收尾失败：停远程工人没停干净（destroy stop 退出 %s）\n' "$prc" > "$out/envfail"; return 73
       fi
       FAC_SAVE_WIP=$save bash "$drv" pull > "$out/driver-pull.log" 2>&1; prc=$?
@@ -1539,7 +1541,7 @@ PY
     keep_lease=1; pull_failed=1; idle=""; [ "$split" != 1 ] || idle=--idle   # 上面 destroy stop 过了才走到这：工人停干净了，只剩文件
     hold_lease "拉回或清理失败，待恢复" $idle
     echo "-- 拉回或清理失败（驱动退出 ${prc}）：远程工作目录保留，占用没释放。日志末尾：" >&2
-    tail -20 "$out/driver-pull.log" >&2
+    tail -20 "$out/driver-pull.log" 2>/dev/null | safe_text >&2
     printf '拉回失败：拉回或清理没成（驱动退出 %s），远程工作目录保留\n' "$prc" > "$out/envfail"
     return 73
   }
@@ -1562,12 +1564,12 @@ PYM
       # 要构建工具、这家工人又实现了 --probe 的，没带一行有效的就不算过（boxput 退出 1）：驱动说了会探却没打，当 prepare 失败，不然闸是空的、模型照样启动
       boxrc=0
       [ "$st" = prepare ] && { grep -m1 "^${BOX_MARK} " "$out/driver-prepare.log" 2>/dev/null | python3 "$HERE/placing.py" boxput --place "$place_name" --type "$place_type" --conn "$place_conn" --engine "$eng" --script "$ep" --need "${FAC_NEED_TOOLS:-}" >/dev/null 2>&1 || boxrc=$?; }
-      if [ $drv_rc -ne 0 ]; then drv_stage="$st"; cat "$out/driver-$st.log" >&2; return; fi
+      if [ $drv_rc -ne 0 ]; then drv_stage="$st"; cat "$out/driver-$st.log" 2>/dev/null | safe_text >&2; return; fi
       # 驱动派工前顺手扫了远程的过期残留（remote.sh push）：删了什么逐条说；留下的多于 3 个只说各有几个，明细在 driver-push.log
       if [ "$st" = push ] && [ -s "$out/remote-sweep.txt" ]; then sweep_say "$out/remote-sweep.txt" >&2; rm -f "$out/remote-sweep.txt"; fi
       if [ "$st" = prepare ] && [ "$boxrc" -ne 0 ]; then
         echo "prepare 退出 0，标准输出却没有一行有效的 ${BOX_MARK}：要构建工具的活得靠它在工人沙箱里核对工具，当 prepare 失败" >> "$out/driver-prepare.log"
-        drv_rc=1; drv_stage=prepare; cat "$out/driver-prepare.log" >&2; return
+        drv_rc=1; drv_stage=prepare; cat "$out/driver-prepare.log" 2>/dev/null | safe_text >&2; return
       fi
     done
     start_wait=$(date +%s); deadline=$((start_wait + tmo + 300)); lost_since=0
@@ -1761,7 +1763,7 @@ PYM
   # 按字节取末尾可能截断首个中文字，让读取报告的客户端解码失败。
   report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")' | safe_text; }
   [ -z "$(find "$out/deliver" -type f 2>/dev/null | head -1)" ] || echo "-- 交付物（工人写在 _tmp/out/ 的）：$out/deliver"
-  echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10; report_tail 3000 "$out/stdout.txt" 2>/dev/null
+  echo "== $eng $job 退出 $rc"; git -C "$wt" log --oneline origin/$BASE..HEAD | head -10 | safe_text; report_tail 3000 "$out/stdout.txt" 2>/dev/null
   grep -h '不能快进' "$out/driver-pull.log" 2>/dev/null | head -2
   grep -h '没配提交署名' "$out/driver-start.log" 2>/dev/null | head -1
   [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
@@ -2035,6 +2037,7 @@ accept)
   set --; for ((i=1;i<=${#AA[@]};i++)); do set -- "$@" "${AA[i]}"; done
   job="${1:?活名}"; eng="${2:?引擎}"; src="$(wtpath "${3:?作者的工作树}")"; tmo="${4:-3600}"; tmo_arg="${4:-}"
   tmp_root_ok
+  guard_need_write "$FD/$job" "这件活的目录写不了（软链接指到外面不行）"
   [ ! -L "$src" ] || die "作者的工作树是软链接（${src}）：不派验收、不拷证据、不删东西"
   [ ! -L "$src/_tmp" ] || die "作者工作树的 _tmp 是软链接（$src/_tmp）：证据会读到、写到别处，先换成真目录"
   [ -s "$FD/$job/brief.md" ] || die "先照 templates/brief-acceptance.md 写 $FD/$job/brief.md"
@@ -2244,8 +2247,8 @@ EOFTRI
   ch="$(git -C "$w" diff --name-only "$sha" -- . ':(exclude)_tmp/evidence' && git -C "$w" ls-files -o --exclude-standard -- . ':(exclude)_tmp/evidence' || echo "（git 没跑成，看不清动没动过）")"; [ -n "$ch" ] && printf '验收人动过这些文件（动到产品代码，这次验收就不作数）：\n%s\n' "$ch"
   [ -z "$VSAY" ] || echo "$VSAY"
   [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 ${n1}（${pl}）；起止负载在 $ev/load.txt"
-  [ -z "$env" ] || echo "记了一笔${env}（${envwhy}）：这一轮不算一轮，修好环境重跑"
-  echo "== 验收 ${job}：${v}（$eng 验 $au 写的，$n 份证据，${ev}）${samefam:+（同家验收）}${why:+。记 INCONCLUSIVE：$why}${conf:+。$conf}"
+  [ -z "$env" ] || printf '%s\n' "记了一笔${env}（${envwhy}）：这一轮不算一轮，修好环境重跑" | safe_text
+  printf '%s\n' "== 验收 ${job}：${v}（$eng 验 $au 写的，$n 份证据，${ev}）${samefam:+（同家验收）}${why:+。记 INCONCLUSIVE：$why}${conf:+。$conf}" | safe_text
   if [ "$v" = VERIFIED ] && [ $rc -eq 0 ]; then
     if [ "$short" = 1 ]; then
       receipt_parts "$src" ""

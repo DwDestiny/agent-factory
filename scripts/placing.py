@@ -2182,13 +2182,16 @@ def boundary_roots(root, remote=False):
 
 
 def _proc_cwds():
-    """所有进程的工作目录（真路径）：有 /proc 用 /proc，没有（macOS）用 lsof；两样都没有返回 None（看不清）。"""
+    """所有进程的工作目录（真路径）：有 /proc 用 /proc，没有（macOS）用 lsof；列出来连自己都不在里面、两样都没有，返回 None（看不清，按有人在用算）。"""
+    me = str(os.getpid())
     if os.path.isdir("/proc/self"):
         out = []
         try:
             names = os.listdir("/proc")
         except OSError:
             return None
+        if me not in names:
+            return None   # 替身 /proc 读不到自己：看不清，别当没人用
         for n in names:
             if not n.isdigit():
                 continue
@@ -2202,14 +2205,15 @@ def _proc_cwds():
         p = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if p.returncode != 0 and not (p.stdout or "").strip():
-        return None
-    out, cur = [], ""
+    out, cur, pids = [], "", set()
     for line in (p.stdout or "").splitlines():
         if line.startswith("p"):
             cur = line[1:]
+            pids.add(cur)
         elif line.startswith("n") and line[1:]:
             out.append(os.path.realpath(line[1:]))
+    if me not in pids:
+        return None   # lsof 没列到自己（/proc 看不见之类）：看不清，留着
     return out
 
 

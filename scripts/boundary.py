@@ -44,6 +44,12 @@ def in_scope(p, root):
         return False
     if rel == "scripts/fac" or (rel.startswith("scripts/") and p.suffix in (".py", ".sh")):
         return True
+    if rel.startswith("scripts/") and p.suffix == "":
+        try:
+            head = p.open("rb").readline(200).decode("latin-1")
+        except OSError:
+            return False
+        return head.startswith("#!") and bool(re.search(r"\b(ba|da|z|k|a)?sh\b|python", head))
     return False
 
 
@@ -93,6 +99,14 @@ def check(root, allow=None, quiet=False):
         if k in keep:
             continue
         bad.append("%s:%d [%s] %s\n    改不了的，带理由写进 %s：%s:%d:%s:%s 理由" % (rel, i, rid, RULE[rid][2], ALLOW, rel, i, rid, fingerprint(l)))
+    cap = re.search(r"^# 上限：(\d+)", txt, re.M)
+    n_ent = sum(1 for r in ent if r.strip() and not r.startswith("#"))
+    if not cap:
+        bad.append("%s 缺“# 上限：N”这一行（只许减靠它硬拦）" % ALLOW)
+    elif n_ent > int(cap.group(1)):
+        bad.append("%s 有 %d 条，超过上限 %s：名单只许减，新坑先改代码" % (ALLOW, n_ent, cap.group(1)))
+    elif n_ent < int(cap.group(1)) and not quiet:
+        print("%s 只剩 %d 条，把“# 上限：%s”改成 %d" % (ALLOW, n_ent, cap.group(1), n_ent))
     if bad and not quiet:
         print("\n".join(bad))
     return bad
@@ -128,6 +142,7 @@ def selftest(src_root):
         hit = add.strip("\n")
         ent = "scripts/fac:%d:raw-delete:%s 负向核对用" % (at, fingerprint(hit))
         base_allow = (Path(src_root) / "scripts" / ALLOW).read_text(encoding="utf-8")
+        base_allow = re.sub(r"^# 上限：(\d+)", lambda m: "# 上限：%d" % (int(m.group(1)) + 1), base_allow, flags=re.M)
         al = d / "a.allow"; al.write_text(base_allow.rstrip("\n") + "\n" + ent + "\n", encoding="utf-8")
         if check(d, al, quiet=True):
             print("名单里写了一条还红：%s" % check(d, al, quiet=True))
