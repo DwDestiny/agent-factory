@@ -419,6 +419,10 @@ Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/i
 
 **How:** branch from `beta`, run `fac selfcheck` until it all passes, and open a PR against `beta`. Another AI reviews it first, then a human.
 
+## fac check: keep heavy jobs off the controller
+
+`fac check -- npm test` sends a full test suite or CI run to a worker machine with a free slot: picking, authorization and the occupancy ledger work exactly as for dispatched jobs. Only Git-tracked files plus uncommitted changes are sent; ignored files and secret-bearing ones such as `.env` stay home. Output streams back live, the exit code is passed through as is; a dropped connection moves to another machine, and 78 means no machine could run it. With no remote machine registered it runs locally; `--local` forces local (one at a time, lower priority). In `.factory/config`, `FAC_CHECK=远程：<command>` makes the pre-merge check in `fac land` take the same path; the old form still works. Run only single test files on the controller.
+
 ## License
 
 [MIT](LICENSE). Illustrations are AI-generated. And the sprouting potato? That one's for @poteto.
