@@ -1708,8 +1708,28 @@ def make_server(port, out_path=None, key=None):
     return BoardServer(("127.0.0.1", port), BoardHandler, cache, key=key)
 
 
+def remote_shell(env=None):
+    """按任务书口径判断：有 SSH_CONNECTION、又没有桌面环境，才算工厂在远程机器上。"""
+    env = os.environ if env is None else env
+    if not env.get("SSH_CONNECTION"):
+        return False
+    return not any(env.get(k) for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "DESKTOP_SESSION"))
+
+
+def serve_open_hint(port):
+    if remote_shell():
+        return ("工厂在远程机器上：自己看先 ssh -L {p}:127.0.0.1:{p} <这台机器的 ssh 名>，"
+                "再开 http://127.0.0.1:{p}/；手机或常看用已有的隧道或反向代理，"
+                "出公网先跟用户说清并带 --key-file。").format(p=int(port))
+    return "工厂就在这台机器上：浏览器直接打开上面的地址；要出公网先跟用户说清并带 --key-file。"
+
+
 def main(argv):
-    ap = argparse.ArgumentParser(description="厂况页：fac board [--out 文件] | --serve [端口] [--key-file 文件]")
+    ap = argparse.ArgumentParser(
+        description="厂况页：fac board [--out 文件] | --serve [端口] [--key-file 文件]",
+        epilog="""打开方式：
+  --serve 永远只监听 127.0.0.1，不许改成 0.0.0.0。智能体先判断工厂装在哪：就在用户面前的电脑，直接打开 http://127.0.0.1:端口；远程 shell（有 SSH_CONNECTION、没有桌面）才需要穿透。穿透由用户自己的智能体按用户手上有什么选：自己看用 ssh -L；要手机看、常看用用户已有的隧道或反向代理。仓库不带任何通道配置。出公网必须带 --key-file；页面有项目名和活名，开之前先跟用户说清。""",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=None, help="HTML 输出文件")
     ap.add_argument("--serve", nargs="?", const=DEFAULT_PORT, type=int, default=None,
                     help="只在本机 127.0.0.1 开服务，默认端口 %d" % DEFAULT_PORT)
@@ -1729,6 +1749,7 @@ def main(argv):
         srv = make_server(args.serve, out_path, key=key)
         host, port = srv.server_address
         print("http://{}:{}/".format(host, port), flush=True)
+        print(serve_open_hint(port), flush=True)
         try:
             srv.serve_forever()
         except KeyboardInterrupt:

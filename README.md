@@ -284,7 +284,7 @@ npx github:DwDestiny/agent-factory
 | 想做什么 | 命令 |
 |---|---|
 | 看看现在怎么样 | `fac health` |
-| 看工厂现在怎么样（一页网页） | `fac board` 生成 `~/.config/factory/board/index.html`；`fac board --serve` 在本机开来看，默认 8790 端口；给公网用加 `--key-file <文件>`（一行至少 24 个字符，权限 600），第一次开 `/?k=<钥匙>` 后认 cookie |
+| 看工厂现在怎么样（一页网页） | `fac board` 生成 `~/.config/factory/board/index.html`；`fac board --serve` 只监听 127.0.0.1（默认 8790），启动时会说该直接开还是走穿透。远程穿透由用户的智能体选 ssh -L 或已有隧道/反代；出公网先告知用户并必须加 `--key-file <文件>`（一行至少 24 个字符，权限 600），第一次开 `/?k=<钥匙>` 后认 cookie |
 | 建目录，查缺什么 | `fac init` |
 | 开一条新分支 | `fac wt <名字>`，建在 `_tmp/wt-<名字>` |
 | 派人写 | 任务书开头几行写角色、时限（引擎默认不写，点名要带理由），`fac add <活名>` 放进队列（`fac run` 是旧写法，敲了也转进队列，退出 64） |

@@ -541,7 +541,7 @@ import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()
 PY
 )"
-"$F" board --serve "$PORT" > "$T/serve.out" 2>&1 & SPID=$!
+SSH_CONNECTION= SSH_CLIENT= SSH_TTY= DISPLAY= WAYLAND_DISPLAY= XDG_CURRENT_DESKTOP= DESKTOP_SESSION= "$F" board --serve "$PORT" > "$T/serve.out" 2>&1 & SPID=$!
 python3 - "$PORT" <<'PY'
 import http.client, json, os, socket, sys, time
 port = int(sys.argv[1])
@@ -603,7 +603,36 @@ print("ok")
 PY
 r1=$?
 kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
-[ "$r1" = 0 ]; ok "board --serve 只听 127.0.0.1，/health 不带钥匙只回 ok 不带数据，别的路径 404，带 Referrer-Policy 等安全头（负向：绑定 0.0.0.0、漏头、/health 泄数据都红）" $?
+grep -q '浏览器直接打开' "$T/serve.out"; r2=$?
+! grep -q 'ssh -L' "$T/serve.out"; r3=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "board --serve 只听 127.0.0.1，/health 不带钥匙只回 ok 不带数据，别的路径 404，带 Referrer-Policy 等安全头；本机启动说直接打开（负向：绑定 0.0.0.0、漏头、/health 泄数据、漏打开提示或本机也教 ssh -L 都红）" $?
+
+# 打开提示按环境分：有 SSH_CONNECTION 且没桌面才教穿透；有桌面或不是 ssh 都当本机（负向核对：只看 SSH_CONNECTION 不看桌面，第一条断言红）
+python3 - "$H" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import board
+assert board.remote_shell({"SSH_CONNECTION": "x"}) is True
+assert board.remote_shell({"SSH_CONNECTION": "x", "DISPLAY": ":0"}) is False
+assert board.remote_shell({"SSH_CONNECTION": "x", "XDG_CURRENT_DESKTOP": "GNOME"}) is False
+assert board.remote_shell({}) is False
+orig = board.remote_shell
+try:
+    board.remote_shell = lambda env=None: True
+    assert "ssh -L" in board.serve_open_hint(8790) and "反向代理" in board.serve_open_hint(8790)
+    board.remote_shell = lambda env=None: False
+    assert "浏览器直接打开" in board.serve_open_hint(8790) and "ssh -L" not in board.serve_open_hint(8790)
+finally:
+    board.remote_shell = orig
+print("ok")
+PY
+r1=$?
+SSH_CONNECTION='10.0.0.2 1111 10.0.0.3 22' SSH_CLIENT=x SSH_TTY=/dev/pts/1 DISPLAY= WAYLAND_DISPLAY= XDG_CURRENT_DESKTOP= DESKTOP_SESSION= "$F" board --serve 0 > "$T/serve-remote.out" 2>&1 & SPID3=$!
+i=0; while [ "$i" -lt 50 ] && ! grep -q 'ssh -L' "$T/serve-remote.out" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+grep -q '工厂在远程机器上' "$T/serve-remote.out" && grep -q 'ssh -L' "$T/serve-remote.out" && grep -q '反向代理' "$T/serve-remote.out"; r2=$?
+! grep -q '浏览器直接打开' "$T/serve-remote.out"; r3=$?
+kill "$SPID3" 2>/dev/null; wait "$SPID3" 2>/dev/null
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "打开提示：远程无桌面教 ssh -L/已有隧道或反代，有 SSH 但有桌面仍算本机（负向：判断反了或漏一句就红）" $?
 
 # 钥匙访问：没钥匙/错钥匙/坏 cookie 一律 404；/?k=对种 cookie 302 到 /，cookie 对能开；/health 免钥匙；日志抹掉 ?k=
 KEY="$(python3 -c 'print("k" * 32)')"
