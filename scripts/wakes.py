@@ -133,7 +133,12 @@ def parse_time(s):
 
 
 def iso(t=None):
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if t is None else t))
+    if t is None:
+        t = time.time()
+    elif isinstance(t, str):
+        v = parse_time(t)
+        t = v if v is not None else time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 
 
 def _as_int(v, default=0):
@@ -589,7 +594,7 @@ def judge_event(ev, cur, ps=None, now=None):
                 return True, ""
             if not (t.get("queue_names") or []) and not (t.get("active") or []):
                 return False, "队列已经空了"
-            if (t.get("active") or []) and not (t.get("queue_names") or []):
+            if t.get("active") or []:
                 return False, "队列已经派出去/在跑"
             return True, ""
         if not job:
@@ -599,8 +604,19 @@ def judge_event(ev, cur, ps=None, now=None):
         base_landed = float((snap or {}).get("landed_ts") or 0)
         if landed_ts and landed_ts > base_landed + 0.0001:
             if last_t is None or landed_ts >= last_t - 1:
-                # 新的一轮在合并以后已经起来了/排上了，而这条叫醒是新一轮写的，不算过期（snap 记了当时的 landed_ts 会相等）
-                return False, "那件活已经合并"
+                # 旧格式没有 snap：如果上一轮合完以后又排了/跑起了新一轮，而这条叫醒是新一轮起来以后写的，不算过期
+                keep_new = False
+                if snap is None and ps is not None:
+                    nts = float(t.get("active_started") or 0)
+                    for n in (t.get("queue_jobs") or []):
+                        try:
+                            nts = max(nts, float((ps.queue.get(n) or {}).get("mtime", 0)))
+                        except (TypeError, ValueError):
+                            pass
+                    if nts and nts > landed_ts + 0.5 and last_t and last_t >= nts - 2:
+                        keep_new = True
+                if not keep_new:
+                    return False, "那件活已经合并"
         # 2) 已经过了（双 YES / 在待合并表里）
         merge_like = is_merge_like(ev)
         if t.get("ready"):
