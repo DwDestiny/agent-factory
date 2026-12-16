@@ -1425,7 +1425,9 @@ for k, v in (("switched_from", os.environ.get("FAC_SWITCHED_FROM", "")), ("switc
   printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"%s}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" "$swjson" >> "$TALLY"
   out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"; rm -f "$out/engine-fault.txt" "$out/relay.log"; git -C "$wt" rev-parse HEAD > "$FD/$job/head"; printf '%s\n' "$tok" > "$out/round"; printf '%s\n' "$tok" > "$FD/$job/round"
   run_token="facrun-$$-$(date +%s)-$RANDOM"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" "$run_token" > "$rf"
+  # 第 8 栏记进程启动时间：泵清死登记时核对它，进程号被别的进程顶了才认得出（截断前的老登记只有 7 栏，泵按登记时间核）
+  rf_start="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; print(placing.process_start(int(sys.argv[2])))' "$HERE" "$$" 2>/dev/null)"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" "$run_token" "$rf_start" > "$rf"
   # 在这台机器上登记一下，fac update 看到有活在跑就不换版本（没有 systemd 的机器也管用）
   # 占用登记选在这个 fac 进程名下。placing.py 只负责排队、过滤、排序、登记；登记完它就退出，租约仍归启动工人的本进程。
   rg_="$CFG/running/$$"; mkdir -p "$CFG/running" && : > "$rg_"

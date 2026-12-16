@@ -14,7 +14,9 @@ Pos:    调度改造第 9 步。场所决定只调 placing.place()，不自己�
         --step 的叫醒分两级：单件级（任务书写错、依赖写错、ui 没二选一、闸门拦下、环境失败第 2 次、已双 YES 等合并）挂起那件，
         state.json 记 suspended[活]={原因, 任务书指纹}，任务书内容没变就不再试、改了自动解除，别的活照派；
         项目级（没有工人、工作树建不出、工人起不来、队列派不动）本轮停试，队列/占用账签名变了或 300 秒（FAC_PUMP_STOP_RETRY_S）后再试；
-        NO、判不了、第 3 轮不过、该合一批、队列空了只通知。同一件同一原因内容没变只写一次。任何一件的错不中止整轮。
+        NO、判不了、第 3 轮不过、该合一批、队列空了只通知。任何一件的错不中止整轮。
+        叫醒账的判断只有一处：scripts/wakes.py（记下说的是哪件事的哪个状态，读时按现在真实状态判过没过期；
+        同一件活只留最新一条，同一句没读只更新次数和最后时间；主控超过 30 分钟没读就只暂存，读了再按当时状态生成）。
 """
 import argparse
 import fcntl
@@ -33,6 +35,7 @@ import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
 import quota  # noqa: E402   # scripts/quota.py：收费、额度、选人（fac next 共用）
 import start as startmod  # noqa: E402
+import wakes  # noqa: E402   # scripts/wakes.py：叫醒账、过期判断、死登记清理（和 dispatch.py 共用一处）
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
@@ -775,72 +778,31 @@ def wake(reason, action, job="", level="notify"):
     raise Wake(reason, action, job, level)
 
 
-EVENTS_MAX = 1024 * 1024   # 事件文件超过它就轮转成 events.jsonl.1
+EVENTS_MAX = wakes.EVENTS_MAX   # 事件文件超过它就轮转成 events.jsonl.1
 STOP_RETRY_S = 300   # 项目级停试后，签名没变也再过这么多秒重试一次（冷却到点恢复这类签名看不出来的变化）
 
 
 def events_path(root):
-    return os.path.join(pump_dir(root), "events.jsonl")
+    return wakes.events_path(root)
 
 
 def next_event_id(root, st):
-    """事件 id 只增不减：state.json 写坏了也不许从 1 重来（已读游标比它大，新事件就永远进不了没读）。
-    取 state 里记的、已读游标+1、事件文件里最大 id+1 三者最大——写事件和存状态之间被杀也不重号。"""
-    try:
-        nid = int(st.get("ev_next", 1) or 1)
-    except (TypeError, ValueError):
-        nid = 1
-    last = 0
-    for line in read_text(events_path(root)).splitlines():
-        try:
-            row = json.loads(line)
-            last = max(last, int(row.get("id", 0)))
-        except (ValueError, TypeError):
-            continue
-    return max(nid, read_cursor(root) + 1, last + 1)
+    """事件 id 只增不减（判断和生成在 scripts/wakes.py）。"""
+    return wakes.next_event_id(root, st)
 
 
 def wake_fingerprint(reason, action):
-    """同一句话的指纹：只差钟点（“到 12-16 10:15 自动再试”里的那种）的算同一句。
-    额度尽那句带着下次再试的时刻，每过一分钟换个时刻，不去掉钟点就又算新话、又叫一次。"""
-    text = reason + "\n" + action
-    text = re.sub(r"\d{1,2}-\d{1,2} \d{1,2}:\d{2}", "某时", text)
-    text = re.sub(r"\d{1,2}:\d{2}(?::\d{2})?", "某时", text)
-    return brief_hash(text)
+    """同一句话的指纹：只差钟点的算同一句（实现只有 wakes.py 一处）。"""
+    return wakes.wake_fingerprint(reason, action)
 
 
-def append_event(root, st, job, reason, action):
-    """写一行事件。同一件同一句话 1 小时最多写一次；内容变了才随时再写。返回到底写没写。"""
-    key = job + "\x00" + reason
-    content = wake_fingerprint(reason, action)
-    ded = st.setdefault("ev_dedupe", {})
-    ent = ded.get(key)
-    if isinstance(ent, dict):
-        same = ent.get("content") == content
-        try:
-            age = time.time() - float(ent.get("t", 0) or 0)
-        except (TypeError, ValueError):
-            age = enginefault.WAKE_DEDUPE_S + 1
-    else:
-        same = ent == content   # 旧账只记了内容、没时间：让它重写一次并升级成带时间的账，之后按一小时算
-        age = enginefault.WAKE_DEDUPE_S + 1
-    if same and age < enginefault.WAKE_DEDUPE_S:
-        return False
-    path = events_path(root)
-    try:
-        # 旧的一份里还有没读的就先不轮转（文件大一点没事）：一换名就盖掉它，没读的永远丢了
-        if os.path.getsize(path) > EVENTS_MAX and not unread_in(path + ".1", read_cursor(root)):
-            os.replace(path, path + ".1")
-    except OSError:
-        pass
-    nid = next_event_id(root, st)
-    row = {"id": nid, "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "job": job or "", "reason": reason, "action": action}
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
-    ded[key] = {"content": content, "t": time.time()}
-    st["ev_next"] = nid + 1
-    save_state(root, st)
-    return True
+def append_event(root, st, job, reason, action, level="", cat=""):
+    """写一行事件（同一件活只留最新一条；同一句没读只更新次数和最后时间；没人读太久只暂存）。
+    返回到底写了新行没有；state.json 由这层存（ev_next、ev_dedupe）。"""
+    wrote = wakes.append_event(root, st, job, reason, action, level=level, cat=cat)
+    if isinstance(st, dict):
+        save_state(root, st)
+    return wrote
 
 
 def forget_events(st, *jobs, reason=""):
@@ -878,39 +840,20 @@ def brief_seconds(text):
 
 
 def read_cursor(root):
-    try:
-        return int(read_text(os.path.join(pump_dir(root), "events.read")).strip())
-    except ValueError:
-        return 0
+    return wakes.read_cursor(root)
 
 
 def unread_in(path, cur):
-    out = []
-    for line in read_text(path).splitlines():
-        try:
-            row = json.loads(line)
-            if int(row.get("id", 0)) > cur:
-                out.append(row)
-        except (AttributeError, TypeError, ValueError):
-            continue
-    return out
+    return wakes.unread_in(path, cur)
 
 
 def unread_events(root):
-    cur = read_cursor(root)
-    # 轮转走的旧一份也要读：没读的跟在里头，只看当前文件就永远丢了
-    return unread_in(events_path(root) + ".1", cur) + unread_in(events_path(root), cur)
+    """没读、还作数的事（同一件活只留最新一条；同一句的次数在 count 里）。"""
+    return wakes.unread_events(root)
 
 
 def mark_read(root, last_id):
-    """已读游标：写临时文件再换名。两个泵同时等事件时不许回退（回退会把读过的又当没读重打）。"""
-    if int(last_id) <= read_cursor(root):
-        return
-    p = os.path.join(pump_dir(root), "events.read")
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(str(int(last_id)) + "\n")
-    os.replace(tmp, p)
+    return wakes.mark_read(root, last_id)
 
 
 def suspend_job(root, st, job, reason):
@@ -922,7 +865,7 @@ def suspend_job(root, st, job, reason):
 def emit(root, st, reason, action, job="", level="notify", step_mode=False):
     """要叫醒的事，只有一个出口。老泵：存状态后抛给顶层，进程打印退出。--step：先写成事件再抛，本轮的兜错按级别挂起单件或停试。"""
     if step_mode:
-        append_event(root, st, job, reason, action)
+        append_event(root, st, job, reason, action, level=level)
     else:
         save_state(root, st)
     wake(reason, action, job, level)
@@ -2079,10 +2022,16 @@ def pump_round(root, st, step_mode=False, max_n=None):
     """一轮：收结果、整轮通知、试放。老泵的循环和 --step 调同一个函数；老泵里叫醒抛出去退出，行为不变。
     返回 {"launched": [活名], "blockers": [留队原因行], "waiting": [{job,why,since}], "stop": 项目级停试原因}。"""
     try:
+        wakes.sweep_running(root)   # 每轮顺手清 running/ 里的死登记（核对启动时间；等额度、远程在跑的不清）
+    except Exception:
+        pass
+    try:
         quota.refresh_due(root)   # 每 10 分钟查一次；查不到不影响派活
     except Exception:
         pass
     stop = finalize_finished(root, st, dispatch.children, step_mode)
+    if step_mode:
+        flush_deferred_wakes(root, st, True)   # 收尾时压着的事先说：这一轮接着派的事（比如没有别家可派）写在后头，同一件活留最新一条时不会把更新的事盖掉
     rows = prune_ready(root)
     if len(rows) >= 3:
         round_note(root, st, "该合一批", "待合并攒到 {} 件（{}）：跑一次批量合并（fac land），合完再起泵".format(len(rows), "、".join(r["job"] for r in rows)), step_mode)
@@ -2123,7 +2072,8 @@ def pump_round(root, st, step_mode=False, max_n=None):
     # fac dispatch status、health 照这个说排着的在等什么（调度室叫的一步、自己常驻的泵都走这里）。--max 0 没试放，上次试出来的原因留着
     old = st.get("waiting") if max_n == 0 and isinstance(st.get("waiting"), dict) else {}
     st["waiting"] = {w["job"]: old.get(w["job"]) or w["why"] for w in waiting}
-    flush_deferred_wakes(root, st, step_mode)
+    if not step_mode:
+        flush_deferred_wakes(root, st, step_mode)
     return {"launched": launched, "blockers": blockers, "waiting": waiting, "stop": stop}
 
 
@@ -2209,25 +2159,40 @@ def ensure_registered(root):
 
 
 def wait_events(root, minutes):
-    """调度室在跑时 fac pump 不派活：没读的叫醒事件来了全打出来、记成已读、退出；没有就等到分钟数到点。"""
+    """调度室在跑时 fac pump 不派活：没读的叫醒事件来了全打出来、记成已读、退出；没有就等到分钟数到点。
+    读之前先把主控不在时暂存的叫醒按现在的状态生成；还作数的按“要你决定的 / 没跑起来的 / 可以合的”排，
+    一件一条；过期的合成一行「另有 N 条已经过去了」（fac pump --expired 看明细）。"""
     deadline = time.time() + minutes * 60 if minutes else None
     grace, gone = float(os.environ.get("FAC_PUMP_DISPATCH_GRACE_S", "120")), None
+    try:
+        wakes.sweep_running(root)
+    except Exception:
+        pass
+    with wakes.event_lock(root):
+        wakes.materialize_pending_locked(root)
+    wakes.touch_reader(root)
     while True:
-        evs = unread_events(root)
-        if evs:
-            seen = {}
-            for e in evs:
-                k = (e.get("job"), e.get("reason", ""), e.get("action", ""))
-                seen[k] = seen.get(k, 0) + 1
-            for (_job, reason, action), n in seen.items():   # 先打印后记已读：打到一半断了，没打出来的下回还是没读。一字不差的合成一行
+        raw = wakes.unread_raw(root)
+        if raw:
+            eff, exp = wakes.effective_events(root, rows=raw)
+            for e in eff:
+                reason = e.get("reason", "")
+                action = e.get("action", "")
+                try:
+                    n = int(e.get("count", 1) or 1)
+                except (TypeError, ValueError):
+                    n = 1
                 print("叫醒：{}：{}{}".format(reason, action, "（同样的 {} 条）".format(n) if n > 1 else ""), flush=True)
-            mark_read(root, max(int(e.get("id", 0)) for e in evs))
+            if exp:
+                print("另有 {} 条已经过去了（看明细：fac pump --expired）".format(wakes.expired_total(exp)), flush=True)
+                wakes.log_expired(root, exp)
+            mark_read(root, max(wakes._as_int(e.get("id"), 0) for e in raw))
             return 0
         if deadline and time.time() >= deadline:
             print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
             return 0
         # 调度室不给空闲的项目走步子，“队列空了”没人写事件：自己看一眼，没排队、没在跑就照老样子叫醒
-        if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not unread_events(root):
+        if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not wakes.unread_raw(root):
             print("叫醒：队列空了：资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", flush=True)
             return 0
         if dispatch_alive():
@@ -2237,6 +2202,10 @@ def wait_events(root, minutes):
         elif time.time() - gone >= grace:
             print("调度室不在跑了：这次没派活也没等到事件。再跑一次 fac pump 就回到老样子自己派", flush=True)
             return 0
+        try:
+            wakes.sweep_running(root)
+        except Exception:
+            pass
         time.sleep(1)
 
 
@@ -2249,7 +2218,20 @@ def main(argv):
     ap.add_argument("--max", type=int, default=1)
     ap.add_argument("--add", nargs=2, metavar=("JOB", "BRIEF"), help="fac add：把这份任务书放进队列（先核头部），不派活")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="跟 --add：命令行带来的头部行，盖过任务书里写的同一行")
+    ap.add_argument("--expired", "--old", dest="expired", action="store_true", help="看已经过去（过期）的叫醒明细（含刚读过的）")
     args = ap.parse_args(argv)
+    if args.expired:
+        with wakes.event_lock(args.root):
+            wakes.materialize_pending_locked(args.root)
+        rows = wakes.expired_details(args.root)
+        if not rows:
+            print("没有已经过去的叫醒")
+            return 0
+        for r in rows:
+            print("过期：{}（{}）{}：{}（{}）{}".format(
+                r.get("t") or "", (r.get("job") or "整个项目"), r.get("reason") or "", r.get("action") or "",
+                r.get("why") or ("明细").strip(), "，共 {} 条".format(r.get("count")) if int(r.get("count", 1) or 1) > 1 else ""))
+        return 0
     if args.add:
         return queue_add(args.root, args.add[0], args.add[1], args.set)
     minutes = args.minutes if args.minutes is not None else (args.minutes_pos or 0)
