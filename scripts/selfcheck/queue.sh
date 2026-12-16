@@ -36,7 +36,7 @@ printf '角色：作者
 引擎：enga
 短验收：是
 场所：两 个\n\n# 任务\n' | qb qz1; outside bash "$F" add qz1 > "$T/o6" 2>&1; a=$?
-has "$(cat "$T/o6")" '短验收写错' && has "$(cat "$T/o6")" '只有验收活能写' && has "$(cat "$T/o6")" '场所写错' && has "$(cat "$T/o6")" '只写一个词'; ok "作者的任务书写短验收、场所写了两个词：当场拒，说清谁能写、怎么写" $(( a != 2 ? 1 : 0 ))
+has "$(cat "$T/o6")" '短验收写错' && has "$(cat "$T/o6")" '只有验收活能写' && has "$(cat "$T/o6")" '场所写错' && has "$(cat "$T/o6")" '只写一个词' && [ $a = 2 ]; ok "作者的任务书写短验收、场所写了两个词：当场拒，说清谁能写、怎么写" $?
 fo="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pump; x=[{"name":"a","prio":9,"mtime":1,"front":False},{"name":"b","prio":1,"mtime":2,"front":True},{"name":"c","prio":9,"mtime":0,"front":False},{"name":"d","prio":5,"mtime":0,"front":False}]; print(" ".join(s["name"] for s in sorted(x, key=pump.queue_order)))' "$H/scripts")"; has "$fo" 'b c a d'; ok "头部“最前：是”排到最前，其余照优先级、先来后到 $fo" $?
 printf '角色：作者
 引擎：enga
@@ -56,7 +56,7 @@ has "$(cat "$T/o")" 'fac run 是旧写法' && has "$(cat "$T/o")" '下一版删�
 rm -rf "$Q/qr1"
 printf '# 审\n' | qb qr2; outside bash "$F" run enga qr2 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; steps 5; waitfor '[ -f _tmp/factory/qr2/out-enga/rc ]' 30; b=$?; steps 8
 [ $a = 64 ] && [ $b = 0 ] && [ "$(cat _tmp/factory/qr2/out-enga/rc 2>/dev/null)" = 0 ] && [ ! -e "$Q/qr2/brief.md" ] && has "$(cat ".factory/pump/qr2.log")" '== enga qr2 退出 0' && ! has "$(cat ".factory/pump/qr2.log")" '旧写法'; ok "转进队列的活泵派出去就真跑，不会又转回队列（死循环）" $?
-printf '# 审\n' | qb qr3; FAC_FACTORY_MISMATCH=理由 outside bash "$F" run enga qr3 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; grep -qx '绕过：项目配置 理由' "$Q/qr3/brief.md" && has "$(cat "$T/o")" '环境变量带不进队列' && has "$(cat "$T/o")" 'FAC_NO_QUEUE'; ok "FAC_FACTORY_MISMATCH 转成头部“绕过：项目配置 <理由>”；带不过去的环境变量点名说出（rc=${a}）" $(( a != 64 ? 1 : 0 ))
+printf '# 审\n' | qb qr3; FAC_FACTORY_MISMATCH=理由 outside bash "$F" run enga qr3 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; grep -qx '绕过：项目配置 理由' "$Q/qr3/brief.md" && has "$(cat "$T/o")" '环境变量带不进队列' && has "$(cat "$T/o")" 'FAC_NO_QUEUE' && [ $a = 64 ]; r=$?; ok "FAC_FACTORY_MISMATCH 转成头部“绕过：项目配置 <理由>”；带不过去的环境变量点名说出（rc=${a}）" $r
 [ $a = 64 ] || { echo "--qr3--"; cat "$T/o" | cut -c1-300; }
 rm -rf "$Q/qr3"
 
@@ -76,6 +76,12 @@ accst="$(cut -f6 _tmp/factory/qx/accept.tsv 2>/dev/null)"; bash "$F" receipt wt-
 [ $c = 0 ] && [ "$accst" = VERIFIED ] && [ $d = 0 ] && has "$(cat "$T/rcp.out")" '已记：engb 验 enga' && ! has "$(cat ".factory/pump/qx.log")" '旧写法' && [ ! -e "$Q/qx/brief.md" ]; ok "验收从队列走完：VERIFIED，fac receipt 开得出回执，泵派的 accept 不转回队列（等=${c} 结论=${accst} 回执=${d}）" $?
 [ $c = 0 ] && [ $d = 0 ] || { echo "-- qx 的 accept 日志末尾--"; tail -15 ".factory/pump/qx.log" "$T/rcp.out" 2>/dev/null; }
 
+# 4b. 派工账里查不到谁写的（主控自己改的）：验收任务书头部“改动作者：主会话”带得进去，验收走得完（负向核对：launch 里不设 FAC_AUTHOR，accept 退“查不到这份改动是哪家写的”，红）
+mk qau qau; printf '角色：验收\n引擎：engb\n作者工作树：_tmp/wt-qau\n改动作者：主会话\n需要：无界面\n\n# 验收 qau\n## 照样要能用的\n没有收紧\n' | qb qau
+outside bash "$F" add qau > "$T/o" 2>&1; a=$?; FAKE_VERDICT=VERIFIED steps 8; waitfor '[ -s _tmp/factory/qau/accept.tsv ]' 40; b=$?; FAKE_VERDICT=VERIFIED steps 10
+[ $a = 0 ] && [ $b = 0 ] && [ "$(cut -f6 _tmp/factory/qau/accept.tsv 2>/dev/null)" = VERIFIED ]; r=$?; ok "主控自己改的：验收任务书头部写“改动作者：主会话”，从队列验得完" $r
+[ $r = 0 ] || { echo "--qau a=$a b=$b--"; cat "$T/o"; tail -8 .factory/pump/qau.log; }
+
 # 5. 伪造内部记号：照样进队列；票是给别的活的也不算、不撕（负向核对：run 里“internal_ok || 转队列”拿掉，三条全红——工人真跑了）
 printf '# 查\n' | qb qf1; FAC_INTERNAL=1 bash "$F" run enga qf1 _tmp/wt-x 60 调研 > "$T/o" 2>&1; a=$?
 printf '# 查\n' | qb qf2; tid="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pump; print(pump.internal_ticket("别的活"))' "$H/scripts")"; FAC_INTERNAL="$tid" bash "$F" run enga qf2 _tmp/wt-x 60 调研 > "$T/o2" 2>&1; b=$?
@@ -94,7 +100,7 @@ printf '角色：调研\n引擎：qenv\n资源：cpu=0.1 mem=0.1\n\n# 查\n' | q
 : > "$T/sw.out"; bash "$F" sweep enga > "$T/sw.out" 2>&1; a=$?
 [ $a = 1 ] && has "$(cat "$T/sw.out")" '== enga garden-sweep-' && has "$(cat "$T/sw.out")" '巡园没交产出' && ! has "$(cat "$T/sw.out")" '旧写法' && [ "$(ls -d "$Q"/garden-sweep-* 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; ok "巡园：fac sweep 自己起 run 照旧真跑（替身不写结果，跑完说没交产出），不转进队列" $?
 bash "$F" verifier enga > "$T/vf.out" 2>&1; a=$?
-has "$(cat "$T/vf.out")" '== enga verifier 退出 0' && ! has "$(cat "$T/vf.out")" '旧写法' && [ ! -e "$Q/verifier" ]; ok "建验收 skill：fac verifier 自己起 run 照旧真跑" $(( a != 0 ? 1 : 0 ))
+has "$(cat "$T/vf.out")" '== enga verifier 退出 0' && ! has "$(cat "$T/vf.out")" '旧写法' && [ ! -e "$Q/verifier" ]; ok "建验收 skill：fac verifier 自己起 run 照旧真跑" $?
 rm -rf "$Q/qg"
 
 # 8. 等额度恢复后接着跑（FAC_RESUME 那条重起链）：fac 自己重起的一轮 run 要带着新发的票，不然会被当成外面敲的转进队列

@@ -33,8 +33,8 @@ import placing  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
-HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先", "时限", "最前", "场所", "工作树", "作者工作树", "短验收")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
-HEAD_ONLY_KEYS = ("时限", "最前", "场所", "工作树", "作者工作树", "短验收")   # 这几样只认头部那几行：老任务书正文里早就有人这么开头写说明，当成头部行会误拦
+HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先", "时限", "最前", "场所", "工作树", "作者工作树", "改动作者", "短验收")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
+HEAD_ONLY_KEYS = ("时限", "最前", "场所", "工作树", "作者工作树", "改动作者", "短验收")   # 这几样只认头部那几行：老任务书正文里早就有人这么开头写说明，当成头部行会误拦
 # 头部各行的写法（写错了照这个说）：fac add 放进队列以前核一遍，泵扫队列时也核（parse_brief 一处认）
 YES_NO = ("是", "否")
 TICKET_DIR = "internal"   # 内部记号的票放 <本机配置>/internal/<票号>：谁能真把一件活跑起来只认它（scripts/fac 的 internal_ok）
@@ -172,7 +172,7 @@ def parse_brief(path):
     """读队列任务书头部。头部行写错要指到行，不让它静默排队或掉进环境失败。"""
     text = read_text(path)
     out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
-           "bypass": {}, "bypass_outside": [], "front": False, "place": "", "worktree": "", "author_wt": "", "short": False}
+           "bypass": {}, "bypass_outside": [], "front": False, "place": "", "worktree": "", "author_wt": "", "author": "", "short": False}
     if not is_utf8(path):
         out["errors"].append("任务书不是 UTF-8 编码，另存成 UTF-8")   # 头部认得出、正文坏了也算：后面读它的每一步都按 UTF-8 读
     seen = {}
@@ -263,7 +263,7 @@ def parse_brief(path):
             out["place"] = val
     judge = out["role"] in JUDGE_ROLES
     # 工作树：这件活在哪棵树里干（验收在作者那棵树之外另建工作树，不写；审查在作者那棵树上）；作者工作树：验收、审查验的是哪棵树上的改动
-    for key, field, yes, nope in (("工作树", "worktree", "作者、审查、设计、调研", "验收"), ("作者工作树", "author_wt", "验收、审查", "别的角色")):
+    for key, field, yes, nope in (("工作树", "worktree", "作者、审查、设计、调研", "验收"), ("作者工作树", "author_wt", "验收、审查", "别的角色"), ("改动作者", "author", "验收、审查", "别的角色")):   # 改动作者：派工账里查不到谁写的（主控自己改的写“主会话”），不写就派不了验收
         if key not in seen:
             continue
         no, val = seen[key]
@@ -851,7 +851,7 @@ def find_author_engine(root, thing, st):
 def choose_engine(root, job, spec, st):
     role = spec.get("role", "")
     thing = thing_of(job)
-    avoid = find_author_engine(root, thing, st) if role in JUDGE_ROLES else ""
+    avoid = (spec.get("author") or find_author_engine(root, thing, st)) if role in JUDGE_ROLES else ""
     eng = spec.get("engine") or ""
     if role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid):
         eng = ""   # 验收审查写回作者那家也无效：换一家
@@ -916,6 +916,8 @@ def launch(root, job, spec, st, children, step_mode=False):
     # 头部“场所：”点名放哪台：和命令行的 FAC_HOST 一样算主控限定（这一处失败了不冷却、不换处），盖过泵自己环境里带的
     if spec.get("place"):
         env["FAC_HOST"] = spec["place"]
+    if spec.get("author"):
+        env["FAC_AUTHOR"] = spec["author"]
     if spec.get("worktree") and role not in JUDGE_ROLES:
         wt = os.path.join(root, spec["worktree"]) if not os.path.isabs(spec["worktree"]) else spec["worktree"]
     env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "0")

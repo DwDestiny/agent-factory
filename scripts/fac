@@ -135,11 +135,11 @@ fac_add_pre() {   # fac_add_pre <活名> <任务书> <角色>
 fac_toqueue() {   # fac_toqueue <活名> <任务书> <角色> <KEY=VALUE>…
   local job="$1" src="$2" role="$3" lost rc; shift 3
   fac_add_pre "$job" "$src" "$role"
-  lost="$(env | cut -d= -f1 | grep '^FAC_' | grep -vxE 'FAC_FACTORY_MISMATCH|FAC_HOST|FAC_LEAD|FAC_CLOSED_NOTE' | sort | tr '\n' ' ')"
+  lost="$(env | cut -d= -f1 | grep '^FAC_' | grep -vxE 'FAC_FACTORY_MISMATCH|FAC_HOST|FAC_AUTHOR|FAC_LEAD|FAC_CLOSED_NOTE' | sort | tr '\n' ' ')"
   local kv; tqs=(); for kv in "$@"; do tqs+=(--set "$kv"); done
   python3 "$HERE/pump.py" --root "$ROOT" --add "$job" "$src" ${tqs[@]+"${tqs[@]}"}; rc=$?; [ "$rc" = 0 ] || exit "$rc"
   echo "fac $cmd 是旧写法，下一版删掉：这次没起工人。新写法：角色、引擎、时限这些写在任务书头部，fac add $job 放进队列，fac pump 等结果"
-  [ -z "$lost" ] || echo "这些环境变量带不进队列，这次没起作用（泵起这件活时读不到你现在的环境）：${lost}。能写进任务书头部的只有 角色、引擎、资源、需要、依赖、优先、时限、最前、场所、工作树、作者工作树、短验收、绕过：项目配置 <理由>"
+  [ -z "$lost" ] || echo "这些环境变量带不进队列，这次没起作用（泵起这件活时读不到你现在的环境）：${lost}。能写进任务书头部的只有 角色、引擎、资源、需要、依赖、优先、时限、最前、场所、工作树、作者工作树、改动作者、短验收、绕过：项目配置 <理由>"
   exit 64; }
 proj() { basename "$ROOT"; }
 # 项目自己的规矩放在项目里：<项目根>/.factory/{rules.md,header.md,weeds.md,evidence.sh}。工厂 skill 只放通用的东西。
@@ -1832,7 +1832,7 @@ accept)
   grep -q '^短验收：' "$FD/$job/brief.md" 2>/dev/null && short=1
   # 外面敲的（没有泵发的票）：不建验收工作树、不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
   internal_ok "$job" || { aq=("角色=验收" "引擎=$eng" "作者工作树=$src"); bmin="$(sed -nE 's/^[-* ]*时限(：|:)[^0-9]{0,24}([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
-    { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && aq+=("时限=$(( (tmo + 59) / 60 )) 分钟"); [ "$short" = 0 ] || aq+=("短验收=是")
+    { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && aq+=("时限=$(( (tmo + 59) / 60 )) 分钟"); [ "$short" = 0 ] || aq+=("短验收=是"); [ -z "${FAC_AUTHOR:-}" ] || aq+=("改动作者=$FAC_AUTHOR")
     [ -z "$fac_mismatch_cli" ] || aq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || aq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$FD/$job/brief.md" 验收 "${aq[@]}"; }
   # 验收要不要界面是二选一：任务书没写、项目 .factory/config 也没声明，就不建验收工作树、不派，说清写哪一行（判断和 fac plan 同在 placing.ui_need）
   python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$FD/$job/brief.md" || exit $?
@@ -1841,7 +1841,7 @@ accept)
   git -C "$ROOT" fetch -q origin || die "拉不到远端"
   sha="$(git -C "$src" rev-parse HEAD)"; receipt_parts "$src" ""; id="$R_ZERO"; acc_ctx="$R_CTX"; acc_legacy="$R_LEGACY"; acc_code="$R_CODE"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
   au="${FAC_AUTHOR:-$(grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$src")\"" "$TALLY" 2>/dev/null | tail -1 | sed 's/.*"engine":"\([^"]*\)".*/\1/')}"; au="${au%-cloud}"
-  [ -n "$au" ] || die "查不到这份改动是哪家写的，加 FAC_AUTHOR=<引擎名或 主会话>"
+  [ -n "$au" ] || die "查不到这份改动是哪家写的：验收任务书头部加一行“改动作者：<引擎名或 主会话>”"
   [ "$(fam "$au")" != "$(fam "$eng")" ] || die "$eng 就是作者$([ "$au" = "$eng" ] || echo "那一家（作者是 ${au}）")，换一家验"
   short_note=""
   if [ "$short" = 1 ]; then
