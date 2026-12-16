@@ -23,6 +23,7 @@ Pos:    调度改造“调度室”这一半。泵那一半（--step、事件、
 import argparse
 import fcntl
 import getpass
+import hashlib
 import json
 import math
 import os
@@ -540,9 +541,201 @@ def pick_boost(choices, info, now, starve_s, consumed):
     return best
 
 
+_RECOVER = {"proc": None, "lease": "", "started": 0.0, "job": ""}
+
+
+def held_lease_rows():
+    """占用账里标着保留的（远程还有没回本机的东西）。带 idle 的也在：登记还护着远程目录。"""
+    try:
+        rows = placing.read_leases()
+    except Exception:
+        return []
+    return [x for x in placing.active_leases(rows) if x.get("held")]
+
+
+def _recover_lock(path):
+    """非阻塞拿一把 flock；拿不到返回 None。"""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _recover_can(row):
+    """这条保留占用能不能走仓库 remote.sh 的恢复命令（和 fac held_recov 的规矩一致）。"""
+    if not row.get("wt") or not row.get("tmo"):
+        return False
+    if os.path.isfile(os.path.join(placing.CFG, "ext", "remote.sh")):
+        return False
+    try:
+        d = placing.driver_for(row.get("place_type") or "")
+    except Exception:
+        return False
+    drv = d.get("driver") or ""
+    repo_drv = os.path.join(os.path.dirname(os.path.abspath(__file__)), "drivers", "remote.sh")
+    return bool(drv) and os.path.realpath(drv) == os.path.realpath(repo_drv)
+
+
+def _git_root_ok(path):
+    return bool(path) and os.path.isdir(path) and (os.path.isdir(os.path.join(path, ".git")) or os.path.isfile(os.path.join(path, ".git")))
+
+
+def _lease_root(row, roots=None):
+    """这条登记属于哪个项目根（仓库主检出）。"""
+    r = row.get("root") or ""
+    if _git_root_ok(r):
+        return r
+    proj = row.get("project") or ""
+    cands = list(roots or [])
+    for rr in read_projects():
+        if rr not in cands:
+            cands.append(rr)
+    for rr in cands:
+        if _git_root_ok(rr) and (not proj or proj_name(rr) == proj):
+            return rr
+    wt = row.get("wt") or ""
+    if "/_tmp/" in wt:
+        p = wt.split("/_tmp/", 1)[0]
+        if _git_root_ok(p):
+            return p
+    return ""
+
+
+def recover_due_held(roots=None, now=None, verbose=False):
+    """保留的占用到点了就自动再收一次：头一次 5 分钟后，之后翻倍拉长。
+    一次只收一件、另起子进程不挡别的步子；连不上的机器失败后把下次时间推远，不会每轮都试。
+    实际干活的还是 fac held-recover（走驱动 pull 同一条路）。返回这次起的登记文件，没有返回空串。"""
+    global _RECOVER
+    now = float(time.time() if now is None else now)
+    p = _RECOVER.get("proc")
+    if p is not None:
+        rc = p.poll()
+        if rc is None:
+            try:
+                tmo = float(os.environ.get("FAC_DISPATCH_RECOVER_TMO", "600"))
+            except ValueError:
+                tmo = 600.0
+            if now - _RECOVER.get("started", now) > tmo:
+                try:
+                    p.terminate()
+                    p.wait(timeout=3)
+                except Exception:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+                rc = p.poll()
+            if rc is None:
+                return ""
+        if verbose:
+            print("保留占用自动再收结束：{}（退出 {}）".format(_RECOVER.get("job") or _RECOVER.get("lease"), rc), flush=True)
+        _RECOVER = {"proc": None, "lease": "", "started": 0.0, "job": ""}
+    rows = [x for x in held_lease_rows() if placing.held_next_time(x, now) <= now]
+    if not rows:
+        return ""
+    rows.sort(key=lambda x: (float(x.get("held_ts") or 0), str(x.get("job") or "")))
+    for row in rows:
+        lf = row.get("file") or ""
+        if not lf or not os.path.exists(lf) or not _recover_can(row):
+            continue
+        root = _lease_root(row, roots)
+        if not root:
+            # 找不到项目根，收不了：先把下次推远，别每轮空看
+            with placing.lease_lock():
+                fresh = placing.read_json_line(lf)
+                if isinstance(fresh, dict) and fresh.get("held"):
+                    tries = int(fresh.get("recov_tries") or 0) + 1
+                    placing.update_lease(lf, recov_tries=tries, recov_last=int(now),
+                                         recov_next=round(now + placing.held_backoff(tries), 3))
+            continue
+        tag = hashlib.sha1(os.path.abspath(lf).encode("utf-8")).hexdigest()[:16]
+        lpath = os.path.join(dispatch_dir(create=True), "recover-lease-" + tag + ".lock")
+        lfd = _recover_lock(lpath)
+        if lfd is None:
+            continue   # 另一个调度循环正在收这一件
+        sfd = _recover_lock(os.path.join(dispatch_dir(create=True), "recover.lock"))
+        if sfd is None:
+            os.close(lfd)
+            return ""   # 一次只收一件；别的已经有一件在收
+        with placing.lease_lock():
+            fresh = placing.read_json_line(lf)
+            if not isinstance(fresh, dict) or not fresh.get("held") or placing.held_next_time(fresh, now) > now:
+                os.close(lfd)
+                os.close(sfd)
+                continue
+            tries = int(fresh.get("recov_tries") or 0) + 1
+            placing.update_lease(lf, recov_tries=tries, recov_last=int(now),
+                                 recov_next=round(now + placing.held_backoff(tries), 3))
+        logp = os.path.join(dispatch_dir(create=True), "recover.log")
+        try:
+            logfh = open(logp, "a", encoding="utf-8")
+        except OSError:
+            logfh = None
+        env = dict(os.environ)
+        env.setdefault("FAC_PULL_TIMEOUT", "600")
+        try:
+            child = subprocess.Popen(["bash", fac_path(), "held-recover", lf], cwd=root,
+                                     stdin=subprocess.DEVNULL,
+                                     stdout=logfh if logfh else subprocess.DEVNULL,
+                                     stderr=subprocess.STDOUT if logfh else subprocess.DEVNULL,
+                                     start_new_session=True, pass_fds=(lfd, sfd), env=env)
+        except OSError as e:
+            if logfh:
+                logfh.close()
+            os.close(lfd)
+            os.close(sfd)
+            if verbose:
+                print("保留占用自动再收起不来：{}（{}）".format(lf, e), flush=True)
+            return ""
+        if logfh:
+            logfh.close()
+        os.close(lfd)
+        os.close(sfd)
+        _RECOVER = {"proc": child, "lease": lf, "started": time.time(), "job": str(fresh.get("job") or "")}
+        if verbose:
+            print("保留占用自动再收：{}（{}）在 {}，第 {} 次".format(fresh.get("job"), fresh.get("engine"),
+                                                             fresh.get("place"), tries), flush=True)
+        return lf
+    return ""
+
+
+def held_status_lines(now=None):
+    """fac dispatch status 的保留占用行：哪件、哪台、多久了、下次什么时候再试。"""
+    now = float(time.time() if now is None else now)
+    out = []
+    for row in held_lease_rows():
+        job = "".join(c if c.isprintable() else " " for c in str(row.get("job") or ""))
+        place = "".join(c if c.isprintable() else " " for c in str(row.get("place") or ""))
+        eng = "".join(c if c.isprintable() else " " for c in str(row.get("engine") or ""))
+        try:
+            ts = float(row.get("held_ts") or row.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        dur = fmt_dur(now - ts) if ts else "不知多久"
+        nxt = placing.held_next_time(row, now)
+        if _RECOVER.get("lease") == row.get("file") and _RECOVER.get("proc") is not None and _RECOVER["proc"].poll() is None:
+            when = "正在再收"
+        elif nxt <= now:
+            when = "下次再试：马上"
+        else:
+            when = "下次再试：{}（还有 {}）".format(time.strftime("%H:%M", time.localtime(nxt)), fmt_dur(nxt - now))
+        line = "保留的占用：{}（{}）在 {}，保留了 {}，{}".format(job, eng or "?", place, dur, when)
+        if row.get("idle"):
+            line += "（只记远程目录，不占核和内存）"
+        out.append(line)
+    return out
+
+
 def one_round(roots, weights, info, paused, verbose):
     """一整圈：小的先派一件、派完重算，直到谁都派不出去（或都在暂停/停试/出错）。返回 (派了几件, 叫了几步)。"""
     now = time.time()
+    recover_due_held(roots, now, verbose)
     starve_s = float(os.environ.get("FAC_DISPATCH_STARVE_S", STARVE_S))
     max_steps = int(os.environ.get("FAC_DISPATCH_ROUND_MAX", ROUND_MAX))
     cands = []
@@ -691,6 +884,7 @@ def cmd_run(service=False):
             end = time.time() + round_s
             while time.time() < end:
                 time.sleep(min(poll, max(0.05, end - time.time())))
+                recover_due_held(existing, None, verbose)
                 if signature(existing) != sig:
                     time.sleep(0.2)   # 一连串写入时等它安静一下再进下一轮
                     break
@@ -884,6 +1078,8 @@ def cmd_status(root=""):
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
             print(x)
+    for x in held_status_lines():
+        print(x)
     rows = enginefault.status_rows()
     if rows:
         print("工人故障冷却：{}".format("；".join(rows)))
@@ -921,6 +1117,8 @@ def cmd_health():
         if s["oldest_unread"] is not None and now - s["oldest_unread"] > EVENTS_OLD_S:
             print("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
             rc = 1
+    for x in held_status_lines(now):
+        print(x)
     return rc
 
 

@@ -215,19 +215,86 @@ def worker_done_at(out, since=0):
     return min(ts) if ts else 0
 
 
+HELD_RETRY_FIRST_S = 300      # 保留的占用头一次多久后自动再收：5 分钟
+HELD_RETRY_MAX_S = 6 * 3600   # 之后每次翻倍，最长隔 6 小时
+
+
+def held_retry_first():
+    """头一次自动再收的间隔（秒）。环境变量可调短，只认 1 到 86400 的整数。"""
+    for k in ("FAC_DISPATCH_HELD_FIRST_S", "FAC_DISPATCH_HELD_RETRY_S", "FAC_DISPATCH_HELD_S",
+              "FAC_DISPATCH_HELD_RETRY_FIRST_S", "FAC_HELD_RETRY_FIRST_S", "FAC_HELD_RETRY_S",
+              "FAC_HELD_FIRST_S", "FAC_HELD_RETRY_BASE_S", "FAC_HELD_RECHECK_S", "FAC_HELD_RECOVER_S",
+              "FAC_RECOVER_RETRY_S", "FAC_DISPATCH_RECOVER_FIRST_S", "FAC_DISPATCH_RECOVER_S",
+              "FAC_DISPATCH_RETRY_S"):
+        v = os.environ.get(k)
+        if v:
+            try:
+                n = float(v)
+            except ValueError:
+                n = 0.0
+            if 0 < n <= 86400:
+                return n
+    return float(HELD_RETRY_FIRST_S)
+
+
+def held_next_time(row, now=None):
+    """这条保留的占用下次什么时候再试（epoch）。记了 recov_next 就按它；没记的按 held_ts（或 ts）加头一次间隔。"""
+    try:
+        nxt = float(row.get("recov_next") or 0)
+        if nxt > 0:
+            return nxt
+    except (TypeError, ValueError):
+        pass
+    try:
+        base = float(row.get("held_ts") or row.get("ts") or 0)
+    except (TypeError, ValueError):
+        base = 0.0
+    if base <= 0:
+        base = time.time()
+    return base + held_retry_first()
+
+
+def held_backoff(attempt):
+    """第 attempt 次失败以后隔多久再试：头一次 5 分钟起，之后每次翻倍，封顶 6 小时。"""
+    n = max(1, int(attempt or 1))
+    return min(HELD_RETRY_MAX_S, held_retry_first() * (2 ** n))
+
+
+def update_lease(path, **fields):
+    """改登记里的字段（调用方握 lease_lock）。"""
+    row = read_json_line(path)
+    if row is None:
+        return False
+    for k, v in fields.items():
+        if v is None:
+            row.pop(k, None)
+        else:
+            row[k] = v
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return True
+
+
 def hold_lease(path, why, idle=False, **extra):
     """标保留：远程还有没回本机的东西（拉回失败、重派保护拦下）。带 held 的登记不会过期，只有恢复命令核对通过后释放。
-    extra（工作树、时限、角色）记进登记，fac health 拼恢复命令要用；已经有了的不覆盖。"""
+    extra（工作树、时限、角色）记进登记，fac health 拼恢复命令要用；已经有了的不覆盖。
+    idle 表示工人已经停干净，只剩远程目录待收：登记不再占核、内存和名额。"""
     row = read_json_line(path)
     if row is None:
         return False
     row["held"] = why
     if idle:
-        row["idle"] = True   # 工人已经停干净，只剩文件没收回：留着登记护住那份目录，不再占核、内存和名额
+        row["idle"] = True   # 工人已经停干净，只剩文件没收回：留着登记护住那份目录，不再占核、内存和名额（free_detail、cap_count 都跳过它）
     row.setdefault("held_ts", int(time.time()))
     for k, v in extra.items():
-        if v:
+        if not v:
+            continue
+        if k in ("wt", "tmo", "role"):
             row.setdefault(k, v)
+        else:
+            row[k] = v
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
@@ -2185,6 +2252,12 @@ def main(argv):
     p.add_argument("--wt", default="")
     p.add_argument("--tmo", default="")
     p.add_argument("--role", default="")
+    p.add_argument("--remote-dir", default="")   # 远程目录还留着时记下它在哪（fac health 写明）
+    p.add_argument("--saved-ref", default="")   # 取回的提交存在本机哪个引用（本机工作树没了时）
+    p.add_argument("--saved-sha", default="")
+    p.add_argument("--saved-patch", default="")   # 没提交的改动存成补丁的路径
+    p.add_argument("--left-note", default="")
+    p.add_argument("--woke-ref", default="")   # 已经叫醒过主控的引用（只叫一次）
     p.add_argument("--idle", action="store_true")   # 工人确认停了才带
     args = ap.parse_args(argv)
     if args.cmd == "release":
@@ -2227,7 +2300,9 @@ def main(argv):
         return 0
     if args.cmd == "hold":
         with lease_lock():
-            return 0 if hold_lease(args.path, args.why, idle=args.idle, wt=args.wt, tmo=args.tmo, role=args.role) else 1
+            return 0 if hold_lease(args.path, args.why, idle=args.idle, wt=args.wt, tmo=args.tmo, role=args.role,
+                                   remote_dir=args.remote_dir, saved_ref=args.saved_ref, saved_sha=args.saved_sha,
+                                   saved_patch=args.saved_patch, left_note=args.left_note, woke_ref=args.woke_ref) else 1
     if args.cmd == "held":
         project = os.path.basename(os.path.abspath(args.root))
         if getattr(args, "all", False):

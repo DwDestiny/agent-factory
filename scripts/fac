@@ -1148,7 +1148,7 @@ held_recov() {
 }
 held_say() {   # 打恢复命令和“不要了就释放”的那条，参数同 held_recov
   # %q 在 LC_ALL=C 下打（同 drivers/remote.sh 的 q）：bash 3.2 按单字节判断可不可打印，UTF-8 locale 下中文打成半截乱码（非法 UTF-8），macOS 的 grep 认不出这一行
-  if held_recov "$@"; then printf '  '; (export LC_ALL=C; printf '%q ' "${RECOV[@]}"; printf 'bash %q pull\n' "$4")
+  if held_recov "$@"; then printf '  '; (export LC_ALL=C; printf 'env '; printf '%q ' "${RECOV[@]}"; printf 'bash %q pull\n' "$4")
   else echo "  这处没有现成的拉回命令（插件自带的驱动，或登记里没记工作树）：照当时 fac run 打的那条，或确认远端的东西不要了（或已取回）再释放占用后重派"; fi
   echo "  确认远端没有要留的东西（或已取回）就不必拉：释放占用后重派："
   (export LC_ALL=C; printf '  python3 %q release --path %q\n' "$HERE/placing.py" "$1")
@@ -1160,9 +1160,13 @@ for l in sys.stdin:
     try: r=json.loads(l)
     except ValueError: continue
     if len(sys.argv)>1 and r.get("project")!=sys.argv[1]: continue
-    print("\x1f".join(str(r.get(k) or "") for k in ("file","place","conn","driver","connect","held","job","engine","role","wt","tmo","held_ts")))' "$(proj)" | while IFS=$'\x1f' read -r f pl cn drv cx why hj he role hwt htmo hts; do   # 分隔符用不可见的单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个，后面的列全错位
+    print("\x1f".join(str(r.get(k) or "") for k in ("file","place","conn","driver","connect","held","job","engine","role","wt","tmo","held_ts","idle","remote_dir","saved_ref","saved_sha","saved_patch","left_note")))' "$(proj)" | while IFS=$'\x1f' read -r f pl cn drv cx why hj he role hwt htmo hts idle rdir sref ssha spatch lnote; do   # 分隔符用不可见的单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个，后面的列全错位
     [ -n "$hts" ] && hm="$(( ($(date +%s) - hts) / 60 )) 分钟" || hm="不知多久"
-    echo "保留的占用：${hj}（${he}${role:+，$role}）在 ${pl}，保留了 ${hm}：${why}"
+    echo "保留的占用：${hj}（${he}${role:+，$role}）在 ${pl}，保留了 ${hm}：${why}$([ "$idle" = True ] && printf '（只记远程目录，不占核和内存）')"
+    [ -z "$rdir" ] || echo "  远程目录还留着：${rdir}"
+    [ -z "$sref" ] || echo "  取回的提交在：${sref}${ssha:+（${ssha}）}"
+    [ -z "$spatch" ] || echo "  没提交的改动在补丁：${spatch}"
+    [ -z "$lnote" ] || echo "  ${lnote}"
     held_say "$f" "$pl" "$cn" "$drv" "$cx" "$hj" "$he" "$role" "$hwt" "$htmo"
   done
 }
@@ -2127,7 +2131,7 @@ PYSEL
       bash "$d" pull > "$log" 2>&1; }
   acc_cmd() { local d="${accdrv:-$pdrv}" lf="${plf:-}" cx="${pcx:-}"
     [ -n "$d" ] || d="$HERE/drivers/remote.sh"
-    (export LC_ALL=C; printf 'FAC_PLACE_CONN=%q FAC_JOB=%q FAC_ENGINE=%q FAC_ROLE=%q FAC_WORKTREE=%q FAC_BRIEF=%q FAC_OUT=%q FAC_TMO=%q FAC_BASE=%q FAC_PROJECT_ROOT=%q FAC_PROJECT=%q FAC_NOTE_DIR=%q FAC_RECOVER=1 FAC_SAVE_WIP=1 ' "$pconn" "$job" "$eng" 验收 "$w" "$FD/$job/brief.run.md" "$o" "$tmo" "$BASE" "$ROOT" "$(proj)" "$w/_tmp/notes/$job-$eng"; [ -n "$lf" ] && printf 'FAC_LEASE_FILE=%q ' "$lf"; [ -n "$cx" ] && printf 'FAC_PLACE_CONNECT=%q ' "$cx"; printf 'bash %q pull' "$d"); }
+    (export LC_ALL=C; printf 'env FAC_PLACE_CONN=%q FAC_JOB=%q FAC_ENGINE=%q FAC_ROLE=%q FAC_WORKTREE=%q FAC_BRIEF=%q FAC_OUT=%q FAC_TMO=%q FAC_BASE=%q FAC_PROJECT_ROOT=%q FAC_PROJECT=%q FAC_NOTE_DIR=%q FAC_RECOVER=1 FAC_SAVE_WIP=1 ' "$pconn" "$job" "$eng" 验收 "$w" "$FD/$job/brief.run.md" "$o" "$tmo" "$BASE" "$ROOT" "$(proj)" "$w/_tmp/notes/$job-$eng"; [ -n "$lf" ] && printf 'FAC_LEASE_FILE=%q ' "$lf"; [ -n "$cx" ] && printf 'FAC_PLACE_CONNECT=%q ' "$cx"; printf 'bash %q pull' "$d"); }
   copy_ev
   wrc="$(cat "$o/worker-rc" 2>/dev/null)"; [ -n "$wrc" ] || wrc="$(cat "$o/remote.rc" 2>/dev/null)"
   lp="$(pull_lost_why || :)"; retried=0
@@ -2448,6 +2452,34 @@ tidy)
     elif [ "$(git -C "$w" rev-parse HEAD)" = "$(git -C "$ROOT" rev-parse "origin/$BASE")" ] && [ -n "$b" ] && [ "${b#acc/}" = "$b" ]; then echo "留 ${n}：刚从主线开的"
     elif [ "${1:-}" = --yes ]; then git -C "$ROOT" worktree remove "$w" && { [ -z "$b" ] || git -C "$ROOT" branch -qD "$b"; echo "已删 $n"; }
     else echo "可删 $n"; fi; done ;;
+held-recover)
+  # 调度室/内部用：照 fac health 打的同一条恢复命令去收一条保留的占用（参数是登记文件）。
+  # 先由调用方设置 cwd 到项目根，保证 ROOT/FD 和登记里的一致；这条命令走的还是驱动 pull（FAC_RECOVER=1、FAC_SAVE_WIP=1）
+  lf="${1:-}"; [ -n "$lf" ] || die "用法：fac held-recover <登记文件>"
+  row="$(python3 "$HERE/placing.py" held --all --root "$ROOT" 2>/dev/null | python3 -c '
+import json,os,sys
+want=os.path.abspath(sys.argv[1])
+for l in sys.stdin:
+    try: r=json.loads(l)
+    except ValueError: continue
+    if os.path.abspath(str(r.get("file") or "")) != want: continue
+    print("\x1f".join(str(r.get(k) or "") for k in ("file","place","conn","driver","connect","held","job","engine","role","wt","tmo")))
+    break
+' "$lf")"
+  [ -n "$row" ] || { echo "没有这条保留的占用（已经收了或已释放）：$lf"; exit 0; }
+  IFS=$'\x1f' read -r hf pl cn drv cx why hj he role hwt htmo <<<"$row"
+  [ -n "$hf" ] || die "读不出保留占用：$lf"
+  held_recov "$hf" "$pl" "$cn" "$drv" "$cx" "$hj" "$he" "$role" "$hwt" "$htmo" || { echo "这处没有现成的拉回命令（插件自带的驱动，或登记里没记工作树/时限）：$lf" >&2; exit 1; }
+  hs=("${RECOV[@]}")
+  hout="$FD/$hj/out-$he"; mkdir -p "$hout"
+  hlog="$hout/driver-recover.log"
+  echo "这件保留的占用：${hj}（${he}）在 ${pl}，自动再收一次（${FAC_PULL_TIMEOUT:-600} 秒内）" >&2
+  env "${hs[@]}" timeout "${FAC_PULL_TIMEOUT:-600}" bash "$drv" pull >> "$hlog" 2>&1; hrc=$?
+  tail -n 20 "$hlog" 2>/dev/null | sed 's/^/  /' >&2
+  if [ "$hrc" = 0 ]; then echo "自动再收成功：提交已回本机，远程工作目录已删，占用已释放" >&2; exit 0; fi
+  [ "$hrc" != 124 ] || echo "自动再收 ${FAC_PULL_TIMEOUT:-600} 秒内没返回" >&2
+  echo "自动再收没成（驱动退出 ${hrc}）：$(tail -1 "$hlog" 2>/dev/null)" >&2
+  exit "$hrc" ;;
 health)
   # fac health --drop <活名> <工人>：丢弃远程没拉回的分支。重派保护说内容真不同的那次，驱动留下 _tmp/factory/<活名>/out-<工人>/discard.env。
   # 那份记录只是数据（逐行 键=值），不执行：这里只读白名单里的键，值逐个核过，按值传环境变量，调本 skill 自己的 remote.sh discard
