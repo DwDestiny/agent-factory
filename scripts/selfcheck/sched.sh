@@ -2339,9 +2339,17 @@ ok "35h 二进制、改权限、改名：内容对不上算对不上，拦下不
 #      提交对不上的不收；连不上时合并照样成功、留着并说清怎么收（负向核对：land 里不调 land_held，占用和远程目录都还在，红）
 LND() { (cd "$SQ" && FAC_FACTORY_MISMATCH=自检 FAC_HOST="${NOHOST:-fh}" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 bash "$F" land "$1" 标题 "$T/lhbody"); }
 LH="$SQ/_tmp/wt-lh"; git -C "$SQ" worktree add -q -b factory/lh "$LH" origin/main; mkb35 lh
-touch "$DRH/slow"; RUNJ "$SQ" lh _tmp/wt-lh 60 调研 > "$T/ok1" 2>&1 & pk=$!
+# 假工人换成会提交、提交完等一会儿的那种：前面 35h 把 $EN/zcode 换掉了，不换回来工人不提交，分叉造不出来
+cat > "$EN/zcode" <<'EZLH'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+echo change-lh > committed-lh.txt; git add committed-lh.txt; git commit -qm "工人提交 lh"
+echo remote-worker-report > "$3/stdout.txt"; touch "$(dirname "$3")/committed"; sleep 10; exit 0
+EZLH
+chmod +x "$EN/zcode"
+RUNJ "$SQ" lh _tmp/wt-lh 60 调研 > "$T/ok1" 2>&1 & pk=$!
 i=0; while [ ! -f "$DRH/fac/out/lh/committed" ] && [ $i -lt 1500 ]; do sleep 0.1; i=$((i+1)); done   # 等到工人在远程落了提交再叫本机分叉；机器慢时派活走到工人要几十秒，上限照那次派活自己的时限（150 秒）
-git -C "$LH" commit -q --allow-empty -m 本机分叉; wait "$pk" 2>/dev/null; k1=$?; rm -f "$DRH/slow"
+git -C "$LH" commit -q --allow-empty -m 本机分叉; wait "$pk" 2>/dev/null; k1=$?
 wl="$(git -C "$SQ" rev-parse -q --verify refs/fac/lh 2>/dev/null)"; lhf="$(LEASE fh sq35 lh zcode)"
 idle="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("idle"))' "${lhf%% *}" 2>/dev/null)"
 # 合并要的：项目自己的远端（不动别的用例的裸仓库）、没有 CI 的项目要的全量检查和 land 脚本。派活以后才写：项目配置闸派活时也在看 .factory
