@@ -756,6 +756,29 @@ def built_verifier(root):
             "expect": "主线上有 .agents/skills/verify-*，verify-check 过"}
 
 
+def skill_off_mainline(root, d):
+    """验收 skill 齐了，可只在本地（自己拷进来没提交、提交了没推）：工人的工作树从远端主线建，看不到它。在主线上就返回 None。"""
+    base = cfg_base(root)
+    rel = os.path.relpath(os.path.realpath(d), os.path.realpath(root))
+    if rel.startswith(".."):
+        return None
+    if run(["git", "-C", root, "check-ignore", "-q", rel], timeout=20)[0] == 0:
+        return {"status": "failed", "evidence": [rel + " 被忽略"], "fingerprint": fp_of(rel), "detail": "验收 skill（%s）被 .gitignore 忽略了，进不了主线，工人看不到" % rel,
+                "todo": "从 .gitignore 里去掉忽略它的那一行", "command": "git check-ignore -v %s" % rel, "expect": "git check-ignore %s 什么都不打" % rel}
+    dirty = run(["git", "-C", root, "status", "--porcelain", "--", rel], timeout=20)[1].strip()
+    ref = "origin/" + base if pull_cmd(root) else "HEAD"
+    there = run(["git", "-C", root, "cat-file", "-e", "%s:%s/SKILL.md" % (ref, rel)], timeout=20)[0] == 0
+    if there and not dirty:
+        return None
+    br = run(["git", "-C", root, "symbolic-ref", "-q", "--short", "HEAD"], timeout=20)[1].strip()
+    if br != base:
+        return mainline_ready(root)
+    return {"status": "failed", "evidence": ["%s 还没进主线" % rel], "fingerprint": fp_of(dirty),
+            "detail": "验收 skill（%s）齐了，但只在本地，还没进主线 %s，工人看不到" % (rel, base), "todo": "提交并推上主线",
+            "command": "%s%sgit push origin HEAD:%s" % ("git add %s && git commit -m '验收手段：验收 skill 和功能地图' -- %s && " % (rel, rel) if dirty else "", pull_cmd(root), base),
+            "expect": "主线上有 %s" % rel}
+
+
 def check_p5(root):
     dirs = []
     for pat in (".agents/skills/verify-*", ".claude/skills/verify-*"):
@@ -778,6 +801,9 @@ def check_p5(root):
         txt = (so + se).strip()
         outs.append((d, rc, txt))
         if rc == 0:
+            off = skill_off_mainline(root, d)
+            if off:
+                return off
             return {"status": "passed", "evidence": ["%s 过 verify-check：%s" % (os.path.relpath(d, root), txt)],
                     "fingerprint": fp_of([file_fp(d), txt]), "summary": "验收手段齐：" + txt}
     rel = os.path.relpath(dirs[0], root)
@@ -850,7 +876,8 @@ def pick_author_engine(root):
     return cs[0] if cs else ""
 
 
-def write_trial_briefs(root, nth=1):
+def write_trial_briefs(root):
+    tj = trial_job(root)
     au = pick_author_engine(root)
     if not au:
         return "", "没有可选的工人（先过 M2）"
@@ -860,7 +887,7 @@ def write_trial_briefs(root, nth=1):
         acc = au
     if not rev:
         rev = au
-    qd = os.path.join(root, ".factory", "queue", "start-trial")
+    qd = os.path.join(root, ".factory", "queue", tj)
     try:
         os.makedirs(qd, exist_ok=True)
     except OSError as e:
@@ -877,27 +904,25 @@ def write_trial_briefs(root, nth=1):
     accept_brief = (
         "角色：验收\n"
         "引擎：%s 开工试跑\n"
-        "作者工作树：_tmp/wt-start-trial\n"
+        "作者工作树：_tmp/wt-%s\n"
         "资源：cpu=0.1 mem=0.1\n"
         "需要：无界面\n"
         "时限：10 分钟\n"
         "\n# 验收：开工试跑\n"
         "确认 START-TRIAL.md 里写了“开工试跑”，留 verdict（VERIFIED / NOT_VERIFIED / INCONCLUSIVE）。\n"
-        "\n## 照样要能用的\n没有收紧\n" % acc
+        "\n## 照样要能用的\n没有收紧\n" % (acc, tj)
     )
     review_brief = (
         "角色：审查\n"
         "引擎：%s 开工试跑\n"
-        "工作树：_tmp/wt-start-trial\n"
+        "工作树：_tmp/wt-%s\n"
         "资源：cpu=0.1 mem=0.1\n"
         "时限：10 分钟\n"
         "\n# 审查：开工试跑\n"
-        "只审这一件最小改动：START-TRIAL.md 写了“开工试跑”。最后一行写结论：YES 或 NO。\n" % rev
+        "只审这一件最小改动：START-TRIAL.md 写了“开工试跑”。最后一行写结论：YES 或 NO。\n" % (rev, tj)
     )
-    if nth > 1:
-        author_brief, accept_brief, review_brief = (b + "\n（第 %d 次试跑）\n" % nth for b in (author_brief, accept_brief, review_brief))
     # 写进 _tmp/factory/start-trial 作为源，再走 fac add 放进队列（保持派活只走队列）
-    fd = os.path.join(root, "_tmp", "factory", "start-trial")
+    fd = os.path.join(root, "_tmp", "factory", tj)
     try:
         os.makedirs(fd, exist_ok=True)
         with open(os.path.join(fd, "brief.md"), "w", encoding="utf-8") as f:
@@ -911,7 +936,7 @@ def write_trial_briefs(root, nth=1):
     # 如果队列里已有同样的 brief（中途断了），不重复加
     qb = os.path.join(qd, "brief.md")
     if not os.path.isfile(qb):
-        rc, so, se = run(["bash", os.path.join(HERE, "fac"), "add", "start-trial"], cwd=root, timeout=60)
+        rc, so, se = run(["bash", os.path.join(HERE, "fac"), "add", tj], cwd=root, timeout=60)
         if rc != 0:
             return "", ((so + se).strip() or ("fac add 退出 %s" % rc))
     return au, ""
@@ -927,48 +952,60 @@ def trial_events(root):
             e = json.loads(l)
         except ValueError:
             continue
-        if isinstance(e, dict) and str(e.get("job") or "").startswith("start-trial"):
+        if isinstance(e, dict) and of_trial(root, e.get("job")):
             out.append(e)
     return out
 
 
-def retry_trial(root):
-    """上一回试跑停在了某一步，人照提示修好后再跑 fac start，就是要重试：
-    泵对挂起的活只在任务书变了才再派，所以这里给任务书记上第几次。没停过的不动。返回第几次（1 是头一次）。"""
-    fd = os.path.join(root, "_tmp", "factory", "start-trial")
-    qd = os.path.join(root, ".factory", "queue")
-    nf = os.path.join(fd, "attempt")
+def trial_job(root):
+    """这一回试跑的活名：头一次 start-trial，重试是 start-trial-2、-3……换了名字，审查、验收的轮数和“共同前提”都从头算。"""
     try:
-        n = int(read_text(nf).strip() or 1)
+        n = int(read_text(os.path.join(root, "_tmp", "factory", "start-trial.attempt")).strip() or 1)
     except ValueError:
         n = 1
+    return "start-trial" if n < 2 else "start-trial-%d" % n
+
+
+def of_trial(root, name):
+    j = trial_job(root)
+    return str(name or "") in (j, j + "-验收", j + "-审查")
+
+
+def retry_trial(root):
+    """上一回试跑停在了某一步，人照提示修好后再跑 fac start，就是要重试：换个活名从头来。
+    没停过的不动（还在走的接着走，已经审验过的接着合）。"""
     try:
         state = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
-    sus = [j for j in (state.get("suspended") or {}) if str(j).startswith("start-trial")]
-    evs = trial_events(root)
-    if not sus and not (evs and evs[-1].get("reason") in BAD_EVENTS):
-        return n
-    n += 1
-    try:
-        os.makedirs(fd, exist_ok=True)
-        with open(nf, "w", encoding="utf-8") as f:
-            f.write("%d\n" % n)
-        for j in sus:
-            p = os.path.join(qd, j, "brief.md")
-            if os.path.isfile(p):
-                t = re.sub(r"\n（第 \d+ 次试跑）\n*\Z", "\n", read_text(p))
-                with open(p, "w", encoding="utf-8") as f:
-                    f.write(t.rstrip("\n") + "\n\n（第 %d 次试跑）\n" % n)
-    except OSError:
-        pass
-    return n
+    if not any(of_trial(root, j) for j in (state.get("suspended") or {})) and \
+            not any(e.get("reason") in BAD_EVENTS for e in trial_events(root)):
+        return
+    old = trial_job(root)
+    n = int(old.rsplit("-", 1)[1]) if old != "start-trial" else 1
+    for j in (old, old + "-验收", old + "-审查"):   # 上一回还排着的撤掉，免得和这一回一起跑
+        shutil.rmtree(os.path.join(root, ".factory", "queue", j), ignore_errors=True)
+    nf = os.path.join(root, "_tmp", "factory", "start-trial.attempt")
+    os.makedirs(os.path.dirname(nf), exist_ok=True)
+    with open(nf, "w", encoding="utf-8") as f:
+        f.write("%d\n" % (n + 1))
+
+
+def drop_old_trials(root, landed):
+    """试跑走完后，把前几回没合的试跑工作树和分支收掉（都是工厂自己建的）；还在跑的不碰。"""
+    import glob
+    running = " ".join(os.listdir(os.path.join(root, "_tmp", "factory", "running"))) if os.path.isdir(os.path.join(root, "_tmp", "factory", "running")) else ""
+    for w in glob.glob(os.path.join(root, "_tmp", "wt-start-trial*")):
+        j = os.path.basename(w)[3:]
+        if j == landed or not re.match(r"start-trial(-\d+)?\Z", j) or j in running:
+            continue
+        run(["git", "-C", root, "worktree", "remove", "--force", w], timeout=30)
+        run(["git", "-C", root, "branch", "-q", "-D", "factory/" + j], timeout=30)
 
 
 def trial_ready(root):
     ready = read_text(os.path.join(root, ".factory", "queue", "ready.tsv"))
-    return any(l.strip() and l.split("\t")[-1] == "start-trial" for l in ready.splitlines())
+    return any(l.strip() and l.split("\t")[-1] == trial_job(root) for l in ready.splitlines())
 
 
 def run_p6(root, log=None):
@@ -978,18 +1015,19 @@ def run_p6(root, log=None):
     lines, rec = p6_evidence(root)
     if lines and rec:
         return True, "开工试跑已合并（现实证据在）", ["landed: " + lines[-1][:160], "回执在 _tmp/factory/receipts/"], ""
-    qd = os.path.join(root, ".factory", "queue", "start-trial")
-    ready_ok0 = trial_ready(root) and os.path.isfile(os.path.join(root, "_tmp", "factory", "start-trial-验收", "accept.tsv"))
+    retry_trial(root)
+    tj = trial_job(root)
+    qd = os.path.join(root, ".factory", "queue", tj)
+    ready_ok0 = trial_ready(root) and os.path.isfile(os.path.join(root, "_tmp", "factory", tj + "-验收", "accept.tsv"))
     ready_ok = ready_ok0
     if not ready_ok:
-        nth = retry_trial(root)
         # 准备队列任务书
-        au, err = write_trial_briefs(root, nth)
+        au, err = write_trial_briefs(root)
         if err:
             return False, "准备试跑任务书失败：" + err, [], "准备"
         # 若没有 accept/review 附件（比如上一轮跑过被清），补上
         if not os.path.isfile(os.path.join(qd, "accept.md")) or not os.path.isfile(os.path.join(qd, "review.md")):
-            au2, err = write_trial_briefs(root, nth)
+            au2, err = write_trial_briefs(root)
             if err:
                 return False, err, [], "准备"
     try:
@@ -1006,7 +1044,7 @@ def run_p6(root, log=None):
     while (not ready_ok) and time.time() - start < tmo:
         # 看 done/失败
         if not os.path.isfile(os.path.join(qd, "brief.md")) and not any(
-                name.startswith("start-trial") for name in _queue_names(root)):
+                of_trial(root, name) for name in _queue_names(root)):
             # 作者已出队，进入审/验阶段
             stage = "审验"
         rc, so, se = run([sys.executable, os.path.join(HERE, "pump.py"), "--root", root, "--step", "--max", "2"],
@@ -1020,8 +1058,7 @@ def run_p6(root, log=None):
         except ValueError:
             js = {}
         # ready.tsv 有 start-trial：审验过了
-        ready = read_text(os.path.join(root, ".factory", "queue", "ready.tsv"))
-        ready_ok = any("start-trial" in l.split("\t")[-1] for l in ready.splitlines() if l.strip())
+        ready_ok = trial_ready(root)
         # 检查错误事件（只认 start-trial 相关）
         bad_ev = ""
         for e in trial_events(root)[seen_events:]:
@@ -1039,7 +1076,7 @@ def run_p6(root, log=None):
             return False, "试跑走不通（%s）：%s" % (stg, bad_ev), [bad_ev], stg
         # 看 worker out 失败（作者/验收/审查 rc 非 0 且没有后续）
         if js.get("suspended"):
-            sus = [x for x in js.get("suspended") if str(x).startswith("start-trial")]
+            sus = [x for x in js.get("suspended") if of_trial(root, x)]
             if sus:
                 stg = "验收" if any("验收" in str(x) for x in sus) else ("审查" if any("审查" in str(x) for x in sus) else "写")
                 old = [e for e in trial_events(root) if str(e.get("job")) in sus]
@@ -1061,23 +1098,24 @@ def run_p6(root, log=None):
     if not ready_ok:
         return False, "试跑没走到待合并（审验没全过）", [], stage
     # 开回执
-    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "receipt", "_tmp/wt-start-trial", "start-trial-验收"],
+    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "receipt", "_tmp/wt-" + tj, tj + "-验收"],
                      cwd=root, timeout=60)
     if rc != 0:
         return False, "试跑验收过了但开不了回执：" + ((so + se).strip()[:300]), [], "回执"
     # 合并（CI 在 land 里跑）
-    body = os.path.join(root, "_tmp", "factory", "start-trial", "land.md")
+    body = os.path.join(root, "_tmp", "factory", tj, "land.md")
     try:
         with open(body, "w", encoding="utf-8") as f:
             f.write("开工试跑：最小真活\n\n开工流程 P6 的试跑：新建 START-TRIAL.md，作者、审查、验收走完，过 CI 合并。\n")
     except OSError as e:
         return False, "写不出试跑合并说明：" + str(e), [], "CI"
-    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "land", "_tmp/wt-start-trial", "开工试跑：最小真活", body],
+    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "land", "_tmp/wt-" + tj, "开工试跑：最小真活", body],
                      cwd=root, timeout=180)
     out = (so + se).strip()
     if rc != 0:
         stage = "CI" if re.search(r"CI|全新检出|没全绿|跑完|land 脚本|FAC_CHECK", out) else "合并"
         return False, "试跑停在%s：%s" % (stage, out[-400:]), [out[-300:]], stage
+    drop_old_trials(root, tj)
     lines, rec = p6_evidence(root)
     if not lines:
         return False, "试跑说合了，但 landed.tsv 里没有 start-trial 的记录", [], "合并"

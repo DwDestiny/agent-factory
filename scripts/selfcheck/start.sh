@@ -84,18 +84,19 @@ printf '报告 %s\n结论：YES\n' "$job" > "$3/stdout.txt"
 case "$job" in
   start-m2) : ;;
   *-验收)
+    [ ! -e "@BAD@-验收" ] || sn=NOT_
     tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
     mkdir -p "$1/_tmp/evidence"
-    { printf 'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok"; } > "$1/_tmp/evidence/verdict"
+    { printf "${sn:-}"'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok"; } > "$1/_tmp/evidence/verdict"
     echo 步骤 > "$1/_tmp/evidence/1.txt" ;;
-  *-审查) ;;
-  start-trial) [ ! -e @BAD@ ] || { echo 坏了 >&2; echo 1 > "$3/rc"; exit 1; }; echo 开工试跑 > "$1/START-TRIAL.md"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm 试跑 ;;
+  *-审查) [ ! -e "@BAD@-审查" ] || printf '有中等问题\n结论：NO\n' > "$3/stdout.txt" ;;
+  start-trial|start-trial-[0-9]*) [ ! -e @BAD@ ] || { echo 坏了 >&2; echo 1 > "$3/rc"; exit 1; }; echo 开工试跑 > "$1/START-TRIAL.md"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm 试跑 ;;
   verifier) mkdir -p "$1/.agents/skills"; cp -r @VSRC@ "$1/.agents/skills/"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm '验收 skill' ;;
   *) echo "开工试跑 $job" > "$1/start-$job.txt"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm "$job 作者改动" ;;
 esac
 echo 0 > "$3/rc"; exit 0
 E
-sed "s#@VSRC@#'$T/r/.agents/skills/verify-x'#; s#@BAD@#'$T/st/bad'#" "$EN/$nm" > "$EN/$nm.t" && mv "$EN/$nm.t" "$EN/$nm"; chmod +x "$EN/$nm"; done
+sed "s#@VSRC@#'$T/r/.agents/skills/verify-x'#; s#@BAD@#$T/st/bad#g" "$EN/$nm" > "$EN/$nm.t" && mv "$EN/$nm.t" "$EN/$nm"; chmod +x "$EN/$nm"; done
 
 # ---------- A1 空仓库 fac add：不收、没登记、说清第一步、退出码固定 78 ----------
 # 负向核对：queue_add 不调 gate_job 时这件会放进队列并返回 0，红
@@ -341,6 +342,19 @@ ok "A10 停在别的分支、远端有新提交、.factory 没提交三样一起
 # 负向核对：run_p6 不调 retry_trial 时红
 np a13; mkdir -p .factory; : > "$T/a13"; addgoal; addvers; addland; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/; git add -A; git commit -qm all; git push -q origin HEAD:main
 : > "$T/st/bad"; walk a13 "$T/a13"; a=$?; rm -f "$T/st/bad"; k="$(grep -c '^停在 P6' "$T/a13")"
-walk a13 "$T/a13.2"; b=$?
+walk a13 "$T/a13.2"; b=$?; [ -z "$(ls -d _tmp/wt-start-trial* 2>/dev/null)" ] || b=8   # 前几回的试跑工作树要收掉
 [ $a = 1 ] && [ "$k" -ge 1 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a13 a=$a b=$b--"; cat "$T/a13" "$T/a13.2"; cat .factory/pump/events.jsonl; }
 ok "A10 试跑停过一回（工人坏了），修好再敲 fac start 就重试并走到头" $r
+# 审查、验收判了 NO，没修就多敲两次，再修好：不许被复审闸、共同前提闸卡死。负向核对：重试不换活名时红
+for who in 审查 验收; do
+  np "a14$who"; mkdir -p .factory; : > "$T/a14"; addgoal; addvers; addland; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/; git add -A; git commit -qm all; git push -q origin HEAD:main
+  : > "$T/st/bad-$who"; for k in 1 2 3; do runf env FAC_ENGINES='waga wagb' bash "$F" start >> "$T/a14" 2>&1 && echo "不该过" >> "$T/a14"; done; rm -f "$T/st/bad-$who"
+  grep -q '不该过\|复审闸\|共同前提闸' "$T/a14"; a=$?; walk "a14$who" "$T/a14"; b=$?
+  [ $a = 1 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a14 $who a=$a b=$b--"; cat "$T/a14"; }
+  ok "A10 试跑被${who}判 NO，没修多敲三次，修好再敲照样走到头" $r
+done
+# 验收 skill 是自己拷进来的、没提交：叫人提交推送，不叫人再建一份
+np a15; mkdir -p .factory; : > "$T/a15"; addgoal; addvers; addland; git add -A; git commit -qm all; git push -q origin HEAD:main; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/
+walk a15 "$T/a15"; r=$?; grep -q '^敲：git add .agents/skills/verify-x ' "$T/a15" || r=1; grep -q '^敲：fac verifier' "$T/a15" && r=1
+[ $r = 0 ] || { echo "--a15--"; cat "$T/a15"; }
+ok "A10 验收 skill 自己拷进来没提交：叫提交推送，照着敲走到头" $r
