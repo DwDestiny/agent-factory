@@ -95,7 +95,7 @@ ckj() { ckjout="$(python3 "$H/scripts/ci-ok.py" jobs <<<"$(mkjobs "$@")" 2>&1)";
 ckj; r0=$ckjrc; o0="$ckjout"; ckj "ubuntu-latest 2/3=failure"; r1=$ckjrc; o1="$ckjout"; ckj "macos-latest 3/4=cancelled"; r2=$ckjrc; o2="$ckjout"
 ckj "macos-latest 1/4=skipped"; r3=$ckjrc; o3="$ckjout"; ckj "ubuntu-latest 1/3=running"; r4=$ckjrc; o4="$ckjout"; ckj "macos-latest 4/4=missing"; r5=$ckjrc; o5="$ckjout"; ckj "ubuntu-latest 3/3=timed_out"; r6=$ckjrc; o6="$ckjout"
 [ "$r0" = 0 ] && has "$o0" '7 份自检全过' && [ "$r1" = 1 ] && has "$o1" 'ubuntu-latest 2/3：没过' && [ "$r2" = 1 ] && has "$o2" 'macos-latest 3/4：被取消' && [ "$r3" = 1 ] && has "$o3" '跳过' && [ "$r4" = 1 ] && has "$o4" '还在跑' && [ "$r5" = 1 ] && has "$o5" '这一趟里没有' && [ "$r6" = 1 ] && has "$o6" '超时'
-cok "汇总作业 ci-ok：七份都过才绿；一份没过、被取消、跳过、超时、还在跑、这一趟里没有，都红（${r0}${r1}${r2}${r3}${r4}${r5}${r6}）$o1|$o2|$o4|$o5" $?
+rs="$(printf '%s' "$o1|$o2|$o4|$o5" | tr '\n' ' ')"; cok "汇总作业 ci-ok：七份都过才绿；一份没过、被取消、跳过、超时、还在跑、这一趟里没有，都红（${r0}${r1}${r2}${r3}${r4}${r5}${r6}）$rs" $?
 printf '不是作业表' | python3 "$H/scripts/ci-ok.py" jobs >/dev/null 2>&1; [ $? != 0 ]; cok "作业表读不懂：汇总红，不蒙成绿" $?
 printf 'jobs: {}\n' > "$T/nowf.yml"; printf '{"jobs":[]}' | python3 "$H/scripts/ci-ok.py" jobs --workflow "$T/nowf.yml" 2>&1 | grep -q '矩阵里读不出'; cok "工作流里读不出有哪几份：汇总红" $?
 w="$H/.github/workflows/check.yml"

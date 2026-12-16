@@ -56,7 +56,11 @@ for i in $(seq 50); do [ -f _tmp/factory/quota-wait/qz@engz ] && break; sleep 0.
 [ "$a$b$c$d" = 0000 ]; ok "额度用完的活：到点自己接着跑、health 看得到、换一家接手这边就退、被停不留登记 $a$b$c$d" $?
 rm -f "$EN/engz" "$QC/engz" "$X/_tmp/half"; rm -rf _tmp/factory/qz
 bash "$F" 没这个 > "$T/o" 2>&1; a=$?; bash "$F" wt > "$T/o2" 2>&1; b=$?; bash "$F" hold 没有 条件 >/dev/null 2>&1; c=$?; bash "$F" run engb j1 "$X" 60 作着 >/dev/null 2>&1; d=$?; [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && [ $d -ne 0 ] && has "$(cat "$T/o2")" '用法：fac wt'; ok "敲错命令、参数、路径、角色都报错" $?
+# 默认角色是作者，查工人以前先过目标闸，要有目标（.factory/goal.md）。以前这一片开头先跑 gates.sh，是它留下的；
+# 现在只给这一条搭，用完就拿走，后面的用例照旧没有目标（负向核对：不搭，这条报的是“目标还没说清”）
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory
 bash "$F" run 没这家 j1 "$X" 60 > "$T/o" 2>&1; has "$(cat "$T/o")" 没有这家工人; ok "没接的工人说清怎么接" $?
+rm -f .factory/goal.md; commit_factory
 mkdir -p "$T/keep"; bads=""; for j in ../../keep ../x .x; do bash "$F" run engb "$j" "$X" 60 > "$T/o" 2>&1 && bads+="$j "; has "$(cat "$T/o")" 活名不对 || bads+="$j "; done; for c in "accept ../x enga $X" "go engb ../x $X" "fits local ../x" "plan ../x engb" "ready ../x" "receipt $X ../x"; do bash "$F" $c > "$T/o" 2>&1 && bads+="[$c] "; has "$(cat "$T/o")" 活名不对 || bads+="[$c] "; done
 bash "$F" plan 中文-活_1 engb 审查 > "$T/o" 2>&1; has "$(cat "$T/o")" 活名不对 && bads+=正常名被拦; [ -z "$bads" ] && [ -d "$T/keep" ]; ok "活名带 / 或 .. 会报错，不会删到别处 $bads" $?
 # 探远程机的 ssh 不能吃掉 hosts 后面的行（替身没带 -n 就读光标准输入，和真 ssh 一样）
