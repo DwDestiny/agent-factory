@@ -143,7 +143,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "17	pick.sh	60" \
     "18	engine.sh	20" \
     "19	board.sh	8" \
-    "20	start.sh	70" \
+    "20	start.sh	220" \
     "21	+places.sh forms.sh	90"
 }
 
