@@ -1,0 +1,162 @@
+echo "== 闸门（续·合并）"
+
+# 这一节自己搭最小状态：factory-x 是 engb 写的，已有一份 VERIFIED 验收和回执；不靠前两节喂状态
+printf '{"t":"%s","job":"setup","engine":"engb","role":"作者","br":"factory-x","ver":"%s"}\n' "$(date -u +%FT%TZ)" "自检" >> _tmp/factory/tally.jsonl
+mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/a1/brief.md
+FAKE_VERDICT=VERIFIED bash "$F" accept a1 enga "$X" 60 >/dev/null 2>&1
+bash "$F" receipt "$X" a1 >/dev/null 2>&1
+land() { bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
+acc() { FAKE_VERDICT="$1" bash "$F" accept a1 "$2" "$X" 60 > "$T/o" 2>&1; }
+rcp() { bash "$F" receipt "$X" "$@" > "$T/o" 2>&1; }
+echo 0 > _tmp/factory/last-sweep; land; has "$(cat "$T/o")" 园丁门禁; ok "没巡园不合" $?; date +%s > _tmp/factory/last-sweep
+FAC_FORGE=github FAKE_MAIN=failure land; has "$(cat "$T/o")" "主线 CI 是红的"; ok "主线红不合" $?
+land; has "$(cat "$T/o")" .factory/land; ok "没接代码平台时说清怎么接" $?
+printf '#!/usr/bin/env bash\ngit -C "$1" push -q origin "HEAD:main"\n' > .factory/land; chmod +x .factory/land; commit_factory
+echo 'FAC_CHECK=false' > .factory/config; commit_factory; land; has "$(cat "$T/o")" 全新检出里没过; ok "全新检出没过不合" $?
+echo 'FAC_CHECK=test -f x' > .factory/config; commit_factory; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep
+# 主线往前走一步再变基：改动内容没变，回执仍有效
+echo b > b; git add b; git commit -qm b; git push -q origin HEAD:main; git fetch -q
+git -C "$X" -c user.name=Ubuntu commit -q --amend --no-edit --reset-author; land; has "$(cat "$T/o")" 署名不对; rcsg=$?; [ $rcsg = 0 ] || { echo "--署名 land out--"; cat "$T/o"; git -C "$X" log --format='%an <%ae>' origin/main..HEAD 2>&1 | head -3; }
+ok "机器默认署名不合" $rcsg
+git -C "$X" commit -q --amend --no-edit --reset-author; git branch feat/under factory/x; land; has "$(cat "$T/o")" 叠在没合的分支上; ok "叠分支不合" $?; git branch -qD feat/under
+(if command -v flock >/dev/null 2>&1; then flock 9; sleep 4; else python3 -c 'import fcntl,time; fcntl.flock(9, fcntl.LOCK_EX); time.sleep(4)'; fi) 9>_tmp/factory/land.lock & sleep 1; land; has "$(cat "$T/o")" 一次只合一件; ok "两件不同时合" $?; wait
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/noop"; cp .factory/land "$T/land"; cp "$T/noop" .factory/land; chmod +x .factory/land; commit_factory; land; has "$(cat "$T/o")" 主线; [ $? = 0 ] && [ -d "$X" ]; ok "嘴上说合了、主线上没有，不收尾" $?; cp "$T/land" .factory/land; commit_factory
+git -C "$X" commit -q --allow-empty -m 多一个提交; land; r=$?; git fetch -q; [ $r = 0 ] && git cat-file -e origin/main:x && [ "$(grep -F '合进 main：' "$T/o")" = "合进 main：$(git log -1 --format=%h origin/main) 标题" ]; ok "变基后回执仍有效，合并成功；合完说清合进了什么（主线新提交号和 land 给的标题）" $?
+[ "$(git rev-list --count HEAD..origin/main)" = 1 ]; ok "多个提交压成一个" $?
+V_="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)"; [ "$(awk -F'\t' -v v="$V_" 'NF==6 && $2==v && $3=="factory-x"' _tmp/factory/landed.tsv | wc -l | tr -d ' ')" = 1 ] && grep -q "\"ver\":\"$V_\"" _tmp/factory/cost.jsonl; ok "派工和合并都记了版本" $?
+bash "$F" stats > "$T/o"; grep -q "^$V_" "$T/o" && has "$(cat "$T/o")" 还不稳; ok "stats 按版本出数，样本少会提醒" $?
+[ ! -d "$X" ] && ! git rev-parse -q --verify refs/heads/factory/x >/dev/null; ok "合完删工作树和分支" $?
+mk y two; X="$T/r/_tmp/wt-y"; FAC_AUTHOR=主会话 acc VERIFIED enga; rcp a1; ok "说明作者是谁后能验" $?
+sed 's/^/    /' "$X/y" > "$X/y.tmp" && mv "$X/y.tmp" "$X/y"; git -C "$X" commit -qam indent; rcp a1; has "$(cat "$T/o")" 改动变过; ok "只改缩进也要重验" $?
+# 验收后又改了几行：land 指到短验收；短验收只带上次 VERIFIED 到现在的差异，VERIFIED 自动给现在这份改动开回执、能合（负向核对：不注入差异或不自动开回执，红）
+land; lrc=$?; has "$(cat "$T/o")" --short; lq=$?
+YS="$X"; mk sh sh; X="$T/r/_tmp/wt-sh"; FAC_AUTHOR=主会话 acc VERIFIED enga
+echo more >> "$X/sh"; git -C "$X" commit -qam more
+mkdir -p _tmp/factory/asht; cp _tmp/factory/a1/brief.md _tmp/factory/asht/brief.md
+FAC_AUTHOR=主会话 FAKE_VERDICT=VERIFIED bash "$F" accept asht enga "$X" 60 --short > "$T/o" 2>&1; a=$?; oa="$(cat "$T/o")"
+grep -q '^## 短验收：只验上次 VERIFIED 以后改的几行' _tmp/factory/asht/out-enga/got.md && grep -q '^+more' _tmp/factory/asht/out-enga/got.md && grep -q '证据在 .*evidence-' _tmp/factory/asht/out-enga/got.md; b=$?
+land; c=$?; date +%s > _tmp/factory/last-sweep; X="$YS"
+[ $lrc -ne 0 ] && [ $lq = 0 ] && [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && has "$oa" '短验收 VERIFIED，已记现在这份改动的回执' && [ ! -d _tmp/wt-sh ] && [ -d "$X" ]; r=$?
+[ $r = 0 ] || { echo "--短验收 $lrc/$a/$b/$c--"; cat "$T/o"; }
+ok "VERIFIED 后只改几行：land 提示短验收；短验收带差异和上次证据，VERIFIED 自动开回执并能合" $r
+# 短验收自动开回执也认证据：这轮 VERIFIED 没留证据就不开（负向核对：不查证据数，这份会开出回执，红）
+mk sev sev; mkdir -p _tmp/factory/asev; cp _tmp/factory/a1/brief.md _tmp/factory/asev/brief.md
+FAC_AUTHOR=主会话 FAKE_VERDICT=VERIFIED bash "$F" accept asev enga _tmp/wt-sev 60 >/dev/null 2>&1
+echo more >> _tmp/wt-sev/sev; git -C _tmp/wt-sev commit -qam more
+mkdir -p _tmp/factory/asev2; cp _tmp/factory/a1/brief.md _tmp/factory/asev2/brief.md
+nr=$(ls _tmp/factory/receipts/v2-* 2>/dev/null | wc -l | tr -d ' ')
+FAC_AUTHOR=主会话 FAKE_NOEV=1 FAKE_VERDICT=VERIFIED bash "$F" accept asev2 enga _tmp/wt-sev 60 --short > "$T/o" 2>&1; a=$?; oa="$(cat "$T/o")"
+nr2=$(ls _tmp/factory/receipts/v2-* 2>/dev/null | wc -l | tr -d ' ')
+[ $a = 0 ] && has "$oa" '没留下证据，回执没开' && [ "$nr2" = "$nr" ]; r=$?
+ok "短验收 VERIFIED 没留证据：不自动开回执" $r
+git worktree remove --force _tmp/wt-sev 2>/dev/null; git branch -qD factory/sev 2>/dev/null; rm -rf _tmp/factory/asev _tmp/factory/asev2
+# 上次不是 VERIFIED、或根本没验过：不许走短验收（负向核对：accept_last 不看结论，这两条会派出去，红）
+mk sn sn; mkdir -p _tmp/factory/asn; cp _tmp/factory/a1/brief.md _tmp/factory/asn/brief.md
+FAC_AUTHOR=主会话 FAKE_VERDICT=NOT_VERIFIED bash "$F" accept asn enga _tmp/wt-sn 60 >/dev/null 2>&1
+echo more >> _tmp/wt-sn/sn; git -C _tmp/wt-sn commit -qam more
+mkdir -p _tmp/factory/asn2; cp _tmp/factory/a1/brief.md _tmp/factory/asn2/brief.md
+FAC_AUTHOR=主会话 FAKE_VERDICT=VERIFIED bash "$F" accept asn2 enga _tmp/wt-sn 60 --short > "$T/o" 2>&1; a=$?; oa="$(cat "$T/o")"
+mk snv snv; mkdir -p _tmp/factory/asn0; cp _tmp/factory/a1/brief.md _tmp/factory/asn0/brief.md
+FAC_AUTHOR=主会话 FAKE_VERDICT=VERIFIED bash "$F" accept asn0 enga _tmp/wt-snv 60 --short > "$T/o" 2>&1; b=$?; ob="$(cat "$T/o")"
+[ $a = 2 ] && [ $b = 2 ] && has "$oa" '上一次验收是 NOT_VERIFIED，不是 VERIFIED' && has "$ob" '上次没有验收记录' && [ ! -e _tmp/factory/asn2/accept.tsv ] && [ ! -e _tmp/factory/asn0/accept.tsv ]; r=$?
+ok "上次不是 VERIFIED、或没验过的分支走不了短验收" $r
+for x in sn snv; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -rf _tmp/factory/asn _tmp/factory/asn2 _tmp/factory/asn0
+# 叠在没合的分支上验过：下面那条压成一个提交合了、这条搬到新主线，内容一字没变，回执照开；搬完又改了一个字，照样要重验（负向核对：拿掉 same_moved，前一条说改动变过，红）
+XO="$X"; mk st0 底下那条; mk st 上面这条; X="$T/r/_tmp/wt-st"; git -C "$X" rebase -q factory/st0; FAC_AUTHOR=主会话 acc VERIFIED enga
+c="$(git commit-tree "$(git merge-tree --write-tree origin/main factory/st0)" -p origin/main -m 压成一个)"; git push -q origin "$c:main"; git fetch -q; git -C "$X" rebase -q --onto origin/main factory/st0; rcp a1; a=$?; [ $a = 0 ] || cat "$T/o"
+echo 改 >> "$X/st"; git -C "$X" commit -qam 改一个字; rcp a1; has "$(cat "$T/o")" 改动变过; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "叠着验过的，下面那条合了、搬到新主线内容没变，回执照开；改了一个字就要重验（${a}${b}）" $?
+git worktree remove --force _tmp/wt-st; git branch -qD factory/st
+# 两条改到同一处（上面那条接着改下面那条新加的文件），下面那条合了、主线又多了别的：三方合并报冲突，也要认得出没变过（负向核对：same_moved 只留三方合并那一句，说改动变过，红）
+m0="$(git rev-parse origin/main)"; mk st1 又一条底下的; mk st 上面这条; X="$T/r/_tmp/wt-st"; git -C "$X" rebase -q factory/st1; echo 接着改 >> "$X/st1"; git -C "$X" commit -qam 接着改; FAC_AUTHOR=主会话 acc VERIFIED enga
+c="$(git commit-tree "$(git merge-tree --write-tree origin/main factory/st1)" -p origin/main -m 压成一个)"; git push -q origin "$c:main"; mk st2 不相干的; git push -q origin factory/st2:main; git fetch -q; git -C "$X" rebase -q --onto origin/main factory/st1; rcp a1; a=$?; [ $a = 0 ] || cat "$T/o"
+echo 改 >> "$X/st1"; git -C "$X" commit -qam 改一个字; rcp a1; has "$(cat "$T/o")" 改动变过; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "上下两条改到同一处的，下面那条合了以后回执也照开；改了一个字就要重验（${a}${b}）" $?
+git push -qf origin "$m0:main"; git fetch -q   # 主线退回去：多推的提交会让后面碰上园丁门禁的个数
+for x in st st0 st1 st2; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; X="$XO"
+rcp --user 我用过了可以; ok "用户本人验过也算" $?
+FAKE_SAY='结论：NO' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; land; has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，没改就不合" $?
+echo x >> "$X/y"; git -C "$X" commit -qam x; land; ! has "$(cat "$T/o")" '审查判的是 NO'; ok "审查判 NO，改过就不拦" $?; git -C "$X" reset -q --hard HEAD~1
+grep -q 审查守则 _tmp/factory/j1/out-engb/got.md; ok "审查人拿到守则" $?
+# 审查任务书里行首的“轮次：”只有一行，就是 fac 写的真令牌，说明文字紧跟在它后面：守则报告示例里那一行排在真令牌前面，工人容易照抄示例
+# （负向核对：把示例那一行加回 review.md，就不止一行，红）
+g="_tmp/factory/j1/out-engb/got.md"; [ "$(grep -c '^轮次：' "$g")" = 1 ] && [ "$(sed -n 's/^轮次：//p' "$g")" = "$(cat _tmp/factory/j1/round)" ] && grep -A1 '^轮次：' "$g" | sed -n '2p' | grep -q '报告第一行照抄上面的'; ok "审查任务书里行首的“轮次：”只有 fac 写的那一行真令牌，说明文字在它后面" $?
+FAKE_SAY='结论：YES' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1; cp _tmp/factory/last-sweep "$T/ls"; echo 0 > _tmp/factory/last-sweep; FAC_URGENT=用户付不了款 land; a=$?; b="$(cat "$T/o")"; cp "$T/ls" _tmp/factory/last-sweep; ! has "$b" '审查判的是' && has "$b" 急修 && ! has "$b" 园丁门禁 && grep -q 急：用户付不了款 _tmp/factory/bypass.tsv; ok "急修免巡园，留记录" $?
+bash "$F" gates > "$T/o"; grep -qE $'^验收\t[1-9]' "$T/o" && grep -qE $'^巡园\t(1\t0\t1|1\t1\t1|2\t1\t1)' "$T/o"; ok "每道闸的拦截和绕过都算得出" $?
+mk y three; X="$T/r/_tmp/wt-y"; rcp --user 又用过了可以; echo more >> "$X/y"; git -C "$X" commit -qam more; land; has "$(cat "$T/o")" 没有验收回执; ok "改了内容回执作废" $?
+mkdir -p "$T/v/features"; V="$H/scripts/verify-check.sh"; printf -- '---\nname: v\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 替身盖不住的\nx\n' > "$T/v/SKILL.md"; printf '[a](a.md)\n' > "$T/v/features/README.md"; printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"
+bash "$V" "$T/v" >/dev/null; [ $? -ne 0 ]; ok "验收 skill 缺节查得出" $?
+echo '## 收尾' >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null && bad=1; echo 只关自己起的 >> "$T/v/SKILL.md"; bash "$V" "$T/v" >/dev/null; a=$?; printf '## 子功能\n## 怎么到这里\n## 怎么操作\n## 容易看错的地方\n' > "$T/v/features/b.md"; echo '[b](b.md)' >> "$T/v/features/README.md"; bash "$V" "$T/v" >/dev/null; b=$?; rm "$T/v/features/b.md"; sed '$d' "$T/v/features/README.md" > "$T/s" && cp "$T/s" "$T/v/features/README.md"
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\n### 操作步骤\n### 网页入口\n点下单\n## 容易看错的地方\nx\n' > "$T/v/features/a.md"; bash "$V" "$T/v" >/dev/null; c=$?
+[ $a = 0 ] && [ $b -ne 0 ] && [ $c = 0 ]; ok "验收 skill 齐了放行；只有标题没内容的空壳不放；按入口分小标题写的算写了" $?
+
+# 范围清单棘轮：land 只看本分支相对主线新加的 .md 行；命中就拦，写理由才合并进 bypass.tsv
+# （负向核对：land_item 不调 scope_gate，第一次就合上，前半红；扫整份文件而不是新增行，后面的棘轮用例红；FAC_SCOPE_OK 不记账，后半红）
+mcnt() { git fetch -q; git rev-list --count origin/main; }
+sl() { local xw="$T/r/_tmp/wt-$1"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; bash "$F" land "$xw" 标题 "$T/body" > "$T/o" 2>&1; }
+mk sc1 sc1; W="$T/r/_tmp/wt-sc1"; printf '# 说明\n\n本版不做：后台\n' > "$W/note.md"; git -C "$W" add note.md; git -C "$W" commit -qm 范围说法
+bash "$F" receipt wt-sc1 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); sl sc1; a=$?; r="$(cat "$T/o")"; has "$r" 'note.md:3' && has "$r" '本版不做：后台' && has "$r" '范围只写在' && has "$r" '这里放链接'; b=$?; n1=$(mcnt)
+FAC_SCOPE_OK=用户确认保留 sl sc1; c=$?; n2=$(mcnt); grep -q $'\t范围清单\tfactory-sc1\t用户确认保留$' _tmp/factory/bypass.tsv; d=$?
+[ $q = 0 ] && [ $a -ne 0 ] && [ $b = 0 ] && [ "$n1" = "$n0" ] && [ $c = 0 ] && [ "$n2" = $((n0+1)) ] && [ $d = 0 ] && [ ! -d "$W" ]; ok "land 拦新增的范围清单说法，列出文件行号和原文；FAC_SCOPE_OK 放行并记账（${a}${b}${c}${d}，主线 ${n0}/${n1}/${n2}）" $?
+# 只认写成清单的：列表项、行首词带冒号、表格格、标题，和这类标题下面的列表项；句子中间顺口带到的、“下一版本号”不算（负向核对：词表改回裸子串匹配，这条红）
+SS="$T/ss"; git init -q "$SS"; cat > "$SS/a.md" <<'SSE'
+修完随下一版发出去。
+版本号：下一版本号由 release 算。
+- 排进下一版再说
+- 下一版做登录
+本版不做：导出
+| 后置 | 报表 |
+## 本版不做
+- 导出报表
+普通一段话。
+SSE
+git -C "$SS" add a.md; r="$(python3 "$H/scripts/scope-scan.py" --root "$SS" --scope-file "$SS/none.md" --tree | cut -f1 | cut -d: -f2 | tr '\n' ' ')"
+[ "$r" = "4 5 6 7 8 " ]; ok "范围清单只认写成清单的行，正常叙述不拦（命中 ${r}）" $?
+# 放行规则：范围表本身（这里是 FAC_SCOPE 指到的共享表）、CHANGELOG.md、.factory 台账、行里或所在小节标题带“历史”的
+# （负向核对：豁免名单漏一类，这一类所在的这一件就合不上，红）
+printf '# 共享范围\n' > scope-table.md
+mk sc2 sc2; W="$T/r/_tmp/wt-sc2"
+cat > "$W/CHANGELOG.md" <<'E'
+# 变更
+
+## 下一版
+
+- 记一下
+E
+cat > "$W/scope-table.md" <<'E'
+# 共享范围
+
+本版不做：写在这里是允许的
+E
+cat > "$W/history.md" <<'E'
+# 记录
+
+## 历史
+
+后置：以前就是这样写
+E
+cat > "$W/inline.md" <<'E'
+# 说明
+
+这一行是历史：next release 只作记录
+E
+mkdir -p "$W/.factory"; cat > "$W/.factory/weeds.md" <<'E'
+# 台账
+
+deferred：旧台账
+E
+git -C "$W" add CHANGELOG.md scope-table.md history.md inline.md .factory/weeds.md; git -C "$W" commit -qm 放行规则
+bash "$F" receipt wt-sc2 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); FAC_SCOPE=scope-table.md sl sc2; a=$?; r="$(cat "$T/o")"; n1=$(mcnt); rm -f scope-table.md; git rebase -q origin/main; rb=$?
+[ $q = 0 ] && [ $a = 0 ] && [ "$n1" = $((n0+1)) ] && [ $rb = 0 ] && ! has "$r" '范围清单'; ok "land 放行范围表、CHANGELOG、.factory 台账、行内和历史小节里的范围说法" $?
+# 棘轮：主线上本来有的范围说法不拦；这次只加一行普通说明，照合
+mk sc3 sc3; W="$T/r/_tmp/wt-sc3"; printf '补充说明\n' >> "$W/note.md"; git -C "$W" add note.md; git -C "$W" commit -qm 补充说明
+bash "$F" receipt wt-sc3 --user 看过了 >/dev/null; q=$?
+n0=$(mcnt); sl sc3; a=$?; n1=$(mcnt)
+[ $q = 0 ] && [ $a = 0 ] && [ "$n1" = $((n0+1)) ]; ok "land 棘轮：老文档里本来就有的范围说法不拦，只查这次新增行" $?
+# fac health 用同一套放行规则扫全仓库跟踪的 .md，列条数和前 5 处，只报告不改退出码
+# （负向核对：health 不调 scope_health，条数行没有，红；只扫 diff 不扫全仓库，两处都列不出来，红；把结果接进 bad，退出码变非 0，红）
+bash "$F" health > "$T/hscope" 2>&1; a=$?; hs="$(cat "$T/hscope")"; has "$hs" '范围清单说法：全仓库 2 处' && has "$hs" 'note.md:3' && has "$hs" 'scope-table.md:3'; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "fac health 列出全仓库范围清单说法的条数和位置，只报告不改退出码" $?
+
