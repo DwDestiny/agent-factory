@@ -1760,6 +1760,15 @@ c1=$(wc -l < _tmp/factory/cost.jsonl 2>/dev/null || echo 0); c1=${c1//[[:space:]
 ok "插件自带 driver：fac run 直接调它的七个动作，不走 remote.sh；主体写 rc/cost（host 记 <类型>:<名>）并释放租约" $rc16e
 rm -rf "$CF/ext/places/fakesess"; printf 'rh host fh\n' > "$CF/places"
 
+# 16e2. 心跳的进展数：往证据目录写、接着改已经改过的文件，都算在动（_tmp 被忽略、改动文件数不变）；什么都没写的不变
+#       （负向核对：beat 不算证据目录，第二个数不变，红；不算 git diff，第三个数不变，红）
+mkdir -p "$T/hb/wt/_tmp/evidence" "$T/hb/out/o"
+(cd "$T/hb/wt" && git init -q && echo _tmp > .gitignore && echo a > f && git add -A && git -c user.name=t -c user.email=t@t commit -qm a && echo b >> f
+  out="$T/hb/out"; eval "$(sed -n '/^beat() {/,/^}/p' "$H/scripts/drivers/remote-runner.sh")"
+  beat; beat; echo 证据 > _tmp/evidence/e; beat; echo c >> f; beat)
+read -r h1 h2 h3 h4 _ <<<"$(awk '{printf "%s ", $2 ":" $3}' "$T/hb/out/heartbeat")"
+[ -n "$h4" ] && [ "$h1" = "$h2" ] && [ "$h2" != "$h3" ] && [ "$h3" != "$h4" ]; ok "心跳：往证据目录写、接着改同一个文件都算有进展，没动的不算（${h1} ${h2} ${h3} ${h4}）" $?
+
 # 16f. 心跳卡住判据：三项进展都不变到阈值就写 stall.log 和台账；任一项变了不报
 #     （负向核对：不解析 hb 第一条红；不看进展只要有 hb 就报，第二条红）
 mkdir -p "$XF/fakestall"

@@ -29,6 +29,8 @@ beat() {
   now=$(date +%s)
   ch=$(GIT_OPTIONAL_LOCKS=0 git status --short 2>/dev/null | wc -l | tr -d ' ')
   osz=$(find "$out/o" -type f ! -name 'snapshot-*.txt' -exec cat {} + 2>/dev/null | wc -c | tr -d ' ')   # 输出总字节数：cat 加 wc -c 两边都对，不分 GNU、BSD 的 stat
+  # 工人往证据目录写东西、接着改已经改过的文件，也是在动：_tmp 被忽略、改动文件数不变，光看上面两个数像卡住了（2026-12-16 一件验收一直在写证据，被报“20 分钟没进展”）
+  osz=$((osz + $( { [ ! -d _tmp/evidence ] || find _tmp/evidence -type f -exec ls -ln {} + 2>/dev/null | awk '{ s += $5 } END { print s + 0 }'; GIT_OPTIONAL_LOCKS=0 git diff HEAD 2>/dev/null | wc -c; } | awk '{ s += $1 } END { print s + 0 }')))
   head=$(git rev-parse HEAD 2>/dev/null || echo -)
   printf '%s %s %s %s\n' "$now" "$ch" "$osz" "$head" >> "$out/heartbeat"
 }
