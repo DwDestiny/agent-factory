@@ -172,6 +172,23 @@ ivb '做 #1、#2'; ivr; i=$?; [ "$tb" = "$(grep -c '"job":"iv"' _tmp/factory/tal
 ivb '第 #8 步'; ivr; k=$?; ivb '修 issue #8'; ivr; l=$?; r="$(cat "$T/o")"; has "$r" '#8 还没评审' && has "$r" '编号怎么认'; m=$?; ivb '修 issue 9'; ivr; p=$?; has "$(cat "$T/o")" '#9 还没评审'; q=$?
 FAKE_GH_DOWN=1 ivb '修 #2'; FAKE_GH_DOWN=1 ivr; s=$?
 [ $k = 0 ] && [ $l -ne 0 ] && [ $m = 0 ] && [ $p -ne 0 ] && [ $q = 0 ] && [ $s = 0 ]; ok "任务书里的编号：issue #N、issue N 一定算；别的 #数字（如“第 #8 步”），gh 可用时 N 是本仓库打开的 issue 才算；拦下时说明规则（${k}${l}${m}${p}${q}${s}）" $?
+# 别的仓库名、别的仓库 issue 网址、前面紧挨“上游”的编号不算本仓库需求；本仓库照旧拦；gh 不可用这条路也一样
+# （负向核对：brief_issue_numbers 去掉上游/别的仓库名/网址排除，前两组红；reviewed 不看来源里的仓名，来源表那条红）
+exbad=""
+for b in '上游 issue #2' '上游 issue 2' '上游 #2' '别的仓库/fac#2' '别的仓库名#2' 'other/repo#2' 'https://github.com/other/repo/issues/2' '[issue #2](https://github.com/other/repo/issues/2)'; do
+  ivb "$b"; ivr; [ $? = 0 ] || exbad="$exbad [$b]"
+done
+ivb '修 issue #8'; FAC_GH_DOWN_BAD=""; ivr; [ $? != 0 ] && has "$(cat "$T/o")" '#8 还没评审'; exown=$?
+for b in '上游 issue #8' '别的仓库/fac#8' 'https://github.com/other/repo/issues/8' '[issue #8](https://github.com/other/repo/issues/8)'; do
+  ivb "$b"; FAKE_GH_DOWN=1 ivr; [ $? = 0 ] || exbad="$exbad [down $b]"
+done
+ivb '见 https://github.com/our/repo/issues/8'; FAC_ISSUE_REPO=our/repo ivr; [ $? != 0 ] && has "$(cat "$T/o")" '#8 还没评审'; exurl=$?
+# 评审表来源一栏别的仓库的编号也不算评审过：另起一行 other/repo#8（不改已有 #1/#3）
+LC_ALL=C awk '{print} /^\| issue #3 \|/{print "| other/repo#5 | 外仓的 | 采纳 | 不算 | v1 |"}' "$IV" > "$T/ivrow" && cp "$T/ivrow" "$IV"
+ivb '修 #5'; ivr; [ $? != 0 ] && has "$(cat "$T/o")" '#5 还没评审'; extab=$?
+LC_ALL=C awk '!/^\| other\/repo#5 \|/' "$IV" > "$T/ivrow" && cp "$T/ivrow" "$IV"
+[ -z "$exbad" ] && [ $exown = 0 ] && [ $exurl = 0 ] && [ $extab = 0 ]; r=$?; [ $r = 0 ] || echo "--别的仓库编号 $exbad own=$exown url=$exurl tab=$extab--"
+ok "任务书/评审表里的编号：别的仓库名、别的仓库 issue 网址、前面紧挨“上游”的不算本仓库需求；本仓库的照旧拦；gh 不可用也照这条 $exbad" $r
 FAC_NO_INTAKE=用户当面要的 ivb '修 #2'; FAC_NO_INTAKE=用户当面要的 ivr; a=$?; grep -q $'\t需求没评审\tiv\t用户当面要的$' _tmp/factory/bypass.tsv; b=$?
 FAC_URGENT=用户付不了款 ivb '修 #2'; FAC_URGENT=用户付不了款 ivr; c=$?; grep -q $'\t需求没评审\tiv\t急：用户付不了款$' _tmp/factory/bypass.tsv; d=$?
 LC_ALL=C awk '{print} /^\| issue #3 \|/{print "| issue #3 | 要评分 | 改了再用 | 先做打分 | v2 |"}' "$IV" > "$T/ivrow" && cp "$T/ivrow" "$IV"; ivb '修 #3'; ivr; e=$?

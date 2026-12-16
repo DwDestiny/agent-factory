@@ -83,7 +83,7 @@
 
 ## 这件活要什么
 
-任务书写 `资源：cpu=<核> mem=<GB>`。可选再写 `需要：node java docker`：写在行首（前面有空白也认），写几行都算、词合并；看着像需要行却认不出的写法（半角冒号、前面带列表符号）不算数，`fac plan` 和派工时提示“这行没认出来”。工具的硬过滤只认这一行和构建活（kind=build，缺省按项目工具猜）：明写 `需要：` 才硬拦。没写时按 `.factory/build-tools`、`FAC_BUILD_TOOLS` 或构建文件（`package.json` 要 node，Maven/Gradle 要 java，`Dockerfile` 要 docker，Python 项目文件要 python）猜出来的只是**排序偏好**——缺得多的场所往后靠，不拦（不然第 4 步自动装之前远程都没 node，什么活都派不出去）；审查、调研这类轻活完全不猜。规则表里 `+` 开头的“可装” fallback 在调度里不算已经有，自动装是第 4 步。
+任务书写 `资源：cpu=<核> mem=<GB>`。可选再写 `需要：node java docker`：写在行首（前面有空白也认），写几行都算、词合并；看着像需要行却认不出的写法（半角冒号、前面带列表符号）不算数，`fac plan` 和派工时提示“这行没认出来”。`需要：` 里的词只认工具名单（`places.py` 的 `TOOLS`：node、npm、pnpm、mvn、uv、bwrap、java、docker、python、python3、sandbox-exec）、界面二选一（界面验收、无界面），以及配置里显式登记过的构建工具（`.factory/build-tools`、`FAC_BUILD_TOOLS`；按构建文件猜的不拦）；不认识的词 `fac add` 当场拒，直接放进队列的泵收活时挂起并叫醒主控，话里写清哪个词、认得的词和最像的。工具的硬过滤只认这一行和构建活（kind=build，缺省按项目工具猜）：明写 `需要：` 才硬拦。没写时按 `.factory/build-tools`、`FAC_BUILD_TOOLS` 或构建文件（`package.json` 要 node，Maven/Gradle 要 java，`Dockerfile` 要 docker，Python 项目文件要 python）猜出来的只是**排序偏好**——缺得多的场所往后靠，不拦（不然第 4 步自动装之前远程都没 node，什么活都派不出去）；审查、调研这类轻活完全不猜。规则表里 `+` 开头的“可装” fallback 在调度里不算已经有，自动装是第 4 步。
 
 验收活（`fac accept`、复验，角色都是验收）要不要“界面验收”（在网页上真点）是**二选一**：任务书必须写 `需要：界面验收` 或 `需要：无界面` 其中之一；被验项目的 `.factory/config` 写了 `FAC_UI=yes` 或 `FAC_UI=no` 的可以不写（纯命令行项目写 `no`，一次就好），任务书写了以任务书为准。两样都没有：`fac accept` 不派，`fac plan` 提示写哪一行。不设默认，也不按依赖、`index.html`、功能地图猜（方案审：默认全要界面过保守，纯命令行项目会被无故卡住；猜错过——Java + 网页前端的项目写 `需要：java`，被当成不要，放到没浏览器的地方白跑）。判断只在 `placing.py` 的 `ui_need()` 一个函数里：
 

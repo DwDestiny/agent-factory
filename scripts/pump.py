@@ -353,10 +353,11 @@ def queue_add(root, job, src, sets=()):
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(new).rstrip("\n") + "\n")
     spec = parse_brief(tmp)
-    if spec["errors"]:
+    ne = placing.need_errors(tmp, root)
+    if spec["errors"] or ne:
         os.unlink(tmp)
-        print("{} 没放进队列，任务书头部写错：".format(job))
-        for e in spec["errors"]:
+        print("{} 没放进队列，任务书写错：".format(job))
+        for e in spec["errors"] + ne:
             print("  " + e)
         print("  改 {} 再 fac add {}".format(src, job))
         return 2
@@ -400,6 +401,9 @@ def scan_queue(root):
             try:
                 row = parse_brief(b)
                 row["mtime"] = os.path.getmtime(b)
+                ne = placing.need_errors(b, root)
+                if ne:
+                    row["errors"].extend(ne)   # 直接放进队列的：泵收活时拦下并叫醒主控
                 tree = named_tree(row)   # 排着的时候树被清掉了：挂起这一件说清楚，不当成“工作树建不出”拖住整个项目
                 if tree and not os.path.exists(os.path.join(root, tree, ".git")):
                     row["errors"].append("头部点名的工作树不在（没有 .git）：{}".format(tree))
