@@ -127,12 +127,11 @@ def cooling_file(name):
 
 
 def cooling(name):
-    """这家（含按“同一家”合起来的家）额度或工人故障还没恢复。"""
-    names = [name]
+    """这家额度还没恢复；同一家别档只被“工人故障”的侧账拦住，不被某一家自己的额度冷却连坐。"""
+    if cooling_file(name):
+        return True
     fam = places.family(name)
-    if fam and fam not in names:
-        names.append(fam)
-    return any(cooling_file(x) for x in names)
+    return bool(fam and fam != name and enginefault.active_fault_cooling(fam))
 
 
 def near_limit(root, name):

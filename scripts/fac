@@ -107,7 +107,7 @@ fam() { local cur="${1:-}" next path=" " tier=0 x min cyc seen
   done; }
 # 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；工人故障也按家写进同一套（scripts/enginefault.py）；过了点自动失效
 cooling_file() { local t w; read -r t w 2>/dev/null < "$CFG/cooldown/$1" || return 1; case "$t" in ''|*[!0-9]*) return 1;; esac; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（${w:-额度用完}）"; }
-cooling() { cooling_file "$1" && return 0; local f; f="$(fam "$1")"; [ -n "$f" ] && [ "$f" != "$1" ] && cooling_file "$f"; }
+cooling() { cooling_file "$1" && return 0; local f; f="$(fam "$1")"; [ -n "$f" ] && [ "$f" != "$1" ] && python3 "$HERE/enginefault.py" fault-cooling "$f" 2>/dev/null; }
 enginetrial() { python3 "$HERE/enginefault.py" trial-active "$1" >/dev/null 2>&1; }
 # 额度快用完：最近一次限流（启动脚本留下的 ratelimit.txt，哪怕这次最后做完了）或这轮没写恢复时间就退的 quota-exhausted，记在 near-limit/<工人>，一段时间内先给别家
 nearlimit() { local t="" w="" now win; now=$(date +%s); win="${FAC_NEAR_LIMIT_S:-1800}"; case "$win" in ''|*[!0-9]*) win=1800;; esac

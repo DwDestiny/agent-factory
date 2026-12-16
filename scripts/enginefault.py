@@ -232,7 +232,7 @@ def classify(outdir, rc=None, started=0):
 
 
 def active_fault_cooling(family, at=None):
-    """这家因工人故障还在歇的冷却行。只认 engine-faults 侧账记着的，免得把额度冷却当工人故障。"""
+    """这家因工人故障还在歇的冷却行。只认 engine-faults 侧账记着的，免得把同一家的额度冷却当成全家的工人故障。"""
     at = at or now()
     st = read_state(family)
     try:
@@ -241,10 +241,15 @@ def active_fault_cooling(family, at=None):
         until = 0
     if until > at:
         return {"until": until, "kind": st.get("kind") or UPSTREAM, "reason": st.get("reason") or ""}
-    row = read_cooldown(family, at)
-    if row and st.get("strikes") and abs(row["until"] - until) < 2:
-        return {"until": row["until"], "kind": st.get("kind") or UPSTREAM, "reason": st.get("reason") or row["reason"]}
     return None
+
+
+def fault_cooling_text(family, at=None):
+    cool = active_fault_cooling(family, at)
+    if not cool:
+        return ""
+    why = compact(cool.get("reason") or "", 100)
+    return "到 {} 恢复（{}{}）".format(time.strftime("%H:%M", time.localtime(cool["until"])), cool.get("kind") or UPSTREAM, "：{}".format(why) if why else "")
 
 
 def trial_active(family, at=None):
@@ -462,6 +467,13 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "trial-active":
         eng = argv[2] if len(argv) > 2 else ""
         return 0 if trial_active(family_of(eng)) else 1
+    if len(argv) >= 2 and argv[1] == "fault-cooling":
+        fam = family_of(argv[2] if len(argv) > 2 else "")
+        text = fault_cooling_text(fam)
+        if text:
+            print(text)
+            return 0
+        return 1
     if len(argv) >= 2 and argv[1] == "block-reason":
         print(block_reason(argv[2] if len(argv) > 2 else ""))
         return 0
@@ -469,7 +481,7 @@ def main(argv):
         for row in status_rows():
             print(row)
         return 0
-    print("用法：enginefault.py trial-active <工人>｜block-reason <工人>｜status", file=sys.stderr)
+    print("用法：enginefault.py trial-active <工人>｜fault-cooling <工人>｜block-reason <工人>｜status", file=sys.stderr)
     return 2
 
 

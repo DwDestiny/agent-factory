@@ -562,7 +562,7 @@ def lock_dispatch():
     return fd
 
 
-WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "fac")   # 换版本盯这几个的修改时间
+WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "fac")   # 换版本盯这几个的修改时间
 
 
 def self_sig():
