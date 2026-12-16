@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
+import start as startmod  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
@@ -44,7 +45,7 @@ TICKET_DIR = "internal"   # 内部记号的票放 <本机配置>/internal/<票�
 #            写进机器配置会让这台机器上所有项目一起放行。拦的是主检出的状态，不是这件活的内容，主会话比闸清楚，所以只开这一道
 # 不开的：验收、审查、合并、发版的闸一律不开（任务书是工人和外部正文都能混进来的数据，替不了回执和放行）；目标、方案、需求、复审、材料
 #   也认理由，可它们拦的就是任务书自己的内容和轮数，改任务书就行，没见过队列这条路卡住的，先不开。名单外的写了不放行，当场说（parse_brief）
-BYPASS_GATES = {"项目配置": "FAC_FACTORY_MISMATCH"}
+BYPASS_GATES = {"项目配置": "FAC_FACTORY_MISMATCH", "开工": "FAC_START_REASON"}   # 开工写在任务书里不认：只认用户原话和 FAC_URGENT，见 scripts/start.py 的 gate_job
 BYPASS_HEAD_LINES = 12   # “绕过：”只认文件开头这么多行、而且要在空行和标题以前：正文里转述这一行的（外部 issue、工人报告）不算
 
 
@@ -352,6 +353,12 @@ def queue_add(root, job, src, sets=()):
     if not text.strip():
         print("任务书不存在或为空：{}。照 scripts/pump.py 文件头的格式写好再来".format(src))
         return 2
+    okg, gmsg, gwarn = startmod.gate_job(root, job, text, source="add")
+    if not okg:
+        print(gmsg, file=sys.stderr)
+        return startmod.GATE_EXIT
+    if gwarn:
+        print("提示：" + gwarn)
     over = {}
     for s in sets:
         k, sep, v = s.partition("=")
@@ -376,7 +383,8 @@ def queue_add(root, job, src, sets=()):
         return 2
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     os.replace(tmp, dst)
-    ensure_registered(root)
+    if startmod.can_auto_register(root):
+        ensure_registered(root)
     names = [x["name"] for x in sorted(scan_queue(root).values(), key=queue_order)]
     ahead = names[:names.index(job)] if job in names else []
     print("已放进队列：{}（{}，{}）。前面还有 {} 件{}。等结果用 fac pump".format(
@@ -1782,6 +1790,12 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         return "waiting", "依赖停着 {}".format(names)
     if deps_waiting:
         return "waiting", "等依赖 {}".format("、".join(deps_waiting))
+    okg, gmsg, gwarn = startmod.gate_job(root, job, read_text(spec.get("brief", "")), spec.get("role", ""), source="pump")
+    if gwarn:
+        print("提示：" + gwarn, file=sys.stderr)
+    if not okg:
+        suspend_job(root, st, job, "开工没过")
+        emit(root, st, "开工没过", "{}。先跑 fac start，过了这一步再来".format(gmsg.replace("\n", "；")[:400]), job=job, level="suspend", step_mode=step_mode)
     eng = choose_engine(root, job, spec, st)
     if not eng:
         bad = set((st.get("engine_bad", {}).get(job) or {}))
@@ -1832,12 +1846,13 @@ def dispatch(root, st, step_mode=False, max_n=None):
     launched, waiting, stop = [], [], ""
     for spec in rows:
         job = spec["name"]
+        sus = st.get("suspended", {}).get(job)
+        if sus:
+            if brief_hash(read_text(spec["brief"])) == sus.get("hash"):
+                continue   # 挂起中：任务书没变就不再试
+            st["suspended"].pop(job, None)   # 任务书改了，自动解除
         if step_mode:
-            sus = st.get("suspended", {}).get(job)
-            if sus:
-                if brief_hash(read_text(spec["brief"])) == sus.get("hash"):
-                    continue   # 挂起中：任务书没变就不再试
-                st["suspended"].pop(job, None)   # 任务书改了，自动解除
+            pass
         if not step_mode:
             code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched))
         else:
@@ -2125,7 +2140,8 @@ def main(argv):
             traceback.print_exc()
             return 1
     if dispatch_alive():
-        ensure_registered(args.root)
+        if startmod.can_auto_register(args.root):
+            ensure_registered(args.root)
         return wait_events(args.root, minutes)
     try:
         return pump(args.root, minutes)

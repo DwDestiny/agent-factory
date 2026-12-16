@@ -994,7 +994,7 @@ cln
 # ps21. 两半联调：真的常驻循环叫真的 fac pump --step，不用替身。两个在册项目各自的活都派出去、收回来；循环被杀，在跑的活不受影响，
 #       重新起来接着收、不重派；调度室在跑时 fac pump 不派活，等到事件打出来就退
 #       （负向核对：dispatch.py 的 step_argv 少了 --step，泵自己循环不返回，两件都收不回，红；重启不认 inflight，pjslow 派两次，红）
-cln; rm -rf "$CF/dispatch" "$T/r2"; mkdir -p "$CF/dispatch"; git clone -q "$(git remote get-url origin)" "$T/r2" 2>/dev/null; mkdir -p "$T/r2/.factory"; cp .factory/goal.md .factory/config "$T/r2/.factory/"
+cln; rm -rf "$CF/dispatch" "$T/r2"; mkdir -p "$CF/dispatch"; git clone -q "$(git remote get-url origin)" "$T/r2" 2>/dev/null; mkdir -p "$T/r2/.factory" "$T/r2/_tmp/factory"; : > "$T/r2/_tmp/factory/.legacy-start"; cp .factory/goal.md .factory/config "$T/r2/.factory/"
 jroom() { env -u FAC_NO_QUEUE FAC_DISPATCH_ROUND_S=1 FAC_DISPATCH_POLL=0.2 FAC_DISPATCH_VERBOSE=1 bash "$F" dispatch run >> "$T/room.out" 2>&1 & JR=$!; }
 jstop() { [ -n "${JR:-}" ] && { pkill -P "$JR" 2>/dev/null; kill "$JR" 2>/dev/null; wait "$JR" 2>/dev/null; }; JR=""; return 0; }
 : > "$T/room.out"; for d in "$PWD" "$T/r2"; do (cd "$d" && pwd -P) >> "$CF/dispatch/projects"; done

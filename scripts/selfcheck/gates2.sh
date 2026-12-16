@@ -102,7 +102,7 @@ bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o"; 
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok ".factory 和主线一致时不报不拦；queue、pump 运行态不算没入库（${a}${b}${c}${d}）" $?
 sync_setup; echo x > .factory/local.tmp; sync_expect '没进主线提交'; ok "被 .gitignore 排除的非运行态 .factory 文件照样算没入库（退回豁免忽略文件这条红）" $?
 sync_setup ignoreall; sync_expect '先去掉忽略规则'; ok ".factory 被 .gitignore 整个忽略、从没入库：health 报先去掉忽略规则，land 拒" $?
-sync_setup; git checkout -q -b side
+sync_setup; git checkout -q -b side; echo '# side' >> .factory/config; git add .factory/config; git commit -qm side配置不同
 bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; rr=$?; has "$(cat "$T/ro")" '主检出的 .factory'; ra=$?; FAC_FACTORY_MISMATCH=试 FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 >/dev/null 2>&1; rg=$?
 [ $rr -ne 0 ] && [ $ra = 0 ] && [ $rg = 0 ]; ra=$?; sync_expect '切回 main'; rb=$?; [ $ra = 0 ] && [ $rb = 0 ]; ok "主检出在别的分支：health 报怎么切回，派作者和 land 拦，写理由能过" $?
 sync_setup; git checkout -q -b side; printf 'FAC_FACTORY_MISMATCH=永久\n' >> .factory/config
@@ -122,8 +122,13 @@ FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/rm" 2>&1; rm_=$
 printf 'FAC_CHECK=true\n' > .factory/config; git checkout -q main; bash "$F" sync > "$T/rs" 2>&1; [ ! -s "$T/rs" ]; f=$?
 [ $c = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "项目配置闸的话：队列走的说该加“绕过：项目配置 理由”，不叫人挪进机器配置；机器配置里写了也不放行；fac sync 一致时不啰嗦 $c$e$f" $?
 sync_setup; echo x > .factory/new.md; sync_expect '没进主线提交'; ok ".factory 有没入库的文件：health 报提交 .factory，land 拦，写理由能过" $?
-sync_setup; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; echo up > .factory/upstream.md; git add -A; git commit -qm upstream; git push -q origin HEAD:main; cd "$T/fs" || exit 2
-sync_expect '拉最新'; ok ".factory 和远端不一致：health 报拉最新，land 拦，写理由能过" $?
+sync_setup; echo local > local.md; git add local.md; git commit -qm local; git clone -q "$T/fs.git" "$T/fs-up"; cd "$T/fs-up" || exit 2; echo up > .factory/upstream.md; git add -A; git commit -qm upstream; git push -q origin HEAD:main; cd "$T/fs" || exit 2
+sync_expect '拉最新'; ok ".factory 和远端不一致（分叉，不能自动快进）：health 报拉最新，land 拦，写理由能过" $?
+# 只是落后远端、本地 .factory 没改过：自动快进对齐，不叫人写理由
+sync_setup; git clone -q "$T/fs.git" "$T/fs-up2"; cd "$T/fs-up2" || exit 2; echo up > .factory/up2.md; git add -A; git commit -qm up2; git push -q origin HEAD:main; cd "$T/fs" || exit 2
+FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; lr=$?
+FAC_CHECK=true bash "$F" land _tmp/wt-x 标题 "$T/sync-body" > "$T/o" 2>&1; la=$?
+! grep -q '主检出的 .factory' "$T/ro" && [ $lr = 0 ] && [ $la = 0 ]; r=$?; [ $r = 0 ] || { echo "--autoalign la=$la lr=$lr--"; cat "$T/o" "$T/ro"; }; ok "只是落后远端主线：能自动对齐的直接快进对齐（派作者、合并都不用写理由）" $r; rm -rf "$T/fs-up2"
 git fetch -q origin; git remote set-url origin "$T/no-such-remote"; bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o"; b=$?; [ $a = 0 ] && [ $b = 0 ]; ok "远端拿不到时跳过和远端一致这一项，不拿旧缓存报错" $?
 # .factory 只放本地的项目（公开仓库，.factory 不进 Git）：用户点头后 fac factory local --ack <用户原话> 记进本机 ~/.config/factory/factory-local（一行一个：项目根的真实路径、日期、原话）。
 # 记了以后派作者、合并、批合不用写理由，bypass.tsv 不多一行，调度室接入（fac dispatch join 先问 fac sync）不多话，health 显示一行；同一台机器上别的项目照旧拦；

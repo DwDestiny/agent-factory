@@ -1,11 +1,11 @@
 ---
 name: factory
-description: 工厂模式：从想法到上线的通用软件工厂。先定义业务、梳理业务、设计方案（都能跳过），再由主幕僚带两家以上的工人智能体开发、验收、合并、发版。用户说“工厂模式”“开工厂”“用工厂推进”“定义业务”“梳理业务”“画业务图”“值不值得做”“竞品调研”“方案设计”“验收一下”“审查一下”“看 PR”“给项目建验收 skill”“给工厂提 issue”或用 /factory、$factory 时用。项目专属的规矩放项目自己的 .factory/。
+description: 工厂模式：从想法到上线的通用软件工厂。先定义业务、梳理业务、设计方案（都能跳过），再由主幕僚带工人智能体开发、验收、合并、发版。用户说“工厂模式”“开工厂”“用工厂推进”“定义业务”“梳理业务”“画业务图”“值不值得做”“竞品调研”“方案设计”“验收一下”“审查一下”“看 PR”“给项目建验收 skill”“给工厂提 issue”或用 /factory、$factory 时用。项目专属的规矩放项目自己的 .factory/。
 ---
 
 # 工厂模式
 
-> 0.11.0-beta.11 · 2026-12-16 · 通用方法，不含项目内容
+> 0.11.0-beta.12 · 2026-12-16 · 通用方法，不含项目内容
 
 **一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
 
@@ -24,7 +24,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 | 4 开发 | 按版本做 | `/factory` | 下面的流程 |
 | 每版发之前 | 问题清单 | `/factory-trial` | `references/trial.md` |
 
-前四行另读一份 `references/plan/rules.md`。**`/factory` 直接进开发**，不追问前面的；后面带了步骤名就从那步开始。
+前四行另读一份 `references/plan/rules.md`。**`/factory` 先跑 `fac start`**（全过的一秒就过去，没过照它说的做）；后面带了步骤名就从那步开始。
 
 文中 `fac` 就是 `scripts/fac`，用完整路径运行。
 
@@ -56,7 +56,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 ## 谁做什么
 - **主幕僚（主会话）**：定目标和完成条件、写任务书、派工、核证据、合并、发版、复盘。不写产品代码，不在本机跑全量测试。
 - **一个项目一个主幕僚**：别的会话不在这个项目里派工、建分支、合并，有发现告诉用户。
-- **工人**：作者和验收、作者和审查必须是不同的两家。主管自己的子代理只做只读调研，不算另一家，不开回执。
+- **工人**：有第二家能用的，作者和验收、审查换家；第二家在歇（额度用完）就等它，不降级。真只有一家，用同家新开的会话来验（不给看作者报告，有别的模型换模型），回执标“同家验收”；风险是数据、权限、钱、对外接口的，同家验收不够，合并前要用户原话。主管自己的子代理只做只读调研，不算另一家，不开回执。
 - **用户**：只定方向、边界、花钱、红线。执行上的事主幕僚自己定，做完再汇报。
 - **提问不等于授权**：用户问“是不是、能不能、在哪里”，只查只答，不动手；点了头的活，细节自己定。话有两种听法、做错又难退的，先问一句。
 - **传话不加料**：任务书照抄用户原话，自己加的要求另起一行标明。要问用户的攒成一次问完，每条附建议。
@@ -79,32 +79,33 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 ## 命令
 ```
 fac agents [use <工人…>]  看本机能用的工人 | 记下用户定的
-fac issue <草稿> [--send]  提 issue：先查重、给用户看，--send 才发
-fac health [--drop <活名> <工人>]  主线、巡园、闸门条件、在跑的活、空位，看全；--drop 丢掉远程没拉回的那份
+fac issue <草稿> [--send]  给工厂提 issue：先查重、给用户看，--send 才发
+fac health [--drop <活名> <工人>]  主线、巡园、条件、在跑、空位看全；--drop 丢掉远程没拉回的那份
 fac init | resources | cap  建目录 | 探资源 | 看余量
+fac start [--json] [--小活] [--user <原话>]  开工流程
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
-fac plan <活名> <引擎> <角色>  预演场所
+fac plan <活名> <引擎> <角色>  预演放哪，不登记
 fac factory [local --ack <原话> | rm]  .factory 只放本地：列 | 记 | 撤
-fac add <活名>  核任务书头部，放进队列
+fac add <活名>  核任务书头部和开工流程，放进队列
 fac pump [分钟]  队列派活，或等叫醒
 fac dispatch  调度室：全厂常驻循环按份额派活
 fac board [--out 文件] [--serve [端口] [--key-file 文件]]  厂况
 fac watch [没动静分钟] [最多分钟]  后台看门，异常退出提醒
-fac stage [skip <步骤> <理由>]  开工前几步走到哪、还差什么；skip 跳过一步
-fac commands [--rm]  装上/拿掉 /factory-xxx 快捷命令
-fac goal  目标说清楚了没
-fac repo  仓库体检：拿得出手吗
-fac trial [版本]  发版前体验清单写全、该修的都复验过
-fac ready <外人审活名> [--beta]  发版放行；--beta 是测试版，体验和条件转正再查
-fac verifier <引擎>  给项目建验收 skill
+fac stage [skip <步骤> <理由>]  开工前几步走到哪；skip 跳过一步
+fac commands [--rm]  装/拿快捷命令
+fac goal  目标写清了没
+fac repo  仓库体检
+fac trial [版本]  体验清单写全、该修的都复验过
+fac ready <外人审活名> [--beta]  发版放行；--beta 测试版
+fac verifier <引擎>  建验收 skill
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
-fac hold <工作树或分支> <条件>|--release <条件>|--done <逐条>  挂合并前/发版前条件
+fac hold <树或分支> <条件>|--release <条件>|--done <逐条>  挂条件
 fac ci <工作树>  推分支、跑 CI、等结果
-fac land <工作树> <标题> <正文文件>  过完所有闸门再合并；--batch <工作树…> 攒一批合
+fac land <工作树> <标题> <正文文件>  过完闸门再合并；--batch 攒一批合
 fac tidy [--yes]  收拾合完的工作树，默认只列
-fac weeds | sweep | swept  台账 | 派巡园 | 记一笔巡过了
-fac said | stats | gates | skills [天数]  用户纠正 | 版本效果 | 闸门 | 技能使用
-fac update [stable|beta] [--drain]  更新本 skill；可换正式版/测试版
+fac weeds | sweep | swept  台账 | 巡园 | 记巡过了
+fac said | stats | gates | skills [天数]  用户纠正 | 效果 | 闸门 | 技能
+fac update [stable|beta] [--drain]  更新本 skill
 fac selfcheck  改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，开头几行是头部：角色、时限、类型。`fac add` 放进队列；`fac run`、`fac accept` 敲了也转进来（退出 64）。场所默认自动选；`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。

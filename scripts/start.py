@@ -1,0 +1,1350 @@
+#!/usr/bin/env python3
+"""开工流程：一条命令，一次一步，过了才有下一步（fac start）。
+
+Input:  项目根（git 仓库；由 fac 传入）。可选 --json、--小活、--user/--ack <用户原话>。
+Output: .factory/start.json（每步编号、状态、证据、时间、指纹）；贵的 M2、P6 结果记在本机
+        ~/.config/factory/start/ 下，带指纹和 7 天有效期（一台机器一次）。
+Pos:     fac start 调它；fac add / 直接放进队列 / 泵收活走同一处 job_gate()；fac/pump 不重写检查：
+         M1 真跑工具、M2 真派一句话、P1 调 fac init + 查主线/config/_tmp/CI、P2 fac align --check（有才查）、
+         P3 fac goal + 用户点头原话、P4 versions.md 一行在做、P5 verify-check、P6 真跑一件到审验 CI。
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL = os.path.dirname(HERE)
+GATE_EXIT = 78
+CACHE_TTL = 7 * 86400
+LEGACY_BLOCK_FROM = "0.12.0"   # 从这一版起，老项目缺的开工步骤也拦（这一版只提示）
+STEPS_FULL = ("M1", "M2", "P1", "P2", "P3", "P4", "P5", "P6")
+STEPS_SMALL = ("M1", "M2", "P1", "P3")
+SELF_JOBS = ("verifier", "start-trial", "start-p6", "fac-start-trial", "fac-start-p6")
+STEP_NAMES = {
+    "M1": "工具齐", "M2": "工人能用", "P1": "仓库接好", "P2": "提示词不打架",
+    "P3": "目标", "P4": "这一版做什么", "P5": "验收手段", "P6": "试跑一件",
+}
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def write_json(path, data):
+    d = os.path.dirname(path)
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    tmp = path + ".tmp.%d" % os.getpid()
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def fp_of(parts):
+    h = hashlib.sha256()
+    if isinstance(parts, str):
+        parts = [parts]
+    for p in parts:
+        h.update(str(p).encode("utf-8", "replace"))
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def file_fp(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return ""
+
+
+def fac_home():
+    return os.environ.get("FAC_HOME") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
+
+def cache_path(name="m2.json"):
+    return os.path.join(fac_home(), "start", name)
+
+
+def load_cache(name="m2.json"):
+    try:
+        return json.load(open(cache_path(name), encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(name, obj):
+    write_json(cache_path(name), obj)
+
+
+def run(cmd, cwd=None, timeout=30, env=None):
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    try:
+        p = subprocess.run(cmd, cwd=cwd, env=e, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", timeout=timeout)
+        return p.returncode, (p.stdout or ""), (p.stderr or "")
+    except subprocess.TimeoutExpired:
+        return 124, "", "超时"
+    except OSError as ex:
+        return 127, "", str(ex)
+
+
+def current_version():
+    t = read_text(os.path.join(SKILL, "SKILL.md"))
+    m = re.search(r"^> ([0-9][^ ]*) ", t, re.M)
+    return m.group(1) if m else "0.0.0"
+
+
+def ver_tuple(v):
+    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", v or "")
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def ver_key(v):
+    """版本排序：0.11.0-beta.9 < 0.11.0；认不出的算最老（老项目）。"""
+    v = (v or "").strip()
+    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?(?:-beta\.(\d+))?", v)
+    if not m:
+        return (0, 0, 0, 0, 0)
+    base = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+    if m.group(4):
+        return base + (0, int(m.group(4)))
+    return base + (1, 0)
+
+
+def legacy_blocked():
+    return ver_tuple(current_version()) >= ver_tuple(LEGACY_BLOCK_FROM)
+
+
+def start_file(root):
+    return os.path.join(root, ".factory", "start.json")
+
+
+def load_start(root):
+    try:
+        d = json.load(open(start_file(root), encoding="utf-8"))
+        if isinstance(d, dict):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def save_start(root, data):
+    try:
+        os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+    except OSError:
+        return False
+    return write_json(start_file(root), data)
+
+
+def is_old_project(root):
+    """在这个版本之前就有 landed 记录的项目。landed.tsv 在 _tmp/factory/ 下（旧项目本来就有的账本）；
+    .factory/landed.tsv 也认（手工搬过去的），自检夹具用 _tmp/factory/.legacy-start 标明自己模拟老项目。
+    这一版自己合出来的 landed 记录（版本等于当前版）不算老项目。"""
+    cur = ver_key(current_version())
+    for p in (os.path.join(root, "_tmp", "factory", "landed.tsv"),
+              os.path.join(root, ".factory", "landed.tsv")):
+        for line in read_text(p).splitlines():
+            if not line.strip():
+                continue
+            cols = line.split("\t")
+            v = cols[1] if len(cols) > 1 else ""
+            if ver_key(v) < cur:
+                return cols
+    if os.path.isfile(os.path.join(root, "_tmp", "factory", ".legacy-start")):
+        return ["legacy"]
+    return None
+
+
+def old_allowed(root):
+    return bool(is_old_project(root)) and not legacy_blocked()
+
+
+def engine_dirs():
+    cfg = fac_home()
+    return [os.path.join(cfg, "engines"), os.path.join(HERE, "engines")]
+
+
+def engine_script(name):
+    for d in engine_dirs():
+        p = os.path.join(d, name)
+        if os.access(p, os.X_OK) and os.path.isfile(p):
+            return p
+    return ""
+
+
+def engine_candidates():
+    """本机候选工人：FAC_ENGINES 指定的，或者配置目录里的脚本；随带的脚本要有对应命令才算。"""
+    names = []
+    if "FAC_ENGINES" in os.environ:
+        for x in re.split(r"[,\s]+", os.environ.get("FAC_ENGINES", "").strip()):
+            if x and x not in names:
+                names.append(x)
+        return names
+    for d in engine_dirs():
+        try:
+            for n in sorted(os.listdir(d)):
+                p = os.path.join(d, n)
+                if n.startswith(".") or not os.path.isfile(p) or not os.access(p, os.X_OK):
+                    continue
+                if d.endswith(os.sep + "engines") and os.path.realpath(d) == os.path.realpath(os.path.join(HERE, "engines")):
+                    if not shutil.which(n):
+                        continue
+                if n not in names:
+                    names.append(n)
+        except OSError:
+            pass
+    return names
+
+
+def family(name):
+    n = name or ""
+    if n.endswith("-cloud"):
+        return n[:-6]
+    base = n.rsplit("-", 1)[0]
+    if base != n and (engine_script(base) or os.path.isfile(os.path.join(HERE, "engines", base))):
+        return base
+    return n
+
+
+def engine_fingerprint(cands):
+    parts = ["FAC_ENGINES=" + os.environ.get("FAC_ENGINES", "")]
+    for k in sorted(os.environ):
+        if k.startswith("FAC_") and any(x in k for x in ("MODEL", "PROVIDER", "THINKING", "MODE", "TOOLSEARCH")):
+            parts.append(k + "=" + os.environ[k])
+    for n in cands:
+        p = engine_script(n)
+        parts.append("%s|%s|%s" % (n, p, file_fp(p) if p else ""))
+    return fp_of(parts)
+
+
+def engine_probe(root, name):
+    """真派一句话的活：成功返回 (ok, detail, kind)。kind: ok / login / missing / other。"""
+    p = engine_script(name)
+    if not p:
+        if os.path.isfile(os.path.join(HERE, "engines", name)) and not shutil.which(name):
+            return False, "缺命令 " + name, "missing"
+        return False, "没有启动脚本", "missing"
+    base = os.path.join(root, "_tmp", "factory", "start-m2")
+    wd = os.path.join(base, "work")
+    out = os.path.join(base, "out-" + re.sub(r"[^A-Za-z0-9_-]", "_", name))
+    try:
+        os.makedirs(wd, exist_ok=True)
+        os.makedirs(out, exist_ok=True)
+    except OSError:
+        pass
+    brief = os.path.join(base, "brief.md")
+    try:
+        with open(brief, "w", encoding="utf-8") as f:
+            f.write("# 一句话的活\n\n只回一句话：好的。不要改任何文件。\n")
+    except OSError:
+        return False, "写不出试活任务书", "other"
+    try:
+        with open(os.path.join(out, "stdout.txt"), "w", encoding="utf-8"):
+            pass
+        with open(os.path.join(out, "stderr.txt"), "w", encoding="utf-8"):
+            pass
+    except OSError:
+        pass
+    try:
+        tmo = int(float(os.environ.get("FAC_START_PROBE_TMO", "120")))
+    except ValueError:
+        tmo = 120
+    cmd = [p, wd, brief, out, str(tmo)]
+    try:
+        pr = subprocess.run(cmd, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            errors="replace", timeout=max(5, tmo + 15), env=dict(os.environ))
+        rc = pr.returncode
+        so = (pr.stdout or "")
+        se = (pr.stderr or "")
+    except subprocess.TimeoutExpired:
+        rc, so, se = 124, "", "试活超时"
+    except OSError as ex:
+        rc, so, se = 127, "", str(ex)
+    reply = read_text(os.path.join(out, "stdout.txt")).strip()
+    if rc == 0 and reply:
+        return True, reply.splitlines()[0][:80], "ok"
+    se = se + "\n" + read_text(os.path.join(out, "stderr.txt"))
+    txt = (reply + "\n" + so + "\n" + se).lower()
+    if re.search(r"未登录|没登录|未授权|需要登录|请登录|登录已过期|login|log in|auth|401|403|api[ _-]?key|token|credential|unauthor", txt):
+        return False, (se.strip() or reply.strip() or "没登录")[:160], "login"
+    if re.search(r"not found|no such file|command not found|缺命令|没有这个命令|127", txt):
+        return False, (se.strip() or reply.strip() or "缺命令")[:160], "missing"
+    if rc == 0:
+        return False, "回了空话（没有写报告）", "other"
+    return False, (se.strip() or reply.strip() or ("退出 %s" % rc))[:160], "other"
+
+
+def check_m2(root, do_probe=False, cache_only=False):
+    cands = engine_candidates()
+    fp = engine_fingerprint(cands)
+    c = load_cache("m2.json")
+    if c.get("fingerprint") == fp and c.get("pass"):
+        at = float(c.get("at") or 0)
+        if 0 <= time.time() - at < CACHE_TTL:
+            ev = ["缓存：%s 核过（有效期 7 天）" % c.get("iso", "")]
+            ev += c.get("evidence") or []
+            return {"status": "passed", "evidence": ev, "fingerprint": fp,
+                    "summary": c.get("summary", "工人能用"), "warning": c.get("warning", "")}
+    if not do_probe:
+        if cache_only:
+            detail = "工人能用还没核过（机器上没有有效期内的结果）：先跑 fac start"
+            if not cands:
+                detail = "一家都没有：没装工人（~/.config/factory/engines/ 没有脚本，FAC_ENGINES 也没定）。装一家：见 scripts/engines/README.md"
+            return {"status": "failed", "evidence": ["M2 没核过"], "fingerprint": fp,
+                    "detail": detail, "todo": "装一家能用的工人，再跑 fac start（会真派一句话的活）",
+                    "command": "fac start", "expect": "至少一家真回了一句话"}
+        return {"status": "failed", "evidence": ["M2 没核"], "fingerprint": fp, "detail": "还没核过", "todo": "跑 fac start", "command": "fac start", "expect": "至少一家真回话"}
+    if not cands:
+        return {"status": "failed", "evidence": ["一家都没有"], "fingerprint": fp,
+                "detail": "一家都没有：没装工人（~/.config/factory/engines/ 没有脚本，FAC_ENGINES 也没定）",
+                "todo": "至少装一家工人并登录，再跑 fac start；免费的 opencode 不用登录",
+                "command": "fac agents", "expect": "至少一家真回了一句话"}
+    usable, failed = [], []
+    ev = []
+    for n in cands:
+        ok, detail, kind = engine_probe(root, n)
+        if ok:
+            usable.append(n)
+            ev.append("%s：回了一句话（%s）" % (n, detail))
+        else:
+            failed.append((n, detail, kind))
+            ev.append("%s：%s" % (n, detail))
+    if not usable:
+        if all(k == "login" for _, _, k in failed):
+            detail = "装了但没登录：" + "；".join("%s（%s）" % (n, d) for n, d, _ in failed)
+            todo = "登录这些工人（看 scripts/engines/README.md 对应的 CLI），再跑 fac start"
+        elif all(k == "missing" for _, _, k in failed):
+            detail = "装了但没登录（或缺命令）：" + "；".join("%s（%s）" % (n, d) for n, d, _ in failed)
+            todo = "装上工人命令或登录，再跑 fac start"
+        else:
+            detail = "装了但都不能用：" + "；".join("%s（%s）" % (n, d) for n, d, _ in failed)
+            todo = "按上面的原因修好工人登录/命令，再跑 fac start"
+        out = {"status": "failed", "evidence": ev, "fingerprint": fp, "detail": detail,
+               "todo": todo, "command": "fac start", "expect": "至少一家真回了一句话"}
+        # 失败不缓存：登录态变了（脚本指纹没变）要能马上重核
+        return out
+    fams = []
+    for n in usable:
+        f = family(n)
+        if f not in fams:
+            fams.append(f)
+    warn = ""
+    if len(fams) < 2:
+        warn = "只有一家能用（%s）。可以再装一家免费的 opencode（不用登录），不拦；只有一家时验收用同家新开的会话，回执标“同家验收”" % "、".join(usable)
+        ev.append(warn)
+    summary = "工人能用：%s（%d 家）" % ("、".join(usable), len(fams))
+    save_cache("m2.json", {"at": time.time(), "iso": now_iso(), "fingerprint": fp, "pass": True,
+                           "usable": usable, "families": fams, "evidence": ev, "summary": summary, "warning": warn})
+    return {"status": "passed", "evidence": ev, "fingerprint": fp, "summary": summary, "warning": warn}
+
+
+def check_m1(root):
+    ev, bad, todo, cmd = [], [], [], "fac start"
+    rc, so, se = run(["git", "--version"], cwd=root)
+    if rc == 0 and so.strip():
+        ev.append(so.strip())
+    else:
+        bad.append("git 不可用")
+        todo.append("装上 git")
+    rc, so, se = run(["python3", "--version"], cwd=root)
+    if rc == 0 and (so.strip() or se.strip()):
+        ev.append((so or se).strip())
+    else:
+        bad.append("python3 不可用")
+        todo.append("装上 python3")
+    rc, url, _ = run(["git", "-C", root, "remote", "get-url", "origin"], cwd=root)
+    url = url.strip()
+    forge = ""
+    try:
+        for line in read_text(os.path.join(root, ".factory", "config")).splitlines():
+            if line.strip().startswith("FAC_FORGE="):
+                forge = line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    is_gh = ("github.com" in url) or forge.lower() == "github"
+    gh = shutil.which("gh")
+    if is_gh:
+        if gh:
+            grc, gso, gse = run([gh, "auth", "status"], cwd=root, timeout=20)
+            if grc == 0:
+                ev.append("代码平台：gh 已登录")
+            else:
+                bad.append("代码平台没登录：%s" % ((gse or gso or "gh auth status 失败").strip().splitlines()[-1][:120]))
+                todo.append("登录代码平台（gh auth login）")
+                cmd = "gh auth login"
+        else:
+            bad.append("代码平台没登录：没装 gh，仓库在 GitHub 上")
+            todo.append("装 gh 并 gh auth login")
+            cmd = "gh auth login"
+    else:
+        if gh:
+            grc, _, _ = run([gh, "auth", "status"], cwd=root, timeout=20)
+            ev.append("代码平台：gh 已登录" if grc == 0 else "代码平台：远端不是 GitHub，跳过 gh 登录检查（没登录也不拦）")
+        else:
+            ev.append("代码平台：远端不是 GitHub，没有 gh 也能走")
+    nrc, name, _ = run(["git", "-C", root, "config", "user.name"], cwd=root)
+    erc, email, _ = run(["git", "-C", root, "config", "user.email"], cwd=root)
+    if nrc == 0 and erc == 0 and name.strip() and email.strip():
+        ev.append("署名：%s <%s>" % (name.strip(), email.strip()))
+    else:
+        bad.append("没配提交署名（git config user.name、user.email）")
+        todo.append("配提交署名：git config user.name <名字>；git config user.email <邮箱>")
+        cmd = "git config user.name <名字> && git config user.email <邮箱>"
+    fp = fp_of(ev + bad)
+    if bad:
+        return {"status": "failed", "evidence": ev + bad, "fingerprint": fp,
+                "detail": "工具不齐：" + "；".join(bad), "todo": "；".join(todo),
+                "command": cmd, "expect": "git、python3、代码平台登录、署名逐个真跑都过"}
+    return {"status": "passed", "evidence": ev, "fingerprint": fp, "summary": "；".join(ev)}
+
+
+def cfg_base(root):
+    b = os.environ.get("FAC_BASE", "").strip()
+    return b or "main"
+
+
+def config_valid(root):
+    """检查 .factory/config 合法：一行一个 FAC_ 键，项目能写的键（机器级的键写进项目不算）。"""
+    p = os.path.join(root, ".factory", "config")
+    if not os.path.isfile(p) or not read_text(p).strip():
+        return False, "没有 .factory/config"
+    try:
+        sys.path.insert(0, HERE)
+        import places
+        project_only = set(places.PROJECT_KEYS)
+    except Exception:
+        project_only = set()
+    bad = []
+    for no, line in enumerate(read_text(p).splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if not re.match(r"^FAC_[A-Z0-9_]+=", s):
+            bad.append("第 %d 行不是 FAC_键=值" % no)
+            continue
+        k = s.split("=", 1)[0]
+        if project_only and k not in project_only:
+            bad.append("第 %d 行 %s 不是项目能写的键（机器级的放 ~/.config/factory/config）" % (no, k))
+    if bad:
+        return False, "；".join(bad)
+    return True, ""
+
+
+def check_p1(root):
+    ev, bad, todo = [], [], []
+    # 自动做的直接做：fac init（忽略 _tmp、建目录、装快捷命令）；出错也不拦检查
+    irc, iso, ise = run(["bash", os.path.join(HERE, "fac"), "init"], cwd=root, timeout=60)
+    if irc == 0:
+        ev.append("已自动跑 fac init（_tmp 忽略、快捷命令）")
+    # _tmp 忽略（fac init 没写成也直接补到 .git/info/exclude）
+    irc, _, _ = run(["git", "-C", root, "check-ignore", "-q", "_tmp/"], cwd=root)
+    if irc != 0:
+        gi = os.path.join(root, ".git", "info", "exclude")
+        try:
+            os.makedirs(os.path.dirname(gi), exist_ok=True)
+            old = read_text(gi)
+            if not re.search(r"(^|\n)_tmp/?\s*(\n|$)", old):
+                with open(gi, "a", encoding="utf-8") as f:
+                    f.write("_tmp/\n")
+            ev.append("已自动把 _tmp/ 写进 .git/info/exclude")
+            irc, _, _ = run(["git", "-C", root, "check-ignore", "-q", "_tmp/"], cwd=root)
+        except OSError:
+            pass
+    if irc == 0:
+        ev.append("_tmp 已忽略")
+    else:
+        bad.append("_tmp 没被忽略")
+        todo.append("把 _tmp/ 写进 .gitignore 或 .git/info/exclude")
+    # config 草稿
+    cp = os.path.join(root, ".factory", "config")
+    if not os.path.isfile(cp) or not read_text(cp).strip():
+        try:
+            os.makedirs(os.path.dirname(cp), exist_ok=True)
+            with open(cp, "w", encoding="utf-8") as f:
+                f.write("# 项目自己的工厂设置（fac start 生成草稿）。机器级的键放 ~/.config/factory/config\n")
+                f.write("FAC_BASE=%s\n" % cfg_base(root))
+            ev.append("已自动生成 .factory/config 草稿（FAC_BASE=%s）" % cfg_base(root))
+        except OSError:
+            bad.append("写不出 .factory/config")
+    okc, why = config_valid(root)
+    if okc:
+        ev.append(".factory/config 合法")
+    else:
+        bad.append(".factory/config 不合法：%s" % why)
+        todo.append("照 assets/templates/project-rules.md 改 .factory/config，一行一个 FAC_键=值")
+    # 主线名在远端
+    base = cfg_base(root)
+    rc, url, _ = run(["git", "-C", root, "remote", "get-url", "origin"], cwd=root)
+    if rc != 0 or not url.strip():
+        bad.append("没有 origin 远端")
+        todo.append("建一个远端并推上主线 %s：git remote add origin <地址> && git push -u origin HEAD:%s" % (base, base))
+    else:
+        env = {"GIT_TERMINAL_PROMPT": "0"}
+        lrc, lso, lse = run(["git", "-C", root, "ls-remote", "--exit-code", "origin", "refs/heads/" + base],
+                            cwd=root, timeout=20, env=env)
+        if lrc != 0 and lrc != 2:
+            # 远端连不上不自动猜，直接报
+            bad.append("问不到远端 origin：%s" % ((lse or lso).strip()[:120] or ("退出 %s" % lrc)))
+            todo.append("确认 origin 地址和权限可连")
+        elif lrc != 0:
+            # 远端还没有主线：本地有提交就自动推一次
+            hrc, hso, _ = run(["git", "-C", root, "rev-parse", "--verify", "HEAD"], cwd=root)
+            if hrc == 0:
+                prc, pso, pse = run(["git", "-C", root, "push", "-q", "origin", "HEAD:refs/heads/" + base],
+                                    cwd=root, timeout=30, env=env)
+                if prc == 0:
+                    ev.append("已自动把主线推到远端 origin/%s" % base)
+                    lrc = 0
+                else:
+                    bad.append("主线 %s 不在远端 origin，自动推也没成：%s" % (base, (pse or pso).strip()[:120]))
+            else:
+                bad.append("主线 %s 不在远端 origin（本地还没有提交）" % base)
+            if lrc != 0:
+                todo.append("把主线推上远端：git push -u origin HEAD:%s" % base)
+        if lrc == 0:
+            ev.append("主线 %s 在远端 origin" % base)
+    # CI：有没有如实写明
+    wfs = []
+    for d in (os.path.join(root, ".github", "workflows"), os.path.join(root, ".gitlab")):
+        if os.path.isdir(d):
+            for f in sorted(os.listdir(d)):
+                if f.endswith((".yml", ".yaml")):
+                    wfs.append(os.path.relpath(os.path.join(d, f), root))
+    fcheck = ""
+    if os.path.isfile(cp):
+        for line in read_text(cp).splitlines():
+            if line.strip().startswith("FAC_CHECK="):
+                fcheck = line.split("=", 1)[1].strip()
+    if os.path.isfile(os.path.join(root, ".gitlab-ci.yml")):
+        wfs.append(".gitlab-ci.yml")
+    if wfs or fcheck:
+        ev.append("CI：有" + ("（" + "、".join(wfs) + "）" if wfs else "（FAC_CHECK）"))
+    else:
+        ev.append("CI：没有（没有工作流，也没写 FAC_CHECK；要合并得自己配 .factory/land 或 CI）")
+    fp = fp_of(ev + bad + [file_fp(cp)])
+    if bad:
+        return {"status": "failed", "evidence": ev + bad, "fingerprint": fp,
+                "detail": "仓库没接好：" + "；".join(bad), "todo": "；".join(todo),
+                "command": "git push -u origin HEAD:%s" % cfg_base(root),
+                "expect": "主线在远端、.factory/config 合法、_tmp 已忽略、有没有 CI 写明"}
+    return {"status": "passed", "evidence": ev, "fingerprint": fp, "summary": "；".join(ev)}
+
+
+def check_p2(root):
+    fac = os.path.join(HERE, "fac")
+    src = read_text(fac)
+    if not re.search(r"(^|\n)\s*align\)", src):
+        return {"status": "passed", "evidence": ["没有 fac align 命令，跳过（有才查）"],
+                "fingerprint": fp_of("no-align"), "summary": "提示词不打架：没有 fac align 命令，跳过"}
+    rc, so, se = run(["bash", fac, "align", "--check"], cwd=root, timeout=60)
+    out = (so + se).strip()
+    if rc == 0:
+        return {"status": "passed", "evidence": ["fac align --check 通过" + (("：" + out[:200]) if out else "")],
+                "fingerprint": fp_of(out), "summary": "提示词不打架：fac align --check 通过"}
+    return {"status": "failed", "evidence": [out[:300] or ("退出 %s" % rc)], "fingerprint": fp_of(out),
+            "detail": "提示词打架：fac align --check 没过", "todo": "照 fac align --check 说的改提示词",
+            "command": "fac align --check", "expect": "fac align --check 退出 0"}
+
+
+def user_nod_ok(path):
+    t = read_text(path)
+    m = re.search(r"^## 用户点头\s*$([\s\S]*?)(?=^## |\Z)", t, re.M)
+    if not m:
+        return False, "没有“## 用户点头”一节"
+    body = m.group(1)
+    for line in body.splitlines():
+        s = line.strip().lstrip("-* ").strip()
+        if not s or s.startswith("<") or s in ("无", "没有"):
+            continue
+        if re.search(r"原话和日期|待补|待定|还没", s):
+            continue
+        return True, s[:160]
+    return False, "用户点头那一节没写用户原话"
+
+
+def check_p3(root, small=False):
+    goal = os.path.join(root, ".factory", "goal.md")
+    if not os.path.isfile(goal):
+        return {"status": "failed", "evidence": ["没有 .factory/goal.md"], "fingerprint": "",
+                "detail": "还没有 .factory/goal.md",
+                "todo": "照 %s 写 .factory/goal.md，把用户点头的原话写进“## 用户点头”；样子见 %s" % (
+                    os.path.join(SKILL, "assets", "templates", "goal.md"), os.path.join(SKILL, "assets", "examples", "goal.md")),
+                "command": "fac goal", "expect": "fac goal 通过，且“用户点头”里有用户原话"}
+    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "goal"], cwd=root, timeout=30)
+    gout = (so + se).strip()
+    nod_ok, nod_say = user_nod_ok(goal)
+    if rc == 0 and nod_ok:
+        return {"status": "passed", "evidence": ["fac goal 通过", "用户点头：" + nod_say],
+                "fingerprint": file_fp(goal), "summary": "目标写清楚了；用户点头有原话"}
+    if small:
+        txt = read_text(goal)
+        head = "\n".join(x for x in txt.splitlines()[:3] if x.strip() and not x.strip().startswith(">"))
+        if nod_ok and head.strip() and len(re.sub(r"^#\s*目标[：:]?", "", head).strip()) >= 2:
+            return {"status": "passed", "evidence": ["小活：目标一句话在", "用户点头：" + nod_say],
+                    "fingerprint": file_fp(goal), "summary": "目标一句话；用户点头有原话"}
+    why = gout.splitlines()[0] if rc != 0 and gout else ""
+    if not nod_ok:
+        why = (why + "；" if why else "") + nod_say
+    return {"status": "failed", "evidence": ([gout[:300]] if gout else []) + [nod_say],
+            "fingerprint": file_fp(goal), "detail": "目标还没说清：" + (why or "没过"),
+            "todo": "照 assets/templates/goal.md 写全 .factory/goal.md（“用户点头”写用户原话）；样子见 assets/examples/goal.md",
+            "command": "fac goal", "expect": "fac goal 通过，且“用户点头”里有用户原话"}
+
+
+def scope_path(root):
+    s = os.environ.get("FAC_SCOPE", "").strip()
+    if s:
+        return s if os.path.isabs(s) else os.path.join(root, s.lstrip("./"))
+    return os.path.join(root, ".factory", "versions.md")
+
+
+def check_p4(root):
+    p = scope_path(root)
+    if not os.path.isfile(p):
+        return {"status": "failed", "evidence": ["没有 .factory/versions.md"], "fingerprint": "",
+                "detail": "还没有版本规划 .factory/versions.md",
+                "todo": "照 assets/templates/plan/versions.md 建 .factory/versions.md，版本表里有一行最后一格写“在做”；样子见 assets/examples/versions.md",
+                "command": "fac start", "expect": ".factory/versions.md 里恰好一行状态是“在做”"}
+    doing = []
+    for line in read_text(p).splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cols) >= 2 and cols[-1] == "在做":
+            doing.append(cols[0])
+    if doing:
+        return {"status": "passed", "evidence": ["versions.md 在做：" + "、".join(doing)],
+                "fingerprint": file_fp(p), "summary": "这一版在做：" + "、".join(doing)}
+    return {"status": "failed", "evidence": ["versions.md 没有一行“在做”"], "fingerprint": file_fp(p),
+            "detail": ".factory/versions.md 的版本表里没有一行状态是“在做”",
+            "todo": "在 .factory/versions.md 版本表加一行（最后一格写“在做”）；模板 assets/templates/plan/versions.md，样子 assets/examples/versions.md",
+            "command": "fac start", "expect": "versions.md 有一行最后一格是“在做”"}
+
+
+def check_p5(root):
+    dirs = []
+    for pat in (".agents/skills/verify-*", ".claude/skills/verify-*"):
+        import glob
+        dirs += [d for d in glob.glob(os.path.join(root, pat)) if os.path.isdir(d)]
+    if not dirs:
+        return {"status": "failed", "evidence": ["没有 .agents/skills/verify-*"], "fingerprint": "",
+                "detail": "还没有验收 skill（.agents/skills/verify-*）",
+                "todo": "派一家工人照 references/acceptance-build.md 建验收 skill 和功能地图",
+                "command": "fac verifier <引擎>", "expect": "verify-check.sh 对 .agents/skills/verify-* 退出 0"}
+    outs = []
+    for d in dirs:
+        rc, so, se = run(["bash", os.path.join(HERE, "verify-check.sh"), d], cwd=root, timeout=30)
+        txt = (so + se).strip()
+        outs.append((d, rc, txt))
+        if rc == 0:
+            return {"status": "passed", "evidence": ["%s 过 verify-check：%s" % (os.path.relpath(d, root), txt)],
+                    "fingerprint": fp_of([file_fp(d), txt]), "summary": "验收手段齐：" + txt}
+    rel = os.path.relpath(dirs[0], root)
+    txt = outs[0][2] if outs else "verify-check 没过"
+    return {"status": "failed", "evidence": ["%s：%s" % (rel, txt[:300])], "fingerprint": fp_of(txt),
+            "detail": "验收 skill 不齐（%s）：%s" % (rel, txt.splitlines()[0] if txt else "没过"),
+            "todo": "补齐验收 skill：照 references/acceptance-build.md，fac verifier <引擎> 可以派人建",
+            "command": "fac verifier <引擎>", "expect": "verify-check.sh 对它退出 0"}
+
+
+def p6_evidence(root):
+    """P6 通过的现实证据：landed.tsv 里有 start-trial 的合并记录，且有回执。"""
+    lines = [l for l in read_text(os.path.join(root, "_tmp", "factory", "landed.tsv")).splitlines()
+             if l.strip() and "factory-start-trial" in l]
+    rdir = os.path.join(root, "_tmp", "factory", "receipts")
+    rec = []
+    try:
+        for f in sorted(os.listdir(rdir)):
+            if f.startswith("v2-"):
+                t = read_text(os.path.join(rdir, f))
+                if "start-trial" in t or "开工试跑" in t:
+                    rec.append(t.strip())
+    except OSError:
+        pass
+    return lines, rec
+
+
+def p6_fingerprint(root):
+    lines, rec = p6_evidence(root)
+    return fp_of([os.path.realpath(root)] + lines + rec)
+
+
+def p6_cache_ok(root):
+    fp = p6_fingerprint(root)
+    c = load_cache("p6.json")
+    if not isinstance(c, dict):
+        c = {}
+    e = c.get(os.path.realpath(root)) or {}
+    if e.get("fingerprint") == fp and e.get("pass"):
+        at = float(e.get("at") or 0)
+        if 0 <= time.time() - at < CACHE_TTL:
+            return True, fp, e
+    return False, fp, e
+
+
+def save_p6_cache(root, fp, evidence):
+    c = load_cache("p6.json")
+    if not isinstance(c, dict):
+        c = {}
+    c[os.path.realpath(root)] = {"at": time.time(), "iso": now_iso(), "fingerprint": fp, "pass": True,
+                                 "evidence": evidence[:6]}
+    save_cache("p6.json", c)
+
+
+def next_engine(root, role, not_engine=""):
+    cmd = ["bash", os.path.join(HERE, "fac"), "next", role]
+    if not_engine:
+        cmd += ["--not", not_engine]
+    rc, so, se = run(cmd, cwd=root, timeout=30)
+    first = (so or "").strip().split()
+    return first[0] if rc == 0 and first else ""
+
+
+def pick_author_engine(root):
+    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "next", "作者"], cwd=root, timeout=30)
+    first = (so or "").strip().split()
+    if rc == 0 and first:
+        return first[0]
+    cs = engine_candidates()
+    return cs[0] if cs else ""
+
+
+def write_trial_briefs(root):
+    au = pick_author_engine(root)
+    if not au:
+        return "", "没有可选的工人（先过 M2）"
+    acc = next_engine(root, "验收", au)
+    rev = next_engine(root, "审查", au)
+    if not acc:
+        acc = au
+    if not rev:
+        rev = au
+    qd = os.path.join(root, ".factory", "queue", "start-trial")
+    try:
+        os.makedirs(qd, exist_ok=True)
+    except OSError as e:
+        return "", str(e)
+    author_brief = (
+        "角色：作者\n"
+        "引擎：%s 开工试跑\n"
+        "资源：cpu=0.1 mem=0.1\n"
+        "类型：小改\n"
+        "时限：10 分钟\n"
+        "\n# 任务：开工试跑\n"
+        "这是开工流程 P6 的最小真活：在仓库根新建文件 START-TRIAL.md，写一行“开工试跑”，提交。不要改别的文件。\n" % au
+    )
+    accept_brief = (
+        "角色：验收\n"
+        "引擎：%s 开工试跑\n"
+        "作者工作树：_tmp/wt-start-trial\n"
+        "资源：cpu=0.1 mem=0.1\n"
+        "需要：无界面\n"
+        "时限：10 分钟\n"
+        "\n# 验收：开工试跑\n"
+        "确认 START-TRIAL.md 里写了“开工试跑”，留 verdict（VERIFIED / NOT_VERIFIED / INCONCLUSIVE）。\n"
+        "\n## 照样要能用的\n没有收紧\n" % acc
+    )
+    review_brief = (
+        "角色：审查\n"
+        "引擎：%s 开工试跑\n"
+        "工作树：_tmp/wt-start-trial\n"
+        "资源：cpu=0.1 mem=0.1\n"
+        "时限：10 分钟\n"
+        "\n# 审查：开工试跑\n"
+        "只审这一件最小改动：START-TRIAL.md 写了“开工试跑”。最后一行写结论：YES 或 NO。\n" % rev
+    )
+    # 写进 _tmp/factory/start-trial 作为源，再走 fac add 放进队列（保持派活只走队列）
+    fd = os.path.join(root, "_tmp", "factory", "start-trial")
+    try:
+        os.makedirs(fd, exist_ok=True)
+        with open(os.path.join(fd, "brief.md"), "w", encoding="utf-8") as f:
+            f.write(author_brief)
+    except OSError as e:
+        return "", str(e)
+    with open(os.path.join(qd, "accept.md"), "w", encoding="utf-8") as f:
+        f.write(accept_brief)
+    with open(os.path.join(qd, "review.md"), "w", encoding="utf-8") as f:
+        f.write(review_brief)
+    # 如果队列里已有同样的 brief（中途断了），不重复加
+    qb = os.path.join(qd, "brief.md")
+    if not os.path.isfile(qb):
+        rc, so, se = run(["bash", os.path.join(HERE, "fac"), "add", "start-trial"], cwd=root, timeout=60)
+        if rc != 0:
+            return "", ((so + se).strip() or ("fac add 退出 %s" % rc))
+    return au, ""
+
+
+def trial_ready(root):
+    ready = read_text(os.path.join(root, ".factory", "queue", "ready.tsv"))
+    return any(l.strip() and l.split("\t")[-1] == "start-trial" for l in ready.splitlines())
+
+
+def run_p6(root, log=None):
+    """真跑一件最小活到写、审、验、CI（合并）。返回 (ok, detail, evidence, stage)。"""
+    log = log or []
+    # 已有现实证据（中途断了/已合过）：直接算过
+    lines, rec = p6_evidence(root)
+    if lines and rec:
+        return True, "开工试跑已合并（现实证据在）", ["landed: " + lines[-1][:160], "回执在 _tmp/factory/receipts/"], ""
+    qd = os.path.join(root, ".factory", "queue", "start-trial")
+    ready_ok0 = trial_ready(root) and os.path.isfile(os.path.join(root, "_tmp", "factory", "start-trial-验收", "accept.tsv"))
+    ready_ok = ready_ok0
+    if not ready_ok:
+        # 准备队列任务书
+        au, err = write_trial_briefs(root)
+        if err:
+            return False, "准备试跑任务书失败：" + err, [], "准备"
+        # 若没有 accept/review 附件（比如上一轮跑过被清），补上
+        if not os.path.isfile(os.path.join(qd, "accept.md")) or not os.path.isfile(os.path.join(qd, "review.md")):
+            au2, err = write_trial_briefs(root)
+            if err:
+                return False, err, [], "准备"
+    try:
+        tmo = int(float(os.environ.get("FAC_START_P6_TMO", "300")))
+    except ValueError:
+        tmo = 300
+    start = time.time()
+    last_progress = start
+    last_sig = ""
+    stage = "写"
+    if not ready_ok0:
+        ready_ok = False
+    while (not ready_ok) and time.time() - start < tmo:
+        # 看 done/失败
+        if not os.path.isfile(os.path.join(qd, "brief.md")) and not any(
+                name.startswith("start-trial") for name in _queue_names(root)):
+            # 作者已出队，进入审/验阶段
+            stage = "审验"
+        rc, so, se = run([sys.executable, os.path.join(HERE, "pump.py"), "--root", root, "--step", "--max", "2"],
+                         cwd=root, timeout=60)
+        line = ""
+        for l in (so or "").splitlines():
+            if l.strip():
+                line = l
+        try:
+            js = json.loads(line) if line else {}
+        except ValueError:
+            js = {}
+        # ready.tsv 有 start-trial：审验过了
+        ready = read_text(os.path.join(root, ".factory", "queue", "ready.tsv"))
+        ready_ok = any("start-trial" in l.split("\t")[-1] for l in ready.splitlines() if l.strip())
+        # 检查错误事件（只认 start-trial 相关）
+        events = read_text(os.path.join(root, ".factory", "pump", "events.jsonl"))
+        bad_ev = ""
+        for l in events.splitlines():
+            try:
+                e = json.loads(l)
+            except ValueError:
+                continue
+            j = str(e.get("job") or "")
+            if j.startswith("start-trial") and e.get("reason") not in ("交活了", "验收 YES", "审查 YES", "可以合了"):
+                if e.get("reason") in ("验收 判不了", "验收 NO", "审查 NO", "审查 判不了", "任务书写错", "没有可选的工人", "开工没过", "工作树建不出", "环境失败第 2 次"):
+                    bad_ev = "%s：%s" % (e.get("reason"), str(e.get("action") or "")[:300])
+                    break
+        if bad_ev:
+            stg = stage
+            if "验收" in bad_ev:
+                stg = "验收"
+            elif "审查" in bad_ev:
+                stg = "审查"
+            elif "任务书" in bad_ev or "工人" in bad_ev or "工作树" in bad_ev:
+                stg = "写"
+            return False, "试跑走不通（%s）：%s" % (stg, bad_ev), [bad_ev], stg
+        # 看 worker out 失败（作者/验收/审查 rc 非 0 且没有后续）
+        if js.get("suspended"):
+            sus = [x for x in js.get("suspended") if str(x).startswith("start-trial")]
+            if sus:
+                stg = "验收" if any("验收" in str(x) for x in sus) else ("审查" if any("审查" in str(x) for x in sus) else "写")
+                return False, "试跑停在%s（被挂起：%s，看 .factory/pump/events.jsonl）" % (stg, "、".join(sus)), [], stg
+        if js.get("stop"):
+            return False, "试跑停了：" + str(js.get("stop"))[:300], [], stage
+        if ready_ok:
+            break
+        sig = json.dumps(js, ensure_ascii=False, sort_keys=True)
+        if js.get("launched") or not js.get("waiting"):
+            last_progress = time.time()
+        if sig != last_sig:
+            last_sig = sig
+        # 所有件都没了也不是 ready：可能 author 没配审验/出错；继续 pump 几步后看
+        time.sleep(float(os.environ.get("FAC_START_P6_POLL", "0.2")))
+    if not ready_ok and time.time() - start >= tmo:
+        return False, "试跑到时限（%s 秒）还没走完（停在 %s）" % (tmo, stage), [], stage
+    if not ready_ok:
+        return False, "试跑没走到待合并（审验没全过）", [], stage
+    # 开回执
+    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "receipt", "_tmp/wt-start-trial", "start-trial-验收"],
+                     cwd=root, timeout=60)
+    if rc != 0:
+        return False, "试跑验收过了但开不了回执：" + ((so + se).strip()[:300]), [], "回执"
+    # 合并（CI 在 land 里跑）
+    body = os.path.join(root, "_tmp", "factory", "start-trial", "land.md")
+    try:
+        with open(body, "w", encoding="utf-8") as f:
+            f.write("开工试跑：最小真活\n\n开工流程 P6 的试跑：新建 START-TRIAL.md，作者、审查、验收走完，过 CI 合并。\n")
+    except OSError as e:
+        return False, "写不出试跑合并说明：" + str(e), [], "CI"
+    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "land", "_tmp/wt-start-trial", "开工试跑：最小真活", body],
+                     cwd=root, timeout=180)
+    out = (so + se).strip()
+    if rc != 0:
+        stage = "CI" if re.search(r"CI|全新检出|没全绿|跑完|land 脚本|FAC_CHECK", out) else "合并"
+        return False, "试跑停在%s：%s" % (stage, out[-400:]), [out[-300:]], stage
+    lines, rec = p6_evidence(root)
+    if not lines:
+        return False, "试跑说合了，但 landed.tsv 里没有 start-trial 的记录", [], "合并"
+    ev = ["开工试跑从写到审、验、CI 合并走完：" + lines[-1][:160]]
+    if rec:
+        ev.append("回执：" + rec[-1][:200])
+    return True, "试跑一件走完", ev, ""
+
+
+def _queue_names(root):
+    qd = os.path.join(root, ".factory", "queue")
+    try:
+        return [n for n in os.listdir(qd) if os.path.isdir(os.path.join(qd, n))]
+    except OSError:
+        return []
+
+
+def check_p6(root, run_it=True):
+    cache_ok, fp, ce = p6_cache_ok(root)
+    lines, rec = p6_evidence(root)
+    if lines and rec:
+        ev = ["开工试跑已合并：" + lines[-1][:160]] + (["回执：" + rec[-1][:200]] if rec else [])
+        if not cache_ok:
+            save_p6_cache(root, fp, ev)
+        if run_it:
+            pass
+        return {"status": "passed", "evidence": ev, "fingerprint": fp, "summary": "试跑一件走完"}
+    if cache_ok:
+        return {"status": "passed", "evidence": ["缓存：" + now_iso() + " 前核过（有效期 7 天）"] + (ce.get("evidence") or []),
+                "fingerprint": fp, "summary": "试跑一件走完（缓存）"}
+    if not run_it:
+        return {"status": "failed", "evidence": ["P6 还没试跑过"], "fingerprint": fp,
+                "detail": "还没试跑过一件（P6）",
+                "todo": "跑 fac start，工厂会自动派一件最小的真活，从写到审、验、CI 走完",
+                "command": "fac start", "expect": "start-trial 走完写、审、验、CI 并合并"}
+    ok, detail, ev, stage = run_p6(root)
+    if ok:
+        lines, rec = p6_evidence(root)
+        fp2 = p6_fingerprint(root)
+        save_p6_cache(root, fp2, ev)
+        return {"status": "passed", "evidence": ev, "fingerprint": fp2, "summary": "试跑一件走完"}
+    return {"status": "failed", "evidence": ev or [detail], "fingerprint": p6_fingerprint(root),
+            "detail": detail, "todo": "照提示修好停在的那一步（%s），再跑 fac start" % (stage or "试跑"),
+            "command": "fac start", "expect": "最小的真活从写到审、验、CI 走完"}
+
+
+def step_check(root, sid, small=False, run_expensive=True, gate_mode=False):
+    if sid == "M1":
+        return check_m1(root)
+    if sid == "M2":
+        return check_m2(root, do_probe=run_expensive and not gate_mode, cache_only=gate_mode)
+    if sid == "P1":
+        return check_p1(root)
+    if sid == "P2":
+        return check_p2(root)
+    if sid == "P3":
+        return check_p3(root, small=small)
+    if sid == "P4":
+        return check_p4(root)
+    if sid == "P5":
+        return check_p5(root)
+    if sid == "P6":
+        return check_p6(root, run_it=run_expensive and not gate_mode)
+    return {"status": "failed", "evidence": ["未知步骤 " + sid], "fingerprint": ""}
+
+
+def fill_step(root, sid, res):
+    st = {"id": sid, "name": STEP_NAMES.get(sid, sid),
+          "status": res.get("status", "failed"),
+          "evidence": res.get("evidence") or [],
+          "at": now_iso(), "fingerprint": res.get("fingerprint", "")}
+    for k in ("detail", "todo", "command", "expect", "summary", "warning"):
+        if res.get(k):
+            st[k] = res[k]
+    return st
+
+
+def evaluate(root, tier=None, run_expensive=True, gate_mode=False, save=True):
+    prev = load_start(root)
+    if tier is None:
+        tier = prev.get("tier") if prev.get("tier") in ("full", "small") else "full"
+    small = tier == "small"
+    ids = STEPS_SMALL if small else STEPS_FULL
+    steps = []
+    first_fail = None
+    for sid in ids:
+        if first_fail:
+            steps.append({"id": sid, "name": STEP_NAMES.get(sid, sid), "status": "pending", "evidence": [], "at": now_iso(), "fingerprint": ""})
+            continue
+        res = step_check(root, sid, small=small, run_expensive=run_expensive, gate_mode=gate_mode)
+        st = fill_step(root, sid, res)
+        steps.append(st)
+        if st["status"] != "passed":
+            first_fail = st
+    old = bool(is_old_project(root))
+    data = {"version": 1, "fac_version": current_version(), "tier": tier,
+            "project": os.path.realpath(root), "updated_at": now_iso(), "steps": steps,
+            "legacy": old, "legacy_block_from": LEGACY_BLOCK_FROM,
+            "next": first_fail["id"] if first_fail else ""}
+    # 保留已记录的用户原话（只读出来展示；放行以 bypass.tsv 为准）
+    if prev.get("user_consent"):
+        data["user_consent"] = prev["user_consent"]
+    if save and (first_fail is None or run_expensive or old or os.path.isdir(os.path.join(root, ".factory"))):
+        save_start(root, data)
+    return data, first_fail
+
+
+def describe(step, small=False):
+    sid = step.get("id", "")
+    name = step.get("name", "")
+    lines = []
+    if step.get("status") == "failed":
+        lines.append("停在 %s %s：%s" % (sid, name, step.get("detail") or "没过"))
+        if step.get("todo"):
+            lines.append("要做：%s" % step["todo"])
+        if step.get("command"):
+            lines.append("敲：%s" % step["command"])
+        if step.get("expect"):
+            lines.append("过了的样子：%s" % step["expect"])
+        if step.get("warning"):
+            lines.append("提示：%s" % step["warning"])
+    else:
+        lines.append("%s %s：%s" % (sid, name, step.get("detail") or "没过"))
+    return "\n".join(lines)
+
+
+def bypass_file(root):
+    return os.path.join(root, "_tmp", "factory", "bypass.tsv")
+
+
+def append_bypass(root, gate, target, reason, when=None):
+    p = bypass_file(root)
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write("%s\t%s\t%s\t%s\n" % (when or now_iso(), gate, target, str(reason).replace("\t", " ").replace("\n", " ")))
+    except OSError:
+        pass
+
+
+def consent_rows(root):
+    rows = []
+    for line in read_text(bypass_file(root)).splitlines():
+        c = line.split("\t")
+        if len(c) >= 4 and c[1] == "开工":
+            rows.append((c[0], c[2], c[3]))
+    return rows
+
+
+def has_consent(root, job=None, need_user=False):
+    rows = consent_rows(root)
+    # 项目级：fac start --user 记 target=开工
+    for _, target, reason in rows:
+        if target in ("开工", "*", os.path.basename(root)):
+            if need_user:
+                if reason.startswith("用户原话："):
+                    return True, reason
+            else:
+                if reason.startswith("用户原话：") or reason.startswith("急："):
+                    return True, reason
+    if job:
+        for _, target, reason in rows:
+            if target == job:
+                if need_user:
+                    if reason.startswith("用户原话："):
+                        return True, reason
+                else:
+                    if reason.startswith("用户原话：") or reason.startswith("急："):
+                        return True, reason
+    return False, ""
+
+
+def record_user(root, quote, job=""):
+    q = (quote or "").strip()
+    if not q:
+        return False, "用户原话是空的，不收"
+    target = job or "开工"
+    append_bypass(root, "开工", target, "用户原话：" + q)
+    data = load_start(root)
+    data.setdefault("user_consent", []).append({"at": now_iso(), "target": target, "quote": q})
+    try:
+        os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+    except OSError:
+        pass
+    save_start(root, data)
+    return True, q
+
+
+def self_job(job):
+    j = job or ""
+    for k in SELF_JOBS:
+        if j == k or j.startswith(k + "-"):
+            return True
+    return False
+
+
+def thing_name(job):
+    for suf in ("-审查", "-验收", "-accept", "-review"):
+        if job.endswith(suf):
+            return job[:-len(suf)]
+    return job
+
+
+def small_running_things(root):
+    things = set()
+    qd = os.path.join(root, ".factory", "queue")
+    try:
+        for n in os.listdir(qd):
+            if os.path.isfile(os.path.join(qd, n, "brief.md")) and not self_job(n):
+                things.add(thing_name(n))
+    except OSError:
+        pass
+    try:
+        st = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    for job in (st.get("inflight") or {}) if isinstance(st, dict) else {}:
+        if not self_job(job):
+            things.add(thing_name(job))
+    ready = read_text(os.path.join(root, ".factory", "queue", "ready.tsv"))
+    for line in ready.splitlines():
+        cols = line.split("\t")
+        if cols and cols[-1].strip() and not self_job(cols[-1].strip()):
+            things.add(thing_name(cols[-1].strip()))
+    for line in read_text(os.path.join(root, "_tmp", "factory", "landed.tsv")).splitlines():
+        cols = line.split("\t")
+        if len(cols) >= 3 and cols[2].strip():
+            b = cols[2].strip()
+            if b.startswith("factory-"):
+                b = b[len("factory-"):]
+            if not self_job(b):
+                things.add(thing_name(b))
+    return things
+
+
+def can_auto_register(root):
+    """没过的项目不自动登记进调度室：只有老项目或真的全过才自动登记。"""
+    if os.path.isdir(os.path.join(root, ".factory")):
+        prev = load_start(root)
+        if prev.get("legacy") and old_allowed(root):
+            return True
+    if old_allowed(root):
+        return True
+    data, fail = evaluate(root, run_expensive=False, gate_mode=True, save=False)
+    return fail is None
+
+
+def project_gate(root, tier=None, gate_mode=True):
+    """给 fac add、直接放队列、泵收活共用的判定。返回 (allowed, steps, first_fail, warning, legacy)。"""
+    data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=gate_mode, save=True)
+    legacy = data.get("legacy")
+    warn = ""
+    if not first_fail:
+        return True, data.get("steps", []), None, warn, legacy
+    if legacy and old_allowed(root):
+        warn = "老项目（%s 之前就有 landed 记录）：开工流程还差 %s %s，这一版只提示不拦；%s 起会拦。先跑 fac start 补齐。" % (
+            current_version(), first_fail.get("id"), first_fail.get("name"), LEGACY_BLOCK_FROM)
+        return True, data.get("steps", []), first_fail, warn, legacy
+    return False, data.get("steps", []), first_fail, warn, legacy
+
+
+def gate_job(root, job, brief_text="", role="", source="pump", user_quote=""):
+    """job 放行判定：返回 (ok, message, warning)。没过的项目只放行开工自己要的活（建验收 skill、P6 试跑）。"""
+    if user_quote:
+        okq, q = record_user(root, user_quote, job if source in ("add", "queue") else "")
+        if not okq:
+            return False, q, ""
+    if self_job(job):
+        return True, "", ""
+    ok, steps, first_fail, warn, legacy = project_gate(root, gate_mode=True)
+    if ok:
+        # 小活一档：一共只许一件在跑（同一件的验收、审查算一件），第二件不收
+        sd = load_start(root)
+        if sd.get("tier") == "small" and not self_job(job):
+            have = small_running_things(root)
+            th = thing_name(job)
+            if have and th not in have:
+                msg = ("小活一档（fac start --小活）：一共只许一件在跑，现在已经有：%s。第二件不收。\n"
+                       "要接着做别的，改用全量开工流程：fac start --full" % "、".join(sorted(have)))
+                return False, msg, warn
+        if os.environ.get("FAC_URGENT"):
+            append_bypass(root, "开工", job, "急：" + os.environ["FAC_URGENT"].strip())
+        return True, "", warn
+    # 用户原话 / 急修：只认这两样，写理由不算
+    has, why = has_consent(root, job)
+    if not has and os.environ.get("FAC_URGENT"):
+        append_bypass(root, "开工", job, "急：" + os.environ["FAC_URGENT"].strip())
+        has, why = True, "急：" + os.environ["FAC_URGENT"].strip()
+    if has:
+        return True, "", "已记账（%s）：这次的活照走，开工流程还差 %s %s" % (why, first_fail.get("id"), first_fail.get("name"))
+    sid = first_fail.get("id", "")
+    name = first_fail.get("name", "")
+    detail = first_fail.get("detail") or "没过"
+    msg = ("开工流程没过，停在 %s %s：%s\n"
+           "先跑 fac start，过了这一步再来；开工这几步不能写理由绕过。\n"
+           "%s" % (sid, name, detail, describe(first_fail)))
+    return False, msg, warn
+
+
+def main(argv):
+    root = os.path.abspath(os.getcwd())
+    args = list(argv)
+    if "--root" in args:
+        i = args.index("--root")
+        if i + 1 < len(args):
+            root = os.path.abspath(args[i + 1])
+        del args[i:i + 2]
+    if args and args[0] == "gate":
+        # 内部用：start.py gate --job <活名> [--role <角色>] [--source add|queue|pump] [--user <原话>] [--brief <文件>]
+        job, role, source, uq, brief = "", "", "pump", "", ""
+        a = args[1:]
+        i = 0
+        while i < len(a):
+            if a[i] == "--job" and i + 1 < len(a):
+                job = a[i + 1]; i += 2
+            elif a[i] == "--role" and i + 1 < len(a):
+                role = a[i + 1]; i += 2
+            elif a[i] == "--source" and i + 1 < len(a):
+                source = a[i + 1]; i += 2
+            elif a[i] == "--user" and i + 1 < len(a):
+                uq = a[i + 1]; i += 2
+            elif a[i] == "--brief" and i + 1 < len(a):
+                brief = a[i + 1]; i += 2
+            else:
+                i += 1
+        ok, msg, warn = gate_job(root, job, read_text(brief) if brief else "", role, source, uq)
+        if msg:
+            print(msg, file=sys.stderr)
+        if warn:
+            print("提示：" + warn, file=sys.stderr)
+        return 0 if ok else GATE_EXIT
+    if args and args[0] == "consent":
+        uq = ""
+        job = ""
+        a = args[1:]
+        for i, x in enumerate(a):
+            if x in ("--user", "--ack") and i + 1 < len(a):
+                uq = a[i + 1]
+            if x == "--job" and i + 1 < len(a):
+                job = a[i + 1]
+        ok, why = record_user(root, uq, job)
+        if not ok:
+            print(why, file=sys.stderr)
+            return 2
+        print("已记：开工流程按用户原话放行（%s）。记在 _tmp/factory/bypass.tsv" % why)
+        return 0
+    # 正常 fac start：解析 --json / --小活 / --user / --ack / --tier
+    as_json = False
+    small = False
+    tier = None
+    uq = ""
+    a = list(args)
+    i = 0
+    while i < len(a):
+        x = a[i]
+        if x == "--json":
+            as_json = True; i += 1
+        elif x in ("--小活", "--small"):
+            small = True; tier = "small"; i += 1
+        elif x in ("--全量", "--full"):
+            tier = "full"; i += 1
+        elif x in ("--user", "--ack") and i + 1 < len(a):
+            uq = a[i + 1]; i += 2
+        elif x.startswith("--user=") or x.startswith("--ack="):
+            uq = x.split("=", 1)[1]; i += 1
+        elif x in ("-h", "--help"):
+            print("用法：fac start [--json] [--小活] [--user <用户原话>]")
+            return 0
+        else:
+            print("不认识的参数：%s。用法：fac start [--json] [--小活] [--user <用户原话>]" % x, file=sys.stderr)
+            return 2
+    if uq:
+        ok, why = record_user(root, uq)
+        if not ok:
+            print(why, file=sys.stderr)
+            return 2
+        print("已记：开工流程按用户原话放行（%s）。记在 _tmp/factory/bypass.tsv" % why)
+        data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=False, save=False)
+        if as_json:
+            print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print("开工流程按用户原话放行；还没补的步骤：%s" % (
+                ("停在 " + first_fail["id"] + " " + first_fail["name"] + "：" + (first_fail.get("detail") or "")) if first_fail else "没有"))
+        return 0
+    # 记住这一档
+    if tier is not None:
+        data0 = load_start(root)
+        data0["tier"] = tier
+        if os.path.isdir(os.path.join(root, ".factory")):
+            save_start(root, data0)
+    elif small:
+        tier = "small"
+    data, first_fail = evaluate(root, tier=tier, run_expensive=True, gate_mode=False, save=True)
+    legacy = bool(data.get("legacy"))
+    old_ok = legacy and old_allowed(root)
+    urgent = bool(os.environ.get("FAC_URGENT"))
+    if urgent and first_fail:
+        append_bypass(root, "开工", "开工", "急：" + os.environ["FAC_URGENT"].strip())
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        if not first_fail:
+            if data.get("tier") == "small":
+                print("开工流程全过（小活一档：M1 M2 P1 P3）。一共只许一件在跑，不许发版。可以开工：fac add <活名>")
+            else:
+                print("开工流程全过（%s）。可以开工：fac add <活名>" % " ".join(STEPS_FULL))
+            # 把 M2 的提示（只有一家时提示可再装一家）也带出来
+            for st in data.get("steps", []):
+                if st.get("id") == "M2" and st.get("warning"):
+                    print("提示：" + st["warning"])
+        elif old_ok:
+            print("开工流程：老项目（%s 之前就有 landed 记录），这一版只提示不拦，%s 起会拦。" % (current_version(), LEGACY_BLOCK_FROM))
+            print(describe(first_fail))
+        elif urgent:
+            print("FAC_URGENT=%s：急修照走，开工流程还没收完。" % os.environ["FAC_URGENT"])
+            print(describe(first_fail))
+        else:
+            print(describe(first_fail))
+            print("过了再跑：fac start")
+    if not first_fail:
+        return 0
+    if old_ok or urgent:
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
