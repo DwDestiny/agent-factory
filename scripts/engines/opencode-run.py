@@ -36,6 +36,15 @@ try:
     exit_grace = float(os.environ.get("FAC_OPENCODE_EXIT_GRACE", "60"))
 except ValueError:
     exit_grace = 60.0
+
+
+def env_s(name, default):
+    """环境里写的秒数；没写、写坏了用默认。"""
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return float(default)
+
 try:
     retry_base = float(os.environ.get("FAC_OPENCODE_RETRY_BASE", "15"))
 except ValueError:
@@ -234,6 +243,8 @@ def is_compaction_continue(ev):
     return bool(meta.get("compaction_continue"))
 
 
+# 免费额度用完（按机器的出口地址算，别的机器可能还能用）：opencode 自己会一直等，这里认出来就收手
+FREE_RE = re.compile(r"(?i)free usage limit reached|usage limit reached")
 RL_RE = re.compile(r"(?i)(\b429\b|rate[\s_-]*limit|too[\s_-]*many[\s_-]*requests)")
 ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?")
 
@@ -382,13 +393,17 @@ last_rl_events = []
 last_rl_stderr = ""
 timed_out = False
 exhausted = False
+free_out = False
+free_grace = env_s("FAC_OPENCODE_FREE_GRACE", 60)    # 看到“额度用完”以后再等这么久，没动静才收
+silent_s = env_s("FAC_OPENCODE_SILENT_S", 900)       # 开跑这么久一个事件都没有，当没起来
 
 while True:
     if time.monotonic() >= deadline:
         timed_out = True
         break
     attempt = retries_done + 1
-    args = ["opencode", "run", "--pure", "--auto", "-m", model, "--variant", variant, "--format", "json"]
+    args = ["opencode", "run", "--pure", "--auto", "-m", model, "--variant", variant, "--format", "json",
+            "--print-logs", "--log-level", "ERROR"]   # 免费额度用完时它不报错、不退出，只在日志里写一句就干等
     if session_id:
         args += ["-s", session_id]
     elif attempt > 1:
@@ -446,6 +461,11 @@ while True:
     attempt_rl_stderr = ""
     attempt_stderr_all = ""
     attempt_last_type = None
+    free_at = None          # 最近一次看到“额度用完”的时刻；之后又有动静就不算
+    free_line = ""
+    free_limited = False
+    silent = False
+    attempt_t0 = time.monotonic()
 
     while True:
         mono = time.monotonic()
@@ -456,6 +476,14 @@ while True:
             break
         if alive and stop_seen_at is not None and mono - stop_seen_at >= exit_grace:
             hung_after_stop = True
+            kill_proc(proc)
+            break
+        if free_at is not None and (mono - free_at >= free_grace or not alive):
+            free_limited = True
+            kill_proc(proc)
+            break
+        if alive and not attempt_events and mono - attempt_t0 >= silent_s:
+            silent = True
             kill_proc(proc)
             break
         if (not alive) and out_done and err_done:
@@ -484,6 +512,10 @@ while True:
                     typ = ev.get("type")
                     attempt_last_type = typ
                     last_event_type = typ
+                    if typ != "error":
+                        free_at = None
+                    elif FREE_RE.search(line_s):
+                        free_at, free_line = time.monotonic(), line_s
                     if typ == "text":
                         part = ev.get("part")
                         txt = None
@@ -525,6 +557,8 @@ while True:
                 ef.write(line_s + "\n")
             if RL_RE.search(line_s):
                 attempt_rl_stderr += line_s + "\n"
+            if FREE_RE.search(line_s) and free_at is None:
+                free_at, free_line = time.monotonic(), line_s
         elif kind == "out_eof":
             out_done = True
         elif kind == "err_eof":
@@ -601,6 +635,24 @@ while True:
         write_usage()
         sys.exit(124)
 
+    if free_limited and not attempt_stop_finished:
+        rate_limited_any = True
+        exhausted = True
+        free_out = True
+        last_rl_stderr = free_line
+        try:
+            with open(RATELIMIT, "a", encoding="utf-8") as f:
+                f.write("%s %s\n" % (int(now_epoch()), free_line[:500]))
+        except OSError:
+            pass
+        break
+    if silent:
+        say_err("开跑 %d 秒一个字都没有，收掉了，不算做成" % int(silent_s))
+        write_engine_fault("上游故障", "opencode 开跑 %d 秒没有任何输出" % int(silent_s))
+        raw_f.close()
+        write_usage()
+        sys.exit(1)
+
     # 判断这次是不是撞了限流：error 事件明说 429；或者进程没做成且 stderr 里有 429
     succeeded_attempt = bool(last_text) and last_event_type != "error" and attempt_last_type != "error"
     attempt_rl = attempt_rl_event
@@ -637,12 +689,15 @@ while True:
     break
 
 if exhausted:
-    say_err("连续限流（429），最多接了 %d 次仍不行；写 cooldown 和 quota-exhausted.txt" % MAX_RETRIES)
+    if free_out:
+        say_err("免费额度用完了（按这台机器算），不干等；写 cooldown 和 quota-exhausted.txt")
+    else:
+        say_err("连续限流（429），最多接了 %d 次仍不行；写 cooldown 和 quota-exhausted.txt" % MAX_RETRIES)
     now = now_epoch()
     recover = parse_recovery(last_rl_events, last_rl_stderr, now)
     if recover is None:
         recover = int(now + 3600)
-        why = "限流，一小时后重试"
+        why = "免费额度用完（按机器算），一小时后重试" if free_out else "限流，一小时后重试"
     else:
         why = "限流，到点恢复"
     try:
@@ -650,7 +705,8 @@ if exhausted:
     except OSError:
         pass
     try:
-        write_text(QUOTA, "opencode 被限流（429），最多接 %d 次仍不行；恢复时刻 %d（%s）。\n" % (MAX_RETRIES, recover, why))
+        write_text(QUOTA, ("opencode %s；恢复时刻 %d。\n" % (why, recover)) if free_out else
+                   "opencode 被限流（429），最多接 %d 次仍不行；恢复时刻 %d（%s）。\n" % (MAX_RETRIES, recover, why))
     except OSError:
         pass
     raw_f.close()

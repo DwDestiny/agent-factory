@@ -68,6 +68,22 @@ if mode in ("always429", "always429_default"):
         ev["error"]["data"] = {"retryAfter": 120}
     emit(ev)
     sys.exit(1)
+FREE = 'level=ERROR message="stream error" error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode"'
+if mode == "free_wait":       # 免费额度用完：不报事件、不退，只往日志里写一句就干等
+    print(FREE, file=sys.stderr, flush=True)
+    time.sleep(30)
+    sys.exit(0)
+if mode == "free_then_ok":    # 看到过那一句，可后面又接着干完了
+    print(FREE, file=sys.stderr, flush=True)
+    time.sleep(0.5)
+    emit({"type": "step_start", "sessionID": sid})
+    time.sleep(2)
+    emit({"type": "text", "sessionID": sid, "part": {"text": "还是做完了"}})
+    emit({"type": "step_finish", "sessionID": sid, "part": {"reason": "stop", "tokens": {"total": 3, "input": 2, "output": 1, "cache": {"read": 0}}}})
+    sys.exit(0)
+if mode == "silent":
+    time.sleep(30)
+    sys.exit(0)
 if mode in ("compact", "compact_end"):   # 上下文满了自动压缩：摘要、stop、opencode 自己塞一句，隔一会儿才开新的一步
     emit({"type": "step_start", "sessionID": sid})
     emit({"type": "text", "sessionID": sid, "part": {"text": "## Objective 压缩摘要"}})
@@ -125,6 +141,14 @@ b="$(grep -oE '"--variant", "[a-z]+"' "$T/ocvar" | tr -d '"\n ')"
 FAC_OPENCODE_EXIT_GRACE=1 FAKE_OC_MODE=compact "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutc1" 20 >/dev/null 2>&1; a=$?
 FAC_OPENCODE_EXIT_GRACE=1 FAKE_OC_MODE=compact_end "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutc2" 20 >/dev/null 2>&1; b=$?
 [ "$a" = 0 ] && [ "$(cat "$T/ocoutc1/stdout.txt")" = "压缩后做完了" ] && ! grep -q '收掉了' "$T/ocoutc1/stderr.txt" && [ "$b" != 0 ] && [ ! -s "$T/ocoutc2/stdout.txt" ]; ok "opencode 上下文满了自动压缩：等它接着干完，报告取最后那句；压缩完就断的不算做成（${a} ${b}）" $?
+
+# 2d. 免费额度用完时 opencode 只在日志里写一句就干等：认出来就收手退 75、写冷却；后来又有动静的不收；开跑一直没一个字的也收，算上游故障
+#     （负向核对：不带 --print-logs 或不认那一句，第一条要等到时限退 124，红；不看后来的动静，第二条被误收，红；不管没动静的，第三条退 124，红）
+FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutf1" 12 >/dev/null 2>&1; a=$?
+FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_then_ok "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutf2" 20 >/dev/null 2>&1; b=$?
+FAC_OPENCODE_SILENT_S=1 FAKE_OC_MODE=silent "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutf3" 12 >/dev/null 2>&1; c=$?
+tail -1 "$T/oclog" | grep -q -- '--print-logs'; d=$?
+[ "$a" = 75 ] && grep -q '免费额度用完' "$T/ocoutf1/cooldown" && grep -q '免费额度用完' "$T/ocoutf1/quota-exhausted.txt" && [ "$b" = 0 ] && [ "$(cat "$T/ocoutf2/stdout.txt")" = "还是做完了" ] && [ "$c" = 1 ] && grep -q '^上游故障' "$T/ocoutf3/engine-fault.txt" && [ "$d" = 0 ]; ok "opencode 免费额度用完不干等：认出来退 75、写冷却；又有动静的不收；一直没一个字的算上游故障（${a} ${b} ${c} ${d}）" $?
 
 # 2e. 上游明说工人毛病：404 model_not_found 写“下架”，502 写“上游故障”，401 写“登录失效”到 engine-fault.txt；普通的 error 事件不写
 #     （负向核对：classify_engine_fault 少认一类，对应文件没有或种类错，红；普通 boom 也写，红）
