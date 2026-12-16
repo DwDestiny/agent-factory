@@ -9,4 +9,5 @@ scripts/fac:220:raw-worktree:bc4cbd1a 这一行就是边界闸在工作树上的
 scripts/placing.py:2109:raw-esc:ddf9af83 边界闸 safe_text 的实现本身：这条正则就是用来删掉 ANSI 转义序列的
 scripts/placing.py:2285:raw-rmtree:3ee71ba3 边界闸 guard_remove 的实现本身：guard_path 核过真路径、在用和软链接以后才 rmtree
 scripts/portability.py:311:raw-rmtree:33c26720 portability.py 负向核对自己 mktemp 的临时目录，收尾删掉
-# 上限：6
+scripts/start.py:728:raw-delete:74b71baf 这是打印给用户敲的一条命令串（两头打架时叫用户把主线上那份 .factory 拿掉）：git rm --cached 只动索引、不删文件，脚本自己不删任何东西，没有可走的 guard
+# 上限：7

@@ -838,7 +838,7 @@ def cmd_status(root=""):
     if names:
         say("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
         for n in names:
-            print("{}：{}".format(n, quota.report_line(n)))
+            say("{}：{}".format(n, quota.report_line(n)))
     else:
         say("今天各家接的件数：还没有")
     return 0

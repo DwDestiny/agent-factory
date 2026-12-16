@@ -2214,10 +2214,11 @@ def main(argv):
         if not rows:
             print("没有已经过去的叫醒")
             return 0
-        for r in rows:
+        for r in rows:   # 给人看的文字（可能是工人报告里抄来的）：先过边界闸，控制字符不走终端
+            cnt = placing.parse_uint(r.get("count"), 1)   # 账里写坏的次数当 1
             print("过期：{}（{}）{}：{}（{}）{}".format(
-                r.get("t") or "", (r.get("job") or "整个项目"), r.get("reason") or "", r.get("action") or "",
-                r.get("why") or ("明细").strip(), "，共 {} 条".format(r.get("count")) if int(r.get("count", 1) or 1) > 1 else ""))
+                placing.safe_text(r.get("t") or "", False), placing.safe_text(r.get("job") or "整个项目", False), placing.safe_text(r.get("reason") or ""),
+                placing.safe_text(r.get("action") or ""), placing.safe_text(r.get("why") or "明细"), "，共 {} 条".format(cnt) if cnt > 1 else ""))
         return 0
     if args.add:
         return queue_add(args.root, args.add[0], args.add[1], args.set)

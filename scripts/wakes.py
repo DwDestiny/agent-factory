@@ -714,10 +714,7 @@ def _read_pending(root):
 def _write_pending(root, rows):
     p = pending_path(root)
     if not rows:
-        try:
-            os.unlink(p)
-        except OSError:
-            pass
+        placing.guard_remove(root, p)   # 先过边界闸：取真路径，在用的、看不清的留着（没有当成功）
         return
     _atomic_write(p, json.dumps(rows, ensure_ascii=False, sort_keys=True) + "\n")
 
@@ -1380,8 +1377,7 @@ def sweep_running(root, now=None):
             if len(f) < 6:
                 # 写坏的行不动，别误删刚写到一半的登记（满一小时后再说）
                 try:
-                    if now - os.path.getmtime(path) > 3600:
-                        os.unlink(path)
+                    if now - os.path.getmtime(path) > 3600 and placing.guard_remove(root, path)[0]:   # 先过边界闸：在用的、看不清的留着
                         removed.append(name)
                 except OSError:
                     pass
@@ -1422,11 +1418,8 @@ def sweep_running(root, now=None):
             out = f[4] if len(f) > 4 else ""
             if _out_is_remote(root, job, eng, out):
                 continue   # 远程活还在跑的不清
-            try:
-                os.unlink(path)
+            if placing.guard_remove(root, path)[0]:   # 先过边界闸：取真路径，在用的、看不清的留着
                 removed.append(name)
-            except OSError:
-                pass
         except Exception:
             continue
     return removed
