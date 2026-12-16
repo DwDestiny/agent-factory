@@ -101,8 +101,8 @@ miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_t
 # 自检开头先把外面带进来的 FAC_ 变量全清掉：派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着会误红（负向核对：拿掉那行 unset，这条红）
 sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自检开头把 FAC_ 开头的变量全清掉，外面带来的绕闸变量不让自检误红" $?
 
-# 借用别家平台机器的接法不进公开仓库，只放本机插件：仓库里（不含 _tmp、.git）出现这些词就红。词拆开拼，守卫自己不能带着它们
-dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git -- "${dw}-box|${dw}-agent|cloud""-slots|${dw} ssh|${dw} --cloud|云端""位" "$H" | cut -c1-120)"
+# 借用别家平台机器的接法不进公开仓库，只放本机插件：仓库里（不含 _tmp、.git，和 .factory 下被忽略的运行日志 pump、queue）出现这些词就红。词拆开拼，守卫自己不能带着它们
+dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git --exclude-dir=pump --exclude-dir=queue -- "${dw}-box|${dw}-agent|cloud""-slots|${dw} ssh|${dw} --cloud|云端""位" "$H" | cut -c1-120)"
 [ -z "$leak" ]; ok "仓库里没有借用别家平台机器的专属接法（类型名、旧登记文件、命令、说法都不出现）$leak" $?
 ! grep -hoE '(src="|\]\()https?://[^")]*' "$H/README.md" "$H/README.en.md" | LC_ALL=C grep -q '[^ -~]' && head -30 "$H/README.md" | grep -q '^npx ' && head -30 "$H/README.en.md" | grep -q '^npx '; ok "README 图片地址没夹中文，安装命令在最前面" $?
 
