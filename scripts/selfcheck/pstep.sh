@@ -721,4 +721,94 @@ jstop
 [ "$a$b$c$d$e$g" = 000000 ]; ok "两半联调：常驻循环真叫泵，两个项目各派各的；循环被杀、重起，在跑的活做完、不重派；fac pump 等到事件就退" $?
 git worktree remove --force _tmp/wt-pjone 2>/dev/null; git worktree remove --force _tmp/wt-pjslow 2>/dev/null; rm -rf "$T/r2"
 
+# ps22. 等额度时队列里改了同名任务书（第 2 轮）：只在真等额度（placing.quota_waiting）且内容与派它时不同时删等额度登记顶掉旧的一轮，
+#       旧的退 75；finalize_one 把被顶了的收掉，不当失败/额度尽、不叫醒、不占换场所重派与额度的次数，随后按新任务书只再派一次；任务书没改照旧等；
+#       恰好醒了（登记已没、进程已在干活）的不派第二份，等它跑完照老办法收。
+#       （负向核对，每条都真的改坏一次看它变红：① dispatch_one 不删等额度登记——登记还在、旧的永远等不到点，①红；另断言里“旧的一轮不等了”要求你在状态的 waiting 里认出来）。
+#       ② finalize_one 把被顶了的当失败（关掉 superseded 那条支路）——事件出现“环境失败第 2 次”，①红（实测 j=1）。
+#       ③ finalize_one 只看 superseded 记号、不核对退出码 75 与日志“已经换别家接手”——单独改坏后 ①②③ 仍全绿：说明这个双保险在夹具里靠 dispatch_one 那句 `if not os.path.exists(qf)` 兜着，单独坏 finalize 一处还挡得住；
+#        要让它红得把 dispatch_one 那句反过来（登记恰好先被它自己拿走时反而记被顶了）才看得出来——实测 ① d/e 红（没记 superseded / 没说旧的一轮不等了）。
+#       ④ 内容没变也删——②登记没了，红；⑤ 已醒的也顶（不看 placing.quota_waiting 直接删）——③ launched 非空 / superseded 被记，红。
+cat > "$EN/w" <<'EW'
+#!/usr/bin/env bash
+out="$3"; job=$(basename "$(dirname "$out")")
+if [ -f "$1/_tmp/released" ]; then
+  : > "$out/awake-started"
+  sleep "${W_SLEEP:-0}"
+  echo "$job 干活" >> "$1/change.txt"; git -C "$1" add change.txt 2>/dev/null && git -C "$1" commit -qm "$job 干活" 2>/dev/null || :
+  printf '报告\n' > "$out/stdout.txt"; echo 0 > "$out/rc"; exit 0
+fi
+dur=3600; case "$job" in *psq3*) dur=6;; esac
+printf '%s %s\n' "$(( $(date +%s) + dur ))" "额度用完" > "$out/cooldown"
+exit 1
+EW
+chmod +x "$EN/w"
+export FAC_QUOTA_POLL=0.2 FAC_QUOTA_JITTER=0
+regq() { [ -n "$(ls _tmp/factory/quota-wait/$1@w 2>/dev/null)" ]; }
+supq() { python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["inflight"][sys.argv[2]].get("superseded") else 1)' .factory/pump/state.json "$1"; }
+tallyjq() { grep -c "\"job\":\"$1\"" _tmp/factory/tally.jsonl 2>/dev/null || echo 0; }
+
+# ① 真等额度时改了任务书：删登记顶掉旧的，只按新任务书再跑一次
+cln; rm -f _tmp/factory/tally.jsonl "$CF/cooldown/w" "$CF/near-limit/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq1 _tmp/factory/psq1
+qjob psq1 作者 w 0.5 ""
+runstep 1; waitfor 'regq psq1' 120; a=$?
+python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; sys.exit(0 if placing.quota_waiting(sys.argv[2],"psq1","w") else 1)' "$H" "$PWD"; b=$?
+mkdir -p .factory/queue/psq1; printf '角色：作者\n引擎：w 自检\n资源：cpu=0.5 mem=1\n# 任务\n第二轮\n' > .factory/queue/psq1/brief.md
+runstep 1
+regq psq1 && c=1 || c=0
+supq psq1; d=$?
+hasf "$(python3 -c 'import json; print(list(json.load(open(".factory/pump/state.json")).get("waiting",{}).values()))')" "旧的一轮不等了"; e=$?
+gone
+ii=0; while [ "$(tallyjq psq1)" != 2 ] && [ $ii -lt 60 ]; do runstep 1; sleep 0.3; ii=$((ii+1)); done
+[ "$(tallyjq psq1)" = 2 ]; f=$?
+waitfor '[ -s _tmp/factory/psq1/brief.run.md ] && grep -q 第二轮 _tmp/factory/psq1/brief.run.md' 120; g=$?
+[ "$(grep -c 第二轮 _tmp/factory/psq1/brief.run.md)" = 1 ]; h=$?
+ii=0; while [ $ii -lt 60 ]; do python3 -c 'import json,sys; sys.exit(0 if not json.load(open(".factory/pump/state.json")).get("inflight") else 1)' && break; runstep 1; sleep 0.3; ii=$((ii+1)); done
+python3 -c 'import json,sys; sys.exit(0 if not json.load(open(".factory/pump/state.json")).get("inflight") else 1)'; i2=$?
+! grep -q '"reason": "额度尽"' .factory/pump/events.jsonl 2>/dev/null && ! grep -q '"reason": "环境失败第 2 次"' .factory/pump/events.jsonl 2>/dev/null; j=$?
+stt="$(python3 -c 'import json; s=json.load(open(".factory/pump/state.json")); print("env" in s.get("env_retries",{}), "psq1" in s.get("env_retries",{}), "psq1" in s.get("quota_times",{}), "psq1" in s.get("quota_hold",{}))')"
+[ "$stt" = "False False False False" ]; k=$?
+[ -f _tmp/wt-psq1/change.txt ]; l=$?
+echo "--ps22① a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i2=$i2 j=$j k=$k l=$l stt=$stt"
+[ "$a$b$c$d$e$f$g$h$i2$j$k$l" = 000000000000 ]; r1=$?
+[ $r1 = 0 ] || { echo "--ps22① step.out--"; cat "$T/step.out"; echo "--state--"; cat .factory/pump/state.json; echo "--events--"; cat .factory/pump/events.jsonl 2>/dev/null; ls _tmp/factory/quota-wait 2>/dev/null; }
+ok "泵一步·等额度改任务书顶掉旧的一轮：删登记、旧的退75、新任务书只跑一次，不当失败/额度尽不叫醒、不占次数" $r1
+cln; rm -f "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq1 _tmp/factory/psq1
+
+# ② 真等额度、任务书内容没变：照旧等，不派第二份
+cln; rm -f _tmp/factory/tally.jsonl "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq2 _tmp/factory/psq2
+qjob psq2 作者 w 0.5 ""
+cp .factory/queue/psq2/brief.md "$T/psq2.brief.bak"
+runstep 1; waitfor 'regq psq2' 120; a=$?
+mkdir -p .factory/queue/psq2; cp "$T/psq2.brief.bak" .factory/queue/psq2/brief.md   # 原样放回同一份：fac 给 _tmp 那份补的时限行不算改过（负向核对：拿 _tmp 那份盖回，hash 变了误当改过顶掉它，登记没了，红）
+runstep 1; runstep 1; runstep 1
+regq psq2; b=$?
+supq psq2 && c=1 || c=0
+[ "$(tallyjq psq2)" = 1 ]; d=$?
+python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; sys.exit(0 if placing.quota_waiting(sys.argv[2],"psq2","w") else 1)' "$H" "$PWD"; e=$?
+echo "--ps22② a=$a b=$b c=$c d=$d e=$e"
+[ "$a$b$c$d$e" = 00000 ]; r2=$?
+[ $r2 = 0 ] || { cat "$T/step.out"; cat .factory/pump/state.json; }
+ok "泵一步·等额度任务书没改照旧等：登记在、进程活着、不派第二份、不顶" $r2
+killsteps; cln; rm -f "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq2 _tmp/factory/psq2
+
+# ③ 恰好醒了（登记已没、进程已在干活）且任务书改了：不派第二份，等它跑完
+cln; rm -f _tmp/factory/tally.jsonl "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq3 _tmp/factory/psq3
+export W_SLEEP=4
+qjob psq3 作者 w 0.5 ""
+runstep 1; waitfor 'regq psq3' 120; a=$?
+mkdir -p _tmp/wt-psq3/_tmp; : > _tmp/wt-psq3/_tmp/released
+waitfor '[ ! -f _tmp/factory/quota-wait/psq3@w ] && [ -e _tmp/factory/psq3/out-w/awake-started ]' 150; b=$?
+mkdir -p .factory/queue/psq3; printf '角色：作者\n引擎：w 自检\n资源：cpu=0.5 mem=1\n# 任务\n第二轮\n' > .factory/queue/psq3/brief.md
+runstep 1; J="$(jj)"; hasf "$J" '"launched": []'; c=$?
+supq psq3 && d=1 || d=0
+sleep 1; runstep 1; J="$(jj)"; hasf "$J" '"launched": []'; e=$?
+echo "--ps22③ a=$a b=$b c=$c d=$d e=$e"
+[ "$a$b$c$d$e" = 00000 ]; r3=$?
+[ $r3 = 0 ] || { cat "$T/step.out"; cat .factory/pump/state.json; }
+ok "泵一步·恰好醒了已在干活：登记没了不顶、不派第二份，等它跑完照老办法收" $r3
+unset W_SLEEP
+killsteps; cln; rm -f "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq3 _tmp/factory/psq3
+unset FAC_QUOTA_POLL FAC_QUOTA_JITTER
+
 cln; rm -rf "$CF/dispatch"; printf 'FAC_UI=no\n' > .factory/config
