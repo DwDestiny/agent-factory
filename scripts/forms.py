@@ -841,6 +841,19 @@ def cmd_verdict(args):
     return rc
 
 
+def cmd_source(args):
+    if len(args) != 1:
+        return 2
+    res, err = load_json_file(args[0])
+    if err or not isinstance(res, dict):
+        return 1
+    src = res.get("source")
+    if src in SOURCES:
+        print(src)
+        return 0
+    return 1
+
+
 def main(argv):
     if len(argv) < 2:
         sys.stderr.write("用法：forms.py <worker|config|collect|verdict> …\n")
@@ -854,6 +867,11 @@ def main(argv):
         return cmd_collect(args)
     if cmd == "verdict":
         return cmd_verdict(args)
+    if cmd == "source":
+        return cmd_source(args)
+    if cmd == "rolestep" and len(args) == 1:
+        print(role_step(args[0]))
+        return 0
     sys.stderr.write("没有这个入口：%s\n" % cmd)
     return 2
 
