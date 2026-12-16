@@ -136,6 +136,21 @@ def gen_judges(root, thing, author_text, engine, placed):
     return out
 
 
+def split_body(lines):
+    """任务书分成头部行和正文：第一个标题行（# 开头）起是正文。"""
+    for i, line in enumerate(lines):
+        if re.match(r"^#{1,6}\s", line):
+            return lines[:i], "\n".join(lines[i:])
+    return lines, ""
+
+
+def embedded_brief(text):
+    """原任务书嵌进另一份时，头部行改成引用：顶格留在前 80 行会被当成这一件的队列头部（角色/资源重复、引擎被写回作者那家）。"""
+    lines, body = split_body((text or "").split("\n"))
+    quoted = ["> " + x if x.strip() else x for x in lines]
+    return "\n".join(quoted + ([body] if body else []))
+
+
 def ui_default(root, text):
     """生成的验收件要补的“需要：”行。验收件界面这一项二选一必写（缺了泵不派）：作者任务书的需要行里有“界面验收”或“无界面”、
     项目 .factory/config 写了 FAC_UI 的不补（空串）；都没有补“无界面”（作者活没要界面）。"""
@@ -177,8 +192,8 @@ def gen_accept(root, thing, text, engine):
             "## 只有真环境才验得出的\n替身验不出的写进 must-real.txt；没有写“无”。\n\n"
             "报告里问题按“[阻断|中|低] 文件:行 什么情况下 → 出什么错。证据。怎样算改好”一行一条；末尾单独一行“结论：YES”或“结论：NO”。\n\n"
             "## 原任务书全文\n{text}\n").format(header=judge_header(text, "验收", "单件验收"), thing=thing, engine=engine or "另一家",
-                                                   report=latest_report_dir(thing), conds=conds or "（任务书没单列判据，按“要做”逐条核）", todo=todo or "（任务书没列）", text=text,
-                                                   need=ui_default(root, text), still=still)
+                                                  report=latest_report_dir(thing), conds=conds or "（任务书没单列判据，按“要做”逐条核）", todo=todo or "（任务书没列）", text=embedded_brief(text),
+                                                  need=ui_default(root, text), still=still)
 
 
 def latest_report_dir(thing):
@@ -198,15 +213,7 @@ def gen_review(thing, text, engine, risk):
             "- 同一处第二次出问题：有 / 无\n"
             "- 存活变异：故意改坏哪处，测试仍全绿\n\n"
             "报告里问题按“[阻断|中|低] 文件:行 什么情况下 → 出什么错。证据。怎样算改好”一行一条；末尾单独一行“结论：YES”或“结论：NO”。\n\n"
-            "## 原任务书全文\n{text}\n").format(header=judge_header(text, "审查", "对抗审"), thing=thing, engine=engine or "另一家", risk=risk, text=text)
-
-
-def split_body(lines):
-    """任务书分成头部行和正文：第一个标题行（# 开头）起是正文。"""
-    for i, line in enumerate(lines):
-        if re.match(r"^#{1,6}\s", line):
-            return lines[:i], "\n".join(lines[i:])
-    return lines, ""
+            "## 原任务书全文\n{text}\n").format(header=judge_header(text, "审查", "对抗审"), thing=thing, engine=engine or "另一家", risk=risk, text=embedded_brief(text))
 
 
 def gen_rework(thing, n, parts, author_text, engine, hist):
