@@ -259,6 +259,14 @@ def read_landed(root):
     return out
 
 
+def read_running_samples():
+    """调度室采的在跑件数 running.tsv：(Unix 秒, 件数)。读不到/写坏了就当没有采样。"""
+    try:
+        return dispatch.read_running_rows(dispatch.running_path())
+    except Exception:
+        return []
+
+
 def quota_marker_fresh(root, job, engine, start):
     """这一轮输出目录里有没有新鲜的额度标志（和 pump.read_outcome 同一判断：非 0 退出且有本轮写的标记）。"""
     if not job or not engine:
@@ -840,6 +848,10 @@ def collect(now=None):
         if r["since"] <= now + 1:
             # 在跑到现在还没停：当前时刻要算进去（用 now+1 当右端，避免 sample < end 把现在漏掉）
             intervals.append((r["since"], now + 1.0))
+    window_start = hour_floor - 23 * 3600.0
+    samples = read_running_samples()
+    samples24 = [(t, n) for t, n in samples if window_start <= t <= now + 1]
+    use_samples = bool(samples24)
     failed_reasons = {}
     judge_fail_total = 0
     for i in range(23, -1, -1):
@@ -854,14 +866,22 @@ def collect(now=None):
             if c["cls"] == "failed":
                 r = c.get("reason") or "原因没记"
                 failed_reasons[r] = failed_reasons.get(r, 0) + 1
-        conc = bucket_max_conc(intervals, t0, t1)
+        if use_samples:
+            vals = [n for t, n in samples24 if t0 <= t < t1]
+            conc = max(vals) if vals else None
+        else:
+            conc = bucket_max_conc(intervals, t0, t1)
         buckets.append({"t0": t0, "t1": t1, "done": done, "failed": failed, "conc": conc})
+    conc_vals = [b["conc"] for b in buckets if b.get("conc") is not None]
     charts = {"buckets": buckets,
               "done_total": sum(b["done"] for b in buckets),
               "failed_total": sum(b["failed"] for b in buckets),
-              "max_conc": max([b["conc"] for b in buckets] or [0]),
+              "max_conc": max(conc_vals or [0]),
               "judge_fail_total": judge_fail_total,
-              "failed_reasons": failed_reasons}
+              "failed_reasons": failed_reasons,
+              "conc_source": "sample" if use_samples else "cost",
+              "sample_start": samples24[0][0] if samples24 else None,
+              "window_start": window_start}
 
     cut24 = now - 86400.0
     merged24 = sum(1 for l in landed if cut24 <= l["t"] <= now + 1)
@@ -1055,7 +1075,7 @@ JS = r"""
     var kind=el.getAttribute('data-kind');
     var s=el.getAttribute('data-utc')||'';
     if(kind==='bar')return fmtDate(s,'day')+' 做完 '+el.getAttribute('data-done')+' 件，没做成 '+el.getAttribute('data-fail')+' 件';
-    if(kind==='line')return fmtDate(s,'day')+' 同时在跑 '+el.getAttribute('data-conc')+' 件';
+    if(kind==='line'){var c=el.getAttribute('data-conc');return fmtDate(s,'day')+(c===''?' 没有采样记录':' 同时在跑 '+c+' 件');}
     return s;
   }
   var tip=document.getElementById('tip');
@@ -1294,32 +1314,58 @@ def _svg_bar_chart(data):
 
 def _svg_line_chart(data):
     buckets = data["charts"]["buckets"]
-    max_conc = max([b["conc"] for b in buckets] or [0])
-    ytop = max(2, max_conc)
+    vals = [b["conc"] for b in buckets if b.get("conc") is not None]
+    ytop = max(2, max(vals or [0]))
     W, H = 240.0, 100.0
     slot = W / 24.0
     out = ['<svg viewBox="0 0 240 100" preserveAspectRatio="none" role="img" aria-label="近 24 小时同时在跑的件数">']
     for frac in (0.0, 0.5, 1.0):
         y = H * frac
         out.append('<line class="grid" x1="0" y1="{:.3f}" x2="240" y2="{:.3f}"/>'.format(y, y))
-    pts = []
+
+    def point(i, value):
+        return ((i + 0.5) * slot, H * (1.0 - value / ytop))
+
+    segments = []
+    cur = []
     for i, b in enumerate(buckets):
-        x = (i + 0.5) * slot
-        y = H * (1.0 - b["conc"] / ytop)
-        pts.append("{:.3f},{:.3f}".format(x, y))
-    out.append('<polyline class="conc" points="{}"/>'.format(" ".join(pts)))
+        v = b.get("conc")
+        if v is None:
+            if cur:
+                segments.append(cur)
+                cur = []
+            continue
+        cur.append((i,)+ point(i, v))
+    if cur:
+        segments.append(cur)
+    for seg in segments:
+        if len(seg) == 1:
+            _i, x, y = seg[0]
+            x0, x1 = max(0.0, x - slot * 0.25), min(W, x + slot * 0.25)
+            out.append('<line class="conc" x1="{:.3f}" y1="{:.3f}" x2="{:.3f}" y2="{:.3f}"/>'.format(x0, y, x1, y))
+        else:
+            pts = " ".join("{:.3f},{:.3f}".format(x, y) for _i, x, y in seg)
+            out.append('<polyline class="conc" points="{}"/>'.format(pts))
     dot = ""
-    if buckets:
-        b = buckets[-1]
-        x = 23.5 * slot
-        y = H * (1.0 - b["conc"] / ytop)
+    for i in range(len(buckets) - 1, -1, -1):
+        v = buckets[i].get("conc")
+        if v is None:
+            continue
+        x, y = point(i, v)
         dot = '<span class="conc-dot" style="left:{:.4f}%;top:{:.4f}%"></span>'.format(x * 100.0 / W, y)
+        break
     for i, b in enumerate(buckets):
         iso = iso_utc(b["t0"])
-        fb = "{} UTC 同时在跑 {} 件".format(time.strftime("%m-%d %H:%M", time.gmtime(b["t0"])), b["conc"])
+        conc = b.get("conc")
+        if conc is None:
+            fb = "{} UTC 没有采样记录".format(time.strftime("%m-%d %H:%M", time.gmtime(b["t0"])))
+            conc_txt = ""
+        else:
+            fb = "{} UTC 同时在跑 {} 件".format(time.strftime("%m-%d %H:%M", time.gmtime(b["t0"])), conc)
+            conc_txt = str(conc)
         out.append('<rect class="hit" x="{:.3f}" y="0" width="{:.3f}" height="100" tabindex="0" '
                    'data-kind="line" data-utc="{}" data-conc="{}"><title>{}</title></rect>'.format(
-                       i * slot, slot, esc(iso), b["conc"], esc(fb)))
+                       i * slot, slot, esc(iso), esc(conc_txt), esc(fb)))
     out.append("</svg>")
     if dot:
         out.append(dot)
@@ -1352,18 +1398,24 @@ def _render_charts(data):
     else:
         fail_line = "没做成 0 件。"
     bar_top = max(2, max([b["done"] + b["failed"] for b in charts["buckets"]] or [0]))
-    line_top = max(2, max([b["conc"] for b in charts["buckets"]] or [0]))
+    line_vals = [b["conc"] for b in charts["buckets"] if b.get("conc") is not None]
+    line_top = max(2, max(line_vals or [0]))
     xlabels = _x_labels(charts["buckets"])
+    line_title = "同时在跑几件"
+    if charts.get("conc_source") == "cost":
+        line_title += " · 按做完的算"
+    elif charts.get("sample_start") and charts.get("window_start") and charts["sample_start"] > charts["window_start"] + 1:
+        line_title += " · 从 {} 起有记录".format(_time_el(charts["sample_start"], "hour"))
     return ('<p class="small">{}</p>\n'
             '<div class="charts">\n'
             '<div class="chart"><div class="chart-title">每小时做完几件（浅色是没做成的）</div>'
             '<div class="chart-body">{}<div class="chart-plot">{}</div></div>{}</div>\n'
-            '<div class="chart"><div class="chart-title">同时在跑几件</div>'
+            '<div class="chart"><div class="chart-title">{}</div>'
             '<div class="chart-body">{}<div class="chart-plot">{}</div></div>{}</div>\n'
             '</div>\n'
             '<p class="small">{}</p>').format(
                 esc(concl), _y_axis(bar_top), _svg_bar_chart(data), xlabels,
-                _y_axis(line_top), _svg_line_chart(data), xlabels, esc(fail_line))
+                line_title, _y_axis(line_top), _svg_line_chart(data), xlabels, esc(fail_line))
 
 
 def _render_week_table(rows, first_col, kind="project"):

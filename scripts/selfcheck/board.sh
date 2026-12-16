@@ -173,7 +173,7 @@ assert "现在 3 件在跑，3 件在等。近 24 小时做成 6 件，合了 3 
 assert "今天做完" not in page and 'class="num"' not in page
 # 两张图：标题、无 SVG 文字、字号固定 12px、图高约 160px、柱子柔和色、没做成浅色/橙色
 assert "每小时做完几件（浅色是没做成的）" in page
-assert "同时在跑几件" in page
+assert "同时在跑几件 · 按做完的算" in page
 assert page.count("<svg") == 2 and "<text" not in page
 assert 'data-kind="bar"' in page and 'data-kind="line"' in page
 assert '<circle class="conc-now"' not in page and 'class="conc-dot"' in page
@@ -346,6 +346,56 @@ assert "最多同时有 2 件在跑" in page
 print("ok")
 PY
 [ $? = 0 ]; ok "同时在跑每个桶取这一小时内最高值：按开始/结束时刻扫，t 是结束、wall_s 是时长；整点不在跑、小时中间重叠也要算到（负向：按整点取样或搞反起止就红）" $?
+
+# 调度室采的 running.tsv 优先于账本：每个桶取采样最高值；没采样的桶留空，线段不跨过去；小标题写明从几点有记录
+# 负向核对：还用账本算 max_conc 就不是 3；空桶画成 0 或线段跨过去、漏标题，这几条红
+python3 - <<'PY'
+import json, math, os, sys, time
+H, CF, T, now = os.environ["H"], os.environ["CF"], os.environ["T"], int(os.environ["ANCHOR"])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board
+root = os.path.join(T, "bp", "p_sample")
+os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+os.makedirs(os.path.join(root, ".factory", "queue"), exist_ok=True)
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+# 账本上这小时有 4 件重叠；采样最高只有 3。图要是还按账本画，max_conc 就不是 3
+hour_floor = math.floor(now / 3600.0) * 3600.0
+base = hour_floor - 2 * 3600.0   # 第 21 桶（0 起）；上一桶有记录、下一桶空、当前桶有记录
+with open(os.path.join(root, "_tmp", "factory", "cost.jsonl"), "w") as f:
+    for i in range(4):
+        f.write(json.dumps({"t": iso(base + 1800 + i * 10), "job": "ledger%d" % i, "engine": "zcode", "role": "作者",
+                            "host": "local", "wall_s": 1800, "rc": 0}, ensure_ascii=False) + "\n")
+first = base - 3600 + 120
+samples = [(first, 2), (base + 300, 1), (base + 1500, 3), (base + 2500, 2), (float(now), 1)]
+with open(os.path.join(CF, "dispatch", "running.tsv"), "w") as f:
+    f.write("坏行\n")
+    for t, n in samples:
+        f.write("%.3f\t%d\n" % (t, n))
+    f.write("不是时刻\t2\n")
+open(os.path.join(CF, "dispatch", "projects"), "w").write(root + "\n")
+d = board.collect(now=float(now))
+ch = d["charts"]
+assert ch["conc_source"] == "sample", ch
+assert ch["buckets"][20]["conc"] == 2, ch["buckets"][20]
+assert ch["buckets"][21]["conc"] == 3, ch["buckets"][21]
+assert ch["buckets"][22]["conc"] is None, ch["buckets"][22]
+assert ch["buckets"][23]["conc"] == 1, ch["buckets"][23]
+assert ch["max_conc"] == 3, ch["max_conc"]
+assert int(ch["sample_start"]) == int(first), ch
+page = board.render(d)
+assert "起有记录" in page and "按做完的算" not in page
+assert "没有采样记录" in page
+assert page.count('<polyline class="conc"') == 1, page[page.find('aria-label="近 24 小时同时在跑'):page.find('aria-label="近 24 小时同时在跑') + 5000]
+line_svg = page.split('aria-label="近 24 小时同时在跑的件数"', 1)[1].split("</svg>", 1)[0]
+poly = line_svg.split('<polyline class="conc" points="', 1)[1].split('"', 1)[0]
+assert "235.000" not in poly and "225.000" not in poly, poly   # 第 22 桶没有采样，不能连到当前桶
+assert '<line class="conc"' in line_svg   # 当前桶只剩一个采样点，画成本桶内的小段，不跨空桶
+print("ok")
+PY
+r1=$?
+rm -f "$CF/dispatch/running.tsv"
+[ "$r1" = 0 ]; ok "同时在跑：有调度室采样就用 running.tsv，每桶取最高；没采样的桶留空不跨线，标题写从几点有记录（负向：还按账本、空桶连线或漏标题就红）" $?
 
 # 等着的活：没开工不显示 —，手机上整项不写；只有“排着”的补原因
 python3 - <<'PY'
