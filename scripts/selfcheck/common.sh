@@ -132,7 +132,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "6	+batch.sh +goal.sh +cipre.sh ci.sh	80" \
     "7	repo.sh	3" \
     "8	install.sh	4" \
-    "9	places.sh	33" \
+    "9	places.sh	46" \
     "10	+places.sh sched.sh	163" \
     "11	+places.sh +schedproj.sh +rb.sh pump.sh	133" \
     "12	pstep.sh	90" \
