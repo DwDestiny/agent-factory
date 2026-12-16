@@ -262,6 +262,46 @@ FAKE_MODE=motd PL --now > "$T/o" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' ')
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]-=61; json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/pn1"
 FAKE_MODE=motd PL --now >/dev/null 2>&1; n3=$(wc -l < "$SSH_LOG" | tr -d ' ')
 grep '^pn1' "$T/o" | grep -qE '冷却中（[0-9]+ 秒后再试）' && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ] && [ "$n3" -gt "$n2" ]; ok "连不上进冷却（第一次只 60 秒），冷却期内不再探，提示写还剩多少秒再试；过期靠拨缓存时间戳验" $?
+pcstat() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("state"), int(d.get("fails") or 0), int(d.get("cooldown") or 0))' "$HOME/.config/factory/probe/$1"; }   # 这处缓存的 状态 连着几次 这一轮冷却多少秒
+pcage() { python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]-=float(sys.argv[2]); json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/$1" "${2:-61}"; }   # 把这处的探测时间拨回几秒
+
+# 4p. 连着探不到按次数冷却：第一次 60 秒，第二次还是 60 秒，连着第三次才满冷却；探到一次就重新数
+#     （负向核对：第一次就满冷却，拨回 61 秒那两次都不再探、次数停在 1，红；次数不累加，第三次还是 60，红；探到了不清零，最后又是满冷却，红）
+printf 'pseq host f1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+FAKE_MODE=fail PL --now > "$T/o" 2>&1; s1="$(pcstat pseq)"; c1=$(wc -l < "$SSH_LOG" | tr -d ' ')
+grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s1" = "unreachable 1 60" ] && [ "$c1" = 2 ]; a=$?   # 立刻拒接：马上用两倍限时再探一次，也不通
+FAKE_MODE=fail PL --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '冷却中（60 秒后再试）'; b=$?
+pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; s2="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s2" = "unreachable 2 60" ]; c=$?
+pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; s3="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，90 秒后再试' && [ "$s3" = "unreachable 3 90" ]; d=$?   # 自检里满冷却是 90 秒
+pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '冷却中（29 秒后再试）'; e=$?   # 满冷却里拨回 61 秒还在冷，不再探
+pcage pseq 91; FAKE_MODE=motd PL --fresh --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '构建'; f=$?   # 满冷却过了，探通了
+FAKE_MODE=fail PL --fresh --now > "$T/o" 2>&1; s4="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s4" = "unreachable 1 60" ]; g=$?
+[ "${a}${b}${c}${d}${e}${f}${g}" = 0000000 ]; r=$?; [ "$r" = 0 ] || { echo "--4p ${s1}|${s2}|${s3}|${s4} ${a}${b}${c}${d}${e}${f}${g}--"; grep '^pseq' "$T/o"; }
+ok "连着探不到按次数冷却：前两次 60 秒、第三次才满冷却，探到一次重新数" "$r"
+
+# 4q. 同一轮两台以上同时超时、或主控机自己 steal 高：按主控机慢处理——不冷却，表里写“主控机太忙，探测慢”，下一轮照旧探
+#     （负向核对：两台同时超时各按连不上冷却，前半红、下一轮不再探；主控机 steal 高时单台超时照旧冷却，后半红）
+printf 'psl1 host f1\npsl2 host f2\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+SSH_DELAY=15 FAC_PROBE_TIMEOUT=0.5 FAKE_MODE=motd PL --now > "$T/o" 2>&1; n1=$(wc -l < "$SSH_LOG" | tr -d ' ')
+SSH_DELAY=15 FAC_PROBE_TIMEOUT=0.5 FAKE_MODE=motd PL --now > "$T/o2" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' ')
+a=0; for h in psl1 psl2; do grep -h "^$h" "$T/o" "$T/o2" | grep -q '主控机太忙，探测慢' || a=1; done
+[ "$a" = 0 ] && ! grep -E '^psl' "$T/o" | grep -q '连不上' && [ "$n1" = 4 ] && [ "$n2" = 8 ]; a=$?   # 每台两轮各探了两次：没进冷却
+printf 'psl3 host f3\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+SSH_DELAY=15 FAC_PROBE_TIMEOUT=0.5 FAC_SELF_STEAL=50 FAKE_MODE=motd PL --now > "$T/o3" 2>&1; n3=$(wc -l < "$SSH_LOG" | tr -d ' ')
+SSH_DELAY=15 FAC_PROBE_TIMEOUT=0.5 FAC_SELF_STEAL=50 FAKE_MODE=motd PL --now > "$T/o4" 2>&1; n4=$(wc -l < "$SSH_LOG" | tr -d ' ')
+grep -h '^psl3' "$T/o3" "$T/o4" | grep -q '主控机太忙，探测慢' && ! grep -h '^psl3' "$T/o3" "$T/o4" | grep -q '连不上' && [ "$n3" = 2 ] && [ "$n4" = 4 ]; b=$?   # 只有一台超时，但主控机 steal 高：一样不冷却
+rm -rf "$HOME/.config/factory/probe"
+[ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--4q ${n1}/${n2} ${n3}/${n4}--"; grep -hE '^psl' "$T/o" "$T/o2" "$T/o3" "$T/o4"; }
+ok "同一轮两台以上同时超时、或主控机 steal 高：按主控机慢处理，不冷却，写“主控机太忙，探测慢”" $r
+
+# 4r. 真的连不上（立刻拒接）照旧冷却：主控机忙也不按慢处理，冷却里不再探，每轮不拖慢
+#     （负向核对：拒接也走主控机慢那条不冷却，第二次照样发起 ssh、表里不写连不上，红）
+printf 'pref host f1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+FAC_SELF_STEAL=50 FAKE_MODE=fail PL --now > "$T/o" 2>&1; n1=$(wc -l < "$SSH_LOG" | tr -d ' ')
+t0=$(date +%s); FAC_SELF_STEAL=50 FAKE_MODE=fail PL --now > "$T/o2" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' '); t1=$(date +%s)
+grep -h '^pref' "$T/o" "$T/o2" | grep -q '连不上，60 秒后再试' && grep -h '^pref' "$T/o2" | grep -q '冷却中（60 秒后再试）' && [ "$n1" = 2 ] && [ "$n2" = 2 ] && [ $((t1 - t0)) -le 5 ]; a=$?
+[ "$a" = 0 ] || { echo "--4r ${n1}/${n2} $((t1 - t0))s--"; grep -h '^pref' "$T/o" "$T/o2"; }
+ok "真的连不上（立刻拒接）照旧冷却：主控机忙也不放宽，冷却里不再探" "$a"
 
 # 4b. 动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间（负向核对：整份冻 24 小时不会重探，动静态一起刷会把 4 核变成 99 核，都不对）
 mkprobe 'pcache host fh'

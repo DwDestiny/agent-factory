@@ -725,8 +725,10 @@ def _num_text(v):
 
 
 def probe_fail_cooldown(fails):
-    """连着探不到几次冷却多久：1、2 次只 60 秒，连着 3 次起按配置的满冷却（默认 5 分钟）。"""
-    return probe_cooldown() if fails >= FULL_FAILS else FIRST_COOLDOWN
+    """连着探不到几次冷却多久：1、2 次只 60 秒，连着 3 次起按配置的满冷却（默认 5 分钟）。
+    配置的满冷却本身比 60 秒还短时，短的几次不能反比它长。"""
+    cool = probe_cooldown()
+    return cool if fails >= FULL_FAILS else min(FIRST_COOLDOWN, cool)
 
 
 def slow_marker_path():
