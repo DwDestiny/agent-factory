@@ -1,6 +1,6 @@
 echo "== 量数"
 # 量数 scripts/ui/measure.js 和核对 scripts/ui/check.py。假页面在 node 里量（框和算好的样式由用例直接给，不走排版）；
-# 真排版的测试页要有本机 Chrome 或 Chromium 才跑，没有就跳过说一声。假页面：node fake.js <measure.js>，一条用例不对退出 1
+# 真排版的测试页要有本机 Chrome 或 Chromium 才跑，没有就跳过说一声；窄屏套在 iframe 里量，量到的宽不是要的宽算红。假页面：node fake.js <measure.js>，一条用例不对退出 1
 um="$T/um"; mkdir -p "$um"; cp "$H/scripts/ui/check.py" "$um/check.py"
 have_node=1; command -v node >/dev/null 2>&1 || have_node=0
 [ "$have_node" = 1 ] || echo "  跳过 量数·假页面：这台机器没有 node"
@@ -70,6 +70,18 @@ add("d14 粘顶栏盖住排在它后面的内容", 1, () => { const h = E({ x: 0
   T(d, "第一行", [[100, 40, 200, 16]]); const out = page([h, d])(); const f = of(out, "overlap"); return f.length === 1 && String(f[0].selector).indexOf("div.late") >= 0 && f[0].level === "卡点"; });
 add("d15 窄屏上两个 14×14 的图标链接挨着", 1, () => { const a = E({ x: 10, y: 10, w: 14, h: 14, tag: "a", cls: "icon", attrs: { href: "#" } }), b = E({ x: 26, y: 10, w: 14, h: 14, tag: "a", cls: "icon", attrs: { href: "#" } });
   const out = page([a, b])(390); const f = of(out, "tap-size"); return f.length === 2 && f[0].level === "卡点" && f[0].width === 390 && String(f[0].detail).indexOf("14×14") === 0; });
+// 真排版页上查出来的三处（2026-12-16）：多行文字的框合并错了（三行以上把左、上边界重复加进去，报成横向截断；一行时竖向的根本不比）；
+// 文字被自己所在那一块里面的子元素（定位的色块、角标）压住，被 related 一刀跳过
+add("d16 三行文字，第三行被切", 1, () => { const c = E({ x: 10, y: 10, w: 200, h: 36, cs: { overflowY: "hidden" } }); T(c, "一二三四五六七八九十", [[10, 10, 192, 19], [10, 28, 192, 19], [10, 46, 16, 19]]);
+  const out = page([c])(); const f = of(out, "clipped"); return f.length === 1 && String(f[0].detail).indexOf("竖向截断") === 0 && f[0].level === "卡点" && shape(out); });
+add("d17 一行字被竖向切掉", 1, () => { const c = E({ x: 10, y: 10, w: 200, h: 12, cs: { overflowY: "hidden" } }); T(c, "一行字", [[10, 14, 64, 19]]);
+  const out = page([c])(); const f = of(out, "clipped"); return f.length === 1 && String(f[0].detail).indexOf("竖向截断") === 0 && f[0].level === "卡点" && shape(out); });
+add("d18 文字被自己那块里定位的色块压住", 1, () => { const p = E({ x: 100, y: 600, w: 176, h: 20, cs: { position: "relative" } }); T(p, "这是一段要读的说明文字", [[100, 600, 176, 19]]);
+  const t = E({ x: 120, y: 600, w: 160, h: 26, cls: "label", cs: Object.assign({ position: "absolute" }, WHITE) }); p.childNodes.push(t); t.parentNode = p;
+  const out = page([p])(); const f = of(out, "overlap"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("89%") >= 0; });
+add("d19 角标压到自己那块里的字", 1, () => { const w = E({ x: 0, y: 0, w: 300, h: 60, cs: { position: "relative" } }); T(w, "这里有一段标题文字", [[0, 0, 144, 19]]);
+  const b = E({ x: 16, y: 0, w: 56, h: 20, cls: "hot", cs: Object.assign({ position: "absolute" }, WHITE) }); w.childNodes.push(b); b.parentNode = w;
+  const out = page([w])(); const f = of(out, "overlap"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("39%") >= 0; });
 
 // 长得像毛病、其实是正常设计：一种都不许报
 add("n1 角标在卡片角上，没压到字", 0, () => { const w = E({ x: 0, y: 0, w: 300, h: 200, cs: { position: "relative" } }), c = E({ x: 0, y: 0, w: 300, h: 200, tag: "a", cls: "card", attrs: { href: "#" } });
@@ -101,6 +113,12 @@ add("n13 data-measure=ignore 里的不量", 0, () => { const w = E({ x: 0, y: 0,
 add("n14 大字对比度 3.3：够了", 0, () => { const c = E({ x: 0, y: 0, w: 400, h: 40, cs: { color: "rgb(142, 142, 142)", fontSize: "24px" } }); T(c, "大标题", [[10, 10, 200, 32]]);
   return page([c])().length === 0; });
 add("n15 宽屏不量点击区域", 0, () => page([E({ x: 10, y: 10, w: 14, h: 14, tag: "a", attrs: { href: "#" } }), E({ x: 26, y: 10, w: 14, h: 14, tag: "a", attrs: { href: "#" } })])(1440).filter((f) => f.kind === "tap-size").length === 0);
+add("n16 三行文字都在框里", 0, () => { const c = E({ x: 10, y: 10, w: 200, h: 60, cs: { overflowY: "hidden" } }); T(c, "一二三四五六七八九十", [[10, 10, 192, 19], [10, 28, 192, 19], [10, 46, 16, 19]]); return page([c])().length === 0; });
+add("n17 文字下面垫着的色块（自己那块的子元素，没写定位）", 0, () => { const p = E({ x: 100, y: 600, w: 176, h: 20 }); T(p, "这是一段要读的说明文字", [[100, 600, 176, 19]]);
+  const t = E({ x: 100, y: 600, w: 176, h: 20, cls: "bg", cs: WHITE }); p.childNodes.push(t); t.parentNode = p;   // 没写定位的子元素画在字下面，挡不着
+  return page([p])().length === 0; });
+add("n18 角标在自己那块的角上，没压到字", 0, () => { const w = E({ x: 0, y: 0, w: 300, h: 60, cs: { position: "relative" } }); T(w, "这里有一段标题文字", [[0, 0, 144, 19]]);
+  const b = E({ x: 240, y: 0, w: 56, h: 20, cls: "hot", cs: Object.assign({ position: "absolute" }, WHITE) }); w.childNodes.push(b); b.parentNode = w; return page([w])().length === 0; });
 
 let bad = 0; const miss = [], fp = [];
 for (const c of cases) {
@@ -115,7 +133,7 @@ if (fp.length) process.stdout.write("误报的：" + fp.join("；") + "\n");
 process.exit(bad ? 1 : 0);
 JS
 [ "$have_node" = 1 ] && node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
-[ "$have_node" = 1 ] && [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; ok "量数：假页面里 15 种埋的毛病都抓到，15 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $?
+[ "$have_node" = 1 ] && [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 19 种埋的毛病都抓到，18 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
 # 负向核对：把“没有省略号算卡点”改坏，d1 红
 sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
 [ "$have_node" = 1 ] && node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; [ $? = 1 ] && has "$(cat "$T/um/bad.out")" 'd1 人名横向截断'; ok "量数负向核对：把“没有省略号算卡点”改坏，用例红" $?
@@ -179,11 +197,12 @@ body{margin:0;font:16px/1.25 system-ui,sans-serif;color:#111;background:#fff}
 #d10{position:relative;height:60px;width:400px}#d10 button{position:absolute;left:20px;top:10px;width:120px;height:40px}#d10 .plate{position:absolute;left:60px;top:0;width:200px;height:60px;background:#fff;border:1px solid #ccc}
 #d11{position:relative;height:40px;width:300px}#d11 .label{position:absolute;left:20px;top:0;width:160px;height:24px;background:#fff;border:1px solid #ccc}
 #d12{position:relative;width:300px;height:80px}#d12 button{width:120px;height:40px}#d12 .stretch{position:absolute;inset:0}
-#d13{position:relative;width:300px;height:60px}#d13 .hot{position:absolute;left:20px;top:8px;width:40px;height:20px;background:#fdd}
+#d13{position:relative;width:300px;height:60px}#d13 .hot{position:absolute;left:16px;top:0;width:56px;height:20px;background:#fdd}
 a.n1{position:relative;display:block;width:300px;height:100px;border:1px solid #ccc;color:#111}.n1 .badge{position:absolute;right:0;top:0;width:40px;height:20px;background:#fdd}
 .n2 a{display:inline-block;margin-left:-12px}.n2 img{width:40px;height:40px;border-radius:50%;background:#99c}
 #n3{position:relative;height:60px;width:400px}#n3 .modal{position:absolute;left:50px;top:0;width:300px;height:60px;background:#fff;border:2px solid #333}
-.n4 .stick{position:sticky;top:0;height:40px;background:#fff;border:1px solid #ccc}.n4 p{margin:0;width:200px}.under-next{position:relative;margin-top:-20px}.under-prev{position:relative;margin-bottom:-30px}
+/* 顶栏写 z-index 才真盖在后面的内容上面；负边距的优先级要压过 .n4 p，不然段落规规矩矩排在顶栏下面，根本没叠上 */
+.n4 .stick{position:sticky;top:0;z-index:1;height:40px;background:#fff;border:1px solid #ccc}.n4 p{margin:0;width:200px}.n4 .under-next{position:relative;margin-top:-20px}.n4 .under-prev{position:relative;margin-bottom:-30px}
 #n5{position:relative;height:60px;width:300px}#n5 button{width:120px;height:40px}#n5 .deco{position:absolute;inset:0}
 .n6{background:linear-gradient(#123,#789);color:#fff;padding:20px}.n7{display:flex;gap:10px;width:600px;overflow-x:auto}.n7 .card{flex:none;width:220px;height:100px;background:#f2f2f2}
 .n8{display:flex;gap:16px;align-items:flex-start}.n8 svg{width:24px;height:24px;fill:#345}.n8 h2{margin:0;font-size:24px}
@@ -207,7 +226,7 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
 <section class="case cd12" data-case="d12"><p class="cap">埋的毛病 12：透明的整块链接压在按钮上</p><div id="d12"><button>详情</button><a class="stretch" href="#x"></a></div></section>
 <section class="case cd13" data-case="d13"><p class="cap">埋的毛病 13：角标压到字上</p><div id="d13">这里有一段标题文字<span class="hot"></span></div></section>
 <section class="case cd14" data-case="d14"><p class="cap">埋的毛病 14：粘顶栏盖住排在它后面的内容</p><div class="n4"><div class="stick"></div><p class="under-next">被顶栏压住的第一行</p></div></section>
-<section class="case cd15" data-case="d15"><p class="cap">埋的毛病 15：窄屏上两个小图标链接挨着（只在窄屏量）</p><a class="n15" href="#a"></a> <a class="n15" href="#b"></a></section>
+<section class="case cd15" data-case="d15"><p class="cap">埋的毛病 15：窄屏上两个小图标链接挨着（只在窄屏量）</p><a class="n15" href="#a"></a><a class="n15" href="#b"></a></section>
 <section class="case cn1" data-case="n1"><p class="cap">正常设计 1：角标在卡片角上</p><a class="n1" href="#card"><span style="position:absolute;left:12px;top:12px">卡片标题</span><span class="badge"></span></a></section>
 <section class="case cn2" data-case="n2"><p class="cap">正常设计 2：头像堆</p><div class="n2"><a href="#u1"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a><a href="#u2"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a><a href="#u3"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a></div></section>
 <section class="case cn3" data-case="n3"><p class="cap">正常设计 3：弹层盖住后面的字</p><div id="n3">后面的说明文字<div class="modal" role="dialog"></div></div></section>
@@ -238,27 +257,44 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
   var d = [], n = [], wide = window.innerWidth > 480;
   document.querySelectorAll("[data-case]").forEach(function (s) {
     var k = s.getAttribute("data-case");
-    if (wide && (k === "d15" || k === "n15")) return;   // 点击区域只在窄屏量：宽屏上这两条不计
+    if (wide ? k === "d15" : k === "n15") return;   // 点击区域只在窄屏量：宽屏上毛病 15 不计；窄屏上“宽屏不量”那两条跟毛病 15 一样要报，不算正常设计
     (k.charAt(0) === "d" ? d : n).push(k);
   });
-  var miss = d.filter(function (k) { return !hit[k]; }), fp = n.filter(function (k) { return hit[k]; });
-  document.getElementById("out").textContent = "UMBEGIN" + JSON.stringify({ width: window.innerWidth, caught: d.length - miss.length, defects: d.length, false: fp.length, normals: n.length, miss: miss, fp: fp, hit: hit }) + "UMEND";
+  var need = { d3: "竖向" };   // 不光要报，报的还得是这个毛病：d3 埋的是竖向截断，报成横向的不算抓到
+  var miss = d.filter(function (k) { return !hit[k] || (need[k] && !hit[k].some(function (x) { return x.indexOf(need[k]) >= 0; })); }), fp = n.filter(function (k) { return hit[k]; });
+  var s = "UMBEGIN" + JSON.stringify({ width: window.innerWidth, caught: d.length - miss.length, defects: d.length, false: fp.length, normals: n.length, miss: miss, fp: fp, hit: hit }) + "UMEND";
+  document.getElementById("out").textContent = s;
+  if (window.parent !== window) parent.postMessage(s, "*");   // 套在 iframe 里量（窄屏）：结果交给外层
 })();
+</script>
+HTM
+  # 新版 Chrome 的窗口最窄只有 500：比它窄的宽度（390 这种）把页面放进这么宽的 iframe 里量，iframe 不受窗口下限影响；
+  # 页面在框里时把结果 postMessage 给外层，--dump-dom 看的是外层。量到的宽不等于要的宽也算红
+  cat > "$um/frame.html" <<'HTM'
+<!doctype html><meta charset="utf-8"><title>量数测试页（套框）</title>
+<style>html,body{margin:0}iframe{display:block;border:0}</style>
+<iframe id="f"></iframe><pre id="out"></pre>
+<script>
+var f = document.getElementById("f"), w = +location.hash.slice(1);
+f.style.width = w + "px"; f.style.height = "844px"; f.src = "page.html";
+addEventListener("message", function (e) { if (e.source === f.contentWindow && typeof e.data === "string" && e.data.slice(-5) === "UMEND") document.getElementById("out").textContent = e.data; });
 </script>
 HTM
   for w in 1440 390; do
     h=900; [ "$w" = 390 ] && h=844
-    "$H/scripts/compat/timeout" 90 "$chrome" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size="$w,$h" --virtual-time-budget=4000 --dump-dom "file://$um/page.html" 2>/dev/null > "$T/um/dom.$w"
-    python3 - "$T/um/dom.$w" "$w" > "$T/um/sum.$w" <<'PY'
+    win=$w; url="file://$um/page.html"
+    [ "$w" -lt 500 ] && { win=500; url="file://$um/frame.html#$w"; }
+    "$H/scripts/compat/timeout" 90 "$chrome" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size="$win,$h" --virtual-time-budget=4000 --dump-dom "$url" 2>/dev/null > "$T/um/dom.$w"
+    python3 - "$T/um/dom.$w" "$w" > "$T/um/sum.$w" 2>&1 <<'PY'
 import json, re, sys
 m = re.search(r"UMBEGIN(.*?)UMEND", open(sys.argv[1], encoding="utf-8").read(), re.S)
 if not m: print("测试页没有量出结果（没跑到脚本，或者浏览器没起来）"); sys.exit(3)
-d = json.loads(m.group(1))
-ok = d["caught"] == d["defects"] and d["false"] == 0
-print("宽 %d：埋的毛病 %d 种抓到 %d，正常设计 %d 种误报 %d%s%s%s" % (d["width"], d["defects"], d["caught"], d["normals"], d["false"],
+d = json.loads(m.group(1)); want = int(sys.argv[2])
+ok = d["caught"] == d["defects"] and d["false"] == 0 and d["width"] == want
+print("宽 %d%s：埋的毛病 %d 种抓到 %d，正常设计 %d 种误报 %d%s%s%s" % (d["width"], "" if d["width"] == want else "（要 %d，没量到这么宽）" % want, d["defects"], d["caught"], d["normals"], d["false"],
       "；没抓到 " + " ".join(d["miss"]) if d["miss"] else "", "；误报 " + " ".join(k + "（" + "；".join(d["hit"][k]) + "）" for k in d["fp"]) if d["fp"] else "", ""))
 sys.exit(0 if ok else 1)
 PY
-    r=$?; [ $r = 0 ]; ok "量数·测试页 $chrome 宽 ${w}：15 种埋的毛病都抓到，15 种正常设计都不报 $(cat "$T/um/sum.$w" | head -c 600)" $?
+    r=$?; ok "量数·测试页 $chrome 宽 ${w}：埋的毛病都抓到，正常设计都不报，量到的宽就是这么多 $(cat "$T/um/sum.$w" | head -c 600)" $r   # 退出码先存进 r，理由同上
   done
 fi
