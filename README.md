@@ -368,7 +368,7 @@ npx github:DwDestiny/agent-factory
 - 派验收前任务书必须二选一：写 `需要：界面验收`（只放到能开浏览器的地方）或 `需要：无界面`；纯命令行项目在 `.factory/config` 写一次 `FAC_UI=no` 就可以不写。两样都没有 `fac add` 不收，`fac plan` 会提示写哪一行；哪处都放不下时 `fac plan` 会说只有几处能做界面验收。
 - 直接用 `gh pr merge` 可以绕过闸门。想彻底堵住，给 GitHub 主线加保护规则。
 - GitHub 上的合并这一段还没在真仓库里试过，上面走通的是普通 Git 仓库。
-- 需求评审只认编号：任务书写成 `issue #N`、`issue N` 的才当 issue 编号（别的 `#数字`，gh 可用时 N 是本仓库打开的 issue 才算），口头提的需求、不写编号的活拦不住。`fac health` 只报 GitHub 上打开的 issue，gh 不可用就跳过。
+- 需求评审只认编号：任务书写成 `issue #N`、`issue N` 的才当 issue 编号（别的 `#数字`，gh 可用时 N 是本仓库打开的 issue 才算；带别的仓库名、别的仓库 issue 网址、前面紧挨“上游”的不算），口头提的需求、不写编号的活拦不住。`fac health` 只报 GitHub 上打开的 issue，gh 不可用就跳过。
 
 用着不顺，欢迎[提 issue](https://github.com/DwDestiny/agent-factory/issues)。最想听到的是：**哪道闸门让你想绕过去？** 在 Claude Code 里打 `/factory-issue 发生了什么`（Codex、Antigravity 里说“给工厂提 issue”），它会帮你分清是没照规矩做还是规矩有漏洞，脱敏、查重，给你看过再发。
 

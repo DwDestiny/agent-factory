@@ -409,6 +409,110 @@ def github_slug(url):
     return path if len(parts) == 2 and all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts) else ""
 
 
+ISSUE_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]+)[^)]*\)")
+ISSUE_URL_RE = re.compile(r"(?i)https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/(\d+)")
+ANY_ISSUE_URL_RE = re.compile(r"(?i)https?://[^\s<>()\[\]\"'`]+/issues/(\d+)")
+ISSUE_WORD_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])issue\s*#?\s*(\d+)")
+REPO_HASH_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)")
+HASH_ISSUE_RE = re.compile(r"#(\d+)")
+
+
+def brief_issue_numbers(text, root="", open_numbers=None, require_open=True):
+    """从任务书里认本仓库的 issue 编号（一行一个整数，升序去重）。别的仓库名/别的仓库 issue 网址/紧挨着前面有“上游”的不算。
+    issue #N、issue N（以及指向本仓库的 issue 网址）一定算；别的 #N（含 owner/repo#N）只有 gh 可用（require_open）且 N 是本仓库打开的 issue 才算。
+    认不出的 URL 或别的仓库的链接整段不算，连带里面的 [issue #N](网址) 也不按文字算。"""
+    text = text or ""
+    slug = ""
+    if root:
+        slug = github_slug(origin_url(root)).lower()
+    if not slug:
+        env_slug = (os.environ.get("FAC_ISSUE_REPO") or "").strip().lower()
+        if re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", env_slug):
+            slug = env_slug
+
+    def norm(x):
+        x = (x or "").lower()
+        return x[:-4] if x.endswith(".git") else x
+
+    def own(x):
+        return bool(slug) and norm(x) == norm(slug)
+
+    open_set = set(str(int(x)) for x in (open_numbers or []) if str(x).strip().isdigit())
+    hidden = [False] * len(text)
+
+    def hide(a, b):
+        for i in range(max(0, a), min(len(text), b)):
+            hidden[i] = True
+
+    def covered(a, b):
+        return any(hidden[i] for i in range(max(0, a), min(len(text), b)))
+
+    found = set()
+
+    # Markdown 链接：指向 issue 网址的整段按网址算；别的仓库链接把链接文字也遮掉，免得 [issue #2](外仓网址) 按文字算
+    for m in ISSUE_MD_LINK_RE.finditer(text):
+        url = m.group(2).strip("<>")
+        g = ISSUE_URL_RE.search(url)
+        g2 = ANY_ISSUE_URL_RE.search(url)
+        if not g and not g2:
+            continue
+        if g:
+            if own(g.group(1) + "/" + g.group(2)):
+                found.add(str(int(g.group(3))))
+        hide(m.start(), m.end())
+
+    # 裸的 issue 网址
+    for m in ANY_ISSUE_URL_RE.finditer(text):
+        if covered(m.start(), m.end()):
+            continue
+        g = ISSUE_URL_RE.search(m.group(0))
+        if g and own(g.group(1) + "/" + g.group(2)):
+            found.add(str(int(g.group(3))))
+        hide(m.start(), m.end())
+
+    # issue #N / issue N：紧挨着前面是“上游”、或点了别的仓库名的，不算
+    for m in ISSUE_WORD_RE.finditer(text):
+        if covered(m.start(), m.end()):
+            continue
+        hide(m.start(), m.end())
+        before = text[max(0, m.start() - 80):m.start()]
+        if re.search(r"上游[的\s：:，,]*$", before):
+            continue
+        rm = re.search(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s*$", before)
+        if rm and not own(rm.group(1)):
+            continue
+        found.add(str(int(m.group(1))))
+
+    # 别的仓库名加 #N：别的仓库不算；本仓库的照旧按 gh 打开清单核
+    for m in REPO_HASH_RE.finditer(text):
+        if covered(m.start(), m.end()):
+            continue
+        hide(m.start(), m.end())
+        if not own(m.group(1)):
+            continue
+        if not require_open or str(int(m.group(2))) in open_set:
+            found.add(str(int(m.group(2))))
+
+    # 光杆 #N：紧挨着前面有“上游”或连着仓库名的（别的仓库名#N）不算；其余按 gh 打开清单核
+    for m in HASH_ISSUE_RE.finditer(text):
+        if covered(m.start(), m.end()):
+            continue
+        start = m.start()
+        if start > 0:
+            prev = text[start - 1]
+            if prev.isalnum() or prev in "_./:-":
+                continue
+        before = text[max(0, start - 40):start]
+        if re.search(r"上游[的\s：:，,]*$", before):
+            continue
+        n = str(int(m.group(1)))
+        if require_open and n not in open_set:
+            continue
+        found.add(n)
+
+    return sorted(found, key=lambda x: int(x))
+
+
 def relay_prefix(root, name):
     """中转仓里这个项目的分支前缀：<清洗过的项目名>-<项目根真实路径的短散列>。名字只留字母数字点横线下划线（开头的点和横线去掉，当不了分支名的用 proj-散列）；
     散列不管清洗前后变没变都加——两个项目清洗以后撞成同一个名字也不会互相覆盖、取错、删错。"""
