@@ -176,6 +176,8 @@ assert "每小时做完几件（浅色是没做成的）" in page
 assert "同时在跑几件" in page
 assert page.count("<svg") == 2 and "<text" not in page
 assert 'data-kind="bar"' in page and 'data-kind="line"' in page
+assert '<circle class="conc-now"' not in page and 'class="conc-dot"' in page
+assert ".conc-dot{position:absolute;width:5px;height:5px;border-radius:50%" in page   # 5x5px 真圆，宽屏不被 SVG 横向拉成椭圆
 assert "--bar-done:" in page and "--bar-fail:" in page and "--bar-fail:#efc0aa" in page
 assert "font-size:12px" in page and "height:118px" in page and "height:158px" not in page
 assert "近 24 小时做成 6 件" in page and "最多同时有" in page

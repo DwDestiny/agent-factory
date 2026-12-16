@@ -988,12 +988,12 @@ td.time{white-space:nowrap}
 .y-axis span.top{top:0}
 .y-axis span.mid{top:50%;transform:translateY(-50%)}
 .y-axis span.bottom{bottom:0}
-.chart-plot{flex:1;min-width:0;height:118px}
+.chart-plot{position:relative;flex:1;min-width:0;height:118px}
 .chart svg{display:block;width:100%;height:118px;overflow:visible}
 .chart .bar-done{fill:var(--bar-done)}
 .chart .bar-fail{fill:var(--bar-fail)}
 .chart .conc{fill:none;stroke:var(--bar-done);stroke-width:2;vector-effect:non-scaling-stroke}
-.chart .conc-now{fill:var(--bar-done);stroke:none}
+.conc-dot{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--bar-done);transform:translate(-50%,-50%);pointer-events:none}
 .chart .hit{fill:transparent;cursor:pointer}
 .chart .hit:focus{outline:none}
 .chart .grid{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
@@ -1308,11 +1308,12 @@ def _svg_line_chart(data):
         y = H * (1.0 - b["conc"] / ytop)
         pts.append("{:.3f},{:.3f}".format(x, y))
     out.append('<polyline class="conc" points="{}"/>'.format(" ".join(pts)))
+    dot = ""
     if buckets:
         b = buckets[-1]
         x = 23.5 * slot
         y = H * (1.0 - b["conc"] / ytop)
-        out.append('<circle class="conc-now" cx="{:.3f}" cy="{:.3f}" r="2.4"/>'.format(x, y))
+        dot = '<span class="conc-dot" style="left:{:.4f}%;top:{:.4f}%"></span>'.format(x * 100.0 / W, y)
     for i, b in enumerate(buckets):
         iso = iso_utc(b["t0"])
         fb = "{} UTC 同时在跑 {} 件".format(time.strftime("%m-%d %H:%M", time.gmtime(b["t0"])), b["conc"])
@@ -1320,6 +1321,8 @@ def _svg_line_chart(data):
                    'data-kind="line" data-utc="{}" data-conc="{}"><title>{}</title></rect>'.format(
                        i * slot, slot, esc(iso), b["conc"], esc(fb)))
     out.append("</svg>")
+    if dot:
+        out.append(dot)
     return "".join(out)
 
 
