@@ -665,12 +665,64 @@ def unpushed_factory(root):
 
 
 def need_push(root, why):
+    """fac sync 说对不上时，给出这一种情形真走得通的一条命令；照着敲完再跑 fac start 能往下走。"""
     base = cfg_base(root)
-    return {"status": "failed", "evidence": [why[:300]], "fingerprint": fp_of(why),
-            "detail": ".factory 里写好的东西还没提交、推上主线 %s，工人看不到，派工会被拦" % base,
-            "todo": "把目标、版本这些 .factory 文件提交并推上主线，再接着走。现在：" + " ".join(why.split()),
-            "command": "git add .factory && git commit -m '开工：目标和版本' && git push origin HEAD:%s" % base,
-            "expect": "fac sync 什么都不打"}
+    flat = " ".join(why.split("确要照这份干")[0].split())
+    res = {"status": "failed", "evidence": [flat[:300]], "fingerprint": fp_of(why), "expect": "fac sync 什么都不打"}
+    if "只放本地" in why and "两头打架" not in why:
+        miss = re.search(r"缺 ([^：]+)：", why)
+        res.update(detail="只放本地的 .factory 还不全：缺 %s" % (miss.group(1) if miss else "几样东西"),
+                   todo="照模板补上，把里面的说明换成这个项目自己的规矩（不用推到远端）",
+                   command="cp %s .factory/rules.md" % skill_file("templates/project-rules.md")
+                   if miss and "rules.md" in miss.group(1) else "fac sync")
+    elif "两头打架" in why:
+        res.update(detail="这个项目登记了 .factory 只放本地，主线上却有一份，要用户定一边",
+                   todo="问用户：只放本地，就把它从主线上拿掉（敲下面这条，本机的文件还在）；要放主线，就撤掉登记：fac factory rm",
+                   command="git rm -rq --cached .factory && git commit -qm '.factory 只放本地' && git push origin HEAD:%s" % base)
+    elif "主检出现在" in why:
+        res.update(detail="主检出不在主线 %s 上" % base, todo="先切回主线，再接着走。现在：" + flat,
+                   command="git switch %s" % base)
+    elif "没进主线提交" in why:
+        res.update(detail=".factory 里写好的东西还没提交、推上主线 %s，工人看不到，派工会被拦" % base,
+                   todo="把目标、版本这些 .factory 文件提交并推上主线，再接着走。现在：" + flat,
+                   command="git add .factory && git commit -m '开工：目标和版本' && git push origin HEAD:%s" % base)
+    elif ".gitignore" in why:
+        res.update(detail=".factory 整个被 .gitignore 忽略了", todo="从 .gitignore 里去掉 .factory 那一行。现在：" + flat, command="fac sync")
+    else:
+        res.update(detail=".factory 和远端主线 %s 不一致" % base, todo="先拉最新，再把本地的提交推上去。现在：" + flat,
+                   command="git pull --rebase origin %s && git push origin HEAD:%s" % (base, base))
+    return res
+
+
+def built_verifier(root):
+    """fac verifier 建好的验收 skill 在分支 factory/verifier 上、还没进主线时，说怎么合。
+    只动了验收 skill 自己的文件就直接合：它不是产品代码，试跑那一步会真用它；还动了别的照普通改动走。没建过、建得不齐返回 None。"""
+    wt = os.path.join(root, "_tmp", "wt-verifier")
+    base = cfg_base(root)
+    if not os.path.isdir(wt) or run(["git", "-C", root, "merge-base", "--is-ancestor", "factory/verifier", "HEAD"], timeout=20)[0] != 1:
+        return None
+    import glob
+    dirs = [d for d in glob.glob(os.path.join(wt, ".agents/skills/verify-*")) if os.path.isdir(d)]
+    if not dirs or any(run(["bash", os.path.join(HERE, "verify-check.sh"), d], cwd=wt, timeout=30)[0] != 0 for d in dirs):
+        return None
+    if run(["git", "-C", wt, "status", "--porcelain"], timeout=20)[1].strip():
+        return {"status": "failed", "evidence": ["_tmp/wt-verifier 有没提交的改动"], "fingerprint": "",
+                "detail": "验收 skill 建好了，可工作树里还有没提交的改动",
+                "todo": "看一眼 _tmp/wt-verifier 里的改动，要的提交", "command": "git -C _tmp/wt-verifier add -A && git -C _tmp/wt-verifier commit -m '验收 skill'",
+                "expect": "再跑 fac start，它会叫你合进主线"}
+    names = [x for x in run(["git", "-C", root, "-c", "core.quotepath=off", "diff", "--name-only", "HEAD...factory/verifier"], timeout=20)[1].splitlines() if x.strip()]
+    other = [x for x in names if not re.match(r"\.(agents|claude)/skills/verify-", x)]
+    if other:
+        return {"status": "failed", "evidence": ["还动了：" + "、".join(other[:5])], "fingerprint": fp_of(names),
+                "detail": "验收 skill 建好了，在分支 factory/verifier 上，但它还动了别的文件：" + "、".join(other[:5]),
+                "todo": "看一遍这些改动，用不着的去掉、用得着的确认没问题，再合进主线（敲下面这条）",
+                "command": "git diff HEAD...factory/verifier && git merge --no-ff -m '验收手段：验收 skill' factory/verifier && git push origin HEAD:%s" % base,
+                "expect": "主线上有 .agents/skills/verify-*"}
+    return {"status": "failed", "evidence": ["factory/verifier 上建好了，还没进主线"], "fingerprint": fp_of(names),
+            "detail": "验收 skill 建好了，在分支 factory/verifier 上，还没合进主线",
+            "todo": "看一眼功能地图认不认得出你的产品，没问题就合进主线、推上去（只有验收 skill 的文件，不用走验收）",
+            "command": "git merge --no-ff -m '验收手段：验收 skill 和功能地图' factory/verifier && git push origin HEAD:%s" % base,
+            "expect": "主线上有 .agents/skills/verify-*，verify-check 过"}
 
 
 def check_p5(root):
@@ -682,6 +734,9 @@ def check_p5(root):
         why = unpushed_factory(root)
         if why:
             return need_push(root, why)
+        built = built_verifier(root)
+        if built:
+            return built
         return {"status": "failed", "evidence": ["没有 .agents/skills/verify-*"], "fingerprint": "",
                 "detail": "还没有验收 skill（.agents/skills/verify-*）",
                 "todo": "派一家工人照 references/acceptance-build.md 建验收 skill 和功能地图",
