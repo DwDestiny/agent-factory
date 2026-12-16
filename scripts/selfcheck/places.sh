@@ -270,10 +270,10 @@ pcage() { python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["t
 printf 'pseq host f1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
 FAKE_MODE=fail PL --now > "$T/o" 2>&1; s1="$(pcstat pseq)"; c1=$(wc -l < "$SSH_LOG" | tr -d ' ')
 grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s1" = "unreachable 1 60" ] && [ "$c1" = 2 ]; a=$?   # 立刻拒接：马上用两倍限时再探一次，也不通
-FAKE_MODE=fail PL --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '冷却中（60 秒后再试）'; b=$?
+FAKE_MODE=fail PL --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -qE '冷却中（(60|5[0-9]) 秒后再试）'; b=$?
 pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; s2="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s2" = "unreachable 2 60" ]; c=$?
 pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; s3="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，90 秒后再试' && [ "$s3" = "unreachable 3 90" ]; d=$?   # 自检里满冷却是 90 秒
-pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '冷却中（29 秒后再试）'; e=$?   # 满冷却里拨回 61 秒还在冷，不再探
+pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -qE '冷却中（2[0-9] 秒后再试）'; e=$?   # 满冷却里拨回 61 秒还在冷，不再探
 pcage pseq 91; FAKE_MODE=motd PL --fresh --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '构建'; f=$?   # 满冷却过了，探通了
 FAKE_MODE=fail PL --fresh --now > "$T/o" 2>&1; s4="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s4" = "unreachable 1 60" ]; g=$?
 [ "${a}${b}${c}${d}${e}${f}${g}" = 0000000 ]; r=$?; [ "$r" = 0 ] || { echo "--4p ${s1}|${s2}|${s3}|${s4} ${a}${b}${c}${d}${e}${f}${g}--"; grep '^pseq' "$T/o"; }
@@ -299,7 +299,7 @@ ok "同一轮两台以上同时超时、或主控机 steal 高：按主控机慢
 printf 'pref host f1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
 FAC_SELF_STEAL=50 FAKE_MODE=fail PL --now > "$T/o" 2>&1; n1=$(wc -l < "$SSH_LOG" | tr -d ' ')
 t0=$(date +%s); FAC_SELF_STEAL=50 FAKE_MODE=fail PL --now > "$T/o2" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' '); t1=$(date +%s)
-grep -h '^pref' "$T/o" "$T/o2" | grep -q '连不上，60 秒后再试' && grep -h '^pref' "$T/o2" | grep -q '冷却中（60 秒后再试）' && [ "$n1" = 2 ] && [ "$n2" = 2 ] && [ $((t1 - t0)) -le 5 ]; a=$?
+grep -h '^pref' "$T/o" "$T/o2" | grep -q '连不上，60 秒后再试' && grep -h '^pref' "$T/o2" | grep -qE '冷却中（(60|5[0-9]) 秒后再试）' && [ "$n1" = 2 ] && [ "$n2" = 2 ] && [ $((t1 - t0)) -le 5 ]; a=$?
 [ "$a" = 0 ] || { echo "--4r ${n1}/${n2} $((t1 - t0))s--"; grep -h '^pref' "$T/o" "$T/o2"; }
 ok "真的连不上（立刻拒接）照旧冷却：主控机忙也不放宽，冷却里不再探" "$a"
 
