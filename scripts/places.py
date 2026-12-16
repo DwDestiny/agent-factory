@@ -1371,6 +1371,19 @@ def family(engine):
         return cur
 
 
+def avoid_matches(entry, engine):
+    """FAC_AVOID、FAC_PREFER 里写的一个名字（已去掉 @主机）管不管得到 engine：
+    有自己启动脚本的按 family()（脚本里的“同一家：”优先）；没有脚本的只按这个名字本身比，不退到 <家> 前缀那家。"""
+    entry = entry or ""
+    engine = engine or ""
+    if not entry or not engine:
+        return False
+    if _engine_file(entry):
+        fam = family(entry)
+        return bool(fam) and family(engine) == fam
+    return engine == entry
+
+
 def auth_key(engine):
     """迁移授权按哪个名字查：写了“# 同一家：”的工人按自己的名字查（命令和登录各是各的），其余照旧按家查。"""
     return (engine or "") if same_family_marker(engine or "") else family(engine)

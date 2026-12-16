@@ -923,7 +923,7 @@ def avoided_engine(root, eng):
         name, sep, host = p.partition("@")
         if sep and (not ohost or host.lower() != ohost):
             continue
-        if places.family(name) == places.family(eng):
+        if places.avoid_matches(name, eng):
             return True
     return False
 
@@ -974,11 +974,13 @@ def choose_engine(root, job, spec, st):
         f = places.family(a)
         if f and f not in avoid_fams:
             avoid_fams.append(f)
+    spec.pop("_named_switch", None)
     orig = spec.get("engine") or ""
     reason = spec.get("engine_reason") or ""
     named_reason = bool(orig and reason.strip())
     only_that = "只有那家能做" in reason
     excluded = fault_exclusions(st, job)
+    resting = set(enginefault.resting_families().keys())
     bad_judge = bool(role in JUDGE_ROLES and orig and places.family(orig) in avoid_fams)
     ff = quota.free_failed_families(root, thing)
     priority = bool(spec.get("front") or spec.get("priority_marked"))
@@ -986,31 +988,46 @@ def choose_engine(root, job, spec, st):
     if orig and only_that and not bad_judge and not avoided_engine(root, orig):
         return orig
     hard = []
+    labels = []
     if orig:
         if bad_judge:
             hard.append("作者家")
+            labels.append("作者家")
         if avoided_engine(root, orig):
             hard.append("FAC_AVOID")
+            labels.append("FAC_AVOID")
         if places.family(orig) in excluded:
             hard.append("工人故障")
+            labels.append("在歇" if places.family(orig) in resting else "工人故障")
         if cooling(orig):
             hard.append("额度")
+            if places.family(orig) not in excluded:
+                labels.append("额度用完")
         if places.family(orig) in ff and quota.cost_of(orig) == "免费":
             hard.append("免费做砸")
+            labels.append("免费做砸")
         if not named_reason and near_limit(root, orig):
             hard.append("最近限流")
+            labels.append("最近限流")
         s = quota.quota_summary(quota.read_quota(orig))
         if s and s["max_used"] >= quota.STOP_PCT:
             hard.append("额度95")
+            labels.append("额度用完（95%）")
         elif s and s["max_used"] >= quota.HIGH_PCT and not priority and not named_reason:
             hard.append("额度85")
+            labels.append("额度快用完（85%）")
     if orig and not hard:
         # 带理由点名的只是最近限过流不换（只在真用完、故障、避开、免费做砸时才换）
         return orig
     alt = pick_engine(root, role, "", spec.get("type", ""), sorted(excluded), priority=priority,
                       thing=thing, demote_free=sorted(ff), avoid=avoid_fams)
+    def remember(chosen):
+        if orig and chosen and chosen != orig:
+            why = "、".join(dict.fromkeys(labels)) or reason or "换人"
+            spec["_named_switch"] = {"named": orig, "to": chosen, "why": why}
+        return chosen
     if alt and places.family(alt) not in excluded:
-        return alt
+        return remember(alt)
     if orig and not bad_judge and places.family(orig) not in excluded and not avoided_engine(root, orig) \
             and not (places.family(orig) in ff and quota.cost_of(orig) == "免费"):
         if "额度95" not in hard:
@@ -1101,13 +1118,24 @@ def launch(root, job, spec, st, children, step_mode=False):
         env["FAC_HOST"] = spec["place"]
     if spec.get("author"):
         env["FAC_AUTHOR"] = spec["author"]
+    named_sw = dict(spec.get("_named_switch") or {})
+    if named_sw and named_sw.get("to") != eng:
+        named_sw = {}
     switch_note = switch_note_for(st, job, eng)
+    fault_first = (st.get("engine_faults", {}).get(job) or [{}])[0]
+    if not switch_note and named_sw:
+        switch_note = "点名 {}，换成 {}：{}".format(named_sw.get("named", ""), eng, named_sw.get("why", ""))
     if switch_note:
-        first = (st.get("engine_faults", {}).get(job) or [{}])[0]
-        env["FAC_SWITCHED_FROM"] = str(first.get("engine") or first.get("family") or "")
-        env["FAC_SWITCHED_FAMILY"] = str(first.get("family") or "")
-        env["FAC_SWITCH_WHY"] = str(first.get("kind") or "")
-        env["FAC_SWITCH_DETAIL"] = compact(str(first.get("detail") or ""), 120)
+        if fault_first.get("engine") or fault_first.get("family"):
+            env["FAC_SWITCHED_FROM"] = str(fault_first.get("engine") or fault_first.get("family") or "")
+            env["FAC_SWITCHED_FAMILY"] = str(fault_first.get("family") or "")
+            env["FAC_SWITCH_WHY"] = str(fault_first.get("kind") or "")
+            env["FAC_SWITCH_DETAIL"] = compact(str(fault_first.get("detail") or ""), 120)
+        elif named_sw:
+            env["FAC_SWITCHED_FROM"] = str(named_sw.get("named") or "")
+            env["FAC_SWITCHED_FAMILY"] = str(places.family(named_sw.get("named", "")) or "")
+            env["FAC_SWITCH_WHY"] = str(named_sw.get("why") or "")
+            env["FAC_SWITCH_DETAIL"] = compact(str(named_sw.get("why") or ""), 120)
     env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "0")
     placement = spec.get("_placement") or {}
     if placement.get("name"):
@@ -1158,6 +1186,14 @@ def launch(root, job, spec, st, children, step_mode=False):
     if spec.get("engine_named") and not spec.get("engine"):
         note = "（任务书写了 {} 没写理由，按规矩挑了 {}）".format(spec["engine_named"], eng)
     print("派：{}（{}，{}） pid {}{}{}".format(job, eng, role, p.pid, note, "；" + switch_note if switch_note else ""), flush=True)
+    if named_sw:
+        why = str(fault_first.get("kind") or named_sw.get("why") or "")
+        action = "点名 {}，换成 {}：{}".format(named_sw.get("named", ""), eng, why)
+        if step_mode:
+            append_event(root, st, job, "换工人", action)
+        else:
+            defer_wake(st, "换工人", action, job=job)
+            save_state(root, st)
     wait_lease_registered(root, job, p)
     # 这一轮的令牌 fac run 已经写在 _tmp/factory/<活名>/round：记下来，收结果只认同一个令牌的 out 目录（read_outcome）
     try:

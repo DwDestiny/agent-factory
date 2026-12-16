@@ -734,8 +734,10 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             cand = list(all_names)
     ohost = _origin_host(root)
     avoid_vals = [p for p in os.environ.get("FAC_AVOID", "").split() if _host_matches(p, ohost)]
-    avf = {places.family(p.rsplit("@", 1)[0]) for p in avoid_vals}
-    av = [g for g in cand if places.family(g) in avf]
+    avoid_entries = [p.rsplit("@", 1)[0] for p in avoid_vals]
+    def is_avoided(g):
+        return any(places.avoid_matches(e, g) for e in avoid_entries)
+    av = [g for g in cand if is_avoided(g)]
     msg = []
     if av:
         q = [g for g in cand if g not in av]
@@ -748,7 +750,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         q = []
         for g in list_engines():
             f = places.family(g) + "-fast"
-            if f in avf or places.family(f) in avf or places.family(f) in notfams:
+            if any(places.avoid_matches(e, f) for e in avoid_entries) or places.family(f) in notfams:
                 continue
             if f in q or not engine_script(f):
                 continue
@@ -822,17 +824,23 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                 continue
             if not _host_matches(q, ohost):
                 continue
-            target = q.rsplit("@", 1)[0]
-            if target not in ok:
+            entry = q.rsplit("@", 1)[0]
+            if not entry:
                 continue
-            tq = read_quota(target, now)
-            s = quota_summary(tq, now)
-            if s and s["max_used"] >= HIGH_PCT and not priority:
-                msg.append("{} 额度过 85%，{} 先不选：让别家".format(target, k))
-                continue
-            a, b = fam_count(target)
-            note = "{}   （{} 优先给它，FAC_PREFER 定的）".format(target, k)
-            return {"engine": target, "note": note, "why": note, "stderr": msg}
+            if engine_script(entry):
+                fam = places.family(entry)
+                targets = ([entry] if entry in ok else []) + [g for g in ok if g != entry and places.family(g) == fam]
+            else:
+                targets = [entry] if entry in ok else []
+            for target in targets:
+                tq = read_quota(target, now)
+                s = quota_summary(tq, now)
+                if s and s["max_used"] >= HIGH_PCT and not priority:
+                    msg.append("{} 额度过 85%，{} 先不选：让别家".format(target, k))
+                    continue
+                a, b = fam_count(target)
+                note = "{}   （{} 优先给它，FAC_PREFER 定的）".format(target, k)
+                return {"engine": target, "note": note, "why": note, "stderr": msg}
     tiers = {"免费": [], "订阅": [], "按量": []}
     for g in ok:
         tiers[cost_of(g)].append(g)
