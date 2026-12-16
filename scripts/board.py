@@ -365,6 +365,8 @@ def classify_cost(c):
         return "skip", "额度用完"
     if rc is None:
         return "failed", "原因没记"
+    if rc == 1:
+        return "failed", "工人报错退出"
     if rc == 124:
         return "failed", "超时"
     if rc in (129, 130, 143) or 128 <= rc <= 159:
@@ -1386,7 +1388,7 @@ def _render_charts(data):
         concl = "最近 24 小时还没有做完的记录。"
     reasons = charts.get("failed_reasons") or {}
     if failed:
-        order = ["超时", "中途停掉", "没起来", "其他", "原因没记"]
+        order = ["超时", "中途停掉", "没起来", "工人报错退出", "其他", "原因没记"]
         parts = []
         for k in order:
             if reasons.get(k):

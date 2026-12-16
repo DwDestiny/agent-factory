@@ -267,7 +267,8 @@ rows = [
     ("stop", "zcode", "作者", 143, 30, {"rc": 143}),
     ("nostart", "zcode", "作者", 127, 10, {"rc": 127}),
     ("notstart75", "zcode", "作者", 75, 10, {"rc": 75}),
-    ("other", "zcode", "作者", 1, 10, {"rc": 1}),
+    ("workererr", "zcode", "作者", 1, 10, {"rc": 1}),
+    ("other", "zcode", "作者", 42, 10, {"rc": 42}),
     ("unknown", "zcode", "作者", None, 10, {}),
     ("queued", "zcode", "作者", 64, 5, {"rc": 64}),
     ("quota", "zcode", "作者", 1, 20, {"rc": 1}),
@@ -296,18 +297,18 @@ open(os.path.join(ro, "stdout.txt"), "w").write("看了\n结论：NO\n")
 open(os.path.join(CF, "dispatch", "projects"), "w").write(root + "\n")
 d = board.collect(now=float(now))
 s = d["summary"]
-assert (s["done24"], s["failed24"], s["judge_fail24"]) == (2, 6, 2), s
-assert d["charts"]["failed_reasons"] == {"超时": 1, "中途停掉": 1, "没起来": 2, "其他": 1, "原因没记": 1}, d["charts"]["failed_reasons"]
+assert (s["done24"], s["failed24"], s["judge_fail24"]) == (2, 7, 2), s
+assert d["charts"]["failed_reasons"] == {"超时": 1, "中途停掉": 1, "没起来": 2, "工人报错退出": 1, "其他": 1, "原因没记": 1}, d["charts"]["failed_reasons"]
 pt = d["project_table"][0]
-assert (pt["done"], pt["total"]) == (2, 8), pt   # 10 条记录里 2 条没真干活的被排除
+assert (pt["done"], pt["total"]) == (2, 9), pt   # 11 条记录里 2 条没真干活的被排除
 page = board.render(d)
-assert "没做成 6 件：超时 1、中途停掉 1、没起来 2、其他 1、原因没记 1。" in page
+assert "没做成 7 件：超时 1、中途停掉 1、没起来 2、工人报错退出 1、其他 1、原因没记 1。" in page
 assert "验收没过 2 件" in page
-assert "没做成 6 件：超时 1、中途停掉 1、没起来 2、其他 1、原因没记 1。" in page
+assert "没做成 7 件：超时 1、中途停掉 1、没起来 2、工人报错退出 1、其他 1、原因没记 1。" in page
 # 负向核对：额度用完要是算成没做成或做成，这几处都会变
 print("ok")
 PY
-[ $? = 0 ]; ok "分口径的数：验收/审查 NO 算做成并单独数验收没过（2 件）；额度用完、转进队列不计；没做成按超时/中途停掉/没起来/其他/原因没记分（负向：口径错了数字就红）" $?
+[ $? = 0 ]; ok "分口径的数：验收/审查 NO 算做成并单独数验收没过（2 件）；额度用完、转进队列不计；没做成按超时/中途停掉/没起来/工人报错退出/其他/原因没记分（负向：口径错了数字就红）" $?
 
 # 小时内最高值：按开始、结束时刻扫，不取整点那一刻；t 是结束时刻，wall_s 是时长
 python3 - <<'PY'
