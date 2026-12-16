@@ -187,7 +187,7 @@ PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名�
 OPENSUB, QUOTED = re.compile(r"[<$]\(\s*$"), re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 BARECASE = re.compile(r"\bcase\s.*?\sin\s+(?!\()[^\s()][^()]*\)")
 CASEOPEN = re.compile(r"\bcase\s+.*\bin\s*(?:;|$)")   # case 写完整、分支另起一行：下一行第一个分支没写左括号也算
-BRANCH = re.compile(r"^\s*(?!\()[^\s()][^()\s]*\)")
+BRANCH = re.compile(r"^\s*(?!\()[^()]*\)")   # 下一行不以 ( 开头、又带一个 )：第一个分支没写左括号（模式里的空格、引号不算数，引号在上面已抹成 q）
 
 
 def opensub_case(lines):
@@ -315,10 +315,12 @@ def jointest(d):
     (d / "p.sh").write_text('#!/usr/bin/env bash\ndone < <(\n  case "$f" in (*甲*) echo "$f";; esac)\ncase "$f" in 乙) :;; esac\ncat <(case "$f" in (甲) echo x;; esac)\n', encoding="utf-8")   # 写了左括号的、括号外面的不算
     (d / "n.sh").write_text('#!/usr/bin/env bash\nx=$(\n  case "$a" in\n    甲) echo x;;\n  esac\n)\n', encoding="utf-8")   # case 的 in 在行尾，分支在下一行
     (d / "c.sh").write_text('#!/usr/bin/env bash\nx=$(\n  case "$a" in   # 注释里有一个 )\n    甲) echo x;;\n  esac\n)\n', encoding="utf-8")   # 行尾注释里的括号不计
-    (d / "h.sh").write_text('#!/usr/bin/env bash\nx=$(\n  cat <<EOF\n  ) (( (\nEOF\n  case "$a" in\n    甲) echo x;;\n  esac\n)\n', encoding="utf-8")   # here-doc 正文里的括号不计
+    (d / "h.sh").write_text('#!/usr/bin/env bash\nx=$(\n  cat <<EOF\n  ) ) )\nEOF\n  case "$a" in\n    甲) echo x;;\n  esac\n)\n', encoding="utf-8")   # here-doc 正文里的括号不计（多出来的 ) 要是把 $( 提前算关上了，下面的 case 就漏）
     (d / "r.sh").write_text('#!/usr/bin/env bash\ncat <(case "$a" in 甲) echo x;; esac)\n', encoding="utf-8")   # 单行的进程替换也认
-    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"j.sh", "j.md", "o.sh", "p.sh", "n.sh", "c.sh", "h.sh", "r.sh"}))
-    want = [("c.sh", 4, "case-cmdsub"), ("h.sh", 7, "case-cmdsub"), ("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i"), ("n.sh", 4, "case-cmdsub"), ("o.sh", 4, "case-cmdsub"), ("r.sh", 2, "case-cmdsub")]
+    (d / "k.sh").write_text('#!/usr/bin/env bash\nx=$(\n  foo   # 行尾注释里落了半个 (\n)\ncase "$a" in 乙) :;; esac\n', encoding="utf-8")   # 注释里的 ( 不算：$( 早就关上了，括号外面的 case 不报
+    (d / "s.sh").write_text('#!/usr/bin/env bash\nx=$(\n  case "$f" in\n    "a b") echo x;;\n  esac\n)\n', encoding="utf-8")   # 另起一行的分支，模式里带空格
+    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"j.sh", "j.md", "o.sh", "p.sh", "n.sh", "c.sh", "h.sh", "r.sh", "k.sh", "s.sh"}))
+    want = [("c.sh", 4, "case-cmdsub"), ("h.sh", 7, "case-cmdsub"), ("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i"), ("n.sh", 4, "case-cmdsub"), ("o.sh", 4, "case-cmdsub"), ("r.sh", 2, "case-cmdsub"), ("s.sh", 4, "case-cmdsub")]
     if got == want: return 0
     print("续行拼接、四个反引号的代码块、跨行命令替换或进程替换没查对：%s" % got); return 1
 
