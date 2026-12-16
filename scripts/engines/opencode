@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# OpenCode CLI 当工人。参数：工作树 任务书 输出目录 限时秒数；--probe <命令> 在这家工人自己的环境里跑一条命令（约定见 README.md「在自己的沙箱里探工具」）。
+# 默认模型 opencode/deepseek-v4.1-flash-free（免费，不登录就能用），可用 FAC_OPENCODE_MODEL 换。
+# 每轮用 OPENCODE_CONFIG_CONTENT 传一份配置，把 model、small_model、压缩和起标题的 agent 都锁在选定的模型上，provider 只放行这一个；
+# 不写用户自己的配置文件。执行细节（事件解析、用量、限流重试、回复完不退的收尾）在同目录 opencode-run.py。
+set -u
+_self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
+  case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")" && pwd -P; }
+here="$(_self)"
+fp="${FAC_PATH_SH:-$here/fac-path.sh}"; . "$fp"
+fac_path
+tmo=timeout
+if ! command -v timeout >/dev/null 2>&1; then
+  for c in "$(dirname "$fp")/compat/timeout" "$(dirname "$fp")/../compat/timeout"; do [ -x "$c" ] && { tmo="$c"; break; }; done
+fi
+if [ "${1:-}" = --probe ]; then
+  "$tmo" "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"; exit $?
+fi
+cd "$1" || exit 2; mkdir -p "$3" || exit 2
+model="${FAC_OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}"
+exec "$tmo" "$4" python3 "$here/opencode-run.py" "$1" "$2" "$3" "$4" "$model"

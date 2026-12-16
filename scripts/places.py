@@ -229,7 +229,7 @@ done
 kv chrome "$chrome"
 kv tools "$(fac_tools_enc "$FAC_TOOLS_DIR")"   # 远程那边的工具目录按它自己的值算出来的有效值：沙箱缓存的键要比它
 '''.lstrip() + tool_checks_sh() + r'''kv claude "$(have claude)"
-for w in devin zcode agy codex pi dsh; do kv "cli.$w" "$(have $w)"; done
+for w in devin zcode agy codex pi dsh opencode; do kv "cli.$w" "$(have $w)"; done
 [ -d "$HOME/fac/ws" ] && kv ws "$(ls "$HOME/fac/ws" 2>/dev/null | wc -l | tr -d ' ')" || kv ws 0
 echo
 '''.strip())
@@ -930,29 +930,91 @@ def read_policy():
     return out
 
 
-WORKERS = ("devin", "zcode", "agy", "codex", "pi", "dsh")
+WORKERS = ("devin", "zcode", "agy", "codex", "pi", "dsh", "opencode")
+
+SAME_FAMILY_RE = re.compile(r"^#\s*同一家[：:]\s*([A-Za-z0-9._-]+)\s*$")
+CLI_LINE_RE = re.compile(r"^#\s*用的命令[：:]\s*([A-Za-z0-9._-]+)\s*$")
+
+
+def _engine_file(engine):
+    """这家工人自己的启动脚本（可执行的），先本机再随带的。"""
+    for d in (CFG, HERE):
+        p = os.path.join(d, "engines", engine)
+        if os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def _header_match(path, rx):
+    """启动脚本开头（前 4000 字符）里第一条匹配：和“# 用的命令：”同一种读法。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f.read(4000).splitlines():
+                m = rx.match(line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return ""
+
+
+def same_family_marker(engine):
+    """启动脚本里写了“# 同一家：某人”的返回那个人；没写返回空串。"""
+    p = _engine_file(engine or "")
+    return _header_match(p, SAME_FAMILY_RE) if p else ""
 
 
 def family(engine):
-    """同一家的不同档（<家>-<档>，如 devin-fast）用的是同一个命令、同一份登录和迁移授权，按家查；账号并发按档各算各的。"""
-    name = engine or ""
-    if name.endswith("-cloud"):
-        return name[:-len("-cloud")]
-    base = name.rsplit("-", 1)[0]   # 和 scripts/fac 的 fam() 同一条规矩：家自己有启动脚本才算档
-    if base != name and any(os.access(os.path.join(d, "engines", base), os.X_OK) for d in (CFG, HERE)):
-        return base
-    return name
+    """同一家的不同档（<家>-<档>，如 devin-fast）用的是同一个命令、同一份登录和迁移授权，按家查；账号并发按档各算各的。
+    启动脚本开头写了“# 同一家：X”的以写的为准（甲写乙、乙写丙跟着链走；指向自己或转圈不死循环，圈里取名字最小的那个）。"""
+    cur = engine or ""
+    path = []
+    tier_done = False
+    while True:
+        if cur in path:
+            cyc = path[path.index(cur):]
+            return min(cyc)
+        path.append(cur)
+        p = _engine_file(cur)
+        nxt = _header_match(p, SAME_FAMILY_RE) if p else ""
+        if nxt:
+            cur = nxt
+            continue
+        if not tier_done:
+            if cur.endswith("-cloud"):
+                cur = cur[:-len("-cloud")]
+                tier_done = True
+                continue
+            base = cur.rsplit("-", 1)[0]
+            if base != cur and _engine_file(base):
+                cur = base
+                tier_done = True
+                continue
+        return cur
+
+
+def auth_key(engine):
+    """迁移授权按哪个名字查：写了“# 同一家：”的工人按自己的名字查（命令和登录各是各的），其余照旧按家查。"""
+    return (engine or "") if same_family_marker(engine or "") else family(engine)
 
 
 def cli_of(engine):
     """这家工人在机器上用的是哪个命令。缺省就是家名；启动脚本里写了“# 用的命令：pi”的听它——
-    自己加的工人（同一个 CLI 换个模型、换个账号）名字和命令不一样，照名字去远程找，永远是“差 工人”。"""
+    自己加的工人（同一个 CLI 换个模型、换个账号）名字和命令不一样，照名字去远程找，永远是“差 工人”。
+    写了“# 同一家：”的按自己的脚本查，不拿别家（如 pi）的命令去远程找。"""
+    own = _engine_file(engine or "")
+    if own:
+        cmd = _header_match(own, CLI_LINE_RE)
+        if cmd:
+            return cmd
+        if _header_match(own, SAME_FAMILY_RE):
+            return engine
     fam = family(engine)
     for d in (CFG, HERE):
         try:
             with open(os.path.join(d, "engines", fam), encoding="utf-8", errors="replace") as f:
                 for line in f.read(4000).splitlines():
-                    m = re.match(r"#\s*用的命令[：:]\s*([A-Za-z0-9._-]+)\s*$", line)
+                    m = CLI_LINE_RE.match(line)
                     if m:
                         return m.group(1)
             return fam
@@ -969,7 +1031,7 @@ def own_workers():
     except OSError:
         return out
     for n in names:
-        if n not in WORKERS and family(n) == n and os.access(os.path.join(CFG, "engines", n), os.X_OK):
+        if n not in WORKERS and (family(n) == n or same_family_marker(n)) and os.access(os.path.join(CFG, "engines", n), os.X_OK):
             c = cli_of(n)
             if c != n and c in WORKERS:
                 out[n] = c

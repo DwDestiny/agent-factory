@@ -2,6 +2,12 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 未发
+
+- **接入 OpenCode CLI 当工人（`opencode`，实测过写文件并提交）**：默认用免费模型 `opencode/deepseek-v4.1-flash-free`，不登录就能跑，可用 `FAC_OPENCODE_MODEL` 换（如 `opencode/muse-ember-1.1-free`）。每轮通过 `OPENCODE_CONFIG_CONTENT` 传配置，把 `model`、`small_model`、压缩和起标题的 agent 都锁在选定模型上，`enabled_providers` 只放行它的 provider，不写用户自己的配置文件。支持 `--probe`。报告取最后一条非空 `text`，原始事件存 `raw.ndjson`，用量存 `usage.json`；空回复或最后是 error 事件不算做成。看到最后一条 `step_finish` 且 `reason=stop` 后 60 秒还不退就收掉整组进程、按做成算；短限流 429 会等一会儿用 `-s` 接着跑（最多 4 次、间隔递增、不越过总时限），撞过写 `ratelimit.txt`，一直限流写 `cooldown`（有恢复时刻用它，没有记一小时后）和 `quota-exhausted.txt`，非 0 退出。
+- **同一个模型的两家不能互相验收**：启动脚本开头写一行 `# 同一家：pi`（独占一行、顶格），`scripts/fac` 的 `fam()` 和 `scripts/places.py` 的 `family()` 都认，验收、审查、选人、返工避开、发版放行按家比；额度冷却、并发上限、派过几件各算各的，命令和登录按自己的脚本查。链子和自指不死循环。没写这行的和以前一样，随带的 `opencode` 默认不写。`scripts/engines/README.md` 给了另接模型的小脚本（`opencode-ember`）完整例子。
+- 工人清单、规则表、场所探测和 README 中英文都补上 `opencode`。
+
 ## 0.11.0-beta.9 · 2026-12-16
 
 - **等额度时改了任务书，不用再等旧的那一轮跑完**。一件活额度用完在等恢复，主控往队列里放了改过的同名任务书（第 2 轮要求）时，泵会删掉等额度登记让旧的退出，按改过的任务书重新派，不再先拿旧任务书跑一整轮再跑新的。旧的那一轮收尾时不当失败、不占重派名额，也不叫醒；内容没变的照旧等到恢复。工作树里的进度留着，新一轮接着用；那家还在冷却就给别家，引擎写了理由点名的照旧等。
