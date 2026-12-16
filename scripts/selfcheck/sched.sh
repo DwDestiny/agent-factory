@@ -2367,7 +2367,7 @@ lhmk lh2 "$(git -C "$SQ" rev-parse origin/main)"; LND _tmp/wt-lh2 > "$T/ok3" 2>&
 [ "$k3" = 0 ] && has "$rk3" '对不上，远程没动' && [ -n "$l2" ]; rk35k2=$?
 o3="$(git -C "$SQ" rev-parse origin/main)"; lhmk lh3 "$o3"; git -C "$SQ" update-ref refs/fac/lh3 "$o3"   # 对得上，可这时连不上
 touch "$DRH/down"; LND _tmp/wt-lh3 > "$T/ok4" 2>&1; k4=$?; rm -f "$DRH/down"; rk4="$(cat "$T/ok4")"; l3="$(LEASE fh sq35 lh3 zcode)"
-[ "$k4" = 0 ] && has "$rk4" '没收掉' && has "$rk4" 'fac health --drop lh3 zcode' && [ -n "$l3" ] && [ "$(git -C "$SQ" rev-parse refs/fac/lh3)" = "$o3" ]; rk35k3=$?
+[ "$k4" = 0 ] && has "$rk4" '没收掉' && has "$rk4" '以后 fac health --drop 会拒绝' && [ -n "$l3" ] && [ "$(git -C "$SQ" rev-parse refs/fac/lh3)" = "$o3" ]; rk35k3=$?
 python3 "$H/scripts/placing.py" release --path "${l2%% *}" >/dev/null 2>&1; python3 "$H/scripts/placing.py" release --path "${l3%% *}" >/dev/null 2>&1
 [ "$rk35k1$rk35k2$rk35k3" = 000 ]; rc35k=$?
 [ "$rc35k" = 0 ] || { echo "--35k ${rk35k1}${rk35k2}${rk35k3} k=$k1/$k2/$k3/$k4 wl=$wl idle=$idle lhf=[$lhf]--"; tail -n 12 "$T/ok1" "$T/ok2" "$T/ok3" "$T/ok4"; }

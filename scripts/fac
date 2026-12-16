@@ -796,7 +796,7 @@ land_job() { local jb; jb="$(grep -F "\"role\":\"作者\",\"br\":\"$2\"" "$TALLY
 # 对不上、连不上、没有丢弃记录、工人没确认停干净的，留着并说清留了什么、怎么收。收不掉不影响合并。
 # 要删工作树以前调：丢弃命令核记录里的工作树是本项目登记着的。land_held <活名>
 land_held() {
-  local job="$1" rows f pl why he hts idle dsha lsha mins="不知多久" rco
+  local job="$1" rows f pl why he hts idle dsha lsha mins="不知多久" rco how
   case "$job" in ''|.*|*/*|*..*|-*) return 0;; esac
   rows="$(python3 "$HERE/placing.py" held --all --root "$ROOT" 2>/dev/null | python3 -c '
 import json, os, sys
@@ -809,15 +809,17 @@ for l in sys.stdin:
   [ -n "$rows" ] || return 0
   while IFS=$'\x1f' read -r f pl why he hts idle; do    # 分隔符用单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个
     [ -n "$f" ] || continue
+    # 合完 land 就删工作树；删了以后 fac health --drop 核不了记录里的工作树，会拒绝。所以留着没收掉的那几处，说清以后只能怎么收
+    how="合完工作树就删了，以后 fac health --drop 会拒绝：照 fac health 列的恢复命令拉回，或确认远端不要了再释放占用、自己删远程目录：python3 $HERE/placing.py release --path $f"
     case "$hts" in ''|*[!0-9]*) ;; (*) mins="$(( ($(date +%s) - hts) / 60 )) 分钟";; esac
     case "$he" in ''|*[!A-Za-z0-9_-]*) continue;; esac   # 工人名会拼进丢弃记录的路径，和 fac health --drop 一个规矩
-    if [ "$idle" != True ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。工人没确认停干净，不是只剩文件，合并不收它。照 fac health 列的恢复命令拉回；确认远端不要了再释放：python3 $HERE/placing.py release --path $f"
-    elif [ -z "$(sed -n 's/^FAC_DROP_SHA=//p' "$FD/$job/out-$he/discard.env" 2>/dev/null | head -1)" ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。没有丢弃记录（$FD/${job}/out-${he}/discard.env），走不了 fac health --drop。照 fac health 列的恢复命令拉回；确认远端不要了再释放：python3 $HERE/placing.py release --path $f"
+    if [ "$idle" != True ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。工人没确认停干净，不是只剩文件，合并不收它。${how}"
+    elif [ -z "$(sed -n 's/^FAC_DROP_SHA=//p' "$FD/$job/out-$he/discard.env" 2>/dev/null | head -1)" ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。没有丢弃记录（$FD/${job}/out-${he}/discard.env），走不了 fac health --drop。${how}"
     else
       dsha="$(sed -n 's/^FAC_DROP_SHA=//p' "$FD/$job/out-$he/discard.env" | head -1)"; lsha="$(git -C "$ROOT" rev-parse -q --verify "refs/fac/$job^{commit}" 2>/dev/null)"
-      if [ -z "$lsha" ] || [ "$lsha" != "$dsha" ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。丢弃记录里的提交 ${dsha} 和本机 refs/fac/${job} 里的${lsha:+ }${lsha:-（没有）}对不上，远程没动。两份差在哪：git -C $ROOT diff --stat ${lsha:-$dsha} ${dsha}；对上了再 fac health --drop ${job} ${he}，或照 fac health 列的恢复命令拉回"
+      if [ -z "$lsha" ] || [ "$lsha" != "$dsha" ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。丢弃记录里的提交 ${dsha} 和本机 refs/fac/${job} 里的${lsha:+ }${lsha:-（没有）}对不上，远程没动。两份差在哪：git -C $ROOT diff --stat ${lsha:-$dsha} ${dsha}。${how}"
       elif rco="$("$0" health --drop "$job" "$he" 2>&1)"; then echo "顺手收掉只剩文件的占用：${job}（${he}）在 ${pl}。远程的提交 ${dsha} 本机 refs/fac/${job} 里有，远程目录和占用都收了"
-      else echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。想走 fac health --drop 没收掉（多半是连不上）：$(printf '%s\n' "$rco" | tail -1)。连上以后再跑 fac health --drop ${job} ${he}，或照 fac health 列的恢复命令拉回"; fi
+      else echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。想走 fac health --drop 没收掉（多半是连不上）：$(printf '%s\n' "$rco" | tail -1)。${how}"; fi
     fi
   done <<<"$rows"
   return 0; }
