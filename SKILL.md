@@ -61,52 +61,18 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 - **提问不等于授权**：用户问“是不是、能不能、在哪里”，只查只答，不动手；点了头的活，细节自己定。话有两种听法、做错又难退的，先问一句。
 - **传话不加料**：任务书照抄用户原话，自己加的要求另起一行标明。要问用户的攒成一次问完，每条附建议。
 
-## 十条原则（拿不准时读 `references/principles.md`）
-1. **先问该不该做**：照任务书做对了，不等于做了对的事。
-2. **没验收不合**：有人真用过一遍才算做完；验收和评审同时派。
-3. **开工前写好停止线**：没有阻断和中等问题就停，不打磨。
-4. **同处错两次就换层**：别在原地补第三次。
-5. **小而独立，主线常绿**：难的是合到一起，不是写出来。
-6. **让对的路最省力**：闸门被绕过，先怪闸门。
-7. **没消息不等于在进展**：干完、交到、被看到，是三件事。
-8. **答应过的就是关卡**：嘴上的“合并前会测”要挂成条件。
-9. **哪里最慢补哪里**：先量，再加人加机器。
-10. **教训要升层**：第二次出现就变成检查；抽掉项目细节还成立，才进本 skill。
+## 十条原则
+先问该不该做；没验收不合；开工前写好停止线；同处错两次就换层；小而独立，主线常绿；让对的路最省力；没消息不等于在进展；答应过的就是关卡；哪里最慢补哪里；教训要升层。拿不准时读 `references/principles.md`。
 
 ## 两层分开
 本 skill 只放换个项目照样成立的方法。项目的放它的 `.factory/`（写法见 `assets/templates/project-rules.md`）。这台机器的放 `~/.config/factory/`：工人、打工机、场所插件。
 
 ## 命令
 ```
-fac agents [use <工人…>]  看本机能用的工人 | 记下用户定的
-fac issue <草稿> [--send]  给工厂提 issue：先查重、给用户看，--send 才发
-fac health [--drop <活名> <工人>]  主线、巡园、条件、在跑、空位看全；--drop 丢掉远程没拉回的那份
-fac init | resources | cap  建目录 | 探资源 | 看余量
-fac start [--json] [--小活] [--user <原话>]  开工流程
-fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
-fac plan <活名> <引擎> <角色>  预演放哪，不登记
-fac factory [local --ack <原话> | rm]  .factory 只放本地：列 | 记 | 撤
-fac add <活名>  核任务书头部和开工流程，放进队列
-fac pump [分钟]  队列派活，或等叫醒
-fac dispatch  调度室：全厂常驻循环按份额派活（status 一行写清每件事走到哪）
-fac board [--out 文件] [--serve [端口] [--key-file 文件]]  厂况
-fac watch [没动静分钟] [最多分钟]  后台看门，异常退出提醒
-fac stage [skip <步骤> <理由>]  开工前几步走到哪；skip 跳过一步
-fac commands [--rm]  装/拿快捷命令
-fac goal  目标写清了没
-fac repo  仓库体检
-fac trial [版本]  体验清单写全、该修的都复验过
-fac ready <外人审活名> [--beta]  发版放行；--beta 测试版
-fac verifier <引擎>  建验收 skill
-fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
-fac hold <树或分支> <条件>|--release <条件>|--done <逐条>  挂条件
-fac ci <工作树>  推分支、跑 CI、等结果
-fac land <工作树> <标题> <正文文件>  过完闸门再合并；--batch 攒一批合
-fac tidy [--yes]  收拾合完的工作树，默认只列
-fac weeds | sweep | swept  台账 | 巡园 | 记巡过了
-fac said | stats | gates | skills [天数]  用户纠正 | 效果 | 闸门 | 技能
-fac update [stable|beta] [--drain]  更新本 skill
-fac selfcheck  改了本 skill 就跑
+fac agents [use <工人…>] | agents | issue | health | init | resources | cap | start | wt | plan | factory
+fac add | pump | dispatch | board | watch | stage | commands | goal | repo | trial | ready | verifier
+fac receipt | hold | ci | land [--batch] | tidy | weeds | sweep | swept | said | stats | gates | skills
+fac update [stable|beta] [--drain] | selfcheck
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，开头几行是头部：角色、时限、类型。`fac add` 放进队列；`fac run`、`fac accept` 敲了也转进来（退出 64）。场所默认自动选；`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
 用户正被影响的急修：`FAC_URGENT=理由`。验收闸不能绕；能绕的闸要写理由，记进 `bypass.tsv`，怎么绕拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CI_PREFIX`、`FAC_AUTO_CI`、`FAC_AUTO_REWORK`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
