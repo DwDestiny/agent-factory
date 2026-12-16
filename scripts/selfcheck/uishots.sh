@@ -108,15 +108,20 @@ class H(BaseHTTPRequestHandler):
 <script>document.querySelector('#open-detail').onclick=function(){document.querySelector('#detail').hidden=false}</script>'''
         self.send(code, '<!doctype html><meta charset=utf-8><link rel=icon href=data:>' + body + extra)
 
-print('READY', flush=True)
 s = ThreadingHTTPServer(('127.0.0.1', 0), H)
+print('READY', flush=True)
 print(s.server_port, flush=True)
 s.serve_forever()
 PY
   python3 "$T/uifix/server.py" >"$T/uifix/port.txt" 2>"$T/uifix/server.err" & ui_spid=$!
-  ui_n=0; while [ "$ui_n" -lt 50 ] && [ ! -s "$T/uifix/port.txt" ]; do ui_n=$((ui_n+1)); sleep 0.1; done
-  ui_port="$(tail -1 "$T/uifix/port.txt" 2>/dev/null | tr -d '[:space:]')"
-  case "$ui_port" in ''|*[!0-9]*) ui_port="";; esac
+  ui_port=""; ui_n=0
+  while [ "$ui_n" -lt 300 ]; do
+    ui_port="$(tail -1 "$T/uifix/port.txt" 2>/dev/null | tr -d '[:space:]')"
+    case "$ui_port" in ''|*[!0-9]*) ui_port="";; *) break;; esac
+    kill -0 "$ui_spid" 2>/dev/null || break
+    ui_n=$((ui_n+1)); sleep 0.1
+  done
+  [ -n "$ui_port" ] || echo "  夹具没起来：$(tail -5 "$T/uifix/server.err" 2>/dev/null | tr '\n' ' ')" >&2
   [ -n "$ui_port" ]; ok "本地小静态页夹具起来了" $?
   if [ -n "$ui_port" ]; then
     cat > "$T/uifix/ui-main.json" <<EOF

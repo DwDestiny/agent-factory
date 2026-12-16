@@ -1475,17 +1475,20 @@ PYM
     img_token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')" || return 1
     img_fifo="$out/image-relay-$$.fifo"; img_log="$out/image-relay.log"; : > "$img_log"
     mkfifo "$img_fifo" 2>/dev/null || { echo "没有生图：转发控制管道建不起来" >&2; return 1; }
-    exec 7<>"$img_fifo"; img_fd_open=1
     ( exec 7>&-; env FAC_IMG_TOKEN="$img_token" FAC_IMG_LEDGER="$FD/$job/images.jsonl" python3 "$HERE/ui/image-relay.py" <"$img_fifo" >"$img_log" 2>&1 ) & img_pid=$!
-    img_url=""; for ir in $(seq 1 50); do
+    exec 7>"$img_fifo" || { echo "没有生图：转发控制管道打不开" >&2; kill "$img_pid" 2>/dev/null; rm -f "$img_fifo"; return 1; }
+    img_fd_open=1
+    img_url=""; ir=0; while [ "$ir" -lt 300 ]; do
       img_url="$(sed -n 's/^FAC_IMG_URL=//p' "$img_log" 2>/dev/null | head -1)"
       [ -n "$img_url" ] && break
       kill -0 "$img_pid" 2>/dev/null || break
-      sleep 0.1
+      ir=$((ir+1)); sleep 0.1
     done
     if [ -z "$img_url" ]; then
+      img_why="$(sed -n 's/^这台机器没有生图$/（这台机器没有生图）/p' "$img_log" 2>/dev/null | head -1)"
+      img_tail="$(tail -5 "$img_log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
       stop_image_relay
-      echo "没有生图：转发进程没起来$(sed -n 's/^这台机器没有生图$/（这台机器没有生图）/p' "$img_log" 2>/dev/null | head -1)" >&2
+      echo "没有生图：转发进程没起来${img_why}${img_tail:+（日志：${img_tail}）}" >&2
       return 1
     fi
     export FAC_IMG_URL="$img_url" FAC_IMG_TOKEN="$img_token" FAC_IMG_SOURCE_ROOT="$wt"

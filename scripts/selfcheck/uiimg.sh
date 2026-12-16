@@ -61,8 +61,14 @@ srv.serve_forever()
 E
 : > "$T/up.hits"; : > "$T/up.mode"
 IMGUP_PORT="$T/up.port" IMGUP_HITS="$T/up.hits" IMGUP_MODE="$T/up.mode" IMGUP_KEY_FILE="$T/imgkey" python3 "$T/imgup.py" >"$T/up.log" 2>&1 & upid=$!
-for ir in $(seq 1 50); do [ -s "$T/up.port" ] && break; sleep 0.1; done
-upport="$(cat "$T/up.port" 2>/dev/null)"
+upport=""; ir=0
+while [ "$ir" -lt 300 ]; do
+  upport="$(cat "$T/up.port" 2>/dev/null | tr -d '[:space:]')"
+  case "$upport" in ''|*[!0-9]*) upport="";; *) break;; esac
+  kill -0 "$upid" 2>/dev/null || break
+  ir=$((ir+1)); sleep 0.1
+done
+[ -n "$upport" ] || echo "  假上游没起来：$(tail -5 "$T/up.log" 2>/dev/null | tr '\n' ' ')" >&2
 cat > "$HOME/.config/factory/image.env" <<E
 UPSTREAM=http://127.0.0.1:$upport
 KEY_FILE=$T/imgkey
@@ -90,10 +96,17 @@ PY
 start_relay() {   # 参数：脚本、账、日志。fd7 是父进程拿着的写端；它一关，relay 的 stdin 见 EOF 就退
   local script="$1" ledger="$2" log="$3" ctl=""
   ctl="$T/ctl.$RANDOM.$RANDOM"; mkfifo "$ctl" || return 1
-  exec 7<>"$ctl"
   ( exec 7>&-; env FAC_IMG_TOKEN=imgtok FAC_IMG_LEDGER="$ledger" python3 "$script" <"$ctl" >"$log" 2>&1 ) & RELAY_PID=$!
-  RELAY_URL=""; for ir in $(seq 1 60); do RELAY_URL="$(sed -n 's/^FAC_IMG_URL=//p' "$log" 2>/dev/null | head -1)"; [ -n "$RELAY_URL" ] && break; kill -0 "$RELAY_PID" 2>/dev/null || break; sleep 0.1; done
+  exec 7>"$ctl" || { kill "$RELAY_PID" 2>/dev/null; rm -f "$ctl"; return 1; }
+  RELAY_URL=""; ir=0
+  while [ "$ir" -lt 300 ]; do
+    RELAY_URL="$(sed -n 's/^FAC_IMG_URL=//p' "$log" 2>/dev/null | head -1)"
+    [ -n "$RELAY_URL" ] && break
+    kill -0 "$RELAY_PID" 2>/dev/null || break
+    ir=$((ir+1)); sleep 0.1
+  done
   RELAY_FIFO="$ctl"; export RELAY_URL RELAY_PID RELAY_FIFO
+  [ -n "$RELAY_URL" ] || echo "  转发进程没起来：$(tail -5 "$log" 2>/dev/null | tr '\n' ' ')" >&2
   [ -n "$RELAY_URL" ]
 }
 stop_relay() {

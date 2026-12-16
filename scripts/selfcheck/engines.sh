@@ -100,7 +100,8 @@ s2=ThreadingHTTPServer(('127.0.0.1',0),H); threading.Thread(target=s2.serve_fore
 print(s1.server_address[1]); print(s2.server_address[1]); sys.stdout.flush(); threading.Event().wait()
 EUP
 python3 "$T/upstream.py" "$T/up.log" > "$T/ports" 2>"$T/up.err" & upid=$!
-i=0; while [ "$(wc -l < "$T/ports" 2>/dev/null | tr -d ' ')" != 2 ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while [ "$(wc -l < "$T/ports" 2>/dev/null | tr -d ' ')" -lt 2 ] && [ $i -lt 300 ] && kill -0 "$upid" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+[ "$(wc -l < "$T/ports" 2>/dev/null | tr -d ' ')" -ge 2 ] || echo "  假上游没起来：$(tail -5 "$T/up.err" 2>/dev/null | tr '\n' ' ')" >&2
 p1=$(sed -n 1p "$T/ports"); p2=$(sed -n 2p "$T/ports")
 echo key-one > "$T/key1"; echo key-two > "$T/key2"; mkdir -p "$HOME/.config/factory/engines.d" "$T/o-relay"
 cat > "$HOME/.config/factory/engines.d/pi.env" <<ECFG
@@ -113,7 +114,7 @@ ENGINE_LINE=one|http://127.0.0.1:$p1|$T/key1
 ENGINE_LINE=two|http://127.0.0.1:$p2|$T/key2
 ECFG
 env -i HOME="$HOME" PATH="$ENGP" FAKE_MODE=apitest FAKE_KEY_PATH="$T/key1" FAKE_WAIT=1 bash "$H/scripts/engines/pi" "$T/wt-e" "$T/brief.md" "$T/o-relay" 20 >/dev/null 2>"$T/relay.callerr" & rp=$!
-i=0; while [ ! -s "$T/o-relay/tmp/relay.pid" ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while [ ! -s "$T/o-relay/tmp/relay.pid" ] && [ $i -lt 300 ] && kill -0 "$rp" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
 relpid=$(cat "$T/o-relay/tmp/relay.pid" 2>/dev/null); ps -o command= -p "$relpid" 2>/dev/null > "$T/relay.cmd"; wait "$rp"; rr=$?
 grep -q 'free=200 paid=403' "$T/o-relay/stdout.txt"; a1=$?
 grep -q 'auth=Bearer key-one' "$T/up.log" && grep -q 'auth=Bearer key-two' "$T/up.log"; a2=$?
