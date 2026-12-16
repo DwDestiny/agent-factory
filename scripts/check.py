@@ -183,8 +183,7 @@ def setup_script(rid, plan):
     L = ["set -e", head(rid), "mkdir -p \"$RD/cache\"", "rm -f \"$RD/run.rc\"", "T=\"$RD/src.tgz\"", "cat > \"$T.tmp\"", "mv \"$T.tmp\" \"$T\"",
          "rm -rf \"$RD/src.new\"", "mkdir \"$RD/src.new\"", "tar -xzf \"$T\" -C \"$RD/src.new\"", "rm -f \"$T\"", ": > \"$RD/env.sh\""]
     for name, h, env, pre in plan:
-        c = "$RD/cache/" + name
-        L += ["c=" + sh(c),
+        L += ['c="$RD/cache/' + name + '"',
               "if [ -e \"$c/.lock\" ] && [ \"$(cat \"$c/.lock\")\" = " + sh(h) + " ]; then :; else rm -rf \"$c\"; mkdir -p \"$c\"; printf %s " + sh(h) + " > \"$c/.lock\"; fi",
               "touch \"$c/.used\""]
         if env:

@@ -94,3 +94,12 @@ landsetup 'test -f b' c2; bash "$F" land _tmp/wt-c2 标题 "$T/body" > "$T/o" 2>
 landsetup '远程：test -f no-such-file' c3; bash "$F" land _tmp/wt-c3 标题 "$T/body" > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" 全新检出里没过; b=$?
 [ "$a" != 0 ] && [ "$b" = 0 ]; ok "A6 远程那趟没过就不合（${a}${b}）" $?
 rm -rf .factory/land _tmp/wt-c3; ckreset; printf 'ra host ra\nrb host rb\n' > "$CF/places"
+# A5 依赖缓存：锁文件没变第二次用上缓存；锁文件变了就不用旧的
+ckreset; printf 'ra host ra\n' > "$CF/places"
+printf '{"lockfileVersion":1}\n' > package-lock.json; git add package-lock.json; git commit -qm cache-test
+bash "$F" check -- sh -c 'if [ -f node_modules/marker ]; then echo reused; else printf first > node_modules/marker; echo built; fi' > "$T/o1" 2> "$T/e1"; r1=$?
+bash "$F" check -- sh -c 'if [ -f node_modules/marker ]; then echo reused; else printf second > node_modules/marker; echo built-again; fi' > "$T/o2" 2> "$T/e2"; r2=$?
+printf '{"lockfileVersion":2}\n' > package-lock.json; git add package-lock.json; git commit -qm cache-lock
+bash "$F" check -- sh -c 'if [ -f node_modules/marker ]; then echo reused; else printf fresh > node_modules/marker; echo rebuilt; fi' > "$T/o3" 2> "$T/e3"; r3=$?
+[ "$r1" = 0 ] && [ "$(cat "$T/o1")" = built ] && [ "$r2" = 0 ] && [ "$(cat "$T/o2")" = reused ] && [ "$r3" = 0 ] && [ "$(cat "$T/o3")" = rebuilt ] && ckclean; st=$?
+ok "A5 依赖缓存：第二次用上缓存，锁文件变了重建（${r1}${r2}${r3} $(cat "$T/o1")/$(cat "$T/o2")/$(cat "$T/o3")）" "$st"
