@@ -35,6 +35,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障冷却和试用
+import quota  # noqa: E402   # scripts/quota.py：收费方式、额度和选人共用
 
 ROUND_S = 20.0       # 没变化多少秒一轮（FAC_DISPATCH_ROUND_S 可改，自检调小）
 POLL_S = 1.0         # 等变化时每多少秒看一眼签名（FAC_DISPATCH_POLL 可改）
@@ -857,6 +858,8 @@ def cmd_status(root=""):
     names = sorted(set(engine_names()) | set(counts))
     if names:
         print("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
+        for n in names:
+            print("{}：{}".format(n, quota.report_line(n)))
     else:
         print("今天各家接的件数：还没有")
     return 0

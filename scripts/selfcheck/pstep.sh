@@ -1103,3 +1103,41 @@ killsteps; cln; rm -f "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-p
 unset FAC_QUOTA_POLL FAC_QUOTA_JITTER
 
 cln; rm -rf "$CF/dispatch"; printf 'FAC_UI=no\n' > .factory/config
+
+# ps23. 免费的做砸一次（不是工人自己的毛病）：下一次同一件活自动换订阅的；工人故障不算做砸升级
+#      （负向核对：mark_free_failure 不记/choose_engine 不升订阅，下面红）
+cln; rm -f _tmp/factory/tally.jsonl "$CF/free-failed" 2>/dev/null; rm -rf _tmp/factory/pfreej _tmp/wt-pfreej _tmp/factory/paccnv _tmp/wt-paccnv "$EN/pfree"
+cat > "$EN/pfree" <<'EPF'
+#!/usr/bin/env bash
+# 收费：免费
+out="$3"; job=$(basename "$(dirname "$out")")
+if [ "$job" = "paccnv" ]; then
+  echo "$job $RANDOM" >> "$1/change.txt"; git -C "$1" add change.txt 2>/dev/null && git -C "$1" commit -qm "$job 作者改动" 2>/dev/null || :
+  printf '报告\n' > "$out/stdout.txt"; echo 0 > "$out/rc"; exit 0
+fi
+printf '没做成\n' > "$out/stdout.txt"; echo 1 > "$out/rc"; exit 1
+EPF
+chmod +x "$EN/pfree"
+oldeng="$FAC_ENGINES"; export FAC_ENGINES="pfree devin"
+qjob pfreej 作者 pfree 0.5 ""
+runstep 1; waitfor '[ -f _tmp/factory/pfreej/out-pfree/rc ]' 60; a=$?; gone
+runstep 1
+waitfor '[ -f _tmp/factory/pfreej/out-devin/rc ]' 60; b=$?; gone; runstep 0
+[ -f _tmp/factory/pfreej/free-failed ] && grep -q '^pfree$' _tmp/factory/pfreej/free-failed && [ -f _tmp/factory/pfreej/out-devin/rc ]; c=$?
+echo "--ps23 free a=$a b=$b c=$c eng=$FAC_ENGINES"
+[ "$a$b$c" = 000 ]; r=$?
+[ $r = 0 ] || { cat "$T/step.out"; ls -la _tmp/factory/pfreej 2>/dev/null; }
+ok "泵一步·免费的做砸一次：下一件同活自动换订阅的，free-failed 记下（不是工人毛病才升）" $r
+# 验收没过也升：作者是免费的，验收判 NO，同一件事记 free-failed
+cln; rm -rf _tmp/factory/paccnv _tmp/wt-paccnv _tmp/wt-paccnv-验收 _tmp/factory/paccnv-验收
+qjob paccnv 作者 pfree 0.5 ""
+runstep 1; waitfor '[ -f _tmp/factory/paccnv/out-pfree/rc ]' 60; a=$?; gone; runstep 0
+qjob paccnv-验收 验收 devin 0.5 ""
+runstep 1; waitfor '[ -f _tmp/factory/paccnv-验收/out-devin/rc ]' 60; b=$?; gone; runstep 0; runstep 0
+[ -f _tmp/factory/paccnv/free-failed ] && grep -q '^pfree$' _tmp/factory/paccnv/free-failed; c=$?
+echo "--ps23 acc a=$a b=$b c=$c"
+[ "$a$b$c" = 000 ]; r2=$?
+[ $r2 = 0 ] || { cat "$T/step.out"; cat .factory/pump/events.jsonl 2>/dev/null | tail -5; ls -la _tmp/factory/paccnv 2>/dev/null; }
+ok "泵一步·免费作者验收没过：同一件活记 free-failed，下一次换订阅的" $r2
+export FAC_ENGINES="$oldeng"
+rm -f "$EN/pfree"; cln; rm -rf _tmp/factory/pfreej _tmp/factory/paccnv _tmp/factory/paccnv-验收 _tmp/wt-pfreej _tmp/wt-paccnv _tmp/wt-paccnv-验收 "$CF/cooldown/pfree" "$CF/near-limit/pfree"

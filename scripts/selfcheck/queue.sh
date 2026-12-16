@@ -120,9 +120,15 @@ rm -rf "$Q/qg"
 # 8. 等额度恢复后接着跑（FAC_RESUME 那条重起链）：fac 自己重起的一轮 run 要带着新发的票，不然会被当成外面敲的转进队列
 #    （负向核对：fac_irun 里发票给第 1 个参数（工人名）而不是活名，这条红：退出 64、转进队列）
 printf '# 查\n' | qb qres; mkdir -p "$HOME/.config/factory/cooldown"; echo "$(( $(date +%s) + 2 )) 自检额度" > "$HOME/.config/factory/cooldown/engb"
-FAC_QUOTA_JITTER=0 FAC_QUOTA_POLL=0.2 bash "$F" run engb qres _tmp/wt-x 30 调研 > "$T/o" 2>&1; a=$?; rm -f "$HOME/.config/factory/cooldown/engb"
+FAC_ENGINES=engb FAC_QUOTA_JITTER=0 FAC_QUOTA_POLL=0.2 bash "$F" run engb qres _tmp/wt-x 30 调研 > "$T/o" 2>&1; a=$?; rm -f "$HOME/.config/factory/cooldown/engb"
 [ $a = 0 ] && has "$(cat "$T/o")" '== engb qres 退出 0' && [ ! -e "$Q/qres/brief.md" ] && has "$(cat "$T/o")" '到点自动接着跑'; ok "等额度恢复后接着跑：fac 自己重起的那一轮还是内部的，照旧跑完、不转进队列（rc=${a}）" $?
 rm -rf "$Q/qres"
+# 8b. 额度用完时有别家能接就马上换，不在 fac run 里原地等；换的那家跑完，不登记等额度
+#     （负向核对：quota_alt 不看别家，仍找 engb 等，这条超时/不是 enga 跑完，红）
+printf '# 查\n' | qb qres2; mkdir -p "$HOME/.config/factory/cooldown"; echo "$(( $(date +%s) + 900 )) 测试额度" > "$HOME/.config/factory/cooldown/engb"
+FAC_ENGINES='enga engb' FAC_LOCAL_RUN=on bash "$F" run engb qres2 _tmp/wt-x 30 调研 > "$T/o" 2>&1; a=$?; rm -f "$HOME/.config/factory/cooldown/engb"
+[ $a = 0 ] && has "$(cat "$T/o")" '== enga qres2 退出 0' && has "$(cat "$T/o")" '换 enga' && [ ! -e _tmp/factory/qres2/out-engb/cooldown ] && [ -z "$(ls _tmp/factory/quota-wait 2>/dev/null)" ]; ok "额度用完有别家能接：马上换另一家跑完，不在 fac run 里原地等（rc=${a}）" $?
+rm -rf "$Q/qres2" _tmp/factory/qres2
 
 # 9. “需要：”写了不认识的词：fac add 当场拒、说清哪个词不认识/认得的词/最像的；直接放进队列的，泵收活时挂起并叫醒主控
 #    （负向核对：fac_add_pre 去掉 needs 校验，a、c 红；scan_queue 不接 need_errors，泵那两条红）

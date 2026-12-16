@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
+# 收费：订阅
 # Antigravity CLI。每件任务单独开一个 ACP 会话，权限请求自动放行（和其他工人一样无人值守），超时交给工厂清理整个进程组。
 set -eu
+if [ "${1:-}" = --quota ]; then
+  # 这个客户端没有可离线查询的额度接口：查不了按约定退 3，不打印登录态或账号信息
+  exit 3
+fi
 helper="$(cd "$(dirname "$0")/.." && pwd)/agy-acp.py"   # 就是 ../agy-acp.py
 cd "$1"
 mkdir -p "$3"

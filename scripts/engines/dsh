@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
+# 收费：订阅
 # DeepSeek Harness 无头模式。照文档写的，没实测。用它自己的登录，不搬账号配置。
 set -eu
+if [ "${1:-}" = --quota ]; then
+  # 这个客户端没有可离线查询的额度接口：查不了按约定退 3，不打印登录态或账号信息
+  exit 3
+fi
 cd "$1"
 mkdir -p "$3"
 exec > "$3/stdout.txt" 2> "$3/stderr.txt"

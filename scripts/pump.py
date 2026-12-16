@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
+import quota  # noqa: E402   # scripts/quota.py：收费、额度、选人（fac next 共用）
 import start as startmod  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
@@ -203,7 +204,7 @@ def parse_brief(path):
     """读队列任务书头部。头部行写错要指到行，不让它静默排队或掉进环境失败。"""
     text = read_text(path)
     out = {"role": "", "engine": "", "engine_named": "", "engine_reason": "", "type": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
-           "bypass": {}, "bypass_outside": [], "front": False, "place": "", "worktree": "", "author_wt": "", "author": "", "short": False}
+           "bypass": {}, "bypass_outside": [], "front": False, "priority_marked": False, "place": "", "worktree": "", "author_wt": "", "author": "", "short": False}
     if not is_utf8(path):
         out["errors"].append("任务书不是 UTF-8 编码，另存成 UTF-8")   # 头部认得出、正文坏了也算：后面读它的每一步都按 UTF-8 读
     seen = {}
@@ -260,6 +261,7 @@ def parse_brief(path):
         out["deps"] = [x for x in re.split(r"[,\s]+", seen["依赖"][1]) if x]
     if "优先" in seen:
         no, val = seen["优先"]
+        out["priority_marked"] = True
         if re.match(r"^\d$", val):
             out["prio"] = int(val)
         else:
@@ -607,24 +609,21 @@ def fac_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
 
 
-def pick_engine(root, role, not_engine="", typ="", exclude=()):
-    """没写引擎就问 fac next；审查、验收不选作者那家。exclude 里是还要排除的家（工人故障按家算）。"""
-    cmd = ["bash", fac_path(), "next", role]
+def pick_engine(root, role, not_engine="", typ="", exclude=(), priority=False, thing="", demote_free=(), avoid=()):
+    """和 fac next 调同一个选人函数（scripts/quota.py 的 select_engine）。审查、验收不选作者那组。"""
     nots = []
-    for x in [not_engine] + list(exclude or []):
+    vals = []
+    for x in [not_engine] + list(avoid or []) + list(exclude or []):
+        if isinstance(x, (list, tuple, set)):
+            vals.extend(x)
+        elif x:
+            vals.append(x)
+    for x in vals:
         fam = places.family(x) if x else ""
         if fam and fam not in nots:
             nots.append(fam)
-    for fam in nots:
-        cmd += ["--not", fam]
-    if typ:
-        cmd += ["--type", typ]
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=root)
-        first = (p.stdout or "").strip().split()
-        return first[0] if first else ""
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+    res = quota.select_engine(root, role, typ=typ, nots=nots, priority=priority, job_thing=thing, demote_free=demote_free)
+    return res.get("engine") or ""
 
 
 def make_worktree(root, job):
@@ -936,18 +935,24 @@ def brief_hash(text):
 
 
 def find_author_engine(root, thing, st):
-    eng = st.get("author_engine", {}).get(thing, "")
-    if eng:
-        return eng
-    tally = os.path.join(root, "_tmp", "factory", "tally.jsonl")
-    for line in reversed(read_text(tally).splitlines()):
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if row.get("job") == thing and row.get("role") == "作者":
-            return row.get("engine", "")
-    return ""
+    """写过这条分支的工人（空格隔开的一组）：改动作者、tally 记录、out-* 目录、泵状态里查全，不只记最后一家。"""
+    return " ".join(quota.collect_authors(root, thing=thing, st=st))
+
+
+def author_names(root, thing, spec, st):
+    raw = []
+    for x in (spec.get("author") or "").split():
+        if x and x not in raw:
+            raw.append(x)
+    got = find_author_engine(root, thing, st)
+    if isinstance(got, (list, tuple)):
+        vals = got
+    else:
+        vals = (got or "").split()
+    for x in vals:
+        if x and x not in raw:
+            raw.append(x)
+    return raw
 
 
 def origin_host(root):
@@ -1014,22 +1019,49 @@ def known_families():
 def choose_engine(root, job, spec, st):
     role = spec.get("role", "")
     thing = thing_of(job)
-    avoid = (spec.get("author") or find_author_engine(root, thing, st)) if role in JUDGE_ROLES else ""
+    authors = author_names(root, thing, spec, st) if role in JUDGE_ROLES else []
+    avoid_fams = []
+    for a in authors:
+        f = places.family(a)
+        if f and f not in avoid_fams:
+            avoid_fams.append(f)
     orig = spec.get("engine") or ""
-    eng = orig
+    reason = spec.get("engine_reason") or ""
+    only_that = "只有那家能做" in reason
     excluded = fault_exclusions(st, job)
-    bad_judge = bool(role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid))
-    if bad_judge or (eng and places.family(eng) in excluded):
-        eng = ""   # 验收审查写回作者那家、或这家已经判成工人的毛病：都换一家
-    if not eng or cooling(eng) or near_limit(root, eng) or avoided_engine(root, eng):
-        alt = pick_engine(root, role, avoid, spec.get("type", ""), sorted(excluded))
-        if alt and places.family(alt) not in excluded:
-            eng = alt   # 写死的那家额度快用完/用完了、或者被 FAC_AVOID 排掉，先给别家；都没有才照写的
-        elif orig and not bad_judge and places.family(orig) not in excluded:
-            eng = orig
-        else:
-            eng = ""
-    return eng
+    bad_judge = bool(role in JUDGE_ROLES and orig and places.family(orig) in avoid_fams)
+    ff = quota.free_failed_families(root, thing)
+    priority = bool(spec.get("front") or spec.get("priority_marked"))
+    # 带理由点名、理由是“只有那家能做”的等它恢复，不换（作者那家照样避开）
+    if orig and only_that and not bad_judge and not avoided_engine(root, orig):
+        return orig
+    hard = []
+    if orig:
+        if bad_judge:
+            hard.append("作者家")
+        if avoided_engine(root, orig):
+            hard.append("FAC_AVOID")
+        if places.family(orig) in excluded:
+            hard.append("工人故障")
+        if cooling(orig):
+            hard.append("额度")
+        if places.family(orig) in ff and quota.cost_of(orig) == "免费":
+            hard.append("免费做砸")
+        s = quota.quota_summary(quota.read_quota(orig))
+        if s and s["max_used"] >= quota.STOP_PCT:
+            hard.append("额度95")
+    if orig and not hard:
+        # 带理由点名的只是最近限过流不换（只在真用完、故障、避开、免费做砸时才换）
+        return orig
+    alt = pick_engine(root, role, "", spec.get("type", ""), sorted(excluded), priority=priority,
+                      thing=thing, demote_free=sorted(ff), avoid=avoid_fams)
+    if alt and places.family(alt) not in excluded:
+        return alt
+    if orig and not bad_judge and places.family(orig) not in excluded and not avoided_engine(root, orig) \
+            and not (places.family(orig) in ff and quota.cost_of(orig) == "免费"):
+        if "额度95" not in hard:
+            return orig
+    return ""
 
 
 def wait_lease_registered(root, job, proc, seconds=3):
@@ -1138,11 +1170,15 @@ def launch(root, job, spec, st, children, step_mode=False):
     st["inflight"][job] = {"pid": 0, "proc_start": "", "launching": True, "engine": eng, "role": role,
                            "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src),
                            "place": placement.get("name", ""), "place_type": placement.get("type", ""), "conn": placement.get("conn", ""),
-                           "group": placement.get("group", ""), "cpu": placement.get("cpu"), "mem": placement.get("mem")}
+                           "group": placement.get("group", ""), "cpu": placement.get("cpu"), "mem": placement.get("mem"),
+                           "author": spec.get("author", "")}
     if role in JUDGE_ROLES:
         st["inflight"][job]["author_done_at_start"] = st.get("author_done", {}).get(thing, 0)
     if role == "作者":
         st.setdefault("author_engine", {})[thing] = eng
+        ae = st.setdefault("author_engines", {}).setdefault(thing, [])
+        if eng not in ae:
+            ae.append(eng)
     if switch_note:
         st.setdefault("switch_note", {})[job] = {"note": switch_note, "t": time.time()}
     save_state(root, st)
@@ -1491,6 +1527,8 @@ def finalize_one(root, st, job, children, step_mode=False):
             handle_engine_fault(root, st, job, info, outcome, fault, step_mode)
             return
         finish_fault_trial(fam_now, job, False)   # 不是工人毛病：这件试用结束，位置放开；机器的事照旧换场所
+        if quota.cost_of(eng_now) == "免费":   # 免费的没做成（不是工人自己的毛病）：下一件自动升给订阅的
+            quota.mark_free_failure(root, thing, [eng_now])
         retries = st.setdefault("env_retries", {}).get(job, 0)
         requeue_job(root, job)
         if retries < 1:
@@ -1537,6 +1575,10 @@ def finalize_one(root, st, job, children, step_mode=False):
         else:
             verdict = outcome.get("verdict") or "判不了"
         if verdict != "YES":
+            if role == "验收" and verdict == "NO":
+                auth = quota.collect_authors(root, thing=thing, st=st, extra=info.get("author", ""))
+                if auth:
+                    quota.mark_free_failure(root, thing, auth)
             rounds = st.setdefault("rounds", {})
             rounds[thing] = rounds.get(thing, 0) + 1
             save_state(root, st)
@@ -1801,10 +1843,10 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         bad = set((st.get("engine_bad", {}).get(job) or {}))
         rest = set(enginefault.resting_families())
         thing = thing_of(job)
-        avoid = (spec.get("author") or find_author_engine(root, thing, st)) if spec.get("role") in JUDGE_ROLES else ""
+        avoid = author_names(root, thing, spec, st) if spec.get("role") in JUDGE_ROLES else []
         unusable = set(bad)
-        if avoid:
-            unusable.add(places.family(avoid))
+        for a in avoid:
+            unusable.add(places.family(a))
         candidates = known_families() - unusable
         if st.get("engine_faults", {}).get(job) and not candidates:
             tried = fault_tried_text(st, job)
@@ -1962,6 +2004,10 @@ def recover_inflight(root, st):
 def pump_round(root, st, step_mode=False, max_n=None):
     """一轮：收结果、整轮通知、试放。老泵的循环和 --step 调同一个函数；老泵里叫醒抛出去退出，行为不变。
     返回 {"launched": [活名], "blockers": [留队原因行], "waiting": [{job,why,since}], "stop": 项目级停试原因}。"""
+    try:
+        quota.refresh_due(root)   # 每 10 分钟查一次；查不到不影响派活
+    except Exception:
+        pass
     stop = finalize_finished(root, st, dispatch.children, step_mode)
     rows = prune_ready(root)
     if len(rows) >= 3:

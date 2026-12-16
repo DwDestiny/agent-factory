@@ -135,6 +135,9 @@ quota_wait() {
   done
   rm -f "$qf"; FAC_RESUME=$(( ${FAC_RESUME:-0} + 1 )) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
 }
+# 额度用完时：有别家能接就马上换，不在 fac run 里原地等；理由写“只有那家能做”的等它恢复，不换
+quota_only_that() { [ -s "${b:-}" ] && grep -qE '^引擎：[[:space:]]*[^[:space:]]+[[:space:]].*只有那家能做' "$b"; }
+quota_alt() { python3 "$HERE/quota.py" alt --root "$ROOT" --role "$role" --engine "$eng" --brief "${b:-}" --wt "${wt:-}" --job "${job:-}" 2>/dev/null; }
 BK="${FAC_BACKUP_REMOTE:-backup}"
 # 内部记号：能把一件活真正跑起来（run、accept 收尾）的只有泵、调度室起的泵和 fac 自己；外面敲的转进队列（派活只留这一个入口）。
 # 记号是一张票：发的人把票号交给 FAC_INTERNAL 带过来，票在 <本机配置>/internal/<票号> 里写着给哪件活（泵发：pump.py 的 internal_ticket）；
@@ -1169,15 +1172,23 @@ agents)
     echo "记下了：以后只派 $*。要改再跑一次 fac agents use"; exit 0
   fi
   echo "主管入口：${FAC_LEAD:-claude}。这里只查本机候选工人，不测登录、额度或模型。"
-  count=0; candidates="$(engines | sort -u)"
+  count=0; free_n=0; candidates="$(engines | sort -u)"
   while IFS= read -r g; do
-    if ! ep="$(engine "$g")"; then echo "${g}：没有启动脚本"
-    elif [ "$ep" = "$HERE/engines/$g" ] && ! command -v "$g" >/dev/null; then echo "${g}：缺少命令"
-    else echo "${g}：$ep"; count=$((count+1)); fi
+    [ -n "$g" ] || continue
+    ql="$(python3 "$HERE/quota.py" report --engine "$g" 2>/dev/null || :)"
+    if ! ep="$(engine "$g")"; then echo "${g}：没有启动脚本${ql:+（${ql}）}"
+    elif [ "$ep" = "$HERE/engines/$g" ] && ! command -v "$g" >/dev/null; then echo "${g}：缺少命令${ql:+（${ql}）}"
+    else echo "${g}：${ep}${ql:+（${ql}）}"; count=$((count+1)); [ "$(python3 "$HERE/quota.py" cost --engine "$g" 2>/dev/null || :)" = 免费 ] && free_n=$((free_n+1)); fi
   done < <(printf '%s\n' "$candidates" | sed '/^$/d')
-  for g in $(for g in $candidates; do f="$(fam "$g")-fast"; grep -qxF "$f" <<<"$candidates" || { engine "$f" >/dev/null && echo "$f"; }; done | sort -u); do echo "${g}：$(engine "$g")（快速档，不自动选：点名派，或 fac next <角色> --fast）"; done
+  for g in $(for g in $candidates; do f="$(fam "$g")-fast"; grep -qxF "$f" <<<"$candidates" || { engine "$f" >/dev/null && echo "$f"; }; done | sort -u); do ql="$(python3 "$HERE/quota.py" report --engine "$g" 2>/dev/null || :)"; echo "${g}：$(engine "$g")（快速档，不自动选：点名派，或 fac next <角色> --fast${ql:+；${ql}}）"; done
   for g in $candidates; do cw="$(cooling "$g")" && echo "${g}：额度用完，$cw"; done
   if command -v codex >/dev/null && ! grep -qx codex <<<"$candidates"; then echo '发现 Codex CLI，未列入自动候选。检查 FAC_ENGINES。'; fi
+  if [ "$free_n" = 0 ]; then
+    echo "没有免费的工人：建议先装 OpenCode（不用登录，默认模型 opencode/deepseek-v4.1-flash-free）："
+    echo '  curl -fsSL https://opencode.ai/install | bash'
+    echo "  数据留存（官方说法）：OpenCode does not store any of your data（不存储你的任何数据）。"
+    echo "建议至少装两个不同模型的免费工人（免费模型会突然下架）：另一个模型可以照 scripts/engines/README.md 的小脚本换，例如 opencode-ember（opencode/muse-ember-1.1-free）。"
+  fi
   [ "$count" -ge 2 ] || echo "本机候选不足两家：只有一家装好也能开工，验收用同家新开的会话（回执标“同家验收”，不给看作者报告，有别的模型换模型）；能再装一家免费的 opencode（不用登录）就不用同家。有第二家能用的照旧必须换家"
   echo '原生子 Agent 由主管管理，不计入工人。不同脚本也可能用同一模型，验收前请核对。' ;;
 init)
@@ -1238,48 +1249,10 @@ wt)
   git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || die "这个仓库没配 origin 远端。工厂从远端主线开分支，先 git remote add origin <地址> 并推上主线"
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
-  role="${1:?角色}"; shift; nots=" "; fast=""; typ=""
-  while [ $# -gt 0 ]; do case "$1" in --not) nf="$(fam "${2:-}")"; [ -z "$nf" ] || nots="${nots}${nf} "; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; --type) typ="${2:-}"; [ -n "$typ" ] || die "--type 后面要写类型名，如 --type 小改"; shift; [ $# -eq 0 ] || shift;; --type=*) typ="${1#--type=}"; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>]… [--fast] [--type <类型>]";; esac; done
+  role="${1:?角色}"; shift; nargs=(--root "$ROOT" --role "$role")
+  while [ $# -gt 0 ]; do case "$1" in --not) [ -n "${2:-}" ] && nargs+=(--not "$2"); shift; [ $# -eq 0 ] || shift;; --fast) nargs+=(--fast); shift;; --type) typ="${2:-}"; [ -n "$typ" ] || die "--type 后面要写类型名，如 --type 小改"; nargs+=(--type "$typ"); shift; [ $# -eq 0 ] || shift;; --type=*) typ="${1#--type=}"; nargs+=(--type "$typ"); shift;; --priority|--front) nargs+=("$1"); shift;; --job) nargs+=(--job "${2:-}"); shift; [ $# -eq 0 ] || shift;; --brief) nargs+=(--brief "${2:-}"); shift; [ $# -eq 0 ] || shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>]… [--fast] [--type <类型>]";; esac; done
   mkdir -p "$FD"; touch "$TALLY"
-  # 候选：去掉作者那一家和泵排除的家（按家算，可传多个 --not）；额度用完还没恢复的先不选，全都用完了才照旧给一个
-  all="$(engines | while read -r g; do case "$nots" in *" $(fam "$g") "*) ;; (*) echo "$g";; esac; done)"
-  # 真只装了一家、排除的也只有作者那家：不卡死，用同一家新开的会话验收（回执标同家验收）。泵还排除了别的家（那家正出毛病）就不退回来
-  [ -n "$all" ] || [ "$(wc -w <<<"$nots" | tr -d ' ')" != 1 ] || [ "$(engines | while read -r g; do fam "$g"; echo; done | sed '/^$/d' | sort -u | wc -l | tr -d ' ')" != 1 ] || all="$(engines)"
-  # 按项目的代码放在哪分工人：规则后面带 @主机名 的，只对 origin 在那个主机上的项目生效（公司的代码平台和 github.com 分开管）
-  ohost="$(git -C "$ROOT" remote get-url origin 2>/dev/null | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#^[^/@]*@##; s#[:/].*##' | tr '[:upper:]' '[:lower:]')"
-  here() { case "$1" in *@*) [ -n "$ohost" ] && [ "$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')" = "$ohost" ];; *) return 0;; esac; }
-  # FAC_AVOID=甲@主机名：这类项目自动选人时不选它那一家（快速档也算）；除了它没别人了才选，说一声
-  avf=" "; for p in ${FAC_AVOID:-}; do here "$p" && avf="$avf$(fam "${p%%@*}") "; done
-  av=""; for g in $all; do case "$avf" in *" $(fam "$g") "*) av="$av $g";; esac; done
-  if [ -n "$av" ]; then q="$(for g in $all; do case " $av " in (*" $g "*) ;; (*) echo "$g";; esac; done)"
-    if [ -n "$q" ]; then all="$q"; echo "这个项目不自动选：${av# }（FAC_AVOID 定的）" >&2; else echo "FAC_AVOID 说不选${av}，可是没有别家了，照旧选" >&2; fi; fi
-  capped="$(python3 "$HERE/placing.py" capfull 2>/dev/null || :)"
-  ok="$(for g in $all; do cooling "$g" >/dev/null && continue; enginetrial "$g" && continue; nearlimit "$g" >/dev/null && continue; grep -qxF -- "$g" <<<"$capped" && continue; echo "$g"; done)"
-  for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; enginetrial "$g" && echo "$g 先不选：工人故障歇够后已有一件在试，成了才恢复" >&2; why="$(nearlimit "$g")" && echo "$g 先不选：$why" >&2; grep -qxF -- "$g" <<<"$capped" && echo "$g 先不选：同时上限满了（账号并发）" >&2; done
-  if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
-    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; case "$nots" in *" $(fam "$g") "*) false;; (*) true;; esac && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! enginetrial "$f" && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
-    if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
-  fi
-  if [ -z "$ok" ]; then
-    q="$(for g in $all; do enginetrial "$g" || echo "$g"; done)"   # 额度兜底可以照旧给一个；工人故障试用中的那家不能吃这个兜底
-    [ -n "$q" ] && ok="$q"
-  fi
-  [ -n "$ok" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
-  # 配置里写了这类活优先给谁：FAC_PREFER=小改=甲 验收=乙@github.com，写在前面的先试；角色名、任务书的“类型：”都认
-  [ -n "$fast" ] || for p in ${FAC_PREFER:-}; do k="${p%%=*}"; q="${p#*=}"
-    { [ "$k" = "$role" ] || { [ -n "$typ" ] && [ "$k" = "$typ" ]; }; } || continue
-    here "$q" && grep -qxF "${q%%@*}" <<<"$ok" && { echo "${q%%@*}   （$k 优先给它，FAC_PREFER 定的）"; exit 0; }; done
-  # 这个角色最近派得最少的那家；一样多，看最近总数。只数最近的：按全部历史数，新装的一家会把活全揽走，直到追平老的
-  tail -n 400 "$TALLY" 2>/dev/null | grep -F "\"role\":\"$role\"" | tail -n 24 > "$FD/.next-role.$$" || :; tail -n 60 "$TALLY" 2>/dev/null > "$FD/.next-all.$$" || :
-  pick="$(for g in $ok; do f="$(fam "$g")"
-    if [ -n "$(samefam "$g")" ]; then   # 写了“# 同一家：”的，派过几件按自己的名字算（冷却、并发也各算各的）
-      a="$(grep -cE "\"engine\":\"$g\"" "$FD/.next-role.$$" 2>/dev/null || :)"; b="$(grep -cE "\"engine\":\"$g\"" "$FD/.next-all.$$" 2>/dev/null || :)"
-    else
-      a="$(grep -cE "\"engine\":\"$f(-[a-z]+)?\"" "$FD/.next-role.$$" 2>/dev/null || :)"; b="$(grep -cE "\"engine\":\"$f(-[a-z]+)?\"" "$FD/.next-all.$$" 2>/dev/null || :)"
-    fi
-    printf '%s %s %s\n' "${a:-0}" "${b:-0}" "$g"
-  done | sort -n -k1,1 -k2,2 | head -1)"; rm -f "$FD/.next-role.$$" "$FD/.next-all.$$"
-  read -r a b g <<<"$pick"; echo "$g   （最近的${role}里派过 $a 次，各角色合计 $b 次）" ;;
+  python3 "$HERE/quota.py" next "${nargs[@]}" ;;
 fits|plan)
   # 调度只有 placing.py 一处决定。fac plan 调同一个 place()，只是不登记；fits 是旧的资源查询，留着看单处够不够。
   if [ "$cmd" = fits ]; then
@@ -1372,7 +1345,16 @@ run)
       exit 73
     fi
   fi
-  if cw="$(cooling "$eng")" && [ -z "${FAC_NO_COOLDOWN:-}" ]; then quota_wait; fi
+  if cw="$(cooling "$eng")" && [ -z "${FAC_NO_COOLDOWN:-}" ]; then
+    if quota_only_that; then quota_wait; fi
+    qalt="$(quota_alt || :)"
+    if [ -n "$qalt" ]; then
+      echo "换 ${qalt} 接着跑：${eng} ${cw}（有别家能接，不在 fac run 里原地等）" >&2
+      if [ -n "${FAC_PUMP_RC:-}" ]; then exit 75; fi
+      FAC_SWITCHED_FROM="$eng" FAC_SWITCH_WHY="额度用完" fac_irun "$qalt" "$job" "$wt" "$tmo" "$role"
+    fi
+    quota_wait
+  fi
   # 任务书点名的材料（工作树外的路径、提交、分支），派之前核，清单只认一处（placing.brief_materials）。选场所在 placing.py 里做：工作树外的路径远程出局；
   # 本机在工人的沙箱里逐条试读，读不到不登记、不排队，退出 77。确要派写 FAC_NO_MATERIAL_CHECK=理由，照别的闸记进 bypass.tsv
   # 材料核对没跑成（任务书不是 UTF-8、placing.py 出错、没打出“材料数=”）就拒派，错误原文带出来。以前失败当“材料数=0”，材料闸整个跳过
@@ -1721,6 +1703,14 @@ PYM
     mkdir -p "$CFG/cooldown" && printf '%s %s\n' "$cu" "$cw" > "$CFG/cooldown/$eng"
     if [ -z "$keep_lease" ]; then   # 远程没收干净的不自动接，占用也不放：照恢复命令先收回来，再派同名活也会先自动拉
       release_lease; lease_file=""; rm -f "$rf" "$rg_"; [ -z "$user_host" ] && unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY; unset FAC_RETRY FAC_POLL_RETRY
+      if quota_only_that; then export FAC_HALFWAY=1; quota_wait; fi
+      qalt="$(quota_alt || :)"
+      if [ -n "$qalt" ]; then
+        echo "换 ${qalt} 接着跑：${eng} 额度用完（${cw}），有别家能接，不在 fac run 里原地等" >&2
+        if [ -n "${FAC_PUMP_RC:-}" ]; then exit 75; fi
+        export FAC_HALFWAY=1
+        FAC_SWITCHED_FROM="$eng" FAC_SWITCH_WHY="额度用完" fac_irun "$qalt" "$job" "$wt" "$tmo" "$role"
+      fi
       export FAC_HALFWAY=1; quota_wait; fi; fi
   if [ $rc -eq 0 ]; then review_done "$role" "$wt" "$job"; exit 0; fi
   if [ $rc -eq 124 ]; then
@@ -1951,7 +1941,8 @@ sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$ROOT/.fac
   v="$(verdict "$job")"
   # 发测试版：另一家对这个提交验过 VERIFIED 的也算外人看过。审查满两轮就转验收（review_gate），再要一份 YES 就得写理由绕那道闸，两条规矩打架
   [ -z "$beta" ] || [ ! -s "$FD/$job/accept.tsv" ] || { ax=""; IFS=$'\t' read -r _ ah ae aa ar av an _ _ ax < "$FD/$job/accept.tsv"   # 核法和 fac receipt 一样：跑完了（退出 0）、VERIFIED、留了证据；另加就是这个提交、不是作者那一家（同一家的不同档也算一家；真只有一家且标了同家验收的也认）
-    [ "$av" = VERIFIED ] && [ "$ar" = 0 ] && [ "${an:-0}" -ge 1 ] 2>/dev/null && [ "$ah" = "$sha" ] && [ -n "$aa" ] && { [ "$(fam "$ae")" != "$(fam "$aa")" ] || { [ "$ax" = 同家验收 ] && [ "$(engines | while read -r g; do fam "$g"; done | sort -u | grep -c .)" = 1 ]; }; } && v=YES; }
+    au_bad=0; for _a in $aa; do [ "$(fam "$ae")" = "$(fam "$_a")" ] && au_bad=1; done
+    [ "$av" = VERIFIED ] && [ "$ar" = 0 ] && [ "${an:-0}" -ge 1 ] 2>/dev/null && [ "$ah" = "$sha" ] && [ -n "$aa" ] && { [ "$au_bad" = 0 ] || { [ "$ax" = 同家验收 ] && [ "$(engines | while read -r g; do fam "$g"; done | sort -u | grep -c .)" = 1 ]; }; } && v=YES; }
   [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   # 发版放行也是验收闸：分支相对主线还有改动，这份改动也要有 VERIFIED 回执：整段一张，或者里面每一段各有着落（receipts_cover）；纯文档/版本号照 land 一样脚本认定。就在主线上放行的不查：单件进主线时已经各自过闸
   if [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BASE" ] && git rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then
@@ -1993,12 +1984,20 @@ accept)
   [ -z "$(git -C "$src" status --porcelain)" ] || die "作者的工作树不干净，先提交"
   git -C "$ROOT" fetch -q origin || die "拉不到远端"
   sha="$(git -C "$src" rev-parse HEAD)"; receipt_parts "$src" ""; id="$R_ZERO"; acc_ctx="$R_CTX"; acc_legacy="$R_LEGACY"; acc_code="$R_CODE"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
-  au="${FAC_AUTHOR:-$(grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$src")\"" "$TALLY" 2>/dev/null | tail -1 | sed 's/.*"engine":"\([^"]*\)".*/\1/')}"; au="${au%-cloud}"
+  au_extra="${FAC_AUTHOR:-}"
+  [ -n "$au_extra" ] || au_extra="$(sed -n 's/^改动作者：[[:space:]]*//p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
+  au="$(python3 "$HERE/quota.py" authors --root "$ROOT" --job "$job" --br "$(brkey "$src")" --wt "$src" --extra "$au_extra" 2>/dev/null)"
   [ -n "$au" ] || die "查不到这份改动是哪家写的：验收任务书头部加一行“改动作者：<引擎名或 主会话>”"
+  au_fams=""; same_au=0
+  for a in $au; do
+    fa="$(fam "$a")"; [ -n "$fa" ] || continue
+    case " $au_fams " in (*" $fa "*) ;; (*) au_fams="$au_fams $fa";; esac
+    [ "$fa" = "$(fam "$eng")" ] && same_au=1
+  done
   samefam=""
-  if [ "$(fam "$au")" = "$(fam "$eng")" ]; then
+  if [ "$same_au" = 1 ]; then
     # 有第二家装在本机：照旧必须换家；第二家只是额度用完/在歇的，等它，不降级同家
-    others=""; for g in $(engines); do [ "$(fam "$g")" = "$(fam "$au")" ] && continue; others="${others:+$others }$g"; done
+    others=""; for g in $(engines); do case " $au_fams " in (*" $(fam "$g") "*) ;; (*) others="${others:+$others }$g";; esac; done
     if [ -n "$others" ]; then
       capped="$(python3 "$HERE/placing.py" capfull 2>/dev/null || :)"
       allrest=1
@@ -2007,7 +2006,9 @@ accept)
       die "$eng 就是作者$([ "$au" = "$eng" ] || echo "那一家（作者是 ${au}）")，换一家验"
     fi
     # 真只装了一家：用同一家新开的会话来验；同家有别的档/模型就换一个
-    alt=""; for g in $(engines); do [ "$g" = "$au" ] || [ "$g" = "$eng" ] && continue; [ "$(fam "$g")" = "$(fam "$au")" ] || continue
+    alt=""; for g in $(engines); do [ "$g" = "$eng" ] && continue
+      case " $au " in (*" $g "*) continue;; esac
+      case " $au_fams " in (*" $(fam "$g") "*) ;; (*) continue;; esac
       cooling "$g" >/dev/null && continue; nearlimit "$g" >/dev/null && continue; alt="$g"; break; done
     [ -z "$alt" ] || eng="$alt"
     samefam=1

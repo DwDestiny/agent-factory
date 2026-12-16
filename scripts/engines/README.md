@@ -30,6 +30,17 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 3. 超过限时就停。照写 `timeout` 就行，macOS 上没有这个命令，`fac` 会补上。
 4. 成功退出 0，失败退出别的数。
 
+## 收费和额度
+启动脚本开头再写一行 `# 收费：免费|订阅|按量`（独占一行、顶格，和 `# 用的命令：` 同一种读法）；没标按订阅。本机 `~/.config/factory/config` 的 `FAC_COST_<家>`（大写、`-` 换 `_`）可以盖过。随带的 `opencode` 是免费，其余订阅；自己接的按实际标。
+
+查额度：启动脚本支持 `--quota`，20 秒内往标准输出打一行 JSON：
+
+```
+{"plan":"…","windows":[{"name":"5小时","used_pct":3.0,"resets_at":"ISO 时间"}],"left_usd":76.03}
+```
+
+`plan` 必须有，`windows` 可以空；每个窗口要有 `name`、`used_pct`（0 到 100）、`resets_at`（带时区的 ISO 时间）；`left_usd` 可省。查不了就退出 3，**不许打印密钥、邮箱或登录态**。泵每 10 分钟叫一次，把结果存 `~/.config/factory/quota/<家>.json`；超过 30 分钟不算数，查失败不影响派活。随带的 `opencode` 报免费套餐、空窗口；其余客户端没有离线的额度接口，退 3。
+
 ## 可选：明说是不是工人自己的毛病（engine-fault.txt）
 工人背后模型下架、登录失效、上游 5xx/连不上、命令起不来时，启动脚本（或它包的执行器）可以往 `<输出目录>/engine-fault.txt` 写一行：
 
@@ -100,7 +111,17 @@ fi
 | `dsh` | DeepSeek Harness 的 `dsh headless`，工作区沙箱，用 `--add-dir` 放开主仓库的 git 目录好提交 | **照文档写的，没实测** |
 | `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL` | 实测过（写文件并提交） |
 | `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL` | 实测过 |
-| `opencode` | OpenCode CLI 的 `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free --format json`，可设 `FAC_OPENCODE_MODEL`；每轮用 `OPENCODE_CONFIG_CONTENT` 把模型和压缩、起标题 agent 锁同一模型并只放行它的 provider；支持 `--probe`；429 短限流自动等一会儿用 `-s` 接上，撞过写 `ratelimit.txt`，一直限流写 `cooldown`+`quota-exhausted.txt` | 实测过（写文件并提交） |
+| `opencode` | OpenCode CLI 的 `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free --format json`，可设 `FAC_OPENCODE_MODEL`；每轮用 `OPENCODE_CONFIG_CONTENT` 把模型和压缩、起标题 agent 锁同一模型并只放行它的 provider；支持 `--probe` 和 `--quota`；429 短限流自动等一会儿用 `-s` 接上，撞过写 `ratelimit.txt`，一直限流写 `cooldown`+`quota-exhausted.txt` | 实测过（写文件并提交） |
+
+
+### 免费工人怎么装
+没有免费工人时 `fac init` / `fac agents` 会提示。OpenCode 一条命令装完，不用登录，默认模型 `opencode/deepseek-v4.1-flash-free`：
+
+```bash
+curl -fsSL https://opencode.ai/install | bash
+```
+
+数据留存的官方说法：OpenCode does not store any of your data（不存储你的任何数据）。免费模型会突然下架，建议至少装两个不同模型的免费工人；第二个模型照上面 `opencode-ember` 的写法加一个小脚本，标好 `# 同一家：ember` 和 `# 收费：免费`。
 
 装了对应命令的自动算在内。第一次用工厂时，主幕僚会跑 `fac agents` 和 `fac resources`，把能用的工人和机器列给你看；你说用哪几家，它用 `fac agents use <名字…>` 记下（写进 `~/.config/factory/config` 的 `FAC_ENGINES`）。
 

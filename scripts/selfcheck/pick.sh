@@ -176,3 +176,226 @@ ok "FAC_DRIVER_POLL 缺省 15 秒，自检夹具明写 0.1 秒" $?
 #    （负向核对：brief-author 模板加回“引擎：”，红）
 ! grep -q '引擎：' "$H/assets/templates/brief-author.md" && ! grep -q '引擎：' "$H/assets/templates/brief-acceptance.md" && grep -q '引擎默认不写' "$H/README.md" && grep -q 'leave engine out by default' "$H/README.en.md"
 ok "模板和说明默认不写引擎行（点名才写，带理由）" $?
+
+# 8. 收费方式：启动脚本开头“# 收费：免费|订阅|按量”，没标当订阅，本机配置 FAC_COST_<家> 盖过；
+#    opencode 写免费且 --quota 打一行 JSON；其余随带的查不了退 3；没免费工人时 fac agents/init 建议装 opencode（一条命令、不用登录、默认模型、数据留存官方说法、至少两个不同模型的免费工人）
+#    （负向核对：cost_of 不认标记或 FAC_COST 盖不过、opencode 没有收费行/--quota 不是免费、agents 不提示，下面各条红）
+cat > "$EN/freea" <<'EF'
+#!/usr/bin/env bash
+# 收费：免费
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EF
+cat > "$EN/subx" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+ES
+chmod +x "$EN/freea" "$EN/subx"
+c1="$(python3 "$H/scripts/quota.py" cost --engine freea 2>/dev/null)"; a=$?
+c2="$(FAC_COST_FREEA=按量 python3 "$H/scripts/quota.py" cost --engine freea 2>/dev/null)"; b=$?
+c3="$(python3 "$H/scripts/quota.py" cost --engine subx 2>/dev/null)"; c=$?
+[ "$c1" = 免费 ] && [ "$c2" = 按量 ] && [ "$c3" = 订阅 ]; d=$?
+cfgk="$HOME/.config/factory/config"; cp "$cfgk" "$T/cfg.keep" 2>/dev/null || :; printf 'FAC_COST_FREEA=按量\n' >> "$cfgk"
+c4="$(python3 "$H/scripts/quota.py" cost --engine freea 2>/dev/null)"; e=$?
+if [ -f "$T/cfg.keep" ]; then cp "$T/cfg.keep" "$cfgk"; else rm -f "$cfgk"; fi
+ocq="$(bash "$H/scripts/engines/opencode" --quota 2>/dev/null)"; ocr=$?
+grep -qx '# 收费：免费' "$H/scripts/engines/opencode"; h=$?
+ochk="$(printf '%s' "$ocq" | python3 -c 'import json,sys
+try: d=json.load(sys.stdin); print("ok" if d.get("plan")=="免费" and d.get("windows")==[] else "bad")
+except Exception: print("bad")' 2>/dev/null)"
+[ "$ochk" = ok ] && [ "$ocr" = 0 ]; i=$?
+bash "$H/scripts/engines/claude" --quota >/dev/null 2>&1; j=$?
+ag="$(FAC_ENGINES='subx' bash "$F" agents 2>&1)"
+has "$ag" '没有免费的工人' && has "$ag" 'curl -fsSL https://opencode.ai/install | bash' && has "$ag" '不用登录' && has "$ag" 'opencode/deepseek-v4.1-flash-free' && has "$ag" 'does not store any of your data' && has "$ag" '至少装两个不同模型' && has "$ag" '突然下架'; k=$?
+agf="$(FAC_ENGINES='freea' bash "$F" agents 2>&1)"
+has "$agf" '收费：免费' && ! has "$agf" '没有免费的工人'; l=$?
+initg="$(FAC_ENGINES='subx' bash "$F" init 2>&1)"
+has "$initg" '没有免费的工人' && has "$initg" 'opencode.ai/install'; m=$?
+[ "$a$b$c$d$e$h$i$k$l$m" = 0000000000 ] && [ "$j" = 3 ] && [ "$c4" = 按量 ]; r8=$?
+ok "收费方式：标记和 FAC_COST_<家> 盖过；opencode 免费且 --quota 一行 JSON，其余查不了退 3；没有免费工人时 fac agents/init 建议装 opencode（命令/不用登录/默认模型/数据留存官方说法/两个不同模型的免费工人）$a$b$c$d$e$h$i$j$k$l$m" $r8
+rm -f "$EN/freea" "$EN/subx"
+
+# 9. 选人顺序：免费先、两家免费轮流、订阅按最紧窗口快重置先用、85% 只留优先/最前（FAC_PREFER 过 85% 让开）、
+#    95% 停派、查不到的按最近派件数（过期 30 分钟和坏文件当查不到）
+#    （负向核对：去掉免费优先/最紧窗口取最大/85 不拦/95 兜底/过期不忽略，各条红）
+cat > "$EN/freea" <<'EF'
+#!/usr/bin/env bash
+# 收费：免费
+EF
+cat > "$EN/freeb" <<'EF'
+#!/usr/bin/env bash
+# 收费：免费
+EF
+for x in suba subb; do printf '#!/usr/bin/env bash\n# 收费：订阅\n' > "$EN/$x"; done
+chmod +x "$EN/freea" "$EN/freeb" "$EN/suba" "$EN/subb"
+cp _tmp/factory/tally.jsonl "$T/tally.pick9" 2>/dev/null || :; : > _tmp/factory/tally.jsonl
+rm -rf "$CF/quota"
+p1="$(FAC_ENGINES='suba freea' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; a=$?
+p2="$(FAC_ENGINES='freea freeb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"
+printf '{"t":"x","job":"r1","engine":"freea","role":"调研","br":"b"}\n' >> _tmp/factory/tally.jsonl
+p3="$(FAC_ENGINES='freea freeb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; b=$?
+[ "$p1" = freea ] && [ "$p2" = freea ] && [ "$p3" = freeb ]; c=$?
+python3 - "$CF/quota" <<'PYQ9'
+import datetime,json,os,sys,time
+d=sys.argv[1]; os.makedirs(d,exist_ok=True); n=time.time()
+iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace('+00:00','Z')
+open(d+'/suba.json','w').write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":50.0,"resets_at":iso(n+3600)}]}))
+open(d+'/subb.json','w').write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":10.0,"resets_at":iso(n+4*3600)}]}))
+PYQ9
+q1="$(FAC_ENGINES='suba subb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; d=$?
+[ "$q1" = suba ]; e=$?
+python3 - "$CF/quota/suba.json" <<'PYQ9B'
+import datetime,json,sys,time
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace('+00:00','Z')
+d=json.load(open(sys.argv[1])); d["windows"].append({"name":"每周","used_pct":80.0,"resets_at":iso(n+5*86400)}); json.dump(d,open(sys.argv[1],"w"))
+PYQ9B
+q2="$(FAC_ENGINES='suba subb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; f=$?
+[ "$q2" = subb ]; g=$?
+python3 - "$CF/quota" <<'PYQ9C'
+import datetime,json,os,sys,time
+d=sys.argv[1]; n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace('+00:00','Z')
+open(d+'/suba.json','w').write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":85.0,"resets_at":iso(n+3600)}]}))
+open(d+'/subb.json','w').write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":50.0,"resets_at":iso(n+2*3600)}]}))
+PYQ9C
+q3="$(FAC_ENGINES='suba subb' FAC_PREFER='调研=suba' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; h=$?
+[ "$q3" = subb ]; i=$?
+q4="$(FAC_ENGINES='suba subb' FAC_PREFER='调研=suba' bash "$F" next 调研 --priority 2>/dev/null | cut -d' ' -f1)"; j=$?
+[ "$q4" = suba ]; k=$?
+python3 - "$CF/quota/suba.json" <<'PYQ9D'
+import datetime,json,sys,time
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace('+00:00','Z')
+open(sys.argv[1],'w').write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":95.0,"resets_at":iso(n+3600)}]}))
+PYQ9D
+q5="$(FAC_ENGINES='suba subb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; l=$?
+[ "$q5" = subb ]; m=$?
+FAC_ENGINES='suba' bash "$F" next 调研 >"$T/q95" 2>/dev/null; q95=$?
+[ "$q95" != 0 ] && [ -z "$(head -1 "$T/q95")" ]; q95r=$?
+python3 - "$CF/quota/suba.json" <<'PYQ9E'
+import os,sys,time
+t=time.time()-2000; os.utime(sys.argv[1],(t,t))
+PYQ9E
+q6="$(FAC_ENGINES='suba' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; o=$?
+[ "$q6" = suba ]; p=$?
+printf '{坏的' > "$CF/quota/suba.json"
+q7="$(FAC_ENGINES='suba' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; q=$?
+[ "$q7" = suba ]; s=$?
+rm -rf "$CF/quota"
+if [ -f "$T/tally.pick9" ]; then mv "$T/tally.pick9" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
+rm -f "$EN/freea" "$EN/freeb" "$EN/suba" "$EN/subb"
+[ "$a$b$c$d$e$f$g$h$i$j$k$l$m$q95r$o$p$q$s" = 000000000000000000 ]; r=$?
+ok "选人顺序：免费先、两家免费轮流、订阅最紧窗口快重置先用、85% 让开（优先/最前和 FAC_PREFER 过 85% 让开）、95% 停派、过期 30 分钟和坏额度文件不算" $r
+
+# 10. 作者记成一组：改动作者能写几家；没写从 out-* 和 tally 查全，审查/验收避开整组；
+#     带理由点名只是最近限过流不换；只有那家能做的等恢复；免费做砸一次下一次自动换订阅的
+#     （负向核对：只看最后一家/不拆改动作者/near-limit 换点名/不升订阅，下面各条红）
+rm -rf "$CF/cooldown" "$CF/near-limit" _tmp/factory/authorj
+mkdir -p _tmp/factory/authorj/out-enga _tmp/factory/authorj/out-engb
+cat > "$EN/freec" <<'EF'
+#!/usr/bin/env bash
+# 收费：免费
+EF
+cat > "$EN/subc" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+ES
+chmod +x "$EN/freec" "$EN/subc"
+au_out="$(FAC_ENGINES='enga engb engc' python3 - "$H" "$PWD" <<'PYAU'
+import os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]
+print(pump.choose_engine(root, "authorj-验收", {"role": "验收"}, {}))
+print(pump.choose_engine(root, "authorj-审查", {"role": "审查", "author": "enga engb"}, {}))
+PYAU
+)"; a=$?
+[ "$(printf '%s\n' "$au_out" | sed -n 1p)" = engc ] && [ "$(printf '%s\n' "$au_out" | sed -n 2p)" = engc ]; b=$?
+mkdir -p "$CF/cooldown" "$CF/near-limit"; echo "$(( $(date +%s)+900 )) 额度" > "$CF/cooldown/enga"; echo "$(date +%s) 最近限流" > "$CF/near-limit/engb"
+named="$(FAC_ENGINES='enga engb' python3 - "$H" "$PWD" <<'PYNM'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]
+print(pump.choose_engine(root, "nj1", {"role": "作者", "engine": "enga", "engine_reason": "只有那家能做"}, {}))
+print(pump.choose_engine(root, "nj2", {"role": "作者", "engine": "engb", "engine_reason": "用户点名"}, {}))
+PYNM
+)"; c=$?
+[ "$(printf '%s\n' "$named" | sed -n 1p)" = enga ] && [ "$(printf '%s\n' "$named" | sed -n 2p)" = engb ]; d=$?
+rm -rf "$CF/cooldown" "$CF/near-limit"
+mkdir -p _tmp/factory/fj; printf 'freec\n' > _tmp/factory/fj/free-failed
+fjd="$(FAC_ENGINES='freec subc' python3 - "$H" "$PWD" <<'PYFJ'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump, quota
+root=sys.argv[2]
+print(pump.choose_engine(root, "fj", {"role": "调研"}, {}))
+quota.mark_free_failure(root, "fj", ["freec", "subc"])
+print(open(root + "/_tmp/factory/fj/free-failed").read().split())
+PYFJ
+)"; e=$?
+[ "$(printf '%s\n' "$fjd" | sed -n 1p)" = subc ] && has "$fjd" "'freec'" && ! has "$fjd" "'subc'"; f=$?
+[ "$(FAC_ENGINES='freec subc' bash "$F" next 调研 --job fj 2>/dev/null | cut -d' ' -f1)" = subc ]; g=$?
+rm -rf _tmp/factory/fj _tmp/factory/authorj "$EN/freec" "$EN/subc"
+[ "$a$b$c$d$e$f$g" = 0000000 ]; h=$?
+ok "作者记成一组：改动作者写几家、out-*/tally 查全，审查验收避开整组；带理由点名只是最近限流不换、只有那家能做的等恢复；免费做砸一次下一次自动换订阅" $h
+
+# 11. 额度接口：泵每 10 分钟查一次并存 ~/.config/factory/quota/<家>.json，过期 30 分钟不算数；
+#     --quota 超时和坏 JSON 不挡派活；fac agents 和 fac dispatch status 每家一行（收费、各窗口、重置、按现在用法哪天用完）
+#     （负向核对：不存/不按 10 分钟/过期还信/超时卡住/坏 JSON 崩/报告少字段，各条红）
+cat > "$EN/qgood" <<'EQ'
+#!/usr/bin/env bash
+# 收费：订阅
+if [ "${1:-}" = --quota ]; then
+  [ -n "${QLOG:-}" ] && echo x >> "$QLOG"
+  printf '%s\n' '{"plan":"max","windows":[{"name":"5小时","used_pct":12.5,"resets_at":"2030-01-01T00:00:00Z"}],"left_usd":42.5}'
+  exit 0
+fi
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EQ
+cat > "$EN/qbad" <<'EQ'
+#!/usr/bin/env bash
+# 收费：订阅
+if [ "${1:-}" = --quota ]; then printf 'not json\n'; exit 0; fi
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EQ
+cat > "$EN/qslow" <<'EQ'
+#!/usr/bin/env bash
+# 收费：订阅
+if [ "${1:-}" = --quota ]; then sleep 5; exit 0; fi
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EQ
+chmod +x "$EN/qgood" "$EN/qbad" "$EN/qslow"
+rm -rf "$CF/quota"; : > "$T/qlog"
+qres="$(QLOG="$T/qlog" FAC_QUOTA_TIMEOUT=0.3 python3 - "$H" <<'PYQQ'
+import os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+q=quota.refresh_engine("qgood", force=True)
+assert q and q["plan"]=="max" and abs(q["windows"][0]["used_pct"]-12.5)<0.001 and abs(q.get("left_usd",0)-42.5)<0.001, q
+assert os.path.exists(quota.quota_path("qgood"))
+n1=len(open(os.environ["QLOG"]).read().splitlines())
+quota.refresh_engine("qgood")
+n2=len(open(os.environ["QLOG"]).read().splitlines())
+assert n1==1 and n2==1, (n1,n2)
+assert quota.read_quota("qgood", time.time()+31*60) is None
+assert quota.refresh_engine("qbad", force=True) is None
+t=time.time(); assert quota.refresh_engine("qslow", force=True) is None; assert time.time()-t < 2
+assert quota.QUERY_WAIT == 20
+line=quota.report_line("qgood")
+for k in ("收费：订阅","已用 12.5%","重置","按现在的用法","余额 $42.50"):
+    assert k in line, (k,line)
+print("ok")
+PYQQ
+)"; a=$?
+[ "$qres" = ok ]; b=$?
+rm -rf "$CF/quota"; : > "$T/qlog"
+outside env FAC_ENGINES='qgood' QLOG="$T/qlog" bash "$F" pump --step --max 0 > "$T/qpump" 2>&1; c=$?
+[ -f "$CF/quota/qgood.json" ] && [ "$(wc -l < "$T/qlog" | tr -d ' ')" = 1 ]; d=$?
+printf '角色：调研\n引擎：qbad 自检\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb qbadp
+outside env FAC_ENGINES='qbad' FAC_QUOTA_TIMEOUT=0.3 bash "$F" add qbadp >/dev/null 2>&1
+pstep FAC_ENGINES='qbad' FAC_QUOTA_TIMEOUT=0.3; e=$?
+waitfor '[ -f _tmp/factory/qbadp/out-qbad/rc ]' 30; f=$?
+[ "$(cat _tmp/factory/qbadp/out-qbad/rc 2>/dev/null)" = 0 ]; g=$?
+ds="$(FAC_ENGINES='qgood' bash "$F" dispatch status 2>&1)"
+has "$ds" 'qgood：收费：订阅' && has "$ds" '已用 12.5%' && has "$ds" '重置' && has "$ds" '按现在的用法'; h=$?
+ag="$(FAC_ENGINES='qgood' bash "$F" agents 2>&1)"
+has "$ag" '收费：订阅' && has "$ag" '已用 12.5%' && has "$ag" '重置' && has "$ag" '按现在的用法'; i=$?
+idle; clnq; rm -rf _tmp/factory/qbadp _tmp/factory/qgood
+rm -f "$EN/qgood" "$EN/qbad" "$EN/qslow"
+[ "$a$b$c$d$e$f$g$h$i" = 000000000 ]; j=$?
+ok "额度接口：泵每 10 分钟查并存 quota/<家>.json、过期 30 分钟不算数、坏 JSON 和超时不挡派活；fac agents 和 fac dispatch status 每家一行（收费/窗口/重置/按现在的用法）" $j
