@@ -393,6 +393,9 @@ def scan_queue(root):
             try:
                 row = parse_brief(b)
                 row["mtime"] = os.path.getmtime(b)
+                for key, field in (("工作树", "worktree"), ("作者工作树", "author_wt")):   # 排着的时候树被清掉了：挂起这一件说清楚，不当成“工作树建不出”拖住整个项目
+                    if row[field] and not os.path.exists(os.path.join(root, row[field], ".git")):
+                        row["errors"].append("头部的{}不在（没有 .git）：{}".format(key, row[field]))
             except Exception as e:
                 # 一件的任务书读不了不许拖垮整步：当“任务书写错”挂起那件，别的活照派
                 row = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": b, "text": "",
@@ -941,7 +944,12 @@ def launch(root, job, spec, st, children, step_mode=False):
         emit(root, st, "没有可选的工人", "装一家工人或写好引擎行，再起泵", job=job, level="stop", step_mode=step_mode)
     role = spec["role"]
     thing = thing_of(job)
-    if role in JUDGE_ROLES and thing != job:
+    # 头部点了名的树照用，不另建：审查是“工作树：”（没写用“作者工作树：”），验收是“作者工作树：”，别的角色是“工作树：”。
+    # 点了名还去 _tmp/wt-<活名> 从主线新建一棵，审的就是空改动，照样能判 YES
+    named = spec.get("author_wt") if role == "验收" else (spec.get("worktree") or (spec.get("author_wt") if role == "审查" else ""))
+    if named:
+        wt, err = (named if os.path.isabs(named) else os.path.join(root, named)), ""   # 树不在的，scan_queue 已经当任务书写错挂起
+    elif role in JUDGE_ROLES and thing != job:
         wt = os.path.join(root, "_tmp", "wt-" + thing)
         if not os.path.exists(os.path.join(wt, ".git")):
             wt, err = make_worktree(root, thing)
@@ -978,8 +986,6 @@ def launch(root, job, spec, st, children, step_mode=False):
         env["FAC_HOST"] = spec["place"]
     if spec.get("author"):
         env["FAC_AUTHOR"] = spec["author"]
-    if spec.get("worktree") and role not in JUDGE_ROLES:
-        wt = os.path.join(root, spec["worktree"]) if not os.path.isabs(spec["worktree"]) else spec["worktree"]
     env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "0")
     placement = spec.get("_placement") or {}
     if placement.get("name"):
@@ -991,8 +997,7 @@ def launch(root, job, spec, st, children, step_mode=False):
         pass
     env["FAC_PUMP_RC"] = rcfile
     if role == "验收":
-        src_wt = os.path.join(root, spec["author_wt"]) if spec.get("author_wt") and not os.path.isabs(spec["author_wt"]) else (spec.get("author_wt") or wt)
-        argv = ["bash", fac_path(), "accept", job, eng, src_wt, str(brief_seconds(src))] + (["--short"] if spec.get("short") else [])
+        argv = ["bash", fac_path(), "accept", job, eng, wt, str(brief_seconds(src))] + (["--short"] if spec.get("short") else [])
     else:
         argv = ["bash", fac_path(), "run", eng, job, wt, str(brief_seconds(src)), role]
     # 先落盘“要派这件”（还没有 pid）：被杀在起进程前后，重启都认得出这件派过没有

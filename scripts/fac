@@ -117,7 +117,9 @@ fac_ticket() { local d="$CFG/internal" id; id="t-$(od -An -N8 -tx1 /dev/urandom 
   mkdir -p "$d" && printf '%s\n' "$1" > "$d/$id" && echo "$id"; }
 fac_ancestor() { local p="$PPID" i; for ((i = 0; i < 200; i++)); do [ "$p" -gt 1 ] || return 1; [ "$p" = "$1" ] && return 0
   p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; case "$p" in ''|*[!0-9]*) return 1;; esac; done; return 1; }
-internal_ok() { local f v; case "$fac_internal" in ''|*[!A-Za-z0-9_-]*) return 1;; esac
+# 换版本当口：老版本的 fac 正等额度、正换场所重选，到点会用新版脚本接着跑（exec "$0" run），手里没有票。它带着这一轮的令牌，和活目录里记的对得上就认，不转回队列。过渡一版，下一版删
+internal_resume() { { [ "${FAC_RESUME:-0}" -gt 0 ] || [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_POLL_RETRY:-0}" -gt 0 ]; } 2>/dev/null && [ -n "${FAC_ROUND:-}" ] && [ "$FAC_ROUND" = "$(cat "$FD/$1/round" 2>/dev/null)" ]; }
+internal_ok() { local f v; [ -n "$fac_internal" ] || { internal_resume "$1"; return $?; }; case "$fac_internal" in *[!A-Za-z0-9_-]*) return 1;; esac
   f="$CFG/internal/$fac_internal"; [ -f "$f" ] || return 1; v="$(head -1 "$f" 2>/dev/null)"
   case "$v" in
     (自检\ *) fac_ancestor "${v#自检 }"; return $?;;
@@ -134,6 +136,7 @@ fac_add_pre() {   # fac_add_pre <活名> <任务书> <角色>
   [ "$role" != 验收 ] || { brief_still_ok "$src" || die "验收任务书缺“照样要能用的”一节（或这一节是空的），没放进队列。收紧权限、护栏、沙箱、路径判定时逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”"
     python3 "$HERE/placing.py" ui --root "$ROOT" --brief "$src" || exit $?; }   # 要不要界面没二选一：placing.ui_need 说出该写哪一行
   for k in 作者工作树 工作树; do v="$(awk -v k="${k}：" '/^[[:space:]]*(#|$)/ { exit } index($0, k) == 1 { v = substr($0, length(k) + 1); sub(/^[[:space:]]+/, "", v); print v; exit }' "$src")"   # 只看头部：正文里拿“工作树：”开头说事的不算
+    case "$v" in ''|/*) ;; *) v="$ROOT/$v";; esac   # 相对的从项目根算，和泵一样；不看是在哪个目录敲的
     [ -z "$v" ] || [ -e "$v/.git" ] || die "任务书头部的${k}不是工作树（没有 .git）：${v}。写项目根相对的路径或绝对路径"; done; return 0; }
 # 旧写法过渡一版：从外面敲 fac run、fac accept，不起工人，转成放进队列（派活只留这一个入口）。命令行上的照旧带过去，写成任务书头部；
 # 环境变量只有两个能转（FAC_FACTORY_MISMATCH → 绕过：项目配置、FAC_HOST → 场所：），别的名字点出来，不许悄悄丢。
@@ -1199,7 +1202,7 @@ run)
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   # 外面敲的（没有泵发的票）：不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
-  internal_ok "$job" || { tq=("角色=$role" "引擎=$eng 命令行点名" "工作树=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
+  internal_ok "$job" || { tq=("角色=$role" "引擎=$eng 命令行点名" "$([ "$role" = 验收 ] && echo 作者工作树 || echo 工作树)=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
     [ -z "$fac_mismatch_cli" ] || tq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || tq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$b" "$role" "${tq[@]}"; }
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
@@ -1812,7 +1815,8 @@ ready)
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
   v="$(verdict "$job")"
   # 发测试版：另一家对这个提交验过 VERIFIED 的也算外人看过。审查满两轮就转验收（review_gate），再要一份 YES 就得写理由绕那道闸，两条规矩打架
-  [ -z "$beta" ] || [ ! -s "$FD/$job/accept.tsv" ] || { IFS=$'\t' read -r _ ah ae aa _ av _ < "$FD/$job/accept.tsv"; [ "$av" = VERIFIED ] && [ "$ah" = "$sha" ] && [ "$ae" != "$aa" ] && v=YES; }
+  [ -z "$beta" ] || [ ! -s "$FD/$job/accept.tsv" ] || { IFS=$'\t' read -r _ ah ae aa ar av an _ < "$FD/$job/accept.tsv"   # 核法和 fac receipt 一样：跑完了（退出 0）、VERIFIED、留了证据；另加就是这个提交、不是作者那一家（同一家的不同档也算一家）
+    [ "$av" = VERIFIED ] && [ "$ar" = 0 ] && [ "${an:-0}" -ge 1 ] 2>/dev/null && [ "$ah" = "$sha" ] && [ -n "$aa" ] && [ "$(fam "$ae")" != "$(fam "$aa")" ] && v=YES; }
   [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   # 发版放行也是验收闸：分支相对主线还有改动，这份改动也要有 VERIFIED 回执：整段一张，或者里面每一段各有着落（receipts_cover）；纯文档/版本号照 land 一样脚本认定。就在主线上放行的不查：单件进主线时已经各自过闸
   if [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BASE" ] && git rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then
@@ -2298,7 +2302,7 @@ health)
   for g in $(engines); do cw="$(cooling "$g")" && echo "额度用完：${g}，${cw}。新活先派别家"; done
   for q in "$FD"/quota-wait/*; do [ -f "$q" ] || continue; IFS=$'\t' read -r qt qp qe qj qw qm qr < "$q"; [ -e "$qw/.git" ] || { rm -f "$q"; continue; }
     if kill -0 "$qp" 2>/dev/null && [ "$(date +%s)" -le $((${qt:-0} + 900)) ]; then echo "等额度：${qj}（${qe}，${qr}），到 $(fmt_epoch "$qt" +%H:%M) 自动接着跑"
-    else echo "【要处理】等额度的 ${qj}（${qe}）没人等着了，接着派：fac run $qe $qj $qw $qm $qr"; bad=1; fi; done
+    else echo "【要处理】等额度的 ${qj}（${qe}）没人等着了，接着派：fac add ${qj}（进度在 ${qw}）"; bad=1; fi; done
   # 保留着的占用：远程还有没回本机的东西（拉回失败、重派保护拦下、停不干净），不会过期、要人恢复。哪件活、哪处、多久了、恢复命令；只列，不改退出码
   held_list
   # 登记了远程场所时：哪家工人的启动脚本没接 --probe（fac 只看脚本里有没有这个词）。没接的，远程要构建工具的活（需要：python 之类）永远排队，原因只在排队那行里，不提前说就要等撞上才知道

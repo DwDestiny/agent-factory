@@ -34,7 +34,9 @@ mkdir -p _tmp/factory/relb; cp _tmp/factory/rel/brief.md _tmp/factory/relb/; FAK
 # 另一家对这个提交验过 VERIFIED 的也放行；验的是别的提交、自己验自己的不算（负向核对：ready 不看 accept.tsv，g 红；不比提交号，f 红）
 printf 'z\t%s\tengb\tenga\t0\tVERIFIED\t3\te\tk\n' 别的提交 > _tmp/factory/relb/accept.tsv; bash "$F" ready relb --beta >/dev/null 2>&1 && f=1
 printf 'z\t%s\tenga\tenga\t0\tVERIFIED\t3\te\tk\n' "$(git rev-parse HEAD)" > _tmp/factory/relb/accept.tsv; bash "$F" ready relb --beta >/dev/null 2>&1 && f=1
-printf 'z\t%s\tengb\tenga\t0\tVERIFIED\t3\te\tk\n' "$(git rev-parse HEAD)" > _tmp/factory/relb/accept.tsv; bash "$F" ready relb --beta > "$T/o" 2>&1; g=$?; bash "$F" ready relb >/dev/null 2>&1 && f=1; rm -f _tmp/factory/relb/accept.tsv _tmp/factory/release-v1.tsv
+printf 'z\t%s\tengb\tenga\t0\tVERIFIED\t3\te\tk\n' "$(git rev-parse HEAD)" > _tmp/factory/relb/accept.tsv; bash "$F" ready relb --beta > "$T/o" 2>&1; g=$?; bash "$F" ready relb >/dev/null 2>&1 && f=1
+for x in 'engb\tenga\t1\tVERIFIED\t3' 'engb\tenga\t0\tVERIFIED\t0' 'enga-cloud\tenga\t0\tVERIFIED\t3'; do printf "z\t$(git rev-parse HEAD)\t$x\te\tk\n" > _tmp/factory/relb/accept.tsv; bash "$F" ready relb --beta >/dev/null 2>&1 && f=1; done   # 没跑完的、没证据的、同一家换了个档的，都不算
+rm -f _tmp/factory/relb/accept.tsv _tmp/factory/release-v1.tsv
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d -ne 0 ] && [ $e -ne 0 ] && [ $f = 0 ] && [ $g = 0 ]; ok "发测试版（ready --beta）：体验和发版前条件只提醒、照放行、记成测试版；不带 --beta 照拦；外人判 NO 一样不放行，另一家对这个提交验过 VERIFIED 的放行（${a}${b}${c}${d}${e}${f}${g}）" $?
 printf '| 版本 | 状态 |\n|---|---|\n| v1 | 已发 |\n| v2 | 没开始，在做准备 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; printf '| v3 | 在做 |\n| v4 | 在做 |\n' >> .factory/versions.md; bash "$F" ready rel > "$T/o2" 2>&1; b=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && has "$(cat "$T/o")" '恰好一版' && has "$(cat "$T/o2")" 'v3 v4'; ok "版本规划里没有或有两版“在做”，都不放行" $?; rm -f .factory/versions.md

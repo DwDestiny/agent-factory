@@ -55,6 +55,7 @@ has "$(cat "$T/o")" 'fac run 是旧写法' && has "$(cat "$T/o")" '下一版删�
 [ $a = 64 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; r=$?; ok "外面敲 fac run：不起工人、转进队列，角色引擎工作树秒数 FAC_HOST 都在头部，退出 64 $([ $a = 64 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] || echo "rc=$a 头部=$b 说=$c 没起工人=$d")" $r
 rm -rf "$Q/qr1"
 printf '# 审\n' | qb qr2; outside bash "$F" run enga qr2 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; steps 5; waitfor '[ -f _tmp/factory/qr2/out-enga/rc ]' 30; b=$?; steps 8
+[ ! -e _tmp/wt-qr2 ] && [ "$(cat _tmp/factory/qr2/head 2>/dev/null)" = "$(git -C "$X" rev-parse HEAD)" ]; ok "审查审的是头部“工作树：”点名的那棵，不另从主线建一棵空的（负向核对：launch 里审查不看 named，红）" $?
 [ $a = 64 ] && [ $b = 0 ] && [ "$(cat _tmp/factory/qr2/out-enga/rc 2>/dev/null)" = 0 ] && [ ! -e "$Q/qr2/brief.md" ] && has "$(cat ".factory/pump/qr2.log")" '== enga qr2 退出 0' && ! has "$(cat ".factory/pump/qr2.log")" '旧写法'; ok "转进队列的活泵派出去就真跑，不会又转回队列（死循环）" $?
 printf '# 审\n' | qb qr3; FAC_FACTORY_MISMATCH=理由 outside bash "$F" run enga qr3 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; grep -qx '绕过：项目配置 理由' "$Q/qr3/brief.md" && has "$(cat "$T/o")" '环境变量带不进队列' && has "$(cat "$T/o")" 'FAC_NO_QUEUE' && [ $a = 64 ]; r=$?; ok "FAC_FACTORY_MISMATCH 转成头部“绕过：项目配置 <理由>”；带不过去的环境变量点名说出（rc=${a}）" $r
 [ $a = 64 ] || { echo "--qr3--"; cat "$T/o" | cut -c1-300; }
@@ -90,6 +91,18 @@ printf '# 查\n' | qb qf3; printf '自检 99999999\n' > "$HOME/.config/factory/i
 FAC_INTERNAL=sc-fake bash "$F" run enga qf3 _tmp/wt-x 60 调研 > "$T/o3" 2>&1; a=$?
 [ $a = 64 ] && [ -e "$Q/qf3/brief.md" ] && [ -f "$HOME/.config/factory/internal/sc-fake" ]; ok "照夹具常票的样子造一张（进程号不是自己的长辈）：不算，票也不撕" $?
 rm -rf "$Q/qf1" "$Q/qf2" "$Q/qf3"
+
+# 5b. 换版本当口：老版本正等额度的进程到点用新版接着跑，手里没有票，带着这一轮的令牌：对得上活目录里记的就真跑，对不上的照样转队列
+#     （负向核对：internal_resume 总回 1，前一条红；不比令牌，后一条红）
+printf '# 查\n' | qb qold; echo r1-feedbeef > _tmp/factory/qold/round
+FAC_RESUME=1 FAC_ROUND=r1-feedbeef outside bash "$F" run enga qold _tmp/wt-x 30 调研 > "$T/o" 2>&1; a=$?
+printf '# 查\n' | qb qold2; echo r1-feedbeef > _tmp/factory/qold2/round
+FAC_RESUME=1 FAC_ROUND=r1-00000000 outside bash "$F" run enga qold2 _tmp/wt-x 30 调研 > "$T/o2" 2>&1; b=$?
+[ $a = 0 ] && has "$(cat "$T/o")" '== enga qold 退出 0' && [ ! -e "$Q/qold" ] && [ $b = 64 ] && [ -e "$Q/qold2/brief.md" ]; r=$?; ok "换版本当口：老进程带着对得上的令牌接着跑，不转回队列；令牌对不上的照样进队列（${a} ${b}）" $r
+rm -rf "$Q/qold2"
+
+# 5c. 在子目录里敲 fac add，头部写项目根相对的工作树：照收
+mkdir -p _tmp/sub; printf '角色：审查\n工作树：_tmp/wt-x\n资源：cpu=1 mem=1\n\n# 审\n' | qb qsub; (cd _tmp/sub && outside bash "$F" add qsub) > "$T/o" 2>&1; ok "相对的工作树从项目根算，不看在哪个目录敲" $?; rm -rf "$Q/qsub"
 
 # 6. 记号不进工人的环境：泵派的活里，工人看自己的环境没有 FAC_INTERNAL
 printf '#!/usr/bin/env bash\nprintf "%s" "${FAC_INTERNAL:+带了}" > "$3/stdout.txt"; echo 0 > "$3/rc"\n' > "$EN/qenv"; chmod +x "$EN/qenv"
