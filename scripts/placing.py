@@ -2217,7 +2217,7 @@ def _proc_cwds():
     return out
 
 
-def path_in_use(root, real):
+def path_in_use(root, real, skip_pid=0):
     """这个目录/文件现在是不是在用：在用或看不清都返回一句人话，没用返回空串。"""
     rr = os.path.realpath(os.path.abspath(root or "."))
     # 本项目正在跑的活：running/* 记着 pid、工作树、out 目录；pump 状态里还有 inflight
@@ -2230,7 +2230,7 @@ def path_in_use(root, real):
             with open(os.path.join(rr, "_tmp", "factory", "running", n), encoding="utf-8", errors="replace") as f:
                 parts = f.read().rstrip("\n").split("\t")
             pid = parse_uint(parts[0] if parts else "", 0)
-            if not pid or pid == os.getpid():
+            if not pid or pid == os.getpid() or (skip_pid and pid == int(skip_pid)):
                 continue
             try:
                 os.kill(pid, 0)
@@ -2253,7 +2253,7 @@ def path_in_use(root, real):
     return ""
 
 
-def guard_path(root, path, op="delete", remote=False):
+def guard_path(root, path, op="delete", remote=False, skip_pid=0):
     """删和拷回走同一个函数：取真路径，必须在本项目 _tmp、.factory 或工厂自己的远程目录里；在用的、看不清的留着。
     返回 (行不行, 真路径, 为什么不行/留着的说明)。op：delete 删除，copy 拷回/写入。"""
     if op not in ("delete", "copy", "copy-back", "write"):
@@ -2266,7 +2266,7 @@ def guard_path(root, path, op="delete", remote=False):
     if not any(_under(real, d) for d in roots):
         return False, real, "不在本项目 _tmp、.factory 或工厂自己的远程目录里（真路径 %s）" % real
     if op == "delete":
-        why = path_in_use(root, real)
+        why = path_in_use(root, real, skip_pid=skip_pid)
         if why:
             return False, real, why
         # 目标本身是软链接：删链接不删目标，但说不清它指哪就留着（远程删目录那套也不碰软链接）
@@ -2275,11 +2275,11 @@ def guard_path(root, path, op="delete", remote=False):
     return True, real, ""
 
 
-def guard_remove(root, path):
+def guard_remove(root, path, skip_pid=0):
     """按 guard_path 核过再删。返回 (删没删成, 说明)。不存在当成功。"""
     if not os.path.lexists(path):
         return True, ""
-    ok, real, why = guard_path(root, path, "delete")
+    ok, real, why = guard_path(root, path, "delete", skip_pid=skip_pid)
     if not ok:
         return False, why
     try:
@@ -2386,6 +2386,7 @@ def main(argv):
     p.add_argument("--path", required=True)
     p.add_argument("--apply", action="store_true")
     p.add_argument("--remote", action="store_true")
+    p.add_argument("--skip-pid", type=int, default=0)   # 这件活自己的 run 进程：它登记的 running 不算把旧证据当“在用”留下
     args = ap.parse_args(argv)
     if args.cmd == "safe-text":
         sys.stdout.write(safe_text(sys.stdin.buffer.read().decode("utf-8", "replace")))
@@ -2403,9 +2404,9 @@ def main(argv):
         return 0
     if args.cmd == "guard":
         if args.op == "delete" and args.apply:
-            ok, real, why = guard_path(args.root, args.path, "delete", remote=args.remote)
+            ok, real, why = guard_path(args.root, args.path, "delete", remote=args.remote, skip_pid=args.skip_pid)
             if ok:
-                ok, why = guard_remove(args.root, args.path)
+                ok, why = guard_remove(args.root, args.path, skip_pid=args.skip_pid)
             if not ok:
                 print(why, file=sys.stderr)
                 return 1

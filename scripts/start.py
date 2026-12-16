@@ -64,6 +64,15 @@ def write_json(path, data):
         return False
 
 
+
+def tmp_ok(root):
+    """本项目的 _tmp 和 _tmp/factory 必须是真目录（不能是软链接指到外面）：写完、拷回、删都只碰它们下面。"""
+    rr = os.path.realpath(root)
+    tmp = os.path.join(rr, "_tmp")
+    tr = os.path.realpath(os.path.join(root, "_tmp"))
+    fr = os.path.realpath(os.path.join(root, "_tmp", "factory"))
+    return (tr == tmp or tr.startswith(tmp + os.sep)) and (fr == os.path.join(tmp, "factory") or fr.startswith(os.path.join(tmp, "factory") + os.sep))
+
 def fp_of(parts):
     h = hashlib.sha256()
     if isinstance(parts, str):
@@ -255,6 +264,8 @@ def engine_probe(root, name):
         if os.path.isfile(os.path.join(HERE, "engines", name)) and not shutil.which(name):
             return False, "缺命令 " + name, "missing"
         return False, "没有启动脚本", "missing"
+    if not tmp_ok(root):
+        return False, "本项目的 _tmp 是软链接或不在项目里：写、删、拷回只碰真 _tmp，换成真目录再来", "other"
     base = os.path.join(root, "_tmp", "factory", "start-m2")
     wd = os.path.join(base, "work")
     out = os.path.join(base, "out-" + re.sub(r"[^A-Za-z0-9_-]", "_", name))
@@ -741,6 +752,8 @@ def pick_author_engine(root):
 
 
 def write_trial_briefs(root):
+    if not tmp_ok(root):
+        return "", "本项目的 _tmp 是软链接或不在项目里：写、删、拷回只碰真 _tmp，换成真目录再来"
     au = pick_author_engine(root)
     if not au:
         return "", "没有可选的工人（先过 M2）"
@@ -1051,6 +1064,8 @@ def bypass_file(root):
 
 
 def append_bypass(root, gate, target, reason, when=None):
+    if not tmp_ok(root):
+        return
     p = bypass_file(root)
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)

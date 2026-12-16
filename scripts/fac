@@ -214,8 +214,9 @@ real_dir() { if [ -d "$1" ]; then (cd "$1" 2>/dev/null && pwd -P); else (cd "$(d
 read_uint() { python3 "$HERE/placing.py" read-uint "$@" 2>/dev/null; }   # read_uint <文件> [--col N]：只收非负整数，读不到/写坏退 1
 safe_text() { python3 "$HERE/placing.py" safe-text 2>/dev/null; }   # 标准输入 -> 去掉控制字符（换行保留）
 guard_need_write() { local out; out="$(python3 "$HERE/placing.py" guard --root "$ROOT" --op copy --path "$1" 2>&1 >/dev/null)" || die "$2：$out"; }
-safe_rm_rf() { local p="$1" out; [ -e "$p" ] || [ -L "$p" ] || return 0
-  if out="$(python3 "$HERE/placing.py" guard --root "$ROOT" --op delete --path "$p" --apply 2>&1)"; then return 0; fi
+safe_rm_rf() { local p="$1" skip="${2:-}" out; [ -e "$p" ] || [ -L "$p" ] || return 0
+  if [ -n "$skip" ]; then out="$(python3 "$HERE/placing.py" guard --root "$ROOT" --op delete --path "$p" --skip-pid "$skip" --apply 2>&1)"; else out="$(python3 "$HERE/placing.py" guard --root "$ROOT" --op delete --path "$p" --apply 2>&1)"; fi
+  [ $? = 0 ] && return 0
   echo "留 ${p}：${out}" >&2; return 1; }
 safe_worktree_rm() { local w="$1" force="${2:-}" out; if out="$(python3 "$HERE/placing.py" guard --root "$ROOT" --op delete --path "$w" 2>&1)"; then git -C "$ROOT" worktree remove ${force:+"$force"} "$w"; else echo "留 ${w}：${out}" >&2; return 1; fi; }
 # 本项目的 _tmp 必须是项目里真的目录（不能是软链接指到外面）：一切删、拷回、写输出都在它下面
@@ -1203,6 +1204,7 @@ agents)
   [ "$count" -ge 2 ] || echo "本机候选不足两家：只有一家装好也能开工，验收用同家新开的会话（回执标“同家验收”，不给看作者报告，有别的模型换模型）；能再装一家免费的 opencode（不用登录）就不用同家。有第二家能用的照旧必须换家"
   echo '原生子 Agent 由主管管理，不计入工人。不同脚本也可能用同一模型，验收前请核对。' ;;
 init)
+  tmp_root_ok
   mkdir -p "$FD" && touch "$TALLY" || die "建不了 ${FD}，看看有没有写权限"
   grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null || grep -qxF '_tmp/' "$ROOT/.git/info/exclude" 2>/dev/null || echo '_tmp/' >> "$ROOT/.git/info/exclude"
   for c in git gh python3; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
@@ -1458,7 +1460,7 @@ for k, v in (("switched_from", os.environ.get("FAC_SWITCHED_FROM", "")), ("switc
   # 标保留只有一个出处 placing.py hold（驱动判“不能丢”时也调它）：工作树、时限、角色记进登记，fac health 才拼得出恢复命令
   hold_lease() { [ -z "$lease_file" ] || python3 "$HERE/placing.py" hold --path "$lease_file" --why "$1" --wt "$wt" --tmo "$tmo" --role "$role" ${2:+"$2"} >/dev/null 2>&1 || :; }
   # 这件活的临时目录 $out/tmp（TMPDIR 指给本机工人，见 local 一支）：成功、失败、超时、被停都走到 EXIT，一并删掉
-  run_cleanup() { [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; [ -z "${jt:-}" ] || safe_rm_rf "$jt" || :; [ -n "$keep_lease" ] || release_lease; }
+  run_cleanup() { [ -z "${sp:-}" ] || kill "$sp" 2>/dev/null || :; rm -f "$rf" "$rg_"; [ -z "${jt:-}" ] || safe_rm_rf "$jt" "$$" || :; [ -n "$keep_lease" ] || release_lease; }
   trap run_cleanup EXIT
   stop_signal=""; term_child=""
   trap 'stop_signal=TERM; [ -z "$term_child" ] || kill "$term_child" 2>/dev/null || :' TERM
@@ -1615,7 +1617,7 @@ PYM
     done
   }
   # 派验收前清掉上一轮留在工作树的 _tmp/evidence，不混进这一轮。额度恢复后接着跑（FAC_RESUME）是同一轮：干到一半的证据还要用，不清
-  [ "$role" = 验收 ] && [ "${FAC_RESUME:-0}" = 0 ] && { safe_rm_rf "$wt/_tmp/evidence" || :; }
+  [ "$role" = 验收 ] && [ "${FAC_RESUME:-0}" = 0 ] && { safe_rm_rf "$wt/_tmp/evidence" "$$" || :; }
   case "$place_type" in
   host|shared)
     c0="$(cost_lines)"; rm -f "$out/rc"
@@ -1943,6 +1945,7 @@ PYHOLD
   esac ;;
 goal) goal_check && echo "目标写清楚了" ;;
 issue)
+  tmp_root_ok
   # 给工厂提 issue（references/issue.md）：查格式、查没脱敏的、查重，显示要发的全文；用户点头后加 --send 才发
   d="$1"; up="${FAC_ISSUE_REPO:-DwDestiny/agent-factory}"; [ -s "$d" ] || die "草稿不存在或为空：$d"
   title="$(sed -n '1s/^# *//p' "$d")"; [ -n "$title" ] || die "草稿第一行写“# 一句话：哪里不对”"
