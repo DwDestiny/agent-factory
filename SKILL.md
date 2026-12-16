@@ -89,7 +89,7 @@ fac factory [local --ack <原话> | rm]  .factory 只放本地：列 | 记 | 撤
 fac add <活名>  核任务书头部，放进队列
 fac pump [分钟]  队列派活，或等叫醒
 fac dispatch  调度室：全厂常驻循环按份额派活
-fac board [--out 文件] [--serve [端口]]  厂况页：看现状
+fac board [--out 文件] [--serve [端口] [--key-file 文件]]  厂况
 fac watch [没动静分钟] [最多分钟]  后台看门，异常退出提醒
 fac stage [skip <步骤> <理由>]  开工前几步走到哪、还差什么；skip 跳过一步
 fac commands [--rm]  装上/拿掉 /factory-xxx 快捷命令

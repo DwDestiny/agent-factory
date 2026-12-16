@@ -292,7 +292,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | To do this | Run |
 |---|---|
 | See where things stand | `fac health` |
-| See the factory at a glance (one page) | `fac board` writes `~/.config/factory/board/index.html`; `fac board --serve` serves it on this machine (port 8790 by default) |
+| See the factory at a glance (one page) | `fac board` writes `~/.config/factory/board/index.html`; `fac board --serve` serves it on this machine (port 8790 by default); for public access add `--key-file <file>` (one line, at least 24 characters, mode 600), then open `/?k=<key>` once to get a cookie |
 | Create the folders, see what's missing | `fac init` |
 | Start a branch | `fac wt <name>`, created in `_tmp/wt-<name>` |
 | Have an AI write it | Put role and time limit in the first lines of the brief (leave engine out by default; name one only with a reason), then `fac add <task>` (`fac run` is the old spelling: it now only queues the job, exit 64) |
