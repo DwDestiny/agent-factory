@@ -415,7 +415,7 @@ for c in health status; do o="$(python3 "$DPY" $c 2>&1)"; has "$o" "停着：hel
 o="$(python3 - "$H/scripts" "$pj" <<'PYW' 2>&1
 import sys; sys.path.insert(0, sys.argv[1]); import pump
 pump.finalize_finished = lambda *a: ""; pump.prune_ready = lambda r: []; pump.active_project_leases = lambda r: []; pump.update_stuck = lambda *a, **k: ""
-pump.scan_queue = lambda r: {"j": {"name": "j", "prio": 5, "mtime": 1}}; pump.dispatch = lambda *a, **k: ([], [], [{"job": "j", "why": "等依赖 d", "since": 1}], "")
+pump.scan_queue = lambda r: {"j": {"name": "j", "prio": 5, "mtime": 1}}; pump.dispatch = lambda *a, **k: ([], [], [{"job": "j", "why": "等依赖 d", "since": 1}], ""); pump.dispatch.children = {}
 st = {}; pump.pump_round(sys.argv[2], st); a = st["waiting"]; pump.pump_round(sys.argv[2], st, step_mode=True, max_n=0); print(a, st["waiting"])
 PYW
 )"; [ "$o" = "{'j': '等依赖 d'} {'j': '等依赖 d'}" ]; ok "排着的原因：常驻的泵也写，只收结果的一步不盖掉" $?
