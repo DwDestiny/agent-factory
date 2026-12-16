@@ -696,3 +696,47 @@ idle; clnq; rm -rf "$CF/quota" _tmp/factory/p13e* "$EN/suba" "$EN/subb"
 [ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--13e 步=$a 退出码=$r1$r2$r3 标准输出=$b 同话=$c 内容=$d 没派=$e--"; cat "$T/p13ewhy" "$T/p13e1.err" "$T/p13e2.err" "$T/p13e3.err" 2>/dev/null | head -20; head -c 1500 "$T/p13estep"; }
 ok "点名只有那家能做、那家到 95%：fac next 作者/调研/验收 --job 的预览和泵一致——不给别家、标准输出不打别家、说等 suba 的额度恢复几点重置、退出码同没有能派的 $a$b$c$d$e" $r
 
+# 13f. 作者活被闸拦下、工人没真跑：不记 free-failed（记它是“免费的做砸了”，是工人自己的事）；真跑过做砸了照样记
+#      （负向核对：finalize_one 不问 worker_ran，闸拦下没留退出码那条也记，红；worker_ran 对真跑过的也答没跑，真做砸不记，红）
+cat > "$EN/freeg" <<'EF'
+#!/usr/bin/env bash
+# 收费：免费
+EF
+chmod +x "$EN/freeg"
+clnq; rm -rf _tmp/factory/p13f*
+fgr="$(FAC_ENGINES='freeg subb' python3 - "$H" "$PWD" <<'PYFG'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root = sys.argv[2]; os.makedirs(pump.pump_dir(root), exist_ok=True)
+def once(job, fac_rc, blocked, ran):
+    fd = os.path.join(root, "_tmp", "factory", job); os.makedirs(fd, exist_ok=True)
+    brief = "角色：作者\n引擎：freeg 自检\n资源：cpu=0.1 mem=0.1\n# 改\n"
+    open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
+    if fac_rc is not None:
+        open(os.path.join(pump.pump_dir(root), job + ".fac-rc"), "w").write(str(fac_rc) + "\n")
+    if blocked:
+        open(os.path.join(fd, "blocked.txt"), "w", encoding="utf-8").write("项目配置\n主检出的 .factory 和主线上的不一样\n")
+    if ran:
+        out = os.path.join(fd, "out-freeg"); os.makedirs(out, exist_ok=True)
+        open(os.path.join(out, "stdout.txt"), "w").write("没做成\n"); open(os.path.join(out, "rc"), "w").write("1\n")
+    st = {"inflight": {job: {"pid": 0, "engine": "freeg", "role": "作者", "started": time.time() - 1, "worktree": "", "log_offset": 0,
+                             "brief_hash": pump.brief_hash(brief), "author": ""}}, "env_retries": {}, "verdicts": {}, "rounds": {}, "suspended": {}}
+    pump.save_state(root, st)
+    said = ""
+    try:
+        pump.finalize_one(root, st, job, {}, step_mode=True)
+    except pump.Wake as w:
+        said = w.reason
+    return said, os.path.exists(os.path.join(fd, "free-failed"))
+a = once("p13fa", 2, True, False)     # 闸拦下：fac run 退 2、留了 blocked.txt，工人没起来
+b = once("p13fb", None, True, False)  # 闸拦下、退出码没落下（泵重启过，进程也没了）
+c = once("p13fc", 1, False, True)     # 真跑过、做砸了（不是工人自己的毛病）
+print("gate", a[1] is False)
+print("gate2", b[1] is False)
+print("real", c[1] is True)
+PYFG
+)"; g=$?
+has "$fgr" 'gate True' && has "$fgr" 'gate2 True' && has "$fgr" 'real True'; h=$?
+rm -rf _tmp/factory/p13f* .factory/queue/p13f* "$EN/freeg"
+[ "$g$h" = 00 ]; r=$?; [ $r = 0 ] || { echo "--13f py=$g--"; echo "$fgr" | head -20; }
+ok "作者活被闸拦下、工人没真跑：不记 free-failed（退 2 留了 blocked.txt 的、退出码没落下的都不记）；真跑过做砸了照样记 $g$h" $r

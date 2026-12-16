@@ -1283,6 +1283,22 @@ def launch_rc(root, job):
         return None
 
 
+def worker_ran(root, job, outcome, since=0):
+    """这一轮工人真跑过吗：没被闸拦下（这次派起以后 fac 留了 blocked.txt），而且这一轮有自己的结果目录。
+    没真跑的（闸挡下、没起来、用法错）不算“免费的做砸”，不记 free-failed。"""
+    since = float(since or 0) - 1
+    try:
+        if os.path.getmtime(os.path.join(root, "_tmp", "factory", job, "blocked.txt")) >= since:
+            return False
+    except OSError:
+        pass
+    out = outcome.get("out") or ""
+    try:
+        return bool(out) and (os.path.getmtime(out) >= since or os.path.getmtime(os.path.join(out, "rc")) >= since)
+    except OSError:
+        return False
+
+
 def gate_excerpt(text):
     """闸门拦下和任务书/工作树用法错都不是环境失败。返回泵日志里的原话。"""
     markers = ("目标还没说清", "方案审", "复审闸", "没有这个角色", "没有这家工人", "任务书不存在", "没有这个工作树", "没有验收", "闸门")
@@ -1541,7 +1557,7 @@ def finalize_one(root, st, job, children, step_mode=False):
             handle_engine_fault(root, st, job, info, outcome, fault, step_mode)
             return
         finish_fault_trial(fam_now, job, False)   # 不是工人毛病：这件试用结束，位置放开；机器的事照旧换场所
-        if quota.cost_of(eng_now) == "免费":   # 免费的没做成（不是工人自己的毛病）：下一件自动升给订阅的
+        if worker_ran(root, job, outcome, info.get("started", 0)) and quota.cost_of(eng_now) == "免费":   # 免费的没做成（不是工人自己的毛病）：下一件自动升给订阅的
             quota.mark_free_failure(root, thing, [eng_now])
         retries = st.setdefault("env_retries", {}).get(job, 0)
         requeue_job(root, job)
