@@ -34,7 +34,7 @@ import placing  # noqa: E402
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
 HEADER_KEYS = ("角色", "引擎", "类型", "资源", "依赖", "优先", "时限", "最前", "场所", "工作树", "作者工作树", "改动作者", "短验收")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
-HEAD_ONLY_KEYS = ("时限", "最前", "场所", "工作树", "作者工作树", "改动作者", "短验收")   # 这几样只认头部那几行：老任务书正文里早就有人这么开头写说明，当成头部行会误拦
+HEAD_ONLY_KEYS = ("类型", "时限", "最前", "场所", "工作树", "作者工作树", "改动作者", "短验收")   # 这几样只认头部那几行：老任务书正文里早就有人这么开头写说明，当成头部行会误拦
 # 头部各行的写法（写错了照这个说）：fac add 放进队列以前核一遍，泵扫队列时也核（parse_brief 一处认）
 YES_NO = ("是", "否")
 TICKET_DIR = "internal"   # 内部记号的票放 <本机配置>/internal/<票号>：谁能真把一件活跑起来只认它（scripts/fac 的 internal_ok）
@@ -241,10 +241,7 @@ def parse_brief(path):
             out["engine_reason"] = " ".join(ep[1:])
     if "类型" in seen:
         no, val = seen["类型"]
-        if len(val.split()) != 1:
-            out["errors"].append("第 {} 行类型写错：{}（写一个词，如“类型：小改”）".format(no, val))
-        else:
-            out["type"] = val
+        out["type"] = re.split(r"[\s。，,；;（(]", val)[0]   # 只取头一个词，后面的说明不管：只影响先给谁，不值得为它拦下一件活
     if "依赖" in seen:
         out["deps"] = [x for x in re.split(r"[,\s]+", seen["依赖"][1]) if x]
     if "优先" in seen:
