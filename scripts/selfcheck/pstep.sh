@@ -115,13 +115,25 @@ cln; rm -rf _tmp/wt-pbad _tmp/wt-pgood _tmp/factory/pbad _tmp/factory/pgood
 # ps2a. 干完就得有人知道（2026-12-15 四个项目八件活干完没通知）：① 作者交活、没配验收审查，写“交活了”；② 只排了验收、过了，写“验收 YES”；
 #       ③ 验收人写 NOT_VERIFIED 认成 NO，不再报“判不了”；④ 同一件第二轮结果和上一轮一字不差，照样再写一条；两道都过了写“可以合了”；代码块里的 VERIFIED 不算过；⑤ 任务书写 90 分钟就给 90 分钟，不再追加一行 30 分钟
 #      （负向核对：① 去掉那句 append_event，红；② 去掉 elif step_mode，红；③ round_result 不认三个词，红；④ 去掉 forget_events，第二轮没有新事件，红；⑤ launch 改回 1800，红）
-evr() { grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null; }
+evr() { python3 -c 'import json,sys
+n=0
+try:
+    for l in open(".factory/pump/events.jsonl",encoding="utf-8"):
+        try: d=json.loads(l)
+        except ValueError: continue
+        if d.get("job")==sys.argv[1] and d.get("reason")==sys.argv[2]:
+            try: n+=int(d.get("count",1) or 1)
+            except (TypeError,ValueError): n+=1
+except OSError: pass
+print(n)' "$1" "$2"; }
 reap1() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
 cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; runstep 1; reap1 plone 交活了 1; a=$?
 [ "$(cat _tmp/factory/plone/out-zcode/tmo)" = 5400 ] && ! grep -q '^时限：30 分钟' _tmp/factory/plone/brief.md; e=$?
 qjob plone-验收 验收 devin 0.5 ""; runstep 1; reap1 plone "验收 YES" 1; b=$?
 qjob pnv 作者 zcode 0.5 ""; runstep 1; reap1 pnv 交活了 1; qjob pnv-验收 验收 devin 0.5 ""; runstep 1; reap1 pnv "验收 NO" 1; c=$?
-qjob pnv-验收 验收 devin 0.5 "第二轮"; runstep 1; reap1 pnv "验收 NO" 2; d=$?
+oldid="$(python3 -c 'import json; rows=[json.loads(l) for l in open(".factory/pump/events.jsonl",encoding="utf-8") if l.strip()]; r=[x for x in rows if x.get("job")=="pnv" and x.get("reason")=="验收 NO"][-1]; print(r.get("id"))' 2>/dev/null)"
+qjob pnv-验收 验收 devin 0.5 "第二轮"; runstep 1; gone; runstep 0
+python3 -c 'import json,sys; rows=[json.loads(l) for l in open(".factory/pump/events.jsonl",encoding="utf-8") if l.strip()]; r=[x for x in rows if x.get("job")=="pnv" and x.get("reason")=="验收 NO"]; sys.exit(0 if len(r)==1 and (str(r[0].get("id"))!=sys.argv[1] or int(r[0].get("count",1) or 1)>=2) else 1)' "$oldid"; d=$?   # 同一件活只留最新一条：第二轮换了一条（或同一句次数+1）
 qjob pfen 作者 zcode 0.5 ""; runstep 1; reap1 pfen 交活了 1; qjob pfen-验收 验收 devin 0.5 ""; runstep 1; reap1 pfen "验收 判不了" 1; d=$((d+$?))   # 代码块、引用里的 VERIFIED 不算过
 printf '%s\n' '```' VERIFIED '```' > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ -z "$(bash "$F" result pfen-验收 | cut -f2)" ]; d=$((d+$?))
 printf 'VERIFIED\n轮次：%s；体检：0；跳过的地图行：无\n' "$(cat _tmp/factory/pfen-验收/round)" > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" = YES ]; d=$((d+$?))   # 轮次后面同一行接着写别的
@@ -271,7 +283,7 @@ runstep 1; waitfor '[ -f _tmp/factory/pef401/out-zcode/rc ]' 60; gone
 runstep 1; cp "$T/step.out" "$T/ef2b"; s2=$?
 waitfor '[ -f _tmp/factory/pef401/out-devin/rc ]' 60; w3=$?
 [ "$(grep -c '"reason": "登录失效"' .factory/pump/events.jsonl 2>/dev/null)" = 1 ]; l1=$?
-runstep 0; runstep 0; [ "$(grep -c '"reason": "登录失效"' .factory/pump/events.jsonl 2>/dev/null)" = 1 ]; l2=$?
+runstep 0; runstep 0; [ "$(grep -c '"job": "pef401"' .factory/pump/events.jsonl 2>/dev/null)" = 1 ] && grep -q '"job": "pef401", "reason": "交活了"' .factory/pump/events.jsonl; l2=$?   # 同一件活只留最新一条：登录失效那条被后来的交活了顶掉，不会堆两行
 grep -q '排除 zcode 这家' "$T/ef2b" && grep -q '^派：pef401（devin' "$T/ef2b"; l3=$?
 [ "$s2$w3$l1$l2$l3" = 00000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse2 步=$s2 换完=$w3 一次=$l1$l2 自动换=$l3--"; cat "$T/ef2b" .factory/pump/events.jsonl 2>/dev/null; }
 ok "工人故障·登录失效只叫醒一次，件活不等修好、同一步自动换别家" $rr
@@ -373,7 +385,17 @@ runstep 0
 ok "工人故障·已经在跑的不强杀：同一家判下架后，先前那件继续跑到自然结束" $rr
 cln; clnef; rm -rf _tmp/wt-prunslowlong _tmp/wt-pefdownrun _tmp/factory/prunslowlong _tmp/factory/pefdownrun
 
-efevr() { grep -c "\"job\": \"$1\", \"reason\": \"$2\"" .factory/pump/events.jsonl 2>/dev/null; }
+efevr() { python3 -c 'import json,sys
+n=0
+try:
+    for l in open(".factory/pump/events.jsonl",encoding="utf-8"):
+        try: d=json.loads(l)
+        except ValueError: continue
+        if d.get("job")==sys.argv[1] and d.get("reason")==sys.argv[2]:
+            try: n+=int(d.get("count",1) or 1)
+            except (TypeError,ValueError): n+=1
+except OSError: pass
+print(n)' "$1" "$2"; }
 efreap() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(efevr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
 # pse6. 一步没干就退（泵这一级）：zcode 一个字没写、退 1，认“起不来”，这一件排除 zcode 换 devin，不占“环境失败”；
 #       同样退 1 但 fac 已写 envfail（机器、远程的毛病）照旧走“环境失败”换场所重派一次，不当工人故障、不排除这家
@@ -435,8 +457,8 @@ cln; clnef
 qjob pefpqout 作者 zcode 0.5 ""
 unhold() { python3 -c 'import json,sys; p=".factory/pump/state.json"; d=json.load(open(p, encoding="utf-8")); d.get("quota_hold",{}).pop(sys.argv[1],None); json.dump(d,open(p,"w",encoding="utf-8"))' "$1"; }
 for s in 900 960 1020 1080; do FAC_ENGINES=zcode runstep 1; gone; FAC_ENGINES=zcode FAC_PUMP_QUOTA_RETRY_S=$s runstep 0; unhold pefpqout; done
-[ "$(efevr pefpqout 额度尽)" = 1 ]; g1=$?
-[ "$(efevr pefpqout "额度尽第 4 次")" = 1 ]; g2=$?
+[ "$(efevr pefpqout "额度尽第 4 次")" = 1 ] && [ "$(grep -c '"job": "pefpqout"' .factory/pump/events.jsonl)" = 1 ] && ! grep -q '"job": "pefpqout", "reason": "额度尽"' .factory/pump/events.jsonl; g1=$?   # 同一件活只留最新一条：第 4 次那条顶掉前面一小时的“额度尽”
+g2=0
 [ "$g1$g2" = 00 ]; rr=$?; [ $rr = 0 ] || { echo "--pse9 一小时一条=${g1} 第4次=${g2}--"; cat .factory/pump/events.jsonl 2>/dev/null; }
 ok "重复叫醒·额度路：同一件活额度退回来再派再退，每次钟点不同，一小时“额度尽”只写一条；连着第 4 次那句照写" $rr
 cln; clnef; rm -rf _tmp/wt-pefpqout _tmp/factory/pefpqout
@@ -665,13 +687,14 @@ printf '%s %s %s\n' "$DPID" "$dps" "$(date +%s)" > "$CF/dispatch/alive"
 printf '%s\n' '{"id":1,"t":"2026-01-01T00:00:00Z","job":"j1","reason":"验收 NO","action":"合成返工任务书重派"}' '{"id":2,"t":"2026-01-01T00:00:01Z","job":"","reason":"队列空了","action":"写下一批任务书"}' > .factory/pump/events.jsonl
 qjob pnq 作者 zcode 0.5 ""   # 队里有活也不许派
 bash "$F" pump > "$T/pev.out" 2>&1; a=$?
-grep -q '^叫醒：验收 NO：合成返工任务书重派' "$T/pev.out" && grep -q '^叫醒：队列空了：写下一批任务书' "$T/pev.out"; b=$?
+grep -q '^叫醒：验收 NO：合成返工任务书重派' "$T/pev.out" && grep -q '^另有 1 条已经过去了' "$T/pev.out" && ! grep -q '^叫醒：队列空了' "$T/pev.out"; b=$?   # 队列里有活在排了，“队列空了”过期，折成一行
 [ "$(cat .factory/pump/events.read)" = 2 ]; c=$?
 grep -qF "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$PWD")" "$CF/dispatch/projects"; d=$?
 ! ls "$CF/leases" 2>/dev/null | grep -q pnq; e=$?   # 只等事件不派活：pnq 没进占用账
 bash "$F" pump 0.04 > "$T/pev2.out" 2>&1; f=$?
 ! grep -q '^叫醒' "$T/pev2.out" && grep -q '泵到点退出' "$T/pev2.out"; g=$?
 printf '%s\n' '{"id":3,"t":"2026-01-01T00:00:02Z","job":"j2","reason":"该合一批","action":"跑一次 fac land"}' >> .factory/pump/events.jsonl
+printf '1\tj2\n' > .factory/queue/ready.tsv   # 待合并表里真有 j2：“该合一批”还作数（空表就算过期了）
 bash "$F" pump 9 > "$T/pev3.out" 2>&1; h=$?   # 有新事件马上打马上退，不等 9 分钟
 [ "$(grep -c '^叫醒' "$T/pev3.out")" = 1 ] && grep -q '^叫醒：该合一批' "$T/pev3.out"; i=$?
 [ "$(cat .factory/pump/events.read)" = 3 ]; j=$?
@@ -843,20 +866,20 @@ for f in (p, p + ".1", os.path.join(pd, "events.read"), pump.state_path(root)):
     try: os.unlink(f)
     except OSError: pass
 st = pump.load_state(root)
-assert pump.append_event(root, st, "j", "ra", "a1") is True
+assert pump.append_event(root, st, "j1", "ra", "a1") is True
 with open(p, "a", encoding="utf-8") as f:
     f.write("x" * (pump.EVENTS_MAX + 1) + "\n")
-assert pump.append_event(root, st, "j", "rb", "a2") is True
+assert pump.append_event(root, st, "j2", "rb", "a2") is True
 assert os.path.exists(p + ".1")
 ids = [r["id"] for r in pump.unread_events(root)]
 assert ids == [1, 2], ids   # 轮转不丢没读的
 with open(p, "a", encoding="utf-8") as f:
     f.write("x" * (pump.EVENTS_MAX + 1) + "\n")
-assert pump.append_event(root, st, "j", "rb2", "a2b") is True
+assert pump.append_event(root, st, "j3", "rb2", "a2b") is True
 ids = [r["id"] for r in pump.unread_events(root)]
 assert ids == [1, 2, 3], ids   # 旧的一份没读完，不许再轮转盖掉它
 pump.mark_read(root, 1)
-assert pump.append_event(root, st, "j", "rb3", "a2c") is True
+assert pump.append_event(root, st, "j4", "rb3", "a2c") is True
 assert os.path.getsize(p) < 1000 and [r["id"] for r in pump.unread_events(root)] == [2, 3, 4]   # 读完了才轮转
 for f in (p, p + ".1"):
     try: os.unlink(f)
@@ -864,7 +887,7 @@ for f in (p, p + ".1"):
 pump.mark_read(root, 5)
 open(pump.state_path(root), "w").write("{写坏了")
 st2 = pump.load_state(root)
-assert pump.append_event(root, st2, "j", "rc", "a3") is True
+assert pump.append_event(root, st2, "j5", "rc", "a3") is True
 rows = [json.loads(x) for x in open(p, encoding="utf-8") if x.strip().startswith("{")]
 assert rows[-1]["id"] >= 6, rows   # state 写坏也不许从 1 重来（游标 5 → 至少 6）
 assert [r["id"] for r in pump.unread_events(root)] == [rows[-1]["id"]]
@@ -872,7 +895,7 @@ open(pump.state_path(root), "w").write("{写坏了")
 with open(p, "a", encoding="utf-8") as f:
     f.write(json.dumps({"id": 9, "t": "x", "job": "", "reason": "r9", "action": "a9"}) + "\n")   # 写了事件没存上 state（被杀在中间）
 st3 = pump.load_state(root)
-assert pump.append_event(root, st3, "j", "rd", "a4") is True
+assert pump.append_event(root, st3, "j6", "rd", "a4") is True
 ids = [json.loads(x)["id"] for x in open(p, encoding="utf-8") if x.strip().startswith("{")]
 assert len(ids) == len(set(ids)) and ids[-1] == 10, ids   # 不重号：文件最大 id+1 兜底
 pump.mark_read(root, 10)

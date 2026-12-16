@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障冷却和试用
 import quota  # noqa: E402   # scripts/quota.py：收费方式、额度和选人共用
+import wakes  # noqa: E402   # scripts/wakes.py：叫醒账和过期判断（和 pump.py 共用一处）
 
 ROUND_S = 20.0       # 没变化多少秒一轮（FAC_DISPATCH_ROUND_S 可改，自检调小）
 POLL_S = 1.0         # 等变化时每多少秒看一眼签名（FAC_DISPATCH_POLL 可改）
@@ -408,90 +409,39 @@ def events_paths(root):
 
 
 def read_cursor(root):
-    try:
-        with open(events_paths(root)[1], encoding="utf-8") as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
-        return 0
+    return wakes.read_cursor(root)
 
 
 def events_rows(root):
-    path, _ = events_paths(root)
-    rows = []
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(d, dict):
-                    rows.append(d)
-    except OSError:
-        pass
-    return rows
+    return wakes.all_rows(root)
 
 
 def append_event(root, reason, action, job=""):
-    """调度室写的事件（一步超时、一步出错）。和泵写的一样：一行一条、id 递增；同一件同一原因还没读的不再写。
+    """调度室写的事件（一步超时、一步出错）。和泵写的一样（判断和去重都在 scripts/wakes.py）：
+    一行一条、id 递增；同一件同一原因还没读的不再写新行，只更新次数和最后时间；同一件活只留最新一条。
     项目目录没了不写更不建：建回去目录就划不掉了，永远在册。"""
     if not os.path.isdir(root):
         return False
-    cursor = read_cursor(root)
-    rows = events_rows(root)
-    for d in rows:
-        try:
-            unread = int(d.get("id") or 0) > cursor
-        except (TypeError, ValueError):
-            unread = True
-        if unread and d.get("reason") == reason and (d.get("job") or "") == job:
-            return False
-    maxid = 0
-    for d in rows:
-        try:
-            maxid = max(maxid, int(d.get("id") or 0))
-        except (TypeError, ValueError):
-            pass
-    evdir = os.path.join(root, ".factory", "pump")
-    os.makedirs(evdir, exist_ok=True)
-    line = json.dumps({"id": maxid + 1, "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                       "job": job, "reason": reason, "action": action}, ensure_ascii=False)
-    with open(events_paths(root)[0], "a", encoding="utf-8") as f:
-        f.write(line + "\n")
-    return True
+    try:
+        return wakes.append_event(root, None, job, reason, action)
+    except OSError:
+        return False
 
 
 def events_unread(root):
-    """没读的事件数和最老那条的 epoch（认不出写的时间就用文件时间）。供状态和 health。"""
-    cursor = read_cursor(root)
-    path, _ = events_paths(root)
+    """没读的、还作数的叫醒数和最老那条的 epoch（认不出写的时间就用文件时间）。供状态和 health。
+    过期的不数（判断只在 wakes.py 一处）。"""
     try:
-        fmtime = os.path.getmtime(path)
-    except OSError:
+        count = wakes.unread_count(root)
+        oldest = wakes.unread_oldest(root) if count else None
+        if count and oldest is None:
+            try:
+                oldest = os.path.getmtime(events_paths(root)[0])
+            except OSError:
+                oldest = None
+        return count, oldest
+    except Exception:
         return 0, None
-    count = 0
-    oldest = None
-    for d in events_rows(root):
-        try:
-            unread = int(d.get("id") or 0) > cursor
-        except (TypeError, ValueError):
-            unread = True
-        if not unread:
-            continue
-        count += 1
-        t = None
-        try:
-            t = time.mktime(time.strptime(str(d.get("t", "")), "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
-        except (ValueError, TypeError, OverflowError):
-            t = None
-        if t is None or t <= 0:
-            t = fmtime
-        if oldest is None or t < oldest:
-            oldest = t
-    return count, oldest
 
 
 def fmt_dur(sec):
