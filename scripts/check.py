@@ -180,7 +180,7 @@ def setup_script(rid, plan):
     caps = num(os.environ.get("FAC_CHECK_CACHE_GB"), 5)
     days = int(num(os.environ.get("FAC_CHECK_CACHE_DAYS"), 7))
     old = int(num(os.environ.get("FAC_CHECK_CACHE_OLD_DAYS"), 14))
-    L = ["set -e", head(rid), "mkdir -p \"$RD/cache\"", "T=\"$RD/src.tgz\"", "cat > \"$T.tmp\"", "mv \"$T.tmp\" \"$T\"",
+    L = ["set -e", head(rid), "mkdir -p \"$RD/cache\"", "rm -f \"$RD/run.rc\"", "T=\"$RD/src.tgz\"", "cat > \"$T.tmp\"", "mv \"$T.tmp\" \"$T\"",
          "rm -rf \"$RD/src.new\"", "mkdir \"$RD/src.new\"", "tar -xzf \"$T\" -C \"$RD/src.new\"", "rm -f \"$T\"", ": > \"$RD/env.sh\""]
     for name, h, env, pre in plan:
         c = "$RD/cache/" + name
@@ -231,6 +231,15 @@ def clean_script(rid):
     return "\n".join([head(rid), "rm -rf \"$RD/src\" \"$RD/src.new\" \"$RD/src.tgz\" \"$RD/run.pid\" \"$RD/run.rc\" \"$RD/env.sh\""])
 
 
+def rc_script(rid):
+    """把远程写下的 run.rc 读回来：没有或不是整数就退非 0。"""
+    return "\n".join([
+        head(rid), "[ -f \"$RD/run.rc\" ] || exit 1",
+        "c=$(cat \"$RD/run.rc\" 2>/dev/null)",
+        "case \"$c\" in ''|*[!0-9]*) exit 2;; esac",
+        "printf %s \"$c\"", "exit 0"])
+
+
 # ── ssh ──
 def ssh_base(sel):
     opts, host = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6"], sel.get("conn") or sel["name"]
@@ -254,6 +263,15 @@ def run_quiet(cmd, data=None):
     except OSError as e:
         return "跑不起来：" + str(e), 127
     return p.stderr.decode("utf-8", "replace").strip(), p.returncode
+
+
+def run_out(cmd):
+    """一条取标准输出的远程命令：返回 (输出, 退出码)。"""
+    try:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
+    except OSError:
+        return "", 127
+    return p.stdout.decode("utf-8", "replace").strip(), p.returncode
 
 
 def pump(src, dst):
@@ -362,13 +380,21 @@ def remote_run(sel, rid, plan, cmd, tree_tar):
         far(sel, clean_script(rid))
         return 130, "stop", ""
     rc = run_stream(base + [run_script(rid, cmd)])
+    lost = False
+    if rc == 255 and not stop["on"]:
+        # 远程的 run.rc 才算数：写了就是命令自己退 255，没写才是连接断了（ssh 的连接错误也是 255）
+        got, grc = run_out(base + [rc_script(rid)])
+        if grc == 0 and got.isdigit():
+            rc = int(got)
+        else:
+            lost = True
     if rc == 255 or rc != 0 or stop["on"]:
         # 没正常收尾的（断线、被停、没过）都补一刀：远程那边可能还在跑。看门狗两秒内也会停它，这里不等它
         far(sel, kill_script(rid))
     err, crc = far(sel, clean_script(rid))
     if crc:
         say("远程目录没清掉：~/fac/check/{}（{}）。下次在这台跑会顺手清".format(rid, sel["name"]))
-    if rc == 255:
+    if lost:
         return None, "lost", "连接断了"
     return (130 if stop["on"] or rc == 130 else rc), ("stop" if stop["on"] else "done"), ""
 

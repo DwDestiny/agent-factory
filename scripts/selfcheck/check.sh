@@ -30,6 +30,9 @@ has "$(cat "$T/o")" ok-remote && [ "$r" = 0 ] && ckclean && has "$(cat "$T/e")" 
 # 负向核对：命令自己失败照实算没过，不换机重跑
 ckreset; bash "$F" check -- sh -c 'echo boom >&2; exit 7' > "$T/o" 2> "$T/e"; r=$?
 [ "$r" = 7 ] && has "$(cat "$T/e")" boom && ckclean && ! has "$(cat "$T/e")" 换一台重跑; ok "A1 命令失败：退出码照原样（7），不算断线、不换机" $?
+# A3 命令自己退 255：远程写了 run.rc 就以它为准，不换机器，退出码原样带回
+ckreset; bash "$F" check -- 'exit 255' > "$T/o" 2> "$T/e"; r=$?
+[ "$r" = 255 ] && ! has "$(cat "$T/e")" 换一台重跑 && has "$(cat "$T/e")" '第 1 次：远程 ra' && ! grep -q '^rb.*run=1' "$SSHLOG" && ckclean; ok "A3 命令自己退 255：写 run.rc 就不算断线、不换机器，退 255（${r}）" $?
 # 负向核对：ra 排在前面（rb 余量小），跑到一半断线 → 换 rb 重跑；ra 上起了的那个进程被停掉、目录清掉
 ckreset; export FAKE_SSH_LOAD_rb=2 FAKE_SSH_DROP=ra
 bash "$F" check -- sh -c 'echo run-on-$FAKE_HOST; if [ "$FAKE_HOST" = ra ]; then echo $$ > "$HOME/ra-job.pid"; sleep 60; fi' > "$T/o" 2> "$T/e"; r=$?; unset FAKE_SSH_LOAD_rb FAKE_SSH_DROP
