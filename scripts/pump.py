@@ -1249,6 +1249,17 @@ def finalize_one(root, st, job, children, step_mode=False):
         return
     forget_events(st, job, thing)   # 这是新跑完的一轮：和上一轮一字不差的结果也要再叫一次
     log = log_since(root, job, info.get("log_offset", 0))
+    if info.get("superseded") and fac_rc == 75 and "已经换别家接手" in log:
+        # 等额度时队列里的任务书改过了，泵删了等额度登记把这轮顶掉（dispatch_one）：不当失败、不当额度尽，
+        # 不叫醒、不占环境失败/额度次数；队列里已经是新任务书，别用 _tmp 里那份旧的盖回去（不在队列里才补回，见下）。
+        # 退出码和日志对不上（登记删掉之前它恰好醒了、自己接着跑完了）不走这条：照老办法按这一轮的结果收。
+        print("收：{} 旧的一轮被改过的任务书顶了（不是失败、不是额度尽，不占重派名额），按改过的任务书接着派".format(job), flush=True)
+        hold = (st.get("quota_hold") or {}).get(job) or {}
+        if hold.get("hash") == info.get("brief_hash"):
+            st["quota_hold"].pop(job, None)
+        if not os.path.isfile(os.path.join(queue_dir(root), job, "brief.md")):
+            requeue_job(root, job)   # 队列里那份被谁拿走了才补：补的只能是手头这份，不存在盖掉新任务书一说
+        return
     if placement_waited_out(outcome, log):
         requeue_job(root, job)
         print("收：{} 竞争后放不下，回队等位（不占重派名额）".format(job), flush=True)
@@ -1495,6 +1506,27 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
     job = spec["name"]
     if spec.get("errors"):
         emit(root, st, "任务书写错", "{}：{}。改 .factory/queue/{}/brief.md 后再起泵".format(job, "；".join(spec["errors"]), job), job=job, level="suspend", step_mode=step_mode)
+    info = (st.get("inflight") or {}).get(job)
+    if info is not None:
+        # 在跑的这件确实只是在等额度恢复（登记还在、等的进程还活着，placing.quota_waiting），而队列里同名任务书的内容和派它时不一样：
+        # 删掉那条登记让旧的退出（fac 的 quota_wait 看见登记没了就说“已经换别家接手”退 75），inflight 记下被新的顶了，收它时不当失败（finalize_one）。
+        # 内容没变的照旧等。登记已经没了说明它恰好醒了、自己接着跑了：不删不记，等它跑完照老办法收——绝不在它还活着时派第二份。
+        # 新的要等旧的退干净（.fac-rc 落盘）以后才由同一轮的收尾+试放起：finalize_finished 没收掉它之前，这里只报在等。
+        if brief_hash(read_text(spec["brief"])) != info.get("brief_hash"):
+            if info.get("superseded"):
+                return "waiting", "{}：旧的一轮不等了，按改过的任务书派".format(QUOTA_WHY)
+            if placing.quota_waiting(root, job, info.get("engine", "")):
+                qf = os.path.join(root, "_tmp", "factory", "quota-wait", "{}@{}".format(job, info.get("engine", "")))
+                try:
+                    os.unlink(qf)
+                except OSError:
+                    pass
+                if not os.path.exists(qf):   # 删掉的是还在的那条；它恰好先醒了把登记拿走，这里就不能记成被顶了
+                    info["superseded"] = True
+                    save_state(root, st)
+                    print("派工：{} 在等额度，队列里的任务书改过了：删掉等额度登记，旧的一轮不等了，按改过的任务书派".format(job), flush=True)
+                    return "waiting", "{}：旧的一轮不等了，按改过的任务书派".format(QUOTA_WHY)
+        return "skip", ""
     if job in inflight:
         return "skip", ""
     if job in ready and spec.get("role") == "作者" and brief_hash(read_text(spec["brief"])) == st.get("done_briefs", {}).get(job, "不可能相同"):
