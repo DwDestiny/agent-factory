@@ -217,7 +217,7 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
 <body>
 <section class="case cd1" data-case="d1"><p class="cap">埋的毛病 1：人名被截断，没有省略号</p><div class="d1" id="d1">王小明发来的一条很长的消息</div></section>
 <section class="case cd2" data-case="d2"><p class="cap">埋的毛病 2：截断，有省略号（只算改善）</p><div class="d2" id="d2">王小明发来的一条很长的消息</div></section>
-<section class="case cd3" data-case="d3"><p class="cap">埋的毛病 3：竖向被切掉一行</p><div class="d3" id="d3">第一行文字第二行文字第三行文字第四行文字第五行文字</div></section>
+<section class="case cd3" data-case="d3"><p class="cap">埋的毛病 3：竖向被切掉一行</p><div class="d3" id="d3">第一行文字第二行文字第三行文字第四行文字第五行文字第六行文字第七行文字第八行文字第九行文字第十行文字</div></section>
 <section class="case cd4" data-case="d4"><p class="cap">埋的毛病 4：灰字对比度不够</p><div class="d4" id="d4">次要说明文字</div></section>
 <section class="case cd5" data-case="d5"><p class="cap">埋的毛病 5：字几乎看不见</p><div class="d5" id="d5">水印一样的字</div></section>
 <section class="case cd6" data-case="d6"><p class="cap">埋的毛病 6：同一排三张卡，第三张矮</p><div class="cards"><div class="card"></div><div class="card"></div><div class="card" style="height:120px"></div></div></section>
