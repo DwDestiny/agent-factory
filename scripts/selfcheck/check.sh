@@ -35,7 +35,7 @@ ckreset; export FAKE_SSH_LOAD_rb=2 FAKE_SSH_DROP=ra
 bash "$F" check -- sh -c 'echo run-on-$FAKE_HOST; if [ "$FAKE_HOST" = ra ]; then echo $$ > "$HOME/ra-job.pid"; sleep 60; fi' > "$T/o" 2> "$T/e"; r=$?; unset FAKE_SSH_LOAD_rb FAKE_SSH_DROP
 a=$?; [ "$r" = 0 ] && has "$(cat "$T/o")" run-on-rb && ! has "$(cat "$T/o")" run-on-ra && has "$(cat "$T/e")" 换一台重跑 && ckclean; b=$?
 rp="$(cat "$RH/ra/ra-job.pid" 2>/dev/null)"; [ -n "$rp" ] && ! alive "$rp" && ! kill -0 "$(cat "$RH/ra/fac/check/"*/run.pid 2>/dev/null)" 2>/dev/null; c=$?
-ok "A1 断线换机：换一台重跑完，断掉那台的进程停了、目录清了（$r$a$b$c）" $((a + b + c))
+ok "A1 断线换机：换一台重跑完，断掉那台的进程停了、目录清了（$r$a$b${c}）" $((a + b + c))
 # 负向核对：都连不上 → 固定退出 78，说清是哪台、为什么；不退回本机跑
 ckreset; export FAKE_SSH_DOWN="ra rb"
 bash "$F" check -- 'echo should-not-run' > "$T/o" 2> "$T/e"; r=$?; unset FAKE_SSH_DOWN
