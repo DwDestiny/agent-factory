@@ -319,6 +319,93 @@ vfield() { sed -n "s/^$2//p" "$1" 2>/dev/null | head -1 | tr -d '\r'; }
 vskip() { LC_ALL=C awk -v p='跳过的地图行：' 'index($0,p)==1{s=1; v=substr($0,length(p)+1); gsub(/^[ \t]+|[ \t]+$/,"",v); if(v!="" && v!="无")print v; next}
   s && /^[ \t]*$/{next} s && /^[ \t]*-/{sub(/^[ \t]*-[ \t]*/,""); print; next} s{s=0}' "$1" 2>/dev/null; }
 # vwords <文件> 列出这份 verdict 里写到的结论词（只认行首的，前面可带“verdict：”“结论：”；说明句里提到的不算，一行一个）：同一份里写了两个词就是结论冲突。vworst <几个词，空格隔开> 挑最差的
+# 没走到的地图行挂成合并前条件（hold_skips <分支键> <验收工作树> <被验的提交>，vskip 的输出从标准输入来）。原因写着“与本改动无关”的合成一条
+# “验收人判定无关的地图行（N 行）：甲、乙、丙”，开回执前主幕僚兑现这一条就行；没写原因的、写走不到的，照旧逐条挂。
+# 防滥用：这份改动碰到的文件，在功能地图那一行（验收 skill 的地图 README 那一行和它指向的 features 说明）里列着，却写成无关的，不并进汇总，
+# 单独挂并点名“改动碰到了 <文件>”。地图读不到、改动看不清、地图里对不上这一行的，也照旧逐条挂，别放过。
+# 对行名、查文件在下面一段 python 里；数不对、python 没跑成，写着无关的也全部逐条挂，一行不丢
+hold_skips() {
+  local k="$1" w="$2" sha="$3" l t kind name row tag detail pool="" pn=0 nhit=0 nnomap=0 nnc="" ju="、"
+  t="$(mktemp -d "${TMPDIR:-/tmp}/fac-skips.XXXXXX")" || { sed 's/^/没走到的功能地图行：/' | hold_lines "$k" merge; return 0; }
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in (*：与本改动无关|*:与本改动无关|*：与本改动无关。|*:与本改动无关。) printf '%s\n' "$l" >> "$t/rel";;
+      (*) printf '没走到的功能地图行：%s\n' "$l";; esac
+  done > "$t/out"
+  if [ -s "$t/rel" ]; then
+    python3 - "$w" "$sha" "$BASE" "$t/rel" > "$t/res" 2>/dev/null <<'PYSKIP'
+import os, re, subprocess, sys
+wt, sha, base, relf = sys.argv[1:5]
+rows = [x.strip() for x in open(relf, encoding="utf-8").read().split("\n") if x.strip()]
+REL = re.compile(r"^(.+?)[：:]\s*与本改动无关[。．.！!～~\s]*$")   # 行名：原因。原因就是“与本改动无关”这一个写法（句末带个句号也算），带着别的话的不算
+SEP = "｜|：:×（("
+def cut(s): return re.split("[" + SEP + "]", s, 1)[0].strip()   # 行名里的功能名：第一个分隔符以前
+def git(*a):
+    p = subprocess.run(["git", "-C", wt] + list(a), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return p.returncode, p.stdout.decode("utf-8", "replace")
+def bounded(text, p):   # text 里写到 p 这个路径：前后不能再接路径里的字符（a 不算写在 scripts/fac 里）
+    i = text.find(p)
+    while i >= 0:
+        b = text[i - 1] if i > 0 else "\n"; a = text[i + len(p)] if i + len(p) < len(text) else "\n"
+        if not re.match(r"[A-Za-z0-9_./-]", b) and not re.match(r"[A-Za-z0-9_./-]", a): return True
+        i = text.find(p, i + 1)
+    return False
+def emit(*f): print("\x1f".join(f))
+rc, out = git("diff", "--name-only", "-z", "origin/%s...%s" % (base, sha))
+files = [x for x in out.split("\0") if x] if rc == 0 else None   # None：改动看不清
+# 功能地图：每个验收 skill 的 features/README.md，从被验的那个提交里读（地图跟着改动一起改）。摊成一项一项：功能名、它指向的说明文件、README 那一行
+rc, out = git("ls-tree", "-r", "--name-only", sha, "--", ".agents/skills", ".claude/skills")
+readmes = [x for x in out.split("\n") if x.endswith("/features/README.md")] if rc == 0 else []
+ents = []; docs = {}
+def doc(path):
+    if path not in docs:
+        rc, tx = git("show", "%s:%s" % (sha, path)); docs[path] = tx if rc == 0 else ""
+    return docs[path]
+for r in readmes:
+    d = os.path.dirname(r); rc, text = git("show", "%s:%s" % (sha, r))
+    if rc != 0: continue
+    for line in text.split("\n"):
+        links = re.findall(r"\[([^\]]+)\]\(([^)\s]+)\)", line)
+        plain = [os.path.normpath(os.path.join(d, x)) for x in re.findall(r"[\w./-]+\.md\b", line)]   # 没写成链接、直接写了路径的说明
+        for name, target in links:
+            if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target) or target.startswith("#"): continue
+            ents.append((name.strip(), [os.path.normpath(os.path.join(d, target.split("#")[0]))] + plain, line))
+        if not links:
+            nm = re.sub(r"^[\s|*\-+•\d.]+", "", line).strip().rstrip("|").strip()
+            if nm and not line.lstrip().startswith("#"): ents.append((nm, plain, line))
+for row in rows:
+    m = REL.match(row); name = m.group(1).strip() if m else row; feat = cut(name)
+    # 对行名：和地图里的功能名一样；或者去掉分隔符后面的部分一样（下单｜小程序入口、下单：小程序入口 都对到“下单”）；或者整行原样写在那一行、它指向的说明里
+    cands = [e for e in ents if e[0] == name or (feat and cut(e[0]) == feat) or name in e[2] or any(name in doc(p) for p in e[1])]
+    if files is None: emit("single", name, row, "nofiles", ""); continue
+    if not readmes: emit("single", name, row, "nomap", ""); continue
+    if not cands: emit("single", name, row, "nc", ""); continue
+    text = "\n".join(e[2] + "\n" + "\n".join(doc(p) for p in e[1]) for e in cands)
+    hits = []
+    for f in files:
+        parts = f.split("/")
+        ds = [f] + ["/".join(parts[:i]) + "/" for i in range(2, len(parts))]   # 文件本身；地图写了它上两级起的目录（带斜杠）也算列着
+        if any(bounded(text, x) for x in ds): hits.append(f)
+    if hits: emit("single", name, row, "hit", "、".join(hits[:5]) + ("等 %d 个" % len(hits) if len(hits) > 5 else ""))
+    else: emit("pool", name, "", "", "")
+PYSKIP
+    [ "$?" = 0 ] && [ "$(wc -l < "$t/res" | tr -d ' ')" = "$(wc -l < "$t/rel" | tr -d ' ')" ] || : > "$t/res"   # 没跑成、行数对不上：当作没有汇总，逐条挂
+    [ -s "$t/res" ] || while IFS= read -r row; do printf 'single\037\037%s\037nc\037\n' "$row"; done < "$t/rel" > "$t/res"
+    while IFS=$'\x1f' read -r kind name row tag detail; do    # 分隔符用单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个
+      case "$kind ${tag:-x}" in
+        (pool\ *) pool="${pool:+$pool$ju}$name"; pn=$((pn+1));;   # 顿号放在变量里：变量后面紧跟中文，bash 3.2 会把它当成变量名的一部分
+        ("single hit") nhit=$((nhit+1)); printf '没走到的功能地图行：%s（改动碰到了 %s）\n' "$row" "$detail";;
+        ("single nomap"|"single nofiles") nnomap=$((nnomap+1)); printf '没走到的功能地图行：%s\n' "$row";;
+        (*) nnc="${nnc:+$nnc$ju}$name"; printf '没走到的功能地图行：%s\n' "$row";;
+      esac
+    done < "$t/res" >> "$t/out"
+  fi
+  [ "$pn" = 0 ] || printf '验收人判定无关的地图行（%s 行）：%s\n' "$pn" "$pool" >> "$t/out"
+  hold_lines "$k" merge < "$t/out"; rm -rf "$t"
+  [ "$pn" = 0 ] || echo "地图行里 ${pn} 行验收人写着“与本改动无关”，合成了一条合并前条件，开回执前兑现它就行"
+  [ "$nhit" = 0 ] || echo "其中 ${nhit} 行写着无关，但这份改动碰到了地图那一行里列着的文件，没并进汇总、照旧单独挂，条件里点着名"
+  [ "$nnomap" = 0 ] || echo "功能地图读不到（或这份改动的文件看不清）：写着无关的 ${nnomap} 行照旧逐条挂"
+  [ -z "$nnc" ] || echo "地图里对不上这几行，照旧逐条挂：${nnc}（行名照 .agents/skills/verify-*/features/README.md 的写法）"
+  return 0; }
 vwords() { LC_ALL=C awk 'match($0, /^[ \t]*((verdict|VERDICT|结论)(:|：)[ \t]*)?(NOT_VERIFIED|INCONCLUSIVE|VERIFIED)([^A-Za-z0-9_]|$)/) { w=substr($0,RSTART,RLENGTH); sub(/^.*(:|：)[ \t]*/,"",w); gsub(/[^A-Z_]/,"",w); print w }' "$1" 2>/dev/null; }
 vworst() { case " $1 " in *" NOT_VERIFIED "*) echo NOT_VERIFIED;; *" INCONCLUSIVE "*) echo INCONCLUSIVE;; *) echo VERIFIED;; esac; }
 # 受控样板（项目在 .factory/config 写 FAC_SAMPLES=<项目根相对或绝对路径>，脱敏的真数据）：samples_path 写出绝对路径，没设不打；samples_ok 设了却不存在就停下说清
@@ -1780,7 +1867,7 @@ PYSEL
     esac
     l="$(hold_trim "$l")"; [ -n "$l" ] && hold_add "$mk" "$ty" "$l"
   done < <(find "$ev" -name must-real.txt -type f -size +0 -exec cat {} + 2>/dev/null)
-  vskip "$ev/verdict" | sed 's/^/没走到的功能地图行：/' | hold_lines "$mk" merge
+  vskip "$ev/verdict" | hold_skips "$mk" "$w" "$sha"
   ch="$(git -C "$w" diff --name-only "$sha" -- . ':(exclude)_tmp/evidence' && git -C "$w" ls-files -o --exclude-standard -- . ':(exclude)_tmp/evidence' || echo "（git 没跑成，看不清动没动过）")"; [ -n "$ch" ] && printf '验收人动过这些文件（动到产品代码，这次验收就不作数）：\n%s\n' "$ch"
   [ -z "$VSAY" ] || echo "$VSAY"
   [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 ${n1}（${pl}）；起止负载在 $ev/load.txt"
