@@ -1590,7 +1590,7 @@ PYM
     if [ -n "$sweep_noout" ]; then echo "巡园没交产出：$FD/$job/weeds-new.md 不在。不算巡过，重跑 fac sweep"
     elif [ -s "$out/stderr.txt" ]; then report_tail 800 "$out/stderr.txt"
     elif [ -s "$out/driver-remote.log" ]; then echo "（远程 driver.log 末尾）"; report_tail 800 "$out/driver-remote.log"
-    elif [ -s "$out/driver-pull.log" ]; then report_tail 400 "$out/driver-pull.log"
+    elif [ -s "$out/driver-pull.log" ]; then report_tail 4000 "$out/driver-pull.log"   # 里面有恢复命令，整条照着敲的：项目路径带中文时一条就上千字节，截短了就没法用
     # push/prepare/start 没过：驱动那一步的输出末尾带出来（推送失败的 git 原文在里面），不说“工人没留下错误信息”
     elif [ -n "$stage" ] && [ -s "$out/driver-$stage.log" ]; then echo "（驱动 $stage 的输出末尾）"; report_tail 800 "$out/driver-$stage.log"
     else echo "工人没留下错误信息"; fi
@@ -1799,7 +1799,10 @@ ready)
   [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 ${sha}），判 YES 后跑 fac ready <活名>"
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
-  v="$(verdict "$job")"; [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
+  v="$(verdict "$job")"
+  # 发测试版：另一家对这个提交验过 VERIFIED 的也算外人看过。审查满两轮就转验收（review_gate），再要一份 YES 就得写理由绕那道闸，两条规矩打架
+  [ -z "$beta" ] || [ ! -s "$FD/$job/accept.tsv" ] || { IFS=$'\t' read -r _ ah ae aa _ av _ < "$FD/$job/accept.tsv"; [ "$av" = VERIFIED ] && [ "$ah" = "$sha" ] && [ "$ae" != "$aa" ] && v=YES; }
+  [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   # 发版放行也是验收闸：分支相对主线还有改动，这份改动也要有 VERIFIED 回执：整段一张，或者里面每一段各有着落（receipts_cover）；纯文档/版本号照 land 一样脚本认定。就在主线上放行的不查：单件进主线时已经各自过闸
   if [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BASE" ] && git rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then
     rt="$(git rev-parse --show-toplevel)"

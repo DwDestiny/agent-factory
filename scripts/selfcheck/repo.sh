@@ -30,8 +30,12 @@ rm -f _tmp/factory/release-v0.tsv _tmp/factory/release-v1.tsv .factory/versions.
 mkdir -p .factory; printf '| 版本 | 状态 |\n|---|---|\n| v1 | 在做 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; FAC_NO_TRIAL=急 bash "$F" ready rel >/dev/null 2>&1; [ $? = 0 ] && [ $a -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v1 还没过'; ok "有版本规划的，发版前体验没过不放行" $?
 printf '%s\t%s\t%s\t%s\t%s\n' x factory/rel 7 真机看一眼 欠着 > _tmp/factory/release-v1.tsv
 bash "$F" ready rel --beta > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '转正式版前要补：发版前体验 v1' && has "$(cat "$T/o")" 真机看一眼; b=$?; [ "$(tail -1 _tmp/factory/ready.tsv | cut -f4)" = 测试版 ]; c=$?; bash "$F" ready rel > "$T/o" 2>&1; d=$?
-mkdir -p _tmp/factory/relb; cp _tmp/factory/rel/brief.md _tmp/factory/relb/; FAKE_SAY='结论：NO' bash "$F" run engb relb "$PWD" 60 审查 >/dev/null 2>&1; bash "$F" ready relb --beta > "$T/o" 2>&1; e=$?; has "$(cat "$T/o")" '结论是：NO'; f=$?; rm -f _tmp/factory/release-v1.tsv
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d -ne 0 ] && [ $e -ne 0 ] && [ $f = 0 ]; ok "发测试版（ready --beta）：体验和发版前条件只提醒、照放行、记成测试版；不带 --beta 照拦；外人判 NO 一样不放行（${a}${b}${c}${d}${e}${f}）" $?
+mkdir -p _tmp/factory/relb; cp _tmp/factory/rel/brief.md _tmp/factory/relb/; FAKE_SAY='结论：NO' bash "$F" run engb relb "$PWD" 60 审查 >/dev/null 2>&1; bash "$F" ready relb --beta > "$T/o" 2>&1; e=$?; has "$(cat "$T/o")" '结论是：NO'; f=$?
+# 另一家对这个提交验过 VERIFIED 的也放行；验的是别的提交、自己验自己的不算（负向核对：ready 不看 accept.tsv，g 红；不比提交号，f 红）
+printf 'z\t%s\tengb\tenga\t0\tVERIFIED\t3\te\tk\n' 别的提交 > _tmp/factory/relb/accept.tsv; bash "$F" ready relb --beta >/dev/null 2>&1 && f=1
+printf 'z\t%s\tenga\tenga\t0\tVERIFIED\t3\te\tk\n' "$(git rev-parse HEAD)" > _tmp/factory/relb/accept.tsv; bash "$F" ready relb --beta >/dev/null 2>&1 && f=1
+printf 'z\t%s\tengb\tenga\t0\tVERIFIED\t3\te\tk\n' "$(git rev-parse HEAD)" > _tmp/factory/relb/accept.tsv; bash "$F" ready relb --beta > "$T/o" 2>&1; g=$?; bash "$F" ready relb >/dev/null 2>&1 && f=1; rm -f _tmp/factory/relb/accept.tsv _tmp/factory/release-v1.tsv
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d -ne 0 ] && [ $e -ne 0 ] && [ $f = 0 ] && [ $g = 0 ]; ok "发测试版（ready --beta）：体验和发版前条件只提醒、照放行、记成测试版；不带 --beta 照拦；外人判 NO 一样不放行，另一家对这个提交验过 VERIFIED 的放行（${a}${b}${c}${d}${e}${f}${g}）" $?
 printf '| 版本 | 状态 |\n|---|---|\n| v1 | 已发 |\n| v2 | 没开始，在做准备 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; printf '| v3 | 在做 |\n| v4 | 在做 |\n' >> .factory/versions.md; bash "$F" ready rel > "$T/o2" 2>&1; b=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && has "$(cat "$T/o")" '恰好一版' && has "$(cat "$T/o2")" 'v3 v4'; ok "版本规划里没有或有两版“在做”，都不放行" $?; rm -f .factory/versions.md
 mkdir -p .factory/trial; printf '## 这版修\n| 编号 | 状态 |\n|---|---|\n| T1 | 待修 |\n' > .factory/trial/v9.md; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v9'; ok "没有版本规划、做过体验的，体验没过也不放行" $?; rm -rf .factory
