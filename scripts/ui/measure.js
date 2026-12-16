@@ -8,6 +8,7 @@
 //   弹层   dialog、role=dialog/alertdialog/tooltip/menu/listbox、aria-modal：它和里面的东西，跟外面的互不相报；被它盖住的不报
 //   粘顶栏 position 是 fixed/sticky 的：只放过文档位置在它上面的（滚到它下面去的）；排在它后面还叠着，照报
 //   角标   绝对定位、面积不超过所在那块的四分之一：盖住可点元素的框不报；压到字的笔画照报
+//   字上的色块 文字所在那一块里面的子元素（色块、角标）写了定位、压到字：照报；没写定位的画在字下面，不算挡
 //   头像堆 同一个父元素下、标签和类完全一样、都不超过 64px 的兄弟互相叠
 //   装饰   没背景、不是图片图形的元素不算遮挡；data-measure="ignore" 里的整块不量
 // 对不齐只比同一父元素下、标签和类完全一样的兄弟；背景是渐变或图片的，对比度标“没法量”，不瞎报。
@@ -109,7 +110,7 @@
     const scroll = (v) => v === "auto" || v === "scroll", clipSeen = new Set();
     for (const L of lines) {
       if (!L.rects.length) continue;
-      const u = L.rects.reduce((a, r) => [Math.min(a[0], r[0]), Math.min(a[1], r[1]), Math.max(a[0] + a[2], r[0] + r[2]), Math.max(a[1] + a[3], r[1] + r[3])]);
+      const u = L.rects.reduce((a, r) => [Math.min(a[0], r[0]), Math.min(a[1], r[1]), Math.max(a[2], r[0] + r[2]), Math.max(a[3], r[1] + r[3])], [Infinity, Infinity, -Infinity, -Infinity]);   // 左、上、右、下；不给起点的话第一行按“宽、高”当成了右、下，三行起又把左、上加了两遍
       for (let a = L.parent; a && a.nodeType === 1 && a !== de; a = a.parentNode) {
         const s = cs(a), ox = s.overflowX, oy = s.overflowY, ar = a.getBoundingClientRect();
         if (ox === "visible" && oy === "visible") continue;
@@ -201,12 +202,15 @@
       occ.push({ el: L.parent, b: r, kind: "text" });
       subj.push({ el: L.parent, b: r, kind: "text", text: L.text });
     }
-    const sib = (x, ref) => { for (let a = x; a && a.nodeType === 1; a = a.parentNode) if (a.parentNode === ref.parentNode) return a; return null; };
+    const sib = (x, ref) => { for (let a = x; a && a.nodeType === 1 && a !== ref; a = a.parentNode) if (a.parentNode === ref.parentNode) return a; return null; };   // ref 自己不算它自己的兄弟：色块是 ref 里面的子元素时，往上走会碰上 ref 本身
+    const inside = (a, b) => { for (let e = a.parentNode; e; e = e.parentNode) if (e === b) return true; return false; };
     const seen = new Set();
     for (const S of subj) {
       const sb = byEl.get(S.el).b;
       for (const X of occ) {
-        if (X.el === S.el || related(X.el, S.el)) continue;
+        // 自己盖自己（背景是祖先的、里面的小块）不算。文字被所在那一块里面的子元素压住，子元素写了定位的才是真挡：色块、角标写在字后面；
+        // 没写定位的子元素画在字下面，看不见挡。可点元素里面的照旧不算（卡里的缩略图、铺底的块）
+        if (X.el === S.el || related(X.el, S.el) && !(S.kind === "text" && inside(X.el, S.el) && byEl.get(X.el).s.position !== "static")) continue;
         const I = inter(S.b, X.b);
         if (!I || I[2] <= 3 || I[3] <= 3) continue;
         const f = area(I) / Math.max(area(S.b), 0.01), xs = byEl.get(X.el).s, abs = xs.position === "absolute" || xs.position === "fixed";
