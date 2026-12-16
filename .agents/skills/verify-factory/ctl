@@ -24,6 +24,10 @@ setup)
   case "$gd" in .git|"$w/project/.git") ;; *) echo "夹具 git 目录不对，停下：$gd" >&2; exit 1;; esac
   git symbolic-ref HEAD refs/heads/main
   echo seed > seed.txt; printf '_tmp/\n' > .gitignore
+  # 夹具是别的功能的原料，不走开工流程：署名写进项目自己的配置（后面的步骤不带 GIT_CONFIG_GLOBAL），并标成老项目（scripts/start.py 的 .legacy-start）。
+  # 验开工流程本身不用这个夹具，见 scripts/selfcheck/start.sh
+  git config user.name verify-factory; git config user.email verify-factory@example.invalid; git config commit.gpgsign false
+  mkdir -p _tmp/factory; : > _tmp/factory/.legacy-start
   git add seed.txt .gitignore; git commit -qm seed; git push -q origin HEAD:main; git fetch -q origin
   for eng in fakealpha fakebeta; do cat > "$w/home/.config/factory/engines/$eng" <<'F'
 #!/usr/bin/env bash

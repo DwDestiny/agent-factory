@@ -68,6 +68,18 @@ if mode in ("always429", "always429_default"):
         ev["error"]["data"] = {"retryAfter": 120}
     emit(ev)
     sys.exit(1)
+if mode in ("compact", "compact_end"):   # 上下文满了自动压缩：摘要、stop、opencode 自己塞一句，隔一会儿才开新的一步
+    emit({"type": "step_start", "sessionID": sid})
+    emit({"type": "text", "sessionID": sid, "part": {"text": "## Objective 压缩摘要"}})
+    emit({"type": "step_finish", "sessionID": sid, "part": {"reason": "stop", "tokens": {"total": 3, "input": 2, "output": 1, "cache": {"read": 0}}}})
+    emit({"type": "text", "sessionID": sid, "part": {"synthetic": True, "metadata": {"compaction_continue": True}, "text": "Continue if you have next steps"}})
+    if mode == "compact_end":
+        sys.exit(0)
+    time.sleep(2.5)
+    emit({"type": "step_start", "sessionID": sid})
+    emit({"type": "text", "sessionID": sid, "part": {"text": "压缩后做完了"}})
+    emit({"type": "step_finish", "sessionID": sid, "part": {"reason": "stop", "tokens": {"total": 3, "input": 2, "output": 1, "cache": {"read": 0}}}})
+    sys.exit(0)
 if mode == "hang":
     pf = os.environ.get("FAKE_OC_PID", "")
     if pf:
@@ -107,6 +119,12 @@ FAKE_OC_MODE=die_midway "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 
 FAKE_OC_LOG="$T/ocvar" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 2>&1; FAC_OPENCODE_VARIANT=high FAKE_OC_LOG="$T/ocvar" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 2>&1
 b="$(grep -oE '"--variant", "[a-z]+"' "$T/ocvar" | tr -d '"\n ')"
 [ "$a" = 3 ] && [ "$b" = "--variant,max--variant,high" ]; ok "opencode 中途带错误码退：说过话也不算做成，退出码照带；思考档缺省 max（rc=$a 档=${b}）" $?
+
+# 2c. 上下文满了自动压缩：接着等它干完，报告取压缩以后那句；压缩完就断的，摘要不当报告
+#     （负向核对：不认 compaction_continue，第一条 1 秒后被收掉、报告变成 opencode 自己那句，红）
+FAC_OPENCODE_EXIT_GRACE=1 FAKE_OC_MODE=compact "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutc1" 20 >/dev/null 2>&1; a=$?
+FAC_OPENCODE_EXIT_GRACE=1 FAKE_OC_MODE=compact_end "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutc2" 20 >/dev/null 2>&1; b=$?
+[ "$a" = 0 ] && [ "$(cat "$T/ocoutc1/stdout.txt")" = "压缩后做完了" ] && ! grep -q '收掉了' "$T/ocoutc1/stderr.txt" && [ "$b" != 0 ] && [ ! -s "$T/ocoutc2/stdout.txt" ]; ok "opencode 上下文满了自动压缩：等它接着干完，报告取最后那句；压缩完就断的不算做成（${a} ${b}）" $?
 
 # 2e. 上游明说工人毛病：404 model_not_found 写“下架”，502 写“上游故障”，401 写“登录失效”到 engine-fault.txt；普通的 error 事件不写
 #     （负向核对：classify_engine_fault 少认一类，对应文件没有或种类错，红；普通 boom 也写，红）

@@ -502,7 +502,7 @@ def check_p1(root):
         ev.append(".factory/config 合法")
     else:
         bad.append(".factory/config 不合法：%s" % why)
-        todo.append("照 assets/templates/project-rules.md 改 .factory/config，一行一个 FAC_键=值")
+        todo.append("照 " + skill_file("templates/project-rules.md") + " 改 .factory/config，一行一个 FAC_键=值")
     # 主线名在远端
     base = cfg_base(root)
     rc, url, _ = run(["git", "-C", root, "remote", "get-url", "origin"], cwd=root)
@@ -618,7 +618,7 @@ def check_p3(root, small=False):
         why = (why + "；" if why else "") + nod_say
     return {"status": "failed", "evidence": ([gout[:300]] if gout else []) + [nod_say],
             "fingerprint": file_fp(goal), "detail": "目标还没说清：" + (why or "没过"),
-            "todo": "照 assets/templates/goal.md 写全 .factory/goal.md（“用户点头”写用户原话）；样子见 assets/examples/goal.md",
+            "todo": "照 %s 写全 .factory/goal.md（“用户点头”写用户原话）；样子见 %s" % (skill_file("templates/goal.md"), skill_file("examples/goal.md")),
             "command": "fac goal", "expect": "fac goal 通过，且“用户点头”里有用户原话"}
 
 
@@ -634,7 +634,7 @@ def check_p4(root):
     if not os.path.isfile(p):
         return {"status": "failed", "evidence": ["没有 .factory/versions.md"], "fingerprint": "",
                 "detail": "还没有版本规划 .factory/versions.md",
-                "todo": "照 assets/templates/plan/versions.md 建 .factory/versions.md，版本表里有一行最后一格写“在做”；样子见 assets/examples/versions.md",
+                "todo": "照 %s 建 .factory/versions.md，版本表里有一行最后一格写“在做”；样子见 %s" % (skill_file("templates/plan/versions.md"), skill_file("examples/versions.md")),
                 "command": "fac start", "expect": ".factory/versions.md 里恰好一行状态是“在做”"}
     doing = []
     for line in read_text(p).splitlines():
@@ -648,8 +648,29 @@ def check_p4(root):
                 "fingerprint": file_fp(p), "summary": "这一版在做：" + "、".join(doing)}
     return {"status": "failed", "evidence": ["versions.md 没有一行“在做”"], "fingerprint": file_fp(p),
             "detail": ".factory/versions.md 的版本表里没有一行状态是“在做”",
-            "todo": "在 .factory/versions.md 版本表加一行（最后一格写“在做”）；模板 assets/templates/plan/versions.md，样子 assets/examples/versions.md",
+            "todo": "在 .factory/versions.md 版本表加一行（最后一格写“在做”）；模板 %s，样子 %s" % (skill_file("templates/plan/versions.md"), skill_file("examples/versions.md")),
             "command": "fac start", "expect": "versions.md 有一行最后一格是“在做”"}
+
+
+def skill_file(rel):
+    """模板、样子给绝对路径：用户在自己项目里，相对路径找不到。"""
+    return os.path.join(os.path.dirname(HERE), "assets", rel)
+
+
+def unpushed_factory(root):
+    """.factory 和远端主线对不上（写了没提交、提交了没推）时 fac sync 说的话；一致或只放本地的项目是空。
+    到要派工人的那一步（P5 起）先看它：工人看不到没推的文件，派工那道闸也会拦。"""
+    rc, so, se = run(["bash", os.path.join(HERE, "fac"), "sync"], cwd=root, timeout=30)
+    return so.strip() if rc == 0 else ""
+
+
+def need_push(root, why):
+    base = cfg_base(root)
+    return {"status": "failed", "evidence": [why[:300]], "fingerprint": fp_of(why),
+            "detail": ".factory 里写好的东西还没提交、推上主线 %s，工人看不到，派工会被拦" % base,
+            "todo": "把目标、版本这些 .factory 文件提交并推上主线，再接着走。现在：" + " ".join(why.split()),
+            "command": "git add .factory && git commit -m '开工：目标和版本' && git push origin HEAD:%s" % base,
+            "expect": "fac sync 什么都不打"}
 
 
 def check_p5(root):
@@ -658,6 +679,9 @@ def check_p5(root):
         import glob
         dirs += [d for d in glob.glob(os.path.join(root, pat)) if os.path.isdir(d)]
     if not dirs:
+        why = unpushed_factory(root)
+        if why:
+            return need_push(root, why)
         return {"status": "failed", "evidence": ["没有 .agents/skills/verify-*"], "fingerprint": "",
                 "detail": "还没有验收 skill（.agents/skills/verify-*）",
                 "todo": "派一家工人照 references/acceptance-build.md 建验收 skill 和功能地图",
