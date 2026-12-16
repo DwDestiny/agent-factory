@@ -652,3 +652,47 @@ waitfor '[ -f _tmp/factory/p13v-审查/out-subb/rc ]' 30; f=$?
 idle; clnq; rm -rf _tmp/factory/p13v-* "$EN/suba" "$EN/subb"
 [ "$a$b$c$d$e$f$g" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--13d 预览审=$pv 预览验=$pa 同=$c 加=$d 步=$e 跑完=$f 真派=$g--"; cat "$T/p13vadd" "$T/p13vstep" 2>/dev/null; }
 ok "fac next 审查/验收 --job 照作者那组避开：预览和真派的是同一家（${pv} / ${pa}）" $r
+
+# 13e. 任务书点名“只有那家能做”、那家到 95%：fac next <角色> --job 的预览和泵一致（两边问的是同一个函数 quota.pinned_wait）——
+#      不给别家、标准输出什么都不打、说的就是泵留队的那句（等 suba 的额度恢复、几点重置）、退出码同“现在没有能派的”；作者、调研、验收都一样
+#      （负向核对：fac next 不问 pinned_wait，预览给 subb、退出码 0，红；泵和预览各写一份判断，话对不上，红）
+cat > "$EN/suba" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+ES
+cp "$EN/suba" "$EN/subb"; chmod +x "$EN/suba" "$EN/subb"
+clnq; rm -rf "$CF/quota" "$CF/cooldown" "$CF/near-limit" _tmp/factory/p13e*
+python3 - "$CF/quota/suba.json" <<'PYQ13E'
+import datetime, json, os, sys, time
+d = os.path.dirname(sys.argv[1]); os.makedirs(d, exist_ok=True)
+iso = datetime.datetime.fromtimestamp(int(time.time()) + 600, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
+PYQ13E
+printf '角色：作者\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p13e
+printf '角色：调研\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13e2
+printf '角色：验收\n引擎：suba 只有那家能做\n作者工作树：_tmp/wt-x\n资源：cpu=0.1 mem=0.1\n需要：无界面\n时限：2 分钟\n\n# 验\n## 照样要能用的\n没有收紧\n' | qb p13ev-验收
+for j in p13e p13e2 p13ev-验收; do outside env FAC_ENGINES='suba subb' bash "$F" add "$j" > "$T/p13eadd-$j" 2>&1 || :; done
+outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13estep" 2>&1; a=$?
+python3 - "$T/p13estep" "$T/p13ewhy" <<'PY13E'
+import json, sys
+rows = {}
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if line.strip().startswith("{"):
+        for w in json.loads(line).get("waiting") or []:
+            rows[w["job"]] = w["why"]
+open(sys.argv[2], "w", encoding="utf-8").write("".join(j + "\t" + rows.get(j, "") + "\n" for j in ("p13e", "p13e2", "p13ev-验收")))
+PY13E
+whyof() { awk -F'\t' -v j="$1" '$1==j{print $2}' "$T/p13ewhy"; }
+nx1="$(FAC_ENGINES='suba subb' bash "$F" next 作者 --job p13e 2>"$T/p13e1.err")"; r1=$?
+nx2="$(FAC_ENGINES='suba subb' bash "$F" next 调研 --job p13e2 2>"$T/p13e2.err")"; r2=$?
+nx3="$(FAC_ENGINES='suba subb' bash "$F" next 验收 --job p13ev-验收 2>"$T/p13e3.err")"; r3=$?
+[ "$r1$r2$r3" = 222 ] && [ -z "$nx1$nx2$nx3" ]; b=$?
+[ -n "$(whyof p13e)" ] && [ "$(whyof p13e)" = "$(whyof p13e2)" ] && [ "$(whyof p13e)" = "$(whyof p13ev-验收)" ] && \
+  grep -qxF "$(whyof p13e)" "$T/p13e1.err" && grep -qxF "$(whyof p13e2)" "$T/p13e2.err" && grep -qxF "$(whyof p13ev-验收)" "$T/p13e3.err"; c=$?
+has "$(whyof p13e)" '等额度恢复：suba：额度用过 95%' && has "$(whyof p13e)" '等 suba 的额度恢复' && has "$(whyof p13e)" '重置' && ! has "$(cat "$T/p13e1.err" "$T/p13e2.err" "$T/p13e3.err")" 'subb'; d=$?
+[ ! -e _tmp/factory/p13e/out-suba ] && [ ! -e _tmp/factory/p13e/out-subb ] && [ ! -e _tmp/factory/p13ev-验收/out-subb ] && [ -f .factory/queue/p13e/brief.md ]; e=$?
+idle; clnq; rm -rf "$CF/quota" _tmp/factory/p13e* "$EN/suba" "$EN/subb"
+[ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--13e 步=$a 退出码=$r1$r2$r3 标准输出=$b 同话=$c 内容=$d 没派=$e--"; cat "$T/p13ewhy" "$T/p13e1.err" "$T/p13e2.err" "$T/p13e3.err" 2>/dev/null | head -20; head -c 1500 "$T/p13estep"; }
+ok "点名只有那家能做、那家到 95%：fac next 作者/调研/验收 --job 的预览和泵一致——不给别家、标准输出不打别家、说等 suba 的额度恢复几点重置、退出码同没有能派的 $a$b$c$d$e" $r
+

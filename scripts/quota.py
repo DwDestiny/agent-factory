@@ -596,6 +596,43 @@ def engine_block_line(root, engine, role="", priority=False, author_fams=(), exc
 
 
 QUOTA_STALL_KINDS = ("quota95", "quota85", "cooling", "near")
+ONLY_THAT = "只有那家能做"   # 引擎行理由里写了它：真用完、在歇也等这一家，不换别家
+
+
+def only_that(reason):
+    """任务书引擎行的理由是不是“只有那家能做”。"""
+    return ONLY_THAT in (reason or "")
+
+
+def pinned_wait(root, role, engine, reason, now=None):
+    """任务书点名“只有那家能做”的这一家现在要不要留着等它：到 95% 或真在歇才等，返回 (话, 恢复时刻)；
+    不用等（或没点名单家）返回 ("", 0)。fac next --job 的预览和泵派工前（pump.dispatch_one）都问这一处，两边说的才一样。"""
+    if not engine or not only_that(reason):
+        return "", 0
+    line, kind, until = engine_block_line(root, engine, role=role, priority=True, now=now)
+    if kind in ("quota95", "cooling") and line:
+        return line, until
+    return "", 0
+
+
+def avoided_engine(root, engine):
+    """这个项目的地址在 FAC_AVOID 里排掉了这家（带 @主机名的只对 origin 在那儿的项目生效）。泵和 fac next 同一个看法。"""
+    ohost = _origin_host(root)
+    for p in os.environ.get("FAC_AVOID", "").split():
+        name, sep, host = p.partition("@")
+        if sep and (not ohost or host.lower() != ohost):
+            continue
+        if places.family(name) == places.family(engine):
+            return True
+    return False
+
+
+def wait_line(line):
+    """等额度的一行话：泵的留队原因、fac next 的预览、泵自己常驻时打的那行都用这一个写法。"""
+    return "{}：{}".format(WAIT_WHY, line)
+
+
+WAIT_WHY = "等额度恢复"
 
 
 def unavailable_reasons(root, role="", typ="", priority=False, job_thing="", authors=(), exclude_fams=(), now=None):
@@ -1211,6 +1248,17 @@ def main(argv):
         typ = args.type or meta.get("type", "")
         thing = _thing_of(args.job) if args.job else ""
         authors = authors_for_job(args.root, args.role, job=args.job or "", brief=bpath or "")
+        # 任务书点名“只有那家能做”：泵照派的也是这一家（pump.choose_engine），它到 95% 或在歇就留着等，不换别家。
+        # 预览照泵的判断走（quota.pinned_wait）：不给别家、标准输出不打别家、退出码同“现在没有能派的”。
+        # 验收/审查点名的又是作者那家、或被 FAC_AVOID 排掉的，泵不认这个点名、照常选别家，预览也一样
+        named = meta.get("engine") or ""
+        authfams = {places.family(x) for x in authors or [] if x}
+        if named and only_that(meta.get("reason")) and not avoided_engine(args.root, named) \
+                and not (args.role in JUDGE_ROLES and places.family(named) in authfams):
+            line, _until = pinned_wait(args.root, args.role, named, meta.get("reason"), now=time.time())
+            if line:
+                print(wait_line(line), file=sys.stderr)
+                return 2
         res = select_engine(args.root, args.role, typ=typ, nots=args.nots, fast=args.fast,
                             priority=prio, job_thing=thing, no_single_fallback=args.no_fallback, authors=authors)
         _print_msg(res.get("stderr"))

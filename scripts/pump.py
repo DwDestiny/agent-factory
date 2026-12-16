@@ -974,15 +974,8 @@ def origin_host(root):
 
 
 def avoided_engine(root, eng):
-    """这个项目的地址在 FAC_AVOID 里排掉了这家（带 @主机名的只对 origin 在那儿的项目生效）。"""
-    ohost = origin_host(root)
-    for p in os.environ.get("FAC_AVOID", "").split():
-        name, sep, host = p.partition("@")
-        if sep and (not ohost or host.lower() != ohost):
-            continue
-        if places.family(name) == places.family(eng):
-            return True
-    return False
+    """这个项目的地址在 FAC_AVOID 里排掉了这家。看法在 quota.avoided_engine 一处：fac next 的预览和泵同一个答案。"""
+    return quota.avoided_engine(root, eng)
 
 
 def fault_exclusions(st, job):
@@ -1860,11 +1853,14 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         suspend_job(root, st, job, "开工没过")
         emit(root, st, "开工没过", "{}。先跑 fac start，过了这一步再来".format(gmsg.replace("\n", "；")[:400]), job=job, level="suspend", step_mode=step_mode)
     eng = choose_engine(root, job, spec, st)
-    if eng and "只有那家能做" in (spec.get("engine_reason") or "") and not avoided_engine(root, eng):
-        # 点名“只有那家能做”的：额度缓存到 95% 或真在冷却时留在队列里等恢复，不换别家也不起工人；重置到点自动派
-        line, kind, _until = quota.engine_block_line(root, eng, role=spec.get("role", ""), priority=True, now=time.time())
-        if kind in ("quota95", "cooling") and line:
-            return "waiting", "{}：{}".format(QUOTA_WHY, line)
+    line, until = "", 0
+    if eng and not avoided_engine(root, eng):
+        # 点名“只有那家能做”的：额度缓存到 95% 或真在冷却时留在队列里等恢复，不换别家也不起工人；重置到点自动派。
+        # 判断只有 quota.pinned_wait 一处，fac next --job 的预览问的是同一个函数
+        line, until = quota.pinned_wait(root, spec.get("role", ""), eng, spec.get("engine_reason") or "", now=time.time())
+    if line:
+        spec["_wait_until"] = until
+        return "waiting", quota.wait_line(line)
     if not eng:
         bad = set((st.get("engine_bad", {}).get(job) or {}))
         rest = set(enginefault.resting_families())
