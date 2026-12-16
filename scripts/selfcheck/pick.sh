@@ -212,9 +212,26 @@ agf="$(FAC_ENGINES='freea' bash "$F" agents 2>&1)"
 has "$agf" '收费：免费' && ! has "$agf" '没有免费的工人'; l=$?
 initg="$(FAC_ENGINES='subx' bash "$F" init 2>&1)"
 has "$initg" '没有免费的工人' && has "$initg" 'opencode.ai/install'; m=$?
-[ "$a$b$c$d$e$h$i$k$l$m$e9" = 00000000000 ] && [ "$j" = 3 ] && [ "$c4" = 按量 ]; r8=$?
-ok "收费方式：标记和 FAC_COST_<家> 盖过；opencode 免费且 --quota 一行 JSON，其余查不了退 3；没有免费工人时 fac agents/init 建议装 opencode（命令/不用登录/默认模型/数据留存官方说法/两个不同模型的免费工人）$a$b$c$d$e$h$i$j$k$l$m" $r8
-rm -f "$EN/freea" "$EN/subx"
+cat > "$EN/plainx" <<'EP'
+#!/usr/bin/env bash
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EP
+chmod +x "$EN/plainx"
+c5="$(python3 "$H/scripts/quota.py" cost --engine plainx 2>/dev/null)"   # 没标收费行：当订阅
+miss8=""; for eng8 in agy claude codex devin dsh pi zcode opencode; do grep -q '^# 收费：' "$H/scripts/engines/$eng8" || miss8="$miss8 $eng8"; done
+doc8=""
+for f in README.md README.en.md scripts/engines/README.md; do
+  for kw in 'opencode.ai/install' 'opencode/deepseek-v4.1-flash-free' 'OpenCode does not store any of your data'; do
+    has "$(cat "$H/$f")" "$kw" || doc8="$doc8 $f:$kw"
+  done
+done
+has "$(cat "$H/README.md")" '不用登录' && has "$(cat "$H/README.md")" '至少装两个不同模型的免费工人' && has "$(cat "$H/README.md")" '突然下架' \
+  && has "$(cat "$H/README.en.md")" 'no sign-in' && has "$(cat "$H/README.en.md")" 'at least two free workers on different models' && has "$(cat "$H/README.en.md")" 'disappear without notice' \
+  && has "$(cat "$H/references/dispatch.md")" '建议装 OpenCode' || doc8="${doc8} 词"
+[ "$c5" = 订阅 ] && [ -z "$miss8" ] && [ -z "$doc8" ]; x8=$?
+[ "$a$b$c$d$e$h$i$k$l$m$e9" = 00000000000 ] && [ "$j" = 3 ] && [ "$c4" = 按量 ] && [ "$x8" = 0 ]; r8=$?
+ok "收费方式：标记和 FAC_COST_<家> 盖过、没标当订阅；随带的都标了收费行且 README 中英文/说明同步；opencode 免费且 --quota 一行 JSON，其余查不了退 3；没有免费工人时 fac agents/init 建议装 opencode（命令/不用登录/默认模型/数据留存官方说法/两个不同模型的免费工人）$a$b$c$d$e$h$i$j$k$l$m$x8" $r8
+rm -f "$EN/freea" "$EN/subx" "$EN/plainx"
 
 # 9. 选人顺序：免费先、两家免费轮流、订阅按最紧窗口快重置先用、85% 只留优先/最前（FAC_PREFER 过 85% 让开）、
 #    95% 停派、查不到的按最近派件数（过期 30 分钟和坏文件当查不到）
@@ -228,7 +245,8 @@ cat > "$EN/freeb" <<'EF'
 # 收费：免费
 EF
 for x in suba subb; do printf '#!/usr/bin/env bash\n# 收费：订阅\n' > "$EN/$x"; done
-chmod +x "$EN/freea" "$EN/freeb" "$EN/suba" "$EN/subb"
+printf '#!/usr/bin/env bash\n# 收费：按量\n' > "$EN/payg"
+chmod +x "$EN/freea" "$EN/freeb" "$EN/suba" "$EN/subb" "$EN/payg"
 cp _tmp/factory/tally.jsonl "$T/tally.pick9" 2>/dev/null || :; : > _tmp/factory/tally.jsonl
 rm -rf "$CF/quota"
 p1="$(FAC_ENGINES='suba freea' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; a=$?
@@ -236,6 +254,9 @@ p2="$(FAC_ENGINES='freea freeb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f
 printf '{"t":"x","job":"r1","engine":"freea","role":"调研","br":"b"}\n' >> _tmp/factory/tally.jsonl
 p3="$(FAC_ENGINES='freea freeb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; b=$?
 [ "$p1" = freea ] && [ "$p2" = freea ] && [ "$p3" = freeb ]; c=$?
+pa1="$(FAC_ENGINES='suba payg' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"   # 按量的最后：订阅在前
+pa2="$(FAC_ENGINES='payg freea' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"   # 按量也排在免费后面
+[ "$pa1" = suba ] && [ "$pa2" = freea ]; pr=$?
 python3 - "$CF/quota" <<'PYQ9'
 import datetime,json,os,sys,time
 d=sys.argv[1]; os.makedirs(d,exist_ok=True); n=time.time()
@@ -291,10 +312,17 @@ printf '{"t":"x","job":"r2","engine":"suba","role":"调研","br":"b"}\n' >> _tmp
 q8="$(FAC_ENGINES='suba subb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; t9=$?
 [ "$q8" = subb ]; u9=$?
 rm -rf "$CF/quota"
+cp _tmp/factory/tally.jsonl "$T/tally.pick9b" 2>/dev/null || :
+cp "$EN/freea" "$EN/freea-fast"; chmod +x "$EN/freea-fast"   # 同一模型的另一个免费档（同一家）
+: > _tmp/factory/tally.jsonl
+printf '{"t":"x","job":"m0","engine":"freeb","role":"审查","br":"b"}\n{"t":"x","job":"m1","engine":"freea","role":"审查","br":"b"}\n' >> _tmp/factory/tally.jsonl   # 两家免费最近都用过（别的角色），上次是 freea
+fm="$(FAC_ENGINES='freea freea-fast freeb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"   # 刚用过 freea：下一个先争取不同模型/家
+[ "$fm" = freeb ]; fr=$?
+mv "$T/tally.pick9b" _tmp/factory/tally.jsonl 2>/dev/null || :; rm -f "$EN/freea-fast"
 if [ -f "$T/tally.pick9" ]; then mv "$T/tally.pick9" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
-rm -f "$EN/freea" "$EN/freeb" "$EN/suba" "$EN/subb"
-[ "$a$b$c$d$e$f$g$h$i$j$k$l$m$q95r$q95pr$o$p$q$s$t9$u9$v9$w9$x9$y9" = 0000000000000000000000000 ]; r=$?
-ok "选人顺序：免费先、两家免费轮流、订阅最紧窗口快重置先用、85% 让开（优先/最前和 FAC_PREFER 过 85% 让开）、95% 停派、过期 30 分钟和坏额度文件不算" $r
+rm -f "$EN/freea" "$EN/freeb" "$EN/suba" "$EN/subb" "$EN/payg"
+[ "$a$b$c$d$e$f$g$h$i$j$k$l$m$q95r$q95pr$o$p$q$s$t9$u9$v9$w9$x9$y9" = 0000000000000000000000000 ] && [ "$pr$fr" = 00 ]; r=$?
+ok "选人顺序：免费先、两家免费轮流、不同模型/家优先岔开、按量最后；订阅最紧窗口快重置先用、85% 让开（优先/最前和 FAC_PREFER 过 85% 让开）、95% 停派、过期 30 分钟和坏额度文件不算 $pr$fr" $r
 
 # 10. 作者记成一组：改动作者能写几家；没写从 out-* 和 tally 查全，审查/验收避开整组；
 #     带理由点名只是最近限过流不换；只有那家能做的等恢复；免费做砸一次下一次自动换订阅的
@@ -333,7 +361,33 @@ print(pump.choose_engine(root, "nj2", {"role": "作者", "engine": "engb", "engi
 PYNM
 )"; c=$?
 [ "$(printf '%s\n' "$named" | sed -n 1p)" = enga ] && [ "$(printf '%s\n' "$named" | sed -n 2p)" = engb ]; d=$?
-rm -rf "$CF/cooldown" "$CF/near-limit"
+cp _tmp/factory/tally.jsonl "$T/tally.pick10" 2>/dev/null || :; : > _tmp/factory/tally.jsonl
+printf '{"t":"x","job":"authort","engine":"enga","role":"作者","br":"factory-authort"}\n{"t":"x","job":"authort","engine":"engb","role":"作者","br":"factory-authort"}\n{"t":"x","job":"misc","engine":"engc","role":"调研","br":"other"}\n' >> _tmp/factory/tally.jsonl
+mkdir -p _tmp/factory/authz/out-devin "$CF/near-limit"
+echo "$(date +%s) 最近限流" > "$CF/near-limit/zcode"
+for x in zcode devin engx; do printf '#!/usr/bin/env bash\n# 收费：订阅\n' > "$EN/$x"; done
+chmod +x "$EN/zcode" "$EN/devin" "$EN/engx"
+zq="$(FAC_ENGINES='enga engb engc' python3 - "$H" "$PWD" "$CF" <<'PYAZ'
+import datetime,json,os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump, quota
+root=sys.argv[2]; cf=sys.argv[3]
+def pick(engs, job, spec):
+    os.environ["FAC_ENGINES"]=engs
+    return pump.choose_engine(root, job, spec, {})
+print(pick("enga engb engc", "authort-验收", {"role": "验收"}))   # tally 里两家作者都要避开
+print(" ".join(quota.collect_authors(root, thing="authort")))   # tally 查全，不只最后一家
+print(" ".join(quota.collect_authors(root, thing="authort2", st={"author_engines": {"authort2": ["enga", "engb"]}})))   # runs 记录查全
+print(" ".join(quota.collect_authors(root, thing="authort", extra="enga engb")))   # 改动作者能写几家
+print(pick("zcode devin engx", "authz-验收", {"role": "验收", "engine": "zcode", "engine_reason": "用户点名"}))   # 只是最近限流不换；作者 devin 也避开
+qpath=os.path.join(cf, "quota", "zcode.json"); os.makedirs(os.path.dirname(qpath), exist_ok=True)
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+open(qpath,"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":95.0,"resets_at":iso(n+3600)}]}))
+print(pick("zcode engx", "namedq", {"role": "作者", "engine": "zcode", "engine_reason": "用户点名"}))   # 真用完（95%）才换
+print(pick("zcode engx", "namedq2", {"role": "作者", "engine": "zcode", "engine_reason": "只有那家能做"}))   # 只有那家能做：真用完也等它
+PYAZ
+)"; zr=$?
+[ "$(printf '%s\n' "$zq" | sed -n 1p)" = engc ] && [ "$(printf '%s\n' "$zq" | sed -n 2p)" = "enga engb" ] && [ "$(printf '%s\n' "$zq" | sed -n 3p)" = "enga engb" ] && [ "$(printf '%s\n' "$zq" | sed -n 4p)" = "enga engb" ] && [ "$(printf '%s\n' "$zq" | sed -n 5p)" = zcode ] && [ "$(printf '%s\n' "$zq" | sed -n 6p)" = engx ] && [ "$(printf '%s\n' "$zq" | sed -n 7p)" = zcode ]; zq_r=$?
+rm -rf "$CF/quota" "$CF/cooldown" "$CF/near-limit"
 mkdir -p _tmp/factory/fj; printf 'freec\n' > _tmp/factory/fj/free-failed
 fjd="$(FAC_ENGINES='freec subc' python3 - "$H" "$PWD" <<'PYFJ'
 import sys
@@ -346,9 +400,32 @@ PYFJ
 )"; e=$?
 [ "$(printf '%s\n' "$fjd" | sed -n 1p)" = subc ] && has "$fjd" "'freec'" && ! has "$fjd" "'subc'"; f=$?
 [ "$(FAC_ENGINES='freec subc' bash "$F" next 调研 --job fj 2>/dev/null | cut -d' ' -f1)" = subc ]; g=$?
-rm -rf _tmp/factory/fj _tmp/factory/authorj "$EN/freec" "$EN/subc"
-[ "$a$b$c$d$e$f$g" = 0000000 ]; h=$?
-ok "作者记成一组：改动作者写几家、out-*/tally 查全，审查验收避开整组；带理由点名只是最近限流不换、只有那家能做的等恢复；免费做砸一次下一次自动换订阅" $h
+cat > "$EN/freef" <<'EF'
+#!/usr/bin/env bash
+# 收费：免费
+EF
+chmod +x "$EN/freef"
+mkdir -p _tmp/factory/pff/out-freef
+printf 'HTTP 404 model_not_found: model is not found\n' > _tmp/factory/pff/out-freef/stderr.txt
+printf '1\n' > _tmp/factory/pff/out-freef/rc
+fres="$(FAC_ENGINES='freef subc' python3 - "$H" "$PWD" <<'PYFF'
+import os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]; fd=os.path.join(root,"_tmp","factory","pff"); os.makedirs(fd,exist_ok=True)
+brief="角色：作者\n引擎：freef 自检\n资源：cpu=0.1 mem=0.1\n# 改\n"
+open(os.path.join(fd,"brief.md"),"w",encoding="utf-8").write(brief)
+st={"inflight":{"pff":{"pid":0,"engine":"freef","role":"作者","started":time.time()-1,"worktree":"","log_offset":0,"brief_hash":pump.brief_hash(brief),"author":""}},"env_retries":{},"verdicts":{},"rounds":{}}
+pump.finalize_one(root, st, "pff", {}, step_mode=True)
+print("freefail", os.path.exists(os.path.join(fd,"free-failed")))
+print("fault", "freef" in (st.get("engine_bad",{}).get("pff") or {}))
+PYFF
+)"; ffr=$?
+has "$fres" 'freefail False' && has "$fres" 'fault True'; ff=$?
+rm -rf _tmp/factory/fj _tmp/factory/authorj _tmp/factory/pff _tmp/factory/authz _tmp/factory/authort .factory/queue/pff "$EN/freec" "$EN/subc" "$EN/freef" "$EN/zcode" "$EN/devin" "$EN/engx"
+if [ -f "$T/tally.pick10" ]; then mv "$T/tally.pick10" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
+rm -rf "$CF/engine-faults"
+[ "$a$b$c$d$e$f$g$zr$zq_r$ffr$ff" = 00000000000 ]; h=$?
+ok "作者记成一组：改动作者写几家、out-*/tally/runs 记录查全，审查验收避开整组；带理由点名只是最近限流不换、真用完才换、“只有那家能做”等恢复；免费做砸一次下一次自动换订阅，工人自己故障不算做砸 $zr$zq_r$ffr$ff" $h
 
 # 11. 额度接口：泵每 10 分钟查一次并存 ~/.config/factory/quota/<家>.json，过期 30 分钟不算数；
 #     --quota 超时和坏 JSON 不挡派活；fac agents 和 fac dispatch status 每家一行（收费、各窗口、重置、按现在用法哪天用完）
@@ -358,7 +435,7 @@ cat > "$EN/qgood" <<'EQ'
 # 收费：订阅
 if [ "${1:-}" = --quota ]; then
   [ -n "${QLOG:-}" ] && echo x >> "$QLOG"
-  printf '%s\n' '{"plan":"max","windows":[{"name":"5小时","used_pct":12.5,"resets_at":"2030-01-01T00:00:00Z"}],"left_usd":42.5}'
+  printf '%s\n' '{"plan":"max","windows":[{"name":"5小时","used_pct":12.5,"resets_at":"2030-01-01T00:00:00Z"},{"name":"每周","used_pct":77.0,"resets_at":"2030-01-02T00:00:00Z"}],"left_usd":42.5}'
   exit 0
 fi
 echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
@@ -375,10 +452,22 @@ cat > "$EN/qslow" <<'EQ'
 if [ "${1:-}" = --quota ]; then sleep 5; exit 0; fi
 echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
 EQ
-chmod +x "$EN/qgood" "$EN/qbad" "$EN/qslow"
+cat > "$EN/qleak" <<'EQ'
+#!/usr/bin/env bash
+# 收费：订阅
+if [ "${1:-}" = --quota ]; then printf '%s\n' '{"plan":"me@secret.example sk-abcdef123456","windows":[{"name":"5小时 me@secret.example sk-abcdef123456","used_pct":20,"resets_at":"2030-01-01T00:00:00Z"}]}'; exit 0; fi
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EQ
+cat > "$EN/qgood2" <<'EQ'
+#!/usr/bin/env bash
+# 收费：按量
+if [ "${1:-}" = --quota ]; then printf '%s\n' '{"plan":"payg","windows":[{"name":"每周","used_pct":3.0,"resets_at":"2030-01-02T00:00:00Z"}]}'; exit 0; fi
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EQ
+chmod +x "$EN/qgood" "$EN/qbad" "$EN/qslow" "$EN/qleak" "$EN/qgood2"
 rm -rf "$CF/quota"; : > "$T/qlog"
 qres="$(QLOG="$T/qlog" FAC_QUOTA_TIMEOUT=0.3 python3 - "$H" <<'PYQQ'
-import os,sys,time
+import json,os,sys,time
 sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
 q=quota.refresh_engine("qgood", force=True)
 assert q and q["plan"]=="max" and abs(q["windows"][0]["used_pct"]-12.5)<0.001 and abs(q.get("left_usd",0)-42.5)<0.001, q
@@ -392,8 +481,12 @@ assert quota.refresh_engine("qbad", force=True) is None
 t=time.time(); assert quota.refresh_engine("qslow", force=True) is None; assert time.time()-t < 2
 assert quota.QUERY_WAIT == 20
 line=quota.report_line("qgood")
-for k in ("收费：订阅","已用 12.5%","重置","按现在的用法","余额 $42.50"):
+for k in ("收费：订阅","5小时 已用 12.5%","每周 已用 77.0%","重置","按现在的用法","余额 $42.50"):
     assert k in line, (k,line)
+ql=quota.refresh_engine("qleak", force=True)
+assert ql and "secret.example" not in json.dumps(ql, ensure_ascii=False) and "sk-abcdef123456" not in json.dumps(ql, ensure_ascii=False), ql
+ll=quota.report_line("qleak")
+assert "secret.example" not in ll and "sk-abcdef123456" not in ll and "…" in ll, ll
 print("ok")
 PYQQ
 )"; a=$?
@@ -406,14 +499,15 @@ outside env FAC_ENGINES='qbad' FAC_QUOTA_TIMEOUT=0.3 bash "$F" add qbadp >/dev/n
 pstep FAC_ENGINES='qbad' FAC_QUOTA_TIMEOUT=0.3; e=$?
 waitfor '[ -f _tmp/factory/qbadp/out-qbad/rc ]' 30; f=$?
 [ "$(cat _tmp/factory/qbadp/out-qbad/rc 2>/dev/null)" = 0 ]; g=$?
-ds="$(FAC_ENGINES='qgood' bash "$F" dispatch status 2>&1)"
-has "$ds" 'qgood：收费：订阅' && has "$ds" '已用 12.5%' && has "$ds" '重置' && has "$ds" '按现在的用法'; h=$?
-ag="$(FAC_ENGINES='qgood' bash "$F" agents 2>&1)"
-has "$ag" '收费：订阅' && has "$ag" '已用 12.5%' && has "$ag" '重置' && has "$ag" '按现在的用法'; i=$?
+python3 "$H/scripts/quota.py" query --engine qgood2 --force >/dev/null 2>&1
+ds="$(FAC_ENGINES='qgood qgood2' bash "$F" dispatch status 2>&1)"
+has "$ds" 'qgood：收费：订阅' && has "$ds" 'qgood2：收费：按量' && has "$ds" '5小时 已用 12.5%' && has "$ds" '每周 已用 77.0%' && has "$ds" '每周 已用 3.0%' && has "$ds" '重置' && has "$ds" '按现在的用法' && [ "$(printf '%s\n' "$ds" | grep -c '^qgood：收费：订阅')" = 1 ] && [ "$(printf '%s\n' "$ds" | grep -c '^qgood2：收费：按量')" = 1 ]; h=$?
+ag="$(FAC_ENGINES='qgood qgood2' bash "$F" agents 2>&1)"
+has "$ag" '收费：订阅' && has "$ag" '收费：按量' && has "$ag" '已用 12.5%' && has "$ag" '已用 77.0%' && has "$ag" '已用 3.0%' && has "$ag" '重置' && has "$ag" '按现在的用法' && [ "$(printf '%s\n' "$ag" | grep -c '^qgood：.*收费：订阅')" = 1 ] && [ "$(printf '%s\n' "$ag" | grep -c '^qgood2：.*收费：按量')" = 1 ]; i=$?
 idle; clnq; rm -rf _tmp/factory/qbadp _tmp/factory/qgood
-rm -f "$EN/qgood" "$EN/qbad" "$EN/qslow"
+rm -f "$EN/qgood" "$EN/qbad" "$EN/qslow" "$EN/qleak" "$EN/qgood2"
 [ "$a$b$c$d$e$f$g$h$i" = 000000000 ]; j=$?
-ok "额度接口：泵每 10 分钟查并存 quota/<家>.json、过期 30 分钟不算数、坏 JSON 和超时不挡派活；fac agents 和 fac dispatch status 每家一行（收费/窗口/重置/按现在的用法）" $j
+ok "额度接口：泵每 10 分钟查并存 quota/<家>.json、过期 30 分钟不算数、坏 JSON 和超时不挡派活、不打印邮箱密钥；fac agents 和 fac dispatch status 每家一行（收费/各窗口/重置/按现在的用法）" $j
 
 # 12. 泵发起的 fac run 一开工就看见这家在歇、有别家能接：不原地等，退 75 把活交回来；泵收它时回队换人，不占环境失败名额，
 #     不把只是在歇的免费工人记成做砸；同一件只这样白换一次，再退 75 照环境失败收（那条有次数上限，不会来回打转）
