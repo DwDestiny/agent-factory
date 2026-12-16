@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import socketserver
 import sys
 import threading
 import time
@@ -279,12 +280,22 @@ def valid_size(size):
     return bool(re.fullmatch(r"(?:auto|\d{2,5}x\d{2,5})", size or ""))
 
 
+class LoopbackThreadingHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "fac-image-relay/1"
     protocol_version = "HTTP/1.0"
 
     def log_message(self, fmt, *args):
         return
+
+    def address_string(self):
+        return self.client_address[0]
 
     def send_json(self, status, obj, extra_headers=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -427,7 +438,7 @@ def main():
         return 0
     token = os.environ.get("FAC_IMG_TOKEN") or secrets.token_urlsafe(24)
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = LoopbackThreadingHTTPServer(("127.0.0.1", 0), Handler)
     except OSError:
         print("生图转发起不来：本机回环端口被占用或不可用", file=sys.stderr, flush=True)
         return 1

@@ -60,12 +60,22 @@ JS
 
   mkdir -p "$T/uifix"
   cat > "$T/uifix/server.py" <<'PY'
+import json
+import socketserver
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = '127.0.0.1'
+        self.server_port = self.server_address[1]
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def address_string(self): return self.client_address[0]
     def send(self, code, body, ctype='text/html; charset=utf-8'):
         b = body.encode()
         self.send_response(code)
@@ -75,6 +85,16 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
     def do_GET(self):
         u = urlparse(self.path)
+        with self.server.lock:
+            self.server.seen.append({'method': 'GET', 'path': self.path, 'at': round(time.time(), 3)})
+            self.server.total += 1
+            del self.server.seen[:-200]
+        if u.path == '/__fac_ui_diag':
+            with self.server.lock:
+                recent = list(self.server.seen)
+                total = self.server.total
+            self.send(200, json.dumps({'total': total, 'recent': recent[-30:]}), 'application/json; charset=utf-8')
+            return
         q = parse_qs(u.query)
         mock = (q.get('mock') or [''])[0]
         if u.path == '/slow-data':
@@ -108,7 +128,10 @@ class H(BaseHTTPRequestHandler):
 <script>document.querySelector('#open-detail').onclick=function(){document.querySelector('#detail').hidden=false}</script>'''
         self.send(code, '<!doctype html><meta charset=utf-8><link rel=icon href=data:>' + body + extra)
 
-s = ThreadingHTTPServer(('127.0.0.1', 0), H)
+s = LoopbackHTTPServer(('127.0.0.1', 0), H)
+s.lock = threading.Lock()
+s.seen = []
+s.total = 0
 print('READY', flush=True)
 print(s.server_port, flush=True)
 s.serve_forever()

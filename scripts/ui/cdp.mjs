@@ -224,13 +224,14 @@ function waitChildExit(child, timeoutMs) {
 }
 
 export class ChromeBrowser {
-  constructor({ child, userDir, client, chromePath, detached }) {
+  constructor({ child, userDir, client, chromePath, detached, stderrTail = null }) {
     this.child = child;
     this.pid = child.pid;
     this.userDir = userDir;
     this.client = client;
     this.chromePath = chromePath;
     this.detached = !!detached;
+    this.stderrTail = stderrTail || (() => '');
     this.closed = false;
     this.exitCleanup = () => {
       if (this.closed) return;
@@ -290,12 +291,15 @@ export async function launchChrome({ chromePath = null, timeoutMs = 30000, extra
   const detached = process.platform !== 'win32';
   const child = spawn(resolved, args, { stdio: ['ignore', 'ignore', 'pipe'], detached });
   let stderr = '';
+  const keepStderr = chunk => {
+    stderr = (stderr + chunk.toString()).slice(-12000);
+  };
   let browser = null;
   try {
     const wsUrl = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`Chrome 没能在 ${timeoutMs}ms 内开出 DevTools${stderr ? '：' + stderr.trim().slice(-400) : ''}`)), timeoutMs);
       child.stderr.on('data', chunk => {
-        stderr += chunk.toString();
+        keepStderr(chunk);
         const m = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
         if (m) {
           clearTimeout(timer);
@@ -312,7 +316,7 @@ export async function launchChrome({ chromePath = null, timeoutMs = 30000, extra
       });
     });
     const client = await CDPClient.connect(wsUrl, Math.min(timeoutMs, 5000));
-    browser = new ChromeBrowser({ child, userDir, client, chromePath: resolved, detached });
+    browser = new ChromeBrowser({ child, userDir, client, chromePath: resolved, detached, stderrTail: () => stderr.slice(-1600) });
     return browser;
   } catch (err) {
     if (!browser) {

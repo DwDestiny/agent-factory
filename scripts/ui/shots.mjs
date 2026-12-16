@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // 按 ui.json 截各页各状态各宽度，写截图、manifest.json 和 measure.json。
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import process from 'node:process';
 import { execFileSync } from 'node:child_process';
@@ -107,12 +109,13 @@ function allowedUrl(url, baseOrigin) {
 
 function makeRecorder() {
   return {
-    inflight: new Map(), lastActivity: Date.now(), consoleErrors: [], failedRequests: [], external: [], timeouts: [], crashed: false,
+    inflight: new Map(), paused: new Map(), lastActivity: Date.now(), consoleErrors: [], failedRequests: [], external: [], timeouts: [], crashed: false,
   };
 }
 
 function resetCapture(rec) {
   rec.inflight.clear();
+  rec.paused.clear();
   rec.lastActivity = Date.now();
   rec.consoleErrors = [];
   rec.failedRequests = [];
@@ -148,11 +151,19 @@ function wireSession(cdp, sessionId, rec, baseOrigin) {
   on('Fetch.requestPaused', msg => {
     const url = msg.params.request.url;
     const type = msg.params.resourceType || '';
+    const requestId = msg.params.requestId;
+    const item = { url, type, replied: false, replyError: '' };
+    rec.paused.set(requestId, item);
+    const done = () => { item.replied = true; rec.paused.delete(requestId); };
+    const mark = err => { item.replyError = oneLine(err); };
     if (allowedUrl(url, baseOrigin)) {
-      cdp.send('Fetch.continueRequest', { requestId: msg.params.requestId }, sessionId, 5000).catch(() => {});
+      cdp.send('Fetch.continueRequest', { requestId }, sessionId, 5000).then(done).catch(err => {
+        mark(err);
+        cdp.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }, sessionId, 3000).then(done).catch(mark);
+      });
     } else {
       pushLimited(rec.external, { url, type, action: 'blocked' });
-      cdp.send('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }, sessionId, 5000).catch(() => {});
+      cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId, 5000).then(done).catch(mark);
     }
   });
   on('Runtime.consoleAPICalled', msg => {
@@ -182,7 +193,6 @@ async function openTarget(cdp, width) {
   await cdp.send('Network.enable', {}, sessionId);
   try { await cdp.send('Log.enable', {}, sessionId); } catch {}
   try { await cdp.send('Inspector.enable', {}, sessionId); } catch {}
-  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
   await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: VIEWPORT_HEIGHT, deviceScaleFactor: 1, mobile: width < 600 }, sessionId);
   return { targetId, sessionId };
 }
@@ -251,13 +261,142 @@ async function settle(cdp, sessionId, rec, { animations = true } = {}) {
   if (rec.crashed) throw new Error('页面目标崩了');
 }
 
-async function navigate(cdp, sessionId, url, rec) {
-  const load = cdp.waitEvent('Page.loadEventFired', { sessionId, timeoutMs: 10000 }).catch(err => ({ timeout: err }));
-  const r = await cdp.send('Page.navigate', { url }, sessionId, 10000);
+async function navigateOnce(cdp, sessionId, url, rec, timeoutMs) {
+  const load = cdp.waitEvent('Page.loadEventFired', { sessionId, timeoutMs }).catch(err => ({ timeout: err }));
+  const r = await cdp.send('Page.navigate', { url }, sessionId, timeoutMs);
   if (r.errorText) throw new Error(`导航失败：${r.errorText}`);
   const lv = await load;
   if (lv && lv.timeout) rec.timeouts.push('load');
   await settle(cdp, sessionId, rec, { animations: true });
+}
+
+function navFailure(err, url) {
+  if (err && typeof err === 'object') err.navDiagUrl = url;
+  return err;
+}
+
+async function navigate(cdp, sessionId, url, rec, { first = false } = {}) {
+  const timeoutMs = first ? 20000 : 10000;
+  try {
+    await navigateOnce(cdp, sessionId, url, rec, timeoutMs);
+    return;
+  } catch (err) {
+    if (!first || !/Page\.navigate 超时/.test(String(err && err.message || err))) throw navFailure(err, url);
+  }
+  rec.timeouts.push('navigate-first');
+  try { await cdp.send('Page.stopLoading', {}, sessionId, 3000); } catch {}
+  await delay(250);
+  try {
+    await navigateOnce(cdp, sessionId, url, rec, timeoutMs);
+  } catch (err) {
+    if (err && typeof err === 'object') err.message += '（首次打开重试一次后仍失败）';
+    throw navFailure(err, url);
+  }
+}
+
+function displayUrl(raw) {
+  try {
+    const u = new URL(String(raw));
+    u.username = '';
+    u.password = '';
+    return u.href;
+  } catch {
+    return String(raw || '');
+  }
+}
+
+function probeHttp(url, timeoutMs = 2500, maxBytes = 4096) {
+  return new Promise(resolve => {
+    const started = Date.now();
+    let finished = false;
+    const finish = row => {
+      if (finished) return;
+      finished = true;
+      resolve({ ...row, ms: Date.now() - started });
+    };
+    let req = null;
+    try {
+      const u = new URL(url);
+      const mod = u.protocol === 'https:' ? https : http;
+      req = mod.get(u, { headers: { 'user-agent': 'fac-ui-shots-diagnostics' } }, res => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { if (body.length < maxBytes) body += chunk.slice(0, maxBytes - body.length); });
+        res.on('end', () => finish({ status: res.statusCode, body }));
+      });
+    } catch (err) {
+      finish({ error: oneLine(err) });
+      return;
+    }
+    req.on('error', err => finish({ error: oneLine(err) }));
+    req.setTimeout(timeoutMs, () => {
+      finish({ error: `探测 ${timeoutMs}ms 没回` });
+      try { req.destroy(); } catch {}
+    });
+  });
+}
+
+function probeLine(probe) {
+  if (probe.status) return `HTTP ${probe.status}（${probe.ms}ms）`;
+  return `${probe.error || '没回'}（${probe.ms}ms）`;
+}
+
+async function fixtureDiagnostic(targetUrl, cache) {
+  const u = new URL(targetUrl);
+  const key = u.origin;
+  if (cache.has(key)) return cache.get(key);
+  const diagUrl = new URL('/__fac_ui_diag', `${u.origin}/`).href;
+  const diag = await probeHttp(diagUrl, 2500);
+  let out;
+  if (diag.status === 200) {
+    try {
+      const data = JSON.parse(diag.body || '{}');
+      const recent = Array.isArray(data.recent) ? data.recent : [];
+      const targetPath = u.pathname + u.search;
+      const hit = recent.some(x => x && x.path === targetPath);
+      const total = Number.isFinite(Number(data.total)) ? Number(data.total) : recent.length;
+      const tail = recent.slice(-5).map(x => `${x.method || '?'} ${x.path || '?'}`).join('，');
+      out = `诊断端点 200，共收到 ${total} 个请求；目标路径在末尾请求里${hit ? '有' : '没有'}；末尾：${tail || '无'}`;
+    } catch {
+      out = `诊断端点 200，但回的不是预期 JSON：${oneLine(diag.body || '', 120)}`;
+    }
+  } else if (diag.status) {
+    const direct = await probeHttp(targetUrl, 2000);
+    out = `诊断端点 ${probeLine(diag)}；直连目标探测 ${probeLine(direct)}，只能证明截图器自己能到服务，证明不了浏览器那趟有没有到`;
+  } else {
+    out = `诊断端点没应答：${probeLine(diag)}；服务是不是收到浏览器请求不得而知`;
+    cache.set(key, out);
+  }
+  return out;
+}
+
+function pausedLine(rec) {
+  const rows = [...rec.paused.values()].slice(0, 8).map(x => `${x.type || '?'} ${displayUrl(x.url)}${x.replyError ? `（回拦截失败：${x.replyError}）` : ''}`);
+  return rows.length ? rows.join('；') : '无';
+}
+
+function inflightLine(rec) {
+  const rows = [...rec.inflight.values()].slice(0, 8).map(displayUrl);
+  return rows.length ? rows.join('；') : '无';
+}
+
+async function printNavDiagnostics(browser, rec, err) {
+  if (!err || !err.navDiagUrl) return;
+  try {
+    if (!browser.fixtureDiagCache) browser.fixtureDiagCache = new Map();
+    const fixture = await fixtureDiagnostic(err.navDiagUrl, browser.fixtureDiagCache);
+    const stderr = (browser.stderrTail ? browser.stderrTail() : '').trim();
+    console.error([
+      '导航诊断：',
+      `目标地址：${displayUrl(err.navDiagUrl)}`,
+      `拦截里还没回的请求：${pausedLine(rec)}`,
+      `网络里还没完的请求：${inflightLine(rec)}`,
+      `夹具：${fixture}`,
+      `Chrome 的 stderr 末尾：${stderr ? stderr.split('\n').slice(-8).join('\n') : '（空）'}`,
+    ].join('\n'));
+  } catch (diagErr) {
+    console.error(`导航诊断自己没跑成：${oneLine(diagErr)}`);
+  }
 }
 
 function writeJson(file, value) {
@@ -345,7 +484,11 @@ async function shoot(cdp, sessionId, outDir, ctx, commit, rec, measureSource, me
   return finishEntry(entry, rec);
 }
 
-async function captureState(browser, outDir, base, page, width, state, suffix, commit, measureSource, measureOut) {
+async function enableFetch(cdp, sessionId) {
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: 'http://*' }, { urlPattern: 'https://*' }] }, sessionId);
+}
+
+async function captureState(browser, outDir, base, page, width, state, suffix, commit, measureSource, measureOut, navControl) {
   const rec = makeRecorder();
   const ctx = { page: page.id, state, width };
   let target = null;
@@ -353,11 +496,15 @@ async function captureState(browser, outDir, base, page, width, state, suffix, c
   try {
     target = await openTarget(browser.client, width);
     unwire = wireSession(browser.client, target.sessionId, rec, base.origin);
+    await enableFetch(browser.client, target.sessionId);
     resetCapture(rec);
     const url = stateUrl(base, page.path, suffix);
-    await navigate(browser.client, target.sessionId, url, rec);
+    const first = navControl.first;
+    navControl.first = false;
+    await navigate(browser.client, target.sessionId, url, rec, { first });
     return [await shoot(browser.client, target.sessionId, outDir, ctx, commit, rec, measureSource, measureOut)];
   } catch (err) {
+    await printNavDiagnostics(browser, rec, err);
     return [failureEntry(ctx, commit, err, rec)];
   } finally {
     unwire();
@@ -401,7 +548,7 @@ function frameCount(step) {
   return Math.min(10, Math.floor(n));
 }
 
-async function captureSteps(browser, outDir, base, page, width, commit, measureSource, measureOut) {
+async function captureSteps(browser, outDir, base, page, width, commit, measureSource, measureOut, navControl) {
   if (!page.steps.length) return [];
   const rec = makeRecorder();
   let target = null;
@@ -410,10 +557,14 @@ async function captureSteps(browser, outDir, base, page, width, commit, measureS
   try {
     target = await openTarget(browser.client, width);
     unwire = wireSession(browser.client, target.sessionId, rec, base.origin);
+    await enableFetch(browser.client, target.sessionId);
     resetCapture(rec);
     const normal = page.states.find(([s]) => s === 'normal');
-    await navigate(browser.client, target.sessionId, stateUrl(base, page.path, normal ? normal[1] : ''), rec);
+    const first = navControl.first;
+    navControl.first = false;
+    await navigate(browser.client, target.sessionId, stateUrl(base, page.path, normal ? normal[1] : ''), rec, { first });
   } catch (err) {
+    await printNavDiagnostics(browser, rec, err);
     for (const step of page.steps) entries.push(failureEntry({ page: page.id, state: step.id, width }, commit, err, rec));
     unwire();
     await closeTarget(browser.client, target);
@@ -454,6 +605,11 @@ function summarize(entries) {
   return { good, bad: bad.length, line: `总结：${good} 张成，${bad.length} 张坏${bad.length ? `（${why}）` : ''}` };
 }
 
+function loopbackHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\.\d+\.\d+\.\d+$/.test(h);
+}
+
 async function run(argv) {
   let opts;
   try { opts = parseArgs(argv); } catch (err) {
@@ -476,7 +632,8 @@ async function run(argv) {
   }
   let browser = null;
   try {
-    browser = await launchChrome();
+    const chromeArgs = loopbackHost(spec.base.hostname) ? ['--no-proxy-server'] : [];
+    browser = await launchChrome({ extraArgs: chromeArgs });
   } catch (err) {
     console.error(err.message);
     console.log(`总结：0 张成，0 张坏（浏览器不可用：${oneLine(err, 100)}）`);
@@ -484,13 +641,14 @@ async function run(argv) {
   }
   const entries = [];
   const measureOut = [];
+  const navControl = { first: true };
   try {
     for (const page of spec.pages) {
       for (const width of spec.widths) {
         for (const [state, suffix] of page.states) {
-          entries.push(...await captureState(browser, outDir, spec.base, page, width, state, suffix, commit, measureSource, measureOut));
+          entries.push(...await captureState(browser, outDir, spec.base, page, width, state, suffix, commit, measureSource, measureOut, navControl));
         }
-        entries.push(...await captureSteps(browser, outDir, spec.base, page, width, commit, measureSource, measureOut));
+        entries.push(...await captureSteps(browser, outDir, spec.base, page, width, commit, measureSource, measureOut, navControl));
       }
     }
   } finally {
