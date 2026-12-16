@@ -452,8 +452,14 @@ def state_digest(st):
     return sha_text(canonical(x))
 
 
-def receipt_for(st, round_id, commit, tree):
-    payload = {"state": state_digest(st), "round": round_id, "commit": commit, "tree": tree}
+def result_digest(res):
+    x = dict(res)
+    x.pop("machine", None)
+    return sha_text(canonical(x))
+
+
+def receipt_for(st, round_id, commit, tree, result_sha):
+    payload = {"state": state_digest(st), "round": round_id, "commit": commit, "tree": tree, "result": result_sha}
     return sha_text(canonical(payload))
 
 
@@ -594,7 +600,7 @@ def validate_result(res, criteria, wt, job, step, round_id, state=None):
             want_state = state_digest(state)
             if machine.get("state_sha256") != want_state:
                 errors.append("result.json 和 form-state.json 对不上：像是手改过 result.json；用 form 重新 submit")
-            want_receipt = receipt_for(state, round_id, machine.get("commit", ""), machine.get("tree", ""))
+            want_receipt = receipt_for(state, round_id, machine.get("commit", ""), machine.get("tree", ""), result_digest(res))
             if machine.get("receipt") != want_receipt:
                 errors.append("result.json 的填表回执对不上：像是手改过；用 form 重新 submit")
         elif machine.get("state_sha256") or machine.get("receipt"):
@@ -606,11 +612,13 @@ def build_result(cfg, st, status, why, notes):
     wt = os.getcwd()
     commit = current_commit(wt)
     tree = tree_fingerprint(wt)
+    res = {"v": RESULT_V, "job": cfg["job"], "step": cfg["step"], "round": cfg["round"], "commit": commit,
+           "status": status, "items": sorted_rows(st["items"]), "findings": sorted_rows(st["findings"]),
+           "why": why, "notes": notes or ""}
     machine = {"recorded_by": "form submit", "commit": commit, "tree": tree,
-               "state_sha256": state_digest(st), "receipt": receipt_for(st, cfg["round"], commit, tree), "at": utcnow()}
-    return {"v": RESULT_V, "job": cfg["job"], "step": cfg["step"], "round": cfg["round"], "commit": commit,
-            "status": status, "items": sorted_rows(st["items"]), "findings": sorted_rows(st["findings"]),
-            "why": why, "notes": notes or "", "machine": machine}
+               "state_sha256": state_digest(st), "receipt": receipt_for(st, cfg["round"], commit, tree, result_digest(res)), "at": utcnow()}
+    res["machine"] = machine
+    return res
 
 
 def submit_result(cfg, args):
