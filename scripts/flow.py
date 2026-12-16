@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""拆活和选活的规则表：类型、尺度、宽度、刹车、排序分只在这一处。
+
+泵和 fac types/split 都查这里；不写死任何一家工人，工人上限、FAC_PREFER、FAC_AVOID 沿用现有配置。
+FAC_FLOW=off 回到 0.12 前的派工口径；FAC_WIDTH 改宽度上限（缺省 5）。
+"""
+import fnmatch
+import math
+import os
+import re
+import sys
+import time
+
+def fac_home():
+    return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
+
+TYPE_ORDER = ("开路", "主活", "小修包", "返工", "文档台账", "单件验收", "批次走查", "对抗审", "调研", "设计", "园丁", "急修")
+TYPE_TABLE = {
+    "开路": {"minutes": 45, "resource": "cpu=2 mem=3", "mix": "配置优先，无配置按配比", "gates": "难回头先方案审；单件验收", "batch": "不进，单独合"},
+    "主活": {"minutes": 60, "resource": "cpu=2 mem=3", "mix": "按配比", "gates": "机器闸、自验、单件验收", "batch": "进"},
+    "小修包": {"minutes": 40, "resource": "cpu=1 mem=1", "mix": "FAC_PREFER 先，按配比", "gates": "机器闸、单件验收逐条核", "batch": "进"},
+    "返工": {"minutes": 30, "resource": "", "mix": "原作者那一家", "gates": "同原件", "batch": "跟原件"},
+    "文档台账": {"minutes": 20, "resource": "cpu=0.5 mem=1", "mix": "FAC_PREFER 先，按配比", "gates": "静态检查、另一家轻量审", "batch": "进，免验收"},
+    "单件验收": {"minutes": 25, "resource": "cpu=1 mem=1", "mix": "非作者那家，FAC_PREFER 先", "gates": "—", "batch": "—"},
+    "批次走查": {"minutes": 45, "resource": "cpu=2 mem=3", "mix": "配置优先，无配置按配比", "gates": "—", "batch": "—"},
+    "对抗审": {"minutes": 40, "resource": "cpu=1 mem=1", "mix": "按配比，避开写得最多的一家", "gates": "—", "batch": "—"},
+    "调研": {"minutes": 30, "resource": "cpu=0.5 mem=1", "mix": "FAC_PREFER 先，按配比", "gates": "—", "batch": "—"},
+    "设计": {"minutes": 30, "resource": "cpu=0.5 mem=1", "mix": "FAC_PREFER 先，按配比", "gates": "—", "batch": "—"},
+    "园丁": {"minutes": 45, "resource": "cpu=1 mem=1", "mix": "按配比", "gates": "同主活", "batch": "进"},
+    "急修": {"minutes": 60, "resource": "", "mix": "空位优先", "gates": "单件验收", "batch": "不进，单独合，24 小时内补批次闸"},
+}
+BASE_SCORE = {"返工": 5, "批次走查": 5, "对抗审": 5, "单件验收": 4, "开路": 3, "主活": 2, "小修包": 2}
+WIDTH_EXEMPT_TYPES = {"返工", "单件验收", "批次走查", "对抗审"}
+RISKS = ("无", "数据", "权限", "对外接口", "钱", "难回头")
+BATCHES = ("自动", "单独")
+DEFAULT_WIDTH = 5
+MAX_AUTHOR_ESTIMATE = 60
+STARVE_STEP_S = 1800
+
+
+def enabled(env=None):
+    v = (env or os.environ).get("FAC_FLOW", "on").strip().lower()
+    return v not in ("off", "0", "no", "v1", "old")
+
+
+def type_info(name):
+    return TYPE_TABLE.get(name or "主活", TYPE_TABLE["主活"])
+
+
+def type_names():
+    return "、".join(TYPE_ORDER)
+
+
+def width_cap(env=None):
+    try:
+        n = int((env or os.environ).get("FAC_WIDTH", str(DEFAULT_WIDTH)))
+        return n if n >= 1 else DEFAULT_WIDTH
+    except (TypeError, ValueError):
+        return DEFAULT_WIDTH
+
+
+def parse_estimate(value):
+    """预估行：分钟必填、行数可省。返回 (分钟, 行数, 错因)。"""
+    s = (value or "").strip().rstrip("。")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*分钟?", s)
+    lines = re.search(r"(\d+)\s*行", s)
+    rest = s
+    if m:
+        rest = rest.replace(m.group(0), "", 1)
+    if lines:
+        rest = rest.replace(lines.group(0), "", 1)
+    rest = rest.strip(" ，,、;；")
+    if not m or rest:
+        return None, None, "写法：预估：35 分 300 行（行数可省）"
+    return float(m.group(1)), int(lines.group(1)) if lines else None, ""
+
+
+def split_territory(value):
+    return [x for x in re.split(r"[,\s，、]+", (value or "").strip()) if x]
+
+
+def _norm(path):
+    p = re.sub(r"/+", "/", (path or "").strip().lstrip("./"))
+    return p.rstrip("/") if p != "/" else p
+
+
+def _has_glob(path):
+    return any(c in path for c in "*?[")
+
+
+def _static(path):
+    cut = len(path)
+    for c in "*?[":
+        i = path.find(c)
+        if i >= 0:
+            cut = min(cut, i)
+    return path[:cut]
+
+
+def _under(a, b):
+    """a 作为目录或文件，和 b 有没有同一个路径前缀。"""
+    a, b = _norm(a), _norm(b)
+    return bool(a and b) and (a == b or b.startswith(a + "/") or a.startswith(b + "/"))
+
+
+def _glob_covers(g, path):
+    if fnmatch.fnmatchcase(path, g):
+        return True
+    st = _static(_norm(g))
+    p = _norm(path)
+    return bool(st and (p.startswith(st) or st.startswith(p)))
+
+
+def patterns_overlap(a, b):
+    """两个地盘模式是否可能碰到同一路径。通配的交集不试图算尽，拿静态前缀保守判：宁可说重叠，不放并行。"""
+    a, b = _norm(a), _norm(b)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    ag, bg = _has_glob(a), _has_glob(b)
+    if not ag and not bg:
+        return _under(a, b)
+    if not ag:
+        return _glob_covers(b, a)
+    if not bg:
+        return _glob_covers(a, b)
+    sa, sb = _static(a), _static(b)
+    return bool(not sa or not sb or sa.startswith(sb) or sb.startswith(sa))
+
+
+def territory_overlap(a, b):
+    for x in a or []:
+        for y in b or []:
+            if patterns_overlap(x, y):
+                return True
+    return False
+
+
+def top_levels(patterns):
+    out = set()
+    for p in patterns or []:
+        p = _norm(p)
+        first = p.split("/", 1)[0] if p else ""
+        first = re.sub(r"[*?\[].*$", "", first) or first or "."
+        out.add(first)
+    return out
+
+
+def downstream_count(name, rows):
+    """多少件队列里的活直接或间接等这件。用于排序分“挡着别人几件”。"""
+    deps = {r.get("name"): list(r.get("deps") or []) for r in rows}
+    rev = {}
+    for job, ds in deps.items():
+        for d in ds:
+            rev.setdefault(d, set()).add(job)
+    seen, stack = set(), list(rev.get(name, ()))
+    while stack:
+        x = stack.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        stack.extend(rev.get(x, ()))
+    return len(seen)
+
+
+def score_spec(spec, rows, now=None):
+    now = time.time() if now is None else now
+    typ = spec.get("type") or "主活"
+    score = BASE_SCORE.get(typ, 1)
+    if spec.get("urgent"):
+        score += 3
+    score += min(downstream_count(spec.get("name", ""), rows), 3)
+    try:
+        waited = max(0.0, now - float(spec.get("mtime", now)))
+    except (TypeError, ValueError):
+        waited = 0.0
+    score += int(waited // STARVE_STEP_S)
+    return score
+
+
+def sort_specs(rows, now=None):
+    """3.4 的排序分；同分先来先上，再按名字稳定。"""
+    rows = list(rows)
+    now = time.time() if now is None else now
+    for r in rows:
+        r["score"] = score_spec(r, rows, now)
+    return sorted(rows, key=lambda x: (-x.get("score", 0), x.get("mtime", 0), x.get("name", "")))
+
+
+def width_counts(spec):
+    if (spec or {}).get("role") in ("审查", "验收"):
+        return False
+    return (spec or {}).get("type", "主活") not in WIDTH_EXEMPT_TYPES
+
+
+def acceptance_first_pass(path, sample=10, minimum=3):
+    """最近 sample 件的单件验收一次过几件。按分支分组，第一件非环境失败的结论算第一次；样本少于 minimum 不踩刹。"""
+    first, order = {}, []
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) < 5:
+            continue
+        branch, verdict = cols[2], cols[4]
+        envfail = len(cols) > 5 and cols[5] == "环境失败"
+        if not branch or envfail or branch in first:
+            continue
+        first[branch] = verdict
+        order.append(branch)
+    chosen = order[-sample:]
+    total = len(chosen)
+    passed = sum(1 for b in chosen if first.get(b) == "VERIFIED")
+    return passed, total, total >= minimum and passed < 3
+
+
+def seat_total(env=None):
+    """全厂工位。明写 FAC_SEATS 优先；缺省按登记的工人账号算，一家一个位，FAC_CAP_<工人> 写了就按它。"""
+    env = os.environ if env is None else env
+    raw = (env.get("FAC_SEATS") or "").strip()
+    if raw:
+        try:
+            return max(1, int(float(raw)))
+        except ValueError:
+            pass
+    seats = 0
+    for eng in (env.get("FAC_ENGINES") or "").split():
+        key = eng.split("@", 1)[0].upper().replace("-", "_")
+        capraw = (env.get("FAC_CAP_" + key) or "").strip()
+        try:
+            n = int(capraw) if capraw else 1
+        except ValueError:
+            n = 1
+        seats += max(1, n)
+    return max(1, seats)
+
+
+def _read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def project_weights(project):
+    """调度室登记的份额：没写的按 1；当前项目没登记也照 1 参加，单独跑泵时也有份。"""
+    home = fac_home()
+    names = set()
+    for line in _read_lines(os.path.join(home, "dispatch", "projects")):
+        line = line.strip()
+        if line:
+            names.add(os.path.basename(os.path.normpath(line)))
+    if project:
+        names.add(project)
+    weights = {n: 1.0 for n in names}
+    for line in _read_lines(os.path.join(home, "shares")):
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in weights:
+            try:
+                if float(parts[1]) > 0:
+                    weights[parts[0]] = float(parts[1])
+            except ValueError:
+                pass
+    return weights
+
+
+def project_positions(project, active_projects=None, env=None):
+    """本项目还剩下的可用位：全厂工位×0.75×份额是保底位；别的项目没用的位可以借，别人真占了仍留住保底位。本项目在跑的扣掉。"""
+    total = seat_total(env)
+    weights = project_weights(project)
+    tw = sum(weights.values()) or 1.0
+    share = weights.get(project, 1.0) / tw
+    guaranteed = max(1, int(math.ceil(total * 0.75 * share)))
+    active_projects = active_projects or {}
+    mine_active = int(active_projects.get(project, 0) or 0)
+    other_active = sum(int(v or 0) for n, v in active_projects.items() if n != project)
+    total_allowed = max(guaranteed, total - other_active)
+    return max(0, total_allowed - mine_active)
+
+
+def width_decision(active_specs, queued_specs, control_count, accepts_path, cap=None, project="", active_projects=None):
+    """这一轮还能放几件计宽的新件。返工、验收、审查不计宽，免得刹车把自己卡死。"""
+    cap = width_cap() if cap is None else cap
+    active_specs = list(active_specs or [])
+    queued_specs = list(queued_specs or [])
+    active_count = sum(1 for x in active_specs if width_counts(x))
+    active_terr = []
+    for x in active_specs:
+        active_terr.extend(x.get("territory") or [])
+    nonoverlap = []
+    chosen_terr = []
+    for spec in queued_specs:
+        if not width_counts(spec):
+            continue
+        terr = list(spec.get("territory") or [])
+        if terr and (territory_overlap(terr, active_terr) or territory_overlap(terr, chosen_terr)):
+            continue
+        nonoverlap.append(spec.get("name", ""))
+        chosen_terr.extend(terr)
+    effective = cap
+    why = []
+    passed, total, quality_brake = acceptance_first_pass(accepts_path)
+    if quality_brake:
+        effective = min(effective, 2)
+        why.append("最近 10 件单件验收一次过 {}/{}，不到 3 件，宽度降到 2".format(passed, total))
+    cap_left = max(0, effective - active_count)
+    if project:
+        positions = project_positions(project, active_projects)
+    else:
+        positions = cap_left
+    positions = min(positions, cap_left)
+    limit = min(positions, len(nonoverlap), effective)
+    if control_count >= 3:
+        limit = 0
+        why.insert(0, "等主控处理的件到 {} 件（线 3），不放新件".format(control_count))
+    return {"limit": limit, "cap": effective, "active": active_count, "nonoverlap": len(nonoverlap), "positions": positions, "why": "；".join(why),
+            "accept_passed": passed, "accept_total": total}
+
+
+def control_waiting_count(ready_jobs, suspended, events):
+    keys = set(ready_jobs or ()) | set((suspended or {}).keys())
+    for ev in events or []:
+        if ev.get("job"):
+            keys.add(ev["job"])
+    keys.discard("")
+    return len(keys)
+
+
+def criteria_count(text):
+    on, count, found = False, 0, False
+    for line in (text or "").splitlines():
+        if re.match(r"^#{1,4}\s*(判据|完成条件)\s*$", line.strip()):
+            on, found = True, True
+            continue
+        if on and re.match(r"^#{1,4}\s+", line.strip()):
+            break
+        if on and re.match(r"^\s*(?:[-*+]|\d+[.、])\s*\S", line):
+            count += 1
+    return count, found
+
+
+def inspect_rows(rows):
+    """fac split 的队列检查：太大、太碎、地盘重叠、缺判据，逐件说。"""
+    rows = sorted(list(rows), key=lambda x: x.get("name", ""))
+    notes = {r.get("name", ""): [] for r in rows}
+    small = []
+    for r in rows:
+        name = r.get("name", "")
+        emin, elines = r.get("estimate_minutes"), r.get("estimate_lines")
+        if emin is not None and emin > MAX_AUTHOR_ESTIMATE:
+            notes[name].append("太大：预估 {:g} 分超过 {:g}，先派开路活".format(emin, MAX_AUTHOR_ESTIMATE))
+        cc, found = criteria_count(r.get("text", ""))
+        if not found or cc == 0:
+            notes[name].append("缺判据：没有“## 判据”或里面没有条目")
+        elif cc > 7:
+            notes[name].append("太大：完成条件 {} 条超过 7".format(cc))
+        elif cc < 2:
+            notes[name].append("太碎线索：完成条件只有 {} 条".format(cc))
+        terr = list(r.get("territory") or [])
+        if len(top_levels(terr)) > 3:
+            notes[name].append("太大：地盘跨 {} 个顶层目录".format(len(top_levels(terr))))
+        if (emin is not None and emin < 10) or (elines is not None and elines < 50):
+            small.append(r)
+    for i, a in enumerate(rows):
+        for b in rows[i + 1:]:
+            if territory_overlap(a.get("territory"), b.get("territory")):
+                notes[a.get("name", "")].append("地盘重叠：{}".format(b.get("name", "")))
+                notes[b.get("name", "")].append("地盘重叠：{}".format(a.get("name", "")))
+    for i, a in enumerate(small):
+        for b in small[i + 1:]:
+            if a is b or not territory_overlap(a.get("territory"), b.get("territory")):
+                continue
+            notes[a.get("name", "")].append("太碎：和同地盘的小件 {} 并成一个修包".format(b.get("name", "")))
+            notes[b.get("name", "")].append("太碎：和同地盘的小件 {} 并成一个修包".format(a.get("name", "")))
+    return ["{}：{}".format(name, "；".join(dict.fromkeys(xs))) for name, xs in notes.items() if xs]
+
+
+def types_text():
+    lines = ["类型表（FAC_FLOW=off 回旧做法；FAC_WIDTH 改宽度上限，缺省 5；FAC_SEATS 明写全厂工位）", "",
+             "| 类型 | 时限上限 | 缺省资源 | 工人配比 | 单件的闸 | 进批次吗 |", "|---|---|---|---|---|---|"]
+    for name in TYPE_ORDER:
+        x = TYPE_TABLE[name]
+        lines.append("| {} | {} 分 | {} | {} | {} | {} |".format(name, x["minutes"], x["resource"] or "按需/同原件", x["mix"], x["gates"], x["batch"]))
+    lines += ["", "排序分 = 类型底分（返工/批次闸 5，单件验收 4，开路 3，主活/小修包 2，其余 1）+ 急 3 + 挡着别人几件（至多 3）+ 每等 30 分钟 1。",
+              "宽度 = min(本项目可用位，地盘不重叠的件数，FAC_WIDTH)；刹车：等主控处理到 3 不放新件；最近 10 件验收一次过不到 3 件，宽度降到 2。"]
+    return "\n".join(lines) + "\n"
+
+
+def split_guide():
+    return """拆活七步：
+1 列结果：一条一个用户看得出的结果，不按模块拆。
+2 画地盘：查代码写目录或通配，不列到函数。
+3 找共用：共用接口/表/配置先派开路活，只合骨架和约定测试。
+4 分波：地盘不重叠、互不依赖的同波；重叠写依赖。
+5 定宽：宽度=min(本项目可用位,地盘不重叠件数,5)，FAC_WIDTH 可改。
+  本项目可用位=全厂工位×0.75×份额+别人没用的位；FAC_SEATS 明写工位。
+6 写任务书：结果和判据、地盘、共用接口、不做；加类型、预估、风险。
+7 整波入队：下一波也写入并标依赖，队列深度不低于空位。
+尺度线：一件工人 20～45 分钟、150～400 行、不超过 12 个文件。
+太大：预估 >60 分、判据 >7 条、地盘跨 >3 个顶层目录；先派开路活，泵拒收 >60 分的作者活。
+太大（开工后）：七成时限已 >800 行或 >20 文件；同一件第 2 次超时，不许原样重派。
+太碎：预估 <10 分或 <50 行，且同地盘还有小件，并成一个修包（最多 5 条）；判据 <2 条且用户看不出变化也并。
+估不准：实际/预估连续 5 件 >1.5 或 <0.5，调估法。
+刹车：等主控处理到 3 件不放新件；最近 10 件单件验收一次过不到 3 件，宽度降到 2。
+不该并行：项目第一件和骨架、共用接口未合、地盘重叠、主线红、难回头决定未过方案审。
+"""
+
+
+def cmd_types():
+    sys.stdout.write(types_text())
+    return 0
+
+
+def cmd_split(root):
+    if not root or not os.path.isdir(root):
+        sys.stderr.write("不在 git 仓库里\n")
+        return 2
+    sys.stdout.write(split_guide())
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import pump  # 延迟导入：flow 被 pump 用时没有循环
+    rows = pump.scan_queue(root)
+    if not rows:
+        print("队列检查：没有任务书")
+        return 0
+    findings = inspect_rows(rows.values())
+    if findings:
+        print("队列检查：")
+        for line in findings:
+            print("- " + line)
+    else:
+        print("队列检查：没看出太大、太碎、地盘重叠、缺判据")
+    return 0
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "types":
+        return cmd_types()
+    if len(argv) >= 2 and argv[1] == "split":
+        return cmd_split(argv[2] if len(argv) > 2 else "")
+    sys.stderr.write("用法：flow.py types|split <项目根>\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

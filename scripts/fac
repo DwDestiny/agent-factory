@@ -29,6 +29,7 @@ codex_lead() { [ "${FAC_LEAD:-}" = codex ]; }
 case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
+types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
 commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
   case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
@@ -2217,6 +2218,7 @@ factory)
   [ -f "$lf" ] || : > "$lf"; fl_drop && printf '%s\t%s\t%s\n' "$fp" "$(date +%F)" "$flq" >> "$lf.new" && mv "$lf.new" "$lf" || { rm -f "$lf.new"; die "写不进 $lf"; }
   fwas=""; [ "$fhad" = 1 ] && fwas="，换掉原来那一行"; echo "记下了${fwas}：$fp 的 .factory 只放本地（$(date +%F)，用户原话：${flq}）。这个项目派作者、合并不用再写理由，也不拿 .factory 和主线比，只查本地那份齐不齐；主线上又出现一份 .factory 会两头打架、照拦。撤：fac factory rm $fp" ;;
 gates) python3 "$HERE/gates.py" "$FD" "${1:-30}" ;;
+split) exec python3 "$HERE/flow.py" split "$ROOT" ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
   if codex_lead; then

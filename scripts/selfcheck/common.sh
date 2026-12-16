@@ -135,7 +135,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "12	pstep.sh	90" \
     "13	dloop.sh	90" \
     "14	uipair.sh	2" \
-    "15	uimeasure.sh	6"
+    "15	uimeasure.sh	6" \
+    "16	flow.sh	25"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）
