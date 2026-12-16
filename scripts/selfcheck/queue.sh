@@ -1,7 +1,7 @@
 echo "== 派活只走队列"
 sc_fixture
 waitfor() { local i; for i in $(seq 1 $(( ${2:-30} * 10 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 第二个参数：最多等几秒
-steps() { local i; for i in $(seq 1 "${1:-6}"); do bash "$F" pump --step --max 3 >> "$T/steps.log" 2>&1 || return $?; sleep 0.3; done; return 0; }   # 调度室那样一步一步走
+steps() { local i; for i in $(seq 1 "${1:-6}"); do outside bash "$F" pump --step --max 3 >> "$T/steps.log" 2>&1 || return $?; sleep 0.3; done; return 0; }   # 调度室那样一步一步走，泵自己不带夹具的常票：它派的活得靠它自己发的票（负向核对：launch 不带 FAC_INTERNAL，泵派的活又转回队列，三条红）
 outside() { env -u FAC_INTERNAL "$@"; }   # 照外面敲的样子：不带夹具的常票
 qjobs() { local d; for d in "$Q"/*/; do [ -d "$d" ] && basename "$d"; done; }   # 队列里的活名（队列目录里还有泵自己的 ready.tsv）
 Q=.factory/queue
@@ -81,3 +81,10 @@ has "$(cat "$T/sw.out")" '== enga garden-sweep-' && has "$(cat "$T/sw.out")" '�
 bash "$F" verifier enga > "$T/vf.out" 2>&1; a=$?
 has "$(cat "$T/vf.out")" '== enga verifier 退出 0' && ! has "$(cat "$T/vf.out")" '旧写法' && [ ! -e "$Q/verifier" ]; ok "建验收 skill：fac verifier 自己起 run 照旧真跑" $(( a != 0 ? 1 : 0 ))
 rm -rf "$Q/qg"
+
+# 8. 等额度恢复后接着跑（FAC_RESUME 那条重起链）：fac 自己重起的一轮 run 要带着新发的票，不然会被当成外面敲的转进队列
+#    （负向核对：fac_irun 里发票给第 1 个参数（工人名）而不是活名，这条红：退出 64、转进队列）
+printf '# 查\n' | qb qres; mkdir -p "$HOME/.config/factory/cooldown"; echo "$(( $(date +%s) + 2 )) 自检额度" > "$HOME/.config/factory/cooldown/engb"
+FAC_QUOTA_JITTER=0 FAC_QUOTA_POLL=0.2 bash "$F" run engb qres _tmp/wt-x 30 调研 > "$T/o" 2>&1; a=$?; rm -f "$HOME/.config/factory/cooldown/engb"
+[ $a = 0 ] && has "$(cat "$T/o")" '== engb qres 退出 0' && [ ! -e "$Q/qres/brief.md" ] && has "$(cat "$T/o")" '到点自动接着跑'; ok "等额度恢复后接着跑：fac 自己重起的那一轮还是内部的，照旧跑完、不转进队列（rc=${a}）" $?
+rm -rf "$Q/qres"

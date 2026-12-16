@@ -118,7 +118,7 @@ internal_ok() { local f v; case "$fac_internal" in ''|*[!A-Za-z0-9_-]*) return 1
     ("$1") rm -f "$f"; return 0;;
     (*) return 1;;
   esac; }
-fac_irun() { local t; t="$(fac_ticket "$1")" || die "发不出内部票：写不进 $CFG/internal。看一眼这个目录的权限"; FAC_INTERNAL="$t" exec "$0" run "$@"; }   # fac 自己重起一轮 run（换场所、等额度恢复）：新发一张票带着走
+fac_irun() { local t; t="$(fac_ticket "${2:-}")" || die "发不出内部票：写不进 $CFG/internal。看一眼这个目录的权限"; FAC_INTERNAL="$t" exec "$0" run "$@"; }   # fac 自己重起一轮 run（换场所、等额度恢复）：新发一张票带着走
 fac_child() { local t="$1"; shift; t="$(fac_ticket "$t")" || die "发不出内部票：写不进 $CFG/internal。看一眼这个目录的权限"; FAC_INTERNAL="$t" "$0" "$@"; }   # fac 自己起子进程（verifier、accept 里的 run）
 # 放进队列以前当场核（fac add、旧写法转队列共用）：同名已在队、在跑；验收活要有“需要：”二选一和“照样要能用的”；头部点名的树要在。过不了的不放，说清怎么改
 fac_add_pre() {   # fac_add_pre <活名> <任务书> <角色>

@@ -111,11 +111,11 @@ Claude Code 当主管：想清楚、派活、看证据、拍板合并，**不亲
 
 ## 看它拦一次
 
-下面是真跑出来的。让 Devin 写一个聚餐算账的小工具，写完想直接合：
+下面是真跑出来的（跑的时候验收还是 `fac accept` 直接派；现在同一件事是验收任务书头部写好、`fac add <活名>` 放进队列、`fac pump` 等结果，拦人的闸一样）。让 Devin 写一个聚餐算账的小工具，写完想直接合：
 
 ```console
 $ fac land wt-split 算出每个人付多少 body.md
-没有验收回执（改动变过就要重验）。fac accept 派另一家验……
+没有验收回执（改动变过就要重验）。验收任务书写好，fac add 放进队列，另一家来验……
 ```
 
 **拦住了**。那让写代码的 Devin 自己验行不行？
@@ -240,9 +240,9 @@ npx github:DwDestiny/agent-factory --codex
 |---|---|---|
 | Codex（或 Antigravity）主管 | 定目标、写任务书、选人、核证据 | 在项目里运行 `~/.agents/skills/factory/fac agents`，只列本机候选，不调用模型 |
 | [原生子 Agent](https://developers.openai.com/codex/subagents/) | 例如让两个子 Agent 分头只读查安装和测试，等齐后汇总。受当前会话权限和并发额度限制 | 主管会话，不进工厂派工记录 |
-| 命令行工人 | 通过 `fac run` 分别执行任务，每件用不同活名和独立工作树 | `fac health` 看进度，报告在 `_tmp/factory/<活名>/out-<引擎>/` |
+| 命令行工人 | 任务书头部写好，`fac add` 放进队列，泵派给工人；每件用不同活名和独立工作树 | `fac health` 看进度，报告在 `_tmp/factory/<活名>/out-<引擎>/` |
 
-只有 Codex 也能规划、调研和分工。多个 Codex 会话或换模型都算同一家。正式验收要另找一家跑 `fac accept`，主管看过证据才开回执。具体限制见[工人说明](scripts/engines/README.md)。
+只有 Codex 也能规划、调研和分工。多个 Codex 会话或换模型都算同一家。正式验收要在验收任务书头部写另一家、`fac add` 放进队列，主管看过证据才开回执。具体限制见[工人说明](scripts/engines/README.md)。
 
 ## 更新
 
@@ -286,11 +286,11 @@ npx github:DwDestiny/agent-factory
 | 看看现在怎么样 | `fac health` |
 | 建目录，查缺什么 | `fac init` |
 | 开一条新分支 | `fac wt <名字>`，建在 `_tmp/wt-<名字>` |
-| 派人写 | `fac run <工人> <活名> <工作树>`，例：`fac run devin split wt-split` |
-| 排一串活，空出位子自动派 | `fac pump` |
+| 派人写 | 任务书开头几行写角色、引擎、时限，`fac add <活名>` 放进队列（`fac run` 是旧写法，敲了也转进队列，退出 64） |
+| 等结果，空出位子自动派下一件 | `fac pump` |
 | 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on` |
-| 换人验 | `fac accept <活名> <工人> <工作树>` |
-| 验过后又改了几行 | `fac accept <活名> <工人> <工作树> --short` |
+| 换人验 | 验收任务书头部写 `角色：验收`、`作者工作树：<工作树>`，`fac add <活名>` |
+| 验过后又改了几行 | 验收任务书头部加一行 `短验收：是`，`fac add <活名>` |
 | 认可验收 | `fac receipt <工作树> <活名>` |
 | 合并 | `fac land <工作树> <标题> <正文文件>`；攒几件一起合用 `fac land --batch` |
 | 给分支挂个条件，没兑现就拦 | `fac hold <分支> <条件>`；`--release` 是发版时才拦 |
@@ -313,7 +313,7 @@ npx github:DwDestiny/agent-factory
 
 **调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。每件活干完、判了结论、卡住了，都会叫醒主会话：主会话在项目里开着 `fac pump` 就收得到，调度室重启也不断。给多少时间照任务书里写的“时限：N 分钟”，没写是 30 分钟。
 
-活放在哪跑：`fac run` 从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：`FAC_LOCAL_RUN=on` 只在本机，`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
+活放在哪跑：泵从队列派活时，从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：任务书头部写 `场所：名` 限定一处，或 `FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 
 项目 origin 在公司内部代码平台上、而某个场所插件是自己去 origin 拉代码的（meta 写 `needs_origin=yes`）：那边没有凭据、拉不到，默认不派过去。要用你自己 GitHub 账号下的私有仓库中转，得你点头：`fac resources --grant relay-github=yes --relay-ack "<你同意时说的话>"`（原话和时间记进 `~/.config/factory/policy.ack`；手工改 policy 写的 yes 不算开），随时 `fac resources --grant relay-github=no` 关掉。代码会离开公司的代码平台，开之前自己确认公司允不允许；用完会删分支，但删分支不等于彻底抹掉。`fac health` 会列中转仓里还剩几条分支，满 3 天提醒清掉。接法见 [`scripts/places/README.md`](scripts/places/README.md)。
 
@@ -363,8 +363,8 @@ npx github:DwDestiny/agent-factory
 - 仓库体检里，装包入口只会查 npm 的。
 - 派工先放本机，放不下才用远程打工机；远程机要自己装好项目用的工具链（Node、Java 等），没装的接不了要构建的活。`fac resources` 会列出每台远程机有哪些工具，`fac health` 会提示本机 CPU 被宿主机收走（突发型云机器额度用完）。
 - 工人自己的沙箱把 `~/fac` 遮住的远程活，临时目录退回系统临时目录（远程 `driver.log` 里有一行说明），这种工人的临时文件收不住。过期的残留只在下次往那台机器派工时才扫，不派工就一直留着。
-- 验收不能用一句理由绕过：合并、发版前都要有这份改动的 VERIFIED 回执。只改普通文档、版本号的由脚本认定，直接合；验过后又改了几行，用 `--short` 只验差异；你本人看过的，用 `fac receipt <工作树> --user <你的原话>`。验收任务书要写一节“照样要能用的”，没有收紧权限、护栏就写“没有收紧”。
-- 派验收前任务书必须二选一：写 `需要：界面验收`（只放到能开浏览器的地方）或 `需要：无界面`；纯命令行项目在 `.factory/config` 写一次 `FAC_UI=no` 就可以不写。两样都没有 `fac accept` 不派，`fac plan` 会提示写哪一行；哪处都放不下时 `fac plan` 会说只有几处能做界面验收。
+- 验收不能用一句理由绕过：合并、发版前都要有这份改动的 VERIFIED 回执。只改普通文档、版本号的由脚本认定，直接合；验过后又改了几行，验收任务书头部写 `短验收：是` 只验差异；你本人看过的，用 `fac receipt <工作树> --user <你的原话>`。验收任务书要写一节“照样要能用的”，没有收紧权限、护栏就写“没有收紧”。
+- 派验收前任务书必须二选一：写 `需要：界面验收`（只放到能开浏览器的地方）或 `需要：无界面`；纯命令行项目在 `.factory/config` 写一次 `FAC_UI=no` 就可以不写。两样都没有 `fac add` 不收，`fac plan` 会提示写哪一行；哪处都放不下时 `fac plan` 会说只有几处能做界面验收。
 - 直接用 `gh pr merge` 可以绕过闸门。想彻底堵住，给 GitHub 主线加保护规则。
 - GitHub 上的合并这一段还没在真仓库里试过，上面走通的是普通 Git 仓库。
 - 需求评审只认编号：任务书写成 `issue #N`、`issue N` 的才当 issue 编号（别的 `#数字`，gh 可用时 N 是本仓库打开的 issue 才算），口头提的需求、不写编号的活拦不住。`fac health` 只报 GitHub 上打开的 issue，gh 不可用就跳过。

@@ -114,25 +114,25 @@ Small jobs skip all this. If you aren't sure what you want yet, it makes a rough
 
 ## Watch it say no
 
-This is from a real run. Devin wrote a small bill-splitting tool, and we tried to merge it right away:
+This is from a real run (acceptance was still dispatched with `fac accept` back then; today the same thing is: write the acceptance brief header, `fac add <task>`, and wait with `fac pump`. The gates are unchanged). Devin wrote a small bill-splitting tool, and we tried to merge it right away:
 
 ```console
 $ fac land wt-split "Split the bill" body.md
 No acceptance receipt (any change means checking again).
-Use fac accept to have a different AI check it…
+Write the acceptance brief, fac add it to the queue, and a different AI checks it…
 ```
 
 **Blocked.** Could Devin check its own work?
 
 ```console
-$ fac accept split-acc devin wt-split
+$ fac add split-acc   # brief header says 引擎：devin
 devin is the author. Pick a different one.
 ```
 
 **Also no.** So Claude checked it:
 
 ```console
-$ fac accept split-acc claude wt-split
+$ fac add split-acc   # brief header now says 引擎：claude
 - Main case: 100 3 → 33.34 / 33.33 / 33.33, adds up exactly
 - Bad input: zero people, text as the amount, negatives,
   missing arguments… all rejected
@@ -248,9 +248,9 @@ In a new session, ask the factory to map your business, or type `$factory map th
 |---|---|---|
 | Codex (or Antigravity) lead | Sets goals, writes briefs, selects workers and checks evidence | Run `~/.agents/skills/factory/fac agents` in your project to list local candidates without calling a model |
 | [Native subagents](https://developers.openai.com/codex/subagents/) | Ask two agents to inspect installation and tests separately, read-only, then collect both answers. Session permissions and concurrency limits apply | Lead conversation only, outside the factory job log |
-| CLI workers | Dispatch with `fac run`. Give each job a distinct name and worktree | Check progress with `fac health` and reports under `_tmp/factory/<job>/out-<engine>/` |
+| CLI workers | Put the brief header in order, `fac add` it to the queue, and the pump dispatches it. Give each job a distinct name and worktree | Check progress with `fac health` and reports under `_tmp/factory/<job>/out-<engine>/` |
 
-Codex alone can plan, research and split tasks. Multiple Codex sessions or models count as one engine. For formal acceptance, run `fac accept` with a different engine and inspect the evidence before issuing a receipt. See the [worker guide](scripts/engines/README.md).
+Codex alone can plan, research and split tasks. Multiple Codex sessions or models count as one engine. For formal acceptance, name a different engine in the acceptance brief header, `fac add` it, and inspect the evidence before issuing a receipt. See the [worker guide](scripts/engines/README.md).
 
 ## Updates
 
@@ -294,11 +294,11 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | See where things stand | `fac health` |
 | Create the folders, see what's missing | `fac init` |
 | Start a branch | `fac wt <name>`, created in `_tmp/wt-<name>` |
-| Have an AI write it | `fac run <worker> <task> <worktree>`, e.g. `fac run devin split wt-split` |
+| Have an AI write it | Put role, engine and time limit in the first lines of the brief, then `fac add <task>` (`fac run` is the old spelling: it now only queues the job, exit 64) |
 | Queue jobs and fill free slots automatically | `fac pump` |
 | Share one machine fairly between projects | `fac dispatch join` in each project, then `fac dispatch on` |
-| Have another AI check it | `fac accept <task> <worker> <worktree>` |
-| Check a few lines changed after approval | `fac accept <task> <worker> <worktree> --short` |
+| Have another AI check it | In the acceptance brief header write `角色：验收` and `作者工作树：<worktree>`, then `fac add <task>` |
+| Check a few lines changed after approval | Add `短验收：是` to the acceptance brief header, then `fac add <task>` |
 | Approve the check | `fac receipt <worktree> <task>` |
 | Merge | `fac land <worktree> <title> <body file>`; `fac land --batch` merges several at once |
 | Put a condition on a branch | `fac hold <branch> <condition>` blocks the merge; `--release` blocks the release instead |
@@ -321,7 +321,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 
 **The dispatcher**: with several projects open on one machine, each used to dispatch for itself and the quickest took every slot. With the dispatcher on, one resident loop hands out jobs for all of them. Shares are equal unless you change them with `fac dispatch share <project> <weight>`, a job that has waited too long goes first, and one broken project doesn't hold up the rest. `fac dispatch status` shows who is waiting and for how long; `fac dispatch off` stops it. `on` needs systemd on Linux; on a Mac, keep `fac dispatch run` open in a terminal. Whenever a job finishes, gets a verdict or gets stuck, the main session is woken: keep `fac pump` running in the project to receive it, and a dispatcher restart does not break it. A job gets the time its brief states (`时限：N 分钟`), or 30 minutes if it states none.
 
-Where a job runs: `fac run` picks automatically among the places you have registered and authorized (this machine, remote worker machines, shared machines). Once placed it prints one line saying where the job went, by which rule, under which grant, why the other places were ruled out, and how to change it; while it waits in the queue it says what it is waiting for and which position it holds. To change: `FAC_LOCAL_RUN=on` keeps jobs on this machine, `FAC_HOST=<name>` pins one place, `FAC_PLACE_DENY=<name,type,*>` forbids places; a remote machine needs “自动” (auto) for that worker in `migrate`. Preview with `fac plan <task> <worker> <role>`.
+Where a job runs: when the pump dispatches a job from the queue it picks automatically among the places you have registered and authorized (this machine, remote worker machines, shared machines). Once placed it prints one line saying where the job went, by which rule, under which grant, why the other places were ruled out, and how to change it; while it waits in the queue it says what it is waiting for and which position it holds. To change: `FAC_LOCAL_RUN=on` keeps jobs on this machine, `FAC_HOST=<name>` pins one place, `FAC_PLACE_DENY=<name,type,*>` forbids places; a remote machine needs “自动” (auto) for that worker in `migrate`. Preview with `fac plan <task> <worker> <role>`.
 
 When the project's origin is on a company-internal code platform and a place plugin fetches from origin itself (meta says `needs_origin=yes`), that side has no credentials and cannot fetch, so by default no job is sent there. To relay through a private repository under your own GitHub account you have to agree first: `fac resources --grant relay-github=yes --relay-ack "<what you said when you agreed>"` (the quote and the time go into `~/.config/factory/policy.ack`; a `yes` hand-edited into `policy` does not count as on); turn it off any time with `fac resources --grant relay-github=no`. The code leaves the company's code platform, so check that your company allows it before turning it on; branches are deleted when done, but deleting a branch is not the same as erasing it. `fac health` lists how many branches of this project are still in the relay repository and reminds you to clean up once they are 3 days old. See [`scripts/places/README.md`](scripts/places/README.md).
 
@@ -371,8 +371,8 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - The checkup only knows how to verify package entry points for npm.
 - Dispatch puts work on this machine first when it fits; remote worker machines are used only once it is full. A remote machine needs the project's toolchain (Node, Java and so on) installed, or it cannot take work that builds. `fac resources` lists the tools on each remote machine, and `fac health` warns when the host takes back this machine's CPU (a burstable cloud instance out of credits).
 - For a remote job whose worker sandbox hides `~/fac`, the temporary directory falls back to the system temp directory (one line in the remote `driver.log` says so), so that worker's temporary files are not collected. Leftovers are swept only when the next job is dispatched to that machine; with no dispatch they stay.
-- Acceptance cannot be bypassed with a reason: merging and releasing both need a VERIFIED receipt for that change. Changes to ordinary documents or version numbers only are recognised by a script and merge directly; a few lines changed after approval get `--short`, which checks only the difference; if you looked at it yourself, use `fac receipt <worktree> --user <your words>`. The acceptance brief needs a section `照样要能用的` (what must still work); write `没有收紧` when no permission or guard was tightened.
-- Before dispatching acceptance, the brief must pick one: `需要：界面验收` (clicks through real pages, so it only goes to a place that can open a browser) or `需要：无界面`. A command-line-only project declares `FAC_UI=no` once in `.factory/config` and can leave the line out. With neither, `fac accept` does not dispatch and `fac plan` says which line to write; when nowhere fits, `fac plan` says how many places can do UI acceptance.
+- Acceptance cannot be bypassed with a reason: merging and releasing both need a VERIFIED receipt for that change. Changes to ordinary documents or version numbers only are recognised by a script and merge directly; a few lines changed after approval get `短验收：是` in the brief header, which checks only the difference; if you looked at it yourself, use `fac receipt <worktree> --user <your words>`. The acceptance brief needs a section `照样要能用的` (what must still work); write `没有收紧` when no permission or guard was tightened.
+- Before dispatching acceptance, the brief must pick one: `需要：界面验收` (clicks through real pages, so it only goes to a place that can open a browser) or `需要：无界面`. A command-line-only project declares `FAC_UI=no` once in `.factory/config` and can leave the line out. With neither, `fac add` does not take the brief and nothing is dispatched; `fac plan` says which line to write; when nowhere fits, `fac plan` says how many places can do UI acceptance.
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
 - The requirement review only knows numbers: a number counts only when a brief writes it as `issue #N` or `issue N` (any other `#number` counts only when `gh` is available and N is an open issue of that repo), while requests made in passing and briefs that cite no number aren't blocked. `fac health` only lists open issues on GitHub, and skips it when `gh` is unavailable.

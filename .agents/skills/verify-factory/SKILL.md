@@ -48,15 +48,26 @@ bash "$FACTORY_ROOT/.agents/skills/verify-factory/ctl" check "$FACTORY_ROOT"
 cd "$VF_PROJECT"
 bad=0
 mkdir -p "$VF_PROJECT/_tmp/factory/smoke"
-cat > "$VF_PROJECT/_tmp/factory/smoke/brief.md" <<'EOF'
+cat > "$VF_PROJECT/_tmp/factory/smoke/brief.md" <<EOF
+角色：审查
+引擎：fakealpha
+工作树：$VF_PROJECT
+时限：5 分钟
+
 # 冒烟审查
 资源：cpu=0.1 mem=0.1。
 验证标记：VERIFY_FACTORY_BRIEF
 EOF
+# 派活只走队列：fac add 核一遍头部放进队列（退出 0），fac pump 自己从队列派、做完叫醒（最多等 1 分钟）。从外面敲 fac run、fac accept 只会转进队列、退出 64，不起工人
 HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
-  bash "$FACTORY_ROOT/scripts/fac" run fakealpha smoke "$VF_PROJECT" 60 审查 > "$VF_EV/run.txt" 2>&1
-a=$?; echo "$a" > "$VF_EV/run.rc"; cat "$VF_EV/run.txt"
+  bash "$FACTORY_ROOT/scripts/fac" add smoke > "$VF_EV/add.txt" 2>&1
+a=$?; echo "$a" > "$VF_EV/add.rc"; cat "$VF_EV/add.txt"
 [ "$a" = 0 ] || bad=$((bad+1))
+grep -q '已放进队列：smoke' "$VF_EV/add.txt" || bad=$((bad+1))
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
+  bash "$FACTORY_ROOT/scripts/fac" pump 1 > "$VF_EV/pump.txt" 2>&1
+cat "$VF_EV/pump.txt"; cp "$VF_PROJECT/.factory/pump/smoke.log" "$VF_EV/run.txt" 2>/dev/null   # 工人那一次的终端记录在泵的日志里
+[ -s "$VF_EV/run.txt" ] || bad=$((bad+1))
 grep -q '== fakealpha smoke 退出 0' "$VF_EV/run.txt" || bad=$((bad+1))
 grep -q '^放置：本机' "$VF_EV/run.txt" || bad=$((bad+1))   # 选定场所后的一行说明：放哪、规则、授权、改法
 grep -q 'VERIFY_FACTORY_WORKER_OK' "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/stdout.txt" || bad=$((bad+1))
@@ -72,7 +83,7 @@ printf '%s\n' "$sumrc" > "$VF_EV/checks.rc"
 
 ## 证据
 
-`fac accept` 的实际流程：主幕僚跑 `fac accept <活名> <引擎> <作者工作树>`，`fac` 从作者工作树切出验收工作树 `_tmp/wt-acc-<活名>`，验收工人就在**那个目录**里干活——那时 `$FACTORY_ROOT` 就是验收工作树本身。这一轮的令牌和证据目录（工作树的相对路径 `_tmp/evidence/`）由 `fac` 写在验收任务书头部。工人结束后 `fac` 把验收工作树的 `_tmp/evidence/` 搬进自己的证据目录（再读被验收的工作树的 `_tmp/evidence/`）：`verdict` 第一行是 VERIFIED/NOT_VERIFIED/INCONCLUSIVE，其余非空文件算证据份数（`must-real.txt` 不算份数，但每行挂成条件，行首标“发版前：”的挂发版前、没标按合并前）。所以 verdict 和证据一律写进 **`$FACTORY_ROOT/_tmp/evidence/`**——自己这棵被验的工作树。夹具假项目 `$VF_PROJECT` 只是原料产地，`fac` 不会去读它里面的 `_tmp/evidence`。操作步骤的最后一步：
+验收的实际流程：验收任务书头部写着作者工作树，`fac add` 放进队列，泵在内部派 `fac accept <活名> <引擎> <作者工作树>`，`fac` 从作者工作树切出验收工作树 `_tmp/wt-acc-<活名>`，验收工人就在**那个目录**里干活——那时 `$FACTORY_ROOT` 就是验收工作树本身。这一轮的令牌和证据目录（工作树的相对路径 `_tmp/evidence/`）由 `fac` 写在验收任务书头部。工人结束后 `fac` 把验收工作树的 `_tmp/evidence/` 搬进自己的证据目录（再读被验收的工作树的 `_tmp/evidence/`）：`verdict` 第一行是 VERIFIED/NOT_VERIFIED/INCONCLUSIVE，其余非空文件算证据份数（`must-real.txt` 不算份数，但每行挂成条件，行首标“发版前：”的挂发版前、没标按合并前）。所以 verdict 和证据一律写进 **`$FACTORY_ROOT/_tmp/evidence/`**——自己这棵被验的工作树。夹具假项目 `$VF_PROJECT` 只是原料产地，`fac` 不会去读它里面的 `_tmp/evidence`。操作步骤的最后一步：
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF:-}" ] && [ -n "${VF_HOME:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
@@ -96,7 +107,7 @@ ls -l "$FACTORY_ROOT/_tmp/evidence"
 
 ### fac accept：主幕僚派验收
 
-主幕僚在**项目根目录**（夹具里是 `$VF_PROJECT`）跑 `fac accept <验收活名> <验收引擎> <作者工作树>`。下面这块先造一个带验收 skill 的作者工作树和一件假改动；夹具没有真的作者账，所以显式传 `FAC_AUTHOR=fakealpha`。真项目里 `fac` 能从派工账查出作者时不用传。
+主幕僚在**项目根目录**（夹具里是 `$VF_PROJECT`）把验收任务书头部写上 `角色：验收`、`引擎：`、`作者工作树：`，`fac add <验收活名>` 放进队列，`fac pump` 等结果（泵在内部派 `fac accept`）。下面这块先造一个带验收 skill 的作者工作树和一件假改动。
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF:-}" ] && [ -n "${VF_HOME:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
@@ -112,37 +123,51 @@ printf 'factory verifier fixture change\n' > "$VF_PROJECT/_tmp/wt-authorx/change
 git -C "$VF_PROJECT/_tmp/wt-authorx" add -A
 git -C "$VF_PROJECT/_tmp/wt-authorx" -c user.name=verify-factory -c user.email=verify-factory@example.invalid commit -qm '作者改动'
 mkdir -p "$VF_PROJECT/_tmp/factory/acc1"
-cat > "$VF_PROJECT/_tmp/factory/acc1/brief.md" <<'EOF'
+cat > "$VF_PROJECT/_tmp/factory/acc1/brief.md" <<EOF
+角色：验收
+引擎：fakebeta
+作者工作树：$VF_PROJECT/_tmp/wt-authorx
+时限：10 分钟
+
 # 验收 acc1
-资源：cpu=0.1 mem=0.1。
 需要：无界面
+
+资源：cpu=0.1 mem=0.1。
 验证标记：VERIFY_FACTORY_BRIEF
 VERIFY_FACTORY_ACCEPT
+
+## 照样要能用的
+没有收紧
 EOF
-HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' FAC_AUTHOR=fakealpha \
-  bash "$FACTORY_ROOT/scripts/fac" accept acc1 fakebeta "$VF_PROJECT/_tmp/wt-authorx" 60 > "$VF_EV/accept.txt" 2>&1
-a=$?; echo "$a" > "$VF_EV/accept.rc"; cat "$VF_EV/accept.txt"; test "$a" = 0
+# 夹具没有真的作者账：泵起的验收从派工账查作者，这里补一行（真项目里作者活是泵派的，账上本来就有）
+printf '{"t":"x","job":"authorx","engine":"fakealpha","role":"作者","br":"factory-authorx","ver":"x"}\n' >> "$VF_PROJECT/_tmp/factory/tally.jsonl"
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
+  bash "$FACTORY_ROOT/scripts/fac" add acc1 > "$VF_EV/add-acc.txt" 2>&1
+a=$?; echo "$a" > "$VF_EV/accept.rc"; cat "$VF_EV/add-acc.txt"; test "$a" = 0
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
+  bash "$FACTORY_ROOT/scripts/fac" pump 1 > "$VF_EV/pump-acc.txt" 2>&1
+cat "$VF_EV/pump-acc.txt"; cp "$VF_PROJECT/.factory/pump/acc1.log" "$VF_EV/accept.txt" 2>/dev/null; test -s "$VF_EV/accept.txt"
 grep -q '== 验收 acc1：VERIFIED' "$VF_EV/accept.txt"
 grep -q '看过证据再开回执：fac receipt .*acc1' "$VF_EV/accept.txt"
 ```
 
-`fac accept` 返回 0 且输出 `== 验收 acc1：VERIFIED` 才算验收活走通；它同时印出证据目录和下一步 `fac receipt`。
+泵日志（`accept.txt`）里有 `== 验收 acc1：VERIFIED` 且 `fac add acc1` 返回 0 才算验收活走通；它同时印出证据目录和下一步 `fac receipt`。
 
 ### fac receipt：主幕僚看过证据后开回执
 
-不是验收工人跑 receipt。验收工人只写 verdict 和证据；`fac accept` 收齐后，**主幕僚看过证据**，再在**项目根目录**跑：
+不是验收工人跑 receipt。验收工人只写 verdict 和证据；泵派的 `fac accept` 收齐后，**主幕僚看过证据**，再在**项目根目录**跑：
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF:-}" ] && [ -n "${VF_HOME:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 cd "$VF_PROJECT"
-[ "$(cat "$VF_EV/accept.rc" 2>/dev/null)" = 0 ] || { echo '先跑 fac accept 命令块'; exit 1; }
+[ "$(cat "$VF_EV/accept.rc" 2>/dev/null)" = 0 ] || { echo '先跑 fac add acc1 命令块'; exit 1; }
 HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" receipt "$VF_PROJECT/_tmp/wt-authorx" acc1 > "$VF_EV/receipt.txt" 2>&1
 a=$?; echo "$a" > "$VF_EV/receipt.rc"; cat "$VF_EV/receipt.txt"; test "$a" = 0
 grep -q '已记：fakebeta 验 fakealpha' "$VF_EV/receipt.txt"
 ```
 
-`receipt` 退出 0 且输出 `已记：fakebeta 验 fakealpha`，回执才开好。验收后改动再变过，`fac receipt` 会拒绝，要重新 `fac accept`。
+`receipt` 退出 0 且输出 `已记：fakebeta 验 fakealpha`，回执才开好。验收后改动再变过，`fac receipt` 会拒绝，要重新 `fac add acc1`。
 
 ## 收尾
 
