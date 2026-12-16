@@ -2140,10 +2140,12 @@ ok "34a 主检出停在主线分支（和基线同名）派远程：只推工作
 
 # 34b. 换哪处都一样失败的推送（这里用“工作树一个提交也没有”：refspec 类）：不冷却、不换处、当场停，git 原文带进失败原因，占用释放
 #      （负向核对：fac run 不认“推送必败：”，冷却 fh、换到 fh2 重试，placement.txt 里有两处场所，这条红；结尾不带驱动 push 的输出，仍说“工人没留下错误信息”，也红）
+#      RUNJ 里是 ${NOHOST:-fh}：NOHOST 写成空的照样落到 fh，FAC_HOST 一直限定着 fh。所以另外认两句只属于“推送必败”那条路的：换哪处都一样会失败；不出现“你用 FAC_HOST 限定”
+#      （负向核对 2026-12-16：fac run 不认“推送必败：”时，走的是“你用 FAC_HOST 限定了 fh，不冷却、不重选”，以前这两句没认，34b 照样绿）
 UB="$T/unborn"; git init -q "$UB"; mkdir -p "$UB/_tmp/factory/ub1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$UB/_tmp/factory/ub1/brief.md"
 NOHOST= DRIVER_REMOTE_HOME_fh2="$T/drh-fh2" RUNJ "$UB" ub1 "$UB" 60 调研 > "$T/o" 2>&1; a=$?
 OU="$UB/_tmp/factory/ub1/out-zcode"; ubrep="$(cat "$T/o")"
-[ "$a" != 0 ] && has "$ubrep" '推送必败' && has "$ubrep" 'src refspec' && has "$ubrep" '不冷却、不重选' && has "$ubrep" '（驱动 push 的输出末尾）' && ! has "$ubrep" '工人没留下错误信息' && [ "$(grep -c '^场所：' "$OU/placement.txt" 2>/dev/null)" = 1 ] && ! grep -q fh2 "$OU/placement.txt" && [ -z "$(ls "$CF/leases/cooldowns" 2>/dev/null)" ] && [ -z "$(LEASE fh unborn ub1 zcode)" ]; rc34b=$?
+[ "$a" != 0 ] && has "$ubrep" '推送必败' && has "$ubrep" 'src refspec' && has "$ubrep" '换哪处都一样会失败' && ! has "$ubrep" '你用 FAC_HOST 限定' && has "$ubrep" '不冷却、不重选' && has "$ubrep" '（驱动 push 的输出末尾）' && ! has "$ubrep" '工人没留下错误信息' && [ "$(grep -c '^场所：' "$OU/placement.txt" 2>/dev/null)" = 1 ] && ! grep -q fh2 "$OU/placement.txt" && [ -z "$(ls "$CF/leases/cooldowns" 2>/dev/null)" ] && [ -z "$(LEASE fh unborn ub1 zcode)" ]; rc34b=$?
 [ "$rc34b" = 0 ] || { echo "--34b fac=$a--"; head -40 "$T/o"; echo "[placement]"; cat "$OU/placement.txt"; echo "[leases]"; LEASE fh unborn ub1 zcode; ls "$CF/leases" "$CF/leases/cooldowns" 2>&1; }
 python3 - "$H" <<'PYR'
 import sys
