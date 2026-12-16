@@ -399,3 +399,43 @@ idle; clnq; rm -rf _tmp/factory/qbadp _tmp/factory/qgood
 rm -f "$EN/qgood" "$EN/qbad" "$EN/qslow"
 [ "$a$b$c$d$e$f$g$h$i" = 000000000 ]; j=$?
 ok "额度接口：泵每 10 分钟查并存 quota/<家>.json、过期 30 分钟不算数、坏 JSON 和超时不挡派活；fac agents 和 fac dispatch status 每家一行（收费/窗口/重置/按现在的用法）" $j
+
+# 12. 泵发起的 fac run 一开工就看见这家在歇、有别家能接：不原地等，退 75 把活交回来；泵收它时回队换人，不占环境失败名额，
+#     不把只是在歇的免费工人记成做砸；同一件只这样白换一次，再退 75 照环境失败收（那条有次数上限，不会来回打转）
+#     （负向核对：finalize_one 不认这个 75，头一条走环境失败：env_retries 加一、free-failed 记下，红；去掉“只换一次”，第二条红）
+cat > "$EN/freea" <<'EF'
+#!/usr/bin/env bash
+# 收费：免费
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EF
+chmod +x "$EN/freea"
+clnq; rm -rf _tmp/factory/sw1
+sw_out="$(FAC_ENGINES='freea enga' python3 - "$H" "$PWD" <<'PYSW'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root = sys.argv[2]; job = "sw1"
+fd = os.path.join(root, "_tmp", "factory", job); os.makedirs(fd, exist_ok=True)
+brief = "角色：调研\n引擎：freea 自检\n资源：cpu=0.1 mem=0.1\n# 查\n"
+open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
+pd = pump.pump_dir(root)
+open(os.path.join(pd, job + ".log"), "w", encoding="utf-8").write("换 enga 接着跑：freea 到 12:00 恢复（额度用完），有别家能接，不在 fac run 里原地等\n")
+open(os.path.join(pd, job + ".fac-rc"), "w").write("75\n")
+def once():
+    st = pump.load_state(root)
+    st["inflight"][job] = {"pid": 0, "engine": "freea", "role": "调研", "started": time.time(), "worktree": "", "log_offset": 0,
+                           "brief_hash": pump.brief_hash(brief), "author": ""}
+    pump.finalize_one(root, st, job, {}, step_mode=True)
+    return st
+qb = os.path.join(pump.queue_dir(root), job, "brief.md")
+st = once()
+a = os.path.isfile(qb) and not st.get("env_retries", {}).get(job) and not os.path.exists(os.path.join(fd, "free-failed"))
+os.remove(qb)
+st = once()   # 又退 75（泵和 fac run 对“别家”的看法凑不到一起）：不再白换，照环境失败收
+b = int(st.get("env_retries", {}).get(job) or 0) == 1
+print("ok" if a and b else "bad a=%s b=%s" % (a, b))
+PYSW
+
+)"; sw_out="$(printf '%s\n' "$sw_out" | tail -1)"; a=$?   # finalize_one 的“收：…”打在标准输出，只比末行
+[ "$sw_out" = ok ]; b=$?
+clnq; rm -rf _tmp/factory/sw1; rm -f "$EN/freea"
+[ "$a$b" = 00 ]; ok "泵发起的 fac run 开工时发现在歇、有别家能接：退 75 交回来，泵回队换人（不占环境失败名额、不把在歇的免费工人记成做砸），只白换一次 $sw_out" $b

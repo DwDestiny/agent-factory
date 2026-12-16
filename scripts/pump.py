@@ -1497,6 +1497,16 @@ def finalize_one(root, st, job, children, step_mode=False):
         requeue_job(root, job)
         print("收：{} 竞争后放不下，回队等位（不占重派名额）".format(job), flush=True)
         return
+    switches = st.setdefault("quota_switch", {})
+    if fac_rc == 75 and "有别家能接" in log and not outcome.get("quota") and int(switches.get(job) or 0) < 1:
+        # fac run 一开工就看见这家在歇、有别家能接：它不原地等，退 75 把活交回来（跑起来以后才用完的走下面“额度尽”那条）。
+        # 回队，下一轮选人看见冷却自己挑别家：不占环境失败名额，也不把只是在歇的免费工人记成做砸。
+        # 同一件只这样白换一次：泵和 fac run 对“别家”的看法要是凑不到一起，再退 75 就照环境失败收（那条有次数上限），不会来回打转
+        switches[job] = int(switches.get(job) or 0) + 1
+        save_state(root, st)   # 记下换过一次：泵重启以后也认，不会又白换
+        requeue_job(root, job)
+        print("收：{} 的 {} 在歇，fac run 没等、交回来换人，任务书已放回队列".format(job, info.get("engine", "")), flush=True)
+        return
     if outcome.get("quota"):
         # 额度用完不当失败：fac run 自己等恢复（quota_wait）；真退出来了就回队只通知，不挂起、不停轮
         requeue_job(root, job)
@@ -1544,7 +1554,7 @@ def finalize_one(root, st, job, children, step_mode=False):
         return
     finish_fault_trial(places.family(info.get("engine", "")), job, True)   # 歇够后那一件试成了：清掉这家的工人故障账
     st.setdefault("env_retries", {}).pop(job, None)   # 正常做完，重派名额清零
-    for k in ("quota_times", "quota_hold"):
+    for k in ("quota_times", "quota_hold", "quota_switch"):
         (st.get(k) or {}).pop(job, None)
     if role in JUDGE_ROLES and stale_judge_result(root, st, thing, info):
         print("收：{} 是上一轮{}结果，没算进这一轮".format(job, role), flush=True)
