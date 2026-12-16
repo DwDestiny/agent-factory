@@ -122,6 +122,16 @@ class H(BaseHTTPRequestHandler):
             extra = '<script>console.error("fixture console boom");fetch("/missing")</script>'
         elif mock == 'outside':
             body = '<h1>准备跳走</h1><script>setTimeout(function(){location.href="http://example.invalid/"},30)</script>'
+        elif mock == 'late':
+            with self.server.lock:
+                first_late = not self.server.late_done
+                self.server.late_done = True
+            if first_late:
+                time.sleep(8)
+            body = '<h1>LATE_READY</h1>'
+        elif mock == 'hang':
+            time.sleep(90)
+            return
         else:
             body = '''<h1>首页</h1><button id="open-detail">打开详情</button><div id="detail" hidden>详情弹层</div>
 <style>#detail{position:fixed;inset:30%;background:white;border:2px solid #333;animation:pop .45s}@keyframes pop{from{opacity:0}to{opacity:1}}</style>
@@ -132,6 +142,7 @@ s = LoopbackHTTPServer(('127.0.0.1', 0), H)
 s.lock = threading.Lock()
 s.seen = []
 s.total = 0
+s.late_done = False
 print('READY', flush=True)
 print(s.server_port, flush=True)
 s.serve_forever()
@@ -161,6 +172,12 @@ EOF
 EOF
     cat > "$T/uifix/ui-slow.json" <<EOF
 {"base":"http://127.0.0.1:$ui_port","widths":[390],"pages":[{"id":"home","path":"/","states":{"slow":"?mock=slow"}}]}
+EOF
+    cat > "$T/uifix/ui-late.json" <<EOF
+{"base":"http://127.0.0.1:$ui_port","widths":[390],"pages":[{"id":"late","path":"/","states":{"normal":"?mock=late"}}]}
+EOF
+    cat > "$T/uifix/ui-hang.json" <<EOF
+{"base":"http://127.0.0.1:$ui_port","widths":[390],"pages":[{"id":"warm","path":"/","states":{"normal":""}},{"id":"hang","path":"/","states":{"normal":"?mock=hang"}}]}
 EOF
     ui_ndir="$(dirname "$UI_NODE")"
     PATH="$ui_ndir:$PATH" bash "$H/scripts/fac" ui shots --list "$T/uifix/ui-main.json" --out "$T/out-main" --commit abc123 >"$T/ui-main.out" 2>&1; ui_main_rc=$?
@@ -196,6 +213,28 @@ PY
     ui_main_text="$(cat "$T/ui-main.out")"
     [ "$ui_main_rc" = 1 ] && [ "$ui_main_pyrc" = 0 ] && has "$ui_main_text" '总结：20 张成，2 张坏' && has "$ui_main_text" 'bad/normal'; r=$?; [ $r = 0 ] || { echo "--18 main rc=$ui_main_rc py=$ui_main_pyrc--"; tail -3 "$T/ui-main.pyout" "$T/ui-main.out"; }
     [ $r = 0 ]; ok "按清单截每页每状态每宽度、steps 连拍 5 帧；控制台和失败请求进 manifest；坏页隔离开；外链只记不访问；自带的量数真的跑到，量得出看不清的字" $?
+
+    "$UI_NODE" "$H/scripts/ui/shots.mjs" --list "$T/uifix/ui-late.json" --out "$T/out-late" --commit abc123 >"$T/ui-late.out" 2>&1; ui_late_rc=$?
+    python3 - "$T/out-late" <<'PY' >"$T/ui-late.pyout" 2>&1
+import json, os, sys
+entries = json.load(open(os.path.join(sys.argv[1], 'manifest.json'), encoding='utf-8'))
+assert len(entries) == 1 and not entries[0]['error'] and entries[0]['file'] and os.path.exists(os.path.join(sys.argv[1], entries[0]['file']))
+PY
+    ui_late_pyrc=$?
+    [ "$ui_late_rc" = 0 ] && [ "$ui_late_pyrc" = 0 ] && has "$(cat "$T/ui-late.out")" '总结：1 张成，0 张坏'; ok "夹具晚 8 秒回第一个请求，首次打开放宽限时后截图照样成功" $?
+
+    "$UI_NODE" "$H/scripts/ui/shots.mjs" --list "$T/uifix/ui-hang.json" --out "$T/out-hang" --commit abc123 >"$T/ui-hang.out" 2>&1; ui_hang_rc=$?
+    python3 - "$T/out-hang" <<'PY' >"$T/ui-hang.pyout" 2>&1
+import json, os, sys
+entries = json.load(open(os.path.join(sys.argv[1], 'manifest.json'), encoding='utf-8'))
+assert len(entries) == 2, entries
+assert entries[0]['page'] == 'warm' and not entries[0]['error']
+assert entries[1]['page'] == 'hang' and 'Page.navigate 超时' in entries[1]['error']
+PY
+    ui_hang_pyrc=$?
+    ui_hang_text="$(cat "$T/ui-hang.out")"
+    [ "$ui_hang_rc" = 1 ] && [ "$ui_hang_pyrc" = 0 ] && has "$ui_hang_text" '目标地址：' && has "$ui_hang_text" '拦截里还没回的请求：' && has "$ui_hang_text" '夹具：' && has "$ui_hang_text" 'GET /?mock=hang' && has "$ui_hang_text" 'Chrome 的 stderr 末尾：'; r=$?; [ $r = 0 ] || { echo "--hang rc=$ui_hang_rc py=$ui_hang_pyrc--"; tail -12 "$T/ui-hang.out"; }
+    [ $r = 0 ]; ok "夹具不回时，报错带目标地址、拦截未回请求、夹具收信情况和 Chrome stderr 末尾" $?
 
     PATH="$ui_ndir:$PATH" bash "$H/scripts/fac" ui shots --list "$T/uifix/ui-tiny.json" --out "$T/out-only" --only home --commit abc123 >"$T/ui-only.out" 2>&1; ui_only_rc=$?
     python3 - "$T/out-only" <<'PY' >"$T/ui-only.pyout" 2>&1
