@@ -2071,10 +2071,26 @@ PYSEL
     # 同一轮出现两种结论（同一份 verdict 里写了两个词，或者顶层和证据子目录里带同一令牌的 verdict 不一样）：不放行，取最差的
     [ -z "$why" ] && [ "$(printf '%s' "$VW" | wc -w)" -ge 2 ] && { v="$(vworst "$VW")"; conf="结论冲突：这一轮的 verdict 里写了两种结论（${VW% }），取最差的 ${v}"; }
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
+  # 结构表优先：这一轮有 form submit 交的表（不管过没过主控复核），verdict/verdict.txt 只当没有表时的旧路；表无效不落回散文
+  form_src=""; form_valid=""; form_status=""; read -r form_src form_valid form_status <<EOFTRI
+$(python3 "$HERE/forms.py" state "$o/result.json" 2>/dev/null)
+EOFTRI
+  if [ "$form_src" = form ]; then
+    conf=""
+    if [ "$form_valid" != true ]; then v=INCONCLUSIVE; why="结果表没通过主控复核（$o/result.json 的 errors 逐条写着），verdict 文件不兜底"
+    elif [ "$form_status" = PASS ]; then v=VERIFIED; why=""
+    elif [ "$form_status" = FAIL ]; then v=NOT_VERIFIED; why=""
+    else v=INCONCLUSIVE; why="结果表结论是 ${form_status}，不是 PASS/FAIL"; fi
+  fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" "$(brkey "$src")" > "$rec"
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
+  # 旧 verdict/verdict.txt 路也把最终判定写回结果表并标 source=prose；结构表那一路不重写，保留主控复核出来的 errors/mismatches
+  if [ "$form_src" != form ]; then
+    case "$v" in VERIFIED) pv=YES;; NOT_VERIFIED) pv=NO;; *) pv=判不了;; esac
+    python3 "$HERE/forms.py" collect --job "$job" --step accept --round "${tok:-unknown}" --out "$o/result.json" --brief "$FD/$job/brief.run.md" --worktree "$w" --base "origin/$BASE" --worker-rc "$rc" --prose-verdict "$pv" > "$o/form-collect.log" 2>&1 || :
+  fi
   # 答应过的就是关卡：must-real.txt 不论结论是什么、验收人跑没跑完，都挂成合并前条件（顶层和子目录里的都收）；没走到的功能地图行一样挂，结论照收。
   # 只收这一轮证据目录里的，上一轮留在别处的不算
   mk="$(brkey "$src")"
