@@ -118,7 +118,13 @@ runf env FAC_ENGINES='waga wagb' bash "$F" start > "$T/a2.2" 2>&1; a=$?
 has "$(cat "$T/a2.2")" '停在 P4' && ! has "$(cat "$T/a2.2")" '停在 P5' && ! has "$(cat "$T/a2.2")" 'P6'; b=$?
 [ $a = 1 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a2 step2 a=$a b=$b--"; cat "$T/a2.2"; }
 ok "A2 目标补上后停在 P4（这一版做什么），不往后跳" $r
-addvers; git add -A; git commit -qm versions; git push -q origin HEAD:main; git fetch -q origin
+# 版本写好还没提交：停在 P5，先叫提交并推上主线（给出整条命令），不叫派工人；模板给绝对路径。负向核对：去掉 unpushed_factory，直接叫 fac verifier，红
+has "$(cat "$T/a2.2")" "照 $(cd "$H" && pwd -P)/assets/templates/plan/versions.md" || has "$(cat "$T/a2.2")" "照 $H/assets/templates/plan/versions.md"; c=$?
+addvers; runf env FAC_ENGINES='waga wagb' bash "$F" start > "$T/a2.2b" 2>&1; a=$?
+has "$(cat "$T/a2.2b")" '停在 P5' && has "$(cat "$T/a2.2b")" 'git push origin HEAD:main' && ! has "$(cat "$T/a2.2b")" 'fac verifier'; b=$?
+[ $a = 1 ] && [ $b = 0 ] && [ $c = 0 ]; r=$?; [ $r = 0 ] || { echo "--a2 push a=$a b=$b c=$c--"; cat "$T/a2.2b"; }
+ok "A2 .factory 写好没推上主线：先叫提交推送再派工人；模板给绝对路径" $r
+git add -A; git commit -qm versions; git push -q origin HEAD:main; git fetch -q origin
 runf env FAC_ENGINES='waga wagb' bash "$F" start > "$T/a2.3" 2>&1; a=$?
 has "$(cat "$T/a2.3")" '停在 P5' && has "$(cat "$T/a2.3")" 'fac verifier' && ! has "$(cat "$T/a2.3")" '停在 P6'; b=$?
 [ $a = 1 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a2 step3 a=$a b=$b--"; cat "$T/a2.3"; }
