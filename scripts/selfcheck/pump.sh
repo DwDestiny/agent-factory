@@ -338,7 +338,7 @@ grep -q $'\t项目配置不一致\tbp1\t改了内容，这一版也带着$' _tmp
 ok "泵·队列任务书头部“绕过：项目配置 <理由>”：主检出在别的分支，带理由的那件能派、bypass.tsv 多一条、工人那份不带这行；不带的照样拦，叫醒第一句是原因、给出该加的那一行、日志在后面；别的项目和泵环境里带来的都不受影响；改了没带行不沿用 $w$w2$w3$w4$w5$w6 $a$b$c$o$e$f$g$h" $?
 # 33c 续. 声明了 .factory 只放本地、主线上却有一份 .factory 的项目（这个夹具仓库的主线就带着 .factory）：两头打架，队列里的作者活照样拦，
 #      叫醒第一句说清两头各是什么、怎么收场，活回队，bypass.tsv 不多一行（负向核对：factory_sync 不看声明，叫醒里没有“两头打架”，红）
-#      声明了、主线上没有的，队列里的活不带理由就派得出去：fac run 那一步同 scripts/selfcheck/gates2.sh 的“声明了只放本地”
+#      声明了、主线上没有的，队列里的活不带理由就派得出去：fac run 那一步同 scripts/selfcheck/gates2a.sh 的“声明了只放本地”
 cd "$T/bq" || exit 2; bpq; bash "$F" factory local --ack '公开仓库，.factory 不进 Git' > /dev/null 2>&1
 qjob bq3 作者 zcode 0.5 ""; start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w7=$?

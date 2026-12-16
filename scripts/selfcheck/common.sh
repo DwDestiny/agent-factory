@@ -127,22 +127,24 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "1	text.sh	2" \
     "2	gates.sh	53" \
     "3	+goal.sh plan.sh	12" \
-    "4	+gates.sh gates2.sh	112" \
-    "5	batch.sh	27" \
-    "6	+batch.sh +goal.sh +cipre.sh ci.sh	80" \
-    "7	repo.sh	3" \
-    "8	install.sh	4" \
-    "9	places.sh	33" \
-    "10	+places.sh sched.sh	163" \
-    "11	+places.sh +schedproj.sh +rb.sh pump.sh	133" \
-    "12	pstep.sh	90" \
-    "13	dloop.sh	90" \
-    "14	queue.sh	50" \
-    "15	pick.sh	60" \
-    "16	engine.sh	20" \
-    "17	board.sh	8" \
-    "18	start.sh	70" \
-    "19	+places.sh forms.sh	90"
+    "4	gates2a.sh	120" \
+    "5	gates2b.sh	260" \
+    "6	gates2c.sh	150" \
+    "7	batch.sh	27" \
+    "8	+batch.sh +goal.sh +cipre.sh ci.sh	80" \
+    "9	repo.sh	3" \
+    "10	install.sh	4" \
+    "11	places.sh	46" \
+    "12	+places.sh sched.sh	163" \
+    "13	+places.sh +schedproj.sh +rb.sh pump.sh	133" \
+    "14	pstep.sh	90" \
+    "15	dloop.sh	90" \
+    "16	queue.sh	50" \
+    "17	pick.sh	60" \
+    "18	engine.sh	20" \
+    "19	board.sh	8" \
+    "20	start.sh	70" \
+    "21	+places.sh forms.sh	90"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）

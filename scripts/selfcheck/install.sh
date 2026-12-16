@@ -29,12 +29,12 @@ mkdir -p "$T/cc2/skills/factory"; echo 别动 > "$T/cc2/skills/factory/a"; CLAUD
 mkdir -p "$T/cc3/skills"; chmod 555 "$T/cc3/skills"; CLAUDE_CONFIG_DIR="$T/cc3" ni > "$T/o" 2>&1; r=$?; chmod 755 "$T/cc3/skills"; [ $r -ne 0 ] && has "$(cat "$T/o")" 写权限 && ! has "$(cat "$T/o")" fatal; ok "装不进去时一句话说清" $?
 kill $op 2>/dev/null; unset CLAUDE_CONFIG_DIR FACTORY_REPO
 # 修 bug 直接发正式版，但不许把 beta 上没转正的功能带出去
-mkdir -p "$T/rb" "$T/rbin"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp .) | tar -x -C "$T/rb"; cd "$T/rb"; printf '#!/bin/sh\n[ "$1" = run ] && echo success\nexit 0\n' > "$T/rbin/gh"; chmod +x "$T/rbin/gh"
+mkdir -p "$T/rb" "$T/rbin"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp .) | tar -x -C "$T/rb"; cd "$T/rb"; printf '#!/bin/sh\n[ "$1" = run ] && echo '"'"'[{"conclusion":"success"}]'"'"'\nexit 0\n' > "$T/rbin/gh"; chmod +x "$T/rbin/gh"   # run list 回原始清单（一趟 success）：release 把它交给 scripts/ci-ok.py verdict 判
 sed 's/^> [0-9][^ ]* ·/> 1.2.3 ·/' SKILL.md > "$T/s" && mv "$T/s" SKILL.md; sed 's/"version": "[^"]*"/"version": "1.2.3"/' package.json > "$T/s" && mv "$T/s" package.json; printf '# x\n\n## 1.2.3\n修\n' > CHANGELOG.md; git init -q; git add -A; git commit -qm a; git init -q --bare "$T/rb.git"; git remote add origin "$T/rb.git"; git push -q origin HEAD:main HEAD:beta
 rls() { READY_OK=x README_OK=x PATH="$T/rbin:$PATH" bash scripts/release > "$T/o" 2>&1; }
 git checkout -q -b beta; git commit -q --allow-empty -m 新功能; git push -q origin beta; rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 没转正; ok "没转正的功能不会跟着修 bug 发出去" $?
 git checkout -q -b hotfix origin/main; git commit -q --allow-empty -m 修; git push -q origin hotfix; rls && [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ]; ok "修 bug 不等测试期，直接发正式版" $?
-printf '#!/bin/sh\ncase "$1 $2" in "run "*) echo success;; "repo view") echo me;; "pr list") [ -n "$GH_PRFAIL" ] && exit 1; echo stranger; echo me;; esac\nexit 0\n' > "$T/rbin/gh"
+printf '#!/bin/sh\ncase "$1 $2" in "run "*) echo '"'"'[{"conclusion":"success"}]'"'"';; "repo view") echo me;; "pr list") [ -n "$GH_PRFAIL" ] && exit 1; echo stranger; echo me;; esac\nexit 0\n' > "$T/rbin/gh"
 sed 's/^> [0-9][^ ]* ·/> 1.2.4 ·/' SKILL.md > "$T/s" && mv "$T/s" SKILL.md; sed 's/"version": "[^"]*"/"version": "1.2.4"/' package.json > "$T/s" && mv "$T/s" package.json; printf '# x\n\n## 1.2.4\n修\n' > CHANGELOG.md; git commit -qam b; git push -q origin hotfix
 rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 贡献者墙; a=$?; GH_PRFAIL=1 rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 查不到; b=$?
 for f in README.md README.en.md; do echo '<a href="https://github.com/stranger">' >> $f; done; git commit -qam c; git push -q origin hotfix
@@ -43,10 +43,8 @@ printf 'x\t%s\trel\t测试版\n' "$(git rev-parse HEAD)" > _tmp/factory/ready.ts
 rlr; c=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "合了别人的 PR、没上贡献者墙不让发；gh 查不了也不让发；上了墙就能发" $?
 [ $d = 0 ] && [ $c = 0 ]; ok "按测试版放行的提交不能当正式版发，重新放行以后才能" $?
-if command -v jq >/dev/null 2>&1; then   # 发版认哪几种 CI 结论：拿 release 里那条表达式真算（上面的假 gh 直接回 success，改坏了看不出）
-  jx="$(sed -n "s/.*--json conclusion -q '\(\[.*\)').*/\1/p" "$H/scripts/release")"; jr=""
-  for c in '"success"' '"","success"' '"cancelled","success"' '"failure","success"' '"success","timed_out"' '"cancelled"' '""' ''; do o="$(printf '%s' "$c" | sed 's/"[a-z_]*"/{"conclusion":&}/g')"; [ "$(echo "[$o]" | jq -r "$jx")" = success ] && jr="${jr}1" || jr="${jr}0"; done
-  [ -n "$jx" ] && [ "$jr" = 11100000 ]; ok "同一提交的 CI 绿过一次就认，取消的、没跑完的不碍事；有一趟红的、超时的不认，一趟都没绿的不认（${jr}）" $?
-fi
+grep -q 'python3 scripts/ci-ok.py verdict' "$H/scripts/release" && grep -q -- '--json conclusion |' "$H/scripts/release"; jw=$?; jr=""
+for c in '"success"' '"","success"' '"cancelled","success"' '"failure","success"' '"success","timed_out"' '"cancelled"' '""' ''; do o="$(printf '%s' "$c" | sed 's/"[a-z_]*"/{"conclusion":&}/g')"; [ "$(echo "[$o]" | python3 "$H/scripts/ci-ok.py" verdict)" = success ] && jr="${jr}1" || jr="${jr}0"; done
+[ "$jw" = 0 ] && [ "$jr" = 11100000 ]; ok "同一提交的 CI 绿过一次就认，取消的、没跑完的不碍事；有一趟红的、超时的不认，一趟都没绿的不认（${jr}）" $?
 # npx skills add 这类工具会解开软链接、不带 .git
 mkdir -p "$T/cp"; (cd "$H" && tar -ch --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$T/cp"; bash "$T/cp/fac" version | grep -q "^$V" && bash "$T/cp/fac" update | grep -q 'npx skills update'; ok "被别的工具复制安装也能用" $?

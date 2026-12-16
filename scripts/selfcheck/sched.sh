@@ -2699,3 +2699,36 @@ mksw swa1; RUNJ "$SWP" swa1 "$SWP" 60 作者 > "$T/swh2" 2>&1; a2=$?
 [ "$rc34h" = 0 ] || { echo "--34h 审查=$a1 作者=$a2--"; tail -8 "$T/swh1"; tail -8 "$T/swh2"; }
 ok "34h 平时能用的不许坏：审查活、作者活照样派远程（fh）" $rc34h
 rm -rf "$DRH/fac/work/swr1" "$DRH/fac/work/swa1" "$DRH/fac/out/swr1" "$DRH/fac/out/swa1" "$SWP"
+
+# ===== 35. 探测超时先看占用账里的心跳：这处上有活、心跳 1 分钟前更新过 → 不算连不上，照旧派得到，说明里带“探测超时，但上面的活还在动”，不再等两倍限时那一次；
+#       心跳 10 分钟前 → 照次数冷却；冷却里排着的原因只说连不上和几秒后再试，不列差工人、差构建、核不够（从空结果推出来的假原因）
+#       （负向核对：判连不上前不看心跳，前半排队；心跳旧的也算活着，中段派过去；原因照空事实接着推，最后一条红） =====
+HBP="$T/hbproj"; git clone -q "$T/sp.git" "$HBP" 2>/dev/null; git init -q --bare "$T/hb.git"; git -C "$HBP" remote set-url origin "$T/hb.git"
+printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"; : > "$SSH_LOG"
+mkdir -p "$HBP/_tmp/factory/hb1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n需要：无界面\n' > "$HBP/_tmp/factory/hb1/brief.md"
+HBFH() { grep -c '^fh ' "$SSH_LOG"; }   # 这一轮对 fh 发了几次 ssh
+hbage() { python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["dynamic_ts"]-=121; d["ts"]-=121; json.dump(d,open(p,"w"))' "$CF/probe/fh"; }   # 动态项拨过期：fac plan 不带 --fresh 照旧用缓存，逼它重探
+HBSLOW() { (cd "$HBP" && FAC_HOST=fh SSH_DELAY=15 FAC_PROBE_TIMEOUT=1 PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan hb1 zcode 审查 > "$T/ohb" 2>&1); }   # 假 ssh 装死，探测 1 秒就超时
+(cd "$HBP" && FAC_HOST=fh PCLI_ZCODE=yes PATH="$PB:$PATH" bash "$F" plan hb1 zcode 审查 > "$T/ohb0" 2>&1)   # 先探通一次，留下这处的静态结果
+hblease() { python3 - "$H" "$HBP" "$$" "$1" <<'PYHB'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+root,pid,ago=sys.argv[2],int(sys.argv[3]),float(sys.argv[4])   # fh 上登记一件活 hbjob，它的心跳文件最后一行是 ago 秒前
+old=placing.find_lease("fh","hbproj","hbjob","zcode")
+if old: placing.release_lease(old["file"])
+row={"kind":"worker","cpu":1,"mem":2,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"hbjob","engine":"zcode","role":"审查","project":"hbproj","place":"fh","place_type":"host","conn":"fh","group":""}
+with placing.lease_lock(): placing.write_lease(row)
+d=os.path.join(root,"_tmp","factory","hbjob","out-zcode"); os.makedirs(d,exist_ok=True)
+open(os.path.join(d,"heartbeat"),"w").write("%d 3 1200 abcdef\n" % int(time.time()-ago))
+PYHB
+}
+hblease 60; hbage; : > "$SSH_LOG"; HBSLOW
+grep -q '^决定：host:fh' "$T/ohb" && grep -q '探测超时，但上面的活还在动' "$T/ohb" && [ "$(HBFH)" = 1 ]; a=$?   # 还能派到这台；心跳顶用就不等两倍限时那一次
+hblease 600; : > "$SSH_LOG"; HBSLOW
+grep -q '^决定：排队' "$T/ohb" && grep -qx '远程 fh：连不上，60 秒后再试' "$T/ohb" && [ "$(HBFH)" = 2 ]; b=$?   # 心跳旧了：照次数冷却，第一次 60 秒
+: > "$SSH_LOG"; HBSLOW
+grep -q '^决定：排队' "$T/ohb" && grep -qE '^远程 fh：连不上，[0-9]+ 秒后再试$' "$T/ohb" && ! grep '^远程 fh' "$T/ohb" | grep -qE '差 工人|差 构建|核不够' && [ "$(HBFH)" = 0 ]; c=$?   # 冷却里：只说连不上和几秒后再试，不再探
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ "$r" = 0 ] || { echo "--35 ${a}${b}${c}--"; cat "$T/ohb0" "$T/ohb"; }
+ok "探测超时先看占用账：心跳 1 分钟前照旧派得到，10 分钟前照次数冷却；冷却里排队原因只说连不上和几秒后再试" "$r"
+rm -rf "$HBP" "$T/hb.git" "$CF/leases"

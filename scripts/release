@@ -35,7 +35,8 @@ rdy="$(grep -sF "$(git rev-parse HEAD)" "$(git rev-parse --path-format=absolute 
 [ -n "${READY_OK:-}" ] || [ -n "$rdy" ] || die "这个提交还没放行：先派外人审，再 ./fac ready <活名>。只改文字的：READY_OK=理由"
 python3 scripts/repo-check.py . || die "仓库体检没过"
 # 同一个提交绿过一次就认：先在分支上跑绿、再原样推到 beta 的，不等它重跑一遍。有一趟红的就不认（偶发的去那一趟上点重跑）
-ci="$(gh run list -c "$(git rev-parse HEAD)" -w check -L 20 --json conclusion -q '[.[].conclusion]|if any(.[]; . == "failure" or . == "timed_out" or . == "startup_failure") then "有一趟红的" elif index("success") then "success" else "" end')"; [ "$ci" = success ] || die "这个提交的 CI 还没绿（${ci:-没跑完}）"
+# 判法在 scripts/ci-ok.py verdict：自检拆成几台机器跑（.github/workflows/check.yml）以后认的还是整趟的结论，一份还在跑的整趟没有结论，不算绿
+ci="$(gh run list -c "$(git rev-parse HEAD)" -w check -L 20 --json conclusion | python3 scripts/ci-ok.py verdict)"; [ "$ci" = success ] || die "这个提交的 CI 还没绿（${ci:-没跑完}）"
 case "$v" in
 *-beta.*) pre=--prerelease ;;
 *) pre=--latest

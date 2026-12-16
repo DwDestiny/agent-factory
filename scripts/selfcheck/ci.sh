@@ -15,7 +15,7 @@ con() { case "$1" in fail0|red) echo failure;; *) echo success;; esac; }
 case "$args" in
   "api repos/{owner}/{repo}") echo "$R";;
   "run list -b main"*) echo "$CI_MAINLIST";;
-  "run list -b "*) echo 0;;   # 这个提交全绿过没有：没有
+  "run list -b "*) [ -n "${CI_RUNS:-}" ] && python3 -c 'import json,sys; print(sum(1 for r in json.load(open(sys.argv[1])) if r.get("headSha")==sys.argv[2] and r.get("conclusion")=="success"))' "$CI_RUNS" "${CI_SHA:-}" || echo 0;;   # 这个提交全绿过没有：$CI_RUNS 给了原始清单（运行号、状态、结论、提交号）就照 jq 那句数，结论是 success 的才算；没给就当没有
   "run list --branch $br"*) id="${br//\//-}"; n=1; [ -f "$CI_Q/$id.pos" ] && n=$(( $(cat "$CI_Q/$id.pos") + 1 ))
     if [ -s "$CI_Q/$id" ]; then l="$(sed -n "${n}p" "$CI_Q/$id")"; [ -n "$l" ] || { n=$((n-1)); l="$(sed -n "${n}p" "$CI_Q/$id")"; }; echo "$n" > "$CI_Q/$id.pos"; else l="${CI_DEFAULT:-ok}"; fi
     echo "$l" > "$CI_Q/$id.state"; case "$l" in in_progress) echo "$id in_progress ";; cancelled) ;; *) echo "$id completed $(con "$l")";; esac;;
@@ -30,7 +30,7 @@ case "$args" in
 esac; exit 0
 GHEND
 chmod +x "$T/cbin/"*
-CIR() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/cbin:$PATH" FAC_FORGE=github CI_Q="$T/ciq" CI_LOG="$T/cilog" CI_PRS="$T/ciprs" CI_GIT="$T/o.git" CI_BODY="$T/cibody" CI_TITLE="$T/cititle" CI_MAINLIST="${CI_MAINLIST:-901 success abc1234}"; : > "$CI_LOG"; : > "$CI_PRS"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上跑一趟，输出在 $T/o，gh 的调用在 $T/cilog
+CIR() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/cbin:$PATH" FAC_FORGE=github CI_Q="$T/ciq" CI_LOG="$T/cilog" CI_PRS="$T/ciprs" CI_GIT="$T/o.git" CI_BODY="$T/cibody" CI_TITLE="$T/cititle" CI_MAINLIST="${CI_MAINLIST:-901 success abc1234}" CI_RUNS="${CI_RUNS:-}" CI_SHA="${CI_SHA:-}"; : > "$CI_LOG"; : > "$CI_PRS"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上跑一趟，输出在 $T/o，gh 的调用在 $T/cilog
 cq() { printf '%s' "$2" > "$T/ciq/factory-$1"; rm -f "$T/ciq/factory-$1.pos" "$T/ciq/factory-$1.state"; }   # 给分支 factory/<名> 换剧本，从头走
 first() { grep '^pr create\|^run list --branch\|^workflow run' "$T/cilog" | head -1 | cut -d' ' -f1-2; }   # 推上去以后头一件做的是什么：开合并请求、等，还是另触发
 # 1. 一趟 0 步取消：自动重跑一次，过了照常合（主线最近一趟也没跑完、上一趟绿：land 前查主线不算红）
@@ -78,7 +78,45 @@ mk c1 ci1; FAC_CI_WORKFLOW=ci.yml CIR bash "$F" ci wt-c1; a=$?; grep -qxF 'workf
 mkb r8; mkb r9; n0=$(cnt); CI_DEFAULT=fail0 CIR bash "$F" land --batch wt-r8 wt-r9; a=$?
 [ $a -ne 0 ] && has "$(cat "$T/o")" '整批 CI 没跑完（排队被取消），不是没过' && ! has "$(cat "$T/o")" 'CI 红' && ! has "$(cat "$T/o")" '剔出' && ! grep -q -- '--branch batch/.*-k[0-9]' "$T/cilog" && [ "$(grep -c '^run rerun ' "$T/cilog")" = 2 ] && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r8 ] && [ -d _tmp/wt-r9 ]
 cok "批次整趟没跑完：重跑 2 次还这样，停下报“没跑完”，不查元凶、不剔件，一件不合" $?
-for x in r2 r3 r8 r9 c1; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; date +%s > _tmp/factory/last-sweep; true
+# 7. 汇总作业 ci-ok（scripts/ci-ok.py；.github/workflows/check.yml 最后一个作业，名字固定）：自检拆成 Ubuntu 3 份、macOS 4 份，一份一台机器，一份没过不掐别份。
+# 每一份都要有、都要 success：哪一份没过、被取消、跳过、超时、还在跑，或者这一趟里没有，汇总都红（假作业表在本地验，不真跑 GitHub）；作业表读不懂也红
+mkjobs() { python3 - "$@" <<'PYJ'
+import json, sys
+P = [("ubuntu-latest","1/3"),("ubuntu-latest","2/3"),("ubuntu-latest","3/3"),("macos-latest","1/4"),("macos-latest","2/4"),("macos-latest","3/4"),("macos-latest","4/4")]
+over = dict(a.split("=", 1) for a in sys.argv[1:]); jobs = []
+for o, p in P:
+    st = over.get("%s %s" % (o, p))
+    if st == "missing": continue
+    jobs.append({"name": "selfcheck (%s, %s)" % (o, p), "status": "in_progress" if st == "running" else "completed", "conclusion": None if st == "running" else (st or "success")})
+jobs.append({"name": "ci-ok", "status": "in_progress", "conclusion": None}); print(json.dumps({"jobs": jobs}))
+PYJ
+}
+ckj() { ckjout="$(python3 "$H/scripts/ci-ok.py" jobs <<<"$(mkjobs "$@")" 2>&1)"; ckjrc=$?; }
+ckj; r0=$ckjrc; o0="$ckjout"; ckj "ubuntu-latest 2/3=failure"; r1=$ckjrc; o1="$ckjout"; ckj "macos-latest 3/4=cancelled"; r2=$ckjrc; o2="$ckjout"
+ckj "macos-latest 1/4=skipped"; r3=$ckjrc; o3="$ckjout"; ckj "ubuntu-latest 1/3=running"; r4=$ckjrc; o4="$ckjout"; ckj "macos-latest 4/4=missing"; r5=$ckjrc; o5="$ckjout"; ckj "ubuntu-latest 3/3=timed_out"; r6=$ckjrc; o6="$ckjout"
+[ "$r0" = 0 ] && has "$o0" '7 份自检全过' && [ "$r1" = 1 ] && has "$o1" 'ubuntu-latest 2/3：没过' && [ "$r2" = 1 ] && has "$o2" 'macos-latest 3/4：被取消' && [ "$r3" = 1 ] && has "$o3" '跳过' && [ "$r4" = 1 ] && has "$o4" '还在跑' && [ "$r5" = 1 ] && has "$o5" '这一趟里没有' && [ "$r6" = 1 ] && has "$o6" '超时'
+rs="$(printf '%s' "$o1|$o2|$o4|$o5" | tr '\n' ' ')"; cok "汇总作业 ci-ok：七份都过才绿；一份没过、被取消、跳过、超时、还在跑、这一趟里没有，都红（${r0}${r1}${r2}${r3}${r4}${r5}${r6}）$rs" $?
+printf '不是作业表' | python3 "$H/scripts/ci-ok.py" jobs >/dev/null 2>&1; [ $? != 0 ]; cok "作业表读不懂：汇总红，不蒙成绿" $?
+printf 'jobs: {}\n' > "$T/nowf.yml"; printf '{"jobs":[]}' | python3 "$H/scripts/ci-ok.py" jobs --workflow "$T/nowf.yml" 2>&1 | grep -q '矩阵里读不出'; cok "工作流里读不出有哪几份：汇总红" $?
+w="$H/.github/workflows/check.yml"
+grep -q 'fail-fast: false' "$w" && [ "$(grep -E '^  [A-Za-z0-9_-]+:$' "$w" | tail -1)" = '  ci-ok:' ] && grep -q '^    needs: \[selfcheck\]' "$w" && [ "$(grep -cE 'os: ubuntu-latest, part: [0-9]+/3\}' "$w")" = 3 ] && [ "$(grep -cE 'os: macos-latest, part: [0-9]+/4\}' "$w")" = 4 ] && grep -q 'run: ./fac selfcheck --part "${{ matrix.part }}"' "$w" && grep -q 'python3 scripts/ci-ok.py jobs' "$w" && grep -q '^  actions: read' "$w"
+cok "check.yml：Ubuntu 3 份、macOS 4 份，一份没过不掐别份；汇总作业 ci-ok 排在最后、等每一份都成功才跑，再核一遍作业表" $?
+pbad=""; for p in 1/3 2/3 3/3 1/4 2/4 3/4 4/4; do bash "$H/scripts/selfcheck.sh" --part "$p" --list >/dev/null 2>&1 || pbad="$pbad $p"; done; [ -z "$pbad" ]; cok "check.yml 写的每一份，fac selfcheck --part 都认得（份数没超出节的总数）$pbad" $?
+# 8. 自检拆成几份以后，认 CI 绿的地方照旧认整趟的结论：一份还在跑，整趟就没有结论，不算绿。
+# 发版（scripts/release 走 scripts/ci-ok.py verdict）：还在跑的不算绿；同一提交绿过一趟的照旧认；有一趟红的不认
+v1="$(printf '[{"conclusion":""}]' | python3 "$H/scripts/ci-ok.py" verdict)"; v2="$(printf '[{"conclusion":"success"},{"conclusion":""}]' | python3 "$H/scripts/ci-ok.py" verdict)"; v3="$(printf '[{"conclusion":"failure"},{"conclusion":"success"}]' | python3 "$H/scripts/ci-ok.py" verdict)"
+[ -z "$v1" ] && [ "$v2" = success ] && [ "$v3" = '有一趟红的' ] && grep -q 'python3 scripts/ci-ok.py verdict' "$H/scripts/release" && ! grep -q -- '--json conclusion -q' "$H/scripts/release"
+cok "发版认 CI（scripts/release）：这个提交的一趟还在跑、还没有结论，不算绿（$v1|$v2|${v3}）" $?
+# 合以前查“这个提交全绿过没有”（fac land 不重跑 CI 的前提）：这个提交的一趟还在跑，不算全绿，照旧去等它；等不到不合。绿过一趟的才不重跑
+mkb r10; n0=$(cnt); sha10="$(git -C _tmp/wt-r10 rev-parse HEAD)"; cq r10 $'in_progress\n'
+printf '[{"databaseId":777,"headSha":"%s","status":"in_progress","conclusion":""}]' "$sha10" > "$T/ciruns.json"
+CI_RUNS="$T/ciruns.json" CI_SHA="$sha10" CIR bash "$F" land wt-r10 标题-r10 "$T/body"; a=$?
+[ $a -ne 0 ] && ! has "$(cat "$T/o")" '已全绿' && has "$(cat "$T/o")" 'CI 没等到结果，不合并' && ! grep -q '^pr merge' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r10 ]; b=$?
+printf '[{"databaseId":777,"headSha":"%s","status":"completed","conclusion":"success"}]' "$sha10" > "$T/ciruns.json"
+CI_RUNS="$T/ciruns.json" CI_SHA="$sha10" CIR bash "$F" land wt-r10 标题-r10 "$T/body"; c=$?
+[ $c = 0 ] && has "$(cat "$T/o")" '已全绿，不重跑' && [ "$(cnt)" = $((n0+1)) ]; d=$?
+[ $b = 0 ] && [ $d = 0 ]; cok "合以前查这个提交全绿过没有：一趟还在跑的不算全绿，照旧等它、等不到不合；绿过一趟的才不重跑" $?
+for x in r2 r3 r8 r9 r10 c1; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; date +%s > _tmp/factory/last-sweep; true
 
 
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; commit_factory; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md

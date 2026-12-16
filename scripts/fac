@@ -1251,7 +1251,7 @@ next)
   while [ $# -gt 0 ]; do case "$1" in --not) nf="$(fam "${2:-}")"; [ -z "$nf" ] || nots="${nots}${nf} "; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; --type) typ="${2:-}"; [ -n "$typ" ] || die "--type 后面要写类型名，如 --type 小改"; shift; [ $# -eq 0 ] || shift;; --type=*) typ="${1#--type=}"; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>]… [--fast] [--type <类型>]";; esac; done
   mkdir -p "$FD"; touch "$TALLY"
   # 候选：去掉作者那一家和泵排除的家（按家算，可传多个 --not）；额度用完还没恢复的先不选，全都用完了才照旧给一个
-  all="$(engines | while read -r g; do case "$nots" in *" $(fam "$g") "*) ;; (*) echo "$g";; esac; done)"
+  all="$(engines | while read -r g; do case "$nots" in (*" $(fam "$g") "*) ;; (*) echo "$g";; esac; done)"
   # 真只装了一家、排除的也只有作者那家：不卡死，用同一家新开的会话验收（回执标同家验收）。泵还排除了别的家（那家正出毛病）就不退回来
   [ -n "$all" ] || [ "$(wc -w <<<"$nots" | tr -d ' ')" != 1 ] || [ "$(engines | while read -r g; do fam "$g"; echo; done | sed '/^$/d' | sort -u | wc -l | tr -d ' ')" != 1 ] || all="$(engines)"
   # 按项目的代码放在哪分工人：规则后面带 @主机名 的，只对 origin 在那个主机上的项目生效（公司的代码平台和 github.com 分开管）
@@ -1266,7 +1266,7 @@ next)
   ok="$(for g in $all; do cooling "$g" >/dev/null && continue; enginetrial "$g" && continue; nearlimit "$g" >/dev/null && continue; grep -qxF -- "$g" <<<"$capped" && continue; echo "$g"; done)"
   for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; enginetrial "$g" && echo "$g 先不选：工人故障歇够后已有一件在试，成了才恢复" >&2; why="$(nearlimit "$g")" && echo "$g 先不选：$why" >&2; grep -qxF -- "$g" <<<"$capped" && echo "$g 先不选：同时上限满了（账号并发）" >&2; done
   if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
-    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; case "$nots" in *" $(fam "$g") "*) false;; (*) true;; esac && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! enginetrial "$f" && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
+    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; case "$nots" in (*" $(fam "$g") "*) false;; (*) true;; esac && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! enginetrial "$f" && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
     if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
   fi
   if [ -z "$ok" ]; then
@@ -1707,11 +1707,26 @@ PYM
       fi
     elif [ -n "$why" ]; then echo "$stage 失败（rc=${rc}）：${why}，不冷却、不重选" | tee -a "$out/placement.txt" >&2
     else
-      echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
-      python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
-      release_lease; lease_file=""; rm -f "$rf" "$rg_"
-      unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
-      FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      # 连不上/超时这类失败先走和探测同一个判断：机器上占用账里的活心跳还新鲜，或主控机太忙，就不冷却这台机器
+      cnote="$(python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" \
+        --check-log "$out/driver-$stage.log" --root "$ROOT" --stage "$stage" --rc "$rc" 2>/dev/null)"; crc=$?
+      if [ "$crc" = 0 ]; then
+        echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
+        FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      elif [ "$crc" = 3 ]; then
+        echo "$stage 失败（rc=${rc}）：${cnote:-主控机太忙，探测慢}，不冷却 ${place_name}，不换处" | tee -a "$out/placement.txt" >&2
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
+        [ "$rc" = 0 ] && rc=1
+      else
+        echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
+        python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
+        FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      fi
     fi ;;
   esac
   if [ "$drv_notdispatched" = 1 ]; then
