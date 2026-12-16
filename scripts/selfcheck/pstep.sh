@@ -430,7 +430,7 @@ cln; clnef; rm -rf _tmp/wt-pefboth _tmp/factory/pefboth
 
 # pse9. 额度路的重复叫醒（2026-12-16 02 时一件审查 1 小时叫醒 225 次同一句）：只装一家，这件活因为额度退回来、等额度的登记又没了，马上再派再退；
 #       每次“到几点再试”的钟点还不一样，一小时内“额度尽”也只写一条；连着第 4 次那句不一样，照写、停下
-#      （负向核对：wake_fingerprint 不去钟点，第二条“额度尽”出现，红；收尾时又把这件的去重账忘掉，第二条出现，红）
+#      （负向核对：wake_fingerprint 不去钟点，第二条“额度尽”出现，红；append_event 不拦同一句，第二条出现，红）
 cln; clnef
 qjob pefpqout 作者 zcode 0.5 ""
 unhold() { python3 -c 'import json,sys; p=".factory/pump/state.json"; d=json.load(open(p, encoding="utf-8")); d.get("quota_hold",{}).pop(sys.argv[1],None); json.dump(d,open(p,"w",encoding="utf-8"))' "$1"; }
