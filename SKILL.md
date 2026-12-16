@@ -40,7 +40,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 | 验收、给项目建验收手段 | `references/acceptance.md` |
 | 审查代码、方案、成品、PR | `references/review.md` |
 | 修 bug、处理审查或 CI 打回 | `references/bug-fix.md` |
-| 派工、选人、选机器、看进度 | `references/dispatch.md` |
+| 派工、主控和工厂怎么配合 | `references/dispatch.md` |
 | 开分支、变基、合并、几条线撞在一起 | `references/integrate.md` |
 | 发版、上生产、线上出事 | `references/release.md` |
 | 放着通宵自己跑 | `references/overnight.md` |
@@ -83,7 +83,6 @@ fac issue <草稿> [--send]  给工厂提 issue：先查重、给用户看，--s
 fac health [--drop <活名> <工人>]  主线、巡园、合并前/发版前条件、在跑的活、空位，看全；--drop 丢掉远程没拉回的那份
 fac init | resources | cap  建目录 | 探资源 | 看余量
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>
-fac next <角色> [--not <引擎>] [--fast]  选哪家；角色：作者 审查 验收 设计 调研
 fac plan <活名> <引擎> <角色>  预演场所，不登记
 fac factory [local --ack <原话> | rm]  .factory 只放本地：列 | 记 | 撤
 fac add <活名>  核任务书头部，放进队列
