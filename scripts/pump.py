@@ -345,7 +345,7 @@ def queue_add(root, job, src, sets=()):
         print(gmsg, file=sys.stderr)
         return startmod.GATE_EXIT
     if gwarn:
-        print("提示：" + gwarn, file=sys.stderr)
+        print("提示：" + gwarn)
     over = {}
     for s in sets:
         k, sep, v = s.partition("=")

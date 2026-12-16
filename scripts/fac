@@ -939,7 +939,7 @@ land_job() { local jb; jb="$(grep -F "\"role\":\"作者\",\"br\":\"$2\"" "$TALLY
 samefam_who() { local f="$1" who=""; [ -s "$f" ] || return 1; IFS=$'\t' read -r _ _ _ who _ < "$f"; case "$who" in *同家验收*) return 0;; esac; return 1; }
 samefam_receipt() { receipt_parts "$1" ""; [ -n "$R_ZERO" ] || return 1; samefam_who "$FD/receipts/v2-$R_ZERO"; }
 # 任务书头部“风险：”是不是数据、权限、钱、对外接口：同家验收不够，合并前要用户原话
-brief_risk() { local jb="$1" b line; for b in "$FD/$jb/brief.md" "$FD/${jb#wt-}/brief.md"; do [ -s "$b" ] || continue
+brief_risk() { local jb="$1" b line; for b in "$FD/$jb/brief.md" "$FD/${jb#wt-}/brief.md" "$ROOT/.factory/queue/$jb/brief.md" "$ROOT/.factory/queue/${jb#wt-}/brief.md"; do [ -s "$b" ] || continue
   line="$(LC_ALL=C awk 'NR<=16 && (/^风险：/ || /^风险:/) {print; exit}' "$b" 2>/dev/null)"
   [ -n "$line" ] || continue
   printf '%s\n' "$line" | grep -qE '数据|权限|钱|对外接口|付费|收费' && { printf '%s' "$line"; return 0; }
