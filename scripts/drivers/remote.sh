@@ -585,6 +585,11 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
   # kit 只用自己的副本：引擎脚本所在目录整个推过去，副本里写死的主控机绝对路径改写成远程 kit 路径
   kittmp="$(mktemp -d)"; trap 'rm -rf "$kittmp"' EXIT
   cp -r "$EPDIR/." "$kittmp/" 2>/dev/null || cp "$EP" "$kittmp/"
+  # 启动脚本可以是本机 engines/ 里的符号链接（变体：同一个 CLI 配另一个名字）：kit 里放解开的正文，不指向主控机路径；
+  # 共用层（engine-lib、转发、安全头）在符号链接目标旁边，本地 engines/ 目录里没有，要补上
+  bn_ep="$(basename "$EP")"; rm -f "$kittmp/$bn_ep"; cp -L "$EP" "$kittmp/$bn_ep" || { echo "启动脚本拷不进 kit：$EP" >&2; rm -rf "$kittmp"; exit 1; }
+  EPREAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$EP" 2>/dev/null)"; EPREALDIR="$(dirname "$EPREAL" 2>/dev/null)"
+  for ef in engine-lib.sh engine-relay.py engine-prompt.py engine-classify.py safety-header.md; do [ -f "$EPREALDIR/$ef" ] && cp "$EPREALDIR/$ef" "$kittmp/$ef" 2>/dev/null; done
   EPLOG="$(cd "$(dirname "$EP")" && pwd)"   # 没解开符号链接的写法：macOS 的临时目录在 /var → /private/var，脚本里写的是这一种
   python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" "$ENG" "$EPLOG" <<'PYREW' || { echo "kit 清单收集失败，push 停下" >&2; exit 1; }
 import os,sys,re,shutil
@@ -670,7 +675,9 @@ PYREW
   # runner 起工人时照写的 timeout 在 kit 里找系统没有的，走这份）。推到远程的临时目录，
   # 检查能执行了再整体换名：别人要么看到旧的一份、要么看到新的一份，看不到半份。两件同时往同一处推，各推各的临时目录，换名那一步加锁，谁也不嵌进谁、
   # 谁也不盖谁（下面 swap 里）
-  { [ -f "$kittmp/engine" ] || cp "$kittmp/$(basename "$EP")" "$kittmp/engine"; } && cp "$HERE/remote-runner.sh" "$kittmp/runner" && cp "$HERE/../engines/fac-path.sh" "$kittmp/fac-path.sh" && mkdir -p "$kittmp/compat" && cp -r "$HERE/../compat/." "$kittmp/compat/" || { echo "kit 凑不齐，push 停下" >&2; exit 1; }
+  # engine 是启动脚本正文，前面补一行导出工人名：远程 runner 调的是固定名字 engine，变体（pi-free 这类）靠这一行仍读自己的 engines.d 配置
+  qeng="$(printf '%s' "$ENG" | sed "s/'/'\\''/g")"
+  { printf "export FACENG_NAME='%s'\n" "$qeng"; cat "$kittmp/$(basename "$EP")"; } > "$kittmp/engine.new" && mv "$kittmp/engine.new" "$kittmp/engine" && chmod +x "$kittmp/engine" && cp "$HERE/remote-runner.sh" "$kittmp/runner" && cp "$HERE/../engines/fac-path.sh" "$kittmp/fac-path.sh" && mkdir -p "$kittmp/compat" && cp -r "$HERE/../compat/." "$kittmp/compat/" || { echo "kit 凑不齐，push 停下" >&2; exit 1; }
   ktmp="$KIT.new.$$"
   xfer rsync -a "$kittmp/" "$H:$ktmp/" || { rm -rf "$kittmp"; exit 1; }
   rm -rf "$kittmp"

@@ -1,5 +1,23 @@
 #!/usr/bin/env bash
-# Devin CLI 当工人。参数：工作树 任务书 输出目录 限时秒数。约定见 README.md。
+# Devin CLI 当工人。参数：工作树 任务书 输出目录 限时秒数；--probe <命令> 在工人环境里探工具。共用部分在 engine-lib.sh，机器配置在 ~/.config/factory/engines.d/devin.env。
+# 用的命令：devin
 set -u
-cd "$1" || exit 2; mkdir -p "$3"
-timeout "$4" devin --permission-mode dangerous --respect-workspace-trust false ${FAC_DEVIN_MODEL:+--model "$FAC_DEVIN_MODEL"} --prompt-file "$2" -p < /dev/null > "$3/stdout.txt" 2> "$3/stderr.txt"
+_self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
+  case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")" && pwd -P; }
+FACENG_LIBDIR="$(_self)"; fp="${FAC_PATH_SH:-$FACENG_LIBDIR/fac-path.sh}"; . "$fp"; fac_path
+. "$FACENG_LIBDIR/engine-lib.sh"
+faceng_init devin "${3:-}" || exit $?
+if [ "${ENGINE_LEGACY:-0}" = 1 ]; then
+  cd "$1" || exit 2; mkdir -p "$3"
+  timeout "$4" devin --permission-mode dangerous --respect-workspace-trust false ${FAC_DEVIN_MODEL:+--model "$FAC_DEVIN_MODEL"} --prompt-file "$2" -p < /dev/null > "$3/stdout.txt" 2> "$3/stderr.txt"
+  exit $?
+fi
+if [ "${1:-}" = --probe ]; then faceng_probe "${2:-:}"; exit $?; fi
+[ $# -ge 4 ] || { echo "用法：devin <工作树> <任务书> <输出目录> <秒>，或 devin --probe <命令>" >&2; exit 2; }
+mkdir -p "$3/tmp" || exit 2
+# 先让共用层生成补齐安全规则后的提示文件，路径固定，限流重跑仍用同一份
+faceng_prompt "$2" "$3" || exit 2
+args=(--permission-mode dangerous --respect-workspace-trust false)
+[ -n "${ENGINE_MODEL:-}" ] && args+=(--model "$ENGINE_MODEL")
+args+=(--prompt-file "$FACENG_PROMPT" -p)
+faceng_run "$1" "$2" "$3" "$4" nostdin "$ENGINE_CMD" "${args[@]}"
