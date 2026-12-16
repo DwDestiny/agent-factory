@@ -132,11 +132,14 @@ if (miss.length) process.stdout.write("没抓到：" + miss.join("；") + "\n");
 if (fp.length) process.stdout.write("误报的：" + fp.join("；") + "\n");
 process.exit(bad ? 1 : 0);
 JS
-[ "$have_node" = 1 ] && node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
-[ "$have_node" = 1 ] && [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 19 种埋的毛病都抓到，18 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
-# 负向核对：把“没有省略号算卡点”改坏，d1 红
-sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
-[ "$have_node" = 1 ] && node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; [ $? = 1 ] && has "$(cat "$T/um/bad.out")" 'd1 人名横向截断'; ok "量数负向核对：把“没有省略号算卡点”改坏，用例红" $?
+if [ "$have_node" = 1 ]; then   # 没有 node 的机器开头说过跳过，靠它的这几项不报（退出码改对以后，不留这一手会红）
+  node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
+  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 19 种埋的毛病都抓到，18 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
+  # 负向核对：把“没有省略号算卡点”改坏，d1 红
+  sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
+  node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; r=$?
+  [ $r = 1 ] && has "$(cat "$T/um/bad.out")" 'd1 人名横向截断'; r=$?; ok "量数负向核对：把“没有省略号算卡点”改坏，用例红" $r
+fi
 # 核对：同屏同位置对上算量到；量过了没有算编造、记到那家名下；没法量、没量过的屏、控制台、宽屏上的点击区域、没写位置的算要人看；没人提的补成意见
 cat > "$T/um/measure.json" <<'J'
 [{"page":"home","state":"","width":1440,"kind":"clipped","selector":"#name","text":"王小明","box":[10,10,60,20],"detail":"横向截断 18px，没有省略号","level":"卡点"},
