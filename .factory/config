@@ -2,5 +2,7 @@
 FAC_BASE=beta
 # fac land 推的是功能分支，不在 CI 的 push 触发名单里：由 fac 手动触发这个工作流
 FAC_CI_WORKFLOW=check.yml
+# 检查那道推的临时检查分支前缀：本仓库的 check.yml 只认 ci/**（工作流 on.push.branches 里写着），推 fac-check/ 不会跑
+FAC_CI_PREFIX=ci/
 # 本仓库是纯命令行工具，验收不在网页上点：声明 FAC_UI=no，验收任务书可以不写“需要：界面验收/无界面”那一行（规则见 scripts/places/README.md「这件活要什么」）
 FAC_UI=no

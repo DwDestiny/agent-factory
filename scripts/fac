@@ -583,7 +583,7 @@ load_lines() { local ev="$1" ro="$2" pl="${3:-}" ty="${4:-}" c0="$5" c1="$6" t0 
 tmp_real() { local w="$1" role="$2"
   case "$(git -C "$w" ls-tree HEAD -- _tmp 2>/dev/null)" in 120000*) die "分支里的 _tmp 是软链接：远程新克隆会跟着它写到、删到别处去。git rm _tmp 提交了再派";; esac
   [ "$role" != 验收 ] || [ ! -L "$w/_tmp" ] || die "工作树的 _tmp 是软链接（$w/_tmp）：验收证据会写到工作树外面去。换成真目录再派"; }
-premise_gate() { local k="$1" job="$2" n fp rec rn stale=""; n="$(LC_ALL=C awk -F'\t' -v k="$k" '$3==k && $5!="VERIFIED" && $6!="环境失败"{c++}END{print c+0}' "$FD/accepts.tsv" 2>/dev/null)"
+premise_gate() { local k="$1" job="$2" n fp rec rn stale=""; n="$(LC_ALL=C awk -F'\t' -v k="$k" '$3==k && $5!="VERIFIED" && $6!="环境失败" && $6!="没结论"{c++}END{print c+0}' "$FD/accepts.tsv" 2>/dev/null)"
   [ "${n:-0}" -ge 2 ] || return 0
   printf '共同前提闸：%s 已经 %s 轮验收没过，这是第 %s 次，不许原样再派。三条规矩：环境失败不算一轮，修环境重跑；常规测试不做耗时判断；第 3 轮还不过先反查任务书和方案，同处错两次换层（references/bug-fix.md）。\n' "$k" "$n" "$((n+1))"
   if [ -s "$FD/$job/premise.md" ]; then fp="$(hash12 < "$FD/$job/premise.md")"
@@ -2143,6 +2143,11 @@ PYSEL
   # 和执行那台机器结束时的负载。不按退出码一概而论：工人契约只说失败退非零，本地工人自己退 75 未必是“没派出去”，照算一轮。行尾记上，数验收轮次时不算
   envwhy="$(cat "$(round_result "$job" | awk -F'\t' '{print $3}')/envfail" 2>/dev/null)"
   env=""; [ -z "$envwhy" ] || env=环境失败; [ "$busy" = 0 ] || { env=环境失败; [ -n "$envwhy" ] || envwhy="验收结束时${pl}负载 ${l1}，超过核数 ${n1}"; }
+  # 算不算一轮（#72）：工人没启动、被主控或调度停掉、没有结论的，都不算一轮没过（行尾记“没结论”，premise_gate 不数）
+  stopwhy=""
+  case "$rc" in 129|130|143) stopwhy="被主控或调度停掉（退出 ${rc}）";; 124) stopwhy="限时到了被掐断（退出 ${rc}）";; esac
+  if [ -z "$stopwhy" ] && [ -f "$o/handover.md" ]; then case "$(sed -n 's/^- 怎么停的：//p' "$o/handover.md" 2>/dev/null | head -1)" in stopped) stopwhy="被主控或调度停掉";; cutoff) stopwhy="限时到了被掐断";; esac; fi
+  [ ! -e "$o/not-sent" ] || stopwhy="${stopwhy:-工人没启动（没派出去）}"
   # 三种结果各说各的：证据没拉回 / 拉回来了但没有这一轮的 verdict / verdict 有但轮次不对
   npwhy=""; plugin_drv=0
   case "$pdrv" in ""|"$HERE/drivers/remote.sh") ;; *) plugin_drv=1;; esac
@@ -2198,6 +2203,9 @@ EOFTRI
     else v=INCONCLUSIVE; why="结果表结论是 ${form_status}，不是 PASS/FAIL"; fi
   fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
+  if [ -z "$env" ] && [ "$v" != "VERIFIED" ] && { [ -n "$stopwhy" ] || [ "$v" = "INCONCLUSIVE" ]; }; then
+    env="没结论"; envwhy="${envwhy:-${stopwhy:-$why}}"; [ -n "$envwhy" ] || envwhy="没写出能认的结论"
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" "$(brkey "$src")" "$([ -n "$samefam" ] && echo 同家验收)" > "$rec"
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
@@ -2223,7 +2231,7 @@ EOFTRI
   ch="$(git -C "$w" diff --name-only "$sha" -- . ':(exclude)_tmp/evidence' && git -C "$w" ls-files -o --exclude-standard -- . ':(exclude)_tmp/evidence' || echo "（git 没跑成，看不清动没动过）")"; [ -n "$ch" ] && printf '验收人动过这些文件（动到产品代码，这次验收就不作数）：\n%s\n' "$ch"
   [ -z "$VSAY" ] || echo "$VSAY"
   [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 ${n1}（${pl}）；起止负载在 $ev/load.txt"
-  [ -z "$env" ] || echo "记了一笔${env}（${envwhy}）：这一轮不算一轮，修好环境重跑"
+  [ -z "$env" ] || echo "记了一笔${env}（${envwhy}）：这一轮不算一轮没过，修好环境重跑"
   echo "== 验收 ${job}：${v}（$eng 验 $au 写的，$n 份证据，${ev}）${samefam:+（同家验收）}${why:+。记 INCONCLUSIVE：$why}${conf:+。$conf}"
   if [ "$v" = VERIFIED ] && [ $rc -eq 0 ]; then
     if [ "$short" = 1 ]; then
