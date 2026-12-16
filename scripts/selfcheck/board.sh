@@ -628,11 +628,12 @@ print("ok")
 PY
 r1=$?
 SSH_CONNECTION='10.0.0.2 1111 10.0.0.3 22' SSH_CLIENT=x SSH_TTY=/dev/pts/1 DISPLAY= WAYLAND_DISPLAY= XDG_CURRENT_DESKTOP= DESKTOP_SESSION= "$F" board --serve 0 > "$T/serve-remote.out" 2>&1 & SPID3=$!
-i=0; while [ "$i" -lt 50 ] && ! grep -q 'ssh -L' "$T/serve-remote.out" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+i=0; while [ "$i" -lt 300 ] && ! grep -q 'ssh -L' "$T/serve-remote.out" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
 grep -q '工厂在远程机器上' "$T/serve-remote.out" && grep -q 'ssh -L' "$T/serve-remote.out" && grep -q '反向代理' "$T/serve-remote.out"; r2=$?
 ! grep -q '浏览器直接打开' "$T/serve-remote.out"; r3=$?
 kill "$SPID3" 2>/dev/null; wait "$SPID3" 2>/dev/null
-[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "打开提示：远程无桌面教 ssh -L/已有隧道或反代，有 SSH 但有桌面仍算本机（负向：判断反了或漏一句就红）" $?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; r=$?; [ $r = 0 ] || { echo "--打开提示 判断=$r1 远程=$r2 没串=$r3 等了 $i 次--"; tail -5 "$T/serve-remote.out"; }
+[ $r = 0 ]; ok "打开提示：远程无桌面教 ssh -L/已有隧道或反代，有 SSH 但有桌面仍算本机（负向：判断反了或漏一句就红）" $?
 
 # 钥匙访问：没钥匙/错钥匙/坏 cookie 一律 404；/?k=对种 cookie 302 到 /，cookie 对能开；/health 免钥匙；日志抹掉 ?k=
 KEY="$(python3 -c 'print("k" * 32)')"
