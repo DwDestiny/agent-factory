@@ -101,7 +101,7 @@ pj="$T/proj/pj"; git init -q --bare "$T/pj.git"; git clone -q "$T/pj.git" "$pj" 
 git -C "$pj" add -A; git -C "$pj" commit -qm init; git -C "$pj" push -q origin HEAD:main; git -C "$pj" fetch -q origin
 o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r1=$?
 [ "$r1" = 0 ] && grep -q "$pj" "$DD/projects" && has "$o" "已登记" && ! has "$o" "主检出的 .factory"; a=$?
-git -C "$pj" checkout -q -b side
+git -C "$pj" checkout -q -b side; echo '# side' >> "$pj/.factory/config"; git -C "$pj" add .factory/config; git -C "$pj" commit -qm side配置不同
 o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r2=$?
 [ "$r2" = 0 ] && has "$o" "已在册" && has "$o" "主检出现在 side，不是 main：切回 main" && has "$o" '绕过：项目配置 <理由>' && has "$o" "队列里排着也派不出去"; b=$?
 git -C "$pj" checkout -q main
@@ -437,7 +437,7 @@ stop_disp
 #     一轮完干净退出；前台跑的说重新起一次，systemd 装的（单元带 --service）只说会拉起新的
 # 负向：只盯 dispatch.py → 动了 pump.py 不退出，两条都红
 vs="$T/vskill"; mkdir -p "$vs/scripts/engines"
-for f in dispatch.py placing.py places.py pump.py fac; do cp "$H/scripts/$f" "$vs/scripts/"; done
+for f in dispatch.py placing.py places.py pump.py enginefault.py fac; do cp "$H/scripts/$f" "$vs/scripts/"; done
 cp "$H/scripts/engines/fac-path.sh" "$vs/scripts/engines/"   # places.py 进口时要读它
 printf '# x\n> 9.9.8 · t\n' > "$vs/SKILL.md"
 reset_disp
@@ -573,8 +573,8 @@ mk_skill() {   # 一次性小 skill 仓库：9.9.8 是“现在”，9.9.9 是�
   local src="$T/sksrc"
   rm -rf "$src" "$T/sk.git"; mkdir -p "$src"; cd "$src" || exit 2
   git init -q .; mkdir -p scripts assets/commands scripts/engines
-  cp "$H/scripts/update.sh" "$H/scripts/fac" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/dispatch.py" scripts/
-  cp "$H/scripts/engines/fac-path.sh" scripts/engines/   # disp_alive 进口 dispatch→placing→places，places 进口时读它
+  cp "$H/scripts/update.sh" "$H/scripts/fac" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/dispatch.py" "$H/scripts/enginefault.py" scripts/
+  cp "$H/scripts/engines/fac-path.sh" scripts/engines/   # disp_alive 进口 dispatch→enginefault/placing→places，places 进口时读它
   cp -r "$H/scripts/compat" "$H/scripts/places" scripts/
   cp "$H/fac" .; cp "$H/.gitignore" . 2>/dev/null || :
   printf '# x\n> 9.9.8 · t\n## 命令\nfac run x\n' > SKILL.md

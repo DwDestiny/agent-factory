@@ -254,14 +254,85 @@ FAKE_MODE=motd PL --now > "$T/o" 2>&1
 a=0; for h in pn1 pn2 pn3; do grep "^$h" "$T/o" | grep -q 构建 || a=1; done
 [ "$a" = 0 ] && [ "$(wc -l < "$SSH_LOG" | tr -d " ")" -ge 3 ] && ! grep -q 'nf=0' "$SSH_LOG"; ok "3 台登记全探到、每次 ssh 都带 -n" $?
 
-# 4. 连不上进冷却：冷却期内不再探，表里按实际冷却时长写；90 秒不真等，直接把缓存时间拨回 91 秒试过期
-#    （负向核对：冷却判断改回去，第二次又发起 ssh；环境变量不认，拨回 91 秒也还不重探，这条都红）
+# 4. 连不上进冷却：第一次失败只冷却 60 秒，冷却期内不再探，表里写还剩多少秒再试；过期靠拨缓存时间戳验
+#    （负向核对：冷却判断改回去，第二次又发起 ssh；第一次就冷却 5 分钟，提示不是 60 秒；拨回 61 秒还不重探，这条都红）
 rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
 FAKE_MODE=fail PL --now >/dev/null 2>&1; n1=$(wc -l < "$SSH_LOG" | tr -d ' ')
 FAKE_MODE=motd PL --now > "$T/o" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' ')
-python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]-=91; json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/pn1"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]-=61; json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/pn1"
 FAKE_MODE=motd PL --now >/dev/null 2>&1; n3=$(wc -l < "$SSH_LOG" | tr -d ' ')
-grep '^pn1' "$T/o" | grep -q '冷却中（90 秒内不再探）' && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ] && [ "$n3" -gt "$n2" ]; ok "连不上进冷却，冷却期内不再探，提示写实际冷却时长；过期靠拨缓存时间戳验" $?
+grep '^pn1' "$T/o" | grep -qE '冷却中（[0-9]+ 秒后再试）' && [ "$n1" -ge 1 ] && [ "$n2" = "$n1" ] && [ "$n3" -gt "$n2" ]; ok "连不上进冷却（第一次只 60 秒），冷却期内不再探，提示写还剩多少秒再试；过期靠拨缓存时间戳验" $?
+pcstat() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("state"), int(d.get("fails") or 0), int(d.get("cooldown") or 0))' "$HOME/.config/factory/probe/$1"; }   # 这处缓存的 状态 连着几次 这一轮冷却多少秒
+pcage() { python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]-=float(sys.argv[2]); json.dump(d,open(p,"w"))' "$HOME/.config/factory/probe/$1" "${2:-61}"; }   # 把这处的探测时间拨回几秒
+
+# 4p. 连着探不到按次数冷却：第一次 60 秒，第二次还是 60 秒，连着第三次才满冷却；探到一次就重新数
+#     （负向核对：第一次就满冷却，拨回 61 秒那两次都不再探、次数停在 1，红；次数不累加，第三次还是 60，红；探到了不清零，最后又是满冷却，红）
+printf 'pseq host f1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+FAKE_MODE=fail PL --now > "$T/o" 2>&1; s1="$(pcstat pseq)"; c1=$(wc -l < "$SSH_LOG" | tr -d ' ')
+grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s1" = "unreachable 1 60" ] && [ "$c1" = 2 ]; a=$?   # 立刻拒接：马上用两倍限时再探一次，也不通
+FAKE_MODE=fail PL --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '冷却中（60 秒后再试）'; b=$?
+pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; s2="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s2" = "unreachable 2 60" ]; c=$?
+pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; s3="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，90 秒后再试' && [ "$s3" = "unreachable 3 90" ]; d=$?   # 自检里满冷却是 90 秒
+pcage pseq 61; FAKE_MODE=fail PL --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '冷却中（29 秒后再试）'; e=$?   # 满冷却里拨回 61 秒还在冷，不再探
+pcage pseq 91; FAKE_MODE=motd PL --fresh --now > "$T/o" 2>&1; grep '^pseq' "$T/o" | grep -q '构建'; f=$?   # 满冷却过了，探通了
+FAKE_MODE=fail PL --fresh --now > "$T/o" 2>&1; s4="$(pcstat pseq)"; grep '^pseq' "$T/o" | grep -q '连不上，60 秒后再试' && [ "$s4" = "unreachable 1 60" ]; g=$?
+[ "${a}${b}${c}${d}${e}${f}${g}" = 0000000 ]; r=$?; [ "$r" = 0 ] || { echo "--4p ${s1}|${s2}|${s3}|${s4} ${a}${b}${c}${d}${e}${f}${g}--"; grep '^pseq' "$T/o"; }
+ok "连着探不到按次数冷却：前两次 60 秒、第三次才满冷却，探到一次重新数" "$r"
+
+# 4q. 同一轮两台以上同时超时、或主控机自己 steal 高：按主控机慢处理——不冷却，表里写“主控机太忙，探测慢”，下一轮照旧探
+#     （负向核对：两台同时超时各按连不上冷却，前半红、下一轮不再探；主控机 steal 高时单台超时照旧冷却，后半红）
+printf 'psl1 host f1\npsl2 host f2\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+SSH_DELAY=15 FAC_PROBE_TIMEOUT=0.5 FAKE_MODE=motd PL --now > "$T/o" 2>&1; n1=$(wc -l < "$SSH_LOG" | tr -d ' ')
+SSH_DELAY=15 FAC_PROBE_TIMEOUT=0.5 FAKE_MODE=motd PL --now > "$T/o2" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' ')
+a=0; for h in psl1 psl2; do grep -h "^$h" "$T/o" "$T/o2" | grep -q '主控机太忙，探测慢' || a=1; done
+[ "$a" = 0 ] && ! grep -E '^psl' "$T/o" | grep -q '连不上' && [ "$n1" = 4 ] && [ "$n2" = 8 ]; a=$?   # 每台两轮各探了两次：没进冷却
+printf 'psl3 host f3\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+SSH_DELAY=15 FAC_PROBE_TIMEOUT=0.5 FAC_SELF_STEAL=50 FAKE_MODE=motd PL --now > "$T/o3" 2>&1; n3=$(wc -l < "$SSH_LOG" | tr -d ' ')
+SSH_DELAY=15 FAC_PROBE_TIMEOUT=0.5 FAC_SELF_STEAL=50 FAKE_MODE=motd PL --now > "$T/o4" 2>&1; n4=$(wc -l < "$SSH_LOG" | tr -d ' ')
+grep -h '^psl3' "$T/o3" "$T/o4" | grep -q '主控机太忙，探测慢' && ! grep -h '^psl3' "$T/o3" "$T/o4" | grep -q '连不上' && [ "$n3" = 2 ] && [ "$n4" = 4 ]; b=$?   # 只有一台超时，但主控机 steal 高：一样不冷却
+rm -rf "$HOME/.config/factory/probe"
+[ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--4q ${n1}/${n2} ${n3}/${n4}--"; grep -hE '^psl' "$T/o" "$T/o2" "$T/o3" "$T/o4"; }
+ok "同一轮两台以上同时超时、或主控机 steal 高：按主控机慢处理，不冷却，写“主控机太忙，探测慢”" $r
+
+# 4r. 真的连不上（立刻拒接）照旧冷却：主控机忙也不按慢处理，冷却里不再探，每轮不拖慢
+#     （负向核对：拒接也走主控机慢那条不冷却，第二次照样发起 ssh、表里不写连不上，红）
+printf 'pref host f1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"; : > "$SSH_LOG"
+FAC_SELF_STEAL=50 FAKE_MODE=fail PL --now > "$T/o" 2>&1; n1=$(wc -l < "$SSH_LOG" | tr -d ' ')
+t0=$(date +%s); FAC_SELF_STEAL=50 FAKE_MODE=fail PL --now > "$T/o2" 2>&1; n2=$(wc -l < "$SSH_LOG" | tr -d ' '); t1=$(date +%s)
+grep -h '^pref' "$T/o" "$T/o2" | grep -q '连不上，60 秒后再试' && grep -h '^pref' "$T/o2" | grep -q '冷却中（60 秒后再试）' && [ "$n1" = 2 ] && [ "$n2" = 2 ] && [ $((t1 - t0)) -le 5 ]; a=$?
+[ "$a" = 0 ] || { echo "--4r ${n1}/${n2} $((t1 - t0))s--"; grep -h '^pref' "$T/o" "$T/o2"; }
+ok "真的连不上（立刻拒接）照旧冷却：主控机忙也不放宽，冷却里不再探" "$a"
+
+# 4s. fac run 传文件、开跑那几步连不上时，冷却走探测同一个判断：这处上有活、心跳新鲜，或主控机太忙，就不冷却这台机器
+#     （负向核对：日志里有“连不上”就一律冷却，前两条红；材料、沙箱探测、推送必败这类失败也算连不上，后两条红）
+rm -rf "$HOME/.config/factory/leases" "$HOME/.config/factory/probe"; mkdir -p "$HOME/.config/factory/leases" "$T/vroot"
+python3 - "$H" "$T/vroot" <<'PYV'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import places
+CF=places.CFG; root=sys.argv[2]; os.environ.pop("FAC_SELF_STEAL",None)
+def lease(job):
+    with open(os.path.join(CF,"leases",job),"w") as f:
+        f.write('{"place":"fh","job":"%s","engine":"zcode"}\n' % job)
+def beat(job,ago):
+    d=os.path.join(root,"_tmp","factory",job,"out-zcode"); os.makedirs(d,exist_ok=True)
+    open(os.path.join(d,"heartbeat"),"w").write("%d 3 1200 abc\n" % int(time.time()-ago))
+def unlease():
+    for x in os.listdir(os.path.join(CF,"leases")): os.unlink(os.path.join(CF,"leases",x))
+V=places.stage_failure_verdict; conn="ssh: connect to host fh port 22: Connection timed out"
+beat("vj",60); lease("vj")
+a=V("fh",conn,255,root,"push")=={"cool":False,"note":places.TIMEOUT_ALIVE_NOTE}
+beat("vj",600)
+b=V("fh",conn,255,root,"push")=={"cool":True,"note":""}
+unlease(); os.environ["FAC_SELF_STEAL"]="50"
+c=V("fh","",124,root,"start")=={"cool":False,"note":places.MASTER_SLOW_NOTE}
+os.environ["FAC_SELF_STEAL"]="0"; lease("vj"); beat("vj",60)
+d=V("fh","推送必败：远程 origin 拒收",1,root,"push")=={"cool":True,"note":""} and V("fh","zcode 的 --probe 退出 3：沙箱里看得到什么不知道",1,root,"prepare")=={"cool":True,"note":""}
+sys.exit(0 if all((a,b,c,d)) else 1)
+PYV
+r=$?; [ "$r" = 0 ] || echo "--4s--"
+ok "fac run 传文件、开跑连不上时冷却走探测同一个判断：心跳新鲜或主控机太忙就不冷却，别的失败照旧冷却" "$r"
+rm -rf "$HOME/.config/factory/leases" "$HOME/.config/factory/probe" "$T/vroot"
 
 # 4b. 动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间（负向核对：整份冻 24 小时不会重探，动静态一起刷会把 4 核变成 99 核，都不对）
 mkprobe 'pcache host fh'

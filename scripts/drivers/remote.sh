@@ -97,7 +97,7 @@ pullrs() {
   done
   return "$rc"
 }
-rsh_t() { local t="$1" script="$2" b64; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); timeout "$t" ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; }   # rsh_t <秒> <脚本>：这条远程命令自己的上限
+rsh_t() { local t="$1" script="$2" b64 rc; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); timeout "$t" ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; rc=$?; case "$rc" in 124|255) echo "连不上：${t} 秒内没返回或 ssh 连接失败（退出 ${rc}）" >&2;; esac; return "$rc"; }   # rsh_t <秒> <脚本>：这条远程命令自己的上限
 rsh() { rsh_t "$T_SSH" "$1"; }   # 一条带 -n 的远程命令，到点算失败
 # 复用主连接（ssh 配置里有 ControlPath）的验活：-O check 只问本机的 socket，主连接底下的 TCP 断了它照样报活，后面每条 ssh 都卡在死连接上（真机出过）。
 # 所以先发一条带超时的真命令；不活就 -O exit 拆掉失效的旧主连接（插件通道再让它重备一次）重验，还不活就停下，远程那头什么都没动。

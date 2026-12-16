@@ -105,8 +105,10 @@ fam() { local cur="${1:-}" next path=" " tier=0 x min cyc seen
     fi
     echo "$cur"; return 0
   done; }
-# 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；过了点自动失效
-cooling() { local t w; read -r t w 2>/dev/null < "$CFG/cooldown/$1" || return 1; case "$t" in ''|*[!0-9]*) return 1;; esac; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（${w:-额度用完}）"; }
+# 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；工人故障也按家写进同一套（scripts/enginefault.py）；过了点自动失效
+cooling_file() { local t w; read -r t w 2>/dev/null < "$CFG/cooldown/$1" || return 1; case "$t" in ''|*[!0-9]*) return 1;; esac; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（${w:-额度用完}）"; }
+cooling() { cooling_file "$1" && return 0; local f; f="$(fam "$1")"; [ -n "$f" ] && [ "$f" != "$1" ] && python3 "$HERE/enginefault.py" fault-cooling "$f" 2>/dev/null; }
+enginetrial() { python3 "$HERE/enginefault.py" trial-active "$1" >/dev/null 2>&1; }
 # 额度快用完：最近一次限流（启动脚本留下的 ratelimit.txt，哪怕这次最后做完了）或这轮没写恢复时间就退的 quota-exhausted，记在 near-limit/<工人>，一段时间内先给别家
 nearlimit() { local t="" w="" now win; now=$(date +%s); win="${FAC_NEAR_LIMIT_S:-1800}"; case "$win" in ''|*[!0-9]*) win=1800;; esac
   read -r t w 2>/dev/null < "$CFG/near-limit/$1" || :
@@ -199,7 +201,7 @@ scope_missing() { local s; s="$(scope_file)"; [ -f "$s" ] && return 1; [ -n "${F
 scope_require() { local e; e="$(scope_missing)" && die "$e"; return 0; }
 die() { echo "$*" >&2; exit 2; }
 # .factory 里的运行态清单只放这一处：queue 是泵的进出队，pump 是泵的状态。别的 .factory 文件就算被 .gitignore 排除，也照算没入库。
-factory_runtime_dirs='queue pump'
+factory_runtime_dirs='queue pump start.json'   # start.json 是 fac start 的运行记录，不算项目配置没入库
 factory_excludes() { local d; for d in $factory_runtime_dirs; do printf ':(exclude).factory/%s\n' "$d"; done; }
 factory_tree_has() { git -C "$ROOT" ls-tree -r --name-only "$1" -- .factory 2>/dev/null | while read -r f; do
   for d in $factory_runtime_dirs; do case "$f" in ".factory/$d"|".factory/$d/"*) continue 2;; esac; done; echo x; break; done | grep -q .; }
@@ -216,7 +218,7 @@ factory_local() { local r p rest; [ -s "$CFG/factory-local" ] || return 1; r="$(
 factory_local_missing() { local f miss=""; for f in rules.md config; do [ -s "$ROOT/.factory/$f" ] || miss="${miss:+${miss}、}$f"; done; printf '%s' "$miss"; }
 # 主检出读的 .factory 是不是主线那份。输出一行一条：branch/local/remote；不适用或一致就不输出。远端拿不到时跳过 remote，不报错。
 # 声明了只放本地的项目不和主线比，只查本地那份齐不齐（thin）；可 HEAD 或 origin/FAC_BASE 上有一份 .factory 就是两头打架（both），下面照没声明的接着比、照拦
-factory_sync() { local br st n ex loc
+factory_sync() { local br st n ex loc has_head=0 rdiff=0
   if loc="$(factory_local)"; then
     if ! factory_tree_has HEAD && { ! factory_fetch || ! factory_tree_has "origin/$BASE"; }; then
       loc="$(factory_local_missing)"; [ -z "$loc" ] || printf 'thin\t%s\n' "$loc"; return 0; fi
@@ -224,7 +226,18 @@ factory_sync() { local br st n ex loc
   st="$(git -C "$ROOT" status --porcelain --ignored --untracked-files=all -- .factory $(factory_excludes) 2>/dev/null)"
   [ -n "$st" ] || git -C "$ROOT" ls-files -- .factory $(factory_excludes) 2>/dev/null | grep -q . || factory_tree_has HEAD || factory_tree_has "origin/$BASE" || return 0
   br="$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)"
-  [ "$br" = "$BASE" ] || printf 'branch\t%s\n' "${br:-游离 HEAD}"
+  git -C "$ROOT" rev-parse -q --verify HEAD >/dev/null && has_head=1 || has_head=0
+  # 只有内容真的和主线不一样才算冲突：主检出停在别的分支、但 .factory 和 origin/BASE 一字不差，不算打架
+  if [ $has_head = 1 ] && factory_fetch; then
+    if factory_tree_has "origin/$BASE"; then
+      git -C "$ROOT" diff --quiet HEAD "origin/$BASE" -- .factory $(factory_excludes) 2>/dev/null || rdiff=1
+    else
+      factory_tree_has HEAD && rdiff=1
+    fi
+  elif [ $has_head = 1 ] && ! factory_tree_has "origin/$BASE"; then
+    factory_tree_has HEAD && rdiff=1
+  fi
+  if { [ "$br" != "$BASE" ] && { [ -n "$st" ] || [ "$rdiff" = 1 ]; }; }; then printf 'branch\t%s\n' "${br:-游离 HEAD}"; fi
   if [ -n "$st" ]; then
     if ! git -C "$ROOT" ls-files -- .factory $(factory_excludes) 2>/dev/null | grep -q . && git -C "$ROOT" check-ignore -q .factory 2>/dev/null; then
       printf 'ignored\t\n'
@@ -233,9 +246,13 @@ factory_sync() { local br st n ex loc
       printf 'local\t%s 个文件（%s）\n' "$n" "$ex"
     fi
   fi
-  if git -C "$ROOT" rev-parse -q --verify HEAD >/dev/null && factory_fetch; then
-    git -C "$ROOT" diff --quiet HEAD "origin/$BASE" -- .factory $(factory_excludes) 2>/dev/null || printf 'remote\t\n'
-  fi; }
+  [ "$rdiff" = 0 ] || printf 'remote\t\n'; }
+# 能自动对齐的直接对齐：主检出在 BASE 上、.factory 没有本地改动、只是落后远端主线，快进一次；对齐后重查
+factory_align() { local br st; br="$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)"; [ "$br" = "$BASE" ] || return 1
+  factory_fetch || return 1
+  st="$(git -C "$ROOT" status --porcelain --untracked-files=all -- .factory $(factory_excludes) 2>/dev/null)"; [ -z "$st" ] || return 1
+  git -C "$ROOT" merge-base --is-ancestor HEAD "origin/$BASE" 2>/dev/null || return 1
+  git -C "$ROOT" merge -q --ff-only "origin/$BASE" >/dev/null 2>&1 || return 1; return 0; }
 factory_explain() { local k v; while IFS=$'\t' read -r k v || [ -n "$k" ]; do case "$k" in
   branch) if base_missing; then printf '主检出现在 %s，不是 %s；FAC_BASE=%s 可能拼错，本地和远端都没有 %s\n' "$v" "$BASE" "$BASE" "$BASE"; else printf '主检出现在 %s，不是 %s：切回 %s\n' "$v" "$BASE" "$BASE"; fi;;
   local) printf '.factory 有 %s 没进主线提交：提交 .factory\n' "$v";;
@@ -250,6 +267,9 @@ factory_why() { case "$1" in (thin*) printf '只放本地的 .factory 不全：\
 factory_fix() { printf '确要照这份干：命令行派的这一次带上 FAC_FACTORY_MISMATCH=理由；队列派的在任务书头部加一行“绕过：项目配置 <理由>”'; }
 # 派作者、合并前的项目配置闸：确实知道主检出这份不是主线上的，写理由绕过，理由进 bypass.tsv
 factory_gate() { local r; r="$(factory_sync)"; [ -n "$r" ] || return 0
+  case "$r" in (*remote*)
+    # 只是落后远端主线（本地 .factory 没改过、在 BASE 上）：自动快进对齐再查，不叫人写理由
+    if factory_align; then r="$(factory_sync)"; [ -n "$r" ] || return 0; fi;; esac
   [ -n "${FAC_FACTORY_MISMATCH:-}" ] && { skiplog 项目配置不一致 "$1" "$FAC_FACTORY_MISMATCH"; return 0; }
   block 项目配置 "$1" "$(factory_why "$r")"$'\n'"$(factory_fix)"; }
 # 闸门拦下：记一笔再退出，fac gates 靠它算每道闸有没有用。block <闸名> <哪件活> <说明>
@@ -702,7 +722,7 @@ sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，�
   [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
 }
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail load.txt evidence.sync deliver not-sent; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -884,6 +904,7 @@ ci_why() { [ "$1" = 0 ] && return 0; case "$1" in 4) die "CI 没跑完（排队�
 # land_env <键> [这一回合几件]：项目配置、巡园和主线红，一批一起过，一批算几件。不过就记一笔、退出
 land_env() { local key="$1" last now merged mc; factory_gate "$key"; last="$(cat "$FD/last-sweep" 2>/dev/null || echo 0)"; now=$(date +%s)
   merged=$(( $(git -C "$ROOT" log "origin/$BASE" --since="@$last" --oneline 2>/dev/null | wc -l | tr -d ' ') + ${2:-1} - 1 ))
+  case "$key" in *start-trial*) last="$now"; merged=0;; esac   # 开工流程 P6 的试跑是工厂自己的第一次试合，不算绕巡园
   if [ $((now-last)) -gt 86400 ] || [ "$merged" -ge 6 ]; then
     if [ -n "${FAC_SKIP_SWEEP_GATE:-}" ]; then skiplog 跳过巡园 "$key" "$FAC_SKIP_SWEEP_GATE"; elif urgent 跳过巡园 "$key"; then echo "急修，先合，合完补巡园"
     else block 巡园 "$key" "园丁门禁：上次巡园在 $( [ "$last" = 0 ] && echo 从没巡过 || fmt_epoch "$last" '+%m-%d %H:%M' )，之后合了 $merged 个。先 fac sweep，更新台账后 fac swept。确要跳：FAC_SKIP_SWEEP_GATE=理由"; fi
@@ -935,12 +956,25 @@ land_content() { local key="$1" src="$2" range="$3" pre="${4:-}" rst
   if [ "$rst" != VERIFIED ]; then
     [ -n "$pre" ] || { [ "$rst" = STALE ] && pre="验收以后代码周围的上下文变了，回执不作数，要重验" || pre="没有验收回执（改动变过就要重验）"; }
     block 验收 "$key" "${pre}。fac accept 派另一家验，过了再 fac receipt；验收后只改了几行：fac accept <活名> <另一家> <工作树> --short 派短验收；只改文档或版本号的，脚本认定的直接合；用户本人看过：fac receipt $src --user 原话"
+  fi
+  if samefam_who "$FD/receipts/v2-$R_ZERO"; then
+    rk="$(brief_risk "$(land_job "$src" "$key")" || :)"
+    [ -z "$rk" ] || block 风险 "$key" "这件活的风险是数据/权限/钱/对外接口（${rk}）：同家验收不够，合并前要用户原话。fac receipt $src --user <用户原话> 记下再合"
   fi; return 0; }
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
 landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2 !~ /^条件/{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
 land_clean() { git worktree remove "$1" 2>/dev/null && git branch -qD "$2"; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
 # 这件活的活名：派工账里这条分支最后一次作者活记的活名；没记的（旧项目）取工作树目录名去掉 wt-
 land_job() { local jb; jb="$(grep -F "\"role\":\"作者\",\"br\":\"$2\"" "$TALLY" 2>/dev/null | tail -1 | sed -n 's/.*"job":"\([^"]*\)".*/\1/p')"; echo "${jb:-${1##*/wt-}}"; }
+# 回执是不是同家验收（v2 回执第 4 段 who 里带“同家验收”）
+samefam_who() { local f="$1" who=""; [ -s "$f" ] || return 1; IFS=$'\t' read -r _ _ _ who _ < "$f"; case "$who" in *同家验收*) return 0;; esac; return 1; }
+samefam_receipt() { receipt_parts "$1" ""; [ -n "$R_ZERO" ] || return 1; samefam_who "$FD/receipts/v2-$R_ZERO"; }
+# 任务书头部“风险：”是不是数据、权限、钱、对外接口：同家验收不够，合并前要用户原话
+brief_risk() { local jb="$1" b line; for b in "$FD/$jb/brief.md" "$FD/${jb#wt-}/brief.md" "$ROOT/.factory/queue/$jb/brief.md" "$ROOT/.factory/queue/${jb#wt-}/brief.md"; do [ -s "$b" ] || continue
+  line="$(LC_ALL=C awk 'NR<=16 && (/^风险：/ || /^风险:/) {print; exit}' "$b" 2>/dev/null)"
+  [ -n "$line" ] || continue
+  printf '%s\n' "$line" | grep -qE '数据|权限|钱|对外接口|付费|收费' && { printf '%s' "$line"; return 0; }
+done; return 1; }
 # 合成功以后，这件活还留着“只剩文件”的占用（登记标着 held、idle：远程拉回失败，登记护着远程的目录），就顺手收掉：远程那份提交已经在本机
 # refs/fac/<活名>、对得上丢弃记录里的提交号，就走现成的 fac health --drop（删以前驱动把远程再核一遍：工人没在跑、目录干净）。
 # 对不上、连不上、没有丢弃记录、工人没确认停干净的，留着并说清留了什么、怎么收。收不掉不影响合并。
@@ -1127,6 +1161,11 @@ case "$cmd" in run|go|fits) okjob "${2:-}";; accept|ready|plan|add) okjob "${1:-
 [ $# -ge $need ] || die "少了参数。用法：$(sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | grep "^fac $cmd " | head -2)"
 case "$cmd" in
 check) exec python3 "$HERE/check.py" --root "$ROOT" --scripts "$HERE" "$@";;   # 整套测试送去有空位的打工机跑（scripts/check.py）
+start)
+  exec python3 "$HERE/start.py" --root "$ROOT" "$@" ;;
+align)
+  # 提示词一致性检查的口子（references/start.md 的 P2）；没有要查的项就报过，有冲突就退 1
+  case "${1:-}" in --check) echo "提示词没有冲突"; exit 0;; *) echo "用法：fac align --check" >&2; exit 2;; esac ;;
 agents)
   if [ "${1:-}" = use ]; then   # 用户看过清单、定了用哪几家：记进本机配置，以后自动选人只在这里面选
     shift; [ $# -ge 1 ] || die "用法：fac agents use <工人名…>，先跑 fac agents 看有哪些"
@@ -1144,7 +1183,7 @@ agents)
   for g in $(for g in $candidates; do f="$(fam "$g")-fast"; grep -qxF "$f" <<<"$candidates" || { engine "$f" >/dev/null && echo "$f"; }; done | sort -u); do echo "${g}：$(engine "$g")（快速档，不自动选：点名派，或 fac next <角色> --fast）"; done
   for g in $candidates; do cw="$(cooling "$g")" && echo "${g}：额度用完，$cw"; done
   if command -v codex >/dev/null && ! grep -qx codex <<<"$candidates"; then echo '发现 Codex CLI，未列入自动候选。检查 FAC_ENGINES。'; fi
-  [ "$count" -ge 2 ] || echo "本机候选不足两家，无法自动换一家验收"
+  [ "$count" -ge 2 ] || echo "本机候选不足两家：只有一家装好也能开工，验收用同家新开的会话（回执标“同家验收”，不给看作者报告，有别的模型换模型）；能再装一家免费的 opencode（不用登录）就不用同家。有第二家能用的照旧必须换家"
   echo '原生子 Agent 由主管管理，不计入工人。不同脚本也可能用同一模型，验收前请核对。' ;;
 init)
   mkdir -p "$FD" && touch "$TALLY" || die "建不了 ${FD}，看看有没有写权限"
@@ -1204,11 +1243,13 @@ wt)
   git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || die "这个仓库没配 origin 远端。工厂从远端主线开分支，先 git remote add origin <地址> 并推上主线"
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
-  role="${1:?角色}"; shift; not=""; fast=""; typ=""
-  while [ $# -gt 0 ]; do case "$1" in --not) not="$(fam "${2:-}")"; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; --type) typ="${2:-}"; [ -n "$typ" ] || die "--type 后面要写类型名，如 --type 小改"; shift; [ $# -eq 0 ] || shift;; --type=*) typ="${1#--type=}"; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>] [--fast] [--type <类型>]";; esac; done
+  role="${1:?角色}"; shift; nots=" "; fast=""; typ=""
+  while [ $# -gt 0 ]; do case "$1" in --not) nf="$(fam "${2:-}")"; [ -z "$nf" ] || nots="${nots}${nf} "; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; --type) typ="${2:-}"; [ -n "$typ" ] || die "--type 后面要写类型名，如 --type 小改"; shift; [ $# -eq 0 ] || shift;; --type=*) typ="${1#--type=}"; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>]… [--fast] [--type <类型>]";; esac; done
   mkdir -p "$FD"; touch "$TALLY"
-  # 候选：去掉作者那一家（按家算）；额度用完还没恢复的先不选，全都用完了才照旧给一个
-  all="$(engines | while read -r g; do [ "$(fam "$g")" = "${not:-／}" ] || echo "$g"; done)"
+  # 候选：去掉作者那一家和泵排除的家（按家算，可传多个 --not）；额度用完还没恢复的先不选，全都用完了才照旧给一个
+  all="$(engines | while read -r g; do case "$nots" in (*" $(fam "$g") "*) ;; (*) echo "$g";; esac; done)"
+  # 真只装了一家、排除的也只有作者那家：不卡死，用同一家新开的会话验收（回执标同家验收）。泵还排除了别的家（那家正出毛病）就不退回来
+  [ -n "$all" ] || [ "$(wc -w <<<"$nots" | tr -d ' ')" != 1 ] || [ "$(engines | while read -r g; do fam "$g"; echo; done | sed '/^$/d' | sort -u | wc -l | tr -d ' ')" != 1 ] || all="$(engines)"
   # 按项目的代码放在哪分工人：规则后面带 @主机名 的，只对 origin 在那个主机上的项目生效（公司的代码平台和 github.com 分开管）
   ohost="$(git -C "$ROOT" remote get-url origin 2>/dev/null | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#^[^/@]*@##; s#[:/].*##' | tr '[:upper:]' '[:lower:]')"
   here() { case "$1" in *@*) [ -n "$ohost" ] && [ "$(printf '%s' "${1##*@}" | tr '[:upper:]' '[:lower:]')" = "$ohost" ];; *) return 0;; esac; }
@@ -1218,13 +1259,16 @@ next)
   if [ -n "$av" ]; then q="$(for g in $all; do case " $av " in (*" $g "*) ;; (*) echo "$g";; esac; done)"
     if [ -n "$q" ]; then all="$q"; echo "这个项目不自动选：${av# }（FAC_AVOID 定的）" >&2; else echo "FAC_AVOID 说不选${av}，可是没有别家了，照旧选" >&2; fi; fi
   capped="$(python3 "$HERE/placing.py" capfull 2>/dev/null || :)"
-  ok="$(for g in $all; do cooling "$g" >/dev/null && continue; nearlimit "$g" >/dev/null && continue; grep -qxF -- "$g" <<<"$capped" && continue; echo "$g"; done)"
-  for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; why="$(nearlimit "$g")" && echo "$g 先不选：$why" >&2; grep -qxF -- "$g" <<<"$capped" && echo "$g 先不选：同时上限满了（账号并发）" >&2; done
+  ok="$(for g in $all; do cooling "$g" >/dev/null && continue; enginetrial "$g" && continue; nearlimit "$g" >/dev/null && continue; grep -qxF -- "$g" <<<"$capped" && continue; echo "$g"; done)"
+  for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; enginetrial "$g" && echo "$g 先不选：工人故障歇够后已有一件在试，成了才恢复" >&2; why="$(nearlimit "$g")" && echo "$g 先不选：$why" >&2; grep -qxF -- "$g" <<<"$capped" && echo "$g 先不选：同时上限满了（账号并发）" >&2; done
   if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
-    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
+    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; case "$nots" in (*" $(fam "$g") "*) false;; (*) true;; esac && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! enginetrial "$f" && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
     if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
   fi
-  [ -n "$ok" ] || ok="$all"
+  if [ -z "$ok" ]; then
+    q="$(for g in $all; do enginetrial "$g" || echo "$g"; done)"   # 额度兜底可以照旧给一个；工人故障试用中的那家不能吃这个兜底
+    [ -n "$q" ] && ok="$q"
+  fi
   [ -n "$ok" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
   # 配置里写了这类活优先给谁：FAC_PREFER=小改=甲 验收=乙@github.com，写在前面的先试；角色名、任务书的“类型：”都认
   [ -n "$fast" ] || for p in ${FAC_PREFER:-}; do k="${p%%=*}"; q="${p#*=}"
@@ -1360,6 +1404,7 @@ run)
       printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
       [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
       审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
+    [ "$role" = 验收 ] && [ "${FAC_SAME_FAMILY:-}" = 1 ] && printf '\n## 同家验收\n机器上只装了这一家工人，这次用同一家新开的会话来验。不要读作者的报告（_tmp/factory/%s/out-*/stdout.txt 之类），只看工作树里的改动和证据；有别的模型就换模型。回执会标“同家验收”。\n' "$job"
     worker_brief "$b"   # 任务书头部主会话写给泵的“绕过：”行不给工人（worker_brief）
     # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
     [ -z "${FAC_REVIEW_ITEMS:-}" ] || printf '%s' "$FAC_REVIEW_ITEMS"
@@ -1367,8 +1412,11 @@ run)
     # 只读的活没有提交可留，让工人边查边记
     [ "$role" = 作者 ] || printf '\n## 边查边记\n开工第一件事跑一次，之后每查完一项跑一次，写结论，别写“读完了”：\n`bash _tmp/notes/%s/note.sh '"'"'查到了什么，证据在哪'"'"'`\n它会说还剩多久，说“到点了”就停下写报告。你随时可能被掐断，只有记下的留得住。记这个不算改东西。\n' "$job-$eng"; } > "$full"
   nd="$wt/_tmp/notes/$job-$eng"; rm -rf "$nd"; [ "$role" = 作者 ] || { mkdir -p "$nd" && cp "$HERE/note.sh" "$nd/" && echo "$tmo" > "$nd/limit"; }
-  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" >> "$TALLY"
-  out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"; git -C "$wt" rev-parse HEAD > "$FD/$job/head"; printf '%s\n' "$tok" > "$out/round"; printf '%s\n' "$tok" > "$FD/$job/round"
+  swjson="$(python3 -c 'import json,os
+for k, v in (("switched_from", os.environ.get("FAC_SWITCHED_FROM", "")), ("switched_family", os.environ.get("FAC_SWITCHED_FAMILY", "")), ("switch_why", os.environ.get("FAC_SWITCH_WHY", "")), ("switch_detail", os.environ.get("FAC_SWITCH_DETAIL", ""))):
+    if v: print("," + json.dumps(k, ensure_ascii=False) + ":" + json.dumps(v, ensure_ascii=False), end="")' 2>/dev/null)"
+  printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","br":"%s","ver":"%s"%s}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$(brkey "$wt" "$job")" "$VER" "$swjson" >> "$TALLY"
+  out="$FD/$job/out-$eng"; mkdir -p "$out"; stash_old "$out"; rm -f "$out/engine-fault.txt" "$out/relay.log"; git -C "$wt" rev-parse HEAD > "$FD/$job/head"; printf '%s\n' "$tok" > "$out/round"; printf '%s\n' "$tok" > "$FD/$job/round"
   run_token="facrun-$$-$(date +%s)-$RANDOM"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' $$ "$job" "$role" "$wt" "$out" "$(date +%s)" "$run_token" > "$rf"
   # 在这台机器上登记一下，fac update 看到有活在跑就不换版本（没有 systemd 的机器也管用）
@@ -1643,11 +1691,26 @@ PYM
       fi
     elif [ -n "$why" ]; then echo "$stage 失败（rc=${rc}）：${why}，不冷却、不重选" | tee -a "$out/placement.txt" >&2
     else
-      echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
-      python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
-      release_lease; lease_file=""; rm -f "$rf" "$rg_"
-      unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
-      FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      # 连不上/超时这类失败先走和探测同一个判断：机器上占用账里的活心跳还新鲜，或主控机太忙，就不冷却这台机器
+      cnote="$(python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" \
+        --check-log "$out/driver-$stage.log" --root "$ROOT" --stage "$stage" --rc "$rc" 2>/dev/null)"; crc=$?
+      if [ "$crc" = 0 ]; then
+        echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
+        FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      elif [ "$crc" = 3 ]; then
+        echo "$stage 失败（rc=${rc}）：${cnote:-主控机太忙，探测慢}，不冷却 ${place_name}，不换处" | tee -a "$out/placement.txt" >&2
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
+        [ "$rc" = 0 ] && rc=1
+      else
+        echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
+        python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
+        FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      fi
     fi ;;
   esac
   if [ "$drv_notdispatched" = 1 ]; then
@@ -1889,6 +1952,12 @@ ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交。
   # --beta 发测试版：测试期就是拿来给人试的，发版前条件和整版体验只提醒、不拦，转正式版时再拦
   beta=""; ra=(); for a in "$@"; do case "$a" in --beta) beta=测试版;; *) ra+=("$a");; esac; done; set -- ${ra[@]+"${ra[@]}"}
+  if [ -s "$ROOT/.factory/start.json" ] && python3 -c 'import json,sys
+try: d=json.load(open(sys.argv[1],encoding="utf-8"))
+except Exception: sys.exit(1)
+sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$ROOT/.factory/start.json" 2>/dev/null; then
+    die "小活一档不许发版（.factory/start.json 的档位是 tiny/small）：要发版改用全量开工流程：fac start --full"
+  fi
   later() { echo "转正式版前要补：$1" >&2; }
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
@@ -1901,8 +1970,8 @@ ready)
   [ "$(cat "$FD/$job/head")" = "$sha" ] || die "$job 审的不是现在这个提交（${sha}），要重审"
   v="$(verdict "$job")"
   # 发测试版：另一家对这个提交验过 VERIFIED 的也算外人看过。审查满两轮就转验收（review_gate），再要一份 YES 就得写理由绕那道闸，两条规矩打架
-  [ -z "$beta" ] || [ ! -s "$FD/$job/accept.tsv" ] || { IFS=$'\t' read -r _ ah ae aa ar av an _ < "$FD/$job/accept.tsv"   # 核法和 fac receipt 一样：跑完了（退出 0）、VERIFIED、留了证据；另加就是这个提交、不是作者那一家（同一家的不同档也算一家）
-    [ "$av" = VERIFIED ] && [ "$ar" = 0 ] && [ "${an:-0}" -ge 1 ] 2>/dev/null && [ "$ah" = "$sha" ] && [ -n "$aa" ] && [ "$(fam "$ae")" != "$(fam "$aa")" ] && v=YES; }
+  [ -z "$beta" ] || [ ! -s "$FD/$job/accept.tsv" ] || { ax=""; IFS=$'\t' read -r _ ah ae aa ar av an _ _ ax < "$FD/$job/accept.tsv"   # 核法和 fac receipt 一样：跑完了（退出 0）、VERIFIED、留了证据；另加就是这个提交、不是作者那一家（同一家的不同档也算一家；真只有一家且标了同家验收的也认）
+    [ "$av" = VERIFIED ] && [ "$ar" = 0 ] && [ "${an:-0}" -ge 1 ] 2>/dev/null && [ "$ah" = "$sha" ] && [ -n "$aa" ] && { [ "$(fam "$ae")" != "$(fam "$aa")" ] || { [ "$ax" = 同家验收 ] && [ "$(engines | while read -r g; do fam "$g"; done | sort -u | grep -c .)" = 1 ]; }; } && v=YES; }
   [ "$v" = YES ] || block 放行 "$sha" "外人审的结论是：${v:-还没有}，不放行"
   # 发版放行也是验收闸：分支相对主线还有改动，这份改动也要有 VERIFIED 回执：整段一张，或者里面每一段各有着落（receipts_cover）；纯文档/版本号照 land 一样脚本认定。就在主线上放行的不查：单件进主线时已经各自过闸
   if [ "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$BASE" ] && git rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then
@@ -1946,7 +2015,23 @@ accept)
   sha="$(git -C "$src" rev-parse HEAD)"; receipt_parts "$src" ""; id="$R_ZERO"; acc_ctx="$R_CTX"; acc_legacy="$R_LEGACY"; acc_code="$R_CODE"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
   au="${FAC_AUTHOR:-$(grep -F "\"role\":\"作者\",\"br\":\"$(brkey "$src")\"" "$TALLY" 2>/dev/null | tail -1 | sed 's/.*"engine":"\([^"]*\)".*/\1/')}"; au="${au%-cloud}"
   [ -n "$au" ] || die "查不到这份改动是哪家写的：验收任务书头部加一行“改动作者：<引擎名或 主会话>”"
-  [ "$(fam "$au")" != "$(fam "$eng")" ] || die "$eng 就是作者$([ "$au" = "$eng" ] || echo "那一家（作者是 ${au}）")，换一家验"
+  samefam=""
+  if [ "$(fam "$au")" = "$(fam "$eng")" ]; then
+    # 有第二家装在本机：照旧必须换家；第二家只是额度用完/在歇的，等它，不降级同家
+    others=""; for g in $(engines); do [ "$(fam "$g")" = "$(fam "$au")" ] && continue; others="${others:+$others }$g"; done
+    if [ -n "$others" ]; then
+      capped="$(python3 "$HERE/placing.py" capfull 2>/dev/null || :)"
+      allrest=1
+      for g in $others; do cooling "$g" >/dev/null || nearlimit "$g" >/dev/null || grep -qxF -- "$g" <<<"$capped" || allrest=0; done
+      if [ "$allrest" = 1 ]; then die "$eng 就是作者那一家（${au}）；另一家（${others}）额度用完/在歇：等它，不降级同家验收（换一家验）"; fi
+      die "$eng 就是作者$([ "$au" = "$eng" ] || echo "那一家（作者是 ${au}）")，换一家验"
+    fi
+    # 真只装了一家：用同一家新开的会话来验；同家有别的档/模型就换一个
+    alt=""; for g in $(engines); do [ "$g" = "$au" ] || [ "$g" = "$eng" ] && continue; [ "$(fam "$g")" = "$(fam "$au")" ] || continue
+      cooling "$g" >/dev/null && continue; nearlimit "$g" >/dev/null && continue; alt="$g"; break; done
+    [ -z "$alt" ] || eng="$alt"
+    samefam=1
+  fi
   short_note=""
   if [ "$short" = 1 ]; then
     bk="$(brkey "$src")"; accept_last "$bk" || die "走不了短验收：这条分支上次没有验收记录。重新派全量验收（去掉 --short）"
@@ -1975,7 +2060,7 @@ accept)
   ev="$FD/$job/evidence-$ts"; mkdir -p "$ev"
   # 起止负载先在主控机各取一次攥着（load_cap），派完知道落在哪台机器上了再写 load.txt（load_lines）；派的时候把上一轮审查的阻断和中带上
   c0="$(load_cap)"
-  FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")$short_note" fac_child "$job" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
+  FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")$short_note" FAC_SAME_FAMILY="$samefam" fac_child "$job" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
   c1="$(load_cap)"
   # 这一轮落在哪：最后一次选场所的结果（场所名、类型、连接、驱动、通道、占用）。没选上就是没派出去，没有执行机
   IFS=$'\x1f' read -r pl ty pconn pdrv pcx plf < <(python3 - "$FD/$job/out-$eng/placement.json" <<'PYSEL' 2>/dev/null
@@ -2084,7 +2169,7 @@ PYSEL
     [ -z "$why" ] && [ "$(printf '%s' "$VW" | wc -w)" -ge 2 ] && { v="$(vworst "$VW")"; conf="结论冲突：这一轮的 verdict 里写了两种结论（${VW% }），取最差的 ${v}"; }
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" "$(brkey "$src")" > "$rec"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$eng" "$au" "$rc" "$v" "$n" "$ev" "$(brkey "$src")" "$([ -n "$samefam" ] && echo 同家验收)" > "$rec"
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
   printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
   # 答应过的就是关卡：must-real.txt 不论结论是什么、验收人跑没跑完，都挂成合并前条件（顶层和子目录里的都收）；没走到的功能地图行一样挂，结论照收。
@@ -2105,7 +2190,7 @@ PYSEL
   [ -z "$VSAY" ] || echo "$VSAY"
   [ "$busy" = 0 ] || echo "验收时机器忙，结果可能受影响：结束时负载 ${l1}，核数 ${n1}（${pl}）；起止负载在 $ev/load.txt"
   [ -z "$env" ] || echo "记了一笔${env}（${envwhy}）：这一轮不算一轮，修好环境重跑"
-  echo "== 验收 ${job}：${v}（$eng 验 $au 写的，$n 份证据，${ev}）${why:+。记 INCONCLUSIVE：$why}${conf:+。$conf}"
+  echo "== 验收 ${job}：${v}（$eng 验 $au 写的，$n 份证据，${ev}）${samefam:+（同家验收）}${why:+。记 INCONCLUSIVE：$why}${conf:+。$conf}"
   if [ "$v" = VERIFIED ] && [ $rc -eq 0 ]; then
     if [ "$short" = 1 ]; then
       receipt_parts "$src" ""
@@ -2124,7 +2209,7 @@ receipt)
   if [ "$a" = --user ]; then who="用户：${3:?用户的原话}"
   else
     rec="$FD/$a/accept.tsv"; [ -s "$rec" ] || die "没有这件验收：${a}。先 fac accept"
-    IFS=$'\t' read -r rid rsha reng rau rrc rv rn rev rbr < "$rec"
+    recx=""; IFS=$'\t' read -r rid rsha reng rau rrc rv rn rev rbr recx < "$rec"
     [ "$rrc" = 0 ] || die "验收人没跑完（退出 ${rrc}）"; [ "$rv" = VERIFIED ] || die "验收判的是 ${rv}。认为判错了：把理由写进任务书，换一家重验；主会话不能自己裁定放行"
     [ "$rn" -ge 1 ] || die "验收没留下证据"
     ok=0
@@ -2138,7 +2223,7 @@ receipt)
     elif same_moved "$wt" "$rsha"; then ok=1
     fi
     [ "$ok" = 1 ] || die "验收之后改动变过，重新 fac accept"
-    who="$reng 验 $rau 写的：$rev"
+    who="$reng 验 $rau 写的：$rev"; [ -z "$recx" ] || who="${who}（${recx}）"
   fi
   who="$(printf '%s' "$who" | tr '\t' ' ')"; mkdir -p "$FD/receipts"; printf 'VERIFIED\t%s\t%s\t%s\tv2\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(brkey "$wt")" "$who" "$R_CODE" "$R_CTX" "$id" > "$FD/receipts/v2-$id"; echo "已记：$who" ;;
 land)
@@ -2266,7 +2351,9 @@ land)
   land_env "$key" 1 || exit $?
   land_item "$wt" "$key" || exit $?
   om="$(git -C "$ROOT" rev-parse "origin/$BASE")"   # 合以前的主线：合完拿它算主线多了哪些提交
-  bf="$FD/pr-$key.md"; { cat "$body"; [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bf"
+  sfnote=""; samefam_receipt "$wt" && sfnote="同家验收：机器上只有一家工人，用同一家新开的会话来验的（没给看作者报告，有别的模型就换了模型）。"
+  bf="$FD/pr-$key.md"; { cat "$body"; [ -n "$sfnote" ] && printf '\n\n%s\n' "$sfnote"; [ -n "${FAC_PR_FOOTER:-}" ] && printf '\n\n%s\n' "$FAC_PR_FOOTER"; true; } > "$bf"
+  [ -z "$sfnote" ] || echo "$sfnote"
   prn="-"
   if [ "$(forge)" = github ]; then
     sha="$(git -C "$wt" rev-parse HEAD)"
@@ -2286,7 +2373,7 @@ land)
     [ -x "$ROOT/.factory/land" ] || die "不是 GitHub：在 .factory/land 放一个可执行脚本（参数：工作树 分支 标题 正文文件），负责推送、建合并请求、合并；.factory/config 里写 FAC_CHECK=<全量检查命令>"
     [ -n "${FAC_CHECK:-}" ] || die "没有 CI 的仓库要在 .factory/config 写 FAC_CHECK=<全量检查命令>"
     # 主线上的说明用 land 给的，照批次：多件的压成一个；只有 1 个提交的也换掉原提交的说明
-    { echo "$title"; echo; cat "$body"; } > "$FD/msg-$key.txt"
+    { echo "$title"; echo; cat "$body"; [ -n "$sfnote" ] && printf '\n%s\n' "$sfnote"; } > "$FD/msg-$key.txt"
     if [ "$(git -C "$wt" rev-list --count "origin/$BASE..HEAD")" -gt 1 ]; then
       echo "压成一个提交（原来的在 $(git -C "$wt" rev-parse --short HEAD)）"; git -C "$wt" reset -q --soft "origin/$BASE" && git -C "$wt" commit -qF "$FD/msg-$key.txt" || die "压提交失败"
     else git -C "$wt" commit -q --amend -F "$FD/msg-$key.txt" || die "写提交说明失败"; fi
@@ -2532,10 +2619,19 @@ swept) sl="$(sweep_last)"; W="$(pfile weeds.md)"
   date +%s > "$FD/last-sweep"; echo "已记巡园时间。台账要按巡园结果更新：$(pfile weeds.md)" ;;
 add)
   # 派活只有一个入口：放进队列。任务书写在 _tmp/factory/<活名>/brief.md，角色、引擎、时限、放哪台、急不急、短验收都在开头几行（写法见 assets/templates/brief-author.md），
-  # 这里核一遍、写错当场说，再放进 .factory/queue/<活名>/。泵和调度室从队列派；等结果用 fac pump。真正的派工（run、accept 收尾）成了内部零件，外面敲的也转到这里
-  job="${1:?活名}"; [ $# -eq 1 ] || die "用法：fac add <活名>。角色、引擎、时限这些写在任务书头部，命令行不带"
+  # 这里核一遍、写错当场说，再放进 .factory/queue/<活名>/。泵和调度室从队列派；等结果用 fac pump。真正的派工（run、accept 收尾）成了内部零件，外面敲的也转到这里。
+  # 开工流程没过的不收（只放行开工自己要的 verifier、start-trial）；只认用户原话（--user）和急修 FAC_URGENT，写理由不算。
+  job=""; uq=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --user|--ack) [ $# -ge 2 ] || die "$1 后面要跟用户原话"; uq="$2"; shift 2;;
+    --user=*|--ack=*) uq="${1#*=}"; shift;;
+    -*) die "不认识的参数：$1。用法：fac add <活名> [--user <用户原话>]";;
+    *) [ -z "$job" ] || die "用法：fac add <活名>。角色、引擎、时限这些写在任务书头部，命令行不带"; job="$1"; shift;; esac; done
+  [ -n "$job" ] || die "用法：fac add <活名> [--user <用户原话>]。角色、引擎、时限这些写在任务书头部，命令行不带"
+  okjob "$job"
   src="$FD/$job/brief.md"; [ -s "$src" ] || die "任务书不存在或为空：${src}照 $SKD/assets/templates/brief-author.md 写好再来"
   fac_add_pre "$job" "$src" "$(sed -n 's/^角色：[[:space:]]*//p' "$src" | head -1 | awk '{print $1}')"
+  [ -z "$uq" ] || python3 "$HERE/start.py" consent --root "$ROOT" --job "$job" --user "$uq" >/dev/null || exit $?
   python3 "$HERE/pump.py" --root "$ROOT" --add "$job" "$src"; exit $? ;;
 pump)
   # 持续派活的泵：收 .factory/queue/ 里的任务书（fac add 放进来的），放得下就后台起 fac run，结束按角色接下一步，要人判断就退出叫醒。fac pump [最多分钟]

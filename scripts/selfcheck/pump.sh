@@ -302,7 +302,7 @@ rm -rf .factory/queue .factory/pump
 #      改了任务书重新入队、没带这行的不沿用上一版的放行，带着的照放行
 #      （负向核对：launch 不把理由带给 fac run，带理由的 bp1 也拦、第一段 a 红；摘掉 worker_brief，bp1 的 brief.run.md 里有“绕过：”，b 红；
 #        launch 不摘泵环境里的 FAC_FACTORY_MISMATCH，bp3 的 bypass.tsv 多一行，f 红；放行不看任务书内容，bp1 改了没带行还放行，g 红）
-rm -rf "$T/bp" "$T/bq" "$CF/leases"; git clone -q "$T/sp.git" "$T/bp"; git clone -q "$T/sp.git" "$T/bq"; cd "$T/bp" || exit 2; git checkout -q -b side
+rm -rf "$T/bp" "$T/bq" "$CF/leases"; git clone -q "$T/sp.git" "$T/bp"; git clone -q "$T/sp.git" "$T/bq"; mkdir -p "$T/bp/_tmp/factory" "$T/bq/_tmp/factory"; : > "$T/bp/_tmp/factory/.legacy-start"; : > "$T/bq/_tmp/factory/.legacy-start"; cd "$T/bp" || exit 2; git checkout -q -b side; echo '# side' >> .factory/config; git add .factory/config; git commit -qm side配置不同
 bpcnt() { local n; n="$(grep -c 项目配置不一致 _tmp/factory/bypass.tsv 2>/dev/null)"; echo "${n:-0}"; }   # 被拦的活泵照旧先打“派：”，看 bypass.tsv 的行数和回队的任务书
 bpfpid() { python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get(sys.argv[1],{}).get("pid",""))' "$1" 2>/dev/null; }
 bpq() { rm -rf .factory/queue .factory/pump "$CF/leases"; }   # 被拦下的活会回队：每段从空队列开始
@@ -315,9 +315,9 @@ grep -q '^派：bp1' "$T/pump.out" && [ "$(bpcnt)" = 1 ] && grep -q $'\t项目�
 bpq; qjob bp2 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w2=$?
-tail -1 "$T/pump.out" | grep -q '^叫醒：主检出的 .factory 和 main 主线对不上： 主检出现在 side，不是 main：切回 main：bp2 没跑起来' && tail -1 "$T/pump.out" | grep -q '绕过：项目配置 <理由>' && ! grep -q 'FAC_FACTORY_MISMATCH' "$T/pump.out" && [ -f .factory/queue/bp2/brief.md ] && [ "$(bpcnt)" = 1 ] && [ "$(grep -c '^派：bp2' "$T/pump.out")" = 1 ]; c=$?
+tail -1 "$T/pump.out" | grep -q '^叫醒：主检出的 .factory 和 main 主线对不上： 主检出现在 side，不是 main：切回 main' && tail -1 "$T/pump.out" | grep -q 'bp2 没跑起来' && tail -1 "$T/pump.out" | grep -q '绕过：项目配置 <理由>' && ! grep -q 'FAC_FACTORY_MISMATCH' "$T/pump.out" && [ -f .factory/queue/bp2/brief.md ] && [ "$(bpcnt)" = 1 ] && [ "$(grep -c '^派：bp2' "$T/pump.out")" = 1 ]; c=$?
 tail -1 "$T/pump.out" | python3 -c 'import sys; s=sys.stdin.read(); x=[s.find(k) for k in ("主检出现在 side", "绕过：项目配置 <理由>", "日志：.factory/pump/bp2.log")]; print(int(-1 not in x and x == sorted(x)))'; o=$?
-cd "$T/bq" || exit 2; git checkout -q -b side; bpq; qjob bq1 作者 zcode 0.5 ""
+cd "$T/bq" || exit 2; git checkout -q -b side; echo '# side' >> .factory/config; git add .factory/config; git commit -qm side配置不同; bpq; qjob bq1 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w3=$?
 grep -q '^叫醒：主检出的 .factory' "$T/pump.out" && [ -f .factory/queue/bq1/brief.md ] && [ ! -f _tmp/factory/bypass.tsv ] && [ -z "$(grep FAC_FACTORY_MISMATCH "$HOME/.config/factory/config" 2>/dev/null)" ]; e=$?
@@ -338,7 +338,7 @@ grep -q $'\t项目配置不一致\tbp1\t改了内容，这一版也带着$' _tmp
 ok "泵·队列任务书头部“绕过：项目配置 <理由>”：主检出在别的分支，带理由的那件能派、bypass.tsv 多一条、工人那份不带这行；不带的照样拦，叫醒第一句是原因、给出该加的那一行、日志在后面；别的项目和泵环境里带来的都不受影响；改了没带行不沿用 $w$w2$w3$w4$w5$w6 $a$b$c$o$e$f$g$h" $?
 # 33c 续. 声明了 .factory 只放本地、主线上却有一份 .factory 的项目（这个夹具仓库的主线就带着 .factory）：两头打架，队列里的作者活照样拦，
 #      叫醒第一句说清两头各是什么、怎么收场，活回队，bypass.tsv 不多一行（负向核对：factory_sync 不看声明，叫醒里没有“两头打架”，红）
-#      声明了、主线上没有的，队列里的活不带理由就派得出去：fac run 那一步同 scripts/selfcheck/gates2.sh 的“声明了只放本地”
+#      声明了、主线上没有的，队列里的活不带理由就派得出去：fac run 那一步同 scripts/selfcheck/gates2a.sh 的“声明了只放本地”
 cd "$T/bq" || exit 2; bpq; bash "$F" factory local --ack '公开仓库，.factory 不进 Git' > /dev/null 2>&1
 qjob bq3 作者 zcode 0.5 ""; start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w7=$?
