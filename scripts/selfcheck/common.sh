@@ -11,7 +11,7 @@ SC_LINES="$(mktemp)"; trap 'rm -f "$SC_LINES"' EXIT   # ok 每调一次记一笔
 # nvm 装好的 node 不一定在 PATH（非交互 shell 不读 ~/.bashrc）；安装测试要跑真 install.mjs，补一串通用 nvm 路径
 if ! command -v node >/dev/null 2>&1; then for nd in "$HOME"/.nvm/versions/node/*/bin; do [ -x "$nd/node" ] && PATH="$nd:$PATH" && break; done; export PATH; fi
 ok() { n=$((n+1)); if [ "$2" = 0 ]; then echo "  过 $1"; else echo "  没过 $1"; bad=1; SC_FAILS=$((SC_FAILS+1)); fi; echo x >> "$SC_LINES"; }   # 结果只看 SC_FAILS：用例里拿 bad 当临时变量（bad=""）清不掉前面的红   # 标签里带命令替换的，先把退出码存进变量再 ok，不然命令替换会把它冲成自己的退出码，这条永远绿
-has() { grep -q -- "$2" <<<"$1"; }
+has() { grep -qF -- "$2" <<<"$1"; }
 token_gone() { python3 - "$1" <<'PYTOKCHK'
 import os,subprocess,sys
 tok=("FAC_RUN_TOKEN="+sys.argv[1]).encode() if len(sys.argv)>1 and sys.argv[1] else b""
