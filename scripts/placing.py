@@ -404,6 +404,7 @@ def relay_needed(meta, ctx):
 UI_LABEL = "界面验收"   # 规则表里的标签：有能跑的 Chrome，或是带桌面的 macOS
 UI_OFF = "无界面"       # 任务书“需要：”行里写它：这件验收不在网页上点
 UI_WORDS = (UI_LABEL, UI_OFF)
+IMG_LABEL = "生图"         # 任务书“需要：”行里写它：工人要能用沙箱外的生图转发（不是构建工具）
 UI_ON_WHY = "任务书写了 " + UI_LABEL
 UI_CFG = "FAC_UI"         # 被验项目 .factory/config：FAC_UI=yes 要界面验收，FAC_UI=no 不要（纯命令行项目写一次就好）
 UI_ASK = "验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一；项目 .factory/config 写了 FAC_UI=yes 或 no 的可以不写（任务书写了以任务书为准）"
@@ -870,8 +871,8 @@ def brief_needs(brief):
         n = re.search(r"mem=([0-9.]+)", m.group(1))
         cpu = float(c.group(1)) if c else None
         mem = float(n.group(1)) if n else None
-    # 界面验收、无界面说的是要不要在网页上点（ui_need），不是构建工具
-    return cpu, mem, [x for x in need_line(brief) or [] if x not in UI_WORDS]
+    # 界面验收、无界面说的是要不要在网页上点（ui_need），生图说的是要不要生图能力，都不是构建工具
+    return cpu, mem, [x for x in need_line(brief) or [] if x not in UI_WORDS + (IMG_LABEL,)]
 
 
 def ui_need(root, brief, role):
@@ -910,8 +911,9 @@ def requirements(root, brief, role, kind="worker"):
     elif not hard and role not in LIGHT_ROLES:
         soft = project_tools(root)
     ui, ui_why = ui_need(root, brief, role)
+    image = IMG_LABEL in (need_line(brief) or [])
     return {"cpu": float(cpu), "mem": float(mem), "tools": hard, "soft_tools": soft, "kind": kind, "role": role,
-            "ui": ui_why if ui else "", "ui_missing": ui_why if ui is None else "", "need_warn": need_lines(brief)[1]}
+            "ui": ui_why if ui else "", "ui_missing": ui_why if ui is None else "", "image": image, "need_warn": need_lines(brief)[1]}
 
 
 def eval_direct_rules(facts, rules):
@@ -1075,6 +1077,9 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     # 验收活要在网页上真点的（requirements 的 ui 写着依据）：这处得有“界面验收”，没有就出局，不送去白跑
     if req.get("ui") and UI_LABEL not in labels:
         hard.append("缺 " + UI_LABEL + (("（" + label_miss[UI_LABEL] + "）") if label_miss.get(UI_LABEL) else ""))
+    # 生图只认主控机 image.env 配好的能力（places.local_facts 探成 image=ok）；别处写明“没有生图”，不是调度程序失败
+    if req.get("image") and facts.get("image") != "ok":
+        hard.append("没有生图")
     if req["kind"] != "build":
         if typ == "local" and req.get("engine") == ctx.get("engine") and ctx.get("engine_present"):
             has_worker = True
@@ -1702,7 +1707,7 @@ def human_plan(result):
     req = result["requirements"]
     lines = ["这件活：{}（{}，{}）要 cpu {} 核、内存 {}G{}".format(
         req.get("job", ""), req.get("engine", ""), req.get("role", ""), req["cpu"], req["mem"],
-        "、界面验收（" + req["ui"] + "）" if req.get("ui") else "")]
+        ("、界面验收（" + req["ui"] + "）" if req.get("ui") else "") + ("、生图" if req.get("image") else ""))]
     if mat_text(req):
         lines.append(mat_text(req))
     lines += req.get("need_warn") or []
