@@ -57,6 +57,13 @@ ok "A2 该传的到了（未提交改动、中文带空格的文件名），.env
 ckreset; bash "$F" check --committed -- 'ls -1A > "$HOME/../list2.txt"' >/dev/null 2>&1; r=$?
 L="$(cat "$RH/list2.txt" 2>/dev/null)"; [ "$r" = 0 ] && has "$L" b && ! has "$L" changed && ! has "$L" '新 文件.txt' && ! has "$L" cfg.txt; ok "A2 --committed 读 HEAD：未提交的改动不传" $?
 git rm -q --cached ignored.log; git checkout -q -- a .gitignore; rm -f "新 文件.txt" .env ignored.log cfg.txt; rm -rf keys
+# 已经提交的不按密钥筛（credentials.ts、测试里的假密钥），改动里新写进去的真密钥照拦。负向核对：blocked 换回 secret，前两个红
+ckreset; printf '{"name":"x"}\n' > package.json; echo 'export const a=1' > credentials.ts; printf 'K=sk-abcdefghijklmnopqrstuvwx\n' > fake.txt; echo ok > later.txt; git add -A; git commit -qm 有假密钥
+echo '// 改一行' >> fake.txt; printf 'K=sk-zyxwvutsrqponmlkjihgfedcba\n' >> later.txt
+bash "$F" check -- 'ls -1A > "$HOME/../list3.txt"' > "$T/o" 2> "$T/e"; r=$?; L="$(cat "$RH/list3.txt" 2>/dev/null)"
+[ "$r" = 0 ] && has "$L" credentials.ts && has "$L" fake.txt && ! has "$L" later.txt && has "$(cat "$T/e")" later.txt; x=$?; [ $x = 0 ] || { cat "$T/e"; echo "$L"; }
+ok "A2 已提交的照传（credentials.ts、假密钥），新写进去的真密钥不传；有 package.json 的项目也找得到机器" $x
+git checkout -q -- fake.txt later.txt; git rm -q package.json credentials.ts fake.txt later.txt; git commit -qm 收
 # A3 没授权：插件场所要 policy 里 code-to-boxp=yes，没记录就是不许 → 不传，说清差哪条
 ckreset; mkdir -p "$CF/ext/places/boxp"; printf 'repo=code-to-boxp\norder.build=1\n' > "$CF/ext/places/boxp/meta"; printf 'rp boxp rp\n' > "$CF/places"
 bash "$F" check -- true > "$T/o" 2> "$T/e"; r=$?

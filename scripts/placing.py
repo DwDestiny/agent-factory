@@ -1400,7 +1400,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     # 没有工人的构建活（fac check）没有工人沙箱这一层，按机器探测算
     for tool in req.get("tools") or []:
         label = "构建:" + tool
-        blind = bool(req.get("engine")) and typ != "local" and (box.get("state") == "none" or (box.get("state") == "unknown" and not box.get("gate")))
+        blind = req["kind"] != "build" and typ != "local" and (box.get("state") == "none" or (box.get("state") == "unknown" and not box.get("gate")))
         if label in labels and not blind:
             continue
         why = box_why(box, tool, label, facts, machine, typ) or label_miss.get(label)
