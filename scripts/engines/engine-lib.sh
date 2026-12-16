@@ -92,7 +92,7 @@ faceng_timeout_cmd() { local fp="${FAC_PATH_SH:-}" c
 faceng_prompt() {   # faceng_prompt <任务书> <输出目录>：补上安全规则头里任务书还没有的行，结果路径放 FACENG_PROMPT
   local b="$1" out="$2" lib="$FACENG_LIBDIR"
   mkdir -p "$out/tmp" || return 2
-  FACENG_PROMPT="$out/tmp/brief.engine.md"
+  FACENG_PROMPT="$out/tmp/brief.engine.${b##*/}"
   python3 "$lib/engine-prompt.py" "$lib/safety-header.md" "$b" "$FACENG_PROMPT" 2>"$out/tmp/prompt.err" || { cp "$b" "$FACENG_PROMPT" 2>/dev/null || return 2; }
 }
 
@@ -264,7 +264,12 @@ faceng_relay_start() {   # 有线路才起。密钥文件不存在、白名单�
   python3 "$FACENG_LIBDIR/engine-relay.py" --spec "$spec" --port-file "$out/tmp/relay.port" --pid-file "$out/tmp/relay.pid" --log "$out/relay.log" --state "$FACENG_RELAY_STATE" >"$boot" 2>&1 &
   FACENG_RELAY_PID=$!
   port=""; i=0
-  while [ "$i" -lt 40 ]; do [ -s "$out/tmp/relay.port" ] && { port="$(cat "$out/tmp/relay.port" 2>/dev/null)"; break; }; kill -0 "$FACENG_RELAY_PID" 2>/dev/null || break; sleep 0.1; i=$((i+1)); done
+  while [ "$i" -lt 300 ]; do
+    port="$(cat "$out/tmp/relay.port" 2>/dev/null | tr -d '[:space:]')"
+    case "$port" in ''|*[!0-9]*) port="";; *) break;; esac
+    kill -0 "$FACENG_RELAY_PID" 2>/dev/null || break
+    sleep 0.1; i=$((i+1))
+  done
   case "$port" in ''|*[!0-9]*) echo "${FACENG_NAME}：转发进程没起来：$(tail -3 "$boot" 2>/dev/null | tr '\n' ' ')" >&2; kill "$FACENG_RELAY_PID" 2>/dev/null; wait "$FACENG_RELAY_PID" 2>/dev/null; FACENG_RELAY_PID=""; return 2;; esac
   FACENG_RELAY_URL="http://127.0.0.1:$port"
 }
