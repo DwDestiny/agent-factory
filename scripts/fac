@@ -770,6 +770,38 @@ land_content() { local key="$1" src="$2" range="$3" pre="${4:-}" rst
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
 landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2 !~ /^条件/{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
 land_clean() { git worktree remove "$1" 2>/dev/null && git branch -qD "$2"; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
+# 这件活的活名：派工账里这条分支最后一次作者活记的活名；没记的（旧项目）取工作树目录名去掉 wt-
+land_job() { local jb; jb="$(grep -F "\"role\":\"作者\",\"br\":\"$2\"" "$TALLY" 2>/dev/null | tail -1 | sed -n 's/.*"job":"\([^"]*\)".*/\1/p')"; echo "${jb:-${1##*/wt-}}"; }
+# 合成功以后，这件活还留着“只剩文件”的占用（登记标着 held、idle：远程拉回失败，登记护着远程的目录），就顺手收掉：远程那份提交已经在本机
+# refs/fac/<活名>、对得上丢弃记录里的提交号，就走现成的 fac health --drop（删以前驱动把远程再核一遍：工人没在跑、目录干净）。
+# 对不上、连不上、没有丢弃记录、工人没确认停干净的，留着并说清留了什么、怎么收。收不掉不影响合并。
+# 要删工作树以前调：丢弃命令核记录里的工作树是本项目登记着的。land_held <活名>
+land_held() {
+  local job="$1" rows f pl why he hts idle dsha lsha mins="不知多久" rco
+  case "$job" in ''|.*|*/*|*..*|-*) return 0;; esac
+  rows="$(python3 "$HERE/placing.py" held --all --root "$ROOT" 2>/dev/null | python3 -c '
+import json, os, sys
+proj = os.path.basename(os.path.abspath(sys.argv[1])); job = sys.argv[2]
+for l in sys.stdin:
+    try: r = json.loads(l)
+    except ValueError: continue
+    if r.get("project") != proj or r.get("job") != job: continue
+    print("\x1f".join("True" if k == "idle" and r.get(k) else str(r.get(k) or "") for k in ("file", "place", "held", "engine", "held_ts", "idle")))' "$ROOT" "$job")" || return 0
+  [ -n "$rows" ] || return 0
+  while IFS=$'\x1f' read -r f pl why he hts idle; do    # 分隔符用单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个
+    [ -n "$f" ] || continue
+    case "$hts" in ''|*[!0-9]*) ;; (*) mins="$(( ($(date +%s) - hts) / 60 )) 分钟";; esac
+    case "$he" in ''|*[!A-Za-z0-9_-]*) continue;; esac   # 工人名会拼进丢弃记录的路径，和 fac health --drop 一个规矩
+    if [ "$idle" != True ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。工人没确认停干净，不是只剩文件，合并不收它。照 fac health 列的恢复命令拉回；确认远端不要了再释放：python3 $HERE/placing.py release --path $f"
+    elif [ -z "$(sed -n 's/^FAC_DROP_SHA=//p' "$FD/$job/out-$he/discard.env" 2>/dev/null | head -1)" ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。没有丢弃记录（$FD/${job}/out-${he}/discard.env），走不了 fac health --drop。照 fac health 列的恢复命令拉回；确认远端不要了再释放：python3 $HERE/placing.py release --path $f"
+    else
+      dsha="$(sed -n 's/^FAC_DROP_SHA=//p' "$FD/$job/out-$he/discard.env" | head -1)"; lsha="$(git -C "$ROOT" rev-parse -q --verify "refs/fac/$job^{commit}" 2>/dev/null)"
+      if [ -z "$lsha" ] || [ "$lsha" != "$dsha" ]; then echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。丢弃记录里的提交 ${dsha} 和本机 refs/fac/${job} 里的${lsha:+ }${lsha:-（没有）}对不上，远程没动。两份差在哪：git -C $ROOT diff --stat ${lsha:-$dsha} ${dsha}；对上了再 fac health --drop ${job} ${he}，或照 fac health 列的恢复命令拉回"
+      elif rco="$("$0" health --drop "$job" "$he" 2>&1)"; then echo "顺手收掉只剩文件的占用：${job}（${he}）在 ${pl}。远程的提交 ${dsha} 本机 refs/fac/${job} 里有，远程目录和占用都收了"
+      else echo "占用还留着：${job}（${he}）在 ${pl}，保留了 ${mins}：${why}。想走 fac health --drop 没收掉（多半是连不上）：$(printf '%s\n' "$rco" | tail -1)。连上以后再跑 fac health --drop ${job} ${he}，或照 fac health 列的恢复命令拉回"; fi
+    fi
+  done <<<"$rows"
+  return 0; }
 # 跨平台小工具（同时兼容 Linux 与 macOS，包括系统自带 bash 3.2）
 if stat -c %Y / >/dev/null 2>&1; then _GNU_STAT=1; else _GNU_STAT=0; fi
 mtime() { if [ "$_GNU_STAT" = 1 ]; then stat -c %Y "$1" 2>/dev/null; else stat -f %m "$1" 2>/dev/null; fi || echo 0; }
@@ -2018,7 +2050,7 @@ land)
       # 真在主线上了才收尾：每件记一笔、删工作树和分支，批次的分支（查元凶用的前缀分支也在）一起删
       cd "$ROOT" || exit 2; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支和工作树都留着没删"
       for ((p=1;p<=m;p++)); do w="${BW[KJ[KI[p]]]}"; kb="$(brkey "$w")"; kbr="$(git -C "$w" symbolic-ref -q --short HEAD)"
-        landed_rec "$kb" "$w"; land_clean "$w" "$kbr"
+        landed_rec "$kb" "$w"; land_held "${BJ[KJ[KI[p]]]}"; land_clean "$w" "$kbr"
         release_move "$kb" "$kbr" "$pn" || nomove="${nomove:-}${nomove:+；}fac hold $kbr --move-release $pn"; done
       for nm in "$bname" $(for q in $ks; do echo "$bname-k$q"; done); do for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$nm" >/dev/null 2>&1 && git push -q "$r" --delete "$nm" 2>/dev/null; done; done; true
       echo "合了 $m 件，CI 跑了 $runs 次，主线一件一个提交、顺序同参数：$(for ((p=1;p<=m;p++)); do echo "${BJ[KJ[KI[p]]]}"; done | tr '\n' ' ')"
@@ -2064,7 +2096,7 @@ land)
   fi
   # 真在主线上了才收尾：删工作树、本地和远端的分支
   cd "$ROOT" || exit 2; tip="$(git rev-parse "$br")"; git fetch -q origin; inbase "$tip" || die "说合了，但主线 $BASE 上没有这些改动，去查。分支留着没删"
-  landed_rec "$key" "$wt"; land_clean "$wt" "$br"
+  landed_rec "$key" "$wt"; land_held "$(land_job "$wt" "$key")"; land_clean "$wt" "$br"
   if ! release_move "$key" "$br" "$prn"; then
     die "已经合了（合进 ${BASE}，PR #${prn}），但发版前条件没转成，条件文件还在：$FD/holds/$key.release。修好清单位置后跑 fac hold $br --move-release $prn 补转（重跑不会重复）"
   fi

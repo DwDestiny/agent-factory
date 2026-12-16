@@ -2334,6 +2334,44 @@ DROP "$DQ" bh6 >/dev/null 2>&1
 [ "$h1" = 0 ] && [ "$h2" != 0 ] && [ "$h2" != 75 ] && has "$rh2" '内容也不同' && [ "$rb2" = "$rb" ] && [ "$lb2" = "$lb" ] && [ "$h3" = 0 ] && [ "$h4" != 0 ] && has "$rh4" '内容也不同' && [ "$rm2" = "$rmode" ] && [ "$lm2" = "$lmode" ] && [ "$h5" = 0 ] && [ "$h6" != 0 ] && has "$rh6" '内容也不同' && [ "$rr2" = "$rren" ] && [ "$lr2" = "$lren" ]; rc35h=$?
 [ "$rc35h" = 0 ] || { echo "--35h h=$h1/$h2/$h3/$h4/$h5/$h6 rb=[$rb/$rb2] rmode=[$rmode/$rm2] rren=[$rren/$rr2]--"; head -30 "$T/oh2" "$T/oh4" "$T/oh6"; }
 ok "35h 二进制、改权限、改名：内容对不上算对不上，拦下不被 -f 盖掉" $rc35h
+# 35k. 合成功以后收掉只剩文件的占用：作者活在远程交了提交，本机分支分叉拉不回来（占用标 held、idle，护着远程目录）；主幕僚把内容捡回来、合进主线以后，
+#      远程那份提交还在本机 refs/fac/活名、对得上丢弃记录，fac land 就走 fac health --drop 收掉：占用没了、远程目录没了、refs/fac/活名 还在。
+#      提交对不上的不收；连不上时合并照样成功、留着并说清怎么收（负向核对：land 里不调 land_held，占用和远程目录都还在，红）
+LND() { (cd "$SQ" && FAC_FACTORY_MISMATCH=自检 FAC_HOST="${NOHOST:-fh}" DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 bash "$F" land "$1" 标题 "$T/lhbody"); }
+LH="$SQ/_tmp/wt-lh"; git -C "$SQ" worktree add -q -b factory/lh "$LH" origin/main; mkb35 lh
+touch "$DRH/slow"; RUNJ "$SQ" lh _tmp/wt-lh 60 调研 > "$T/ok1" 2>&1 & pk=$!
+i=0; while [ ! -f "$DRH/fac/out/lh/committed" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+git -C "$LH" commit -q --allow-empty -m 本机分叉; wait "$pk" 2>/dev/null; k1=$?; rm -f "$DRH/slow"
+wl="$(git -C "$SQ" rev-parse -q --verify refs/fac/lh 2>/dev/null)"; lhf="$(LEASE fh sq35 lh zcode)"
+idle="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("idle"))' "${lhf%% *}" 2>/dev/null)"
+# 合并要的：项目自己的远端（不动别的用例的裸仓库）、没有 CI 的项目要的全量检查和 land 脚本。派活以后才写：项目配置闸派活时也在看 .factory
+git init -q --bare "$T/lho.git"; git -C "$SQ" push -q "$T/lho.git" refs/remotes/origin/main:refs/heads/main; git -C "$SQ" remote set-url origin "$T/lho.git"; git -C "$SQ" fetch -q origin
+printf 'FAC_CHECK=true\n' > "$SQ/.factory/config"; printf '#!/usr/bin/env bash\ngit -C "$1" push -q origin "HEAD:main"\n' > "$SQ/.factory/land"; chmod +x "$SQ/.factory/land"
+mkdir -p "$SQ/_tmp/factory"; date +%s > "$SQ/_tmp/factory/last-sweep"; printf '正文\n' > "$T/lhbody"
+git -C "$LH" cherry-pick "refs/fac/lh" >/dev/null 2>&1; (cd "$SQ" && bash "$F" receipt _tmp/wt-lh --user 看过 >/dev/null 2>&1); kdw=0; [ -d "$DRH/fac/work/lh" ] && kdw=1
+LND _tmp/wt-lh > "$T/ok2" 2>&1; k2=$?; rk2="$(cat "$T/ok2")"
+[ "$k1" = 73 ] && [ -n "$wl" ] && has "$lhf" 'held=True' && [ "$idle" = True ] && [ "$kdw" = 1 ] && [ "$k2" = 0 ] && has "$rk2" '顺手收掉只剩文件的占用：lh（zcode）' && [ -z "$(LEASE fh sq35 lh zcode)" ] && [ ! -d "$DRH/fac/work/lh" ] && [ "$(git -C "$SQ" rev-parse refs/fac/lh)" = "$wl" ] && ! git --git-dir="$DRH/fac/sq35.git" rev-parse -q --verify refs/heads/factory/lh >/dev/null 2>&1; rk35k1=$?
+# 手造一条只剩文件的占用和丢弃记录：lhmk <活名> <丢弃记录里写的提交号>。工作树在 factory/<活名> 上，带一个提交和用户原话的回执，合得进去
+lhmk() { local w="$SQ/_tmp/wt-$1" lf; git -C "$SQ" worktree add -q -b "factory/$1" "$w" origin/main; echo "$1" > "$w/$1"; git -C "$w" add -A; git -C "$w" commit -qm "$1"
+  mkdir -p "$SQ/_tmp/factory/$1/out-zcode"; printf 'FAC_PLACE_CONN=fh\nFAC_JOB=%s\nFAC_ENGINE=zcode\nFAC_WORKTREE=%s\nFAC_TMO=60\nFAC_DROP_SHA=%s\n' "$1" "$w" "$2" > "$SQ/_tmp/factory/$1/out-zcode/discard.env"
+  (cd "$SQ" && bash "$F" receipt "_tmp/wt-$1" --user 看过 >/dev/null 2>&1)
+  lf="$(python3 - "$H" "$1" <<'PYLH'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing
+with placing.lease_lock(): print(placing.write_lease({"kind":"worker","cpu":1,"mem":1,"pid":999999999,"proc_start":"","ts":time.time()-600,"remote_pid":"","job":sys.argv[2],"engine":"zcode","role":"作者","project":"sq35","place":"fh","place_type":"host","conn":"fh","group":""}))
+PYLH
+)"
+  python3 "$H/scripts/placing.py" hold --path "$lf" --why 测试保留 --idle --wt "$w" --tmo 60 --role 作者 >/dev/null 2>&1; echo "$lf"; }
+lhmk lh2 "$(git -C "$SQ" rev-parse origin/main)"; LND _tmp/wt-lh2 > "$T/ok3" 2>&1; k3=$?; rk3="$(cat "$T/ok3")"; l2="$(LEASE fh sq35 lh2 zcode)"
+[ "$k3" = 0 ] && has "$rk3" '对不上，远程没动' && [ -n "$l2" ]; rk35k2=$?
+o3="$(git -C "$SQ" rev-parse origin/main)"; lhmk lh3 "$o3"; git -C "$SQ" update-ref refs/fac/lh3 "$o3"   # 对得上，可这时连不上
+touch "$DRH/down"; LND _tmp/wt-lh3 > "$T/ok4" 2>&1; k4=$?; rm -f "$DRH/down"; rk4="$(cat "$T/ok4")"; l3="$(LEASE fh sq35 lh3 zcode)"
+[ "$k4" = 0 ] && has "$rk4" '没收掉' && has "$rk4" 'fac health --drop lh3 zcode' && [ -n "$l3" ] && [ "$(git -C "$SQ" rev-parse refs/fac/lh3)" = "$o3" ]; rk35k3=$?
+python3 "$H/scripts/placing.py" release --path "${l2%% *}" >/dev/null 2>&1; python3 "$H/scripts/placing.py" release --path "${l3%% *}" >/dev/null 2>&1
+[ "$rk35k1$rk35k2$rk35k3" = 000 ]; rc35k=$?
+[ "$rc35k" = 0 ] || { echo "--35k ${rk35k1}${rk35k2}${rk35k3} k=$k1/$k2/$k3/$k4 wl=$wl idle=$idle lhf=[$lhf]--"; tail -n 12 "$T/ok1" "$T/ok2" "$T/ok3" "$T/ok4"; }
+ok "35k 合成功以后收掉只剩文件的占用：占用没了、远程目录没了、refs/fac/活名 还在；提交对不上的不收；连不上时合并照样成功、留着并说清怎么收" $rc35k
 python3 "$H/scripts/placing.py" release --path "$oh" >/dev/null 2>&1
 printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"; cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"; cd "$SP"
 
