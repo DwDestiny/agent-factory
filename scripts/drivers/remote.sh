@@ -208,7 +208,7 @@ inside() { local r; for d in "$@"; do r="$(cd "$d" 2>/dev/null && pwd -P)" || co
 cmdof() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; else ps -o command= -p "$1" 2>/dev/null; fi; }
 # 有的云端机器自带后台服务，看到新克隆就往里放 git cat-file --batch…、git check-ignore --stdin 这类助手，工作目录停在克隆里、几个小时不退（2026-12-15 查实，一台上有 20 多个）：
 # 只读对象、不是工人，不算有人在用；真要删目录时先收掉，不然它攥着已删的文件，空间还不回来
-githelper() { case "$(cmdof "$1")" in "git cat-file --batch"*|"git check-ignore "*--stdin*) return 0;; esac; return 1; }   # githelper <pid>：只认从标准输入收问题的只读 git 助手
+githelper() { case "$(cmdof "$1")" in git\ cat-file\ --batch*|*git\ cat-file\ --batch*|git\ check-ignore\ *--stdin*|*git\ check-ignore\ *--stdin*) return 0;; esac; return 1; }   # githelper <pid>：只认从标准输入收问题的只读 git 助手（允许带绝对路径的 git）
 reap() { local p CW; CW="$(cwds)" || return 0; for p in $(inside "$1"); do githelper "$p" && kill "$p" 2>/dev/null; done; return 0; }   # reap <目录>：收掉停在里面的 git 助手
 # reapgone [活名]：停掉工作目录已经删了还在跑的进程（工人自己开的浏览器、服务，没带这一轮的令牌，按令牌停不到）。2026-12-15：一个无头浏览器留在删掉的目录里画三维画了
 # 一小时四十多分钟，占着 6.5 个核，派活的以为那台机器满了。只认 ~/fac/work/ 底下、系统标了“已删”的；不给活名就是这台上所有的。只有 /proc 的系统标得出，别处不做
@@ -230,9 +230,11 @@ reapdone() {
     [ -d "$o" ] && [ ! -L "$o" ] || continue
     n="${o##*/}"
     okname "$n" || continue
-    if [ -f "$o/fac-ctl" ] && [ ! -L "$o/fac-ctl" ] && [ -n "${CTL:-}" ]; then
+    if [ -e "$o/fac-ctl" ] || [ -L "$o/fac-ctl" ]; then
+      if [ ! -f "$o/fac-ctl" ] || [ -L "$o/fac-ctl" ]; then continue; fi
       ctlv="$(sed -n 's/^FAC_CTL=//p' "$o/fac-ctl" 2>/dev/null | head -1)"
-      [ -z "$ctlv" ] || [ "$ctlv" = "$CTL" ] || continue
+      [ -n "$ctlv" ] || continue
+      if [ -n "${CTL:-}" ] && [ "$ctlv" != "$CTL" ]; then continue; fi
     fi
     case " ${SKIP:-} " in *" $n "*) continue;; esac
     if [ -n "${JOB:-}" ] && [ "$n" = "$JOB" ]; then continue; fi
@@ -712,6 +714,19 @@ PYWAKE
   fi
   if [ -n "$woke" ]; then
     hold_lease "本机工作树没了：提交已存回，等处理" --idle --remote-dir "$H:~/${RW}" --saved-ref "$sref" --saved-sha "$ssha" --saved-patch "$spatch" --left-note "$note" --woke-ref "$woke" >/dev/null 2>&1 || :
+  fi
+  # 远程证据和 _tmp/out 文档照常带回本机（工作树目录没了时只在远程真有这些目录时才建那两处分母）
+  if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
+    [ ! -L "$WT/_tmp" ] || pull_nogit_keep "工作树的 _tmp 是软链接，证据拉回来会盖掉别处的文件"
+    rm -rf "$WT/_tmp/evidence"
+    mkdir -p "$WT/_tmp/evidence" 2>/dev/null || pull_nogit_keep "证据目录建不了（${WT}/_tmp/evidence）"
+    pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || pull_nogit_keep "远程证据没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"
+    printf 'evidence-synced\t%s\n' "$(find "$WT/_tmp/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
+  else
+    printf 'evidence-none\n' > "$OUT/evidence.sync"
+  fi
+  if rsh "[ -n \"\$(find \"\$HOME/\"$(q "$RW")/_tmp/out -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
+    mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { rm -rf "$OUT/deliver"; pull_nogit_keep "远程 _tmp/out 里的文档没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"; }
   fi
   if ! bash "$HERE/remote.sh" destroy files >/dev/null 2>&1; then
     pull_nogit_keep "提交和补丁已存回本机，但远程目录没删掉"

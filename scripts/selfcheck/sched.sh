@@ -1703,6 +1703,7 @@ git -C "$SP" worktree add -q -b factory/hfcn "$WTCN" || { rm -rf "$WTCN"; git -C
 git -C "$WTCN" push -q "$DRH/fac/schedproj.git" "HEAD:refs/heads/factory/hfcn"
 rm -rf "$DRH/fac/work/$JOBCN" "$DRH/fac/out/$JOBCN"
 git clone -q "$DRH/fac/schedproj.git" "$DRH/fac/work/$JOBCN" -b factory/hfcn
+mkdir -p "$DRH/fac/out/$JOBCN/o"
 ( cd "$DRH/fac/work/$JOBCN" && echo cn > cn.txt && git add cn.txt && git -c user.name=t -c user.email=t@t commit -qm cn && git push -q origin HEAD:refs/heads/factory/hfcn && echo left-cn > left-cn.txt )
 cnsha="$(git -C "$DRH/fac/work/$JOBCN" rev-parse HEAD)"
 lcn="$(python3 - "$H" "$SP" "$WTCN" "$JOBCN" <<'PYCN'
