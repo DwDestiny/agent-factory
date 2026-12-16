@@ -93,14 +93,14 @@ FAC_INTERNAL=sc-fake bash "$F" run enga qf3 _tmp/wt-x 60 调研 > "$T/o3" 2>&1; 
 rm -rf "$Q/qf1" "$Q/qf2" "$Q/qf3"
 
 # 5b. 换版本当口：老版本正等额度的进程到点用新版接着跑，手里没有票。泵账上这件活就是它（进程是它的长辈，引擎、角色对得上）才真跑；
-#     账上没有的、换了引擎或角色的、账上是别的进程的，都照样转队列（负向核对：internal_resume 总回 1，a 红；不比引擎角色，b、c 红；不比进程，d 红）
-qst() { python3 -c 'import json,sys; p=".factory/pump/state.json"; d=json.load(open(p)); d.setdefault("inflight",{})["qold"]={"pid":int(sys.argv[1]),"engine":"enga","role":"调研","started":0}; json.dump(d,open(p,"w"))' "$1"; }
+#     账上没有的、换了引擎或角色的、账上是别的进程的，都照样转队列（负向核对：internal_resume 总回 1，a 红；不比引擎角色，b、c 红；不比工作树，h 红；不比进程，d 红）
+qst() { python3 -c 'import json,sys; p=".factory/pump/state.json"; d=json.load(open(p)); d.setdefault("inflight",{})["qold"]={"pid":int(sys.argv[1]),"engine":"enga","role":"调研","started":0,"worktree":sys.argv[2]}; json.dump(d,open(p,"w"))' "$1" "${2:-$X}"; }
 qrs() { printf '# 查\n' | qb qold; FAC_RESUME=1 outside bash "$F" run "$1" qold _tmp/wt-x 30 "$2" > "$T/o$3" 2>&1; }
 cp .factory/pump/state.json "$T/st.keep"; qrs enga 调研 0; e=$?; rm -rf "$Q/qold"; qst $$
 qrs engb 调研 1; b=$?; rm -rf "$Q/qold"; qrs enga 设计 2; c=$?; rm -rf "$Q/qold"
 qrs enga 调研 3; a=$?; has "$(cat "$T/o3")" '== enga qold 退出 0' && [ ! -e "$Q/qold" ]; g=$?
-sleep 60 & qsp=$!; qst $qsp; qrs enga 调研 4; d=$?; kill $qsp; wait $qsp 2>/dev/null; rm -rf "$Q/qold"; cp "$T/st.keep" .factory/pump/state.json
-[ "$a$b$c$d$e$g" = 064646464"0" ]; r=$?; ok "换版本当口：泵派的老进程接着跑，不转回队列；换了引擎、角色的，不是泵那个进程的，账上没有的，照样进队列（${a} ${b} ${c} ${d} ${e} ${g}）" $r
+qst $$ "$PWD"; qrs enga 调研 5; h=$?; rm -rf "$Q/qold"; sleep 60 & qsp=$!; qst $qsp; qrs enga 调研 4; d=$?; kill $qsp; wait $qsp 2>/dev/null; rm -rf "$Q/qold"; cp "$T/st.keep" .factory/pump/state.json
+[ "$a$b$c$d$e$g$h" = 0646464640"64" ]; r=$?; ok "换版本当口：泵派的老进程接着跑，不转回队列；换了引擎、角色、工作树的，不是泵那个进程的，账上没有的，照样进队列（${a} ${b} ${c} ${d} ${e} ${g} ${h}）" $r
 
 # 5c. 在子目录里敲 fac add，头部写项目根相对的工作树：照收
 mkdir -p _tmp/sub; printf '角色：审查\n工作树：_tmp/wt-x\n资源：cpu=1 mem=1\n\n# 审\n' | qb qsub; (cd _tmp/sub && outside bash "$F" add qsub) > "$T/o" 2>&1; ok "相对的工作树从项目根算，不看在哪个目录敲" $?; rm -rf "$Q/qsub"
