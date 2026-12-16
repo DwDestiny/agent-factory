@@ -856,7 +856,8 @@ def cmd_mark_prose(args):
     res, err = load_json_file(path)
     if err or not isinstance(res, dict):
         return 1
-    if res.get("source") != "none":
+    # 工人填的表、验收收活时定的判定都不动；只有按报告现认出来的可以跟着报告改
+    if res.get("source") == "form" or (res.get("source") == "prose" and (res.get("step") == "accept" or res.get("status") == prose_status(verdict))):
         return 0
     res["source"] = "prose"
     res["status"] = prose_status(verdict)

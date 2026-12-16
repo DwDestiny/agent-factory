@@ -440,7 +440,8 @@ round_result() { local tok o r l v="" lt fr fs fv; tok="$(cat "$FD/$1/round" 2>/
     fi
     case "$v" in YES|NO|判不了) python3 "$HERE/forms.py" mark-prose "$o/result.json" "$v" >/dev/null 2>&1 || :;; esac
     fv="$(python3 "$HERE/forms.py" verdict "$o/result.json" 2>/dev/null)"
-    case "$fv" in YES|NO|判不了) v="$fv";; esac
+    # 工人填的表才盖过报告；没有表时每次按报告现认（头一回读到的可能是还没拉全的报告，不许记死），报告里也没写的才用收活时记下的
+    if [ -z "$v" ] || [ "$(python3 "$HERE/forms.py" source "$o/result.json" 2>/dev/null)" = form ]; then case "$fv" in YES|NO|判不了) v="$fv";; esac; fi
     printf '%s\t%s\t%s\n' "$r" "$v" "$o"; return 0; done; }
 # prose <文件>：去掉代码块（``` 或 ~~~ 围起来的，没收尾的一直算到底）和引用行，剩下的正文
 prose() { LC_ALL=C awk '/^[ \t]*(```|~~~)/{f=!f; next} f{next} /^[ \t]*>/{next} {print}' "$1" 2>/dev/null; }
