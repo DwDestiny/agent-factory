@@ -659,6 +659,9 @@ def held(root):
         try:
             with open(os.path.join(root, "_tmp", "factory", "quota-wait", name), encoding="utf-8") as fh:
                 f = fh.read().rstrip("\n").split("\t")
+            if not placing.quota_row_alive(f):
+                out.append("  等额度的 {} 没人等了（{} 到 {} 恢复，等的进程不在）：重派一次，进度在工作树里".format(f[3], f[2], time.strftime("%H:%M", time.localtime(int(f[0])))))
+                continue
             out.append("  等额度：{}，{} 额度用完，到 {} 自动接着跑".format(f[3], f[2], time.strftime("%H:%M", time.localtime(int(f[0])))))
         except (OSError, ValueError, IndexError):
             continue
@@ -682,7 +685,7 @@ def unreaped(root, now):
     out = []
     for n, info in sorted(fl.items()):
         try:
-            if os.path.exists(os.path.join(root, "_tmp", "factory", "quota-wait", "{}@{}".format(n, info.get("engine", "")))):
+            if placing.quota_waiting(root, n, info.get("engine", "")):
                 continue   # 在等额度恢复，不是没人收
             mt = placing.worker_done_at(os.path.join(root, "_tmp", "factory", n, "out-" + str(info.get("engine", ""))), info.get("started", 0))
             if mt and now - mt > UNREAPED_S:

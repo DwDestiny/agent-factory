@@ -230,6 +230,9 @@ busy() {   # busy <结果目录> <工作目录>：有人在用打出是谁、返
   echo "有进程的工作目录在里面（$left $(cmdof "$left" | cut -c1-60)）"; return 0
 }
 touched() { local n; n="$(find "$1" -type f -mtime "-$2" -print 2>/dev/null | head -1)"; [ -n "$n" ]; }   # touched <目录> <天数>：这么多天内有文件动过
+# 没进提交的东西里去掉 fac 拷进去的参考资料 _ref/（git status 短格式，一行一个）。文件名带中文、空格时 git 给整个路径加引号，也认。
+# 改名、复制的行（头两格有 R 或 C）一律留着：从 _ref/ 改名出去的是产品改动，当成参考资料滤掉，没提交的代码就跟着远程目录一起删了
+not_ref() { grep -v '^[^RC][^RC] "\{0,1\}_ref/'; }
 fresh_ref() { local n; n="$(find "$1" -mtime "-$KEEP" -print 2>/dev/null | head -1)"; [ -n "$n" ]; }
 owner() {   # owner <结果目录>：哪台主控机派的。没打过标记的（老目录、只剩工作目录）打 old；打过、读得出打主控机编号；标记在却读不出打 bad
   local m
@@ -276,7 +279,7 @@ sweep_dirs() {
       if [ -e "$w" ]; then
         if [ ! -d "$w/.git" ]; then echo "留 ${n}：工作目录不是 git 克隆，看不出东西回来没有"; continue; fi
         if ! st="$(GIT_OPTIONAL_LOCKS=0 git -C "$w" status --porcelain --untracked-files=all 2>/dev/null)"; then echo "留 ${n}：看不出工作目录干不干净"; continue; fi
-        if [ -n "$(printf '%s\n' "$st" | grep -v '^.. "\{0,1\}_ref/')" ]; then echo "留 ${n}：工作目录有没提交的改动"; continue; fi
+        if [ -n "$(printf '%s\n' "$st" | not_ref)" ]; then echo "留 ${n}：工作目录有没提交的改动"; continue; fi
         if leftover "$w"; then echo "留 ${n}：工作目录里${LEFT}"; continue; fi
         if ! ourbare "$w"; then echo "留 ${n}：工作目录不是从 ~/fac 里的裸仓库克隆的"; continue; fi
         br="$(git -C "$w" symbolic-ref -q --short HEAD 2>/dev/null)"; bare="$(git -C "$w" remote get-url origin 2>/dev/null)"
@@ -393,7 +396,7 @@ rstate() {
   o="$(rsh "if [ -d \"\$HOME/$RW\" ]; then cd \"\$HOME/$RW\" 2>/dev/null || exit 3; h=\"\$(git rev-parse HEAD 2>/dev/null)\" || exit 4; printf 'FAC_RWT=%s\n' \"\$h\"; d=\"\$(GIT_OPTIONAL_LOCKS=0 git status --short --untracked-files=all 2>/dev/null)\" || exit 4; [ -z \"\$d\" ] || printf '%s\n' \"\$d\" | sed 's/^/FAC_DIRTY:/'; else echo FAC_RW=missing; fi
 [ -f \"\$HOME/$ROUT/push.rc\" ] && printf 'FAC_PUSHRC=%s\n' \"\$(cat \"\$HOME/$ROUT/push.rc\")\"; exit 0" 2>/dev/null)" || return 1
   rwt="$(printf '%s\n' "$o" | sed -n 's/^FAC_RWT=//p' | tail -1)"
-  rdirty="$(printf '%s\n' "$o" | sed -n 's/^FAC_DIRTY://p' | grep -v '^.. "\{0,1\}_ref/')"   # 文件名带中文、空格时 git 会给整个路径加引号，引号里的 _ref/ 也是参考资料
+  rdirty="$(printf '%s\n' "$o" | sed -n 's/^FAC_DIRTY://p' | not_ref)"
   pushrc="$(printf '%s\n' "$o" | sed -n 's/^FAC_PUSHRC=//p' | tail -1)"
   [ -z "$(printf '%s\n' "$o" | sed -n '/^FAC_RW=missing$/p')" ] || rwmiss=1
 }

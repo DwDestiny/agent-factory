@@ -1633,6 +1633,19 @@ DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FA
 [ "$a" = 0 ] && [ "$(git -C _tmp/wt-cut show HEAD:forgotten.txt 2>/dev/null)" = left-behind ] && has "$(git -C _tmp/wt-cut log -1 --format=%s)" '替工人保存' && [ ! -d "$DRH/fac/work/dro" ] && ! find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rc19o=$?
 [ "$rc19o" = 0 ] || { echo "--19o fac=$a--"; tail -6 "$T/o"; }
 ok "正常收尾时远程还有没进提交的改动：也先收成 WIP 拉回本机，核过了才删远程目录、释放占用" $rc19o
+# 19o2. 工人把 _ref/ 里的文件改名成产品文件、没提交：这是产品改动，不当参考资料放过，照样收回本机（负向核对：not_ref 不看改名那两格，远程目录删了、moved.txt 没回来，红）
+cat > "$EN/zcode" <<'EZO2'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+mkdir -p _ref; echo 原来是参考 > _ref/old.txt; git add -f _ref/old.txt; git commit -qm ref-in; git mv _ref/old.txt moved.txt
+echo done > "$3/stdout.txt"
+EZO2
+chmod +x "$EN/zcode"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p _tmp/factory/dro2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/dro2/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh "$H/scripts/compat/timeout" 90 bash "$F" run zcode dro2 _tmp/wt-cut 60 审查 > "$T/o" 2>&1; a=$?
+[ "$(git -C _tmp/wt-cut show HEAD:moved.txt 2>/dev/null)" = 原来是参考 ] || [ "$(git -C "$DRH/fac/work/dro2" show :moved.txt 2>/dev/null)" = 原来是参考 ]; rc19o2=$?
+[ "$rc19o2" = 0 ] || { echo "--19o2 fac=$a--"; tail -6 "$T/o"; git -C _tmp/wt-cut log --oneline -4; }
+ok "从参考资料改名出来的产品文件没提交：不当参考资料丢掉，收回本机或留在远程" $rc19o2
 cp "$T/zcode-normal" "$EN/zcode"; chmod +x "$EN/zcode"; rm -rf "$CF/leases"
 
 # 19m. 超时变量不听话的写法：0（timeout 当成不限时）、-1 和 abc（timeout 退 125，以前还误报成“重派保护”）一律报错退出，写明哪个变量、合法范围；
@@ -2588,7 +2601,7 @@ chmod +x "$EN/sgp"; export FAC_ENGINES="enga engb sgp"
 mkdir -p "$T/swbin"; swdate="$(command -v date)"; cat > "$T/swbin/date" <<EZSD   # 用 here-doc 写：printf 的格式串会把 +%m%d 当成格式符
 #!/usr/bin/env bash
 [ "\$*" = "+%m%d-%H%M" ] && [ -n "\${FAKE_SWEEP_STAMP:-}" ] && { echo "\$FAKE_SWEEP_STAMP"; exit 0; }
-[ "\$*" = "+%m" ] && [ -n "\${FAKE_SWEEP_MONTH:-}" ] && { echo "\$FAKE_SWEEP_MONTH"; exit 0; }
+[ "\$*" = "+%m%d" ] && [ -n "\${FAKE_SWEEP_TODAY:-}" ] && { echo "\$FAKE_SWEEP_TODAY"; exit 0; }
 exec $swdate "\$@"
 EZSD
 chmod +x "$T/swbin/date"
@@ -2653,9 +2666,11 @@ printf '| 类 |\n' > "$(SWD 1216-1004)/weeds-new.md"; SWA=(swept); SW > "$T/swg2
 ok "34g2 最近一次巡园交了产出：fac swept 照记" $rc34g2
 # 34g3. 跨年也认：一月份看，去年 12-31 那次比今年 1 月的早（负向核对：sweep_last 只按名字排，去年 12 月那次被当成最近一次，这条红）
 mkdir -p "$(SWD 0105-1010)" "$(SWD 1231-2359)"
-SWA=(swept); FAKE_SWEEP_MONTH=01 SW > "$T/swg3" 2>&1
+SWA=(swept); FAKE_SWEEP_TODAY=0116 SW > "$T/swg3" 2>&1
 has "$(cat "$T/swg3")" '最近一次巡园 garden-sweep-0105-1010'; rc34g3=$?
-rm -rf "$(SWD 0105-1010)" "$(SWD 1231-2359)"
+mkdir -p "$(SWD 1205-1010)"; FAKE_SWEEP_TODAY=1206 SW > "$T/swg3" 2>&1   # 年底看：比今天还晚的 12-31 是去年的，最近的是 12-05
+has "$(cat "$T/swg3")" '最近一次巡园 garden-sweep-1205-1010'; rc34g3=$((rc34g3+$?))
+rm -rf "$(SWD 0105-1010)" "$(SWD 1231-2359)" "$(SWD 1205-1010)"
 ok "34g3 最近一次巡园按活名里的时间排，跨年也认：一月里看，去年 12-31 那次不算最近" $rc34g3
 
 # 34h. 平时能用的不许坏：巡园改完，审查活、作者活照样派远程（FAC_HOST=fh）
