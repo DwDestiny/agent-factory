@@ -2,7 +2,7 @@ echo "== 体检和放行"
 git init -q "$T/p"; pushd "$T/p" >/dev/null; printf '_tmp/\n' > .gitignore; echo MIT > LICENSE; { echo '[图](没有.png)'; head -c 900 /dev/zero | tr '\0' a; } > README.md
 echo '{"name":"p","version":"1.0.0","description":"d","license":"MIT","repository":"x","main":"没有.js"}' > package.json; echo 'x=1' > i.js; git add -A; git commit -qm a
 bash "$F" repo > "$T/o"; r=$?; [ $r -ne 0 ] && has "$(cat "$T/o")" '没有.png' && has "$(cat "$T/o")" 'main → 没有.js'; ok "体检查得出死链接和坏入口" $?
-echo "k=npm_$(head -c 36 /dev/zero | tr '\0' b)" >> i.js; git commit -qam b; bash "$F" repo > "$T/o"; has "$(cat "$T/o")" '\[密钥\] i.js'; ok "体检查得出密钥" $?
+echo "k=npm_$(head -c 36 /dev/zero | tr '\0' b)" >> i.js; git commit -qam b; bash "$F" repo > "$T/o"; has "$(cat "$T/o")" '[密钥] i.js'; ok "体检查得出密钥" $?
 echo 'x=1' > i.js; sed 1d README.md > "$T/r1" && mv "$T/r1" README.md; sed 's/没有.js/i.js/' package.json > "$T/p1" && mv "$T/p1" package.json; git commit -qam c; bash "$F" repo >/dev/null; ok "改好了体检就过" $?
 bash "$F" ready > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 还差外人审; ok "没有外人审不放行" $?
 mkdir -p _tmp/factory/rel; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse HEAD)" > _tmp/factory/rel/brief.md
@@ -78,9 +78,9 @@ git checkout -q -b relc relx; git merge -q --no-commit origin/main; echo 夹带�
 o="$(rcv . main)"; has "$o" 'rc=1' && has "$o" '合主线夹带'; a=$?
 git checkout -q relx; rz="$(python3 "$H/scripts/receiptid.py" . 'origin/main...HEAD' | cut -d"$(printf '\037')" -f1)"; rf="_tmp/factory/receipts/v2-$rz"
 cp "$rf" "$T/rf.bak" && awk 'BEGIN{FS=OFS="\t"} NR==1{$7="0"} {print}' "$T/rf.bak" > "$rf"; o="$(rcv . main)"; has "$o" 'rc=1'; b=$?
-cp "$T/rf.bak" "$rf"; o="$(rcv . main)"; has "$o" 'rc=0 UNCOV=\[\]'; b2=$?
+cp "$T/rf.bak" "$rf"; o="$(rcv . main)"; has "$o" 'rc=0 UNCOV=[]'; b2=$?
 o="$(rcv . nosuch)"; has "$o" 'rc=1' && has "$o" '看不清'; c=$?
-git checkout -q main; o="$(rcv . main)"; has "$o" 'rc=0 UNCOV=\[\]'; d=$?
+git checkout -q main; o="$(rcv . main)"; has "$o" 'rc=0 UNCOV=[]'; d=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $b2 = 0 ] && [ $c = 0 ] && [ $d = 0 ]; r=$?; [ $r = 0 ] || { echo "--认回执三处 $a/$b/$b2/$c/$d--"; }
 ok "发版按段认回执：合主线的提交里夹带一行代码的拦并点名；回执上下文指纹改了（STALE）拦，改回去就认；rev-list 没跑成算没着落，确实没有提交才算都认得" $r
 ls _tmp/factory/receipts/v2-* 2>/dev/null > "$T/rc.before"
@@ -105,7 +105,7 @@ git checkout -q -b rel13 origin/main; for i in $(seq 1 13); do echo "m$i" >> i.j
 bash "$F" receipt "$PWD" --user 十三件看过 >/dev/null 2>&1; o13="$(rcv . main)"
 git checkout -q -b reld origin/main; mkdir -p docs; echo 说明 > docs/guide.md; git add docs/guide.md; git commit -qm 先改说明; echo k >> i.js; git commit -qam 再改功能   # 第一件是纯文档（脚本认定），和后一件合开一张：认了第一件也要接着试整段（负向核对：认下就不试，红）
 bash "$F" receipt "$PWD" --user 两件看过 >/dev/null 2>&1; od="$(rcv . main)"
-has "$o" 'rc=0 UNCOV=\[\]' && [ "$calls" -gt 0 ] && [ "$calls" -lt 10 ] && has "$o13" 'rc=0 UNCOV=\[\]' && has "$od" 'rc=0 UNCOV=\[\]'; r=$?; [ $r = 0 ] || { echo "--认回执快慢 p40=$p40 起了 $calls 次--"; cat "$T/rp40"; echo "$o"; echo "$o13"; echo "$od"; }
+has "$o" 'rc=0 UNCOV=[]' && [ "$calls" -gt 0 ] && [ "$calls" -lt 10 ] && has "$o13" 'rc=0 UNCOV=[]' && has "$od" 'rc=0 UNCOV=[]'; r=$?; [ $r = 0 ] || { echo "--认回执快慢 p40=$p40 起了 $calls 次--"; cat "$T/rp40"; echo "$o"; echo "$o13"; echo "$od"; }
 ok "40 件各有回执的一次算完，不是一件起一遍 python3（共起 ${calls} 次，负向核对：改回一件一件算，红）；13 件合开一张回执的也认得出；第一件是纯文档、和后一件合开一张的也认" $r
 git checkout -q relx; git branch -qD relc relp rel13 reld 2>/dev/null; for f in _tmp/factory/receipts/v2-*; do [ -e "$f" ] || continue; grep -qxF "$f" "$T/rc.before" || rm -f "$f"; done
 git checkout -q relx; git branch -qD relm relo; rm -rf _tmp/factory/relm[123]
