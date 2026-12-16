@@ -2522,3 +2522,104 @@ REV ev11 ae10 调研 FAC_HOST=fh; a=$?; [ "$a" = 0 ] && ! has "$(cat "$T/oev8")"
 [ "${r1}${r2}" = 00 ]; r=$?; [ $r = 0 ] || { echo "--39 取不回=$r1 没写=$r2--"; printf '%s\n' "$o10" | tail -8; tail -5 "$T/oev8"; }
 ok "远程 _tmp/out/ 里的文档取不回：算拉回失败、远程那份留着，不谎报有交付物；没写文档的也不报" $r
 for x in ae7 ae8 ae9 ae10; do rm -f "_tmp/wt-$x/_tmp" 2>/dev/null; git worktree remove --force "_tmp/wt-$x" 2>/dev/null; done; rm -rf "$T/victim" "$CF/probe" "$CF/leases" "$DRH/fac/work/ev9" "$DRH/fac/work/ev10" "$DRH/fac/out/ev9" "$DRH/fac/out/ev10"
+
+
+# ===== 巡园（#34 后半）：默认只放本机、本机放不下就排队；明写去远程先核台账带不带得过去；收尾核产出；fac swept 只认最近一次 =====
+# 用自己的一份干净项目 swproj：台账在仓库里，一开始没有远程机。活名里的时间用替身 date 钉住（FAKE_SWEEP_STAMP）：几次巡园各是一个目录，不挤在同一分钟里
+SWP="$T/swproj"; git clone -q "$T/o.git" "$SWP" 2>/dev/null; git init -q --bare "$T/sw.git"; git -C "$SWP" remote set-url origin "$T/sw.git"
+mkdir -p "$SWP/.factory"; printf '# 台账\n| 类 | 出现 |\n|---|---|\n' > "$SWP/.factory/weeds.md"; git -C "$SWP" add -A; git -C "$SWP" commit -qm 台账进仓库; git -C "$SWP" push -q origin HEAD:main; git -C "$SWP" fetch -q
+cat > "$EN/sgp" <<'EZS'
+#!/usr/bin/env bash
+printf '巡园报告\n' > "$3/stdout.txt"; [ -n "${FAKE_SWEEP_OUT:-}" ] && printf '| 类 | 出现 |\n|---|---|\n| 甲 | 两次 |\n' > "$(dirname "$3")/weeds-new.md"; echo 0 > "$3/rc"; exit 0
+EZS
+chmod +x "$EN/sgp"; export FAC_ENGINES="enga engb sgp"
+mkdir -p "$T/swbin"; swdate="$(command -v date)"; cat > "$T/swbin/date" <<EZSD   # 用 here-doc 写：printf 的格式串会把 +%m%d 当成格式符
+#!/usr/bin/env bash
+[ "\$*" = "+%m%d-%H%M" ] && [ -n "\${FAKE_SWEEP_STAMP:-}" ] && { echo "\$FAKE_SWEEP_STAMP"; exit 0; }
+[ "\$*" = "+%m" ] && [ -n "\${FAKE_SWEEP_MONTH:-}" ] && { echo "\$FAKE_SWEEP_MONTH"; exit 0; }
+exec $swdate "\$@"
+EZSD
+chmod +x "$T/swbin/date"
+SW() { (cd "$SWP" && env -u FAC_NO_QUEUE -u FAC_LOCAL_RUN FAC_QUEUE_MAX="${SWQ:-1}" FAC_QUEUE_POLL=0.2 PATH="$T/swbin:$T/bin:$PATH" "$@" bash "$F" "${SWA[@]}"); }
+SWD() { printf '%s\n' "$SWP/_tmp/factory/garden-sweep-$1"; }   # 某一次巡园的活目录
+rm -rf "$CF/places" "$CF/probe" "$CF/leases"
+
+# 34c. 没有远程机的项目巡园照跑：默认只放本机，替身写了 weeds-new.md 才退出 0
+SWA=(sweep sgp); FAKE_SWEEP_STAMP=1216-1000 FAKE_SWEEP_OUT=1 SW > "$T/swc" 2>&1; a=$?
+[ "$a" = 0 ] && has "$(cat "$T/swc")" '巡园只放本机' && grep -qx '场所：本机（local）' "$(SWD 1216-1000)/out-sgp/placement.txt" && [ -s "$(SWD 1216-1000)/weeds-new.md" ]; rc34c=$?
+[ "$rc34c" = 0 ] || { echo "--34c fac=$a--"; head -20 "$T/swc"; }
+ok "34c 没有远程机的项目巡园照跑：默认只放本机，交了 weeds-new.md 退出 0" $rc34c
+
+# 34d. 有远程机、本机占满：巡园只在本机排队（退出 75），不去远程、不启动工人（负向核对：fac sweep 不带 FAC_LOCAL_RUN，本机满就派到 fh，这条红）
+printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"
+python3 - "$H" "$$" <<'PYBS'
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+pid=int(sys.argv[2])
+row={"kind":"worker","cpu":99,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"busy","engine":"zcode","role":"作者","project":"swproj","place":"本机","place_type":"local","conn":"","group":""}
+with placing.lease_lock(): placing.write_lease(row)
+PYBS
+SWA=(sweep sgp); FAKE_SWEEP_STAMP=1216-1001 FAKE_SWEEP_OUT=1 SW > "$T/swd" 2>&1; a=$?
+[ "$a" = 75 ] && has "$(cat "$T/swd")" '巡园只放本机' && has "$(cat "$T/swd")" '没派出去：排队超过' && ! LC_ALL=C grep -q '^远程 ' "$(SWD 1216-1001)/out-sgp/placement.err" && [ ! -e "$(SWD 1216-1001)/out-sgp/driver-push.log" ] && [ ! -e "$DRH/fac/work/garden-sweep-1216-1001" ] && [ ! -e "$(SWD 1216-1001)/weeds-new.md" ]; rc34d=$?
+[ "$rc34d" = 0 ] || { echo "--34d fac=$a--"; head -20 "$T/swd"; head -8 "$(SWD 1216-1001)/out-sgp/placement.err" 2>/dev/null; }
+ok "34d 有远程机、本机占满：巡园只在本机排队（退出 75），不去远程、不启动工人" $rc34d
+python3 - "$H" <<'PYBS2'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease("本机","swproj","busy","zcode")
+if r: placing.release_lease(r["file"], r.get("pid"))
+PYBS2
+
+# 34e. 明写去远程（FAC_HOST=fh）：巡园要读的台账带不过去就不派，说缺什么，不留空的巡园目录（负向核对：不核材料，照派到 fh、活目录建出来，这条红）
+n0="$(ls -d "$SWP"/_tmp/factory/garden-sweep-* 2>/dev/null | wc -l)"
+SWA=(sweep sgp); FAKE_SWEEP_STAMP=1216-1002 FAC_HOST=fh SW > "$T/swe" 2>&1; a=$?
+[ "$a" != 0 ] && has "$(cat "$T/swe")" '巡园不去 fh' && has "$(cat "$T/swe")" '带不过去' && has "$(cat "$T/swe")" 'cost.jsonl' && has "$(cat "$T/swe")" 'out-*' && ! has "$(cat "$T/swe")" 'weeds.md（' && [ ! -d "$(SWD 1216-1002)" ] && [ "$(ls -d "$SWP"/_tmp/factory/garden-sweep-* 2>/dev/null | wc -l)" = "$n0" ] && [ ! -e "$DRH/fac/work/garden-sweep-1216-1002" ]; rc34e=$?
+[ "$rc34e" = 0 ] || { echo "--34e fac=$a--"; cat "$T/swe"; }
+ok "34e 明写去远程：台账、费用记录、各活的 out-* 不在仓库里，带不过去就不派，说缺什么，也不留空的巡园目录" $rc34e
+# 34e2. 明写去本机（FAC_HOST=local）：照跑
+SWA=(sweep sgp); FAKE_SWEEP_STAMP=1216-1003 FAC_HOST=local FAKE_SWEEP_OUT=1 SW > "$T/swe2" 2>&1; a=$?
+[ "$a" = 0 ] && grep -qx '场所：本机（local）' "$(SWD 1216-1003)/out-sgp/placement.txt" && [ -s "$(SWD 1216-1003)/weeds-new.md" ]; rc34e2=$?
+ok "34e2 明写去本机（FAC_HOST=local）：巡园照跑" $rc34e2
+
+# 34f. 工人退出 0 却没写 weeds-new.md：巡园不算做成，退出码不是 0，out/rc 也是 1（负向核对：fac run 收尾不核产出，退出 0，这条红）
+SWA=(sweep sgp); FAKE_SWEEP_STAMP=1216-1004 SW > "$T/swf" 2>&1; a=$?
+[ "$a" != 0 ] && has "$(cat "$T/swf")" '巡园没交产出' && [ "$(cat "$(SWD 1216-1004)/out-sgp/rc" 2>/dev/null)" = 1 ] && [ "$(cd "$SWP" && bash "$F" result garden-sweep-1216-1004 2>/dev/null | cut -f1)" = 1 ]; rc34f=$?
+[ "$rc34f" = 0 ] || { echo "--34f fac=$a--"; tail -6 "$T/swf"; }
+ok "34f 巡园的工人退出 0 却没交 weeds-new.md：不算做成（退出 1，out/rc 也是 1），说清缺哪个文件、怎么重跑" $rc34f
+
+# 34g. fac swept 只认最近一次巡园目录里的产出：更早一次留着的 weeds-new.md 不捡（负向核对：fac swept 还按文件新旧捡 weeds-new.md，把更早那次记成巡过了，这条红）
+mkdir -p "$(SWD 1215-0900)"; printf '| 类 |\n' > "$(SWD 1215-0900)/weeds-new.md"; touch_rel 9 "$SWP/.factory/weeds.md"; date +%s > "$SWP/_tmp/factory/last-said"
+rm -f "$SWP/_tmp/factory/last-sweep"
+SWA=(swept); SW > "$T/swg" 2>&1; a=$?
+[ "$a" != 0 ] && has "$(cat "$T/swg")" '最近一次巡园 garden-sweep-1216-1004' && has "$(cat "$T/swg")" 'fac sweep' && [ ! -e "$SWP/_tmp/factory/last-sweep" ]; rc34g=$?
+[ "$rc34g" = 0 ] || { echo "--34g fac=$a--"; cat "$T/swg"; }
+ok "34g fac swept 只认最近一次巡园目录（garden-sweep-1216-1004）里的产出：那一次没交就拒，说清是哪一次、怎么重跑；更早一次留下的不捡，不记巡园时间" $rc34g
+printf '| 类 |\n' > "$(SWD 1216-1004)/weeds-new.md"; SWA=(swept); SW > "$T/swg2" 2>&1; a=$?
+[ "$a" = 0 ] && has "$(cat "$T/swg2")" '已记巡园时间' && [ -s "$SWP/_tmp/factory/last-sweep" ]; rc34g2=$?
+ok "34g2 最近一次巡园交了产出：fac swept 照记" $rc34g2
+# 34g3. 跨年也认：一月份看，去年 12-31 那次比今年 1 月的早（负向核对：sweep_last 只按名字排，去年 12 月那次被当成最近一次，这条红）
+mkdir -p "$(SWD 0105-1010)" "$(SWD 1231-2359)"
+SWA=(swept); FAKE_SWEEP_MONTH=01 SW > "$T/swg3" 2>&1
+has "$(cat "$T/swg3")" '最近一次巡园 garden-sweep-0105-1010'; rc34g3=$?
+rm -rf "$(SWD 0105-1010)" "$(SWD 1231-2359)"
+ok "34g3 最近一次巡园按活名里的时间排，跨年也认：一月里看，去年 12-31 那次不算最近" $rc34g3
+
+# 34h. 平时能用的不许坏：巡园改完，审查活、作者活照样派远程（FAC_HOST=fh）
+cat > "$EN/zcode" <<'EZB1S'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+git rev-parse --abbrev-ref HEAD > "$3/branch.txt"; git rev-parse HEAD > "$3/start-head.txt"; git rev-parse origin/main > "$3/baseline.txt" 2>/dev/null
+j="$(basename "$(dirname "$3")")"; echo "change-$j" > "committed-$j.txt"; git add "committed-$j.txt"; git commit -qm "工人提交 $j"
+git rev-parse HEAD > "$3/end-head.txt"; echo remote-worker-report > "$3/stdout.txt"
+[ -f "$HOME/slow" ] && { touch "$(dirname "$3")/committed"; sleep 10; }; exit 0
+EZB1S
+chmod +x "$EN/zcode"; printf 'fh host fh\n' > "$CF/places"; rm -rf "$CF/probe" "$CF/leases"
+mksw() { mkdir -p "$SWP/_tmp/factory/$1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$SWP/_tmp/factory/$1/brief.md"; }
+mksw swr1; RUNJ "$SWP" swr1 "$SWP" 60 审查 > "$T/swh1" 2>&1; a1=$?
+mksw swa1; RUNJ "$SWP" swa1 "$SWP" 60 作者 > "$T/swh2" 2>&1; a2=$?
+[ "$a1" = 0 ] && grep -qx '场所：fh（host）' "$SWP/_tmp/factory/swr1/out-zcode/placement.txt" && [ "$a2" = 0 ] && grep -qx '场所：fh（host）' "$SWP/_tmp/factory/swa1/out-zcode/placement.txt" && has "$(cat "$SWP/_tmp/factory/swa1/out-zcode/stdout.txt" 2>/dev/null)" remote-worker-report; rc34h=$?
+[ "$rc34h" = 0 ] || { echo "--34h 审查=$a1 作者=$a2--"; tail -8 "$T/swh1"; tail -8 "$T/swh2"; }
+ok "34h 平时能用的不许坏：审查活、作者活照样派远程（fh）" $rc34h
+rm -rf "$DRH/fac/work/swr1" "$DRH/fac/work/swa1" "$DRH/fac/out/swr1" "$DRH/fac/out/swa1" "$SWP"
