@@ -32,6 +32,7 @@ case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
+board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
 commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
   case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
   if codex_lead; then echo 'Codex 用 $factory 加步骤名，如 $factory 定义业务。无需安装快捷命令。'; exit 0; fi
