@@ -674,6 +674,8 @@ def held(root):
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):
             out.append("  停着：{}，{}".format(clean(n), clean(sus[n].get("reason") or "没写原因")))
+        elif wai.get(n) and "旧的一轮不等了" in str(wai[n]):
+            out.append("  排着：{}，{}".format(clean(n), clean(wai[n])))   # 等额度那轮被改过的任务书顶了：登记已删、旧进程在退，别再按“没人等”说
         elif wai.get(n) and n not in fl:
             why = str(wai[n])
             if why.startswith("等依赖 "):   # 依赖的活在跑就说在跑：是在等人交活，不是没机器
