@@ -83,12 +83,10 @@ fam() { case "$1" in *-cloud) echo "${1%-cloud}";; *-*) if engine "${1%-*}" >/de
 # 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；过了点自动失效
 cooling() { local t w; read -r t w 2>/dev/null < "$CFG/cooldown/$1" || return 1; case "$t" in ''|*[!0-9]*) return 1;; esac; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（${w:-额度用完}）"; }
 # 额度快用完：最近一次限流（启动脚本留下的 ratelimit.txt，哪怕这次最后做完了）或这轮没写恢复时间就退的 quota-exhausted，记在 near-limit/<工人>，一段时间内先给别家
-nearlimit() { local f t="" w="" now win mm; now=$(date +%s); win="${FAC_NEAR_LIMIT_S:-1800}"; case "$win" in ''|*[!0-9]*) win=1800;; esac
+nearlimit() { local t="" w="" now win; now=$(date +%s); win="${FAC_NEAR_LIMIT_S:-1800}"; case "$win" in ''|*[!0-9]*) win=1800;; esac
   read -r t w 2>/dev/null < "$CFG/near-limit/$1" || :
-  case "$t" in ''|*[!0-9]*) ;; *) [ "$t" -le $((now + 300)) ] && [ $((now - t)) -lt "$win" ] && { echo "最近一次限流，额度快用完，先让别家"; return 0; };; esac
-  mm=$(( (win + 59) / 60 )); [ "$mm" -ge 1 ] || mm=1
-  for f in "$FD"/*/out-"$1"/ratelimit.txt "$FD"/*/out-"$1"/quota-exhausted.txt; do [ -f "$f" ] || continue
-    [ -n "$(find "$f" -mmin -"$mm" 2>/dev/null)" ] && { echo "最近一次限流，额度快用完，先让别家"; return 0; }; done
+  case "$t" in ''|*[!0-9]*) return 1;; esac
+  [ "$t" -le $((now + 300)) ] && [ $((now - t)) -lt "$win" ] && { echo "最近一次限流，额度快用完，先让别家"; return 0; }
   return 1; }
 # 额度用完的活不丢：工作树里的进度留着，等到恢复的时刻自己接着派。等得太久（缺省超过 6 小时）或连着 5 次都没跑完才停下。
 # 登记 <工厂目录>/quota-wait/<活>@<引擎>：不想等就换一家派同名活，登记被删掉，这边自己退出。health 列着谁在等、哪件没人等了

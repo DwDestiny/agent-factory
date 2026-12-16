@@ -121,7 +121,7 @@ def cooling(name):
 
 
 def near_limit(root, name):
-    """这家额度快用完：有最近的限流记录（本机 near-limit/<工人>，或本项目输出目录里的 ratelimit/quota-exhausted）。"""
+    """这家额度快用完：有最近的限流记录（fac run 写在 near-limit/<工人>）。"""
     now = time.time()
     try:
         win = float(os.environ.get("FAC_NEAR_LIMIT_S", 1800))
@@ -134,20 +134,6 @@ def near_limit(root, name):
             return "最近一次限流，额度快用完，先让别家"
     except (OSError, ValueError, IndexError):
         pass
-    base = os.path.join(root, "_tmp", "factory")
-    try:
-        jobs = os.listdir(base)
-    except OSError:
-        jobs = []
-    cutoff = now - win
-    for j in jobs:
-        for fn in ("ratelimit.txt", "quota-exhausted.txt"):
-            p = os.path.join(base, j, "out-" + name, fn)
-            try:
-                if os.path.isfile(p) and os.path.getmtime(p) >= cutoff:
-                    return "最近一次限流，额度快用完，先让别家"
-            except OSError:
-                pass
     return ""
 
 

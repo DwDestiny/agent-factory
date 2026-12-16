@@ -32,38 +32,38 @@ idle; clnq
 #    （负向核对：FAC_PREFER 只认角色名，p2small 派到 engb，红；fac next 不看 capfull，p2cap 派到 enga，红）
 printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p2small
 outside bash "$F" add p2small > "$T/add3" 2>&1; a=$?
-pstep FAC_PREFER='小改=enga'; b=$?
-waitfor '[ -f _tmp/factory/p2small/out-enga/rc ]' 30; c=$?
-grep -q '派：p2small（enga，作者）' "$T/walk.log"; d=$?
+pstep FAC_PREFER='小改=engb'; b=$?
+waitfor '[ -f _tmp/factory/p2small/out-engb/rc ]' 30; c=$?
+grep -q '派：p2small（engb，作者）' "$T/walk.log"; d=$?
 idle; clnq
 printf '角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p2plain
 outside bash "$F" add p2plain > "$T/add4" 2>&1; e=$?
-pstep FAC_PREFER='小改=enga'; f=$?
-waitfor '[ -f _tmp/factory/p2plain/out-engb/rc ]' 30; g=$?
-[ ! -e _tmp/factory/p2plain/out-enga ]; h=$?
+pstep FAC_PREFER='小改=engb'; f=$?
+waitfor '[ -f _tmp/factory/p2plain/out-enga/rc ]' 30; g=$?
+[ ! -e _tmp/factory/p2plain/out-engb ]; h=$?
 idle; clnq
-mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+900 )) 测试额度" > "$CF/cooldown/enga"
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+900 )) 测试额度" > "$CF/cooldown/engb"
 printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p2cool
 outside bash "$F" add p2cool > "$T/add5" 2>&1; i=$?
-pstep FAC_PREFER='小改=enga'; j=$?
-waitfor '[ -f _tmp/factory/p2cool/out-engb/rc ]' 30; k=$?
-rm -f "$CF/cooldown/enga"; idle; clnq
+pstep FAC_PREFER='小改=engb'; j=$?
+waitfor '[ -f _tmp/factory/p2cool/out-enga/rc ]' 30; k=$?
+rm -f "$CF/cooldown/engb"; idle; clnq
 python3 - "$H" "$PWD" <<'PYCAP'
 import os, sys, time
 sys.path.insert(0, sys.argv[1] + "/scripts"); import placing
 pid = os.getppid()
 row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": pid, "proc_start": placing.process_start(pid), "ts": time.time(),
-       "remote_pid": "", "job": "blocker", "engine": "enga", "role": "作者", "project": os.path.basename(sys.argv[2]),
+       "remote_pid": "", "job": "blocker", "engine": "engb", "role": "作者", "project": os.path.basename(sys.argv[2]),
        "place": "本机", "place_type": "local", "conn": "", "group": ""}
 with placing.lease_lock(): placing.write_lease(row)
 PYCAP
 pc0=$?
 printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p2cap
 outside bash "$F" add p2cap > "$T/add6" 2>&1; l=$?
-pstep FAC_CAP_ENGA=1 FAC_PREFER='小改=enga'; m=$?
-waitfor '[ -f _tmp/factory/p2cap/out-engb/rc ]' 30; z=$?
+pstep FAC_CAP_ENGB=1 FAC_PREFER='小改=engb'; m=$?
+waitfor '[ -f _tmp/factory/p2cap/out-enga/rc ]' 30; z=$?
 rm -rf "$CF/leases"; idle; clnq
-[ "$a$b$c$d$e$f$g$h$i$j$k$l$m$z$pc0" = 000000000000000 ]; ok "FAC_PREFER 按类型挑：小改=enga 只给小改作者活，别的作者活不受影响；冷却或同时并发满了给别家 $a$b$c$d$e$f$g$h$i$j$k$l$m$z$pc0" $?
+[ "$a$b$c$d$e$f$g$h$i$j$k$l$m$z$pc0" = 000000000000000 ]; ok "FAC_PREFER 按类型挑：小改=engb 只给小改作者活，别的作者活不受影响；冷却或同时并发满了给别家 $a$b$c$d$e$f$g$h$i$j$k$l$m$z$pc0" $?
 
 # 2b. 额度快用完：最近一次限流（输出目录里的 ratelimit.txt，哪怕最后做完退出 0）会被记下，新活先给别家；写死的那家还在等额度、到点还早也照样换
 #     （负向核对：fac run 不记 near-limit，fac next 仍选 englim，红；choose_engine 不看 cooling，写死的 enga 不换，红）
@@ -87,7 +87,7 @@ PYCOOL
 )"; e=$?
 rm -f "$CF/cooldown/enga"
 [ "$ce" = engb ]; f=$?
-[ "$a$b$c$d$e$f" = 000000 ]; ok "额度快用完：最近限流记下来、新活先给别家；写死的那家还在等额度照样换（$ce）$a$b$c$d$e$f" $?
+[ "$a$b$c$d$e$f" = 000000 ]; ok "额度快用完：最近限流记下来、新活先给别家；写死的那家还在等额度照样换（${ce}）$a$b$c$d$e$f" $?
 
 # 3. 验收、审查照旧不给作者那一家：任务书写了作者那家（带理由）也换
 #    （负向核对：choose_engine 不看作者那家，两条都变成 enga，红）
