@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 工厂 skill 自检：先查文字（够不够通用、引用断没断、入口长不长），再在一次性仓库里跑闸门。不联网、不跑真工人。
 # 改了 skill 里任何文件都跑一遍：fac selfcheck；只跑一节（连同它要的夹具）：fac selfcheck --only <节名或编号>；看有哪些节：fac selfcheck --list
+# CI 上分几台机器跑：fac selfcheck --part <第几份>/<共几份>（每份是匀开的几节，见下面 --part 那一段）
 set -u
 # 外面带进来的 FAC_ 变量先全清掉（派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着自检会误红）：下面用到的都是自己设的
 SC_JOBS="${FAC_SC_JOBS:-}"; SC_MAX="${FAC_SC_MAX:-}"   # 片数、单片时限要在清以前记下
@@ -19,12 +20,14 @@ if [ ! -f "$H/SKILL.md" ] || [ ! -f "$H/scripts/fac" ] || [ ! -f "$H/scripts/sel
 # 片数缺省 min(核数, 8)，FAC_SC_JOBS 可改，设成 1 就是串行，结果一样。
 command -v python3 >/dev/null 2>&1 || { echo "自检要 python3" >&2; exit 2; }
 
-usage() { echo "用法：fac selfcheck [--only <节名或编号>] [--list]"; echo "--only 只跑一节（连同它要的夹具）；--list 列出各节。整份分片并行跑，片数缺省 min(核数, 8)，FAC_SC_JOBS 可改，设成 1 就是串行"; }
-only=""; do_list=0
+usage() { echo "用法：fac selfcheck [--only <节名或编号>] [--part <第几份>/<共几份>] [--list]"; echo "--only 只跑一节（连同它要的夹具）；--part 只跑按估计秒数匀开来的第几份（CI 一台机器跑一份，各份合起来每一节正好一次）；--list 列出各节。整份分片并行跑，片数缺省 min(核数, 8)，FAC_SC_JOBS 可改，设成 1 就是串行"; }
+only=""; part=""; do_list=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) [ $# -ge 2 ] || { echo "--only 后面要写节名或编号（--list 看有哪些）" >&2; exit 2; }; only="$2"; shift;;
     --only=*) only="${1#--only=}";;
+    --part) [ $# -ge 2 ] || { echo "--part 后面要写 <第几份>/<共几份>，如 2/3" >&2; exit 2; }; part="$2"; shift;;
+    --part=*) part="${1#--part=}";;
     --list) do_list=1;;
     -h|--help) usage; exit 0;;
     *) echo "不认识的参数：$1" >&2; usage >&2; exit 2;;
@@ -32,21 +35,40 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# --part i/n：按分片表的估计秒数把各节匀成 n 份，只跑第 i 份（scripts/selfcheck/partition.py：长的先放、放到最空的一份，同样的表、同样的 n 永远分得一样）。
+# n 份合起来每一节正好一次，各份的用例数加起来就是整份的。CI 就是一台机器跑一份，再由汇总作业 ci-ok 核每份都过了（.github/workflows/check.yml）
+pno=0; ptn=0
+if [ -n "$part" ]; then
+  [ -z "$only" ] || { echo "--only 和 --part 不能一起写：--only 挑一节，--part 挑一份" >&2; exit 2; }
+  case "$part" in ''|*[!0-9/]*|*/*/*|/*|*/) echo "--part 要写 <第几份>/<共几份>，如 2/3（--list 看每份有哪几节：fac selfcheck --part 2/3 --list）" >&2; exit 2;; esac
+  pno="${part%%/*}"; ptn="${part#*/}"
+  [ "$pno" -ge 1 ] && [ "$pno" -le "$ptn" ] || { echo "--part 的份数不对：${part}（第几份从 1 起，共几份不能比它小）" >&2; exit 2; }
+fi
+
 # 分片表读进几个按下标对齐的数组（表的顺序就是输出的顺序）：编号、节名、这一片的节、估计秒数
 ids=(); names=(); stems=(); secs=(); est=(); pids=(); t0=(); pick=-1; N=0
+table="$(sc_shards)" || { echo "分片表读不出来（scripts/selfcheck/common.sh 的 sc_shards）" >&2; exit 2; }
+# 表先核一遍（scripts/selfcheck/partition.py --check）：每一节正好在一片里报结果、写的节文件都在、目录里的节都在表里。漏了一节、重了一节都不跑，退出 2
+# （负向核对：从 sc_shards 拿掉一片，这条报“在目录里，分片表没有它”）
+sc_py="$H/scripts/selfcheck/partition.py"; mine=""
+chk="$(printf '%s\n' "$table" | python3 "$sc_py" --dir "$H/scripts/selfcheck" --check 2>&1)" || { echo "$chk" >&2; exit 2; }
+[ -z "$part" ] || { mine="$(printf '%s\n' "$table" | python3 "$sc_py" --dir "$H/scripts/selfcheck" --part "$part" 2>&1)" || { echo "$mine" >&2; exit 2; }; }   # 这一份有哪几片：一行一个编号
+inpart() { [ -z "$mine" ] && return 0; printf '%s\n' "$mine" | grep -qxF -- "$1"; }
 while IFS=$'\t' read -r id list guess; do
   [ -n "$id" ] || continue
+  inpart "$id" || continue
   own=""; for s in $list; do case "$s" in +*) ;; *) own="${s#+}";; esac; done
   [ -n "$own" ] || { echo "分片表第 $id 片没有报结果的节（scripts/selfcheck/common.sh 的 sc_shards）" >&2; exit 2; }
   ids[N]="$id"; secs[N]="$list"; est[N]="${guess:-0}"; pids[N]=""; t0[N]=""; stems[N]="${own%.sh}"
   names[N]="$(awk '/^echo "== /{sub(/^echo "== /,""); sub(/"$/,""); print; exit}' "$H/scripts/selfcheck/$own")"
   [ -n "${names[N]}" ] || names[N]="${stems[N]}"   # 节文件里没有标题行（或者文件不在）：合计里写文件名
   N=$((N + 1))
-done < <(sc_shards)
+done <<<"$table"
 [ "$N" -gt 0 ] || { echo "分片表是空的（scripts/selfcheck/common.sh 的 sc_shards）" >&2; exit 2; }
 
 if [ "$do_list" = 1 ]; then
-  echo "自检的节（--only 后面写编号、文件名或节名）："
+  echo "自检的节（--only 后面写编号、文件名或节名）"
+  [ -z "$part" ] || echo "--part ${part}：共 $ptn 份里的第 $pno 份，$N 节（整份各节：fac selfcheck --list）"
   for ((i = 0; i < N; i++)); do
     pre=""; for s in ${secs[$i]}; do case "$s" in +*) pre="$pre ${s#+}";; esac; done
     printf '  %s  %s（%s）' "${ids[$i]}" "${names[$i]}" "${stems[$i]}"; [ -z "$pre" ] || printf '先搭状态：%s ' "${pre# }"; echo
@@ -128,7 +150,8 @@ for ((i = 0; i < N; i++)); do
   while [ "$j" -gt 0 ] && [ "${est[$i]}" -gt "${est[${order[j-1]}]}" ]; do order[j]="${order[j-1]}"; j=$((j - 1)); done
   order[j]="$i"
 done
-echo "== 自检：分 $count 片，同时跑 $SC_JOBS 片（FAC_SC_JOBS 可改，设成 1 就是串行）" >&2
+if [ -n "$part" ]; then echo "== 自检：--part ${part}，这一份 $count 节，同时跑 $SC_JOBS 片（FAC_SC_JOBS 可改，设成 1 就是串行）" >&2
+else echo "== 自检：分 $count 片，同时跑 $SC_JOBS 片（FAC_SC_JOBS 可改，设成 1 就是串行）" >&2; fi
 T_ALL="$(date +%s)"
 for i in "${order[@]}"; do
   while :; do   # 满了就等一路空出来（bash 3.2 没有 wait -n，按片号问一句）
@@ -158,5 +181,5 @@ for ((i = 0; i < N; i++)); do
   esac
 done
 echo "== 共 $n 项，$([ "$SC_FAILS" = 0 ] && [ "$bad" = 0 ] && echo 全过 || echo "有没过的（ok 记了 $SC_FAILS 项，bad=${bad}）")"
-echo "自检用时 $(( $(date +%s) - T_ALL )) 秒（分 $count 片，同时跑 $SC_JOBS 片）" >&2
+echo "自检用时 $(( $(date +%s) - T_ALL )) 秒（分 $count 片，同时跑 $SC_JOBS 片${part:+，--part $part}）" >&2
 [ "$SC_FAILS" = 0 ] && [ "$bad" = 0 ]

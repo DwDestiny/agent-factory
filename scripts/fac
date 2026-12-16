@@ -1668,11 +1668,26 @@ PYM
       fi
     elif [ -n "$why" ]; then echo "$stage 失败（rc=${rc}）：${why}，不冷却、不重选" | tee -a "$out/placement.txt" >&2
     else
-      echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
-      python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
-      release_lease; lease_file=""; rm -f "$rf" "$rg_"
-      unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
-      FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      # 连不上/超时这类失败先走和探测同一个判断：机器上占用账里的活心跳还新鲜，或主控机太忙，就不冷却这台机器
+      cnote="$(python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" \
+        --check-log "$out/driver-$stage.log" --root "$ROOT" --stage "$stage" --rc "$rc" 2>/dev/null)"; crc=$?
+      if [ "$crc" = 0 ]; then
+        echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY   # 远程分支换上的连接名不能带进下一轮，不然会被当成用户限定
+        FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      elif [ "$crc" = 3 ]; then
+        echo "$stage 失败（rc=${rc}）：${cnote:-主控机太忙，探测慢}，不冷却 ${place_name}，不换处" | tee -a "$out/placement.txt" >&2
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
+        [ "$rc" = 0 ] && rc=1
+      else
+        echo "$stage 失败（rc=${rc}）：释放登记，$place_name 对这个项目冷却 10 分钟，重选" | tee -a "$out/placement.txt" >&2
+        python3 "$HERE/placing.py" cooldown --place "$place_name" --project "$(proj)" --seconds 600 --reason "$stage 失败" >/dev/null 2>&1 || :
+        release_lease; lease_file=""; rm -f "$rf" "$rg_"
+        unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY
+        FAC_RETRY=$((tryn+1)) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
+      fi
     fi ;;
   esac
   if [ "$drv_notdispatched" = 1 ]; then
