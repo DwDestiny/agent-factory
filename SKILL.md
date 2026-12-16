@@ -100,6 +100,7 @@ fac verifier <引擎>  给项目建验收 skill
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
 fac hold <工作树或分支> <条件>|--release <条件>|--done <逐条>  挂合并前/发版前条件
 fac ci <工作树>  推分支、跑 CI、等结果
+fac check [--in 树] [--cpu N --mem N] [--need 工具…] [--committed] [--local] -- <命令>  整套测试送去有空位的打工机跑
 fac land <工作树> <标题> <正文文件>  过完所有闸门再合并；--batch <工作树…> 攒一批合
 fac tidy [--yes]  收拾合完的工作树，默认只列
 fac weeds | sweep | swept  台账 | 派巡园 | 记一笔巡过了

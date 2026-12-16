@@ -216,7 +216,7 @@ def run_script(rid, cmd):
 
 def kill_script(rid):
     return "\n".join([
-        head(rid), "[ -f \"$RD/run.pid\" ] || exit 0", "pid=$(cat \"$RD/run.pid\")",
+        head(rid), "[ -f \"$RD/run.pid\" ] || exit 0", "[ -f \"$RD/run.rc\" ] && exit 0", "pid=$(cat \"$RD/run.pid\")",   # 写了 run.rc 的是自己跑完的，没什么可停
         "case \"$pid\" in ''|*[!0-9]*) exit 0;; esac",
         "kids() { ps -eo pid=,ppid= 2>/dev/null | awk -v p=\"$1\" '$2==p{print $1}'; }",
         "tree() { for c in $(kids \"$1\"); do tree \"$c\"; done; printf '%s\\n' \"$1\"; }",
@@ -362,17 +362,15 @@ def remote_run(sel, rid, plan, cmd, tree_tar):
         far(sel, clean_script(rid))
         return 130, "stop", ""
     rc = run_stream(base + [run_script(rid, cmd)])
-    if rc == 255:
-        # 断线：远程那边多半还在跑（看门狗两秒内会停它），再补一刀，然后清目录
-        far(sel, kill_script(rid))
-        err, _ = far(sel, clean_script(rid))
-        return None, "lost", "连接断了"
-    if stop["on"]:
+    if rc == 255 or rc != 0 or stop["on"]:
+        # 没正常收尾的（断线、被停、没过）都补一刀：远程那边可能还在跑。看门狗两秒内也会停它，这里不等它
         far(sel, kill_script(rid))
     err, crc = far(sel, clean_script(rid))
     if crc:
         say("远程目录没清掉：~/fac/check/{}（{}）。下次在这台跑会顺手清".format(rid, sel["name"]))
-    return (130 if stop["on"] else rc), ("stop" if stop["on"] else "done"), ""
+    if rc == 255:
+        return None, "lost", "连接断了"
+    return (130 if stop["on"] or rc == 130 else rc), ("stop" if stop["on"] else "done"), ""
 
 
 def local_run(tree, cmd):

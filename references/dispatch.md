@@ -19,6 +19,7 @@
 - **不指定工人和思考档**。例外只有用户点名、对照试验、只有那家能做，写 `引擎：<名> <理由>`；没写理由的当没写。
 - 不嫌慢换人：`fac health` 步数还涨就等着。确认卡死才拆小重派。
 - 工人在跑时不动它的工作树。
+- 主控机上只跑单个测试文件，整套用 fac check。
 
 ## 机器和工人怎么接
 工人见 `scripts/engines/README.md`，机器见 `scripts/places/README.md`，驱动在 `scripts/drivers/`；远程机器不放代码平台凭据。机器上还有别的仓库或凭据，用 `scripts/box/devin` 包一层，前后用 `scripts/box/repos-check` 核。

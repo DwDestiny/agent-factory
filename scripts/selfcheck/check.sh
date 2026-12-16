@@ -42,7 +42,7 @@ bash "$F" check -- 'echo should-not-run' > "$T/o" 2> "$T/e"; r=$?; unset FAKE_SS
 [ -n "${CK_DEBUG:-}" ] && cat "$T/e" >&2
 [ "$r" = 78 ] && [ ! -s "$T/o" ] && has "$(cat "$T/e")" '没有一台机器能跑这个检查' && has "$(cat "$T/e")" 连不上 && ckclean; ok "A1 都连不上：退 78、说清哪台连不上，没在本机跑" $?
 # A2 跟踪的、改了的、中文带空格的新文件到；被忽略的、.env、内容里有真密钥的不到
-ckreset; echo changed > a; printf '新 内容\n' > "新 文件.txt"; printf 'SECRET=1\n' > .env; printf 'x\n' > ignored.log; printf '*.log\n' >> .gitignore
+ckreset; echo changed > a; printf '新 内容\n' > "新 文件.txt"; printf 'SECRET=1\n' > .env; printf 'x\n' > ignored.log; printf '*.log\n' >> .gitignore; git add -f ignored.log
 mkdir keys; printf 'token=github_pat_abcdefghijklmnopqrstuvwx\n' > cfg.txt; printf 'KEY=sk-abcdefghijklmnopqrstuvwx\n' > keys/id_ed25519
 bash "$F" check -- sh -c 'ls -1A > "$HOME/../list.txt"; cat a >> "$HOME/../list.txt"' > "$T/o" 2> "$T/e"; r=$?
 [ -n "${CK_DEBUG:-}" ] && { cat "$T/e" >&2; cat "$RH/list.txt" >&2 2>&1; }
@@ -53,7 +53,7 @@ ok "A2 该传的到了（未提交改动、中文带空格的文件名），.env
 # --committed 只传已提交的：上面那些没提交的一样都不去
 ckreset; bash "$F" check --committed -- 'ls -1A > "$HOME/../list2.txt"' >/dev/null 2>&1; r=$?
 L="$(cat "$RH/list2.txt" 2>/dev/null)"; [ "$r" = 0 ] && has "$L" b && ! has "$L" changed && ! has "$L" '新 文件.txt' && ! has "$L" cfg.txt; ok "A2 --committed 读 HEAD：未提交的改动不传" $?
-git checkout -q -- a .gitignore; rm -f "新 文件.txt" .env ignored.log cfg.txt; rm -rf keys
+git rm -q --cached ignored.log; git checkout -q -- a .gitignore; rm -f "新 文件.txt" .env ignored.log cfg.txt; rm -rf keys
 # A3 没授权：插件场所要 policy 里 code-to-boxp=yes，没记录就是不许 → 不传，说清差哪条
 ckreset; mkdir -p "$CF/ext/places/boxp"; printf 'repo=code-to-boxp\norder.build=1\n' > "$CF/ext/places/boxp/meta"; printf 'rp boxp rp\n' > "$CF/places"
 bash "$F" check -- true > "$T/o" 2> "$T/e"; r=$?
@@ -64,7 +64,7 @@ ckreset; printf 'ra host ra\n' > "$CF/places"
 bash "$F" check -- sh -c 'echo $$ > "$HOME/job.pid"; sleep 60' > "$T/o" 2> "$T/e" & ckpid=$!
 for i in $(seq 1 100); do [ -s "$RH/ra/job.pid" ] && break; sleep 0.1; done
 kill -INT "$ckpid"; wait "$ckpid"; r=$?
-jp="$(cat "$RH/ra/job.pid" 2>/dev/null)"; [ -n "${CK_DEBUG:-}" ] && { echo "jp=$jp" >&2; ps -o pid,ppid,stat,command -p "$jp" >&2; cat "$T/e" >&2; }; [ -n "$jp" ] && ! alive "$jp"; a=$?; [ "$r" = 130 ] && ckclean; b=$?
+jp="$(cat "$RH/ra/job.pid" 2>/dev/null)"; [ -n "$jp" ] && ! alive "$jp"; a=$?; [ "$r" = 130 ] && ckclean; b=$?
 ok "A4 Ctrl-C：退 130，远程进程停了，占用释放（$r$a$b）" $((a + b))
 # A5 没登记远程 → 本机跑，不烦；--local 有远程也在本机跑，不连远程
 ckreset; rm -f "$CF/places"; bash "$F" check -- 'pwd' > "$T/o" 2> "$T/e"; r=$?
