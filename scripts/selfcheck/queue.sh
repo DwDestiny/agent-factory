@@ -13,11 +13,11 @@ printf '角色：作者\n引擎：enga\n资源：cpu=0.1 mem=0.1\n时限：2 分
 before="$(ls "$Q" 2>/dev/null)"; outside bash "$F" add qa > "$T/o" 2>&1; a=$?
 has "$(cat "$T/o")" '已放进队列：qa（作者，enga）' && has "$(cat "$T/o")" '等结果用 fac pump'; b=$?
 printf '角色：作者\n引擎：enga\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n' | cmp -s - <(head -4 "$Q/qa/brief.md") && grep -qx '# 任务' "$Q/qa/brief.md" && [ ! -e _tmp/factory/qa/out-enga/rc ] && [ -z "$(ls _tmp/factory/running 2>/dev/null)" ]; c=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "fac add <活名>：_tmp/factory/<活名>/brief.md 放进 .factory/queue/<活名>/，头部原样，没起工人；说已放进队列、等结果用 fac pump $([ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] || echo "rc=$a 说=$b 头部=$c")" $?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; r=$?; ok "fac add <活名>：_tmp/factory/<活名>/brief.md 放进 .factory/queue/<活名>/，头部原样，没起工人；说已放进队列、等结果用 fac pump $([ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] || echo "rc=$a 说=$b 头部=$c")" $r
 has "$(cat "$T/o")" '调度室没在跑' && has "$(cat "$T/o")" 'fac dispatch on' && has "$(cat "$T/o")" 'fac pump 自己会从队列派'; ok "调度室没在跑：fac add 照样放得进去，说清 fac dispatch on 拉起来、fac pump 自己派" $?
 grep -qx "$T/r" "$HOME/.config/factory/dispatch/projects"; ok "fac add 顺手把项目登记进调度室" $?
 steps 4; waitfor '[ -f _tmp/factory/qa/out-enga/rc ]' 30; d=$?; steps 8
-[ $d = 0 ] && [ "$(cat _tmp/factory/qa/out-enga/rc 2>/dev/null)" = 0 ] && [ ! -e "$Q/qa/brief.md" ] && ! grep -q '旧写法' "$T/steps.log" ".factory/pump/qa.log"; ok "fac add 放进去的，泵走一步真派得出去：工人跑了、出队，不转回队列（a=$a d=$d rc=$(cat _tmp/factory/qa/out-enga/rc 2>/dev/null) 队里=$([ -e "$Q/qa/brief.md" ] && echo 在 || echo 不在)）" $?
+[ $d = 0 ] && [ "$(cat _tmp/factory/qa/out-enga/rc 2>/dev/null)" = 0 ] && [ ! -e "$Q/qa/brief.md" ] && ! grep -q '旧写法' "$T/steps.log" ".factory/pump/qa.log"; r=$?; ok "fac add 放进去的，泵走一步真派得出去：工人跑了、出队，不转回队列（a=$a d=$d rc=$(cat _tmp/factory/qa/out-enga/rc 2>/dev/null) 队里=$([ -e "$Q/qa/brief.md" ] && echo 在 || echo 不在)）" $r
 
 # 2. 缺项、写错、同名：当场拒，队列不变（负向核对：parse_brief 拿掉“缺 角色：行”那条，b 红；fac_add_pre 拿掉同名的判断，f、g 红）
 printf '引擎：enga\n\n# 任务\n' | qb qb1; outside bash "$F" add qb1 > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '缺 角色：行'; b=$?
@@ -30,6 +30,19 @@ printf '角色：验收\n引擎：engb\n作者工作树：_tmp/wt-x\n需要：�
 printf '角色：验收\n引擎：engb\n作者工作树：_tmp/wt-x\n\n# 验\n## 照样要能用的\n没有收紧\n' | qb qe2; outside bash "$F" add qe2 > "$T/o5" 2>&1; b=$?
 [ $a = 2 ] && [ $b = 2 ] && [ ! -e "$Q/qe1" ] && [ ! -e "$Q/qe2" ] && [ -s "$T/o5" ]; ok "验收任务书缺“照样要能用的”、缺“需要：”：当场拒，不放进去等泵挂起" $?
 rm -rf "$Q/qd1"
+printf '角色：作者
+引擎：enga
+短验收：是
+场所：两 个\n\n# 任务\n' | qb qz1; outside bash "$F" add qz1 > "$T/o6" 2>&1; a=$?
+has "$(cat "$T/o6")" '短验收写错' && has "$(cat "$T/o6")" '只有验收活能写' && has "$(cat "$T/o6")" '场所写错' && has "$(cat "$T/o6")" '只写一个词'; ok "作者的任务书写短验收、场所写了两个词：当场拒，说清谁能写、怎么写" $(( a != 2 ? 1 : 0 ))
+fo="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pump; x=[{"name":"a","prio":9,"mtime":1,"front":False},{"name":"b","prio":1,"mtime":2,"front":True},{"name":"c","prio":9,"mtime":0,"front":False},{"name":"d","prio":5,"mtime":0,"front":False}]; print(" ".join(s["name"] for s in sorted(x, key=pump.queue_order)))' "$H/scripts")"; has "$fo" 'b c a d'; ok "头部“最前：是”排到最前，其余照优先级、先来后到 $fo" $?
+printf '角色：作者
+引擎：enga
+资源：cpu=1 mem=1\n最前：是\n\n# 任务\n' | qb qf0; outside bash "$F" add qf0 > "$T/o7" 2>&1; has "$(cat "$T/o7")" '前面还有 0 件'
+printf '角色：作者
+引擎：enga
+资源：cpu=1 mem=1\n\n# 任务\n' | qb qf9; outside bash "$F" add qf9 > "$T/o8" 2>&1; has "$(cat "$T/o8")" '前面还有 1 件：qf0'; ok "最前的排在普通的前面：fac add 说清前面还有谁" $?
+rm -rf "$Q/qf0" "$Q/qf9"
 
 # 3. 外面敲 fac run：不起工人，转进队列；引擎、角色、工作树、秒数、FAC_HOST 都在头部；说新写法和下一版删掉；退出 64
 printf '# 审\n' | qb qr1
@@ -37,7 +50,7 @@ FAC_HOST=fh outside bash "$F" run enga qr1 _tmp/wt-x 90 审查 > "$T/o" 2>&1; a=
 grep -qx '角色：审查' "$Q/qr1/brief.md" && grep -qx '引擎：enga' "$Q/qr1/brief.md" && grep -qx "工作树：$X" "$Q/qr1/brief.md" && grep -qx '时限：2 分钟' "$Q/qr1/brief.md" && grep -qx '场所：fh' "$Q/qr1/brief.md" && grep -qx '# 审' "$Q/qr1/brief.md"; b=$?
 has "$(cat "$T/o")" 'fac run 是旧写法' && has "$(cat "$T/o")" '下一版删掉' && has "$(cat "$T/o")" 'fac add qr1'; c=$?
 [ ! -e _tmp/factory/qr1/out-enga ] && [ -z "$(ls _tmp/factory/running 2>/dev/null)" ] && ! grep -q '"job":"qr1"' _tmp/factory/tally.jsonl; d=$?
-[ $a = 64 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; ok "外面敲 fac run：不起工人、转进队列，角色引擎工作树秒数 FAC_HOST 都在头部，退出 64 $([ $a = 64 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] || echo "rc=$a 头部=$b 说=$c 没起工人=$d")" $?
+[ $a = 64 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; r=$?; ok "外面敲 fac run：不起工人、转进队列，角色引擎工作树秒数 FAC_HOST 都在头部，退出 64 $([ $a = 64 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] || echo "rc=$a 头部=$b 说=$c 没起工人=$d")" $r
 rm -rf "$Q/qr1"
 printf '# 审\n' | qb qr2; outside bash "$F" run enga qr2 _tmp/wt-x 60 审查 > "$T/o" 2>&1; a=$?; steps 5; waitfor '[ -f _tmp/factory/qr2/out-enga/rc ]' 30; b=$?; steps 8
 [ $a = 64 ] && [ $b = 0 ] && [ "$(cat _tmp/factory/qr2/out-enga/rc 2>/dev/null)" = 0 ] && [ ! -e "$Q/qr2/brief.md" ] && has "$(cat ".factory/pump/qr2.log")" '== enga qr2 退出 0' && ! has "$(cat ".factory/pump/qr2.log")" '旧写法'; ok "转进队列的活泵派出去就真跑，不会又转回队列（死循环）" $?
@@ -50,7 +63,7 @@ mkacc() { mk "$1" "$1"; printf '{"t":"x","job":"%s","engine":"enga","role":"作�
 mkacc qxs; printf '# 验收 qxs\n需要：无界面\n\n## 照样要能用的\n没有收紧\n' | qb qxs
 outside bash "$F" accept qxs engb wt-qxs 60 --short > "$T/o" 2>&1; a=$?
 grep -qx '角色：验收' "$Q/qxs/brief.md" && grep -qx '引擎：engb' "$Q/qxs/brief.md" && grep -qx "作者工作树：$T/r/_tmp/wt-qxs" "$Q/qxs/brief.md" && grep -qx '短验收：是' "$Q/qxs/brief.md" && grep -qx '时限：1 分钟' "$Q/qxs/brief.md" && grep -q '需要：无界面' "$Q/qxs/brief.md" && grep -q '没有收紧' "$Q/qxs/brief.md"; b=$?
-[ $a = 64 ] && [ $b = 0 ] && [ ! -e _tmp/wt-acc-qxs ] && [ ! -e _tmp/factory/qxs/out-engb ] && has "$(cat "$T/o")" 'fac accept 是旧写法'; ok "外面敲 fac accept --short：不建验收工作树、不起工人、转进队列，作者工作树和 --short 在头部，退出 64 $([ $a = 64 ] && [ $b = 0 ] || echo "rc=$a 头部=$b")" $?
+[ $a = 64 ] && [ $b = 0 ] && [ ! -e _tmp/wt-acc-qxs ] && [ ! -e _tmp/factory/qxs/out-engb ] && has "$(cat "$T/o")" 'fac accept 是旧写法'; r=$?; ok "外面敲 fac accept --short：不建验收工作树、不起工人、转进队列，作者工作树和 --short 在头部，退出 64 $([ $a = 64 ] && [ $b = 0 ] || echo "rc=$a 头部=$b")" $r
 rm -rf "$Q/qxs"
 mkacc qx; printf '# 验收 qx\n需要：无界面\n\n## 照样要能用的\n没有收紧\n' | qb qx
 FAKE_VERDICT=VERIFIED outside bash "$F" accept qx engb wt-qx 60 > "$T/o" 2>&1; a=$?
