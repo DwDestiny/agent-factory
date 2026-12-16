@@ -47,7 +47,7 @@ echo "$rc" > "$out/rc"; exit "$rc"
 E
 cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
-qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
+qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
 runstep() { bash "$F" pump --step --max "${1:-1}" > "$T/step.out" 2>&1; }
 hasf() { grep -qF -- "$2" <<<"$1"; }
 jj() { python3 -c 'import json,sys; print(json.dumps(json.loads(open(sys.argv[1], encoding="utf-8").read().strip().splitlines()[-1]), ensure_ascii=False, sort_keys=True))' "$T/step.out"; }
@@ -60,7 +60,7 @@ for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()
 killgrp() { [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || :; }
 killsteps() { local fp; for fp in $(python3 -c 'import json; print(" ".join(str(x.get("pid","")) for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()))' 2>/dev/null); do killgrp "$fp"; done; }
 evc() { wc -l < .factory/pump/events.jsonl 2>/dev/null | tr -d ' '; }
-cln() { killsteps; rm -rf .factory/queue .factory/pump "$CF/leases"; }
+cln() { killsteps; rm -rf .factory/queue .factory/pump "$CF/leases" "$CF/near-limit"; }
 
 # ps1. 一步的 JSON 形状：最后一行是 JSON 带全部键；队列空了事件只写一次；拿不到泵锁退 11
 #     （负向核对：不写 dedupe，第二步再写一行“队列空了”，evc 变 2，红；不拿锁或不退 11，调度室和主幕僚的泵双派，rc!=11，红）
@@ -78,13 +78,13 @@ cln
 
 # ps2. 任务书写错：挂起单件写事件，同项目别的活照派；任务书改了自动解除；同件同因不重复写
 #     （负向核对：不挂起，每一步都重写事件、第二行出现，红；别的活不照派，launched 没有 pgood，红；改了不解除，pbad 永远不派，红）
-mkdir -p .factory/queue/pbad; printf '引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pbad/brief.md   # 缺 角色：行
+mkdir -p .factory/queue/pbad; printf '引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pbad/brief.md   # 缺 角色：行
 qjob pgood 作者 zcode 0.5 ""
 runstep 2; a=$?
 J="$(jj)"; hasf "$J" '"pgood"' && hasf "$J" '"suspended": ["pbad"]' && hasf "$J" '"stop": ""'; b=$?
 grep -q '"job": "pbad"' .factory/pump/events.jsonl && grep -q '"reason": "任务书写错"' .factory/pump/events.jsonl; c=$?
 runstep 2; d=$?; [ "$(grep -c '任务书写错' .factory/pump/events.jsonl)" = 1 ]; e=$?
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pbad/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pbad/brief.md
 runstep 2; g=$?
 grep -q '^派：pbad' "$T/step.out"; h=$?
 J="$(jj)"; hasf "$J" '"suspended": []'; i=$?
@@ -180,20 +180,20 @@ rm -rf "$CF/dispatch"; cln
 #      任务书头部加了“绕过：项目配置 <理由>”自动解除照派，bypass.tsv 多一条，工人那份 brief.run.md 不带这一行；list 里别的闸照样挂起
 #      （负向核对：launch 不把理由带给 fac run，加了解除以后又拦一次、launched 里没有 pbx，f 红；摘掉 worker_brief，g 红；名单加进“验收”，h 的 pbz 派出去了，红）
 cln; echo x > .factory/pb.tmp
-mkdir -p .factory/queue/pbx; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pbx/brief.md
+mkdir -p .factory/queue/pbx; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pbx/brief.md
 runstep; a=$?   # 这一步派出去，fac run 一起动就被闸拦下（退 2）；结果是下一步才收的
 waitfor '[ -s .factory/pump/pbx.fac-rc ]' 60; i=$?
 runstep; a2=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pbx"]' && hasf "$J" '"launched": []'; b=$?
 python3 -c 'import json,sys; rows=[json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]; e=[r for r in rows if r.get("job")=="pbx"][-1]; print(e["reason"]); print(e["action"])' .factory/pump/events.jsonl > "$T/pbx.ev"; c=$?
 grep -q '^主检出的 .factory 和 main 主线对不上： .factory 有 1 个文件（.factory/pb.tmp） *没进主线提交：提交 .factory$' "$T/pbx.ev" && grep -q '^pbx 没跑起来。确要照这份干：.*绕过：项目配置 <理由>.*。日志：.factory/pump/pbx.log$' "$T/pbx.ev"; d=$?
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n绕过：项目配置 这一份就这么干\n# 任务\n' > .factory/queue/pbx/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n绕过：项目配置 这一份就这么干\n# 任务\n' > .factory/queue/pbx/brief.md
 runstep; e=$?
 J="$(jj)"; hasf "$J" '"pbx"' && hasf "$J" '"suspended": []'; f=$?
 waitfor '[ -s _tmp/factory/pbx/brief.run.md ] && grep -q pbx _tmp/factory/bypass.tsv 2>/dev/null' 60
 grep -q $'\t项目配置不一致\tpbx\t这一份就这么干$' _tmp/factory/bypass.tsv && [ -s _tmp/factory/pbx/brief.run.md ] && ! grep -q '绕过：' _tmp/factory/pbx/brief.run.md && grep -q '^绕过：项目配置 这一份就这么干$' _tmp/factory/pbx/brief.md; g=$?
 killsteps; rm -f .factory/pb.tmp; cln
-mkdir -p .factory/queue/pbz; printf '角色：验收\n引擎：devin\n资源：cpu=0.5 mem=1\n需要：无界面\n绕过：验收 就当验过了\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pbz/brief.md
+mkdir -p .factory/queue/pbz; printf '角色：验收\n引擎：devin 自检\n资源：cpu=0.5 mem=1\n需要：无界面\n绕过：验收 就当验过了\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pbz/brief.md
 runstep; h=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pbz"]' && hasf "$J" '"launched": []' && grep -q '"job": "pbz", "reason": "任务书写错"' .factory/pump/events.jsonl && grep -q '不在能绕的名单里' .factory/pump/events.jsonl && ! grep -q pbz _tmp/factory/bypass.tsv 2>/dev/null; h=$?
 [ $a = 0 ] && [ "$i" = 0 ] && [ "$a2" = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ]; ok "泵一步·主检出 .factory 不一致：挂起，叫醒第一句是原因、给出该加的那一行、日志在后面；头部写了“绕过：项目配置 <理由>”自动解除照派，工人那份不带这行；名单外的闸写了照样挂起 $a$i$a2$b$c$d$e$f$g$h" $?
@@ -201,11 +201,11 @@ cln
 # ps3. 验收任务书没二选一：挂起单件（不是环境失败、不占整轮），写上“需要：无界面”自动解除照派
 #     （负向核对：当成普通放不下留队，suspended 空，红；写了行还不解除，不派，红）
 rm -f .factory/config
-mkdir -p .factory/queue/pui; printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pui/brief.md
+mkdir -p .factory/queue/pui; printf '角色：验收\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pui/brief.md
 runstep 1; a=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pui"]' && hasf "$J" '"launched": []' && hasf "$J" '"stop": ""'; b=$?
 grep -q '"reason": "ui 没二选一"' .factory/pump/events.jsonl; c=$?
-printf '角色：验收\n引擎：zcode\n资源：cpu=0.5 mem=1\n需要：无界面\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pui/brief.md
+printf '角色：验收\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n需要：无界面\n# 验\n## 照样要能用的\n没有收紧\n' > .factory/queue/pui/brief.md
 runstep 1; d=$?
 grep -q '^派：pui' "$T/step.out"; e=$?
 printf 'FAC_UI=no\n' > .factory/config
@@ -214,14 +214,14 @@ cln; rm -rf _tmp/wt-pui _tmp/factory/pui
 
 # ps4. 已双 YES 等合并：同名同文挂起不重跑，内容改了照派新一轮
 #     （负向核对：不挂起，重复派同名同文，launched 里有 pdy，红）
-mkdir -p .factory/queue/pdy .factory/pump; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pdy/brief.md
+mkdir -p .factory/queue/pdy .factory/pump; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pdy/brief.md
 pdh=$(python3 -c 'import hashlib; print(hashlib.sha256(open(".factory/queue/pdy/brief.md","rb").read()).hexdigest())')
 python3 -c 'import json,sys; json.dump({"inflight":{},"done_briefs":{"pdy":sys.argv[1]}}, open(".factory/pump/state.json","w"))' "$pdh"
 printf '%s\tpdy\n' "$(date +%s)" > .factory/queue/ready.tsv
 runstep 1; a=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pdy"]' && hasf "$J" '"launched": []'; b=$?
 grep -q '"reason": "已双 YES，等合并"' .factory/pump/events.jsonl; c=$?
-printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n改过的内容\n' > .factory/queue/pdy/brief.md
+printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n改过的内容\n' > .factory/queue/pdy/brief.md
 runstep 1; d=$?
 grep -q '^派：pdy' "$T/step.out"; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵一步·双 YES 同名同文挂起不重跑，内容变了照派新一轮" $?
@@ -595,7 +595,7 @@ has "$pev" OK; ok "泵一步·事件：轮转不丢没读的、id 只增不减�
 # ps17. 任务书不是 UTF-8：整步不崩（退出 0），那件按“任务书写错”挂起写事件，同项目别的活照派
 #      （负向核对：不接 UnicodeDecodeError，scan_queue 抛错整步退出 1、a 非 0、putf 也不派，红）
 mkdir -p .factory/queue/pbin; printf '\xff\xfe\x00\x01 不是utf8\n' > .factory/queue/pbin/brief.md
-mkdir -p .factory/queue/pbin2; printf '角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 头部好的，正文坏\n\xff\xfe\n' > .factory/queue/pbin2/brief.md
+mkdir -p .factory/queue/pbin2; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 头部好的，正文坏\n\xff\xfe\n' > .factory/queue/pbin2/brief.md
 qjob putf 作者 zcode 0.5 ""
 runstep 2; a=$?
 J="$(jj)"; hasf "$J" '"suspended": ["pbin", "pbin2"]' && hasf "$J" '"putf"'; b=$?
@@ -623,7 +623,7 @@ placing.write_ticket({"job": "holder", "engine": "zcode", "pid": pid, "proc_star
                       "created": time.time(), "places": ["本机"], "cpu": 4, "mem": 1, "project": "r"})
 brief = os.path.join(root, ".factory", "queue", "pjnf", "brief.md")
 os.makedirs(os.path.dirname(brief), exist_ok=True)
-open(brief, "w").write("角色：作者\n引擎：zcode\n资源：cpu=0.5 mem=1\n# 任务\n")
+open(brief, "w").write("角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n")
 spec = {"role": "作者", "brief": brief}
 ok_f, why_f, _ = pump.placement_check(root, "pjnf", "zcode", spec, [], fair=False)
 assert ok_f, why_f   # 老泵/fac plan 的试放不看票：放得下

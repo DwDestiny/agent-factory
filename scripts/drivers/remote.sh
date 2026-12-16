@@ -993,6 +993,6 @@ capabilities)
   echo "destroy-split wip-pull heartbeat" ;;
 run)   # 兼容旧本机接法：完整跑一遍，仍不写 rc/cost
   "$0" push && "$0" prepare && "$0" start || exit $?
-  while :; do line=$("$0" poll) || exit $?; case "$line" in done\ rc=*) rc=${line#done rc=}; "$0" pull; exit "$rc";; missing) "$0" pull; exit 76;; esac; sleep "${FAC_DRIVER_POLL:-5}"; done ;;
+  while :; do line=$("$0" poll) || exit $?; case "$line" in done\ rc=*) rc=${line#done rc=}; "$0" pull; exit "$rc";; missing) "$0" pull; exit 76;; esac; sleep "${FAC_DRIVER_POLL:-15}"; done ;;
   *) echo "用法：remote.sh probe|push|prepare|start|poll|pull|destroy|discard|capabilities|run" >&2; exit 2 ;;
 esac

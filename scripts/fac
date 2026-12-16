@@ -82,6 +82,12 @@ engines() { local f; [ -n "${FAC_ENGINES:-}" ] && { echo "$FAC_ENGINES" | tr ', 
 fam() { case "$1" in *-cloud) echo "${1%-cloud}";; *-*) if engine "${1%-*}" >/dev/null; then echo "${1%-*}"; else echo "$1"; fi;; *) echo "$1";; esac; }
 # 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；过了点自动失效
 cooling() { local t w; read -r t w 2>/dev/null < "$CFG/cooldown/$1" || return 1; case "$t" in ''|*[!0-9]*) return 1;; esac; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（${w:-额度用完}）"; }
+# 额度快用完：最近一次限流（启动脚本留下的 ratelimit.txt，哪怕这次最后做完了）或这轮没写恢复时间就退的 quota-exhausted，记在 near-limit/<工人>，一段时间内先给别家
+nearlimit() { local t="" w="" now win; now=$(date +%s); win="${FAC_NEAR_LIMIT_S:-1800}"; case "$win" in ''|*[!0-9]*) win=1800;; esac
+  read -r t w 2>/dev/null < "$CFG/near-limit/$1" || :
+  case "$t" in ''|*[!0-9]*) return 1;; esac
+  [ "$t" -le $((now + 300)) ] && [ $((now - t)) -lt "$win" ] && { echo "最近一次限流，额度快用完，先让别家"; return 0; }
+  return 1; }
 # 额度用完的活不丢：工作树里的进度留着，等到恢复的时刻自己接着派。等得太久（缺省超过 6 小时）或连着 5 次都没跑完才停下。
 # 登记 <工厂目录>/quota-wait/<活>@<引擎>：不想等就换一家派同名活，登记被删掉，这边自己退出。health 列着谁在等、哪件没人等了
 quota_wait() {
@@ -1115,8 +1121,8 @@ wt)
   git -C "$ROOT" remote get-url origin >/dev/null 2>&1 || die "这个仓库没配 origin 远端。工厂从远端主线开分支，先 git remote add origin <地址> 并推上主线"
   git -C "$ROOT" fetch -q origin && git -C "$ROOT" worktree add -q -b "$br" "$w" origin/$BASE && echo "$w ($br)" ;;
 next)
-  role="${1:?角色}"; shift; not=""; fast=""
-  while [ $# -gt 0 ]; do case "$1" in --not) not="$(fam "${2:-}")"; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>] [--fast]";; esac; done
+  role="${1:?角色}"; shift; not=""; fast=""; typ=""
+  while [ $# -gt 0 ]; do case "$1" in --not) not="$(fam "${2:-}")"; shift; [ $# -eq 0 ] || shift;; --fast) fast=1; shift;; --type) typ="${2:-}"; [ -n "$typ" ] || die "--type 后面要写类型名，如 --type 小改"; shift; [ $# -eq 0 ] || shift;; --type=*) typ="${1#--type=}"; shift;; *) die "不认识的参数：$1。用法：fac next <角色> [--not <引擎>] [--fast] [--type <类型>]";; esac; done
   mkdir -p "$FD"; touch "$TALLY"
   # 候选：去掉作者那一家（按家算）；额度用完还没恢复的先不选，全都用完了才照旧给一个
   all="$(engines | while read -r g; do [ "$(fam "$g")" = "${not:-／}" ] || echo "$g"; done)"
@@ -1128,16 +1134,19 @@ next)
   av=""; for g in $all; do case "$avf" in *" $(fam "$g") "*) av="$av $g";; esac; done
   if [ -n "$av" ]; then q="$(for g in $all; do case " $av " in (*" $g "*) ;; (*) echo "$g";; esac; done)"
     if [ -n "$q" ]; then all="$q"; echo "这个项目不自动选：${av# }（FAC_AVOID 定的）" >&2; else echo "FAC_AVOID 说不选${av}，可是没有别家了，照旧选" >&2; fi; fi
-  ok="$(for g in $all; do cooling "$g" >/dev/null || echo "$g"; done)"
-  for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; done
+  capped="$(python3 "$HERE/placing.py" capfull 2>/dev/null || :)"
+  ok="$(for g in $all; do cooling "$g" >/dev/null && continue; nearlimit "$g" >/dev/null && continue; grep -qxF -- "$g" <<<"$capped" && continue; echo "$g"; done)"
+  for g in $all; do why="$(cooling "$g")" && echo "$g 先不选：$why" >&2; why="$(nearlimit "$g")" && echo "$g 先不选：$why" >&2; grep -qxF -- "$g" <<<"$capped" && echo "$g 先不选：同时上限满了（账号并发）" >&2; done
   if [ -n "$fast" ]; then   # 赶时间：只在快速档（<家>-fast）里选。快速档多半另外计费，不进自动候选，要点名或加 --fast
-    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && echo "$f"; done | sort -u)"
+    q="$(for g in $(engines); do f="$(fam "$g")-fast"; case "$avf" in (*" ${f%-fast} "*) continue;; esac; [ "$(fam "$g")" != "${not:-／}" ] && engine "$f" >/dev/null && ! cooling "$f" >/dev/null && ! nearlimit "$f" >/dev/null && ! grep -qxF -- "$f" <<<"$capped" && echo "$f"; done | sort -u)"
     if [ -n "$q" ]; then ok="$q"; else echo "没有能用的快速档，照常选" >&2; fast=""; fi
   fi
   [ -n "$ok" ] || ok="$all"
   [ -n "$ok" ] || die "没有可选的工人。装一家，或看 $SKD/scripts/engines/README.md"
-  # 配置里写了这类活优先给谁：FAC_PREFER=走查=甲 验收=乙@github.com，写在前面的先试
-  [ -n "$fast" ] || for p in ${FAC_PREFER:-}; do q="${p#*=}"; [ "${p%%=*}" = "$role" ] && here "$q" && grep -qxF "${q%%@*}" <<<"$ok" && { echo "${q%%@*}   （$role 优先给它，FAC_PREFER 定的）"; exit 0; }; done
+  # 配置里写了这类活优先给谁：FAC_PREFER=小改=甲 验收=乙@github.com，写在前面的先试；角色名、任务书的“类型：”都认
+  [ -n "$fast" ] || for p in ${FAC_PREFER:-}; do k="${p%%=*}"; q="${p#*=}"
+    { [ "$k" = "$role" ] || { [ -n "$typ" ] && [ "$k" = "$typ" ]; }; } || continue
+    here "$q" && grep -qxF "${q%%@*}" <<<"$ok" && { echo "${q%%@*}   （$k 优先给它，FAC_PREFER 定的）"; exit 0; }; done
   # 这个角色最近派得最少的那家；一样多，看最近总数。只数最近的：按全部历史数，新装的一家会把活全揽走，直到追平老的
   tail -n 400 "$TALLY" 2>/dev/null | grep -F "\"role\":\"$role\"" | tail -n 24 > "$FD/.next-role.$$" || :; tail -n 60 "$TALLY" 2>/dev/null > "$FD/.next-all.$$" || :
   pick="$(for g in $ok; do f="$(fam "$g")"
@@ -1190,7 +1199,7 @@ run)
   case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   b="$FD/$job/brief.md"; [ -s "$b" ] || die "任务书不存在或为空：$b"
   # 外面敲的（没有泵发的票）：不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
-  internal_ok "$job" || { tq=("角色=$role" "引擎=$eng" "工作树=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
+  internal_ok "$job" || { tq=("角色=$role" "引擎=$eng 命令行点名" "工作树=$wt"); { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && tq+=("时限=$(( (tmo + 59) / 60 )) 分钟")
     [ -z "$fac_mismatch_cli" ] || tq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || tq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$b" "$role" "${tq[@]}"; }
   case "$role" in 作者|审查|验收|设计|调研) ;; *) die "没有这个角色：${role}。只有 作者 审查 验收 设计 调研";; esac
   [ -e "$wt/.git" ] || die "没有这个工作树：$wt"
@@ -1436,7 +1445,7 @@ PYM
         esac
       fi
       if [ "$now" -ge "$deadline" ]; then drv_rc=124; finish_reason=cutoff; finish_driver "$drv" cutoff; frc=$?; [ $frc -eq 0 ] || drv_rc=$frc; return; fi
-      fac_sleep "${FAC_DRIVER_POLL:-5}"
+      fac_sleep "${FAC_DRIVER_POLL:-15}"
     done
   }
   # 派验收前清掉上一轮留在工作树的 _tmp/evidence，不混进这一轮。额度恢复后接着跑（FAC_RESUME）是同一轮：干到一半的证据还要用，不清
@@ -1576,6 +1585,8 @@ PYM
   grep -h '没配提交署名' "$out/driver-start.log" 2>/dev/null | head -1
   [ -s "$nd/notes.md" ] && cp -p "$nd/notes.md" "$out/notes.md"
   [ -s "$out/handover.md" ] && echo "-- 交接清单：$out/handover.md"
+  if [ -e "$out/ratelimit.txt" ] || [ -e "$out/quota-exhausted.txt" ]; then   # 最近一次限流（中途限流后做完也算）：新活先给别家，不等彻底用完
+    mkdir -p "$CFG/near-limit" && printf '%s %s\n' "$(date +%s)" "最近一次限流" > "$CFG/near-limit/$eng" 2>/dev/null || :; fi
   if [ $rc -ne 0 ] && read -r cu cw 2>/dev/null < "$out/cooldown" && case "$cu" in ''|*[!0-9]*) false;; esac && [ "$cu" -gt "$(date +%s)" ] && [ "$cu" -lt $(( $(date +%s) + 691200 )) ]; then   # 最多记 8 天，写错了也不会永远不派
     mkdir -p "$CFG/cooldown" && printf '%s %s\n' "$cu" "$cw" > "$CFG/cooldown/$eng"
     if [ -z "$keep_lease" ]; then   # 远程没收干净的不自动接，占用也不放：照恢复命令先收回来，再派同名活也会先自动拉
@@ -1834,7 +1845,7 @@ accept)
   brief_still_ok "$FD/$job/brief.md" || block 验收任务书 "$job" "验收任务书缺“照样要能用的”一节（或这一节是空的），没开工。收紧权限、护栏、沙箱、路径判定时，逐条写平时能什么、改完还得能什么；没有收紧写“没有收紧”。照这样补进任务书正文："$'\n'"## 照样要能用的"$'\n'"没有收紧"$'\n'"队列里已有的老任务书也照这两行补进 .factory/queue/<活名>/brief.md 正文，再让泵派"
   grep -q '^短验收：' "$FD/$job/brief.md" 2>/dev/null && short=1
   # 外面敲的（没有泵发的票）：不建验收工作树、不起工人，转进队列。命令行上的照旧带过去，写成任务书头部
-  internal_ok "$job" || { aq=("角色=验收" "引擎=$eng" "作者工作树=$src"); bmin="$(sed -nE 's/^[-* ]*时限(：|:)[^0-9]{0,24}([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
+  internal_ok "$job" || { aq=("角色=验收" "引擎=$eng 命令行点名" "作者工作树=$src"); bmin="$(sed -nE 's/^[-* ]*时限(：|:)[^0-9]{0,24}([0-9]+) *分钟.*/\2/p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
     { [ -n "$tmo_arg" ] || [ -z "$bmin" ]; } && aq+=("时限=$(( (tmo + 59) / 60 )) 分钟"); [ "$short" = 0 ] || aq+=("短验收=是"); [ -z "${FAC_AUTHOR:-}" ] || aq+=("改动作者=$FAC_AUTHOR")
     [ -z "$fac_mismatch_cli" ] || aq+=("绕过=项目配置 $fac_mismatch_cli"); [ -z "${FAC_HOST:-}" ] || aq+=("场所=$FAC_HOST"); fac_toqueue "$job" "$FD/$job/brief.md" 验收 "${aq[@]}"; }
   # 验收要不要界面是二选一：任务书没写、项目 .factory/config 也没声明，就不建验收工作树、不派，说清写哪一行（判断和 fac plan 同在 placing.ui_need）

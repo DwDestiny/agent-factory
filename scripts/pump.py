@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """持续派活的泵：主管不守着一件件等。只做机械的事——派、收、按规则接下一步；要人判断就退出叫醒。
 
-Input:  .factory/queue/<活名>/brief.md（头部行：角色：、引擎：、资源：、需要：、依赖：、优先：、时限：、最前：、场所：、工作树：、作者工作树：、短验收：，写法见 parse_brief；
+Input:  .factory/queue/<活名>/brief.md（头部行：角色：、引擎：<名字> <理由>（不写由泵按规矩挑）、类型：小改、资源：、需要：、依赖：、优先：、时限：、最前：、场所：、工作树：、作者工作树：、短验收：，写法见 parse_brief；
         绕过：<闸名> <理由> 只认开头几行，见 BYPASS_GATES）；
         占用账 ~/.config/factory/leases/；out 目录本轮新写的 rc 和结论行
 Output: 后台起 fac run；.factory/queue/ready.tsv 记验收审查双 YES；.factory/pump/state.json 泵的状态；
@@ -33,7 +33,7 @@ import placing  # noqa: E402
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
-HEADER_KEYS = ("角色", "引擎", "资源", "依赖", "优先", "时限", "最前", "场所", "工作树", "作者工作树", "改动作者", "短验收")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
+HEADER_KEYS = ("角色", "引擎", "类型", "资源", "依赖", "优先", "时限", "最前", "场所", "工作树", "作者工作树", "改动作者", "短验收")   # “需要：”不在这里认：几行合并、认不出的提醒，只由 placing.need_lines 一处说了算
 HEAD_ONLY_KEYS = ("时限", "最前", "场所", "工作树", "作者工作树", "改动作者", "短验收")   # 这几样只认头部那几行：老任务书正文里早就有人这么开头写说明，当成头部行会误拦
 # 头部各行的写法（写错了照这个说）：fac add 放进队列以前核一遍，泵扫队列时也核（parse_brief 一处认）
 YES_NO = ("是", "否")
@@ -121,6 +121,23 @@ def cooling(name):
         return False
 
 
+def near_limit(root, name):
+    """这家额度快用完：有最近的限流记录（fac run 写在 near-limit/<工人>）。"""
+    now = time.time()
+    try:
+        win = float(os.environ.get("FAC_NEAR_LIMIT_S", 1800))
+    except ValueError:
+        win = 1800.0
+    try:
+        row = read_text(os.path.join(fac_home(), "near-limit", name)).split()
+        t = float(row[0])
+        if now - win < t <= now + 300:
+            return "最近一次限流，额度快用完，先让别家"
+    except (OSError, ValueError, IndexError):
+        pass
+    return ""
+
+
 QUOTA_TIMES = 4       # 同一件连着这么多次因为额度没跑完，就停下来叫人
 QUOTA_RETRY_S = 900   # 额度用完、又没写恢复时刻的，隔这么久再试一次
 
@@ -171,7 +188,7 @@ def is_utf8(path):
 def parse_brief(path):
     """读队列任务书头部。头部行写错要指到行，不让它静默排队或掉进环境失败。"""
     text = read_text(path)
-    out = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
+    out = {"role": "", "engine": "", "engine_named": "", "engine_reason": "", "type": "", "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
            "bypass": {}, "bypass_outside": [], "front": False, "place": "", "worktree": "", "author_wt": "", "author": "", "short": False}
     if not is_utf8(path):
         out["errors"].append("任务书不是 UTF-8 编码，另存成 UTF-8")   # 头部认得出、正文坏了也算：后面读它的每一步都按 UTF-8 读
@@ -213,9 +230,21 @@ def parse_brief(path):
         out["errors"].append("缺 角色：行")
     if "引擎" in seen:
         no, val = seen["引擎"]
-        out["engine"] = val.split()[0] if val.split() else ""
+        ep = val.split()
+        out["engine"] = ep[0] if ep else ""
         if not engine_known(out["engine"]):
             out["errors"].append("第 {} 行引擎写错：{}（没有这个工人的启动脚本）".format(no, val))
+        elif len(ep) < 2:
+            out["engine_named"] = out["engine"]   # 只写名字没写理由：不算数，当没写，由调度室按规矩挑
+            out["engine"] = ""
+        else:
+            out["engine_reason"] = " ".join(ep[1:])
+    if "类型" in seen:
+        no, val = seen["类型"]
+        if len(val.split()) != 1:
+            out["errors"].append("第 {} 行类型写错：{}（写一个词，如“类型：小改”）".format(no, val))
+        else:
+            out["type"] = val
     if "依赖" in seen:
         out["deps"] = [x for x in re.split(r"[,\s]+", seen["依赖"][1]) if x]
     if "优先" in seen:
@@ -341,6 +370,8 @@ def queue_add(root, job, src, sets=()):
     ahead = names[:names.index(job)] if job in names else []
     print("已放进队列：{}（{}，{}）。前面还有 {} 件{}。等结果用 fac pump".format(
         job, spec["role"], spec["engine"] or "泵自己选", len(ahead), "：" + "、".join(ahead) if ahead else ""))
+    if spec.get("engine_named") and not spec.get("engine"):
+        print("任务书写了 {} 没写理由，不算数，派工时按优先、余量、最近派过多少来挑".format(spec["engine_named"]))
     if not dispatch_alive():
         print("调度室没在跑：fac pump 自己会从队列派；要常驻按份额派，fac dispatch on 拉起来")
     return 0
@@ -544,11 +575,13 @@ def fac_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
 
 
-def pick_engine(root, role, not_engine=""):
+def pick_engine(root, role, not_engine="", typ=""):
     """没写引擎就问 fac next；审查、验收不选作者那家。"""
     cmd = ["bash", fac_path(), "next", role]
     if not_engine:
         cmd += ["--not", not_engine]
+    if typ:
+        cmd += ["--type", typ]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=root)
         first = (p.stdout or "").strip().split()
@@ -848,15 +881,45 @@ def find_author_engine(root, thing, st):
     return ""
 
 
+def origin_host(root):
+    """项目 origin 的主机名（和 fac next 的写法一致，主机不分大小写）。"""
+    try:
+        p = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    u = (p.stdout or "").strip()
+    u = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", u)
+    u = re.sub(r"^[^/@]*@", "", u)
+    return re.split(r"[:/]", u, 1)[0].lower()
+
+
+def avoided_engine(root, eng):
+    """这个项目的地址在 FAC_AVOID 里排掉了这家（带 @主机名的只对 origin 在那儿的项目生效）。"""
+    ohost = origin_host(root)
+    for p in os.environ.get("FAC_AVOID", "").split():
+        name, sep, host = p.partition("@")
+        if sep and (not ohost or host.lower() != ohost):
+            continue
+        if places.family(name) == places.family(eng):
+            return True
+    return False
+
+
 def choose_engine(root, job, spec, st):
     role = spec.get("role", "")
     thing = thing_of(job)
     avoid = (spec.get("author") or find_author_engine(root, thing, st)) if role in JUDGE_ROLES else ""
-    eng = spec.get("engine") or ""
-    if role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid):
+    orig = spec.get("engine") or ""
+    eng = orig
+    bad_judge = bool(role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid))
+    if bad_judge:
         eng = ""   # 验收审查写回作者那家也无效：换一家
-    if not eng or cooling(eng):
-        eng = pick_engine(root, role, avoid) or eng   # 写死的那家额度用完了，先给别家；都没有才照写的，由 fac run 等到恢复
+    if not eng or cooling(eng) or near_limit(root, eng) or avoided_engine(root, eng):
+        alt = pick_engine(root, role, avoid, spec.get("type", ""))
+        if alt:
+            eng = alt   # 写死的那家额度快用完/用完了、或者被 FAC_AVOID 排掉，先给别家；都没有才照写的
+        elif orig and not bad_judge:
+            eng = orig
     return eng
 
 
@@ -960,7 +1023,10 @@ def launch(root, job, spec, st, children, step_mode=False):
     # 记下 pid 落盘后才出队，别等租约登记完：等的那一小段里用户（或自检）再入队的同名任务书会被当成这一份删掉，改过内容的返工也悄悄丢了；
     # 被杀在“记 pid”和这句之间时，队列里那份和 inflight 同指纹，重启收编时去掉（recover_inflight）
     dequeue(root, job)
-    print("派：{}（{}，{}） pid {}".format(job, eng, role, p.pid), flush=True)
+    note = ""
+    if spec.get("engine_named") and not spec.get("engine"):
+        note = "（任务书写了 {} 没写理由，按规矩挑了 {}）".format(spec["engine_named"], eng)
+    print("派：{}（{}，{}） pid {}{}".format(job, eng, role, p.pid, note), flush=True)
     wait_lease_registered(root, job, p)
     # 这一轮的令牌 fac run 已经写在 _tmp/factory/<活名>/round：记下来，收结果只认同一个令牌的 out 目录（read_outcome）
     try:

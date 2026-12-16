@@ -695,7 +695,48 @@ def unreaped(root, now):
     return out
 
 
-def cmd_status():
+def engine_names():
+    names = set((os.environ.get("FAC_ENGINES") or "").replace(",", " ").split())
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.path.join(fac_home(), "engines"), os.path.join(here, "engines")):
+        try:
+            for n in os.listdir(d):
+                p = os.path.join(d, n)
+                if os.path.isfile(p) and os.access(p, os.X_OK):
+                    names.add(n)
+        except OSError:
+            pass
+    return names
+
+
+def today_engine_counts(extra_root=""):
+    """今天（按 UTC 或本机日期）各个工人接了几件：各登记项目派工账 tally.jsonl 里今天的派工行。"""
+    todays = {time.strftime("%Y-%m-%d", time.gmtime()), time.strftime("%Y-%m-%d")}
+    counts = {}
+    roots = [r for r in read_projects() if os.path.isdir(r)]
+    if extra_root and os.path.isdir(extra_root) and extra_root not in roots:
+        roots.append(extra_root)
+    for r in roots:
+        p = os.path.join(r, "_tmp", "factory", "tally.jsonl")
+        try:
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("stall_min") is not None:
+                        continue
+                    eng = row.get("engine") or ""
+                    if not eng or str(row.get("t", ""))[:10] not in todays:
+                        continue
+                    counts[eng] = counts.get(eng, 0) + 1
+        except OSError:
+            pass
+    return counts
+
+
+def cmd_status(root=""):
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     alive = dispatch_alive()
@@ -715,6 +756,12 @@ def cmd_status():
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
             print(x)
+    counts = today_engine_counts(root)
+    names = sorted(set(engine_names()) | set(counts))
+    if names:
+        print("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
+    else:
+        print("今天各家接的件数：还没有")
     return 0
 
 
@@ -983,7 +1030,7 @@ def main(argv):
     args = ap.parse_args(argv)
     root = os.path.abspath(args.root) if args.root else ""
     if args.cmd in ("status", ""):
-        return cmd_status()
+        return cmd_status(root)
     if args.cmd == "health":
         return cmd_health()
     if args.cmd == "run":
