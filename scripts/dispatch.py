@@ -673,12 +673,12 @@ def held(root):
             continue
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):
-            out.append("  停着：{}，{}".format(n, clean(sus[n].get("reason") or "没写原因")))
+            out.append("  停着：{}，{}".format(clean(n), clean(sus[n].get("reason") or "没写原因")))
         elif wai.get(n) and n not in fl:
             why = str(wai[n])
             if why.startswith("等依赖 "):   # 依赖的活在跑就说在跑：是在等人交活，不是没机器
                 why = "等 " + "、".join(d + ("（在跑）" if d in fl else "") for d in why[4:].split("、")) + " 先做完"
-            out.append("  排着：{}，{}".format(n, clean(why)))
+            out.append("  排着：{}，{}".format(clean(n), clean(why)))
     return out
 
 
