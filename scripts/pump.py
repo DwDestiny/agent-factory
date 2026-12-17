@@ -1081,15 +1081,20 @@ def choose_engine(root, job, spec, st):
         if f and f not in avoid_fams:
             avoid_fams.append(f)
     spec.pop("_named_switch", None)
-    orig = spec.get("engine") or ""
+    reason = spec.get("engine_reason") or ""
+    brief_orig = spec.get("engine") or ""
+    orig = brief_orig
+    rework_orig = False
     if spec.get("type") == "返工":
         ae = (st.get("author_engine") or {}).get(thing) or ""
         if not ae:
             auths = author_names(root, thing, spec, st)
             ae = auths[0] if auths else ""
         if ae:
+            if not (brief_orig and reason.strip()):
+                rework_orig = True
             orig = ae   # 返工回原作者那一家：它最清楚上一轮改到哪；冷却、FAC_AVOID 由下面照 beta 的规矩换
-    reason = spec.get("engine_reason") or ""
+    rework_orig = rework_orig or quota.rework_return_reason(reason)
     named_reason = bool(orig and reason.strip())
     only_that = "只有那家能做" in reason
     excluded = fault_exclusions(st, job)
@@ -1126,12 +1131,13 @@ def choose_engine(root, job, spec, st):
         if s and s["max_used"] >= quota.STOP_PCT:
             hard.append("额度95")
             labels.append("额度用完（95%）")
-        elif s and s["max_used"] >= quota.HIGH_PCT and not priority:
+        elif s and s["max_used"] >= quota.HIGH_PCT and not priority and not named_reason:
             hard.append("额度85")
             labels.append("额度快用完（85%）")
     can_balance = bool(orig) and not bad_judge and not avoided_engine(root, orig) \
         and places.family(orig) not in excluded \
-        and not (places.family(orig) in ff and quota.cost_of(orig) == "免费")
+        and not (places.family(orig) in ff and quota.cost_of(orig) == "免费") \
+        and not rework_orig
 
     def family_balance():
         if not can_balance:
@@ -1156,7 +1162,7 @@ def choose_engine(root, job, spec, st):
     alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(excluded), priority=priority,
                       thing=thing, demote_free=sorted(ff), avoid=avoid_fams)
     def remember(chosen):
-        if orig and chosen and chosen != orig:
+        if orig and chosen and chosen != orig and not rework_orig:
             why = "、".join(dict.fromkeys(labels)) or reason or "换人"
             spec["_named_switch"] = {"named": orig, "to": chosen, "why": why}
         return chosen

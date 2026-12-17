@@ -760,6 +760,12 @@ def recent_counts(root, role):
     return {eng: (one(eng, role_rows), one(eng, all_rows)) for eng in list_engines()}
 
 
+def rework_return_reason(reason):
+    """理由本身说明这是返工回原作者，不是用户显式点名。"""
+    r = reason or ""
+    return ("回原作者" in r) or ("返工" in r and "原作者" in r)
+
+
 def _fmt_pct(x):
     s = "{:.1f}".format(float(x))
     return s[:-2] if s.endswith(".0") else s
@@ -1424,8 +1430,10 @@ def main(argv):
                 capped = []
             line, kind, _until = engine_block_line(args.root, named, role=args.role, priority=prio,
                                                    author_fams=authfams, capped=capped, now=now)
-            hard = bool(line) and kind != "near"
-            bal = balance_family_engine(args.root, args.role, named, reason=reason, priority=prio, now=now)
+            hard = bool(line) and kind not in ("near", "quota85")
+            bal = {"engine": named, "note": "", "why": ""}
+            if not rework_return_reason(reason):
+                bal = balance_family_engine(args.root, args.role, named, reason=reason, priority=prio, now=now)
             if not hard:
                 if bal.get("engine") and bal["engine"] != named:
                     print("{}   （{}）".format(bal["engine"], bal.get("note")))
