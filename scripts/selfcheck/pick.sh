@@ -902,3 +902,43 @@ if [ -f "$T/tally.pick14" ]; then mv "$T/tally.pick14" _tmp/factory/tally.jsonl;
 rm -f "$EN/a1" "$EN/a2" "$EN/b1"
 [ "$o$p$q$s$t$u$v$w$z1$z2$z3$z4$y" = 0000000000000 ]; r=$?; [ $r = 0 ] || { echo "--14b bd=$bd bad=$q/$nxbad exp=$t/$nxexp 85=$v/$nx85 named85=$z1$z2/$named85 pv=$z3$z4/$nx85n 95=$xr/$nx95--"; }
 ok "同家族不均衡也守规矩：差 3 点不换、5 点换、冷却换并说同家族均衡；坏 JSON/过期不算数；85% 让开（点名也一样）、95% 停派（$o$p$q$s$t$u$v$w$z1$z2$z3$z4${y}）" $r
+
+# 14c. SUB_DEMOTE_PCT=70% 边界：同家族 m1 75% + m2 69%（最宽裕）与无 --quota 订阅 n1 正常混排；
+#      最宽裕 m2 到 70% 就排到健康无 --quota 订阅 n1 之后（只有这一家时仍能派）
+#      （负向核对：删掉 SUB_DEMOTE_PCT 判定线，70% 仍和 69% 一样混排出现 m2，红）
+cp "$EN/enga" "$EN/m1"; cp "$EN/enga" "$EN/n1"
+{ printf '#!/usr/bin/env bash\n# 同一家：m1\n'; tail -n +2 "$EN/enga"; } > "$EN/m2"
+chmod +x "$EN/m1" "$EN/m2" "$EN/n1"
+rm -rf "$CF/quota"; mkdir -p "$CF/quota"
+cp _tmp/factory/tally.jsonl "$T/tally.pick14c" 2>/dev/null || :; : > _tmp/factory/tally.jsonl
+pct14="$(FAC_ENGINES='m1 m2 n1' python3 - "$H" "$PWD" "$CF" <<'PYB14P'
+import datetime,json,os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root=sys.argv[2]; cf=sys.argv[3]; qd=os.path.join(cf,"quota"); os.makedirs(qd,exist_ok=True)
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+def run(s1,s2):
+    open(os.path.join(root,"_tmp","factory","tally.jsonl"),"w").close()
+    put("m1",s1); put("m2",s2)
+    try: os.remove(os.path.join(qd,"n1.json"))
+    except OSError: pass
+    seq=[]
+    for i in range(6):
+        e=quota.select_engine(root,"调研").get("engine","")
+        seq.append(e)
+        with open(os.path.join(root,"_tmp","factory","tally.jsonl"),"a") as f:
+            f.write(json.dumps({"t":"x","job":"sm%d"%i,"engine":e,"role":"调研","br":"b"})+"\n")
+    return " ".join(seq)
+print("p69", run(75.0,69.0))
+print("p70", run(76.0,70.0))
+os.environ["FAC_ENGINES"]="m1 m2"
+print("only70", quota.select_engine(root,"调研").get("engine",""))
+PYB14P
+)"; a=$?
+has "$pct14" 'p69 m2 n1 n1 m2 n1 n1' && has "$pct14" 'p70 n1 n1 n1 n1 n1 n1' && has "$pct14" 'only70 m2'; b=$?
+rm -rf "$CF/quota" _tmp/factory/sm*
+if [ -f "$T/tally.pick14c" ]; then mv "$T/tally.pick14c" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
+rm -f "$EN/m1" "$EN/m2" "$EN/n1"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--14c pct=$pct14--"; }
+ok "SUB_DEMOTE_PCT 边界：同家族最宽裕账号 69% 与无 --quota 订阅正常混排（${pct14}）；70% 排到健康无 --quota 订阅之后，删掉判定线必红 $a$b" $r
