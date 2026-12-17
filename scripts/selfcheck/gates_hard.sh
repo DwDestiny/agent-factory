@@ -1,13 +1,14 @@
 echo "== 硬拦（沙箱禁用命令、任务书材料与判据、软链接、报告格式）"
 
-# 1. 沙箱禁用命令统一硬拦：直接调 git-guard.sh 和 engine-lib 生成的 shim 都拦；等价丢弃写法（checkout ./HEAD 文件、restore、clean -fd）也拦；放行的原样转给真命令
+# 1. 沙箱禁用命令统一硬拦：直接调 git-guard.sh 和 engine-lib 生成的 shim 都拦；等价丢弃写法（checkout ./HEAD 文件、restore、clean -fd、switch 强制切换）也拦；放行的原样转给真命令
+#    （对着真 git 的行为见第 9 条：拦下时改动真没被丢）
 printf '#!/bin/sh\nexit 9\n' > "$T/fake-real"; chmod +x "$T/fake-real"
 gbad=""
-for cmdline in "git push" "git stash" "git stash list" "git reset --hard" "git reset --hard HEAD" "git checkout -- a" "git checkout ." "git checkout HEAD a" "git checkout -f main" "git restore ." "git restore a" "git restore --staged --worktree a" "git clean -fd" "git clean -f -d" "git worktree prune" "git worktree repair" "pkill nope" "killall nope"; do
+for cmdline in "git push" "git stash" "git stash list" "git reset --hard" "git reset --hard HEAD" "git checkout -- a" "git checkout ." "git checkout HEAD a" "git checkout -f main" "git switch -f main" "git switch --force main" "git switch --discard-changes main" "git switch -fc newbranch" "git switch -fq main" "git switch --fo main" "git switch --di main" "git restore ." "git restore a" "git restore --staged --worktree a" "git clean -fd" "git clean -f -d" "git worktree prune" "git worktree repair" "pkill nope" "killall nope"; do
   set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" --real "$T/fake-real" "$@" 2>&1)"; r=$?
   [ "$r" = 2 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [$cmdline:rc=$r:$o]"
 done
-for cmdline in "git status --short" "git checkout -b newbranch" "git checkout main" "git restore --staged a" "git clean -n" "git reset --soft HEAD~1"; do
+for cmdline in "git status --short" "git checkout -b newbranch" "git checkout main" "git switch main" "git switch -c newbranch" "git switch -cfeature-x" "git switch -cf" "git switch --detach" "git restore --staged a" "git clean -n" "git reset --soft HEAD~1"; do
   set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" --real "$T/fake-real" "$@" 2>&1)"; r=$?
   [ "$r" = 9 ] && ! has "$o" '沙箱禁止此命令' || gbad="$gbad [放行 $cmdline:rc=$r:$o]"
 done
@@ -19,7 +20,7 @@ o="$(PATH="$FACENG_SHIM:$PATH" pkill x 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '
 o="$(PATH="$FACENG_SHIM:$PATH" git restore . 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim git restore rc=$r]"
 PATH="$FACENG_SHIM:$PATH" git status --short >/dev/null 2>&1; sr=$?
 [ -z "$gbad" ] && [ "$gr" = 0 ] && [ "$sr" = 0 ]; r=$?
-ok "沙箱禁用命令硬拦：git push/stash/reset --hard/checkout --/./HEAD 文件/restore/clean -fd/worktree prune|repair、pkill、killall 都非零退出并说替代做法，别的 git 命令照常放行 $gbad" $r
+ok "沙箱禁用命令硬拦：git push/stash/reset --hard/checkout --/./HEAD 文件/restore/clean -fd/worktree prune|repair、switch -f/--force/--discard-changes（连缩写和带 f 的短参数组合）、pkill、killall 都非零退出并说替代做法，别的 git 命令照常放行 $gbad" $r
 hd="$(cat "$H/assets/templates/header.md")"
 has "$hd" 'git push' && has "$hd" 'git stash' && has "$hd" 'git reset --hard' && has "$hd" 'git checkout --' && has "$hd" 'pkill/killall'; r=$?
 ok "常设规则头点名禁用命令（没挂包装 shim 的工人也看得到）" $r
@@ -196,3 +197,32 @@ total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(r
 # 8. 脚本注释里点名的两处 references 标题还在（瘦身时改过名，指针回到原标题）
 grep -q '^## .*第 3 轮还不过' "$H/references/bug-fix.md" && grep -q '^## fac accept 怎么核' "$H/references/acceptance.md"; r=$?
 ok "脚本注释里的 references 指针标题还在：bug-fix.md「第 3 轮还不过」、acceptance.md「fac accept 怎么核」" $r
+
+# 9. git-guard.sh 对着真 git 的行为：拦下的命令，改动真没被丢。
+#    git switch -f / --force / --discard-changes（连缩写 --di、带 f 的短参数组合 -fo）：工作树里的改动还在、分支没切；
+#    工作树里删了的跟踪文件 git checkout <文件>、git checkout -q <文件>（带全局选项 -C 的也一样）：没从索引里恢复回来；
+#    良性的 git switch <分支>、git switch -c <新分支>（值里带 f 的 -cfeature-gh、-cf 也算）、git checkout <分支>、git checkout -b <新分支> 退 0。
+#    负向核对：不经包装直接跑同样的命令，改动真被丢、文件真被恢复（包装没拦住，上面的断言就红）
+GR="$T/grepo"; rm -rf "$GR"; mkdir -p "$GR"
+git -C "$GR" init -q; printf '原稿\n' > "$GR/a.txt"; printf '留着\n' > "$GR/keep.txt"
+git -C "$GR" add -A; git -C "$GR" commit -qm init; git -C "$GR" branch other
+gb="$(git -C "$GR" symbolic-ref --short HEAD)"; GG="$H/scripts/engines/git-guard.sh"; gbad2=""
+gsw() {   # gsw <选项…>：a.txt 改过以后经包装 git switch；要退 2、说沙箱禁止、改动还在、分支没切
+  local o r; printf '改过\n' > "$GR/a.txt"; o="$(cd "$GR" && bash "$GG" git switch "$@" 2>&1)"; r=$?
+  { [ "$r" = 2 ] && has "$o" '沙箱禁止此命令' && [ "$(cat "$GR/a.txt")" = 改过 ] && [ "$(git -C "$GR" symbolic-ref --short HEAD)" = "$gb" ]; } || gbad2="$gbad2 [switch $*:rc=$r:$o]"; }
+gco() {   # gco <目录> <参数…>：在 <目录> 里经包装 git checkout 删掉的 a.txt；要退 2、说沙箱禁止、a.txt 没被恢复
+  local o r; rm -f "$GR/a.txt"; o="$(cd "$1" && shift && bash "$GG" git "$@" 2>&1)"; r=$?
+  { [ "$r" = 2 ] && has "$o" '沙箱禁止此命令' && [ ! -e "$GR/a.txt" ]; } || gbad2="$gbad2 [checkout $*:rc=$r:$o]"; }
+gok() {   # gok <目录> <参数…>：在 <目录> 里经包装跑良性 git 命令，要退 0
+  local o r; o="$(cd "$1" && shift && bash "$GG" git "$@" 2>&1)"; r=$?
+  [ "$r" = 0 ] || gbad2="$gbad2 [$*:rc=$r:$o]"; }
+gsw -f other; gsw --force other; gsw --discard-changes other; gsw -fo other; gsw --di other
+gco "$GR" checkout a.txt; gco "$GR" checkout -q a.txt; gco "$T" -C "$GR" checkout -q a.txt
+printf '改过\n' > "$GR/a.txt"; git -C "$GR" switch -f other >/dev/null 2>&1; { [ "$(cat "$GR/a.txt")" = 原稿 ] && [ "$(git -C "$GR" symbolic-ref --short HEAD)" = other ]; } || gbad2="$gbad2 [负对照：不经包装 git switch -f 没丢改动]"
+git -C "$GR" switch -q "$gb"; rm -f "$GR/a.txt"; git -C "$GR" checkout -q a.txt; [ -f "$GR/a.txt" ] || gbad2="$gbad2 [负对照：不经包装 git checkout 没恢复文件]"
+gok "$GR" switch other; gok "$GR" switch "$gb"; gok "$GR" switch -c gh-new; gok "$GR" switch -cfeature-gh; gok "$GR" switch -cf
+gok "$GR" checkout "$gb"; gok "$GR" checkout -b gh-cob; gok "$GR" checkout other
+[ -z "$gbad2" ]; r=$?
+[ "$r" = 0 ] || { echo "--ghgit $gbad2--"; }
+ok "git-guard.sh 对着真 git：switch -f/--force/--discard-changes（连缩写、带 f 的组合）拦下且改动没丢、分支没切；删掉的跟踪文件 checkout <文件>/checkout -q <文件>（带 -C 的也一样）拦下且没从索引恢复；良性 switch <分支>/switch -c（值里带 f 也不误拦）/checkout <分支>/checkout -b 退 0 $gbad2" $r
+rm -rf "$GR"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 沙箱里统一的禁用命令拦截：git 的危险子命令（丢弃改动、push/stash、worktree 记录）和按名字杀进程。
 # 用法：git-guard.sh [--real <真 git 路径>] <git|pkill|killall> [参数…]；沙箱 PATH 里的 shim 调它，别的命令原样交给真命令。
-# 退出码：拦下或真命令失败都非 0（拦下固定 2）；放行的原样带回真命令的退出码。
+# 退出码：拦下或真命令失败都非 0（拦下固定 2）；放行的原样带给真命令的退出码。
 set -u
 real=""
 if [ "${1:-}" = --real ]; then real="${2:-}"; shift 2; fi
@@ -14,16 +14,31 @@ case "$tool" in
   git) ;;
   *) echo "git-guard.sh：不认识的命令 $tool" >&2; exit 2;;
 esac
-args=("$@"); i=0; n=${#args[@]}; cmd=""; skip=0
+# 真 git 的路径在查参数以前就定下来：查 git checkout <文件> 是不是索引里的跟踪文件要问它
+if [ -z "$real" ]; then
+  oldifs="$IFS"; IFS=:
+  for d in $PATH; do
+    [ -n "$d" ] || d=.
+    if [ -x "$d/$tool" ] && [ "$d/$tool" != "$0" ]; then real="$d/$tool"; break; fi
+  done
+  IFS="$oldifs"
+fi
+[ -n "$real" ] || { echo "git-guard.sh：找不到真的 $tool 命令" >&2; exit 127; }
+# 这个路径在不在索引里（工作树里删了的跟踪文件，git checkout <文件> 会从索引里悄悄恢复）。带着 -C、--git-dir 这些全局选项问；
+# 问不出来（不在仓库里、真命令失败）当不是，只按原来“文件存不存在”判
+tracked() { "$real" ${gopts[@]+"${gopts[@]}"} ls-files --error-unmatch -- "$1" >/dev/null 2>&1; }
+# longish <写的> <完整长选项> <最短缩写>：写的是完整长选项的前缀，又不短于 git 认得出的最短缩写，git 就照完整的那条执行
+longish() { case "$1" in "$3"*) ;; *) return 1;; esac; case "$2" in "$1"*) return 0;; esac; return 1; }
+args=("$@"); i=0; n=${#args[@]}; cmd=""; skip=0; gopts=()
 chk_branch=0; chk_dash=0; chk_path=0; chk_pos=0
 rstaged=0; rworktree=0; rhelp=0
 clean_dry=0; clean_help=0
 while [ $i -lt $n ]; do
   a="${args[$i]}"; i=$((i+1))
   if [ -z "$cmd" ]; then
-    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    if [ "$skip" = 1 ]; then skip=0; gopts+=("$a"); continue; fi
     case "$a" in
-      -C|-c|--git-dir|--work-tree|--namespace|--exec-path) skip=1;;
+      -C|-c|--git-dir|--work-tree|--namespace|--exec-path) skip=1; gopts+=("$a");;
       -*) ;;
       *) cmd="$a";;
     esac
@@ -43,7 +58,17 @@ while [ $i -lt $n ]; do
         .|..|./|../|./*|../*) chk_dash=1;;
         -*) ;;
         *) chk_pos=$((chk_pos+1))
-           if [ "$chk_branch" = 0 ]; then [ "$a" = "." ] || [ -e "$a" ] && chk_path=1; fi;;
+           if [ "$chk_branch" = 0 ]; then [ "$a" = "." ] || [ -e "$a" ] || tracked "$a" && chk_path=1; fi;;
+      esac;;
+    switch)
+      # 只看 -- 以前的选项。-f、--force、--discard-changes（连 git 认的缩写 --f、--di… 都算）和带 f 的短参数组合丢改动；
+      # 短参数组合里 c、C、t 后面跟的是值（-cfeature、-cf 是建分支），不算
+      [ "$a" = -- ] && break
+      case "$a" in
+        -f|--force|--discard-changes) deny "git switch $a" "不许强制切分支丢掉改动；改坏文件请用明确修改，要对照基线用临时工作树。";;
+        --*) longish "$a" --force --f || longish "$a" --discard-changes --di && deny "git switch $a" "这是 --force / --discard-changes 的缩写，同样不许强制切分支丢掉改动；改坏文件请用明确修改，要对照基线用临时工作树。";;
+        -[!-]*) s="${a#-}"
+          while [ -n "$s" ]; do case "$s" in f*) deny "git switch $a" "带 f（--force）的短参数组合不许用：它会强制切分支丢掉改动；改坏文件请用明确修改。";; c*|C*|t*) break;; esac; s="${s#?}"; done;;
       esac;;
     restore)
       case "$a" in
@@ -86,13 +111,4 @@ case "$cmd" in
       deny "git clean" "不许删未跟踪文件；要预览用 git clean -n，别用 -f/-fd。"
     fi;;
 esac
-if [ -z "$real" ]; then
-  oldifs="$IFS"; IFS=:
-  for d in $PATH; do
-    [ -n "$d" ] || d=.
-    if [ -x "$d/$tool" ] && [ "$d/$tool" != "$0" ]; then real="$d/$tool"; break; fi
-  done
-  IFS="$oldifs"
-fi
-[ -n "$real" ] || { echo "git-guard.sh：找不到真的 $tool 命令" >&2; exit 127; }
 exec "$real" "$@"
