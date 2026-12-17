@@ -9,4 +9,5 @@
 | 项目没有验收手段 | `fac verifier`，项目负责人会话派 | `references/acceptance-build.md` |
 | 功能地图旧了 | 巡园时带上 | `references/acceptance-maintain.md` |
 
+## fac accept 怎么核
 验收核验全由 `scripts/fac` 的 `accept`/`round_result` 机器做：verdict、证据目录、令牌、体检退出码、冲突、跳过的地图行、`must-real.txt`（“发版前：”转本版清单、`fac ready` 拦）。受控样板写 `.factory/config` 的 `FAC_SAMPLES=<路径>`；同分支第 3 次验收先写共同前提（`references/bug-fix.md`）。环境失败只认 fac 写的和 `load.txt` 负载，工人退 75 不算。
