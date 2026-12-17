@@ -295,6 +295,16 @@ def _brief_body_for_material(text):
     return out
 
 
+def _brief_tree_root(root, named):
+    """任务书头部点名的工作树根（相对项目根或绝对路径，要有 .git）；没点名、树不在返回空串。"""
+    if not root or not named:
+        return ""
+    p = named if os.path.isabs(named) else os.path.join(root, named)
+    if os.path.exists(os.path.join(p, ".git")):
+        return os.path.realpath(p)
+    return ""
+
+
 def _check_brief_materials(text, role, path, out):
     """作者任务书正文引用了本地分支或 _ref/，缺对应“材料：”就拦，点名缺哪条。只对作者查（验收、审查任务书引上轮材料不算要带材料）。"""
     if role != "作者":
@@ -302,10 +312,11 @@ def _check_brief_materials(text, role, path, out):
     body = _brief_body_for_material(text)
     mat = _brief_material_text(text)
     root = _brief_repo(path)
+    tree = _brief_tree_root(root, out.get("worktree")) or root   # _ref/ 提交检查看任务书点名的工作树（没点名才看任务书所在仓库）
     missing = []
     for no, line in enumerate(body, 1):
         for how, ref in _brief_git_mentions(line):
-            if not _brief_ref_known(root, ref):
+            if not _brief_ref_known(tree, ref):
                 continue
             if not re.search(r"(?<![A-Za-z0-9._/-])" + re.escape(ref) + r"(?![A-Za-z0-9._/-])", mat):
                 missing.append((no, how, ref))
@@ -325,12 +336,12 @@ def _check_brief_materials(text, role, path, out):
         seen.add(ref)
         out["errors"].append("第 {} 行正文提到 {}，缺对应 材料：{} 行（写 材料：{}；没提交进工作树的 _ref/ 远程带不过去，先提交或改本机派）".format(no, how + " " + ref, ref, ref))
     # _ref/ 写进了 材料：但那份文件还没进 HEAD：远程克隆里没有，派远程会缺；点名要提交。写了 场所：本机 只在本机派，放行
-    if root and reftoks and mat and out.get("place") != "本机":
+    if tree and reftoks and mat and out.get("place") != "本机":
         for no, how, tok in reftoks:
             if tok not in mat and "_ref/" not in mat:
                 continue
             try:
-                r = subprocess.run(["git", "-C", root, "ls-tree", "-r", "--name-only", "HEAD", "--", tok],
+                r = subprocess.run(["git", "-C", tree, "ls-tree", "-r", "--name-only", "HEAD", "--", tok],
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5, stdin=subprocess.DEVNULL)
                 committed = r.returncode == 0 and bool(r.stdout.strip())
             except (OSError, subprocess.TimeoutExpired):
