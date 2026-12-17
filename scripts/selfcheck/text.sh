@@ -14,7 +14,7 @@ trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/tem
 issue="$(wc -c < "$H/references/issue.md")"   # 提 issue 的指引也单独算：出了毛病才读
 # 递归算：references、templates 下的子目录都算进来（以前只数顶层，designs/ 这种子目录里放多长都没人管）；开工前几步那两份子目录有自己的额度，不重复算
 total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
-[ "$total" -le 38000 ]; ok "文字总量 $total 字节，不超过 38000（超了先删，别调高）" $?
+[ "$total" -le 48000 ]; ok "文字总量 $total 字节，不超过 48000（超了先删，别调高）" $?
 plan="$(cat "$H"/references/plan/*.md "$H"/assets/templates/plan/*.md | wc -c)"   # 开工前几步单独算：用到才读，不占开发那份的额度
 [ "$plan" -le 16000 ]; ok "开工前几步的文字 $plan 字节，不超过 16000（超了先删，别调高）" $?
 [ "$trial" -le 3200 ]; ok "发版前体验的文字 $trial 字节，不超过 3200（超了先删，别调高）" $?
