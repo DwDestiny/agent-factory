@@ -1,7 +1,7 @@
 echo "== 闸门（续·验收）"
 
 # 这一节自己搭最小状态：factory-x 是 engb 写的，j1 有一份审查报告；不靠前一片闸门喂状态
-bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1
+FAKE_SAY='结论：YES' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1
 printf '{"t":"%s","job":"setup","engine":"engb","role":"作者","br":"factory-x","ver":"%s"}\n' "$(date -u +%FT%TZ)" "自检" >> _tmp/factory/tally.jsonl
 land() { bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
 land; has "$(cat "$T/o")" 没有验收回执; ok "没验收不合" $?

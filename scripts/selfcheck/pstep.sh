@@ -1216,7 +1216,7 @@ cln; rm -rf _tmp/factory/paccnv _tmp/wt-paccnv _tmp/wt-paccnv-验收 _tmp/factor
 qjob paccnv 作者 pfree 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/paccnv/out-pfree/rc ]' 60; a=$?; gone; runstep 0
 qjob paccnv-验收 验收 devin 0.5 ""
-runstep 1; waitfor '[ -f _tmp/factory/paccnv-验收/out-devin/rc ]' 60; b=$?; gone; runstep 0; runstep 0
+runstep 2; waitfor '[ -f _tmp/factory/paccnv-验收/out-devin/rc ]' 60; b=$?; gone; runstep 0; runstep 0
 [ -f _tmp/factory/paccnv/free-failed ] && grep -q '^pfree$' _tmp/factory/paccnv/free-failed; c=$?
 echo "--ps23 acc a=$a b=$b c=$c"
 [ "$a$b$c" = 000 ]; r2=$?

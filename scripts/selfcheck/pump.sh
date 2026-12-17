@@ -518,6 +518,7 @@ rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
 # 38b. 检查归工厂：FAC_AUTO_REWORK=on 第一轮审查没过自动入队一轮（不叫醒），第二轮都过了只叫一次“可以合了”；
 #      同名审查第二轮照派（旧结果不算新一轮）；上一轮的旧结果（作者已交活）stale_judge_result 认得出，不算进新一轮
 printf 'FAC_UI=no\nFAC_AUTO_REWORK=on\n' > .factory/config; commit_factory
+cp "$EN/zcode" "$EN/pi"; chmod +x "$EN/pi"; export FAC_ENGINES="zcode devin pi"   # 两名作者写过分支后还能有第三家来验
 qjob pauto 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 240; a=$?
@@ -547,13 +548,14 @@ f=$?
 [ $r = 0 ] || { echo "--38b a=$a b=$b c=$c cnt=$cnt d=$d e=$e f=$f--"; tail -30 "$T/pauto.out"; ls -la _tmp/factory/pauto 2>/dev/null; }
 ok "泵·FAC_AUTO_REWORK=on 自动入队一轮，第二轮过了只叫一次可以合了；审查重派第二次，旧结果不算新一轮" $r
 printf 'FAC_UI=no\n' > .factory/config; commit_factory
+rm -f "$EN/pi"; export FAC_ENGINES="zcode devin"
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pauto _tmp/factory/pauto*
 
 # 38c. 审查没过、验收过了：只叫一次“要返工”，草稿里有审查的问题，不单独叫“审查 NO”
 qjob rchk 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 240; a=$?
-grep -q '^叫醒：要返工' "$T/pump.out" && grep -q '审查 没过（审查问题：空输入崩了）' "$T/pump.out" && ! grep -qE '^叫醒：(审查|验收) NO' "$T/pump.out"; b=$?
+grep -q '^叫醒：要返工' "$T/pump.out" && grep -q '审查 没过（' "$T/pump.out" && grep -q '审查问题：空输入崩了' "$T/pump.out" && grep -q '结果表与散文结论不一（表：FAIL，散文：YES）' "$T/pump.out" && ! grep -qE '^叫醒：(审查|验收) NO' "$T/pump.out"; b=$?
 [ "$(grep -c '^叫醒：' "$T/pump.out")" = 1 ]; c=$?
 [ -s _tmp/factory/rchk/rework-1.md ] && grep -q '审查问题：空输入崩了' _tmp/factory/rchk/rework-1.md; d=$?
 [ "$(grep -c '审查问题：空输入崩了' _tmp/factory/rchk/rework-1.md)" = 1 ]; e=$?
@@ -566,7 +568,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-rchk
 qjob achk 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 240; a=$?
-grep -q '^叫醒：要返工' "$T/pump.out" && grep -q '验收 没过（验收问题：下单走不通）' "$T/pump.out" && ! grep -qE '^叫醒：(审查|验收) NO' "$T/pump.out"; b=$?
+grep -q '^叫醒：要返工' "$T/pump.out" && grep -q '验收 没过（' "$T/pump.out" && grep -q '验收问题：下单走不通' "$T/pump.out" && grep -q '结果表与散文结论不一（表：FAIL，散文：YES）' "$T/pump.out" && ! grep -qE '^叫醒：(审查|验收) NO' "$T/pump.out"; b=$?
 [ "$(grep -c '^叫醒：' "$T/pump.out")" = 1 ]; c=$?
 grep -q '验收问题：下单走不通' _tmp/factory/achk/rework-1.md; d=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ]; r=$?
@@ -650,7 +652,7 @@ mkacc() { mk "$1" "$1"; printf '{"t":"x","job":"%s","engine":"zcode","role":"作
 mkacc pnv
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
-grep -q '^叫醒：要返工' "$T/pump.out" && grep -q '验收 没过（下单走不通）' "$T/pump.out" && grep -q '下单走不通' _tmp/factory/pnv/rework-1.md && [ "$(cut -f6 _tmp/factory/pnv-验收/accept.tsv)" = NOT_VERIFIED ] && ! grep -q '没写出能认的结论' "$T/pump.out"; b=$?
+grep -q '^叫醒：要返工' "$T/pump.out" && grep -q '验收 没过（' "$T/pump.out" && grep -q '下单走不通' "$T/pump.out" && grep -q '下单走不通' _tmp/factory/pnv/rework-1.md && [ "$(cut -f6 _tmp/factory/pnv-验收/accept.tsv)" = NOT_VERIFIED ] && ! grep -q '没写出能认的结论' "$T/pump.out"; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵派验收 NOT_VERIFIED：合并结论要返工，草稿写原结论和没过的一条" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pnv-验收 _tmp/wt-pnv; git branch -qD factory/pnv 2>/dev/null || :
 mkacc pnovd

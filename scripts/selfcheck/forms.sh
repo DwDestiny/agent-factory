@@ -389,7 +389,7 @@ frunpump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/$1.out" 2>&1 & FP="$!"; fwf 
 
 fmkacc pformfail; frunpump pformfail; a=$?
 fgrep() { local f="$T/$1.out"; shift; local q; for q in "$@"; do grep -q -- "$q" "$f" || return 1; done; return 0; }
-fgrep pformfail '^叫醒：验收 NO' 'A1 挂了，下单走不通' 'A1 FAIL' 'F1' '返工' && ! grep -q 'verdict 没写' "$T/pformfail.out"; b=$?
+fgrep pformfail '^叫醒：要返工' '结果表结论 FAIL' 'A1 挂了，下单走不通' 'A1 FAIL' 'F1' '返工' && ! grep -q '结果表结论 BLOCKED' "$T/pformfail.out" && ! grep -q 'verdict 没写' "$T/pformfail.out"; b=$?
 python3 - <<'PY'
 import json
 x = json.load(open('_tmp/factory/pformfail-验收/out-engform/result.json', encoding='utf-8'))
@@ -400,12 +400,12 @@ c=$?
 ok "场景 7 FAIL：泵叫醒带结果表的失败原因/条目/问题与返工下一步，不报 verdict 没写‘没过：’那一条" $r
 
 fmkacc pformblock; frunpump pformblock; a=$?
-fgrep pformblock '^叫醒：验收 BLOCKED' 'BLOCKED' '等主控给接口权限才能验' '解除阻塞' && ! grep -q '没写出能认的结论' "$T/pformblock.out"; b=$?
+fgrep pformblock '^叫醒：要决定' '结果表结论 BLOCKED' '等主控给接口权限才能验' '解除阻塞' && ! grep -q '没写出能认的结论' "$T/pformblock.out"; b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f10 BLOCKED a=$a b=$b--"; cat "$T/pformblock.out"; }; fclean pformblock
 ok "场景 7 BLOCKED：泵叫醒带阻塞状态、原因与主控/外部解除阻塞的下一步" $r
 
 fmkacc pformenv; frunpump pformenv; a=$?
-fgrep pformenv '^叫醒：验收 ENV' 'ENV' '本机缺 Chrome，界面验不了' '修环境' '不算一轮' && ! grep -q '没写出能认的结论' "$T/pformenv.out"; b=$?
+fgrep pformenv '^叫醒：要决定' '结果表结论 ENV' '本机缺 Chrome，界面验不了' '修环境' '不算一轮' && ! grep -q '没写出能认的结论' "$T/pformenv.out" && [ "$(grep -c '^派：pformenv-验收' "$T/pformenv.out")" = 3 ]; b=$?
 python3 -c 'import json,sys; st=json.load(open(".factory/pump/state.json")); sys.exit(0 if st.get("rounds",{}).get("pformenv",0)==0 else 1)'; c=$?
 [ "$(cut -f6 _tmp/factory/accepts.tsv 2>/dev/null | tail -1)" = 环境失败 ]; d=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f10 ENV a=$a b=$b c=$c d=$d--"; cat "$T/pformenv.out"; }; fclean pformenv
@@ -431,7 +431,7 @@ rm -rf _tmp/factory/pformconf-验收 _tmp/wt-pformconf; git branch -qD factory/p
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f11 PASS/NO a=$a b=$b c=$c rv=$rv--"; cat "$T/pformconf.out"; cat _tmp/factory/pformconf-验收/out-engform/form-collect.log 2>/dev/null; }; ok "场景 5：表 PASS 散文 NO 时 result.json 记冲突，fac result 以表为准并说明" $r
 
 fmkacc pformconf2; frunpump pformconf2; a=$?
-fgrep pformconf2 '^叫醒：验收 NO' '结果表与散文结论不一（表：FAIL，散文：YES），按规矩以机核过的结果表为准' '机器 check 没过'; b=$?
+fgrep pformconf2 '^叫醒：要返工' '结果表与散文结论不一（表：FAIL，散文：YES），按规矩以机核过的结果表为准' '机器 check 没过'; b=$?
 rr="$(bash "$F" result pformconf2-验收 2>/dev/null)"; rv="$(printf '%s\n' "$rr" | cut -f2)"; [ "$rv" = NO ] && has "$rr" '结果表与散文结论不一（表：FAIL，散文：YES），按规矩以机核过的结果表为准'; c=$?
 python3 - <<'PY'
 import json

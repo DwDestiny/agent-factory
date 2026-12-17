@@ -1792,7 +1792,7 @@ def step_result(root, role, outcome, acc):
         r["conflict"] = fw.get("conflict") or ""
         r["next"] = fw.get("next") or ""
         if r["status"] in ("FAIL", "BLOCKED", "ENV") and fw.get("summary"):
-            why = fw["summary"]
+            why = "结果表结论 {}：{}".format(fw.get("status") or r["status"], fw["summary"])
             if fw.get("next"):
                 why += "；下一步：" + fw["next"]
             if r["status"] == "ENV" and "验收没交证据" in (r.get("why") or ""):
