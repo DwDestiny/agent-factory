@@ -1,19 +1,25 @@
 echo "== 硬拦（沙箱禁用命令、任务书材料与判据、软链接、报告格式）"
 
-# 1. 沙箱禁用命令统一硬拦：直接调 git-guard.sh 和 engine-lib 生成的 shim 都拦；放行的原样转给真命令
+# 1. 沙箱禁用命令统一硬拦：直接调 git-guard.sh 和 engine-lib 生成的 shim 都拦；等价丢弃写法（checkout ./HEAD 文件、restore、clean -fd）也拦；放行的原样转给真命令
+printf '#!/bin/sh\nexit 9\n' > "$T/fake-real"; chmod +x "$T/fake-real"
 gbad=""
-for cmdline in "git push" "git stash" "git reset --hard" "git checkout -- a" "git worktree prune" "git worktree repair" "pkill nope" "killall nope"; do
-  set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" "$@" 2>&1)"; r=$?
-  [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [$cmdline:rc=$r:$o]"
+for cmdline in "git push" "git stash" "git stash list" "git reset --hard" "git reset --hard HEAD" "git checkout -- a" "git checkout ." "git checkout HEAD a" "git checkout -f main" "git restore ." "git restore a" "git restore --staged --worktree a" "git clean -fd" "git clean -f -d" "git worktree prune" "git worktree repair" "pkill nope" "killall nope"; do
+  set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" --real "$T/fake-real" "$@" 2>&1)"; r=$?
+  [ "$r" = 2 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [$cmdline:rc=$r:$o]"
+done
+for cmdline in "git status --short" "git checkout -b newbranch" "git checkout main" "git restore --staged a" "git clean -n" "git reset --soft HEAD~1"; do
+  set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" --real "$T/fake-real" "$@" 2>&1)"; r=$?
+  [ "$r" = 9 ] && ! has "$o" '沙箱禁止此命令' || gbad="$gbad [放行 $cmdline:rc=$r:$o]"
 done
 bash "$H/scripts/engines/git-guard.sh" git status --short >/dev/null 2>&1; gr=$?
 FACENG_LIBDIR="$H/scripts/engines"; . "$H/scripts/engines/engine-lib.sh"
 mkdir -p "$T/shimout"; faceng_git_shim "$T/shimout" || gbad="$gbad [shim]"
 o="$(PATH="$FACENG_SHIM:$PATH" git push 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim git push rc=$r]"
 o="$(PATH="$FACENG_SHIM:$PATH" pkill x 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim pkill rc=$r]"
+o="$(PATH="$FACENG_SHIM:$PATH" git restore . 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim git restore rc=$r]"
 PATH="$FACENG_SHIM:$PATH" git status --short >/dev/null 2>&1; sr=$?
 [ -z "$gbad" ] && [ "$gr" = 0 ] && [ "$sr" = 0 ]; r=$?
-ok "沙箱禁用命令硬拦：git push/stash/reset --hard/checkout --/worktree prune|repair、pkill、killall 都非零退出并说替代做法，别的 git 命令照常放行 $gbad" $r
+ok "沙箱禁用命令硬拦：git push/stash/reset --hard/checkout --/./HEAD 文件/restore/clean -fd/worktree prune|repair、pkill、killall 都非零退出并说替代做法，别的 git 命令照常放行 $gbad" $r
 hd="$(cat "$H/assets/templates/header.md")"
 has "$hd" 'git push' && has "$hd" 'git stash' && has "$hd" 'git reset --hard' && has "$hd" 'git checkout --' && has "$hd" 'pkill/killall'; r=$?
 ok "常设规则头点名禁用命令（没挂包装 shim 的工人也看得到）" $r

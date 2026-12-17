@@ -96,7 +96,7 @@ faceng_prompt() {   # faceng_prompt <任务书> <输出目录>：补上安全规
   python3 "$lib/engine-prompt.py" "$lib/safety-header.md" "$b" "$FACENG_PROMPT" 2>"$out/tmp/prompt.err" || { cp "$b" "$FACENG_PROMPT" 2>/dev/null || return 2; }
 }
 
-faceng_git_shim() {   # 沙箱禁用命令统一拦：git push/stash/reset --hard/checkout --/worktree prune|repair、pkill、killall；别的原样转给真命令
+faceng_git_shim() {   # 沙箱禁用命令统一拦：git push/stash/reset --hard/checkout --|.|<提交> 文件/restore/clean -fd/worktree prune|repair、pkill、killall；别的原样转给真命令
   local out="$1" gd real q guard gq sh
   gd="$out/tmp/shim"; mkdir -p "$gd" || return 2
   real="$(command -v git 2>/dev/null)" || real=""
