@@ -101,7 +101,7 @@ pj="$T/proj/pj"; git init -q --bare "$T/pj.git"; git clone -q "$T/pj.git" "$pj" 
 git -C "$pj" add -A; git -C "$pj" commit -qm init; git -C "$pj" push -q origin HEAD:main; git -C "$pj" fetch -q origin
 o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r1=$?
 [ "$r1" = 0 ] && grep -q "$pj" "$DD/projects" && has "$o" "已登记" && ! has "$o" "主检出的 .factory"; a=$?
-git -C "$pj" checkout -q -b side
+git -C "$pj" checkout -q -b side; echo '# side' >> "$pj/.factory/config"; git -C "$pj" add .factory/config; git -C "$pj" commit -qm side配置不同
 o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r2=$?
 [ "$r2" = 0 ] && has "$o" "已在册" && has "$o" "主检出现在 side，不是 main：切回 main" && has "$o" '绕过：项目配置 <理由>' && has "$o" "队列里排着也派不出去"; b=$?
 git -C "$pj" checkout -q main
@@ -207,6 +207,66 @@ waitfor '[ "$(launched_n pb)" -ge 1 ]'; r1=$?
 ok "跳过：有活的项目照常派" "$r1"
 sleep 1.5
 ! grep -q '^pa ' "$T/steplog"; ok "跳过：没排队也没在跑的项目一步不叫（不起子进程）" $?
+
+# --- 在跑件数采样：没有项目也每一轮看；最多一分钟一行，只留 8 天
+# 负向核对：每轮都写 → 10 秒里一堆行，红；不跳过坏行/不剪 8 天前的 → 剪枝断言红
+reset_disp
+rm -f "$DD/running.tsv" "$DD/running.tsv.tmp"; rm -rf "$CF/leases"; mkdir -p "$CF/leases"
+python3 - "$H" "$CF" "$$" <<'PY'
+import json, os, sys, time
+H, CF, pid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import placing
+row = {"kind": "worker", "cpu": 1, "mem": 1, "pid": pid, "proc_start": placing.process_start(pid), "ts": time.time(),
+       "remote_pid": "", "job": "sample-live", "engine": "enga", "role": "作者", "project": "none",
+       "place": "本机", "place_type": "local", "conn": "", "group": ""}
+open(os.path.join(CF, "leases", "sample-live"), "w").write(json.dumps(row, ensure_ascii=False) + "\n")
+PY
+CAP=1 run_disp
+waitfor '[ -s "$DD/running.tsv" ]' 100; r1=$?
+python3 - "$DD/running.tsv" <<'PY'
+import sys, time
+rows = [x.split() for x in open(sys.argv[1], encoding="utf-8") if x.strip()]
+assert len(rows) == 1, rows   # 循环 0.8 秒一轮；不按规定最多一分钟一行，这里会有很多行
+assert len(rows[0]) == 2 and rows[0][1] == "1", rows
+assert abs(time.time() - float(rows[0][0])) < 20, rows
+print("ok")
+PY
+r2=$?
+stop_disp
+[ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "采样：调度室每一轮看占用账，running.tsv 最多一分钟一行（负向：不采样、件数错或每轮都写就红）" $?
+python3 - "$H/scripts" "$DD/running.tsv" <<'PY'
+import os, sys, time
+sys.path.insert(0, sys.argv[1]); import dispatch
+path = sys.argv[2]
+now = int(time.time())
+with open(path, "w") as f:
+    f.write("%d\t9\n" % (now - 8 * 86400 - 10))   # 超过 8 天，下一次写要剪掉
+    f.write("坏行\n")
+    f.write("%d\t1\n" % now)
+dispatch.live_lease_count = lambda: 2
+assert dispatch.append_running_sample(now + 30) is False   # 不到一分钟不补写
+assert dispatch.append_running_sample(now + 61) is True
+rows = dispatch.read_running_rows(path)
+assert [(int(t), n) for t, n in rows] == [(now, 1), (now + 61, 2)], rows
+print("ok")
+PY
+r1=$?
+[ "$r1" = 0 ]; ok "采样：不到一分钟不写，超过 8 天的和坏行剪掉（负向：节流或剪枝少了就红）" $?
+rm -f "$CF/leases/sample-live"
+
+# --- running.tsv 写不进去不拖垮派活
+# 负向核对：写失败往外抛 → 调度室死在第一轮，a1 派不出去，红
+reset_disp
+rm -f "$DD/running.tsv" "$DD/running.tsv.tmp"; mkdir "$DD/running.tsv"   # 同名的目录让 os.replace 写不进去
+mkdir -p "$pa"; qj "$pa" a1
+python3 "$DPY" --root "$pa" join >/dev/null
+CAP=1 run_disp
+waitfor '[ "$(launched_n pa)" -ge 1 ]' 300; r1=$?
+kill -0 "$DPID" 2>/dev/null; r2=$?
+stop_disp
+rmdir "$DD/running.tsv" 2>/dev/null || rm -f "$DD/running.tsv"
+[ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "采样：running.tsv 写失败不影响派活，调度室还在跑（负向：写失败往外抛就红）" $?
 
 # --- 饥饿提升：一件等过阈值，它的项目提到最前
 # 负向：pick_boost 删掉或不看 waiting 的 since → 永远没有“提到最前”那行，红
@@ -377,7 +437,7 @@ stop_disp
 #     一轮完干净退出；前台跑的说重新起一次，systemd 装的（单元带 --service）只说会拉起新的
 # 负向：只盯 dispatch.py → 动了 pump.py 不退出，两条都红
 vs="$T/vskill"; mkdir -p "$vs/scripts/engines"
-for f in dispatch.py placing.py places.py pump.py fac; do cp "$H/scripts/$f" "$vs/scripts/"; done
+for f in dispatch.py placing.py places.py pump.py enginefault.py fac; do cp "$H/scripts/$f" "$vs/scripts/"; done
 cp "$H/scripts/engines/fac-path.sh" "$vs/scripts/engines/"   # places.py 进口时要读它
 printf '# x\n> 9.9.8 · t\n' > "$vs/SKILL.md"
 reset_disp
@@ -513,8 +573,8 @@ mk_skill() {   # 一次性小 skill 仓库：9.9.8 是“现在”，9.9.9 是�
   local src="$T/sksrc"
   rm -rf "$src" "$T/sk.git"; mkdir -p "$src"; cd "$src" || exit 2
   git init -q .; mkdir -p scripts assets/commands scripts/engines
-  cp "$H/scripts/update.sh" "$H/scripts/fac" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/dispatch.py" scripts/
-  cp "$H/scripts/engines/fac-path.sh" scripts/engines/   # disp_alive 进口 dispatch→placing→places，places 进口时读它
+  cp "$H/scripts/update.sh" "$H/scripts/fac" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/dispatch.py" "$H/scripts/enginefault.py" scripts/
+  cp "$H/scripts/engines/fac-path.sh" scripts/engines/   # disp_alive 进口 dispatch→enginefault/placing→places，places 进口时读它
   cp -r "$H/scripts/compat" "$H/scripts/places" scripts/
   cp "$H/fac" .; cp "$H/.gitignore" . 2>/dev/null || :
   printf '# x\n> 9.9.8 · t\n## 命令\nfac run x\n' > SKILL.md

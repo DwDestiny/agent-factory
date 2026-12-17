@@ -12,7 +12,7 @@
 
 **Agent Factory is an AI coding skill that takes an idea all the way to a release. Claude Code, Codex or Antigravity can lead it, and all three have been tested.**
 
-It does more than write code. First it helps you pin down the business, settle the design and plan the versions. Then it runs several AI coding tools to build one version at a time: one writes, a different one actually uses it, and only proven work gets merged. Before each version ships, a crowd of "picky users" tries the finished build.
+It does more than write code. First it helps you pin down the business, settle the design and plan the versions. Then it runs AI coding tools to build one version at a time: run `fac start` first, then one writes and a different one actually uses it (with only one tool installed, a fresh session of the same tool checks it and the receipt is marked "same family"); only proven work gets merged. Before each version ships, a crowd of "picky users" tries the finished build.
 
 - **The whole chain:** define → map → design → plan versions → build & check → user trial → ship. Each step has its own command; start wherever you are.
 - **Saves quota:** the lead directs, cheaper models write the code. 4 projects ran in parallel overnight on 7% of our weekly Claude Code quota (Max, $100 plan).
@@ -51,7 +51,7 @@ If you know what you want, start building. If you don't yet, it walks you throug
 | Is it worth it? (optional) | `/factory-worth` | Who pays, whether the numbers work, what competitors miss |
 | Map the business | `/factory-map` | Roles, a swimlane chart, and each person's procedure, tested against real scenarios |
 | Design the solution | `/factory-design` | Features, systems, screens, architecture, a build list and a version plan |
-| **Build** | `/factory` | Checked, working software, one version at a time |
+| **Build** | `/factory` | Run `fac start` first, then one version at a time; a different family checks when one is usable, otherwise a fresh same-family session |
 | User trial, before each version ships | `/factory-trial` | Different kinds of user try the build; you get a list of problems, fixed before it ships |
 
 - If someone has already decided it's happening, skip the worth-it step. For your own ideas, do the math first.
@@ -78,7 +78,7 @@ Claude Code is the lead: it thinks things through, hands out work, reads the evi
 
 1. **Set goal:** ask whether the feature is worth building, then define what "done" means (copied from the design if you did the planning steps).
 2. **Build:** your Claude Code (or Codex, or Antigravity) acts as the lead. It hands out work instead of writing code.
-3. **Cross-check:** an AI that didn't write the code uses it like a real user and keeps the evidence.
+3. **Cross-check:** an AI that didn't write the code uses it like a real user and keeps the evidence. If a second family is usable it must be used; if it is resting on quota, wait for it; if only one family is installed, a fresh session of the same family checks it (marked "same family"). Work touching data, permissions, money or external APIs needs your exact words before merging.
 4. **Merge gate:** a script decides. Unproven work, a broken main branch, or stacked branches won't get through.
 5. **Learn:** a mistake that happens twice becomes an automatic check.
 
@@ -161,6 +161,7 @@ That last question is the valuable part. Passing tests would never tell you that
 | An agent hangs and nobody notices | Remote work heartbeats every minute; no change in edits, output or commits for 20 minutes **triggers an alert** |
 | A long review gets cut off and leaves nothing | **Findings are saved as they come** (for work run on this machine) |
 | Work is stopped or times out midway | The worker is stopped cleanly, **uncommitted work becomes a WIP commit**, and a handover note says where to continue |
+| A worker's model is retired, its login expires, or its server fails | **Another worker takes over automatically**, and nobody has to watch |
 | Hours of work, and it isn't what you wanted | **Agree on the goal first**, or nobody starts coding |
 | Every piece was checked, yet the whole thing is still awkward to use | **Different kinds of user try each version** before it ships, and you see the list first |
 | You publish, then notice the mess | **A checkup before publishing**, plus a fresh install by someone new |
@@ -181,7 +182,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 
 **Yes, if you:**
 - want AI to finish a whole feature without being watched
-- have two or more AI coding tools and want them to split the work
+- have AI coding tools and want them to split the work (one is enough to start; two let you cross-check across families)
 - run several lines of work alone, and merging is always a fight
 - want agents to work overnight and not dread the morning
 - keep running out of Claude quota and want cheaper models to do more
@@ -189,7 +190,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 
 **No, if you:**
 - just need a typo fixed or a throwaway script: asking an AI directly is faster
-- only have one AI tool: it runs, but the cross-check loses much of its value
+- only have one AI tool: it runs; the check uses a fresh session of that family and the receipt says "same family"; work touching data, permissions, money or external APIs needs your go-ahead in your own words
 - work on Windows: Linux and macOS only for now
 
 ## Install
@@ -200,7 +201,7 @@ To be upfront: **we have no before-and-after data on the process changes yet.** 
 |---|---|
 | Linux / macOS | Windows isn't supported yet |
 | A lead | [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/skills/) or Antigravity CLI, all tested |
-| One more AI coding tool as a worker | [Devin CLI](https://devin.ai), ZCode CLI, [Pi](https://pi.dev) (needs Node.js 22.19+), Antigravity CLI and Codex CLI are tested; DeepSeek Harness follows its docs and is not tested yet. It installs without one, but then nothing can cross-check the work. Once it is installed and signed in, it should show up in `fac agents` |
+| One AI coding tool as a worker (a second lets you cross-check families) | [Devin CLI](https://devin.ai), ZCode CLI, [Pi](https://pi.dev) (needs Node.js 22.19+), Antigravity CLI, Codex CLI and [OpenCode CLI](https://opencode.ai) (free models, no sign-in, a good first worker) are tested; DeepSeek Harness follows its docs and is not tested yet. One tool is enough to start: a fresh session of the same family checks it, marked "same family"; if a second family is only resting on quota, wait for it instead of downgrading. Once installed and signed in, it should show up in `fac agents` |
 | Git 2.39+, Node.js 18+, Python 3 | |
 | A remote called `origin` | Every job branches from the main line on the remote. For a local-only project, a bare repository on the same machine will do |
 | `gh`, signed in | Only for projects on GitHub |
@@ -285,13 +286,15 @@ To turn off update checks, add `FAC_UPDATE_CHECK=off` to `~/.config/factory/conf
 
 ## Commands
 
-You rarely need to type these: say "start the factory" and the lead runs them. To do it by hand, run `fac init` first, then write a brief from [assets/templates/](assets/templates/) and save it as `_tmp/factory/<task>/brief.md`. A "task" is the name you give a job, a "worktree" is the copy of the code that `fac wt` makes, and a "receipt" is the approval you record after a check.
+You rarely need to type these: say "start the factory" and the lead runs them. To do it by hand, run `fac start` first (it walks the startup steps one at a time), then write a brief from [assets/templates/](assets/templates/) and save it as `_tmp/factory/<task>/brief.md`. A "task" is the name you give a job, a "worktree" is the copy of the code that `fac wt` makes, and a "receipt" is the approval you record after a check.
 
 Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your project directory. Below we call it `fac`.
 
 | To do this | Run |
 |---|---|
 | See where things stand | `fac health` |
+| See the factory at a glance (one page) | `fac board` writes `~/.config/factory/board/index.html`; `fac board --serve` listens only on 127.0.0.1 (port 8790 by default) and says at startup whether to open it directly or use a tunnel. On a remote machine the user's agent chooses ssh -L or an existing tunnel/reverse proxy; before public access, tell the user and require `--key-file <file>` (one line, at least 24 characters, mode 600), then open `/?k=<key>` once to get a cookie |
+| Walk the startup flow, one step at a time | `fac start [--json] [--small]`; stops at the first missing step and says how to pass it |
 | Create the folders, see what's missing | `fac init` |
 | Start a branch | `fac wt <name>`, created in `_tmp/wt-<name>` |
 | Have an AI write it | Put role and time limit in the first lines of the brief (leave engine out by default; name one only with a reason), then `fac add <task>` (`fac run` is the old spelling: it now only queues the job, exit 64) |
@@ -354,7 +357,7 @@ Lauren Tan ([@poteto](https://x.com/poteto)), known to Chinese developers as "Si
 | Where we differ | Why |
 |---|---|
 | Rules become scripts wherever possible | We didn't follow the written ones either |
-| Author and checker must be different AIs | The same model tends to make the same mistakes |
+| Author and checker should be different families | If a second family is usable it must be used; if it is resting on quota, wait for it; with only one installed, a fresh same-family session checks it and is marked "same family"; data, permission, money and external-API work needs the user's exact words |
 | Reviews have a limit | Ask an AI to find problems and it always will |
 | Written in Chinese | It's the language we work in |
 
@@ -376,7 +379,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - Before dispatching acceptance, the brief must pick one: `需要：界面验收` (clicks through real pages, so it only goes to a place that can open a browser) or `需要：无界面`. A command-line-only project declares `FAC_UI=no` once in `.factory/config` and can leave the line out. With neither, `fac add` does not take the brief and nothing is dispatched; `fac plan` says which line to write; when nowhere fits, `fac plan` says how many places can do UI acceptance.
 - Running `gh pr merge` directly gets around the gates. To close that hole, protect your main branch on GitHub.
 - Merging through GitHub hasn't been tried on a real repository yet. The run above used plain Git.
-- The requirement review only knows numbers: a number counts only when a brief writes it as `issue #N` or `issue N` (any other `#number` counts only when `gh` is available and N is an open issue of that repo), while requests made in passing and briefs that cite no number aren't blocked. `fac health` only lists open issues on GitHub, and skips it when `gh` is unavailable.
+- The requirement review only knows numbers: a number counts only when a brief writes it as `issue #N` or `issue N` (any other `#number` counts only when `gh` is available and N is an open issue of that repo; numbers qualified by another repository, links to another repository's issue, or preceded by “upstream” don't count), while requests made in passing and briefs that cite no number aren't blocked. `fac health` only lists open issues on GitHub, and skips it when `gh` is unavailable.
 
 Something annoying? [Open an issue](https://github.com/DwDestiny/agent-factory/issues). What we'd most like to know: **which gate made you want to sneak around it?** In Claude Code, type `/factory-issue what happened` (in Codex or Antigravity, ask it to file an issue for the factory). It works out whether a rule was skipped or the rule itself has a hole, strips private details, checks for duplicates, and shows you the draft before sending.
 

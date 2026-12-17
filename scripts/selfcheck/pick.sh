@@ -89,6 +89,23 @@ rm -f "$CF/cooldown/enga"
 [ "$ce" = engb ]; f=$?
 [ "$a$b$c$d$e$f" = 000000 ]; ok "额度快用完：最近限流记下来、新活先给别家；写死的那家还在等额度照样换（${ce}）$a$b$c$d$e$f" $?
 
+# 2c. 额度和工人故障分开：enga 自己的额度冷却不连坐 enga-fast；真是 enga 这家工人故障才连坐同一家别档
+#     （负向核对：按 cooldown/<家> 文件连坐，第一条变 enga，红；不看 engine-faults 侧账，第二条变 enga-fast，红）
+cp "$EN/enga" "$EN/enga-fast"; chmod +x "$EN/enga-fast"
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+900 )) 测试额度" > "$CF/cooldown/enga"
+q1="$(FAC_ENGINES='enga enga-fast' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; q1r=$?
+rm -f "$CF/cooldown/enga"
+FAC_HOME="$CF" python3 - "$H" <<'PYFQ'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import enginefault
+enginefault.record_failure("enga", "enga", "fq1", "上游故障", "自检 502")
+enginefault.record_failure("enga", "enga", "fq2", "上游故障", "自检 502")
+PYFQ
+q2="$(FAC_ENGINES='enga enga-fast engb' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; q2r=$?
+rm -f "$EN/enga-fast" "$CF/cooldown/enga"; rm -rf "$CF/engine-faults"
+[ "$q1r$q2r" = 00 ] && [ "$q1" = enga-fast ] && [ "$q2" = engb ]; ok "额度不连坐同一家别档；工人故障才按家连坐（${q1}/${q2}）" $?
+
 # 3. 验收、审查照旧不给作者那一家：任务书写了作者那家（带理由）也换
 #    （负向核对：choose_engine 不看作者那家，两条都变成 enga，红）
 jj="$(FAC_ENGINES='enga engb' python3 - "$H" "$PWD" <<'PYJUDGE'

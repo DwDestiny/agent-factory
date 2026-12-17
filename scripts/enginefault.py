@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""工人自己的毛病（scripts/enginefault.py）：认故障、记全厂冷却和恢复试用。
+
+输出目录里的 engine-fault.txt 是启动脚本给的明说（一行“<种类> <原话>”）；没有就从 stderr、relay.log、退出码和开工痕迹认常见的。
+状态放 <本机配置>/engine-faults/<家>.json；拦派工仍写同一套 cooldown/<家>（“<恢复时刻> <原因>”），fac next、泵、调度室看的是同一份。
+"""
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import places  # noqa: E402
+
+DOWN = "下架"
+AUTH = "登录失效"
+UPSTREAM = "上游故障"
+STARTUP = "起不来"
+KINDS = (DOWN, AUTH, UPSTREAM, STARTUP)
+SEVERE = (DOWN, AUTH)
+
+WINDOW_S = 600          # 10 分钟内在不同的活上倒 2 次
+BASE_COOLDOWN_S = 900   # 上游故障、起不来先歇 15 分钟
+MAX_COOLDOWN_S = 14400  # 再倒翻倍，最多 4 小时
+SEVERE_COOLDOWN_S = 86400
+TRIAL_S = 4 * 3600      # 试用一件最长这么久（任务书最长 3 小时，留收尾余量）
+WAKE_DEDUPE_S = 3600
+
+
+def fac_home():
+    return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
+
+def state_dir():
+    return os.path.join(fac_home(), "engine-faults")
+
+
+def safe_name(name):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name or "unknown")
+
+
+def state_path(family):
+    return os.path.join(state_dir(), safe_name(family) + ".json")
+
+
+def cooldown_path(name):
+    return os.path.join(fac_home(), "cooldown", safe_name(name))
+
+
+def now():
+    return time.time()
+
+
+def read_text(path, limit=200000):
+    try:
+        with open(path, "rb") as f:
+            return f.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def compact(text, limit=180):
+    text = " ".join((text or "").split())
+    text = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "sk-…", text)
+    text = re.sub(r"(?i)\b(api[\s_-]?key|token|authorization|bearer)([=:\s]+)[^\s,;]+", r"\1\2…", text)
+    return text[:limit]
+
+
+def atomic_write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def default_state(family):
+    return {"family": family, "failures": [], "strikes": 0, "until": 0, "kind": "", "reason": "", "trial": None, "login_warned": False, "healed_at": 0}
+
+
+def read_state(family):
+    st = default_state(family)
+    try:
+        with open(state_path(family), encoding="utf-8") as f:
+            got = json.load(f)
+        if isinstance(got, dict):
+            st.update(got)
+    except (OSError, ValueError):
+        pass
+    if not isinstance(st.get("failures"), list):
+        st["failures"] = []
+    if not isinstance(st.get("trial"), (dict, type(None))):
+        st["trial"] = None
+    return st
+
+
+def write_state(family, st):
+    atomic_write(state_path(family), json.dumps(st, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def update_state(family, fn):
+    """拿全机这一家的锁改状态。fn(state) 的返回值原样交回。"""
+    os.makedirs(state_dir(), exist_ok=True)
+    lockp = os.path.join(state_dir(), safe_name(family) + ".lock")
+    with open(lockp, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        st = read_state(family)
+        out = fn(st)
+        write_state(family, st)
+        return out
+
+
+def read_cooldown(name, at=None):
+    at = at or now()
+    try:
+        row = read_text(cooldown_path(name), 1000).split(None, 1)
+        t = int(row[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    if at < t < at + 691200:
+        return {"until": t, "reason": row[1].strip() if len(row) > 1 else ""}
+    return None
+
+
+def explicit_fault(outdir, since=0):
+    """启动脚本明说的 engine-fault.txt。第一行“<种类> <原话>”，种类只认固定的四个；每轮开工前 fac/runner 会清掉上一轮的。"""
+    path = os.path.join(outdir, "engine-fault.txt")
+    line = ""
+    for x in read_text(path, 4000).splitlines():
+        if x.strip():
+            line = x.strip()
+            break
+    if not line:
+        return None
+    parts = line.split(None, 1)
+    kind = parts[0]
+    if kind not in KINDS:
+        return None
+    detail = parts[1].strip() if len(parts) > 1 else ""
+    return {"kind": kind, "detail": compact(detail or kind), "source": "engine-fault.txt", "explicit": True}
+
+
+def first_matching_line(text, pat):
+    r = re.compile(pat, re.I)
+    for line in (text or "").splitlines():
+        if r.search(line):
+            return compact(line, 180)
+    m = r.search(text or "")
+    return compact(m.group(0) if m else "", 180)
+
+
+def worker_started(outdir):
+    """工人脚本是不是真的起来过：它照约定会写 stdout/stderr；opencode 还会写 raw.ndjson。本机工人一个字不写也有 rc；
+    远程驱动没派出去/拉不回来时有 driver-*.log 和 envfail，不靠这条猜。"""
+    for name in ("stdout.txt", "stderr.txt", "raw.ndjson", "steps", "notes.md", "relay.log"):
+        if os.path.exists(os.path.join(outdir, name)):
+            return True
+    if os.path.exists(os.path.join(outdir, "rc")):
+        return not any(os.path.exists(os.path.join(outdir, x)) for x in ("driver-start.log", "driver-pull.log", "driver-push.log"))
+    return False
+
+
+def activity_seen(outdir):
+    """有没有真动手或说出原因的一步：报告、错误输出、步数、notes、opencode 的非空事件流。空壳 stdout/stderr 不算。"""
+    for name in ("stdout.txt", "stderr.txt", "steps", "notes.md", "raw.ndjson"):
+        try:
+            if os.path.getsize(os.path.join(outdir, name)) > 0:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def infer_fault(outdir, rc=None, started=0):
+    """没写 engine-fault.txt 时认常见的。认不出返回 None；机器、场所的事不在这里猜。"""
+    if not outdir:
+        return None
+    if read_text(os.path.join(outdir, "envfail"), 1000).strip():
+        return None   # fac 已经认下机器/远程/收尾的环境失败，照旧换场所
+    blobs = []
+    for name in ("stderr.txt", "relay.log"):
+        t = read_text(os.path.join(outdir, name))
+        if t:
+            blobs.append(t)
+    text = "\n".join(blobs)
+    low = text.lower()
+    def hit(kind, pat, default):
+        detail = first_matching_line(text, pat) or default
+        return {"kind": kind, "detail": compact(detail), "source": "stderr/relay", "explicit": False}
+    if re.search(r"model[_ -]?not[_ -]?found", low) or (re.search(r"\b404\b", low) and "model" in low and ("not found" in low or "does not exist" in low or "不存在" in text)):
+        return hit(DOWN, r"(?i).*(?:model[_ -]?not[_ -]?found|404).*", "404 model_not_found")
+    if re.search(r"\b401\b|unauthorized|invalid[\s_-]*(?:api[\s_-]*)?key|authentication|token[\s_-]*expired|login[\s_-]*required|未登录|登录失效", low):
+        return hit(AUTH, r"(?i).*(?:\b401\b|unauthorized|invalid[\s_-]*(?:api[\s_-]*)?key|authentication|token[\s_-]*expired|login[\s_-]*required).*", "401 登录失效")
+    if re.search(r"\b403\b|forbidden|permission[\s_-]*denied.+(?:api|model|provider|account)|access[\s_-]*denied", low):
+        return hit(AUTH, r"(?i).*(?:\b403\b|forbidden|access[\s_-]*denied).*", "403 登录失效")
+    if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|upstream|internal[\s_-]*server[\s_-]*error", low):
+        return hit(UPSTREAM, r"(?i).*(?:\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|upstream|internal[\s_-]*server[\s_-]*error).*", "上游 5xx")
+    if re.search(r"connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|temporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution|name[\s_-]*or[\s_-]*service[\s_-]*not[\s_-]*known|econnrefused|etimedout|连不上", low):
+        return hit(UPSTREAM, r"(?i).*(?:connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|temporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution|econnrefused|etimedout).*", "连不上上游")
+    if re.search(r"command[\s_-]*not[\s_-]*found|no[\s_-]*such[\s_-]*file[\s_-]*or[\s_-]*directory|起不来", low):
+        return hit(STARTUP, r"(?i).*(?:command[\s_-]*not[\s_-]*found|no[\s_-]*such[\s_-]*file[\s_-]*or[\s_-]*directory|起不来).*", "工人命令起不来")
+    try:
+        nonzero = rc is not None and int(rc) != 0
+    except (TypeError, ValueError):
+        nonzero = False
+    if nonzero and worker_started(outdir) and not activity_seen(outdir):
+        try:
+            rc_mtime = os.path.getmtime(os.path.join(outdir, "rc"))
+        except OSError:
+            rc_mtime = now()
+        marks = []
+        for name in ("stdout.txt", "stderr.txt", "raw.ndjson", "relay.log"):
+            try:
+                marks.append(os.path.getmtime(os.path.join(outdir, name)))
+            except OSError:
+                pass
+        began = min(marks) if marks else float(started or rc_mtime)
+        try:
+            quick_s = float(os.environ.get("FAC_ENGINE_QUICK_S", "120"))
+        except ValueError:
+            quick_s = 120.0
+        if rc_mtime - began <= quick_s:
+            return {"kind": STARTUP, "detail": "一步没干就退出（rc={}）".format(rc), "source": "quick-exit", "explicit": False}
+    return None
+
+
+def classify(outdir, rc=None, started=0):
+    """先信启动脚本明说的，再用常见特征推。返回 None 就是认不出，照旧按环境失败。"""
+    return explicit_fault(outdir, started) or infer_fault(outdir, rc, started)
+
+
+def active_fault_cooling(family, at=None):
+    """这家因工人故障还在歇的冷却行。只认 engine-faults 侧账记着的，免得把同一家的额度冷却当成全家的工人故障。"""
+    at = at or now()
+    st = read_state(family)
+    try:
+        until = float(st.get("until") or 0)
+    except (TypeError, ValueError):
+        until = 0
+    if until > at:
+        return {"until": until, "kind": st.get("kind") or UPSTREAM, "reason": st.get("reason") or ""}
+    return None
+
+
+def fault_cooling_text(family, at=None):
+    cool = active_fault_cooling(family, at)
+    if not cool:
+        return ""
+    why = compact(cool.get("reason") or "", 100)
+    return "到 {} 恢复（{}{}）".format(time.strftime("%H:%M", time.localtime(cool["until"])), cool.get("kind") or UPSTREAM, "：{}".format(why) if why else "")
+
+
+def trial_active(family, at=None):
+    at = at or now()
+    st = read_state(family)
+    tr = st.get("trial") or {}
+    try:
+        began = float(tr.get("started") or 0)
+    except (TypeError, ValueError):
+        began = 0
+    try:
+        limit = float(os.environ.get("FAC_ENGINE_TRIAL_S", TRIAL_S))
+    except ValueError:
+        limit = TRIAL_S
+    if tr and began and at - began <= limit:
+        return tr
+    return None
+
+
+def healed_at(family):
+    """这家最近一次试用成功的时刻；这以前倒在它手上的旧账不再挡派。"""
+    try:
+        return float(read_state(family).get("healed_at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def needs_trial(family, at=None):
+    """歇过还没试成：冷却文件或侧账还在、当下已过点，才需要只放一件试。"""
+    at = at or now()
+    st = read_state(family)
+    try:
+        strikes = int(st.get("strikes") or 0)
+    except (TypeError, ValueError):
+        strikes = 0
+    if strikes <= 0:
+        return False
+    cool = active_fault_cooling(family, at)
+    return not cool
+
+
+def start_trial(family, job, engine, root=""):
+    """给这家登记唯一一件试用。返回 False 是已经有一件在试。"""
+    if not needs_trial(family):
+        return True
+    if trial_active(family):
+        return False
+    def put(st):
+        tr = st.get("trial") or {}
+        try:
+            began = float(tr.get("started") or 0)
+        except (TypeError, ValueError):
+            began = 0
+        if tr and now() - began <= TRIAL_S:
+            return False
+        st["trial"] = {"job": job, "engine": engine, "root": root, "started": now()}
+        return True
+    return bool(update_state(family, put))
+
+
+def release_trial(family, job=""):
+    def rel(st):
+        tr = st.get("trial") or {}
+        if tr and (not job or tr.get("job") == job):
+            st["trial"] = None
+    update_state(family, rel)
+
+
+def record_success(family, job="", engine=""):
+    """歇够以后那一件试成了：清掉这家的工人故障账。额度 cooldown 不是这里写的，和侧账时刻对不上就不动。"""
+    def win(st):
+        tr = st.get("trial") or {}
+        if tr and job and tr.get("job") != job:
+            return False
+        until = 0
+        try:
+            until = int(float(st.get("until") or 0))
+        except (TypeError, ValueError):
+            pass
+        st.update({"failures": [], "strikes": 0, "until": 0, "kind": "", "reason": "", "trial": None, "login_warned": False, "healed_at": now()})
+        try:
+            row = read_text(cooldown_path(family), 1000).split(None, 1)
+            if row and int(row[0]) == until:
+                os.unlink(cooldown_path(family))
+        except (OSError, ValueError, IndexError):
+            pass
+        return True
+    return bool(update_state(family, win))
+
+
+def record_failure(family, engine, job, kind, detail, at=None):
+    """记一次工人故障。达到规矩就写 cooldown/<家>；返回这次有没有新起/加重冷却、要不要叫登录。"""
+    at = at or now()
+    detail = compact(detail or kind)
+    def rec(st):
+        rows = []
+        for x in st.get("failures") or []:
+            try:
+                if at - float(x.get("t", 0)) <= WINDOW_S:
+                    rows.append(x)
+            except (TypeError, ValueError, AttributeError):
+                continue
+        if not any(x.get("job") == job and x.get("engine") == engine and x.get("kind") == kind and at - float(x.get("t", 0)) < 20 for x in rows):
+            rows.append({"t": at, "job": job, "engine": engine, "kind": kind, "detail": detail})
+        st["failures"] = rows[-30:]
+        jobs = {x.get("job") for x in rows if x.get("kind") in KINDS}
+        try:
+            strikes = int(st.get("strikes") or 0)
+        except (TypeError, ValueError):
+            strikes = 0
+        try:
+            old_until = float(st.get("until") or 0)
+        except (TypeError, ValueError):
+            old_until = 0
+        active = old_until > at
+        trial = bool((st.get("trial") or {}).get("job") == job)
+        st["trial"] = None
+        cooled = False
+        new_episode = False
+        if active:
+            cooled = True   # 已经歇着了：开打前已在跑的那些倒了照换工人，同一波上游故障不反复加重
+            if kind in SEVERE:
+                until = int(max(old_until, at + SEVERE_COOLDOWN_S))   # 但下架、登录失效一认出来就是 24 小时，哪怕它是在冷却前已经开跑的
+                strikes = max(1, strikes)
+                st.update({"until": until, "strikes": strikes, "kind": kind, "reason": detail})
+                old_cd = read_cooldown(family, at)
+                file_until = max(until, int((old_cd or {}).get("until") or 0))
+                atomic_write(cooldown_path(family), "{} {}：{}\n".format(file_until, kind, detail or "工人故障"))
+        elif kind in SEVERE or trial or strikes > 0 or len(jobs) >= 2:
+            if kind in SEVERE:
+                secs = SEVERE_COOLDOWN_S
+                strikes = max(1, strikes)
+            else:
+                strikes = strikes + 1 if (trial or strikes > 0) else 1
+                secs = min(BASE_COOLDOWN_S * (2 ** max(0, strikes - 1)), MAX_COOLDOWN_S)
+            until = int(at + secs)
+            st.update({"until": until, "strikes": strikes, "kind": kind, "reason": detail})
+            old_cd = read_cooldown(family, at)   # 同一套文件里可能先有额度冷却：写到晚的那个时刻，早的那份不丢
+            file_until = max(until, int((old_cd or {}).get("until") or 0))
+            why = "{}：{}".format(kind, detail or "工人故障")
+            if old_cd and old_cd.get("until", 0) > until and old_cd.get("reason") and old_cd.get("reason") != why:
+                why = "{}；{}".format(old_cd["reason"], why)
+            atomic_write(cooldown_path(family), "{} {}\n".format(file_until, why))
+            cooled = True
+            new_episode = True
+        login_notify = False
+        if kind == AUTH and cooled and not st.get("login_warned"):
+            st["login_warned"] = True
+            login_notify = True
+        return {"cooled": cooled, "new_episode": new_episode, "until": int(float(st.get("until") or 0)), "strikes": int(st.get("strikes") or 0),
+                "jobs": sorted(x for x in jobs if x), "login_notify": login_notify, "kind": kind, "detail": detail}
+    return update_state(family, rec)
+
+
+def family_of(engine):
+    return places.family(engine or "") or (engine or "")
+
+
+def block_reason(engine, at=None):
+    """这家因工人故障现在不能派的原因（试用中也算不能派第二件）。额度的事不在这里。"""
+    fam = family_of(engine)
+    cool = active_fault_cooling(fam, at)
+    if cool:
+        return "{} {}，到 {} 再试".format(fam, cool.get("kind") or UPSTREAM, time.strftime("%H:%M", time.localtime(cool["until"])))
+    tr = trial_active(fam, at)
+    if tr:
+        return "{} 歇够了正拿 {} 试跑，成了才恢复".format(fam, tr.get("job") or "一件活")
+    return ""
+
+
+def resting_families(at=None, pending=False):
+    """全机登记过的、因工人故障现在不能派的家：{家: 状态}。pending=True 把“歇够待试”也算进去（状态页用）；选人不能用 pending，不然永远没有那件试。"""
+    at = at or now()
+    out = {}
+    try:
+        names = [x for x in os.listdir(state_dir()) if x.endswith(".json")]
+    except OSError:
+        names = []
+    for fn in names:
+        fam = fn[:-5]
+        if not fam:
+            continue
+        st = read_state(fam)
+        cool = active_fault_cooling(fam, at)
+        tr = trial_active(fam, at)
+        try:
+            strikes = int(st.get("strikes") or 0)
+        except (TypeError, ValueError):
+            strikes = 0
+        if cool or tr or (pending and strikes and needs_trial(fam, at)):
+            out[fam] = {"state": st, "cooling": cool, "trial": tr}
+    return out
+
+
+def status_rows(at=None):
+    """fac dispatch status 用的人话：哪家在歇、为什么、到几点；歇够试跑的也写清。"""
+    at = at or now()
+    rows = []
+    for fam, x in sorted(resting_families(at, pending=True).items()):
+        st = x["state"]
+        cool = x.get("cooling")
+        tr = x.get("trial")
+        kind = st.get("kind") or (cool or {}).get("kind") or UPSTREAM
+        why = compact(st.get("reason") or (cool or {}).get("reason") or "", 100)
+        if cool:
+            rows.append("歇着：{}，{}{}，到 {}".format(fam, kind, "（{}）".format(why) if why else "", time.strftime("%H:%M", time.localtime(cool["until"]))))
+        elif tr:
+            rows.append("歇够试跑：{}，{}，{} 正在试，成了清掉".format(fam, kind, tr.get("job") or "一件活"))
+        else:
+            rows.append("歇够待试：{}，{}，下一件只放一件试，成了清掉".format(fam, kind))
+    return rows
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "trial-active":
+        eng = argv[2] if len(argv) > 2 else ""
+        return 0 if trial_active(family_of(eng)) else 1
+    if len(argv) >= 2 and argv[1] == "fault-cooling":
+        fam = family_of(argv[2] if len(argv) > 2 else "")
+        text = fault_cooling_text(fam)
+        if text:
+            print(text)
+            return 0
+        return 1
+    if len(argv) >= 2 and argv[1] == "block-reason":
+        print(block_reason(argv[2] if len(argv) > 2 else ""))
+        return 0
+    if len(argv) >= 2 and argv[1] == "status":
+        for row in status_rows():
+            print(row)
+        return 0
+    print("用法：enginefault.py trial-active <工人>｜fault-cooling <工人>｜block-reason <工人>｜status", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

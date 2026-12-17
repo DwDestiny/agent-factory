@@ -101,8 +101,8 @@ miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_t
 # 自检开头先把外面带进来的 FAC_ 变量全清掉：派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着会误红（负向核对：拿掉那行 unset，这条红）
 sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自检开头把 FAC_ 开头的变量全清掉，外面带来的绕闸变量不让自检误红" $?
 
-# 借用别家平台机器的接法不进公开仓库，只放本机插件：仓库里（不含 _tmp、.git）出现这些词就红。词拆开拼，守卫自己不能带着它们
-dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git -- "${dw}-box|${dw}-agent|cloud""-slots|${dw} ssh|${dw} --cloud|云端""位" "$H" | cut -c1-120)"
+# 借用别家平台机器的接法不进公开仓库，只放本机插件：仓库里（不含 _tmp、.git，和 .factory 下被忽略的运行日志 pump、queue）出现这些词就红。词拆开拼，守卫自己不能带着它们
+dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git --exclude-dir=pump --exclude-dir=queue -- "${dw}-box|${dw}-agent|cloud""-slots|${dw} ssh|${dw} --cloud|云端""位" "$H" | cut -c1-120)"
 [ -z "$leak" ]; ok "仓库里没有借用别家平台机器的专属接法（类型名、旧登记文件、命令、说法都不出现）$leak" $?
 ! grep -hoE '(src="|\]\()https?://[^")]*' "$H/README.md" "$H/README.en.md" | LC_ALL=C grep -q '[^ -~]' && head -30 "$H/README.md" | grep -q '^npx ' && head -30 "$H/README.en.md" | grep -q '^npx '; ok "README 图片地址没夹中文，安装命令在最前面" $?
 
@@ -122,3 +122,27 @@ PY
 ok "自检只按记下的进程号收尾" $?
 grep -q 'poll or 60' "$H/scripts/pump.py" && grep -q 'min(poll, 60)' "$H/scripts/pump.py"; ok "泵兜底节拍是六十秒" $?
 ! grep -qE 'place_fails|^[[:space:]]*have[[:space:]]*=|st\["dispatched"\]' "$H/scripts/pump.py"; ok "泵里没有死代码字段" $?
+
+# 自检分份（fac selfcheck --part i/n，scripts/selfcheck/partition.py）：按分片表的估计秒数把各节匀成 n 份，同样的表、同样的 n 永远分得一样；
+# n 份合起来每一节正好一次（份数正好 n，节的清单和整份 --list 一样），用例总数就是各份的和、和不分一样。n=1 到 6 各算一遍
+scp="$H/scripts/selfcheck/partition.py"; tbl="$(sc_shards)"; want="$(printf '%s\n' "$tbl" | cut -f1 | sort | tr '\n' ' ')"; pa=""; k=0; alln="$(printf '%s\n' "$tbl" | grep -c .)"
+for nn in 1 2 3 4 5 6; do k=$((k + 1))
+  p1="$(printf '%s\n' "$tbl" | python3 "$scp" --dir "$H/scripts/selfcheck" --all $nn 2>&1)" || pa="$pa n=${nn}核对没过"
+  p2="$(printf '%s\n' "$tbl" | python3 "$scp" --dir "$H/scripts/selfcheck" --all $nn 2>&1)"
+  [ "$p1" = "$p2" ] || pa="$pa n=${nn}两遍分得不一样"
+  [ "$(printf '%s\n' "$p1" | cut -f1 | sort -u | wc -l | tr -d ' ')" = "$nn" ] || pa="$pa n=${nn}份数不对"
+  got="$(printf '%s\n' "$p1" | cut -f2- | tr -s ' \n' '\n' | sort | tr '\n' ' ')"; [ "$got" = "$want" ] || pa="$pa n=${nn}有节漏了或重了"
+done
+# 接进 fac selfcheck 的：--part 2/3 --list 列的就是分法里那一份，--list 列的是整份
+l1="$(bash "$H/scripts/selfcheck.sh" --part 2/3 --list 2>&1 | awk 'NR>2{print $1}' | sort | tr '\n' ' ')"; l2="$(printf '%s\n' "$tbl" | python3 "$scp" --dir "$H/scripts/selfcheck" --part 2/3 2>&1 | sort | tr '\n' ' ')"
+l3="$(bash "$H/scripts/selfcheck.sh" --list 2>&1 | awk 'NR>1{print $1}' | sort | tr '\n' ' ')"
+[ "$l1" = "$l2" ] || pa="$pa selfcheck的份和分法不一样($l1|$l2)"; [ "$l3" = "$want" ] || pa="$pa --list和分片表不一样"
+[ -z "$pa" ]; ok "自检分份 --part i/n：n=1 到 6 每份合起来每节正好一次、份数正好 n，同样的表两遍分得一样；fac selfcheck --part 列的就是分法里那一份 $pa" $?
+# 负向：分片表漏了一节（表里少一行，或者目录里有、表里没有）、一节报了两遍结果：核对不过（退出 2，说出是哪一节），自检开头就停、一节不跑
+# （负向核对：拿掉 scripts/selfcheck.sh 开头那一行 --check，目录里多出一节照样跑，这条红）
+d="$(mktemp -d)"; cp "$H"/scripts/selfcheck/*.sh "$d/"; printf 'echo "== 新加的节"\n' > "$d/zz-new.sh"
+o1="$(printf '%s\n' "$tbl" | grep -v 'gates2c.sh' | python3 "$scp" --dir "$H/scripts/selfcheck" --check 2>&1)"; r1=$?
+o2="$(printf '%s\n' "$tbl" | python3 "$scp" --dir "$d" --check 2>&1)"; r2=$?
+o3="$(printf '%s\n' "$tbl" | awk -F'\t' 'BEGIN{OFS="\t"} $1==18{$2="queue.sh"} {print}' | python3 "$scp" --dir "$H/scripts/selfcheck" --check 2>&1)"; r3=$?
+r4="$(grep -c -- '--dir "$H/scripts/selfcheck" --check' "$H/scripts/selfcheck.sh")"; rm -rf "$d"
+[ "$r1" = 2 ] && has "$o1" 'gates2c.sh 在目录里，分片表没有它' && [ "$r2" = 2 ] && has "$o2" 'zz-new.sh 在目录里，分片表没有它' && [ "$r3" = 2 ] && has "$o3" 'queue.sh 在第 16 行和第 18 行都报结果' && [ "$r4" -ge 1 ]; ok "分片表漏了一节、一节报了两遍结果：核对不过（退出 2，说出是哪一节），自检开头就停（${r1}${r2}${r3}）$o1|$o2|$o3" $?

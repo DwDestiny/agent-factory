@@ -9,7 +9,7 @@ cd "$HOME/$RW" || { echo 2 > "$out/rc"; exit 2; }
 command -v timeout >/dev/null 2>&1 || PATH="$HOME/$KIT/compat:$PATH"; export PATH   # macOS 没有 timeout：本机由 fac 起工人以前补了 scripts/compat，远程没有，kit 里带了 compat（push 凑 kit 时拷的）；启动脚本照写的 timeout 才找得到
 export FAC_PATH_SH="$HOME/$KIT/fac-path.sh"   # 启动脚本从这儿补它的 PATH，和 --probe 探的时候是同一条
 export FAC_WORKER_ROLE FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL FAC_RUN_TOKEN
-mkdir -p "$out/o"
+mkdir -p "$out/o"; rm -f "$out/o/engine-fault.txt" "$out/o/relay.log"
 # 验收活的起止负载记在 $out/o/load.txt，随输出带回主控机（fac accept 只拿它判忙不忙，不拿主控机的顶替）：每行 起止、机器（场所名）、时间、loadavg、核数、在跑的 fac 活，
 # 和主控机 fac 记的同一格式。在哪台机器上跑就在哪台读；读不到写“读不到”。FAC_LOADAVG 是自检钉负载用的（这台机器自己的环境里设了才算，驱动不传）
 loadavg() { if [ -r /proc/loadavg ]; then cut -d' ' -f1-3 /proc/loadavg; else sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1,$2,$3}'; fi; }

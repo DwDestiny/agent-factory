@@ -409,6 +409,110 @@ def github_slug(url):
     return path if len(parts) == 2 and all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts) else ""
 
 
+ISSUE_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]+)[^)]*\)")
+ISSUE_URL_RE = re.compile(r"(?i)https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/(\d+)")
+ANY_ISSUE_URL_RE = re.compile(r"(?i)https?://[^\s<>()\[\]\"'`]+/issues/(\d+)")
+ISSUE_WORD_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])issue\s*#?\s*(\d+)")
+REPO_HASH_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)")
+HASH_ISSUE_RE = re.compile(r"#(\d+)")
+
+
+def brief_issue_numbers(text, root="", open_numbers=None, require_open=True):
+    """从任务书里认本仓库的 issue 编号（一行一个整数，升序去重）。别的仓库名/别的仓库 issue 网址/紧挨着前面有“上游”的不算。
+    issue #N、issue N（以及指向本仓库的 issue 网址）一定算；别的 #N（含 owner/repo#N）只有 gh 可用（require_open）且 N 是本仓库打开的 issue 才算。
+    认不出的 URL 或别的仓库的链接整段不算，连带里面的 [issue #N](网址) 也不按文字算。"""
+    text = text or ""
+    slug = ""
+    if root:
+        slug = github_slug(origin_url(root)).lower()
+    if not slug:
+        env_slug = (os.environ.get("FAC_ISSUE_REPO") or "").strip().lower()
+        if re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", env_slug):
+            slug = env_slug
+
+    def norm(x):
+        x = (x or "").lower()
+        return x[:-4] if x.endswith(".git") else x
+
+    def own(x):
+        return bool(slug) and norm(x) == norm(slug)
+
+    open_set = set(str(int(x)) for x in (open_numbers or []) if str(x).strip().isdigit())
+    hidden = [False] * len(text)
+
+    def hide(a, b):
+        for i in range(max(0, a), min(len(text), b)):
+            hidden[i] = True
+
+    def covered(a, b):
+        return any(hidden[i] for i in range(max(0, a), min(len(text), b)))
+
+    found = set()
+
+    # Markdown 链接：指向 issue 网址的整段按网址算；别的仓库链接把链接文字也遮掉，免得 [issue #2](外仓网址) 按文字算
+    for m in ISSUE_MD_LINK_RE.finditer(text):
+        url = m.group(2).strip("<>")
+        g = ISSUE_URL_RE.search(url)
+        g2 = ANY_ISSUE_URL_RE.search(url)
+        if not g and not g2:
+            continue
+        if g:
+            if own(g.group(1) + "/" + g.group(2)):
+                found.add(str(int(g.group(3))))
+        hide(m.start(), m.end())
+
+    # 裸的 issue 网址
+    for m in ANY_ISSUE_URL_RE.finditer(text):
+        if covered(m.start(), m.end()):
+            continue
+        g = ISSUE_URL_RE.search(m.group(0))
+        if g and own(g.group(1) + "/" + g.group(2)):
+            found.add(str(int(g.group(3))))
+        hide(m.start(), m.end())
+
+    # issue #N / issue N：紧挨着前面是“上游”、或点了别的仓库名的，不算
+    for m in ISSUE_WORD_RE.finditer(text):
+        if covered(m.start(), m.end()):
+            continue
+        hide(m.start(), m.end())
+        before = text[max(0, m.start() - 80):m.start()]
+        if re.search(r"上游[的\s：:，,]*$", before):
+            continue
+        rm = re.search(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s*$", before)
+        if rm and not own(rm.group(1)):
+            continue
+        found.add(str(int(m.group(1))))
+
+    # 别的仓库名加 #N：别的仓库不算；本仓库的照旧按 gh 打开清单核
+    for m in REPO_HASH_RE.finditer(text):
+        if covered(m.start(), m.end()):
+            continue
+        hide(m.start(), m.end())
+        if not own(m.group(1)):
+            continue
+        if not require_open or str(int(m.group(2))) in open_set:
+            found.add(str(int(m.group(2))))
+
+    # 光杆 #N：紧挨着前面有“上游”或连着仓库名的（别的仓库名#N）不算；其余按 gh 打开清单核
+    for m in HASH_ISSUE_RE.finditer(text):
+        if covered(m.start(), m.end()):
+            continue
+        start = m.start()
+        if start > 0:
+            prev = text[start - 1]
+            if prev.isalnum() or prev in "_./:-":
+                continue
+        before = text[max(0, start - 40):start]
+        if re.search(r"上游[的\s：:，,]*$", before):
+            continue
+        n = str(int(m.group(1)))
+        if require_open and n not in open_set:
+            continue
+        found.add(n)
+
+    return sorted(found, key=lambda x: int(x))
+
+
 def relay_prefix(root, name):
     """中转仓里这个项目的分支前缀：<清洗过的项目名>-<项目根真实路径的短散列>。名字只留字母数字点横线下划线（开头的点和横线去掉，当不了分支名的用 proj-散列）；
     散列不管清洗前后变没变都加——两个项目清洗以后撞成同一个名字也不会互相覆盖、取错、删错。"""
@@ -460,6 +564,88 @@ def need_lines(brief):
 def need_line(brief):
     """任务书所有“需要：”行合并起来的词。没有这一行返回 None。"""
     return need_lines(brief)[0]
+
+
+def _split_tool_names(text):
+    return [x for x in re.split(r"[,\s]+", text or "") if x]
+
+
+def registered_tool_names(root=None):
+    """显式登记过的构建工具名（不是按构建文件猜的）：项目 .factory/build-tools、项目 .factory/config 的 FAC_BUILD_TOOLS、
+    本机 ~/.config/factory/config 的 FAC_BUILD_TOOLS（也读环境里的，fac 会把配置导进去）。"""
+    names = []
+
+    def add(text):
+        for x in _split_tool_names(text):
+            if x not in names:
+                names.append(x)
+
+    add(os.environ.get("FAC_BUILD_TOOLS", ""))
+    if root:
+        add(read_project_config(root).get("FAC_BUILD_TOOLS", ""))
+        try:
+            with open(os.path.join(root, ".factory", "build-tools"), encoding="utf-8") as f:
+                add(f.read())
+        except OSError:
+            pass
+    try:
+        with open(os.path.join(CFG, "config"), encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("FAC_BUILD_TOOLS="):
+                    add(line.split("=", 1)[1].split("#", 1)[0])
+    except OSError:
+        pass
+    return names
+
+
+def known_need_words(root=None):
+    """“需要：”认得的词：直接从现有的工具名单（TOOLS 的标签名和事实键）和界面二选一取的，外加显式登记过的工具名。"""
+    words = []
+    for t in places_mod.TOOLS:
+        for w in (t[1], t[0]):
+            if w and w not in words:
+                words.append(w)
+    for w in UI_WORDS + tuple(registered_tool_names(root)):
+        if w and w not in words:
+            words.append(w)
+    return words
+
+
+def need_suggestion(word, known):
+    """最像的认得词；浏览器这类明显指界面验收的给界面验收。"""
+    low = word.lower()
+    if any(x in low for x in ("浏览", "网页", "前端", "browser", "chrome")) and UI_LABEL in known:
+        return UI_LABEL
+    import difflib
+    tools = [x for x in known if x not in UI_WORDS] or list(known)
+    hits = difflib.get_close_matches(word, tools, n=1, cutoff=0.45) or difflib.get_close_matches(word, list(known), n=1, cutoff=0.6)
+    return hits[0] if hits else ""
+
+
+def need_word_message(word, known, suggestion):
+    if suggestion:
+        tip = "最像的是：{}".format(suggestion)
+        if suggestion == UI_LABEL:
+            tip += "（要在网页上点就写“界面验收”；不用就删掉这个词，不用写）"
+        else:
+            tip += "（要用就写“{}”；不用就删掉这个词，不用写）".format(suggestion)
+    else:
+        tip = "最像的：没有（不用就删掉这个词，不用写）"
+    return "“需要：”里的“{}”不认识。{}。认得的词：{}".format(word, tip, "、".join(known))
+
+
+def need_errors(brief, root=None):
+    """任务书“需要：”行里不认识的词（不在工具名单、界面二选一里，也没在配置里显式登记过）。每个词一条说明。"""
+    words = need_line(brief) or []
+    known = known_need_words(root)
+    out, seen = [], set()
+    for w in words:
+        if w in known or w in seen:
+            continue
+        seen.add(w)
+        out.append(need_word_message(w, known, need_suggestion(w, known)))
+    return out
 
 
 # ── 任务书点名的材料：工作树外的路径、提交、分支。派之前核读不读得到（本机派以前核，远程在驱动的 prepare 里核），fac plan 说得出 ──
@@ -937,7 +1123,8 @@ def requirements(root, brief, role, kind="worker"):
     ui, ui_why = ui_need(root, brief, role)
     image = IMG_LABEL in (need_line(brief) or [])
     return {"cpu": float(cpu), "mem": float(mem), "tools": hard, "soft_tools": soft, "kind": kind, "role": role,
-            "ui": ui_why if ui else "", "ui_missing": ui_why if ui is None else "", "image": image, "need_warn": need_lines(brief)[1]}
+            "ui": ui_why if ui else "", "ui_missing": ui_why if ui is None else "", "image": image, "need_warn": need_lines(brief)[1],
+            "need_errors": need_errors(brief, root)}
 
 
 def eval_direct_rules(facts, rules):
@@ -1109,7 +1296,21 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     hard = []
     state = (probe or {}).get("state")
     if state != "ok":
-        hard.append({"cooldown": "冷却中", "noplugin": "没有 {} 插件".format(typ)}.get(state, "连不上"))
+        # 探不到/冷却/主控机慢的这处没有可信事实：只报连不上（或慢）和几点再试，不拿空事实推“差 工人/差 构建/核不够”的假原因
+        if state == "cooldown":
+            left = int((probe or {}).get("cooldown_remaining") or (probe or {}).get("cooldown") or 0)
+            why = "连不上，{} 秒后再试".format(left) if left else "连不上"
+        elif state == "slow":
+            why = (probe or {}).get("probe_note") or places_mod.MASTER_SLOW_NOTE
+        elif state == "noplugin":
+            why = "没有 {} 插件".format(typ)
+        else:
+            left = int((probe or {}).get("cooldown_remaining") or (probe or {}).get("cooldown") or 0)
+            why = "连不上" + ("，{} 秒后再试".format(left) if left else "")
+        return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": {}, "labels": [], "plugin": meta,
+                "hard": False, "ok": False, "reasons": [why], "hard_reasons": [why],
+                "free_cpu": 0.0, "free_mem": 0.0, "hot": False, "box": "", "box_unknown": False,
+                "probe_note": (probe or {}).get("probe_note") or ""}
     cool = cooldown_reason(name, ctx.get("project", ""), ctx.get("now"))
     if cool:
         hard.append(cool)
@@ -1168,7 +1369,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
 
     # 4. 授权和项目排除。本机不算迁移；远程工人要 migrate 写“自动”。
     if typ != "local" and req["kind"] != "build":
-        mig = places_mod.migrate_decision(ctx.get("migrate", {}).get(places_mod.family(req.get("engine"))), typ, name)
+        mig = places_mod.migrate_decision(ctx.get("migrate", {}).get(places_mod.auth_key(req.get("engine"))), typ, name)
         if mig != "自动":
             hard.append("没授权 " + req.get("engine", "") + " 自动迁移到这个场所")
     # 插件类型要 policy 里哪个键为 yes 才能用，键名由插件 meta 的 policy= 定
@@ -1237,7 +1438,8 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": facts, "labels": labels, "plugin": meta,
             "hard": hard_ok, "ok": ok, "reasons": hard + resource, "hard_reasons": hard,
             "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0,
-            "box": box["engine"] if box.get("state") == "ok" else "", "box_unknown": typ != "local" and box.get("state") == "unknown"}
+            "box": box["engine"] if box.get("state") == "ok" else "", "box_unknown": typ != "local" and box.get("state") == "unknown",
+            "probe_note": (probe or {}).get("probe_note") or ""}
 
 
 def tier(req):
@@ -1492,7 +1694,7 @@ def base_context(root, engine, engine_present):
 def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_only=False, engine_present=True, fresh=False, extra_leases=None):
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
-    if req.get("ui_missing"):
+    if req.get("need_errors") or req.get("ui_missing"):
         return req, [], {}, []
     rows = places_mod.read_places()
     if not any(p["type"] == "local" for p in rows):
@@ -1503,7 +1705,7 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
     # 探测全在锁外。probe_all 自己并行；调度循环每轮 fresh，远程、插件场所、本机空出来都能重新接上。
-    probed = places_mod.probe_all(rows, fresh=fresh)
+    probed = places_mod.probe_all(rows, fresh=fresh, root=root)
     boxes = box_rows(rows, engine)   # 这家工人在本机沙箱里看得到什么：单独缓存，不作数才探，也在这儿探完（锁外）
     reap_leases(rows, probed)
     ctx = base_context(root, engine, engine_present)
@@ -1536,7 +1738,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
     req["mat"] = brief_materials(root, job, brief, wt)
-    if req.get("ui_missing"):
+    if req.get("need_errors") or req.get("ui_missing"):
         return no_place(root, req)
     rows = places_mod.read_places()
     if not any(p["type"] == "local" for p in rows):
@@ -1547,7 +1749,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
     skip = mat_skip()   # 远程克隆里没有材料的场所不再探、不再选（材料的事，不冷却）
-    probed = places_mod.probe_all([p for p in rows if p["name"] not in skip], fresh=fresh)   # 锁外探测，锁里绝不 ssh
+    probed = places_mod.probe_all([p for p in rows if p["name"] not in skip], fresh=fresh, root=root)   # 锁外探测，锁里绝不 ssh
     boxes = box_rows(rows, engine)   # 工人沙箱里的也在锁外探；结果自己缓存（10 分钟），排队的 fresh 重估只重探机器，不重探沙箱
     # 任务书点名的材料在本机读不读得到，也在锁外核（起了沙箱的 --probe 一次跑完）；有本机这处、有材料才核
     matl = mat_local(engine, req["mat"], wt or root) if req["mat"] != MAT_EMPTY and any(p["type"] == "local" for p in rows) else None
@@ -1605,7 +1807,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                 row = {"kind": "build" if kind == "build" else "worker",
                        "cpu": req["cpu"], "mem": req["mem"], "pid": owner_pid or os.getpid(), "proc_start": process_start(owner_pid or os.getpid()),
                        "ts": now, "remote_pid": os.environ.get("FAC_REMOTE_PIDFILE", ""),
-                       "job": job, "engine": engine, "role": role, "project": project, "place": ev["name"],
+                       "job": job, "engine": engine, "role": role, "project": project, "root": os.path.abspath(root), "place": ev["name"],
                        "place_type": ev["type"], "conn": ev["conn"], "group": selected["group"]}
                 try:
                     selected["lease_file"] = write_lease(row)
@@ -1623,6 +1825,8 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                                 "grant": "授权：" + grant_text(ev, req, ctx)}, **out_digest([x for x in evs if x is not ev]))
         if ev.get("box"):   # 选中的这处，工具是这家工人沙箱里探到的：说明行里带一句，别让人拿 fac resources 的机器探测来对
             selected["why"]["box"] = "工具按 {} 沙箱里探的算".format(ev["box"])
+        if ev.get("probe_note"):
+            selected["why"]["probe_note"] = ev["probe_note"]
         selected["say"] = say_line(selected)
     return {"requirements": req, "evaluations": evs, "selected": selected, "project": project, "queue": queue, "held": held}
 
@@ -1704,9 +1908,9 @@ def grant_text(ev, req, ctx):
     if typ == "local":
         return "本机不用授权"
     got = []
-    dec = (ctx.get("migrate") or {}).get(places_mod.family(req.get("engine"))) or {}
+    dec = (ctx.get("migrate") or {}).get(places_mod.auth_key(req.get("engine"))) or {}
     if req["kind"] != "build" and places_mod.migrate_decision(dec, typ, ev["name"]) == "自动":
-        got.append("migrate 里“{} {} 自动”".format(places_mod.family(req.get("engine")), next(k for k in (ev["name"], typ, "*") if k in dec)))
+        got.append("migrate 里“{} {} 自动”".format(places_mod.auth_key(req.get("engine")), next(k for k in (ev["name"], typ, "*") if k in dec)))
     if typ not in places_mod.TYPES:
         got += ["policy 里 {}=yes".format(k) for k in (meta.get("policy"), meta.get("repo")) if k]
         if relay_needed(meta, ctx):   # 靠中转才进得去的场所，授权这一段也点出来
@@ -1719,7 +1923,7 @@ def grant_text(ev, req, ctx):
 def say_line(sel, with_out=True):
     """选定场所后打的那一行：放哪、哪条规则、哪项授权、别处为什么出局、怎么改。"""
     why = sel.get("why") or {}
-    parts = ["放置：" + place_label(sel["type"], sel["name"])] + [why[k] for k in ("note", "rule", "grant", "box", "also") if why.get(k)]
+    parts = ["放置：" + place_label(sel["type"], sel["name"])] + [why[k] for k in ("note", "probe_note", "rule", "grant", "box", "also") if why.get(k)]
     if with_out:   # 别处都过得去就不写出局；一处别的都没有才说一声
         if why.get("out"):
             parts.append("出局：" + why["out"])
@@ -1777,14 +1981,18 @@ def human_plan(result):
     if mat_text(req):
         lines.append(mat_text(req))
     lines += req.get("need_warn") or []
+    lines += req.get("need_errors") or []
+    if req.get("need_errors"):
+        return "\n".join(lines + ["决定：不派（先把“需要：”行里不认识的词改掉或删掉，不用写）"])
     if req.get("ui_missing"):
         # 验收任务书没二选一、项目也没声明：不派，说清写哪一行
         return "\n".join(lines + [req["ui_missing"] + "。" + UI_ASK, "决定：不派（先在任务书写上这一行）"])
     for ev in result["evaluations"]:
         label = place_label(ev["type"], ev["name"])
         if ev.get("ok"):
-            lines.append("{}：空出 cpu {:.1f}、内存 {:.1f}G{}".format(label, ev.get("free_cpu", 0), ev.get("free_mem", 0),
-                                                                      "（工具按 {} 沙箱里探的算）".format(ev["box"]) if ev.get("box") else "（{}）".format(BOX_UNPROBED) if ev.get("box_unknown") else ""))
+            lines.append("{}：空出 cpu {:.1f}、内存 {:.1f}G{}{}".format(label, ev.get("free_cpu", 0), ev.get("free_mem", 0),
+                                                                      "（工具按 {} 沙箱里探的算）".format(ev["box"]) if ev.get("box") else "（{}）".format(BOX_UNPROBED) if ev.get("box_unknown") else "",
+                                                                      "（{}）".format(ev["probe_note"]) if ev.get("probe_note") else ""))
         else:
             lines.append("{}：{}".format(label, "；".join(ev.get("reasons") or []) or "出局"))
     sel = result.get("selected")
@@ -1827,6 +2035,11 @@ def wait_place(args):
             last = place(args.root, args.job, args.engine, args.role, args.brief, register=True, kind=args.kind,
                          only=args.only, local_only=args.local_only, engine_present=not args.no_engine,
                          fresh=True, ticket=ticket, owner_pid=args.owner_pid, note=args.note, wt=args.wt)
+            if last["requirements"].get("need_errors"):
+                # “需要：”写了不认识的词：不排队、不派，说清改哪个词就退
+                print(human_plan(last), file=sys.stderr)
+                print("没派出去：任务书的“需要：”行里有不认识的词。改掉或删掉那个词再派", file=sys.stderr)
+                return 2
             if last["requirements"].get("ui_missing"):
                 # 验收任务书没二选一、项目也没声明：不排队、不派，说清写哪一行就退
                 print(human_plan(last), file=sys.stderr)
@@ -1870,8 +2083,8 @@ def wait_place(args):
                     with lease_lock():
                         row = {"kind": "worker", "cpu": last["requirements"]["cpu"], "mem": last["requirements"]["mem"], "pid": args.owner_pid or os.getpid(),
                                "proc_start": process_start(args.owner_pid or os.getpid()), "ts": time.time(), "remote_pid": "", "job": args.job,
-                               "engine": args.engine, "role": args.role, "project": last["project"], "place": ev["name"],
-                               "place_type": ev["type"], "conn": ev["conn"], "group": ""}
+                               "engine": args.engine, "role": args.role, "project": last["project"], "root": os.path.abspath(args.root),
+                               "place": ev["name"], "place_type": ev["type"], "conn": ev["conn"], "group": ""}
                         try:
                             sel["lease_file"] = write_lease(row)
                         except OSError:
@@ -1931,6 +2144,10 @@ def main(argv):
     p.add_argument("--project", required=True)
     p.add_argument("--seconds", type=int, default=600)
     p.add_argument("--reason", default="启动失败")
+    p.add_argument("--check-log", default="")   # fac run 的 push/prepare/start 失败：先按同一个判断看要不要冷却
+    p.add_argument("--root", default="")
+    p.add_argument("--stage", default="")
+    p.add_argument("--rc", type=int, default=None)
     p = sub.add_parser("release")
     p.add_argument("--path", required=True)
     p.add_argument("--pid")
@@ -1938,6 +2155,9 @@ def main(argv):
     p.add_argument("--root", required=True)
     p.add_argument("--brief", required=True)
     p.add_argument("--role", default="作者")
+    p = sub.add_parser("needs")   # fac add / 泵收活时问：“需要：”里有没有不认识的词（不在工具名单、界面二选一，也没登记过）
+    p.add_argument("--root", required=True)
+    p.add_argument("--brief", required=True)
     p = sub.add_parser("boxput")   # fac run 在驱动的 prepare 之后调：远程沙箱里探到的（标准输入里那行 FACBOXJSON）记进缓存
     for k in ("place", "engine", "script"):
         p.add_argument("--" + k, required=True)
@@ -2025,6 +2245,11 @@ def main(argv):
         row.update(driver_for(row.get("place_type", "")))
         print(json.dumps(row, ensure_ascii=False, sort_keys=True))
         return 0
+    if args.cmd == "needs":
+        errs = need_errors(args.brief, args.root)
+        for e in errs:
+            print(e, file=sys.stderr)
+        return 2 if errs else 0
     if args.cmd == "tools":
         print(" ".join(requirements(args.root, args.brief, args.role)["tools"]))
         return 0
@@ -2040,6 +2265,16 @@ def main(argv):
         valid = isinstance(res, dict) and res.get("state") == "ok" and isinstance(res.get("facts"), dict) and bool(res["facts"])
         return 1 if args.need.strip() and places_mod.engine_probes(args.script) and not valid else 0
     if args.cmd == "cooldown":
+        if getattr(args, "check_log", ""):
+            try:
+                with open(args.check_log, encoding="utf-8", errors="replace") as f:
+                    log_text = f.read()
+            except OSError:
+                log_text = ""
+            verdict = places_mod.stage_failure_verdict(args.place, log_text, args.rc, args.root, args.stage)
+            if not verdict.get("cool"):
+                print(verdict.get("note") or places_mod.MASTER_SLOW_NOTE)
+                return 3
         mark_cooldown(args.place, args.project, args.seconds, args.reason)
         return 0
     if args.cmd == "wait":
