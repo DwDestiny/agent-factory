@@ -1595,6 +1595,12 @@ def main(argv):
     args, extra = ap.parse_known_args(argv)
     args.args = list(args.args) + list(extra)   # status 的 --full/--verbose/--json 跟在子命令后面，交 cmd_status 自己认
     root = os.path.abspath(args.root) if args.root else ""
+    if args.service and args.cmd != "run":
+        print("--service 只给 fac dispatch run 用（systemd 单元启动时带）。用法：fac dispatch {}".format(args.cmd), file=sys.stderr)
+        return 2
+    if args.cmd in ("run", "on", "off", "join", "leave") and args.args:
+        print("fac dispatch {} 不带参数（多出来：{}）。用法：fac dispatch {}".format(args.cmd, " ".join(args.args), args.cmd), file=sys.stderr)
+        return 2
     if args.cmd in ("status", ""):
         return cmd_status(root, args.args)
     if args.cmd == "health":
@@ -1619,6 +1625,9 @@ def main(argv):
     if args.cmd == "share":
         return cmd_share(args.args)
     if args.cmd == "report":
+        if len(args.args) > 1:
+            print("fac dispatch report 只收一个参数：小时（多出来：{}）。用法：fac dispatch report [小时]".format(" ".join(args.args[1:])), file=sys.stderr)
+            return 2
         import metrics
         return metrics.cmd_report(args.args)
     print("不认识的 dispatch 子命令：{}。用法：fac dispatch [status] | report [小时] | on | off | run | join | leave | share <项目> <权重>".format(args.cmd), file=sys.stderr)
