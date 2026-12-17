@@ -1447,11 +1447,11 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
         if avail_cpu < req["cpu"]:
             res_txt = "、".join(fdet["reserved_by"]) if fdet["reserved_by"] else "无"
             keep_txt = " − 保留阈值 {:.1f}".format(res_cpu) if res_cpu > 0 else ""
-            resource.append("空出核不够（要 {:.1f}，可用 {:.1f}：容量 {:.1f} − 此刻在用 {:.1f}、登记预留 {:.1f}（{}），按大者扣{}）".format(
+            resource.append("空出核不够（要 {:.1f}，扣后 {:.1f}：容量 {:.1f} − 此刻在用 {:.1f}、登记预留 {:.1f}（{}），按大者扣{}）".format(
                 req["cpu"], avail_cpu, fdet["total_cpu"], fdet["measured_used"], fdet["reserved_cpu"], res_txt, keep_txt))
         if avail_mem < req["mem"]:
             keep_m = " − 保留阈值 {:.1f}G".format(res_mem) if res_mem > 0 else ""
-            resource.append("空出内存不够（要 {:.1f}G，可用 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G{}）".format(
+            resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G{}）".format(
                 req["mem"], avail_mem, fdet["memfree_probe"], fdet["reserved_mem"], keep_m))
 
     # 剩余空间和 inode 都有下限（places.low_space，只此一处）：低于下限的不派，原因写清是哪一样、要多少、此刻多少

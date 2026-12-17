@@ -167,7 +167,9 @@ clnflow
 fres="$(python3 - "$H" "$CF" <<'PY' 2>&1
 import os,sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts"); import placing, dispatch
-# 1. place_reserve 默认值与覆盖
+# 1. place_reserve 默认值与覆盖（显式清空夹具的 FAC_RESERVE_* 测真实默认值）
+for k in ("FAC_RESERVE_CPU","FAC_RESERVE_MEM","FAC_LOCAL_RESERVE_CPU","FAC_LOCAL_RESERVE_MEM","FAC_REMOTE_RESERVE_CPU","FAC_REMOTE_RESERVE_MEM"):
+    os.environ.pop(k,None)
 fl={"cpu":"4","memtot":"16","memfree":"4","loadfree":"2.5","diskfree":"40","inodefree":"80","os":"linux","net":"ok","yieldfree":"ok","cli.enga":"yes"}
 fr={"cpu":"8","memtot":"32","memfree":"1.5","loadfree":"8","diskfree":"40","inodefree":"80","os":"linux","net":"ok","yieldfree":"ok","cli.enga":"yes"}
 rl=placing.place_reserve("local",fl)
