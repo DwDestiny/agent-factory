@@ -2280,20 +2280,23 @@ def ci_main(root, thing):
         return finish("ENV", "临时检查分支 {} 推不上去：{}".format(br, compact((p.stderr if p else "") or "push 没跑完", 160)), rc=3)
     pushed = True
     note = ""
-    if wf and ci_gh(root, ["workflow", "run", wf, "--ref", br])[0] != 0:
-        note = "工作流 {} 没触发出去".format(wf)
     poll = ci_env_float("FAC_CI_POLL_S", CI_POLL_S)
     wait = ci_env_float("FAC_CI_WAIT_S", CI_WAIT_S)
     trig = ci_env_float("FAC_CI_TRIGGER_S", ci_env_float("FAC_CI_TRIGGER_WAIT_S", CI_TRIGGER_WAIT_S))
     deadline = time.time() + wait
     trigger_deadline = time.time() + trig
+    # push 本身可能已触发工作流（如 on.push.branches 放行 ci/**）：先等片刻查一次，没触发才补 workflow_dispatch，避免 push 与 workflow_dispatch 撞 concurrency 互相取消
+    dispatched = False
+    time.sleep(min(8.0, poll))
     jq = '.[] | select(.headSha=="%s") | (.databaseId|tostring)+" "+.status+" "+(.conclusion//"")' % sha
     jqj = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped") | (([.steps[]? | select(.status!="pending" and .status!="queued" '
            'and .status!="skipped" and .conclusion!="skipped")] | length) as $r | .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($r|not) then "notrun" else "ran" end))')
     settle = 0.0   # 刚发了重跑：等它从“完了”变回“在跑”再接着等
     while True:
-        _grc, row = ci_gh(root, ["run", "list", "--branch", br, "-L", "10", "--json", "databaseId,headSha,status,conclusion", "-q", jq])
-        row = (row or "").split("\n")[0].strip() if row else ""
+        _grc, raw_rows = ci_gh(root, ["run", "list", "--branch", br, "-L", "10", "--json", "databaseId,headSha,status,conclusion", "-q", jq])
+        cand_rows = [x.strip() for x in (raw_rows or "").splitlines() if x.strip()]
+        # 同一提交多趟并行/前后触发时，优先盯仍在跑或已成功的，不拿被顶掉的 cancelled 误判整趟没跑成
+        row = next((x for x in cand_rows if not x.endswith(" cancelled")), cand_rows[0] if cand_rows else "")
         rid, rstatus, conclusion = "", "", ""
         if row:
             parts = row.split(None, 2)
@@ -2302,6 +2305,12 @@ def ci_main(root, thing):
                 conclusion = parts[2].strip() if len(parts) > 2 else ""
         now = time.time()
         if not rid or not rstatus:
+            if wf and not dispatched:
+                dispatched = True
+                if ci_gh(root, ["workflow", "run", wf, "--ref", br])[0] != 0:
+                    note = "工作流 {} 没触发出去".format(wf)
+                time.sleep(poll)
+                continue
             if now >= trigger_deadline:
                 why = "CI 没触发：推上去 {} 分钟没看到 {} 上这个提交的一趟运行。工作流的 on.push.branches 要放行 {}** 这类分支（或按工作流改 .factory/config 的 FAC_CI_PREFIX，现在是 {}）；不算绿，不等了".format(
                     int(trig // 60) if trig >= 60 else 1, br, pref, pref)

@@ -842,6 +842,34 @@ m=$?
 [ "$c1$b$c$d$e$f$g$h$i$j$k$l$m" = 0000000000000 ]; r=$?
 [ $r = 0 ] || { echo "--46 c=$c1$b$c$d$e$f$g$h$i$j$k$l$m ci1=$ci1 ci2=$ci2 ci3=$ci3 ci4=$ci4 ci5=$ci5 ci6=$ci6--"; cat "$T/ci.out" "$cigh/gh.log" "$cigh/rerun.log" 2>/dev/null; }
 ok "CI 那道真走通：绿、红重跑后绿、一直红、排队被取消重跑后绿、3 分钟没触发记 CI 没触发不干等、没 CI 跳过；分支前缀用 FAC_CI_PREFIX 跑完删掉；FAC_AUTO_CI=off 不自动跑" $r
+# 46b. 防 push + workflow_dispatch 双触发互相取消：push 已触发时不再调 workflow run；同提交返回 cancelled + success 多行时优先认非 cancelled；push 没触发时才补调 workflow run
+: > "$cigh/gh.log"; printf 'FAC_FORGE=github\nFAC_UI=no\nFAC_CI_PREFIX=ci/\nFAC_CI_WORKFLOW=check.yml\n' > "$ciroot/.factory/config"
+cat > "$cigh/gh" <<'E'
+#!/usr/bin/env bash
+d="$FAKE_CI_DIR"; args="$*"
+echo "$args" >> "$d/gh.log"
+case "$args" in
+  "run list --branch "*) n=0; [ -f "$d/list.n" ] && n=$(cat "$d/list.n"); n=$((n+1)); echo $n > "$d/list.n"
+    line="$(sed -n "${n}p" "$d/list.txt")"; [ -n "$line" ] || line="$(tail -1 "$d/list.txt")"
+    [ "$line" = EMPTY ] && line=""
+    [ -z "$line" ] || printf '%s\n' "$line" | tr '\t' '\n' ;;
+  "run view "*"--json jobs"*) line="$(sed -n '1p' "$d/jobs.txt")"; echo "$line" ;;
+  "run view "*"--log-failed") echo "##[error] assertion failed" ;;
+  "run rerun "*) echo rerun >> "$d/rerun.log"; echo ok ;;
+  "workflow run "*) echo ok ;;
+  *) echo 0 ;;
+esac
+E
+chmod +x "$cigh/gh"
+printf '201 completed cancelled\t202 completed success\n' > "$cigh/list.txt"
+cirun cij; ci7="$(cires cij)"
+case "$ci7" in PASS*) c7a=0;; (*) c7a=1;; esac
+! grep -q '^workflow run ' "$cigh/gh.log"; c7b=$?
+: > "$cigh/gh.log"; printf 'EMPTY\n203 completed success\n' > "$cigh/list.txt"
+cirun cij; ci7_2="$(cires cij)"
+case "$ci7_2" in PASS*) c7c=0;; (*) c7c=1;; esac
+grep -q '^workflow run check.yml --ref ci/cij-' "$cigh/gh.log"; c7d=$?
+[ "$c7a$c7b$c7c$c7d" = 0000 ]; ok "CI 防双触发：push 已有运行不补 workflow_dispatch 并跳过 cancelled，push 没触发才补调 workflow_dispatch（${c7a}${c7b}${c7c}${c7d} ${ci7} / ${ci7_2}）" $?
 cd "$SP" || exit 2; rm -rf _tmp/wt-cij _tmp/wt-cij2; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij" 2>/dev/null; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij2" 2>/dev/null
 
 # 47. 自动生成的审查、验收、走查任务书：改动带界面文件自动加走查；任务书头部有“改动作者”“作者工作树”“需要：”“照样要能用的”，
