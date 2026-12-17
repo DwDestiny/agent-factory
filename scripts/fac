@@ -2024,7 +2024,7 @@ accept)
   sha="$(git -C "$src" rev-parse HEAD)"; receipt_parts "$src" ""; id="$R_ZERO"; acc_ctx="$R_CTX"; acc_legacy="$R_LEGACY"; acc_code="$R_CODE"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
   au_extra="${FAC_AUTHOR:-}"
   [ -n "$au_extra" ] || au_extra="$(sed -n 's/^改动作者：[[:space:]]*//p' "$FD/$job/brief.md" 2>/dev/null | head -1)"
-  au="$(python3 "$HERE/quota.py" authors --root "$ROOT" --job "$job" --br "$(brkey "$src")" --wt "$src" --extra "$au_extra" 2>/dev/null)"
+  au="$(python3 "$HERE/quota.py" authors --root "$ROOT" --job "$job" --judge "$job" --br "$(brkey "$src")" --wt "$src" --extra "$au_extra" 2>/dev/null)"
   [ -n "$au" ] || die "查不到这份改动是哪家写的：验收任务书头部加一行“改动作者：<引擎名或 主会话>”"
   au_fams=""; au_match=""; same_au=0
   for a in $au; do

@@ -375,6 +375,10 @@ def pick(engs, job, spec):
     os.environ["FAC_ENGINES"]=engs
     return pump.choose_engine(root, job, spec, {})
 print(pick("enga engb engc", "authort-验收", {"role": "验收"}))   # tally 里两家作者都要避开
+os.makedirs(os.path.join(root, "_tmp", "factory", "aacc", "out-engc"), exist_ok=True)
+open(os.path.join(root, "_tmp", "factory", "aacc", "accept.tsv"), "w").close()
+assert quota.collect_authors(root, thing="aacc", br="factory-authort", judge_job="aacc") == ["enga", "engb"], "judge out-* leaked"
+assert quota.collect_authors(root, thing="aacc", br="factory-authort") == ["enga", "engb"], "accept.tsv dir leaked"
 print(" ".join(quota.collect_authors(root, thing="authort")))   # tally 查全，不只最后一家
 print(" ".join(quota.collect_authors(root, thing="authort2", st={"author_engines": {"authort2": ["enga", "engb"]}})))   # runs 记录查全
 print(" ".join(quota.collect_authors(root, thing="authort", extra="enga engb")))   # 改动作者能写几家

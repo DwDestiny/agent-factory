@@ -683,7 +683,7 @@ def authors_for_job(root, role, job="", brief="", st=None):
                 st = json.load(fh)
         except (OSError, ValueError):
             st = {}
-    for x in collect_authors(root, thing=_thing_of(job) if job else "", st=st if isinstance(st, dict) else {}):
+    for x in collect_authors(root, thing=_thing_of(job) if job else "", st=st if isinstance(st, dict) else {}, judge_job=job or ""):
         if x and x not in raw:
             raw.append(x)
     return raw
@@ -830,7 +830,26 @@ def _branch_key_from_wt(wt):
     return ""
 
 
-def collect_authors(root, thing="", br="", wt="", extra="", st=None):
+def _is_judge_dir(root, j):
+    """这个 _tmp/factory/<j> 目录是不是验收/审查目录（里面的 out-* 是验收/审查人的，不能当作者）。"""
+    if not root or not j:
+        return False
+    base = os.path.join(root, "_tmp", "factory", j)
+    if os.path.isfile(os.path.join(base, "accept.tsv")):
+        return True
+    try:
+        if any(n.startswith("evidence-") for n in os.listdir(base)):
+            return True
+    except OSError:
+        pass
+    for bp in (os.path.join(base, "brief.md"), os.path.join(root, ".factory", "queue", j, "brief.md")):
+        if os.path.isfile(bp):
+            if (_brief_meta(bp).get("role") or "") in JUDGE_ROLES:
+                return True
+    return False
+
+
+def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job=""):
     """写过这条分支的工人一组：改动作者（空格隔开）、tally 里这条分支/这件活的作者记录、out-* 目录、泵状态。"""
     out = []
 
@@ -845,8 +864,16 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
         for x in explicit:
             add(x)
         return out
+    # 验收/审查活名没有 -验收/-审查 后缀时（如 a1），_thing_of(job)==job；它自己不是作者活，不能把它的 out-* 当作者
+    if judge_job and thing == judge_job:
+        thing = ""
     if wt and not br:
         br = _branch_key_from_wt(wt)
+    wt_job = ""
+    if wt:
+        wbase = os.path.basename(os.path.normpath(wt))
+        if wbase.startswith("wt-") and not wbase.startswith("wt-acc-"):
+            wt_job = wbase[3:]
     if thing and not br:
         # 先看这件活自己的工作树实际在哪个分支；没有工作树时按 factory/<活名> 查 tally
         wtc = os.path.join(root, "_tmp", "wt-" + thing)
@@ -855,8 +882,7 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
         if not br:
             br = "factory-" + thing
     jobs = set()
-    if thing:
-        jobs.add(thing)
+    author_jobs = set()
     for row in _tally_rows(root):
         if row.get("role") != "作者":
             continue
@@ -871,9 +897,13 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
             add(row.get("engine") or "")
             if rj:
                 jobs.add(rj)
-    if thing:
-        jobs.add(thing)
+                author_jobs.add(rj)
+    for cand_j in (thing, wt_job):
+        if cand_j and cand_j != judge_job and not _is_judge_dir(root, cand_j):
+            jobs.add(cand_j)
     for j in sorted(jobs):
+        if j not in author_jobs and (j == judge_job or _is_judge_dir(root, j)):
+            continue
         base = os.path.join(root, "_tmp", "factory", j)
         try:
             names = sorted(os.listdir(base))
@@ -1170,7 +1200,7 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     auths = []
     if role in JUDGE_ROLES:
         extra = (meta.get("author") or "") + " " + (os.environ.get("FAC_AUTHOR") or "")
-        auths = collect_authors(root, thing=_thing_of(job) if job else "", wt=wt, extra=extra)
+        auths = collect_authors(root, thing=_thing_of(job) if job else "", wt=wt, extra=extra, judge_job=job or "")
     nots = [engine] + list(extra_nots or [])
     res = select_engine(root, role, typ=typ or meta.get("type", ""), nots=nots, authors=auths,
                         priority=priority or meta.get("priority", False),
@@ -1219,6 +1249,7 @@ def main(argv):
     p.add_argument("--br", default="")
     p.add_argument("--wt", default="")
     p.add_argument("--extra", default="")
+    p.add_argument("--judge", default="")
     p = sub.add_parser("alt")
     p.add_argument("--root", required=True)
     p.add_argument("--role", required=True)
@@ -1286,7 +1317,7 @@ def main(argv):
     if args.cmd == "authors":
         job = args.job
         thing = args.thing or (_thing_of(job) if job else "")
-        print(" ".join(collect_authors(args.root, thing=thing, br=args.br, wt=args.wt, extra=args.extra)))
+        print(" ".join(collect_authors(args.root, thing=thing, br=args.br, wt=args.wt, extra=args.extra, judge_job=args.judge)))
         return 0
     if args.cmd == "alt":
         prio = bool(args.priority or args.front)
