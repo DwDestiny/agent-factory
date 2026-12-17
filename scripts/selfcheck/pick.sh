@@ -744,3 +744,398 @@ has "$fgr" 'gate True' && has "$fgr" 'gate2 True' && has "$fgr" 'real True'; h=$
 rm -rf _tmp/factory/p13f* .factory/queue/p13f* "$EN/freeg"
 [ "$g$h" = 00 ]; r=$?; [ $r = 0 ] || { echo "--13f py=$g--"; echo "$fgr" | head -20; }
 ok "作者活被闸拦下、工人没真跑：不记 free-failed（退 2 留了 blocked.txt 的、退出码没落下的都不记）；真跑过做砸了照样记 $g$h" $r
+
+# 14. 同家族均衡：a1 43% + a2 1%（# 同一家：a1）+ b1 无 quota，订阅混排不饿死无 quota 的 b1；
+#     点名 a1 时明显更宽裕的兄弟 a2 自动替派并说清；单账号理由不换；差 5 个点才换（10.2 vs 5.2 精确 5.0 改派，10.1 vs 5.2 差 4.9 不改派）；冷却/坏 JSON/过期按规矩处理；
+#     无理由点名过 85% 让开；带理由点名未过 95% 不因 85% 换别家或留队（同家族有更宽裕兄弟仍替派，否则留原账号）；
+#     SUB_DEMOTE_PCT=70% 边界：同家族最宽裕账号 69% 正常混排，70% 排到健康无 --quota 订阅之后；
+#     返工自动回原作者不触发 family_balance 改派；免费引擎 # 同一家：订阅家 不串读订阅额度；95% 停派
+#     （负向核对：不按家族权重混排，b1 六轮一直是 0 次；点名分支不调 balance，choose_engine/预览/泵仍派 a1；
+#      单账号也换，a1 被换走；坏 JSON 抛错或当 99% 停派；过期不清当 99% 停派；删掉 SUB_DEMOTE_PCT 判定线 70% 仍混排，红；
+#      去掉 named_reason 恢复，带理由点名 85% 换走或留队，红；返工自动回原作者触发 balance，被换去兄弟并带点名文案，红；
+#      read_quota 免费引擎回退读订阅家族 quota 文件，返回订阅套餐余额，红）
+clnq; rm -rf "$CF/quota" "$CF/cooldown" "$CF/near-limit" "$CF/engine-faults"
+cp "$EN/enga" "$EN/a1"; cp "$EN/enga" "$EN/b1"
+{ printf '#!/usr/bin/env bash\n# 同一家：a1\n'; tail -n +2 "$EN/enga"; } > "$EN/a2"
+chmod +x "$EN/a1" "$EN/a2" "$EN/b1"
+cp _tmp/factory/tally.jsonl "$T/tally.pick14" 2>/dev/null || :; : > _tmp/factory/tally.jsonl
+mix="$(FAC_ENGINES='a1 a2 b1' python3 - "$H" "$PWD" "$CF" <<'PYB14A'
+import datetime,json,os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root=sys.argv[2]; cf=sys.argv[3]; qd=os.path.join(cf,"quota"); os.makedirs(qd,exist_ok=True)
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+put("a1",43.0); put("a2",1.0)
+try: os.remove(os.path.join(qd,"b1.json"))
+except OSError: pass
+open(os.path.join(root,"_tmp","factory","tally.jsonl"),"w").close()
+seq=[]
+for i in range(6):
+    e=quota.select_engine(root,"调研").get("engine","")
+    seq.append(e)
+    with open(os.path.join(root,"_tmp","factory","tally.jsonl"),"a") as f:
+        f.write(json.dumps({"t":"x","job":"mix%d"%i,"engine":e,"role":"调研","br":"b"})+"\n")
+print(" ".join(seq))
+PYB14A
+)"; a=$?
+[ "$mix" = "a2 b1 a2 b1 a2 a2" ]; b=$?
+: > _tmp/factory/tally.jsonl
+qb pbal <<'EB'
+角色：调研
+引擎：a1 避开作者b1
+资源：cpu=0.1 mem=0.1
+时限：2 分钟
+
+# 查
+EB
+outside env FAC_ENGINES='a1 a2' bash "$F" add pbal > "$T/baladd" 2>&1; c=$?
+bal="$(FAC_ENGINES='a1 a2' python3 - "$H" "$PWD" <<'PYB14B'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]; spec={"role":"调研","engine":"a1","engine_reason":"避开作者b1"}
+got=pump.choose_engine(root,"balj",spec,{})
+print(got)
+print((spec.get("_named_switch") or {}).get("why",""))
+PYB14B
+)"; d=$?
+[ "$(printf '%s\n' "$bal" | sed -n 1p)" = a2 ] && has "$(printf '%s\n' "$bal" | sed -n 2p)" '同家族均衡：a1 已用 43% → 改派 a2（已用 1%）'; e=$?
+pv="$(FAC_ENGINES='a1 a2' bash "$F" next 调研 --job pbal 2>/dev/null)"; f=$?
+[ "$(printf '%s\n' "$pv" | cut -d' ' -f1)" = a2 ] && has "$pv" '同家族均衡：a1 已用 43% → 改派 a2（已用 1%）'; g=$?
+: > "$T/walk.log"
+pstep FAC_ENGINES='a1 a2'; h=$?
+waitfor '[ -f _tmp/factory/pbal/out-a2/rc ]' 30; i=$?
+has "$(cat "$T/walk.log")" '同家族均衡：a1 已用 43% → 改派 a2（已用 1%）' && [ ! -e _tmp/factory/pbal/out-a1 ]; j=$?
+idle; clnq
+qb plock <<'EB'
+角色：调研
+引擎：a1 单账号验证
+资源：cpu=0.1 mem=0.1
+时限：2 分钟
+
+# 查
+EB
+outside env FAC_ENGINES='a1 a2' bash "$F" add plock > "$T/lockadd" 2>&1; k=$?
+lock="$(FAC_ENGINES='a1 a2' python3 - "$H" "$PWD" <<'PYB14C'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]; spec={"role":"调研","engine":"a1","engine_reason":"单账号验证"}
+got=pump.choose_engine(root,"lockj",spec,{})
+print(got)
+print("SW" if spec.get("_named_switch") else "NOSW")
+PYB14C
+)"; l=$?
+lockpv="$(FAC_ENGINES='a1 a2' bash "$F" next 调研 --job plock 2>/dev/null)"; m=$?
+[ "$(printf '%s\n' "$lock" | sed -n 1p)" = a1 ] && [ "$(printf '%s\n' "$lock" | sed -n 2p)" = NOSW ] && \
+  [ "$(printf '%s\n' "$lockpv" | cut -d' ' -f1)" = a1 ] && ! has "$lockpv" '同家族均衡'; bn=$?
+clnq
+[ "$a$b$c$d$e$f$g$h$i$j$k$l$m$bn" = 00000000000000 ]; r=$?; [ $r = 0 ] || { echo "--14a mix=$mix pv=$pv lock=$lock lockpv=$lockpv--"; }
+ok "同家族均衡：a1 43% + a2 1% + b1 无 quota 六轮按家族权重穿插（${mix}）；点名 a1 自动改派 a2，泵/预览/直接选同一句话；单账号理由不换（$a$b$c$d$e$f$g$h$i$j$k$l$m${bn}）" $r
+
+rm -rf "$CF/quota" "$CF/cooldown"; mkdir -p "$CF/quota"
+FAC_ENGINES='a1 a2' python3 - "$H" "$PWD" "$CF/quota" > "$T/bal14d" <<'PYB14D'
+import datetime,json,os,sys,time
+root=sys.argv[2]; qd=sys.argv[3]; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+put("a1",43.0); put("a2",40.0)
+s={"role":"调研","engine":"a1","engine_reason":"用户点名"}
+print("diff3", pump.choose_engine(root,"bd3",s,{}), "SW" if s.get("_named_switch") else "NOSW")
+put("a2",38.0)
+s={"role":"调研","engine":"a1","engine_reason":"用户点名"}
+print("diff5", pump.choose_engine(root,"bd5",s,{}), (s.get("_named_switch") or {}).get("why",""))
+os.makedirs(os.path.join(os.environ["HOME"],".config","factory","cooldown"),exist_ok=True)
+open(os.path.join(os.environ["HOME"],".config","factory","cooldown","a1"),"w").write("%d 冷却\n" % (n+900))
+s={"role":"调研","engine":"a1","engine_reason":"用户点名"}
+print("cool", pump.choose_engine(root,"bdc",s,{}), (s.get("_named_switch") or {}).get("why",""))
+os.remove(os.path.join(os.environ["HOME"],".config","factory","cooldown","a1"))
+put("a1",10.2); put("a2",5.2)
+s={"role":"调研","engine":"a1","engine_reason":"用户点名"}
+print("fp50", pump.choose_engine(root,"bfp50",s,{}), (s.get("_named_switch") or {}).get("why",""))
+put("a1",10.1); put("a2",5.2)
+s={"role":"调研","engine":"a1","engine_reason":"用户点名"}
+print("fp49", pump.choose_engine(root,"bfp49",s,{}), "SW" if s.get("_named_switch") else "NOSW")
+PYB14D
+o=$?; bd="$(cat "$T/bal14d")"
+has "$bd" 'diff3 a1 NOSW' && has "$bd" 'diff5 a2 同家族均衡：a1 已用 43% → 改派 a2（已用 38%）' && \
+  has "$bd" 'cool a2 同家族均衡：a1 已用 43% → 改派 a2（已用 38%）' && \
+  has "$bd" 'fp50 a2 同家族均衡：a1 已用 10.2% → 改派 a2（已用 5.2%）' && has "$bd" 'fp49 a1 NOSW'; p=$?
+rm -rf "$CF/cooldown"; printf '{坏的' > "$CF/quota/a1.json"
+nxbad="$(FAC_ENGINES='a1' bash "$F" next 调研 2>/dev/null)"; q=$?
+[ "$q" = 0 ] && [ "$(printf '%s\n' "$nxbad" | cut -d' ' -f1)" = a1 ]; s=$?
+python3 - "$CF/quota/a1.json" <<'PYB14E'
+import datetime,json,os,sys,time
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+p=sys.argv[1]; open(p,"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":99.0,"resets_at":iso(n+3600)}]}))
+os.utime(p,(n-2000,n-2000))
+PYB14E
+nxexp="$(FAC_ENGINES='a1' bash "$F" next 调研 2>/dev/null)"; t=$?
+[ "$t" = 0 ] && [ "$(printf '%s\n' "$nxexp" | cut -d' ' -f1)" = a1 ]; u=$?
+python3 - "$CF/quota" <<'PYB14F'
+import datetime,json,os,sys,time
+cf=sys.argv[1]; n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+for name,pct in (("a1",85.0),("a2",85.0),("b1",50.0)):
+    open(os.path.join(cf,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+PYB14F
+nx85="$(FAC_ENGINES='a1 a2 b1' bash "$F" next 调研 2>/dev/null)"; v=$?
+[ "$v" = 0 ] && [ "$(printf '%s\n' "$nx85" | cut -d' ' -f1)" = b1 ]; w=$?
+qb p85 <<'EB'
+角色：调研
+引擎：a1 用户点名
+资源：cpu=0.1 mem=0.1
+时限：2 分钟
+
+# 查
+EB
+outside env FAC_ENGINES='a1 a2 b1' bash "$F" add p85 > "$T/p85add" 2>&1
+named85="$(FAC_ENGINES='a1 a2 b1' python3 - "$H" "$PWD" <<'PYB14H'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]; spec={"role":"调研","engine":"a1","engine_reason":"用户点名"}
+print(pump.choose_engine(root,"p85j",spec,{}))
+PYB14H
+)"; z1=$?
+[ "$(printf '%s\n' "$named85" | head -1)" = a1 ]; z2=$?
+nx85n="$(FAC_ENGINES='a1 a2 b1' bash "$F" next 调研 --job p85 2>/dev/null)"; z3=$?
+[ "$z3" = 0 ] && [ "$(printf '%s\n' "$nx85n" | cut -d' ' -f1)" = a1 ]; z4=$?
+clnq
+python3 - "$CF/quota" <<'PYB14G'
+import datetime,json,os,sys,time
+cf=sys.argv[1]; n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+for name in ("a1","a2","b1"):
+    open(os.path.join(cf,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":95.0,"resets_at":iso(n+3600)}]}))
+PYB14G
+nx95="$(FAC_ENGINES='a1 a2 b1' bash "$F" next 调研 2>/dev/null)"; xr=$?
+[ "$xr" != 0 ] && [ -z "$nx95" ]; y=$?
+rm -rf "$CF/quota"
+if [ -f "$T/tally.pick14" ]; then mv "$T/tally.pick14" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
+rm -f "$EN/a1" "$EN/a2" "$EN/b1"
+[ "$o$p$q$s$t$u$v$w$z1$z2$z3$z4$y" = 0000000000000 ]; r=$?; [ $r = 0 ] || { echo "--14b bd=$bd bad=$q/$nxbad exp=$t/$nxexp 85=$v/$nx85 named85=$z1$z2/$named85 pv=$z3$z4/$nx85n 95=$xr/$nx95--"; }
+ok "同家族不均衡也守规矩：差 3 点不换、5 点换、10.2/5.2 精确 5.0 边界换而 10.1/5.2 不换、冷却换并说同家族均衡；坏 JSON/过期不算数；无理由点名 85% 让开、带理由点名过 85% 保留原账号、95% 停派（$o$p$q$s$t$u$v$w$z1$z2$z3$z4${y}）" $r
+
+# 14c. SUB_DEMOTE_PCT=70% 边界：同家族 m1 75% + m2 69%（最宽裕）与无 --quota 订阅 n1 正常混排；
+#      最宽裕 m2 到 70% 就排到健康无 --quota 订阅 n1 之后（只有这一家时仍能派）
+#      （负向核对：删掉 SUB_DEMOTE_PCT 判定线，70% 仍和 69% 一样混排出现 m2，红）
+cp "$EN/enga" "$EN/m1"; cp "$EN/enga" "$EN/n1"
+{ printf '#!/usr/bin/env bash\n# 同一家：m1\n'; tail -n +2 "$EN/enga"; } > "$EN/m2"
+chmod +x "$EN/m1" "$EN/m2" "$EN/n1"
+rm -rf "$CF/quota"; mkdir -p "$CF/quota"
+cp _tmp/factory/tally.jsonl "$T/tally.pick14c" 2>/dev/null || :; : > _tmp/factory/tally.jsonl
+pct14="$(FAC_ENGINES='m1 m2 n1' python3 - "$H" "$PWD" "$CF" <<'PYB14P'
+import datetime,json,os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root=sys.argv[2]; cf=sys.argv[3]; qd=os.path.join(cf,"quota"); os.makedirs(qd,exist_ok=True)
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+def run(s1,s2):
+    open(os.path.join(root,"_tmp","factory","tally.jsonl"),"w").close()
+    put("m1",s1); put("m2",s2)
+    try: os.remove(os.path.join(qd,"n1.json"))
+    except OSError: pass
+    seq=[]
+    for i in range(6):
+        e=quota.select_engine(root,"调研").get("engine","")
+        seq.append(e)
+        with open(os.path.join(root,"_tmp","factory","tally.jsonl"),"a") as f:
+            f.write(json.dumps({"t":"x","job":"sm%d"%i,"engine":e,"role":"调研","br":"b"})+"\n")
+    return " ".join(seq)
+print("p69", run(75.0,69.0))
+print("p70", run(76.0,70.0))
+os.environ["FAC_ENGINES"]="m1 m2"
+print("only70", quota.select_engine(root,"调研").get("engine",""))
+PYB14P
+)"; a=$?
+has "$pct14" 'p69 m2 n1 n1 m2 n1 n1' && has "$pct14" 'p70 n1 n1 n1 n1 n1 n1' && has "$pct14" 'only70 m2'; b=$?
+rm -rf "$CF/quota" _tmp/factory/sm*
+if [ -f "$T/tally.pick14c" ]; then mv "$T/tally.pick14c" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
+rm -f "$EN/m1" "$EN/m2" "$EN/n1"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--14c pct=$pct14--"; }
+ok "SUB_DEMOTE_PCT 边界：同家族最宽裕账号 69% 与无 --quota 订阅正常混排（${pct14}）；70% 排到健康无 --quota 订阅之后，删掉判定线必红 $a$b" $r
+
+# 14d. 带理由点名过 85% 保留原账号（同家族有更宽裕兄弟仍替派，单账号理由锁定原账号）；
+#      返工自动回原作者不触发 family_balance 改派，也不打出“点名”误导文案
+#      （负向核对：不带 not named_reason，85% 换去别家或留队，红；返工自动回原作者触发 balance，被换去兄弟并带 _named_switch，红）
+cp "$EN/enga" "$EN/w1"; cp "$EN/enga" "$EN/x1"
+{ printf '#!/usr/bin/env bash\n# 同一家：w1\n'; tail -n +2 "$EN/enga"; } > "$EN/w2"
+chmod +x "$EN/w1" "$EN/w2" "$EN/x1"
+rm -rf "$CF/quota" "$CF/cooldown"; mkdir -p "$CF/quota"
+python3 - "$CF/quota" <<'PYB14W0'
+import datetime,json,os,sys,time
+qd=sys.argv[1]; n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+put("w1",85.0); put("w2",85.0); put("x1",50.0)
+PYB14W0
+qb p85b <<'EB'
+角色：调研
+引擎：w1 用户点名
+资源：cpu=0.1 mem=0.1
+时限：2 分钟
+
+# 查
+EB
+outside env FAC_ENGINES='w1 w2 x1' bash "$F" add p85b > "$T/p85badd" 2>&1
+n85="$(FAC_ENGINES='w1 w2 x1' python3 - "$H" "$PWD" <<'PYB14W1'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]; s={"role":"调研","engine":"w1","engine_reason":"用户点名"}
+print(pump.choose_engine(root,"w85j",s,{}), "SW" if s.get("_named_switch") else "NOSW")
+PYB14W1
+)"; c=$?
+pv85="$(FAC_ENGINES='w1 w2 x1' bash "$F" next 调研 --job p85b 2>/dev/null)"; d=$?
+[ "$n85" = "w1 NOSW" ] && [ "$(printf '%s\n' "$pv85" | cut -d' ' -f1)" = w1 ]; e=$?
+python3 - "$CF/quota" <<'PYB14W2'
+import datetime,json,os,sys,time
+qd=sys.argv[1]; n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+put("w2",50.0)
+PYB14W2
+n85s="$(FAC_ENGINES='w1 w2 x1' python3 - "$H" "$PWD" <<'PYB14W3'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]; s={"role":"调研","engine":"w1","engine_reason":"用户点名"}
+print(pump.choose_engine(root,"w85sj",s,{}), (s.get("_named_switch") or {}).get("why",""))
+PYB14W3
+)"; f=$?
+pv85s="$(FAC_ENGINES='w1 w2 x1' bash "$F" next 调研 --job p85b 2>/dev/null)"; g=$?
+[ "$(printf '%s\n' "$n85s" | cut -d' ' -f1)" = w2 ] && has "$n85s" '同家族均衡：w1 已用 85% → 改派 w2（已用 50%）' && \
+  [ "$(printf '%s\n' "$pv85s" | cut -d' ' -f1)" = w2 ] && has "$pv85s" '同家族均衡：w1 已用 85% → 改派 w2（已用 50%）'; h=$?
+nlock="$(FAC_ENGINES='w1 w2 x1' python3 - "$H" "$PWD" <<'PYB14W4'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]; s={"role":"调研","engine":"w1","engine_reason":"单账号验证"}
+print(pump.choose_engine(root,"w85lj",s,{}), "SW" if s.get("_named_switch") else "NOSW")
+PYB14W4
+)"; i=$?
+[ "$nlock" = "w1 NOSW" ]; j=$?
+python3 - "$CF/quota" <<'PYB14W5'
+import datetime,json,os,sys,time
+qd=sys.argv[1]; n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+put("w1",43.0); put("w2",1.0); put("x1",50.0)
+PYB14W5
+rwres="$(FAC_ENGINES='w1 w2 x1' python3 - "$H" "$PWD" "$CF" <<'PYB14W6'
+import os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root=sys.argv[2]; cf=sys.argv[3]; st={"author_engine":{"rwj":"w1"}}
+s={"role":"调研","type":"返工"}
+print("auto", pump.choose_engine(root,"rwj",s,st), "SW" if s.get("_named_switch") else "NOSW")
+s={"role":"调研","engine":"w1","engine_reason":"返工回原作者"}
+print("reason", pump.choose_engine(root,"rwj2",s,{}), "SW" if s.get("_named_switch") else "NOSW")
+os.makedirs(os.path.join(cf,"cooldown"),exist_ok=True)
+open(os.path.join(cf,"cooldown","w1"),"w").write("%d 冷却\n" % (time.time()+900))
+s={"role":"调研","type":"返工"}
+print("hard", pump.choose_engine(root,"rwj",s,st) != "w1" and not s.get("_named_switch"))
+os.remove(os.path.join(cf,"cooldown","w1"))
+PYB14W6
+)"; k=$?
+has "$rwres" 'auto w1 NOSW' && has "$rwres" 'reason w1 NOSW' && has "$rwres" 'hard True'; l=$?
+rm -rf "$CF/quota" "$CF/cooldown" _tmp/factory/p85b* _tmp/factory/rwj*; rm -f "$EN/w1" "$EN/w2" "$EN/x1"
+[ "$c$d$e$f$g$h$i$j$k$l" = 0000000000 ]; r=$?; [ $r = 0 ] || { echo "--14d n85=$n85 pv=$pv85 n85s=$n85s pv85s=$pv85s nlock=$nlock rw=$rwres--"; }
+ok "带理由点名过 85% 保留原账号、同家族有更宽裕兄弟仍替派、单账号理由锁定；返工自动回原作者不触发 family_balance 也不带点名文案（${c}${d}${e}${f}${g}${h}${i}${j}${k}${l}）" $r
+
+# 14e. 免费引擎 # 同一家：订阅家 没有自己的 quota 文件时 read_quota 返回 None，不显示订阅余额；
+#      fac agents / fac dispatch status 也不把同家族订阅账号的套餐余额挂到免费引擎名下；同为订阅档的兄弟照旧回退读写
+#      （负向核对：read_quota 不核对收费档位就回退读家族文件，ffree 读到订阅套餐/余额，红）
+cat > "$EN/fsub" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+ES
+{ printf '#!/usr/bin/env bash\n# 收费：免费\n# 同一家：fsub\n'; tail -n +2 "$EN/fsub"; } > "$EN/ffree"
+{ printf '#!/usr/bin/env bash\n# 收费：订阅\n# 同一家：fsub\n'; tail -n +2 "$EN/fsub"; } > "$EN/fsub2"
+chmod +x "$EN/fsub" "$EN/ffree" "$EN/fsub2"
+rm -rf "$CF/quota"; mkdir -p "$CF/quota"
+python3 - "$CF/quota/fsub.json" <<'PYB14Q'
+import datetime,json,os,sys,time
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+open(sys.argv[1],"w").write(json.dumps({"plan":"订阅套餐","checked_at":n,"left_usd":12.5,"windows":[{"name":"5小时","used_pct":20.0,"resets_at":iso(n+3600)}]}))
+PYB14Q
+fq="$(FAC_ENGINES='ffree fsub2' python3 - "$H" <<'PYB14R'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+q_free=quota.read_quota("ffree"); q_sub=quota.read_quota("fsub2")
+r_free=quota.report_line("ffree"); r_sub=quota.report_line("fsub2")
+print("freeNone", q_free is None)
+print("subOK", bool(q_sub and q_sub.get("plan")=="订阅套餐" and abs(q_sub.get("left_usd",0)-12.5)<0.01))
+print("freeLine", ("收费：免费" in r_free and "查不到" in r_free and "订阅套餐" not in r_free and "12.50" not in r_free))
+print("subLine", ("收费：订阅" in r_sub and "订阅套餐" in r_sub and "12.50" in r_sub))
+PYB14R
+)"; a=$?
+has "$fq" 'freeNone True' && has "$fq" 'subOK True' && has "$fq" 'freeLine True' && has "$fq" 'subLine True'; b=$?
+ag14="$(FAC_ENGINES='ffree fsub2' bash "$F" agents 2>&1)"; c=$?
+agfree="$(printf '%s\n' "$ag14" | grep '^ffree：')"
+has "$agfree" '收费：免费' && has "$agfree" '额度：查不到' && ! has "$agfree" '订阅套餐' && ! has "$agfree" '12.50'; d=$?
+ds14="$(FAC_ENGINES='ffree fsub2' bash "$F" dispatch status 2>&1)"; e=$?
+dsfree="$(printf '%s\n' "$ds14" | grep '^ffree：')"
+has "$dsfree" '收费：免费' && has "$dsfree" '额度：查不到' && ! has "$dsfree" '订阅套餐' && ! has "$dsfree" '12.50'; f=$?
+rm -rf "$CF/quota"; rm -f "$EN/fsub" "$EN/ffree" "$EN/fsub2"
+[ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--14e fq=$fq agfree=$agfree dsfree=$dsfree rc=$a$b$c$d$e$f--"; }
+ok "免费引擎不串读同家族订阅额度：read_quota 返回 None、不显示订阅余额，fac agents/dispatch status 也不挂订阅套餐；订阅档兄弟仍照旧回退（${a}${b}${c}${d}${e}${f}）" $r
+
+# 14f. 同家族替派不跨收费档、不自动选 -fast：点名订阅账号 k1 过 85% 或冷却，
+#      同家族存在额度更宽裕的按量档 k1-pay（1%）和 -fast 档 k1-fast（1%），
+#      也只能改派同收费档、非 -fast 的兄弟 k1a（30%），balance_family_engine 与 fac next --job 一致；
+#      只剩按量/-fast 兄弟时 balance 不改派，冷却时 fac next --job 也不兜底切去它们；
+#      （负向核对：去掉收费档过滤或去掉 -fast 过滤任一条，best 都会变成 1% 的 k1-fast，两条断言红）
+cat > "$EN/k1" <<'EK'
+#!/usr/bin/env bash
+# 收费：订阅
+mkdir -p "$3"; echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EK
+{ printf '#!/usr/bin/env bash\n# 收费：订阅\n# 同一家：k1\n'; tail -n +2 "$EN/k1"; } > "$EN/k1a"
+{ printf '#!/usr/bin/env bash\n# 收费：按量\n# 同一家：k1\n'; tail -n +2 "$EN/k1"; } > "$EN/k1-pay"
+{ printf '#!/usr/bin/env bash\n# 收费：订阅\n# 同一家：k1\n'; tail -n +2 "$EN/k1"; } > "$EN/k1-fast"
+chmod +x "$EN/k1" "$EN/k1a" "$EN/k1-pay" "$EN/k1-fast"
+rm -rf "$CF/quota" "$CF/cooldown"; mkdir -p "$CF/quota"
+python3 - "$CF/quota" <<'PYB14K'
+import datetime,json,os,sys,time
+qd=sys.argv[1]; n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+put("k1",90.0); put("k1a",30.0); put("k1-pay",1.0); put("k1-fast",1.0)
+PYB14K
+kbal="$(FAC_ENGINES='k1 k1a k1-pay k1-fast' python3 - "$H" "$PWD" "$CF" <<'PYB14L'
+import os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root=sys.argv[2]; cf=sys.argv[3]
+b=quota.balance_family_engine(root,"调研","k1",reason="用户点名")
+print("bal85", b.get("engine"))
+os.makedirs(os.path.join(cf,"cooldown"),exist_ok=True)
+open(os.path.join(cf,"cooldown","k1"),"w").write("%d 冷却\n" % (time.time()+900))
+b=quota.balance_family_engine(root,"调研","k1",reason="用户点名")
+print("balcool", b.get("engine"))
+os.environ["FAC_ENGINES"]="k1 k1-pay k1-fast"
+b=quota.balance_family_engine(root,"调研","k1",reason="用户点名")
+print("bonlybad", b.get("engine"))
+PYB14L
+)"; a=$?
+has "$kbal" 'bal85 k1a' && has "$kbal" 'balcool k1a' && has "$kbal" 'bonlybad k1'; b=$?
+rm -f "$CF/cooldown/k1"
+qb k14f <<'EB'
+角色：调研
+引擎：k1 用户点名
+资源：cpu=0.1 mem=0.1
+时限：2 分钟
+
+# 查
+EB
+outside env FAC_ENGINES='k1 k1a k1-pay k1-fast' bash "$F" add k14f > "$T/k14fadd" 2>&1; c=$?
+kn85="$(FAC_ENGINES='k1 k1a k1-pay k1-fast' bash "$F" next 调研 --job k14f 2>/dev/null)"; d=$?
+[ "$(printf '%s\n' "$kn85" | cut -d' ' -f1)" = k1a ] && ! has "$kn85" 'k1-fast' && ! has "$kn85" 'k1-pay'; e=$?
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+900 )) 冷却" > "$CF/cooldown/k1"
+kncool="$(FAC_ENGINES='k1 k1a k1-pay k1-fast' bash "$F" next 调研 --job k14f 2>/dev/null)"; f=$?
+[ "$(printf '%s\n' "$kncool" | cut -d' ' -f1)" = k1a ] && ! has "$kncool" 'k1-fast' && ! has "$kncool" 'k1-pay'; g=$?
+rm -f "$CF/cooldown/k1"
+knbad85="$(FAC_ENGINES='k1 k1-pay k1-fast' bash "$F" next 调研 --job k14f 2>/dev/null)"; h=$?
+[ "$(printf '%s\n' "$knbad85" | cut -d' ' -f1)" = k1 ] && ! has "$knbad85" 'k1-fast' && ! has "$knbad85" 'k1-pay'; i=$?
+echo "$(( $(date +%s)+900 )) 冷却" > "$CF/cooldown/k1"
+knbadcool="$(FAC_ENGINES='k1 k1-pay k1-fast' bash "$F" next 调研 --job k14f 2>/dev/null)"; j=$?
+[ "$j" != 0 ] && [ -z "$knbadcool" ]; k=$?
+rm -rf "$CF/quota" "$CF/cooldown" _tmp/factory/k14f; clnq; rm -f "$EN/k1" "$EN/k1a" "$EN/k1-pay" "$EN/k1-fast"
+[ "$a$b$c$d$e$f$g$h$i$k" = 0000000000 ] && [ "$j" != 0 ]; r=$?; [ $r = 0 ] || { echo "--14f kbal=$kbal kn85=$kn85 kncool=$kncool knbad85=$knbad85 rc=$j/$knbadcool--"; }
+ok "同家族替派不跨收费档、不自动选 -fast：点名 k1 过 85% 或冷却只改派同档兄弟 k1a；只有按量/-fast 兄弟时 balance 不改派、冷却时 fac next --job 也不切去（${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}${k}）" $r

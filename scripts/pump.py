@@ -1081,15 +1081,20 @@ def choose_engine(root, job, spec, st):
         if f and f not in avoid_fams:
             avoid_fams.append(f)
     spec.pop("_named_switch", None)
-    orig = spec.get("engine") or ""
+    reason = spec.get("engine_reason") or ""
+    brief_orig = spec.get("engine") or ""
+    orig = brief_orig
+    rework_orig = False
     if spec.get("type") == "返工":
         ae = (st.get("author_engine") or {}).get(thing) or ""
         if not ae:
             auths = author_names(root, thing, spec, st)
             ae = auths[0] if auths else ""
         if ae:
+            if not (brief_orig and reason.strip()):
+                rework_orig = True
             orig = ae   # 返工回原作者那一家：它最清楚上一轮改到哪；冷却、FAC_AVOID 由下面照 beta 的规矩换
-    reason = spec.get("engine_reason") or ""
+    rework_orig = rework_orig or quota.rework_return_reason(reason)
     named_reason = bool(orig and reason.strip())
     only_that = "只有那家能做" in reason
     excluded = fault_exclusions(st, job)
@@ -1129,13 +1134,40 @@ def choose_engine(root, job, spec, st):
         elif s and s["max_used"] >= quota.HIGH_PCT and not priority and not named_reason:
             hard.append("额度85")
             labels.append("额度快用完（85%）")
+    can_balance = bool(orig) and not bad_judge and not avoided_engine(root, orig) \
+        and places.family(orig) not in excluded \
+        and not (places.family(orig) in ff and quota.cost_of(orig) == "免费") \
+        and not rework_orig
+
+    def family_balance():
+        if not can_balance:
+            return ""
+        bal = quota.balance_family_engine(root, role, orig, reason=reason, priority=priority)
+        chosen = bal.get("engine") or ""
+        if chosen and chosen != orig:
+            why = bal.get("note") or bal.get("why") or "同家族均衡"
+            spec["_named_switch"] = {"named": orig, "to": chosen, "why": why}
+            return chosen
+        return ""
+
     if orig and not hard:
         # 带理由点名的只是最近限过流不换（只在真用完、故障、避开、免费做砸时才换）
+        sib = family_balance()
+        if sib:
+            return sib
         return orig
-    alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(excluded), priority=priority,
+    sib = family_balance()
+    if sib:
+        return sib
+    alt_excl = list(excluded)
+    if orig and named_reason and not rework_orig and hard:
+        ofam = places.family(orig)
+        if ofam and ofam not in alt_excl:
+            alt_excl.append(ofam)   # 不兜底到同家族的按量档或 -fast 变体
+    alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(alt_excl), priority=priority,
                       thing=thing, demote_free=sorted(ff), avoid=avoid_fams)
     def remember(chosen):
-        if orig and chosen and chosen != orig:
+        if orig and chosen and chosen != orig and not rework_orig:
             why = "、".join(dict.fromkeys(labels)) or reason or "换人"
             spec["_named_switch"] = {"named": orig, "to": chosen, "why": why}
         return chosen
@@ -1143,7 +1175,7 @@ def choose_engine(root, job, spec, st):
         return remember(alt)
     if orig and not bad_judge and places.family(orig) not in excluded and not avoided_engine(root, orig) \
             and not (places.family(orig) in ff and quota.cost_of(orig) == "免费"):
-        if "额度95" not in hard:
+        if "额度95" not in hard and "额度85" not in hard:
             return orig
     return ""
 

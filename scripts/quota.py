@@ -5,9 +5,10 @@
       本机 ~/.config/factory/config（或环境变量）的 FAC_COST_<家> 盖过。
 额度：启动脚本 --quota，20 秒内打一行 JSON {"plan":...,"windows":[{"name","used_pct","resets_at"}],"left_usd":...}，
       查不了退 3；泵每 10 分钟查一次，存 ~/.config/factory/quota/<家>.json，超过 30 分钟不算数。
-选人：避开作者家、在歇的、并发满的 → 免费先（几家免费轮着来，不同模型优先岔开）→ 订阅按
-      “剩余比例 ÷ 离重置还剩的时间比例”最紧的窗口从大到小 → 按量最后；任何窗口用过 85% 只留给
-      优先/最前，95% 停派；查不到额度的按最近派过的件数排。FAC_PREFER 点名的仍最先，过 85% 让开。
+选人：避开作者家、在歇的、并发满的 → 免费先（几家免费轮着来，不同模型优先岔开）→ 订阅按家族和
+      归一化近期负载均衡穿插（同家族选最宽裕代表，健康无 quota 不饿死；最宽裕代表用到 70% 时排到
+      健康无 quota 订阅家族之后）→ 按量最后；任何窗口用过 85% 只留给优先/最前，95% 停派；
+      查不到额度的按最近派过的件数排。FAC_PREFER 点名的仍最先，过 85% 让开。
 作者：写过同一条分支的工人记成一组；“改动作者：”可以写空格隔开的几家，没写的从 tally 记录和 out-* 找全。
 """
 import datetime
@@ -35,6 +36,9 @@ QUERY_WAIT = 20              # 启动脚本 --quota 最多 20 秒
 JUDGE_ROLES = ("审查", "验收")
 HIGH_PCT = 85.0
 STOP_PCT = 95.0
+SUB_DEMOTE_PCT = 70.0
+FAMILY_BALANCE_DIFF = 5.0
+SINGLE_ACCOUNT_REASONS = ("单账号", "只用这个账号", "仅此账号")
 
 
 def fac_home():
@@ -177,11 +181,15 @@ def validate_quota(obj):
 
 
 def read_quota(engine, now=None, max_age=QUOTA_TTL):
-    """读这一家的额度文件，过期或坏的一律当查不到。"""
+    """读这一家的额度文件，过期或坏的一律当查不到。免费引擎不回退读非免费同家族账号的额度。"""
     now = time.time() if now is None else now
-    for name in (engine, places.family(engine) if engine else ""):
-        if not name:
-            continue
+    names = []
+    if engine:
+        names.append(engine)
+        fam = places.family(engine)
+        if fam and fam != engine and not (cost_of(engine) == "免费" and cost_of(fam) != "免费"):
+            names.append(fam)
+    for name in names:
         p = quota_path(name)
         try:
             st = os.stat(p)
@@ -753,6 +761,104 @@ def recent_counts(root, role):
     return {eng: (one(eng, role_rows), one(eng, all_rows)) for eng in list_engines()}
 
 
+def rework_return_reason(reason):
+    """理由本身说明这是返工回原作者，不是用户显式点名。"""
+    r = reason or ""
+    return ("回原作者" in r) or ("返工" in r and "原作者" in r)
+
+
+def _fmt_pct(x):
+    s = "{:.1f}".format(float(x))
+    return s[:-2] if s.endswith(".0") else s
+
+
+def _family_recent_counts(root, role):
+    role_rows = [r for r in _tally_rows(root, 400) if r.get("role") == role][-24:]
+    all_rows = _tally_rows(root, 60)
+    counts = {}
+    for idx, rows in ((0, role_rows), (1, all_rows)):
+        for r in rows:
+            e = r.get("engine") or ""
+            if not e:
+                continue
+            fam = places.family(e) or e
+            pair = counts.setdefault(fam, [0, 0])
+            pair[idx] += 1
+    return {fam: (pair[0], pair[1]) for fam, pair in counts.items()}
+
+
+def balance_family_engine(root, role, named, reason="", priority=False, now=None):
+    """点名同一家族里更宽裕的兄弟账号：没有显式锁定单账号，且兄弟明显更好时替派并给出说明。"""
+    now = time.time() if now is None else now
+    out = {"engine": named or "", "note": "", "why": ""}
+    if not named:
+        return out
+    if any(k in (reason or "") for k in SINGLE_ACCOUNT_REASONS):
+        return out
+    fam = places.family(named)
+    if not fam:
+        return out
+    try:
+        capped = placing.cap_full_engines()
+    except Exception:
+        capped = []
+    named_cost = cost_of(named)
+    named_fast = named.endswith("-fast")
+    sibs = [
+        g for g in list_engines()
+        if g != named and places.family(g) == fam
+        and cost_of(g) == named_cost
+        and (named_fast or not g.endswith("-fast"))
+    ]
+    if not sibs:
+        return out
+    counts = recent_counts(root, role)
+    avail = []
+    for g in sibs:
+        if avoided_engine(root, g):
+            continue
+        line, _kind, _until = engine_block_line(root, g, role=role, priority=priority, capped=capped, now=now)
+        if line:
+            continue
+        q = read_quota(g, now)
+        a, b = counts.get(g, (0, 0))
+        avail.append({"engine": g, "summary": quota_summary(q, now), "a": a, "b": b})
+    if not avail:
+        return out
+    known = [x for x in avail if x["summary"]]
+    if known:
+        known.sort(key=lambda x: (-x["summary"]["score"], x["summary"]["max_used"], x["a"], x["b"], x["engine"]))
+        best = known[0]
+    else:
+        avail.sort(key=lambda x: (x["a"], x["b"], x["engine"]))
+        best = avail[0]
+    named_s = quota_summary(read_quota(named, now), now)
+    named_line, named_kind, _until = engine_block_line(root, named, role=role, priority=priority, capped=capped, now=now)
+    named_bad = bool(named_line) and named_kind in ("cooling", "near", "capped", "quota85", "quota95", "trial")
+    na, nb = counts.get(named, (0, 0))
+    switch = bool(named_bad)
+    if not switch and named_s and named_s["max_used"] >= HIGH_PCT:
+        switch = True
+    if not switch and named_s and best["summary"]:
+        switch = round(named_s["max_used"] - best["summary"]["max_used"], 6) >= FAMILY_BALANCE_DIFF
+    if not switch and not named_s and not best["summary"]:
+        switch = (best["a"], best["b"]) < (na, nb)
+    if not switch:
+        return out
+    if named_s and best["summary"]:
+        note = "同家族均衡：{} 已用 {}% → 改派 {}（已用 {}%）".format(
+            named, _fmt_pct(named_s["max_used"]), best["engine"], _fmt_pct(best["summary"]["max_used"]))
+    elif named_s:
+        note = "同家族均衡：{} 已用 {}% → 改派 {}（额度查不到）".format(
+            named, _fmt_pct(named_s["max_used"]), best["engine"])
+    elif best["summary"]:
+        note = "同家族均衡：{} 额度查不到 → 改派 {}（已用 {}%）".format(
+            named, best["engine"], _fmt_pct(best["summary"]["max_used"]))
+    else:
+        note = "同家族均衡：{} 近期派工 {} 次 → 改派 {}（{} 次）".format(named, na, best["engine"], best["a"])
+    return {"engine": best["engine"], "note": note, "why": note}
+
+
 def _last_free_family(root):
     rows = _tally_rows(root, 400)
     for r in reversed(rows):
@@ -1066,22 +1172,42 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         same = 1 if last_free and fam == last_free else 0
         return (failed, a, b, same, g)
     tiers["免费"].sort(key=free_key)
-    sub_known, sub_unknown = [], []
+    by_fam = {}
     for g in tiers["订阅"]:
         q = read_quota(g, now)
         s = quota_summary(q, now)
         a, b = fam_count(g)
-        if s:
-            sub_known.append((-s["score"], a, b, g))
+        row = {"engine": g, "s": s, "a": a, "b": b, "fam": places.family(g) or g}
+        by_fam.setdefault(row["fam"], []).append(row)
+    fcounts = _family_recent_counts(root, role)
+    fam_order = []
+    for fam, rows in by_fam.items():
+        known_rows = [x for x in rows if x["s"]]
+        if known_rows:
+            known_rows.sort(key=lambda x: (-x["s"]["score"], x["s"]["max_used"], x["a"], x["b"], x["engine"]))
+            rep = known_rows[0]
         else:
-            sub_unknown.append((a, b, g))
-    sub_known.sort()
-    sub_unknown.sort()
-    tiers["订阅"] = [x[3] for x in sub_known] + [x[2] for x in sub_unknown]
-    for tier in ("免费", "按量"):
-        if tier == "免费":
-            continue
-        tiers[tier].sort(key=lambda g: (fam_count(g)[0], fam_count(g)[1], g))
+            rows.sort(key=lambda x: (x["a"], x["b"], x["engine"]))
+            rep = rows[0]
+        weight = 0.0
+        for x in rows:
+            if x["s"]:
+                weight += max(0.01, (100.0 - x["s"]["max_used"]) / 100.0)
+            else:
+                weight += 1.0
+        if weight <= 0:
+            weight = 0.01
+        fa, fb = fcounts.get(fam, (0, 0))
+        demote = 1 if (rep["s"] and rep["s"]["max_used"] >= SUB_DEMOTE_PCT and not priority) else 0
+        load = fa / weight
+        load_all = fb / weight
+        known_rank = 0 if rep["s"] else 1
+        score_key = -rep["s"]["score"] if rep["s"] else 0.0
+        used_key = rep["s"]["max_used"] if rep["s"] else 0.0
+        fam_order.append((demote, load, load_all, known_rank, score_key, used_key, fa, fb, rep["engine"], rep))
+    fam_order.sort(key=lambda x: x[:-1])
+    tiers["订阅"] = [x[-1]["engine"] for x in fam_order]
+    tiers["按量"].sort(key=lambda g: (fam_count(g)[0], fam_count(g)[1], g))
     order = ["免费", "订阅", "按量"]
     if free_failed:
         order = ["订阅", "免费", "按量"]
@@ -1291,15 +1417,47 @@ def main(argv):
         # 预览照泵的判断走（quota.pinned_wait）：不给别家、标准输出不打别家、退出码同“现在没有能派的”。
         # 验收/审查点名的又是作者那家、或被 FAC_AVOID 排掉的，泵不认这个点名、照常选别家，预览也一样
         named = meta.get("engine") or ""
+        reason = meta.get("reason") or ""
         authfams = {places.family(x) for x in authors or [] if x}
-        if named and only_that(meta.get("reason")) and not avoided_engine(args.root, named) \
-                and not (args.role in JUDGE_ROLES and places.family(named) in authfams):
-            line, _until = pinned_wait(args.root, args.role, named, meta.get("reason"), now=time.time())
+        notfams = {places.family(x) for x in (args.nots or []) if x}
+        named_ok = bool(named) and not avoided_engine(args.root, named) \
+            and places.family(named) not in notfams and named not in (args.nots or ()) \
+            and not (args.role in JUDGE_ROLES and places.family(named) in authfams)
+        if named and only_that(reason) and named_ok:
+            line, _until = pinned_wait(args.root, args.role, named, reason, now=time.time())
             if line:
                 print(wait_line(line), file=sys.stderr)
                 return 2
+            print("{}   （点名：{}）".format(named, reason))
+            return 0
+        no_fb = args.no_fallback
+        if named and reason.strip() and named_ok:
+            now = time.time()
+            try:
+                capped = placing.cap_full_engines()
+            except Exception:
+                capped = []
+            line, kind, _until = engine_block_line(args.root, named, role=args.role, priority=prio,
+                                                   author_fams=authfams, capped=capped, now=now)
+            hard = bool(line) and kind not in ("near", "quota85")
+            bal = {"engine": named, "note": "", "why": ""}
+            if not rework_return_reason(reason):
+                bal = balance_family_engine(args.root, args.role, named, reason=reason, priority=prio, now=now)
+            if not hard:
+                if bal.get("engine") and bal["engine"] != named:
+                    print("{}   （{}）".format(bal["engine"], bal.get("note")))
+                else:
+                    print("{}   （点名：{}）".format(named, reason))
+                return 0
+            if bal.get("engine") and bal["engine"] != named:
+                print("{}   （{}）".format(bal["engine"], bal.get("note")))
+                return 0
+            # 点名的硬挡了、又没有合规的同家族兄弟：兜底别跳去同家族的按量档或 -fast 变体
+            if not rework_return_reason(reason) and places.family(named):
+                args.nots = list(args.nots or []) + [named]
+                no_fb = True
         res = select_engine(args.root, args.role, typ=typ, nots=args.nots, fast=args.fast,
-                            priority=prio, job_thing=thing, no_single_fallback=args.no_fallback, authors=authors)
+                            priority=prio, job_thing=thing, no_single_fallback=no_fb, authors=authors)
         _print_msg(res.get("stderr"))
         if not res.get("engine"):
             if not list_engines():
