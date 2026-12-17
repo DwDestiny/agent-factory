@@ -6,6 +6,7 @@
 FAC_FLOW=off 回到 0.12 前的派工口径；显式设 FAC_WIDTH / FAC_SEATS 时按需加帽。
 """
 import fnmatch
+import glob
 import math
 import os
 import re
@@ -434,6 +435,66 @@ def split_guide():
 """
 
 
+def split_skill_file(root):
+    """单项目拆活 skill：.agents 优先，没有再回退 .claude；软链指到同一份不重复，最多取一份，匹配项目名优先。"""
+    root = os.path.abspath(root)
+    project = os.path.basename(root)
+    seen = set()
+    for base in (os.path.join(".agents", "skills"), os.path.join(".claude", "skills")):
+        exact = os.path.join(root, base, "split-" + project, "SKILL.md")
+        paths = []
+        if os.path.isfile(exact):
+            paths.append(exact)
+        for p in sorted(glob.glob(os.path.join(root, base, "split-*", "SKILL.md"))):
+            if os.path.abspath(p) != os.path.abspath(exact):
+                paths.append(p)
+        for p in paths:
+            real = os.path.realpath(p)
+            if real in seen:
+                continue
+            seen.add(real)
+            if os.path.isfile(p):
+                return p
+    return ""
+
+
+def split_skill_max_bytes():
+    try:
+        n = int(os.environ.get("FAC_SPLIT_SKILL_MAX_B", "4096"))
+        return n if n >= 0 else 4096
+    except ValueError:
+        return 4096
+
+
+def print_split_skill_note(root):
+    """fac split 末尾的单项目拆活要点：没有就指模板，有就按字节数提醒别长成散文墙。"""
+    path = split_skill_file(root)
+    if not path:
+        print("还没有单项目拆活 skill，可从 assets/examples/split-skill.md 建到 .agents/skills/split-<项目名>/SKILL.md，并在 .claude/skills/ 建相对软链")
+        return
+    rel = os.path.relpath(path, os.path.abspath(root)).replace(os.sep, "/")
+    print("本项目拆活要点（来自 `{}`）".format(rel))
+    limit = split_skill_max_bytes()
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = 0
+    if size > limit:
+        print("【提醒】项目拆活 skill 已超 4 KB，请先把能机械判定的条目升成 `.factory/brief-check.sh` 硬拦截脚本，再精简散文")
+        if limit != 4096:
+            print("当前上限 {} 字节（FAC_SPLIT_SKILL_MAX_B 可改）".format(limit))
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read().strip()
+    except OSError as e:
+        print("（读不到 {}：{}）".format(rel, e))
+        return
+    if size > limit and len(text) > 2000:
+        text = text[:2000].rstrip() + "\n……（后略，先精简）"
+    if text:
+        print(text)
+
+
 def cmd_types():
     sys.stdout.write(types_text())
     return 0
@@ -449,14 +510,15 @@ def cmd_split(root):
     rows = pump.scan_queue(root)
     if not rows:
         print("队列检查：没有任务书")
-        return 0
-    findings = inspect_rows(rows.values())
-    if findings:
-        print("队列检查：")
-        for line in findings:
-            print("- " + line)
     else:
-        print("队列检查：没看出太大、太碎、地盘重叠、缺判据")
+        findings = inspect_rows(rows.values())
+        if findings:
+            print("队列检查：")
+            for line in findings:
+                print("- " + line)
+        else:
+            print("队列检查：没看出太大、太碎、地盘重叠、缺判据")
+    print_split_skill_note(root)
     return 0
 
 
