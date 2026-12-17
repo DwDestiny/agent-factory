@@ -1126,12 +1126,33 @@ def choose_engine(root, job, spec, st):
         if s and s["max_used"] >= quota.STOP_PCT:
             hard.append("额度95")
             labels.append("额度用完（95%）")
-        elif s and s["max_used"] >= quota.HIGH_PCT and not priority and not named_reason:
+        elif s and s["max_used"] >= quota.HIGH_PCT and not priority:
             hard.append("额度85")
             labels.append("额度快用完（85%）")
+    can_balance = bool(orig) and not bad_judge and not avoided_engine(root, orig) \
+        and places.family(orig) not in excluded \
+        and not (places.family(orig) in ff and quota.cost_of(orig) == "免费")
+
+    def family_balance():
+        if not can_balance:
+            return ""
+        bal = quota.balance_family_engine(root, role, orig, reason=reason, priority=priority)
+        chosen = bal.get("engine") or ""
+        if chosen and chosen != orig:
+            why = bal.get("note") or bal.get("why") or "同家族均衡"
+            spec["_named_switch"] = {"named": orig, "to": chosen, "why": why}
+            return chosen
+        return ""
+
     if orig and not hard:
         # 带理由点名的只是最近限过流不换（只在真用完、故障、避开、免费做砸时才换）
+        sib = family_balance()
+        if sib:
+            return sib
         return orig
+    sib = family_balance()
+    if sib:
+        return sib
     alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(excluded), priority=priority,
                       thing=thing, demote_free=sorted(ff), avoid=avoid_fams)
     def remember(chosen):
@@ -1143,7 +1164,7 @@ def choose_engine(root, job, spec, st):
         return remember(alt)
     if orig and not bad_judge and places.family(orig) not in excluded and not avoided_engine(root, orig) \
             and not (places.family(orig) in ff and quota.cost_of(orig) == "免费"):
-        if "额度95" not in hard:
+        if "额度95" not in hard and "额度85" not in hard:
             return orig
     return ""
 
