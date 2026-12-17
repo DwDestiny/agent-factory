@@ -1821,6 +1821,10 @@ def plan_checks(root, st, thing, job, outcome, wt):
         files = []
     ui = any(UI_FILE_RE.search(f) for f in files) or bool(re.search(r"(?m)^需要：.*界面", brief))
     author = author_of(root, st, thing, job)
+    author_group = quota.collect_authors(root, thing=thing, wt=wt, extra="", st=st)
+    if author and author != "主会话" and author not in author_group:
+        author_group.append(author)
+    check_authors = " ".join(author_group) if author_group else author
     auto_cfg = os.environ.get("FAC_AUTO_REWORK")
     if auto_cfg is None or auto_cfg == "":
         auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
@@ -1850,7 +1854,7 @@ def plan_checks(root, st, thing, job, outcome, wt):
                 text = "角色：{}\n".format(step) + text
             x["source"] = "主控写好的"
         else:
-            text = gen_brief(root, thing, step, brief, files, wt, plan["author_out"], ui, author)
+            text = gen_brief(root, thing, step, brief, files, wt, plan["author_out"], ui, check_authors)
             x["source"] = "工厂生成"
         enqueue(root, names[0], text)
     return plan

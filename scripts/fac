@@ -155,7 +155,7 @@ quota_wait() {
 }
 # 额度用完时：有别家能接就马上换，不在 fac run 里原地等；理由写“只有那家能做”的等它恢复，不换
 quota_only_that() { [ -s "${b:-}" ] && grep -qE '^引擎：[[:space:]]*[^[:space:]]+[[:space:]].*只有那家能做' "$b"; }
-quota_alt() { python3 "$HERE/quota.py" alt --root "$ROOT" --role "$role" --engine "$eng" --brief "${b:-}" --wt "${wt:-}" --job "${job:-}" 2>/dev/null; }
+quota_alt() { python3 "$HERE/quota.py" alt --root "$ROOT" --role "$role" --engine "$eng" --brief "${b:-}" --wt "${FAC_SRC_WT:-${wt:-}}" --job "${job:-}" 2>/dev/null; }
 BK="${FAC_BACKUP_REMOTE:-backup}"
 # 内部记号：能把一件活真正跑起来（run、accept 收尾）的只有泵、调度室起的泵和 fac 自己；外面敲的转进队列（派活只留这一个入口）。
 # 记号是一张票：发的人把票号交给 FAC_INTERNAL 带过来，票在 <本机配置>/internal/<票号> 里写着给哪件活（泵发：pump.py 的 internal_ticket）；
@@ -2239,7 +2239,7 @@ accept)
   ev="$FD/$job/evidence-$ts"; guard_need_write "$ev" "证据目录写不了（软链接指到外面不行）"; mkdir -p "$ev"
   # 起止负载先在主控机各取一次攥着（load_cap），派完知道落在哪台机器上了再写 load.txt（load_lines）；派的时候把上一轮审查的阻断和中带上
   c0="$(load_cap)"
-  FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")$short_note" FAC_SAME_FAMILY="$samefam" fac_child "$job" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
+  FAC_SRC_WT="$src" FAC_REVIEW_ITEMS="$(prev_review "$(brkey "$src")")$short_note" FAC_SAME_FAMILY="$samefam" fac_child "$job" run "$eng" "$job" "$w" "$tmo" 验收; rc=$?
   c1="$(load_cap)"
   # 这一轮落在哪：最后一次选场所的结果（场所名、类型、连接、驱动、通道、占用）。没选上就是没派出去，没有执行机
   IFS=$'\x1f' read -r pl ty pconn pdrv pcx plf < <(python3 - "$FD/$job/out-$eng/placement.json" <<'PYSEL' 2>/dev/null
@@ -2250,8 +2250,8 @@ print("\x1f".join(str(s.get(k) or "") for k in ("name","type","conn","driver","c
 PYSEL
 )
   o="$FD/$job/out-$eng"; tok="$(cat "$FD/$job/round" 2>/dev/null)"
-  # 没派出去就被拦下的（77 材料读不到；2 闸门、用法）：不记台账、不算一轮没过，照原退出码交出去——泵按它认“改了任务书再来”，不当环境失败换场所重派
-  if { [ "$rc" = 77 ] && { [ -z "$pl" ] || [ -e "$o/not-sent" ]; }; } || { [ "$rc" = 2 ] && { [ -z "$tok" ] || [ -z "$pl" ]; }; }; then
+  # 没派出去就被拦下的（77 材料读不到；75 额度换家退回且未开工；2 闸门、用法）：不记台账、不算一轮没过，照原退出码交出去——泵按它认“改了任务书再来”或换家，不当环境失败/超时判没结论
+  if { [ "$rc" = 77 ] && { [ -z "$pl" ] || [ -e "$o/not-sent" ]; }; } || { [ "$rc" = 75 ] && [ -z "$tok" ]; } || { [ "$rc" = 2 ] && { [ -z "$tok" ] || [ -z "$pl" ]; }; }; then
     echo "== 验收 $job 没派出去（退出 ${rc}），不算一轮，原因在上面"; rmdir "$ev" 2>/dev/null
     safe_worktree_rm "$w" --force >/dev/null 2>&1 && git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null; exit "$rc"; fi
   # 证据只有一个出处：验收工作树的 _tmp/evidence/。fac accept 收尾搬进自己的证据目录；远端那份由驱动 pull 带回工作树
