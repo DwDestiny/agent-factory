@@ -14,6 +14,9 @@ o="$(PATH="$FACENG_SHIM:$PATH" pkill x 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '
 PATH="$FACENG_SHIM:$PATH" git status --short >/dev/null 2>&1; sr=$?
 [ -z "$gbad" ] && [ "$gr" = 0 ] && [ "$sr" = 0 ]; r=$?
 ok "沙箱禁用命令硬拦：git push/stash/reset --hard/checkout --/worktree prune|repair、pkill、killall 都非零退出并说替代做法，别的 git 命令照常放行 $gbad" $r
+hd="$(cat "$H/assets/templates/header.md")"
+has "$hd" 'git push' && has "$hd" 'git stash' && has "$hd" 'git reset --hard' && has "$hd" 'git checkout --' && has "$hd" 'pkill/killall'; r=$?
+ok "常设规则头点名禁用命令（没挂包装 shim 的工人也看得到）" $r
 
 # 2. 任务书：作者正文引用本地分支或 _ref/ 缺对应“材料：”行就拦；_ref/ 没提交进 HEAD 也拦（写 场所：本机 放行）；写对了放行
 mb="$T/ghmat"; mkdir -p "$mb"
