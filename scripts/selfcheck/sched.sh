@@ -1694,8 +1694,9 @@ with placing.lease_lock():
     placing.write_lease(dict(base,job="dhl2"))
 PYHL2
 bash "$F" health > "$T/h1" 2>&1; h1=$?; hh="$(cat "$T/h1")"
-[ "$h1" = "$h0" ] && has "$hh" '保留的占用：dhl（zcode，审查）在 fh，保留了 30 分钟：拉回或清理失败，待恢复' && has "$hh" 'FAC_WORKTREE=/nowhere/wt-dhl FAC_BRIEF=' && has "$hh" 'FAC_TMO=60 FAC_BASE=' && has "$hh" 'FAC_RECOVER=1 FAC_SAVE_WIP=1 FAC_LEASE_FILE=' && has "$hh" 'remote.sh pull' && has "$hh" 'release --path'; a=$?
-[ "$h1" = "$h0" ] && has "$hh" '保留的占用：dhl2（zcode，审查）在 fh，保留了 30 分钟' && has "$hh" '没有现成的拉回命令' && [ "$(printf '%s\n' "$hh" | grep -c '^保留的占用：')" = 2 ]; b=$?
+bash "$F" health --full > "$T/h1f" 2>&1; h1f=$?; hf="$(cat "$T/h1f")"
+[ "$h1" = "$h0" ] && [ "$h1f" = "$h0" ] && has "$hh" '【要处理】保留的占用：dhl（zcode，审查）在 fh，保留了 30 分钟：拉回或清理失败，待恢复' && ! has "$hh" 'FAC_WORKTREE=' && has "$hf" 'FAC_WORKTREE=/nowhere/wt-dhl FAC_BRIEF=' && has "$hf" 'FAC_TMO=60 FAC_BASE=' && has "$hf" 'FAC_RECOVER=1 FAC_SAVE_WIP=1 FAC_LEASE_FILE=' && has "$hf" 'remote.sh pull' && has "$hf" 'release --path'; a=$?
+[ "$h1" = "$h0" ] && has "$hh" '保留的占用：dhl2（zcode，审查）在 fh，保留了 30 分钟' && has "$hf" '没有现成的拉回命令' && [ "$(printf '%s\n' "$hh" | grep -c '保留的占用：')" = 2 ]; b=$?
 python3 - "$H" <<'PYHL3'
 import sys
 sys.path.insert(0,sys.argv[1]+"/scripts")
@@ -1703,9 +1704,9 @@ import placing
 for x in placing.read_leases():
     if x.get("job") in ("dhl","dhl2"): placing.release_lease(x["file"])
 PYHL3
-bash "$F" health > "$T/h2" 2>&1; h2=$?; ! has "$(cat "$T/h2")" '保留的占用' && [ "$h2" = "$h0" ]; c=$?
+bash "$F" health > "$T/h2" 2>&1; h2=$?; bash "$F" health --full > "$T/h2f" 2>&1; ! has "$(cat "$T/h2")" '保留的占用' && ! has "$(cat "$T/h2f")" '保留的占用' && [ "$h2" = "$h0" ]; c=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] || { echo "--19n health rc=${h0}/${h1}--"; grep -A3 '保留的占用' "$T/h1"; }
-ok "fac health 列出保留占用：哪件活、哪处、多久了、恢复命令（带 WIP、带登记文件），退出码不变" $a
+ok "fac health 默认一行列保留占用（哪件活、哪处、多久了、为什么），--full 给恢复命令（带 WIP、带登记文件），退出码不变" $a
 ok "登记里没记工作树的保留占用：说清没有现成命令，给出释放办法；释放后不再列" $(( b + c ))
 
 # 19n2. 照 fac health 打的恢复命令原样用 bash -c 跑（角色、活名、路径带中文，路径还带空格）：命令前面加 env，照抄真能跑起来
@@ -1728,7 +1729,7 @@ with placing.lease_lock():
 print(p)
 PYCN
 )"
-rcmd="$(bash "$F" health 2>/dev/null | grep '^  env FAC_.*remote\.sh pull$' | tail -1)"
+rcmd="$(bash "$F" health --full 2>/dev/null | grep '^  env FAC_.*remote\.sh pull$' | tail -1)"
 ( cd "$SP" && DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" ) > "$T/rcn.out" 2>&1; crc=$?
 [ -n "$rcmd" ] && has "$rcmd" 'env FAC_PLACE_CONN=' && [ "$crc" = 0 ] && has "$(cat "$T/rcn.out")" '恢复完成' && git -C "$WTCN" merge-base --is-ancestor "$cnsha" HEAD 2>/dev/null && [ "$(git -C "$WTCN" show HEAD:left-cn.txt 2>/dev/null)" = left-cn ] && [ ! -d "$DRH/fac/work/$JOBCN" ] && [ ! -e "$lcn" ]; a=$?
 [ "$a" = 0 ] || { echo "--19n2 rc=$crc lcn=$lcn rcmd=$rcmd--"; tail -12 "$T/rcn.out"; cat "$T/rcn.out" | head -5; }

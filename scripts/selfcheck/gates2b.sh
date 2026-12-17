@@ -243,9 +243,11 @@ grep -q '^结论文件名就是 verdict、不带扩展名（写成 verdict.txt�
 bash "$F" hold "$X" --done $'真机试登录 → 试过 → 做到\n真机再走一遍 → 试过 → 做到\n没走到的功能地图行：下单｜小程序入口 → 走过 → 做到' >/dev/null
 bash "$F" hold "$X" 实机走一遍 >/dev/null; land; has "$(cat "$T/o")" 有条件没兑现; ok "答应过的条件没兑现不合" $?
 bash "$F" hold "$X" --done '实机走一遍 → 走过了 → 做到' >/dev/null
-# fac health 把挂着的几条条件接成一行，用全角分号隔开：tr 按字节切，三字节的全角分号只剩头一个字节，是乱码（负向核对：换回 tr '\n' '；'，这行对不上，红）
+# fac health 默认只报挂着的条件计数（一屏可读），--holds 逐条分行展开，全角标点不错乱（负向核对：默认铺开条件原文或 --holds 不展开都红）
 bash "$F" hold "$X" 实机下单 >/dev/null; bash "$F" hold "$X" 再看一眼退款 >/dev/null
-[ "$(bash "$F" health 2>/dev/null | grep '^挂着的条件：factory-x：')" = "挂着的条件：factory-x：实机下单；再看一眼退款" ]; ok "fac health 挂着的几条条件接成一行，全角分号不乱码" $?
+hd="$(bash "$F" health 2>/dev/null)"; hl="$(bash "$F" health --holds 2>/dev/null)"
+has "$hd" '挂着的条件：1 个活跃分支共 2 条（fac health --holds 展开）' && ! has "$hd" 'factory-x：实机下单' && has "$hl" '  factory-x：实机下单' && has "$hl" '  factory-x：再看一眼退款' && ! printf '%s' "$hl" | grep -q $'\xef\xbf\xbd'
+ok "fac health 默认报挂着的条件计数，--holds 逐条分行展开（全角标点不乱码）" $?
 bash "$F" hold "$X" --done $'实机下单 → 做了 → 做到\n再看一眼退款 → 看了 → 做到' >/dev/null
 # 条件按分支记：工作树、分支删了还能看、能挂、能退；旧记录（holds/<分支键>）认得到（负向核对：先删工作树和分支再操作，路径式写法会红）
 mk hb hb; bash "$F" hold wt-hb 实机下单 >/dev/null; bash "$F" hold wt-hb 再看一眼退款 >/dev/null; bash "$F" hold wt-hb --release 装上新版看一眼 >/dev/null
@@ -255,7 +257,7 @@ bash "$F" hold factory/hb 补一条 >/dev/null; c=$?; grep -qx 补一条 _tmp/fa
 bash "$F" hold factory/hb --done $'实机下单 → 做了 → 做到\n再看一眼退款 → 看了 → 做到\n补一条 → 做了 → 做到\n装上新版看一眼 → 看了 → 做到' >/dev/null; e=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ ! -e _tmp/factory/holds/factory-hb ] && [ ! -e _tmp/factory/holds/factory-hb.release ]; ok "条件按分支记：工作树和分支都删了，还能看、能挂、能逐条退" $?
 rm -f _tmp/factory/holds/factory-old; echo 旧条件原话 > _tmp/factory/holds/factory-old
-bash "$F" health > "$T/o" 2>&1; grep -q '^挂着的条件：factory-old：旧条件原话$' "$T/o"; a=$?
+bash "$F" health --holds factory-old > "$T/o" 2>&1; has "$(cat "$T/o")" 'factory-old：旧条件原话'; a=$?
 bash "$F" hold factory/old --done '旧条件原话 → 做了 → 做到' >/dev/null; b=$?; [ $a = 0 ] && [ $b = 0 ] && [ ! -e _tmp/factory/holds/factory-old ]; ok "旧记录（holds/分支键）读得到，自动认到分支上，能退" $?
 # --done 逐条对照原话：漏一条、改一个字、没写做到/没做到、空格理由、没写去向都拒，记录不动（负向核对：每条坏输入都真跑，并 cmp 原记录）
 mk hd hd; bash "$F" hold wt-hd 条件甲 >/dev/null; bash "$F" hold wt-hd 条件乙 >/dev/null; cp _tmp/factory/holds/factory-hd "$T/hd.bak"
