@@ -481,7 +481,7 @@ def main(argv):
         for r in rows:
             rec = dict((names[j] if j < len(names) else str(j), r[j] if j < len(r) else "")
                        for j in range(max(len(names), len(r))))
-            name = rec.get("工人", "")
+            name = rec.get("工人", "").rstrip("：:")
             status = rec.get("状态", "")
             billing = rec.get("计费", "")
             path = rec.get("启动脚本", "")
