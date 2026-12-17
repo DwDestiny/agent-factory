@@ -2221,7 +2221,16 @@ accept)
   w="$ROOT/_tmp/wt-acc-$job"; ts="$(date +%m%d-%H%M%S)-$$"
   [ -f "$FD/running/$job-$eng" ] && kill -0 "$(cut -f1 "$FD/running/$job-$eng")" 2>/dev/null && die "这件验收正在跑"
   [ ! -L "$w" ] || die "验收工作树是软链接（${w}）：不删、不建，先换真目录"
-  [ -d "$w" ] && { safe_worktree_rm "$w" || die "上一轮验收目录里有没提交的东西，先看一眼：$w"; }
+  if [ -d "$w" ]; then
+    if ! safe_worktree_rm "$w"; then
+      swr="$(python3 "$HERE/placing.py" guard --root "$ROOT" --op delete --path "$w" 2>&1 || :)"
+      case "$swr" in
+        *看不清*)   # 进程看不全（没 /proc、lsof 也列不出）：不删也不复用上一轮的树，另开一棵，旧的原样留着
+          w="$ROOT/_tmp/wt-acc-$job-$ts"; [ ! -e "$w" ] && [ ! -L "$w" ] || die "验收工作树路径被占了：$w";;
+        *) die "上一轮验收目录里有没提交的东西，先看一眼：$w";;
+      esac
+    fi
+  fi
   guard_need_write "$w" "验收工作树写不了（软链接指到外面不行）"
   git -C "$ROOT" rev-parse -q --verify "refs/heads/acc/$job" >/dev/null && git -C "$ROOT" branch -m "acc/$job" "acc/$job-old-$ts"
   git -C "$ROOT" worktree add -q -b "acc/$job" "$w" "$sha" || die "建不出验收工作树"

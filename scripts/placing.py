@@ -2304,7 +2304,7 @@ def boundary_roots(root, remote=False):
 
 
 def _proc_cwds():
-    """所有进程的工作目录（真路径）：有 /proc 用 /proc，没有（macOS）用 lsof；列出来连自己都不在里面、两样都没有，返回 None（看不清，按有人在用算）。"""
+    """所有进程的工作目录（真路径）：有 /proc 用 /proc，没有（macOS）用 lsof；两样都列不出东西就返回 None（看不清，按有人在用算）。"""
     me = str(os.getpid())
     if os.path.isdir("/proc/self"):
         out = []
@@ -2323,19 +2323,26 @@ def _proc_cwds():
                 continue
             out.append(os.path.realpath(c[:-10] if c.endswith(" (deleted)") else c))
         return out
+    lsof = shutil.which("lsof") or next((p for p in ("/usr/sbin/lsof", "/usr/bin/lsof") if os.path.isfile(p)), "")
+    if not lsof:
+        return None
     try:
-        p = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=10)
+        p = subprocess.run([lsof, "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    out, cur, pids = [], "", set()
+    out, pids = [], set()
     for line in (p.stdout or "").splitlines():
         if line.startswith("p"):
-            cur = line[1:]
-            pids.add(cur)
+            pids.add(line[1:])
         elif line.startswith("n") and line[1:]:
             out.append(os.path.realpath(line[1:]))
-    if me not in pids:
-        return None   # lsof 没列到自己（/proc 看不见之类）：看不清，留着
+    if not pids:
+        return None   # lsof 什么都没列出来：看不清，留着
+    # lsof 有时不列自己；自己此刻的 cwd 是知道的，补上，别把能看清的当成看不清
+    try:
+        out.append(os.path.realpath(os.getcwd()))
+    except OSError:
+        pass
     return out
 
 
