@@ -63,7 +63,7 @@ while [ $i -lt $n ]; do
     worktree)
       case "$a" in
         -*) ;;
-        prune|repair) deny "git worktree $a" "别动共享工作树记录；要对照基线用 git worktree add 建临时工作树，收尾用 git worktree 的 remove <路径>。";;
+        prune|repair) deny "git worktree $a" "别动共享工作树记录；要对照基线用 git worktree add 建临时工作树，收尾用 git worktree remove <路径>。";;
         *) ;;
       esac;;
     *) ;;
