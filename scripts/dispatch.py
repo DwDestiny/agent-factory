@@ -93,10 +93,17 @@ def proj_name(root):
 
 def atomic_write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    tmp = "{}.{}.{}.tmp".format(path, os.getpid(), time.time_ns())   # 并发写同一处（alive、shares 等）时各写各的临时文件，别互相换走/删掉
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def read_projects():
@@ -182,10 +189,6 @@ def append_running_sample(now=None):
         try:
             atomic_write(running_path(), text)
         except OSError:
-            try:
-                os.unlink(running_path() + ".tmp")
-            except OSError:
-                pass
             return False
         return True
     except Exception:
@@ -1079,11 +1082,18 @@ WantedBy=default.target
 """.format(python3, os.path.abspath(__file__), " ".join(env_parts))
     path = unit_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    tmp = "{}.{}.{}.tmp".format(path, os.getpid(), time.time_ns())
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     os.chmod(path, 0o600)
     return skipped
 
