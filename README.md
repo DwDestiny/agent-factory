@@ -154,6 +154,9 @@ $ fac accept split-acc claude wt-split
 | 查了半天被掐断，什么都没留下 | **查到一条记一条**，断了也在（本机跑的） |
 | 写到一半到点或被停 | 先停干净工人，**剩余改动收成 WIP 提交**，交接清单写清下一步 |
 | 工人那边模型下架、登录失效、服务器出错 | **自动换一家接着做**，不用你盯着 |
+| 验收没过，停下来等你派返工 | **自动返工**：泵把验收、审查的意见合成一份返工任务书，派回作者接着改 |
+| 几件活同时改同一个目录，合的时候打架 | **按类型派活**：任务书写类型、地盘、预估，地盘重叠的排队，同时在做的有宽度上限 |
+| 工人做界面，你说不清想要什么样 | 工人能**生图**先出概念图；`fac ui shots` 把各页各状态截下来量数，进证据包 |
 | 做了半天，不是你要的 | **先说清楚再开工**，没说清不派人写 |
 | 功能一件件都验过，合起来给人用还是别扭 | 每版发之前**扮成各种用户走一遍**，清单先给你看 |
 | 发出去才发现目录乱、装不上 | **发布前体检**，再有人从头装一遍 |
@@ -291,6 +294,7 @@ npx github:DwDestiny/agent-factory
 | 开一条新分支 | `fac wt <名字>`，建在 `_tmp/wt-<名字>` |
 | 派人写 | 任务书开头几行写角色、时限（引擎默认不写，点名要带理由），`fac add <活名>` 放进队列（`fac run` 是旧写法，敲了也转进队列，退出 64） |
 | 等结果，空出位子自动派下一件 | `fac pump` |
+| 看活的类型表、怎么拆活 | `fac types`、`fac split` |
 | 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on`；`fac dispatch status` 看谁在跑、在排（在等什么）、在等额度 |
 | 换人验 | 验收任务书头部写 `角色：验收`、`作者工作树：<工作树>`，`fac add <活名>` |
 | 验过后又改了几行 | 验收任务书头部加一行 `短验收：是`，`fac add <活名>` |
@@ -302,6 +306,7 @@ npx github:DwDestiny/agent-factory
 | 查目标说清楚没有 | `fac goal` |
 | 给仓库做体检 | `fac repo` |
 | 发版前体验过没过 | `fac trial` |
+| 截界面图、量数，进证据包 | `fac ui shots` 按页面清单（`ui.json`）截各页、各状态、各宽度；`fac ui` 列出全部界面工具 |
 | 看本机能用哪些工人，记下你定的 | `fac agents`、`fac agents use <名字…>` |
 | 给工厂提 issue（默认只预览） | `fac issue <草稿> [--send]` |
 | 发布前放行 | `fac ready <审查活名>` |
@@ -318,13 +323,17 @@ npx github:DwDestiny/agent-factory
 
 活放在哪跑：泵从队列派活时，从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：任务书头部写 `场所：名` 限定一处，或 `FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 
+**按类型派活**：任务书头部还能写六行：类型、地盘、预估、风险、急、批（`fac types` 看类型表，`fac split` 照七步拆活）。地盘重叠的排队，同时在做的主活有宽度上限（缺省 5，`FAC_WIDTH` 改），预估超过 60 分钟的作者活不收，先派一件开路活；时限任务书写了算数，没写才按类型给。验收判了没过，泵自动把验收、审查两边的意见合成返工任务书派回作者，不用你接手。`FAC_FLOW=off` 回到老做法。
+
+**界面和生图**：`fac ui shots` 按页面清单把各页、各状态、各宽度截下来，写截图和量数（`manifest.json`、`measure.json`）进证据包。任务书写“需要：生图”，fac 在主控机沙箱外面起一个转发，工人只拿到一次性令牌和本机回环地址，生图的密钥不进沙箱。
+
 项目 origin 在公司内部代码平台上、而某个场所插件是自己去 origin 拉代码的（meta 写 `needs_origin=yes`）：那边没有凭据、拉不到，默认不派过去。要用你自己 GitHub 账号下的私有仓库中转，得你点头：`fac resources --grant relay-github=yes --relay-ack "<你同意时说的话>"`（原话和时间记进 `~/.config/factory/policy.ack`；手工改 policy 写的 yes 不算开），随时 `fac resources --grant relay-github=no` 关掉。代码会离开公司的代码平台，开之前自己确认公司允不允许；用完会删分支，但删分支不等于彻底抹掉。`fac health` 会列中转仓里还剩几条分支，满 3 天提醒清掉。接法见 [`scripts/places/README.md`](scripts/places/README.md)。
 
 干完自动清理，磁盘和 inode 别用光：每件活的临时文件关在它自己的目录里（本机在 `_tmp/factory/<活名>/out-<工人>/tmp`，远程在 `~/fac/out/<活名>/tmp`），活一结束就删；远程的结果拉回、核对过以后，`~/fac/out/<活名>` 和 `~/fac/work/<活名>` 一起删，拉回失败、等恢复的留着，恢复成功再删。每次往远程派工前顺手扫一遍：几天没动、没人在用、主控机上没有它的占用登记、工作目录没有未提交改动、没有被忽略的文件（`node_modules` 这类依赖缓存不算）、也没有没推回的提交的残留才删，有一样说不准就留下并说一句；只删这台主控机自己派的（结果目录里记着随机生成的主控机编号），别的机器派的不碰，没有标记的老目录满 14 天才动；裸仓库里过期的 `fac/mat-<提交号>` 材料分支也删。保留天数 `FAC_KEEP_DAYS`（缺省 3）。磁盘剩余、inode 剩余低于下限的场所不派（`FAC_DISK_MIN` 缺省 5G，`FAC_INODE_MIN` 缺省 10%），`fac health` 把本机和各处的这两样都列出来，低于下限标【要处理】。
 
 `fac` 读的是主检出的 `.factory`：主检出停在别的分支、`.factory` 有没入库的文件，或和 `origin` 上的主线不一致时，`fac health` 会报，派作者和合并会拦；只有运行态 `queue/`、`pump/` 不用入库，被 `.gitignore` 排除的其他 `.factory` 文件照样算没入库。确要绕过，每次都要带 `FAC_FACTORY_MISMATCH=理由`；队列派的活在任务书头部写一行 `绕过：项目配置 <理由>`，只对这一件、这一版有效，验收、审查、合并、发版的闸不开。公开仓库里 `.factory` 不进 Git、只放本地的，你点头后跑一次 `fac factory local --ack <你的原话>`：以后不和主线比，只查本地那份齐不齐；`fac factory` 列出来，`fac factory rm` 撤掉。
 
-接别的 AI 工具只要写一个小脚本，见 [scripts/engines/README.md](scripts/engines/README.md)。不在 GitHub 上的项目也能用，见 [assets/templates/project-rules.md](assets/templates/project-rules.md)。
+接别的 AI 工具只要写一个小脚本（沙箱、转发这些共用的部分在 `engine-lib.sh`），见 [scripts/engines/README.md](scripts/engines/README.md)。不在 GitHub 上的项目也能用，见 [assets/templates/project-rules.md](assets/templates/project-rules.md)。
 
 ## 同一个坑，不踩第三次
 
@@ -360,7 +369,7 @@ npx github:DwDestiny/agent-factory
 - macOS 刚支持：自检每次都在 macOS 上跑，真活由贡献者在自己的 Mac 上走通过。
 - 没有 systemd 的环境（比如 macOS、容器）能跑，但不限制工人占多少资源。沙箱脚本也只能在 Linux 上用。
 - 开工前的三步刚加上，还没有真实项目从头走完。
-- 版本规划、发版前体验和“需求进来先全局评审”刚加上。体验的做法在一个真实项目上手动走过一次，命令和检查是这一版才有的。
+- 版本规划、发版前体验和“需求进来先全局评审”刚加上。按类型派活、自动返工、界面截图和生图也是这一版新加的；截图要本机装了 Chrome 或 Chromium。体验的做法在一个真实项目上手动走过一次，命令和检查是这一版才有的。
 - 巡园（`fac sweep`）只在本机跑：它要读本机的台账和过程记录，本机忙就排队。没交结果的不算巡过。
 - Codex、Antigravity 当主管时，不读会话历史做技能统计。巡园时在当前会话核对用户纠正、记入台账后用 `fac said --reviewed` 确认。
 - 三道审查刚加上，发布前的放行要在发布前自己跑 `fac ready`，或写进项目的发布脚本；直接发布拦不住。

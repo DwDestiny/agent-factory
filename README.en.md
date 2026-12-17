@@ -162,6 +162,9 @@ That last question is the valuable part. Passing tests would never tell you that
 | A long review gets cut off and leaves nothing | **Findings are saved as they come** (for work run on this machine) |
 | Work is stopped or times out midway | The worker is stopped cleanly, **uncommitted work becomes a WIP commit**, and a handover note says where to continue |
 | A worker's model is retired, its login expires, or its server fails | **Another worker takes over automatically**, and nobody has to watch |
+| A failed acceptance sits there until you hand out the rework | **Automatic rework**: the pump merges the acceptance and review findings into one rework brief and sends it back to the author |
+| Several jobs edit the same folder and collide at merge time | **Dispatch by type**: briefs carry a type, a territory and an estimate; overlapping territories queue, and concurrent main work has a width limit |
+| A worker builds a UI and you can't describe what you want | Workers can **generate images** for a concept first; `fac ui shots` captures every page and state with measurements for the evidence pack |
 | Hours of work, and it isn't what you wanted | **Agree on the goal first**, or nobody starts coding |
 | Every piece was checked, yet the whole thing is still awkward to use | **Different kinds of user try each version** before it ships, and you see the list first |
 | You publish, then notice the mess | **A checkup before publishing**, plus a fresh install by someone new |
@@ -299,6 +302,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Start a branch | `fac wt <name>`, created in `_tmp/wt-<name>` |
 | Have an AI write it | Put role and time limit in the first lines of the brief (leave engine out by default; name one only with a reason), then `fac add <task>` (`fac run` is the old spelling: it now only queues the job, exit 64) |
 | Queue jobs and fill free slots automatically | `fac pump` |
+| See the task types and how to split work | `fac types`, `fac split` |
 | Share one machine fairly between projects | `fac dispatch join` in each project, then `fac dispatch on` |
 | Have another AI check it | In the acceptance brief header write `角色：验收` and `作者工作树：<worktree>`, then `fac add <task>` |
 | Check a few lines changed after approval | Add `短验收：是` to the acceptance brief header, then `fac add <task>` |
@@ -310,6 +314,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Check whether the goal is clear | `fac goal` |
 | Give the repository a checkup | `fac repo` |
 | Check the pre-release trial | `fac trial` |
+| Capture UI screenshots and measurements for the evidence pack | `fac ui shots` captures every page, state and width from the page list (`ui.json`); `fac ui` lists all UI tools |
 | See which workers this machine has, record your choice | `fac agents`, `fac agents use <names…>` |
 | File an issue for the factory (preview by default) | `fac issue <draft> [--send]` |
 | Clear a release for publishing | `fac ready <review task>` |
@@ -326,13 +331,17 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 
 Where a job runs: when the pump dispatches a job from the queue it picks automatically among the places you have registered and authorized (this machine, remote worker machines, shared machines). Once placed it prints one line saying where the job went, by which rule, under which grant, why the other places were ruled out, and how to change it; while it waits in the queue it says what it is waiting for and which position it holds. To change: `FAC_LOCAL_RUN=on` keeps jobs on this machine, `FAC_HOST=<name>` pins one place, `FAC_PLACE_DENY=<name,type,*>` forbids places; a remote machine needs “自动” (auto) for that worker in `migrate`. Preview with `fac plan <task> <worker> <role>`.
 
+**Dispatch by type**: a brief header can carry six more lines: type, territory, estimate, risk, urgent and batch (`fac types` shows the table, `fac split` walks the seven steps). Jobs with overlapping territories queue, concurrent main work has a width limit (5 by default, change with `FAC_WIDTH`), and author work estimated above 60 minutes is refused: send a scouting job first. A time limit written in the brief wins; only a missing one comes from the type. When acceptance fails, the pump merges the findings from both sides into a rework brief and sends it back to the author without you. `FAC_FLOW=off` restores the old behaviour.
+
+**UI and images**: `fac ui shots` captures every page, state and width from the page list and writes screenshots and measurements (`manifest.json`, `measure.json`) into the evidence pack. A brief that says `需要：生图` makes fac start a relay outside the lead machine's sandbox: the worker gets only a one-time token and a loopback address, and the image key never enters the sandbox.
+
 When the project's origin is on a company-internal code platform and a place plugin fetches from origin itself (meta says `needs_origin=yes`), that side has no credentials and cannot fetch, so by default no job is sent there. To relay through a private repository under your own GitHub account you have to agree first: `fac resources --grant relay-github=yes --relay-ack "<what you said when you agreed>"` (the quote and the time go into `~/.config/factory/policy.ack`; a `yes` hand-edited into `policy` does not count as on); turn it off any time with `fac resources --grant relay-github=no`. The code leaves the company's code platform, so check that your company allows it before turning it on; branches are deleted when done, but deleting a branch is not the same as erasing it. `fac health` lists how many branches of this project are still in the relay repository and reminds you to clean up once they are 3 days old. See [`scripts/places/README.md`](scripts/places/README.md).
 
 Cleanup after every job, so disk and inodes don't run out: each job's temporary files live in its own directory (`_tmp/factory/<job>/out-<worker>/tmp` on this machine, `~/fac/out/<job>/tmp` on a remote machine) and are deleted as soon as the job ends. On a remote machine, once the results are pulled back and checked, `~/fac/out/<job>` and `~/fac/work/<job>` go together; after a failed pull, or while a recovery is pending, they stay and go once the recovery succeeds. Before every dispatch to a remote machine it sweeps leftovers: only those untouched for days, not used by any process, with no lease on the controller, and with no uncommitted changes, no ignored files (dependency caches such as `node_modules` do not count) and no unpushed commits in the work directory are deleted; if anything is unclear it is kept and said. Only leftovers dispatched by this same controller are swept (the result directory records a random controller id); another controller's are left alone, and old directories without that mark wait 14 days. Expired `fac/mat-<commit>` material branches in the bare repository go too. Days to keep: `FAC_KEEP_DAYS` (default 3). A place whose free disk or free inodes are under the floor takes no jobs (`FAC_DISK_MIN` default 5G, `FAC_INODE_MIN` default 10%), and `fac health` lists both for this machine and every place, flagging anything under the floor.
 
 `fac` reads `.factory` from the main checkout. If that checkout is on another branch, `.factory` has files not committed into the repository, or it differs from the main branch on `origin`, `fac health` reports it and author dispatch and merging stop. Only runtime state under `queue/` and `pump/` is exempt; other `.factory` files still count as uncommitted even when `.gitignore` excludes them. To bypass once, set `FAC_FACTORY_MISMATCH=<reason>`. For a queued job, put `绕过：项目配置 <reason>` in the brief header: it covers that job and that version of the brief only, and never opens the acceptance, review, merge or release gates. In a public repository where `.factory` stays local and out of Git, agree once and run `fac factory local --ack <your words>`: from then on it is not compared with the main branch, only checked for missing files. `fac factory` lists these projects and `fac factory rm` withdraws one.
 
-Adding another AI tool takes one small script: see [scripts/engines/README.md](scripts/engines/README.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
+Adding another AI tool takes one small script (the shared sandbox and relay parts live in `engine-lib.sh`): see [scripts/engines/README.md](scripts/engines/README.md). Projects outside GitHub work too: see [assets/templates/project-rules.md](assets/templates/project-rules.md). Both are in Chinese.
 
 ## Never the same hole three times
 
@@ -368,7 +377,7 @@ The acceptance part is adapted from pstack's `create-verification-skill` and `ma
 - macOS support is new. The self-check runs on macOS every time; real jobs have only been run by a contributor on their own Mac.
 - Without systemd (on macOS or in a container, say) it still runs, but can't cap how many resources workers use. The sandbox script is Linux only.
 - The planning steps are new. No real project has gone through all of them yet.
-- Version plans, the pre-release trial and the requirement review are new. We ran the trial by hand once on a real project; the command and the check arrive in this version.
+- Version plans, the pre-release trial and the requirement review are new. We ran the trial by hand once on a real project; the command and the check arrive in this version. Dispatch by type, automatic rework, UI screenshots and image generation are new in this version too; screenshots need Chrome or Chromium on the machine.
 - The sweep (`fac sweep`) runs on this machine only: it reads the local ledger and job records, and queues when the machine is busy. A sweep that produced no result does not count.
 - With Codex or Antigravity as the lead, history-based skill usage is unavailable. During a sweep, review corrections in the current conversation, record them and confirm with `fac said --reviewed`.
 - The three reviews are new. Before publishing, run `fac ready` yourself or put it in your release script; nothing stops a direct publish.
