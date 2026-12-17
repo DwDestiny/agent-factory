@@ -126,3 +126,71 @@ printf '正文\n' > "$T/zero.body"; date +%s > _tmp/factory/last-sweep   # 让�
 FAKE_MAIN=success TMPDIR="$T" bash "$F" land _tmp/wt-zero 零提交分支 "$T/zero.body" > "$T/hzl" 2>&1; c=$?
 [ "$zrc" = 0 ] && [ "$hrc2" = 0 ] && [ "$a" = 0 ] && [ -f _tmp/factory/holds/factory-zero ] && [ ! -e _tmp/factory/holds/archive/factory-zero ] && [ "$b" = 0 ] && has "$(cat "$T/hzh")" 'factory-zero：零提交分支条件' && [ "$c" != 0 ] && has "$(cat "$T/hzl")" '有条件没兑现：零提交分支条件' && [ -z "$(git rev-list origin/main --grep=零提交分支)" ]
 ok "从主线新开的 0 提交分支挂条件：health 不误归档（仍在 holds/，archive/ 没有），--holds 可见，land 仍被这条条件拦住" $?
+
+# 7. TTY + TERM=dumb（不设 NO_COLOR）也不上色：输出健康内容但不出 ESC[
+python3 - "$T/hdumb" "$F" "$T" <<'PYD'
+import os, pty, subprocess, sys
+out, fac, tmp = sys.argv[1:4]
+m, s = pty.openpty()
+env = dict(os.environ, FAKE_MAIN="success", TMPDIR=tmp, TERM="dumb")
+env.pop("NO_COLOR", None)
+p = subprocess.Popen(["bash", fac, "health"], stdin=subprocess.DEVNULL, stdout=s, stderr=s, cwd=os.getcwd(), env=env)
+os.close(s)
+buf = b""
+while True:
+    try:
+        d = os.read(m, 65536)
+    except OSError:
+        break
+    if not d:
+        break
+    buf += d
+os.close(m)
+rc = p.wait()
+open(out, "wb").write(buf)
+want = "挂着的条件".encode()
+sys.exit(0 if rc == 0 and want in buf and b"\x1b[" not in buf else 1)
+PYD
+ok "fac health 在 TTY + TERM=dumb（未设 NO_COLOR）下输出健康内容且无 ANSI 转义序列" $?
+
+# 8. 0 条保留项时 --holds 和 --holds --release 的空态文案
+mkdir -p "$T/hsave"
+mv _tmp/factory/holds "$T/hsave/holds"
+for f in _tmp/factory/release-*.tsv; do [ -e "$f" ] && mv "$f" "$T/hsave/"; done
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health --holds > "$T/hempty1" 2>&1; a=$?
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health --holds --release > "$T/hempty2" 2>&1; b=$?
+mv "$T/hsave/holds" _tmp/factory/holds
+for f in "$T/hsave"/release-*.tsv; do [ -e "$f" ] && mv "$f" _tmp/factory/; done
+[ "$a" = 0 ] && [ "$(cat "$T/hempty1")" = '没有挂着的条件' ] && [ "$b" = 0 ] && [ "$(cat "$T/hempty2")" = '没有挂着的发版前条件' ]
+ok "fac health --holds 和 --holds --release 在 0 条保留项时输出清晰空态文案" $?
+
+# 9. dispatch 未知选项一律退 2 且无副作用（不登记/不退登/不装单元/不起常驻）
+DP="$HOME/.config/factory/dispatch"; mkdir -p "$DP"
+ZP="$T/zj"; mkdir -p "$ZP"; git -C "$ZP" init -q
+d_bad=0
+chk_d() { { [ "$1" = 2 ] && has "$2" '用法：fac dispatch'; } || d_bad=1; }
+rm -f "$DP/projects"
+o="$(cd "$ZP" && FAKE_MAIN=success TMPDIR="$T" bash "$F" dispatch join --bogus 2>&1)"; r=$?
+chk_d "$r" "$o"; [ ! -e "$DP/projects" ] || d_bad=1
+printf '%s\n' "$(cd "$ZP" && pwd -P)" > "$DP/projects"; cp "$DP/projects" "$T/proj.before"
+o="$(cd "$ZP" && FAKE_MAIN=success TMPDIR="$T" bash "$F" dispatch leave --bogus 2>&1)"; r=$?
+chk_d "$r" "$o"; cmp -s "$DP/projects" "$T/proj.before" || d_bad=1
+o="$(cd "$ZP" && FAKE_MAIN=success TMPDIR="$T" bash "$F" dispatch health --bogus 2>&1)"; r=$?
+chk_d "$r" "$o"
+UNIT="$HOME/.config/systemd/user/factory-dispatch.service"; mkdir -p "$HOME/.config/systemd/user"; rm -f "$UNIT"
+o="$(cd "$ZP" && FAKE_MAIN=success TMPDIR="$T" bash "$F" dispatch on --bogus 2>&1)"; r=$?
+chk_d "$r" "$o"; [ ! -e "$UNIT" ] || d_bad=1
+printf '[Unit]\n' > "$UNIT"
+o="$(cd "$ZP" && FAKE_MAIN=success TMPDIR="$T" bash "$F" dispatch off --bogus 2>&1)"; r=$?
+chk_d "$r" "$o"; [ -f "$UNIT" ] && [ "$(cat "$UNIT")" = '[Unit]' ] || d_bad=1
+rm -f "$UNIT"
+o="$(cd "$ZP" && FAKE_MAIN=success TMPDIR="$T" "$H/scripts/compat/timeout" 5 bash "$F" dispatch run --bogus 2>&1)"; r=$?
+chk_d "$r" "$o"; [ ! -e "$HOME/.config/factory/dispatch/alive" ] || d_bad=1
+rm -f "$DP/projects"
+[ "$d_bad" = 0 ]
+ok "fac dispatch health/join/leave/on/off/run 带未知选项一律退出 2 且无副作用（不登记/不退登/不装单元/不起常驻）" $?
+
+# 10. dispatch status 的工人列表不含辅助脚本 git-guard.sh
+so="$(FAKE_MAIN=success TMPDIR="$T" bash "$F" dispatch status 2>&1)"; r=$?
+[ "$r" = 0 ] && has "$so" 'enga' && ! has "$so" 'git-guard.sh' && ! has "$so" 'engine-classify.py'
+ok "fac dispatch status 工人列表含真工人、不含 git-guard.sh 等辅助脚本" $?
