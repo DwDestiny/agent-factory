@@ -295,6 +295,30 @@ def _brief_body_for_material(text):
     return out
 
 
+_REF_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.-])(_ref/[^\s`'\"<>|;()，,。、；（）]*)")
+
+
+def _brief_ref_paths(lines):
+    """逐行找 _ref/ 路径（去掉尾部标点）；lines 一行一个字符串，返回 [(行号, 路径)]。"""
+    out = []
+    for no, line in enumerate(lines, 1):
+        for m in _REF_PATH_RE.finditer(line):
+            tok = m.group(1).rstrip(".,;:!?'\"`）)]}")
+            out.append((no, tok))
+    return out
+
+
+def _brief_ref_covered(tok, mat_toks):
+    """材料里写了同一个 _ref/ 路径或它所在目录（如 _ref/、_ref/sub/）才算覆盖；写了别的文件不算。"""
+    for m in mat_toks:
+        if tok == m:
+            return True
+        base = m.rstrip("/")
+        if base and tok.startswith(base + "/"):
+            return True
+    return False
+
+
 def _brief_tree_root(root, named):
     """任务书头部点名的工作树根（相对项目根或绝对路径，要有 .git）；没点名、树不在返回空串。"""
     if not root or not named:
@@ -320,14 +344,13 @@ def _check_brief_materials(text, role, path, out):
                 continue
             if not re.search(r"(?<![A-Za-z0-9._/-])" + re.escape(ref) + r"(?![A-Za-z0-9._/-])", mat):
                 missing.append((no, how, ref))
-    reftoks = []
-    for no, line in enumerate(body, 1):
-        for m in re.finditer(r"(?<![A-Za-z0-9_.-])(_ref/[^\s`'\"<>|;()，,。]*)", line):
-            tok = m.group(1).rstrip(".,;:!?'\"`）)]}")
-            if tok not in [x[2] for x in reftoks]:
-                reftoks.append((no, "_ref/", tok))
+    reftoks, seen_toks = [], set()
+    for no, tok in _brief_ref_paths(body):
+        if tok not in seen_toks:
+            seen_toks.add(tok); reftoks.append((no, "_ref/", tok))
+    mat_toks = {tok for _, tok in _brief_ref_paths(mat.splitlines())}
     for no, how, tok in reftoks:
-        if tok not in mat and "_ref/" not in mat:
+        if not _brief_ref_covered(tok, mat_toks):
             missing.append((no, how, tok))
     seen = set()
     for no, how, ref in missing:
@@ -338,7 +361,7 @@ def _check_brief_materials(text, role, path, out):
     # _ref/ 写进了 材料：但那份文件还没进 HEAD：远程克隆里没有，派远程会缺；点名要提交。写了 场所：本机 只在本机派，放行
     if tree and reftoks and mat and out.get("place") != "本机":
         for no, how, tok in reftoks:
-            if tok not in mat and "_ref/" not in mat:
+            if not _brief_ref_covered(tok, mat_toks):
                 continue
             try:
                 r = subprocess.run(["git", "-C", tree, "ls-tree", "-r", "--name-only", "HEAD", "--", tok],
