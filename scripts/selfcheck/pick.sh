@@ -942,3 +942,41 @@ if [ -f "$T/tally.pick14c" ]; then mv "$T/tally.pick14c" _tmp/factory/tally.json
 rm -f "$EN/m1" "$EN/m2" "$EN/n1"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--14c pct=$pct14--"; }
 ok "SUB_DEMOTE_PCT 边界：同家族最宽裕账号 69% 与无 --quota 订阅正常混排（${pct14}）；70% 排到健康无 --quota 订阅之后，删掉判定线必红 $a$b" $r
+# 14e. 免费引擎 # 同一家：订阅家 没有自己的 quota 文件时 read_quota 返回 None，不显示订阅余额；
+#      fac agents / fac dispatch status 也不把同家族订阅账号的套餐余额挂到免费引擎名下；同为订阅档的兄弟照旧回退读写
+#      （负向核对：read_quota 不核对收费档位就回退读家族文件，ffree 读到订阅套餐/余额，红）
+cat > "$EN/fsub" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+ES
+{ printf '#!/usr/bin/env bash\n# 收费：免费\n# 同一家：fsub\n'; tail -n +2 "$EN/fsub"; } > "$EN/ffree"
+{ printf '#!/usr/bin/env bash\n# 收费：订阅\n# 同一家：fsub\n'; tail -n +2 "$EN/fsub"; } > "$EN/fsub2"
+chmod +x "$EN/fsub" "$EN/ffree" "$EN/fsub2"
+rm -rf "$CF/quota"; mkdir -p "$CF/quota"
+python3 - "$CF/quota/fsub.json" <<'PYB14Q'
+import datetime,json,os,sys,time
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+open(sys.argv[1],"w").write(json.dumps({"plan":"订阅套餐","checked_at":n,"left_usd":12.5,"windows":[{"name":"5小时","used_pct":20.0,"resets_at":iso(n+3600)}]}))
+PYB14Q
+fq="$(FAC_ENGINES='ffree fsub2' python3 - "$H" <<'PYB14R'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+q_free=quota.read_quota("ffree"); q_sub=quota.read_quota("fsub2")
+r_free=quota.report_line("ffree"); r_sub=quota.report_line("fsub2")
+print("freeNone", q_free is None)
+print("subOK", bool(q_sub and q_sub.get("plan")=="订阅套餐" and abs(q_sub.get("left_usd",0)-12.5)<0.01))
+print("freeLine", ("收费：免费" in r_free and "查不到" in r_free and "订阅套餐" not in r_free and "12.50" not in r_free))
+print("subLine", ("收费：订阅" in r_sub and "订阅套餐" in r_sub and "12.50" in r_sub))
+PYB14R
+)"; a=$?
+has "$fq" 'freeNone True' && has "$fq" 'subOK True' && has "$fq" 'freeLine True' && has "$fq" 'subLine True'; b=$?
+ag14="$(FAC_ENGINES='ffree fsub2' bash "$F" agents 2>&1)"; c=$?
+agfree="$(printf '%s\n' "$ag14" | grep '^ffree：')"
+has "$agfree" '收费：免费' && has "$agfree" '额度：查不到' && ! has "$agfree" '订阅套餐' && ! has "$agfree" '12.50'; d=$?
+ds14="$(FAC_ENGINES='ffree fsub2' bash "$F" dispatch status 2>&1)"; e=$?
+dsfree="$(printf '%s\n' "$ds14" | grep '^ffree：')"
+has "$dsfree" '收费：免费' && has "$dsfree" '额度：查不到' && ! has "$dsfree" '订阅套餐' && ! has "$dsfree" '12.50'; f=$?
+rm -rf "$CF/quota"; rm -f "$EN/fsub" "$EN/ffree" "$EN/fsub2"
+[ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--14e fq=$fq agfree=$agfree dsfree=$dsfree rc=$a$b$c$d$e$f--"; }
+ok "免费引擎不串读同家族订阅额度：read_quota 返回 None、不显示订阅余额，fac agents/dispatch status 也不挂订阅套餐；订阅档兄弟仍照旧回退（${a}${b}${c}${d}${e}${f}）" $r
