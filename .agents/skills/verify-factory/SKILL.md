@@ -30,7 +30,7 @@ grep -q 'fakealpha' "$VF_EV/init.txt" && grep -q 'fakebeta' "$VF_EV/init.txt"
 
 ## 体检
 
-只读，一条命令：
+只读，但**先按上面「启动」跑 `ctl setup` 并 `source` 夹具的 `env`**，再跑这一条；没搭夹具直接跑会退 1 报“夹具不在”：
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] || { echo '先 source <夹具>/env'; exit 1; }

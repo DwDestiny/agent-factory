@@ -770,7 +770,9 @@ isengine "$pick" && isengine "$pick2"; ok "泵·新项目首次选人不会选�
 # 46. CI 那道真走一遍（不联网：假 gh + 本地假远端裸仓库）：绿、红了先重跑那一片再绿、一直红、排队被取消重跑后绿、
 #      3 分钟（用例调短）没看到跑记 CI 没触发不干等、没有 CI 跳过；临时检查分支用项目 .factory/config 的 FAC_CI_PREFIX（这里是 ci/），跑完删掉
 #      （负向核对：ci_main 读完就 break 不写结果表，绿那条没 PASS，红；前缀写死 fac-check/，gh 里看到的不是 ci/，红；
-#        没触发还干等到最长等待，红；没 CI 不跳过，红）
+#        没触发还干等到最长等待，红；没 CI 不跳过，红；
+#        CI 红后重跑变绿：去掉红了先 rerun 那一段或重跑后不接着收，ci2 不是 PASS、rerun 次数不是 1，c/d 红；
+#        CI 一直红：一直红还反复重跑或把红判成 PASS，ci3 不是 FAIL、rerun 次数不是 1，e/f 红）
 mkdir -p _tmp/factory; : > _tmp/factory/.legacy-start   # 45 把 _tmp/factory 删了：补回老项目记号，后面作者才过得了开工闸
 ciroot="$T/cir"; cigh="$T/cigh"; mkdir -p "$cigh" "$T/cig.git"
 git init -q --bare "$T/cig.git"; git clone -q "$T/cig.git" "$ciroot" 2>/dev/null
@@ -803,9 +805,11 @@ cirun cij; c1=$?; ci1="$(cires cij)"
 case "$ci1" in PASS*) a=0;; (*) a=1;; esac
 grep -q -- '--branch ci/cij-' "$cigh/gh.log" && [ -z "$(git --git-dir="$T/cig.git" branch --list 'ci/*')" ]; b=$?
 printf '101 completed failure\n102 in_progress \n103 completed success\n' > "$cigh/list.txt"; printf 'selfcheck failure ran\n' > "$cigh/jobs.txt"
+# 负向核对（CI 红后重跑变绿）：去掉 pump.py ci_main 的 st.get("reran") 重跑分支，ci2 不是 PASS、rerun 次数为 0，c/d 红
 cirun cij; ci2="$(cires cij)"; case "$ci2" in PASS*) c=0;; (*) c=1;; esac
 [ "$(grep -c '^rerun' "$cigh/rerun.log" 2>/dev/null)" = 1 ] && grep -q 'run rerun 101 --failed' "$cigh/gh.log"; d=$?
 printf '101 completed failure\n' > "$cigh/list.txt"
+# 负向核对（CI 一直红）：把重跑一次改成每次都重跑（去掉 if not st.get("reran") 判断），ci3 的 rerun 次数不是 1，f 红；判红为 PASS 则 e 红
 cirun cij; ci3="$(cires cij)"; case "$ci3" in FAIL*) e=0;; (*) e=1;; esac
 [ "$(grep -c '^rerun' "$cigh/rerun.log" 2>/dev/null)" = 1 ]; f=$?
 printf '101 completed failure\n102 completed success\n' > "$cigh/list.txt"; printf 'check cancelled notrun\n' > "$cigh/jobs.txt"
@@ -842,10 +846,12 @@ cd "$SP" || exit 2; rm -rf _tmp/wt-cij _tmp/wt-cij2; git -C "$ciroot" worktree r
 
 # 47. 自动生成的审查、验收、走查任务书：改动带界面文件自动加走查；任务书头部有“改动作者”“作者工作树”“需要：”“照样要能用的”，
 #      真过得了 fac add 的闸；用替身从头走一遍全过只叫一次；主控事先放在作者队列目录里的 accept.md 优先照用
-#      （负向核对：生成的任务书缺改动作者或照样要能用的，fac add 拒收，红；不按界面改增加走查，没有走查任务书，红；不用主控写好的 accept.md，里面标记不在，红）
+#      （负向核对：生成的任务书缺改动作者或照样要能用的，fac add 拒收，红；不按界面改增加走查，没有走查任务书，红；不用主控写好的 accept.md，里面标记不在，红；
+#        全过只叫 1 次：conclude 不按 plan.said 挡重复结论、或各道单独叫醒，下面叫醒条数不是 1、各道结果不全，b/f 红）
 rm -rf .factory/queue .factory/pump "$CF/leases"; git worktree add -q -b factory/pgen _tmp/wt-pgen origin/main 2>/dev/null; printf '<h1>x</h1>\n' > _tmp/wt-pgen/index.html; git -C _tmp/wt-pgen add -A; git -C _tmp/wt-pgen commit -qm "界面改动"
 qjob pgen 作者 zcode 0.5 ""
 start_pump; waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
+# 负向核对（全过只叫 1 次）：拿掉 conclude 里 plan["said"] 的挡重/或让各道单独叫醒，下面 grep -c '^叫醒：' 不是 1，b 红
 [ "$(grep -c '^叫醒：' "$T/pump.out")" = 1 ] && grep -q '^叫醒：可以合了' "$T/pump.out" && grep -q '改了什么：' "$T/pump.out" && grep -q '各道结果：' "$T/pump.out" && grep -q '证据在：' "$T/pump.out" && grep -q '还挂着的条件：' "$T/pump.out" && grep -q '要敲的一条命令：fac land' "$T/pump.out" && grep -q 'CI 跳过（项目合并不用 CI' "$T/pump.out" && grep -q '走查 过' "$T/pump.out"; b=$?
 c=0
 for st in 审查 验收 走查; do

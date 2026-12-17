@@ -72,7 +72,7 @@ acc VERIFIED enga; a=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\t
 acc VERIFIED enga; b=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' >> _tmp/factory/accepts.tsv; acc VERIFIED enga; c=$?; has "$(cat "$T/o")" '共同前提闸'; d=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 2 ] && [ "$d" = 0 ]; ok "数验收轮次只数没过的：VERIFIED 的不算，标了环境失败的不算，两轮没过才拦（${a}${b}${c}）" $?
 # 主控停掉的、没结论的不算一轮：退出 143 记“没结论”，前面只有 1 轮真没过，共同前提闸不拦
-# （负向核对：记成普通没过，下面再派就会被“已 2 轮”拦下，rc 变 2，红）
+# （负向核对：scripts/fac 把停掉/没结论记成普通没过——删掉 env=没结论 那段，tail 不是 INCONCLUSIVE/没结论，且下面再派被“已 2 轮”拦下，rc 变 2，s2/s3/s4 红）
 printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' > _tmp/factory/accepts.tsv
 FAKE_RC=143 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; s1=$?
 tail -1 _tmp/factory/accepts.tsv | grep -q $'\tINCONCLUSIVE\t没结论$' && has "$(cat "$T/o")" '记了一笔没结论' && [ "$(LC_ALL=C awk -F'\t' '$5!="VERIFIED" && $6!="环境失败" && $6!="没结论"{n++}END{print n+0}' _tmp/factory/accepts.tsv)" = 1 ]; s2=$?

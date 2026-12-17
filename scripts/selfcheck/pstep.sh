@@ -145,6 +145,7 @@ st = pump.load_state(root)
 pump.suspend_job(root, st, "psus", "共同前提")
 pump.save_state(root, st)
 PYSUS
+# 负向核对（补上 premise.md 自动解除挂起）：让 gate_sig 只算任务书指纹、不看 _tmp/factory/<活名>/premise.md，补上后仍停着，c/d/e 红
 runstep 1; a=$?
 J="$(jj)"; hasf "$J" '"suspended": ["psus"]' && hasf "$J" '"launched": []'; b=$?
 mkdir -p _tmp/factory/psus; printf '# 这几轮的共同前提\n这次改了任务书没写清的地方\n' > _tmp/factory/psus/premise.md
