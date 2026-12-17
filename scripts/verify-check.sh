@@ -14,6 +14,7 @@ link_bad() { local l="$1" t
 case "$d" in
   */.agents/skills/*) root="${d%%/.agents/skills/*}";;
   */.claude/skills/*) root="${d%%/.claude/skills/*}";;
+  .agents/skills/*|.claude/skills/*) root=".";;
   *) root="";;
  esac
 if [ -n "$root" ] && [ -e "$root/.claude/skills" ]; then
