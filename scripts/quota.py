@@ -596,6 +596,43 @@ def engine_block_line(root, engine, role="", priority=False, author_fams=(), exc
 
 
 QUOTA_STALL_KINDS = ("quota95", "quota85", "cooling", "near")
+ONLY_THAT = "只有那家能做"   # 引擎行理由里写了它：真用完、在歇也等这一家，不换别家
+
+
+def only_that(reason):
+    """任务书引擎行的理由是不是“只有那家能做”。"""
+    return ONLY_THAT in (reason or "")
+
+
+def pinned_wait(root, role, engine, reason, now=None):
+    """任务书点名“只有那家能做”的这一家现在要不要留着等它：到 95% 或真在歇才等，返回 (话, 恢复时刻)；
+    不用等（或没点名单家）返回 ("", 0)。fac next --job 的预览和泵派工前（pump.dispatch_one）都问这一处，两边说的才一样。"""
+    if not engine or not only_that(reason):
+        return "", 0
+    line, kind, until = engine_block_line(root, engine, role=role, priority=True, now=now)
+    if kind in ("quota95", "cooling") and line:
+        return line, until
+    return "", 0
+
+
+def avoided_engine(root, engine):
+    """这个项目的地址在 FAC_AVOID 里排掉了这家（带 @主机名的只对 origin 在那儿的项目生效）。泵和 fac next 同一个看法。"""
+    ohost = _origin_host(root)
+    for p in os.environ.get("FAC_AVOID", "").split():
+        name, sep, host = p.partition("@")
+        if sep and (not ohost or host.lower() != ohost):
+            continue
+        if places.avoid_matches(name, engine):   # 带档名只管它自己，不退到前缀那家（和 FAC_PREFER 同一个判法）
+            return True
+    return False
+
+
+def wait_line(line):
+    """等额度的一行话：泵的留队原因、fac next 的预览、泵自己常驻时打的那行都用这一个写法。"""
+    return "{}：{}".format(WAIT_WHY, line)
+
+
+WAIT_WHY = "等额度恢复"
 
 
 def unavailable_reasons(root, role="", typ="", priority=False, job_thing="", authors=(), exclude_fams=(), now=None):
@@ -646,7 +683,7 @@ def authors_for_job(root, role, job="", brief="", st=None):
                 st = json.load(fh)
         except (OSError, ValueError):
             st = {}
-    for x in collect_authors(root, thing=_thing_of(job) if job else "", st=st if isinstance(st, dict) else {}):
+    for x in collect_authors(root, thing=_thing_of(job) if job else "", st=st if isinstance(st, dict) else {}, judge_job=job or ""):
         if x and x not in raw:
             raw.append(x)
     return raw
@@ -793,7 +830,26 @@ def _branch_key_from_wt(wt):
     return ""
 
 
-def collect_authors(root, thing="", br="", wt="", extra="", st=None):
+def _is_judge_dir(root, j):
+    """这个 _tmp/factory/<j> 目录是不是验收/审查目录（里面的 out-* 是验收/审查人的，不能当作者）。"""
+    if not root or not j:
+        return False
+    base = os.path.join(root, "_tmp", "factory", j)
+    if os.path.isfile(os.path.join(base, "accept.tsv")):
+        return True
+    try:
+        if any(n.startswith("evidence-") for n in os.listdir(base)):
+            return True
+    except OSError:
+        pass
+    for bp in (os.path.join(base, "brief.md"), os.path.join(root, ".factory", "queue", j, "brief.md")):
+        if os.path.isfile(bp):
+            if (_brief_meta(bp).get("role") or "") in JUDGE_ROLES:
+                return True
+    return False
+
+
+def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job=""):
     """写过这条分支的工人一组：改动作者（空格隔开）、tally 里这条分支/这件活的作者记录、out-* 目录、泵状态。"""
     out = []
 
@@ -808,8 +864,16 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
         for x in explicit:
             add(x)
         return out
+    # 验收/审查活名没有 -验收/-审查 后缀时（如 a1），_thing_of(job)==job；它自己不是作者活，不能把它的 out-* 当作者
+    if judge_job and thing == judge_job:
+        thing = ""
     if wt and not br:
         br = _branch_key_from_wt(wt)
+    wt_job = ""
+    if wt:
+        wbase = os.path.basename(os.path.normpath(wt))
+        if wbase.startswith("wt-") and not wbase.startswith("wt-acc-"):
+            wt_job = wbase[3:]
     if thing and not br:
         # 先看这件活自己的工作树实际在哪个分支；没有工作树时按 factory/<活名> 查 tally
         wtc = os.path.join(root, "_tmp", "wt-" + thing)
@@ -818,8 +882,7 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
         if not br:
             br = "factory-" + thing
     jobs = set()
-    if thing:
-        jobs.add(thing)
+    author_jobs = set()
     for row in _tally_rows(root):
         if row.get("role") != "作者":
             continue
@@ -834,9 +897,13 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
             add(row.get("engine") or "")
             if rj:
                 jobs.add(rj)
-    if thing:
-        jobs.add(thing)
+                author_jobs.add(rj)
+    for cand_j in (thing, wt_job):
+        if cand_j and cand_j != judge_job and not _is_judge_dir(root, cand_j):
+            jobs.add(cand_j)
     for j in sorted(jobs):
+        if j not in author_jobs and (j == judge_job or _is_judge_dir(root, j)):
+            continue
         base = os.path.join(root, "_tmp", "factory", j)
         try:
             names = sorted(os.listdir(base))
@@ -1141,7 +1208,7 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     auths = []
     if role in JUDGE_ROLES:
         extra = (meta.get("author") or "") + " " + (os.environ.get("FAC_AUTHOR") or "")
-        auths = collect_authors(root, thing=_thing_of(job) if job else "", wt=wt, extra=extra)
+        auths = collect_authors(root, thing=_thing_of(job) if job else "", wt=wt, extra=extra, judge_job=job or "")
     nots = [engine] + list(extra_nots or [])
     res = select_engine(root, role, typ=typ or meta.get("type", ""), nots=nots, authors=auths,
                         priority=priority or meta.get("priority", False),
@@ -1190,6 +1257,7 @@ def main(argv):
     p.add_argument("--br", default="")
     p.add_argument("--wt", default="")
     p.add_argument("--extra", default="")
+    p.add_argument("--judge", default="")
     p = sub.add_parser("alt")
     p.add_argument("--root", required=True)
     p.add_argument("--role", required=True)
@@ -1219,6 +1287,17 @@ def main(argv):
         typ = args.type or meta.get("type", "")
         thing = _thing_of(args.job) if args.job else ""
         authors = authors_for_job(args.root, args.role, job=args.job or "", brief=bpath or "")
+        # 任务书点名“只有那家能做”：泵照派的也是这一家（pump.choose_engine），它到 95% 或在歇就留着等，不换别家。
+        # 预览照泵的判断走（quota.pinned_wait）：不给别家、标准输出不打别家、退出码同“现在没有能派的”。
+        # 验收/审查点名的又是作者那家、或被 FAC_AVOID 排掉的，泵不认这个点名、照常选别家，预览也一样
+        named = meta.get("engine") or ""
+        authfams = {places.family(x) for x in authors or [] if x}
+        if named and only_that(meta.get("reason")) and not avoided_engine(args.root, named) \
+                and not (args.role in JUDGE_ROLES and places.family(named) in authfams):
+            line, _until = pinned_wait(args.root, args.role, named, meta.get("reason"), now=time.time())
+            if line:
+                print(wait_line(line), file=sys.stderr)
+                return 2
         res = select_engine(args.root, args.role, typ=typ, nots=args.nots, fast=args.fast,
                             priority=prio, job_thing=thing, no_single_fallback=args.no_fallback, authors=authors)
         _print_msg(res.get("stderr"))
@@ -1246,7 +1325,7 @@ def main(argv):
     if args.cmd == "authors":
         job = args.job
         thing = args.thing or (_thing_of(job) if job else "")
-        print(" ".join(collect_authors(args.root, thing=thing, br=args.br, wt=args.wt, extra=args.extra)))
+        print(" ".join(collect_authors(args.root, thing=thing, br=args.br, wt=args.wt, extra=args.extra, judge_job=args.judge)))
         return 0
     if args.cmd == "alt":
         prio = bool(args.priority or args.front)

@@ -90,7 +90,7 @@ case "$job" in
     { printf "${sn:-}"'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok"; } > "$1/_tmp/evidence/verdict"
     echo 步骤 > "$1/_tmp/evidence/1.txt" ;;
   *-审查) [ ! -e "@BAD@-审查" ] || printf '有中等问题\n结论：NO\n' > "$3/stdout.txt" ;;
-  start-trial|start-trial-[0-9]*) [ ! -e @BAD@ ] || { echo 坏了 >&2; echo 1 > "$3/rc"; exit 1; }; echo 开工试跑 > "$1/START-TRIAL.md"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm 试跑 ;;
+  start-trial|start-trial-[0-9]*) [ ! -e @BAD@ ] || { echo 坏了 >&2; echo 1 > "$3/rc"; exit 1; }; [ ! -e "@BAD@-slow" ] || sleep 4; echo 开工试跑 > "$1/START-TRIAL.md"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm 试跑 ;;
   verifier) mkdir -p "$1/.agents/skills"; cp -r @VSRC@ "$1/.agents/skills/"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm '验收 skill' ;;
   *) echo "开工试跑 $job" > "$1/start-$job.txt"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm "$job 作者改动" ;;
 esac
@@ -308,7 +308,7 @@ walk() {  # walk <项目> <输出>：走到头返回 0
   local i=0 out cmd last="" at
   while [ $i -lt 12 ]; do i=$((i+1))
     out="$(runf env FAC_ENGINES='waga wagb' bash "$F" start 2>&1)" && { echo "走到头：第 $i 次" >> "$2"; return 0; }
-    at="$(printf '%s\n' "$out" | sed -n 's/^停在 \(P[0-9]\|M[0-9]\).*/\1/p' | head -1)"; cmd="$(printf '%s\n' "$out" | sed -n 's/^敲：//p' | head -1)"
+    at="$(printf '%s\n' "$out" | sed -n 's/^停在 \([PM][0-9]\).*/\1/p' | head -1)"; cmd="$(printf '%s\n' "$out" | sed -n 's/^敲：//p' | head -1)"
     printf '%s\n----\n' "$out" >> "$2"
     case "$at" in P3) addgoal; last=""; continue;; P4) addvers; last=""; continue;; esac
     case "$out" in *.factory/land*) [ -x .factory/land ] || { addland; last=""; continue; };; esac   # 只写文件：提交、推送得由它叫
@@ -358,3 +358,14 @@ np a15; mkdir -p .factory; : > "$T/a15"; addgoal; addvers; addland; git add -A; 
 walk a15 "$T/a15"; r=$?; grep -q '^敲：git add .agents/skills/verify-x ' "$T/a15" || r=1; grep -q '^敲：fac verifier' "$T/a15" && r=1
 [ $r = 0 ] || { echo "--a15--"; cat "$T/a15"; }
 ok "A10 验收 skill 自己拷进来没提交：叫提交推送，照着敲走到头" $r
+# 试跑还在走时再敲：两个同时开，后一个等前一个；盯着的那个被停掉，再敲接着等同一件。都不报失败、不另起一份
+# 负向核对：trial_started 一直返回 False 时红
+np a16; mkdir -p .factory; addgoal; addvers; addland; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/; git add -A; git commit -qm all; git push -q origin HEAD:main; : > "$T/st/bad-slow"
+runf env FAC_ENGINES='waga wagb' python3 "$SK" --root "$PWD" > "$T/a16.1" 2>&1 & p1=$!
+for i in $(seq 1 100); do ls _tmp/factory/running 2>/dev/null | grep -q '^start-trial-' && break; sleep 0.1; done
+runf env FAC_ENGINES='waga wagb' bash "$F" start > "$T/a16.2" 2>&1 & p2=$!
+sleep 1; kill -KILL "$p1" 2>/dev/null; wait "$p1" 2>/dev/null; wait "$p2"; a=$?; rm -f "$T/st/bad-slow"
+grep -q '任务书失败\|换个活名' "$T/a16.2"; b=$?
+[ $a = 0 ] && [ $b = 1 ] && grep -q '另一个 fac start 在盯着' "$T/a16.2" && [ "$(git log --format=%s origin/main | grep -c '开工试跑')" = 1 ] && [ ! -e _tmp/factory/start-trial.attempt ]; r=$?
+[ $r = 0 ] || { echo "--a16 a=$a b=$b--"; cat "$T/a16.1" "$T/a16.2"; git log --format=%s origin/main | head; ls _tmp/factory; }
+ok "A10 试跑还在走时再敲：等着、接着看同一件，头一个被停掉也接得上，只合一次" $r

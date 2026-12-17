@@ -892,6 +892,22 @@ def pick_author_engine(root):
     return cs[0] if cs else ""
 
 
+def trial_started(root):
+    """这个活名的试跑已经放出去了（在排、在跑、有过输出）：再敲 fac start 是接着等，不重放。失败过的会换活名，所以一个名字只放一次。"""
+    tj = trial_job(root)
+    if os.path.isfile(os.path.join(root, ".factory", "queue", tj, "brief.md")):
+        return True
+    try:
+        if any(re.match(re.escape(tj) + r"(-验收|-审查)?-[A-Za-z0-9._]+(-fast|-cloud)?\Z", n) for n in os.listdir(os.path.join(root, "_tmp", "factory", "running"))):
+            return True
+    except OSError:
+        pass
+    try:
+        return any(n.startswith("out-") for n in os.listdir(os.path.join(root, "_tmp", "factory", tj)))
+    except OSError:
+        return False
+
+
 def write_trial_briefs(root):
     if not tmp_ok(root):
         return "", "本项目的 _tmp 是软链接或不在项目里：写、删、拷回只碰真 _tmp，换成真目录再来"
@@ -1029,7 +1045,35 @@ def trial_ready(root):
 
 
 def run_p6(root, log=None):
-    """真跑一件最小活到写、审、验、CI（合并）。返回 (ok, detail, evidence, stage)。"""
+    """真跑一件最小活到写、审、验、CI（合并）。返回 (ok, detail, evidence, stage)。
+    同一个项目同时只有一个在盯：后来的等前一个走完再看结果，免得两个都去开回执、合并。"""
+    import fcntl
+    fd = os.path.join(root, "_tmp", "factory")
+    os.makedirs(fd, exist_ok=True)
+    with open(os.path.join(fd, "start-trial.lock"), "w") as lk:
+        said, end = False, time.time() + p6_timeout()
+        while True:
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if not said:
+                    print("试跑正在走，另一个 fac start 在盯着：等它走完", file=sys.stderr, flush=True)
+                    said = True
+                if time.time() > end:
+                    return False, "试跑还在走，另一个 fac start 在盯着；过一会再敲 fac start 看结果", [], "试跑"
+                time.sleep(0.5)
+        return run_p6_locked(root, log)
+
+
+def p6_timeout():
+    try:
+        return int(float(os.environ.get("FAC_START_P6_TMO", "300")))
+    except ValueError:
+        return 300
+
+
+def run_p6_locked(root, log=None):
     log = log or []
     # 已有现实证据（中途断了/已合过）：直接算过
     lines, rec = p6_evidence(root)
@@ -1040,20 +1084,11 @@ def run_p6(root, log=None):
     qd = os.path.join(root, ".factory", "queue", tj)
     ready_ok0 = trial_ready(root) and os.path.isfile(os.path.join(root, "_tmp", "factory", tj + "-验收", "accept.tsv"))
     ready_ok = ready_ok0
-    if not ready_ok:
-        # 准备队列任务书
+    if not ready_ok and not trial_started(root):
         au, err = write_trial_briefs(root)
         if err:
             return False, "准备试跑任务书失败：" + err, [], "准备"
-        # 若没有 accept/review 附件（比如上一轮跑过被清），补上
-        if not os.path.isfile(os.path.join(qd, "accept.md")) or not os.path.isfile(os.path.join(qd, "review.md")):
-            au2, err = write_trial_briefs(root)
-            if err:
-                return False, err, [], "准备"
-    try:
-        tmo = int(float(os.environ.get("FAC_START_P6_TMO", "300")))
-    except ValueError:
-        tmo = 300
+    tmo = p6_timeout()
     start = time.time()
     seen_events = len(trial_events(root))   # 只看这一回新出的：上一回的错修好了还留在文件里
     last_progress = start

@@ -375,6 +375,10 @@ def pick(engs, job, spec):
     os.environ["FAC_ENGINES"]=engs
     return pump.choose_engine(root, job, spec, {})
 print(pick("enga engb engc", "authort-验收", {"role": "验收"}))   # tally 里两家作者都要避开
+os.makedirs(os.path.join(root, "_tmp", "factory", "aacc", "out-engc"), exist_ok=True)
+open(os.path.join(root, "_tmp", "factory", "aacc", "accept.tsv"), "w").close()
+assert quota.collect_authors(root, thing="aacc", br="factory-authort", judge_job="aacc") == ["enga", "engb"], "judge out-* leaked"
+assert quota.collect_authors(root, thing="aacc", br="factory-authort") == ["enga", "engb"], "accept.tsv dir leaked"
 print(" ".join(quota.collect_authors(root, thing="authort")))   # tally 查全，不只最后一家
 print(" ".join(quota.collect_authors(root, thing="authort2", st={"author_engines": {"authort2": ["enga", "engb"]}})))   # runs 记录查全
 print(" ".join(quota.collect_authors(root, thing="authort", extra="enga engb")))   # 改动作者能写几家
@@ -652,3 +656,91 @@ waitfor '[ -f _tmp/factory/p13v-审查/out-subb/rc ]' 30; f=$?
 idle; clnq; rm -rf _tmp/factory/p13v-* "$EN/suba" "$EN/subb"
 [ "$a$b$c$d$e$f$g" = 0000000 ]; r=$?; [ $r = 0 ] || { echo "--13d 预览审=$pv 预览验=$pa 同=$c 加=$d 步=$e 跑完=$f 真派=$g--"; cat "$T/p13vadd" "$T/p13vstep" 2>/dev/null; }
 ok "fac next 审查/验收 --job 照作者那组避开：预览和真派的是同一家（${pv} / ${pa}）" $r
+
+# 13e. 任务书点名“只有那家能做”、那家到 95%：fac next <角色> --job 的预览和泵一致（两边问的是同一个函数 quota.pinned_wait）——
+#      不给别家、标准输出什么都不打、说的就是泵留队的那句（等 suba 的额度恢复、几点重置）、退出码同“现在没有能派的”；作者、调研、验收都一样
+#      （负向核对：fac next 不问 pinned_wait，预览给 subb、退出码 0，红；泵和预览各写一份判断，话对不上，红）
+cat > "$EN/suba" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+ES
+cp "$EN/suba" "$EN/subb"; chmod +x "$EN/suba" "$EN/subb"
+clnq; rm -rf "$CF/quota" "$CF/cooldown" "$CF/near-limit" _tmp/factory/p13e*
+python3 - "$CF/quota/suba.json" <<'PYQ13E'
+import datetime, json, os, sys, time
+d = os.path.dirname(sys.argv[1]); os.makedirs(d, exist_ok=True)
+iso = datetime.datetime.fromtimestamp(int(time.time()) + 600, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
+PYQ13E
+printf '角色：作者\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p13e
+printf '角色：调研\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13e2
+printf '角色：验收\n引擎：suba 只有那家能做\n作者工作树：_tmp/wt-x\n资源：cpu=0.1 mem=0.1\n需要：无界面\n时限：2 分钟\n\n# 验\n## 照样要能用的\n没有收紧\n' | qb p13ev-验收
+for j in p13e p13e2 p13ev-验收; do outside env FAC_ENGINES='suba subb' bash "$F" add "$j" > "$T/p13eadd-$j" 2>&1 || :; done
+outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13estep" 2>&1; a=$?
+python3 - "$T/p13estep" "$T/p13ewhy" <<'PY13E'
+import json, sys
+rows = {}
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if line.strip().startswith("{"):
+        for w in json.loads(line).get("waiting") or []:
+            rows[w["job"]] = w["why"]
+open(sys.argv[2], "w", encoding="utf-8").write("".join(j + "\t" + rows.get(j, "") + "\n" for j in ("p13e", "p13e2", "p13ev-验收")))
+PY13E
+whyof() { awk -F'\t' -v j="$1" '$1==j{print $2}' "$T/p13ewhy"; }
+nx1="$(FAC_ENGINES='suba subb' bash "$F" next 作者 --job p13e 2>"$T/p13e1.err")"; r1=$?
+nx2="$(FAC_ENGINES='suba subb' bash "$F" next 调研 --job p13e2 2>"$T/p13e2.err")"; r2=$?
+nx3="$(FAC_ENGINES='suba subb' bash "$F" next 验收 --job p13ev-验收 2>"$T/p13e3.err")"; r3=$?
+[ "$r1$r2$r3" = 222 ] && [ -z "$nx1$nx2$nx3" ]; b=$?
+[ -n "$(whyof p13e)" ] && [ "$(whyof p13e)" = "$(whyof p13e2)" ] && [ "$(whyof p13e)" = "$(whyof p13ev-验收)" ] && \
+  grep -qxF "$(whyof p13e)" "$T/p13e1.err" && grep -qxF "$(whyof p13e2)" "$T/p13e2.err" && grep -qxF "$(whyof p13ev-验收)" "$T/p13e3.err"; c=$?
+has "$(whyof p13e)" '等额度恢复：suba：额度用过 95%' && has "$(whyof p13e)" '等 suba 的额度恢复' && has "$(whyof p13e)" '重置' && ! has "$(cat "$T/p13e1.err" "$T/p13e2.err" "$T/p13e3.err")" 'subb'; d=$?
+[ ! -e _tmp/factory/p13e/out-suba ] && [ ! -e _tmp/factory/p13e/out-subb ] && [ ! -e _tmp/factory/p13ev-验收/out-subb ] && [ -f .factory/queue/p13e/brief.md ]; e=$?
+idle; clnq; rm -rf "$CF/quota" _tmp/factory/p13e* "$EN/suba" "$EN/subb"
+[ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--13e 步=$a 退出码=$r1$r2$r3 标准输出=$b 同话=$c 内容=$d 没派=$e--"; cat "$T/p13ewhy" "$T/p13e1.err" "$T/p13e2.err" "$T/p13e3.err" 2>/dev/null | head -20; head -c 1500 "$T/p13estep"; }
+ok "点名只有那家能做、那家到 95%：fac next 作者/调研/验收 --job 的预览和泵一致——不给别家、标准输出不打别家、说等 suba 的额度恢复几点重置、退出码同没有能派的 $a$b$c$d$e" $r
+
+# 13f. 作者活被闸拦下、工人没真跑：不记 free-failed（记它是“免费的做砸了”，是工人自己的事）；真跑过做砸了照样记
+#      （负向核对：finalize_one 不问 worker_ran，闸拦下没留退出码那条也记，红；worker_ran 对真跑过的也答没跑，真做砸不记，红）
+cat > "$EN/freeg" <<'EF'
+#!/usr/bin/env bash
+# 收费：免费
+EF
+chmod +x "$EN/freeg"
+clnq; rm -rf _tmp/factory/p13f*
+fgr="$(FAC_ENGINES='freeg subb' python3 - "$H" "$PWD" <<'PYFG'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root = sys.argv[2]; os.makedirs(pump.pump_dir(root), exist_ok=True)
+def once(job, fac_rc, blocked, ran):
+    fd = os.path.join(root, "_tmp", "factory", job); os.makedirs(fd, exist_ok=True)
+    brief = "角色：作者\n引擎：freeg 自检\n资源：cpu=0.1 mem=0.1\n# 改\n"
+    open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
+    if fac_rc is not None:
+        open(os.path.join(pump.pump_dir(root), job + ".fac-rc"), "w").write(str(fac_rc) + "\n")
+    if blocked:
+        open(os.path.join(fd, "blocked.txt"), "w", encoding="utf-8").write("项目配置\n主检出的 .factory 和主线上的不一样\n")
+    if ran:
+        out = os.path.join(fd, "out-freeg"); os.makedirs(out, exist_ok=True)
+        open(os.path.join(out, "stdout.txt"), "w").write("没做成\n"); open(os.path.join(out, "rc"), "w").write("1\n")
+    st = {"inflight": {job: {"pid": 0, "engine": "freeg", "role": "作者", "started": time.time() - 1, "worktree": "", "log_offset": 0,
+                             "brief_hash": pump.brief_hash(brief), "author": ""}}, "env_retries": {}, "verdicts": {}, "rounds": {}, "suspended": {}}
+    pump.save_state(root, st)
+    said = ""
+    try:
+        pump.finalize_one(root, st, job, {}, step_mode=True)
+    except pump.Wake as w:
+        said = w.reason
+    return said, os.path.exists(os.path.join(fd, "free-failed"))
+a = once("p13fa", 2, True, False)     # 闸拦下：fac run 退 2、留了 blocked.txt，工人没起来
+b = once("p13fb", None, True, False)  # 闸拦下、退出码没落下（泵重启过，进程也没了）
+c = once("p13fc", 1, False, True)     # 真跑过、做砸了（不是工人自己的毛病）
+print("gate", a[1] is False)
+print("gate2", b[1] is False)
+print("real", c[1] is True)
+PYFG
+)"; g=$?
+has "$fgr" 'gate True' && has "$fgr" 'gate2 True' && has "$fgr" 'real True'; h=$?
+rm -rf _tmp/factory/p13f* .factory/queue/p13f* "$EN/freeg"
+[ "$g$h" = 00 ]; r=$?; [ $r = 0 ] || { echo "--13f py=$g--"; echo "$fgr" | head -20; }
+ok "作者活被闸拦下、工人没真跑：不记 free-failed（退 2 留了 blocked.txt 的、退出码没落下的都不记）；真跑过做砸了照样记 $g$h" $r
