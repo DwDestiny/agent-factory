@@ -142,7 +142,8 @@ def ver_key(v):
 
 
 def legacy_blocked():
-    return ver_tuple(current_version()) >= ver_tuple(LEGACY_BLOCK_FROM)
+    """到了 LEGACY_BLOCK_FROM 才拦；测试版（x.y.z-beta.n）排在同号正式版前面，还不算到了：测试期只提示，转正式版才拦。"""
+    return ver_key(current_version()) >= ver_key(LEGACY_BLOCK_FROM)
 
 
 def start_file(root):
