@@ -61,12 +61,12 @@ def find_project_root(start):
 
 def resolve_root(cli_root, payload):
     if cli_root:
-        start = cli_root
-    elif isinstance(payload, dict) and isinstance(payload.get("cwd"), str) and payload.get("cwd"):
-        start = payload.get("cwd")
-    else:
-        start = os.getcwd()
-    return find_project_root(start)
+        return find_project_root(cli_root)
+    if isinstance(payload, dict) and isinstance(payload.get("cwd"), str) and payload.get("cwd"):
+        root = find_project_root(payload.get("cwd"))
+        if root:
+            return root
+    return find_project_root(os.getcwd())
 
 
 def is_factory(root):
@@ -145,7 +145,7 @@ def stop_reason(stats):
         msg += "，没有活着的 fac pump 监听"
     elif stats.get("unread", 0) > 0:
         msg += "，有未读叫醒事件待处理"
-    msg += "；请在项目根后台启动 ./fac pump 55（如 nohup ./fac pump 55 >/dev/null 2>&1 &）"
+    msg += "；请用后台任务启动 ./fac pump 55 监听叫醒再结束本轮"
     return msg
 
 
@@ -160,7 +160,8 @@ def cmd_stop(args):
         if payload.get("continuationActive"):
             _json_out({})
             return 0
-        if "terminationReason" in payload and payload.get("terminationReason") != "NO_TOOL_CALL":
+        tr = payload.get("terminationReason")
+        if tr and tr != "NO_TOOL_CALL":
             _json_out({})
             return 0
     elif fmt == "claude":
@@ -307,6 +308,49 @@ def claude_installed(path):
         return False
     stop = hooks.get("Stop")
     return any(_is_ours_claude_cmd(cmd) for cmd in _iter_stop_commands(stop))
+
+
+def _command_entry_exists(cmd):
+    """钩子命令的第一段是不是一个还在的路径（工作树删了以后要能提示重装）。"""
+    try:
+        parts = shlex.split(cmd)
+    except (TypeError, ValueError):
+        return False
+    return bool(parts) and os.path.exists(parts[0])
+
+
+def _agy_our_commands(path):
+    _exists, data, err = _load_json_object(path)
+    if err is not None or not isinstance(data, dict):
+        return []
+    guard = data.get(AGY_KEY)
+    if not isinstance(guard, dict):
+        return []
+    stop = guard.get("Stop")
+    if not isinstance(stop, list):
+        return []
+    return [item.get("command") for item in stop
+            if isinstance(item, dict) and isinstance(item.get("command"), str)]
+
+
+def _claude_our_commands(path):
+    _exists, data, err = _load_json_object(path)
+    if err is not None or not isinstance(data, dict):
+        return []
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return []
+    return [cmd for cmd in _iter_stop_commands(hooks.get("Stop")) if _is_ours_claude_cmd(cmd)]
+
+
+def _installed_desc(path, kind):
+    installed = agy_installed(path) if kind == "agy" else claude_installed(path)
+    if not installed:
+        return "未安装"
+    cmds = _agy_our_commands(path) if kind == "agy" else _claude_our_commands(path)
+    if not cmds or any(not _command_entry_exists(cmd) for cmd in cmds):
+        return "已安装（入口不存在，请重新 fac hook install）"
+    return "已安装"
 
 
 def _install_agy(uninstall):
@@ -493,8 +537,8 @@ def cmd_status(args):
         print("项目：不在工厂项目")
     ap = agy_hooks_path()
     cp = claude_settings_path()
-    print("Antigravity 钩子（{}）：{}".format(ap, "已安装" if agy_installed(ap) else "未安装"))
-    print("Claude 钩子（{}）：{}".format(cp, "已安装" if claude_installed(cp) else "未安装"))
+    print("Antigravity 钩子（{}）：{}".format(ap, _installed_desc(ap, "agy")))
+    print("Claude 钩子（{}）：{}".format(cp, _installed_desc(cp, "claude")))
     return 0
 
 
