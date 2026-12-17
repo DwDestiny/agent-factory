@@ -61,7 +61,7 @@ PY
 )"
 has "$fs" "old:5 hot:5"; ok "排序·每等 30 分钟加 1 分，低分活不被高分活永远压着 $fs" $?
 
-# f3b. 本项目可用位照方案算：13 个工位五个项目平分，别人闲时可借到上限；别人真占满了仍留保底 2（负向核对：不算份额和闲位，p0/pfull 不是 13/2，红）
+# f3b. 默认不设全厂工位或单项目件数硬上限（6 件不重叠 -> limit=6）；仅显式设 FAC_SEATS=13 时才按份额和闲位算可用位（负向核对：默认被压死到 5 或 11，或显式 FAC_SEATS 时 p0/pfull 不是 13/2，红）
 fseat="$(python3 - "$H" <<'PY' 2>&1
 import os,sys
 sys.path.insert(0,sys.argv[1]+"/scripts"); import flow
@@ -75,13 +75,16 @@ try:
     open(pp,"w").write("/x/pa\n/x/pb\n/x/pc\n/x/pd\n/x/pe\n")
     try: os.unlink(sp)
     except OSError: pass
+    os.environ.pop("FAC_SEATS",None); os.environ.pop("FAC_WIDTH",None)
+    specs6=[{"name":str(i),"type":"主活","role":"作者","territory":["x%d/**"%i]} for i in range(6)]
+    dec_free=flow.width_decision([{"type":"主活","role":"作者","territory":[]}],specs6,9,"/none",project="pa",active_projects={"pa":1,"pb":10})
     os.environ["FAC_SEATS"]="13"
     p0=flow.project_positions("pa",{})
     pbusy=flow.project_positions("pa",{"pb":2,"pc":2})
     pfull=flow.project_positions("pa",{"pb":4,"pc":4,"pd":3})
     specs=[{"name":str(i),"type":"主活","role":"作者","territory":["x%d/**"%i]} for i in range(5)]
-    dec=flow.width_decision([{"type":"主活","role":"作者","territory":[]}],specs,0,"/none",project="pa",active_projects={"pa":1})
-    print("p0=%s pbusy=%s pfull=%s limit=%s"%(p0,pbusy,pfull,dec["limit"]))
+    dec=flow.width_decision([{"type":"主活","role":"作者","territory":[]}],specs,0,"/none",cap=5,project="pa",active_projects={"pa":1})
+    print("def_seats=%s def_lim=%s def_why=%r p0=%s pbusy=%s pfull=%s limit=%s"%(flow.seat_total({}),dec_free["limit"],dec_free["why"],p0,pbusy,pfull,dec["limit"]))
 finally:
     os.environ.pop("FAC_SEATS",None)
     for p,old in ((pp,op),(sp,oshr)):
@@ -91,7 +94,7 @@ finally:
         else: open(p,"wb").write(old)
 PY
 )"
-has "$fseat" "p0=13" && has "$fseat" "pbusy=9" && has "$fseat" "pfull=2" && has "$fseat" "limit=4"; ok "宽度·本项目可用位=保底份额+别人没用的位，别人占满仍留保底，在跑的扣掉 $fseat" $?
+has "$fseat" "def_seats=None" && has "$fseat" "def_lim=6" && has "$fseat" "def_why=''" && has "$fseat" "p0=13" && has "$fseat" "pbusy=9" && has "$fseat" "pfull=2" && has "$fseat" "limit=4"; ok "宽度·默认不设工位/件数/积压硬限速，显式 FAC_SEATS/FAC_WIDTH 才按需加帽 $fseat" $?
 
 # f4. 同波并行：地盘不重叠的两件一起放，重叠的留队；state.json 写 width（负向核对：不做地盘互斥 fa3 也派出，红；不写 width，红）
 clnflow
@@ -104,33 +107,91 @@ waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fa1|fa2"' 40; w=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "派工·宽度内放地盘不重叠的件，重叠件留队并写明，state 记录 width $J $ws" $?
 clnflow
 
-# f5. 刹车二：最近几件验收一次过不到 3，宽度降到 2；第三件同波不进（负向核对：不踩刹，fb3 也派出，红）
+# f5. 质量信号一（<30%）：不限宽，三件不重叠作者活全部同波并行派出，并发质量提醒叫醒（且该叫醒不占“等主控处理”刹车名额）（负向核对：按旧规限宽到 2，fb3 派不出，红）
 clnflow
 mkdir -p _tmp/factory
 for i in 1 2 3 4; do printf 't\tv\tbr%s\tenga\tNOT_VERIFIED\n' "$i" >> _tmp/factory/accepts.tsv; done
 qflow fb1 作者 主活 'fb/a/**' ''; qflow fb2 作者 主活 'fb/b/**' ''; qflow fb3 作者 主活 'fb/c/**' ''
 runflow 3; a=$?; J="$(jflow)"
-launch_has fb1 && launch_has fb2 && ! launch_has fb3 && has "$J" '宽度：'; b=$?
+launch_has fb1 && launch_has fb2 && launch_has fb3; b=$?
 ws="$(python3 -c 'import json; print(json.dumps(json.load(open(".factory/pump/state.json")).get("width"), ensure_ascii=False, sort_keys=True))' 2>/dev/null)"
-has "$ws" '"limit": 2' && has "$ws" '不到 3 件'; c=$?
-waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fb1|fb2"' 40; w=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "刹车·验收一次过太少时宽度降到 2，原因写进 state.width $J $ws" $?
+ev="$(cat .factory/pump/events.jsonl 2>/dev/null)"
+has "$ws" '"limit": 3' && has "$ws" '"why": ""' && has "$ws" '"quality_level": "warn"' && has "$ev" '质量提醒' && has "$ev" '不限宽' && has "$ev" '必做反思' && has "$ev" 'br1(NOT_VERIFIED)' && has "$ev" '禁止一笔带过'; c=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fb1|fb2|fb3"' 40; w=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "质量信号·验收一次过偏低（<30%）不限宽，三件照常并行并发出质量提醒 $J $ws" $?
 clnflow
 
-# f6. 刹车一：等主控处理到 3 件不放新作者；验收不受宽度和刹车限制；FAC_FLOW=off 回旧做法（负向核对：验收也被刹住或 off 还拦，红）
+# f5b. 质量信号二（样本 >=5 且 <20%）：仍不限宽，且在有 weeds.md 时自动排入园丁巡园并发“唤醒园丁”叫醒；冷却期内不重复排（负向核对：不唤醒园丁或重复排，红）
+clnflow
+mkdir -p _tmp/factory .factory
+swbak=""; [ -f _tmp/factory/last-sweep ] && swbak="$(cat _tmp/factory/last-sweep)"; rm -f _tmp/factory/last-sweep
+printf '# 草类台账\n' > .factory/weeds.md; commit_factory
+for i in 1 2 3 4 5; do printf 't\tv\tbrg%s\tenga\tNOT_VERIFIED\n' "$i" >> _tmp/factory/accepts.tsv; done
+qflow fg1 作者 主活 'fg/a/**' ''; qflow fg2 作者 主活 'fg/b/**' ''; qflow fg3 作者 主活 'fg/c/**' ''
+runflow 3; a=$?; J="$(jflow)"
+launch_has fg1 && launch_has fg2 && launch_has fg3; b=$?
+ev="$(cat .factory/pump/events.jsonl 2>/dev/null)"
+swcnt="$(find .factory/queue -maxdepth 1 -type d -name 'garden-sweep-q*' 2>/dev/null | wc -l | tr -d ' ')"
+swjob="$(find .factory/queue -maxdepth 1 -type d -name 'garden-sweep-q*' 2>/dev/null | head -1)"
+has "$ev" '唤醒园丁' && has "$ev" '必做反思' && has "$ev" 'brg1(NOT_VERIFIED)' && [ "$swcnt" = 1 ] && [ -s "$swjob/brief.md" ] && grep -q '^类型：园丁' "$swjob/brief.md" && grep -q '升硬拦' "$swjob/brief.md" && grep -q 'brg1(NOT_VERIFIED)' "$swjob/brief.md"; c=$?
+# 冷却期内再跑一步，不重复排队；且质量叫醒不占“等主控处理”刹车名额
+rm -rf "$swjob"
+runflow 1 >/dev/null 2>&1
+swcnt2="$(find .factory/queue -maxdepth 1 -type d -name 'garden-sweep-q*' 2>/dev/null | wc -l | tr -d ' ')"
+[ "$swcnt2" = 0 ]; d=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fg1|fg2|fg3"' 40; w=$?
+rm -rf _tmp/wt-fg* _tmp/factory/fg* _tmp/factory/garden-sweep-q*
+git worktree prune 2>/dev/null || true
+for br in factory/fg1 factory/fg2 factory/fg3; do git branch -qD "$br" 2>/dev/null || true; done
+[ -z "$swbak" ] || printf '%s\n' "$swbak" > _tmp/factory/last-sweep
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $w = 0 ]; ok "质量信号·严重偏低（<20%）不限宽，自动唤醒园丁巡园并带冷却去重 $J sw=$swcnt/$swcnt2" $?
+clnflow
+
+# f6. 主控待处理积压到 3 件也不刹新活、不发积压提醒；验收与新作者照常并行；FAC_FLOW=off 照常可用（负向核对：按旧规把 fc-main 拦住，红）
 clnflow
 mkdir -p .factory/queue
 printf '%s\told1\n%s\told2\n%s\told3\n' "$(date +%s)" "$(date +%s)" "$(date +%s)" > .factory/queue/ready.tsv
 qflow fc-main 作者 主活 'fc/a/**' ''
 qflow fc-acc 验收 单件验收 '' ''
 runflow 2; a=$?; J="$(jflow)"
-launch_has fc-acc && ! launch_has fc-main && has "$J" '等主控处理'; b=$?
-waitfor '! ls "$CF/leases" 2>/dev/null | grep -q fc-acc' 40; w=$?
+launch_has fc-acc && launch_has fc-main && ! has "$J" '等主控处理'; b=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fc-acc|fc-main"' 40; w=$?
+qflow fc-off 作者 主活 'fc/o/**' ''
 FAC_FLOW=off runflow 1; d=$?; J2="$(jflow)"
-launch_has fc-main; e=$?
-waitfor '! ls "$CF/leases" 2>/dev/null | grep -q fc-main' 40; w2=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $w = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w2 = 0 ]; ok "刹车·等主控到 3 不放新作者，验收不受限；FAC_FLOW=off 回旧做法 $J $J2" $?
+launch_has fc-off; e=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -q fc-off' 40; w2=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $w = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w2 = 0 ]; ok "放行·待合并积压 3 件不刹新活也不发积压提醒；FAC_FLOW=off 回旧做法 $J $J2" $?
 clnflow
+
+# f6c. 机器保留阈值 + 冷却到期即时入签名：本机默认保留 1 核/2G、远程保留 10% 核/1G，超阈值的活被拦并写明保留阈值，设 0 即跑满；冷却到期签名立刻变化（负向核对：不扣阈值或不扫冷却，红）
+fres="$(python3 - "$H" "$CF" <<'PY' 2>&1
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts"); import placing, dispatch
+# 1. place_reserve 默认值与覆盖（显式清空夹具的 FAC_RESERVE_* 测真实默认值）
+for k in ("FAC_RESERVE_CPU","FAC_RESERVE_MEM","FAC_LOCAL_RESERVE_CPU","FAC_LOCAL_RESERVE_MEM","FAC_REMOTE_RESERVE_CPU","FAC_REMOTE_RESERVE_MEM"):
+    os.environ.pop(k,None)
+fl={"cpu":"4","memtot":"16","memfree":"4","loadfree":"2.5","diskfree":"40","inodefree":"80","os":"linux","net":"ok","yieldfree":"ok","cli.enga":"yes"}
+fr={"cpu":"8","memtot":"32","memfree":"1.5","loadfree":"8","diskfree":"40","inodefree":"80","os":"linux","net":"ok","yieldfree":"ok","cli.enga":"yes"}
+rl=placing.place_reserve("local",fl)
+rr=placing.place_reserve("host",fr)
+# 本机 2.5 空核 − 1.0 保留 = 1.5 可用 -> 要 2.0 核被拦；设为 0 则通过
+ctx={"rules":placing.places_mod.read_rules(),"migrate":{},"policy":{},"denies":set(),"caps":{},"engine":"enga","engine_present":True,"batch_floor":"30","now":time.time(),"origin_kind":"local","relay":False}
+req={"cpu":2.0,"mem":1.0,"tools":[],"soft_tools":[],"role":"作者","kind":"worker","engine":"enga"}
+ev1=placing.eval_place({"name":"本机","type":"local","conn":"","opts":[]},{"state":"ok","facts":fl},req,ctx,[])
+os.environ["FAC_RESERVE_CPU"]="0"; os.environ["FAC_RESERVE_MEM"]="0"
+ev2=placing.eval_place({"name":"本机","type":"local","conn":"","opts":[]},{"state":"ok","facts":fl},req,ctx,[])
+os.environ.pop("FAC_RESERVE_CPU",None); os.environ.pop("FAC_RESERVE_MEM",None)
+# 远程 1.5G 可用内存 − 1.0G 保留 = 0.5G -> 要 1.0G 被拦
+ev3=placing.eval_place({"name":"w1","type":"host","conn":"w1","opts":[]},{"state":"ok","facts":fr},{"cpu":1.0,"mem":1.0,"tools":[],"soft_tools":[],"role":"作者","kind":"worker","engine":"enga"},ctx,[])
+# 2. 冷却文件从 cooling 变为 expired 时 signature 立刻翻转
+cd=os.path.join(sys.argv[2],"cooldown"); os.makedirs(cd,exist_ok=True); cf=os.path.join(cd,"enga")
+open(cf,"w").write(str(int(time.time())+300)+" 限流\n"); s1=dispatch.signature([])
+open(cf,"w").write(str(int(time.time())-5)+" 限流\n"); s2=dispatch.signature([])
+os.unlink(cf)
+print("rl=%r rr=%r b1=%s r1=%s b2=%s b3=%s r3=%s sigchg=%s"%(rl,rr,ev1["ok"],any("保留阈值" in x for x in ev1["reasons"]),ev2["ok"],ev3["ok"],any("保留阈值" in x for x in ev3["reasons"]),s1!=s2 and "cd:enga:" in s1 and ":cooling" in s1 and ":expired" in s2))
+PY
+)"
+has "$fres" "rl=(1.0, 2.0)" && has "$fres" "rr=(0.8, 1.0)" && has "$fres" "b1=False r1=True b2=True b3=False r3=True sigchg=True"; ok "资源阈值与冷却触发·本机(1核/2G)与远程(10%/1G)保留阈值拦截生效、设0放行、冷却到期秒级翻签名 $fres" $?
 
 # f6b. 队列里已移走的旧挂起记录自动清掉，不永久占满“等主控处理”刹车上限（负向核对：不清 stale suspended，fc-stale 被“等主控处理到 4 件”拦死，红）
 mkdir -p .factory/pump

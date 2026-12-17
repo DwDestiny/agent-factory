@@ -293,6 +293,45 @@ def free_detail(facts, leases, now=None):
     return round(cpu_free, 2), round(max(0.0, mem_free), 2), detail
 
 
+def _parse_reserve(raw, total):
+    """解析保留阈值：支持绝对值（如 1、2.0、0）或百分比（如 10%）。"""
+    s = str(raw or "").strip()
+    if not s:
+        return 0.0
+    try:
+        if s.endswith("%"):
+            pct = float(s[:-1].strip())
+            return max(0.0, total * pct / 100.0)
+        return max(0.0, float(s))
+    except ValueError:
+        return 0.0
+
+
+def place_reserve(place_type, facts):
+    """每台机的安全保留阈值（防打爆主控或打工机 OOM）。
+    - 本机默认：1 核 / 2G 内存（总核 <=1.5 或总内存 <4G 的极小机器不强扣，免得派不动）；可用 FAC_LOCAL_RESERVE_CPU/MEM 或 FAC_RESERVE_CPU/MEM 覆盖，设 0 即跑满。
+    - 远程打工机默认：10% 核 / 1G 内存（总核 <2 或总内存 <3G 的极小机器不强扣）；可用 FAC_REMOTE_RESERVE_CPU/MEM 或 FAC_RESERVE_CPU/MEM 覆盖。
+    """
+    total_cpu = _f((facts or {}).get("cpu"), 0.0)
+    total_mem = _f((facts or {}).get("memtot"), 0.0)
+    is_local = place_type == "local"
+    cpu_raw = _cfg("FAC_LOCAL_RESERVE_CPU") if is_local else _cfg("FAC_REMOTE_RESERVE_CPU")
+    if cpu_raw is None or cpu_raw == "":
+        cpu_raw = _cfg("FAC_RESERVE_CPU")
+    mem_raw = _cfg("FAC_LOCAL_RESERVE_MEM") if is_local else _cfg("FAC_REMOTE_RESERVE_MEM")
+    if mem_raw is None or mem_raw == "":
+        mem_raw = _cfg("FAC_RESERVE_MEM")
+    if cpu_raw is not None and cpu_raw != "":
+        rcpu = _parse_reserve(cpu_raw, total_cpu)
+    else:
+        rcpu = (1.0 if total_cpu > 1.5 else 0.0) if is_local else (total_cpu * 0.10 if total_cpu >= 2.0 else 0.0)
+    if mem_raw is not None and mem_raw != "":
+        rmem = _parse_reserve(mem_raw, total_mem)
+    else:
+        rmem = (2.0 if total_mem >= 4.0 else 0.0) if is_local else (1.0 if total_mem >= 3.0 else 0.0)
+    return round(rcpu, 2), round(rmem, 2)
+
+
 def free_after_leases(facts, leases, now=None):
     cpu_free, mem_free, _d = free_detail(facts, leases, now)
     return cpu_free, mem_free
@@ -1402,13 +1441,18 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
         elif free_cpu < req["cpu"] or free_mem < req["mem"]:
             resource.append("整台不够空")
     else:
-        if free_cpu < req["cpu"]:
+        res_cpu, res_mem = place_reserve(typ, facts)
+        avail_cpu = round(max(0.0, free_cpu - res_cpu), 2)
+        avail_mem = round(max(0.0, free_mem - res_mem), 2)
+        if avail_cpu < req["cpu"]:
             res_txt = "、".join(fdet["reserved_by"]) if fdet["reserved_by"] else "无"
-            resource.append("空出核不够（要 {:.1f}，扣后 {:.1f}：容量 {:.1f} − 此刻在用 {:.1f}、登记预留 {:.1f}（{}），按大者扣）".format(
-                req["cpu"], free_cpu, fdet["total_cpu"], fdet["measured_used"], fdet["reserved_cpu"], res_txt))
-        if free_mem < req["mem"]:
-            resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G）".format(
-                req["mem"], free_mem, fdet["memfree_probe"], fdet["reserved_mem"]))
+            keep_txt = " − 保留阈值 {:.1f}".format(res_cpu) if res_cpu > 0 else ""
+            resource.append("空出核不够（要 {:.1f}，扣后 {:.1f}：容量 {:.1f} − 此刻在用 {:.1f}、登记预留 {:.1f}（{}），按大者扣{}）".format(
+                req["cpu"], avail_cpu, fdet["total_cpu"], fdet["measured_used"], fdet["reserved_cpu"], res_txt, keep_txt))
+        if avail_mem < req["mem"]:
+            keep_m = " − 保留阈值 {:.1f}G".format(res_mem) if res_mem > 0 else ""
+            resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G{}）".format(
+                req["mem"], avail_mem, fdet["memfree_probe"], fdet["reserved_mem"], keep_m))
 
     # 剩余空间和 inode 都有下限（places.low_space，只此一处）：低于下限的不派，原因写清是哪一样、要多少、此刻多少
     resource.extend(places_mod.low_space(facts))

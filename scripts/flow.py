@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""拆活和选活的规则表：类型、尺度、宽度、刹车、排序分只在这一处。
+"""拆活和选活的规则表：类型、尺度、排序与质量信号只在这一处。
 
 泵和 fac types/split 都查这里；不写死任何一家工人，工人上限、FAC_PREFER、FAC_AVOID 沿用现有配置。
-FAC_FLOW=off 回到 0.12 前的派工口径；FAC_WIDTH 改宽度上限（缺省 5）。
+默认不设全厂总工位、单项目宽度或主控积压硬限速：放不放新活只看地盘不冲突、账号上限与机器扣完保留阈值后的真实资源。
+FAC_FLOW=off 回到 0.12 前的派工口径；显式设 FAC_WIDTH / FAC_SEATS 时按需加帽。
 """
 import fnmatch
 import math
@@ -31,10 +32,10 @@ TYPE_TABLE = {
     "急修": {"minutes": 60, "resource": "", "mix": "空位优先", "gates": "单件验收", "batch": "不进，单独合，24 小时内补批次闸"},
 }
 BASE_SCORE = {"返工": 5, "批次走查": 5, "对抗审": 5, "单件验收": 4, "开路": 3, "主活": 2, "小修包": 2}
-WIDTH_EXEMPT_TYPES = {"返工", "单件验收", "批次走查", "对抗审"}
+WIDTH_EXEMPT_TYPES = {"返工", "单件验收", "批次走查", "对抗审", "园丁"}
 RISKS = ("无", "数据", "权限", "对外接口", "钱", "难回头")
 BATCHES = ("自动", "单独")
-DEFAULT_WIDTH = 5
+DEFAULT_WIDTH = 0   # 0 表示默认不限单项目并发宽度；只看地盘互斥和机器真实资源（含保留阈值）
 MAX_AUTHOR_ESTIMATE = 60
 STARVE_STEP_S = 1800
 
@@ -53,11 +54,15 @@ def type_names():
 
 
 def width_cap(env=None):
+    """单项目并发宽度上限。默认不限（None）；仅当显式设置 FAC_WIDTH>=1 时按需加帽。"""
+    raw = ((env or os.environ).get("FAC_WIDTH") or "").strip().lower()
+    if not raw or raw in ("0", "off", "no", "none", "unlimited"):
+        return None
     try:
-        n = int((env or os.environ).get("FAC_WIDTH", str(DEFAULT_WIDTH)))
-        return n if n >= 1 else DEFAULT_WIDTH
+        n = int(raw)
+        return n if n >= 1 else None
     except (TypeError, ValueError):
-        return DEFAULT_WIDTH
+        return None
 
 
 def parse_estimate(value):
@@ -195,8 +200,8 @@ def width_counts(spec):
     return (spec or {}).get("type", "主活") not in WIDTH_EXEMPT_TYPES
 
 
-def acceptance_first_pass(path, sample=10, minimum=3):
-    """最近 sample 件的单件验收一次过几件。按分支分组，第一件非环境失败的结论算第一次；样本少于 minimum 不踩刹。"""
+def _recent_first_pass(path, sample=10):
+    """最近 sample 个分支的第一次非环境失败验收记录：返回 [(branch, verdict), ...]。"""
     first, order = {}, []
     try:
         with open(path, encoding="utf-8") as f:
@@ -214,30 +219,48 @@ def acceptance_first_pass(path, sample=10, minimum=3):
         first[branch] = verdict
         order.append(branch)
     chosen = order[-sample:]
-    total = len(chosen)
-    passed = sum(1 for b in chosen if first.get(b) == "VERIFIED")
-    return passed, total, total >= minimum and passed < 3
+    return [(b, first.get(b, "")) for b in chosen]
+
+
+def acceptance_first_pass(path, sample=10, minimum=3):
+    """最近 sample 件的单件验收一次过几件。按分支分组，第一件非环境失败的结论算第一次；样本少于 minimum 不触发提醒。"""
+    rows = _recent_first_pass(path, sample=sample)
+    total = len(rows)
+    passed = sum(1 for _b, v in rows if v == "VERIFIED")
+    return passed, total, total >= minimum and passed * 10 < total * 3
+
+
+def quality_signal(path, sample=10):
+    """验收一次过质量信号：只做强反思叫醒与唤醒园丁，绝不限制并发宽度。
+    - level="garden"：样本 >= 5 且一次过 < 20%（唤醒园丁查反复返工并补规范/硬拦截）
+    - level="warn"：样本 >= 3 且一次过 < 30%（叫醒主控实查失败任务书与自验质量）
+    - level=""：正常或样本不足
+    """
+    rows = _recent_first_pass(path, sample=sample)
+    total = len(rows)
+    passed = sum(1 for _b, v in rows if v == "VERIFIED")
+    failed = ["{}({})".format(b, v or "未过") for b, v in rows if v != "VERIFIED"][-6:]
+    warn = total >= 3 and passed * 10 < total * 3
+    if total >= 5 and passed * 5 < total:
+        why = "最近 {} 件单件验收一次过 {}/{}（低于 20%）：不限宽，必查失败任务书并唤醒园丁（fac sweep）补规范/提质量闸".format(total, passed, total)
+        return {"passed": passed, "total": total, "level": "garden", "why": why, "failed": failed}
+    if warn:
+        why = "最近 {} 件单件验收一次过 {}/{}（低于 30%）：不限宽，必查失败任务书的实查、判据、材料与自验命令".format(total, passed, total)
+        return {"passed": passed, "total": total, "level": "warn", "why": why, "failed": failed}
+    return {"passed": passed, "total": total, "level": "", "why": "", "failed": []}
 
 
 def seat_total(env=None):
-    """全厂工位。明写 FAC_SEATS 优先；缺省按登记的工人账号算，一家一个位，FAC_CAP_<工人> 写了就按它。"""
+    """全厂工位上限。默认不设人为工位上限（返回 None），交由 placing 按各机真实 CPU/内存与保留阈值、以及单账号 FAC_CAP_* 动态放行；仅当显式设 FAC_SEATS>=1 时启用。"""
     env = os.environ if env is None else env
-    raw = (env.get("FAC_SEATS") or "").strip()
-    if raw:
-        try:
-            return max(1, int(float(raw)))
-        except ValueError:
-            pass
-    seats = 0
-    for eng in (env.get("FAC_ENGINES") or "").split():
-        key = eng.split("@", 1)[0].upper().replace("-", "_")
-        capraw = (env.get("FAC_CAP_" + key) or "").strip()
-        try:
-            n = int(capraw) if capraw else 1
-        except ValueError:
-            n = 1
-        seats += max(1, n)
-    return max(1, seats)
+    raw = (env.get("FAC_SEATS") or "").strip().lower()
+    if not raw or raw in ("0", "off", "no", "none", "unlimited"):
+        return None
+    try:
+        n = int(float(raw))
+        return n if n >= 1 else None
+    except ValueError:
+        return None
 
 
 def _read_lines(path):
@@ -271,8 +294,10 @@ def project_weights(project):
 
 
 def project_positions(project, active_projects=None, env=None):
-    """本项目还剩下的可用位：全厂工位×0.75×份额是保底位；别的项目没用的位可以借，别人真占了仍留住保底位。本项目在跑的扣掉。"""
+    """仅当显式设了 FAC_SEATS 时按份额与闲位算本项目可用位；未设时返回 None（不按工位数人为限速）。"""
     total = seat_total(env)
+    if total is None:
+        return None
     weights = project_weights(project)
     tw = sum(weights.values()) or 1.0
     share = weights.get(project, 1.0) / tw
@@ -285,7 +310,7 @@ def project_positions(project, active_projects=None, env=None):
 
 
 def width_decision(active_specs, queued_specs, control_count, accepts_path, cap=None, project="", active_projects=None):
-    """这一轮还能放几件计宽的新件。返工、验收、审查不计宽，免得刹车把自己卡死。"""
+    """这一轮能放几件计宽的新件。默认不设全厂工位、单项目件数或主控积压硬刹车，只做地盘不重叠筛选，真正放不放由 placing 按机器真实资源与保留阈值把关。"""
     cap = width_cap() if cap is None else cap
     active_specs = list(active_specs or [])
     queued_specs = list(queued_specs or [])
@@ -303,29 +328,27 @@ def width_decision(active_specs, queued_specs, control_count, accepts_path, cap=
             continue
         nonoverlap.append(spec.get("name", ""))
         chosen_terr.extend(terr)
-    effective = cap
-    why = []
-    passed, total, quality_brake = acceptance_first_pass(accepts_path)
-    if quality_brake:
-        effective = min(effective, 2)
-        why.append("最近 10 件单件验收一次过 {}/{}，不到 3 件，宽度降到 2".format(passed, total))
-    cap_left = max(0, effective - active_count)
-    if project:
-        positions = project_positions(project, active_projects)
-    else:
-        positions = cap_left
-    positions = min(positions, cap_left)
-    limit = min(positions, len(nonoverlap), effective)
-    if control_count >= 3:
-        limit = 0
-        why.insert(0, "等主控处理的件到 {} 件（线 3），不放新件".format(control_count))
-    return {"limit": limit, "cap": effective, "active": active_count, "nonoverlap": len(nonoverlap), "positions": positions, "why": "；".join(why),
-            "accept_passed": passed, "accept_total": total}
+    qsig = quality_signal(accepts_path)
+    passed, total = qsig["passed"], qsig["total"]
+    limit = len(nonoverlap)
+    if cap is not None and cap > 0:
+        cap_left = max(0, cap - active_count)
+        limit = min(limit, cap_left, cap)
+    positions = project_positions(project, active_projects) if project else None
+    if positions is not None:
+        limit = min(limit, positions)
+    return {"limit": limit, "cap": cap, "active": active_count, "nonoverlap": len(nonoverlap), "positions": positions, "why": "",
+            "accept_passed": passed, "accept_total": total, "quality_level": qsig["level"], "quality_why": qsig["why"], "quality_failed": qsig["failed"]}
+
+
+QUALITY_WAKE_REASONS = {"质量提醒", "唤醒园丁"}
 
 
 def control_waiting_count(ready_jobs, suspended, events):
     keys = set(ready_jobs or ()) | set((suspended or {}).keys())
     for ev in events or []:
+        if ev.get("reason") in QUALITY_WAKE_REASONS:
+            continue
         if ev.get("job"):
             keys.add(ev["job"])
     keys.discard("")
@@ -382,13 +405,13 @@ def inspect_rows(rows):
 
 
 def types_text():
-    lines = ["类型表（FAC_FLOW=off 回旧做法；FAC_WIDTH 改宽度上限，缺省 5；FAC_SEATS 明写全厂工位）", "",
+    lines = ["类型表（FAC_FLOW=off 回旧做法；默认不设全厂工位与单项目件数硬上限，显式设 FAC_WIDTH / FAC_SEATS 时按需加帽）", "",
              "| 类型 | 时限上限 | 缺省资源 | 工人配比 | 单件的闸 | 进批次吗 |", "|---|---|---|---|---|---|"]
     for name in TYPE_ORDER:
         x = TYPE_TABLE[name]
         lines.append("| {} | {} 分 | {} | {} | {} | {} |".format(name, x["minutes"], x["resource"] or "按需/同原件", x["mix"], x["gates"], x["batch"]))
     lines += ["", "排序分 = 类型底分（返工/批次闸 5，单件验收 4，开路 3，主活/小修包 2，其余 1）+ 急 3 + 挡着别人几件（至多 3）+ 每等 30 分钟 1。",
-              "宽度 = min(本项目可用位，地盘不重叠的件数，FAC_WIDTH)；刹车：等主控处理到 3 不放新件；最近 10 件验收一次过不到 3 件，宽度降到 2。"]
+              "放行原则：地盘不重叠、机器扣完保留阈值后资源够用、未触账号并发上限即持续并行；不因积压或低一次过限速，只在阻塞时提醒，验收一次过偏低发质量提醒或自动唤醒园丁。"]
     return "\n".join(lines) + "\n"
 
 
@@ -398,8 +421,7 @@ def split_guide():
 2 画地盘：查代码写目录或通配，不列到函数。
 3 找共用：共用接口/表/配置先派开路活，只合骨架和约定测试。
 4 分波：地盘不重叠、互不依赖的同波；重叠写依赖。
-5 定宽：宽度=min(本项目可用位,地盘不重叠件数,5)，FAC_WIDTH 可改。
-  本项目可用位=全厂工位×0.75×份额+别人没用的位；FAC_SEATS 明写工位。
+5 并行放行：默认不限单项目件数与全厂工位（显式设 FAC_WIDTH / FAC_SEATS 时按需加帽），只要地盘不重叠且机器扣完保留阈值够用就立刻并行派发。
 6 写任务书：结果和判据、地盘、共用接口、不做；加类型、预估、风险。
 7 整波入队：下一波也写入并标依赖，队列深度不低于空位。
 尺度线：一件工人 20～45 分钟、150～400 行、不超过 12 个文件。
@@ -407,7 +429,7 @@ def split_guide():
 太大（开工后）：七成时限已 >800 行或 >20 文件；同一件第 2 次超时，不许原样重派。
 太碎：预估 <10 分或 <50 行，且同地盘还有小件，并成一个修包（最多 5 条）；判据 <2 条且用户看不出变化也并。
 估不准：实际/预估连续 5 件 >1.5 或 <0.5，调估法。
-刹车：等主控处理到 3 件不放新件；最近 10 件单件验收一次过不到 3 件，宽度降到 2。
+放行策略：不因积压或低一次过刹新活、不发积压提醒，工厂阻塞才提醒；单件验收一次过偏低发质量提醒，持续低于 20% 自动唤醒园丁补规范。
 不该并行：项目第一件和骨架、共用接口未合、地盘重叠、主线红、难回头决定未过方案审。
 """
 

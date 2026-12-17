@@ -370,7 +370,7 @@ def decide(root, st, thing, rw, author_text, ctx):
     if n >= 3:
         rws.pop(thing, None)
         st["rework_hist"].pop(thing, None)
-        ctx["emit"](root, st, "第 3 轮还不过", "{} 第 3 轮返工还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派。三轮的问题：{}".format(thing, "；".join(hist + this)[-1500:]),
+        ctx["emit"](root, st, "第 3 轮还不过", "【必做根因反思·禁止原样重派】{} 第 3 轮返工还没过。必须先逐轮对照三轮报告查清任务书前提/方案/拆分是否错了，向用户汇报根因并改方案或拆分，禁止换措辞继续硬派。三轮的问题：{}".format(thing, "；".join(hist + this)[-1500:]),
                     job=thing, level="notify", step_mode=ctx["step_mode"])
         return
     engine = st.get("author_engine", {}).get(thing, "") or ""
@@ -412,8 +412,9 @@ def handoff_one(root, st, thing, ctx):
     done[thing] = key
     st["rework"].pop(thing, None)
     ctx["save"](root, st)
-    action = "{} 第 {} 轮没过，返工任务书已入队：回作者那家{}，问题 {} 条，两边报告的位置都写在任务书里。不用接手，收工后泵自己再派验收".format(
-        thing, rw.get("round"), "（{}）".format(rw["engine"]) if rw.get("engine") else "（由调度挑）", sum(len(p.get("problems") or []) for p in (rw.get("parts") or {}).values()))
+    tail_hint = "（已连续返工第 {} 轮，主控顺手核一眼原任务书是否漏实查、漏自验命令或验收时限过紧，防第 3 轮撞闸）".format(rw.get("round")) if int(rw.get("round") or 0) >= 2 else "不用接手，收工后泵自己再派验收"
+    action = "{} 第 {} 轮没过，返工任务书已入队：回作者那家{}，问题 {} 条，两边报告的位置都写在任务书里。{}".format(
+        thing, rw.get("round"), "（{}）".format(rw["engine"]) if rw.get("engine") else "（由调度挑）", sum(len(p.get("problems") or []) for p in (rw.get("parts") or {}).values()), tail_hint)
     print("自动返工：{}".format(action), flush=True)
     if ctx.get("note"):
         ctx["note"](root, st, thing, "自动返工", action)   # 通知事件，不等人
