@@ -1884,7 +1884,12 @@ def flow_dispatch_context(root, st, rows):
     """这一轮的新派工口径：在跑件、宽度、刹车。state.json 的 width 只写 limit/why 两键，fac dispatch status 由后续件展示。"""
     leases = active_project_leases(root)
     running = running_flow_specs(root, st, leases)
-    ctrl = flow.control_waiting_count([r["job"] for r in ready_rows(root)], st.get("suspended", {}), unread_events(root))
+    # 开工自己的活（P6 试跑和它的审查、验收）不计进“等主控处理的件”：它们是主控正跑 fac start 要派的。上一回试跑留下的没读事件要是算上，
+    # 满 3 件就刹车、不放新活，下一回试跑起不来，开工流程就卡死在 P6
+    ready = [r["job"] for r in ready_rows(root) if not startmod.self_job(r.get("job", ""))]
+    susp = {k: v for k, v in (st.get("suspended") or {}).items() if not startmod.self_job(k)}
+    evs = [e for e in unread_events(root) if not startmod.self_job(str(e.get("job") or ""))]
+    ctrl = flow.control_waiting_count(ready, susp, evs)
     accepts = os.path.join(root, "_tmp", "factory", "accepts.tsv")
     active_projects = flow_active_projects(root, running)
     decision = flow.width_decision(running, rows, ctrl, accepts, project=project_name(root), active_projects=active_projects)

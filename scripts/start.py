@@ -1083,8 +1083,10 @@ def run_p6_locked(root, log=None):
                 of_trial(root, name) for name in _queue_names(root)):
             # 作者已出队，进入审/验阶段
             stage = "审验"
+        # 试跑不自动返工（0.12 的泵判了没过会自己派返工）：试跑是拿来证明流水线通不通的一件最小活，审查、验收判了没过就停下来报给主控，
+        # 修好再敲 fac start 换个活名重来；让它自己返工，两轮以后报出来的是复审闸、共同前提闸，不是没过的原因
         rc, so, se = run([sys.executable, os.path.join(HERE, "pump.py"), "--root", root, "--step", "--max", "2"],
-                         cwd=root, timeout=60)
+                         cwd=root, timeout=60, env={"FAC_AUTO_REWORK": "off"})
         line = ""
         for l in (so or "").splitlines():
             if l.strip():
