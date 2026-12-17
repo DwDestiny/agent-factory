@@ -59,12 +59,13 @@ g = errs(H0 + "场所：本机\n# x\n参考 _ref/new.txt\n材料：_ref/new.txt\
 h = errs(H0 + "工作树：_tmp/wt-wtcase\n材料：_ref/inwt.txt\n# x\n参考 _ref/inwt.txt\n")
 j = errs(H0 + "# x\n参考 _ref/one.txt\n材料：_ref/two.txt\n")
 k = errs(H0 + "# x\n参考 _ref/one.txt\n材料：_ref/\n")
-print("a=%d b=%d c=%d e=%d f=%d g=%d h=%d j=%d k=%d" % (len(a), len(b), len(c), len(e), len(f), len(g), len(h), len(j), len(k)))
-print("A=" + "|".join(a)); print("C=" + "|".join(c)); print("F=" + "|".join(f)); print("G=" + "|".join(g)); print("H=" + "|".join(h)); print("J=" + "|".join(j)); print("K=" + "|".join(k))
+i = errs(H0 + "场所：local\n# x\n参考 _ref/new.txt\n材料：_ref/new.txt\n")
+print("a=%d b=%d c=%d e=%d f=%d g=%d h=%d j=%d k=%d i=%d" % (len(a), len(b), len(c), len(e), len(f), len(g), len(h), len(j), len(k), len(i)))
+print("A=" + "|".join(a)); print("C=" + "|".join(c)); print("F=" + "|".join(f)); print("G=" + "|".join(g)); print("H=" + "|".join(h)); print("J=" + "|".join(j)); print("K=" + "|".join(k)); print("I=" + "|".join(i))
 PYGH
 )"
-has "$pp" 'a=2 b=0 c=1 e=0 f=1 g=0 h=0 j=1 k=0' && has "$pp" 'A=' && has "$pp" '材料：origin/main' && has "$pp" 'C=' && has "$pp" '材料：_ref/other.txt' && has "$pp" 'F=' && has "$pp" '_ref/new.txt' && has "$pp" '还没提交进工作树' && has "$pp" '缺对应 材料：_ref/one.txt' && [ "$(printf '%s\n' "$pp" | grep -c '^G=')" = 1 ]; r=$?
-ok "任务书正文引用本地分支或 _ref/ 缺对应“材料：”行被拦下并点名缺哪条（材料写了别的 _ref/ 文件不算覆盖，写目录 _ref/ 才算）；_ref/ 没提交进（任务书点名工作树的）HEAD 也拦并点名，写 场所：本机 放行 $pp" $r
+has "$pp" 'a=2 b=0 c=1 e=0 f=1 g=0 h=0 j=1 k=0 i=0' && has "$pp" 'A=' && has "$pp" '材料：origin/main' && has "$pp" 'C=' && has "$pp" '材料：_ref/other.txt' && has "$pp" 'F=' && has "$pp" '_ref/new.txt' && has "$pp" '还没提交进工作树' && has "$pp" '缺对应 材料：_ref/one.txt' && [ "$(printf '%s\n' "$pp" | grep -cE '^(G|I)=')" = 2 ]; r=$?
+ok "任务书正文引用本地分支或 _ref/ 缺对应“材料：”行被拦下并点名缺哪条（材料写了别的 _ref/ 文件不算覆盖，写目录 _ref/ 才算）；_ref/ 没提交进（任务书点名工作树的）HEAD 也拦并点名，写 场所：本机 或 场所：local 放行 $pp" $r
 # fac add 也走同一处：缺材料行任务书不进队列（退出 2）
 mkdir -p "$T/r/_tmp/factory/ghadd"; printf '角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 看\n' > "$T/r/_tmp/factory/ghadd/brief.md"
 o="$(cd "$T/r" && bash "$F" add ghadd 2>&1)"; r=$?
@@ -81,6 +82,11 @@ printf '角色：作者\n资源：cpu=1 mem=1\n场所：本机\n材料：_ref/on
 o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
 [ "$r" = 0 ] && [ -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
 ok "只引未提交 _ref/ 但写了 场所：本机：fac add 放行（rc=${r}），不误拦本机派" $a
+rm -rf "$T/r/.factory/queue/ghref"
+printf '角色：作者\n资源：cpu=1 mem=1\n场所：local\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
+[ "$r" = 0 ] && [ -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
+ok "只引未提交 _ref/ 但写了 场所：local：fac add 放行（rc=${r}），local 按本机派算" $a
 rm -rf "$T/r/_tmp/factory/ghref" "$T/r/.factory/queue/ghref" "$T/r/_ref"
 
 # 3. 作者任务书 ## 判据 只有空话拦下；具体命令/期望放行；没写 ## 判据 的旧简短任务书不误伤

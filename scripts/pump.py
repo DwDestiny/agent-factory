@@ -319,6 +319,21 @@ def _brief_ref_covered(tok, mat_toks):
     return False
 
 
+def _brief_place_local(place):
+    """任务书写的场所是不是只在本机派：本机、local、登记成 local 类型的场所名，或 FAC_LOCAL_RUN=on。"""
+    p = (place or "").strip()
+    if os.environ.get("FAC_LOCAL_RUN") == "on":
+        return True
+    if not p:
+        return False
+    if p in ("本机", "local"):
+        return True
+    try:
+        return any(x.get("name") == p and x.get("type") == "local" for x in places.read_places())
+    except Exception:
+        return False   # 登记读不出时不放行：按远程算，让作者补提交或明确写本机/local
+
+
 def _brief_tree_root(root, named):
     """任务书头部点名的工作树根（相对项目根或绝对路径，要有 .git）；没点名、树不在返回空串。"""
     if not root or not named:
@@ -358,8 +373,8 @@ def _check_brief_materials(text, role, path, out):
             continue
         seen.add(ref)
         out["errors"].append("第 {} 行正文提到 {}，缺对应 材料：{} 行（写 材料：{}；没提交进工作树的 _ref/ 远程带不过去，先提交或改本机派）".format(no, how + " " + ref, ref, ref))
-    # _ref/ 写进了 材料：但那份文件还没进 HEAD：远程克隆里没有，派远程会缺；点名要提交。写了 场所：本机 只在本机派，放行
-    if tree and reftoks and mat and out.get("place") != "本机":
+    # _ref/ 写进了 材料：但那份文件还没进 HEAD：远程克隆里没有，派远程会缺；点名要提交。写了 场所：本机/local 只在本机派，放行
+    if tree and reftoks and mat and not _brief_place_local(out.get("place")):
         for no, how, tok in reftoks:
             if not _brief_ref_covered(tok, mat_toks):
                 continue
@@ -370,7 +385,7 @@ def _check_brief_materials(text, role, path, out):
             except (OSError, subprocess.TimeoutExpired):
                 committed = False   # 查不出、读不到：按没提交拦下，不当成放行
             if not committed:
-                out["errors"].append("第 {} 行用到的 {} 还没提交进工作树：远程派工带不过去，先提交 _ref/ 或改成只在本机派（写 场所：本机）".format(no, tok))
+                out["errors"].append("第 {} 行用到的 {} 还没提交进工作树：远程派工带不过去，先提交 _ref/ 或改成只在本机派（写 场所：本机 或 场所：local）".format(no, tok))
 
 
 def _check_brief_criteria(text, role, out):
