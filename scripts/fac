@@ -476,19 +476,23 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
 # 每派一次 fac run 发一个新令牌（轮次号-随机串），记在 _tmp/factory/<活名>/round 和那一轮 out 目录的 round 里；只认 round 和它一样的那个 out 目录，
 # 别的轮留下的 rc、报告不算这一轮。结论取那份报告里最后写的“结论：×”；没跑完的不算。报告里写了“轮次：”却和令牌对不上的，是别的轮的报告，记判不了。
 # 老版本派的活没有令牌，退回看最新的 out 目录。泵不自己解析报告，走 fac result <活名> 进来（scripts/pump.py 的 fac_verdict）
-round_result() { local tok o r l v="" lt; tok="$(cat "$FD/$1/round" 2>/dev/null)"
+round_result() { local tok o r l v="" lt raw=""; tok="$(cat "$FD/$1/round" 2>/dev/null)"
   for o in "$FD/$1"/out-*; do
     [ -d "$o" ] || continue; [ -n "$tok" ] || { [ "$o" = "$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)" ] || continue; }
     [ -z "$tok" ] || [ "$(cat "$o/round" 2>/dev/null)" = "$tok" ] || continue
     [ -s "$o/rc" ] || continue; r="$(tr -d '[:space:]' < "$o/rc")"
-    [ "$r" = 0 ] && { l="$(grep -e 结论： -e 结论: "$o/stdout.txt" 2>/dev/null | tail -1 | tr -d '*# \r' | sed 's/。$//')"
+    [ "$r" = 0 ] && { l="$(grep -e 结论： -e 结论: "$o/stdout.txt" 2>/dev/null | tail -1 | tr -d '*# \r' | sed 's/。$//')"; raw="$l"
       lt="$(vfield "$o/stdout.txt" 轮次： | sed 's/^[ 	`*]*//')"; case "$lt" in [A-Za-z0-9]*) lt="$(printf '%s' "$lt" | LC_ALL=C sed 's/[^A-Za-z0-9_-].*//')";; esac   # 同一行后面接着写“；体检：0”的，只取令牌
       if [ -n "$tok" ] && [ -n "$lt" ] && [ "$lt" != "$tok" ]; then v=判不了
       else case "$l" in 结论：YES|结论:YES) v=YES;; 结论：NO|结论:NO) v=NO;; '') ;; *) v=判不了;; esac
         # 验收写的是 VERIFIED、NOT_VERIFIED、INCONCLUSIVE（references/acceptance-verify.md）：折成 YES、NO、判不了；写了两种的取最差的。只认验收（任务书头部有证据目录那一行），审查照旧只认 YES、NO。代码块、引用里的是例子或别人的话，不算；最后一行“结论：”写的不是这几个词，照那行算判不了
         case "$v" in YES|NO) ;; *) case "$l" in ''|*VERIFIED*|*INCONCLUSIVE*) l="";; esac
           [ -n "$l" ] || ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(prose "$o/stdout.txt" | tr -d '*`#\r' | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
-          case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi; }
+          case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi
+      # 报告缺结论行或结论行写歪了：说清缺什么、最后一行该怎么写（泵和 fac result 都从这里拿）
+      case "$v" in ''|判不了) case "$raw" in 结论：YES|结论:YES|结论：NO|结论:NO|结论：判不了|结论:判不了|结论：VERIFIED|结论:VERIFIED|结论：NOT_VERIFIED|结论:NOT_VERIFIED|结论：INCONCLUSIVE|结论:INCONCLUSIVE) ;; *)
+          if [ -z "$raw" ]; then echo "报告格式不对（$1）：缺少独立末行的结论行。最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在报告里没有“结论：”一行）" >&2
+          else echo "报告格式不对（$1）：结论行写歪了，最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在写的是“${raw}”）" >&2; fi;; esac;; esac; }
     printf '%s\t%s\t%s\n' "$r" "$v" "$o"; return 0; done; }
 # prose <文件>：去掉代码块（``` 或 ~~~ 围起来的，没收尾的一直算到底）和引用行，剩下的正文
 prose() { LC_ALL=C awk '/^[ \t]*(```|~~~)/{f=!f; next} f{next} /^[ \t]*>/{next} {print}' "$1" 2>/dev/null; }
