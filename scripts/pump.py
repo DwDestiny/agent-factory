@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -156,6 +157,29 @@ def cleanup_listener(root):
         if isinstance(row, dict) and int(row.get("pid")) == os.getpid():
             os.unlink(path)
     except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def _sigterm_exit(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def _arm_sigterm():
+    """让 SIGTERM 也走 finally 清理 listener.json；返回旧处理器，装不上返回 None。"""
+    try:
+        old = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _sigterm_exit)
+        return old
+    except (ValueError, OSError):
+        return None
+
+
+def _disarm_sigterm(old):
+    if old is None:
+        return
+    try:
+        signal.signal(signal.SIGTERM, old)
+    except (ValueError, OSError):
         pass
 
 
@@ -2379,8 +2403,9 @@ def pump(root, minutes=0, poll=None):
     started = time.time()
     poll = float(os.environ.get("FAC_PUMP_POLL", poll or 60))
     deadline = started + minutes * 60 if minutes else None
-    write_listener(root, "pump", started, deadline)
+    old_term = _arm_sigterm()
     try:
+        write_listener(root, "pump", started, deadline)
         while True:
             st["loops"] = int(st.get("loops", 0)) + 1
             pump_round(root, st)
@@ -2392,6 +2417,7 @@ def pump(root, minutes=0, poll=None):
             wait_for_trigger(root, min(poll, 60))
     finally:
         cleanup_listener(root)
+        _disarm_sigterm(old_term)
 
 
 def project_cpu(root, st):
@@ -2458,8 +2484,9 @@ def wait_events(root, minutes):
     started = time.time()
     deadline = started + minutes * 60 if minutes else None
     grace, gone = float(os.environ.get("FAC_PUMP_DISPATCH_GRACE_S", "120")), None
-    write_listener(root, "wait", started, deadline)
+    old_term = _arm_sigterm()
     try:
+        write_listener(root, "wait", started, deadline)
         while True:
             evs = unread_events(root)
             if evs:
@@ -2488,6 +2515,7 @@ def wait_events(root, minutes):
             time.sleep(1)
     finally:
         cleanup_listener(root)
+        _disarm_sigterm(old_term)
 
 
 def main(argv):
