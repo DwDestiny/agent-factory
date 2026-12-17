@@ -694,9 +694,9 @@ def judge_event(ev, cur, ps=None, now=None):
                 out_ts = float(t.get("out_ts") or 0)
                 if out_ts and (not last_t or out_ts >= last_t - 1):
                     return False, "已经派过并做完了"
-        # 6) 当时在跑的（收尾卡住等），现在不在跑了
+        # 6) 当时在跑的（收尾卡住等），现在不在跑了；结论性叫醒（交活了/要返工/可以合了等）是在收尾清空 inflight 前写的，不算过期
         if snap and snap.get("phase") == "running" and not (t.get("active") or []):
-            if reason not in ("额度尽",) and not reason.startswith("额度尽"):
+            if reason not in ("额度尽",) and not reason.startswith("额度尽") and not is_conclusion(ev):
                 return False, "那件已经不在跑了"
         # 7) 交活了/过了的旧通知，又来了新一轮排着/在跑（旧格式也按这个判）
         if (snap and snap.get("phase") in ("done", "ready")) or (not snap and is_conclusion(ev)):

@@ -1483,8 +1483,34 @@ try:
     pump.append_event(r, st, "x4", "任务书写错", "重启后")
     ids = [int(json.loads(x)["id"]) for x in open(os.path.join(r, ".factory", "pump", "events.jsonl"), encoding="utf-8") if x.strip().startswith("{")]
     assert max(ids) >= 13 and len(ids) == len(set(ids)), ids
+    # 交活了在清空 inflight 前写下（snap.phase=running），收尾清空后仍有效、不误标“那件已经不在跑了”
+    pump.save_state(r, {"inflight": {"gs1": {"pid": os.getpid(), "role": "调研", "engine": "enga", "started": time.time(), "worktree": r}}})
+    st = pump.load_state(r)
+    pump.append_event(r, st, "gs1", "交活了", "园丁交活")
+    pump.save_state(r, {"inflight": {}})
+    eff_gs, exp_gs = wakes.effective_events(r)
+    assert any(e.get("job") == "gs1" and e.get("reason") == "交活了" for e in eff_gs), (eff_gs, exp_gs)
+    assert not any(e.get("job") == "gs1" for e, _ in exp_gs), exp_gs
+    wakes.mark_read(r, wakes.max_event_id(r))
+    # wait_events 长驻超过 quiet_s 仍保活 touch_reader 且兜底 materialize pending，不漏叫醒
+    os.environ["FAC_WAKE_QUIET_S"] = "2"
+    try:
+        os.makedirs(os.path.join(r, ".factory", "queue", "keepq"), exist_ok=True)
+        open(os.path.join(r, ".factory", "queue", "keepq", "brief.md"), "w").write("角色：作者\n资源：cpu=0.5 mem=1\n# 占位\n")
+        dd = os.path.join(os.environ.get("FAC_HOME") or os.path.join(os.environ["HOME"], ".config", "factory"), "dispatch")
+        os.makedirs(dd, exist_ok=True)
+        open(os.path.join(dd, "alive"), "w").write("{} {} {}\n".format(os.getpid(), placing.process_start(os.getpid()), time.time()))
+        wcode = "import sys; sys.path.insert(0, sys.argv[1]); import pump; pump.wait_events(sys.argv[2], 0.15)"
+        pw = subprocess.Popen([sys.executable, "-c", wcode, os.path.join(H, "scripts"), r], stdout=subprocess.PIPE, text=True)
+        time.sleep(2.4)
+        st = pump.load_state(r)
+        pump.append_event(r, st, "late1", "要返工", "超过quiet_s后的叫醒")
+        wo, _ = pw.communicate(timeout=15)
+        assert "叫醒：要返工：超过quiet_s后的叫醒" in wo, wo
+    finally:
+        os.environ.pop("FAC_WAKE_QUIET_S", None)
 finally: shutil.rmtree(r, ignore_errors=True)
 print("OK")
 PY
 )"
-has "$wake_acc" OK; ok "叫醒账·A1-A6：118 条只留真要处理的；过期/看着像过期没过期；同句 50 次一行次数 50；没人读 3 小时不涨、回来按当时状态；死登记清、等额度/远程/刚起来不清；旧格式坏行轮转并发读重启不丢 $wake_acc" $?
+has "$wake_acc" OK; ok "叫醒账·A1-A6：118 条只留真要处理的；过期/看着像过期没过期；同句 50 次一行次数 50；没人读 3 小时不涨、回来按当时状态；死登记清、等额度/远程/刚起来不清；旧格式坏行轮转并发读重启不丢；交活不误过期、长驻超 quiet_s 不漏叫醒 $wake_acc" $?

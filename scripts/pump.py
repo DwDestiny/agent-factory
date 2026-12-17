@@ -3349,7 +3349,16 @@ def wait_events(root, minutes):
     with wakes.event_lock(root):
         wakes.materialize_pending_locked(root)
     wakes.touch_reader(root)
+    last_touch = time.time()
+    touch_every = min(60.0, max(0.2, wakes.quiet_s() / 3.0))
     while True:
+        now_loop = time.time()
+        if now_loop - last_touch >= touch_every:
+            wakes.touch_reader(root)
+            last_touch = now_loop
+        if os.path.exists(wakes.pending_path(root)):
+            with wakes.event_lock(root):
+                wakes.materialize_pending_locked(root)
         raw = wakes.unread_raw(root)
         if raw:
             eff, exp = wakes.effective_events(root, rows=raw)
