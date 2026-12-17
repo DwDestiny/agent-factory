@@ -216,11 +216,11 @@ def run_script(rid, cmd):
     return "\n".join([
         head(rid), "cd \"$RD/src\" || exit 127", "[ -f \"$RD/env.sh\" ] && . \"$RD/env.sh\"", decode("CMD", cmd),
         'SID=""; command -v setsid >/dev/null 2>&1 && SID=setsid',
-        '$SID sh -c "$CMD" < /dev/null &', "pid=$!", "echo \"$pid\" > \"$RD/run.pid\"; rm -f \"$RD/run.rc\"",
-        "# 看门狗：这条连接没了（父进程换了）就停掉它，不留远程孤儿",
+        '$SID sh -c "$CMD" < /dev/null &', "pid=$!", "echo \"$pid\" > \"$RD/run.pid\"; rm -f \"$RD/run.rc\" \"$RD/run.drop\"",
+        "# 看门狗：这条连接没了（父进程换了）就停掉它，不留远程孤儿；先写 run.drop，防止被看门狗 TERM 后的 143 误写成命令正常退出的 run.rc",
         'p0="$PPID"',
-        "( while kill -0 \"$pid\" 2>/dev/null; do [ \"$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')\" = \"$p0\" ] || { kill -s TERM -- \"-$pid\" 2>/dev/null || kill -s TERM \"$pid\" 2>/dev/null; break; }; sleep 2; done ) &",
-        "wait \"$pid\"; rc=$?", "echo \"$rc\" > \"$RD/run.rc\"", "exit \"$rc\""])
+        "( while kill -0 \"$pid\" 2>/dev/null; do [ \"$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')\" = \"$p0\" ] || { : > \"$RD/run.drop\"; kill -s TERM -- \"-$pid\" 2>/dev/null || kill -s TERM \"$pid\" 2>/dev/null; break; }; sleep 2; done ) &",
+        "wait \"$pid\"; rc=$?", "[ -f \"$RD/run.drop\" ] || echo \"$rc\" > \"$RD/run.rc\"", "exit \"$rc\""])
 
 
 def kill_script(rid):
@@ -237,7 +237,7 @@ def kill_script(rid):
 
 
 def clean_script(rid):
-    return "\n".join([head(rid), "rm -rf \"$RD/src\" \"$RD/src.new\" \"$RD/src.tgz\" \"$RD/run.pid\" \"$RD/run.rc\" \"$RD/env.sh\""])
+    return "\n".join([head(rid), "rm -rf \"$RD/src\" \"$RD/src.new\" \"$RD/src.tgz\" \"$RD/run.pid\" \"$RD/run.rc\" \"$RD/run.drop\" \"$RD/env.sh\""])
 
 
 def rc_script(rid):

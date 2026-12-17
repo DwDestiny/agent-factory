@@ -17,6 +17,6 @@
 
 拆活入队照 `fac split` 分波，见 `references/feature.md`。
 
-`fac add`、直接往队列放、泵收活三处同一函数核：没过的项目只放行开工自己要的活（建验收 skill、P6 试跑），别的不收，退出码 78，说清差哪步，也不自动登记调度室。开工这几步不能写理由绕过，只认用户原话（`fac start --user <原话>` 或 `fac add <活名> --user <原话>`，记进 `bypass.tsv`）；`FAC_URGENT` 照旧能走。老项目第一次碰到自动核一遍，缺的只提示不拦，`0.12.0` 正式版起拦。模板见 `assets/templates/`、`assets/examples/`。跳步：`fac stage skip <步骤> <理由>`。
+`fac add`、直接放队列、泵收活三处同函数核：没过的项目只放行建验收 skill 与 P6 试跑，其余退 78、不登记调度室。开工步只认用户原话（`fac start --user` / `fac add --user`，记 `bypass.tsv`）；`FAC_URGENT` 照走。老项目首遇仅提示，`0.12.0` 正式版起拦。示例：`assets/examples/goal.md`、`assets/examples/versions.md`。跳步：`fac stage skip <步> <理由>`。
 ## 第一道审查：清楚了吗
 防干了很久做出来不是用户要的。新项目、换方向、开一批新活时做；单个小活不用。有 `.factory/plan/` 的，`goal.md` 从里面抄，问过的不重问。照模板写 `.factory/goal.md`，问法照 `references/plan/rules.md` 第 2 条；照模板三节戳它：**走一遍**、**走歪一遍**、**换家复述**；对不上就改。复述对得上、用户点头、`fac goal` 通过才算过。接手老项目先看主线、没合的分支、台账。

@@ -1515,11 +1515,11 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
         if avail_cpu < req["cpu"]:
             res_txt = "、".join(fdet["reserved_by"]) if fdet["reserved_by"] else "无"
             keep_txt = " − 保留阈值 {:.1f}".format(res_cpu) if res_cpu > 0 else ""
-            resource.append("空出核不够（要 {:.1f}，可用 {:.1f}：容量 {:.1f} − 此刻在用 {:.1f}、登记预留 {:.1f}（{}），按大者扣{}）".format(
+            resource.append("空出核不够（要 {:.1f}，扣后 {:.1f}：容量 {:.1f} − 此刻在用 {:.1f}、登记预留 {:.1f}（{}），按大者扣{}）".format(
                 req["cpu"], avail_cpu, fdet["total_cpu"], fdet["measured_used"], fdet["reserved_cpu"], res_txt, keep_txt))
         if avail_mem < req["mem"]:
             keep_m = " − 保留阈值 {:.1f}G".format(res_mem) if res_mem > 0 else ""
-            resource.append("空出内存不够（要 {:.1f}G，可用 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G{}）".format(
+            resource.append("空出内存不够（要 {:.1f}G，扣后 {:.1f}G：实测可用 {:.1f}G − 未起来预留 {:.1f}G{}）".format(
                 req["mem"], avail_mem, fdet["memfree_probe"], fdet["reserved_mem"], keep_m))
 
     # 剩余空间和 inode 都有下限（places.low_space，只此一处）：低于下限的不派，原因写清是哪一样、要多少、此刻多少
@@ -1815,7 +1815,7 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
         rows = [p for p in rows if p["type"] == "local"]
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
     if only:
-        rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
+        rows = [p for p in rows if p["name"] == only or (only in ("local", "本机") and p["type"] == "local")]
     # 探测全在锁外。probe_all 自己并行；调度循环每轮 fresh，远程、插件场所、本机空出来都能重新接上。
     probed = places_mod.probe_all(rows, fresh=fresh, root=root)
     boxes = box_rows(rows, engine)   # 这家工人在本机沙箱里看得到什么：单独缓存，不作数才探，也在这儿探完（锁外）
@@ -1860,7 +1860,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         rows = [p for p in rows if p["type"] == "local"]
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
     if only:
-        rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
+        rows = [p for p in rows if p["name"] == only or (only in ("local", "本机") and p["type"] == "local")]
     if skip_local:
         rows = [p for p in rows if p["type"] != "local"]
     skip = mat_skip()   # 远程克隆里没有材料的场所不再探、不再选（材料的事，不冷却）

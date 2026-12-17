@@ -200,8 +200,8 @@ def width_counts(spec):
     return (spec or {}).get("type", "主活") not in WIDTH_EXEMPT_TYPES
 
 
-def acceptance_first_pass(path, sample=10, minimum=3):
-    """最近 sample 件的单件验收一次过几件。按分支分组，第一件非环境失败的结论算第一次；样本少于 minimum 不触发提醒。"""
+def _recent_first_pass(path, sample=10):
+    """最近 sample 个分支的第一次非环境失败验收记录：返回 [(branch, verdict), ...]。"""
     first, order = {}, []
     try:
         with open(path, encoding="utf-8") as f:
@@ -219,25 +219,35 @@ def acceptance_first_pass(path, sample=10, minimum=3):
         first[branch] = verdict
         order.append(branch)
     chosen = order[-sample:]
-    total = len(chosen)
-    passed = sum(1 for b in chosen if first.get(b) == "VERIFIED")
+    return [(b, first.get(b, "")) for b in chosen]
+
+
+def acceptance_first_pass(path, sample=10, minimum=3):
+    """最近 sample 件的单件验收一次过几件。按分支分组，第一件非环境失败的结论算第一次；样本少于 minimum 不触发提醒。"""
+    rows = _recent_first_pass(path, sample=sample)
+    total = len(rows)
+    passed = sum(1 for _b, v in rows if v == "VERIFIED")
     return passed, total, total >= minimum and passed * 10 < total * 3
 
 
 def quality_signal(path, sample=10):
-    """验收一次过质量信号：只做叫醒提醒与唤醒园丁，绝不限制并发宽度。
+    """验收一次过质量信号：只做强反思叫醒与唤醒园丁，绝不限制并发宽度。
     - level="garden"：样本 >= 5 且一次过 < 20%（唤醒园丁查反复返工并补规范/硬拦截）
-    - level="warn"：样本 >= 3 且一次过 < 30%（叫醒主控检查任务书判据、材料与自验质量）
+    - level="warn"：样本 >= 3 且一次过 < 30%（叫醒主控实查失败任务书与自验质量）
     - level=""：正常或样本不足
     """
-    passed, total, warn = acceptance_first_pass(path, sample=sample, minimum=3)
+    rows = _recent_first_pass(path, sample=sample)
+    total = len(rows)
+    passed = sum(1 for _b, v in rows if v == "VERIFIED")
+    failed = ["{}({})".format(b, v or "未过") for b, v in rows if v != "VERIFIED"][-6:]
+    warn = total >= 3 and passed * 10 < total * 3
     if total >= 5 and passed * 5 < total:
-        why = "最近 {} 件单件验收一次过 {}/{}（低于 20%）：不限宽，请核查任务书质量并唤醒园丁（fac sweep）补规范/提质量闸".format(total, passed, total)
-        return {"passed": passed, "total": total, "level": "garden", "why": why}
+        why = "最近 {} 件单件验收一次过 {}/{}（低于 20%）：不限宽，必查失败任务书并唤醒园丁（fac sweep）补规范/提质量闸".format(total, passed, total)
+        return {"passed": passed, "total": total, "level": "garden", "why": why, "failed": failed}
     if warn:
-        why = "最近 {} 件单件验收一次过 {}/{}（低于 30%）：不限宽，请主控检查最近返工任务书的判据、材料与自验命令".format(total, passed, total)
-        return {"passed": passed, "total": total, "level": "warn", "why": why}
-    return {"passed": passed, "total": total, "level": "", "why": ""}
+        why = "最近 {} 件单件验收一次过 {}/{}（低于 30%）：不限宽，必查失败任务书的实查、判据、材料与自验命令".format(total, passed, total)
+        return {"passed": passed, "total": total, "level": "warn", "why": why, "failed": failed}
+    return {"passed": passed, "total": total, "level": "", "why": "", "failed": []}
 
 
 def seat_total(env=None):
@@ -328,7 +338,7 @@ def width_decision(active_specs, queued_specs, control_count, accepts_path, cap=
     if positions is not None:
         limit = min(limit, positions)
     return {"limit": limit, "cap": cap, "active": active_count, "nonoverlap": len(nonoverlap), "positions": positions, "why": "",
-            "accept_passed": passed, "accept_total": total, "quality_level": qsig["level"], "quality_why": qsig["why"]}
+            "accept_passed": passed, "accept_total": total, "quality_level": qsig["level"], "quality_why": qsig["why"], "quality_failed": qsig["failed"]}
 
 
 QUALITY_WAKE_REASONS = {"质量提醒", "唤醒园丁"}

@@ -977,7 +977,7 @@ def write_trial_briefs(root):
     return au, ""
 
 
-BAD_EVENTS = ("验收 判不了", "验收 NO", "审查 NO", "审查 判不了", "任务书写错", "没有可选的工人", "开工没过", "工作树建不出", "环境失败第 2 次")
+BAD_EVENTS = ("要返工", "要决定", "验收 判不了", "验收 NO", "审查 NO", "审查 判不了", "任务书写错", "没有可选的工人", "开工没过", "工作树建不出", "环境失败第 2 次")
 
 
 def trial_events(root):
@@ -1125,7 +1125,11 @@ def run_p6_locked(root, log=None):
                 break
         if bad_ev:
             stg = stage
-            if "验收" in bad_ev:
+            if any(k in bad_ev for k in ("验收 没过", "验收 判不了", "验收 NO", "验收 卡住")):
+                stg = "验收"
+            elif any(k in bad_ev for k in ("审查 没过", "审查 判不了", "审查 NO", "审查 卡住")):
+                stg = "审查"
+            elif "验收" in bad_ev:
                 stg = "验收"
             elif "审查" in bad_ev:
                 stg = "审查"

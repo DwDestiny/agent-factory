@@ -1369,8 +1369,9 @@ def placement_check(root, job, eng, spec, extra_leases=None, fair=False):
     """调同一个 place() 试放（不登记）。返回 (放得下, 放不下原因, 选中的位置)。
     fair 只有 --step 的试放传 True（前面有人在等同一处就当放不下，不空起一次 fac run）；老泵不看票，照老样子起 fac run 让它自己去排。"""
     try:
+        only = (spec.get("place") or "").strip() or os.environ.get("FAC_HOST", "")
         r = placing.place(root, job, eng, spec["role"], effective_brief(root, spec), register=False, kind="worker",
-                          only=os.environ.get("FAC_HOST", ""), local_only=os.environ.get("FAC_LOCAL_RUN") == "on",
+                          only=only, local_only=os.environ.get("FAC_LOCAL_RUN") == "on",
                           engine_present=True, extra_leases=extra_leases, fair=fair)
     except Exception as e:
         return False, "调度出错：{}".format(type(e).__name__), None
@@ -1788,8 +1789,11 @@ def plan_checks(root, st, thing, job, outcome, wt):
         files = []
     ui = any(UI_FILE_RE.search(f) for f in files) or bool(re.search(r"(?m)^需要：.*界面", brief))
     author = author_of(root, st, thing, job)
+    auto_cfg = os.environ.get("FAC_AUTO_REWORK")
+    if auto_cfg is None or auto_cfg == "":
+        auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False,
-            "auto": proj_config(root, "FAC_AUTO_REWORK").lower() == "on" and not (st.get("auto_rework") or {}).get(thing)}
+            "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing)}
     st.setdefault("checks", {})[thing] = plan
     queued = scan_queue(root)
     for step in CHECK_STEPS:
@@ -2495,7 +2499,16 @@ def finalize_one(root, st, job, children, step_mode=False):
         save_state(root, st)
         conclude(root, st, thing, step_mode)   # 几道都有结果才叫，只叫一次
     elif step_mode:   # 设计、调研：没有下一道，做完就得有人看
-        append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
+        if job.startswith("garden-sweep-"):
+            wn = os.path.join(root, "_tmp", "factory", job, "weeds-new.md")
+            append_event(root, st, job, "交活了",
+                         "【园丁交活·必做落库与改规范，禁止跳过】{}（{}）做完了。报告在 {}，产出在 {}。不要只回“收到”或一笔带过，结束本轮前必须做完 4 步："
+                         "(1) 逐条读完 weeds-new.md 与 grades.tsv，识别重复 ≥2 次的返工根因；"
+                         "(2) 并入 .factory/weeds.md 并跑 fac said、fac swept；"
+                         "(3) 对重复根因当场拔根——能机械拦的写成检查脚本/门禁，软规矩整节重写进项目规则或拆活/验收文档，并顺手修正队列里未开工的任务书；"
+                         "(4) 把根因和已落地的防复发措施汇报给用户{}".format(job, role, outcome.get("out", ""), wn, leftover_note(outcome)))
+        else:
+            append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
 
 
 LAUNCH_GRACE_S = 120   # “要派”落盘后证据（占用账/running/round/.fac-rc）出现的宽限：过了还没有就当进程没起来过
@@ -2723,14 +2736,16 @@ def maybe_queue_quality_sweep(root, st, decision, queue=None, inflight=None):
                .replace("<线上证据>", ev)
                .replace("<产出>", os.path.join(fd, "weeds-new.md")))
     passed, total = decision.get("accept_passed", 0), decision.get("accept_total", 0)
+    failed_list = "、".join(decision.get("quality_failed") or []) or "见 _tmp/factory/accepts.tsv"
     head = (
         "角色：调研\n"
         "类型：园丁\n"
         "场所：local\n"
         "工作树：{}\n"
         "时限：45 分钟\n\n"
-        "> 自动唤醒园丁：最近 {} 件单件验收一次过 {}/{}（低于 20%）。工厂不限宽继续并行，请重点排查反复返工的共同根因，提炼可落地的规范、检查脚本或质量闸建议。\n\n"
-    ).format(root, total, passed, total)
+        "> 自动唤醒园丁：最近 {} 件单件验收一次过 {}/{}（低于 20%，未一次过分支：{}）。工厂不限宽继续并行，请重点排查反复返工的共同根因，并在产出末尾明确分三栏给出可直接落地的改动清单："
+        "（1）升硬拦：写进项目检查脚本/门禁或验收脚本的具体拦截规则；（2）进拆活：主控写任务书与拆活前必查的易漏项（漏实查/自验命令/材料/时限）；（3）进验收：补进验收功能地图或必验用例的漏验项。\n\n"
+    ).format(root, total, passed, total, failed_list)
     qjob = os.path.join(queue_dir(root), job)
     os.makedirs(qjob, exist_ok=True)
     brief_text = head + body
@@ -2757,17 +2772,28 @@ def emit_quality_signal(root, st, decision, queue=None, inflight=None):
     prev = st.get("quality_alert") if isinstance(st.get("quality_alert"), dict) else {}
     if prev.get("sig") == sig and (now - float(prev.get("t", 0) or 0)) < wake_cd:
         return ""
+    failed_list = "、".join(decision.get("quality_failed") or []) or "见 _tmp/factory/accepts.tsv"
     if level == "garden":
         sw = maybe_queue_quality_sweep(root, st, decision, queue=queue, inflight=inflight)
-        if sw:
-            action = "最近 {} 件单件验收一次过 {}/{}（低于 20%）：不限宽继续并行；已自动排入园丁巡园 {}（查反复返工根因并补规范/硬拦截），同时请主控核查最近返工任务书的判据、材料与自验命令".format(
-                total, passed, total, sw)
-        else:
-            action = decision.get("quality_why") or ""
+        sw_note = "已自动排入园丁巡园 {}（待其交活后必须按“硬拦截/拆活/验收”三栏落进项目仓）".format(sw) if sw else "请按需跑 fac sweep 唤醒园丁深查"
+        action = (
+            "【必做反思 + 唤醒园丁·禁止一笔带过】最近 {} 件单件验收一次过 {}/{}（低于 20%，不限宽）。未一次过分支：{}。{}。"
+            "不要只回“收到”或干等园丁才反思！结束本轮前必须完成 3 步："
+            "(1) 实查账目：逐条核对 _tmp/factory/accepts.tsv 与上述失败分支的任务书/rework-*.md/验收报告，分清是主控漏实查、自验命令不清、缺材料、验收时限过紧还是代码真缺陷；"
+            "(2) 向用户汇报：列出 Top 2–3 真实根因及对应任务名；"
+            "(3) 当场防复发：立刻修正队列里未开工的任务书，并把重复漏项沉淀进项目检查脚本、规则或拆活/验收文档"
+        ).format(total, passed, total, failed_list, sw_note)
         append_event(root, st, "", "唤醒园丁", action)
         st["quality_alert"] = {"sig": sig, "t": now, "sweep": sw}
         return sw or "garden"
-    append_event(root, st, "", "质量提醒", decision.get("quality_why") or "")
+    action = (
+        "【必做反思·禁止一笔带过】最近 {} 件单件验收一次过 {}/{}（低于 30%，不限宽）。未一次过分支：{}。"
+        "不要只回“收到”或直接重挂泵跳过！结束本轮前必须完成 3 步："
+        "(1) 实查账目：打开 _tmp/factory/accepts.tsv 及上述失败分支的 rework-*.md / out-*/stdout.txt，区分是主控写任务书漏实查、自验命令缺失、缺材料、验收时限过紧还是代码真缺陷；"
+        "(2) 向用户汇报：用大白话列出 Top 2–3 真实根因及对应具体任务名；"
+        "(3) 固化防复发：立刻修正队列里未开工的任务书，把重复踩的坑沉淀进项目校验脚本或拆活/验收规范"
+    ).format(total, passed, total, failed_list)
+    append_event(root, st, "", "质量提醒", action)
     st["quality_alert"] = {"sig": sig, "t": now}
     return "warn"
 

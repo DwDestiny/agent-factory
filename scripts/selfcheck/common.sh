@@ -49,6 +49,7 @@ export HOME="$T/home" XDG_RUNTIME_DIR="$T/run" GIT_CONFIG_GLOBAL="$T/gitconfig";
 export FAC_NO_QUEUE=1   # 替身不占资源，机器忙时也别排队
 export FAC_PROBE_TIMEOUT=30 FAC_PROBE_COOLDOWN=90   # 探测超时留到慢机器也站得住；冷却不真等，过期的用例直接拨缓存时间戳
 export FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4 diskfree=40 inodefree=80"   # 本机容量全程钉死（磁盘、inode 也在内：低于下限就不派）；只有 1b 那条真探测脚本用例读真机
+export FAC_RESERVE_CPU=0 FAC_RESERVE_MEM=0   # 旧夹具按精确整核算满载；保留阈值默认行为在 flow.sh f6c 里显式清空测
 unset CLAUDECODE FAC_INVOKED XDG_CONFIG_HOME FAC_HOME FAC_LEAD FAC_LOCAL_RUN FAC_WORKER_ROLE FAC_COMMANDS CLAUDE_CONFIG_DIR; EN="$HOME/.config/factory/engines"
 mkdir -p "$EN" "$XDG_RUNTIME_DIR" "$T/bin"
 git config --global user.name t; git config --global user.email t@example.invalid; git config --global init.defaultBranch main
