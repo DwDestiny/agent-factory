@@ -8,7 +8,7 @@ link_bad() { local l="$1" t
   [ -L "$l" ] || return 0
   t="$(readlink "$l" 2>/dev/null)" || return 0
   case "$t" in
-    /*) case "$t" in *.agents/skills|*.agents/skills/*) echo "软链接用了本机绝对路径：$l -> $t（改成相对路径，如 .claude/skills/verify-<项目> -> ../../.agents/skills/verify-<项目>，防跨机器失效）"; bad=1;; esac;;
+    /*) case "$t" in *.agents/skills|*.agents/skills/*) echo "软链接用了本机绝对路径：${l} -> ${t}（改成相对路径，如 .claude/skills/verify-<项目> -> ../../.agents/skills/verify-<项目>，防跨机器失效）"; bad=1;; esac;;
   esac
 }
 case "$d" in
