@@ -772,7 +772,8 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
   # 共用层（engine-lib、转发、安全头）在符号链接目标旁边，本地 engines/ 目录里没有，要补上
   bn_ep="$(basename "$EP")"; rm -f "$kittmp/$bn_ep"; cp -L "$EP" "$kittmp/$bn_ep" || { echo "启动脚本拷不进 kit：$EP" >&2; rm -rf "$kittmp"; exit 1; }
   EPREAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$EP" 2>/dev/null)"; EPREALDIR="$(dirname "$EPREAL" 2>/dev/null)"
-  for ef in engine-lib.sh engine-relay.py engine-prompt.py engine-classify.py safety-header.md; do [ -f "$EPREALDIR/$ef" ] && cp "$EPREALDIR/$ef" "$kittmp/$ef" 2>/dev/null; done
+  for ef in engine-lib.sh engine-relay.py engine-prompt.py engine-classify.py safety-header.md git-guard.sh; do [ -f "$EPREALDIR/$ef" ] && cp "$EPREALDIR/$ef" "$kittmp/$ef" 2>/dev/null; done
+  [ -f "$kittmp/git-guard.sh" ] && chmod +x "$kittmp/git-guard.sh" 2>/dev/null; true
   EPLOG="$(cd "$(dirname "$EP")" && pwd)"   # 没解开符号链接的写法：macOS 的临时目录在 /var → /private/var，脚本里写的是这一种
   python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" "$ENG" "$EPLOG" <<'PYREW' || { echo "kit 清单收集失败，push 停下" >&2; exit 1; }
 import os,sys,re,shutil

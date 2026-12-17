@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -98,6 +99,11 @@ def pump_dir(root):
     return d
 
 
+def _pump_file(root, name):
+    """泵目录里的文件路径，只拼路径不建目录（只读查状态时零副作用）。"""
+    return os.path.join(root, ".factory", "pump", name)
+
+
 def state_path(root):
     return os.path.join(pump_dir(root), "state.json")
 
@@ -132,6 +138,127 @@ def lock_pump(root):
         os.close(fd)
         return None
     return fd
+
+
+def listener_path(root):
+    return _pump_file(root, "listener.json")
+
+
+def _iso_utc(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def write_listener(root, mode, started_at, deadline):
+    """记录活着的监听进程：先写 .tmp.<pid> 再换名。调用方负责 finally 清理。"""
+    d = os.path.dirname(listener_path(root))
+    os.makedirs(d, exist_ok=True)
+    row = {"pid": os.getpid(), "started_at": _iso_utc(started_at),
+           "deadline": _iso_utc(deadline) if deadline else None, "mode": mode}
+    tmp = os.path.join(d, ".tmp.{}".format(os.getpid()))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        os.replace(tmp, listener_path(root))
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def cleanup_listener(root):
+    """只删自己写的 listener.json：两个泵短时重叠时不能误删后来者的记录。"""
+    path = listener_path(root)
+    try:
+        with open(path, encoding="utf-8") as f:
+            row = json.load(f)
+        if isinstance(row, dict) and int(row.get("pid")) == os.getpid():
+            os.unlink(path)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def _sigterm_exit(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def _arm_sigterm():
+    """让 SIGTERM 也走 finally 清理 listener.json；返回旧处理器，装不上返回 None。"""
+    try:
+        old = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _sigterm_exit)
+        return old
+    except (ValueError, OSError):
+        return None
+
+
+def _disarm_sigterm(old):
+    if old is None:
+        return
+    try:
+        signal.signal(signal.SIGTERM, old)
+    except (ValueError, OSError):
+        pass
+
+
+def _listener_pid_alive(pid):
+    """pid 真活着、不是僵尸、命令行里带着 pump.py（Linux /proc，macOS ps）。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    except OSError:
+        return False
+    if os.path.isdir("/proc"):
+        try:
+            with open("/proc/{}/stat".format(pid), encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            rest = stat[stat.rfind(")") + 2:].split()
+            if not rest or rest[0] in ("Z", "X", "x"):
+                return False
+            with open("/proc/{}/cmdline".format(pid), "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            return "pump.py" in cmd
+        except OSError:
+            return False
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "stat=,command="], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if out.returncode != 0:
+        return False
+    line = (out.stdout or "").strip().splitlines()
+    if not line:
+        return False
+    parts = line[0].strip().split(None, 1)
+    if not parts or parts[0].startswith("Z") or len(parts) < 2:
+        return False
+    return "pump.py" in parts[1]
+
+
+def listener_info(root):
+    """读 listener.json：文件在、pid 活着且是真 pump.py 进程才返回记录，否则返回 None。纯只读、不写盘。"""
+    try:
+        with open(listener_path(root), encoding="utf-8") as f:
+            row = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(row, dict):
+        return None
+    if not _listener_pid_alive(row.get("pid")):
+        return None
+    return row
+
+
+def listener_alive(root):
+    return listener_info(root) is not None
 
 
 def fac_home():
@@ -216,6 +343,237 @@ def is_utf8(path):
     except OSError:
         pass
     return True
+
+
+def _brief_repo(path):
+    """任务书所在仓库根：从任务书往上找 .git；找不到再用当前目录（临时目录里直接调 parse_brief 的没有就不认分支）。"""
+    d = os.path.dirname(os.path.abspath(path))
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        p = os.path.dirname(d)
+        if p == d:
+            break
+        d = p
+    c = os.getcwd()
+    while True:
+        if os.path.exists(os.path.join(c, ".git")):
+            return c
+        p = os.path.dirname(c)
+        if p == c:
+            break
+        c = p
+    return ""
+
+
+def _brief_material_text(text):
+    """任务书里写明的“材料：”一段（和 placing.mat_split 同一种边界，只取原字）。"""
+    out, on = [], False
+    for line in text.splitlines():
+        if re.match(r"^[ \t]*([-*][ \t]+)?(?:\*\*)?材料(?:\*\*)?[：:]", line):
+            on = True; out.append(line); continue
+        if on and (re.match(r"^(?:[ \t]*$|[ \t]*#|[ \t]*```|[ \t]*(?:\*\*)?[\u4e00-\u9fff]{1,8}(?:\*\*)?[：:])", line)):
+            on = False
+        if on:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _brief_git_mentions(line):
+    """一行里 git archive <分支> 和 git show <分支>: 写的分支/引用（本地认不认得由调用方查）。"""
+    hits = []
+    for m in re.finditer(r"\bgit\b", line):
+        toks = []
+        for t in re.findall(r"[^\s`'\"<>|;()，,。]+", line[m.end():]):
+            if t in ("&&", "||"):
+                break
+            toks.append(t.rstrip(".,;:!?'\"`）)]}"))
+        i = 0
+        while i < len(toks) and toks[i].startswith("-"):
+            if toks[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"):
+                i += 2
+            else:
+                i += 1
+        if i >= len(toks):
+            continue
+        sub = toks[i]; i += 1
+        if sub == "archive":
+            while i < len(toks) and toks[i].startswith("-"):
+                if toks[i] in ("-o", "--output", "--format", "--prefix", "--add-file", "--add-virtual-file", "--mtime", "--remote", "--exec"):
+                    i += 2   # 这些选项后面跟一个参数（如 -o out.tar），别把参数当成分支名
+                else:
+                    i += 1
+            if i < len(toks):
+                hits.append(("git archive", toks[i]))
+        elif sub == "show":
+            while i < len(toks):
+                t = toks[i]; i += 1
+                if t.startswith("-"):
+                    continue
+                if ":" in t:
+                    hits.append(("git show", t.split(":", 1)[0]))
+                break
+    return hits
+
+
+def _brief_ref_known(root, ref):
+    if not root or not ref or "$" in ref or "<" in ref:
+        return False
+    try:
+        p = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "-q", ref + "^{commit}"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, stdin=subprocess.DEVNULL)
+        return p.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _brief_body_for_material(text):
+    """去掉“材料：”整段后的正文（行号保持：材料段的行换成空行）。"""
+    out, on = [], False
+    for line in text.splitlines():
+        if re.match(r"^[ \t]*([-*][ \t]+)?(?:\*\*)?材料(?:\*\*)?[：:]", line):
+            on = True; out.append(""); continue
+        if on and (re.match(r"^(?:[ \t]*$|[ \t]*#|[ \t]*```|[ \t]*(?:\*\*)?[\u4e00-\u9fff]{1,8}(?:\*\*)?[：:])", line)):
+            on = False
+        out.append("" if on else line)
+    return out
+
+
+_REF_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.-])(_ref/[^\s`'\"<>|;()，,。、；（）]*)")
+
+
+def _brief_ref_paths(lines):
+    """逐行找 _ref/ 路径（去掉尾部标点）；lines 一行一个字符串，返回 [(行号, 路径)]。"""
+    out = []
+    for no, line in enumerate(lines, 1):
+        for m in _REF_PATH_RE.finditer(line):
+            tok = m.group(1).rstrip(".,;:!?'\"`）)]}")
+            out.append((no, tok))
+    return out
+
+
+def _brief_ref_covered(tok, mat_toks):
+    """材料里写了同一个 _ref/ 路径或它所在目录（如 _ref/、_ref/sub/）才算覆盖；写了别的文件不算。"""
+    for m in mat_toks:
+        if tok == m:
+            return True
+        base = m.rstrip("/")
+        if base and tok.startswith(base + "/"):
+            return True
+    return False
+
+
+def _brief_place_local(place):
+    """任务书写的场所是不是只在本机派：本机、local、登记成 local 类型的场所名，或 FAC_LOCAL_RUN=on。"""
+    p = (place or "").strip()
+    if os.environ.get("FAC_LOCAL_RUN") == "on":
+        return True
+    if not p:
+        return False
+    if p in ("本机", "local"):
+        return True
+    try:
+        return any(x.get("name") == p and x.get("type") == "local" for x in places.read_places())
+    except Exception:
+        return False   # 登记读不出时不放行：按远程算，让作者补提交或明确写本机/local
+
+
+def _brief_tree_root(root, named):
+    """任务书头部点名的工作树根（相对项目根或绝对路径，要有 .git）；没点名、树不在返回空串。"""
+    if not root or not named:
+        return ""
+    p = named if os.path.isabs(named) else os.path.join(root, named)
+    if os.path.exists(os.path.join(p, ".git")):
+        return os.path.realpath(p)
+    return ""
+
+
+def _check_brief_materials(text, role, path, out):
+    """作者任务书正文引用了本地分支或 _ref/，缺对应“材料：”就拦，点名缺哪条。只对作者查（验收、审查任务书引上轮材料不算要带材料）。"""
+    if role != "作者":
+        return
+    body = _brief_body_for_material(text)
+    mat = _brief_material_text(text)
+    root = _brief_repo(path)
+    tree = _brief_tree_root(root, out.get("worktree")) or root   # _ref/ 提交检查看任务书点名的工作树（没点名才看任务书所在仓库）
+    missing = []
+    for no, line in enumerate(body, 1):
+        for how, ref in _brief_git_mentions(line):
+            if not _brief_ref_known(tree, ref):
+                continue
+            if not re.search(r"(?<![A-Za-z0-9._/-])" + re.escape(ref) + r"(?![A-Za-z0-9._/-])", mat):
+                missing.append((no, how, ref))
+    reftoks, seen_toks = [], set()
+    for no, tok in _brief_ref_paths(body):
+        if tok not in seen_toks:
+            seen_toks.add(tok); reftoks.append((no, "_ref/", tok))
+    mat_toks = {tok for _, tok in _brief_ref_paths(mat.splitlines())}
+    for no, how, tok in reftoks:
+        if not _brief_ref_covered(tok, mat_toks):
+            missing.append((no, how, tok))
+    seen = set()
+    for no, how, ref in missing:
+        if ref in seen:
+            continue
+        seen.add(ref)
+        what = ref if ref.startswith("_ref/") else (how + " " + ref)
+        hint = "；没提交进工作树的 _ref/ 远程带不过去，先提交或改本机派" if how == "_ref/" else ""
+        out["errors"].append("第 {} 行正文提到 {}，缺对应 材料：{} 行（写 材料：{}{}）".format(no, what, ref, ref, hint))
+    # _ref/ 写进了 材料：但那份文件还没进 HEAD：远程克隆里没有，派远程会缺；点名要提交。写了 场所：本机/local 只在本机派，放行
+    if tree and reftoks and mat and not _brief_place_local(out.get("place")):
+        for no, how, tok in reftoks:
+            if not _brief_ref_covered(tok, mat_toks):
+                continue
+            try:
+                r = subprocess.run(["git", "-C", tree, "ls-tree", "-r", "--name-only", "HEAD", "--", tok],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5, stdin=subprocess.DEVNULL)
+                committed = r.returncode == 0 and bool(r.stdout.strip())
+            except (OSError, subprocess.TimeoutExpired):
+                committed = False   # 查不出、读不到：按没提交拦下，不当成放行
+            if not committed:
+                out["errors"].append("第 {} 行用到的 {} 还没提交进工作树：远程派工带不过去，先提交 _ref/ 或改成只在本机派（写 场所：本机 或 场所：local）".format(no, tok))
+
+
+def _check_brief_criteria(text, role, out):
+    """作者任务书的判据节（## 判据 / ## 完成判据 / ## 验收判据）只有空话、没有具体命令/期望时拦下；没写判据节的旧简短任务书不动。"""
+    if role != "作者":
+        return
+    lines = text.splitlines()
+    start, level = -1, 0
+    for i, line in enumerate(lines):
+        m = re.match(r"^(#{1,4})\s*(?:(?:完成|验收)\s*)?判据\s*$", line.strip())
+        if m:
+            start, level = i, len(m.group(1)); break
+    if start < 0:
+        return
+    sec = []
+    for line in lines[start + 1:]:
+        s = line.strip()
+        hm = re.match(r"^(#{1,6})\s+\S", s)
+        if hm:
+            if len(hm.group(1)) <= level:
+                break
+            continue   # 判据节里的低一级小标题（如 ### A 组）跳过，不提前截断
+        if s:
+            sec.append(s)
+    if not sec:
+        out["errors"].append("第 {} 行 判据节是空的：写清每条“跑什么命令 → 看到什么结果”".format(start + 1))
+        return
+    def empty_phrase(s):
+        s = re.sub(r"^\s*(?:[-*+]|\d+[.、)])\s*", "", s)
+        s = re.sub(r"^[A-Za-z]?\d+\s*(?:\[[^\]]*\])?\s*", "", s)
+        s = re.sub(r"^\[[^\]]*\]\s*", "", s)
+        # 正向具体信号（去掉裸斜杠，避免“通过/正常”被误判具体）：箭头、反引号、常见命令、数字、引号期望、ASCII 路径
+        if re.search(r"→|->|=>|`|\d|「[^」]+」|“[^”]+”|\"[^\"]+\"|'[^']+'|[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+|\b(?:pytest|python3?|bash|sh|npm|node|make|curl|go|cargo|git|rg|grep|sed|awk|fac)\b", s):
+            return False
+        t = re.sub(r"[\s，,。.;；、:：!！?？/]+", "", s)
+        if not t:
+            return True
+        if re.fullmatch(r"(?:验证|测试|运行|功能|一切|全部|程序|代码|都|均|应该|应|能|会|可以|是|的|和|与|及|并且|且|没问题|没有问题|无问题|无报错|没报错|没有报错|不报错|无异常|没异常|没有异常|正常|通过|全过|都过|跑过|成功|好|好的|可用|跑通|跑通了|完成|没毛病|了)+", t):
+            return True
+        return bool(re.search(r"无报错|没报错|没有报错|不报错|无问题|没问题|没有问题|无异常|没异常|没有异常|正常|通过|全过|都过|跑过|跑通|没毛病|^(?:验证|测试|成功|可用|完成|ok|pass|passed)$|\b(?:ok|pass|passed)\b", t, re.I))
+    if all(empty_phrase(x) for x in sec):
+        out["errors"].append("第 {} 行 ## 判据 只有空话（验证通过/功能正常/无报错），没有具体命令和期望：每条写清“跑什么命令 → 看到什么结果”".format(start + 1))
 
 
 def parse_brief(path):
@@ -381,6 +739,8 @@ def parse_brief(path):
             out["errors"].append("第 {} 行{}写错：{}（{}：只有{}的任务书能写，{}的任务书删掉这一行）".format(no, key, val, key, yes, nope))
         else:
             out[field] = val
+    _check_brief_materials(text, out["role"], path, out)
+    _check_brief_criteria(text, out["role"], out)
     return out
 
 
@@ -459,7 +819,7 @@ def queue_add(root, job, src, sets=()):
     print("已放进队列：{}（{}，{}）。前面还有 {} 件{}。等结果用 fac pump".format(
         job, spec["role"], spec["engine"] or "泵自己选", len(ahead), "：" + "、".join(ahead) if ahead else ""))
     if spec.get("engine_named") and not spec.get("engine"):
-        print("任务书写了 {} 没写理由，不算数，派工时按优先、余量、最近派过多少来挑".format(spec["engine_named"]))
+        print("【警告】任务书写了 {} 没写理由，点名未生效，工厂将自动选人；要指定它请补上理由，改成“引擎：{} <理由>”".format(spec["engine_named"], spec["engine_named"]))
     if not dispatch_alive():
         print("调度室没在跑：fac pump 自己会从队列派；要常驻按份额派，fac dispatch on 拉起来")
     return 0
@@ -3291,22 +3651,28 @@ def pump(root, minutes=0, poll=None):
     started = time.time()
     poll = float(os.environ.get("FAC_PUMP_POLL", poll or 60))
     deadline = started + minutes * 60 if minutes else None
-    said = ""
-    while True:
-        st["loops"] = int(st.get("loops", 0)) + 1
-        res = pump_round(root, st) or {}
-        st["settled"] = int(st.get("settled", 0)) + 1
-        save_state(root, st)
-        if deadline and time.time() >= deadline:
-            print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
-            return 0
-        said = say_waiting(said, {w["job"]: w["why"] for w in res.get("waiting") or []})
-        # 等额度的到点自己会派：重置时刻文件变动看不出来，只睡到最早那个重置点，别多等一整个兜底
-        rest = min(poll, 60)
-        resets = [float(w.get("until") or 0) for w in res.get("waiting") or [] if w.get("until")]
-        if resets:
-            rest = min(rest, max(0.2, min(resets) - time.time()))
-        wait_for_trigger(root, rest)
+    old_term = _arm_sigterm()
+    try:
+        write_listener(root, "pump", started, deadline)
+        said = ""
+        while True:
+            st["loops"] = int(st.get("loops", 0)) + 1
+            res = pump_round(root, st) or {}
+            st["settled"] = int(st.get("settled", 0)) + 1
+            save_state(root, st)
+            if deadline and time.time() >= deadline:
+                print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
+                return 0
+            said = say_waiting(said, {w["job"]: w["why"] for w in res.get("waiting") or []})
+            # 等额度的到点自己会派：重置时刻文件变动看不出来，只睡到最早那个重置点，别多等一整个兜底
+            rest = min(poll, 60)
+            resets = [float(w.get("until") or 0) for w in res.get("waiting") or [] if w.get("until")]
+            if resets:
+                rest = min(rest, max(0.2, min(resets) - time.time()))
+            wait_for_trigger(root, rest)
+    finally:
+        cleanup_listener(root)
+        _disarm_sigterm(old_term)
 
 
 def project_cpu(root, st):
@@ -3375,62 +3741,69 @@ def wait_events(root, minutes):
     读之前先把主控不在时暂存的叫醒按现在的状态生成；还作数的按“要你决定的 / 没跑起来的 / 可以合的”排，
     一件一条；过期的合成一行「另有 N 条已经过去了」（fac pump --expired 看明细）。
     排着的活在等什么（调度室叫的那一步记在状态里）也打一行，变了才再打：不算叫醒，不退出。"""
-    deadline = time.time() + minutes * 60 if minutes else None
+    started = time.time()
+    deadline = started + minutes * 60 if minutes else None
     grace, gone = float(os.environ.get("FAC_PUMP_DISPATCH_GRACE_S", "120")), None
-    said = ""
+    old_term = _arm_sigterm()
     try:
-        wakes.sweep_running(root)
-    except Exception:
-        pass
-    with wakes.event_lock(root):
-        wakes.materialize_pending_locked(root)
-    wakes.touch_reader(root)
-    last_touch = time.time()
-    touch_every = min(60.0, max(0.2, wakes.quiet_s() / 3.0))
-    while True:
-        now_loop = time.time()
-        if now_loop - last_touch >= touch_every:
-            wakes.touch_reader(root)
-            last_touch = now_loop
-        if os.path.exists(wakes.pending_path(root)):
-            with wakes.event_lock(root):
-                wakes.materialize_pending_locked(root)
-        raw = wakes.unread_raw(root)
-        if raw:
-            eff, exp = wakes.effective_events(root, rows=raw)
-            for e in eff:   # 先打印后记已读：打到一半断了，没打出来的下回还是没读（合并同句在 wakes.effective_events 里）
-                reason = placing.safe_text(e.get("reason", ""))   # 给人看的文字（可能是工人报告里抄来的）：控制字符不走终端
-                action = placing.safe_text(e.get("action", ""))
-                try:
-                    n = int(e.get("count", 1) or 1)
-                except (TypeError, ValueError):
-                    n = 1
-                print("叫醒：{}：{}{}".format(reason, action, "（同样的 {} 条）".format(n) if n > 1 else ""), flush=True)
-            if exp:
-                print("另有 {} 条已经过去了（看明细：fac pump --expired）".format(wakes.expired_total(exp)), flush=True)
-                wakes.log_expired(root, exp)
-            mark_read(root, max(wakes._as_int(e.get("id"), 0) for e in raw))
-            return 0
-        if deadline and time.time() >= deadline:
-            print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
-            return 0
-        said = say_waiting(said, load_state(root).get("waiting") or {})
-        # 调度室不给空闲的项目走步子，“队列空了”没人写事件：自己看一眼，没排队、没在跑就照老样子叫醒
-        if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not wakes.unread_raw(root):
-            print("叫醒：队列空了：资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", flush=True)
-            return 0
-        if dispatch_alive():
-            gone = None
-        elif gone is None:
-            gone = time.time()   # 换版、重启会断几秒到几十秒：接着等，别让主会话以为没事了
-        elif time.time() - gone >= grace:
-            print("调度室不在跑了：这次没派活也没等到事件。再跑一次 fac pump 就回到老样子自己派", flush=True)
-            return 0
+        write_listener(root, "wait", started, deadline)
+        said = ""
         try:
             wakes.sweep_running(root)
         except Exception:
             pass
-        time.sleep(1)
+        with wakes.event_lock(root):
+            wakes.materialize_pending_locked(root)
+        wakes.touch_reader(root)
+        last_touch = time.time()
+        touch_every = min(60.0, max(0.2, wakes.quiet_s() / 3.0))
+        while True:
+            now_loop = time.time()
+            if now_loop - last_touch >= touch_every:
+                wakes.touch_reader(root)
+                last_touch = now_loop
+            if os.path.exists(wakes.pending_path(root)):
+                with wakes.event_lock(root):
+                    wakes.materialize_pending_locked(root)
+            raw = wakes.unread_raw(root)
+            if raw:
+                eff, exp = wakes.effective_events(root, rows=raw)
+                for e in eff:   # 先打印后记已读：打到一半断了，没打出来的下回还是没读（合并同句在 wakes.effective_events 里）
+                    reason = placing.safe_text(e.get("reason", ""))   # 给人看的文字（可能是工人报告里抄来的）：控制字符不走终端
+                    action = placing.safe_text(e.get("action", ""))
+                    try:
+                        n = int(e.get("count", 1) or 1)
+                    except (TypeError, ValueError):
+                        n = 1
+                    print("叫醒：{}：{}{}".format(reason, action, "（同样的 {} 条）".format(n) if n > 1 else ""), flush=True)
+                if exp:
+                    print("另有 {} 条已经过去了（看明细：fac pump --expired）".format(wakes.expired_total(exp)), flush=True)
+                    wakes.log_expired(root, exp)
+                mark_read(root, max(wakes._as_int(e.get("id"), 0) for e in raw))
+                return 0
+            if deadline and time.time() >= deadline:
+                print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
+                return 0
+            said = say_waiting(said, load_state(root).get("waiting") or {})
+            # 调度室不给空闲的项目走步子，“队列空了”没人写事件：自己看一眼，没排队、没在跑就照老样子叫醒
+            if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not wakes.unread_raw(root):
+                print("叫醒：队列空了：资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", flush=True)
+                return 0
+            if dispatch_alive():
+                gone = None
+            elif gone is None:
+                gone = time.time()   # 换版、重启会断几秒到几十秒：接着等，别让主会话以为没事了
+            elif time.time() - gone >= grace:
+                print("调度室不在跑了：这次没派活也没等到事件。再跑一次 fac pump 就回到老样子自己派", flush=True)
+                return 0
+            try:
+                wakes.sweep_running(root)
+            except Exception:
+                pass
+            time.sleep(1)
+    finally:
+        cleanup_listener(root)
+        _disarm_sigterm(old_term)
 
 
 def main(argv):

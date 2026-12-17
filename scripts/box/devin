@@ -69,4 +69,10 @@ B+=(--bind "$WT" "$WT" --bind "$GITDIR" "$GITDIR" --ro-bind "$GITDIR/config" "$G
 while read -r p; do
   if [ -d "$p" ]; then B+=(--tmpfs "$p"); elif [ -e "$p" ]; then B+=(--ro-bind /dev/null "$p"); fi
 done <<< "$(printf '%s\n' "$HOME/.ssh" "$HOME/.config/gh" "$HOME/.npmrc" "$HOME/.git-credentials" "$HOME/.netrc"; list "$CFG/box-hidden")"
+# 沙箱禁用命令统一拦：bin/git、bin/pkill、bin/killall 放进 PATH，交给 engines/git-guard.sh（引擎沙箱走 engine-lib 的同一份）
+HERE="$(cd "$(dirname "$0")" && pwd -P)"; RB="$HERE/bin"; RG="$(cd "$HERE/../engines" 2>/dev/null && pwd -P)/git-guard.sh"; realgit="$(command -v git 2>/dev/null || true)"
+if [ -d "$RB" ] && [ -f "$RG" ]; then
+  B+=(--ro-bind "$RB" "$RB" --setenv PATH "$RB:$PATH" --setenv FAC_GUARD_SCRIPT "$RG")
+  [ -z "$realgit" ] || B+=(--setenv FAC_GUARD_REAL_GIT "$realgit")
+fi
 exec bwrap "${B[@]}" --chdir "$WT" -- "${FAC_BOX_CMD:-$REAL}" "$@"

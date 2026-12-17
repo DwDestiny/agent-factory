@@ -295,7 +295,7 @@ npx github:DwDestiny/agent-factory
 
 | 想做什么 | 命令 |
 |---|---|
-| 看看现在怎么样 | `fac health` |
+| 看看现在怎么样 | `fac health`（一屏；`--holds` 展开条件，`--full` 全部细节，`--json` 给脚本） |
 | 看工厂现在怎么样（一页网页） | `fac board` 生成 `~/.config/factory/board/index.html`；`fac board --serve` 只监听 127.0.0.1（默认 8790），启动时会说该直接开还是走穿透。远程穿透由用户的智能体选 ssh -L 或已有隧道/反代；出公网先告知用户并必须加 `--key-file <文件>`（一行至少 24 个字符，权限 600），第一次开 `/?k=<钥匙>` 后认 cookie |
 | 开工流程，一条命令一次一步 | `fac start [--json] [--小活]`；缺什么停在第一步并说怎么过 |
 | 建目录，查缺什么 | `fac init` |
@@ -303,7 +303,7 @@ npx github:DwDestiny/agent-factory
 | 派人写 | 任务书开头几行写角色、时限（引擎默认不写，点名要带理由），`fac add <活名>` 放进队列（`fac run` 是旧写法，敲了也转进队列，退出 64） |
 | 等结果，空出位子自动派下一件 | `fac pump` |
 | 看活的类型表、怎么拆活 | `fac types`、`fac split` |
-| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on`；`fac dispatch status` 看谁在跑、在排（在等什么）、在等额度 |
+| 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on`；`fac dispatch status` 看谁在跑、在排（在等什么）、在等额度（`--full` 全文，`--json` 给脚本） |
 | 换人验 | 验收任务书头部写 `角色：验收`、`作者工作树：<工作树>`，`fac add <活名>` |
 | 验过后又改了几行 | 验收任务书头部加一行 `短验收：是`，`fac add <活名>` |
 | 认可验收 | `fac receipt <工作树> <活名>` |
@@ -315,7 +315,7 @@ npx github:DwDestiny/agent-factory
 | 给仓库做体检 | `fac repo` |
 | 发版前体验过没过 | `fac trial` |
 | 截界面图、量数，进证据包 | `fac ui shots` 按页面清单（`ui.json`）截各页、各状态、各宽度；`fac ui` 列出全部界面工具 |
-| 看本机能用哪些工人，记下你定的 | `fac agents`、`fac agents use <名字…>` |
+| 看本机能用哪些工人，记下你定的 | `fac agents`（对齐表列工人、计费/冷却；`--json` 给脚本）、`fac agents use <名字…>` |
 | 给工厂提 issue（默认只预览） | `fac issue <草稿> [--send]` |
 | 发布前放行 | `fac ready <审查活名>` |
 | 给项目建验收手段 | `fac verifier <工人>` |

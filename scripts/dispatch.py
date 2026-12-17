@@ -27,6 +27,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -38,6 +39,30 @@ import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障冷却和试用
 import quota  # noqa: E402   # scripts/quota.py：收费方式、额度和选人共用
 import wakes  # noqa: E402   # scripts/wakes.py：叫醒账和过期判断（和 pump.py 共用一处）
+try:   # scripts/cli_ui.py：终端呈现（TTY 配色、对齐表格、截断）。老自检夹具只拷了部分脚本时退回朴素排版，不拦住调度室
+    import cli_ui  # noqa: E402
+except ImportError:   # pragma: no cover
+    class _PlainUI(object):
+        @staticmethod
+        def trunc(text, n):
+            text = " ".join(str(text).splitlines())
+            return text if len(text) <= n else text[:max(0, n - 1)] + "…"
+
+        @staticmethod
+        def table(headers, rows, max_width=None):
+            rows = [[str(c) for c in r] for r in (rows or [])]
+            heads = [str(h) for h in (headers or [])]
+            cols = max([len(heads)] + [len(r) for r in rows]) if (heads or rows) else 0
+            widths = [0] * cols
+            for i in range(cols):
+                widths[i] = max([len(heads[i]) if i < len(heads) else 0] + [len(r[i]) if i < len(r) else 0 for r in rows])
+            out = []
+            if heads:
+                out.append("  ".join((heads[i] if i < len(heads) else "").ljust(widths[i]) for i in range(cols)).rstrip())
+            for r in rows:
+                out.append("  ".join((r[i] if i < len(r) else "").ljust(widths[i]) for i in range(cols)).rstrip())
+            return "\n".join(out)
+    cli_ui = _PlainUI()
 
 ROUND_S = 20.0       # 没变化多少秒一轮（FAC_DISPATCH_ROUND_S 可改，自检调小）
 POLL_S = 1.0         # 等变化时每多少秒看一眼签名（FAC_DISPATCH_POLL 可改）
@@ -1007,27 +1032,81 @@ def metrics_tick(roots, info):
             print("监控采样起不来：{}".format(str(e)[:200]), file=sys.stderr, flush=True)
 
 
-def width_why(root):
-    """泵在 state.json 写了 width={"limit":N,"why":"…","quality_why":"…"}：分别展示真刹车与不限宽的质量提醒。没这个键、写坏了都不吭声。"""
+def width_info(root, queued=0, running=0, unread=0, full=False):
+    """读 state.json 的 width：返给 status 展示的 dict（limit/why/kind/message/quality），没这个键、写坏了都不吭声（None）。
+    队列空且只是在降宽、不是真被刹车拦住时，不再误报「不放新活：宽度 0」；suspended 已清空、无在跑、无未读叫醒时，
+    缓存里过期的「等主控处理」旧快照也不展示。quality_why（质量提醒，不限宽）单独保留，和真刹车分开。"""
     try:
         with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
-            w = json.load(fh).get("width")
+            st = json.load(fh)
     except (OSError, ValueError, AttributeError):
-        return []
+        return None
+    if not isinstance(st, dict):
+        return None
+    w = st.get("width")
     if not isinstance(w, dict):
+        return None
+    why = "".join(c if c.isprintable() else " " for c in str(w.get("why") or "")).strip()
+    qwhy = "".join(c if c.isprintable() else " " for c in str(w.get("quality_why") or "")).strip()
+    if not why and not qwhy:
+        return None
+    lim = w.get("limit")
+    sus = st.get("suspended")
+    susp_empty = not sus
+    qshow = None
+    if qwhy:
+        qshow = "质量提醒：" + (qwhy if full else cli_ui.trunc(qwhy, 160))
+    info = None
+    if why:
+        if not (queued == 0 and running == 0 and unread == 0 and susp_empty and "等主控处理" in why):
+            why_show = why if full else cli_ui.trunc(why, 160)
+            lim_show = lim if isinstance(lim, int) else "?"
+            if queued == 0 and "等主控处理" not in why and lim == 0:
+                m = re.search(r"宽度降到\s*(\d+)", why)
+                if m and ("验收" in why or "一次过" in why or "不到 3" in why):
+                    info = {"limit": lim, "why": why, "kind": "cap",
+                            "message": "宽度上限降到 {}（验收一次过偏低）".format(m.group(1))}
+                elif "验收" in why or "一次过" in why or "不到 3" in why:
+                    info = {"limit": lim, "why": why, "kind": "cap",
+                            "message": "宽度上限降到 2（验收一次过偏低）"}
+            if info is None and not (queued == 0 and "等主控处理" not in why and lim == 0):
+                kind = "brake" if lim == 0 or "等主控处理" in why else "cap"
+                info = {"limit": lim, "why": why, "kind": kind,
+                        "message": "不放新活：宽度 {}，{}".format(lim_show, why_show)}
+    if info is None:
+        if not qshow:
+            return None
+        info = {"limit": lim, "why": why, "kind": "quality", "message": ""}
+    if qshow:
+        info["quality"] = qshow
+    return info
+
+
+def width_why(root, queued=None, running=None, unread=None, full=False):
+    """兼容旧调用：返回带两格缩进的行；宽窄判断和新 status 用同一份 width_info。
+    没给队列/在跑/未读数时按项目此刻状态算（和 cmd_status 的 project_summary 同一处）。"""
+    if queued is None or running is None or unread is None:
+        try:
+            s = project_summary(root, read_shares())
+            if queued is None:
+                queued = s["queued"]
+            if running is None:
+                running = s["running"]
+            if unread is None:
+                unread = s["unread"]
+        except Exception:
+            queued = 0 if queued is None else queued
+            running = 0 if running is None else running
+            unread = 0 if unread is None else unread
+    info = width_info(root, queued, running, unread, full)
+    if not info:
         return []
     out = []
-    raw_why = str(w.get("why") or "").strip()
-    if raw_why and "宽度降到 2" not in raw_why and "等主控处理的件" not in raw_why:
-        why = "".join(c if c.isprintable() else " " for c in raw_why)
-        lim = w.get("limit")
-        out.append("  不放新活：宽度 {}，{}".format(lim if isinstance(lim, int) else "?", why if len(why) <= 160 else why[:160] + "…"))
-    qwhy = str(w.get("quality_why") or "").strip()
-    if qwhy:
-        qclean = "".join(c if c.isprintable() else " " for c in qwhy)
-        out.append("  质量提醒：{}".format(qclean if len(qclean) <= 160 else qclean[:160] + "…"))
+    if info.get("message"):
+        out.append("  " + info["message"])
+    if info.get("quality"):
+        out.append("  " + info["quality"])
     return out
-
 
 UNREAPED_S = 300   # 工人的退出码写下这么久、泵还记着它在跑：收尾漏了
 
@@ -1058,6 +1137,8 @@ def engine_names():
     for d in (os.path.join(fac_home(), "engines"), os.path.join(here, "engines")):
         try:
             for n in os.listdir(d):
+                if n.endswith((".sh", ".py", ".md")):
+                    continue
                 p = os.path.join(d, n)
                 if os.path.isfile(p) and os.access(p, os.X_OK):
                     names.add(n)
@@ -1139,7 +1220,23 @@ def check_lines(root):
     return out
 
 
-def cmd_status(root=""):
+
+
+def cmd_status(root="", args=None):
+    try:
+        import hook   # scripts/hook.py：监听判活和无人接听告警（按需进口，旧版脚本副本没有它也不影响其它命令）
+    except Exception:
+        hook = None
+    full = False
+    as_json = False
+    for a in (args or []):
+        if a in ("--full", "--verbose"):
+            full = True
+        elif a == "--json":
+            as_json = True
+        else:
+            print("不认识的参数：{}。用法：fac dispatch status [--full|--verbose] [--json]".format(a), file=sys.stderr)
+            return 2
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     if root and os.path.isdir(root):
@@ -1148,33 +1245,70 @@ def cmd_status(root=""):
                 os.path.isdir(os.path.join(root, ".factory", "queue")) or os.path.isdir(os.path.join(root, ".factory", "pump"))):
             roots.append(root)   # 当前项目还没 join 也把它排着的活和原因显出来
     alive = dispatch_alive()
+    paused = pause_reason()
+    projects = []
+    for r in roots:
+        s = project_summary(r, weights)
+        w = width_info(r, s["queued"], s["running"], s["unread"], full=full)
+        unatt = bool(hook is not None and hook.unattended(r))
+        projects.append({"summary": s, "held": held(r), "width": w, "unattended": unatt})
+    rows = enginefault.status_rows()
+    counts = today_engine_counts(root)
+    names = sorted(set(engine_names()) | set(counts))
+    if as_json:
+        obj = {
+            "alive": ({"pid": alive[0], "last": alive[1], "age": round(time.time() - alive[1], 1)}
+                      if alive else None),
+            "paused": paused,
+            "full": full,
+            "projects": [
+                {"name": p["summary"]["name"], "root": p["summary"]["root"],
+                 "running": p["summary"]["running"], "queued": p["summary"]["queued"],
+                 "longest": p["summary"]["longest"], "weight": p["summary"]["weight"],
+                 "unread": p["summary"]["unread"], "held": p["held"], "width": p["width"],
+                 "unattended": p.get("unattended", False)}
+                for p in projects
+            ],
+            "engine_faults": rows,
+            "today_engines": dict((n, counts.get(n, 0)) for n in names),
+            "today_engine_names": names,
+        }
+        print(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
     if alive:
         say("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
     elif roots:
         say("调度室没在跑（在册 {} 个项目）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
     else:
         say("调度室没在跑，也没有在册的项目：项目里跑 fac dispatch join 登记")
-    paused = pause_reason()
     if paused:
-        say("暂停派新活中：{}".format(paused))
-    for r in roots:
-        s = project_summary(r, weights)
-        longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
-        say("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
-            s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
-        for x in held(r):
-            say(x)
-        for x in width_why(r):
-            say(x)
-        for x in check_lines(r):   # 检查这一段走到哪：改完 → 审查过 → 验收在跑 → CI 绿
-            say(x)
+        pshow = paused if full else cli_ui.trunc(paused, 120)
+        say("暂停派新活中：{}".format(pshow))
+    if projects:
+        headers = ["项目", "在跑", "排队", "权重", "最久等待", "没读叫醒"]
+        trows = []
+        for p in projects:
+            s2 = p["summary"]
+            longest = fmt_dur(s2["longest"]) if s2["longest"] is not None else "-"
+            trows.append([placing.safe_text(s2["name"]), str(s2["running"]), str(s2["queued"]),
+                          "{:g}".format(s2["weight"]), longest, str(s2["unread"])])
+        print(cli_ui.table(headers, trows, 100))
+        for p in projects:
+            for x in p["held"]:
+                say(x)
+            if p["width"]:
+                if p["width"].get("message"):
+                    say("  " + p["width"]["message"])
+                if p["width"].get("quality"):
+                    say("  " + p["width"]["quality"])
+            if p.get("unattended"):
+                say("无人接听：有在跑/排队或未读叫醒，但没挂 fac pump 监听")
+            for x in check_lines(p["summary"]["root"]):   # 检查走到哪：改完 → 审查过 → 验收在跑 → CI 绿
+                say(x)
     for x in held_status_lines():
         say(x)
-    rows = enginefault.status_rows()
     if rows:
         say("工人故障冷却：{}".format("；".join(rows)))
-    counts = today_engine_counts(root)
-    names = sorted(set(engine_names()) | set(counts))
     if names:
         say("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
         for n in names:
@@ -1184,8 +1318,11 @@ def cmd_status(root=""):
     return 0
 
 
-def cmd_health():
-    """fac health 的那几行：有【要处理】的退出 1。"""
+def cmd_health(args=None):
+    """fac health 的那几行：有【要处理】的退出 1。不带参数；未知参数退 2 并提示合法用法。"""
+    for a in (args or []):
+        print("不认识的参数：{}。用法：fac dispatch health（不带参数）".format(a), file=sys.stderr)
+        return 2
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     if not roots and not os.path.exists(alive_path()):
@@ -1208,7 +1345,7 @@ def cmd_health():
             say("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
             rc = 1
     for x in held_status_lines(now):
-        print(x)
+        say(x)
     return rc
 
 
@@ -1455,12 +1592,19 @@ def main(argv):
     ap.add_argument("--service", action="store_true")   # 只有 on 写的用户服务单元带它
     ap.add_argument("cmd", nargs="?", default="status")
     ap.add_argument("args", nargs="*")
-    args = ap.parse_args(argv)
+    args, extra = ap.parse_known_args(argv)
+    args.args = list(args.args) + list(extra)   # status 的 --full/--verbose/--json 跟在子命令后面，交 cmd_status 自己认
     root = os.path.abspath(args.root) if args.root else ""
+    if args.service and args.cmd != "run":
+        print("--service 只给 fac dispatch run 用（systemd 单元启动时带）。用法：fac dispatch {}".format(args.cmd), file=sys.stderr)
+        return 2
+    if args.cmd in ("run", "on", "off", "join", "leave") and args.args:
+        print("fac dispatch {} 不带参数（多出来：{}）。用法：fac dispatch {}".format(args.cmd, " ".join(args.args), args.cmd), file=sys.stderr)
+        return 2
     if args.cmd in ("status", ""):
-        return cmd_status(root)
+        return cmd_status(root, args.args)
     if args.cmd == "health":
-        return cmd_health()
+        return cmd_health(args.args)
     if args.cmd == "run":
         try:
             return cmd_run(args.service)
@@ -1481,6 +1625,9 @@ def main(argv):
     if args.cmd == "share":
         return cmd_share(args.args)
     if args.cmd == "report":
+        if len(args.args) > 1:
+            print("fac dispatch report 只收一个参数：小时（多出来：{}）。用法：fac dispatch report [小时]".format(" ".join(args.args[1:])), file=sys.stderr)
+            return 2
         import metrics
         return metrics.cmd_report(args.args)
     print("不认识的 dispatch 子命令：{}。用法：fac dispatch [status] | report [小时] | on | off | run | join | leave | share <项目> <权重>".format(args.cmd), file=sys.stderr)

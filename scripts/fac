@@ -34,6 +34,7 @@ update|version) exec bash "$HERE/update.sh" "$@";;
 types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
+hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
 ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增子命令不用改这里
   udir="$HERE/ui"; usub="${2:-}"
   ui_list() {
@@ -324,13 +325,16 @@ factory_align() { local br st; br="$(git -C "$ROOT" symbolic-ref -q --short HEAD
   st="$(git -C "$ROOT" status --porcelain --untracked-files=all -- .factory $(factory_excludes) 2>/dev/null)"; [ -z "$st" ] || return 1
   git -C "$ROOT" merge-base --is-ancestor HEAD "origin/$BASE" 2>/dev/null || return 1
   git -C "$ROOT" merge -q --ff-only "origin/$BASE" >/dev/null 2>&1 || return 1; return 0; }
-factory_explain() { local k v; while IFS=$'\t' read -r k v || [ -n "$k" ]; do case "$k" in
-  branch) if base_missing; then printf '主检出现在 %s，不是 %s；FAC_BASE=%s 可能拼错，本地和远端都没有 %s\n' "$v" "$BASE" "$BASE" "$BASE"; else printf '主检出现在 %s，不是 %s：切回 %s\n' "$v" "$BASE" "$BASE"; fi;;
-  local) printf '.factory 有 %s 没进主线提交：提交 .factory\n' "$v";;
-  ignored) printf '.factory 整个被 .gitignore 忽略：先去掉忽略规则\n';;
-  remote) printf '.factory 和 origin/%s 不一致：拉最新（本地先改的，先把 .factory 的提交推上主线）\n' "$BASE";;
-  both) printf '这个项目登记了 .factory 只放本地（本机 %s/factory-local，用户定的），%s 上却有一份 .factory：两头打架。以哪个为准由用户定：不只放本地了就 fac factory rm 撤掉登记，照下面几行办；只放本地就把 .factory 从主线上拿掉\n' "$CFG" "${BASE}";;
-  thin) printf '只放本地的 .factory 缺 %s：该有的要有，照 %s/assets/templates/project-rules.md 建在项目根的 .factory/ 下，补上再来\n' "$v" "$SKD";; esac; done <<<"$1"; }
+factory_explain() { local k v one="${2:-}" msg out=""; while IFS=$'\t' read -r k v || [ -n "$k" ]; do msg=""; case "$k" in
+  branch) if base_missing; then msg="$(printf '主检出现在 %s，不是 %s；FAC_BASE=%s 可能拼错，本地和远端都没有 %s' "$v" "$BASE" "$BASE" "$BASE")"; else msg="$(printf '主检出现在 %s，不是 %s：切回 %s' "$v" "$BASE" "$BASE")"; fi;;
+  local) msg="$(printf '.factory 有 %s 没进主线提交：提交 .factory' "$v")";;
+  ignored) msg='.factory 整个被 .gitignore 忽略：先去掉忽略规则';;
+  remote) msg="$(printf '.factory 和 origin/%s 不一致：拉最新（本地先改的，先把 .factory 的提交推上主线）' "$BASE")";;
+  both) msg="$(printf '这个项目登记了 .factory 只放本地（本机 %s/factory-local，用户定的），%s 上却有一份 .factory：两头打架。以哪个为准由用户定：不只放本地了就 fac factory rm 撤掉登记，照下面几行办；只放本地就把 .factory 从主线上拿掉' "$CFG" "${BASE}")";;
+  thin) msg="$(printf '只放本地的 .factory 缺 %s：该有的要有，照 %s/assets/templates/project-rules.md 建在项目根的 .factory/ 下，补上再来' "$v" "$SKD")";; esac
+  [ -n "$msg" ] || continue
+  if [ "$one" = one ]; then out="${out:+${out}；}${msg}"; else printf '%s\n' "$msg"; fi; done <<<"$1"
+  [ "$one" != one ] || printf '%s\n' "$out"; }
 # 主检出这份不是主线上的时说的话，一处写（闸拦下、fac sync、fac dispatch join 都用）：第一行就是原因。只放本地却不全的，第一句换成“不全”
 factory_why() { case "$1" in (thin*) printf '只放本地的 .factory 不全：\n%s\n' "$(factory_explain "$1")";; (*) printf '主检出的 .factory 和 %s 主线对不上：\n%s\n' "$BASE" "$(factory_explain "$1")";; esac; }
 # 这道闸怎么放行只有两处：命令行派的，这一次带上环境变量；队列派的，任务书头部加一行（泵只认队列那一份的头部，派这件时替它带上，见 scripts/pump.py 的 BYPASS_GATES）。
@@ -491,19 +495,29 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
 # 每派一次 fac run 发一个新令牌（轮次号-随机串），记在 _tmp/factory/<活名>/round 和那一轮 out 目录的 round 里；只认 round 和它一样的那个 out 目录，
 # 别的轮留下的 rc、报告不算这一轮。结论取那份报告里最后写的“结论：×”；没跑完的不算。报告里写了“轮次：”却和令牌对不上的，是别的轮的报告，记判不了。
 # 老版本派的活没有令牌，退回看最新的 out 目录。泵不自己解析报告，走 fac result <活名> 进来（scripts/pump.py 的 fac_verdict）
-round_result() { local tok o r l v="" lt fr fs fv cf; tok="$(cat "$FD/$1/round" 2>/dev/null)"
+round_result() { local tok o r l v="" lt fr fs fv cf raw="" last nonlast; tok="$(cat "$FD/$1/round" 2>/dev/null)"
   for o in "$FD/$1"/out-*; do
     [ -d "$o" ] || continue; [ -n "$tok" ] || { [ "$o" = "$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)" ] || continue; }
     [ -z "$tok" ] || [ "$(cat "$o/round" 2>/dev/null)" = "$tok" ] || continue
     [ -s "$o/rc" ] || continue; r="$(tr -d '[:space:]' < "$o/rc")"
-    [ "$r" = 0 ] && { l="$(grep -e 结论： -e 结论: "$o/stdout.txt" 2>/dev/null | tail -1 | tr -d '*# \r' | sed 's/。$//')"
+    [ "$r" = 0 ] && { l="$(grep -e 结论： -e 结论: "$o/stdout.txt" 2>/dev/null | tail -1 | tr -d '*# \r' | sed 's/。$//')"; raw="$l"
+      last="$(LC_ALL=C awk 'NF{last=$0} END{print last}' "$o/stdout.txt" 2>/dev/null | tr -d '*# \r' | sed 's/。$//')"
+      nonlast=0; [ -n "$l" ] && [ "$l" != "$last" ] && nonlast=1   # 结论行后面还有正文/不在最后一行：按写歪了算
       lt="$(vfield "$o/stdout.txt" 轮次： | sed 's/^[ 	`*]*//')"; case "$lt" in [A-Za-z0-9]*) lt="$(printf '%s' "$lt" | LC_ALL=C sed 's/[^A-Za-z0-9_-].*//')";; esac   # 同一行后面接着写“；体检：0”的，只取令牌
       if [ -n "$tok" ] && [ -n "$lt" ] && [ "$lt" != "$tok" ]; then v=判不了
       else case "$l" in 结论：YES|结论:YES) v=YES;; 结论：NO|结论:NO) v=NO;; '') ;; *) v=判不了;; esac
         # 验收写的是 VERIFIED、NOT_VERIFIED、INCONCLUSIVE（references/acceptance-verify.md）：折成 YES、NO、判不了；写了两种的取最差的。只认验收（任务书头部有证据目录那一行），审查照旧只认 YES、NO。代码块、引用里的是例子或别人的话，不算；最后一行“结论：”写的不是这几个词，照那行算判不了
         case "$v" in YES|NO) ;; *) case "$l" in ''|*VERIFIED*|*INCONCLUSIVE*) l="";; esac
           [ -n "$l" ] || ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(prose "$o/stdout.txt" | tr -d '*`#\r' | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
-          case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi; }
+          case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi
+      [ "$nonlast" = 1 ] && v=判不了   # 结论行不是独立末行：不算数，也不让验收的正文兜底把它改成 YES
+      # 报告缺结论行或结论行写歪了：说清缺什么、最后一行该怎么写（泵和 fac result 都从这里拿）；验收活结论落在 _tmp/evidence/verdict，stdout 没写“结论：”不误报
+      case "$v" in ''|判不了)
+        if [ -z "$raw" ] && grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null; then :
+        elif [ -z "$raw" ]; then echo "报告格式不对（$1）：缺少独立末行的结论行。最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在报告里没有“结论：”一行）" >&2
+        elif [ "$nonlast" = 1 ]; then echo "报告格式不对（$1）：结论行写歪了，结论行后面还有正文（或不在最后一行）；最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在写的是“${raw}”）" >&2
+        else case "$raw" in 结论：YES|结论:YES|结论：NO|结论:NO|结论：判不了|结论:判不了|结论：VERIFIED|结论:VERIFIED|结论：NOT_VERIFIED|结论:NOT_VERIFIED|结论：INCONCLUSIVE|结论:INCONCLUSIVE) ;; *)
+          echo "报告格式不对（$1）：结论行写歪了，最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在写的是“${raw}”）" >&2;; esac; fi;; esac; }
     canw=0; python3 "$HERE/placing.py" guard --root "$ROOT" --op copy --path "$o/result.json" >/dev/null 2>&1 && canw=1
     if [ "$canw" = 1 ] && [ ! -s "$o/result.json" ]; then
       fr="$(sed -n 's/^角色：//p' "$FD/$1/brief.run.md" 2>/dev/null | head -1)"; [ -n "$fr" ] || fr=作者
@@ -1224,7 +1238,133 @@ held_say() {   # 打恢复命令和“不要了就释放”的那条，参数同
   echo "  确认远端没有要留的东西（或已取回）就不必拉：释放占用后重派："
   (export LC_ALL=C; printf '  python3 %q release --path %q\n' "$HERE/placing.py" "$1")
 }
-held_list() {   # fac health 用：本项目的每条保留占用打“哪件活、哪处、多久了、为什么”和恢复命令（恢复命令里的仓库名、路径只有本项目才对）。只列，不改退出码
+# 终端呈现组件：scripts/cli_ui.py（区块、配色、表格、截断、折叠摘要都在那一份）。fac 这边只往 $ui_tmp 写行协议，最后交给它渲染
+ui_clean() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177' | tr '\t\r\n' '   '; }
+ui_emit() { [ -n "${ui_tmp:-}" ] || return 0; printf 'sec\t%s\t%s\t%s\n' "$1" "$2" "$(ui_clean "$3")" >> "$ui_tmp"; }
+ui_full() { [ -n "${ui_tmp:-}" ] || return 0; printf 'full\t%s\t%s\t%s\n' "$1" "$2" "$(ui_clean "$3")" >> "$ui_tmp"; }
+# 已合进主线的老分支：它的合并前条件自动移进 holds/archive，别再永久霸屏。只做记录的搬动，不改退出码；锁和 fac hold 同一把
+archive_merged_holds() {
+  [ -d "$FD/holds" ] || return 0
+  (
+    exec 9>"$FD/holds/.lock" 2>/dev/null || exit 0
+    hold_lock || exit 0
+    target=""
+    if git -C "$ROOT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then target="refs/remotes/origin/$BASE"
+    elif git -C "$ROOT" rev-parse -q --verify "refs/heads/$BASE" >/dev/null 2>&1; then target="refs/heads/$BASE"; fi
+    [ -n "$target" ] || exit 0
+    locals="$(git -C "$ROOT" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)"
+    remotes="$(git -C "$ROOT" for-each-ref --format='%(refname:short)' refs/remotes/origin 2>/dev/null)"
+    landed="$(LC_ALL=C awk -F'\t' 'NF>=3{print $3}' "$FD/landed.tsv" 2>/dev/null)"
+    fp="$(git -C "$ROOT" rev-list --first-parent "$target" 2>/dev/null)"
+    ref_merged() {   # 分支存在、已进主线，且尖端不在主线的第一父链上（从主线新开的 0 提交分支不算）
+      local ref="$1" tip
+      git -C "$ROOT" merge-base --is-ancestor "$ref" "$target" 2>/dev/null || return 1
+      tip="$(git -C "$ROOT" rev-parse -q --verify "$ref" 2>/dev/null)" || return 1
+      [ -n "$tip" ] || return 1
+      printf '%s\n' "$fp" | grep -qxF -- "$tip" && return 1
+      return 0
+    }
+    # landed.tsv 的记录只认上一代的：条件文件的修改时间不晚于这个分支名（连同 cands）最后一次合入的时间，才是合入以前挂的老条件。
+    # 同名分支合过以后又从主线新开、挂了新条件：修改时间晚于最后一次合入，是新挂的，不能凭老合入记录归档（归了 fac land 就拦不住）。
+    # landed.tsv 读不到、时间认不出、条件文件 stat 不到，都算新挂的，不归档。时间用 python3 算，不靠 GNU stat -c / date -d
+    hold_before_landed() {   # hold_before_landed <条件文件> <分支名…>：挂在上次合入以前退 0，否则退 1
+      local h="$1"; shift
+      python3 - "$FD/landed.tsv" "$h" "$@" <<'PYHL'
+import datetime, os, sys
+path, hold, names = sys.argv[1], sys.argv[2], set(sys.argv[3:])
+def parse(s):
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ"):
+        try:
+            return datetime.datetime.strptime(s.strip(), fmt).replace(tzinfo=datetime.timezone.utc).timestamp()
+        except ValueError:
+            pass
+    return None
+last = None
+try:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            c = line.rstrip("\n").split("\t")
+            t = parse(c[0]) if len(c) >= 3 and c[2] in names else None
+            if t is not None and (last is None or t > last):
+                last = t
+except OSError:
+    pass
+if last is None:
+    sys.exit(1)
+try:
+    mt = os.stat(hold).st_mtime
+except OSError:
+    sys.exit(1)
+sys.exit(0 if mt <= last else 1)
+PYHL
+    }
+    for h in "$FD"/holds/*; do
+      [ -f "$h" ] || continue; [ -L "$h" ] && continue
+      k="${h##*/}"
+      case "$k" in .*|*.release) continue;; esac
+      cands="$k"
+      case "$k" in factory-*) cands="$cands factory/${k#factory-}";; esac
+      case "$k" in */*) ;; *) cands="$cands factory/$k";; esac
+      for b in $locals $remotes; do bb="${b#origin/}"; [ "${bb//\//-}" = "$k" ] && cands="$cands $bb"; done
+      merged=0; lhit=0
+      printf '%s\n' "$landed" | grep -qxF -- "$k" && lhit=1
+      for b in $cands; do
+        printf '%s\n' "$landed" | grep -qxF -- "$b" && lhit=1
+        if printf '%s\n' "$locals" | grep -qxF -- "$b"; then
+          ref_merged "refs/heads/$b" && merged=1
+        fi
+        if git -C "$ROOT" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1; then
+          ref_merged "refs/remotes/origin/$b" && merged=1
+        fi
+      done
+      [ "$lhit" = 0 ] || { hold_before_landed "$h" $cands || lhit=0; }
+      if [ "$merged" = 1 ] || [ "$lhit" = 1 ]; then
+        mkdir -p "$FD/holds/archive"
+        dst="$FD/holds/archive/$k"; tmp="$dst.tmp.$$"
+        if [ -f "$dst" ]; then { cat "$dst"; cat "$h"; } | LC_ALL=C awk 'NF && !seen[$0]++' > "$tmp"
+        else LC_ALL=C awk 'NF && !seen[$0]++' "$h" > "$tmp"; fi
+        if mv "$tmp" "$dst" 2>/dev/null; then rm -f "$h"; echo "$k"; else rm -f "$tmp"; fi
+      fi
+    done
+  ) 2>/dev/null
+}
+# 读挂着的条件：写行协议给 cli_ui.py（hold/relhold/relrow），顺手算条数和分支数
+holds_collect() {
+  m_count=0; r_count=0; hb_keys=""; rb_keys=""
+  for h in "$FD"/holds/*; do
+    [ -f "$h" ] || continue; [ -L "$h" ] && continue
+    k="${h##*/}"; case "$k" in .*|*.release|archive) continue;; esac
+    [ -s "$h" ] || continue
+    hb_keys="${hb_keys}${k}"$'\n'
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="$(hold_trim "$line")"; [ -n "$line" ] || continue
+      m_count=$((m_count + 1)); printf 'hold\t%s\t%s\n' "$(ui_clean "$k")" "$(ui_clean "$line")" >> "$ui_tmp"
+    done < "$h"
+  done
+  for h in "$FD"/holds/*.release; do
+    [ -f "$h" ] || continue; [ -L "$h" ] && continue
+    k="${h##*/}"; k="${k%.release}"
+    [ -s "$h" ] || continue
+    rb_keys="${rb_keys}${k}"$'\n'
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="$(hold_trim "$line")"; [ -n "$line" ] || continue
+      r_count=$((r_count + 1)); printf 'relhold\t%s\t%s\n' "$(ui_clean "$k")" "$(ui_clean "$line")" >> "$ui_tmp"
+    done < "$h"
+  done
+  for h in "$FD"/release-*.tsv; do
+    [ -f "$h" ] || continue
+    rv="${h##*/release-}"; rv="${rv%.tsv}"
+    while IFS=$'\t' read -r rbr rpr rtxt rver || [ -n "${rbr:-}" ]; do
+      [ -n "${rbr:-}" ] || continue
+      r_count=$((r_count + 1)); rb_keys="${rb_keys}${rbr//\//-}"$'\n'
+      printf 'relrow\t%s\t%s\t%s\t%s\n' "$(ui_clean "$rver")" "$(ui_clean "$rbr")" "$(ui_clean "$rpr")" "$(ui_clean "$rtxt")" >> "$ui_tmp"
+    done < <(LC_ALL=C awk -F'\t' -v v="$rv" '$4!="" && $5!="已兑现" && $5 !~ /^已转/ {printf "%s\t%s\t%s\t%s\n", $2, $3, $4, v}' "$h")
+  done
+  m_branches="$(printf '%s' "$hb_keys" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')"
+  r_branches="$(printf '%s' "$rb_keys" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')"
+  printf 'meta_json\tcounts\t{"merge_branches":%s,"merge_count":%s,"release_branches":%s,"release_count":%s}\n' "${m_branches:-0}" "$m_count" "${r_branches:-0}" "$r_count" >> "$ui_tmp"
+}
+held_list() {   # fac health 用：本项目的每条保留占用打一行（哪件活、哪处、多久了、为什么）；完整恢复命令只在 --full 里给。只列，不改退出码
   python3 "$HERE/placing.py" held --all --root "$ROOT" 2>/dev/null | python3 -c '
 import json,sys
 for l in sys.stdin:
@@ -1233,12 +1373,12 @@ for l in sys.stdin:
     if len(sys.argv)>1 and r.get("project")!=sys.argv[1]: continue
     print("\x1f".join(str(r.get(k) or "") for k in ("file","place","conn","driver","connect","held","job","engine","role","wt","tmo","held_ts","idle","remote_dir","saved_ref","saved_sha","saved_patch","left_note")))' "$(proj)" | while IFS=$'\x1f' read -r f pl cn drv cx why hj he role hwt htmo hts idle rdir sref ssha spatch lnote; do   # 分隔符用不可见的单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个，后面的列全错位
     hi="$(read_uint --text "${hts:-}")" || hi=""; [ -z "$hi" ] && hm="不知多久" || hm="$(( ($(date +%s) - hi) / 60 )) 分钟"
-    printf '%s\n' "保留的占用：${hj}（${he}${role:+，$role}）在 ${pl}，保留了 ${hm}：${why}$([ "$idle" = True ] && printf '（只记远程目录，不占核和内存）')" | safe_text
-    [ -z "$rdir" ] || printf '%s\n' "  远程目录还留着：${rdir}" | safe_text
-    [ -z "$sref" ] || printf '%s\n' "  取回的提交在：${sref}${ssha:+（${ssha}）}" | safe_text
-    [ -z "$spatch" ] || printf '%s\n' "  没提交的改动在补丁：${spatch}" | safe_text
-    [ -z "$lnote" ] || printf '%s\n' "  ${lnote}" | safe_text
-    held_say "$f" "$pl" "$cn" "$drv" "$cx" "$hj" "$he" "$role" "$hwt" "$htmo"
+    ui_emit bad red "【要处理】保留的占用：${hj}（${he}${role:+，$role}）在 ${pl}，保留了 ${hm}：${why}$([ "$idle" = True ] && printf '（只记远程目录，不占核和内存）') → fac health --full"
+    [ -z "$rdir" ] || ui_full bad gray "  远程目录还留着：${rdir}"
+    [ -z "$sref" ] || ui_full bad gray "  取回的提交在：${sref}${ssha:+（${ssha}）}"
+    [ -z "$spatch" ] || ui_full bad gray "  没提交的改动在补丁：${spatch}"
+    [ -z "$lnote" ] || ui_full bad gray "  ${lnote}"
+    while IFS= read -r hl; do [ -n "$hl" ] && ui_full bad gray "$hl"; done <<<"$(held_say "$f" "$pl" "$cn" "$drv" "$cx" "$hj" "$he" "$role" "$hwt" "$htmo")"
   done
 }
 case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt) need=2;; hold|wt|next|ci|verifier|plan|issue|add) need=1;; *) need=0;; esac
@@ -1260,25 +1400,49 @@ agents)
     mkdir -p "$CFG" && { grep -v '^FAC_ENGINES=' "$CFG/config" 2>/dev/null; echo "FAC_ENGINES=$*"; } > "$CFG/config.new" && mv "$CFG/config.new" "$CFG/config" || die "写不进 $CFG/config"
     echo "记下了：以后只派 $*。要改再跑一次 fac agents use"; exit 0
   fi
-  echo "主管入口：${FAC_LEAD:-claude}。这里只查本机候选工人，不测登录、额度或模型。"
+  aj=0
+  case "${1:-}" in "") ;; --json) aj=1;; *) die "用法：fac agents [use <工人名…>] | --json";; esac
+  lead="${FAC_LEAD:-claude}"
+  billing_of() { local g="$1" ep="$2"; case "$g" in (opencode|opencode-*) case "${FAC_OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}" in (*free*) printf '免费';; (*) printf '按账号';; esac; return 0;; esac
+    if [ -f "$ep" ] && head -c 4000 "$ep" 2>/dev/null | grep -qE '免费|free'; then printf '免费'; else printf '按账号'; fi; }
   count=0; free_n=0; candidates="$(engines | sort -u)"
+  atable="$(printf '%s\t%s\t%s\t%s\t%s' '工人' '状态' '计费' '额度' '启动脚本')"; awarn=""
   while IFS= read -r g; do
     [ -n "$g" ] || continue
     ql="$(python3 "$HERE/quota.py" report --engine "$g" 2>/dev/null || :)"
-    if ! ep="$(engine "$g")"; then echo "${g}：没有启动脚本${ql:+（${ql}）}"
-    elif [ "$ep" = "$HERE/engines/$g" ] && ! command -v "$g" >/dev/null; then echo "${g}：缺少命令${ql:+（${ql}）}"
-    else echo "${g}：${ep}${ql:+（${ql}）}"; count=$((count+1)); [ "$(python3 "$HERE/quota.py" cost --engine "$g" 2>/dev/null || :)" = 免费 ] && free_n=$((free_n+1)); fi
+    if ! ep="$(engine "$g")"; then st="没有启动脚本"; bill="-"; epd="-"
+    elif [ "$ep" = "$HERE/engines/$g" ] && ! command -v "$g" >/dev/null; then st="缺少命令"; bill="$(billing_of "$g" "$ep")"; epd="$ep"
+    else count=$((count+1)); epd="$ep"; bill="$(billing_of "$g" "$ep")"
+      if cw="$(cooling "$g")"; then st="冷却中：额度用完，${cw}"; else st="可用"; fi
+      [ "$(python3 "$HERE/quota.py" cost --engine "$g" 2>/dev/null || :)" = 免费 ] && free_n=$((free_n+1)); fi
+    row="$(ui_clean "${g}：")"$'\t'"$(ui_clean "$st")"$'\t'"$(ui_clean "$bill")"$'\t'"$(ui_clean "${ql:--}")"$'\t'"$(ui_clean "$epd")"
+    atable="${atable}"$'\n'"$row"
   done < <(printf '%s\n' "$candidates" | sed '/^$/d')
-  for g in $(for g in $candidates; do f="$(fam "$g")-fast"; grep -qxF "$f" <<<"$candidates" || { engine "$f" >/dev/null && echo "$f"; }; done | sort -u); do ql="$(python3 "$HERE/quota.py" report --engine "$g" 2>/dev/null || :)"; echo "${g}：$(engine "$g")（快速档，不自动选：点名派，或 fac next <角色> --fast${ql:+；${ql}}）"; done
-  for g in $candidates; do cw="$(cooling "$g")" && echo "${g}：额度用完，$cw"; done
-  if command -v codex >/dev/null && ! grep -qx codex <<<"$candidates"; then echo '发现 Codex CLI，未列入自动候选。检查 FAC_ENGINES。'; fi
+  for g in $(for g in $candidates; do f="$(fam "$g")-fast"; grep -qxF "$f" <<<"$candidates" || { engine "$f" >/dev/null && echo "$f"; }; done | sort -u); do
+    ep="$(engine "$g")" || continue
+    ql="$(python3 "$HERE/quota.py" report --engine "$g" 2>/dev/null || :)"
+    bill="$(billing_of "$g" "$ep")"
+    if cw="$(cooling "$g")"; then st="快速档，冷却中：额度用完，${cw}"; else st="快速档，不自动选：点名派，或 fac next <角色> --fast"; fi
+    row="$(ui_clean "${g}：")"$'\t'"$(ui_clean "$st")"$'\t'"$(ui_clean "$bill")"$'\t'"$(ui_clean "${ql:--}")"$'\t'"$(ui_clean "$ep")"
+    atable="${atable}"$'\n'"$row"
+  done
+  if command -v codex >/dev/null && ! grep -qx codex <<<"$candidates"; then awarn="${awarn}发现 Codex CLI，未列入自动候选。检查 FAC_ENGINES。"$'\n'; fi
   if [ "$free_n" = 0 ]; then
-    echo "没有免费的工人：建议先装 OpenCode（不用登录，默认模型 opencode/deepseek-v4.1-flash-free）："
-    echo '  curl -fsSL https://opencode.ai/install | bash'
-    echo "  数据留存（官方说法）：OpenCode does not store any of your data（不存储你的任何数据）。"
-    echo "建议至少装两个不同模型的免费工人（免费模型会突然下架）：另一个模型可以照 scripts/engines/README.md 的小脚本换，例如 opencode-ember（opencode/muse-ember-1.1-free）。"
+    awarn="${awarn}没有免费的工人：建议先装 OpenCode（不用登录，默认模型 opencode/deepseek-v4.1-flash-free）："$'\n'
+    awarn="${awarn}  curl -fsSL https://opencode.ai/install | bash"$'\n'
+    awarn="${awarn}  数据留存（官方说法）：OpenCode does not store any of your data（不存储你的任何数据）。"$'\n'
+    awarn="${awarn}建议至少装两个不同模型的免费工人（免费模型会突然下架）：另一个模型可以照 scripts/engines/README.md 的小脚本换，例如 opencode-ember（opencode/muse-ember-1.1-free）。"$'\n'
   fi
-  [ "$count" -ge 2 ] || echo "本机候选不足两家：只有一家装好也能开工，验收用同家新开的会话（回执标“同家验收”，不给看作者报告，有别的模型换模型）；能再装一家免费的 opencode（不用登录）就不用同家。有第二家能用的照旧必须换家"
+  if [ "$count" -lt 2 ]; then awarn="${awarn}本机候选不足两家：只有一家装好也能开工，验收用同家新开的会话（回执标“同家验收”，不给看作者报告，有别的模型换模型）；能再装一家免费的 opencode（不用登录）就不用同家。有第二家能用的照旧必须换家"$'\n'; fi
+  if [ "$aj" = 1 ]; then
+    while IFS= read -r w; do [ -n "$w" ] && atable="${atable}"$'\n'"#warn"$'\t'"$w"; done <<<"$awarn"
+    if [ "$count" -ge 2 ]; then en=true; else en=false; fi
+    printf '%s\n' "$atable" | python3 "$HERE/cli_ui.py" agents-json --lead "$lead" --count "$count" --enough "$en"
+    exit 0
+  fi
+  echo "主管入口：${lead}。这里只查本机候选工人，不测登录、额度或模型。"
+  printf '%s\n' "$atable" | python3 "$HERE/cli_ui.py" table-tsv 1000
+  [ -z "$awarn" ] || printf '%s' "$awarn"
   echo '原生子 Agent 由主管管理，不计入工人。不同脚本也可能用同一模型，验收前请核对。' ;;
 init)
   tmp_root_ok
@@ -2687,69 +2851,138 @@ health)
     for r in FAC_PLACE_CONN FAC_JOB FAC_ENGINE FAC_WORKTREE FAC_DROP_SHA; do case "$seen" in *" $r "*) ;; *) die "不丢：丢弃记录里缺 ${r}，远程没动";; esac; done
     env "${de[@]}" FAC_ROLE=作者 FAC_BRIEF="$FD/$dj/brief.run.md" FAC_OUT="$FD/$dj/out-$wk" FAC_BASE="$BASE" FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)" FAC_NOTE_DIR="$FD/$dj/out-$wk" bash "$HERE/drivers/remote.sh" discard; exit $?
   fi
-  # 一眼看全：主线、没读的巡园、挂着的条件、在跑的活、插件场所空着还是在用。主幕僚每次醒来先跑它。有要马上处理的退出 1。
+  # 一眼看全：一屏四块（要处理、在跑与排队、资源与额度、条件与历史）。新参数：--holds [分支] 逐条展开条件，--release 只看发版前条件，--full/--verbose 展开全部，--json 给脚本。
+  h_holds=0; h_release=0; h_full=0; h_json=0; h_branch=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --holds) h_holds=1; shift
+        if [ $# -gt 0 ]; then case "$1" in --*) ;; *) h_branch="$1"; shift;; esac; fi;;
+      --release) h_release=1; shift;;
+      --full|--verbose) h_full=1; shift;;
+      --json) h_json=1; shift;;
+      *) die "不认识的 health 参数：$1。用法：fac health [--holds [分支] | --release | --full | --json | --drop <活名> <工人>]";;
+    esac
+  done
+  [ "$h_release" = 1 ] && [ "$h_holds" = 0 ] && [ "$h_full" = 0 ] && [ "$h_json" = 0 ] && h_holds=1
+  ui_tmp="$(mktemp "${TMPDIR:-/tmp}/fac-health.XXXXXX")" || die "建不了临时文件"
+  trap 'rm -f "$ui_tmp"' EXIT
+  bad=0
+  archived_new="$(archive_merged_holds || :)"
+  holds_collect
+  # 只看挂着的条件：不跑主线 CI、场所探测这些慢的
+  if [ "$h_holds" = 1 ] && [ "$h_json" = 0 ] && [ "$h_full" = 0 ]; then
+    if [ "$h_release" = 1 ]; then
+      if [ -n "$h_branch" ]; then python3 "$HERE/cli_ui.py" render --holds --release --branch="$h_branch" < "$ui_tmp"
+      else python3 "$HERE/cli_ui.py" render --holds --release < "$ui_tmp"; fi
+    else
+      if [ -n "$h_branch" ]; then python3 "$HERE/cli_ui.py" render --holds --branch="$h_branch" < "$ui_tmp"
+      else python3 "$HERE/cli_ui.py" render --holds < "$ui_tmp"; fi
+    fi
+    exit 0
+  fi
+  printf 'meta\tbase\t%s\n' "$(ui_clean "$BASE")" >> "$ui_tmp"
+  printf 'meta\troot\t%s\n' "$(ui_clean "$ROOT")" >> "$ui_tmp"
+  arch_n=0
+  for ah in "$FD"/holds/archive/*; do
+    [ -f "$ah" ] || continue; [ -L "$ah" ] && continue
+    an="${ah##*/}"; case "$an" in .*) continue;; esac
+    arch_n=$((arch_n + 1)); printf 'archived\t%s\n' "$(ui_clean "$an")" >> "$ui_tmp"
+  done
+  if [ "$arch_n" -gt 0 ]; then ui_emit fold gray "已归档已合分支的条件：${arch_n} 个（_tmp/factory/holds/archive/）"; fi
   # 新用户第一次用：还没定用哪些工人、这台机器也没派过活
-  [ -z "${FAC_ENGINES:-}" ] && [ ! -d "$CFG/running" ] && echo "【第一次用】先跑 fac agents 和 fac resources，把能用的工人和机器列给用户看；用户定了用哪些，再 fac agents use <工人名…>"
-  bad=0; fs="$(factory_sync)"; if [ -n "$fs" ]; then case "$fs" in (thin*) echo "【要处理】只放本地的 .factory 不全：";; (*) echo "【要处理】主检出的 .factory 和 $BASE 主线对不上：";; esac; factory_explain "$fs" | sed 's/^/  /' | safe_text; bad=1; fi
-  loc="$(factory_local)" && { IFS=$'\t' read -r _ ld _ <<<"$loc"; printf '%s\n' ".factory 只放本地（用户 ${ld} 定），不拿它和 $BASE 主线比" | safe_text; }
-  base_missing && { echo "【要处理】FAC_BASE=$BASE 可能拼错，本地和远端都没有 $BASE"; bad=1; }
-  mc="$(mainci)"; case "$mc" in success*) echo "主线 CI：绿（${mc}）";; unknown*) echo "主线 CI：查不到";; *) echo "【要处理】主线 CI：$mc"; bad=1;; esac
+  [ -z "${FAC_ENGINES:-}" ] && [ ! -d "$CFG/running" ] && ui_emit res yellow "【第一次用】先跑 fac agents 和 fac resources，把能用的工人和机器列给用户看；用户定了用哪些，再 fac agents use <工人名…>"
+  fs="$(factory_sync)"; if [ -n "$fs" ]; then
+    case "$fs" in (thin*) hd="【要处理】只放本地的 .factory 不全";; (*) hd="【要处理】主检出的 .factory 和 ${BASE} 主线对不上";; esac
+    ui_emit bad red "${hd}：$(factory_explain "$fs" one) → fac sync"
+    while IFS= read -r fl; do [ -n "$fl" ] && ui_full bad gray "$fl"; done <<<"$(factory_explain "$fs")"
+    bad=1; fi
+  loc="$(factory_local)" && { IFS=$'\t' read -r _ ld _ <<<"$loc"; ui_emit fold gray ".factory 只放本地（用户 ${ld} 定），不拿它和 ${BASE} 主线比"; }
+  base_missing && { ui_emit bad red "【要处理】FAC_BASE=${BASE} 可能拼错，本地和远端都没有 ${BASE}"; bad=1; }
+  mc="$(mainci)"; case "$mc" in success*) ui_emit run green "主线 CI：绿（${mc}）";; unknown*) ui_emit run yellow "主线 CI：查不到";; *) ui_emit bad red "【要处理】主线 CI：${mc}"; bad=1;; esac
   nw=""; sl="$(sweep_last)"; [ -z "$sl" ] || nw="$FD/$sl/weeds-new.md"; ls_="$(read_uint "$FD/last-sweep")" || ls_=0
   sw_on=""; if [ -n "$sl" ]; then for r in "$FD/running/$sl"-*; do [ -f "$r" ] && kill -0 "$(cut -f1 "$r")" 2>/dev/null && sw_on=1; done; fi
-  if [ -n "$sw_on" ]; then echo "巡园在跑：$sl"
-  elif [ -n "$sl" ] && [ ! -s "$nw" ] && [ "$FD/$sl" -nt "$FD/last-sweep" ]; then echo "【要处理】最近一次巡园 ${sl} 没交产出（${nw} 不在）：fac swept 不记它，没交就重跑：fac sweep"; bad=1
-  elif [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ]; then echo "【要处理】巡园结果没读：$nw"; bad=1; fi
+  if [ -n "$sw_on" ]; then ui_emit run green "巡园在跑：${sl}"
+  elif [ -n "$sl" ] && [ ! -s "$nw" ] && [ "$FD/$sl" -nt "$FD/last-sweep" ]; then ui_emit bad red "【要处理】最近一次巡园 ${sl} 没交产出（${nw} 不在）：fac swept 不记它，没交就重跑：fac sweep"; bad=1
+  elif [ -n "$nw" ] && [ "$(mtime "$nw")" -gt "$ls_" ]; then ui_emit bad red "【要处理】巡园结果没读：${nw} → fac sweep"; bad=1; fi
   if [ -z "$(ls -d "$ROOT"/.agents/skills/verify-* "$ROOT"/.claude/skills/verify-* 2>/dev/null)" ]; then
     factory_fetch
-    if git -C "$ROOT" ls-tree --name-only "origin/$BASE" .agents/skills/ .claude/skills/ 2>/dev/null | grep -q '/verify-'; then echo "【要处理】主检出落后：origin/$BASE 上已经有验收 skill，先拉最新"; bad=1
-    else echo "这个项目还没有验收 skill：fac verifier <引擎>"; fi; fi
+    if git -C "$ROOT" ls-tree --name-only "origin/$BASE" .agents/skills/ .claude/skills/ 2>/dev/null | grep -q '/verify-'; then ui_emit bad red "【要处理】主检出落后：origin/${BASE} 上已经有验收 skill，先拉最新"; bad=1
+    else ui_emit res yellow "这个项目还没有验收 skill：fac verifier <引擎>"; fi; fi
+  ob_n=0; ob_lines=""
   for w in "$ROOT"/_tmp/wt-*; do [ -e "$w/.git" ] || continue; b="$(git -C "$w" symbolic-ref -q --short HEAD)" || continue
     mb="$(git -C "$w" merge-base HEAD "origin/$BASE" 2>/dev/null)" || continue; t="$(git -C "$w" log -1 --format=%ct "$mb")"
-    [ $(( $(date +%s) - t )) -gt 172800 ] && [ -n "$(git -C "$w" log -1 --format=%h "origin/$BASE..HEAD")" ] && printf '%s\n' "老分支：${b}，离开主线 $(( ($(date +%s)-t)/86400 )) 天，拆小先合或者放弃" | safe_text; done
-  [ "$(git config user.name)" ] || printf '%s\n' "没配提交署名：git config user.name、user.email" | safe_text
-  intake_todo
-  scope_health
-  # 几条条件接成一行、全角分号隔开。不用 tr：它按字节切，三字节的全角分号只剩头一个字节，成了乱码
-  for h in "$FD"/holds/*; do [ -s "$h" ] || continue; case "$h" in *.release) continue;; esac
-    printf '%s\n' "挂着的条件：$(basename "$h")：$(awk '{ if (NR > 1) printf "；"; printf "%s", $0 } END { print "" }' "$h")" | safe_text; done
-  for h in "$FD"/holds/*.release; do [ -s "$h" ] || continue; b="${h##*/}"; b="${b%.release}"
-    printf '%s\n' "挂着的发版前条件：${b}：$(awk '{ if (NR > 1) printf "；"; printf "%s", $0 } END { print "" }' "$h")" | safe_text; done
-  for h in "$FD"/release-*.tsv; do [ -f "$h" ] || continue; rv="${h##*/release-}"; rv="${rv%.tsv}"
-    while IFS= read -r l; do [ -n "$l" ] && printf '%s\n' "$l" | safe_text; done < <(LC_ALL=C awk -F'\t' -v v="$rv" '$4!="" && $5!="已兑现" && $5 !~ /^已转/ {print "还欠的发版前条件（" v "）：" $2 "（PR " $3 "）：" $4}' "$h")
-  done
-  for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 tok < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }
+    [ $(( $(date +%s) - t )) -gt 172800 ] && [ -n "$(git -C "$w" log -1 --format=%h "origin/$BASE..HEAD")" ] && { ob_n=$((ob_n + 1)); ob_lines="${ob_lines}老分支：${b}，离开主线 $(( ($(date +%s)-t)/86400 )) 天，拆小先合或者放弃"$'\n'; }; done
+  if [ "$ob_n" -gt 0 ]; then
+    ui_emit fold gray "老分支：${ob_n} 个离开主线超过 2 天（fac health --full 查看）"
+    while IFS= read -r ol; do [ -n "$ol" ] && ui_full fold gray "$ol"; done <<<"$ob_lines"
+  fi
+  [ "$(git config user.name)" ] || ui_emit res yellow "没配提交署名：git config user.name、user.email"
+  it="$(intake_todo)"; if [ -n "$it" ]; then while IFS= read -r il; do [ -n "$il" ] && ui_emit bad red "【要处理】${il}"; done <<<"$it"; fi
+  sh_out="$(scope_health 2>&1)"; if [ -n "$sh_out" ]; then while IFS= read -r shl; do [ -n "$shl" ] && ui_emit fold gray "$shl"; done <<<"$sh_out"; fi
+  # 本仓在跑与排队 + 调度室各项目汇总（dispatch health 的停着/排着分到对应块里）
+  qnum=0; qnames=""
+  for qb in "$ROOT"/.factory/queue/*/brief.md; do [ -f "$qb" ] || continue; qn="$(basename "$(dirname "$qb")")"; qnum=$((qnum + 1)); qnames="${qnames}${qnames:+、}${qn}"; [ "$qnum" -le 8 ] || { qnames="${qnames}…"; break; }; done
+  rnum=0; rlines=""
+  for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 tok < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; rnum=$((rnum + 1))
     sn=""; st=""; read -r sn st <<<"$(steps "$pid" "$out" 2>/dev/null)"; sn="$(read_uint --text "${sn:-}")" || sn=""; st="$(read_uint --text "${st:-}")" || st=""; t0="$(read_uint --text "${t0:-}")" || t0=""
     line="在跑：${job}（${role}）$([ -n "$t0" ] && echo "$(( ($(date +%s)-t0)/60 )) 分钟" || echo "时间不知多久")${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"
-    printf '%s\n' "$line" | safe_text; done
-  for g in $(engines); do cw="$(cooling "$g")" && { printf '%s\n' "额度用完：${g}，${cw}。新活先派别家" | safe_text; }; done
+    rlines="${rlines}${line}"$'\n'; done
+  ui_emit run green "本仓：在跑 ${rnum} 件，排队 ${qnum} 件${qnames:+（${qnames}）}"
+  while IFS= read -r rl; do [ -n "$rl" ] && ui_emit run green "$rl"; done <<<"$rlines"
+  for g in $(engines); do cw="$(cooling "$g")" && ui_emit res yellow "额度用完：${g}，${cw}。新活先派别家"; done
   for q in "$FD"/quota-wait/*; do [ -f "$q" ] || continue; IFS=$'\t' read -r qt qp qe qj qw qm qr _ <<<"$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$q")"; [ -e "$qw/.git" ] || { rm -f "$q"; continue; }
     qt="$(read_uint --text "${qt:-}")" || qt=""
-    if [ -n "$qt" ] && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; sys.exit(0 if placing.quota_row_alive(open(sys.argv[2], encoding="utf-8").read().rstrip("\n").split("\t")) else 1)' "$HERE" "$q" 2>/dev/null; then printf '%s\n' "等额度：${qj}（${qe}，${qr}），到 $(fmt_epoch "$qt" +%H:%M) 自动接着跑" | safe_text
-    else printf '%s\n' "【要处理】等额度的 ${qj}（${qe}）没人等着了，接着派：fac add ${qj}（进度在 ${qw}）" | safe_text; bad=1; fi; done
-  # 保留着的占用：远程还有没回本机的东西（拉回失败、重派保护拦下、停不干净），不会过期、要人恢复。哪件活、哪处、多久了、恢复命令；只列，不改退出码
+    if [ -n "$qt" ] && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; sys.exit(0 if placing.quota_row_alive(open(sys.argv[2], encoding="utf-8").read().rstrip("\n").split("\t")) else 1)' "$HERE" "$q" 2>/dev/null; then ui_emit run yellow "等额度：${qj}（${qe}，${qr}），到 $(fmt_epoch "$qt" +%H:%M) 自动接着跑"
+    else ui_emit bad red "【要处理】等额度的 ${qj}（${qe}）没人等着了，接着派：fac add ${qj}（进度在 ${qw}）"; bad=1; fi; done
+  # 保留着的占用：默认一行一条，完整恢复命令只在 --full 里给；只列，不改退出码
   held_list
   # 登记了远程场所时：哪家工人的启动脚本没接 --probe（fac 只看脚本里有没有这个词）。没接的，远程要构建工具的活（需要：python 之类）永远排队，原因只在排队那行里，不提前说就要等撞上才知道
   if [ -s "$CFG/places" ] || [ -s "$CFG/hosts" ]; then for e in $(engines); do p="$(engine "$e")" || continue
-    grep -q -- '--probe' "$p" 2>/dev/null || echo "工人 $e 的启动脚本没接 --probe（${p}）：远程要构建工具的活放不过去，照 $HERE/engines/README.md「在自己的沙箱里探工具」补上"; done; fi
-  python3 "$HERE/places.py" --status 2>/dev/null | safe_text   # 登记了的场所类型里插件带 status 的：它打的“空着/在用”几行原样列出
-  FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)" bash "$HERE/relay.sh" stale 2>/dev/null || :   # 开了 GitHub 中转（relay-github=yes）：这个项目在中转仓还剩几条分支、满 3 天提醒清掉；没开不出声
+    grep -q -- '--probe' "$p" 2>/dev/null || ui_emit res yellow "工人 ${e} 的启动脚本没接 --probe（${p}）：远程要构建工具的活放不过去，照 ${HERE}/engines/README.md「在自己的沙箱里探工具」补上"; done; fi
+  plst="$(python3 "$HERE/places.py" --status 2>/dev/null)"; if [ -n "$plst" ]; then while IFS= read -r pll; do [ -n "$pll" ] && ui_emit res plain "$pll"; done <<<"$plst"; fi
+  fus="$(FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)" bash "$HERE/relay.sh" stale 2>/dev/null)" || :   # 查不到中转仓时它也先打一行再退非 0，那行要留着
+  if [ -n "$fus" ]; then while IFS= read -r fl; do [ -n "$fl" ] && ui_emit res yellow "$fl"; done <<<"$fus"; fi
   # 磁盘和 inode 剩余：本机、各处各报一行，低于下限（FAC_DISK_MIN、FAC_INODE_MIN）的标【要处理】并退出 1。探测结果两分钟内用缓存，不每回重探
   sp="$(python3 "$HERE/places.py" --space 2>/dev/null)"; sprc=$?
-  [ -z "$sp" ] || printf '%s\n' "$sp" | safe_text; [ "$sprc" = 0 ] || bad=1
-  st="$(steal_pct)"; [ "$st" -ge 20 ] && echo "注意：本机 CPU 有 ${st}% 被宿主机收走（多半是突发型机器额度用完了）：新活放远程打工机，本机先别加"
-  [ -s "$FD/cost.jsonl" ] && awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -v '"ph":"start"' | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}'
-  [ -s "$FD/scope.tsv" ] && scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')" && [ "$scn" -gt 0 ] && echo "近一天说过范围变了：$scn 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"
-  [ -s "$FD/bypass.tsv" ] && echo "近一天绕过闸门：$(LC_ALL=C awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2 !~ /^条件/' "$FD/bypass.tsv" | wc -l | tr -d ' ') 次（同一道闸常被绕，是闸的设计有问题，改闸）"
+  if [ -n "$sp" ]; then while IFS= read -r spl; do [ -n "$spl" ] || continue; case "$spl" in 【要处理】*) ui_emit bad red "$spl";; *) ui_emit res plain "$spl";; esac; done <<<"$sp"; fi
+  [ "$sprc" = 0 ] || bad=1
+  st="$(steal_pct)"; [ "$st" -ge 20 ] && ui_emit res yellow "注意：本机 CPU 有 ${st}% 被宿主机收走（多半是突发型机器额度用完了）：新活放远程打工机，本机先别加"
+  if [ -s "$FD/cost.jsonl" ]; then cst="$(awk -v d="$(day_ago_utc)" -F'"t":"' 'NF>1{split($2,a,"\""); if(a[1]>d) print}' "$FD/cost.jsonl" | grep -v '"ph":"start"' | grep -oE '"host":"[^"]*"' | sort | uniq -c | awk '{sub(/"host":"/,"",$2); sub(/"$/,"",$2); s=s" "($2=="local"?"本机":$2)" "$1} END{if(s!="") print "近一天派工："substr(s,2)}')"; [ -n "$cst" ] && ui_emit res gray "$cst"; fi
+  if [ -s "$FD/scope.tsv" ]; then scn="$(awk -F'\t' -v d="$(day_ago_utc)" '$2>d' "$FD/scope.tsv" | wc -l | tr -d ' ')"; [ "$scn" -gt 0 ] && ui_emit fold gray "近一天说过范围变了：${scn} 次（审查从第一轮重算，不算绕闸；名不副实的，审查会单列）"; fi
+  if [ -s "$FD/bypass.tsv" ]; then byp="$(LC_ALL=C awk -F'\t' -v d="$(day_ago_utc)" '$1>d && $2 !~ /^条件/' "$FD/bypass.tsv" | wc -l | tr -d ' ')"; ui_emit fold gray "近一天绕过闸门：${byp} 次（同一道闸常被绕，是闸的设计有问题，改闸）"; fi
   uvb="$FD/bypass.tsv"; uvl="$FD/landed.tsv"; [ -f "$uvb" ] || uvb=/dev/null; [ -f "$uvl" ] || uvl=/dev/null
   uv="$(LC_ALL=C awk -F'\t' 'NR==FNR{ if($2=="没验收就合") bad[$3]=1; next } !($3 in seen){seen[$3]=1; if($3 in bad){n++; names=names" "$3}} END{print n+0 "\t" names}' "$uvb" "$uvl" 2>/dev/null)"
-  IFS=$'\t' read -r uvn uvnames <<<"${uv:-0	}"; printf '%s\n' "合进主线但没有 VERIFIED 的分支：${uvn:-0} 件${uvnames:+（${uvnames# }）}" | safe_text
-  mg="$(python3 "$HERE/places.py" --grants-missing-count 2>/dev/null | tail -1)"; case "${mg:-0}" in ''|0) ;; *) echo "有 $mg 项授权还没问过：fac resources 末尾列着建议值，用户答完用 fac resources --grant 写进（没记录的一律按不许）";; esac
+  IFS=$'\t' read -r uvn uvnames <<<"${uv:-0	}"; uvn="${uvn:-0}"
+  if [ "$uvn" -gt 0 ]; then
+    ui_emit fold gray "合进主线但没有 VERIFIED 的分支：${uvn} 件（fac health --full 查看）"
+    for un in $uvnames; do printf 'unverified\t%s\n' "$(ui_clean "$un")" >> "$ui_tmp"; done
+  else
+    ui_emit fold gray "合进主线但没有 VERIFIED 的分支：0 件"
+  fi
+  mg="$(python3 "$HERE/places.py" --grants-missing-count 2>/dev/null | tail -1)"; case "${mg:-0}" in ''|0) ;; *) ui_emit res yellow "有 ${mg} 项授权还没问过：fac resources 末尾列着建议值，用户答完用 fac resources --grant 写进（没记录的一律按不许）";; esac
   # 调度室：在册而没在跑（或 5 分钟没动）、没读的叫醒太老，标【要处理】；各项目一行。没开过调度室的这步不输出、退出码不变
   dh="$(python3 "$HERE/dispatch.py" health 2>/dev/null)"; dhrc=$?
-  [ -n "$dh" ] && printf '%s\n' "$dh" | safe_text
+  if [ -n "$dh" ]; then
+    while IFS= read -r dl; do [ -n "$dl" ] || continue
+      case "$dl" in
+        【要处理】*) ui_emit bad red "$dl";;
+        调度·*) ui_emit run green "$dl";;
+        *停着：*) ui_emit bad red "【要处理】$(printf '%s' "$dl" | sed 's/^[[:space:]]*//') → fac health --full";;
+        *排着：*|*等额度：*|*换工人：*) ui_emit run yellow "$dl";;
+        *) ui_emit res plain "$dl";;
+      esac
+    done <<<"$dh"
+  fi
   [ "$dhrc" = 1 ] && bad=1
-  codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || echo "快捷命令还没装：fac commands（不想要就在 $CFG/config 写 FAC_COMMANDS=off）"
-  bash "$HERE/update.sh" notice
+  codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || ui_emit res yellow "快捷命令还没装：fac commands（不想要就在 ${CFG}/config 写 FAC_COMMANDS=off）"
+  unot="$(bash "$HERE/update.sh" notice 2>&1)"; if [ -n "$unot" ]; then while IFS= read -r unl; do [ -n "$unl" ] && ui_emit res yellow "$unl"; done <<<"$unot"; fi
+  if [ "$h_json" = 1 ]; then
+    if [ "$bad" = 1 ]; then python3 "$HERE/cli_ui.py" render --json --bad < "$ui_tmp"; else python3 "$HERE/cli_ui.py" render --json < "$ui_tmp"; fi
+  elif [ "$h_full" = 1 ]; then
+    if [ "$bad" = 1 ]; then python3 "$HERE/cli_ui.py" render --full --bad < "$ui_tmp"; else python3 "$HERE/cli_ui.py" render --full < "$ui_tmp"; fi
+  else
+    if [ "$bad" = 1 ]; then python3 "$HERE/cli_ui.py" render --bad < "$ui_tmp"; else python3 "$HERE/cli_ui.py" render < "$ui_tmp"; fi
+  fi
   exit $bad ;;
 watch)
   # 看门：放后台跑，有活没动静就退出并说明，退出即提醒主幕僚。fac watch [没动静几分钟=20] [最多看几分钟=240]
