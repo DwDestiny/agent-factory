@@ -140,8 +140,8 @@ sys.path.insert(0,sys.argv[1]+"/scripts"); import pump
 os.environ["FAC_ENGINES"]="enga engb"; os.environ.pop("FAC_PREFER",None); os.environ.pop("FAC_AVOID",None)
 root=tempfile.mkdtemp(); st={"author_engine":{"j":"enga"}}
 calls=[]
-def pick(r, role, not_engine="", typ=""):
-    calls.append((role, not_engine, typ))
+def pick(r, role, not_engine="", typ="", exclude=()):   # beta.11 起 pick_engine 多带一项：工人故障判下来要排除的几家
+    calls.append((role, not_engine, typ, tuple(exclude)))
     return "engb"
 pump.pick_engine=pick
 out=["rework="+pump.choose_engine(root,"j",{"role":"作者","type":"返工"},st)]
@@ -171,6 +171,7 @@ pump.pick_engine=lambda *a,**k:"enga"
 launched=[]
 pump.launch=lambda root,job,spec,st,children,step_mode=False:(launched.append(job) or True)
 root=tempfile.mkdtemp(); os.makedirs(os.path.join(root,".factory","queue"))
+os.makedirs(os.path.join(root,"_tmp","factory")); open(os.path.join(root,"_tmp","factory",".legacy-start"),"w").close()   # 老项目：开工闸只提示不拦（beta.12 起泵收活先过开工闸，夹具照 0.11 那边的写法标一下）
 def q(name,extra=""):
     d=os.path.join(root,".factory","queue",name); os.makedirs(d)
     open(os.path.join(d,"brief.md"),"w",encoding="utf-8").write("角色：作者\n资源：cpu=0.5 mem=1\n地盘：z/%s/**\n%s\n# x\n## 判据\n- 一\n- 二\n"%(name,extra))
