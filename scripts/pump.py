@@ -258,7 +258,10 @@ def _brief_git_mentions(line):
         sub = toks[i]; i += 1
         if sub == "archive":
             while i < len(toks) and toks[i].startswith("-"):
-                i += 1
+                if toks[i] in ("-o", "--output", "--format", "--prefix", "--add-file", "--add-virtual-file", "--mtime", "--remote", "--exec"):
+                    i += 2   # 这些选项后面跟一个参数（如 -o out.tar），别把参数当成分支名
+                else:
+                    i += 1
             if i < len(toks):
                 hits.append(("git archive", toks[i]))
         elif sub == "show":
