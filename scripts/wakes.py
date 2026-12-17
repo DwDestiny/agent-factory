@@ -547,10 +547,11 @@ HUMAN_KW = ("登录失效",)   # 级别只是 notify、可只有人修得好的�
 
 
 def is_conclusion(ev):
-    """这件活有了结果的叫醒：交活了、可以合了（is_merge_like）、验收审查的结论（YES / NO / 判不了 / 第 3 轮还不过）。
-    它一来，这件活前面的叫醒都过去了，只留它这一条。"""
+    """这件活有了结果的叫醒：交活了、可以合了（is_merge_like）、工厂合并结论（要返工 / 要决定）、
+    验收审查的结论（YES / NO / 判不了 / 第 3 轮还不过）。它一来，这件活前面的叫醒都过去了，只留它这一条。"""
     r = str(ev.get("reason") or "")
-    return is_merge_like(ev) or r == "交活了" or "NO" in r or "判不了" in r or "第 3 轮" in r
+    return (is_merge_like(ev) or r in ("交活了", "要返工", "要决定")
+            or "NO" in r or "判不了" in r or "第 3 轮" in r)
 
 
 def needs_human(ev):
