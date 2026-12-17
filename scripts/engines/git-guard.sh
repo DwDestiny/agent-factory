@@ -35,8 +35,9 @@ rstaged=0; rworktree=0; rhelp=0
 clean_dry=0; clean_help=0
 while [ $i -lt $n ]; do
   a="${args[$i]}"; i=$((i+1))
+  # 上一个是单写、值另起一个参数的选项（全局的 -C <目录>，或 checkout -qb <分支>、switch -qc <分支>）：这个参数是它的值，不查
+  if [ "$skip" = 1 ]; then skip=0; [ -n "$cmd" ] || gopts+=("$a"); continue; fi
   if [ -z "$cmd" ]; then
-    if [ "$skip" = 1 ]; then skip=0; gopts+=("$a"); continue; fi
     case "$a" in
       -C|-c|--git-dir|--work-tree|--namespace|--exec-path) skip=1; gopts+=("$a");;
       -*) ;;
@@ -52,7 +53,8 @@ while [ $i -lt $n ]; do
       longish "$a" --hard --h && deny "git reset $a" "不许丢弃改动；改坏文件请用明确修改，别用 git reset --hard。";;
     checkout)
       [ "$a" = -- ] && deny "git checkout --" "不许丢弃文件改动；改坏文件请用明确修改，别用 git checkout --。"
-      # --force 连 git 认的缩写（--f…）和带 f 的短参数组合（-qf、-fq）丢改动；短参数组合里 b、B、l、t、U 后面跟的是值（-qbfoo 是建分支 bfoo），不算
+      # --force 连 git 认的缩写（--f…）和带 f 的短参数组合（-qf、-fq）丢改动；短参数组合里只有 b、B 的值是分支名（-qbfoo 是建分支 bfoo），查到就停。
+      # 照真 git checkout -h：l 是不带值的开关，-lf、-qlf 里的 f 就是 --force，一路查到底；-U 的值是行数、-t 的可选值只有 direct/inherit，都带不上 f，查了也不误拦
       case "$a" in
         -f|--force) deny "git checkout $a" "不许强制切分支丢掉改动；改坏文件请用明确修改。";;
         --**) longish "$a" --force --f && deny "git checkout $a" "这是 --force 的缩写，同样不许强制切分支丢掉改动；改坏文件请用明确修改。";;
@@ -60,20 +62,20 @@ while [ $i -lt $n ]; do
         -b?*|-B?*|--orphan=*) chk_branch=1;;
         .|..|./|../|./*|../*) chk_dash=1;;
         -[!-]*) s="${a#-}"
-          while [ -n "$s" ]; do case "$s" in f*) deny "git checkout $a" "带 f（--force）的短参数组合不许用：它会强制切分支丢掉改动；改坏文件请用明确修改。";; b*|B*|l*|t*|U*) break;; esac; s="${s#?}"; done;;
+          while [ -n "$s" ]; do case "$s" in f*) deny "git checkout $a" "带 f（--force）的短参数组合不许用：它会强制切分支丢掉改动；改坏文件请用明确修改。";; b*|B*) chk_branch=1; [ "${#s}" -gt 1 ] || skip=1; break;; esac; s="${s#?}"; done;;
         -*) ;;
         *) chk_pos=$((chk_pos+1))
            if [ "$chk_branch" = 0 ]; then [ "$a" = "." ] || [ -e "$a" ] || tracked "$a" && chk_path=1; fi;;
       esac;;
     switch)
       # 只看 -- 以前的选项。-f、--force、--discard-changes（连 git 认的缩写 --f、--di… 都算）和带 f 的短参数组合丢改动；
-      # 短参数组合里 c、C、t 后面跟的是值（-cfeature、-cf 是建分支），不算
+      # 短参数组合里只有 c、C 的值是分支名（-cfeature、-cf 是建分支），查到就停；t 照查（真 git 里 -t 的可选值只有 direct/inherit，带不上 f），-tf、-qtf 里的 f 就是 --force
       [ "$a" = -- ] && break
       case "$a" in
         -f|--force|--discard-changes) deny "git switch $a" "不许强制切分支丢掉改动；改坏文件请用明确修改，要对照基线用临时工作树。";;
         --*) longish "$a" --force --f || longish "$a" --discard-changes --di && deny "git switch $a" "这是 --force / --discard-changes 的缩写，同样不许强制切分支丢掉改动；改坏文件请用明确修改，要对照基线用临时工作树。";;
         -[!-]*) s="${a#-}"
-          while [ -n "$s" ]; do case "$s" in f*) deny "git switch $a" "带 f（--force）的短参数组合不许用：它会强制切分支丢掉改动；改坏文件请用明确修改。";; c*|C*|t*) break;; esac; s="${s#?}"; done;;
+          while [ -n "$s" ]; do case "$s" in f*) deny "git switch $a" "带 f（--force）的短参数组合不许用：它会强制切分支丢掉改动；改坏文件请用明确修改。";; c*|C*) [ "${#s}" -gt 1 ] || skip=1; break;; esac; s="${s#?}"; done;;
       esac;;
     restore)
       case "$a" in
