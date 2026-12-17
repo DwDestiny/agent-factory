@@ -13,6 +13,7 @@ printf '%s\t9.9.9\tfactory-b10\t0\t1\t0\n' "$(date -u +%FT%TZ)" > _tmp/factory/l
 for br in b6queue b8status b9small b10 b11; do
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "老条件 $br 第 $i 条"; done > "_tmp/factory/holds/factory-$br"
 done
+touch_rel -5 _tmp/factory/holds/factory-b10   # 这条靠 landed.tsv 认：老条件是合入以前挂的，修改时间拨到早于 landed.tsv 的合入时间（晚于合入时间的算新挂的，不归档，见第 11 条）
 git checkout -q -b factory/active1 origin/main; echo act > act.txt; git add act.txt; git commit -qm active; git checkout -q main
 printf '活动条件甲\n活动条件乙\n' > _tmp/factory/holds/factory-active1
 printf '发版条件A\n' > _tmp/factory/holds/factory-active1.release
@@ -194,3 +195,16 @@ ok "fac dispatch health/join/leave/on/off/run 带未知选项一律退出 2 且�
 so="$(FAKE_MAIN=success TMPDIR="$T" bash "$F" dispatch status 2>&1)"; r=$?
 [ "$r" = 0 ] && has "$so" 'enga' && ! has "$so" 'git-guard.sh' && ! has "$so" 'engine-classify.py'
 ok "fac dispatch status 工人列表含真工人、不含 git-guard.sh 等辅助脚本" $?
+
+# 11. 同名分支复用：factory-reuse 以前合过（landed.tsv 里有早于现在的旧合入记录），后来从主线新开同名 0 提交分支 factory/reuse、挂了新条件。
+#     新条件挂在上次合入之后，不能凭老合入记录归档：留在 holds/、--holds 可见、land 仍被它拦住
+#     （负向核对：拿掉 archive_merged_holds 里“条件文件的修改时间不晚于最后一次合入”这一步，这条红）
+printf '%s\t9.9.9\tfactory-reuse\t0\t1\t0\n' "$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" >> _tmp/factory/landed.tsv
+bash "$F" wt reuse >/dev/null 2>&1; zrc=$?
+bash "$F" hold wt-reuse '同名分支新挂的条件' >/dev/null 2>&1; hrc2=$?
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health > "$T/hr" 2>&1; a=$?
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health --holds > "$T/hrh" 2>&1; b=$?
+printf '正文\n' > "$T/reuse.body"
+FAKE_MAIN=success TMPDIR="$T" bash "$F" land _tmp/wt-reuse 同名复用分支 "$T/reuse.body" > "$T/hrl" 2>&1; c=$?
+[ "$zrc" = 0 ] && [ "$hrc2" = 0 ] && [ "$a" = 0 ] && [ -f _tmp/factory/holds/factory-reuse ] && [ ! -e _tmp/factory/holds/archive/factory-reuse ] && [ "$b" = 0 ] && has "$(cat "$T/hrh")" 'factory-reuse：同名分支新挂的条件' && [ "$c" != 0 ] && has "$(cat "$T/hrl")" '有条件没兑现：同名分支新挂的条件' && [ -z "$(git rev-list origin/main --grep=同名复用分支)" ]
+ok "同名分支合过以后从主线新开、挂的新条件：health 不凭 landed.tsv 的老合入记录归档（仍在 holds/，archive/ 没有），--holds 可见，land 仍被这条条件拦住" $?
