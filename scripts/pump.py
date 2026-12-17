@@ -79,6 +79,11 @@ def pump_dir(root):
     return d
 
 
+def _pump_file(root, name):
+    """泵目录里的文件路径，只拼路径不建目录（只读查状态时零副作用）。"""
+    return os.path.join(root, ".factory", "pump", name)
+
+
 def state_path(root):
     return os.path.join(pump_dir(root), "state.json")
 
@@ -113,6 +118,104 @@ def lock_pump(root):
         os.close(fd)
         return None
     return fd
+
+
+def listener_path(root):
+    return _pump_file(root, "listener.json")
+
+
+def _iso_utc(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def write_listener(root, mode, started_at, deadline):
+    """记录活着的监听进程：先写 .tmp.<pid> 再换名。调用方负责 finally 清理。"""
+    d = os.path.dirname(listener_path(root))
+    os.makedirs(d, exist_ok=True)
+    row = {"pid": os.getpid(), "started_at": _iso_utc(started_at),
+           "deadline": _iso_utc(deadline) if deadline else None, "mode": mode}
+    tmp = os.path.join(d, ".tmp.{}".format(os.getpid()))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        os.replace(tmp, listener_path(root))
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def cleanup_listener(root):
+    """只删自己写的 listener.json：两个泵短时重叠时不能误删后来者的记录。"""
+    path = listener_path(root)
+    try:
+        with open(path, encoding="utf-8") as f:
+            row = json.load(f)
+        if isinstance(row, dict) and int(row.get("pid")) == os.getpid():
+            os.unlink(path)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def _listener_pid_alive(pid):
+    """pid 真活着、不是僵尸、命令行里带着 pump.py（Linux /proc，macOS ps）。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    except OSError:
+        return False
+    if os.path.isdir("/proc"):
+        try:
+            with open("/proc/{}/stat".format(pid), encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            rest = stat[stat.rfind(")") + 2:].split()
+            if not rest or rest[0] in ("Z", "X", "x"):
+                return False
+            with open("/proc/{}/cmdline".format(pid), "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            return "pump.py" in cmd
+        except OSError:
+            return False
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "stat=,command="], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if out.returncode != 0:
+        return False
+    line = (out.stdout or "").strip().splitlines()
+    if not line:
+        return False
+    parts = line[0].strip().split(None, 1)
+    if not parts or parts[0].startswith("Z") or len(parts) < 2:
+        return False
+    return "pump.py" in parts[1]
+
+
+def listener_info(root):
+    """读 listener.json：文件在、pid 活着且是真 pump.py 进程才返回记录，否则返回 None。纯只读、不写盘。"""
+    try:
+        with open(listener_path(root), encoding="utf-8") as f:
+            row = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(row, dict):
+        return None
+    if not _listener_pid_alive(row.get("pid")):
+        return None
+    return row
+
+
+def listener_alive(root):
+    return listener_info(root) is not None
 
 
 def fac_home():
@@ -831,7 +934,7 @@ STOP_RETRY_S = 300   # 项目级停试后，签名没变也再过这么多秒重
 
 
 def events_path(root):
-    return os.path.join(pump_dir(root), "events.jsonl")
+    return _pump_file(root, "events.jsonl")
 
 
 def next_event_id(root, st):
@@ -886,6 +989,7 @@ def append_event(root, st, job, reason, action):
         pass
     nid = next_event_id(root, st)
     row = {"id": nid, "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "job": job or "", "reason": reason, "action": action}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
     ded[key] = {"content": content, "t": time.time()}
@@ -934,7 +1038,7 @@ def brief_seconds(text):
 
 def read_cursor(root):
     try:
-        return int(read_text(os.path.join(pump_dir(root), "events.read")).strip())
+        return int(read_text(_pump_file(root, "events.read")).strip())
     except ValueError:
         return 0
 
@@ -961,8 +1065,9 @@ def mark_read(root, last_id):
     """已读游标：写临时文件再换名。两个泵同时等事件时不许回退（回退会把读过的又当没读重打）。"""
     if int(last_id) <= read_cursor(root):
         return
-    p = os.path.join(pump_dir(root), "events.read")
+    p = _pump_file(root, "events.read")
     tmp = p + ".tmp"
+    os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(str(int(last_id)) + "\n")
     os.replace(tmp, p)
@@ -2274,15 +2379,19 @@ def pump(root, minutes=0, poll=None):
     started = time.time()
     poll = float(os.environ.get("FAC_PUMP_POLL", poll or 60))
     deadline = started + minutes * 60 if minutes else None
-    while True:
-        st["loops"] = int(st.get("loops", 0)) + 1
-        pump_round(root, st)
-        st["settled"] = int(st.get("settled", 0)) + 1
-        save_state(root, st)
-        if deadline and time.time() >= deadline:
-            print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
-            return 0
-        wait_for_trigger(root, min(poll, 60))
+    write_listener(root, "pump", started, deadline)
+    try:
+        while True:
+            st["loops"] = int(st.get("loops", 0)) + 1
+            pump_round(root, st)
+            st["settled"] = int(st.get("settled", 0)) + 1
+            save_state(root, st)
+            if deadline and time.time() >= deadline:
+                print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
+                return 0
+            wait_for_trigger(root, min(poll, 60))
+    finally:
+        cleanup_listener(root)
 
 
 def project_cpu(root, st):
@@ -2346,34 +2455,39 @@ def ensure_registered(root):
 
 def wait_events(root, minutes):
     """调度室在跑时 fac pump 不派活：没读的叫醒事件来了全打出来、记成已读、退出；没有就等到分钟数到点。"""
-    deadline = time.time() + minutes * 60 if minutes else None
+    started = time.time()
+    deadline = started + minutes * 60 if minutes else None
     grace, gone = float(os.environ.get("FAC_PUMP_DISPATCH_GRACE_S", "120")), None
-    while True:
-        evs = unread_events(root)
-        if evs:
-            seen = {}
-            for e in evs:
-                k = (e.get("job"), e.get("reason", ""), e.get("action", ""))
-                seen[k] = seen.get(k, 0) + 1
-            for (_job, reason, action), n in seen.items():   # 先打印后记已读：打到一半断了，没打出来的下回还是没读。一字不差的合成一行
-                print("叫醒：{}：{}{}".format(reason, action, "（同样的 {} 条）".format(n) if n > 1 else ""), flush=True)
-            mark_read(root, max(int(e.get("id", 0)) for e in evs))
-            return 0
-        if deadline and time.time() >= deadline:
-            print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
-            return 0
-        # 调度室不给空闲的项目走步子，“队列空了”没人写事件：自己看一眼，没排队、没在跑就照老样子叫醒
-        if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not unread_events(root):
-            print("叫醒：队列空了：资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", flush=True)
-            return 0
-        if dispatch_alive():
-            gone = None
-        elif gone is None:
-            gone = time.time()   # 换版、重启会断几秒到几十秒：接着等，别让主会话以为没事了
-        elif time.time() - gone >= grace:
-            print("调度室不在跑了：这次没派活也没等到事件。再跑一次 fac pump 就回到老样子自己派", flush=True)
-            return 0
-        time.sleep(1)
+    write_listener(root, "wait", started, deadline)
+    try:
+        while True:
+            evs = unread_events(root)
+            if evs:
+                seen = {}
+                for e in evs:
+                    k = (e.get("job"), e.get("reason", ""), e.get("action", ""))
+                    seen[k] = seen.get(k, 0) + 1
+                for (_job, reason, action), n in seen.items():   # 先打印后记已读：打到一半断了，没打出来的下回还是没读。一字不差的合成一行
+                    print("叫醒：{}：{}{}".format(reason, action, "（同样的 {} 条）".format(n) if n > 1 else ""), flush=True)
+                mark_read(root, max(int(e.get("id", 0)) for e in evs))
+                return 0
+            if deadline and time.time() >= deadline:
+                print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
+                return 0
+            # 调度室不给空闲的项目走步子，“队列空了”没人写事件：自己看一眼，没排队、没在跑就照老样子叫醒
+            if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not unread_events(root):
+                print("叫醒：队列空了：资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", flush=True)
+                return 0
+            if dispatch_alive():
+                gone = None
+            elif gone is None:
+                gone = time.time()   # 换版、重启会断几秒到几十秒：接着等，别让主会话以为没事了
+            elif time.time() - gone >= grace:
+                print("调度室不在跑了：这次没派活也没等到事件。再跑一次 fac pump 就回到老样子自己派", flush=True)
+                return 0
+            time.sleep(1)
+    finally:
+        cleanup_listener(root)
 
 
 def main(argv):
