@@ -1668,7 +1668,7 @@ def finalize_one(root, st, job, children, step_mode=False):
             rounds[thing] = rounds.get(thing, 0) + 1
             save_state(root, st)
             if rounds[thing] >= 3:
-                emit(root, st, "第 3 轮还不过", "{} 第 3 轮返工还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派".format(thing), job=thing, level="notify", step_mode=step_mode)
+                emit(root, st, "第 3 轮还不过", "【必做根因反思·禁止原样重派】{} 第 3 轮返工还没过。不要换个措辞继续硬派！必须先逐轮对照三轮验收/审查报告与任务书，查清是前提假定错了、方案方向偏了还是活拆太大，向用户汇报真实根因后再改方案或拆分重派".format(thing), job=thing, level="notify", step_mode=step_mode)
                 return
             if verdict == "NO":
                 if acc:
@@ -1719,7 +1719,16 @@ def finalize_one(root, st, job, children, step_mode=False):
         # 另一半的 NO 在等：现在两边都回来了，合成返工任务书
         pump_rework.after_yes(root, st, thing, rctx)
     elif step_mode:   # 设计、调研：没有下一道，做完就得有人看
-        append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
+        if job.startswith("garden-sweep-"):
+            wn = os.path.join(root, "_tmp", "factory", job, "weeds-new.md")
+            append_event(root, st, job, "交活了",
+                         "【园丁交活·必做落库与改规范，禁止跳过】{}（{}）做完了。报告在 {}，产出在 {}。不要只回“收到”或一笔带过，结束本轮前必须做完 4 步："
+                         "(1) 逐条读完 weeds-new.md 与 grades.tsv，识别重复 ≥2 次的返工根因；"
+                         "(2) 并入 .factory/weeds.md 并跑 fac said、fac swept；"
+                         "(3) 对重复根因当场拔根——能机械拦的写成检查脚本/门禁，软规矩整节重写进项目规则或拆活/验收文档，并顺手修正队列里未开工的任务书；"
+                         "(4) 把根因和已落地的防复发措施汇报给用户{}".format(job, role, outcome.get("out", ""), wn, leftover_note(outcome)))
+        else:
+            append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
 
 
 LAUNCH_GRACE_S = 120   # “要派”落盘后证据（占用账/running/round/.fac-rc）出现的宽限：过了还没有就当进程没起来过
@@ -1951,14 +1960,16 @@ def maybe_queue_quality_sweep(root, st, decision, queue=None, inflight=None):
                .replace("<线上证据>", ev)
                .replace("<产出>", os.path.join(fd, "weeds-new.md")))
     passed, total = decision.get("accept_passed", 0), decision.get("accept_total", 0)
+    failed_list = "、".join(decision.get("quality_failed") or []) or "见 _tmp/factory/accepts.tsv"
     head = (
         "角色：调研\n"
         "类型：园丁\n"
         "场所：local\n"
         "工作树：{}\n"
         "时限：45 分钟\n\n"
-        "> 自动唤醒园丁：最近 {} 件单件验收一次过 {}/{}（低于 20%）。工厂不限宽继续并行，请重点排查反复返工的共同根因，提炼可落地的规范、检查脚本或质量闸建议。\n\n"
-    ).format(root, total, passed, total)
+        "> 自动唤醒园丁：最近 {} 件单件验收一次过 {}/{}（低于 20%，未一次过分支：{}）。工厂不限宽继续并行，请重点排查反复返工的共同根因，并在产出末尾明确分三栏给出可直接落地的改动清单："
+        "（1）升硬拦：写进项目检查脚本/门禁或验收脚本的具体拦截规则；（2）进拆活：主控写任务书与拆活前必查的易漏项（漏实查/自验命令/材料/时限）；（3）进验收：补进验收功能地图或必验用例的漏验项。\n\n"
+    ).format(root, total, passed, total, failed_list)
     qjob = os.path.join(queue_dir(root), job)
     os.makedirs(qjob, exist_ok=True)
     brief_text = head + body
@@ -1985,17 +1996,28 @@ def emit_quality_signal(root, st, decision, queue=None, inflight=None):
     prev = st.get("quality_alert") if isinstance(st.get("quality_alert"), dict) else {}
     if prev.get("sig") == sig and (now - float(prev.get("t", 0) or 0)) < wake_cd:
         return ""
+    failed_list = "、".join(decision.get("quality_failed") or []) or "见 _tmp/factory/accepts.tsv"
     if level == "garden":
         sw = maybe_queue_quality_sweep(root, st, decision, queue=queue, inflight=inflight)
-        if sw:
-            action = "最近 {} 件单件验收一次过 {}/{}（低于 20%）：不限宽继续并行；已自动排入园丁巡园 {}（查反复返工根因并补规范/硬拦截），同时请主控核查最近返工任务书的判据、材料与自验命令".format(
-                total, passed, total, sw)
-        else:
-            action = decision.get("quality_why") or ""
+        sw_note = "已自动排入园丁巡园 {}（待其交活后必须按“硬拦截/拆活/验收”三栏落进项目仓）".format(sw) if sw else "请按需跑 fac sweep 唤醒园丁深查"
+        action = (
+            "【必做反思 + 唤醒园丁·禁止一笔带过】最近 {} 件单件验收一次过 {}/{}（低于 20%，不限宽）。未一次过分支：{}。{}。"
+            "不要只回“收到”或干等园丁才反思！结束本轮前必须完成 3 步："
+            "(1) 实查账目：逐条核对 _tmp/factory/accepts.tsv 与上述失败分支的任务书/rework-*.md/验收报告，分清是主控漏实查、自验命令不清、缺材料、验收时限过紧还是代码真缺陷；"
+            "(2) 向用户汇报：列出 Top 2–3 真实根因及对应任务名；"
+            "(3) 当场防复发：立刻修正队列里未开工的任务书，并把重复漏项沉淀进项目检查脚本、规则或拆活/验收文档"
+        ).format(total, passed, total, failed_list, sw_note)
         append_event(root, st, "", "唤醒园丁", action)
         st["quality_alert"] = {"sig": sig, "t": now, "sweep": sw}
         return sw or "garden"
-    append_event(root, st, "", "质量提醒", decision.get("quality_why") or "")
+    action = (
+        "【必做反思·禁止一笔带过】最近 {} 件单件验收一次过 {}/{}（低于 30%，不限宽）。未一次过分支：{}。"
+        "不要只回“收到”或直接重挂泵跳过！结束本轮前必须完成 3 步："
+        "(1) 实查账目：打开 _tmp/factory/accepts.tsv 及上述失败分支的 rework-*.md / out-*/stdout.txt，区分是主控写任务书漏实查、自验命令缺失、缺材料、验收时限过紧还是代码真缺陷；"
+        "(2) 向用户汇报：用大白话列出 Top 2–3 真实根因及对应具体任务名；"
+        "(3) 固化防复发：立刻修正队列里未开工的任务书，把重复踩的坑沉淀进项目校验脚本或拆活/验收规范"
+    ).format(total, passed, total, failed_list)
+    append_event(root, st, "", "质量提醒", action)
     st["quality_alert"] = {"sig": sig, "t": now}
     return "warn"
 

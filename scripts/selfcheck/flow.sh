@@ -116,7 +116,7 @@ runflow 3; a=$?; J="$(jflow)"
 launch_has fb1 && launch_has fb2 && launch_has fb3; b=$?
 ws="$(python3 -c 'import json; print(json.dumps(json.load(open(".factory/pump/state.json")).get("width"), ensure_ascii=False, sort_keys=True))' 2>/dev/null)"
 ev="$(cat .factory/pump/events.jsonl 2>/dev/null)"
-has "$ws" '"limit": 3' && has "$ws" '"why": ""' && has "$ws" '"quality_level": "warn"' && has "$ev" '质量提醒' && has "$ev" '不限宽'; c=$?
+has "$ws" '"limit": 3' && has "$ws" '"why": ""' && has "$ws" '"quality_level": "warn"' && has "$ev" '质量提醒' && has "$ev" '不限宽' && has "$ev" '必做反思' && has "$ev" 'br1(NOT_VERIFIED)' && has "$ev" '禁止一笔带过'; c=$?
 waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fb1|fb2|fb3"' 40; w=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "质量信号·验收一次过偏低（<30%）不限宽，三件照常并行并发出质量提醒 $J $ws" $?
 clnflow
@@ -133,7 +133,7 @@ launch_has fg1 && launch_has fg2 && launch_has fg3; b=$?
 ev="$(cat .factory/pump/events.jsonl 2>/dev/null)"
 swcnt="$(find .factory/queue -maxdepth 1 -type d -name 'garden-sweep-q*' 2>/dev/null | wc -l | tr -d ' ')"
 swjob="$(find .factory/queue -maxdepth 1 -type d -name 'garden-sweep-q*' 2>/dev/null | head -1)"
-has "$ev" '唤醒园丁' && [ "$swcnt" = 1 ] && [ -s "$swjob/brief.md" ] && grep -q '^类型：园丁' "$swjob/brief.md"; c=$?
+has "$ev" '唤醒园丁' && has "$ev" '必做反思' && has "$ev" 'brg1(NOT_VERIFIED)' && [ "$swcnt" = 1 ] && [ -s "$swjob/brief.md" ] && grep -q '^类型：园丁' "$swjob/brief.md" && grep -q '升硬拦' "$swjob/brief.md" && grep -q 'brg1(NOT_VERIFIED)' "$swjob/brief.md"; c=$?
 # 冷却期内再跑一步，不重复排队；且质量叫醒不占“等主控处理”刹车名额
 rm -rf "$swjob"
 runflow 1 >/dev/null 2>&1
