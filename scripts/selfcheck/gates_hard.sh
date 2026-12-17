@@ -1,0 +1,100 @@
+echo "== 硬拦（沙箱禁用命令、任务书材料与判据、软链接、报告格式）"
+
+# 1. 沙箱禁用命令统一硬拦：直接调 git-guard.sh 和 engine-lib 生成的 shim 都拦；放行的原样转给真命令
+gbad=""
+for cmdline in "git push" "git stash" "git reset --hard" "git checkout -- a" "git worktree prune" "git worktree repair" "pkill nope" "killall nope"; do
+  set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" "$@" 2>&1)"; r=$?
+  [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [$cmdline:rc=$r:$o]"
+done
+bash "$H/scripts/engines/git-guard.sh" git status --short >/dev/null 2>&1; gr=$?
+FACENG_LIBDIR="$H/scripts/engines"; . "$H/scripts/engines/engine-lib.sh"
+mkdir -p "$T/shimout"; faceng_git_shim "$T/shimout" || gbad="$gbad [shim]"
+o="$(PATH="$FACENG_SHIM:$PATH" git push 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim git push rc=$r]"
+o="$(PATH="$FACENG_SHIM:$PATH" pkill x 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim pkill rc=$r]"
+PATH="$FACENG_SHIM:$PATH" git status --short >/dev/null 2>&1; sr=$?
+[ -z "$gbad" ] && [ "$gr" = 0 ] && [ "$sr" = 0 ]; r=$?
+ok "沙箱禁用命令硬拦：git push/stash/reset --hard/checkout --/worktree prune|repair、pkill、killall 都非零退出并说替代做法，别的 git 命令照常放行 $gbad" $r
+
+# 2. 任务书：作者正文引用本地分支或 _ref/ 缺对应“材料：”行就拦；写对了放行
+mb="$T/ghmat"; mkdir -p "$mb"
+pp="$(python3 - "$H" "$T/r" "$mb" <<'PYGH'
+import os, sys, subprocess
+H, root, d = sys.argv[1:4]
+sys.path.insert(0, os.path.join(H, "scripts")); import pump
+p = os.path.join(d, "brief.md")
+def errs(t):
+    open(p, "w", encoding="utf-8").write(t); return pump.parse_brief(p)["errors"]
+a = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 和 git show HEAD:a 看\n")
+b = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 和 git show HEAD:a 看\n材料：origin/main HEAD\n")
+c = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n参考 _ref/a.txt\n")
+e = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n参考 _ref/a.txt\n材料：_ref/a.txt\n")
+print("a=%d b=%d c=%d e=%d" % (len(a), len(b), len(c), len(e)))
+print("A=" + "|".join(a)); print("C=" + "|".join(c))
+PYGH
+)"
+has "$pp" 'a=2 b=0 c=1 e=0' && has "$pp" 'A=' && has "$pp" '材料：origin/main' && has "$pp" 'C=' && has "$pp" '材料：_ref/a.txt'; r=$?
+ok "任务书正文引用本地分支或 _ref/ 缺对应“材料：”行被拦下并点名缺哪条，补上行放行 $pp" $r
+# fac add 也走同一处：缺材料行任务书不进队列（退出 2）
+mkdir -p "$T/r/_tmp/factory/ghadd"; printf '角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 看\n' > "$T/r/_tmp/factory/ghadd/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghadd 2>&1)"; r=$?
+[ "$r" = 2 ] && has "$o" '材料：origin/main' && [ ! -e "$T/r/.factory/queue/ghadd/brief.md" ]; a=$?
+ok "fac add 拦住正文引用本地分支却缺“材料：”的任务书，不进队列并点名缺哪行（rc=${r}）" $a
+rm -rf "$T/r/_tmp/factory/ghadd" "$T/r/.factory/queue/ghadd"
+
+# 3. 作者任务书 ## 判据 只有空话拦下；具体命令/期望放行；没写 ## 判据 的旧简短任务书不误伤
+cpv="$(python3 - "$H" "$mb" <<'PYGC'
+import os, sys
+H, d = sys.argv[1:3]
+sys.path.insert(0, os.path.join(H, "scripts")); import pump
+p = os.path.join(d, "brief.md")
+def errs(t):
+    open(p, "w", encoding="utf-8").write(t); return pump.parse_brief(p)["errors"]
+a = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n## 判据\n- 验证通过\n- 功能正常\n- 无报错\n")
+b = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n## 判据\n- A1 [测试] `pytest -q` → 退出 0\n")
+c = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n")
+print("a=%d b=%d c=%d" % (len(a), len(b), len(c)))
+print("A=" + "|".join(a))
+PYGC
+)"
+has "$cpv" 'a=1 b=0 c=0' && has "$cpv" '只有空话' && has "$cpv" '没有具体命令'; r=$?
+ok "任务书 ## 判据 只有“验证通过/功能正常/无报错”这类空话被拦下，具体命令和期望放行，旧简短任务书不误伤 $cpv" $r
+
+# 4. 引擎行只写名字没理由：fac add 打醒目警告，明说点名未生效、工厂自动选人、让补理由
+mkdir -p "$T/r/_tmp/factory/ghwarn"; printf '角色：调研\n引擎：pi\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n# 查\n' > "$T/r/_tmp/factory/ghwarn/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghwarn 2>&1)"; r=$?
+has "$o" '警告' && has "$o" '任务书写了 pi 没写理由' && has "$o" '点名未生效' && has "$o" '工厂将自动选人' && has "$o" '补上理由' && [ "$r" = 0 ]; a=$?
+ok "引擎行只写名字没理由：fac add 打印醒目警告，说清点名未生效、工厂自动选人、提示补理由 $o" $a
+rm -rf "$T/r/_tmp/factory/ghwarn" "$T/r/.factory/queue/ghwarn" "$T/r/.factory/pump"
+
+# 5. verify-check.sh：仓库根下 .claude/skills 指向 .agents/skills 的软链接必须是相对路径
+VR="$T/vroot"; rm -rf "$VR"; mkdir -p "$VR/.agents/skills" "$VR/features"; cp -r "$T/r/.agents/skills/verify-x" "$VR/.agents/skills/"
+mkdir -p "$VR/.claude"; ln -s "$VR/.agents/skills" "$VR/.claude/skills"
+o="$(bash "$H/scripts/verify-check.sh" "$VR/.agents/skills/verify-x" 2>&1)"; r=$?
+has "$o" '绝对路径' && has "$o" '相对路径' && [ "$r" != 0 ]; a=$?
+rm -f "$VR/.claude/skills"; ln -s ../.agents/skills "$VR/.claude/skills"
+bash "$H/scripts/verify-check.sh" "$VR/.agents/skills/verify-x" >/dev/null 2>&1; b=$?
+rm -f "$VR/.claude/skills"; mkdir -p "$VR/.claude/skills"; ln -s "$VR/.agents/skills/verify-x" "$VR/.claude/skills/verify-x"
+o2="$(bash "$H/scripts/verify-check.sh" "$VR/.agents/skills/verify-x" 2>&1)"; c=$?
+has "$o2" '绝对路径' && [ "$c" != 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+rm -rf "$VR"
+ok "verify-check.sh 拦住指向 .agents/skills 的绝对路径软链接、放行相对软链接（.claude/skills 和它下面的 verify-* 都查）" $r
+
+# 6. round_result：审查报告缺独立末行结论时给可执行的格式错误说明（说缺什么、该怎么写）
+FMT="$T/r/_tmp/factory/ghfmt"; mkdir -p "$FMT/out-enga"; printf 'r1-ghfmt\n' > "$FMT/round"; printf 'r1-ghfmt\n' > "$FMT/out-enga/round"; printf '0\n' > "$FMT/out-enga/rc"
+printf '看了全部\n没写结论行\n' > "$FMT/out-enga/stdout.txt"
+o="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; r=$?
+has "$o" '报告格式不对' && has "$o" '缺少' && has "$o" '最后一行' && has "$o" '结论：YES' && has "$o" '结论：NO' && has "$o" '结论：判不了'; a=$?
+printf '看了全部\n结论：YES，但没查完\n' > "$FMT/out-enga/stdout.txt"
+o2="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; b=$?
+has "$o2" '报告格式不对' && has "$o2" '写歪了' && has "$o2" '结论：YES' && has "$o2" '结论：NO' && has "$o2" '结论：判不了'; c=$?
+printf '看了全部\n结论：YES\n' > "$FMT/out-enga/stdout.txt"
+o3="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; d=$?
+! has "$o3" '报告格式不对' && [ "$(printf '%s\n' "$o3" | cut -f2)" = YES ]; r3=$?
+[ "$r" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$r3" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--ghfmt r=$r a=$a b=$b c=$c d=$d r3=$r3--"; printf '%s\n' "$o" "$o2" "$o3"; }
+ok "round_result 对缺结论行/结论行写歪的审查报告给出格式错误说明（缺什么、最后一行该写 YES/NO/判不了），写对了不打扰" $r
+rm -rf "$FMT"
+
+# 7. 主桶文字总量 ≤ 38000 字节（和 text.sh 同一算法）
+total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
+[ "$total" -le 38000 ]; ok "主桶文字总量 $total 字节，不超过 38000" $?
