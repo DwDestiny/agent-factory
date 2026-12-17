@@ -746,7 +746,7 @@ rm -rf _tmp/factory/p13f* .factory/queue/p13f* "$EN/freeg"
 ok "作者活被闸拦下、工人没真跑：不记 free-failed（退 2 留了 blocked.txt 的、退出码没落下的都不记）；真跑过做砸了照样记 $g$h" $r
 
 # 14. 同家族均衡：a1 43% + a2 1%（# 同一家：a1）+ b1 无 quota，订阅混排不饿死无 quota 的 b1；
-#     点名 a1 时明显更宽裕的兄弟 a2 自动替派并说清；单账号理由不换；差 5 个点才换；冷却/坏 JSON/过期按规矩处理；
+#     点名 a1 时明显更宽裕的兄弟 a2 自动替派并说清；单账号理由不换；差 5 个点才换（10.2 vs 5.2 精确 5.0 改派，10.1 vs 5.2 差 4.9 不改派）；冷却/坏 JSON/过期按规矩处理；
 #     无理由点名过 85% 让开；带理由点名未过 95% 不因 85% 换别家或留队（同家族有更宽裕兄弟仍替派，否则留原账号）；
 #     SUB_DEMOTE_PCT=70% 边界：同家族最宽裕账号 69% 正常混排，70% 排到健康无 --quota 订阅之后；
 #     返工自动回原作者不触发 family_balance 改派；免费引擎 # 同一家：订阅家 不串读订阅额度；95% 停派
@@ -850,10 +850,17 @@ open(os.path.join(os.environ["HOME"],".config","factory","cooldown","a1"),"w").w
 s={"role":"调研","engine":"a1","engine_reason":"用户点名"}
 print("cool", pump.choose_engine(root,"bdc",s,{}), (s.get("_named_switch") or {}).get("why",""))
 os.remove(os.path.join(os.environ["HOME"],".config","factory","cooldown","a1"))
+put("a1",10.2); put("a2",5.2)
+s={"role":"调研","engine":"a1","engine_reason":"用户点名"}
+print("fp50", pump.choose_engine(root,"bfp50",s,{}), (s.get("_named_switch") or {}).get("why",""))
+put("a1",10.1); put("a2",5.2)
+s={"role":"调研","engine":"a1","engine_reason":"用户点名"}
+print("fp49", pump.choose_engine(root,"bfp49",s,{}), "SW" if s.get("_named_switch") else "NOSW")
 PYB14D
 o=$?; bd="$(cat "$T/bal14d")"
 has "$bd" 'diff3 a1 NOSW' && has "$bd" 'diff5 a2 同家族均衡：a1 已用 43% → 改派 a2（已用 38%）' && \
-  has "$bd" 'cool a2 同家族均衡：a1 已用 43% → 改派 a2（已用 38%）'; p=$?
+  has "$bd" 'cool a2 同家族均衡：a1 已用 43% → 改派 a2（已用 38%）' && \
+  has "$bd" 'fp50 a2 同家族均衡：a1 已用 10.2% → 改派 a2（已用 5.2%）' && has "$bd" 'fp49 a1 NOSW'; p=$?
 rm -rf "$CF/cooldown"; printf '{坏的' > "$CF/quota/a1.json"
 nxbad="$(FAC_ENGINES='a1' bash "$F" next 调研 2>/dev/null)"; q=$?
 [ "$q" = 0 ] && [ "$(printf '%s\n' "$nxbad" | cut -d' ' -f1)" = a1 ]; s=$?
@@ -905,7 +912,7 @@ rm -rf "$CF/quota"
 if [ -f "$T/tally.pick14" ]; then mv "$T/tally.pick14" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
 rm -f "$EN/a1" "$EN/a2" "$EN/b1"
 [ "$o$p$q$s$t$u$v$w$z1$z2$z3$z4$y" = 0000000000000 ]; r=$?; [ $r = 0 ] || { echo "--14b bd=$bd bad=$q/$nxbad exp=$t/$nxexp 85=$v/$nx85 named85=$z1$z2/$named85 pv=$z3$z4/$nx85n 95=$xr/$nx95--"; }
-ok "同家族不均衡也守规矩：差 3 点不换、5 点换、冷却换并说同家族均衡；坏 JSON/过期不算数；无理由点名 85% 让开、带理由点名过 85% 保留原账号、95% 停派（$o$p$q$s$t$u$v$w$z1$z2$z3$z4${y}）" $r
+ok "同家族不均衡也守规矩：差 3 点不换、5 点换、10.2/5.2 精确 5.0 边界换而 10.1/5.2 不换、冷却换并说同家族均衡；坏 JSON/过期不算数；无理由点名 85% 让开、带理由点名过 85% 保留原账号、95% 停派（$o$p$q$s$t$u$v$w$z1$z2$z3$z4${y}）" $r
 
 # 14c. SUB_DEMOTE_PCT=70% 边界：同家族 m1 75% + m2 69%（最宽裕）与无 --quota 订阅 n1 正常混排；
 #      最宽裕 m2 到 70% 就排到健康无 --quota 订阅 n1 之后（只有这一家时仍能派）

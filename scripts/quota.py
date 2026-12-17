@@ -839,7 +839,7 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
     if not switch and named_s and named_s["max_used"] >= HIGH_PCT:
         switch = True
     if not switch and named_s and best["summary"]:
-        switch = (named_s["max_used"] - best["summary"]["max_used"]) >= FAMILY_BALANCE_DIFF
+        switch = round(named_s["max_used"] - best["summary"]["max_used"], 6) >= FAMILY_BALANCE_DIFF
     if not switch and not named_s and not best["summary"]:
         switch = (best["a"], best["b"]) < (na, nb)
     if not switch:
