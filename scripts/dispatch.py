@@ -298,8 +298,9 @@ def cpu_from_leases(proj):
 
 
 def signature(roots):
-    """轻量变动签名：占用账、各项目队列、登记表、暂停标记的文件时间。泵的状态文件不算（一步自己也写它，算进去会自己叫醒自己）。"""
+    """轻量变动签名：占用账、各项目队列、登记表、暂停标记与工人冷却到期状态。泵的状态文件不算（一步自己也写它，算进去会自己叫醒自己）。"""
     parts = []
+    now = time.time()
     bases = [placing.leases_dir()]
     for r in roots:
         bases.append(os.path.join(r, ".factory", "queue"))
@@ -314,6 +315,29 @@ def signature(roots):
                     parts.append("{}:{}".format(p, os.path.getmtime(p)))
                 except OSError:
                     pass
+    cd_dir = os.path.join(fac_home(), "cooldown")
+    if os.path.isdir(cd_dir):
+        for name in sorted(os.listdir(cd_dir)):
+            if name.endswith(".tmp"):
+                continue
+            p = os.path.join(cd_dir, name)
+            try:
+                mt = os.path.getmtime(p)
+                tok = open(p, encoding="utf-8").read().split()
+                until = float(tok[0]) if tok else 0.0
+                state = "expired" if until <= now else "cooling"
+                parts.append("cd:{}:{}:{}".format(name, mt, state))
+            except (OSError, ValueError):
+                pass
+    ef_p = os.path.join(fac_home(), "engine-faults.json")
+    if os.path.isfile(ef_p):
+        try:
+            mt = os.path.getmtime(ef_p)
+            data = json.load(open(ef_p, encoding="utf-8"))
+            ex = sum(1 for v in (data.values() if isinstance(data, dict) else []) if isinstance(v, dict) and float(v.get("until", 0) or 0) <= now)
+            parts.append("ef:{}:{}".format(mt, ex))
+        except (OSError, ValueError, TypeError):
+            pass
     for tag, p in (("proj", projects_path()), ("pause", pause_path())):
         try:
             parts.append("{}:{}".format(tag, os.path.getmtime(p)))
@@ -796,7 +820,7 @@ def width_why(root):
         return []
     out = []
     raw_why = str(w.get("why") or "").strip()
-    if raw_why and "宽度降到 2" not in raw_why:
+    if raw_why and "宽度降到 2" not in raw_why and "等主控处理的件" not in raw_why:
         why = "".join(c if c.isprintable() else " " for c in raw_why)
         lim = w.get("limit")
         out.append("  不放新活：宽度 {}，{}".format(lim if isinstance(lim, int) else "?", why if len(why) <= 160 else why[:160] + "…"))
