@@ -116,9 +116,13 @@ has "$o2" '报告格式不对' && has "$o2" '写歪了' && has "$o2" '结论：Y
 printf '看了全部\n结论：YES\n' > "$FMT/out-enga/stdout.txt"
 o3="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; d=$?
 ! has "$o3" '报告格式不对' && [ "$(printf '%s\n' "$o3" | cut -f2)" = YES ]; r3=$?
-[ "$r" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$r3" = 0 ]; r=$?
-[ "$r" = 0 ] || { echo "--ghfmt r=$r a=$a b=$b c=$c d=$d r3=$r3--"; printf '%s\n' "$o" "$o2" "$o3"; }
-ok "round_result 对缺结论行/结论行写歪的审查报告给出格式错误说明（缺什么、最后一行该写 YES/NO/判不了），写对了不打扰" $r
+printf '看了全部\n结论：YES\n后面还有正文\n' > "$FMT/out-enga/stdout.txt"
+o4="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; e=$?
+o4v="$(cd "$T/r" && bash "$F" result ghfmt 2>/dev/null | cut -f2)"
+has "$o4" '报告格式不对' && has "$o4" '写歪了' && has "$o4" '还有正文' && [ "$o4v" = 判不了 ]; f=$?
+[ "$r" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$r3" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--ghfmt r=$r a=$a b=$b c=$c d=$d r3=$r3 e=$e f=$f--"; printf '%s\n' "$o" "$o2" "$o3" "$o4"; }
+ok "round_result 对缺结论行/结论行写歪/结论行后还有正文的审查报告给出格式错误说明（缺什么、最后一行该写 YES/NO/判不了），写对了不打扰" $r
 rm -rf "$FMT"
 
 # 7. 主桶文字总量 ≤ 38000 字节（和 text.sh 同一算法）
