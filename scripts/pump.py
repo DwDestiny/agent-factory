@@ -1885,13 +1885,27 @@ def flow_active_projects(root, running):
     return counts
 
 
-def flow_dispatch_context(root, st, rows):
+def prune_suspended(root, st, queue=None):
+    """队列里已移走、删掉或完成的历史挂起项自动清掉，避免旧记录永久占满“等主控处理”刹车上限。"""
+    sus = st.get("suspended")
+    if not isinstance(sus, dict) or not sus:
+        return False
+    q = queue if queue is not None else scan_queue(root)
+    stale = [k for k in list(sus) if k not in q]
+    for k in stale:
+        sus.pop(k, None)
+    return bool(stale)
+
+
+def flow_dispatch_context(root, st, rows, queue=None):
     """这一轮的新派工口径：在跑件、宽度、刹车。state.json 的 width 只写 limit/why 两键，fac dispatch status 由后续件展示。"""
+    prune_suspended(root, st, queue)
     leases = active_project_leases(root)
     running = [r for r in running_flow_specs(root, st, leases) if not startmod.self_job(r.get("name", ""))]
     # 开工自己的活（P6 试跑和它的审查、验收）不计进“等主控处理的件”：它们是主控正跑 fac start 要派的。上一回试跑留下的没读事件要是算上，
     # 满 3 件就刹车、不放新活，下一回试跑起不来，开工流程就卡死在 P6
-    ready = [r["job"] for r in ready_rows(root) if not startmod.self_job(r.get("job", ""))]
+    landed = landed_jobs(root)
+    ready = [r["job"] for r in ready_rows(root) if not startmod.self_job(r.get("job", "")) and r.get("job", "") not in landed]
     susp = {k: v for k, v in (st.get("suspended") or {}).items() if not startmod.self_job(k)}
     evs = [e for e in unread_events(root) if not startmod.self_job(str(e.get("job") or ""))]
     ctrl = flow.control_waiting_count(ready, susp, evs)
@@ -1917,7 +1931,7 @@ def territory_block(spec, running):
 def dependency_stopped(root, st, dep):
     """等的那件是不是已经停住：被闸门/错误挂起，或最近一轮结果已经失败而它又不在队列、不在跑。正常排队不算。"""
     sus = st.get("suspended", {}).get(dep)
-    if isinstance(sus, dict):
+    if isinstance(sus, dict) and os.path.isfile(os.path.join(queue_dir(root), dep, "brief.md")):
         return sus.get("reason") or "停着"
     base = os.path.join(root, "_tmp", "factory", dep)
     if not os.path.isdir(base):
@@ -2068,6 +2082,7 @@ def dispatch(root, st, step_mode=False, max_n=None):
     queue = scan_queue(root)
     ready = {r["job"] for r in prune_ready(root)}
     landed = landed_jobs(root)
+    prune_suspended(root, st, queue)
     leases = active_project_leases(root)
     inflight = set(st.get("inflight", {})) | {x.get("job") for x in leases}
     rows = sorted(queue.values(), key=queue_order)
@@ -2086,7 +2101,7 @@ def dispatch(root, st, step_mode=False, max_n=None):
         front = [x for x in rows if x.get("front")]
         rest = [x for x in rows if not x.get("front")]
         rows = flow.sort_specs(front) + flow.sort_specs(rest)   # 最前：是 排最前，其余照 0.12 的 flow.sort_specs
-        flow_ctx = flow_dispatch_context(root, st, rows)
+        flow_ctx = flow_dispatch_context(root, st, rows, queue=queue)
     else:
         st.pop("width", None)
     launched, waiting, stop = [], [], ""
@@ -2208,6 +2223,8 @@ def pump_round(root, st, step_mode=False, max_n=None):
     if rows and time.time() - rows[0]["ts"] >= int(os.environ.get("FAC_PUMP_BATCH_S", "3600")):
         round_note(root, st, "该合一批", "最老的 {} 等了 60 分钟：跑一次批量合并（fac land），合完再起泵".format(rows[0]["job"]), step_mode)
     queue = scan_queue(root)
+    if prune_suspended(root, st, queue):
+        st.pop("stop", None)
     leases = active_project_leases(root)
     if queue or leases or st.get("inflight"):
         forget_events(st, "", reason="队列空了")   # 又忙起来了：下次再空，照样叫一声

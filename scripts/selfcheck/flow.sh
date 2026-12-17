@@ -132,6 +132,17 @@ waitfor '! ls "$CF/leases" 2>/dev/null | grep -q fc-main' 40; w2=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $w = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $w2 = 0 ]; ok "刹车·等主控到 3 不放新作者，验收不受限；FAC_FLOW=off 回旧做法 $J $J2" $?
 clnflow
 
+# f6b. 队列里已移走的旧挂起记录自动清掉，不永久占满“等主控处理”刹车上限（负向核对：不清 stale suspended，fc-stale 被“等主控处理到 4 件”拦死，红）
+mkdir -p .factory/pump
+python3 -c 'import json; json.dump({"suspended": {"old1": {"reason": "x", "hash": "1"}, "old2": {"reason": "x", "hash": "2"}, "old3": {"reason": "x", "hash": "3"}, "old4": {"reason": "x", "hash": "4"}}}, open(".factory/pump/state.json", "w"))'
+qflow fc-stale 作者 主活 'fc/s/**' ''
+runflow 1; a=$?; J="$(jflow)"
+sus_left="$(python3 -c 'import json; print(len(json.load(open(".factory/pump/state.json")).get("suspended") or {}))' 2>/dev/null)"
+launch_has fc-stale && [ "$sus_left" = 0 ] && ! has "$J" '等主控处理'; b=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -q fc-stale' 40; w=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $w = 0 ]; ok "刹车·队列里已移走的旧挂起项自动清理，不再锁死新活 $J left=$sus_left" $?
+clnflow
+
 # f7. 选人走 beta 口径，留 0.12 的两条：返工回原作者那家（冷却或 FAC_AVOID 排掉时换）、验收避开作者家、表外类型原词传给 fac next、选不出不硬挑
 #     （负向核对：返工没回原作者/冷却不换、验收没避作者、原词没传、选不出硬挑，红）
 fe="$(python3 - "$H" <<'PY' 2>&1
