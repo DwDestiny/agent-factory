@@ -1,0 +1,3 @@
+#!/bin/sh
+# box/devin 沙箱里的 killall 入口：统一拦下，改用记下的进程号 kill。
+exec "${FAC_GUARD_SCRIPT:?}" killall "$@"

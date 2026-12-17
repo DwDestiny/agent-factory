@@ -96,17 +96,24 @@ faceng_prompt() {   # faceng_prompt <任务书> <输出目录>：补上安全规
   python3 "$lib/engine-prompt.py" "$lib/safety-header.md" "$b" "$FACENG_PROMPT" 2>"$out/tmp/prompt.err" || { cp "$b" "$FACENG_PROMPT" 2>/dev/null || return 2; }
 }
 
-faceng_git_shim() {   # 拦 git stash；别的 git 子命令原样转给真 git。结果目录在输出 tmp 下，沙箱里也看得到
-  local out="$1" gd real q
+faceng_git_shim() {   # 沙箱禁用命令统一拦：git push/stash/reset --hard/checkout --/worktree prune|repair、pkill、killall；别的原样转给真命令
+  local out="$1" gd real q guard gq sh
   gd="$out/tmp/shim"; mkdir -p "$gd" || return 2
   real="$(command -v git 2>/dev/null)" || real=""
+  guard="${FACENG_LIBDIR:-$(dirname "$0")}/git-guard.sh"
   q=$(printf '%s' "$real" | sed "s/'/'\\\\''/g")
+  gq=$(printf '%s' "$guard" | sed "s/'/'\\\\''/g")
   cat > "$gd/git" <<EOSH
 #!/bin/sh
-if [ "\${1:-}" = stash ]; then echo '工厂工人不许用 git stash：改动留在工作树或提交；要对照基线用临时工作树。' >&2; exit 2; fi
-exec '$q' "\$@"
+exec '$gq' --real '$q' git "\$@"
 EOSH
-  chmod +x "$gd/git" 2>/dev/null || :
+  for sh in pkill killall; do
+    cat > "$gd/$sh" <<EOSH
+#!/bin/sh
+exec '$gq' $sh "\$@"
+EOSH
+  done
+  chmod +x "$gd/git" "$gd/pkill" "$gd/killall" 2>/dev/null || :
   FACENG_SHIM="$gd"
 }
 
