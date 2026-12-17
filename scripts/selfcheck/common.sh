@@ -156,7 +156,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "26	uiimg.sh	24" \
     "27	+places.sh forms.sh	90" \
     "28	check.sh	40" \
-    "29	cli_health.sh	4"
+    "29	cli_health.sh	4" \
+    "30	wakehook.sh	12"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）

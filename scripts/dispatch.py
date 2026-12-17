@@ -1221,6 +1221,10 @@ def check_lines(root):
 
 
 def cmd_status(root="", args=None):
+    try:
+        import hook   # scripts/hook.py：监听判活和无人接听告警（按需进口，旧版脚本副本没有它也不影响其它命令）
+    except Exception:
+        hook = None
     full = False
     as_json = False
     for a in (args or []):
@@ -1244,7 +1248,8 @@ def cmd_status(root="", args=None):
     for r in roots:
         s = project_summary(r, weights)
         w = width_info(r, s["queued"], s["running"], s["unread"], full=full)
-        projects.append({"summary": s, "held": held(r), "width": w})
+        unatt = bool(hook is not None and hook.unattended(r))
+        projects.append({"summary": s, "held": held(r), "width": w, "unattended": unatt})
     rows = enginefault.status_rows()
     counts = today_engine_counts(root)
     names = sorted(set(engine_names()) | set(counts))
@@ -1258,7 +1263,8 @@ def cmd_status(root="", args=None):
                 {"name": p["summary"]["name"], "root": p["summary"]["root"],
                  "running": p["summary"]["running"], "queued": p["summary"]["queued"],
                  "longest": p["summary"]["longest"], "weight": p["summary"]["weight"],
-                 "unread": p["summary"]["unread"], "held": p["held"], "width": p["width"]}
+                 "unread": p["summary"]["unread"], "held": p["held"], "width": p["width"],
+                 "unattended": p.get("unattended", False)}
                 for p in projects
             ],
             "engine_faults": rows,
@@ -1293,6 +1299,8 @@ def cmd_status(root="", args=None):
                     say("  " + p["width"]["message"])
                 if p["width"].get("quality"):
                     say("  " + p["width"]["quality"])
+            if p.get("unattended"):
+                say("无人接听：有在跑/排队或未读叫醒，但没挂 fac pump 监听")
             for x in check_lines(p["summary"]["root"]):   # 检查走到哪：改完 → 审查过 → 验收在跑 → CI 绿
                 say(x)
     for x in held_status_lines():
