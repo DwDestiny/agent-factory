@@ -517,6 +517,7 @@ rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
 
 # 38b. 检查归工厂：FAC_AUTO_REWORK=on 第一轮审查没过自动入队一轮（不叫醒），第二轮都过了只叫一次“可以合了”；
 #      同名审查第二轮照派（旧结果不算新一轮）；上一轮的旧结果（作者已交活）stale_judge_result 认得出，不算进新一轮
+#      （负向核对：conclude 不按 plan.auto 入队或不等第二轮，审查重派次数不是 2、少自动入队日志，红；stale_judge_result 不看 author_done_at_start，旧结果算进新一轮，红）
 printf 'FAC_UI=no\nFAC_AUTO_REWORK=on\n' > .factory/config; commit_factory
 cp "$EN/zcode" "$EN/pi"; chmod +x "$EN/pi"; export FAC_ENGINES="zcode devin pi"   # 两名作者写过分支后还能有第三家来验
 qjob pauto 作者 zcode 0.5 ""
@@ -552,6 +553,7 @@ rm -f "$EN/pi"; export FAC_ENGINES="zcode devin"
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pauto _tmp/factory/pauto*
 
 # 38c. 审查没过、验收过了：只叫一次“要返工”，草稿里有审查的问题，不单独叫“审查 NO”
+#      （负向核对：conclude 逐道叫醒，或 write_rework 漏 findings/不去重，叫醒条数、问题原文、草稿次数断言红）
 qjob rchk 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 240; a=$?
@@ -565,6 +567,7 @@ ok "泵·审查没过验收过了：只叫一次要返工，草稿里有审查�
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-rchk
 
 # 38d. 验收没过、审查过了：只叫一次“要返工”，草稿里有验收的问题，不单独叫“验收 NO”
+#      （负向核对：验收 FAIL 不进合并结论或漏进草稿，栏数/问题原文/草稿断言红）
 qjob achk 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 240; a=$?
