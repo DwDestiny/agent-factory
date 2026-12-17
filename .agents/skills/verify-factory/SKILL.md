@@ -30,7 +30,7 @@ grep -q 'fakealpha' "$VF_EV/init.txt" && grep -q 'fakebeta' "$VF_EV/init.txt"
 
 ## 体检
 
-只读，一条命令：
+只读，但**先按上面「启动」跑 `ctl setup` 并 `source` 夹具的 `env`**，再跑这一条；没搭夹具直接跑会退 1 报“夹具不在”：
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
@@ -80,6 +80,8 @@ printf '%s\n' "$sumrc" > "$VF_EV/checks.rc"
 ```
 
 全过才算过：退出码是 0，终端记录有 `== fakealpha smoke 退出 0`，工人输出有固定标记，`out-fakealpha/rc` 是 0，`cost.jsonl` 记下这件活且场所是 local。块末的 `checks.rc` 是这一段的汇总：任一条不过就是非 0，下一段按它写 verdict，不写死。
+
+注意 smoke 是一件**审查**活，假工人只写 stdout、不交结果表（result.json）。泵只认结果表，所以这一件会被按“没出结论”自动重派 2 次，第 3 次判 BLOCKED 并叫醒“要人处理”——这是这一版检查归工厂后的预期行为，不是冒烟失败，上面的检查只核工人这一趟跑起来了、退出 0 且记了账。要让审查替身也真出结论，另开一件给 `ctl` 的假工人补交结果表和 verdict。
 
 ## 证据
 

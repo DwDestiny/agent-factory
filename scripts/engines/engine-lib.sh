@@ -120,9 +120,8 @@ faceng_notes_link() {   # 笔记目录指到输出目录：沙箱内外是同一
   case "$nd" in /*) ;; *) nd="$wt/$nd";; esac
   [ -d "$nd" ] || return 0
   [ -L "$nd" ] && return 0
-  mkdir -p "$out/notes" || return 0
-  cp -p "$nd"/* "$out/notes/" 2>/dev/null || :
-  rm -rf "$nd" 2>/dev/null || return 0
+  [ -e "$out/notes" ] && return 0
+  mv "$nd" "$out/notes" 2>/dev/null || return 0
   ln -s "$out/notes" "$nd" 2>/dev/null || :
 }
 

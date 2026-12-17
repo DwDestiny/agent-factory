@@ -1,7 +1,7 @@
 echo "== 闸门（续·验收）"
 
 # 这一节自己搭最小状态：factory-x 是 engb 写的，j1 有一份审查报告；不靠前一片闸门喂状态
-bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1
+FAKE_SAY='结论：YES' bash "$F" run engb j1 "$X" 60 审查 >/dev/null 2>&1
 printf '{"t":"%s","job":"setup","engine":"engb","role":"作者","br":"factory-x","ver":"%s"}\n' "$(date -u +%FT%TZ)" "自检" >> _tmp/factory/tally.jsonl
 land() { bash "$F" land "$X" 标题 "$T/body" > "$T/o" 2>&1; }
 land; has "$(cat "$T/o")" 没有验收回执; ok "没验收不合" $?
@@ -45,6 +45,8 @@ mkdir -p _tmp/factory/rvb/out-enga; printf 'r9-bbbb\n' > _tmp/factory/rvb/round;
 printf '轮次：r9-bbbb\n看了全部\n[阻断] a.py:3 空输入 → 崩。跑 python a.py 空。加判空\n- [中] b.py:4 文案看错。截图对照\n[低] c.py:5 命名\n结论：NO\n' > _tmp/factory/rvb/out-enga/stdout.txt
 printf 'factory-x\t%s\trvb\tNO\tx\t%s\n' "$(date -u +%FT%TZ)" "$(git -C "$X" rev-parse HEAD)" >> _tmp/factory/reviews.tsv
 # 第 3 次不过：同一分支在 accepts.tsv 里已有 2 轮没过，再派先写 _tmp/factory/<活名>/premise.md 的共同前提；没写拦下、点出三条规矩（负向核对：拿掉 accept 里的 premise_gate 那一行，头一条照样派出去，红）
+# 前两条 INCONCLUSIVE 在新台账里记“没结论”不算一轮；这里显式放两条真的没过，继续考共同前提闸
+printf 't\tv\tfactory-x\te\tNOT_VERIFIED\nt\tv\tfactory-x\te\tNOT_VERIFIED\n' > _tmp/factory/accepts.tsv
 nb0="$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)"; na0="$(wc -l < _tmp/factory/accepts.tsv | tr -d ' ')"
 acc VERIFIED enga; a=$?; has "$(cat "$T/o")" '共同前提闸：factory-x 已经 2 轮验收没过，这是第 3 次' && has "$(cat "$T/o")" '环境失败不算一轮' && has "$(cat "$T/o")" '常规测试不做耗时判断' && has "$(cat "$T/o")" '同处错两次换层' && has "$(cat "$T/o")" 'premise.md'; b=$?
 [ "$a" = 2 ] && [ "$b" = 0 ] && [ "$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)" = "$nb0" ] && [ "$(wc -l < _tmp/factory/accepts.tsv | tr -d ' ')" = "$na0" ] && grep -q $'\t共同前提\tfactory-x$' _tmp/factory/blocked.tsv; ok "第 3 次验收没写共同前提：拦下不派、不记派工和轮次，点出三条规矩，说清写哪个文件（${a}${b}）" $?
@@ -66,9 +68,16 @@ rm -f _tmp/factory/a1/premise.md; FAKE_VERDICT=VERIFIED FAC_NO_PREMISE=夹具里
 ok "写了理由直接派：放行，理由进 bypass.tsv（${a}${b}）" $(( a | b ))
 # 只数没过的：VERIFIED 的不算；行尾标了“环境失败”的也不算一轮（修环境重跑），没标的全算（负向核对：数轮次时不看结论、不看行尾的标记，头两条也被拦，红）
 cp _tmp/factory/accepts.tsv "$T/acc.bak"; printf 't\tv\tfactory-x\te\tVERIFIED\nt\tv\tfactory-x\te\tVERIFIED\n' > _tmp/factory/accepts.tsv
-acc VERIFIED enga; a=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\tfactory-x\te\tNOT_VERIFIED\nt\tv\tfactory-x\te\tNOT_VERIFIED\t环境失败\n' > _tmp/factory/accepts.tsv
+acc VERIFIED enga; a=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\tfactory-x\te\tNOT_VERIFIED\nt\tv\tfactory-x\te\tNOT_VERIFIED\t环境失败\nt\tv\tfactory-x\te\tINCONCLUSIVE\t没结论\n' > _tmp/factory/accepts.tsv
 acc VERIFIED enga; b=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' >> _tmp/factory/accepts.tsv; acc VERIFIED enga; c=$?; has "$(cat "$T/o")" '共同前提闸'; d=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 2 ] && [ "$d" = 0 ]; ok "数验收轮次只数没过的：VERIFIED 的不算，标了环境失败的不算，两轮没过才拦（${a}${b}${c}）" $?
+# 主控停掉的、没结论的不算一轮：退出 143 记“没结论”，前面只有 1 轮真没过，共同前提闸不拦
+# （负向核对：scripts/fac 把停掉/没结论记成普通没过——删掉 env=没结论 那段，tail 不是 INCONCLUSIVE/没结论，且下面再派被“已 2 轮”拦下，rc 变 2，s2/s3/s4 红）
+printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' > _tmp/factory/accepts.tsv
+FAKE_RC=143 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; s1=$?
+tail -1 _tmp/factory/accepts.tsv | grep -q $'\tINCONCLUSIVE\t没结论$' && has "$(cat "$T/o")" '记了一笔没结论' && [ "$(LC_ALL=C awk -F'\t' '$5!="VERIFIED" && $6!="环境失败" && $6!="没结论"{n++}END{print n+0}' _tmp/factory/accepts.tsv)" = 1 ]; s2=$?
+acc VERIFIED enga; s3=$?; ! has "$(cat "$T/o")" '共同前提闸'; s4=$?
+[ "$s2$s3$s4" = 000 ]; ok "主控停掉/没结论的不算一轮：记“没结论”，共同前提闸不数" $?
 cp "$T/acc.bak" _tmp/factory/accepts.tsv; printf '# 这几轮的共同前提\n自检后面的用例接着用这条分支验。\n' > _tmp/factory/a1/premise.md
 # 共同前提绑轮次：放行时把“当时没过几轮”和 premise.md 的指纹记进 premise.tsv（按分支记）。之后又没过一轮，文件一个字没改就拦（第 4 次），改过才放行；第 5 次同理；
 # 换个活名把旧文件原样拷过去也算原样；写了理由照旧放行、记 bypass.tsv（负向核对：premise_gate 退回只核“非空存在”，第 4 次、换活名两条红）
@@ -81,7 +90,7 @@ nb2="$(grep -c '"job":"a2"' _tmp/factory/tally.jsonl)"; FAKE_VERDICT=VERIFIED ba
 rm -rf _tmp/factory/a2
 printf '\n这次改了：第 3 次没过是因为任务书没写清要带令牌。\n' >> _tmp/factory/a1/premise.md                   # 照新没过的那一轮更新过
 acc VERIFIED enga; d=$?; has "$(cat "$T/o")" '共同前提闸'; i=$?                                         # 第 4 次放行：记下 3 轮、新指纹
-printf 't\tv\tfactory-x\te\tINCONCLUSIVE\n' >> _tmp/factory/accepts.tsv                                 # 第 4 次也没过
+printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' >> _tmp/factory/accepts.tsv                                 # 第 4 次也没过
 acc VERIFIED enga; j=$?; has "$(cat "$T/o")" '又没过了 1 轮'; k=$?                                       # 第 5 次：原样再派又拦
 nb3="$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)"; FAKE_VERDICT=VERIFIED FAC_NO_PREMISE=第5次夹具 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; l=$?
 grep -q $'\t没写共同前提\tfactory-x\t第5次夹具$' _tmp/factory/bypass.tsv && [ "$l" = 0 ] && [ "$(grep -c '"job":"a1"' _tmp/factory/tally.jsonl)" = $((nb3+1)) ]; m=$?

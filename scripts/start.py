@@ -18,6 +18,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import placing  # noqa: E402   # scripts/placing.py：边界闸——从文件读数、删和拷回各走一个入口
+
 SKILL = os.path.dirname(HERE)
 GATE_EXIT = 78
 CACHE_TTL = 7 * 86400
@@ -63,6 +66,15 @@ def write_json(path, data):
             pass
         return False
 
+
+
+def tmp_ok(root):
+    """本项目的 _tmp 和 _tmp/factory 必须是真目录（不能是软链接指到外面）：写完、拷回、删都只碰它们下面。"""
+    rr = os.path.realpath(root)
+    tmp = os.path.join(rr, "_tmp")
+    tr = os.path.realpath(os.path.join(root, "_tmp"))
+    fr = os.path.realpath(os.path.join(root, "_tmp", "factory"))
+    return (tr == tmp or tr.startswith(tmp + os.sep)) and (fr == os.path.join(tmp, "factory") or fr.startswith(os.path.join(tmp, "factory") + os.sep))
 
 def fp_of(parts):
     h = hashlib.sha256()
@@ -161,6 +173,8 @@ def load_start(root):
 
 
 def save_start(root, data):
+    if not tmp_ok(root):   # 运行记录写进 _tmp/factory：_tmp 是软链接指到外面的不写
+        return False
     try:
         os.makedirs(os.path.dirname(start_file(root)), exist_ok=True)
     except OSError:
@@ -256,6 +270,8 @@ def engine_probe(root, name):
         if os.path.isfile(os.path.join(HERE, "engines", name)) and not shutil.which(name):
             return False, "缺命令 " + name, "missing"
         return False, "没有启动脚本", "missing"
+    if not tmp_ok(root):
+        return False, "本项目的 _tmp 是软链接或不在项目里：写、删、拷回只碰真 _tmp，换成真目录再来", "other"
     base = os.path.join(root, "_tmp", "factory", "start-m2")
     wd = os.path.join(base, "work")
     out = os.path.join(base, "out-" + re.sub(r"[^A-Za-z0-9_-]", "_", name))
@@ -894,6 +910,8 @@ def trial_started(root):
 
 
 def write_trial_briefs(root):
+    if not tmp_ok(root):
+        return "", "本项目的 _tmp 是软链接或不在项目里：写、删、拷回只碰真 _tmp，换成真目录再来"
     tj = trial_job(root)
     au = pick_author_engine(root)
     if not au:
@@ -976,10 +994,7 @@ def trial_events(root):
 
 def trial_job(root):
     """这一回试跑的活名：头一次 start-trial，重试是 start-trial-2、-3……换了名字，审查、验收的轮数和“共同前提”都从头算。"""
-    try:
-        n = int(read_text(os.path.join(root, "_tmp", "factory", "start-trial.attempt")).strip() or 1)
-    except ValueError:
-        n = 1
+    n = placing.parse_uint(read_text(os.path.join(root, "_tmp", "factory", "start-trial.attempt")).strip(), 1)   # 从文件读数走边界闸：只收非负整数，读不到、写坏的、负的当第 1 回
     return "start-trial" if n < 2 else "start-trial-%d" % n
 
 
@@ -991,6 +1006,8 @@ def of_trial(root, name):
 def retry_trial(root):
     """上一回试跑停在了某一步，人照提示修好后再跑 fac start，就是要重试：换个活名从头来。
     没停过的不动（还在走的接着走，已经审验过的接着合）。"""
+    if not tmp_ok(root):
+        return   # 本项目的 _tmp 是软链接指到外面的：不往里写回数，也不删东西
     try:
         state = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
     except (OSError, ValueError):
@@ -1001,7 +1018,7 @@ def retry_trial(root):
     old = trial_job(root)
     n = int(old.rsplit("-", 1)[1]) if old != "start-trial" else 1
     for j in (old, old + "-验收", old + "-审查"):   # 上一回还排着的撤掉，免得和这一回一起跑
-        shutil.rmtree(os.path.join(root, ".factory", "queue", j), ignore_errors=True)
+        placing.guard_remove(root, os.path.join(root, ".factory", "queue", j))   # 先过边界闸：取真路径，在用的、看不清的留着
     nf = os.path.join(root, "_tmp", "factory", "start-trial.attempt")
     os.makedirs(os.path.dirname(nf), exist_ok=True)
     with open(nf, "w", encoding="utf-8") as f:
@@ -1015,6 +1032,9 @@ def drop_old_trials(root, landed):
     for w in glob.glob(os.path.join(root, "_tmp", "wt-start-trial*")):
         j = os.path.basename(w)[3:]
         if j == landed or not re.match(r"start-trial(-\d+)?\Z", j) or j in running:
+            continue
+        ok, real, why = placing.guard_path(root, w, "delete")   # 和 fac 的 safe_worktree_rm 同一道闸：软链接、在用的、看不清的留着（分支也跟着留）
+        if not ok:
             continue
         run(["git", "-C", root, "worktree", "remove", "--force", w], timeout=30)
         run(["git", "-C", root, "branch", "-q", "-D", "factory/" + j], timeout=30)
@@ -1291,6 +1311,8 @@ def bypass_file(root):
 
 
 def append_bypass(root, gate, target, reason, when=None):
+    if not tmp_ok(root):
+        return
     p = bypass_file(root)
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)

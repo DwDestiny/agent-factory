@@ -1,0 +1,1115 @@
+#!/usr/bin/env python3
+"""Input: 任务书、工人填表命令或收活时的 out 目录参数。Output: 工人结果表的核对、写出和结论映射。Pos: 表结构、判据编号、状态值只在这一份定义；scripts/form 是工人手里的薄入口，fac 收活时也调这一份。"""
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+RESULT_V = 1
+STEPS = ("build", "review", "accept", "walk", "ci")
+STATUSES = ("PASS", "FAIL", "BLOCKED", "ENV")
+ITEM_STATUSES = ("PASS", "FAIL", "SKIP")
+CHECK_KINDS = ("测试", "接口")
+KINDS = ("测试", "接口", "界面", "实机", "人看")
+SEVERITIES = ("阻断", "中", "轻")
+CATEGORIES = ("界面", "逻辑", "缺功能", "交互", "文案", "安全")
+SOURCES = ("form", "prose", "factory", "none")   # factory：没有工人的那一道（CI），由工厂自己写同样的一份
+AID_RE = re.compile(r"^A[1-9][0-9]*$")
+FID_RE = re.compile(r"^F[1-9][0-9]*$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+CRITERION_RE = re.compile(r"^(?:- )?A([1-9][0-9]*) \[(测试|接口|界面|实机|人看)\] +(.+?) +→ +(.+?) *$")
+ROLE_STEP = {"作者": "build", "审查": "review", "设计": "review", "验收": "accept", "调研": "walk", "走查": "walk", "CI": "ci", "ci": "ci"}
+STATE_NAME = "form-state.json"
+RESULT_NAME = "result.json"
+CONFIG_NAME = "form.json"
+LOCK_NAME = ".form-lock"
+MAX_TAIL = 4000
+MAX_LOG = 65536
+
+
+def utcnow():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def canonical(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def sha_text(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def atomic_write(path, text):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def parse_criteria_text(text):
+    """任务书里判据编号的唯一认法：行首 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望；行首 '- ' 也认。"""
+    out = []
+    seen = {}
+    for lineno, line in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 1):
+        m = CRITERION_RE.match(line)
+        if not m:
+            continue
+        aid = "A" + m.group(1)
+        if aid in seen:
+            raise ValueError("判据编号 %s 在第 %s 行和第 %s 行各出现一次" % (aid, seen[aid], lineno))
+        seen[aid] = lineno
+        out.append({"id": aid, "kind": m.group(2), "how": m.group(3).strip(), "expect": m.group(4).strip(), "line": lineno})
+    return out
+
+
+def parse_criteria_file(path):
+    return parse_criteria_text(read_text(path))
+
+
+def role_step(role):
+    if role in STEPS:
+        return role
+    return ROLE_STEP.get(role or "作者", "build")
+
+
+def numkey(x):
+    try:
+        return int(x[1:])
+    except (ValueError, TypeError):
+        return 0
+
+
+def git_run(wt, args, env=None):
+    return subprocess.run(["git", "-C", wt] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+
+
+def current_commit(wt):
+    p = git_run(wt, ["rev-parse", "HEAD"])
+    if p.returncode != 0:
+        raise ValueError("取不到当前提交号：git rev-parse HEAD 退出 %s" % p.returncode)
+    return p.stdout.decode("ascii", "replace").strip()
+
+
+def tree_fingerprint(wt):
+    """工作树内容指纹：HEAD、暂存、未暂存和未跟踪内容叠起来的一份树；_tmp 整个不算（证据和填表状态写在里面）。"""
+    fd, index = tempfile.mkstemp(prefix="fac-form-index-")
+    os.close(fd)
+    os.unlink(index)
+    env = os.environ.copy()
+    env["GIT_INDEX_FILE"] = index
+    try:
+        for args in (["read-tree", "HEAD"], ["add", "-A"], ["rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", "_tmp"]):
+            p = git_run(wt, args, env=env)
+            if p.returncode != 0 and args[0] != "rm":
+                raise ValueError("取工作树内容指纹失败：git %s 退出 %s" % (args[0], p.returncode))
+        p = git_run(wt, ["write-tree"], env=env)
+        if p.returncode != 0:
+            raise ValueError("取工作树内容指纹失败：git write-tree 退出 %s" % p.returncode)
+        tree = p.stdout.decode("ascii", "replace").strip()
+        if not SHA_RE.match(tree):
+            raise ValueError("取工作树内容指纹失败：git write-tree 打出的不像树对象号")
+        return tree
+    finally:
+        try:
+            os.unlink(index)
+        except OSError:
+            pass
+
+
+def changed_files(wt, base):
+    if not base:
+        return []
+    p = git_run(wt, ["diff", "--name-only", "-z", base + "...HEAD"])
+    if p.returncode != 0:
+        p = git_run(wt, ["diff", "--name-only", "-z", base + "..HEAD"])
+    if p.returncode != 0:
+        return []
+    return [x for x in p.stdout.decode("utf-8", "replace").split("\0") if x]
+
+
+def evidence_dir(wt):
+    return os.path.join(wt, "_tmp", "evidence")
+
+
+def norm_evidence(path, wt):
+    if not isinstance(path, str) or not path.strip():
+        return None, None, "证据路径没写"
+    if "\0" in path or "\n" in path or "\r" in path:
+        return None, None, "证据路径不能带控制字符"
+    rel = path.strip()
+    if os.path.isabs(rel):
+        try:
+            rel = os.path.relpath(rel, wt)
+        except ValueError:
+            return None, None, "证据路径要写在当前工作树里"
+    rel = rel.replace(os.sep, "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    if rel in ("", ".", "..") or rel.startswith("../") or "/../" in rel:
+        return None, None, "证据路径不能爬出工作树"
+    if not rel.startswith("_tmp/evidence/"):
+        return None, None, "证据要放在 _tmp/evidence/ 里（远程、沙箱、本机都只靠这个目录取回）"
+    full = os.path.join(wt, *rel.split("/"))
+    base = os.path.realpath(evidence_dir(wt))
+    real = os.path.realpath(full)
+    try:
+        inside = os.path.commonpath([base, real]) == base
+    except ValueError:
+        inside = False
+    if not inside:
+        return None, None, "证据路径经软链接指到了 _tmp/evidence/ 外"
+    if not os.path.isfile(real):
+        return None, None, "证据文件不在：%s" % rel
+    return rel, real, ""
+
+
+def state_paths(wt):
+    ev = evidence_dir(wt)
+    return ev, os.path.join(ev, STATE_NAME), os.path.join(ev, RESULT_NAME)
+
+
+def new_state(cfg):
+    return {"v": RESULT_V, "job": cfg["job"], "step": cfg["step"], "round": cfg["round"], "created_at": utcnow(), "items": {}, "findings": {}}
+
+
+def load_state(wt, cfg):
+    ev, sp, _ = state_paths(wt)
+    if not os.path.exists(sp):
+        return new_state(cfg)
+    try:
+        st = json.loads(read_text(sp))
+    except ValueError:
+        raise ValueError("_tmp/evidence/%s 不是有效 JSON；别手改它，删掉后重新填" % STATE_NAME)
+    if not isinstance(st, dict):
+        raise ValueError("_tmp/evidence/%s 不是一张表；别手改它，删掉后重新填" % STATE_NAME)
+    if st.get("job") != cfg["job"] or st.get("round") != cfg["round"] or st.get("step") != cfg["step"]:
+        return new_state(cfg)
+    if not isinstance(st.get("items"), dict) or not isinstance(st.get("findings"), dict):
+        raise ValueError("_tmp/evidence/%s 的 items/findings 形状不对；别手改它，删掉后重新填" % STATE_NAME)
+    return st
+
+
+def save_state(wt, st):
+    st["updated_at"] = utcnow()
+    atomic_write(state_paths(wt)[1], canonical(st) + "\n")
+
+
+class locked_state(object):
+    def __init__(self, wt, cfg):
+        self.wt = wt
+        self.cfg = cfg
+
+    def __enter__(self):
+        ev = evidence_dir(self.wt)
+        os.makedirs(ev, exist_ok=True)
+        self.lock = open(os.path.join(ev, LOCK_NAME), "a+")
+        fcntl.flock(self.lock.fileno(), fcntl.LOCK_EX)
+        self.state = load_state(self.wt, self.cfg)
+        return self.state
+
+    def __exit__(self, typ, val, tb):
+        if typ is None:
+            save_state(self.wt, self.state)
+        fcntl.flock(self.lock.fileno(), fcntl.LOCK_UN)
+        self.lock.close()
+        return False
+
+
+def load_worker_config():
+    here = os.path.dirname(os.path.realpath(__file__))
+    path = os.path.join(here, CONFIG_NAME)
+    try:
+        cfg = json.loads(read_text(path))
+    except OSError:
+        raise ValueError("没找到 %s：这个 form 不是 fac 派工时带进来的，重新派活" % CONFIG_NAME)
+    except ValueError:
+        raise ValueError("%s 不是有效 JSON：别手改它，重新派活" % CONFIG_NAME)
+    if not isinstance(cfg, dict) or cfg.get("v") != RESULT_V or not isinstance(cfg.get("criteria"), list):
+        raise ValueError("%s 形状不对：别手改它，重新派活" % CONFIG_NAME)
+    return cfg
+
+
+def criteria_map(cfg):
+    out = {}
+    for c in cfg.get("criteria") or []:
+        if isinstance(c, dict) and isinstance(c.get("id"), str):
+            out[c["id"]] = c
+    return out
+
+
+def bad(lines):
+    for line in lines:
+        sys.stderr.write(str(line) + "\n")
+    return 2
+
+
+def optparse(args, allowed):
+    vals = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("--"):
+            raise ValueError("多出来的参数：%s" % a)
+        key = a[2:]
+        if "=" in key:
+            key, val = key.split("=", 1)
+            i += 1
+        else:
+            if i + 1 >= len(args):
+                raise ValueError("--%s 后面缺值" % key)
+            val = args[i + 1]
+            i += 2
+        if key not in allowed:
+            raise ValueError("不认识的格子 --%s；能填：%s" % (key, "、".join("--" + x for x in allowed)))
+        vals[key] = val
+    return vals
+
+
+def shell_words(args):
+    if len(args) == 1:
+        return args[0]
+    return " ".join(shlex.quote(x) for x in args)
+
+
+def tail_bytes(path, limit):
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        if size > limit:
+            f.seek(size - limit)
+        data = f.read()
+    return data, size
+
+
+def write_check_log(path, command, rc, elapsed, commit, tree, output, total_size):
+    head = [
+        "命令：%s" % command,
+        "退出码：%s" % rc,
+        "用时秒：%.3f" % elapsed,
+        "提交号：%s" % commit,
+        "工作树内容指纹：%s" % tree,
+        "记录时间：%s" % utcnow(),
+    ]
+    if total_size > MAX_LOG:
+        head.append("输出超过 %d 字节，只留末尾。" % MAX_LOG)
+    text = "\n".join(head) + "\n\n"
+    text += output.decode("utf-8", "replace")
+    if not text.endswith("\n"):
+        text += "\n"
+    atomic_write(path, text)
+
+
+def run_check(cfg, args):
+    wt = os.getcwd()
+    crits = criteria_map(cfg)
+    if len(args) < 3 or args[1] != "--":
+        return bad(["用法：form check <A编号> -- <命令>", "例：form check A1 -- python3 -m pytest tests/test_x.py"])
+    aid, cmdargs = args[0], args[2:]
+    if aid not in crits:
+        return bad(["没有这个判据编号：%s；这件任务书里的编号：%s" % (aid, "、".join(sorted(crits, key=numkey)) or "（没有）")])
+    crit = crits[aid]
+    if crit.get("kind") not in CHECK_KINDS:
+        return bad(["%s 是[%s]，不能用 form check 代替看；用 form item %s PASS|FAIL|SKIP --got \"看到什么\" --evidence <路径>" % (aid, crit.get("kind"), aid)])
+    commit = current_commit(wt)
+    tree = tree_fingerprint(wt)
+    ev = evidence_dir(wt)
+    os.makedirs(ev, exist_ok=True)
+    logrel = "_tmp/evidence/form-check-%s-%s-%s.log" % (aid, int(time.time() * 1000), os.getpid())
+    logpath = os.path.join(wt, *logrel.split("/"))
+    rawfd, rawpath = tempfile.mkstemp(prefix="fac-form-out-")
+    os.close(rawfd)
+    start = time.time()
+    try:
+        with open(rawpath, "wb") as out:
+            if len(cmdargs) == 1:
+                p = subprocess.Popen(["/bin/bash", "-c", cmdargs[0]], cwd=wt, stdout=out, stderr=subprocess.STDOUT)
+            else:
+                p = subprocess.Popen(cmdargs, cwd=wt, stdout=out, stderr=subprocess.STDOUT)
+            rc = p.wait()
+        elapsed = time.time() - start
+    except OSError as e:
+        rc = 127
+        elapsed = time.time() - start
+        with open(rawpath, "ab") as out:
+            out.write(("命令没能启动：%s\n" % e).encode("utf-8", "replace"))
+    output, total_size = tail_bytes(rawpath, MAX_LOG)
+    try:
+        os.unlink(rawpath)
+    except OSError:
+        pass
+    write_check_log(logpath, shell_words(cmdargs), rc, elapsed, commit, tree, output, total_size)
+    tail = output.decode("utf-8", "replace")[-MAX_TAIL:]
+    got = "退出 %s，用时 %.3f 秒；输出末尾：%s" % (rc, elapsed, tail[-600:])
+    item = {
+        "id": aid,
+        "status": "PASS" if rc == 0 else "FAIL",
+        "expect": crit.get("expect", ""),
+        "got": got,
+        "evidence": logrel,
+        "source": "check",
+        "recorded_at": utcnow(),
+        "commit": commit,
+        "tree": tree,
+        "check": {
+            "recorded_by": "form check",
+            "command": shell_words(cmdargs),
+            "exit_code": rc,
+            "duration_seconds": round(elapsed, 3),
+            "output_tail": tail,
+            "commit": commit,
+            "tree": tree,
+        },
+    }
+    with locked_state(wt, cfg) as st:
+        st["items"][aid] = item
+    print("%s %s：退出 %s，证据 %s" % (aid, item["status"], rc, logrel))
+    return 0
+
+
+def record_item(cfg, args):
+    wt = os.getcwd()
+    crits = criteria_map(cfg)
+    if len(args) < 2:
+        return bad(["用法：form item <A编号> PASS|FAIL|SKIP --got \"看到什么\" --evidence <路径>"])
+    aid, status = args[0], args[1]
+    if aid not in crits:
+        return bad(["没有这个判据编号：%s；这件任务书里的编号：%s" % (aid, "、".join(sorted(crits, key=numkey)) or "（没有）")])
+    if status not in ITEM_STATUSES:
+        return bad(["%s 的状态值不在表里：%s；能选：%s" % (aid, status, "|".join(ITEM_STATUSES))])
+    crit = crits[aid]
+    if crit.get("kind") == "测试":
+        return bad(["%s 是[测试]，模型写的不算；用 form check %s -- <命令>，由脚本记退出码和输出末尾" % (aid, aid)])
+    try:
+        opts = optparse(args[2:], ("got", "evidence"))
+    except ValueError as e:
+        return bad([e])
+    miss = [x for x in ("got", "evidence") if not opts.get(x, "").strip()]
+    if miss:
+        return bad(["缺格：%s；form item 每格都要填" % "、".join("--" + x for x in miss)])
+    rel, real, why = norm_evidence(opts["evidence"], wt)
+    if why:
+        return bad([why, "先把证据写进 _tmp/evidence/，再照实填 --evidence"])
+    commit = current_commit(wt)
+    tree = tree_fingerprint(wt)
+    item = {"id": aid, "status": status, "expect": crit.get("expect", ""), "got": opts["got"], "evidence": rel,
+            "source": "item", "recorded_at": utcnow(), "commit": commit, "tree": tree}
+    with locked_state(wt, cfg) as st:
+        st["items"][aid] = item
+    print("记下了 %s %s，证据 %s" % (aid, status, rel))
+    return 0
+
+
+def record_finding(cfg, args):
+    wt = os.getcwd()
+    crits = criteria_map(cfg)
+    if not args:
+        return bad(["用法：form finding <F编号> --criterion <A编号> --severity <阻断|中|轻> --category <类别> --where <文件:行 或 页面> --what \"问题\" --expect \"应该怎样\""])
+    fid = args[0]
+    if not FID_RE.match(fid):
+        return bad(["问题编号要写成 F<数字>，如 F1；收到：%s" % fid])
+    try:
+        opts = optparse(args[1:], ("criterion", "severity", "category", "where", "what", "expect"))
+    except ValueError as e:
+        return bad([e])
+    errs = []
+    need = ("criterion", "severity", "category", "where", "what", "expect")
+    miss = [x for x in need if not opts.get(x, "").strip()]
+    if miss:
+        errs.append("缺格：%s" % "、".join("--" + x for x in miss))
+    if opts.get("criterion") and opts["criterion"] not in crits:
+        errs.append("criterion 指不到判据：%s；能选：%s" % (opts["criterion"], "、".join(sorted(crits, key=numkey)) or "（没有）"))
+    if opts.get("severity") and opts["severity"] not in SEVERITIES:
+        errs.append("severity 值不在表里：%s；能选：%s" % (opts["severity"], "|".join(SEVERITIES)))
+    if opts.get("category") and opts["category"] not in CATEGORIES:
+        errs.append("category 值不在表里：%s；能选：%s" % (opts["category"], "|".join(CATEGORIES)))
+    if errs:
+        return bad(errs)
+    row = {"id": fid, "criterion": opts["criterion"], "severity": opts["severity"], "category": opts["category"],
+           "where": opts["where"], "what": opts["what"], "expect": opts["expect"], "recorded_at": utcnow()}
+    with locked_state(wt, cfg) as st:
+        st["findings"][fid] = row
+    print("记下了 %s（%s，%s）" % (fid, row["severity"], row["criterion"]))
+    return 0
+
+
+def state_digest(st):
+    x = dict(st)
+    x.pop("updated_at", None)
+    return sha_text(canonical(x))
+
+
+def result_digest(res):
+    x = dict(res)
+    x.pop("machine", None)
+    return sha_text(canonical(x))
+
+
+def receipt_for(st, round_id, commit, tree, result_sha):
+    payload = {"state": state_digest(st), "round": round_id, "commit": commit, "tree": tree, "result": result_sha}
+    return sha_text(canonical(payload))
+
+
+def sorted_rows(rows):
+    return [rows[k] for k in sorted(rows, key=numkey)]
+
+
+def hexok(x):
+    return isinstance(x, str) and bool(SHA_RE.match(x))
+
+
+def validate_result(res, criteria, wt, job, step, round_id, state=None):
+    errors = []
+    mismatches = []
+    if not isinstance(res, dict):
+        return ["result.json 不是一张 JSON 表"], mismatches
+    if res.get("v") != RESULT_V:
+        errors.append("v 不是 %s" % RESULT_V)
+    for key, want in (("job", job), ("step", step), ("round", round_id)):
+        if res.get(key) != want:
+            errors.append("%s 对不上：表里是 %s，这一轮是 %s" % (key, res.get(key), want))
+    if res.get("status") not in STATUSES:
+        errors.append("status 值不在表里：%s；能选：%s" % (res.get("status"), "|".join(STATUSES)))
+    why = res.get("why")
+    if not isinstance(why, str) or not why.strip():
+        errors.append("why 没写")
+    elif len(why) > 200:
+        errors.append("why 超过 200 字（%s 字）" % len(why))
+    if "notes" in res and not isinstance(res.get("notes"), str):
+        errors.append("notes 只能是文字")
+    cmap = {c["id"]: c for c in criteria}
+    expected = sorted(cmap, key=numkey)
+    items = res.get("items")
+    if not isinstance(items, list):
+        errors.append("items 不是列表")
+        items = []
+    ids = []
+    current_tree = None
+    try:
+        current_tree = tree_fingerprint(wt)
+    except ValueError as e:
+        errors.append(str(e))
+    for item in items:
+        if not isinstance(item, dict):
+            errors.append("items 里有一格不是表")
+            continue
+        aid = item.get("id")
+        if not isinstance(aid, str) or not AID_RE.match(aid):
+            errors.append("items 里有编号不像 A<数字>：%s" % aid)
+            continue
+        ids.append(aid)
+        if aid not in cmap:
+            errors.append("%s 不在这件任务书的判据里" % aid)
+            continue
+        crit = cmap[aid]
+        if item.get("status") not in ITEM_STATUSES:
+            errors.append("%s status 值不在表里：%s；能选：%s" % (aid, item.get("status"), "|".join(ITEM_STATUSES)))
+        if item.get("expect") != crit.get("expect"):
+            errors.append("%s expect 被写过：这格只认任务书里的期望" % aid)
+        if not isinstance(item.get("got"), str) or not item.get("got", "").strip():
+            errors.append("%s got 没写" % aid)
+        rel, _real, ewhy = norm_evidence(item.get("evidence"), wt)
+        if ewhy:
+            errors.append("%s 证据不合格：%s" % (aid, ewhy))
+        if not hexok(item.get("commit")):
+            errors.append("%s 缺记录时的提交号" % aid)
+        if not hexok(item.get("tree")):
+            errors.append("%s 缺记录时的工作树内容指纹" % aid)
+        elif current_tree and item.get("tree") != current_tree:
+            errors.append("%s 记完后代码又改过：重跑或重填 %s，再 submit" % (aid, aid))
+        if crit.get("kind") == "测试":
+            chk = item.get("check")
+            if item.get("source") != "check" or not isinstance(chk, dict) or chk.get("recorded_by") != "form check":
+                errors.append("%s 是[测试]，只认 form check 记的；模型手填的不算" % aid)
+            else:
+                if not isinstance(chk.get("command"), str) or not chk.get("command"):
+                    errors.append("%s 的 check 缺命令" % aid)
+                if not isinstance(chk.get("exit_code"), int) or isinstance(chk.get("exit_code"), bool):
+                    errors.append("%s 的 check 缺退出码" % aid)
+                if not isinstance(chk.get("duration_seconds"), (int, float)) or isinstance(chk.get("duration_seconds"), bool):
+                    errors.append("%s 的 check 缺用时" % aid)
+                if not isinstance(chk.get("output_tail"), str):
+                    errors.append("%s 的 check 缺输出末尾" % aid)
+        if item.get("status") == "PASS" and item.get("source") == "check":
+            chk = item.get("check") or {}
+            if isinstance(chk, dict) and chk.get("exit_code") != 0:
+                errors.append("%s PASS 但 form check 记的退出码是 %s" % (aid, chk.get("exit_code")))
+    dup = sorted({x for x in ids if ids.count(x) > 1}, key=numkey)
+    if dup:
+        errors.append("判据编号重复：%s" % "、".join(dup))
+    missing = [x for x in expected if x not in ids]
+    extra = [x for x in ids if x not in expected]
+    if missing:
+        errors.append("少编号：%s；逐条补：form check <A> -- <命令>，或 form item <A> ..." % "、".join(missing))
+    if extra:
+        errors.append("多出不属于这件任务书的编号：%s" % "、".join(extra))
+    if res.get("status") == "PASS":
+        baditems = [x.get("id") for x in items if isinstance(x, dict) and x.get("status") != "PASS"]
+        if baditems:
+            errors.append("PASS 里夹着没过的：%s；改成 FAIL/BLOCKED/ENV，或补过后重交" % "、".join(str(x) for x in baditems))
+    findings = res.get("findings")
+    if not isinstance(findings, list):
+        errors.append("findings 不是列表")
+        findings = []
+    fids = []
+    for row in findings:
+        if not isinstance(row, dict):
+            errors.append("findings 里有一格不是表")
+            continue
+        fid = row.get("id")
+        if not isinstance(fid, str) or not FID_RE.match(fid):
+            errors.append("问题编号不像 F<数字>：%s" % fid)
+            continue
+        fids.append(fid)
+        if row.get("criterion") not in cmap:
+            errors.append("%s criterion 指不到判据：%s" % (fid, row.get("criterion")))
+        if row.get("severity") not in SEVERITIES:
+            errors.append("%s severity 值不在表里：%s；能选：%s" % (fid, row.get("severity"), "|".join(SEVERITIES)))
+        if row.get("category") not in CATEGORIES:
+            errors.append("%s category 值不在表里：%s；能选：%s" % (fid, row.get("category"), "|".join(CATEGORIES)))
+        for key in ("where", "what", "expect"):
+            if not isinstance(row.get(key), str) or not row.get(key, "").strip():
+                errors.append("%s 缺格：%s" % (fid, key))
+    fdup = sorted({x for x in fids if fids.count(x) > 1}, key=numkey)
+    if fdup:
+        errors.append("问题编号重复：%s" % "、".join(fdup))
+    machine = res.get("machine")
+    if not isinstance(machine, dict):
+        errors.append("machine 一格缺失或不是表：这格由 form submit 写，不能手补")
+    else:
+        if not hexok(machine.get("commit")):
+            errors.append("machine.commit 不像提交号")
+        if not hexok(machine.get("tree")):
+            errors.append("machine.tree 不像工作树内容指纹")
+        elif current_tree and machine.get("tree") != current_tree:
+            errors.append("submit 以后代码又改过：重新跑受影响的判据，再 submit")
+        if state is not None:
+            want_state = state_digest(state)
+            if machine.get("state_sha256") != want_state:
+                errors.append("result.json 和 form-state.json 对不上：像是手改过 result.json；用 form 重新 submit")
+            want_receipt = receipt_for(state, round_id, machine.get("commit", ""), machine.get("tree", ""), result_digest(res))
+            if machine.get("receipt") != want_receipt:
+                errors.append("result.json 的填表回执对不上：像是手改过；用 form 重新 submit")
+        elif machine.get("state_sha256") or machine.get("receipt"):
+            errors.append("form-state.json 不在，核不了填表回执")
+    return errors, mismatches
+
+
+def build_result(cfg, st, status, why, notes):
+    wt = os.getcwd()
+    commit = current_commit(wt)
+    tree = tree_fingerprint(wt)
+    res = {"v": RESULT_V, "job": cfg["job"], "step": cfg["step"], "round": cfg["round"], "commit": commit,
+           "status": status, "items": sorted_rows(st["items"]), "findings": sorted_rows(st["findings"]),
+           "why": why, "notes": notes or ""}
+    machine = {"recorded_by": "form submit", "commit": commit, "tree": tree,
+               "state_sha256": state_digest(st), "receipt": receipt_for(st, cfg["round"], commit, tree, result_digest(res)), "at": utcnow()}
+    res["machine"] = machine
+    return res
+
+
+def submit_result(cfg, args):
+    wt = os.getcwd()
+    if len(args) < 1:
+        return bad(["用法：form submit PASS|FAIL|BLOCKED|ENV --why \"一句话说明\" [--notes \"备注\"]"])
+    status = args[0]
+    if status not in STATUSES:
+        return bad(["status 值不在表里：%s；能选：%s" % (status, "|".join(STATUSES))])
+    try:
+        opts = optparse(args[1:], ("why", "notes"))
+    except ValueError as e:
+        return bad([e])
+    why = opts.get("why", "")
+    if not why.strip():
+        return bad(["缺格：--why。一句话说明为什么是这个结论，最多 200 字"])
+    with locked_state(wt, cfg) as st:
+        state_copy = json.loads(canonical(st))
+    res = build_result(cfg, state_copy, status, why, opts.get("notes", ""))
+    errors, _ = validate_result(res, cfg.get("criteria") or [], wt, cfg["job"], cfg["step"], cfg["round"], state_copy)
+    if errors:
+        lines = ["不能交，逐条补："] + ["- " + x for x in errors]
+        return bad(lines)
+    atomic_write(state_paths(wt)[2], canonical(res) + "\n")
+    print("已交：%s（%s 条判据，%s 条问题）→ _tmp/evidence/result.json" % (status, len(res["items"]), len(res["findings"])))
+    return 0
+
+
+def show_status(cfg):
+    wt = os.getcwd()
+    st = load_state(wt, cfg)
+    ids = sorted((c.get("id") for c in cfg.get("criteria") or [] if c.get("id")), key=numkey)
+    for aid in ids:
+        item = st.get("items", {}).get(aid)
+        print("%s\t%s" % (aid, item.get("status") if item else "没填"))
+    print("findings\t%s" % len(st.get("findings", {})))
+    return 0
+
+
+def worker_main(args):
+    if not args or args[0] in ("help", "-h", "--help"):
+        print("用法：form check <A编号> -- <命令>\n"
+              "      form item <A编号> PASS|FAIL|SKIP --got \"看到什么\" --evidence <路径>\n"
+              "      form finding <F编号> --criterion <A编号> --severity <阻断|中|轻> --category <界面|逻辑|缺功能|交互|文案|安全> --where <文件:行 或 页面> --what \"问题\" --expect \"应该怎样\"\n"
+              "      form submit PASS|FAIL|BLOCKED|ENV --why \"一句话说明\" [--notes \"备注\"]\n"
+              "      form status")
+        return 0
+    try:
+        cfg = load_worker_config()
+        cmd, rest = args[0], args[1:]
+        if cmd == "check":
+            return run_check(cfg, rest)
+        if cmd == "item":
+            return record_item(cfg, rest)
+        if cmd == "finding":
+            return record_finding(cfg, rest)
+        if cmd == "submit":
+            return submit_result(cfg, rest)
+        if cmd == "status":
+            return show_status(cfg)
+        return bad(["没有这个子命令：%s" % cmd])
+    except ValueError as e:
+        return bad([e])
+
+
+def cmd_config(args):
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--brief", required=True)
+    ap.add_argument("--job", required=True)
+    ap.add_argument("--step", required=True)
+    ap.add_argument("--round", required=True)
+    ap.add_argument("--dir", required=True)
+    ns = ap.parse_args(args)
+    if ns.step not in STEPS:
+        sys.stderr.write("step 值不在表里：%s；能选：%s\n" % (ns.step, "|".join(STEPS)))
+        return 2
+    try:
+        criteria = parse_criteria_file(ns.brief)
+    except (OSError, ValueError) as e:
+        sys.stderr.write("判据编号读不出来：%s\n" % e)
+        return 2
+    cfg = {"v": RESULT_V, "job": ns.job, "step": ns.step, "round": ns.round, "criteria": criteria, "generated_at": utcnow()}
+    os.makedirs(ns.dir, exist_ok=True)
+    atomic_write(os.path.join(ns.dir, CONFIG_NAME), canonical(cfg) + "\n")
+    return 0
+
+
+def load_json_file(path):
+    try:
+        return json.loads(read_text(path)), ""
+    except OSError as e:
+        return None, "读不到 %s：%s" % (path, e)
+    except ValueError as e:
+        return None, "%s 不是有效 JSON：%s" % (path, e)
+
+
+def prose_status(v):
+    return {"YES": "PASS", "NO": "FAIL", "判不了": "BLOCKED"}.get(v or "", "BLOCKED")
+
+
+STATUS_VERDICTS = {"PASS": "YES", "FAIL": "NO", "BLOCKED": "判不了", "ENV": "判不了"}
+PROSE_WORD_VERDICTS = {"VERIFIED": "YES", "NOT_VERIFIED": "NO", "INCONCLUSIVE": "判不了"}
+PROSE_WORD_RE = re.compile(r"^[ \t]*(?:(?:verdict|VERDICT|结论)[ \t]*[：:][ \t]*)?(NOT_VERIFIED|INCONCLUSIVE|VERIFIED)(?![A-Za-z0-9_])")
+
+
+def prose_words(text):
+    """报告正文里行首写到的结论词（代码块、引用行不算），和 fac 里的 vwords 同一认法。"""
+    out = []
+    fence = False
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if re.match(r"^[ \t]*(```|~~~)", line):
+            fence = not fence
+            continue
+        if fence or re.match(r"^[ \t]*>", line):
+            continue
+        s = line.strip().lstrip("- \t")
+        for ch in "*#`":
+            s = s.replace(ch, "")
+        m = PROSE_WORD_RE.match(s)
+        if m and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
+def prose_conclusion(path):
+    """从工人 stdout.txt 认散文结论：先认最后一行“结论：”，没有再认验收常见的 VERIFIED 等词。返回 {words, verdict}。"""
+    try:
+        text = read_text(path)
+    except OSError:
+        return {"words": "", "verdict": ""}
+    last = None
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if "结论：" in line or "结论:" in line:
+            last = line
+    words = ""
+    verdict = ""
+    if last is not None:
+        s = last.strip()
+        for ch in "*#` \t":
+            s = s.replace(ch, "")
+        s = s.rstrip("。").strip()
+        m = re.search(r"结论[：:](.+)$", s)
+        val = m.group(1).strip() if m else ""
+        if val in ("YES", "NO", "判不了"):
+            words, verdict = val, val
+        elif val in PROSE_WORD_VERDICTS:
+            words, verdict = val, PROSE_WORD_VERDICTS[val]
+        elif val:
+            words, verdict = val, "判不了"
+    found = prose_words(text)
+    if found and last is None:
+        worst = "NOT_VERIFIED" if "NOT_VERIFIED" in found else ("INCONCLUSIVE" if "INCONCLUSIVE" in found else "VERIFIED")
+        words, verdict = " ".join(found), PROSE_WORD_VERDICTS[worst]
+    return {"words": words, "verdict": verdict}
+
+
+def prose_conflict_for(status, prose):
+    """结果表有效而散文写的是另一个结论时，返回冲突详情（表的状态、散文写的词、说明）。"""
+    if status not in STATUSES or not isinstance(prose, dict):
+        return None
+    words = (prose.get("words") or "").strip()
+    pv = prose.get("verdict") or ""
+    if not words or not pv:
+        return None
+    tv = STATUS_VERDICTS.get(status, "判不了")
+    if tv == pv:
+        return None
+    text = "结果表与散文结论不一（表：%s，散文：%s），按规矩以机核过的结果表为准" % (status, words)
+    return {"table": status, "table_status": status, "table_verdict": tv, "prose": words, "prose_words": words,
+            "prose_verdict": pv, "text": text}
+
+
+def valid_form_result(out_dir):
+    """从收活目录读主控核过有效的结果表；不是结果表、没核过、或无效都返回 None。"""
+    data, err = load_json_file(os.path.join(out_dir, RESULT_NAME))
+    if err or not isinstance(data, dict):
+        return None
+    if data.get("source") != "form" or data.get("valid") is not True:
+        return None
+    if data.get("status") not in STATUSES:
+        return None
+    return data
+
+
+def clip_text(text, limit):
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[:max(0, limit - 1)] + "…"
+
+
+def form_result_wake(res):
+    """把核过有效的结果表压成叫醒摘要：状态、原因、失败条目、findings、散文冲突，以及按状态的下一步。"""
+    if not isinstance(res, dict) or res.get("status") not in STATUSES:
+        return None
+    status = res.get("status")
+    bits = []
+    why = clip_text(res.get("why") or "", 200)
+    if why:
+        bits.append("原因：%s" % why)
+    fails = []
+    for item in res.get("items") or []:
+        if isinstance(item, dict) and item.get("status") != "PASS":
+            got = clip_text(item.get("got") or "", 140)
+            fails.append("%s %s（%s）" % (item.get("id") or "?", item.get("status") or "?", got or "没写看到什么"))
+    if fails:
+        bits.append("失败条目：%s" % "；".join(fails[:8]))
+    issues = []
+    for row in res.get("findings") or []:
+        if isinstance(row, dict):
+            issues.append("%s（%s/%s）%s @%s" % (row.get("id") or "?", row.get("severity") or "", row.get("category") or "",
+                                              clip_text(row.get("what") or "", 140), clip_text(row.get("where") or "", 60)))
+    if issues:
+        bits.append("问题：%s" % "；".join(issues[:8]))
+    notes = clip_text(res.get("notes") or "", 120)
+    if notes:
+        bits.append("备注：%s" % notes)
+    conflict = res.get("prose_conflict")
+    ctext = ""
+    if isinstance(conflict, dict):
+        ctext = conflict.get("text") or ""
+    elif isinstance(conflict, str):
+        ctext = conflict
+    if ctext:
+        bits.append(ctext)
+    if status == "FAIL":
+        nxt = "把失败条目合成一份返工任务书重新入队，再起泵"
+    elif status == "BLOCKED":
+        nxt = "需要主控或外部解除阻塞（见上面阻塞原因）后重新入队，再起泵"
+    elif status == "ENV":
+        nxt = "修环境后重跑（不算一轮）"
+    else:
+        nxt = ""
+    return {"status": status, "summary": "；".join(bits), "next": nxt, "env": status == "ENV", "conflict": ctext}
+
+
+def collect_result(ns):
+    wt = ns.worktree or ""
+    evres = os.path.join(wt, "_tmp", "evidence", RESULT_NAME) if wt else ""
+    raw = None
+    source = "none"
+    errors = []
+    mismatches = []
+    criteria = []
+    if ns.brief and os.path.exists(ns.brief):
+        try:
+            criteria = parse_criteria_file(ns.brief)
+        except (OSError, ValueError) as e:
+            errors.append("判据编号读不出来：%s" % e)
+    commit = ""
+    tree = ""
+    files = []
+    if wt:
+        try:
+            commit = current_commit(wt)
+        except ValueError as e:
+            errors.append(str(e))
+        try:
+            tree = tree_fingerprint(wt)
+        except ValueError as e:
+            errors.append(str(e))
+        files = changed_files(wt, ns.base)
+    state = None
+    if wt:
+        sp = os.path.join(wt, "_tmp", "evidence", STATE_NAME)
+        if os.path.exists(sp):
+            state, serr = load_json_file(sp)
+            if serr:
+                errors.append(serr)
+                state = None
+    if evres and os.path.exists(evres):
+        raw, jerr = load_json_file(evres)
+        source = "form"
+        if jerr:
+            errors.append(jerr)
+            raw = None
+    if raw is not None:
+        verrs, vmis = validate_result(raw, criteria, wt, ns.job, ns.step, ns.round, state)
+        errors.extend(verrs)
+        mismatches.extend(vmis)
+        if isinstance(raw, dict):
+            wc = raw.get("commit")
+            if wc != commit:
+                mismatches.append("提交号以 git 为准：表里是 %s，git 是 %s" % (wc, commit))
+            machine = raw.get("machine") if isinstance(raw.get("machine"), dict) else {}
+            items = raw.get("items") if isinstance(raw.get("items"), list) else []
+            findings = raw.get("findings") if isinstance(raw.get("findings"), list) else []
+            status = raw.get("status") if raw.get("status") in STATUSES else "BLOCKED"
+            why = raw.get("why") if isinstance(raw.get("why"), str) else ""
+            notes = raw.get("notes") if isinstance(raw.get("notes"), str) else ""
+        else:
+            machine, items, findings, status, why, notes = {}, [], [], "BLOCKED", "", ""
+    else:
+        if source == "form":
+            machine, items, findings, status, why, notes = {}, [], [], "BLOCKED", "", ""
+        elif ns.prose_verdict:
+            source = "prose"
+            machine, items, findings = {}, [], []
+            status = prose_status(ns.prose_verdict)
+            why = "旧散文报告兜底；这一版把判定抄进结果表"
+            notes = ""
+        else:
+            source = "none"
+            machine, items, findings = {}, [], []
+            status = "BLOCKED"
+            why = "工人没交结果表；代码和报告照这一版照旧收"
+            notes = ""
+    valid = not errors
+    out = {"v": RESULT_V, "job": ns.job, "step": ns.step, "round": ns.round, "commit": commit,
+           "status": status, "items": items, "findings": findings, "why": why, "notes": notes,
+           "files": files, "source": source, "valid": valid, "errors": errors, "mismatches": mismatches,
+           "machine": machine,
+           "controller": {"collected_at": utcnow(), "commit": commit, "tree": tree, "files": files,
+                          "worker_rc": ns.worker_rc, "base": ns.base or ""}}
+    if source == "form" and valid and isinstance(raw, dict):
+        stdout_path = os.path.join(os.path.dirname(os.path.abspath(ns.out)), "stdout.txt")
+        prose = prose_conclusion(stdout_path)
+        conflict = prose_conflict_for(status, prose)
+        if conflict:
+            out["prose_conflict"] = conflict
+            out["prose_words"] = prose.get("words", "")
+            out["prose_verdict"] = prose.get("verdict", "")
+    atomic_write(ns.out, canonical(out) + "\n")
+    print("source=%s valid=%s status=%s errors=%d" % (source, str(valid).lower(), status, len(errors)))
+    return 0
+
+
+def cmd_collect(args):
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--job", required=True)
+    ap.add_argument("--step", required=True)
+    ap.add_argument("--round", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--brief", default="")
+    ap.add_argument("--worktree", default="")
+    ap.add_argument("--base", default="")
+    ap.add_argument("--worker-rc", type=int, default=0)
+    ap.add_argument("--prose-verdict", default="")
+    ns = ap.parse_args(args)
+    if ns.step not in STEPS:
+        sys.stderr.write("step 值不在表里：%s；能选：%s\n" % (ns.step, "|".join(STEPS)))
+        return 2
+    try:
+        return collect_result(ns)
+    except (OSError, ValueError) as e:
+        sys.stderr.write("结果表收不进：%s\n" % e)
+        return 1
+
+
+def result_verdict(path):
+    res, err = load_json_file(path)
+    if err or not isinstance(res, dict):
+        return 1, ""
+    source = res.get("source")
+    if source == "none":
+        return 0, ""
+    if source not in SOURCES:
+        return 1, ""
+    if source == "form" and res.get("valid") is not True:
+        return 0, "判不了"
+    return 0, {"PASS": "YES", "FAIL": "NO", "BLOCKED": "判不了", "ENV": "判不了"}.get(res.get("status"), "判不了")
+
+
+def result_status(path):
+    """结果表的状态本身（PASS、FAIL、BLOCKED、ENV），泵按它决定往下走、重跑还是叫人。工人没交表是空串；
+    交了表可核不过（像手改过）是 BLOCKED：这种重跑没用，得人看。"""
+    rc, _ = result_verdict(path)
+    if rc:
+        return 1, ""
+    res, err = load_json_file(path)
+    if err or not isinstance(res, dict):
+        return 1, ""
+    if res.get("source") == "none":
+        return 0, ""
+    if res.get("source") == "form" and res.get("valid") is not True:
+        return 0, "BLOCKED"
+    return 0, res.get("status") if res.get("status") in STATUSES else ""
+
+
+def cmd_verdict(args):
+    if len(args) != 1:
+        return 2
+    rc, v = result_verdict(args[0])
+    if v:
+        print(v)
+    return rc
+
+
+def cmd_conflict(args):
+    """把有效结果表与 stdout.txt 散文结论的冲突记进 result.json，并打出说明；没有冲突不打。"""
+    if len(args) not in (1, 2):
+        return 2
+    path = args[0]
+    stdout = args[1] if len(args) > 1 else ""
+    res, err = load_json_file(path)
+    if err or not isinstance(res, dict):
+        return 1
+    if res.get("source") != "form" or res.get("valid") is not True or res.get("status") not in STATUSES:
+        return 0
+    old = res.get("prose_conflict") if isinstance(res.get("prose_conflict"), dict) else None
+    if stdout and os.path.isfile(stdout):
+        prose = prose_conclusion(stdout)
+        conflict = prose_conflict_for(res.get("status"), prose)
+        if conflict:
+            res["prose_conflict"] = conflict
+            res["prose_words"] = prose.get("words", "")
+            res["prose_verdict"] = prose.get("verdict", "")
+            atomic_write(path, canonical(res) + "\n")
+            print(conflict["text"])
+            return 0
+        if old:
+            res.pop("prose_conflict", None)
+            res.pop("prose_words", None)
+            res.pop("prose_verdict", None)
+            atomic_write(path, canonical(res) + "\n")
+        return 0
+    if old and old.get("text"):
+        print(old.get("text"))
+    return 0
+
+
+def cmd_mark_prose(args):
+    if len(args) != 2 or args[1] not in ("YES", "NO", "判不了"):
+        return 2
+    path, verdict = args
+    res, err = load_json_file(path)
+    if err or not isinstance(res, dict):
+        return 1
+    # 工人填的表、验收收活时定的判定都不动；只有按报告现认出来的可以跟着报告改
+    if res.get("source") == "form" or (res.get("source") == "prose" and (res.get("step") == "accept" or res.get("status") == prose_status(verdict))):
+        return 0
+    res["source"] = "prose"
+    res["status"] = prose_status(verdict)
+    res["why"] = "旧散文报告兜底；这一版把判定抄进结果表"
+    atomic_write(path, canonical(res) + "\n")
+    return 0
+
+
+def cmd_source(args):
+    if len(args) != 1:
+        return 2
+    res, err = load_json_file(args[0])
+    if err or not isinstance(res, dict):
+        return 1
+    src = res.get("source")
+    if src in SOURCES:
+        print(src)
+        return 0
+    return 1
+
+
+def cmd_state(args):
+    if len(args) != 1:
+        return 2
+    res, err = load_json_file(args[0])
+    if err or not isinstance(res, dict):
+        return 1
+    src = res.get("source")
+    if src not in SOURCES:
+        return 1
+    print("%s %s %s" % (src, str(res.get("valid") is True).lower(), res.get("status") if res.get("status") in STATUSES else "BLOCKED"))
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.stderr.write("用法：forms.py <worker|config|collect|verdict|source|state|conflict|mark-prose|rolestep> …\n")
+        return 2
+    cmd, args = argv[1], argv[2:]
+    if cmd == "worker":
+        return worker_main(args)
+    if cmd == "config":
+        return cmd_config(args)
+    if cmd == "collect":
+        return cmd_collect(args)
+    if cmd == "verdict":
+        return cmd_verdict(args)
+    if cmd == "conflict":
+        return cmd_conflict(args)
+    if cmd == "mark-prose":
+        return cmd_mark_prose(args)
+    if cmd == "source":
+        return cmd_source(args)
+    if cmd == "state":
+        return cmd_state(args)
+    if cmd == "rolestep" and len(args) == 1:
+        print(role_step(args[0]))
+        return 0
+    sys.stderr.write("没有这个入口：%s\n" % cmd)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

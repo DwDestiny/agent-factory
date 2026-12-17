@@ -938,16 +938,16 @@ def _heartbeat_ts(path):
             lines = [x.strip() for x in f if x.strip()]
     except OSError:
         return None
+    import placing   # 从文件读非负整数走同一个函数（这里延迟导入，避免 placing↔places 循环）
     for line in reversed(lines):
         if line.startswith("hb "):
             line = line[3:].strip()
         tok = line.split()[0] if line.split() else ""
-        try:
-            ts = float(tok)
-        except ValueError:
+        ts = placing.parse_uint(tok, None)
+        if ts is None:
             continue
         if ts > 10 ** 12:
-            ts /= 1000.0
+            ts = ts / 1000.0
         if 0 < ts < 10 ** 11:
             return ts
         break
@@ -1424,6 +1424,19 @@ def family(engine):
         return cur
 
 
+def avoid_matches(entry, engine):
+    """FAC_AVOID、FAC_PREFER 里写的一个名字（已去掉 @主机）管不管得到 engine：
+    有自己启动脚本的按 family()（脚本里的“同一家：”优先）；没有脚本的只按这个名字本身比，不退到 <家> 前缀那家。"""
+    entry = entry or ""
+    engine = engine or ""
+    if not entry or not engine:
+        return False
+    if _engine_file(entry):
+        fam = family(entry)
+        return bool(fam) and family(engine) == fam
+    return engine == entry
+
+
 def auth_key(engine):
     """迁移授权按哪个名字查：写了“# 同一家：”的工人按自己的名字查（命令和登录各是各的），其余照旧按家查。"""
     return (engine or "") if same_family_marker(engine or "") else family(engine)
@@ -1539,10 +1552,10 @@ def relay_grant():
 # MACHINE_KEYS 是机器级的：指向本机路径、授权、账号、模型、场所、工人启动的，闸的绕过理由（只认命令行带来的），和 fac 给子进程传的运行态——
 # 项目写了不算、提示一行，放到 ~/.config/factory/config 或命令行上给。新加的键两处都要归：没归的按机器级算。
 # FAC_NO_ACCEPT、FAC_ACCEPT 还留在表里只是为了认出旧配置：验收闸这两个口子已经关了，写了不起作用，fac 会明说
-PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI_RERUN", "FAC_CI_MIN", "FAC_BATCH_BISECT", "FAC_BATCH_FLOOR",
+PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI_PREFIX", "FAC_AUTO_CI", "FAC_AUTO_REWORK", "FAC_CI_RERUN", "FAC_CI_MIN", "FAC_BATCH_BISECT", "FAC_BATCH_FLOOR",
                 "FAC_MAX_REVIEWS", "FAC_PUBLIC", "FAC_SCOPE", "FAC_UI", "FAC_BUILD_TOOLS", "FAC_PR_FOOTER", "FAC_BACKUP_REMOTE",
                 "FAC_PLACE_DENY", "FAC_HOST", "FAC_LOCAL_RUN", "FAC_NO_QUEUE", "FAC_SAMPLES", "FAC_CLOUD")
-MACHINE_KEYS = ("FAC_HOME", "FAC_RO_ALLOW", "FAC_RO_PATHS", "FAC_MATERIAL", "FAC_NO_MATERIAL_CHECK", "FAC_RELAY_REPO", "FAC_RELAY_TIMEOUT", "FAC_TOOLS_DIR", "FAC_ENGINES", "FAC_PREFER", "FAC_AVOID", "FAC_LEAD", "FAC_CAP_",   # FAC_CAP_<工人>：账号并发
+MACHINE_KEYS = ("FAC_HOME", "FAC_RO_ALLOW", "FAC_RO_PATHS", "FAC_MATERIAL", "FAC_NO_MATERIAL_CHECK", "FAC_RELAY_REPO", "FAC_RELAY_TIMEOUT", "FAC_TOOLS_DIR", "FAC_ENGINES", "FAC_PREFER", "FAC_AVOID", "FAC_LEAD", "FAC_CAP_", "FAC_COST_", "FAC_QUOTA_",   # FAC_CAP_<工人>：账号并发；FAC_COST_<家>：收费方式；FAC_QUOTA_*：额度查询
                 "FAC_PLACE", "FAC_PLACE_CONN", "FAC_PLACE_CONNECT", "FAC_PLACE_ONLY", "FAC_YIELD", "FAC_SELF_LOCAL", "FAC_AUTO_UPDATE", "FAC_UPDATE_CHECK",
                 "FAC_CHANNEL", "FAC_COMMANDS", "FAC_FACTORY_MISMATCH", "FAC_URGENT", "FAC_OVERRULE", "FAC_NO_ACCEPT", "FAC_NO_DESIGN", "FAC_NO_GOAL",
                 "FAC_NO_INTAKE", "FAC_NO_TRIAL", "FAC_NO_VERIFIER", "FAC_EXTRA_REVIEW", "FAC_FIX_MAIN", "FAC_SKIP_SWEEP_GATE", "FAC_ISSUE_REPO",

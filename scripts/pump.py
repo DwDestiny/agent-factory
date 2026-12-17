@@ -14,10 +14,17 @@ Pos:    调度改造第 9 步。场所决定只调 placing.place()，不自己�
         --step 的叫醒分两级：单件级（任务书写错、依赖写错、ui 没二选一、闸门拦下、环境失败第 2 次、已双 YES 等合并）挂起那件，
         state.json 记 suspended[活]={原因, 任务书指纹}，任务书内容没变就不再试、改了自动解除，别的活照派；
         项目级（没有工人、工作树建不出、工人起不来、队列派不动）本轮停试，队列/占用账签名变了或 300 秒（FAC_PUMP_STOP_RETRY_S）后再试；
-        NO、判不了、第 3 轮不过、该合一批、队列空了只通知。同一件同一原因内容没变只写一次。任何一件的错不中止整轮。
+        NO、判不了、第 3 轮不过、该合一批、队列空了只通知。任何一件的错不中止整轮。
+        检查这一段全归工厂（用户 2026-12-16）：作者交活，泵自己排审查、验收（改了界面加走查）、CI，任务书由作者任务书的判据、功能地图碰到的行、
+        改动文件生成，主控事先写好的优先；各道结果只认 out 目录的 result.json（读法在 forms.py）。偶发的没出结论自动重跑最多 2 次，不叫醒、不算一轮；
+        几道都有结果只叫一次（“可以合了”，或“要返工”加一份返工任务书草稿，不自动返工；.factory/config 写 FAC_AUTO_REWORK=on 的照旧自动）；
+        一道判了阻断问题，其余没开工的不再开工。“队列空了”并进那一次的末尾，不单独叫。
+        叫醒账的判断只有一处：scripts/wakes.py（记下说的是哪件事的哪个状态，读时按现在真实状态判过没过期；
+        同一件活只留最新一条，同一句没读只更新次数和最后时间；主控超过 30 分钟没读就只暂存，读了再按当时状态生成）。
 """
 import argparse
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -28,12 +35,15 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import forms  # noqa: E402   # scripts/forms.py：结果表的定义、核对和叫醒摘要
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
 import flow  # noqa: E402
 import pump_rework  # noqa: E402
+import quota  # noqa: E402   # scripts/quota.py：收费、额度、选人（fac next 共用）
 import start as startmod  # noqa: E402
+import wakes  # noqa: E402   # scripts/wakes.py：叫醒账、过期判断、死登记清理（和 dispatch.py 共用一处）
 
 ROLES = ("作者", "审查", "验收", "设计", "调研")
 JUDGE_ROLES = ("审查", "验收")
@@ -52,6 +62,15 @@ TICKET_DIR = "internal"   # 内部记号的票放 <本机配置>/internal/<票�
 #   也认理由，可它们拦的就是任务书自己的内容和轮数，改任务书就行，没见过队列这条路卡住的，先不开。名单外的写了不放行，当场说（parse_brief）
 BYPASS_GATES = {"项目配置": "FAC_FACTORY_MISMATCH", "开工": "FAC_START_REASON"}   # 开工写在任务书里不认：只认用户原话和 FAC_URGENT，见 scripts/start.py 的 gate_job
 BYPASS_HEAD_LINES = 12   # “绕过：”只认文件开头这么多行、而且要在空行和标题以前：正文里转述这一行的（外部 issue、工人报告）不算
+AUTO_RETRIES = 2   # 偶发的（环境失败、证据没拉回、没写结论、CI 排队被取消）自动重跑这么多次，不叫醒、不算一轮没过
+CHECK_STEPS = ("审查", "验收", "走查", "CI")   # 作者交活后排的几道，顺序就是 fac dispatch status 那一行里的顺序
+SUFFIX_OF = {"审查": "-审查", "验收": "-验收", "走查": "-走查", "CI": "-ci"}
+PRE_WRITTEN = {"审查": "review.md", "验收": "accept.md", "走查": "walk.md"}   # 主控事先放在作者队列目录里的
+UI_FILE_RE = re.compile(r"\.(html?|css|scss|less|[jt]sx?|vue|svelte)$|(?:^|/)(?:ui|pages|templates|static)/", re.I)
+CI_POLL_S = 30     # 等 CI 结果多少秒看一次
+CI_WAIT_S = 2400   # 最多等多久
+CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
+CI_TRIGGER_WAIT_S = 180   # 推上去这么久还看不到一趟在跑的，记“CI 没触发”，不再干等
 
 
 def read_text(path):
@@ -121,14 +140,14 @@ def fac_home():
 
 def cooling_file(name):
     """cooldown/<名字> 里还在将来的 (时刻, 原因)。工人故障和额度共用这一套文件。"""
-    try:
-        with open(os.path.join(fac_home(), "cooldown", name), encoding="utf-8") as f:
-            row = f.read().split(None, 1)
-        t = int(row[0])
-        if time.time() < t < time.time() + 691200:   # 超过 8 天的是写坏了，不算
-            return t, (row[1].strip() if len(row) > 1 else "")
-    except (OSError, ValueError, IndexError):
-        pass
+    path = os.path.join(fac_home(), "cooldown", name)
+    text = read_text(path)
+    t = placing.read_uint_text(text, 1, None)
+    if t is None:
+        return None
+    row = text.split(None, 1)
+    if time.time() < t < time.time() + 691200:   # 超过 8 天的是写坏了，不算
+        return t, (row[1].strip() if len(row) > 1 else "")
     return None
 
 
@@ -147,13 +166,9 @@ def near_limit(root, name):
         win = float(os.environ.get("FAC_NEAR_LIMIT_S", 1800))
     except ValueError:
         win = 1800.0
-    try:
-        row = read_text(os.path.join(fac_home(), "near-limit", name)).split()
-        t = float(row[0])
-        if now - win < t <= now + 300:
-            return "最近一次限流，额度快用完，先让别家"
-    except (OSError, ValueError, IndexError):
-        pass
+    t = placing.read_uint(os.path.join(fac_home(), "near-limit", name), 1, None)
+    if t is not None and now - win < t <= now + 300:
+        return "最近一次限流，额度快用完，先让别家"
     return ""
 
 
@@ -164,10 +179,9 @@ QUOTA_RETRY_S = 900   # 额度用完、又没写恢复时刻的，隔这么久�
 def quota_until(name):
     """这家到几点再试：有恢复时刻用它，没有就隔 QUOTA_RETRY_S。"""
     if name and cooling(name):
-        try:
-            return int(read_text(os.path.join(fac_home(), "cooldown", name)).split()[0])
-        except (ValueError, IndexError):
-            pass
+        t = placing.read_uint(os.path.join(fac_home(), "cooldown", name), 1, None)
+        if t is not None:
+            return t
     return int(time.time() + float(os.environ.get("FAC_PUMP_QUOTA_RETRY_S", QUOTA_RETRY_S)))
 
 
@@ -209,7 +223,7 @@ def parse_brief(path):
     text = read_text(path)
     out = {"role": "", "engine": "", "engine_named": "", "engine_reason": "", "type": "主活", "type_raw": "", "type_written": False,
            "deps": [], "prio": 5, "brief": path, "errors": [], "text": text,
-           "bypass": {}, "bypass_outside": [], "front": False, "place": "", "worktree": "", "author_wt": "", "author": "", "short": False,
+           "bypass": {}, "bypass_outside": [], "front": False, "priority_marked": False, "place": "", "worktree": "", "author_wt": "", "author": "", "short": False,
            "territory": [], "territory_raw": "", "territory_written": False,
            "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
            "resource_written": False}
@@ -266,6 +280,7 @@ def parse_brief(path):
         out["deps"] = [x for x in re.split(r"[,\s]+", seen["依赖"][1]) if x]
     if "优先" in seen:
         no, val = seen["优先"]
+        out["priority_marked"] = True
         if re.match(r"^\d$", val):
             out["prio"] = int(val)
         else:
@@ -659,33 +674,54 @@ def accept_outcome(root, job, info):
     return {"record": rec, "verdict": verdict, "mapped": mapped, "file": verdict_file_info(rec)}
 
 
+def form_wake_for(outcome):
+    """从这一轮 out 目录里已校验有效的结果表读出叫醒摘要；没有有效结果表返回 None。"""
+    out = outcome.get("out") or ""
+    res = forms.valid_form_result(out) if out else None
+    return forms.form_result_wake(res) if res else None
+
+
 def fac_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
 
 
-def pick_engine(root, role, not_engine="", typ="", exclude=()):
-    """没写引擎就问 fac next；审查、验收不选作者那家。exclude 里是还要排除的家（工人故障按家算）。"""
-    cmd = ["bash", fac_path(), "next", role]
+def pick_engine(root, role, not_engine="", typ="", exclude=(), priority=False, thing="", demote_free=(), avoid=()):
+    """和 fac next 调同一个选人函数（scripts/quota.py 的 select_engine）。审查、验收不选作者那组。"""
     nots = []
+    vals = []
     for x in [not_engine] + list(exclude or []):
+        if isinstance(x, (list, tuple, set)):
+            vals.extend(x)
+        elif x:
+            vals.append(x)
+    for x in vals:
         fam = places.family(x) if x else ""
         if fam and fam not in nots:
             nots.append(fam)
-    for fam in nots:
-        cmd += ["--not", fam]
-    if typ:
-        cmd += ["--type", typ]
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=root)
-        first = (p.stdout or "").strip().split()
-        return first[0] if first else ""
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+    auths = []
+    for x in avoid or []:
+        for y in (x if isinstance(x, (list, tuple, set)) else [x]):
+            if y and y not in auths:
+                auths.append(y)
+    res = quota.select_engine(root, role, typ=typ, nots=nots, priority=priority, job_thing=thing,
+                              demote_free=demote_free, authors=auths)
+    return res.get("engine") or ""
+
+
+def tmp_root_ok(root):
+    """本项目的 _tmp 和 _tmp/factory 必须是项目里真的目录（不能是软链接指到外面）：写工作树、删东西、拷回都只碰它们下面。"""
+    rr = os.path.realpath(root)
+    tmp = os.path.join(rr, "_tmp")
+    tr = os.path.realpath(os.path.join(root, "_tmp"))
+    fr = os.path.realpath(os.path.join(root, "_tmp", "factory"))
+    return (tr == tmp or tr.startswith(tmp + os.sep)) and (fr == os.path.join(tmp, "factory") or fr.startswith(os.path.join(tmp, "factory") + os.sep))
 
 
 def make_worktree(root, job):
     """作者活开工树：照 fac wt 从远端主线开分支。已有就直接用（返工/续派）。"""
     w = os.path.join(root, "_tmp", "wt-" + job)
+    if os.path.islink(w):
+        return "", "工作树是软链接（{}）：不建、不删，先换成真目录".format(w)
     if os.path.exists(os.path.join(w, ".git")):
         return w, ""
     base = os.environ.get("FAC_BASE", "main")
@@ -700,8 +736,8 @@ def make_worktree(root, job):
 
 
 def thing_of(job):
-    """事情名：审查/验收的队列名 <活>-审查/<活>-验收 回到本体。"""
-    for suf in ("-审查", "-验收", "-accept", "-review"):
+    """事情名：审查/验收/走查的队列名 <活>-审查/<活>-验收/<活>-走查 回到本体。CI 那道是 <活>-ci，不在这里剥（免得作者活自己叫这个名字）。"""
+    for suf in ("-审查", "-验收", "-走查", "-accept", "-review"):
         if job.endswith(suf):
             return job[:-len(suf)]
     return job
@@ -816,9 +852,9 @@ def append_ready(root, job):
 
 class Wake(Exception):
     def __init__(self, reason, action, job="", level="notify"):
-        self.reason = reason
-        self.action = action
-        self.job = job
+        self.reason = placing.safe_text(reason)   # 给人看的文字（可能是工人报告里抄来的）：控制字符不走终端
+        self.action = placing.safe_text(action)
+        self.job = placing.safe_text(job, False)
         self.level = level   # notify 只通知什么都不停；suspend 挂起单件；stop 本项目本轮停试
 
 
@@ -826,72 +862,31 @@ def wake(reason, action, job="", level="notify"):
     raise Wake(reason, action, job, level)
 
 
-EVENTS_MAX = 1024 * 1024   # 事件文件超过它就轮转成 events.jsonl.1
+EVENTS_MAX = wakes.EVENTS_MAX   # 事件文件超过它就轮转成 events.jsonl.1
 STOP_RETRY_S = 300   # 项目级停试后，签名没变也再过这么多秒重试一次（冷却到点恢复这类签名看不出来的变化）
 
 
 def events_path(root):
-    return os.path.join(pump_dir(root), "events.jsonl")
+    return wakes.events_path(root)
 
 
 def next_event_id(root, st):
-    """事件 id 只增不减：state.json 写坏了也不许从 1 重来（已读游标比它大，新事件就永远进不了没读）。
-    取 state 里记的、已读游标+1、事件文件里最大 id+1 三者最大——写事件和存状态之间被杀也不重号。"""
-    try:
-        nid = int(st.get("ev_next", 1) or 1)
-    except (TypeError, ValueError):
-        nid = 1
-    last = 0
-    for line in read_text(events_path(root)).splitlines():
-        try:
-            row = json.loads(line)
-            last = max(last, int(row.get("id", 0)))
-        except (ValueError, TypeError):
-            continue
-    return max(nid, read_cursor(root) + 1, last + 1)
+    """事件 id 只增不减（判断和生成在 scripts/wakes.py）。"""
+    return wakes.next_event_id(root, st)
 
 
 def wake_fingerprint(reason, action):
-    """同一句话的指纹：只差钟点（“到 12-16 10:15 自动再试”里的那种）的算同一句。
-    额度尽那句带着下次再试的时刻，每过一分钟换个时刻，不去掉钟点就又算新话、又叫一次。"""
-    text = reason + "\n" + action
-    text = re.sub(r"\d{1,2}-\d{1,2} \d{1,2}:\d{2}", "某时", text)
-    text = re.sub(r"\d{1,2}:\d{2}(?::\d{2})?", "某时", text)
-    return brief_hash(text)
+    """同一句话的指纹：只差钟点的算同一句（实现只有 wakes.py 一处）。"""
+    return wakes.wake_fingerprint(reason, action)
 
 
-def append_event(root, st, job, reason, action):
-    """写一行事件。同一件同一句话 1 小时最多写一次；内容变了才随时再写。返回到底写没写。"""
-    key = job + "\x00" + reason
-    content = wake_fingerprint(reason, action)
-    ded = st.setdefault("ev_dedupe", {})
-    ent = ded.get(key)
-    if isinstance(ent, dict):
-        same = ent.get("content") == content
-        try:
-            age = time.time() - float(ent.get("t", 0) or 0)
-        except (TypeError, ValueError):
-            age = enginefault.WAKE_DEDUPE_S + 1
-    else:
-        same = ent == content   # 旧账只记了内容、没时间：让它重写一次并升级成带时间的账，之后按一小时算
-        age = enginefault.WAKE_DEDUPE_S + 1
-    if same and age < enginefault.WAKE_DEDUPE_S:
-        return False
-    path = events_path(root)
-    try:
-        # 旧的一份里还有没读的就先不轮转（文件大一点没事）：一换名就盖掉它，没读的永远丢了
-        if os.path.getsize(path) > EVENTS_MAX and not unread_in(path + ".1", read_cursor(root)):
-            os.replace(path, path + ".1")
-    except OSError:
-        pass
-    nid = next_event_id(root, st)
-    row = {"id": nid, "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "job": job or "", "reason": reason, "action": action}
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
-    ded[key] = {"content": content, "t": time.time()}
-    st["ev_next"] = nid + 1
-    save_state(root, st)
-    return True
+def append_event(root, st, job, reason, action, level="", cat=""):
+    """写一行事件（同一件活只留最新一条；同一句没读只更新次数和最后时间；没人读太久只暂存）。
+    返回到底写了新行没有；state.json 由这层存（ev_next、ev_dedupe）。"""
+    wrote = wakes.append_event(root, st, job, reason, action, level=level, cat=cat)
+    if isinstance(st, dict):
+        save_state(root, st)
+    return wrote
 
 
 def forget_events(st, *jobs, reason=""):
@@ -933,51 +928,32 @@ def brief_seconds(text):
 
 
 def read_cursor(root):
-    try:
-        return int(read_text(os.path.join(pump_dir(root), "events.read")).strip())
-    except ValueError:
-        return 0
+    return wakes.read_cursor(root)   # 读数在 wakes.read_cursor 里走 placing.read_uint_text
 
 
 def unread_in(path, cur):
-    out = []
-    for line in read_text(path).splitlines():
-        try:
-            row = json.loads(line)
-            if int(row.get("id", 0)) > cur:
-                out.append(row)
-        except (AttributeError, TypeError, ValueError):
-            continue
-    return out
+    return wakes.unread_in(path, cur)
 
 
 def unread_events(root):
-    cur = read_cursor(root)
-    # 轮转走的旧一份也要读：没读的跟在里头，只看当前文件就永远丢了
-    return unread_in(events_path(root) + ".1", cur) + unread_in(events_path(root), cur)
+    """没读、还作数的事（同一件活只留最新一条；同一句的次数在 count 里）。"""
+    return wakes.unread_events(root)
 
 
 def mark_read(root, last_id):
-    """已读游标：写临时文件再换名。两个泵同时等事件时不许回退（回退会把读过的又当没读重打）。"""
-    if int(last_id) <= read_cursor(root):
-        return
-    p = os.path.join(pump_dir(root), "events.read")
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(str(int(last_id)) + "\n")
-    os.replace(tmp, p)
+    return wakes.mark_read(root, last_id)
 
 
 def suspend_job(root, st, job, reason):
-    """挂起单件：队列里留着，任务书内容没变就不再试（dispatch 里认指纹，改了自动解除）。"""
+    """挂起单件：队列里留着，任务书内容没变、闸要的文件（premise.md 这些）也没变就不再试；哪个变了自动解除（dispatch 里认）。"""
     brief = os.path.join(queue_dir(root), job, "brief.md")
-    st.setdefault("suspended", {})[job] = {"reason": reason, "hash": brief_hash(read_text(brief))}
+    st.setdefault("suspended", {})[job] = {"reason": reason, "hash": brief_hash(read_text(brief)), "files": gate_sig(root, job)}
 
 
 def emit(root, st, reason, action, job="", level="notify", step_mode=False):
     """要叫醒的事，只有一个出口。老泵：存状态后抛给顶层，进程打印退出。--step：先写成事件再抛，本轮的兜错按级别挂起单件或停试。"""
     if step_mode:
-        append_event(root, st, job, reason, action)
+        append_event(root, st, job, reason, action, level=level)
     else:
         save_state(root, st)
     wake(reason, action, job, level)
@@ -1002,18 +978,24 @@ def brief_hash(text):
 
 
 def find_author_engine(root, thing, st):
-    eng = st.get("author_engine", {}).get(thing, "")
-    if eng:
-        return eng
-    tally = os.path.join(root, "_tmp", "factory", "tally.jsonl")
-    for line in reversed(read_text(tally).splitlines()):
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if row.get("job") == thing and row.get("role") == "作者":
-            return row.get("engine", "")
-    return ""
+    """写过这条分支的工人（空格隔开的一组）：改动作者、tally 记录、out-* 目录、泵状态里查全，不只记最后一家。"""
+    return " ".join(quota.collect_authors(root, thing=thing, st=st))
+
+
+def author_names(root, thing, spec, st):
+    raw = []
+    for x in (spec.get("author") or "").split():
+        if x and x not in raw:
+            raw.append(x)
+    got = find_author_engine(root, thing, st)
+    if isinstance(got, (list, tuple)):
+        vals = got
+    else:
+        vals = (got or "").split()
+    for x in vals:
+        if x and x not in raw:
+            raw.append(x)
+    return raw
 
 
 def origin_host(root):
@@ -1029,15 +1011,8 @@ def origin_host(root):
 
 
 def avoided_engine(root, eng):
-    """这个项目的地址在 FAC_AVOID 里排掉了这家（带 @主机名的只对 origin 在那儿的项目生效）。"""
-    ohost = origin_host(root)
-    for p in os.environ.get("FAC_AVOID", "").split():
-        name, sep, host = p.partition("@")
-        if sep and (not ohost or host.lower() != ohost):
-            continue
-        if places.family(name) == places.family(eng):
-            return True
-    return False
+    """这个项目的地址在 FAC_AVOID 里排掉了这家。看法在 quota.avoided_engine 一处：fac next 的预览和泵同一个答案。"""
+    return quota.avoided_engine(root, eng)
 
 
 def fault_exclusions(st, job):
@@ -1080,25 +1055,78 @@ def known_families():
 def choose_engine(root, job, spec, st):
     role = spec.get("role", "")
     thing = thing_of(job)
-    author = spec.get("author") or find_author_engine(root, thing, st)
-    avoid = author if role in JUDGE_ROLES else ""
+    authors = author_names(root, thing, spec, st) if role in JUDGE_ROLES else []
+    avoid_fams = []
+    for a in authors:
+        f = places.family(a)
+        if f and f not in avoid_fams:
+            avoid_fams.append(f)
+    spec.pop("_named_switch", None)
     orig = spec.get("engine") or ""
-    if spec.get("type") == "返工" and author:
-        orig = author   # 返工回原作者那一家：它最清楚上一轮改到哪；冷却、FAC_AVOID 由下面照 beta 的规矩换
-    eng = orig
+    if spec.get("type") == "返工":
+        ae = (st.get("author_engine") or {}).get(thing) or ""
+        if not ae:
+            auths = author_names(root, thing, spec, st)
+            ae = auths[0] if auths else ""
+        if ae:
+            orig = ae   # 返工回原作者那一家：它最清楚上一轮改到哪；冷却、FAC_AVOID 由下面照 beta 的规矩换
+    reason = spec.get("engine_reason") or ""
+    named_reason = bool(orig and reason.strip())
+    only_that = "只有那家能做" in reason
     excluded = fault_exclusions(st, job)
-    bad_judge = bool(role in JUDGE_ROLES and eng and avoid and places.family(eng) == places.family(avoid))
-    if bad_judge or (eng and places.family(eng) in excluded):
-        eng = ""   # 验收审查写回作者那家、或这家已经判成工人的毛病：都换一家
-    if not eng or cooling(eng) or near_limit(root, eng) or avoided_engine(root, eng):
-        alt = pick_engine(root, role, avoid, spec.get("type_raw") or spec.get("type", ""), sorted(excluded))
-        if alt and places.family(alt) not in excluded:
-            eng = alt   # 写死的那家额度快用完/用完了、或者被 FAC_AVOID 排掉，先给别家；都没有才照写的
-        elif orig and not bad_judge and places.family(orig) not in excluded:
-            eng = orig
-        else:
-            eng = ""
-    return eng
+    resting = set(enginefault.resting_families().keys())
+    bad_judge = bool(role in JUDGE_ROLES and orig and places.family(orig) in avoid_fams)
+    ff = quota.free_failed_families(root, thing)
+    priority = bool(spec.get("front") or spec.get("priority_marked"))
+    # 带理由点名、理由是“只有那家能做”的等它恢复，不换（作者那家照样避开）
+    if orig and only_that and not bad_judge and not avoided_engine(root, orig):
+        return orig
+    hard = []
+    labels = []
+    if orig:
+        if bad_judge:
+            hard.append("作者家")
+            labels.append("作者家")
+        if avoided_engine(root, orig):
+            hard.append("FAC_AVOID")
+            labels.append("FAC_AVOID")
+        if places.family(orig) in excluded:
+            hard.append("工人故障")
+            labels.append("在歇" if places.family(orig) in resting else "工人故障")
+        if cooling(orig):
+            hard.append("额度")
+            if places.family(orig) not in excluded:
+                labels.append("额度用完")
+        if places.family(orig) in ff and quota.cost_of(orig) == "免费":
+            hard.append("免费做砸")
+            labels.append("免费做砸")
+        if not named_reason and near_limit(root, orig):
+            hard.append("最近限流")
+            labels.append("最近限流")
+        s = quota.quota_summary(quota.read_quota(orig))
+        if s and s["max_used"] >= quota.STOP_PCT:
+            hard.append("额度95")
+            labels.append("额度用完（95%）")
+        elif s and s["max_used"] >= quota.HIGH_PCT and not priority and not named_reason:
+            hard.append("额度85")
+            labels.append("额度快用完（85%）")
+    if orig and not hard:
+        # 带理由点名的只是最近限过流不换（只在真用完、故障、避开、免费做砸时才换）
+        return orig
+    alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(excluded), priority=priority,
+                      thing=thing, demote_free=sorted(ff), avoid=avoid_fams)
+    def remember(chosen):
+        if orig and chosen and chosen != orig:
+            why = "、".join(dict.fromkeys(labels)) or reason or "换人"
+            spec["_named_switch"] = {"named": orig, "to": chosen, "why": why}
+        return chosen
+    if alt and places.family(alt) not in excluded:
+        return remember(alt)
+    if orig and not bad_judge and places.family(orig) not in excluded and not avoided_engine(root, orig) \
+            and not (places.family(orig) in ff and quota.cost_of(orig) == "免费"):
+        if "额度95" not in hard:
+            return orig
+    return ""
 
 
 def wait_lease_registered(root, job, proc, seconds=3):
@@ -1177,6 +1205,8 @@ def launch(root, job, spec, st, children, step_mode=False):
     if enginefault.needs_trial(fam_eng) and not enginefault.start_trial(fam_eng, job, eng, root):
         print("派工：{} 这家歇够了，已有一件在试，{} 留在队列里等它出结果".format(fam_eng, job), flush=True)
         return False
+    if not tmp_root_ok(root):
+        emit(root, st, "工作树建不出", "本项目的 _tmp 是软链接或不在项目里（{}）：写工作树、删和拷回只碰项目里的真 _tmp，换成真目录再来".format(os.path.realpath(os.path.join(root, "_tmp"))), job=job, level="stop", step_mode=step_mode)
     role = spec["role"]
     thing = thing_of(job)
     # 头部点了名的树照用，不另建。点了名还去 _tmp/wt-<活名> 从主线新建一棵，审的就是空改动，照样能判 YES
@@ -1221,14 +1251,30 @@ def launch(root, job, spec, st, children, step_mode=False):
         env["FAC_HOST"] = spec["place"]
     if spec.get("author"):
         env["FAC_AUTHOR"] = spec["author"]
+    named_sw = dict(spec.get("_named_switch") or {})
+    if named_sw and named_sw.get("to") != eng:
+        named_sw = {}
     switch_note = switch_note_for(st, job, eng)
+    fault_first = (st.get("engine_faults", {}).get(job) or [{}])[0]
+    if not switch_note and named_sw:
+        switch_note = "点名 {}，换成 {}：{}".format(named_sw.get("named", ""), eng, named_sw.get("why", ""))
     if switch_note:
-        first = (st.get("engine_faults", {}).get(job) or [{}])[0]
-        env["FAC_SWITCHED_FROM"] = str(first.get("engine") or first.get("family") or "")
-        env["FAC_SWITCHED_FAMILY"] = str(first.get("family") or "")
-        env["FAC_SWITCH_WHY"] = str(first.get("kind") or "")
-        env["FAC_SWITCH_DETAIL"] = compact(str(first.get("detail") or ""), 120)
+        if fault_first.get("engine") or fault_first.get("family"):
+            env["FAC_SWITCHED_FROM"] = str(fault_first.get("engine") or fault_first.get("family") or "")
+            env["FAC_SWITCHED_FAMILY"] = str(fault_first.get("family") or "")
+            env["FAC_SWITCH_WHY"] = str(fault_first.get("kind") or "")
+            env["FAC_SWITCH_DETAIL"] = compact(str(fault_first.get("detail") or ""), 120)
+        elif named_sw:
+            env["FAC_SWITCHED_FROM"] = str(named_sw.get("named") or "")
+            env["FAC_SWITCHED_FAMILY"] = str(places.family(named_sw.get("named", "")) or "")
+            env["FAC_SWITCH_WHY"] = str(named_sw.get("why") or "")
+            env["FAC_SWITCH_DETAIL"] = compact(str(named_sw.get("why") or ""), 120)
     env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "0")
+    if role == "审查":   # 没出结论的自动重跑不算一轮：重跑那几次不让复审闸把这一轮挡在门外
+        _chk = ((st.get("checks") or {}).get(thing) or {}).get("steps") or {}
+        _st = _chk.get("审查") or {}
+        if int(_st.get("tries", 0) or 0) > 0:
+            env["FAC_MAX_REVIEWS"] = "999"
     placement = spec.get("_placement") or {}
     if placement.get("name"):
         env["FAC_PLACE_ONLY"] = placement["name"]
@@ -1247,11 +1293,15 @@ def launch(root, job, spec, st, children, step_mode=False):
     st["inflight"][job] = {"pid": 0, "proc_start": "", "launching": True, "engine": eng, "role": role,
                            "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src_orig),
                            "place": placement.get("name", ""), "place_type": placement.get("type", ""), "conn": placement.get("conn", ""),
-                           "group": placement.get("group", ""), "cpu": placement.get("cpu"), "mem": placement.get("mem")}
+                           "group": placement.get("group", ""), "cpu": placement.get("cpu"), "mem": placement.get("mem"),
+                           "author": spec.get("author", "")}
     if role in JUDGE_ROLES:
         st["inflight"][job]["author_done_at_start"] = st.get("author_done", {}).get(thing, 0)
     if role == "作者":
         st.setdefault("author_engine", {})[thing] = eng
+        ae = st.setdefault("author_engines", {}).setdefault(thing, [])
+        if eng not in ae:
+            ae.append(eng)
     if switch_note:
         st.setdefault("switch_note", {})[job] = {"note": switch_note, "t": time.time()}
     save_state(root, st)
@@ -1275,6 +1325,14 @@ def launch(root, job, spec, st, children, step_mode=False):
     if spec.get("engine_named") and not spec.get("engine"):
         note = "（任务书写了 {} 没写理由，按规矩挑了 {}）".format(spec["engine_named"], eng)
     print("派：{}（{}，{}） pid {}{}{}".format(job, eng, role, p.pid, note, "；" + switch_note if switch_note else ""), flush=True)
+    if named_sw:
+        why = str(fault_first.get("kind") or named_sw.get("why") or "")
+        action = "点名 {}，换成 {}：{}".format(named_sw.get("named", ""), eng, why)
+        if step_mode:
+            append_event(root, st, job, "换工人", action)
+        else:
+            defer_wake(st, "换工人", action, job=job)
+            save_state(root, st)
     wait_lease_registered(root, job, p)
     # 这一轮的令牌 fac run 已经写在 _tmp/factory/<活名>/round：记下来，收结果只认同一个令牌的 out 目录（read_outcome）
     try:
@@ -1340,7 +1398,7 @@ def log_since(root, job, offset):
 
 
 def compact(text, limit=500):
-    return " ".join((text or "").split())[-limit:]
+    return " ".join(placing.safe_text(text or "").split())[-limit:]
 
 
 def launch_rc(root, job):
@@ -1350,6 +1408,22 @@ def launch_rc(root, job):
         return int(txt)
     except (TypeError, ValueError):
         return None
+
+
+def worker_ran(root, job, outcome, since=0):
+    """这一轮工人真跑过吗：没被闸拦下（这次派起以后 fac 留了 blocked.txt），而且这一轮有自己的结果目录。
+    没真跑的（闸挡下、没起来、用法错）不算“免费的做砸”，不记 free-failed。"""
+    since = float(since or 0) - 1
+    try:
+        if os.path.getmtime(os.path.join(root, "_tmp", "factory", job, "blocked.txt")) >= since:
+            return False
+    except OSError:
+        pass
+    out = outcome.get("out") or ""
+    try:
+        return bool(out) and (os.path.getmtime(out) >= since or os.path.getmtime(os.path.join(out, "rc")) >= since)
+    except OSError:
+        return False
 
 
 def gate_excerpt(text):
@@ -1475,12 +1549,17 @@ def defer_wake(st, reason, action, job=""):
 
 
 def flush_deferred_wakes(root, st, step_mode):
+    """压到这一轮派完再说的事。要人处理的（登录失效）：老泵照旧一抛就退出。普通通知（换工人，判法在 wakes.is_notice 一处）：
+    --step 写进叫醒账；老泵只往日志打一行、接着跑（抛了泵就停在派活这一步，后面的活没人收）。"""
     rows = st.pop("deferred_wake", []) or []
     for x in rows:
+        reason, action, job = x.get("reason", ""), x.get("action", ""), x.get("job", "")
         if step_mode:
-            append_event(root, st, x.get("job", ""), x.get("reason", ""), x.get("action", ""))
+            append_event(root, st, job, reason, action)
+        elif wakes.is_notice({"job": job, "reason": reason, "action": action}):
+            print("{}：{}".format(placing.safe_text(reason), placing.safe_text(action)), flush=True)
         else:
-            emit(root, st, x.get("reason", ""), x.get("action", ""), job=x.get("job", ""), level="notify")
+            emit(root, st, reason, action, job=job, level="notify")
 
 
 def handle_engine_fault(root, st, job, info, outcome, fault, step_mode):
@@ -1532,6 +1611,723 @@ def wrapup_stuck(root, st, job):
         append_event(root, st, job, "收尾卡住", "{} 的工人 {} 分钟前就干完了，收尾一直没完：报告先看 {}；要放掉就停掉进程 {}".format(job, int(secs / 60), out, info.get("pid") or "（没记下）"))
 
 
+# ── 检查这一段全归工厂：作者交活，泵自己排审查、验收（改了界面加走查）、CI，几道都有结果只叫一次 ──
+
+
+def proj_config(root, key):
+    """项目 .factory/config 里的键（每行 KEY=VALUE，# 开头不算）；命令行带来的优先。"""
+    v = (os.environ.get(key) or "").strip()
+    if v:
+        return v
+    for line in read_text(os.path.join(root, ".factory", "config")).splitlines():
+        s = line.strip()
+        if s.startswith("#") or "=" not in s:
+            continue
+        k, _, val = s.partition("=")
+        if k.strip() == key:
+            return val.strip()
+    return ""
+
+
+def author_tree(root, thing):
+    return os.path.join(root, "_tmp", "wt-" + thing)
+
+
+def forge_of(root):
+    f = proj_config(root, "FAC_FORGE")
+    if f:
+        return f
+    return "github" if "github.com" in origin_host(root) else "custom"
+
+
+def has_ci(root, wt):
+    """项目有没有 CI：配了 FAC_CHECK（没接 GitHub 的项目在全新检出里跑它），或者接了 GitHub 而且提交里有工作流、或配了 FAC_CI_WORKFLOW。"""
+    if proj_config(root, "FAC_CHECK"):
+        return True
+    if forge_of(root) != "github":
+        return False
+    if proj_config(root, "FAC_CI_WORKFLOW"):
+        return True
+    try:
+        return any(x.endswith((".yml", ".yaml")) for x in os.listdir(os.path.join(wt, ".github", "workflows")))
+    except OSError:
+        return False
+
+
+def ci_prefix(root):
+    """临时检查分支的前缀：项目 .factory/config 的 FAC_CI_PREFIX，缺省 fac-check/；没写尾斜杠补一个。"""
+    p = proj_config(root, "FAC_CI_PREFIX") or CI_CHECK_PREFIX
+    p = p.strip()
+    if not p:
+        p = CI_CHECK_PREFIX
+    if not p.endswith("/"):
+        p += "/"
+    return p
+
+
+def auto_ci_why(root, wt):
+    """要不要自动跑 CI 那道：返回 (要不要, 为什么跳过)。项目写了 FAC_AUTO_CI=off 一律不跑；
+    项目合并本来就要 CI（.factory/land 或 FAC_CHECK 用到 CI，或者接了 GitHub 有工作流/FAC_CI_WORKFLOW）才跑，别给没要 CI 的私有仓库白花分钟数。"""
+    off = proj_config(root, "FAC_AUTO_CI").strip().lower()
+    if off in ("off", "0", "no", "false"):
+        return False, "项目 .factory/config 写了 FAC_AUTO_CI={}，不跑 CI".format(off)
+    land = os.path.isfile(os.path.join(root, ".factory", "land"))
+    check = bool(proj_config(root, "FAC_CHECK"))
+    github = forge_of(root) == "github"
+    wf = bool(proj_config(root, "FAC_CI_WORKFLOW"))
+    wfs = False
+    if github:
+        try:
+            wfs = any(x.endswith((".yml", ".yaml")) for x in os.listdir(os.path.join(wt, ".github", "workflows")))
+        except OSError:
+            wfs = False
+    if not (land or check or (github and (wf or wfs))):
+        return False, "项目合并不用 CI：没有 .factory/land、没配 FAC_CHECK，也没有 GitHub 工作流"
+    if not has_ci(root, wt):
+        return False, "项目没有 CI：没接 GitHub、没有工作流、也没配 FAC_CHECK"
+    return True, ""
+
+
+def author_of(root, st, thing, job=""):
+    """这件活的作者是哪家：派工账记的引擎名；主控自己改的写“主会话”。验收、审查的头部“改动作者”要用。"""
+    eng = (st.get("author_engine") or {}).get(thing) or find_author_engine(root, thing, st)
+    if not eng and job:
+        info = (st.get("inflight") or {}).get(job) or {}
+        eng = info.get("engine", "")
+    return eng or "主会话"
+
+
+def step_of(job):
+    """这道检查是哪一步：审查、验收、走查；CI 那道是 ci。"""
+    for step, suf in SUFFIX_OF.items():
+        if job.endswith(suf):
+            return "ci" if step == "CI" else step
+    return "验收" if job.endswith("-accept") else ("审查" if job.endswith("-review") else "")
+
+
+def owner_of(job):
+    """这件活属于哪件事：连 CI 那道（<活>-ci）一起算。"""
+    return job[:-len(SUFFIX_OF["CI"])] if job.endswith(SUFFIX_OF["CI"]) else thing_of(job)
+
+
+def head_value(text, key):
+    m = re.search(r"(?m)^{}：(.*)$".format(key), text)
+    return m.group(1).strip() if m else ""
+
+
+def map_lines(root, files, limit=30):
+    """功能地图（.agents/skills/*/features/*.md）里和改动文件碰到的行：改动路径里的词出现在这一行，或者和地图文件同名。"""
+    words = set()
+    for f in files:
+        words.update(p.lower() for p in re.split(r"[^0-9A-Za-z\u4e00-\u9fff]+", f) if len(p) >= 3 and not p.isdigit())
+    out = []
+    for p in sorted(glob.glob(os.path.join(root, ".agents", "skills", "*", "features", "*.md"))):
+        same = os.path.splitext(os.path.basename(p))[0].lower() in words
+        for no, line in enumerate(read_text(p).splitlines(), 1):
+            low = line.lower()
+            if line.strip() and (same and line.startswith("#") or any(w in low for w in words)):
+                out.append("{}:{} {}".format(os.path.relpath(p, root), no, line.strip()[:120]))
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def gen_brief(root, thing, step, brief, files, wt, out, ui, author=""):
+    """工厂生成的审查、验收、走查任务书：头部照作者任务书的资源和时限，正文是作者任务书的判据、功能地图碰到的行、改动文件。
+    和主控手写的任务书一样过得了 fac add / fac accept 的闸：需要：二选一、照样要能用的、改动作者、作者工作树都在。"""
+    try:
+        crits = forms.parse_criteria_text(brief)
+    except ValueError:
+        crits = []
+    judge = step in ("验收", "走查")
+    lines = ["角色：{}".format("验收" if step == "走查" else step), "作者工作树：" + os.path.relpath(wt, root),
+             "改动作者：" + (author or "主会话"),
+             "资源：" + (head_value(brief, "资源") or "cpu=0.5 mem=1")]
+    if judge:
+        lines.append("需要：" + ("界面验收" if step == "走查" or ui else "无界面"))
+    lines += ["时限：" + (head_value(brief, "时限") or "30 分钟"), "", "# {}：{}".format(step, thing),
+              "验的是 {} 这一轮的改动，在 {} 上（分支 factory/{}）。作者报告在 {}。作者自己交的 PASS 只说明可以送检，不抵这一道。".format(
+                  thing, os.path.relpath(wt, root), thing, out or "（没有 out 目录）"), "", "## 判据"]
+    lines += ["- {} [{}] {} → {}".format(c["id"], c["kind"], c["how"], c["expect"]) for c in crits] or [
+        "- A1 [人看] 照作者任务书要做的事，在 {} 上逐条用一遍 → 任务书写的每条期望都看到了".format(os.path.relpath(wt, root))]
+    maps = map_lines(root, files)
+    lines += ["", "## 功能地图碰到的行"] + (["- " + x for x in maps] or ["- 这一轮的改动没碰到功能地图"])
+    lines += ["", "## 改了哪些文件"] + (["- " + f for f in files[:60]] or ["- 没取到（按 origin/主线到 HEAD 的差）"])
+    if judge:
+        lines += ["", "## 照样要能用的", "没有收紧：作者没说要收紧什么。逐条对功能地图核，有收紧的写进问题里"]
+    return "\n".join(lines) + "\n"
+
+
+def plan_checks(root, st, thing, job, outcome, wt):
+    """作者交活，工厂接着排：审查、验收必有；改了界面的加走查；项目有 CI 的加 CI（没有的跳过并写明）。
+    主控事先写好的（作者队列目录里的 review.md/accept.md/walk.md、已经排着的同名活）照用；缺的由作者任务书的判据、功能地图碰到的行、改动文件生成。"""
+    wt = wt or author_tree(root, thing)
+    brief = read_text(os.path.join(root, "_tmp", "factory", job, "brief.md"))
+    try:
+        files = forms.changed_files(wt, "origin/" + (os.environ.get("FAC_BASE", "main")))
+    except Exception:
+        files = []
+    ui = any(UI_FILE_RE.search(f) for f in files) or bool(re.search(r"(?m)^需要：.*界面", brief))
+    author = author_of(root, st, thing, job)
+    plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False,
+            "auto": proj_config(root, "FAC_AUTO_REWORK").lower() == "on" and not (st.get("auto_rework") or {}).get(thing)}
+    st.setdefault("checks", {})[thing] = plan
+    queued = scan_queue(root)
+    for step in CHECK_STEPS:
+        names = [thing + SUFFIX_OF[step]] + ({"审查": [thing + "-review"], "验收": [thing + "-accept"]}.get(step) or [])
+        x = plan["steps"][step] = {"job": names[0], "status": "", "tries": 0, "source": ""}
+        if step == "CI":
+            want, why = auto_ci_why(root, wt)
+            if not want:
+                x.update({"status": "SKIP", "why": why})
+            continue
+        if step == "走查" and not ui:
+            x.update({"status": "SKIP", "why": "这一轮没改界面"})
+            continue
+        pre = next((n for n in names if n in queued), "")
+        if pre:
+            x.update({"job": pre, "source": "队列里已有的"})
+            continue
+        own = os.path.join(queue_dir(root), thing, PRE_WRITTEN[step])
+        if os.path.isfile(own):
+            text = read_text(own)
+            if "角色：" not in text:
+                text = "角色：{}\n".format(step) + text
+            x["source"] = "主控写好的"
+        else:
+            text = gen_brief(root, thing, step, brief, files, wt, plan["author_out"], ui, author)
+            x["source"] = "工厂生成"
+        enqueue(root, names[0], text)
+    return plan
+
+
+def ensure_plan(root, st, thing):
+    """这件活的检查表：作者交活时排下的。没有的（作者活是主会话自己派的、或升级前交的）按现在看得见的几道补一张。"""
+    plan = (st.get("checks") or {}).get(thing)
+    if plan:
+        return plan
+    plan = {"steps": {}, "author_job": thing, "files": [], "said": False, "auto": False}
+    st.setdefault("checks", {})[thing] = plan
+    queued = scan_queue(root)
+    for step in CHECK_STEPS[:3]:
+        name = thing + SUFFIX_OF[step]
+        if name in queued or os.path.isdir(os.path.join(root, "_tmp", "factory", name)):
+            plan["steps"][step] = {"job": name, "status": "", "tries": 0, "source": "队列里已有的"}
+    rp = os.path.join(root, "_tmp", "factory", thing + SUFFIX_OF["CI"], "out-ci", forms.RESULT_NAME)
+    if os.path.isfile(rp):
+        _rc, status = forms.result_status(rp)
+        plan["steps"]["CI"] = {"job": thing + SUFFIX_OF["CI"], "status": status or "BLOCKED", "tries": 0, "out": os.path.dirname(rp)}
+    return plan
+
+
+PROBLEM_RE = re.compile(r"问题|没过|未过|不对|应该|建议|缺|错了|失败|不通过")
+
+
+def prose_problems(out, limit=20):
+    """结果表里没有结构化的问题时，从报告正文里挑写着问题的行（结论行、代码块和引用里的不算）。"""
+    rows, fence = [], False
+    for line in read_text(os.path.join(out or "", "stdout.txt")).splitlines():
+        s = line.strip()
+        if s.startswith(("```", "~~~")):
+            fence = not fence
+            continue
+        if fence or not s or s.startswith(("结论", "轮次", "体检", ">")):
+            continue
+        if PROBLEM_RE.search(s) and s not in rows:
+            rows.append(s[:200])
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def step_result(root, role, outcome, acc):
+    """这一道的结论，只从 out 目录的 result.json 读（forms.py 一处认）。作者自己交的表不算：这里读的是审查、验收人自己的。
+    PASS 往下走；FAIL 进合并结论；没写结论、证据没拉回、令牌不对、老式报告的“判不了”都是 ENV（自动重跑）；
+    BLOCKED 只认工人用结果表明确交的（任务书矛盾、要决定、要登录、要花钱），马上叫人。"""
+    out = outcome.get("out") or ""
+    r = {"status": "", "why": "", "findings": [], "problems": [], "block": False, "evidence": "", "out": out}
+    res = {}
+    rp = os.path.join(out, forms.RESULT_NAME) if out else ""
+    if rp:
+        _rc, r["status"] = forms.result_status(rp)
+        res, _err = forms.load_json_file(rp)
+        if not isinstance(res, dict):
+            res = {}
+    source = res.get("source") or ""
+    if res.get("why"):
+        r["why"] = compact(str(res["why"]), 200)
+    for f in res.get("findings") or []:
+        if isinstance(f, dict) and f.get("what"):
+            r["findings"].append(f)
+            if f.get("severity") == "阻断":
+                r["block"] = True   # 判了阻断问题：其余没开工的不再开工
+    if not r["findings"]:
+        r["problems"] = prose_problems(out)
+    if role == "验收":
+        if acc:
+            r["evidence"] = acc["record"].get("evidence", "")
+            detail = acc["file"].get("detail") or ""
+            if detail and detail not in r["problems"]:
+                r["problems"].insert(0, detail)
+            if not r["status"]:
+                if acc["mapped"] == "YES":
+                    r["status"] = "PASS"
+                elif acc["mapped"] == "NO":
+                    r["status"] = "FAIL"
+                else:
+                    r["status"] = "ENV"
+                    r["why"] = "判了 INCONCLUSIVE：{}".format(detail or "理由写在 verdict")
+            elif r["status"] == "BLOCKED" and source != "form" and source != "factory":
+                r["status"] = "ENV"   # 旧散文兜底的“判不了”：证据没拉回、没写结论、令牌不对，自动重跑
+                r["why"] = "判了 INCONCLUSIVE：{}".format(detail or "没写出能认的结论")
+            elif acc["mapped"] == "NO" and r["status"] not in ("FAIL", "BLOCKED"):
+                r["status"] = "FAIL"
+            if r["status"] == "PASS":
+                try:
+                    evn = int(acc["record"].get("evidence_n") or 0)
+                except (TypeError, ValueError):
+                    evn = 0
+                if evn < 1:
+                    r["status"] = "ENV"
+                    r["why"] = "验收没交证据（证据 0 份），自动重跑"
+        elif r["status"] == "BLOCKED" and source not in ("form", "factory"):
+            r["status"] = "ENV"
+            r["why"] = r["why"] or "验收收尾没写下能认的结论：证据没拉回，或没写出结论"
+    if r["status"] == "BLOCKED" and source not in ("form", "factory"):
+        r["status"] = "ENV"   # 老式报告里的“判不了”就是没写结论：重跑，不叫人
+        if not r["why"] or "旧散文报告兜底" in r["why"]:
+            r["why"] = "报告里没写能认的结论"
+    elif not r["status"]:
+        r["status"] = "ENV"
+        r["why"] = r["why"] or "没交结果表，报告里也没写结论"
+    if r["status"] == "FAIL" and not r["why"]:
+        r["why"] = "结果表 FAIL" if res.get("status") == "FAIL" else "判了 NO"
+    if r["status"] == "ENV" and not r["why"]:
+        r["why"] = "没写出能认的结论"
+    fw = form_wake_for(outcome) if source == "form" else None
+    if fw:
+        r["conflict"] = fw.get("conflict") or ""
+        r["next"] = fw.get("next") or ""
+        if r["status"] in ("FAIL", "BLOCKED", "ENV") and fw.get("summary"):
+            why = "结果表结论 {}：{}".format(fw.get("status") or r["status"], fw["summary"])
+            if fw.get("next"):
+                why += "；下一步：" + fw["next"]
+            if r["status"] == "ENV" and "验收没交证据" in (r.get("why") or ""):
+                why = r["why"]
+            r["why"] = compact(why, 500)
+    return r
+
+def holds_of(root, thing):
+    """这件事还挂着什么条件（fac hold 记的，按分支键 factory-<活名>）。"""
+    p = os.path.join(root, "_tmp", "factory", "holds", "factory-" + thing)
+    try:
+        return [x.strip() for x in read_text(p).splitlines() if x.strip() and not x.startswith("#")][:5]
+    except OSError:
+        return []
+
+
+def describe_step(step, x):
+    s = x.get("status")
+    if s == "PASS":
+        return "过" + ("（{}）".format(x["conflict"]) if x.get("conflict") else "")
+    if s == "FAIL":
+        return "没过" + ("（{}）".format(x.get("why")) if x.get("why") else "")
+    if s == "BLOCKED":
+        return "卡住（{}）".format(x.get("why") or "要人决定")
+    if s == "SKIP":
+        return "跳过（{}）".format(x.get("why") or "")
+    if s == "STOPPED":
+        return "没开工（另一道已经判了阻断，不再开工）"
+    return "没出结果"
+
+
+def write_rework(root, st, thing, plan):
+    """把几道没过的问题去重合成一份返工任务书草稿（作者任务书的头部照抄，正文只有没过的问题、上一轮改了什么、证据在哪、原判据）。
+    返回 (任务书正文, 草稿路径)。主控看完改两笔就能放进队列。"""
+    src = os.path.join(root, "_tmp", "factory", plan.get("author_job") or thing, "brief.md")
+    brief = read_text(src)
+    n = int((st.get("rounds") or {}).get(thing, 0))
+    lines = ["角色：作者", "工作树：" + os.path.relpath(author_tree(root, thing), root),
+             "资源：" + (head_value(brief, "资源") or "cpu=0.5 mem=1"), "时限：" + (head_value(brief, "时限") or "60 分钟"), "",
+             "# 返工：{}（第 {} 轮没过）".format(thing, n),
+             "上一轮审查、验收、CI 里有没过的，几道的问题去重合成这一份。只修下面列的，别的不动；修完照下面的判据自己先过一遍，再交活。", "", "## 没过的问题"]
+    seen = {}
+    for step in CHECK_STEPS:
+        x = (plan.get("steps") or {}).get(step) or {}
+        if x.get("status") not in ("FAIL", "BLOCKED"):
+            continue
+        rows = ["{} [{}] {}：{}；应该：{}".format(f.get("id") or "", f.get("severity") or "", f.get("where") or "", f.get("what") or "", f.get("expect") or "")
+                for f in x.get("findings") or [] if isinstance(f, dict)]
+        rows += [str(p) for p in x.get("problems") or [] if p]
+        if not rows:
+            rows = [x.get("why") or "{}没过，理由看证据".format(step)]
+        for row in rows:
+            key = re.sub(r"[\s，。；:：,.;*`\-（）()\[\]]+", "", row).lower()[:160]
+            where = re.sub(r"\W+", "", str(row).split("：", 1)[0]).lower()
+            k = key or where
+            if k in seen:
+                if step not in seen[k]["steps"]:
+                    seen[k]["steps"].append(step)
+                continue
+            seen[k] = {"row": row, "step": step, "ev": x.get("evidence") or x.get("out") or "", "steps": [step]}
+    for v in seen.values():
+        both = "（{}都提到）".format("、".join(v["steps"])) if len(v["steps"]) > 1 else ""
+        lines.append("- {}：{}{}（证据 {}）".format(v["step"], v["row"], both, v["ev"] or "见下面的证据在哪"))
+    files = plan.get("files") or []
+    lines += ["", "## 上一轮改了什么"] + (["- " + f for f in files[:60]] or ["- 没取到"])
+    lines += ["", "## 证据在哪"] + ["- {}：{}".format(s, plan["steps"][s].get("evidence") or plan["steps"][s].get("out"))
+                                   for s in CHECK_STEPS if s in plan["steps"] and (plan["steps"][s].get("out") or plan["steps"][s].get("evidence"))]
+    crits = [l.strip() for l in brief.splitlines() if forms.CRITERION_RE.match(l.strip())]
+    if crits:
+        lines += ["", "## 判据"] + crits
+    lines += ["", "原任务书在 {}，做法照它。".format(os.path.relpath(src, root))]
+    text = "\n".join(lines) + "\n"
+    path = os.path.join(root, "_tmp", "factory", thing, "rework-{}.md".format(max(n, 1)))
+    forms.atomic_write(path, text)
+    return text, path
+
+
+def idle_tail(root, st, thing):
+    """这次结论之后项目里没别的活了：“队列空了”并在这一句的末尾说一声，不单独叫。"""
+    queue = [n for n in scan_queue(root) if owner_of(n) != thing]
+    busy = [j for j in (st.get("inflight") or {}) if owner_of(j) != thing]
+    if queue or busy:
+        return ""
+    st["_idle_noted"] = True
+    return "。队列空了：资源空着，写下一批任务书进 .factory/queue/"
+
+
+def conclude(root, st, thing, step_mode):
+    """几道都有结果后只叫一次。全过：“可以合了”，改了什么、各道结果、证据在哪、还挂着什么条件、要敲的一条命令。
+    有没过的：“要返工”，几道的问题去重合成一份写好的返工任务书草稿，不自动返工（.factory/config 写 FAC_AUTO_REWORK=on 的照旧自动）。
+    某一道判了阻断问题：其余还没开工的不再开工，直接出结论；在跑的等它跑完。BLOCKED 马上叫人。"""
+    plan = (st.get("checks") or {}).get(thing)
+    if not plan or plan.get("said"):
+        return False
+    steps = plan["steps"]
+    infl = st.get("inflight") or {}
+    blocked = [s for s, x in steps.items() if x.get("status") == "BLOCKED"]
+    hard = [s for s, x in steps.items() if x.get("status") == "FAIL" and x.get("block")]
+    pending = [s for s, x in steps.items() if x.get("status", "") == ""]
+    if pending and not blocked and not hard:
+        return False   # 还有道没出结果，等着
+    if pending:
+        queue = scan_queue(root)
+        for s in list(pending):
+            x = steps[s]
+            if x["job"] in infl:
+                continue
+            if x["job"] in queue:
+                dequeue(root, x["job"])
+            x["status"] = "STOPPED"
+            pending.remove(s)
+        if pending:
+            return False   # 还在跑的等它跑完再出结论（不管是不是已经有人判了阻断）
+    plan["said"] = True
+    order = [s for s in CHECK_STEPS if s in steps]
+    results = "；".join("{} {}".format(s, describe_step(s, steps[s])) for s in order)
+    evid = "；".join("{} {}".format(s, steps[s].get("evidence") or steps[s].get("out") or "（没有证据目录）") for s in order if steps[s].get("status") == "PASS")
+    evid_all = "；".join("{} {}".format(s, steps[s].get("evidence") or steps[s].get("out") or "（没有证据目录）") for s in order if steps[s].get("out") or steps[s].get("evidence"))
+    failed = [s for s in order if steps[s].get("status") == "FAIL"]
+    tail = idle_tail(root, st, thing)
+    if not failed and not blocked:
+        append_ready(root, thing)
+        wt = author_tree(root, thing)
+        try:
+            p = subprocess.run(["git", "-C", wt, "log", "-1", "--format=%s", "origin/{}..HEAD".format(os.environ.get("FAC_BASE", "main"))],
+                               capture_output=True, text=True, timeout=10)
+            title = re.sub(r"[\"`$\\]", "", " ".join((p.stdout or "").split()))[:60]
+        except (OSError, subprocess.TimeoutExpired):
+            title = ""
+        files = plan.get("files") or []
+        what = "改了 {} 个文件：{}{}".format(len(files), "、".join(files[:8]), "…" if len(files) > 8 else "") if files else "改动文件没取到，看作者报告"
+        holds = holds_of(root, thing)
+        body = os.path.join(root, "_tmp", "factory", thing, "merge-body.md")
+        forms.atomic_write(body, "# {}\n\n{}\n\n各道结果：{}\n\n证据：{}\n".format(title or thing, what, results, evid_all))
+        emit(root, st, "可以合了", "{} 的检查都过了，等你合并。改了什么：{}；各道结果：{}；证据在：{}；还挂着的条件：{}；要敲的一条命令：fac land {} \"{}\" {}{}".format(
+            thing, what, results, evid_all or "（没有证据目录）", "、".join(holds) if holds else "没有",
+            os.path.relpath(wt, root), title or thing, os.path.relpath(body, root), tail), job=thing, level="notify", step_mode=step_mode)
+        print("收：{} 几道都过了，进待合并".format(thing), flush=True)
+        return True
+    evid_all = evid_all or "（没有证据目录）"
+    if not failed:
+        emit(root, st, "要决定", "{} 有检查卡住了，要人处理（任务书矛盾、要决定、要登录、要花钱这类）：{}。处理完把 .factory/queue/<活名>/brief.md 改好重新入队，再起泵。证据在：{}{}".format(
+            thing, results, evid_all, tail), job=thing, level="notify", step_mode=step_mode)
+        return True
+    rounds = st.setdefault("rounds", {})
+    rounds[thing] = rounds.get(thing, 0) + 1
+    text, draft = write_rework(root, st, thing, plan)
+    if plan.get("auto") and rounds[thing] < 3:
+        st.setdefault("auto_rework", {})[thing] = {"hash": brief_hash(text), "round": rounds[thing]}
+        enqueue(root, thing, text)
+        print("收：{} 要返工（{}），FAC_AUTO_REWORK=on：返工任务书已自动入队（第 {} 轮），不叫醒".format(thing, results, rounds[thing]), flush=True)
+        save_state(root, st)
+        return True
+    extra = "{} 第 3 轮还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派。".format(thing) if rounds[thing] >= 3 else ""
+    emit(root, st, "要返工", "{}{} 要返工（{}）。几道的问题已去重合成一份返工任务书草稿：{}，看完改两笔放进队列：cp {} .factory/queue/{}/brief.md，再起泵；不自动返工。证据在：{}{}".format(
+        extra, thing, results, os.path.relpath(draft, root), os.path.relpath(draft, root), thing, evid_all, tail), job=thing, level="notify", step_mode=step_mode)
+    return True
+
+
+def gate_sig(root, job):
+    """闸要的文件现在的样子（共同前提 premise.md、目标的 goal.md、方案这几份）：补上了、改过了，挂起自动解除，不用再改任务书。"""
+    thing = thing_of(job)
+    paths = [os.path.join(root, "_tmp", "factory", thing, "premise.md")]
+    paths += sorted(glob.glob(os.path.join(root, ".factory", "*.md")) + glob.glob(os.path.join(root, ".factory", "plan", "*.md")))[:40]
+    return "|".join("{}:{}".format(os.path.relpath(p, root), brief_hash(read_text(p))[:12] if os.path.isfile(p) else "-") for p in paths)
+
+
+def launch_ci(root, st, step_mode=False):
+    """CI 道没有工人、不进队列：作者交活排上以后由泵自己起一个进程（pump.py --ci），推临时检查分支、等结果、删分支，写一份同样的 result.json。"""
+    for thing in sorted(st.get("checks") or {}):
+        plan = st["checks"][thing]
+        x = (plan.get("steps") or {}).get("CI")
+        if not x or plan.get("said") or x.get("status", "done") != "":
+            continue
+        job = x["job"]
+        if job in (st.get("inflight") or {}):
+            continue
+        logf = os.path.join(pump_dir(root), job + ".log")
+        rcfile = os.path.join(pump_dir(root), job + ".fac-rc")
+        try:
+            os.unlink(rcfile)
+        except OSError:
+            pass
+        env = dict(os.environ)
+        env["FAC_PUMP_RC"] = rcfile
+        st.setdefault("inflight", {})[job] = {"pid": 0, "proc_start": "", "launching": True, "engine": "", "role": "CI", "ci": True, "thing": thing,
+                                               "started": time.time(), "worktree": author_tree(root, thing), "log_offset": 0, "brief_hash": ""}
+        save_state(root, st)
+        try:
+            with open(logf, "ab") as lf:
+                p = subprocess.Popen(["bash", "-c", '"$@"; rc=$?; printf "%s\\n" "$rc" > "$FAC_PUMP_RC" 2>/dev/null; exit "$rc"', "fac-pump-ci",
+                                      sys.executable, os.path.abspath(__file__), "--ci", root, thing, "--root", root], cwd=root, stdout=lf, stderr=subprocess.STDOUT,
+                                     stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        except OSError as e:
+            st["inflight"].pop(job, None)
+            x.update({"status": "BLOCKED", "why": "CI 那道起不来：{}".format(compact(str(e), 120))})
+            save_state(root, st)
+            continue
+        dispatch.children[p.pid] = p
+        st["inflight"][job].update({"pid": p.pid, "proc_start": placing.process_start(p.pid)})
+        st["inflight"][job].pop("launching", None)
+        x["status"] = ""   # 在跑：inflight 里有它，conclude 等它
+        save_state(root, st)
+        print("派：{}（CI，临时检查分支） pid {}".format(job, p.pid), flush=True)
+
+
+def finalize_ci(root, st, job, info, step_mode=False):
+    """CI 那道跑完了：结果只认它写的 result.json。没跑成（推不上去、排队被取消、没等到）自动重跑最多 2 次。"""
+    thing = info.get("thing") or owner_of(job)
+    out = os.path.join(root, "_tmp", "factory", job, "out-ci")
+    _rc, status = forms.result_status(os.path.join(out, forms.RESULT_NAME))
+    res, _err = forms.load_json_file(os.path.join(out, forms.RESULT_NAME))
+    if not isinstance(res, dict):
+        res = {}
+    plan = (st.get("checks") or {}).get(thing)
+    x = (plan or {}).get("steps", {}).get("CI")
+    if x is None:
+        print("收：{}（CI）没有检查表，不接下一步".format(job), flush=True)
+        return
+    x["out"] = out
+    if status in ("PASS", "FAIL", "SKIP"):
+        x.update({"status": status, "why": compact(str(res.get("why") or ""), 200), "findings": res.get("findings") or [],
+                  "problems": ["{}".format(f.get("where")) for f in res.get("findings") or [] if isinstance(f, dict)]})
+        print("收：{}（CI）{}".format(job, status), flush=True)
+    else:
+        x["tries"] = int(x.get("tries", 0)) + 1
+        if x["tries"] <= AUTO_RETRIES:
+            x["status"] = ""
+            print("收：{}（CI）没跑成（{}），自动重跑第 {} 次，不叫醒".format(job, compact(str(res.get("why") or "没留下结果表"), 120), x["tries"]), flush=True)
+            save_state(root, st)
+            return
+        x.update({"status": "BLOCKED", "why": "CI 连 {} 次没跑成：{}".format(x["tries"], compact(str(res.get("why") or "没留下结果表"), 120))})
+    save_state(root, st)
+    conclude(root, st, thing, step_mode)
+
+
+def ci_gh(root, args, timeout=90):
+    try:
+        p = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=timeout, cwd=root)
+    except (OSError, subprocess.TimeoutExpired):
+        return 2, ""
+    return p.returncode, (p.stdout or "").strip()
+
+
+def ci_write(out, job, round_id, sha, status, why, notes, findings, rc):
+    """CI 道没有工人：工厂写一份和工人同样的结果表（格式在 forms.py，source 是 factory）。"""
+    res = {"v": forms.RESULT_V, "job": job, "step": "ci", "round": round_id, "commit": sha, "status": status, "items": [], "findings": findings,
+           "why": why, "notes": notes or "", "files": [], "source": "factory", "valid": True, "errors": [], "mismatches": [],
+           "machine": {"recorded_by": "factory ci", "commit": sha, "tree": "", "at": forms.utcnow()},
+           "controller": {"collected_at": forms.utcnow(), "commit": sha, "tree": "", "files": [], "worker_rc": rc, "base": ""}}
+    forms.atomic_write(os.path.join(out, forms.RESULT_NAME), forms.canonical(res) + "\n")
+    forms.atomic_write(os.path.join(out, "rc"), str(rc) + "\n")
+    forms.atomic_write(os.path.join(out, "round"), round_id + "\n")
+    forms.atomic_write(os.path.join(out, "stdout.txt"), "CI：{}\n{}\n".format(status, why))
+
+
+def ci_env_float(name, default):
+    v = (os.environ.get(name) or "").strip()
+    try:
+        return float(v) if v else float(default)
+    except ValueError:
+        return float(default)
+
+
+def ci_main(root, thing):
+    """CI 那道：把作者工作树的 HEAD 推到一条临时检查分支（前缀 FAC_CI_PREFIX，缺省 fac-check/；只给 CI 用，跑完删，不碰主线、不建合并请求），
+    等结果，删分支。同一条红了先重跑没过的那一片一次；一步没跑就被取消（排队超时）算没跑，自动重跑最多 2 次。
+    推上去 3 分钟还看不到一趟在跑的，记“CI 没触发”（要工作流放行哪种分支名），不算绿、不干等。进度记在 ci.json，中途被杀重起接着等，不重推。
+    结果写成 out-ci/result.json，和工人交的一个格式（source=factory，forms.py 认）。"""
+    job = thing + SUFFIX_OF["CI"]
+    fd = os.path.join(root, "_tmp", "factory", job)
+    out = os.path.join(fd, "out-ci")
+    os.makedirs(out, exist_ok=True)
+    wt = author_tree(root, thing)
+    sp = os.path.join(fd, "ci.json")
+    st, _err = forms.load_json_file(sp)
+    if not isinstance(st, dict):
+        st = {}
+    round_id, sha, br, pushed = "", "", "", False
+    try:
+        os.unlink(os.path.join(out, forms.RESULT_NAME))   # 上一次没跑成留下的表先拿掉，收的时候只认这一次的
+    except OSError:
+        pass
+
+    def save():
+        forms.atomic_write(sp, forms.canonical(st) + "\n")
+
+    def finish(status, why, notes="", findings=None, rc=0):
+        why = compact(why, 200)
+        if pushed:
+            try:
+                p = subprocess.run(["git", "-C", wt, "push", "-q", "origin", "--delete", br], capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                p = None
+            if p is None or p.returncode != 0:
+                notes = (notes + "；" if notes else "") + "临时分支 {} 没删掉：git -C {} push origin --delete {}".format(br, wt, br)
+        ci_write(out, job, round_id, sha, status, why, notes, findings or [], rc)
+        st["done"] = status
+        save()
+        print("CI：{} {}".format(status, why), flush=True)
+        return rc
+
+    try:
+        p = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=20)
+        sha = (p.stdout or "").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        sha = ""
+    if not forms.hexok(sha):
+        return finish("ENV", "取不到 {} 的提交号".format(wt), rc=3)
+    round_id = "ci-" + sha[:12]
+    pref = ci_prefix(root)
+    if st.get("sha") != sha:
+        st = {"sha": sha}
+    if st.get("prefix") != pref and (not st.get("branch") or not st["branch"].startswith(pref)):
+        st["branch"] = ""
+    br = st.get("branch") or "{}{}-{}".format(pref, thing, sha[:8])
+    st.update({"sha": sha, "branch": br, "prefix": pref, "done": ""})
+    save()
+    forge, check, wf = forge_of(root), proj_config(root, "FAC_CHECK"), proj_config(root, "FAC_CI_WORKFLOW")
+    if forge != "github" or (not wf and not has_ci(root, wt)):
+        if not check:
+            return finish("SKIP", "项目没有 CI：没接 GitHub、没有工作流、也没配 FAC_CHECK，跳过")
+        g = os.path.join(root, "_tmp", "wt-cicheck-" + thing)
+        subprocess.run(["git", "-C", root, "worktree", "add", "-q", "--detach", g, sha], capture_output=True, timeout=120)
+        try:
+            if os.path.isdir(g):
+                p = subprocess.run(["bash", "-euo", "pipefail", "-c", check], cwd=g, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800)
+                rc, log = p.returncode, p.stdout.decode("utf-8", "replace")
+            else:
+                rc, log = 2, "全新检出建不出"
+        finally:
+            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", g], capture_output=True, timeout=120)
+        forms.atomic_write(os.path.join(out, "check.log"), log[-40000:])
+        return finish("PASS" if rc == 0 else "FAIL", "FAC_CHECK 退出 {}".format(rc) if rc else "FAC_CHECK 过了", "日志在 {}/check.log".format(os.path.relpath(out, root)),
+                      [] if rc == 0 else [{"id": "F1", "criterion": "", "severity": "中", "category": "逻辑", "where": "FAC_CHECK", "what": compact(log[-1500:], 600), "expect": "全量检查要过"}])
+    try:
+        p = subprocess.run(["git", "-C", wt, "push", "-q", "-f", "origin", "HEAD:refs/heads/" + br], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        p = None
+    if p is None or p.returncode != 0:
+        return finish("ENV", "临时检查分支 {} 推不上去：{}".format(br, compact((p.stderr if p else "") or "push 没跑完", 160)), rc=3)
+    pushed = True
+    note = ""
+    if wf and ci_gh(root, ["workflow", "run", wf, "--ref", br])[0] != 0:
+        note = "工作流 {} 没触发出去".format(wf)
+    poll = ci_env_float("FAC_CI_POLL_S", CI_POLL_S)
+    wait = ci_env_float("FAC_CI_WAIT_S", CI_WAIT_S)
+    trig = ci_env_float("FAC_CI_TRIGGER_S", ci_env_float("FAC_CI_TRIGGER_WAIT_S", CI_TRIGGER_WAIT_S))
+    deadline = time.time() + wait
+    trigger_deadline = time.time() + trig
+    jq = '.[] | select(.headSha=="%s") | (.databaseId|tostring)+" "+.status+" "+(.conclusion//"")' % sha
+    jqj = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped") | (([.steps[]? | select(.status!="pending" and .status!="queued" '
+           'and .status!="skipped" and .conclusion!="skipped")] | length) as $r | .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($r|not) then "notrun" else "ran" end))')
+    settle = 0.0   # 刚发了重跑：等它从“完了”变回“在跑”再接着等
+    while True:
+        _grc, row = ci_gh(root, ["run", "list", "--branch", br, "-L", "10", "--json", "databaseId,headSha,status,conclusion", "-q", jq])
+        row = (row or "").split("\n")[0].strip() if row else ""
+        rid, rstatus, conclusion = "", "", ""
+        if row:
+            parts = row.split(None, 2)
+            if len(parts) >= 2:
+                rid, rstatus = parts[0], parts[1]
+                conclusion = parts[2].strip() if len(parts) > 2 else ""
+        now = time.time()
+        if not rid or not rstatus:
+            if now >= trigger_deadline:
+                why = "CI 没触发：推上去 {} 分钟没看到 {} 上这个提交的一趟运行。工作流的 on.push.branches 要放行 {}** 这类分支（或按工作流改 .factory/config 的 FAC_CI_PREFIX，现在是 {}）；不算绿，不等了".format(
+                    int(trig // 60) if trig >= 60 else 1, br, pref, pref)
+                notes = "分支 {} 没触发 CI：要在工作流里放行 {}** 分支，或把 .factory/config 的 FAC_CI_PREFIX 改成工作流认的前缀".format(br, pref)
+                findings = [{"id": "F1", "criterion": "", "severity": "中", "category": "逻辑", "where": "CI 触发",
+                             "what": why, "expect": "工作流要放行 {}** 分支".format(pref)}]
+                return finish("FAIL", why, notes, findings, rc=0)
+            if now > deadline:
+                return finish("ENV", "等了 {} 分钟没等到 {} 上这个提交的 CI 结果".format(int(wait // 60), br), note, rc=3)
+            time.sleep(poll)
+            continue
+        if rstatus != "completed":
+            if now > deadline:
+                return finish("ENV", "等了 {} 分钟没等到 {} 上这个提交的 CI 结果".format(int(wait // 60), br), note, rc=3)
+            time.sleep(poll)
+            continue
+        if settle and now < settle and conclusion != "success":
+            time.sleep(poll)
+            continue
+        settle = 0.0
+        if conclusion == "success":
+            return finish("PASS", "CI 过了", (note + "；" if note else "") + "临时检查分支 {} 的运行 {}".format(br, rid), rc=0)
+        _grc, jobs = ci_gh(root, ["run", "view", rid, "--json", "jobs", "-q", jqj])
+        jrows = [x.strip() for x in (jobs or "").splitlines() if x.strip()]
+        names = [x.rsplit(" ", 2)[0] for x in jrows]
+        all_notrun = bool(jrows) and all(x.endswith(" notrun") for x in jrows)
+        if all_notrun or conclusion == "cancelled":
+            n = int(st.get("cancels", 0) or 0)
+            if (all_notrun or conclusion == "cancelled") and n < AUTO_RETRIES:
+                if ci_gh(root, ["run", "rerun", rid, "--failed"])[0] == 0:
+                    st["cancels"] = n + 1
+                    save()
+                    print("CI：一步没跑就被取消（排队超时），算没跑，已重跑第 {} 次".format(n + 1), flush=True)
+                    settle = time.time() + poll * 3 + 0.2
+                    continue
+            return finish("ENV", "CI 排队被取消 {} 次，没跑成（不是没过）：{}".format(n + 1, "、".join(names) or conclusion or "没有作业"), note, rc=3)
+        if not st.get("reran"):
+            if ci_gh(root, ["run", "rerun", rid, "--failed"])[0] == 0:
+                st["reran"] = True
+                save()
+                print("CI：红了（{}），先重跑没过的那一片一次".format("、".join(names) or conclusion), flush=True)
+                settle = time.time() + poll * 3 + 0.2
+                continue
+        _grc, failed = ci_gh(root, ["run", "view", rid, "--log-failed"], 180)
+        lines = [x.strip() for x in (failed or "").splitlines() if re.search(r"FAIL|ERROR|Error|assert|##\[error\]", x)][:20]
+        findings = [{"id": "F{}".format(i + 1), "criterion": "", "severity": "中", "category": "逻辑", "where": x.rsplit(" ", 2)[0],
+                     "what": "CI 作业没过（{}）：{}".format(x.rsplit(" ", 2)[-2], "；".join(lines)[:400] or "日志里没认出失败处"), "expect": "这个作业要过"}
+                    for i, x in enumerate(jrows)]
+        if not findings:
+            findings = [{"id": "F1", "criterion": "", "severity": "中", "category": "逻辑", "where": "CI",
+                         "what": "CI 没过（{}）：{}".format(conclusion or "失败", "；".join(lines)[:400] or "日志里没认出失败处"), "expect": "CI 要过"}]
+        return finish("FAIL", "CI 没过：{}".format("、".join(names) or conclusion), (note + "；" if note else "") + "临时检查分支 {} 的运行 {}".format(br, rid), findings)
+
 def finalize_one(root, st, job, children, step_mode=False):
     """收一件跑完的活，按角色接下一步。要叫醒走 emit：老泵抛出去退出，--step 写事件由外层按级别兜。"""
     info = st["inflight"][job]
@@ -1547,6 +2343,9 @@ def finalize_one(root, st, job, children, step_mode=False):
     thing = thing_of(job)
     if not pump_owned(root, job, info):
         print("收：{} 是主会话自己派的，泵不接下一步".format(job), flush=True)
+        return
+    if info.get("ci"):
+        finalize_ci(root, st, job, info, step_mode)   # CI 那道没有工人：结果只认它自己写的 result.json
         return
     # 同一件同一句话 1 小时最多叫一次：这里不再忘掉事件去重账；新一轮结果不同，内容变了自然会再写
     log = log_since(root, job, info.get("log_offset", 0))
@@ -1564,6 +2363,16 @@ def finalize_one(root, st, job, children, step_mode=False):
     if placement_waited_out(outcome, log):
         requeue_job(root, job)
         print("收：{} 竞争后放不下，回队等位（不占重派名额）".format(job), flush=True)
+        return
+    switches = st.setdefault("quota_switch", {})
+    if fac_rc == 75 and "有别家能接" in log and not outcome.get("quota") and int(switches.get(job) or 0) < 1:
+        # fac run 一开工就看见这家在歇、有别家能接：它不原地等，退 75 把活交回来（跑起来以后才用完的走下面“额度尽”那条）。
+        # 回队，下一轮选人看见冷却自己挑别家：不占环境失败名额，也不把只是在歇的免费工人记成做砸。
+        # 同一件只这样白换一次：泵和 fac run 对“别家”的看法要是凑不到一起，再退 75 就照环境失败收（那条有次数上限），不会来回打转
+        switches[job] = int(switches.get(job) or 0) + 1
+        save_state(root, st)   # 记下换过一次：泵重启以后也认，不会又白换
+        requeue_job(root, job)
+        print("收：{} 的 {} 在歇，fac run 没等、交回来换人，任务书已放回队列".format(job, info.get("engine", "")), flush=True)
         return
     if outcome.get("quota"):
         # 额度用完不当失败：fac run 自己等恢复（quota_wait）；真退出来了就回队只通知，不挂起、不停轮
@@ -1600,124 +2409,66 @@ def finalize_one(root, st, job, children, step_mode=False):
             handle_engine_fault(root, st, job, info, outcome, fault, step_mode)
             return
         finish_fault_trial(fam_now, job, False)   # 不是工人毛病：这件试用结束，位置放开；机器的事照旧换场所
+        if worker_ran(root, job, outcome, info.get("started", 0)) and quota.cost_of(eng_now) == "免费":   # 免费的没做成（不是工人自己的毛病）：下一件自动升给订阅的
+            quota.mark_free_failure(root, thing, [eng_now])
         retries = st.setdefault("env_retries", {}).get(job, 0)
         requeue_job(root, job)
-        if retries < 1:
+        if retries < AUTO_RETRIES:   # 偶发的环境失败：换场所自动重跑，最多这么多次，不叫醒；工人没跑起来不算一轮没过
             st["env_retries"][job] = retries + 1
-            print("收：{} 环境失败（rc={}），换场所重派一次".format(job, outcome.get("rc")), flush=True)
+            print("收：{} 环境失败（rc={}），换场所重派第 {} 次".format(job, outcome.get("rc"), retries + 1), flush=True)
         else:
-            emit(root, st, "环境失败第 2 次", "{} 连派两次都起不来/超时/连不上，任务书已放回队列。看 {} 最后错误；修好机器或换家工人再起泵".format(job, outcome.get("out", "out 目录")), job=job, level="suspend", step_mode=step_mode)
+            emit(root, st, "环境失败第 {} 次".format(retries + 1), "{} 连派 {} 次都起不来/超时/连不上，任务书已放回队列。看 {} 最后错误；修好机器或换家工人再起泵".format(job, retries + 1, outcome.get("out", "out 目录")), job=job, level="suspend", step_mode=step_mode)
         return
     finish_fault_trial(places.family(info.get("engine", "")), job, True)   # 歇够后那一件试成了：清掉这家的工人故障账
     st.setdefault("env_retries", {}).pop(job, None)   # 正常做完，重派名额清零
-    for k in ("quota_times", "quota_hold"):
+    for k in ("quota_times", "quota_hold", "quota_switch"):
         (st.get(k) or {}).pop(job, None)
     if role in JUDGE_ROLES and stale_judge_result(root, st, thing, info):
         print("收：{} 是上一轮{}结果，没算进这一轮".format(job, role), flush=True)
         return
     dedupe_successful_requeue(root, st, job, info)
     if role == "作者":
-        # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮
+        # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮；自动返工那轮交上来的，照旧不再自动第二次
+        author_fw = form_wake_for(outcome)
+        author_note = ("；" + author_fw["conflict"]) if author_fw and author_fw.get("conflict") else ""
         st.setdefault("author_done", {})[thing] = time.time()
         st.setdefault("done_briefs", {})[thing] = info.get("brief_hash", "")
         st.setdefault("verdicts", {}).pop(thing, None)
         remove_ready(root, thing)
-        enqueued = []
-        for kind, suffix, rname in (("accept.md", "-验收", "验收"), ("review.md", "-审查", "审查")):
-            src = copy_brief_src(root, thing, kind)
-            if not src:
-                continue
-            text = read_text(src)
-            if "角色：" not in text:
-                text = "角色：{}\n".format(rname) + text
-            enqueue(root, thing + suffix, text, rname)
-            enqueued.append(rname)
-        waiting = scan_queue(root)   # 主会话和作者活一起放进队列的验收、审查，也算配了
-        enqueued += [r for s, r in (("-验收", "验收"), ("-审查", "审查"), ("-accept", "验收"), ("-review", "审查")) if r not in enqueued and thing + s in waiting]
-        # 没放的：验收按模板加原任务书的完成条件自动生成，审查只给风险不是“无”的件（scripts/pump_rework.py 的 gen_judges，FAC_AUTO_ACCEPT/FAC_AUTO_REVIEW 退回）
-        generated = []
-        for rname, text in pump_rework.gen_judges(root, thing, read_text(os.path.join(root, "_tmp", "factory", job, "brief.md")), find_author_engine(root, thing, st), enqueued):
-            enqueue(root, thing + pump_rework.SUFFIX[rname], text, rname)
-            enqueued.append(rname)
-            generated.append(rname)
-        st.setdefault("judges", {})[thing] = list(enqueued)   # 这一轮要哪几样 YES（不要审查的件，验收 YES 就进待合并表）
-        if step_mode and not enqueued:   # 自动生成以后还是一件都没入队，后面不会自己接着走，得说一声
-            append_event(root, st, job, "交活了", "{} 做完交回来了，没配验收、审查任务书，后面不会自己接着走：看报告，再决定验收、返工还是合并。报告在 {}{}".format(job, outcome.get("out", ""), leftover_note(outcome)))
-        print("收：{}（作者）交了{}{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步",
-                                         "（{} 自动生成）".format("、".join(generated)) if generated else ""), flush=True)
+        plan = plan_checks(root, st, thing, job, outcome, info.get("worktree", ""))
+        if plan.get("auto"):
+            st.setdefault("auto_rework", {}).pop(thing, None)   # 主控自己改了任务书再派的：自动返工的名额重新给
+        queued = [s for s, x in plan["steps"].items() if x.get("status", "") == ""]
+        print("收：{}（作者）交了，工厂接着排：{}{}{}".format(job, "、".join(queued) if queued else "没有要排的",
+              "（主控自己写的：{}）".format("、".join(s for s in queued if plan["steps"][s].get("source") == "主控写好的")) if any(plan["steps"][s].get("source") == "主控写好的" for s in queued) else "", author_note), flush=True)
     elif role in JUDGE_ROLES:
-        # 验收结论只认机器核过的台账（accept.tsv，fac accept 的收尾写的）：有就按它折成 YES/NO/判不了，报告正文不能顶；没有台账算“判不了”
+        # 结论只认 out 目录的 result.json（forms.py）。PASS 往下走；FAIL 进合并结论；没出结论是偶发的，自动重跑、不算一轮；BLOCKED 马上叫人
+        step = step_of(job) or role
+        plan = ensure_plan(root, st, thing)
+        x = plan["steps"].setdefault(step, {"job": job, "status": "", "tries": 0, "source": "队列里已有的"})
         acc = accept_outcome(root, job, info) if role == "验收" else None
-        if acc:
-            verdict = acc["mapped"]
-        elif role == "验收":
-            verdict = "判不了"   # 验收没有机器核过的台账就不能拿报告 stdout 顶
+        r = step_result(root, role, outcome, acc)
+        x.update({"out": r["out"], "evidence": r["evidence"], "why": r["why"], "findings": r["findings"], "problems": r["problems"], "block": r["block"],
+                  "conflict": r.get("conflict", "")})
+        if r["status"] == "ENV":
+            x["tries"] = int(x.get("tries", 0)) + 1
+            if x["tries"] <= AUTO_RETRIES:
+                requeue_job(root, job)
+                print("收：{} {}没出结论（{}），自动重跑第 {} 次，不叫醒、不算一轮".format(job, step, r["why"] or "证据没拉回、没写结论", x["tries"]), flush=True)
+                save_state(root, st)
+                return
+            x.update({"status": "BLOCKED", "why": "连 {} 次{}".format(x["tries"], r["why"] or "没出结论"), "problems": [r["why"] or "没出结论"], "block": False})
         else:
-            verdict = outcome.get("verdict") or "判不了"
-        lease_jobs = {x.get("job") for x in active_project_leases(root)}
-        rctx = pump_rework.ctx_of(emit, step_mode, lease_jobs, requeue_job, save_state, lambda r, s, j, reason, action: rework_note(r, s, j, reason, action, step_mode))
-        # 没过：进自动返工（scripts/pump_rework.py 的 judge_failed），两边问题合成返工任务书派回作者；它不接的走下面的叫醒。
-        # 没交出结论：换场所重派一次、不算一轮，第二次叫醒。验收件不一样：台账说了“判不了”（没写 verdict、轮次不对、体检不是 0）缺什么台账里写着，
-        # 照下面的叫醒说原因、不重派；连台账都没有的才算“没交出结论”，重派一次
-        handled = verdict != "YES" and (not acc or verdict in pump_rework.FAIL) and \
-            pump_rework.judge_failed(root, st, thing, job, info, outcome.get("out", ""), verdict, role, rctx)
-        if handled:
-            return   # 自动返工，或者没交出结论按环境失败重派了一次；要叫醒的已经经 emit 抛出
-        if verdict != "YES":
-            rounds = st.setdefault("rounds", {})
-            rounds[thing] = rounds.get(thing, 0) + 1
-            save_state(root, st)
-            if rounds[thing] >= 3:
-                emit(root, st, "第 3 轮还不过", "{} 第 3 轮返工还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派".format(thing), job=thing, level="notify", step_mode=step_mode)
-                return
-            if verdict == "NO":
-                if acc:
-                    detail = acc["file"].get("detail") or "verdict 没写“没过：”那一条"
-                    emit(root, st, "验收 NO", "{} 的验收判了 NOT_VERIFIED：{}。把两边意见合成一份返工任务书重新入队，再起泵。结论和证据在 {}".format(thing, detail, acc["record"].get("evidence", "")), job=thing, level="notify", step_mode=step_mode)
-                else:
-                    emit(root, st, "{} NO".format(role), "{} 的{}判了 NO。把两边意见合成一份返工任务书重新入队，再起泵。意见在 {}".format(thing, role, outcome.get("out", "")), job=thing, level="notify", step_mode=step_mode)
-                return
-            if acc:
-                vf = acc["file"]
-                if not vf.get("exists"):
-                    action = "{} 的验收没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, outcome.get("out", ""), leftover_note(outcome))
-                else:
-                    # 派得快收得快时，这一轮的令牌没来得及记进在跑的账：读活目录里那份
-                    want_round = info.get("round", "") or read_text(os.path.join(root, "_tmp", "factory", job, "round")).strip()
-                    if want_round and vf.get("round") and vf.get("round") != want_round:
-                        why = "verdict 轮次不对（这份是 {}，这一轮是 {}；原结论 {}），不算数".format(vf.get("round"), want_round, vf.get("first") or "没认出来")
-                    else:
-                        said = re.search(r"记 INCONCLUSIVE：(.+)", log)   # 验收收尾机器核出来的原因（体检不是 0、证据没拉回……）
-                        why = "判了 INCONCLUSIVE：{}".format(compact(said.group(1), 180) if said else vf.get("detail") or "理由写在 verdict")
-                    action = "{} 的验收结果：{}（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, why, acc["record"].get("evidence") or outcome.get("out", ""), leftover_note(outcome))
-                emit(root, st, "验收 判不了", action, job=thing, level="notify", step_mode=step_mode)
-            elif role == "验收":
-                emit(root, st, "验收 判不了", "{} 的验收收尾没写下 accept.tsv（算没过）。看 {} 和泵日志，修好验收收尾后重新入队，再起泵{}".format(thing, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
-            else:
-                emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, role, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
-            return
-        st.setdefault("verdicts", {}).setdefault(thing, {})[role] = "YES"
-        # 要哪几样 YES：这一轮入队了哪几样判的活；退回老做法（FAC_AUTO_REWORK=off）照旧两样都要
-        need = pump_rework.expected(st, thing) if pump_rework.on("FAC_AUTO_REWORK") else list(JUDGE_ROLES)
-        both = all(st["verdicts"][thing].get(r) == "YES" for r in need)
-        if both:
-            append_ready(root, thing)
-            st.setdefault("rework_hist", {}).pop(thing, None)
-            if step_mode:
-                passed = "验收、审查都过了" if set(need) == set(JUDGE_ROLES) else "{}过了（这件不要审查）".format("、".join(need))
-                append_event(root, st, thing, "可以合了", "{} 的{}，等你合并（fac land）。报告在 {}{}".format(thing, passed, outcome.get("out", ""), leftover_note(outcome)))
-            print("收：{} 验收审查双 YES，进待合并".format(thing) if set(need) == set(JUDGE_ROLES) else "收：{} {} YES（这件不要审查），进待合并".format(thing, "、".join(need)), flush=True)
-        elif step_mode:
-            other = "审查" if role == "验收" else "验收"
-            names = set(scan_queue(root)) | set(st.get("inflight", {}))
-            queued = any(thing_of(n) == thing and n != thing and n.endswith("-" + other) for n in names)
-            pending = (st.get("rework") or {}).get(thing) or {}   # 另一半的 NO 已经记下、等自动返工接手（scripts/pump_rework.py 的 after_yes）：有人接不用说
-            rework_takes = pending.get("state", "collect") == "collect" and other in (pending.get("parts") or {})
-            if not queued and not rework_takes:   # 另一道没排也没在跑：没人会接着走，得说一声
-                append_event(root, st, thing, "{} YES".format(role), "{} 的{}过了，{}没排：要就补一份任务书入队，不要就合并。报告在 {}{}".format(thing, role, other, outcome.get("out", ""), leftover_note(outcome)))
+            x["status"] = r["status"]
+        if step == "验收" and x["status"] == "FAIL":
+            auth = quota.collect_authors(root, thing=thing, st=st, extra=info.get("author", ""))
+            if auth:
+                quota.mark_free_failure(root, thing, auth)
+        st.setdefault("verdicts", {}).setdefault(thing, {})[step] = "YES" if x["status"] == "PASS" else ("NO" if x["status"] == "FAIL" else "判不了")
+        print("收：{}（{}）{}{}{}".format(job, step, x["status"], "，自动重跑 {} 次才出结论".format(x["tries"]) if x["tries"] and x["status"] == "PASS" else "",
+              "；" + x["conflict"] if x.get("conflict") and x["conflict"] not in (x.get("why") or "") else ""), flush=True)
         save_state(root, st)
-        # 另一半的 NO 在等：现在两边都回来了，合成返工任务书
-        pump_rework.after_yes(root, st, thing, rctx)
+        conclude(root, st, thing, step_mode)   # 几道都有结果才叫，只叫一次
     elif step_mode:   # 设计、调研：没有下一道，做完就得有人看
         append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
 
@@ -1818,7 +2569,7 @@ def finalize_finished(root, st, children, step_mode=False):
     return stop
 
 
-QUOTA_WHY = "等额度恢复"
+QUOTA_WHY = quota.WAIT_WHY
 
 
 def own_author_done(root, job, role, dep, st, queue, inflight):
@@ -1921,11 +2672,7 @@ def maybe_queue_quality_sweep(root, st, decision, queue=None, inflight=None):
     except ValueError:
         cd = float(QUALITY_SWEEP_COOLDOWN_S)
     last_q = float(st.get("quality_sweep_at", 0) or 0)
-    last_f = 0.0
-    try:
-        last_f = float(read_text(os.path.join(root, "_tmp", "factory", "last-sweep")).strip() or 0)
-    except ValueError:
-        last_f = 0.0
+    last_f = float(placing.read_uint(os.path.join(root, "_tmp", "factory", "last-sweep"), default=0) or 0)
     if max(last_q, last_f) > 0 and (now - max(last_q, last_f)) < cd:
         return ""
     base = "garden-sweep-q" + time.strftime("%m%d-%H%M", time.gmtime(now))
@@ -2143,23 +2890,46 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
             why = (flow_ctx.get("decision") or {}).get("why") or "宽度到顶，或在跑的地盘已占满这波"
             return "waiting", "宽度：{}".format(why)
     eng = choose_engine(root, job, spec, st)
+    line, until = "", 0
+    if eng and not avoided_engine(root, eng):
+        # 点名“只有那家能做”的：额度缓存到 95% 或真在冷却时留在队列里等恢复，不换别家也不起工人；重置到点自动派。
+        # 判断只有 quota.pinned_wait 一处，fac next --job 的预览问的是同一个函数
+        line, until = quota.pinned_wait(root, spec.get("role", ""), eng, spec.get("engine_reason") or "", now=time.time())
+    if line:
+        spec["_wait_until"] = until
+        return "waiting", quota.wait_line(line)
     if not eng:
         bad = set((st.get("engine_bad", {}).get(job) or {}))
         rest = set(enginefault.resting_families())
         thing = thing_of(job)
-        avoid = (spec.get("author") or find_author_engine(root, thing, st)) if spec.get("role") in JUDGE_ROLES else ""
+        avoid = author_names(root, thing, spec, st) if spec.get("role") in JUDGE_ROLES else []
         unusable = set(bad)
-        if avoid:
-            unusable.add(places.family(avoid))
+        for a in avoid:
+            unusable.add(places.family(a))
         candidates = known_families() - unusable
         if st.get("engine_faults", {}).get(job) and not candidates:
             tried = fault_tried_text(st, job)
             emit(root, st, "没有别家可派", "{} 试过 {}；没有别家可派，任务书还在队列里。修好其中一家或装一家别家工人后再起泵".format(job, tried), job=job, level="notify", step_mode=step_mode)
         if st.get("engine_faults", {}).get(job) and candidates and candidates <= rest:
             return "waiting", "等工人冷却/试用结束（{}）".format("、".join(sorted(candidates)))
-        emit(root, st, "没有可选的工人", "装一家工人或写好引擎行（fac agents use），{} 留在队列里，再起泵".format(job), job=job, level="stop", step_mode=step_mode)
+        ur = quota.unavailable_reasons(root, role=spec.get("role", ""), typ=spec.get("type", ""),
+                                      priority=bool(spec.get("front") or spec.get("priority_marked")),
+                                      job_thing=thing, authors=avoid, exclude_fams=sorted(fault_exclusions(st, job)),
+                                      now=time.time())
+        if not ur["installed"]:
+            emit(root, st, "没有可选的工人", "装一家工人或写好引擎行（fac agents use），{} 留在队列里，再起泵".format(job), job=job, level="stop", step_mode=step_mode)
+        if ur["items"] and all(x["kind"] in quota.QUOTA_STALL_KINDS for x in ur["items"]):
+            resets = [int(x.get("until") or 0) for x in ur["items"] if int(x.get("until") or 0) > time.time()]
+            spec["_wait_until"] = min(resets) if resets else 0
+            return "waiting", "{}：{}".format(QUOTA_WHY, "；".join(ur["lines"]))
+        if ur["lines"]:
+            act = "{}。{} 留在队列里，再起泵".format("；".join(ur["lines"]), job)
+        else:
+            act = "{} 留在队列里，再起泵".format(job)
+        emit(root, st, "没有可选的工人", act, job=job, level="stop", step_mode=step_mode)
     until = quota_held(st, job, eng, read_text(spec["brief"]))
     if until:
+        spec["_wait_until"] = until
         return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, time.strftime("%H:%M", time.localtime(until)))
     if max_n is not None and launched_n >= max_n:
         return "waiting", "本轮派件名额已满（--max {}）".format(max_n)
@@ -2215,6 +2985,15 @@ def dispatch(root, st, step_mode=False, max_n=None):
     launched, waiting, stop = [], [], ""
     for spec in rows:
         job = spec["name"]
+        sus = st.get("suspended", {}).get(job)
+        if sus:
+            sig = gate_sig(root, job)
+            if brief_hash(read_text(spec["brief"])) == sus.get("hash") and sus.get("files", "") == sig:
+                continue   # 挂起中：任务书和闸要的文件都没变就不再试
+            st["suspended"].pop(job, None)   # 任务书改了，或闸要的文件（premise.md 这些）补上了：自动解除，不用再改任务书
+            print("挂起解除：{}（{}）".format(job, "任务书改了" if brief_hash(read_text(spec["brief"])) != sus.get("hash") else "闸要的文件补上或改过了"), flush=True)
+        if step_mode:
+            pass
         if not step_mode:
             code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched), flow_ctx)
         else:
@@ -2233,7 +3012,8 @@ def dispatch(root, st, step_mode=False, max_n=None):
         if code == "launched":
             launched.append(job)
         elif code == "waiting":
-            waiting.append({"job": job, "why": why, "since": int(spec.get("mtime", 0))})
+            # until：等额度的那几家最早几点重置（dispatch_one 记在 spec 上）；自己常驻的泵睡到这个点就醒，不多等一整个兜底
+            waiting.append({"job": job, "why": why, "since": int(spec.get("mtime", 0)), "until": int(spec.get("_wait_until") or 0)})
     blockers = ["{} {}".format(w["job"], w["why"]) for w in waiting if not w["why"].startswith(QUOTA_WHY) and not w["why"].startswith("等依赖 ")]   # 等额度的到点自己会派；依赖在跑/在排是正常排队，都不算“队列派不动”
     return launched, blockers, waiting, stop
 
@@ -2324,7 +3104,21 @@ def recover_inflight(root, st):
 def pump_round(root, st, step_mode=False, max_n=None):
     """一轮：收结果、整轮通知、试放。老泵的循环和 --step 调同一个函数；老泵里叫醒抛出去退出，行为不变。
     返回 {"launched": [活名], "blockers": [留队原因行], "waiting": [{job,why,since}], "stop": 项目级停试原因}。"""
+    try:
+        wakes.sweep_running(root)   # 每轮顺手清 running/ 里的死登记（核对启动时间；等额度、远程在跑的不清）
+    except Exception:
+        pass
+    try:
+        quota.refresh_due(root)   # 每 10 分钟查一次；查不到不影响派活
+    except Exception:
+        pass
     stop = finalize_finished(root, st, dispatch.children, step_mode)
+    if step_mode:
+        flush_deferred_wakes(root, st, True)   # 收尾时压着的事先说：这一轮接着派的事（比如没有别家可派）写在后头，同一件活留最新一条时不会把更新的事盖掉
+    try:
+        launch_ci(root, st, step_mode)   # 排上的 CI 那道：没在跑就起（被杀重起接着等，不重推）
+    except Exception as e:
+        append_event(root, st, "", "这件处理出错", "起 CI 那道时出错（{}：{}）。下一轮再试".format(type(e).__name__, compact(str(e), 200)))
     rows = prune_ready(root)
     if len(rows) >= 3:
         round_note(root, st, "该合一批", "待合并攒到 {} 件（{}）：跑一次批量合并（fac land），合完再起泵".format(len(rows), "、".join(r["job"] for r in rows)), step_mode)
@@ -2336,6 +3130,8 @@ def pump_round(root, st, step_mode=False, max_n=None):
     leases = active_project_leases(root)
     if queue or leases or st.get("inflight"):
         forget_events(st, "", reason="队列空了")   # 又忙起来了：下次再空，照样叫一声
+    elif st.pop("_idle_noted", None):
+        forget_events(st, "", reason="队列空了")   # 这一轮的合并结论末尾已经带了一句“队列空了”，不单独叫
     else:
         round_note(root, st, "队列空了", "资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", step_mode)
     launched, blockers, waiting = [], [], []
@@ -2367,8 +3163,23 @@ def pump_round(root, st, step_mode=False, max_n=None):
     # fac dispatch status、health 照这个说排着的在等什么（调度室叫的一步、自己常驻的泵都走这里）。--max 0 没试放，上次试出来的原因留着
     old = st.get("waiting") if max_n == 0 and isinstance(st.get("waiting"), dict) else {}
     st["waiting"] = {w["job"]: old.get(w["job"]) or w["why"] for w in waiting}
-    flush_deferred_wakes(root, st, step_mode)
+    if not step_mode:
+        flush_deferred_wakes(root, st, step_mode)
     return {"launched": launched, "blockers": blockers, "waiting": waiting, "stop": stop}
+
+
+def waiting_text(by_job):
+    """排着的活在等什么，写成一行（哪件、为什么、几点）：{活名: 原因}。没有在等的返回空。"""
+    rows = ["{} {}".format(j, why) for j, why in sorted((by_job or {}).items()) if why]
+    return "在等：" + "；".join(rows) if rows else ""
+
+
+def say_waiting(said, by_job):
+    """有活在等、又没东西可派：打一行在等什么。原因变了才再打（返回现在打过的这句），不刷屏；不算叫醒，不退出。"""
+    text = waiting_text(by_job)
+    if text and text != said:
+        print(text, flush=True)
+    return text
 
 
 def pump(root, minutes=0, poll=None):
@@ -2382,15 +3193,22 @@ def pump(root, minutes=0, poll=None):
     started = time.time()
     poll = float(os.environ.get("FAC_PUMP_POLL", poll or 60))
     deadline = started + minutes * 60 if minutes else None
+    said = ""
     while True:
         st["loops"] = int(st.get("loops", 0)) + 1
-        pump_round(root, st)
+        res = pump_round(root, st) or {}
         st["settled"] = int(st.get("settled", 0)) + 1
         save_state(root, st)
         if deadline and time.time() >= deadline:
             print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
             return 0
-        wait_for_trigger(root, min(poll, 60))
+        said = say_waiting(said, {w["job"]: w["why"] for w in res.get("waiting") or []})
+        # 等额度的到点自己会派：重置时刻文件变动看不出来，只睡到最早那个重置点，别多等一整个兜底
+        rest = min(poll, 60)
+        resets = [float(w.get("until") or 0) for w in res.get("waiting") or [] if w.get("until")]
+        if resets:
+            rest = min(rest, max(0.2, min(resets) - time.time()))
+        wait_for_trigger(root, rest)
 
 
 def project_cpu(root, st):
@@ -2432,9 +3250,11 @@ def dispatch_alive():
     if len(parts) < 3:
         return False
     try:
-        last = float(parts[2])
+        last = float(parts[2])   # 写的是 epoch 秒，自检夹具带小数；float() 只认数、不执行字
         pid = int(parts[0])
     except ValueError:
+        return False
+    if not (last == last and 0 <= last < 10 ** 11) or pid < 0:   # nan、负数、inf 都当没有
         return False
     if time.time() - last > 300:
         return False
@@ -2453,25 +3273,43 @@ def ensure_registered(root):
 
 
 def wait_events(root, minutes):
-    """调度室在跑时 fac pump 不派活：没读的叫醒事件来了全打出来、记成已读、退出；没有就等到分钟数到点。"""
+    """调度室在跑时 fac pump 不派活：没读的叫醒事件来了全打出来、记成已读、退出；没有就等到分钟数到点。
+    读之前先把主控不在时暂存的叫醒按现在的状态生成；还作数的按“要你决定的 / 没跑起来的 / 可以合的”排，
+    一件一条；过期的合成一行「另有 N 条已经过去了」（fac pump --expired 看明细）。
+    排着的活在等什么（调度室叫的那一步记在状态里）也打一行，变了才再打：不算叫醒，不退出。"""
     deadline = time.time() + minutes * 60 if minutes else None
     grace, gone = float(os.environ.get("FAC_PUMP_DISPATCH_GRACE_S", "120")), None
+    said = ""
+    try:
+        wakes.sweep_running(root)
+    except Exception:
+        pass
+    with wakes.event_lock(root):
+        wakes.materialize_pending_locked(root)
+    wakes.touch_reader(root)
     while True:
-        evs = unread_events(root)
-        if evs:
-            seen = {}
-            for e in evs:
-                k = (e.get("job"), e.get("reason", ""), e.get("action", ""))
-                seen[k] = seen.get(k, 0) + 1
-            for (_job, reason, action), n in seen.items():   # 先打印后记已读：打到一半断了，没打出来的下回还是没读。一字不差的合成一行
+        raw = wakes.unread_raw(root)
+        if raw:
+            eff, exp = wakes.effective_events(root, rows=raw)
+            for e in eff:   # 先打印后记已读：打到一半断了，没打出来的下回还是没读（合并同句在 wakes.effective_events 里）
+                reason = placing.safe_text(e.get("reason", ""))   # 给人看的文字（可能是工人报告里抄来的）：控制字符不走终端
+                action = placing.safe_text(e.get("action", ""))
+                try:
+                    n = int(e.get("count", 1) or 1)
+                except (TypeError, ValueError):
+                    n = 1
                 print("叫醒：{}：{}{}".format(reason, action, "（同样的 {} 条）".format(n) if n > 1 else ""), flush=True)
-            mark_read(root, max(int(e.get("id", 0)) for e in evs))
+            if exp:
+                print("另有 {} 条已经过去了（看明细：fac pump --expired）".format(wakes.expired_total(exp)), flush=True)
+                wakes.log_expired(root, exp)
+            mark_read(root, max(wakes._as_int(e.get("id"), 0) for e in raw))
             return 0
         if deadline and time.time() >= deadline:
             print("泵到点退出（{} 分钟），没叫的事".format(minutes), flush=True)
             return 0
+        said = say_waiting(said, load_state(root).get("waiting") or {})
         # 调度室不给空闲的项目走步子，“队列空了”没人写事件：自己看一眼，没排队、没在跑就照老样子叫醒
-        if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not unread_events(root):
+        if not scan_queue(root) and not active_project_leases(root) and not (load_state(root).get("inflight") or {}) and not wakes.unread_raw(root):
             print("叫醒：队列空了：资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", flush=True)
             return 0
         if dispatch_alive():
@@ -2481,6 +3319,10 @@ def wait_events(root, minutes):
         elif time.time() - gone >= grace:
             print("调度室不在跑了：这次没派活也没等到事件。再跑一次 fac pump 就回到老样子自己派", flush=True)
             return 0
+        try:
+            wakes.sweep_running(root)
+        except Exception:
+            pass
         time.sleep(1)
 
 
@@ -2493,9 +3335,30 @@ def main(argv):
     ap.add_argument("--max", type=int, default=1)
     ap.add_argument("--add", nargs=2, metavar=("JOB", "BRIEF"), help="fac add：把这份任务书放进队列（先核头部），不派活")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="跟 --add：命令行带来的头部行，盖过任务书里写的同一行")
+    ap.add_argument("--ci", nargs=2, metavar=("ROOT", "活名"), help="内部用：跑 CI 那道（推临时检查分支、等结果、删分支），泵自己起")
+    ap.add_argument("--expired", "--old", dest="expired", action="store_true", help="看已经过去（过期）的叫醒明细（含刚读过的）")
     args = ap.parse_args(argv)
+    if args.expired:
+        with wakes.event_lock(args.root):
+            wakes.materialize_pending_locked(args.root)
+        rows = wakes.expired_details(args.root)
+        if not rows:
+            print("没有已经过去的叫醒")
+            return 0
+        for r in rows:   # 给人看的文字（可能是工人报告里抄来的）：先过边界闸，控制字符不走终端
+            cnt = placing.parse_uint(r.get("count"), 1)   # 账里写坏的次数当 1
+            print("过期：{}（{}）{}：{}（{}）{}".format(
+                placing.safe_text(r.get("t") or "", False), placing.safe_text(r.get("job") or "整个项目", False), placing.safe_text(r.get("reason") or ""),
+                placing.safe_text(r.get("action") or ""), placing.safe_text(r.get("why") or "明细"), "，共 {} 条".format(cnt) if cnt > 1 else ""))
+        return 0
     if args.add:
         return queue_add(args.root, args.add[0], args.add[1], args.set)
+    if args.ci:
+        try:
+            return ci_main(args.ci[0], args.ci[1])
+        except Exception:
+            traceback.print_exc()
+            return 1
     minutes = args.minutes if args.minutes is not None else (args.minutes_pos or 0)
     if args.step:
         try:

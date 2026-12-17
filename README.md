@@ -196,10 +196,18 @@ $ fac accept split-acc claude wt-split
 |---|---|
 | Linux / macOS | Windows 还不支持 |
 | 一个当主管的 | [Claude Code](https://claude.com/claude-code)、[Codex](https://developers.openai.com/codex/skills/)、Antigravity CLI 任选一个，都实测过 |
-| 一家 AI 编程工具当工人（有两家就能换家验） | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI、[OpenCode CLI](https://opencode.ai)（免费模型，不用登录，推荐先装它）都实测过；DeepSeek Harness 是照文档接的，还没实测。只装一家也能开工：用同家新开的会话验收并标“同家验收”；第二家只是额度用完在歇就等它，不降级。装好登录以后，`fac agents` 看得到才算接上 |
+| 一家 AI 编程工具当工人（有两家就能换家验） | [Devin CLI](https://devin.ai)、ZCode CLI、[Pi](https://pi.dev)（要 Node.js 22.19 以上）、Antigravity CLI、Codex CLI、[OpenCode CLI](https://opencode.ai)（免费模型，不用登录，推荐先装它）都实测过；DeepSeek Harness 是照文档接的，还没实测。只装一家也能开工：用同家新开的会话验收并标“同家验收”；第二家只是额度用完在歇就等它，不降级。装好登录以后，`fac agents` 看得到才算接上。没有免费工人时 `fac init`/`fac agents` 会提示装 OpenCode（不用登录，默认模型 `opencode/deepseek-v4.1-flash-free`；数据留存的官方说法是 OpenCode does not store any of your data，不存储你的任何数据；免费模型会突然下架，建议至少两个不同模型的免费工人） |
 | Git 2.39、Node.js 18、Python 3 以上 | |
 | 项目有个叫 `origin` 的远端 | 每件活从远端主线开分支。纯本地项目建一个本机裸仓库当远端就行 |
 | `gh`，装好并登录 | 项目在 GitHub 上才需要 |
+
+没有免费工人时，`fac init` / `fac agents` 会建议先装 OpenCode（一条命令，不用登录，默认模型 `opencode/deepseek-v4.1-flash-free`）：
+
+```bash
+curl -fsSL https://opencode.ai/install | bash
+```
+
+数据留存的官方说法：OpenCode does not store any of your data（不存储你的任何数据）。免费模型会突然下架，建议至少装两个不同模型的免费工人；第二个模型可在 `~/.config/factory/engines/` 放一个写 `# 同一家：` 和 `# 收费：免费` 的小包装，见 [工人说明](scripts/engines/README.md)。
 
 > [!WARNING]
 > **工人会自己执行命令，不再问你**。请在没有重要东西的机器或容器里用，先拿小项目试。
@@ -319,7 +327,9 @@ npx github:DwDestiny/agent-factory
 | 找出没人用的 skill | `fac skills` |
 | 全部命令和开关 | `fac help` |
 
-**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久，`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。每件活干完、判了结论、卡住了，都会叫醒主会话：主会话在项目里开着 `fac pump` 就收得到，调度室重启也不断。给多少时间照任务书里写的“时限：N 分钟”，没写是 30 分钟。
+**挑工人和额度**：每家启动脚本开头写一行 `# 收费：免费|订阅|按量`（本机配置 `FAC_COST_<家>` 可盖过，没标按订阅）；启动脚本支持 `--quota`，20 秒内打一行 JSON（`plan`、`windows` 的 `name`/`used_pct`/`resets_at`，可选 `left_usd`），查不了退 3，不打印密钥或邮箱。泵每 10 分钟查一次，存 `~/.config/factory/quota/<家>.json`，过期 30 分钟不算数，查询失败不影响派活。选人先避开作者那组、在歇的、并发满的：免费先（几家免费轮着来，不同模型优先岔开）→ 订阅按“剩余比例 ÷ 离重置还剩的时间比例”最紧的那个窗口从大到小（快重置还剩很多的先用）→ 按量最后；任一窗口用过 85% 只留给标了 `优先`/`最前` 的活，95% 停派；查不到额度的按最近派过的件数排；`FAC_PREFER` 点名的仍最先，过 85% 时让开。免费的同一件活没做成（不是工人自己的毛病）或验收没过，下一次自动换订阅的；额度用完有别家能接就马上换，不在 `fac run` 里原地等，没有别家才等。写过这条分支的工人记成一组，派审查、验收都避开：`改动作者：` 可以写空格隔开的几家，没写的从 tally 记录和 `out-*` 目录查全。带理由点名的工人只是最近限过流不换，真用完才换；理由是“只有那家能做”的等它恢复，不换。`fac agents` 和 `fac dispatch status` 每家一行，列收费方式、各窗口用了多少、几点重置和按现在的用法哪天用完。
+
+**调度室**：一台机器上开着几个项目时，以前各派各的，谁手快谁占满。开了调度室，一个常驻的循环替所有项目派活：平均分，也可以用 `fac dispatch share <项目> <份数>` 调；等太久的提到最前；一个项目出毛病不连累别的。`fac dispatch status` 看谁在等、等了多久、每件事的检查走到哪（“改完 → 审查过 → 验收在跑 → CI 绿”），也列出保留着的远程占用：哪件、哪台、多久了、下次什么时候再试；`fac dispatch off` 关掉。`on` 要 Linux 的 systemd；Mac 上用 `fac dispatch run` 在前台开着。保留着的占用由调度室隔一阵自己再收一次（头一次 5 分钟后、之后翻倍拉长，机器连得上才试，一次只收一件，不挡别的步子）。作者交活以后，审查、验收、改了界面加走查、CI 由工厂自己接着排，几道都有结果才合成一条结论叫醒主会话（全过“可以合了”，有没过“要返工”并写好返工任务书草稿；不自动返工，`.factory/config` 写 `FAC_AUTO_REWORK=on` 会先自动入队一轮，第二轮还没过才叫）。CI 推临时检查分支，前缀用 `.factory/config` 的 `FAC_CI_PREFIX`（缺省 `fac-check/`），推上去 3 分钟没看到在跑就记“CI 没触发”；项目没要 CI 不自动跑，也可写 `FAC_AUTO_CI=off` 关掉。每件活干完、判了结论、卡住了，都会叫醒主会话：主会话在项目里开着 `fac pump` 就收得到，调度室重启也不断；已经过去的叫醒（那件活后来又派了、过了、合了）合成一行，不再一条条打扰，明细看 `fac pump --expired`。给多少时间照任务书里写的“时限：N 分钟”，没写是 30 分钟。
 
 活放在哪跑：泵从队列派活时，从登记过又授权的场所里自动选（本机、远程打工机、共享机），选定后打一行说明——放在哪、按哪条规则、靠哪项授权、别处为什么出局、怎么改；排不上时说在等什么、排第几位。要改：任务书头部写 `场所：名` 限定一处，或 `FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定一处，`FAC_PLACE_DENY=名,类型,*` 禁去；远程打工机要在 `migrate` 里给这个工人写“自动”。先看放哪：`fac plan <活名> <工人> <角色>`。
 
@@ -329,7 +339,7 @@ npx github:DwDestiny/agent-factory
 
 项目 origin 在公司内部代码平台上、而某个场所插件是自己去 origin 拉代码的（meta 写 `needs_origin=yes`）：那边没有凭据、拉不到，默认不派过去。要用你自己 GitHub 账号下的私有仓库中转，得你点头：`fac resources --grant relay-github=yes --relay-ack "<你同意时说的话>"`（原话和时间记进 `~/.config/factory/policy.ack`；手工改 policy 写的 yes 不算开），随时 `fac resources --grant relay-github=no` 关掉。代码会离开公司的代码平台，开之前自己确认公司允不允许；用完会删分支，但删分支不等于彻底抹掉。`fac health` 会列中转仓里还剩几条分支，满 3 天提醒清掉。接法见 [`scripts/places/README.md`](scripts/places/README.md)。
 
-干完自动清理，磁盘和 inode 别用光：每件活的临时文件关在它自己的目录里（本机在 `_tmp/factory/<活名>/out-<工人>/tmp`，远程在 `~/fac/out/<活名>/tmp`），活一结束就删；远程的结果拉回、核对过以后，`~/fac/out/<活名>` 和 `~/fac/work/<活名>` 一起删，拉回失败、等恢复的留着，恢复成功再删。每次往远程派工前顺手扫一遍：几天没动、没人在用、主控机上没有它的占用登记、工作目录没有未提交改动、没有被忽略的文件（`node_modules` 这类依赖缓存不算）、也没有没推回的提交的残留才删，有一样说不准就留下并说一句；只删这台主控机自己派的（结果目录里记着随机生成的主控机编号），别的机器派的不碰，没有标记的老目录满 14 天才动；裸仓库里过期的 `fac/mat-<提交号>` 材料分支也删。保留天数 `FAC_KEEP_DAYS`（缺省 3）。磁盘剩余、inode 剩余低于下限的场所不派（`FAC_DISK_MIN` 缺省 5G，`FAC_INODE_MIN` 缺省 10%），`fac health` 把本机和各处的这两样都列出来，低于下限标【要处理】。
+干完自动清理，磁盘和 inode 别用光：每件活的临时文件关在它自己的目录里（本机在 `_tmp/factory/<活名>/out-<工人>/tmp`，远程在 `~/fac/out/<活名>/tmp`），活一结束就删；远程的结果拉回、核对过以后，`~/fac/out/<活名>` 和 `~/fac/work/<活名>` 一起删，拉回失败、等恢复的留着，恢复成功再删。本机工作树已经收走了的，把远程的头取回存成 `refs/fac/<活名>`、没提交的改动存成补丁放进那件活的 out 目录再放占用；取回的提交本机和主线里都没有会叫醒主控一次，说清存在哪个引用。远程已退出满 30 分钟、主控机上没有占用登记的残留进程（工作目录还在这件活的 `~/fac/work/<活名>` 或 `~/fac/out/<活名>` 下，或带它的令牌）先 TERM 后 KILL 收掉并记一行，判断不了是谁的不动、别的目录不碰。每次往远程派工前顺手扫一遍：几天没动、没人在用、主控机上没有它的占用登记、工作目录没有未提交改动、没有被忽略的文件（`node_modules` 这类依赖缓存不算）、也没有没推回的提交的残留才删，有一样说不准就留下并说一句；只删这台主控机自己派的（结果目录里记着随机生成的主控机编号），别的机器派的不碰，没有标记的老目录满 14 天才动；裸仓库里过期的 `fac/mat-<提交号>` 材料分支也删。保留天数 `FAC_KEEP_DAYS`（缺省 3）。磁盘剩余、inode 剩余低于下限的场所不派（`FAC_DISK_MIN` 缺省 5G，`FAC_INODE_MIN` 缺省 10%），`fac health` 把本机和各处的这两样都列出来，低于下限标【要处理】。
 
 `fac` 读的是主检出的 `.factory`：主检出停在别的分支、`.factory` 有没入库的文件，或和 `origin` 上的主线不一致时，`fac health` 会报，派作者和合并会拦；只有运行态 `queue/`、`pump/` 不用入库，被 `.gitignore` 排除的其他 `.factory` 文件照样算没入库。确要绕过，每次都要带 `FAC_FACTORY_MISMATCH=理由`；队列派的活在任务书头部写一行 `绕过：项目配置 <理由>`，只对这一件、这一版有效，验收、审查、合并、发版的闸不开。公开仓库里 `.factory` 不进 Git、只放本地的，你点头后跑一次 `fac factory local --ack <你的原话>`：以后不和主线比，只查本地那份齐不齐；`fac factory` 列出来，`fac factory rm` 撤掉。
 
@@ -409,6 +419,10 @@ npx github:DwDestiny/agent-factory
 | **翻译和改说明** | ⭐ | skill 本体是中文的，英文 README 和命令输出都欢迎改得更顺 |
 
 **怎么提**：从 `beta` 分支拉代码，改完跑 `fac selfcheck`，全过了就往 `beta` 提 PR。我们会派另一家 AI 先审一遍，再由人看。
+
+## fac check：重活不留在主控机
+
+`fac check -- npm test` 把整套测试、全量 CI 这类重活送去有空位的打工机：挑机器、授权、占用登记照派工那一套；只传 Git 跟踪的文件加未提交的改动，`.env` 这类带密钥的和被忽略的不传；输出实时带回，退出码照原样；断线换一台重跑，没有一台能用退 78。没登记远程打工机就在本机跑，`--local` 才强制本机（限一件、降优先级）。`.factory/config` 里写 `FAC_CHECK=远程：<命令>`，`fac land` 合并前的检查就走这条路；老写法照旧。主控机上只跑单个测试文件。
 
 ## 许可
 

@@ -1,0 +1,1346 @@
+#!/usr/bin/env python3
+"""收费方式、额度、选人和作者组：fac next、泵、fac agents、fac dispatch status 共用这一份。
+
+收费：启动脚本开头一行“# 收费：免费|订阅|按量”（和“# 用的命令：”同一种读法），没标按订阅；
+      本机 ~/.config/factory/config（或环境变量）的 FAC_COST_<家> 盖过。
+额度：启动脚本 --quota，20 秒内打一行 JSON {"plan":...,"windows":[{"name","used_pct","resets_at"}],"left_usd":...}，
+      查不了退 3；泵每 10 分钟查一次，存 ~/.config/factory/quota/<家>.json，超过 30 分钟不算数。
+选人：避开作者家、在歇的、并发满的 → 免费先（几家免费轮着来，不同模型优先岔开）→ 订阅按
+      “剩余比例 ÷ 离重置还剩的时间比例”最紧的窗口从大到小 → 按量最后；任何窗口用过 85% 只留给
+      优先/最前，95% 停派；查不到额度的按最近派过的件数排。FAC_PREFER 点名的仍最先，过 85% 让开。
+作者：写过同一条分支的工人记成一组；“改动作者：”可以写空格隔开的几家，没写的从 tally 记录和 out-* 找全。
+"""
+import datetime
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import places  # noqa: E402
+import placing  # noqa: E402
+import enginefault  # noqa: E402
+
+COSTS = ("免费", "订阅", "按量")
+COST_RE = re.compile(r"^#\s*收费[：:]\s*(免费|订阅|按量)\s*$")
+QUOTA_JSON_KEYS_RE = re.compile(r"^[A-Za-z0-9_ .:+-]+$")
+QUOTA_TTL = 30 * 60          # 过期 30 分钟不算数
+QUOTA_REFRESH = 10 * 60      # 泵每 10 分钟查一次
+QUERY_WAIT = 20              # 启动脚本 --quota 最多 20 秒
+JUDGE_ROLES = ("审查", "验收")
+HIGH_PCT = 85.0
+STOP_PCT = 95.0
+
+
+def fac_home():
+    return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
+
+def _cfg(key):
+    v = (os.environ.get(key) or "").strip()
+    if v:
+        return v
+    try:
+        with open(os.path.join(fac_home(), "config"), encoding="utf-8") as f:
+            for line in f:
+                k, sep, val = line.rstrip("\n").partition("=")
+                if sep and k.strip() == key:
+                    return val.strip()
+    except OSError:
+        pass
+    return ""
+
+
+def engine_script(engine):
+    if not engine:
+        return None
+    for d in (fac_home(), HERE):
+        p = os.path.join(d, "engines", engine)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def _header_marker(path, rx):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f.read(4000).splitlines():
+                m = rx.match(line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return ""
+
+
+def cost_of(engine):
+    """收费方式：FAC_COST_<家> 最优先，其次启动脚本头部的“# 收费：”，没标按订阅。"""
+    eng = engine or ""
+    fam = places.family(eng) if eng else ""
+    for name in (eng, fam):
+        if not name:
+            continue
+        v = _cfg("FAC_COST_" + name.upper().replace("-", "_"))
+        if v in COSTS:
+            return v
+    p = engine_script(eng)
+    if p:
+        m = _header_marker(p, COST_RE)
+        if m in COSTS:
+            return m
+    return "订阅"
+
+
+def quota_path(engine):
+    return os.path.join(fac_home(), "quota", str(engine) + ".json")
+
+
+def quota_hist_path(engine):
+    return os.path.join(fac_home(), "quota", str(engine) + ".history")
+
+
+def quota_last_path(engine):
+    return os.path.join(fac_home(), "quota", str(engine) + ".last")
+
+
+def parse_iso(ts):
+    if not isinstance(ts, str) or not ts.strip():
+        return None
+    s = ts.strip()
+    if s.endswith("Z") or s.endswith("z"):
+        s = s[:-1] + "+00:00"
+    try:
+        d = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        return d.timestamp()
+    return d.timestamp()
+
+
+def _finite_num(v):
+    if isinstance(v, bool):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x):
+        return None
+    return x
+
+
+def _safe_text(x):
+    s = str(x or "")
+    s = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "…", s)
+    s = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "…", s)
+    return s
+
+
+def validate_quota(obj):
+    """收接口约定那一份 JSON；结构不对当查不到。plan、name 里的邮箱/密钥字样也遮掉，不打印出去。"""
+    if not isinstance(obj, dict):
+        return None
+    plan = obj.get("plan")
+    if not isinstance(plan, str) or not plan.strip():
+        return None
+    wins = obj.get("windows")
+    if not isinstance(wins, list):
+        return None
+    out = {"plan": _safe_text(plan.strip()), "windows": []}
+    if "left_usd" in obj and obj.get("left_usd") is not None:
+        x = _finite_num(obj.get("left_usd"))
+        if x is None:
+            return None
+        out["left_usd"] = x
+    for w in wins:
+        if not isinstance(w, dict):
+            return None
+        name = w.get("name")
+        used = _finite_num(w.get("used_pct"))
+        reset = parse_iso(w.get("resets_at"))
+        if not isinstance(name, str) or not name.strip() or used is None or reset is None:
+            return None
+        if used < 0:
+            return None
+        item = {"name": _safe_text(name.strip()), "used_pct": used, "resets_at": w.get("resets_at")}
+        for k in ("window_s", "length_s", "duration_s"):
+            if k in w and _finite_num(w.get(k)) is not None:
+                item[k] = _finite_num(w.get(k))
+        out["windows"].append(item)
+    return out
+
+
+def read_quota(engine, now=None, max_age=QUOTA_TTL):
+    """读这一家的额度文件，过期或坏的一律当查不到。"""
+    now = time.time() if now is None else now
+    for name in (engine, places.family(engine) if engine else ""):
+        if not name:
+            continue
+        p = quota_path(name)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        try:
+            with open(p, encoding="utf-8") as f:
+                obj = json.load(f)
+        except (OSError, ValueError):
+            return None
+        meta_ts = None
+        if isinstance(obj, dict):
+            for k in ("checked_at", "queried_at", "ts"):
+                x = _finite_num(obj.get(k))
+                if x is not None and x > 0:
+                    meta_ts = x
+                    break
+        ts = meta_ts if meta_ts is not None else st.st_mtime
+        if now - ts > max_age or ts - now > 300:
+            return None
+        return validate_quota(obj)
+    return None
+
+
+def _win_duration(w):
+    for k in ("window_s", "length_s", "duration_s"):
+        x = _finite_num(w.get(k))
+        if x and x > 0:
+            return x
+    name = (w.get("name") or "").strip().lower()
+    cn = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(秒|分钟|小时|天|周|月|年|second|sec|minute|min|hour|hr|day|week|month|year|s|m|h|d|w)", name)
+    num, unit = (None, "")
+    if m:
+        num, unit = float(m.group(1)), m.group(2)
+    else:
+        m2 = re.search(r"([一二两三四五六七八九十]+)\s*(秒|分钟|小时|天|周|月|年)", name)
+        if m2:
+            txt = m2.group(1)
+            if len(txt) == 1:
+                num = cn.get(txt)
+            elif txt.startswith("十"):
+                num = 10 + cn.get(txt[1:], 0)
+            elif "十" in txt:
+                a, b = txt.split("十", 1)
+                num = cn.get(a, 1) * 10 + (cn.get(b, 0) if b else 0)
+            unit = m2.group(2)
+    if num is not None:
+        if unit in ("秒", "second", "sec", "s"):
+            return num
+        if unit in ("分钟", "minute", "min"):
+            return num * 60.0
+        if unit in ("小时", "hour", "hr", "h"):
+            return num * 3600.0
+        if unit in ("天", "day", "d"):
+            return num * 86400.0
+        if unit in ("周", "week", "w"):
+            return num * 7 * 86400.0
+        if unit in ("月", "month"):
+            return num * 30 * 86400.0
+        if unit in ("年", "year"):
+            return num * 365 * 86400.0
+    if any(x in name for x in ("周", "week")):
+        return 7 * 86400.0
+    if any(x in name for x in ("月", "month")):
+        return 30 * 86400.0
+    if any(x in name for x in ("天", "day")):
+        return 86400.0
+    if any(x in name for x in ("小时", "hour", "hr")):
+        return 3600.0
+    if any(x in name for x in ("分钟", "minute")):
+        return 60.0
+    return None
+
+
+def quota_windows(q, now=None):
+    """把窗口折成 (name, used_pct, resets_ts, total_s, remaining_s, score)；score 越小越紧。"""
+    now = time.time() if now is None else now
+    out = []
+    if not q:
+        return out
+    for w in q.get("windows") or []:
+        reset = parse_iso(w.get("resets_at"))
+        if reset is None:
+            continue
+        used = max(0.0, float(w.get("used_pct") or 0.0))
+        expired = reset <= now   # 缓存里的重置时刻已经过了：这窗口已经归零，不能拿旧快照继续挡派活
+        eff = 0.0 if expired else used
+        remain_pct = max(0.0, 100.0 - eff)
+        total = _win_duration(w)
+        remain_s = max(0.0, reset - now)
+        if total and total > 0:
+            time_ratio = max(remain_s, 1.0) / total
+        else:
+            time_ratio = 1.0
+        score = (remain_pct / 100.0) / max(time_ratio, 1e-6)
+        out.append({"name": w.get("name") or "", "used_pct": used, "effective_used": eff, "expired": expired,
+                    "reset": reset, "total": total, "remain_s": remain_s, "time_ratio": time_ratio, "score": score})
+    return out
+
+
+def quota_summary(q, now=None):
+    now = time.time() if now is None else now
+    ws = quota_windows(q, now)
+    if not ws:
+        return None
+    return {"max_used": max(w["effective_used"] for w in ws), "score": min(w["score"] for w in ws), "windows": ws}
+
+
+def quota_block_reason(q, priority=False, treat_85=True):
+    """额度是不是挡住这家：95% 停派；85% 只给标了优先/最前的活。"""
+    s = quota_summary(q)
+    if not s:
+        return ""
+    if s["max_used"] >= STOP_PCT:
+        return "额度用过 95%，停派"
+    if treat_85 and s["max_used"] >= HIGH_PCT and not priority:
+        return "额度用过 85%，只留给标了优先的活"
+    return ""
+
+
+def _atomic_write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp-" + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _kill_group(proc):
+    try:
+        os.killpg(proc.pid, 9)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        pass
+
+
+def query_engine(engine, wait_s=None):
+    """叫启动脚本 --quota；查不了（没实现、非零、超时、坏 JSON）返回 None。不打印它的输出。"""
+    script = engine_script(engine)
+    if not script:
+        return None
+    try:
+        with open(script, encoding="utf-8", errors="replace") as f:
+            body = f.read(200000)
+    except OSError:
+        return None
+    if "--quota" not in body:
+        return None
+    if wait_s is None:
+        try:
+            wait_s = float(os.environ.get("FAC_QUOTA_TIMEOUT", "20"))
+        except ValueError:
+            wait_s = QUERY_WAIT
+    if wait_s <= 0:
+        wait_s = QUERY_WAIT
+    env = dict(os.environ)
+    proc = None
+    try:
+        proc = subprocess.Popen([script, "--quota"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            return None
+        if proc.returncode != 0:
+            return None
+        txt = (out or b"").decode("utf-8", "replace").strip()
+        if not txt or "\n" in txt:
+            return None
+        obj = json.loads(txt)
+    except (OSError, ValueError, Exception):
+        if proc is not None and proc.poll() is None:
+            _kill_group(proc)
+        return None
+    return validate_quota(obj)
+
+
+def _append_hist(engine, q, ts):
+    try:
+        row = {"t": ts, "windows": [{"name": w["name"], "used_pct": w["used_pct"], "resets_at": w["resets_at"]} for w in q.get("windows") or []]}
+        p = quota_hist_path(engine)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        lines = []
+        try:
+            with open(p, encoding="utf-8") as f:
+                lines = f.read().splitlines()[-120:]
+        except OSError:
+            pass
+        lines.append(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+        _atomic_write(p, "\n".join(lines[-120:]) + "\n")
+    except OSError:
+        pass
+
+
+def refresh_engine(engine, now=None, force=False):
+    """到 10 分钟才查；成功写 quota/<engine>.json，失败不影响派活。"""
+    now = time.time() if now is None else now
+    try:
+        interval = float(os.environ.get("FAC_QUOTA_REFRESH_S", str(QUOTA_REFRESH)))
+    except ValueError:
+        interval = float(QUOTA_REFRESH)
+    if interval < 0:
+        interval = float(QUOTA_REFRESH)
+    last = quota_last_path(engine)
+    if not force:
+        try:
+            fresh_last = now - os.path.getmtime(last) < interval
+        except OSError:
+            fresh_last = False
+        qp = quota_path(engine)
+        if fresh_last:
+            try:
+                # 额度结果文件被换成旧的（过期）：仍当作该查了，不能因为上次尝试还新就不查
+                if now - os.path.getmtime(qp) <= interval:
+                    return read_quota(engine, now)
+            except OSError:
+                return read_quota(engine, now)
+    p = None
+    try:
+        p = engine_script(engine)
+        if p:
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    if "--quota" not in f.read(200000):
+                        p = None
+            except OSError:
+                p = None
+    except OSError:
+        p = None
+    if p:
+        q = query_engine(engine)
+        if q is not None:
+            try:
+                _atomic_write(quota_path(engine), json.dumps(q, ensure_ascii=False, separators=(",", ":")) + "\n")
+                _append_hist(engine, q, now)
+            except OSError:
+                pass
+    try:
+        os.makedirs(os.path.dirname(last), exist_ok=True)
+        with open(last, "a", encoding="utf-8"):
+            pass
+        os.utime(last, (now, now))
+    except OSError:
+        pass
+    return read_quota(engine, now)
+
+
+def list_engines():
+    """和 fac 的 engines() 同一份候选。FAC_ENGINES 定了（哪怕是空的）就只按它来，空就是一家都没装。"""
+    if "FAC_ENGINES" in os.environ:
+        forced = (os.environ.get("FAC_ENGINES") or "").replace(",", " ").split()
+        out = []
+        for x in forced:
+            if x and x not in out:
+                out.append(x)
+        return out
+    names = []
+    for d, need_cmd in ((os.path.join(fac_home(), "engines"), False), (os.path.join(HERE, "engines"), True)):
+        try:
+            for n in sorted(os.listdir(d)):
+                p = os.path.join(d, n)
+                if not os.path.isfile(p) or not os.access(p, os.X_OK):
+                    continue
+                if need_cmd and not shutil.which(n):
+                    continue
+                if n not in names:
+                    names.append(n)
+        except OSError:
+            pass
+    return sorted(names)
+
+
+def refresh_due(root=None):
+    """泵每轮顺手查该查的（每 10 分钟一次）；查不到的照旧不影响派活。"""
+    names = list_engines()
+    for n in names:
+        try:
+            refresh_engine(n)
+        except Exception:
+            pass
+
+
+def _cooling_text(engine, now=None):
+    now = time.time() if now is None else now
+    try:
+        with open(os.path.join(fac_home(), "cooldown", engine), encoding="utf-8") as f:
+            row = f.read().split(None, 1)
+        t = int(row[0])
+        if now < t < now + 691200:
+            why = row[1].strip() if len(row) > 1 else "额度用完"
+            return "到 {} 恢复（{}）".format(time.strftime("%H:%M", time.localtime(t)), why)
+    except (OSError, ValueError, IndexError):
+        pass
+    fam = places.family(engine) if engine else ""
+    if fam and fam != engine:
+        try:
+            ft = enginefault.active_fault_cooling(fam, now)
+        except Exception:
+            ft = None
+        if ft:
+            why = enginefault.compact(ft.get("reason") or "", 100)
+            return "到 {} 恢复（{}{}）".format(time.strftime("%H:%M", time.localtime(ft["until"])), ft.get("kind") or "上游故障", "：{}".format(why) if why else "")
+    return ""
+
+
+def _trial_active(engine):
+    try:
+        return bool(enginefault.trial_active(places.family(engine)))
+    except Exception:
+        return False
+
+
+def near_limit_reason(engine, now=None):
+    now = time.time() if now is None else now
+    try:
+        win = float(os.environ.get("FAC_NEAR_LIMIT_S", "1800"))
+    except ValueError:
+        win = 1800.0
+    try:
+        with open(os.path.join(fac_home(), "near-limit", engine), encoding="utf-8") as f:
+            row = f.read().split()
+        t = float(row[0])
+        if now - win < t <= now + 300:
+            return "最近一次限流，额度快用完，先让别家"
+    except (OSError, ValueError, IndexError):
+        pass
+    return ""
+
+
+def _fmt_reset(ts):
+    return time.strftime("%H:%M", time.localtime(ts)) if ts else ""
+
+
+def quota_reset_for(q, threshold, now=None):
+    """这一家用到过 threshold 的窗口里，最早几点重置；查不到返回 0。"""
+    ws = quota_windows(q, now)
+    hits = [w["reset"] for w in ws if w["effective_used"] >= threshold]
+    return min(hits) if hits else 0
+
+
+def quota_block_line(engine, q, priority=False, now=None):
+    """额度挡住这家时的一行原因（含几点重置）：(话, 恢复时刻, 类别)。不挡返回 ("", 0, "")。
+    95% 停派（标了优先/最前也一样）；85% 只留给标了优先/最前的活。窗口过了重置时刻按归零算。"""
+    now = time.time() if now is None else now
+    s = quota_summary(q, now)
+    if not s:
+        return "", 0, ""
+    if s["max_used"] >= STOP_PCT:
+        until = quota_reset_for(q, STOP_PCT, now)
+        at = "，{} 重置".format(_fmt_reset(until)) if until else ""
+        return "{}：额度用过 95%，停派，等 {} 的额度恢复{}".format(engine, engine, at), until, "quota95"
+    if s["max_used"] >= HIGH_PCT and not priority:
+        until = quota_reset_for(q, HIGH_PCT, now)
+        at = "，{} 重置".format(_fmt_reset(until)) if until else ""
+        return "{}：额度用过 85%，只留给标了优先的活{}".format(engine, at), until, "quota85"
+    return "", 0, ""
+
+
+def _cooling_until(engine, now=None):
+    now = time.time() if now is None else now
+    try:
+        with open(os.path.join(fac_home(), "cooldown", engine), encoding="utf-8") as f:
+            row = f.read().split(None, 1)
+        t = int(row[0])
+        if now < t < now + 691200:
+            return t
+    except (OSError, ValueError, IndexError):
+        pass
+    fam = places.family(engine) if engine else ""
+    if fam and fam != engine:
+        try:
+            ft = enginefault.active_fault_cooling(fam, now)
+        except Exception:
+            ft = None
+        if ft:
+            return int(ft.get("until") or 0)
+    return 0
+
+
+def engine_block_line(root, engine, role="", priority=False, author_fams=(), exclude_fams=(), capped=None, now=None):
+    """一家现在为什么不能派：所有入口（fac next、泵的叫醒、dispatch status）共用这一处生成的话。
+    返回 (整行, 类别, 恢复时刻)。能派返回 ("", "", 0)。"""
+    now = time.time() if now is None else now
+    fam = places.family(engine)
+    if role in JUDGE_ROLES and fam in author_fams:
+        return "{}：写过这条分支，不能验自己的".format(engine), "author", 0
+    if exclude_fams and fam in exclude_fams:
+        return "{}：工人故障，这一件不能派它".format(engine), "fault", 0
+    cw = _cooling_text(engine, now)
+    if cw:
+        return "{} 先不选：{}".format(engine, cw), "cooling", _cooling_until(engine, now)
+    if _trial_active(engine):
+        return "{} 先不选：工人故障歇够后已有一件在试，成了才恢复".format(engine), "trial", 0
+    nl = near_limit_reason(engine, now)
+    if nl:
+        return "{} 先不选：{}".format(engine, nl), "near", 0
+    if capped and engine in capped:
+        return "{} 先不选：同时上限满了（账号并发）".format(engine), "capped", 0
+    q = read_quota(engine, now)
+    line, until, kind = quota_block_line(engine, q, priority=priority, now=now)
+    if line:
+        return line, kind, until
+    return "", "", 0
+
+
+QUOTA_STALL_KINDS = ("quota95", "quota85", "cooling", "near")
+ONLY_THAT = "只有那家能做"   # 引擎行理由里写了它：真用完、在歇也等这一家，不换别家
+
+
+def only_that(reason):
+    """任务书引擎行的理由是不是“只有那家能做”。"""
+    return ONLY_THAT in (reason or "")
+
+
+def pinned_wait(root, role, engine, reason, now=None):
+    """任务书点名“只有那家能做”的这一家现在要不要留着等它：到 95% 或真在歇才等，返回 (话, 恢复时刻)；
+    不用等（或没点名单家）返回 ("", 0)。fac next --job 的预览和泵派工前（pump.dispatch_one）都问这一处，两边说的才一样。"""
+    if not engine or not only_that(reason):
+        return "", 0
+    line, kind, until = engine_block_line(root, engine, role=role, priority=True, now=now)
+    if kind in ("quota95", "cooling") and line:
+        return line, until
+    return "", 0
+
+
+def avoided_engine(root, engine):
+    """这个项目的地址在 FAC_AVOID 里排掉了这家（带 @主机名的只对 origin 在那儿的项目生效）。泵和 fac next 同一个看法。"""
+    ohost = _origin_host(root)
+    for p in os.environ.get("FAC_AVOID", "").split():
+        name, sep, host = p.partition("@")
+        if sep and (not ohost or host.lower() != ohost):
+            continue
+        if places.avoid_matches(name, engine):   # 带档名只管它自己，不退到前缀那家（和 FAC_PREFER 同一个判法）
+            return True
+    return False
+
+
+def wait_line(line):
+    """等额度的一行话：泵的留队原因、fac next 的预览、泵自己常驻时打的那行都用这一个写法。"""
+    return "{}：{}".format(WAIT_WHY, line)
+
+
+WAIT_WHY = "等额度恢复"
+
+
+def unavailable_reasons(root, role="", typ="", priority=False, job_thing="", authors=(), exclude_fams=(), now=None):
+    """逐家说清为什么现在派不了（fac next 的 stderr、泵的叫醒、fac dispatch status 用同一批话）。
+    返回 {"installed": [...], "items": [{engine, line, kind, until}], "lines": [...]}。"""
+    now = time.time() if now is None else now
+    installed = list_engines()
+    author_fams = set()
+    for x in authors or []:
+        f = places.family(x)
+        if f:
+            author_fams.add(f)
+    exfams = set()
+    for x in exclude_fams or ():
+        f = places.family(x) if not isinstance(x, (list, tuple, set)) else ""
+        if f:
+            exfams.add(f)
+        elif isinstance(x, (list, tuple, set)):
+            for y in x:
+                fy = places.family(y)
+                if fy:
+                    exfams.add(fy)
+    try:
+        capped = placing.cap_full_engines()
+    except Exception:
+        capped = []
+    items = []
+    for g in installed:
+        line, kind, until = engine_block_line(root, g, role=role, priority=priority, author_fams=author_fams,
+                                              exclude_fams=exfams, capped=capped, now=now)
+        if line:
+            items.append({"engine": g, "line": line, "kind": kind, "until": until})
+    return {"installed": installed, "items": items, "lines": [x["line"] for x in items]}
+
+
+def authors_for_job(root, role, job="", brief="", st=None):
+    """这件活（审查/验收）要避开的作者那组：改动作者、tally/out-*/泵状态里查全，和泵里 author_names 同一份。"""
+    if role not in JUDGE_ROLES:
+        return []
+    meta = _brief_meta(brief) if brief else {}
+    raw = []
+    for x in (meta.get("author") or "").split():
+        if x and x not in raw:
+            raw.append(x)
+    if st is None:
+        try:
+            with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
+                st = json.load(fh)
+        except (OSError, ValueError):
+            st = {}
+    for x in collect_authors(root, thing=_thing_of(job) if job else "", st=st if isinstance(st, dict) else {}, judge_job=job or ""):
+        if x and x not in raw:
+            raw.append(x)
+    return raw
+
+
+def _origin_host(root):
+    if not root:
+        return ""
+    try:
+        p = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    u = (p.stdout or "").strip()
+    u = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", u)
+    u = re.sub(r"^[^/@]*@", "", u)
+    return re.split(r"[:/]", u, 1)[0].lower()
+
+
+def _host_matches(value, ohost):
+    if "@" not in value:
+        return True
+    host = value.rsplit("@", 1)[1].lower()
+    return bool(ohost) and host == ohost
+
+
+def _tally_rows(root, tail=None):
+    path = os.path.join(root, "_tmp", "factory", "tally.jsonl") if root else ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    if tail is not None:
+        lines = lines[-tail:]
+    rows = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("stall_min") is None:
+            rows.append(r)
+    return rows
+
+
+def recent_counts(root, role):
+    role_rows = [r for r in _tally_rows(root, 400) if r.get("role") == role][-24:]
+    all_rows = _tally_rows(root, 60)
+    counts = {}
+
+    def one(eng, rows):
+        fam = places.family(eng) if eng else ""
+        exact = bool(places.same_family_marker(eng)) if eng else False
+        n = 0
+        for r in rows:
+            e = r.get("engine") or ""
+            if not e:
+                continue
+            if exact:
+                if e == eng:
+                    n += 1
+            else:
+                if e == fam or re.match(r"^" + re.escape(fam) + r"(-[a-z]+)?$", e):
+                    n += 1
+        return n
+
+    return {eng: (one(eng, role_rows), one(eng, all_rows)) for eng in list_engines()}
+
+
+def _last_free_family(root):
+    rows = _tally_rows(root, 400)
+    for r in reversed(rows):
+        e = r.get("engine") or ""
+        if e and cost_of(e) == "免费":
+            return places.family(e)
+    return ""
+
+
+def free_failed_families(root, thing):
+    out = set()
+    if not root or not thing:
+        return out
+    p = os.path.join(root, "_tmp", "factory", thing, "free-failed")
+    try:
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                for x in line.split():
+                    if x:
+                        out.add(places.family(x))
+    except OSError:
+        pass
+    return out
+
+
+def mark_free_failure(root, thing, engines):
+    """免费的做砸一次（不是工人自己的毛病，或验收没过）：记下来，下一次同一件活升给订阅的。"""
+    if not root or not thing:
+        return []
+    fams = []
+    for e in engines or []:
+        if e and cost_of(e) == "免费":
+            f = places.family(e)
+            if f not in fams:
+                fams.append(f)
+    if not fams:
+        return []
+    p = os.path.join(root, "_tmp", "factory", thing, "free-failed")
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        old = []
+        try:
+            with open(p, encoding="utf-8") as f:
+                old = f.read().split()
+        except OSError:
+            pass
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("\n".join(sorted(set(old) | set(fams))) + "\n")
+    except OSError:
+        pass
+    return fams
+
+
+def _thing_of(job):
+    for suf in ("-审查", "-验收", "-accept", "-review"):
+        if job.endswith(suf):
+            return job[: -len(suf)]
+    return job
+
+
+def _branch_key_from_wt(wt):
+    if not wt:
+        return ""
+    try:
+        p = subprocess.run(["git", "-C", wt, "symbolic-ref", "-q", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+        b = (p.stdout or "").strip()
+        if b:
+            return b.replace("/", "-")
+        p = subprocess.run(["git", "-C", wt, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=5)
+        b = (p.stdout or "").strip()
+        if b:
+            return b.replace("/", "-")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
+def _is_judge_dir(root, j):
+    """这个 _tmp/factory/<j> 目录是不是验收/审查目录（里面的 out-* 是验收/审查人的，不能当作者）。"""
+    if not root or not j:
+        return False
+    base = os.path.join(root, "_tmp", "factory", j)
+    if os.path.isfile(os.path.join(base, "accept.tsv")):
+        return True
+    try:
+        if any(n.startswith("evidence-") for n in os.listdir(base)):
+            return True
+    except OSError:
+        pass
+    for bp in (os.path.join(base, "brief.md"), os.path.join(root, ".factory", "queue", j, "brief.md")):
+        if os.path.isfile(bp):
+            if (_brief_meta(bp).get("role") or "") in JUDGE_ROLES:
+                return True
+    return False
+
+
+def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job=""):
+    """写过这条分支的工人一组：改动作者（空格隔开）、tally 里这条分支/这件活的作者记录、out-* 目录、泵状态。"""
+    out = []
+
+    def add(x):
+        x = (x or "").strip()
+        if x and x not in out:
+            out.append(x)
+
+    explicit = [x for x in (extra or "").split() if x]
+    if explicit:
+        # 任务书/命令行明写了改动作者：照写的算，不再拿 out-* 反推（验收人自己的输出目录也会在 out-* 里）
+        for x in explicit:
+            add(x)
+        return out
+    # 验收/审查活名没有 -验收/-审查 后缀时（如 a1），_thing_of(job)==job；它自己不是作者活，不能把它的 out-* 当作者
+    if judge_job and thing == judge_job:
+        thing = ""
+    if wt and not br:
+        br = _branch_key_from_wt(wt)
+    wt_job = ""
+    if wt:
+        wbase = os.path.basename(os.path.normpath(wt))
+        if wbase.startswith("wt-") and not wbase.startswith("wt-acc-"):
+            wt_job = wbase[3:]
+    if thing and not br:
+        # 先看这件活自己的工作树实际在哪个分支；没有工作树时按 factory/<活名> 查 tally
+        wtc = os.path.join(root, "_tmp", "wt-" + thing)
+        if os.path.exists(os.path.join(wtc, ".git")):
+            br = _branch_key_from_wt(wtc)
+        if not br:
+            br = "factory-" + thing
+    jobs = set()
+    author_jobs = set()
+    for row in _tally_rows(root):
+        if row.get("role") != "作者":
+            continue
+        rb = row.get("br") or ""
+        rj = row.get("job") or ""
+        hit = False
+        if br and rb == br:
+            hit = True
+        if thing and (rj == thing or _thing_of(rj) == thing):
+            hit = True
+        if hit:
+            add(row.get("engine") or "")
+            if rj:
+                jobs.add(rj)
+                author_jobs.add(rj)
+    for cand_j in (thing, wt_job):
+        if cand_j and cand_j != judge_job and not _is_judge_dir(root, cand_j):
+            jobs.add(cand_j)
+    for j in sorted(jobs):
+        if j not in author_jobs and (j == judge_job or _is_judge_dir(root, j)):
+            continue
+        base = os.path.join(root, "_tmp", "factory", j)
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            names = []
+        for n in names:
+            if n.startswith("out-") and os.path.isdir(os.path.join(base, n)):
+                add(n[4:])
+    for x in (st or {}).get("author_engines", {}).get(thing, []) if st else []:
+        add(x)
+    if st and thing:
+        add((st.get("author_engine") or {}).get(thing, ""))
+    return out
+
+
+def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_thing="", demote_free=(), no_single_fallback=False, authors=()):
+    """选人的唯一函数（fac next 和泵都调它）。返回 {"engine":..., "note":..., "why":...}; 选不出 engine 为空。
+    nots 是别的排除（故障等），authors 是审查/验收要避开的作者那组；原因话由 engine_block_line 统一生成。"""
+    all_names = list_engines()
+    notfams = set()
+    for x in nots or []:
+        if not x:
+            continue
+        f = places.family(x)
+        if f:
+            notfams.add(f)
+    authfams = set()
+    for x in authors or []:
+        if not x:
+            continue
+        f = places.family(x)
+        if f:
+            authfams.add(f)
+    blockfams = set(notfams) | authfams
+    cand = [g for g in all_names if places.family(g) not in blockfams and g not in blockfams]
+    eff_authfams = set(authfams)
+    if not cand and len(blockfams) == 1 and not no_single_fallback:
+        fams = {places.family(g) for g in all_names}
+        if len(fams) == 1:
+            cand = list(all_names)
+            eff_authfams = set()   # 只装这一家、还是作者那家：照旧同家，不报“不能验自己的”
+    ohost = _origin_host(root)
+    avoid_vals = [p for p in os.environ.get("FAC_AVOID", "").split() if _host_matches(p, ohost)]
+    avoid_entries = [p.rsplit("@", 1)[0] for p in avoid_vals]
+    def is_avoided(g):
+        return any(places.avoid_matches(e, g) for e in avoid_entries)
+    av = [g for g in cand if is_avoided(g)]
+    msg = []
+    if av:
+        q = [g for g in cand if g not in av]
+        if q:
+            cand = q
+            msg.append("这个项目不自动选：{}（FAC_AVOID 定的）".format(" ".join(av)))
+        else:
+            msg.append("FAC_AVOID 说不选{}，可是没有别家了，照旧选".format(" ".join(av)))
+    if fast:
+        q = []
+        for g in list_engines():
+            f = places.family(g) + "-fast"
+            if any(places.avoid_matches(e, f) for e in avoid_entries) or places.family(f) in blockfams:
+                continue
+            if f in q or not engine_script(f):
+                continue
+            q.append(f)
+        if q:
+            cand = q
+        else:
+            msg.append("没有能用的快速档，照常选")
+            fast = False
+    capped = []
+    try:
+        capped = placing.cap_full_engines()
+    except Exception:
+        capped = []
+    now = time.time()
+    ok = []
+    why_by = {}
+    kind_by = {}
+    # 作者那组不派，也要逐家说清（不能验自己的）
+    for g in all_names:
+        if role in JUDGE_ROLES and places.family(g) in eff_authfams:
+            line, kind, _until = engine_block_line(root, g, role=role, priority=priority, author_fams=eff_authfams,
+                                                   capped=capped, now=now)
+            if line:
+                why_by[g] = line
+                kind_by[g] = kind
+                msg.append(line)
+    for g in cand:
+        if g in why_by:
+            continue
+        line, kind, _until = engine_block_line(root, g, role=role, priority=priority, capped=capped, now=now)
+        if line:
+            why_by[g] = line
+            kind_by[g] = kind
+        else:
+            ok.append(g)
+    for g in cand:
+        if g in why_by and why_by[g] not in msg:
+            msg.append(why_by[g])
+    if not ok:
+        q = []
+        for g in cand:
+            if _trial_active(g):
+                continue
+            # 95% 停派，不拿额度兜底；冷却/最近限流/并发满照之前的额度兜底可以给一个
+            qq = read_quota(g, now)
+            s = quota_summary(qq, now)
+            if s and s["max_used"] >= STOP_PCT:
+                continue
+            if s and s["max_used"] >= HIGH_PCT and not priority:
+                continue
+            q.append(g)
+        ok = q
+    if not ok:
+        return {"engine": "", "note": "", "why": "\n".join(msg), "stderr": msg, "kinds": kind_by}
+    counts = recent_counts(root, role)
+    free_failed = set()
+    if job_thing:
+        free_failed |= free_failed_families(root, job_thing)
+    for x in demote_free or []:
+        free_failed.add(places.family(x))
+    def fam_count(g):
+        a, b = counts.get(g, (0, 0))
+        return a, b
+    # FAC_PREFER 仍最先，但额度过 85%（非优先/最前）时让开
+    if not fast:
+        for p in os.environ.get("FAC_PREFER", "").split():
+            if "=" not in p:
+                continue
+            k, q = p.split("=", 1)
+            if not (k == role or (typ and k == typ)):
+                continue
+            if not _host_matches(q, ohost):
+                continue
+            entry = q.rsplit("@", 1)[0]
+            if not entry:
+                continue
+            if engine_script(entry):
+                fam = places.family(entry)
+                targets = ([entry] if entry in ok else []) + [g for g in ok if g != entry and places.family(g) == fam]
+            else:
+                targets = [entry] if entry in ok else []
+            for target in targets:
+                tq = read_quota(target, now)
+                s = quota_summary(tq, now)
+                if s and s["max_used"] >= HIGH_PCT and not priority:
+                    msg.append("{} 额度过 85%，{} 先不选：让别家".format(target, k))
+                    continue
+                a, b = fam_count(target)
+                note = "{}   （{} 优先给它，FAC_PREFER 定的）".format(target, k)
+                return {"engine": target, "note": note, "why": note, "stderr": msg}
+    tiers = {"免费": [], "订阅": [], "按量": []}
+    for g in ok:
+        tiers[cost_of(g)].append(g)
+    last_free = _last_free_family(root)
+    def free_key(g):
+        a, b = fam_count(g)
+        fam = places.family(g)
+        failed = 0 if fam not in free_failed and g not in free_failed else 1
+        same = 1 if last_free and fam == last_free else 0
+        return (failed, a, b, same, g)
+    tiers["免费"].sort(key=free_key)
+    sub_known, sub_unknown = [], []
+    for g in tiers["订阅"]:
+        q = read_quota(g, now)
+        s = quota_summary(q, now)
+        a, b = fam_count(g)
+        if s:
+            sub_known.append((-s["score"], a, b, g))
+        else:
+            sub_unknown.append((a, b, g))
+    sub_known.sort()
+    sub_unknown.sort()
+    tiers["订阅"] = [x[3] for x in sub_known] + [x[2] for x in sub_unknown]
+    for tier in ("免费", "按量"):
+        if tier == "免费":
+            continue
+        tiers[tier].sort(key=lambda g: (fam_count(g)[0], fam_count(g)[1], g))
+    order = ["免费", "订阅", "按量"]
+    if free_failed:
+        order = ["订阅", "免费", "按量"]
+    for tier in order:
+        if tiers[tier]:
+            g = tiers[tier][0]
+            a, b = fam_count(g)
+            note = "{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}）".format(g, role, a, b, cost_of(g))
+            return {"engine": g, "note": note, "why": note, "stderr": msg}
+    return {"engine": "", "note": "", "why": "", "stderr": msg}
+
+
+def quota_eta_line(engine, w, now, hist):
+    """按现在的用法哪天用完：有两次样本用差值，不然按窗口已经过了多少时间算。"""
+    used = float(w["used_pct"])
+    remain = max(0.0, 100.0 - used)
+    rate = None
+    name = w["name"]
+    pts = []
+    for row in hist:
+        for x in row.get("windows") or []:
+            if x.get("name") == name:
+                t = _finite_num(row.get("t"))
+                u = _finite_num(x.get("used_pct"))
+                if t is not None and u is not None:
+                    pts.append((t, u))
+    if len(pts) >= 2:
+        pts.sort()
+        t0, u0 = pts[-2]
+        t1, u1 = pts[-1]
+        if t1 > t0:
+            rate = (u1 - u0) / (t1 - t0)
+    if rate is None:
+        total = w.get("total")
+        reset = w.get("reset")
+        if total and reset:
+            elapsed = total - max(0.0, reset - now)
+            if elapsed > 60 and used > 0:
+                rate = used / elapsed
+    if rate is None or rate <= 0:
+        return "按现在的用法用不完"
+    if remain <= 0:
+        return "现在已经用完"
+    secs = remain / rate
+    if secs > 365 * 86400:
+        return "按现在的用法一年内用不完"
+    eta = now + secs
+    return "按现在的用法约 {} 用完".format(time.strftime("%m-%d %H:%M", time.localtime(eta)))
+
+
+def _read_hist(engine):
+    out = []
+    try:
+        with open(quota_hist_path(engine), encoding="utf-8") as f:
+            for line in f.read().splitlines()[-120:]:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    out.append(r)
+    except OSError:
+        pass
+    return out
+
+
+def report_line(engine, now=None):
+    """一家一行：收费方式、每个窗口用了多少、几点重置、按现在的用法哪天用完。"""
+    now = time.time() if now is None else now
+    cost = cost_of(engine)
+    q = read_quota(engine, now)
+    parts = ["收费：{}".format(cost)]
+    if not q:
+        parts.append("额度：查不到")
+        return "；".join(parts)
+    if q.get("plan"):
+        parts.append("套餐：{}".format(q["plan"]))
+    ws = quota_windows(q, now)
+    if not ws:
+        parts.append("额度：无窗口")
+    else:
+        hist = _read_hist(engine)
+        for w in ws:
+            reset = time.strftime("%m-%d %H:%M", time.localtime(w["reset"]))
+            parts.append("{} 已用 {:.1f}%，{} 重置，{}".format(w["name"], w["used_pct"], reset, quota_eta_line(engine, w, now, hist)))
+    if "left_usd" in q:
+        parts.append("余额 ${:.2f}".format(q["left_usd"]))
+    return "；".join(parts)
+
+
+def _brief_meta(path):
+    meta = {"engine": "", "reason": "", "type": "", "priority": False, "author": "", "role": ""}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read(6000).splitlines()
+    except OSError:
+        return meta
+    for i, line in enumerate(lines[:30]):
+        if i >= 12 and not line.strip():
+            break
+        if line.startswith("角色："):
+            meta["role"] = line[3:].strip().split()[0] if line[3:].strip() else ""
+        elif line.startswith("类型："):
+            meta["type"] = re.split(r"[\s。，,；;（(]", line[3:].strip())[0]
+        elif line.startswith("引擎："):
+            parts = line[3:].strip().split()
+            if parts:
+                meta["engine"] = parts[0]
+                meta["reason"] = " ".join(parts[1:])
+        elif line.startswith("改动作者："):
+            meta["author"] = line[5:].strip()
+        elif line.startswith("最前："):
+            meta["priority"] = line[3:].strip() == "是"
+        elif line.startswith("优先："):
+            meta["priority"] = True
+    return meta
+
+
+def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priority=False, extra_nots=()):
+    """有别家能接这家活的额度吗？只认不同家；理由写“只有那家能做”的不换。"""
+    meta = _brief_meta(brief) if brief else {}
+    if "只有那家能做" in (meta.get("reason") or ""):
+        return ""
+    auths = []
+    if role in JUDGE_ROLES:
+        extra = (meta.get("author") or "") + " " + (os.environ.get("FAC_AUTHOR") or "")
+        auths = collect_authors(root, thing=_thing_of(job) if job else "", wt=wt, extra=extra, judge_job=job or "")
+    nots = [engine] + list(extra_nots or [])
+    res = select_engine(root, role, typ=typ or meta.get("type", ""), nots=nots, authors=auths,
+                        priority=priority or meta.get("priority", False),
+                        job_thing=_thing_of(job) if job else "", no_single_fallback=True)
+    alt = res.get("engine") or ""
+    if not alt or places.family(alt) == places.family(engine):
+        return ""
+    return alt
+
+
+def _print_msg(msg):
+    for m in msg or []:
+        if m:
+            print(m, file=sys.stderr)
+
+
+def main(argv):
+    import argparse
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("next")
+    p.add_argument("--root", default="")
+    p.add_argument("--role", required=True)
+    p.add_argument("--not", dest="nots", action="append", default=[])
+    p.add_argument("--fast", action="store_true")
+    p.add_argument("--type", default="")
+    p.add_argument("--priority", action="store_true")
+    p.add_argument("--front", action="store_true")
+    p.add_argument("--job", default="")
+    p.add_argument("--brief", default="")
+    p.add_argument("--no-fallback", action="store_true")
+    p = sub.add_parser("report")
+    p.add_argument("--engine", required=True)
+    p.add_argument("--root", default="")
+    p = sub.add_parser("cost")
+    p.add_argument("--engine", required=True)
+    p = sub.add_parser("query")
+    p.add_argument("--engine", required=True)
+    p.add_argument("--force", action="store_true")
+    p = sub.add_parser("refresh")
+    p.add_argument("--root", default="")
+    p = sub.add_parser("authors")
+    p.add_argument("--root", required=True)
+    p.add_argument("--job", default="")
+    p.add_argument("--thing", default="")
+    p.add_argument("--br", default="")
+    p.add_argument("--wt", default="")
+    p.add_argument("--extra", default="")
+    p.add_argument("--judge", default="")
+    p = sub.add_parser("alt")
+    p.add_argument("--root", required=True)
+    p.add_argument("--role", required=True)
+    p.add_argument("--engine", required=True)
+    p.add_argument("--brief", default="")
+    p.add_argument("--wt", default="")
+    p.add_argument("--job", default="")
+    p.add_argument("--type", default="")
+    p.add_argument("--priority", action="store_true")
+    p.add_argument("--front", action="store_true")
+    p.add_argument("--author", default="")
+    p = sub.add_parser("mark-free-fail")
+    p.add_argument("--root", required=True)
+    p.add_argument("--thing", required=True)
+    p.add_argument("--engine", action="append", default=[])
+    args = ap.parse_args(argv)
+    if args.cmd == "next":
+        bpath = args.brief
+        if not bpath and args.job and args.root:
+            for cand in (os.path.join(args.root, ".factory", "queue", args.job, "brief.md"),
+                         os.path.join(args.root, "_tmp", "factory", args.job, "brief.md")):
+                if os.path.isfile(cand):
+                    bpath = cand
+                    break
+        meta = _brief_meta(bpath) if bpath else {}
+        prio = bool(args.priority or args.front or meta.get("priority"))
+        typ = args.type or meta.get("type", "")
+        thing = _thing_of(args.job) if args.job else ""
+        authors = authors_for_job(args.root, args.role, job=args.job or "", brief=bpath or "")
+        # 任务书点名“只有那家能做”：泵照派的也是这一家（pump.choose_engine），它到 95% 或在歇就留着等，不换别家。
+        # 预览照泵的判断走（quota.pinned_wait）：不给别家、标准输出不打别家、退出码同“现在没有能派的”。
+        # 验收/审查点名的又是作者那家、或被 FAC_AVOID 排掉的，泵不认这个点名、照常选别家，预览也一样
+        named = meta.get("engine") or ""
+        authfams = {places.family(x) for x in authors or [] if x}
+        if named and only_that(meta.get("reason")) and not avoided_engine(args.root, named) \
+                and not (args.role in JUDGE_ROLES and places.family(named) in authfams):
+            line, _until = pinned_wait(args.root, args.role, named, meta.get("reason"), now=time.time())
+            if line:
+                print(wait_line(line), file=sys.stderr)
+                return 2
+        res = select_engine(args.root, args.role, typ=typ, nots=args.nots, fast=args.fast,
+                            priority=prio, job_thing=thing, no_single_fallback=args.no_fallback, authors=authors)
+        _print_msg(res.get("stderr"))
+        if not res.get("engine"):
+            if not list_engines():
+                print("没有可选的工人。装一家，或看 scripts/engines/README.md", file=sys.stderr)
+            return 2
+        print(res["note"])
+        return 0
+    if args.cmd == "report":
+        print(report_line(args.engine))
+        return 0
+    if args.cmd == "cost":
+        print(cost_of(args.engine))
+        return 0
+    if args.cmd == "query":
+        q = refresh_engine(args.engine, force=args.force)
+        if q is None:
+            return 3
+        print(json.dumps(q, ensure_ascii=False, separators=(",", ":")))
+        return 0
+    if args.cmd == "refresh":
+        refresh_due(args.root)
+        return 0
+    if args.cmd == "authors":
+        job = args.job
+        thing = args.thing or (_thing_of(job) if job else "")
+        print(" ".join(collect_authors(args.root, thing=thing, br=args.br, wt=args.wt, extra=args.extra, judge_job=args.judge)))
+        return 0
+    if args.cmd == "alt":
+        prio = bool(args.priority or args.front)
+        alt = has_alternative(args.root, args.role, args.engine, brief=args.brief, wt=args.wt, job=args.job,
+                              typ=args.type, priority=prio, extra_nots=[x for x in args.author.split() if x])
+        if alt:
+            print(alt)
+            return 0
+        return 1
+    if args.cmd == "mark-free-fail":
+        mark_free_failure(args.root, args.thing, args.engine)
+        return 0
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

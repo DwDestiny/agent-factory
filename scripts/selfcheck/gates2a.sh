@@ -32,7 +32,7 @@ for i in range(24): print("{\"t\":\"x\",\"job\":\"n%d\",\"engine\":\"engb\",\"ro
 QC="$HOME/.config/factory/cooldown"; mkdir -p "$QC"; echo "$(( $(date +%s)+900 )) 五小时额度" > "$QC/engb"; a=1; b=1; c=1; d=1
 [ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 2>"$T/o" | cut -d" " -f1)" = enga ] && has "$(cat "$T/o")" 'engb 先不选：到 ' && a=0
 echo "$(( $(date +%s)-5 )) 过期了" > "$QC/engb"; [ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 | cut -d" " -f1)" = engb ] && b=0
-echo "$(( $(date +%s)+90000 )) 周额度" > "$QC/engb"; FAC_QUOTA_WAIT_H=6 bash "$F" run engb j1 "$X" 60 调研 > "$T/o" 2>&1; [ $? = 75 ] && has "$(cat "$T/o")" '等不到那么久' && c=0
+echo "$(( $(date +%s)+90000 )) 周额度" > "$QC/engb"; FAC_ENGINES=engb FAC_QUOTA_WAIT_H=6 bash "$F" run engb j1 "$X" 60 调研 > "$T/o" 2>&1; [ $? = 75 ] && has "$(cat "$T/o")" '等不到那么久' && c=0
 echo "garbage" > "$QC/engb"; bash "$F" next 作者 >/dev/null 2>&1 && d=0; echo "$(( $(date +%s)+9000000 )) 写坏了" > "$QC/engb"; [ "$(FAC_PREFER='作者=engb' bash "$F" next 作者 | cut -d" " -f1)" = engb ] || d=1; rm -f "$QC/engb"
 [ "$a$b$c$d" = 0000 ]; ok "额度用完：fac next 绕开、过点自动恢复、等太久就不等、坏文件不碍事 $a$b$c$d" $?
 cat > "$EN/engz" <<'ZZ'
@@ -42,16 +42,16 @@ if [ -f _tmp/half ]; then grep -q '## 接着上次' "$2" && echo "接上了 $(ca
 mkdir -p _tmp; echo 做了一半 > _tmp/half; cp "$3/round" _tmp/round1; echo "$(( $(date +%s)+6 )) 五小时额度" > "$3/cooldown"; echo 额度没了 > "$3/stderr.txt"; exit 1
 ZZ
 chmod +x "$EN/engz"; mkdir -p _tmp/factory/qz; printf '# 查\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/qz/brief.md; a=1; b=1; c=1
-FAC_LOCAL_RUN=on FAC_QUOTA_JITTER=1 FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o" 2>&1; [ $? = 0 ] && has "$(cat "$T/o")" '到点自动接着跑' && has "$(cat "$T/o")" '接上了 做了一半' && [ -z "$(ls _tmp/factory/quota-wait 2>/dev/null)" ] && [ -s "$X/_tmp/round1" ] && cmp -s "$X/_tmp/round1" _tmp/factory/qz/out-engz/round && a=0 || cat "$T/o"   # 恢复以后还是原来那一轮的令牌：换了泵会当没跑起来、再派一遍
+FAC_ENGINES=engz FAC_LOCAL_RUN=on FAC_QUOTA_JITTER=1 FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o" 2>&1; [ $? = 0 ] && has "$(cat "$T/o")" '到点自动接着跑' && has "$(cat "$T/o")" '接上了 做了一半' && [ -z "$(ls _tmp/factory/quota-wait 2>/dev/null)" ] && [ -s "$X/_tmp/round1" ] && cmp -s "$X/_tmp/round1" _tmp/factory/qz/out-engz/round && a=0 || cat "$T/o"   # 恢复以后还是原来那一轮的令牌：换了泵会当没跑起来、再派一遍
 rm -f "$X/_tmp/half"; echo "$(( $(date +%s)+600 )) 五小时额度" > "$QC/engz"
-FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
+FAC_ENGINES=engz FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
 for i in $(seq 50); do [ -f _tmp/factory/quota-wait/qz@engz ] && break; sleep 0.1; done; bash "$F" health 2>&1 | grep -q '等额度：qz（engz' && b=0
 # 进程号被别的进程顶了、登记写坏了：health 说没人等着了，不说“自动接着跑”（负向核对：只 kill -0，红）
 printf '4102444800\t%s\tengz\tqzp\t%s\t60\t调研\t别的时候起的\n' "$$" "$X" > _tmp/factory/quota-wait/qzp@engz; printf '坏的\t%s\tengz\tqzq\t%s\t60\t调研\n' "$$" "$X" > _tmp/factory/quota-wait/qzq@engz; printf '999999999999999999999\t%s\tengz\tqzr\t%s\t60\t调研\n' "$$" "$X" > _tmp/factory/quota-wait/qzr@engz
 bash "$F" health > "$T/oq" 2>&1; has "$(cat "$T/oq")" '等额度的 qzp（engz）没人等着了' && has "$(cat "$T/oq")" '等额度的 qzq（engz）没人等着了' && has "$(cat "$T/oq")" '等额度的 qzr（engz）没人等着了' || b=1; rm -f _tmp/factory/quota-wait/qzr@engz _tmp/factory/quota-wait/qzp@engz _tmp/factory/quota-wait/qzq@engz
 printf '%s\t1\tengz\tqz@b\t%s\t60\t调研\n' "$(date +%s)" "$X" > _tmp/factory/quota-wait/qz@b@engz
 FAC_LOCAL_RUN=on bash "$F" run enga qz "$X" 60 调研 > "$T/o" 2>&1; wait "$qp"; [ $? = 75 ] && has "$(cat "$T/o2")" '已经换别家接手' && [ ! -f "$X/_tmp/half" ] && [ -f _tmp/factory/quota-wait/qz@b@engz ] && c=0; rm -f _tmp/factory/quota-wait/qz@b@engz "$X/_tmp/round1"
-d=1; FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
+d=1; FAC_ENGINES=engz FAC_LOCAL_RUN=on FAC_QUOTA_POLL=1 bash "$F" run engz qz "$X" 60 调研 > "$T/o2" 2>&1 & qp=$!
 for i in $(seq 50); do [ -f _tmp/factory/quota-wait/qz@engz ] && break; sleep 0.1; done; kill -TERM "$qp"; wait "$qp"; [ $? = 143 ] && [ -z "$(ls _tmp/factory/quota-wait 2>/dev/null)" ] && has "$(cat "$T/o2")" '不等了' && d=0   # 等的时候被停，登记带走（负向核对：不删登记就红）
 [ "$a$b$c$d" = 0000 ]; ok "额度用完的活：到点自己接着跑、health 看得到、换一家接手这边就退、被停不留登记 $a$b$c$d" $?
 rm -f "$EN/engz" "$QC/engz" "$X/_tmp/half"; rm -rf _tmp/factory/qz

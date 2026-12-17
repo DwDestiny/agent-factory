@@ -4,5 +4,8 @@
 d="$(cd "$(dirname "$0")" && pwd)"; now=$(date +%s)
 [ -f "$d/start" ] || echo "$now" > "$d/start"
 [ -n "$*" ] && printf -- '- %s %s\n' "$(date +%H:%M)" "$*" >> "$d/notes.md"
-left=$(( $(cat "$d/limit") * 7 / 10 - (now - $(cat "$d/start")) ))
+# 从文件读数只收非负整数（和 scripts/placing.py read-uint 同一条规矩）：写坏或被人改过的当没有
+uint() { local v; IFS= read -r v < "$1" 2>/dev/null || return 1; case "$v" in ''|*[!0-9]*) return 1;; esac; printf '%s' "$v"; }
+lim="$(uint "$d/limit")" || lim=""; st="$(uint "$d/start")" || st=""
+if [ -n "$lim" ] && [ -n "$st" ]; then left=$(( lim * 7 / 10 - (now - st) )); else left=1; fi
 if [ "$left" -gt 0 ]; then echo "记下了。还能查 $(( (left+59)/60 )) 分钟"; else echo "到点了：别再查，现在就写最后的报告，没查的列出来"; fi

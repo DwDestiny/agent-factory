@@ -4,11 +4,12 @@
 
 同一个 CLI 换个模型、换个账号当另一家工人：启动脚本里写一行 `# 用的命令：pi`（独占一行，顶格，写在文件开头）。命令只能是工厂认得的那几家（`fac agents` 列的），只写名字，不写路径。`fac` 照它去各台机器上找命令，不写就照名字找，远程一律“差 工人”。两个名字背后是同一个模型的，合成一个工人，不然会互相验收：启动脚本开头再写一行 `# 同一家：pi`（独占一行、顶格，和 `# 用的命令：` 同一种读法；`fac` 的 `fam()` 和 `scripts/places.py` 的 `family()` 都认）。写了它，验收、审查、选人、返工避开、发版放行都按这家比；但额度冷却、并发上限、派过几件仍按各自的名字算，命令和登录也查自己的脚本（不拿 pi 的命令去远程找）。甲写乙、乙写丙会顺着链走，指向自己或转圈的不会卡死（圈里取名字最小的那个）。没写这一行的和以前一样（`<家>-<档>` 算本家）。仓库随带的 `opencode` 默认不写这一行：它用的 DeepSeek V4.1 Flash 是单独一个模型；你另接的包装如果和别家其实同一个模型（或同一份登录），就写上对应那家，免得两家互相验收。名字里带 `-` 的包装照旧算成前缀那家（如 `opencode-ember` 算 `opencode` 那家）；它背后换了另一个模型、要单独算一家时，写一行 `# 同一家：ember`（写什么就按什么算，不是已有工人名就是自己一家）就照写的来。
 
-例：把 OpenCode 换成另一个免费模型 Muse Ember 1.1（`~/.config/factory/engines/opencode-ember`，记得 `chmod +x`；它是另一个模型，所以 `# 同一家：ember` 把它从 `opencode` 那家分出来；装的路径按实际那份 skill 改）：
+例：把 OpenCode 换成另一个免费模型 Muse Ember 1.1（`~/.config/factory/engines/opencode-ember`，记得 `chmod +x`；它是另一个模型，所以 `# 同一家：ember` 把它从 `opencode` 那家分出来，收费得自己再写一行，没写的按订阅；装的路径按实际那份 skill 改）：
 
 ```bash
 #!/usr/bin/env bash
 # 同一家：ember
+# 收费：免费
 # 用的命令：opencode
 export FAC_OPENCODE_MODEL=opencode/muse-ember-1.1-free
 exec "${FAC_SKILL_DIR:-$HOME/.claude/skills/factory}/scripts/engines/opencode" "$@"
@@ -83,6 +84,17 @@ engines/<名字> <工作树> <任务书文件> <输出目录> <限时秒数>
 3. 超过限时就停。照写 `timeout` 就行，macOS 上没有这个命令，`fac` 会补上。
 4. 成功退出 0，失败退出别的数。
 
+## 收费和额度
+启动脚本开头再写一行 `# 收费：免费|订阅|按量`（独占一行、顶格，和 `# 用的命令：` 同一种读法）；没标按订阅。本机 `~/.config/factory/config` 的 `FAC_COST_<家>`（大写、`-` 换 `_`）可以盖过。随带的 `opencode` 是免费，其余订阅；自己接的按实际标。
+
+查额度：启动脚本支持 `--quota`，20 秒内往标准输出打一行 JSON：
+
+```
+{"plan":"…","windows":[{"name":"5小时","used_pct":3.0,"resets_at":"ISO 时间"}],"left_usd":76.03}
+```
+
+`plan` 必须有，`windows` 可以空；每个窗口要有 `name`、`used_pct`（0 到 100）、`resets_at`（带时区的 ISO 时间）；`left_usd` 可省。查不了就退出 3，**不许打印密钥、邮箱或登录态**。泵每 10 分钟叫一次，把结果存 `~/.config/factory/quota/<家>.json`；超过 30 分钟不算数，查失败不影响派活。随带的 `opencode` 报免费套餐、空窗口；其余客户端没有离线的额度接口，退 3。
+
 ## 可选：明说是不是工人自己的毛病（engine-fault.txt）
 工人背后模型下架、登录失效、上游 5xx/连不上、命令起不来时，启动脚本（或它包的执行器）可以往 `<输出目录>/engine-fault.txt` 写一行：
 
@@ -153,7 +165,17 @@ fi
 | `dsh` | DeepSeek Harness 的 `dsh headless`，工作区沙箱，用 `--add-dir` 放开主仓库的 git 目录好提交 | **照文档写的，没实测** |
 | `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL` | 实测过（写文件并提交） |
 | `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL` | 实测过 |
-| `opencode` | OpenCode CLI 的 `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free --format json`，可设 `FAC_OPENCODE_MODEL`；每轮用 `OPENCODE_CONFIG_CONTENT` 把模型和压缩、起标题 agent 锁同一模型并只放行它的 provider；支持 `--probe`；429 短限流自动等一会儿用 `-s` 接上，撞过写 `ratelimit.txt`，一直限流写 `cooldown`+`quota-exhausted.txt` | 实测过（写文件并提交） |
+| `opencode` | OpenCode CLI 的 `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free --format json`，可设 `FAC_OPENCODE_MODEL`；每轮用 `OPENCODE_CONFIG_CONTENT` 把模型和压缩、起标题 agent 锁同一模型并只放行它的 provider；支持 `--probe` 和 `--quota`；429 短限流自动等一会儿用 `-s` 接上，撞过写 `ratelimit.txt`，一直限流写 `cooldown`+`quota-exhausted.txt` | 实测过（写文件并提交） |
+
+
+### 免费工人怎么装
+没有免费工人时 `fac init` / `fac agents` 会提示。OpenCode 一条命令装完，不用登录，默认模型 `opencode/deepseek-v4.1-flash-free`：
+
+```bash
+curl -fsSL https://opencode.ai/install | bash
+```
+
+数据留存的官方说法：OpenCode does not store any of your data（不存储你的任何数据）。免费模型会突然下架，建议至少装两个不同模型的免费工人；第二个模型照上面 `opencode-ember` 的写法加一个小脚本，标好 `# 同一家：ember` 和 `# 收费：免费`。
 
 装了对应命令的自动算在内。第一次用工厂时，主幕僚会跑 `fac agents` 和 `fac resources`，把能用的工人和机器列给你看；你说用哪几家，它用 `fac agents use <名字…>` 记下（写进 `~/.config/factory/config` 的 `FAC_ENGINES`）。
 
@@ -172,7 +194,7 @@ fi
 - 快速档和本家算同一家：不能互相验收；命令、迁移授权按本家查；账号并发各算各的，快速档缺省不设上限，要设写 `FAC_CAP_DEVIN_FAST=2`。
 
 ## 哪类活先给谁
-`~/.config/factory/config` 写 `FAC_PREFER=小改=pi 验收=pi`：这类活先给点名的那家，它是作者、额度快用完或额度用完了、同时并发满了就让开，写在前面的先试。任务书头部可以写 `类型：小改`，FAC_PREFER 里的键角色名和类型名都认。后面带 `@主机名` 只对 origin 在那儿的项目生效：`调研=ember@github.com`。`FAC_AVOID=ember@代码平台的主机名`：那边的项目自动选人、点名和写死的都不选它（除了没别家）。没点名的角色在候选里均着派，只数最近 24 件。
+`~/.config/factory/config` 写 `FAC_PREFER=小改=pi 验收=pi`：这类活先给点名的那家，它是作者、额度快用完或额度用完了、同时并发满了就让开，写在前面的先试。任务书头部可以写 `类型：小改`，FAC_PREFER 里的键角色名和类型名都认。后面带 `@主机名` 只对 origin 在那儿的项目生效：`调研=ember@github.com`。`FAC_AVOID=ember@代码平台的主机名`：那边的项目自动选人、点名和写死的都不选它（除了没别家）。带档的名字（`<家>-<档>`，如 `opencode-ember`）：有自己启动脚本的按脚本开头写的“同一家：”算那家；没有脚本的只按这个完整名字本身比，不退到前缀那家（`opencode-ember` 不会连累 `opencode` 和它写的同一家 `pi`）。只写家名照旧排全家（含各档），审查、验收避开作者那家也照旧。没点名的角色在候选里均着派，只数最近 24 件。
 
 ## 额度用完，到点接着跑
 订阅有 5 小时、每周这类限额。启动脚本发现额度用完时，往 `<输出目录>/cooldown` 写一行 `<恢复时刻的 epoch 秒> <原因>`，非零退出。`fac` 接着做这几件：

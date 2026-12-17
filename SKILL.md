@@ -7,7 +7,7 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 
 > 0.12.0-beta.1 · 2026-12-16 · 通用方法，不含项目内容
 
-**一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
+**一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍并留下证据。
 
 ## 什么时候不用
 改错字、单行改动、只有一件 20 分钟内能做完的活：主会话自己做，不开工厂。
@@ -61,17 +61,8 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 - **提问不等于授权**：用户问“是不是、能不能、在哪里”，只查只答，不动手；点了头的活，细节自己定。话有两种听法、做错又难退的，先问一句。
 - **传话不加料**：任务书照抄用户原话，自己加的要求另起一行标明。要问用户的攒成一次问完，每条附建议。
 
-## 十条原则（拿不准时读 `references/principles.md`）
-1. **先问该不该做**：照任务书做对了，不等于做了对的事。
-2. **没验收不合**：有人真用过一遍才算做完；验收和评审同时派。
-3. **开工前写好停止线**：没有阻断和中等问题就停，不打磨。
-4. **同处错两次就换层**：别在原地补第三次。
-5. **小而独立，主线常绿**：难的是合到一起，不是写出来。
-6. **让对的路最省力**：闸门被绕过，先怪闸门。
-7. **没消息不等于在进展**：干完、交到、被看到，是三件事。
-8. **答应过的就是关卡**：嘴上的“合并前会测”要挂成条件。
-9. **哪里最慢补哪里**：先量，再加人加机器。
-10. **教训要升层**：第二次出现就变成检查；抽掉项目细节还成立，才进本 skill。
+## 十条原则
+先问该不该做；没验收不合；开工前写好停止线；同处错两次就换层；小而独立，主线常绿；让对的路最省力；没消息不等于在进展；答应过的就是关卡；哪里最慢补哪里；教训要升层。拿不准时读 `references/principles.md`。
 
 ## 两层分开
 本 skill 只放换个项目照样成立的方法。项目的放它的 `.factory/`（写法见 `assets/templates/project-rules.md`）。这台机器的放 `~/.config/factory/`：工人、打工机、场所插件。
@@ -103,6 +94,7 @@ fac verifier <引擎>  建验收 skill
 fac receipt <作者工作树> <验收活名>  或  --user <用户原话>  看过证据后开回执
 fac hold <树或分支> <条件>|--release <条件>|--done <逐条>  挂条件
 fac ci <工作树>  推分支、跑 CI、等结果
+fac check <命令…>  整套测试送去有空位的打工机跑
 fac land <工作树> <标题> <正文文件>  过完闸门再合并；--batch 攒一批合
 fac tidy [--yes]  收拾合完的工作树，默认只列
 fac weeds | sweep | swept  台账 | 巡园 | 记巡过了
@@ -111,4 +103,4 @@ fac update [stable|beta] [--drain]  更新本 skill
 fac selfcheck  改了本 skill 就跑
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，开头几行是头部：角色、时限、类型；`fac add` 放进队列（`fac run`、`fac accept` 敲了也转进来，退出 64）。场所默认自动选；`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。
-用户正被影响的急修：`FAC_URGENT=理由`。验收闸不能绕；能绕的闸要写理由，记进 `bypass.tsv`，怎么绕拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。
+用户正被影响的急修：`FAC_URGENT=理由`。验收闸不能绕；能绕的闸要写理由，记进 `bypass.tsv`，怎么绕拦下时会写。`.factory/config` 常用键：`FAC_BASE`、`FAC_FORGE`、`FAC_CI_WORKFLOW`、`FAC_CI_PREFIX`、`FAC_AUTO_CI`、`FAC_AUTO_REWORK`、`FAC_CHECK`、`FAC_MAX_REVIEWS`、`FAC_PUBLIC`、`FAC_SCOPE`、`FAC_SAMPLES`。

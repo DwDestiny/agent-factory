@@ -1,6 +1,6 @@
 # 园子台账：agent-factory
 
-> 第一次巡园 2026-12-14（garden-sweep-1214-1452，ZCode），类号新1–新14；第二次 2026-12-15，新15–新23。以后的巡园往这里并。
+> 第一次巡园 2026-12-14（garden-sweep-1214-1452，ZCode），类号新1–新14；第二次 2026-12-15，新15–新23；第三次 2026-12-16，新24、新25，见文末。以后的巡园往这里并。
 
 ## 读到了什么、没读到什么
 
@@ -138,3 +138,18 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 | 过程差评·要求：派长返工前先核引擎剩余额度；额度将尽或 70% 时间到时自动要求交中间报告，已完成条目先提交 | g1d（zcode）2026-12-15：06:55 turn.failed：GLM 429/1308 五小时额度尽；stdout 停在 mb1b 调试，无最终报告、最终全量自检和 portability 结果，未产生新提交，只有未提交改动 | 无 | 待拔根 |
 | 过程差评·规矩：泵/驱动在每个负向核对完成后检查 `git status`，有未提交产品改动就先拦下提示提交 | g1d（zcode）2026-12-15：stdout 已说“登录态、控制字符、相对路径各去掉一句，三处负向核对都变红”，即复审前几条已到可提交里程碑；但直到额度尽没有任何新提交，违反“每做完一条就提交一次” | 无 | 待拔根 |
 | 过程差评·要求：这是派工材料缺失，不是工人漏看：派工前把任务书点名的 `_tmp` 材料只读挂进沙箱，或把材料复制进工作树并在任务书写沙箱内路径（G1 正在做） | s0（zcode）2026-12-14：报告自述 9 条只做完 8 条、第 6 条一半：任务书指定的 `_tmp/design/issues-1214.md` 不在沙箱，versions.md 评审表留空；工人照实报告且没编 | 无 | 待拔根 |
+
+## 第三次巡园 2026-12-16（garden-sweep-1216-0829）
+
+派出去的：①删除、停止、拷回统一守卫和③出口入口边界闸 → 活 `edgeguard`；②每轮身份、结果账和工人收尾 → `forms`（结果表）和 `autocheck`；工人和模型失败 → 0.11.0-beta.11 的工人故障自动换人。快照泄密那几种在 0.12 还没发的分支上，跟那条分支一起收。
+
+1. 材料：窗口内直接 stdout 74 份读完（含本巡园；8 份空，空的原因见新25）；prod-evidence.txt 存在但 0 字节，线上重复异常仍无法核；origin/main 自窗口 0 条新合并（仍 a30ab89），补对 beta 115 条到 1144686。新4/新6/新9/新13/新14本窗口未见新样本。
+2. 新7 删错/拷错/越界仍在冒，拦法失效：e1r2 复现 `_tmp` symlink 被 rm/rsync 穿写、deliver 取不回仍毁唯一副本；c3r3 无 `/proc` 时把在用目录当空闲删；b3 审查 settle 看不见 ignored/stash/旁支后 destroy；b4orphan-r stop 会跟 symlink 停目标、跨主控误停。漏在每层各补一段；升到数据形状/收口层：全仓删除、停止、拷回只走一个“真实路径+占用+未回收引用”守卫，看不清就留。
+3. 新15 出口没把住又出两轮；并提新24“工人/登记可控文本进 shell、算术和终端没人统一洗”：s2ar/s2ar2 快照泄密 6 种（改名、复制、`.gitmodules`、多密钥同行、顺序号放行漂移），s2aa 又补出 URL userinfo 密码原样进快照；快照路径可命令注入；b6fix-审查 `fac:2239` 的 qt 放命令替换片段会被算术执行；b8status health/held 仍透传 ESC。建议和新15同一道边界闸：出机/出项目前统一扫描，入 shell/算术/终端前统一类型校验和编码。
+4. 新1 结果/轮次归属仍复发，拦法失效：e1r2 正文 verdict 可被 fac 补写；b3 accept 把内层 77/2 折成外层 1，材料拒派被当环境失败；b6queue internal_resume 令牌不绑引擎/角色/工作树且跑完不删（beta b9177a0/d48e529 已修同类）；b5sweep 发现 cost 仍把工人记 0；d2a/uib/b3r2/b4accept/b5sweep 高 token 或超时后 stdout 空，f3flow rc=0 但 stdout 只存一句中间话，结果账说不清。每轮身份+唯一读结果入口仍应是根修。
+5. 新3/新5 自检和替身仍让闸不可信，拦法失效：snapshot.sh `$?` 假绿；dloop 假 dispatch 丢 children，新增护栏从未绿；节10/11/12/18、节1文字预算、界面那条命令缺失在多条分支反复基线红；u1shots/Chrome、macOS grep/FIFO、fake gh 不过真 jq 都说明替身不像真的。建议升一层：自检从固定干净 HOME/时钟/机器名单起跑，替身契约由真实对象生成或录放，红 baseline 先清零再合新闸。
+6. 新2 跨平台写法继续绕登记表，拦法失效：b4-r3 case/cmdsub 两种漏报一种误报且无 bash3.2 真预检；u2m2 又修 `$?` 被覆盖；b012m 找 macOS grep 字面量、FIFO/O_RDWR、Chrome 子进程清理四处；c3 无 `/proc` 就是 macOS 远程必走路径。登记表有效但还停在字符串模式，建议真解析+平台样本表；新23 本窗口无新例。
+7. 新16/18/19/22 状态形状仍在局部补丁里打转：quota_row_alive 只信 pid，僵尸/复用误判；等额度 superseded、qt 时刻、round 文件、FAC_PLACE_ONLY 各有残留；“内容在底子里”写两处、`-验收/-审查` 与 `-accept/-review` 两套名字、WORKERS 名单文档/代码不一；b3 内层退出码折叠说明泵/账仍非只增一本。新17 正则当语义也复发：receiptid 以文件名猜文档、材料段/CLI 声明解析漏边界；b4-r 的 ready 误拦归新8。
+8. 新21/功能地图：docw 证 README 漏 dispatch/update --drain、--drop/--batch/--user/stage skip/hold --release 等用户面入口且 accept 示例过时；places/README、engines/README、versions.md、release 文案多处失步。对 beta 115 条提交，features/ 仍漏 `fac add`/`fac run`/`fac accept` 只进队列+退出64、`fac pump` 一步/常驻、引擎行带理由/类型挑人/FAC_PREFER/FAC_AVOID、resume 令牌绑工作树、巡园本机化和 weeds-new.md 核收、等额度 superseded/quota-wait/status 原因、心跳按证据目录算进展、合并前/发版前条件、GitHub relay、release 认 VERIFIED；features/README 的“以后补”口径已过时，dispatch-place 仍写“五部分”，漏“也能放”和“要改设置才进得去”。
+9. 流程草：提新25“发动机/驱动配置与收尾失真”——muse-ember-1.1 两上游 404，b10 和 garden-sweep-1216-0810 两件 0 token 空 stdout，同一异常重复，单列；c4c provider_not_found 后 rc=0 但 stdout 停 interim；d2a/uib/uic 超时、b3r2/b4accept/b5sweep 1.4M–19.8M token 后 stdout 也空。新20 工人规矩仍靠文字：b012m 明知禁跑仍执行禁用的 worktree 清理命令，s2a 夹具变量没传导致测试在真仓库提交垃圾，打分材料 c4c 又按模式 kill。新11 活太大：f1/f8/f10 交红节或未查根因，f3flow 17M token 无最终报告，b012m 一次合 6 支+修自检，b4accept 超时无报告。另：本次巡园的 cat/Write/request_scope 写产出被权限规则拒，tee 才写入，说明产出路径没有作为只读活的显式例外。
+10. 最值得派园丁 PR 的三件：①新7，全仓删除/停止/拷回统一守卫（symlink/realpath/ignored/stash/tag/占用/跨主控），升到数据形状层；②新1+新25，每轮身份、结果账、发动机失败和工人收尾统一收口，模型/provider 失败必须落成失败报告，不把空输出当结果；③新15+新24，出口/入口边界闸（密件、快照、shell/算术/终端编码）加棘轮样本表。其次新3+新5（密封自检/替身契约）已接近同等优先。
