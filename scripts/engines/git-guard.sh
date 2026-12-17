@@ -52,15 +52,15 @@ while [ $i -lt $n ]; do
       longish "$a" --hard --h && deny "git reset $a" "不许丢弃改动；改坏文件请用明确修改，别用 git reset --hard。";;
     checkout)
       [ "$a" = -- ] && deny "git checkout --" "不许丢弃文件改动；改坏文件请用明确修改，别用 git checkout --。"
-      # --force 连 git 认的缩写（--f…）和带 f 的短参数组合（-qf、-fq）丢改动；短参数组合里 b、B、c、C、t 后面跟的是值（-qbfoo 是建分支 bfoo），不算
+      # --force 连 git 认的缩写（--f…）和带 f 的短参数组合（-qf、-fq）丢改动；短参数组合里 b、B、l、t、U 后面跟的是值（-qbfoo 是建分支 bfoo），不算
       case "$a" in
         -f|--force) deny "git checkout $a" "不许强制切分支丢掉改动；改坏文件请用明确修改。";;
-        --*) longish "$a" --force --f && deny "git checkout $a" "这是 --force 的缩写，同样不许强制切分支丢掉改动；改坏文件请用明确修改。";;
+        --**) longish "$a" --force --f && deny "git checkout $a" "这是 --force 的缩写，同样不许强制切分支丢掉改动；改坏文件请用明确修改。";;
         -b|-B|--orphan) chk_branch=1; skip=1;;
         -b?*|-B?*|--orphan=*) chk_branch=1;;
         .|..|./|../|./*|../*) chk_dash=1;;
         -[!-]*) s="${a#-}"
-          while [ -n "$s" ]; do case "$s" in f*) deny "git checkout $a" "带 f（--force）的短参数组合不许用：它会强制切分支丢掉改动；改坏文件请用明确修改。";; b*|B*|c*|C*|t*) break;; esac; s="${s#?}"; done;;
+          while [ -n "$s" ]; do case "$s" in f*) deny "git checkout $a" "带 f（--force）的短参数组合不许用：它会强制切分支丢掉改动；改坏文件请用明确修改。";; b*|B*|l*|t*|U*) break;; esac; s="${s#?}"; done;;
         -*) ;;
         *) chk_pos=$((chk_pos+1))
            if [ "$chk_branch" = 0 ]; then [ "$a" = "." ] || [ -e "$a" ] || tracked "$a" && chk_path=1; fi;;

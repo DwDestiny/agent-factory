@@ -9,7 +9,7 @@ for cmdline in "git push" "git stash" "git stash list" "git reset --hard" "git r
   set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" --real "$T/fake-real" "$@" 2>&1)"; r=$?
   [ "$r" = 2 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [$cmdline:rc=$r:$o]"
 done
-for cmdline in "git status --short" "git checkout -b newbranch" "git checkout -b fix-f" "git checkout -B fix-f" "git checkout -bfix-f" "git checkout -qbfoo" "git checkout -bqfoo" "git checkout -qcfix-f" "git checkout -q -b fix-f" "git checkout --orphan fix-f" "git checkout --orphan=fix-f" "git checkout -tqf" "git checkout main" "git switch main" "git switch -c newbranch" "git switch -c feat-f" "git switch -qcfeat-f" "git switch -cfeature-x" "git switch -cf" "git switch --detach" "git restore --staged a" "git clean -n" "git reset --soft HEAD~1"; do
+for cmdline in "git status --short" "git checkout -b newbranch" "git checkout -b fix-f" "git checkout -B fix-f" "git checkout -bfix-f" "git checkout -qbfoo" "git checkout -bqfoo" "git checkout -qlf" "git checkout -q -b fix-f" "git checkout -qbl3f" "git checkout --orphan fix-f" "git checkout --orphan=fix-f" "git checkout -tqf" "git checkout main" "git switch main" "git switch -c newbranch" "git switch -c feat-f" "git switch -qcfeat-f" "git switch -cfeature-x" "git switch -cf" "git switch --detach" "git restore --staged a" "git clean -n" "git reset --soft HEAD~1"; do
   set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" --real "$T/fake-real" "$@" 2>&1)"; r=$?
   [ "$r" = 9 ] && ! has "$o" '沙箱禁止此命令' || gbad="$gbad [放行 $cmdline:rc=$r:$o]"
 done
