@@ -1255,6 +1255,15 @@ archive_merged_holds() {
     locals="$(git -C "$ROOT" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)"
     remotes="$(git -C "$ROOT" for-each-ref --format='%(refname:short)' refs/remotes/origin 2>/dev/null)"
     landed="$(LC_ALL=C awk -F'\t' 'NF>=3{print $3}' "$FD/landed.tsv" 2>/dev/null)"
+    fp="$(git -C "$ROOT" rev-list --first-parent "$target" 2>/dev/null)"
+    ref_merged() {   # 分支存在、已进主线，且尖端不在主线的第一父链上（从主线新开的 0 提交分支不算）
+      local ref="$1" tip
+      git -C "$ROOT" merge-base --is-ancestor "$ref" "$target" 2>/dev/null || return 1
+      tip="$(git -C "$ROOT" rev-parse -q --verify "$ref" 2>/dev/null)" || return 1
+      [ -n "$tip" ] || return 1
+      printf '%s\n' "$fp" | grep -qxF -- "$tip" && return 1
+      return 0
+    }
     for h in "$FD"/holds/*; do
       [ -f "$h" ] || continue; [ -L "$h" ] && continue
       k="${h##*/}"
@@ -1263,19 +1272,18 @@ archive_merged_holds() {
       case "$k" in factory-*) cands="$cands factory/${k#factory-}";; esac
       case "$k" in */*) ;; *) cands="$cands factory/$k";; esac
       for b in $locals $remotes; do bb="${b#origin/}"; [ "${bb//\//-}" = "$k" ] && cands="$cands $bb"; done
-      merged=0; lexists=0; lhit=0
+      merged=0; lhit=0
       printf '%s\n' "$landed" | grep -qxF -- "$k" && lhit=1
       for b in $cands; do
         printf '%s\n' "$landed" | grep -qxF -- "$b" && lhit=1
         if printf '%s\n' "$locals" | grep -qxF -- "$b"; then
-          lexists=1
-          git -C "$ROOT" merge-base --is-ancestor "refs/heads/$b" "$target" 2>/dev/null && merged=1
+          ref_merged "refs/heads/$b" && merged=1
         fi
         if git -C "$ROOT" rev-parse -q --verify "refs/remotes/origin/$b" >/dev/null 2>&1; then
-          git -C "$ROOT" merge-base --is-ancestor "refs/remotes/origin/$b" "$target" 2>/dev/null && merged=1
+          ref_merged "refs/remotes/origin/$b" && merged=1
         fi
       done
-      if [ "$merged" = 1 ] || { [ "$lexists" = 0 ] && [ "$lhit" = 1 ]; }; then
+      if [ "$merged" = 1 ] || [ "$lhit" = 1 ]; then
         mkdir -p "$FD/holds/archive"
         dst="$FD/holds/archive/$k"; tmp="$dst.tmp.$$"
         if [ -f "$dst" ]; then { cat "$dst"; cat "$h"; } | LC_ALL=C awk 'NF && !seen[$0]++' > "$tmp"

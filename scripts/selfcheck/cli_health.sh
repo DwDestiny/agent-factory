@@ -5,7 +5,7 @@ mkdir -p _tmp/factory/holds
 for br in b6queue b8status b9small b10 b11; do
   git checkout -q -b "factory/$br" main
   echo "$br" > "$br.txt"; git add "$br.txt"; git commit -qm "$br"
-  git checkout -q main; git merge -q --ff-only "factory/$br"
+  git checkout -q main; git merge -q --no-ff -m "merge-$br" "factory/$br"   # 独立分支经合并提交并入主线（尖端不在主线第一父链上）
 done
 git push -q origin HEAD:main; git fetch -q
 git branch -qD factory/b10   # 本地分支已删，靠 landed.tsv 认它合过
@@ -116,3 +116,13 @@ ps=$?
 [ "$s4" = 0 ] && [ "$ps" = 0 ]
 ok "fac dispatch status --json 是合法 JSON（项目、队列、宽度字段齐）" $?
 rm -rf "$MP" "$HOME/.config/factory/dispatch/projects"
+
+# 6. 从主线新开的 0 提交分支挂条件：它是主线祖先、又在主线第一父链上，不能当“已合老分支”归档掉；--holds 仍可见，land 仍被拦
+bash "$F" wt zero >/dev/null 2>&1; zrc=$?
+bash "$F" hold wt-zero 零提交分支条件 >/dev/null 2>&1; hrc2=$?
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health > "$T/hz" 2>&1; a=$?
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health --holds > "$T/hzh" 2>&1; b=$?
+printf '正文\n' > "$T/zero.body"; date +%s > _tmp/factory/last-sweep   # 让巡园闸不拦，核到条件闸
+FAKE_MAIN=success TMPDIR="$T" bash "$F" land _tmp/wt-zero 零提交分支 "$T/zero.body" > "$T/hzl" 2>&1; c=$?
+[ "$zrc" = 0 ] && [ "$hrc2" = 0 ] && [ "$a" = 0 ] && [ -f _tmp/factory/holds/factory-zero ] && [ ! -e _tmp/factory/holds/archive/factory-zero ] && [ "$b" = 0 ] && has "$(cat "$T/hzh")" 'factory-zero：零提交分支条件' && [ "$c" != 0 ] && has "$(cat "$T/hzl")" '有条件没兑现：零提交分支条件' && [ -z "$(git rev-list origin/main --grep=零提交分支)" ]
+ok "从主线新开的 0 提交分支挂条件：health 不误归档（仍在 holds/，archive/ 没有），--holds 可见，land 仍被这条条件拦住" $?
