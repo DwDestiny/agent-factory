@@ -441,3 +441,16 @@ assert (x.get('prose_conflict') or {}).get('prose') == 'YES', x.get('prose_confl
 PY
 d=$?; [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f11 FAIL/YES a=$a b=$b c=$c d=$d rv=$rv--"; cat "$T/pformconf2.out"; }; fclean pformconf2
 ok "场景 5：表 FAIL 散文 YES 时表优先，泵叫醒也说明结果表与散文结论不一" $r
+
+# f12. 验收结果表 PASS 但一份证据都没交：泵这一道判 ENV（自动重跑、不算一轮），不当作过；配合 pump 的 ENV 重跑用例走完自动重跑两次
+#      （负向核对：step_result 去掉 evidence_n<1 那段，这里状态变 PASS，红）
+python3 - "$H" <<'PY'
+import json, os, sys, tempfile
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+d = tempfile.mkdtemp(); out = os.path.join(d, "out-devin"); os.makedirs(out)
+json.dump({"source": "form", "valid": True, "status": "PASS", "why": "表说通过了", "items": [], "findings": [], "errors": [], "mismatches": []},
+          open(os.path.join(out, "result.json"), "w", encoding="utf-8"), ensure_ascii=False)
+r = pump.step_result(d, "验收", {"out": out}, {"record": {"evidence": "/x", "evidence_n": 0}, "file": {"detail": ""}, "mapped": "YES"})
+assert r["status"] == "ENV" and "验收没交证据（证据 0 份），自动重跑" in r["why"], r
+PY
+ok "验收没交证据：结果表 PASS 也判 ENV 自动重跑，不算过" $?

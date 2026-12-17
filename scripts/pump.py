@@ -1159,6 +1159,11 @@ def launch(root, job, spec, st, children, step_mode=False):
             env["FAC_SWITCH_WHY"] = str(named_sw.get("why") or "")
             env["FAC_SWITCH_DETAIL"] = compact(str(named_sw.get("why") or ""), 120)
     env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "0")
+    if role == "审查":   # 没出结论的自动重跑不算一轮：重跑那几次不让复审闸把这一轮挡在门外
+        _chk = ((st.get("checks") or {}).get(thing) or {}).get("steps") or {}
+        _st = _chk.get("审查") or {}
+        if int(_st.get("tries", 0) or 0) > 0:
+            env["FAC_MAX_REVIEWS"] = "999"
     placement = spec.get("_placement") or {}
     if placement.get("name"):
         env["FAC_PLACE_ONLY"] = placement["name"]

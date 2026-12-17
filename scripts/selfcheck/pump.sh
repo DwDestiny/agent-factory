@@ -402,7 +402,7 @@ waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "pdup-medium-zcode"'; a=$?
 mkdir -p .factory/queue/pdup-medium; cp "$T/dup.brief" .factory/queue/pdup-medium/brief.md
 waitfor 'grep -q "重复入队已去掉" "$T/pump.out" 2>/dev/null'; b=$?
 stop_pump
-cnt=$(grep -c '^派：pdup-medium' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
+cnt=$(grep -c '^派：pdup-medium（' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}   # 只数作者这件；自动排上的 -审查 也以它开头
 [ $a = 0 ] && [ "$cnt" = 1 ] && [ $b = 0 ]; ok "泵·同名同内容入队两次只派一次" $?
 # 派出去后马上出队，不等租约登记：派出那一刻再入队的同名任务书不会被当成原件删掉（负向核对：出队挪回登记以后，红）
 pl="$(python3 - "$H" "$PWD" <<'PY' 2>&1

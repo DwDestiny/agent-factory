@@ -71,6 +71,13 @@ cp _tmp/factory/accepts.tsv "$T/acc.bak"; printf 't\tv\tfactory-x\te\tVERIFIED\n
 acc VERIFIED enga; a=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\tfactory-x\te\tNOT_VERIFIED\nt\tv\tfactory-x\te\tNOT_VERIFIED\t环境失败\nt\tv\tfactory-x\te\tINCONCLUSIVE\t没结论\n' > _tmp/factory/accepts.tsv
 acc VERIFIED enga; b=$?; ! has "$(cat "$T/o")" '共同前提闸'; printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' >> _tmp/factory/accepts.tsv; acc VERIFIED enga; c=$?; has "$(cat "$T/o")" '共同前提闸'; d=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 2 ] && [ "$d" = 0 ]; ok "数验收轮次只数没过的：VERIFIED 的不算，标了环境失败的不算，两轮没过才拦（${a}${b}${c}）" $?
+# 主控停掉的、没结论的不算一轮：退出 143 记“没结论”，前面只有 1 轮真没过，共同前提闸不拦
+# （负向核对：记成普通没过，下面再派就会被“已 2 轮”拦下，rc 变 2，红）
+printf 't\tv\tfactory-x\te\tNOT_VERIFIED\n' > _tmp/factory/accepts.tsv
+FAKE_RC=143 bash "$F" accept a1 enga "$X" 60 > "$T/o" 2>&1; s1=$?
+tail -1 _tmp/factory/accepts.tsv | grep -q $'\tINCONCLUSIVE\t没结论$' && has "$(cat "$T/o")" '记了一笔没结论' && [ "$(LC_ALL=C awk -F'\t' '$5!="VERIFIED" && $6!="环境失败" && $6!="没结论"{n++}END{print n+0}' _tmp/factory/accepts.tsv)" = 1 ]; s2=$?
+acc VERIFIED enga; s3=$?; ! has "$(cat "$T/o")" '共同前提闸'; s4=$?
+[ "$s2$s3$s4" = 000 ]; ok "主控停掉/没结论的不算一轮：记“没结论”，共同前提闸不数" $?
 cp "$T/acc.bak" _tmp/factory/accepts.tsv; printf '# 这几轮的共同前提\n自检后面的用例接着用这条分支验。\n' > _tmp/factory/a1/premise.md
 # 共同前提绑轮次：放行时把“当时没过几轮”和 premise.md 的指纹记进 premise.tsv（按分支记）。之后又没过一轮，文件一个字没改就拦（第 4 次），改过才放行；第 5 次同理；
 # 换个活名把旧文件原样拷过去也算原样；写了理由照旧放行、记 bypass.tsv（负向核对：premise_gate 退回只核“非空存在”，第 4 次、换活名两条红）
