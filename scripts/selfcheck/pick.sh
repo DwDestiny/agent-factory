@@ -570,19 +570,19 @@ echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
 ES
 chmod +x "$EN/suba" "$EN/subb"
 clnq; rm -rf "$CF/quota" "$CF/cooldown" "$CF/near-limit" _tmp/factory/p13a* _tmp/factory/p13q* _tmp/factory/p13v* _tmp/factory/p13aj*
-python3 - "$CF/quota/suba.json" <<'PYQ13'
-import datetime, json, os, sys, time
-d = os.path.dirname(sys.argv[1]); os.makedirs(d, exist_ok=True)
-reset = int(time.time()) + 3
-iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
-open(os.path.join(d, ".p13reset"), "w").write(str(reset))
-PYQ13
 for j in p13a p13b p13c; do
   extra=""; [ "$j" = p13b ] && extra=$'优先：5\n'; [ "$j" = p13c ] && extra=$'最前：是\n'
   printf '角色：调研\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n%s\n# 查\n' "$extra" | qb "$j"
   outside env FAC_ENGINES='suba subb' bash "$F" add "$j" > "$T/p13add" 2>&1 || : 
 done
+python3 - "$CF/quota/suba.json" <<'PYQ13'
+import datetime, json, os, sys, time
+d = os.path.dirname(sys.argv[1]); os.makedirs(d, exist_ok=True)
+reset = int(time.time()) + 5
+iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
+open(os.path.join(d, ".p13reset"), "w").write(str(reset))
+PYQ13
 outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13step1" 2>&1; a=$?
 [ ! -e _tmp/factory/p13a/out-suba ] && [ ! -e _tmp/factory/p13b/out-suba ] && [ ! -e _tmp/factory/p13c/out-suba ] && \
   [ ! -e _tmp/factory/p13a/out-subb ] && [ ! -e _tmp/factory/p13b/out-subb ] && [ ! -e _tmp/factory/p13c/out-subb ] && \
@@ -613,15 +613,15 @@ ok "全是作者派不了：泵叫醒一次逐家写“写过这条分支，不�
 clnq; rm -rf _tmp/factory/p13aj
 
 # 13c. 只有一家且过 85%：不叫醒，逐家说清只留给标了优先的活、几点重置，到点自动派；真没装工人才说去装
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13q
+outside env FAC_ENGINES='suba' bash "$F" add p13q >/dev/null 2>&1; a=$?
 mkdir -p "$CF/quota"; python3 - "$CF/quota/suba.json" <<'PYQ13C'
 import datetime, json, os, sys, time
-reset = int(time.time()) + 3
+reset = int(time.time()) + 5
 iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 85.0, "resets_at": iso}]}))
 open(os.path.join(os.path.dirname(sys.argv[1]), ".p13reset"), "w").write(str(reset))
 PYQ13C
-printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13q
-outside env FAC_ENGINES='suba' bash "$F" add p13q >/dev/null 2>&1; a=$?
 outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 > "$T/p13qstep" 2>&1; b=$?
 [ ! -e _tmp/factory/p13q/out-suba ] && [ -f .factory/queue/p13q/brief.md ]; c=$?
 grep -q 'suba：额度用过 85%，只留给标了优先的活' "$T/p13qstep" && grep -q '重置' "$T/p13qstep"; d=$?

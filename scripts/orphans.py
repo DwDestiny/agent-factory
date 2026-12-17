@@ -6,7 +6,11 @@ from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
 skip = {".git", "_tmp", "node_modules", "__pycache__"}   # 字节码缓存是跑出来的，不进 Git
-files = [p for p in root.rglob("*") if p.is_file() and not set(p.relative_to(root).parts) & skip]
+files = []
+for dp, dirs, fns in os.walk(root):
+    at_fac = Path(dp) == root / ".factory"
+    dirs[:] = [d for d in dirs if d not in skip and not (at_fac and d in ("pump", "queue"))]
+    files.extend(Path(dp) / fn for fn in fns)
 rel = {p: p.relative_to(root).as_posix() for p in files}
 text = {}
 for p in files:
@@ -22,7 +26,7 @@ def cites(src, dst):
     near = os.path.relpath(dst, src.parent).replace(os.sep, "/")
     # 路径前后不能紧挨着别的路径字符：references/a.md.bak、xreferences/a.md 都不算引用 references/a.md
     edge = lambda p: r"(?<![\w.-])" + re.escape(p) + r"(?![\w-]|\.\w)"
-    return any(re.search(edge(p), t) for p in {rel[dst], near})
+    return any(p in t and re.search(edge(p), t) for p in {rel[dst], near})
 
 
 seen, todo = set(), [root / "SKILL.md", root / "scripts/fac", *sorted((root / "assets/commands").glob("*.md"))]

@@ -6,7 +6,7 @@
 #      名单外的新命中红，名单里已经不命中的行也红（提醒删）。名单按文件、规则、指纹认，行号只是提示：挪了、写错了都不算红，也不用改。
 #      另有一条不是跨平台的（ok-cmdsub-status）：查自检脚本里“名字里带命令替换、后面直接跟退出码”的写法，那种判断结果会丢、永远绿（2026-12-16 量数那一节出过）。
 #      引号里、echo 和 printf 后面说的命令（date -d、sed -i 这类 GNU 选项）不算在跑，查那几条以前先抹掉（blank）；真跑的照报。
-import hashlib, re, shutil, sys, tempfile
+import hashlib, os, re, shutil, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -233,10 +233,19 @@ def opensub_case(lines):
             caseopen = bool(depth and CASEOPEN.search(rest))
 
 
+def _walk_files(root):
+    found = []
+    for dp, dirs, fns in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP]
+        for fn in fns:
+            found.append(Path(dp) / fn)
+    return sorted(found)
+
+
 def scan(root, only=None):
     """所有命中：(相对路径, 行号, 规则编号, 那一行的内容)。"""
     out, seen = [], set()
-    for p in sorted(root.rglob("*")):
+    for p in _walk_files(root):
         if not p.is_file() or p.resolve() in seen or not in_scope(p, root): continue
         seen.add(p.resolve()); rel = p.relative_to(root).as_posix()
         if only and rel not in only: continue
