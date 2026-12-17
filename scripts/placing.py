@@ -600,13 +600,13 @@ def registered_tool_names(root=None):
 
 
 def known_need_words(root=None):
-    """“需要：”认得的词：直接从现有的工具名单（TOOLS 的标签名和事实键）和界面二选一取的，外加显式登记过的工具名。"""
+    """“需要：”认得的词：直接从现有的工具名单（TOOLS 的标签名和事实键）、界面二选一和生图取的，外加显式登记过的工具名。"""
     words = []
     for t in places_mod.TOOLS:
         for w in (t[1], t[0]):
             if w and w not in words:
                 words.append(w)
-    for w in UI_WORDS + tuple(registered_tool_names(root)):
+    for w in UI_WORDS + (IMG_LABEL,) + tuple(registered_tool_names(root)):
         if w and w not in words:
             words.append(w)
     return words
