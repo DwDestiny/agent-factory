@@ -1409,12 +1409,17 @@ def defer_wake(st, reason, action, job=""):
 
 
 def flush_deferred_wakes(root, st, step_mode):
+    """压到这一轮派完再说的事。要人处理的（登录失效）：老泵照旧一抛就退出。普通通知（换工人，判法在 wakes.is_notice 一处）：
+    --step 写进叫醒账；老泵只往日志打一行、接着跑（抛了泵就停在派活这一步，后面的活没人收）。"""
     rows = st.pop("deferred_wake", []) or []
     for x in rows:
+        reason, action, job = x.get("reason", ""), x.get("action", ""), x.get("job", "")
         if step_mode:
-            append_event(root, st, x.get("job", ""), x.get("reason", ""), x.get("action", ""))
+            append_event(root, st, job, reason, action)
+        elif wakes.is_notice({"job": job, "reason": reason, "action": action}):
+            print("{}：{}".format(placing.safe_text(reason), placing.safe_text(action)), flush=True)
         else:
-            emit(root, st, x.get("reason", ""), x.get("action", ""), job=x.get("job", ""), level="notify")
+            emit(root, st, reason, action, job=job, level="notify")
 
 
 def handle_engine_fault(root, st, job, info, outcome, fault, step_mode):

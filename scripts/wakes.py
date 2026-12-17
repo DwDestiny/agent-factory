@@ -543,6 +543,31 @@ def level_of(ev):
     return "notify"
 
 
+HUMAN_KW = ("登录失效",)   # 级别只是 notify、可只有人修得好的：普通通知顶不掉它
+
+
+def is_conclusion(ev):
+    """这件活有了结果的叫醒：交活了、可以合了（is_merge_like）、验收审查的结论（YES / NO / 判不了 / 第 3 轮还不过）。
+    它一来，这件活前面的叫醒都过去了，只留它这一条。"""
+    r = str(ev.get("reason") or "")
+    return is_merge_like(ev) or r == "交活了" or "NO" in r or "判不了" in r or "第 3 轮" in r
+
+
+def needs_human(ev):
+    """要人动手才过得去的叫醒：停派、挂起、没跑起来的那类（cat notstart），或登录失效这种只有人能修的。"""
+    if level_of(ev) in ("stop", "suspend"):
+        return True
+    if cat_of(ev) == "notstart":
+        return True
+    return any(k in str(ev.get("reason") or "") for k in HUMAN_KW)
+
+
+def is_notice(ev):
+    """普通通知：不要人处理，也不是这件活的结果（换工人这类顺带说一声的）。
+    它顶不掉同一件活里要人处理的那条；老泵只往日志打一行，不抛、不退出。"""
+    return not needs_human(ev) and not is_conclusion(ev)
+
+
 QUEUE_BLOCKING_KW = ("任务书写错", "依赖停着", "依赖写错", "队列派不动", "ui 没二选一", "开工没过", "环境失败第 2 次",
                      "没有别家可派", "没有可选的工人", "工作树建不出", "工人起不来", "没跑起来", "闸门")
 
@@ -673,7 +698,7 @@ def judge_event(ev, cur, ps=None, now=None):
             if reason not in ("额度尽",) and not reason.startswith("额度尽"):
                 return False, "那件已经不在跑了"
         # 7) 交活了/过了的旧通知，又来了新一轮排着/在跑（旧格式也按这个判）
-        if (snap and snap.get("phase") in ("done", "ready")) or (not snap and (merge_like or reason in ("交活了",) or "NO" in reason or "判不了" in reason or "第 3 轮" in reason)):
+        if (snap and snap.get("phase") in ("done", "ready")) or (not snap and is_conclusion(ev)):
             if t.get("active") or []:
                 return False, "又来新一轮了"
             if t.get("queue_jobs") or []:
@@ -787,8 +812,8 @@ def _update_row_by_id(root, eid, new_row=None):
             _atomic_write(path, ("\n".join(out) + "\n") if out else "")
 
 
-def _remove_unread_job(root, job, cur, keep_id=None):
-    """同一件活只留最新一条：删掉这条活以前没读的别的行（跨 .1 和当前文件，坏行保留）。"""
+def _remove_unread_job(root, job, cur, keep_id=None, keep=None):
+    """同一件活只留最新一条：删掉这条活以前没读的别的行（跨 .1 和当前文件，坏行保留）。keep 给了判断：它说留下的（要人处理的）不删。"""
     if not job:
         return
     for path in (events_path(root) + ".1", events_path(root)):
@@ -808,7 +833,7 @@ def _remove_unread_job(root, job, cur, keep_id=None):
                 out.append(line)
                 continue
             if isinstance(d, dict) and _as_int(d.get("id"), 0) > cur and str(d.get("job") or "") == job \
-                    and (keep_id is None or _as_int(d.get("id"), -1) != keep_id):
+                    and (keep_id is None or _as_int(d.get("id"), -1) != keep_id) and not (keep and keep(d)):
                 changed = True
                 continue
             out.append(line)
@@ -870,9 +895,9 @@ def _put_event_locked(root, st, job, reason, action, ps, now, level="", cat="", 
             new["cat"] = cat
         _update_row_by_id(root, same.get("id"), new)
         return False, new
-    # 同一件活只留最新一条（job 为空的是项目级，不同的话各留一条）
+    # 同一件活只留最新一条（job 为空的是项目级，不同的话各留一条）；普通通知（换工人这类）顶不掉要人处理的那条（登录失效、停派、没跑起来），两样各留一条
     if job:
-        _remove_unread_job(root, job, cur)
+        _remove_unread_job(root, job, cur, keep=needs_human if is_notice({"reason": reason, "action": action, "level": level, "cat": cat}) else None)
     elif same is not None:
         _update_row_by_id(root, same.get("id"), None)
     cur = read_cursor(root)
@@ -936,30 +961,31 @@ def _pending_put_locked(root, st, job, reason, action, ps, now, level="", cat=""
     pend = _read_pending(root)
     job = str(job or "")
     fp = wake_fingerprint(reason, action)
-    found = None
-    for x in pend:
-        if str(x.get("job") or "") != job:
-            continue
-        if job and wake_fingerprint(x.get("reason", ""), x.get("action", "")) != fp:
-            # 同一件活只留最新一条：用新的盖掉旧的
-            found = x
-            x.clear()
-            x.update({"job": job, "reason": reason, "action": action, "t": iso(now), "last": iso(now), "count": 1,
-                      "level": level, "cat": cat, "snap": ps.snapshot(job)})
-            _write_pending(root, pend)
-            return
-        if job or wake_fingerprint(x.get("reason", ""), x.get("action", "")) == fp:
-            found = x
-            break
-    if found is not None:
+    notice = is_notice({"job": job, "reason": reason, "action": action, "level": level, "cat": cat})
+    mine = [x for x in pend if str(x.get("job") or "") == job] if job else \
+        [x for x in pend if not str(x.get("job") or "") and wake_fingerprint(x.get("reason", ""), x.get("action", "")) == fp]
+    fresh = {"job": job, "reason": reason, "action": action, "t": iso(now), "last": iso(now), "count": 1,
+             "level": level, "cat": cat, "snap": ps.snapshot(job)}
+    # 同一件活换了话只留最新一条：用新的盖掉旧的。新的是普通通知（换工人这类）时，要人处理的旧条（登录失效这类）留着，通知另占一条；
+    # job 为空的是项目级，不同的话各留一条
+    old = [x for x in mine if wake_fingerprint(x.get("reason", ""), x.get("action", "")) != fp]
+    drop = [x for x in old if not (notice and needs_human(x))]
+    if drop:
+        pend[pend.index(drop[0])] = fresh
+        gone = {id(x) for x in drop[1:]}
+        pend[:] = [x for x in pend if id(x) not in gone]
+        _write_pending(root, pend)
+        return
+    same = [x for x in mine if x not in old]
+    if same:
+        found = same[0]
         try:
             found["count"] = int(found.get("count", 1) or 1) + 1
         except (TypeError, ValueError):
             found["count"] = 2
         found["last"] = iso(now)
     else:
-        pend.append({"job": job, "reason": reason, "action": action, "t": iso(now), "last": iso(now), "count": 1,
-                     "level": level, "cat": cat, "snap": ps.snapshot(job)})
+        pend.append(fresh)
     _write_pending(root, pend)
 
 
