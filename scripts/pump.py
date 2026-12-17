@@ -681,6 +681,25 @@ def form_wake_for(outcome):
     return forms.form_result_wake(res) if res else None
 
 
+def form_invalid_reason(outcome):
+    """结果表没通过主控复核时，取 result.json 的第一条 errors 原因，供叫醒说清为什么没收下。"""
+    out = outcome.get("out") or ""
+    if not out:
+        return ""
+    data, err = forms.load_json_file(os.path.join(out, "result.json"))
+    if err or not isinstance(data, dict):
+        return ""
+    if data.get("source") != "form" or data.get("valid") is True:
+        return ""
+    errs = data.get("errors")
+    if isinstance(errs, list):
+        for item in errs:
+            text = str(item or "").strip()
+            if text:
+                return forms.clip_text(text, 180)
+    return ""
+
+
 def fac_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
 
@@ -1900,6 +1919,10 @@ def step_result(root, role, outcome, acc):
     elif not r["status"]:
         r["status"] = "ENV"
         r["why"] = r["why"] or "没交结果表，报告里也没写结论"
+    if source == "form" and res.get("valid") is not True:
+        ferr = form_invalid_reason({"out": out})
+        r["why"] = "没写出能认的结论" + ("；结果表未通过主控复核：{}".format(ferr) if ferr else "")
+        r["conflict"] = ""
     if r["status"] == "FAIL" and not r["why"]:
         r["why"] = "结果表 FAIL" if res.get("status") == "FAIL" else "判了 NO"
     if r["status"] == "ENV" and not r["why"]:
@@ -2439,6 +2462,8 @@ def finalize_one(root, st, job, children, step_mode=False):
         if plan.get("auto"):
             st.setdefault("auto_rework", {}).pop(thing, None)   # 主控自己改了任务书再派的：自动返工的名额重新给
         queued = [s for s, x in plan["steps"].items() if x.get("status", "") == ""]
+        if step_mode and author_note:
+            append_event(root, st, job, "结果表与散文结论不一", "{}（作者）的结果表与散文结论不一{}。报告在 {}{}".format(job, author_note.lstrip("；"), outcome.get("out", ""), leftover_note(outcome)))
         print("收：{}（作者）交了，工厂接着排：{}{}{}".format(job, "、".join(queued) if queued else "没有要排的",
               "（主控自己写的：{}）".format("、".join(s for s in queued if plan["steps"][s].get("source") == "主控写好的")) if any(plan["steps"][s].get("source") == "主控写好的" for s in queued) else "", author_note), flush=True)
     elif role in JUDGE_ROLES:

@@ -376,6 +376,22 @@ case "$job" in
     form check A1 -- false >/dev/null 2>&1 || exit 9
     form submit FAIL --why '机器 check 没过' >/dev/null 2>&1 || exit 9
     say='结论：YES' ;;
+  *pformconf3-验收)
+    form check A1 -- true >/dev/null 2>&1 || exit 9
+    form submit PASS --why '表说这条过了' >/dev/null 2>&1 || exit 9
+    say='结论：NO' ;;
+  *pformbad-验收)
+    form check A1 -- false >/dev/null 2>&1
+    form submit FAIL --why 'A1 没过' >/dev/null 2>&1 || exit 9
+    python3 - <<'PYT'
+import json
+p = '_tmp/evidence/result.json'
+x = json.load(open(p, encoding='utf-8'))
+x['status'] = 'PASS'
+for it in x.get('items', []): it['status'] = 'PASS'
+open(p, 'w', encoding='utf-8').write(json.dumps(x, ensure_ascii=False, indent=2) + '\n')
+PYT
+    ;;
 esac
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
 echo 0 > "$out/rc"
@@ -454,3 +470,29 @@ r = pump.step_result(d, "验收", {"out": out}, {"record": {"evidence": "/x", "e
 assert r["status"] == "ENV" and "验收没交证据（证据 0 份），自动重跑" in r["why"], r
 PY
 ok "验收没交证据：结果表 PASS 也判 ENV 自动重跑，不算过" $?
+
+
+# f12. 场景 5 续：单独一道验收、非 step_mode 普通 fac pump 遇到表 PASS 散文 NO 时，叫醒显式带冲突；fac receipt 也提醒但仍按表开回执
+#      （负向核对：pump 单验收通过不输出冲突，叫醒断言红；receipt 不查 result.json 的冲突，提醒断言红）
+fmkacc pformconf3; frunpump pformconf3; a=$?
+fgrep pformconf3 '^叫醒：' '结果表与散文结论不一（表：PASS，散文：NO），按规矩以机核过的结果表为准'; b=$?
+n0="$(ls _tmp/factory/receipts/v2-* 2>/dev/null | wc -l | tr -d ' ')"
+bash "$F" receipt _tmp/wt-pformconf3 pformconf3-验收 > "$T/pformconf3-receipt.out" 2>&1; c=$?
+n1="$(ls _tmp/factory/receipts/v2-* 2>/dev/null | wc -l | tr -d ' ')"
+has "$(cat "$T/pformconf3-receipt.out")" '提醒：结果表与散文结论不一（表：PASS，散文：NO），按规矩以机核过的结果表为准，请复核'; d=$?
+[ "$n1" = $((n0 + 1)) ]; e=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$e" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f12 a=$a b=$b c=$c d=$d e=$e n=$n0/$n1--"; cat "$T/pformconf3.out"; cat "$T/pformconf3-receipt.out"; }; fclean pformconf3
+ok "场景 5：单独一道验收非 step_mode 普通泵遇表 PASS 散文 NO 也叫醒冲突，fac receipt 提醒后照表开回执" $r
+
+# f13. 结果表没通过主控复核时，泵叫醒带出 result.json 的第一条 errors 原因，不只说“没写出能认的结论”
+#      （负向核对：叫醒不带 errors 第一条，断言红）
+fmkacc pformbad; frunpump pformbad; a=$?
+fgrep pformbad '^叫醒：验收 判不了' '没写出能认的结论' '结果表未通过主控复核：A1 PASS 但 form check 记的退出码是 1'; b=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/pformbad-验收/out-engform/result.json', encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is False and x['errors'], x
+assert 'A1 PASS 但 form check 记的退出码是 1' in x['errors'][0], x['errors']
+PY
+c=$?; [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f13 a=$a b=$b c=$c--"; cat "$T/pformbad.out"; cat _tmp/factory/pformbad-验收/out-engform/result.json 2>/dev/null | head -20; }; fclean pformbad
+ok "结果表未通过主控复核：泵叫醒带出 result.json 第一条 errors 原因" $r

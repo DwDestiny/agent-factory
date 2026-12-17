@@ -2426,6 +2426,8 @@ receipt)
     fi
     [ "$ok" = 1 ] || die "验收之后改动变过，重新 fac accept"
     who="$reng 验 $rau 写的：$rev"; [ -z "$recx" ] || who="${who}（${recx}）"
+    cf="$(round_result "$a" 2>/dev/null | awk -F'\t' '{print $4}')"
+    [ -z "$cf" ] || printf '提醒：%s，请复核\n' "$cf"
   fi
   who="$(printf '%s' "$who" | tr '\t' ' ')"; mkdir -p "$FD/receipts"; printf 'VERIFIED\t%s\t%s\t%s\tv2\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$(brkey "$wt")" "$who" "$R_CODE" "$R_CTX" "$id" > "$FD/receipts/v2-$id"; echo "已记：$who" ;;
 land)
