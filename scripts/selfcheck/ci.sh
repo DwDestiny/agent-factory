@@ -192,7 +192,7 @@ printf 'gj\tenga\t效率\t不过\t重复读五次\t任务书里给出文件位�
 bash "$F" weeds | grep -q '过程差评·效率：任务书里给出文件位置'; ok "差评自动进台账" $?
 # 随带的每家工人都守约定：在工作树里跑、读到任务书、报告和错误分开写、退出码原样带回、超时 124
 mkdir -p "$T/ebin" "$T/ewt"; echo 任务书正文 > "$T/eb.md"; printf '#!/usr/bin/env bash\n[ "$1" = --help ] && { echo "$FAKE_HELP"; exit; }\nsleep "${FAKE_SLEEP:-0}"; { basename "$PWD"; echo "$@"; cat; }; echo 出错 >&2; exit 7\n' > "$T/ebin/cli"; chmod +x "$T/ebin/cli"; bads=""; export FAKE_HELP=
-for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; b="${e##*/}"; if [ "$b" = agy ]; then
+for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; b="${e##*/}"; case "$b" in *.sh|*.py) continue;; esac; if [ "$b" = agy ]; then
     cp "$H/scripts/fake-agy.py" "$T/ebin/agy"; chmod +x "$T/ebin/agy"
     old_path="$PATH"; export PATH="$T/ebin:$H/scripts/compat:$PATH"
     FAC_AGY_MODEL=fixture "$e" "$T/ewt" "$T/eb.md" "$T/eo-agy" 10 && grep -Fxq 'ewt 任务书正文' "$T/eo-agy/stdout.txt" || bads+="agy "

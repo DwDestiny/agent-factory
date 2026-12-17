@@ -1137,6 +1137,8 @@ def engine_names():
     for d in (os.path.join(fac_home(), "engines"), os.path.join(here, "engines")):
         try:
             for n in os.listdir(d):
+                if n.endswith((".sh", ".py", ".md")):
+                    continue
                 p = os.path.join(d, n)
                 if os.path.isfile(p) and os.access(p, os.X_OK):
                     names.add(n)
