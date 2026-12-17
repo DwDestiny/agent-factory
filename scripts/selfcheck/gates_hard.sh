@@ -110,15 +110,27 @@ bad_cases = [
     ("## 判据", "- 跑通了"),
     ("## 判据", "- 自检全过"),
     ("## 判据", "- 通过/正常"),
+    ("## 判据", "- 功能可以"),
+    ("## 判据", "- 一切都可以"),
+    ("## 判据", "- 程序应该是好的"),
+    ("## 判据", "- 一切都好"),
+    ("## 判据", "- 验证"),
+    ("## 判据", "- 测试"),
     ("## 完成判据", "- 一切正常可用"),
     ("## 验收判据", "- 功能跑通没毛病"),
 ]
 bad_miss = [f"{h}:{b}" for h, b in bad_cases if not errs(f"角色：作者\n资源：cpu=1 mem=1\n# x\n{h}\n{b}\n")]
 good_cases = [
     "## 判据\n- A1 [测试] `pytest -q` → 退出 0\n",
+    "## 完成判据\n### A 组\n- `pytest -q` → 退出 0\n",
+    "## 验收判据\n### B 组\n- 终端打印“已放行”\n",
     "## 完成判据\n- 启动接口返回 200\n",
-    "## 验收判据\n- 终端打印“已放行”\n",
     "## 判据\n- scripts/selfcheck/gates_hard.sh 全过\n",
+    "## 判据\n- 上传过程不卡顿\n",
+    "## 判据\n- 日志里过滤掉口令\n",
+    "## 判据\n- 问题列表按严重度排序\n",
+    "## 不写判据\n- 验证通过\n",
+    "## 无判据\n- 测试\n",
     "## 判据\n- 一\n- 二\n",
 ]
 good_hit = [g.strip() for g in good_cases if errs("角色：作者\n资源：cpu=1 mem=1\n# x\n" + g)]
@@ -168,13 +180,13 @@ printf '看了全部\n结论：YES\n后面还有正文\n' > "$FMT/out-enga/stdou
 o4="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; e=$?
 o4v="$(cd "$T/r" && bash "$F" result ghfmt 2>/dev/null | cut -f2)"
 has "$o4" '报告格式不对' && has "$o4" '写歪了' && has "$o4" '还有正文' && [ "$o4v" = 判不了 ]; f=$?
-printf '证据目录：_tmp/evidence/\n' > "$FMT/brief.run.md"; printf 'VERIFIED\n' > "$FMT/accept.tsv"
+printf '证据目录：_tmp/evidence/\n' > "$FMT/brief.run.md"
 printf '已验收，结论写入 verdict\n' > "$FMT/out-enga/stdout.txt"
 o5="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"
 ! has "$o5" '报告格式不对'; g5=$?
 [ "$r" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$r3" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ] && [ "$g5" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--ghfmt r=$r a=$a b=$b c=$c d=$d r3=$r3 e=$e f=$f g5=$g5--"; printf '%s\n' "$o" "$o2" "$o3" "$o4" "$o5"; }
-ok "round_result 对缺结论行/结论行写歪/结论行后还有正文的审查报告给出格式错误说明，写对了或验收已落 accept.tsv 时不误报" $r
+ok "round_result 对缺结论行/结论行写歪/结论行后还有正文的审查报告给出格式错误说明，写对了或验收活结论走 verdict 时不误报" $r
 rm -rf "$FMT"
 
 # 7. 主桶文字总量 ≤ 38000 字节（和 text.sh 同一算法）

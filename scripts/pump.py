@@ -398,18 +398,23 @@ def _check_brief_criteria(text, role, out):
     if role != "作者":
         return
     lines = text.splitlines()
-    start = -1
+    start, level = -1, 0
     for i, line in enumerate(lines):
-        if re.match(r"^#{1,4}\s*[^\n]*判据\s*$", line.strip()):
-            start = i; break
+        m = re.match(r"^(#{1,4})\s*(?:(?:完成|验收)\s*)?判据\s*$", line.strip())
+        if m:
+            start, level = i, len(m.group(1)); break
     if start < 0:
         return
     sec = []
     for line in lines[start + 1:]:
-        if re.match(r"^#{1,4}\s+\S", line.strip()):
-            break
-        if line.strip():
-            sec.append(line.strip())
+        s = line.strip()
+        hm = re.match(r"^(#{1,6})\s+\S", s)
+        if hm:
+            if len(hm.group(1)) <= level:
+                break
+            continue   # 判据节里的低一级小标题（如 ### A 组）跳过，不提前截断
+        if s:
+            sec.append(s)
     if not sec:
         out["errors"].append("第 {} 行 判据节是空的：写清每条“跑什么命令 → 看到什么结果”".format(start + 1))
         return
@@ -423,7 +428,9 @@ def _check_brief_criteria(text, role, out):
         t = re.sub(r"[\s，,。.;；、:：!！?？/]+", "", s)
         if not t:
             return True
-        return bool(re.search(r"报错|问题|异常|正常|通过|过|成功|可用|跑通|完成|没毛病|\b(?:ok|pass|passed)\b", t, re.I))
+        if re.fullmatch(r"(?:验证|测试|运行|功能|一切|全部|程序|代码|都|均|应该|应|能|会|可以|是|的|和|与|及|并且|且|没问题|没有问题|无问题|无报错|没报错|没有报错|不报错|无异常|没异常|没有异常|正常|通过|全过|都过|跑过|成功|好|好的|可用|跑通|跑通了|完成|没毛病|了)+", t):
+            return True
+        return bool(re.search(r"无报错|没报错|没有报错|不报错|无问题|没问题|没有问题|无异常|没异常|没有异常|正常|通过|全过|都过|跑过|跑通|没毛病|^(?:验证|测试|成功|可用|完成|ok|pass|passed)$|\b(?:ok|pass|passed)\b", t, re.I))
     if all(empty_phrase(x) for x in sec):
         out["errors"].append("第 {} 行 ## 判据 只有空话（验证通过/功能正常/无报错），没有具体命令和期望：每条写清“跑什么命令 → 看到什么结果”".format(start + 1))
 
