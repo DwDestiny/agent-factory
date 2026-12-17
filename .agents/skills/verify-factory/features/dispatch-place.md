@@ -20,7 +20,7 @@
 ```bash
 grep -q '^放置：本机' "$VF_EV/run.txt"
 grep -q '规则：' "$VF_EV/run.txt" && grep -q '授权：本机不用授权' "$VF_EV/run.txt"
-grep -q 'FAC_LOCAL_RUN=on 只在本机' "$VF_EV/run.txt" && grep -q 'FAC_HOST=名 限定一处' "$VF_EV/run.txt" && grep -q 'FAC_PLACE_DENY=名,类型,* 禁去' "$VF_EV/run.txt"
+grep -q 'FAC_LOCAL_RUN=on 只在本机' "$VF_EV/run.txt" && grep -q 'FAC_HOST=名 限定一处' "$VF_EV/run.txt" && grep -qF 'FAC_PLACE_DENY=名,类型,* 禁去' "$VF_EV/run.txt"
 grep -q '^放置：' "$VF_PROJECT/_tmp/factory/smoke/out-fakealpha/placement.txt"
 FAC_LOCAL_RUN=on <同上那串环境> bash "$FACTORY_ROOT/scripts/fac" plan smoke fakealpha 审查 > "$VF_EV/plan.txt" 2>&1
 grep -q '^放置：本机。设了 FAC_LOCAL_RUN=on，只看本机' "$VF_EV/plan.txt"

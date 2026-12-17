@@ -135,7 +135,7 @@ oldid="$(python3 -c 'import json; rows=[json.loads(l) for l in open(".factory/pu
 qjob pnv-验收 验收 devin 0.5 "第二轮"; runstep 1; gone; runstep 0
 python3 -c 'import json,sys; rows=[json.loads(l) for l in open(".factory/pump/events.jsonl",encoding="utf-8") if l.strip()]; r=[x for x in rows if x.get("job")=="pnv" and x.get("reason")=="验收 NO"]; sys.exit(0 if len(r)==1 and (str(r[0].get("id"))!=sys.argv[1] or int(r[0].get("count",1) or 1)>=2) else 1)' "$oldid"; d=$?   # 同一件活只留最新一条：第二轮换了一条（或同一句次数+1）
 qjob pfen 作者 zcode 0.5 ""; runstep 1; reap1 pfen 交活了 1; qjob pfen-验收 验收 devin 0.5 ""; runstep 1; reap1 pfen "验收 判不了" 1; d=$((d+$?))   # 代码块、引用里的 VERIFIED 不算过
-printf '%s\n' '```' VERIFIED '```' > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" != YES ]; d=$((d+$?))   # 代码块里的 VERIFIED 不算过（空或判不了都不是 YES）
+printf '%s\n' '```' VERIFIED '```' > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" != YES ]; d=$((d+$?))   # 空或“判不了”都行，不是 YES 就对
 printf 'VERIFIED\n轮次：%s；体检：0；跳过的地图行：无\n' "$(cat _tmp/factory/pfen-验收/round)" > _tmp/factory/pfen-验收/out-devin/stdout.txt; [ "$(bash "$F" result pfen-验收 | cut -f2)" = YES ]; d=$((d+$?))   # 轮次后面同一行接着写别的
 qjob ptwo 作者 zcode 0.5 ""; runstep 1; reap1 ptwo 交活了 1; qjob pnv-审查 审查 devin 0.5 ""; qjob ptwo-验收 验收 devin 0.5 ""; qjob ptwo-审查 审查 devin 0.5 ""; runstep 3; reap1 ptwo 可以合了 1; b=$((b+$?)); cln   # 两道都过了也要说一声
 qjob pdes 调研 zcode 0.5 "时限：08 分钟"; runstep 1; reap1 pdes 交活了 1 && [ "$(cat _tmp/factory/pdes/out-zcode/tmo)" = 480 ]; f=$?

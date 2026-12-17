@@ -3,7 +3,7 @@
 用法：fac check [--in <工作树>] [--cpu N --mem N] [--need node,docker,…] [--committed] [--local] -- <命令>
 
 怎么走：
-1. 打包：Git 跟踪的文件加未提交的改动（--committed 只要已提交的，读的是 HEAD）。被 Git 忽略的不传；带密钥的文件（.env、*.pem、私钥，或内容里有真密钥的）不传，打了说明。
+1. 打包：Git 跟踪的文件加未提交的改动（--committed 只要已提交的，读的是 HEAD）。被 Git 忽略的不传；没提交过的文件里带密钥的（.env、*.pem、私钥，或内容里有真密钥的）、改动里新写进去的密钥不传，打了说明。
 2. 挑机器：用 placing 现成的挑法（kind=build：构建活不要工人，--need 的工具硬筛），授权规则照旧——仓库上不去、没授权、项目排除的场所出局；
    占用账登记，收工释放。没登记远程打工机就在本机跑；--local 才在本机跑，限一件、降优先级。
 3. 远程：tar 走 ssh 的标准输入传过去，解到 ~/fac/check/<项目>-<散列>/src；依赖缓存留在同目录 cache/ 下按项目放，锁文件没变就复用；
@@ -105,16 +105,26 @@ def snapshot(tree, committed):
         src = tarfile.open(fileobj=io.BytesIO(raw.stdout), mode="r:")
         for m in src:
             data = src.extractfile(m).read() if m.isreg() else b""
-            if secret(m.name, data):
-                skipped["带密钥的文件"].append(m.name)
-            else:
-                dst.addfile(m, io.BytesIO(data) if m.isreg() else None)
+            dst.addfile(m, io.BytesIO(data) if m.isreg() else None)   # 全是已经提交的，不按密钥筛（理由见下面 blocked）
         src.close()
         dst.close()
         out.close()
         return out.name, skipped
     def names(*args):
         return [x for x in subprocess.run(["git", "-C", tree, "ls-files", "-z"] + list(args), capture_output=True, stdin=subprocess.DEVNULL).stdout.split(b"\0") if x]
+    # 已经提交进仓库的不按密钥筛：派工时整条分支本来就推到那台机器上，这里拦只会让检查缺文件（credentials.ts、测试里的假密钥）。
+    # 改过的，只拦这次新写进去的密钥；没提交过的照旧按名字和内容拦
+    in_head = set(x for x in subprocess.run(["git", "-C", tree, "ls-tree", "-r", "-z", "--name-only", "HEAD"], capture_output=True, stdin=subprocess.DEVNULL).stdout.split(b"\0") if x)
+    changed = set(x for x in subprocess.run(["git", "-C", tree, "diff", "-z", "--name-only", "--no-renames", "HEAD"], capture_output=True, stdin=subprocess.DEVNULL).stdout.split(b"\0") if x)
+
+    def blocked(raw, rel, data):
+        if raw not in in_head:
+            return secret(rel, data)
+        if raw not in changed or not SECRET_TEXT.search(data[:BIG].decode("utf-8", "replace")):
+            return False
+        old = subprocess.run(["git", "-C", tree, "show", "HEAD:" + rel], capture_output=True, stdin=subprocess.DEVNULL).stdout
+        have = set(m.group(0) for m in SECRET_TEXT.finditer(old.decode("utf-8", "replace")))
+        return any(m.group(0) not in have for m in SECRET_TEXT.finditer(data.decode("utf-8", "replace")))
     ignored = set(names("-ci", "--exclude-standard"))   # 跟踪着的、又被忽略规则配上的
     dst = tarfile.open(fileobj=out, mode="w:gz", compresslevel=1)
     for raw in sorted(set(names("--cached")) | set(names("--others", "--exclude-standard"))):
@@ -125,13 +135,13 @@ def snapshot(tree, committed):
             continue
         try:
             if os.path.islink(full):
-                if secret(rel, os.readlink(full).encode("utf-8", "replace")):
+                if blocked(raw, rel, os.readlink(full).encode("utf-8", "replace")):
                     raise ValueError("secret")
                 dst.add(full, arcname=rel, recursive=False)
             elif os.path.isfile(full):
                 with open(full, "rb") as f:
                     data = f.read(BIG + 1)
-                if secret(rel, data):
+                if blocked(raw, rel, data):
                     raise ValueError("secret")
                 dst.add(full, arcname=rel, recursive=False)
         except ValueError:

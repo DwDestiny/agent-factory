@@ -268,7 +268,9 @@ def quota_windows(q, now=None):
         if reset is None:
             continue
         used = max(0.0, float(w.get("used_pct") or 0.0))
-        remain_pct = max(0.0, 100.0 - used)
+        expired = reset <= now   # 缓存里的重置时刻已经过了：这窗口已经归零，不能拿旧快照继续挡派活
+        eff = 0.0 if expired else used
+        remain_pct = max(0.0, 100.0 - eff)
         total = _win_duration(w)
         remain_s = max(0.0, reset - now)
         if total and total > 0:
@@ -276,8 +278,8 @@ def quota_windows(q, now=None):
         else:
             time_ratio = 1.0
         score = (remain_pct / 100.0) / max(time_ratio, 1e-6)
-        out.append({"name": w.get("name") or "", "used_pct": used, "reset": reset, "total": total,
-                    "remain_s": remain_s, "time_ratio": time_ratio, "score": score})
+        out.append({"name": w.get("name") or "", "used_pct": used, "effective_used": eff, "expired": expired,
+                    "reset": reset, "total": total, "remain_s": remain_s, "time_ratio": time_ratio, "score": score})
     return out
 
 
@@ -286,7 +288,7 @@ def quota_summary(q, now=None):
     ws = quota_windows(q, now)
     if not ws:
         return None
-    return {"max_used": max(w["used_pct"] for w in ws), "score": min(w["score"] for w in ws), "windows": ws}
+    return {"max_used": max(w["effective_used"] for w in ws), "score": min(w["score"] for w in ws), "windows": ws}
 
 
 def quota_block_reason(q, priority=False, treat_85=True):
@@ -295,9 +297,9 @@ def quota_block_reason(q, priority=False, treat_85=True):
     if not s:
         return ""
     if s["max_used"] >= STOP_PCT:
-        return "额度过 95%，停派"
+        return "额度用过 95%，停派"
     if treat_85 and s["max_used"] >= HIGH_PCT and not priority:
-        return "额度过 85%，只留给标了优先/最前的活"
+        return "额度用过 85%，只留给标了优先的活"
     return ""
 
 
@@ -436,9 +438,9 @@ def refresh_engine(engine, now=None, force=False):
 
 
 def list_engines():
-    """和 fac 的 engines() 同一份候选。"""
-    forced = (os.environ.get("FAC_ENGINES") or "").replace(",", " ").split()
-    if forced:
+    """和 fac 的 engines() 同一份候选。FAC_ENGINES 定了（哪怕是空的）就只按它来，空就是一家都没装。"""
+    if "FAC_ENGINES" in os.environ:
+        forced = (os.environ.get("FAC_ENGINES") or "").replace(",", " ").split()
         out = []
         for x in forced:
             if x and x not in out:
@@ -515,6 +517,139 @@ def near_limit_reason(engine, now=None):
     except (OSError, ValueError, IndexError):
         pass
     return ""
+
+
+def _fmt_reset(ts):
+    return time.strftime("%H:%M", time.localtime(ts)) if ts else ""
+
+
+def quota_reset_for(q, threshold, now=None):
+    """这一家用到过 threshold 的窗口里，最早几点重置；查不到返回 0。"""
+    ws = quota_windows(q, now)
+    hits = [w["reset"] for w in ws if w["effective_used"] >= threshold]
+    return min(hits) if hits else 0
+
+
+def quota_block_line(engine, q, priority=False, now=None):
+    """额度挡住这家时的一行原因（含几点重置）：(话, 恢复时刻, 类别)。不挡返回 ("", 0, "")。
+    95% 停派（标了优先/最前也一样）；85% 只留给标了优先/最前的活。窗口过了重置时刻按归零算。"""
+    now = time.time() if now is None else now
+    s = quota_summary(q, now)
+    if not s:
+        return "", 0, ""
+    if s["max_used"] >= STOP_PCT:
+        until = quota_reset_for(q, STOP_PCT, now)
+        at = "，{} 重置".format(_fmt_reset(until)) if until else ""
+        return "{}：额度用过 95%，停派，等 {} 的额度恢复{}".format(engine, engine, at), until, "quota95"
+    if s["max_used"] >= HIGH_PCT and not priority:
+        until = quota_reset_for(q, HIGH_PCT, now)
+        at = "，{} 重置".format(_fmt_reset(until)) if until else ""
+        return "{}：额度用过 85%，只留给标了优先的活{}".format(engine, at), until, "quota85"
+    return "", 0, ""
+
+
+def _cooling_until(engine, now=None):
+    now = time.time() if now is None else now
+    try:
+        with open(os.path.join(fac_home(), "cooldown", engine), encoding="utf-8") as f:
+            row = f.read().split(None, 1)
+        t = int(row[0])
+        if now < t < now + 691200:
+            return t
+    except (OSError, ValueError, IndexError):
+        pass
+    fam = places.family(engine) if engine else ""
+    if fam and fam != engine:
+        try:
+            ft = enginefault.active_fault_cooling(fam, now)
+        except Exception:
+            ft = None
+        if ft:
+            return int(ft.get("until") or 0)
+    return 0
+
+
+def engine_block_line(root, engine, role="", priority=False, author_fams=(), exclude_fams=(), capped=None, now=None):
+    """一家现在为什么不能派：所有入口（fac next、泵的叫醒、dispatch status）共用这一处生成的话。
+    返回 (整行, 类别, 恢复时刻)。能派返回 ("", "", 0)。"""
+    now = time.time() if now is None else now
+    fam = places.family(engine)
+    if role in JUDGE_ROLES and fam in author_fams:
+        return "{}：写过这条分支，不能验自己的".format(engine), "author", 0
+    if exclude_fams and fam in exclude_fams:
+        return "{}：工人故障，这一件不能派它".format(engine), "fault", 0
+    cw = _cooling_text(engine, now)
+    if cw:
+        return "{} 先不选：{}".format(engine, cw), "cooling", _cooling_until(engine, now)
+    if _trial_active(engine):
+        return "{} 先不选：工人故障歇够后已有一件在试，成了才恢复".format(engine), "trial", 0
+    nl = near_limit_reason(engine, now)
+    if nl:
+        return "{} 先不选：{}".format(engine, nl), "near", 0
+    if capped and engine in capped:
+        return "{} 先不选：同时上限满了（账号并发）".format(engine), "capped", 0
+    q = read_quota(engine, now)
+    line, until, kind = quota_block_line(engine, q, priority=priority, now=now)
+    if line:
+        return line, kind, until
+    return "", "", 0
+
+
+QUOTA_STALL_KINDS = ("quota95", "quota85", "cooling", "near")
+
+
+def unavailable_reasons(root, role="", typ="", priority=False, job_thing="", authors=(), exclude_fams=(), now=None):
+    """逐家说清为什么现在派不了（fac next 的 stderr、泵的叫醒、fac dispatch status 用同一批话）。
+    返回 {"installed": [...], "items": [{engine, line, kind, until}], "lines": [...]}。"""
+    now = time.time() if now is None else now
+    installed = list_engines()
+    author_fams = set()
+    for x in authors or []:
+        f = places.family(x)
+        if f:
+            author_fams.add(f)
+    exfams = set()
+    for x in exclude_fams or ():
+        f = places.family(x) if not isinstance(x, (list, tuple, set)) else ""
+        if f:
+            exfams.add(f)
+        elif isinstance(x, (list, tuple, set)):
+            for y in x:
+                fy = places.family(y)
+                if fy:
+                    exfams.add(fy)
+    try:
+        capped = placing.cap_full_engines()
+    except Exception:
+        capped = []
+    items = []
+    for g in installed:
+        line, kind, until = engine_block_line(root, g, role=role, priority=priority, author_fams=author_fams,
+                                              exclude_fams=exfams, capped=capped, now=now)
+        if line:
+            items.append({"engine": g, "line": line, "kind": kind, "until": until})
+    return {"installed": installed, "items": items, "lines": [x["line"] for x in items]}
+
+
+def authors_for_job(root, role, job="", brief="", st=None):
+    """这件活（审查/验收）要避开的作者那组：改动作者、tally/out-*/泵状态里查全，和泵里 author_names 同一份。"""
+    if role not in JUDGE_ROLES:
+        return []
+    meta = _brief_meta(brief) if brief else {}
+    raw = []
+    for x in (meta.get("author") or "").split():
+        if x and x not in raw:
+            raw.append(x)
+    if st is None:
+        try:
+            with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
+                st = json.load(fh)
+        except (OSError, ValueError):
+            st = {}
+    for x in collect_authors(root, thing=_thing_of(job) if job else "", st=st if isinstance(st, dict) else {}):
+        if x and x not in raw:
+            raw.append(x)
+    return raw
 
 
 def _origin_host(root):
@@ -717,8 +852,9 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None):
     return out
 
 
-def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_thing="", demote_free=(), no_single_fallback=False):
-    """选人的唯一函数（fac next 和泵都调它）。返回 {"engine":..., "note":..., "why":...}; 选不出 engine 为空。"""
+def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_thing="", demote_free=(), no_single_fallback=False, authors=()):
+    """选人的唯一函数（fac next 和泵都调它）。返回 {"engine":..., "note":..., "why":...}; 选不出 engine 为空。
+    nots 是别的排除（故障等），authors 是审查/验收要避开的作者那组；原因话由 engine_block_line 统一生成。"""
     all_names = list_engines()
     notfams = set()
     for x in nots or []:
@@ -727,11 +863,21 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         f = places.family(x)
         if f:
             notfams.add(f)
-    cand = [g for g in all_names if places.family(g) not in notfams and g not in notfams]
-    if not cand and len(notfams) == 1 and not no_single_fallback:
+    authfams = set()
+    for x in authors or []:
+        if not x:
+            continue
+        f = places.family(x)
+        if f:
+            authfams.add(f)
+    blockfams = set(notfams) | authfams
+    cand = [g for g in all_names if places.family(g) not in blockfams and g not in blockfams]
+    eff_authfams = set(authfams)
+    if not cand and len(blockfams) == 1 and not no_single_fallback:
         fams = {places.family(g) for g in all_names}
         if len(fams) == 1:
             cand = list(all_names)
+            eff_authfams = set()   # 只装这一家、还是作者那家：照旧同家，不报“不能验自己的”
     ohost = _origin_host(root)
     avoid_vals = [p for p in os.environ.get("FAC_AVOID", "").split() if _host_matches(p, ohost)]
     avoid_entries = [p.rsplit("@", 1)[0] for p in avoid_vals]
@@ -750,7 +896,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         q = []
         for g in list_engines():
             f = places.family(g) + "-fast"
-            if any(places.avoid_matches(e, f) for e in avoid_entries) or places.family(f) in notfams:
+            if any(places.avoid_matches(e, f) for e in avoid_entries) or places.family(f) in blockfams:
                 continue
             if f in q or not engine_script(f):
                 continue
@@ -768,27 +914,28 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     now = time.time()
     ok = []
     why_by = {}
+    kind_by = {}
+    # 作者那组不派，也要逐家说清（不能验自己的）
+    for g in all_names:
+        if role in JUDGE_ROLES and places.family(g) in eff_authfams:
+            line, kind, _until = engine_block_line(root, g, role=role, priority=priority, author_fams=eff_authfams,
+                                                   capped=capped, now=now)
+            if line:
+                why_by[g] = line
+                kind_by[g] = kind
+                msg.append(line)
     for g in cand:
-        why = ""
-        cw = _cooling_text(g, now)
-        if cw:
-            why = cw
-        elif _trial_active(g):
-            why = "工人故障歇够后已有一件在试，成了才恢复"
-        elif near_limit_reason(g, now):
-            why = near_limit_reason(g, now)
-        elif g in capped:
-            why = "同时上限满了（账号并发）"
-        else:
-            q = read_quota(g, now)
-            why = quota_block_reason(q, priority=priority)
-        if why:
-            why_by[g] = why
+        if g in why_by:
+            continue
+        line, kind, _until = engine_block_line(root, g, role=role, priority=priority, capped=capped, now=now)
+        if line:
+            why_by[g] = line
+            kind_by[g] = kind
         else:
             ok.append(g)
     for g in cand:
-        if g in why_by:
-            msg.append("{} 先不选：{}".format(g, why_by[g]))
+        if g in why_by and why_by[g] not in msg:
+            msg.append(why_by[g])
     if not ok:
         q = []
         for g in cand:
@@ -804,7 +951,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             q.append(g)
         ok = q
     if not ok:
-        return {"engine": "", "note": "", "why": "\n".join(msg), "stderr": msg}
+        return {"engine": "", "note": "", "why": "\n".join(msg), "stderr": msg, "kinds": kind_by}
     counts = recent_counts(root, role)
     free_failed = set()
     if job_thing:
@@ -995,8 +1142,8 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     if role in JUDGE_ROLES:
         extra = (meta.get("author") or "") + " " + (os.environ.get("FAC_AUTHOR") or "")
         auths = collect_authors(root, thing=_thing_of(job) if job else "", wt=wt, extra=extra)
-    nots = [engine] + list(extra_nots or []) + auths
-    res = select_engine(root, role, typ=typ or meta.get("type", ""), nots=nots,
+    nots = [engine] + list(extra_nots or [])
+    res = select_engine(root, role, typ=typ or meta.get("type", ""), nots=nots, authors=auths,
                         priority=priority or meta.get("priority", False),
                         job_thing=_thing_of(job) if job else "", no_single_fallback=True)
     alt = res.get("engine") or ""
@@ -1071,11 +1218,13 @@ def main(argv):
         prio = bool(args.priority or args.front or meta.get("priority"))
         typ = args.type or meta.get("type", "")
         thing = _thing_of(args.job) if args.job else ""
+        authors = authors_for_job(args.root, args.role, job=args.job or "", brief=bpath or "")
         res = select_engine(args.root, args.role, typ=typ, nots=args.nots, fast=args.fast,
-                            priority=prio, job_thing=thing, no_single_fallback=args.no_fallback)
+                            priority=prio, job_thing=thing, no_single_fallback=args.no_fallback, authors=authors)
         _print_msg(res.get("stderr"))
         if not res.get("engine"):
-            print("没有可选的工人。装一家，或看 scripts/engines/README.md", file=sys.stderr)
+            if not list_engines():
+                print("没有可选的工人。装一家，或看 scripts/engines/README.md", file=sys.stderr)
             return 2
         print(res["note"])
         return 0
