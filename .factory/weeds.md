@@ -109,6 +109,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 | 新27 验收任务书超出默认 25 分钟沙箱预算 | 12-17 窗口 8 次 devin 验收 6 次 rc=124（cli-health×2、wake-hook、b012-2、prose-gates）；autocheck 4 节慢分片跑不完 | 单件验收默认 25 分钟过紧，任务书塞入无关慢分片（260 秒），未先写 verdict | 已即刻收紧待开工任务书（撤掉无关慢分片、给足时限）；0.12 调高验收默认时限并在入队检查拦慢分片与“作者报告”判据 |
 | 新28 整合分支未跑跨模块组合自检 | 12-17 b012-2 合并丢 `references/dispatch.md` OpenCode 建议行、forms/start/plan/check 跨分支回归；README 中英文残留“宽度缺省 5” | 整合只跑了局部自检，未对两侧关键行与全部上下游分片复验 | 整合任务书必列上下游受影响分片与关键行核对，README 宽度描述已在 b012-2 修正 |
 
+### 2026-12-17 21:20 巡园结论（garden-sweep-q1217-2114，本机实跑）
+
+- 材料：窗口自 2026-12-17 16:17，读完 12 份 `stdout.txt`、`beta` 新合并（`a4d68dd`、`2f783f2`）及 `b012-3a`/`quota-balance` 多轮检查记录；`prod-evidence.txt` 连续第 5 次 0 字节。
+- **高频复发与三栏沉淀**：
+  - **升硬拦**：① 新17 `git-guard.sh` 第 4 次返工（字面比对漏 git 唯一缩写 `--fo`/`--ha` 与短组合 `-qf`），须升为语义前缀解析 + 正反样本棘轮表（正在途修复）；② 新25+新1 驱动在限流/超时（rc=75/124）仍留 0 字节 `stdout.txt`，且 `form-collect` 会错收同工作树上一轮遗留的旧 `_tmp/evidence/result.json` 或对空输出兜底写 `valid=true`——须按轮清理/校验 `mtime > round_start` 且禁止空输出产有效表；③ 新10 远端审查/验收沙箱仍读不到主控机作者报告与工作树，需派前试读与默认非空 `prod-evidence.txt`；④ 新13 CI 失败片末 100 行须落 `out-ci/ci.log` 且 ENV/取消后自动清远程 `ci/*` 分支；⑤ 新26 `text.sh`（48000）与 `gates_hard.sh`（38000）双阈值并存，合并 `b012-3a` 与 `quota-balance` 时须统一阈值并预留余量。
+  - **进拆活**：大整合（如 3 支合入+打磨）必须拆成单主题 ≤20 文件；判据写具体起点提交（不写远端缺失的 `origin/beta`）并把等价写法（git 短组合/缩写）写进负向用例；大验收件给足时限并在 70% 先落 `verdict`。
+  - **进验收**：功能地图补齐 `a4d68dd` 长驻叫醒/结论不过期、同家族均衡/70% 降权/`单账号`、以及在途 `b012-3a` 的 `fac hook`/按代归档/`git-guard.sh`/未知参数退 2，修正 `dispatch-place.md`、`dispatch-review.md` 与 `features/README.md` 过时条目。
+
 ### 2026-12-17 16:16 巡园结论（garden-sweep-q1217-1612，本机实跑）
 
 - 材料：窗口自 2026-12-17 11:40，读完 12 份 `stdout.txt`、`beta` 7 条提交（`26db2df..a70869a`）及在途 `b012-3a`/`quota-balance`/`prose-gates` 审查验收记录；`prod-evidence.txt` 连续第 4 次 0 字节，待自动巡园在无 `.factory/evidence.sh` 时写默认摘要。
