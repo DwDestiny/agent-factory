@@ -273,4 +273,29 @@ print("big=%s dep=%s off=%s offparse=%s t=%s tdef=%s tmain=%s tdoc=%s res=%s pla
 PY
 )"
 has "$fdisp" "big=活太大" && has "$fdisp" "dep=True" && has "$fdisp" "off=True" && has "$fdisp" "offparse=0" && has "$fdisp" "t=900" && has "$fdisp" "tdef=1800" && has "$fdisp" "tmain=3600" && has "$fdisp" "tdoc=1200" && has "$fdisp" "res=资源：cpu=1 mem=1" && has "$fdisp" "plain=角色：作者"; ok "尺度·超 60 分拒收先开路，依赖没合不派；类型给时限和缺省资源，全省略照老默认，off 回旧口径 $fdisp" $?
+
+# f9. 任务书“场所：local / 本机”在试放 placement_check 里就必须收窄到本机，不能先选到远程再由 FAC_PLACE_ONLY 盖过 FAC_HOST
+fplc="$(python3 - "$H" <<'PY' 2>&1
+import os,sys,tempfile
+sys.path.insert(0,sys.argv[1]+"/scripts"); import pump,placing,places as places_mod
+orig_read=places_mod.read_places; orig_probe=places_mod.probe_all; orig_box=placing.box_rows; orig_base=placing.base_context
+places_mod.read_places=lambda: [{"name":"本机","type":"local","conn":"","opts":[]},{"name":"fh","type":"host","conn":"fh","opts":[]}]
+seen_rows=[]
+def fake_probe(rows,fresh=False,root=""):
+    seen_rows.append([r["name"] for r in rows])
+    return {(r["name"],r["type"]):{"state":"ok","facts":{"cpu":4,"memtot":8,"memfree":8,"loadfree":4,"diskfree":40,"inodefree":80,"net":"ok","yieldfree":"ok","steal":0,"tools":["enga"]}} for r in rows}
+places_mod.probe_all=fake_probe
+placing.box_rows=lambda rows,eng: {}
+placing.read_leases=lambda: []
+root=tempfile.mkdtemp(); d=os.path.join(root,".factory","queue","g1"); os.makedirs(d)
+p1=os.path.join(d,"brief.md"); open(p1,"w",encoding="utf-8").write("角色：调研\n类型：园丁\n场所：local\n# x\n")
+sp1=pump.parse_brief(p1); sp1["name"]="g1"
+ok1,_,sel1=pump.placement_check(root,"g1","enga",sp1)
+p2=os.path.join(d,"brief2.md"); open(p2,"w",encoding="utf-8").write("角色：调研\n场所：本机\n# x\n")
+sp2=pump.parse_brief(p2); sp2["name"]="g2"
+ok2,_,sel2=pump.placement_check(root,"g2","enga",sp2)
+print("ok1=%s t1=%s ok2=%s t2=%s rows=%s"%(ok1,(sel1 or {}).get("type"),ok2,(sel2 or {}).get("type"),seen_rows))
+PY
+)"
+has "$fplc" "ok1=True" && has "$fplc" "t1=local" && has "$fplc" "ok2=True" && has "$fplc" "t2=local" && has "$fplc" "rows=[['本机'], ['本机']]" && ! has "$fplc" "'fh'"; ok "放置·任务书 场所：local/本机 试放只看本机不落远程 $fplc" $?
 clnflow

@@ -1747,7 +1747,7 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
         rows = [p for p in rows if p["type"] == "local"]
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
     if only:
-        rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
+        rows = [p for p in rows if p["name"] == only or (only in ("local", "本机") and p["type"] == "local")]
     # 探测全在锁外。probe_all 自己并行；调度循环每轮 fresh，远程、插件场所、本机空出来都能重新接上。
     probed = places_mod.probe_all(rows, fresh=fresh, root=root)
     boxes = box_rows(rows, engine)   # 这家工人在本机沙箱里看得到什么：单独缓存，不作数才探，也在这儿探完（锁外）
@@ -1791,7 +1791,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         rows = [p for p in rows if p["type"] == "local"]
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
     if only:
-        rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
+        rows = [p for p in rows if p["name"] == only or (only in ("local", "本机") and p["type"] == "local")]
     skip = mat_skip()   # 远程克隆里没有材料的场所不再探、不再选（材料的事，不冷却）
     probed = places_mod.probe_all([p for p in rows if p["name"] not in skip], fresh=fresh, root=root)   # 锁外探测，锁里绝不 ssh
     boxes = box_rows(rows, engine)   # 工人沙箱里的也在锁外探；结果自己缓存（10 分钟），排队的 fresh 重估只重探机器，不重探沙箱

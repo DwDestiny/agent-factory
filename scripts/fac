@@ -1486,9 +1486,9 @@ for k, v in (("switched_from", os.environ.get("FAC_SWITCHED_FROM", "")), ("switc
   trap 'stop_signal=INT; [ -z "$term_child" ] || kill "$term_child" 2>/dev/null || :' INT
   trap 'stop_signal=HUP; [ -z "$term_child" ] || kill "$term_child" 2>/dev/null || :' HUP
 
-  # 用户（或配置文件）原本限定了哪一处。远程分支会把 FAC_HOST 换成选中的连接名，后面判断能不能重选只能看这个
+  # 用户（或配置文件/任务书头部“场所：”）原本限定了哪一处。优先级：FAC_LOCAL_RUN=on > FAC_HOST > 泵试放钉的 FAC_PLACE_ONLY（与 scripts/places/README.md 一致）
   # 泵用它试放过的地方钉住这一轮（FAC_PLACE_ONLY），只管选场所、不算用户限定：派不出去照常冷却、重试，泵下次试放自然换地方
-  user_host="${FAC_HOST:-}"; only="${FAC_PLACE_ONLY:-}"; [ -z "$only" ] && only="$user_host"
+  user_host="${FAC_HOST:-}"; only="${user_host:-${FAC_PLACE_ONLY:-}}"
   pl_args=(wait --root "$ROOT" --job "$job" --engine "$eng" --role "$role" --brief "$b" --owner-pid "$$" --note "$(place_note)" --wt "$wt")
   [ -n "$only" ] && pl_args+=(--only "$only")
   [ "${FAC_LOCAL_RUN:-}" = on ] && pl_args+=(--local-only)

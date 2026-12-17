@@ -1292,8 +1292,9 @@ def placement_check(root, job, eng, spec, extra_leases=None, fair=False):
     """调同一个 place() 试放（不登记）。返回 (放得下, 放不下原因, 选中的位置)。
     fair 只有 --step 的试放传 True（前面有人在等同一处就当放不下，不空起一次 fac run）；老泵不看票，照老样子起 fac run 让它自己去排。"""
     try:
+        only = (spec.get("place") or "").strip() or os.environ.get("FAC_HOST", "")
         r = placing.place(root, job, eng, spec["role"], effective_brief(root, spec), register=False, kind="worker",
-                          only=os.environ.get("FAC_HOST", ""), local_only=os.environ.get("FAC_LOCAL_RUN") == "on",
+                          only=only, local_only=os.environ.get("FAC_LOCAL_RUN") == "on",
                           engine_present=True, extra_leases=extra_leases, fair=fair)
     except Exception as e:
         return False, "调度出错：{}".format(type(e).__name__), None
