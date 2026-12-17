@@ -109,6 +109,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 | 新27 验收任务书超出默认 25 分钟沙箱预算 | 12-17 窗口 8 次 devin 验收 6 次 rc=124（cli-health×2、wake-hook、b012-2、prose-gates）；autocheck 4 节慢分片跑不完 | 单件验收默认 25 分钟过紧，任务书塞入无关慢分片（260 秒），未先写 verdict | 已即刻收紧待开工任务书（撤掉无关慢分片、给足时限）；0.12 调高验收默认时限并在入队检查拦慢分片与“作者报告”判据 |
 | 新28 整合分支未跑跨模块组合自检 | 12-17 b012-2 合并丢 `references/dispatch.md` OpenCode 建议行、forms/start/plan/check 跨分支回归；README 中英文残留“宽度缺省 5” | 整合只跑了局部自检，未对两侧关键行与全部上下游分片复验 | 整合任务书必列上下游受影响分片与关键行核对，README 宽度描述已在 b012-2 修正 |
 
+### 2026-12-17 16:16 巡园结论（garden-sweep-q1217-1612，本机实跑）
+
+- 材料：窗口自 2026-12-17 11:40，读完 12 份 `stdout.txt`、`beta` 7 条提交（`26db2df..a70869a`）及在途 `b012-3a`/`quota-balance`/`prose-gates` 审查验收记录；`prod-evidence.txt` 连续第 4 次 0 字节，待自动巡园在无 `.factory/evidence.sh` 时写默认摘要。
+- **高频复发与新暴露根因（按三栏落地）**：
+  - **升硬拦**：① 新17 判据空话闸补“正反样本棘轮表”（必拦 `验证 OK`/`测试 passed`/`All tests pass` 等，必放 `审核通过后才合并`/`### A 组`）；② 新7+新18 拷贝清单漂移：`scripts/drivers/remote.sh:775` 变体 kit 漏拷 `git-guard.sh`（远端 `git` 报 127），`dispatch.py:1134` 与 `ci.sh:195` 将辅助脚本列成/测成工人——必须同步补拷并过滤 `*.sh`/`*.py`；③ 新16 `archive_merged_holds` 不得归档 0 提交新分支的 `fac hold`；④ 新21 `dispatch.py:1593` 所有子命令（`join/leave/on/off/run`）未知参数一律退 2；⑤ 新10 远端审查/验收任务书读不到作者任务书与报告，且判据写 `origin/beta` 在远端裸仓失效；⑥ 新18 同家族均衡必须限定同收费档且排除 `-fast`、浮点差 5 点按容差/整数判；⑦ 新13 CI push+workflow_dispatch 双触发互删已在 `a70869a` 修复。
+  - **进拆活**：任务书 `## 判据` 必写严格 `- A<数字> [验法] 怎么做 → 期望`，并直接写具体起点提交（如 `<base>..HEAD`）不写远端可能缺失的 `origin/beta`；大整合控制在单主题并列清两侧关键行与约定自检节。
+  - **进验收**：补齐 `features/` 漏写（`fac check` 远程起停、`fac hook`/Stop 钩子、`archive_merged_holds` 空分支行为、同家族均衡/70% 降权/`单账号`、CI 防双触发）并修正过时条目（`dispatch-place.md` 现行 `fac run` 退 64 与六段说明、`features/README.md` 删已实现项）。
+
 ### 2026-12-17 11:37 巡园结论（garden-sweep-q1217-1112，本机实跑）
 - **复发根因（≥2 次）**：新25（8 起空交付/超时）、新10（验收沙箱缺作者报告/worktree/premise 5 处，及自动巡园 `prod-evidence.txt` 0 字节）、新27（验收默认 25 分钟配重自检致 5 次 rc=124）、新17/新20（正则猜语义与黑名单导致 `prose-gates` 连续补丁）、新5（verify-factory 假工人未适配 `result.json` + 独立末行结论）、新21/新28（整合丢行与 README/功能地图漂移）。
 - **当场落地（三栏）**：
