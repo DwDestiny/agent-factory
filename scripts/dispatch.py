@@ -786,17 +786,25 @@ def metrics_tick(roots, info):
 
 
 def width_why(root):
-    """泵在 state.json 写了 width={"limit":N,"why":"…"} 且 why 非空：status 每项目多打一行为什么不放新活。没这个键、写坏了都不吭声。"""
+    """泵在 state.json 写了 width={"limit":N,"why":"…","quality_why":"…"}：分别展示真刹车与不限宽的质量提醒。没这个键、写坏了都不吭声。"""
     try:
         with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
             w = json.load(fh).get("width")
     except (OSError, ValueError, AttributeError):
         return []
-    if not isinstance(w, dict) or not str(w.get("why") or "").strip():
+    if not isinstance(w, dict):
         return []
-    why = "".join(c if c.isprintable() else " " for c in str(w.get("why")))
-    lim = w.get("limit")
-    return ["  不放新活：宽度 {}，{}".format(lim if isinstance(lim, int) else "?", why if len(why) <= 160 else why[:160] + "…")]
+    out = []
+    raw_why = str(w.get("why") or "").strip()
+    if raw_why and "宽度降到 2" not in raw_why:
+        why = "".join(c if c.isprintable() else " " for c in raw_why)
+        lim = w.get("limit")
+        out.append("  不放新活：宽度 {}，{}".format(lim if isinstance(lim, int) else "?", why if len(why) <= 160 else why[:160] + "…"))
+    qwhy = str(w.get("quality_why") or "").strip()
+    if qwhy:
+        qclean = "".join(c if c.isprintable() else " " for c in qwhy)
+        out.append("  质量提醒：{}".format(qclean if len(qclean) <= 160 else qclean[:160] + "…"))
+    return out
 
 
 UNREAPED_S = 300   # 工人的退出码写下这么久、泵还记着它在跑：收尾漏了

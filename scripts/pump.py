@@ -1897,8 +1897,111 @@ def prune_suspended(root, st, queue=None):
     return bool(stale)
 
 
+QUALITY_WAKE_S = 3600
+QUALITY_SWEEP_COOLDOWN_S = 14400
+
+
+def maybe_queue_quality_sweep(root, st, decision, queue=None, inflight=None):
+    """验收一次过严重偏低（<20% 且样本 >=5）时，不限宽，自动排一次本地园丁巡园查根因、补规范。"""
+    if (decision or {}).get("quality_level") != "garden":
+        return ""
+    if os.environ.get("FAC_QUALITY_SWEEP", "on").strip().lower() in ("off", "0", "no", "false"):
+        return ""
+    weeds = os.path.join(root, ".factory", "weeds.md")
+    if not os.path.isfile(weeds):
+        return ""
+    q = queue if queue is not None else scan_queue(root)
+    inf = set((inflight or {}).keys()) if isinstance(inflight, dict) else set(inflight or ())
+    leases = {x.get("job") for x in active_project_leases(root) if x.get("job")}
+    if any(str(name).startswith("garden-sweep-") for name in (set(q) | inf | leases)):
+        return ""
+    now = time.time()
+    try:
+        cd = float(os.environ.get("FAC_QUALITY_SWEEP_COOLDOWN_S", str(QUALITY_SWEEP_COOLDOWN_S)))
+    except ValueError:
+        cd = float(QUALITY_SWEEP_COOLDOWN_S)
+    last_q = float(st.get("quality_sweep_at", 0) or 0)
+    last_f = 0.0
+    try:
+        last_f = float(read_text(os.path.join(root, "_tmp", "factory", "last-sweep")).strip() or 0)
+    except ValueError:
+        last_f = 0.0
+    if max(last_q, last_f) > 0 and (now - max(last_q, last_f)) < cd:
+        return ""
+    base = "garden-sweep-q" + time.strftime("%m%d-%H%M", time.gmtime(now))
+    job, idx = base, 1
+    while os.path.exists(os.path.join(queue_dir(root), job)) or os.path.exists(os.path.join(root, "_tmp", "factory", job)):
+        idx += 1
+        job = "{}-{}".format(base, idx)
+    fd = os.path.join(root, "_tmp", "factory", job)
+    os.makedirs(fd, exist_ok=True)
+    ev = os.path.join(fd, "prod-evidence.txt")
+    if not os.path.exists(ev):
+        with open(ev, "w", encoding="utf-8"):
+            pass
+    since_ts = max(last_f, now - 3 * 86400) if last_f > 0 else (now - 3 * 86400)
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(since_ts))
+    skd = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tpl = read_text(os.path.join(skd, "assets", "templates", "brief-garden-sweep.md"))
+    if not tpl.strip():
+        tpl = "# 巡园（只读）：<日期>\n\n只读，不改仓库，产出写到 <产出>。\n"
+    body = (tpl.replace("<日期>", time.strftime("%Y-%m-%d", time.gmtime(now)))
+               .replace("<台账路径>", weeds)
+               .replace("<上次>", since)
+               .replace("<线上证据>", ev)
+               .replace("<产出>", os.path.join(fd, "weeds-new.md")))
+    passed, total = decision.get("accept_passed", 0), decision.get("accept_total", 0)
+    head = (
+        "角色：调研\n"
+        "类型：园丁\n"
+        "场所：local\n"
+        "工作树：{}\n"
+        "时限：45 分钟\n\n"
+        "> 自动唤醒园丁：最近 {} 件单件验收一次过 {}/{}（低于 20%）。工厂不限宽继续并行，请重点排查反复返工的共同根因，提炼可落地的规范、检查脚本或质量闸建议。\n\n"
+    ).format(root, total, passed, total)
+    qjob = os.path.join(queue_dir(root), job)
+    os.makedirs(qjob, exist_ok=True)
+    brief_text = head + body
+    with open(os.path.join(fd, "brief.md"), "w", encoding="utf-8") as f:
+        f.write(brief_text)
+    with open(os.path.join(qjob, "brief.md"), "w", encoding="utf-8") as f:
+        f.write(brief_text)
+    st["quality_sweep_at"] = now
+    return job
+
+
+def emit_quality_signal(root, st, decision, queue=None, inflight=None):
+    """验收一次过偏低时只发质量提醒或自动唤醒园丁，绝不降并发宽度，也不占“等主控处理”刹车名额。"""
+    level = (decision or {}).get("quality_level") or ""
+    if not level:
+        return ""
+    passed, total = decision.get("accept_passed", 0), decision.get("accept_total", 0)
+    sig = "{}:{}/{}".format(level, passed, total)
+    now = time.time()
+    try:
+        wake_cd = float(os.environ.get("FAC_QUALITY_WAKE_S", str(QUALITY_WAKE_S)))
+    except ValueError:
+        wake_cd = float(QUALITY_WAKE_S)
+    prev = st.get("quality_alert") if isinstance(st.get("quality_alert"), dict) else {}
+    if prev.get("sig") == sig and (now - float(prev.get("t", 0) or 0)) < wake_cd:
+        return ""
+    if level == "garden":
+        sw = maybe_queue_quality_sweep(root, st, decision, queue=queue, inflight=inflight)
+        if sw:
+            action = "最近 {} 件单件验收一次过 {}/{}（低于 20%）：不限宽继续并行；已自动排入园丁巡园 {}（查反复返工根因并补规范/硬拦截），同时请主控核查最近返工任务书的判据、材料与自验命令".format(
+                total, passed, total, sw)
+        else:
+            action = decision.get("quality_why") or ""
+        append_event(root, st, "", "唤醒园丁", action)
+        st["quality_alert"] = {"sig": sig, "t": now, "sweep": sw}
+        return sw or "garden"
+    append_event(root, st, "", "质量提醒", decision.get("quality_why") or "")
+    st["quality_alert"] = {"sig": sig, "t": now}
+    return "warn"
+
+
 def flow_dispatch_context(root, st, rows, queue=None):
-    """这一轮的新派工口径：在跑件、宽度、刹车。state.json 的 width 只写 limit/why 两键，fac dispatch status 由后续件展示。"""
+    """这一轮的新派工口径：在跑件、宽度、刹车与质量信号。质量偏低只叫醒/唤醒园丁，绝不降宽度。"""
     prune_suspended(root, st, queue)
     leases = active_project_leases(root)
     running = [r for r in running_flow_specs(root, st, leases) if not startmod.self_job(r.get("name", ""))]
@@ -1912,7 +2015,12 @@ def flow_dispatch_context(root, st, rows, queue=None):
     accepts = os.path.join(root, "_tmp", "factory", "accepts.tsv")
     active_projects = flow_active_projects(root, running)
     decision = flow.width_decision(running, rows, ctrl, accepts, project=project_name(root), active_projects=active_projects)
-    st["width"] = {"limit": decision["limit"], "why": decision["why"]}
+    w = {"limit": decision["limit"], "why": decision["why"]}
+    if decision.get("quality_why"):
+        w["quality_level"] = decision["quality_level"]
+        w["quality_why"] = decision["quality_why"]
+    st["width"] = w
+    emit_quality_signal(root, st, decision, queue=queue, inflight=st.get("inflight"))
     return {"running": running, "decision": decision, "left": decision["limit"], "control": ctrl}
 
 

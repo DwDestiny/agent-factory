@@ -403,7 +403,7 @@ def cmd_report(args):
         p = num(fp.get("pct"))
         note = ""
         if p < 100 * FIRST_PASS[0]:
-            note = "  " + MUST + "宽度降到 2，排一件复盘（先查任务书和自验）"
+            note = "  " + MUST + "不限宽，先查任务书质量与自验，必要时唤醒园丁（fac sweep）补规范"
             bad.append("一次过")
         elif p < 100 * FIRST_PASS[1]:
             note = "  低于目标"

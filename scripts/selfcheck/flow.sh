@@ -104,17 +104,44 @@ waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fa1|fa2"' 40; w=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "派工·宽度内放地盘不重叠的件，重叠件留队并写明，state 记录 width $J $ws" $?
 clnflow
 
-# f5. 刹车二：最近几件验收一次过不到 3，宽度降到 2；第三件同波不进（负向核对：不踩刹，fb3 也派出，红）
+# f5. 质量信号一（<30%）：不限宽，三件不重叠作者活全部同波并行派出，并发质量提醒叫醒（且该叫醒不占“等主控处理”刹车名额）（负向核对：按旧规限宽到 2，fb3 派不出，红）
 clnflow
 mkdir -p _tmp/factory
 for i in 1 2 3 4; do printf 't\tv\tbr%s\tenga\tNOT_VERIFIED\n' "$i" >> _tmp/factory/accepts.tsv; done
 qflow fb1 作者 主活 'fb/a/**' ''; qflow fb2 作者 主活 'fb/b/**' ''; qflow fb3 作者 主活 'fb/c/**' ''
-runflow 3; a=$?; J="$(jflow)"
-launch_has fb1 && launch_has fb2 && ! launch_has fb3 && has "$J" '宽度：'; b=$?
+FAC_SEATS=4 runflow 3; a=$?; J="$(jflow)"
+launch_has fb1 && launch_has fb2 && launch_has fb3; b=$?
 ws="$(python3 -c 'import json; print(json.dumps(json.load(open(".factory/pump/state.json")).get("width"), ensure_ascii=False, sort_keys=True))' 2>/dev/null)"
-has "$ws" '"limit": 2' && has "$ws" '不到 3 件'; c=$?
-waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fb1|fb2"' 40; w=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "刹车·验收一次过太少时宽度降到 2，原因写进 state.width $J $ws" $?
+ev="$(cat .factory/pump/events.jsonl 2>/dev/null)"
+has "$ws" '"limit": 3' && has "$ws" '"why": ""' && has "$ws" '"quality_level": "warn"' && has "$ev" '质量提醒' && has "$ev" '不限宽'; c=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fb1|fb2|fb3"' 40; w=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $w = 0 ]; ok "质量信号·验收一次过偏低（<30%）不限宽，三件照常并行并发出质量提醒 $J $ws" $?
+clnflow
+
+# f5b. 质量信号二（样本 >=5 且 <20%）：仍不限宽，且在有 weeds.md 时自动排入园丁巡园并发“唤醒园丁”叫醒；冷却期内不重复排（负向核对：不唤醒园丁或重复排，红）
+clnflow
+mkdir -p _tmp/factory .factory
+swbak=""; [ -f _tmp/factory/last-sweep ] && swbak="$(cat _tmp/factory/last-sweep)"; rm -f _tmp/factory/last-sweep
+printf '# 草类台账\n' > .factory/weeds.md; commit_factory
+for i in 1 2 3 4 5; do printf 't\tv\tbrg%s\tenga\tNOT_VERIFIED\n' "$i" >> _tmp/factory/accepts.tsv; done
+qflow fg1 作者 主活 'fg/a/**' ''; qflow fg2 作者 主活 'fg/b/**' ''; qflow fg3 作者 主活 'fg/c/**' ''
+FAC_SEATS=4 runflow 3; a=$?; J="$(jflow)"
+launch_has fg1 && launch_has fg2 && launch_has fg3; b=$?
+ev="$(cat .factory/pump/events.jsonl 2>/dev/null)"
+swcnt="$(find .factory/queue -maxdepth 1 -type d -name 'garden-sweep-q*' 2>/dev/null | wc -l | tr -d ' ')"
+swjob="$(find .factory/queue -maxdepth 1 -type d -name 'garden-sweep-q*' 2>/dev/null | head -1)"
+has "$ev" '唤醒园丁' && [ "$swcnt" = 1 ] && [ -s "$swjob/brief.md" ] && grep -q '^类型：园丁' "$swjob/brief.md"; c=$?
+# 冷却期内再跑一步，不重复排队；且质量叫醒不占“等主控处理”刹车名额
+rm -rf "$swjob"
+FAC_SEATS=4 runflow 1 >/dev/null 2>&1
+swcnt2="$(find .factory/queue -maxdepth 1 -type d -name 'garden-sweep-q*' 2>/dev/null | wc -l | tr -d ' ')"
+[ "$swcnt2" = 0 ]; d=$?
+waitfor '! ls "$CF/leases" 2>/dev/null | grep -qE "fg1|fg2|fg3"' 40; w=$?
+rm -rf _tmp/wt-fg* _tmp/factory/fg* _tmp/factory/garden-sweep-q*
+git worktree prune 2>/dev/null || true
+for br in factory/fg1 factory/fg2 factory/fg3; do git branch -qD "$br" 2>/dev/null || true; done
+[ -z "$swbak" ] || printf '%s\n' "$swbak" > _tmp/factory/last-sweep
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $w = 0 ]; ok "质量信号·严重偏低（<20%）不限宽，自动唤醒园丁巡园并带冷却去重 $J sw=$swcnt/$swcnt2" $?
 clnflow
 
 # f6. 刹车一：等主控处理到 3 件不放新作者；验收不受宽度和刹车限制；FAC_FLOW=off 回旧做法（负向核对：验收也被刹住或 off 还拦，红）
