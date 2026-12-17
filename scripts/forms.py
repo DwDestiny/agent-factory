@@ -720,6 +720,140 @@ def prose_status(v):
     return {"YES": "PASS", "NO": "FAIL", "判不了": "BLOCKED"}.get(v or "", "BLOCKED")
 
 
+STATUS_VERDICTS = {"PASS": "YES", "FAIL": "NO", "BLOCKED": "判不了", "ENV": "判不了"}
+PROSE_WORD_VERDICTS = {"VERIFIED": "YES", "NOT_VERIFIED": "NO", "INCONCLUSIVE": "判不了"}
+PROSE_WORD_RE = re.compile(r"^[ \t]*(?:(?:verdict|VERDICT|结论)[ \t]*[：:][ \t]*)?(NOT_VERIFIED|INCONCLUSIVE|VERIFIED)(?![A-Za-z0-9_])")
+
+
+def prose_words(text):
+    """报告正文里行首写到的结论词（代码块、引用行不算），和 fac 里的 vwords 同一认法。"""
+    out = []
+    fence = False
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if re.match(r"^[ \t]*(```|~~~)", line):
+            fence = not fence
+            continue
+        if fence or re.match(r"^[ \t]*>", line):
+            continue
+        s = line.strip().lstrip("- \t")
+        for ch in "*#`":
+            s = s.replace(ch, "")
+        m = PROSE_WORD_RE.match(s)
+        if m and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
+def prose_conclusion(path):
+    """从工人 stdout.txt 认散文结论：先认最后一行“结论：”，没有再认验收常见的 VERIFIED 等词。返回 {words, verdict}。"""
+    try:
+        text = read_text(path)
+    except OSError:
+        return {"words": "", "verdict": ""}
+    last = None
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if "结论：" in line or "结论:" in line:
+            last = line
+    words = ""
+    verdict = ""
+    if last is not None:
+        s = last.strip()
+        for ch in "*#` \t":
+            s = s.replace(ch, "")
+        s = s.rstrip("。").strip()
+        m = re.search(r"结论[：:](.+)$", s)
+        val = m.group(1).strip() if m else ""
+        if val in ("YES", "NO", "判不了"):
+            words, verdict = val, val
+        elif val in PROSE_WORD_VERDICTS:
+            words, verdict = val, PROSE_WORD_VERDICTS[val]
+        elif val:
+            words, verdict = val, "判不了"
+    found = prose_words(text)
+    if found and last is None:
+        worst = "NOT_VERIFIED" if "NOT_VERIFIED" in found else ("INCONCLUSIVE" if "INCONCLUSIVE" in found else "VERIFIED")
+        words, verdict = " ".join(found), PROSE_WORD_VERDICTS[worst]
+    return {"words": words, "verdict": verdict}
+
+
+def prose_conflict_for(status, prose):
+    """结果表有效而散文写的是另一个结论时，返回冲突详情（表的状态、散文写的词、说明）。"""
+    if status not in STATUSES or not isinstance(prose, dict):
+        return None
+    words = (prose.get("words") or "").strip()
+    pv = prose.get("verdict") or ""
+    if not words or not pv:
+        return None
+    tv = STATUS_VERDICTS.get(status, "判不了")
+    if tv == pv:
+        return None
+    text = "结果表与散文结论不一（表：%s，散文：%s），按规矩以机核过的结果表为准" % (status, words)
+    return {"table": status, "table_status": status, "table_verdict": tv, "prose": words, "prose_words": words,
+            "prose_verdict": pv, "text": text}
+
+
+def valid_form_result(out_dir):
+    """从收活目录读主控核过有效的结果表；不是结果表、没核过、或无效都返回 None。"""
+    data, err = load_json_file(os.path.join(out_dir, RESULT_NAME))
+    if err or not isinstance(data, dict):
+        return None
+    if data.get("source") != "form" or data.get("valid") is not True:
+        return None
+    if data.get("status") not in STATUSES:
+        return None
+    return data
+
+
+def clip_text(text, limit):
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[:max(0, limit - 1)] + "…"
+
+
+def form_result_wake(res):
+    """把核过有效的结果表压成叫醒摘要：状态、原因、失败条目、findings、散文冲突，以及按状态的下一步。"""
+    if not isinstance(res, dict) or res.get("status") not in STATUSES:
+        return None
+    status = res.get("status")
+    bits = []
+    why = clip_text(res.get("why") or "", 200)
+    if why:
+        bits.append("原因：%s" % why)
+    fails = []
+    for item in res.get("items") or []:
+        if isinstance(item, dict) and item.get("status") != "PASS":
+            got = clip_text(item.get("got") or "", 140)
+            fails.append("%s %s（%s）" % (item.get("id") or "?", item.get("status") or "?", got or "没写看到什么"))
+    if fails:
+        bits.append("失败条目：%s" % "；".join(fails[:8]))
+    issues = []
+    for row in res.get("findings") or []:
+        if isinstance(row, dict):
+            issues.append("%s（%s/%s）%s @%s" % (row.get("id") or "?", row.get("severity") or "", row.get("category") or "",
+                                              clip_text(row.get("what") or "", 140), clip_text(row.get("where") or "", 60)))
+    if issues:
+        bits.append("问题：%s" % "；".join(issues[:8]))
+    notes = clip_text(res.get("notes") or "", 120)
+    if notes:
+        bits.append("备注：%s" % notes)
+    conflict = res.get("prose_conflict")
+    ctext = ""
+    if isinstance(conflict, dict):
+        ctext = conflict.get("text") or ""
+    elif isinstance(conflict, str):
+        ctext = conflict
+    if ctext:
+        bits.append(ctext)
+    if status == "FAIL":
+        nxt = "把失败条目合成一份返工任务书重新入队，再起泵"
+    elif status == "BLOCKED":
+        nxt = "需要主控或外部解除阻塞（见上面阻塞原因）后重新入队，再起泵"
+    elif status == "ENV":
+        nxt = "修环境后重跑（不算一轮）"
+    else:
+        nxt = ""
+    return {"status": status, "summary": "；".join(bits), "next": nxt, "env": status == "ENV", "conflict": ctext}
+
+
 def collect_result(ns):
     wt = ns.worktree or ""
     evres = os.path.join(wt, "_tmp", "evidence", RESULT_NAME) if wt else ""
@@ -798,6 +932,14 @@ def collect_result(ns):
            "machine": machine,
            "controller": {"collected_at": utcnow(), "commit": commit, "tree": tree, "files": files,
                           "worker_rc": ns.worker_rc, "base": ns.base or ""}}
+    if source == "form" and valid and isinstance(raw, dict):
+        stdout_path = os.path.join(os.path.dirname(os.path.abspath(ns.out)), "stdout.txt")
+        prose = prose_conclusion(stdout_path)
+        conflict = prose_conflict_for(status, prose)
+        if conflict:
+            out["prose_conflict"] = conflict
+            out["prose_words"] = prose.get("words", "")
+            out["prose_verdict"] = prose.get("verdict", "")
     atomic_write(ns.out, canonical(out) + "\n")
     print("source=%s valid=%s status=%s errors=%d" % (source, str(valid).lower(), status, len(errors)))
     return 0
@@ -865,6 +1007,39 @@ def cmd_verdict(args):
     return rc
 
 
+def cmd_conflict(args):
+    """把有效结果表与 stdout.txt 散文结论的冲突记进 result.json，并打出说明；没有冲突不打。"""
+    if len(args) not in (1, 2):
+        return 2
+    path = args[0]
+    stdout = args[1] if len(args) > 1 else ""
+    res, err = load_json_file(path)
+    if err or not isinstance(res, dict):
+        return 1
+    if res.get("source") != "form" or res.get("valid") is not True or res.get("status") not in STATUSES:
+        return 0
+    old = res.get("prose_conflict") if isinstance(res.get("prose_conflict"), dict) else None
+    if stdout and os.path.isfile(stdout):
+        prose = prose_conclusion(stdout)
+        conflict = prose_conflict_for(res.get("status"), prose)
+        if conflict:
+            res["prose_conflict"] = conflict
+            res["prose_words"] = prose.get("words", "")
+            res["prose_verdict"] = prose.get("verdict", "")
+            atomic_write(path, canonical(res) + "\n")
+            print(conflict["text"])
+            return 0
+        if old:
+            res.pop("prose_conflict", None)
+            res.pop("prose_words", None)
+            res.pop("prose_verdict", None)
+            atomic_write(path, canonical(res) + "\n")
+        return 0
+    if old and old.get("text"):
+        print(old.get("text"))
+    return 0
+
+
 def cmd_mark_prose(args):
     if len(args) != 2 or args[1] not in ("YES", "NO", "判不了"):
         return 2
@@ -910,7 +1085,7 @@ def cmd_state(args):
 
 def main(argv):
     if len(argv) < 2:
-        sys.stderr.write("用法：forms.py <worker|config|collect|verdict|source|state|mark-prose|rolestep> …\n")
+        sys.stderr.write("用法：forms.py <worker|config|collect|verdict|source|state|conflict|mark-prose|rolestep> …\n")
         return 2
     cmd, args = argv[1], argv[2:]
     if cmd == "worker":
@@ -921,6 +1096,8 @@ def main(argv):
         return cmd_collect(args)
     if cmd == "verdict":
         return cmd_verdict(args)
+    if cmd == "conflict":
+        return cmd_conflict(args)
     if cmd == "mark-prose":
         return cmd_mark_prose(args)
     if cmd == "source":

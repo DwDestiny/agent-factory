@@ -295,6 +295,7 @@ A1 [测试] python3 -c "print(7)" → 退出 0
 E
 DRH="$T/forms-remote-home"; mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\necho x\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"   # 假远程自己的 ~/.local/bin 里要有工人命令（prepare 认它）；PCLI_ZCODE 只管探测那个临时家，运行时给了也不认，机器上没装 zcode 时就靠这个
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -rf "$CF/probe" "$CF/leases"; DRH="$T/forms-remote-home"
+mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\nexit 0\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"   # 假远程得真有工人命令，prepare 才过（和 sched.sh 的假远程同法）
 DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PPYTHON3=ok PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode rform _tmp/wt-rformw 60 审查 > "$T/rform.out" 2>&1; a=$?
 python3 - "$PWD" <<'PY'
 import json, os, sys
@@ -344,3 +345,99 @@ PY
 else
   ok "跳过 A5 沙箱结果表：这台机器的 bwrap 起不了沙箱，没核；有 bwrap 的机器上 CI 会跑" 0
 fi
+
+# f10. 场景 7：验收交 FAIL / BLOCKED / ENV 结果表时，泵叫醒按有效的 result.json 写清状态、原因、失败项/问题与下一步，
+#      不套旧散文兜底话；ENV 说清修环境重跑（不算一轮），不加轮数
+#      （负向核对：pump 不读结果表，FAIL 叫回“verdict 没写‘没过：’那一条”，BLOCKED/ENV 叫回“没写出能认的结论”，三条断言红；ENV 照加轮数，rounds 断言红）
+cat > "$EN/engform" <<'E'
+#!/usr/bin/env bash
+set -u
+wt="$1"; out="$3"; job="$(basename "$(dirname "$out")")"
+cd "$wt" || exit 2
+mkdir -p _tmp/evidence
+say=""
+case "$job" in
+  *pformfail-验收)
+    form check A1 -- false >/dev/null 2>&1 || exit 9
+    printf '失败证据\n' > _tmp/evidence/f1.txt
+    form finding F1 --criterion A1 --severity 阻断 --category 逻辑 --where 'scripts/x.py:1' --what '下单走不通' --expect '能下单' >/dev/null 2>&1 || exit 9
+    form submit FAIL --why 'A1 挂了，下单走不通' >/dev/null 2>&1 || exit 9 ;;
+  *pformblock-验收)
+    form check A1 -- true >/dev/null 2>&1 || exit 9
+    form submit BLOCKED --why '等主控给接口权限才能验' >/dev/null 2>&1 || exit 9 ;;
+  *pformenv-验收)
+    form check A1 -- true >/dev/null 2>&1 || exit 9
+    form submit ENV --why '本机缺 Chrome，界面验不了' >/dev/null 2>&1 || exit 9 ;;
+  *pformconf-验收)
+    form check A1 -- true >/dev/null 2>&1 || exit 9
+    form submit PASS --why '表说这条过了' >/dev/null 2>&1 || exit 9
+    say='结论：NO' ;;
+  *pformconf2-验收)
+    form check A1 -- false >/dev/null 2>&1 || exit 9
+    form submit FAIL --why '机器 check 没过' >/dev/null 2>&1 || exit 9
+    say='结论：YES' ;;
+esac
+printf '报告\n%s\n' "$say" > "$out/stdout.txt"
+echo 0 > "$out/rc"
+exit 0
+E
+chmod +x "$EN/engform"
+fwf() { local i; for i in $(seq 1 300); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+fmkacc() { mk "$1" "$1"; mkdir -p _tmp/factory; printf '{"t":"x","job":"%s","engine":"zcode","role":"作者","br":"factory-%s","ver":"x"}\n' "$1" "$1" >> _tmp/factory/tally.jsonl; mkdir -p ".factory/queue/$1-验收"; printf '角色：验收\n引擎：engform 自检\n资源：cpu=0.5 mem=1\n需要：无界面\n# 任务\n## 照样要能用的\n没有收紧\n\nA1 [测试] false → 退出 0\n' > ".factory/queue/$1-验收/brief.md"; }
+fclean() { rm -rf .factory/queue .factory/pump "$CF/leases" "_tmp/factory/$1-验收" "_tmp/wt-$1" "_tmp/wt-acc-$1-验收"; git -C "$PWD" branch -qD "factory/$1" >/dev/null 2>&1 || :; git -C "$PWD" branch -qD "acc/$1-验收" >/dev/null 2>&1 || :; }
+frunpump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/$1.out" 2>&1 & FP="$!"; fwf '! kill -0 "$FP" 2>/dev/null'; local r=$?; kill "$FP" 2>/dev/null || :; wait "$FP" 2>/dev/null || :; return $r; }
+
+fmkacc pformfail; frunpump pformfail; a=$?
+fgrep() { local f="$T/$1.out"; shift; local q; for q in "$@"; do grep -q -- "$q" "$f" || return 1; done; return 0; }
+fgrep pformfail '^叫醒：验收 NO' 'A1 挂了，下单走不通' 'A1 FAIL' 'F1' '返工' && ! grep -q 'verdict 没写' "$T/pformfail.out"; b=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/pformfail-验收/out-engform/result.json', encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is True and x['status'] == 'FAIL', x.get('errors')
+PY
+c=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f10 FAIL a=$a b=$b c=$c--"; cat "$T/pformfail.out"; cat _tmp/factory/pformfail-验收/out-engform/form-collect.log 2>/dev/null; }; fclean pformfail
+ok "场景 7 FAIL：泵叫醒带结果表的失败原因/条目/问题与返工下一步，不报 verdict 没写‘没过：’那一条" $r
+
+fmkacc pformblock; frunpump pformblock; a=$?
+fgrep pformblock '^叫醒：验收 BLOCKED' 'BLOCKED' '等主控给接口权限才能验' '解除阻塞' && ! grep -q '没写出能认的结论' "$T/pformblock.out"; b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f10 BLOCKED a=$a b=$b--"; cat "$T/pformblock.out"; }; fclean pformblock
+ok "场景 7 BLOCKED：泵叫醒带阻塞状态、原因与主控/外部解除阻塞的下一步" $r
+
+fmkacc pformenv; frunpump pformenv; a=$?
+fgrep pformenv '^叫醒：验收 ENV' 'ENV' '本机缺 Chrome，界面验不了' '修环境' '不算一轮' && ! grep -q '没写出能认的结论' "$T/pformenv.out"; b=$?
+python3 -c 'import json,sys; st=json.load(open(".factory/pump/state.json")); sys.exit(0 if st.get("rounds",{}).get("pformenv",0)==0 else 1)'; c=$?
+[ "$(cut -f6 _tmp/factory/accepts.tsv 2>/dev/null | tail -1)" = 环境失败 ]; d=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f10 ENV a=$a b=$b c=$c d=$d--"; cat "$T/pformenv.out"; }; fclean pformenv
+ok "场景 7 ENV：泵叫醒带环境失败原因与修环境重跑（不算一轮），不加轮数" $r
+
+# f11. 场景 5：结果表有效而 stdout.txt 散文写相反结论时，result.json 记 conflict，fac result 输出和泵叫醒都说明以机核过的结果表为准
+#      （负向核对：不记 prose_conflict，JSON 断言红；fac result 不带冲突说明，第 4 段断言红；FAIL 表配 YES 散文的泵叫醒少了说明，wake 断言红）
+mk pformconf pformconf; mkdir -p _tmp/factory; printf '{"t":"x","job":"pformconf","engine":"zcode","role":"作者","br":"factory-pformconf","ver":"x"}\n' >> _tmp/factory/tally.jsonl; mkdir -p _tmp/factory/pformconf-验收
+printf '角色：验收\n资源：cpu=0.5 mem=1\n需要：无界面\n# 任务\n## 照样要能用的\n没有收紧\n\nA1 [测试] false → 退出 0\n' > _tmp/factory/pformconf-验收/brief.md
+FAC_AUTHOR=zcode bash "$F" accept pformconf-验收 engform _tmp/wt-pformconf 60 > "$T/pformconf.out" 2>&1; a=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/pformconf-验收/out-engform/result.json', encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is True and x['status'] == 'PASS', x.get('errors')
+pc = x.get('prose_conflict') or {}
+assert pc.get('table') == 'PASS' and pc.get('prose') == 'NO', pc
+assert '结果表与散文结论不一（表：PASS，散文：NO），按规矩以机核过的结果表为准' in (pc.get('text') or ''), pc
+assert x.get('prose_verdict') == 'NO', x.get('prose_verdict')
+PY
+b=$?
+rr="$(bash "$F" result pformconf-验收 2>/dev/null)"; rv="$(printf '%s\n' "$rr" | cut -f2)"; [ "$rv" = YES ] && has "$rr" '结果表与散文结论不一（表：PASS，散文：NO），按规矩以机核过的结果表为准'; c=$?
+rm -rf _tmp/factory/pformconf-验收 _tmp/wt-pformconf; git branch -qD factory/pformconf >/dev/null 2>&1 || :
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f11 PASS/NO a=$a b=$b c=$c rv=$rv--"; cat "$T/pformconf.out"; cat _tmp/factory/pformconf-验收/out-engform/form-collect.log 2>/dev/null; }; ok "场景 5：表 PASS 散文 NO 时 result.json 记冲突，fac result 以表为准并说明" $r
+
+fmkacc pformconf2; frunpump pformconf2; a=$?
+fgrep pformconf2 '^叫醒：验收 NO' '结果表与散文结论不一（表：FAIL，散文：YES），按规矩以机核过的结果表为准' '机器 check 没过'; b=$?
+rr="$(bash "$F" result pformconf2-验收 2>/dev/null)"; rv="$(printf '%s\n' "$rr" | cut -f2)"; [ "$rv" = NO ] && has "$rr" '结果表与散文结论不一（表：FAIL，散文：YES），按规矩以机核过的结果表为准'; c=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/pformconf2-验收/out-engform/result.json', encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is True and x['status'] == 'FAIL', x.get('errors')
+assert (x.get('prose_conflict') or {}).get('prose') == 'YES', x.get('prose_conflict')
+PY
+d=$?; [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f11 FAIL/YES a=$a b=$b c=$c d=$d rv=$rv--"; cat "$T/pformconf2.out"; }; fclean pformconf2
+ok "场景 5：表 FAIL 散文 YES 时表优先，泵叫醒也说明结果表与散文结论不一" $r

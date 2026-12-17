@@ -431,11 +431,11 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
   [ "${n:-0}" -ge "${FAC_MAX_REVIEWS:-2}" ] || return 0
   [ -n "${FAC_EXTRA_REVIEW:-}" ] && { skiplog 复审超轮 "$k" "$FAC_EXTRA_REVIEW"; return 0; }
   block 复审 "$k" "复审闸：$k 已审 $n 轮。没有阻断和中等问题就合，低级问题记台账；还有就修完，fac accept 换一家把上一轮的复现重跑一遍，全过才合；还不过就先反查任务书和方案，同处错两次换层（references/bug-fix.md）。审过以后用户加了功能、改了入口：FAC_NEW_SCOPE=新加了什么，从第一轮重新算。确要再审：FAC_EXTRA_REVIEW=理由"; }
-# 读一件活的结果只此一个入口：round_result <活名>，输出三段、制表符隔开：退出码（这一轮还没有是空）、结论（YES、NO、判不了，没写是空）、out 目录。
+# 读一件活的结果只此一个入口：round_result <活名>，输出四段、制表符隔开：退出码（这一轮还没有是空）、结论（YES、NO、判不了，没写是空）、out 目录、冲突说明（结果表与散文结论相反时写清以表为准，没有是空）。
 # 每派一次 fac run 发一个新令牌（轮次号-随机串），记在 _tmp/factory/<活名>/round 和那一轮 out 目录的 round 里；只认 round 和它一样的那个 out 目录，
 # 别的轮留下的 rc、报告不算这一轮。结论取那份报告里最后写的“结论：×”；没跑完的不算。报告里写了“轮次：”却和令牌对不上的，是别的轮的报告，记判不了。
 # 老版本派的活没有令牌，退回看最新的 out 目录。泵不自己解析报告，走 fac result <活名> 进来（scripts/pump.py 的 fac_verdict）
-round_result() { local tok o r l v="" lt fr fs fv; tok="$(cat "$FD/$1/round" 2>/dev/null)"
+round_result() { local tok o r l v="" lt fr fs fv cf; tok="$(cat "$FD/$1/round" 2>/dev/null)"
   for o in "$FD/$1"/out-*; do
     [ -d "$o" ] || continue; [ -n "$tok" ] || { [ "$o" = "$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)" ] || continue; }
     [ -z "$tok" ] || [ "$(cat "$o/round" 2>/dev/null)" = "$tok" ] || continue
@@ -458,7 +458,8 @@ round_result() { local tok o r l v="" lt fr fs fv; tok="$(cat "$FD/$1/round" 2>/
     fv="$(python3 "$HERE/forms.py" verdict "$o/result.json" 2>/dev/null)"
     # 工人填的表才盖过报告；没有表时每次按报告现认（头一回读到的可能是还没拉全的报告，不许记死），报告里也没写的才用收活时记下的
     if [ -z "$v" ] || [ "$(python3 "$HERE/forms.py" source "$o/result.json" 2>/dev/null)" = form ]; then case "$fv" in YES|NO|判不了) v="$fv";; esac; fi
-    printf '%s\t%s\t%s\n' "$r" "$v" "$o"; return 0; done; }
+    cf="$(python3 "$HERE/forms.py" conflict "$o/result.json" "$o/stdout.txt" 2>/dev/null)"
+    if [ -n "$cf" ]; then printf '%s\t%s\t%s\t%s\n' "$r" "$v" "$o" "$cf"; else printf '%s\t%s\t%s\n' "$r" "$v" "$o"; fi; return 0; done; }
 # prose <文件>：去掉代码块（``` 或 ~~~ 围起来的，没收尾的一直算到底）和引用行，剩下的正文
 prose() { LC_ALL=C awk '/^[ \t]*(```|~~~)/{f=!f; next} f{next} /^[ \t]*>/{next} {print}' "$1" 2>/dev/null; }
 # 一件活的结论（YES、NO、判不了，没有是空）：审查、设计审、发版前的外人审都从这里取。按位置取第 2 段：read 会把连着的空列吞掉
@@ -2243,6 +2244,8 @@ EOFTRI
     elif [ "$form_status" = PASS ]; then v=VERIFIED; why=""
     elif [ "$form_status" = FAIL ]; then v=NOT_VERIFIED; why=""
     else v=INCONCLUSIVE; why="结果表结论是 ${form_status}，不是 PASS/FAIL"; fi
+    cf="$(python3 "$HERE/forms.py" conflict "$o/result.json" "$o/stdout.txt" 2>/dev/null)"; [ -z "$cf" ] || conf="$cf"
+    if [ "$form_status" = ENV ] && [ "$form_valid" = true ]; then env="环境失败"; envwhy="结果表结论 ENV"; fi
   fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
   if [ -z "$env" ] && [ "$v" != "VERIFIED" ] && { [ -n "$stopwhy" ] || [ "$v" = "INCONCLUSIVE" ]; }; then

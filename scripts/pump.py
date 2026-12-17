@@ -35,6 +35,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import forms  # noqa: E402   # scripts/forms.py：结果表的定义、核对和叫醒摘要
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
@@ -616,6 +617,13 @@ def accept_outcome(root, job, info):
     verdict = rec.get("verdict") or ""
     mapped = "YES" if verdict == "VERIFIED" else ("NO" if verdict == "NOT_VERIFIED" else "判不了")
     return {"record": rec, "verdict": verdict, "mapped": mapped, "file": verdict_file_info(rec)}
+
+
+def form_wake_for(outcome):
+    """从这一轮 out 目录里已校验有效的结果表读出叫醒摘要；没有有效结果表返回 None。"""
+    out = outcome.get("out") or ""
+    res = forms.valid_form_result(out) if out else None
+    return forms.form_result_wake(res) if res else None
 
 
 def fac_path():
@@ -1779,6 +1787,17 @@ def step_result(root, role, outcome, acc):
         r["why"] = "结果表 FAIL" if res.get("status") == "FAIL" else "判了 NO"
     if r["status"] == "ENV" and not r["why"]:
         r["why"] = "没写出能认的结论"
+    fw = form_wake_for(outcome) if source == "form" else None
+    if fw:
+        r["conflict"] = fw.get("conflict") or ""
+        r["next"] = fw.get("next") or ""
+        if r["status"] in ("FAIL", "BLOCKED", "ENV") and fw.get("summary"):
+            why = fw["summary"]
+            if fw.get("next"):
+                why += "；下一步：" + fw["next"]
+            if r["status"] == "ENV" and "验收没交证据" in (r.get("why") or ""):
+                why = r["why"]
+            r["why"] = compact(why, 500)
     return r
 
 def holds_of(root, thing):
@@ -1793,7 +1812,7 @@ def holds_of(root, thing):
 def describe_step(step, x):
     s = x.get("status")
     if s == "PASS":
-        return "过"
+        return "过" + ("（{}）".format(x["conflict"]) if x.get("conflict") else "")
     if s == "FAIL":
         return "没过" + ("（{}）".format(x.get("why")) if x.get("why") else "")
     if s == "BLOCKED":
@@ -2293,6 +2312,8 @@ def finalize_one(root, st, job, children, step_mode=False):
     dedupe_successful_requeue(root, st, job, info)
     if role == "作者":
         # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮；自动返工那轮交上来的，照旧不再自动第二次
+        author_fw = form_wake_for(outcome)
+        author_note = ("；" + author_fw["conflict"]) if author_fw and author_fw.get("conflict") else ""
         st.setdefault("author_done", {})[thing] = time.time()
         st.setdefault("done_briefs", {})[thing] = info.get("brief_hash", "")
         st.setdefault("verdicts", {}).pop(thing, None)
@@ -2301,8 +2322,8 @@ def finalize_one(root, st, job, children, step_mode=False):
         if plan.get("auto"):
             st.setdefault("auto_rework", {}).pop(thing, None)   # 主控自己改了任务书再派的：自动返工的名额重新给
         queued = [s for s, x in plan["steps"].items() if x.get("status", "") == ""]
-        print("收：{}（作者）交了，工厂接着排：{}{}".format(job, "、".join(queued) if queued else "没有要排的",
-              "（主控自己写的：{}）".format("、".join(s for s in queued if plan["steps"][s].get("source") == "主控写好的")) if any(plan["steps"][s].get("source") == "主控写好的" for s in queued) else ""), flush=True)
+        print("收：{}（作者）交了，工厂接着排：{}{}{}".format(job, "、".join(queued) if queued else "没有要排的",
+              "（主控自己写的：{}）".format("、".join(s for s in queued if plan["steps"][s].get("source") == "主控写好的")) if any(plan["steps"][s].get("source") == "主控写好的" for s in queued) else "", author_note), flush=True)
     elif role in JUDGE_ROLES:
         # 结论只认 out 目录的 result.json（forms.py）。PASS 往下走；FAIL 进合并结论；没出结论是偶发的，自动重跑、不算一轮；BLOCKED 马上叫人
         step = step_of(job) or role
@@ -2310,7 +2331,8 @@ def finalize_one(root, st, job, children, step_mode=False):
         x = plan["steps"].setdefault(step, {"job": job, "status": "", "tries": 0, "source": "队列里已有的"})
         acc = accept_outcome(root, job, info) if role == "验收" else None
         r = step_result(root, role, outcome, acc)
-        x.update({"out": r["out"], "evidence": r["evidence"], "why": r["why"], "findings": r["findings"], "problems": r["problems"], "block": r["block"]})
+        x.update({"out": r["out"], "evidence": r["evidence"], "why": r["why"], "findings": r["findings"], "problems": r["problems"], "block": r["block"],
+                  "conflict": r.get("conflict", "")})
         if r["status"] == "ENV":
             x["tries"] = int(x.get("tries", 0)) + 1
             if x["tries"] <= AUTO_RETRIES:
@@ -2326,7 +2348,8 @@ def finalize_one(root, st, job, children, step_mode=False):
             if auth:
                 quota.mark_free_failure(root, thing, auth)
         st.setdefault("verdicts", {}).setdefault(thing, {})[step] = "YES" if x["status"] == "PASS" else ("NO" if x["status"] == "FAIL" else "判不了")
-        print("收：{}（{}）{}{}".format(job, step, x["status"], "，自动重跑 {} 次才出结论".format(x["tries"]) if x["tries"] and x["status"] == "PASS" else ""), flush=True)
+        print("收：{}（{}）{}{}{}".format(job, step, x["status"], "，自动重跑 {} 次才出结论".format(x["tries"]) if x["tries"] and x["status"] == "PASS" else "",
+              "；" + x["conflict"] if x.get("conflict") and x["conflict"] not in (x.get("why") or "") else ""), flush=True)
         save_state(root, st)
         conclude(root, st, thing, step_mode)   # 几道都有结果才叫，只叫一次
     elif step_mode:   # 设计、调研：没有下一道，做完就得有人看
