@@ -721,7 +721,7 @@ intake_todo() { local sm; sm="$(scope_missing)" && { echo "$sm"; return 0; }; [ 
   for n in $OPEN; do case "$(reviewed "$n")" in 采纳*|改了再用*|不采纳*|以后*) continue;; esac; k=$((k+1)); miss="$miss #$n"; done
   [ "$k" = 0 ] || echo "有 $k 条需求还没评审：${miss# }，先回到排版本"; }
 # 第 7 段是这一轮的令牌（老记录没有）：上一轮审查报告照它找（prev_review），重派同名审查也不丢
-review_done() { [ "$1" = 审查 ] || return 0; local v; v="$(verdict "$3")"; [ -n "$v" ] || return 0; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$v" "$(patchid "$2" 2>/dev/null)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" "$(cat "${out:-}/round" 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
+review_done() { [ "$1" = 审查 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(brkey "$2" "$3")" "$(date -u +%FT%TZ)" "$3" "$(verdict "$3")" "$(patchid "$2" 2>/dev/null)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" "$(cat "${out:-}/round" 2>/dev/null)" >> "$FD/reviews.tsv"; return 0; }
 # 重派同名活：把上次的结果文件挪进 old/，免得旧退出码、旧报告当成新结果（上一轮的令牌 round 一起挪走，新一轮另发一个）。
 # envfail（fac 自己写下的环境失败原因）和 round 放在一起挪：fac accept 只认这一轮的
 # 远程残留说给派工的人听：一台机器上常年躺着几十个老目录，每派一件都列一遍，要紧的话就被刷没了
