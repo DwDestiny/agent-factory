@@ -16,15 +16,16 @@ import shutil
 import sys
 import unicodedata
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+ESC = chr(27)
+ANSI_RE = re.compile(re.escape(ESC) + r"\[[0-9;]*[A-Za-z]")
 CODES = {
-    "red": "\033[31m",
-    "yellow": "\033[33m",
-    "green": "\033[32m",
-    "gray": "\033[90m",
-    "grey": "\033[90m",
-    "dim": "\033[2m",
-    "bold": "\033[1m",
+    "red": ESC + "[31m",
+    "yellow": ESC + "[33m",
+    "green": ESC + "[32m",
+    "gray": ESC + "[90m",
+    "grey": ESC + "[90m",
+    "dim": ESC + "[2m",
+    "bold": ESC + "[1m",
 }
 SECTION_TITLES = [
     ("bad", "【要处理】"),
@@ -37,8 +38,10 @@ SECTION_NAME = dict(SECTION_TITLES)
 
 
 def colors_enabled(stream=None):
-    """当前输出流要不要上色：是 TTY 且环境里没设 NO_COLOR。"""
+    """当前输出流要不要上色：是 TTY，且没设 NO_COLOR、TERM 不是 dumb。"""
     if "NO_COLOR" in os.environ:
+        return False
+    if (os.environ.get("TERM") or "").lower() == "dumb":
         return False
     st = sys.stdout if stream is None else stream
     try:
@@ -57,7 +60,7 @@ def paint(text, style="", stream=None):
     code = CODES.get(str(style or "").lower(), "")
     if not code or not colors_enabled(stream):
         return text
-    return code + text + "\033[0m"
+    return code + text + ESC + "[0m"
 
 
 def _char_width(ch):
@@ -276,6 +279,8 @@ def render_protocol(lines, mode_json=False, mode_holds=False, mode_release=False
                 else:
                     out.append(paint("发版前条件（{}，共 {} 条）：".format(branch_filter, len(items)), "bold"))
                     out.extend("  " + rel_line(x) for x in items)
+            elif not items:
+                out.append("没有挂着的发版前条件")
             else:
                 out.append(paint("发版前条件（共 {} 条，来自 {} 个分支）：".format(len(items), r_branches), "bold"))
                 out.extend("  " + rel_line(x) for x in items)
@@ -287,6 +292,8 @@ def render_protocol(lines, mode_json=False, mode_holds=False, mode_release=False
                 else:
                     out.append(paint("挂着的条件（{}，共 {} 条）：".format(branch_filter, len(items)), "bold"))
                     out.extend("  " + hold_line(x) for x in items)
+            elif not items:
+                out.append("没有挂着的条件")
             else:
                 out.append(paint("挂着的条件（共 {} 条，来自 {} 个活跃分支）：".format(len(items), m_branches), "bold"))
                 out.extend("  " + hold_line(x) for x in items)
@@ -478,6 +485,7 @@ def main(argv):
             status = rec.get("状态", "")
             billing = rec.get("计费", "")
             path = rec.get("启动脚本", "")
+            quota = rec.get("额度", "")
             state = "ok"
             if "没有启动脚本" in status:
                 state = "missing_script"
@@ -493,6 +501,7 @@ def main(argv):
                 "state": state,
                 "status": status,
                 "billing": billing,
+                "quota": quota,
                 "free": billing == "免费",
                 "cooling": cooling,
                 "cooling_note": status if cooling else "",

@@ -60,7 +60,7 @@ commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同
     if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
     elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
     else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
-help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | awk 'BEGIN{f=0} /^```$/ {f++; if (f==2) print "fac hook stop|status|install  叫醒监听与 Stop 钩子（scripts/hook.py）"} {print}'; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
+help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
 [ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置闸的绕过只认这一次命令行带来的环境变量：配置文件能改项目行为，不能替用户永久开闸
@@ -495,19 +495,29 @@ review_gate() { [ "$1" = 审查 ] || return 0; local k n; k="$(brkey "$2" "$3")"
 # 每派一次 fac run 发一个新令牌（轮次号-随机串），记在 _tmp/factory/<活名>/round 和那一轮 out 目录的 round 里；只认 round 和它一样的那个 out 目录，
 # 别的轮留下的 rc、报告不算这一轮。结论取那份报告里最后写的“结论：×”；没跑完的不算。报告里写了“轮次：”却和令牌对不上的，是别的轮的报告，记判不了。
 # 老版本派的活没有令牌，退回看最新的 out 目录。泵不自己解析报告，走 fac result <活名> 进来（scripts/pump.py 的 fac_verdict）
-round_result() { local tok o r l v="" lt fr fs fv cf; tok="$(cat "$FD/$1/round" 2>/dev/null)"
+round_result() { local tok o r l v="" lt fr fs fv cf raw="" last nonlast; tok="$(cat "$FD/$1/round" 2>/dev/null)"
   for o in "$FD/$1"/out-*; do
     [ -d "$o" ] || continue; [ -n "$tok" ] || { [ "$o" = "$(ls -td "$FD/$1"/out-* 2>/dev/null | head -1)" ] || continue; }
     [ -z "$tok" ] || [ "$(cat "$o/round" 2>/dev/null)" = "$tok" ] || continue
     [ -s "$o/rc" ] || continue; r="$(tr -d '[:space:]' < "$o/rc")"
-    [ "$r" = 0 ] && { l="$(grep -e 结论： -e 结论: "$o/stdout.txt" 2>/dev/null | tail -1 | tr -d '*# \r' | sed 's/。$//')"
+    [ "$r" = 0 ] && { l="$(grep -e 结论： -e 结论: "$o/stdout.txt" 2>/dev/null | tail -1 | tr -d '*# \r' | sed 's/。$//')"; raw="$l"
+      last="$(LC_ALL=C awk 'NF{last=$0} END{print last}' "$o/stdout.txt" 2>/dev/null | tr -d '*# \r' | sed 's/。$//')"
+      nonlast=0; [ -n "$l" ] && [ "$l" != "$last" ] && nonlast=1   # 结论行后面还有正文/不在最后一行：按写歪了算
       lt="$(vfield "$o/stdout.txt" 轮次： | sed 's/^[ 	`*]*//')"; case "$lt" in [A-Za-z0-9]*) lt="$(printf '%s' "$lt" | LC_ALL=C sed 's/[^A-Za-z0-9_-].*//')";; esac   # 同一行后面接着写“；体检：0”的，只取令牌
       if [ -n "$tok" ] && [ -n "$lt" ] && [ "$lt" != "$tok" ]; then v=判不了
       else case "$l" in 结论：YES|结论:YES) v=YES;; 结论：NO|结论:NO) v=NO;; '') ;; *) v=判不了;; esac
         # 验收写的是 VERIFIED、NOT_VERIFIED、INCONCLUSIVE（references/acceptance-verify.md）：折成 YES、NO、判不了；写了两种的取最差的。只认验收（任务书头部有证据目录那一行），审查照旧只认 YES、NO。代码块、引用里的是例子或别人的话，不算；最后一行“结论：”写的不是这几个词，照那行算判不了
         case "$v" in YES|NO) ;; *) case "$l" in ''|*VERIFIED*|*INCONCLUSIVE*) l="";; esac
           [ -n "$l" ] || ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(prose "$o/stdout.txt" | tr -d '*`#\r' | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
-          case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi; }
+          case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi
+      [ "$nonlast" = 1 ] && v=判不了   # 结论行不是独立末行：不算数，也不让验收的正文兜底把它改成 YES
+      # 报告缺结论行或结论行写歪了：说清缺什么、最后一行该怎么写（泵和 fac result 都从这里拿）；验收活结论落在 _tmp/evidence/verdict，stdout 没写“结论：”不误报
+      case "$v" in ''|判不了)
+        if [ -z "$raw" ] && grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null; then :
+        elif [ -z "$raw" ]; then echo "报告格式不对（$1）：缺少独立末行的结论行。最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在报告里没有“结论：”一行）" >&2
+        elif [ "$nonlast" = 1 ]; then echo "报告格式不对（$1）：结论行写歪了，结论行后面还有正文（或不在最后一行）；最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在写的是“${raw}”）" >&2
+        else case "$raw" in 结论：YES|结论:YES|结论：NO|结论:NO|结论：判不了|结论:判不了|结论：VERIFIED|结论:VERIFIED|结论：NOT_VERIFIED|结论:NOT_VERIFIED|结论：INCONCLUSIVE|结论:INCONCLUSIVE) ;; *)
+          echo "报告格式不对（$1）：结论行写歪了，最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在写的是“${raw}”）" >&2;; esac; fi;; esac; }
     canw=0; python3 "$HERE/placing.py" guard --root "$ROOT" --op copy --path "$o/result.json" >/dev/null 2>&1 && canw=1
     if [ "$canw" = 1 ] && [ ! -s "$o/result.json" ]; then
       fr="$(sed -n 's/^角色：//p' "$FD/$1/brief.run.md" 2>/dev/null | head -1)"; [ -n "$fr" ] || fr=作者

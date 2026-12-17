@@ -1,0 +1,3 @@
+#!/bin/sh
+# box/devin 沙箱里的 git 入口：交给统一的 git-guard.sh，危险子命令拦下，其余转真 git。
+exec "${FAC_GUARD_SCRIPT:?}" --real "${FAC_GUARD_REAL_GIT:-}" git "$@"

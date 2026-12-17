@@ -1316,8 +1316,11 @@ def cmd_status(root="", args=None):
     return 0
 
 
-def cmd_health():
-    """fac health 的那几行：有【要处理】的退出 1。"""
+def cmd_health(args=None):
+    """fac health 的那几行：有【要处理】的退出 1。不带参数；未知参数退 2 并提示合法用法。"""
+    for a in (args or []):
+        print("不认识的参数：{}。用法：fac dispatch health（不带参数）".format(a), file=sys.stderr)
+        return 2
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     if not roots and not os.path.exists(alive_path()):
@@ -1593,7 +1596,7 @@ def main(argv):
     if args.cmd in ("status", ""):
         return cmd_status(root, args.args)
     if args.cmd == "health":
-        return cmd_health()
+        return cmd_health(args.args)
     if args.cmd == "run":
         try:
             return cmd_run(args.service)

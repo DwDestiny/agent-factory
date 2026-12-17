@@ -1,0 +1,198 @@
+echo "== 硬拦（沙箱禁用命令、任务书材料与判据、软链接、报告格式）"
+
+# 1. 沙箱禁用命令统一硬拦：直接调 git-guard.sh 和 engine-lib 生成的 shim 都拦；等价丢弃写法（checkout ./HEAD 文件、restore、clean -fd）也拦；放行的原样转给真命令
+printf '#!/bin/sh\nexit 9\n' > "$T/fake-real"; chmod +x "$T/fake-real"
+gbad=""
+for cmdline in "git push" "git stash" "git stash list" "git reset --hard" "git reset --hard HEAD" "git checkout -- a" "git checkout ." "git checkout HEAD a" "git checkout -f main" "git restore ." "git restore a" "git restore --staged --worktree a" "git clean -fd" "git clean -f -d" "git worktree prune" "git worktree repair" "pkill nope" "killall nope"; do
+  set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" --real "$T/fake-real" "$@" 2>&1)"; r=$?
+  [ "$r" = 2 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [$cmdline:rc=$r:$o]"
+done
+for cmdline in "git status --short" "git checkout -b newbranch" "git checkout main" "git restore --staged a" "git clean -n" "git reset --soft HEAD~1"; do
+  set -- $cmdline; o="$(bash "$H/scripts/engines/git-guard.sh" --real "$T/fake-real" "$@" 2>&1)"; r=$?
+  [ "$r" = 9 ] && ! has "$o" '沙箱禁止此命令' || gbad="$gbad [放行 $cmdline:rc=$r:$o]"
+done
+bash "$H/scripts/engines/git-guard.sh" git status --short >/dev/null 2>&1; gr=$?
+FACENG_LIBDIR="$H/scripts/engines"; . "$H/scripts/engines/engine-lib.sh"
+mkdir -p "$T/shimout"; faceng_git_shim "$T/shimout" || gbad="$gbad [shim]"
+o="$(PATH="$FACENG_SHIM:$PATH" git push 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim git push rc=$r]"
+o="$(PATH="$FACENG_SHIM:$PATH" pkill x 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim pkill rc=$r]"
+o="$(PATH="$FACENG_SHIM:$PATH" git restore . 2>&1)"; r=$?; [ "$r" != 0 ] && has "$o" '沙箱禁止此命令' || gbad="$gbad [shim git restore rc=$r]"
+PATH="$FACENG_SHIM:$PATH" git status --short >/dev/null 2>&1; sr=$?
+[ -z "$gbad" ] && [ "$gr" = 0 ] && [ "$sr" = 0 ]; r=$?
+ok "沙箱禁用命令硬拦：git push/stash/reset --hard/checkout --/./HEAD 文件/restore/clean -fd/worktree prune|repair、pkill、killall 都非零退出并说替代做法，别的 git 命令照常放行 $gbad" $r
+hd="$(cat "$H/assets/templates/header.md")"
+has "$hd" 'git push' && has "$hd" 'git stash' && has "$hd" 'git reset --hard' && has "$hd" 'git checkout --' && has "$hd" 'pkill/killall'; r=$?
+ok "常设规则头点名禁用命令（没挂包装 shim 的工人也看得到）" $r
+
+# 2. 任务书：作者正文引用本地分支或 _ref/ 缺对应“材料：”行就拦；_ref/ 没提交进 HEAD 也拦（写 场所：本机 放行）；写对了放行
+mb="$T/ghmat"; mkdir -p "$mb"
+pp="$(python3 - "$H" "$mb" <<'PYGH'
+import os, sys, subprocess
+H, d = sys.argv[1:3]
+sys.path.insert(0, os.path.join(H, "scripts")); import pump
+repo = os.path.join(d, "repo"); os.makedirs(os.path.join(repo, "_ref"))
+def git(*a):
+    return subprocess.run(["git", "-C", repo] + list(a), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+git("init", "-q"); git("config", "user.name", "t"); git("config", "user.email", "t@example.invalid")
+open(os.path.join(repo, "README"), "w").write("x\n")
+open(os.path.join(repo, "_ref", "kept.txt"), "w").write("kept\n")
+open(os.path.join(repo, "_ref", "one.txt"), "w").write("one\n")
+open(os.path.join(repo, "_ref", "two.txt"), "w").write("two\n")
+git("add", "-A"); git("commit", "-qm", "init")
+git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD").stdout.strip())
+wtc = os.path.join(repo, "_tmp", "wt-wtcase"); os.makedirs(os.path.join(repo, "_tmp"), exist_ok=True)
+git("worktree", "add", "-q", "-b", "wtcase", wtc)
+open(os.path.join(wtc, "_ref", "inwt.txt"), "w").write("inwt\n")
+subprocess.run(["git", "-C", wtc, "add", "-A"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+subprocess.run(["git", "-C", wtc, "commit", "-qm", "wtref"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+p = os.path.join(repo, "brief.md")
+def errs(t):
+    open(p, "w", encoding="utf-8").write(t); return pump.parse_brief(p)["errors"]
+H0 = "角色：作者\n资源：cpu=1 mem=1\n"
+a = errs(H0 + "# x\n用 git archive origin/main 和 git show HEAD:README 看\n")
+b = errs(H0 + "# x\n用 git archive origin/main 和 git show HEAD:README 看\n材料：origin/main HEAD\n")
+c = errs(H0 + "# x\n参考 _ref/other.txt\n")
+e = errs(H0 + "# x\n参考 _ref/kept.txt\n材料：_ref/kept.txt\n")
+open(os.path.join(repo, "_ref", "new.txt"), "w").write("new\n")
+f = errs(H0 + "# x\n参考 _ref/new.txt\n材料：_ref/new.txt\n")
+g = errs(H0 + "场所：本机\n# x\n参考 _ref/new.txt\n材料：_ref/new.txt\n")
+h = errs(H0 + "工作树：_tmp/wt-wtcase\n材料：_ref/inwt.txt\n# x\n参考 _ref/inwt.txt\n")
+j = errs(H0 + "# x\n参考 _ref/one.txt\n材料：_ref/two.txt\n")
+k = errs(H0 + "# x\n参考 _ref/one.txt\n材料：_ref/\n")
+i = errs(H0 + "场所：local\n# x\n参考 _ref/new.txt\n材料：_ref/new.txt\n")
+l = errs(H0 + "# x\n用 git archive -o out.tar origin/main 看\n")
+m = errs(H0 + "# x\n用 git archive --output out.tar origin/main 看\n")
+n = errs(H0 + "# x\n用 git archive -o out.tar origin/main 看\n材料：origin/main\n")
+print("a=%d b=%d c=%d e=%d f=%d g=%d h=%d j=%d k=%d i=%d l=%d m=%d n=%d" % (len(a), len(b), len(c), len(e), len(f), len(g), len(h), len(j), len(k), len(i), len(l), len(m), len(n)))
+print("A=" + "|".join(a)); print("C=" + "|".join(c)); print("F=" + "|".join(f)); print("G=" + "|".join(g)); print("H=" + "|".join(h)); print("J=" + "|".join(j)); print("K=" + "|".join(k)); print("I=" + "|".join(i)); print("L=" + "|".join(l)); print("M=" + "|".join(m)); print("N=" + "|".join(n))
+PYGH
+)"
+has "$pp" 'a=2 b=0 c=1 e=0 f=1 g=0 h=0 j=1 k=0 i=0 l=1 m=1 n=0' && has "$pp" 'A=' && has "$pp" '材料：origin/main' && has "$pp" 'C=' && has "$pp" '材料：_ref/other.txt' && has "$pp" 'F=' && has "$pp" '_ref/new.txt' && has "$pp" '还没提交进工作树' && has "$pp" '缺对应 材料：_ref/one.txt' && has "$pp" 'L=' && has "$pp" 'git archive origin/main' && [ "$(printf '%s\n' "$pp" | grep -cE '^(G|I)=')" = 2 ]; r=$?
+ok "任务书正文引用本地分支或 _ref/ 缺对应“材料：”行被拦下并点名缺哪条（材料写了别的 _ref/ 文件不算覆盖，写目录 _ref/ 才算；git archive -o/--output 仍认后面的分支）；_ref/ 没提交进（任务书点名工作树的）HEAD 也拦并点名，写 场所：本机 或 场所：local 放行 $pp" $r
+# fac add 也走同一处：缺材料行任务书不进队列（退出 2）
+mkdir -p "$T/r/_tmp/factory/ghadd"; printf '角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 看\n' > "$T/r/_tmp/factory/ghadd/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghadd 2>&1)"; r=$?
+[ "$r" = 2 ] && has "$o" '材料：origin/main' && [ ! -e "$T/r/.factory/queue/ghadd/brief.md" ]; a=$?
+ok "fac add 拦住正文引用本地分支却缺“材料：”的任务书，不进队列并点名缺哪行（rc=${r}）" $a
+rm -rf "$T/r/_tmp/factory/ghadd" "$T/r/.factory/queue/ghadd"
+# 只引未提交 _ref/（写了材料行、没提交、没写场所）：fac add 退出 2 并点名；改成 场所：本机 放行
+mkdir -p "$T/r/_tmp/factory/ghref" "$T/r/_ref"; printf 'uncommitted\n' > "$T/r/_ref/only.txt"
+printf '角色：作者\n资源：cpu=1 mem=1\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
+[ "$r" = 2 ] && has "$o" '_ref/only.txt' && has "$o" '还没提交进工作树' && has "$o" '场所：本机' && [ ! -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
+ok "fac add 拦住只引未提交 _ref/ 的作者任务书（rc=${r}），不进队列并点名 _ref/only.txt 和改法" $a
+printf '角色：作者\n资源：cpu=1 mem=1\n场所：本机\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
+[ "$r" = 0 ] && [ -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
+ok "只引未提交 _ref/ 但写了 场所：本机：fac add 放行（rc=${r}），不误拦本机派" $a
+rm -rf "$T/r/.factory/queue/ghref"
+printf '角色：作者\n资源：cpu=1 mem=1\n场所：local\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
+[ "$r" = 0 ] && [ -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
+ok "只引未提交 _ref/ 但写了 场所：local：fac add 放行（rc=${r}），local 按本机派算" $a
+rm -rf "$T/r/_tmp/factory/ghref" "$T/r/.factory/queue/ghref" "$T/r/_ref"
+
+# 3. 作者任务书 判据节 只有空话拦下（覆盖 10+ 常见变体、完成/验收判据标题、带斜杠的“通过/正常”）；具体命令/箭头/数字/引号/路径放行；旧简短任务书不误伤
+cpv="$(python3 - "$H" "$mb" <<'PYGC'
+import os, sys
+H, d = sys.argv[1:3]
+sys.path.insert(0, os.path.join(H, "scripts")); import pump
+p = os.path.join(d, "brief.md")
+def errs(t):
+    open(p, "w", encoding="utf-8").write(t); return pump.parse_brief(p)["errors"]
+bad_cases = [
+    ("## 判据", "- 验证通过\n- 功能正常\n- 无报错"),
+    ("## 判据", "- 没有报错"),
+    ("## 判据", "- 没有问题"),
+    ("## 判据", "- 无异常"),
+    ("## 判据", "- 测试都过"),
+    ("## 判据", "- 全部用例通过"),
+    ("## 判据", "- 跑通了"),
+    ("## 判据", "- 自检全过"),
+    ("## 判据", "- 通过/正常"),
+    ("## 判据", "- 功能可以"),
+    ("## 判据", "- 一切都可以"),
+    ("## 判据", "- 程序应该是好的"),
+    ("## 判据", "- 一切都好"),
+    ("## 判据", "- 验证"),
+    ("## 判据", "- 测试"),
+    ("## 完成判据", "- 一切正常可用"),
+    ("## 验收判据", "- 功能跑通没毛病"),
+]
+bad_miss = [f"{h}:{b}" for h, b in bad_cases if not errs(f"角色：作者\n资源：cpu=1 mem=1\n# x\n{h}\n{b}\n")]
+good_cases = [
+    "## 判据\n- A1 [测试] `pytest -q` → 退出 0\n",
+    "## 完成判据\n### A 组\n- `pytest -q` → 退出 0\n",
+    "## 验收判据\n### B 组\n- 终端打印“已放行”\n",
+    "## 完成判据\n- 启动接口返回 200\n",
+    "## 判据\n- scripts/selfcheck/gates_hard.sh 全过\n",
+    "## 判据\n- 上传过程不卡顿\n",
+    "## 判据\n- 日志里过滤掉口令\n",
+    "## 判据\n- 问题列表按严重度排序\n",
+    "## 不写判据\n- 验证通过\n",
+    "## 无判据\n- 测试\n",
+    "## 判据\n- 一\n- 二\n",
+]
+good_hit = [g.strip() for g in good_cases if errs("角色：作者\n资源：cpu=1 mem=1\n# x\n" + g)]
+a = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n## 判据\n- 验证通过\n- 功能正常\n- 无报错\n")
+c = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n")
+print("a=%d miss=%d hit=%d c=%d" % (len(a), len(bad_miss), len(good_hit), len(c)))
+if bad_miss: print("MISS=" + "|".join(bad_miss))
+if good_hit: print("HIT=" + "|".join(good_hit))
+print("A=" + "|".join(a))
+PYGC
+)"
+has "$cpv" 'a=1 miss=0 hit=0 c=0' && has "$cpv" '只有空话' && has "$cpv" '没有具体命令'; r=$?
+ok "任务书 判据节（含完成/验收判据）拦住 11 种常见空话和“通过/正常”，具体命令/数字/引号/路径和旧简短任务书放行 $cpv" $r
+
+# 4. 引擎行只写名字没理由：fac add 打醒目警告，明说点名未生效、工厂自动选人、让补理由
+mkdir -p "$T/r/_tmp/factory/ghwarn"; printf '角色：调研\n引擎：pi\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n# 查\n' > "$T/r/_tmp/factory/ghwarn/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghwarn 2>&1)"; r=$?
+has "$o" '警告' && has "$o" '任务书写了 pi 没写理由' && has "$o" '点名未生效' && has "$o" '工厂将自动选人' && has "$o" '补上理由' && [ "$r" = 0 ]; a=$?
+ok "引擎行只写名字没理由：fac add 打印醒目警告，说清点名未生效、工厂自动选人、提示补理由 $o" $a
+rm -rf "$T/r/_tmp/factory/ghwarn" "$T/r/.factory/queue/ghwarn" "$T/r/.factory/pump"
+
+# 5. verify-check.sh：仓库根下 .claude/skills 指向 .agents/skills 的软链接必须是相对路径
+VR="$T/vroot"; rm -rf "$VR"; mkdir -p "$VR/.agents/skills" "$VR/features"; cp -r "$T/r/.agents/skills/verify-x" "$VR/.agents/skills/"
+mkdir -p "$VR/.claude"; ln -s "$VR/.agents/skills" "$VR/.claude/skills"
+o="$(bash "$H/scripts/verify-check.sh" "$VR/.agents/skills/verify-x" 2>&1)"; r=$?
+has "$o" '绝对路径' && has "$o" '相对路径' && [ "$r" != 0 ]; a=$?
+rm -f "$VR/.claude/skills"; ln -s ../.agents/skills "$VR/.claude/skills"
+bash "$H/scripts/verify-check.sh" "$VR/.agents/skills/verify-x" >/dev/null 2>&1; b=$?
+rm -f "$VR/.claude/skills"; mkdir -p "$VR/.claude/skills"; ln -s "$VR/.agents/skills/verify-x" "$VR/.claude/skills/verify-x"
+o2="$(bash "$H/scripts/verify-check.sh" "$VR/.agents/skills/verify-x" 2>&1)"; c=$?
+has "$o2" '绝对路径' && [ "$c" != 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+rm -rf "$VR"
+ok "verify-check.sh 拦住指向 .agents/skills 的绝对路径软链接、放行相对软链接（.claude/skills 和它下面的 verify-* 都查）" $r
+
+# 6. round_result：审查报告缺独立末行结论时给可执行的格式错误说明（说缺什么、该怎么写）
+FMT="$T/r/_tmp/factory/ghfmt"; mkdir -p "$FMT/out-enga"; printf 'r1-ghfmt\n' > "$FMT/round"; printf 'r1-ghfmt\n' > "$FMT/out-enga/round"; printf '0\n' > "$FMT/out-enga/rc"
+printf '看了全部\n没写结论行\n' > "$FMT/out-enga/stdout.txt"
+o="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; r=$?
+has "$o" '报告格式不对' && has "$o" '缺少' && has "$o" '最后一行' && has "$o" '结论：YES' && has "$o" '结论：NO' && has "$o" '结论：判不了'; a=$?
+printf '看了全部\n结论：YES，但没查完\n' > "$FMT/out-enga/stdout.txt"
+o2="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; b=$?
+has "$o2" '报告格式不对' && has "$o2" '写歪了' && has "$o2" '结论：YES' && has "$o2" '结论：NO' && has "$o2" '结论：判不了'; c=$?
+printf '看了全部\n结论：YES\n' > "$FMT/out-enga/stdout.txt"
+o3="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; d=$?
+! has "$o3" '报告格式不对' && [ "$(printf '%s\n' "$o3" | cut -f2)" = YES ]; r3=$?
+printf '看了全部\n结论：YES\n后面还有正文\n' > "$FMT/out-enga/stdout.txt"
+o4="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; e=$?
+o4v="$(cd "$T/r" && bash "$F" result ghfmt 2>/dev/null | cut -f2)"
+has "$o4" '报告格式不对' && has "$o4" '写歪了' && has "$o4" '还有正文' && [ "$o4v" = 判不了 ]; f=$?
+printf '证据目录：_tmp/evidence/\n' > "$FMT/brief.run.md"
+printf '已验收，结论写入 verdict\n' > "$FMT/out-enga/stdout.txt"
+o5="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"
+! has "$o5" '报告格式不对'; g5=$?
+[ "$r" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$r3" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ] && [ "$g5" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--ghfmt r=$r a=$a b=$b c=$c d=$d r3=$r3 e=$e f=$f g5=$g5--"; printf '%s\n' "$o" "$o2" "$o3" "$o4" "$o5"; }
+ok "round_result 对缺结论行/结论行写歪/结论行后还有正文的审查报告给出格式错误说明，写对了或验收活结论走 verdict 时不误报" $r
+rm -rf "$FMT"
+
+# 7. 主桶文字总量 ≤ 38000 字节（和 text.sh 同一算法）
+total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
+[ "$total" -le 38000 ]; ok "主桶文字总量 $total 字节，不超过 38000" $?
+
+# 8. 脚本注释里点名的两处 references 标题还在（瘦身时改过名，指针回到原标题）
+grep -q '^## .*第 3 轮还不过' "$H/references/bug-fix.md" && grep -q '^## fac accept 怎么核' "$H/references/acceptance.md"; r=$?
+ok "脚本注释里的 references 指针标题还在：bug-fix.md「第 3 轮还不过」、acceptance.md「fac accept 怎么核」" $r

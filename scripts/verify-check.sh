@@ -3,6 +3,24 @@
 set -u
 d="${1:?目录}"; f="$d/SKILL.md"; bad=0
 no() { echo "缺：$*"; bad=1; }
+# 仓库根下 .claude/skills 若存在且指向 .agents/skills（含下面的 verify-* 软链接），必须是相对软链接：写死本机绝对路径换台机器就断
+link_bad() { local l="$1" t
+  [ -L "$l" ] || return 0
+  t="$(readlink "$l" 2>/dev/null)" || return 0
+  case "$t" in
+    /*) case "$t" in *.agents/skills|*.agents/skills/*) echo "软链接用了本机绝对路径：${l} -> ${t}（改成相对路径，如 .claude/skills/verify-<项目> -> ../../.agents/skills/verify-<项目>，防跨机器失效）"; bad=1;; esac;;
+  esac
+}
+case "$d" in
+  */.agents/skills/*) root="${d%%/.agents/skills/*}";;
+  */.claude/skills/*) root="${d%%/.claude/skills/*}";;
+  .agents/skills/*|.claude/skills/*) root=".";;
+  *) root="";;
+ esac
+if [ -n "$root" ] && [ -e "$root/.claude/skills" ]; then
+  link_bad "$root/.claude/skills"
+  if [ -d "$root/.claude/skills" ]; then for _l in "$root/.claude/skills"/*; do [ -e "$_l" ] || [ -L "$_l" ] || continue; link_bad "$_l"; done; fi
+fi
 # 某一节有没有写内容：到同级或更高一级的标题为止，下面的小标题和正文都算这一节的
 filled() { LC_ALL=C awk -v re="$2" '/^#+ /{l=index($0," ")-1; if(p&&l>lv)next; p=($0~re); if(p)lv=l; next} p&&NF{f=1} END{exit !f}' "$1"; }
 [ -s "$f" ] || { echo "没有 $f"; exit 1; }
