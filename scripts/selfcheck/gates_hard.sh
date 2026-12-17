@@ -226,3 +226,84 @@ gok "$GR" checkout "$gb"; gok "$GR" checkout -b gh-cob; gok "$GR" checkout other
 [ "$r" = 0 ] || { echo "--ghgit $gbad2--"; }
 ok "git-guard.sh 对着真 git：switch -f/--force/--discard-changes（连缩写、带 f 的组合）拦下且改动没丢、分支没切；删掉的跟踪文件 checkout <文件>/checkout -q <文件>（带 -C 的也一样）拦下且没从索引恢复；良性 switch <分支>/switch -c（值里带 f 也不误拦）/checkout <分支>/checkout -b 退 0 $gbad2" $r
 rm -rf "$GR"
+
+# 10. 边界闸认“在用”：停在目录里的只读 git 后台助手（git cat-file --batch…、git check-ignore … --stdin…，和 drivers/remote.sh 的 githelper 同一认法）不算有人在用，
+#     不然云端机器自带的后台助手把已合并、临时的工作树攥成“在用”，ci.sh 删不掉；别的进程（sleep、bash、python3、git commit）照算在用，一点不放松。
+#     有 /proc 的分支用真进程核；没有 /proc 的分支（lsof 列工作目录、ps 给命令行）用替身核，输出照真命令的格式。边界闸自己（boundary.py、--selftest）退出 0
+#     （负向核对：拿掉 _proc_cwds 里跳过助手那一步，只停着助手的目录变成在用，红）
+mkdir -p _tmp/factory/ghbusy
+python3 - "$H" <<'PYGH2'
+import os, shutil, subprocess, sys, tempfile
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import placing
+bad = []
+def need(cond, msg):
+    if not cond: bad.append(msg)
+# 认法：只认从标准输入收问题的只读 git 助手（允许带绝对路径的 git）
+for c in ["git cat-file --batch", "/usr/bin/git check-ignore --stdin", ["git", "cat-file", "--batch-check"],
+          b"git\0check-ignore\0-v\0--stdin\0", "/bin/git cat-file --batch-all-objects --batch-check", ["git", "cat-file", "--batch=%(objectname)"]]:
+    need(placing._is_git_ro_helper(c), "该认成助手：%r" % (c,))
+for c in ["git commit", "bash", "python3", "git status", "git cat-file -p HEAD", "git check-ignore foo", "git checkout -- a",
+          "bash -c 'git cat-file --batch'", "git commit -m 'check-ignore --stdin'", [b"git", b"log"], b"", "", "git", "git cat-file"]:
+    need(not placing._is_git_ro_helper(c), "不该认成助手：%r" % (c,))
+# 有 /proc：真进程。助手停着的目录不算在用，普通进程停着的算
+root = os.getcwd()
+busy = os.path.join(root, "_tmp", "factory", "ghbusy"); rb = os.path.realpath(busy)
+if os.path.isdir("/proc/self"):
+    h = subprocess.Popen(["git", "cat-file", "--batch-check"], cwd=busy, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    need(h.poll() is None, "助手没起来")
+    try:
+        cw = placing._proc_cwds()
+        need(cw is not None, "看不清进程")
+        need(rb not in (cw or [rb]), "助手的工作目录不该列出来")
+        need(placing.path_in_use(root, rb) == "", "只停着助手的目录不该算在用：%s" % placing.path_in_use(root, rb))
+        s = subprocess.Popen(["sleep", "30"], cwd=busy)
+        try:
+            need(rb in (placing._proc_cwds() or []), "普通进程的工作目录要列出来")
+            need("在用" in placing.path_in_use(root, rb), "普通进程停着的目录要算在用")
+        finally:
+            s.terminate(); s.wait()
+    finally:
+        h.stdin.close(); h.wait()
+else:
+    bad.append("这台机器没有 /proc，真进程那半核不了")
+# 没有 /proc 的分支：lsof 列工作目录、ps 给命令行，都用替身（输出照真命令的格式）。p222、p333 是助手，p111 不是
+d = tempfile.mkdtemp(prefix="ghlsof-")
+try:
+    os.makedirs(os.path.join(d, "bin"))
+    lsof, ps = os.path.join(d, "bin", "lsof"), os.path.join(d, "bin", "ps")
+    open(lsof, "w").write("#!/bin/sh\necho p111; echo n%s; echo p222; echo n%s; echo p333; echo n/\n" % (rb, rb))
+    open(ps, "w").write("#!/bin/sh\necho '222 git cat-file --batch'; echo '111 sleep 30'; echo '333 /usr/bin/git check-ignore --stdin -v'\n")
+    for x in (lsof, ps): os.chmod(x, 0o755)
+    oldpath, oldisdir = os.environ["PATH"], os.path.isdir
+    os.environ["PATH"] = os.path.dirname(lsof) + os.pathsep + oldpath
+    os.path.isdir = lambda p: False if p == "/proc/self" else oldisdir(p)
+    try:
+        cw = placing._proc_cwds()
+    finally:
+        os.environ["PATH"] = oldpath; os.path.isdir = oldisdir
+    need(cw is not None and cw.count(rb) == 1, "没有 /proc 的分支：助手停着的目录只留普通进程那一回：%r" % (cw,))
+    need(cw is not None and cw.count(os.path.realpath(os.getcwd())) == 1, "没有 /proc 的分支：补上自己的工作目录：%r" % (cw,))
+    need(cw is not None and os.path.realpath("/") not in cw, "没有 /proc 的分支：助手停着的 / 不列：%r" % (cw,))
+    # ps 问不到命令行：一条都不跳过（看不清的照算在用）
+    open(ps, "w").write("#!/bin/sh\nexit 1\n")
+    os.environ["PATH"] = os.path.dirname(lsof) + os.pathsep + oldpath
+    os.path.isdir = lambda p: False if p == "/proc/self" else oldisdir(p)
+    try:
+        cw = placing._proc_cwds()
+    finally:
+        os.environ["PATH"] = oldpath; os.path.isdir = oldisdir
+    need(cw is not None and cw.count(rb) == 2, "ps 问不到命令行：助手也照算在用：%r" % (cw,))
+finally:
+    shutil.rmtree(d, ignore_errors=True)
+if bad: print("ghplacing: " + "; ".join(bad))
+sys.exit(1 if bad else 0)
+PYGH2
+r=$?
+ok "边界闸认在用：只读 git 助手（git cat-file --batch…、git check-ignore … --stdin…）停着的目录不算在用，普通进程停着的照算；有 /proc 用真进程核，没有 /proc 的 lsof+ps 分支也只跳过助手、ps 问不到就一条都不跳" $r
+rmdir _tmp/factory/ghbusy 2>/dev/null
+python3 "$H/scripts/boundary.py" "$H" > "$T/ghb1" 2>&1; b1=$?
+python3 "$H/scripts/boundary.py" --selftest "$H" > "$T/ghb2" 2>&1; b2=$?
+[ "$b1" = 0 ] && [ "$b2" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--ghboundary b1=$b1 b2=$b2--"; tail -5 "$T/ghb1" "$T/ghb2"; }
+ok "边界闸棘轮（boundary.py）和它的负向核对（--selftest）都退出 0 $b1 $b2" $r

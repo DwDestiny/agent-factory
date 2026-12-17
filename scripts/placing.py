@@ -2303,8 +2303,27 @@ def boundary_roots(root, remote=False):
     return out
 
 
+def _is_git_ro_helper(cmdline):
+    """只读的 git 后台助手（和 drivers/remote.sh 的 githelper 同一认法）：git cat-file --batch…、git check-ignore … --stdin…，
+    git 可以带绝对路径；别的（git commit、git status、bash、python3…）都不算。cmdline 是参数列表、/proc/<pid>/cmdline 那样的
+    NUL 分隔串，或 ps 打的那一行。云端机器的自带服务看到新克隆就往里放这些助手，一停几个小时，只读对象，不是工人"""
+    if isinstance(cmdline, (bytes, bytearray)):
+        cmdline = bytes(cmdline).replace(b"\0", b" ").decode("utf-8", "replace")
+    elif not isinstance(cmdline, str):
+        cmdline = " ".join(str(x) for x in cmdline)
+    a = cmdline.split()
+    if len(a) < 3 or os.path.basename(a[0]) != "git":
+        return False
+    if a[1] == "cat-file":
+        return a[2].startswith("--batch")
+    if a[1] == "check-ignore":
+        return any("--stdin" in x for x in a[2:])
+    return False
+
+
 def _proc_cwds():
-    """所有进程的工作目录（真路径）：有 /proc 用 /proc，没有（macOS）用 lsof；两样都列不出东西就返回 None（看不清，按有人在用算）。"""
+    """所有进程的工作目录（真路径），停在里面的只读 git 后台助手不算（_is_git_ro_helper），不然已合并、临时的工作树删不掉；
+    命令行读不到的不知道是什么，照算。有 /proc 用 /proc，没有（macOS）用 lsof 和 ps；两样都列不出东西就返回 None（看不清，按有人在用算）。"""
     me = str(os.getpid())
     if os.path.isdir("/proc/self"):
         out = []
@@ -2321,6 +2340,13 @@ def _proc_cwds():
                 c = os.readlink("/proc/%s/cwd" % n)
             except OSError:
                 continue
+            try:
+                with open("/proc/%s/cmdline" % n, "rb") as f:
+                    helper = _is_git_ro_helper(f.read())
+            except OSError:
+                helper = False
+            if helper:
+                continue
             out.append(os.path.realpath(c[:-10] if c.endswith(" (deleted)") else c))
         return out
     lsof = shutil.which("lsof") or next((p for p in ("/usr/sbin/lsof", "/usr/bin/lsof") if os.path.isfile(p)), "")
@@ -2330,14 +2356,26 @@ def _proc_cwds():
         p = subprocess.run([lsof, "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    out, pids = [], set()
+    rows, pids, pid = [], set(), ""
     for line in (p.stdout or "").splitlines():
         if line.startswith("p"):
-            pids.add(line[1:])
+            pid = line[1:]
+            pids.add(pid)
         elif line.startswith("n") and line[1:]:
-            out.append(os.path.realpath(line[1:]))
+            rows.append((pid, line[1:]))
     if not pids:
         return None   # lsof 什么都没列出来：看不清，留着
+    # 命令行一次问全（ps -axo pid=,command=，输出不是终端时参数不截断）；ps 问不到就一条都不跳过
+    cmds = {}
+    try:
+        q = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        q = None
+    for line in ((q.stdout if q else "") or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            cmds[parts[0]] = parts[1]
+    out = [os.path.realpath(c) for pid, c in rows if not (pid in cmds and _is_git_ro_helper(cmds[pid]))]
     # lsof 有时不列自己；自己此刻的 cwd 是知道的，补上，别把能看清的当成看不清
     try:
         out.append(os.path.realpath(os.getcwd()))
@@ -2376,7 +2414,7 @@ def path_in_use(root, real, skip_pid=0, skip_out=""):
                         return "在用：进程 %d（%s）还在这件活里" % (pid, n)
         except OSError:
             continue
-    # 进程当前工作目录在里面也算在用；没有 /proc 也没有 lsof 就是看不清，留着
+    # 进程当前工作目录在里面也算在用（只读 git 后台助手不算，见 _proc_cwds）；没有 /proc 也没有 lsof 就是看不清，留着
     cw = _proc_cwds()
     if cw is None:
         return "看不清有没有进程在用（没有 /proc，也没有 lsof）"
