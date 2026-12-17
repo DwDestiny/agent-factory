@@ -1066,7 +1066,7 @@ pull)
   if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
     [ ! -L "$WT/_tmp" ] || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 是软链接，拉回来会盖掉别处的文件，换成真目录再拉）远程证据没取回本机；"; exit 1; }
     guard_local copy "$WT/_tmp/evidence" >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 不在本项目 _tmp 里，真路径指到别处，拉回来会盖掉别处的文件）远程证据没取回本机；"; exit 1; }
-    if [ -e "$WT/_tmp/evidence" ] || [ -L "$WT/_tmp/evidence" ]; then guard_local delete "$WT/_tmp/evidence" --apply >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp/evidence 删不得：$(guard_local delete "$WT/_tmp/evidence")）远程证据没取回本机；"; exit 1; }; fi
+    if [ -e "$WT/_tmp/evidence" ] || [ -L "$WT/_tmp/evidence" ]; then guard_local delete "$WT/_tmp/evidence" --apply --skip-out "$OUT" >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp/evidence 删不得：$(guard_local delete "$WT/_tmp/evidence")）远程证据没取回本机；"; exit 1; }; fi
     mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
     pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || { rc=$?; printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程证据没取回本机；"; exit 1; }
     printf 'evidence-synced\t%s\n' "$(find "$WT/_tmp/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
