@@ -210,13 +210,13 @@ sys.path.insert(0,sys.argv[1]+"/scripts"); import pump
 os.environ["FAC_ENGINES"]="enga engb"; os.environ.pop("FAC_PREFER",None); os.environ.pop("FAC_AVOID",None)
 root=tempfile.mkdtemp(); st={"author_engine":{"j":"enga"}}
 calls=[]
-def pick(r, role, not_engine="", typ="", exclude=()):   # beta.11 起 pick_engine 多带一项：工人故障判下来要排除的几家
-    calls.append((role, not_engine, typ, tuple(exclude)))
+def pick(r, role, not_engine="", typ="", exclude=(), avoid=(), **kw):   # 工人故障排除、多作者避开、额度和免费降权都走关键字参数
+    calls.append((role, not_engine, typ, tuple(exclude), tuple(avoid)))
     return "engb"
 pump.pick_engine=pick
 out=["rework="+pump.choose_engine(root,"j",{"role":"作者","type":"返工"},st)]
 out.append("judge="+pump.choose_engine(root,"j-验收",{"role":"验收","type":"单件验收"},st))
-out.append("judgenot="+str(calls[-1][1]))
+out.append("judgenot="+",".join(calls[-1][4] or ((calls[-1][1],) if calls[-1][1] else ())))
 out.append("typename="+pump.choose_engine(root,"n",{"role":"作者","type":"主活","type_raw":"小改"},st))
 out.append("typecall="+calls[-1][2])
 oc=pump.cooling; pump.cooling=lambda n: n=="enga"

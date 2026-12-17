@@ -2993,10 +2993,12 @@ def dispatch(root, st, step_mode=False, max_n=None):
         kept = []
         for spec in rows:
             sus = st.get("suspended", {}).get(spec["name"])
-            if sus and brief_hash(read_text(spec["brief"])) == sus.get("hash"):
-                continue   # 挂起中：任务书没变就不再试，也不算进这一波的宽度
             if sus:
-                st["suspended"].pop(spec["name"], None)   # 任务书改了，自动解除
+                sig = gate_sig(root, spec["name"])
+                if brief_hash(read_text(spec["brief"])) == sus.get("hash") and sus.get("files", "") == sig:
+                    continue   # 挂起中：任务书和闸要的文件都没变就不再试，也不算进这一波的宽度
+                st["suspended"].pop(spec["name"], None)   # 任务书改了，或闸要的文件（premise.md 这些）补上了：自动解除
+                print("挂起解除：{}（{}）".format(spec["name"], "任务书改了" if brief_hash(read_text(spec["brief"])) != sus.get("hash") else "闸要的文件补上或改过了"), flush=True)
             kept.append(spec)
         rows = kept
     flow_ctx = None

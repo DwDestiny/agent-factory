@@ -484,10 +484,10 @@ has "$(cat "$T/pformconf3-receipt.out")" '提醒：结果表与散文结论不�
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$e" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f12 a=$a b=$b c=$c d=$d e=$e n=$n0/$n1--"; cat "$T/pformconf3.out"; cat "$T/pformconf3-receipt.out"; }; fclean pformconf3
 ok "场景 5：单独一道验收非 step_mode 普通泵遇表 PASS 散文 NO 也叫醒冲突，fac receipt 提醒后照表开回执" $r
 
-# f13. 结果表没通过主控复核时，泵叫醒带出 result.json 的第一条 errors 原因，不只说“没写出能认的结论”
+# f13. 结果表没通过主控复核时，泵叫醒（统一合并结论“要决定”）带出 result.json 的第一条 errors 原因，不只说“没写出能认的结论”
 #      （负向核对：叫醒不带 errors 第一条，断言红）
 fmkacc pformbad; frunpump pformbad; a=$?
-fgrep pformbad '^叫醒：验收 判不了' '没写出能认的结论' '结果表未通过主控复核：A1 PASS 但 form check 记的退出码是 1'; b=$?
+fgrep pformbad '^叫醒：要决定' '没写出能认的结论' '结果表未通过主控复核：A1 PASS 但 form check 记的退出码是 1'; b=$?
 python3 - <<'PY'
 import json
 x = json.load(open('_tmp/factory/pformbad-验收/out-engform/result.json', encoding='utf-8'))

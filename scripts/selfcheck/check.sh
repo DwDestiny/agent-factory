@@ -34,7 +34,7 @@ ckreset; bash "$F" check -- sh -c 'echo boom >&2; exit 7' > "$T/o" 2> "$T/e"; r=
 ckreset; bash "$F" check -- 'exit 255' > "$T/o" 2> "$T/e"; r=$?
 [ "$r" = 255 ] && ! has "$(cat "$T/e")" 换一台重跑 && has "$(cat "$T/e")" '第 1 次：远程 ra' && ! grep -q '^rb.*run=1' "$SSHLOG" && ckclean; ok "A3 命令自己退 255：写 run.rc 就不算断线、不换机器，退 255（${r}）" $?
 # 负向核对：ra 排在前面（rb 余量小），跑到一半断线 → 换 rb 重跑；ra 上起了的那个进程被停掉、目录清掉
-ckreset; export FAKE_SSH_LOAD_rb=2 FAKE_SSH_DROP=ra
+ckreset; export FAKE_SSH_LOAD_rb=3 FAKE_SSH_DROP=ra   # 打工机留 10% 核保留阈值（1.2 核）：3 空 − 0.4 保留 ≥ 2，仍能接默认 2 核的检查
 bash "$F" check -- sh -c 'echo run-on-$FAKE_HOST; if [ "$FAKE_HOST" = ra ]; then echo $$ > "$HOME/ra-job.pid"; sleep 60; fi' > "$T/o" 2> "$T/e"; r=$?; unset FAKE_SSH_LOAD_rb FAKE_SSH_DROP
 a=$?; [ "$r" = 0 ] && has "$(cat "$T/o")" run-on-rb && ! has "$(cat "$T/o")" run-on-ra && has "$(cat "$T/e")" 换一台重跑 && ckclean; b=$?
 rp="$(cat "$RH/ra/ra-job.pid" 2>/dev/null)"; [ -n "$rp" ] && ! alive "$rp" && ! kill -0 "$(cat "$RH/ra/fac/check/"*/run.pid 2>/dev/null)" 2>/dev/null; c=$?

@@ -826,7 +826,7 @@ def lock_dispatch():
     return fd
 
 
-WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "fac")   # 换版本盯这几个的修改时间
+WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "quota.py", "wakes.py", "flow.py", "pump_rework.py", "start.py", "forms.py", "fac")   # 换版本盯这几个的修改时间
 
 
 def self_sig():
@@ -1104,6 +1104,8 @@ def check_lines(root):
             st = json.load(f)
     except (OSError, ValueError):
         return []
+    if not isinstance(st, dict):
+        return []   # 写坏成列表、字符串这类：状态行不多打，也不崩
     landed = set()
     try:
         with open(os.path.join(root, "_tmp", "factory", "landed.tsv"), encoding="utf-8") as f:
@@ -1113,9 +1115,10 @@ def check_lines(root):
                     landed.add(parts[2])
     except OSError:
         pass
-    infl = st.get("inflight") or {}
+    infl = st.get("inflight") if isinstance(st.get("inflight"), dict) else {}
+    checks = st.get("checks") if isinstance(st.get("checks"), dict) else {}
     out = []
-    for thing, plan in sorted((st.get("checks") or {}).items()):
+    for thing, plan in sorted(checks.items()):
         steps = plan.get("steps") if isinstance(plan, dict) else None
         if not steps or "factory-" + thing in landed:
             continue
