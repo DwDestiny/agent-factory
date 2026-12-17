@@ -281,7 +281,7 @@ cln; clnef
 qjob pef401 作者 zcode 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pef401/out-zcode/rc ]' 60; gone
 runstep 1; cp "$T/step.out" "$T/ef2b"; s2=$?
-waitfor '[ -f _tmp/factory/pef401/out-devin/rc ]' 60; w3=$?
+waitfor '[ -f _tmp/factory/pef401/out-devin/rc ]' 60; w3=$?; gone   # 和上面 zcode 那次一样等 fac run 自己退了（它还要拉回、核结果表、放占用）泵才收得到：rc 一出现就连敲两步，慢机器上第二步时它还没退
 [ "$(grep -c '"reason": "登录失效"' .factory/pump/events.jsonl 2>/dev/null)" = 1 ]; l1=$?
 runstep 0; runstep 0; [ "$(grep -c '"job": "pef401"' .factory/pump/events.jsonl 2>/dev/null)" = 1 ] && grep -q '"job": "pef401", "reason": "交活了"' .factory/pump/events.jsonl; l2=$?   # 同一件活只留最新一条：登录失效那条被后来的交活了顶掉，不会堆两行
 grep -q '排除 zcode 这家' "$T/ef2b" && grep -q '^派：pef401（devin' "$T/ef2b"; l3=$?
