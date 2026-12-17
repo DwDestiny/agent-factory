@@ -15,31 +15,54 @@ PATH="$FACENG_SHIM:$PATH" git status --short >/dev/null 2>&1; sr=$?
 [ -z "$gbad" ] && [ "$gr" = 0 ] && [ "$sr" = 0 ]; r=$?
 ok "沙箱禁用命令硬拦：git push/stash/reset --hard/checkout --/worktree prune|repair、pkill、killall 都非零退出并说替代做法，别的 git 命令照常放行 $gbad" $r
 
-# 2. 任务书：作者正文引用本地分支或 _ref/ 缺对应“材料：”行就拦；写对了放行
+# 2. 任务书：作者正文引用本地分支或 _ref/ 缺对应“材料：”行就拦；_ref/ 没提交进 HEAD 也拦（写 场所：本机 放行）；写对了放行
 mb="$T/ghmat"; mkdir -p "$mb"
-pp="$(python3 - "$H" "$T/r" "$mb" <<'PYGH'
+pp="$(python3 - "$H" "$mb" <<'PYGH'
 import os, sys, subprocess
-H, root, d = sys.argv[1:4]
+H, d = sys.argv[1:3]
 sys.path.insert(0, os.path.join(H, "scripts")); import pump
-p = os.path.join(d, "brief.md")
+repo = os.path.join(d, "repo"); os.makedirs(os.path.join(repo, "_ref"))
+def git(*a):
+    return subprocess.run(["git", "-C", repo] + list(a), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+git("init", "-q"); git("config", "user.name", "t"); git("config", "user.email", "t@example.invalid")
+open(os.path.join(repo, "README"), "w").write("x\n")
+open(os.path.join(repo, "_ref", "kept.txt"), "w").write("kept\n")
+git("add", "-A"); git("commit", "-qm", "init")
+git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD").stdout.strip())
+p = os.path.join(repo, "brief.md")
 def errs(t):
     open(p, "w", encoding="utf-8").write(t); return pump.parse_brief(p)["errors"]
-a = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 和 git show HEAD:a 看\n")
-b = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 和 git show HEAD:a 看\n材料：origin/main HEAD\n")
-c = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n参考 _ref/a.txt\n")
-e = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n参考 _ref/a.txt\n材料：_ref/a.txt\n")
-print("a=%d b=%d c=%d e=%d" % (len(a), len(b), len(c), len(e)))
-print("A=" + "|".join(a)); print("C=" + "|".join(c))
+H0 = "角色：作者\n资源：cpu=1 mem=1\n"
+a = errs(H0 + "# x\n用 git archive origin/main 和 git show HEAD:README 看\n")
+b = errs(H0 + "# x\n用 git archive origin/main 和 git show HEAD:README 看\n材料：origin/main HEAD\n")
+c = errs(H0 + "# x\n参考 _ref/other.txt\n")
+e = errs(H0 + "# x\n参考 _ref/kept.txt\n材料：_ref/kept.txt\n")
+open(os.path.join(repo, "_ref", "new.txt"), "w").write("new\n")
+f = errs(H0 + "# x\n参考 _ref/new.txt\n材料：_ref/new.txt\n")
+g = errs(H0 + "场所：本机\n# x\n参考 _ref/new.txt\n材料：_ref/new.txt\n")
+print("a=%d b=%d c=%d e=%d f=%d g=%d" % (len(a), len(b), len(c), len(e), len(f), len(g)))
+print("A=" + "|".join(a)); print("C=" + "|".join(c)); print("F=" + "|".join(f)); print("G=" + "|".join(g))
 PYGH
 )"
-has "$pp" 'a=2 b=0 c=1 e=0' && has "$pp" 'A=' && has "$pp" '材料：origin/main' && has "$pp" 'C=' && has "$pp" '材料：_ref/a.txt'; r=$?
-ok "任务书正文引用本地分支或 _ref/ 缺对应“材料：”行被拦下并点名缺哪条，补上行放行 $pp" $r
+has "$pp" 'a=2 b=0 c=1 e=0 f=1 g=0' && has "$pp" 'A=' && has "$pp" '材料：origin/main' && has "$pp" 'C=' && has "$pp" '材料：_ref/other.txt' && has "$pp" 'F=' && has "$pp" '_ref/new.txt' && has "$pp" '还没提交进工作树' && [ "$(printf '%s\n' "$pp" | grep -c '^G=')" = 1 ]; r=$?
+ok "任务书正文引用本地分支或 _ref/ 缺对应“材料：”行被拦下并点名缺哪条；_ref/ 没提交进 HEAD 也拦并点名，写 场所：本机 放行 $pp" $r
 # fac add 也走同一处：缺材料行任务书不进队列（退出 2）
 mkdir -p "$T/r/_tmp/factory/ghadd"; printf '角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 看\n' > "$T/r/_tmp/factory/ghadd/brief.md"
 o="$(cd "$T/r" && bash "$F" add ghadd 2>&1)"; r=$?
 [ "$r" = 2 ] && has "$o" '材料：origin/main' && [ ! -e "$T/r/.factory/queue/ghadd/brief.md" ]; a=$?
 ok "fac add 拦住正文引用本地分支却缺“材料：”的任务书，不进队列并点名缺哪行（rc=${r}）" $a
 rm -rf "$T/r/_tmp/factory/ghadd" "$T/r/.factory/queue/ghadd"
+# 只引未提交 _ref/（写了材料行、没提交、没写场所）：fac add 退出 2 并点名；改成 场所：本机 放行
+mkdir -p "$T/r/_tmp/factory/ghref" "$T/r/_ref"; printf 'uncommitted\n' > "$T/r/_ref/only.txt"
+printf '角色：作者\n资源：cpu=1 mem=1\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
+[ "$r" = 2 ] && has "$o" '_ref/only.txt' && has "$o" '还没提交进工作树' && has "$o" '场所：本机' && [ ! -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
+ok "fac add 拦住只引未提交 _ref/ 的作者任务书（rc=${r}），不进队列并点名 _ref/only.txt 和改法" $a
+printf '角色：作者\n资源：cpu=1 mem=1\n场所：本机\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
+[ "$r" = 0 ] && [ -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
+ok "只引未提交 _ref/ 但写了 场所：本机：fac add 放行（rc=${r}），不误拦本机派" $a
+rm -rf "$T/r/_tmp/factory/ghref" "$T/r/.factory/queue/ghref" "$T/r/_ref"
 
 # 3. 作者任务书 ## 判据 只有空话拦下；具体命令/期望放行；没写 ## 判据 的旧简短任务书不误伤
 cpv="$(python3 - "$H" "$mb" <<'PYGC'

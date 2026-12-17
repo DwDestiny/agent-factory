@@ -301,12 +301,10 @@ def _check_brief_materials(text, role, path, out):
         return
     body = _brief_body_for_material(text)
     mat = _brief_material_text(text)
-    root = ""
+    root = _brief_repo(path)
     missing = []
     for no, line in enumerate(body, 1):
         for how, ref in _brief_git_mentions(line):
-            if not root:
-                root = _brief_repo(path)
             if not _brief_ref_known(root, ref):
                 continue
             if not re.search(r"(?<![A-Za-z0-9._/-])" + re.escape(ref) + r"(?![A-Za-z0-9._/-])", mat):
@@ -326,18 +324,19 @@ def _check_brief_materials(text, role, path, out):
             continue
         seen.add(ref)
         out["errors"].append("第 {} 行正文提到 {}，缺对应 材料：{} 行（写 材料：{}；没提交进工作树的 _ref/ 远程带不过去，先提交或改本机派）".format(no, how + " " + ref, ref, ref))
-    # _ref/ 写进了 材料：但那份文件还没进 Git：远程克隆里没有，派远程会缺；点名要提交
-    if root and reftoks and mat:
+    # _ref/ 写进了 材料：但那份文件还没进 HEAD：远程克隆里没有，派远程会缺；点名要提交。写了 场所：本机 只在本机派，放行
+    if root and reftoks and mat and out.get("place") != "本机":
         for no, how, tok in reftoks:
-            p = os.path.join(root, tok)
-            if os.path.exists(p):
-                try:
-                    r = subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", "--", tok],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, stdin=subprocess.DEVNULL)
-                    if r.returncode != 0:
-                        out["errors"].append("第 {} 行用到的 {} 还没提交进工作树：远程派工带不过去，先提交 _ref/ 或改成只在本机派（写 场所：本机）".format(no, tok))
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+            if tok not in mat and "_ref/" not in mat:
+                continue
+            try:
+                r = subprocess.run(["git", "-C", root, "ls-tree", "-r", "--name-only", "HEAD", "--", tok],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5, stdin=subprocess.DEVNULL)
+                committed = r.returncode == 0 and bool(r.stdout.strip())
+            except (OSError, subprocess.TimeoutExpired):
+                committed = False   # 查不出、读不到：按没提交拦下，不当成放行
+            if not committed:
+                out["errors"].append("第 {} 行用到的 {} 还没提交进工作树：远程派工带不过去，先提交 _ref/ 或改成只在本机派（写 场所：本机）".format(no, tok))
 
 
 def _check_brief_criteria(text, role, out):
