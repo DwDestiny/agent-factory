@@ -720,6 +720,71 @@ def prose_status(v):
     return {"YES": "PASS", "NO": "FAIL", "判不了": "BLOCKED"}.get(v or "", "BLOCKED")
 
 
+STATUS_VERDICTS = {"PASS": "YES", "FAIL": "NO", "BLOCKED": "判不了", "ENV": "判不了"}
+
+
+def valid_form_result(out_dir):
+    """从收活目录读主控核过有效的结果表；不是结果表、没核过、或无效都返回 None。"""
+    data, err = load_json_file(os.path.join(out_dir, RESULT_NAME))
+    if err or not isinstance(data, dict):
+        return None
+    if data.get("source") != "form" or data.get("valid") is not True:
+        return None
+    if data.get("status") not in STATUSES:
+        return None
+    return data
+
+
+def clip_text(text, limit):
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[:max(0, limit - 1)] + "…"
+
+
+def form_result_wake(res):
+    """把核过有效的结果表压成叫醒摘要：状态、原因、失败条目、findings、散文冲突，以及按状态的下一步。"""
+    if not isinstance(res, dict) or res.get("status") not in STATUSES:
+        return None
+    status = res.get("status")
+    bits = []
+    why = clip_text(res.get("why") or "", 200)
+    if why:
+        bits.append("原因：%s" % why)
+    fails = []
+    for item in res.get("items") or []:
+        if isinstance(item, dict) and item.get("status") != "PASS":
+            got = clip_text(item.get("got") or "", 140)
+            fails.append("%s %s（%s）" % (item.get("id") or "?", item.get("status") or "?", got or "没写看到什么"))
+    if fails:
+        bits.append("失败条目：%s" % "；".join(fails[:8]))
+    issues = []
+    for row in res.get("findings") or []:
+        if isinstance(row, dict):
+            issues.append("%s（%s/%s）%s @%s" % (row.get("id") or "?", row.get("severity") or "", row.get("category") or "",
+                                              clip_text(row.get("what") or "", 140), clip_text(row.get("where") or "", 60)))
+    if issues:
+        bits.append("问题：%s" % "；".join(issues[:8]))
+    notes = clip_text(res.get("notes") or "", 120)
+    if notes:
+        bits.append("备注：%s" % notes)
+    conflict = res.get("prose_conflict")
+    ctext = ""
+    if isinstance(conflict, dict):
+        ctext = conflict.get("text") or ""
+    elif isinstance(conflict, str):
+        ctext = conflict
+    if ctext:
+        bits.append(ctext)
+    if status == "FAIL":
+        nxt = "把失败条目合成一份返工任务书重新入队，再起泵"
+    elif status == "BLOCKED":
+        nxt = "需要主控或外部解除阻塞（见上面阻塞原因）后重新入队，再起泵"
+    elif status == "ENV":
+        nxt = "修环境后重跑（不算一轮）"
+    else:
+        nxt = ""
+    return {"status": status, "summary": "；".join(bits), "next": nxt, "env": status == "ENV", "conflict": ctext}
+
+
 def collect_result(ns):
     wt = ns.worktree or ""
     evres = os.path.join(wt, "_tmp", "evidence", RESULT_NAME) if wt else ""

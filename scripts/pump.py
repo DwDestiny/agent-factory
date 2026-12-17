@@ -28,6 +28,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import forms  # noqa: E402   # scripts/forms.py：结果表的定义、核对和叫醒摘要
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
@@ -601,6 +602,13 @@ def accept_outcome(root, job, info):
     verdict = rec.get("verdict") or ""
     mapped = "YES" if verdict == "VERIFIED" else ("NO" if verdict == "NOT_VERIFIED" else "判不了")
     return {"record": rec, "verdict": verdict, "mapped": mapped, "file": verdict_file_info(rec)}
+
+
+def form_wake_for(outcome):
+    """从这一轮 out 目录里已校验有效的结果表读出叫醒摘要；没有有效结果表返回 None。"""
+    out = outcome.get("out") or ""
+    res = forms.valid_form_result(out) if out else None
+    return forms.form_result_wake(res) if res else None
 
 
 def fac_path():
@@ -1530,6 +1538,7 @@ def finalize_one(root, st, job, children, step_mode=False):
         print("收：{}（作者）交了{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步"), flush=True)
     elif role in JUDGE_ROLES:
         acc = accept_outcome(root, job, info) if role == "验收" else None
+        fw = form_wake_for(outcome)
         if acc:
             verdict = acc["mapped"]
         elif role == "验收":
@@ -1537,11 +1546,20 @@ def finalize_one(root, st, job, children, step_mode=False):
         else:
             verdict = outcome.get("verdict") or "判不了"
         if verdict != "YES":
+            if fw and fw.get("env"):   # 工人交的 ENV 结果表：环境失败不算一轮，说清原因和修环境重跑
+                emit(root, st, "{} ENV".format(role), "{} 的{}结果表结论 ENV（环境失败，不算一轮）：{}。下一步：{}。看 {}{}".format(thing, role, fw["summary"] or "原因没写", fw["next"], outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
+                return
             rounds = st.setdefault("rounds", {})
             rounds[thing] = rounds.get(thing, 0) + 1
             save_state(root, st)
             if rounds[thing] >= 3:
                 emit(root, st, "第 3 轮还不过", "{} 第 3 轮返工还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派".format(thing), job=thing, level="notify", step_mode=step_mode)
+                return
+            if fw and fw.get("status") == "FAIL":
+                emit(root, st, "{} NO".format(role), "{} 的{}结果表结论 FAIL（算没过）：{}。下一步：{}。看 {}{}".format(thing, role, fw["summary"] or "原因没写", fw["next"], outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
+                return
+            if fw and fw.get("status") == "BLOCKED":
+                emit(root, st, "{} BLOCKED".format(role), "{} 的{}结果表结论 BLOCKED（判不了，算没过）：{}。下一步：{}。看 {}{}".format(thing, role, fw["summary"] or "原因没写", fw["next"], outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
                 return
             if verdict == "NO":
                 if acc:
