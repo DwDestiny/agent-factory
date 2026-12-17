@@ -775,6 +775,47 @@ def internal_ticket(job):
     return tid
 
 
+def project_brief_check(root, job, src, role):
+    """项目自定的入队硬检查：<项目根>/.factory/brief-check.sh。存在且可执行就在入队前跑；非 0 或超时拒收，透出脚本自己的输出。"""
+    root = os.path.abspath(root)
+    hook = os.path.join(root, ".factory", "brief-check.sh")
+    if not os.path.exists(hook):
+        return 0
+    if not os.access(hook, os.X_OK):
+        print("提醒：.factory/brief-check.sh 存在但没有执行权限，本次未启用项目任务书检查；要启用跑 chmod +x .factory/brief-check.sh")
+        return 0
+    try:
+        tmo = float(os.environ.get("FAC_BRIEF_CHECK_TMO", "15"))
+    except ValueError:
+        tmo = 15.0
+    env = os.environ.copy()
+    env.update({"FAC_PROJECT_ROOT": root, "FAC_JOB": job, "FAC_ROLE": role or ""})
+    try:
+        r = subprocess.run([hook, os.path.abspath(src), job, role or ""], cwd=root, env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=tmo)
+        out, err, rc = r.stdout, r.stderr, r.returncode
+    except subprocess.TimeoutExpired as e:
+        out, err, rc = e.output or b"", e.stderr or b"", "超时"
+    except OSError as e:
+        print("项目任务书检查没跑起来：{}".format(e))
+        out, err, rc = b"", b"", "没跑起来"
+    if isinstance(out, str):
+        out = out.encode("utf-8", "replace")
+    if isinstance(err, str):
+        err = err.encode("utf-8", "replace")
+    sys.stdout.flush(); sys.stderr.flush()
+    if out:
+        sys.stdout.buffer.write(out); sys.stdout.buffer.flush()
+    if err:
+        sys.stderr.buffer.write(err); sys.stderr.buffer.flush()
+    if rc != 0:
+        if rc == "超时":
+            print("项目任务书检查超时（{} 秒，可用 FAC_BRIEF_CHECK_TMO 改），没放进队列".format(tmo))
+        print("被项目自定任务书检查拦下（.factory/brief-check.sh），按上面提示改好再 fac add")
+        return 2
+    return 0
+
+
 def queue_add(root, job, src, sets=()):
     """fac add：把 _tmp/factory/<活名>/brief.md 放进 .factory/queue/<活名>/。sets 是命令行带来的 KEY=VALUE（旧写法 fac run / fac accept 转过来用），
     盖过任务书里写的同一行。先核头部，写错的一行行说清怎么写、队列不动；项目没登记调度室的顺手登记。退出 0 放进去了，2 没放。"""
@@ -810,6 +851,10 @@ def queue_add(root, job, src, sets=()):
             print("  " + e)
         print("  改 {} 再 fac add {}".format(src, job))
         return 2
+    bc = project_brief_check(root, job, src, spec.get("role"))
+    if bc != 0:
+        os.unlink(tmp)
+        return bc
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     os.replace(tmp, dst)
     if startmod.can_auto_register(root):
