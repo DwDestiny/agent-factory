@@ -801,7 +801,14 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
         capped = placing.cap_full_engines()
     except Exception:
         capped = []
-    sibs = [g for g in list_engines() if g != named and places.family(g) == fam]
+    named_cost = cost_of(named)
+    named_fast = named.endswith("-fast")
+    sibs = [
+        g for g in list_engines()
+        if g != named and places.family(g) == fam
+        and cost_of(g) == named_cost
+        and (named_fast or not g.endswith("-fast"))
+    ]
     if not sibs:
         return out
     counts = recent_counts(root, role)
@@ -1422,6 +1429,7 @@ def main(argv):
                 return 2
             print("{}   （点名：{}）".format(named, reason))
             return 0
+        no_fb = args.no_fallback
         if named and reason.strip() and named_ok:
             now = time.time()
             try:
@@ -1443,8 +1451,12 @@ def main(argv):
             if bal.get("engine") and bal["engine"] != named:
                 print("{}   （{}）".format(bal["engine"], bal.get("note")))
                 return 0
+            # 点名的硬挡了、又没有合规的同家族兄弟：兜底别跳去同家族的按量档或 -fast 变体
+            if not rework_return_reason(reason) and places.family(named):
+                args.nots = list(args.nots or []) + [named]
+                no_fb = True
         res = select_engine(args.root, args.role, typ=typ, nots=args.nots, fast=args.fast,
-                            priority=prio, job_thing=thing, no_single_fallback=args.no_fallback, authors=authors)
+                            priority=prio, job_thing=thing, no_single_fallback=no_fb, authors=authors)
         _print_msg(res.get("stderr"))
         if not res.get("engine"):
             if not list_engines():

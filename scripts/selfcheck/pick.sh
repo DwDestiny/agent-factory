@@ -1069,3 +1069,66 @@ has "$dsfree" '收费：免费' && has "$dsfree" '额度：查不到' && ! has "
 rm -rf "$CF/quota"; rm -f "$EN/fsub" "$EN/ffree" "$EN/fsub2"
 [ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--14e fq=$fq agfree=$agfree dsfree=$dsfree rc=$a$b$c$d$e$f--"; }
 ok "免费引擎不串读同家族订阅额度：read_quota 返回 None、不显示订阅余额，fac agents/dispatch status 也不挂订阅套餐；订阅档兄弟仍照旧回退（${a}${b}${c}${d}${e}${f}）" $r
+
+# 14f. 同家族替派不跨收费档、不自动选 -fast：点名订阅账号 k1 过 85% 或冷却，
+#      同家族存在额度更宽裕的按量档 k1-pay（1%）和 -fast 档 k1-fast（1%），
+#      也只能改派同收费档、非 -fast 的兄弟 k1a（30%），balance_family_engine 与 fac next --job 一致；
+#      只剩按量/-fast 兄弟时 balance 不改派，冷却时 fac next --job 也不兜底切去它们；
+#      （负向核对：去掉收费档过滤或去掉 -fast 过滤任一条，best 都会变成 1% 的 k1-fast，两条断言红）
+cat > "$EN/k1" <<'EK'
+#!/usr/bin/env bash
+# 收费：订阅
+mkdir -p "$3"; echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+EK
+{ printf '#!/usr/bin/env bash\n# 收费：订阅\n# 同一家：k1\n'; tail -n +2 "$EN/k1"; } > "$EN/k1a"
+{ printf '#!/usr/bin/env bash\n# 收费：按量\n# 同一家：k1\n'; tail -n +2 "$EN/k1"; } > "$EN/k1-pay"
+{ printf '#!/usr/bin/env bash\n# 收费：订阅\n# 同一家：k1\n'; tail -n +2 "$EN/k1"; } > "$EN/k1-fast"
+chmod +x "$EN/k1" "$EN/k1a" "$EN/k1-pay" "$EN/k1-fast"
+rm -rf "$CF/quota" "$CF/cooldown"; mkdir -p "$CF/quota"
+python3 - "$CF/quota" <<'PYB14K'
+import datetime,json,os,sys,time
+qd=sys.argv[1]; n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"5小时","used_pct":pct,"resets_at":iso(n+3600)}]}))
+put("k1",90.0); put("k1a",30.0); put("k1-pay",1.0); put("k1-fast",1.0)
+PYB14K
+kbal="$(FAC_ENGINES='k1 k1a k1-pay k1-fast' python3 - "$H" "$PWD" "$CF" <<'PYB14L'
+import os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root=sys.argv[2]; cf=sys.argv[3]
+b=quota.balance_family_engine(root,"调研","k1",reason="用户点名")
+print("bal85", b.get("engine"))
+os.makedirs(os.path.join(cf,"cooldown"),exist_ok=True)
+open(os.path.join(cf,"cooldown","k1"),"w").write("%d 冷却\n" % (time.time()+900))
+b=quota.balance_family_engine(root,"调研","k1",reason="用户点名")
+print("balcool", b.get("engine"))
+os.environ["FAC_ENGINES"]="k1 k1-pay k1-fast"
+b=quota.balance_family_engine(root,"调研","k1",reason="用户点名")
+print("bonlybad", b.get("engine"))
+PYB14L
+)"; a=$?
+has "$kbal" 'bal85 k1a' && has "$kbal" 'balcool k1a' && has "$kbal" 'bonlybad k1'; b=$?
+rm -f "$CF/cooldown/k1"
+qb k14f <<'EB'
+角色：调研
+引擎：k1 用户点名
+资源：cpu=0.1 mem=0.1
+时限：2 分钟
+
+# 查
+EB
+outside env FAC_ENGINES='k1 k1a k1-pay k1-fast' bash "$F" add k14f > "$T/k14fadd" 2>&1; c=$?
+kn85="$(FAC_ENGINES='k1 k1a k1-pay k1-fast' bash "$F" next 调研 --job k14f 2>/dev/null)"; d=$?
+[ "$(printf '%s\n' "$kn85" | cut -d' ' -f1)" = k1a ] && ! has "$kn85" 'k1-fast' && ! has "$kn85" 'k1-pay'; e=$?
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+900 )) 冷却" > "$CF/cooldown/k1"
+kncool="$(FAC_ENGINES='k1 k1a k1-pay k1-fast' bash "$F" next 调研 --job k14f 2>/dev/null)"; f=$?
+[ "$(printf '%s\n' "$kncool" | cut -d' ' -f1)" = k1a ] && ! has "$kncool" 'k1-fast' && ! has "$kncool" 'k1-pay'; g=$?
+rm -f "$CF/cooldown/k1"
+knbad85="$(FAC_ENGINES='k1 k1-pay k1-fast' bash "$F" next 调研 --job k14f 2>/dev/null)"; h=$?
+[ "$(printf '%s\n' "$knbad85" | cut -d' ' -f1)" = k1 ] && ! has "$knbad85" 'k1-fast' && ! has "$knbad85" 'k1-pay'; i=$?
+echo "$(( $(date +%s)+900 )) 冷却" > "$CF/cooldown/k1"
+knbadcool="$(FAC_ENGINES='k1 k1-pay k1-fast' bash "$F" next 调研 --job k14f 2>/dev/null)"; j=$?
+[ "$j" != 0 ] && [ -z "$knbadcool" ]; k=$?
+rm -rf "$CF/quota" "$CF/cooldown" _tmp/factory/k14f; clnq; rm -f "$EN/k1" "$EN/k1a" "$EN/k1-pay" "$EN/k1-fast"
+[ "$a$b$c$d$e$f$g$h$i$k" = 0000000000 ] && [ "$j" != 0 ]; r=$?; [ $r = 0 ] || { echo "--14f kbal=$kbal kn85=$kn85 kncool=$kncool knbad85=$knbad85 rc=$j/$knbadcool--"; }
+ok "同家族替派不跨收费档、不自动选 -fast：点名 k1 过 85% 或冷却只改派同档兄弟 k1a；只有按量/-fast 兄弟时 balance 不改派、冷却时 fac next --job 也不切去（${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}${k}）" $r

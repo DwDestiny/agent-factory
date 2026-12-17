@@ -1159,7 +1159,12 @@ def choose_engine(root, job, spec, st):
     sib = family_balance()
     if sib:
         return sib
-    alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(excluded), priority=priority,
+    alt_excl = list(excluded)
+    if orig and named_reason and not rework_orig and hard:
+        ofam = places.family(orig)
+        if ofam and ofam not in alt_excl:
+            alt_excl.append(ofam)   # 不兜底到同家族的按量档或 -fast 变体
+    alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(alt_excl), priority=priority,
                       thing=thing, demote_free=sorted(ff), avoid=avoid_fams)
     def remember(chosen):
         if orig and chosen and chosen != orig and not rework_orig:
