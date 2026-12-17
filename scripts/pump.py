@@ -375,7 +375,9 @@ def _check_brief_materials(text, role, path, out):
         if ref in seen:
             continue
         seen.add(ref)
-        out["errors"].append("第 {} 行正文提到 {}，缺对应 材料：{} 行（写 材料：{}；没提交进工作树的 _ref/ 远程带不过去，先提交或改本机派）".format(no, how + " " + ref, ref, ref))
+        what = ref if ref.startswith("_ref/") else (how + " " + ref)
+        hint = "；没提交进工作树的 _ref/ 远程带不过去，先提交或改本机派" if how == "_ref/" else ""
+        out["errors"].append("第 {} 行正文提到 {}，缺对应 材料：{} 行（写 材料：{}{}）".format(no, what, ref, ref, hint))
     # _ref/ 写进了 材料：但那份文件还没进 HEAD：远程克隆里没有，派远程会缺；点名要提交。写了 场所：本机/local 只在本机派，放行
     if tree and reftoks and mat and not _brief_place_local(out.get("place")):
         for no, how, tok in reftoks:
@@ -392,13 +394,13 @@ def _check_brief_materials(text, role, path, out):
 
 
 def _check_brief_criteria(text, role, out):
-    """作者任务书的 ## 判据 只有空话、没有具体命令/期望时拦下；没写 ## 判据 的旧简短任务书不动。"""
+    """作者任务书的判据节（## 判据 / ## 完成判据 / ## 验收判据）只有空话、没有具体命令/期望时拦下；没写判据节的旧简短任务书不动。"""
     if role != "作者":
         return
     lines = text.splitlines()
     start = -1
     for i, line in enumerate(lines):
-        if re.match(r"^#{1,4}\s*判据\s*$", line.strip()):
+        if re.match(r"^#{1,4}\s*[^\n]*判据\s*$", line.strip()):
             start = i; break
     if start < 0:
         return
@@ -409,18 +411,19 @@ def _check_brief_criteria(text, role, out):
         if line.strip():
             sec.append(line.strip())
     if not sec:
-        out["errors"].append("第 {} 行 ## 判据 是空的：写清每条“跑什么命令 → 看到什么结果”".format(start + 1))
+        out["errors"].append("第 {} 行 判据节是空的：写清每条“跑什么命令 → 看到什么结果”".format(start + 1))
         return
     def empty_phrase(s):
         s = re.sub(r"^\s*(?:[-*+]|\d+[.、)])\s*", "", s)
         s = re.sub(r"^[A-Za-z]?\d+\s*(?:\[[^\]]*\])?\s*", "", s)
         s = re.sub(r"^\[[^\]]*\]\s*", "", s)
-        if re.search(r"→|->|=>|`|/|\b(?:pytest|python3?|bash|sh|npm|node|make|curl|go|cargo|git|rg|grep|sed|awk)\b", s):
+        # 正向具体信号（去掉裸斜杠，避免“通过/正常”被误判具体）：箭头、反引号、常见命令、数字、引号期望、ASCII 路径
+        if re.search(r"→|->|=>|`|\d|「[^」]+」|“[^”]+”|\"[^\"]+\"|'[^']+'|[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+|\b(?:pytest|python3?|bash|sh|npm|node|make|curl|go|cargo|git|rg|grep|sed|awk|fac)\b", s):
             return False
-        t = re.sub(r"[\s，,。.;；、:：!！?？]+", "", s)
+        t = re.sub(r"[\s，,。.;；、:：!！?？/]+", "", s)
         if not t:
             return True
-        return bool(re.fullmatch(r"(?:验证|测试|运行|功能|一切|全部|程序|代码|都|均|应该|应|能|会|可以|是|的|和|与|及|并且|且|没问题|无报错|没报错|正常|通过|成功|好|可用|不报错)+", t))
+        return bool(re.search(r"报错|问题|异常|正常|通过|过|成功|可用|跑通|完成|没毛病|\b(?:ok|pass|passed)\b", t, re.I))
     if all(empty_phrase(x) for x in sec):
         out["errors"].append("第 {} 行 ## 判据 只有空话（验证通过/功能正常/无报错），没有具体命令和期望：每条写清“跑什么命令 → 看到什么结果”".format(start + 1))
 

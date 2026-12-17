@@ -92,7 +92,7 @@ o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
 ok "只引未提交 _ref/ 但写了 场所：local：fac add 放行（rc=${r}），local 按本机派算" $a
 rm -rf "$T/r/_tmp/factory/ghref" "$T/r/.factory/queue/ghref" "$T/r/_ref"
 
-# 3. 作者任务书 ## 判据 只有空话拦下；具体命令/期望放行；没写 ## 判据 的旧简短任务书不误伤
+# 3. 作者任务书 判据节 只有空话拦下（覆盖 10+ 常见变体、完成/验收判据标题、带斜杠的“通过/正常”）；具体命令/箭头/数字/引号/路径放行；旧简短任务书不误伤
 cpv="$(python3 - "$H" "$mb" <<'PYGC'
 import os, sys
 H, d = sys.argv[1:3]
@@ -100,15 +100,38 @@ sys.path.insert(0, os.path.join(H, "scripts")); import pump
 p = os.path.join(d, "brief.md")
 def errs(t):
     open(p, "w", encoding="utf-8").write(t); return pump.parse_brief(p)["errors"]
+bad_cases = [
+    ("## 判据", "- 验证通过\n- 功能正常\n- 无报错"),
+    ("## 判据", "- 没有报错"),
+    ("## 判据", "- 没有问题"),
+    ("## 判据", "- 无异常"),
+    ("## 判据", "- 测试都过"),
+    ("## 判据", "- 全部用例通过"),
+    ("## 判据", "- 跑通了"),
+    ("## 判据", "- 自检全过"),
+    ("## 判据", "- 通过/正常"),
+    ("## 完成判据", "- 一切正常可用"),
+    ("## 验收判据", "- 功能跑通没毛病"),
+]
+bad_miss = [f"{h}:{b}" for h, b in bad_cases if not errs(f"角色：作者\n资源：cpu=1 mem=1\n# x\n{h}\n{b}\n")]
+good_cases = [
+    "## 判据\n- A1 [测试] `pytest -q` → 退出 0\n",
+    "## 完成判据\n- 启动接口返回 200\n",
+    "## 验收判据\n- 终端打印“已放行”\n",
+    "## 判据\n- scripts/selfcheck/gates_hard.sh 全过\n",
+    "## 判据\n- 一\n- 二\n",
+]
+good_hit = [g.strip() for g in good_cases if errs("角色：作者\n资源：cpu=1 mem=1\n# x\n" + g)]
 a = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n## 判据\n- 验证通过\n- 功能正常\n- 无报错\n")
-b = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n## 判据\n- A1 [测试] `pytest -q` → 退出 0\n")
 c = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n")
-print("a=%d b=%d c=%d" % (len(a), len(b), len(c)))
+print("a=%d miss=%d hit=%d c=%d" % (len(a), len(bad_miss), len(good_hit), len(c)))
+if bad_miss: print("MISS=" + "|".join(bad_miss))
+if good_hit: print("HIT=" + "|".join(good_hit))
 print("A=" + "|".join(a))
 PYGC
 )"
-has "$cpv" 'a=1 b=0 c=0' && has "$cpv" '只有空话' && has "$cpv" '没有具体命令'; r=$?
-ok "任务书 ## 判据 只有“验证通过/功能正常/无报错”这类空话被拦下，具体命令和期望放行，旧简短任务书不误伤 $cpv" $r
+has "$cpv" 'a=1 miss=0 hit=0 c=0' && has "$cpv" '只有空话' && has "$cpv" '没有具体命令'; r=$?
+ok "任务书 判据节（含完成/验收判据）拦住 11 种常见空话和“通过/正常”，具体命令/数字/引号/路径和旧简短任务书放行 $cpv" $r
 
 # 4. 引擎行只写名字没理由：fac add 打醒目警告，明说点名未生效、工厂自动选人、让补理由
 mkdir -p "$T/r/_tmp/factory/ghwarn"; printf '角色：调研\n引擎：pi\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n# 查\n' > "$T/r/_tmp/factory/ghwarn/brief.md"
@@ -145,9 +168,13 @@ printf '看了全部\n结论：YES\n后面还有正文\n' > "$FMT/out-enga/stdou
 o4="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"; e=$?
 o4v="$(cd "$T/r" && bash "$F" result ghfmt 2>/dev/null | cut -f2)"
 has "$o4" '报告格式不对' && has "$o4" '写歪了' && has "$o4" '还有正文' && [ "$o4v" = 判不了 ]; f=$?
-[ "$r" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$r3" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ]; r=$?
-[ "$r" = 0 ] || { echo "--ghfmt r=$r a=$a b=$b c=$c d=$d r3=$r3 e=$e f=$f--"; printf '%s\n' "$o" "$o2" "$o3" "$o4"; }
-ok "round_result 对缺结论行/结论行写歪/结论行后还有正文的审查报告给出格式错误说明（缺什么、最后一行该写 YES/NO/判不了），写对了不打扰" $r
+printf '证据目录：_tmp/evidence/\n' > "$FMT/brief.run.md"; printf 'VERIFIED\n' > "$FMT/accept.tsv"
+printf '已验收，结论写入 verdict\n' > "$FMT/out-enga/stdout.txt"
+o5="$(cd "$T/r" && bash "$F" result ghfmt 2>&1)"
+! has "$o5" '报告格式不对'; g5=$?
+[ "$r" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ] && [ "$r3" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ] && [ "$g5" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--ghfmt r=$r a=$a b=$b c=$c d=$d r3=$r3 e=$e f=$f g5=$g5--"; printf '%s\n' "$o" "$o2" "$o3" "$o4" "$o5"; }
+ok "round_result 对缺结论行/结论行写歪/结论行后还有正文的审查报告给出格式错误说明，写对了或验收已落 accept.tsv 时不误报" $r
 rm -rf "$FMT"
 
 # 7. 主桶文字总量 ≤ 38000 字节（和 text.sh 同一算法）

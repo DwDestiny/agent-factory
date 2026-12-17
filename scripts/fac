@@ -492,9 +492,10 @@ round_result() { local tok o r l v="" lt raw="" last nonlast; tok="$(cat "$FD/$1
           [ -n "$l" ] || ! grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null || l="$(prose "$o/stdout.txt" | tr -d '*`#\r' | sed 's/^[ 	]*-[ 	]*//' | vwords /dev/stdin | tr '\n' ' ')"
           case "$l" in ''|结论*) ;; *) case "$(vworst "$l")" in VERIFIED) v=YES;; NOT_VERIFIED) v=NO;; *) v=判不了;; esac;; esac;; esac; fi
       [ "$nonlast" = 1 ] && v=判不了   # 结论行不是独立末行：不算数，也不让验收的正文兜底把它改成 YES
-      # 报告缺结论行或结论行写歪了：说清缺什么、最后一行该怎么写（泵和 fac result 都从这里拿）
+      # 报告缺结论行或结论行写歪了：说清缺什么、最后一行该怎么写（泵和 fac result 都从这里拿）；验收活已写进 accept.tsv 时不误报
       case "$v" in ''|判不了)
-        if [ -z "$raw" ]; then echo "报告格式不对（$1）：缺少独立末行的结论行。最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在报告里没有“结论：”一行）" >&2
+        if [ -z "$raw" ] && grep -q '^证据目录：_tmp/evidence/' "$FD/$1/brief.run.md" 2>/dev/null && [ -s "$FD/$1/accept.tsv" ]; then :
+        elif [ -z "$raw" ]; then echo "报告格式不对（$1）：缺少独立末行的结论行。最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在报告里没有“结论：”一行）" >&2
         elif [ "$nonlast" = 1 ]; then echo "报告格式不对（$1）：结论行写歪了，结论行后面还有正文（或不在最后一行）；最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在写的是“${raw}”）" >&2
         else case "$raw" in 结论：YES|结论:YES|结论：NO|结论:NO|结论：判不了|结论:判不了|结论：VERIFIED|结论:VERIFIED|结论：NOT_VERIFIED|结论:NOT_VERIFIED|结论：INCONCLUSIVE|结论:INCONCLUSIVE) ;; *)
           echo "报告格式不对（$1）：结论行写歪了，最后一行只写“结论：YES”“结论：NO”或“结论：判不了”（现在写的是“${raw}”）" >&2;; esac; fi;; esac; }
