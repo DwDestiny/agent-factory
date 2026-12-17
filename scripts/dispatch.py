@@ -851,8 +851,22 @@ def width_info(root, queued=0, running=0, unread=0, full=False):
             "message": "不放新活：宽度 {}，{}".format(lim_show, why_show)}
 
 
-def width_why(root, queued=0, running=0, unread=0, full=False):
-    """兼容旧调用：返回带两格缩进的一行；宽窄判断和新 status 用同一份 width_info。"""
+def width_why(root, queued=None, running=None, unread=None, full=False):
+    """兼容旧调用：返回带两格缩进的一行；宽窄判断和新 status 用同一份 width_info。
+    没给队列/在跑/未读数时按项目此刻状态算（和 cmd_status 的 project_summary 同一处）。"""
+    if queued is None or running is None or unread is None:
+        try:
+            s = project_summary(root, read_shares())
+            if queued is None:
+                queued = s["queued"]
+            if running is None:
+                running = s["running"]
+            if unread is None:
+                unread = s["unread"]
+        except Exception:
+            queued = 0 if queued is None else queued
+            running = 0 if running is None else running
+            unread = 0 if unread is None else unread
     info = width_info(root, queued, running, unread, full)
     return ["  " + info["message"]] if info else []
 
