@@ -215,8 +215,8 @@ def setup_script(rid, plan):
 def run_script(rid, cmd):
     return "\n".join([
         head(rid), "cd \"$RD/src\" || exit 127", "[ -f \"$RD/env.sh\" ] && . \"$RD/env.sh\"", decode("CMD", cmd),
-        'SID=""; command -v setsid >/dev/null 2>&1 && SID=setsid',
-        '$SID sh -c "$CMD" < /dev/null &', "pid=$!", "echo \"$pid\" > \"$RD/run.pid\"; rm -f \"$RD/run.rc\" \"$RD/run.drop\"",
+        'if command -v setsid >/dev/null 2>&1; then setsid sh -c "$CMD" < /dev/null & elif command -v python3 >/dev/null 2>&1; then python3 -c "import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])" sh -c "$CMD" < /dev/null & else sh -c "$CMD" < /dev/null & fi',
+        "pid=$!", "echo \"$pid\" > \"$RD/run.pid\"; rm -f \"$RD/run.rc\" \"$RD/run.drop\"",
         "# 看门狗：这条连接没了（父进程换了）就停掉它，不留远程孤儿；先写 run.drop，防止被看门狗 TERM 后的 143 误写成命令正常退出的 run.rc",
         'p0="$PPID"',
         "( while kill -0 \"$pid\" 2>/dev/null; do [ \"$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')\" = \"$p0\" ] || { : > \"$RD/run.drop\"; kill -s TERM -- \"-$pid\" 2>/dev/null || kill -s TERM \"$pid\" 2>/dev/null; break; }; sleep 2; done ) &",
@@ -229,10 +229,10 @@ def kill_script(rid):
         "case \"$pid\" in ''|*[!0-9]*) exit 0;; esac",
         "kids() { ps -eo pid=,ppid= 2>/dev/null | awk -v p=\"$1\" '$2==p{print $1}'; }",
         "tree() { for c in $(kids \"$1\"); do tree \"$c\"; done; printf '%s\\n' \"$1\"; }",
-        "list=\"$(tree \"$pid\")\"", "[ -n \"$list\" ] || exit 0",
-        "for p in $list; do kill -s TERM -- \"-$p\" 2>/dev/null; kill -s TERM \"$p\" 2>/dev/null; done",
-        "i=0; while [ \"$i\" -lt 20 ]; do left=0; for p in $list; do kill -0 \"$p\" 2>/dev/null && left=1; done; [ \"$left\" = 0 ] && break; sleep 0.25; i=$((i+1)); done",
-        "for p in $list; do kill -0 \"$p\" 2>/dev/null && { kill -s KILL -- \"-$p\" 2>/dev/null; kill -s KILL \"$p\" 2>/dev/null; }; done",
+        "list=\"$(tree \"$pid\")\"",
+        "kill -s TERM -- \"-$pid\" 2>/dev/null; for p in $list; do kill -s TERM -- \"-$p\" 2>/dev/null; kill -s TERM \"$p\" 2>/dev/null; done",
+        "i=0; while [ \"$i\" -lt 20 ]; do left=0; kill -0 -- \"-$pid\" 2>/dev/null && left=1; for p in $list; do kill -0 \"$p\" 2>/dev/null && left=1; done; [ \"$left\" = 0 ] && break; sleep 0.25; i=$((i+1)); done",
+        "kill -s KILL -- \"-$pid\" 2>/dev/null; for p in $list; do kill -0 \"$p\" 2>/dev/null && { kill -s KILL -- \"-$p\" 2>/dev/null; kill -s KILL \"$p\" 2>/dev/null; }; done",
         "rm -f \"$RD/run.pid\""])
 
 

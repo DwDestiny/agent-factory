@@ -16,7 +16,7 @@ rc=0; say=""
 submit_form() {   # $1 PASS/FAIL $2 why：用真 form 交结果表（forms.py 核），有判据就逐条记
   local st="$1" why="$2" aid kind
   mkdir -p "$wt/_tmp/evidence"; echo 步骤 > "$wt/_tmp/evidence/1.txt"
-  for aid in $(grep -E '^(- )?A[1-9][0-9]* \[[^]]+\] ' "$brf" | sed -n 's/^\(- \)\?\(A[0-9]*\) .*/\2/p'); do
+  for aid in $(grep -E '^(- )?A[1-9][0-9]* \[[^]]+\] ' "$brf" | sed -n 's/^- //; s/^\(A[0-9]*\) .*/\1/p'); do
     kind="$(grep -E "^(- )?$aid \[[^]]+\]" "$brf" | sed -n 's/^.*\[\([^]]*\)\].*/\1/p' | head -1)"
     if [ "$kind" = "测试" ]; then
       if [ "$st" = PASS ]; then ( cd "$wt" && form check "$aid" -- true >/dev/null 2>&1 ); else ( cd "$wt" && form check "$aid" -- false >/dev/null 2>&1 ); fi
