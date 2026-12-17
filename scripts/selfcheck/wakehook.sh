@@ -102,6 +102,16 @@ wait "$PB" 2>/dev/null; rb=$?
 [ "$wa$wj$wb$ra$kept$rb" = 000000 ] && [ ! -e "$WP/.factory/pump/listener.json" ]; rc3=$?
 ok "监听重叠·先起后退的 wait 进程不误删后来者的 listener.json（先退后文件仍是后者的），后一个正常退出才清掉" $rc3
 
+# 1d. kill -TERM 停泵也走 finally 清理 listener.json
+reset_wp; qbrief jterm
+FAC_PUMP_POLL=0.1 bash "$F" pump 5 > "$T/wk-pump-term.out" 2>&1 &
+PT=$!
+waitfor 'listener_is "$WP" "$PT" pump' 60; wt=$?
+kill -TERM "$PT" 2>/dev/null
+wait "$PT" 2>/dev/null; rt=$?
+[ "$wt" = 0 ] && [ ! -e "$WP/.factory/pump/listener.json" ]; rc1d=$?
+ok "监听清理·kill -TERM 停 pump 也清掉自己的 listener.json" $rc1d
+
 # 2. fac hook stop：非工厂、空工厂放行；排队/在跑/未读拦下；真监听放行；防死循环；plain 退出码
 payload_cwd > "$T/wk-payload.json"
 PL="$(cat "$T/wk-payload.json")"
@@ -131,7 +141,7 @@ assert set(d)=={"decision","reason"}, d
 assert d["decision"]=="continue", d
 r=d["reason"]
 assert "在跑 0 件" in r and "排队 1 件" in r and "未读叫醒 0 条" in r, r
-assert "没有活着的 fac pump 监听" in r and "./fac pump 55" in r and "&" in r, r
+assert "没有活着的 fac pump 监听" in r and "./fac pump 55" in r and "后台任务" in r and "nohup" not in r and "&" not in r, r
 PY
 vqa=$?
 stop_run claude "$PL"; qc=$?
@@ -141,7 +151,7 @@ d=json.load(open(sys.argv[1],encoding="utf-8"))
 assert set(d)=={"decision","reason"}, d
 assert d["decision"]=="block", d
 r=d["reason"]
-assert "在跑 0 件" in r and "排队 1 件" in r and "未读叫醒 0 条" in r and "./fac pump 55" in r, r
+assert "在跑 0 件" in r and "排队 1 件" in r and "未读叫醒 0 条" in r and "./fac pump 55" in r and "后台任务" in r and "nohup" not in r and "&" not in r, r
 PY
 vqc=$?
 cmp -s "$WP/.factory/pump/state.json" "$T/wk-state.bak" && cmp -s "$WP/.factory/pump/events.read" "$T/wk-read.bak"; ro=$?
@@ -268,20 +278,57 @@ has "$po2" "正常"; x11=$?
 [ "$t1$t2$t3$t4$t5$t6$t7$t8$t9" = 000000000 ] && [ "$x1" = "{}" ] && [ "$x2" = "{}" ] && [ "$x3" = "{}" ] && [ "$x4$x6$x7$x8$x9$x10$x11" = 0000000 ] && [ "$t10" = 2 ] && [ "$t11" = 0 ]; rc10=$?
 ok "Stop 钩子·防死循环：agy 的 continuationActive/非 NO_TOOL_CALL 终止原因、claude 的 stop_hook_active 立即放行；NO_TOOL_CALL、空/坏 payload 照常检查；子目录能向上找到根；plain 触发退 2 无问题退 0" $rc10
 
+# 2b. terminationReason 为 null / 空串时不当成用户中断，仍照常检查
+reset_wp; qbrief jnull
+P_NULL="$(python3 -c 'import json,sys; print(json.dumps({"cwd":sys.argv[1],"terminationReason":None}))' "$WP")"
+P_EMPTY="$(python3 -c 'import json,sys; print(json.dumps({"cwd":sys.argv[1],"terminationReason":""}))' "$WP")"
+stop_run agy "$P_NULL"; n1=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue", d
+PY
+nv1=$?
+stop_run agy "$P_EMPTY"; n2=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue", d
+PY
+nv2=$?
+[ "$n1$nv1$n2$nv2" = 0000 ]; rc10b=$?
+ok "Stop 钩子·agy 的 terminationReason 为 null 或空串时仍按队列失联拦下（只有非空且不是 NO_TOOL_CALL 才放行）" $rc10b
+
+# 2c. payload 的 cwd 找不到项目根（目录已删等）时退回当前工作目录再找
+reset_wp; qbrief jcwd
+P_GONE="$(python3 -c 'import json; print(json.dumps({"cwd":"/nonexistent-wakehook-cwd"}))')"
+(cd "$WP" && printf '%s' "$P_GONE" | bash "$F" hook stop --format agy > "$T/wk-stop.out" 2>&1); c1=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+cv1=$?
+(cd "$NF" && printf '%s' "$P_GONE" | bash "$F" hook stop --format agy > "$T/wk-stop.out" 2>&1); c2=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d=={}, d
+PY
+cv2=$?
+[ "$c1$cv1$c2$cv2" = 0000 ]; rc10c=$?
+ok "Stop 钩子·payload 的 cwd 不存在或找不到项目根时退回当前工作目录（项目里照常拦下，非工厂目录放行 {}）" $rc10c
+
 # 3. install / uninstall / status：隔离路径、空文件和已有配置、幂等、保留其它字段、不打印敏感内容
 AGF="$T/agy-hooks.json"; CLF="$T/claude-settings.json"
 hookcfg() { FAC_AGY_HOOKS_FILE="$AGF" FAC_CLAUDE_SETTINGS_FILE="$CLF" bash "$F" hook "$@"; }
 : > "$AGF"; : > "$CLF"
 outi="$(hookcfg install 2>&1)"; ri=$?
 python3 - "$AGF" "$CLF" "$H/scripts/fac" <<'PY'
-import json,os,sys
+import json,os,shlex,sys
 agf,clf,fac=sys.argv[1],sys.argv[2],os.path.realpath(sys.argv[3])
 aj=json.load(open(agf,encoding="utf-8"))
 assert set(aj)=={"fac-wake-guard"}, aj
 g=aj["fac-wake-guard"]
 assert isinstance(g,dict) and set(g)=={"Stop"}, g
 st=g["Stop"]
-assert isinstance(st,list) and len(st)==1 and st[0]=={"type":"command","command":fac+" hook stop --format agy","timeout":10}, st
+assert isinstance(st,list) and len(st)==1 and st[0]=={"type":"command","command":shlex.quote(fac)+" hook stop --format agy","timeout":10}, st
 cj=json.load(open(clf,encoding="utf-8"))
 assert set(cj)=={"hooks"}, cj
 hk=cj["hooks"]
@@ -289,7 +336,7 @@ assert set(hk)=={"Stop"} and isinstance(hk["Stop"],list) and len(hk["Stop"])==1,
 grp=hk["Stop"][0]
 assert isinstance(grp,dict) and isinstance(grp.get("hooks"),list) and len(grp["hooks"])==1, grp
 h=grp["hooks"][0]
-assert h=={"type":"command","command":fac+" hook stop --format claude","timeout":10}, h
+assert h=={"type":"command","command":shlex.quote(fac)+" hook stop --format claude","timeout":10}, h
 PY
 vempty=$?
 cp "$AGF" "$T/wk-agy1"; cp "$CLF" "$T/wk-cl1"
@@ -310,11 +357,11 @@ json.dump(claude,open(sys.argv[2],"w",encoding="utf-8"))
 PY
 outf="$(hookcfg install 2>&1)"; rfi=$?
 python3 - "$AGF" "$CLF" "$H/scripts/fac" <<'PY'
-import json,os,sys
+import json,os,shlex,sys
 agf,clf,fac=sys.argv[1],sys.argv[2],os.path.realpath(sys.argv[3])
 aj=json.load(open(agf,encoding="utf-8"))
 assert aj["theme"]=="x" and aj["other-hook"]["Stop"][0]["command"]=="echo keep", aj
-assert aj["fac-wake-guard"]["Stop"][0]["command"]==fac+" hook stop --format agy", aj
+assert aj["fac-wake-guard"]["Stop"][0]["command"]==shlex.quote(fac)+" hook stop --format agy", aj
 cj=json.load(open(clf,encoding="utf-8"))
 assert cj["theme"]=="dark" and cj["env"]["SECRET"]=="do-not-print-me" and cj["other"]==1, cj
 assert cj["permissions"]=={"allow":["x"]}, cj
@@ -324,14 +371,14 @@ cmds=[]
 for g in st:
     for h in g.get("hooks",[]):
         cmds.append(h.get("command"))
-assert "echo existing" in cmds and cmds.count(fac+" hook stop --format claude")==1, cmds
+assert "echo existing" in cmds and cmds.count(shlex.quote(fac)+" hook stop --format claude")==1, cmds
 PY
 vfix=$?
 stfi="$(hookcfg status --root "$WP" 2>&1)"; rsfi=$?
 has "$stfi" "Antigravity 钩子（${AGF}）：已安装" && has "$stfi" "Claude 钩子（${CLF}）：已安装" && ! has "$stfi" "do-not-print-me" && ! has "$outf" "do-not-print-me" && ! has "$outi" "do-not-print-me"; sec=$?
 outf2="$(hookcfg install 2>&1)"; rfi2=$?
 python3 - "$AGF" "$CLF" "$H/scripts/fac" <<'PY'
-import json,os,sys
+import json,os,shlex,sys
 agf,clf,fac=sys.argv[1],sys.argv[2],os.path.realpath(sys.argv[3])
 aj=json.load(open(agf,encoding="utf-8"))
 assert len(aj["other-hook"]["Stop"])==1 and len(aj["fac-wake-guard"]["Stop"])==1, aj
@@ -340,7 +387,7 @@ cmds=[]
 for g in cj["hooks"]["Stop"]:
     for h in g.get("hooks",[]):
         cmds.append(h.get("command"))
-assert cmds.count("echo existing")==1 and cmds.count(fac+" hook stop --format claude")==1, cmds
+assert cmds.count("echo existing")==1 and cmds.count(shlex.quote(fac)+" hook stop --format claude")==1, cmds
 assert len(cj["hooks"]["PreToolUse"])==1 and cj["env"]["SECRET"]=="do-not-print-me", cj
 PY
 vfix2=$?
@@ -388,6 +435,19 @@ hookcfg install --uninstall --target agy >/dev/null 2>&1; rt2=$?
 [ "$ru$vu$ru2$vu2$su$rt1$vt$rt2" = 00000000 ]; rc13=$?
 ok "钩子卸载·--uninstall 只删自己保留别的钩子和全部配置字段（agy 只删顶层键、claude 只摘标识命令），--target 单边生效，status 随后报未安装" $rc13
 
+# 3b. status 发现入口路径不存在（工作树被删、路径带空格引号）时提示重装
+python3 - "$AGF" "$CLF" <<'PY'
+import json,sys
+json.dump({"fac-wake-guard":{"Stop":[{"type":"command","command":"'/no such dir/scripts/fac' hook stop --format agy","timeout":10}]}},
+          open(sys.argv[1],"w",encoding="utf-8"))
+json.dump({"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"'/no such dir/scripts/fac' hook stop --format claude","timeout":10}]}]}},
+          open(sys.argv[2],"w",encoding="utf-8"))
+PY
+stm="$(hookcfg status --root "$WP" 2>&1)"; rsm=$?
+[ "$(printf '%s\n' "$stm" | grep -c '入口不存在')" = 2 ] && has "$stm" "fac hook install" && ! has "$stm" "do-not-print-me"; sm=$?
+[ "$rsm$sm" = 00 ]; rc13b=$?
+ok "钩子状态·已安装但入口路径不存在时两项都提示入口不存在并请重新 fac hook install，不泄漏配置" $rc13b
+
 # 4. 看板无人接听告警：宽限期默认 300 秒不催新活；FAC_UNATTENDED_S=0 有排队/未读即告警；挂上真监听后消失
 mkdir -p "$CF/dispatch"
 python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$WP" > "$CF/dispatch/projects"
@@ -428,3 +488,8 @@ orph="$(python3 "$H/scripts/orphans.py" "$H" 2>&1)"; orc=$?
 port="$(cd "$H" && python3 scripts/portability.py 2>&1)"; prc=$?
 [ "$orc$prc" = 00 ] && [ -z "$orph" ] && [ -z "$port" ]; rc17=$?
 ok "静态护栏·scripts/orphans.py 0 孤儿、scripts/portability.py 0 报错" $rc17
+
+hout="$(bash "$F" help 2>&1)"; hrc=$?
+has "$hout" "fac hook stop|status|install"; hh=$?
+[ "$hrc$hh" = 00 ]; rc18=$?
+ok "fac help·列出 fac hook 入口" $rc18
