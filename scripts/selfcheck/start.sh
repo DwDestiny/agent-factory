@@ -369,3 +369,19 @@ grep -q '任务书失败\|换个活名' "$T/a16.2"; b=$?
 [ $a = 0 ] && [ $b = 1 ] && grep -q '另一个 fac start 在盯着' "$T/a16.2" && [ "$(git log --format=%s origin/main | grep -c '开工试跑')" = 1 ] && [ ! -e _tmp/factory/start-trial.attempt ]; r=$?
 [ $r = 0 ] || { echo "--a16 a=$a b=$b--"; cat "$T/a16.1" "$T/a16.2"; git log --format=%s origin/main | head; ls _tmp/factory; }
 ok "A10 试跑还在走时再敲：等着、接着看同一件，头一个被停掉也接得上，只合一次" $r
+
+# 试跑不受“等主控处理到 3 件”的宽度刹车拦：造 3 条普通未读事件，fac start 的 P6 照样跑通并合并
+# 负向核对：试跑作者也算宽度位时，宽度 limit=0 会把它挂起，P6 到超时还停在“写”，这条红
+np a17; mkdir -p .factory; addgoal; addvers; addland; addverify
+git add -A; git commit -qm setup; git push -q origin HEAD:main; git fetch -q origin
+mkdir -p .factory/pump
+python3 - "$PWD/.factory/pump/events.jsonl" <<'PY'
+import json,sys
+with open(sys.argv[1],"w",encoding="utf-8") as f:
+    for i in (1,2,3):
+        f.write(json.dumps({"id":i,"t":"2026-12-16T00:00:0%dZ"%i,"job":"oldj%d"%i,"reason":"普通未读","action":"留着等主控看"},ensure_ascii=False)+"\n")
+PY
+runf env FAC_ENGINES='waga wagb' FAC_START_P6_TMO=20 bash "$F" start --json > "$T/a17.out" 2>&1; a=$?
+has "$(jget "$T/a17.out" P6)" 'passed' && has "$(jnext "$T/a17.out")" '' && grep -q 'factory-start-trial' _tmp/factory/landed.tsv 2>/dev/null && git log -1 --format=%s origin/main | grep -q '开工试跑'; b=$?
+[ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a17 a=$a b=$b--"; cat "$T/a17.out"; cat _tmp/factory/landed.tsv 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
+ok "A17 已有 3 条普通未读事件：试跑活不被宽度刹车拦住，fac start 的 P6 照常跑通并合并" $r

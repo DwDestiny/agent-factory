@@ -1858,7 +1858,7 @@ def running_flow_specs(root, st, leases):
 
 
 def remind_territory_once(root, st, spec):
-    if spec.get("territory_written") or not flow.width_counts(spec):
+    if spec.get("territory_written") or not width_counts(spec):
         return
     key = brief_hash(spec.get("text") or read_text(spec.get("brief", "")))
     rem = st.setdefault("flow_reminded", {})
@@ -1869,10 +1869,15 @@ def remind_territory_once(root, st, spec):
     print("提醒：{} 没写地盘，不参与互斥；补一行 地盘：<目录或通配>".format(job), flush=True)
 
 
+def width_counts(spec):
+    """这件占不占宽度位、受不受宽度刹车拦。开工自己的活（试跑及其审查、验收）不算宽，也不被等主控处理的 3 件刹车拦住。"""
+    return flow.width_counts(spec) and not startmod.self_job((spec or {}).get("name", ""))
+
+
 def flow_active_projects(root, running):
     """各项目正占着几个工位。本项目按能还原类型的 running 算（返工、验收、审查不占宽度位）；别的项目只能看占用账，保守按一件一位。"""
     proj = project_name(root)
-    counts = {proj: sum(1 for x in running if flow.width_counts(x))}
+    counts = {proj: sum(1 for x in running if width_counts(x))}
     for lease in placing.active_leases(placing.read_leases()):
         other = lease.get("project") or ""
         if other and other != proj and lease.get("kind") != "build":
@@ -1883,7 +1888,7 @@ def flow_active_projects(root, running):
 def flow_dispatch_context(root, st, rows):
     """这一轮的新派工口径：在跑件、宽度、刹车。state.json 的 width 只写 limit/why 两键，fac dispatch status 由后续件展示。"""
     leases = active_project_leases(root)
-    running = running_flow_specs(root, st, leases)
+    running = [r for r in running_flow_specs(root, st, leases) if not startmod.self_job(r.get("name", ""))]
     # 开工自己的活（P6 试跑和它的审查、验收）不计进“等主控处理的件”：它们是主控正跑 fac start 要派的。上一回试跑留下的没读事件要是算上，
     # 满 3 件就刹车、不放新活，下一回试跑起不来，开工流程就卡死在 P6
     ready = [r["job"] for r in ready_rows(root) if not startmod.self_job(r.get("job", ""))]
@@ -2012,7 +2017,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         blocked_by = territory_block(spec, running)
         if blocked_by:
             return "waiting", "地盘和在跑的 {} 重叠".format(blocked_by)
-        if flow.width_counts(spec) and flow_ctx is not None and flow_ctx.get("left", 0) <= 0:
+        if width_counts(spec) and flow_ctx is not None and flow_ctx.get("left", 0) <= 0:
             why = (flow_ctx.get("decision") or {}).get("why") or "宽度到顶，或在跑的地盘已占满这波"
             return "waiting", "宽度：{}".format(why)
     eng = choose_engine(root, job, spec, st)
@@ -2051,7 +2056,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         inflight.add(job)
         if flow.enabled() and flow_ctx is not None:
             flow_ctx.setdefault("running", []).append(spec)   # 同一轮后面那件马上看到它的地盘，不等下一轮占用账
-            if flow.width_counts(spec):
+            if width_counts(spec):
                 flow_ctx["left"] = max(0, int(flow_ctx.get("left", 0)) - 1)
         return "launched", ""
     return "skip", ""
