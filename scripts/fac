@@ -34,6 +34,7 @@ update|version) exec bash "$HERE/update.sh" "$@";;
 types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
+hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
 ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增子命令不用改这里
   udir="$HERE/ui"; usub="${2:-}"
   ui_list() {

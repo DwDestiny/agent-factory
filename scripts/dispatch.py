@@ -864,6 +864,10 @@ def today_engine_counts(extra_root=""):
 
 
 def cmd_status(root=""):
+    try:
+        import hook   # scripts/hook.py：监听判活和无人接听告警（按需进口，旧版脚本副本没有它也不影响其它命令）
+    except Exception:
+        hook = None
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     alive = dispatch_alive()
@@ -885,6 +889,8 @@ def cmd_status(root=""):
             print(x)
         for x in width_why(r):
             print(x)
+        if hook is not None and hook.unattended(r):
+            print("无人接听：有在跑/排队或未读叫醒，但没挂 fac pump 监听")
     rows = enginefault.status_rows()
     if rows:
         print("工人故障冷却：{}".format("；".join(rows)))
