@@ -204,6 +204,176 @@ def is_utf8(path):
     return True
 
 
+def _brief_repo(path):
+    """任务书所在仓库根：从任务书往上找 .git；找不到再用当前目录（临时目录里直接调 parse_brief 的没有就不认分支）。"""
+    d = os.path.dirname(os.path.abspath(path))
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        p = os.path.dirname(d)
+        if p == d:
+            break
+        d = p
+    c = os.getcwd()
+    while True:
+        if os.path.exists(os.path.join(c, ".git")):
+            return c
+        p = os.path.dirname(c)
+        if p == c:
+            break
+        c = p
+    return ""
+
+
+def _brief_material_text(text):
+    """任务书里写明的“材料：”一段（和 placing.mat_split 同一种边界，只取原字）。"""
+    out, on = [], False
+    for line in text.splitlines():
+        if re.match(r"^[ \t]*([-*][ \t]+)?(?:\*\*)?材料(?:\*\*)?[：:]", line):
+            on = True; out.append(line); continue
+        if on and (re.match(r"^(?:[ \t]*$|[ \t]*#|[ \t]*```|[ \t]*(?:\*\*)?[\u4e00-\u9fff]{1,8}(?:\*\*)?[：:])", line)):
+            on = False
+        if on:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _brief_git_mentions(line):
+    """一行里 git archive <分支> 和 git show <分支>: 写的分支/引用（本地认不认得由调用方查）。"""
+    hits = []
+    for m in re.finditer(r"\bgit\b", line):
+        toks = []
+        for t in re.findall(r"[^\s`'\"<>|;()，,。]+", line[m.end():]):
+            if t in ("&&", "||"):
+                break
+            toks.append(t.rstrip(".,;:!?'\"`）)]}"))
+        i = 0
+        while i < len(toks) and toks[i].startswith("-"):
+            if toks[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"):
+                i += 2
+            else:
+                i += 1
+        if i >= len(toks):
+            continue
+        sub = toks[i]; i += 1
+        if sub == "archive":
+            while i < len(toks) and toks[i].startswith("-"):
+                i += 1
+            if i < len(toks):
+                hits.append(("git archive", toks[i]))
+        elif sub == "show":
+            while i < len(toks):
+                t = toks[i]; i += 1
+                if t.startswith("-"):
+                    continue
+                if ":" in t:
+                    hits.append(("git show", t.split(":", 1)[0]))
+                break
+    return hits
+
+
+def _brief_ref_known(root, ref):
+    if not root or not ref or "$" in ref or "<" in ref:
+        return False
+    try:
+        p = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "-q", ref + "^{commit}"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, stdin=subprocess.DEVNULL)
+        return p.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _brief_body_for_material(text):
+    """去掉“材料：”整段后的正文（行号保持：材料段的行换成空行）。"""
+    out, on = [], False
+    for line in text.splitlines():
+        if re.match(r"^[ \t]*([-*][ \t]+)?(?:\*\*)?材料(?:\*\*)?[：:]", line):
+            on = True; out.append(""); continue
+        if on and (re.match(r"^(?:[ \t]*$|[ \t]*#|[ \t]*```|[ \t]*(?:\*\*)?[\u4e00-\u9fff]{1,8}(?:\*\*)?[：:])", line)):
+            on = False
+        out.append("" if on else line)
+    return out
+
+
+def _check_brief_materials(text, role, path, out):
+    """作者任务书正文引用了本地分支或 _ref/，缺对应“材料：”就拦，点名缺哪条。只对作者查（验收、审查任务书引上轮材料不算要带材料）。"""
+    if role != "作者":
+        return
+    body = _brief_body_for_material(text)
+    mat = _brief_material_text(text)
+    root = ""
+    missing = []
+    for no, line in enumerate(body, 1):
+        for how, ref in _brief_git_mentions(line):
+            if not root:
+                root = _brief_repo(path)
+            if not _brief_ref_known(root, ref):
+                continue
+            if not re.search(r"(?<![A-Za-z0-9._/-])" + re.escape(ref) + r"(?![A-Za-z0-9._/-])", mat):
+                missing.append((no, how, ref))
+    reftoks = []
+    for no, line in enumerate(body, 1):
+        for m in re.finditer(r"(?<![A-Za-z0-9_.-])(_ref/[^\s`'\"<>|;()，,。]*)", line):
+            tok = m.group(1).rstrip(".,;:!?'\"`）)]}")
+            if tok not in [x[2] for x in reftoks]:
+                reftoks.append((no, "_ref/", tok))
+    for no, how, tok in reftoks:
+        if tok not in mat and "_ref/" not in mat:
+            missing.append((no, how, tok))
+    seen = set()
+    for no, how, ref in missing:
+        if ref in seen:
+            continue
+        seen.add(ref)
+        out["errors"].append("第 {} 行正文提到 {}，缺对应 材料：{} 行（写 材料：{}；没提交进工作树的 _ref/ 远程带不过去，先提交或改本机派）".format(no, how + " " + ref, ref, ref))
+    # _ref/ 写进了 材料：但那份文件还没进 Git：远程克隆里没有，派远程会缺；点名要提交
+    if root and reftoks and mat:
+        for no, how, tok in reftoks:
+            p = os.path.join(root, tok)
+            if os.path.exists(p):
+                try:
+                    r = subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", "--", tok],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, stdin=subprocess.DEVNULL)
+                    if r.returncode != 0:
+                        out["errors"].append("第 {} 行用到的 {} 还没提交进工作树：远程派工带不过去，先提交 _ref/ 或改成只在本机派（写 场所：本机）".format(no, tok))
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+
+def _check_brief_criteria(text, role, out):
+    """作者任务书的 ## 判据 只有空话、没有具体命令/期望时拦下；没写 ## 判据 的旧简短任务书不动。"""
+    if role != "作者":
+        return
+    lines = text.splitlines()
+    start = -1
+    for i, line in enumerate(lines):
+        if re.match(r"^#{1,4}\s*判据\s*$", line.strip()):
+            start = i; break
+    if start < 0:
+        return
+    sec = []
+    for line in lines[start + 1:]:
+        if re.match(r"^#{1,4}\s+\S", line.strip()):
+            break
+        if line.strip():
+            sec.append(line.strip())
+    if not sec:
+        out["errors"].append("第 {} 行 ## 判据 是空的：写清每条“跑什么命令 → 看到什么结果”".format(start + 1))
+        return
+    def empty_phrase(s):
+        s = re.sub(r"^\s*(?:[-*+]|\d+[.、)])\s*", "", s)
+        s = re.sub(r"^[A-Za-z]?\d+\s*(?:\[[^\]]*\])?\s*", "", s)
+        s = re.sub(r"^\[[^\]]*\]\s*", "", s)
+        if re.search(r"→|->|=>|`|/|\b(?:pytest|python3?|bash|sh|npm|node|make|curl|go|cargo|git|rg|grep|sed|awk)\b", s):
+            return False
+        t = re.sub(r"[\s，,。.;；、:：!！?？]+", "", s)
+        if not t:
+            return True
+        return bool(re.fullmatch(r"(?:验证|测试|运行|功能|一切|全部|程序|代码|都|均|应该|应|能|会|可以|是|的|和|与|及|并且|且|没问题|无报错|没报错|正常|通过|成功|好|可用|不报错)+", t))
+    if all(empty_phrase(x) for x in sec):
+        out["errors"].append("第 {} 行 ## 判据 只有空话（验证通过/功能正常/无报错），没有具体命令和期望：每条写清“跑什么命令 → 看到什么结果”".format(start + 1))
+
+
 def parse_brief(path):
     """读队列任务书头部。头部行写错要指到行，不让它静默排队或掉进环境失败。"""
     text = read_text(path)
@@ -366,6 +536,8 @@ def parse_brief(path):
             out["errors"].append("第 {} 行{}写错：{}（{}：只有{}的任务书能写，{}的任务书删掉这一行）".format(no, key, val, key, yes, nope))
         else:
             out[field] = val
+    _check_brief_materials(text, out["role"], path, out)
+    _check_brief_criteria(text, out["role"], out)
     return out
 
 
@@ -444,7 +616,7 @@ def queue_add(root, job, src, sets=()):
     print("已放进队列：{}（{}，{}）。前面还有 {} 件{}。等结果用 fac pump".format(
         job, spec["role"], spec["engine"] or "泵自己选", len(ahead), "：" + "、".join(ahead) if ahead else ""))
     if spec.get("engine_named") and not spec.get("engine"):
-        print("任务书写了 {} 没写理由，不算数，派工时按优先、余量、最近派过多少来挑".format(spec["engine_named"]))
+        print("【警告】任务书写了 {} 没写理由，点名未生效，工厂将自动选人；要指定它请补上理由，改成“引擎：{} <理由>”".format(spec["engine_named"], spec["engine_named"]))
     if not dispatch_alive():
         print("调度室没在跑：fac pump 自己会从队列派；要常驻按份额派，fac dispatch on 拉起来")
     return 0
