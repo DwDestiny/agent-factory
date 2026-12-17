@@ -202,10 +202,11 @@ ok "脚本注释里的 references 指针标题还在：bug-fix.md「第 3 轮还
 
 # 9. git-guard.sh 对着真 git 的行为：拦下的命令，改动真没被丢。
 #    git switch -f / --force / --discard-changes（连缩写 --di、带 f 的短参数组合 -fo）：工作树里的改动还在、分支没切；
-#    git checkout -qf / -fq / --fo（--force 连缩写、带 f 的短参数组合）一样拦；git reset --h / --ha / --har（--hard 的缩写）：改动还在；
+#    git checkout -qf / -fq / --fo（--force 连缩写、带 f 的短参数组合）一样拦；照真 git checkout/switch -h，短参数组合里不带值的字母一路查到底：
+#    -lf、-qlf（真 git 当 -l -f，真会丢改动）、-tf、-qtf、switch -tf（真 git 2.56 把 -tf 当 --track=f 自己报错，照样拦，不留口子）也拦；git reset --h / --ha / --har（--hard 的缩写）：改动还在；
 #    工作树里删了的跟踪文件 git checkout <文件>、git checkout -q <文件>（带全局选项 -C 的也一样）：没从索引里恢复回来；
 #    良性的 git switch <分支>、git switch -c <新分支>（值里带 f 的 -cfeature-gh、-cf 也算）、git checkout <分支>、git checkout -b <新分支>
-#    （分支名带 f 的 fix-f、连写的 -qbfoo-f 也算）退 0。
+#    （分支名带 f 的 fix-f、连写的 -qbfoo-f 也算）、连写建分支的 -lb feat-l、-qb feat-f、switch -qc feat-sf（分支名和已有文件同名也算）退 0。
 #    负向核对：不经包装直接跑同样的命令，改动真被丢、文件真被恢复（包装没拦住，上面的断言就红）
 GR="$T/grepo"; rm -rf "$GR"; mkdir -p "$GR"
 git -C "$GR" init -q; printf '原稿\n' > "$GR/a.txt"; printf '留着\n' > "$GR/keep.txt"
@@ -233,13 +234,17 @@ git -C "$GR" switch -q "$gb"; rm -f "$GR/a.txt"; git -C "$GR" checkout -q a.txt;
 grs --h; grs --ha; grs --har; grs --hard
 printf '改过\n' > "$GR/a.txt"; git -C "$GR" reset -q --h >/dev/null 2>&1; [ "$(cat "$GR/a.txt")" = 原稿 ] || gbad2="$gbad2 [负对照：不经包装 git reset --h 没丢改动]"
 gcf -qf other; gcf -fq other; gcf -mf other; gcf --f other; gcf --fo other; gcf --for other; gcf --forc other
+gcf -lf other; gcf -qlf other; gcf -tf other; gcf -qtf other; gsw -tf other; gsw -qtf other
 printf '改过\n' > "$GR/a.txt"; git -C "$GR" checkout -qf other >/dev/null 2>&1; { [ "$(cat "$GR/a.txt")" = 原稿 ] && [ "$(git -C "$GR" symbolic-ref --short HEAD)" = other ]; } || gbad2="$gbad2 [负对照：不经包装 git checkout -qf 没丢改动]"
+printf '改过\n' > "$GR/a.txt"; git -C "$GR" checkout -qlf "$gb" >/dev/null 2>&1; { [ "$(cat "$GR/a.txt")" = 原稿 ] && [ "$(git -C "$GR" symbolic-ref --short HEAD)" = "$gb" ]; } || gbad2="$gbad2 [负对照：不经包装 git checkout -qlf 没丢改动]"
 git -C "$GR" switch -q "$gb"
+gok "$GR" checkout -lb feat-l; gok "$GR" checkout -qb feat-f; gok "$GR" switch -qc feat-sf; gok "$GR" checkout "$gb"; git -C "$GR" branch -q -D feat-f   # feat-f 下面 switch -c feat-f 还要建，先删掉
 gok "$GR" switch other; gok "$GR" switch "$gb"; gok "$GR" switch -c gh-new; gok "$GR" switch -cfeature-gh; gok "$GR" switch -cf; gok "$GR" switch -c feat-f
 gok "$GR" checkout "$gb"; gok "$GR" checkout -b gh-cob; gok "$GR" checkout other; gok "$GR" checkout "$gb"; gok "$GR" checkout -b fix-f; gok "$GR" checkout -qbfoo-f
+gok "$GR" checkout -qb a.txt   # 分支名和仓库里已有的文件同名：值是分支名，不当路径拦
 [ -z "$gbad2" ]; r=$?
 [ "$r" = 0 ] || { echo "--ghgit $gbad2--"; }
-ok "git-guard.sh 对着真 git：switch -f/--force/--discard-changes（连缩写、带 f 的组合）、checkout -qf/-fq/--fo（--force 连缩写、带 f 的组合）、reset --h/--ha/--har 拦下且改动没丢、分支没切；删掉的跟踪文件 checkout <文件>/checkout -q <文件>（带 -C 的也一样）拦下且没从索引恢复；良性 switch <分支>/switch -c（值里带 f 也不误拦）/checkout <分支>/checkout -b（分支名带 f 的 fix-f、连写的 -qbfoo-f 也不误拦）退 0 $gbad2" $r
+ok "git-guard.sh 对着真 git：switch -f/--force/--discard-changes（连缩写、带 f 的组合）、checkout -qf/-fq/-lf/-qlf/-tf（--force 连缩写、带 f 的组合，不带值的字母后面的 f 也拦）、reset --h/--ha/--har 拦下且改动没丢、分支没切；删掉的跟踪文件 checkout <文件>/checkout -q <文件>（带 -C 的也一样）拦下且没从索引恢复；良性 switch <分支>/switch -c（值里带 f 也不误拦）/checkout <分支>/checkout -b（分支名带 f 的 fix-f、连写的 -qbfoo-f 也不误拦）/连写建分支的 -lb、-qb、switch -qc 退 0 $gbad2" $r
 rm -rf "$GR"
 
 # 10. 边界闸认“在用”：停在目录里的只读 git 后台助手（git cat-file --batch…、git check-ignore … --stdin…，和 drivers/remote.sh 的 githelper 同一认法）不算有人在用，
