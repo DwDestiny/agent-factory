@@ -44,7 +44,6 @@ COOLDOWN_MAX_S = 691200
 QUOTA_MARKERS = ("quota-exhausted.txt", "ratelimit.txt", "cooldown")
 JUDGE_ROLES = ("审查", "验收")
 NOT_STARTED_RCS = (2, 73, 74, 75, 77, 125, 126, 127)
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def fac_home():
@@ -56,10 +55,8 @@ def default_out():
 
 
 def clean_text(value, limit=None):
-    """所有从文件来的文字进页面前都过这里：去 ANSI、去控制字符、压空白、按需截断。"""
-    s = ANSI_RE.sub("", str(value if value is not None else ""))
-    s = "".join(" " if c in "\r\n\t" else c for c in s)
-    s = "".join(c for c in s if unicodedata.category(c)[0] != "C" and c.isprintable())
+    """所有从文件来的文字进页面前都过这里：去 ANSI、去控制字符、压空白、按需截断（和终端输出共用 placing.safe_text）。"""
+    s = placing.safe_text(value, keep_newlines=False)
     s = " ".join(s.split())
     if limit and len(s) > limit:
         s = s[:limit] + "…"
@@ -404,12 +401,11 @@ def read_cooldown(name, now):
     parts = line.split()
     if not parts:
         return None
-    try:
-        until = int(parts[0])
-    except ValueError:
+    until = placing.read_uint_text(line, 1, None)
+    if until is None:
         return None
     if now < until < now + COOLDOWN_MAX_S:
-        return {"until": float(until), "reason": " ".join(parts[1:]) or "额度用完"}
+        return {"until": float(until), "reason": placing.safe_text(" ".join(parts[1:]), False) or "额度用完"}
     return None
 
 
@@ -554,15 +550,12 @@ def read_quota_waits(root):
                 parts = f.read().rstrip("\n").split("\t")
             if len(parts) < 4:
                 continue
-            int(parts[0])
-            int(parts[1])
+            if placing.parse_uint(parts[0]) is None or placing.parse_uint(parts[1]) is None:
+                continue
         except (OSError, ValueError, IndexError):
             continue
-        try:
-            until = int(parts[0])
-            if not 0 < until < 10 ** 10:
-                continue
-        except (TypeError, ValueError):
+        until = placing.parse_uint(parts[0], None)
+        if until is None or not 0 < until < 10 ** 10:
             continue
         job = clean_text(parts[3]) or clean_text(name.split("@")[0])
         engine = clean_text(parts[2])

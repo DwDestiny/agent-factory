@@ -5,9 +5,9 @@ description: 工厂模式：从想法到上线的通用软件工厂。先定义�
 
 # 工厂模式
 
-> 0.11.0-beta.13 · 2026-12-16 · 通用方法，不含项目内容
+> 0.11.0-beta.14 · 2026-12-16 · 通用方法，不含项目内容
 
-**一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍，留下了证据。
+**一句话：先让一件活可信，再让很多件活并行**。可信，指不靠作者自述，有人真用过一遍并留下证据。
 
 ## 什么时候不用
 改错字、单行改动、只有一件 20 分钟内能做完的活：主会话自己做，不开工厂。
@@ -71,7 +71,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 ```
 fac agents [use <工人…>] | agents | issue | health | init | resources | cap | start | wt | plan | factory
 fac add | pump | dispatch | board | watch | stage | commands | goal | repo | trial | ready | verifier
-fac receipt | hold | ci | land [--batch] | tidy | weeds | sweep | swept | said | stats | gates | skills
+fac receipt | hold | ci | check | land [--batch] | tidy | weeds | sweep | swept | said | stats | gates | skills
 fac update [stable|beta] [--drain] | selfcheck
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`，开头几行是头部：角色、时限、类型。`fac add` 放进队列；`fac run`、`fac accept` 敲了也转进来（退出 64）。场所默认自动选；`FAC_LOCAL_RUN=on` 只在本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。

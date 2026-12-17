@@ -15,7 +15,7 @@
 
 小活一档：`fac start --小活`，只核 M1 M2 P1 P3，只许一件在跑，不许发版。
 
-`fac add`、直接往队列放、泵收活三处同一个函数核：没过的项目只放行开工自己要的活（建验收 skill、P6 试跑），别的不收，退出码 78，说清差哪步；没过的项目不自动登记进调度室。开工这几步不能写理由绕过；只认用户原话（`fac start --user <原话>` 或 `fac add <活名> --user <原话>`，记进 `_tmp/factory/bypass.tsv`），`FAC_URGENT` 照旧能走。老项目（这一版之前有 landed 记录）第一次碰到自动核一遍，缺的只提示不拦，`0.12.0` 起拦。模板见 `assets/templates/`，示例见 `assets/examples/`。跳过某步：`fac stage skip <步骤> <理由>`。
+`fac add`、直接往队列放、泵收活三处同一个函数核：没过的项目只放行开工自己要的活（建验收 skill、P6 试跑），别的不收，退出码 78，说清差哪步；没过的项目不自动登记进调度室。开工这几步不能写理由绕过；只认用户原话（`fac start --user <原话>` 或 `fac add <活名> --user <原话>`，记进 `_tmp/factory/bypass.tsv`），`FAC_URGENT` 照旧能走。老项目（这一版之前有 landed 记录）第一次碰到自动核一遍，缺的只提示不拦，`0.12.0` 起拦。模板与样子：`assets/templates/goal.md` / `assets/examples/goal.md`；`assets/templates/plan/versions.md` / `assets/examples/versions.md`；其余模板和示例在 `assets/templates/`、`assets/examples/`。跳过某步：`fac stage skip <步骤> <理由>`。
 
 ## 第一道审查：清楚了吗
 防干了很久做出来不是用户要的。新项目、换方向、开一批新活时做；单个小活不用。有 `.factory/plan/` 的，`goal.md` 从里面抄，问过的不重问。读完用户的话照模板写 `.factory/goal.md`，问法照 `references/plan/rules.md` 第 2 条；照模板三节戳它：**走一遍**、**走歪一遍**、**换家复述**；对不上就改。复述对得上、用户点了头、`fac goal` 通过才算过。接手老项目先看主线绿不绿、没合的分支、台账；没合的先收口。

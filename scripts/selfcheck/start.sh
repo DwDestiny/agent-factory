@@ -84,16 +84,19 @@ printf '报告 %s\n结论：YES\n' "$job" > "$3/stdout.txt"
 case "$job" in
   start-m2) : ;;
   *-验收)
+    [ ! -e "@BAD@-验收" ] || sn=NOT_
     tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
     mkdir -p "$1/_tmp/evidence"
-    { printf 'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok"; } > "$1/_tmp/evidence/verdict"
+    { printf "${sn:-}"'VERIFIED\n轮次：%s\n体检：0\n跳过的地图行：无\n' "$tok"; } > "$1/_tmp/evidence/verdict"
     echo 步骤 > "$1/_tmp/evidence/1.txt" ;;
-  *-审查) ;;
+  *-审查) [ ! -e "@BAD@-审查" ] || printf '有中等问题\n结论：NO\n' > "$3/stdout.txt" ;;
+  start-trial|start-trial-[0-9]*) [ ! -e @BAD@ ] || { echo 坏了 >&2; echo 1 > "$3/rc"; exit 1; }; [ ! -e "@BAD@-slow" ] || sleep 4; echo 开工试跑 > "$1/START-TRIAL.md"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm 试跑 ;;
+  verifier) mkdir -p "$1/.agents/skills"; cp -r @VSRC@ "$1/.agents/skills/"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm '验收 skill' ;;
   *) echo "开工试跑 $job" > "$1/start-$job.txt"; git -C "$1" add -A; git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -qm "$job 作者改动" ;;
 esac
 echo 0 > "$3/rc"; exit 0
 E
-chmod +x "$EN/$nm"; done
+sed "s#@VSRC@#'$T/r/.agents/skills/verify-x'#; s#@BAD@#$T/st/bad#g" "$EN/$nm" > "$EN/$nm.t" && mv "$EN/$nm.t" "$EN/$nm"; chmod +x "$EN/$nm"; done
 
 # ---------- A1 空仓库 fac add：不收、没登记、说清第一步、退出码固定 78 ----------
 # 负向核对：queue_add 不调 gate_job 时这件会放进队列并返回 0，红
@@ -139,8 +142,8 @@ r=0
 [ -s _tmp/factory/landed.tsv ] || r=1
 grep -q 'factory-start-trial' _tmp/factory/landed.tsv || r=1
 git log -1 --format=%s origin/main | grep -q '开工试跑' || r=1
-[ -s .factory/start.json ] || r=1
-[ $r = 0 ] || { echo "--a2 P6 a=$a jc=[$jc] b=$b m6=$m6 landed=$([ -s _tmp/factory/landed.tsv ] && echo yes || echo no) subj=$(git log -1 --format=%s origin/main) sj=$([ -s .factory/start.json ] && echo yes || echo no)--"; cat "$T/a2.4"; cat _tmp/factory/landed.tsv 2>/dev/null; }
+[ -s _tmp/factory/start.json ] || r=1
+[ $r = 0 ] || { echo "--a2 P6 a=$a jc=[$jc] b=$b m6=$m6 landed=$([ -s _tmp/factory/landed.tsv ] && echo yes || echo no) subj=$(git log -1 --format=%s origin/main) sj=$([ -s _tmp/factory/start.json ] && echo yes || echo no)--"; cat "$T/a2.4"; cat _tmp/factory/landed.tsv 2>/dev/null; }
 ok "A2 P6 真派一件最小真活：写、审、验、CI 走完并合并；start.json 记下每步和指纹" $r
 mkdir -p _tmp/factory/a2j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 任务\n' > _tmp/factory/a2j/brief.md
 runf env FAC_ENGINES='waga wagb' bash "$F" add a2j > "$T/a2.5" 2>&1; a=$?
@@ -148,7 +151,7 @@ runf env FAC_ENGINES='waga wagb' bash "$F" add a2j > "$T/a2.5" 2>&1; a=$?
 
 # ---------- A3 手写/改坏 start.json、事后删 goal.md：重核不认 ----------
 # 负向核对：gate/evaluate 信 start.json 的 passed 不看现实时，这两条红
-python3 - "$T/st/a2/.factory/start.json" <<'PYA3'
+python3 - "$T/st/a2/_tmp/factory/start.json" <<'PYA3'
 import json,sys
 d=json.load(open(sys.argv[1],encoding="utf-8"))
 for s in d["steps"]:
@@ -164,13 +167,13 @@ runf env FAC_ENGINES='waga wagb' bash "$F" add a3j > "$T/a3.2" 2>&1; c=$?
 [ $a = 1 ] && [ $b = 0 ] && [ $c = 78 ] && [ ! -e .factory/queue/a3j ]; r=$?
 [ $r = 0 ] || { echo "--a3 hand a=$a b=$b c=$c--"; cat "$T/a3.1" "$T/a3.2"; }
 ok "A3 手写 start.json 全 passed、事后删 goal.md：重核不认，fac start 停在 P3，fac add 退 78" $r
-printf '{坏掉的 json' > .factory/start.json
+printf '{坏掉的 json' > _tmp/factory/start.json
 runf env FAC_ENGINES='waga wagb' bash "$F" start --json > "$T/a3.3" 2>&1; a=$?
-python3 -m json.tool .factory/start.json >/dev/null 2>&1; jok=$?
+python3 -m json.tool _tmp/factory/start.json >/dev/null 2>&1; jok=$?
 [ $a = 1 ] && [ $jok = 0 ] && has "$(jget "$T/a3.3" P3)" failed; r=$?
 [ $r = 0 ] || { echo "--a3 broken a=$a jok=$jok--"; cat "$T/a3.3"; }
 ok "A3 改坏 start.json（非法 JSON）：不炸、不认旧状态，重核停在 P3 并重写成合法 JSON" $r
-rm -rf .factory/start.json; addgoal; git add -A; git commit -qm goalback; git push -q origin HEAD:main; git fetch -q origin
+rm -rf _tmp/factory/start.json; addgoal; git add -A; git commit -qm goalback; git push -q origin HEAD:main; git fetch -q origin
 
 # ---------- A4 一家都没有 / 装了但没登录 / 只有一家能用 ----------
 np a4
@@ -211,7 +214,7 @@ np a6; mkdir -p _tmp/factory; printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-old\
 mkdir -p _tmp/factory/oldj; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 任务\n' > _tmp/factory/oldj/brief.md
 runf env FAC_ENGINES=waga bash "$F" add oldj > "$T/a6.1" 2>&1; a=$?
 has "$(cat "$T/a6.1")" '老项目' && has "$(cat "$T/a6.1")" '只提示不拦' && has "$(cat "$T/a6.1")" '0.12.0'; b=$?
-[ $a = 0 ] && [ $b = 0 ] && [ -f .factory/queue/oldj/brief.md ] && [ -s .factory/start.json ]; r=$?
+[ $a = 0 ] && [ $b = 0 ] && [ -f .factory/queue/oldj/brief.md ] && [ -s _tmp/factory/start.json ]; r=$?
 [ $r = 0 ] || { echo "--a6 add a=$a b=$b--"; cat "$T/a6.1"; }
 ok "A6 老项目第一次碰到自动核一遍（写 start.json），fac add 照常收并提示“这一版只提示不拦、0.12.0 起拦”" $r
 runf env FAC_ENGINES=waga bash "$F" pump --step --max 1 > "$T/a6.2" 2>&1; c=$?
@@ -233,7 +236,7 @@ runf env FAC_ENGINES=waga FAC_NO_START=急事 bash "$F" add a7j > "$T/a7.2" 2>&1
 [ $c = 0 ]; r=$?; [ $r = 0 ] || { echo "--a7 reason a=$a b=$b--"; cat "$T/a7.1" "$T/a7.2"; }
 ok "A7 写理由（任务书头部“绕过：开工”、FAC_NO_START=理由）绕不过，退 78、没进队列" $r
 runf env FAC_ENGINES=waga bash "$F" start --user '用户说这一件先做，别的不急' > "$T/a7.3" 2>&1; a=$?
-grep -q $'\t开工\t开工\t用户原话：用户说这一件先做' _tmp/factory/bypass.tsv 2>/dev/null && grep -q '用户原话' .factory/start.json 2>/dev/null; b=$?
+grep -q $'\t开工\t开工\t用户原话：用户说这一件先做' _tmp/factory/bypass.tsv 2>/dev/null && grep -q '用户原话' _tmp/factory/start.json 2>/dev/null; b=$?
 runf env FAC_ENGINES=waga bash "$F" add a7j > "$T/a7.4" 2>&1; c=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ -f .factory/queue/a7j/brief.md ]; r=$?
 [ $r = 0 ] || { echo "--a7 user a=$a b=$b c=$c--"; cat "$T/a7.3" "$T/a7.4"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
@@ -297,3 +300,72 @@ FAC_ENGINES=waga bash "$F" land _tmp/wt-risky 标题 "$T/a9.body" > "$T/a9.7" 2>
 [ $h = 0 ] && [ $k = 0 ]; r=$?; [ $r = 0 ] || { echo "--a9 risk2 i=$i j=$j--"; cat "$T/a9.6" "$T/a9.7"; }
 ok "A9 风险是数据的活只有同家验收：合并前拦下要用户原话；fac receipt --user 后来才放行合并" $r
 cd "$T/r" || exit 2
+
+# ---------- A10 从空仓库开始，只照它打印的“敲：”一条条敲，能走到头 ----------
+# 例外只有人该写的三样，写完不许替它提交、推送（这么干过，漏掉了第六步不叫人推这条）。要人写的只有目标、版本、合并脚本三样，别的一律照抄它给的命令（<引擎> 换成 waga）。同一条命令敲完还叫敲同一条就是原地打转
+# 负向核对：去掉 built_verifier，P5 一直叫 fac verifier，红；need_push 不分情形，只放本地那一轮叫人推送，红
+walk() {  # walk <项目> <输出>：走到头返回 0
+  local i=0 out cmd last="" at
+  while [ $i -lt 12 ]; do i=$((i+1))
+    out="$(runf env FAC_ENGINES='waga wagb' bash "$F" start 2>&1)" && { echo "走到头：第 $i 次" >> "$2"; return 0; }
+    at="$(printf '%s\n' "$out" | sed -n 's/^停在 \([PM][0-9]\).*/\1/p' | head -1)"; cmd="$(printf '%s\n' "$out" | sed -n 's/^敲：//p' | head -1)"
+    printf '%s\n----\n' "$out" >> "$2"
+    case "$at" in P3) addgoal; last=""; continue;; P4) addvers; last=""; continue;; esac
+    case "$out" in *.factory/land*) [ -x .factory/land ] || { addland; last=""; continue; };; esac   # 只写文件：提交、推送得由它叫
+    [ "$cmd" != "$last" ] || { echo "原地打转：$cmd" >> "$2"; return 1; }
+    last="$cmd"; cmd="$(printf '%s' "$cmd" | sed "s#<引擎>#waga#g; s#^fac #runf env FAC_ENGINES='waga wagb' bash '$F' #")"
+    eval "$cmd" >> "$2" 2>&1 < /dev/null
+  done; return 1; }
+np a10; : > "$T/a10"; walk a10 "$T/a10"; r=$?
+git ls-tree -r --name-only origin/main | grep -q '^.agents/skills/verify-x/SKILL.md' || r=1
+grep -q '^敲：git add .factory' "$T/a10" && grep -q '^敲：.*git merge --no-ff .* factory/verifier' "$T/a10" || r=1
+[ $r = 0 ] || { echo "--a10--"; cat "$T/a10"; }
+ok "A10 空仓库只照打印的命令敲：推上主线、建验收 skill、合进主线、试跑，走到头，不打转" $r
+# 只放本地的项目同样走一遍：不许叫它把 .factory 推上去，缺 rules.md 时给的是能照抄的一条
+np a11; runf bash "$F" factory local --ack 用户说只放本地 >/dev/null 2>&1; printf '.factory/\n' >> .git/info/exclude; : > "$T/a11"; walk a11 "$T/a11" local; r=$?
+grep -q '^敲：git add .factory' "$T/a11" && r=1; git ls-tree -r --name-only origin/main | grep -q '^.factory/' && r=1
+grep -q '^敲：cp .*/assets/templates/project-rules.md .factory/rules.md' "$T/a11" || r=1
+[ $r = 0 ] || { echo "--a11--"; cat "$T/a11"; }
+ok "A10 .factory 只放本地的项目照着敲也走到头：不叫推 .factory，缺 rules.md 给能照抄的命令" $r
+# 走到一半被打乱：停在别的分支、远端主线有人推了新的、.factory 有没提交的改动，三样一起来，照着敲还能走到头；队列、泵状态、运行记录不许被带进主线
+np a12; mkdir -p .factory; : > "$T/a12"; addgoal; addvers; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/; runf env FAC_ENGINES='waga wagb' bash "$F" start > /dev/null 2>&1
+addland; git add -A; git commit -qm all; git push -q origin HEAD:main
+git clone -q "$T/st/a12.git" "$T/st/a12o" 2>/dev/null; ( cd "$T/st/a12o" && echo 别人加的 > .factory/rules2.md && git add -A && git commit -qm other && git push -q origin HEAD:main )
+git switch -q -c elsewhere; echo 又补一句 >> .factory/goal.md; echo 没提交的代码 > .gitignore.bak; git add .gitignore.bak
+walk a12 "$T/a12"; r=$?
+grep -q '^敲：git switch main' "$T/a12" && grep -q '^敲：git add .factory .*pull --rebase' "$T/a12" || r=1
+git show origin/main:.factory/goal.md | grep -q 又补一句 && git show origin/main:.factory/rules2.md >/dev/null 2>&1 || r=1
+git ls-tree -r --name-only origin/main | grep -qE '^.factory/(queue|pump|start.json)|^_tmp/|gitignore.bak' && r=1
+[ $r = 0 ] || { echo "--a12--"; cat "$T/a12"; git status --short | head; git ls-tree -r --name-only origin/main | head -30; }
+ok "A10 停在别的分支、远端有新提交、.factory 没提交三样一起：照着敲走到头，运行态和别的改动没被带上主线" $r
+# 试跑失败过：修好以后再敲 fac start 就是重试，不许一直停在上一回的错上
+# 负向核对：run_p6 不调 retry_trial 时红
+np a13; mkdir -p .factory; : > "$T/a13"; addgoal; addvers; addland; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/; git add -A; git commit -qm all; git push -q origin HEAD:main
+: > "$T/st/bad"; walk a13 "$T/a13"; a=$?; rm -f "$T/st/bad"; k="$(grep -c '^停在 P6' "$T/a13")"
+walk a13 "$T/a13.2"; b=$?; [ -z "$(ls -d _tmp/wt-start-trial* 2>/dev/null)" ] || b=8   # 前几回的试跑工作树要收掉
+[ $a = 1 ] && [ "$k" -ge 1 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a13 a=$a b=$b--"; cat "$T/a13" "$T/a13.2"; cat .factory/pump/events.jsonl; }
+ok "A10 试跑停过一回（工人坏了），修好再敲 fac start 就重试并走到头" $r
+# 审查、验收判了 NO，没修就多敲两次，再修好：不许被复审闸、共同前提闸卡死。负向核对：重试不换活名时红
+for who in 审查 验收; do
+  np "a14$who"; mkdir -p .factory; : > "$T/a14"; addgoal; addvers; addland; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/; git add -A; git commit -qm all; git push -q origin HEAD:main
+  : > "$T/st/bad-$who"; for k in 1 2 3; do runf env FAC_ENGINES='waga wagb' bash "$F" start >> "$T/a14" 2>&1 && echo "不该过" >> "$T/a14"; done; rm -f "$T/st/bad-$who"
+  grep -q '不该过\|复审闸\|共同前提闸' "$T/a14"; a=$?; walk "a14$who" "$T/a14"; b=$?
+  [ $a = 1 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a14 $who a=$a b=$b--"; cat "$T/a14"; }
+  ok "A10 试跑被${who}判 NO，没修多敲三次，修好再敲照样走到头" $r
+done
+# 验收 skill 是自己拷进来的、没提交：叫人提交推送，不叫人再建一份
+np a15; mkdir -p .factory; : > "$T/a15"; addgoal; addvers; addland; git add -A; git commit -qm all; git push -q origin HEAD:main; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/
+walk a15 "$T/a15"; r=$?; grep -q '^敲：git add .agents/skills/verify-x ' "$T/a15" || r=1; grep -q '^敲：fac verifier' "$T/a15" && r=1
+[ $r = 0 ] || { echo "--a15--"; cat "$T/a15"; }
+ok "A10 验收 skill 自己拷进来没提交：叫提交推送，照着敲走到头" $r
+# 试跑还在走时再敲：两个同时开，后一个等前一个；盯着的那个被停掉，再敲接着等同一件。都不报失败、不另起一份
+# 负向核对：trial_started 一直返回 False 时红
+np a16; mkdir -p .factory; addgoal; addvers; addland; mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/; git add -A; git commit -qm all; git push -q origin HEAD:main; : > "$T/st/bad-slow"
+runf env FAC_ENGINES='waga wagb' python3 "$SK" --root "$PWD" > "$T/a16.1" 2>&1 & p1=$!
+for i in $(seq 1 100); do ls _tmp/factory/running 2>/dev/null | grep -q '^start-trial-' && break; sleep 0.1; done
+runf env FAC_ENGINES='waga wagb' bash "$F" start > "$T/a16.2" 2>&1 & p2=$!
+sleep 1; kill -KILL "$p1" 2>/dev/null; wait "$p1" 2>/dev/null; wait "$p2"; a=$?; rm -f "$T/st/bad-slow"
+grep -q '任务书失败\|换个活名' "$T/a16.2"; b=$?
+[ $a = 0 ] && [ $b = 1 ] && grep -q '另一个 fac start 在盯着' "$T/a16.2" && [ "$(git log --format=%s origin/main | grep -c '开工试跑')" = 1 ] && [ ! -e _tmp/factory/start-trial.attempt ]; r=$?
+[ $r = 0 ] || { echo "--a16 a=$a b=$b--"; cat "$T/a16.1" "$T/a16.2"; git log --format=%s origin/main | head; ls _tmp/factory; }
+ok "A10 试跑还在走时再敲：等着、接着看同一件，头一个被停掉也接得上，只合一次" $r

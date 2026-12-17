@@ -215,19 +215,86 @@ def worker_done_at(out, since=0):
     return min(ts) if ts else 0
 
 
+HELD_RETRY_FIRST_S = 300      # 保留的占用头一次多久后自动再收：5 分钟
+HELD_RETRY_MAX_S = 6 * 3600   # 之后每次翻倍，最长隔 6 小时
+
+
+def held_retry_first():
+    """头一次自动再收的间隔（秒）。环境变量可调短，只认 1 到 86400 的整数。"""
+    for k in ("FAC_DISPATCH_HELD_FIRST_S", "FAC_DISPATCH_HELD_RETRY_S", "FAC_DISPATCH_HELD_S",
+              "FAC_DISPATCH_HELD_RETRY_FIRST_S", "FAC_HELD_RETRY_FIRST_S", "FAC_HELD_RETRY_S",
+              "FAC_HELD_FIRST_S", "FAC_HELD_RETRY_BASE_S", "FAC_HELD_RECHECK_S", "FAC_HELD_RECOVER_S",
+              "FAC_RECOVER_RETRY_S", "FAC_DISPATCH_RECOVER_FIRST_S", "FAC_DISPATCH_RECOVER_S",
+              "FAC_DISPATCH_RETRY_S"):
+        v = os.environ.get(k)
+        if v:
+            try:
+                n = float(v)
+            except ValueError:
+                n = 0.0
+            if 0 < n <= 86400:
+                return n
+    return float(HELD_RETRY_FIRST_S)
+
+
+def held_next_time(row, now=None):
+    """这条保留的占用下次什么时候再试（epoch）。记了 recov_next 就按它；没记的按 held_ts（或 ts）加头一次间隔。"""
+    try:
+        nxt = float(row.get("recov_next") or 0)
+        if nxt > 0:
+            return nxt
+    except (TypeError, ValueError):
+        pass
+    try:
+        base = float(row.get("held_ts") or row.get("ts") or 0)
+    except (TypeError, ValueError):
+        base = 0.0
+    if base <= 0:
+        base = time.time()
+    return base + held_retry_first()
+
+
+def held_backoff(attempt):
+    """第 attempt 次失败以后隔多久再试：头一次 5 分钟起，之后每次翻倍，封顶 6 小时。"""
+    n = max(1, int(attempt or 1))
+    return min(HELD_RETRY_MAX_S, held_retry_first() * (2 ** n))
+
+
+def update_lease(path, **fields):
+    """改登记里的字段（调用方握 lease_lock）。"""
+    row = read_json_line(path)
+    if row is None:
+        return False
+    for k, v in fields.items():
+        if v is None:
+            row.pop(k, None)
+        else:
+            row[k] = v
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return True
+
+
 def hold_lease(path, why, idle=False, **extra):
     """标保留：远程还有没回本机的东西（拉回失败、重派保护拦下）。带 held 的登记不会过期，只有恢复命令核对通过后释放。
-    extra（工作树、时限、角色）记进登记，fac health 拼恢复命令要用；已经有了的不覆盖。"""
+    extra（工作树、时限、角色）记进登记，fac health 拼恢复命令要用；已经有了的不覆盖。
+    idle 表示工人已经停干净，只剩远程目录待收：登记不再占核、内存和名额。"""
     row = read_json_line(path)
     if row is None:
         return False
     row["held"] = why
     if idle:
-        row["idle"] = True   # 工人已经停干净，只剩文件没收回：留着登记护住那份目录，不再占核、内存和名额
+        row["idle"] = True   # 工人已经停干净，只剩文件没收回：留着登记护住那份目录，不再占核、内存和名额（free_detail、cap_count 都跳过它）
     row.setdefault("held_ts", int(time.time()))
     for k, v in extra.items():
-        if v:
+        if not v:
+            continue
+        if k in ("wt", "tmo", "role"):
             row.setdefault(k, v)
+        else:
+            row[k] = v
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
@@ -841,7 +908,7 @@ def mat_ctrl(tok):
 
 
 def mat_show(p):
-    """路径写给人看的样子：控制字符写成 \\n、\\t、\\x1b（原样打出来，一行一个的日志、tsv 就断了）"""
+    """路径写给人看的样子：控制字符写成反斜杠转义（原样打出来，一行一个的日志、tsv 就断了）"""
     return "".join("\\n" if ch == "\n" else "\\r" if ch == "\r" else "\\t" if ch == "\t" else "\\x%02x" % ord(ch) if MAT_CTRL.match(ch) else ch
                    for ch in p)
 
@@ -1330,9 +1397,10 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     # 插件类型装没装这家工人看它的探测事实（connect 的照普通 ssh 探，自带 driver 的问它的 probe）。
     labels, label_miss = eval_direct_rules(facts, ctx.get("rules") or [])
     # 要构建工具的远程活，“不知道”就按不能接：没实现 --probe、这处还没探到而驱动也不探，机器上有也不放（探在 prepare 里，启动模型以前）
+    # 没有工人的构建活（fac check）没有工人沙箱这一层，按机器探测算
     for tool in req.get("tools") or []:
         label = "构建:" + tool
-        blind = typ != "local" and (box.get("state") == "none" or (box.get("state") == "unknown" and not box.get("gate")))
+        blind = req["kind"] != "build" and typ != "local" and (box.get("state") == "none" or (box.get("state") == "unknown" and not box.get("gate")))
         if label in labels and not blind:
             continue
         why = box_why(box, tool, label, facts, machine, typ) or label_miss.get(label)
@@ -1724,11 +1792,12 @@ def no_place(root, req):
 
 
 def place(root, job, engine, role, brief, register=False, kind="worker", only="", local_only=False,
-          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note="", wt="", fair=False):
+          engine_present=True, fresh=False, ticket=None, owner_pid=None, extra_leases=None, note="", wt="", fair=False, skip_local=False):
     """选场所。register=True 时过滤、排序、登记在同一把锁里完成；fac plan 调同一个函数只是不登记。
     note 是调用方说的这次为什么要收窄（FAC_HOST、FAC_LOCAL_RUN、泵钉的），写进说明行。
     wt 是本活的工作树：任务书点名它里面的路径不算外部，提交、分支也在它里面试读（没给就在项目主检出里）。
-    fair：没票的试放要不要也看排队票。只有泵 --step 的试放传 True（不空起一次 fac run）；fac plan 和老泵不看票，保持老行为。"""
+    fair：没票的试放要不要也看排队票。只有泵 --step 的试放传 True（不空起一次 fac run）；fac plan 和老泵不看票，保持老行为。
+    skip_local：本机不进候选（fac check 缺省不退回本机）。"""
     queue = {}
     req = requirements(root, brief, role, kind)
     req["engine"] = engine
@@ -1743,6 +1812,8 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
     if only:
         rows = [p for p in rows if p["name"] == only or (only == "local" and p["type"] == "local")]
+    if skip_local:
+        rows = [p for p in rows if p["type"] != "local"]
     skip = mat_skip()   # 远程克隆里没有材料的场所不再探、不再选（材料的事，不冷却）
     probed = places_mod.probe_all([p for p in rows if p["name"] not in skip], fresh=fresh, root=root)   # 锁外探测，锁里绝不 ssh
     boxes = box_rows(rows, engine)   # 工人沙箱里的也在锁外探；结果自己缓存（10 分钟），排队的 fresh 重估只重探机器，不重探沙箱
@@ -1968,7 +2039,8 @@ def mat_unreadable(result):
     return bool(rows) and not (result or {}).get("selected") and all(any(r.startswith(("材料读不到", "任务书点名")) for r in x.get("reasons") or []) for x in rows)
 
 
-def human_plan(result):
+def human_plan(result, queue_ok=True):
+    """各处为什么出局、决定去哪。queue_ok=False：调用方会当场退出、不排队，就不写“决定：排队”那一行。"""
     req = result["requirements"]
     lines = ["这件活：{}（{}，{}）要 cpu {} 核、内存 {}G{}".format(
         req.get("job", ""), req.get("engine", ""), req.get("role", ""), req["cpu"], req["mem"],
@@ -1999,7 +2071,8 @@ def human_plan(result):
         lines.append("决定：" + target)
         lines.append(say_line(sel, with_out=False))   # 各处为什么出局上面逐处写全了，这里只说规则、授权和改法
     else:
-        lines.append("决定：排队（各处都放不下，30 秒后重估）")
+        if queue_ok:
+            lines.append("决定：排队（各处都放不下，30 秒后重估）")
         if req.get("ui"):
             lines.append(ui_hint(result))
     return "\n".join(lines)
@@ -2105,6 +2178,204 @@ def wait_place(args):
                 pass
 
 
+# ── 边界闸：给人看的文字、从文件读数、删和拷回，各走一个入口（全仓只此一份，别处绕开的逐条列在自检名单里） ──
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x9b[0-?]*[ -/]*[@-~]")
+
+
+def safe_text(value, keep_newlines=True):
+    """给人看的文字去掉控制字符和 ANSI 转义序列：换行保留（keep_newlines），制表换成空格，别的控制字符（ESC、退格、清屏、C1、行分隔符）删掉。"""
+    s = _ANSI_RE.sub("", str(value if value is not None else ""))
+    s = s.replace("\r\n", "\n")
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch == "\n":
+            if keep_newlines:
+                out.append(ch)
+        elif ch == "\t":
+            out.append(" ")
+        elif o < 32 or 0x7f <= o <= 0x9f or ch in "\u2028\u2029":
+            continue
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+clean_text = safe_text   # 有人按旧名字叫：同一份写法
+
+
+def parse_uint(value, default=None):
+    """一个值只收非负整数（十进制数字串），别的当没有（返回 default）。不把文件里的字拿去算账、展开。"""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value if value >= 0 else default
+    s = str(value if value is not None else "").strip()
+    return int(s) if re.fullmatch(r"[0-9]+", s) else default
+
+
+def read_uint_text(text, col=1, default=None, last=False):
+    """从一段文字里取第 col 列（从 1 起）：只收非负整数，别的当没有。"""
+    lines = [x for x in str(text if text is not None else "").splitlines() if x.strip()]
+    if last:
+        lines = list(reversed(lines))
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= col:
+            v = parse_uint(parts[col - 1], None)
+            if v is not None:
+                return v
+            if not last:
+                return default
+    return default
+
+
+def read_uint(path, col=1, default=None, last=False):
+    """从文件里读一个非负整数（文件读不到、写坏、不是纯数字都当没有，返回 default）。全仓从文件读数只走这个。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return read_uint_text(f.read(), col=col, default=default, last=last)
+    except OSError:
+        return default
+
+
+def _under(p, d):
+    return p == d or p.startswith(d.rstrip(os.sep) + os.sep)
+
+
+def boundary_roots(root, remote=False):
+    """删和拷回只许落在这些真路径里：本项目 _tmp、.factory；remote=True 时再加工厂自己的远程目录（~/fac/out/<活名>、~/fac/work/<活名>、/tmp/fac-<uid>/<活名>，由远程驱动用）。"""
+    rr = os.path.realpath(os.path.abspath(root or "."))
+    out = [os.path.join(rr, "_tmp"), os.path.join(rr, ".factory")]
+    if remote:
+        hr = os.path.realpath(os.path.expanduser("~"))
+        out += [os.path.join(hr, "fac", "out"), os.path.join(hr, "fac", "work"),
+                os.path.join(os.path.realpath("/tmp"), "fac-%d" % os.getuid())]
+    return out
+
+
+def _proc_cwds():
+    """所有进程的工作目录（真路径）：有 /proc 用 /proc，没有（macOS）用 lsof；列出来连自己都不在里面、两样都没有，返回 None（看不清，按有人在用算）。"""
+    me = str(os.getpid())
+    if os.path.isdir("/proc/self"):
+        out = []
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return None
+        if me not in names:
+            return None   # 替身 /proc 读不到自己：看不清，别当没人用
+        for n in names:
+            if not n.isdigit():
+                continue
+            try:
+                c = os.readlink("/proc/%s/cwd" % n)
+            except OSError:
+                continue
+            out.append(os.path.realpath(c[:-10] if c.endswith(" (deleted)") else c))
+        return out
+    try:
+        p = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out, cur, pids = [], "", set()
+    for line in (p.stdout or "").splitlines():
+        if line.startswith("p"):
+            cur = line[1:]
+            pids.add(cur)
+        elif line.startswith("n") and line[1:]:
+            out.append(os.path.realpath(line[1:]))
+    if me not in pids:
+        return None   # lsof 没列到自己（/proc 看不见之类）：看不清，留着
+    return out
+
+
+def path_in_use(root, real, skip_pid=0, skip_out=""):
+    """这个目录/文件现在是不是在用：在用或看不清都返回一句人话，没用返回空串。
+    skip_out：一件活的 out 目录——它自己的在跑登记不算在用（驱动拉回时清的就是这件活上一轮的证据，登记的是正在收尾的它自己）。"""
+    rr = os.path.realpath(os.path.abspath(root or "."))
+    so = os.path.realpath(os.path.abspath(skip_out)) if skip_out else ""
+    # 本项目正在跑的活：running/* 记着 pid、工作树、out 目录；pump 状态里还有 inflight
+    try:
+        names = os.listdir(os.path.join(rr, "_tmp", "factory", "running"))
+    except OSError:
+        names = []
+    for n in names:
+        try:
+            with open(os.path.join(rr, "_tmp", "factory", "running", n), encoding="utf-8", errors="replace") as f:
+                parts = f.read().rstrip("\n").split("\t")
+            pid = parse_uint(parts[0] if parts else "", 0)
+            if not pid or pid == os.getpid() or (skip_pid and pid == int(skip_pid)):
+                continue
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                continue
+            if so and len(parts) > 4 and parts[4] and os.path.realpath(parts[4]) == so:
+                continue
+            for i in (3, 4):
+                if len(parts) > i and parts[i]:
+                    rp = os.path.realpath(parts[i])
+                    if _under(rp, real) or _under(real, rp):
+                        return "在用：进程 %d（%s）还在这件活里" % (pid, n)
+        except OSError:
+            continue
+    # 进程当前工作目录在里面也算在用；没有 /proc 也没有 lsof 就是看不清，留着
+    cw = _proc_cwds()
+    if cw is None:
+        return "看不清有没有进程在用（没有 /proc，也没有 lsof）"
+    for c in cw:
+        if c and _under(c, real):
+            return "在用：有进程的工作目录在里面"
+    return ""
+
+
+def guard_path(root, path, op="delete", remote=False, skip_pid=0, skip_out=""):
+    """删和拷回走同一个函数：取真路径，必须在本项目 _tmp、.factory 或工厂自己的远程目录里；在用的、看不清的留着。
+    返回 (行不行, 真路径, 为什么不行/留着的说明)。op：delete 删除，copy 拷回/写入。"""
+    if op not in ("delete", "copy", "copy-back", "write"):
+        return False, "", "不认识的动作：%s" % op
+    p = os.path.abspath(str(path or ""))
+    if not path:
+        return False, "", "路径为空"
+    real = os.path.realpath(p)
+    roots = boundary_roots(root, remote=remote)
+    if not any(_under(real, d) for d in roots):
+        return False, real, "不在本项目 _tmp、.factory 或工厂自己的远程目录里（真路径 %s）" % real
+    if op == "delete":
+        why = path_in_use(root, real, skip_pid=skip_pid, skip_out=skip_out)
+        if why:
+            return False, real, why
+        # 目标本身是软链接：删链接不删目标，但说不清它指哪就留着（远程删目录那套也不碰软链接）
+        if os.path.islink(p):
+            return False, real, "是软链接，删下去会删到别处：%s" % p
+    return True, real, ""
+
+
+def guard_remove(root, path, skip_pid=0, skip_out=""):
+    """按 guard_path 核过再删。返回 (删没删成, 说明)。不存在当成功。"""
+    if not os.path.lexists(path):
+        return True, ""
+    ok, real, why = guard_path(root, path, "delete", skip_pid=skip_pid, skip_out=skip_out)
+    if not ok:
+        return False, why
+    try:
+        if os.path.islink(path):
+            os.unlink(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+        return True, ""
+    except OSError as e:
+        return False, "删不掉：%s" % e
+
+
+def guard_write(root, path):
+    """拷回/写入前的核对（和删除同一个 guard_path）。返回 (行不行, 真路径, 说明)。"""
+    return guard_path(root, path, "copy")
+
+
 def add_common(p):
     p.add_argument("--root", required=True)
     p.add_argument("--job", required=True)
@@ -2179,8 +2450,57 @@ def main(argv):
     p.add_argument("--wt", default="")
     p.add_argument("--tmo", default="")
     p.add_argument("--role", default="")
+    p.add_argument("--remote-dir", default="")   # 远程目录还留着时记下它在哪（fac health 写明）
+    p.add_argument("--saved-ref", default="")   # 取回的提交存在本机哪个引用（本机工作树没了时）
+    p.add_argument("--saved-sha", default="")
+    p.add_argument("--saved-patch", default="")   # 没提交的改动存成补丁的路径
+    p.add_argument("--left-note", default="")
+    p.add_argument("--woke-ref", default="")   # 已经叫醒过主控的引用（只叫一次）
     p.add_argument("--idle", action="store_true")   # 工人确认停了才带
+    p = sub.add_parser("safe-text")   # 给人看的文字走同一个函数去掉控制字符（换行保留）：标准输入到标准输出，给 shell 用
+    p = sub.add_parser("read-uint")   # 从文件或 --text 里读非负整数：读不到或写坏退 1，不打数
+    p.add_argument("--text", default=None)
+    p.add_argument("--col", type=int, default=1)
+    p.add_argument("--last", action="store_true")
+    p.add_argument("path", nargs="?")
+    p = sub.add_parser("guard")   # 删和拷回走同一个函数：--op delete 删除（--apply 真删），--op copy 核拷回目标
+    p.add_argument("--root", required=True)
+    p.add_argument("--op", default="delete")
+    p.add_argument("--path", required=True)
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--remote", action="store_true")
+    p.add_argument("--skip-pid", type=int, default=0)   # 这件活自己的 run 进程：它登记的 running 不算把旧证据当“在用”留下
+    p.add_argument("--skip-out", default="")   # 同上，按这件活的 out 目录认（驱动是 fac 另起的进程，拿不到 fac 的进程号）
     args = ap.parse_args(argv)
+    if args.cmd == "safe-text":
+        sys.stdout.write(safe_text(sys.stdin.buffer.read().decode("utf-8", "replace")))
+        return 0
+    if args.cmd == "read-uint":
+        if args.text is not None:
+            n = read_uint_text(args.text, col=args.col, default=None, last=args.last)
+        elif args.path:
+            n = read_uint(args.path, col=args.col, default=None, last=args.last)
+        else:
+            return 1
+        if n is None:
+            return 1
+        print(n)
+        return 0
+    if args.cmd == "guard":
+        if args.op == "delete" and args.apply:
+            ok, real, why = guard_path(args.root, args.path, "delete", remote=args.remote, skip_pid=args.skip_pid, skip_out=args.skip_out)
+            if ok:
+                ok, why = guard_remove(args.root, args.path, skip_pid=args.skip_pid, skip_out=args.skip_out)
+            if not ok:
+                print(why, file=sys.stderr)
+                return 1
+            return 0
+        ok, real, why = guard_path(args.root, args.path, args.op, remote=args.remote)
+        if not ok:
+            print(why, file=sys.stderr)
+            return 1
+        print(real)
+        return 0
     if args.cmd == "release":
         return 0 if release_lease(args.path, args.pid) else 1
     if args.cmd == "placetype":
@@ -2221,7 +2541,9 @@ def main(argv):
         return 0
     if args.cmd == "hold":
         with lease_lock():
-            return 0 if hold_lease(args.path, args.why, idle=args.idle, wt=args.wt, tmo=args.tmo, role=args.role) else 1
+            return 0 if hold_lease(args.path, args.why, idle=args.idle, wt=args.wt, tmo=args.tmo, role=args.role,
+                                   remote_dir=args.remote_dir, saved_ref=args.saved_ref, saved_sha=args.saved_sha,
+                                   saved_patch=args.saved_patch, left_note=args.left_note, woke_ref=args.woke_ref) else 1
     if args.cmd == "held":
         project = os.path.basename(os.path.abspath(args.root))
         if getattr(args, "all", False):

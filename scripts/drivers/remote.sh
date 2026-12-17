@@ -75,6 +75,8 @@ connect_channel() {
 }
 SSHB=(-o BatchMode=yes -o ConnectTimeout=6); SSHOPTS=(-n "${SSHB[@]}")
 if [ -n "${FAC_PLACE_CONNECT:-}" ]; then connect_channel || exit 1; fi
+# 删、拷回本机这一侧也走和 fac 同一个边界闸（scripts/placing.py guard）：只碰本项目 _tmp/.factory 或工厂远程目录，在用、看不清、软链接的不动
+guard_local() { local op="$1" path="$2"; shift 2; python3 "$HERE/../placing.py" guard --root "${FAC_PROJECT_ROOT:-$WT}" --op "$op" --path "$path" "$@" 2>&1; }
 # %q 一律在 LC_ALL=C 下打（C locale 里非 ASCII 字节一律转成八进制）：bash 3.2 按单个字节判断可不可打印，UTF-8 locale 下中文打成半截乱码
 # （审\xe6\237\xa5，行里带非法 UTF-8，macOS 的 grep 认不出这一行，恢复命令没法照抄）。C locale 下 bash 3.2 和 4 以上打出同一个结果，照抄执行原样回来
 q() { (export LC_ALL=C; printf '%q' "$1"); }
@@ -119,7 +121,7 @@ case "$act" in probe|push|prepare|start|poll|destroy|discard) ensure_alive || ex
 # 拉回失败给主幕僚一条能照抄的恢复命令：重新拉回核对；FAC_RECOVER=1 时核对过以后顺手删远程目录、释放占用。
 # 一律带 FAC_SAVE_WIP=1（不看这一轮的 save）：没进提交的东西也要收回来，runner 没推成的提交也在这一轮重推；照抄执行的还是下面同一个 settle。
 recovery_cmd() {
-  qp '  FAC_PLACE_CONN=%q FAC_JOB=%q FAC_ENGINE=%q FAC_ROLE=%q FAC_WORKTREE=%q FAC_BRIEF=%q FAC_OUT=%q FAC_TMO=%q FAC_BASE=%q FAC_PROJECT_ROOT=%q FAC_PROJECT=%q FAC_NOTE_DIR=%q FAC_RECOVER=1 FAC_SAVE_WIP=1 ' "$CONN0" "$JOB" "$ENG" "$ROLE" "$WT" "$BRIEF" "$OUT" "$TMO" "$BASE" "$ROOT" "$PROJECT" "${FAC_NOTE_DIR:-}" >&2
+  qp '  env FAC_PLACE_CONN=%q FAC_JOB=%q FAC_ENGINE=%q FAC_ROLE=%q FAC_WORKTREE=%q FAC_BRIEF=%q FAC_OUT=%q FAC_TMO=%q FAC_BASE=%q FAC_PROJECT_ROOT=%q FAC_PROJECT=%q FAC_NOTE_DIR=%q FAC_RECOVER=1 FAC_SAVE_WIP=1 ' "$CONN0" "$JOB" "$ENG" "$ROLE" "$WT" "$BRIEF" "$OUT" "$TMO" "$BASE" "$ROOT" "$PROJECT" "${FAC_NOTE_DIR:-}" >&2
   [ -n "${FAC_LEASE_FILE:-}" ] && qp 'FAC_LEASE_FILE=%q ' "$FAC_LEASE_FILE" >&2
   [ -n "${FAC_PLACE_CONNECT:-}" ] && qp 'FAC_PLACE_CONNECT=%q ' "$FAC_PLACE_CONNECT" >&2
   qp 'bash %q pull\n' "$HERE/remote.sh" >&2
@@ -208,7 +210,7 @@ inside() { local r; for d in "$@"; do r="$(cd "$d" 2>/dev/null && pwd -P)" || co
 cmdof() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; else ps -o command= -p "$1" 2>/dev/null; fi; }
 # 有的云端机器自带后台服务，看到新克隆就往里放 git cat-file --batch…、git check-ignore --stdin 这类助手，工作目录停在克隆里、几个小时不退（2026-12-15 查实，一台上有 20 多个）：
 # 只读对象、不是工人，不算有人在用；真要删目录时先收掉，不然它攥着已删的文件，空间还不回来
-githelper() { case "$(cmdof "$1")" in "git cat-file --batch"*|"git check-ignore "*--stdin*) return 0;; esac; return 1; }   # githelper <pid>：只认从标准输入收问题的只读 git 助手
+githelper() { case "$(cmdof "$1")" in git\ cat-file\ --batch*|*git\ cat-file\ --batch*|git\ check-ignore\ *--stdin*|*git\ check-ignore\ *--stdin*) return 0;; esac; return 1; }   # githelper <pid>：只认从标准输入收问题的只读 git 助手（允许带绝对路径的 git）
 reap() { local p CW; CW="$(cwds)" || return 0; for p in $(inside "$1"); do githelper "$p" && kill "$p" 2>/dev/null; done; return 0; }   # reap <目录>：收掉停在里面的 git 助手
 # reapgone [活名]：停掉工作目录已经删了还在跑的进程（工人自己开的浏览器、服务，没带这一轮的令牌，按令牌停不到）。2026-12-15：一个无头浏览器留在删掉的目录里画三维画了
 # 一小时四十多分钟，占着 6.5 个核，派活的以为那台机器满了。只认 ~/fac/work/ 底下、系统标了“已删”的；不给活名就是这台上所有的。只有 /proc 的系统标得出，别处不做
@@ -217,6 +219,82 @@ reapgone() { local r p ps="" CW; [ -d /proc/self ] && CW="$(cwds)" && r="$(cd "$
   [ -n "$ps" ] || return 0
   kill $ps 2>/dev/null; sleep 1; for p in $ps; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done
   echo "停掉 $(printf '%s\n' "$ps" | grep -c .) 个进程：工作目录已经删了还在跑"; return 0; }
+# reapdone：收掉已经结束（结果目录里有 rc，而且满 30 分钟）、主控机上没有它占用的残留进程。
+# 只认 cwd 在 ~/fac/work/<活名>、~/fac/out/<活名> 里的，或带着这件活登记过的 FAC_RUN_TOKEN 的（父进程是一也不管）；
+# 判断不了是谁的不动。先 TERM 后 KILL，记一行（~/fac/reap.log 和标准输出）。SKIP 是正在用的（本机占用登记里的）和这次要派的活
+reapdone() {
+  local o w n p q tok pids clean left st secs now ro rw cw line i pid ctlv mins
+  secs="${FAC_REAP_DONE_S:-1800}"; case "$secs" in ''|*[!0-9]*|0) secs=1800;; esac
+  mins=$(( (secs + 59) / 60 )); [ "$mins" -ge 1 ] || mins=1
+  now="$(date +%s)"
+  [ -d "$HOME/fac/out" ] || return 0
+  for o in "$HOME"/fac/out/*; do
+    [ -d "$o" ] && [ ! -L "$o" ] || continue
+    n="${o##*/}"
+    okname "$n" || continue
+    if [ -e "$o/fac-ctl" ] || [ -L "$o/fac-ctl" ]; then
+      if [ ! -f "$o/fac-ctl" ] || [ -L "$o/fac-ctl" ]; then continue; fi
+      ctlv="$(sed -n 's/^FAC_CTL=//p' "$o/fac-ctl" 2>/dev/null | head -1)"
+      [ -n "$ctlv" ] || continue
+      if [ -n "${CTL:-}" ] && [ "$ctlv" != "$CTL" ]; then continue; fi
+    fi
+    case " ${SKIP:-} " in *" $n "*) continue;; esac
+    if [ -n "${JOB:-}" ] && [ "$n" = "$JOB" ]; then continue; fi
+    [ -f "$o/rc" ] && [ ! -L "$o/rc" ] || continue
+    [ -z "$(find "$o/rc" -mmin -"$mins" -print 2>/dev/null | head -1)" ] || continue
+    w="$HOME/fac/work/$n"
+    if [ -L "$w" ]; then continue; fi
+    if [ -e "$w" ] && [ ! -d "$w" ]; then continue; fi
+    ro="$(cd "$o" 2>/dev/null && pwd -P)" || continue
+    rw=""; { [ ! -d "$w" ] || rw="$(cd "$w" 2>/dev/null && pwd -P)"; } || continue
+    pids=""
+    if cw="$(cwds 2>/dev/null)"; then
+      pids="$(printf '%s\n' "$cw" | awk -v ro="$ro" -v rw="$rw" '{p=$1; sub(/^[0-9]+ /,""); if ($0==ro || index($0, ro "/")==1 || (rw!="" && ($0==rw || index($0, rw "/")==1))) print p}' | tr '\n' ' ')"
+    fi
+    tok=""; [ -f "$o/run.env" ] && tok="$(sed -n 's/^FAC_RUN_TOKEN=//p' "$o/run.env" 2>/dev/null | head -1)"
+    case "$tok" in ''|*[!A-Za-z0-9_-]*) tok="";; esac
+    if [ -n "$tok" ]; then
+      if [ -d /proc ]; then
+        for p in /proc/[0-9]*/environ; do
+          [ -r "$p" ] || continue
+          pid="${p#/proc/}"; pid="${pid%/environ}"
+          [ "$pid" = "$$" ] && continue; [ "$pid" = "$PPID" ] && continue
+          tr '\0' '\n' < "$p" 2>/dev/null | grep -qxF "FAC_RUN_TOKEN=$tok" 2>/dev/null && pids="$pids $pid"
+        done
+      elif command -v ps >/dev/null 2>&1; then
+        pids="$pids $(ps eww -eo pid=,command= 2>/dev/null | awk -v key="FAC_RUN_TOKEN=$tok" '{pid=$1; sub(/^ *[0-9]+ +/,""); if (index($0,key)) printf "%s ", pid}')"
+      fi
+    fi
+    clean=""
+    for q in $pids; do
+      case "$q" in ''|*[!0-9]*) continue;; esac
+      if [ "$q" = 1 ] || [ "$q" = "$$" ] || [ "$q" = "$PPID" ]; then continue; fi
+      case " $clean " in *" $q "*) continue;; esac
+      st="$(ps -o stat= -p "$q" 2>/dev/null)"; case "$st" in Z*) continue;; esac
+      kill -0 "$q" 2>/dev/null || continue
+      clean="$clean $q"
+    done
+    clean="${clean# }"; [ -n "$clean" ] || continue
+    kill $clean 2>/dev/null || :
+    i=0; left="$clean"
+    while [ "$i" -lt 2 ]; do
+      left=""
+      for q in $clean; do
+        kill -0 "$q" 2>/dev/null || continue
+        st="$(ps -o stat= -p "$q" 2>/dev/null)"; case "$st" in Z*) continue;; esac
+        left="$left $q"
+      done
+      [ -n "$left" ] || break
+      sleep 1; i=$((i+1))
+    done
+    if [ -n "$left" ]; then kill -9 $left 2>/dev/null || :; fi
+    line="收掉残留进程：${n}（活已有退出码满 $((secs/60)) 分钟、主控机上没有它的占用）：$clean"
+    mkdir -p "$HOME/fac" 2>/dev/null || :
+    printf '%s %s\n' "$(date -u +%FT%TZ)" "$line" >> "$HOME/fac/reap.log" 2>/dev/null || :
+    printf '%s\n' "$line"
+  done
+  return 0
+}
 rmjob() {   # rmjob <活名>：结果目录（连临时目录）、工作目录一起删，destroy files、扫残留都从这里走。短临时目录先清：它的路径记在结果目录里，结果目录一删就找不到了
   rmtmp "$1" || return
   rmdel out "$1" || return
@@ -357,7 +435,7 @@ print(" ".join(sorted({str(x.get("job") or "") for x in placing.active_leases(pl
 PYBUSY
 )"
   skip="$JOB $busyjobs"
-  out="$(rsh_t "$tsw" "$(printf '%s\n' "$GUARD" "KEEP=$KEEP" "JOB=$(q "$JOB")" "PROJECT=$(q "$PROJECT")" "SKIP=$(q "$skip")" "CTL=$(q "$CTLID")" reapgone sweep_dirs sweep_mat sweep_branch_list)" 2>/dev/null)" || { echo "顺手扫 $H 没扫成（$(twhy "$?" "$tsw")），不影响派工" >&2; return 0; }
+  out="$(rsh_t "$tsw" "$(printf '%s\n' "$GUARD" "KEEP=$KEEP" "JOB=$(q "$JOB")" "PROJECT=$(q "$PROJECT")" "SKIP=$(q "$skip")" "CTL=$(q "$CTLID")" reapgone reapdone sweep_dirs sweep_mat sweep_branch_list)" 2>/dev/null)" || { echo "顺手扫 $H 没扫成（$(twhy "$?" "$tsw")），不影响派工" >&2; return 0; }
   # 候选分支的提交要被主控机的有效引用包含（分支、远程分支、标签上都算）才算“主控机仓库里有”：游离对象（以前的分支删了、对象还留着）不算，
   # 不然删了远程这份分支，这个提交在主控机就只剩没人引用的对象，会被 git 回收
   while IFS=$'\t' read -r _ br sha; do [ -n "$br" ] && [ -n "$(git -C "$ROOT" for-each-ref --contains "$sha" --format='%(refname)' 2>/dev/null | head -1)" ] && cands+="$br	$sha"$'\n'; done <<<"$out"
@@ -369,7 +447,7 @@ PYBUSY
   [ -n "$say" ] || return 0
   { printf '%s\n' "$say" > "$OUT/remote-sweep.txt"; } 2>/dev/null; printf '%s\n' "$say" >&2
 }
-hold_lease() { [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" hold --path "$FAC_LEASE_FILE" --why "$1" --wt "$WT" --tmo "$TMO" --role "$ROLE" >/dev/null 2>&1 || :; }
+hold_lease() { local why="$1"; shift || :; [ -z "${FAC_LEASE_FILE:-}" ] || [ ! -e "$FAC_LEASE_FILE" ] || python3 "$HERE/../placing.py" hold --path "$FAC_LEASE_FILE" --why "$why" --wt "$WT" --tmo "$TMO" --role "$ROLE" "$@" >/dev/null 2>&1 || :; }
 lsremote() { local f; f="$(mktemp)"; xfer git ls-remote "$H:$BARE" "refs/heads/$1" > "$f" 2>/dev/null; lsrc=$?; rhead="$(awk 'NR==1{print $1}' "$f")"; rm -f "$f"; }
 # 取回本机：取下来能快进就并进本机分支；拉不回返回非 0，原因写在 pbwhy。不动远程
 # 打成一个包再用 rsync 取：断了能续传、能限速，git 直接取两样都不行。只打本机没有的那截（远程认得本机的头时）
@@ -562,6 +640,106 @@ EOS
   fi
   return 0
 }
+# 本机工作树没了时收远程：把远程的头取回存成本机 refs/fac/<活名>，没提交的改动存成补丁放进这件活的 out 目录。
+# 任何一步不确定都不删远程，但名额照放（登记改成只记远程目录还留着、不占核和内存），并写明东西在哪。
+pull_nogit_keep() {
+  local why="$1" msg
+  msg="拉回失败：${why}。远程工作目录保留在 ${H}:~/${RW}；本机工作树没了，占用已改成只记远程目录（不占核和内存）。"
+  [ -z "$sref" ] || msg="${msg}提交已存回本机 ${sref}${ssha:+（${ssha}）}；"
+  [ -z "$spatch" ] || msg="${msg}没提交的改动存在 ${spatch}；"
+  echo "$msg" >&2
+  hold_lease "本机工作树没了：${why}" --idle --remote-dir "$H:~/${RW}" --saved-ref "$sref" --saved-sha "$ssha" --saved-patch "$spatch" --left-note "$note" --woke-ref "$woke"
+  exit 1
+}
+pull_rm() { python3 "$HERE/../placing.py" guard --root "$ROOT" --op delete --path "$1" --apply >/dev/null 2>&1; }   # 本机的证据目录、交付目录要删也走边界闸（placing.guard_remove）：取真路径，只碰本项目 _tmp 里的，闸不让删就留着
+pull_missing_wt() {
+  local sref="" ssha="" spatch="" woke="" note="" bnd rc
+  note="本机工作树没了（${WT}）：远程提交取回存成 refs/fac/${JOB}，没提交的改动存成补丁放进这件的 out 目录"
+  hold_lease "拉回失败：本机工作树没了，只留远程目录待收" --idle --remote-dir "$H:~/${RW}" --left-note "$note"
+  if ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    pull_nogit_keep "本机仓库也不在（${ROOT}），存不下 refs/fac/${JOB}"
+  fi
+  mkdir -p "$OUT" || pull_nogit_keep "结果目录建不了（${OUT}）"
+  if [ -n "${FAC_LEASE_FILE:-}" ] && [ -e "$FAC_LEASE_FILE" ]; then
+    woke="$(python3 - "$FAC_LEASE_FILE" <<'PYWOKED' 2>/dev/null || :
+import json,sys
+try: print(json.load(open(sys.argv[1],encoding="utf-8")).get("woke_ref") or "")
+except Exception: pass
+PYWOKED
+)"
+  fi
+  rstate || pull_nogit_keep "看不清远程工作目录（$(twhy "$?" "$T_SSH")）"
+  [ -z "$rwmiss" ] || pull_nogit_keep "远程工作目录不在（${H}:~/${RW}），没有头可取"
+  [ -n "$rwt" ] || pull_nogit_keep "取不到远程工作目录的头"
+  rsh "set -e
+cd \"\$HOME/\"$(q "$RW")
+mkdir -p \"\$HOME/\"$(q "$ROUT/recover")
+h=\$(git rev-parse HEAD) || exit 12
+printf '%s\n' \"\$h\" > \"\$HOME/\"$(q "$ROUT/recover/head")
+git bundle create \"\$HOME/\"$(q "$ROUT/recover/head.bundle") HEAD >/dev/null 2>&1 || exit 13
+idx=\$(mktemp \"\${TMPDIR:-/tmp}/fac-recover.XXXXXX\") || exit 14
+trap 'rm -f \"\$idx\"' EXIT
+GIT_INDEX_FILE=\"\$idx\" git read-tree HEAD || exit 15
+GIT_INDEX_FILE=\"\$idx\" git add -A -- . >/dev/null 2>&1 || exit 16
+GIT_INDEX_FILE=\"\$idx\" git reset -q -- _ref/ 2>/dev/null || :
+GIT_INDEX_FILE=\"\$idx\" git diff --cached --binary HEAD > \"\$HOME/\"$(q "$ROUT/recover/wip.patch") || exit 17
+GIT_OPTIONAL_LOCKS=0 git status --short > \"\$HOME/\"$(q "$ROUT/recover/status.txt") 2>/dev/null || :
+git log -5 --oneline > \"\$HOME/\"$(q "$ROUT/recover/log.txt") 2>/dev/null || :" || pull_nogit_keep "在远程生成提交包和改动补丁失败（$(twhy "$?" "$T_SSH")）"
+  bnd="$OUT/.fac-recover.bundle"
+  pullrs "$H:$ROUT/recover/head.bundle" "$bnd" || { rm -f "$bnd"; pull_nogit_keep "远程提交包没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"; }
+  if ! git -C "$ROOT" fetch -q "$bnd" "+HEAD:refs/fac/$JOB" 2>/dev/null || ! git -C "$ROOT" cat-file -e "$rwt^{commit}" 2>/dev/null; then
+    rm -f "$bnd"; pull_nogit_keep "远程提交 ${rwt} 存不进本机 refs/fac/${JOB}"
+  fi
+  rm -f "$bnd"
+  if ! git -C "$ROOT" update-ref "refs/fac/$JOB" "$rwt" 2>/dev/null; then pull_nogit_keep "更新本机 refs/fac/${JOB} 失败"; fi
+  sref="refs/fac/$JOB"; ssha="$rwt"
+  spatch="$OUT/fac-wip.patch"
+  pullrs "$H:$ROUT/recover/wip.patch" "$spatch" || pull_nogit_keep "没提交的改动补丁没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"
+  pullrs "$H:$ROUT/recover/status.txt" "$OUT/fac-wip-status.txt" || pull_nogit_keep "改动清单没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"
+  pullrs "$H:$ROUT/recover/log.txt" "$OUT/fac-wip-log.txt" || pull_nogit_keep "远程最近的提交记录没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"
+  # 取回的提交本机（refs/fac 以外）和主线里都没有：叫醒主控一次，说清存在哪个引用
+  if [ -z "$(git -C "$ROOT" for-each-ref --contains "$rwt" --format='%(refname)' 2>/dev/null | grep -v '^refs/fac/' | head -1)" ]; then
+    if [ "$woke" != "$rwt" ] && [ "$(cat "$OUT/wake-ref" 2>/dev/null)" != "$rwt" ]; then
+      if ! python3 - "$HERE/.." "$ROOT" "$JOB" "$rwt" "$sref" "$spatch" <<'PYWAKE'
+import sys
+sys.path.insert(0, sys.argv[1])
+import pump
+root, job, sha, ref, patch = sys.argv[2:7]
+st = pump.load_state(root)
+action = "远程工作目录的提交 {} 已经取回本机，存在 {}；本机分支和主线里都没有，先看要不要合。本机工作树已经没了，没提交的改动存在 {}。".format(sha, ref, patch)
+if pump.append_event(root, st, job, "远程收回的提交不在主线", action):
+    pump.save_state(root, st)
+PYWAKE
+      then pull_nogit_keep "叫醒主控没写成（events.jsonl 写不进去）"; fi
+      printf '%s\n' "$rwt" > "$OUT/wake-ref" 2>/dev/null || pull_nogit_keep "叫醒记号写不进 ${OUT}"
+      woke="$rwt"
+    fi
+  fi
+  if [ -n "$woke" ]; then
+    hold_lease "本机工作树没了：提交已存回，等处理" --idle --remote-dir "$H:~/${RW}" --saved-ref "$sref" --saved-sha "$ssha" --saved-patch "$spatch" --left-note "$note" --woke-ref "$woke" >/dev/null 2>&1 || :
+  fi
+  # 远程证据和 _tmp/out 文档照常带回本机（工作树目录没了时只在远程真有这些目录时才建那两处分母）
+  if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
+    [ ! -L "$WT/_tmp" ] || pull_nogit_keep "工作树的 _tmp 是软链接，证据拉回来会盖掉别处的文件"
+    pull_rm "$WT/_tmp/evidence" || :
+    mkdir -p "$WT/_tmp/evidence" 2>/dev/null || pull_nogit_keep "证据目录建不了（${WT}/_tmp/evidence）"
+    pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || pull_nogit_keep "远程证据没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"
+    printf 'evidence-synced\t%s\n' "$(find "$WT/_tmp/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
+  else
+    printf 'evidence-none\n' > "$OUT/evidence.sync"
+  fi
+  if rsh "[ -n \"\$(find \"\$HOME/\"$(q "$RW")/_tmp/out -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
+    mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { pull_rm "$OUT/deliver" || :; pull_nogit_keep "远程 _tmp/out 里的文档没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"; }
+  fi
+  if ! bash "$HERE/remote.sh" destroy files >/dev/null 2>&1; then
+    pull_nogit_keep "提交和补丁已存回本机，但远程目录没删掉"
+  fi
+  if [ -n "${FAC_LEASE_FILE:-}" ] && [ -e "$FAC_LEASE_FILE" ]; then
+    python3 "$HERE/../placing.py" release --path "$FAC_LEASE_FILE" >/dev/null 2>&1 || pull_nogit_keep "远程目录已删，但占用登记没释放（${FAC_LEASE_FILE}）"
+  fi
+  echo "恢复完成：本机工作树没了；远程提交 $rwt 已取回本机 ${sref}，未提交改动存成补丁 ${spatch}；远程工作目录已删，占用已释放"
+  return 0
+}
 case "$act" in
 probe)
   python3 - "$HERE/.." "$H" "$SSHX" <<'PYPROBE'
@@ -575,6 +753,7 @@ PYPROBE
   ;;
 push)
   lbr="$(git -C "$WT" rev-parse --abbrev-ref HEAD)"; BRANCH="$(wbranch "$lbr")"   # lbr：本机当前分支名；BRANCH：远程干活的分支（见 wbranch）
+  guard_local copy "$OUT" >/dev/null || { echo "输出目录不在本项目 _tmp 里（软链接指到别处？）：$OUT" >&2; exit 1; }
   rm -f "$OUT/discard.env" 2>/dev/null   # 上一轮拦下留下的丢弃记录不作数了（这一轮 push 会重新判）
   rsh "set -e
 mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
@@ -864,11 +1043,20 @@ else echo missing; fi
 EOS
   rsh "$script" || exit 10 ;;
 pull)
+  guard_local copy "$OUT" >/dev/null || { echo "拉回失败：输出目录不在本项目 _tmp 里（软链接指到别处？）：$OUT" >&2; exit 1; }
   mkdir -p "$OUT"
   # ssh 主连接可能已经没了：插件通道先重接一次，再用带超时的真命令验活（不活就 -O exit 重建），后面的 rsync/git 才走得通
   [ -z "${FAC_PLACE_CONNECT:-}" ] || connect_channel >/dev/null 2>&1 || :
   mux_detect
   ensure_alive || { echo "拉回失败：远程提交号：取不到；远程路径：$H:~/${RW}。远程工作目录保留。重连后一条命令拉回：" >&2; hold_lease "拉回失败：连不上远程"; recovery_cmd; exit 1; }
+  # FAC_RECOVER=1（人工恢复、调度室重收）走和收尾同一条路：先把远程这一轮的工人停干净，再取回、核对、删远程、放占用
+  if [ "${FAC_RECOVER:-0}" = 1 ]; then
+    if ! bash "$HERE/remote.sh" destroy stop >/dev/null 2>&1; then
+      echo "拉回失败：停远程工人没停干净。远程工作目录保留在 ${H}:~/${RW}。重连后一条命令拉回：" >&2
+      hold_lease "停远程工人没停干净"; recovery_cmd; exit 1
+    fi
+  fi
+  if [ ! -e "$WT/.git" ]; then pull_missing_wt; exit $?; fi
   # 拉回失败：远程工作目录不删，占用标保留，打恢复命令（settle 判不过时也是这几件事，见 settle_fail）
   pull_fail() { echo "拉回失败：$1远程工作目录保留在 ${H}:~/${RW}。重连后一条命令拉回：" >&2; hold_lease "$1"; recovery_cmd; }
   pullrs "$H:$ROUT/o/" "$OUT/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程输出没取回本机；"; exit 1; }
@@ -877,7 +1065,8 @@ pull)
   rm -f "$OUT/evidence.sync"
   if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
     [ ! -L "$WT/_tmp" ] || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 是软链接，拉回来会盖掉别处的文件，换成真目录再拉）远程证据没取回本机；"; exit 1; }
-    rm -rf "$WT/_tmp/evidence"
+    guard_local copy "$WT/_tmp/evidence" >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 不在本项目 _tmp 里，真路径指到别处，拉回来会盖掉别处的文件）远程证据没取回本机；"; exit 1; }
+    if [ -e "$WT/_tmp/evidence" ] || [ -L "$WT/_tmp/evidence" ]; then guard_local delete "$WT/_tmp/evidence" --apply --skip-out "$OUT" >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp/evidence 删不得：$(guard_local delete "$WT/_tmp/evidence")）远程证据没取回本机；"; exit 1; }; fi
     mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
     pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || { rc=$?; printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程证据没取回本机；"; exit 1; }
     printf 'evidence-synced\t%s\n' "$(find "$WT/_tmp/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
@@ -886,7 +1075,8 @@ pull)
   fi
   # 设计、调研这类活把文档写在工作树的 _tmp/out/（不进提交）：一起带回来，不然远程目录一删就没了。有却取不回，和别的没取回一样算拉回失败、远程留着
   if rsh "[ -n \"\$(find \"\$HOME/\"$(q "$RW")/_tmp/out -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
-    mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { rc=$?; rm -rf "$OUT/deliver"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
+    guard_local copy "$OUT/deliver" >/dev/null || { pull_fail "（交付物目录不在本项目 _tmp 里，软链接指到别处，不写过去）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
+    mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { rc=$?; guard_local delete "$OUT/deliver" --apply >/dev/null 2>&1 || :; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程 _tmp/out 里的文档没取回本机；"; exit 1; }
   fi
   sshrun "$H" "tail -c 2000 $(q "$ROUT/driver.log") 2>/dev/null" > "$OUT/driver-remote.log" 2>/dev/null || :
   # 远程这份能不能丢只问 settle：三样全核过才往下走（FAC_RECOVER 时删目录、释放占用；否则交给 fac run）。不过时它已经标保留占用、打了恢复命令

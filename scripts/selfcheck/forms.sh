@@ -293,6 +293,7 @@ mk rformw seed; mkdir -p _tmp/factory/rform; cat > _tmp/factory/rform/brief.md <
 
 A1 [测试] python3 -c "print(7)" → 退出 0
 E
+DRH="$T/forms-remote-home"; mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\necho x\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"   # 假远程自己的 ~/.local/bin 里要有工人命令（prepare 认它）；PCLI_ZCODE 只管探测那个临时家，运行时给了也不认，机器上没装 zcode 时就靠这个
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -rf "$CF/probe" "$CF/leases"; DRH="$T/forms-remote-home"
 DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PPYTHON3=ok PATH="$PB:$PATH" FAC_HOST=fh bash "$F" run zcode rform _tmp/wt-rformw 60 审查 > "$T/rform.out" 2>&1; a=$?
 python3 - "$PWD" <<'PY'

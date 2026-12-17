@@ -437,7 +437,7 @@ stop_disp
 #     一轮完干净退出；前台跑的说重新起一次，systemd 装的（单元带 --service）只说会拉起新的
 # 负向：只盯 dispatch.py → 动了 pump.py 不退出，两条都红
 vs="$T/vskill"; mkdir -p "$vs/scripts/engines"
-for f in dispatch.py placing.py places.py pump.py enginefault.py fac; do cp "$H/scripts/$f" "$vs/scripts/"; done
+for f in dispatch.py placing.py places.py pump.py enginefault.py quota.py fac; do cp "$H/scripts/$f" "$vs/scripts/"; done
 cp "$H/scripts/engines/fac-path.sh" "$vs/scripts/engines/"   # places.py 进口时要读它
 printf '# x\n> 9.9.8 · t\n' > "$vs/SKILL.md"
 reset_disp
@@ -573,7 +573,7 @@ mk_skill() {   # 一次性小 skill 仓库：9.9.8 是“现在”，9.9.9 是�
   local src="$T/sksrc"
   rm -rf "$src" "$T/sk.git"; mkdir -p "$src"; cd "$src" || exit 2
   git init -q .; mkdir -p scripts assets/commands scripts/engines
-  cp "$H/scripts/update.sh" "$H/scripts/fac" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/dispatch.py" "$H/scripts/enginefault.py" scripts/
+  cp "$H/scripts/update.sh" "$H/scripts/fac" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/dispatch.py" "$H/scripts/enginefault.py" "$H/scripts/quota.py" scripts/
   cp "$H/scripts/engines/fac-path.sh" scripts/engines/   # disp_alive 进口 dispatch→enginefault/placing→places，places 进口时读它
   cp -r "$H/scripts/compat" "$H/scripts/places" scripts/
   cp "$H/fac" .; cp "$H/.gitignore" . 2>/dev/null || :

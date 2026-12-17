@@ -23,6 +23,7 @@ Pos:    调度改造“调度室”这一半。泵那一半（--step、事件、
 import argparse
 import fcntl
 import getpass
+import hashlib
 import json
 import math
 import os
@@ -35,6 +36,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障冷却和试用
+import quota  # noqa: E402   # scripts/quota.py：收费方式、额度和选人共用
+import wakes  # noqa: E402   # scripts/wakes.py：叫醒账和过期判断（和 pump.py 共用一处）
 
 ROUND_S = 20.0       # 没变化多少秒一轮（FAC_DISPATCH_ROUND_S 可改，自检调小）
 POLL_S = 1.0         # 等变化时每多少秒看一眼签名（FAC_DISPATCH_POLL 可改）
@@ -91,12 +94,22 @@ def proj_name(root):
     return os.path.basename(root)
 
 
+class StateDirError(Exception):
+    """调度室的目录写不了：main 把它变成一句人话、非 0 退出，不留 Traceback。"""
+
+
 def atomic_write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
     os.replace(tmp, path)
+
+
+def _state_dir_message(d, err):
+    why = getattr(err, "strerror", None) or str(err) or type(err).__name__
+    return ("调度室的目录写不了：{}（{}）。改法：确认这个目录在能写的盘上、有剩余空间，"
+            "用 chmod u+rwx {} 放行（或换一个能写的目录：FAC_HOME=/可写的目录 或 XDG_CONFIG_HOME=/可写的目录），再起调度室").format(d, why, d)
 
 
 def read_projects():
@@ -128,7 +141,17 @@ def read_shares():
 
 
 def write_alive():
-    atomic_write(alive_path(), "%d %s %d\n" % (os.getpid(), placing.process_start(os.getpid()), int(time.time())))
+    try:
+        atomic_write(alive_path(), "%d %s %d\n" % (os.getpid(), placing.process_start(os.getpid()), int(time.time())))
+    except OSError as e:
+        try:
+            if os.path.exists(alive_path() + ".tmp"):
+                os.unlink(alive_path() + ".tmp")
+        except OSError:
+            pass
+        # 一句人话、退出码非 0，不留 Traceback（直接调 write_alive 也一样）
+        print(_state_dir_message(dispatch_dir(), e), file=sys.stderr)
+        raise SystemExit(2)
 
 
 def read_running_rows(path=None):
@@ -407,90 +430,39 @@ def events_paths(root):
 
 
 def read_cursor(root):
-    try:
-        with open(events_paths(root)[1], encoding="utf-8") as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
-        return 0
+    return wakes.read_cursor(root)
 
 
 def events_rows(root):
-    path, _ = events_paths(root)
-    rows = []
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(d, dict):
-                    rows.append(d)
-    except OSError:
-        pass
-    return rows
+    return wakes.all_rows(root)
 
 
 def append_event(root, reason, action, job=""):
-    """调度室写的事件（一步超时、一步出错）。和泵写的一样：一行一条、id 递增；同一件同一原因还没读的不再写。
+    """调度室写的事件（一步超时、一步出错）。和泵写的一样（判断和去重都在 scripts/wakes.py）：
+    一行一条、id 递增；同一件同一原因还没读的不再写新行，只更新次数和最后时间；同一件活只留最新一条。
     项目目录没了不写更不建：建回去目录就划不掉了，永远在册。"""
     if not os.path.isdir(root):
         return False
-    cursor = read_cursor(root)
-    rows = events_rows(root)
-    for d in rows:
-        try:
-            unread = int(d.get("id") or 0) > cursor
-        except (TypeError, ValueError):
-            unread = True
-        if unread and d.get("reason") == reason and (d.get("job") or "") == job:
-            return False
-    maxid = 0
-    for d in rows:
-        try:
-            maxid = max(maxid, int(d.get("id") or 0))
-        except (TypeError, ValueError):
-            pass
-    evdir = os.path.join(root, ".factory", "pump")
-    os.makedirs(evdir, exist_ok=True)
-    line = json.dumps({"id": maxid + 1, "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                       "job": job, "reason": reason, "action": action}, ensure_ascii=False)
-    with open(events_paths(root)[0], "a", encoding="utf-8") as f:
-        f.write(line + "\n")
-    return True
+    try:
+        return wakes.append_event(root, None, job, reason, action)
+    except OSError:
+        return False
 
 
 def events_unread(root):
-    """没读的事件数和最老那条的 epoch（认不出写的时间就用文件时间）。供状态和 health。"""
-    cursor = read_cursor(root)
-    path, _ = events_paths(root)
+    """没读的、还作数的叫醒数和最老那条的 epoch（认不出写的时间就用文件时间）。供状态和 health。
+    过期的不数（判断只在 wakes.py 一处）。"""
     try:
-        fmtime = os.path.getmtime(path)
-    except OSError:
+        count = wakes.unread_count(root)
+        oldest = wakes.unread_oldest(root) if count else None
+        if count and oldest is None:
+            try:
+                oldest = os.path.getmtime(events_paths(root)[0])
+            except OSError:
+                oldest = None
+        return count, oldest
+    except Exception:
         return 0, None
-    count = 0
-    oldest = None
-    for d in events_rows(root):
-        try:
-            unread = int(d.get("id") or 0) > cursor
-        except (TypeError, ValueError):
-            unread = True
-        if not unread:
-            continue
-        count += 1
-        t = None
-        try:
-            t = time.mktime(time.strptime(str(d.get("t", "")), "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
-        except (ValueError, TypeError, OverflowError):
-            t = None
-        if t is None or t <= 0:
-            t = fmtime
-        if oldest is None or t < oldest:
-            oldest = t
-    return count, oldest
 
 
 def fmt_dur(sec):
@@ -539,9 +511,201 @@ def pick_boost(choices, info, now, starve_s, consumed):
     return best
 
 
+_RECOVER = {"proc": None, "lease": "", "started": 0.0, "job": ""}
+
+
+def held_lease_rows():
+    """占用账里标着保留的（远程还有没回本机的东西）。带 idle 的也在：登记还护着远程目录。"""
+    try:
+        rows = placing.read_leases()
+    except Exception:
+        return []
+    return [x for x in placing.active_leases(rows) if x.get("held")]
+
+
+def _recover_lock(path):
+    """非阻塞拿一把 flock；拿不到返回 None。"""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _recover_can(row):
+    """这条保留占用能不能走仓库 remote.sh 的恢复命令（和 fac held_recov 的规矩一致）。"""
+    if not row.get("wt") or not row.get("tmo"):
+        return False
+    if os.path.isfile(os.path.join(placing.CFG, "ext", "remote.sh")):
+        return False
+    try:
+        d = placing.driver_for(row.get("place_type") or "")
+    except Exception:
+        return False
+    drv = d.get("driver") or ""
+    repo_drv = os.path.join(os.path.dirname(os.path.abspath(__file__)), "drivers", "remote.sh")
+    return bool(drv) and os.path.realpath(drv) == os.path.realpath(repo_drv)
+
+
+def _git_root_ok(path):
+    return bool(path) and os.path.isdir(path) and (os.path.isdir(os.path.join(path, ".git")) or os.path.isfile(os.path.join(path, ".git")))
+
+
+def _lease_root(row, roots=None):
+    """这条登记属于哪个项目根（仓库主检出）。"""
+    r = row.get("root") or ""
+    if _git_root_ok(r):
+        return r
+    proj = row.get("project") or ""
+    cands = list(roots or [])
+    for rr in read_projects():
+        if rr not in cands:
+            cands.append(rr)
+    for rr in cands:
+        if _git_root_ok(rr) and (not proj or proj_name(rr) == proj):
+            return rr
+    wt = row.get("wt") or ""
+    if "/_tmp/" in wt:
+        p = wt.split("/_tmp/", 1)[0]
+        if _git_root_ok(p):
+            return p
+    return ""
+
+
+def recover_due_held(roots=None, now=None, verbose=False):
+    """保留的占用到点了就自动再收一次：头一次 5 分钟后，之后翻倍拉长。
+    一次只收一件、另起子进程不挡别的步子；连不上的机器失败后把下次时间推远，不会每轮都试。
+    实际干活的还是 fac held-recover（走驱动 pull 同一条路）。返回这次起的登记文件，没有返回空串。"""
+    global _RECOVER
+    now = float(time.time() if now is None else now)
+    p = _RECOVER.get("proc")
+    if p is not None:
+        rc = p.poll()
+        if rc is None:
+            try:
+                tmo = float(os.environ.get("FAC_DISPATCH_RECOVER_TMO", "600"))
+            except ValueError:
+                tmo = 600.0
+            if now - _RECOVER.get("started", now) > tmo:
+                try:
+                    p.terminate()
+                    p.wait(timeout=3)
+                except Exception:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+                rc = p.poll()
+            if rc is None:
+                return ""
+        if verbose:
+            print("保留占用自动再收结束：{}（退出 {}）".format(_RECOVER.get("job") or _RECOVER.get("lease"), rc), flush=True)
+        _RECOVER = {"proc": None, "lease": "", "started": 0.0, "job": ""}
+    rows = [x for x in held_lease_rows() if placing.held_next_time(x, now) <= now]
+    if not rows:
+        return ""
+    rows.sort(key=lambda x: (float(x.get("held_ts") or 0), str(x.get("job") or "")))
+    for row in rows:
+        lf = row.get("file") or ""
+        if not lf or not os.path.exists(lf) or not _recover_can(row):
+            continue
+        root = _lease_root(row, roots)
+        if not root:
+            # 找不到项目根，收不了：先把下次推远，别每轮空看
+            with placing.lease_lock():
+                fresh = placing.read_json_line(lf)
+                if isinstance(fresh, dict) and fresh.get("held"):
+                    tries = int(fresh.get("recov_tries") or 0) + 1
+                    placing.update_lease(lf, recov_tries=tries, recov_last=int(now),
+                                         recov_next=round(now + placing.held_backoff(tries), 3))
+            continue
+        tag = hashlib.sha1(os.path.abspath(lf).encode("utf-8")).hexdigest()[:16]
+        lpath = os.path.join(dispatch_dir(create=True), "recover-lease-" + tag + ".lock")
+        lfd = _recover_lock(lpath)
+        if lfd is None:
+            continue   # 另一个调度循环正在收这一件
+        sfd = _recover_lock(os.path.join(dispatch_dir(create=True), "recover.lock"))
+        if sfd is None:
+            os.close(lfd)
+            return ""   # 一次只收一件；别的已经有一件在收
+        with placing.lease_lock():
+            fresh = placing.read_json_line(lf)
+            if not isinstance(fresh, dict) or not fresh.get("held") or placing.held_next_time(fresh, now) > now:
+                os.close(lfd)
+                os.close(sfd)
+                continue
+            tries = int(fresh.get("recov_tries") or 0) + 1
+            placing.update_lease(lf, recov_tries=tries, recov_last=int(now),
+                                 recov_next=round(now + placing.held_backoff(tries), 3))
+        logp = os.path.join(dispatch_dir(create=True), "recover.log")
+        try:
+            logfh = open(logp, "a", encoding="utf-8")
+        except OSError:
+            logfh = None
+        env = dict(os.environ)
+        env.setdefault("FAC_PULL_TIMEOUT", "600")
+        try:
+            child = subprocess.Popen(["bash", fac_path(), "held-recover", lf], cwd=root,
+                                     stdin=subprocess.DEVNULL,
+                                     stdout=logfh if logfh else subprocess.DEVNULL,
+                                     stderr=subprocess.STDOUT if logfh else subprocess.DEVNULL,
+                                     start_new_session=True, pass_fds=(lfd, sfd), env=env)
+        except OSError as e:
+            if logfh:
+                logfh.close()
+            os.close(lfd)
+            os.close(sfd)
+            if verbose:
+                print("保留占用自动再收起不来：{}（{}）".format(lf, e), flush=True)
+            return ""
+        if logfh:
+            logfh.close()
+        os.close(lfd)
+        os.close(sfd)
+        _RECOVER = {"proc": child, "lease": lf, "started": time.time(), "job": str(fresh.get("job") or "")}
+        if verbose:
+            print("保留占用自动再收：{}（{}）在 {}，第 {} 次".format(fresh.get("job"), fresh.get("engine"),
+                                                             fresh.get("place"), tries), flush=True)
+        return lf
+    return ""
+
+
+def held_status_lines(now=None):
+    """fac dispatch status 的保留占用行：哪件、哪台、多久了、下次什么时候再试。"""
+    now = float(time.time() if now is None else now)
+    out = []
+    for row in held_lease_rows():
+        job = "".join(c if c.isprintable() else " " for c in str(row.get("job") or ""))
+        place = "".join(c if c.isprintable() else " " for c in str(row.get("place") or ""))
+        eng = "".join(c if c.isprintable() else " " for c in str(row.get("engine") or ""))
+        try:
+            ts = float(row.get("held_ts") or row.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        dur = fmt_dur(now - ts) if ts else "不知多久"
+        nxt = placing.held_next_time(row, now)
+        if _RECOVER.get("lease") == row.get("file") and _RECOVER.get("proc") is not None and _RECOVER["proc"].poll() is None:
+            when = "正在再收"
+        elif nxt <= now:
+            when = "下次再试：马上"
+        else:
+            when = "下次再试：{}（还有 {}）".format(time.strftime("%H:%M", time.localtime(nxt)), fmt_dur(nxt - now))
+        line = "保留的占用：{}（{}）在 {}，保留了 {}，{}".format(job, eng or "?", place, dur, when)
+        if row.get("idle"):
+            line += "（只记远程目录，不占核和内存）"
+        out.append(line)
+    return out
+
+
 def one_round(roots, weights, info, paused, verbose):
     """一整圈：小的先派一件、派完重算，直到谁都派不出去（或都在暂停/停试/出错）。返回 (派了几件, 叫了几步)。"""
     now = time.time()
+    recover_due_held(roots, now, verbose)
     starve_s = float(os.environ.get("FAC_DISPATCH_STARVE_S", STARVE_S))
     max_steps = int(os.environ.get("FAC_DISPATCH_ROUND_MAX", ROUND_MAX))
     cands = []
@@ -620,8 +784,13 @@ def one_round(roots, weights, info, paused, verbose):
 
 def lock_dispatch():
     """全机一把锁：只有一个调度室。锁随进程退出自动释放。"""
-    path = os.path.join(dispatch_dir(create=True), "lock")
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    d = dispatch_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "lock")
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        raise StateDirError(_state_dir_message(d, e))
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -690,6 +859,7 @@ def cmd_run(service=False):
             end = time.time() + round_s
             while time.time() < end:
                 time.sleep(min(poll, max(0.05, end - time.time())))
+                recover_due_held(existing, None, verbose)
                 if signature(existing) != sig:
                     time.sleep(0.2)   # 一连串写入时等它安静一下再进下一轮
                     break
@@ -726,7 +896,7 @@ def held(root):
         swn = {}
 
     def clean(s):
-        s = "".join(c if c.isprintable() else " " for c in str(s))
+        s = " ".join(placing.safe_text(s).split())   # 控制字符（工人报告里抄来的）不进终端：和别处同一个函数
         return s if len(s) <= 160 else s[:160] + "…"
     out = []
     try:   # 等额度的：fac run 自己在等恢复，占着名字没在干。不说的话看着像跑了几个小时、卡死了
@@ -753,6 +923,28 @@ def held(root):
             ts = now
         if note and now - ts < 86400:
             out.append("  换工人：{}，{}".format(clean(n), clean(note)))
+    def block_reasons(n):
+        """队列里这一件按同一处（quota.engine_block_line）逐家说清为什么派不了；能派或读不出返回空。"""
+        try:
+            brief = os.path.join(root, ".factory", "queue", n, "brief.md")
+            meta = quota._brief_meta(brief)
+            role = meta.get("role") or ""
+            if not role:
+                return ""
+            stt = st if isinstance(st, dict) else {}
+            authors = quota.authors_for_job(root, role, job=n, brief=brief, st=stt)
+            exfams = sorted(set((stt.get("engine_bad") or {}).get(n) or {}))
+            ur = quota.unavailable_reasons(root, role=role, typ=meta.get("type", ""),
+                                           priority=bool(meta.get("priority")), job_thing=quota._thing_of(n),
+                                           authors=authors, exclude_fams=exfams)
+            if ur["items"] and all(x["kind"] in quota.QUOTA_STALL_KINDS for x in ur["items"]):
+                return "等额度恢复：{}".format("；".join(ur["lines"]))
+            if ur["lines"]:
+                return "；".join(ur["lines"])
+        except Exception:
+            pass
+        return ""
+
     for n, _mt in queue_entries(root):
         if isinstance(sus.get(n), dict):
             out.append("  停着：{}，{}".format(clean(n), clean(sus[n].get("reason") or "没写原因")))
@@ -762,7 +954,13 @@ def held(root):
             why = str(wai[n])
             if why.startswith("等依赖 "):   # 依赖的活在跑就说在跑：是在等人交活，不是没机器
                 why = "等 " + "、".join(d + ("（在跑）" if d in fl else "") for d in why[4:].split("、")) + " 先做完"
+            elif why == "没有可选的工人":
+                why = block_reasons(n) or why
             out.append("  排着：{}，{}".format(clean(n), clean(why)))
+        elif n not in fl and not isinstance(sus.get(n), dict):
+            why = block_reasons(n)
+            if why:
+                out.append("  排着：{}，{}".format(clean(n), clean(why)))
     return out
 
 
@@ -830,6 +1028,10 @@ def today_engine_counts(extra_root=""):
     return counts
 
 
+def say(text):
+    print(placing.safe_text(str(text)))   # 给人看的行：控制字符 / 转义序列不进终端
+
+
 def check_lines(root):
     """检查走到哪了，一件事一行：“改完 → 审查过 → 验收在跑 → CI 绿”。读泵的检查表（.factory/pump/state.json 的 checks，pump.py 的 plan_checks 排的）。"""
     try:
@@ -872,34 +1074,43 @@ def check_lines(root):
 def cmd_status(root=""):
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
+    if root and os.path.isdir(root):
+        rr = os.path.realpath(root)
+        if rr not in [os.path.realpath(r) for r in roots] and (
+                os.path.isdir(os.path.join(root, ".factory", "queue")) or os.path.isdir(os.path.join(root, ".factory", "pump"))):
+            roots.append(root)   # 当前项目还没 join 也把它排着的活和原因显出来
     alive = dispatch_alive()
     if alive:
-        print("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
+        say("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
     elif roots:
-        print("调度室没在跑（在册 {} 个项目）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
+        say("调度室没在跑（在册 {} 个项目）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
     else:
-        print("调度室没在跑，也没有在册的项目：项目里跑 fac dispatch join 登记")
+        say("调度室没在跑，也没有在册的项目：项目里跑 fac dispatch join 登记")
     paused = pause_reason()
     if paused:
-        print("暂停派新活中：{}".format(paused))
+        say("暂停派新活中：{}".format(paused))
     for r in roots:
         s = project_summary(r, weights)
         longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
-        print("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
+        say("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
             s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
         for x in held(r):
-            print(x)
+            say(x)
         for x in check_lines(r):   # 检查这一段走到哪：改完 → 审查过 → 验收在跑 → CI 绿
-            print(x)
+            say(x)
+    for x in held_status_lines():
+        say(x)
     rows = enginefault.status_rows()
     if rows:
-        print("工人故障冷却：{}".format("；".join(rows)))
+        say("工人故障冷却：{}".format("；".join(rows)))
     counts = today_engine_counts(root)
     names = sorted(set(engine_names()) | set(counts))
     if names:
-        print("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
+        say("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
+        for n in names:
+            say("{}：{}".format(n, quota.report_line(n)))
     else:
-        print("今天各家接的件数：还没有")
+        say("今天各家接的件数：还没有")
     return 0
 
 
@@ -911,21 +1122,23 @@ def cmd_health():
         return 0
     rc = 0
     if roots and not dispatch_alive():
-        print("【要处理】在册 {} 个项目但调度室没在跑（或最后一轮超过 5 分钟没动）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
+        say("【要处理】在册 {} 个项目但调度室没在跑（或最后一轮超过 5 分钟没动）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
         rc = 1
     now = time.time()
     for r in roots:
         s = project_summary(r, weights)
         longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
-        print("调度·{}：在跑 {}，排队 {}{}，权重 {:g}".format(s["name"], s["running"], s["queued"], longest, s["weight"]))
+        say("调度·{}：在跑 {}，排队 {}{}，权重 {:g}".format(s["name"], s["running"], s["queued"], longest, s["weight"]))
         for x in held(r):
-            print(x)
+            say(x)
         for n, secs in unreaped(r, now):
-            print("【要处理】{} 的 {} 干完 {} 了还没人收，主会话不知道：看 .factory/pump/{}.log，报给工厂维护的人".format(s["name"], n, fmt_dur(secs), n))
+            say("【要处理】{} 的 {} 干完 {} 了还没人收，主会话不知道：看 .factory/pump/{}.log，报给工厂维护的人".format(s["name"], n, fmt_dur(secs), n))
             rc = 1
         if s["oldest_unread"] is not None and now - s["oldest_unread"] > EVENTS_OLD_S:
-            print("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
+            say("【要处理】{} 有没读的叫醒，最老的 {} 了：到这个项目里跑 fac pump 看".format(s["name"], fmt_dur(now - s["oldest_unread"])))
             rc = 1
+    for x in held_status_lines(now):
+        print(x)
     return rc
 
 
@@ -1172,7 +1385,14 @@ def main(argv):
     if args.cmd == "health":
         return cmd_health()
     if args.cmd == "run":
-        return cmd_run(args.service)
+        try:
+            return cmd_run(args.service)
+        except StateDirError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        except OSError as e:
+            print(_state_dir_message(dispatch_dir(), e), file=sys.stderr)
+            return 2
     if args.cmd == "on":
         return cmd_on()
     if args.cmd == "off":
