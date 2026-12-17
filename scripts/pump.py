@@ -1517,6 +1517,8 @@ def finalize_one(root, st, job, children, step_mode=False):
     dedupe_successful_requeue(root, st, job, info)
     if role == "作者":
         # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮
+        author_fw = form_wake_for(outcome)
+        author_note = ("；" + author_fw["conflict"]) if author_fw and author_fw.get("conflict") else ""
         st.setdefault("author_done", {})[thing] = time.time()
         st.setdefault("done_briefs", {})[thing] = info.get("brief_hash", "")
         st.setdefault("verdicts", {}).pop(thing, None)
@@ -1534,8 +1536,8 @@ def finalize_one(root, st, job, children, step_mode=False):
         waiting = scan_queue(root)   # 主会话和作者活一起放进队列的验收、审查，也算配了
         enqueued += [r for s, r in (("-验收", "验收"), ("-审查", "审查"), ("-accept", "验收"), ("-review", "审查")) if r not in enqueued and thing + s in waiting]
         if step_mode and not enqueued:
-            append_event(root, st, job, "交活了", "{} 做完交回来了，没配验收、审查任务书，后面不会自己接着走：看报告，再决定验收、返工还是合并。报告在 {}{}".format(job, outcome.get("out", ""), leftover_note(outcome)))
-        print("收：{}（作者）交了{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步"), flush=True)
+            append_event(root, st, job, "交活了", "{} 做完交回来了，没配验收、审查任务书，后面不会自己接着走：看报告，再决定验收、返工还是合并。报告在 {}{}{}".format(job, outcome.get("out", ""), leftover_note(outcome), author_note))
+        print("收：{}（作者）交了{}{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步", author_note), flush=True)
     elif role in JUDGE_ROLES:
         acc = accept_outcome(root, job, info) if role == "验收" else None
         fw = form_wake_for(outcome)
@@ -1589,16 +1591,17 @@ def finalize_one(root, st, job, children, step_mode=False):
             return
         st.setdefault("verdicts", {}).setdefault(thing, {})[role] = "YES"
         both = all(st["verdicts"][thing].get(r) == "YES" for r in JUDGE_ROLES)
+        conflict_note = ("；" + fw["conflict"]) if fw and fw.get("conflict") else ""
         if both:
             append_ready(root, thing)
             if step_mode:
-                append_event(root, st, thing, "可以合了", "{} 的验收、审查都过了，等你合并（fac land）。报告在 {}{}".format(thing, outcome.get("out", ""), leftover_note(outcome)))
-            print("收：{} 验收审查双 YES，进待合并".format(thing), flush=True)
+                append_event(root, st, thing, "可以合了", "{} 的验收、审查都过了，等你合并（fac land）。报告在 {}{}{}".format(thing, outcome.get("out", ""), leftover_note(outcome), conflict_note))
+            print("收：{} 验收审查双 YES{}，进待合并".format(thing, conflict_note), flush=True)
         elif step_mode:
             other = "审查" if role == "验收" else "验收"
             names = set(scan_queue(root)) | set(st.get("inflight", {}))
             if not any(thing_of(n) == thing and n != thing and n.endswith("-" + other) for n in names):   # 另一道没排也没在跑：没人会接着走，得说一声
-                append_event(root, st, thing, "{} YES".format(role), "{} 的{}过了，{}没排：要就补一份任务书入队，不要就合并。报告在 {}{}".format(thing, role, other, outcome.get("out", ""), leftover_note(outcome)))
+                append_event(root, st, thing, "{} YES".format(role), "{} 的{}过了，{}没排：要就补一份任务书入队，不要就合并。报告在 {}{}{}".format(thing, role, other, outcome.get("out", ""), leftover_note(outcome), conflict_note))
         save_state(root, st)
     elif step_mode:   # 设计、调研：没有下一道，做完就得有人看
         append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))

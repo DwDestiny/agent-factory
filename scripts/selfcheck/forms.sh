@@ -367,6 +367,14 @@ case "$job" in
   *pformenv-验收)
     form check A1 -- true >/dev/null 2>&1 || exit 9
     form submit ENV --why '本机缺 Chrome，界面验不了' >/dev/null 2>&1 || exit 9 ;;
+  *pformconf-验收)
+    form check A1 -- true >/dev/null 2>&1 || exit 9
+    form submit PASS --why '表说这条过了' >/dev/null 2>&1 || exit 9
+    say='结论：NO' ;;
+  *pformconf2-验收)
+    form check A1 -- false >/dev/null 2>&1 || exit 9
+    form submit FAIL --why '机器 check 没过' >/dev/null 2>&1 || exit 9
+    say='结论：YES' ;;
 esac
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
 echo 0 > "$out/rc"
@@ -402,3 +410,33 @@ python3 -c 'import json,sys; st=json.load(open(".factory/pump/state.json")); sys
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f10 ENV a=$a b=$b c=$c d=$d--"; cat "$T/pformenv.out"; }; fclean pformenv
 ok "场景 7 ENV：泵叫醒带环境失败原因与修环境重跑（不算一轮），不加轮数" $r
 
+# f11. 场景 5：结果表有效而 stdout.txt 散文写相反结论时，result.json 记 conflict，fac result 输出和泵叫醒都说明以机核过的结果表为准
+#      （负向核对：不记 prose_conflict，JSON 断言红；fac result 不带冲突说明，第 4 段断言红；FAIL 表配 YES 散文的泵叫醒少了说明，wake 断言红）
+mk pformconf pformconf; mkdir -p _tmp/factory; printf '{"t":"x","job":"pformconf","engine":"zcode","role":"作者","br":"factory-pformconf","ver":"x"}\n' >> _tmp/factory/tally.jsonl; mkdir -p _tmp/factory/pformconf-验收
+printf '角色：验收\n资源：cpu=0.5 mem=1\n需要：无界面\n# 任务\n## 照样要能用的\n没有收紧\n\nA1 [测试] false → 退出 0\n' > _tmp/factory/pformconf-验收/brief.md
+FAC_AUTHOR=zcode bash "$F" accept pformconf-验收 engform _tmp/wt-pformconf 60 > "$T/pformconf.out" 2>&1; a=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/pformconf-验收/out-engform/result.json', encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is True and x['status'] == 'PASS', x.get('errors')
+pc = x.get('prose_conflict') or {}
+assert pc.get('table') == 'PASS' and pc.get('prose') == 'NO', pc
+assert '结果表与散文结论不一（表：PASS，散文：NO），按规矩以机核过的结果表为准' in (pc.get('text') or ''), pc
+assert x.get('prose_verdict') == 'NO', x.get('prose_verdict')
+PY
+b=$?
+rr="$(bash "$F" result pformconf-验收 2>/dev/null)"; rv="$(printf '%s\n' "$rr" | cut -f2)"; [ "$rv" = YES ] && has "$rr" '结果表与散文结论不一（表：PASS，散文：NO），按规矩以机核过的结果表为准'; c=$?
+rm -rf _tmp/factory/pformconf-验收 _tmp/wt-pformconf; git branch -qD factory/pformconf >/dev/null 2>&1 || :
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f11 PASS/NO a=$a b=$b c=$c rv=$rv--"; cat "$T/pformconf.out"; cat _tmp/factory/pformconf-验收/out-engform/form-collect.log 2>/dev/null; }; ok "场景 5：表 PASS 散文 NO 时 result.json 记冲突，fac result 以表为准并说明" $r
+
+fmkacc pformconf2; frunpump pformconf2; a=$?
+fgrep pformconf2 '^叫醒：验收 NO' '结果表与散文结论不一（表：FAIL，散文：YES），按规矩以机核过的结果表为准' '机器 check 没过'; b=$?
+rr="$(bash "$F" result pformconf2-验收 2>/dev/null)"; rv="$(printf '%s\n' "$rr" | cut -f2)"; [ "$rv" = NO ] && has "$rr" '结果表与散文结论不一（表：FAIL，散文：YES），按规矩以机核过的结果表为准'; c=$?
+python3 - <<'PY'
+import json
+x = json.load(open('_tmp/factory/pformconf2-验收/out-engform/result.json', encoding='utf-8'))
+assert x['source'] == 'form' and x['valid'] is True and x['status'] == 'FAIL', x.get('errors')
+assert (x.get('prose_conflict') or {}).get('prose') == 'YES', x.get('prose_conflict')
+PY
+d=$?; [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f11 FAIL/YES a=$a b=$b c=$c d=$d rv=$rv--"; cat "$T/pformconf2.out"; }; fclean pformconf2
+ok "场景 5：表 FAIL 散文 YES 时表优先，泵叫醒也说明结果表与散文结论不一" $r
