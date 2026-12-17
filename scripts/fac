@@ -60,7 +60,7 @@ commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同
     if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
     elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
     else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
-help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
+help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md" | awk 'BEGIN{f=0} /^```$/ {f++; if (f==2) print "fac hook stop|status|install  叫醒监听与 Stop 钩子（scripts/hook.py）"} {print}'; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
 [ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置闸的绕过只认这一次命令行带来的环境变量：配置文件能改项目行为，不能替用户永久开闸
