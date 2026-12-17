@@ -80,7 +80,7 @@ Codex 里用 `$factory` 加步骤名或说“开工厂”；斜杠命令只给 C
 ```
 fac agents [use <工人…>]  看本机能用的工人 | 记下用户定的
 fac issue <草稿> [--send]  给工厂提 issue：先查重、给用户看，--send 才发
-fac health [--drop <活名> <工人>]  主线、巡园、条件、在跑、空位；--drop 丢远程副本
+fac health [--holds [分支]|--full|--json|--drop <活名> <工人>]  一屏看要处理和状态；--holds 展开，--drop 丢远程副本
 fac init | resources | cap  建目录 | 探资源 | 看余量
 fac start [--json] [--小活] [--user <原话>]  开工流程
 fac wt <名字>  从主线建工作树 _tmp/wt-<名字>

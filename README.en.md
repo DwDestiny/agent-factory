@@ -295,7 +295,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 
 | To do this | Run |
 |---|---|
-| See where things stand | `fac health` |
+| See where things stand | `fac health` (one screen; `--holds` expands conditions, `--full` shows all details, `--json` for scripts) |
 | See the factory at a glance (one page) | `fac board` writes `~/.config/factory/board/index.html`; `fac board --serve` listens only on 127.0.0.1 (port 8790 by default) and says at startup whether to open it directly or use a tunnel. On a remote machine the user's agent chooses ssh -L or an existing tunnel/reverse proxy; before public access, tell the user and require `--key-file <file>` (one line, at least 24 characters, mode 600), then open `/?k=<key>` once to get a cookie |
 | Walk the startup flow, one step at a time | `fac start [--json] [--small]`; stops at the first missing step and says how to pass it |
 | Create the folders, see what's missing | `fac init` |
@@ -315,7 +315,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Give the repository a checkup | `fac repo` |
 | Check the pre-release trial | `fac trial` |
 | Capture UI screenshots and measurements for the evidence pack | `fac ui shots` captures every page, state and width from the page list (`ui.json`); `fac ui` lists all UI tools |
-| See which workers this machine has, record your choice | `fac agents`, `fac agents use <names…>` |
+| See which workers this machine has, record your choice | `fac agents` (aligned table of workers and billing/cooling state; `--json` for scripts), `fac agents use <names…>` |
 | File an issue for the factory (preview by default) | `fac issue <draft> [--send]` |
 | Clear a release for publishing | `fac ready <review task>` |
 | Set up checks for a project | `fac verifier <worker>` |
@@ -327,7 +327,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Find skills nobody uses | `fac skills` |
 | Every command and switch | `fac help` |
 
-**The dispatcher**: with several projects open on one machine, each used to dispatch for itself and the quickest took every slot. With the dispatcher on, one resident loop hands out jobs for all of them. Shares are equal unless you change them with `fac dispatch share <project> <weight>`, a job that has waited too long goes first, and one broken project doesn't hold up the rest. `fac dispatch status` shows who is waiting, for what and for how long; `fac dispatch off` stops it. `on` needs systemd on Linux; on a Mac, keep `fac dispatch run` open in a terminal. Whenever a job finishes, gets a verdict or gets stuck, the main session is woken: keep `fac pump` running in the project to receive it, and a dispatcher restart does not break it. A job gets the time its brief states (`时限：N 分钟`), or 30 minutes if it states none.
+**The dispatcher**: with several projects open on one machine, each used to dispatch for itself and the quickest took every slot. With the dispatcher on, one resident loop hands out jobs for all of them. Shares are equal unless you change them with `fac dispatch share <project> <weight>`, a job that has waited too long goes first, and one broken project doesn't hold up the rest. `fac dispatch status` shows who is waiting, for what and for how long (`--full` full text, `--json` for scripts); `fac dispatch off` stops it. `on` needs systemd on Linux; on a Mac, keep `fac dispatch run` open in a terminal. Whenever a job finishes, gets a verdict or gets stuck, the main session is woken: keep `fac pump` running in the project to receive it, and a dispatcher restart does not break it. A job gets the time its brief states (`时限：N 分钟`), or 30 minutes if it states none.
 
 Where a job runs: when the pump dispatches a job from the queue it picks automatically among the places you have registered and authorized (this machine, remote worker machines, shared machines). Once placed it prints one line saying where the job went, by which rule, under which grant, why the other places were ruled out, and how to change it; while it waits in the queue it says what it is waiting for and which position it holds. To change: `FAC_LOCAL_RUN=on` keeps jobs on this machine, `FAC_HOST=<name>` pins one place, `FAC_PLACE_DENY=<name,type,*>` forbids places; a remote machine needs “自动” (auto) for that worker in `migrate`. Preview with `fac plan <task> <worker> <role>`.
 

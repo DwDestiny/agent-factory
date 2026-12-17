@@ -21,11 +21,12 @@ FAC_NO_TRIAL=急 bash "$F" ready rel > "$T/o" 2>&1; g=$?
 # 换版后旧清单里没兑现的照样算：当前版没欠的，旧清单欠着 health 也列、ready 也拦；没版本号时 ready 也看（负向核对：只扫当前版，两条都过，红）
 printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" factory/oldrel 8 旧版欠着 欠着 > _tmp/factory/release-v0.tsv
 printf '| 版本 | 状态 |\n|---|---|\n| v1 | 已发 |\n| v2 | 在做 |\n' > .factory/versions.md
-bash "$F" health > "$T/o" 2>&1; grep -q '^还欠的发版前条件（v0）：factory/oldrel（PR 8）：旧版欠着$' "$T/o"; a=$?
+bash "$F" health --holds --release > "$T/o" 2>&1; has "$(cat "$T/o")" '还欠的发版前条件（v0）：factory/oldrel（PR 8）：旧版欠着'; a=$?
+bash "$F" health > "$T/o0" 2>&1; has "$(cat "$T/o0")" '发版前核对：'; a2=$?
 bash "$F" ready rel > "$T/o" 2>&1; b=$?; has "$(cat "$T/o")" '发版前条件还没兑现' && has "$(cat "$T/o")" 旧版欠着; c=$?
 rm -f .factory/versions.md
 bash "$F" ready rel > "$T/o" 2>&1; d=$?; has "$(cat "$T/o")" 旧版欠着; e=$?
-[ $a = 0 ] && [ $b -ne 0 ] && [ $c = 0 ] && [ $d -ne 0 ] && [ $e = 0 ]; ok "换版后旧清单里没兑现的照样算：health 列所有清单，ready 换版后、没版本号时都拦" $?
+[ $a = 0 ] && [ $a2 = 0 ] && [ $b -ne 0 ] && [ $c = 0 ] && [ $d -ne 0 ] && [ $e = 0 ]; ok "换版后旧清单里没兑现的照样算：health 默认报发版前核对计数、--holds --release 列所有清单，ready 换版后、没版本号时都拦" $?
 rm -f _tmp/factory/release-v0.tsv _tmp/factory/release-v1.tsv .factory/versions.md
 mkdir -p .factory; printf '| 版本 | 状态 |\n|---|---|\n| v1 | 在做 |\n' > .factory/versions.md; bash "$F" ready rel > "$T/o" 2>&1; a=$?; FAC_NO_TRIAL=急 bash "$F" ready rel >/dev/null 2>&1; [ $? = 0 ] && [ $a -ne 0 ] && has "$(cat "$T/o")" '发版前体验 v1 还没过'; ok "有版本规划的，发版前体验没过不放行" $?
 printf '%s\t%s\t%s\t%s\t%s\n' x factory/rel 7 真机看一眼 欠着 > _tmp/factory/release-v1.tsv

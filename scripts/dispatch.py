@@ -26,6 +26,7 @@ import getpass
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -35,6 +36,30 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障冷却和试用
+try:   # scripts/cli_ui.py：终端呈现（TTY 配色、对齐表格、截断）。老自检夹具只拷了部分脚本时退回朴素排版，不拦住调度室
+    import cli_ui  # noqa: E402
+except ImportError:   # pragma: no cover
+    class _PlainUI(object):
+        @staticmethod
+        def trunc(text, n):
+            text = " ".join(str(text).splitlines())
+            return text if len(text) <= n else text[:max(0, n - 1)] + "…"
+
+        @staticmethod
+        def table(headers, rows, max_width=None):
+            rows = [[str(c) for c in r] for r in (rows or [])]
+            heads = [str(h) for h in (headers or [])]
+            cols = max([len(heads)] + [len(r) for r in rows]) if (heads or rows) else 0
+            widths = [0] * cols
+            for i in range(cols):
+                widths[i] = max([len(heads[i]) if i < len(heads) else 0] + [len(r[i]) if i < len(r) else 0 for r in rows])
+            out = []
+            if heads:
+                out.append("  ".join((heads[i] if i < len(heads) else "").ljust(widths[i]) for i in range(cols)).rstrip())
+            for r in rows:
+                out.append("  ".join((r[i] if i < len(r) else "").ljust(widths[i]) for i in range(cols)).rstrip())
+            return "\n".join(out)
+    cli_ui = _PlainUI()
 
 ROUND_S = 20.0       # 没变化多少秒一轮（FAC_DISPATCH_ROUND_S 可改，自检调小）
 POLL_S = 1.0         # 等变化时每多少秒看一眼签名（FAC_DISPATCH_POLL 可改）
@@ -785,18 +810,51 @@ def metrics_tick(roots, info):
             print("监控采样起不来：{}".format(str(e)[:200]), file=sys.stderr, flush=True)
 
 
-def width_why(root):
-    """泵在 state.json 写了 width={"limit":N,"why":"…"} 且 why 非空：status 每项目多打一行为什么不放新活。没这个键、写坏了都不吭声。"""
+def width_info(root, queued=0, running=0, unread=0, full=False):
+    """读 state.json 的 width：返给 status 展示的 dict（limit/why/kind/message），没这个键、写坏了都不吭声（None）。
+    队列空且只是在降宽、不是真被刹车拦住时，不再误报「不放新活：宽度 0」；suspended 已清空、无在跑、无未读叫醒时，
+    缓存里过期的「等主控处理」旧快照也不展示。"""
     try:
         with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
-            w = json.load(fh).get("width")
+            st = json.load(fh)
     except (OSError, ValueError, AttributeError):
-        return []
+        return None
+    if not isinstance(st, dict):
+        return None
+    w = st.get("width")
     if not isinstance(w, dict) or not str(w.get("why") or "").strip():
-        return []
-    why = "".join(c if c.isprintable() else " " for c in str(w.get("why")))
+        return None
+    why = "".join(c if c.isprintable() else " " for c in str(w.get("why"))).strip()
     lim = w.get("limit")
-    return ["  不放新活：宽度 {}，{}".format(lim if isinstance(lim, int) else "?", why if len(why) <= 160 else why[:160] + "…")]
+    sus = st.get("suspended")
+    susp_empty = not sus
+    if queued == 0 and running == 0 and unread == 0 and susp_empty and "等主控处理" in why:
+        return None
+    why_show = why if full else cli_ui.trunc(why, 160)
+    lim_show = lim if isinstance(lim, int) else "?"
+    if queued == 0:
+        if "等主控处理" in why:
+            return {"limit": lim, "why": why, "kind": "brake",
+                    "message": "不放新活：宽度 {}，{}".format(lim_show, why_show)}
+        if lim == 0:
+            m = re.search(r"宽度降到\s*(\d+)", why)
+            if m and ("验收" in why or "一次过" in why or "不到 3" in why):
+                return {"limit": lim, "why": why, "kind": "cap",
+                        "message": "宽度上限降到 {}（验收一次过偏低）".format(m.group(1))}
+            if "验收" in why or "一次过" in why or "不到 3" in why:
+                return {"limit": lim, "why": why, "kind": "cap",
+                        "message": "宽度上限降到 2（验收一次过偏低）"}
+            return None
+        # limit 不是 0、只是降宽上限：仍然是限宽提示（旧版有，保留这句原文）
+    kind = "brake" if lim == 0 or "等主控处理" in why else "cap"
+    return {"limit": lim, "why": why, "kind": kind,
+            "message": "不放新活：宽度 {}，{}".format(lim_show, why_show)}
+
+
+def width_why(root, queued=0, running=0, unread=0, full=False):
+    """兼容旧调用：返回带两格缩进的一行；宽窄判断和新 status 用同一份 width_info。"""
+    info = width_info(root, queued, running, unread, full)
+    return ["  " + info["message"]] if info else []
 
 
 UNREAPED_S = 300   # 工人的退出码写下这么久、泵还记着它在跑：收尾漏了
@@ -863,33 +921,73 @@ def today_engine_counts(extra_root=""):
     return counts
 
 
-def cmd_status(root=""):
+def cmd_status(root="", args=None):
+    full = False
+    as_json = False
+    for a in (args or []):
+        if a in ("--full", "--verbose"):
+            full = True
+        elif a == "--json":
+            as_json = True
+        else:
+            print("不认识的参数：{}。用法：fac dispatch status [--full|--verbose] [--json]".format(a), file=sys.stderr)
+            return 2
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     alive = dispatch_alive()
+    paused = pause_reason()
+    projects = []
+    for r in roots:
+        s = project_summary(r, weights)
+        w = width_info(r, s["queued"], s["running"], s["unread"], full=full)
+        projects.append({"summary": s, "held": held(r), "width": w})
+    rows = enginefault.status_rows()
+    counts = today_engine_counts(root)
+    names = sorted(set(engine_names()) | set(counts))
+    if as_json:
+        obj = {
+            "alive": ({"pid": alive[0], "last": alive[1], "age": round(time.time() - alive[1], 1)}
+                      if alive else None),
+            "paused": paused,
+            "full": full,
+            "projects": [
+                {"name": p["summary"]["name"], "root": p["summary"]["root"],
+                 "running": p["summary"]["running"], "queued": p["summary"]["queued"],
+                 "longest": p["summary"]["longest"], "weight": p["summary"]["weight"],
+                 "unread": p["summary"]["unread"], "held": p["held"], "width": p["width"]}
+                for p in projects
+            ],
+            "engine_faults": rows,
+            "today_engines": dict((n, counts.get(n, 0)) for n in names),
+            "today_engine_names": names,
+        }
+        print(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
     if alive:
         print("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
     elif roots:
         print("调度室没在跑（在册 {} 个项目）：fac dispatch on 常驻，或前台 fac dispatch run".format(len(roots)))
     else:
         print("调度室没在跑，也没有在册的项目：项目里跑 fac dispatch join 登记")
-    paused = pause_reason()
     if paused:
-        print("暂停派新活中：{}".format(paused))
-    for r in roots:
-        s = project_summary(r, weights)
-        longest = "，最久等了 {}".format(fmt_dur(s["longest"])) if s["longest"] is not None else ""
-        print("{}：在跑 {}，排队 {}{}，权重 {:g}，没读的叫醒 {}".format(
-            s["name"], s["running"], s["queued"], longest, s["weight"], s["unread"]))
-        for x in held(r):
-            print(x)
-        for x in width_why(r):
-            print(x)
-    rows = enginefault.status_rows()
+        pshow = paused if full else cli_ui.trunc(paused, 120)
+        print("暂停派新活中：{}".format(pshow))
+    if projects:
+        headers = ["项目", "在跑", "排队", "权重", "最久等待", "没读叫醒"]
+        trows = []
+        for p in projects:
+            s = p["summary"]
+            longest = fmt_dur(s["longest"]) if s["longest"] is not None else "-"
+            trows.append([s["name"], str(s["running"]), str(s["queued"]), "{:g}".format(s["weight"]),
+                          longest, str(s["unread"])])
+        print(cli_ui.table(headers, trows, 100))
+        for p in projects:
+            for x in p["held"]:
+                print(x)
+            if p["width"]:
+                print("  " + p["width"]["message"])
     if rows:
         print("工人故障冷却：{}".format("；".join(rows)))
-    counts = today_engine_counts(root)
-    names = sorted(set(engine_names()) | set(counts))
     if names:
         print("今天各家接的件数：{}".format("，".join("{} {} 件".format(n, counts.get(n, 0)) for n in names)))
     else:
@@ -1166,10 +1264,11 @@ def main(argv):
     ap.add_argument("--service", action="store_true")   # 只有 on 写的用户服务单元带它
     ap.add_argument("cmd", nargs="?", default="status")
     ap.add_argument("args", nargs="*")
-    args = ap.parse_args(argv)
+    args, extra = ap.parse_known_args(argv)
+    args.args = list(args.args) + list(extra)   # status 的 --full/--verbose/--json 跟在子命令后面，交 cmd_status 自己认
     root = os.path.abspath(args.root) if args.root else ""
     if args.cmd in ("status", ""):
-        return cmd_status(root)
+        return cmd_status(root, args.args)
     if args.cmd == "health":
         return cmd_health()
     if args.cmd == "run":

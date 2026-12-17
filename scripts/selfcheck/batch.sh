@@ -180,9 +180,10 @@ for x in nb1 nb2 mix1 skd doc1 ver1 dok; do git worktree remove --force "_tmp/wt
 cp _tmp/factory/landed.tsv "$T/landed.bak" 2>/dev/null || :; if [ -f _tmp/factory/bypass.tsv ]; then cp _tmp/factory/bypass.tsv "$T/bypass.bak"; else : > "$T/bypass.bak"; fi
 printf '%s\ttest\tfactory-uv1\t0\t0\t1\n%s\ttest\tfactory-uv2\t0\t0\t0\n' "$(date -u +%FT%TZ)" "$(date -u +%FT%TZ)" >> _tmp/factory/landed.tsv
 printf '%s\t没验收就合\tfactory-uv1\t理由\n%s\t范围清单\tfactory-uv2\t理由\n' "$(date -u +%FT%TZ)" "$(date -u +%FT%TZ)" >> _tmp/factory/bypass.tsv
-bash "$F" health > "$T/o" 2>&1; grep -q '^合进主线但没有 VERIFIED 的分支：1 件（factory-uv1）$' "$T/o"; r1=$?
+bash "$F" health > "$T/o" 2>&1; grep -q '^合进主线但没有 VERIFIED 的分支：1 件（fac health --full 查看）$' "$T/o"; r1=$?
+bash "$F" health --full > "$T/of" 2>&1; grep -q '合进主线但没有 VERIFIED 的分支：factory-uv1' "$T/of"; r1b=$?
 cp "$T/landed.bak" _tmp/factory/landed.tsv; cp "$T/bypass.bak" _tmp/factory/bypass.tsv
-[ $r1 = 0 ]; bok "fac health 一行报没验收合进主线的分支数（从 landed.tsv、bypass.tsv 算）" $?
+[ $r1 = 0 ] && [ $r1b = 0 ]; bok "fac health 默认只报没验收合进主线的分支数，--full 列分支名（从 landed.tsv、bypass.tsv 算）" $?
 mkb h1; bash "$F" hold wt-h1 实机走一遍 >/dev/null; mkb h2; git -C _tmp/wt-h2 -c user.name=Ubuntu commit -q --amend --no-edit --reset-author; mkb h3; n0=$(cnt); bl wt-h1 wt-h2 wt-h3; a=$?
 [ $a = 0 ] && has "$(cat "$T/o")" '剔出 h1：有条件没兑现' && has "$(cat "$T/o")" '剔出 h2：提交署名不对' && [ "$(cnt)" = $((n0+1)) ] && [ "$(git log --format=%s -1 origin/main)" = '标题-h3' ]; bok "批里每件都照单件过闸：挂着条件的、机器默认署名的各自剔出，其余照合" $?
 mkb z8; mk z9 z9; n0=$(cnt); bl wt-z9 wt-z8; a=$?; c1=$(cnt); cp "$T/o" "$T/o9"; bash "$F" land --batch > "$T/o2" 2>&1; b=$?; bash "$F" land --batch _tmp/wt-nothing wt-z9 > "$T/o3" 2>&1; c=$?; mkb z7; n1=$(cnt); bl wt-z7 wt-z7; d=$?
@@ -199,10 +200,10 @@ export FAC_SCOPE=_tmp/factory/ver-rel.md
 mkb rl1; bash "$F" hold wt-rl1 --release 装上新版看一眼 >/dev/null
 n0=$(cnt); bl wt-rl1; a=$?
 [ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && [ ! -e _tmp/factory/holds/factory-rl1.release ] && [ -s _tmp/factory/release-vR.tsv ] && LC_ALL=C awk -F'\t' '$2=="factory/rl1" && $3=="-" && $4=="装上新版看一眼" && $5=="欠着"{f=1} END{exit !f}' _tmp/factory/release-vR.tsv; b=$?
-bash "$F" health > "$T/o" 2>&1; grep -q '^还欠的发版前条件（vR）：factory/rl1（PR -）：装上新版看一眼$' "$T/o"; c=$?
+bash "$F" health --holds --release > "$T/o" 2>&1; has "$(cat "$T/o")" '还欠的发版前条件（vR）：factory/rl1（PR -）：装上新版看一眼'; c=$?
 cp _tmp/factory/release-vR.tsv "$T/rv.bak"; bash "$F" hold factory/rl1 --done '装上新版看一眼 →    → 做到' > "$T/o" 2>&1 && d=1 || d=0; cmp -s "$T/rv.bak" _tmp/factory/release-vR.tsv; e=$?
 bash "$F" hold factory/rl1 --done '装上新版看一眼 → 装上看过 → 做到' > "$T/o" 2>&1; f=$?; grep -q 已兑现 _tmp/factory/release-vR.tsv; g=$?
-bash "$F" health > "$T/o" 2>&1; ! grep -q '还欠的发版前条件（vR）：factory/rl1' "$T/o"; h=$?
+bash "$F" health --holds --release > "$T/o" 2>&1; ! grep -q '还欠的发版前条件（vR）：factory/rl1' "$T/o"; h=$?
 mkb gr1; mkb gr2; bash "$F" hold wt-gr1 --release 发版前看日志 >/dev/null
 n0=$(cnt); GHB bash "$F" land --batch wt-gr1 wt-gr2; i=$?
 LC_ALL=C awk -F'\t' '$2=="factory/gr1" && $3=="7" && $4=="发版前看日志" && $5=="欠着"{f=1} END{exit !f}' _tmp/factory/release-vR.tsv; j=$?
