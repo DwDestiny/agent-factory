@@ -2737,7 +2737,7 @@ health)
   if [ -s "$CFG/places" ] || [ -s "$CFG/hosts" ]; then for e in $(engines); do p="$(engine "$e")" || continue
     grep -q -- '--probe' "$p" 2>/dev/null || ui_emit res yellow "工人 ${e} 的启动脚本没接 --probe（${p}）：远程要构建工具的活放不过去，照 ${HERE}/engines/README.md「在自己的沙箱里探工具」补上"; done; fi
   plst="$(python3 "$HERE/places.py" --status 2>/dev/null)"; if [ -n "$plst" ]; then while IFS= read -r pll; do [ -n "$pll" ] && ui_emit res plain "$pll"; done <<<"$plst"; fi
-  fus="$(FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)" bash "$HERE/relay.sh" stale 2>/dev/null)" || fus=""
+  fus="$(FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)" bash "$HERE/relay.sh" stale 2>/dev/null)" || :   # 查不到中转仓时它也先打一行再退非 0，那行要留着
   if [ -n "$fus" ]; then while IFS= read -r fl; do [ -n "$fl" ] && ui_emit res yellow "$fl"; done <<<"$fus"; fi
   # 磁盘和 inode 剩余：本机、各处各报一行，低于下限（FAC_DISK_MIN、FAC_INODE_MIN）的标【要处理】并退出 1。探测结果两分钟内用缓存，不每回重探
   sp="$(python3 "$HERE/places.py" --space 2>/dev/null)"; sprc=$?
