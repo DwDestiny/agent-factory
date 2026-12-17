@@ -611,6 +611,25 @@ def form_wake_for(outcome):
     return forms.form_result_wake(res) if res else None
 
 
+def form_invalid_reason(outcome):
+    """结果表没通过主控复核时，取 result.json 的第一条 errors 原因，供叫醒说清为什么没收下。"""
+    out = outcome.get("out") or ""
+    if not out:
+        return ""
+    data, err = forms.load_json_file(os.path.join(out, "result.json"))
+    if err or not isinstance(data, dict):
+        return ""
+    if data.get("source") != "form" or data.get("valid") is True:
+        return ""
+    errs = data.get("errors")
+    if isinstance(errs, list):
+        for item in errs:
+            text = str(item or "").strip()
+            if text:
+                return forms.clip_text(text, 180)
+    return ""
+
+
 def fac_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
 
@@ -1537,10 +1556,14 @@ def finalize_one(root, st, job, children, step_mode=False):
         enqueued += [r for s, r in (("-验收", "验收"), ("-审查", "审查"), ("-accept", "验收"), ("-review", "审查")) if r not in enqueued and thing + s in waiting]
         if step_mode and not enqueued:
             append_event(root, st, job, "交活了", "{} 做完交回来了，没配验收、审查任务书，后面不会自己接着走：看报告，再决定验收、返工还是合并。报告在 {}{}{}".format(job, outcome.get("out", ""), leftover_note(outcome), author_note))
+        elif step_mode and author_note:
+            append_event(root, st, job, "结果表与散文结论不一", "{}（作者）的结果表与散文结论不一{}。报告在 {}{}".format(job, author_note.lstrip("；"), outcome.get("out", ""), leftover_note(outcome)))
         print("收：{}（作者）交了{}{}{}".format(job, "，入队" if enqueued else "", "、".join(enqueued) if enqueued else "；队列目录没有 accept.md/review.md，不接下一步", author_note), flush=True)
     elif role in JUDGE_ROLES:
         acc = accept_outcome(root, job, info) if role == "验收" else None
         fw = form_wake_for(outcome)
+        ferr = form_invalid_reason(outcome) if not fw else ""
+        ferr_note = ("；结果表未通过主控复核：{}".format(ferr)) if ferr else ""
         if acc:
             verdict = acc["mapped"]
         elif role == "验收":
@@ -1573,7 +1596,7 @@ def finalize_one(root, st, job, children, step_mode=False):
             if acc:
                 vf = acc["file"]
                 if not vf.get("exists"):
-                    action = "{} 的验收没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, outcome.get("out", ""), leftover_note(outcome))
+                    action = "{} 的验收没写出能认的结论（算没过）{}。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, ferr_note, outcome.get("out", ""), leftover_note(outcome))
                 else:
                     # 派得快收得快时，这一轮的令牌没来得及记进在跑的账：读活目录里那份
                     want_round = info.get("round", "") or read_text(os.path.join(root, "_tmp", "factory", job, "round")).strip()
@@ -1582,26 +1605,30 @@ def finalize_one(root, st, job, children, step_mode=False):
                     else:
                         said = re.search(r"记 INCONCLUSIVE：(.+)", log)   # 验收收尾机器核出来的原因（体检不是 0、证据没拉回……）
                         why = "判了 INCONCLUSIVE：{}".format(compact(said.group(1), 180) if said else vf.get("detail") or "理由写在 verdict")
-                    action = "{} 的验收结果：{}（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, why, acc["record"].get("evidence") or outcome.get("out", ""), leftover_note(outcome))
+                    action = "{} 的验收结果：{}（算没过）{}。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, why, ferr_note, acc["record"].get("evidence") or outcome.get("out", ""), leftover_note(outcome))
                 emit(root, st, "验收 判不了", action, job=thing, level="notify", step_mode=step_mode)
             elif role == "验收":
-                emit(root, st, "验收 判不了", "{} 的验收收尾没写下 accept.tsv（算没过）。看 {} 和泵日志，修好验收收尾后重新入队，再起泵{}".format(thing, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
+                emit(root, st, "验收 判不了", "{} 的验收收尾没写下 accept.tsv（算没过）{}。看 {} 和泵日志，修好验收收尾后重新入队，再起泵{}".format(thing, ferr_note, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
             else:
-                emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, role, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
+                emit(root, st, "{} 判不了".format(role), "{} 的{}没写出能认的结论（算没过）{}。看 {}，补齐证据或改任务书后重新入队，再起泵{}".format(thing, role, ferr_note, outcome.get("out", ""), leftover_note(outcome)), job=thing, level="notify", step_mode=step_mode)
             return
         st.setdefault("verdicts", {}).setdefault(thing, {})[role] = "YES"
         both = all(st["verdicts"][thing].get(r) == "YES" for r in JUDGE_ROLES)
         conflict_note = ("；" + fw["conflict"]) if fw and fw.get("conflict") else ""
+        other = "审查" if role == "验收" else "验收"
         if both:
             append_ready(root, thing)
             if step_mode:
                 append_event(root, st, thing, "可以合了", "{} 的验收、审查都过了，等你合并（fac land）。报告在 {}{}{}".format(thing, outcome.get("out", ""), leftover_note(outcome), conflict_note))
             print("收：{} 验收审查双 YES{}，进待合并".format(thing, conflict_note), flush=True)
         elif step_mode:
-            other = "审查" if role == "验收" else "验收"
             names = set(scan_queue(root)) | set(st.get("inflight", {}))
             if not any(thing_of(n) == thing and n != thing and n.endswith("-" + other) for n in names):   # 另一道没排也没在跑：没人会接着走，得说一声
                 append_event(root, st, thing, "{} YES".format(role), "{} 的{}过了，{}没排：要就补一份任务书入队，不要就合并。报告在 {}{}{}".format(thing, role, other, outcome.get("out", ""), leftover_note(outcome), conflict_note))
+            elif conflict_note:
+                append_event(root, st, thing, "{} YES".format(role), "{} 的{}过了，{}还在排。报告在 {}{}{}".format(thing, role, other, outcome.get("out", ""), leftover_note(outcome), conflict_note))
+        elif conflict_note:
+            emit(root, st, "{} YES".format(role), "{} 的{}过了，{}没排：要就补一份任务书入队，不要就合并。报告在 {}{}{}".format(thing, role, other, outcome.get("out", ""), leftover_note(outcome), conflict_note), job=thing, level="notify", step_mode=step_mode)
         save_state(root, st)
     elif step_mode:   # 设计、调研：没有下一道，做完就得有人看
         append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
