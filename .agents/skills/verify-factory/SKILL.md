@@ -81,6 +81,8 @@ printf '%s\n' "$sumrc" > "$VF_EV/checks.rc"
 
 全过才算过：退出码是 0，终端记录有 `== fakealpha smoke 退出 0`，工人输出有固定标记，`out-fakealpha/rc` 是 0，`cost.jsonl` 记下这件活且场所是 local。块末的 `checks.rc` 是这一段的汇总：任一条不过就是非 0，下一段按它写 verdict，不写死。
 
+注意 smoke 是一件**审查**活，假工人只写 stdout、不交结果表（result.json）。泵只认结果表，所以这一件会被按“没出结论”自动重派 2 次，第 3 次判 BLOCKED 并叫醒“要人处理”——这是这一版检查归工厂后的预期行为，不是冒烟失败，上面的检查只核工人这一趟跑起来了、退出 0 且记了账。要让审查替身也真出结论，另开一件给 `ctl` 的假工人补交结果表和 verdict。
+
 ## 证据
 
 验收的实际流程：验收任务书头部写着作者工作树，`fac add` 放进队列，泵在内部派 `fac accept <活名> <引擎> <作者工作树>`，`fac` 从作者工作树切出验收工作树 `_tmp/wt-acc-<活名>`，验收工人就在**那个目录**里干活——那时 `$FACTORY_ROOT` 就是验收工作树本身。这一轮的令牌和证据目录（工作树的相对路径 `_tmp/evidence/`）由 `fac` 写在验收任务书头部。工人结束后 `fac` 把验收工作树的 `_tmp/evidence/` 搬进自己的证据目录（再读被验收的工作树的 `_tmp/evidence/`）：`verdict` 第一行是 VERIFIED/NOT_VERIFIED/INCONCLUSIVE，其余非空文件算证据份数（`must-real.txt` 不算份数，但每行挂成条件，行首标“发版前：”的挂发版前、没标按合并前）。所以 verdict 和证据一律写进 **`$FACTORY_ROOT/_tmp/evidence/`**——自己这棵被验的工作树。夹具假项目 `$VF_PROJECT` 只是原料产地，`fac` 不会去读它里面的 `_tmp/evidence`。操作步骤的最后一步：
