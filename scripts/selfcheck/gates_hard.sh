@@ -257,6 +257,7 @@ if os.path.isdir("/proc/self"):
         need(cw is not None, "看不清进程")
         need(rb not in (cw or [rb]), "助手的工作目录不该列出来")
         need(placing.path_in_use(root, rb) == "", "只停着助手的目录不该算在用：%s" % placing.path_in_use(root, rb))
+        need(h.poll() is None, "助手中途退了：上面那条核不到跳过助手那一步")
         s = subprocess.Popen(["sleep", "30"], cwd=busy)
         try:
             need(rb in (placing._proc_cwds() or []), "普通进程的工作目录要列出来")
