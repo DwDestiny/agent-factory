@@ -356,6 +356,7 @@ assert not st.get("strikes") and not st.get("trial") and not os.path.exists(os.p
 print("healed ok")
 PYOK
 t3=$?
+python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; r=sys.argv[2]; pump.mark_read(r, max([int(e.get("id",0)) for e in pump.unread_events(r)] or [0]))' "$H" "$PWD"   # 主控把工人故障那几条读掉了（fac pump 等事件时做的事）：0.12 的泵按类型派活，等主控处理的件（没读的事件算）满 3 个就刹车、不放新活
 FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef4after" 2>&1; waitfor '[ -e _tmp/factory/pefwait/out-zcode ]' 40; t4=$?
 grep -q '工人冷却：zcode' "$T/ef4b"; t5=$?
 [ "$c1$c2$t1$t2$t3$t4$t5" = 0000000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse4 冷却=$c1$c2 试登=$t1 不偷跑=$t2 清账=$t3 再派=$t4 日志=$t5--"; cat "$T/ef4b" "$T/ef4trial" "$T/ef4wait" "$T/ef4after"; ls -la "$CF/engine-faults" "$CF/cooldown" 2>/dev/null; }
