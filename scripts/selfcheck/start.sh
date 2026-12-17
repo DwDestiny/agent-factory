@@ -308,7 +308,7 @@ walk() {  # walk <项目> <输出>：走到头返回 0
   local i=0 out cmd last="" at
   while [ $i -lt 12 ]; do i=$((i+1))
     out="$(runf env FAC_ENGINES='waga wagb' bash "$F" start 2>&1)" && { echo "走到头：第 $i 次" >> "$2"; return 0; }
-    at="$(printf '%s\n' "$out" | sed -n 's/^停在 \(P[0-9]\|M[0-9]\).*/\1/p' | head -1)"; cmd="$(printf '%s\n' "$out" | sed -n 's/^敲：//p' | head -1)"
+    at="$(printf '%s\n' "$out" | sed -n 's/^停在 \([PM][0-9]\).*/\1/p' | head -1)"; cmd="$(printf '%s\n' "$out" | sed -n 's/^敲：//p' | head -1)"
     printf '%s\n----\n' "$out" >> "$2"
     case "$at" in P3) addgoal; last=""; continue;; P4) addvers; last=""; continue;; esac
     case "$out" in *.factory/land*) [ -x .factory/land ] || { addland; last=""; continue; };; esac   # 只写文件：提交、推送得由它叫
