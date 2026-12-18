@@ -1,0 +1,276 @@
+echo "== 单项目质量闭环（入队硬检查、拆活要点、园丁三栏、质量去重）"
+
+cd "$T/r" || exit 2
+plbrief() {   # plbrief <项目根> <活名>：一份能进队列的调研任务书
+  local rr="$1" j="$2"
+  rm -rf "$rr/_tmp/factory/$j" "$rr/.factory/queue/$j"
+  mkdir -p "$rr/_tmp/factory/$j"
+  printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n# %s\n' "$j" > "$rr/_tmp/factory/$j/brief.md"
+}
+
+# 1. 没有 .factory/brief-check.sh 的项目照旧入队（负向核对：有钩子就会写记录，这里不能有）
+rm -f .factory/brief-check.sh .factory/check-args
+plbrief "$T/r" plnone
+o="$(cd "$T/r" && bash "$F" add plnone 2>&1)"; r=$?
+[ "$r" = 0 ] && has "$o" '已放进队列：plnone' && [ -f .factory/queue/plnone/brief.md ] && [ ! -e .factory/check-args ]; a=$?
+[ "$a" = 0 ] || { echo "--plnone rc=$r--"; printf '%s\n' "$o"; }
+ok "入队硬检查·没有 .factory/brief-check.sh 时 fac add 正常放行" $a
+rm -rf .factory/queue/plnone
+
+# 2. 可执行钩子退出 0 放行；它拿到的位置参数、工作目录和 FAC_* 环境变量都正确（负向核对：参数传错，下面逐行比对红）
+cat > .factory/brief-check.sh <<'E'
+#!/usr/bin/env bash
+{
+  printf 'arg1=%s\n' "$1"
+  printf 'arg2=%s\n' "$2"
+  printf 'arg3=%s\n' "$3"
+  printf 'pwd=%s\n' "$PWD"
+  printf 'eroot=%s\n' "$FAC_PROJECT_ROOT"
+  printf 'ejob=%s\n' "$FAC_JOB"
+  printf 'erole=%s\n' "$FAC_ROLE"
+} > .factory/check-args
+printf '钩子 stdout 原样\n'
+exit 0
+E
+chmod +x .factory/brief-check.sh
+plbrief "$T/r" plok
+o="$(cd "$T/r" && bash "$F" add plok 2>&1)"; r=$?
+exp="$T/r/_tmp/factory/plok/brief.md"
+[ "$r" = 0 ] && [ -f .factory/queue/plok/brief.md ] && has "$o" '钩子 stdout 原样' \
+  && [ "$(sed -n '1p' .factory/check-args)" = "arg1=$exp" ] \
+  && [ "$(sed -n '2p' .factory/check-args)" = "arg2=plok" ] \
+  && [ "$(sed -n '3p' .factory/check-args)" = "arg3=调研" ] \
+  && [ "$(sed -n '4p' .factory/check-args)" = "pwd=$T/r" ] \
+  && [ "$(sed -n '5p' .factory/check-args)" = "eroot=$T/r" ] \
+  && [ "$(sed -n '6p' .factory/check-args)" = "ejob=plok" ] \
+  && [ "$(sed -n '7p' .factory/check-args)" = "erole=调研" ]; a=$?
+[ "$a" = 0 ] || { echo "--plok rc=$r--"; printf '%s\n' "$o"; cat .factory/check-args 2>&1; }
+ok "入队硬检查·可执行钩子退出 0 放行，并收到 <任务书绝对路径> <活名> <角色>、项目根工作目录和 FAC_PROJECT_ROOT/FAC_JOB/FAC_ROLE" $a
+rm -rf .factory/queue/plok
+
+# 3. 可执行钩子退出非 0：拒绝入队、不留空队列目录，stdout/stderr 原样透出并带固定提示（负向核对：不拦或漏一边输出，红）
+cat > .factory/brief-check.sh <<'E'
+#!/usr/bin/env bash
+printf '钩子 stdout：这条必须看到\n'
+printf '钩子 stderr：这条也必须看到\n' >&2
+exit 7
+E
+chmod +x .factory/brief-check.sh
+plbrief "$T/r" plbad
+o="$(cd "$T/r" && bash "$F" add plbad 2>&1)"; r=$?
+[ "$r" != 0 ] && has "$o" '钩子 stdout：这条必须看到' && has "$o" '钩子 stderr：这条也必须看到' \
+  && has "$o" '被项目自定任务书检查拦下（.factory/brief-check.sh），按上面提示改好再 fac add' \
+  && [ ! -e .factory/queue/plbad ]; a=$?
+[ "$a" = 0 ] || { echo "--plbad rc=$r--"; printf '%s\n' "$o"; ls -la .factory/queue/plbad 2>&1; }
+ok "入队硬检查·钩子非 0 拒绝入队、不留 .factory/queue/<活名>，stdout/stderr 完整透出并指明 brief-check.sh" $a
+
+# 4. chmod +x 提示的正反两面：没有执行权限只提醒且放行（钩子内容再坏也不跑）；加上 +x 后同一个钩子真生效拦下
+chmod 0644 .factory/brief-check.sh
+plbrief "$T/r" plnox
+o="$(cd "$T/r" && bash "$F" add plnox 2>&1)"; r=$?
+[ "$r" = 0 ] && [ -f .factory/queue/plnox/brief.md ] && has "$o" '没有执行权限' && has "$o" 'chmod +x .factory/brief-check.sh' && ! has "$o" '钩子 stdout：这条必须看到'; a=$?
+[ "$a" = 0 ] || { echo "--plnox rc=$r--"; printf '%s\n' "$o"; }
+ok "入队硬检查·脚本存在但无 +x：一行温和提醒并照常放行，提示 chmod +x .factory/brief-check.sh" $a
+chmod +x .factory/brief-check.sh
+plbrief "$T/r" plnox2
+o="$(cd "$T/r" && bash "$F" add plnox2 2>&1)"; r=$?
+[ "$r" != 0 ] && has "$o" '被项目自定任务书检查拦下' && [ ! -e .factory/queue/plnox2 ]; b=$?
+[ "$b" = 0 ] || { echo "--plnox2 rc=$r--"; printf '%s\n' "$o"; }
+ok "入队硬检查·照提醒 chmod +x 后同一钩子真生效（反向证明提示和代码一致）" $b
+rm -rf .factory/queue/plnox
+
+# 5. FAC_BRIEF_CHECK_TMO 的正反两面：短超时把慢钩子按非 0 拦下；按提示放宽后同一路径放行
+cat > .factory/brief-check.sh <<'E'
+#!/usr/bin/env bash
+sleep 5
+exit 0
+E
+chmod +x .factory/brief-check.sh
+plbrief "$T/r" pltmo
+o="$(cd "$T/r" && FAC_BRIEF_CHECK_TMO=0.2 bash "$F" add pltmo 2>&1)"; r=$?
+[ "$r" != 0 ] && has "$o" '项目任务书检查超时' && has "$o" 'FAC_BRIEF_CHECK_TMO' && has "$o" '被项目自定任务书检查拦下' && [ ! -e .factory/queue/pltmo ]; a=$?
+[ "$a" = 0 ] || { echo "--pltmo rc=$r--"; printf '%s\n' "$o"; }
+ok "入队硬检查·钩子超时按非 0 拦下，提示可用 FAC_BRIEF_CHECK_TMO 调整" $a
+cat > .factory/brief-check.sh <<'E'
+#!/usr/bin/env bash
+sleep 0.1
+exit 0
+E
+chmod +x .factory/brief-check.sh
+plbrief "$T/r" pltmok
+o="$(cd "$T/r" && FAC_BRIEF_CHECK_TMO=3 bash "$F" add pltmok 2>&1)"; r=$?
+[ "$r" = 0 ] && [ -f .factory/queue/pltmok/brief.md ] && ! has "$o" '项目任务书检查超时'; b=$?
+[ "$b" = 0 ] || { echo "--pltmok rc=$r--"; printf '%s\n' "$o"; }
+ok "入队硬检查·按提示设置 FAC_BRIEF_CHECK_TMO 放宽后钩子放行（反向证明提示和代码一致）" $b
+rm -rf .factory/queue/pltmok
+
+# 6. 项目根路径带空格和中文、从子目录调用 fac add：钩子仍按项目根解析，任务书路径绝对且安全传递
+P2="$T/项目 空格"
+git clone -q "$T/o.git" "$P2" 2>/dev/null
+mkdir -p "$P2/.factory" "$P2/_tmp/factory" "$P2/子 目录"
+: > "$P2/_tmp/factory/.legacy-start"
+cat > "$P2/.factory/brief-check.sh" <<'E'
+#!/usr/bin/env bash
+{
+  printf 'arg1=%s\n' "$1"
+  printf 'pwd=%s\n' "$PWD"
+  printf 'eroot=%s\n' "$FAC_PROJECT_ROOT"
+} > .factory/check-args
+exit 0
+E
+chmod +x "$P2/.factory/brief-check.sh"
+plbrief "$P2" plspace
+o="$(cd "$P2/子 目录" && bash "$F" add plspace 2>&1)"; r=$?
+[ "$r" = 0 ] && [ -f "$P2/.factory/queue/plspace/brief.md" ] \
+  && [ "$(sed -n '1p' "$P2/.factory/check-args")" = "arg1=$P2/_tmp/factory/plspace/brief.md" ] \
+  && [ "$(sed -n '2p' "$P2/.factory/check-args")" = "pwd=$P2" ] \
+  && [ "$(sed -n '3p' "$P2/.factory/check-args")" = "eroot=$P2" ]; a=$?
+[ "$a" = 0 ] || { echo "--plspace rc=$r--"; printf '%s\n' "$o"; cat "$P2/.factory/check-args" 2>&1; }
+ok "入队硬检查·项目根含空格和中文、从子目录调用 fac add：钩子按 <项目根> 解析且参数安全引用" $a
+rm -f .factory/brief-check.sh .factory/check-args
+
+# 7. fac split 没有单项目 split-* skill 时，末尾给建模板引导；模板本身不超过 1200 字节且有固定三节
+rm -rf .agents/skills/split-* .claude
+o="$(cd "$T/r" && bash "$F" split 2>&1)"; r=$?
+sz="$(wc -c < "$H/assets/examples/split-skill.md" | tr -d ' ')"
+tpl="$(cat "$H/assets/examples/split-skill.md")"
+[ "$r" = 0 ] && has "$o" '还没有单项目拆活 skill，可从 assets/examples/split-skill.md 建到 .agents/skills/split-<项目名>/SKILL.md，并在 .claude/skills/ 建相对软链' \
+  && [ "$sz" -le 1200 ] && has "$tpl" '模块地盘切法' && has "$tpl" '任务书必查清单' && has "$tpl" '常见返工陷阱' && has "$tpl" '.factory/brief-check.sh' && has "$tpl" '反例' && has "$tpl" '正例'; a=$?
+[ "$a" = 0 ] || { echo "--split missing rc=$r size=$sz--"; printf '%s\n' "$o"; }
+ok "fac split·没有 split-* 时给建模板引导；split-skill 模板 ≤1200 字节且固定三节、提醒能升硬拦先升" $a
+
+# 8. .agents 里匹配项目名的优先；.claude 软链指同一份不重复读。删掉 .agents 后能回退读 .claude
+mkdir -p .agents/skills/split-r .agents/skills/split-other .claude
+printf '# r 项目要点\n哨兵-匹配项目名\n' > .agents/skills/split-r/SKILL.md
+printf '# 别的\n哨兵-不该优先\n' > .agents/skills/split-other/SKILL.md
+ln -s ../.agents/skills .claude/skills
+o="$(cd "$T/r" && bash "$F" split 2>&1)"; r=$?
+cnt="$(printf '%s\n' "$o" | grep -c '本项目拆活要点（来自')"
+[ "$r" = 0 ] && has "$o" '本项目拆活要点（来自 `.agents/skills/split-r/SKILL.md`）' && has "$o" '哨兵-匹配项目名' && ! has "$o" '哨兵-不该优先' && ! has "$o" '已超 4 KB' && [ "$cnt" = 1 ]; a=$?
+[ "$a" = 0 ] || { echo "--split agents rc=$r cnt=$cnt--"; printf '%s\n' "$o"; }
+ok "fac split·.agents/skills/split-<项目名> 优先打印摘要且不报超限；.claude 软链指同一份不重复读" $a
+rm -rf .agents/skills/split-r .agents/skills/split-other .claude
+mkdir -p .claude/skills/split-r
+printf '# 兼容路径\n哨兵-claude\n' > .claude/skills/split-r/SKILL.md
+o="$(cd "$T/r" && bash "$F" split 2>&1)"; r=$?
+[ "$r" = 0 ] && has "$o" '本项目拆活要点（来自 `.claude/skills/split-r/SKILL.md`）' && has "$o" '哨兵-claude'; b=$?
+[ "$b" = 0 ] || { echo "--split claude rc=$r--"; printf '%s\n' "$o"; }
+ok "fac split·.agents 没有 split-* 时回退读 .claude/skills/split-*" $b
+
+# 9. 体积闸按 UTF-8 文件字节数：4096 字节不告警，4097 字节告警；FAC_SPLIT_SKILL_MAX_B 覆盖后也按新边界正反向生效
+rm -rf .claude .agents/skills/split-*
+mkdir -p .agents/skills/split-r
+skf="$T/r/.agents/skills/split-r/SKILL.md"
+python3 - "$skf" <<'PY'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("x" * 4096)
+PY
+o="$(cd "$T/r" && bash "$F" split 2>&1)"; r=$?
+[ "$r" = 0 ] && ! has "$o" '已超 4 KB'; a=$?
+python3 - "$skf" <<'PY'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("x" * 4097)
+PY
+o2="$(cd "$T/r" && bash "$F" split 2>&1)"; r2=$?
+[ "$r2" = 0 ] && has "$o2" '项目拆活 skill 已超 4 KB，请先把能机械判定的条目升成 `.factory/brief-check.sh` 硬拦截脚本，再精简散文'; b=$?
+python3 - "$skf" <<'PY'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("x" * 100)
+PY
+o3="$(cd "$T/r" && FAC_SPLIT_SKILL_MAX_B=200 bash "$F" split 2>&1)"; r3=$?
+o4="$(cd "$T/r" && FAC_SPLIT_SKILL_MAX_B=50 bash "$F" split 2>&1)"; r4=$?
+[ "$r3" = 0 ] && ! has "$o3" '已超 4 KB' && [ "$r4" = 0 ] && has "$o4" '已超 4 KB' && has "$o4" '当前上限 50 字节（FAC_SPLIT_SKILL_MAX_B 可改）'; c=$?
+[ "$(( a | b | c ))" = 0 ] || { echo "--split size a=$a b=$b c=$c--"; printf '%s\n' "$o2" "$o3" "$o4" | tail -30; }
+ok "fac split·skill 体积按文件字节数：4096 B 放、4097 B 醒目提醒先升 brief-check 再精简；FAC_SPLIT_SKILL_MAX_B 覆盖正反向一致" $(( a | b | c ))
+rm -rf .agents/skills/split-*
+
+# 10. 园丁模板固定三栏和路径；质量提醒/唤醒园丁按 accepts.tsv 失败集合去重：满 1 小时、只新增 VERIFIED 都不重复，新增非 VERIFIED 才再叫
+gtpl="$(cat "$H/assets/templates/brief-garden-sweep.md")"
+has "$gtpl" '升硬拦' && has "$gtpl" '.factory/brief-check.sh' && has "$gtpl" '.agents/skills/verify-<项目>/ctl' \
+  && has "$gtpl" '进拆活' && has "$gtpl" '切法/上下文陷阱' && has "$gtpl" '.agents/skills/split-<项目>/SKILL.md' && has "$gtpl" '≤4 KB' \
+  && has "$gtpl" '进验收' && has "$gtpl" 'features/' && has "$gtpl" '不另建第二套验收 skill'; a=$?
+ok "园丁模板·末尾固定三栏：升硬拦进 brief-check/verify ctl、进拆活进 split 且 ≤4 KB、进验收补已有 verify features/SKILL" $a
+qout="$(python3 - "$H" <<'PY' 2>&1
+import json, os, sys, tempfile, shutil
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+
+def write_rows(path, rows):
+    with open(path, "w", encoding="utf-8") as f:
+        for row in rows:
+            f.write("\t".join(row) + "\n")
+
+def read_events(root):
+    p = os.path.join(root, ".factory", "pump", "events.jsonl")
+    try:
+        return open(p, encoding="utf-8").read()
+    except OSError:
+        return ""
+
+# 质量提醒：同一批失败满 1 小时不重复；只新增 VERIFIED 也不重复；新增 NOT_VERIFIED 才再叫
+root = tempfile.mkdtemp(prefix="plq-")
+os.makedirs(os.path.join(root, "_tmp", "factory"))
+acc = os.path.join(root, "_tmp", "factory", "accepts.tsv")
+write_rows(acc, [("t1", "v", "wr1", "e", "NOT_VERIFIED"), ("t2", "v", "wr2", "e", "NOT_VERIFIED"), ("t3", "v", "wr3", "e", "NOT_VERIFIED")])
+st = {}
+d = {"quality_level": "warn", "accept_passed": 0, "accept_total": 3, "quality_failed": ["wr1(NOT_VERIFIED)"]}
+r1 = pump.emit_quality_signal(root, st, d)
+st["quality_alert"]["t"] -= 7200
+r2 = pump.emit_quality_signal(root, st, d)
+with open(acc, "a", encoding="utf-8") as f:
+    f.write("t4\tv\twrpass\te\tVERIFIED\n")
+d.update({"accept_passed": 1, "accept_total": 4})
+r3 = pump.emit_quality_signal(root, st, d)
+with open(acc, "a", encoding="utf-8") as f:
+    f.write("t5\tv\twr4\te\tNOT_VERIFIED\n")
+d.update({"accept_total": 5, "quality_failed": ["wr1(NOT_VERIFIED)", "wr4(NOT_VERIFIED)"]})
+r4 = pump.emit_quality_signal(root, st, d)
+ev = read_events(root)
+assert (r1, r2, r3, r4) == ("warn", "", "", "warn"), (r1, r2, r3, r4)
+assert sum(1 for line in ev.splitlines() if json.loads(line).get("reason") == "质量提醒") == 2, ev
+assert ".factory/brief-check.sh" in ev and "split-<项目>" in ev and "verify-<项目>" in ev and "必做反思" in ev and "wr1(NOT_VERIFIED)" in ev, ev
+shutil.rmtree(root)
+
+# 唤醒园丁：同样去重；自动排出的巡园任务书带三栏和三个落点
+root = tempfile.mkdtemp(prefix="plg-")
+os.makedirs(os.path.join(root, "_tmp", "factory"))
+os.makedirs(os.path.join(root, ".factory"))
+open(os.path.join(root, ".factory", "weeds.md"), "w", encoding="utf-8").write("# 台账\n")
+acc = os.path.join(root, "_tmp", "factory", "accepts.tsv")
+write_rows(acc, [("t%d" % i, "v", "gr%d" % i, "e", "NOT_VERIFIED") for i in range(5)])
+st = {}
+d = {"quality_level": "garden", "accept_passed": 0, "accept_total": 5, "quality_failed": ["gr0(NOT_VERIFIED)"]}
+r1 = pump.emit_quality_signal(root, st, d)
+assert r1, "garden first not emitted"
+st["quality_alert"]["t"] -= 7200
+r2 = pump.emit_quality_signal(root, st, d)
+with open(acc, "a", encoding="utf-8") as f:
+    f.write("tp\tv\tgrpass\te\tVERIFIED\n")
+d.update({"accept_passed": 1, "accept_total": 6})
+r3 = pump.emit_quality_signal(root, st, d)
+with open(acc, "a", encoding="utf-8") as f:
+    f.write("t6\tv\tgr5\te\tNOT_VERIFIED\n")
+d.update({"accept_total": 7, "quality_failed": ["gr0(NOT_VERIFIED)", "gr5(NOT_VERIFIED)"]})
+r4 = pump.emit_quality_signal(root, st, d)
+ev = read_events(root)
+assert (r2, r3) == ("", ""), (r1, r2, r3, r4)
+assert r4, "new failure did not emit"
+assert sum(1 for line in ev.splitlines() if json.loads(line).get("reason") == "唤醒园丁") == 2, ev
+qdir = os.path.join(root, ".factory", "queue")
+briefs = []
+if os.path.isdir(qdir):
+    for name in os.listdir(qdir):
+        p = os.path.join(qdir, name, "brief.md")
+        if name.startswith("garden-sweep-q") and os.path.isfile(p):
+            briefs.append(open(p, encoding="utf-8").read())
+assert briefs, "no garden sweep brief"
+gb = briefs[0]
+for needle in ("升硬拦", "进拆活", "进验收", ".factory/brief-check.sh", "split-<项目>", "verify-<项目>"):
+    assert needle in gb, needle
+shutil.rmtree(root)
+print("quality-dedupe-ok warn-events=2 garden-events=2")
+PY
+)"; qr=$?
+[ "$qr" = 0 ] && has "$qout" 'quality-dedupe-ok warn-events=2 garden-events=2'; b=$?
+[ "$b" = 0 ] || { echo "--quality dedupe rc=$qr--"; printf '%s\n' "$qout"; }
+ok "质量信号·满 1 小时或只新增 VERIFIED 不拿同一批失败重复叫；新增非 VERIFIED 才再叫，叫醒和园丁任务书都点明 brief-check/split/verify 三落点" $b
