@@ -1046,6 +1046,7 @@ def cmd_split(root, args=None):
     args = list(args or [])
     graph = check_batch = as_json = False
     scan_dir = None
+    positional = False
     i = 0
     while i < len(args):
         a = args[i]
@@ -1070,13 +1071,16 @@ def cmd_split(root, args=None):
         elif a in ("-h", "--help"):
             sys.stdout.write("用法：fac split [--graph] [--check-batch] [--dir <任务书目录>] [--json]\n")
             return 0
-        else:
+        elif a.startswith("-"):
             sys.stderr.write("不认识的参数：{}\n".format(a))
             return 2
+        else:
+            positional = True   # 旧入口 fac split [要点]：位置参数照旧看拆活指南
+            i += 1
     if scan_dir is not None and not os.path.isdir(scan_dir):
         sys.stderr.write("没有这个任务书目录：{}\n".format(scan_dir))
         return 2
-    if not (graph or check_batch or as_json or scan_dir is not None):
+    if positional or not (graph or check_batch or as_json or scan_dir is not None):
         sys.stdout.write(split_guide())
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import pump  # 延迟导入：flow 被 pump 用时没有循环

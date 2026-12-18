@@ -480,4 +480,9 @@ has "$okdepout" '批次自检：通过' && [ "$okdeprc" = 0 ] && [ "$okdepjrc" =
 rm -rf _tmp/factory/extdep
 [ $a = 0 ] && [ $b = 0 ]; ok "DAG·依赖存在性：ghost 缺失依赖 --check-batch 退 2 报“依赖写错：ghost 不在本批任务、队列、在跑活或结果目录里”，--graph --json missing_deps 含 ghost；同批前驱与 _tmp/factory 外部依赖放行退 0" $?
 
+# f19. fac split 旧用法兼容：位置参数（要点）照旧打印七步拆活指南退 0；未识别选项 --no-such-opt 仍退 2（负向核对：把位置参数当未知选项退 2，或放过未知选项，红）
+spguide="$(bash "$F" split 要点 2>&1)"; spguidrc=$?
+spbad="$(bash "$F" split --no-such-opt 2>&1)"; spbadrc=$?
+has "$spguide" '拆活七步' && has "$spguide" '尺度线' && has "$spbad" '不认识的参数' && [ "$spguidrc" = 0 ] && [ "$spbadrc" = 2 ]; ok "命令·fac split 位置参数（要点）照旧打印七步拆活指南退 0，--no-such-opt 仍报未知选项退 2" $?
+
 clnflow
