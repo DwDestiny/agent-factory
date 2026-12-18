@@ -517,24 +517,15 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
 
 def cmd_gate(root, sha):
     root = os.path.abspath(root)
-    rows = read_tsv(root)
-    matches = [r for r in rows if sha_matches(r["sha"], sha)]
-    if not matches:
+    last = status_row(root, sha, None)
+    if not last:
         return 1, "没有当前提交 %s 的完整测试记录" % sha
-    good = []
-    for r in matches:
-        allok, _d = dims_all_pass(r["dims"])
-        if r["verdict"] == "VERIFIED" and allok:
-            good.append(r)
-    if good:
-        return 0, ""
-    last = matches[-1]
     allok, d = dims_all_pass(last["dims"])
     if last["verdict"] != "VERIFIED":
         return 1, "最近一条记录是 %s（%s），不是 VERIFIED" % (last["verdict"], last["dims"] or "四维缺")
     if not allok:
         return 1, "四维没有全过：%s" % format_dims(d)
-    return 1, "完整测试记录不合格"
+    return 0, ""
 
 
 def extract_root(argv):

@@ -305,3 +305,32 @@ has "$o3" '完整测试核验：VERIFIED' && has "$o4" '放行：'; ft_g=$?
 [ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F1 ft_a=$ft_a ft_b=$ft_b ft_c=$ft_c ft_d=$ft_d ft_e=$ft_e ft_f=$ft_f ft_g=$ft_g--"; printf '%s\n' "$o" "$o2" "$o3" "$o4"; [ -f _tmp/factory/fulltest/brief.run.md ] && grep -n '^轮次：' _tmp/factory/fulltest/brief.run.md; cat _tmp/evidence/verdict 2>/dev/null; }
 ok "完整测试 F1：fac fulltest 生成任务书→fac run 派工出的 brief.run.md 含真实轮次令牌→工人写 verdict→check --record 判 VERIFIED→fac ready 放行（${FTRT}）" $r
+
+
+# 13. 返工回归 F2：同一提交先记 VERIFIED、再记 NOT_VERIFIED，status 和 fac ready 都按最新一条拦下
+FTNV="$T/ft-ev-nv"; mkdir -p "$FTNV"; echo 证据 > "$FTNV/1.txt"
+cat > "$FTNV/verdict" <<'E'
+NOT_VERIFIED
+轮次：tok-ftnv
+体检：0
+测试账户：tester@example.invalid
+能通：过
+能用：过
+好用：过
+好看：过
+E
+grep -qE $'\tVERIFIED\t' _tmp/factory/fulltest.tsv; ft_v=$?
+o="$(bash "$F" fulltest check "$FTNV" --round tok-ftnv --ver 2.0.0 --account tester@example.invalid --engine engb --record 2>&1)"; ft_a=$?
+o2="$(bash "$F" fulltest status --sha "$H2" --json 2>&1)"; ft_b=$?
+python3 - "$o2" <<'PYF2'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["passed"] is False and d["verdict"] == "NOT_VERIFIED", d
+PYF2
+ft_c=$?
+o3="$(bash "$F" ready rel 2>&1)"; ft_d=$?
+bash "$F" fulltest gate --sha "$H2" >/dev/null 2>&1; ft_e=$?
+has "$o3" '完整测试' && has "$o3" 'NOT_VERIFIED' && has "$o" 'NOT_VERIFIED'; ft_f=$?
+[ "$ft_v" = 0 ] && [ "$ft_a" = 1 ] && [ "$ft_b" = 1 ] && [ "$ft_c" = 0 ] && [ "$ft_d" -ne 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F2 v=$ft_v a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f--"; printf '%s\n' "$o" "$o2" "$o3"; }
+ok "完整测试 F2：同一提交历史有 VERIFIED 后最新一条是 NOT_VERIFIED，status 与 fac ready/gate 一致拦下" $r
