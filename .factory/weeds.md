@@ -152,6 +152,11 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：任务书判据的全量自检应在最终提交后立即起跑并留≥30分钟；到70%时间先写报告/收尾；驱动在超时退出时把handover/最后自检输出固化进stdout | pump4（devin）2026-12-14：pump4任务书(时限120分)判据要求全新检出跑bash scripts/selfcheck.sh全过并附末尾、最后提交第一行[cloud-done]；out-devin rc=124、stdout.txt 0字节、无报告；trajectory 130步：最后提交(step120 02:06:35，[cloud-done])后 step128 02:07:56 才起全新检出全量自检，step129 02:08:22 被掐，未产出全量结果；本轮共3次全新检出全量(step32/64/128) | 无 | 待拔根 |
+| 过程差评·效率：同一里程碑及时提交而非事后逐hunk重切；只做改动直接涉及的--only短用例，最终提交后起唯一一次全新检出全量自检并一次等完；截止前强制收尾检查 | pump4（devin）2026-12-14：130步/102条bash、prompt tokens 16,546,204(cached 16,176,640)；12分钟用自建/tmp/stage_hunks.py反复重切hunk(step13-26约10次)，step47-55反复sed/grep数字节，截止前26秒起最后一次全新检出全量自检(step128) | 无 | 待拔根 |
+| 过程差评·要求：派前probe额度并在429/限流一次熔断换家或判ENV；到70%时间先落verdict骨架与未验项；驱动限流退出把notes/最后事件固化进stdout | eff-e1-cache-验收（devin）2026-12-18：任务书要求A1-A4与功能地图行；out-devin notes.md仅3条(03:01开工/03:02作者工作树_tmp/wt-eff-e1-cache与作者报告目录不存在改验本工作树/03:03 A1过)，A2刚起(step23 shell_id 117586) A3/A4未完成，无verdict/must-real；result.json BLOCKED(source=prose,worker_rc=75)，stdout.txt 0字节；trajectory 34步 | 无 | 待拔根 |
+| 过程差评·效率：同一错误/同一会话连续2次即熔断写冷却换家；同provider/model派前做最小probe；减少无进展轮询 | eff-e1-cache-验收（devin）2026-12-18：03:03 A1后至03:26被限流23分钟零产出；ratelimit.txt 6次同一会话wholesale-pencil原样重试；final_metrics prompt 1,254,006 tokens/34步；step23/31对同一shell_id 117586反复轮询 | 无 | 待拔根 |
+| 过程差评·要求：任务书头部“引擎：zcode 只有那家能做”应由placement硬拦不派devin；外部停轮写明原因并把该轮标ENV不计；任务目录保留每轮brief.run快照，打分/复核读out-*/brief.full.md | b10-验收（devin）2026-12-16：第5列brief.run.md已被后轮覆盖(r5-6551c43e zcode 25分第4轮“只补两条”)；out-devin/brief.full.md才本轮任务书(r3-eb108391 devin 40分第2轮，4个场景)；trajectory 11步仅step9调verify-factory+note.sh，step10 [Response interrupted by user]；rc=143(10:12→10:13仅1分钟)、stdout.txt 0字节、notes 1行、evidence-1216-101222仅load.txt、无verdict | 无 | 待拔根 |
 | 过程差评·要求：先按 finding 清单逐项做红→绿负向核对并写进报告；每条先跑点名的短用例，最后一次提交后再起唯一一次全新检出整份自检并等完，收尾核对日志/工作树再交报告 | p2bc（zcode）2026-12-15：四条修复有 7 个提交，但任务书要求“每条补回归用例和负向核对、全新检出 ./fac selfcheck 全过”：负向核对只做了 prev_review/premise 两条函数级，load 与 envfail 两条未做；stdout.txt 自报交报告时新 HEAD 自检只跑到 113 项（日志 selfcheck-new.log 随后 385 全过但报告仍写“还没跑到”且临时 _tmp/wt-sc 未清），且报告与实际状态不一致 | 无 | 待拔根 |
 | 过程差评·效率：先跑改动直接涉及的 --only/函数级短用例，全部提交后再起一次全新检出整份自检并一次等待/收尾查日志，不用 15 次短 sleep 反复轮询；自检自身错误先复现再改 | p2bc（zcode）2026-12-15：46 分钟（elapsed 2778s、raw 36.7MB）162 次工具（Bash 77/Edit 56/Read 20），整份 ./fac selfcheck 共起 5 次（基线+多轮新 HEAD 重启），15 次 sleep 20-24 秒轮询整份自检，报告时只见 113/385；又因自检自身两处错误补 2 个提交 | 无 | 待拔根 |
 | 过程差评·规矩：验收技能文件只读，认为夹具该改时只写进报告交主幕僚；临时 worktree 报告前 git worktree remove；报告前核对最新日志与 git 状态 | p2bc（zcode）2026-12-15：违反“验收人写的测试不许改”：b8b242f 直接改了 .agents/skills/verify-factory/features/accept-verdict.md 夹具（报告自认不改第 4 次起会被闸拦）；未等全量自检完就交报告且 _tmp/wt-sc 仍在登记（报告自认）；未见禁用命令、报告如实列未做项 | 无 | 待拔根 |
@@ -245,3 +250,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **新33 同严重度 `[中]` 放行口径不一**：部分验收存在 `[中]` finding 仍交 `VERIFIED`，需在 `beta.7` 落 `forms.py` 硬拦（存在 `中/阻断` finding 禁交 `PASS`）。
    - **新34 返工只修同一 finding 的一半条件**：`pa2` r1 F1 要求对齐分隔符 + 校验依赖存在性，r2 漏了后半句；后续返工单把同一 finding 的多条改好条件拆成独立判据。
 2. **老类跟进（归 `beta.7` 统一清零）**：`新13`（CI FAIL/ENV 落 `out-ci/ci.log` 末 100 行 + 早停同步 `gh run cancel`）、`新21`（补齐 `verify-factory/features/` 中 `fac fulltest`/`fac report`/`health_score`/`fac split --graph`/`fac repo --arch` 地图行并修正 `dispatch-place`/`dispatch-review` 旧入口）、`新31`（空判据禁交 `PASS`）。
+
+
+## 第八次巡园 2026-12-18（garden-sweep-1218-2233，pi2）
+
+窗口 `19:56..22:33`（beta 5 条，含 PR #92 `PA3`/`A1`/`PA1` 与 PR #93 `PA2`，加在途 `b012-6-a2-board`）；读完 11 份 stdout（0 份空文件），`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 行）。
+
+1. **新提 新35/新36**：
+   - **新35 任务书判据引用不存在的自检节名**：`b012-6-a2-board` 返工 1 判据误把 `uimeasure` 写成 `--only ui`，导致作者改 `scripts/selfcheck.sh` 加别名时丢掉注释前缀 `#` 拖红 `text` 片；纳入 `beta.7` 补入 `.factory/brief-check.sh` 机械核验 `--only <节名>` 是否真实存在于分片表并覆盖返工任务书。
+   - **新36 后轮 `brief.run.md` 覆盖前轮**：历史 `b10-验收` `brief.run.md` 被后轮覆盖，纳入过程归档改进。
+2. **老类聚焦清零（全部排入 `beta.7`）**：`新33`（`forms.py` 禁 findings 中/阻断与 `PASS` 并存）、`新13`（CI 失败/ENV 落 `out-ci/ci.log` 末 100 行 + 删临时 `ci/` 分支 + 早停 `gh run cancel`）、`新21`（刷新 `verify-factory/features/` 补齐 `board`/`report`/`fulltest`/`health_score`/`split --graph`/`repo --arch` 并更新 `split-factory/SKILL.md`）。
