@@ -615,7 +615,7 @@ def main(argv):
     p.add_argument("--account", default=None)
     p.add_argument("--engine", default=None)
     p.add_argument("--dry-run", action="store_true")
-    sub = p.add_subparsers(dest="cmd")
+    sub = p.add_subparsers(dest="cmd", metavar="{check,status}")
     c = sub.add_parser("check")
     c.add_argument("evdir")
     c.add_argument("--round", required=True)
@@ -628,6 +628,7 @@ def main(argv):
     s.add_argument("--sha", default=None)
     s.add_argument("--ver", default=None)
     s.add_argument("--json", action="store_true")
+    # gate 仅供 fac ready 内部调用，不列进 --help（和 SKILL.md 对外只写 check/status 一致）
     g = sub.add_parser("gate")
     g.add_argument("--sha", required=True)
     args = p.parse_args(argv)
