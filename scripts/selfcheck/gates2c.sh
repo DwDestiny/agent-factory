@@ -284,3 +284,24 @@ has "$o" '放行：' && [ "$ft_g" = 0 ]; ft_h=$?
 [ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; ft_r=$?
 [ $ft_r = 0 ] || { echo "--fulltest ready a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; printf '%s\n' "$o"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
 ok "完整测试接 fac ready：正式大版本无记录拦下，--beta 只提醒不拦，FAC_NO_FULLTEST 绕闸记 bypass.tsv，记录 VERIFIED 后放行" $ft_r
+
+
+# 12. 返工回归：F1 完整测试任务书动态段写真实轮次令牌，端到端走通生成→派工→verdict→check VERIFIED→ready 放行
+cd "$FT" || exit 2
+echo e2e >> i.js; git add i.js; git commit -qm "完整测试端到端"
+H2="$(git rev-parse HEAD)"
+printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$H2" > _tmp/factory/rel/brief.md
+FAKE_SAY='结论：YES' FAC_NO_QUEUE=1 bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1
+printf 'FAC_UI=yes\n' > .factory/config; mkdir -p _tmp/factory; : > _tmp/factory/.legacy-start
+o="$(bash "$F" fulltest --ver 2.0.0 --account tester@example.invalid 2>&1)"; ft_a=$?
+FTB2="$FT/_tmp/factory/fulltest/brief.md"; [ -s "$FTB2" ]; ft_b=$?
+FVD=$'VERIFIED\n能通：过，主流程走通\n能用：过，事项办成\n好用：过，提示清楚\n好看：过，排版清楚'
+o2="$(FAKE_VERDICT="$FVD" bash "$F" run engb fulltest "$FT" 60 调研 2>&1)"; ft_c=$?
+FTRT="$(cat _tmp/factory/fulltest/round 2>/dev/null)"
+grep -qxF "轮次：$FTRT" _tmp/factory/fulltest/brief.run.md 2>/dev/null && grep -qE '^轮次：r[0-9]+-' _tmp/factory/fulltest/brief.run.md && [ -n "$FTRT" ] && grep -qxF "轮次：$FTRT" _tmp/evidence/verdict 2>/dev/null; ft_d=$?
+o3="$(bash "$F" fulltest check _tmp/evidence --round "$FTRT" --account tester@example.invalid --ver 2.0.0 --engine engb --record 2>&1)"; ft_e=$?
+o4="$(bash "$F" ready rel 2>&1)"; ft_f=$?
+has "$o3" '完整测试核验：VERIFIED' && has "$o4" '放行：'; ft_g=$?
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F1 ft_a=$ft_a ft_b=$ft_b ft_c=$ft_c ft_d=$ft_d ft_e=$ft_e ft_f=$ft_f ft_g=$ft_g--"; printf '%s\n' "$o" "$o2" "$o3" "$o4"; [ -f _tmp/factory/fulltest/brief.run.md ] && grep -n '^轮次：' _tmp/factory/fulltest/brief.run.md; cat _tmp/evidence/verdict 2>/dev/null; }
+ok "完整测试 F1：fac fulltest 生成任务书→fac run 派工出的 brief.run.md 含真实轮次令牌→工人写 verdict→check --record 判 VERIFIED→fac ready 放行（${FTRT}）" $r

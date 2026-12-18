@@ -32,7 +32,7 @@
 第一行只写 `VERIFIED`、`NOT_VERIFIED` 或 `INCONCLUSIVE`；后面一行一字段：
 ```
 VERIFIED
-轮次：<照抄本任务书头部 fac 写的那一行>
+轮次：<照抄任务书头部/动态段 fac 写的“轮次：r...”那一行，跑 fac run 后在本任务书 brief.run.md 的「这一轮的身份」里>
 体检：0
 能通：过 + 证据/说明
 能用：过 + 证据/说明

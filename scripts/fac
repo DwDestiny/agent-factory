@@ -1711,6 +1711,8 @@ print("prefix_warm" if efficiency.get_affinity(os.path.basename(sys.argv[2])).ge
   # 拼成的任务书分两段。前一段是静态前缀：同项目同角色逐字节一样（安全规则头 → 本机 header → 项目 header → 角色规范 → 手艺短文 → 固定的“结果表”说明），
   # 连着派的两份活这一段一个字节不差，模型服务的前缀缓存才命中得了（缓存命中见 fac dispatch report --eff）。每轮会变的全放后一段：
   # 这一轮的时限、轮次令牌、同家验收、任务正文、上一轮阻断项、恢复提示、边查边记。往静态段加东西前先想清它跨任务变不变
+  ft_brief=0; case "$job" in fulltest|fulltest-*) ft_brief=1;; esac
+  grep -qE '^(# 完整测试|全量标记：FAC_INCR_ACCEPT=off)' "$b" 2>/dev/null && ft_brief=1
   full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
     craft_attach "$role" "$b" "$ROOT"
     printf '\n## 结果表（任务书里有 A<数字> 判据才要交）\n'
@@ -1724,7 +1726,8 @@ print("prefix_warm" if efficiency.get_affinity(os.path.basename(sys.argv[2])).ge
     case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\n结论文件名就是 verdict、不带扩展名（写成 verdict.txt、verdict.md 也认）：文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
       printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
       [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
-      审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
+      审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";;
+      *) if [ "$ft_brief" = 1 ]; then printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。写 verdict 时照抄上面的“轮次：”；写成别的轮的令牌，这份不算这一轮的。\n' "$tok"; fi;; esac
     [ "$role" = 验收 ] && [ "${FAC_SAME_FAMILY:-}" = 1 ] && printf '\n## 同家验收\n机器上只装了这一家工人，这次用同一家新开的会话来验。不要读作者的报告（_tmp/factory/%s/out-*/stdout.txt 之类），只看工作树里的改动和证据；有别的模型就换模型。回执会标“同家验收”。\n' "$job"
     worker_brief "$b"   # 任务书头部主会话写给泵的“绕过：”行不给工人（worker_brief）
     # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
