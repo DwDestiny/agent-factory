@@ -1480,6 +1480,25 @@ has "$au22" 'ok True' && has "$au22" 'authors enge engc'; b=$?
 [ "$a$b" = 00 ] || echo "--22 ${au22}--"
 ok "collect_authors：带 placement.json 的 rc=75+not-sent 只是试探；仅 state 预写无 out 也不算作者，有实跑 out/cost 的照收 $a$b" $?
 
+# 22b. 无 _tmp/factory 目录的纯内存状态夹具（选人自检用临时 root）：collect_authors 保留 state 预写的 author_engine；
+#      有 _tmp/factory 目录时仍按 out/cost 过滤（负向核对：不看 has_fd 一律过滤，无目录夹具返回空，红）
+DR22B="$T/nofd22b"; rm -rf "$DR22B"; mkdir -p "$DR22B"
+au22b="$(python3 - "$H" "$DR22B" <<'PY22B'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]
+st = {"author_engine": {"pj22b": "enga"}, "author_engines": {"pj22b": ["engb"]}}
+au = quota.collect_authors(root, thing="pj22b", st=st)
+os.makedirs(os.path.join(root, "_tmp", "factory"))
+au2 = quota.collect_authors(root, thing="pj22b", st=st)
+print("nofd", au == ["engb", "enga"], "enga" in au)
+print("withfd", au2 == [])
+PY22B
+)"; a=$?
+has "$au22b" 'nofd True True' && has "$au22b" 'withfd True'; b=$?
+[ "$a$b" = 00 ] || echo "--22b ${au22b}--"
+ok "collect_authors 无 _tmp/factory 目录时照旧保留 state 预写 author_engine/author_engines；有 _tmp/factory 目录时仍按 out/cost 过滤 $a$b" $?
+
 # 23. 同一次限流同时写 cooldown/、near-limit/ 与 cost.jsonl(fail_kind=quota) 去重合并为 1 次独立事件：
 #     throttle_count == 1、不触发 THROTTLE_MIN_COUNT=2 收缩（6 仍 6）、限流因子中性不扣分；2 次独立限流事件才收缩（6→3）
 #     （负向核对：不按时间窗跨账本去重，单次算成 3 次、cap 从 6 缩到 3 且健康分掉，红）

@@ -1276,15 +1276,19 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
             ae = (st.get("author_engine") or {}).get(thing, "")
             if ae:
                 state_list.append(ae)
+    # 只有已有 _tmp/factory 的真实工厂项目才拿 out-<eng>（含 old/*）和 tally/cost 实跑记录筛 state 预写引擎；
+    # 没有 _tmp/factory 的纯内存状态夹具（如选人自检的临时 root）照旧保留 state_list 里的引擎
+    has_fd = os.path.isdir(os.path.join(root, "_tmp", "factory"))
     for x in state_list:
         x = (x or "").strip()
         if not x or x in out:
             continue
-        # 泵在开工前就写 state：同样要拿 out-<eng>（含 old/*）判定；out 不是实跑（只有试探或干脆没有 out）
-        # 且 tally/cost 也没有这笔引擎非 75 的实跑记录时不算作者，免得泵预写 state 后 fac run 落 out 前就误封
-        verdict = _engine_out_verdict(root, jobs | ({thing} if thing else set()), x)
-        if verdict != "real" and x not in real_ledger:
-            continue
+        if has_fd:
+            # 泵在开工前就写 state：同样要拿 out-<eng>（含 old/*）判定；out 不是实跑（只有试探或干脆没有 out）
+            # 且 tally/cost 也没有这笔引擎非 75 的实跑记录时不算作者，免得泵预写 state 后 fac run 落 out 前就误封
+            verdict = _engine_out_verdict(root, jobs | ({thing} if thing else set()), x)
+            if verdict != "real" and x not in real_ledger:
+                continue
         add(x)
     return out
 
