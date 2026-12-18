@@ -397,4 +397,23 @@ PYDEPGOOD
 dg=$?
 has "$depbad" '依赖写法错误' && has "$depbad" '请改用英文逗号或空格分隔，否则 fac pump 会挂起' && has "$depg" '请改用英文逗号或空格分隔，否则 fac pump 会挂起' && [ "$depbadrc" = 2 ] && [ "$depbadjrc" = 2 ] && [ "$depgrc" = 2 ] && [ "$dj" = 0 ] && has "$depgood" '批次自检：通过' && [ "$depgoodrc" = 0 ] && [ "$depgoodjrc" = 0 ] && [ "$dg" = 0 ]; ok "DAG·依赖分隔符与 pump.parse_brief 一致：依赖：d1、d2 必拦（退 2）并提示用英文逗号或空格，英文逗号多依赖经 pump 核对一致" $?
 
+# f15. split 默认扫描跳过无任务书 inflight 项（a-ci 等检查子道）只统计有真实 brief 的在跑活（负向核对：把 a-ci 当 60 分主活算进 jobs/总工时/最大宽度，红）
+rm -rf .factory/queue .factory/pump _tmp/factory/a-real
+mkdir -p .factory/pump _tmp/factory/a-real
+printf '角色：作者\n类型：主活\n地盘：dz/real/**\n预估：30 分 100 行\n# a-real\n' > _tmp/factory/a-real/brief.md
+python3 -c 'import json; json.dump({"inflight": {"a-ci": {"role": "CI", "ci": True}, "a-验收": {"role": "验收"}, "a-real": {"role": "作者"}}}, open(".factory/pump/state.json", "w"))'
+bash "$F" split --graph --json > "$T/dag-default.json" 2>&1; defrc=$?
+python3 - "$T/dag-default.json" <<'PYDEF' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = [j["name"] for j in d.get("jobs") or []]
+assert names == ["a-real"], names
+assert d.get("total_min") == 30, d.get("total_min")
+assert d.get("max_width") == 1, d.get("max_width")
+assert d.get("speedup") == 1.0, (d.get("speedup"), names)
+PYDEF
+dfc=$?
+[ "$defrc" = 0 ] && [ "$dfc" = 0 ]; ok "DAG·默认扫描跳过 a-ci 等无 brief 的 inflight 检查子道，只统计有真实任务书的在跑活" $?
+rm -rf _tmp/factory/a-real .factory/pump/state.json
+
 clnflow

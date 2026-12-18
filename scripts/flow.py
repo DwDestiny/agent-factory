@@ -583,7 +583,7 @@ def _scan_dag_default(root):
         inflight = {}
     seen = {n for n, _b in out}
     for job in sorted(inflight):
-        if job in seen:
+        if job in seen or job.endswith(("-ci", "-审查", "-验收", "-走查")):
             continue
         info = inflight.get(job)
         cands = [os.path.join(root, "_tmp", "factory", job, "brief.md")]
@@ -596,6 +596,8 @@ def _scan_dag_default(root):
             if os.path.isfile(c):
                 found = c
                 break
+        if not found:
+            continue
         out.append((job, found))
     return out
 
