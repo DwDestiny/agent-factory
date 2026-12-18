@@ -292,14 +292,14 @@ def compute_plan(root, wt, base=None, force_full=False):
 
     if force_full:
         return full("要求全量（force_full）")
+    files, err = git_changed(wt, base or default_base(root))   # 先取改动文件：下面哪一条判了全量，清单里都带着它（全量抓到漏检时要按它给建议）
+    plan["changed_files"] = files
     v = setting(root, "FAC_INCR_CI")
     if off_like(v):
         return full("FAC_INCR_CI={}，单件也一律全量".format(v.strip()))
     br = breaker_status(root)
     if br.get("tripped"):
         return full("增量熔断开着：{}。补好映射后人工恢复：python3 scripts/impact.py breaker-reset".format(br.get("reason") or "漏检太多"), breaker=br)
-    files, err = git_changed(wt, base or default_base(root))
-    plan["changed_files"] = files
     if err:
         return full("取不到改动文件，全量：{}".format(err))
     cfg, err = load_config(root)

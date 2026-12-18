@@ -2241,9 +2241,6 @@ def plan_checks(root, st, thing, job, outcome, wt):
     auto_cfg = os.environ.get("FAC_AUTO_REWORK")
     if auto_cfg is None or auto_cfg == "":
         auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
-    old = (st.get("checks") or {}).get(thing)
-    old = old if isinstance(old, dict) else {}
-    replan = old.get("author_job") == job   # 同一份作者成果又排了一次（收尾被打断、重收）：上一张检查表里已经判了没过的那一道还作数
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
             "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing)}
     st.setdefault("checks", {})[thing] = plan
@@ -2255,8 +2252,6 @@ def plan_checks(root, st, thing, job, outcome, wt):
             want, why = auto_ci_why(root, wt)
             if not want:
                 x.update({"status": "SKIP", "why": why})
-            elif replan and judge_failed({"checks": {thing: old}}, thing):
-                x.update({"status": "SKIP", "why": "另一道已判失败，跳过冗余 CI"})
             continue
         if step == "走查" and not ui:
             x.update({"status": "SKIP", "why": "这一轮没改界面"})
