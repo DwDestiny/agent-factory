@@ -305,3 +305,49 @@ PYN
 has "$(cat "$T/noeff.out")" NOEFFOK; a=$?
 [ "$a" = 0 ] || { echo "--缺 efficiency 容错--"; tail -30 "$T/noeff.out"; }
 ok "缺 efficiency.py 容错降级：老夹具 import placing/quota 不抛、选人选机照常，软亲和当关掉 $a" "$a"
+
+# 7. 主控侧缓存记账全覆盖：不走 engine-lib.sh 的引擎（像 opencode 自己写 usage.json）经 fac run 收尾，项目根 metrics-cache.jsonl
+#    落且只落 1 行，cache_hit_pct、mode 照用量算；走 engine-lib.sh 的引擎见 FAC_CACHE_FROM_FAC=1 跳过，也不写双行。
+#    （负向核对：拿掉 fac 收尾那次 record-cache → 0 行红；拿掉 engine-lib.sh 里 FAC_CACHE_FROM_FAC 的跳过 → 2 行红；
+#      把 usage.json 的 camelCase 少认一个字段 → cache_hit_pct 红）
+M="$PWD/_tmp/factory/metrics-cache.jsonl"
+cat > "$EN/zccache" <<'EZ'
+#!/usr/bin/env bash
+# 假 opencode：不走 engine-lib.sh，自己把用量写进输出目录
+printf '{"inputTokens":1000,"cacheRead":3000,"cacheWrite":500}\n' > "$3/usage.json"
+printf '报告\n' > "$3/stdout.txt"; echo 0 > "$3/rc"; exit 0
+EZ
+cat > "$EN/zclib" <<'EZ'
+#!/usr/bin/env bash
+# 走 engine-lib.sh 的引擎：收尾照真脚本调一次 faceng_record_cache
+. "$FAC_SCRIPTS/engines/engine-lib.sh"
+printf '{"inputTokens":1000,"cacheRead":3000,"cacheWrite":500}\n' > "$3/usage.json"
+faceng_record_cache "$3" "$(date +%s)"
+printf '报告\n' > "$3/stdout.txt"; echo 0 > "$3/rc"; exit 0
+EZ
+chmod +x "$EN/zccache" "$EN/zclib"
+cb cache1 <<'BC'
+# 缓存落盘复核
+资源：cpu=0.1 mem=0.1。
+BC
+run_cache() {   # $1=引擎  $2=期望 mode：先清热表，写一行的条件只由这一次 fac run 产生
+  rm -f "$M"
+  python3 "$EFF" affinity record --project "$(basename "$PWD")" --engine "$1" --host 本机 >/dev/null 2>&1
+  FAC_LOCAL_RUN=on bash "$F" run "$1" cache1 "$X" 60 作者 > "$T/cache-$1.out" 2>&1
+  python3 - "$M" "$1" "$2" <<'PYC'
+import json, sys
+p, eng, mode = sys.argv[1:4]
+rows = [json.loads(l) for l in open(p, encoding="utf-8") if l.strip()]
+assert len(rows) == 1, rows   # 不是 0 行（漏记），也不是 2 行（本机经 engine-lib.sh 又记一遍）
+r = rows[0]
+assert r["engine"] == eng and r["job"] == "cache1" and r["role"] == "作者" and r["host"], r
+assert r["mode"] == mode and r["cache_hit_pct"] == 66.7, r
+assert r["input_tokens"] == 1000 and r["cache_read_tokens"] == 3000 and r["cache_write_tokens"] == 500, r
+assert r["wall_s"] >= 0, r
+PYC
+}
+run_cache zccache prefix_warm > "$T/cache1.out" 2>&1; a=$?
+run_cache zclib prefix_warm > "$T/cache2.out" 2>&1; b=$?
+[ "$a" = 0 ] || { echo "--非 engine-lib 引擎--"; tail -8 "$T/cache1.out" | cut -c1-200; }
+[ "$b" = 0 ] || { echo "--engine-lib 引擎--"; tail -8 "$T/cache2.out" | cut -c1-200; }
+[ "$a$b" = 00 ]; ok "主控侧缓存记账：非 engine-lib.sh 引擎写 usage.json 后 fac run 收尾落 1 行、cache_hit_pct 与 mode 正确；经 engine-lib.sh 的引擎不重复记账 $a$b" $?

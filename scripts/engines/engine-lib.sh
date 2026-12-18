@@ -365,6 +365,7 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
 faceng_record_cache() {   # 工人收尾记一笔缓存用量（scripts/efficiency.py record-cache，写进 <FAC_ROOT>/_tmp/factory/metrics-cache.jsonl）：
                          # 环境里带 FAC_ROOT、找得到那个脚本才调，尽力一次，成不成都不碰工人的退出码（子 shell 里跑，输出不要）
   local out="$1" start="$2" eff tc
+  [ "${FAC_CACHE_FROM_FAC:-}" = 1 ] && return 0   # fac run 派下来的：主控收尾会记一次，别再写一行（单独直调本脚本没这个标志，照旧记）
   [ -n "${FAC_ROOT:-}" ] && [ -n "${FAC_JOB:-}" ] || return 0
   eff="${FAC_SCRIPTS:-${FACENG_LIBDIR:-}/..}/efficiency.py"; [ -f "$eff" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0

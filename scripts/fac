@@ -33,6 +33,7 @@ selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
 types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
+report) exec "$0" dispatch report "$@" ;;   # 文档里写的 fac report 是复盘的简称，转给 dispatch report，别留一个不存在的命令
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
 hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
 ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增子命令不用改这里
@@ -819,7 +820,7 @@ sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，�
   [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
 }
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson usage.json trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -1749,6 +1750,9 @@ PY
   export FAC_PLACE_CONN="$place_conn" FAC_PLACE="$place_name" FAC_HOST="$place_conn" FAC_JOB="$job" FAC_ENGINE="$eng" FAC_ROLE="$role" FAC_LEASE_FILE="$lease_file"
   export FAC_WORKTREE="$wt" FAC_BRIEF="$full" FAC_OUT="$out" FAC_TMO="$tmo" FAC_BASE="$BASE" FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)"
   export FAC_ENGINE_SCRIPT="$ep" FAC_NOTE_DIR="$nd" FAC_SKILL_ROOT="$SKD" FAC_PLACE_CONNECT="$place_connect" FAC_SCRIPTS="$HERE"
+  # 缓存用量由主控收尾统一记一次（下面 forms.py collect 之后）：经 engine-lib.sh 的工人见这个标志就跳过，避免本机写双行；
+  # 单独直调 engine-lib.sh 时没有这个标志，照旧记（向后兼容）。远程那头本来也没有 FAC_ROOT，写不到主控机的项目根
+  export FAC_CACHE_FROM_FAC=1
   pull_failed=""; drv_notdispatched=""; finish_reason=""; sweep_noout=""
   finish_driver() {
     local drv="$1" why="$2" save=0 prc caps split drc
@@ -2037,6 +2041,9 @@ PYM
   if [ "${FAC_LOCAL_RUN:-}" != on ] && git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
   # 工人在工作树里交的结果表收进这一轮 out，并用主控机的 git 状态重核；收不进不盖掉工人的退出码，照旧退回散文报告
   python3 "$HERE/forms.py" collect --job "$job" --step "$fstep" --round "$tok" --out "$out/result.json" --brief "$full" --worktree "$wt" --base "origin/$BASE" --worker-rc "$rc" > "$out/form-collect.log" 2>&1 || echo "-- 结果表没收进（详见 $out/form-collect.log），照散文报告兜底" >&2
+  # 缓存用量在这里收口：远程拉回的 usage.json/raw.ndjson、本机引擎写的都读这一份，含不走 engine-lib.sh 的（opencode、自定义脚本）。
+  # 只在真正派出去跑过的这一支记（选场所、换家、排队超时都在前面退出，到不了这儿）；尽力一次，成不成都不碰工人的退出码
+  python3 "$HERE/efficiency.py" record-cache --root "$ROOT" --project "$(proj)" --job "$job" --role "$role" --engine "$eng" --host "$host_label" --out "$out" --mode "${FAC_CACHE_MODE:-cold}" --wall-s "$(( $(date +%s) - t0 ))" >/dev/null 2>&1 || :
   # 按字节取末尾可能截断首个中文字，让读取报告的客户端解码失败。
   report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")' | safe_text; }
   [ -z "$(find "$out/deliver" -type f 2>/dev/null | head -1)" ] || echo "-- 交付物（工人写在 _tmp/out/ 的）：$out/deliver"
