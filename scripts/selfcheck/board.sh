@@ -1244,7 +1244,7 @@ const sandbox = { document, location: { search, pathname: "/static-a2.html" }, h
   setTimeout() { return 0; }, clearTimeout() {}, URLSearchParams, console };
 vm.createContext(sandbox);
 vm.runInContext(html.slice(jsStart + 8, jsEnd), sandbox, { filename: "board.js" });
-process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML }));
+process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML, kpis: el("kpis-slot").innerHTML }));
 JSF1
 F1_DOM_RC=1
 if [ -n "${CHROME_BIN:-$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)}" ]; then
@@ -1319,6 +1319,101 @@ elif [ "$r_py" = 0 ] && command -v node >/dev/null 2>&1; then
 fi
 [ "$r_py" = 0 ] && [ "$F3_RC" = 0 ]
 ok "F3 静态 --out 按项目筛选：project_live 预置 done24/merged24/failed24 与 collect(project=p) 100% 一致，选 ?project=p_api 后头行显示项目数字而不是全局（负向：头行仍是全局数字或字段对不上就红）" $?
+
+# F4 回归：>20 个项目×版本组合（5 项目×5 版本=25）静态导出稀疏预计算全部真实组合；选项目+版本绝不静默回退全局汇总，没记录的组合显示空态
+python3 - "$H" "$T" "$ANCHOR" <<'PYF4'
+import json, os, re, sys, tempfile, time
+H, T, now = sys.argv[1], sys.argv[2], float(sys.argv[3])
+tmp = tempfile.mkdtemp(prefix="f4-", dir=T)
+cf = os.path.join(tmp, "cf")
+os.environ["FAC_HOME"] = cf
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+roots = []
+for i in range(1, 6):
+    r = os.path.join(tmp, "p%d" % i); roots.append(r)
+    fd = os.path.join(r, "_tmp", "factory"); os.makedirs(fd)
+    with open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8") as f:
+        for j in range(1, 6):
+            for k in range(i):
+                f.write(json.dumps({"t": iso(now - 3600 - k * 5), "job": "p%dv%dk%d" % (i, j, k),
+                                    "engine": "eng", "role": "作者", "wall_s": 10, "rc": 0,
+                                    "ver": "v%d" % j}, ensure_ascii=False) + "\n")
+r_empty = os.path.join(tmp, "p_empty"); roots.append(r_empty)
+os.makedirs(os.path.join(r_empty, "_tmp", "factory"))
+os.makedirs(os.path.join(cf, "dispatch"), exist_ok=True)
+open(os.path.join(cf, "dispatch", "projects"), "w", encoding="utf-8").write("\n".join(roots) + "\n")
+page, data = board.build_static_page(now=now)
+open(os.path.join(T, "f4-static.html"), "w", encoding="utf-8").write(page)
+m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', page, re.S)
+assert m, "没有内嵌 board-data"
+bd = json.loads(m.group(1))
+assert bd["versions"] == ["v1", "v2", "v3", "v4", "v5"], bd["versions"]
+assert "p_empty" in bd["project_names"], bd["project_names"]
+pv = bd["project_version_snapshots"]
+combos = 0
+for i in range(1, 6):
+    p = "p%d" % i
+    assert p in pv, p
+    for j in range(1, 6):
+        v = "v%d" % j
+        assert v in pv[p], (p, v)
+        tot = pv[p][v]["overview"]["total"]
+        assert tot == i, (p, v, tot)
+        combos += 1
+assert combos == 25, combos
+for j in range(1, 6):
+    v = "v%d" % j
+    assert bd["version_snapshots"][v]["overview"]["total"] == 15, bd["version_snapshots"][v]["overview"]["total"]
+    for i in range(1, 6):
+        assert pv["p%d" % i][v]["overview"]["total"] != 15, (i, v)
+assert not any((pv.get("p_empty") or {}).values()), pv.get("p_empty")
+assert "empty_snapshot" in bd
+print("F4_PAYLOAD_OK", combos)
+PYF4
+r_py4=$?
+cat > "$T/f4_check.py" <<'PYF4C'
+import html as H, json, re, sys
+def load(path):
+    raw = open(path, encoding="utf-8").read().strip()
+    if raw.startswith("{"):
+        return json.loads(raw)
+    return {"full": raw.split("<script", 1)[0]}
+def text_of(s):
+    return H.unescape(re.sub(r"<[^>]+>", " ", s))
+one = load(sys.argv[1])
+empty = load(sys.argv[2])
+dom1 = one.get("full") or one.get("kpis") or ""
+txt1 = text_of(dom1)
+m = re.search(r"总派工\s*(\d+)", txt1)
+assert m and int(m.group(1)) == 1, ("项目+版本没有用自己的数字", (m.group(0) if m else txt1[:300]))
+assert "总派工 15" not in txt1 and "总派工\t15" not in txt1
+empt = empty.get("full") or empty.get("kpis") or ""
+txt_e = text_of(empt)
+assert 'id="empty-notice"' in empt, "缺记录组合没有空态提示"
+assert "项目 p_empty" in txt_e and "版本 v1" in txt_e and "空态" in txt_e, txt_e[:300]
+assert 'id="kpi-throughput"' not in empt, "空态还在画全局 KPI"
+assert "总派工 15" not in txt_e
+print("F4_RENDER_OK")
+PYF4C
+F4_CHROME="$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)"
+F4_RC=1
+if [ "$r_py4" = 0 ] && [ -n "$F4_CHROME" ]; then
+  "$F4_CHROME" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=5000 --dump-dom "file://$T/f4-static.html?project=p1&ver=v1" > "$T/f4-p1v1.html" 2> "$T/f4-p1v1.err"
+  C1=$?
+  "$F4_CHROME" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=5000 --dump-dom "file://$T/f4-static.html?project=p_empty&ver=v1" > "$T/f4-empty.html" 2> "$T/f4-empty.err"
+  C2=$?
+  if [ "$C1" = 0 ] && [ "$C2" = 0 ] && python3 "$T/f4_check.py" "$T/f4-p1v1.html" "$T/f4-empty.html" > "$T/f4-dom.out" 2>&1; then F4_RC=0; fi
+  [ "$F4_RC" = 0 ] || cat "$T/f4-dom.out" 2>/dev/null
+elif [ "$r_py4" = 0 ] && command -v node >/dev/null 2>&1; then
+  node "$T/f1_node.cjs" "$T/f4-static.html" "?project=p1&ver=v1" > "$T/f4-p1v1.json" 2> "$T/f4-node.err"; N1=$?
+  node "$T/f1_node.cjs" "$T/f4-static.html" "?project=p_empty&ver=v1" > "$T/f4-empty.json" 2>> "$T/f4-node.err"; N2=$?
+  if [ "$N1" = 0 ] && [ "$N2" = 0 ] && python3 "$T/f4_check.py" "$T/f4-p1v1.json" "$T/f4-empty.json" > "$T/f4-node.out" 2>&1; then F4_RC=0; fi
+  [ "$F4_RC" = 0 ] || cat "$T/f4-node.out" "$T/f4-node.err" 2>/dev/null
+fi
+[ "$r_py4" = 0 ] && [ "$F4_RC" = 0 ]
+ok "F4 静态导出 >20 组合（5 项目×5 版本=25）：project_version_snapshots 稀疏预计算全部 25 个真实组合、每个组合等于该项目自己的数字而不是全局 15；选项目+版本不回退全局，没记录的 p_empty×v1 显示空态且不画全局 KPI（负向：任何组合回退全局或空态漏出全局数字就红）" $?
 
 # 真实浏览器无头量数（有 Chrome 且 Node 自带 WebSocket 时跑）：桌面 1440×900 与移动 390×844 零横向溢出、零控制台错误、零坏请求
 UI_NODE=""

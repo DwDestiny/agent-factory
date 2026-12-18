@@ -1292,6 +1292,7 @@ JS = r"""
     return sum>0?Math.round(1000*total/sum)/10:null;
   }
   function kpisHtml(snap){
+    if(snap&&snap.empty)return '<div class="empty" id="empty-notice" data-empty="1">'+esc(snap.empty_hint||'这里没有记录。')+'</div>';
     var ov=snap.overview||{},delta=snap.delta||{},fp=ov.first_pass||{},wall=ov.wall||{},ho=ov.handoff||{},waste=ov.waste_wall_s||{};
     var cache=get(snap,'efficiency','cache')||{},incr=get(snap,'efficiency','incremental')||{};
     var wp=wastePct(ov);var cost=cache.est_cost_usd_avg;
@@ -1617,13 +1618,33 @@ JS = r"""
     if((block.reasons||[]).length){out+='<ul class="quality-list small">';block.reasons.forEach(function(r){out+='<li>'+esc(r)+'</li>';});out+='</ul>';}
     return out;
   }
+  function emptySnapshot(project,ver){
+    var base=payload.empty_snapshot||{};
+    var snap=JSON.parse(JSON.stringify(base));
+    snap.project_names=project?[project]:[];
+    snap.scope=Object.assign({},snap.scope||{},{mode:ver?'ver':'days',days:ver?30:7,ver:ver||''});
+    snap.days=ver?30:7;
+    snap.versions=ver?[ver]:[];
+    snap.empty=true;
+    snap.empty_hint=project?('项目 '+project+(ver?(' 在版本 '+ver+' 没有记录'):' 没有记录')+'：显示空态，不拿全项目汇总代替。'):('版本 '+(ver||'')+' 没有记录：显示空态。');
+    return snap;
+  }
   function staticSnapshot(){
     if(state.ver){
-      if(state.project&&get(payload,'project_version_snapshots',state.project,state.ver))return get(payload,'project_version_snapshots',state.project,state.ver);
-      if(get(payload,'version_snapshots',state.ver))return get(payload,'version_snapshots',state.ver);
-      return get(payload,'snapshots','7')||get(payload,'snapshots','1')||{};
+      if(state.project){
+        var pv=get(payload,'project_version_snapshots',state.project,state.ver);
+        if(pv)return pv;
+        return emptySnapshot(state.project,state.ver);
+      }
+      var sv=get(payload,'version_snapshots',state.ver);
+      if(sv)return sv;
+      return emptySnapshot('',state.ver);
     }
-    if(state.project&&get(payload,'project_snapshots',state.project,state.days))return get(payload,'project_snapshots',state.project,state.days);
+    if(state.project){
+      var ps=get(payload,'project_snapshots',state.project,state.days);
+      if(ps)return ps;
+      return emptySnapshot(state.project,'');
+    }
     return get(payload,'snapshots',state.days)||get(payload,'snapshots','7')||get(payload,'snapshots','1')||{};
   }
   function staticLive(){
@@ -1648,15 +1669,25 @@ JS = r"""
   }
   function staticCompare(){
     if(!state.compare)return null;
-    if(state.compare==='prev')return get(payload,'compare_prev',state.days)||null;
+    if(state.compare==='prev'){
+      if(state.project)return get(payload,'project_compare_prev',state.project,state.days)||null;
+      return get(payload,'compare_prev',state.days)||null;
+    }
+    if(state.project)return get(payload,'project_version_compares',state.project,state.compare)||null;
     return get(payload,'version_compares',state.compare)||null;
   }
   function markdownKey(){
     if(state.ver){
-      if(state.project&&get(payload,'markdowns','proj:'+state.project+':ver:'+state.ver))return 'proj:'+state.project+':ver:'+state.ver;
+      if(state.project){
+        var pk='proj:'+state.project+':ver:'+state.ver;
+        return get(payload,'markdowns',pk)?pk:'';
+      }
       return 'ver:'+state.ver;
     }
-    if(state.project)return 'proj:'+state.project+':'+state.days;
+    if(state.project){
+      var dk='proj:'+state.project+':'+state.days;
+      return get(payload,'markdowns',dk)?dk:'';
+    }
     return 'all:'+state.days;
   }
   function currentQuery(){

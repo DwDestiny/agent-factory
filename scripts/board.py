@@ -1157,6 +1157,7 @@ def render(data):
         "project_snapshots": {}, "project_version_snapshots": {},
         "compare_prev": {}, "markdowns": {"all:7": md},
         "cache_modes": {"7": cm}, "live": live,
+        "project_live": {}, "empty_snapshot": report_snapshot(roots=[], days=30, now=data.get("now")),
     }
     return board_ui.render_page(snap, live, payload, extra={"cache_modes": cm},
                                 compare_default=snap.get("compare"),
@@ -1199,18 +1200,20 @@ def build_static_page(now=None):
                               "30": report_snapshot(roots=roots, days=30, now=now, project=p)}
             except Exception:
                 pass
+    # 项目×版本稀疏预计算：只算这个项目真有记录的版本，不再按项目×版本总数设上限、也不让前端回退到全项目汇总
     pv_snaps = {}
-    if len(pnames) == 1 and versions:
-        pv_snaps[pnames[0]] = {v: snap for v, snap in vmap.items()}
-    elif pnames and versions and len(pnames) * len(versions) <= 20:
-        for p in pnames:
-            for v in versions:
-                if v in vmap:
-                    try:
-                        pv_snaps.setdefault(p, {})[v] = report_snapshot(
-                            roots=roots, days=30, now=now, ver=v, project=p)
-                    except Exception:
-                        pass
+    for p in pnames:
+        seen = set()
+        for dkey in ("1", "7", "30"):
+            seen.update(((p_snaps.get(p) or {}).get(dkey) or {}).get("versions") or [])
+        for v in versions:
+            if v not in seen:
+                continue
+            try:
+                pv_snaps.setdefault(p, {})[v] = report_snapshot(
+                    roots=roots, days=30, now=now, ver=v, project=p)
+            except Exception:
+                pass
     project_live = {}
     for p in pnames:
         try:
@@ -1254,7 +1257,7 @@ def build_static_page(now=None):
         "version_compares": vcompares, "project_snapshots": p_snaps,
         "project_version_snapshots": pv_snaps, "compare_prev": prev_blocks,
         "markdowns": markdowns, "cache_modes": cache_modes, "live": live,
-        "project_live": project_live,
+        "project_live": project_live, "empty_snapshot": report_snapshot(roots=[], days=30, now=now),
     }
     cmp_default = None
     if len(versions) >= 2:
