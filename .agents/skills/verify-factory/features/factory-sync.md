@@ -26,6 +26,7 @@ HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.c
 - 派作者和 `fac land` 在不一致时被拦；带 `FAC_FACTORY_MISMATCH=理由` 能过，且 `_tmp/factory/bypass.tsv` 有 `项目配置不一致`。
 - 一致时不报不拦；只有清单里的运行态 `.factory/queue/`、`.factory/pump/` 不算没入库。别的 `.factory` 文件即使被 `.gitignore` 排除也要报；`.factory` 整个被忽略且从没入库时同样要报、要拦。
 - 主检出没有验收 skill 但 `origin/main` 上有时，`health` 说“主检出落后”，不说“没有验收 skill”。
+- `fac health` 默认一屏四区块；需要逐条看合并前条件是 `fac health --holds`，完整展开用 `--full`，脚本读用 `--json`（见 [cli-health](cli-health.md)）。
 
 ## 容易看错的地方
 
