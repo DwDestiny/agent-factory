@@ -1625,12 +1625,16 @@ def main(argv):
     if args.cmd == "share":
         return cmd_share(args.args)
     if args.cmd == "report":
+        # 效率基线（scripts/efficiency.py）：--eff 打头才认，天数、--json、--root 由它自己核，不合法也是退 2。别的写法照旧按小时出那份
+        if args.args[:1] == ["--eff"]:
+            import efficiency
+            return efficiency.cmd_report_eff(args.args[1:], fallback_root=root)
         if len(args.args) > 1:
-            print("fac dispatch report 只收一个参数：小时（多出来：{}）。用法：fac dispatch report [小时]".format(" ".join(args.args[1:])), file=sys.stderr)
+            print("fac dispatch report 只收一个参数：小时（多出来：{}）。效率基线要写 --eff 打头：fac dispatch report --eff [天数] [--json] [--root <项目根>]".format(" ".join(args.args[1:])), file=sys.stderr)
             return 2
         import metrics
         return metrics.cmd_report(args.args)
-    print("不认识的 dispatch 子命令：{}。用法：fac dispatch [status] | report [小时] | on | off | run | join | leave | share <项目> <权重>".format(args.cmd), file=sys.stderr)
+    print("不认识的 dispatch 子命令：{}。用法：fac dispatch [status] | report [小时] | report --eff [天数] [--json] [--root <项目根>] | on | off | run | join | leave | share <项目> <权重>".format(args.cmd), file=sys.stderr)
     return 2
 
 
