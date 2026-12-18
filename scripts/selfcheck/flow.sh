@@ -299,3 +299,66 @@ PY
 )"
 has "$fplc" "ok1=True" && has "$fplc" "t1=local" && has "$fplc" "ok2=True" && has "$fplc" "t2=local" && has "$fplc" "rows=[['本机'], ['本机']]" && ! has "$fplc" "'fh'"; ok "放置·任务书 场所：local/本机 试放只看本机不落远程 $fplc" $?
 clnflow
+
+# f10. split --graph 环依赖硬拦截：a→b→a 退 2 并打印完整环路；--check-batch 同样拦下（负向核对：漏环或退回 0，红）
+mkdir -p "$T/dag-cyc/a" "$T/dag-cyc/b"
+printf '角色：作者\n类型：主活\n依赖：b\n地盘：cx/a\n预估：20 分 100 行\n# a\n' > "$T/dag-cyc/a/brief.md"
+printf '角色：作者\n类型：主活\n依赖：a\n地盘：cx/b\n预估：20 分 100 行\n# b\n' > "$T/dag-cyc/b/brief.md"
+cycout="$(bash "$F" split --graph --dir "$T/dag-cyc" 2>&1)"; cycrc=$?
+bash "$F" split --graph --json --dir "$T/dag-cyc" > "$T/dag-cyc.json" 2>&1; cycjrc=$?
+cycjson="$(cat "$T/dag-cyc.json")"
+python3 - "$T/dag-cyc.json" <<'PYCYC' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "a -> b -> a" in d.get("cycles", []), d
+PYCYC
+jc=$?
+has "$cycout" "环依赖：a -> b -> a" && ! has "$cycout" "Traceback"; hc=$?
+[ "$cycrc" = 2 ] && [ "$cycjrc" = 2 ] && [ "$jc" = 0 ] && [ "$hc" = 0 ]; ok "DAG·a→b→a 环依赖 --graph 退 2 并打印完整环路，--json cycles 带环路也退 2" $?
+
+# f11. split --graph 热点与反事实提速：3 件无业务依赖同占 scripts/fac → 3 件争抢、3 波串行、剥离薄接线有正收益（负向核对：漏报热点、不串行、无正收益建议，红）
+for pname in p1 p2 p3; do mkdir -p "$T/dag-hot/$pname"
+  printf '角色：作者\n类型：主活\n地盘：scripts/fac\n预估：30 分 100 行\n# %s\n' "$pname" > "$T/dag-hot/$pname/brief.md"; done
+bash "$F" split --graph --json --dir "$T/dag-hot" > "$T/dag-hot.json" 2>&1; hotrc=$?
+python3 - "$T/dag-hot.json" <<'PYHOT' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+hs = d.get("hotspots") or []
+assert any(h.get("file") == "scripts/fac" and h.get("count") == 3 and set(h.get("jobs") or []) == {"p1", "p2", "p3"} for h in hs), hs
+assert d.get("waves") == 3, d.get("waves")
+assert d.get("max_width") == 1, d.get("max_width")
+assert d.get("cycles") == [], d.get("cycles")
+sugs = d.get("suggestions") or []
+assert any(s.get("file") == "scripts/fac" and s.get("saved_min", 0) > 0 and s.get("pct", 0) > 0 for s in sugs), sugs
+PYHOT
+hc=$?
+hothuman="$(bash "$F" split --graph --dir "$T/dag-hot" 2>&1)"; hhrc=$?
+has "$hothuman" '剥离 `scripts/fac`' && has "$hothuman" '提速' && has "$hothuman" 'Wave 3'; hh=$?
+[ "$hotrc" = 0 ] && [ "$hc" = 0 ] && [ "$hhrc" = 0 ] && [ "$hh" = 0 ]; ok "DAG·3 件同占 scripts/fac 热点计数 3、模拟 3 波串行，并给出剥离薄接线的正收益提速建议" $?
+
+# f12. split --graph 并行波次：4 件地盘互斥（3 件并行 + 1 件依赖收口）→ 2 波、最大宽度 3、无环无热点（负向核对：把同波互斥件拆波或漏算依赖，红）
+for jname in j1 j2 j3; do mkdir -p "$T/dag-wide/$jname"
+  printf '角色：作者\n类型：主活\n地盘：wx/%s/**\n预估：30 分 100 行\n# %s\n' "$jname" "$jname" > "$T/dag-wide/$jname/brief.md"; done
+mkdir -p "$T/dag-wide/j4"
+printf '角色：作者\n类型：主活\n地盘：wx/j4/**\n依赖：j1、j2、j3\n预估：20 分 100 行\n# j4\n' > "$T/dag-wide/j4/brief.md"
+bash "$F" split --graph --json --dir "$T/dag-wide" > "$T/dag-wide.json" 2>&1; wide_rc=$?
+python3 - "$T/dag-wide.json" <<'PYWIDE' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("waves") == 2, d.get("waves")
+assert d.get("max_width") == 3, d.get("max_width")
+assert d.get("cycles") == [], d.get("cycles")
+assert d.get("hotspots") == [], d.get("hotspots")
+assert d.get("speedup") == 2.0, d.get("speedup")
+plan = d.get("wave_plan") or []
+assert len(plan) == 2 and set(plan[0].get("jobs") or []) == {"j1", "j2", "j3"} and plan[1].get("jobs") == ["j4"], plan
+PYWIDE
+wc=$?
+[ "$wide_rc" = 0 ] && [ "$wc" = 0 ]; ok "DAG·4 件地盘互斥任务书输出 waves=2、max_width=3、cycles=[]、hotspots=[]，3 件同波并行后依赖收口" $?
+
+# f13. split --check-batch 退出码：正常批次退 0 并报通过，环依赖退 2 并打印环路（负向核对：正常也退 2 或环依赖退 0，红）
+cbok="$(bash "$F" split --check-batch --dir "$T/dag-wide" 2>&1)"; cbrc=$?
+cbcyc="$(bash "$F" split --check-batch --dir "$T/dag-cyc" 2>&1)"; cbcrc=$?
+has "$cbok" '批次自检：通过' && has "$cbcyc" '环依赖：a -> b -> a' && [ "$cbrc" = 0 ] && [ "$cbcrc" = 2 ]; ok "check-batch·正常批次退 0 并报通过，环依赖退 2 并打印完整环路" $?
+
+clnflow
