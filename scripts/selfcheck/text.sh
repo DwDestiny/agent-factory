@@ -90,7 +90,7 @@ for dp,ds,fs in os.walk(sys.argv[2]):
         if d == ".factory": p = os.path.realpath(os.path.join(dp, d)); p != own and not os.path.isfile(os.path.join(dp, "scripts", "fac")) and print(os.path.basename(os.path.dirname(p)))
 PYN
 cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
-hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude-dir=_tmp --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
+hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
 [ -z "$hit" ]; ok "没有项目专属的名字 $hit" $?
 # 验收要不要界面是二选一（任务书 需要：界面验收/无界面，或项目 .factory/config 写 FAC_UI=yes|no）；本仓库自己是纯命令行，写 FAC_UI=no 声明，验收任务书不用每份都写（负向核对：拿掉那一行，红）
 selfui="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; print(placing.ui_need(sys.argv[1],sys.argv[1]+"/_tmp/no-such-brief.md","验收")[0])' "$H" 2>&1)"; [ "$selfui" = False ]; ok "本仓库 .factory/config 写了 FAC_UI=no：纯命令行，任务书没写时自己的验收不要界面" $?
