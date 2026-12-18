@@ -278,16 +278,20 @@ def _bad_sections(wt, tests, cmd):
     if not secs:
         return []
     cmd = cmd or ""
-    if not cmd or "--only" in cmd:
-        return [t for t in tests if not SECTION_RE.fullmatch(t) or t not in secs]
     files = _selfcheck_files(wt)
+    if not cmd:
+        return [t for t in tests if not SECTION_RE.fullmatch(t) or t not in secs]
     bad = []
     for t in tests:
         if t in secs:
             continue
-        base = t.rsplit("/", 1)[-1]
-        stem = base[:-3] if base.endswith(".sh") else base.rstrip("/")
-        if t.startswith("scripts/selfcheck/") or (SECTION_RE.fullmatch(stem) and stem in files):
+        if not isinstance(t, str) or not t:
+            bad.append(str(t)); continue
+        if t.startswith("scripts/selfcheck/"):
+            bad.append(t); continue
+        # 只有“看起来就是自检节名”的简单词（common/run/partition/nope…，或工作树里 scripts/selfcheck/<名>.sh
+        # 对应的名字）才按节名校验；tests/test_a.py 这类别的测试路径照旧保留（映射/推导会给）
+        if SECTION_RE.fullmatch(t) and "/" not in t and "." not in t:
             bad.append(t)
     return bad
 
