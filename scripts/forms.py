@@ -19,12 +19,19 @@ ITEM_STATUSES = ("PASS", "FAIL", "SKIP")
 CHECK_KINDS = ("测试", "接口")
 KINDS = ("测试", "接口", "界面", "实机", "人看")
 SEVERITIES = ("阻断", "中", "轻")
+SEVERITY_ALIASES = {
+    "高": "阻断", "严重": "阻断", "blocker": "阻断", "block": "阻断", "critical": "阻断", "high": "阻断",
+    "中危": "中", "medium": "中", "med": "中", "major": "中",
+    "建议": "轻", "minor": "轻", "low": "轻", "轻微": "轻",
+}
 CATEGORIES = ("界面", "逻辑", "缺功能", "交互", "文案", "安全")
 SOURCES = ("form", "prose", "factory", "none")   # factory：没有工人的那一道（CI），由工厂自己写同样的一份
 AID_RE = re.compile(r"^A[1-9][0-9]*$")
 FID_RE = re.compile(r"^F[1-9][0-9]*$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 CRITERION_RE = re.compile(r"^(?:- )?A([1-9][0-9]*) \[(测试|接口|界面|实机|人看)\] +(.+?) +→ +(.+?) *$")
+CRITERION_DASH_RE = re.compile(r"^-\s*A([1-9][0-9]*)\b")
+CRITERIA_HEAD_RE = re.compile(r"^#{1,4}\s*判据(?:$|[（(\s：:])")
 ROLE_STEP = {"作者": "build", "审查": "review", "设计": "review", "验收": "accept", "调研": "walk", "走查": "walk", "CI": "ci", "ci": "ci"}
 STATE_NAME = "form-state.json"
 RESULT_NAME = "result.json"
@@ -79,6 +86,72 @@ def parse_criteria_text(text):
 
 def parse_criteria_file(path):
     return parse_criteria_text(read_text(path))
+
+
+def criteria_parse_errors(text):
+    """任务书 ## 判据 节里写成了 - A<数字> 却解析不出有效判据的行（验法不在五类、缺箭头等）。"""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    inside = False
+    errs = []
+    for lineno, line in enumerate(lines, 1):
+        if not inside:
+            if CRITERIA_HEAD_RE.match(line):
+                inside = True
+            continue
+        if re.match(r"^#{1,4}\s+", line):
+            inside = False
+            continue
+        s = line.strip()
+        m = CRITERION_DASH_RE.match(s)
+        if not m or CRITERION_RE.match(line):
+            continue
+        aid = "A" + m.group(1)
+        km = re.search(r"\[([^\]]+)\]", s)
+        if km and km.group(1) not in KINDS:
+            errs.append("第 %d 行 %s 的验法 [%s] 不在五类（测试/接口/界面/实机/人看）内" % (lineno, aid, km.group(1)))
+        elif "→" not in s and "->" not in s:
+            errs.append("第 %d 行 %s 缺少「→」分隔（要写 怎么做 → 期望）" % (lineno, aid))
+        else:
+            errs.append("第 %d 行 %s 写法不合规（要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）" % (lineno, aid))
+    return errs
+
+
+def canonical_severity(value):
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if s in SEVERITIES:
+        return s
+    if s.lower() in SEVERITY_ALIASES:
+        return SEVERITY_ALIASES[s.lower()]
+    return SEVERITY_ALIASES.get(s)
+
+
+def finding_resolved(row):
+    if not isinstance(row, dict):
+        return False
+    for key in ("resolved", "fixed", "closed"):
+        v = row.get(key)
+        if v is True:
+            return True
+        if isinstance(v, str) and v.strip().lower() in ("true", "yes", "1", "已解决", "已修复", "是"):
+            return True
+    for key in ("status", "state"):
+        v = row.get(key)
+        if isinstance(v, str) and v.strip().lower() in ("resolved", "fixed", "closed", "done", "已解决", "已修复", "已关闭", "关闭", "完成"):
+            return True
+    return False
+
+
+def blocking_findings(findings):
+    rows = findings.values() if isinstance(findings, dict) else (findings or [])
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or finding_resolved(row):
+            continue
+        if canonical_severity(row.get("severity")) in ("阻断", "中"):
+            out.append(row)
+    return out
 
 
 def role_step(role):
@@ -432,13 +505,14 @@ def record_finding(cfg, args):
         errs.append("缺格：%s" % "、".join("--" + x for x in miss))
     if opts.get("criterion") and opts["criterion"] not in crits:
         errs.append("criterion 指不到判据：%s；能选：%s" % (opts["criterion"], "、".join(sorted(crits, key=numkey)) or "（没有）"))
-    if opts.get("severity") and opts["severity"] not in SEVERITIES:
+    sev = canonical_severity(opts.get("severity", ""))
+    if opts.get("severity") and sev is None:
         errs.append("severity 值不在表里：%s；能选：%s" % (opts["severity"], "|".join(SEVERITIES)))
     if opts.get("category") and opts["category"] not in CATEGORIES:
         errs.append("category 值不在表里：%s；能选：%s" % (opts["category"], "|".join(CATEGORIES)))
     if errs:
         return bad(errs)
-    row = {"id": fid, "criterion": opts["criterion"], "severity": opts["severity"], "category": opts["category"],
+    row = {"id": fid, "criterion": opts["criterion"], "severity": sev, "category": opts["category"],
            "where": opts["where"], "what": opts["what"], "expect": opts["expect"], "recorded_at": utcnow()}
     with locked_state(wt, cfg) as st:
         st["findings"][fid] = row
@@ -471,7 +545,7 @@ def hexok(x):
     return isinstance(x, str) and bool(SHA_RE.match(x))
 
 
-def validate_result(res, criteria, wt, job, step, round_id, state=None):
+def validate_result(res, criteria, wt, job, step, round_id, state=None, parse_errors=None):
     errors = []
     mismatches = []
     if not isinstance(res, dict):
@@ -556,6 +630,8 @@ def validate_result(res, criteria, wt, job, step, round_id, state=None):
         errors.append("少编号：%s；逐条补：form check <A> -- <命令>，或 form item <A> ..." % "、".join(missing))
     if extra:
         errors.append("多出不属于这件任务书的编号：%s" % "、".join(extra))
+    if res.get("status") == "PASS" and parse_errors:
+        errors.append("任务书判据解析有错（parse_errors），不能交 PASS：%s" % "；".join(str(x) for x in parse_errors[:4]))
     if res.get("status") == "PASS":
         baditems = [x.get("id") for x in items if isinstance(x, dict) and x.get("status") != "PASS"]
         if baditems:
@@ -576,7 +652,7 @@ def validate_result(res, criteria, wt, job, step, round_id, state=None):
         fids.append(fid)
         if row.get("criterion") not in cmap:
             errors.append("%s criterion 指不到判据：%s" % (fid, row.get("criterion")))
-        if row.get("severity") not in SEVERITIES:
+        if canonical_severity(row.get("severity")) is None:
             errors.append("%s severity 值不在表里：%s；能选：%s" % (fid, row.get("severity"), "|".join(SEVERITIES)))
         if row.get("category") not in CATEGORIES:
             errors.append("%s category 值不在表里：%s；能选：%s" % (fid, row.get("category"), "|".join(CATEGORIES)))
@@ -638,7 +714,15 @@ def submit_result(cfg, args):
     with locked_state(wt, cfg) as st:
         state_copy = json.loads(canonical(st))
     res = build_result(cfg, state_copy, status, why, opts.get("notes", ""))
-    errors, _ = validate_result(res, cfg.get("criteria") or [], wt, cfg["job"], cfg["step"], cfg["round"], state_copy)
+    errors, _ = validate_result(res, cfg.get("criteria") or [], wt, cfg["job"], cfg["step"], cfg["round"], state_copy,
+                                parse_errors=cfg.get("parse_errors") or [])
+    if status == "PASS":
+        blk = blocking_findings(state_copy.get("findings") or {})
+        if blk:
+            desc = "、".join("%s（%s）" % (r.get("id") or "?", r.get("severity") or "") for r in blk[:8])
+            msg = "存在中/阻断问题，结论只能交 FAIL 或先修完复验，不得交 PASS：%s" % desc
+            if msg not in errors:
+                errors.append(msg)
     if errors:
         lines = ["不能交，逐条补："] + ["- " + x for x in errors]
         return bad(lines)
@@ -697,11 +781,14 @@ def cmd_config(args):
         sys.stderr.write("step 值不在表里：%s；能选：%s\n" % (ns.step, "|".join(STEPS)))
         return 2
     try:
-        criteria = parse_criteria_file(ns.brief)
+        text = read_text(ns.brief)
+        criteria = parse_criteria_text(text)
     except (OSError, ValueError) as e:
         sys.stderr.write("判据编号读不出来：%s\n" % e)
         return 2
-    cfg = {"v": RESULT_V, "job": ns.job, "step": ns.step, "round": ns.round, "criteria": criteria, "generated_at": utcnow()}
+    parse_errors = criteria_parse_errors(text)
+    cfg = {"v": RESULT_V, "job": ns.job, "step": ns.step, "round": ns.round, "criteria": criteria,
+           "parse_errors": parse_errors, "generated_at": utcnow()}
     os.makedirs(ns.dir, exist_ok=True)
     atomic_write(os.path.join(ns.dir, CONFIG_NAME), canonical(cfg) + "\n")
     return 0
@@ -862,9 +949,12 @@ def collect_result(ns):
     errors = []
     mismatches = []
     criteria = []
+    brief_parse_errors = []
     if ns.brief and os.path.exists(ns.brief):
         try:
-            criteria = parse_criteria_file(ns.brief)
+            btext = read_text(ns.brief)
+            criteria = parse_criteria_text(btext)
+            brief_parse_errors = criteria_parse_errors(btext)
         except (OSError, ValueError) as e:
             errors.append("判据编号读不出来：%s" % e)
     commit = ""
@@ -895,7 +985,7 @@ def collect_result(ns):
             errors.append(jerr)
             raw = None
     if raw is not None:
-        verrs, vmis = validate_result(raw, criteria, wt, ns.job, ns.step, ns.round, state)
+        verrs, vmis = validate_result(raw, criteria, wt, ns.job, ns.step, ns.round, state, parse_errors=brief_parse_errors)
         errors.extend(verrs)
         mismatches.extend(vmis)
         if isinstance(raw, dict):

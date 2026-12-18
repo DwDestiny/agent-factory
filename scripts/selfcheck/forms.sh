@@ -169,6 +169,60 @@ assert not os.path.exists(os.path.join(wt, '_tmp/evidence/result.json'))
 PY
 ok "A2 立即拒：少编号、没证据、枚举错、编号不认识、测试项手写、FAIL 夹 PASS、记完又改，都写清怎么补" $?
 
+# f3b. 新31：任务书 ## 判据 里写着 - A1 [非法验法] 导致有效 criteria 为空时，form.json 记 parse_errors，form submit PASS 被拒（FAIL 照常能交）
+#     （负向核对：config 不记 parse_errors 或 submit 不拦空判据 PASS，rc 变 0 / form.json 断言红）
+#     新33：记了 [中]/[阻断] finding 后 form submit PASS 被拒并明说只能交 FAIL 或先修完复验；只有 [轻] finding 照常允许 PASS
+#     （负向核对：submit 不看 findings，中/阻断那条 rc 变 0 红；把所有 finding 都禁掉，轻那条 rc 非 0 红；同义 blocker 也要拦）
+python3 - "$H" "$PWD" <<'PYF33'
+import json, os, shutil, subprocess, sys
+H, root = sys.argv[1:3]
+wt = os.path.join(root, "_tmp", "wt-fokw")
+box = os.path.join(root, "_tmp", "form-gates")
+shutil.rmtree(box, ignore_errors=True); os.makedirs(box)
+for n in ("form", "forms.py"):
+    shutil.copy2(os.path.join(H, "scripts", n), os.path.join(box, n))
+env = dict(os.environ); env["PATH"] = box + os.pathsep + env.get("PATH", "")
+def clean():
+    for fn in ("form-state.json", "result.json"):
+        try: os.unlink(os.path.join(wt, "_tmp", "evidence", fn))
+        except FileNotFoundError: pass
+def cfg(job, rnd, brief):
+    clean()
+    bp = os.path.join(box, job + ".md")
+    open(bp, "w", encoding="utf-8").write("# 任务\n资源：cpu=0.1 mem=0.1。\n\n" + brief)
+    p = subprocess.run(["python3", os.path.join(box, "forms.py"), "config", "--brief", bp, "--job", job,
+                        "--step", "build", "--round", rnd, "--dir", box], cwd=wt, text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert p.returncode == 0, (job, p.returncode, p.stdout)
+    return json.load(open(os.path.join(box, "form.json"), encoding="utf-8"))
+def run(*args):
+    p = subprocess.run(args, cwd=wt, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return p.returncode, p.stdout
+# 新31：非法验法让有效判据为空
+c = cfg("f31", "r31", "## 判据\n- A1 [机跑] 看页面 → 正常\n")
+assert c["criteria"] == [] and c["parse_errors"], c
+rc, out = run("form", "submit", "PASS", "--why", "想按 0 条判据过")
+assert rc != 0 and "parse_errors" in out and "PASS" in out, (rc, out)
+rc, out = run("form", "submit", "FAIL", "--why", "判据写错先交 FAIL")
+assert rc == 0, (rc, out)
+# 新33：中 / 阻断 / 同义词拦 PASS，轻放行
+def complete(job, sev):
+    cfg(job, "r-" + job, "A1 [测试] true → 退出 0\n")
+    rc, out = run("form", "check", "A1", "--", "true"); assert rc == 0, (job, rc, out)
+    rc, out = run("form", "finding", "F1", "--criterion", "A1", "--severity", sev, "--category", "逻辑",
+                  "--where", "a.py:1", "--what", "有个问题", "--expect", "改好")
+    assert rc == 0, (job, sev, rc, out)
+    return run("form", "submit", "PASS", "--why", "想带问题交 PASS")
+for sev in ("中", "阻断", "blocker"):
+    rc, out = complete("f33-" + sev, sev)
+    assert rc != 0 and "存在中/阻断问题，结论只能交 FAIL 或先修完复验，不得交 PASS" in out, (sev, rc, out)
+rc, out = complete("f33light", "轻")
+assert rc == 0, (rc, out)
+res = json.load(open(os.path.join(wt, "_tmp", "evidence", "result.json"), encoding="utf-8"))
+assert res["status"] == "PASS" and len(res["findings"]) == 1 and res["findings"][0]["severity"] == "轻", res
+PYF33
+ok "新31 空判据（parse_errors）禁交 PASS；新33 有中/阻断/同义 blocker 问题禁交 PASS、只有轻问题照常 PASS" $?
+
 # f4. A4 兜底一：作者提交了代码但没交 result.json 照收，source=none、不算 PASS；旧散文 YES/NO 仍照原样判并标 source=prose
 #     （负向核对：没表也硬当 PASS，source/status 变，红；散文被漏标，source 不是 prose，红）
 mk noformw seed; mkdir -p _tmp/factory/noform; printf '# 作者活\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/noform/brief.md
