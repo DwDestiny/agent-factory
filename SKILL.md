@@ -44,4 +44,4 @@ fac ready <外人审活名> [--beta] | fac verifier | fac receipt | fac hold | f
 fac check | fac land <工作树> <标题> <正文文件> | fac tidy | fac weeds | fac sweep | fac swept
 fac said | fac stats | fac gates | fac skills | fac update | fac selfcheck
 ```
-任务书放 `_tmp/factory/<活名>/brief.md`（头部：角色、时限、类型），`fac add` 放队列（`fac run`/`fac accept` 也转，退 64）。场所自动选；`FAC_LOCAL_RUN=on` 仅本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。急修 `FAC_URGENT=理由`；绕闸写理由记 `bypass.tsv`。`.factory/config` 键见 `references/start.md`。
+任务书放 `_tmp/factory/<活名>/brief.md`（头部：角色、时限、类型），`fac add` 放队列（`fac run`/`fac accept` 也转，退 64）。场所自动选；`FAC_LOCAL_RUN=on` 仅本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。急修 `FAC_URGENT=理由`；绕闸写理由记 `bypass.tsv`。`.factory/config` 键见 `scripts/places/README.md`。
