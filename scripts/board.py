@@ -34,6 +34,10 @@ import dispatch  # noqa: E402
 import placing  # noqa: E402
 import places as places_mod  # noqa: E402
 import pump  # noqa: E402
+try:   # scripts/report.py：统一复盘口径；隔离夹具没拷它时优雅降级
+    import report as report_mod  # noqa: E402
+except ImportError:  # pragma: no cover
+    report_mod = None
 
 STALE_S = 30
 DEFAULT_PORT = 8790
@@ -203,6 +207,8 @@ def read_costs(root):
             continue
         if not isinstance(d, dict):
             continue
+        if str(d.get("ph") or "end") == "start":
+            continue   # 开工行不是派工结果；只数收工行（老格式没有 ph 就是收工行）
         t = parse_iso(d.get("t"))
         if t is None:
             continue
@@ -407,6 +413,49 @@ def read_cooldown(name, now):
     if now < until < now + COOLDOWN_MAX_S:
         return {"until": float(until), "reason": placing.safe_text(" ".join(parts[1:]), False) or "额度用完"}
     return None
+
+
+def format_cooldown(until, reason="", now=None):
+    """冷却恢复时刻：当天 HH:MM，跨本地日期 MM-DD HH:MM（原因）；和 scripts/report.py 同一口径。"""
+    if report_mod is not None:
+        try:
+            return report_mod.format_cooldown(until, reason, now)
+        except Exception:
+            pass
+    nw = time.time() if now is None else float(now)
+    try:
+        ts = float(until)
+        if local_day(ts) == local_day(nw):
+            return time.strftime("%H:%M", time.localtime(ts))
+        base = time.strftime("%m-%d %H:%M", time.localtime(ts))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    why = clean_text(reason)
+    return base + ("（{}）".format(why) if why else "")
+
+
+def report_snapshot(roots=None, days=7.0, now=None, project=None):
+    """同源快照：和 fac report --json 用 scripts/report.py 同一个 snapshot()，看板数据 API 直接从这儿取。"""
+    if report_mod is None:
+        return {"days": days, "project_names": [], "projects": [], "by_project": [],
+                "engines": [], "by_engine": [],
+                "overview": {"total": 0, "total_dispatch": 0, "done": 0, "completion_rate": None,
+                             "failed": 0, "fail_kinds": {}, "fail_kind": {},
+                             "merged": 0, "bypass": 0, "first_pass": {"n": 0, "passed": 0, "pct": None},
+                             "wall": {"n": 0, "avg_s": None, "median_s": None},
+                             "handoff": {"n": 0, "avg_s": None, "median_s": None}}}
+    if roots is None:
+        roots = read_projects_safe()
+    return report_mod.snapshot(roots, now=now, days=days, project=project)
+
+
+def snapshot(roots=None, days=7.0, now=None, project=None):
+    return report_snapshot(roots=roots, days=days, now=now, project=project)
+
+
+collect_report = report_snapshot
+report_data = report_snapshot
+stats_snapshot = report_snapshot
 
 
 def enabled_engines():
@@ -945,19 +994,29 @@ def collect(now=None):
         rows = [c for c in costs if (c["engine"] or "—") == eng and cut7 <= c["t"] <= now + 1]
         done, total, rate, med = summarize(rows)
         cool = read_cooldown(eng, now)
+        cool_text = format_cooldown(cool["until"], cool["reason"], now) if cool else ""
+        cool_cross = bool(cool and local_day(cool["until"]) != local_day(now))
         disabled = eng not in enabled or not engine_script_present(eng)
         status = "已停用" if disabled else ("额度用完" if cool else "能接活")
         worker_table.append({"name": eng, "done": done, "total": total,
                              "merged": merged_by_engine.get(eng, 0), "rate": rate, "median": med,
                              "cooldown_until": cool["until"] if cool else None,
                              "cooldown_reason": cool["reason"] if cool else "",
+                             "cooldown_text": cool_text, "cooldown_cross_day": cool_cross,
                              "status": status})
     worker_table.sort(key=lambda r: (-r["total"], r["name"]))
 
     alerts.sort(key=lambda a: (a["project"], a["job"]))
+    snap = {}
+    try:
+        snap = report_snapshot(roots=roots, days=7.0, now=now)
+    except Exception:
+        snap = report_snapshot(roots=[], days=7.0, now=now)
     return {"now": now, "summary": summary, "alerts": alerts, "machines": machines,
             "running": running, "waiting": waiting, "charts": charts,
             "project_table": project_table, "worker_table": worker_table,
+            "report": snap, "overview": snap.get("overview") or {},
+            "engines": snap.get("engines") or [], "by_project": snap.get("by_project") or [],
             "has_projects": bool(roots), "disp_alive": bool(alive)}
 
 
@@ -1427,13 +1486,20 @@ def _render_week_table(rows, first_col, kind="project"):
                 now_html = '<td class="muted">已停用</td>'
             elif r.get("cooldown_until"):
                 until = float(r["cooldown_until"])
-                # 文字放 <time> 里由浏览器按当地时区换成 HH:MM；服务端先给本机时区的 HH:MM 兜底
-                try:
-                    fb = time.strftime("%H:%M", time.localtime(until))
-                except (ValueError, OverflowError, OSError):
-                    fb = ""
-                now_txt = '<time data-until="{}" data-utc="{}" data-kind="hour">{}</time>'.format(
-                    esc(int(until)), esc(iso_utc(until)), esc(fb or "%02d:%02d" % (int(until) // 3600 % 24, int(until) % 3600 // 60)))
+                if r.get("cooldown_cross_day"):
+                    # 跨天：直接给 MM-DD HH:MM（原因），服务端时区的日期不会和浏览器差一天
+                    txt = r.get("cooldown_text") or format_cooldown(
+                        until, r.get("cooldown_reason") or "", r.get("cooldown_now") or time.time())
+                    now_txt = '<span data-until="{}" data-utc="{}" data-kind="day">{}</span>'.format(
+                        esc(int(until)), esc(iso_utc(until)), esc(txt))
+                else:
+                    # 当天：文字放 <time> 里由浏览器按当地时区换成 HH:MM；服务端先给本机时区的 HH:MM 兜底
+                    try:
+                        fb = time.strftime("%H:%M", time.localtime(until))
+                    except (ValueError, OverflowError, OSError):
+                        fb = ""
+                    now_txt = '<time data-until="{}" data-utc="{}" data-kind="hour">{}</time>'.format(
+                        esc(int(until)), esc(iso_utc(until)), esc(fb or "%02d:%02d" % (int(until) // 3600 % 24, int(until) % 3600 // 60)))
                 now_cell = '额度用完，到 {} 恢复'.format(now_txt)
                 now_html = '<td class="why">{}</td>'.format(now_cell)
             else:
