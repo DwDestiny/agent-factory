@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
 # agent-factory 项目入队硬检查（.factory/brief-check.sh）
-# 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验。
+# 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
+# 判据里 --only 引用了不存在的自检节名（新35）。
 set -eu
 brief="${1:-}"
 role="${3:-${FAC_ROLE:-}}"
 [ -n "$brief" ] && [ -f "$brief" ] || exit 0
 case "$role" in
-  作者) ;;
+  作者|返工) ;;
   *) exit 0 ;;
 esac
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+if [ -n "${FAC_PROJECT_ROOT:-}" ] && [ -f "$FAC_PROJECT_ROOT/scripts/selfcheck/common.sh" ]; then
+  proj_root="$FAC_PROJECT_ROOT"
+else
+  proj_root="$(cd "$script_dir/.." && pwd -P)"
+fi
 
-python3 - "$brief" <<'PY'
-import re, sys
+python3 - "$brief" "$proj_root" <<'PY'
+import difflib, os, re, subprocess, sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 errs = []
@@ -50,6 +57,63 @@ if crit_body:
     if re.search(r"(?:^|\s)(?:SKILL\.md|references/|assets/templates/)", territory):
         if "gates_hard" not in crit_body and "gates_hard" not in text:
             errs.append("地盘触及主桶文字（SKILL.md / references/ / assets/templates/）：请在判据里明确跑 `--only gates_hard` 核对 38,000 字节预算")
+    # 新35：判据里 selfcheck --only <节名/编号> 必须是真实分片表里的节（作者活与返工活都走这里）
+    root = sys.argv[2]
+    common = os.path.join(root, "scripts", "selfcheck", "common.sh")
+    table = ""
+    if os.path.isfile(common):
+        try:
+            pr = subprocess.run(["bash", "-c", '. "$1" >/dev/null 2>&1; sc_shards', "_", common],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5)
+            if pr.returncode == 0:
+                table = pr.stdout
+        except (OSError, subprocess.SubprocessError, ValueError):
+            table = ""
+    sections = []
+    for line in table.splitlines():
+        cols = line.split("\t")
+        if len(cols) < 2:
+            continue
+        rid = cols[0].strip()
+        reps = [x for x in cols[1].split() if not x.startswith("+")]
+        if not rid or not reps:
+            continue
+        f = reps[0]
+        stem = f[:-3] if f.endswith(".sh") else f
+        name = stem
+        try:
+            with open(os.path.join(root, "scripts", "selfcheck", f), encoding="utf-8", errors="replace") as fh:
+                mm = re.search(r'(?m)^echo "== (.*)"\s*$', fh.read())
+                if mm:
+                    name = mm.group(1)
+        except OSError:
+            pass
+        sections.append({"id": rid, "stem": stem, "name": name})
+    if sections:
+        exact = {}
+        for sec in sections:
+            for label in (sec["id"], sec["stem"], sec["name"]):
+                exact.setdefault(label, sec)
+        all_stems = sorted(sec["stem"] for sec in sections)
+        for mm in re.finditer(r"selfcheck(?:\.sh)?\s+--only(?:\s+|=)([A-Za-z0-9_,-]+)", crit_body):
+            for tok in [x.strip() for x in mm.group(1).split(",") if x.strip()]:
+                if tok in exact:
+                    continue
+                cand = [sec for sec in sections if sec["name"].startswith(tok)]
+                if len(cand) == 1:
+                    continue
+                if len(cand) > 1:
+                    errs.append("判据里 `selfcheck --only {}` 不止一节对得上：{}；写全名、节名或编号".format(
+                        tok, "、".join(sec["name"] for sec in cand[:6])))
+                    continue
+                pref = [sec["stem"] for sec in sections if sec["stem"].startswith(tok)]
+                close = difflib.get_close_matches(tok, all_stems, n=4, cutoff=0.3)
+                sug = []
+                for x in pref + close:
+                    if x not in sug:
+                        sug.append(x)
+                errs.append("判据里 `selfcheck --only {}` 不在真实自检节表里（--only 只能写编号、节文件名或节名）；相近的合法节名：{}".format(
+                    tok, "、".join(sug[:5]) if sug else "（运行 ./fac selfcheck --list 看全部）"))
 
 if errs:
     for e in errs:

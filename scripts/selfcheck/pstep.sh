@@ -1528,3 +1528,126 @@ print("OK")
 PY
 )"
 has "$wake_acc" OK; ok "叫醒账·A1-A6：118 条只留真要处理的；过期/看着像过期没过期；同句 50 次一行次数 50；没人读 3 小时不涨、回来按当时状态；死登记清、等额度/远程/刚起来不清；旧格式坏行轮转并发读重启不丢；交活不误过期、长驻超 quiet_s 不漏叫醒 $wake_acc" $?
+
+# 新33 续/CI：验收已 VERIFIED、审查验收双 YES，随后 CI 失败写出“要返工”叫醒时，wakes.py 不得把它误判过期；
+#         检查态 CI 仍是 FAIL/STUCK 且已合入 landed.tsv 以前照常保留，CI 变 PASS 或合入 landed.tsv 后再判过期。
+#         （负向核对：去掉 wakes.py 的 CI guard，第一条 unread 变空、红；guard 不分事件是否提 CI，对照那条 unread 变 1、红）
+wake_ci="$(python3 - "$H" "$T" <<'PY'
+import json, os, shutil, sys, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, wakes
+
+def mk(name, action, extra_event=None):
+    r = os.path.join(T, "wakeci-" + name)
+    shutil.rmtree(r, ignore_errors=True)
+    os.makedirs(os.path.join(r, ".factory", "pump"), exist_ok=True)
+    os.makedirs(os.path.join(r, ".factory", "queue"), exist_ok=True)
+    os.makedirs(os.path.join(r, "_tmp", "factory"), exist_ok=True)
+    q = os.path.join(r, ".factory", "queue", name); os.makedirs(q, exist_ok=True)
+    open(os.path.join(q, "brief.md"), "w", encoding="utf-8").write("角色：作者\n资源：cpu=1 mem=1\n# x\n")
+    open(os.path.join(r, "_tmp", "factory", "accepts.tsv"), "w", encoding="utf-8").write(
+        "2026-12-18T00:00:00Z\tv\tfactory-%s\te\t0\tVERIFIED\t1\te\tfactory-%s\n" % (name, name))
+    st = pump.load_state(r)
+    st["verdicts"] = {name: {"审查": "YES", "验收": "YES"}}
+    st["checks"] = {name: {"planned": 1, "steps": {"审查": {"status": "PASS"}, "验收": {"status": "PASS"},
+                                                    "CI": {"job": name + "-ci", "status": "FAIL"}}}}
+    pump.save_state(r, st)
+    st = pump.load_state(r)
+    ev = {"job": name, "reason": "要返工", "action": action}
+    if extra_event:
+        ev.update(extra_event)
+    if extra_event is None:
+        assert pump.append_event(r, st, name, "要返工", action) is True
+    else:
+        # 元数据式的叫醒：直接写一行（文本不提 CI，元数据点明 CI 状态）
+        row = dict(ev, id=1, t=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   state="done", thing=name, cat="decide", level="notify",
+                   snap=wakes.snapshot(r, name), count=1, last=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        open(os.path.join(r, ".factory", "pump", "events.jsonl"), "w", encoding="utf-8").write(json.dumps(row, ensure_ascii=False) + "\n")
+    return r
+
+def set_ci(r, name, status):
+    p = os.path.join(r, ".factory", "pump", "state.json")
+    d = json.load(open(p, encoding="utf-8"))
+    d["checks"][name]["steps"]["CI"]["status"] = status
+    json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+
+def nvalid(r):
+    return len(wakes.unread_events(r))
+
+# 1) 正路：CI 没过 + 双 YES + accepts VERIFIED -> 保留未读
+r = mk("ciw", "ciw 要返工（审查 过；验收 过；CI 没过（CI 没过：测试红））。看返工草稿")
+assert nvalid(r) == 1, nvalid(r)
+# 2) STUCK 也算 CI 卡住 -> 保留
+set_ci(r, "ciw", "STUCK")
+assert nvalid(r) == 1, nvalid(r)
+# 3) CI 重跑 PASS -> 正常判过期
+set_ci(r, "ciw", "PASS")
+assert nvalid(r) == 0, nvalid(r)
+# 4) CI 仍 FAIL 但已合入 landed.tsv -> 正常判过期
+set_ci(r, "ciw", "FAIL")
+open(os.path.join(r, "_tmp", "factory", "landed.tsv"), "w", encoding="utf-8").write(
+    "%s\t0.1\tciw\t-\t1\t0\n" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 10)))
+assert nvalid(r) == 0, nvalid(r)
+# 5) 文本同义 CI 红 / CI 卡住也保留
+for nm, txt in (("ciwred", "ciwred 要返工（CI 红：测试挂了）"), ("ciwstuck", "ciwstuck 要返工（CI 卡住：排队取消）")):
+    rr = mk(nm, txt)
+    assert nvalid(rr) == 1, (nm, nvalid(rr))
+# 6) 元数据点明 CI 状态也保留（文本没写 CI 没过）
+rmeta = mk("ciwmeta", "ciwmeta 要返工（审查 过；验收 过）", {"ci_status": "FAIL"})
+assert nvalid(rmeta) == 1, nvalid(rmeta)
+# 7) 对照：同样双 YES + CI FAIL，但叫醒文本不提 CI -> 仍按“那件活已经过了”判过期
+rctl = mk("ciwctl", "ciwctl 要返工（审查 过；验收 过）")
+assert nvalid(rctl) == 0, nvalid(rctl)
+print("OK")
+PY
+)"
+has "$wake_ci" OK; ok "叫醒账·新33 CI：验收 VERIFIED 双 YES 后 CI FAIL/STUCK 的“要返工”不误过期、CI PASS 或合入 landed.tsv 后才过期；文本同义与元数据都认，非 CI 叫醒照旧过期 $wake_ci" $?
+
+# 新35：任务书 ## 判据 里引用的自检节名必须是真实分片表里的节；作者活与返工活都拦，误写 --only ui 退 2 并提示相近合法节名，
+#       改成 --only uimeasure 退 0（含逗号分隔多节也逐个核）。（负向核对：brief-check 不扫节名，UI 那条退 0 红；只认作者不认返工，返工那条退 0 红）
+mkdir -p "$T/n35"
+cat > "$T/n35/ui.md" <<'E'
+角色：作者
+类型：主活
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only ui → 退出 0
+E
+cat > "$T/n35/ui-rework.md" <<'E'
+角色：作者
+类型：返工（第 2 轮）
+工作树：_tmp/wt-x
+资源：cpu=0.1 mem=0.1
+# 返工
+## 判据
+- A1 [测试] bash scripts/selfcheck.sh --only ui → 退出 0
+E
+cat > "$T/n35/ok.md" <<'E'
+角色：作者
+类型：返工
+资源：cpu=0.1 mem=0.1
+# 返工
+## 判据
+- A1 [测试] ./fac selfcheck --only uimeasure → 退出 0
+- A2 [测试] bash scripts/selfcheck.sh --only forms,pstep → 退出 0
+E
+cat > "$T/n35/ok2.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only forms,ui → 退出 0
+E
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui.md" testjob 作者) > "$T/n35/ui.out" 2>&1; a=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-rework.md" testjob 作者) > "$T/n35/rw.out" 2>&1; b=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ok.md" testjob 作者) > "$T/n35/ok.out" 2>&1; c=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ok2.md" testjob 作者) > "$T/n35/ok2.out" 2>&1; d=$?
+[ "$a" = 2 ] && has "$(cat "$T/n35/ui.out")" 'uimeasure' && has "$(cat "$T/n35/ui.out")" '--only ui' \
+  && [ "$b" = 2 ] && has "$(cat "$T/n35/rw.out")" 'uimeasure' \
+  && [ "$c" = 0 ] && ! has "$(cat "$T/n35/ok.out")" 'brief-check' \
+  && [ "$d" = 2 ] && has "$(cat "$T/n35/ok2.out")" 'uimeasure'
+r=$?; [ $r = 0 ] || { echo "--n35 a=$a b=$b c=$c d=$d--"; cat "$T/n35/ui.out" "$T/n35/rw.out" "$T/n35/ok.out" "$T/n35/ok2.out"; }
+ok "入队硬检查·新35：判据 --only ui（含逗号多节里的 ui）退 2 且提示 uimeasure 等合法节名，--only uimeasure 退 0；作者与返工任务书均覆盖" $r
