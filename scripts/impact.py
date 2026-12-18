@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """影响面引擎：这一轮的改动最少必测哪些节，能不能只跑增量（受影响的节），还是必须全量；增量漏检的账和自动熔断。
-Input:  改动文件（作者工作树里 git diff --name-only <基线>..HEAD，基线是 origin/FAC_BASE，缺省 origin/main）；
+Input:  改动文件（作者工作树里 git diff --name-only <基线>...HEAD，按分叉点算；基线是 origin/FAC_BASE，缺省 origin/main）；
         项目映射 .factory/impact.json（可选：core_full_paths、cross_platform_paths、max_incremental_files、rules、incremental_cmd）；
         作者交活时顺手写的 _tmp/evidence/impact.json（在工作树里，可选，不超过 20 行；没写、写坏了都当没有）
 Output: compute_plan → {"mode": "incremental"|"full", "reason", "changed_files", "cross_platform", "tests", "features", "most_likely_to_break"}，
@@ -70,9 +70,12 @@ def default_base(root):
 
 
 def git_changed(wt, base):
-    """这次改了哪些文件：git diff --name-only <基线>..HEAD。返回 (文件列表, 错误)；git 跑不了、基线不存在，错误里写原因、列表为空。"""
+    """这件活改了哪些文件：git diff --name-only <基线>...HEAD（按分叉点算，和泵取“改了哪些文件”同一写法：主线在这件开工以后往前走的不算这件的；
+    三点写法不认再退两点）。返回 (文件列表, 错误)；git 跑不了、基线不存在，错误里写原因、列表为空。"""
     try:
-        p = subprocess.run(["git", "-C", wt, "diff", "--name-only", "-z", base + "..HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        p = subprocess.run(["git", "-C", wt, "diff", "--name-only", "-z", base + "...HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        if p.returncode != 0:
+            p = subprocess.run(["git", "-C", wt, "diff", "--name-only", "-z", base + "..HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return [], "git diff 没跑完：{}".format(e)
     if p.returncode != 0:
