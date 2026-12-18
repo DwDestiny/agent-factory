@@ -339,3 +339,29 @@ PYPK
 )"; c=$?
 [ "$a" = 0 ] && [ "$q" = 0 ] && [ "$c" = 0 ] && [ "$pr" = enga ]; ok "同一家规则：fam/family 认同一行，验收审查选人避开都跳开；没写照旧；链子/自指/转圈不卡；命令和登录按自己查（py=$a fac=$q 泵=$c 选=${pr}）" $?
 rm -f "$EN/pi" "$EN/ocpi" "$EN/ocbare" "$EN/chain1" "$EN/chain2" "$EN/cyc1" "$EN/cyc2" "$EN/self"
+
+# 8. 上游忙的常见说法（model is busy / server is busy / engine is busy / capacity exceeded，含连字符、下划线、空格变体）判上游故障自动换家
+#    （负向核对：去掉 busy 规则，各条 kind 变成空，红）
+mb="$(python3 - "$H" "$T" <<'PYMB'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import enginefault
+base = sys.argv[2]
+msgs = ["model is busy, try later", "server_busy", "engine-is-busy", "capacity_exceeded for model", "model_is_busy"]
+ok = True
+for i, msg in enumerate(msgs):
+    d = os.path.join(base, "mbf%d" % i); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "stderr.txt"), "w", encoding="utf-8").write(msg + "\n")
+    got = enginefault.infer_fault(d, rc=1)
+    if not got or got.get("kind") != enginefault.UPSTREAM:
+        ok = False
+        print("bad", msg, got)
+d = os.path.join(base, "mbplain"); os.makedirs(d, exist_ok=True)
+open(os.path.join(d, "stderr.txt"), "w", encoding="utf-8").write("plain boom happened\n")
+if enginefault.infer_fault(d, rc=1) is not None:
+    ok = False
+    print("bad plain")
+print("busyok", ok)
+PYMB
+)"; a=$?
+has "$mb" 'busyok True'; b=$?
+[ "$a$b" = 00 ]; ok "上游忙 model/server/engine is busy、capacity exceeded（连字符/下划线/空格变体）判上游故障自动换家 $a$b (${mb})" $?

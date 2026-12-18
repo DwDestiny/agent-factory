@@ -1150,3 +1150,194 @@ print("ok1", r1["engine"], "ok2", r2["engine"], "ok3", r3["engine"])
 PYSF
 )"
 [ "$sf14" = "ok1 enga ok2  ok3 enga" ]; ok "单家族启用且分支含多轮别家作者时仍允许同家新会话审验，纯故障排除仍拦（${sf14}）" $?
+
+# 15. 动态健康评分（0.12.0-beta.5 轨道 2）：有历史账本样本时，同档健康分明显更差的引擎排到后面；
+#     输出含得分、各因子、有效并发上限、降权原因的透明结构；FAC_DYN_PICK=off 退回静态顺序
+#     （负向核对：不按健康分降权，on 仍是 h1，红；FAC_DYN_PICK=off 仍按得分选 h2，红）
+DR="$T/dynproj"; DH="$T/dynhf"; mkdir -p "$DR/_tmp/factory" "$DH"
+dyn15="$(FAC_HOME="$DH" FAC_ENGINES='h1 h2' python3 - "$H" "$DR" <<'PY15'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import health_score, quota
+root = sys.argv[2]; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+with open(os.path.join(root, "_tmp", "factory", "cost.jsonl"), "w", encoding="utf-8") as f:
+    for i in range(3):
+        f.write(json.dumps({"t": iso(now - 100 + i), "job": "dj%d" % i, "engine": "h1", "role": "作者", "rc": 1, "br": "db%d" % i}) + "\n")
+r = quota.select_engine(root, "调研")
+rep = health_score.report(root=root, engines=["h1", "h2"], now=now)
+print("on", r.get("engine"))
+print("transparent", all(k in rep["h1"] for k in ("score", "factors", "effective_cap", "demote_reason")) and rep["h1"]["score"] + 15 <= rep["h2"]["score"])
+os.environ["FAC_DYN_PICK"] = "off"
+print("off", quota.select_engine(root, "调研").get("engine"))
+PY15
+)"; a=$?
+has "$dyn15" 'on h2' && has "$dyn15" 'transparent True' && has "$dyn15" 'off h1'; b=$?
+[ "$a$b" = 00 ]; ok "动态健康评分：有样本时同档明显更差的排到后面并输出透明结构；FAC_DYN_PICK=off 退回静态顺序 $a$b" $?
+
+# 16. 自适应并发上限：窗口内高频限流 6→3→2→1 阶梯收缩，未设基础上限给临时保护上限（FAC_DYN_THROTTLE_CAP 可调）；
+#     连续成功且限流率降回阈值以下、或冷却已过且无新限流时回弹到原 base_cap；FAC_DYN_PICK=off 原样返回
+#     （负向核对：不做动态收缩，cap1 仍是 6，红；恢复后不回弹，rebound 仍是 1，红）
+DR16="$T/dyncap"; mkdir -p "$DR16/_tmp/factory"
+cap16="$(FAC_HOME="$T/dyncaphf" python3 - "$H" "$DR16" <<'PY16'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import health_score
+root = sys.argv[2]; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost = os.path.join(root, "_tmp", "factory", "cost.jsonl")
+def add(rows, eng, rc, n, t0, fk=""):
+    with open(cost, "a", encoding="utf-8") as f:
+        for i in range(n):
+            d = {"t": iso(t0 + i), "job": "c%d" % (len(rows) + i), "engine": eng, "role": "作者", "rc": rc, "br": "cb%d" % (len(rows) + i)}
+            if fk: d["fail_kind"] = fk
+            f.write(json.dumps(d) + "\n")
+    rows.extend(range(n))
+rows = []
+add(rows, "devin", 1, 2, now - 300, "quota")
+print("cap1", health_score.effective_cap("devin", 6, root=root, now=now))
+print("nocap", health_score.effective_cap("devin", None, root=root, now=now))
+os.environ["FAC_DYN_THROTTLE_CAP"] = "4"
+print("envcap", health_score.effective_cap("devin", None, root=root, now=now))
+os.environ.pop("FAC_DYN_THROTTLE_CAP", None)
+add(rows, "devin", 1, 2, now - 250, "quota")
+print("cap2", health_score.effective_cap("devin", 6, root=root, now=now))
+add(rows, "devin", 1, 2, now - 200, "quota")
+print("cap3", health_score.effective_cap("devin", 6, root=root, now=now))
+add(rows, "devin", 0, 20, now - 100)
+print("rebound", health_score.effective_cap("devin", 6, root=root, now=now))
+os.environ["FAC_DYN_PICK"] = "off"
+print("off", health_score.effective_cap("devin", 6, root=root, now=now))
+os.environ.pop("FAC_DYN_PICK", None)
+# 冷却已过且无新限流：即使窗口里还有限流旧账也回弹
+r2 = os.path.join(root, "two"); os.makedirs(os.path.join(r2, "_tmp", "factory"), exist_ok=True)
+with open(os.path.join(r2, "_tmp", "factory", "cost.jsonl"), "w", encoding="utf-8") as f:
+    for i in range(2):
+        f.write(json.dumps({"t": iso(now - 200 + i), "job": "e%d" % i, "engine": "devin", "role": "作者", "rc": 1, "fail_kind": "quota", "br": "eb%d" % i}) + "\n")
+hf = os.environ.get("FAC_HOME") or os.path.expanduser("~/.config/factory")
+os.makedirs(os.path.join(hf, "cooldown"), exist_ok=True)
+open(os.path.join(hf, "cooldown", "devin"), "w").write("%d 额度用完\n" % int(now - 5))
+print("expired", health_score.effective_cap("devin", 6, root=r2, now=now))
+PY16
+)"; a=$?
+has "$cap16" 'cap1 3' && has "$cap16" 'nocap 2' && has "$cap16" 'envcap 4' && has "$cap16" 'cap2 2' && has "$cap16" 'cap3 1' && has "$cap16" 'rebound 6' && has "$cap16" 'off 6' && has "$cap16" 'expired 6'; b=$?
+[ "$a$b" = 00 ]; ok "自适应并发上限：高频限流 6→3→2→1 阶梯收缩、无基础上限给保护上限且可配，稳定/冷却已过后回弹，FAC_DYN_PICK=off 原样返回 $a$b (${cap16//$'\n'/; })" $?
+
+# 17. 异族全处于长冷却（≥30m）时自动退回作者家族新会话审验并在 note 注明；短冷却（5m）不退回；异族恢复后立刻切回；
+#     95% 停派且重置剩余 ≥ 阈值同样算长冷却；no_single_fallback 和 FAC_LONG_COOLDOWN_FALLBACK=off 禁止回退
+#     （负向核对：不看冷却长度一律退回，short 变 ja、红；看一次就不再检查，recover 仍 ja、红）
+DR17="$T/dynfb"; DH17="$T/dynfbf"; mkdir -p "$DR17/_tmp/factory" "$DH17/cooldown" "$DH17/quota"
+fb17="$(FAC_HOME="$DH17" FAC_ENGINES='ja jb jc' python3 - "$H" "$DR17" <<'PY17'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]; now = time.time(); hf = os.environ["FAC_HOME"]
+cd = os.path.join(hf, "cooldown"); qd = os.path.join(hf, "quota")
+def cool(names, sec):
+    for n in names:
+        open(os.path.join(cd, n), "w").write("%d 额度用完\n" % int(now + sec))
+def uncool(names):
+    for n in names:
+        try: os.remove(os.path.join(cd, n))
+        except OSError: pass
+cool(["jb", "jc"], 3600)
+r = quota.select_engine(root, "验收", authors=["ja"])
+print("long", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+cool(["jb", "jc"], 300)
+r = quota.select_engine(root, "验收", authors=["ja"])
+print("short", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+cool(["jb", "jc"], 3600); uncool(["jb"])
+r = quota.select_engine(root, "验收", authors=["ja"])
+print("recover", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+uncool(["jb", "jc"])
+r = quota.select_engine(root, "审查", authors=["ja"])
+print("nofallback", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+# 95% 停派且重置还很久：算长冷却；重置近了不算
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def putq(sec):
+    for n in ("jb", "jc"):
+        open(os.path.join(qd, n + ".json"), "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso(now + sec)}]}))
+putq(3600)
+r = quota.select_engine(root, "验收", authors=["ja"])
+print("q95long", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+putq(300)
+r = quota.select_engine(root, "验收", authors=["ja"])
+print("q95short", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+# 开关 / no_single_fallback 禁止回退
+putq(3600)
+os.environ["FAC_LONG_COOLDOWN_FALLBACK"] = "off"
+r = quota.select_engine(root, "验收", authors=["ja"])
+print("swoff", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+os.environ.pop("FAC_LONG_COOLDOWN_FALLBACK", None)
+r = quota.select_engine(root, "验收", authors=["ja"], no_single_fallback=True)
+print("nosingle", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+PY17
+)"; a=$?
+has "$fb17" 'long ja True' && has "$fb17" 'short jb False' && has "$fb17" 'recover jb False' && has "$fb17" 'nofallback jb False' && has "$fb17" 'q95long ja True' && has "$fb17" 'q95short  False' && has "$fb17" 'swoff  False' && has "$fb17" 'nosingle  False'; b=$?
+[ "$a$b" = 00 ]; ok "异族全长冷却退回同家审验并注明：长冷却(≥30m)/95% 长重置退回，短冷却/恢复/95% 短重置不回退，恢复立刻切回异族，开关可关 $a$b" $?
+
+# 18. collect_authors 忽略只有 rc=75 / not-sent 的空壳试探（tally/cost/out-*），但不放过真作者
+#     （负向核对：不认 75 试探，enga/engc/enge/engf 被算进作者组，红；太保守把非 75 的真作者漏掉，engb/engd/engg/engh/engi 少一个，红）
+DR18="$T/dynau"; mkdir -p "$DR18/_tmp/factory/pj"
+au18="$(python3 - "$H" "$DR18" <<'PY18'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]; fd = os.path.join(root, "_tmp", "factory"); jd = os.path.join(fd, "pj"); os.makedirs(jd, exist_ok=True)
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+rows = [
+    {"job": "pj", "engine": "enga", "role": "作者", "br": "factory-pj", "rc": 75},
+    {"job": "pj", "engine": "engb", "role": "作者", "br": "factory-pj"},
+    {"t": iso(time.time()), "job": "pj", "engine": "engc", "role": "作者", "br": "factory-pj", "rc": 75},
+    {"t": iso(time.time()), "job": "pj", "engine": "engd", "role": "作者", "br": "factory-pj", "rc": 0},
+]
+open(os.path.join(fd, "tally.jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(r) for r in rows) + "\n")
+for eng, kind in (("enga", "notsent"), ("enge", "notsent"), ("engf", "rc75"), ("engg", "rc75out"), ("engh", "rc75old"), ("engi", "rc0"), ("engj", "rc0notsent")):
+    d = os.path.join(jd, "out-" + eng); os.makedirs(d, exist_ok=True)
+    if kind in ("notsent", "notsent2"):
+        open(os.path.join(d, "not-sent"), "w").close()
+    elif kind == "rc75":
+        open(os.path.join(d, "rc"), "w").write("75\n")
+        open(os.path.join(d, "stdout.txt"), "w").close()
+    elif kind == "rc75out":
+        open(os.path.join(d, "rc"), "w").write("75\n")
+        open(os.path.join(d, "stdout.txt"), "w").write("有报告\n")
+    elif kind == "rc75old":
+        open(os.path.join(d, "rc"), "w").write("75\n")
+        os.makedirs(os.path.join(d, "old", "1"), exist_ok=True)
+        open(os.path.join(d, "old", "1", "stdout.txt"), "w").write("旧实跑\n")
+    elif kind == "rc0":
+        open(os.path.join(d, "rc"), "w").write("0\n")
+        open(os.path.join(d, "stdout.txt"), "w").write("做完了\n")
+    elif kind == "rc0notsent":
+        open(os.path.join(d, "rc"), "w").write("0\n")
+        open(os.path.join(d, "not-sent"), "w").close()
+au = quota.collect_authors(root, thing="pj")
+print("authors", " ".join(au))
+print("excluded", all(x not in au for x in ("enga", "engc", "enge", "engf")))
+print("real", all(x in au for x in ("engb", "engd", "engg", "engh", "engi", "engj")))
+PY18
+)"; a=$?
+has "$au18" 'excluded True' && has "$au18" 'real True' && has "$au18" 'engb engd engg engh engi engj'; b=$?
+[ "$a$b" = 00 ]; ok "collect_authors 忽略 rc=75/not-sent 空壳（tally/cost/out-* 都算），真作者照收 $a$b (${au18//$'\n'/; })" $?
+
+# 19. 跨天冷却日期展示：恢复时刻跨过当天本地日期显示 MM-DD HH:MM 并保留原因，当天保持 HH:MM
+#     （负向核对：跨天仍只打 HH:MM，cross 里没有月日，红；当天也打月日，same 不相等，红）
+DH19="$T/dyncool"; mkdir -p "$DH19/cooldown" "$DH19/engine-faults"
+cool19="$(FAC_HOME="$DH19" python3 - "$H" <<'PY19'
+import datetime, json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import enginefault, quota
+hf = os.environ["FAC_HOME"]
+d = datetime.datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+now = d.timestamp(); same = (d + datetime.timedelta(hours=1)).timestamp(); cross = (d + datetime.timedelta(days=1, hours=1)).timestamp()
+qs = time.strftime("%H:%M", time.localtime(same)); qc = time.strftime("%m-%d %H:%M", time.localtime(cross))
+cd = os.path.join(hf, "cooldown", "engx")
+open(cd, "w").write("%d 额度用完\n" % int(same))
+print("qsame", quota._cooling_text("engx", now) == "到 %s 恢复（额度用完）" % qs)
+open(cd, "w").write("%d 额度用完\n" % int(cross))
+print("qcross", quota._cooling_text("engx", now) == "到 %s 恢复（额度用完）" % qc)
+sp = os.path.join(hf, "engine-faults", "engx.json")
+open(sp, "w").write(json.dumps({"until": same, "kind": "上游故障", "reason": "自检原因"}))
+print("fsame", enginefault.fault_cooling_text("engx", now) == "到 %s 恢复（上游故障：自检原因）" % qs)
+open(sp, "w").write(json.dumps({"until": cross, "kind": "上游故障", "reason": "自检原因"}))
+print("fcross", enginefault.fault_cooling_text("engx", now) == "到 %s 恢复（上游故障：自检原因）" % qc)
+PY19
+)"; a=$?
+has "$cool19" 'qsame True' && has "$cool19" 'qcross True' && has "$cool19" 'fsame True' && has "$cool19" 'fcross True'; b=$?
+[ "$a$b" = 00 ]; ok "跨天冷却日期展示：跨过当天本地日期显示 MM-DD HH:MM 并保留原因，当天保持 HH:MM $a$b" $?
