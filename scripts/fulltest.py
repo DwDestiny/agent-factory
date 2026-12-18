@@ -61,7 +61,7 @@ def project_root(explicit=None):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
-            gd = r.stdout.strip()
+            gd = r.stdout.strip().rstrip("/") or r.stdout.strip()
             if os.path.basename(gd) == ".git":
                 parent = os.path.dirname(gd)
                 if parent:

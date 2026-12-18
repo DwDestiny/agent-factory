@@ -356,7 +356,8 @@ ok "完整测试 F3：模板原文“过/不过”和“过 / 不过”不会被
 
 
 # 15. 返工回归 F4：linked worktree 里跑 fac fulltest/check --record/status 与主检出共用同一份 fulltest/ 和 fulltest.tsv
-FTW="$T/ft-wt"; git worktree add -q -b wt-ft-lt "$FTW" HEAD
+git push -q origin HEAD:main; git fetch -q
+FTW="$T/ft-wt"; git worktree add -q --detach "$FTW" HEAD
 rm -f "$FT/_tmp/factory/fulltest/brief.md"
 ( cd "$FTW" && bash "$F" fulltest --dry-run --ver 2.0.0 --account tester@example.invalid >"$T/o" 2>&1 ); ft_a=$?
 [ -s "$FT/_tmp/factory/fulltest/brief.md" ] && [ ! -e "$FTW/_tmp/factory/fulltest/brief.md" ]; ft_b=$?
@@ -382,7 +383,7 @@ PYF4
 ft_f=$?
 ( cd "$FTW" && bash "$F" ready rel >"$T/o3" 2>&1 ); ft_g=$?
 has "$(cat "$T/o3")" '放行：'; ft_h=$?
-git worktree remove --force "$FTW" >/dev/null 2>&1; git branch -qD wt-ft-lt >/dev/null 2>&1
+git worktree remove --force "$FTW" >/dev/null 2>&1
 [ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F4 a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; printf '%s\n' "$(cat "$T/o" 2>/dev/null)" "$(cat "$T/o2" 2>/dev/null)" "$(cat "$T/o3" 2>/dev/null)"; cat "$T/wt-status.json" 2>/dev/null; }
 ok "完整测试 F4：linked worktree 执行 fac fulltest/check --record/status 与主检出共用同一份任务书目录和 fulltest.tsv，fac ready 也认" $r

@@ -1712,7 +1712,8 @@ print("prefix_warm" if efficiency.get_affinity(os.path.basename(sys.argv[2])).ge
   # 连着派的两份活这一段一个字节不差，模型服务的前缀缓存才命中得了（缓存命中见 fac dispatch report --eff）。每轮会变的全放后一段：
   # 这一轮的时限、轮次令牌、同家验收、任务正文、上一轮阻断项、恢复提示、边查边记。往静态段加东西前先想清它跨任务变不变
   ft_brief=0; case "$job" in fulltest|fulltest-*) ft_brief=1;; esac
-  grep -qE '^(# 完整测试|全量标记：FAC_INCR_ACCEPT=off)' "$b" 2>/dev/null && ft_brief=1
+  grep -q '完整测试' "$b" 2>/dev/null && ft_brief=1
+  grep -q '^全量标记：FAC_INCR_ACCEPT=off' "$b" 2>/dev/null && ft_brief=1
   full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
     craft_attach "$role" "$b" "$ROOT"
     printf '\n## 结果表（任务书里有 A<数字> 判据才要交）\n'
