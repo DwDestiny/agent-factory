@@ -340,7 +340,7 @@ has "$hothuman" '剥离 `scripts/fac`' && has "$hothuman" '提速' && has "$hoth
 for jname in j1 j2 j3; do mkdir -p "$T/dag-wide/$jname"
   printf '角色：作者\n类型：主活\n地盘：wx/%s/**\n预估：30 分 100 行\n# %s\n' "$jname" "$jname" > "$T/dag-wide/$jname/brief.md"; done
 mkdir -p "$T/dag-wide/j4"
-printf '角色：作者\n类型：主活\n地盘：wx/j4/**\n依赖：j1、j2、j3\n预估：20 分 100 行\n# j4\n' > "$T/dag-wide/j4/brief.md"
+printf '角色：作者\n类型：主活\n地盘：wx/j4/**\n依赖：j1,j2,j3\n预估：20 分 100 行\n# j4\n' > "$T/dag-wide/j4/brief.md"
 bash "$F" split --graph --json --dir "$T/dag-wide" > "$T/dag-wide.json" 2>&1; wide_rc=$?
 python3 - "$T/dag-wide.json" <<'PYWIDE' >/dev/null 2>&1
 import json, sys
@@ -360,5 +360,41 @@ wc=$?
 cbok="$(bash "$F" split --check-batch --dir "$T/dag-wide" 2>&1)"; cbrc=$?
 cbcyc="$(bash "$F" split --check-batch --dir "$T/dag-cyc" 2>&1)"; cbcrc=$?
 has "$cbok" '批次自检：通过' && has "$cbcyc" '环依赖：a -> b -> a' && [ "$cbrc" = 0 ] && [ "$cbcrc" = 2 ]; ok "check-batch·正常批次退 0 并报通过，环依赖退 2 并打印完整环路" $?
+
+# f14. split 依赖分隔符与 pump.parse_brief 一致：依赖：d1、d2 在 --graph/--check-batch 必拦（退 2）并提示改用英文逗号或空格，正常英文逗号多依赖经 pump.parse_brief 核对一致（负向核对：放过中式分隔符、切分与 pump 不一致，红）
+for jname in d1 d2; do mkdir -p "$T/dag-dep-bad/$jname"
+  printf '角色：作者\n类型：主活\n地盘：dy/%s/**\n预估：20 分 100 行\n# %s\n' "$jname" "$jname" > "$T/dag-dep-bad/$jname/brief.md"; done
+mkdir -p "$T/dag-dep-bad/bad"
+printf '角色：作者\n类型：主活\n地盘：dy/bad/**\n依赖：d1、d2\n预估：20 分 100 行\n# bad\n' > "$T/dag-dep-bad/bad/brief.md"
+depbad="$(bash "$F" split --check-batch --dir "$T/dag-dep-bad" 2>&1)"; depbadrc=$?
+bash "$F" split --graph --json --dir "$T/dag-dep-bad" > "$T/dag-dep-bad.json" 2>&1; depbadjrc=$?
+depg="$(bash "$F" split --graph --dir "$T/dag-dep-bad" 2>&1)"; depgrc=$?
+python3 - "$T/dag-dep-bad.json" <<'PYDEPJB' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("errors"), d
+assert any("请改用英文逗号或空格分隔，否则 fac pump 会挂起" in e for e in d["errors"]), d["errors"]
+PYDEPJB
+dj=$?
+for jname in g1 g2 g3; do mkdir -p "$T/dag-dep-good/$jname"
+  printf '角色：作者\n类型：主活\n地盘：dy/%s/**\n预估：20 分 100 行\n# %s\n' "$jname" "$jname" > "$T/dag-dep-good/$jname/brief.md"; done
+mkdir -p "$T/dag-dep-good/g4"
+printf '角色：作者\n类型：主活\n地盘：dy/g4/**\n依赖：g1,g2,g3\n预估：20 分 100 行\n# g4\n' > "$T/dag-dep-good/g4/brief.md"
+bash "$F" split --check-batch --dir "$T/dag-dep-good" > "$T/dag-dep-good.out" 2>&1; depgoodrc=$?
+bash "$F" split --graph --json --dir "$T/dag-dep-good" > "$T/dag-dep-good.json" 2>&1; depgoodjrc=$?
+depgood="$(cat "$T/dag-dep-good.out")"
+python3 - "$T/dag-dep-good" "$T/dag-dep-good.json" "$H" <<'PYDEPGOOD' >/dev/null 2>&1
+import json, os, sys
+sys.path.insert(0, os.path.join(sys.argv[3], "scripts"))
+import pump
+d = json.load(open(sys.argv[2], encoding="utf-8"))
+flow_deps = {j["name"]: list(j.get("deps") or []) for j in d["jobs"]}
+pump_deps = {n: pump.parse_brief(os.path.join(sys.argv[1], n, "brief.md"))["deps"] for n in ("g1", "g2", "g3", "g4")}
+assert flow_deps == pump_deps, (flow_deps, pump_deps)
+assert flow_deps["g4"] == ["g1", "g2", "g3"], flow_deps
+assert d.get("errors") == [], d.get("errors")
+PYDEPGOOD
+dg=$?
+has "$depbad" '依赖写法错误' && has "$depbad" '请改用英文逗号或空格分隔，否则 fac pump 会挂起' && has "$depg" '请改用英文逗号或空格分隔，否则 fac pump 会挂起' && [ "$depbadrc" = 2 ] && [ "$depbadjrc" = 2 ] && [ "$depgrc" = 2 ] && [ "$dj" = 0 ] && has "$depgood" '批次自检：通过' && [ "$depgoodrc" = 0 ] && [ "$depgoodjrc" = 0 ] && [ "$dg" = 0 ]; ok "DAG·依赖分隔符与 pump.parse_brief 一致：依赖：d1、d2 必拦（退 2）并提示用英文逗号或空格，英文逗号多依赖经 pump 核对一致" $?
 
 clnflow

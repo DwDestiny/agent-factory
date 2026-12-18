@@ -512,7 +512,9 @@ def _parse_dag_brief(name, path):
         key = m.group(1).strip()
         if key in ("依赖", "地盘", "预估", "类型", "角色"):
             vals.setdefault(key, m.group(2).strip())
-    deps = [x for x in re.split(r"[,\s，、;；]+", vals.get("依赖", "")) if x]
+    raw_deps = vals.get("依赖", "")
+    deps = [x for x in re.split(r"[,\s]+", raw_deps) if x]
+    dep_errors = [x for x in deps if re.search(r"[、，；;]", x)]
     terr = split_territory(vals.get("地盘", ""))
     typ, type_written = "主活", False
     if "类型" in vals:
@@ -528,8 +530,8 @@ def _parse_dag_brief(name, path):
     minutes = float(est) if est is not None else float(type_info(typ).get("minutes", 60))
     role = (vals.get("角色", "").split() or [""])[0]
     return {"name": name, "role": role, "type": typ, "type_written": type_written,
-            "estimate_minutes": est, "minutes": minutes, "deps": deps, "territory": terr,
-            "brief": path or ""}
+            "estimate_minutes": est, "minutes": minutes, "deps": deps, "dep_errors": dep_errors,
+            "territory": terr, "brief": path or ""}
 
 
 def _scan_dag_dir(path):
@@ -819,6 +821,10 @@ def _build_suggestions(jobs, hotspots, base):
 
 def analyze_dag(root, scan_dir=None):
     jobs = _collect_dag_jobs(root, scan_dir)
+    errors = []
+    for j in jobs:
+        for bad in j.get("dep_errors") or []:
+            errors.append("{} 的依赖项「{}」含全角标点或分号（、，；;），请改用英文逗号或空格分隔，否则 fac pump 会挂起".format(j["name"], bad))
     cycles = _find_cycles(jobs)
     base = _schedule_jobs(jobs)
     hotspots = _find_hotspots(jobs)
@@ -831,7 +837,7 @@ def analyze_dag(root, scan_dir=None):
                          "estimate_minutes": _num(j["estimate_minutes"]) if j.get("estimate_minutes") is not None else None,
                          "minutes": _num(j.get("minutes", 0)), "deps": list(j.get("deps") or []),
                          "territory": list(j.get("territory") or []), "wave": wave_of.get(j["name"])})
-    return {"jobs": job_rows, "cycles": cycles, "hotspots": hotspots, "waves": base["waves"],
+    return {"jobs": job_rows, "errors": errors, "cycles": cycles, "hotspots": hotspots, "waves": base["waves"],
             "wave_plan": base["wave_plan"], "max_width": base["max_width"],
             "critical_path_min": _num(base["critical_path_min"]),
             "total_min": _num(base["total_min"]), "speedup": round(float(base["speedup"]), 2),
@@ -885,6 +891,12 @@ def _render_dag_human(data, check_batch=False):
         out.append(_ui_table(ui, ["件", "分钟", "依赖", "地盘"], rows))
     else:
         out.append("没有任务书")
+    out.append(_ui_section(ui, "依赖写法"))
+    if data.get("errors"):
+        for e in data["errors"]:
+            out.append("依赖写法错误：" + e)
+    else:
+        out.append("依赖写法：通过")
     out.append(_ui_section(ui, "环依赖"))
     if data["cycles"]:
         for c in data["cycles"]:
@@ -918,6 +930,8 @@ def _render_dag_human(data, check_batch=False):
         out.append(_ui_section(ui, "批次自检"))
         if data["cycles"]:
             out.append("批次自检：有环依赖（{} 条），整批入队前必须拆环".format(len(data["cycles"])))
+        elif data.get("errors"):
+            out.append("批次自检：依赖写法错误（{} 条），请改用英文逗号或空格分隔，否则 fac pump 会挂起".format(len(data["errors"])))
         else:
             out.append("批次自检：通过（{} 件，{} 波，无环依赖）".format(len(data["jobs"]), data["waves"]))
         if data["hotspots"]:
@@ -985,7 +999,7 @@ def cmd_split(root, args=None):
         sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     else:
         sys.stdout.write(_render_dag_human(data, check_batch) + "\n")
-    return 2 if data["cycles"] else 0
+    return 2 if (data["cycles"] or data.get("errors")) else 0
 
 
 def main(argv):
