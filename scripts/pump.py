@@ -2955,7 +2955,7 @@ def finalize_one(root, st, job, children, step_mode=False):
                          "【园丁交活·必做落库与改规范，禁止跳过】{}（{}）做完了。报告在 {}，产出在 {}。不要只回“收到”或一笔带过，结束本轮前必须做完 4 步："
                          "(1) 逐条读完 weeds-new.md 与 grades.tsv，识别重复 ≥2 次的返工根因；"
                          "(2) 并入 .factory/weeds.md 并跑 fac said、fac swept；"
-                         "(3) 对重复根因当场拔根——能机械拦的写成检查脚本/门禁，软规矩整节重写进项目规则或拆活/验收文档，并顺手修正队列里未开工的任务书；"
+                         "(3) 对重复根因当场拔根——能机械拦的进 .factory/brief-check.sh 或 .agents/skills/verify-<项目>/ctl，切法陷阱整节重写进 .agents/skills/split-<项目>/SKILL.md，漏验补进 verify-<项目>，并顺手修正队列里未开工的任务书；"
                          "(4) 把根因和已落地的防复发措施汇报给用户{}".format(job, role, outcome.get("out", ""), wn, leftover_note(outcome)))
         else:
             append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
@@ -3194,7 +3194,7 @@ def maybe_queue_quality_sweep(root, st, decision, queue=None, inflight=None):
         "工作树：{}\n"
         "时限：45 分钟\n\n"
         "> 自动唤醒园丁：最近 {} 件单件验收一次过 {}/{}（低于 20%，未一次过分支：{}）。工厂不限宽继续并行，请重点排查反复返工的共同根因，并在产出末尾明确分三栏给出可直接落地的改动清单："
-        "（1）升硬拦：写进项目检查脚本/门禁或验收脚本的具体拦截规则；（2）进拆活：主控写任务书与拆活前必查的易漏项（漏实查/自验命令/材料/时限）；（3）进验收：补进验收功能地图或必验用例的漏验项。\n\n"
+        "（1）升硬拦：写进 .factory/brief-check.sh（入队硬拦）或 .agents/skills/verify-<项目>/ctl（验收硬验）；（2）进拆活：整节重写进 .agents/skills/split-<项目>/SKILL.md；（3）进验收：补进已有 .agents/skills/verify-<项目>/ 的 features/ 或 SKILL.md，不另建第二套验收 skill。\n\n"
     ).format(root, total, passed, total, failed_list)
     qjob = os.path.join(queue_dir(root), job)
     os.makedirs(qjob, exist_ok=True)
@@ -3207,6 +3207,21 @@ def maybe_queue_quality_sweep(root, st, decision, queue=None, inflight=None):
     return job
 
 
+def quality_failure_sig(root):
+    """accepts.tsv 里参与质量信号的非 VERIFIED 记录签名：只看失败集合，新增 VERIFIED 不改动它。"""
+    rows = []
+    for line in read_text(os.path.join(root, "_tmp", "factory", "accepts.tsv")).splitlines():
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) < 5 or not cols[2] or cols[4] == "VERIFIED":
+            continue
+        if len(cols) > 5 and cols[5] == "环境失败":
+            continue
+        rows.append("\x1f".join(cols[:5]))
+    if not rows:
+        return ""
+    return hashlib.sha256("\x1e".join(rows).encode("utf-8", "replace")).hexdigest()
+
+
 def emit_quality_signal(root, st, decision, queue=None, inflight=None):
     """验收一次过偏低时只发质量提醒或自动唤醒园丁，绝不降并发宽度，也不占“等主控处理”刹车名额。"""
     level = (decision or {}).get("quality_level") or ""
@@ -3215,12 +3230,9 @@ def emit_quality_signal(root, st, decision, queue=None, inflight=None):
     passed, total = decision.get("accept_passed", 0), decision.get("accept_total", 0)
     sig = "{}:{}/{}".format(level, passed, total)
     now = time.time()
-    try:
-        wake_cd = float(os.environ.get("FAC_QUALITY_WAKE_S", str(QUALITY_WAKE_S)))
-    except ValueError:
-        wake_cd = float(QUALITY_WAKE_S)
+    fail_sig = quality_failure_sig(root)
     prev = st.get("quality_alert") if isinstance(st.get("quality_alert"), dict) else {}
-    if prev.get("sig") == sig and (now - float(prev.get("t", 0) or 0)) < wake_cd:
+    if prev.get("fail_sig") == fail_sig:
         return ""
     failed_list = "、".join(decision.get("quality_failed") or []) or "见 _tmp/factory/accepts.tsv"
     if level == "garden":
@@ -3231,20 +3243,20 @@ def emit_quality_signal(root, st, decision, queue=None, inflight=None):
             "不要只回“收到”或干等园丁才反思！结束本轮前必须完成 3 步："
             "(1) 实查账目：逐条核对 _tmp/factory/accepts.tsv 与上述失败分支的任务书/rework-*.md/验收报告，分清是主控漏实查、自验命令不清、缺材料、验收时限过紧还是代码真缺陷；"
             "(2) 向用户汇报：列出 Top 2–3 真实根因及对应任务名；"
-            "(3) 当场防复发：立刻修正队列里未开工的任务书，并把重复漏项沉淀进项目检查脚本、规则或拆活/验收文档"
+            "(3) 当场防复发：立刻修正队列里未开工的任务书；能机械拦的进 .factory/brief-check.sh，切法陷阱进 .agents/skills/split-<项目>/SKILL.md，漏验进 .agents/skills/verify-<项目>/"
         ).format(total, passed, total, failed_list, sw_note)
         append_event(root, st, "", "唤醒园丁", action)
-        st["quality_alert"] = {"sig": sig, "t": now, "sweep": sw}
+        st["quality_alert"] = {"sig": sig, "t": now, "fail_sig": fail_sig, "sweep": sw}
         return sw or "garden"
     action = (
         "【必做反思·禁止一笔带过】最近 {} 件单件验收一次过 {}/{}（低于 30%，不限宽）。未一次过分支：{}。"
         "不要只回“收到”或直接重挂泵跳过！结束本轮前必须完成 3 步："
         "(1) 实查账目：打开 _tmp/factory/accepts.tsv 及上述失败分支的 rework-*.md / out-*/stdout.txt，区分是主控写任务书漏实查、自验命令缺失、缺材料、验收时限过紧还是代码真缺陷；"
         "(2) 向用户汇报：用大白话列出 Top 2–3 真实根因及对应具体任务名；"
-        "(3) 固化防复发：立刻修正队列里未开工的任务书，把重复踩的坑沉淀进项目校验脚本或拆活/验收规范"
+        "(3) 固化防复发：立刻修正队列里未开工的任务书；能机械拦的进 .factory/brief-check.sh，切法陷阱进 .agents/skills/split-<项目>/SKILL.md，漏验进 .agents/skills/verify-<项目>/"
     ).format(total, passed, total, failed_list)
     append_event(root, st, "", "质量提醒", action)
-    st["quality_alert"] = {"sig": sig, "t": now}
+    st["quality_alert"] = {"sig": sig, "t": now, "fail_sig": fail_sig}
     return "warn"
 
 
