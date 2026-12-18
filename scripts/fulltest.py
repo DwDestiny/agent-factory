@@ -56,15 +56,21 @@ def config_value(root, key):
 
 
 def project_root(explicit=None):
-    if explicit:
-        return os.path.abspath(explicit)
+    base = os.path.abspath(explicit) if explicit else None
+    cmd = ["git"] + (["-C", base] if base else []) + ["rev-parse", "--path-format=absolute", "--git-common-dir"]
     try:
-        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
-            return os.path.abspath(r.stdout.strip())
+            gd = r.stdout.strip()
+            if os.path.basename(gd) == ".git":
+                parent = os.path.dirname(gd)
+                if parent:
+                    return os.path.abspath(parent)
+            parent = os.path.dirname(gd)
+            return os.path.abspath(parent if parent else gd)
     except (OSError, subprocess.SubprocessError):
         pass
-    return os.path.abspath(os.getcwd())
+    return base or os.path.abspath(os.getcwd())
 
 
 def git_head(root):
