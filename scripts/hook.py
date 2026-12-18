@@ -211,30 +211,62 @@ def _listener_ts(row, path):
     return _mtime(path)
 
 
-def listener_grace_ok(root, now=None):
-    """listener.json 的 PID 已不活跃，但 updated_at/exited_at（或文件 mtime）还在宽限内：算换棒窗口，Stop 钩子先不拦。
-    读不到、解析不了、时间对不上都返回 False（按原规则拦）。"""
-    grace = wake_grace_s()
-    if grace <= 0:
+def _grace_within(ts, now, grace):
+    if ts is None:
         return False
-    path = pump.listener_path(root)
-    if not os.path.isfile(path):
-        return False
+    delta = now - ts
+    return -60.0 <= delta <= grace
+
+
+def _read_json_row(path):
     try:
         with open(path, encoding="utf-8") as f:
             row = json.load(f)
     except (OSError, ValueError):
+        return None
+    return row if isinstance(row, dict) else None
+
+
+def _last_exit_ts(row):
+    """listener.last.json 的 exited_at：认数值 epoch 或 ISO 字符串，认不出返回 None。"""
+    v = row.get("exited_at")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+        return float(v)
+    if isinstance(v, str) and v.strip():
+        return _parse_hook_ts(v)
+    return None
+
+
+def listener_grace_ok(root, now=None):
+    """换棒宽限：listener.json 的 PID 已不活跃但 updated_at/exited_at（或文件 mtime）还在宽限内，
+    或正常退出删掉 listener.json 后留下的 listener.last.json 的 exited_at 还在宽限内，且无未读叫醒：Stop 钩子先不拦。
+    读不到、解析不了、时间对不上都返回 False（按原规则拦）。"""
+    grace = wake_grace_s()
+    if grace <= 0:
         return False
-    if not isinstance(row, dict):
+    try:
+        if pump.unread_events(root):
+            return False
+    except Exception:
         return False
-    if pump.listener_alive(root):
-        return False
-    ts = _listener_ts(row, path)
-    if ts is None:
+    try:
+        if pump.listener_alive(root):
+            return False
+    except Exception:
         return False
     now = time.time() if now is None else now
-    delta = now - ts
-    return -60.0 <= delta <= grace
+    path = pump.listener_path(root)
+    if os.path.isfile(path):
+        row = _read_json_row(path)
+        ts = _listener_ts(row, path) if row is not None else None
+        if _grace_within(ts, now, grace):
+            return True
+    last_path = pump.listener_last_path(root)
+    if os.path.isfile(last_path):
+        row = _read_json_row(last_path)
+        if row is not None and _grace_within(_last_exit_ts(row), now, grace):
+            return True
+    return False
 
 
 def cmd_stop(args):

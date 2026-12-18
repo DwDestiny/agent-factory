@@ -575,3 +575,42 @@ d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue
 PY
 vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad unread=$r/$vr"
 [ -z "$gbad" ]; ok "Stop 钩子·换棒宽限：listener.json 是非活跃 PID 但 updated_at/exited_at（或文件 mtime）在默认 60 秒内且无未读叫醒时放行（agy/claude {}、plain 正常退 0）；超过宽限、FAC_WAKE_GRACE_S=0 关闭、或存在未读叫醒时立即按原规则拦截 $gbad" $?
+
+# 7b. 真 fac pump 正常到点退出：listener.json 照旧删掉，listener.last.json 记下 exited_at/pid；
+#     立刻调 fac hook stop 在宽限内放行，把 exited_at 改旧超宽限后必拦（负向：不写 last 或宽限不看 last 都红）
+reset_wp; qbrief jlast; rm -f "$WP/.factory/pump/listener.json" "$WP/.factory/pump/listener.last.json" "$WP/.factory/pump/events.jsonl" "$WP/.factory/pump/events.read"
+FAC_PUMP_POLL=0.1 bash "$F" pump 0.01 > "$T/wk-pump-last.out" 2>&1; rlp=$?
+python3 - "$WP" <<'PY'
+import json,os,sys,time
+root=sys.argv[1]
+p=os.path.join(root,".factory","pump","listener.json")
+lp=os.path.join(root,".factory","pump","listener.last.json")
+assert not os.path.exists(p), "正常到点退出后 listener.json 应已删除"
+assert os.path.isfile(lp), "正常到点退出后应留下 listener.last.json"
+d=json.load(open(lp,encoding="utf-8"))
+assert isinstance(d.get("pid"),int) and isinstance(d.get("exited_at"),(int,float)), d
+assert abs(time.time()-float(d["exited_at"])) < 60, d
+PY
+vlast=$?
+payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
+stop_run agy "$PL"; la=$?; lja="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run claude "$PL"; lc=$?; ljc="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run plain "$PL"; lpr=$?; lpo="$(cat "$T/wk-stop.out")"
+python3 - "$WP/.factory/pump/listener.last.json" <<'PY'
+import json,sys,time
+p=sys.argv[1]
+d=json.load(open(p,encoding="utf-8"))
+d["exited_at"]=time.time()-120
+open(p,"w",encoding="utf-8").write(json.dumps(d))
+PY
+stop_run agy "$PL"; oa=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+voa=$?
+stop_run plain "$PL"; opr=$?; opo="$(cat "$T/wk-stop.out")"
+[ "$rlp$vlast$la$lc$lpr$oa$voa" = 0000000 ] && [ "$lja" = "{}" ] && [ "$ljc" = "{}" ] \
+  && ! has "$lpo" '无人接听' && has "$opo" '无人接听' && [ "$opr" = 2 ]; rc7b=$?
+ok "Stop 钩子·真 fac pump 正常到点退出后删 listener.json 并原子写 listener.last.json；宽限内立即放行（agy/claude {}、plain 正常退 0），把 exited_at 改旧超宽限后必拦（agy continue、plain 退 2）" $rc7b

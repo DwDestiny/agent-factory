@@ -70,6 +70,7 @@ CHECK_STEPS = ("审查", "验收", "走查", "CI")   # 作者交活后排的几�
 SUFFIX_OF = {"审查": "-审查", "验收": "-验收", "走查": "-走查", "CI": "-ci"}
 PRE_WRITTEN = {"审查": "review.md", "验收": "accept.md", "走查": "walk.md"}   # 主控事先放在作者队列目录里的
 UI_FILE_RE = re.compile(r"\.(html?|css|scss|less|[jt]sx?|vue|svelte)$|(?:^|/)(?:ui|pages|templates|static)/", re.I)
+CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:完成|验收)\s*)?判据(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...））
 CI_POLL_S = 30     # 等 CI 结果多少秒看一次
 CI_WAIT_S = 2400   # 最多等多久
 CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
@@ -147,6 +148,11 @@ def listener_path(root):
     return _pump_file(root, "listener.json")
 
 
+def listener_last_path(root):
+    """正常退出时留下的轻量退出记录：listener.json 仍照旧删掉，换棒宽限靠这份记录。"""
+    return _pump_file(root, "listener.last.json")
+
+
 def _iso_utc(ts):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
@@ -170,13 +176,36 @@ def write_listener(root, mode, started_at, deadline):
             pass
 
 
+def _write_listener_last(root):
+    """原子落盘自己这次退出的记录（先写同目录临时文件再换名），给换棒宽限用。"""
+    path = listener_last_path(root)
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    row = {"exited_at": time.time(), "pid": os.getpid()}
+    tmp = os.path.join(d, ".tmp.last.{}".format(os.getpid()))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def cleanup_listener(root):
-    """只删自己写的 listener.json：两个泵短时重叠时不能误删后来者的记录。"""
+    """只删自己写的 listener.json：两个泵短时重叠时不能误删后来者的记录；删前写下自己的退出记录。"""
     path = listener_path(root)
     try:
         with open(path, encoding="utf-8") as f:
             row = json.load(f)
         if isinstance(row, dict) and int(row.get("pid")) == os.getpid():
+            try:
+                _write_listener_last(root)
+            except OSError:
+                pass
             os.unlink(path)
     except (OSError, ValueError, TypeError, AttributeError):
         pass
@@ -544,7 +573,7 @@ def _check_brief_criteria(text, role, out):
     lines = text.splitlines()
     start, level = -1, 0
     for i, line in enumerate(lines):
-        m = re.match(r"^(#{1,4})\s*(?:(?:完成|验收)\s*)?判据\s*$", line.strip())
+        m = CRITERIA_HEAD_RE.match(line.strip())
         if m:
             start, level = i, len(m.group(1)); break
     if start < 0:
@@ -2458,11 +2487,11 @@ def _redact_author_text(text):
 
 
 def _criteria_section(text):
-    """作者任务书里 ## 判据（## 完成判据 / ## 验收判据 也认）那一节的原文行：完整保留，不按编号格式筛。"""
+    """作者任务书里 ## 判据（## 完成判据 / ## 验收判据、带括号或说明后缀也认）那一节的原文行：完整保留，不按编号格式筛。"""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     start = level = -1
     for i, line in enumerate(lines):
-        m = re.match(r"^(#{1,4})\s*(?:(?:完成|验收)\s*)?判据\s*$", line.strip())
+        m = CRITERIA_HEAD_RE.match(line.strip())
         if m:
             start, level = i, len(m.group(1))
             break
