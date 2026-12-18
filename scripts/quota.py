@@ -1066,45 +1066,79 @@ def _nonempty_file(path):
         return False
 
 
-def _old_has_real_trace(old):
-    """out-<eng>/old/ 里有旧轮实跑留下的东西（不是只有 not-sent 或 rc=75 的空壳）。"""
-    if not os.path.isdir(old):
-        return False
-    for dp, _dirs, files in os.walk(old):
-        for fn in files:
+# out-<eng>（含 old/*）里这些只是元数据/记账文件：零改动试探会带它们，不单独算实跑痕迹
+_PROBE_META_FILES = {
+    "round", "placement.txt", "placement.err", "place", "envfail", "cooldown",
+    "ratelimit.txt", "quota-exhausted.txt", "engine-fault.txt", "not-sent",
+    "stderr.txt", "raw.ndjson", "usage.json", "trajectory.json", "cpu_s",
+    "elapsed_s", "session_id", "model.txt", "quota.txt", "relay.log", "load.txt",
+    "evidence.sync", "deliver", "result.json", "stall.key", "stall.log",
+    "handover.md", "placement.log", "form-collect.log",
+}
+
+
+def _probe_tree_verdict(base):
+    """看一个 out-<eng> 目录（连同 old/*）是实跑、试探还是看不出，统一判定：
+    - "real"：有非 75 的 rc/worker-rc，或有非空有效输出（stdout.txt/notes.md/steps 或其它非元数据文件）；
+    - "probe"：没有实跑痕迹，只看得到 not-sent 或 rc==75（old/ 里的 round、placement.txt、envfail、
+      cooldown、ratelimit.txt、quota-exhausted.txt、engine-fault.txt 等元数据不单独算实跑痕迹）；
+    - "none"：目录不在，或既没有实跑痕迹也没有 75/not-sent 凭据。
+    """
+    if not os.path.isdir(base):
+        return "none"
+    marker = False
+    for dp, dirs, files in os.walk(base):
+        dirs.sort()
+        for fn in sorted(files):
             p = os.path.join(dp, fn)
             if fn == "not-sent":
+                marker = True
                 continue
-            if fn == "rc":
+            if fn in ("rc", "worker-rc"):
                 v = placing.read_uint(p, 1, None)
-                if v is not None and v != 75:
-                    return True
+                if v is not None:
+                    if v == 75:
+                        marker = True
+                    else:
+                        return "real"
                 continue
-            if fn in ("stdout.txt", "notes.md", "stderr.txt", "raw.ndjson", "steps") and not _nonempty_file(p):
+            if fn in ("stdout.txt", "notes.md", "steps"):
+                if _nonempty_file(p):
+                    return "real"
                 continue
-            if _nonempty_file(p) or fn not in ("stdout.txt", "notes.md", "stderr.txt", "raw.ndjson", "steps"):
-                return True
-    return False
+            if fn in _PROBE_META_FILES or fn.startswith(("snapshot-", "driver-", "fac-wip-")):
+                continue
+            if _nonempty_file(p):
+                return "real"
+    return "probe" if marker else "none"
+
+
+def _old_has_real_trace(old):
+    """out-<eng>/old/ 里有旧轮实跑留下的东西（不是只有 not-sent 或 rc=75 的空壳）。"""
+    return _probe_tree_verdict(old) == "real"
 
 
 def _out_probe_only(outdir):
-    """out-<eng> 只有 not-sent 或 rc=75 的空壳：无有内容的 stdout/notes，也无 old/ 实跑痕迹。rc==0 等非 75 退出码算真跑过。"""
-    not_sent = os.path.exists(os.path.join(outdir, "not-sent"))
-    rc = placing.read_uint(os.path.join(outdir, "rc"), 1, None)
-    if rc is not None and rc != 75:
-        return False
-    if rc is None and not not_sent:
-        return False
-    if _nonempty_file(os.path.join(outdir, "stdout.txt")) or _nonempty_file(os.path.join(outdir, "notes.md")):
-        return False
-    if _old_has_real_trace(os.path.join(outdir, "old")):
-        return False
-    return True
+    """out-<eng>（连同 old/*）只有 not-sent 或 rc=75 的空壳、没有实跑痕迹：判为零改动试探。"""
+    return _probe_tree_verdict(outdir) == "probe"
+
+
+def _engine_out_verdict(root, jobs, engine):
+    """某引擎在这些活上的 out-<eng> 合起来是实跑、纯试探还是看不出；任何一件实跑就算实跑。"""
+    verdict = "none"
+    for j in sorted(jobs or ()):
+        v = _probe_tree_verdict(os.path.join(root, "_tmp", "factory", j, "out-" + str(engine or "")))
+        if v == "real":
+            return "real"
+        if v == "probe":
+            verdict = "probe"
+    return verdict
 
 
 def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job=""):
     """写过这条分支的工人一组：改动作者（空格隔开）、tally/cost 里这条分支/这件活的作者记录、out-* 目录、泵状态。
-    只有 rc=75 / not-sent 的零改动试探不算作者；同一引擎只要有一笔真跑过（非 75、rc=0 或留了输出）仍计入。"""
+    只有 rc=75 / not-sent 的零改动试探不算作者；同一引擎只要有一笔真跑过（非 75、rc=0 或留了输出）仍计入。
+    真 tally.jsonl 不带 rc、泵也会在开工前把引擎写进 state.json：都要看 out-<eng>（含 old/*）有没有实跑痕迹再定。"""
     out = []
 
     def add(x):
@@ -1140,17 +1174,25 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
     order = []
     seen = {}
 
-    def mark(eng, real):
+    def mark(eng, kind):
         eng = (eng or "").strip()
         if not eng:
             return
         if eng not in seen:
-            seen[eng] = {"real": False, "probe": False}
+            seen[eng] = {"real": False, "probe": False, "unknown": False}
             order.append(eng)
-        if real:
-            seen[eng]["real"] = True
+        if kind in ("real", "probe", "unknown"):
+            seen[eng][kind] = True
+
+    def mark_row(row):
+        rc = _author_rc(row)
+        is_probe = (rc == 75) or bool(row.get("not_sent")) or bool(row.get("not-sent"))
+        if rc is not None and rc != 75:
+            mark(row.get("engine"), "real")
+        elif is_probe:
+            mark(row.get("engine"), "probe")
         else:
-            seen[eng]["probe"] = True
+            mark(row.get("engine"), "unknown")   # 真 tally 不带 rc：先记着，等 out-<eng> 判定
 
     for row in _tally_rows(root):
         if row.get("role") != "作者":
@@ -1163,8 +1205,7 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
         if thing and (rj == thing or _thing_of(rj) == thing):
             hit = True
         if hit:
-            is_probe = (_author_rc(row) == 75) or bool(row.get("not_sent")) or bool(row.get("not-sent"))
-            mark(row.get("engine"), not is_probe)
+            mark_row(row)
             if rj:
                 jobs.add(rj)
                 author_jobs.add(rj)
@@ -1191,8 +1232,7 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
         if thing and (rj == thing or _thing_of(rj) == thing):
             hit = True
         if hit:
-            is_probe = (_author_rc(row) == 75) or bool(row.get("not_sent")) or bool(row.get("not-sent"))
-            mark(row.get("engine"), not is_probe)
+            mark_row(row)
             if rj:
                 jobs.add(rj)
                 author_jobs.add(rj)
@@ -1210,16 +1250,29 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
         for n in names:
             if n.startswith("out-") and os.path.isdir(os.path.join(base, n)):
                 outdir = os.path.join(base, n)
-                mark(n[4:], not _out_probe_only(outdir))
+                v = _probe_tree_verdict(outdir)
+                mark(n[4:], v if v in ("real", "probe") else "unknown")
     for eng in order:
-        if seen[eng]["real"]:
+        s = seen[eng]
+        # 实跑痕迹算作者；没有 rc 的老记录只有在没有任何试探凭据（out-<eng>/old 里的 75/not-sent）时才算
+        if s["real"] or (s["unknown"] and not s["probe"]):
             add(eng)
-    for x in (st or {}).get("author_engines", {}).get(thing, []) if st else []:
+    state_list = []
+    if st:
+        state_list = list((st.get("author_engines") or {}).get(thing, []) or [])
+        if thing:
+            ae = (st.get("author_engine") or {}).get(thing, "")
+            if ae:
+                state_list.append(ae)
+    for x in state_list:
+        x = (x or "").strip()
+        if not x or x in out:
+            continue
+        # 泵在开工前就写 state：同样要拿 out-<eng>（含 old/*）判定，只有试探证据的不算作者
+        if _engine_out_verdict(root, jobs | ({thing} if thing else set()), x) == "probe":
+            continue
         add(x)
-    if st and thing:
-        add((st.get("author_engine") or {}).get(thing, ""))
     return out
-
 
 def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_thing="", demote_free=(), no_single_fallback=False, authors=()):
     """选人的唯一函数（fac next 和泵都调它）。返回 {"engine":..., "note":..., "why":...}; 选不出 engine 为空。

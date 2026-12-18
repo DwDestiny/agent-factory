@@ -1317,6 +1317,42 @@ PY18
 has "$au18" 'excluded True' && has "$au18" 'real True' && has "$au18" 'engb engd engg engh engi engj'; b=$?
 [ "$a$b" = 00 ]; ok "collect_authors 忽略 rc=75/not-sent 空壳（tally/cost/out-* 都算），真作者照收 $a$b (${au18//$'\n'/; })" $?
 
+# 18b. 真实形态：真 tally.jsonl 不带 rc、泵开工前就写 state.json 的 author_engines/author_engine，
+#      out-<eng>/old/ 里带 round 等元数据 + rc=75；两引擎下 enga 只是零改动试探、engb 真写：
+#      collect_authors 只返回 ["engb"]，验收能选到 enga（负向核对：只看 tally 没 rc 就当真作者、state 无条件加，
+#      enga 会混进作者组，红）
+DR18B="$T/dynau2b"; mkdir -p "$DR18B/_tmp/factory/pj2/out-enga/old/r0" "$DR18B/_tmp/factory/pj2/out-engb"
+au18b="$(FAC_ENGINES='enga engb' python3 - "$H" "$DR18B" <<'PY18B'
+import json, os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]; fd = os.path.join(root, "_tmp", "factory"); jd = os.path.join(fd, "pj2")
+rows = [
+    {"t": "2026-12-18T00:00:00Z", "job": "pj2", "engine": "enga", "role": "作者", "br": "factory-pj2", "ver": "0.12.0"},
+    {"t": "2026-12-18T00:00:01Z", "job": "pj2", "engine": "engb", "role": "作者", "br": "factory-pj2", "ver": "0.12.0"},
+]
+open(os.path.join(fd, "tally.jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+open(os.path.join(jd, "out-enga", "rc"), "w").write("75\n")
+open(os.path.join(jd, "out-enga", "worker-rc"), "w").write("75\n")
+open(os.path.join(jd, "out-enga", "old", "r0", "round"), "w").write("r0-aaaa\n")
+open(os.path.join(jd, "out-enga", "old", "r0", "placement.txt"), "w").write("场所：本机\n")
+open(os.path.join(jd, "out-enga", "old", "r0", "envfail"), "w").write("没派出去\n")
+open(os.path.join(jd, "out-enga", "old", "r0", "cooldown"), "w").write("75 额度用完\n")
+open(os.path.join(jd, "out-enga", "old", "r0", "ratelimit.txt"), "w").write("1\n")
+open(os.path.join(jd, "out-enga", "old", "r0", "quota-exhausted.txt"), "w").write("完\n")
+open(os.path.join(jd, "out-enga", "old", "r0", "engine-fault.txt"), "w").write("上游故障 x\n")
+open(os.path.join(jd, "out-engb", "rc"), "w").write("0\n")
+open(os.path.join(jd, "out-engb", "stdout.txt"), "w").write("真写了\n")
+st = {"author_engines": {"pj2": ["enga", "engb"]}, "author_engine": {"pj2": "enga"}}
+au = quota.collect_authors(root, thing="pj2", st=st)
+r = quota.select_engine(root, "验收", authors=au)
+print("authors", " ".join(au))
+print("only_engb", au == ["engb"])
+print("accept", r.get("engine"))
+PY18B
+)"; a=$?
+has "$au18b" 'only_engb True' && has "$au18b" 'authors engb' && has "$au18b" 'accept enga'; b=$?
+[ "$a$b" = 00 ]; ok "collect_authors 真实形态：tally 无 rc + state 预写 author_engines + old/ 带 round 与 rc=75 的 enga 试探不算作者，只留真写的 engb，验收能选 enga $a$b" $?
+
 # 19. 跨天冷却日期展示：恢复时刻跨过当天本地日期显示 MM-DD HH:MM 并保留原因，当天保持 HH:MM
 #     （负向核对：跨天仍只打 HH:MM，cross 里没有月日，红；当天也打月日，same 不相等，红）
 DH19="$T/dyncool"; mkdir -p "$DH19/cooldown" "$DH19/engine-faults"
