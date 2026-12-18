@@ -304,14 +304,14 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | To do this | Run |
 |---|---|
 | See where things stand | `fac health` (one screen; `--holds` expands conditions, `--full` shows all details, `--json` for scripts) |
-| See the factory at a glance (one page) | `fac board` writes `~/.config/factory/board/index.html`; `fac board --serve` listens only on 127.0.0.1 (port 8790 by default) and says at startup whether to open it directly or use a tunnel. On a remote machine the user's agent chooses ssh -L or an existing tunnel/reverse proxy; before public access, tell the user and require `--key-file <file>` (one line, at least 24 characters, mode 600), then open `/?k=<key>` once to get a cookie |
-| One-command retrospective metrics | `fac report [--all] [--days N] [--project <name>] [--json]` (same data contract as `fac board`) |
+| See the factory at a glance (one page) | `fac board` writes a self-contained offline `~/.config/factory/board/index.html` (with embedded multi-window, per-project & version-compare snapshots); `fac board --serve` serves the 5-tier light/dark decision dashboard plus auth-protected `/api/data` on 127.0.0.1 only (port 8790 by default) and says at startup whether to open it directly or use a tunnel. On a remote machine the user's agent chooses ssh -L or an existing tunnel/reverse proxy; before public access, tell the user and require `--key-file <file>` (one line, at least 24 characters, mode 600), then open `/?k=<key>` once to get a cookie |
+| One-command retrospective & comparison | `fac report [--all] [--days N|--period day|week|month] [--project <name>] [--ver <ver>] [--compare prev|vA..vB] [--md|--json] [--tz local|utc]` (`schema: 2`, same data contract as `fac board`) |
 | Walk the startup flow, one step at a time | `fac start [--json] [--small]`; stops at the first missing step and says how to pass it |
 | Create the folders, see what's missing | `fac init` |
 | Start a branch | `fac wt <name>`, created in `_tmp/wt-<name>` |
 | Have an AI write it | Put role and time limit in the first lines of the brief (leave engine out by default; name one only with a reason), then `fac add <task>` (runs executable `.factory/brief-check.sh` automatically before queueing; `fac run` is the old spelling: it now only queues the job, exit 64) |
 | Queue jobs and fill free slots automatically | `fac pump`; run `fac hook install --target both` to install the client Stop hook so active jobs never run without a wake listener (`fac hook status` checks state) |
-| See the task types and how to split work | `fac types`, `fac split` (also loads project `.agents/skills/split-*/SKILL.md` notes and warns past 4 KB to promote checks into `.factory/brief-check.sh`) |
+| See task types, split work & analyze DAG parallelism | `fac types`, `fac split [--graph|--check-batch] [--dir <dir>] [--json]` (loads project `.agents/skills/split-*/SKILL.md` notes, warns past 4 KB to promote checks into `.factory/brief-check.sh`; `--graph`/`--check-batch` flags dependency cycles, missing deps, hotspot contention and wave speedup) |
 | Share one machine fairly between projects | `fac dispatch join` in each project, then `fac dispatch on`; `fac dispatch status` shows live queues/quotas, `fac dispatch report --eff` prints the 7-day efficiency & cache baseline |
 | Have another AI check it | In the acceptance brief header write `角色：验收` and `作者工作树：<worktree>`, then `fac add <task>` |
 | Check a few lines changed after approval | Add `短验收：是` to the acceptance brief header, then `fac add <task>` |
@@ -321,7 +321,7 @@ Run `~/.claude/skills/factory/fac` or `~/.agents/skills/factory/fac` from your p
 | Give up on a remote copy that can't be pulled back | `fac health --drop <task> <worker>` |
 | See which planning steps are done | `fac stage` |
 | Check whether the goal is clear | `fac goal` |
-| Give the repository a checkup | `fac repo` |
+| Give the repository a checkup & coupling audit | `fac repo [--arch] [--json]` (`--arch` flags god-file hotspots, high-frequency co-change pairs and circular module imports) |
 | Check the pre-release trial | `fac trial` |
 | End-to-end full test with a test account | `fac fulltest [--ver <ver>] [--account <test account>]` (runs the project's test skill across the full flow and verifies four dimensions: reachable, usable, smooth, visual; enforced by `fac ready` before formal major releases) |
 | Capture UI screenshots and measurements for the evidence pack | `fac ui shots` captures every page, state and width from the page list (`ui.json`); `fac ui` lists all UI tools |

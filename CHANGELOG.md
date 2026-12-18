@@ -2,6 +2,15 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.0-beta.6 · 2026-12-18
+
+- **复盘分析与版本对比引擎（`A1`，PR #92）**：修复 `scripts/metrics.py` 与 `scripts/report.py` 将 `bypass.tsv` 中 `^条件` 兑现行混入绕闸的历史口径（拆分为 `bypass_true` 真绕闸与 `hold_resolved` 条件兑现）；升级至 `schema: 2`，整合缓存命中（`metrics-cache.jsonl`）、增量 CI/验收省时与熔断（`metrics-incremental.jsonl`）、动态健康分与有效并发、过程打分与园丁待拔根闭环以及可选本机 `<FAC_HOME>/pricing.json` 费用参考；`fac report` 新增 `--period`、`--ver`、`--compare prev|vA..vB`、`--md`、`--tz`，与看板保持 100% 同源数据契约。
+- **新一代五层决策交互看板 UI（`A2`，PR #94）**：将视图层独立抽离至 `scripts/board_ui.py`，基于 `schema: 2` 构建浅/深双主题五层决策看板（Sticky 顶栏时间窗/项目筛选/版本对比/导出复盘 `.md` 与 JSON → 5 张北极星 KPI 决策卡 → 实时告警横条、保留阈值机器池与在跑排队 → 纯 SVG 趋势与 6 桶失败浪费 → 12 列工人效能矩阵与项目明细）；新增与 `/` 同级鉴权的只读 `/api/data` 接口与防 `</script>` 注入的 `--out` 静态离线双模式（含 1d/7d/30d、按项目与版本对照）；同步修复 `scripts/ui/measure.js` 中既有 `related()` 祖先检测不对称导致假报重叠的根因。
+- **最大并行解耦工程体系（`PA1`～`PA3`，PR #92、PR #93）**：
+  - `PA1`：在 `references/plan/design.md`、`references/dispatch.md`、`assets/craft/code.md` 写入并行解耦四原则（Wave-0 契约先行、消灭热点神文件、垂直切片 + 末端薄接线、最小地盘）与 DAG 五步拆活法，补齐 `SKILL.md` 的 `fac report` 与 `fac split [--graph|--check-batch]` 独立命令行；
+  - `PA2`：`scripts/flow.py` 新增 `fac split --graph` / `--check-batch` / `--dir` / `--json`，直接复用 `pump.parse_brief` 与 `pump.scan_queue` 权威口径，自动检出环依赖/缺失依赖/头部写错（退出 2）、排除传递依赖的热点争抢文件榜、波次模拟/关键路径/并行加速比与热点剥离反事实提速建议；`scripts/fac` 为 `split)` 与 `repo)` 透传 `"$@"`；
+  - `PA3`：`scripts/repo-check.py` 新增 `fac repo --arch [--json]`，检出超大热点源码文件（排除注释有效代码行）、Git 高频共改耦合对与 Python/JS 跨模块循环依赖。
+
 ## 0.12.0-beta.5 · 2026-12-18
 
 - **账本规整与一键复盘（`fac report`，#87）**：规范 `cost.jsonl`（开工行明确 `rc=null`、结构化 `fail_kind`、落盘主机核数）与 `accepts.tsv`（带 `job` 与列数兜底）；新增 `fac report [--days N] [--project <名>] [--all] [--json]` 一键输出吞吐、一次通过率、失败分类、耗时分布与各工人表现；`fac board` 接入 `report.py` 统一数据口径；冷却时间跨天自动显示 `MM-DD HH:MM` 与原因；验收触发限流不再误记失败，归入 `环境失败` 自动换家。

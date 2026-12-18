@@ -296,14 +296,14 @@ npx github:DwDestiny/agent-factory
 | 想做什么 | 命令 |
 |---|---|
 | 看看现在怎么样 | `fac health`（一屏；`--holds` 展开条件，`--full` 全部细节，`--json` 给脚本） |
-| 看工厂现在怎么样（一页网页） | `fac board` 生成 `~/.config/factory/board/index.html`；`fac board --serve` 只监听 127.0.0.1（默认 8790），启动时会说该直接开还是走穿透。远程穿透由用户的智能体选 ssh -L 或已有隧道/反代；出公网先告知用户并必须加 `--key-file <文件>`（一行至少 24 个字符，权限 600），第一次开 `/?k=<钥匙>` 后认 cookie |
-| 一键复盘吞吐、返工与工人表现 | `fac report [--all] [--days N] [--project <名>] [--json]`（与 `fac board` 同源数据口径） |
+| 看工厂现在怎么样（一页网页） | `fac board` 生成 `~/.config/factory/board/index.html`（内置离线多窗口/分项目/版本对比交互）；`fac board --serve` 提供浅/深双主题五层决策看板与同级鉴权 `/api/data`（只监听 127.0.0.1，默认 8790），启动时会说该直接开还是走穿透。远程穿透由用户的智能体选 ssh -L 或已有隧道/反代；出公网先告知用户并必须加 `--key-file <文件>`（一行至少 24 个字符，权限 600），第一次开 `/?k=<钥匙>` 后认 cookie |
+| 一键复盘吞吐、返工与工人表现 | `fac report [--all] [--days N|--period day|week|month] [--project <名>] [--ver <版>] [--compare prev|vA..vB] [--md|--json] [--tz local|utc]`（`schema: 2`，与 `fac board` 同源数据口径） |
 | 开工流程，一条命令一次一步 | `fac start [--json] [--小活]`；缺什么停在第一步并说怎么过 |
 | 建目录，查缺什么 | `fac init` |
 | 开一条新分支 | `fac wt <名字>`，建在 `_tmp/wt-<名字>` |
 | 派人写 | 任务书开头几行写角色、时限（引擎默认不写，点名要带理由），`fac add <活名>` 放进队列（存在可执行 `.factory/brief-check.sh` 时自动先跑项目级硬检查；`fac run` 是旧写法，敲了也转进队列，退出 64） |
 | 等结果，空出位子自动派下一件 | `fac pump`；用 `fac hook install --target both` 装客户端 Stop 钩子，防有活在跑却漏挂监听（`fac hook status` 查监听与安装状态） |
-| 看活的类型表、怎么拆活 | `fac types`、`fac split`（自动读取项目 `.agents/skills/split-*/SKILL.md` 拆活要点，超 4 KB 提醒先升 `.factory/brief-check.sh` 再精简） |
+| 看活的类型表、怎么拆活与并行度分析 | `fac types`、`fac split [--graph|--check-batch] [--dir <目录>] [--json]`（自动读取项目 `.agents/skills/split-*/SKILL.md` 拆活要点，超 4 KB 提醒先升 `.factory/brief-check.sh`；`--graph`/`--check-batch` 检出环依赖、缺失依赖、热点争抢文件与波次加速比） |
 | 几个项目共用机器，按份额轮着派 | 各项目 `fac dispatch join`，再 `fac dispatch on`；`fac dispatch status` 看谁在跑、在排（在等什么）、在等额度（`--full` 全文，`--json` 给脚本）；`fac dispatch report --eff` 看 7 天效率与缓存基线 |
 | 换人验 | 验收任务书头部写 `角色：验收`、`作者工作树：<工作树>`，`fac add <活名>` |
 | 验过后又改了几行 | 验收任务书头部加一行 `短验收：是`，`fac add <活名>` |
@@ -313,7 +313,7 @@ npx github:DwDestiny/agent-factory
 | 远程那份拉不回来，不要了 | `fac health --drop <活名> <工人>` |
 | 看开工前几步走到哪了 | `fac stage` |
 | 查目标说清楚没有 | `fac goal` |
-| 给仓库做体检 | `fac repo` |
+| 给仓库做体检与架构耦合扫描 | `fac repo [--arch] [--json]`（`--arch` 扫超大热点文件、高频共改耦合对与跨模块循环依赖） |
 | 发版前体验过没过 | `fac trial` |
 | 正式大版本前用测试账户跑完整测试 | `fac fulltest [--ver <版>] [--account <测试账号>]`（调项目测试 skill 走遍全流程，机器核能通/能用/好用/好看四维；`fac ready` 正式大版本必查） |
 | 截界面图、量数，进证据包 | `fac ui shots` 按页面清单（`ui.json`）截各页、各状态、各宽度；`fac ui` 列出全部界面工具 |
