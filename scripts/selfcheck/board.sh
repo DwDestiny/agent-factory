@@ -1244,7 +1244,7 @@ const sandbox = { document, location: { search, pathname: "/static-a2.html" }, h
   setTimeout() { return 0; }, clearTimeout() {}, URLSearchParams, console };
 vm.createContext(sandbox);
 vm.runInContext(html.slice(jsStart + 8, jsEnd), sandbox, { filename: "board.js" });
-process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML, kpis: el("kpis-slot").innerHTML }));
+process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML, kpis: el("kpis-slot").innerHTML, compare: el("compare-panel").innerHTML }));
 JSF1
 F1_DOM_RC=1
 if [ -n "${CHROME_BIN:-$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)}" ]; then
@@ -1414,6 +1414,64 @@ elif [ "$r_py4" = 0 ] && command -v node >/dev/null 2>&1; then
 fi
 [ "$r_py4" = 0 ] && [ "$F4_RC" = 0 ]
 ok "F4 静态导出 >20 组合（5 项目×5 版本=25）：project_version_snapshots 稀疏预计算全部 25 个真实组合、每个组合等于该项目自己的数字而不是全局 15；选项目+版本不回退全局，没记录的 p_empty×v1 显示空态且不画全局 KPI（负向：任何组合回退全局或空态漏出全局数字就红）" $?
+
+# F5 回归：静态 --out 对 1/7/30 三个窗口都预计算 compare_prev（以及按项目的 project_compare_prev），与 /api/data?days=1|7|30&compare=prev 一致；
+# 选 ?days=1/30&compare=prev 时页面显示上期对照，不是空白。
+python3 - "$H" "$T" "$ANCHOR" <<'PYF5'
+import json, os, re, sys
+H, T, now = sys.argv[1], sys.argv[2], float(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board
+page, data = board.build_static_page(now=now)
+open(os.path.join(T, "f5-static.html"), "w", encoding="utf-8").write(page)
+m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', page, re.S)
+assert m, "没有内嵌 board-data"
+bd = json.loads(m.group(1))
+assert set(bd["compare_prev"].keys()) >= {"1", "7", "30"}, bd["compare_prev"].keys()
+for key, days in (("1", 1.0), ("7", 7.0), ("30", 30.0)):
+    api = board.api_payload(now=now, days=days, compare="prev")
+    assert isinstance(api.get("compare"), dict), (key, api.get("compare"))
+    assert bd["compare_prev"][key] == api["compare"], ("静态 compare_prev 与 API 不一致", key)
+for p in bd["project_names"]:
+    assert p in bd["project_compare_prev"], ("缺按项目上期对比", p)
+    for key, days in (("1", 1.0), ("7", 7.0), ("30", 30.0)):
+        api = board.api_payload(now=now, days=days, project=p, compare="prev")
+        assert bd["project_compare_prev"][p][key] == api["compare"], ("项目 compare_prev 与 API 不一致", p, key)
+print("F5_PAYLOAD_OK")
+PYF5
+r_py5=$?
+cat > "$T/f5_check.py" <<'PYF5C'
+import html as H, json, re, sys
+def load(path):
+    raw = open(path, encoding="utf-8").read().strip()
+    if raw.startswith("{"):
+        return json.loads(raw).get("compare") or ""
+    dom = raw.split("<script", 1)[0]
+    m = re.search(r'<section id="compare-panel"[^>]*>(.*?)</section>', dom, re.S)
+    return m.group(1) if m else ""
+def text_of(s):
+    return H.unescape(re.sub(r"<[^>]+>", " ", s))
+one = text_of(load(sys.argv[1]))
+thirty = text_of(load(sys.argv[2]))
+assert "前 1 天" in one and "本窗口" in one, ("1d 静态上期对比为空", one[:300])
+assert "前 30 天" in thirty and "本窗口" in thirty, ("30d 静态上期对比为空", thirty[:300])
+print("F5_RENDER_OK")
+PYF5C
+F5_CHROME="$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)"
+F5_RC=1
+if [ "$r_py5" = 0 ] && [ -n "$F5_CHROME" ]; then
+  "$F5_CHROME" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=5000 --dump-dom "file://$T/f5-static.html?days=1&compare=prev" > "$T/f5-d1.html" 2> "$T/f5-d1.err"; C1=$?
+  "$F5_CHROME" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=5000 --dump-dom "file://$T/f5-static.html?days=30&compare=prev" > "$T/f5-d30.html" 2> "$T/f5-d30.err"; C2=$?
+  if [ "$C1" = 0 ] && [ "$C2" = 0 ] && python3 "$T/f5_check.py" "$T/f5-d1.html" "$T/f5-d30.html" > "$T/f5-dom.out" 2>&1; then F5_RC=0; fi
+  [ "$F5_RC" = 0 ] || cat "$T/f5-dom.out" 2>/dev/null
+elif [ "$r_py5" = 0 ] && command -v node >/dev/null 2>&1; then
+  node "$T/f1_node.cjs" "$T/f5-static.html" "?days=1&compare=prev" > "$T/f5-d1.json" 2> "$T/f5-node.err"; N1=$?
+  node "$T/f1_node.cjs" "$T/f5-static.html" "?days=30&compare=prev" > "$T/f5-d30.json" 2>> "$T/f5-node.err"; N2=$?
+  if [ "$N1" = 0 ] && [ "$N2" = 0 ] && python3 "$T/f5_check.py" "$T/f5-d1.json" "$T/f5-d30.json" > "$T/f5-node.out" 2>&1; then F5_RC=0; fi
+  [ "$F5_RC" = 0 ] || cat "$T/f5-node.out" "$T/f5-node.err" 2>/dev/null
+fi
+[ "$r_py5" = 0 ] && [ "$F5_RC" = 0 ]
+ok "F5 静态 --out 三个窗口都预计算 compare_prev（与 /api/data?days=1|7|30&compare=prev 100% 一致，按项目也一致）；选 ?days=1 或 ?days=30 勾上期对比显示前 1 天/前 30 天对照（负向：只算 7d 导致上期为空就红）" $?
 
 # 真实浏览器无头量数（有 Chrome 且 Node 自带 WebSocket 时跑）：桌面 1440×900 与移动 390×844 零横向溢出、零控制台错误、零坏请求
 UI_NODE=""

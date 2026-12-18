@@ -1225,13 +1225,25 @@ def build_static_page(now=None):
         except Exception:
             pass
     prev_blocks = {}
-    for key, days in (("7", 7.0),):
+    for key, days in (("1", 1.0), ("7", 7.0), ("30", 30.0)):
         try:
             full = report_snapshot(roots=roots, days=days, now=now, compare="prev")
             if full.get("compare"):
                 prev_blocks[key] = full["compare"]
         except Exception:
             pass
+    project_prev = {}
+    for p in pnames:
+        blocks = {}
+        for key, days in (("1", 1.0), ("7", 7.0), ("30", 30.0)):
+            try:
+                full = report_snapshot(roots=roots, days=days, now=now, project=p, compare="prev")
+                if full.get("compare"):
+                    blocks[key] = full["compare"]
+            except Exception:
+                pass
+        if blocks:
+            project_prev[p] = blocks
     markdowns = {}
     for key, snap in snapshots.items():
         markdowns["all:" + key] = _markdown_of(snap)
@@ -1256,6 +1268,7 @@ def build_static_page(now=None):
         "snapshots": snapshots, "version_snapshots": vmap,
         "version_compares": vcompares, "project_snapshots": p_snaps,
         "project_version_snapshots": pv_snaps, "compare_prev": prev_blocks,
+        "project_compare_prev": project_prev,
         "markdowns": markdowns, "cache_modes": cache_modes, "live": live,
         "project_live": project_live, "empty_snapshot": report_snapshot(roots=[], days=30, now=now),
     }
