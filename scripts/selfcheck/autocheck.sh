@@ -247,7 +247,92 @@ def test_review():
         "主控手写的 review.md 没有被优先尊重：{} {}".format(plan["steps"]["审查"], rb[:160]))
 
 
-{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review}[MODE]()
+def test_summary():
+    r = repo("summary")
+    wt = wt_new(r, "s1")
+    names = ["f%02d.txt" % i for i in range(65)]   # 改动文件超过 60 个也要完整列出
+    for f in names:
+        write(wt, f, f)
+    sh("git", "add", "-A", cwd=wt)
+    sh(*GIT, "commit", "-qm", "many", cwd=wt)
+    write(r, "_tmp/factory/s1/brief.md",
+          "角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：s1\n## 判据\n"
+          "- A1 [测试] 跑一下 → 过\n- 判据补充：原样保留的一整行\n## 其余\n不相关正文\n")
+    out = os.path.join(r, "_tmp", "factory", "s1", "out-enga")
+    secret = "ghp_" + "A" * 36
+    write(out, "result.json", json.dumps({"v": 1, "job": "s1", "step": "build", "round": "", "commit": "x", "status": "PASS",
+                                          "items": [{"id": "A1", "status": "PASS", "got": "跑通"}],
+                                          "findings": [], "why": "摘要原因MARK " + secret, "notes": "备注MARK", "source": "form", "valid": True},
+                                         ensure_ascii=False))
+    write(out, "stdout.txt", "作者报告正文\n尾部MARK\n")
+    st = {"author_engine": {"s1": "zcode"}, "rounds": {}, "checks": {}}
+    pump.plan_checks(r, st, "s1", "s1", {"out": out}, wt)
+    for step in ("审查", "验收"):
+        b = read(r, ".factory/queue/s1-{}/brief.md".format(step))
+        chk("## 作者交付摘要（自动摘录，供远程沙箱直读）" in b, "{}任务书缺作者交付摘要小节".format(step))
+        chk("判定：PASS" in b and "摘要原因MARK" in b and "备注MARK" in b and "A1 PASS" in b,
+            "{}任务书摘要没带 result.json 的判定/摘要：{}".format(step, b[:600]))
+        chk(secret not in b and "[已脱敏]" in b, "{}任务书摘要泄漏密钥或没脱敏".format(step))
+        chk("作者报告在 {}。".format(out) in b, "{}任务书丢了作者报告在 <out> 提示".format(step))
+        chk("A1 [测试] 跑一下 → 过" in b and "- 判据补充：原样保留的一整行" in b and "不相关正文" not in b,
+            "{}任务书没有原样完整内嵌作者 ## 判据 节".format(step))
+        chk(all("- " + n in b for n in names), "{}任务书改动文件清单不完整（65 个文件有漏）".format(step))
+    # 没有 result.json：退到 stdout.txt 尾部去敏紧凑摘录，上限 1200 字符
+    clear_queue(r)
+    write(r, "_tmp/factory/s2/brief.md", "角色：作者\n资源：cpu=0.5 mem=1\n# 任务：s2\n## 判据\n- A1 [测试] 跑一下 → 过\n")
+    out2 = os.path.join(r, "_tmp", "factory", "s2", "out-enga")
+    write(out2, "stdout.txt", "开头\n" + "很长" * 1600 + " TAILMARK " + secret + "\n")
+    pump.plan_checks(r, {"author_engine": {"s2": "zcode"}, "rounds": {}, "checks": {}}, "s2", "s2", {"out": out2}, wt)
+    b2 = read(r, ".factory/queue/s2-审查/brief.md")
+    marker = "## 作者交付摘要（自动摘录，供远程沙箱直读）\n"
+    chk(marker in b2 and "TAILMARK" in b2 and secret not in b2 and "[已脱敏]" in b2,
+        "没有 result.json 时没从 stdout.txt 尾部摘录并脱敏")
+    seg = b2.split(marker, 1)[1].split("\n## ", 1)[0].strip("\n")
+    chk(len(seg) <= 1200, "作者交付摘要超过 1200 字符：{}".format(len(seg)))
+
+
+def test_tmo():
+    r = repo("tmo")
+    wt = wt_new(r, "m1")
+    commit(wt, "m1", "src/a.py", "def a(): return 2\n")
+    brief = "角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：tmo\n## 判据\n- A1 [测试] 跑一下 → 过\n"
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+
+    def header(step, text=brief):
+        b = pump.gen_brief(r, "tmo", step, text, ["src/a.py"], wt, "", False, accept=acc)
+        for line in b.splitlines():
+            if line.startswith("时限："):
+                return line
+        return ""
+
+    def clean():
+        p = os.path.join(r, ".factory", "config")
+        if os.path.exists(p):
+            os.remove(p)
+        os.environ.pop("FAC_ACCEPT_MIN_TMO", None)
+
+    clean()
+    old = os.environ.pop("FAC_ACCEPT_MIN_TMO", None)
+    try:
+        chk(header("验收") == "时限：45 分钟", "25 分钟作者任务书生成的验收任务书应自动抬到 45 分钟，实际 {}".format(header("验收")))
+        chk(header("审查") == "时限：25 分钟", "审查任务书应保持原规则照抄作者时限，实际 {}".format(header("审查")))
+        os.environ["FAC_ACCEPT_MIN_TMO"] = "60"
+        chk(header("验收") == "时限：60 分钟", "FAC_ACCEPT_MIN_TMO=60 应覆盖默认保底，实际 {}".format(header("验收")))
+        os.environ.pop("FAC_ACCEPT_MIN_TMO", None)
+        write(r, ".factory/config", "FAC_ACCEPT_MIN_TMO=50\n")
+        chk(header("验收") == "时限：50 分钟", "项目 .factory/config 的 FAC_ACCEPT_MIN_TMO=50 应生效，实际 {}".format(header("验收")))
+        clean()
+        long_brief = brief.replace("时限：25 分钟", "时限：90 分钟")
+        chk(header("验收", long_brief) == "时限：90 分钟", "作者时限更长时应取作者 90 分钟，实际 {}".format(header("验收", long_brief)))
+        os.environ["FAC_ACCEPT_MIN_TMO"] = "200"
+        chk(header("验收") == "时限：180 分钟", "FAC_ACCEPT_MIN_TMO=200 应遵守全局 180 分钟上限，实际 {}".format(header("验收")))
+    finally:
+        clean()
+        if old is not None:
+            os.environ["FAC_ACCEPT_MIN_TMO"] = old
+
+
+{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "tmo": test_tmo}[MODE]()
 print("ok " + MODE)
 PY
 ac_run() { python3 "$T/aclib/run.py" "$H" "$T" "$1" > "$T/ac-$1.out" 2>&1; local r=$?; [ $r = 0 ] || { echo "-- ac $1 --"; cat "$T/ac-$1.out"; }; return $r; }
@@ -255,7 +340,11 @@ ac_run focus; a=$?
 ac_run rounds; b=$?
 ac_run metrics; c=$?
 ac_run review; d=$?
+ac_run summary; e=$?
+ac_run tmo; f=$?
 ok "增量验收首轮聚焦（FAC_INCR_ACCEPT=auto 的非核心小改动）：列出「增量验收范围（仅单件首轮，合批/发版仍跑全量走查）」、规则∪作者 extra_features 命中条目、most_likely_to_break 高风险点、1 条相邻回归路径，并标明其余无关地图行本轮跳过；负向：FAC_INCR_ACCEPT=off 回到原全量验收文案、核心改动退回完整全量并写明原因" $a
 ok "返工验收分级：第 2 轮聚焦「上一轮失败/阻断项 ∪ 本轮新改动影响面」，第 3 轮自动扩回完整单件全量验收并明确标出原因" $b
 ok "单件验收收尾写入 _tmp/factory/metrics-incremental.jsonl：kind=accept、job、sha、mode、round、wall_s、result 齐全" $c
 ok "审满 2 轮后返工交活：plan_checks 将审查标 SKIP（已审满上限，由独立验收复验上一轮阻断项）不入队卡死，独立验收通过自动收束为可以合了；负向：未满 1 轮、FAC_EXTRA_REVIEW 设置、主控手写 review.md 均照常排审查且手写优先" $d
+ok "审查/验收任务书内嵌作者交付摘要（优先 result.json 判定/摘要，其次 stdout.txt 尾部去敏摘录≤1200 字符、走 safe_text 不含密钥），保留作者报告在 <out>，作者 ## 判据 与全部改动文件（65 个）完整内嵌" $e
+ok "自动生成的验收任务书时限保底 ≥45 分钟（作者 25 分钟→45、审查照旧 25；FAC_ACCEPT_MIN_TMO 环境变量 60 与项目 .factory/config 50 都能覆盖，作者 90→90，上限 180）" $f

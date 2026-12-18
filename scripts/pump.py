@@ -2305,6 +2305,22 @@ def accept_incr_off(root):
     return impact.off_like(impact.setting(root, "FAC_INCR_ACCEPT", "auto"))
 
 
+ACCEPT_MIN_TMO = 45   # 自动生成的单件验收任务书时限保底（分钟），FAC_ACCEPT_MIN_TMO 可改，最长 180
+
+
+def accept_min_tmo(root):
+    """自动生成的验收任务书最少给几分钟：项目 .factory/config 或环境变量 FAC_ACCEPT_MIN_TMO（缺省 45），
+    写坏、负数、0 都按缺省；上限遵守全局 180 分钟。"""
+    raw = (proj_config(root, "FAC_ACCEPT_MIN_TMO") or "").strip()
+    try:
+        v = int(raw) if raw else ACCEPT_MIN_TMO
+    except ValueError:
+        v = ACCEPT_MIN_TMO
+    if v <= 0:
+        v = ACCEPT_MIN_TMO
+    return min(v, 180)
+
+
 def accept_round_no(st, thing):
     """这件活现在是第几轮（从 1 起）：rounds 记的是已经判没过的轮数，加一就是这一轮。"""
     try:
@@ -2416,6 +2432,153 @@ def record_accept_metric(root, st, thing, job, info, status, plan=None):
     return row
 
 
+AUTHOR_SUMMARY_MAX = 1200   # 内嵌进审查/验收任务书的作者交付摘要上限（字符）
+
+
+def _redact_author_text(text):
+    """作者报告/结果表里抄给人看的摘录：先走 safe_text 去控制字符，再抹掉像密钥的片段。"""
+    s = placing.safe_text(text)
+    pats = []
+    try:
+        import leak
+        pats = [pat for name, pat in leak.PATTERNS if name == "密钥"]
+    except Exception:
+        pass
+    if not pats:
+        pats = [r"github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[abpr]-[0-9A-Za-z-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----",
+                r"(?i)\b(password|passwd|secret|token|api[_-]?key)\b\s*[:=]\s*\S{6,}"]
+    for pat in pats:
+        s = re.sub(pat, "[已脱敏]", s)
+    s = re.sub(r"(?i)(authorization\s*[:=]\s*|bearer\s+)[A-Za-z0-9._~+/=-]{6,}", r"\1[已脱敏]", s)
+    s = re.sub(r"://[^/\s@:]+:[^/\s@]+@", "://[已脱敏]@", s)
+    return s
+
+
+def _criteria_section(text):
+    """作者任务书里 ## 判据（## 完成判据 / ## 验收判据 也认）那一节的原文行：完整保留，不按编号格式筛。"""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    start = level = -1
+    for i, line in enumerate(lines):
+        m = re.match(r"^(#{1,4})\s*(?:(?:完成|验收)\s*)?判据\s*$", line.strip())
+        if m:
+            start, level = i, len(m.group(1))
+            break
+    if start < 0:
+        return []
+    sec = []
+    for line in lines[start + 1:]:
+        hm = re.match(r"^(#{1,6})\s+\S", line.strip())
+        if hm and len(hm.group(1)) <= level:
+            break
+        sec.append(line.rstrip())
+    while sec and not sec[0].strip():
+        sec.pop(0)
+    while sec and not sec[-1].strip():
+        sec.pop()
+    return sec
+
+
+def _result_summary_text(res):
+    """把作者输出目录里的 result.json 压成给人看的判定与摘要。"""
+    bits = []
+    status = res.get("status") if isinstance(res.get("status"), str) else ""
+    source = res.get("source") if isinstance(res.get("source"), str) else ""
+    head = "判定：{}".format(status or "（没写）")
+    if source:
+        head += "（来源：{}）".format(source)
+    if res.get("valid") is False:
+        head += "；有效：否"
+    bits.append(head)
+    why = res.get("why")
+    if isinstance(why, str) and why.strip():
+        bits.append("原因：" + compact(why, 240))
+    notes = res.get("notes")
+    if isinstance(notes, str) and notes.strip():
+        bits.append("备注：" + compact(notes, 160))
+    items = res.get("items")
+    if isinstance(items, list) and items:
+        rows = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            got = it.get("got") or it.get("where") or ""
+            row = "{} {}".format(it.get("id") or "?", it.get("status") or "?")
+            if str(got).strip():
+                row += "（{}）".format(compact(str(got), 80))
+            rows.append(row)
+        if rows:
+            bits.append("判据：" + "；".join(rows[:20]))
+    findings = res.get("findings")
+    if isinstance(findings, list) and findings:
+        rows = []
+        for f in findings:
+            if not isinstance(f, dict):
+                continue
+            row = "{}（{}/{}）{}".format(f.get("id") or "?", f.get("severity") or "", f.get("category") or "",
+                                           compact(str(f.get("what") or ""), 120))
+            if f.get("where"):
+                row += " @{}".format(compact(str(f.get("where")), 60))
+            if f.get("expect"):
+                row += " → 应该：{}".format(compact(str(f.get("expect")), 80))
+            rows.append(row)
+        if rows:
+            bits.append("问题：" + "；".join(rows[:8]))
+    errs = res.get("errors")
+    if isinstance(errs, list) and errs:
+        bits.append("表格错误：" + "；".join(compact(str(x), 100) for x in errs[:5]))
+    return "\n".join(bits)
+
+
+def _abs_out(root, p):
+    if not p:
+        return ""
+    return p if os.path.isabs(p) else os.path.join(root, p)
+
+
+def author_summary(root, out, wt):
+    """作者工作树/输出目录里最新的有效摘要：优先 result.json 的判定与摘要，其次 stdout.txt 尾部去敏摘录；
+    上限 AUTHOR_SUMMARY_MAX 字符，走 safe_text 并抹掉密钥。"""
+    outd = _abs_out(root, out)
+    dirs = []
+    if outd:
+        dirs.append(outd)
+    if wt and os.path.isdir(wt):
+        dirs.append(os.path.join(wt, "_tmp", "evidence"))
+    results = []
+    stdouts = []
+    for d in dirs:
+        rp = os.path.join(d, "result.json")
+        if os.path.isfile(rp):
+            data, err = forms.load_json_file(rp)
+            if not err and isinstance(data, dict):
+                try:
+                    mt = os.path.getmtime(rp)
+                except OSError:
+                    mt = 0
+                results.append((mt, rp, data))
+        sp = os.path.join(d, "stdout.txt")
+        if os.path.isfile(sp):
+            try:
+                mt = os.path.getmtime(sp)
+            except OSError:
+                mt = 0
+            stdouts.append((mt, sp))
+    if results:
+        results.sort(key=lambda x: x[0], reverse=True)
+        _mt, _path, data = results[0]
+        text = "### 作者结果表（result.json）\n" + _result_summary_text(data)
+        text = _redact_author_text(text)
+        return text[:AUTHOR_SUMMARY_MAX]
+    if stdouts:
+        stdouts.sort(key=lambda x: x[0], reverse=True)
+        _mt, path = stdouts[0]
+        head = "### 作者报告（stdout.txt 尾部摘录）\n"
+        budget = max(1, AUTHOR_SUMMARY_MAX - len(head))
+        body = " ".join(_redact_author_text(read_text(path)).split())[-budget:]
+        return (head + body)[:AUTHOR_SUMMARY_MAX]
+    return "（没找到作者结果表 result.json 或 stdout.txt；请按下方判据和改动文件核对）"
+
+
 def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=1, prev_failed=None, accept=None):
     """工厂生成的审查、验收、走查任务书：头部照作者任务书的资源和时限，正文是作者任务书的判据、功能地图碰到的行、改动文件。
     和主控手写的任务书一样过得了 fac add / fac accept 的闸：需要：二选一、照样要能用的、改动作者、作者工作树都在。
@@ -2433,11 +2596,21 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
              "资源：" + (head_value(brief, "资源") or "cpu=0.5 mem=1")]
     if judge:
         lines.append("需要：" + ("界面验收" if step == "走查" or ui else "无界面"))
-    lines += ["时限：" + (head_value(brief, "时限") or "30 分钟"), "", "# {}：{}".format(step, thing),
+    tmo_val = head_value(brief, "时限") or "30 分钟"
+    if step == "验收":   # 作者任务书给得短（如 25 分钟）不能照抄：自动生成的多片自检验收兜底不少于 FAC_ACCEPT_MIN_TMO（缺省 45 分钟）
+        auth_min = (brief_minutes(brief) if brief else None) or 30
+        tmo_val = "{} 分钟".format(min(180, max(auth_min, accept_min_tmo(root))))
+    lines += ["时限：" + tmo_val, "", "# {}：{}".format(step, thing),
               "验的是 {} 这一轮的改动，在 {} 上（分支 factory/{}）。作者报告在 {}。作者自己交的 PASS 只说明可以送检，不抵这一道。".format(
                   thing, os.path.relpath(wt, root), thing, out or "（没有 out 目录）"), "", "## 判据"]
-    lines += ["- {} [{}] {} → {}".format(c["id"], c["kind"], c["how"], c["expect"]) for c in crits] or [
-        "- A1 [人看] 照作者任务书要做的事，在 {} 上逐条用一遍 → 任务书写的每条期望都看到了".format(os.path.relpath(wt, root))]
+    crit_lines = _criteria_section(brief) if brief else []
+    if crit_lines:
+        lines += crit_lines
+    else:
+        lines += ["- {} [{}] {} → {}".format(c["id"], c["kind"], c["how"], c["expect"]) for c in crits] or [
+            "- A1 [人看] 照作者任务书要做的事，在 {} 上逐条用一遍 → 任务书写的每条期望都看到了".format(os.path.relpath(wt, root))]
+    if step in ("审查", "验收", "走查"):
+        lines += ["", "## 作者交付摘要（自动摘录，供远程沙箱直读）", author_summary(root, out, wt)]
     incr_accept = bool(step == "验收" and acc and acc.get("mode") == "incremental")
     if incr_accept:
         ip = acc.get("plan") or {}
@@ -2465,7 +2638,7 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
     lines += ["", "## 功能地图碰到的行"] + (["- " + x for x in maps] or ["- 这一轮的改动没碰到功能地图"])
     if incr_accept:
         lines += ["- 其余无关地图行本轮单件跳过，合批/发版全量走查兜底"]
-    lines += ["", "## 改了哪些文件"] + (["- " + f for f in files[:60]] or ["- 没取到（按 origin/主线到 HEAD 的差）"])
+    lines += ["", "## 改了哪些文件"] + (["- " + f for f in files] or ["- 没取到（按 origin/主线到 HEAD 的差）"])
     if judge:
         lines += ["", "## 照样要能用的", "没有收紧：作者没说要收紧什么。逐条对功能地图核，有收紧的写进问题里"]
     return "\n".join(lines) + "\n"
