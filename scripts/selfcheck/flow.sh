@@ -513,4 +513,24 @@ PYF20B
 colonjson=$?
 has "$lateout" '依赖写错：ghost' && has "$colonout" '全角冒号' && ! has "$colonout" 'Traceback' && [ "$laterc" = 2 ] && [ "$latejrc" = 2 ] && [ "$latejson" = 0 ] && [ "$colonrc" = 2 ] && [ "$colonjrc" = 2 ] && [ "$colonjson" = 0 ]; ok "DAG·F1 换层复用 pump.parse_brief：标题/空行后的依赖：ghost 读到并拦缺失依赖，依赖: j1 报头部全角冒号错误，--check-batch 均退 2" $?
 
+# f21. F2 回归：split 默认扫描 inflight 只跳过 kind=ci 或真的找不到任务书的项；不按活名后缀 -ci/-审查/-验收/-走查 误杀作者活，
+#      _tmp/factory/legit-ci/brief.md（角色：作者）照常计入 jobs；检查类角色按 brief 的 role 排除（负向核对：按名字后缀跳过 legit-ci 或把无 brief 的 a-ci 算进去，红）
+rm -rf .factory/queue .factory/pump _tmp/factory/legit-ci _tmp/factory/real-review
+mkdir -p .factory/pump _tmp/factory/legit-ci _tmp/factory/real-review
+printf '角色：作者\n类型：主活\n地盘：f21/legit/**\n预估：25 分 100 行\n# legit-ci\n' > _tmp/factory/legit-ci/brief.md
+printf '角色：审查\n类型：单件验收\n地盘：f21/review/**\n预估：15 分 50 行\n# real-review\n' > _tmp/factory/real-review/brief.md
+python3 -c 'import json; json.dump({"inflight": {"a-ci": {"role": "CI"}, "legit-ci": {"role": "作者"}, "real-review": {"role": "审查"}}}, open(".factory/pump/state.json", "w"))'
+bash "$F" split --graph --json > "$T/dag-f21.json" 2>&1; f21rc=$?
+python3 - "$T/dag-f21.json" <<'PYF21' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = [j["name"] for j in d.get("jobs") or []]
+assert names == ["legit-ci"], names
+assert d.get("total_min") == 25, d.get("total_min")
+assert d.get("max_width") == 1, d.get("max_width")
+PYF21
+f21py=$?
+[ "$f21rc" = 0 ] && [ "$f21py" = 0 ]; ok "DAG·F2 默认扫描 inflight 只跳过 kind=ci 或无任务书的项；有真实 brief（角色：作者）的 legit-ci 照常计入 jobs，不按 -ci 后缀误杀，审查角色按 brief role 排除" $?
+rm -rf _tmp/factory/legit-ci _tmp/factory/real-review .factory/pump/state.json
+
 clnflow

@@ -642,10 +642,13 @@ def _scan_dag_default(root):
         inflight = {}
     seen = {n for n, _b in out}
     for job in sorted(inflight):
-        if job in seen or job.endswith(("-ci", "-审查", "-验收", "-走查")):
+        if job in seen:
             continue
         info = inflight.get(job)
-        cands = [os.path.join(root, "_tmp", "factory", job, "brief.md")]
+        if isinstance(info, dict) and info.get("kind") == "ci":
+            continue
+        cands = [os.path.join(root, "_tmp", "factory", job, "brief.md"),
+                 os.path.join(root, ".factory", "queue", job, "brief.md")]
         if isinstance(info, dict):
             bp = info.get("brief")
             if isinstance(bp, str) and bp:
@@ -657,6 +660,8 @@ def _scan_dag_default(root):
                 break
         if not found:
             continue
+        if _dag_role_of(found) in ("审查", "验收", "走查"):
+            continue   # 检查类角色按任务书里的角色排除，不凭活名后缀误杀作者活
         out.append((job, found))
     return out
 
