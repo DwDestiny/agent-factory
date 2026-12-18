@@ -1415,3 +1415,41 @@ PY20
 )"; a=$?
 has "$off20" 'on 0 6 3 True True' && has "$off20" 'off 0 6 6 False 6 False 6 False 6 True'; b=$?
 [ "$a$b" = 00 ]; ok "动态健康评分总开关一致：FAC_DYN_PICK=off 时 CLI/report/detail 都 throttled=False、effective_cap=base_cap，和 effective_cap() 同口径；HEALTH_DEMOTE_DIFF 共享常量 $a$b" $?
+
+# 21. 动态并发全路径统一：min(static_cap, health_score.effective_cap) 在 select_engine、unavailable_reasons、
+#     fac next 点名预检和“只有那家能做”的 pinned_wait 都生效，不再只在自动选人处过滤
+#     （负向核对：点名预检只看 placing.cap_full_engines 静态上限，h1 静态 cap=2 在跑 1 件会照派 h1，红；
+#      pinned_wait 不传动态 capped，只有那家能做的预览照打 h1 退 0，红）
+DR21="$T/dynpath"; DH21="$T/dynpathhf"; mkdir -p "$DR21/_tmp/factory/jnamed" "$DR21/_tmp/factory/jonly" "$DH21"
+FAC_HOME="$DH21" FAC_ENGINES='h1 h2' FAC_CAP_H1=2 python3 - "$H" "$DR21" <<'PY21' > "$T/dynpath.out" 2>&1
+import json, os, subprocess, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import placing, quota
+root = sys.argv[2]; now = time.time(); fd = os.path.join(root, "_tmp", "factory")
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+with open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8") as f:
+    for i in range(2):
+        f.write(json.dumps({"t": iso(now - 100 + i), "job": "d%d" % i, "engine": "h1", "role": "作者",
+                            "rc": 1, "fail_kind": "quota", "br": "db%d" % i}) + "\n")
+for job, reason in (("jnamed", "用户点名"), ("jonly", "只有那家能做")):
+    open(os.path.join(fd, job, "brief.md"), "w", encoding="utf-8").write(
+        "角色：调研\n引擎：h1 %s\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n" % reason)
+pid = os.getpid()
+row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": pid, "proc_start": placing.process_start(pid),
+       "ts": time.time(), "remote_pid": "", "job": "blk21", "engine": "h1", "role": "作者",
+       "project": os.path.basename(root), "place": "本机", "place_type": "local", "conn": "", "group": ""}
+with placing.lease_lock():
+    placing.write_lease(row)
+r = quota.select_engine(root, "调研")
+ur = quota.unavailable_reasons(root, role="调研")
+print("sel", r.get("engine"), "capped", any(x["engine"] == "h1" and x["kind"] == "capped" for x in ur["items"]))
+env = dict(os.environ)
+base = [sys.executable, os.path.join(sys.argv[1], "scripts", "quota.py"), "next", "--root", root, "--role", "调研"]
+p = subprocess.run(base + ["--job", "jnamed"], capture_output=True, text=True, env=env)
+print("named", p.returncode, (p.stdout.strip().split() or [""])[0])
+p2 = subprocess.run(base + ["--job", "jonly"], capture_output=True, text=True, env=env)
+print("pinned", p2.returncode, p2.stdout.strip() == "", "动态并发上限" in p2.stderr)
+PY21
+a=$?
+has "$(cat "$T/dynpath.out")" 'sel h2 capped True' && has "$(cat "$T/dynpath.out")" 'named 0 h2' && has "$(cat "$T/dynpath.out")" 'pinned 2 True True'; b=$?
+[ "$a$b" = 00 ] || { echo "--动态并发--"; tail -12 "$T/dynpath.out"; }
+[ "$a$b" = 00 ]; ok "动态并发全路径：静态 cap=2、跑 1 件但限流后有效 cap 缩到 1 时，select_engine/unavailable_reasons/fac next 点名预检与 pinned_wait 都按 min(static_cap, effective_cap) 挡住 h1 $a$b" $?

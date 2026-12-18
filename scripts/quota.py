@@ -672,15 +672,22 @@ def _dyn_caps(root, now=None, engines=None, snapshot=None):
             eff = health_score.effective_cap(g, base, root=root, now=now, snapshot=snap)
             if eff is None:
                 continue
+            # 统一口径：动态并发上限永远不超过静态基础上限（min(static_cap, effective_cap)）
+            try:
+                eff = int(eff)
+                if base is not None:
+                    eff = min(int(base), eff)
+            except (TypeError, ValueError):
+                continue
             try:
                 running = placing.cap_count(g, leases)
             except Exception:
                 running = 0
-            if running >= int(eff):
-                why = "最近频繁限流，动态并发上限暂缩至 {}（在跑 {} 件）".format(int(eff), running)
+            if running >= eff:
+                why = "最近频繁限流，动态并发上限暂缩至 {}（在跑 {} 件）".format(eff, running)
                 if g not in capped:
                     capped.append(g)
-                if base is None or int(eff) < int(base):
+                if base is None or eff < int(base):
                     reasons[g] = why
     except Exception:
         pass
@@ -708,12 +715,16 @@ def only_that(reason):
 
 
 def pinned_wait(root, role, engine, reason, now=None):
-    """任务书点名“只有那家能做”的这一家现在要不要留着等它：到 95% 或真在歇才等，返回 (话, 恢复时刻)；
-    不用等（或没点名单家）返回 ("", 0)。fac next --job 的预览和泵派工前（pump.dispatch_one）都问这一处，两边说的才一样。"""
+    """任务书点名“只有那家能做”的这一家现在要不要留着等它：到 95%、真在歇、或并发满了（含动态收缩）才等，
+    返回 (话, 恢复时刻)；不用等（或没点名单家）返回 ("", 0)。fac next --job 的预览和泵派工前（pump.dispatch_one）
+    都问这一处，两边说的才一样。"""
     if not engine or not only_that(reason):
         return "", 0
-    line, kind, until = engine_block_line(root, engine, role=role, priority=True, now=now)
-    if kind in ("quota95", "cooling") and line:
+    now = time.time() if now is None else now
+    capped, capped_why = _dyn_caps(root, now=now, engines=list_engines())
+    line, kind, until = engine_block_line(root, engine, role=role, priority=True, capped=capped,
+                                          capped_why=capped_why, now=now)
+    if kind in ("quota95", "cooling", "capped") and line:
         return line, until
     return "", 0
 
@@ -1766,12 +1777,9 @@ def main(argv):
         no_fb = args.no_fallback
         if named and reason.strip() and named_ok:
             now = time.time()
-            try:
-                capped = placing.cap_full_engines()
-            except Exception:
-                capped = []
+            capped, capped_why = _dyn_caps(args.root, now=now, engines=list_engines())
             line, kind, _until = engine_block_line(args.root, named, role=args.role, priority=prio,
-                                                   author_fams=authfams, capped=capped, now=now)
+                                                   author_fams=authfams, capped=capped, capped_why=capped_why, now=now)
             hard = bool(line) and kind not in ("near", "quota85")
             bal = {"engine": named, "note": "", "why": ""}
             if not rework_return_reason(reason):
