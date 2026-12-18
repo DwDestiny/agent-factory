@@ -33,7 +33,7 @@ selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
 types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
-report) exec python3 "$HERE/report.py" "${@:2}";;   # 一键复盘：scripts/report.py（默认当前项目近 7 天；--all/--project/--json/--root）
+report) exec python3 "$HERE/report.py" "${@:2}";;   # 一键复盘：scripts/report.py（默认当前项目近 7 天；--all/--project/--days/--period/--ver/--compare/--md/--tz/--json/--root）
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
 hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
 ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增子命令不用改这里

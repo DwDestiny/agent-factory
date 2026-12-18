@@ -873,7 +873,7 @@ ov = rep["overview"]
 assert ov["total"] == 7 and ov["done"] == 2 and ov["completion_rate"] == 28.6, ov
 assert ov["fail_kinds"] == {"quota": 1, "engine_fault": 1, "timeout": 1, "stopped": 0, "env": 1, "worker": 1}, ov["fail_kinds"]
 assert ov["merged"] == 3 and ov["bypass"] == 1, (ov["merged"], ov["bypass"])
-assert ov["first_pass"] == {"n": 7, "passed": 4, "pct": 57.1}, ov["first_pass"]
+assert ov["first_pass"] == {"n": 7, "passed": 4, "pct": 57.1, "rework_rounds": 4}, ov["first_pass"]
 eng = {e["engine"]: e for e in rep["engines"]}
 assert (eng["enga"]["total"], eng["enga"]["done"], eng["enga"]["timeout"], eng["enga"]["median_s"]) == (3, 2, 1, 60.0), eng["enga"]
 assert eng["enga"]["first_pass"] == {"n": 3, "passed": 1, "pct": 33.3}, eng["enga"]["first_pass"]
