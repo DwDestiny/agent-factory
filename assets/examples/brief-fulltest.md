@@ -34,12 +34,13 @@
 VERIFIED
 轮次：<照抄任务书头部/动态段 fac 写的“轮次：r...”那一行，跑 fac run 后在本任务书 brief.run.md 的「这一轮的身份」里>
 体检：0
+测试账户：<实际使用的测试账户>
 能通：过 + 证据/说明
 能用：过 + 证据/说明
 好用：过 + 证据/说明
 好看：过 + 证据/说明
 ```
-四维缺任何一维或任一维写“不过”，即使首行写了 VERIFIED 也会被降级；体检退出码必须是 0；轮次必须匹配这一轮；至少留一份非空证据（verdict、load.txt、must-real.txt 不算证据）。核验命令：`fac fulltest check _tmp/evidence --round <令牌> --record`。
+四维缺任何一维或任一维写“不过”，即使首行写了 VERIFIED 也会被降级；体检退出码必须是 0；轮次必须匹配这一轮；至少留一份非空证据（verdict、load.txt、must-real.txt 不算证据）。有界面项目（非 FAC_UI=no）必须写清 `测试账户：<实际使用的测试账户>`，空值或 `<...>` 占位不算有效账户。核验命令：`fac fulltest check _tmp/evidence --round <令牌> --account <账号> --ver <版本> --engine <引擎> --record`。
 
 ## 照样要能用的
 没有收紧

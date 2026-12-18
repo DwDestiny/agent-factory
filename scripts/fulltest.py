@@ -155,6 +155,15 @@ def resolve_account(root, explicit):
     return a
 
 
+def valid_account(a):
+    a = (a or "").strip()
+    if not a:
+        return False
+    if re.match(r"^<.*>$", a):
+        return False
+    return True
+
+
 def fail_text(title, details):
     lines = [title] + ["  " + d for d in details]
     return "\n".join(lines)
@@ -350,14 +359,30 @@ def evidence_count(ev):
     return n
 
 
-def check_verdict(ev, round_tok):
+def check_account(explicit_account, verdict_account, fallback_account):
+    a = (explicit_account or "").strip()
+    if not a:
+        a = (verdict_account or "").strip()
+    if not a:
+        a = (fallback_account or "").strip()
+    return a
+
+
+def check_verdict(ev, round_tok, explicit_account="", fallback_account="", require_account=False):
+    acct0 = check_account(explicit_account, None, fallback_account)
     if not os.path.isdir(ev):
-        return {"verdict": "INCONCLUSIVE", "raw": "", "dims": {d: "缺" for d in DIMS}, "why": "证据目录不存在：%s" % ev,
-                "evidence": 0, "token_ok": False, "check_ok": False, "vf": ""}
+        why = "证据目录不存在：%s" % ev
+        if require_account and not valid_account(acct0):
+            why += "；有界面项目缺有效测试账户"
+        return {"verdict": "INCONCLUSIVE", "raw": "", "dims": {d: "缺" for d in DIMS}, "why": why,
+                "evidence": 0, "token_ok": False, "check_ok": False, "vf": "", "account": acct0}
     vf = find_verdict(ev)
     if not vf:
-        return {"verdict": "INCONCLUSIVE", "raw": "", "dims": {d: "缺" for d in DIMS}, "why": "证据目录里没有 verdict（verdict、verdict.txt、verdict.md 都没有）",
-                "evidence": evidence_count(ev), "token_ok": False, "check_ok": False, "vf": ""}
+        why = "证据目录里没有 verdict（verdict、verdict.txt、verdict.md 都没有）"
+        if require_account and not valid_account(acct0):
+            why += "；有界面项目缺有效测试账户"
+        return {"verdict": "INCONCLUSIVE", "raw": "", "dims": {d: "缺" for d in DIMS}, "why": why,
+                "evidence": evidence_count(ev), "token_ok": False, "check_ok": False, "vf": "", "account": acct0}
     text = read_text(vf)
     lines = text.splitlines()
     first = lines[0].lstrip("\ufeff").strip() if lines else ""
@@ -365,6 +390,7 @@ def check_verdict(ev, round_tok):
     ev_n = evidence_count(ev)
     tok = field_value(text, "轮次")
     ck = field_value(text, "体检")
+    account = check_account(explicit_account, field_value(text, "测试账户"), fallback_account)
     token_ok = bool(round_tok) and tok == round_tok
     check_ok = (ck == "0")
     missing = [d for d in DIMS if dims[d] in ("缺", "无效")]
@@ -382,6 +408,10 @@ def check_verdict(ev, round_tok):
         reasons.append("四维缺 %s" % "、".join(missing))
     if failed:
         reasons.append("四维不过：%s" % "、".join(failed))
+    if require_account and not valid_account(account):
+        reasons.append("有界面项目缺有效测试账户：%s" % (account or "没写（--account、verdict 的 测试账户： 或 FAC_TEST_ACCOUNT）"))
+    elif account and re.match(r"^<.*>$", account):
+        reasons.append("测试账户是占位符：%s" % account)
     # 取最差的结论：NOT_VERIFIED > INCONCLUSIVE > VERIFIED，且任何硬条件不满足都不能是 VERIFIED
     if first == "NOT_VERIFIED" or failed:
         v = "NOT_VERIFIED"
@@ -393,7 +423,7 @@ def check_verdict(ev, round_tok):
         v = "NOT_VERIFIED"
     why = "；".join(reasons)
     return {"verdict": v, "raw": first, "dims": dims, "notes": notes, "why": why, "evidence": ev_n,
-            "token_ok": token_ok, "check_ok": check_ok, "vf": vf}
+            "token_ok": token_ok, "check_ok": check_ok, "vf": vf, "account": account}
 
 
 def read_tsv(root):
@@ -431,10 +461,11 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record):
     if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
         ev = os.path.join(root, ev)
     ev = os.path.abspath(ev)
-    res = check_verdict(ev, round_tok)
+    ui, _ui_declared = resolve_ui(root)
+    res = check_verdict(ev, round_tok, account or "", config_value(root, "FAC_TEST_ACCOUNT"), ui)
     sha = (sha or "").strip() or git_head(root)
     ver = (ver or "").strip() or current_version(root)
-    account = (account or "").strip() or config_value(root, "FAC_TEST_ACCOUNT")
+    account = res.get("account", "")
     engine = (engine or "").strip()
     dims_str = format_dims(res["dims"])
     print("完整测试核验：%s" % res["verdict"])
@@ -494,7 +525,7 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
     if row:
         dims_raw = row["dims"]
         allok, dims = dims_all_pass(dims_raw)
-        passed = row["verdict"] == "VERIFIED" and allok
+        passed = row["verdict"] == "VERIFIED" and allok and valid_account(row["account"])
     data = {
         "passed": bool(passed), "ok": bool(passed), "verified": bool(passed),
         "verdict": row["verdict"] if row else "",
@@ -534,6 +565,8 @@ def cmd_gate(root, sha):
         return 1, "最近一条记录是 %s（%s），不是 VERIFIED" % (last["verdict"], last["dims"] or "四维缺")
     if not allok:
         return 1, "四维没有全过：%s" % format_dims(d)
+    if not valid_account(last["account"]):
+        return 1, "最近一条记录没写有效测试账户：%s" % (last["account"] or "空")
     return 0, ""
 
 

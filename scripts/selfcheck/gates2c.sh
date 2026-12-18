@@ -386,3 +386,72 @@ git worktree remove --force "$FTW" >/dev/null 2>&1; git branch -qD wt-ft-lt >/de
 [ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F4 a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; printf '%s\n' "$(cat "$T/o" 2>/dev/null)" "$(cat "$T/o2" 2>/dev/null)" "$(cat "$T/o3" 2>/dev/null)"; cat "$T/wt-status.json" 2>/dev/null; }
 ok "完整测试 F4：linked worktree 执行 fac fulltest/check --record/status 与主检出共用同一份任务书目录和 fulltest.tsv，fac ready 也认" $r
+
+
+# 16. 返工回归 F5：有界面项目缺有效测试账户（空值/<...> 占位）拒收 VERIFIED；支持 --account、verdict 的 测试账户： 行、FAC_TEST_ACCOUNT；gate/status 核账户非空
+F5A="$T/ft-f5a"; mkdir -p "$F5A"; echo 证据 > "$F5A/1.txt"
+cat > "$F5A/verdict" <<'E'
+VERIFIED
+轮次：tok-f5a
+体检：0
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o="$(FAC_TEST_ACCOUNT= bash "$F" fulltest check "$F5A" --round tok-f5a --ver 2.0.0 2>&1)"; ft_a=$?
+has "$o" '测试账户' && ! has "$o" '完整测试核验：VERIFIED'; ft_b=$?
+F5B="$T/ft-f5b"; mkdir -p "$F5B"; echo 证据 > "$F5B/1.txt"
+cat > "$F5B/verdict" <<'E'
+VERIFIED
+轮次：tok-f5b
+体检：0
+测试账户：<实际使用的测试账户>
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o="$(FAC_TEST_ACCOUNT= bash "$F" fulltest check "$F5B" --round tok-f5b --ver 2.0.0 2>&1)"; ft_c=$?
+has "$o" '测试账户' && ! has "$o" '完整测试核验：VERIFIED'; ft_d=$?
+F5C="$T/ft-f5c"; mkdir -p "$F5C"; echo 证据 > "$F5C/1.txt"
+cat > "$F5C/verdict" <<'E'
+VERIFIED
+轮次：tok-f5c
+体检：0
+测试账户：verdict-acct@example.invalid
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o="$(FAC_TEST_ACCOUNT= bash "$F" fulltest check "$F5C" --round tok-f5c --ver 2.0.0 2>&1)"; ft_e=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '测试账号：verdict-acct@example.invalid'; ft_f=$?
+F5D="$T/ft-f5d"; mkdir -p "$F5D"; echo 证据 > "$F5D/1.txt"
+cat > "$F5D/verdict" <<'E'
+VERIFIED
+轮次：tok-f5d
+体检：0
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o="$(FAC_TEST_ACCOUNT=env-acct@example.invalid bash "$F" fulltest check "$F5D" --round tok-f5d --ver 2.0.0 2>&1)"; ft_g=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '测试账号：env-acct@example.invalid'; ft_h=$?
+cp _tmp/factory/fulltest.tsv "$T/ft-tsv.bak"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED '能通=过;能用=过;好用=过;好看=过' "$F5C" >> _tmp/factory/fulltest.tsv
+o="$(bash "$F" fulltest gate --sha "$H2" 2>&1)"; ft_i=$?
+has "$o" '测试账户'; ft_j=$?
+bash "$F" fulltest status --sha "$H2" --json >"$T/f5-status.json" 2>&1; ft_k=$?
+python3 - "$T/f5-status.json" <<'PYF5'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["passed"] is False, d
+PYF5
+ft_l=$?
+cp "$T/ft-tsv.bak" _tmp/factory/fulltest.tsv
+bash "$F" fulltest gate --sha "$H2" >/dev/null 2>&1; ft_m=$?
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" -ne 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ] && [ "$ft_i" -ne 0 ] && [ "$ft_j" = 0 ] && [ "$ft_k" -ne 0 ] && [ "$ft_l" = 0 ] && [ "$ft_m" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h i=$ft_i j=$ft_j k=$ft_k l=$ft_l m=$ft_m--"; printf '%s\n' "$o"; cat "$T/f5-status.json" 2>/dev/null; }
+ok "完整测试 F5：有界面项目缺账户或 <...> 占位拒收 VERIFIED，--account/verdict 行/FAC_TEST_ACCOUNT 都能读；记录 account 为空时 gate 和 status 也拦" $r
