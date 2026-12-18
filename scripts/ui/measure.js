@@ -84,7 +84,7 @@
       }
     })(doc.body, false);
     const byEl = new Map(els.map((e) => [e.el, e]));
-    const related = (a, b) => { for (; a; a = a.parentNode) if (a === b) return true; for (; b; b = b.parentNode) if (a === b) return true; return false; };
+    const related = (a, b) => { const a0 = a; for (; a; a = a.parentNode) if (a === b) return true; for (; b; b = b.parentNode) if (b === a0) return true; return false; };
     const isClick = (el) => { const t = tag(el); return (t === "A" && el.hasAttribute("href")) || t === "BUTTON" || t === "INPUT" || t === "SELECT" || t === "TEXTAREA" || t === "LABEL" || t === "SUMMARY"
       || attr(el, "role") === "button" || el.hasAttribute("onclick") || (el.hasAttribute("tabindex") && attr(el, "tabindex") !== "-1"); };
     const topRoot = (el) => { for (let e = el; e && e.nodeType === 1; e = e.parentNode) if (tag(e) === "DIALOG" || TOP[attr(e, "role")] || attr(e, "aria-modal") === "true") return e; return null; };

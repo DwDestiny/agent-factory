@@ -1473,7 +1473,62 @@ fi
 [ "$r_py5" = 0 ] && [ "$F5_RC" = 0 ]
 ok "F5 静态 --out 三个窗口都预计算 compare_prev（与 /api/data?days=1|7|30&compare=prev 100% 一致，按项目也一致）；选 ?days=1 或 ?days=30 勾上期对比显示前 1 天/前 30 天对照（负向：只算 7d 导致上期为空就红）" $?
 
-# 真实浏览器无头量数（有 Chrome 且 Node 自带 WebSocket 时跑）：桌面 1440×900 与移动 390×844 零横向溢出、零控制台错误、零坏请求
+# F6 回归：measure.js related() 正反（Node 直接跑仓库原版 measure.js，不走临时副本）
+if command -v node >/dev/null 2>&1; then
+  cat > "$T/f6-related.cjs" <<'JSF6'
+const fs = require("fs"), vm = require("vm");
+const sb = {}; vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), sb); const measure = sb.uiMeasure;
+const BASE = { display: "block", position: "static", visibility: "visible", opacity: "1", overflowX: "visible", overflowY: "visible", color: "rgb(0, 0, 0)",
+  backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", textOverflow: "clip", whiteSpace: "normal", fontSize: "16px", fontWeight: "400", cssFloat: "none",
+  alignItems: "normal", borderLeftWidth: "0px", borderRightWidth: "0px", borderTopWidth: "0px", borderBottomWidth: "0px", webkitLineClamp: "none",
+  borderTopLeftRadius: "0px", borderTopRightRadius: "0px", borderBottomLeftRadius: "0px", borderBottomRightRadius: "0px" };
+function E(o) {
+  const e = { nodeType: 1, tagName: (o.tag || "div").toUpperCase(), attrs: Object.assign({}, o.attrs || {}), childNodes: [], parentNode: null,
+    getBoundingClientRect() { return { left: o.x, top: o.y, width: o.w, height: o.h }; },
+    getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }, hasAttribute(n) { return n in this.attrs; },
+    get textContent() { return this.childNodes.map((c) => (c.nodeType === 3 ? c.data : c.textContent)).join(""); },
+    clientWidth: o.w, clientHeight: o.h, scrollWidth: o.w, scrollHeight: o.h, cs: Object.assign({}, BASE, o.cs || {}) };
+  if (o.id) e.attrs.id = o.id; if (o.cls) e.attrs.class = o.cls;
+  (o.kids || []).forEach((k) => { k.parentNode = e; e.childNodes.push(k); });
+  return e;
+}
+function T(parent, data, rects) { const t = { nodeType: 3, data, parentNode: parent, rects: rects.map((r) => ({ left: r[0], top: r[1], width: r[2], height: r[3], right: r[0] + r[2], bottom: r[1] + r[3] })) }; parent.childNodes.push(t); return t; }
+const WHITE = { backgroundColor: "rgb(255, 255, 255)" };
+function page(kids) {
+  const body = E({ tag: "body", x: 0, y: 0, w: 1440, h: 2000, kids });
+  const html = E({ tag: "html", x: 0, y: 0, w: 1440, h: 2000, kids: [body] });
+  const document = { documentElement: html, body, createRange() { return { selectNodeContents(n) { this.n = n; }, getClientRects() { return this.n.rects || []; } }; } };
+  return measure({ page: "t", state: "", width: 1440, document, view: { innerWidth: 1440, innerHeight: 800, scrollY: 0, getComputedStyle: (e) => e.cs } });
+}
+const ov = (out) => out.filter((f) => f.kind === "overlap");
+// 正：祖先块的背景包着里面的字，不是遮挡（related(X 祖先, S 子) 必须为 true；不对称会误报卡点）
+const outer = E({ x: 0, y: 0, w: 300, h: 80, cs: WHITE });
+const inner = E({ x: 10, y: 10, w: 200, h: 20 });
+T(inner, "这是要读的说明文字", [[10, 10, 180, 16]]);
+outer.childNodes.push(inner); inner.parentNode = outer;
+const pos = ov(page([outer]));
+if (pos.length) { console.error("祖先背景误报遮挡：" + JSON.stringify(pos[0])); process.exit(1); }
+// 反：兄弟块真盖住文字，必须照报卡点
+const t = E({ x: 10, y: 110, w: 200, h: 20 }); T(t, "被盖住的说明文字", [[10, 110, 180, 16]]);
+const cover = E({ x: 20, y: 110, w: 160, h: 20, cls: "banner", cs: WHITE });
+const neg = ov(page([t, cover]));
+if (neg.length !== 1 || neg[0].level !== "卡点" || String(neg[0].detail).indexOf("89%") < 0) { console.error("兄弟真遮挡没抓到：" + JSON.stringify(neg)); process.exit(1); }
+// 反：父块里定位的子元素压到字，related(X 子, S 父) 也必须为 true 但例外照报（不是一刀跳过）
+const p = E({ x: 100, y: 600, w: 176, h: 20, cs: { position: "relative" } }); T(p, "这是一段要读的说明文字", [[100, 600, 176, 19]]);
+const c = E({ x: 120, y: 600, w: 160, h: 26, cls: "label", cs: Object.assign({ position: "absolute" }, WHITE) }); p.childNodes.push(c); c.parentNode = p;
+const child = ov(page([p]));
+if (child.length !== 1 || child[0].level !== "卡点") { console.error("定位子元素遮挡没抓到：" + JSON.stringify(child)); process.exit(1); }
+process.stdout.write("F6_RELATED_OK\n");
+JSF6
+  node "$T/f6-related.cjs" "$H/scripts/ui/measure.js" > "$T/f6-related.out" 2>&1; r6=$?
+  [ "$r6" = 0 ] || cat "$T/f6-related.out"
+  ok "F6 measure.js related() 正反回归：父→子与子→父对称，祖先背景不误报遮挡；兄弟块、定位子元素真遮挡照报卡点（负向：related 不对称误报或遮挡漏报就红）" "$r6"
+else
+  ok "F6 measure.js related() 正反回归：本机没有 node，跳过（由浏览器量数用例兜底）" 0
+fi
+
+# 真实浏览器无头量数（有 Chrome 且 Node 自带 WebSocket 时跑）：仓库原版 fac ui shots + measure.js 直接量 --serve 与 --out 静态页，
+# 桌面 1440 与移动 390 都 0 overlap、0 横向溢出、0 控制台报错、0 失败请求、0 外链。
 UI_NODE=""
 if command -v node >/dev/null 2>&1; then
   old_ifs="$IFS"; IFS=:
@@ -1501,60 +1556,64 @@ for _ in range(100):
     except OSError:
         time.sleep(0.05)
 PY
+  FAC_HOME="$CF" "$F" board --out "$T/static-ui.html" > "$T/static-ui.out" 2>&1; rsui=$?
+  PORT5="$(python3 - <<'PY'
+import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()
+PY
+)"
+  python3 -m http.server "$PORT5" --bind 127.0.0.1 --directory "$T" > "$T/staticsrv.out" 2>&1 & SPID6=$!
+  python3 - "$PORT5" <<'PY'
+import http.client, sys, time
+for _ in range(100):
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=0.5); c.request("GET", "/static-ui.html")
+        r = c.getresponse(); r.read(); c.close()
+        if r.status == 200: break
+    except OSError:
+        time.sleep(0.05)
+PY
   cat > "$T/ui-board.json" <<JSON
 {"base":"http://127.0.0.1:$PORT4/","widths":[1440,390],"pages":[{"id":"board","path":"/","states":{"normal":"","d1":"?days=1","project":"?days=7&project=p_api","version":"?ver=v1","compare":"?compare=v1..v2"}}]}
 JSON
+  cat > "$T/ui-static.json" <<JSON
+{"base":"http://127.0.0.1:$PORT5/","widths":[1440,390],"pages":[{"id":"static","path":"/static-ui.html","states":{"normal":"","d1":"?days=1","project":"?days=7&project=p_api","projver":"?project=p_api&ver=v1","empty":"?project=rep_p1&ver=v1","compare":"?days=30&compare=prev"}}]}
+JSON
   PATH="$(dirname "$UI_NODE"):$PATH" bash "$F" ui shots --list "$T/ui-board.json" --out "$T/ui-board-out" > "$T/ui-board.out" 2>&1; urc=$?
-  python3 - "$T/ui-board-out" <<'PYUI'
+  PATH="$(dirname "$UI_NODE"):$PATH" bash "$F" ui shots --list "$T/ui-static.json" --out "$T/ui-static-out" > "$T/ui-static.out" 2>&1; ssc=$?
+  kill "$SPID5" "$SPID6" 2>/dev/null; wait "$SPID5" 2>/dev/null; wait "$SPID6" 2>/dev/null
+  python3 - "$T/ui-board-out" "$T/ui-static-out" <<'PYUI6' > "$T/ui-all.out" 2>&1
 import json, os, sys
-root = sys.argv[1]
-assert os.path.exists(os.path.join(root, "manifest.json")), open(os.path.join(root, "shots.out"), encoding="utf-8", errors="replace").read() if False else "no manifest"
-import re
-man = json.load(open(os.path.join(root, "manifest.json"), encoding="utf-8"))
-assert len(man) == 10, len(man)
-widths = sorted({x["width"] for x in man})
-assert widths == [390, 1440], widths
-states = {x["state"] for x in man}
-assert states == {"normal", "d1", "project", "version", "compare"}, states
-for e in man:
-    assert not e.get("error"), e
-    assert not e.get("consoleErrors"), (e["width"], e["state"], e.get("consoleErrors"))
-    assert not e.get("failedRequests"), (e["width"], e["state"], e.get("failedRequests"))
-    assert not e.get("external"), (e["width"], e["state"], e.get("external"))
-rows = json.load(open(os.path.join(root, "measure.json"), encoding="utf-8"))
-assert not [x for x in rows if x.get("kind") == "overflow-x"], [x for x in rows if x.get("kind") == "overflow-x"]
-assert not [x for x in rows if x.get("kind") == "tap-size" and x.get("level") == "卡点"], [x for x in rows if x.get("kind") == "tap-size" and x.get("level") == "卡点"]
-assert not [x for x in rows if x.get("kind") == "contrast" and x.get("level") == "卡点"], [x for x in rows if x.get("kind") == "contrast" and x.get("level") == "卡点"]
-print("UI_OK")
-PYUI
+def check(root, exp_states, exp_pages):
+    man = json.load(open(os.path.join(root, "manifest.json"), encoding="utf-8"))
+    assert len(man) == len(exp_states) * 2, (root, len(man))
+    assert sorted({x["width"] for x in man}) == [390, 1440], sorted({x["width"] for x in man})
+    assert {x["state"] for x in man} == set(exp_states), {x["state"] for x in man}
+    assert {x["page"] for x in man} == {exp_pages}, {x["page"] for x in man}
+    for e in man:
+        assert not e.get("error"), (root, e)
+        assert not e.get("measureError"), (root, e)
+        assert not e.get("consoleErrors"), (root, e["width"], e["state"], e.get("consoleErrors"))
+        assert not e.get("failedRequests"), (root, e["width"], e["state"], e.get("failedRequests"))
+        assert not e.get("external"), (root, e["width"], e["state"], e.get("external"))
+    rows = json.load(open(os.path.join(root, "measure.json"), encoding="utf-8"))
+    pages = {(r.get("page"), r.get("state"), r.get("width")) for r in rows}
+    for e in man:
+        assert (e["page"], e["state"], e["width"]) in pages or not rows, ("量数没跑到", root, e["page"], e["state"], e["width"])
+    bad_overlap = [x for x in rows if x.get("kind") == "overlap"]
+    assert not bad_overlap, ("有元素重叠", root, bad_overlap[:3])
+    assert not [x for x in rows if x.get("kind") == "overflow-x"], ("有整页横向溢出", root, [x for x in rows if x.get("kind") == "overflow-x"][:3])
+    assert not [x for x in rows if x.get("kind") == "tap-size" and x.get("level") == "卡点"], ("点击区域卡点", root)
+    assert not [x for x in rows if x.get("kind") == "contrast" and x.get("level") == "卡点"], ("对比度卡点", root)
+    return rows
+r1 = check(sys.argv[1], ["normal", "d1", "project", "version", "compare"], "board")
+r2 = check(sys.argv[2], ["normal", "d1", "project", "projver", "empty", "compare"], "static")
+print("UI_ALL_OK", len(r1), len(r2))
+PYUI6
   r2=$?
-  # 仓库当前 measure.js 的 related() 会把自己的祖先背景误判成遮挡；在临时副本里修正这一步再量一次真实重叠
-  cp -R "$H/scripts/ui" "$T/ui-measure-fixed"
-  python3 - "$T/ui-measure-fixed/measure.js" <<'PYFIXM'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-old = "const related = (a, b) => { for (; a; a = a.parentNode) if (a === b) return true; for (; b; b = b.parentNode) if (a === b) return true; return false; };"
-new = "const related = (a, b) => { for (let x = a; x; x = x.parentNode) if (x === b) return true; for (let y = b; y; y = y.parentNode) if (y === a) return true; return false; };"
-assert old in s
-open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-PYFIXM
-  PATH="$(dirname "$UI_NODE"):$PATH" node "$T/ui-measure-fixed/shots.mjs" --list "$T/ui-board.json" --out "$T/ui-board-fixed" > "$T/ui-board-fixed.out" 2>&1; urc2=$?
-  kill "$SPID5" 2>/dev/null; wait "$SPID5" 2>/dev/null
-  python3 - "$T/ui-board-fixed" <<'PYUI2'
-import json, os, sys
-root = sys.argv[1]
-man = json.load(open(os.path.join(root, "manifest.json"), encoding="utf-8"))
-assert len(man) == 10 and not any(e.get("error") for e in man), man
-rows = json.load(open(os.path.join(root, "measure.json"), encoding="utf-8"))
-bad = [x for x in rows if x.get("kind") == "overlap" and x.get("level") == "卡点"]
-assert not bad, bad[:3]
-assert not [x for x in rows if x.get("kind") == "overflow-x"]
-assert not [x for x in rows if x.get("kind") == "tap-size" and x.get("level") == "卡点"]
-print("UI_OVERLAP_OK")
-PYUI2
-  r3=$?
-  [ "$urc" = 0 ] && [ "$r2" = 0 ] && [ "$urc2" = 0 ] && [ "$r3" = 0 ]; ok "A2 真实浏览器无头量数：fac ui shots + measure.json 在桌面 1440 与移动 390 的 5 个状态都截成，零元素重叠、零整页横向溢出、零控制台报错、零失败请求、零外链、零对比度卡点" $?
+  [ "$r2" = 0 ] || cat "$T/ui-all.out"
+  [ "$rsui" = 0 ] && [ "$urc" = 0 ] && [ "$ssc" = 0 ] && [ "$r2" = 0 ]
+  ok "A2/F6 真实浏览器无头量数（仓库原版 fac ui shots + measure.js）：--serve 5 状态与 --out 静态 6 状态在桌面 1440×900、移动 390×844 都截成，0 overlap、0 横向溢出、0 控制台报错、0 失败请求、0 外链、0 对比度/点击区域卡点（负向：任何一屏出现遮挡/溢出/报错就红）" $?
 else
-  ok "A2 真实浏览器无头量数：本机没有可用的 Chrome 或 Node(WebSocket)，跳过浏览器截图（已由 --out 静态与 /api/data 测试覆盖）" 0
+  ok "A2/F6 真实浏览器无头量数：本机没有可用的 Chrome 或 Node(WebSocket)，跳过浏览器截图（已由 --out 静态与 /api/data 测试覆盖）" 0
 fi
