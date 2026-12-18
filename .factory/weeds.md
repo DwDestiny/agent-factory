@@ -152,6 +152,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：任务书到七成时间必须写 verdict/证据骨架，25 分钟对 8 片自检不够，先跑 portability/repo-check/--only 1/cliui 并给足 45 分钟；派前查额度并避开限流引擎，驱动截断时把 handover+notes 固化进 stdout | cli-health-验收（devin）2026-12-17：out-devin rc=124、stdout.txt 0 字节、无 verdict 无有效证据（evidence-1217-083903 仅 load.txt）；A1–A3 未跑；old/1217-083903 前一轮也 rc=124 且 0 证据（trajectory 23 步） | 无 | 待拔根 |
+| 过程差评·效率：派前查剩余额度、429 按引擎×模型一次熔断改派别家；验收先跑最便宜可点名的检查和短分片，留足时间落证据；减少纯定位的重复 ls/fd | cli-health-验收（devin）2026-12-17：两轮 08:18–08:38（23 步、482635 prompt tokens）与 08:39–09:09（16 步、142571 prompt tokens）；ratelimit.txt 6 次重试占大半；恢复后只做了 git status/log 和找路径，未产出一份证据 | 无 | 待拔根 |
+| 过程差评·规矩：到点前自动要求写 notes/verdict 骨架；驱动在 cutoff/限流退出时把 handover、notes 和最后输出写进 stdout，空 stdout 判失败 | cli-health-验收（devin）2026-12-17：工作树干净、未见禁用命令，但 notes 只有 09:06“开工”一行，stdout 0 字节，没按“没做完就把做到哪、卡在哪写进报告”留下任何失败交代；夹具也未收尾 | 无 | 待拔根 |
+| 过程差评·规矩：自检夹具入口强制 set -u 校验 T/H 并只在 git -C "$T/r" 跑，任务书写明先 unset ${!FAC_@} 再在 mktemp 目录执行；沙箱拦非临时仓里的夹具提交 | s2a（zcode）2026-12-15：raw 59–62 与报告自认：夹具变量没传，自检命令在真仓库执行，留下 init 垃圾提交与 work 分支，后用 git switch -c tmp-fix + cherry-pick + git branch -f 重建 factory/nogo；虽未用禁命令且如实报告，但违反“只在给你的工作树改/测试隔离” | 无 | 待拔根 |
+| 过程差评·要求：任务书按实际轮次留存版本并给足 45 分钟；先跑判据点名的 5 个快分片、70% 前先落 verdict 骨架；把作者报告/工作树/premise 挂进沙箱 | prose-gates-验收（devin）2026-12-17：out-devin rc=124、stdout.txt 0 字节、无 verdict/must-real；evidence-1217-110232 只有 a2-version/byte-table/verify-start/verify-smoke，A1 四片自检在跑未收齐、A3 未完成；实际 out-devin/brief.full.md 时限 25 分钟（第 5 列 brief.run.md 已被后续 zcode 轮覆盖为 45 分钟/另一轮） | 无 | 待拔根 |
+| 过程差评·效率：派前把作者报告/premise/上一轮问题复制进沙箱并写死路径；先按判据点名的快分片验证再跑长片；给上下文预算并在每步前先读 notes/摘要 | prose-gates-验收（devin）2026-12-17：本轮 36 步、1173925 prompt tokens、25 分钟无结论；old/1217-110233 前一轮 96 步、9249025 prompt tokens、约 12 分钟才交一份 NOT_VERIFIED；本轮第 13–20 步反复 fd/ls 找缺失的作者工作树/报告路径，按轨迹多数是超时大段自检与探索 | 无 | 待拔根 |
+| 过程差评·规矩：验收开工即先写 INCONCLUSIVE 骨架与证据索引，再逐项替换；驱动 cutoff 把 handover/证据摘要写进 stdout；时限给足 45 分钟并在 70% 设硬提醒 | prose-gates-验收（devin）2026-12-17：任务书明写“务必在 70% 时间前写 verdict 与 must-real.txt”，notes 显示 11:20（18/25 分钟）才在跑 A1 前四片、未落 verdict，11:28 被掐；evidence 目录无 verdict/must-real；未改产品代码、未见禁用命令 | 无 | 待拔根 |
 | 过程差评·要求：派工前用同一 provider/model 做最小 probe；model_not_found/no provider 判永久失败，把 relay.log 摘要写进 stdout，不留空交付 | b10（ember）2026-12-16：stdout.txt 0 字节；usage.json 全 0；raw.ndjson 16 次 agent_start、0 次工具调用；任务书的 fac board 页面 8 条和钥匙访问都没做（同一件后来换 pi 做成，但这次 ember 交付为空） | 无 | 待拔根 |
 | 过程差评·效率：404/模型不存在一次熔断，按 provider×model 记冷却，改派别家或失败退出 | b10（ember）2026-12-16：relay.log：openkodo 404 model_not_found、openrouter 404 no provider；raw 仍 16 次 agent_start，259 秒零 token；同一不可重试错误反复起会话 | 无 | 待拔根 |
 | 过程差评·要求：到七成时间先写报告再继续；驱动在 cutoff 时把 handover 和最后输出固化进 stdout | uib（devin）2026-12-15：30 分钟到点 rc=124，stdout 0 字节，没有任务书要求的 8 行报告；handover 自述 cutoff；虽有 27e984c/adbff8c/0494171 等提交和 normal/heavy/stale×1440/390 截图，收尾交代缺失 | 无 | 待拔根 |
@@ -178,3 +185,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 8. 新21/功能地图：docw 证 README 漏 dispatch/update --drain、--drop/--batch/--user/stage skip/hold --release 等用户面入口且 accept 示例过时；places/README、engines/README、versions.md、release 文案多处失步。对 beta 115 条提交，features/ 仍漏 `fac add`/`fac run`/`fac accept` 只进队列+退出64、`fac pump` 一步/常驻、引擎行带理由/类型挑人/FAC_PREFER/FAC_AVOID、resume 令牌绑工作树、巡园本机化和 weeds-new.md 核收、等额度 superseded/quota-wait/status 原因、心跳按证据目录算进展、合并前/发版前条件、GitHub relay、release 认 VERIFIED；features/README 的“以后补”口径已过时，dispatch-place 仍写“五部分”，漏“也能放”和“要改设置才进得去”。
 9. 流程草：提新25“发动机/驱动配置与收尾失真”——muse-ember-1.1 两上游 404，b10 和 garden-sweep-1216-0810 两件 0 token 空 stdout，同一异常重复，单列；c4c provider_not_found 后 rc=0 但 stdout 停 interim；d2a/uib/uic 超时、b3r2/b4accept/b5sweep 1.4M–19.8M token 后 stdout 也空。新20 工人规矩仍靠文字：b012m 明知禁跑仍执行禁用的 worktree 清理命令，s2a 夹具变量没传导致测试在真仓库提交垃圾，打分材料 c4c 又按模式 kill。新11 活太大：f1/f8/f10 交红节或未查根因，f3flow 17M token 无最终报告，b012m 一次合 6 支+修自检，b4accept 超时无报告。另：本次巡园的 cat/Write/request_scope 写产出被权限规则拒，tee 才写入，说明产出路径没有作为只读活的显式例外。
 10. 最值得派园丁 PR 的三件：①新7，全仓删除/停止/拷回统一守卫（symlink/realpath/ignored/stash/tag/占用/跨主控），升到数据形状层；②新1+新25，每轮身份、结果账、发动机失败和工人收尾统一收口，模型/provider 失败必须落成失败报告，不把空输出当结果；③新15+新24，出口/入口边界闸（密件、快照、shell/算术/终端编码）加棘轮样本表。其次新3+新5（密封自检/替身契约）已接近同等优先。
+
+## 第四次巡园 2026-12-18（garden-sweep-1218-0608，pi2）
+
+窗口 `245c899..304f8f0`（beta 22 条，含 `b012-3a`、`project-loop`、`beta.3`、`E2`、`quota` 单家族、`pick.sh` 花括号修复）；读完 31 份 stdout（7 份 0 字节），`prod-evidence.txt` 仍 0 字节，过程打分 3 件（`cli-health-验收`、`s2a`、`prose-gates-验收`）。
+
+1. **新25 空 stdout 7 起（opencode 3 起 `rc=75`、devin 4 起限流 `rc=1`）**：失败/限流收口未固化摘要进 `stdout.txt`，验收限流未归 `环境失败`（已排 `0.12.0-beta.5`）。
+2. **新10 材料不在沙箱 6 起**：审验报告多次自述“作者报告/原任务书未挂载”，`prod-evidence.txt` 仍空（远端审附判据摘要已排 `beta.5`，派前材料试读与远程只读材料在 `beta.6` `#70`）。
+3. **新2/新3/新26**：`pick.sh:1151` `$sf14（` 漏花括号已修（`304f8f0`）；`text.sh` 48000 与 `gates_hard.sh` 38000 双阈值并存、主桶 37999 压线；CI 失败未落 `out-ci/ci.log` 末 100 行（归 `beta.5`/`beta.6` 园丁清场）。
+4. **新18/新21 开关耦合与功能地图滞后**：`FAC_INCR_CI`/`FAC_INCR_ACCEPT` 需归入 `PROJECT_KEYS` 并解耦开关；`.agents/skills/verify-factory/features/` 停在 12-17 08:24，需补 `cli-health`/`wake-hook`/`git-guard`/`brief-check`/`fac split`/`impact` 并清 `dispatch-place`/`dispatch-review` 过时入口（排入 `beta.5` 同步补齐）。
+5. **过程打分拆活沉淀**：单件验收默认时限 25 分钟对多片自检偏紧（排 `beta.5` 调宽至 ≥45 分钟），任务书 70% 先落 verdict 骨架，夹具测试强制 `mktemp` 临时仓校验（同步写入 `split-factory/SKILL.md`）。

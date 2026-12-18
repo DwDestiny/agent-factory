@@ -1140,12 +1140,13 @@ rm -rf "$CF/quota" "$CF/cooldown" _tmp/factory/k14f; clnq; rm -f "$EN/k1" "$EN/k
 [ "$a$b$c$d$e$f$g$h$i$k" = 0000000000 ] && [ "$j" != 0 ]; r=$?; [ $r = 0 ] || { echo "--14f kbal=$kbal kn85=$kn85 kncool=$kncool knbad85=$knbad85 rc=$j/$knbadcool--"; }
 ok "同家族替派不跨收费档、不自动选 -fast：点名 k1 过 85% 或冷却只改派同档兄弟 k1a；只有按量/-fast 兄弟时 balance 不改派、冷却时 fac next --job 也不切去（${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}${k}）" $r
 
-# 14g. 单家族启用时，分支作者组含多轮别家作者也允许退回同家新会话审验，故障排除（nots）仍拦截
+# 14g. 单家族启用时，分支作者组含多轮别家作者也允许退回同家新会话审验，纯故障排除（nots）仍拦截
 sf14="$(FAC_ENGINES='enga' python3 - "$H" <<'PYSF'
 import sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
 r1 = quota.select_engine(".", "验收", authors=["enga", "otherfam"])
-r2 = quota.select_engine(".", "验收", nots=["enga"], authors=["enga", "otherfam"])
-print("ok1", r1["engine"], "ok2", r2["engine"])
+r2 = quota.select_engine(".", "验收", nots=["enga"], authors=["otherfam"])
+r3 = quota.select_engine(".", "验收", nots=["enga"], authors=["enga"])
+print("ok1", r1["engine"], "ok2", r2["engine"], "ok3", r3["engine"])
 PYSF
 )"
-[ "$sf14" = "ok1 enga ok2 " ]; ok "单家族启用且分支含多轮别家作者时仍允许同家新会话审验，故障排除仍拦（${sf14}）" $?
+[ "$sf14" = "ok1 enga ok2  ok3 enga" ]; ok "单家族启用且分支含多轮别家作者时仍允许同家新会话审验，纯故障排除仍拦（${sf14}）" $?

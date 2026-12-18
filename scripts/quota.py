@@ -1046,7 +1046,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     blockfams = set(notfams) | authfams
     cand = [g for g in all_names if places.family(g) not in blockfams and g not in blockfams]
     eff_authfams = set(authfams)
-    if not cand and authfams and not notfams and not no_single_fallback:
+    if not cand and authfams and not (notfams - authfams) and not no_single_fallback:
         fams = {places.family(g) for g in all_names}
         if len(fams) == 1:
             cand = list(all_names)
