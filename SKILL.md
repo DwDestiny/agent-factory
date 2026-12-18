@@ -35,13 +35,39 @@ description: 通用软件工厂：定义业务、梳理业务、方案设计（�
 
 ## 命令
 ```
-fac agents | fac issue | fac health | fac hook
-fac init | resources | cap | fac start | fac wt | fac plan | fac factory
-fac add | fac pump | fac types | fac split | fac dispatch | fac board | fac watch
-fac stage | fac commands | fac goal | fac repo | fac trial
-fac fulltest [--ver] [--account] [--engine] [--dry-run] | check <证据目录> --round 令牌 [--record] | status [--sha] [--ver] [--json]
-fac ready <外人审活名> [--beta] | fac verifier | fac receipt | fac hold | fac ci
-fac check | fac land <工作树> <标题> <正文文件> | fac tidy | fac weeds | fac sweep | fac swept
-fac said | fac stats | fac gates | fac skills | fac update | fac selfcheck
+fac agents [use <工人…>]
+fac issue <草稿> [--send]
+fac health [--holds [分支]|--full|--json|--drop <活名> <工人>]  一屏状态；--holds 展开
+fac hook stop|status|install  叫醒监听与 Stop 钩子
+fac init | resources | cap
+fac start [--json] [--小活] [--user <原话>]
+fac wt <名字>
+fac plan <活名> <引擎> <角色>
+fac factory [local --ack <原话> | rm]
+fac add <活名>
+fac pump [分钟]
+fac types
+fac split
+fac dispatch
+fac board [--out 文件] [--serve [端口] [--key-file 文件]]
+fac watch [没动静分钟] [最多分钟]
+fac stage [skip <步骤> <理由>]
+fac commands [--rm]
+fac goal
+fac repo
+fac trial [版本]
+fac fulltest [--ver] [--account] [--engine] [--dry-run] | check | status
+fac ready <外人审活名> [--beta]
+fac verifier <引擎>
+fac receipt <作者工作树> <验收活名> | --user <原话>
+fac hold <树或分支> <条件>|--release <条件>|--done <逐条>
+fac ci <工作树>
+fac check <命令…>
+fac land <工作树> <标题> <正文文件>（--batch 攒批）
+fac tidy [--yes]
+fac weeds | sweep | swept
+fac said | stats | gates | skills [天数]
+fac update [stable|beta] [--drain]
+fac selfcheck
 ```
 任务书放 `_tmp/factory/<活名>/brief.md`（头部：角色、时限、类型），`fac add` 放队列（`fac run`/`fac accept` 也转，退 64）。场所自动选；`FAC_LOCAL_RUN=on` 仅本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。急修 `FAC_URGENT=理由`；绕闸写理由记 `bypass.tsv`。`.factory/config` 键见 `scripts/places/README.md`。
