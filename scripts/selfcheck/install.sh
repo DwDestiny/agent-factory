@@ -27,6 +27,33 @@ ni > "$T/o" 2>&1 && has "$(cat "$T/o")" 新的0.10.0 && [ "$(bash "$D/fac" versi
 echo 'if (' >> scripts/fac; rel 0.11.0-beta.1; bash "$D/fac" update beta > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 已退回 && [ "$(bash "$D/fac" version)" = "0.10.0（测试版通道）" ]; ok "换到测试版；新版是坏的就退回" $?
 mkdir -p "$T/cc2/skills/factory"; echo 别动 > "$T/cc2/skills/factory/a"; CLAUDE_CONFIG_DIR="$T/cc2" ni >/dev/null 2>&1; [ $? -ne 0 ] && [ "$(ls "$T/cc2/skills/factory")" = a ]; ok "不覆盖别人的目录" $?
 mkdir -p "$T/cc3/skills"; chmod 555 "$T/cc3/skills"; CLAUDE_CONFIG_DIR="$T/cc3" ni > "$T/o" 2>&1; r=$?; chmod 755 "$T/cc3/skills"; [ $r -ne 0 ] && has "$(cat "$T/o")" 写权限 && ! has "$(cat "$T/o")" fatal; ok "装不进去时一句话说清" $?
+# 首次安装后的 GitHub 权限引导：模拟没有 gh / gh 未登录，安装照常成功（退出 0），并提示 gh auth login -s repo
+NG="$T/nogh"; rm -rf "$NG"; mkdir -p "$NG"; gr_ifs="$IFS"; IFS=:
+for gr_d in $PATH; do
+  [ -d "$gr_d" ] || continue
+  for gr_f in "$gr_d"/*; do
+    gr_n="${gr_f##*/}"; [ "$gr_n" = gh ] && continue
+    [ -f "$gr_f" ] && [ -x "$gr_f" ] || continue
+    [ -e "$NG/$gr_n" ] && continue
+    ln -s "$gr_f" "$NG/$gr_n" 2>/dev/null || :
+  done
+done
+IFS="$gr_ifs"
+PATH="$NG" CLAUDE_CONFIG_DIR="$T/cc-nogh" ni > "$T/o" 2>&1; gr_i1=$?
+[ "$gr_i1" = 0 ] && has "$(cat "$T/o")" 'gh auth login -s repo' && grep -q '装好了' "$T/o"; gr_i1b=$?
+GB="$T/ghbin"; rm -rf "$GB"; mkdir -p "$GB"
+cat > "$GB/gh" <<'E'
+#!/bin/sh
+case "$1" in
+  --version) echo "gh version 2.0.0"; exit 0;;
+  auth) echo "You are not logged into any GitHub hosts." >&2; exit 1;;
+esac
+exit 0
+E
+chmod +x "$GB/gh"
+PATH="$GB:$PATH" CLAUDE_CONFIG_DIR="$T/cc-nogh-auth" ni > "$T/o2" 2>&1; gr_i2=$?
+[ "$gr_i2" = 0 ] && has "$(cat "$T/o2")" 'gh auth login -s repo' && has "$(cat "$T/o2")" '装好了'; gr_i2b=$?
+[ "$gr_i1" = 0 ] && [ "$gr_i1b" = 0 ] && [ "$gr_i2" = 0 ] && [ "$gr_i2b" = 0 ]; ok "首次安装的 GitHub 权限引导：没有 gh 或 gh 未登录都照常装完退出 0，并提示 gh auth login -s repo" $?
 kill $op 2>/dev/null; unset CLAUDE_CONFIG_DIR FACTORY_REPO
 # 修 bug 直接发正式版，但不许把 beta 上没转正的功能带出去
 mkdir -p "$T/rb" "$T/rbin"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp .) | tar -x -C "$T/rb"; cd "$T/rb"; printf '#!/bin/sh\n[ "$1" = run ] && echo '"'"'[{"conclusion":"success"}]'"'"'\nexit 0\n' > "$T/rbin/gh"; chmod +x "$T/rbin/gh"   # run list 回原始清单（一趟 success）：release 把它交给 scripts/ci-ok.py verdict 判

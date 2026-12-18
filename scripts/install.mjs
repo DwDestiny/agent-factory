@@ -12,6 +12,22 @@ const root = codex ? join(homedir(), ".agents") : process.env.CLAUDE_CONFIG_DIR 
 const dest = join(root, "skills", "factory");
 const die = (m) => { console.error(m); process.exit(1); };
 const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+// 首次安装后的轻量 GitHub 权限引导：最多等 3 秒，缺 gh 或未登录都不影响安装退出码
+function ghOnboardingHint() {
+  const opt = { stdio: "ignore", timeout: 3000 };
+  const ver = spawnSync("gh", ["--version"], opt);
+  if (ver.error) {
+    if (ver.error.code !== "ENOENT") return;
+    console.log("\n提示：未检测到 GitHub CLI（gh）。如需 GitHub 私有中转仓、CI 或 PR，请先安装 gh（macOS：brew install gh；其他：https://cli.github.com/），再运行 gh auth login -s repo 授权，然后在项目中运行 fac resources。\nHint: GitHub CLI (gh) was not found. If you need the GitHub private relay, CI or PRs, install gh (macOS: brew install gh; others: https://cli.github.com/), run gh auth login -s repo, then run fac resources in your project.");
+    return;
+  }
+  if (ver.status !== 0) return;
+  const auth = spawnSync("gh", ["auth", "status"], opt);
+  if (auth.error) return;
+  if (auth.status !== 0) {
+    console.log("\n提示：检测到 gh，但尚未登录 GitHub。请运行 gh auth login -s repo 完成首次 GitHub 权限授权，然后在项目中运行 fac resources。\nHint: gh is installed but not signed in. Run gh auth login -s repo to authorize GitHub, then run fac resources in your project.");
+  }
+}
 
 if (process.platform !== "linux" && process.platform !== "darwin") die("目前只支持 Linux 和 macOS。 Linux and macOS only for now.");
 for (const c of ["git", "bash", "python3"]) if (spawnSync(c, ["--version"], { stdio: "ignore" }).error) die("缺 " + c + "，先装上。 Please install " + c + " first.");
@@ -53,3 +69,4 @@ if (codex) {
   spawnSync("bash", [join(dest, "fac"), "commands"], { stdio: "ignore" });
   console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在你的项目里打开 Claude Code，说：开工厂。我想做一个……\nOpen Claude Code in your project and type: /factory I want to build…");
 }
+ghOnboardingHint();
