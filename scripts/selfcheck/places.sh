@@ -649,3 +649,43 @@ printf 'pb batch colab\npci ci x\n' > "$HOME/.config/factory/places"; rm -rf "$H
 PL --now > "$T/o" 2>&1
 grep '^pb' "$T/o" | grep -q '只收一次性命令' && ! grep '^pb' "$T/o" | grep -qE 'Node 不能跑|没探到' && ! grep '^pci' "$T/o" | grep -qE 'Node 不能跑|没探到' && ! grep -E '^pb|^pci' "$T/o" | grep -qE '[0-9]{2}:[0-9]{2}/[0-9]{2}:[0-9]{2}'; ok "batch、ci 行不报机器工具的差因，也不装成探测过" $?
 
+# 9i. 园丁本机豁免：项目 .factory/config 写 FAC_PLACE_DENY=本机/local 时，类型：园丁 且显式 场所：local/本机 的任务允许在本机执行并带豁免说明；
+#     普通作者/审查/验收任务、没写 类型：园丁 的任务，以及写 FAC_PLACE_DENY=* 的照旧被项目排除拦住（负向核对：把 garden_local_task 恒返回 False，前半红；放宽到所有任务，后半红）
+gy="$(python3 - "$H" <<'PYG'
+import os,sys,tempfile
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import pump,placing,places as places_mod
+orig_read=places_mod.read_places; orig_probe=places_mod.probe_all; orig_box=placing.box_rows; orig_leases=placing.read_leases
+places_mod.read_places=lambda: [{"name":"本机","type":"local","conn":"","opts":[]}]
+def fake_probe(rows,fresh=False,root=""):
+    return {(r["name"],r["type"]):{"state":"ok","facts":{"cpu":4,"memtot":8,"memfree":8,"loadfree":4,"diskfree":40,"inodefree":80,"net":"ok","yieldfree":"ok","steal":0,"tools":["enga"]}} for r in rows}
+places_mod.probe_all=fake_probe
+placing.box_rows=lambda rows,eng: {}
+placing.read_leases=lambda: []
+os.environ.pop("FAC_PLACE_DENY",None)
+root=tempfile.mkdtemp()
+os.makedirs(os.path.join(root,".factory"))
+def run(deny,text,role="调研"):
+    open(os.path.join(root,".factory","config"),"w",encoding="utf-8").write("FAC_PLACE_DENY=%s\n"%deny)
+    bp=os.path.join(root,"brief.md"); open(bp,"w",encoding="utf-8").write(text)
+    r=placing.place(root,"g","enga",role,bp,register=False,only="local",engine_present=True)
+    ev=(r.get("evaluations") or [{}])[0]
+    sel=r.get("selected")
+    return sel, (ev.get("reasons") or []), (ev.get("garden_exempt") or False)
+sel1,rs1,ex1=run("本机","角色：调研\n类型：园丁\n场所：local\n# x\n")
+say1=placing.say_line(sel1) if sel1 else ""
+sel2,rs2,ex2=run("local","角色：调研\n类型：园丁\n场所：本机\n# x\n")
+say2=placing.say_line(sel2) if sel2 else ""
+sel3,rs3,_=run("本机","角色：作者\n类型：主活\n场所：local\n# x\n","作者")
+sel4,rs4,_=run("本机","角色：调研\n场所：local\n# x\n")
+sel5,rs5,_=run("*","角色：调研\n类型：园丁\n场所：local\n# x\n")
+sel6,rs6,_=run("本机","角色：调研\n类型：园丁\n# x\n")
+ok=(sel1 and sel1.get("type")=="local" and ex1 and "园丁任务读本机台账，豁免项目本机排除" in say1
+    and sel2 and sel2.get("type")=="local" and "园丁任务读本机台账，豁免项目本机排除" in say2
+    and sel3 is None and any("项目排除了这个场所" in x for x in rs3)
+    and sel4 is None and any("项目排除了这个场所" in x for x in rs4)
+    and sel5 is None and any("项目排除了这个场所" in x for x in rs5)
+    and sel6 is None and any("项目排除了这个场所" in x for x in rs6))
+print("garden-ok" if ok else "garden-bad sel1=%s say1=%r rs3=%s rs4=%s rs5=%s rs6=%s"%(bool(sel1),say1,rs3,rs4,rs5,rs6))
+PYG
+)"; has "$gy" 'garden-ok'; ok "园丁本机豁免：FAC_PLACE_DENY=本机/local 下 类型：园丁+场所：local/本机 放行本机并注明「园丁任务读本机台账，豁免项目本机排除」；普通作者/无类型/其它角色及 FAC_PLACE_DENY=* 照旧被拦 $gy" $?
