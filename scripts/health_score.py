@@ -38,6 +38,7 @@ HEALTH_DEMOTE_DIFF = 15.0       # 健康分差到这个数，选人时明显的�
 THROTTLE_MIN_COUNT = 2          # 窗口内限流至少这么多次
 THROTTLE_RATE = 0.25            # 且限流率至少这么高
 RECOVER_STREAK = 3              # 最近连续成功这么多次且限流率退回阈值以下，算恢复
+THROTTLE_DEDUP_S = 120.0        # 同一次限流会同时写 cooldown/、near-limit/、cost.jsonl(fail_kind=quota)：相近时间窗合并成 1 次独立事件
 IGNORE_RC = (75, 129, 130, 143) # 没派出去（75）、用户主动停（129/130/143）：不算真失败
 WEIGHTS = {"throttle": 0.30, "fail": 0.30, "first_pass": 0.25, "quota": 0.15}
 OFF_VALUES = ("off", "0", "false", "no", "关", "关掉")
@@ -258,7 +259,7 @@ def _scan_cooldowns(since, now, throttle):
         in_window = (since <= mt <= now + 300) or until > now
         if not in_window:
             continue
-        throttle.setdefault(_family(n), []).append({"ts": float(mt), "kind": "cooldown", "until": float(until)})
+        throttle.setdefault(_family(n), []).append({"ts": float(mt), "kind": "cooldown", "until": float(until), "engine": n})
 
 
 def _scan_near_limit(since, now, throttle):
@@ -290,7 +291,7 @@ def _scan_near_limit(since, now, throttle):
             except OSError:
                 continue
         if since <= ts <= now + 300:
-            throttle.setdefault(_family(n), []).append({"ts": float(ts), "kind": "near", "until": 0.0})
+            throttle.setdefault(_family(n), []).append({"ts": float(ts), "kind": "near", "until": 0.0, "engine": n})
 
 
 def build_snapshot(root=None, now=None, win_s=None):
@@ -311,7 +312,7 @@ def build_snapshot(root=None, now=None, win_s=None):
     for eng, rows in runs.items():
         for row in rows:
             if row["fail_kind"] == "quota":
-                throttle.setdefault(_family(eng), []).append({"ts": row["ts"], "kind": "fail_kind", "until": 0.0})
+                throttle.setdefault(_family(eng), []).append({"ts": row["ts"], "kind": "fail_kind", "until": 0.0, "engine": eng})
     first = {}
     for a in sorted(accepts, key=lambda x: x["ts"]):
         if a["env"] in ("环境失败", "没结论") or a["verdict"] in ("INCONCLUSIVE", "没结论", "环境失败"):
@@ -367,6 +368,31 @@ def _shrink_step(cap, level):
     return cur
 
 
+def _throttle_event_count(events):
+    """同一次限流会同时落到 cooldown/、near-limit/ 与 cost.jsonl(fail_kind=quota) 几个账本；
+    同一引擎在 THROTTLE_DEDUP_S 相近时间窗里，几个账本记的是同一笔，按各账本条数最大值算独立事件数
+    （同一账本里两条真实记录仍算 2 次），绝不把 1 次限流算成 2～3 次。"""
+    by_eng = {}
+    for e in events or []:
+        by_eng.setdefault(str(e.get("engine") or ""), []).append(e)
+    total = 0
+    for evs in by_eng.values():
+        cluster = {}
+        anchor = None
+        for e in sorted(evs, key=lambda x: float(x.get("ts") or 0.0)):
+            ts = float(e.get("ts") or 0.0)
+            if anchor is None or ts - anchor > THROTTLE_DEDUP_S:
+                if cluster:
+                    total += max(cluster.values())
+                cluster = {}
+                anchor = ts
+            kind = str(e.get("kind") or "")
+            cluster[kind] = cluster.get(kind, 0) + 1
+        if cluster:
+            total += max(cluster.values())
+    return total
+
+
 def _stats(engine, snap, now):
     fam = _family(engine)
     rows = sorted(snap.get("runs", {}).get(engine, []), key=lambda r: r["ts"])
@@ -381,12 +407,10 @@ def _stats(engine, snap, now):
         else:
             break
     events = sorted(snap.get("throttle", {}).get(fam, []), key=lambda e: e["ts"])
-    fk_n = sum(1 for e in events if e["kind"] == "fail_kind")
-    ext = [e for e in events if e["kind"] != "fail_kind"]
-    throttle_count = fk_n + len(ext)
-    attempts = max(done_n, fk_n)
-    total = attempts + len(ext)
-    throttle_rate = (float(throttle_count) / total) if total else (1.0 if events else 0.0)
+    throttle_count = _throttle_event_count(events)
+    attempts = max(done_n, throttle_count)
+    total = attempts
+    throttle_rate = (float(throttle_count) / total) if total else (1.0 if throttle_count else 0.0)
     cool_events = [e for e in events if e["kind"] == "cooldown"]
     active_cool = any(e["until"] > now for e in cool_events)
     expired = [e for e in cool_events if 0 < e["until"] <= now]
@@ -407,7 +431,9 @@ def _stats(engine, snap, now):
 def _base_cap_of(engine):
     if placing is not None:
         try:
-            return placing.cap_limit(engine)
+            # 静态基础上限；用 placing.static_cap_limit 避免 cap_limit() 回头调用 effective_cap() 递归
+            fn = getattr(placing, "static_cap_limit", None) or placing.cap_limit
+            return fn(engine)
         except Exception:
             return None
     return None

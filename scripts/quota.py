@@ -666,7 +666,7 @@ def _dyn_caps(root, now=None, engines=None, snapshot=None):
         names = list(engines) if engines is not None else list_engines()
         for g in names:
             try:
-                base = placing.cap_limit(g)
+                base = placing.static_cap_limit(g) if hasattr(placing, "static_cap_limit") else placing.cap_limit(g)
             except Exception:
                 base = None
             eff = health_score.effective_cap(g, base, root=root, now=now, snapshot=snap)
@@ -1074,12 +1074,13 @@ def _nonempty_file(path):
 
 # out-<eng>（含 old/*）里这些只是元数据/记账文件：零改动试探会带它们，不单独算实跑痕迹
 _PROBE_META_FILES = {
-    "round", "placement.txt", "placement.err", "place", "envfail", "cooldown",
+    "round", "placement.json", "placement.txt", "placement.err", "place", "envfail", "cooldown",
     "ratelimit.txt", "quota-exhausted.txt", "engine-fault.txt", "not-sent",
     "stderr.txt", "raw.ndjson", "usage.json", "trajectory.json", "cpu_s",
     "elapsed_s", "session_id", "model.txt", "quota.txt", "relay.log", "load.txt",
     "evidence.sync", "deliver", "result.json", "stall.key", "stall.log",
-    "handover.md", "placement.log", "form-collect.log",
+    "handover.md", "placement.log", "form-collect.log", "fstep", "heartbeat",
+    "remote-sweep.txt", "image-relay.log",
 }
 
 
@@ -1190,11 +1191,16 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
         if kind in ("real", "probe", "unknown"):
             seen[eng][kind] = True
 
+    real_ledger = set()   # tally/cost 里明确非 75 的实跑记录（state.json 预写的作者要拿这个或 out-<eng> 实跑痕迹兜底）
+
     def mark_row(row):
         rc = _author_rc(row)
         is_probe = (rc == 75) or bool(row.get("not_sent")) or bool(row.get("not-sent"))
         if rc is not None and rc != 75:
-            mark(row.get("engine"), "real")
+            eng = (row.get("engine") or "").strip()
+            if eng:
+                real_ledger.add(eng)
+            mark(eng, "real")
         elif is_probe:
             mark(row.get("engine"), "probe")
         else:
@@ -1274,16 +1280,20 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
         x = (x or "").strip()
         if not x or x in out:
             continue
-        # 泵在开工前就写 state：同样要拿 out-<eng>（含 old/*）判定，只有试探证据的不算作者
-        if _engine_out_verdict(root, jobs | ({thing} if thing else set()), x) == "probe":
+        # 泵在开工前就写 state：同样要拿 out-<eng>（含 old/*）判定；out 不是实跑（只有试探或干脆没有 out）
+        # 且 tally/cost 也没有这笔引擎非 75 的实跑记录时不算作者，免得泵预写 state 后 fac run 落 out 前就误封
+        verdict = _engine_out_verdict(root, jobs | ({thing} if thing else set()), x)
+        if verdict != "real" and x not in real_ledger:
             continue
         add(x)
     return out
 
-def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_thing="", demote_free=(), no_single_fallback=False, authors=()):
+def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_thing="", demote_free=(), no_single_fallback=False, authors=(), exclude_engines=()):
     """选人的唯一函数（fac next 和泵都调它）。返回 {"engine":..., "note":..., "why":...}; 选不出 engine 为空。
-    nots 是别的排除（故障等），authors 是审查/验收要避开的作者那组；原因话由 engine_block_line 统一生成。"""
+    nots 是别的排除（故障等），authors 是审查/验收要避开的作者那组；exclude_engines 只按具体引擎名排除
+    （不连带同一家的姐妹账号——额度冷却按各自名字算）；原因话由 engine_block_line 统一生成。"""
     all_names = list_engines()
+    ex_set = {str(x).strip() for x in exclude_engines or () if str(x).strip()}
     notfams = set()
     for x in nots or []:
         if not x:
@@ -1299,12 +1309,12 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         if f:
             authfams.add(f)
     blockfams = set(notfams) | authfams
-    cand = [g for g in all_names if places.family(g) not in blockfams and g not in blockfams]
+    cand = [g for g in all_names if places.family(g) not in blockfams and g not in blockfams and g not in ex_set]
     eff_authfams = set(authfams)
     if not cand and authfams and not (notfams - authfams) and not no_single_fallback:
         fams = {places.family(g) for g in all_names}
         if len(fams) == 1:
-            cand = list(all_names)
+            cand = [g for g in all_names if g not in ex_set]
             eff_authfams = set()   # 只启用这一家、分支作者组（含历轮别家作者）盖住了它：照旧同家新会话，不报“不能验自己的”
     ohost = _origin_host(root)
     avoid_vals = [p for p in os.environ.get("FAC_AVOID", "").split() if _host_matches(p, ohost)]
@@ -1326,7 +1336,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             f = places.family(g) + "-fast"
             if any(places.avoid_matches(e, f) for e in avoid_entries) or places.family(f) in blockfams:
                 continue
-            if f in q or not engine_script(f):
+            if f in q or f in ex_set or not engine_script(f):
                 continue
             q.append(f)
         if q:
@@ -1355,6 +1365,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         if non_author and all(long_blocked(g) for g in non_author):
             author_avail = []
             for g in all_names:
+                if g in ex_set:
+                    continue
                 if not (places.family(g) in authfams or g in authfams):
                     continue
                 if places.family(g) in notfams or is_avoided(g):
@@ -1671,7 +1683,8 @@ def _brief_meta(path):
 
 
 def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priority=False, extra_nots=()):
-    """有别家能接这家活的额度吗？只认不同家；理由写“只有那家能做”的不换。"""
+    """有别家能接这家活的额度吗？只按具体引擎名排除 engine 本身（同一家姐妹账号额度独立、未冷却照旧可替）；
+    理由写“只有那家能做”的不换。审查/验收仍受作者组与长冷却回退同一套规则约束，绝不把作者家族塞给审验。"""
     meta = _brief_meta(brief) if brief else {}
     if "只有那家能做" in (meta.get("reason") or ""):
         return ""
@@ -1679,13 +1692,20 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     if role in JUDGE_ROLES:
         extra = (meta.get("author") or "") + " " + (os.environ.get("FAC_AUTHOR") or "")
         auths = collect_authors(root, thing=_thing_of(job) if job else "", wt=wt, extra=extra, judge_job=job or "")
-    nots = [engine] + list(extra_nots or [])
+    nots = [x for x in (extra_nots or []) if x]
     res = select_engine(root, role, typ=typ or meta.get("type", ""), nots=nots, authors=auths,
                         priority=priority or meta.get("priority", False),
-                        job_thing=_thing_of(job) if job else "", no_single_fallback=True)
+                        job_thing=_thing_of(job) if job else "", exclude_engines=[engine])
     alt = res.get("engine") or ""
-    if not alt or places.family(alt) == places.family(engine):
+    if not alt or alt == engine:
         return ""
+    if role in JUDGE_ROLES:
+        authfams = {places.family(x) for x in auths if x}
+        if places.family(alt) in authfams:
+            # 同家替派只在单家族或异族全长冷却允许同家审验时发生；否则绝不把作者家族塞给审验
+            fams = {places.family(g) for g in list_engines() if g}
+            if len(fams) > 1 and not _long_cooldown_fallback_on():
+                return ""
     return alt
 
 
@@ -1728,6 +1748,11 @@ def main(argv):
     p.add_argument("--wt", default="")
     p.add_argument("--extra", default="")
     p.add_argument("--judge", default="")
+    p = sub.add_parser("long-cooled")   # fac accept 问异族：是不是只因长冷却（冷却/95% 长重置）不能派，复用同一阈值和开关
+    p.add_argument("--root", default="")
+    p.add_argument("--engine", required=True)
+    p.add_argument("--role", default="验收")
+    p.add_argument("--priority", action="store_true")
     p = sub.add_parser("alt")
     p.add_argument("--root", required=True)
     p.add_argument("--role", required=True)
@@ -1826,6 +1851,16 @@ def main(argv):
         thing = args.thing or (_thing_of(job) if job else "")
         print(" ".join(collect_authors(args.root, thing=thing, br=args.br, wt=args.wt, extra=args.extra, judge_job=args.judge)))
         return 0
+    if args.cmd == "long-cooled":
+        if not _long_cooldown_fallback_on():
+            return 1
+        now = time.time()
+        capped, capped_why = _dyn_caps(args.root, now=now, engines=list_engines())
+        line, kind, until = engine_block_line(args.root, args.engine, role=args.role, priority=args.priority,
+                                              capped=capped, capped_why=capped_why, now=now)
+        if line and kind in ("cooling", "quota95") and until and (until - now) >= _long_cooldown_s() - 1.0:
+            return 0
+        return 1
     if args.cmd == "alt":
         prio = bool(args.priority or args.front)
         alt = has_alternative(args.root, args.role, args.engine, brief=args.brief, wt=args.wt, job=args.job,

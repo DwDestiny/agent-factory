@@ -328,7 +328,8 @@ ok "选人顺序：免费先、两家免费轮流、不同模型/家优先岔开
 #     带理由点名只是最近限过流不换；只有那家能做的等恢复；免费做砸一次下一次自动换订阅的
 #     （负向核对：只看最后一家/不拆改动作者/near-limit 换点名/点名真用完不换/不升订阅，下面各条红）
 rm -rf "$CF/cooldown" "$CF/near-limit" _tmp/factory/authorj
-mkdir -p _tmp/factory/authorj/out-enga _tmp/factory/authorj/out-engb
+mkdir -p _tmp/factory/authorj/out-enga _tmp/factory/authorj/out-engb _tmp/factory/authort2/out-enga _tmp/factory/authort2/out-engb
+printf '实跑\n' > _tmp/factory/authort2/out-enga/stdout.txt; printf '实跑\n' > _tmp/factory/authort2/out-engb/stdout.txt
 cat > "$EN/freec" <<'EF'
 #!/usr/bin/env bash
 # 收费：免费
@@ -425,7 +426,7 @@ print("fault", "freef" in (st.get("engine_bad",{}).get("pff") or {}))
 PYFF
 )"; ffr=$?
 has "$fres" 'freefail False' && has "$fres" 'fault True'; ff=$?
-rm -rf _tmp/factory/fj _tmp/factory/authorj _tmp/factory/pff _tmp/factory/authz _tmp/factory/authort .factory/queue/pff "$EN/freec" "$EN/subc" "$EN/freef" "$EN/zcode" "$EN/devin" "$EN/engx"
+rm -rf _tmp/factory/fj _tmp/factory/authorj _tmp/factory/pff _tmp/factory/authz _tmp/factory/authort _tmp/factory/authort2 .factory/queue/pff "$EN/freec" "$EN/subc" "$EN/freef" "$EN/zcode" "$EN/devin" "$EN/engx"
 if [ -f "$T/tally.pick10" ]; then mv "$T/tally.pick10" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
 rm -rf "$CF/engine-faults"
 [ "$a$b$c$d$e$f$g$zr$zq_r$ffr$ff" = 00000000000 ]; h=$?
@@ -1453,3 +1454,162 @@ a=$?
 has "$(cat "$T/dynpath.out")" 'sel h2 capped True' && has "$(cat "$T/dynpath.out")" 'named 0 h2' && has "$(cat "$T/dynpath.out")" 'pinned 2 True True'; b=$?
 [ "$a$b" = 00 ] || { echo "--动态并发--"; tail -12 "$T/dynpath.out"; }
 [ "$a$b" = 00 ]; ok "动态并发全路径：静态 cap=2、跑 1 件但限流后有效 cap 缩到 1 时，select_engine/unavailable_reasons/fac next 点名预检与 pinned_wait 都按 min(static_cap, effective_cap) 挡住 h1 $a$b" $?
+
+# 22. collect_authors：真实带 placement.json 的 out-<eng>（rc=75 + not-sent）只是试探，不算作者；
+#     仅 state.json 预写 author_engines/author_engine 而既无 out 实跑也无 tally/cost 非 75 实跑记录的引擎也不算作者；
+#     有 cost 非 75 实跑记录的照收（负向核对：placement.json 不列元数据或 state 不再拿 out/cost 判，enga/engb 混进作者组，红）
+DR22="$T/probe22"; mkdir -p "$DR22/_tmp/factory/pj22/out-enga" "$DR22/_tmp/factory/pj22/out-engc"
+printf '75\n' > "$DR22/_tmp/factory/pj22/out-enga/rc"; : > "$DR22/_tmp/factory/pj22/out-enga/not-sent"
+printf '{"selected":{"name":"本机","type":"local"}}\n' > "$DR22/_tmp/factory/pj22/out-enga/placement.json"
+printf '0\n' > "$DR22/_tmp/factory/pj22/out-engc/rc"; printf '真做了\n' > "$DR22/_tmp/factory/pj22/out-engc/stdout.txt"
+au22="$(python3 - "$H" "$DR22" <<'PY22'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]; fd = os.path.join(root, "_tmp", "factory")
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+with open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8") as f:
+    f.write(json.dumps({"t": iso(time.time()), "job": "pj22e", "engine": "enge", "role": "作者", "br": "factory-pj22", "rc": 0}) + "\n")
+st = {"author_engines": {"pj22": ["enga", "engb", "enge"]}, "author_engine": {"pj22": "enga"}}
+au = quota.collect_authors(root, thing="pj22", st=st)
+probe = quota._probe_tree_verdict(os.path.join(fd, "pj22", "out-enga"))
+print("authors", " ".join(au))
+print("ok", sorted(au) == ["engc", "enge"] and probe == "probe")
+PY22
+)"; a=$?
+has "$au22" 'ok True' && has "$au22" 'authors enge engc'; b=$?
+[ "$a$b" = 00 ] || echo "--22 ${au22}--"
+ok "collect_authors：带 placement.json 的 rc=75+not-sent 只是试探；仅 state 预写无 out 也不算作者，有实跑 out/cost 的照收 $a$b" $?
+
+# 23. 同一次限流同时写 cooldown/、near-limit/ 与 cost.jsonl(fail_kind=quota) 去重合并为 1 次独立事件：
+#     throttle_count == 1、不触发 THROTTLE_MIN_COUNT=2 收缩（6 仍 6）、限流因子中性不扣分；2 次独立限流事件才收缩（6→3）
+#     （负向核对：不按时间窗跨账本去重，单次算成 3 次、cap 从 6 缩到 3 且健康分掉，红）
+DR23="$T/dedup23"; DH23="$T/dedup23hf"; mkdir -p "$DR23/_tmp/factory" "$DH23/cooldown" "$DH23/near-limit"
+dd23="$(FAC_HOME="$DH23" FAC_CAP_H1=6 python3 - "$H" "$DR23" <<'PY23'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import health_score
+root = sys.argv[2]; hf = os.environ["FAC_HOME"]; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost = os.path.join(root, "_tmp", "factory", "cost.jsonl")
+open(cost, "w", encoding="utf-8").write(json.dumps({"t": iso(now - 5), "job": "q1", "engine": "h1", "role": "作者", "rc": 75, "fail_kind": "quota", "br": "qb1"}) + "\n")
+open(os.path.join(hf, "near-limit", "h1"), "w", encoding="utf-8").write("%d 最近一次限流\n" % int(now - 4))
+open(os.path.join(hf, "cooldown", "h1"), "w", encoding="utf-8").write("%d 额度用完\n" % int(now + 1800))
+r1 = health_score.report(root=root, engines=["h1"], now=now)["h1"]
+c1 = health_score.effective_cap("h1", 6, root=root, now=now)
+print("one", r1["throttle_count"], r1["effective_cap"], r1["throttled"], r1["factors"]["throttle"]["neutral"], r1["score"], c1)
+with open(cost, "a", encoding="utf-8") as f:
+    f.write(json.dumps({"t": iso(now - 1000), "job": "q0", "engine": "h1", "role": "作者", "rc": 75, "fail_kind": "quota", "br": "qb0"}) + "\n")
+r2 = health_score.report(root=root, engines=["h1"], now=now)["h1"]
+c2 = health_score.effective_cap("h1", 6, root=root, now=now)
+print("two", r2["throttle_count"], r2["effective_cap"], r2["throttled"], r2["factors"]["throttle"]["neutral"], c2)
+PY23
+)"; a=$?
+has "$dd23" 'one 1 6 False True 100.0 6' && has "$dd23" 'two 2 3 True False 3'; b=$?
+[ "$a$b" = 00 ] || echo "--23 ${dd23//$'\n'/; }--"
+ok "同一次限流三账本去重合并为 1 次：throttle_count=1、不收缩（cap 6 仍 6）、限流因子中性且健康分不扣；2 次独立事件才收缩到 3 $a$b (${dd23//$'\n'/; })" $?
+
+# 24. 动态并发上限全路径：高频限流后 effective_cap=1，且 dp1 已有 1 件在跑时，fac plan 判放不下，
+#     点名 dp1 的泵也不起第二件（负向核对：placing 的 base_context/capfull 不软导入 health_score，
+#     fac plan 和 pump 只按静态 FAC_CAP_DP1=6 判，capfull 不报满，两条都放行，红）
+cat > "$EN/dp1" <<'EDP'
+#!/usr/bin/env bash
+echo 0 > "$3/rc"; printf '做完了\n' > "$3/stdout.txt"
+EDP
+cat > "$EN/dp2" <<'EDP'
+#!/usr/bin/env bash
+echo 0 > "$3/rc"; printf '做完了\n' > "$3/stdout.txt"
+EDP
+chmod +x "$EN/dp1" "$EN/dp2"
+python3 - "$PWD/_tmp/factory/cost.jsonl" <<'PY24C'
+import json, sys, time
+now = time.time(); iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+with open(sys.argv[1], "a", encoding="utf-8") as f:
+    for i in range(6):
+        f.write(json.dumps({"t": iso(now - 100 + i), "job": "dp4th%d" % i, "engine": "dp1", "role": "作者",
+                            "rc": 1, "fail_kind": "quota", "br": "dp4b%d" % i}) + "\n")
+PY24C
+sleep 120 & dpp24=$!
+dp4lease="$(python3 - "$H" "$PWD" "$dpp24" <<'PY24L'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import placing
+pid = int(sys.argv[3])
+row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": pid, "proc_start": placing.process_start(pid), "ts": time.time(),
+       "remote_pid": "", "job": "dp4run", "engine": "dp1", "role": "作者", "project": os.path.basename(sys.argv[2]),
+       "place": "本机", "place_type": "local", "conn": "", "group": ""}
+with placing.lease_lock():
+    print(placing.write_lease(row))
+PY24L
+)"; a0=$?
+printf '角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb dp4plan
+FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" plan dp4plan dp1 作者 > "$T/dp4plan.out" 2>&1; a=$?
+printf '角色：作者\n引擎：dp1 用户点名\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb dp4job
+outside bash "$F" add dp4job > "$T/dp4add.out" 2>&1; a1=$?
+dpo="$(env -u FAC_INTERNAL FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" pump --step --max 3 2>&1)"; a2=$?
+has "$(cat "$T/dp4plan.out")" 'dp1 账号并发满了' && [ $a -ne 0 ] && [ ! -e _tmp/factory/dp4job/out-dp1 ] && has "$dpo" 'dp4job' && has "$dpo" '账号并发满了'; b=$?
+kill "$dpp24" 2>/dev/null; wait "$dpp24" 2>/dev/null; rm -f "$dp4lease"; clnq; rm -rf _tmp/factory/dp4plan _tmp/factory/dp4job "$EN/dp1" "$EN/dp2"
+[ "$a0$b" = 00 ] || echo "--24 a0=${a0} a=${a} a1=${a1} a2=${a2} b=${b} plan=$(cat "$T/dp4plan.out") pump=${dpo}--"
+[ "$a0$b" = 00 ]; ok "动态上限拦截 fac plan 与点名泵：高频限流后 effective_cap=1 且已有 1 件在跑，fac plan 判放不下、点名 dp1 的泵不起第二件 $a0$b" $?
+
+# 25. 异族长冷却回退与 fac accept 同家闸对齐：pump → fac accept 端到端长冷却退回同家新会话并记“同家验收”；
+#     任一异族仅短冷却时照旧严格拒派、报“等它，不降级同家验收”
+#     （负向核对：fac accept 仍按“有第二家就等它/不降级”一律 die，长冷却那条红；长冷却判定不看阈值，短冷却也放行，短冷却那条红）
+for e25 in sf1 sf2; do cp "$EN/engb" "$EN/$e25"; chmod +x "$EN/$e25"; done
+bash "$F" wt sfacc >/dev/null 2>&1; echo sf > _tmp/wt-sfacc/change; git -C _tmp/wt-sfacc add change; git -C _tmp/wt-sfacc commit -qm sfacc
+mkdir -p _tmp/factory/sfacc-验收
+cat > _tmp/factory/sfacc-验收/brief.md <<'E25'
+角色：验收
+作者工作树：_tmp/wt-sfacc
+改动作者：sf1
+资源：cpu=0.1 mem=0.1
+需要：无界面
+时限：2 分钟
+
+# 验
+## 照样要能用的
+没有收紧
+E25
+outside bash "$F" add sfacc-验收 > "$T/sf25add" 2>&1; a0=$?
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+3600 )) 额度用完" > "$CF/cooldown/sf2"
+pstep FAC_ENGINES='sf1 sf2' FAKE_VERDICT=VERIFIED
+waitfor '[ -s _tmp/factory/sfacc-验收/accept.tsv ]' 30; a=$?
+[ "$(cut -f10 _tmp/factory/sfacc-验收/accept.tsv 2>/dev/null)" = 同家验收 ] && [ "$(cut -f6 _tmp/factory/sfacc-验收/accept.tsv 2>/dev/null)" = VERIFIED ]; b=$?
+rm -f "$CF/cooldown/sf2"; clnq
+rm -rf _tmp/factory/sfacc-验收 _tmp/wt-sfacc _tmp/wt-acc-sfacc-验收
+git worktree remove --force _tmp/wt-sfacc 2>/dev/null; git branch -qD factory/sfacc 2>/dev/null; git branch -qD "acc/sfacc-验收" 2>/dev/null
+bash "$F" wt sfacc2 >/dev/null 2>&1; echo sf > _tmp/wt-sfacc2/change; git -C _tmp/wt-sfacc2 add change; git -C _tmp/wt-sfacc2 commit -qm sfacc2
+mkdir -p _tmp/factory/sfacc2-验收
+cat > _tmp/factory/sfacc2-验收/brief.md <<'E25B'
+角色：验收
+作者工作树：_tmp/wt-sfacc2
+改动作者：sf1
+资源：cpu=0.1 mem=0.1
+需要：无界面
+时限：2 分钟
+
+# 验
+## 照样要能用的
+没有收紧
+E25B
+echo "$(( $(date +%s)+300 )) 额度用完" > "$CF/cooldown/sf2"
+FAC_ENGINES='sf1 sf2' bash "$F" accept sfacc2-验收 sf1 _tmp/wt-sfacc2 60 > "$T/sf25short" 2>&1; c=$?
+has "$(cat "$T/sf25short")" '等它，不降级同家验收' && [ "$c" = 2 ] && [ ! -e _tmp/factory/sfacc2-验收/accept.tsv ]; d=$?
+rm -f "$CF/cooldown/sf2"; rm -rf _tmp/factory/sfacc2-验收 _tmp/wt-sfacc2
+git worktree remove --force _tmp/wt-sfacc2 2>/dev/null; git branch -qD factory/sfacc2 2>/dev/null; rm -f "$EN/sf1" "$EN/sf2"
+[ "$a0" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 2 ] && [ "$d" = 0 ]; r25=$?
+[ "$r25" = 0 ] || echo "--25 a0=${a0} a=${a} b=${b} c=${c} d=${d} short=$(cat "$T/sf25short") add=$(cat "$T/sf25add")--"
+ok "pump → fac accept 同家闸对齐：异族全长冷却时退回同家新会话并记同家验收；仅短冷却时照旧严格拒派 $a0$a$b$c$d" $r25
+
+# 26. has_alternative 同家族多账号独立额度切换：两家都写 # 同一家：famA，fam1 冷却时作者角色 alt 返回姐妹 fam2；
+#     验收角色存在未长冷却异族时只选异族，单家族或异族全长冷却时才允许同家姐妹
+#     （负向核对：has_alternative 只按家排除 engine 整家被挡，作者 alt 返回空，红）
+for e26 in fam1 fam2; do printf '#!/usr/bin/env bash\n# 同一家：famA\necho 0 > "$3/rc"\n' > "$EN/$e26"; done
+printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$EN/famb3"
+chmod +x "$EN/fam1" "$EN/fam2" "$EN/famb3"
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+900 )) 额度用完" > "$CF/cooldown/fam1"
+printf '角色：验收\n改动作者：fam1\n\n# 验\n' > "$T/sf26brief.md"
+a26="$(FAC_ENGINES='fam1 fam2' python3 "$H/quota.py" alt --root "$PWD" --role 作者 --engine fam1 2>/dev/null)"; a=$?
+j26="$(FAC_ENGINES='fam1 fam2 famb3' python3 "$H/quota.py" alt --root "$PWD" --role 验收 --engine fam1 --brief "$T/sf26brief.md" 2>/dev/null)"; b=$?
+j26s="$(FAC_ENGINES='fam1 fam2' python3 "$H/quota.py" alt --root "$PWD" --role 验收 --engine fam1 --brief "$T/sf26brief.md" 2>/dev/null)"; c=$?
+rm -f "$CF/cooldown/fam1" "$EN/fam1" "$EN/fam2" "$EN/famb3"
+[ "$a26" = fam2 ] && [ "$a" = 0 ] && [ "$j26" = famb3 ] && [ "$b" = 0 ] && [ "$j26s" = fam2 ] && [ "$c" = 0 ]; r=$?
+[ "$r" = 0 ] || echo "--26 a26=${a26} j26=${j26} j26s=${j26s} rc=${a}${b}${c}--"
+ok "has_alternative 按引擎名排除：同一家双账号 fam1 冷却时作者 alt 返回 fam2；验收有异族时只选异族，单家族才同家姐妹（${a26}/${j26}/${j26s}）" $r

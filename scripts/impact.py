@@ -202,8 +202,10 @@ def _text(path):
 def derive(wt, files):
     """确定性底线里不看映射也能推出来的那部分：改的本身就是测试文件；同名测试（tests/test_<名>*、scripts/selfcheck/<名>.sh）；
     静态引用它的测试（python 的 import / from … import 写了这个模块名，shell、js 里写了这个文件的路径）。
-    返回 (测试清单, 每个测试是因为哪个改动文件加的)。只往里加，不会把映射规则给的减掉。"""
+    返回 (测试清单, 每个测试是因为哪个改动文件加的)。只往里加，不会把映射规则给的减掉。
+    scripts/selfcheck/*.sh 里只有 common.sh 分片表里列出的节名才算测试；common、run、partition 这类辅助脚本不算。"""
     selfcheck = os.path.isfile(os.path.join(wt, "scripts", "selfcheck.sh"))
+    secs = sections(wt) if selfcheck else set()
     stems = {}
     for f in files:
         k = os.path.splitext(f.rsplit("/", 1)[-1])[0].lower()
@@ -237,6 +239,8 @@ def derive(wt, files):
             continue
         sm = SELFCHECK_RE.match(rel)
         t = sm.group(1) if sm and selfcheck else rel
+        if sm and selfcheck and secs and t not in secs:
+            continue   # 辅助脚本名（common/run/partition 等）不是 --only 能跑的节
         if t not in tests:
             tests.append(t)
             why[t] = hit
@@ -259,9 +263,39 @@ def sections(wt):
     return out
 
 
+def _selfcheck_files(wt):
+    try:
+        return {n[:-3] for n in os.listdir(os.path.join(wt, "scripts", "selfcheck")) if n.endswith(".sh")}
+    except OSError:
+        return set()
+
+
+def _bad_sections(wt, tests, cmd):
+    """工作树有 scripts/selfcheck/common.sh 时，按分片表校验测试名：
+    模板含 --only（或者测试名看起来是 scripts/selfcheck/*.sh 的节名）时，任何不在 sections(wt) 里的
+    名字（common/run/partition/cipre/goal/rb/schedproj 这类辅助脚本）都算非法，调用方要立刻回退全量。"""
+    secs = sections(wt)
+    if not secs:
+        return []
+    cmd = cmd or ""
+    if not cmd or "--only" in cmd:
+        return [t for t in tests if not SECTION_RE.fullmatch(t) or t not in secs]
+    files = _selfcheck_files(wt)
+    bad = []
+    for t in tests:
+        if t in secs:
+            continue
+        base = t.rsplit("/", 1)[-1]
+        stem = base[:-3] if base.endswith(".sh") else base.rstrip("/")
+        if t.startswith("scripts/selfcheck/") or (SECTION_RE.fullmatch(stem) and stem in files):
+            bad.append(t)
+    return bad
+
+
 def runner_for(root, wt, plan):
     """增量怎么跑：返回 (命令模板, 测试清单)。模板里的 {tests} 逐个换成一项测试，一项跑一次。跑不了返回空串：
-    项目没配 incremental_cmd，节名也不都是 scripts/selfcheck/ 里真有的节——那就照旧全量。"""
+    项目没配 incremental_cmd，节名也不都是 scripts/selfcheck/ 里真有的节；配了 incremental_cmd 但模板含 --only
+    或测试名来自 scripts/selfcheck/*.sh 时，照样用 sections(wt) 校验，遇到辅助脚本名回退全量。"""
     if not isinstance(plan, dict) or plan.get("mode") != "incremental":
         return "", []
     tests = [str(t) for t in plan.get("tests") or [] if t]
@@ -273,6 +307,8 @@ def runner_for(root, wt, plan):
         if not ok or any(not SECTION_RE.fullmatch(t) or t not in ok for t in tests):
             return "", []
         return "bash scripts/selfcheck.sh --only {tests}", tests
+    if _bad_sections(wt, tests, cmd):
+        return "", []
     return cmd, tests
 
 
@@ -331,6 +367,11 @@ def compute_plan(root, wt, base=None, force_full=False, switch_key="FAC_INCR_CI"
         return full("推不出必测的节（映射的规则没管到，也没找到同名或引用它的测试），全量")
     author = load_author(wt)
     tests = _union(base_tests, author.get("extra_tests"))
+    incr_cmd = cfg.get("incremental_cmd") or ""
+    if incr_cmd and ("--only" in incr_cmd or "selfcheck" in incr_cmd):
+        bad = _bad_sections(wt, tests, incr_cmd)
+        if bad:
+            return full("必测清单里有不是自检节的名字（{}），全量".format("、".join(bad)))
     from_rules = [t for t in base_tests if t in rule_tests and t not in got]
     from_refs = [t for t in base_tests if t not in from_rules]
     plan.update({"mode": "incremental", "tests": tests, "features": _union(rule_features, author.get("extra_features")),

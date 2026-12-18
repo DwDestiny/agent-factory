@@ -780,7 +780,7 @@ def held_status_lines(now=None):
         elif nxt <= now:
             when = "下次再试：马上"
         else:
-            when = "下次再试：{}（还有 {}）".format(time.strftime("%H:%M", time.localtime(nxt)), fmt_dur(nxt - now))
+            when = "下次再试：{}（还有 {}）".format(enginefault.cooling_clock(nxt, now), fmt_dur(nxt - now))
         line = "保留的占用：{}（{}）在 {}，保留了 {}，{}".format(job, eng or "?", place, dur, when)
         if row.get("idle"):
             line += "（只记远程目录，不占核和内存）"

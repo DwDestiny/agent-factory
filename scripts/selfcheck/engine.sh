@@ -400,3 +400,59 @@ PYCOOL19
 )"; a=$?
 has "$cool19" 'brsame True' && has "$cool19" 'brcross True' && has "$cool19" 'stsame True' && has "$cool19" 'stcross True' && has "$cool19" 'neg True' && has "$cool19" 'cli True'; b=$?
 [ "$a$b" = 00 ]; ok "冷却跨天日期展示（block-reason/status）：跨天 MM-DD HH:MM、当天 +30 分 HH:MM 且保留原因，CLI 与函数同口径 $a$b (${cool19//$'\n'/; })" $?
+
+# 10. 剩余跨天冷却格式：dispatch 保留占用的“下次再试”、pump 的“工人冷却…先歇到”与“额度…到 X 再试”
+#     都走 enginefault.cooling_clock：当天 HH:MM、跨本地日期 MM-DD HH:MM；保留原因
+#     （负向核对：任一处仍写死 time.strftime("%H:%M")，跨天那条不带月日，红）
+DF20="$T/coolfmt"; mkdir -p "$DF20/leases" "$DF20/engine-faults"
+cool20="$(FAC_HOME="$DF20" FAC_ENGINES='engp' python3 - "$H" "$DF20" <<'PYCOOL20'
+import contextlib, datetime, io, json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import dispatch, enginefault, placing, pump
+hf = os.environ["FAC_HOME"]; base = sys.argv[2]
+d = datetime.datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+now = d.timestamp(); same = (d + datetime.timedelta(minutes=30)).timestamp(); cross = (d + datetime.timedelta(days=2, hours=1)).timestamp()
+same_txt = time.strftime("%H:%M", time.localtime(same)); cross_txt = time.strftime("%m-%d %H:%M", time.localtime(cross))
+ld = os.path.join(hf, "leases"); os.makedirs(ld, exist_ok=True)
+def lease(name, job, nxt):
+    row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": 0, "proc_start": "", "ts": now - 10, "remote_pid": "",
+           "job": job, "engine": "engp", "role": "作者", "project": "p", "place": "本机", "place_type": "local",
+           "conn": "", "group": "", "held": "自检保留", "held_ts": now - 10, "recov_next": nxt}
+    open(os.path.join(ld, name), "w", encoding="utf-8").write(json.dumps(row) + "\n")
+lease("p__p__hs-engp", "hs", same); lease("p__p__hc-engp", "hc", cross)
+lines = dispatch.held_status_lines(now)
+print("held", any("下次再试：%s（" % same_txt in x for x in lines) and any("下次再试：%s（" % cross_txt in x for x in lines))
+# pump：工人冷却那行
+pump.requeue_job = lambda *a, **k: True
+enginefault.record_failure = lambda *a, **k: {"cooled": True, "until": cross}
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    pump.handle_engine_fault(base, {}, "hj", {"engine": "engp"}, {}, {"kind": "上游故障", "detail": "自检"}, True)
+print("fault", ("这家先歇到 %s（上游故障）" % cross_txt) in buf.getvalue())
+# pump：额度等到点再试那行（dispatch_one 的 quota_hold 分支）
+brief = os.path.join(base, "_tmp", "factory", "hq", "brief.md"); os.makedirs(os.path.dirname(brief), exist_ok=True)
+text = "角色：调研\n引擎：engp 用户点名\n资源：cpu=0.1 mem=0.1\n\n# 查\n"
+open(brief, "w", encoding="utf-8").write(text)
+spec = {"name": "hq", "role": "调研", "brief": brief, "text": text, "engine": "engp",
+        "engine_reason": "用户点名", "mtime": time.time(), "prio": 5, "errors": []}
+st = {"quota_hold": {"hq": {"until": cross, "engine": "engp", "hash": pump.brief_hash(text)}}}
+pump.choose_engine = lambda *a, **k: "engp"
+pump.avoided_engine = lambda *a, **k: False
+try:
+    pump.startmod.gate_job = lambda *a, **k: (True, "", "")
+except Exception:
+    pass
+try:
+    pump.flow.enabled = lambda *a, **k: False
+except Exception:
+    pass
+try:
+    code, why = pump.dispatch_one(base, st, spec, {}, set(), set(), set(), True, None, 0)
+    print("quota", code == "waiting" and ("到 %s 再试" % cross_txt) in why)
+except Exception as e:
+    print("quota", False, type(e).__name__, str(e)[:120])
+PYCOOL20
+)"; a=$?
+has "$cool20" 'held True' && has "$cool20" 'fault True' && has "$cool20" 'quota True'; b=$?
+[ "$a$b" = 00 ] || echo "--10 ${cool20//$'\n'/; }--"
+ok "剩余跨天冷却格式：dispatch 下次再试、pump 工人冷却与额度到点再试，当天 HH:MM、跨天 MM-DD HH:MM 且保留原因 $a$b (${cool20//$'\n'/; })" $?
