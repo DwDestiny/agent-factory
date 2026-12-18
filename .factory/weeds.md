@@ -152,6 +152,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：先按 finding 清单逐项做红→绿负向核对并写进报告；每条先跑点名的短用例，最后一次提交后再起唯一一次全新检出整份自检并等完，收尾核对日志/工作树再交报告 | p2bc（zcode）2026-12-15：四条修复有 7 个提交，但任务书要求“每条补回归用例和负向核对、全新检出 ./fac selfcheck 全过”：负向核对只做了 prev_review/premise 两条函数级，load 与 envfail 两条未做；stdout.txt 自报交报告时新 HEAD 自检只跑到 113 项（日志 selfcheck-new.log 随后 385 全过但报告仍写“还没跑到”且临时 _tmp/wt-sc 未清），且报告与实际状态不一致 | 无 | 待拔根 |
+| 过程差评·效率：先跑改动直接涉及的 --only/函数级短用例，全部提交后再起一次全新检出整份自检并一次等待/收尾查日志，不用 15 次短 sleep 反复轮询；自检自身错误先复现再改 | p2bc（zcode）2026-12-15：46 分钟（elapsed 2778s、raw 36.7MB）162 次工具（Bash 77/Edit 56/Read 20），整份 ./fac selfcheck 共起 5 次（基线+多轮新 HEAD 重启），15 次 sleep 20-24 秒轮询整份自检，报告时只见 113/385；又因自检自身两处错误补 2 个提交 | 无 | 待拔根 |
+| 过程差评·规矩：验收技能文件只读，认为夹具该改时只写进报告交主幕僚；临时 worktree 报告前 git worktree remove；报告前核对最新日志与 git 状态 | p2bc（zcode）2026-12-15：违反“验收人写的测试不许改”：b8b242f 直接改了 .agents/skills/verify-factory/features/accept-verdict.md 夹具（报告自认不改第 4 次起会被闸拦）；未等全量自检完就交报告且 _tmp/wt-sc 仍在登记（报告自认）；未见禁用命令、报告如实列未做项 | 无 | 待拔根 |
+| 过程差评·要求：派前用同 provider/model 做最小 probe 查免费额度；额度尽一次熔断标 ENV 并立即改派 pi/别家；同机免费额度同时只派一件 | b012-5-report（opencode）2026-12-18：08:45:23 报 Free usage limit reached（rc=75），stdout.txt/raw.ndjson 0 字节、usage.json 全 0、fac-wip-status 空、HEAD 仍 2a85afd，scripts/fac append_cost 三处与 cli_health 回归均未改，A1/A2 未跑；之后 pi2 才以 fcaf865/e300628 完成 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在 rc=75 时把 quota-exhausted、stderr 最后事件和 handover 固化进 stdout；工人开工先写 notes 骨架 | b012-5-report（opencode）2026-12-18：stdout.txt 0 字节、无 notes/handover/报告，未按常设规则交代做到哪卡在哪；只有驱动写 quota-exhausted.txt/cooldown/ratelimit.txt，result.json source=none notes 空，无命令轨迹可核禁用命令 | 无 | 待拔根 |
+| 过程差评·要求：派前同 provider/model 最小 probe 查额度；额度尽一次熔断改派别家；每轮清理/隔离 _tmp/evidence，控制器只收本轮 mtime 晚于 round_start 且 job/step/round 匹配的 result.json | quota-balance（opencode）2026-12-17：17:47–17:49 撞 Free usage limit reached（rc=75）；stdout.txt/raw.ndjson 0 字节、usage 全 0、本轮 0 提交（HEAD 仍 4351086），F1/F2/文档四项与 A1–A4 均未做；result.json 还收进 15:59 旧审查表（job/step/round 对不上 5 errors）；之后 pi2 18:03 才交 c3b292f/2fc4648/19ca7f8 PASS | 无 | 待拔根 |
+| 过程差评·规矩：驱动失败路径把最后事件/原因写进 stdout；控制器只收本轮结果表并拒绝旧表兜底；工人开工写 notes 骨架 | quota-balance（opencode）2026-12-17：stdout.txt 0 字节、无 notes/handover/报告，未交代做到哪卡在哪；form-collect.log source=form valid=false errors=5 收的是上一轮审查表单，本轮无真实交付记录 | 无 | 待拔根 |
 | 过程差评·要求：派前查 devin 当日额度并避开限流引擎；429 一次熔断改派 hy4/pi；驱动在限流退出时把 handover+已做/卡在哪固化进 stdout 并判环境失败 | eff-e2-incr-ci-验收（devin）2026-12-18：out-devin/stdout.txt 0 字节、result.json BLOCKED(worker_rc=75, source=prose)、无 verdict/证据；trajectory.json 仅 10 步（system/user+1 条空 agent），A1–A4 与功能地图均未验；04:07 才由 out-hy4 的 evidence-1218-040759 完成 VERIFIED | 无 | 待拔根 |
 | 过程差评·效率：同一错误连续 2 次即熔断写冷却并按引擎×模型改派别家；开工前用同 provider/model 最小 probe 查额度 | eff-e2-incr-ci-验收（devin）2026-12-18：ratelimit.txt 同一会话 zircon-hydrogen 原样重试 6 次，03:03–03:26 共 23 分钟零产出（usage 17782 prompt tokens） | 无 | 待拔根 |
 | 过程差评·规矩：驱动在 cutoff/限流退出时把 handover、最后输出和失败原因写进 stdout；任务书开局先落 verdict 骨架 | eff-e2-incr-ci-验收（devin）2026-12-18：未见禁用命令（trajectory 无工具调用），但 stdout.txt 0 字节、无 notes/verdict/handover，未按常设规则交代做到哪卡在哪 | 无 | 待拔根 |
@@ -227,3 +234,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **新1/新18/新16 已在 `beta.5` 两轨集中收口**：`b012-5-dynpick`（`#88` 已合）收齐 `collect_authors` `placement.json`/试探元数据/三账本去重/动态并发落位/同家族多账号切换/`impact.py` 辅助脚本回退；`b012-5-fulltest`（待合）收齐轮次令牌注入、`check/status/gate` 口径统一、`common-dir` 根对齐与 `SKILL.md` 命令行格式。
 3. **新13/新25/新26 后续跟进**：CI 失败/取消仍缺 `out-ci/ci.log` 末 100 行落盘；限流退出留 0 字节 stdout（已于本机配置暂停每小时撞限额的免费 opencode，后续补进驱动兜底）；主桶余量紧（37991/38000），后续压预算严禁删既有触发词或合并 `SKILL.md` 命令行。
 4. **新21 功能地图同步**：待 `b012-5-fulltest` 合入后一并补齐 `fac report`、动态健康分与自适应并发、完整测试四维核验的地图行并清 `features/README.md` 过时条目。
+
+
+## 第七次巡园 2026-12-18（garden-sweep-1218-1951，pi2）
+
+窗口 `17:41..19:51`（beta 3 条：`4849df0` `#89` fulltest、`a8ead3a` `0.12.0-beta.5` 发版、`046ad83` 开 `beta.6`，加在途 `b012-6-*` 四支）；读完 26 份 stdout（0 份空文件），`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 行）。
+
+1. **新提 新32/新33/新34**：
+   - **新32 并行拆件跨分支依赖/共用入口未声明合并顺序**：`fac repo` 透传放 `PA2` 而 `PA3`/`PA1` 各自审验反复报未透传消耗多轮；后续改写进 `split-factory/SKILL.md`，先合接口骨架或明确标明依赖顺序。
+   - **新33 同严重度 `[中]` 放行口径不一**：部分验收存在 `[中]` finding 仍交 `VERIFIED`，需在 `beta.7` 落 `forms.py` 硬拦（存在 `中/阻断` finding 禁交 `PASS`）。
+   - **新34 返工只修同一 finding 的一半条件**：`pa2` r1 F1 要求对齐分隔符 + 校验依赖存在性，r2 漏了后半句；后续返工单把同一 finding 的多条改好条件拆成独立判据。
+2. **老类跟进（归 `beta.7` 统一清零）**：`新13`（CI FAIL/ENV 落 `out-ci/ci.log` 末 100 行 + 早停同步 `gh run cancel`）、`新21`（补齐 `verify-factory/features/` 中 `fac fulltest`/`fac report`/`health_score`/`fac split --graph`/`fac repo --arch` 地图行并修正 `dispatch-place`/`dispatch-review` 旧入口）、`新31`（空判据禁交 `PASS`）。
