@@ -1,0 +1,40 @@
+{
+  "core_full_paths": [
+    "scripts/fac",
+    "scripts/pump.py",
+    "scripts/placing.py",
+    "scripts/drivers/**",
+    "scripts/box/**",
+    "scripts/boundary.py",
+    ".github/**",
+    "scripts/selfcheck.sh",
+    "scripts/selfcheck/common.sh"
+  ],
+  "cross_platform_paths": [
+    "scripts/engines/**",
+    "scripts/compat/**",
+    "scripts/install.mjs",
+    "scripts/update.sh",
+    "scripts/portability.py"
+  ],
+  "max_incremental_files": 12,
+  "rules": [
+    {"paths": ["scripts/cli_ui.py"], "tests": ["cli_health"]},
+    {"paths": ["scripts/hook.py"], "tests": ["wakehook"]},
+    {"paths": ["scripts/quota.py"], "tests": ["pick"]},
+    {"paths": ["scripts/flow.py"], "tests": ["flow"]},
+    {"paths": ["scripts/board.py"], "tests": ["board"]},
+    {"paths": ["scripts/wakes.py", "scripts/enginefault.py"], "tests": ["pstep"]},
+    {"paths": ["scripts/forms.py"], "tests": ["forms"]},
+    {"paths": ["scripts/impact.py", ".factory/impact.json"], "tests": ["ci"]},
+    {"paths": ["scripts/start.py"], "tests": ["start"]},
+    {"paths": ["assets/examples/split-skill.md"], "tests": ["projloop"]},
+    {"paths": ["scripts/dispatch.py", "scripts/pump_rework.py"], "tests": ["dloop"]},
+    {"paths": ["scripts/relay.sh"], "tests": ["relayfix"]},
+    {"paths": ["scripts/scope-scan.py"], "tests": ["gates2c"]},
+    {"paths": ["scripts/places.py"], "tests": ["places"]},
+    {"paths": ["scripts/gates.py"], "tests": ["gates"]},
+    {"paths": ["scripts/check.py"], "tests": ["check"]}
+  ],
+  "incremental_cmd": "bash scripts/selfcheck.sh --only {tests}"
+}
