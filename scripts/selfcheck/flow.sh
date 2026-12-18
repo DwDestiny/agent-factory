@@ -299,3 +299,265 @@ PY
 )"
 has "$fplc" "ok1=True" && has "$fplc" "t1=local" && has "$fplc" "ok2=True" && has "$fplc" "t2=local" && has "$fplc" "rows=[['本机'], ['本机']]" && ! has "$fplc" "'fh'"; ok "放置·任务书 场所：local/本机 试放只看本机不落远程 $fplc" $?
 clnflow
+
+# f10. split --graph 环依赖硬拦截：a→b→a 退 2 并打印完整环路；--check-batch 同样拦下（负向核对：漏环或退回 0，红）
+mkdir -p "$T/dag-cyc/a" "$T/dag-cyc/b"
+printf '角色：作者\n类型：主活\n依赖：b\n地盘：cx/a\n预估：20 分 100 行\n# a\n' > "$T/dag-cyc/a/brief.md"
+printf '角色：作者\n类型：主活\n依赖：a\n地盘：cx/b\n预估：20 分 100 行\n# b\n' > "$T/dag-cyc/b/brief.md"
+cycout="$(bash "$F" split --graph --dir "$T/dag-cyc" 2>&1)"; cycrc=$?
+bash "$F" split --graph --json --dir "$T/dag-cyc" > "$T/dag-cyc.json" 2>&1; cycjrc=$?
+cycjson="$(cat "$T/dag-cyc.json")"
+python3 - "$T/dag-cyc.json" <<'PYCYC' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "a -> b -> a" in d.get("cycles", []), d
+PYCYC
+jc=$?
+has "$cycout" "环依赖：a -> b -> a" && ! has "$cycout" "Traceback"; hc=$?
+[ "$cycrc" = 2 ] && [ "$cycjrc" = 2 ] && [ "$jc" = 0 ] && [ "$hc" = 0 ]; ok "DAG·a→b→a 环依赖 --graph 退 2 并打印完整环路，--json cycles 带环路也退 2" $?
+
+# f11. split --graph 热点与反事实提速：3 件无业务依赖同占 scripts/fac → 3 件争抢、3 波串行、剥离薄接线有正收益（负向核对：漏报热点、不串行、无正收益建议，红）
+for pname in p1 p2 p3; do mkdir -p "$T/dag-hot/$pname"
+  printf '角色：作者\n类型：主活\n地盘：scripts/fac\n预估：30 分 100 行\n# %s\n' "$pname" > "$T/dag-hot/$pname/brief.md"; done
+bash "$F" split --graph --json --dir "$T/dag-hot" > "$T/dag-hot.json" 2>&1; hotrc=$?
+python3 - "$T/dag-hot.json" <<'PYHOT' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+hs = d.get("hotspots") or []
+assert any(h.get("file") == "scripts/fac" and h.get("count") == 3 and set(h.get("jobs") or []) == {"p1", "p2", "p3"} for h in hs), hs
+assert d.get("waves") == 3, d.get("waves")
+assert d.get("max_width") == 1, d.get("max_width")
+assert d.get("cycles") == [], d.get("cycles")
+sugs = d.get("suggestions") or []
+assert any(s.get("file") == "scripts/fac" and s.get("saved_min", 0) > 0 and s.get("pct", 0) > 0 for s in sugs), sugs
+PYHOT
+hc=$?
+hothuman="$(bash "$F" split --graph --dir "$T/dag-hot" 2>&1)"; hhrc=$?
+has "$hothuman" '剥离 `scripts/fac`' && has "$hothuman" '提速' && has "$hothuman" 'Wave 3'; hh=$?
+[ "$hotrc" = 0 ] && [ "$hc" = 0 ] && [ "$hhrc" = 0 ] && [ "$hh" = 0 ]; ok "DAG·3 件同占 scripts/fac 热点计数 3、模拟 3 波串行，并给出剥离薄接线的正收益提速建议" $?
+
+# f12. split --graph 并行波次：4 件地盘互斥（3 件并行 + 1 件依赖收口）→ 2 波、最大宽度 3、无环无热点（负向核对：把同波互斥件拆波或漏算依赖，红）
+for jname in j1 j2 j3; do mkdir -p "$T/dag-wide/$jname"
+  printf '角色：作者\n类型：主活\n地盘：wx/%s/**\n预估：30 分 100 行\n# %s\n' "$jname" "$jname" > "$T/dag-wide/$jname/brief.md"; done
+mkdir -p "$T/dag-wide/j4"
+printf '角色：作者\n类型：主活\n地盘：wx/j4/**\n依赖：j1,j2,j3\n预估：20 分 100 行\n# j4\n' > "$T/dag-wide/j4/brief.md"
+bash "$F" split --graph --json --dir "$T/dag-wide" > "$T/dag-wide.json" 2>&1; wide_rc=$?
+python3 - "$T/dag-wide.json" <<'PYWIDE' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("waves") == 2, d.get("waves")
+assert d.get("max_width") == 3, d.get("max_width")
+assert d.get("cycles") == [], d.get("cycles")
+assert d.get("hotspots") == [], d.get("hotspots")
+assert d.get("speedup") == 2.0, d.get("speedup")
+plan = d.get("wave_plan") or []
+assert len(plan) == 2 and set(plan[0].get("jobs") or []) == {"j1", "j2", "j3"} and plan[1].get("jobs") == ["j4"], plan
+PYWIDE
+wc=$?
+[ "$wide_rc" = 0 ] && [ "$wc" = 0 ]; ok "DAG·4 件地盘互斥任务书输出 waves=2、max_width=3、cycles=[]、hotspots=[]，3 件同波并行后依赖收口" $?
+
+# f13. split --check-batch 退出码：正常批次退 0 并报通过，环依赖退 2 并打印环路（负向核对：正常也退 2 或环依赖退 0，红）
+cbok="$(bash "$F" split --check-batch --dir "$T/dag-wide" 2>&1)"; cbrc=$?
+cbcyc="$(bash "$F" split --check-batch --dir "$T/dag-cyc" 2>&1)"; cbcrc=$?
+has "$cbok" '批次自检：通过' && has "$cbcyc" '环依赖：a -> b -> a' && [ "$cbrc" = 0 ] && [ "$cbcrc" = 2 ]; ok "check-batch·正常批次退 0 并报通过，环依赖退 2 并打印完整环路" $?
+
+# f14. split 依赖分隔符与 pump.parse_brief 一致：依赖：d1、d2 在 --graph/--check-batch 必拦（退 2）并提示改用英文逗号或空格，正常英文逗号多依赖经 pump.parse_brief 核对一致（负向核对：放过中式分隔符、切分与 pump 不一致，红）
+for jname in d1 d2; do mkdir -p "$T/dag-dep-bad/$jname"
+  printf '角色：作者\n类型：主活\n地盘：dy/%s/**\n预估：20 分 100 行\n# %s\n' "$jname" "$jname" > "$T/dag-dep-bad/$jname/brief.md"; done
+mkdir -p "$T/dag-dep-bad/bad"
+printf '角色：作者\n类型：主活\n地盘：dy/bad/**\n依赖：d1、d2\n预估：20 分 100 行\n# bad\n' > "$T/dag-dep-bad/bad/brief.md"
+depbad="$(bash "$F" split --check-batch --dir "$T/dag-dep-bad" 2>&1)"; depbadrc=$?
+bash "$F" split --graph --json --dir "$T/dag-dep-bad" > "$T/dag-dep-bad.json" 2>&1; depbadjrc=$?
+depg="$(bash "$F" split --graph --dir "$T/dag-dep-bad" 2>&1)"; depgrc=$?
+python3 - "$T/dag-dep-bad.json" <<'PYDEPJB' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("errors"), d
+assert any("请改用英文逗号或空格分隔，否则 fac pump 会挂起" in e for e in d["errors"]), d["errors"]
+PYDEPJB
+dj=$?
+for jname in g1 g2 g3; do mkdir -p "$T/dag-dep-good/$jname"
+  printf '角色：作者\n类型：主活\n地盘：dy/%s/**\n预估：20 分 100 行\n# %s\n' "$jname" "$jname" > "$T/dag-dep-good/$jname/brief.md"; done
+mkdir -p "$T/dag-dep-good/g4"
+printf '角色：作者\n类型：主活\n地盘：dy/g4/**\n依赖：g1,g2,g3\n预估：20 分 100 行\n# g4\n' > "$T/dag-dep-good/g4/brief.md"
+bash "$F" split --check-batch --dir "$T/dag-dep-good" > "$T/dag-dep-good.out" 2>&1; depgoodrc=$?
+bash "$F" split --graph --json --dir "$T/dag-dep-good" > "$T/dag-dep-good.json" 2>&1; depgoodjrc=$?
+depgood="$(cat "$T/dag-dep-good.out")"
+python3 - "$T/dag-dep-good" "$T/dag-dep-good.json" "$H" <<'PYDEPGOOD' >/dev/null 2>&1
+import json, os, sys
+sys.path.insert(0, os.path.join(sys.argv[3], "scripts"))
+import pump
+d = json.load(open(sys.argv[2], encoding="utf-8"))
+flow_deps = {j["name"]: list(j.get("deps") or []) for j in d["jobs"]}
+pump_deps = {n: pump.parse_brief(os.path.join(sys.argv[1], n, "brief.md"))["deps"] for n in ("g1", "g2", "g3", "g4")}
+assert flow_deps == pump_deps, (flow_deps, pump_deps)
+assert flow_deps["g4"] == ["g1", "g2", "g3"], flow_deps
+assert d.get("errors") == [], d.get("errors")
+PYDEPGOOD
+dg=$?
+has "$depbad" '依赖写法错误' && has "$depbad" '请改用英文逗号或空格分隔，否则 fac pump 会挂起' && has "$depg" '请改用英文逗号或空格分隔，否则 fac pump 会挂起' && [ "$depbadrc" = 2 ] && [ "$depbadjrc" = 2 ] && [ "$depgrc" = 2 ] && [ "$dj" = 0 ] && has "$depgood" '批次自检：通过' && [ "$depgoodrc" = 0 ] && [ "$depgoodjrc" = 0 ] && [ "$dg" = 0 ]; ok "DAG·依赖分隔符与 pump.parse_brief 一致：依赖：d1、d2 必拦（退 2）并提示用英文逗号或空格，英文逗号多依赖经 pump 核对一致" $?
+
+# f15. split 默认扫描跳过无任务书 inflight 项（a-ci 等检查子道）只统计有真实 brief 的在跑活（负向核对：把 a-ci 当 60 分主活算进 jobs/总工时/最大宽度，红）
+rm -rf .factory/queue .factory/pump _tmp/factory/a-real
+mkdir -p .factory/pump _tmp/factory/a-real
+printf '角色：作者\n类型：主活\n地盘：dz/real/**\n预估：30 分 100 行\n# a-real\n' > _tmp/factory/a-real/brief.md
+python3 -c 'import json; json.dump({"inflight": {"a-ci": {"role": "CI", "ci": True}, "a-验收": {"role": "验收"}, "a-real": {"role": "作者"}}}, open(".factory/pump/state.json", "w"))'
+bash "$F" split --graph --json > "$T/dag-default.json" 2>&1; defrc=$?
+python3 - "$T/dag-default.json" <<'PYDEF' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = [j["name"] for j in d.get("jobs") or []]
+assert names == ["a-real"], names
+assert d.get("total_min") == 30, d.get("total_min")
+assert d.get("max_width") == 1, d.get("max_width")
+assert d.get("speedup") == 1.0, (d.get("speedup"), names)
+PYDEF
+dfc=$?
+[ "$defrc" = 0 ] && [ "$dfc" = 0 ]; ok "DAG·默认扫描跳过 a-ci 等无 brief 的 inflight 检查子道，只统计有真实任务书的在跑活" $?
+rm -rf _tmp/factory/a-real .factory/pump/state.json
+
+# f16. split 热点排除传递依赖：a→b→c 同占 scripts/fac 不误报（负向核对：只排直接依赖，a/c 被报热点，红）
+for jname in a b c; do mkdir -p "$T/dag-trans/$jname"; done
+printf '角色：作者\n类型：主活\n地盘：scripts/fac\n预估：20 分 100 行\n# a\n' > "$T/dag-trans/a/brief.md"
+printf '角色：作者\n类型：主活\n地盘：scripts/fac\n依赖：a\n预估：20 分 100 行\n# b\n' > "$T/dag-trans/b/brief.md"
+printf '角色：作者\n类型：主活\n地盘：scripts/fac\n依赖：b\n预估：20 分 100 行\n# c\n' > "$T/dag-trans/c/brief.md"
+bash "$F" split --graph --json --dir "$T/dag-trans" > "$T/dag-trans.json" 2>&1; transrc=$?
+python3 - "$T/dag-trans.json" <<'PYTRANS' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("hotspots") == [], d.get("hotspots")
+assert d.get("cycles") == [], d.get("cycles")
+assert d.get("waves") == 3, d.get("waves")
+assert d.get("max_width") == 1, d.get("max_width")
+PYTRANS
+tc=$?
+[ "$transrc" = 0 ] && [ "$tc" = 0 ]; ok "DAG·a→b→c 传递依赖同占 scripts/fac 不误报热点（hotspots=[]）" $?
+
+# f17. split --dir 指向单件任务书目录（目录下直接 brief.md）任务名取目录名而不是 brief（负向核对：任务名叫 brief，红）
+mkdir -p "$T/myjob"
+printf '角色：作者\n类型：主活\n地盘：myjob/**\n预估：20 分 100 行\n# myjob\n' > "$T/myjob/brief.md"
+bash "$F" split --graph --json --dir "$T/myjob" > "$T/myjob.json" 2>&1; myrc=$?
+python3 - "$T/myjob.json" <<'PYMY' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = [j["name"] for j in d.get("jobs") or []]
+assert names == ["myjob"], names
+assert d.get("cycles") == [], d.get("cycles")
+PYMY
+myc=$?
+[ "$myrc" = 0 ] && [ "$myc" = 0 ]; ok "DAG·--dir 指向单件任务书目录（内含 brief.md）时任务名取目录名 myjob 而不是 brief" $?
+
+# f18. split 依赖存在性：ghost 缺失依赖 --check-batch 退 2 并报“依赖写错”，--graph --json 的 missing_deps 含 ghost；批内前驱与 _tmp/factory 外部依赖放行退 0（负向核对：不查存在性就放过 ghost，红）
+rm -rf "$T/dag-ghost" "$T/dag-dep-ok" _tmp/factory/extdep
+mkdir -p "$T/dag-ghost/j1" "$T/dag-ghost/j2"
+printf '角色：作者\n类型：主活\n地盘：gh/a/**\n预估：20 分 100 行\n# j1\n' > "$T/dag-ghost/j1/brief.md"
+printf '角色：作者\n类型：主活\n地盘：gh/b/**\n依赖：ghost\n预估：20 分 100 行\n# j2\n' > "$T/dag-ghost/j2/brief.md"
+ghostout="$(bash "$F" split --check-batch --dir "$T/dag-ghost" 2>&1)"; ghostrc=$?
+bash "$F" split --graph --json --dir "$T/dag-ghost" > "$T/dag-ghost.json" 2>&1; ghostjrc=$?
+ghosthuman="$(bash "$F" split --graph --dir "$T/dag-ghost" 2>&1)"; ghosthrc=$?
+python3 - "$T/dag-ghost.json" <<'PYGHOST' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+md = d.get("missing_deps")
+assert isinstance(md, list) and any(isinstance(x, dict) and x.get("dep") == "ghost" and x.get("job") == "j2" for x in md), md
+PYGHOST
+fg=$?
+has "$ghostout" '依赖写错：ghost 不在本批任务、队列、在跑活或结果目录里' && has "$ghosthuman" '依赖写错：ghost 不在本批任务、队列、在跑活或结果目录里' && [ "$ghostrc" = 2 ] && [ "$ghostjrc" = 2 ] && [ "$ghosthrc" = 2 ] && [ "$fg" = 0 ]; a=$?
+mkdir -p "$T/dag-dep-ok/j1" "$T/dag-dep-ok/j2" "$T/dag-dep-ok/j3" _tmp/factory/extdep
+printf '角色：作者\n类型：主活\n地盘：ok1/**\n预估：20 分 100 行\n# j1\n' > "$T/dag-dep-ok/j1/brief.md"
+printf '角色：作者\n类型：主活\n地盘：ok2/**\n依赖：j1\n预估：20 分 100 行\n# j2\n' > "$T/dag-dep-ok/j2/brief.md"
+printf '角色：作者\n类型：主活\n地盘：ok3/**\n依赖：extdep\n预估：20 分 100 行\n# j3\n' > "$T/dag-dep-ok/j3/brief.md"
+bash "$F" split --check-batch --dir "$T/dag-dep-ok" > "$T/dag-dep-ok.out" 2>&1; okdeprc=$?
+bash "$F" split --graph --json --dir "$T/dag-dep-ok" > "$T/dag-dep-ok.json" 2>&1; okdepjrc=$?
+okdepout="$(cat "$T/dag-dep-ok.out")"
+python3 - "$T/dag-dep-ok.json" <<'PYDEPOK' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("missing_deps") == [], d.get("missing_deps")
+PYDEPOK
+fok=$?
+has "$okdepout" '批次自检：通过' && [ "$okdeprc" = 0 ] && [ "$okdepjrc" = 0 ] && [ "$fok" = 0 ]; b=$?
+rm -rf _tmp/factory/extdep
+[ $a = 0 ] && [ $b = 0 ]; ok "DAG·依赖存在性：ghost 缺失依赖 --check-batch 退 2 报“依赖写错：ghost 不在本批任务、队列、在跑活或结果目录里”，--graph --json missing_deps 含 ghost；同批前驱与 _tmp/factory 外部依赖放行退 0" $?
+
+# f19. fac split 旧用法兼容：位置参数（要点）照旧打印七步拆活指南退 0；未识别选项 --no-such-opt 仍退 2（负向核对：把位置参数当未知选项退 2，或放过未知选项，红）
+spguide="$(bash "$F" split 要点 2>&1)"; spguidrc=$?
+spbad="$(bash "$F" split --no-such-opt 2>&1)"; spbadrc=$?
+has "$spguide" '拆活七步' && has "$spguide" '尺度线' && has "$spbad" '不认识的参数' && [ "$spguidrc" = 0 ] && [ "$spbadrc" = 2 ]; ok "命令·fac split 位置参数（要点）照旧打印七步拆活指南退 0，--no-such-opt 仍报未知选项退 2" $?
+
+# f20. F1 回归：split 换层复用 pump.parse_brief：标题/空行之后的“依赖：ghost”照 pump 同一口径读到并拦缺失依赖；
+#      半角冒号“依赖: j1”报头部全角冒号错误；--check-batch 均退 2 并明确输出原因（负向核对：自写头部解析漏掉标题后的依赖或放过半角冒号，红）
+rm -rf "$T/dag-f20-late" "$T/dag-f20-colon"
+mkdir -p "$T/dag-f20-late/j1" "$T/dag-f20-late/j2"
+printf '角色：作者\n类型：主活\n地盘：f20a/**\n预估：20 分 100 行\n# j1\n' > "$T/dag-f20-late/j1/brief.md"
+printf '角色：作者\n类型：主活\n地盘：f20b/**\n预估：20 分 100 行\n\n# j2\n\n依赖：ghost\n' > "$T/dag-f20-late/j2/brief.md"
+lateout="$(bash "$F" split --check-batch --dir "$T/dag-f20-late" 2>&1)"; laterc=$?
+bash "$F" split --graph --json --dir "$T/dag-f20-late" > "$T/dag-f20-late.json" 2>&1; latejrc=$?
+python3 - "$T/dag-f20-late.json" <<'PYF20A' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert any(x.get("job") == "j2" and x.get("dep") == "ghost" for x in d.get("missing_deps") or []), d.get("missing_deps")
+PYF20A
+latejson=$?
+mkdir -p "$T/dag-f20-colon/j1" "$T/dag-f20-colon/j2"
+printf '角色：作者\n类型：主活\n地盘：f20c/**\n预估：20 分 100 行\n# j1\n' > "$T/dag-f20-colon/j1/brief.md"
+printf '角色：作者\n类型：主活\n地盘：f20d/**\n依赖: j1\n预估：20 分 100 行\n# j2\n' > "$T/dag-f20-colon/j2/brief.md"
+colonout="$(bash "$F" split --check-batch --dir "$T/dag-f20-colon" 2>&1)"; colonrc=$?
+bash "$F" split --graph --json --dir "$T/dag-f20-colon" > "$T/dag-f20-colon.json" 2>&1; colonjrc=$?
+python3 - "$T/dag-f20-colon.json" <<'PYF20B' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+he = d.get("header_errors") or d.get("invalid_deps") or []
+assert any("全角冒号" in str(x) for x in he), (he, d.get("errors"))
+PYF20B
+colonjson=$?
+has "$lateout" '依赖写错：ghost' && has "$colonout" '全角冒号' && ! has "$colonout" 'Traceback' && [ "$laterc" = 2 ] && [ "$latejrc" = 2 ] && [ "$latejson" = 0 ] && [ "$colonrc" = 2 ] && [ "$colonjrc" = 2 ] && [ "$colonjson" = 0 ]; ok "DAG·F1 换层复用 pump.parse_brief：标题/空行后的依赖：ghost 读到并拦缺失依赖，依赖: j1 报头部全角冒号错误，--check-batch 均退 2" $?
+
+# f21. F2 回归：split 默认扫描 inflight 只跳过 kind=ci 或真的找不到任务书的项；不按活名后缀 -ci/-审查/-验收/-走查 误杀作者活，
+#      _tmp/factory/legit-ci/brief.md（角色：作者）照常计入 jobs；检查类角色按 brief 的 role 排除（负向核对：按名字后缀跳过 legit-ci 或把无 brief 的 a-ci 算进去，红）
+rm -rf .factory/queue .factory/pump _tmp/factory/legit-ci _tmp/factory/real-review
+mkdir -p .factory/pump _tmp/factory/legit-ci _tmp/factory/real-review
+printf '角色：作者\n类型：主活\n地盘：f21/legit/**\n预估：25 分 100 行\n# legit-ci\n' > _tmp/factory/legit-ci/brief.md
+printf '角色：审查\n类型：单件验收\n地盘：f21/review/**\n预估：15 分 50 行\n# real-review\n' > _tmp/factory/real-review/brief.md
+python3 -c 'import json; json.dump({"inflight": {"a-ci": {"role": "CI"}, "legit-ci": {"role": "作者"}, "real-review": {"role": "审查"}}}, open(".factory/pump/state.json", "w"))'
+bash "$F" split --graph --json > "$T/dag-f21.json" 2>&1; f21rc=$?
+python3 - "$T/dag-f21.json" <<'PYF21' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = [j["name"] for j in d.get("jobs") or []]
+assert names == ["legit-ci"], names
+assert d.get("total_min") == 25, d.get("total_min")
+assert d.get("max_width") == 1, d.get("max_width")
+PYF21
+f21py=$?
+[ "$f21rc" = 0 ] && [ "$f21py" = 0 ]; ok "DAG·F2 默认扫描 inflight 只跳过 kind=ci 或无任务书的项；有真实 brief（角色：作者）的 legit-ci 照常计入 jobs，不按 -ci 后缀误杀，审查角色按 brief role 排除" $?
+rm -rf _tmp/factory/legit-ci _tmp/factory/real-review .factory/pump/state.json
+
+# f22. F3 回归：缺失依赖严格对齐 pump.scan_queue 队列布局：.factory/queue/ghost 空目录、.factory/queue/ghost2.md 顶层散文件都不算队列任务，
+#      依赖 ghost/ghost2 的任务书 --check-batch 退 2 报“依赖写错”，只有 .factory/queue/real/brief.md 才放行退 0；默认扫描队列同样不把空目录/散文件当任务（负向核对：认空目录或顶层散文件，红）
+rm -rf .factory/queue .factory/pump _tmp/factory/ghost _tmp/factory/ghost2 _tmp/factory/real "$T/dag-f22-ghost" "$T/dag-f22-ghost2" "$T/dag-f22-real"
+mkdir -p .factory/queue/ghost
+printf '# 顶层散文件，不是队列任务\n' > .factory/queue/ghost2.md
+mkdir -p "$T/dag-f22-ghost/job"
+printf '角色：作者\n类型：主活\n地盘：f22g/**\n依赖：ghost\n预估：20 分 100 行\n# job\n' > "$T/dag-f22-ghost/job/brief.md"
+gout="$(bash "$F" split --check-batch --dir "$T/dag-f22-ghost" 2>&1)"; grc=$?
+mkdir -p "$T/dag-f22-ghost2/job"
+printf '角色：作者\n类型：主活\n地盘：f22h/**\n依赖：ghost2\n预估：20 分 100 行\n# job\n' > "$T/dag-f22-ghost2/job/brief.md"
+hout="$(bash "$F" split --check-batch --dir "$T/dag-f22-ghost2" 2>&1)"; hrc=$?
+mkdir -p .factory/queue/real
+printf '角色：作者\n类型：主活\n地盘：f22r/**\n预估：20 分 100 行\n# real\n' > .factory/queue/real/brief.md
+mkdir -p "$T/dag-f22-real/job"
+printf '角色：作者\n类型：主活\n地盘：f22i/**\n依赖：real\n预估：20 分 100 行\n# job\n' > "$T/dag-f22-real/job/brief.md"
+rout="$(bash "$F" split --check-batch --dir "$T/dag-f22-real" 2>&1)"; rrc=$?
+bash "$F" split --graph --json > "$T/dag-f22-default.json" 2>&1; f22defrc=$?
+python3 - "$T/dag-f22-default.json" <<'PYF22D' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = [j["name"] for j in d.get("jobs") or []]
+assert names == ["real"], names
+PYF22D
+f22def=$?
+has "$gout" '依赖写错：ghost' && has "$hout" '依赖写错：ghost2' && has "$rout" '批次自检：通过' && [ "$grc" = 2 ] && [ "$hrc" = 2 ] && [ "$rrc" = 0 ] && [ "$f22defrc" = 0 ] && [ "$f22def" = 0 ]; ok "DAG·F3 依赖存在性对齐 pump.scan_queue：空目录 queue/ghost 和散文件 queue/ghost2.md 都不算队列任务（退 2 报依赖写错），真实 queue/real/brief.md 放行退 0，默认扫描只认 <名>/brief.md" $?
+rm -rf .factory/queue/ghost .factory/queue/ghost2.md .factory/queue/real .factory/queue
+
+clnflow

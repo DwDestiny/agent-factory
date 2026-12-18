@@ -2363,7 +2363,7 @@ trial)
   # 发版前体验过没过。不写版本就取范围表里“在做”的那一版
   scope_require; v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>。$(one_doing)"
   trial_check "$v" || exit 1; echo "发版前体验 ${v}：过了" ;;
-repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" ;;
+repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" "$@" ;;
 ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交。
   # --beta 发测试版：测试期就是拿来给人试的，发版前条件和整版体验只提醒、不拦，转正式版时再拦
@@ -3218,7 +3218,7 @@ factory)
   [ -f "$lf" ] || : > "$lf"; fl_drop && printf '%s\t%s\t%s\n' "$fp" "$(date +%F)" "$flq" >> "$lf.new" && mv "$lf.new" "$lf" || { rm -f "$lf.new"; die "写不进 $lf"; }
   fwas=""; [ "$fhad" = 1 ] && fwas="，换掉原来那一行"; echo "记下了${fwas}：$fp 的 .factory 只放本地（$(date +%F)，用户原话：${flq}）。这个项目派作者、合并不用再写理由，也不拿 .factory 和主线比，只查本地那份齐不齐；主线上又出现一份 .factory 会两头打架、照拦。撤：fac factory rm $fp" ;;
 gates) python3 "$HERE/gates.py" "$FD" "${1:-30}" ;;
-split) exec python3 "$HERE/flow.py" split "$ROOT" ;;
+split) exec python3 "$HERE/flow.py" split "$ROOT" "$@" ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
   if codex_lead; then

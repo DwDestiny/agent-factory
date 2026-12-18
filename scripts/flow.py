@@ -7,6 +7,7 @@ FAC_FLOW=off 回到 0.12 前的派工口径；显式设 FAC_WIDTH / FAC_SEATS �
 """
 import fnmatch
 import glob
+import json
 import math
 import os
 import re
@@ -492,33 +493,696 @@ def cmd_types():
     return 0
 
 
-def cmd_split(root):
+def _pump_parse_brief(path):
+    """按需导入 pump 复用任务书解析（函数体内导入，避开 pump↔flow 顶层循环导入）；导入不了返回 None。"""
+    if not path:
+        return None
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import pump
+        return pump.parse_brief(path)
+    except Exception:
+        return None
+
+
+def _dag_header_errors(spec):
+    """pump.parse_brief 报出的任务书头部错误；未知引擎这类跟 DAG 校验无关的环境项不算。"""
+    out = []
+    for e in spec.get("errors") or []:
+        s = str(e)
+        if "引擎写错" in s:
+            continue
+        out.append(s)
+    return out
+
+
+def _dag_role_of(path):
+    """任务书头部角色：优先走 pump.parse_brief，导入不了时退回轻量读取。"""
+    spec = _pump_parse_brief(path)
+    if spec is not None:
+        return (spec.get("role") or "").strip()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f.read().splitlines()[:80]:
+                if not line.strip() or line.lstrip().startswith("#"):
+                    break
+                m = re.match(r"^角色：(.*)$", line)
+                if m:
+                    return (m.group(1).split() or [""])[0]
+    except OSError:
+        pass
+    return ""
+
+
+def _parse_dag_brief(name, path):
+    """读任务书头部，给 DAG/热点分析用：依赖、地盘、预估、类型。缺省按类型表给时长。
+    仓库内一律走 pump.parse_brief（和泵、入队同一口径）；没有 pump 时才用本地兜底。"""
+    spec = _pump_parse_brief(path) if path else None
+    if spec is not None:
+        deps = [x for x in (spec.get("deps") or []) if x]
+        dep_errors = [x for x in deps if re.search(r"[、，；;]", x)]
+        role = spec.get("role") or ""
+        terr = list(spec.get("territory") or [])
+        typ = spec.get("type") or "主活"
+        type_written = bool(spec.get("type_written"))
+        est = spec.get("estimate_minutes")
+        minutes = float(est) if est is not None else float(type_info(typ).get("minutes", 60))
+        return {"name": name, "role": role, "type": typ, "type_written": type_written,
+                "estimate_minutes": est, "minutes": minutes, "deps": deps, "dep_errors": dep_errors,
+                "territory": terr, "brief": path or "", "header_errors": _dag_header_errors(spec)}
+    text = ""
+    if path:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+    vals = {}
+    for line in text.splitlines()[:80]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            break
+        m = re.match(r"^([^：:]+)：(.*)$", line)
+        if not m:
+            continue
+        key = m.group(1).strip()
+        if key in ("依赖", "地盘", "预估", "类型", "角色"):
+            vals.setdefault(key, m.group(2).strip())
+    raw_deps = vals.get("依赖", "")
+    deps = [x for x in re.split(r"[,\s]+", raw_deps) if x]
+    dep_errors = [x for x in deps if re.search(r"[、，；;]", x)]
+    terr = split_territory(vals.get("地盘", ""))
+    typ, type_written = "主活", False
+    if "类型" in vals:
+        t = re.split(r"[\s。，,；;（(]", vals["类型"])[0] if vals["类型"] else ""
+        if t:
+            type_written = True
+            typ = t if t in TYPE_TABLE else "主活"
+    est = None
+    if "预估" in vals:
+        minutes, _lines, why = parse_estimate(vals["预估"])
+        if not why and minutes is not None:
+            est = minutes
+    minutes = float(est) if est is not None else float(type_info(typ).get("minutes", 60))
+    role = (vals.get("角色", "").split() or [""])[0]
+    return {"name": name, "role": role, "type": typ, "type_written": type_written,
+            "estimate_minutes": est, "minutes": minutes, "deps": deps, "dep_errors": dep_errors,
+            "territory": terr, "brief": path or "", "header_errors": []}
+
+
+def _scan_dag_dir(path):
+    out = []
+    if not path or not os.path.isdir(path):
+        return out
+    try:
+        names = sorted(os.listdir(path))
+    except OSError:
+        return out
+    root_brief = os.path.join(path, "brief.md")
+    has_root_brief = os.path.isfile(root_brief)
+    if has_root_brief:
+        out.append((os.path.basename(os.path.abspath(path)), root_brief))
+    for n in names:
+        full = os.path.join(path, n)
+        if os.path.isdir(full):
+            b = os.path.join(full, "brief.md")
+            if os.path.isfile(b):
+                out.append((n, b))
+        elif os.path.isfile(full) and n.endswith(".md"):
+            if has_root_brief and n == "brief.md":
+                continue
+            out.append((n[:-3], full))
+    return out
+
+
+def _scan_dag_default(root):
+    out = []
+    qdir = os.path.join(root, ".factory", "queue")
+    if os.path.isdir(qdir):
+        try:
+            names = sorted(os.listdir(qdir))
+        except OSError:
+            names = []
+        for n in names:
+            b = os.path.join(qdir, n, "brief.md")
+            if os.path.isfile(b):   # 和 pump.scan_queue 同一口径：只认 <活名>/brief.md，不把空目录或顶层散文件当任务
+                out.append((n, b))
+    inflight = {}
+    stpath = os.path.join(root, ".factory", "pump", "state.json")
+    try:
+        with open(stpath, encoding="utf-8") as f:
+            st = json.load(f)
+        if isinstance(st, dict) and isinstance(st.get("inflight"), dict):
+            inflight = st["inflight"]
+    except (OSError, ValueError):
+        inflight = {}
+    seen = {n for n, _b in out}
+    for job in sorted(inflight):
+        if job in seen:
+            continue
+        info = inflight.get(job)
+        if isinstance(info, dict) and info.get("kind") == "ci":
+            continue
+        cands = [os.path.join(root, "_tmp", "factory", job, "brief.md"),
+                 os.path.join(root, ".factory", "queue", job, "brief.md")]
+        if isinstance(info, dict):
+            bp = info.get("brief")
+            if isinstance(bp, str) and bp:
+                cands.append(bp if os.path.isabs(bp) else os.path.join(root, bp))
+        found = ""
+        for c in cands:
+            if os.path.isfile(c):
+                found = c
+                break
+        if not found:
+            continue
+        if _dag_role_of(found) in ("审查", "验收", "走查"):
+            continue   # 检查类角色按任务书里的角色排除，不凭活名后缀误杀作者活
+        out.append((job, found))
+    return out
+
+
+def _collect_dag_jobs(root, scan_dir=None):
+    pairs = _scan_dag_dir(scan_dir) if scan_dir is not None else _scan_dag_default(root)
+    jobs, seen = [], set()
+    for name, path in pairs:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        jobs.append(_parse_dag_brief(name, path))
+    jobs.sort(key=lambda x: x["name"])
+    return jobs
+
+
+def _canon_cycle(seq):
+    if not seq:
+        return seq
+    i = min(range(len(seq)), key=lambda k: seq[k])
+    return tuple(seq[i:] + seq[:i])
+
+
+def _find_cycles(jobs):
+    by = {j["name"]: j for j in jobs}
+    names = sorted(by)
+    nameset = set(names)
+    adj = {n: sorted(set(d for d in (by[n].get("deps") or []) if d in nameset)) for n in names}
+    cycles, seen = [], set()
+    for start in names:
+        path, on = [start], {start}
+
+        def dfs(node):
+            for nxt in adj.get(node, []):
+                if nxt in on:
+                    if nxt == start:
+                        key = _canon_cycle(tuple(path))
+                        if key not in seen:
+                            seen.add(key)
+                            cycles.append(" -> ".join(list(key) + [key[0]]))
+                else:
+                    on.add(nxt)
+                    path.append(nxt)
+                    dfs(nxt)
+                    path.pop()
+                    on.remove(nxt)
+
+        dfs(start)
+    return sorted(cycles)
+
+
+def _hotspot_label(a, b):
+    a, b = _norm(a), _norm(b)
+    if a == b:
+        return a
+    ag, bg = _has_glob(a), _has_glob(b)
+    if not ag and bg:
+        return a
+    if ag and not bg:
+        return b
+    if not ag and not bg:
+        aa, bb = a.split("/"), b.split("/")
+        common = []
+        for x, y in zip(aa, bb):
+            if x != y:
+                break
+            common.append(x)
+        return "/".join(common) if common else a
+    sa, sb = _static(a), _static(b)
+    if sa and sb:
+        if sa.startswith(sb):
+            return sb
+        if sb.startswith(sa):
+            return sa
+    return a if len(sa) >= len(sb) else b
+
+
+def _transitive_deps(name, deps):
+    out, stack = set(), list(deps.get(name) or ())
+    while stack:
+        d = stack.pop()
+        if d in out:
+            continue
+        out.add(d)
+        stack.extend(deps.get(d) or ())
+    return out
+
+
+def _find_hotspots(jobs):
+    by = {j["name"]: j for j in jobs}
+    names = sorted(by)
+    dep_map = {n: [d for d in (by[n].get("deps") or []) if d in by] for n in names}
+    ancestors = {n: _transitive_deps(n, dep_map) for n in names}
+    acc = {}
+    for i, a in enumerate(names):
+        ja = by[a]
+        for b in names[i + 1:]:
+            jb = by[b]
+            if b in ancestors.get(a, ()) or a in ancestors.get(b, ()):
+                continue
+            ta, tb = ja.get("territory") or [], jb.get("territory") or []
+            if not territory_overlap(ta, tb):
+                continue
+            for pa in ta:
+                for pb in tb:
+                    if patterns_overlap(pa, pb):
+                        label = _hotspot_label(pa, pb)
+                        if label:
+                            acc.setdefault(label, set()).update([a, b])
+    out = []
+    for label, names_set in acc.items():
+        if len(names_set) < 2:
+            continue
+        job_names = sorted(names_set)
+        out.append({"file": label, "pattern": label, "path": label, "count": len(job_names),
+                    "jobs": job_names, "tasks": list(job_names)})
+    out.sort(key=lambda x: (-x["count"], x["file"]))
+    return out
+
+
+def _num(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return 0
+    if abs(f - round(f)) < 1e-9:
+        return int(round(f))
+    return round(f, 2)
+
+
+def _schedule_jobs(jobs):
+    by = {j["name"]: j for j in jobs}
+    names = sorted(by)
+    nameset = set(names)
+    deps = {n: sorted(set(d for d in (by[n].get("deps") or []) if d in nameset)) for n in names}
+    remaining = set(names)
+    waves, wave_of, wave_plan = [], {}, []
+    while remaining:
+        ready = [n for n in names if n in remaining and all(d not in remaining for d in deps[n])]
+        if not ready:
+            break
+        chosen, chosen_terr = [], []
+        for n in ready:
+            terr = by[n].get("territory") or []
+            if territory_overlap(terr, chosen_terr):
+                continue
+            chosen.append(n)
+            chosen_terr.extend(terr)
+        if not chosen:
+            chosen = [ready[0]]
+        wno = len(waves) + 1
+        for n in chosen:
+            wave_of[n] = wno
+            remaining.discard(n)
+        waves.append(chosen)
+        wave_plan.append({"wave": wno, "jobs": chosen,
+                          "minutes": _num(max(float(by[n].get("minutes") or 0) for n in chosen))})
+    end = {}
+    scheduled = [n for n in names if n in wave_of]
+    for n in sorted(scheduled, key=lambda x: (wave_of[x], x)):
+        pred_cp = 0.0
+        for d in deps[n]:
+            if end.get(d, 0.0) > pred_cp:
+                pred_cp = end[d]
+        for other in scheduled:
+            if other == n or wave_of[other] >= wave_of[n]:
+                continue
+            if territory_overlap(by[n].get("territory"), by[other].get("territory")):
+                if end.get(other, 0.0) > pred_cp:
+                    pred_cp = end[other]
+        end[n] = pred_cp + float(by[n].get("minutes") or 0)
+    cp = max(end.values()) if end else 0.0
+    total = sum(float(j.get("minutes") or 0) for j in jobs)
+    max_width = max((len(w) for w in waves), default=0)
+    wave_count = len(waves)
+    speedup = (float(len(jobs)) / wave_count) if wave_count else 0.0
+    return {"waves": wave_count, "wave_plan": wave_plan, "wave_of": wave_of,
+            "max_width": max_width, "critical_path_min": cp, "total_min": total,
+            "speedup": speedup, "scheduled": len(scheduled)}
+
+
+def _pattern_matches_hotspot(p, h):
+    p, h = _norm(p), _norm(h)
+    if not p or not h:
+        return False
+    if p == h:
+        return True
+    if _has_glob(p) and _glob_covers(p, h):
+        return True
+    if _has_glob(h) and _glob_covers(h, p):
+        return True
+    if not _has_glob(p) and not _has_glob(h):
+        return p.startswith(h + "/") or h.startswith(p + "/")
+    return False
+
+
+def _build_suggestions(jobs, hotspots, base):
+    out = []
+    for h in hotspots[:3]:
+        label = h["file"]
+        modified, affected = [], []
+        for j in jobs:
+            kept, removed = [], False
+            for p in j.get("territory") or []:
+                if _pattern_matches_hotspot(p, label):
+                    removed = True
+                else:
+                    kept.append(p)
+            nj = dict(j)
+            nj["territory"] = kept
+            modified.append(nj)
+            if removed:
+                affected.append(j["name"])
+        deps_on = sorted(affected) if affected else list(h["jobs"])
+        thin = {"name": "thin:" + label, "role": "作者", "type": "主活", "minutes": 10.0,
+                "estimate_minutes": 10.0, "deps": deps_on, "territory": [label], "thin": True}
+        after = _schedule_jobs(modified + [thin])
+        before_cp = float(base["critical_path_min"])
+        after_cp = float(after["critical_path_min"])
+        saved = before_cp - after_cp
+        if saved <= 1e-9:
+            continue
+        pct = int(round(saved * 100.0 / before_cp)) if before_cp > 0 else 0
+        if pct <= 0:
+            pct = 1
+        fw, tw = base["waves"], after["waves"]
+        fmin, tmin, smin = _num(before_cp), _num(after_cp), _num(saved)
+        text = "剥离 `{}` 为薄接线，可从 {} 波 {} 分缩为 {} 波 {} 分，提速 {}%（省 {} 分）".format(
+            label, fw, fmin, tw, tmin, pct, smin)
+        out.append({"file": label, "pattern": label, "hotspot": label,
+                    "from_waves": fw, "to_waves": tw, "from_min": fmin, "to_min": tmin,
+                    "saved_min": smin, "saved_minutes": smin, "pct": pct, "percent": pct,
+                    "speedup_pct": pct, "text": text})
+    return out
+
+
+def _dag_read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def _dag_existing_job_names(root):
+    """泵认为“已经有的活”：队列里的任务书（只认 <名>/brief.md，同 pump.scan_queue）、在跑任务、待合并和已合记录（和 pump.py 口径一致）。"""
+    names = set()
+    qdir = os.path.join(root, ".factory", "queue")
+    try:
+        entries = os.listdir(qdir)
+    except OSError:
+        entries = []
+    for n in entries:
+        if os.path.isfile(os.path.join(qdir, n, "brief.md")):
+            names.add(n)
+    for line in _dag_read_lines(os.path.join(qdir, "ready.tsv")):
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1]:
+            names.add(parts[1])
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
+            st = json.load(f)
+        if isinstance(st, dict) and isinstance(st.get("inflight"), dict):
+            names.update(str(k) for k in st["inflight"])
+    except (OSError, ValueError):
+        pass
+    for line in _dag_read_lines(os.path.join(root, "_tmp", "factory", "landed.tsv")):
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            key = parts[2]
+            names.add(key)
+            if key.startswith("factory-"):
+                names.add(key[len("factory-"):])
+    return names
+
+
+def _find_missing_deps(root, jobs):
+    """依赖存在性：和 pump.py 的 dependency_known/landed 判定一致，找不到就记进 missing_deps。
+    队列里只认 <依赖>/brief.md（同 pump.scan_queue），空目录和顶层散文件不算已有队列任务。"""
+    known = _dag_existing_job_names(root)
+    known.update(j["name"] for j in jobs)
+    qdir = os.path.join(root, ".factory", "queue")
+    fdir = os.path.join(root, "_tmp", "factory")
+    missing, seen = [], set()
+    for j in jobs:
+        for dep in j.get("deps") or []:
+            if not dep or dep in known:
+                continue
+            if os.path.isfile(os.path.join(qdir, dep, "brief.md")):
+                continue
+            if os.path.isdir(os.path.join(fdir, dep)):
+                continue
+            key = (j["name"], dep)
+            if key in seen:
+                continue
+            seen.add(key)
+            missing.append({"job": j["name"], "dep": dep})
+    missing.sort(key=lambda x: (x["job"], x["dep"]))
+    return missing
+
+
+def analyze_dag(root, scan_dir=None):
+    jobs = _collect_dag_jobs(root, scan_dir)
+    errors = []
+    header_errors = []
+    for j in jobs:
+        for bad in j.get("dep_errors") or []:
+            errors.append("{} 的依赖项「{}」含全角标点或分号（、，；;），请改用英文逗号或空格分隔，否则 fac pump 会挂起".format(j["name"], bad))
+        for he in j.get("header_errors") or []:
+            header_errors.append("{}：{}".format(j["name"], he))
+    cycles = _find_cycles(jobs)
+    missing_deps = _find_missing_deps(root, jobs)
+    base = _schedule_jobs(jobs)
+    hotspots = _find_hotspots(jobs)
+    suggestions = _build_suggestions(jobs, hotspots, base)
+    wave_of = base["wave_of"]
+    job_rows = []
+    for j in jobs:
+        job_rows.append({"name": j["name"], "role": j.get("role", ""), "type": j.get("type", "主活"),
+                         "type_written": bool(j.get("type_written")),
+                         "estimate_minutes": _num(j["estimate_minutes"]) if j.get("estimate_minutes") is not None else None,
+                         "minutes": _num(j.get("minutes", 0)), "deps": list(j.get("deps") or []),
+                         "territory": list(j.get("territory") or []), "wave": wave_of.get(j["name"])})
+    return {"jobs": job_rows, "errors": errors, "header_errors": header_errors, "invalid_deps": header_errors,
+            "cycles": cycles, "missing_deps": missing_deps,
+            "hotspots": hotspots, "waves": base["waves"],
+            "wave_plan": base["wave_plan"], "max_width": base["max_width"],
+            "critical_path_min": _num(base["critical_path_min"]),
+            "total_min": _num(base["total_min"]), "speedup": round(float(base["speedup"]), 2),
+            "suggestions": suggestions}
+
+
+def _load_cli_ui():
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import cli_ui
+        return cli_ui
+    except Exception:
+        return None
+
+
+def _ui_table(ui, headers, rows):
+    if ui is not None and hasattr(ui, "table"):
+        try:
+            return ui.table(headers, rows, 240)
+        except Exception:
+            pass
+    widths = [len(str(x)) for x in headers]
+    for r in rows:
+        for i, c in enumerate(r):
+            while i >= len(widths):
+                widths.append(0)
+            widths[i] = max(widths[i], len(str(c)))
+    lines = ["  ".join(str(c).ljust(widths[i]) for i, c in enumerate(headers)).rstrip()]
+    for r in rows:
+        lines.append("  ".join(str(c).ljust(widths[i]) for i, c in enumerate(r)).rstrip())
+    return "\n".join(lines)
+
+
+def _ui_section(ui, title):
+    if ui is not None and hasattr(ui, "section"):
+        try:
+            return ui.section(title)
+        except Exception:
+            pass
+    return "【{}】".format(title.strip("【】"))
+
+
+def _render_dag_human(data, check_batch=False):
+    ui = _load_cli_ui()
+    out = [_ui_section(ui, "依赖图与并行分析"), "件数：{}".format(len(data["jobs"]))]
+    if data["jobs"]:
+        rows = [[j["name"], str(j["minutes"]), "、".join(j.get("deps") or []) or "—",
+                 " ".join(j.get("territory") or []) or "—"] for j in data["jobs"]]
+        out.append(_ui_table(ui, ["件", "分钟", "依赖", "地盘"], rows))
+    else:
+        out.append("没有任务书")
+    out.append(_ui_section(ui, "依赖写法"))
+    if data.get("errors"):
+        for e in data["errors"]:
+            out.append("依赖写法错误：" + e)
+    else:
+        out.append("依赖写法：通过")
+    out.append(_ui_section(ui, "任务书头部"))
+    if data.get("header_errors"):
+        for e in data["header_errors"]:
+            out.append("头部写错：" + e)
+        out.append("拦截：任务书头部写错，先按提示改任务书头部")
+    else:
+        out.append("任务书头部：通过")
+    out.append(_ui_section(ui, "缺失依赖"))
+    if data.get("missing_deps"):
+        for m in data["missing_deps"]:
+            out.append("依赖写错：{} 不在本批任务、队列、在跑活或结果目录里（{} 的依赖）".format(m["dep"], m["job"]))
+        out.append("拦截：有缺失依赖，入队前先改依赖行或先派/登记它")
+    else:
+        out.append("缺失依赖：无")
+    out.append(_ui_section(ui, "环依赖"))
+    if data["cycles"]:
+        for c in data["cycles"]:
+            out.append("环依赖：" + c)
+        out.append("拦截：依赖图有环，先拆环再入队")
+    else:
+        out.append("环依赖：无")
+    out.append(_ui_section(ui, "热点争抢"))
+    if data["hotspots"]:
+        rows = [[h["file"], str(h["count"]), "、".join(h["jobs"])] for h in data["hotspots"]]
+        out.append(_ui_table(ui, ["热点文件/前缀", "争抢件数", "任务"], rows))
+    else:
+        out.append("热点争抢：无")
+    out.append(_ui_section(ui, "波次模拟"))
+    if data["wave_plan"]:
+        for w in data["wave_plan"]:
+            out.append("Wave {}：{}".format(w["wave"], "、".join(w["jobs"])))
+    else:
+        out.append("（没有可排的任务）")
+    out.append(_ui_section(ui, "关键路径与并行度"))
+    out.append("总件数：{}；波数：{}；最大并行宽度：{}；总工时：{} 分；关键路径：{} 分；并行加速比：{:.2f}×".format(
+        len(data["jobs"]), data["waves"], data["max_width"], data["total_min"],
+        data["critical_path_min"], float(data["speedup"])))
+    out.append(_ui_section(ui, "反事实提速建议"))
+    if data["suggestions"]:
+        for s in data["suggestions"]:
+            out.append("- " + s["text"])
+    else:
+        out.append("反事实提速建议：无")
+    if check_batch:
+        out.append(_ui_section(ui, "批次自检"))
+        if data["cycles"]:
+            out.append("批次自检：有环依赖（{} 条），整批入队前必须拆环".format(len(data["cycles"])))
+        elif data.get("errors"):
+            out.append("批次自检：依赖写法错误（{} 条），请改用英文逗号或空格分隔，否则 fac pump 会挂起".format(len(data["errors"])))
+        elif data.get("header_errors"):
+            out.append("批次自检：任务书头部写错（{} 条），先按提示改任务书头部".format(len(data["header_errors"])))
+            for e in data["header_errors"]:
+                out.append("头部写错：" + e)
+        elif data.get("missing_deps"):
+            deps = list(dict.fromkeys(m["dep"] for m in data["missing_deps"]))
+            out.append("批次自检：依赖写错（{} 条），整批入队前必须补上依赖或改依赖行".format(len(data["missing_deps"])))
+            for dep in deps:
+                out.append("依赖写错：{} 不在本批任务、队列、在跑活或结果目录里".format(dep))
+        else:
+            out.append("批次自检：通过（{} 件，{} 波，无环依赖）".format(len(data["jobs"]), data["waves"]))
+        if data["hotspots"]:
+            top = data["hotspots"][0]
+            out.append("假冲突提醒：`{}` 被 {} 件同时声明，建议按上方反事实建议先剥离".format(top["file"], top["count"]))
+    return "\n".join(out)
+
+
+def cmd_split(root, args=None):
     if not root or not os.path.isdir(root):
         sys.stderr.write("不在 git 仓库里\n")
         return 2
-    sys.stdout.write(split_guide())
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import pump  # 延迟导入：flow 被 pump 用时没有循环
-    rows = pump.scan_queue(root)
-    if not rows:
-        print("队列检查：没有任务书")
-    else:
-        findings = inspect_rows(rows.values())
-        if findings:
-            print("队列检查：")
-            for line in findings:
-                print("- " + line)
+    args = list(args or [])
+    graph = check_batch = as_json = False
+    scan_dir = None
+    positional = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--graph":
+            graph = True
+            i += 1
+        elif a == "--check-batch":
+            check_batch = True
+            i += 1
+        elif a == "--json":
+            as_json = True
+            i += 1
+        elif a == "--dir":
+            if i + 1 >= len(args):
+                sys.stderr.write("--dir 后面要写目录\n")
+                return 2
+            scan_dir = args[i + 1]
+            i += 2
+        elif a.startswith("--dir="):
+            scan_dir = a.split("=", 1)[1]
+            i += 1
+        elif a in ("-h", "--help"):
+            sys.stdout.write("用法：fac split [--graph] [--check-batch] [--dir <任务书目录>] [--json]\n")
+            return 0
+        elif a.startswith("-"):
+            sys.stderr.write("不认识的参数：{}\n".format(a))
+            return 2
         else:
-            print("队列检查：没看出太大、太碎、地盘重叠、缺判据")
-    print_split_skill_note(root)
-    return 0
+            positional = True   # 旧入口 fac split [要点]：位置参数照旧看拆活指南
+            i += 1
+    if scan_dir is not None and not os.path.isdir(scan_dir):
+        sys.stderr.write("没有这个任务书目录：{}\n".format(scan_dir))
+        return 2
+    if positional or not (graph or check_batch or as_json or scan_dir is not None):
+        sys.stdout.write(split_guide())
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import pump  # 延迟导入：flow 被 pump 用时没有循环
+        rows = pump.scan_queue(root)
+        if not rows:
+            print("队列检查：没有任务书")
+        else:
+            findings = inspect_rows(rows.values())
+            if findings:
+                print("队列检查：")
+                for line in findings:
+                    print("- " + line)
+            else:
+                print("队列检查：没看出太大、太碎、地盘重叠、缺判据")
+        print_split_skill_note(root)
+        return 0
+    data = analyze_dag(root, scan_dir)
+    if as_json:
+        sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    else:
+        sys.stdout.write(_render_dag_human(data, check_batch) + "\n")
+    return 2 if (data["cycles"] or data.get("errors") or data.get("header_errors") or data.get("missing_deps")) else 0
 
 
 def main(argv):
     if len(argv) >= 2 and argv[1] == "types":
         return cmd_types()
     if len(argv) >= 2 and argv[1] == "split":
-        return cmd_split(argv[2] if len(argv) > 2 else "")
+        if len(argv) > 2 and argv[2].startswith("-"):
+            return cmd_split(os.getcwd(), argv[2:])
+        return cmd_split(argv[2] if len(argv) > 2 else "", argv[3:] if len(argv) > 3 else [])
     sys.stderr.write("用法：flow.py types|split <项目根>\n")
     return 2
 
