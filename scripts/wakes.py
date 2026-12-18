@@ -486,6 +486,7 @@ class ProjectState:
                     "active": active, "active_started": active_started,
                     "ready": ready, "ready_jobs": ready_names, "ready_ts": ready_ts,
                     "landed_ts": landed_ts, "out_ts": out_ts, "both_yes": both_yes,
+                    "ci_status": checks_ci_status(self.st.get("checks"), job, thing),
                     "quota_wait": job in self.quota_wait or thing in self.quota_wait,
                     "wt": wt, "wt_present": bool(wt and os.path.exists(wt))}
         # 项目级（job 为空）：队列空了 / 队列派不动 / 该合一批 / 一步出错
@@ -507,6 +508,104 @@ class ProjectState:
 
 def snapshot(root, job, ps=None):
     return (ps or ProjectState(root)).snapshot(job)
+
+
+CI_FAILURE_TOKENS = ("CI 没过", "CI 红", "CI 卡住")
+CI_FAIL_STATUSES = ("FAIL", "STUCK")
+
+
+def checks_ci_status(checks, job, thing=""):
+    """从泵状态 checks 取这件活 CI 那道的状态：checks[<活>]["steps"]["CI"]["status"]（CI 活名 -*-ci 也照本体找）。"""
+    if not isinstance(checks, dict):
+        return ""
+    keys = []
+    for k in (job, thing):
+        if k and k not in keys:
+            keys.append(k)
+    if job and job.endswith("-ci") and job[:-3] not in keys:
+        keys.append(job[:-3])
+    for k in keys:
+        plan = checks.get(k)
+        if not isinstance(plan, dict):
+            continue
+        steps = plan.get("steps")
+        if not isinstance(steps, dict):
+            continue
+        ci = steps.get("CI")
+        if isinstance(ci, dict):
+            status = str(ci.get("status") or "").strip()
+            if status:
+                return status
+    return ""
+
+
+def _ci_status_val(v):
+    if isinstance(v, dict):
+        v = v.get("status") or v.get("state")
+    if isinstance(v, str):
+        return v.strip().upper()
+    return ""
+
+
+def _iter_strings(obj, depth=0):
+    if depth > 4:
+        return
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            for x in _iter_strings(v, depth + 1):
+                yield x
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            for x in _iter_strings(v, depth + 1):
+                yield x
+
+
+def event_mentions_ci_failure(ev):
+    """叫醒事件的文本或元数据是否明确指向 CI 没过 / CI 红 / CI 卡住。"""
+    if not isinstance(ev, dict):
+        return False
+    fields = ("reason", "action", "state", "why", "detail", "note", "title", "summary")
+    for text in _iter_strings({k: ev.get(k) for k in fields}):
+        if any(tok in text for tok in CI_FAILURE_TOKENS):
+            return True
+    for key in ("ci_status", "ci"):
+        if _ci_status_val(ev.get(key)) in CI_FAIL_STATUSES:
+            return True
+    snap = ev.get("snap") if isinstance(ev.get("snap"), dict) else {}
+    for key in ("ci_status", "ci"):
+        if _ci_status_val(snap.get(key)) in CI_FAIL_STATUSES:
+            return True
+    for src in (ev, snap):
+        checks = src.get("checks") if isinstance(src, dict) else None
+        if isinstance(checks, dict):
+            if _ci_status_val(checks.get("CI")) in CI_FAIL_STATUSES:
+                return True
+            for plan in checks.values():
+                if not isinstance(plan, dict):
+                    continue
+                steps = plan.get("steps")
+                if isinstance(steps, dict) and _ci_status_val(steps.get("CI")) in CI_FAIL_STATUSES:
+                    return True
+    if str(ev.get("step") or "").strip().upper() == "CI" and _ci_status_val(ev) in CI_FAIL_STATUSES:
+        return True
+    return False
+
+
+def current_ci_status(cur, ps, job, thing=""):
+    t = cur if isinstance(cur, dict) else {}
+    status = _ci_status_val(t.get("ci_status"))
+    if not status and isinstance(t.get("checks"), dict):
+        status = checks_ci_status(t.get("checks"), job, thing).upper()
+    if status:
+        return status
+    st = None
+    if ps is not None:
+        st = ps.st if hasattr(ps, "st") else (ps if isinstance(ps, dict) else None)
+    if isinstance(st, dict):
+        return checks_ci_status(st.get("checks"), job, thing).upper()
+    return ""
 
 
 def is_merge_like(ev):
@@ -641,18 +740,24 @@ def judge_event(ev, cur, ps=None, now=None):
                 if not keep_new:
                     return False, "那件活已经合并"
         # 2) 已经过了（双 YES / 在待合并表里）
+        #    CI 失败写出“要返工”时，若事件明确涉及 CI 没过/红/卡住、当前检查态 CI 仍是 FAIL/STUCK 且还没合进 landed.tsv，
+        #    不得只因先前验收/审查通过（accepts.tsv 的 VERIFIED）就判过期；等 CI 变 PASS 或合入后再照常判。
         merge_like = is_merge_like(ev)
+        thing_now = str(t.get("thing") or thing_of(job))
+        ci_guard = (event_mentions_ci_failure(ev)
+                    and current_ci_status(t, ps, job, thing_now) in CI_FAIL_STATUSES
+                    and float(t.get("landed_ts") or 0) <= 0)
         if t.get("ready"):
             if not merge_like:
                 if not snap or snap.get("phase") != "ready":
                     ready_ts = float(t.get("ready_ts") or 0)
-                    if not last_t or ready_ts >= last_t - 1 or ready_ts == 0:
+                    if (not last_t or ready_ts >= last_t - 1 or ready_ts == 0) and not ci_guard:
                         return False, "那件活已经过了（双 YES）"
             else:
                 return True, ""
         elif merge_like and snap and snap.get("phase") == "ready":
             return False, "已经不合了或开了新一轮"
-        if t.get("both_yes") and not merge_like:
+        if t.get("both_yes") and not merge_like and not ci_guard:
             ready_ts = float(t.get("ready_ts") or 0)
             if not last_t or ready_ts >= last_t - 1 or ready_ts == 0:
                 return False, "那件活已经过了"
