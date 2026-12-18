@@ -2691,6 +2691,11 @@ def ci_main(root, thing):
     """CI 那道：把作者工作树的 HEAD 推到一条临时检查分支（前缀 FAC_CI_PREFIX，缺省 fac-check/；只给 CI 用，跑完删，不碰主线、不建合并请求），
     等结果，删分支。同一条红了先重跑没过的那一片一次；一步没跑就被取消（排队超时）算没跑，自动重跑最多 2 次。
     推上去 3 分钟还看不到一趟在跑的，记“CI 没触发”（要工作流放行哪种分支名），不算绿、不干等。进度记在 ci.json，中途被杀重起接着等，不重推。
+    单件增量（scripts/impact.py 的 compute_plan 说 mode=incremental，项目又有办法只跑受影响的节）：不推 GitHub，在按这个提交新建的全新检出里
+    逐节跑清单里的 tests，跑完删检出；耗时、跑了哪些记进 _tmp/factory/metrics-incremental.jsonl。碰了核心、跨平台文件、超 12 个文件、FAC_INCR_CI=off、
+    熔断跳着、推不出必测的节，照旧走下面的全量；合批、发版、主线推送不从这里走，永远全量。全量跑完也记一笔，抓到增量放过的提交失败就记漏检，
+    够条件熔断（结果表的 incr 里带着，泵收的时候叫醒主控）。
+    早停：同一件事的审查或验收已经判了没过（state.json 的检查表里 FAIL、或判了阻断问题），这件横竖要返工，CI 不等结果、红了也不重跑，写 SKIP。
     结果写成 out-ci/result.json，和工人交的一个格式（source=factory，forms.py 认）。"""
     job = thing + SUFFIX_OF["CI"]
     fd = os.path.join(root, "_tmp", "factory", job)
