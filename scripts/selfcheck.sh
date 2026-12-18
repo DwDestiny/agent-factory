@@ -35,10 +35,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# # --only ui：任务书/CI 里沿用下来的简称，指「量数（uimeasure）」这一片
-if [ "$only" = "ui" ]; then only="uimeasure"; fi
-
---part i/n：按分片表的估计秒数把各节匀成 n 份，只跑第 i 份（scripts/selfcheck/partition.py：长的先放、放到最空的一份，同样的表、同样的 n 永远分得一样）。
+# --part i/n：按分片表的估计秒数把各节匀成 n 份，只跑第 i 份（scripts/selfcheck/partition.py：长的先放、放到最空的一份，同样的表、同样的 n 永远分得一样）。
 # n 份合起来每一节正好一次，各份的用例数加起来就是整份的。CI 就是一台机器跑一份，再由汇总作业 ci-ok 核每份都过了（.github/workflows/check.yml）
 pno=0; ptn=0
 if [ -n "$part" ]; then
