@@ -206,6 +206,29 @@ assert "额度用完，到" in page and "恢复" in page and "能接活" in page
 assert 'data-until="%d"' % (int(now) + 3600) in page and 'data-kind="cooldown"' in page
 assert 'class="project-link" data-project="p_normal"' in page and "没合" in page
 assert "健康分" in page and "一次过率" in page and "缓存命中 / Token" in page
+# F7 渲染层负向断言：短表头精确清单、工人表 12 列表头/列数与数值落位、项目表 9 列短表头、旧文案/旧表头不许再现
+wtbl = page.split('<table id="worker-table">', 1)[1].split('</table>', 1)[0]
+clean = lambda x: __import__('html').unescape(re.sub(r'<[^>]+>', '', x)).strip()
+wths = [clean(x) for x in re.findall(r'<th\b[^>]*>(.*?)</th>', wtbl.split('</thead>', 1)[0], re.S)]
+assert wths == ["引擎", "家族", "状态（本地时区冷却）", "健康分", "并发（有效/静态）", "完成 / 合并",
+                "跑成率", "失败拆解", "一次过率", "审验有效率", "中位耗时", "缓存命中 / Token"], wths
+wbody = wtbl.split('<tbody>', 1)[1]
+for ra in re.findall(r'<tr\b[^>]*>(.*?)</tr>', wbody, re.S):
+    tds = re.findall(r'<td\b[^>]*>(.*?)</td>', ra, re.S)
+    assert len(tds) == 12, (len(tds), tds[:2])
+zrow = re.search(r'<tr data-engine="zcode">(.*?)</tr>', wtbl, re.S)
+assert zrow, "缺 zcode 工人行"
+ztds = [clean(x) for x in re.findall(r'<td\b[^>]*>(.*?)</td>', zrow.group(1), re.S)]
+assert len(ztds) == 12, ztds
+assert ztds[5] == "5 / 2", ztds
+assert ztds[6] == "83.3%", ztds
+ptbl = page.split('<table id="project-table">', 1)[1].split('</table>', 1)[0]
+pths = [clean(x) for x in re.findall(r'<th\b[^>]*>(.*?)</th>', ptbl.split('</thead>', 1)[0], re.S)]
+assert pths == ["项目", "派工", "完成率", "合并", "没合", "一次过率", "返工最多分支", "待拔根", "增量熔断"], pths
+assert ptbl.count('<th>没合</th>') == 1, ptbl.count('<th>没合</th>')
+for old in ("<th>做成</th>", "<th>做完几件</th>", "合了几件", "做成的占多少", "中间那件用了多久",
+            "今天做完", "没做成 7 件："):
+    assert old not in page, old
 assert "http://" not in page and "https://" not in page and "<img" not in page
 # --out 静态内嵌 board-data 合法 JSON，预置 1d/7d/30d 与项目列表
 import json as _json
@@ -370,6 +393,12 @@ pt = d["project_table"][0]
 assert (pt["done"], pt["total"]) == (2, 9), pt   # 11 条记录里 2 条没真干活的被排除
 page = board.render(d)
 assert "失败浪费 6 桶" in page and "超时" in page and "限流" in page
+import re
+html_part = page.split('<script type="application/json"')[0]
+fail_rows = re.findall(r'<div class="fail-row"><span>(.*?)</span>.*?<span class="muted">(.*?)</span></div>', html_part)
+assert fail_rows == [("限流", "0 次 · 0 秒"), ("引擎故障", "0 次 · 0 秒"), ("超时", "1 次 · 30 秒"),
+                     ("被停", "1 次 · 30 秒"), ("环境", "1 次 · 10 秒"), ("工人", "5 次 · 55 秒")], fail_rows
+assert "浪费工时合计 2.1 分（外部 10 秒 / 质量 1.9 分）；真绕闸 0 次，条件兑现 0 次（不混算）。" in html_part
 # 负向核对：额度用完要是算成没做成或做成，这几处都会变
 print("ok")
 PY
@@ -452,6 +481,29 @@ assert int(ch["sample_start"]) == int(first), ch
 page = board.render(d)
 assert page.split('<script type="application/json"')[0].count("<svg") == 2 and "趋势与根因" in page
 assert 'data-utc="' in page and "本地时区" in page
+# F7 采样空桶不连线：构造 24 个小时桶，第 20/21 桶有值、第 22 桶空、第 23 桶单点；
+# 线段只能在 20-21 连成一段 polyline，第 23 桶画单点 line，绝不能跨空桶连到 22/23
+import copy, re
+d2 = copy.deepcopy(d)
+hour_floor = math.floor(float(now) / 3600.0) * 3600.0
+buckets = []
+for i in range(24):
+    conc = 2 if i == 20 else (3 if i == 21 else (1 if i == 23 else None))
+    buckets.append({"t0": hour_floor - (23 - i) * 3600.0, "done": 0, "fail_ext": 0, "fail_work": 0,
+                    "merged": 0, "conc": conc, "first_pass_pct": None})
+d2["report"]["days"] = 1.0
+d2["report"]["scope"] = {"mode": "days", "days": 1.0, "ver": "", "tz": "UTC"}
+d2["report"]["series"] = {"granularity": "hour", "buckets": buckets}
+p2 = board.render(d2)
+html2 = p2.split('<script type="application/json"')[0]
+line_svg = html2.split('aria-label="近 24 小时同时在跑的件数"', 1)[1].split("</svg>", 1)[0]
+assert line_svg.count('<polyline class="conc"') == 1, line_svg
+assert '<path class="conc"' not in line_svg, line_svg
+poly = line_svg.split('<polyline class="conc" points="', 1)[1].split('"', 1)[0]
+assert len(poly.split()) == 2, poly
+assert "235.000" not in poly and "225.000" not in poly, poly
+assert line_svg.count('<line class="conc"') == 1, line_svg
+assert "没有采样记录" in line_svg, line_svg
 print("ok")
 PY
 r1=$?
@@ -1244,7 +1296,7 @@ const sandbox = { document, location: { search, pathname: "/static-a2.html" }, h
   setTimeout() { return 0; }, clearTimeout() {}, URLSearchParams, console };
 vm.createContext(sandbox);
 vm.runInContext(html.slice(jsStart + 8, jsEnd), sandbox, { filename: "board.js" });
-process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML, kpis: el("kpis-slot").innerHTML, compare: el("compare-panel").innerHTML }));
+process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML, kpis: el("kpis-slot").innerHTML, compare: el("compare-panel").innerHTML, trends: el("trends-slot").innerHTML }));
 JSF1
 F1_DOM_RC=1
 if [ -n "${CHROME_BIN:-$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)}" ]; then
@@ -1472,6 +1524,57 @@ elif [ "$r_py5" = 0 ] && command -v node >/dev/null 2>&1; then
 fi
 [ "$r_py5" = 0 ] && [ "$F5_RC" = 0 ]
 ok "F5 静态 --out 三个窗口都预计算 compare_prev（与 /api/data?days=1|7|30&compare=prev 100% 一致，按项目也一致）；选 ?days=1 或 ?days=30 勾上期对比显示前 1 天/前 30 天对照（负向：只算 7d 导致上期为空就红）" $?
+
+# F7 负向断言：JS 重绘后的折线图也不能跨空桶连线（用仓库页面真实 JS 跑一份带空桶的静态载荷）
+if command -v node >/dev/null 2>&1; then
+  python3 - "$H" "$T" "$ANCHOR" <<'PYF7'
+import json, os, re, sys
+H, T, now = sys.argv[1], sys.argv[2], float(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board_ui
+html = open(os.path.join(T, "static-a2.html"), encoding="utf-8").read()
+m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', html, re.S)
+assert m, "没有内嵌 board-data"
+bd = json.loads(m.group(1))
+snap = bd["snapshots"]["7"]
+snap["days"] = 1.0
+snap["scope"] = {"mode": "days", "days": 1.0, "ver": "", "tz": "UTC"}
+hour_floor = (int(now) // 3600) * 3600.0
+buckets = []
+for i in range(24):
+    conc = 2 if i == 20 else (3 if i == 21 else (1 if i == 23 else None))
+    buckets.append({"t0": hour_floor - (23 - i) * 3600.0, "done": 0, "fail_ext": 0, "fail_work": 0,
+                    "merged": 0, "conc": conc, "first_pass_pct": None})
+snap["series"] = {"granularity": "hour", "buckets": buckets}
+new_html = html[:m.start(1)] + board_ui.json_for_script(bd) + html[m.end(1):]
+open(os.path.join(T, "f7-js.html"), "w", encoding="utf-8").write(new_html)
+print("ok")
+PYF7
+  r_py7=$?
+  node "$T/f1_node.cjs" "$T/f7-js.html" "" > "$T/f7-js.json" 2> "$T/f7-js.err"; r_js7=$?
+  if [ "$r_py7" = 0 ] && [ "$r_js7" = 0 ]; then
+    python3 - "$T/f7-js.json" <<'PYF7C'
+import json, sys
+trends = json.load(open(sys.argv[1], encoding="utf-8")).get("trends") or ""
+line_svg = trends.split('aria-label="近 24 小时同时在跑的件数"', 1)[1].split("</svg>", 1)[0]
+assert line_svg.count('<polyline class="conc"') == 1, line_svg
+assert '<path class="conc"' not in line_svg, line_svg
+poly = line_svg.split('<polyline class="conc" points="', 1)[1].split('"', 1)[0]
+assert len(poly.split()) == 2, poly
+assert "235.000" not in poly and "225.000" not in poly, poly
+assert line_svg.count('<line class="conc"') == 1, line_svg
+assert "没有采样记录" in line_svg, line_svg
+print("F7_JS_SVG_OK")
+PYF7C
+  else
+    r_js7=1
+  fi
+  [ "$r_js7" = 0 ] || cat "$T/f7-js.err" 2>/dev/null
+  [ "$r_py7" = 0 ] && [ "$r_js7" = 0 ]
+  ok "F7 JS 重绘折线图采样空桶不连线：第 20-21 桶拼一段 polyline，第 22 桶空开，第 23 桶单点画 line，不跨空桶（负向：JS 重绘把空桶连上就红）" $?
+else
+  ok "F7 JS 重绘折线图空桶分段：本机没有 node，跳过（服务端渲染断言已覆盖）" 0
+fi
 
 # F6 回归：measure.js related() 正反（Node 直接跑仓库原版 measure.js，不走临时副本）
 if command -v node >/dev/null 2>&1; then

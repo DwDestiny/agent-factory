@@ -775,9 +775,9 @@ def _trend_svg(snap):
         iso = iso_utc(b.get("t0"))
         v = b.get("conc") if is_hour else b.get("first_pass_pct")
         if v is None:
-            fb = "{} UTC {}没有记录".format(
+            fb = "{} UTC {}".format(
                 time.strftime("%m-%d %H:%M" if is_hour else "%m-%d", time.gmtime(float(b.get("t0") or 0))),
-                "没有采样" if is_hour else "一次过率")
+                "没有采样记录" if is_hour else "一次过率没有记录")
             attr = ""
         else:
             fb = "{} UTC {} {} 件".format(
