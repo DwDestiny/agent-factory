@@ -1377,3 +1377,41 @@ PY19
 )"; a=$?
 has "$cool19" 'qsame True' && has "$cool19" 'qcross True' && has "$cool19" 'fsame True' && has "$cool19" 'fcross True'; b=$?
 [ "$a$b" = 00 ]; ok "跨天冷却日期展示：跨过当天本地日期显示 MM-DD HH:MM 并保留原因，当天保持 HH:MM $a$b" $?
+
+# 20. 动态健康评分总开关一致：FAC_DYN_PICK=off 时 report()/_engine_row()/detail() 与 health_score.py CLI 输出
+#     都 throttled=False、effective_cap 原样等于 base_cap，和 effective_cap() 口径一致；开时照旧按高频限流收缩
+#     （负向核对：_engine_row 不看总开关，off 时 CLI 仍报 effective_cap 3/throttled True，红；
+#      quota.py 另写一份 HEALTH_DEMOTE_DIFF 常量而不取 health_score 的，比较不相等，红）
+DR20="$T/dynoff"; DH20="$T/dynoffhf"; mkdir -p "$DR20/_tmp/factory" "$DH20"
+off20="$(FAC_HOME="$DH20" FAC_CAP_H1=6 python3 - "$H" "$DR20" <<'PY20'
+import contextlib, io, json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import health_score, quota
+root = sys.argv[2]; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+with open(os.path.join(root, "_tmp", "factory", "cost.jsonl"), "w", encoding="utf-8") as f:
+    for i in range(2):
+        f.write(json.dumps({"t": iso(now - 100 + i), "job": "off%d" % i, "engine": "h1", "role": "作者",
+                            "rc": 1, "fail_kind": "quota", "br": "ob%d" % i}) + "\n")
+def cli():
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = health_score.main(["--root", root, "--engine", "h1", "--now", str(now)])
+    return rc, json.loads(buf.getvalue())["h1"]
+rc_on, on = cli()
+rep = health_score.report(root=root, engines=["h1"], now=now)["h1"]
+det = health_score.detail("h1", root=root, now=now)
+cap_on = health_score.effective_cap("h1", 6, root=root, now=now)
+print("on", rc_on, on["base_cap"], on["effective_cap"], on["throttled"],
+      rep["effective_cap"] == on["effective_cap"] and det["throttled"] == on["throttled"] and cap_on == on["effective_cap"])
+os.environ["FAC_DYN_PICK"] = "off"
+rc_off, off = cli()
+rep2 = health_score.report(root=root, engines=["h1"], now=now)["h1"]
+det2 = health_score.detail("h1", root=root, now=now)
+cap_off = health_score.effective_cap("h1", 6, root=root, now=now)
+print("off", rc_off, off["base_cap"], off["effective_cap"], off["throttled"],
+      rep2["effective_cap"], rep2["throttled"], det2["effective_cap"], det2["throttled"], cap_off,
+      quota.HEALTH_DEMOTE_DIFF == health_score.HEALTH_DEMOTE_DIFF)
+PY20
+)"; a=$?
+has "$off20" 'on 0 6 3 True True' && has "$off20" 'off 0 6 6 False 6 False 6 False 6 True'; b=$?
+[ "$a$b" = 00 ]; ok "动态健康评分总开关一致：FAC_DYN_PICK=off 时 CLI/report/detail 都 throttled=False、effective_cap=base_cap，和 effective_cap() 同口径；HEALTH_DEMOTE_DIFF 共享常量 $a$b" $?

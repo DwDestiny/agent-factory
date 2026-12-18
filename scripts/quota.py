@@ -49,7 +49,7 @@ FAMILY_BALANCE_DIFF = 5.0
 SINGLE_ACCOUNT_REASONS = ("单账号", "只用这个账号", "仅此账号")
 LONG_COOLDOWN_S = 1800         # 异族均长冷却（缺省 30 分钟）才临时退回同家新会话审验
 LONG_COOLDOWN_NOTE = "异族均长冷却，临时退回同家新会话审验（异族恢复后自动切回）"
-HEALTH_DEMOTE_DIFF = 15.0      # 同档健康分差到这个数，劣者排到后面
+HEALTH_DEMOTE_DIFF = getattr(health_score, "HEALTH_DEMOTE_DIFF", 15.0) if health_score is not None else 15.0   # 和 health_score 共用一个常量
 
 
 def fac_home():

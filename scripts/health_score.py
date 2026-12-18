@@ -445,8 +445,11 @@ def _engine_row(engine, snap, now, base_cap=None, has_base=True):
         "quota": qf,
     }
     score = sum(float(factors[k]["score"]) * WEIGHTS[k] for k in WEIGHTS) / sum(WEIGHTS.values())
+    on = enabled()
     eff = base_cap
-    if st["stable"]:
+    if not on:
+        eff = base_cap   # 总开关关掉：和 effective_cap() 同一口径，原样返回 base_cap
+    elif st["stable"]:
         eff = base_cap
     elif st["high"]:
         if base_cap is None:
@@ -469,7 +472,7 @@ def _engine_row(engine, snap, now, base_cap=None, has_base=True):
     if not qf["neutral"] and (qf.get("max_used") or 0) >= 50.0:
         reasons.append("额度已用 {:.0f}%".format(qf["max_used"]))
     return {"engine": engine, "family": _family(engine), "score": round(score, 1), "factors": factors,
-            "base_cap": base_cap, "effective_cap": eff, "throttled": bool(st["high"] and not st["stable"]),
+            "base_cap": base_cap, "effective_cap": eff, "throttled": bool(on and st["high"] and not st["stable"]),
             "stable": st["stable"], "throttle_count": st["throttle_count"],
             "throttle_rate": round(st["throttle_rate"], 3), "success_streak": st["streak"],
             "demote_reason": "；".join(reasons)}
