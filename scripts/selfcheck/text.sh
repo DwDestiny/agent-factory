@@ -96,8 +96,14 @@ hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.gi
 selfui="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; print(placing.ui_need(sys.argv[1],sys.argv[1]+"/_tmp/no-such-brief.md","验收")[0])' "$H" 2>&1)"; [ "$selfui" = False ]; ok "本仓库 .factory/config 写了 FAC_UI=no：纯命令行，任务书没写时自己的验收不要界面" $?
 miss=""; for p in $(grep -rohE '(references|scripts|assets)/[a-z/-]+\.(md|sh)' "$H" --include=*.md --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump | sort -u); do [ -e "$H/$p" ] || miss+="$p "; done
 [ -z "$miss" ]; ok "引用的文件都在 $miss" $?
-miss=""; for c in $(grep -rohE 'fac [a-z]+' "$H" --include=*.md --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump | awk '{print $2}' | sort -u); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || [ "$c" = help ] || miss+="$c "; done   # help 不走 case 分支（上面直接打印 SKILL.md 的命令一节）
+# 文里写的 fac 命令：只认独立的 fac <子命令>（前面是行首、空白、反引号、引号、括号等；scripts/fac append_cost 这类路径前的斜杠、字母数字连字符下划线都不算），再查 scripts/fac 的 case 分支有没有
+fac_doc_cmds() { grep -rhoE '(^|[^/[:alnum:]_-])fac [a-z]+' "$1" --include=*.md --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump | awk '{print $NF}' | sort -u; }
+miss=""; for c in $(fac_doc_cmds "$H"); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || [ "$c" = help ] || miss+="$c "; done   # help 不走 case 分支（上面直接打印 SKILL.md 的命令一节）
 [ -z "$miss" ]; ok "文里写的 fac 命令都存在 $miss" $?
+tdoc="$(mktemp -d)"; printf '%s\n' '跑 `fac nosuchcmd` 要抓出来' '看 scripts/fac append_cost 和 ./fac append_cost 不算' '独立行首 fac nosuchtwo' '正常写 `fac fulltest`、"(fac status)"' > "$tdoc/t.md"
+tgot="$(fac_doc_cmds "$tdoc" | tr '\n' ' ')"; tmiss=""; for c in $(fac_doc_cmds "$tdoc"); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || [ "$c" = help ] || tmiss+="$c "; done
+rm -rf "$tdoc"
+[ "$tgot" = "fulltest nosuchcmd nosuchtwo status " ] && [ "$tmiss" = "nosuchcmd nosuchtwo " ]; ok "fac 命令检查正反校验：路径里 scripts/fac 函数名不算，独立写的 fac nosuchcmd / nosuchtwo 照抓（命中：${tgot}；不存在：${tmiss}）" $?
 # 自检开头先把外面带进来的 FAC_ 变量全清掉：派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着会误红（负向核对：拿掉那行 unset，这条红）
 sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自检开头把 FAC_ 开头的变量全清掉，外面带来的绕闸变量不让自检误红" $?
 

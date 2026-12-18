@@ -16,8 +16,8 @@ case "$args" in
   "api repos/{owner}/{repo}") echo "${FAKE_REPO:-$R}";;
   "run list -b main"*) echo "$FAKE_MAIN abc1234";;
   "workflow run "*" --ref $br"*) echo "fire $br" >> "$GH_SEQ";;
-  "run list --branch $br"*) echo "wait $br" >> "$GH_SEQ"; s="$(git rev-parse -q --verify "$br" 2>/dev/null || git rev-parse -q --verify "origin/$br" 2>/dev/null)"
-    git cat-file -e "$s:broken" 2>/dev/null && echo "1 completed failure" || echo "1 completed success";;
+  "run list --branch $br"*) echo "wait $br" >> "$GH_SEQ"; if [ -n "${FAKE_CI_INPROGRESS:-}" ]; then echo "1 in_progress "; else s="$(git rev-parse -q --verify "$br" 2>/dev/null || git rev-parse -q --verify "origin/$br" 2>/dev/null)"
+    git cat-file -e "$s:broken" 2>/dev/null && echo "1 completed failure" || echo "1 completed success"; fi;;
   "pr list --head $br"*) [ -n "${GH_PR_EXISTS:-}" ] && echo "$GH_PR_EXISTS";;
   "pr create"*) echo "$ti" > "$GH_TITLE"; echo "https://github.com/x/y/pull/7";;
   "pr merge"*) [ "$how" = rebase ] || { echo "GitHub 上只该用变基合并一批"; exit 1; }; git -C "$GH_GIT" update-ref refs/heads/main "$sha"; echo merged;;
@@ -59,6 +59,10 @@ mkb c1; mkb c2; bad c2; mkb c3; : > "$T/cin"; n0=$(cnt); bl wt-c1 wt-c2 wt-c3; a
 [ $a = 0 ] && has "$(cat "$T/o")" '剔出 c2：整批 CI 红是它引起的' && [ "$(cnt)" = $((n0+2)) ] && [ "$(subs 2)" = "$(printf '标题-c1\n标题-c3')" ] && [ "$(wc -l < "$T/cin" | tr -d " ")" = 4 ] && has "$(cat "$T/o")" 'CI 跑了 4 次' && [ "$(cat "$T/landtitle")" = '合 2 件：标题-c1、标题-c3' ] && [ "$(grep -c '^## ' "$T/landbody")" = 2 ] && ! has "$(cat "$T/landbody")" c2; bok "整批 CI 红、元凶 1 件：二分（3 件查 2 个前缀）剔掉它，剩下的重跑一次过就合；全量检查 4 次，报的次数和真跑的一致；land 脚本收到的标题正文是剔过以后重写的（2 件，没有它）" $?
 mkb g4; mkb g5; bad g5; mkb g6; mkb g7; n0=$(cnt); GHB bash "$F" land --batch wt-g4 wt-g5 wt-g6 wt-g7; a=$?
 [ $a = 0 ] && has "$(cat "$T/o")" '剔出 g5：整批 CI 红是它引起的' && [ "$(cnt)" = $((n0+3)) ] && [ "$(subs 3)" = "$(printf '标题-g4\n标题-g6\n标题-g7')" ] && [ "$(grep -c -- '--branch [^ ]*-k[0-9]' "$T/ghlog")" = 3 ] && [ "$(cat "$T/prtitle")" = '合 3 件：标题-g4、标题-g6' ] && [ "$(grep -c '^## ' "$T/prbody")" = 3 ] && ! has "$(cat "$T/prbody")" g5 && has "$(cat "$T/o")" 'CI 跑了 5 次' && [ "$(grep -c 'run list --branch' "$T/ghlog")" = 5 ] && [ "$(seqk)" = 'push -k1 push -k2 push -k3 wait -k1 wait -k2 wait -k3 ' ] && grep -q '^pr merge 7 --rebase' "$T/ghlog" && ! git ls-remote --exit-code origin 'refs/heads/batch/*' >/dev/null 2>&1; bok "GitHub 上整批 CI 红：4 件的 3 个前缀先全推上去再一起等（按推送、等待的先后顺序查，不是推一条等一条），一轮找出元凶，剔掉重跑一次过就合；合并请求的标题正文是剔过以后的 3 件；CI 5 次（整批 1、前缀 3、重跑 1），报的和真跑的一致；前缀分支删了" $?
+# 整批 CI 还在跑、没等到结果（brc=3）：不是 CI 红，不触发二分、不推 -k1/-k2 前缀分支，一件不合
+mkb x1; mkb x2; n0=$(cnt); FAC_CI_MIN=1 FAKE_CI_INPROGRESS=1 GHB bash "$F" land --batch wt-x1 wt-x2; a=$?
+[ $a -ne 0 ] && has "$(cat "$T/o")" '整批 CI 没等到结果（仍在跑），不是没过、不触发二分，稍后查看原 PR 或重跑' && ! has "$(cat "$T/o")" '整批 CI 红' && ! has "$(cat "$T/o")" '剔出' && [ "$(cnt)" = "$n0" ] && [ "$(grep -c 'run list --branch' "$T/ghlog")" = 1 ] && [ -z "$(seqk)" ] && ! git ls-remote --exit-code origin 'refs/heads/batch/*-k*' >/dev/null 2>&1 && [ -d _tmp/wt-x1 ] && [ -d _tmp/wt-x2 ]; bok "整批 CI 没等到结果（in_progress，brc=3）：停下报没等到、不查元凶不剔件、绝不推 -k1/-k2 二分分支，一件不合、工作树留着" $?
+for b in $(git ls-remote --heads origin 'refs/heads/batch/*' | awk '{print $2}'); do git push -q origin --delete "${b#refs/heads/}" 2>/dev/null; done; true
 # 批里两件改得近：后一件叠在前一件上合并不冲突，但进主线的改动和验收时的不一样（指纹变了），原回执不作数
 git worktree add -q --detach "$T/fwt" origin/main; printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n' > "$T/fwt/f"; git -C "$T/fwt" add f; git -C "$T/fwt" commit -qm 加f; git -C "$T/fwt" push -q origin HEAD:main; git worktree remove --force "$T/fwt"; git fetch -q
 for x in n1 n2; do mk $x $x; mkdir -p "_tmp/factory/$x"; printf '标题-%s\n\n做了 %s，验过\n' $x $x > "_tmp/factory/$x/land.md"; done; perl -pi -e 's/^l2$/l2x/' _tmp/wt-n1/f; git -C _tmp/wt-n1 commit -qam 改l2; perl -pi -e 's/^l4$/l4x/' _tmp/wt-n2/f; git -C _tmp/wt-n2 commit -qam 改l4
@@ -193,7 +197,7 @@ mkb q1; mkb q2; n0=$(cnt); FAKE_REPO='{"allow_merge_commit":false,"allow_rebase_
 for x in s1 s2 s3 s4 s5 s6 s7; do mkb $x; done; n0=$(cnt); bl wt-s1 wt-s2 wt-s3 wt-s4 wt-s5 wt-s6 wt-s7; a=$?
 [ $a -ne 0 ] && has "$(cat "$T/o")" '之后合了 6 个' && [ "$(cnt)" = $n0 ] && [ -d _tmp/wt-s1 ]; bok "巡园闸按一批几件算：合了这批会超过 6 个，整批先去巡园" $?
 # 批次段落留下的工作树、分支、挂着的条件收掉，后面的段落从干净的状态接着查
-for x in b5 b8 d1 d2 d3 e1 e2 f2 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 h1 h2 m5 n1 n2 o1 o2 p1 p2 q1 q2 v1 v2 v3 v4 w1 w2 z9 s1 s2 s3 s4 s5 s6 s7; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-h1; date +%s > _tmp/factory/last-sweep; true
+for x in b5 b8 d1 d2 d3 e1 e2 f2 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 h1 h2 m5 n1 n2 o1 o2 p1 p2 q1 q2 v1 v2 v3 v4 w1 w2 x1 x2 z9 s1 s2 s3 s4 s5 s6 s7; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-h1; date +%s > _tmp/factory/last-sweep; true
 # 发版前条件：不拦合并；合时转进这一版的发版条件清单（带分支、PR 号、原话）；health 列出；--done 兑现（负向核对：空格理由真跑，清单 cmp 不变）
 printf '# 版本规划\n| 版本 | 状态 |\n|---|---|\n| vR | 在做 |\n' > _tmp/factory/ver-rel.md
 export FAC_SCOPE=_tmp/factory/ver-rel.md
