@@ -4,13 +4,13 @@
 
 | 形态 × 入口 | 状态 |
 |---|---|
-| 本机命令行 × 审查活 | 本文件覆盖 |
+| 本机命令行 × `fac add` 入队 + `fac pump` 派审查活 | 本文件覆盖 |
 | 远程/云端 × 审查活 | 收尾见 [remote-lifecycle](remote-lifecycle.md) |
 | 命令行 × 作者活 | 还没写，改了先补 |
 
 ## 怎么到这里
 
-用户在装了 factory 的项目命令行里写好 `_tmp/factory/<活名>/brief.md`，运行 `fac run <工人> <活名> <工作树> [秒] 审查`。验收里不改用户项目：`ctl setup` 造一个本地假项目，两个工人是 shell 替身，origin 是本机裸仓库。
+用户在装了 factory 的项目命令行里写好 `_tmp/factory/<活名>/brief.md`，运行 `fac add <活名>` 放进队列，再用 `fac pump`（或 `fac pump 1`）让泵派一次；泵内部才调 `fac run`。验收里不改用户项目：`ctl setup` 造一个本地假项目，两个工人是 shell 替身，origin 是本机裸仓库。
 
 ## 怎么操作
 
@@ -26,7 +26,7 @@ grep -q '"host":"local"' "$VF_PROJECT/_tmp/factory/cost.jsonl"
 
 ## 容易看错的地方
 
-- `fac run` 返回 0 但报告为空不算过；必须看到固定标记。
+- 现行入口是 `fac add` + `fac pump`；从外面直接敲 `fac run ... 审查` 是旧写法，只转进队列并退出 64，不起工人。泵派工返回 0 但报告为空不算过，必须看到固定标记。
 - 把命令接成管道会吃掉 `fac` 的退出码，所以正文先写 `run.txt` 再单独看。
 - `cost.jsonl` 是副作用，漏记也算失败。
 - 假工人不调真 CLI；它只证明 `fac` 的派工入口、任务书传递、输出和记账，不证明哪家真工人能用。
