@@ -47,7 +47,8 @@ fac factory [local --ack <原话> | rm]
 fac add <活名>
 fac pump [分钟]
 fac types
-fac split
+fac split [--graph|--check-batch]
+fac report [--all] [--days N] [--json]
 fac dispatch
 fac board [--out 文件] [--serve [端口] [--key-file 文件]]
 fac watch [没动静分钟] [最多分钟]
