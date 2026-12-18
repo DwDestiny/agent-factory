@@ -4,6 +4,10 @@ echo '{"name":"p","version":"1.0.0","description":"d","license":"MIT","repositor
 bash "$F" repo > "$T/o"; r=$?; [ $r -ne 0 ] && has "$(cat "$T/o")" '没有.png' && has "$(cat "$T/o")" 'main → 没有.js'; ok "体检查得出死链接和坏入口" $?
 echo "k=npm_$(head -c 36 /dev/zero | tr '\0' b)" >> i.js; git commit -qam b; bash "$F" repo > "$T/o"; has "$(cat "$T/o")" '[密钥] i.js'; ok "体检查得出密钥" $?
 echo 'x=1' > i.js; sed 1d README.md > "$T/r1" && mv "$T/r1" README.md; sed 's/没有.js/i.js/' package.json > "$T/p1" && mv "$T/p1" package.json; git commit -qam c; bash "$F" repo >/dev/null; ok "改好了体检就过" $?
+# where 为空（缺 README / 缺 .gitignore）时文本行不丢 必须/建议 [规则] 前缀（负向核对：只打消息，两条都红）
+mkdir -p "$T/fmt"; printf 'x=1\n' > "$T/fmt/a.py"; (cd "$T/fmt" && git init -q && git add -A && git commit -qm init)
+python3 "$H/scripts/repo-check.py" "$T/fmt" > "$T/o" 2>&1; r=$?
+has "$(cat "$T/o")" '必须 [说明] 没有 README' && has "$(cat "$T/o")" '建议 [垃圾] 没有 .gitignore' && [ $r = 1 ]; ok "where 为空时仍保留 必须/建议 [规则] 前缀" $?
 bash "$F" ready > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" 还差外人审; ok "没有外人审不放行" $?
 mkdir -p _tmp/factory/rel; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse HEAD)" > _tmp/factory/rel/brief.md
 FAKE_SAY='结论：NO' bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1; bash "$F" ready rel > "$T/o" 2>&1; [ $? -ne 0 ] && has "$(cat "$T/o")" "结论是：NO"; ok "外人判 NO 就不放行" $?
@@ -156,3 +160,133 @@ lost="$(python3 "$H/scripts/orphans.py" "$H")"; lr=$?; [ "$lr" = 0 ] && [ -z "$l
 miss=""; for f in code test ui fix; do grep -q "assets/craft/$f.md" "$H/scripts/fac" || miss+="$f "; done; [ -z "$miss" ]; ok "手艺短文都能从 fac 顺着找到 $miss" $?
 # ok 的说明里有 $( )，后面的 $? 就是它的退出码，不是前面那串判断的：用例永远绿（2026-12-15 这样的有三条，其中“没有孤儿文件”一直没查到东西）
 fakeok="$(grep -nE 'ok "[^"]*[$][(][^"]*" [$][?]' "$H"/scripts/selfcheck/*.sh | grep -v 'fakeok=' | cut -d: -f1,2 | tr '\n' ' ')"; [ -z "$fakeok" ]; ok "自检里没有“说明带命令替换、又拿 \$? 当结果”的假绿写法 $fakeok" $?
+# 架构耦合体检：热点大文件、跨目录高频共改、Python/JS 循环依赖；默认 fac repo 只给建议照退 0
+A="$T/archp"; mkdir -p "$A/src/mod1" "$A/src/mod2"
+printf '_tmp/\n' > "$A/.gitignore"
+{ echo '# archp'; echo '```'; echo 'echo hi'; echo '```'; head -c 400 /dev/zero | tr '\0' a; echo; } > "$A/README.md"
+python3 -c 'import sys; open(sys.argv[1], "w").write("x=1\n"*1300)' "$A/src/big.py"
+python3 -c 'import sys; open(sys.argv[1], "w").write("x=1\n"*900)' "$A/src/med.py"
+python3 -c 'import sys; open(sys.argv[1], "w").write("# 注释\n"*900)' "$A/src/comment_hash.py"
+python3 - "$A/src/comment_block.js" <<'PYCOMMENT'
+import sys
+lines = [''] * 100 + ['// 注释'] * 300 + ['/*'] + [' * 注释'] * 498 + ['*/']
+assert len(lines) == 900
+open(sys.argv[1], 'w').write('\n'.join(lines) + '\n')
+PYCOMMENT
+printf 'import b\n' > "$A/a.py"
+printf 'from a import x\n' > "$A/b.py"
+mkdir -p "$A/src/rel"
+printf 'import b\n' > "$A/src/a.py"
+printf 'import a\n' > "$A/src/b.py"
+: > "$A/src/rel/__init__.py"
+printf 'from . import q\n' > "$A/src/rel/p.py"
+printf 'from .p import x\n' > "$A/src/rel/q.py"
+printf "import { y } from './y';\n" > "$A/x.js"
+printf "const x = require('./x');\n" > "$A/y.js"
+(cd "$A" && git init -q && git add -A && git commit -qm init)
+i=0; while [ $i -lt 6 ]; do i=$((i+1)); echo "$i" >> "$A/src/mod1/one.py"; echo "$i" >> "$A/src/mod2/two.py"; (cd "$A" && git add -A && git commit -qm "c$i"); done
+python3 "$H/scripts/repo-check.py" "$A" --arch --json > "$T/arch.json"; rc1=$?
+python3 - "$T/arch.json" > "$T/arch.chk" 2>&1 <<'PYARCH'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+hot = {h['file']: h for h in d['arch']['hotspots']}
+assert hot['src/big.py']['level'] == 'high' and hot['src/big.py']['lines'] > 1200
+assert hot['src/med.py']['level'] == 'warn' and 800 < hot['src/med.py']['lines'] <= 1200
+assert 'src/comment_hash.py' not in hot and 'src/comment_block.js' not in hot
+pairs = d['arch']['cochange']
+assert any({p['a'], p['b']} == {'src/mod1/one.py', 'src/mod2/two.py'} and p['co'] >= 5 and p['ratio'] >= 0.6 for p in pairs)
+cs = d['arch']['cycles']
+assert any('a.py' in c and 'b.py' in c for c in cs)
+assert any('src/a.py' in c and 'src/b.py' in c for c in cs)
+assert any('src/rel/p.py' in c and 'src/rel/q.py' in c for c in cs)
+assert any('x.js' in c and 'y.js' in c for c in cs)
+assert any(f['rule'] == '架构耦合' for f in d['findings'])
+assert all(f['level'] != '必须' for f in d['findings'])
+PYARCH
+chk1=$?
+python3 "$H/scripts/repo-check.py" "$A" --arch > "$T/arch.txt"; rc2=$?
+python3 "$H/scripts/repo-check.py" "$A" > "$T/arch.plain"; rc3=$?
+(cd "$A" && bash "$F" repo) > "$T/arch.fac" 2>&1; rc4=$?
+has "$(cat "$T/arch.txt")" '热点大文件榜' && has "$(cat "$T/arch.txt")" 'src/big.py' && has "$(cat "$T/arch.txt")" '高频共改耦合对' && has "$(cat "$T/arch.txt")" '跨模块循环依赖' && has "$(cat "$T/arch.txt")" 'a.py -> b.py -> a.py' && has "$(cat "$T/arch.txt")" 'src/a.py -> src/b.py -> src/a.py' && has "$(cat "$T/arch.txt")" 'src/rel/p.py -> src/rel/q.py -> src/rel/p.py' && has "$(cat "$T/arch.txt")" 'x.js -> y.js -> x.js'; r2=$?
+has "$(cat "$T/arch.fac")" '建议 [架构耦合]' && has "$(cat "$T/arch.fac")" 'src/big.py' && [ "$rc4" = 0 ]; r4=$?
+[ "$rc1" = 0 ] && [ "$chk1" = 0 ] && [ "$rc2" = 0 ] && [ "$rc3" = 0 ] && [ "$r2" = 0 ] && [ "$r4" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--架构体检 $rc1/$chk1/$rc2/$rc3/$r2/$rc4--"; cat "$T/arch.chk" 2>/dev/null; tail -20 "$T/arch.fac" 2>/dev/null; }
+ok "架构耦合体检：--arch --json 准确报出 >1200/>800 热点（900 行纯注释不报）、6 次跨目录共改与 Python/JS 循环依赖，默认 fac repo 仅建议退 0" $r
+# 干净低耦合假仓、单提交浅仓、非 git 目录：arch 三列表为空、退 0 不崩
+C="$T/clean"; mkdir -p "$C/one" "$C/two"
+printf '_tmp/\n' > "$C/.gitignore"
+{ echo '# clean'; echo '```'; echo 'echo ok'; echo '```'; head -c 300 /dev/zero | tr '\0' a; echo; } > "$C/README.md"
+printf 'x = 1\n' > "$C/one/a.py"
+printf 'const z = 1;\n' > "$C/two/b.js"
+(cd "$C" && git init -q && git add -A && git commit -qm init)
+git clone -q --depth 1 "file://$C" "$T/shallow"
+G="$T/nogit"; mkdir -p "$G"; cp "$C/README.md" "$G/README.md"; printf 'x = 1\n' > "$G/a.py"
+empty_ok() { python3 "$H/scripts/repo-check.py" "$1" --arch --json > "$2" 2>&1; raw=$?; python3 - "$2" <<'PYEMPTY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+for k in ('hotspots', 'cochange', 'cycles'):
+    assert d['arch'][k] == [], (k, d['arch'][k])
+PYEMPTY
+chk=$?; [ "$raw" = 0 ] && [ "$chk" = 0 ]; }
+empty_ok "$C" "$T/e1.json"; e1=$?
+empty_ok "$T/shallow" "$T/e2.json"; e2=$?
+empty_ok "$G" "$T/e3.json"; e3=$?
+[ "$e1" = 0 ] && [ "$e2" = 0 ] && [ "$e3" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--空架构 $e1/$e2/$e3--"; cat "$T/e1.json" "$T/e2.json" "$T/e3.json" | tail -20; }
+ok "架构耦合降级：干净低耦合仓、单提交浅仓、非 git 目录三列表均为空且退 0 不崩" $r
+# .factory/repo-ok 放行单条 架构耦合（热点/共改/循环三类都放行军一条，JSON arch 三列表也要同步过滤）
+mkdir -p "$A/.factory"; printf '架构耦合 src/big.py 测试放行\n架构耦合 src/mod1/one.py 测试放行共改\n架构耦合 y.js 测试放行循环\n' > "$A/.factory/repo-ok"
+(cd "$A" && bash "$F" repo) > "$T/ok.out" 2>&1; rc5=$?
+python3 "$H/scripts/repo-check.py" "$A" --json > "$T/ok.json"; rc6=$?
+python3 - "$T/ok.json" <<'PYOK'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+arch = [f for f in d['findings'] if f['rule'] == '架构耦合']
+assert not any(f['where'] == 'src/big.py' for f in arch)
+assert any(f['where'] == 'src/med.py' for f in arch)
+assert not any(f['where'] == 'src/mod1/one.py ↔ src/mod2/two.py' for f in arch)
+assert not any('y.js' in f['where'] for f in arch)
+hot = d['arch']['hotspots']
+assert not any(h['file'] == 'src/big.py' for h in hot)
+assert any(h['file'] == 'src/med.py' for h in hot)
+co = d['arch']['cochange']
+assert not any({c['a'], c['b']} == {'src/mod1/one.py', 'src/mod2/two.py'} for c in co)
+cs = d['arch']['cycles']
+assert not any('y.js' in c for c in cs)
+assert any('a.py' in c and 'b.py' in c for c in cs)
+PYOK
+chk3=$?
+! has "$(cat "$T/ok.out")" '[架构耦合] src/big.py' && [ "$rc5" = 0 ] && [ "$rc6" = 0 ] && [ "$chk3" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--repo-ok $rc5/$rc6/$chk3--"; tail -15 "$T/ok.out"; }
+ok ".factory/repo-ok 放行单条 架构耦合：src/big.py、共改对、y.js 循环在发现、--json arch 三列表都不再报，其他架构建议照报，退出码不变" $r
+# F5：带 __init__.py 的包，from pkg import b / from .sub import b 仍要连到子模块 b.py，环依赖不能漏
+P5="$T/pkgcycle"; mkdir -p "$P5/pkg" "$P5/proj/sub"
+printf '_tmp/\n' > "$P5/.gitignore"
+printf 'from pkg import b\n' > "$P5/main.py"; : > "$P5/pkg/__init__.py"; printf 'import main\n' > "$P5/pkg/b.py"
+: > "$P5/proj/__init__.py"; printf 'from .sub import b\n' > "$P5/proj/m.py"; : > "$P5/proj/sub/__init__.py"; printf 'import proj.m\n' > "$P5/proj/sub/b.py"
+(cd "$P5" && git init -q && git add -A && git commit -qm init)
+python3 "$H/scripts/repo-check.py" "$P5" --arch --json > "$T/pkgcycle.json" 2>&1
+python3 - "$T/pkgcycle.json" <<'PYF5'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+cs = d['arch']['cycles']
+assert 'main.py -> pkg/b.py -> main.py' in cs, cs
+assert 'proj/m.py -> proj/sub/b.py -> proj/m.py' in cs, cs
+PYF5
+chk=$?; [ "$chk" = 0 ] || cat "$T/pkgcycle.json" | tail -20
+ok "循环依赖：带 __init__.py 的包 from pkg import b、from .sub import b 仍解析到子模块 b.py，main.py↔pkg/b.py 与包相对环都报得出" $chk
+# F6：JS 顶部 // 行注释里的引号和 /* 不能吞掉后续代码，900 有效行照报热点
+P6="$T/dontcomment"; mkdir -p "$P6/src"
+printf '_tmp/\n' > "$P6/.gitignore"
+{ printf "// don't edit\n// \" ' /* 行注释里的引号和块注释符都不算数\n"; python3 -c 'import sys; sys.stdout.write("x=1;\n" * 900)'; } > "$P6/src/dont.js"
+(cd "$P6" && git init -q && git add -A && git commit -qm init)
+python3 "$H/scripts/repo-check.py" "$P6" --arch --json > "$T/dont.json" 2>&1
+python3 - "$T/dont.json" <<'PYF6'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+hot = {h['file']: h for h in d['arch']['hotspots']}
+assert 'src/dont.js' in hot, hot
+assert hot['src/dont.js']['lines'] == 900 and hot['src/dont.js']['level'] == 'warn', hot['src/dont.js']
+PYF6
+chk=$?; [ "$chk" = 0 ] || cat "$T/dont.json" | tail -20
+ok "热点统计：JS 顶部 // don't edit（含引号/块注释符）不吞后续代码，900 行仍准确报 warn 热点" $chk
