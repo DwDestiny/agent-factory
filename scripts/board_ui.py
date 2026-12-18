@@ -1561,7 +1561,7 @@ JS = r"""
       var fkTxt=FAIL_KINDS.map(function(k){return FAIL_LABEL[k]+' '+num(fk[k]);}).join(' ');
       var cacheTxt=e.cache_hit_pct===null||e.cache_hit_pct===undefined?'—':pct(e.cache_hit_pct);
       var cacheSub=(e.est_cost_usd_avg!==null&&e.est_cost_usd_avg!==undefined)?('$'+Number(e.est_cost_usd_avg).toFixed(4)+'/件'):tokens(e.avg_net_input);
-      out+='<tr data-engine="'+esc(e.engine)+'"><td><span class="mono">'+esc(e.engine)+'</span></td><td><span class="badge">'+esc(e.family||'—')+'</span></td><td>'+cooldownHtml(e)+'</td><td>'+hsHtml+'</td><td>'+esc(capTxt)+shrink+'</td><td>'+num(e.done)+' / '+num(e.merged)+' · '+esc(pct(e.rate))+'</td><td>'+esc(fkTxt)+'</td><td>'+esc(fpTxt)+'</td><td>'+esc(jvTxt)+'</td><td>'+esc(fmtSec(e.median_s))+'</td><td>'+esc(cacheTxt)+'<div class="tiny muted">'+esc(cacheSub)+'</div></td></tr>';
+      out+='<tr data-engine="'+esc(e.engine)+'"><td><span class="mono">'+esc(e.engine)+'</span></td><td><span class="badge">'+esc(e.family||'—')+'</span></td><td>'+cooldownHtml(e)+'</td><td>'+hsHtml+'</td><td>'+esc(capTxt)+shrink+'</td><td>'+num(e.done)+' / '+num(e.merged)+'</td><td>'+esc(pct(e.rate))+'</td><td>'+esc(fkTxt)+'</td><td>'+esc(fpTxt)+'</td><td>'+esc(jvTxt)+'</td><td>'+esc(fmtSec(e.median_s))+'</td><td>'+esc(cacheTxt)+'<div class="tiny muted">'+esc(cacheSub)+'</div></td></tr>';
     });
     return out;
   }

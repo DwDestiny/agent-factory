@@ -1111,6 +1111,101 @@ PYSTATIC
 r1=$?
 [ "$rs" = 0 ] && [ "$(cat "$T/static-a2.out")" = "$T/static-a2.html" ] && [ "$r1" = 0 ]; ok "A2 --out 静态离线：内嵌 board-data 合法 JSON，预置 1d/7d/30d 与最近 5 个版本/项目快照，</script> 载荷严格转义零注入，五层容器与双主题令牌齐全，跨天/当天冷却都带 data-utc 与服务端兜底文案" $?
 
+# F1 回归：页面初始化 boot→loadAndRender→renderAll 后，JS 重绘的工人表每行 td 与表头 th 严格相等（12 == 12），关键数值落在正确列；
+# 有浏览器必跑真 DOM（Chrome --dump-dom 跑完页面 JS），没有浏览器用 Node 执行页面 JS + HTML 解析兜底。
+cat > "$T/f1_check.py" <<'PYF1'
+import html as H, json, re, sys
+raw_path, src_path = sys.argv[1], sys.argv[2]
+raw = open(raw_path, encoding="utf-8").read().strip()
+if raw.startswith("{"):
+    data = json.loads(raw)
+    workers_html = data.get("workers") or ""
+    projects_html = data.get("projects") or ""
+    mode = "node"
+else:
+    dom = raw.split("<script", 1)[0]
+    workers_html = projects_html = dom
+    mode = "browser"
+clean = lambda s: H.unescape(re.sub(r"<[^>]+>", "", s)).strip()
+m = re.search(r'<table id="worker-table">\s*<thead>\s*<tr>(.*?)</tr>\s*</thead>\s*<tbody>(.*?)</tbody>\s*</table>', workers_html, re.S)
+assert m, "%s 里没有工人表" % mode
+ths = [clean(x) for x in re.findall(r"<th\b[^>]*>(.*?)</th>", m.group(1), re.S)]
+assert len(ths) == 12, ("表头不是 12 列", len(ths), ths)
+rows = re.findall(r'<tr data-engine="([^"]*)">(.*?)</tr>', m.group(2), re.S)
+assert rows, "工人表没有数据行"
+rowmap = {}
+for eng_attr, row in rows:
+    tds = [clean(x) for x in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S)]
+    assert len(tds) == len(ths) == 12, ("工人表 td/th 对不上", eng_attr, len(tds), len(ths))
+    name = H.unescape(eng_attr)
+    assert tds[0] == name, (name, tds[0])
+    rowmap[name] = tds
+src = open(src_path, encoding="utf-8").read()
+pm = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', src, re.S)
+assert pm, "没有内嵌 board-data"
+bd = json.loads(pm.group(1))
+snap = bd["project_snapshots"]["p_api"]["7"]
+eng = {e["engine"]: e for e in snap.get("engines") or []}
+assert "enga" in eng and "enga" in rowmap, (sorted(eng), sorted(rowmap))
+e = eng["enga"]
+done, merged = int(e.get("done") or 0), int(e.get("merged") or 0)
+rate = e.get("rate")
+exp_rate = "—" if rate is None else ("%.1f%%" % float(rate))
+tds = rowmap["enga"]
+assert tds[5] == "%d / %d" % (done, merged), ("完成/合并列位不对", tds[5], done, merged)
+assert tds[6] == exp_rate, ("跑成率列位不对", tds[6], exp_rate)
+if mode == "browser":
+    pmt = re.search(r'<table id="project-table">.*?</table>', projects_html, re.S)
+    assert pmt, "没有项目表"
+    proj_html = pmt.group(0)
+else:
+    proj_html = projects_html
+assert 'data-project="p_api"' in proj_html, "JS 没按 project=p_api 重绘项目表"
+assert 'data-project="rep_p1"' not in proj_html and 'data-project="rep_p2"' not in proj_html, "项目表还带着别的项目（JS 没重绘）"
+print("F1_DOM_OK", mode)
+PYF1
+cat > "$T/f1_node.cjs" <<'JSF1'
+const fs = require("fs"), vm = require("vm");
+const file = process.argv[2], search = process.argv[3] || "";
+const html = fs.readFileSync(file, "utf8");
+const pm = html.match(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/);
+const jsStart = html.lastIndexOf("<script>"), jsEnd = html.lastIndexOf("</script>");
+if (!pm || jsStart < 0 || jsEnd < jsStart) { console.error("页面结构不对"); process.exit(3); }
+const els = {};
+function el(id) {
+  if (!els[id]) els[id] = { id, innerHTML: "", textContent: "", hidden: false, value: "", checked: false, style: {},
+    classList: { toggle() {}, add() {}, remove() {} }, addEventListener() {}, querySelector() { return null; },
+    querySelectorAll() { return []; }, getAttribute() { return null; }, setAttribute() {}, removeAttribute() {},
+    appendChild() {}, removeChild() {}, closest() { return null; }, click() {}, select() {} };
+  return els[id];
+}
+const document = { getElementById: (id) => el(id), querySelectorAll: () => [], querySelector: () => null,
+  createElement: () => el("tmp"), addEventListener() {}, body: { appendChild() {}, removeChild() {} },
+  documentElement: { scrollWidth: 1440, clientWidth: 1440 }, visibilityState: "hidden" };
+el("board-data").textContent = pm[1];
+const sandbox = { document, location: { search, pathname: "/static-a2.html" }, history: { replaceState() {} },
+  window: { innerWidth: 1440, innerHeight: 900, addEventListener() {} }, navigator: {},
+  setTimeout() { return 0; }, clearTimeout() {}, URLSearchParams, console };
+vm.createContext(sandbox);
+vm.runInContext(html.slice(jsStart + 8, jsEnd), sandbox, { filename: "board.js" });
+process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML }));
+JSF1
+F1_DOM_RC=1
+if [ -n "${CHROME_BIN:-$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)}" ]; then
+  F1_CHROME="${CHROME_BIN:-$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)}"
+  "$F1_CHROME" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=5000 --dump-dom "file://$T/static-a2.html?project=p_api" > "$T/f1-dom.html" 2> "$T/f1-dom.err"; F1_CHROME_RC=$?
+  if [ "$F1_CHROME_RC" = 0 ] && python3 "$T/f1_check.py" "$T/f1-dom.html" "$T/static-a2.html" > "$T/f1-dom.out" 2>&1; then F1_DOM_RC=0; fi
+  [ "$F1_DOM_RC" = 0 ] || cat "$T/f1-dom.out" 2>/dev/null
+  ok "F1 工人表 JS 重绘后真浏览器 DOM：boot→loadAndRender→renderAll 后表头 th=12 与每行 td=12 严格相等，完成/合并与跑成率落在正确列（负向：JS 输出回到 11 个 td 或列错位就红）" "$F1_DOM_RC"
+elif command -v node >/dev/null 2>&1; then
+  node "$T/f1_node.cjs" "$T/static-a2.html" "?project=p_api" > "$T/f1-node.json" 2> "$T/f1-node.err"; F1_NODE_RC=$?
+  if [ "$F1_NODE_RC" = 0 ] && python3 "$T/f1_check.py" "$T/f1-node.json" "$T/static-a2.html" > "$T/f1-node.out" 2>&1; then F1_DOM_RC=0; fi
+  [ "$F1_DOM_RC" = 0 ] || cat "$T/f1-node.out" "$T/f1-node.err" 2>/dev/null
+  ok "F1 工人表 JS 重绘（本机无浏览器，Node 执行页面 JS + HTML 解析兜底）：表头 th=12 与每行 td=12 严格相等，数值落在正确列（负向：11 个 td 就红）" "$F1_DOM_RC"
+else
+  ok "F1 工人表 JS 重绘：本机既没有浏览器也没有 Node，跳过 DOM 断言" 0
+fi
+
 # 真实浏览器无头量数（有 Chrome 且 Node 自带 WebSocket 时跑）：桌面 1440×900 与移动 390×844 零横向溢出、零控制台错误、零坏请求
 UI_NODE=""
 if command -v node >/dev/null 2>&1; then
