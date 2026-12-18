@@ -441,6 +441,39 @@ def project_denies(root):
     return out
 
 
+GARDEN_LOCAL_NOTE = "园丁任务读本机台账，豁免项目本机排除"
+
+
+def head_lines(brief):
+    """任务书开头的头部行（第一条空行、标题以前，至多 80 行）：和泵读头部的范围一致。读不到、不是 UTF-8 的返回空表。"""
+    try:
+        with open(brief, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        return []
+    out = []
+    for i, line in enumerate(text.splitlines(), 1):
+        if i > 80 or not line.strip() or line.lstrip().startswith("#"):
+            break
+        out.append(line)
+    return out
+
+
+def garden_local_task(brief):
+    """任务书头部同时写了 类型：园丁 且显式指定本机（场所：local 或 场所：本机）才算：读不到、行写歪、缺一样都不算豁免。"""
+    typ = ""
+    place = ""
+    for line in head_lines(brief):
+        m = re.match(r"^类型：[ \t]*(\S.*)$", line)
+        if m and not typ:
+            typ = re.split(r"[\s。，,；;（(]", m.group(1).strip())[0]
+            continue
+        m = re.match(r"^场所：[ \t]*(\S.*)$", line)
+        if m and not place:
+            place = m.group(1).strip()
+    return typ == "园丁" and (place == "本机" or place.lower() == "local")
+
+
 def project_tools(root):
     """项目登记的构建工具：.factory/build-tools 空白分隔，或 .factory/config 的 FAC_BUILD_TOOLS。"""
     cfg = read_project_config(root)
@@ -1491,8 +1524,13 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
         if ctx.get("policy", {}).get(key) != "yes":
             hard.append("没授权代码进 " + (place.get("conn") or name))
     denies = ctx.get("denies") or set()
+    garden_exempt = False
     if "*" in denies or name in denies or typ in denies:
-        hard.append("项目排除了这个场所")
+        # 园丁巡园读的是本机台账，带不到远程：只对 类型：园丁 且显式写 场所：local/本机 的任务在本机放行，别的照拦
+        if typ == "local" and ctx.get("garden_local") and "*" not in denies:
+            garden_exempt = True
+        else:
+            hard.append("项目排除了这个场所")
 
     place_lease_rows = [x for x in leases if x.get("place") == name]
     free_cpu, free_mem, fdet = free_detail(facts, place_lease_rows, ctx.get("now"))
@@ -1552,7 +1590,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     hard_ok = not hard
     ok = hard_ok and not resource
     return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": facts, "labels": labels, "plugin": meta,
-            "hard": hard_ok, "ok": ok, "reasons": hard + resource, "hard_reasons": hard,
+            "hard": hard_ok, "ok": ok, "reasons": hard + resource, "hard_reasons": hard, "garden_exempt": garden_exempt,
             "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0,
             "box": box["engine"] if box.get("state") == "ok" else "", "box_unknown": typ != "local" and box.get("state") == "unknown",
             "probe_note": (probe or {}).get("probe_note") or ""}
@@ -1827,6 +1865,7 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
     ctx["project"] = os.path.basename(os.path.abspath(root))
+    ctx["garden_local"] = garden_local_task(brief)
     with lease_lock():
         leases = active_leases(read_leases()) + list(extra_leases or [])
         tickets = clean_tickets(read_tickets())
@@ -1878,6 +1917,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     ctx = base_context(root, engine, engine_present)
     ctx.update(driver_flags())
     ctx["mat_local"] = matl
+    ctx["garden_local"] = garden_local_task(brief)
     project = os.path.basename(os.path.abspath(root))
     ctx["project"] = project
     selected = None
@@ -1950,7 +1990,10 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         # 说明行的材料：选中的那处、能用的几处按排序（同档里比什么压过后面的）、别处的出局摘要
         ev = next(x for x in evs if (x["name"], x["type"]) == (selected["name"], selected["type"]))
         beat = beat_text(ev, req, sorted((x for x in evs if x.get("ok")), key=lambda x: sort_key(x, req)))
-        selected["why"] = dict({"note": note, "rule": "规则：" + order_text(ev, req) + ("，" + beat if beat else "") + warm,
+        note_val = note
+        if ev.get("garden_exempt"):
+            note_val = (note_val + "；" if note_val else "") + GARDEN_LOCAL_NOTE
+        selected["why"] = dict({"note": note_val, "rule": "规则：" + order_text(ev, req) + ("，" + beat if beat else "") + warm,
                                 "grant": "授权：" + grant_text(ev, req, ctx)}, **out_digest([x for x in evs if x is not ev]))
         if ev.get("box"):   # 选中的这处，工具是这家工人沙箱里探到的：说明行里带一句，别让人拿 fac resources 的机器探测来对
             selected["why"]["box"] = "工具按 {} 沙箱里探的算".format(ev["box"])

@@ -8,13 +8,18 @@
 - [fac plan：验收要不要在网页上点是二选一，没写怎么提示、放哪](plan-ui-acceptance.md)
 - [远程活收尾、卡住和没派出去](remote-lifecycle.md)
 - [fac accept 机器核 verdict：带这一轮令牌、体检退出码、没走到的地图行；只认同一令牌的结果](accept-verdict.md)
+- [cli-health：fac health 一屏体检与 dispatch status 对齐表](cli-health.md)
+- [wake-hook：Stop 叫醒守卫钩子](wake-hook.md)
+- [git-guard 沙箱与 brief-check 硬拦截](prose-gates.md)
+- [fac split 拆活闭环与单项目质量沉淀](project-loop.md)
+- [impact 增量 CI 与 autocheck 增量验收](impact-autocheck.md)
+- [eff_cache：任务书静态前缀、同项目软亲和与效率基线](eff-cache.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交
 - fac accept 派验收活、证据进 `_tmp/evidence/`、回执 VERIFIED/NOT_VERIFIED 全链路
 - fac land 合一件、fac land --batch 批量合并和叠分支
 - fac plan 的容量/在用/预留明细写得对不对（决定行、说明行已写）
-- fac health 巡检显示
 - 需求进来先评审：作者任务书提了没评审、或不采纳的 issue 编号不派；写理由（`FAC_NO_INTAKE`）能过并进 `bypass.tsv`，`fac gates` 算得出
 - `fac health` 报打开的 issue 里没进范围表（`FAC_SCOPE`，缺省 `.factory/versions.md`）需求评审表的（gh 不可用就跳过）
 - fac selfcheck 本身怎么验（改动自检脚本时）

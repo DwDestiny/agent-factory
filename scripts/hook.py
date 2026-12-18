@@ -11,6 +11,7 @@ Pos:    常设规则“有活必挂叫醒”的机械保障。监听落盘和判
 import argparse
 import calendar
 import json
+import math
 import os
 import shlex
 import stat
@@ -25,6 +26,7 @@ AGY_KEY = "fac-wake-guard"
 CLAUDE_MARKER = "hook stop --format claude"
 AGY_MARKER = "hook stop --format agy"
 DEFAULT_UNATTENDED_S = 300.0
+DEFAULT_WAKE_GRACE_S = 60.0   # 旧泵刚到点退出、主控正在换新监听的宽限秒数（FAC_WAKE_GRACE_S 改，0 关闭）
 
 
 def fac_entry():
@@ -153,9 +155,129 @@ def _json_out(obj):
     print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
 
+def no_wake_hook():
+    """FAC_NO_WAKE_HOOK=1/on/true：无头、子代理脚本直接放行 Stop 钩子。"""
+    return (os.environ.get("FAC_NO_WAKE_HOOK") or "").strip().lower() in ("1", "on", "true")
+
+
+def wake_grace_s():
+    """换棒宽限秒数：FAC_WAKE_GRACE_S 缺省 60，0（或负数）关闭；写坏按缺省。"""
+    raw = (os.environ.get("FAC_WAKE_GRACE_S") or "").strip()
+    if not raw:
+        return DEFAULT_WAKE_GRACE_S
+    try:
+        v = float(raw)
+    except ValueError:
+        return DEFAULT_WAKE_GRACE_S
+    if not math.isfinite(v):
+        return DEFAULT_WAKE_GRACE_S
+    return v if v > 0 else 0.0
+
+
+def _parse_hook_ts(s):
+    """认 ISO UTC（可带小数秒 / +00:00）和 epoch 数值/字符串，认不出返回 None。"""
+    t = s.strip()
+    if not t:
+        return None
+    v = _parse_iso_utc(t)
+    if v is not None:
+        return v
+    try:
+        f = float(t)
+        return f if math.isfinite(f) else None
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S.%f+00:00", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S+00:00"):
+        try:
+            return calendar.timegm(time.strptime(t, fmt))
+        except (ValueError, TypeError, OverflowError):
+            continue
+    return None
+
+
+def _listener_ts(row, path):
+    """listener.json 里 updated_at / exited_at（取较晚的）优先；都没写或写坏退回文件 mtime。"""
+    vals = []
+    for key in ("updated_at", "exited_at"):
+        v = row.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+            vals.append(float(v))
+        elif isinstance(v, str) and v.strip():
+            t = _parse_hook_ts(v)
+            if t is not None:
+                vals.append(float(t))
+    if vals:
+        return max(vals)
+    return _mtime(path)
+
+
+def _grace_within(ts, now, grace):
+    if ts is None:
+        return False
+    delta = now - ts
+    return -60.0 <= delta <= grace
+
+
+def _read_json_row(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            row = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return row if isinstance(row, dict) else None
+
+
+def _last_exit_ts(row):
+    """listener.last.json 的 exited_at：认数值 epoch 或 ISO 字符串，认不出返回 None。"""
+    v = row.get("exited_at")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+        return float(v)
+    if isinstance(v, str) and v.strip():
+        return _parse_hook_ts(v)
+    return None
+
+
+def listener_grace_ok(root, now=None):
+    """换棒宽限：listener.json 的 PID 已不活跃但 updated_at/exited_at（或文件 mtime）还在宽限内，
+    或正常退出删掉 listener.json 后留下的 listener.last.json 的 exited_at 还在宽限内，且无未读叫醒：Stop 钩子先不拦。
+    读不到、解析不了、时间对不上都返回 False（按原规则拦）。"""
+    grace = wake_grace_s()
+    if grace <= 0:
+        return False
+    try:
+        if pump.unread_events(root):
+            return False
+    except Exception:
+        return False
+    try:
+        if pump.listener_alive(root):
+            return False
+    except Exception:
+        return False
+    now = time.time() if now is None else now
+    path = pump.listener_path(root)
+    if os.path.isfile(path):
+        row = _read_json_row(path)
+        ts = _listener_ts(row, path) if row is not None else None
+        if _grace_within(ts, now, grace):
+            return True
+    last_path = pump.listener_last_path(root)
+    if os.path.isfile(last_path):
+        row = _read_json_row(last_path)
+        if row is not None and _grace_within(_last_exit_ts(row), now, grace):
+            return True
+    return False
+
+
 def cmd_stop(args):
-    payload = read_payload()
     fmt = args.format
+    if no_wake_hook():
+        if fmt in ("agy", "claude"):
+            _json_out({})
+        else:
+            print("已跳过：FAC_NO_WAKE_HOOK 开着，Stop 钩子免检")
+        return 0
+    payload = read_payload()
     if fmt == "agy":
         if payload.get("continuationActive"):
             _json_out({})
@@ -181,6 +303,12 @@ def cmd_stop(args):
             _json_out({})
         else:
             print("正常：没有在跑/排队，也没有未读叫醒")
+        return 0
+    if stats.get("unread", 0) == 0 and listener_grace_ok(root):
+        if fmt in ("agy", "claude"):
+            _json_out({})
+        else:
+            print("正常：fac pump 监听刚退出，还在换棒宽限期内（{} 秒），先不拦".format(int(wake_grace_s())))
         return 0
     reason = stop_reason(stats)
     if fmt == "agy":
