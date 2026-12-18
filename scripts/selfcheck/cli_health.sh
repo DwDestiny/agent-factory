@@ -356,3 +356,41 @@ r15a=$?
 old_ho="$(find "$PWD/_tmp/factory/c_ho/out-engcost/old" -type f -name handover.md 2>/dev/null | head -1)"
 [ -n "$old_ho" ] && [ ! -e "$PWD/_tmp/factory/c_ho/out-engcost/handover.md" ] && [ "$r15a" = 0 ]; r15=$?
 ok "跨轮 handover.md：上一轮留下的 cutoff 交接清单新一轮开工前归档 old/，本轮普通失败 rc=1 记 worker；本轮自己写出的 stopped/cutoff 照旧记 stopped/timeout" $r15
+
+# 16. fac health 冷却展示：跨本地日期（+3 天）用 MM-DD HH:MM 且保留原因；当天（+30 分）保持 HH:MM 且保留原因
+#     （负向核对：IFS= read 不拆原因，原因只剩“额度用完”；跨天仍用 +%H:%M，跨天用例红）
+python3 - "$HOME/.config/factory/cooldown" "$T/coolmeta.json" <<'PYCF'
+import json, os, sys, time
+cd, meta = sys.argv[1], sys.argv[2]
+os.makedirs(cd, exist_ok=True)
+now = int(time.time())
+cross = now + 3 * 86400 + 300
+day_end = time.mktime(time.localtime(now)[:3] + (23, 59, 59, 0, 0, -1))
+same_delta = 1800 if day_end - now >= 1805 else max(1, int(day_end - now) - 1)
+same = now + same_delta
+open(os.path.join(cd, "enga"), "w").write("%d 周额度用完\n" % cross)
+open(os.path.join(cd, "engb"), "w").write("%d 五小时 额度\n" % same)
+def exp(t):
+    if time.strftime("%Y-%m-%d", time.localtime(t)) == time.strftime("%Y-%m-%d", time.localtime(now)):
+        return time.strftime("%H:%M", time.localtime(t))
+    return time.strftime("%m-%d %H:%M", time.localtime(t))
+json.dump({"cross": int(cross), "same": int(same), "cross_exp": exp(cross), "same_exp": exp(same),
+           "same_day": time.strftime("%Y-%m-%d", time.localtime(same)) == time.strftime("%Y-%m-%d", time.localtime(now))},
+          open(meta, "w"), ensure_ascii=False)
+PYCF
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health > "$T/hcool" 2>&1; hcr=$?
+python3 - "$T/coolmeta.json" "$T/hcool" <<'PYCL'
+import json, sys
+meta = json.load(open(sys.argv[1], encoding="utf-8"))
+out = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+assert "额度用完：enga，到 %s 恢复（周额度用完）" % meta["cross_exp"] in out, out
+assert "额度用完：engb，到 %s 恢复（五小时 额度）" % meta["same_exp"] in out, out
+if meta["same_day"]:
+    assert len(meta["same_exp"]) == 5 and "-" not in meta["same_exp"], meta
+else:
+    assert meta["same_exp"].count("-") == 2, meta
+print("COOLOK")
+PYCL
+r16a=$?; rm -f "$HOME/.config/factory/cooldown/enga" "$HOME/.config/factory/cooldown/engb"
+[ "$hcr" = 0 ] && [ "$r16a" = 0 ]; r16=$?
+ok "fac health 冷却展示：跨天（+3 天）用 MM-DD HH:MM 且保留原因，当天（+30 分）保持 HH:MM 且保留原因" $r16

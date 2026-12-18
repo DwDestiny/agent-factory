@@ -126,7 +126,7 @@ fam() { local cur="${1:-}" next path=" " tier=0 x min cyc seen
     echo "$cur"; return 0
   done; }
 # 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；工人故障也按家写进同一套（scripts/enginefault.py）；过了点自动失效
-cooling_file() { local t w; t="$(read_uint "$CFG/cooldown/$1")" || return 1; IFS= read -r _ w < "$CFG/cooldown/$1" 2>/dev/null || w=""; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（$(printf '%s' "${w:-额度用完}" | safe_text)）"; }
+cooling_file() { local t w; t="$(read_uint "$CFG/cooldown/$1")" || return 1; w=""; IFS=$' \t' read -r _ w < "$CFG/cooldown/$1" 2>/dev/null || :; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_when "$t") 恢复（$(printf '%s' "${w:-额度用完}" | safe_text)）"; }
 cooling() { cooling_file "$1" && return 0; local f; f="$(fam "$1")"; [ -n "$f" ] && [ "$f" != "$1" ] && python3 "$HERE/enginefault.py" fault-cooling "$f" 2>/dev/null; }
 enginetrial() { python3 "$HERE/enginefault.py" trial-active "$1" >/dev/null 2>&1; }
 # 额度快用完：最近一次限流（启动脚本留下的 ratelimit.txt，哪怕这次最后做完了）或这轮没写恢复时间就退的 quota-exhausted，记在 near-limit/<工人>，一段时间内先给别家
@@ -1112,6 +1112,8 @@ mtime() { if [ "$_GNU_STAT" = 1 ]; then stat -c %Y "$1" 2>/dev/null; else stat -
 stat_ms() { if [ "$_GNU_STAT" = 1 ]; then xargs -0 stat -c '%n %Y %s'; else xargs -0 stat -f '%N %m %z'; fi; }
 stat_s() { if [ "$_GNU_STAT" = 1 ]; then xargs -0 stat -c '%n %s'; else xargs -0 stat -f '%N %z'; fi; }
 fmt_epoch() { date -d "@$1" "$2" 2>/dev/null || date -r "$1" "$2"; }
+# 恢复时刻和 scripts/report.py、board.py 的 format_cooldown 同口径：当天只写 HH:MM，跨本地日期写 MM-DD HH:MM
+fmt_when() { local d; d="$(fmt_epoch "$1" +%F)"; if [ "$d" = "$(date +%F)" ]; then fmt_epoch "$1" +%H:%M; else fmt_epoch "$1" '+%m-%d %H:%M'; fi; }
 day_ago_utc() { date -u -d '1 day ago' +%FT%TZ 2>/dev/null || date -u -v-1d +%FT%TZ; }
 # 宿主机收走的 CPU 占几成（steal）。突发型云机器额度用完会过五成，这时本机看着空、其实跑不动；派工准入也把它算作占用
 steal_pct() { [ -r /proc/stat ] || { echo 0; return; }; local a b; a=$(awk '/^cpu /{print $9, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat); sleep 1; b=$(awk '/^cpu /{print $9, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat)
@@ -2129,7 +2131,7 @@ PYM
   if [ -e "$out/ratelimit.txt" ] || [ -e "$out/quota-exhausted.txt" ]; then   # 最近一次限流（中途限流后做完也算）：新活先给别家，不等彻底用完
     mkdir -p "$CFG/near-limit" && printf '%s %s\n' "$(date +%s)" "最近一次限流" > "$CFG/near-limit/$eng" 2>/dev/null || :; fi
   cu=""; cw=""
-  if [ -f "$out/cooldown" ]; then cu="$(read_uint "$out/cooldown")" || cu=""; IFS= read -r _ cw < "$out/cooldown" 2>/dev/null || cw=""; fi
+  if [ -f "$out/cooldown" ]; then cu="$(read_uint "$out/cooldown")" || cu=""; cw=""; IFS=$' \t' read -r _ cw < "$out/cooldown" 2>/dev/null || :; fi
   if [ $rc -ne 0 ] && [ -n "$cu" ] && [ "$cu" -gt "$(date +%s)" ] && [ "$cu" -lt $(( $(date +%s) + 691200 )) ]; then   # 最多记 8 天，写错了也不会永远不派
     mkdir -p "$CFG/cooldown" && printf '%s %s\n' "$cu" "$cw" > "$CFG/cooldown/$eng"
     if [ -z "$keep_lease" ]; then   # 远程没收干净的不自动接，占用也不放：照恢复命令先收回来，再派同名活也会先自动拉
@@ -3031,7 +3033,7 @@ health)
   for g in $(engines); do cw="$(cooling "$g")" && ui_emit res yellow "额度用完：${g}，${cw}。新活先派别家"; done
   for q in "$FD"/quota-wait/*; do [ -f "$q" ] || continue; IFS=$'\t' read -r qt qp qe qj qw qm qr _ <<<"$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$q")"; [ -e "$qw/.git" ] || { rm -f "$q"; continue; }
     qt="$(read_uint --text "${qt:-}")" || qt=""
-    if [ -n "$qt" ] && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; sys.exit(0 if placing.quota_row_alive(open(sys.argv[2], encoding="utf-8").read().rstrip("\n").split("\t")) else 1)' "$HERE" "$q" 2>/dev/null; then ui_emit run yellow "等额度：${qj}（${qe}，${qr}），到 $(fmt_epoch "$qt" +%H:%M) 自动接着跑"
+    if [ -n "$qt" ] && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; sys.exit(0 if placing.quota_row_alive(open(sys.argv[2], encoding="utf-8").read().rstrip("\n").split("\t")) else 1)' "$HERE" "$q" 2>/dev/null; then ui_emit run yellow "等额度：${qj}（${qe}，${qr}），到 $(fmt_when "$qt") 自动接着跑"
     else ui_emit bad red "【要处理】等额度的 ${qj}（${qe}）没人等着了，接着派：fac add ${qj}（进度在 ${qw}）"; bad=1; fi; done
   # 保留着的占用：默认一行一条，完整恢复命令只在 --full 里给；只列，不改退出码
   held_list
