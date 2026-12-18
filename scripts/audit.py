@@ -246,6 +246,13 @@ def grades(fd, gd, ledger):
         print(f"差评：{r[2]}（{r[3]}）{r[4]}。怎样能避免：{r[7]}")
 
 
+def _int0(r, i):
+    try:
+        return int(r[i] or 0) if len(r) > i else 0
+    except ValueError:
+        return 0
+
+
 def stats(fd):
     V, NO = {}, "没记版本"
     def at(v):
@@ -255,19 +262,25 @@ def stats(fd):
         x["run"] += 1
         x["fail"] += d.get("rc") != 0
     for r in tsv(f"{fd}/landed.tsv"):
+        if len(r) < 3:
+            continue
         x = at(r[1])
         x["land"] += 1
-        x["rev"] += int(r[3] or 0)
-        x["au"] += int(r[4] or 0)
-        x["byp"] += int(r[5] or 0)
+        x["rev"] += _int0(r, 3)
+        x["au"] += _int0(r, 4)
+        x["byp"] += _int0(r, 5)
     first = set()
     for r in tsv(f"{fd}/accepts.tsv"):
-        if r[2] not in first:          # 只看每件活的第一次验收
+        if len(r) < 5 or r[4] == "环境失败":
+            continue
+        if r[2] not in first:          # 只看每件活的第一次验收（环境失败不算）
             first.add(r[2])
             x = at(r[1])
             x["acc"] += 1
             x["ok"] += r[4] == "VERIFIED"
     for r in tsv(f"{fd}/grades.tsv"):
+        if len(r) < 6:
+            continue
         if r[5] != "说不准":
             x = at(r[1])
             x["g"] += 1
