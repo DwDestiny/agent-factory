@@ -394,3 +394,56 @@ PYCL
 r16a=$?; rm -f "$HOME/.config/factory/cooldown/enga" "$HOME/.config/factory/cooldown/engb"
 [ "$hcr" = 0 ] && [ "$r16a" = 0 ]; r16=$?
 ok "fac health 冷却展示：跨天（+3 天）用 MM-DD HH:MM 且保留原因，当天（+30 分）保持 HH:MM 且保留原因" $r16
+
+# 17. macOS 现场：本机包装在 /sys/fs/cgroup 不存在时把 $out/cpu_s 写成 0 字节；工人也可能留下非数字垃圾。
+#     append_cost 必须把空/垃圾记成 JSON null，cost.jsonl 每行都合法，正常整数仍写数字
+#     （负向核对：append_cost 不改，0 字节/垃圾会写出 "cpu_s":, / "cpu_s":abc，json.loads 失败）
+cat > "$EN/engcpu" <<'E'
+#!/usr/bin/env bash
+# 替身：按 MK_CPU 造 cpu_s 现场（$1 工作树 $2 任务书 $3 输出目录 $4 时限）
+mkdir -p "$1/_tmp/bin"
+case "${MK_CPU:-empty}" in
+  empty) printf '#!/bin/sh\nexit 0\n' > "$1/_tmp/bin/awk" ;;
+  dot) printf '#!/bin/sh\nprintf "."\n' > "$1/_tmp/bin/awk" ;;
+  junk) printf '#!/bin/sh\nprintf "abc"\n' > "$1/_tmp/bin/awk" ;;
+  good) printf '#!/bin/sh\nprintf "12"\n' > "$1/_tmp/bin/awk" ;;
+esac
+chmod +x "$1/_tmp/bin/awk"
+case "${MK_CPU:-empty}" in
+  empty) : > "$3/cpu_s" ;;
+  dot) printf '.' > "$3/cpu_s" ;;
+  junk) printf 'abc' > "$3/cpu_s" ;;
+  good) printf '12' > "$3/cpu_s" ;;
+esac
+echo 0 > "$3/rc"; exit 0
+E
+chmod +x "$EN/engcpu"
+for j in c_cpu0 c_cpudot c_cpujunk c_cpu12; do mkjob "$j"; done
+FAC_LOCAL_RUN=on MK_CPU=empty bash "$F" run engcpu c_cpu0 "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_CPU=dot bash "$F" run engcpu c_cpudot "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_CPU=junk bash "$F" run engcpu c_cpujunk "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_CPU=good bash "$F" run engcpu c_cpu12 "$X" 60 调研 >/dev/null 2>&1
+rm -f "$X/_tmp/bin/awk"
+python3 - "$PWD/_tmp/factory/cost.jsonl" <<'PYCPU'
+import json, sys
+rows = []
+for i, l in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    if not l.strip(): continue
+    try:
+        rows.append(json.loads(l))
+    except Exception as e:
+        raise AssertionError("cost.jsonl 第 %d 行不是合法 JSON：%s：%s" % (i, e, l[:200]))
+by = {}
+for d in rows:
+    if d.get("job") in ("c_cpu0", "c_cpudot", "c_cpujunk", "c_cpu12"):
+        by.setdefault(d["job"], []).append(d)
+for j in ("c_cpu0", "c_cpudot", "c_cpujunk"):
+    en = [x for x in by.get(j, []) if x.get("ph", "end") == "end"]
+    assert len(en) == 1, (j, en)
+    assert en[0].get("cpu_s") is None, (j, en[0])
+en = [x for x in by.get("c_cpu12", []) if x.get("ph", "end") == "end"]
+assert len(en) == 1 and en[0].get("cpu_s") == 12, en
+print("CPUSAFEOK")
+PYCPU
+r17=$?; [ "$r17" = 0 ]
+ok "cpu_s 为 0 字节/./非数字垃圾时 cost.jsonl 每行仍合法 JSON 且 cpu_s=null；正常整数 12 仍原样写数字 12（macOS 现场回归）" $r17
