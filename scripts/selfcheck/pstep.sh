@@ -1164,8 +1164,8 @@ ii=0; while [ "$(tallyjq psq1)" != 2 ] && [ $ii -lt 60 ]; do runstep 1; sleep 0.
 [ "$(tallyjq psq1)" = 2 ]; f=$?
 waitfor '[ -s _tmp/factory/psq1/brief.run.md ] && grep -q 第二轮 _tmp/factory/psq1/brief.run.md' 120; g=$?
 [ "$(grep -c 第二轮 _tmp/factory/psq1/brief.run.md)" = 1 ]; h=$?
-ii=0; while [ $ii -lt 60 ]; do python3 -c 'import json,sys; sys.exit(0 if not json.load(open(".factory/pump/state.json")).get("inflight") else 1)' && break; runstep 1; sleep 0.3; ii=$((ii+1)); done
-python3 -c 'import json,sys; sys.exit(0 if not json.load(open(".factory/pump/state.json")).get("inflight") else 1)'; i2=$?
+ii=0; while [ $ii -lt 60 ]; do python3 -c 'import json,sys; sys.exit(0 if "psq1" not in json.load(open(".factory/pump/state.json")).get("inflight",{}) else 1)' && break; runstep 1; sleep 0.3; ii=$((ii+1)); done
+python3 -c 'import json,sys; sys.exit(0 if "psq1" not in json.load(open(".factory/pump/state.json")).get("inflight",{}) else 1)'; i2=$?
 ! grep -q '"reason": "额度尽"' .factory/pump/events.jsonl 2>/dev/null && ! grep -q '"reason": "环境失败第 2 次"' .factory/pump/events.jsonl 2>/dev/null; j=$?
 stt="$(python3 -c 'import json; s=json.load(open(".factory/pump/state.json")); print("env" in s.get("env_retries",{}), "psq1" in s.get("env_retries",{}), "psq1" in s.get("quota_times",{}), "psq1" in s.get("quota_hold",{}))')"
 [ "$stt" = "False False False False" ]; k=$?
@@ -1174,7 +1174,7 @@ echo "--ps22① a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i2=$i2 j=$j k=$k l=$l st
 [ "$a$b$c$d$e$f$g$h$i2$j$k$l" = 000000000000 ]; r1=$?
 [ $r1 = 0 ] || { echo "--ps22① step.out--"; cat "$T/step.out"; echo "--state--"; cat .factory/pump/state.json; echo "--events--"; cat .factory/pump/events.jsonl 2>/dev/null; ls _tmp/factory/quota-wait 2>/dev/null; }
 ok "泵一步·等额度改任务书顶掉旧的一轮：删登记、旧的退75、新任务书只跑一次，不当失败/额度尽不叫醒、不占次数" $r1
-cln; rm -f "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq1 _tmp/factory/psq1
+killsteps; cln; rm -f "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq1 _tmp/factory/psq1 _tmp/factory/psq1-审查 _tmp/factory/psq1-验收
 
 # ② 真等额度、任务书内容没变：照旧等，不派第二份
 cln; rm -f _tmp/factory/tally.jsonl "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq2 _tmp/factory/psq2
