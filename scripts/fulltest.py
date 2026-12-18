@@ -164,6 +164,14 @@ def valid_account(a):
     return True
 
 
+def account_ok(account, ui_required):
+    """check/status/gate 共用：有界面项目必须有有效账户；纯 CLI 项目允许空账户，占位符一概不算。"""
+    a = (account or "").strip()
+    if not a:
+        return not ui_required
+    return valid_account(a)
+
+
 def fail_text(title, details):
     lines = [title] + ["  " + d for d in details]
     return "\n".join(lines)
@@ -200,16 +208,21 @@ def cmd_generate(root, ver, account, engine, dry_run):
              "先跑 fac verifier <引擎> 把功能地图补齐，再跑 fac fulltest"]), 2)
     ui, ui_declared = resolve_ui(root)
     acc = resolve_account(root, account)
-    if not acc:
-        if not ui:
-            acc = "本地临时夹具"
-            print("提示：纯命令行项目（FAC_UI=no）没写测试账户，本次按“本地临时夹具”记；建议在 .factory/config 写 FAC_TEST_ACCOUNT=<测试账号或夹具说明>", file=sys.stderr)
-        else:
+    if not acc and not ui:
+        acc = "本地临时夹具"
+        print("提示：纯命令行项目（FAC_UI=no）没写测试账户，本次按“本地临时夹具”记；建议在 .factory/config 写 FAC_TEST_ACCOUNT=<测试账号或夹具说明>", file=sys.stderr)
+    if not valid_account(acc):
+        if not acc:
             return die(fail_text(
                 "有界面项目缺测试账户，完整测试拦下：",
                 ["必须显式提供专用测试账户：--account <测试账号或夹具说明>，或设置 FAC_TEST_ACCOUNT",
                  "不得使用生产账号、真实客户账号；测试数据也用专用/夹具数据",
                  "例：fac fulltest --account tester@example.invalid --dry-run"]), 2)
+        return die(fail_text(
+            "测试账户是占位符，完整测试拦下：",
+            ["%s 是 <...> 占位符，不能当测试账户" % acc,
+             "必须显式提供专用测试账户：--account <测试账号或夹具说明>，或设置 FAC_TEST_ACCOUNT",
+             "例：fac fulltest --account tester@example.invalid --dry-run"]), 2)
     if not ver:
         ver = current_version(root)
     if not ver:
@@ -278,7 +291,11 @@ def parse_dims(text):
         d, val = m.group(1), m.group(2).strip()
         notes[d] = val
         val_norm = re.sub(r"\s+", "", val)
-        if "/不过" in val_norm or "过/" in val_norm:
+        edge = r"[\s，,。；;：:（(、/／|｜或和与—\-]"
+        rest = val_norm.replace("不过", "") if "不过" in val_norm else val_norm
+        ambiguous = "不过" in val_norm and re.search(r"(?:^|" + edge + r")过(?=$|" + edge + r")", rest) is not None
+        binary = any(x in val_norm for x in ("/不过", "过/", "|不过", "不过|", "｜不过", "不过｜"))
+        if ambiguous or binary:
             out[d] = "无效"
         elif re.match(r"^不过(?=$|[\s，,。；;：:（(、—\-])", val):
             out[d] = "不过"
@@ -410,7 +427,7 @@ def check_verdict(ev, round_tok, explicit_account="", fallback_account="", requi
         reasons.append("四维不过：%s" % "、".join(failed))
     if require_account and not valid_account(account):
         reasons.append("有界面项目缺有效测试账户：%s" % (account or "没写（--account、verdict 的 测试账户： 或 FAC_TEST_ACCOUNT）"))
-    elif account and re.match(r"^<.*>$", account):
+    elif not account_ok(account, require_account):
         reasons.append("测试账户是占位符：%s" % account)
     # 取最差的结论：NOT_VERIFIED > INCONCLUSIVE > VERIFIED，且任何硬条件不满足都不能是 VERIFIED
     if first == "NOT_VERIFIED" or failed:
@@ -522,10 +539,11 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
     passed = False
     dims = {d: "缺" for d in DIMS}
     dims_raw = ""
+    ui, _ui_declared = resolve_ui(root)
     if row:
         dims_raw = row["dims"]
         allok, dims = dims_all_pass(dims_raw)
-        passed = row["verdict"] == "VERIFIED" and allok and valid_account(row["account"])
+        passed = row["verdict"] == "VERIFIED" and allok and account_ok(row["account"], ui)
     data = {
         "passed": bool(passed), "ok": bool(passed), "verified": bool(passed),
         "verdict": row["verdict"] if row else "",
@@ -565,7 +583,8 @@ def cmd_gate(root, sha):
         return 1, "最近一条记录是 %s（%s），不是 VERIFIED" % (last["verdict"], last["dims"] or "四维缺")
     if not allok:
         return 1, "四维没有全过：%s" % format_dims(d)
-    if not valid_account(last["account"]):
+    ui, _ui_declared = resolve_ui(root)
+    if not account_ok(last["account"], ui):
         return 1, "最近一条记录没写有效测试账户：%s" % (last["account"] or "空")
     return 0, ""
 
