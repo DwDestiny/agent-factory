@@ -1244,7 +1244,7 @@ const sandbox = { document, location: { search, pathname: "/static-a2.html" }, h
   setTimeout() { return 0; }, clearTimeout() {}, URLSearchParams, console };
 vm.createContext(sandbox);
 vm.runInContext(html.slice(jsStart + 8, jsEnd), sandbox, { filename: "board.js" });
-process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML }));
+process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML }));
 JSF1
 F1_DOM_RC=1
 if [ -n "${CHROME_BIN:-$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)}" ]; then
@@ -1261,6 +1261,64 @@ elif command -v node >/dev/null 2>&1; then
 else
   ok "F1 工人表 JS 重绘：本机既没有浏览器也没有 Node，跳过 DOM 断言" 0
 fi
+
+# F3 回归：静态 --out 为每个项目预置 done24/merged24/failed24；选 ?project=p 时头行近 24 小时数字与项目口径一致，不再是全局数字
+python3 - "$H" "$T" "$ANCHOR" <<'PYF3'
+import json, os, re, sys
+H, T, now = sys.argv[1], sys.argv[2], float(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board
+page, data = board.build_static_page(now=now)
+open(os.path.join(T, "f3-static.html"), "w", encoding="utf-8").write(page)
+m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', page, re.S)
+assert m, "没有内嵌 board-data"
+bd = json.loads(m.group(1))
+assert "project_live" in bd, "静态载荷没有 project_live"
+assert "p_api" in bd["project_live"], sorted(bd["project_live"])
+for p in bd["project_names"]:
+    exp = board.collect(now=now, project=p, with_report=False)["summary"]
+    got = (bd["project_live"].get(p) or {}).get("summary") or {}
+    for k in ("done24", "merged24", "failed24"):
+        assert got.get(k) == exp.get(k), (p, k, got.get(k), exp.get(k))
+glob = bd["live"]["summary"]
+diff = [p for p in bd["project_names"] if any(bd["project_live"][p]["summary"].get(k) != glob.get(k) for k in ("done24", "merged24", "failed24"))]
+assert diff, ("项目数字和全局完全一样，测不出泄漏", glob)
+e = bd["project_live"]["p_api"]["summary"]
+head = "现在 %d 件在跑，%d 件在等。近 24 小时做成 %d 件，合了 %d 件。" % (
+    e["running"], e["waiting"], e["done24"], e["merged24"])
+open(os.path.join(T, "f3-headline.txt"), "w", encoding="utf-8").write(head)
+print("F3_PAYLOAD_OK")
+PYF3
+r_py=$?
+cat > "$T/f3_check.py" <<'PYF3C'
+import html as H, json, re, sys
+raw = open(sys.argv[1], encoding="utf-8").read().strip()
+want = open(sys.argv[2], encoding="utf-8").read().strip()
+if raw.startswith("{"):
+    dom = json.loads(raw).get("live") or ""
+else:
+    dom = raw.split("<script", 1)[0]
+m = re.search(r'<p class="live-headline">(.*?)</p>', dom, re.S)
+assert m, "页面里没有 live-headline"
+got = H.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip()
+assert got == want, ("项目头行数字不对", got, want)
+print("F3_DOM_OK")
+PYF3C
+F3_CHROME="$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)"
+F3_RC=1
+if [ "$r_py" = 0 ] && [ -n "$F3_CHROME" ]; then
+  "$F3_CHROME" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=5000 --dump-dom "file://$T/f3-static.html?project=p_api" > "$T/f3-dom.html" 2> "$T/f3-dom.err"
+  F3_CRC=$?
+  if [ "$F3_CRC" = 0 ] && python3 "$T/f3_check.py" "$T/f3-dom.html" "$T/f3-headline.txt" > "$T/f3-dom.out" 2>&1; then F3_RC=0; fi
+  [ "$F3_RC" = 0 ] || cat "$T/f3-dom.out" 2>/dev/null
+elif [ "$r_py" = 0 ] && command -v node >/dev/null 2>&1; then
+  node "$T/f1_node.cjs" "$T/f3-static.html" "?project=p_api" > "$T/f3-node.json" 2> "$T/f3-node.err"
+  F3_NRC=$?
+  if [ "$F3_NRC" = 0 ] && python3 "$T/f3_check.py" "$T/f3-node.json" "$T/f3-headline.txt" > "$T/f3-node.out" 2>&1; then F3_RC=0; fi
+  [ "$F3_RC" = 0 ] || cat "$T/f3-node.out" "$T/f3-node.err" 2>/dev/null
+fi
+[ "$r_py" = 0 ] && [ "$F3_RC" = 0 ]
+ok "F3 静态 --out 按项目筛选：project_live 预置 done24/merged24/failed24 与 collect(project=p) 100% 一致，选 ?project=p_api 后头行显示项目数字而不是全局（负向：头行仍是全局数字或字段对不上就红）" $?
 
 # 真实浏览器无头量数（有 Chrome 且 Node 自带 WebSocket 时跑）：桌面 1440×900 与移动 390×844 零横向溢出、零控制台错误、零坏请求
 UI_NODE=""

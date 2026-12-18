@@ -699,7 +699,7 @@ def probe_cpu(name, conn="", typ=""):
     return None
 
 
-def collect(now=None, days=7.0, project=None, ver=None, compare=None):
+def collect(now=None, days=7.0, project=None, ver=None, compare=None, with_report=True):
     now = float(now if now is not None else time.time())
     roots = read_projects_safe()
     if project:
@@ -1037,14 +1037,16 @@ def collect(now=None, days=7.0, project=None, ver=None, compare=None):
 
     alerts.sort(key=lambda a: (a["project"], a["job"]))
     snap = {}
-    try:
-        snap = report_snapshot(roots=roots, days=days, now=now, project=project, ver=ver, compare=compare)
-    except Exception:
-        snap = report_snapshot(roots=[], days=days, now=now, project=project, ver=ver, compare=compare)
-    try:
-        cache_modes = cache_modes_for(roots, now, days, ver or "")
-    except Exception:
-        cache_modes = {}
+    cache_modes = {}
+    if with_report:
+        try:
+            snap = report_snapshot(roots=roots, days=days, now=now, project=project, ver=ver, compare=compare)
+        except Exception:
+            snap = report_snapshot(roots=[], days=days, now=now, project=project, ver=ver, compare=compare)
+        try:
+            cache_modes = cache_modes_for(roots, now, days, ver or "")
+        except Exception:
+            cache_modes = {}
     return {"now": now, "summary": summary, "alerts": alerts, "machines": machines,
             "running": running, "waiting": waiting, "charts": charts,
             "project_table": project_table, "worker_table": worker_table,
@@ -1209,6 +1211,16 @@ def build_static_page(now=None):
                             roots=roots, days=30, now=now, ver=v, project=p)
                     except Exception:
                         pass
+    project_live = {}
+    for p in pnames:
+        try:
+            pl = collect(now=now, project=p, with_report=False)
+            project_live[p] = {"summary": pl.get("summary") or {},
+                               "alerts": pl.get("alerts") or [],
+                               "running": pl.get("running") or [],
+                               "waiting": pl.get("waiting") or []}
+        except Exception:
+            pass
     prev_blocks = {}
     for key, days in (("7", 7.0),):
         try:
@@ -1242,6 +1254,7 @@ def build_static_page(now=None):
         "version_compares": vcompares, "project_snapshots": p_snaps,
         "project_version_snapshots": pv_snaps, "compare_prev": prev_blocks,
         "markdowns": markdowns, "cache_modes": cache_modes, "live": live,
+        "project_live": project_live,
     }
     cmp_default = None
     if len(versions) >= 2:

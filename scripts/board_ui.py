@@ -1630,11 +1630,20 @@ JS = r"""
     var live=payload.live||{};
     if(!state.project)return live;
     var copy=JSON.parse(JSON.stringify(live));
+    copy.machines_full=true;
+    var pl=get(payload,'project_live',state.project);
+    if(pl){
+      copy.summary=Object.assign({},copy.summary||{},pl.summary||{});
+      copy.alerts=pl.alerts||[];
+      copy.running=pl.running||[];
+      copy.waiting=pl.waiting||[];
+      return copy;
+    }
     ['alerts','running','waiting'].forEach(function(k){copy[k]=(copy[k]||[]).filter(function(x){return x.project===state.project;});});
     var s=copy.summary||{};
     s.running=(copy.running||[]).length;s.waiting=(copy.waiting||[]).length;
+    s.done24=0;s.merged24=0;s.failed24=0;
     copy.summary=s;
-    copy.machines_full=true;
     return copy;
   }
   function staticCompare(){
