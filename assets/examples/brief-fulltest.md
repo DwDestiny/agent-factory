@@ -40,7 +40,12 @@ VERIFIED
 好用：过 + 证据/说明
 好看：过 + 证据/说明
 ```
-四维缺任何一维或任一维写“不过”，即使首行写了 VERIFIED 也会被降级；体检退出码必须是 0；轮次必须匹配这一轮；至少留一份非空证据（verdict、load.txt、must-real.txt 不算证据）。有界面项目（非 FAC_UI=no）必须写清 `测试账户：<实际使用的测试账户>`，空值或 `<...>` 占位不算有效账户。核验命令：`fac fulltest check _tmp/evidence --round <令牌> --account <账号> --ver <版本> --engine <引擎> --record`。
+四维缺任何一维或任一维写“不过”，即使首行写了 VERIFIED 也会被降级；体检退出码必须是 0；轮次必须匹配这一轮；至少留一份非空证据（verdict、load.txt、must-real.txt 不算证据）。有界面项目（非 FAC_UI=no）必须写清 `测试账户：<实际使用的测试账户>`，空值或 `<...>` 占位不算有效账户。
+
+## 证据和落盘分工（远程执行也不丢记录）
+- 工人一律把 `verdict` 和全部证据写进工作树 `_tmp/evidence/`（远程 pull 会完整带回）；不写别处，也不在远程临时目录写 `_tmp/factory/fulltest.tsv`。
+- 工人本地只跑 `fac fulltest check _tmp/evidence --round <令牌>` 自检（不加 `--record`，不依赖在远程写台账）。
+- 由主控在主检出拿到回传证据目录后运行 `fac fulltest check <证据目录> --round <令牌> --account <账号> --ver <版本> --engine <引擎> --record` 落盘 `_tmp/factory/fulltest.tsv`；本机主检出直接运行 `--record` 同样经 common-dir 落入同一台账。
 
 ## 照样要能用的
 没有收紧

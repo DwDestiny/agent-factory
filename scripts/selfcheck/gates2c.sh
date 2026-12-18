@@ -455,3 +455,9 @@ bash "$F" fulltest gate --sha "$H2" >/dev/null 2>&1; ft_m=$?
 [ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" -ne 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ] && [ "$ft_i" -ne 0 ] && [ "$ft_j" = 0 ] && [ "$ft_k" -ne 0 ] && [ "$ft_l" = 0 ] && [ "$ft_m" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F5 a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h i=$ft_i j=$ft_j k=$ft_k l=$ft_l m=$ft_m--"; printf '%s\n' "$o"; cat "$T/f5-status.json" 2>/dev/null; }
 ok "完整测试 F5：有界面项目缺账户或 <...> 占位拒收 VERIFIED，--account/verdict 行/FAC_TEST_ACCOUNT 都能读；记录 account 为空时 gate 和 status 也拦" $r
+
+
+# 17. 返工回归 F6：完整测试模板写清远程分工（工人写工作树证据目录、本地只自检不 --record，主控拿回证据后带 --account/--ver/--engine/--record 落盘）
+FTT18="$H/assets/examples/brief-fulltest.md"
+has "$(cat "$FTT18")" '工作树 `_tmp/evidence/`（远程 pull 会完整带回）' && has "$(cat "$FTT18")" '不依赖在远程写台账' && has "$(cat "$FTT18")" 'fac fulltest check _tmp/evidence --round <令牌>' && has "$(cat "$FTT18")" 'fac fulltest check <证据目录> --round <令牌> --account <账号> --ver <版本> --engine <引擎> --record' && has "$(cat "$FTT18")" 'common-dir' && has "$(cat "$FTT18")" '测试账户：<实际使用的测试账户>'; r=$?
+ok "完整测试 F6：模板写清远程执行时 verdict 与证据写工作树 _tmp/evidence、工人只本地自检，主控带 --account/--ver/--engine/--record 落盘同一台账" $r
