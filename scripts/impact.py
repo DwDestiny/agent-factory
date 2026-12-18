@@ -282,8 +282,9 @@ def render(cmd, test):
     return cmd.replace("{tests}", q).replace("{test}", q)
 
 
-def compute_plan(root, wt, base=None, force_full=False):
-    """这一轮的清单。mode 是 incremental 才能只跑 tests；reason 写为什么全量、或者必测的节是哪来的。"""
+def compute_plan(root, wt, base=None, force_full=False, switch_key="FAC_INCR_CI"):
+    """这一轮的清单。mode 是 incremental 才能只跑 tests；reason 写为什么全量、或者必测的节是哪来的。
+    switch_key 是这次用哪个开关（CI 传 FAC_INCR_CI，单件验收传 FAC_INCR_ACCEPT），两个开关互不牵连。"""
     root = os.path.abspath(root)
     wt = os.path.abspath(wt or root)
     plan = {"mode": "full", "reason": "", "changed_files": [], "cross_platform": False, "tests": [], "features": [], "most_likely_to_break": []}
@@ -297,9 +298,9 @@ def compute_plan(root, wt, base=None, force_full=False):
         return full("要求全量（force_full）")
     files, err = git_changed(wt, base or default_base(root))   # 先取改动文件：下面哪一条判了全量，清单里都带着它（全量抓到漏检时要按它给建议）
     plan["changed_files"] = files
-    v = setting(root, "FAC_INCR_CI")
+    v = setting(root, switch_key)
     if off_like(v):
-        return full("FAC_INCR_CI={}，单件也一律全量".format(v.strip()))
+        return full("{}={}，单件也一律全量".format(switch_key, v.strip()))
     br = breaker_status(root)
     if br.get("tripped"):
         return full("增量熔断开着：{}。补好映射后人工恢复：python3 scripts/impact.py breaker-reset".format(br.get("reason") or "漏检太多"), breaker=br)

@@ -2336,7 +2336,7 @@ def accept_focus(root, wt, round_no):
     if accept_incr_off(root):
         return {"mode": "full", "reason": "FAC_INCR_ACCEPT=off，退回原全量验收文案", "original": False, "plan": plan, "round": round_no}
     try:
-        plan = impact.compute_plan(root, wt)
+        plan = impact.compute_plan(root, wt, switch_key="FAC_INCR_ACCEPT")
     except Exception as e:
         plan = {"mode": "full", "reason": "影响面算不出来（{}），全量".format(compact(str(e), 160)), "features": [], "most_likely_to_break": [],
                 "tests": [], "changed_files": []}
