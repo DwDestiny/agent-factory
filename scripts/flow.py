@@ -493,8 +493,65 @@ def cmd_types():
     return 0
 
 
+def _pump_parse_brief(path):
+    """按需导入 pump 复用任务书解析（函数体内导入，避开 pump↔flow 顶层循环导入）；导入不了返回 None。"""
+    if not path:
+        return None
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import pump
+        return pump.parse_brief(path)
+    except Exception:
+        return None
+
+
+def _dag_header_errors(spec):
+    """pump.parse_brief 报出的任务书头部错误；未知引擎这类跟 DAG 校验无关的环境项不算。"""
+    out = []
+    for e in spec.get("errors") or []:
+        s = str(e)
+        if "引擎写错" in s:
+            continue
+        out.append(s)
+    return out
+
+
+def _dag_role_of(path):
+    """任务书头部角色：优先走 pump.parse_brief，导入不了时退回轻量读取。"""
+    spec = _pump_parse_brief(path)
+    if spec is not None:
+        return (spec.get("role") or "").strip()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f.read().splitlines()[:80]:
+                if not line.strip() or line.lstrip().startswith("#"):
+                    break
+                m = re.match(r"^角色：(.*)$", line)
+                if m:
+                    return (m.group(1).split() or [""])[0]
+    except OSError:
+        pass
+    return ""
+
+
 def _parse_dag_brief(name, path):
-    """读任务书头部，给 DAG/热点分析用：依赖、地盘、预估、类型。缺省按类型表给时长。"""
+    """读任务书头部，给 DAG/热点分析用：依赖、地盘、预估、类型。缺省按类型表给时长。
+    仓库内一律走 pump.parse_brief（和泵、入队同一口径）；没有 pump 时才用本地兜底。"""
+    spec = _pump_parse_brief(path) if path else None
+    if spec is not None:
+        deps = [x for x in (spec.get("deps") or []) if x]
+        dep_errors = [x for x in deps if re.search(r"[、，；;]", x)]
+        role = spec.get("role") or ""
+        terr = list(spec.get("territory") or [])
+        typ = spec.get("type") or "主活"
+        type_written = bool(spec.get("type_written"))
+        est = spec.get("estimate_minutes")
+        minutes = float(est) if est is not None else float(type_info(typ).get("minutes", 60))
+        return {"name": name, "role": role, "type": typ, "type_written": type_written,
+                "estimate_minutes": est, "minutes": minutes, "deps": deps, "dep_errors": dep_errors,
+                "territory": terr, "brief": path or "", "header_errors": _dag_header_errors(spec)}
     text = ""
     if path:
         try:
@@ -531,7 +588,7 @@ def _parse_dag_brief(name, path):
     role = (vals.get("角色", "").split() or [""])[0]
     return {"name": name, "role": role, "type": typ, "type_written": type_written,
             "estimate_minutes": est, "minutes": minutes, "deps": deps, "dep_errors": dep_errors,
-            "territory": terr, "brief": path or ""}
+            "territory": terr, "brief": path or "", "header_errors": []}
 
 
 def _scan_dag_dir(path):
@@ -907,9 +964,12 @@ def _find_missing_deps(root, jobs):
 def analyze_dag(root, scan_dir=None):
     jobs = _collect_dag_jobs(root, scan_dir)
     errors = []
+    header_errors = []
     for j in jobs:
         for bad in j.get("dep_errors") or []:
             errors.append("{} 的依赖项「{}」含全角标点或分号（、，；;），请改用英文逗号或空格分隔，否则 fac pump 会挂起".format(j["name"], bad))
+        for he in j.get("header_errors") or []:
+            header_errors.append("{}：{}".format(j["name"], he))
     cycles = _find_cycles(jobs)
     missing_deps = _find_missing_deps(root, jobs)
     base = _schedule_jobs(jobs)
@@ -923,7 +983,8 @@ def analyze_dag(root, scan_dir=None):
                          "estimate_minutes": _num(j["estimate_minutes"]) if j.get("estimate_minutes") is not None else None,
                          "minutes": _num(j.get("minutes", 0)), "deps": list(j.get("deps") or []),
                          "territory": list(j.get("territory") or []), "wave": wave_of.get(j["name"])})
-    return {"jobs": job_rows, "errors": errors, "cycles": cycles, "missing_deps": missing_deps,
+    return {"jobs": job_rows, "errors": errors, "header_errors": header_errors, "invalid_deps": header_errors,
+            "cycles": cycles, "missing_deps": missing_deps,
             "hotspots": hotspots, "waves": base["waves"],
             "wave_plan": base["wave_plan"], "max_width": base["max_width"],
             "critical_path_min": _num(base["critical_path_min"]),
@@ -984,6 +1045,13 @@ def _render_dag_human(data, check_batch=False):
             out.append("依赖写法错误：" + e)
     else:
         out.append("依赖写法：通过")
+    out.append(_ui_section(ui, "任务书头部"))
+    if data.get("header_errors"):
+        for e in data["header_errors"]:
+            out.append("头部写错：" + e)
+        out.append("拦截：任务书头部写错，先按提示改任务书头部")
+    else:
+        out.append("任务书头部：通过")
     out.append(_ui_section(ui, "缺失依赖"))
     if data.get("missing_deps"):
         for m in data["missing_deps"]:
@@ -1026,6 +1094,10 @@ def _render_dag_human(data, check_batch=False):
             out.append("批次自检：有环依赖（{} 条），整批入队前必须拆环".format(len(data["cycles"])))
         elif data.get("errors"):
             out.append("批次自检：依赖写法错误（{} 条），请改用英文逗号或空格分隔，否则 fac pump 会挂起".format(len(data["errors"])))
+        elif data.get("header_errors"):
+            out.append("批次自检：任务书头部写错（{} 条），先按提示改任务书头部".format(len(data["header_errors"])))
+            for e in data["header_errors"]:
+                out.append("头部写错：" + e)
         elif data.get("missing_deps"):
             deps = list(dict.fromkeys(m["dep"] for m in data["missing_deps"]))
             out.append("批次自检：依赖写错（{} 条），整批入队前必须补上依赖或改依赖行".format(len(data["missing_deps"])))
@@ -1102,7 +1174,7 @@ def cmd_split(root, args=None):
         sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     else:
         sys.stdout.write(_render_dag_human(data, check_batch) + "\n")
-    return 2 if (data["cycles"] or data.get("errors") or data.get("missing_deps")) else 0
+    return 2 if (data["cycles"] or data.get("errors") or data.get("header_errors") or data.get("missing_deps")) else 0
 
 
 def main(argv):

@@ -485,4 +485,32 @@ spguide="$(bash "$F" split 要点 2>&1)"; spguidrc=$?
 spbad="$(bash "$F" split --no-such-opt 2>&1)"; spbadrc=$?
 has "$spguide" '拆活七步' && has "$spguide" '尺度线' && has "$spbad" '不认识的参数' && [ "$spguidrc" = 0 ] && [ "$spbadrc" = 2 ]; ok "命令·fac split 位置参数（要点）照旧打印七步拆活指南退 0，--no-such-opt 仍报未知选项退 2" $?
 
+# f20. F1 回归：split 换层复用 pump.parse_brief：标题/空行之后的“依赖：ghost”照 pump 同一口径读到并拦缺失依赖；
+#      半角冒号“依赖: j1”报头部全角冒号错误；--check-batch 均退 2 并明确输出原因（负向核对：自写头部解析漏掉标题后的依赖或放过半角冒号，红）
+rm -rf "$T/dag-f20-late" "$T/dag-f20-colon"
+mkdir -p "$T/dag-f20-late/j1" "$T/dag-f20-late/j2"
+printf '角色：作者\n类型：主活\n地盘：f20a/**\n预估：20 分 100 行\n# j1\n' > "$T/dag-f20-late/j1/brief.md"
+printf '角色：作者\n类型：主活\n地盘：f20b/**\n预估：20 分 100 行\n\n# j2\n\n依赖：ghost\n' > "$T/dag-f20-late/j2/brief.md"
+lateout="$(bash "$F" split --check-batch --dir "$T/dag-f20-late" 2>&1)"; laterc=$?
+bash "$F" split --graph --json --dir "$T/dag-f20-late" > "$T/dag-f20-late.json" 2>&1; latejrc=$?
+python3 - "$T/dag-f20-late.json" <<'PYF20A' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert any(x.get("job") == "j2" and x.get("dep") == "ghost" for x in d.get("missing_deps") or []), d.get("missing_deps")
+PYF20A
+latejson=$?
+mkdir -p "$T/dag-f20-colon/j1" "$T/dag-f20-colon/j2"
+printf '角色：作者\n类型：主活\n地盘：f20c/**\n预估：20 分 100 行\n# j1\n' > "$T/dag-f20-colon/j1/brief.md"
+printf '角色：作者\n类型：主活\n地盘：f20d/**\n依赖: j1\n预估：20 分 100 行\n# j2\n' > "$T/dag-f20-colon/j2/brief.md"
+colonout="$(bash "$F" split --check-batch --dir "$T/dag-f20-colon" 2>&1)"; colonrc=$?
+bash "$F" split --graph --json --dir "$T/dag-f20-colon" > "$T/dag-f20-colon.json" 2>&1; colonjrc=$?
+python3 - "$T/dag-f20-colon.json" <<'PYF20B' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+he = d.get("header_errors") or d.get("invalid_deps") or []
+assert any("全角冒号" in str(x) for x in he), (he, d.get("errors"))
+PYF20B
+colonjson=$?
+has "$lateout" '依赖写错：ghost' && has "$colonout" '全角冒号' && ! has "$colonout" 'Traceback' && [ "$laterc" = 2 ] && [ "$latejrc" = 2 ] && [ "$latejson" = 0 ] && [ "$colonrc" = 2 ] && [ "$colonjrc" = 2 ] && [ "$colonjson" = 0 ]; ok "DAG·F1 换层复用 pump.parse_brief：标题/空行后的依赖：ghost 读到并拦缺失依赖，依赖: j1 报头部全角冒号错误，--check-batch 均退 2" $?
+
 clnflow
