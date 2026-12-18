@@ -195,6 +195,10 @@ rm -rf "$FMT"
 # 7. 主桶文字总量 ≤ 38000 字节（和 text.sh 同一算法）
 total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
 [ "$total" -le 38000 ]; ok "主桶文字总量 $total 字节，不超过 38000" $?
+# 7b. text.sh 的主桶阈值断言与这里同为 38000（负向核对：任一处改回旧值，这条红）
+tl="$(grep -E '^\[ "\$total" -le [0-9]+ \]' "$H/scripts/selfcheck/text.sh" | head -1 | grep -oE '[0-9]+' | head -1)"
+gl="$(grep -E '^\[ "\$total" -le [0-9]+ \]' "$H/scripts/selfcheck/gates_hard.sh" | head -1 | grep -oE '[0-9]+' | head -1)"
+[ "$tl" = 38000 ] && [ "$gl" = 38000 ]; ok "text.sh 与 gates_hard.sh 的主桶文字阈值同为 38000 字节（两处口径一致）" $?
 
 # 8. 脚本注释里点名的两处 references 标题还在（瘦身时改过名，指针回到原标题）
 grep -q '^## .*第 3 轮还不过' "$H/references/bug-fix.md" && grep -q '^## fac accept 怎么核' "$H/references/acceptance.md"; r=$?
