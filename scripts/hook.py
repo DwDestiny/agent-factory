@@ -11,6 +11,7 @@ Pos:    常设规则“有活必挂叫醒”的机械保障。监听落盘和判
 import argparse
 import calendar
 import json
+import math
 import os
 import shlex
 import stat
@@ -25,6 +26,7 @@ AGY_KEY = "fac-wake-guard"
 CLAUDE_MARKER = "hook stop --format claude"
 AGY_MARKER = "hook stop --format agy"
 DEFAULT_UNATTENDED_S = 300.0
+DEFAULT_WAKE_GRACE_S = 60.0   # 旧泵刚到点退出、主控正在换新监听的宽限秒数（FAC_WAKE_GRACE_S 改，0 关闭）
 
 
 def fac_entry():
@@ -153,9 +155,83 @@ def _json_out(obj):
     print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
 
+def no_wake_hook():
+    """FAC_NO_WAKE_HOOK=1/on/true：无头、子代理脚本直接放行 Stop 钩子。"""
+    return (os.environ.get("FAC_NO_WAKE_HOOK") or "").strip().lower() in ("1", "on", "true")
+
+
+def wake_grace_s():
+    """换棒宽限秒数：FAC_WAKE_GRACE_S 缺省 60，0（或负数）关闭；写坏按缺省。"""
+    raw = (os.environ.get("FAC_WAKE_GRACE_S") or "").strip()
+    if not raw:
+        return DEFAULT_WAKE_GRACE_S
+    try:
+        v = float(raw)
+    except ValueError:
+        return DEFAULT_WAKE_GRACE_S
+    if not math.isfinite(v):
+        return DEFAULT_WAKE_GRACE_S
+    return v if v > 0 else 0.0
+
+
+def _listener_ts(row, path):
+    """listener.json 里 updated_at / exited_at（取较晚的）优先；都没写或写坏退回文件 mtime。"""
+    vals = []
+    for key in ("updated_at", "exited_at"):
+        v = row.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+            vals.append(float(v))
+        elif isinstance(v, str) and v.strip():
+            t = _parse_iso_utc(v.strip())
+            if t is None:
+                try:
+                    f = float(v.strip())
+                    if math.isfinite(f):
+                        t = f
+                except ValueError:
+                    t = None
+            if t is not None:
+                vals.append(float(t))
+    if vals:
+        return max(vals)
+    return _mtime(path)
+
+
+def listener_grace_ok(root, now=None):
+    """listener.json 的 PID 已不活跃，但 updated_at/exited_at（或文件 mtime）还在宽限内：算换棒窗口，Stop 钩子先不拦。
+    读不到、解析不了、时间对不上都返回 False（按原规则拦）。"""
+    grace = wake_grace_s()
+    if grace <= 0:
+        return False
+    path = pump.listener_path(root)
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            row = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(row, dict):
+        return False
+    if pump.listener_alive(root):
+        return False
+    ts = _listener_ts(row, path)
+    if ts is None:
+        return False
+    now = time.time() if now is None else now
+    delta = now - ts
+    return -60.0 <= delta <= grace
+
+
 def cmd_stop(args):
-    payload = read_payload()
     fmt = args.format
+    if no_wake_hook():
+        if fmt in ("agy", "claude"):
+            _json_out({})
+        else:
+            print("已跳过：FAC_NO_WAKE_HOOK 开着，Stop 钩子免检")
+        return 0
+    payload = read_payload()
     if fmt == "agy":
         if payload.get("continuationActive"):
             _json_out({})
@@ -181,6 +257,12 @@ def cmd_stop(args):
             _json_out({})
         else:
             print("正常：没有在跑/排队，也没有未读叫醒")
+        return 0
+    if stats.get("unread", 0) == 0 and listener_grace_ok(root):
+        if fmt in ("agy", "claude"):
+            _json_out({})
+        else:
+            print("正常：fac pump 监听刚退出，还在换棒宽限期内（{} 秒），先不拦".format(int(wake_grace_s())))
         return 0
     reason = stop_reason(stats)
     if fmt == "agy":

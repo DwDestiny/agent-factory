@@ -493,3 +493,85 @@ hout="$(bash "$F" help 2>&1)"; hrc=$?
 has "$hout" "fac hook stop|status|install"; hh=$?
 [ "$hrc$hh" = 00 ]; rc18=$?
 ok "fac help·列出 fac hook 入口" $rc18
+
+# 6. FAC_NO_WAKE_HOOK=1/on/true 直接放行；0 照旧拦截
+reset_wp; qbrief jnw
+payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
+nwbad=""
+for v in 1 on true; do
+  FAC_NO_WAKE_HOOK="$v" stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"
+  [ "$r$j" = "0{}" ] || nwbad="$nwbad agy-$v=$r/$j"
+  FAC_NO_WAKE_HOOK="$v" stop_run claude "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"
+  [ "$r$j" = "0{}" ] || nwbad="$nwbad claude-$v=$r/$j"
+done
+FAC_NO_WAKE_HOOK=1 stop_run plain "$PL"; r=$?; po="$(cat "$T/wk-stop.out")"
+[ "$r" = 0 ] && has "$po" '已跳过' || nwbad="$nwbad plain=$r/$po"
+FAC_NO_WAKE_HOOK=0 stop_run agy "$PL"; r=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || nwbad="$nwbad off=$r/$vr"
+[ -z "$nwbad" ]; ok "Stop 钩子·FAC_NO_WAKE_HOOK=1/on/true 直接放行（agy/claude 输出 {} 退 0，plain 打印“已跳过”退 0），设 0 照旧按排队拦下 $nwbad" $?
+
+# 7. 换棒宽限：listener.json 虽是死/非活跃 PID，但 updated_at/exited_at（或文件 mtime）还在宽限内且无未读叫醒 → 放行；
+#    超过宽限、FAC_WAKE_GRACE_S=0 关闭、或有未读叫醒 → 立即按原规则拦截（负向核对：不判宽限，宽限内第一条红；宽限不看时间一直放行，超宽限那条红；没排除未读，未读那条红）
+reset_wp; qbrief jgrace; rm -f "$WP/.factory/pump/listener.json" "$WP/.factory/pump/events.jsonl" "$WP/.factory/pump/events.read"
+payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
+wk_listener_dead() { python3 - "$WP" "$1" "$2" "$3" <<'PY'
+import json,os,subprocess,sys,time
+root,field,off,mt=sys.argv[1],sys.argv[2],float(sys.argv[3]),sys.argv[4]
+p=subprocess.Popen(["true"]); p.wait()
+row={"pid":p.pid,"started_at":"2026-01-01T00:00:00Z","deadline":None,"mode":"pump"}
+if field in ("updated_at","exited_at"):
+    row[field]=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()+off))
+path=os.path.join(root,".factory","pump","listener.json")
+open(path,"w",encoding="utf-8").write(json.dumps(row))
+if mt != "keep":
+    t=time.time()+float(mt); os.utime(path,(t,t))
+PY
+}
+gbad=""
+# exited_at 刚刚（文件 mtime 也刚刚）：放行
+wk_listener_dead exited_at -2 -2
+stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad fresh-exited=$r/$j"
+stop_run claude "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad fresh-claude=$r/$j"
+stop_run plain "$PL"; r=$?; po="$(cat "$T/wk-stop.out")"; [ "$r" = 0 ] && ! has "$po" '无人接听' || gbad="$gbad fresh-plain=$r/$po"
+# updated_at 30 秒前、文件 mtime 拨到 2 分钟前：仍按 updated_at 算在 60 秒宽限内
+wk_listener_dead updated_at -30 -120
+stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad updated30=$r/$j"
+# 没有字段，靠文件 mtime：刚刚放行，拨回 120 秒超宽限就拦
+wk_listener_dead none 0 0
+stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad mtime-fresh=$r/$j"
+FAC_WAKE_GRACE_S=0 stop_run agy "$PL"; r=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad grace0=$r/$vr"
+wk_listener_dead none 0 -120
+stop_run agy "$PL"; r=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad mtime-old=$r/$vr"
+# exited_at 120 秒前（文件 mtime 拨到现在也按字段算超宽限）
+wk_listener_dead exited_at -120 0
+stop_run plain "$PL"; r=$?; po="$(cat "$T/wk-stop.out")"
+[ "$r" = 2 ] && has "$po" '无人接听' || gbad="$gbad exited-old=$r/$po"
+# 宽限内但有未读叫醒事件：立即拦
+wk_listener_dead exited_at -2 -2
+python3 - "$WP/.factory/pump/events.jsonl" <<'PY'
+import json,sys,time
+row={"id":1,"t":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"job":"","reason":"自检测试","action":"看一眼"}
+open(sys.argv[1],"w",encoding="utf-8").write(json.dumps(row,ensure_ascii=False)+"\n")
+PY
+rm -f "$WP/.factory/pump/events.read"
+stop_run agy "$PL"; r=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "未读叫醒 1 条" in d["reason"], d
+PY
+vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad unread=$r/$vr"
+[ -z "$gbad" ]; ok "Stop 钩子·换棒宽限：listener.json 是非活跃 PID 但 updated_at/exited_at（或文件 mtime）在默认 60 秒内且无未读叫醒时放行（agy/claude {}、plain 正常退 0）；超过宽限、FAC_WAKE_GRACE_S=0 关闭、或存在未读叫醒时立即按原规则拦截 $gbad" $?
