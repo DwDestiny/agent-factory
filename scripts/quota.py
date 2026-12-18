@@ -1080,7 +1080,9 @@ def _old_has_real_trace(old):
                 if v is not None and v != 75:
                     return True
                 continue
-            if _nonempty_file(p) or fn in ("stdout.txt", "notes.md", "stderr.txt"):
+            if fn in ("stdout.txt", "notes.md", "stderr.txt", "raw.ndjson", "steps") and not _nonempty_file(p):
+                continue
+            if _nonempty_file(p) or fn not in ("stdout.txt", "notes.md", "stderr.txt", "raw.ndjson", "steps"):
                 return True
     return False
 
