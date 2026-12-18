@@ -49,7 +49,7 @@ FAMILY_BALANCE_DIFF = 5.0
 SINGLE_ACCOUNT_REASONS = ("单账号", "只用这个账号", "仅此账号")
 LONG_COOLDOWN_S = 1800         # 异族均长冷却（缺省 30 分钟）才临时退回同家新会话审验
 LONG_COOLDOWN_NOTE = "异族均长冷却，临时退回同家新会话审验（异族恢复后自动切回）"
-HEALTH_DEMOTE_DIFF = getattr(health_score, "HEALTH_DEMOTE_DIFF", 15.0) if health_score is not None else 15.0   # 和 health_score 共用一个常量
+HEALTH_DEMOTE_DIFF = health_score.HEALTH_DEMOTE_DIFF if health_score is not None else float("inf")   # 和 health_score 共用一个常量（没有 health_score 时用不上）
 
 
 def fac_home():
@@ -901,7 +901,7 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
     fam = places.family(named)
     if not fam:
         return out
-    capped, capped_why = _dyn_caps(root, now=now, engines=list_engines())
+    capped, capped_why = _dyn_caps(root, now=now, engines=list(dict.fromkeys(list_engines() + ([named] if named else []))))
     named_cost = cost_of(named)
     named_fast = named.endswith("-fast")
     sibs = [
@@ -1100,7 +1100,7 @@ def _probe_tree_verdict(base):
             if fn == "not-sent":
                 marker = True
                 continue
-            if fn in ("rc", "worker-rc"):
+            if fn in ("rc", "worker-rc", "remote.rc"):
                 v = placing.read_uint(p, 1, None)
                 if v is not None:
                     if v == 75:

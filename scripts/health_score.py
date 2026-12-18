@@ -10,7 +10,8 @@
   - 自适应并发上限 effective_cap(engine, base_cap, ...)：窗口内高频限流时按阶梯收缩
     （6 -> 3 -> 2 -> 1，最低保留 1），未设基础上限的给临时保护上限（FAC_DYN_THROTTLE_CAP 缺省 2）；
     恢复稳定后回弹到原 base_cap。
-  - 总开关 FAC_DYN_PICK=off：effective_cap 原样返回 base_cap，不做收缩也不改排序。
+  - 总开关 FAC_DYN_PICK=off：effective_cap、report/CLI 的 effective_cap 都原样等于 base_cap，
+    throttled=False，不做收缩也不改排序。
 """
 import datetime
 import json

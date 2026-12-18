@@ -423,7 +423,7 @@ def family_of(engine):
 
 def block_reason(engine, at=None):
     """这家因工人故障现在不能派的原因（试用中也算不能派第二件）。额度的事不在这里。"""
-    at = time.time() if at is None else at
+    at = now() if not at else at
     fam = family_of(engine)
     cool = active_fault_cooling(fam, at)
     if cool:
