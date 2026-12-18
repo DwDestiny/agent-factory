@@ -291,6 +291,23 @@ def test_summary():
     chk(len(seg) <= 1200, "作者交付摘要超过 1200 字符：{}".format(len(seg)))
 
 
+def test_criteria_heading():
+    r = repo("crithead")
+    wt = wt_new(r, "ch1")
+    commit(wt, "ch1", "src/a.py", "def a(): return 2\n")
+    brief = ("角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：ch1\n"
+             "## 判据（逐条编号；验法：测试/人看）\n"
+             "- A1 [测试] 跑一下 → 过\n"
+             "补充说明：判据原文补充行 MARKCRIT 原样保留\n"
+             "## 其余\n不相关正文\n")
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+    for step in ("审查", "验收"):
+        b = pump.gen_brief(r, "ch1", step, brief, ["src/a.py"], wt, "", False, accept=acc)
+        chk("- A1 [测试] 跑一下 → 过" in b and "补充说明：判据原文补充行 MARKCRIT 原样保留" in b,
+            "{}任务书丢了模板标题 ## 判据（逐条编号；验法：测试/人看）下的判据或补充说明行".format(step))
+        chk("不相关正文" not in b, "{}任务书把判据节之后的无关正文也带进去了".format(step))
+
+
 def test_tmo():
     r = repo("tmo")
     wt = wt_new(r, "m1")
@@ -378,7 +395,7 @@ def test_decouple():
         clean()
 
 
-{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "tmo": test_tmo, "decouple": test_decouple}[MODE]()
+{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple}[MODE]()
 print("ok " + MODE)
 PY
 ac_run() { python3 "$T/aclib/run.py" "$H" "$T" "$1" > "$T/ac-$1.out" 2>&1; local r=$?; [ $r = 0 ] || { echo "-- ac $1 --"; cat "$T/ac-$1.out"; }; return $r; }
@@ -387,6 +404,7 @@ ac_run rounds; b=$?
 ac_run metrics; c=$?
 ac_run review; d=$?
 ac_run summary; e=$?
+ac_run crithead; e2=$?
 ac_run tmo; f=$?
 ac_run decouple; g=$?
 ok "增量验收首轮聚焦（FAC_INCR_ACCEPT=auto 的非核心小改动）：列出「增量验收范围（仅单件首轮，合批/发版仍跑全量走查）」、规则∪作者 extra_features 命中条目、most_likely_to_break 高风险点、1 条相邻回归路径，并标明其余无关地图行本轮跳过；负向：FAC_INCR_ACCEPT=off 回到原全量验收文案、核心改动退回完整全量并写明原因" $a
@@ -394,5 +412,6 @@ ok "返工验收分级：第 2 轮聚焦「上一轮失败/阻断项 ∪ 本轮�
 ok "单件验收收尾写入 _tmp/factory/metrics-incremental.jsonl：kind=accept、job、sha、mode、round、wall_s、result 齐全" $c
 ok "审满 2 轮后返工交活：plan_checks 将审查标 SKIP（已审满上限，由独立验收复验上一轮阻断项）不入队卡死，独立验收通过自动收束为可以合了；负向：未满 1 轮、FAC_EXTRA_REVIEW 设置、主控手写 review.md 均照常排审查且手写优先" $d
 ok "审查/验收任务书内嵌作者交付摘要（优先 result.json 判定/摘要，其次 stdout.txt 尾部去敏摘录≤1200 字符、走 safe_text 不含密钥），保留作者报告在 <out>，作者 ## 判据 与全部改动文件（65 个）完整内嵌" $e
+ok "模板标题 ## 判据（逐条编号；验法：测试/人看）及补充说明行完整进入 gen_brief 生成的审查/验收任务书，不带判据节之后的无关正文" $e2
 ok "自动生成的验收任务书时限保底 ≥45 分钟（作者 25 分钟→45、审查照旧 25；FAC_ACCEPT_MIN_TMO 环境变量 60 与项目 .factory/config 50 都能覆盖，作者 90→90，上限 180）" $f
 ok "FAC_INCR_CI 与 FAC_INCR_ACCEPT 解耦：FAC_INCR_CI=off 只让 CI 全量、单件验收照走增量，FAC_INCR_ACCEPT=off 只让验收全量、CI 照走增量；项目 .factory/config 写 FAC_INCR_CI/FAC_INCR_ACCEPT/FAC_ACCEPT_MIN_TMO/FAC_TEST_ACCOUNT 都生效且登记在 PROJECT_KEYS" $g

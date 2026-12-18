@@ -121,6 +121,7 @@ bad_cases = [
     ("## 判据", "- 测试"),
     ("## 完成判据", "- 一切正常可用"),
     ("## 验收判据", "- 功能跑通没毛病"),
+    ("## 判据（逐条编号；验法：测试/人看）", "- 验证通过"),
 ]
 bad_miss = [f"{h}:{b}" for h, b in bad_cases if not errs(f"角色：作者\n资源：cpu=1 mem=1\n# x\n{h}\n{b}\n")]
 good_cases = [
@@ -135,6 +136,7 @@ good_cases = [
     "## 不写判据\n- 验证通过\n",
     "## 无判据\n- 测试\n",
     "## 判据\n- 一\n- 二\n",
+    "## 判据（逐条编号；验法：测试/人看）\n- `pytest -q` → 退出 0\n",
 ]
 good_hit = [g.strip() for g in good_cases if errs("角色：作者\n资源：cpu=1 mem=1\n# x\n" + g)]
 a = errs("角色：作者\n资源：cpu=1 mem=1\n# x\n## 判据\n- 验证通过\n- 功能正常\n- 无报错\n")
