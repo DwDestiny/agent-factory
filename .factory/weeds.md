@@ -152,6 +152,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前查devin剩余额度并避开限流引擎；429按引擎×模型一次熔断改派pi/zcode；任务书/驱动要求开局先落verdict与notes骨架，失败前把handover固化进stdout | prose-gates（devin）2026-12-17：brief要求完成散文转硬拦返工（A1/A2/A3落地、报告含删减对照表与4项负向证据）；out-devin stdout.txt 0字节、无报告无提交，轨迹45步全是读取/grep，未进入实现，A1-A3未跑（fac-wip-log仍是fbe2da0等旧提交） | 无 | 待拔根 |
+| 过程差评·效率：派前查额度；限流一次熔断写冷却改派别家；给最小阅读清单减少大范围重复sed/grep；要求先产出小改动再深挖 | prose-gates（devin）2026-12-17：45步、total_prompt_tokens=3,372,693（cached 2,981,888）、completion 11,148，全为探索性sed/grep无编辑无提交；ratelimit.txt 原样重试6次，08:24-08:37共13分钟耗尽额度无产出 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在限流/cutoff退出时把handover+notes+最后输出固化进stdout并标失败；开工即写notes/verdict骨架 | prose-gates（devin）2026-12-17：常设规则要求没做完也把做到哪/卡在哪写进报告；实际stdout.txt 0字节、无notes/handover/结果表；轨迹未见禁用命令（git只status/log/show/diff/branch），但无任何失败交代 | 无 | 待拔根 |
+| 过程差评·要求：引擎起跑60秒内无raw事件/无token增长即判卡死并换引擎；驱动到时限硬切；空raw不记有效轮次 | edgeguard（opencode）2026-12-16：brief要求完成边界闸（全仓盘点表、删除/拷回/读数/终端三函数、portability规则、A1-A4负向自检）；out-opencode rc=143、handover记“没有可提交改动/没取回改动清单”、stdout.txt 0字节、raw.ndjson 0字节，无提交无报告，HEAD仍6d4058e，A1-A4未跑 | 无 | 待拔根 |
+| 过程差评·效率：派前probe引擎可产事件；设无进展5-10分钟熔断换家；驱动按任务时限主动收尾并固化handover | edgeguard（opencode）2026-12-16：heartbeat从1797430846到1797434634固定“0 5720”无进展；stall.log记14:41:55Z“20分钟没进展”，15:24:33Z才被掐（约64分钟），0事件0工具调用纯空转 | 无 | 待拔根 |
+| 过程差评·要求：派前用同provider/model做最小probe查免费额度；额度尽一次熔断判ENV/改派别家；空输出不记有效交付 | project-loop（opencode）2026-12-17：brief要求做4项功能与projloop自检（A1-A4、70分钟）；out-opencode rc=75、stderr“Free usage limit reached”、stdout.txt/raw.ndjson 0字节、usage total 0、result.json BLOCKED worker_rc=75，无代码无报告，A1-A4未跑 | 无 | 待拔根 |
 | 过程差评·要求：任务书到七成时间必须写 verdict/证据骨架，25 分钟对 8 片自检不够，先跑 portability/repo-check/--only 1/cliui 并给足 45 分钟；派前查额度并避开限流引擎，驱动截断时把 handover+notes 固化进 stdout | cli-health-验收（devin）2026-12-17：out-devin rc=124、stdout.txt 0 字节、无 verdict 无有效证据（evidence-1217-083903 仅 load.txt）；A1–A3 未跑；old/1217-083903 前一轮也 rc=124 且 0 证据（trajectory 23 步） | 无 | 待拔根 |
 | 过程差评·效率：派前查剩余额度、429 按引擎×模型一次熔断改派别家；验收先跑最便宜可点名的检查和短分片，留足时间落证据；减少纯定位的重复 ls/fd | cli-health-验收（devin）2026-12-17：两轮 08:18–08:38（23 步、482635 prompt tokens）与 08:39–09:09（16 步、142571 prompt tokens）；ratelimit.txt 6 次重试占大半；恢复后只做了 git status/log 和找路径，未产出一份证据 | 无 | 待拔根 |
 | 过程差评·规矩：到点前自动要求写 notes/verdict 骨架；驱动在 cutoff/限流退出时把 handover、notes 和最后输出写进 stdout，空 stdout 判失败 | cli-health-验收（devin）2026-12-17：工作树干净、未见禁用命令，但 notes 只有 09:06“开工”一行，stdout 0 字节，没按“没做完就把做到哪、卡在哪写进报告”留下任何失败交代；夹具也未收尾 | 无 | 待拔根 |
@@ -195,3 +201,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 3. **新2/新3/新26**：`pick.sh:1151` `$sf14（` 漏花括号已修（`304f8f0`）；`text.sh` 48000 与 `gates_hard.sh` 38000 双阈值并存、主桶 37999 压线；CI 失败未落 `out-ci/ci.log` 末 100 行（归 `beta.5`/`beta.6` 园丁清场）。
 4. **新18/新21 开关耦合与功能地图滞后**：`FAC_INCR_CI`/`FAC_INCR_ACCEPT` 需归入 `PROJECT_KEYS` 并解耦开关；`.agents/skills/verify-factory/features/` 停在 12-17 08:24，需补 `cli-health`/`wake-hook`/`git-guard`/`brief-check`/`fac split`/`impact` 并清 `dispatch-place`/`dispatch-review` 过时入口（排入 `beta.5` 同步补齐）。
 5. **过程打分拆活沉淀**：单件验收默认时限 25 分钟对多片自检偏紧（排 `beta.5` 调宽至 ≥45 分钟），任务书 70% 先落 verdict 骨架，夹具测试强制 `mktemp` 临时仓校验（同步写入 `split-factory/SKILL.md`）。
+
+## 第五次巡园 2026-12-18（garden-sweep-1218-1211，pi2）
+
+窗口 `682be42..ceb11d4`（beta 6 条，含 E3、E1、beta.4、`b012-5-antistall`）；读完 15 份 stdout（1 份 0 字节），`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 项）。
+
+1. **新29 判据与标题口径分叉**：`[机跑]` 不在 `forms.py` 五类（`测试/接口/界面/实机/人看`）致 `form.json criteria` 为空；`flow.py:362` 与 `.factory/brief-check.sh:29` 不认带括号标题 `## 判据（…）` 致入队硬检查跳过（当轮同步修 `.factory/brief-check.sh` 与 `split-factory/SKILL.md`）。
+2. **新30 `impact.py` 把自检库 `common.sh` 当分片**：`.factory/impact.json` 配 `incremental_cmd` 时绕过 `sections()` 校验，致 `b012-5-dynpick-ci` 跑 `--only common` 假红（并入 `b012-5-dynpick` 收口一并修齐）。
+3. **新18/新5 横切只改一层与合成自检**：`b012-5-dynpick` 跨文件接缝（`fac:2369` 长冷却同家验收闸、`placing.py:1533` 落位动态并发、真实 `placement.json` 试探元数据、限流三账去重）待 `b012-5-report` 合入后变基一并闭环。
+4. **新21 地图与帮助小瑕疵**：`wake-hook.md` 写 `listener.json` 死字段、`features/README.md` 过时项、`efficiency.py --help` 报错文案与 `beta.5` 新命令入口，随 `beta.5` 发版收尾同步清零。

@@ -25,19 +25,24 @@ for line in text.splitlines():
     if s.startswith("地盘：") or s.startswith("地盘:"):
         territory = s.split("：", 1)[-1] if "：" in s else s.split(":", 1)[-1]
 
-# 切出 ## 判据 节
-m = re.search(r"(?m)^##\s*判据\s*$", text)
+# 切出 ## 判据 节（同时认带括号/说明后缀的模板标题，如 ## 判据（逐条编号；验法：...））
+m = re.search(r"(?m)^#{1,4}\s*判据(?:$|[（(\s：:])[^\n]*$", text)
 crit_body = ""
 if m:
     rest = text[m.end():]
-    m2 = re.search(r"(?m)^##\s+", rest)
+    m2 = re.search(r"(?m)^#{1,4}\s+", rest)
     crit_body = rest[:m2.start()] if m2 else rest
 
+VALID_KINDS = {"测试", "接口", "界面", "实机", "人看"}
 if crit_body:
     for ln in crit_body.splitlines():
         s = ln.strip()
-        if re.match(r"^-\s*A\d+\b", s) and "→" not in s and "->" not in s:
-            errs.append("判据行缺少「→」分隔（测试命令 → 期望结果）：{}".format(s[:90]))
+        if re.match(r"^-\s*A\d+\b", s):
+            if "→" not in s and "->" not in s:
+                errs.append("判据行缺少「→」分隔（测试命令 → 期望结果）：{}".format(s[:90]))
+            km = re.search(r"\[([^\]]+)\]", s)
+            if km and km.group(1) not in VALID_KINDS:
+                errs.append("判据验法 [{}] 不在五类（测试/接口/界面/实机/人看）内，请改成 [测试] 等：{}".format(km.group(1), s[:90]))
     if "作者报告" in crit_body:
         errs.append("判据中不得以「作者报告」为验收入口：请改成直接跑命令或查代码/证据")
     if re.search(r"git\s+diff\s+origin/[A-Za-z0-9._/-]+(?!\.\.)", crit_body):
