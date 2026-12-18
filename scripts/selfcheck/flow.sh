@@ -533,4 +533,31 @@ f21py=$?
 [ "$f21rc" = 0 ] && [ "$f21py" = 0 ]; ok "DAG·F2 默认扫描 inflight 只跳过 kind=ci 或无任务书的项；有真实 brief（角色：作者）的 legit-ci 照常计入 jobs，不按 -ci 后缀误杀，审查角色按 brief role 排除" $?
 rm -rf _tmp/factory/legit-ci _tmp/factory/real-review .factory/pump/state.json
 
+# f22. F3 回归：缺失依赖严格对齐 pump.scan_queue 队列布局：.factory/queue/ghost 空目录、.factory/queue/ghost2.md 顶层散文件都不算队列任务，
+#      依赖 ghost/ghost2 的任务书 --check-batch 退 2 报“依赖写错”，只有 .factory/queue/real/brief.md 才放行退 0；默认扫描队列同样不把空目录/散文件当任务（负向核对：认空目录或顶层散文件，红）
+rm -rf .factory/queue .factory/pump _tmp/factory/ghost _tmp/factory/ghost2 _tmp/factory/real "$T/dag-f22-ghost" "$T/dag-f22-ghost2" "$T/dag-f22-real"
+mkdir -p .factory/queue/ghost
+printf '# 顶层散文件，不是队列任务\n' > .factory/queue/ghost2.md
+mkdir -p "$T/dag-f22-ghost/job"
+printf '角色：作者\n类型：主活\n地盘：f22g/**\n依赖：ghost\n预估：20 分 100 行\n# job\n' > "$T/dag-f22-ghost/job/brief.md"
+gout="$(bash "$F" split --check-batch --dir "$T/dag-f22-ghost" 2>&1)"; grc=$?
+mkdir -p "$T/dag-f22-ghost2/job"
+printf '角色：作者\n类型：主活\n地盘：f22h/**\n依赖：ghost2\n预估：20 分 100 行\n# job\n' > "$T/dag-f22-ghost2/job/brief.md"
+hout="$(bash "$F" split --check-batch --dir "$T/dag-f22-ghost2" 2>&1)"; hrc=$?
+mkdir -p .factory/queue/real
+printf '角色：作者\n类型：主活\n地盘：f22r/**\n预估：20 分 100 行\n# real\n' > .factory/queue/real/brief.md
+mkdir -p "$T/dag-f22-real/job"
+printf '角色：作者\n类型：主活\n地盘：f22i/**\n依赖：real\n预估：20 分 100 行\n# job\n' > "$T/dag-f22-real/job/brief.md"
+rout="$(bash "$F" split --check-batch --dir "$T/dag-f22-real" 2>&1)"; rrc=$?
+bash "$F" split --graph --json > "$T/dag-f22-default.json" 2>&1; f22defrc=$?
+python3 - "$T/dag-f22-default.json" <<'PYF22D' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = [j["name"] for j in d.get("jobs") or []]
+assert names == ["real"], names
+PYF22D
+f22def=$?
+has "$gout" '依赖写错：ghost' && has "$hout" '依赖写错：ghost2' && has "$rout" '批次自检：通过' && [ "$grc" = 2 ] && [ "$hrc" = 2 ] && [ "$rrc" = 0 ] && [ "$f22defrc" = 0 ] && [ "$f22def" = 0 ]; ok "DAG·F3 依赖存在性对齐 pump.scan_queue：空目录 queue/ghost 和散文件 queue/ghost2.md 都不算队列任务（退 2 报依赖写错），真实 queue/real/brief.md 放行退 0，默认扫描只认 <名>/brief.md" $?
+rm -rf .factory/queue/ghost .factory/queue/ghost2.md .factory/queue/real .factory/queue
+
 clnflow

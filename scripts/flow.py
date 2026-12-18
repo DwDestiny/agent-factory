@@ -625,12 +625,9 @@ def _scan_dag_default(root):
         except OSError:
             names = []
         for n in names:
-            full = os.path.join(qdir, n)
-            b = os.path.join(full, "brief.md")
-            if os.path.isfile(b):
+            b = os.path.join(qdir, n, "brief.md")
+            if os.path.isfile(b):   # 和 pump.scan_queue 同一口径：只认 <活名>/brief.md，不把空目录或顶层散文件当任务
                 out.append((n, b))
-            elif os.path.isfile(full) and n.endswith(".md"):
-                out.append((n[:-3], full))
     inflight = {}
     stpath = os.path.join(root, ".factory", "pump", "state.json")
     try:
@@ -907,7 +904,7 @@ def _dag_read_lines(path):
 
 
 def _dag_existing_job_names(root):
-    """泵认为“已经有的活”：队列里的任务书、在跑任务、待合并和已合记录（和 pump.py 口径一致）。"""
+    """泵认为“已经有的活”：队列里的任务书（只认 <名>/brief.md，同 pump.scan_queue）、在跑任务、待合并和已合记录（和 pump.py 口径一致）。"""
     names = set()
     qdir = os.path.join(root, ".factory", "queue")
     try:
@@ -915,12 +912,8 @@ def _dag_existing_job_names(root):
     except OSError:
         entries = []
     for n in entries:
-        full = os.path.join(qdir, n)
-        if os.path.isdir(full):
-            if os.path.isfile(os.path.join(full, "brief.md")):
-                names.add(n)
-        elif os.path.isfile(full) and n.endswith(".md"):
-            names.add(n[:-3])
+        if os.path.isfile(os.path.join(qdir, n, "brief.md")):
+            names.add(n)
     for line in _dag_read_lines(os.path.join(qdir, "ready.tsv")):
         parts = line.split("\t")
         if len(parts) >= 2 and parts[1]:
@@ -943,7 +936,8 @@ def _dag_existing_job_names(root):
 
 
 def _find_missing_deps(root, jobs):
-    """依赖存在性：和 pump.py 的 dependency_known/landed 判定一致，找不到就记进 missing_deps。"""
+    """依赖存在性：和 pump.py 的 dependency_known/landed 判定一致，找不到就记进 missing_deps。
+    队列里只认 <依赖>/brief.md（同 pump.scan_queue），空目录和顶层散文件不算已有队列任务。"""
     known = _dag_existing_job_names(root)
     known.update(j["name"] for j in jobs)
     qdir = os.path.join(root, ".factory", "queue")
@@ -953,7 +947,7 @@ def _find_missing_deps(root, jobs):
         for dep in j.get("deps") or []:
             if not dep or dep in known:
                 continue
-            if os.path.exists(os.path.join(qdir, dep)) or os.path.isfile(os.path.join(qdir, dep + ".md")):
+            if os.path.isfile(os.path.join(qdir, dep, "brief.md")):
                 continue
             if os.path.isdir(os.path.join(fdir, dep)):
                 continue
