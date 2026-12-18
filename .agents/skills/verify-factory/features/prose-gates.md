@@ -12,7 +12,7 @@
 
 ## 怎么到这里
 
-工人启动脚本（`scripts/engines/engine-lib.sh`）在沙箱 PATH 前面放 `git` / `pkill` / `killall` 的 shim，`scripts/engines/git-guard.sh` 解析参数后在真正调用 git 前拦下危险命令；项目可以在自己的 `.factory/brief-check.sh` 里加入队前的项目专属硬检查，`fac add` 和泵扫队列都会调用它。`scripts/verify-check.sh <verify-skill目录>` 做验收 skill 的结构体检。
+工人启动脚本（`scripts/engines/engine-lib.sh`）在沙箱 PATH 前面放 `git` / `pkill` / `killall` 的 shim，`scripts/engines/git-guard.sh` 解析参数后在真正调用 git 前拦下危险命令；项目可以在自己的 `.factory/brief-check.sh` 里加入队前的项目专属硬检查，由 `fac add` 入队前调用（`queue_add`），泵扫队列不调用。`scripts/verify-check.sh <verify-skill目录>` 做验收 skill 的结构体检。
 
 ## 怎么操作
 
