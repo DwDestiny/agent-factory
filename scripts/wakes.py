@@ -573,23 +573,20 @@ def event_mentions_ci_failure(ev):
     for key in ("ci_status", "ci"):
         if _ci_status_val(ev.get(key)) in CI_FAIL_STATUSES:
             return True
-    snap = ev.get("snap") if isinstance(ev.get("snap"), dict) else {}
-    for key in ("ci_status", "ci"):
-        if _ci_status_val(snap.get(key)) in CI_FAIL_STATUSES:
-            return True
-    for src in (ev, snap):
-        checks = src.get("checks") if isinstance(src, dict) else None
-        if isinstance(checks, dict):
-            if _ci_status_val(checks.get("CI")) in CI_FAIL_STATUSES:
-                return True
-            for plan in checks.values():
-                if not isinstance(plan, dict):
-                    continue
-                steps = plan.get("steps")
-                if isinstance(steps, dict) and _ci_status_val(steps.get("CI")) in CI_FAIL_STATUSES:
-                    return True
-    if str(ev.get("step") or "").strip().upper() == "CI" and _ci_status_val(ev) in CI_FAIL_STATUSES:
+    if str(ev.get("cat") or "").strip().lower() == "ci":
         return True
+    if str(ev.get("step") or ev.get("stage") or "").strip().upper() == "CI" and _ci_status_val(ev) in CI_FAIL_STATUSES:
+        return True
+    checks = ev.get("checks") if isinstance(ev.get("checks"), dict) else None
+    if isinstance(checks, dict):
+        if _ci_status_val(checks.get("CI")) in CI_FAIL_STATUSES:
+            return True
+        for plan in checks.values():
+            if not isinstance(plan, dict):
+                continue
+            steps = plan.get("steps")
+            if isinstance(steps, dict) and _ci_status_val(steps.get("CI")) in CI_FAIL_STATUSES:
+                return True
     return False
 
 
