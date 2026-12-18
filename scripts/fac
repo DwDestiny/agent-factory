@@ -62,7 +62,7 @@ commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同
     elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
     else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
 help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
-[ -n "$ROOT" ] || { echo "不在 git 仓库里" >&2; exit 2; }
+[ -n "$ROOT" ] || [ "${1:-}" = fulltest ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置闸的绕过只认这一次命令行带来的环境变量：配置文件能改项目行为，不能替用户永久开闸
 fac_mismatch_cli="${FAC_FACTORY_MISMATCH:-}"; unset FAC_FACTORY_MISMATCH
@@ -2352,6 +2352,9 @@ stage)
     else st=没做; nx="${nx:-$s}"; fi
     echo "$(sname "$s")（$(shortcut "$s")）：$st"; done
   if [ -z "$nx" ]; then echo "下一步：$(shortcut '')"; else echo "下一步：$(shortcut "$nx")；想直接开工就 $(shortcut '')"; ex "$nx"; fi ;;
+fulltest)
+  # 完整测试：scripts/fulltest.py；任务书模板 assets/examples/brief-fulltest.md
+  exec python3 "$HERE/fulltest.py" "$@" ;;
 trial)
   # 发版前体验过没过。不写版本就取范围表里“在做”的那一版
   scope_require; v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>。$(one_doing)"
@@ -2371,8 +2374,25 @@ sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$FD/start.
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
   rp="$(release_pending)"; [ -z "$rp" ] || { [ -n "$beta" ] && later "发版前条件没兑现"$'\n'"$rp"; } || block 发版条件 "$sha" "这一版的发版前条件还没兑现（references/release.md）："$'\n'"$rp"
+  scope_require; tv="$(cur_ver)"
+  # 完整测试硬闸：大版本发版前、结束工厂任务前、用户说完整测试都要过（references/acceptance.md、references/release.md）。
+  # 正式大版本放行（非 --beta、不是 x.y.z 末位修 bug 版、有验收 skill、排过版本）要有当前 HEAD 的 VERIFIED 且四维全过记录；--beta 只提醒不拦
+  ft_plan=0
+  if [ -f "$(scope_file)" ] && [ -n "$tv" ]; then
+    for ftf in "$ROOT"/.agents/skills/verify-*/SKILL.md; do [ -f "$ftf" ] && { ft_plan=1; break; }; done
+  fi
+  ft_big="$ft_plan"
+  if [ "$ft_plan" = 1 ] && python3 -c 'import re,sys
+m=re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", sys.argv[1].strip())
+sys.exit(0 if m and int(m.group(3))!=0 else 1)' "$tv" 2>/dev/null; then ft_big=0; fi
+  if [ "$ft_big" = 1 ] || { [ "$ft_plan" = 1 ] && [ -n "$beta" ]; }; then
+    if ftw="$(python3 "$HERE/fulltest.py" gate --root "$ROOT" --sha "$sha" 2>&1)"; then :
+    elif [ -n "$beta" ]; then later "完整测试（fac fulltest）"
+    elif [ -n "${FAC_NO_FULLTEST:-}" ]; then skiplog 完整测试 "$sha" "$FAC_NO_FULLTEST"
+    else block 完整测试 "$sha" "正式大版本发版前要做完整测试（fac fulltest）：${ftw:-没有当前提交的 VERIFIED 且四维全过记录}"$'\n'"先跑 fac fulltest 调项目测试 skill，用专用测试账户走遍全流程，核能通/能用/好用/好看并留证，记进 _tmp/factory/fulltest.tsv。确实不用：FAC_NO_FULLTEST=理由"; fi
+  fi
   # 有版本规划、或做过发版前体验的，都要过这关：恰好一版“在做”（没有规划就取最近一份清单），清单过了 fac trial
-  scope_require; tv="$(cur_ver)"; if { [ -f "$(scope_file)" ] || [ -n "$tv" ]; } && { [ -z "$tv" ] && r="$(one_doing)" || ! r="$(trial_check "$tv")"; }; then
+  if { [ -f "$(scope_file)" ] || [ -n "$tv" ]; } && { [ -z "$tv" ] && r="$(one_doing)" || ! r="$(trial_check "$tv")"; }; then
     if [ -n "${FAC_NO_TRIAL:-}" ]; then skiplog 没做发版前体验 "$tv" "$FAC_NO_TRIAL"; elif [ -n "$beta" ]; then later "发版前体验 ${tv}（references/trial.md）"; else block 体验 "$sha" "发版前体验 $tv 还没过（references/trial.md）："$'\n'"$r"$'\n'"这一版确实不用：FAC_NO_TRIAL=理由"; fi; fi
   [ -n "$job" ] || die "还差外人审：照 $SKD/assets/templates/brief-release.md 派另一家（提交号 ${sha}），判 YES 后跑 fac ready <活名>"
   [ -s "$FD/$job/head" ] || die "$job 没记下审的是哪个提交（旧版本派的，或没跑起来），重派一次"
