@@ -152,6 +152,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前查 devin 当日额度并避开限流引擎；429 一次熔断改派 hy4/pi；驱动在限流退出时把 handover+已做/卡在哪固化进 stdout 并判环境失败 | eff-e2-incr-ci-验收（devin）2026-12-18：out-devin/stdout.txt 0 字节、result.json BLOCKED(worker_rc=75, source=prose)、无 verdict/证据；trajectory.json 仅 10 步（system/user+1 条空 agent），A1–A4 与功能地图均未验；04:07 才由 out-hy4 的 evidence-1218-040759 完成 VERIFIED | 无 | 待拔根 |
+| 过程差评·效率：同一错误连续 2 次即熔断写冷却并按引擎×模型改派别家；开工前用同 provider/model 最小 probe 查额度 | eff-e2-incr-ci-验收（devin）2026-12-18：ratelimit.txt 同一会话 zircon-hydrogen 原样重试 6 次，03:03–03:26 共 23 分钟零产出（usage 17782 prompt tokens） | 无 | 待拔根 |
+| 过程差评·规矩：驱动在 cutoff/限流退出时把 handover、最后输出和失败原因写进 stdout；任务书开局先落 verdict 骨架 | eff-e2-incr-ci-验收（devin）2026-12-18：未见禁用命令（trajectory 无工具调用），但 stdout.txt 0 字节、无 notes/verdict/handover，未按常设规则交代做到哪卡在哪 | 无 | 待拔根 |
+| 过程差评·要求：派前用同 provider/model 做最小 probe 查免费额度；额度尽一次熔断判 ENV/改派 hy4/zcode/pi；空输出不记有效交付 | eff-e1-cache（opencode）2026-12-18：01:40–01:43 rc=75（Free usage limit reached），stdout.txt 0 字节、无提交/结果表，result.json BLOCKED(source=none)；任务书要求的 dloop 回归修复、缓存记账覆盖与 A1–A4 均未做 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在 rc=75 时把 quota-exhausted 与最后事件固化进 stdout；工人开工先写 notes 骨架 | eff-e1-cache（opencode）2026-12-18：工具全为只读命令未见违规，但 stdout.txt 0 字节、无 notes/报告；quota-exhausted.txt 是驱动写的，工人未交代做到哪 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe 免费额度；额度尽一次熔断改派别家；空 stdout 判失败并要求留失败摘要 | eff-e2-incr-ci（opencode）2026-12-18：01:40–01:43 rc=75（Free usage limit reached），stdout.txt 0 字节、无提交/结果表，result.json BLOCKED(source=none)；impact.py/pump.py/ci.sh/.factory/impact.json 均未改、A1–A4 未跑 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在额度退出时把最后事件+handover 写入 stdout；任务书要求开工落 notes/verdict 骨架 | eff-e2-incr-ci（opencode）2026-12-18：未见禁用命令，但 stdout.txt 0 字节、无 notes/报告，未交代做到哪卡在哪；result.json 只有驱动兜底 notes 为空 | 无 | 待拔根 |
 | 过程差评·要求：派前查devin剩余额度并避开限流引擎；429按引擎×模型一次熔断改派pi/zcode；任务书/驱动要求开局先落verdict与notes骨架，失败前把handover固化进stdout | prose-gates（devin）2026-12-17：brief要求完成散文转硬拦返工（A1/A2/A3落地、报告含删减对照表与4项负向证据）；out-devin stdout.txt 0字节、无报告无提交，轨迹45步全是读取/grep，未进入实现，A1-A3未跑（fac-wip-log仍是fbe2da0等旧提交） | 无 | 待拔根 |
 | 过程差评·效率：派前查额度；限流一次熔断写冷却改派别家；给最小阅读清单减少大范围重复sed/grep；要求先产出小改动再深挖 | prose-gates（devin）2026-12-17：45步、total_prompt_tokens=3,372,693（cached 2,981,888）、completion 11,148，全为探索性sed/grep无编辑无提交；ratelimit.txt 原样重试6次，08:24-08:37共13分钟耗尽额度无产出 | 无 | 待拔根 |
 | 过程差评·规矩：驱动在限流/cutoff退出时把handover+notes+最后输出固化进stdout并标失败；开工即写notes/verdict骨架 | prose-gates（devin）2026-12-17：常设规则要求没做完也把做到哪/卡在哪写进报告；实际stdout.txt 0字节、无notes/handover/结果表；轨迹未见禁用命令（git只status/log/show/diff/branch），但无任何失败交代 | 无 | 待拔根 |
@@ -210,3 +217,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **新30 `impact.py` 把自检库 `common.sh` 当分片**：`.factory/impact.json` 配 `incremental_cmd` 时绕过 `sections()` 校验，致 `b012-5-dynpick-ci` 跑 `--only common` 假红（并入 `b012-5-dynpick` 收口一并修齐）。
 3. **新18/新5 横切只改一层与合成自检**：`b012-5-dynpick` 跨文件接缝（`fac:2369` 长冷却同家验收闸、`placing.py:1533` 落位动态并发、真实 `placement.json` 试探元数据、限流三账去重）待 `b012-5-report` 合入后变基一并闭环。
 4. **新21 地图与帮助小瑕疵**：`wake-hook.md` 写 `listener.json` 死字段、`features/README.md` 过时项、`efficiency.py --help` 报错文案与 `beta.5` 新命令入口，随 `beta.5` 发版收尾同步清零。
+
+
+## 第六次巡园 2026-12-18（garden-sweep-1218-1737，pi2）
+
+窗口 `8d801b9..090d894`（beta 6 条，含 `#87` report、`#88` dynpick、规划方案与 `b012-5-fulltest` 变基复验）；读完 19 份 stdout（2 份 0 字节均来自 opencode 免费额度耗尽），`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 项）。
+
+1. **新提 新31 空判据仍可 `form submit PASS`**：任务书有 `A<数字>` 行但因非法验法导致 `form.json criteria` 为空时，`form submit PASS` 仍放行 0 条判据；`brief-check.sh` 仅拦新入队作者活，未在派前复查已生成任务书（归 `beta.7` 补入 `forms.py` 硬拦）。
+2. **新1/新18/新16 已在 `beta.5` 两轨集中收口**：`b012-5-dynpick`（`#88` 已合）收齐 `collect_authors` `placement.json`/试探元数据/三账本去重/动态并发落位/同家族多账号切换/`impact.py` 辅助脚本回退；`b012-5-fulltest`（待合）收齐轮次令牌注入、`check/status/gate` 口径统一、`common-dir` 根对齐与 `SKILL.md` 命令行格式。
+3. **新13/新25/新26 后续跟进**：CI 失败/取消仍缺 `out-ci/ci.log` 末 100 行落盘；限流退出留 0 字节 stdout（已于本机配置暂停每小时撞限额的免费 opencode，后续补进驱动兜底）；主桶余量紧（37991/38000），后续压预算严禁删既有触发词或合并 `SKILL.md` 命令行。
+4. **新21 功能地图同步**：待 `b012-5-fulltest` 合入后一并补齐 `fac report`、动态健康分与自适应并发、完整测试四维核验的地图行并清 `features/README.md` 过时条目。
