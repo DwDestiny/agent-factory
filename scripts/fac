@@ -819,7 +819,7 @@ sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，�
   [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
 }
 stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson usage.json trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -1632,13 +1632,15 @@ run)
   # 证据目录只有一个地方：工作树的 _tmp/evidence/（相对工作树的路径，不写主控机绝对路径；本机、沙箱、远端、插件一样）
   # 自动重选场所（FAC_RETRY）、等额度恢复后接着跑（FAC_RESUME）是同一条 exec 链：沿用第一次发的令牌，泵开工时已经记下它，换一个就对不上
   if { [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_RESUME:-0}" -gt 0 ]; } && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
-  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; [ -z "$bmin" ] || [ "$((10#$bmin*60))" = "$tmo" ] || printf '\n这一轮实际给 %s 分钟，和下面写的时限不一样时以这行为准。\n' "$((tmo/60))"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
+  # 这一份的静态前缀多半是热的：同项目 15 分钟内刚在同一家工人上跑过（软亲和热表，scripts/efficiency.py）。engine-lib.sh 收尾按它记 mode，
+  # fac dispatch report --eff 把冷热两档的缓存命中分开算。读不到按冷
+  export FAC_ROOT="$ROOT" FAC_CACHE_MODE="$(python3 -c 'import os,sys; sys.path.insert(0, sys.argv[1]); import efficiency
+print("prefix_warm" if efficiency.get_affinity(os.path.basename(sys.argv[2])).get("engine") == sys.argv[3] else "cold")' "$HERE" "$ROOT" "$eng" 2>/dev/null || echo cold)"
+  # 拼成的任务书分两段。前一段是静态前缀：同项目同角色逐字节一样（安全规则头 → 本机 header → 项目 header → 角色规范 → 手艺短文 → 固定的“结果表”说明），
+  # 连着派的两份活这一段一个字节不差，模型服务的前缀缓存才命中得了（缓存命中见 fac dispatch report --eff）。每轮会变的全放后一段：
+  # 这一轮的时限、轮次令牌、同家验收、任务正文、上一轮阻断项、恢复提示、边查边记。往静态段加东西前先想清它跨任务变不变
+  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
     craft_attach "$role" "$b" "$ROOT"
-    case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\n结论文件名就是 verdict、不带扩展名（写成 verdict.txt、verdict.md 也认）：文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
-      printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
-      [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
-      审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
-    [ "$role" = 验收 ] && [ "${FAC_SAME_FAMILY:-}" = 1 ] && printf '\n## 同家验收\n机器上只装了这一家工人，这次用同一家新开的会话来验。不要读作者的报告（_tmp/factory/%s/out-*/stdout.txt 之类），只看工作树里的改动和证据；有别的模型就换模型。回执会标“同家验收”。\n' "$job"
     printf '\n## 结果表（任务书里有 A<数字> 判据才要交）\n'
     printf '%s\n' '证据先写进 _tmp/evidence/；form 已在 PATH。逐条记完再交，别手改 result.json 和 form-state.json。'
     printf '%s\n' '[测试]只认机器记录：form check A1 -- <命令>（脚本自己记退出码、用时、输出末尾、提交号）。'
@@ -1646,6 +1648,12 @@ run)
     printf '%s\n' '发现问题：form finding F1 --criterion A1 --severity 阻断|中|轻 --category 界面|逻辑|缺功能|交互|文案|安全 --where <文件:行 或 页面> --what "问题" --expect "应该怎样"。'
     printf '%s\n' '最后：form submit PASS|FAIL|BLOCKED|ENV --why "一句话说明，200 字内"。'
     printf '%s\n' '例子：form check A1 -- python3 -c "print(1)"；printf 看到按钮 > _tmp/evidence/a2.txt；form item A2 PASS --got "按钮显示" --evidence _tmp/evidence/a2.txt；form submit PASS --why "A1、A2 都过"。'
+    [ -z "$bmin" ] || [ "$((10#$bmin*60))" = "$tmo" ] || printf '\n这一轮实际给 %s 分钟，和下面写的时限不一样时以这行为准。\n' "$((tmo/60))";
+    case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\n结论文件名就是 verdict、不带扩展名（写成 verdict.txt、verdict.md 也认）：文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
+      printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
+      [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
+      审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
+    [ "$role" = 验收 ] && [ "${FAC_SAME_FAMILY:-}" = 1 ] && printf '\n## 同家验收\n机器上只装了这一家工人，这次用同一家新开的会话来验。不要读作者的报告（_tmp/factory/%s/out-*/stdout.txt 之类），只看工作树里的改动和证据；有别的模型就换模型。回执会标“同家验收”。\n' "$job"
     worker_brief "$b"   # 任务书头部主会话写给泵的“绕过：”行不给工人（worker_brief）
     # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
     [ -z "${FAC_REVIEW_ITEMS:-}" ] || printf '%s' "$FAC_REVIEW_ITEMS"
@@ -1741,6 +1749,9 @@ PY
   export FAC_PLACE_CONN="$place_conn" FAC_PLACE="$place_name" FAC_HOST="$place_conn" FAC_JOB="$job" FAC_ENGINE="$eng" FAC_ROLE="$role" FAC_LEASE_FILE="$lease_file"
   export FAC_WORKTREE="$wt" FAC_BRIEF="$full" FAC_OUT="$out" FAC_TMO="$tmo" FAC_BASE="$BASE" FAC_PROJECT_ROOT="$ROOT" FAC_PROJECT="$(proj)"
   export FAC_ENGINE_SCRIPT="$ep" FAC_NOTE_DIR="$nd" FAC_SKILL_ROOT="$SKD" FAC_PLACE_CONNECT="$place_connect" FAC_SCRIPTS="$HERE"
+  # 缓存用量由主控收尾统一记一次（下面 forms.py collect 之后）：经 engine-lib.sh 的工人见这个标志就跳过，避免本机写双行；
+  # 单独直调 engine-lib.sh 时没有这个标志，照旧记（向后兼容）。远程那头本来也没有 FAC_ROOT，写不到主控机的项目根
+  export FAC_CACHE_FROM_FAC=1
   pull_failed=""; drv_notdispatched=""; finish_reason=""; sweep_noout=""
   finish_driver() {
     local drv="$1" why="$2" save=0 prc caps split drc
@@ -2029,6 +2040,9 @@ PYM
   if [ "${FAC_LOCAL_RUN:-}" != on ] && git -C "$ROOT" remote get-url "$BK" >/dev/null 2>&1; then git -C "$wt" push -q -f "$BK" "HEAD:refs/heads/$(git -C "$wt" rev-parse --abbrev-ref HEAD)" 2>&1 | tail -1; fi
   # 工人在工作树里交的结果表收进这一轮 out，并用主控机的 git 状态重核；收不进不盖掉工人的退出码，照旧退回散文报告
   python3 "$HERE/forms.py" collect --job "$job" --step "$fstep" --round "$tok" --out "$out/result.json" --brief "$full" --worktree "$wt" --base "origin/$BASE" --worker-rc "$rc" > "$out/form-collect.log" 2>&1 || echo "-- 结果表没收进（详见 $out/form-collect.log），照散文报告兜底" >&2
+  # 缓存用量在这里收口：远程拉回的 usage.json/raw.ndjson、本机引擎写的都读这一份，含不走 engine-lib.sh 的（opencode、自定义脚本）。
+  # 只在真正派出去跑过的这一支记（选场所、换家、排队超时都在前面退出，到不了这儿）；尽力一次，成不成都不碰工人的退出码
+  python3 "$HERE/efficiency.py" record-cache --root "$ROOT" --project "$(proj)" --job "$job" --role "$role" --engine "$eng" --host "$host_label" --out "$out" --mode "${FAC_CACHE_MODE:-cold}" --wall-s "$(( $(date +%s) - t0 ))" >/dev/null 2>&1 || :
   # 按字节取末尾可能截断首个中文字，让读取报告的客户端解码失败。
   report_tail() { tail -c "$1" "$2" | python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "replace"), end="")' | safe_text; }
   [ -z "$(find "$out/deliver" -type f 2>/dev/null | head -1)" ] || echo "-- 交付物（工人写在 _tmp/out/ 的）：$out/deliver"

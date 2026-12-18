@@ -160,7 +160,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "30	wakehook.sh	12" \
     "31	gates_hard.sh	6" \
     "32	projloop.sh	20" \
-    "33	autocheck.sh	15"
+    "33	autocheck.sh	15" \
+    "34	+places.sh eff_cache.sh	25"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）

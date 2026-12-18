@@ -437,7 +437,7 @@ stop_disp
 #     一轮完干净退出；前台跑的说重新起一次，systemd 装的（单元带 --service）只说会拉起新的
 # 负向：只盯 dispatch.py → 动了 pump.py 不退出，两条都红
 vs="$T/vskill"; mkdir -p "$vs/scripts/engines"
-for f in dispatch.py placing.py places.py pump.py enginefault.py quota.py wakes.py flow.py pump_rework.py start.py forms.py fac; do cp "$H/scripts/$f" "$vs/scripts/"; done
+for f in dispatch.py placing.py places.py pump.py enginefault.py quota.py efficiency.py wakes.py flow.py pump_rework.py start.py forms.py fac; do cp "$H/scripts/$f" "$vs/scripts/"; done
 cp "$H/scripts/engines/fac-path.sh" "$vs/scripts/engines/"   # places.py 进口时要读它
 printf '# x\n> 9.9.8 · t\n' > "$vs/SKILL.md"
 reset_disp
