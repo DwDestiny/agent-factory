@@ -542,6 +542,10 @@ def _scan_dag_dir(path):
         names = sorted(os.listdir(path))
     except OSError:
         return out
+    root_brief = os.path.join(path, "brief.md")
+    has_root_brief = os.path.isfile(root_brief)
+    if has_root_brief:
+        out.append((os.path.basename(os.path.abspath(path)), root_brief))
     for n in names:
         full = os.path.join(path, n)
         if os.path.isdir(full):
@@ -549,11 +553,9 @@ def _scan_dag_dir(path):
             if os.path.isfile(b):
                 out.append((n, b))
         elif os.path.isfile(full) and n.endswith(".md"):
+            if has_root_brief and n == "brief.md":
+                continue
             out.append((n[:-3], full))
-    if not out:
-        b = os.path.join(path, "brief.md")
-        if os.path.isfile(b):
-            out.append((os.path.basename(os.path.abspath(path)), b))
     return out
 
 

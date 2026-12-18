@@ -433,4 +433,18 @@ PYTRANS
 tc=$?
 [ "$transrc" = 0 ] && [ "$tc" = 0 ]; ok "DAG·a→b→c 传递依赖同占 scripts/fac 不误报热点（hotspots=[]）" $?
 
+# f17. split --dir 指向单件任务书目录（目录下直接 brief.md）任务名取目录名而不是 brief（负向核对：任务名叫 brief，红）
+mkdir -p "$T/myjob"
+printf '角色：作者\n类型：主活\n地盘：myjob/**\n预估：20 分 100 行\n# myjob\n' > "$T/myjob/brief.md"
+bash "$F" split --graph --json --dir "$T/myjob" > "$T/myjob.json" 2>&1; myrc=$?
+python3 - "$T/myjob.json" <<'PYMY' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+names = [j["name"] for j in d.get("jobs") or []]
+assert names == ["myjob"], names
+assert d.get("cycles") == [], d.get("cycles")
+PYMY
+myc=$?
+[ "$myrc" = 0 ] && [ "$myc" = 0 ]; ok "DAG·--dir 指向单件任务书目录（内含 brief.md）时任务名取目录名 myjob 而不是 brief" $?
+
 clnflow
