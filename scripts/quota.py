@@ -1287,7 +1287,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                                                   capped_why=capped_why, now=now)
             if not line:
                 return False
-            if kind in ("cooling", "quota95") and until and (until - now) >= long_s:
+            if kind in ("cooling", "quota95") and until and (until - now) >= long_s - 1.0:
                 return True
             return False
 
