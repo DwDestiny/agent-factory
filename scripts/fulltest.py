@@ -262,9 +262,12 @@ def parse_dims(text):
             continue
         d, val = m.group(1), m.group(2).strip()
         notes[d] = val
-        if re.match(r"^不过(?=$|[\s，,。；;：:（(、/—\-])", val):
+        val_norm = re.sub(r"\s+", "", val)
+        if "/不过" in val_norm or "过/" in val_norm:
+            out[d] = "无效"
+        elif re.match(r"^不过(?=$|[\s，,。；;：:（(、—\-])", val):
             out[d] = "不过"
-        elif re.match(r"^过(?=$|[\s，,。；;：:（(、/—\-])", val):
+        elif re.match(r"^过(?=$|[\s，,。；;：:（(、—\-])", val):
             out[d] = "过"
         else:
             out[d] = "无效"

@@ -334,3 +334,22 @@ has "$o3" '完整测试' && has "$o3" 'NOT_VERIFIED' && has "$o" 'NOT_VERIFIED';
 [ "$ft_v" = 0 ] && [ "$ft_a" = 1 ] && [ "$ft_b" = 1 ] && [ "$ft_c" = 0 ] && [ "$ft_d" -ne 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F2 v=$ft_v a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f--"; printf '%s\n' "$o" "$o2" "$o3"; }
 ok "完整测试 F2：同一提交历史有 VERIFIED 后最新一条是 NOT_VERIFIED，status 与 fac ready/gate 一致拦下" $r
+
+
+# 14. 返工回归 F3：模板原文四行“过/不过”（含空格写法）放进 verdict，四维全部无效、拒收 VERIFIED
+FTPL="$T/ft-ev-pl"; mkdir -p "$FTPL"; echo 证据 > "$FTPL/1.txt"
+cat > "$FTPL/verdict" <<'E'
+VERIFIED
+轮次：tok-ftpl
+体检：0
+测试账户：tester@example.invalid
+能通：过/不过 + 简要证据（主流程从头到尾走通，入口和关键操作都能到）
+能用：过 / 不过 + 简要证据（按真实场景把功能真正办成，数据/副作用正确）
+好用：过/不过 + 简要证据（提示、错误处理、边界和手滑用法是否顺手，不迷路）
+好看：过/不过 + 简要证据（界面核布局、文字、空态/错态，截图留证）
+E
+o="$(bash "$F" fulltest check "$FTPL" --round tok-ftpl --ver 2.0.0 --account tester@example.invalid 2>&1)"; ft_a=$?
+has "$o" '四维缺 能通、能用、好用、好看' && ! has "$o" '完整测试核验：VERIFIED'; ft_b=$?
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F3 a=$ft_a b=$ft_b--"; printf '%s\n' "$o"; }
+ok "完整测试 F3：模板原文“过/不过”和“过 / 不过”不会被判成过，四维全无效并拒收 VERIFIED" $r
