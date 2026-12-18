@@ -30,6 +30,10 @@ try:   # scripts/efficiency.py：同项目软亲和的热表。老自检夹具�
     import efficiency  # noqa: E402
 except ImportError:   # pragma: no cover
     efficiency = None
+try:   # scripts/health_score.py：工人动态健康评分与自适应并发。老自检夹具只拷了部分脚本时没有它：当关掉，静态选人和固定并发照旧，不崩
+    import health_score  # noqa: E402
+except ImportError:   # pragma: no cover
+    health_score = None
 
 COSTS = ("免费", "订阅", "按量")
 COST_RE = re.compile(r"^#\s*收费[：:]\s*(免费|订阅|按量)\s*$")
@@ -43,6 +47,9 @@ STOP_PCT = 95.0
 SUB_DEMOTE_PCT = 70.0
 FAMILY_BALANCE_DIFF = 5.0
 SINGLE_ACCOUNT_REASONS = ("单账号", "只用这个账号", "仅此账号")
+LONG_COOLDOWN_S = 1800         # 异族均长冷却（缺省 30 分钟）才临时退回同家新会话审验
+LONG_COOLDOWN_NOTE = "异族均长冷却，临时退回同家新会话审验（异族恢复后自动切回）"
+HEALTH_DEMOTE_DIFF = 15.0      # 同档健康分差到这个数，劣者排到后面
 
 
 def fac_home():
@@ -484,6 +491,16 @@ def refresh_due(root=None):
             pass
 
 
+def _cooling_clock(ts, now=None):
+    """冷却恢复时刻：跨过当天本地日期显示 MM-DD HH:MM，当天保持 HH:MM。"""
+    now = time.time() if now is None else now
+    lt = time.localtime(ts)
+    ln = time.localtime(now)
+    if (lt.tm_year, lt.tm_mon, lt.tm_mday) != (ln.tm_year, ln.tm_mon, ln.tm_mday):
+        return time.strftime("%m-%d %H:%M", lt)
+    return time.strftime("%H:%M", lt)
+
+
 def _cooling_text(engine, now=None):
     now = time.time() if now is None else now
     try:
@@ -492,7 +509,7 @@ def _cooling_text(engine, now=None):
         t = int(row[0])
         if now < t < now + 691200:
             why = row[1].strip() if len(row) > 1 else "额度用完"
-            return "到 {} 恢复（{}）".format(time.strftime("%H:%M", time.localtime(t)), why)
+            return "到 {} 恢复（{}）".format(_cooling_clock(t, now), why)
     except (OSError, ValueError, IndexError):
         pass
     fam = places.family(engine) if engine else ""
@@ -503,7 +520,7 @@ def _cooling_text(engine, now=None):
             ft = None
         if ft:
             why = enginefault.compact(ft.get("reason") or "", 100)
-            return "到 {} 恢复（{}{}）".format(time.strftime("%H:%M", time.localtime(ft["until"])), ft.get("kind") or "上游故障", "：{}".format(why) if why else "")
+            return "到 {} 恢复（{}{}）".format(_cooling_clock(ft["until"], now), ft.get("kind") or "上游故障", "：{}".format(why) if why else "")
     return ""
 
 
@@ -581,7 +598,7 @@ def _cooling_until(engine, now=None):
     return 0
 
 
-def engine_block_line(root, engine, role="", priority=False, author_fams=(), exclude_fams=(), capped=None, now=None):
+def engine_block_line(root, engine, role="", priority=False, author_fams=(), exclude_fams=(), capped=None, capped_why=None, now=None):
     """一家现在为什么不能派：所有入口（fac next、泵的叫醒、dispatch status）共用这一处生成的话。
     返回 (整行, 类别, 恢复时刻)。能派返回 ("", "", 0)。"""
     now = time.time() if now is None else now
@@ -599,12 +616,91 @@ def engine_block_line(root, engine, role="", priority=False, author_fams=(), exc
     if nl:
         return "{} 先不选：{}".format(engine, nl), "near", 0
     if capped and engine in capped:
-        return "{} 先不选：同时上限满了（账号并发）".format(engine), "capped", 0
+        why = (capped_why or {}).get(engine) or "同时上限满了（账号并发）"
+        return "{} 先不选：{}".format(engine, why), "capped", 0
     q = read_quota(engine, now)
     line, until, kind = quota_block_line(engine, q, priority=priority, now=now)
     if line:
         return line, kind, until
     return "", "", 0
+
+
+def _long_cooldown_s():
+    raw = (_cfg("FAC_LONG_COOLDOWN_S") or "").strip()
+    try:
+        x = float(raw)
+    except (TypeError, ValueError):
+        return float(LONG_COOLDOWN_S)
+    return x if math.isfinite(x) and x > 0 else float(LONG_COOLDOWN_S)
+
+
+def _long_cooldown_fallback_on():
+    v = (_cfg("FAC_LONG_COOLDOWN_FALLBACK") or "").strip().lower()
+    return v not in ("off", "0", "false", "no", "关")
+
+
+def _dyn_snapshot(root, now):
+    if health_score is None:
+        return None
+    try:
+        if not health_score.enabled():
+            return None
+        return health_score.build_snapshot(root=root, now=now)
+    except Exception:
+        return None
+
+
+def _dyn_caps(root, now=None, engines=None, snapshot=None):
+    """把静态并发满和动态收缩后满的引擎并在一起：返回 (capped 列表, 动态阻塞原因表)。"""
+    now = time.time() if now is None else now
+    try:
+        capped = list(placing.cap_full_engines())
+    except Exception:
+        capped = []
+    reasons = {}
+    if health_score is None:
+        return capped, reasons
+    try:
+        if not health_score.enabled():
+            return capped, reasons
+        snap = snapshot if isinstance(snapshot, dict) else health_score.build_snapshot(root=root, now=now)
+        try:
+            leases = placing.active_leases(placing.read_leases())
+        except Exception:
+            leases = []
+        names = list(engines) if engines is not None else list_engines()
+        for g in names:
+            try:
+                base = placing.cap_limit(g)
+            except Exception:
+                base = None
+            eff = health_score.effective_cap(g, base, root=root, now=now, snapshot=snap)
+            if eff is None:
+                continue
+            try:
+                running = placing.cap_count(g, leases)
+            except Exception:
+                running = 0
+            if running >= int(eff):
+                why = "最近频繁限流，动态并发上限暂缩至 {}（在跑 {} 件）".format(int(eff), running)
+                if g not in capped:
+                    capped.append(g)
+                if base is None or int(eff) < int(base):
+                    reasons[g] = why
+    except Exception:
+        pass
+    return capped, reasons
+
+
+def _health_rows(root, engines, now, snapshot=None):
+    if health_score is None or not engines:
+        return {}
+    try:
+        if not health_score.enabled():
+            return {}
+        return health_score.report(root=root, engines=list(engines), now=now, snapshot=snapshot)
+    except Exception:
+        return {}
 
 
 QUOTA_STALL_KINDS = ("quota95", "quota85", "cooling", "near")
@@ -667,14 +763,11 @@ def unavailable_reasons(root, role="", typ="", priority=False, job_thing="", aut
                 fy = places.family(y)
                 if fy:
                     exfams.add(fy)
-    try:
-        capped = placing.cap_full_engines()
-    except Exception:
-        capped = []
+    capped, capped_why = _dyn_caps(root, now=now, engines=installed)
     items = []
     for g in installed:
         line, kind, until = engine_block_line(root, g, role=role, priority=priority, author_fams=author_fams,
-                                              exclude_fams=exfams, capped=capped, now=now)
+                                              exclude_fams=exfams, capped=capped, capped_why=capped_why, now=now)
         if line:
             items.append({"engine": g, "line": line, "kind": kind, "until": until})
     return {"installed": installed, "items": items, "lines": [x["line"] for x in items]}
@@ -802,10 +895,7 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
     fam = places.family(named)
     if not fam:
         return out
-    try:
-        capped = placing.cap_full_engines()
-    except Exception:
-        capped = []
+    capped, capped_why = _dyn_caps(root, now=now, engines=list_engines())
     named_cost = cost_of(named)
     named_fast = named.endswith("-fast")
     sibs = [
@@ -821,7 +911,7 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
     for g in sibs:
         if avoided_engine(root, g):
             continue
-        line, _kind, _until = engine_block_line(root, g, role=role, priority=priority, capped=capped, now=now)
+        line, _kind, _until = engine_block_line(root, g, role=role, priority=priority, capped=capped, capped_why=capped_why, now=now)
         if line:
             continue
         q = read_quota(g, now)
@@ -837,7 +927,7 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
         avail.sort(key=lambda x: (x["a"], x["b"], x["engine"]))
         best = avail[0]
     named_s = quota_summary(read_quota(named, now), now)
-    named_line, named_kind, _until = engine_block_line(root, named, role=role, priority=priority, capped=capped, now=now)
+    named_line, named_kind, _until = engine_block_line(root, named, role=role, priority=priority, capped=capped, capped_why=capped_why, now=now)
     named_bad = bool(named_line) and named_kind in ("cooling", "near", "capped", "quota85", "quota95", "trial")
     na, nb = counts.get(named, (0, 0))
     switch = bool(named_bad)
@@ -959,8 +1049,60 @@ def _is_judge_dir(root, j):
     return False
 
 
+def _author_rc(row):
+    v = row.get("rc") if isinstance(row, dict) else None
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _nonempty_file(path):
+    try:
+        return os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _old_has_real_trace(old):
+    """out-<eng>/old/ 里有旧轮实跑留下的东西（不是只有 not-sent 或 rc=75 的空壳）。"""
+    if not os.path.isdir(old):
+        return False
+    for dp, _dirs, files in os.walk(old):
+        for fn in files:
+            p = os.path.join(dp, fn)
+            if fn == "not-sent":
+                continue
+            if fn == "rc":
+                v = placing.read_uint(p, 1, None)
+                if v is not None and v != 75:
+                    return True
+                continue
+            if _nonempty_file(p) or fn in ("stdout.txt", "notes.md", "stderr.txt"):
+                return True
+    return False
+
+
+def _out_probe_only(outdir):
+    """out-<eng> 只有 not-sent 或 rc=75 的空壳：无有内容的 stdout/notes，也无 old/ 实跑痕迹。rc==0 等非 75 退出码算真跑过。"""
+    not_sent = os.path.exists(os.path.join(outdir, "not-sent"))
+    rc = placing.read_uint(os.path.join(outdir, "rc"), 1, None)
+    if rc is not None and rc != 75:
+        return False
+    if rc is None and not not_sent:
+        return False
+    if _nonempty_file(os.path.join(outdir, "stdout.txt")) or _nonempty_file(os.path.join(outdir, "notes.md")):
+        return False
+    if _old_has_real_trace(os.path.join(outdir, "old")):
+        return False
+    return True
+
+
 def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job=""):
-    """写过这条分支的工人一组：改动作者（空格隔开）、tally 里这条分支/这件活的作者记录、out-* 目录、泵状态。"""
+    """写过这条分支的工人一组：改动作者（空格隔开）、tally/cost 里这条分支/这件活的作者记录、out-* 目录、泵状态。
+    只有 rc=75 / not-sent 的零改动试探不算作者；同一引擎只要有一笔真跑过（非 75、rc=0 或留了输出）仍计入。"""
     out = []
 
     def add(x):
@@ -993,6 +1135,21 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
             br = "factory-" + thing
     jobs = set()
     author_jobs = set()
+    order = []
+    seen = {}
+
+    def mark(eng, real):
+        eng = (eng or "").strip()
+        if not eng:
+            return
+        if eng not in seen:
+            seen[eng] = {"real": False, "probe": False}
+            order.append(eng)
+        if real:
+            seen[eng]["real"] = True
+        else:
+            seen[eng]["probe"] = True
+
     for row in _tally_rows(root):
         if row.get("role") != "作者":
             continue
@@ -1004,7 +1161,36 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
         if thing and (rj == thing or _thing_of(rj) == thing):
             hit = True
         if hit:
-            add(row.get("engine") or "")
+            is_probe = (_author_rc(row) == 75) or bool(row.get("not_sent")) or bool(row.get("not-sent"))
+            mark(row.get("engine"), not is_probe)
+            if rj:
+                jobs.add(rj)
+                author_jobs.add(rj)
+    try:
+        with open(os.path.join(root, "_tmp", "factory", "cost.jsonl"), encoding="utf-8") as f:
+            cost_lines = f.read().splitlines()
+    except OSError:
+        cost_lines = []
+    for line in cost_lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("ph", "end") != "end" or row.get("role") != "作者":
+            continue
+        rb = row.get("br") or ""
+        rj = row.get("job") or ""
+        hit = False
+        if br and rb == br:
+            hit = True
+        if thing and (rj == thing or _thing_of(rj) == thing):
+            hit = True
+        if hit:
+            is_probe = (_author_rc(row) == 75) or bool(row.get("not_sent")) or bool(row.get("not-sent"))
+            mark(row.get("engine"), not is_probe)
             if rj:
                 jobs.add(rj)
                 author_jobs.add(rj)
@@ -1021,7 +1207,11 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
             names = []
         for n in names:
             if n.startswith("out-") and os.path.isdir(os.path.join(base, n)):
-                add(n[4:])
+                outdir = os.path.join(base, n)
+                mark(n[4:], not _out_probe_only(outdir))
+    for eng in order:
+        if seen[eng]["real"]:
+            add(eng)
     for x in (st or {}).get("author_engines", {}).get(thing, []) if st else []:
         add(x)
     if st and thing:
@@ -1083,12 +1273,41 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         else:
             msg.append("没有能用的快速档，照常选")
             fast = False
-    capped = []
-    try:
-        capped = placing.cap_full_engines()
-    except Exception:
-        capped = []
     now = time.time()
+    snap = _dyn_snapshot(root, now)
+    capped, capped_why = _dyn_caps(root, now, engines=all_names, snapshot=snap)
+    fallback_note = ""
+    # 异族全处于长冷却（或 95% 停派且重置还很久）：审验角色临时退回作者家族的新会话，异族一恢复就切回
+    if role in JUDGE_ROLES and authfams and cand and not no_single_fallback and _long_cooldown_fallback_on():
+        non_author = [g for g in cand if places.family(g) not in authfams and g not in authfams]
+        long_s = _long_cooldown_s()
+
+        def long_blocked(g):
+            line, kind, until = engine_block_line(root, g, role=role, priority=priority, capped=capped,
+                                                  capped_why=capped_why, now=now)
+            if not line:
+                return False
+            if kind in ("cooling", "quota95") and until and (until - now) >= long_s:
+                return True
+            return False
+
+        if non_author and all(long_blocked(g) for g in non_author):
+            author_avail = []
+            for g in all_names:
+                if not (places.family(g) in authfams or g in authfams):
+                    continue
+                if places.family(g) in notfams or is_avoided(g):
+                    continue
+                line, _kind, _until = engine_block_line(root, g, role="", priority=priority, capped=capped,
+                                                        capped_why=capped_why, now=now)
+                if line:
+                    continue
+                author_avail.append(g)
+            if author_avail:
+                cand = author_avail
+                eff_authfams = set()
+                fallback_note = LONG_COOLDOWN_NOTE
+                msg.append("{}：{}".format(fallback_note, " ".join(author_avail)))
     ok = []
     why_by = {}
     kind_by = {}
@@ -1096,7 +1315,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     for g in all_names:
         if role in JUDGE_ROLES and places.family(g) in eff_authfams:
             line, kind, _until = engine_block_line(root, g, role=role, priority=priority, author_fams=eff_authfams,
-                                                   capped=capped, now=now)
+                                                   capped=capped, capped_why=capped_why, now=now)
             if line:
                 why_by[g] = line
                 kind_by[g] = kind
@@ -1104,7 +1323,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     for g in cand:
         if g in why_by:
             continue
-        line, kind, _until = engine_block_line(root, g, role=role, priority=priority, capped=capped, now=now)
+        line, kind, _until = engine_block_line(root, g, role=role, priority=priority, capped=capped,
+                                               capped_why=capped_why, now=now)
         if line:
             why_by[g] = line
             kind_by[g] = kind
@@ -1129,7 +1349,19 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             q.append(g)
         ok = q
     if not ok:
-        return {"engine": "", "note": "", "why": "\n".join(msg), "stderr": msg, "kinds": kind_by}
+        return {"engine": "", "note": fallback_note, "why": "\n".join(msg), "stderr": msg, "kinds": kind_by}
+    health_rows = _health_rows(root, ok, now, snapshot=snap)
+    scores = {g: float(health_rows[g]["score"]) for g in ok if g in health_rows}
+
+    def bad_in(tier_engines):
+        if not scores or not tier_engines:
+            return set()
+        mx = max(scores.get(g, 100.0) for g in tier_engines)
+        return {g for g in tier_engines if mx - scores.get(g, 100.0) >= HEALTH_DEMOTE_DIFF}
+
+    def note_with_fb(note):
+        return "{}：{}".format(fallback_note, note) if fallback_note else note
+
     counts = recent_counts(root, role)
     free_failed = set()
     if job_thing:
@@ -1164,8 +1396,11 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                     msg.append("{} 额度过 85%，{} 先不选：让别家".format(target, k))
                     continue
                 a, b = fam_count(target)
-                note = "{}   （{} 优先给它，FAC_PREFER 定的）".format(target, k)
-                return {"engine": target, "note": note, "why": note, "stderr": msg}
+                note = note_with_fb("{}   （{} 优先给它，FAC_PREFER 定的）".format(target, k))
+                res = {"engine": target, "note": note, "why": note, "stderr": msg}
+                if target in health_rows:
+                    res["health"] = health_rows[target]
+                return res
     tiers = {"免费": [], "订阅": [], "按量": []}
     for g in ok:
         tiers[cost_of(g)].append(g)
@@ -1176,7 +1411,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         failed = 0 if fam not in free_failed and g not in free_failed else 1
         same = 1 if last_free and fam == last_free else 0
         return (failed, a, b, same, g)
-    tiers["免费"].sort(key=free_key)
+    bad_free = bad_in(tiers["免费"])
+    tiers["免费"].sort(key=lambda g: (1 if g in bad_free else 0, free_key(g)))
     by_fam = {}
     for g in tiers["订阅"]:
         q = read_quota(g, now)
@@ -1186,6 +1422,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         by_fam.setdefault(row["fam"], []).append(row)
     fcounts = _family_recent_counts(root, role)
     fam_order = []
+    sub_max = max((scores.get(g, 100.0) for g in tiers["订阅"]), default=100.0)
     for fam, rows in by_fam.items():
         known_rows = [x for x in rows if x["s"]]
         if known_rows:
@@ -1204,15 +1441,19 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             weight = 0.01
         fa, fb = fcounts.get(fam, (0, 0))
         demote = 1 if (rep["s"] and rep["s"]["max_used"] >= SUB_DEMOTE_PCT and not priority) else 0
+        fam_score = max(scores.get(x["engine"], 100.0) for x in rows) if scores else 100.0
+        health_bad = 1 if (scores and sub_max - fam_score >= HEALTH_DEMOTE_DIFF) else 0
         load = fa / weight
         load_all = fb / weight
         known_rank = 0 if rep["s"] else 1
         score_key = -rep["s"]["score"] if rep["s"] else 0.0
         used_key = rep["s"]["max_used"] if rep["s"] else 0.0
-        fam_order.append((demote, load, load_all, known_rank, score_key, used_key, fa, fb, rep["engine"], rep))
+        fam_order.append((demote, health_bad, load, load_all, known_rank, score_key, used_key, fa, fb, rep["engine"], rep))
     fam_order.sort(key=lambda x: x[:-1])
     tiers["订阅"] = [x[-1]["engine"] for x in fam_order]
-    tiers["按量"].sort(key=lambda g: (fam_count(g)[0], fam_count(g)[1], g))
+    bad_sub_fam = {x[-1]["fam"]: x[1] for x in fam_order}
+    bad_pay = bad_in(tiers["按量"])
+    tiers["按量"].sort(key=lambda g: (1 if g in bad_pay else 0, fam_count(g)[0], fam_count(g)[1], g))
     order = ["免费", "订阅", "按量"]
     if free_failed:
         order = ["订阅", "免费", "按量"]
@@ -1223,6 +1464,11 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     hot = efficiency.get_affinity(os.path.basename(os.path.abspath(root))) if efficiency is not None and role == "作者" and not fast else {}
     he = hot.get("engine") if hot.get("engine") in strict_ok else ""
     demoted = {x[-1]["fam"]: x[0] for x in fam_order}
+
+    def health_bad_engine(g):
+        if g in bad_free or g in bad_pay:
+            return True
+        return bool(bad_sub_fam.get(places.family(g) or g, 0))
 
     def stays_hot(a, b):
         """均衡规则不要求从热的那家 a 挪到排在最前的 b 才留它（和 balance_family_engine 同一把尺）：两家都查得到额度时，a 比之多用不满 5 个百分点；
@@ -1242,14 +1488,19 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             if tied and tier == "订阅":
                 tied = demoted.get(places.family(he) or he, 0) == demoted.get(places.family(g) or g, 0)
             if tied:
+                tied = health_bad_engine(he) == health_bad_engine(g)
+            if tied:
                 tied = stays_hot(he, g)
             if tied:
                 g = he
             a, b = fam_count(g)
-            note = "{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}{}）".format(
-                g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(aff_ttl_min) if tied else "")
-            return {"engine": g, "note": note, "why": note, "stderr": msg}
-    return {"engine": "", "note": "", "why": "", "stderr": msg}
+            note = note_with_fb("{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}{}）".format(
+                g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(aff_ttl_min) if tied else ""))
+            res = {"engine": g, "note": note, "why": note, "stderr": msg}
+            if g in health_rows:
+                res["health"] = health_rows[g]
+            return res
+    return {"engine": "", "note": "", "why": note_with_fb(""), "stderr": msg}
 
 
 def quota_eta_line(engine, w, now, hist):
