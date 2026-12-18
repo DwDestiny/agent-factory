@@ -22,6 +22,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dispatch  # noqa: E402  （dispatch 只在函数里 import 这边，不成环）
+try:   # scripts/report.py：统一复盘纯函数；隔离夹具没拷它时用下面的同口径回退
+    import report as report_mod  # noqa: E402
+except ImportError:  # pragma: no cover
+    report_mod = None
 
 SAMPLE_S = 300.0
 HOUR_S = 3600.0
@@ -175,8 +179,27 @@ def collect(roots, info, now):
     return {"occ": occ, "places": places, "projects": projects, "running": running, "waiting": waiting}
 
 
+def _accept_skipped(cols):
+    """和第 6 列备注（以及老误写在第 5 列的环境失败）同一口径；短行防御性跳过。"""
+    if report_mod is not None:
+        try:
+            return report_mod.accept_skipped(cols)
+        except Exception:
+            pass
+    if not isinstance(cols, (list, tuple)) or len(cols) < 5:
+        return True
+    if cols[4] in ("环境失败", "没结论"):
+        return True
+    return len(cols) > 5 and cols[5] in ("环境失败", "没结论")
+
+
 def handoff_gaps(rows, t0, t1):
     """交接等待：作者收工（rc=0）到同一分支（br）下一步开工的秒数，按“下一步开工”落在这一小时里的算。老格式的行没有 br，算不进来。"""
+    if report_mod is not None:
+        try:
+            return report_mod.handoff_gaps(rows, t0, t1)
+        except Exception:
+            pass
     starts = []
     for d in rows:
         ts = epoch(d.get("t")) if d.get("ph") == "start" and d.get("br") else None
@@ -203,6 +226,7 @@ def aggregate(roots, t0, t1):
     """t0～t1 这一段账上发生了什么。"""
     done_w, author_s, judge_s, gaps, landed, bypass, inconclusive = [], 0.0, 0.0, [], 0, 0, 0
     first = {}
+    acc_rows = []
     for r in roots:
         rows = jsonl(os.path.join(fd_dir(r), "cost.jsonl"))
         for d in rows:
@@ -225,16 +249,29 @@ def aggregate(roots, t0, t1):
                     else:
                         bypass += 1
         for x in tsv(os.path.join(fd_dir(r), "accepts.tsv")):
+            acc_rows.append(x)
+            if _accept_skipped(x):
+                continue
             t = epoch(x[0]) if x and x[0] else None
-            if len(x) > 4 and t is not None:
-                first.setdefault(x[2], (t, x[4]))   # 每个分支只看第一次验收
+            if t is not None:
+                first.setdefault(x[2], (t, x[4]))   # 每个分支只看第一次有效验收
                 if t0 < t <= t1 and x[4] == "INCONCLUSIVE":
                     inconclusive += 1
-    recent = [v for _k, v in sorted(first.items(), key=lambda kv: kv[1][0])[-FIRST_PASS_N:]]
+    if report_mod is not None:
+        try:
+            fp = report_mod.first_pass(acc_rows, limit=FIRST_PASS_N)
+            fp_row = {"n": fp["n"], "pct": fp["pct"]}
+        except Exception:
+            fp_row = None
+    else:
+        fp_row = None
+    if fp_row is None:
+        recent = [v for _k, v in sorted(first.items(), key=lambda kv: kv[1][0])[-FIRST_PASS_N:]]
+        fp_row = {"n": len(recent), "pct": (round(100.0 * sum(1 for _t, v in recent if v == "VERIFIED") / len(recent), 1) if recent else None)}
     return {"done": {"n": len(done_w), "med_s": quantile(done_w, 0.5), "p80_s": quantile(done_w, 0.8), "sum_s": round(sum(done_w), 1)},
             "review_ratio": ratio(judge_s, author_s), "landed": landed, "bypass": bypass,
             "handoff": {"n": len(gaps), "med_s": quantile(gaps, 0.5), "p80_s": quantile(gaps, 0.8), "max_s": max(gaps) if gaps else None},
-            "first_pass": {"n": len(recent), "pct": (round(100.0 * sum(1 for _t, v in recent if v == "VERIFIED") / len(recent), 1) if recent else None)},
+            "first_pass": fp_row,
             "inconclusive": inconclusive}
 
 

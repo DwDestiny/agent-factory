@@ -39,6 +39,10 @@ import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障冷却和试用
 import quota  # noqa: E402   # scripts/quota.py：收费方式、额度和选人共用
 import wakes  # noqa: E402   # scripts/wakes.py：叫醒账和过期判断（和 pump.py 共用一处）
+try:   # scripts/report.py：统一复盘/冷却时间格式；隔离夹具没拷它时用下面的同口径兜底
+    import report as report_mod  # noqa: E402
+except ImportError:   # pragma: no cover
+    report_mod = None
 try:   # scripts/cli_ui.py：终端呈现（TTY 配色、对齐表格、截断）。老自检夹具只拷了部分脚本时退回朴素排版，不拦住调度室
     import cli_ui  # noqa: E402
 except ImportError:   # pragma: no cover
@@ -78,6 +82,36 @@ RUNNING_KEEP_S = 8 * 86400   # running.tsv 只留 8 天
 
 def fac_home():
     return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
+
+def cooldown_reason(engine):
+    """~/.config/factory/cooldown/<工人> 一行里的冷却原因（洗过控制字符）。"""
+    try:
+        with open(os.path.join(fac_home(), "cooldown", engine), encoding="utf-8", errors="replace") as f:
+            line = f.readline().strip()
+    except OSError:
+        return ""
+    parts = line.split(None, 1)
+    return placing.safe_text(parts[1], False).strip() if len(parts) > 1 else ""
+
+
+def fmt_cooldown(until, reason="", now=None):
+    """冷却恢复时刻：当天 HH:MM；跨本地日期 MM-DD HH:MM（原因）。"""
+    if report_mod is not None:
+        try:
+            return report_mod.format_cooldown(until, reason, now)
+        except Exception:
+            pass
+    nw = time.time() if now is None else now
+    try:
+        ts = float(until)
+        if time.strftime("%Y-%m-%d", time.localtime(ts)) == time.strftime("%Y-%m-%d", time.localtime(float(nw))):
+            return time.strftime("%H:%M", time.localtime(ts))
+        base = time.strftime("%m-%d %H:%M", time.localtime(ts))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    why = placing.safe_text(reason or "", False).strip()
+    return base + ("（{}）".format(why) if why else "")
 
 
 def xdg_config():
@@ -960,7 +994,7 @@ def held(root):
         try:
             with open(os.path.join(root, "_tmp", "factory", "quota-wait", name), encoding="utf-8") as fh:
                 f = fh.read().rstrip("\n").split("\t")
-            at = time.strftime("%H:%M", time.localtime(int(f[0])))
+            at = fmt_cooldown(int(f[0]), cooldown_reason(f[2]) or "额度用完", now=time.time())
             if not placing.quota_row_alive(f):
                 out.append("  等额度的 {} 没人等了（{} 到 {} 恢复，等的进程不在）：重派一次，进度在工作树里".format(clean(f[3]), clean(f[2]), at))
                 continue

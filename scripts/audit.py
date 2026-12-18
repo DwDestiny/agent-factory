@@ -5,6 +5,10 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import metrics  # noqa: E402
+try:   # scripts/report.py：统一复盘的验收行剔除口径；隔离夹具没拷它时用下面的同口径回退
+    import report as report_mod  # noqa: E402
+except ImportError:  # pragma: no cover
+    report_mod = None
 
 HOME = os.path.expanduser("~")
 C = os.environ.get("CLAUDE_CONFIG_DIR") or HOME + "/.claude"
@@ -269,11 +273,21 @@ def stats(fd):
         x["rev"] += _int0(r, 3)
         x["au"] += _int0(r, 4)
         x["byp"] += _int0(r, 5)
+    def skip_accept(r):
+        if report_mod is not None:
+            try:
+                return report_mod.accept_skipped(r)
+            except Exception:
+                pass
+        if len(r) < 5 or r[4] in ("环境失败", "没结论"):
+            return True
+        return len(r) > 5 and r[5] in ("环境失败", "没结论")
+
     first = set()
     for r in tsv(f"{fd}/accepts.tsv"):
-        if len(r) < 5 or r[4] == "环境失败":
+        if skip_accept(r) or not r[2]:
             continue
-        if r[2] not in first:          # 只看每件活的第一次验收（环境失败不算）
+        if r[2] not in first:          # 只看每件活的第一次验收（环境失败/没结论不算）
             first.add(r[2])
             x = at(r[1])
             x["acc"] += 1

@@ -208,3 +208,242 @@ printf '正文\n' > "$T/reuse.body"
 FAKE_MAIN=success TMPDIR="$T" bash "$F" land _tmp/wt-reuse 同名复用分支 "$T/reuse.body" > "$T/hrl" 2>&1; c=$?
 [ "$zrc" = 0 ] && [ "$hrc2" = 0 ] && [ "$a" = 0 ] && [ -f _tmp/factory/holds/factory-reuse ] && [ ! -e _tmp/factory/holds/archive/factory-reuse ] && [ "$b" = 0 ] && has "$(cat "$T/hrh")" 'factory-reuse：同名分支新挂的条件' && [ "$c" != 0 ] && has "$(cat "$T/hrl")" '有条件没兑现：同名分支新挂的条件' && [ -z "$(git rev-list origin/main --grep=同名复用分支)" ]
 ok "同名分支合过以后从主线新开、挂的新条件：health 不凭 landed.tsv 的老合入记录归档（仍在 holds/，archive/ 没有），--holds 可见，land 仍被这条条件拦住" $?
+
+# 12. 账本 Schema：开工行 rc=null、wall_s=0；收工行带 fail_kind（六类覆盖）与 host_cores（本机整数）；FAC_COST=v1 老格式不变
+cat > "$EN/engcost" <<'E'
+#!/usr/bin/env bash
+# 替身：按 MK/MK_RC 造各种收尾现场（$1 工作树 $2 任务书 $3 输出目录 $4 时限）
+case "${MK:-}" in
+  quota) printf '1 周额度用完\n' > "$3/cooldown"; echo x > "$3/quota-exhausted.txt" ;;
+  fault) printf '上游故障 502\n' > "$3/engine-fault.txt" ;;
+esac
+[ -n "${MK_RC:-}" ] && { echo "${MK_RC}" > "$3/rc"; exit "${MK_RC}"; }
+echo 1 > "$3/rc"; exit 1
+E
+chmod +x "$EN/engcost"
+mkjob() { mkdir -p "_tmp/factory/$1"; printf '# 记账\n资源：cpu=0.1 mem=0.1。\n' > "_tmp/factory/$1/brief.md"; }
+for j in c_ok c_worker c_quota c_fault c_timeout c_stopped c_env c_prio; do mkjob "$j"; done
+FAC_LOCAL_RUN=on MK_RC=0 bash "$F" run engcost c_ok "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_RC=1 bash "$F" run engcost c_worker "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK=quota MK_RC=1 bash "$F" run engcost c_quota "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK=fault MK_RC=1 bash "$F" run engcost c_fault "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_RC=124 bash "$F" run engcost c_timeout "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_RC=143 bash "$F" run engcost c_stopped "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_RC=75 bash "$F" run engcost c_env "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK=quota MK_RC=124 bash "$F" run engcost c_prio "$X" 60 调研 >/dev/null 2>&1
+mkjob c_v1
+FAC_COST=v1 FAC_LOCAL_RUN=on MK_RC=0 bash "$F" run engcost c_v1 "$X" 60 调研 >/dev/null 2>&1
+rm -f "$HOME/.config/factory/cooldown/engcost" 2>/dev/null
+python3 - "$PWD/_tmp/factory/cost.jsonl" <<'PYCS'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+by = {}
+for d in rows:
+    by.setdefault(d.get("job"), []).append(d)
+for j in ("c_ok", "c_worker", "c_quota", "c_fault", "c_timeout", "c_stopped", "c_env", "c_prio"):
+    st = [x for x in by.get(j, []) if x.get("ph") == "start"]
+    en = [x for x in by.get(j, []) if x.get("ph", "end") == "end"]
+    assert len(st) == 1 and len(en) == 1, (j, st, en)
+    assert st[0].get("rc") is None and st[0].get("wall_s") == 0, (j, st[0])
+    assert isinstance(en[0].get("host_cores"), int) and en[0]["host_cores"] > 0, (j, en[0].get("host_cores"))
+expect = {"c_ok": "", "c_worker": "worker", "c_quota": "quota", "c_fault": "engine_fault",
+          "c_timeout": "timeout", "c_stopped": "stopped", "c_env": "env", "c_prio": "quota"}
+for j, fk in expect.items():
+    en = [x for x in by[j] if x.get("ph", "end") == "end"][0]
+    assert en.get("fail_kind") == fk, (j, en.get("fail_kind"), fk)
+v1 = by.get("c_v1", [])
+assert len(v1) == 1 and "ph" not in v1[0] and "fail_kind" not in v1[0] and "host_cores" not in v1[0], v1
+print("COSTSCHEMAOK")
+PYCS
+r12=$?; [ "$r12" = 0 ]; ok "账本 Schema：开工行 rc=null、wall_s=0；收工行带 fail_kind（quota/engine_fault/timeout/stopped/env/worker 六类 + 优先级）与 host_cores；FAC_COST=v1 老格式不变" $?
+
+# 13. 限流/故障验收归环境失败；accepts.tsv 7 列带 job（前 5 列不变、第 6 列备注、第 7 列验收活名）
+printf '{"t":"%s","job":"x","engine":"engb","role":"作者","br":"factory-x","ver":"自检"}\n' "$(date -u +%FT%TZ)" >> _tmp/factory/tally.jsonl
+cat > "$EN/englim" <<'E'
+#!/usr/bin/env bash
+# 替身：在输出目录留下非空的限流/故障标记，没写 verdict，退出 1
+[ -n "${MKACC:-}" ] && printf '1 周额度用完\n' > "$3/$MKACC"
+echo 限流了 > "$3/stderr.txt"
+echo 1 > "$3/rc"; exit 1
+E
+chmod +x "$EN/englim"
+for j in acc_c acc_q acc_f acc_ok; do mkdir -p "_tmp/factory/$j"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$j/brief.md"; done
+FAC_AUTHOR=engb MKACC=cooldown bash "$F" accept acc_c englim "$X" 60 >/dev/null 2>&1 || :
+FAC_AUTHOR=engb MKACC=quota-exhausted.txt bash "$F" accept acc_q englim "$X" 60 >/dev/null 2>&1 || :
+FAC_AUTHOR=engb MKACC=engine-fault.txt bash "$F" accept acc_f englim "$X" 60 >/dev/null 2>&1 || :
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept acc_ok enga "$X" 60 >/dev/null 2>&1 || :
+python3 - "$PWD/_tmp/factory/accepts.tsv" <<'PYAC'
+import sys
+rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+by = {}
+for r in rows:
+    assert len(r) == 7, r
+    by[r[6]] = r
+for j, remark in (("acc_c", "环境失败"), ("acc_q", "环境失败"), ("acc_f", "环境失败")):
+    assert j in by, (j, sorted(by))
+    assert by[j][4] == "INCONCLUSIVE" and by[j][5] == remark, (j, by[j])
+assert "acc_ok" in by and by["acc_ok"][4] == "VERIFIED" and by["acc_ok"][5] == "" and by["acc_ok"][6] == "acc_ok", by.get("acc_ok")
+print("ACCEPTOK")
+PYAC
+r13=$?; [ "$r13" = 0 ]; ok "限流/额度/引擎故障的验收记环境失败（非没结论）；accepts.tsv 7 列带 job，前 5 列与第 6 列备注不变" $?
+
+# 14. 剔除环境失败/没结论后的 first_pass 与 fac stats 准确值；短行防御性跳过
+NOWISO="$(date -u +%FT%TZ)"
+{ printf '%s\tvt\tvtA\tenga\tNOT_VERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtA\tenga\tVERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtB\tenga\tVERIFIED\t环境失败\n' "$NOWISO"
+  printf '%s\tvt\tvtB\tenga\tVERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtC\tenga\tVERIFIED\t没结论\n' "$NOWISO"
+  printf '%s\tvt\tvtC\tenga\tNOT_VERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtD\tenga\t环境失败\n' "$NOWISO"
+  printf '%s\tvt\tvtD\tenga\tVERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtE\tenga\tVERIFIED\t\tvtE-验收\n' "$NOWISO"
+  printf '%s\tvt\tvtF\tenga\tVERIFIED\t没结论\tvtF-验收\n' "$NOWISO"
+  printf '%s\tvt\tvtF\tenga\tVERIFIED\t\tvtF-验收\n' "$NOWISO"
+  printf '坏行没有制表符\n'
+} >> _tmp/factory/accepts.tsv
+so="$(bash "$F" stats 2>&1)"; sr=$?
+ok14=0
+[ "$sr" = 0 ] && has "$so" '100%(1/1)' && printf '%s\n' "$so" | awk -F'\t' '$1=="vt" && $8=="66%(4/6)"{f=1} END{exit !f}' && ok14=1
+FPT="$T/fptest"; mkdir -p "$FPT/_tmp/factory"
+cp _tmp/factory/accepts.tsv "$FPT/_tmp/factory/accepts.tsv"
+printf '{"t":"%s","job":"x","engine":"enga","role":"作者","wall_s":1,"rc":0}\n' "$NOWISO" > "$FPT/_tmp/factory/cost.jsonl"
+# 隔离副本带着第 13 步的 4 条验收行（3 条环境失败被剔除 + 1 条 VERIFIED），和 vt 的 6 件合起来 7 件 5 过
+python3 - "$FPT" "$H" <<'PYFP2'
+import os, sys, time
+root, H = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import report, metrics
+rows = report.read_accept_rows(root)
+fp = report.first_pass(rows)
+assert fp == {"n": 7, "passed": 5, "pct": 71.4}, fp
+agg = metrics.aggregate([root], 0, time.time() + 60)
+assert agg["first_pass"] == {"n": 7, "pct": 71.4}, agg["first_pass"]
+assert report.accept_skipped(["坏行"]) and report.accept_skipped(["t", "v", "br", "e"]) and report.accept_skipped(["t", "v", "br", "e", "环境失败"])
+print("FPOK")
+PYFP2
+r14=$?; [ "$ok14" = 1 ] && [ "$r14" = 0 ]; ok "剔除环境失败/没结论后的 first_pass（report::first_pass、metrics::aggregate 同口径）与 fac stats 准确值；短行/旧误写第 5 列防御性跳过" $?
+
+# 15. 跨轮 handover.md 不污染下一轮 fail_kind：上一轮留下的 handover.md（- 怎么停的：cutoff）新一轮开工前归档进 old/，本轮 rc=1 普通失败照记 worker；
+#     本轮自己写的 cutoff/stopped 交接清单照旧记 timeout/stopped
+#     （负向核对：stash_old 不归档 handover.md，第一段红；cost_fail_kind 不看本轮 handover，后两条红）
+cat > "$EN/engho" <<'E'
+#!/usr/bin/env bash
+mkdir -p "$3"
+[ -n "${HO_WHY:-}" ] && printf '# 交接清单\n\n- 怎么停的：%s\n' "$HO_WHY" > "$3/handover.md"
+echo "${HO_RC:-1}" > "$3/rc"; exit "${HO_RC:-1}"
+E
+chmod +x "$EN/engho"
+for j in c_ho c_ho_stop c_ho_cut; do mkjob "$j"; done
+mkdir -p "_tmp/factory/c_ho/out-engcost"
+printf '# 交接清单\n\n- 怎么停的：cutoff\n' > "_tmp/factory/c_ho/out-engcost/handover.md"
+FAC_LOCAL_RUN=on MK_RC=1 bash "$F" run engcost c_ho "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on HO_WHY=stopped bash "$F" run engho c_ho_stop "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on HO_WHY=cutoff bash "$F" run engho c_ho_cut "$X" 60 调研 >/dev/null 2>&1
+python3 - "$PWD/_tmp/factory/cost.jsonl" <<'PYHO'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+by = {}
+for d in rows:
+    if d.get("job") in ("c_ho", "c_ho_stop", "c_ho_cut") and d.get("ph", "end") == "end":
+        by.setdefault(d["job"], []).append(d)
+expect = {"c_ho": "worker", "c_ho_stop": "stopped", "c_ho_cut": "timeout"}
+for j, fk in expect.items():
+    assert len(by.get(j, [])) == 1 and by[j][0].get("fail_kind") == fk, (j, by.get(j))
+print("HOFKOK")
+PYHO
+r15a=$?
+old_ho="$(find "$PWD/_tmp/factory/c_ho/out-engcost/old" -type f -name handover.md 2>/dev/null | head -1)"
+[ -n "$old_ho" ] && [ ! -e "$PWD/_tmp/factory/c_ho/out-engcost/handover.md" ] && [ "$r15a" = 0 ]; r15=$?
+ok "跨轮 handover.md：上一轮留下的 cutoff 交接清单新一轮开工前归档 old/，本轮普通失败 rc=1 记 worker；本轮自己写出的 stopped/cutoff 照旧记 stopped/timeout" $r15
+
+# 16. fac health 冷却展示：跨本地日期（+3 天）用 MM-DD HH:MM 且保留原因；当天（+30 分）保持 HH:MM 且保留原因
+#     （负向核对：IFS= read 不拆原因，原因只剩“额度用完”；跨天仍用 +%H:%M，跨天用例红）
+python3 - "$HOME/.config/factory/cooldown" "$T/coolmeta.json" <<'PYCF'
+import json, os, sys, time
+cd, meta = sys.argv[1], sys.argv[2]
+os.makedirs(cd, exist_ok=True)
+now = int(time.time())
+cross = now + 3 * 86400 + 300
+day_end = time.mktime(time.localtime(now)[:3] + (23, 59, 59, 0, 0, -1))
+same_delta = 1800 if day_end - now >= 1805 else max(1, int(day_end - now) - 1)
+same = now + same_delta
+open(os.path.join(cd, "enga"), "w").write("%d 周额度用完\n" % cross)
+open(os.path.join(cd, "engb"), "w").write("%d 五小时 额度\n" % same)
+def exp(t):
+    if time.strftime("%Y-%m-%d", time.localtime(t)) == time.strftime("%Y-%m-%d", time.localtime(now)):
+        return time.strftime("%H:%M", time.localtime(t))
+    return time.strftime("%m-%d %H:%M", time.localtime(t))
+json.dump({"cross": int(cross), "same": int(same), "cross_exp": exp(cross), "same_exp": exp(same),
+           "same_day": time.strftime("%Y-%m-%d", time.localtime(same)) == time.strftime("%Y-%m-%d", time.localtime(now))},
+          open(meta, "w"), ensure_ascii=False)
+PYCF
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health > "$T/hcool" 2>&1; hcr=$?
+python3 - "$T/coolmeta.json" "$T/hcool" <<'PYCL'
+import json, sys
+meta = json.load(open(sys.argv[1], encoding="utf-8"))
+out = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+assert "额度用完：enga，到 %s 恢复（周额度用完）" % meta["cross_exp"] in out, out
+assert "额度用完：engb，到 %s 恢复（五小时 额度）" % meta["same_exp"] in out, out
+if meta["same_day"]:
+    assert len(meta["same_exp"]) == 5 and "-" not in meta["same_exp"], meta
+else:
+    assert meta["same_exp"].count("-") == 2, meta
+print("COOLOK")
+PYCL
+r16a=$?; rm -f "$HOME/.config/factory/cooldown/enga" "$HOME/.config/factory/cooldown/engb"
+[ "$hcr" = 0 ] && [ "$r16a" = 0 ]; r16=$?
+ok "fac health 冷却展示：跨天（+3 天）用 MM-DD HH:MM 且保留原因，当天（+30 分）保持 HH:MM 且保留原因" $r16
+
+# 17. macOS 现场：本机包装在 /sys/fs/cgroup 不存在时把 $out/cpu_s 写成 0 字节；工人也可能留下非数字垃圾。
+#     append_cost 必须把空/垃圾记成 JSON null，cost.jsonl 每行都合法，正常整数仍写数字
+#     （负向核对：append_cost 不改，0 字节/垃圾会写出 "cpu_s":, / "cpu_s":abc，json.loads 失败）
+cat > "$EN/engcpu" <<'E'
+#!/usr/bin/env bash
+# 替身：按 MK_CPU 造 cpu_s 现场（$1 工作树 $2 任务书 $3 输出目录 $4 时限）
+mkdir -p "$1/_tmp/bin"
+case "${MK_CPU:-empty}" in
+  empty) printf '#!/bin/sh\nexit 0\n' > "$1/_tmp/bin/awk" ;;
+  dot) printf '#!/bin/sh\nprintf "."\n' > "$1/_tmp/bin/awk" ;;
+  junk) printf '#!/bin/sh\nprintf "abc"\n' > "$1/_tmp/bin/awk" ;;
+  good) printf '#!/bin/sh\nprintf "12"\n' > "$1/_tmp/bin/awk" ;;
+esac
+chmod +x "$1/_tmp/bin/awk"
+case "${MK_CPU:-empty}" in
+  empty) : > "$3/cpu_s" ;;
+  dot) printf '.' > "$3/cpu_s" ;;
+  junk) printf 'abc' > "$3/cpu_s" ;;
+  good) printf '12' > "$3/cpu_s" ;;
+esac
+echo 0 > "$3/rc"; exit 0
+E
+chmod +x "$EN/engcpu"
+for j in c_cpu0 c_cpudot c_cpujunk c_cpu12; do mkjob "$j"; done
+FAC_LOCAL_RUN=on MK_CPU=empty bash "$F" run engcpu c_cpu0 "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_CPU=dot bash "$F" run engcpu c_cpudot "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_CPU=junk bash "$F" run engcpu c_cpujunk "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_CPU=good bash "$F" run engcpu c_cpu12 "$X" 60 调研 >/dev/null 2>&1
+rm -f "$X/_tmp/bin/awk"
+python3 - "$PWD/_tmp/factory/cost.jsonl" <<'PYCPU'
+import json, sys
+rows = []
+for i, l in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    if not l.strip(): continue
+    try:
+        rows.append(json.loads(l))
+    except Exception as e:
+        raise AssertionError("cost.jsonl 第 %d 行不是合法 JSON：%s：%s" % (i, e, l[:200]))
+by = {}
+for d in rows:
+    if d.get("job") in ("c_cpu0", "c_cpudot", "c_cpujunk", "c_cpu12"):
+        by.setdefault(d["job"], []).append(d)
+for j in ("c_cpu0", "c_cpudot", "c_cpujunk"):
+    en = [x for x in by.get(j, []) if x.get("ph", "end") == "end"]
+    assert len(en) == 1, (j, en)
+    assert en[0].get("cpu_s") is None, (j, en[0])
+en = [x for x in by.get("c_cpu12", []) if x.get("ph", "end") == "end"]
+assert len(en) == 1 and en[0].get("cpu_s") == 12, en
+print("CPUSAFEOK")
+PYCPU
+r17=$?; [ "$r17" = 0 ]
+ok "cpu_s 为 0 字节/./非数字垃圾时 cost.jsonl 每行仍合法 JSON 且 cpu_s=null；正常整数 12 仍原样写数字 12（macOS 现场回归）" $r17

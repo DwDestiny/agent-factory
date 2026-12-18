@@ -33,6 +33,7 @@ selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
 types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
+report) exec python3 "$HERE/report.py" "${@:2}";;   # 一键复盘：scripts/report.py（默认当前项目近 7 天；--all/--project/--json/--root）
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
 hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
 ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增子命令不用改这里
@@ -125,7 +126,7 @@ fam() { local cur="${1:-}" next path=" " tier=0 x min cyc seen
     echo "$cur"; return 0
   done; }
 # 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；工人故障也按家写进同一套（scripts/enginefault.py）；过了点自动失效
-cooling_file() { local t w; t="$(read_uint "$CFG/cooldown/$1")" || return 1; IFS= read -r _ w < "$CFG/cooldown/$1" 2>/dev/null || w=""; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_epoch "$t" +%H:%M) 恢复（$(printf '%s' "${w:-额度用完}" | safe_text)）"; }
+cooling_file() { local t w; t="$(read_uint "$CFG/cooldown/$1")" || return 1; w=""; IFS=$' \t' read -r _ w < "$CFG/cooldown/$1" 2>/dev/null || :; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_when "$t") 恢复（$(printf '%s' "${w:-额度用完}" | safe_text)）"; }
 cooling() { cooling_file "$1" && return 0; local f; f="$(fam "$1")"; [ -n "$f" ] && [ "$f" != "$1" ] && python3 "$HERE/enginefault.py" fault-cooling "$f" 2>/dev/null; }
 enginetrial() { python3 "$HERE/enginefault.py" trial-active "$1" >/dev/null 2>&1; }
 # 额度快用完：最近一次限流（启动脚本留下的 ratelimit.txt，哪怕这次最后做完了）或这轮没写恢复时间就退的 quota-exhausted，记在 near-limit/<工人>，一段时间内先给别家
@@ -818,8 +819,8 @@ sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，�
   [ ! -e "$fd/cost.jsonl" ] || printf '  费用记录 %s\n' "$fd/cost.jsonl"
   [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
 }
-stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson usage.json trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || [ -e "$o/handover.md" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson usage.json trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json handover.md; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -1111,11 +1112,82 @@ mtime() { if [ "$_GNU_STAT" = 1 ]; then stat -c %Y "$1" 2>/dev/null; else stat -
 stat_ms() { if [ "$_GNU_STAT" = 1 ]; then xargs -0 stat -c '%n %Y %s'; else xargs -0 stat -f '%N %m %z'; fi; }
 stat_s() { if [ "$_GNU_STAT" = 1 ]; then xargs -0 stat -c '%n %s'; else xargs -0 stat -f '%N %z'; fi; }
 fmt_epoch() { date -d "@$1" "$2" 2>/dev/null || date -r "$1" "$2"; }
+# 恢复时刻和 scripts/report.py、board.py 的 format_cooldown 同口径：当天只写 HH:MM，跨本地日期写 MM-DD HH:MM
+fmt_when() { local d; d="$(fmt_epoch "$1" +%F)"; if [ "$d" = "$(date +%F)" ]; then fmt_epoch "$1" +%H:%M; else fmt_epoch "$1" '+%m-%d %H:%M'; fi; }
 day_ago_utc() { date -u -d '1 day ago' +%FT%TZ 2>/dev/null || date -u -v-1d +%FT%TZ; }
 # 宿主机收走的 CPU 占几成（steal）。突发型云机器额度用完会过五成，这时本机看着空、其实跑不动；派工准入也把它算作占用
 steal_pct() { [ -r /proc/stat ] || { echo 0; return; }; local a b; a=$(awk '/^cpu /{print $9, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat); sleep 1; b=$(awk '/^cpu /{print $9, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat)
   awk -v a="$a" -v b="$b" 'BEGIN{split(a,x," ");split(b,y," "); t=y[2]-x[2]; printf "%d", (t>0 ? 100*(y[1]-x[1])/t : 0)}'; }
 ncpu() { nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1; }
+# 收工行的结构化失败类别：成功写空；失败按 quota > engine_fault > timeout > stopped > env > worker 认
+cost_fail_kind() { local rc="${1:-}" out="${2:-}" hw=""
+  if [ "$rc" = 0 ]; then echo ""; return 0; fi
+  if [ -e "$out/cooldown" ] || [ -e "$out/quota-exhausted.txt" ]; then echo quota; return 0; fi
+  if [ -e "$out/engine-fault.txt" ]; then echo engine_fault; return 0; fi
+  if [ -f "$out/handover.md" ]; then hw="$(sed -n 's/^- 怎么停的：//p' "$out/handover.md" 2>/dev/null | head -1)"; fi
+  if [ "$rc" = 124 ] || [ "$hw" = cutoff ]; then echo timeout; return 0; fi
+  if [ "$rc" = 129 ] || [ "$rc" = 130 ] || [ "$rc" = 143 ] || [ "$hw" = stopped ]; then echo stopped; return 0; fi
+  if [ -e "$out/envfail" ] || [ -e "$out/not-sent" ] || [ "$rc" = 75 ]; then echo env; return 0; fi
+  echo worker
+}
+# 执行机器核数：本机读 ncpu；远程读探测缓存 facts.cpu（或验收负载里的核数），读不到写 null
+cost_host_cores() { local hc=""
+  if [ "${place_type:-}" = local ]; then hc="$(ncpu 2>/dev/null)"
+  else hc="$(python3 - "$CFG/probe" "${place_name:-}" "${place_conn:-}" "${place_type:-}" "${out:-}" <<'PYHC' 2>/dev/null
+import json, os, sys
+probe, name, conn, typ, out = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+def val(x):
+    try:
+        v = float(x)
+        return int(v) if v > 0 and v == int(v) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+def from_file(path):
+    try:
+        d = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    facts = d.get("facts")
+    if not isinstance(facts, dict):
+        facts = {}
+        for part in ("static", "dynamic"):
+            if isinstance(d.get(part), dict):
+                facts.update(d[part])
+    return val(facts.get("cpu"))
+names = []
+for n in (name, "本机", "local", name.replace("/", "_")):
+    if n and n not in names:
+        names.append(n)
+keys = []
+for n in names:
+    key = n.replace("/", "_")
+    keys.append(key)
+    if typ and typ not in ("local", "host", "shared"):
+        keys.append(key + "__" + typ)
+        if conn:
+            keys.append(key + "__" + typ + "__" + "".join(ch if (ch.isalnum() or ch in "_.-") else "_" for ch in conn))
+for key in keys:
+    got = from_file(os.path.join(probe, key))
+    if got:
+        print(got); sys.exit(0)
+try:
+    with open(os.path.join(out, "load.txt"), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) >= 5 and cols[4].strip().isdigit():
+                n = int(cols[4].strip())
+                if n > 0:
+                    print(n); sys.exit(0)
+except OSError:
+    pass
+print("null")
+PYHC
+)"
+  fi
+  case "$hc" in ''|*[!0-9]*) echo null;; *) echo "$hc";; esac
+}
 loadavg() { if [ -r /proc/loadavg ]; then cut -d' ' -f1-3 /proc/loadavg; else sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1,$2,$3}'; fi; }
 mem_gb() {
   if [ -r /proc/meminfo ]; then awk '/MemTotal/{t=$2/1048576}/MemAvailable/{a=$2/1048576}END{printf "%.1f %.1f",t,a}' /proc/meminfo
@@ -1737,11 +1809,20 @@ PY
   cbr="$(brkey "$wt" "$job")"; cty="$(sed -n 's/^类型：[[:space:]]*//p' "$b" 2>/dev/null | head -1 | tr -d '"\\' | sed 's/[[:space:]]*$//')"; cbt="${FAC_BATCH_ID:-$(sed -n 's/^批次：[[:space:]]*//p' "$b" 2>/dev/null | head -1 | tr -d '"\\' | sed 's/[[:space:]]*$//')}"
   cost_done() { local n; if [ "${FAC_COST:-}" = v1 ]; then [ "$(cost_lines)" != "$c0" ]; return; fi
     n="$(grep -cF "\"round\":\"$tok\",\"ph\":\"end\"" "$FD/cost.jsonl" 2>/dev/null)" || :; [ "${n:-0}" != 0 ]; }
-  append_cost() { local ph="${1:-end}" w
+  append_cost() { local ph="${1:-end}" w fk="" hc="null" cs
+    # cpu_s 可能是 0 字节（macOS 没有 /sys/fs/cgroup，包装里 awk 的重定向仍会建出空文件）：空或不是数字都记 null，不写坏 cost.jsonl 的 JSON
+    cs="$(cat "$out/cpu_s" 2>/dev/null | tr -d '[:space:]')"
+    case "$cs" in ''|*[!0-9.]*|.*|*.) cs=null;; esac
+    case "$cs" in *.*.*) cs=null;; esac
     if [ "${FAC_COST:-}" = v1 ]; then [ "$ph" = end ] || return 0
-      printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; return 0; fi
-    [ "$ph" = start ] && w=0 || w=$(( $(date +%s)-t0 ))
-    printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s","round":"%s","ph":"%s","br":"%s","type":"%s","batch":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" "$w" "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" "$tok" "$ph" "${cbr//\"/}" "$cty" "$cbt" >> "$FD/cost.jsonl"; }
+      printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$cs" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; return 0; fi
+    if [ "$ph" = start ]; then
+      printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":0,"cpu_s":%s,"queued_s":%s,"rc":null,"ver":"%s","round":"%s","ph":"start","br":"%s","type":"%s","batch":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" "$cs" "${waited:-0}" "$VER" "$tok" "${cbr//\"/}" "$cty" "$cbt" >> "$FD/cost.jsonl"; return 0; fi
+    w=$(( $(date +%s)-t0 ))
+    fk="$(cost_fail_kind "$rc" "$out")"
+    hc="$(cost_host_cores)"
+    case "$hc" in ''|*[!0-9]*) hc=null;; esac
+    printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s","round":"%s","ph":"%s","br":"%s","type":"%s","batch":"%s","fail_kind":"%s","host_cores":%s}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" "$w" "$cs" "${waited:-0}" "$rc" "$VER" "$tok" "$ph" "${cbr//\"/}" "$cty" "$cbt" "$fk" "$hc" >> "$FD/cost.jsonl"; }
   fac_stage=""; FAC_STAGE=""
   # 驱动走七个动作。host/shared 的 ~/.config/factory/ext/remote.sh 同名文件优先，给本机还没搬完的临时接法留口。
   # 仓库不认识的场所类型由本机插件接（ext/places/<类型>/，placing.py 选场所时给出用谁驱动）：插件自带 driver 就调它；
@@ -2054,7 +2135,7 @@ PYM
   if [ -e "$out/ratelimit.txt" ] || [ -e "$out/quota-exhausted.txt" ]; then   # 最近一次限流（中途限流后做完也算）：新活先给别家，不等彻底用完
     mkdir -p "$CFG/near-limit" && printf '%s %s\n' "$(date +%s)" "最近一次限流" > "$CFG/near-limit/$eng" 2>/dev/null || :; fi
   cu=""; cw=""
-  if [ -f "$out/cooldown" ]; then cu="$(read_uint "$out/cooldown")" || cu=""; IFS= read -r _ cw < "$out/cooldown" 2>/dev/null || cw=""; fi
+  if [ -f "$out/cooldown" ]; then cu="$(read_uint "$out/cooldown")" || cu=""; cw=""; IFS=$' \t' read -r _ cw < "$out/cooldown" 2>/dev/null || :; fi
   if [ $rc -ne 0 ] && [ -n "$cu" ] && [ "$cu" -gt "$(date +%s)" ] && [ "$cu" -lt $(( $(date +%s) + 691200 )) ]; then   # 最多记 8 天，写错了也不会永远不派
     mkdir -p "$CFG/cooldown" && printf '%s %s\n' "$cu" "$cw" > "$CFG/cooldown/$eng"
     if [ -z "$keep_lease" ]; then   # 远程没收干净的不自动接，占用也不放：照恢复命令先收回来，再派同名活也会先自动拉
@@ -2544,6 +2625,16 @@ EOFTRI
     if [ "$form_status" = ENV ] && [ "$form_valid" = true ]; then env="环境失败"; envwhy="结果表结论 ENV"; fi
   fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
+  # 限流/额度用完/工人故障：输出目录里有非空的 cooldown、quota-exhausted.txt、engine-fault.txt，验收没出 VERIFIED 且还没记环境失败时，
+  # 归环境失败（不算一轮没过），不让限流/故障污染有效验收轮次和一次过率（比后面落在“没结论”更准）
+  if [ -z "$env" ] && [ "$v" != "VERIFIED" ]; then
+    _mout="$FD/$job/out-$eng"
+    for _mf in cooldown quota-exhausted.txt engine-fault.txt; do
+      if [ -s "$_mout/$_mf" ] || { [ -n "${o:-}" ] && [ -s "$o/$_mf" ]; }; then
+        env="环境失败"; envwhy="输出目录有非空的 ${_mf}（限流/额度用完或工人故障）；这一轮不算一轮没过，修好环境重跑"; break
+      fi
+    done
+  fi
   if [ -z "$env" ] && [ "$v" != "VERIFIED" ] && { [ -n "$stopwhy" ] || [ "$v" = "INCONCLUSIVE" ]; }; then
     env="没结论"; envwhy="${envwhy:-${stopwhy:-$why}}"; [ -n "$envwhy" ] || envwhy="没写出能认的结论"
   fi
@@ -2554,7 +2645,7 @@ EOFTRI
     for _a in $au; do python3 "$HERE/quota.py" mark-free-fail --root "$ROOT" --thing "$athing" --engine "$_a" >/dev/null 2>&1 || :; done
   fi
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
-  printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:+	$env}" >> "$FD/accepts.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:-}" "$job" >> "$FD/accepts.tsv"
   # 旧 verdict/verdict.txt 路也把最终判定写回结果表并标 source=prose；结构表那一路不重写，保留主控复核出来的 errors/mismatches
   if [ "$form_src" != form ]; then
     case "$v" in VERIFIED) pv=YES;; NOT_VERIFIED) pv=NO;; *) pv=判不了;; esac
@@ -2946,7 +3037,7 @@ health)
   for g in $(engines); do cw="$(cooling "$g")" && ui_emit res yellow "额度用完：${g}，${cw}。新活先派别家"; done
   for q in "$FD"/quota-wait/*; do [ -f "$q" ] || continue; IFS=$'\t' read -r qt qp qe qj qw qm qr _ <<<"$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$q")"; [ -e "$qw/.git" ] || { rm -f "$q"; continue; }
     qt="$(read_uint --text "${qt:-}")" || qt=""
-    if [ -n "$qt" ] && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; sys.exit(0 if placing.quota_row_alive(open(sys.argv[2], encoding="utf-8").read().rstrip("\n").split("\t")) else 1)' "$HERE" "$q" 2>/dev/null; then ui_emit run yellow "等额度：${qj}（${qe}，${qr}），到 $(fmt_epoch "$qt" +%H:%M) 自动接着跑"
+    if [ -n "$qt" ] && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; sys.exit(0 if placing.quota_row_alive(open(sys.argv[2], encoding="utf-8").read().rstrip("\n").split("\t")) else 1)' "$HERE" "$q" 2>/dev/null; then ui_emit run yellow "等额度：${qj}（${qe}，${qr}），到 $(fmt_when "$qt") 自动接着跑"
     else ui_emit bad red "【要处理】等额度的 ${qj}（${qe}）没人等着了，接着派：fac add ${qj}（进度在 ${qw}）"; bad=1; fi; done
   # 保留着的占用：默认一行一条，完整恢复命令只在 --full 里给；只列，不改退出码
   held_list
