@@ -1606,9 +1606,9 @@ printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$EN/famb3"
 chmod +x "$EN/fam1" "$EN/fam2" "$EN/famb3"
 mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+900 )) 额度用完" > "$CF/cooldown/fam1"
 printf '角色：验收\n改动作者：fam1\n\n# 验\n' > "$T/sf26brief.md"
-a26="$(FAC_ENGINES='fam1 fam2' python3 "$H/quota.py" alt --root "$PWD" --role 作者 --engine fam1 2>/dev/null)"; a=$?
-j26="$(FAC_ENGINES='fam1 fam2 famb3' python3 "$H/quota.py" alt --root "$PWD" --role 验收 --engine fam1 --brief "$T/sf26brief.md" 2>/dev/null)"; b=$?
-j26s="$(FAC_ENGINES='fam1 fam2' python3 "$H/quota.py" alt --root "$PWD" --role 验收 --engine fam1 --brief "$T/sf26brief.md" 2>/dev/null)"; c=$?
+a26="$(FAC_ENGINES='fam1 fam2' python3 "$H/scripts/quota.py" alt --root "$PWD" --role 作者 --engine fam1 2>/dev/null)"; a=$?
+j26="$(FAC_ENGINES='fam1 fam2 famb3' python3 "$H/scripts/quota.py" alt --root "$PWD" --role 验收 --engine fam1 --brief "$T/sf26brief.md" 2>/dev/null)"; b=$?
+j26s="$(FAC_ENGINES='fam1 fam2' python3 "$H/scripts/quota.py" alt --root "$PWD" --role 验收 --engine fam1 --brief "$T/sf26brief.md" 2>/dev/null)"; c=$?
 rm -f "$CF/cooldown/fam1" "$EN/fam1" "$EN/fam2" "$EN/famb3"
 [ "$a26" = fam2 ] && [ "$a" = 0 ] && [ "$j26" = famb3 ] && [ "$b" = 0 ] && [ "$j26s" = fam2 ] && [ "$c" = 0 ]; r=$?
 [ "$r" = 0 ] || echo "--26 a26=${a26} j26=${j26} j26s=${j26s} rc=${a}${b}${c}--"
