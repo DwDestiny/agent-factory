@@ -1530,6 +1530,114 @@ fi
 [ "$r_py5" = 0 ] && [ "$F5_RC" = 0 ]
 ok "F5 静态 --out 三个窗口都预计算 compare_prev（与 /api/data?days=1|7|30&compare=prev 100% 一致，按项目也一致）；选 ?days=1 或 ?days=30 勾上期对比显示前 1 天/前 30 天对照（负向：只算 7d 导致上期为空就红）" $?
 
+# 返工 F2 回归：静态 --out 为每个有版本记录的项目生成 project_version_compares[proj]["vA..vB"]（本项目数据，与 /api/data?project=proj&compare=vA..vB 100% 同源）；
+# 双项目 alpha/beta 各含 v1/v2，验证两个项目各自对比不串项目；浏览器实测 ?days=7&project=alpha&compare=v1..v2 对比面板渲染真实对照而不是占位文案
+F2V="$T/f2ver"; mkdir -p "$F2V"
+python3 - "$H" "$T" "$F2V" "$ANCHOR" <<'PYF2V'
+import json, os, sys, time
+H, T, F2V, now = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+cf = os.path.join(F2V, "cf")
+os.makedirs(os.path.join(cf, "dispatch"), exist_ok=True)
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+roots = []
+for name, counts in (("alpha", (5, 6)), ("beta", (2, 3))):
+    root = os.path.join(F2V, name); roots.append(root)
+    fd = os.path.join(root, "_tmp", "factory"); os.makedirs(fd, exist_ok=True)
+    with open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8") as f:
+        for vi, ver in enumerate(("v1", "v2")):
+            for i in range(counts[vi]):
+                f.write(json.dumps({"t": iso(now - 3600 + vi * 600 + i), "job": "%s-%s-%d" % (name, ver, i),
+                                    "engine": "enga", "role": "作者", "wall_s": 10 + i * 5, "rc": 0, "ver": ver},
+                                   ensure_ascii=False) + "\n")
+    with open(os.path.join(fd, "landed.tsv"), "w", encoding="utf-8") as f:
+        if name == "alpha":
+            f.write("%s\tv1\tfactory-alpha-v1-0\n%s\tv2\tfactory-alpha-v2-0\n%s\tv2\tfactory-alpha-v2-1\n" %
+                    (iso(now - 3000), iso(now - 2000), iso(now - 1900)))
+        else:
+            f.write("%s\tv1\tfactory-beta-v1-0\n%s\tv2\tfactory-beta-v2-0\n" %
+                    (iso(now - 3000), iso(now - 2000)))
+with open(os.path.join(cf, "dispatch", "projects"), "w", encoding="utf-8") as f:
+    f.write("\n".join(roots) + "\n")
+PYF2V
+F2CF="$F2V/cf"
+FAC_HOME="$F2CF" "$F" board --out "$T/f2ver-static.html" > "$T/f2ver-out.txt" 2> "$T/f2ver.err"; r_f2v=$?
+python3 - "$H" "$T" "$F2CF" <<'PYF2VC'
+import http.client, json, os, re, sys, threading
+H, T, cf = sys.argv[1], sys.argv[2], sys.argv[3]
+os.environ["FAC_HOME"] = cf
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board
+html = open(os.path.join(T, "f2ver-static.html"), encoding="utf-8").read()
+m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', html, re.S)
+assert m, "静态页没有 board-data"
+bd = json.loads(m.group(1))
+assert "project_version_compares" in bd, "静态载荷缺 project_version_compares"
+pvc = bd.get("project_version_compares") or {}
+assert "alpha" in pvc and "beta" in pvc, sorted(pvc)
+assert "v1..v2" in (pvc.get("alpha") or {}), sorted((pvc.get("alpha") or {}).keys())
+assert "v1..v2" in (pvc.get("beta") or {}), sorted((pvc.get("beta") or {}).keys())
+srv = board.make_server(0, None)
+port = srv.server_address[1]
+th = threading.Thread(target=srv.serve_forever, daemon=True)
+th.start()
+try:
+    def get_api(proj):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request("GET", "/api/data?project=%s&compare=v1..v2" % proj)
+        r = c.getresponse(); body = r.read(); c.close()
+        assert r.status == 200, (proj, r.status)
+        return json.loads(body.decode("utf-8"))
+    for proj in ("alpha", "beta"):
+        api = get_api(proj)
+        assert isinstance(api.get("compare"), dict), (proj, api.get("compare"))
+        assert pvc[proj]["v1..v2"] == api["compare"], ("静态 project_version_compares 与 /api/data 不一致", proj)
+    a = pvc["alpha"]["v1..v2"]; b = pvc["beta"]["v1..v2"]
+    assert (a["baseline"]["total"], a["target"]["total"]) == (5, 6), (a["baseline"]["total"], a["target"]["total"])
+    assert (b["baseline"]["total"], b["target"]["total"]) == (2, 3), (b["baseline"]["total"], b["target"]["total"])
+    assert (a["baseline"]["merged"], a["target"]["merged"]) == (1, 2), (a["baseline"]["merged"], a["target"]["merged"])
+    assert a != b, "双项目对比结果一样，可能混进了别的项目"
+finally:
+    srv.shutdown(); srv.server_close()
+print("F2V_PAYLOAD_OK")
+PYF2VC
+r_f2p=$?
+cat > "$T/f2ver_check.py" <<'PYF2VR'
+import html as H, json, re, sys
+raw = open(sys.argv[1], encoding="utf-8").read().strip()
+if raw.startswith("{"):
+    panel = json.loads(raw).get("compare") or ""
+    if not panel:
+        full = json.loads(raw).get("full") or ""
+        m = re.search(r'<section id="compare-panel"[^>]*>(.*?)</section>', full, re.S)
+        panel = m.group(1) if m else ""
+else:
+    dom = raw.split("<script", 1)[0]
+    m = re.search(r'<section id="compare-panel"[^>]*>(.*?)</section>', dom, re.S)
+    panel = m.group(1) if m else ""
+assert panel, "对比面板没有内容"
+txt = H.unescape(re.sub(r"<[^>]+>", " ", panel))
+txt = " ".join(txt.split())
+assert "选择基线与目标版本后显示对照" not in txt, "对比面板仍是占位文案"
+assert "基线 v1" in txt and "目标 v2" in txt, txt[:300]
+assert "1 → 2（+1）" in txt, ("对比面板没渲染 alpha 自己的真实合并数", txt[:400])
+assert "版本对比" in txt and "合并吞吐" in txt, txt[:300]
+print("F2V_RENDER_OK")
+PYF2VR
+F2V_CHROME="$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)"
+r_f2b=1
+if [ "$r_f2p" = 0 ] && [ -n "$F2V_CHROME" ]; then
+  "$F2V_CHROME" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=5000 --dump-dom "file://$T/f2ver-static.html?days=7&project=alpha&compare=v1..v2" > "$T/f2ver-dom.html" 2> "$T/f2ver-dom.err"
+  r_c=$?
+  if [ "$r_c" = 0 ] && python3 "$T/f2ver_check.py" "$T/f2ver-dom.html" > "$T/f2ver-dom.out" 2>&1; then r_f2b=0; fi
+  [ "$r_f2b" = 0 ] || cat "$T/f2ver-dom.out" 2>/dev/null
+elif [ "$r_f2p" = 0 ] && command -v node >/dev/null 2>&1; then
+  node "$T/f1_node.cjs" "$T/f2ver-static.html" "?days=7&project=alpha&compare=v1..v2" > "$T/f2ver-node.json" 2> "$T/f2ver-node.err"; r_n=$?
+  if [ "$r_n" = 0 ] && python3 "$T/f2ver_check.py" "$T/f2ver-node.json" > "$T/f2ver-node.out" 2>&1; then r_f2b=0; fi
+  [ "$r_f2b" = 0 ] || cat "$T/f2ver-node.out" "$T/f2ver-node.err" 2>/dev/null
+fi
+[ "$r_f2v" = 0 ] && [ "$r_f2p" = 0 ] && [ "$r_f2b" = 0 ]
+ok "返工 F2 回归：静态 --out 为双项目 alpha/beta 各含 v1/v2 生成 project_version_compares，两个项目 v1..v2 与 /api/data?project=p&compare=v1..v2 100% 一致且不互相混；浏览器打开 ?days=7&project=alpha&compare=v1..v2 对比面板渲染真实对照（1 → 2）不再是占位文案（负向：键缺失、混入别项目、仍占位就红）" $?
+
 # F7 负向断言：JS 重绘后的折线图也不能跨空桶连线（用仓库页面真实 JS 跑一份带空桶的静态载荷）
 if command -v node >/dev/null 2>&1; then
   python3 - "$H" "$T" "$ANCHOR" <<'PYF7'

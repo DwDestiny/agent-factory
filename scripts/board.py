@@ -1154,7 +1154,7 @@ def render(data):
         "versions": snap.get("versions") or [],
         "snapshots": {"1": snap, "7": snap, "30": snap},
         "version_snapshots": {}, "version_compares": {},
-        "project_snapshots": {}, "project_version_snapshots": {},
+        "project_snapshots": {}, "project_version_snapshots": {}, "project_version_compares": {},
         "compare_prev": {}, "markdowns": {"all:7": md},
         "cache_modes": {"7": cm}, "live": live,
         "project_live": {}, "empty_snapshot": report_snapshot(roots=[], days=30, now=data.get("now")),
@@ -1202,18 +1202,37 @@ def build_static_page(now=None):
                 pass
     # 项目×版本稀疏预计算：只算这个项目真有记录的版本，不再按项目×版本总数设上限、也不让前端回退到全项目汇总
     pv_snaps = {}
+    project_versions = {}
     for p in pnames:
-        seen = set()
+        pv_list = []
         for dkey in ("1", "7", "30"):
-            seen.update(((p_snaps.get(p) or {}).get(dkey) or {}).get("versions") or [])
-        for v in versions:
-            if v not in seen:
-                continue
+            for v in (((p_snaps.get(p) or {}).get(dkey) or {}).get("versions") or []):
+                if v and v not in pv_list:
+                    pv_list.append(v)
+        pv_list = pv_list[-5:]
+        if not pv_list:
+            continue
+        project_versions[p] = pv_list
+        for v in pv_list:
             try:
                 pv_snaps.setdefault(p, {})[v] = report_snapshot(
                     roots=roots, days=30, now=now, ver=v, project=p)
             except Exception:
                 pass
+    # 项目×版本对比：只用本项目数据，口径与 /api/data?project=p&compare=vA..vB 同源
+    project_version_compares = {}
+    for p, pv_list in project_versions.items():
+        by_ver = pv_snaps.get(p) or {}
+        blocks = {}
+        for va in pv_list:
+            for vb in pv_list:
+                if va == vb or va not in by_ver or vb not in by_ver:
+                    continue
+                blk = _compare_snaps(by_ver[va], by_ver[vb], va, vb)
+                if blk:
+                    blocks[va + ".." + vb] = blk
+        if blocks:
+            project_version_compares[p] = blocks
     project_live = {}
     for p in pnames:
         try:
@@ -1267,7 +1286,8 @@ def build_static_page(now=None):
         "project_names": pnames, "versions": versions,
         "snapshots": snapshots, "version_snapshots": vmap,
         "version_compares": vcompares, "project_snapshots": p_snaps,
-        "project_version_snapshots": pv_snaps, "compare_prev": prev_blocks,
+        "project_version_snapshots": pv_snaps,
+        "project_version_compares": project_version_compares, "compare_prev": prev_blocks,
         "project_compare_prev": project_prev,
         "markdowns": markdowns, "cache_modes": cache_modes, "live": live,
         "project_live": project_live, "empty_snapshot": report_snapshot(roots=[], days=30, now=now),
@@ -1312,7 +1332,7 @@ def generate(out_path=None, now=None, serve=False):
             "versions": snap.get("versions") or [],
             "snapshots": {"7": snap},
             "version_snapshots": {}, "version_compares": {},
-            "project_snapshots": {}, "project_version_snapshots": {},
+            "project_snapshots": {}, "project_version_snapshots": {}, "project_version_compares": {},
             "compare_prev": {}, "markdowns": {"all:7": _markdown_of(snap)},
             "cache_modes": {"7": cm}, "live": live,
         }
