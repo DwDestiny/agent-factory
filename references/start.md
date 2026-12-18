@@ -1,6 +1,6 @@
 # 开工
 
-`fac start [--json] [--小活]` 一次一步，重跑幂等；停哪步照它做。结果和指纹由 `scripts/start.py` 管。
+`fac start [--json] [--小活]` 一次一步，重跑幂等；停哪步照做。结果和指纹由 `scripts/start.py` 管。
 
 | 编号 | 做什么 | 过了的样子 |
 |---|---|---|
@@ -13,7 +13,7 @@
 | P5 | 验收手段 | `.agents/skills/verify-*` 过 `verify-check.sh` |
 | P6 | 试跑一件 | 自动派最小真活到审、验、CI 走完 |
 
-`--小活` 只核 M1 M2 P1 P3，只许一件在跑，不许发版。拆活照 `fac split`（`references/feature.md`）。开工闸 `scripts/start.py`：只认用户原话（`--user <原话>`，记 `bypass.tsv`）和 `FAC_URGENT`；老项目先提示，`0.12.0` 正式版起拦。模板：`assets/templates/goal.md` / `assets/examples/goal.md`、`assets/templates/plan/versions.md` / `assets/examples/versions.md`。
+`--小活` 只核 M1 M2 P1 P3，只许一件在跑、不许发版。拆活照 `fac split`（`references/feature.md`）。开工闸 `scripts/start.py` 只认用户原话（`--user <原话>`，记 `bypass.tsv`）和 `FAC_URGENT`；老项目先提示，`0.12.0` 正式版起拦。模板：`assets/templates/goal.md` / `assets/examples/goal.md`、`assets/templates/plan/versions.md` / `assets/examples/versions.md`。
 
 ## 第一道审查：清楚了吗
-新项目、换方向、开新活时做；小活不做。有 `.factory/plan/` 抄 `goal.md`，问法照 `references/plan/rules.md` 第 2 条；照模板戳**走一遍**、**走歪一遍**、**换家复述**，对不上就改。复述对得上、用户点头、`fac goal` 过才算过。老项目先看主线绿不绿、没合的分支、台账。
+新项目、换方向、开新活时做，小活不做。有 `.factory/plan/` 抄 `goal.md`，问法照 `references/plan/rules.md` 第 2 条；照模板戳**走一遍**、**走歪一遍**、**换家复述**，对不上就改。复述对得上、用户点头、`fac goal` 过才算过。老项目先看主线绿不绿、没合的分支、台账。
