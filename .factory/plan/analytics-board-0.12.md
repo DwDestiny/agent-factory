@@ -25,7 +25,7 @@
 
 | 现状问题 | 线上实测影响 | 本方案修复方式 |
 |---|---|---|
-| `bypass.tsv` 未区分真绕闸与条件兑现 | `fac hold --done` 写入的 `条件已兑现`/`条件转去发版前` 被算作绕闸，单日误报 70+ 次绕闸，淹没真实风险 | 沿用 `scripts/fac` 口径拆成两列：`bypass_true`（`$2 !~ /^条件/`）与 `hold_resolved`（`$2 ~ /^条件/`），同步修正 `report.py` 与 `dispatch.py` 的 `metrics.jsonl` 记账 |
+| `bypass.tsv` 未区分真绕闸与条件兑现 | `fac hold --done` 写入的 `条件已兑现`/`条件转去发版前` 被算作绕闸，单日误报 70+ 次绕闸，淹没真实风险 | 沿用 `scripts/fac` 口径拆成两列：`bypass_true`（`$2 !~ /^条件/`）与 `hold_resolved`（`$2 ~ /^条件/`），同步修正 `report.py` 与 `metrics.py` 的 `metrics.jsonl` 记账 |
 | 跨天冷却在服务端 UTC 与用户本地时区错位 | 服务端跑 UTC 时输出 `12-23 01:58`，与括号内上游提示的东八区 `09:58` 相差 8 小时 | 看板跨天冷却同样带 `data-utc`，由前端按浏览器时区拼装 `MM-DD HH:MM（原因）`；CLI 显式标时区或支持 `--tz local\|utc` |
 | 数据散落多份账本，看板看不见质量、动态健康与效率北极星 | 现有 `board.py` 仅展示 6 段静态表格，缺失失败 6 桶、一次过率、返工热点、动态并发上限、缓存命中率与增量省时 | 在 `report.py` 汇总全部既有账本，向 CLI 和看板输出统一的 `schema: 2` 快照与版本/周期对照数据 |
 | 看板无交互筛选、无版本对比、无复盘导出且单文件超 1800 行 | 无法在看板切 24h/7d/30d、下钻单项目或导出复盘，代码耦合在单一 `board.py` 难以演进 | 将视图渲染拆入独立模块 `scripts/board_ui.py`，提供同源只读 `/api/data` 与静态内嵌 JSON 双模式，前端原生 JS 实现零刷新交互与一键导出 |
@@ -248,7 +248,7 @@
 
 | 件 | 地盘（文件边界） | 核心交付 | 独立验收硬门禁 |
 |---|---|---|---|
-| **A1 复盘分析与版本对比引擎** | `scripts/report.py`、`scripts/dispatch.py`（仅修 `bypass.tsv` 过滤口径）、`scripts/selfcheck/cli_health.sh`（或独立复盘自检节） | ① 修复 `bypass.tsv` 真绕闸 vs `^条件` 口径（`report.py` + `dispatch.py`）；② `schema: 2` 统一快照（整合 `cost`/`accepts`/`landed`/`bypass`/`blocked`/`metrics-cache`/`metrics-incremental`/`grades`/`weeds`/`health_score`/可选 `pricing.json`）；③ 扩展 `fac report` 支持 `--period`、`--ver`、`--compare prev\|vA..vB`、`--md`、`--tz` 及净提效/退化自动判定；④ 补足负向与跨时区自检用例 | 既有 `fac report` 全部自检零破坏；`bypass.tsv` 含 50 条 `条件已兑现` + 1 条真绕闸时 `bypass_true=1` 且 `hold_resolved=50`；`--compare` 准确检出退化与提效；`--md` 与 `--json` 口径逐项一致 |
+| **A1 复盘分析与版本对比引擎** | `scripts/report.py`、`scripts/metrics.py`（仅修 `bypass.tsv` 过滤口径）、`scripts/selfcheck/cli_health.sh`（或独立复盘自检节） | ① 修复 `bypass.tsv` 真绕闸 vs `^条件` 口径（`report.py` + `metrics.py`）；② `schema: 2` 统一快照（整合 `cost`/`accepts`/`landed`/`bypass`/`blocked`/`metrics-cache`/`metrics-incremental`/`grades`/`weeds`/`health_score`/可选 `pricing.json`）；③ 扩展 `fac report` 支持 `--period`、`--ver`、`--compare prev\|vA..vB`、`--md`、`--tz` 及净提效/退化自动判定；④ 补足负向与跨时区自检用例 | 既有 `fac report` 全部自检零破坏；`bypass.tsv` 含 50 条 `条件已兑现` + 1 条真绕闸时 `bypass_true=1` 且 `hold_resolved=50`；`--compare` 准确检出退化与提效；`--md` 与 `--json` 口径逐项一致 |
 | **A2 新一代交互式看板 UI** | `scripts/board.py`（路由、采集、鉴权、`/api/data` 与缓存）、新文件 `scripts/board_ui.py`（CSS/HTML/SVG/内联 JS 渲染层）、`scripts/selfcheck/board.sh`、`.agents/skills/verify-factory/features/board.md`（若需刷新） | ① 从 `board.py` 剥离渲染层至 `board_ui.py`，控制单文件体量；② 实现五层信息架构、浅色/深色双主题、纯 SVG 趋势图与失败浪费条、工人健康与动态并发矩阵、效率北极星与版本对比视图；③ 实现 `/api/data`（与 `/` 同级安全鉴权）与 `--out` 静态内嵌离线双模式、60s 静默刷新不丢筛选态、一键导出 Markdown/JSON；④ 跨天冷却全走浏览器本地时区渲染 | `board.sh` 全部安全/XSS/鉴权/跨平台测试全绿；`fac ui shots` + `fac ui measure` 在桌面 `1440×900` 与移动 `390×844`、浅色与深色模式下均满足 0 元素重叠、0 横向溢出、0 控制台错误、对比度达标；`fac report --all --days 7 --json` 与 `/api/data?days=7` 核心数字 100% 一致 |
 
 ---
