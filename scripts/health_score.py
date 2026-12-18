@@ -417,7 +417,8 @@ def _engine_row(engine, snap, now, base_cap=None, has_base=True):
     if not has_base:
         base_cap = _base_cap_of(engine)
     done_n, fail_n = st["done_n"], st["fail_n"]
-    if st["throttle_count"] == 0:
+    if st["throttle_count"] < THROTTLE_MIN_COUNT:
+        # 样本不足（少于限流判定门槛）时这一项中性：一两次冷却/限流事件不把没样本的引擎打成劣者
         th_score = 100.0
     else:
         th_score = max(0.0, 100.0 - 25.0 * st["throttle_count"] - 100.0 * st["throttle_rate"])
@@ -433,7 +434,7 @@ def _engine_row(engine, snap, now, base_cap=None, has_base=True):
     qf = _quota_factor(engine, now)
     factors = {
         "throttle": {"score": round(th_score, 1), "count": st["throttle_count"], "rate": round(st["throttle_rate"], 3),
-                     "weight": WEIGHTS["throttle"], "neutral": st["throttle_count"] == 0},
+                     "weight": WEIGHTS["throttle"], "neutral": st["throttle_count"] < THROTTLE_MIN_COUNT},
         "fail": {"score": round(fail_score, 1), "failures": fail_n, "n": done_n,
                  "rate": (round(st["fail_rate"], 3) if st["fail_rate"] is not None else None),
                  "weight": WEIGHTS["fail"], "neutral": done_n == 0},
