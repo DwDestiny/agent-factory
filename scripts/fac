@@ -1809,16 +1809,20 @@ PY
   cbr="$(brkey "$wt" "$job")"; cty="$(sed -n 's/^类型：[[:space:]]*//p' "$b" 2>/dev/null | head -1 | tr -d '"\\' | sed 's/[[:space:]]*$//')"; cbt="${FAC_BATCH_ID:-$(sed -n 's/^批次：[[:space:]]*//p' "$b" 2>/dev/null | head -1 | tr -d '"\\' | sed 's/[[:space:]]*$//')}"
   cost_done() { local n; if [ "${FAC_COST:-}" = v1 ]; then [ "$(cost_lines)" != "$c0" ]; return; fi
     n="$(grep -cF "\"round\":\"$tok\",\"ph\":\"end\"" "$FD/cost.jsonl" 2>/dev/null)" || :; [ "${n:-0}" != 0 ]; }
-  append_cost() { local ph="${1:-end}" w fk="" hc="null"
+  append_cost() { local ph="${1:-end}" w fk="" hc="null" cs
+    # cpu_s 可能是 0 字节（macOS 没有 /sys/fs/cgroup，包装里 awk 的重定向仍会建出空文件）：空或不是数字都记 null，不写坏 cost.jsonl 的 JSON
+    cs="$(cat "$out/cpu_s" 2>/dev/null | tr -d '[:space:]')"
+    case "$cs" in ''|*[!0-9.]*|.*|*.) cs=null;; esac
+    case "$cs" in *.*.*) cs=null;; esac
     if [ "${FAC_COST:-}" = v1 ]; then [ "$ph" = end ] || return 0
-      printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; return 0; fi
+      printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" $(( $(date +%s)-t0 )) "$cs" "${waited:-0}" "$rc" "$VER" >> "$FD/cost.jsonl"; return 0; fi
     if [ "$ph" = start ]; then
-      printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":0,"cpu_s":%s,"queued_s":%s,"rc":null,"ver":"%s","round":"%s","ph":"start","br":"%s","type":"%s","batch":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$VER" "$tok" "${cbr//\"/}" "$cty" "$cbt" >> "$FD/cost.jsonl"; return 0; fi
+      printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":0,"cpu_s":%s,"queued_s":%s,"rc":null,"ver":"%s","round":"%s","ph":"start","br":"%s","type":"%s","batch":"%s"}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" "$cs" "${waited:-0}" "$VER" "$tok" "${cbr//\"/}" "$cty" "$cbt" >> "$FD/cost.jsonl"; return 0; fi
     w=$(( $(date +%s)-t0 ))
     fk="$(cost_fail_kind "$rc" "$out")"
     hc="$(cost_host_cores)"
     case "$hc" in ''|*[!0-9]*) hc=null;; esac
-    printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s","round":"%s","ph":"%s","br":"%s","type":"%s","batch":"%s","fail_kind":"%s","host_cores":%s}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" "$w" "$(cat "$out/cpu_s" 2>/dev/null || echo null)" "${waited:-0}" "$rc" "$VER" "$tok" "$ph" "${cbr//\"/}" "$cty" "$cbt" "$fk" "$hc" >> "$FD/cost.jsonl"; }
+    printf '{"t":"%s","job":"%s","engine":"%s","role":"%s","host":"%s","wall_s":%s,"cpu_s":%s,"queued_s":%s,"rc":%s,"ver":"%s","round":"%s","ph":"%s","br":"%s","type":"%s","batch":"%s","fail_kind":"%s","host_cores":%s}\n' "$(date -u +%FT%TZ)" "$job" "$eng" "$role" "$host_label" "$w" "$cs" "${waited:-0}" "$rc" "$VER" "$tok" "$ph" "${cbr//\"/}" "$cty" "$cbt" "$fk" "$hc" >> "$FD/cost.jsonl"; }
   fac_stage=""; FAC_STAGE=""
   # 驱动走七个动作。host/shared 的 ~/.config/factory/ext/remote.sh 同名文件优先，给本机还没搬完的临时接法留口。
   # 仓库不认识的场所类型由本机插件接（ext/places/<类型>/，placing.py 选场所时给出用谁驱动）：插件自带 driver 就调它；
