@@ -2,6 +2,15 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.0-beta.3 · 2026-12-18
+
+- **命令行一屏可读（`cli-health`）**：`scripts/cli_ui.py` 统一排版；`fac health` 默认收成一屏四区块（要处理 / 在跑与排队 / 资源与额度 / 条件与历史折叠），已合分支的老条件自动归档（保护 0 提交新分支与同名复用分支），提供 `--holds` / `--full` / `--json`；`fac dispatch status` 改为对齐表并支持 `--full` / `--json`，修空队列误报与未知选项静默吞掉问题。
+- **Stop 叫醒守卫钩子（`wake-hook`）**：`pump.py` 落盘并判活 `.factory/pump/listener.json`；新增 `fac hook stop|status|install`（兼容 Antigravity `hooks.json` 与 Claude Code `settings.json`，自带防死循环保护），`fac dispatch status` 醒目标注“无人接听”；修复 `fac pump` 超过 30 分钟后未续期导致叫醒被暂存、`交活了` 结论误判过期问题。
+- **散文规范转硬拦截（`prose-gates`）**：`scripts/engines/git-guard.sh` 与沙箱 `box/bin/{git,pkill,killall}` 机械拦截 `git push/stash/reset --hard/switch -f/checkout -f`（含缩写与短参数组合）及恢复已删跟踪文件；`parse_brief` 拦截空话判据、漏写 `材料：` 行与无理由点名警告；`verify-check.sh` 拦截绝对路径软链；`round_result` 指出审查报告格式错；主桶规范压至 38,000 字节内。
+- **单项目质量沉淀闭环（`project-loop`）**：`fac add` 入队前自动跑 `<项目根>/.factory/brief-check.sh`（支持超时与 `FAC_BRIEF_CHECK_TMO`、透出报错、无 `+x` 温和提示）；新增 `assets/examples/split-skill.md` 模板，`fac split` 自动读取项目 `.agents/skills/split-*/SKILL.md` 并执行 4 KB 字节体积告警；园丁巡园模板固定「升硬拦 / 进拆活 / 进验收」三栏；`emit_quality_signal` 改为按 `accepts.tsv` 失败集合去重，无新失败不再每小时刷屏。
+- **同家族额度均衡与上游故障识别（`quota-balance` + `enginefault`）**：订阅按家族与归一化近期负载均衡穿插，同家族最宽裕账号到 70% 时排到健康无 `--quota` 订阅后，非单账号点名自动切往更宽裕兄弟账号，免费引擎不再串读同家族订阅额度；`enginefault.py` / `opencode-run.py` 扫描 `driver-remote.log` 并将 `model is unavailable` / `overloaded` 判为上游故障自动换家；`pump.py --ci` 修复 `push` 与 `workflow_dispatch` 双触发自取消；`fac accept` 透传 `rc=75` 与完整作者组。
+- **自检提速与稳定性**：`orphans.py`（70s → 1.6s）与 `portability.py`（23s → 4.9s）剪枝跳过 `_tmp/` 并加子串预筛；修复 `pick.sh` `13a`/`13c` macOS 3 秒竞态、`queue.sh` 自动检查残留、`text.sh` 未排除 `queue`/`pump` 与 `__pycache__` 目录。
+
 ## 0.12.0-beta.2 · 2026-12-17
 
 - **低一次过不再限宽**：验收一次过低于 30% 只发质量提醒，样本够且低于 20% 自动唤醒园丁巡园；全厂工位、单项目宽度、主控积压三层人为限速取消，改按机器保留阈值（本机 1 核/2G、打工机 10% 核/1G）派活，冷却到期秒级触发。

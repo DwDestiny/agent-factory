@@ -175,13 +175,24 @@ o2="$(cd "$T/r" && bash "$F" split 2>&1)"; r2=$?
 [ "$r2" = 0 ] && has "$o2" '项目拆活 skill 已超 4 KB，请先把能机械判定的条目升成 `.factory/brief-check.sh` 硬拦截脚本，再精简散文'; b=$?
 python3 - "$skf" <<'PY'
 import sys
+open(sys.argv[1], "w", encoding="utf-8").write("汉" * 1365)   # 4095 字节，1365 字符
+PY
+o_cn_ok="$(cd "$T/r" && bash "$F" split 2>&1)"; r_cn_ok=$?
+python3 - "$skf" <<'PY'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("汉" * 1366)   # 4098 字节，1366 字符（按字符数判会误放行）
+PY
+o_cn_hi="$(cd "$T/r" && bash "$F" split 2>&1)"; r_cn_hi=$?
+[ "$r_cn_ok" = 0 ] && ! has "$o_cn_ok" '已超 4 KB' && [ "$r_cn_hi" = 0 ] && has "$o_cn_hi" '已超 4 KB'; cn=$?
+python3 - "$skf" <<'PY'
+import sys
 open(sys.argv[1], "w", encoding="utf-8").write("x" * 100)
 PY
 o3="$(cd "$T/r" && FAC_SPLIT_SKILL_MAX_B=200 bash "$F" split 2>&1)"; r3=$?
 o4="$(cd "$T/r" && FAC_SPLIT_SKILL_MAX_B=50 bash "$F" split 2>&1)"; r4=$?
 [ "$r3" = 0 ] && ! has "$o3" '已超 4 KB' && [ "$r4" = 0 ] && has "$o4" '已超 4 KB' && has "$o4" '当前上限 50 字节（FAC_SPLIT_SKILL_MAX_B 可改）'; c=$?
-[ "$(( a | b | c ))" = 0 ] || { echo "--split size a=$a b=$b c=$c--"; printf '%s\n' "$o2" "$o3" "$o4" | tail -30; }
-ok "fac split·skill 体积按文件字节数：4096 B 放、4097 B 醒目提醒先升 brief-check 再精简；FAC_SPLIT_SKILL_MAX_B 覆盖正反向一致" $(( a | b | c ))
+[ "$(( a | b | c | cn ))" = 0 ] || { echo "--split size a=$a b=$b c=$c cn=$cn--"; printf '%s\n' "$o2" "$o_cn_hi" "$o3" "$o4" | tail -30; }
+ok "fac split·skill 体积按文件字节数：4096 B 放、4097 B 醒目提醒先升 brief-check 再精简；多字节中文 4095/4098 B 与 FAC_SPLIT_SKILL_MAX_B 覆盖正反向一致" $(( a | b | c | cn ))
 rm -rf .agents/skills/split-*
 
 # 10. 园丁模板固定三栏和路径；质量提醒/唤醒园丁按 accepts.tsv 失败集合去重：满 1 小时、只新增 VERIFIED 都不重复，新增非 VERIFIED 才再叫
@@ -219,6 +230,7 @@ st["quality_alert"]["t"] -= 7200
 r2 = pump.emit_quality_signal(root, st, d)
 with open(acc, "a", encoding="utf-8") as f:
     f.write("t4\tv\twrpass\te\tVERIFIED\n")
+    f.write("t4b\tv\twrenv\te\tNOT_VERIFIED\t环境失败\n")
 d.update({"accept_passed": 1, "accept_total": 4})
 r3 = pump.emit_quality_signal(root, st, d)
 with open(acc, "a", encoding="utf-8") as f:

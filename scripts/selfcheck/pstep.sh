@@ -282,6 +282,7 @@ def case(files, rc=1):
 assert case({"engine-fault.txt": "下架 明说模型不存在\n"})["kind"] == "下架"
 assert case({"stderr.txt": "HTTP 404 model_not_found: no such model\n"})["kind"] == "下架"
 assert case({"stderr.txt": "HTTP 502 Bad Gateway from upstream\n"})["kind"] == "上游故障"
+assert case({"driver-remote.log": "模型出错：This model is unavailable right now. Please retry in a moment or switch models.\n"})["kind"] == "上游故障"
 assert case({"stderr.txt": "HTTP 401 Unauthorized: invalid api key\n"})["kind"] == "登录失效"
 assert case({"stderr.txt": "HTTP 403 Forbidden\n"})["kind"] == "登录失效"
 assert case({}, 1)["kind"] == "起不来"   # 本机工人一个字没写、一步没干就退

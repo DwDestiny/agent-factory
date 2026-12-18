@@ -436,23 +436,15 @@ def split_guide():
 
 
 def split_skill_file(root):
-    """单项目拆活 skill：.agents 优先，没有再回退 .claude；软链指到同一份不重复，最多取一份，匹配项目名优先。"""
+    """单项目拆活 skill：.agents 优先，没有再回退 .claude；最多取一份，匹配项目名优先。"""
     root = os.path.abspath(root)
+    escaped_root = glob.escape(root)
     project = os.path.basename(root)
-    seen = set()
     for base in (os.path.join(".agents", "skills"), os.path.join(".claude", "skills")):
         exact = os.path.join(root, base, "split-" + project, "SKILL.md")
-        paths = []
         if os.path.isfile(exact):
-            paths.append(exact)
-        for p in sorted(glob.glob(os.path.join(root, base, "split-*", "SKILL.md"))):
-            if os.path.abspath(p) != os.path.abspath(exact):
-                paths.append(p)
-        for p in paths:
-            real = os.path.realpath(p)
-            if real in seen:
-                continue
-            seen.add(real)
+            return exact
+        for p in sorted(glob.glob(os.path.join(escaped_root, base, "split-*", "SKILL.md"))):
             if os.path.isfile(p):
                 return p
     return ""

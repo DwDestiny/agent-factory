@@ -27,6 +27,7 @@ import fcntl
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -786,6 +787,8 @@ def project_brief_check(root, job, src, role):
         return 0
     try:
         tmo = float(os.environ.get("FAC_BRIEF_CHECK_TMO", "15"))
+        if not math.isfinite(tmo) or tmo <= 0:
+            tmo = 15.0
     except ValueError:
         tmo = 15.0
     env = os.environ.copy()
@@ -794,10 +797,13 @@ def project_brief_check(root, job, src, role):
         r = subprocess.run([hook, os.path.abspath(src), job, role or ""], cwd=root, env=env,
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=tmo)
         out, err, rc = r.stdout, r.stderr, r.returncode
+    except KeyboardInterrupt:
+        print("项目任务书检查已中断，没放进队列")
+        return 130
     except subprocess.TimeoutExpired as e:
         out, err, rc = e.output or b"", e.stderr or b"", "超时"
     except OSError as e:
-        print("项目任务书检查没跑起来：{}".format(e))
+        print("项目任务书检查没跑起来：{}（请检查 .factory/brief-check.sh 首行 #! 解释器与可执行格式）".format(e))
         out, err, rc = b"", b"", "没跑起来"
     if isinstance(out, str):
         out = out.encode("utf-8", "replace")
@@ -3136,7 +3142,6 @@ def prune_suspended(root, st, queue=None):
     return bool(stale)
 
 
-QUALITY_WAKE_S = 3600
 QUALITY_SWEEP_COOLDOWN_S = 14400
 
 

@@ -108,7 +108,7 @@ def classify_engine_fault(text):
         return "登录失效", line() or "401"
     if re.search(r"\b403\b|forbidden", low):
         return "登录失效", line() or "403"
-    if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|upstream|internal[\s_-]*server[\s_-]*error", low):
+    if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error", low):
         return "上游故障", line() or "上游 5xx"
     if re.search(r"connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|econnrefused|etimedout", low):
         return "上游故障", line() or "连不上上游"

@@ -1,5 +1,6 @@
 echo "== 派活只走队列"
 export FAC_FLOW=off   # 这一节验的是 beta 的队列入口（类型、宽度、刹车在 flow 一节验）：别让 0.12 的宽度/刹车把这串旧用例拦住
+export FAC_AUTO_CHECK=off   # 自动检查在 autocheck 一节验，避免 qa 交活后残留检查任务书撞乱后续队列计数
 sc_fixture
 waitfor() { local i; for i in $(seq 1 $(( ${2:-30} * 10 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 第二个参数：最多等几秒
 steps() { local i; for i in $(seq 1 "${1:-6}"); do outside bash "$F" pump --step --max 3 >> "$T/steps.log" 2>&1 || return $?; sleep 0.3; done; return 0; }   # 调度室那样一步一步走，泵自己不带夹具的常票：它派的活得靠它自己发的票（负向核对：launch 不带 FAC_INTERNAL，泵派的活又转回队列，三条红）
