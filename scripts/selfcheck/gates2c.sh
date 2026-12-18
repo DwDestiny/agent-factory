@@ -461,3 +461,19 @@ ok "完整测试 F5：有界面项目缺账户或 <...> 占位拒收 VERIFIED，
 FTT18="$H/assets/examples/brief-fulltest.md"
 has "$(cat "$FTT18")" '工作树 `_tmp/evidence/`（远程 pull 会完整带回）' && has "$(cat "$FTT18")" '不依赖在远程写台账' && has "$(cat "$FTT18")" 'fac fulltest check _tmp/evidence --round <令牌>' && has "$(cat "$FTT18")" 'fac fulltest check <证据目录> --round <令牌> --account <账号> --ver <版本> --engine <引擎> --record' && has "$(cat "$FTT18")" 'common-dir' && has "$(cat "$FTT18")" '测试账户：<实际使用的测试账户>'; r=$?
 ok "完整测试 F6：模板写清远程执行时 verdict 与证据写工作树 _tmp/evidence、工人只本地自检，主控带 --account/--ver/--engine/--record 落盘同一台账" $r
+
+
+# 18. 返工回归 F7：gates.py 统计完整测试闸（拦下与绕过），places.py 把 FAC_NO_FULLTEST 登记为机器级键
+python3 - "$H" <<'PYF7'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import places
+assert places.key_class("FAC_NO_FULLTEST") == "machine", places.key_class("FAC_NO_FULLTEST")
+assert places.project_key("FAC_NO_FULLTEST") is False
+PYF7
+ft_a=$?
+bash "$F" gates > "$T/g7.out" 2>&1; ft_b=$?
+awk -F'\t' '$1=="完整测试" && $2>=1 && $4>=1 {ok=1} END{exit !ok}' "$T/g7.out"; ft_c=$?
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F7 a=$ft_a b=$ft_b c=$ft_c--"; cat "$T/g7.out"; }
+ok "完整测试 F7：fac gates 统计完整测试闸的拦下与绕过，FAC_NO_FULLTEST 登记在 places.py 的机器级键" $r
