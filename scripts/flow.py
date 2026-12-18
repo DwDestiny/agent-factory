@@ -836,6 +836,74 @@ def _build_suggestions(jobs, hotspots, base):
     return out
 
 
+def _dag_read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def _dag_existing_job_names(root):
+    """泵认为“已经有的活”：队列里的任务书、在跑任务、待合并和已合记录（和 pump.py 口径一致）。"""
+    names = set()
+    qdir = os.path.join(root, ".factory", "queue")
+    try:
+        entries = os.listdir(qdir)
+    except OSError:
+        entries = []
+    for n in entries:
+        full = os.path.join(qdir, n)
+        if os.path.isdir(full):
+            if os.path.isfile(os.path.join(full, "brief.md")):
+                names.add(n)
+        elif os.path.isfile(full) and n.endswith(".md"):
+            names.add(n[:-3])
+    for line in _dag_read_lines(os.path.join(qdir, "ready.tsv")):
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1]:
+            names.add(parts[1])
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
+            st = json.load(f)
+        if isinstance(st, dict) and isinstance(st.get("inflight"), dict):
+            names.update(str(k) for k in st["inflight"])
+    except (OSError, ValueError):
+        pass
+    for line in _dag_read_lines(os.path.join(root, "_tmp", "factory", "landed.tsv")):
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            key = parts[2]
+            names.add(key)
+            if key.startswith("factory-"):
+                names.add(key[len("factory-"):])
+    return names
+
+
+def _find_missing_deps(root, jobs):
+    """依赖存在性：和 pump.py 的 dependency_known/landed 判定一致，找不到就记进 missing_deps。"""
+    known = _dag_existing_job_names(root)
+    known.update(j["name"] for j in jobs)
+    qdir = os.path.join(root, ".factory", "queue")
+    fdir = os.path.join(root, "_tmp", "factory")
+    missing, seen = [], set()
+    for j in jobs:
+        for dep in j.get("deps") or []:
+            if not dep or dep in known:
+                continue
+            if os.path.exists(os.path.join(qdir, dep)) or os.path.isfile(os.path.join(qdir, dep + ".md")):
+                continue
+            if os.path.isdir(os.path.join(fdir, dep)):
+                continue
+            key = (j["name"], dep)
+            if key in seen:
+                continue
+            seen.add(key)
+            missing.append({"job": j["name"], "dep": dep})
+    missing.sort(key=lambda x: (x["job"], x["dep"]))
+    return missing
+
+
 def analyze_dag(root, scan_dir=None):
     jobs = _collect_dag_jobs(root, scan_dir)
     errors = []
@@ -843,6 +911,7 @@ def analyze_dag(root, scan_dir=None):
         for bad in j.get("dep_errors") or []:
             errors.append("{} 的依赖项「{}」含全角标点或分号（、，；;），请改用英文逗号或空格分隔，否则 fac pump 会挂起".format(j["name"], bad))
     cycles = _find_cycles(jobs)
+    missing_deps = _find_missing_deps(root, jobs)
     base = _schedule_jobs(jobs)
     hotspots = _find_hotspots(jobs)
     suggestions = _build_suggestions(jobs, hotspots, base)
@@ -854,7 +923,8 @@ def analyze_dag(root, scan_dir=None):
                          "estimate_minutes": _num(j["estimate_minutes"]) if j.get("estimate_minutes") is not None else None,
                          "minutes": _num(j.get("minutes", 0)), "deps": list(j.get("deps") or []),
                          "territory": list(j.get("territory") or []), "wave": wave_of.get(j["name"])})
-    return {"jobs": job_rows, "errors": errors, "cycles": cycles, "hotspots": hotspots, "waves": base["waves"],
+    return {"jobs": job_rows, "errors": errors, "cycles": cycles, "missing_deps": missing_deps,
+            "hotspots": hotspots, "waves": base["waves"],
             "wave_plan": base["wave_plan"], "max_width": base["max_width"],
             "critical_path_min": _num(base["critical_path_min"]),
             "total_min": _num(base["total_min"]), "speedup": round(float(base["speedup"]), 2),
@@ -914,6 +984,13 @@ def _render_dag_human(data, check_batch=False):
             out.append("依赖写法错误：" + e)
     else:
         out.append("依赖写法：通过")
+    out.append(_ui_section(ui, "缺失依赖"))
+    if data.get("missing_deps"):
+        for m in data["missing_deps"]:
+            out.append("依赖写错：{} 不在本批任务、队列、在跑活或结果目录里（{} 的依赖）".format(m["dep"], m["job"]))
+        out.append("拦截：有缺失依赖，入队前先改依赖行或先派/登记它")
+    else:
+        out.append("缺失依赖：无")
     out.append(_ui_section(ui, "环依赖"))
     if data["cycles"]:
         for c in data["cycles"]:
@@ -949,6 +1026,11 @@ def _render_dag_human(data, check_batch=False):
             out.append("批次自检：有环依赖（{} 条），整批入队前必须拆环".format(len(data["cycles"])))
         elif data.get("errors"):
             out.append("批次自检：依赖写法错误（{} 条），请改用英文逗号或空格分隔，否则 fac pump 会挂起".format(len(data["errors"])))
+        elif data.get("missing_deps"):
+            deps = list(dict.fromkeys(m["dep"] for m in data["missing_deps"]))
+            out.append("批次自检：依赖写错（{} 条），整批入队前必须补上依赖或改依赖行".format(len(data["missing_deps"])))
+            for dep in deps:
+                out.append("依赖写错：{} 不在本批任务、队列、在跑活或结果目录里".format(dep))
         else:
             out.append("批次自检：通过（{} 件，{} 波，无环依赖）".format(len(data["jobs"]), data["waves"]))
         if data["hotspots"]:
@@ -1016,7 +1098,7 @@ def cmd_split(root, args=None):
         sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     else:
         sys.stdout.write(_render_dag_human(data, check_batch) + "\n")
-    return 2 if (data["cycles"] or data.get("errors")) else 0
+    return 2 if (data["cycles"] or data.get("errors") or data.get("missing_deps")) else 0
 
 
 def main(argv):

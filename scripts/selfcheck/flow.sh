@@ -447,4 +447,37 @@ PYMY
 myc=$?
 [ "$myrc" = 0 ] && [ "$myc" = 0 ]; ok "DAG·--dir 指向单件任务书目录（内含 brief.md）时任务名取目录名 myjob 而不是 brief" $?
 
+# f18. split 依赖存在性：ghost 缺失依赖 --check-batch 退 2 并报“依赖写错”，--graph --json 的 missing_deps 含 ghost；批内前驱与 _tmp/factory 外部依赖放行退 0（负向核对：不查存在性就放过 ghost，红）
+rm -rf "$T/dag-ghost" "$T/dag-dep-ok" _tmp/factory/extdep
+mkdir -p "$T/dag-ghost/j1" "$T/dag-ghost/j2"
+printf '角色：作者\n类型：主活\n地盘：gh/a/**\n预估：20 分 100 行\n# j1\n' > "$T/dag-ghost/j1/brief.md"
+printf '角色：作者\n类型：主活\n地盘：gh/b/**\n依赖：ghost\n预估：20 分 100 行\n# j2\n' > "$T/dag-ghost/j2/brief.md"
+ghostout="$(bash "$F" split --check-batch --dir "$T/dag-ghost" 2>&1)"; ghostrc=$?
+bash "$F" split --graph --json --dir "$T/dag-ghost" > "$T/dag-ghost.json" 2>&1; ghostjrc=$?
+ghosthuman="$(bash "$F" split --graph --dir "$T/dag-ghost" 2>&1)"; ghosthrc=$?
+python3 - "$T/dag-ghost.json" <<'PYGHOST' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+md = d.get("missing_deps")
+assert isinstance(md, list) and any(isinstance(x, dict) and x.get("dep") == "ghost" and x.get("job") == "j2" for x in md), md
+PYGHOST
+fg=$?
+has "$ghostout" '依赖写错：ghost 不在本批任务、队列、在跑活或结果目录里' && has "$ghosthuman" '依赖写错：ghost 不在本批任务、队列、在跑活或结果目录里' && [ "$ghostrc" = 2 ] && [ "$ghostjrc" = 2 ] && [ "$ghosthrc" = 2 ] && [ "$fg" = 0 ]; a=$?
+mkdir -p "$T/dag-dep-ok/j1" "$T/dag-dep-ok/j2" "$T/dag-dep-ok/j3" _tmp/factory/extdep
+printf '角色：作者\n类型：主活\n地盘：ok1/**\n预估：20 分 100 行\n# j1\n' > "$T/dag-dep-ok/j1/brief.md"
+printf '角色：作者\n类型：主活\n地盘：ok2/**\n依赖：j1\n预估：20 分 100 行\n# j2\n' > "$T/dag-dep-ok/j2/brief.md"
+printf '角色：作者\n类型：主活\n地盘：ok3/**\n依赖：extdep\n预估：20 分 100 行\n# j3\n' > "$T/dag-dep-ok/j3/brief.md"
+bash "$F" split --check-batch --dir "$T/dag-dep-ok" > "$T/dag-dep-ok.out" 2>&1; okdeprc=$?
+bash "$F" split --graph --json --dir "$T/dag-dep-ok" > "$T/dag-dep-ok.json" 2>&1; okdepjrc=$?
+okdepout="$(cat "$T/dag-dep-ok.out")"
+python3 - "$T/dag-dep-ok.json" <<'PYDEPOK' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("missing_deps") == [], d.get("missing_deps")
+PYDEPOK
+fok=$?
+has "$okdepout" '批次自检：通过' && [ "$okdeprc" = 0 ] && [ "$okdepjrc" = 0 ] && [ "$fok" = 0 ]; b=$?
+rm -rf _tmp/factory/extdep
+[ $a = 0 ] && [ $b = 0 ]; ok "DAG·依赖存在性：ghost 缺失依赖 --check-batch 退 2 报“依赖写错：ghost 不在本批任务、队列、在跑活或结果目录里”，--graph --json missing_deps 含 ghost；同批前驱与 _tmp/factory 外部依赖放行退 0" $?
+
 clnflow
