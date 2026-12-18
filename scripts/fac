@@ -1632,6 +1632,10 @@ run)
   # 证据目录只有一个地方：工作树的 _tmp/evidence/（相对工作树的路径，不写主控机绝对路径；本机、沙箱、远端、插件一样）
   # 自动重选场所（FAC_RETRY）、等额度恢复后接着跑（FAC_RESUME）是同一条 exec 链：沿用第一次发的令牌，泵开工时已经记下它，换一个就对不上
   if { [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_RESUME:-0}" -gt 0 ]; } && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
+  # 这一份的静态前缀多半是热的：同项目 15 分钟内刚在同一家工人上跑过（软亲和热表，scripts/efficiency.py）。engine-lib.sh 收尾按它记 mode，
+  # fac dispatch report --eff 把冷热两档的缓存命中分开算。读不到按冷
+  export FAC_ROOT="$ROOT" FAC_CACHE_MODE="$(python3 -c 'import os,sys; sys.path.insert(0, sys.argv[1]); import efficiency
+print("prefix_warm" if efficiency.get_affinity(os.path.basename(sys.argv[2])).get("engine") == sys.argv[3] else "cold")' "$HERE" "$ROOT" "$eng" 2>/dev/null || echo cold)"
   # 拼成的任务书分两段。前一段是静态前缀：同项目同角色逐字节一样（安全规则头 → 本机 header → 项目 header → 角色规范 → 手艺短文 → 固定的“结果表”说明），
   # 连着派的两份活这一段一个字节不差，模型服务的前缀缓存才命中得了（缓存命中见 fac dispatch report --eff）。每轮会变的全放后一段：
   # 这一轮的时限、轮次令牌、同家验收、任务正文、上一轮阻断项、恢复提示、边查边记。往静态段加东西前先想清它跨任务变不变

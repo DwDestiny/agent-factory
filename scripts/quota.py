@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402
+import efficiency  # noqa: E402   # scripts/efficiency.py：同项目软亲和的热表
 
 COSTS = ("免费", "订阅", "按量")
 COST_RE = re.compile(r"^#\s*收费[：:]\s*(免费|订阅|按量)\s*$")
@@ -1109,6 +1110,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     for g in cand:
         if g in why_by and why_by[g] not in msg:
             msg.append(why_by[g])
+    strict_ok = set(ok)   # 硬约束全过的这几家。下面没得选时还会放宽冷却、并发满再给一个：放宽来的不算“可用”，软亲和不认
     if not ok:
         q = []
         for g in cand:
@@ -1211,11 +1213,25 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     order = ["免费", "订阅", "按量"]
     if free_failed:
         order = ["订阅", "免费", "按量"]
+    # 同项目软亲和（scripts/efficiency.py 的热表，FAC_AFFINITY_TTL 缺省 15 分钟）：硬约束都走完了才轮到它，只在同等可用里平手优先。
+    # 作者活、这家 15 分钟内刚跑过同一项目、自己就排在头一档（同收费、额度没降权、免费档没失败过、此刻空闲）才换成它；
+    # 它忙着、冷却、超 85%、被避开，上面就不在 strict_ok 里，照排序派别家，不等
+    hot = efficiency.get_affinity(os.path.basename(os.path.abspath(root))) if role == "作者" and not fast else {}
+    he = hot.get("engine") if hot.get("engine") in strict_ok else ""
+    demoted = {x[-1]["fam"]: x[0] for x in fam_order}
     for tier in order:
         if tiers[tier]:
             g = tiers[tier][0]
+            tied = bool(he) and he in tiers[tier]
+            if tied and tier == "免费":
+                tied = free_key(he)[0] == free_key(g)[0]
+            if tied and tier == "订阅":
+                tied = demoted.get(places.family(he) or he, 0) == demoted.get(places.family(g) or g, 0)
+            if tied:
+                g = he
             a, b = fam_count(g)
-            note = "{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}）".format(g, role, a, b, cost_of(g))
+            note = "{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}{}）".format(
+                g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(int(max(1, round(efficiency.ttl() / 60)))) if tied else "")
             return {"engine": g, "note": note, "why": note, "stderr": msg}
     return {"engine": "", "note": "", "why": "", "stderr": msg}
 

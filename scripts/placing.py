@@ -20,6 +20,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places as places_mod  # noqa: E402
+import efficiency  # noqa: E402   # scripts/efficiency.py：同项目软亲和的热表
 
 CFG = places_mod.CFG
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1878,6 +1879,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     ctx["project"] = project
     selected = None
     held = []
+    warm = ""
     with lease_lock():
         leases = active_leases(read_leases()) + list(extra_leases or [])
         held = own_held(leases, project, job, engine)   # 照旧算在用（远程的东西确实还占着），只是带回给调用方
@@ -1911,7 +1913,16 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
             good.append(ev)
         if good:
             selected = None
-            for ev in sorted(good, key=lambda x: sort_key(x, req)):
+            # 同项目软亲和（scripts/efficiency.py 的热表）：硬约束都过了才进 good。同等优先级（同一档、猜的工具缺得一样多）里有刚跑过这个项目的场所就先给它；
+            # 它满了、冷却、余量不够，上面就不在 good 里，照排序派别处，不等。说明行里带一句，凭什么选它说真的
+            ranked = sorted(good, key=lambda x: sort_key(x, req))
+            hot = affinity_host(project, req)
+            if hot:
+                same = [x for x in ranked if sort_key(x, req)[:2] == sort_key(ranked[0], req)[:2] and x["name"] == hot]
+                if same:
+                    ranked = same + [x for x in ranked if x is not same[0]]
+                    warm = "，同项目 {} 分钟内刚在这跑过，平手优先".format(int(max(1, round(efficiency.ttl() / 60))))
+            for ev in ranked:
                 # 占用按场所登记；插件 meta 写了 group 的，同一处的几种用法共用一份（组名加场所名）
                 selected = {"name": ev["name"], "type": ev["type"], "conn": ev["conn"],
                             "group": group_key({"name": ev["name"]}, ev.get("plugin") or {})}
@@ -1936,14 +1947,26 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         # 说明行的材料：选中的那处、能用的几处按排序（同档里比什么压过后面的）、别处的出局摘要
         ev = next(x for x in evs if (x["name"], x["type"]) == (selected["name"], selected["type"]))
         beat = beat_text(ev, req, sorted((x for x in evs if x.get("ok")), key=lambda x: sort_key(x, req)))
-        selected["why"] = dict({"note": note, "rule": "规则：" + order_text(ev, req) + ("，" + beat if beat else ""),
+        selected["why"] = dict({"note": note, "rule": "规则：" + order_text(ev, req) + ("，" + beat if beat else "") + warm,
                                 "grant": "授权：" + grant_text(ev, req, ctx)}, **out_digest([x for x in evs if x is not ev]))
         if ev.get("box"):   # 选中的这处，工具是这家工人沙箱里探到的：说明行里带一句，别让人拿 fac resources 的机器探测来对
             selected["why"]["box"] = "工具按 {} 沙箱里探的算".format(ev["box"])
         if ev.get("probe_note"):
             selected["why"]["probe_note"] = ev["probe_note"]
         selected["say"] = say_line(selected)
+        if register and kind != "build":   # 真派定了才记（fac plan 的试放不记）：下一件同项目的活选机时拿它做平手加分。关着（FAC_AFFINITY_TTL<=0）它自己不记
+            efficiency.record_affinity(project, engine, selected["name"])
     return {"requirements": req, "evaluations": evs, "selected": selected, "project": project, "queue": queue, "held": held}
+
+
+def affinity_host(project, req):
+    """这个项目此刻热的那处场所名（软亲和热表，scripts/efficiency.py）；构建活不用、关着、读不了都返回空串"""
+    if req.get("kind") == "build" or not project:
+        return ""
+    try:
+        return efficiency.get_affinity(project).get("host") or ""
+    except Exception:
+        return ""
 
 
 def place_label(typ, name):

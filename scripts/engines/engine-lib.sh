@@ -358,7 +358,19 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
     fi
   fi
   faceng_relay_stop
+  faceng_record_cache "$out" "$start"
   return "$rc"
+}
+
+faceng_record_cache() {   # 工人收尾记一笔缓存用量（scripts/efficiency.py record-cache，写进 <FAC_ROOT>/_tmp/factory/metrics-cache.jsonl）：
+                         # 环境里带 FAC_ROOT、找得到那个脚本才调，尽力一次，成不成都不碰工人的退出码（子 shell 里跑，输出不要）
+  local out="$1" start="$2" eff tc
+  [ -n "${FAC_ROOT:-}" ] && [ -n "${FAC_JOB:-}" ] || return 0
+  eff="${FAC_SCRIPTS:-${FACENG_LIBDIR:-}/..}/efficiency.py"; [ -f "$eff" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  tc="$(faceng_timeout_cmd)"
+  ( "$tc" 10 python3 "$eff" record-cache --root "$FAC_ROOT" --project "${FAC_PROJECT:-}" --job "$FAC_JOB" --role "${FAC_ROLE:-}" --engine "$FACENG_NAME" \
+      --host "${FAC_HOST:-}" --out "$out" --mode "${FAC_CACHE_MODE:-cold}" --wall-s "$(( $(date +%s) - start ))" ) >/dev/null 2>&1 || :
 }
 
 faceng_probe() {   # faceng_probe <命令>：和正式跑同一个沙箱、同一条 PATH、同一份清洗后的环境；输出和退出码原样带回
