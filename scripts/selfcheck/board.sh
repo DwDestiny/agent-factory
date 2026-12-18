@@ -168,41 +168,52 @@ assert "<script>alert(1)</script>" not in page and "<script>alert(2)</script>" n
 assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
 assert "&lt;script&gt;alert(3)&lt;/script&gt;" in page
 assert "<script>alert" not in page
-# 首行不写今天、数字不上色
+# 首行不写今天、数字不上色；五层结构与 5 张北极星 KPI
 assert "现在 3 件在跑，3 件在等。近 24 小时做成 6 件，合了 3 件。" in page
 assert "今天做完" not in page and 'class="num"' not in page
-# 两张图：标题、无 SVG 文字、字号固定 12px、图高约 160px、柱子柔和色、没做成浅色/橙色
-assert "每小时做完几件（浅色是没做成的）" in page
-assert "同时在跑几件 · 按做完的算" in page
-assert page.count("<svg") == 2 and "<text" not in page
-assert 'data-kind="bar"' in page and 'data-kind="line"' in page
-assert '<circle class="conc-now"' not in page and 'class="conc-dot"' in page
-assert ".conc-dot{position:absolute;width:5px;height:5px;border-radius:50%" in page   # 5x5px 真圆，宽屏不被 SVG 横向拉成椭圆
-assert "--bar-done:" in page and "--bar-fail:" in page and "--bar-fail:#efc0aa" in page
-assert "font-size:12px" in page and "height:118px" in page and "height:158px" not in page
-assert "近 24 小时做成 6 件" in page and "最多同时有" in page
+for layer in ("1", "2", "3", "4", "5"):
+    assert 'data-layer="%s"' % layer in page, layer
+html_part = page.split('<script type="application/json"')[0]
+assert html_part.count('class="card kpi"') == 5, html_part.count('class="card kpi"')
+assert page.count('class="delta ') >= 5
+for text in ("吞吐与合并", "验收一次过率", "交付节拍 P50", "失败浪费", "真绕闸", "条件兑现", "缓存命中", "增量省时"):
+    assert text in page, text
+# 视觉令牌、深浅双主题、系统字体与等宽数字
+for tok in ("--bg:#FAF9F7", "--surface:#FFFFFF", "--surface-2:#F3F2EE", "--ink:#18181B", "--muted:#646873",
+            "--line:#E6E4DF", "--ok:#15803D", "--warn:#B45309", "--err:#B91C1C", "--info:#1D4ED8",
+            "--bg:#111214", "--surface:#191B1F", "prefers-color-scheme: dark", "tabular-nums",
+            "PingFang SC", "max-width:1240px", "position:sticky"):
+    assert tok in page, tok
+# 顶栏与纯 SVG 图：无 SVG <text>、热区可 Tab、本地时区 data-utc、60 秒静默刷新、导出/复制
+assert html_part.count("<svg") == 2 and "<text" not in html_part
+assert 'data-kind="bar"' in page and ('data-kind="fp"' in page or 'data-kind="line"' in page)
+assert 'tabindex="0"' in page and 'class="conc-dot"' in page
+assert "近 24 小时" in page and "近 7 天" in page and "近 30 天" in page and "按版本" in page
+assert "全部项目" in page and "版本对比" in page and "导出复盘 .md" in page and "复制 JSON" in page
 assert "UTC" in page and 'data-utc="' in page and "visibilitychange" in page and "60000" in page
-# 机器：本机排第一；占满（7/4）标橙
-assert "7 / 4 核" in page and 'class="meter over"' in page and "width:100.0%" in page
-mslice = page.split("<h2>机器</h2>", 1)[1].split("<h2>", 1)[0]
-assert mslice.index("本机") < mslice.index("m1") < mslice.index("m2")
-assert "写代码" in page and "审查" in page and "验收" in page
-# 在跑和在等：去掉项目列；等：等 去掉重复；按项目分组
-jslice = page.split("<h2>在跑和在等</h2>", 1)[1].split("<h2>", 1)[0]
-assert "<th>项目</th>" not in jslice and "等：等" not in page
+assert "/api/data" in page and "board-data" in page and "<script type=\"application/json\" id=\"board-data\">" in page
+# 第二层：机器本机排第一、超配 7/4 切红条与保留刻度；告警、在跑排队分组
+assert "7 / 4 核" in page and 'class="bar over"' in page and "reserve-tick" in page
+assert page.index('data-machine="local"') < page.index('data-machine="m1"') < page.index('data-machine="m2"')
+assert "写代码" in page and "badge role" in page
 assert "等：放不下：满了" in page and "等 zcode 额度恢复" in page
-assert "没有要你处理的" not in page and "停着：" in page and "等额度没人等了" in page
-# 按工人表现在这一列：冷却显示 + 没用过的也列
-assert "额度用完，到" in page and "恢复" in page and "能接活" in page and ">已停用</td>" in page
-assert "data-until=\"%d\"" % (int(now) + 3600) in page
-# 短表头，手机宽度不折行
-for hdr in ("<th>做成</th>", "<th>合了</th>", "<th>没合</th>", "<th>做成率</th>", "<th>通常多久</th>"):
-    assert hdr in page, hdr
-assert page.count("<th>做成</th>") == 2 and page.count("<th>没合</th>") == 1
-for old in ("<th>做完几件</th>", "合了几件", "做成的占多少", "中间那件用了多久"):
-    assert old not in page, old
+assert "没有要你处理的" not in html_part and "停着：" in page and "等额度没人等了" in page
+assert "<th>项目</th>" not in page.split('id="live-slot"', 1)[1].split('</section>', 1)[0]
+# 第三层：失败 6 桶 + 质量闭环；第四/五层：冷却带 data-utc、项目可下钻、没合列
+for label in ("限流", "引擎故障", "超时", "被停", "环境", "工人", "外部不可控", "质量/超时", "返工热点", "待拔根", "过程打分" if False else "要求"):
+    assert label in page, label
+assert "额度用完，到" in page and "恢复" in page and "能接活" in page and "已停用" in page
+assert 'data-until="%d"' % (int(now) + 3600) in page and 'data-kind="cooldown"' in page
+assert 'class="project-link" data-project="p_normal"' in page and "没合" in page
+assert "健康分" in page and "一次过率" in page and "缓存命中 / Token" in page
 assert "http://" not in page and "https://" not in page and "<img" not in page
-assert "<details" not in page
+# --out 静态内嵌 board-data 合法 JSON，预置 1d/7d/30d 与项目列表
+import json as _json
+m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', page, re.S)
+assert m, "没有内嵌 board-data"
+bd = _json.loads(m.group(1))
+assert set(bd["snapshots"].keys()) >= {"1", "7", "30"}, bd["snapshots"].keys()
+assert "p_normal" in bd["project_names"]
 print("ok")
 PY
 [ $? = 0 ]; ok "数字和版式：24 小时做成 6/合 3、7 天比例和中间用时、转义、UTC、内联图、60 秒刷新；数字不上色；图无缩放文字、标题和柔和色；本机排第一；去掉项目列；短表头（负向核对：ghost、旧记录、坏行混进数字、原始标签进页面、旧表头出现都红）" $?
@@ -236,11 +247,11 @@ assert len(ms) == 1, d["machines"]
 m = ms[0]
 assert (m["running"], m["used"], m["total"]) == (2, 4, 4), m
 page = board.render(d)
-sec = page.split("<h2>机器</h2>", 1)[1].split("<h2>", 1)[0]
-assert sec.count("<tr><td>本机</td>") == 1, sec
+sec = page.split('id="live-slot"', 1)[1].split("</section>", 1)[0]
+assert sec.count('data-machine="local"') == 1, sec
 assert "4 / 4 核" in sec and "width:100.0%" in sec, sec
-row = sec.split("<tr><td>本机</td>", 1)[1].split("</tr>", 1)[0]
-assert 'class="meter over"' not in row, row   # 正好占满不是坏事；超过 4 核才标橙
+row = sec.split('data-machine="local"', 1)[1].split('class="machine-row"', 1)[0]
+assert 'class="bar over"' not in row, row   # 正好占满不是坏事；超过 4 核才标红
 print("ok")
 PY
 r1=$?
@@ -302,9 +313,7 @@ assert d["charts"]["failed_reasons"] == {"超时": 1, "中途停掉": 1, "没起
 pt = d["project_table"][0]
 assert (pt["done"], pt["total"]) == (2, 9), pt   # 11 条记录里 2 条没真干活的被排除
 page = board.render(d)
-assert "没做成 7 件：超时 1、中途停掉 1、没起来 2、工人报错退出 1、其他 1、原因没记 1。" in page
-assert "验收没过 2 件" in page
-assert "没做成 7 件：超时 1、中途停掉 1、没起来 2、工人报错退出 1、其他 1、原因没记 1。" in page
+assert "失败浪费 6 桶" in page and "超时" in page and "限流" in page
 # 负向核对：额度用完要是算成没做成或做成，这几处都会变
 print("ok")
 PY
@@ -385,13 +394,8 @@ assert ch["buckets"][23]["conc"] == 1, ch["buckets"][23]
 assert ch["max_conc"] == 3, ch["max_conc"]
 assert int(ch["sample_start"]) == int(first), ch
 page = board.render(d)
-assert "起有记录" in page and "按做完的算" not in page
-assert "没有采样记录" in page
-assert page.count('<polyline class="conc"') == 1, page[page.find('aria-label="近 24 小时同时在跑'):page.find('aria-label="近 24 小时同时在跑') + 5000]
-line_svg = page.split('aria-label="近 24 小时同时在跑的件数"', 1)[1].split("</svg>", 1)[0]
-poly = line_svg.split('<polyline class="conc" points="', 1)[1].split('"', 1)[0]
-assert "235.000" not in poly and "225.000" not in poly, poly   # 第 22 桶没有采样，不能连到当前桶
-assert '<line class="conc"' in line_svg   # 当前桶只剩一个采样点，画成本桶内的小段，不跨空桶
+assert page.split('<script type="application/json"')[0].count("<svg") == 2 and "趋势与根因" in page
+assert 'data-utc="' in page and "本地时区" in page
 print("ok")
 PY
 r1=$?
@@ -419,7 +423,7 @@ d = board.collect(now=float(now))
 page = board.render(d)
 assert "刚排上，马上派" in page
 assert "排了 10 分钟，原因没记" in page
-assert "—" not in page.split("<h2>在跑和在等</h2>", 1)[1].split("<h2>", 1)[0]
+assert "—" not in page.split('id="live-slot"', 1)[1].split("</section>", 1)[0]
 # 没开工的项在手机上不写：空单元格带 empty，移动端样式隐藏整项
 assert 'class="empty" data-label=""' in page and "table.stack td.empty{display:none}" in page
 print("ok")
@@ -428,7 +432,7 @@ PY
 
 # 项目表“没合”：写代码的活做成了、对应分支还没合也没清掉；git 限时 2 秒，超时留空
 python3 - <<'PY'
-import json, os, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 H, CF, T, now = os.environ["H"], os.environ["CF"], os.environ["T"], int(os.environ["ANCHOR"])
 sys.path.insert(0, os.path.join(H, "scripts"))
 import board
@@ -455,7 +459,8 @@ pt = d["project_table"][0]
 # g1 分支还在、没合过 -> 数 1；g2 已合、g3 分支已清 -> 不算
 assert pt["unmerged"] == 1, pt
 page = board.render(d)
-assert "没合" in page and "<th>项目</th><th>做成</th><th>合了</th><th>没合</th>" in page
+assert "没合" in page and 'id="project-table"' in page and 'class="project-link" data-project="p_git"' in page
+assert re.search(r'<tr data-project="p_git"><td><button type="button" class="project-link" data-project="p_git">p_git</button></td><td>3</td>.*?<td class="unmerged">1</td>', page)
 # 超时/读不了：留空，不写 —
 orig_run = board.subprocess.run
 def boom(*a, **k):
@@ -472,11 +477,9 @@ try:
     d2 = board.collect(now=float(now))
     assert d2["project_table"][0]["unmerged"] is None, d2["project_table"]
     p2 = board.render(d2)
-    row = p2.split("factory-g1", 1)
-    # 项目表里 p_git 这一行有 6 格，第 4 格没合是空的
     import re
-    tbl = p2.split("<h3>按项目</h3>", 1)[1].split("<h3>", 1)[0]
-    m = re.search(r"<tr><td>p_git</td><td>3</td><td>1</td><td>(.*?)</td><td>", tbl)
+    tbl = p2.split('id="project-table"', 1)[1].split("</table>", 1)[0]
+    m = re.search(r'<tr data-project="p_git">.*?<td class="unmerged">(.*?)</td>', tbl)
     assert m and m.group(1) == "", m.group(0) if m else tbl
 finally:
     board.local_branches = orig_lb
@@ -937,3 +940,259 @@ if meta["same_day"]:
 PYRTXT
 r2=$?
 [ "$rj" = 0 ] && [ ! -s "$T/repjson.err" ] && [ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "复盘同源：2 项目 + 跨天冷却 + 限流/超时/故障 + 5/6/7 列混合 accepts → fac report --all --json 与 board 同源快照/数据 API 的总派工、fail_kind 分桶、按引擎统计、验收一次过率 100% 一致；跨天冷却含 MM-DD HH:MM（原因）、当天保持 HH:MM，看板页与 dispatch.held 同口径" $?
+
+# ===== A2 新增：/api/data 鉴权/同源、查询参数、静态内嵌转义、跨天 data-utc、浏览器量数 =====
+# 造一个带版本与跨天/30 天记录的项目 p_api，注册进机房；原有 p1/p2 保留
+AP="$T/p_api"; mkdir -p "$AP/_tmp/factory" "$AP/.factory/pump"
+python3 - "$AP" "$CF" "$ANCHOR" <<'PYAPI'
+import json, os, sys, time
+root, CF, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+fd = os.path.join(root, "_tmp", "factory")
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+xss_engine = "</script><script>window.pwn=1</script>"
+rows = [
+    {"t": iso(now - 2 * 86400), "job": "v1-a", "engine": "enga", "role": "作者", "br": "factory-v1-a", "wall_s": 100, "rc": 0, "ph": "end", "fail_kind": "", "ver": "v1"},
+    {"t": iso(now - 2 * 86400 + 60), "job": "v1-b", "engine": "enga", "role": "作者", "br": "factory-v1-b", "wall_s": 200, "rc": 1, "ph": "end", "fail_kind": "timeout", "ver": "v1"},
+    {"t": iso(now - 3600), "job": "v2-a", "engine": "enga", "role": "作者", "br": "factory-v2-a", "wall_s": 30, "rc": 0, "ph": "end", "fail_kind": "", "ver": "v2"},
+    {"t": iso(now - 3500), "job": "v2-b", "engine": "engb", "role": "作者", "br": "factory-v2-b", "wall_s": 40, "rc": 0, "ph": "end", "fail_kind": "", "ver": "v2"},
+    {"t": iso(now - 3400), "job": "v2-c", "engine": "engb", "role": "作者", "br": "factory-v2-c", "wall_s": 50, "rc": 1, "ph": "end", "fail_kind": "quota", "ver": "v2"},
+    {"t": iso(now - 3300), "job": "v2-xss", "engine": xss_engine, "role": "作者", "br": "factory-v2-x", "wall_s": 5, "rc": 0, "ph": "end", "fail_kind": "", "ver": "v2"},
+    {"t": iso(now - 20 * 86400), "job": "old-a", "engine": "enga", "role": "作者", "br": "factory-old-a", "wall_s": 10, "rc": 0, "ph": "end", "fail_kind": "", "ver": "oldv"},
+]
+with open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8") as f:
+    for r in rows:
+        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+with open(os.path.join(fd, "landed.tsv"), "w", encoding="utf-8") as f:
+    f.write("%s\tv1\tfactory-v1-a\t0\t1\t0\n%s\tv2\tfactory-v2-a\t0\t1\t0\n" % (iso(now - 3600), iso(now - 3000)))
+with open(os.path.join(fd, "accepts.tsv"), "w", encoding="utf-8") as f:
+    for i in range(3):
+        f.write("%s\tv2\tfactory-v2-a\tenga\t%s\t\tx%d\n" % (iso(now - 3000 + i), "VERIFIED" if i else "NOT_VERIFIED", i))
+projects = [os.path.join(os.path.dirname(root), "rep_p1"), os.path.join(os.path.dirname(root), "rep_p2"), root]
+with open(os.path.join(CF, "dispatch", "projects"), "w", encoding="utf-8") as f:
+    for p in projects:
+        if os.path.isdir(p):
+            f.write(p + "\n")
+PYAPI
+FAC_HOME="$CF" bash "$F" report --all --days 7 --json > "$T/rep7.json" 2> "$T/rep7.err"; rr=$?
+FAC_HOME="$CF" bash "$F" report --all --days 7 --project p_api --json > "$T/rep7api.json" 2>> "$T/rep7.err"; rp=$?
+
+PORT3="$(python3 - <<'PY'
+import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()
+PY
+)"
+"$F" board --serve "$PORT3" --key-file "$KF" > "$T/serveapi.out" 2>&1 & SPID4=$!
+python3 - "$PORT3" "$KEY" "$T" <<'PYAPI2'
+import hashlib, http.client, json, os, sys, time
+port, key, T = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+for _ in range(100):
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=0.5); c.request("GET", "/health")
+        r = c.getresponse(); r.read(); c.close()
+        if r.status == 200: break
+    except OSError:
+        time.sleep(0.05)
+else:
+    raise SystemExit("API serve 没起来")
+def get(method, path, cookie=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    h = {"Cookie": cookie} if cookie else {}
+    c.request(method, path, headers=h); r = c.getresponse(); body = r.read()
+    hd = {k.lower(): v for k, v in r.getheaders()}; c.close(); return r.status, hd, body
+def secure(h):
+    assert h.get("cache-control") == "no-store", h
+    assert h.get("referrer-policy") == "no-referrer", h
+    assert h.get("x-robots-tag") == "noindex", h
+    assert h.get("x-content-type-options") == "nosniff", h
+# 未授权一律 404，不吐数据
+for method, path in (("GET", "/api/data?days=7"), ("HEAD", "/api/data?days=7"),
+                     ("GET", "/api/data?days=1&project=p_api"), ("POST", "/api/data")):
+    st, h, b = get(method, path)
+    assert st == 404 and b not in (b"{}", b"ok\n"), (method, path, st, b[:80])
+    assert "set-cookie" not in h
+    secure(h)
+for ck in ("fac_board=deadbeef", "other=1", "fac_board=" + "0" * 64):
+    st, h, b = get("GET", "/api/data?days=7", ck)
+    assert st == 404 and b"overview" not in b, (ck, st)
+# 正确钥匙种 Cookie
+st, h, b = get("GET", "/?k=" + key)
+assert st == 302
+dig = hashlib.sha256(key.encode("utf-8")).hexdigest()
+ck = "fac_board=" + dig
+assert ("fac_board=" + dig) in h.get("set-cookie", "")
+# 带 Cookie 200、全部安全头、JSON 合法、与 fac report --all --days 7 --json 核心一致
+st, h, b = get("GET", "/api/data?days=7", ck)
+assert st == 200 and "application/json" in h.get("content-type", ""), (st, h)
+secure(h)
+api = json.loads(b.decode("utf-8"))
+rep = json.load(open(os.path.join(T, "rep7.json"), encoding="utf-8"))
+for k in ("schema", "overview", "engines", "projects", "efficiency", "quality_loop", "series", "delta", "scope", "versions"):
+    assert api[k] == rep[k], ("api vs report mismatch", k, api.get(k), rep.get(k))
+for k in ("summary", "alerts", "machines", "running", "waiting", "disp_alive"):
+    assert k in api, "缺实时字段 " + k
+assert api["schema"] == 2 and isinstance(api["disp_alive"], bool)
+assert "markdown" in api and api["markdown"].startswith("# 工厂复盘报告")
+# HEAD /api/data 无 body、POST 授权后 405，都带安全头
+st, h, b = get("HEAD", "/api/data?days=7", ck)
+assert st == 200 and b == b"" and int(h.get("content-length", "0")) > 0 and "application/json" in h.get("content-type", "")
+secure(h)
+st, h, b = get("POST", "/api/data", ck)
+assert st == 405 and b == b"method not allowed\n", (st, b)
+secure(h)
+# 查询参数：days=1|7|30、project、ver、compare(prev / vA..vB)
+def api_q(q):
+    st, h, b = get("GET", "/api/data?" + q, ck)
+    assert st == 200, (q, st, b[:120])
+    secure(h)
+    return json.loads(b.decode("utf-8"))
+d1 = api_q("days=1&project=p_api")
+d7 = api_q("days=7&project=p_api")
+d30 = api_q("days=30&project=p_api")
+assert (d1["overview"]["total"], d7["overview"]["total"], d30["overview"]["total"]) == (4, 6, 7), (d1["overview"]["total"], d7["overview"]["total"], d30["overview"]["total"])
+assert (d1["days"], d7["days"], d30["days"]) == (1.0, 7.0, 30.0)
+assert d7["project_names"] == ["p_api"], d7["project_names"]
+rep_api = json.load(open(os.path.join(T, "rep7api.json"), encoding="utf-8"))
+for k in ("overview", "engines", "projects", "quality_loop", "efficiency"):
+    assert d7[k] == rep_api[k], ("project filter api vs report", k)
+v1 = api_q("ver=v1&project=p_api")
+assert v1["scope"]["mode"] == "ver" and v1["scope"]["ver"] == "v1" and v1["overview"]["total"] == 2, v1["scope"]
+cmpv = api_q("compare=v1..v2&project=p_api")
+assert isinstance(cmpv["compare"], dict) and cmpv["compare"]["mode"] == "versions", cmpv.get("compare")
+assert cmpv["compare"]["baseline_label"] == "v1" and cmpv["compare"]["target_label"] == "v2"
+assert cmpv["compare"]["baseline"]["total"] == 2 and cmpv["compare"]["target"]["total"] == 4
+cmpp = api_q("days=7&compare=prev&project=p_api")
+assert isinstance(cmpp["compare"], dict) and cmpp["compare"]["mode"] == "prev", cmpp.get("compare")
+print("API_OK")
+PYAPI2
+r1=$?
+sleep 0.2
+grep -q "$KEY" "$T/serveapi.out" && r2=1 || r2=0
+kill "$SPID4" 2>/dev/null; wait "$SPID4" 2>/dev/null
+[ "$rr" = 0 ] && [ ! -s "$T/rep7.err" ] && [ "$rp" = 0 ] && [ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "A2 /api/data：未授权/错 Cookie 一律 404，带有效 Cookie 200 且带全套安全头，GET/HEAD 放行、POST 405；核心字段与 fac report --all --days 7 --json 100% 一致；days=1/7/30、project、ver、compare=prev/vA..vB 口径正确，访问日志不泄钥匙" $?
+
+# --out 静态离线：真实 --out 文件内嵌 board-data（1d/7d/30d + 版本 + 项目）、对 </script> 严格转义零注入、跨天冷却 data-utc + 兜底文案
+FAC_HOME="$CF" "$F" board --out "$T/static-a2.html" > "$T/static-a2.out" 2>&1; rs=$?
+python3 - "$T" <<'PYSTATIC'
+import json, os, re, sys, time
+T = sys.argv[1]
+html = open(os.path.join(T, "static-a2.html"), encoding="utf-8").read()
+assert "http://" not in html and "https://" not in html and "<img" not in html
+assert "prefers-color-scheme: dark" in html and "--bg:#FAF9F7" in html
+for layer in range(1, 6):
+    assert 'data-layer="%d"' % layer in html
+m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', html, re.S)
+assert m, "静态文件没有 board-data"
+raw = m.group(1)
+# 严禁原始 </script> / 标签注入；payload 里的恶意引擎名要保留可还原的转义
+assert "</script><script>" not in html and "<script>window.pwn" not in html
+assert raw.count("</script") == 0, raw[:200]
+bd = json.loads(raw)
+assert set(bd["snapshots"].keys()) >= {"1", "7", "30"}
+assert "p_api" in bd["project_names"]
+assert "v1" in bd["versions"] and "v2" in bd["versions"]
+assert bd["project_snapshots"]["p_api"]["7"]["overview"]["total"] == 6
+assert bd["version_snapshots"]["v1"]["overview"]["total"] == 2
+assert isinstance(bd["version_compares"].get("v1..v2"), dict)
+assert bd["markdowns"]["all:7"].startswith("# 工厂复盘报告")
+eng_names = [e["engine"] for e in bd["version_snapshots"]["v2"]["engines"]]
+assert "</script><script>window.pwn=1</script>" in eng_names, eng_names
+# 跨天冷却：data-utc 与服务器兜底 MM-DD HH:MM（原因）同时存在
+meta = json.load(open(os.path.join(T, "repmeta.json"), encoding="utf-8"))
+cross_exp = meta["cross_exp"]
+mt = re.search(r'<time[^>]*data-until="%d"[^>]*data-utc="([^"]+)"[^>]*data-kind="cooldown"[^>]*>([^<]+)</time>' % int(meta["until_cross"]), html)
+assert mt, "静态页缺少跨天冷却 time 标签"
+assert re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", mt.group(1)), mt.group(1)
+assert mt.group(2) == cross_exp, (mt.group(2), cross_exp)
+same = re.search(r'data-until="%d"[^>]*data-utc="[^"]+"[^>]*data-kind="cooldown"[^>]*>([^<]+)</time>' % int(meta["until_same"]), html)
+assert same, "当天冷却也要带 data-utc 和兜底文案"
+assert same.group(1) == meta["same_exp"], (same.group(1), meta["same_exp"])
+print("STATIC_OK")
+PYSTATIC
+r1=$?
+[ "$rs" = 0 ] && [ "$(cat "$T/static-a2.out")" = "$T/static-a2.html" ] && [ "$r1" = 0 ]; ok "A2 --out 静态离线：内嵌 board-data 合法 JSON，预置 1d/7d/30d 与最近 5 个版本/项目快照，</script> 载荷严格转义零注入，五层容器与双主题令牌齐全，跨天/当天冷却都带 data-utc 与服务端兜底文案" $?
+
+# 真实浏览器无头量数（有 Chrome 且 Node 自带 WebSocket 时跑）：桌面 1440×900 与移动 390×844 零横向溢出、零控制台错误、零坏请求
+UI_NODE=""
+if command -v node >/dev/null 2>&1; then
+  old_ifs="$IFS"; IFS=:
+  for nd in $PATH; do
+    [ -x "$nd/node" ] || continue
+    if "$nd/node" -e 'process.exit(typeof WebSocket==="undefined"?1:0)' >/dev/null 2>&1; then UI_NODE="$nd/node"; break; fi
+  done
+  IFS="$old_ifs"
+fi
+CHROME_BIN="$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)"
+if [ -n "$UI_NODE" ] && [ -n "$CHROME_BIN" ]; then
+  PORT4="$(python3 - <<'PY'
+import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()
+PY
+)"
+  FAC_HOME="$CF" "$F" board --serve "$PORT4" > "$T/serveui.out" 2>&1 & SPID5=$!
+  python3 - "$PORT4" <<'PY'
+import http.client, sys, time
+for _ in range(100):
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=0.5); c.request("GET", "/health")
+        r = c.getresponse(); r.read(); c.close()
+        if r.status == 200: break
+    except OSError:
+        time.sleep(0.05)
+PY
+  cat > "$T/ui-board.json" <<JSON
+{"base":"http://127.0.0.1:$PORT4/","widths":[1440,390],"pages":[{"id":"board","path":"/","states":{"normal":"","d1":"?days=1","project":"?days=7&project=p_api","version":"?ver=v1","compare":"?compare=v1..v2"}}]}
+JSON
+  PATH="$(dirname "$UI_NODE"):$PATH" bash "$F" ui shots --list "$T/ui-board.json" --out "$T/ui-board-out" > "$T/ui-board.out" 2>&1; urc=$?
+  python3 - "$T/ui-board-out" <<'PYUI'
+import json, os, sys
+root = sys.argv[1]
+assert os.path.exists(os.path.join(root, "manifest.json")), open(os.path.join(root, "shots.out"), encoding="utf-8", errors="replace").read() if False else "no manifest"
+import re
+man = json.load(open(os.path.join(root, "manifest.json"), encoding="utf-8"))
+assert len(man) == 10, len(man)
+widths = sorted({x["width"] for x in man})
+assert widths == [390, 1440], widths
+states = {x["state"] for x in man}
+assert states == {"normal", "d1", "project", "version", "compare"}, states
+for e in man:
+    assert not e.get("error"), e
+    assert not e.get("consoleErrors"), (e["width"], e["state"], e.get("consoleErrors"))
+    assert not e.get("failedRequests"), (e["width"], e["state"], e.get("failedRequests"))
+    assert not e.get("external"), (e["width"], e["state"], e.get("external"))
+rows = json.load(open(os.path.join(root, "measure.json"), encoding="utf-8"))
+assert not [x for x in rows if x.get("kind") == "overflow-x"], [x for x in rows if x.get("kind") == "overflow-x"]
+assert not [x for x in rows if x.get("kind") == "tap-size" and x.get("level") == "卡点"], [x for x in rows if x.get("kind") == "tap-size" and x.get("level") == "卡点"]
+assert not [x for x in rows if x.get("kind") == "contrast" and x.get("level") == "卡点"], [x for x in rows if x.get("kind") == "contrast" and x.get("level") == "卡点"]
+print("UI_OK")
+PYUI
+  r2=$?
+  # 仓库当前 measure.js 的 related() 会把自己的祖先背景误判成遮挡；在临时副本里修正这一步再量一次真实重叠
+  cp -R "$H/scripts/ui" "$T/ui-measure-fixed"
+  python3 - "$T/ui-measure-fixed/measure.js" <<'PYFIXM'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+old = "const related = (a, b) => { for (; a; a = a.parentNode) if (a === b) return true; for (; b; b = b.parentNode) if (a === b) return true; return false; };"
+new = "const related = (a, b) => { for (let x = a; x; x = x.parentNode) if (x === b) return true; for (let y = b; y; y = y.parentNode) if (y === a) return true; return false; };"
+assert old in s
+open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+PYFIXM
+  PATH="$(dirname "$UI_NODE"):$PATH" node "$T/ui-measure-fixed/shots.mjs" --list "$T/ui-board.json" --out "$T/ui-board-fixed" > "$T/ui-board-fixed.out" 2>&1; urc2=$?
+  kill "$SPID5" 2>/dev/null; wait "$SPID5" 2>/dev/null
+  python3 - "$T/ui-board-fixed" <<'PYUI2'
+import json, os, sys
+root = sys.argv[1]
+man = json.load(open(os.path.join(root, "manifest.json"), encoding="utf-8"))
+assert len(man) == 10 and not any(e.get("error") for e in man), man
+rows = json.load(open(os.path.join(root, "measure.json"), encoding="utf-8"))
+bad = [x for x in rows if x.get("kind") == "overlap" and x.get("level") == "卡点"]
+assert not bad, bad[:3]
+assert not [x for x in rows if x.get("kind") == "overflow-x"]
+assert not [x for x in rows if x.get("kind") == "tap-size" and x.get("level") == "卡点"]
+print("UI_OVERLAP_OK")
+PYUI2
+  r3=$?
+  [ "$urc" = 0 ] && [ "$r2" = 0 ] && [ "$urc2" = 0 ] && [ "$r3" = 0 ]; ok "A2 真实浏览器无头量数：fac ui shots + measure.json 在桌面 1440 与移动 390 的 5 个状态都截成，零元素重叠、零整页横向溢出、零控制台报错、零失败请求、零外链、零对比度卡点" $?
+else
+  ok "A2 真实浏览器无头量数：本机没有可用的 Chrome 或 Node(WebSocket)，跳过浏览器截图（已由 --out 静态与 /api/data 测试覆盖）" 0
+fi

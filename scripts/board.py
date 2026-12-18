@@ -4,7 +4,7 @@
 Input:  在册项目（dispatch.read_projects）、项目队列/泵状态/占用账/费用记录/合并记录、
         本机 ~/.config/factory/probe/ 的只读探测缓存。
 Output: 自带样式的静态 HTML（默认 ~/.config/factory/board/index.html，原子替换），或本机 HTTP 服务。
-Pos:    `fac board` 的入口；数据来源只读现有文件，不为这一页连远程、不新造采样。
+Pos:    `fac board` 的入口；数据来源只读现有文件，不为这一页连远程、不新造采样。视图层在 scripts/board_ui.py。
 """
 import argparse
 import hashlib
@@ -38,6 +38,7 @@ try:   # scripts/report.py：统一复盘口径；隔离夹具没拷它时优雅
     import report as report_mod  # noqa: E402
 except ImportError:  # pragma: no cover
     report_mod = None
+import board_ui  # noqa: E402
 
 STALE_S = 30
 DEFAULT_PORT = 8790
@@ -434,23 +435,38 @@ def format_cooldown(until, reason="", now=None):
     return base + ("（{}）".format(why) if why else "")
 
 
-def report_snapshot(roots=None, days=7.0, now=None, project=None):
+def report_snapshot(roots=None, days=7.0, now=None, project=None, ver=None, compare=None, tz="local"):
     """同源快照：和 fac report --json 用 scripts/report.py 同一个 snapshot()，看板数据 API 直接从这儿取。"""
     if report_mod is None:
-        return {"days": days, "project_names": [], "projects": [], "by_project": [],
+        return {"schema": 2, "days": days, "project_names": [], "projects": [], "by_project": [],
                 "engines": [], "by_engine": [],
+                "scope": {"mode": "days", "days": days, "ver": ver or "", "tz": "UTC"},
+                "delta": {"baseline_label": "", "merged": None, "first_pass_pct": None,
+                          "median_wall_s": None, "waste_pct": None, "cache_hit_pct": None},
+                "series": {"granularity": "day", "buckets": []},
+                "efficiency": {"cache": {"n": 0, "hit_pct_med": None, "hit_pct_weighted": None,
+                                         "avg_net_input": None, "est_cost_usd_avg": None, "by_mode": {}},
+                               "incremental": {"ci_total": 0, "ci_incr": 0, "ci_saved_s": 0,
+                                               "accept_total": 0, "accept_incr": 0, "escaped_n": 0,
+                                               "escaped_pct": 0.0, "breakers_open": []}},
+                "quality_loop": {"top_rework": [], "blocked_by_gate": [], "bypass_by_gate": [],
+                                 "weeds_open": 0, "grades": {}},
+                "versions": [], "compare": None,
                 "overview": {"total": 0, "total_dispatch": 0, "done": 0, "completion_rate": None,
                              "failed": 0, "fail_kinds": {}, "fail_kind": {},
-                             "merged": 0, "bypass": 0, "first_pass": {"n": 0, "passed": 0, "pct": None},
-                             "wall": {"n": 0, "avg_s": None, "median_s": None},
-                             "handoff": {"n": 0, "avg_s": None, "median_s": None}}}
+                             "merged": 0, "bypass": 0, "bypass_true": 0, "hold_resolved": 0,
+                             "waste_wall_s": {"total": 0, "external": 0, "quality": 0, "by_kind": {}},
+                             "first_pass": {"n": 0, "passed": 0, "pct": None, "rework_rounds": 0},
+                             "wall": {"n": 0, "avg_s": None, "median_s": None, "p80_s": None, "sum_s": 0.0},
+                             "handoff": {"n": 0, "avg_s": None, "median_s": None, "p80_s": None},
+                             "review_ratio": None}}
     if roots is None:
         roots = read_projects_safe()
-    return report_mod.snapshot(roots, now=now, days=days, project=project)
+    return report_mod.snapshot(roots, now=now, days=days, project=project, ver=ver, compare=compare, tz=tz)
 
 
-def snapshot(roots=None, days=7.0, now=None, project=None):
-    return report_snapshot(roots=roots, days=days, now=now, project=project)
+def snapshot(roots=None, days=7.0, now=None, project=None, ver=None, compare=None, tz="local"):
+    return report_snapshot(roots=roots, days=days, now=now, project=project, ver=ver, compare=compare, tz=tz)
 
 
 collect_report = report_snapshot
@@ -683,9 +699,11 @@ def probe_cpu(name, conn="", typ=""):
     return None
 
 
-def collect(now=None):
+def collect(now=None, days=7.0, project=None, ver=None, compare=None):
     now = float(now if now is not None else time.time())
     roots = read_projects_safe()
+    if project:
+        roots = [r for r in roots if os.path.basename(os.path.normpath(r)) == project]
     weights = {}
     try:
         weights = dispatch.read_shares()
@@ -874,8 +892,17 @@ def collect(now=None):
         total = probe_cpu(probe_name, conn, typ)
         if total is None and rows:
             total = probe_cpu(probe_name, rows[0]["conn"], rows[0]["place_type"])
+        rtyp = "local" if (name == "local" or typ == "local") else (typ or "host")
+        reserve = None
+        if total:
+            try:
+                reserve = placing.place_reserve(rtyp, {"cpu": total})[0]
+            except Exception:
+                reserve = 1.0 if (rtyp == "local" and total > 1.5) else (total * 0.1 if total >= 2 else 0.0)
         machines.append({"name": name, "display": "本机" if name == "local" else name,
-                         "running": len(rows), "used": used, "total": total})
+                         "running": len(rows), "used": used, "total": total,
+                         "type": rtyp, "reserve": reserve,
+                         "over": bool(total and used > total + 1e-9)})
 
     # 汇总
     today_done = sum(1 for c in costs if c["cls"] == "done" and local_day(c["t"]) == today)
@@ -1009,541 +1036,218 @@ def collect(now=None):
     alerts.sort(key=lambda a: (a["project"], a["job"]))
     snap = {}
     try:
-        snap = report_snapshot(roots=roots, days=7.0, now=now)
+        snap = report_snapshot(roots=roots, days=days, now=now, project=project, ver=ver, compare=compare)
     except Exception:
-        snap = report_snapshot(roots=[], days=7.0, now=now)
+        snap = report_snapshot(roots=[], days=days, now=now, project=project, ver=ver, compare=compare)
+    try:
+        cache_modes = cache_modes_for(roots, now, days, ver or "")
+    except Exception:
+        cache_modes = {}
     return {"now": now, "summary": summary, "alerts": alerts, "machines": machines,
             "running": running, "waiting": waiting, "charts": charts,
             "project_table": project_table, "worker_table": worker_table,
+            "project_unmerged": {r["name"]: r["unmerged"] for r in project_table},
+            "cache_modes": cache_modes,
             "report": snap, "overview": snap.get("overview") or {},
             "engines": snap.get("engines") or [], "by_project": snap.get("by_project") or [],
             "has_projects": bool(roots), "disp_alive": bool(alive)}
 
 
-# ---------- HTML ----------
-
-CSS = """
-:root{color-scheme:light dark;--bg:#fff;--ink:#161616;--muted:#6b6b6b;--line:#e8e8e8;--soft:#b8b8b8;--accent:#b43a1e;--bar-done:#6b8fa8;--bar-fail:#efc0aa}
-@media (prefers-color-scheme:dark){:root{--bg:#101010;--ink:#ededed;--muted:#9a9a9a;--line:#282828;--soft:#565656;--accent:#f08a68;--bar-done:#5d86a3;--bar-fail:#c18a70}}
-*{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;font-size:16px;line-height:1.5;font-variant-numeric:tabular-nums}
-main{max-width:1080px;margin:0 auto;padding:34px 20px 64px}
-head,header{display:block}
-h1{font-size:1.7rem;line-height:1.35;font-weight:600;letter-spacing:-.01em;margin:0 0 .35rem}
-h2{font-size:1.05rem;font-weight:600;margin:2.2rem 0 .7rem}
-h3{font-size:.95rem;font-weight:600;margin:1.2rem 0 .45rem;color:var(--muted)}
-p{margin:.35rem 0}
-.num{color:inherit;font-weight:inherit}
-.updated{font-size:.82rem;color:var(--muted)}
-.muted{color:var(--muted)}
-.small{font-size:.85rem}
-.why{color:var(--accent)}
-.alerts{margin:.2rem 0 0;padding:0;list-style:none}
-.alerts li{padding:.28rem 0;overflow-wrap:anywhere}
-.alerts li .why{color:var(--accent)}
-.alerts .none{color:var(--muted)}
-table{width:100%;border-collapse:collapse;font-size:.92rem}
-th{font-weight:500;color:var(--muted);text-align:left;padding:.2rem .7rem .35rem 0;white-space:nowrap}
-td{text-align:left;vertical-align:top;padding:.46rem .7rem .46rem 0;overflow-wrap:anywhere}
-tr+tr>td{border-top:1px solid var(--line)}
-tr.group-row>td{border-top:1px solid var(--line);color:var(--muted);font-size:.82rem;padding-top:.62rem}
-tr.group-row:first-child>td{border-top:0}
-td.time{white-space:nowrap}
-.meter{display:inline-block;width:104px;height:5px;background:var(--line);vertical-align:middle;margin-left:.55rem;overflow:hidden}
-.meter span{display:block;height:100%;background:var(--ink)}
-.meter.over span{background:var(--accent)}
-.charts{max-width:100%}
-.chart{margin:.25rem 0 .8rem;max-width:100%}
-.chart-title{font-size:.85rem;color:var(--muted);margin:0 0 .28rem;line-height:1.3}
-.chart-body{display:flex;align-items:stretch;gap:6px}
-.y-axis{position:relative;width:26px;height:118px;flex:0 0 26px;font-size:12px;color:var(--muted);line-height:1.2}
-.y-axis span{position:absolute;right:0;white-space:nowrap}
-.y-axis span.top{top:0}
-.y-axis span.mid{top:50%;transform:translateY(-50%)}
-.y-axis span.bottom{bottom:0}
-.chart-plot{position:relative;flex:1;min-width:0;height:118px}
-.chart svg{display:block;width:100%;height:118px;overflow:visible}
-.chart .bar-done{fill:var(--bar-done)}
-.chart .bar-fail{fill:var(--bar-fail)}
-.chart .conc{fill:none;stroke:var(--bar-done);stroke-width:2;vector-effect:non-scaling-stroke}
-.conc-dot{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--bar-done);transform:translate(-50%,-50%);pointer-events:none}
-.chart .hit{fill:transparent;cursor:pointer}
-.chart .hit:focus{outline:none}
-.chart .grid{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
-.x-axis{position:relative;height:17px;margin-left:32px;font-size:12px;color:var(--muted);line-height:1.2}
-.x-axis span{position:absolute;top:0;white-space:nowrap}
-.tip{position:fixed;z-index:9;max-width:300px;padding:.38rem .55rem;background:var(--bg);color:var(--ink);border:1px solid var(--line);font-size:.8rem;line-height:1.4;pointer-events:none;display:none;white-space:normal;overflow-wrap:anywhere}
-.tip.show{display:block}
-details{margin-top:.55rem}
-summary{cursor:pointer;color:var(--muted);font-size:.88rem}
-details table{margin-top:.4rem}
-ul.plain{margin:.2rem 0;padding-left:1.1rem}
-@media (max-width:620px){
- main{padding:24px 16px 48px}
- h1{font-size:1.4rem}
- th{white-space:nowrap;font-size:.78rem;padding-right:.35rem}
- td{padding-right:.35rem;font-size:.86rem}
- table.stack,table.stack tbody,table.stack tr,table.stack td{display:block;width:100%}
- table.stack thead{display:none}
- table.stack tr{padding:.52rem 0}
- table.stack tr+tr{border-top:1px solid var(--line)}
- table.stack td{border:0!important;padding:0;display:inline;margin-right:.7em}
- table.stack td::before{content:attr(data-label) "：";color:var(--muted)}
- table.stack td.empty{display:none}
- table.stack td.time::before{content:none}
- table.stack td.job{display:block;font-weight:600;margin:0 0 .1rem}
- table.stack td.job::before{content:none}
- table.stack tr.group-row{padding:.45rem 0 0}
- table.stack tr.group-row td{display:block;font-size:.8rem;color:var(--muted)}
- table.stack tr.group-row td::before{content:none}
- .meter{width:84px}
- .y-axis{width:24px;flex-basis:24px}
- .x-axis{margin-left:30px}
-}
-"""
-
-JS = r"""
-(function(){
-  function pad(n){return n<10?'0'+n:''+n;}
-  function fmtDate(s,kind){
-    var d=new Date(s); if(isNaN(d.getTime()))return s;
-    var y=d.getFullYear(),m=pad(d.getMonth()+1),day=pad(d.getDate()),hh=pad(d.getHours()),mm=pad(d.getMinutes());
-    if(kind==='hour')return hh+':'+mm;
-    if(kind==='day')return m+'-'+day+' '+hh+':'+mm;
-    if(kind==='time')return y+'-'+m+'-'+day+' '+hh+':'+mm;
-    return y+'-'+m+'-'+day+' '+hh+':'+mm;
-  }
-  function localize(root){
-    (root||document).querySelectorAll('time[data-utc]').forEach(function(el){
-      var s=el.getAttribute('data-utc'); if(!s)return;
-      el.textContent=fmtDate(s,el.getAttribute('data-kind')||'time');
-      el.removeAttribute('title');
-    });
-    (root||document).querySelectorAll('[data-utc-label]').forEach(function(el){
-      var s=el.getAttribute('data-utc-label'); if(!s)return;
-      el.textContent=fmtDate(s,el.getAttribute('data-kind')||'hour');
-    });
-  }
-  function tipText(el){
-    var kind=el.getAttribute('data-kind');
-    var s=el.getAttribute('data-utc')||'';
-    if(kind==='bar')return fmtDate(s,'day')+' 做完 '+el.getAttribute('data-done')+' 件，没做成 '+el.getAttribute('data-fail')+' 件';
-    if(kind==='line'){var c=el.getAttribute('data-conc');return fmtDate(s,'day')+(c===''?' 没有采样记录':' 同时在跑 '+c+' 件');}
-    return s;
-  }
-  var tip=document.getElementById('tip');
-  function showTip(el,x,y){
-    if(!tip)return;
-    tip.textContent=tipText(el); tip.classList.add('show');
-    var w=tip.offsetWidth||220,h=tip.offsetHeight||40;
-    var left=Math.max(8,Math.min((window.innerWidth||390)-w-8,x+10));
-    var top=y-h-12; if(top<8)top=y+14;
-    tip.style.left=left+'px'; tip.style.top=top+'px';
-  }
-  function hideTip(){if(tip)tip.classList.remove('show');}
-  document.querySelectorAll('.chart .hit').forEach(function(el){
-    el.addEventListener('mouseenter',function(e){showTip(el,e.clientX,e.clientY);});
-    el.addEventListener('mousemove',function(e){showTip(el,e.clientX,e.clientY);});
-    el.addEventListener('mouseleave',hideTip);
-    el.addEventListener('click',function(e){e.preventDefault();showTip(el,e.clientX,e.clientY);});
-    el.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();showTip(el,el.getBoundingClientRect().left,el.getBoundingClientRect().top);}});
-  });
-  document.addEventListener('click',function(e){if(!e.target.classList||!e.target.classList.contains('hit'))hideTip();});
-  localize(document);
-  var timer=null;
-  function schedule(){
-    if(timer){clearTimeout(timer);timer=null;}
-    if(document.visibilityState==='visible'){
-      timer=setTimeout(function(){ if(document.visibilityState==='visible')location.reload(); },60000);
-    }
-  }
-  document.addEventListener('visibilitychange',schedule);
-  schedule();
-})();
-"""
+def cache_modes_for(roots, now, days=7.0, ver=""):
+    """E1 冷热模式耗时：只读 metrics-cache.jsonl，按时间窗聚合每种 mode 的命中与耗时；缺文件返回空。"""
+    try:
+        days = float(days)
+    except (TypeError, ValueError):
+        days = 7.0
+    t0 = float(now) - days * 86400.0
+    t1 = float(now) + 1.0
+    groups = {}
+    for root in roots or []:
+        path = os.path.join(root, "_tmp", "factory", "metrics-cache.jsonl")
+        for line in read_lines(path):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(d, dict):
+                continue
+            ts = parse_iso(d.get("ts", d.get("t")))
+            if ts is None or not (t0 <= ts <= t1):
+                continue
+            if ver and str(d.get("ver") or "") not in ("", ver):
+                continue
+            mode = clean_text(d.get("mode") or "cold", 40) or "cold"
+            try:
+                inp = float(d.get("input_tokens", d.get("net_input_tokens", 0)) or 0)
+                read = float(d.get("cache_read_tokens", d.get("cached_input_tokens", 0)) or 0)
+                write = float(d.get("cache_write_tokens", d.get("cache_creation_tokens", 0)) or 0)
+            except (TypeError, ValueError):
+                inp = read = write = 0.0
+            total = inp + read + write
+            try:
+                wall = float(d.get("wall_s"))
+                if not math.isfinite(wall) or wall < 0:
+                    wall = None
+            except (TypeError, ValueError):
+                wall = None
+            groups.setdefault(mode, []).append({"inp": max(0.0, inp), "read": max(0.0, read),
+                                                "total": max(0.0, total), "wall": wall})
+    out = {}
+    for mode, rows in sorted(groups.items()):
+        n = len(rows)
+        tot = sum(r["total"] for r in rows)
+        rd = sum(r["read"] for r in rows)
+        walls = [r["wall"] for r in rows if r["wall"] is not None]
+        out[mode] = {"n": n,
+                     "avg_wall_s": round(sum(walls) / len(walls), 1) if walls else None,
+                     "hit_pct_weighted": round(100.0 * rd / tot, 1) if tot else None,
+                     "avg_net_input": round(sum(r["inp"] for r in rows) / n, 1) if n else None}
+    return out
 
 
-def _time_el(ts, kind="time", fallback_kind=None):
-    s = iso_utc(ts)
-    if kind == "hour":
-        txt = time.strftime("%H:%M UTC", time.gmtime(ts))
-    elif kind == "day":
-        txt = time.strftime("%m-%d %H:%M UTC", time.gmtime(ts))
-    else:
-        txt = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
-    return '<time data-utc="{}" data-kind="{}">{}</time>'.format(esc(s), esc(kind), esc(txt))
+# ---------- HTML / 数据承载 ----------
+
+def _live_from(data):
+    return {"now": data.get("now"), "summary": data.get("summary") or {},
+            "alerts": data.get("alerts") or [], "machines": data.get("machines") or [],
+            "running": data.get("running") or [], "waiting": data.get("waiting") or [],
+            "disp_alive": bool(data.get("disp_alive")),
+            "project_unmerged": data.get("project_unmerged") or {}}
 
 
-def _render_alerts(data):
-    alerts = data.get("alerts") or []
-    if not alerts:
-        return '<p class="muted">没有要你处理的</p>'
-    out = ['<ul class="alerts">']
-    now = data["now"]
-    for a in alerts:
-        dur = fmt_duration(now - a["since"]) if a.get("since") else "—"
-        out.append('<li>{} · {} · <span class="why">{}</span> · 已停 {}</li>'.format(
-            esc(a.get("project")), esc(a.get("job")), esc(a.get("why")), esc(dur)))
-    out.append("</ul>")
-    return "".join(out)
+def _markdown_of(snap):
+    if report_mod is not None and hasattr(report_mod, "render_markdown"):
+        try:
+            return report_mod.render_markdown(snap)
+        except Exception:
+            return ""
+    return ""
 
 
-def _render_machines(data):
-    machines = data.get("machines") or []
-    if not machines:
-        return '<p class="muted">还没有登记机器。</p>'
-    out = ['<table><thead><tr><th>机器</th><th>在跑</th><th>占核</th></tr></thead><tbody>']
-    for m in machines:
-        used = fmt_num(m["used"])
-        total = m.get("total")
-        if total:
-            ratio = min(100.0, max(0.0, m["used"] * 100.0 / total))
-            over = m["used"] > total + 1e-9
-            cell = '{} / {} 核<span class="meter{}"><span style="width:{:.1f}%"></span></span>'.format(
-                esc(used), esc(fmt_num(total)), " over" if over else "", ratio)
-        else:
-            cell = '{} 核'.format(esc(used))
-        out.append('<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
-            esc(m.get("display") or m.get("name")), esc(m.get("running", 0)), cell))
-    out.append("</tbody></table>")
-    return "".join(out)
-
-
-def _render_jobs(data):
-    running = data.get("running") or []
-    waiting = data.get("waiting") or []
-    rows = []
-    order = []
-    by_proj = {}
-    for r in running:
-        by_proj.setdefault(r["project"], []).append(("run", r))
-        if r["project"] not in order:
-            order.append(r["project"])
-    for r in waiting:
-        by_proj.setdefault(r["project"], []).append(("wait", r))
-        if r["project"] not in order:
-            order.append(r["project"])
-    # 项目归在一起：运行中的按开始早晚，等着的按等了多久
-    now = data["now"]
-    for pname in sorted(order):
-        items = by_proj[pname]
-        items.sort(key=lambda x: (0 if x[0] == "run" else 1,
-                                  x[1]["since"] if x[0] == "run" else -x[1]["since"]))
-        for kind, r in items:
-            if kind == "run":
-                when = fmt_duration(now - r["since"])
-                rows.append({"project": pname, "job": r["job"],
-                             "role": role_text(r.get("role")) or "—",
-                             "engine": r.get("engine") or "—",
-                             "place": "本机" if r.get("place") == "local" else (r.get("place") or "—"),
-                             "last": "已跑 " + when, "state": "run"})
-            else:
-                age = (now - r["since"]) if r.get("since") else None
-                when = fmt_duration(age) if age is not None else "—"
-                why = (r.get("why") or "").strip()
-                if not why or why == "排着":
-                    if age is not None and age > 300:
-                        why = "排了 {} 分钟，原因没记".format(int(age // 60))
-                    else:
-                        why = "刚排上，马上派"
-                prefix = "" if why.startswith("等") else "等："
-                who = (r.get("engine") or "") if r.get("kind") == "quota" else (r.get("engine") or "")
-                rows.append({"project": pname, "job": r["job"],
-                             "role": role_text(r.get("role")),
-                             "engine": who, "place": "",
-                             "last": "{}{} · 已等 {}".format(prefix, why, when), "state": "wait"})
-    if not rows:
-        return '<p class="muted">没有在跑或等着的活。</p>'
-
-    def cell(label, value, cls=""):
-        value = value or ""
-        c = " " + cls if cls else ""
-        if not value:
-            return '<td class="empty{}" data-label=""></td>'.format(c)
-        return '<td class="{}" data-label="{}">{}</td>'.format(cls.strip(), esc(label), esc(value)) if cls else \
-            '<td data-label="{}">{}</td>'.format(esc(label), esc(value))
-
-    def table_for(sub_rows, include_group=True):
-        out = ['<table class="stack"><thead><tr><th>活</th><th>做什么</th>'
-               '<th>谁在做</th><th>在哪台</th><th>多久了 / 等什么</th></tr></thead><tbody>']
-        cur = None
-        for r in sub_rows:
-            if include_group and r["project"] != cur:
-                cur = r["project"]
-                n_run = sum(1 for x in rows if x["project"] == cur and x["state"] == "run")
-                n_wait = sum(1 for x in rows if x["project"] == cur and x["state"] == "wait")
-                out.append('<tr class="group-row"><td colspan="5">{} · {} 件在跑，{} 件在等</td></tr>'.format(
-                    esc(cur), n_run, n_wait))
-            out.append('<tr>'
-                       '<td class="job" data-label="活">{}</td>'
-                       '{}'
-                       '{}'
-                       '{}'
-                       '{}'
-                       '</tr>'.format(esc(r["job"]),
-                                      cell("做什么", r["role"]),
-                                      cell("谁在做", r["engine"]),
-                                      cell("在哪台", r["place"]),
-                                      '<td class="time" data-label="">{}</td>'.format(esc(r["last"]))))
-        out.append("</tbody></table>")
-        return "".join(out)
-
-    first, rest = rows[:20], rows[20:]
-    out = [table_for(first)]
-    if rest:
-        out.append('<details><summary>还有 {} 行，点开看</summary>{}</details>'.format(
-            len(rest), table_for(rest, include_group=False)))
-    return "".join(out)
-
-
-def _y_axis(ytop):
-    mid = ytop / 2.0
-    def f(v):
-        if abs(v - round(v)) < 1e-9:
-            return str(int(round(v)))
-        return fmt_num(v)
-    return ('<div class="y-axis"><span class="top">{}</span><span class="mid">{}</span>'
-            '<span class="bottom">0</span></div>').format(esc(f(ytop)), esc(f(mid)))
-
-
-def _x_labels(buckets):
-    out = ['<div class="x-axis">']
-    for i in (0, 6, 12, 18, 23):
-        if i >= len(buckets):
-            continue
-        b = buckets[i]
-        x = (i + 0.5) * 100.0 / 24.0
-        if i == 0:
-            left = max(0.0, x)
-            tr = "translateX(0)"
-        elif i == 23:
-            left = min(100.0, x + 2.0)
-            tr = "translateX(-100%)"
-        else:
-            left = x
-            tr = "translateX(-50%)"
-        iso = iso_utc(b["t0"])
-        fb = time.strftime("%H:00 UTC", time.gmtime(b["t0"]))
-        out.append('<span style="left:{:.2f}%;transform:{}" data-utc-label="{}" data-kind="hour">{}</span>'.format(
-            left, tr, esc(iso), esc(fb)))
-    out.append("</div>")
-    return "".join(out)
-
-
-def _svg_bar_chart(data):
-    buckets = data["charts"]["buckets"]
-    max_total = max([b["done"] + b["failed"] for b in buckets] or [0])
-    ytop = max(2, max_total)
-    W, H = 240.0, 100.0
-    slot = W / 24.0
-    bw = max(2.0, slot * 0.72)
-    out = ['<svg viewBox="0 0 240 100" preserveAspectRatio="none" role="img" aria-label="近 24 小时每小时做完的件数和没做成的件数">']
-    for frac in (0.0, 0.5, 1.0):
-        y = H * frac
-        out.append('<line class="grid" x1="0" y1="{:.3f}" x2="240" y2="{:.3f}"/>'.format(y, y))
-    for i, b in enumerate(buckets):
-        x = i * slot + (slot - bw) / 2.0
-        done, failed = b["done"], b["failed"]
-        total = done + failed
-        h_total = H * total / ytop
-        h_fail = H * failed / ytop
-        h_done = H * done / ytop
-        y_base = H
-        if failed:
-            out.append('<rect class="bar-fail" x="{:.3f}" y="{:.3f}" width="{:.3f}" height="{:.3f}"/>'.format(
-                x, y_base - h_total, bw, h_fail))
-        if done:
-            out.append('<rect class="bar-done" x="{:.3f}" y="{:.3f}" width="{:.3f}" height="{:.3f}"/>'.format(
-                x, y_base - h_done, bw, h_done))
-        iso = iso_utc(b["t0"])
-        fallback = "{} UTC 做完 {} 件，没做成 {} 件".format(
-            time.strftime("%m-%d %H:%M", time.gmtime(b["t0"])), done, failed)
-        out.append('<rect class="hit" x="{:.3f}" y="0" width="{:.3f}" height="100" tabindex="0" '
-                   'data-kind="bar" data-utc="{}" data-done="{}" data-fail="{}"><title>{}</title></rect>'.format(
-                       i * slot, slot, esc(iso), done, failed, esc(fallback)))
-    out.append("</svg>")
-    return "".join(out)
-
-
-def _svg_line_chart(data):
-    buckets = data["charts"]["buckets"]
-    vals = [b["conc"] for b in buckets if b.get("conc") is not None]
-    ytop = max(2, max(vals or [0]))
-    W, H = 240.0, 100.0
-    slot = W / 24.0
-    out = ['<svg viewBox="0 0 240 100" preserveAspectRatio="none" role="img" aria-label="近 24 小时同时在跑的件数">']
-    for frac in (0.0, 0.5, 1.0):
-        y = H * frac
-        out.append('<line class="grid" x1="0" y1="{:.3f}" x2="240" y2="{:.3f}"/>'.format(y, y))
-
-    def point(i, value):
-        return ((i + 0.5) * slot, H * (1.0 - value / ytop))
-
-    segments = []
-    cur = []
-    for i, b in enumerate(buckets):
-        v = b.get("conc")
-        if v is None:
-            if cur:
-                segments.append(cur)
-                cur = []
-            continue
-        cur.append((i,)+ point(i, v))
-    if cur:
-        segments.append(cur)
-    for seg in segments:
-        if len(seg) == 1:
-            _i, x, y = seg[0]
-            x0, x1 = max(0.0, x - slot * 0.25), min(W, x + slot * 0.25)
-            out.append('<line class="conc" x1="{:.3f}" y1="{:.3f}" x2="{:.3f}" y2="{:.3f}"/>'.format(x0, y, x1, y))
-        else:
-            pts = " ".join("{:.3f},{:.3f}".format(x, y) for _i, x, y in seg)
-            out.append('<polyline class="conc" points="{}"/>'.format(pts))
-    dot = ""
-    for i in range(len(buckets) - 1, -1, -1):
-        v = buckets[i].get("conc")
-        if v is None:
-            continue
-        x, y = point(i, v)
-        dot = '<span class="conc-dot" style="left:{:.4f}%;top:{:.4f}%"></span>'.format(x * 100.0 / W, y)
-        break
-    for i, b in enumerate(buckets):
-        iso = iso_utc(b["t0"])
-        conc = b.get("conc")
-        if conc is None:
-            fb = "{} UTC 没有采样记录".format(time.strftime("%m-%d %H:%M", time.gmtime(b["t0"])))
-            conc_txt = ""
-        else:
-            fb = "{} UTC 同时在跑 {} 件".format(time.strftime("%m-%d %H:%M", time.gmtime(b["t0"])), conc)
-            conc_txt = str(conc)
-        out.append('<rect class="hit" x="{:.3f}" y="0" width="{:.3f}" height="100" tabindex="0" '
-                   'data-kind="line" data-utc="{}" data-conc="{}"><title>{}</title></rect>'.format(
-                       i * slot, slot, esc(iso), esc(conc_txt), esc(fb)))
-    out.append("</svg>")
-    if dot:
-        out.append(dot)
-    return "".join(out)
-
-
-def _render_charts(data):
-    charts = data["charts"]
-    done = charts["done_total"]
-    failed = charts["failed_total"]
-    maxc = charts["max_conc"]
-    judge_fail = charts.get("judge_fail_total", 0)
-    merged = data.get("summary", {}).get("merged24", 0)
-    if done or failed or maxc:
-        concl = "近 24 小时做成 {} 件，合了 {} 件，验收没过 {} 件；最多同时有 {} 件在跑。".format(
-            done, merged, judge_fail, maxc)
-    else:
-        concl = "最近 24 小时还没有做完的记录。"
-    reasons = charts.get("failed_reasons") or {}
-    if failed:
-        order = ["超时", "中途停掉", "没起来", "工人报错退出", "其他", "原因没记"]
-        parts = []
-        for k in order:
-            if reasons.get(k):
-                parts.append("{} {}".format(k, reasons[k]))
-        for k in sorted(reasons):
-            if k not in order and reasons[k]:
-                parts.append("{} {}".format(k, reasons[k]))
-        fail_line = "没做成 {} 件：{}。".format(failed, "、".join(parts))
-    else:
-        fail_line = "没做成 0 件。"
-    bar_top = max(2, max([b["done"] + b["failed"] for b in charts["buckets"]] or [0]))
-    line_vals = [b["conc"] for b in charts["buckets"] if b.get("conc") is not None]
-    line_top = max(2, max(line_vals or [0]))
-    xlabels = _x_labels(charts["buckets"])
-    line_title = "同时在跑几件"
-    if charts.get("conc_source") == "cost":
-        line_title += " · 按做完的算"
-    elif charts.get("sample_start") and charts.get("window_start") and charts["sample_start"] > charts["window_start"] + 1:
-        line_title += " · 从 {} 起有记录".format(_time_el(charts["sample_start"], "hour"))
-    return ('<p class="small">{}</p>\n'
-            '<div class="charts">\n'
-            '<div class="chart"><div class="chart-title">每小时做完几件（浅色是没做成的）</div>'
-            '<div class="chart-body">{}<div class="chart-plot">{}</div></div>{}</div>\n'
-            '<div class="chart"><div class="chart-title">{}</div>'
-            '<div class="chart-body">{}<div class="chart-plot">{}</div></div>{}</div>\n'
-            '</div>\n'
-            '<p class="small">{}</p>').format(
-                esc(concl), _y_axis(bar_top), _svg_bar_chart(data), xlabels,
-                line_title, _y_axis(line_top), _svg_line_chart(data), xlabels, esc(fail_line))
-
-
-def _render_week_table(rows, first_col, kind="project"):
-    if kind == "worker":
-        out = ['<table><thead><tr><th>工人</th><th>现在</th><th>做成</th><th>合了</th>'
-               '<th>做成率</th><th>通常多久</th></tr></thead><tbody>']
-    else:
-        out = ['<table><thead><tr><th>{}</th><th>做成</th><th>合了</th><th>没合</th>'
-               '<th>做成率</th><th>通常多久</th></tr></thead><tbody>'.format(esc(first_col))]
-    for r in rows:
-        med = fmt_duration(r["median"]) if r.get("median") is not None else "—"
-        if kind == "worker":
-            if r.get("status") == "已停用":
-                now_html = '<td class="muted">已停用</td>'
-            elif r.get("cooldown_until"):
-                until = float(r["cooldown_until"])
-                if r.get("cooldown_cross_day"):
-                    # 跨天：直接给 MM-DD HH:MM（原因），服务端时区的日期不会和浏览器差一天
-                    txt = r.get("cooldown_text") or format_cooldown(
-                        until, r.get("cooldown_reason") or "", r.get("cooldown_now") or time.time())
-                    now_txt = '<span data-until="{}" data-utc="{}" data-kind="day">{}</span>'.format(
-                        esc(int(until)), esc(iso_utc(until)), esc(txt))
-                else:
-                    # 当天：文字放 <time> 里由浏览器按当地时区换成 HH:MM；服务端先给本机时区的 HH:MM 兜底
-                    try:
-                        fb = time.strftime("%H:%M", time.localtime(until))
-                    except (ValueError, OverflowError, OSError):
-                        fb = ""
-                    now_txt = '<time data-until="{}" data-utc="{}" data-kind="hour">{}</time>'.format(
-                        esc(int(until)), esc(iso_utc(until)), esc(fb or "%02d:%02d" % (int(until) // 3600 % 24, int(until) % 3600 // 60)))
-                now_cell = '额度用完，到 {} 恢复'.format(now_txt)
-                now_html = '<td class="why">{}</td>'.format(now_cell)
-            else:
-                now_html = '<td>能接活</td>'
-            out.append('<tr><td>{}</td>{}<td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
-                esc(r["name"]), now_html, esc(r["done"]), esc(r["merged"]),
-                esc(r["rate"]), esc(med)))
-        else:
-            um = r.get("unmerged")
-            um_txt = "" if um is None else str(um)
-            out.append('<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
-                esc(r["name"]), esc(r["done"]), esc(r["merged"]), esc(um_txt),
-                esc(r["rate"]), esc(med)))
-    if not rows:
-        out.append('<tr><td colspan="6" class="muted">还没有记录。</td></tr>')
-    out.append("</tbody></table>")
-    return "".join(out)
+def _compare_snaps(a, b, la, lb):
+    if report_mod is None or not hasattr(report_mod, "_compare_block"):
+        return None
+    try:
+        return report_mod._compare_block(a, b, la, lb, "versions")
+    except Exception:
+        return None
 
 
 def render(data):
-    s = data["summary"]
-    now = data["now"]
-    headline = '现在 {} 件在跑，{} 件在等。近 24 小时做成 {} 件，合了 {} 件。'.format(
-        s["running"], s["waiting"], s.get("done24", 0), s.get("merged24", 0))
-    return (
-        '<!doctype html>\n<html lang="zh-CN">\n<head>\n'
-        '<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        '<meta name="robots" content="noindex">\n'
-        '<title>厂况</title>\n<style>{}</style>\n</head>\n<body>\n<main>\n'
-        '<h1>{}</h1>\n'
-        '<p class="updated small">更新于 {}</p>\n'
-        '<h2>要处理</h2>\n{}\n'
-        '<h2>机器</h2>\n{}\n'
-        '<h2>在跑和在等</h2>\n{}\n'
-        '<h2>近 24 小时</h2>\n{}\n'
-        '<h2>近 7 天</h2>\n'
-        '<h3>按项目</h3>\n{}\n'
-        '<h3>按工人</h3>\n{}\n'
-        '</main>\n<div id="tip" class="tip" role="status"></div>\n'
-        '<script>{}</script>\n</body>\n</html>\n'
-    ).format(CSS, esc(headline), _time_el(now, "time"), _render_alerts(data),
-             _render_machines(data), _render_jobs(data), _render_charts(data),
-             _render_week_table(data["project_table"], "项目", "project"),
-             _render_week_table(data["worker_table"], "工人", "worker"), JS)
+    """兼容入口：把 collect() 的结果渲染成新五层看板页面。"""
+    snap = data.get("report") or report_snapshot(roots=read_projects_safe(), days=7.0, now=data.get("now"))
+    live = _live_from(data)
+    cm = data.get("cache_modes") or {}
+    md = _markdown_of(snap)
+    payload = {
+        "mode": "static", "schema": 2, "now": data.get("now") or snap.get("now"),
+        "project_names": snap.get("project_names") or [],
+        "versions": snap.get("versions") or [],
+        "snapshots": {"1": snap, "7": snap, "30": snap},
+        "version_snapshots": {}, "version_compares": {},
+        "project_snapshots": {}, "project_version_snapshots": {},
+        "compare_prev": {}, "markdowns": {"all:7": md},
+        "cache_modes": {"7": cm}, "live": live,
+    }
+    return board_ui.render_page(snap, live, payload, extra={"cache_modes": cm},
+                                compare_default=snap.get("compare"),
+                                hidden_compare=not bool(snap.get("compare")))
+
+
+def build_static_page(now=None):
+    """--out / 静态首屏：预置 1d/7d/30d、最近 5 个版本与全项目快照，离线可切、可对比、可导出。"""
+    now = float(now if now is not None else time.time())
+    data = collect(now=now)
+    roots = read_projects_safe()
+    snap7 = data["report"]
+    snapshots = {"7": snap7}
+    snapshots["1"] = report_snapshot(roots=roots, days=1, now=now)
+    snapshots["30"] = report_snapshot(roots=roots, days=30, now=now)
+    pnames = list(snap7.get("project_names") or [])
+    versions = list(snap7.get("versions") or [])[-5:]
+    vmap = {}
+    for v in versions:
+        try:
+            vmap[v] = report_snapshot(roots=roots, days=30, now=now, ver=v)
+        except Exception:
+            continue
+    vcompares = {}
+    for va in versions:
+        for vb in versions:
+            if va == vb or va not in vmap or vb not in vmap:
+                continue
+            blk = _compare_snaps(vmap[va], vmap[vb], va, vb)
+            if blk:
+                vcompares[va + ".." + vb] = blk
+    p_snaps = {}
+    if len(pnames) == 1:
+        p_snaps[pnames[0]] = snapshots
+    else:
+        for p in pnames:
+            try:
+                p_snaps[p] = {"1": report_snapshot(roots=roots, days=1, now=now, project=p),
+                              "7": report_snapshot(roots=roots, days=7, now=now, project=p),
+                              "30": report_snapshot(roots=roots, days=30, now=now, project=p)}
+            except Exception:
+                pass
+    pv_snaps = {}
+    if len(pnames) == 1 and versions:
+        pv_snaps[pnames[0]] = {v: snap for v, snap in vmap.items()}
+    elif pnames and versions and len(pnames) * len(versions) <= 20:
+        for p in pnames:
+            for v in versions:
+                if v in vmap:
+                    try:
+                        pv_snaps.setdefault(p, {})[v] = report_snapshot(
+                            roots=roots, days=30, now=now, ver=v, project=p)
+                    except Exception:
+                        pass
+    prev_blocks = {}
+    for key, days in (("7", 7.0),):
+        try:
+            full = report_snapshot(roots=roots, days=days, now=now, compare="prev")
+            if full.get("compare"):
+                prev_blocks[key] = full["compare"]
+        except Exception:
+            pass
+    markdowns = {}
+    for key, snap in snapshots.items():
+        markdowns["all:" + key] = _markdown_of(snap)
+    for p, by_day in p_snaps.items():
+        for key, snap in by_day.items():
+            markdowns["proj:" + p + ":" + key] = _markdown_of(snap)
+    for v, snap in vmap.items():
+        markdowns["ver:" + v] = _markdown_of(snap)
+    for p, by_ver in pv_snaps.items():
+        for v, snap in by_ver.items():
+            markdowns["proj:" + p + ":ver:" + v] = _markdown_of(snap)
+    cache_modes = {}
+    for key, days in (("1", 1.0), ("7", 7.0), ("30", 30.0)):
+        try:
+            cache_modes[key] = cache_modes_for(roots, now, days)
+        except Exception:
+            cache_modes[key] = {}
+    live = _live_from(data)
+    payload = {
+        "mode": "static", "schema": 2, "now": now,
+        "project_names": pnames, "versions": versions,
+        "snapshots": snapshots, "version_snapshots": vmap,
+        "version_compares": vcompares, "project_snapshots": p_snaps,
+        "project_version_snapshots": pv_snaps, "compare_prev": prev_blocks,
+        "markdowns": markdowns, "cache_modes": cache_modes, "live": live,
+    }
+    cmp_default = None
+    if len(versions) >= 2:
+        cmp_default = vcompares.get(versions[-2] + ".." + versions[-1])
+    if cmp_default is None:
+        cmp_default = prev_blocks.get("7")
+    page = board_ui.render_page(snap7, live, payload,
+                                extra={"cache_modes": cache_modes.get("7", {})},
+                                compare_default=cmp_default, hidden_compare=True)
+    return page, data
 
 
 def write_atomic(path, text):
@@ -1562,17 +1266,36 @@ def write_atomic(path, text):
         raise
 
 
-def generate(out_path=None, now=None):
-    data = collect(now=now)
-    page = render(data)
+def generate(out_path=None, now=None, serve=False):
+    now = float(now if now is not None else time.time())
+    if serve:
+        data = collect(now=now)
+        snap = data.get("report") or report_snapshot(roots=read_projects_safe(), days=7.0, now=now)
+        live = _live_from(data)
+        cm = data.get("cache_modes") or {}
+        payload = {
+            "mode": "serve", "schema": 2, "now": now,
+            "project_names": snap.get("project_names") or [],
+            "versions": snap.get("versions") or [],
+            "snapshots": {"7": snap},
+            "version_snapshots": {}, "version_compares": {},
+            "project_snapshots": {}, "project_version_snapshots": {},
+            "compare_prev": {}, "markdowns": {"all:7": _markdown_of(snap)},
+            "cache_modes": {"7": cm}, "live": live,
+        }
+        page = board_ui.render_page(snap, live, payload, extra={"cache_modes": cm},
+                                    compare_default=None, hidden_compare=True)
+    else:
+        page, data = build_static_page(now=now)
     if out_path:
         write_atomic(out_path, page)
     return page, data
 
 
 class PageCache:
-    def __init__(self, out_path=None):
+    def __init__(self, out_path=None, serve=False):
         self.out_path = out_path
+        self.serve = serve
         self.lock = threading.Lock()
         self.page = None
         self.ts = 0.0
@@ -1585,7 +1308,10 @@ class PageCache:
             now = time.time()
             if self.page is not None and now - self.ts <= STALE_S:
                 return self.page
-            page, _data = generate(self.out_path, now=now)
+            if self.serve:
+                page, _data = generate(self.out_path, now=now, serve=True)
+            else:
+                page, _data = generate(self.out_path, now=now)
             self.page = page.encode("utf-8")
             self.ts = time.time()
             return self.page
@@ -1613,6 +1339,23 @@ def read_key_file(path):
 
 def redact_key(text):
     return re.sub(r"([?&]k=)[^&\s\"']*", r"\1***", str(text))
+
+
+def api_payload(now=None, days=7.0, project="", ver="", compare=""):
+    """只读 JSON 接口数据：核心复盘字段来自 report.snapshot（与 fac report --json 同源），再带实时段。"""
+    now = float(now if now is not None else time.time())
+    data = collect(now=now, days=days, project=project or None, ver=ver or None, compare=compare or None)
+    snap = data.get("report") or report_snapshot(roots=read_projects_safe(), days=days, now=now,
+                                                 project=project or None, ver=ver or None,
+                                                 compare=compare or None)
+    out = dict(snap)
+    out["schema"] = 2
+    out["now"] = data.get("now", now)
+    for k in ("summary", "alerts", "machines", "running", "waiting", "disp_alive",
+              "charts", "project_unmerged", "cache_modes"):
+        out[k] = data.get(k)
+    out["markdown"] = _markdown_of(snap)
+    return out
 
 
 class BoardHandler(http.server.BaseHTTPRequestHandler):
@@ -1708,7 +1451,38 @@ class BoardHandler(http.server.BaseHTTPRequestHandler):
             if not head:
                 self.wfile.write(body)
             return
+        if path == "/api/data":
+            self._api_data(parts, head)
+            return
         self._not_found(head)
+
+    def _api_data(self, parts, head=False):
+        qs = parse_qs(parts.query, keep_blank_values=True)
+        def one(name, default=""):
+            v = (qs.get(name) or [default])[0]
+            return clean_text(v, 200)
+        days_raw = one("days", "7") or "7"
+        try:
+            days = float(days_raw)
+            if not math.isfinite(days) or days <= 0:
+                days = 7.0
+        except (TypeError, ValueError):
+            days = 7.0
+        project = one("project", "")
+        ver = one("ver", "")
+        compare = one("compare", "")
+        try:
+            payload = api_payload(days=days, project=project, ver=ver, compare=compare)
+        except ValueError as e:
+            body = (clean_text(str(e)) or "bad request").encode("utf-8") + b"\n"
+            self._secure(400, "text/plain; charset=utf-8", len(body))
+            if not head:
+                self.wfile.write(body)
+            return
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._secure(200, "application/json; charset=utf-8", len(body))
+        if not head:
+            self.wfile.write(body)
 
     def _method_guard(self, head=False):
         parts = urlsplit(self.path)
@@ -1763,7 +1537,7 @@ class BoardServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 def make_server(port, out_path=None, key=None):
     port = int(port)
-    cache = PageCache(out_path)
+    cache = PageCache(out_path, serve=True)
     return BoardServer(("127.0.0.1", port), BoardHandler, cache, key=key)
 
 
