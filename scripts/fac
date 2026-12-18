@@ -819,8 +819,8 @@ sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，�
   [ ! -e "$fd/cost.jsonl" ] || printf '  费用记录 %s\n' "$fd/cost.jsonl"
   [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
 }
-stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson usage.json trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || [ -e "$o/handover.md" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson usage.json trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json handover.md; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }

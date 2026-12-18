@@ -323,3 +323,36 @@ assert report.accept_skipped(["坏行"]) and report.accept_skipped(["t", "v", "b
 print("FPOK")
 PYFP2
 r14=$?; [ "$ok14" = 1 ] && [ "$r14" = 0 ]; ok "剔除环境失败/没结论后的 first_pass（report::first_pass、metrics::aggregate 同口径）与 fac stats 准确值；短行/旧误写第 5 列防御性跳过" $?
+
+# 15. 跨轮 handover.md 不污染下一轮 fail_kind：上一轮留下的 handover.md（- 怎么停的：cutoff）新一轮开工前归档进 old/，本轮 rc=1 普通失败照记 worker；
+#     本轮自己写的 cutoff/stopped 交接清单照旧记 timeout/stopped
+#     （负向核对：stash_old 不归档 handover.md，第一段红；cost_fail_kind 不看本轮 handover，后两条红）
+cat > "$EN/engho" <<'E'
+#!/usr/bin/env bash
+mkdir -p "$3"
+[ -n "${HO_WHY:-}" ] && printf '# 交接清单\n\n- 怎么停的：%s\n' "$HO_WHY" > "$3/handover.md"
+echo "${HO_RC:-1}" > "$3/rc"; exit "${HO_RC:-1}"
+E
+chmod +x "$EN/engho"
+for j in c_ho c_ho_stop c_ho_cut; do mkjob "$j"; done
+mkdir -p "_tmp/factory/c_ho/out-engcost"
+printf '# 交接清单\n\n- 怎么停的：cutoff\n' > "_tmp/factory/c_ho/out-engcost/handover.md"
+FAC_LOCAL_RUN=on MK_RC=1 bash "$F" run engcost c_ho "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on HO_WHY=stopped bash "$F" run engho c_ho_stop "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on HO_WHY=cutoff bash "$F" run engho c_ho_cut "$X" 60 调研 >/dev/null 2>&1
+python3 - "$PWD/_tmp/factory/cost.jsonl" <<'PYHO'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+by = {}
+for d in rows:
+    if d.get("job") in ("c_ho", "c_ho_stop", "c_ho_cut") and d.get("ph", "end") == "end":
+        by.setdefault(d["job"], []).append(d)
+expect = {"c_ho": "worker", "c_ho_stop": "stopped", "c_ho_cut": "timeout"}
+for j, fk in expect.items():
+    assert len(by.get(j, [])) == 1 and by[j][0].get("fail_kind") == fk, (j, by.get(j))
+print("HOFKOK")
+PYHO
+r15a=$?
+old_ho="$(find "$PWD/_tmp/factory/c_ho/out-engcost/old" -type f -name handover.md 2>/dev/null | head -1)"
+[ -n "$old_ho" ] && [ ! -e "$PWD/_tmp/factory/c_ho/out-engcost/handover.md" ] && [ "$r15a" = 0 ]; r15=$?
+ok "跨轮 handover.md：上一轮留下的 cutoff 交接清单新一轮开工前归档 old/，本轮普通失败 rc=1 记 worker；本轮自己写出的 stopped/cutoff 照旧记 stopped/timeout" $r15
