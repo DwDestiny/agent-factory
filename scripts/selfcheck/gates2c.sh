@@ -160,3 +160,425 @@ n0=$(mcnt); sl sc3; a=$?; n1=$(mcnt)
 bash "$F" health > "$T/hscope" 2>&1; a=$?; hs="$(cat "$T/hscope")"; has "$hs" '范围清单说法：全仓库 2 处' && has "$hs" 'note.md:3' && has "$hs" 'scope-table.md:3'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "fac health 列出全仓库范围清单说法的条数和位置，只报告不改退出码" $?
 
+
+# 11. 完整测试：scripts/fulltest.py 与 fac fulltest/check/status；fac ready 正式大版本硬闸
+# （负向核对：缺验收 skill 不拦、UI 缺账户不拦、四维缺/不过 不降级、ready 不看 fulltest.tsv、--beta 拦都是红）
+FT="$T/ft"; FTO="$T/ft.git"; git init -q --bare "$FTO"; git clone -q "$FTO" "$FT" 2>/dev/null; cd "$FT" || exit 2
+printf '_tmp/\n.factory/\n' > .gitignore
+echo MIT > LICENSE
+python3 -c 'print("说明 " * 100)' > README.md
+printf 'x=1\n' > i.js
+printf '{"name":"ft","version":"1.0.0","description":"d","license":"MIT","repository":"x","main":"i.js"}\n' > package.json
+mkdir -p .agents/skills/verify-ft/features
+printf -- '---\nname: verify-ft\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-ft/SKILL.md
+printf '# 功能地图\n- [流程](flow.md)\n- [别的](other.md)\n' > .agents/skills/verify-ft/features/README.md
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/flow.md
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/other.md
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+
+# 11a. 缺验收 skill：非 0 拦下，提示先 fac verifier，不写任务书
+FTN="$T/ftn"; mkdir -p "$FTN"; git -C "$FTN" init -q; cd "$FTN" || exit 2
+o="$(bash "$F" fulltest --account tester@example.invalid --dry-run 2>&1)"; ft_a=$?
+[ "$ft_a" -ne 0 ] && has "$o" '缺项目验收 skill' && has "$o" 'fac verifier' && [ ! -e _tmp/factory/fulltest/brief.md ]; ft_r=$?
+ok "完整测试：缺验收 skill 时 fac fulltest 非 0 拦下并提示先 fac verifier（rc=${ft_a}）" $ft_r
+
+# 11b. 有界面项目缺测试账户拦下；提供 --account 后 --dry-run 生成含全部地图、四维、账户、全量标记的任务书且不入队
+cd "$FT" || exit 2; mkdir -p .factory; printf 'FAC_UI=yes\n' > .factory/config
+o="$(bash "$F" fulltest --dry-run --ver 1.0.0 2>&1)"; ft_a=$?
+[ "$ft_a" -ne 0 ] && has "$o" '缺测试账户' && has "$o" 'FAC_TEST_ACCOUNT'; ft_b=$?
+o="$(bash "$F" fulltest --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ft_c=$?
+FTB="$FT/_tmp/factory/fulltest/brief.md"; ft_bf="$(cat "$FTB" 2>/dev/null)"
+has "$ft_bf" 'FAC_INCR_ACCEPT=off' && has "$ft_bf" '.agents/skills/verify-ft/SKILL.md' && has "$ft_bf" 'features/README.md' && has "$ft_bf" 'features/flow.md' && has "$ft_bf" 'features/other.md' && has "$ft_bf" '能通：' && has "$ft_bf" '能用：' && has "$ft_bf" '好用：' && has "$ft_bf" '好看：' && has "$ft_bf" 'tester@example.invalid' && has "$ft_bf" '1.0.0' && [ ! -e .factory/queue/fulltest ]; ft_d=$?
+# 纯 CLI 项目（FAC_UI=no）缺账户时允许本地临时夹具
+printf 'FAC_UI=no\n' > .factory/config
+o="$(bash "$F" fulltest --dry-run --ver 1.0.0 2>&1)"; ft_e=$?
+has "$(cat "$FTB")" '本地临时夹具'; ft_f=$?
+printf 'FAC_UI=yes\n' > .factory/config
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ]; ft_r=$?
+[ $ft_r = 0 ] || { echo "--fulltest dry-run a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f--"; printf '%s\n' "$o"; [ -f "$FTB" ] && head -30 "$FTB"; }
+ok "完整测试：有界面项目缺测试账户拦下，提供 --account 后 --dry-run 生成含全部地图/四维/账户/FAC_INCR_ACCEPT=off 的任务书且不入队；FAC_UI=no 可用本地临时夹具" $ft_r
+
+# 11c. check 机器核四维：全过+体检 0+令牌+证据才 VERIFIED 进 fulltest.tsv；缺一维或一维不过降级拒收 VERIFIED
+FTE="$T/ft-ev"; mkdir -p "$FTE"; echo 截图 > "$FTE/1.txt"
+cat > "$FTE/verdict" <<'E'
+VERIFIED
+轮次：tok-ft
+体检：0
+能通：过，主流程走通
+能用：过，事项办成
+好用：过，提示清楚
+好看：过，排版清楚
+E
+o="$(bash "$F" fulltest check "$FTE" --round tok-ft --ver 1.0.0 --account tester@example.invalid --engine engb --record 2>&1)"; ft_a=$?
+FTT="$FT/_tmp/factory/fulltest.tsv"; ft_tsv="$(cat "$FTT" 2>/dev/null)"
+has "$o" '完整测试核验：VERIFIED' && [ "$ft_a" = 0 ] && [ -s "$FTT" ] && [ "$(awk -F'\t' 'END{print NF}' "$FTT")" = 8 ] && grep -qF 'VERIFIED	能通=过;能用=过;好用=过;好看=过	tester@example.invalid' "$FTT" && grep -qF "$FTE" "$FTT"; ft_b=$?
+FTM="$T/ft-ev-miss"; mkdir -p "$FTM"; echo 证据 > "$FTM/1.txt"
+cat > "$FTM/verdict" <<'E'
+VERIFIED
+轮次：tok-ft
+体检：0
+能通：过
+能用：过
+好用：过
+E
+o="$(bash "$F" fulltest check "$FTM" --round tok-ft 2>&1)"; ft_c=$?
+has "$o" '四维缺 好看' && ! has "$o" '完整测试核验：VERIFIED'; ft_d=$?
+FTX="$T/ft-ev-fail"; mkdir -p "$FTX"; echo 证据 > "$FTX/1.txt"
+cat > "$FTX/verdict" <<'E'
+VERIFIED
+轮次：tok-ft
+体检：0
+能通：不过，点进去就报错
+能用：过
+好用：过
+好看：过
+E
+o="$(bash "$F" fulltest check "$FTX" --round tok-ft 2>&1)"; ft_e=$?
+has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" '能通' && ! has "$o" '完整测试核验：VERIFIED'; ft_f=$?
+# status 看当前提交/版本结果（JSON 合法、四维、账号、证据目录）
+FTS="$T/ft-status.json"
+bash "$F" fulltest status --sha "$(git rev-parse HEAD)" --json > "$FTS" 2>&1; ft_g=$?
+python3 - "$FTS" "$FTE" <<'PYFT'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["passed"] is True and d["verdict"] == "VERIFIED", d
+assert all(d["dims"][k] == "过" for k in ("能通", "能用", "好用", "好看")), d
+assert d["account"] == "tester@example.invalid" and d["evidence_dir"] == sys.argv[2], d
+PYFT
+ft_h=$?
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" -ne 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; ft_r=$?
+[ $ft_r = 0 ] || { echo "--fulltest check a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; cat "$FTT" 2>/dev/null; cat "$FTS" 2>/dev/null; }
+ok "完整测试 check：四维全过+体检0+令牌+证据记 VERIFIED 进 fulltest.tsv；缺一维降级 INCONCLUSIVE、一维不过降级 NOT_VERIFIED；status --json 结果齐" $ft_r
+
+# 11d. fac ready 正式大版本硬闸：无 VERIFIED 拦截、--beta 只提醒、FAC_NO_FULLTEST 不拦并记 bypass.tsv、有记录放行
+mkdir -p _tmp/factory/rel _tmp/factory/trial .factory/trial
+printf '| 版本 | 状态 |\n|---|---|\n| 2.0.0 | 在做 |\n' > .factory/versions.md
+printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse HEAD)" > _tmp/factory/rel/brief.md
+FAKE_SAY='结论：YES' FAC_NO_QUEUE=1 bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1
+rm -f "$FTT"
+o="$(bash "$F" ready rel 2>&1)"; ft_a=$?
+has "$o" '完整测试' && has "$o" 'fac fulltest' && [ "$ft_a" -ne 0 ]; ft_b=$?
+o="$(bash "$F" ready rel --beta 2>&1)"; ft_c=$?
+has "$o" '转正式版前要补：完整测试（fac fulltest）' && [ "$ft_c" = 0 ]; ft_d=$?
+o="$(FAC_NO_FULLTEST=先跳过完整测试 bash "$F" ready rel 2>&1)"; ft_e=$?
+grep -qF '完整测试' _tmp/factory/bypass.tsv && grep -qF '先跳过完整测试' _tmp/factory/bypass.tsv; ft_f=$?
+cat > .factory/trial/2.0.0.md <<'E'
+## 走的人
+住户
+## 这版修
+| 编号 | 在哪一步、看到什么 | 类别 | 级别 | 来源 | 状态 |
+|---|---|---|---|---|---|
+| T1 | 看到 | 逻辑 | 中 | 住户#1 | 复验过 |
+## 以后修
+无
+## 要用户定
+无
+## 核实过不修
+无
+## 告诉用户
+12-18 说过了
+E
+bash "$F" fulltest check "$FTE" --round tok-ft --ver 2.0.0 --account tester@example.invalid --engine engb --record >/dev/null 2>&1
+o="$(bash "$F" ready rel 2>&1)"; ft_g=$?
+has "$o" '放行：' && [ "$ft_g" = 0 ]; ft_h=$?
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; ft_r=$?
+[ $ft_r = 0 ] || { echo "--fulltest ready a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; printf '%s\n' "$o"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
+ok "完整测试接 fac ready：正式大版本无记录拦下，--beta 只提醒不拦，FAC_NO_FULLTEST 绕闸记 bypass.tsv，记录 VERIFIED 后放行" $ft_r
+
+
+# 12. 返工回归：F1 完整测试任务书动态段写真实轮次令牌，端到端走通生成→派工→verdict→check VERIFIED→ready 放行
+cd "$FT" || exit 2
+echo e2e >> i.js; git add i.js; git commit -qm "完整测试端到端"
+H2="$(git rev-parse HEAD)"
+printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$H2" > _tmp/factory/rel/brief.md
+FAKE_SAY='结论：YES' FAC_NO_QUEUE=1 bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1
+printf 'FAC_UI=yes\n' > .factory/config; mkdir -p _tmp/factory; : > _tmp/factory/.legacy-start
+o="$(bash "$F" fulltest --ver 2.0.0 --account tester@example.invalid 2>&1)"; ft_a=$?
+FTB2="$FT/_tmp/factory/fulltest/brief.md"; [ -s "$FTB2" ]; ft_b=$?
+FVD=$'VERIFIED\n能通：过，主流程走通\n能用：过，事项办成\n好用：过，提示清楚\n好看：过，排版清楚'
+o2="$(FAKE_VERDICT="$FVD" bash "$F" run engb fulltest "$FT" 60 调研 2>&1)"; ft_c=$?
+FTRT="$(cat _tmp/factory/fulltest/round 2>/dev/null)"
+grep -qxF "轮次：$FTRT" _tmp/factory/fulltest/brief.run.md 2>/dev/null && grep -qE '^轮次：r[0-9]+-' _tmp/factory/fulltest/brief.run.md && [ -n "$FTRT" ] && grep -qxF "轮次：$FTRT" _tmp/evidence/verdict 2>/dev/null; ft_d=$?
+o3="$(bash "$F" fulltest check _tmp/evidence --round "$FTRT" --account tester@example.invalid --ver 2.0.0 --engine engb --record 2>&1)"; ft_e=$?
+o4="$(bash "$F" ready rel 2>&1)"; ft_f=$?
+has "$o3" '完整测试核验：VERIFIED' && has "$o4" '放行：'; ft_g=$?
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F1 ft_a=$ft_a ft_b=$ft_b ft_c=$ft_c ft_d=$ft_d ft_e=$ft_e ft_f=$ft_f ft_g=$ft_g--"; printf '%s\n' "$o" "$o2" "$o3" "$o4"; [ -f _tmp/factory/fulltest/brief.run.md ] && grep -n '^轮次：' _tmp/factory/fulltest/brief.run.md; cat _tmp/evidence/verdict 2>/dev/null; }
+ok "完整测试 F1：fac fulltest 生成任务书→fac run 派工出的 brief.run.md 含真实轮次令牌→工人写 verdict→check --record 判 VERIFIED→fac ready 放行（${FTRT}）" $r
+
+
+# 13. 返工回归 F2：同一提交先记 VERIFIED、再记 NOT_VERIFIED，status 和 fac ready 都按最新一条拦下
+FTNV="$T/ft-ev-nv"; mkdir -p "$FTNV"; echo 证据 > "$FTNV/1.txt"
+cat > "$FTNV/verdict" <<'E'
+NOT_VERIFIED
+轮次：tok-ftnv
+体检：0
+测试账户：tester@example.invalid
+能通：过
+能用：过
+好用：过
+好看：过
+E
+grep -qE $'\tVERIFIED\t' _tmp/factory/fulltest.tsv; ft_v=$?
+o="$(bash "$F" fulltest check "$FTNV" --round tok-ftnv --ver 2.0.0 --account tester@example.invalid --engine engb --record 2>&1)"; ft_a=$?
+o2="$(bash "$F" fulltest status --sha "$H2" --json 2>&1)"; ft_b=$?
+python3 - "$o2" <<'PYF2'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["passed"] is False and d["verdict"] == "NOT_VERIFIED", d
+PYF2
+ft_c=$?
+o3="$(bash "$F" ready rel 2>&1)"; ft_d=$?
+bash "$F" fulltest gate --sha "$H2" >/dev/null 2>&1; ft_e=$?
+has "$o3" '完整测试' && has "$o3" 'NOT_VERIFIED' && has "$o" 'NOT_VERIFIED'; ft_f=$?
+[ "$ft_v" = 0 ] && [ "$ft_a" = 1 ] && [ "$ft_b" = 1 ] && [ "$ft_c" = 0 ] && [ "$ft_d" -ne 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F2 v=$ft_v a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f--"; printf '%s\n' "$o" "$o2" "$o3"; }
+ok "完整测试 F2：同一提交历史有 VERIFIED 后最新一条是 NOT_VERIFIED，status 与 fac ready/gate 一致拦下" $r
+
+
+# 14. 返工回归 F3：模板原文四行“过/不过”（含空格写法）放进 verdict，四维全部无效、拒收 VERIFIED
+FTPL="$T/ft-ev-pl"; mkdir -p "$FTPL"; echo 证据 > "$FTPL/1.txt"
+cat > "$FTPL/verdict" <<'E'
+VERIFIED
+轮次：tok-ftpl
+体检：0
+测试账户：tester@example.invalid
+能通：过/不过 + 简要证据（主流程从头到尾走通，入口和关键操作都能到）
+能用：过 / 不过 + 简要证据（按真实场景把功能真正办成，数据/副作用正确）
+好用：过/不过 + 简要证据（提示、错误处理、边界和手滑用法是否顺手，不迷路）
+好看：过/不过 + 简要证据（界面核布局、文字、空态/错态，截图留证）
+E
+o="$(bash "$F" fulltest check "$FTPL" --round tok-ftpl --ver 2.0.0 --account tester@example.invalid 2>&1)"; ft_a=$?
+has "$o" '四维缺 能通、能用、好用、好看' && ! has "$o" '完整测试核验：VERIFIED'; ft_b=$?
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F3 a=$ft_a b=$ft_b--"; printf '%s\n' "$o"; }
+ok "完整测试 F3：模板原文“过/不过”和“过 / 不过”不会被判成过，四维全无效并拒收 VERIFIED" $r
+
+
+# 15. 返工回归 F4：linked worktree 里跑 fac fulltest/check --record/status 与主检出共用同一份 fulltest/ 和 fulltest.tsv
+git push -q origin HEAD:main; git fetch -q
+FTW="$T/ft-wt"; git worktree add -q --detach "$FTW" HEAD
+rm -f "$FT/_tmp/factory/fulltest/brief.md"
+( cd "$FTW" && bash "$F" fulltest --dry-run --ver 2.0.0 --account tester@example.invalid >"$T/o" 2>&1 ); ft_a=$?
+[ -s "$FT/_tmp/factory/fulltest/brief.md" ] && [ ! -e "$FTW/_tmp/factory/fulltest/brief.md" ]; ft_b=$?
+FTEW="$T/ft-ev-wt"; mkdir -p "$FTEW"; echo 证据 > "$FTEW/1.txt"
+cat > "$FTEW/verdict" <<'E'
+VERIFIED
+轮次：tok-ftwt
+体检：0
+测试账户：tester@example.invalid
+能通：过
+能用：过
+好用：过
+好看：过
+E
+( cd "$FTW" && bash "$F" fulltest check "$FTEW" --round tok-ftwt --ver 2.0.0 --account tester@example.invalid --engine engb --record >"$T/o2" 2>&1 ); ft_c=$?
+grep -qF "$FTEW" "$FT/_tmp/factory/fulltest.tsv" && [ ! -e "$FTW/_tmp/factory/fulltest.tsv" ]; ft_d=$?
+( cd "$FTW" && bash "$F" fulltest status --sha "$H2" --json >"$T/wt-status.json" 2>&1 ); ft_e=$?
+python3 - "$T/wt-status.json" "$FTEW" <<'PYF4'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["passed"] is True and d["evidence_dir"] == sys.argv[2], d
+PYF4
+ft_f=$?
+( cd "$FTW" && bash "$F" ready rel >"$T/o3" 2>&1 ); ft_g=$?
+has "$(cat "$T/o3")" '放行：'; ft_h=$?
+git worktree remove --force "$FTW" >/dev/null 2>&1
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F4 a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; printf '%s\n' "$(cat "$T/o" 2>/dev/null)" "$(cat "$T/o2" 2>/dev/null)" "$(cat "$T/o3" 2>/dev/null)"; cat "$T/wt-status.json" 2>/dev/null; }
+ok "完整测试 F4：linked worktree 执行 fac fulltest/check --record/status 与主检出共用同一份任务书目录和 fulltest.tsv，fac ready 也认" $r
+
+
+# 16. 返工回归 F5：有界面项目缺有效测试账户（空值/<...> 占位）拒收 VERIFIED；支持 --account、verdict 的 测试账户： 行、FAC_TEST_ACCOUNT；gate/status 核账户非空
+F5A="$T/ft-f5a"; mkdir -p "$F5A"; echo 证据 > "$F5A/1.txt"
+cat > "$F5A/verdict" <<'E'
+VERIFIED
+轮次：tok-f5a
+体检：0
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o="$(FAC_TEST_ACCOUNT= bash "$F" fulltest check "$F5A" --round tok-f5a --ver 2.0.0 2>&1)"; ft_a=$?
+has "$o" '测试账户' && ! has "$o" '完整测试核验：VERIFIED'; ft_b=$?
+F5B="$T/ft-f5b"; mkdir -p "$F5B"; echo 证据 > "$F5B/1.txt"
+cat > "$F5B/verdict" <<'E'
+VERIFIED
+轮次：tok-f5b
+体检：0
+测试账户：<实际使用的测试账户>
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o="$(FAC_TEST_ACCOUNT= bash "$F" fulltest check "$F5B" --round tok-f5b --ver 2.0.0 2>&1)"; ft_c=$?
+has "$o" '测试账户' && ! has "$o" '完整测试核验：VERIFIED'; ft_d=$?
+F5C="$T/ft-f5c"; mkdir -p "$F5C"; echo 证据 > "$F5C/1.txt"
+cat > "$F5C/verdict" <<'E'
+VERIFIED
+轮次：tok-f5c
+体检：0
+测试账户：verdict-acct@example.invalid
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o="$(FAC_TEST_ACCOUNT= bash "$F" fulltest check "$F5C" --round tok-f5c --ver 2.0.0 2>&1)"; ft_e=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '测试账号：verdict-acct@example.invalid'; ft_f=$?
+F5D="$T/ft-f5d"; mkdir -p "$F5D"; echo 证据 > "$F5D/1.txt"
+cat > "$F5D/verdict" <<'E'
+VERIFIED
+轮次：tok-f5d
+体检：0
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o="$(FAC_TEST_ACCOUNT=env-acct@example.invalid bash "$F" fulltest check "$F5D" --round tok-f5d --ver 2.0.0 2>&1)"; ft_g=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '测试账号：env-acct@example.invalid'; ft_h=$?
+cp _tmp/factory/fulltest.tsv "$T/ft-tsv.bak"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED '能通=过;能用=过;好用=过;好看=过' "$F5C" >> _tmp/factory/fulltest.tsv
+o="$(bash "$F" fulltest gate --sha "$H2" 2>&1)"; ft_i=$?
+has "$o" '测试账户'; ft_j=$?
+bash "$F" fulltest status --sha "$H2" --json >"$T/f5-status.json" 2>&1; ft_k=$?
+python3 - "$T/f5-status.json" <<'PYF5'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["passed"] is False, d
+PYF5
+ft_l=$?
+cp "$T/ft-tsv.bak" _tmp/factory/fulltest.tsv
+bash "$F" fulltest gate --sha "$H2" >/dev/null 2>&1; ft_m=$?
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" -ne 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ] && [ "$ft_i" -ne 0 ] && [ "$ft_j" = 0 ] && [ "$ft_k" -ne 0 ] && [ "$ft_l" = 0 ] && [ "$ft_m" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h i=$ft_i j=$ft_j k=$ft_k l=$ft_l m=$ft_m--"; printf '%s\n' "$o"; cat "$T/f5-status.json" 2>/dev/null; }
+ok "完整测试 F5：有界面项目缺账户或 <...> 占位拒收 VERIFIED，--account/verdict 行/FAC_TEST_ACCOUNT 都能读；记录 account 为空时 gate 和 status 也拦" $r
+
+
+# 17. 返工回归 F6：完整测试模板写清远程分工（工人写工作树证据目录、本地只自检不 --record，主控拿回证据后带 --account/--ver/--engine/--record 落盘）
+FTT18="$H/assets/examples/brief-fulltest.md"
+has "$(cat "$FTT18")" '工作树 `_tmp/evidence/`（远程 pull 会完整带回）' && has "$(cat "$FTT18")" '不依赖在远程写台账' && has "$(cat "$FTT18")" 'fac fulltest check _tmp/evidence --round <令牌>' && has "$(cat "$FTT18")" 'fac fulltest check <证据目录> --round <令牌> --account <账号> --ver <版本> --engine <引擎> --record' && has "$(cat "$FTT18")" 'common-dir' && has "$(cat "$FTT18")" '测试账户：<实际使用的测试账户>'; r=$?
+ok "完整测试 F6：模板写清远程执行时 verdict 与证据写工作树 _tmp/evidence、工人只本地自检，主控带 --account/--ver/--engine/--record 落盘同一台账" $r
+
+
+# 18. 返工回归 F7：gates.py 统计完整测试闸（拦下与绕过），places.py 把 FAC_NO_FULLTEST 登记为机器级键
+python3 - "$H" <<'PYF7'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import places
+assert places.key_class("FAC_NO_FULLTEST") == "machine", places.key_class("FAC_NO_FULLTEST")
+assert places.project_key("FAC_NO_FULLTEST") is False
+PYF7
+ft_a=$?
+bash "$F" gates > "$T/g7.out" 2>&1; ft_b=$?
+LC_ALL=C awk -F'\t' '$1=="完整测试" && $2>=1 && $4>=1 {ok=1} END{exit !ok}' "$T/g7.out"; ft_c=$?
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F7 a=$ft_a b=$ft_b c=$ft_c--"; cat "$T/g7.out"; }
+ok "完整测试 F7：fac gates 统计完整测试闸的拦下与绕过，FAC_NO_FULLTEST 登记在 places.py 的机器级键" $r
+
+
+# 19. 返工回归 F8：SKILL.md 恢复既有触发词和谁做什么核心规矩，主桶/SKILL.md/trial 字节不超限
+SKF="$H/SKILL.md"; sk="$(cat "$SKF")"
+has "$sk" '开工厂' && has "$sk" '用工厂推进' && has "$sk" '画业务图' && has "$sk" '值不值得做' && has "$sk" '完整测试' && has "$sk" '同家验收' && has "$sk" '额度用完等不降级' && has "$sk" '合并前要用户原话' && has "$sk" '一个项目一个'; ft_a=$?
+tot18="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$SKF" | wc -c | tr -d ' ')"
+tr18="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"
+[ "$tot18" -le 38000 ] && [ "$(wc -c < "$SKF")" -le 9000 ] && [ "$tr18" -le 3200 ]; ft_b=$?
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F8 a=$ft_a b=$ft_b total=$tot18 skill=$(wc -c < "$SKF") trial=$tr18--"; }
+ok "完整测试 F8：SKILL.md 保留开工厂/用工厂推进/画业务图/值不值得做/完整测试触发词与同家验收、额度用完等不降级、合并前要用户原话、一个项目一个，主桶 ${tot18}≤38000、SKILL.md $(wc -c < "$SKF")≤9000、trial ${tr18}≤3200" $r
+
+
+# 20. 返工回归 F1：纯 CLI 项目（FAC_UI=no）不传 --account，生成任务书、check --record、status、fac ready 账户口径一致
+FTC="$T/ft-cli"; FTC0="$T/ft-cli.git"; git init -q --bare "$FTC0"; git clone -q "$FTC0" "$FTC" 2>/dev/null; cd "$FTC" || exit 2
+printf '_tmp/\n.factory/\n' > .gitignore
+echo MIT > LICENSE
+python3 -c 'print("说明 " * 100)' > README.md
+printf 'x=1\n' > i.js
+printf '{"name":"ftcli","version":"1.0.0","description":"d","license":"MIT","repository":"x","main":"i.js"}\n' > package.json
+mkdir -p .agents/skills/verify-ft/features
+printf -- '---\nname: verify-ft\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-ft/SKILL.md
+printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-ft/features/README.md
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/flow.md
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+mkdir -p .factory _tmp/factory/rel .factory/trial; : > _tmp/factory/.legacy-start
+printf 'FAC_UI=no\n' > .factory/config
+printf '| 版本 | 状态 |\n|---|---|\n| 2.0.0 | 在做 |\n' > .factory/versions.md
+cat > .factory/trial/2.0.0.md <<'E'
+## 走的人
+住户
+## 这版修
+| 编号 | 在哪一步、看到什么 | 类别 | 级别 | 来源 | 状态 |
+|---|---|---|---|---|---|
+| T1 | 看到 | 逻辑 | 中 | 住户#1 | 复验过 |
+## 以后修
+无
+## 要用户定
+无
+## 核实过不修
+无
+## 告诉用户
+12-18 说过了
+E
+printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse HEAD)" > _tmp/factory/rel/brief.md
+FAKE_SAY='结论：YES' FAC_NO_QUEUE=1 bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1
+o="$(bash "$F" fulltest --ver 2.0.0 2>&1)"; ft_a=$?
+FTBC="$FTC/_tmp/factory/fulltest/brief.md"
+grep -qF '测试账户：本地临时夹具' "$FTBC" && grep -qF '需要：无界面' "$FTBC"; ft_b=$?
+FTEV="$T/ft-cli-ev"; mkdir -p "$FTEV"; echo 证据 > "$FTEV/1.txt"
+cat > "$FTEV/verdict" <<'E'
+VERIFIED
+轮次：tok-ftcli
+体检：0
+能通：过
+能用：过
+好用：过
+好看：过
+E
+o2="$(bash "$F" fulltest check "$FTEV" --round tok-ftcli --ver 2.0.0 --engine engb --record 2>&1)"; ft_c=$?
+has "$o2" '完整测试核验：VERIFIED' && grep -qF $'VERIFIED\t能通=过;能用=过;好用=过;好看=过\t\t' _tmp/factory/fulltest.tsv; ft_d=$?
+o3="$(bash "$F" fulltest status --sha "$(git rev-parse HEAD)" --json 2>&1)"; ft_e=$?
+python3 - "$o3" <<'PYFC'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["passed"] is True and d["verdict"] == "VERIFIED", d
+assert d["account"] == "", d
+PYFC
+ft_f=$?
+bash "$F" fulltest gate --sha "$(git rev-parse HEAD)" >/dev/null 2>&1; ft_g=$?
+o4="$(bash "$F" ready rel 2>&1)"; ft_h=$?
+has "$o4" '放行：'; ft_i=$?
+# F2（同一纯 CLI 项目）：生成任务书拦下 --account 和 FAC_TEST_ACCOUNT 的 <...> 占位符，不写任务书
+rm -f "$FTBC"
+o5="$(bash "$F" fulltest --dry-run --ver 2.0.0 --account '<测试账号>' 2>&1)"; ft_j=$?
+has "$o5" '占位符' && [ ! -e "$FTBC" ]; ft_k=$?
+printf 'FAC_UI=no\nFAC_TEST_ACCOUNT=<测试账号>\n' > .factory/config
+o6="$(bash "$F" fulltest --dry-run --ver 2.0.0 2>&1)"; ft_l=$?
+has "$o6" '占位符' && [ ! -e "$FTBC" ]; ft_m=$?
+o7="$(FAC_TEST_ACCOUNT='<测试账号>' bash "$F" fulltest --dry-run --ver 2.0.0 2>&1)"; ft_n=$?
+has "$o7" '占位符' && [ ! -e "$FTBC" ]; ft_o=$?
+printf 'FAC_UI=no\n' > .factory/config
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ] && [ "$ft_i" = 0 ] && [ "$ft_j" -ne 0 ] && [ "$ft_k" = 0 ] && [ "$ft_l" -ne 0 ] && [ "$ft_m" = 0 ] && [ "$ft_n" -ne 0 ] && [ "$ft_o" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F1/F2 a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h i=$ft_i j=$ft_j k=$ft_k l=$ft_l m=$ft_m n=$ft_n o=$ft_o--"; printf '%s\n' "$o" "$o2" "$o3" "$o4" "$o5" "$o6" "$o7"; }
+ok "完整测试 F1/F2：纯 CLI 项目（FAC_UI=no）不传 --account 走通 fac fulltest→check --record（空账户记 VERIFIED）→status→gate→fac ready；生成任务书拦下 --account/FAC_TEST_ACCOUNT 的 <...> 占位符且不写任务书" $r
+
+
+# 21. 返工回归 F4：四维只接受明确单一结论，过、不过 / 过 或 不过 / 过|不过 等模糊占位一律无效
+F4P="$T/ft-ev-pl2"; mkdir -p "$F4P"; echo 证据 > "$F4P/1.txt"
+cat > "$F4P/verdict" <<'E'
+VERIFIED
+轮次：tok-ftpl2
+体检：0
+测试账户：tester@example.invalid
+能通：过、不过
+能用：过 或 不过
+好用：过|不过
+好看：过 或 不过 + 简要证据
+E
+o="$(bash "$F" fulltest check "$F4P" --round tok-ftpl2 --ver 2.0.0 --account tester@example.invalid 2>&1)"; ft_a=$?
+has "$o" '四维缺 能通、能用、好用、好看' && ! has "$o" '完整测试核验：VERIFIED'; ft_b=$?
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F4 变体 a=$ft_a b=$ft_b--"; printf '%s\n' "$o"; }
+ok "完整测试 F4：四维拒绝 过、不过 / 过 或 不过 / 过|不过 / 带证据的模糊占位，全部判无效并拒收 VERIFIED" $r
