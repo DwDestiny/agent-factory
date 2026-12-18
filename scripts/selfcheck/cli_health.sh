@@ -447,3 +447,517 @@ print("CPUSAFEOK")
 PYCPU
 r17=$?; [ "$r17" = 0 ]
 ok "cpu_s 为 0 字节/./非数字垃圾时 cost.jsonl 每行仍合法 JSON 且 cpu_s=null；正常整数 12 仍原样写数字 12（macOS 现场回归）" $r17
+
+# 18. 复盘口径：bypass.tsv 第 2 列以“条件”开头算条件兑现，不算真绕闸；report.py 与 metrics.py 同口径
+RB="$T/rb_bypass"; HB="$T/hb_bypass"; mkdir -p "$RB/_tmp/factory" "$HB/dispatch"
+printf '%s\n' "$RB" > "$HB/dispatch/projects"
+python3 - "$RB" <<'PYBYP'
+import json, os, sys, time
+r = sys.argv[1]; fd = os.path.join(r, "_tmp", "factory"); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+open(os.path.join(fd, "cost.jsonl"), "w").write(json.dumps({"t": iso(now - 60), "job": "j1", "engine": "enga", "role": "作者", "br": "b1", "wall_s": 10, "rc": 0, "ph": "end", "ver": "v1"}) + "\n")
+rows = []
+for i in range(25):
+    rows.append("%s\t条件已兑现\tb%d\t兑现说明" % (iso(now - 100 - i), i))
+for i in range(25):
+    rows.append("%s\t条件转去发版前\tb%d\t转去发版前" % (iso(now - 200 - i), i))
+rows.append("%s\t目标\tb0\t急用" % iso(now - 50))
+open(os.path.join(fd, "bypass.tsv"), "w", encoding="utf-8").write("\n".join(rows) + "\n")
+PYBYP
+FAC_HOME="$HB" bash "$F" report --all --json > "$T/rb.json" 2>"$T/rb.err"; r18a=$?
+python3 - "$T/rb.json" "$RB" "$H" <<'PYBYP2'
+import json, os, sys, time
+rep = json.load(open(sys.argv[1], encoding="utf-8"))
+rb, H = sys.argv[2], sys.argv[3]
+ov = rep["overview"]
+assert ov["bypass_true"] == 1 and ov["hold_resolved"] == 50 and ov["bypass"] == 1, ov
+p = rep["projects"][0]
+assert p["bypass_true"] == 1 and p["hold_resolved"] == 50 and p["bypass"] == 1, p
+sys.path.insert(0, os.path.join(H, "scripts"))
+import metrics
+agg = metrics.aggregate([rb], 0, time.time() + 60)
+assert agg["bypass"] == 1 and agg["bypass_true"] == 1 and agg["hold_resolved"] == 50, agg
+print("BYPASSSPLITOK")
+PYBYP2
+r18b=$?
+FAC_HOME="$HB" bash "$F" report --all > "$T/rb.txt" 2>&1
+r18c=$?; has "$(cat "$T/rb.txt")" '真绕闸：1 次；条件兑现：50 次'; r18d=$?
+[ "$r18a" = 0 ] && [ "$r18b" = 0 ] && [ "$r18c" = 0 ] && [ "$r18d" = 0 ]
+ok "复盘口径：bypass.tsv 含 50 条 条件已兑现/条件转去发版前 + 1 条真绕闸时，report.py 与 metrics.py 均算真绕闸=1、条件兑现=50，文字分开写清" $?
+
+# 19. --period 与显式 --days 互斥退出 2；--period week 映射 7 天
+FAC_HOME="$HB" bash "$F" report --all --period week --days 3 > "$T/rp_bad" 2>&1; r19a=$?
+has "$(cat "$T/rp_bad")" '不能同时写'; r19b=$?
+FAC_HOME="$HB" bash "$F" report --all --period week --json > "$T/rp_week" 2>&1; r19c=$?
+python3 - "$T/rp_week" <<'PYPER'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["scope"]["mode"] == "period" and d["scope"]["days"] == 7 and d["days"] == 7, (d["scope"], d["days"])
+PYPER
+r19d=$?
+[ "$r19a" = 2 ] && [ "$r19b" = 0 ] && [ "$r19c" = 0 ] && [ "$r19d" = 0 ]
+ok "fac report --period week 与 --days 3 互斥退出 2；--period week 映射 7 天且 scope.mode=period" $?
+
+# 20. --ver 按账本 ver 列过滤 cost / accepts / landed
+RV="$T/rv_ver"; HV="$T/hv_ver"; mkdir -p "$RV/_tmp/factory" "$HV/dispatch"
+printf '%s\n' "$RV" > "$HV/dispatch/projects"
+python3 - "$RV" <<'PYVER'
+import json, os, sys, time
+r = sys.argv[1]; fd = os.path.join(r, "_tmp", "factory"); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost, acc, land = [], [], []
+for ver, n, done_n, merged_n, pass_n in (("v1", 3, 2, 1, 1), ("v2", 4, 4, 2, 4)):
+    for i in range(n):
+        cost.append({"t": iso(now - 300 + i), "job": f"{ver}-j{i}", "engine": "enga", "role": "作者",
+                     "br": f"factory-{ver}-{i}", "wall_s": 10 + i, "rc": 0 if i < done_n else 1,
+                     "ph": "end", "fail_kind": "" if i < done_n else "worker", "ver": ver})
+    for i in range(n):
+        acc.append("%s\t%s\tfactory-%s-%d\tenga\t%s\t\t%s-j%d" % (
+            iso(now - 290 + i), ver, ver, i, "VERIFIED" if i < pass_n else "NOT_VERIFIED", ver, i))
+    for i in range(merged_n):
+        land.append("%s\t%s\tfactory-%s-%d\t0\t1\t0" % (iso(now - 280 + i), ver, ver, i))
+open(os.path.join(fd, "cost.jsonl"), "w").write("\n".join(json.dumps(x) for x in cost) + "\n")
+open(os.path.join(fd, "accepts.tsv"), "w").write("\n".join(acc) + "\n")
+open(os.path.join(fd, "landed.tsv"), "w").write("\n".join(land) + "\n")
+PYVER
+FAC_HOME="$HV" bash "$F" report --all --ver v1 --json > "$T/rv1.json" 2>&1; r20a=$?
+FAC_HOME="$HV" bash "$F" report --all --ver v2 --json > "$T/rv2.json" 2>&1; r20b=$?
+python3 - "$T/rv1.json" "$T/rv2.json" <<'PYVER2'
+import json, sys
+a = json.load(open(sys.argv[1], encoding="utf-8")); b = json.load(open(sys.argv[2], encoding="utf-8"))
+assert a["scope"]["mode"] == "ver" and a["scope"]["ver"] == "v1", a["scope"]
+assert (a["overview"]["total"], a["overview"]["done"], a["overview"]["merged"]) == (3, 2, 1), a["overview"]
+assert a["overview"]["first_pass"]["n"] == 3 and a["overview"]["first_pass"]["passed"] == 1, a["overview"]["first_pass"]
+assert (b["overview"]["total"], b["overview"]["done"], b["overview"]["merged"]) == (4, 4, 2), b["overview"]
+assert b["overview"]["first_pass"]["n"] == 4 and b["overview"]["first_pass"]["passed"] == 4, b["overview"]["first_pass"]
+assert a["versions"] == ["v1", "v2"], a["versions"]
+PYVER2
+r20c=$?
+[ "$r20a" = 0 ] && [ "$r20b" = 0 ] && [ "$r20c" = 0 ]
+ok "fac report --ver 按 ver 列准确过滤 cost.jsonl/accepts.tsv/landed.tsv，版本列表排除空串并有序" $?
+
+# 21. --compare prev / vA..vB：样本不足、发现退化（一次过率/耗时/漏检）、净提效
+python3 - "$T" "$F" <<'PYCMP'
+import json, os, subprocess, sys, tempfile, time
+T, F = sys.argv[1], sys.argv[2]
+now = time.time(); iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def make(home, proj, cost, acc, land=None, incr=None):
+    fd = os.path.join(proj, "_tmp", "factory"); os.makedirs(fd, exist_ok=True)
+    os.makedirs(os.path.join(home, "dispatch"), exist_ok=True)
+    open(os.path.join(home, "dispatch", "projects"), "w").write(proj + "\n")
+    open(os.path.join(fd, "cost.jsonl"), "w").write("\n".join(json.dumps(x) for x in cost) + "\n")
+    open(os.path.join(fd, "accepts.tsv"), "w").write("\n".join(acc) + "\n")
+    if land: open(os.path.join(fd, "landed.tsv"), "w").write("\n".join(land) + "\n")
+    if incr: open(os.path.join(fd, "metrics-incremental.jsonl"), "w").write("\n".join(json.dumps(x) for x in incr) + "\n")
+def run(home, *args):
+    env = dict(os.environ, FAC_HOME=home)
+    r = subprocess.run(["bash", F, "report", "--all", "--json"] + list(args), capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+def rows(prefix, tbase, n, wall, pass_n, ver="v1"):
+    cost, acc = [], []
+    for i in range(n):
+        cost.append({"t": iso(tbase + i), "job": f"{prefix}-{i}", "engine": "enga", "role": "作者",
+                     "br": f"factory-{prefix}-{i}", "wall_s": wall, "rc": 0, "ph": "end", "ver": ver})
+        acc.append("%s\t%s\tfactory-%s-%d\tenga\t%s\t\t%s-%d" % (
+            iso(tbase + i), ver, prefix, i, "VERIFIED" if i < pass_n else "NOT_VERIFIED", prefix, i))
+    return cost, acc
+# 1) prev 样本不足：目标 5 件，前窗口 2 件
+c1, a1 = rows("t1", now - 1000, 5, 100, 5)
+c0, a0 = rows("p1", now - 8 * 86400, 2, 100, 2)
+home = os.path.join(T, "cmp1"); proj = os.path.join(T, "cmp1p")
+make(home, proj, c0 + c1, a0 + a1)
+d = run(home, "--compare", "prev")
+assert d["compare"]["verdict"] == "样本不足", d["compare"]
+# 2) prev 发现退化：耗时上升 20%
+c1, a1 = rows("t2", now - 1000, 5, 120, 5)
+c0, a0 = rows("p2", now - 8 * 86400, 5, 100, 5)
+home = os.path.join(T, "cmp2"); proj = os.path.join(T, "cmp2p")
+make(home, proj, c0 + c1, a0 + a1)
+d = run(home, "--compare", "prev")
+assert d["compare"]["verdict"] == "发现退化" and "中位耗时上升" in " ".join(d["compare"]["reasons"]), d["compare"]
+# 3) 版本对照发现退化：一次过率掉 >5 个百分点
+c1, a1 = rows("v1", now - 2000, 5, 100, 5, "v1")
+c2, a2 = rows("v2", now - 1000, 5, 100, 4, "v2")
+home = os.path.join(T, "cmp3"); proj = os.path.join(T, "cmp3p")
+make(home, proj, c1 + c2, a1 + a2)
+d = run(home, "--compare", "v1..v2")
+assert d["compare"]["verdict"] == "发现退化" and "一次通过率" in " ".join(d["compare"]["reasons"]), d["compare"]
+# 4) 版本对照净提效：合并 4->6、耗时 100->90、一次过率 80->100
+c1, a1 = rows("w1", now - 2000, 5, 100, 4, "v1")
+c2, a2 = rows("w2", now - 1000, 5, 90, 5, "v2")
+l1 = ["%s\tv1\tfactory-w1-%d\t0\t1\t0" % (iso(now - 1900 + i), i) for i in range(4)]
+l2 = ["%s\tv2\tfactory-w2-%d\t0\t1\t0" % (iso(now - 900 + i), i) for i in range(6)]
+home = os.path.join(T, "cmp4"); proj = os.path.join(T, "cmp4p")
+make(home, proj, c1 + c2, a1 + a2, l1 + l2)
+d = run(home, "--compare", "v1..v2")
+assert d["compare"]["verdict"] == "净提效", d["compare"]
+# 5) 版本对照发现退化：全量兜底漏检率 >5%
+c1, a1 = rows("e1", now - 2000, 5, 100, 5, "v1")
+c2, a2 = rows("e2", now - 1000, 5, 100, 5, "v2")
+inc = [{"ts": now - 900 + i, "job": "e2-%d-ci" % (i % 5), "sha": "s%d" % i, "mode": "incremental", "wall_s": 1, "result": "PASS"} for i in range(9)]
+inc.append({"ts": now - 800, "job": "e2-0-ci", "sha": "sx", "mode": "full", "wall_s": 1, "result": "FAIL", "escaped_at_full": True})
+home = os.path.join(T, "cmp5"); proj = os.path.join(T, "cmp5p")
+make(home, proj, c1 + c2, a1 + a2, incr=inc)
+d = run(home, "--compare", "v1..v2")
+assert d["compare"]["verdict"] == "发现退化" and "漏检率" in " ".join(d["compare"]["reasons"]), d["compare"]
+print("COMPAREOK")
+PYCMP
+r21=$?; [ "$r21" = 0 ]
+ok "fac report --compare prev 与 vA..vB：样本不足、发现退化（一次过率掉 >5% / 耗时升 >10% / 漏检 >5%）、净提效三种结论判定准确" $?
+
+# 22. --md 与 --json 同口径；render_markdown 是纯函数
+RM="$T/rm_md"; HM="$T/hm_md"; mkdir -p "$RM/_tmp/factory" "$HM/dispatch"
+printf '%s\n' "$RM" > "$HM/dispatch/projects"
+python3 - "$RM" <<'PYMD'
+import json, os, sys, time
+r = sys.argv[1]; fd = os.path.join(r, "_tmp", "factory"); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost, acc, land = [], [], []
+for prefix, base, wall, pass_n, merged_n in (("old", now - 8 * 86400, 100, 3, 2), ("new", now - 1000, 90, 5, 4)):
+    for i in range(5):
+        cost.append({"t": iso(base + i), "job": f"{prefix}-{i}", "engine": "enga", "role": "作者",
+                     "br": f"factory-{prefix}-{i}", "wall_s": wall, "rc": 0, "ph": "end", "ver": "v1"})
+        acc.append("%s\tv1\tfactory-%s-%d\tenga\t%s\t\t%s-%d" % (
+            iso(base + i), prefix, i, "VERIFIED" if i < pass_n else "NOT_VERIFIED", prefix, i))
+    for i in range(merged_n):
+        land.append("%s\tv1\tfactory-%s-%d\t0\t1\t0" % (iso(base + i), prefix, i))
+open(os.path.join(fd, "cost.jsonl"), "w").write("\n".join(json.dumps(x) for x in cost) + "\n")
+open(os.path.join(fd, "accepts.tsv"), "w").write("\n".join(acc) + "\n")
+open(os.path.join(fd, "landed.tsv"), "w").write("\n".join(land) + "\n")
+by = ["%s\t条件已兑现\tb%d\tx" % (iso(now - 50 - i), i) for i in range(2)] + ["%s\t目标\tb0\t急" % iso(now - 40)]
+open(os.path.join(fd, "bypass.tsv"), "w").write("\n".join(by) + "\n")
+PYMD
+FAC_HOME="$HM" bash "$F" report --all --period week --compare prev --json > "$T/rm.json" 2>&1; r22a=$?
+FAC_HOME="$HM" bash "$F" report --all --period week --compare prev --md > "$T/rm.md" 2>&1; r22b=$?
+python3 - "$T/rm.json" "$T/rm.md" "$H" <<'PYMD2'
+import json, os, re, sys
+snap = json.load(open(sys.argv[1], encoding="utf-8"))
+md = open(sys.argv[2], encoding="utf-8").read()
+H = sys.argv[3]
+ov = snap["overview"]; fp = ov["first_pass"]; cmp_blk = snap["compare"]; verdict = cmp_blk["verdict"]
+assert verdict == "净提效", cmp_blk
+
+# 解析 Markdown 表格（按表头区分），不拿裸数字在全文里子串碰运气
+def parse_tables(text):
+    tables, cur = [], []
+    for line in text.splitlines():
+        if line.startswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if cells and all(c and set(c) <= set("-: ") for c in cells):
+                continue
+            cur.append(cells)
+        elif cur:
+            tables.append(cur); cur = []
+    if cur:
+        tables.append(cur)
+    return tables
+
+tables = parse_tables(md)
+summary = None
+for t in tables:
+    if t and t[0] == ["指标", "数值"]:
+        summary = {r[0]: r[1] for r in t[1:] if len(r) >= 2}
+        break
+assert summary is not None, md[:800]
+assert summary["合并（吞吐）"] == "{} 件".format(ov["merged"]), (summary["合并（吞吐）"], ov["merged"])
+assert summary["真绕闸"] == "{} 次".format(ov["bypass_true"]), (summary["真绕闸"], ov["bypass_true"])
+assert summary["条件兑现"] == "{} 次".format(ov["hold_resolved"]), (summary["条件兑现"], ov["hold_resolved"])
+exp_fp = "—（暂无有效样本）" if not fp.get("n") else "{}%（{}/{}；返工轮次 {}）".format(
+    fp["pct"], fp["passed"], fp["n"], fp.get("rework_rounds", 0))
+assert summary["单件验收一次过率（一次通过率）"] == exp_fp, (summary["单件验收一次过率（一次通过率）"], exp_fp)
+
+# 带标签的行也逐项核对
+bullets = {}
+for line in md.splitlines():
+    m = re.match(r"^- ([^：]+)：(.*)$", line)
+    if m:
+        bullets.setdefault(m.group(1), []).append(m.group(2))
+assert bullets.get("吞吐") == ["总派工 {} 件，有效完成 {} 件，合并 {} 件".format(ov["total"], ov["done"], ov["merged"])], bullets.get("吞吐")
+assert bullets.get("真绕闸") == ["{} 次；条件兑现：{} 次".format(ov["bypass_true"], ov["hold_resolved"])], bullets.get("真绕闸")
+exp_fp_line = "—（暂无有效样本）" if not fp.get("n") else "{}%（{}/{}）".format(fp["pct"], fp["passed"], fp["n"])
+assert bullets.get("一次过率（一次通过率）") == [exp_fp_line], bullets.get("一次过率（一次通过率）")
+assert bullets.get("对比结论") and all(x == verdict for x in bullets["对比结论"]), bullets.get("对比结论")
+assert bullets.get("基线") == ["{}；目标：{}".format(cmp_blk["baseline_label"], cmp_blk["target_label"])], bullets.get("基线")
+
+cmp_rows = None
+for t in tables:
+    if t and t[0] == ["指标", "基线", "目标", "变化"]:
+        cmp_rows = {r[0]: r[1:4] for r in t[1:] if len(r) >= 4}
+        break
+assert cmp_rows is not None, md[:800]
+metrics = cmp_blk.get("metrics") or []
+assert len(cmp_rows) == len(metrics), (len(cmp_rows), len(metrics))
+def md_cell(v):
+    return "—" if v is None else " ".join(str(v).split()).replace("|", "／")
+for m in metrics:
+    label = m.get("label") or m.get("metric")
+    assert label in cmp_rows, (label, sorted(cmp_rows))
+    assert cmp_rows[label] == [md_cell(m.get("baseline")), md_cell(m.get("target")), md_cell(m.get("delta"))], (label, cmp_rows[label], m)
+sys.path.insert(0, os.path.join(H, "scripts"))
+import report
+assert report.render_markdown(snap).strip() == md.strip()
+PYMD2
+r22c=$?
+[ "$r22a" = 0 ] && [ "$r22b" = 0 ] && [ "$r22c" = 0 ]
+ok "fac report --md 输出的吞吐/真绕闸/条件兑现/一次过率/对比结论与 --json 逐项一致；render_markdown(snap) 纯函数同口径" $?
+
+# 23. schema:2 接入缓存/增量/拦闸/打分/待拔根/动态健康与可选本机单价（缺失单价时金额一律 null）
+R6="$T/r6_int"; H6="$T/h6_int"; mkdir -p "$R6/_tmp/factory" "$R6/.factory/pump" "$H6/dispatch" "$H6/cooldown"
+printf '%s\n' "$R6" > "$H6/dispatch/projects"
+python3 - "$R6" "$H6" <<'PYINT'
+import json, os, sys, time
+r, home = sys.argv[1], sys.argv[2]; fd = os.path.join(r, "_tmp", "factory"); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost = []
+for i in range(5):
+    cost.append({"t": iso(now - 500 + i), "job": f"j{i}", "engine": "enga", "role": "作者",
+                 "br": f"factory-j{i}", "wall_s": 100, "rc": 0, "ph": "end", "ver": "v1"})
+cost.append({"t": iso(now - 450), "job": "r1", "engine": "enga", "role": "验收", "br": "factory-r1",
+             "wall_s": 50, "rc": 1, "ph": "end", "fail_kind": "worker", "ver": "v1"})
+open(os.path.join(fd, "cost.jsonl"), "w").write("\n".join(json.dumps(x) for x in cost) + "\n")
+acc = []
+for i in range(5):
+    acc.append("%s\tv1\tfactory-j%d\tenga\t%s\t\tj%d" % (iso(now - 490 + i), i, "VERIFIED" if i < 4 else "NOT_VERIFIED", i))
+acc.append("%s\tv1\tfactory-env\tenga\tNOT_VERIFIED\t环境失败\tenv" % iso(now - 470))
+acc.append("%s\tv1\tfactory-env2\tenga\tNOT_VERIFIED\t没结论\tenv2" % iso(now - 460))
+open(os.path.join(fd, "accepts.tsv"), "w").write("\n".join(acc) + "\n")
+open(os.path.join(fd, "landed.tsv"), "w").write("%s\tv1\tfactory-j0\t0\t1\t0\n%s\tv1\tfactory-j1\t0\t1\t0\n" % (iso(now - 450), iso(now - 440)))
+cache = [
+    {"ts": now - 400, "job": "j0", "engine": "enga", "mode": "cold", "input_tokens": 100000, "cache_read_tokens": 300000, "cache_write_tokens": 0, "output_tokens": 1000, "cache_hit_pct": 75.0},
+    {"ts": now - 390, "job": "j1", "engine": "enga", "mode": "prefix_warm", "input_tokens": 20000, "cache_read_tokens": 980000, "cache_write_tokens": 0, "output_tokens": 1000, "cache_hit_pct": 98.0},
+]
+open(os.path.join(fd, "metrics-cache.jsonl"), "w").write("\n".join(json.dumps(x) for x in cache) + "\n")
+incr = [
+    {"ts": now - 380, "job": "ci1", "sha": "a1", "mode": "incremental", "wall_s": 10, "result": "PASS", "est_saved_s": 120},
+    {"ts": now - 370, "job": "ci2", "sha": "a2", "mode": "full", "wall_s": 30, "result": "PASS", "est_saved_s": 0},
+    {"ts": now - 360, "job": "ci3", "sha": "a3", "mode": "incremental", "wall_s": 10, "result": "PASS", "est_saved_s": 60},
+    {"ts": now - 350, "kind": "accept", "job": "ac1", "mode": "incremental", "wall_s": 5, "result": "PASS"},
+    {"ts": now - 340, "kind": "accept", "job": "ac2", "mode": "full", "wall_s": 9, "result": "PASS"},
+    {"ts": now - 330, "job": "ci4", "sha": "a4", "mode": "full", "wall_s": 30, "result": "FAIL", "escaped_at_full": True},
+]
+open(os.path.join(fd, "metrics-incremental.jsonl"), "w").write("\n".join(json.dumps(x) for x in incr) + "\n")
+open(os.path.join(r, ".factory", "pump", "incr-breaker.json"), "w").write(json.dumps({"tripped": True, "reason": "漏检"}))
+blocked = ["%s\t验收\tk1" % iso(now - 300), "%s\t验收\tk2" % iso(now - 290), "%s\t审查\tk3" % iso(now - 280)]
+open(os.path.join(fd, "blocked.tsv"), "w").write("\n".join(blocked) + "\n")
+bypass = ["%s\t目标\tb0\t急" % iso(now - 270), "%s\t条件已兑现\tb0\tx" % iso(now - 260)]
+open(os.path.join(fd, "bypass.tsv"), "w").write("\n".join(bypass) + "\n")
+grades = ["%s\tv1\tg1\tenga\t要求\t过\tev\t" % iso(now - 250),
+          "%s\tv1\tg2\tenga\t要求\t不过\tev\tavoid" % iso(now - 240),
+          "%s\tv1\tg3\tenga\t效率\t过\tev\t" % iso(now - 230),
+          "%s\tv1\tg4\tenga\t规矩\t过\tev\t" % iso(now - 220)]
+open(os.path.join(fd, "grades.tsv"), "w").write("\n".join(grades) + "\n")
+open(os.path.join(r, ".factory", "weeds.md"), "w").write("| a | b | 待拔根 |\n| c | d | 待拔根 |\n")
+open(os.path.join(home, "pricing.json"), "w").write(json.dumps({"enga": {"input": 3, "cache_read": 0.3, "cache_write": 3.75, "output": 15}}))
+PYINT
+FAC_HOME="$H6" FAC_CAP_ENGA=6 bash "$F" report --all --json > "$T/r6_price.json" 2>&1; r23a=$?
+python3 - "$T/r6_price.json" "$R6" <<'PYINT2'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); proj = sys.argv[2].rsplit("/", 1)[-1]
+assert d["schema"] == 2
+ov = d["overview"]
+assert ov["bypass_true"] == 1 and ov["hold_resolved"] == 1 and ov["bypass"] == 1, ov
+assert ov["waste_wall_s"]["quality"] == 50 and ov["waste_wall_s"]["total"] == 50, ov["waste_wall_s"]
+fp = ov["first_pass"]; assert fp["n"] == 5 and fp["passed"] == 4 and fp["rework_rounds"] == 1, fp
+assert "p80_s" in ov["wall"] and "p80_s" in ov["handoff"], ov
+assert ov["review_ratio"] == 0.1, ov["review_ratio"]
+cache = d["efficiency"]["cache"]
+assert cache["n"] == 2 and cache["hit_pct_med"] == 86.5 and cache["est_cost_usd_avg"] is not None, cache
+assert "cold" in cache["by_mode"] and "prefix_warm" in cache["by_mode"], cache["by_mode"]
+inc = d["efficiency"]["incremental"]
+assert (inc["ci_total"], inc["ci_incr"], inc["ci_saved_s"]) == (4, 2, 180), inc
+assert (inc["accept_total"], inc["accept_incr"]) == (2, 1), inc
+assert inc["escaped_n"] == 1 and inc["escaped_pct"] == 50.0 and inc["breakers_open"] == [proj], inc
+ql = d["quality_loop"]
+assert ql["top_rework"] and ql["top_rework"][0]["rounds"] == 1, ql["top_rework"]
+assert {x["gate"]: x["count"] for x in ql["blocked_by_gate"]} == {"验收": 2, "审查": 1}, ql["blocked_by_gate"]
+assert {x["gate"]: x["count"] for x in ql["bypass_by_gate"]} == {"目标": 1}, ql["bypass_by_gate"]
+assert ql["weeds_open"] == 2, ql["weeds_open"]
+assert ql["grades"]["要求"] == {"pass": 1, "fail": 1} and ql["grades"]["效率"]["pass"] == 1, ql["grades"]
+e = [x for x in d["engines"] if x["engine"] == "enga"][0]
+assert e["static_cap"] == 6 and e["effective_cap"] == 6 and e["throttled"] is False, e
+assert e["health_score"] is not None and e["family"] == "enga", e
+assert e["status"] in ("active", "throttled", "cooling", "disabled"), e["status"]
+assert e["merged"] == 2 and e["judge_valid"]["n"] == 7 and e["judge_valid"]["valid"] == 5, e
+assert e["cache_hit_pct"] is not None and e["avg_net_input"] == 60000, e
+assert e["est_cost_usd_avg"] is not None, e
+p = d["projects"][0]
+assert p["breaker_open"] is True and p["weeds_open"] == 2, p
+PYINT2
+r23b=$?
+FAC_HOME="$H6" FAC_CAP_ENGA=6 FAC_DYN_PICK=off bash "$F" report --all --json > "$T/r6_off.json" 2>&1; r23c=$?
+rm -f "$H6/pricing.json"
+FAC_HOME="$H6" FAC_CAP_ENGA=6 bash "$F" report --all --json > "$T/r6_noprice.json" 2>&1; r23d=$?
+python3 - "$T/r6_off.json" "$T/r6_noprice.json" <<'PYINT3'
+import json, sys
+off = json.load(open(sys.argv[1], encoding="utf-8")); np = json.load(open(sys.argv[2], encoding="utf-8"))
+e = [x for x in off["engines"] if x["engine"] == "enga"][0]
+assert e["effective_cap"] == e["static_cap"] == 6 and e["throttled"] is False, e
+assert np["efficiency"]["cache"]["est_cost_usd_avg"] is None, np["efficiency"]["cache"]
+assert all(x["est_cost_usd_avg"] is None for x in np["engines"]), np["engines"]
+PYINT3
+r23e=$?
+[ "$r23a" = 0 ] && [ "$r23b" = 0 ] && [ "$r23c" = 0 ] && [ "$r23d" = 0 ] && [ "$r23e" = 0 ]
+ok "schema:2 接入 metrics-cache/metrics-incremental/blocked/bypass/grades/weeds/health_score；缺 pricing.json 时 est_cost_usd_avg 一律 null；FAC_DYN_PICK=off 退回静态上限" $?
+
+# 24. --tz local|utc：标题与 scope.tz 标时区偏移，跨天冷却时刻按指定时区切换
+R7="$T/r7_tz"; H7="$T/h7_tz"; mkdir -p "$R7/_tmp/factory" "$H7/dispatch" "$H7/cooldown"
+printf '%s\n' "$R7" > "$H7/dispatch/projects"
+python3 - "$R7" "$H7" "$T/tzmeta.json" <<'PYTZ'
+import json, os, sys, time
+r, home, meta = sys.argv[1:4]; fd = os.path.join(r, "_tmp", "factory"); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+open(os.path.join(fd, "cost.jsonl"), "w").write(json.dumps({"t": iso(now - 60), "job": "j1", "engine": "enga", "role": "作者", "br": "b1", "wall_s": 10, "rc": 0, "ph": "end", "ver": "v1"}) + "\n")
+day = now - (now % 86400)
+until = day + 2 * 86400 + 18 * 3600
+open(os.path.join(home, "cooldown", "enga"), "w", encoding="utf-8").write("%d 周额度用完\n" % int(until))
+json.dump({"until": int(until), "now": now}, open(meta, "w"))
+PYTZ
+TZ=Asia/Shanghai FAC_HOME="$H7" bash "$F" report --all --tz local --json > "$T/tz_local.json" 2>&1; r24a=$?
+TZ=Asia/Shanghai FAC_HOME="$H7" bash "$F" report --all --tz utc --json > "$T/tz_utc.json" 2>&1; r24b=$?
+TZ=Asia/Shanghai FAC_HOME="$H7" bash "$F" report --all --tz local --md > "$T/tz_local.md" 2>&1; r24c=$?
+python3 - "$T/tz_local.json" "$T/tz_utc.json" "$T/tz_local.md" "$T/tzmeta.json" <<'PYTZ2'
+import json, os, sys, time
+os.environ["TZ"] = "Asia/Shanghai"; time.tzset()
+loc = json.load(open(sys.argv[1], encoding="utf-8")); utc = json.load(open(sys.argv[2], encoding="utf-8"))
+md = open(sys.argv[3], encoding="utf-8").read(); meta = json.load(open(sys.argv[4], encoding="utf-8"))
+until = meta["until"]; now = meta["now"]
+assert loc["scope"]["tz"] == "UTC+08:00", loc["scope"]
+assert utc["scope"]["tz"] == "UTC", utc["scope"]
+exp_loc = time.strftime("%m-%d %H:%M", time.localtime(until)) + "（周额度用完）"
+exp_utc = time.strftime("%m-%d %H:%M", time.gmtime(until)) + "（周额度用完）"
+assert exp_loc != exp_utc, (exp_loc, exp_utc)
+le = [x for x in loc["engines"] if x["engine"] == "enga"][0]
+ue = [x for x in utc["engines"] if x["engine"] == "enga"][0]
+assert le["cooldown_text"] == exp_loc, (le["cooldown_text"], exp_loc)
+assert ue["cooldown_text"] == exp_utc, (ue["cooldown_text"], exp_utc)
+assert "UTC+08:00" in md and "时区" in md, md[:200]
+PYTZ2
+r24d=$?
+[ "$r24a" = 0 ] && [ "$r24b" = 0 ] && [ "$r24c" = 0 ] && [ "$r24d" = 0 ]
+ok "fac report --tz utc 与 TZ=Asia/Shanghai --tz local：标题与 scope.tz 标 UTC/UTC+08:00，跨天冷却时刻按指定时区正确切换" $?
+
+# 25. 版本级对照：metrics-cache / metrics-incremental 按 cost.jsonl 的 job→ver 归属过滤（v1 缓存命中 95% + 1 次漏检，v2 命中 10% + 0 漏检），不串版、不误判
+RC25="$T/rc25_ver"; HC25="$T/hc25_ver"; mkdir -p "$RC25/_tmp/factory" "$HC25/dispatch"
+printf '%s\n' "$RC25" > "$HC25/dispatch/projects"
+python3 - "$RC25" <<'PYV25'
+import json, os, sys, time
+r = sys.argv[1]; fd = os.path.join(r, "_tmp", "factory"); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost, acc, land, cache, inc = [], [], [], [], []
+for ver, base, merged_n in (("v1", now - 3000, 2), ("v2", now - 1500, 5)):
+    for i in range(5):
+        job = "%s-j%d" % (ver, i)
+        cost.append({"t": iso(base + i), "job": job, "engine": "enga", "role": "作者",
+                     "br": "factory-%s-%d" % (ver, i), "wall_s": 100, "rc": 0, "ph": "end", "ver": ver})
+        acc.append("%s\t%s\tfactory-%s-%d\tenga\tVERIFIED\t\t%s" % (iso(base + i + 1), ver, ver, i, job))
+        cache.append({"ts": base + i + 2, "job": job, "engine": "enga", "mode": "cold",
+                      "input_tokens": 5000 if ver == "v1" else 90000,
+                      "cache_read_tokens": 95000 if ver == "v1" else 10000,
+                      "cache_write_tokens": 0, "output_tokens": 1000})
+        inc.append({"ts": base + i + 3, "job": "%s-ci" % job, "sha": "%s-%d" % (ver, i),
+                    "mode": "incremental", "wall_s": 1, "result": "PASS", "est_saved_s": 10})
+    for i in range(merged_n):
+        land.append("%s\t%s\tfactory-%s-%d\t0\t1\t0" % (iso(base + 10 + i), ver, ver, i))
+# 活基名去后缀：v1-j0-验收 → v1-j0（v1）
+cache.append({"ts": now - 2900, "job": "v1-j0-验收", "engine": "enga", "mode": "cold",
+              "input_tokens": 5000, "cache_read_tokens": 95000, "cache_write_tokens": 0, "output_tokens": 1000})
+# v1 有 1 次全量兜底漏检；v2 0 次
+inc.append({"ts": now - 2800, "job": "v1-j0-ci", "sha": "v1-x", "mode": "full", "wall_s": 5, "result": "FAIL", "escaped_at_full": True})
+inc.append({"ts": now - 1400, "job": "v2-j0-ci", "sha": "v2-x", "mode": "full", "wall_s": 5, "result": "PASS"})
+# 无法归属到任何版本的行：两个版本都不能混入
+cache.append({"ts": now - 1300, "job": "幽灵活", "engine": "enga", "mode": "cold",
+              "input_tokens": 50000, "cache_read_tokens": 50000, "cache_write_tokens": 0, "output_tokens": 1000})
+inc.append({"ts": now - 1200, "job": "幽灵-ci", "sha": "g-x", "mode": "full", "wall_s": 5, "result": "FAIL", "escaped_at_full": True})
+open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(x, ensure_ascii=False) for x in cost) + "\n")
+open(os.path.join(fd, "accepts.tsv"), "w", encoding="utf-8").write("\n".join(acc) + "\n")
+open(os.path.join(fd, "landed.tsv"), "w", encoding="utf-8").write("\n".join(land) + "\n")
+open(os.path.join(fd, "metrics-cache.jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(x, ensure_ascii=False) for x in cache) + "\n")
+open(os.path.join(fd, "metrics-incremental.jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(x, ensure_ascii=False) for x in inc) + "\n")
+PYV25
+FAC_HOME="$HC25" bash "$F" report --all --ver v1 --json > "$T/rc25_v1.json" 2>"$T/rc25_v1.err"; r25a=$?
+FAC_HOME="$HC25" bash "$F" report --all --ver v2 --json > "$T/rc25_v2.json" 2>"$T/rc25_v2.err"; r25b=$?
+FAC_HOME="$HC25" bash "$F" report --all --ver v3 --json > "$T/rc25_v3.json" 2>"$T/rc25_v3.err"; r25c=$?
+FAC_HOME="$HC25" bash "$F" report --all --compare v1..v2 --json > "$T/rc25_cmp.json" 2>"$T/rc25_cmp.err"; r25d=$?
+python3 - "$T/rc25_v1.json" "$T/rc25_v2.json" "$T/rc25_v3.json" "$T/rc25_cmp.json" <<'PYV25B'
+import json, sys
+v1, v2, v3, cmp_d = [json.load(open(p, encoding="utf-8")) for p in sys.argv[1:5]]
+e1, e2, e3 = (x["efficiency"] for x in (v1, v2, v3))
+assert e1["cache"]["n"] == 6 and e1["cache"]["hit_pct_weighted"] == 95.0 and e1["cache"]["hit_pct_med"] == 95.0, e1["cache"]
+assert (e1["incremental"]["escaped_n"], e1["incremental"]["escaped_pct"], e1["incremental"]["ci_incr"]) == (1, 20.0, 5), e1["incremental"]
+assert e2["cache"]["n"] == 5 and e2["cache"]["hit_pct_weighted"] == 10.0 and e2["cache"]["hit_pct_med"] == 10.0, e2["cache"]
+assert (e2["incremental"]["escaped_n"], e2["incremental"]["escaped_pct"], e2["incremental"]["ci_incr"]) == (0, 0.0, 5), e2["incremental"]
+assert e3["cache"]["n"] == 0 and e3["cache"]["hit_pct_weighted"] is None and e3["cache"]["hit_pct_med"] is None, e3["cache"]
+assert (e3["incremental"]["escaped_n"], e3["incremental"]["escaped_pct"], e3["incremental"]["ci_incr"]) == (0, 0.0, 0), e3["incremental"]
+cmp = cmp_d["compare"]
+b, t = cmp["baseline"], cmp["target"]
+assert b["cache_hit_pct"] == 95.0 and t["cache_hit_pct"] == 10.0, (b["cache_hit_pct"], t["cache_hit_pct"])
+assert b["escaped_pct"] == 20.0 and t["escaped_pct"] == 0.0, (b["escaped_pct"], t["escaped_pct"])
+be, te = b["efficiency"], t["efficiency"]
+assert be["cache"]["hit_pct_weighted"] == 95.0 and te["cache"]["hit_pct_weighted"] == 10.0, (be["cache"], te["cache"])
+assert be["incremental"]["escaped_n"] == 1 and te["incremental"]["escaped_n"] == 0, (be["incremental"], te["incremental"])
+tbl = {r["metric"]: r for r in cmp["table"]}
+assert (tbl["cache_hit_pct"]["baseline"], tbl["cache_hit_pct"]["target"]) == (95.0, 10.0), tbl["cache_hit_pct"]
+assert (tbl["escaped_pct"]["baseline"], tbl["escaped_pct"]["target"]) == (20.0, 0.0), tbl["escaped_pct"]
+assert cmp["verdict"] == "净提效" and "漏检率" not in " ".join(cmp["reasons"]), cmp
+print("VERFILTEROK")
+PYV25B
+r25e=$?
+[ "$r25a" = 0 ] && [ "$r25b" = 0 ] && [ "$r25c" = 0 ] && [ "$r25d" = 0 ] && [ "$r25e" = 0 ] && [ ! -s "$T/rc25_v1.err" ] && [ ! -s "$T/rc25_v2.err" ] && [ ! -s "$T/rc25_v3.err" ] && [ ! -s "$T/rc25_cmp.err" ]
+ok "版本级对照：metrics-cache/metrics-incremental 按 cost.jsonl 的 job→ver（含 -验收/-审查/-ci 去后缀）过滤，v1 命中 95%/漏检 1 次、v2 命中 10%/漏检 0 次，无命中为 null/0，--compare 两侧不串版不误判" $?
+
+# 26. escaped_n > 0 且 ci_incr == 0：漏检率按 100% 算（不能算成 0% 漏过退化判定），--ver 与 --compare prev / vA..vB 都判发现退化
+RE26="$T/re26_esc"; HE26="$T/he26_esc"; mkdir -p "$RE26/_tmp/factory" "$HE26/dispatch"
+printf '%s\n' "$RE26" > "$HE26/dispatch/projects"
+python3 - "$RE26" <<'PYE26'
+import json, os, sys, time
+r = sys.argv[1]; fd = os.path.join(r, "_tmp", "factory"); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost, acc = [], []
+for ver, base in (("v1", now - 8 * 86400), ("v2", now - 500)):
+    for i in range(5):
+        job = "%s-e%d" % (ver, i)
+        cost.append({"t": iso(base + i), "job": job, "engine": "enga", "role": "作者",
+                     "br": "factory-%s-%d" % (ver, i), "wall_s": 100, "rc": 0, "ph": "end", "ver": ver})
+        acc.append("%s\t%s\tfactory-%s-%d\tenga\tVERIFIED\t\t%s" % (iso(base + i + 1), ver, ver, i, job))
+# 只有一次全量兜底漏检，没有任何增量趟（ci_incr == 0）
+inc = [{"ts": now - 450, "job": "v2-e0-ci", "sha": "sx", "mode": "full", "wall_s": 5, "result": "FAIL", "escaped_at_full": True}]
+open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(x) for x in cost) + "\n")
+open(os.path.join(fd, "accepts.tsv"), "w", encoding="utf-8").write("\n".join(acc) + "\n")
+open(os.path.join(fd, "metrics-incremental.jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(x) for x in inc) + "\n")
+PYE26
+FAC_HOME="$HE26" bash "$F" report --all --ver v2 --json > "$T/re26_v2.json" 2>&1; r26a=$?
+FAC_HOME="$HE26" bash "$F" report --all --compare v1..v2 --json > "$T/re26_v.json" 2>&1; r26b=$?
+FAC_HOME="$HE26" bash "$F" report --all --compare prev --json > "$T/re26_p.json" 2>&1; r26c=$?
+python3 - "$T/re26_v2.json" "$T/re26_v.json" "$T/re26_p.json" <<'PYE26B'
+import json, sys
+v2, cv, cp = [json.load(open(p, encoding="utf-8")) for p in sys.argv[1:4]]
+i2 = v2["efficiency"]["incremental"]
+assert i2["escaped_n"] == 1 and i2["ci_incr"] == 0 and i2["escaped_pct"] == 100.0, i2
+for d, tag in ((cv, "versions"), (cp, "prev")):
+    cmp = d["compare"]
+    assert cmp["verdict"] == "发现退化" and "漏检率" in " ".join(cmp["reasons"]), (tag, cmp)
+    assert cmp["target"]["escaped_n"] == 1 and cmp["target"]["escaped_pct"] == 100.0, (tag, cmp["target"])
+print("ESCAPEDZEROCI-OK")
+PYE26B
+r26d=$?
+[ "$r26a" = 0 ] && [ "$r26b" = 0 ] && [ "$r26c" = 0 ] && [ "$r26d" = 0 ]
+ok "escaped_n>0 且 ci_incr==0：escaped_pct 按 100% 计，不误算成 0%；--ver 与 --compare prev / vA..vB 均判发现退化" $?
+
+# 27. 拒绝 --ver <v> 与 --compare prev 的无意义组合（退出码 2，提示改用 --compare <vA>..<vB>）；--ver 与版本对照仍可用
+FAC_HOME="$HB" bash "$F" report --all --ver v1 --compare prev --json > "$T/r27a" 2>&1; r27a=$?
+FAC_HOME="$HB" bash "$F" report --all --ver=v1 --compare=prev > "$T/r27b" 2>&1; r27b=$?
+FAC_HOME="$HB" bash "$F" report --all --ver v1 --compare v1..v2 --json > "$T/r27c" 2>&1; r27c=$?
+python3 - "$H" "$RB" <<'PY27'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import report
+try:
+    report.snapshot([sys.argv[2]], ver="v1", compare="prev")
+    raise SystemExit("snapshot 没拒绝 --ver + --compare prev")
+except ValueError as e:
+    assert "--compare <vA>..<vB>" in str(e), e
+PY27
+r27d=$?
+[ "$r27a" = 2 ] && [ "$r27b" = 2 ] && has "$(cat "$T/r27a")" '--compare <vA>..<vB>' && has "$(cat "$T/r27b")" '--compare <vA>..<vB>' && ! has "$(cat "$T/r27a")" '"schema"' && [ "$r27c" = 0 ] && [ "$r27d" = 0 ]
+ok "--ver 与 --compare prev 同时传退出 2 并提示改用 --compare <vA>..<vB>（snapshot 同拒），--ver 配版本对照照旧可用" $?

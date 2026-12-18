@@ -10,7 +10,7 @@ cost.jsonl 的行：老格式没有 ph，就是收工行；新格式一轮一对
 
 metrics.jsonl 一行（一小时一件，t 是这一小时的末尾）：
 {"t","from","to","occ":{"used","total","pct","unknown_places"},"places":{场所:{"used","jobs","total","type}},"projects":{项目:{"running","queued","held","ready"}},
- "done":{"n","med_s","p80_s","sum_s"},"review_ratio","landed","bypass","handoff":{"n","med_s","p80_s","max_s"},"first_pass":{"n","pct"},"inconclusive"}
+ "done":{"n","med_s","p80_s","sum_s"},"review_ratio","landed","bypass","bypass_true","hold_resolved","handoff":{"n","med_s","p80_s","max_s"},"first_pass":{"n","pct"},"inconclusive"}
 出错的行只有 {"t","error"}。最近一次采样在 metrics.last.json（占用率近两小时、在跑的件、排队等位的件和原因），report 的三张单子从它出。
 """
 import json
@@ -224,7 +224,7 @@ def handoff_gaps(rows, t0, t1):
 
 def aggregate(roots, t0, t1):
     """t0～t1 这一段账上发生了什么。"""
-    done_w, author_s, judge_s, gaps, landed, bypass, inconclusive = [], 0.0, 0.0, [], 0, 0, 0
+    done_w, author_s, judge_s, gaps, landed, bypass, bypass_true, hold_resolved, inconclusive = [], 0.0, 0.0, [], 0, 0, 0, 0, 0
     first = {}
     acc_rows = []
     for r in roots:
@@ -246,8 +246,11 @@ def aggregate(roots, t0, t1):
                 if t is not None and t0 < t <= t1:
                     if name == "landed.tsv":
                         landed += 1
+                    elif len(x) > 1 and str(x[1]).strip().startswith("条件"):
+                        hold_resolved += 1   # 条件已兑现/转去发版前的条件兑现版；和 scripts/report.py 同口径
                     else:
                         bypass += 1
+                        bypass_true += 1   # 真绕闸（和 scripts/fac、scripts/report.py 同口径）
         for x in tsv(os.path.join(fd_dir(r), "accepts.tsv")):
             acc_rows.append(x)
             if _accept_skipped(x):
@@ -270,6 +273,7 @@ def aggregate(roots, t0, t1):
         fp_row = {"n": len(recent), "pct": (round(100.0 * sum(1 for _t, v in recent if v == "VERIFIED") / len(recent), 1) if recent else None)}
     return {"done": {"n": len(done_w), "med_s": quantile(done_w, 0.5), "p80_s": quantile(done_w, 0.8), "sum_s": round(sum(done_w), 1)},
             "review_ratio": ratio(judge_s, author_s), "landed": landed, "bypass": bypass,
+            "bypass_true": bypass_true, "hold_resolved": hold_resolved,
             "handoff": {"n": len(gaps), "med_s": quantile(gaps, 0.5), "p80_s": quantile(gaps, 0.8), "max_s": max(gaps) if gaps else None},
             "first_pass": fp_row,
             "inconclusive": inconclusive}
