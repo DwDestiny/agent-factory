@@ -817,7 +817,7 @@ def collect(now=None, days=7.0, project=None, ver=None, compare=None):
     annotate_costs(costs)
 
     # 正在跑：标着保留、进程已经没了的占用不算在跑（和 pump.active_project_leases 同一判断）
-    running = []
+    all_running = []
     try:
         raw_leases = placing.read_leases()
         leases = placing.active_leases(raw_leases)
@@ -848,10 +848,12 @@ def collect(now=None, days=7.0, project=None, ver=None, compare=None):
                 ts = now
         except (TypeError, ValueError):
             ts = now
-        running.append({"project": proj or "—", "job": job or "—",
-                        "role": clean_text(x.get("role")), "engine": clean_text(x.get("engine")),
-                        "place": clean_text(x.get("place")), "place_type": clean_text(x.get("place_type")),
-                        "conn": clean_text(x.get("conn")), "cpu": cpu, "since": ts})
+        all_running.append({"project": proj or "—", "job": job or "—",
+                            "role": clean_text(x.get("role")), "engine": clean_text(x.get("engine")),
+                            "place": clean_text(x.get("place")), "place_type": clean_text(x.get("place_type")),
+                            "conn": clean_text(x.get("conn")), "cpu": cpu, "since": ts})
+    # 按项目看时只把本项目的占用记录交出去；机器池那边仍按全机占用算（表头标“全机占用”）
+    running = [r for r in all_running if r["project"] == project] if project else all_running
 
     # 同一件既在队列里又有活进程时，不在“在等”里重复列
     running_keys = {(r["project"], r["job"]) for r in running}
@@ -874,7 +876,7 @@ def collect(now=None, days=7.0, project=None, ver=None, compare=None):
     except Exception:
         registered = {}
     rows_by_machine = {}
-    for r in running:
+    for r in all_running:
         if not r["place"]:
             continue
         rows_by_machine.setdefault(machine_key(r["place"], r.get("place_type")), []).append(r)
@@ -1050,7 +1052,8 @@ def collect(now=None, days=7.0, project=None, ver=None, compare=None):
             "cache_modes": cache_modes,
             "report": snap, "overview": snap.get("overview") or {},
             "engines": snap.get("engines") or [], "by_project": snap.get("by_project") or [],
-            "has_projects": bool(roots), "disp_alive": bool(alive)}
+            "has_projects": bool(roots), "disp_alive": bool(alive),
+            "machines_full": bool(project)}
 
 
 def cache_modes_for(roots, now, days=7.0, ver=""):
@@ -1115,6 +1118,7 @@ def _live_from(data):
             "alerts": data.get("alerts") or [], "machines": data.get("machines") or [],
             "running": data.get("running") or [], "waiting": data.get("waiting") or [],
             "disp_alive": bool(data.get("disp_alive")),
+            "machines_full": bool(data.get("machines_full")),
             "project_unmerged": data.get("project_unmerged") or {}}
 
 
@@ -1352,7 +1356,7 @@ def api_payload(now=None, days=7.0, project="", ver="", compare=""):
     out["schema"] = 2
     out["now"] = data.get("now", now)
     for k in ("summary", "alerts", "machines", "running", "waiting", "disp_alive",
-              "charts", "project_unmerged", "cache_modes"):
+              "machines_full", "charts", "project_unmerged", "cache_modes"):
         out[k] = data.get(k)
     out["markdown"] = _markdown_of(snap)
     return out

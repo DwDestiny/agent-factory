@@ -623,11 +623,12 @@ def _live_panel(live):
     s = live.get("summary") or {}
     headline = "现在 {} 件在跑，{} 件在等。近 24 小时做成 {} 件，合了 {} 件。".format(
         s.get("running", 0), s.get("waiting", 0), s.get("done24", 0), s.get("merged24", 0))
+    mscope = "全机占用 · 占核 / 总核" if live.get("machines_full") else "占核 / 总核"
     return (
         _alerts(live)
         + '<p class="live-headline">{}</p>'.format(esc(headline))
         + '<div class="live-grid">'
-        + '<div class="card"><div class="live-title"><span>机器资源池</span><span class="tiny muted">占核 / 总核</span></div>{}</div>'.format(_machines(live))
+        + '<div class="card"><div class="live-title"><span>机器资源池</span><span class="tiny muted">{}</span></div>{}</div>'.format(esc(mscope), _machines(live))
         + '<div class="card"><div class="live-title"><span>在跑与排队</span><span class="tiny muted">前 20 条展开，其余点开看</span></div>{}</div>'.format(_jobs(live))
         + '</div>'
     )
@@ -1407,7 +1408,7 @@ JS = r"""
     var s=live.summary||{};
     var head='现在 '+num(s.running)+' 件在跑，'+num(s.waiting)+' 件在等。近 24 小时做成 '+num(s.done24)+' 件，合了 '+num(s.merged24)+' 件。';
     return alertsHtml(live)+'<p class="live-headline">'+esc(head)+'</p><div class="live-grid">'+
-      '<div class="card"><div class="live-title"><span>机器资源池</span><span class="tiny muted">占核 / 总核</span></div>'+machinesHtml(live)+'</div>'+
+      '<div class="card"><div class="live-title"><span>机器资源池</span><span class="tiny muted">'+(live.machines_full?'全机占用 · 占核 / 总核':'占核 / 总核')+'</span></div>'+machinesHtml(live)+'</div>'+
       '<div class="card"><div class="live-title"><span>在跑与排队</span><span class="tiny muted">前 20 条展开，其余点开看</span></div>'+jobsHtml(live)+'</div></div>';
   }
   function yAxis(top){
@@ -1633,6 +1634,7 @@ JS = r"""
     var s=copy.summary||{};
     s.running=(copy.running||[]).length;s.waiting=(copy.waiting||[]).length;
     copy.summary=s;
+    copy.machines_full=true;
     return copy;
   }
   function staticCompare(){
@@ -1687,7 +1689,7 @@ JS = r"""
   }
   function applyServerData(data){
     if(data.schema===2){
-      var live={now:data.now,summary:data.summary,alerts:data.alerts,machines:data.machines,running:data.running,waiting:data.waiting,disp_alive:data.disp_alive,project_unmerged:data.project_unmerged||{}};
+      var live={now:data.now,summary:data.summary,alerts:data.alerts,machines:data.machines,running:data.running,waiting:data.waiting,disp_alive:data.disp_alive,machines_full:!!data.machines_full,project_unmerged:data.project_unmerged||{}};
       state.snap=data;state.live=live;state.markdown=data.markdown||'';state.extra={cache_modes:data.cache_modes||{}};state.compareBlock=data.compare||null;
     }
   }

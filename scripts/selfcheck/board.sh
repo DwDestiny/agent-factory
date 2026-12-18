@@ -218,6 +218,62 @@ print("ok")
 PY
 [ $? = 0 ]; ok "数字和版式：24 小时做成 6/合 3、7 天比例和中间用时、转义、UTC、内联图、60 秒刷新；数字不上色；图无缩放文字、标题和柔和色；本机排第一；去掉项目列；短表头（负向核对：ghost、旧记录、坏行混进数字、原始标签进页面、旧表头出现都红）" $?
 
+# F2 负向回归：双项目各 1 条占用账，collect(project='p1') 与 /api/data?project=p1 的 running 只含 p1、summary.running==1，不得出现 p2；
+# 机器资源池保留全机占用（2 条/4 核）时，副标题必须写明“全机占用”，不能冒充项目占用。
+python3 - "$H" "$T" "$ANCHOR" <<'PYF2'
+import http.client, json, os, sys, tempfile, threading
+H, T, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+tmp = tempfile.mkdtemp(prefix="f2-", dir=T)
+cf = os.path.join(tmp, "cf")
+os.environ["FAC_HOME"] = cf
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board, placing
+roots = []
+for name in ("p1", "p2"):
+    r = os.path.join(tmp, name)
+    os.makedirs(os.path.join(r, "_tmp", "factory"), exist_ok=True)
+    os.makedirs(os.path.join(r, ".factory", "pump"), exist_ok=True)
+    os.makedirs(os.path.join(r, ".factory", "queue"), exist_ok=True)
+    roots.append(r)
+os.makedirs(os.path.join(cf, "dispatch"), exist_ok=True)
+os.makedirs(os.path.join(cf, "leases"), exist_ok=True)
+open(os.path.join(cf, "dispatch", "projects"), "w").write("\n".join(roots) + "\n")
+start = placing.process_start(os.getpid())
+for i, name in enumerate(("p1", "p2")):
+    row = {"kind": "worker", "mem": 1, "pid": os.getpid(), "proc_start": start,
+           "place": "local", "place_type": "local", "conn": "", "project": name,
+           "job": "run-" + name, "engine": "zcode", "role": "作者", "cpu": 2, "ts": now - 60}
+    open(os.path.join(cf, "leases", "lease%d" % i), "w").write(json.dumps(row, ensure_ascii=False) + "\n")
+d1 = board.collect(now=float(now), project="p1")
+assert [r["project"] for r in d1["running"]] == ["p1"], d1["running"]
+assert d1["summary"]["running"] == 1, d1["summary"]
+assert "p2" not in json.dumps(d1["running"], ensure_ascii=False)
+assert d1.get("machines_full") is True, d1.get("machines_full")
+m = {x["name"]: x for x in d1["machines"]}
+assert (m["local"]["running"], m["local"]["used"]) == (2, 4), m
+page = board.render(d1)
+live_sec = page.split('id="live-slot"', 1)[1].split("</section>", 1)[0]
+assert "全机占用" in live_sec, live_sec[:500]
+srv = board.make_server(0, os.path.join(tmp, "out.html"))
+port = srv.server_address[1]
+th = threading.Thread(target=srv.serve_forever, daemon=True)
+th.start()
+try:
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    c.request("GET", "/api/data?project=p1")
+    resp = c.getresponse(); body = resp.read(); c.close()
+    assert resp.status == 200, resp.status
+    api = json.loads(body.decode("utf-8"))
+    assert [r["project"] for r in api["running"]] == ["p1"], api["running"]
+    assert api["summary"]["running"] == 1, api["summary"]
+    assert "p2" not in json.dumps(api["running"], ensure_ascii=False)
+    assert api.get("machines_full") is True, api.get("machines_full")
+finally:
+    srv.shutdown(); srv.server_close()
+print("ok")
+PYF2
+[ $? = 0 ]; ok "F2 按项目筛选不泄漏别的项目在跑：collect(project=p1) 与 /api/data?project=p1 的 running 只含 p1、summary.running==1，机器池全机占用副标题写“全机占用”（负向：p2 还在 running 或数字是全局就红）" $?
+
 # 本机在占用账和登记里的两个名字（local、本机）合成一行：件数和核数加在一起，总核数照写
 # 负向核对：不归一就出来两行都显示“本机”，local 那行还读不到总核数；两条断言都红
 mv "$CF/leases" "$T/leases.localbak"; mkdir -p "$CF/leases"
