@@ -477,3 +477,14 @@ awk -F'\t' '$1=="完整测试" && $2>=1 && $4>=1 {ok=1} END{exit !ok}' "$T/g7.ou
 [ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F7 a=$ft_a b=$ft_b c=$ft_c--"; cat "$T/g7.out"; }
 ok "完整测试 F7：fac gates 统计完整测试闸的拦下与绕过，FAC_NO_FULLTEST 登记在 places.py 的机器级键" $r
+
+
+# 19. 返工回归 F8：SKILL.md 恢复既有触发词和谁做什么核心规矩，主桶/SKILL.md/trial 字节不超限
+SKF="$H/SKILL.md"; sk="$(cat "$SKF")"
+has "$sk" '开工厂' && has "$sk" '用工厂推进' && has "$sk" '画业务图' && has "$sk" '值不值得做' && has "$sk" '完整测试' && has "$sk" '同家验收' && has "$sk" '额度用完等不降级' && has "$sk" '合并前要用户原话' && has "$sk" '一个项目一个'; ft_a=$?
+tot18="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$SKF" | wc -c | tr -d ' ')"
+tr18="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"
+[ "$tot18" -le 38000 ] && [ "$(wc -c < "$SKF")" -le 9000 ] && [ "$tr18" -le 3200 ]; ft_b=$?
+[ "$ft_a" = 0 ] && [ "$ft_b" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F8 a=$ft_a b=$ft_b total=$tot18 skill=$(wc -c < "$SKF") trial=$tr18--"; }
+ok "完整测试 F8：SKILL.md 保留开工厂/用工厂推进/画业务图/值不值得做/完整测试触发词与同家验收、额度用完等不降级、合并前要用户原话、一个项目一个，主桶 $tot18≤38000、SKILL.md $(wc -c < "$SKF")≤9000、trial $tr18≤3200" $r
