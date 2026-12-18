@@ -1,6 +1,5 @@
 echo "== 派活只走队列"
 export FAC_FLOW=off   # 这一节验的是 beta 的队列入口（类型、宽度、刹车在 flow 一节验）：别让 0.12 的宽度/刹车把这串旧用例拦住
-export FAC_AUTO_CHECK=off   # 自动检查在 autocheck 一节验，避免 qa 交活后残留检查任务书撞乱后续队列计数
 sc_fixture
 waitfor() { local i; for i in $(seq 1 $(( ${2:-30} * 10 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 第二个参数：最多等几秒
 steps() { local i; for i in $(seq 1 "${1:-6}"); do outside bash "$F" pump --step --max 3 >> "$T/steps.log" 2>&1 || return $?; sleep 0.3; done; return 0; }   # 调度室那样一步一步走，泵自己不带夹具的常票：它派的活得靠它自己发的票（负向核对：launch 不带 FAC_INTERNAL，泵派的活又转回队列，三条红）
@@ -20,6 +19,7 @@ has "$(cat "$T/o")" '调度室没在跑' && has "$(cat "$T/o")" 'fac dispatch on
 grep -qx "$T/r" "$HOME/.config/factory/dispatch/projects"; ok "fac add 顺手把项目登记进调度室" $?
 steps 4; waitfor '[ -f _tmp/factory/qa/out-enga/rc ]' 30; d=$?; steps 8
 [ $d = 0 ] && [ "$(cat _tmp/factory/qa/out-enga/rc 2>/dev/null)" = 0 ] && [ ! -e "$Q/qa/brief.md" ] && ! grep -q '旧写法' "$T/steps.log" ".factory/pump/qa.log"; r=$?; ok "fac add 放进去的，泵走一步真派得出去：工人跑了、出队，不转回队列（a=$a d=$d rc=$(cat _tmp/factory/qa/out-enga/rc 2>/dev/null) 队里=$([ -e "$Q/qa/brief.md" ] && echo 在 || echo 不在)）" $r
+rm -rf "$Q"/qa-*   # qa 交活后 autocheck 可能在队列里排下 qa-审查/qa-验收，清掉免得撞乱后续 qjobs 和“前面还有 1 件”计数
 
 # 2. 缺项、写错、同名：当场拒，队列不变（负向核对：parse_brief 拿掉“缺 角色：行”那条，b 红；fac_add_pre 拿掉同名的判断，f、g 红）
 printf '引擎：enga 自检\n\n# 任务\n' | qb qb1; outside bash "$F" add qb1 > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '缺 角色：行'; b=$?
