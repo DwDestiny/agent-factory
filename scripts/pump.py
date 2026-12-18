@@ -2197,13 +2197,236 @@ def map_lines(root, files, limit=30):
     return out
 
 
-def gen_brief(root, thing, step, brief, files, wt, out, ui, author=""):
+def branch_key(wt, fallback=""):
+    """工作树现在这条分支的键：和 scripts/fac 的 brkey 同一写法（斜线换减号；游离 HEAD 用 fallback）。"""
+    try:
+        p = subprocess.run(["git", "-C", wt, "symbolic-ref", "-q", "--short", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        p = None
+    b = p.stdout.decode("utf-8", "replace").strip() if p is not None and p.returncode == 0 else (fallback or "detached")
+    return b.replace("/", "-")
+
+
+def _commit_in_base(root, base, commit):
+    """这个提交的内容是不是已经在 origin/<base> 里（fac 的 inbase：merge-tree 写出的树和主线树一字不差）。"""
+    ref = "origin/" + base
+    try:
+        p = subprocess.run(["git", "-C", root, "merge-tree", "--write-tree", ref, commit], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        q = subprocess.run(["git", "-C", root, "rev-parse", ref + "^{tree}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if p.returncode != 0 or q.returncode != 0:
+        return False
+    return p.stdout.strip() == q.stdout.strip()
+
+
+def _branch_born(wt, base):
+    """这条分支最早一个提交的作者时间（UTC ISO），和 fac 的 born 同一口径；取不到返回空串。"""
+    try:
+        p = subprocess.run(["git", "-C", wt, "log", "--reverse", "--format=%at", "origin/{}..HEAD".format(base)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if p.returncode != 0:
+        return ""
+    rows = [x.strip() for x in p.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+    if not rows:
+        return ""
+    try:
+        ts = int(rows[0])
+    except ValueError:
+        return ""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def effective_reviews(root, key, wt, base):
+    """这条分支在 _tmp/factory/reviews.tsv 里的有效审轮数，和 scripts/fac 的 reviews 同一口径：
+    只算这一代（已经进了主线的、上次说范围变了以前的、land 过以前的旧记录都不算；老五列记录按分支最早提交时间卡）。"""
+    fd = os.path.join(root, "_tmp", "factory")
+    rows = []
+    for line in read_text(os.path.join(fd, "reviews.tsv")).splitlines():
+        parts = line.split("\t")
+        if parts and parts[0] == key:
+            rows.append(parts)
+    if not rows:
+        return 0
+    scope_cut = 0
+    for line in read_text(os.path.join(fd, "scope.tsv")).splitlines():
+        parts = line.split("\t")
+        if parts and parts[0] == key and len(parts) >= 6:
+            try:
+                scope_cut = int(parts[5])
+            except (TypeError, ValueError):
+                pass
+    landed_at = ""
+    for line in read_text(os.path.join(fd, "landed.tsv")).splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[2] == key:
+            landed_at = parts[0]
+    born = _branch_born(wt, base)
+    times, commits, cut = [], [], 0
+    for i, parts in enumerate(rows, 1):
+        t = parts[1] if len(parts) > 1 else ""
+        c = parts[5] if len(parts) > 5 else ""
+        times.append(t)
+        commits.append(c)
+        if c and c != "?" and _commit_in_base(root, base, c):
+            cut = i
+    if scope_cut > cut:
+        cut = scope_cut
+    n = 0
+    for j in range(cut, len(rows)):
+        t, c = times[j], commits[j]
+        if landed_at and not (t > landed_at):
+            continue
+        if not c and born and t < born:
+            continue
+        n += 1
+    return n
+
+
+def review_over_limit(root, wt, job):
+    """这一轮的审查会不会撞上复审闸：非主线分支、FAC_NEW_SCOPE/FAC_EXTRA_REVIEW 没设、有效审轮数已到 FAC_MAX_REVIEWS。"""
+    base = (proj_config(root, "FAC_BASE") or "").strip() or "main"
+    key = branch_key(wt, job)
+    if key == base.replace("/", "-"):
+        return False
+    if (os.environ.get("FAC_NEW_SCOPE") or "").strip() or (os.environ.get("FAC_EXTRA_REVIEW") or "").strip():
+        return False
+    raw = (proj_config(root, "FAC_MAX_REVIEWS") or "").strip() or "2"
+    try:
+        limit = int(raw)
+    except ValueError:
+        limit = 2
+    return effective_reviews(root, key, wt, base) >= limit
+
+
+def accept_incr_off(root):
+    """FAC_INCR_ACCEPT=off（或 0/no/false）时验收退回原全量文案；缺省 auto。"""
+    return impact.off_like(impact.setting(root, "FAC_INCR_ACCEPT", "auto"))
+
+
+def accept_round_no(st, thing):
+    """这件活现在是第几轮（从 1 起）：rounds 记的是已经判没过的轮数，加一就是这一轮。"""
+    try:
+        rounds = int((st.get("rounds") or {}).get(thing, 0) or 0)
+    except (TypeError, ValueError):
+        rounds = 0
+    return max(1, rounds + 1)
+
+
+def accept_focus(root, wt, round_no):
+    """这一轮验收按什么范围生成：首轮/第 2 轮按影响面增量聚焦；第 3 轮起、影响面全量、开关 off 回到全量。"""
+    plan = {"mode": "full", "reason": "", "features": [], "most_likely_to_break": [], "tests": [], "changed_files": []}
+    if accept_incr_off(root):
+        return {"mode": "full", "reason": "FAC_INCR_ACCEPT=off，退回原全量验收文案", "original": False, "plan": plan, "round": round_no}
+    try:
+        plan = impact.compute_plan(root, wt)
+    except Exception as e:
+        plan = {"mode": "full", "reason": "影响面算不出来（{}），全量".format(compact(str(e), 160)), "features": [], "most_likely_to_break": [],
+                "tests": [], "changed_files": []}
+    if round_no >= 3:
+        return {"mode": "full", "reason": "第 3 轮及以上返工（第 {} 轮），自动扩大为完整单件全量验收，防局部修补漏回归".format(round_no),
+                "original": False, "plan": plan, "round": round_no}
+    if plan.get("mode") != "incremental":
+        return {"mode": "full", "reason": "影响面为全量（{}），自动扩大为完整单件全量验收，防局部修补漏回归".format(plan.get("reason") or "全量"),
+                "original": False, "plan": plan, "round": round_no}
+    return {"mode": "incremental", "reason": plan.get("reason") or "", "original": False, "plan": plan, "round": round_no}
+
+
+def prev_failed_items(plan):
+    """上一张检查表里失败/阻断的项（审查、验收等各道），给第 2 轮返工验收聚焦用。"""
+    rows = []
+    if not isinstance(plan, dict):
+        return rows
+    steps = plan.get("steps") if isinstance(plan.get("steps"), dict) else {}
+    for step in CHECK_STEPS:
+        x = steps.get(step) or {}
+        if not isinstance(x, dict):
+            continue
+        if x.get("status") not in ("FAIL", "BLOCKED") and not x.get("block"):
+            continue
+        for f in x.get("findings") or []:
+            if not isinstance(f, dict):
+                continue
+            txt = "[{}] {}：{}".format(f.get("severity") or "", f.get("where") or "", f.get("what") or "")
+            if f.get("expect"):
+                txt += "；应该：{}".format(f.get("expect"))
+            txt = "{} {}".format(step, compact(txt, 300)).strip()
+            if txt and txt not in rows:
+                rows.append(txt)
+        for p in x.get("problems") or []:
+            txt = "{} {}".format(step, compact(str(p), 300)).strip()
+            if txt and txt not in rows:
+                rows.append(txt)
+        if not x.get("findings") and not x.get("problems") and x.get("why"):
+            txt = "{} {}".format(step, compact(str(x.get("why")), 300)).strip()
+            if txt and txt not in rows:
+                rows.append(txt)
+        if len(rows) >= 30:
+            break
+    return rows[:30]
+
+
+def adjacent_regression_hint(plan, files):
+    """增量验收里那 1 条相邻回归路径提示：有命中功能地图条目就沿它相邻路径，否则按受影响测试/改动文件给一条。"""
+    feats = [str(x).strip() for x in (plan or {}).get("features") or [] if str(x).strip()]
+    tests = [str(x).strip() for x in (plan or {}).get("tests") or [] if str(x).strip()]
+    if feats:
+        return "沿命中功能地图条目 {} 的相邻条目/主流程再走一遍（1 条）".format(feats[0])
+    if tests:
+        return "在受影响测试节 {} 对应的功能入口做一次相邻回归（1 条）".format(tests[0])
+    if files:
+        return "沿改动文件 {} 的相邻入口/同目录主流程做一次回归（1 条）".format(files[0])
+    return "沿原任务书主流程最常用的一条相邻路径做一次回归（1 条）"
+
+
+def accept_sha(root, thing, info=None):
+    """单件验收对应的那个提交（作者工作树 HEAD；没有工作树就退回验收信息里记的工作树）。"""
+    wt = author_tree(root, thing)
+    if not os.path.isdir(wt):
+        wt = (info or {}).get("worktree") or ""
+    if not wt:
+        return ""
+    try:
+        p = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return p.stdout.decode("utf-8", "replace").strip() if p.returncode == 0 else ""
+
+
+def record_accept_metric(root, st, thing, job, info, status, plan=None):
+    """收完一件单件验收后往 _tmp/factory/metrics-incremental.jsonl 追加一条 kind=accept（job、sha、mode、round、wall_s、result）。"""
+    plan = plan if isinstance(plan, dict) else {}
+    try:
+        started = float((info or {}).get("started", 0) or 0)
+    except (TypeError, ValueError):
+        started = 0.0
+    wall_s = round(max(0.0, time.time() - started), 3) if started else 0
+    mode = plan.get("accept_mode") or "full"
+    try:
+        rnd = int(plan.get("accept_round") or accept_round_no(st, thing))
+    except (TypeError, ValueError):
+        rnd = accept_round_no(st, thing)
+    row = {"kind": "accept", "job": job, "sha": accept_sha(root, thing, info), "mode": mode if mode in ("incremental", "full") else "full",
+           "round": rnd, "wall_s": wall_s, "result": status}
+    try:
+        impact.record_metric(root, row)
+    except Exception as e:
+        print("收：{} 验收指标账没记上：{}".format(job, compact(str(e), 160)), flush=True)
+    return row
+
+
+def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=1, prev_failed=None, accept=None):
     """工厂生成的审查、验收、走查任务书：头部照作者任务书的资源和时限，正文是作者任务书的判据、功能地图碰到的行、改动文件。
-    和主控手写的任务书一样过得了 fac add / fac accept 的闸：需要：二选一、照样要能用的、改动作者、作者工作树都在。"""
+    和主控手写的任务书一样过得了 fac add / fac accept 的闸：需要：二选一、照样要能用的、改动作者、作者工作树都在。
+    单件验收按影响面增量聚焦（首轮 / 第 2 轮返工）；第 3 轮起、影响面全量、FAC_INCR_ACCEPT=off 时回到完整单件全量验收。"""
     try:
         crits = forms.parse_criteria_text(brief)
     except ValueError:
         crits = []
+    acc = accept
+    if step == "验收" and acc is None:
+        acc = accept_focus(root, wt, round_no)
     judge = step in ("验收", "走查")
     lines = ["角色：{}".format("验收" if step == "走查" else step), "作者工作树：" + os.path.relpath(wt, root),
              "改动作者：" + (author or "主会话"),
@@ -2215,8 +2438,33 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author=""):
                   thing, os.path.relpath(wt, root), thing, out or "（没有 out 目录）"), "", "## 判据"]
     lines += ["- {} [{}] {} → {}".format(c["id"], c["kind"], c["how"], c["expect"]) for c in crits] or [
         "- A1 [人看] 照作者任务书要做的事，在 {} 上逐条用一遍 → 任务书写的每条期望都看到了".format(os.path.relpath(wt, root))]
+    incr_accept = bool(step == "验收" and acc and acc.get("mode") == "incremental")
+    if incr_accept:
+        ip = acc.get("plan") or {}
+        if round_no >= 2:
+            lines += ["", "## 增量验收范围（第 2 轮返工：聚焦上一轮失败/阻断项 ∪ 本轮新改动影响面；合批/发版仍跑全量走查）",
+                      "本轮只验上一轮失败/阻断项 ∪ 本轮新改动影响面，其余无关地图行本轮单件跳过，合批/发版全量走查兜底。",
+                      "", "### 上一轮失败/阻断项"]
+            lines += ["- " + x for x in (prev_failed or [])] or ["- 上一轮没有留下结构化的失败/阻断项；按本轮影响面和原任务书判据复验"]
+            lines += ["", "### 本轮新改动影响面（功能地图条目：规则命中 ∪ 作者 extra_features）"]
+        else:
+            lines += ["", "## 增量验收范围（仅单件首轮，合批/发版仍跑全量走查）",
+                      "本轮只验下面列出的影响面、高风险点和 1 条相邻回归路径，减少盲跑无关长链路。其余无关地图行本轮单件跳过，合批/发版全量走查兜底。",
+                      "", "### 影响面命中的功能地图条目（规则命中 ∪ 作者 extra_features）"]
+        feats = [str(x).strip() for x in ip.get("features") or [] if str(x).strip()]
+        lines += ["- " + x for x in feats] or ["- 本轮没有命中功能地图条目"]
+        lines += ["", "### 作者标注的高风险点（most_likely_to_break）"]
+        risks = [str(x).strip() for x in ip.get("most_likely_to_break") or [] if str(x).strip()]
+        lines += ["- " + x for x in risks] or ["- 作者没有标注高风险点"]
+        lines += ["", "### 相邻回归路径提示（1 条）", "- " + adjacent_regression_hint(ip, files)]
+    elif step == "验收" and acc and not acc.get("original"):
+        lines += ["", "## 验收范围（全量）",
+                  "全量验收原因：{}".format(acc.get("reason") or "影响面为全量"),
+                  "这是完整单件全量验收，防局部修补漏回归。"]
     maps = map_lines(root, files)
     lines += ["", "## 功能地图碰到的行"] + (["- " + x for x in maps] or ["- 这一轮的改动没碰到功能地图"])
+    if incr_accept:
+        lines += ["- 其余无关地图行本轮单件跳过，合批/发版全量走查兜底"]
     lines += ["", "## 改了哪些文件"] + (["- " + f for f in files[:60]] or ["- 没取到（按 origin/主线到 HEAD 的差）"])
     if judge:
         lines += ["", "## 照样要能用的", "没有收紧：作者没说要收紧什么。逐条对功能地图核，有收紧的写进问题里"]
@@ -2241,10 +2489,15 @@ def plan_checks(root, st, thing, job, outcome, wt):
     auto_cfg = os.environ.get("FAC_AUTO_REWORK")
     if auto_cfg is None or auto_cfg == "":
         auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
+    old_plan = (st.get("checks") or {}).get(thing)
+    round_no = accept_round_no(st, thing)
+    prev_failed = prev_failed_items(old_plan)
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
-            "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing)}
+            "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing),
+            "accept_round": round_no}
     st.setdefault("checks", {})[thing] = plan
     queued = scan_queue(root)
+    accept = None
     for step in CHECK_STEPS:
         names = [thing + SUFFIX_OF[step]] + ({"审查": [thing + "-review"], "验收": [thing + "-accept"]}.get(step) or [])
         x = plan["steps"][step] = {"job": names[0], "status": "", "tries": 0, "source": ""}
@@ -2256,6 +2509,14 @@ def plan_checks(root, st, thing, job, outcome, wt):
         if step == "走查" and not ui:
             x.update({"status": "SKIP", "why": "这一轮没改界面"})
             continue
+        if step == "验收":
+            if accept is None:
+                accept = accept_focus(root, wt, round_no)
+            plan["accept_mode"] = accept.get("mode") or "full"
+            plan["accept_reason"] = accept.get("reason") or ""
+            plan["accept_round"] = round_no
+            x["mode"] = plan["accept_mode"]
+            x["round"] = round_no
         pre = next((n for n in names if n in queued), "")
         if pre:
             x.update({"job": pre, "source": "队列里已有的"})
@@ -2267,7 +2528,11 @@ def plan_checks(root, st, thing, job, outcome, wt):
                 text = "角色：{}\n".format(step) + text
             x["source"] = "主控写好的"
         else:
-            text = gen_brief(root, thing, step, brief, files, wt, plan["author_out"], ui, check_authors)
+            if step == "审查" and review_over_limit(root, wt, job):
+                x.update({"status": "SKIP", "why": "已审满上限，由独立验收复验上一轮阻断项"})
+                continue
+            text = gen_brief(root, thing, step, brief, files, wt, plan["author_out"], ui, check_authors,
+                             round_no=round_no, prev_failed=prev_failed, accept=(accept if step == "验收" else None))
             x["source"] = "工厂生成"
         enqueue(root, names[0], text)
     return plan
@@ -3074,6 +3339,8 @@ def finalize_one(root, st, job, children, step_mode=False):
             auth = quota.collect_authors(root, thing=thing, st=st, extra=info.get("author", ""))
             if auth:
                 quota.mark_free_failure(root, thing, auth)
+        if step == "验收":
+            record_accept_metric(root, st, thing, job, info, x.get("status") or "", plan)
         st.setdefault("verdicts", {}).setdefault(thing, {})[step] = "YES" if x["status"] == "PASS" else ("NO" if x["status"] == "FAIL" else "判不了")
         print("收：{}（{}）{}{}{}".format(job, step, x["status"], "，自动重跑 {} 次才出结论".format(x["tries"]) if x["tries"] and x["status"] == "PASS" else "",
               "；" + x["conflict"] if x.get("conflict") and x["conflict"] not in (x.get("why") or "") else ""), flush=True)
