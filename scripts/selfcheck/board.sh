@@ -399,6 +399,7 @@ fail_rows = re.findall(r'<div class="fail-row"><span>(.*?)</span>.*?<span class=
 assert fail_rows == [("限流", "0 次 · 0 秒"), ("引擎故障", "0 次 · 0 秒"), ("超时", "1 次 · 30 秒"),
                      ("被停", "1 次 · 30 秒"), ("环境", "1 次 · 10 秒"), ("工人", "5 次 · 55 秒")], fail_rows
 assert "浪费工时合计 2.1 分（外部 10 秒 / 质量 1.9 分）；真绕闸 0 次，条件兑现 0 次（不混算）。" in html_part
+open(os.path.join(T, "p_fail.html"), "w", encoding="utf-8").write(page)
 # 负向核对：额度用完要是算成没做成或做成，这几处都会变
 print("ok")
 PY
@@ -1238,7 +1239,11 @@ clean = lambda s: H.unescape(re.sub(r"<[^>]+>", "", s)).strip()
 m = re.search(r'<table id="worker-table">\s*<thead>\s*<tr>(.*?)</tr>\s*</thead>\s*<tbody>(.*?)</tbody>\s*</table>', workers_html, re.S)
 assert m, "%s 里没有工人表" % mode
 ths = [clean(x) for x in re.findall(r"<th\b[^>]*>(.*?)</th>", m.group(1), re.S)]
-assert len(ths) == 12, ("表头不是 12 列", len(ths), ths)
+WANT_THS = ["引擎", "家族", "状态（本地时区冷却）", "健康分", "并发（有效/静态）", "完成 / 合并",
+            "跑成率", "失败拆解", "一次过率", "审验有效率", "中位耗时", "缓存命中 / Token"]
+assert ths == WANT_THS, ("表头不是短表头 12 列", ths)
+for old in ("<th>做成</th>", "<th>做完几件</th>", "合了几件", "做成的占多少", "中间那件用了多久", "今天做完", "没做成 7 件："):
+    assert old not in workers_html and old not in projects_html, old
 rows = re.findall(r'<tr data-engine="([^"]*)">(.*?)</tr>', m.group(2), re.S)
 assert rows, "工人表没有数据行"
 rowmap = {}
@@ -1572,8 +1577,26 @@ PYF7C
   [ "$r_js7" = 0 ] || cat "$T/f7-js.err" 2>/dev/null
   [ "$r_py7" = 0 ] && [ "$r_js7" = 0 ]
   ok "F7 JS 重绘折线图采样空桶不连线：第 20-21 桶拼一段 polyline，第 22 桶空开，第 23 桶单点画 line，不跨空桶（负向：JS 重绘把空桶连上就红）" $?
+  node "$T/f1_node.cjs" "$T/p_fail.html" "" > "$T/f7-fail.json" 2> "$T/f7-fail.err"; r_fail=$?
+  if [ "$r_fail" = 0 ]; then
+    python3 - "$T/f7-fail.json" <<'PYF7F'
+import html as H, json, re, sys
+trends = json.load(open(sys.argv[1], encoding="utf-8")).get("trends") or ""
+rows = re.findall(r'<div class="fail-row"><span>(.*?)</span>.*?<span class="muted">(.*?)</span></div>', trends)
+want = [("限流", "0 次 · 0 秒"), ("引擎故障", "0 次 · 0 秒"), ("超时", "1 次 · 30 秒"),
+        ("被停", "1 次 · 30 秒"), ("环境", "1 次 · 10 秒"), ("工人", "5 次 · 55 秒")]
+assert rows == want, rows
+txt = H.unescape(re.sub(r"<[^>]+>", " ", trends))
+assert "浪费工时合计 2.1 分（外部 10 秒 / 质量 1.9 分）" in txt, txt[:400]
+print("F7_JS_FAIL_OK")
+PYF7F
+  else
+    r_fail=1
+  fi
+  [ "$r_fail" = 0 ] || cat "$T/f7-fail.err" 2>/dev/null
+  ok "F7 JS 重绘失败浪费 6 桶逐项数字与服务端同口径：限流 0、引擎故障 0、超时 1、被停 1、环境 1、工人 5 及浪费工时合计（负向：JS 重绘把桶数/秒数画错或漏桶就红）" "$r_fail"
 else
-  ok "F7 JS 重绘折线图空桶分段：本机没有 node，跳过（服务端渲染断言已覆盖）" 0
+  ok "F7 JS 重绘折线图空桶分段与失败 6 桶：本机没有 node，跳过（服务端渲染断言已覆盖）" 0
 fi
 
 # F6 回归：measure.js related() 正反（Node 直接跑仓库原版 measure.js，不走临时副本）
