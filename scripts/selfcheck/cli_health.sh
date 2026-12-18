@@ -208,3 +208,118 @@ printf '正文\n' > "$T/reuse.body"
 FAKE_MAIN=success TMPDIR="$T" bash "$F" land _tmp/wt-reuse 同名复用分支 "$T/reuse.body" > "$T/hrl" 2>&1; c=$?
 [ "$zrc" = 0 ] && [ "$hrc2" = 0 ] && [ "$a" = 0 ] && [ -f _tmp/factory/holds/factory-reuse ] && [ ! -e _tmp/factory/holds/archive/factory-reuse ] && [ "$b" = 0 ] && has "$(cat "$T/hrh")" 'factory-reuse：同名分支新挂的条件' && [ "$c" != 0 ] && has "$(cat "$T/hrl")" '有条件没兑现：同名分支新挂的条件' && [ -z "$(git rev-list origin/main --grep=同名复用分支)" ]
 ok "同名分支合过以后从主线新开、挂的新条件：health 不凭 landed.tsv 的老合入记录归档（仍在 holds/，archive/ 没有），--holds 可见，land 仍被这条条件拦住" $?
+
+# 12. 账本 Schema：开工行 rc=null、wall_s=0；收工行带 fail_kind（六类覆盖）与 host_cores（本机整数）；FAC_COST=v1 老格式不变
+cat > "$EN/engcost" <<'E'
+#!/usr/bin/env bash
+# 替身：按 MK/MK_RC 造各种收尾现场（$1 工作树 $2 任务书 $3 输出目录 $4 时限）
+case "${MK:-}" in
+  quota) printf '1 周额度用完\n' > "$3/cooldown"; echo x > "$3/quota-exhausted.txt" ;;
+  fault) printf '上游故障 502\n' > "$3/engine-fault.txt" ;;
+esac
+[ -n "${MK_RC:-}" ] && { echo "${MK_RC}" > "$3/rc"; exit "${MK_RC}"; }
+echo 1 > "$3/rc"; exit 1
+E
+chmod +x "$EN/engcost"
+mkjob() { mkdir -p "_tmp/factory/$1"; printf '# 记账\n资源：cpu=0.1 mem=0.1。\n' > "_tmp/factory/$1/brief.md"; }
+for j in c_ok c_worker c_quota c_fault c_timeout c_stopped c_env c_prio; do mkjob "$j"; done
+FAC_LOCAL_RUN=on MK_RC=0 bash "$F" run engcost c_ok "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_RC=1 bash "$F" run engcost c_worker "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK=quota MK_RC=1 bash "$F" run engcost c_quota "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK=fault MK_RC=1 bash "$F" run engcost c_fault "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_RC=124 bash "$F" run engcost c_timeout "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_RC=143 bash "$F" run engcost c_stopped "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK_RC=75 bash "$F" run engcost c_env "$X" 60 调研 >/dev/null 2>&1
+FAC_LOCAL_RUN=on MK=quota MK_RC=124 bash "$F" run engcost c_prio "$X" 60 调研 >/dev/null 2>&1
+mkjob c_v1
+FAC_COST=v1 FAC_LOCAL_RUN=on MK_RC=0 bash "$F" run engcost c_v1 "$X" 60 调研 >/dev/null 2>&1
+rm -f "$HOME/.config/factory/cooldown/engcost" 2>/dev/null
+python3 - "$PWD/_tmp/factory/cost.jsonl" <<'PYCS'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+by = {}
+for d in rows:
+    by.setdefault(d.get("job"), []).append(d)
+for j in ("c_ok", "c_worker", "c_quota", "c_fault", "c_timeout", "c_stopped", "c_env", "c_prio"):
+    st = [x for x in by.get(j, []) if x.get("ph") == "start"]
+    en = [x for x in by.get(j, []) if x.get("ph", "end") == "end"]
+    assert len(st) == 1 and len(en) == 1, (j, st, en)
+    assert st[0].get("rc") is None and st[0].get("wall_s") == 0, (j, st[0])
+    assert isinstance(en[0].get("host_cores"), int) and en[0]["host_cores"] > 0, (j, en[0].get("host_cores"))
+expect = {"c_ok": "", "c_worker": "worker", "c_quota": "quota", "c_fault": "engine_fault",
+          "c_timeout": "timeout", "c_stopped": "stopped", "c_env": "env", "c_prio": "quota"}
+for j, fk in expect.items():
+    en = [x for x in by[j] if x.get("ph", "end") == "end"][0]
+    assert en.get("fail_kind") == fk, (j, en.get("fail_kind"), fk)
+v1 = by.get("c_v1", [])
+assert len(v1) == 1 and "ph" not in v1[0] and "fail_kind" not in v1[0] and "host_cores" not in v1[0], v1
+print("COSTSCHEMAOK")
+PYCS
+r12=$?; [ "$r12" = 0 ]; ok "账本 Schema：开工行 rc=null、wall_s=0；收工行带 fail_kind（quota/engine_fault/timeout/stopped/env/worker 六类 + 优先级）与 host_cores；FAC_COST=v1 老格式不变" $?
+
+# 13. 限流/故障验收归环境失败；accepts.tsv 7 列带 job（前 5 列不变、第 6 列备注、第 7 列验收活名）
+printf '{"t":"%s","job":"x","engine":"engb","role":"作者","br":"factory-x","ver":"自检"}\n' "$(date -u +%FT%TZ)" >> _tmp/factory/tally.jsonl
+cat > "$EN/englim" <<'E'
+#!/usr/bin/env bash
+# 替身：在输出目录留下非空的限流/故障标记，没写 verdict，退出 1
+[ -n "${MKACC:-}" ] && printf '1 周额度用完\n' > "$3/$MKACC"
+echo 限流了 > "$3/stderr.txt"
+echo 1 > "$3/rc"; exit 1
+E
+chmod +x "$EN/englim"
+for j in acc_c acc_q acc_f acc_ok; do mkdir -p "_tmp/factory/$j"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$j/brief.md"; done
+FAC_AUTHOR=engb MKACC=cooldown bash "$F" accept acc_c englim "$X" 60 >/dev/null 2>&1 || :
+FAC_AUTHOR=engb MKACC=quota-exhausted.txt bash "$F" accept acc_q englim "$X" 60 >/dev/null 2>&1 || :
+FAC_AUTHOR=engb MKACC=engine-fault.txt bash "$F" accept acc_f englim "$X" 60 >/dev/null 2>&1 || :
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept acc_ok enga "$X" 60 >/dev/null 2>&1 || :
+python3 - "$PWD/_tmp/factory/accepts.tsv" <<'PYAC'
+import sys
+rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+by = {}
+for r in rows:
+    assert len(r) == 7, r
+    by[r[6]] = r
+for j, remark in (("acc_c", "环境失败"), ("acc_q", "环境失败"), ("acc_f", "环境失败")):
+    assert j in by, (j, sorted(by))
+    assert by[j][4] == "INCONCLUSIVE" and by[j][5] == remark, (j, by[j])
+assert "acc_ok" in by and by["acc_ok"][4] == "VERIFIED" and by["acc_ok"][5] == "" and by["acc_ok"][6] == "acc_ok", by.get("acc_ok")
+print("ACCEPTOK")
+PYAC
+r13=$?; [ "$r13" = 0 ]; ok "限流/额度/引擎故障的验收记环境失败（非没结论）；accepts.tsv 7 列带 job，前 5 列与第 6 列备注不变" $?
+
+# 14. 剔除环境失败/没结论后的 first_pass 与 fac stats 准确值；短行防御性跳过
+NOWISO="$(date -u +%FT%TZ)"
+{ printf '%s\tvt\tvtA\tenga\tNOT_VERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtA\tenga\tVERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtB\tenga\tVERIFIED\t环境失败\n' "$NOWISO"
+  printf '%s\tvt\tvtB\tenga\tVERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtC\tenga\tVERIFIED\t没结论\n' "$NOWISO"
+  printf '%s\tvt\tvtC\tenga\tNOT_VERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtD\tenga\t环境失败\n' "$NOWISO"
+  printf '%s\tvt\tvtD\tenga\tVERIFIED\n' "$NOWISO"
+  printf '%s\tvt\tvtE\tenga\tVERIFIED\t\tvtE-验收\n' "$NOWISO"
+  printf '%s\tvt\tvtF\tenga\tVERIFIED\t没结论\tvtF-验收\n' "$NOWISO"
+  printf '%s\tvt\tvtF\tenga\tVERIFIED\t\tvtF-验收\n' "$NOWISO"
+  printf '坏行没有制表符\n'
+} >> _tmp/factory/accepts.tsv
+so="$(bash "$F" stats 2>&1)"; sr=$?
+ok14=0
+[ "$sr" = 0 ] && has "$so" '100%(1/1)' && printf '%s\n' "$so" | awk -F'\t' '$1=="vt" && $8=="66%(4/6)"{f=1} END{exit !f}' && ok14=1
+FPT="$T/fptest"; mkdir -p "$FPT/_tmp/factory"
+cp _tmp/factory/accepts.tsv "$FPT/_tmp/factory/accepts.tsv"
+printf '{"t":"%s","job":"x","engine":"enga","role":"作者","wall_s":1,"rc":0}\n' "$NOWISO" > "$FPT/_tmp/factory/cost.jsonl"
+# 隔离副本带着第 13 步的 4 条验收行（3 条环境失败被剔除 + 1 条 VERIFIED），和 vt 的 6 件合起来 7 件 5 过
+python3 - "$FPT" "$H" <<'PYFP2'
+import os, sys, time
+root, H = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import report, metrics
+rows = report.read_accept_rows(root)
+fp = report.first_pass(rows)
+assert fp == {"n": 7, "passed": 5, "pct": 71.4}, fp
+agg = metrics.aggregate([root], 0, time.time() + 60)
+assert agg["first_pass"] == {"n": 7, "pct": 71.4}, agg["first_pass"]
+assert report.accept_skipped(["坏行"]) and report.accept_skipped(["t", "v", "br", "e"]) and report.accept_skipped(["t", "v", "br", "e", "环境失败"])
+print("FPOK")
+PYFP2
+r14=$?; [ "$ok14" = 1 ] && [ "$r14" = 0 ]; ok "剔除环境失败/没结论后的 first_pass（report::first_pass、metrics::aggregate 同口径）与 fac stats 准确值；短行/旧误写第 5 列防御性跳过" $?

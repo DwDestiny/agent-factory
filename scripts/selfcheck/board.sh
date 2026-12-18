@@ -777,3 +777,163 @@ finally:
 print("ok")
 PY
 [ $? = 0 ]; ok "页面数据 30 秒内复用，超过 30 秒再生成；同时 4 个请求只生成 1 次（负向：不加锁会生成 4 次，或者永远不刷新都红）" $?
+
+# 复盘同源：两个项目、跨天冷却（+3 天）、限流/超时/引擎故障与 5/6/7 列混合 accepts.tsv；
+# fac report --all --json 与 board.py 同源快照/数据 API 的总派工、fail_kind 分桶、按引擎统计、验收一次过率必须 100% 一致；
+# 跨天冷却显示 MM-DD HH:MM（原因），当天保持 HH:MM；dispatch.held 的等额度时间也同口径
+RP="$T/repfix"; mkdir -p "$RP"
+python3 - "$T" "$CF" "$ANCHOR" <<'PYRP'
+import json, os, sys, time
+T, CF, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def wjson(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write((r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)) + "\n")
+def wlines(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(r + "\n")
+p1, p2 = os.path.join(T, "rep_p1"), os.path.join(T, "rep_p2")
+fd1, fd2 = os.path.join(p1, "_tmp", "factory"), os.path.join(p2, "_tmp", "factory")
+cost1 = [
+    {"t": iso(now - 500), "job": "a1", "engine": "enga", "role": "作者", "br": "factory-a1", "wall_s": 100, "rc": 0, "ph": "end", "fail_kind": "", "host_cores": 4},
+    {"t": iso(now - 450), "job": "a2", "engine": "engb", "role": "作者", "br": "factory-a2", "wall_s": 50, "rc": 1, "ph": "end", "fail_kind": "quota", "host_cores": 4},
+    {"t": iso(now - 400), "job": "a3", "engine": "enga", "role": "验收", "br": "factory-a3", "wall_s": 30, "rc": 1, "ph": "end", "fail_kind": "timeout", "host_cores": 4},
+    {"t": iso(now - 350), "job": "a4", "engine": "engb", "role": "作者", "br": "factory-a4", "wall_s": 20, "rc": 75},
+]
+start1 = [{"t": iso(now - 600), "job": "a1", "engine": "enga", "role": "作者", "br": "factory-a1", "wall_s": 0, "rc": None, "ph": "start"}]
+wjson(os.path.join(fd1, "cost.jsonl"), start1 + cost1 + ["坏行"])
+wjson(os.path.join(fd1, "tally.jsonl"), [
+    {"t": iso(now - 600), "job": "a1", "engine": "enga", "role": "作者", "br": "factory-a1"},
+    {"t": iso(now - 500), "job": "a2", "engine": "engb", "role": "作者", "br": "factory-a2"},
+    {"t": iso(now - 450), "job": "a3", "engine": "enga", "role": "作者", "br": "factory-a3"},
+    {"t": iso(now - 400), "job": "a4", "engine": "engb", "role": "作者", "br": "factory-a4"},
+])
+wlines(os.path.join(fd1, "landed.tsv"), ["%s\t测\tfactory-a1" % iso(now - 100), "%s\t测\tfactory-a2" % iso(now - 200)])
+wlines(os.path.join(fd1, "bypass.tsv"), ["%s\t目标\tfactory-a1\tx" % iso(now - 100)])
+wlines(os.path.join(fd1, "accepts.tsv"), [
+    "%s\t测\tfactory-a1\tenga\tNOT_VERIFIED" % iso(now - 500),
+    "%s\t测\tfactory-a1\tenga\tVERIFIED\t\ta1-验收" % iso(now - 490),
+    "%s\t测\tfactory-a2\tenga\tVERIFIED\t环境失败" % iso(now - 480),
+    "%s\t测\tfactory-a2\tenga\tVERIFIED\t\ta2-验收" % iso(now - 470),
+    "%s\t测\tfactory-a3\tenga\tINCONCLUSIVE\t没结论" % iso(now - 460),
+    "%s\t测\tfactory-a3\tenga\tINCONCLUSIVE" % iso(now - 450),
+    "%s\t测\tfactory-a4\tenga\t环境失败" % iso(now - 440),
+    "%s\t测\tfactory-a4\tenga\tVERIFIED\t\ta4-验收" % iso(now - 430),
+    "坏行",
+])
+cost2 = [
+    {"t": iso(now - 300), "job": "b1", "engine": "engb", "role": "作者", "br": "factory-b1", "wall_s": 40, "rc": 1, "ph": "end", "fail_kind": "engine_fault"},
+    {"t": iso(now - 250), "job": "b2", "engine": "enga", "role": "作者", "br": "factory-b2", "wall_s": 60, "rc": 0, "ph": "end", "fail_kind": ""},
+    {"t": iso(now - 200), "job": "b3", "engine": "engb", "role": "作者", "br": "factory-b3", "wall_s": 10, "rc": 1, "ph": "end", "fail_kind": "worker"},
+]
+wjson(os.path.join(fd2, "cost.jsonl"), cost2)
+wjson(os.path.join(fd2, "tally.jsonl"), [
+    {"t": iso(now - 300), "job": "b1", "engine": "engb", "role": "作者", "br": "factory-b1"},
+    {"t": iso(now - 250), "job": "b2", "engine": "enga", "role": "作者", "br": "factory-b2"},
+    {"t": iso(now - 200), "job": "b3", "engine": "engb", "role": "作者", "br": "factory-b3"},
+])
+wlines(os.path.join(fd2, "landed.tsv"), ["%s\t测\tfactory-b2" % iso(now - 150)])
+wlines(os.path.join(fd2, "accepts.tsv"), [
+    "%s\t测\tfactory-b1\tenga\tNOT_VERIFIED\t\tb1-验收" % iso(now - 250),
+    "%s\t测\tfactory-b1\tenga\tNOT_VERIFIED\t\tb1-验收" % iso(now - 240),
+    "%s\t测\tfactory-b2\tenga\tVERIFIED\t\tb2-验收" % iso(now - 230),
+    "%s\t测\tfactory-b3\tenga\tNOT_VERIFIED\t环境失败" % iso(now - 220),
+    "%s\t测\tfactory-b3\tenga\tVERIFIED\t\tb3-验收" % iso(now - 210),
+])
+os.makedirs(os.path.join(CF, "dispatch"), exist_ok=True)
+open(os.path.join(CF, "dispatch", "projects"), "w").write(p1 + "\n" + p2 + "\n")
+os.makedirs(os.path.join(CF, "cooldown"), exist_ok=True)
+until_cross = now + 3 * 86400 + 3600
+day_end = time.mktime(time.localtime(now)[:3] + (23, 59, 59, 0, 0, -1))
+until_same = now + max(1, min(300, int(day_end - now) - 1)) if day_end - now >= 2 else now + 1
+open(os.path.join(CF, "cooldown", "enga"), "w").write("%d 周额度用完\n" % until_cross)
+open(os.path.join(CF, "cooldown", "engb"), "w").write("%d 当日额度\n" % until_same)
+cross_exp = time.strftime("%m-%d %H:%M", time.localtime(until_cross)) + "（周额度用完）"
+same_day = time.strftime("%Y-%m-%d", time.localtime(until_same)) == time.strftime("%Y-%m-%d", time.localtime(now))
+same_exp = time.strftime("%H:%M", time.localtime(until_same)) if same_day else time.strftime("%m-%d %H:%M", time.localtime(until_same)) + "（当日额度）"
+json.dump({"now": now, "until_cross": until_cross, "until_same": until_same, "same_day": same_day,
+           "cross_exp": cross_exp, "same_exp": same_exp, "p1": p1, "p2": p2},
+          open(os.path.join(T, "repmeta.json"), "w"), ensure_ascii=False)
+print("fixture ok", cross_exp, same_exp)
+PYRP
+bash "$F" report --all --json > "$T/repjson.txt" 2> "$T/repjson.err"; rj=$?
+python3 - "$T" "$H" <<'PYRPT'
+import json, os, sys
+T, H = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board, report, dispatch, time
+meta = json.load(open(os.path.join(T, "repmeta.json"), encoding="utf-8"))
+rep = json.load(open(os.path.join(T, "repjson.txt"), encoding="utf-8"))
+ov = rep["overview"]
+assert ov["total"] == 7 and ov["done"] == 2 and ov["completion_rate"] == 28.6, ov
+assert ov["fail_kinds"] == {"quota": 1, "engine_fault": 1, "timeout": 1, "stopped": 0, "env": 1, "worker": 1}, ov["fail_kinds"]
+assert ov["merged"] == 3 and ov["bypass"] == 1, (ov["merged"], ov["bypass"])
+assert ov["first_pass"] == {"n": 7, "passed": 4, "pct": 57.1}, ov["first_pass"]
+eng = {e["engine"]: e for e in rep["engines"]}
+assert (eng["enga"]["total"], eng["enga"]["done"], eng["enga"]["timeout"], eng["enga"]["median_s"]) == (3, 2, 1, 60.0), eng["enga"]
+assert eng["enga"]["first_pass"] == {"n": 3, "passed": 1, "pct": 33.3}, eng["enga"]["first_pass"]
+assert (eng["engb"]["total"], eng["engb"]["quota"], eng["engb"]["engine_fault"], eng["engb"]["median_s"]) == (4, 1, 1, 30.0), eng["engb"]
+assert eng["engb"]["first_pass"] == {"n": 4, "passed": 3, "pct": 75.0}, eng["engb"]["first_pass"]
+assert eng["enga"]["cooldown_text"] == meta["cross_exp"] and "（周额度用完）" in eng["enga"]["cooldown_text"], eng["enga"]["cooldown_text"]
+assert eng["engb"]["cooldown_text"] == meta["same_exp"], eng["engb"]["cooldown_text"]
+if meta["same_day"]:
+    assert len(eng["engb"]["cooldown_text"]) == 5 and "-" not in eng["engb"]["cooldown_text"], eng["engb"]["cooldown_text"]
+pr = {p["project"]: p for p in rep["projects"]}
+assert (pr["rep_p1"]["total"], pr["rep_p1"]["merged"]) == (4, 2) and pr["rep_p1"]["first_pass"] == {"n": 4, "passed": 2, "pct": 50.0}, pr.get("rep_p1")
+assert pr["rep_p1"]["top_rework_branch"] == "factory-a1", pr["rep_p1"]
+assert (pr["rep_p2"]["total"], pr["rep_p2"]["merged"]) == (3, 1) and pr["rep_p2"]["first_pass"] == {"n": 3, "passed": 2, "pct": 66.7}, pr.get("rep_p2")
+assert pr["rep_p2"]["top_rework_branch"] == "factory-b1" and pr["rep_p2"]["top_rework_count"] == 2, pr["rep_p2"]
+# 同源对照：board.report_snapshot 与 board.collect()['report'] 必须和 report --json 同口径 100% 一致
+b = board.report_snapshot(now=float(meta["now"]), days=7.0)
+c = board.collect(now=float(meta["now"]))["report"]
+for other in (b, c):
+    assert other["overview"]["total"] == ov["total"], other["overview"]
+    assert other["overview"]["fail_kinds"] == ov["fail_kinds"], other["overview"]["fail_kinds"]
+    assert other["overview"]["merged"] == ov["merged"] and other["overview"]["bypass"] == ov["bypass"], other["overview"]
+    assert other["overview"]["first_pass"] == ov["first_pass"], other["overview"]["first_pass"]
+    oe = {e["engine"]: e for e in other["engines"]}
+    for name in ("enga", "engb"):
+        for k in ("total", "done", "rate", "quota", "engine_fault", "timeout", "stopped", "env", "worker", "median_s", "first_pass", "cooldown_text"):
+            assert oe[name][k] == eng[name][k], (name, k, oe[name][k], eng[name][k])
+    op = {p["project"]: p for p in other["projects"]}
+    for name in ("rep_p1", "rep_p2"):
+        for k in ("total", "done", "completion_rate", "merged", "bypass", "first_pass", "top_rework_branch", "top_rework_count"):
+            assert op[name][k] == pr[name][k], (name, k, op[name][k], pr[name][k])
+# 看板页面：跨天显示 MM-DD HH:MM（原因），当天保持 HH:MM
+d = board.collect(now=float(meta["now"]))
+page = board.render(d)
+assert meta["cross_exp"] in page, meta["cross_exp"]
+assert meta["same_exp"] in page, meta["same_exp"]
+assert 'data-until="%d"' % int(meta["until_cross"]) in page
+# dispatch.held 的等额度时间同口径（跨天 + 原因、当天 HH:MM）
+dp = os.path.join(T, "rep_disp"); os.makedirs(os.path.join(dp, "_tmp", "factory", "quota-wait"), exist_ok=True)
+import placing
+pid = os.getpid(); st = placing.process_start(pid)
+for name, eng, until in (("qcross@enga", "enga", meta["until_cross"]), ("qsame@engb", "engb", meta["until_same"])):
+    open(os.path.join(dp, "_tmp", "factory", "quota-wait", name), "w").write("%d\t%d\t%s\t%s\t/work\t60\t作者\t%s\n" % (until, pid, eng, name.split("@")[0], st))
+lines = dispatch.held(dp)
+assert any("等额度：qcross，enga 额度用完，到 %s 自动接着跑" % meta["cross_exp"] in x for x in lines), lines
+assert any("等额度：qsame，engb 额度用完，到 %s 自动接着跑" % meta["same_exp"] in x for x in lines), lines
+print("REPSNAPOK")
+PYRPT
+r1=$?
+bash "$F" report --all > "$T/reptxt.txt" 2>&1
+python3 - "$T/reptxt.txt" <<'PYRTXT'
+import json, os, sys
+p = open(sys.argv[1], encoding="utf-8").read()
+meta = json.load(open(os.path.join(os.path.dirname(sys.argv[1]), "repmeta.json"), encoding="utf-8"))
+lines = p.splitlines()
+def row(eng):
+    return [x for x in lines if x.startswith(eng + " ") or x.startswith(eng + "\t")]
+assert any(meta["cross_exp"] in x for x in row("enga")), row("enga")
+assert any(meta["same_exp"] in x for x in row("engb")), row("engb")
+if meta["same_day"]:
+    assert meta["same_exp"] != meta["cross_exp"] and meta["same_exp"] in row("engb")[0], row("engb")
+PYRTXT
+r2=$?
+[ "$rj" = 0 ] && [ ! -s "$T/repjson.err" ] && [ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "复盘同源：2 项目 + 跨天冷却 + 限流/超时/故障 + 5/6/7 列混合 accepts → fac report --all --json 与 board 同源快照/数据 API 的总派工、fail_kind 分桶、按引擎统计、验收一次过率 100% 一致；跨天冷却含 MM-DD HH:MM（原因）、当天保持 HH:MM，看板页与 dispatch.held 同口径" $?
