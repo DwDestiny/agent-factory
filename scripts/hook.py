@@ -174,6 +174,27 @@ def wake_grace_s():
     return v if v > 0 else 0.0
 
 
+def _parse_hook_ts(s):
+    """认 ISO UTC（可带小数秒 / +00:00）和 epoch 数值/字符串，认不出返回 None。"""
+    t = s.strip()
+    if not t:
+        return None
+    v = _parse_iso_utc(t)
+    if v is not None:
+        return v
+    try:
+        f = float(t)
+        return f if math.isfinite(f) else None
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S.%f+00:00", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S+00:00"):
+        try:
+            return calendar.timegm(time.strptime(t, fmt))
+        except (ValueError, TypeError, OverflowError):
+            continue
+    return None
+
+
 def _listener_ts(row, path):
     """listener.json 里 updated_at / exited_at（取较晚的）优先；都没写或写坏退回文件 mtime。"""
     vals = []
@@ -182,14 +203,7 @@ def _listener_ts(row, path):
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
             vals.append(float(v))
         elif isinstance(v, str) and v.strip():
-            t = _parse_iso_utc(v.strip())
-            if t is None:
-                try:
-                    f = float(v.strip())
-                    if math.isfinite(f):
-                        t = f
-                except ValueError:
-                    t = None
+            t = _parse_hook_ts(v)
             if t is not None:
                 vals.append(float(t))
     if vals:

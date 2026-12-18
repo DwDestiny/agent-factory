@@ -2310,13 +2310,13 @@ ACCEPT_MIN_TMO = 45   # 自动生成的单件验收任务书时限保底（分�
 
 def accept_min_tmo(root):
     """自动生成的验收任务书最少给几分钟：项目 .factory/config 或环境变量 FAC_ACCEPT_MIN_TMO（缺省 45），
-    写坏、负数、0 都按缺省；上限遵守全局 180 分钟。"""
+    写坏或负数按缺省；0 表示保底上限取 0（回到作者时限本身），上限遵守全局 180 分钟。"""
     raw = (proj_config(root, "FAC_ACCEPT_MIN_TMO") or "").strip()
     try:
         v = int(raw) if raw else ACCEPT_MIN_TMO
     except ValueError:
         v = ACCEPT_MIN_TMO
-    if v <= 0:
+    if v < 0:
         v = ACCEPT_MIN_TMO
     return min(v, 180)
 
@@ -2449,6 +2449,9 @@ def _redact_author_text(text):
                 r"(?i)\b(password|passwd|secret|token|api[_-]?key)\b\s*[:=]\s*\S{6,}"]
     for pat in pats:
         s = re.sub(pat, "[已脱敏]", s)
+    s = re.sub(r"\bsk-[A-Za-z0-9_-]{6,}", "[已脱敏]", s)
+    s = re.sub(r"\bgh[pousr]_[A-Za-z0-9]{10,}", "[已脱敏]", s)
+    s = re.sub(r"\bgithub_pat_[A-Za-z0-9_]{10,}", "[已脱敏]", s)
     s = re.sub(r"(?i)(authorization\s*[:=]\s*|bearer\s+)[A-Za-z0-9._~+/=-]{6,}", r"\1[已脱敏]", s)
     s = re.sub(r"://[^/\s@:]+:[^/\s@]+@", "://[已脱敏]@", s)
     return s
