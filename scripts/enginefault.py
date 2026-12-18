@@ -196,8 +196,9 @@ def infer_fault(outdir, rc=None, started=0):
         return hit(AUTH, r"(?i).*(?:\b401\b|unauthorized|invalid[\s_-]*(?:api[\s_-]*)?key|authentication|token[\s_-]*expired|login[\s_-]*required).*", "401 登录失效")
     if re.search(r"\b403\b|forbidden|permission[\s_-]*denied.+(?:api|model|provider|account)|access[\s_-]*denied", low):
         return hit(AUTH, r"(?i).*(?:\b403\b|forbidden|access[\s_-]*denied).*", "403 登录失效")
-    if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error", low):
-        return hit(UPSTREAM, r"(?i).*(?:\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error).*", "上游 5xx")
+    busy_pat = r"(?:model|server|engine)[\s_-]*(?:is[\s_-]*)?busy|capacity[\s_-]*exceeded"
+    if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error|" + busy_pat, low):
+        return hit(UPSTREAM, r"(?i).*(?:\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error|" + busy_pat + r").*", "上游 5xx")
     if re.search(r"connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|temporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution|name[\s_-]*or[\s_-]*service[\s_-]*not[\s_-]*known|econnrefused|etimedout|连不上", low):
         return hit(UPSTREAM, r"(?i).*(?:connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|temporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution|econnrefused|etimedout).*", "连不上上游")
     if re.search(r"command[\s_-]*not[\s_-]*found|no[\s_-]*such[\s_-]*file[\s_-]*or[\s_-]*directory|起不来", low):
@@ -245,12 +246,23 @@ def active_fault_cooling(family, at=None):
     return None
 
 
+def cooling_clock(ts, at=None):
+    """冷却恢复时刻：跨过当天本地日期显示 MM-DD HH:MM，当天保持 HH:MM。"""
+    at = time.time() if at is None else at
+    lt = time.localtime(ts)
+    ln = time.localtime(at)
+    if (lt.tm_year, lt.tm_mon, lt.tm_mday) != (ln.tm_year, ln.tm_mon, ln.tm_mday):
+        return time.strftime("%m-%d %H:%M", lt)
+    return time.strftime("%H:%M", lt)
+
+
 def fault_cooling_text(family, at=None):
+    at = time.time() if at is None else at
     cool = active_fault_cooling(family, at)
     if not cool:
         return ""
     why = compact(cool.get("reason") or "", 100)
-    return "到 {} 恢复（{}{}）".format(time.strftime("%H:%M", time.localtime(cool["until"])), cool.get("kind") or UPSTREAM, "：{}".format(why) if why else "")
+    return "到 {} 恢复（{}{}）".format(cooling_clock(cool["until"], at), cool.get("kind") or UPSTREAM, "：{}".format(why) if why else "")
 
 
 def trial_active(family, at=None):
@@ -411,10 +423,11 @@ def family_of(engine):
 
 def block_reason(engine, at=None):
     """这家因工人故障现在不能派的原因（试用中也算不能派第二件）。额度的事不在这里。"""
+    at = now() if not at else at
     fam = family_of(engine)
     cool = active_fault_cooling(fam, at)
     if cool:
-        return "{} {}，到 {} 再试".format(fam, cool.get("kind") or UPSTREAM, time.strftime("%H:%M", time.localtime(cool["until"])))
+        return "{} {}，到 {} 再试".format(fam, cool.get("kind") or UPSTREAM, cooling_clock(cool["until"], at))
     tr = trial_active(fam, at)
     if tr:
         return "{} 歇够了正拿 {} 试跑，成了才恢复".format(fam, tr.get("job") or "一件活")
@@ -457,7 +470,7 @@ def status_rows(at=None):
         why = compact(st.get("reason") or (cool or {}).get("reason") or "", 100)
         fam = placing.safe_text(fam, False)
         if cool:
-            rows.append("歇着：{}，{}{}，到 {}".format(fam, kind, "（{}）".format(why) if why else "", time.strftime("%H:%M", time.localtime(cool["until"]))))
+            rows.append("歇着：{}，{}{}，到 {}".format(fam, kind, "（{}）".format(why) if why else "", cooling_clock(cool["until"], at)))
         elif tr:
             rows.append("歇够试跑：{}，{}，{} 正在试，成了清掉".format(fam, kind, placing.safe_text(tr.get("job") or "一件活", False)))
         else:

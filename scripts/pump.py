@@ -2066,7 +2066,7 @@ def handle_engine_fault(root, st, job, info, outcome, fault, step_mode):
     requeue_job(root, job)
     print("收：{} {}（{}），排除 {} 这家，任务书已回队换工人".format(job, row["kind"], row["detail"] or "原因没写清", fam), flush=True)
     if rec.get("cooled"):
-        print("工人冷却：{} 这家先歇到 {}（{}）".format(fam, time.strftime("%H:%M", time.localtime(rec.get("until") or time.time())), row["kind"]), flush=True)
+        print("工人冷却：{} 这家先歇到 {}（{}）".format(fam, enginefault.cooling_clock(rec.get("until") or time.time()), row["kind"]), flush=True)
     if rec.get("login_notify"):
         defer_wake(st, "登录失效", "{} 的 {} 登录失效（{}）；这件已排除这家回队，能换别家会自动换。只有人能重新登录 {}，登好后这家歇够会先放一件试".format(
             job, eng, row["detail"] or "上游回 401/403", fam), job=job)
@@ -4045,7 +4045,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
     until = quota_held(st, job, eng, read_text(spec["brief"]))
     if until:
         spec["_wait_until"] = until
-        return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, time.strftime("%H:%M", time.localtime(until)))
+        return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, enginefault.cooling_clock(until))
     if max_n is not None and launched_n >= max_n:
         return "waiting", "本轮派件名额已满（--max {}）".format(max_n)
     spec["_engine"] = eng

@@ -312,6 +312,16 @@ chk(impact.runner_for(R, w1, {"mode": "incremental", "tests": ["sec1", "sec2"]})
 chk(impact.runner_for(R, w1, {"mode": "incremental", "tests": ["sec1", "nope"]})[0] == "" and impact.runner_for(R, w1, {"mode": "incremental", "tests": ["tests/test_a.py"]})[0] == "",
     "节名不是 scripts/selfcheck 里真有的节、又没配命令 → 跑不了，泵照旧全量")
 os.rename(os.path.join(R, ".factory", "impact.json.off"), os.path.join(R, ".factory", "impact.json"))
+# 2b. 改了 scripts/selfcheck/common.sh（辅助脚本，不在分片表节名里）：即使配了 incremental_cmd 含 --only，
+#     compute_plan/runner_for 也要用 sections(wt) 校验并回退全量，绝不输出 --only common / run 这类辅助节名
+def touch_common(p):
+    with open(os.path.join(p, "scripts", "selfcheck", "common.sh"), "a", encoding="utf-8") as f:
+        f.write("# changed\n")
+wt_common = wt("inccommon", touch_common)
+chk(plan(wt_common)["mode"] == "full", "改 common.sh 要回退全量：%s" % json.dumps(plan(wt_common), ensure_ascii=False))
+chk(impact.runner_for(R, wt_common, {"mode": "incremental", "tests": ["common"]})[0] == "", "runner_for 不得输出 --only common")
+chk(impact.runner_for(R, wt_common, {"mode": "incremental", "tests": ["run", "partition"]})[0] == "", "runner_for 不得输出辅助脚本节名")
+chk(impact.runner_for(R, wt_common, {"mode": "incremental", "tests": ["sec1"]})[0] == "bash scripts/selfcheck.sh --only {tests}", "合法节名仍照旧可增量")
 # 3. 核心文件、核心目录、跨平台文件 → 全量
 chk("核心公共文件" in plan(wt("inccore", lambda p: edit(p, "src/core.py", "y\n")))["reason"], "改了核心公共文件 → 全量")
 chk(plan(wt("incdrv", lambda p: edit(p, "src/drv/x/y.sh", "z\n")))["mode"] == "full", "核心目录 ** 下的文件 → 全量")

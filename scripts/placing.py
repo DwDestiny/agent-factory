@@ -1312,8 +1312,17 @@ def cap_count(engine, leases):
                and plugin_meta(x.get("place_type", "")).get("account_cap") != "no")
 
 
-def cap_limit(engine):
-    """这家工人的账号并发上限：FAC_CAP_<工人>（环境变量优先，其次本机 config），没配就照 WORKER_CAPS 的缺省。"""
+def _health_score_module():
+    """软导入 scripts/health_score.py：老自检夹具只拷部分脚本或没装它时当动态并发关掉，退回静态上限。"""
+    try:
+        import health_score  # noqa: F401
+    except ImportError:   # pragma: no cover
+        return None
+    return health_score
+
+
+def static_cap_limit(engine):
+    """静态的账号并发上限：FAC_CAP_<工人>（环境变量优先，其次本机 config），没配就照 WORKER_CAPS 的缺省。"""
     if engine in WORKER_CAPS:
         cap = WORKER_CAPS[engine]
     else:
@@ -1327,8 +1336,43 @@ def cap_limit(engine):
     return cap
 
 
-def cap_full_engines():
-    """同时上限已满的工人（给 fac next 选人时绕开）。"""
+def _effective_cap_for(engine, static, root=None, now=None, snapshot=None):
+    """实际并发上限 = min(static_cap, health_score.effective_cap)；没配静态上限但处于限流收缩态时取
+    effective_cap；FAC_DYN_PICK=off、没有 health_score 模块或算不出来时原样退回 static。"""
+    hs = _health_score_module()
+    if hs is None:
+        return static
+    try:
+        if not hs.enabled():
+            return static
+        if now is None:
+            now = time.time()
+        eff = hs.effective_cap(engine, static, root=root, now=now, snapshot=snapshot)
+    except Exception:
+        return static
+    if eff is None:
+        return static
+    try:
+        eff = int(eff)
+    except (TypeError, ValueError):
+        return static
+    if static is not None:
+        try:
+            return min(int(static), eff)
+        except (TypeError, ValueError):
+            return eff
+    return eff
+
+
+def cap_limit(engine, root=None, now=None, snapshot=None):
+    """这家工人的实际账号并发上限：静态上限（FAC_CAP_<工人>/WORKER_CAPS）与 health_score.effective_cap 取 min；
+    未配静态上限但处于限流收缩态时取 effective_cap；FAC_DYN_PICK=off 或没有 health_score 时退回静态上限。"""
+    base = static_cap_limit(engine)
+    return _effective_cap_for(engine, base, root=root, now=now, snapshot=snapshot)
+
+
+def cap_full_engines(root=None):
+    """同时上限已满的工人（给 fac next 选人时绕开）；按 min(静态上限, 动态 effective_cap) 判断。"""
     names = set(WORKER_CAPS)
     names.update((os.environ.get("FAC_ENGINES") or "").replace(",", " ").split())
     for k in list(os.environ) + _cfg_keys():
@@ -1338,9 +1382,18 @@ def cap_full_engines():
     for x in leases:
         if x.get("engine"):
             names.add(x["engine"])
+    now = time.time()
+    hs = _health_score_module()
+    snap = None
+    try:
+        if hs is not None and hs.enabled():
+            snap = hs.build_snapshot(root=root, now=now)
+            names.update(str(e) for e in (snap.get("runs") or {}).keys() if e)
+    except Exception:
+        snap = None
     full = []
     for n in sorted(names):
-        cap = cap_limit(n)
+        cap = _effective_cap_for(n, static_cap_limit(n), root=root, now=now, snapshot=snap)
         if cap is not None and cap_count(n, leases) >= cap:
             full.append(n)
     return full
@@ -1839,9 +1892,22 @@ def base_context(root, engine, engine_present):
                 caps[w] = int(v)
         except ValueError:
             pass
+    now = time.time()
+    hs = _health_score_module()
+    snap = None
+    try:
+        if hs is not None and hs.enabled():
+            snap = hs.build_snapshot(root=root, now=now)
+    except Exception:
+        snap = None
+    dyn_caps = {}
+    for w in list(caps) + ([engine] if engine and engine not in caps else []):
+        eff = _effective_cap_for(w, caps.get(w), root=root, now=now, snapshot=snap)
+        if eff is not None:
+            dyn_caps[w] = eff
     return {"rules": places_mod.read_rules(), "migrate": places_mod.read_migrate(), "policy": places_mod.read_policy(),
-            "denies": project_denies(root), "caps": caps, "engine": engine, "engine_present": engine_present,
-            "batch_floor": os.environ.get("FAC_BATCH_FLOOR", cfg.get("FAC_BATCH_FLOOR", "30")), "now": time.time(),
+            "denies": project_denies(root), "caps": dyn_caps, "engine": engine, "engine_present": engine_present,
+            "batch_floor": os.environ.get("FAC_BATCH_FLOOR", cfg.get("FAC_BATCH_FLOOR", "30")), "now": now,
             "origin_kind": origin_kind(origin_url(root)), "relay": places_mod.relay_grant()[0]}   # 锁外算一次（只读本地 git 配置和授权文件）；eval_place 里不跑 git
 
 
@@ -2568,6 +2634,7 @@ def main(argv):
     p.add_argument("--poll", type=float, default=QUEUE_POLL)
     p.add_argument("--max-wait", type=float, default=QUEUE_MAX)
     p = sub.add_parser("capfull")   # fac next 选人前问：哪些家同时上限满了（一行一个名字）
+    p.add_argument("--root", default="")
     p = sub.add_parser("cooldown")
     p.add_argument("--place", required=True)
     p.add_argument("--project", required=True)
@@ -2674,7 +2741,7 @@ def main(argv):
             print(t)
         return 0
     if args.cmd == "capfull":
-        for n in cap_full_engines():
+        for n in cap_full_engines(root=args.root or None):
             print(n)
         return 0
     if args.cmd == "material":
