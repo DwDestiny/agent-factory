@@ -2,6 +2,13 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.0-beta.5 · 2026-12-18
+
+- **账本规整与一键复盘（`fac report`，#87）**：规范 `cost.jsonl`（开工行明确 `rc=null`、结构化 `fail_kind`、落盘主机核数）与 `accepts.tsv`（带 `job` 与列数兜底）；新增 `fac report [--days N] [--project <名>] [--all] [--json]` 一键输出吞吐、一次通过率、失败分类、耗时分布与各工人表现；`fac board` 接入 `report.py` 统一数据口径；冷却时间跨天自动显示 `MM-DD HH:MM` 与原因；验收触发限流不再误记失败，归入 `环境失败` 自动换家。
+- **工人动态健康评分与自适应并发（`scripts/health_score.py`，#88）**：按滑动窗口综合各工人限流频次、真失败率、验收一次通过率与返工轮次动态评分，自动收缩低健康工人的有效并发（`min(static_cap, effective_cap)`）并随恢复回弹；异族全部长冷却时自动回退同家新会话审验（与 `fac accept` 硬闸口径一致）；同家族多账号具备独立额度时遇到单账号限流自动切往健康兄弟账号（`has_alternative`）；修复 `collect_authors` 误收零改动失败记录与 `impact.py` 辅助脚本回退全量，去重三处账本限流计数。
+- **流程防卡与一致性收口（#86）**：园丁巡园（`fac sweep`）本机执行豁免 `FAC_PLACE_DENY`；远端审验任务书内嵌作者判据与改动摘要，避免远端读不到主控目录；单件验收默认时限保底 45 分钟；Stop 钩子补换棒 60 秒宽限与 `FAC_NO_WAKE_HOOK` 开关；解耦 `FAC_INCR_CI`/`FAC_INCR_ACCEPT` 并纳入项目配置白名单；统一主桶 38,000 字节硬阈值并刷新本仓验收地图。
+- **完整测试子命令与正式大版本硬闸（`fac fulltest`，#89）**：新增 `scripts/fulltest.py` 与 `fac fulltest [--ver] [--account] [--engine] [--dry-run] | check | status`，在正式大版本发版前、结束工厂任务前或用户要求「完整测试」时调用项目测试 skill，使用独立测试账户走遍全流程并按「能通 / 能用 / 好用 / 好看」四维机器核验落盘 `fulltest.tsv`；`fac ready` 发正式大版本时强制拦截未过完整测试的提交（`--beta` 测试版不强拦）。
+
 ## 0.12.0-beta.4 · 2026-12-18
 
 - **前缀固定、0 等待软亲和与 7 天效率基线（`E1`）**：`scripts/fac` 重排 `brief.run.md`，将静态安全规则、角色规范、手艺短文与结果表说明固定置顶，动态轮次、任务正文与阻断项沉底，提高前缀缓存命中；新增 `scripts/efficiency.py`，支持 15 分钟同项目 0 等待平手软亲和（忙/冷却/超 85% 立即改派别家，绝不干等，`FAC_AFFINITY_TTL=0` 一键关闭）；主控侧与 `engine-lib.sh` 统一落盘 `metrics-cache.jsonl`（兼容 camelCase/snake_case 用量，`FAC_CACHE_FROM_FAC=1` 防重复记行），新增 `fac dispatch report --eff [--json]` 输出 5 项北极星效率基线对照表。
