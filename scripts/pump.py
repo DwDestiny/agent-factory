@@ -38,6 +38,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forms  # noqa: E402   # scripts/forms.py：结果表的定义、核对和叫醒摘要
+import impact  # noqa: E402   # scripts/impact.py：影响面（这一轮最少必测哪些节、能不能只跑增量）、增量漏检的账和熔断
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
@@ -73,6 +74,7 @@ CI_POLL_S = 30     # 等 CI 结果多少秒看一次
 CI_WAIT_S = 2400   # 最多等多久
 CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
 CI_TRIGGER_WAIT_S = 180   # 推上去这么久还看不到一趟在跑的，记“CI 没触发”，不再干等
+INCR_TIMEOUT_S = 900   # 单件增量一节最多跑这么久（FAC_INCR_TIMEOUT_S 改）
 
 
 def read_text(path):
@@ -2239,7 +2241,7 @@ def plan_checks(root, st, thing, job, outcome, wt):
     auto_cfg = os.environ.get("FAC_AUTO_REWORK")
     if auto_cfg is None or auto_cfg == "":
         auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
-    plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False,
+    plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
             "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing)}
     st.setdefault("checks", {})[thing] = plan
     queued = scan_queue(root)
@@ -2269,6 +2271,20 @@ def plan_checks(root, st, thing, job, outcome, wt):
             x["source"] = "工厂生成"
         enqueue(root, names[0], text)
     return plan
+
+
+def judge_failed(st, thing):
+    """同一件事的审查、验收有没有已经判了没过的（判了阻断问题，或结论 FAIL）：返回那一道的名字，没有返回空串。
+    CI 这道看它早停：那件活横竖要返工，CI 不再等结果、不再重跑红的（scripts/pump.py 的 ci_main、launch_ci、finalize_ci）。"""
+    if not isinstance(st, dict):
+        return ""
+    plan = (st.get("checks") or {}).get(thing)
+    steps = (plan.get("steps") if isinstance(plan, dict) else {}) or {}
+    for step in JUDGE_ROLES:
+        x = steps.get(step) or {}
+        if isinstance(x, dict) and (x.get("status") == "FAIL" or x.get("block")):
+            return step
+    return ""
 
 
 def ensure_plan(root, st, thing):
@@ -2561,6 +2577,13 @@ def launch_ci(root, st, step_mode=False):
         job = x["job"]
         if job in (st.get("inflight") or {}):
             continue
+        failed = judge_failed(st, thing)
+        if failed:   # 审查或验收已经判了没过：这件横竖要返工，CI 不起（起了就是白等几十分钟）
+            x.update({"status": "SKIP", "why": "另一道已判失败，跳过冗余 CI（{}已经没过）".format(failed)})
+            save_state(root, st)
+            print("排：{} 的 CI 不跑：{} 已经没过，另一道已判失败，跳过冗余 CI".format(job, failed), flush=True)
+            conclude(root, st, thing, step_mode)
+            continue
         logf = os.path.join(pump_dir(root), job + ".log")
         rcfile = os.path.join(pump_dir(root), job + ".fac-rc")
         try:
@@ -2570,7 +2593,8 @@ def launch_ci(root, st, step_mode=False):
         env = dict(os.environ)
         env["FAC_PUMP_RC"] = rcfile
         st.setdefault("inflight", {})[job] = {"pid": 0, "proc_start": "", "launching": True, "engine": "", "role": "CI", "ci": True, "thing": thing,
-                                               "started": time.time(), "worktree": author_tree(root, thing), "log_offset": 0, "brief_hash": ""}
+                                               "started": time.time(), "worktree": author_tree(root, thing), "log_offset": 0, "brief_hash": "",
+                                               "planned": plan.get("planned")}
         save_state(root, st)
         try:
             with open(logf, "ab") as lf:
@@ -2603,11 +2627,19 @@ def finalize_ci(root, st, job, info, step_mode=False):
     if x is None:
         print("收：{}（CI）没有检查表，不接下一步".format(job), flush=True)
         return
+    if isinstance(plan, dict) and info.get("planned") and plan.get("planned") != info.get("planned"):
+        print("收：{}（CI）是上一张检查表起的，作者已经交了新一轮：这个结果不记到这一轮，这一轮的 CI 另起".format(job), flush=True)
+        return
     x["out"] = out
+    if res.get("status") == "SKIP" and res.get("source") == "factory":
+        status = "SKIP"   # 工厂自己写的“跳过”（另一道已判失败、早停）：是结论，不是没跑成，不重跑
     if status in ("PASS", "FAIL", "SKIP"):
         x.update({"status": status, "why": compact(str(res.get("why") or ""), 200), "findings": res.get("findings") or [],
                   "problems": ["{}".format(f.get("where")) for f in res.get("findings") or [] if isinstance(f, dict)]})
         print("收：{}（CI）{}".format(job, status), flush=True)
+    elif judge_failed(st, thing):
+        x.update({"status": "SKIP", "why": "另一道已判失败，跳过冗余 CI 重跑：CI 没跑成也不重跑了"})
+        print("收：{}（CI）没跑成；另一道已判失败，跳过冗余 CI 重跑".format(job), flush=True)
     else:
         x["tries"] = int(x.get("tries", 0)) + 1
         if x["tries"] <= AUTO_RETRIES:
@@ -2616,6 +2648,11 @@ def finalize_ci(root, st, job, info, step_mode=False):
             save_state(root, st)
             return
         x.update({"status": "BLOCKED", "why": "CI 连 {} 次没跑成：{}".format(x["tries"], compact(str(res.get("why") or "没留下结果表"), 120))})
+    incr = res.get("incr") if isinstance(res.get("incr"), dict) else {}
+    br = incr.get("breaker") if isinstance(incr.get("breaker"), dict) else {}
+    if incr.get("escaped_at_full") and br.get("tripped") and step_mode:
+        append_event(root, st, thing, "增量熔断", "{} 的全量 CI 抓到了增量放过的漏检，熔断已跳：{}。补好以前这个项目的单件 CI 一律全量；把漏的路径→节补进 .factory/impact.json，再敲 python3 scripts/impact.py breaker-reset <项目根> 恢复".format(
+            thing, br.get("reason") or ""), level="notify")
     save_state(root, st)
     conclude(root, st, thing, step_mode)
 
@@ -2628,12 +2665,14 @@ def ci_gh(root, args, timeout=90):
     return p.returncode, (p.stdout or "").strip()
 
 
-def ci_write(out, job, round_id, sha, status, why, notes, findings, rc):
-    """CI 道没有工人：工厂写一份和工人同样的结果表（格式在 forms.py，source 是 factory）。"""
+def ci_write(out, job, round_id, sha, status, why, notes, findings, rc, incr=None):
+    """CI 道没有工人：工厂写一份和工人同样的结果表（格式在 forms.py，source 是 factory）。incr 是全量抓到漏检时的附注（escaped_at_full、建议补的映射、熔断器）。"""
     res = {"v": forms.RESULT_V, "job": job, "step": "ci", "round": round_id, "commit": sha, "status": status, "items": [], "findings": findings,
            "why": why, "notes": notes or "", "files": [], "source": "factory", "valid": True, "errors": [], "mismatches": [],
            "machine": {"recorded_by": "factory ci", "commit": sha, "tree": "", "at": forms.utcnow()},
            "controller": {"collected_at": forms.utcnow(), "commit": sha, "tree": "", "files": [], "worker_rc": rc, "base": ""}}
+    if incr:
+        res["incr"] = incr
     forms.atomic_write(os.path.join(out, forms.RESULT_NAME), forms.canonical(res) + "\n")
     forms.atomic_write(os.path.join(out, "rc"), str(rc) + "\n")
     forms.atomic_write(os.path.join(out, "round"), round_id + "\n")
@@ -2652,6 +2691,11 @@ def ci_main(root, thing):
     """CI 那道：把作者工作树的 HEAD 推到一条临时检查分支（前缀 FAC_CI_PREFIX，缺省 fac-check/；只给 CI 用，跑完删，不碰主线、不建合并请求），
     等结果，删分支。同一条红了先重跑没过的那一片一次；一步没跑就被取消（排队超时）算没跑，自动重跑最多 2 次。
     推上去 3 分钟还看不到一趟在跑的，记“CI 没触发”（要工作流放行哪种分支名），不算绿、不干等。进度记在 ci.json，中途被杀重起接着等，不重推。
+    单件增量（scripts/impact.py 的 compute_plan 说 mode=incremental，项目又有办法只跑受影响的节）：不推 GitHub，在按这个提交新建的全新检出里
+    逐节跑清单里的 tests，跑完删检出；耗时、跑了哪些记进 _tmp/factory/metrics-incremental.jsonl。碰了核心、跨平台文件、超 12 个文件、FAC_INCR_CI=off、
+    熔断跳着、推不出必测的节，照旧走下面的全量；合批、发版、主线推送不从这里走，永远全量。全量跑完也记一笔，抓到增量放过的提交失败就记漏检，
+    够条件熔断（结果表的 incr 里带着，泵收的时候叫醒主控）。
+    早停：同一件事的审查或验收已经判了没过（state.json 的检查表里 FAIL、或判了阻断问题），这件横竖要返工，CI 不等结果、红了也不重跑，写 SKIP。
     结果写成 out-ci/result.json，和工人交的一个格式（source=factory，forms.py 认）。"""
     job = thing + SUFFIX_OF["CI"]
     fd = os.path.join(root, "_tmp", "factory", job)
@@ -2671,7 +2715,7 @@ def ci_main(root, thing):
     def save():
         forms.atomic_write(sp, forms.canonical(st) + "\n")
 
-    def finish(status, why, notes="", findings=None, rc=0):
+    def finish(status, why, notes="", findings=None, rc=0, incr=None):
         why = compact(why, 200)
         if pushed:
             try:
@@ -2680,7 +2724,7 @@ def ci_main(root, thing):
                 p = None
             if p is None or p.returncode != 0:
                 notes = (notes + "；" if notes else "") + "临时分支 {} 没删掉：git -C {} push origin --delete {}".format(br, wt, br)
-        ci_write(out, job, round_id, sha, status, why, notes, findings or [], rc)
+        ci_write(out, job, round_id, sha, status, why, notes, findings or [], rc, incr=incr)
         st["done"] = status
         save()
         print("CI：{} {}".format(status, why), flush=True)
@@ -2702,23 +2746,100 @@ def ci_main(root, thing):
     br = st.get("branch") or "{}{}-{}".format(pref, thing, sha[:8])
     st.update({"sha": sha, "branch": br, "prefix": pref, "done": ""})
     save()
+    t0 = time.time()
+
+    def other_failed():
+        return judge_failed(load_state(root), thing)
+
+    def in_checkout(fn):
+        """按这个提交新建一份全新检出，在里面跑 fn(检出目录)，跑完删检出（建不出、fn 崩了也删）。"""
+        g = os.path.join(root, "_tmp", "wt-cicheck-" + thing)
+        subprocess.run(["git", "-C", root, "worktree", "add", "-q", "--detach", g, sha], capture_output=True, timeout=120)
+        try:
+            if not os.path.isdir(g):
+                return 2, "全新检出建不出"
+            return fn(g)
+        finally:
+            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", g], capture_output=True, timeout=120)
+
+    def full_done(status, why, notes="", findings=None, rc=0, failed_tests=None):
+        """全量跑完：记一笔指标账。全量抓到失败、而这个提交增量放过过：记漏检（escaped_at_full），够条件就跳熔断；
+        建议补的映射写进结果表的附注，熔断跳了泵收的时候叫醒主控。"""
+        incr = {}
+        try:
+            impact.record_metric(root, {"job": job, "sha": sha, "mode": "full", "ran_tests": [], "wall_s": int(time.time() - t0), "result": status, "escaped_at_full": False})
+            if status == "FAIL":
+                failed = failed_tests if failed_tests is not None else [f.get("where") for f in findings or [] if isinstance(f, dict)]
+                sug = impact.record_full_outcome(root, sha, [str(x) for x in failed if x], files)
+                if sug:
+                    brk = impact.breaker_status(root)
+                    incr = {"escaped_at_full": True, "suggestions": sug, "breaker": brk}
+                    notes = (notes + "；" if notes else "") + "漏检：这个提交增量 CI 放过、全量抓到失败，把下面的映射补进 .factory/impact.json：" + json.dumps(sug, ensure_ascii=False)[:800]
+                    if brk.get("tripped"):
+                        why = why + "；增量熔断已跳：{}".format(brk.get("reason") or "")
+        except Exception as e:   # 账没记上不影响这次 CI 的结论，但要让人看见
+            notes = (notes + "；" if notes else "") + "指标账没记上：{}".format(compact(str(e), 160))
+        return finish(status, why, notes, findings, rc, incr=incr)
+
+    def incr_run(tmpl, tests):
+        """单件增量：只跑清单里的节，一项一次，都在全新检出里（同 FAC_CHECK 那条路）。合批、发版、主线推送不从这里走，永远全量。
+        耗时、跑了哪些、结果记进 _tmp/factory/metrics-incremental.jsonl（scripts/impact.py）。"""
+        blocks, ran, bad = [], [], []
+        limit = ci_env_float("FAC_INCR_TIMEOUT_S", INCR_TIMEOUT_S)
+
+        def go(g):
+            for t in tests:
+                try:
+                    q = subprocess.run(["bash", "-euo", "pipefail", "-c", impact.render(tmpl, t)], cwd=g, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
+                    rc, log = q.returncode, q.stdout.decode("utf-8", "replace")
+                except subprocess.TimeoutExpired as e:
+                    outb = e.stdout if e.stdout is not None else b""
+                    rc, log = 124, "跑了超过 {} 秒，停了\n".format(int(limit)) + (outb.decode("utf-8", "replace") if isinstance(outb, bytes) else str(outb))
+                except OSError as e:
+                    rc, log = 2, "起不来：{}".format(e)
+                (ran if rc == 0 else bad).append(str(t))
+                blocks.append((str(t), rc, "== {} 退出 {}\n{}\n".format(t, rc, log)))
+            return (1 if bad else 0), "".join(b[2] for b in blocks)
+
+        rc, log = in_checkout(go)
+        secs = int(time.time() - t0)
+        if log == "全新检出建不出":
+            return finish("ENV", "增量 CI 的全新检出建不出", rc=3)
+        forms.atomic_write(os.path.join(out, "check.log"), log[-40000:])
+        note = "增量（{}）；日志在 {}/check.log".format(iplan.get("reason") or "", os.path.relpath(out, root))
+        try:
+            impact.record_metric(root, {"job": job, "sha": sha, "mode": "incremental", "tests": [str(t) for t in tests], "ran_tests": ran + bad, "wall_s": secs,
+                                        "result": "PASS" if rc == 0 else "FAIL", "escaped_at_full": False, "reason": iplan.get("reason") or ""})
+        except OSError as e:
+            note += "；指标账没记上：{}".format(compact(str(e), 160))
+        if rc == 0:
+            return finish("PASS", "增量 CI 过：{}，用时 {} 秒".format("、".join(ran), secs), note)
+        tail = next((b[2] for b in reversed(blocks) if b[1]), "")
+        findings = [{"id": "F1", "criterion": "", "severity": "中", "category": "逻辑", "where": "、".join(bad) or "增量 CI",
+                     "what": compact(tail[-1500:], 600), "expect": "这些节要过"}]
+        return finish("FAIL", "增量 CI 没过：{}".format("、".join(bad) or "跑不了"), note, findings)
+
+    try:
+        iplan = impact.compute_plan(root, wt)
+    except Exception as e:   # 影响面算不出来不能当成“不用测”：照全量走
+        iplan = {"mode": "full", "reason": "影响面算不出来（{}），全量".format(compact(str(e), 160))}
+    files = iplan.get("changed_files") or []
+    tmpl, tests = impact.runner_for(root, wt, iplan)
+    if tmpl:
+        return incr_run(tmpl, tests)
     forge, check, wf = forge_of(root), proj_config(root, "FAC_CHECK"), proj_config(root, "FAC_CI_WORKFLOW")
     if forge != "github" or (not wf and not has_ci(root, wt)):
         if not check:
             return finish("SKIP", "项目没有 CI：没接 GitHub、没有工作流、也没配 FAC_CHECK，跳过")
-        g = os.path.join(root, "_tmp", "wt-cicheck-" + thing)
-        subprocess.run(["git", "-C", root, "worktree", "add", "-q", "--detach", g, sha], capture_output=True, timeout=120)
-        try:
-            if os.path.isdir(g):
-                p = subprocess.run(["bash", "-euo", "pipefail", "-c", check], cwd=g, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800)
-                rc, log = p.returncode, p.stdout.decode("utf-8", "replace")
-            else:
-                rc, log = 2, "全新检出建不出"
-        finally:
-            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", g], capture_output=True, timeout=120)
+        def fac_check(g):
+            p = subprocess.run(["bash", "-euo", "pipefail", "-c", check], cwd=g, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800)
+            return p.returncode, p.stdout.decode("utf-8", "replace")
+        rc, log = in_checkout(fac_check)
         forms.atomic_write(os.path.join(out, "check.log"), log[-40000:])
-        return finish("PASS" if rc == 0 else "FAIL", "FAC_CHECK 退出 {}".format(rc) if rc else "FAC_CHECK 过了", "日志在 {}/check.log".format(os.path.relpath(out, root)),
-                      [] if rc == 0 else [{"id": "F1", "criterion": "", "severity": "中", "category": "逻辑", "where": "FAC_CHECK", "what": compact(log[-1500:], 600), "expect": "全量检查要过"}])
+        if rc == 0:
+            return full_done("PASS", "FAC_CHECK 过了", "日志在 {}/check.log".format(os.path.relpath(out, root)))
+        return full_done("FAIL", "FAC_CHECK 退出 {}".format(rc), "日志在 {}/check.log".format(os.path.relpath(out, root)),
+                         [{"id": "F1", "criterion": "", "severity": "中", "category": "逻辑", "where": "FAC_CHECK", "what": compact(log[-1500:], 600), "expect": "全量检查要过"}], failed_tests=["FAC_CHECK"])
     try:
         p = subprocess.run(["git", "-C", wt, "push", "-q", "-f", "origin", "HEAD:refs/heads/" + br], capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
@@ -2751,6 +2872,9 @@ def ci_main(root, thing):
                 rid, rstatus = parts[0], parts[1]
                 conclusion = parts[2].strip() if len(parts) > 2 else ""
         now = time.time()
+        # 早停：同一件事的审查或验收已经判了没过，这件横竖要返工，CI 不再干等、不再重跑红的
+        if not (rstatus == "completed" and conclusion == "success") and other_failed():
+            return finish("SKIP", "另一道已判失败，跳过冗余 CI 重跑：{}已经没过，不等 {} 的结果了".format(other_failed(), br), note, rc=0)
         if not rid or not rstatus:
             if wf and not dispatched:
                 dispatched = True
@@ -2779,7 +2903,7 @@ def ci_main(root, thing):
             continue
         settle = 0.0
         if conclusion == "success":
-            return finish("PASS", "CI 过了", (note + "；" if note else "") + "临时检查分支 {} 的运行 {}".format(br, rid), rc=0)
+            return full_done("PASS", "CI 过了", (note + "；" if note else "") + "临时检查分支 {} 的运行 {}".format(br, rid), rc=0)
         _grc, jobs = ci_gh(root, ["run", "view", rid, "--json", "jobs", "-q", jqj])
         jrows = [x.strip() for x in (jobs or "").splitlines() if x.strip()]
         names = [x.rsplit(" ", 2)[0] for x in jrows]
@@ -2809,7 +2933,8 @@ def ci_main(root, thing):
         if not findings:
             findings = [{"id": "F1", "criterion": "", "severity": "中", "category": "逻辑", "where": "CI",
                          "what": "CI 没过（{}）：{}".format(conclusion or "失败", "；".join(lines)[:400] or "日志里没认出失败处"), "expect": "CI 要过"}]
-        return finish("FAIL", "CI 没过：{}".format("、".join(names) or conclusion), (note + "；" if note else "") + "临时检查分支 {} 的运行 {}".format(br, rid), findings)
+        return full_done("FAIL", "CI 没过：{}".format("、".join(names) or conclusion), (note + "；" if note else "") + "临时检查分支 {} 的运行 {}".format(br, rid), findings,
+                         failed_tests=names or [conclusion or "CI"])
 
 def finalize_one(root, st, job, children, step_mode=False):
     """收一件跑完的活，按角色接下一步。要叫醒走 emit：老泵抛出去退出，--step 写事件由外层按级别兜。"""
