@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Input: 仓库目录（默认当前）；可选 .factory/repo-ok（放行：规则名 路径片段 理由）、.factory/private-words（不许公开的词）。
-Output: 每个毛病一行“必须/建议 [规则] ……”；有“必须”就退出 1。Pos: fac repo 调用。只读，不联网，不执行项目的脚本。"""
-import json, os, re, subprocess, sys, urllib.parse
+"""Input: 仓库目录（默认当前）；可选 --arch（详细架构耦合体检）、--json（结构化输出）；可选 .factory/repo-ok（放行：规则名 路径片段 理由）、.factory/private-words（不许公开的词）。
+Output: 每个毛病一行“必须/建议 [规则] ……”；有“必须”就退出 1。--json 输出 findings 与 arch。Pos: fac repo 调用。只读，不联网，不执行项目的脚本。"""
+import ast, json, os, re, subprocess, sys, urllib.parse
+from collections import Counter
 
-root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.')
+argv = sys.argv[1:]
+arch_detail = '--arch' in argv
+as_json = '--json' in argv
+pos = [a for a in argv if a not in ('--arch', '--json')]
+root = os.path.abspath(pos[0] if pos else '.')
 def run(*a, cwd=root):
     return subprocess.run(a, cwd=cwd, capture_output=True, text=True, errors='replace')
-files = [f for f in run('git', 'ls-files', '-z').stdout.split('\0') if f and os.path.lexists(os.path.join(root, f))]
-if not files: sys.exit('不是 git 仓库，或里面没有文件')
-have = set(files)
-dirs = {f.rsplit('/', i)[0] for f in files for i in range(1, f.count('/') + 1)}
+SRC_EXT = {'.py', '.sh', '.ts', '.tsx', '.js', '.mjs', '.go', '.rs', '.java', '.kt', '.swift', '.rb', '.php'}
+JS_EXT = ('.ts', '.tsx', '.js', '.mjs')
+ARCH_SKIP = re.compile(r'(^|/)(vendor|dist|build|node_modules|tests?|fixtures?|examples?)(/|$)|\.min\.')
 def text(f):
     try:
         p = os.path.join(root, f)
@@ -17,16 +21,40 @@ def text(f):
         b = open(p, 'rb').read()
         return '' if b'\0' in b else b.decode('utf-8', 'replace')
     except OSError: return ''
+def _shebang(f):
+    try:
+        p = os.path.join(root, f)
+        if os.path.islink(p): return ''
+        with open(p, 'rb') as fh: return fh.readline(200).decode('utf-8', 'replace')
+    except OSError: return ''
+def is_src(f):
+    if ARCH_SKIP.search(f): return False
+    ext = os.path.splitext(f)[1].lower()
+    if ext in SRC_EXT: return True
+    if ext: return False
+    return bool(re.match(r'^#!\s*\S.*\b(?:python3?|node|sh|bash|zsh)\b', _shebang(f)))
+files = [f for f in run('git', 'ls-files', '-z').stdout.split('\0') if f and os.path.lexists(os.path.join(root, f))]
+if not files and not (arch_detail or as_json): sys.exit('不是 git 仓库，或里面没有文件')
+if not files:
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in ('.git', '_tmp', 'node_modules', '__pycache__', 'images')]
+        for fn in fns:
+            rel = os.path.relpath(os.path.join(dp, fn), root).replace(os.sep, '/')
+            if not ARCH_SKIP.search(rel): files.append(rel)
+    files.sort()
+have = set(files)
+dirs = {f.rsplit('/', i)[0] for f in files for i in range(1, f.count('/') + 1)}
 def lines(f): return [l.strip() for l in text(f).splitlines() if l.strip() and not l.startswith('#')]
 def local(f): # .factory/ 常被忽略，直接从盘上读
     try: return [l.strip() for l in open(os.path.join(root, f), encoding='utf-8') if l.strip() and not l.startswith('#')]
     except OSError: return []
 ok = [l.split(None, 2) for l in local('.factory/repo-ok')]
 found = []
+def waived(rule, where):
+    return any(len(o) == 3 and o[0] == rule and o[1] in where for o in ok)
 def say(level, rule, where, msg):
-    for o in ok:
-        if len(o) == 3 and o[0] == rule and o[1] in where: return
-    found.append((level, rule, f'{where}：{msg}' if where else msg))
+    if waived(rule, where): return
+    found.append((level, rule, where, msg))
 must, hint = (lambda *a: say('必须', *a)), (lambda *a: say('建议', *a))
 
 pk = {}
@@ -39,7 +67,7 @@ top = {f.split('/')[0] for f in files}
 lic = next((f for f in top if re.match(r'(LICEN[CS]E|COPYING)', f, re.I)), None)
 flag = os.environ.get('FAC_PUBLIC', '')
 public = flag == 'on' or (flag != 'off' and bool(pub or lic))
-print(f"按{'公开' if public else '内部'}仓库查（改：FAC_PUBLIC=on 或 off）")
+if not as_json: print(f"按{'公开' if public else '内部'}仓库查（改：FAC_PUBLIC=on 或 off）")
 
 # 说明
 rd = next((f for f in sorted(top) if re.match(r'README(\.(md|rst|txt))?$', f, re.I)), None)
@@ -152,8 +180,237 @@ for f, p in pub.items():
     if extra: hint('npm', nm, f'包里带着测试或调试文件，例如 {extra[0]}')
 if len(pub) > 1: hint('npm', '', f'要公开 {len(pub)} 个包（{"、".join(sorted(p["name"] for p in pub.values()))}），每个都得有外人单独要用的理由')
 
+def _strip_block_comments(t):
+    out, buf = [], []
+    i, n = 0, len(t)
+    in_block, quote = False, None
+    while i < n:
+        ch = t[i]
+        if in_block:
+            if ch == '*' and i + 1 < n and t[i + 1] == '/':
+                in_block = False; i += 2
+            else:
+                if ch == '\n':
+                    out.append(''.join(buf)); buf = []
+                i += 1
+            continue
+        if quote:
+            if ch == '\n':
+                if quote in ('"', "'"): quote = None
+                else: buf.append(ch)
+                out.append(''.join(buf)); buf = []; i += 1; continue
+            buf.append(ch)
+            if ch == '\\' and i + 1 < n:
+                buf.append(t[i + 1]); i += 2; continue
+            if ch == quote: quote = None
+            i += 1
+            continue
+        if ch == '/' and i + 1 < n and t[i + 1] == '/':
+            j = t.find('\n', i + 2)
+            i = n if j == -1 else j
+            continue
+        if ch in ('"', "'", '`'):
+            quote = ch; buf.append(ch); i += 1; continue
+        if ch == '/' and i + 1 < n and t[i + 1] == '*':
+            in_block = True; i += 2; continue
+        if ch == '\n':
+            out.append(''.join(buf)); buf = []; i += 1; continue
+        buf.append(ch); i += 1
+    out.append(''.join(buf))
+    return out
+
+def code_line_count(f):
+    t = text(f)
+    ext = os.path.splitext(f)[1].lower()
+    if not ext:
+        sh = _shebang(f)
+        c_style = bool(re.search(r'\bnode\b', sh))
+    else:
+        c_style = ext in JS_EXT or ext in ('.go', '.rs', '.java', '.kt', '.swift', '.php')
+    rows = _strip_block_comments(t) if c_style else t.splitlines()
+    n = 0
+    for row in rows:
+        s = row.strip()
+        if not s or s.startswith('#') or s.startswith('//'): continue
+        n += 1
+    return n
+
+def scan_hotspots(all_files):
+    out = []
+    for f in all_files:
+        if not is_src(f): continue
+        n = code_line_count(f)
+        if n > 800:
+            level = 'high' if n > 1200 else 'warn'
+            out.append({'file': f, 'path': f, 'lines': n, 'level': level,
+                        'suggestion': '拆成子模块（新文件原则上不超过 600 行）；先拆最常改或职责独立的部分，用一功能一文件/自动发现注册，别再往这个文件加共享入口'})
+    out.sort(key=lambda x: (-x['lines'], x['file']))
+    return out
+
+def scan_cochange(all_files, have_files):
+    try:
+        sh = run('git', 'rev-parse', '--is-shallow-repository')
+        if sh.returncode == 0 and sh.stdout.strip() == 'true': return []
+        r = run('git', 'log', '-n', '100', '--name-only', '--pretty=format:---')
+    except OSError:
+        return []
+    if r.returncode != 0: return []
+    commits, cur = [], []
+    for line in r.stdout.splitlines():
+        line = line.strip()
+        if line == '---':
+            if cur: commits.append(cur)
+            cur = []
+        elif line:
+            cur.append(line)
+    if cur: commits.append(cur)
+    if len(commits) < 5: return []
+    src = {f for f in all_files if is_src(f)}
+    cnt, pair = Counter(), Counter()
+    for raw in commits:
+        if len(raw) > 30: continue
+        fs = sorted({f for f in raw if f in have_files and f in src})
+        if not fs: continue
+        for f in fs: cnt[f] += 1
+        for i in range(len(fs)):
+            for j in range(i + 1, len(fs)): pair[(fs[i], fs[j])] += 1
+    out = []
+    for (a, b), co in pair.items():
+        if os.path.dirname(a) == os.path.dirname(b): continue
+        m = min(cnt[a], cnt[b])
+        if not m: continue
+        ratio = co / m
+        if co >= 5 and ratio >= 0.6:
+            out.append({'a': a, 'b': b, 'files': [a, b], 'co': co, 'count': co, 'min_count': m,
+                        'ratio': round(ratio, 3), 'rate': round(ratio, 3),
+                        'suggestion': '两文件跨目录高频共改，说明职责耦合：抽稳定接口/契约模块或合并到同一边界，否则两条并行活会反复冲突'})
+    out.sort(key=lambda x: (-x['co'], -x['ratio'], x['a'], x['b']))
+    return out[:10]
+
+def scan_cycles(all_files):
+    have_files = set(all_files)
+    src = [f for f in all_files if is_src(f)]
+    pys = [f for f in src if f.endswith('.py')]
+    jss = [f for f in src if os.path.splitext(f)[1].lower() in JS_EXT]
+    nodes = sorted(set(pys) | set(jss))
+    adj = {f: set() for f in nodes}
+    pyfiles = set(pys)
+    def pick(base_parts, name):
+        # 按 base_parts 目录解析点分模块名：a/b.py 或 a/b/__init__.py
+        if not name: return None
+        stem = '/'.join(base_parts + name.split('.'))
+        for c in (stem + '.py', stem + '/__init__.py'):
+            if c in pyfiles: return c
+        return None
+    def resolve(f, name):
+        # 先按当前文件所在目录找同级/子模块，再退回仓库根路径模块名；长名优先
+        own = f.split('/')[:-1]
+        bases = [own, []] if own else [[]]
+        parts = name.split('.')
+        for i in range(len(parts), 0, -1):
+            for base in bases:
+                t = pick(base, '.'.join(parts[:i]))
+                if t and t != f: return t
+        return None
+    def link(f, t):
+        if t and t != f: adj[f].add(t)
+    for f in pys:
+        t = text(f)
+        if not t: continue
+        try: tree = ast.parse(t)
+        except (SyntaxError, ValueError): continue
+        pkg = f.split('/')[:-1]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    link(f, resolve(f, a.name))
+            elif isinstance(node, ast.ImportFrom):
+                level = node.level or 0
+                mod = node.module or ''
+                aliases = [a.name for a in node.names if a.name != '*']
+                if level:
+                    base = pkg[:]
+                    if level > 1:
+                        drop = level - 1
+                        base = base[:-drop] if drop <= len(base) else []
+                    if mod:
+                        hit = pick(base, mod)
+                        if hit: link(f, hit)
+                    for name in aliases:
+                        sub = pick(base, (mod + '.' if mod else '') + name)
+                        if sub: link(f, sub)
+                elif mod:
+                    hit = resolve(f, mod)
+                    if hit: link(f, hit)
+                    for name in aliases:
+                        sub = resolve(f, mod + '.' + name)
+                        if sub: link(f, sub)
+    js_imp = re.compile(r"(?:import\s+(?:[^;'\"()]*?\s+from\s+)?|import\s*\(\s*|require\s*\(\s*|export\s+[^;'\"()]*?\s+from\s+)['\"](\.{1,2}/[^'\"]+)['\"]")
+    for f in jss:
+        t = text(f)
+        if not t: continue
+        for m in js_imp.finditer(t):
+            spec = m.group(1)
+            base = os.path.normpath(os.path.join(os.path.dirname(f), spec)).replace(os.sep, '/')
+            if base == '..' or base.startswith('../') or base.startswith('/'): continue
+            cands = [base]
+            if base.endswith('.js') or base.endswith('.mjs'):
+                stem = base.rsplit('.', 1)[0]
+                cands.extend([stem + '.ts', stem + '.tsx'])
+            for e in JS_EXT: cands.append(base + e)
+            for e in JS_EXT: cands.append(base + '/index' + e)
+            for c in cands:
+                if c in have_files and c in adj and c != f:
+                    adj[f].add(c); break
+    idx = {n: i for i, n in enumerate(nodes)}
+    seen = set()
+    for start in nodes:
+        si = idx[start]
+        path, on = [start], {start}
+        def dfs(u):
+            for v in sorted(adj[u]):
+                if v == start:
+                    if len(path) >= 2: seen.add(tuple(path + [start]))
+                elif idx.get(v, -1) > si and v not in on:
+                    path.append(v); on.add(v); dfs(v); on.remove(v); path.pop()
+        dfs(start)
+    return [' -> '.join(c) for c in sorted(seen)]
+
+hotspots = [h for h in scan_hotspots(files) if not waived('架构耦合', h['file'])]
+cochange = [c for c in scan_cochange(files, have) if not waived('架构耦合', f"{c['a']} ↔ {c['b']}")]
+cycles = [cy for cy in scan_cycles(files) if not waived('架构耦合', cy)]
+arch = {'hotspots': hotspots, 'cochange': cochange, 'cycles': cycles}
+for h in hotspots:
+    hint('架构耦合', h['file'], f"超大热点文件 {h['lines']} 行（{h['level']}），建议拆成子模块")
+for c in cochange:
+    hint('架构耦合', f"{c['a']} ↔ {c['b']}", f"高频共改耦合 {c['co']} 次（条件共改率 {int(round(c['ratio'] * 100))}%），建议抽清接口或解耦")
+for cy in cycles:
+    hint('架构耦合', cy, f"循环依赖：{cy}，建议拆反向依赖或抽独立契约模块")
+
 found = list(dict.fromkeys(found)); found.sort(key=lambda x: x[0] != '必须')
-for a, b, c in found: print(f'{a} [{b}] {c}')
-n = sum(a == '必须' for a, _, _ in found)
-print(f'体检：必须改 {n} 项，建议 {len(found) - n} 项' + ('' if n else '，过'))
+n = sum(a == '必须' for a, _, _, _ in found)
+if as_json:
+    out = {'findings': [{'level': a, 'rule': b, 'where': w, 'message': m, 'text': f'{w}：{m}' if w else m} for a, b, w, m in found],
+           'arch': arch}
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+else:
+    for a, b, w, m in found: print(f'{a} [{b}] {w}：{m}' if w else f'{a} [{b}] {m}')
+    if arch_detail:
+        print('\n== 架构耦合与并行杀手体检 ==')
+        print(f"热点大文件榜（>800 行；>1200 行标 high）共 {len(hotspots)} 个：")
+        for h in hotspots:
+            print(f"  {h['lines']} 行 [{h['level']}] {h['file']}")
+            print(f"    拆分建议：{h['suggestion']}")
+        if not hotspots: print('  无')
+        print(f"高频共改耦合对（近 100 次提交，共改≥5 且条件共改率≥60%）共 {len(cochange)} 对：")
+        for c in cochange:
+            print(f"  {c['a']} ↔ {c['b']}：共改 {c['co']} 次，条件共改率 {c['ratio']:.2f}（{c['ratio'] * 100:.0f}%）")
+            print(f"    拆分建议：{c['suggestion']}")
+        if not cochange: print('  无')
+        print(f"跨模块循环依赖（Python/JS/TS）共 {len(cycles)} 组：")
+        for c in cycles:
+            print(f"  {c}")
+            print('    拆分建议：把共享部分抽到更底层的契约/工具模块，或反转其中一条依赖，保持模块依赖为单向 DAG')
+        if not cycles: print('  无')
+    print(f'体检：必须改 {n} 项，建议 {len(found) - n} 项' + ('' if n else '，过'))
 sys.exit(1 if n else 0)
