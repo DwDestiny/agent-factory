@@ -20,7 +20,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places as places_mod  # noqa: E402
-import efficiency  # noqa: E402   # scripts/efficiency.py：同项目软亲和的热表
+try:   # scripts/efficiency.py：同项目软亲和的热表。老自检夹具只拷了部分脚本时没有它：软亲和配置当关掉，照常选场所，不崩
+    import efficiency  # noqa: E402
+except ImportError:   # pragma: no cover
+    efficiency = None
 
 CFG = places_mod.CFG
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1954,14 +1957,14 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
         if ev.get("probe_note"):
             selected["why"]["probe_note"] = ev["probe_note"]
         selected["say"] = say_line(selected)
-        if register and kind != "build":   # 真派定了才记（fac plan 的试放不记）：下一件同项目的活选机时拿它做平手加分。关着（FAC_AFFINITY_TTL<=0）它自己不记
+        if register and kind != "build" and efficiency is not None:   # 真派定了才记（fac plan 的试放不记）：下一件同项目的活选机时拿它做平手加分。关着（FAC_AFFINITY_TTL<=0）它自己不记
             efficiency.record_affinity(project, engine, selected["name"])
     return {"requirements": req, "evaluations": evs, "selected": selected, "project": project, "queue": queue, "held": held}
 
 
 def affinity_host(project, req):
     """这个项目此刻热的那处场所名（软亲和热表，scripts/efficiency.py）；构建活不用、关着、读不了都返回空串"""
-    if req.get("kind") == "build" or not project:
+    if efficiency is None or req.get("kind") == "build" or not project:
         return ""
     try:
         return efficiency.get_affinity(project).get("host") or ""

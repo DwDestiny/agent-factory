@@ -26,7 +26,10 @@ sys.path.insert(0, HERE)
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402
-import efficiency  # noqa: E402   # scripts/efficiency.py：同项目软亲和的热表
+try:   # scripts/efficiency.py：同项目软亲和的热表。老自检夹具只拷了部分脚本时没有它：软亲和配置当关掉，照常选人，不崩
+    import efficiency  # noqa: E402
+except ImportError:   # pragma: no cover
+    efficiency = None
 
 COSTS = ("免费", "订阅", "按量")
 COST_RE = re.compile(r"^#\s*收费[：:]\s*(免费|订阅|按量)\s*$")
@@ -1216,7 +1219,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     # 同项目软亲和（scripts/efficiency.py 的热表，FAC_AFFINITY_TTL 缺省 15 分钟）：硬约束都走完了才轮到它，只在同等可用里平手优先。
     # 作者活、这家 15 分钟内刚跑过同一项目、自己就排在头一档（同收费、额度没降权、免费档没失败过、此刻空闲）、均衡规则也不要求从它挪走，才换成它；
     # 它忙着、冷却、超 85%、被避开，上面就不在 strict_ok 里，照排序派别家，不等
-    hot = efficiency.get_affinity(os.path.basename(os.path.abspath(root))) if role == "作者" and not fast else {}
+    aff_ttl_min = int(max(1, round(efficiency.ttl() / 60))) if efficiency is not None else 15
+    hot = efficiency.get_affinity(os.path.basename(os.path.abspath(root))) if efficiency is not None and role == "作者" and not fast else {}
     he = hot.get("engine") if hot.get("engine") in strict_ok else ""
     demoted = {x[-1]["fam"]: x[0] for x in fam_order}
 
@@ -1243,7 +1247,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                 g = he
             a, b = fam_count(g)
             note = "{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}{}）".format(
-                g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(int(max(1, round(efficiency.ttl() / 60)))) if tied else "")
+                g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(aff_ttl_min) if tied else "")
             return {"engine": g, "note": note, "why": note, "stderr": msg}
     return {"engine": "", "note": "", "why": "", "stderr": msg}
 

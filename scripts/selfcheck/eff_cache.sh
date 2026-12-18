@@ -274,3 +274,34 @@ bash "$F" dispatch report 24 5 >/dev/null 2>&1; h=$?; bash "$F" dispatch report 
 bash "$F" dispatch report 24 --eff >/dev/null 2>&1; k=$?; python3 "$EFF" >/dev/null 2>&1; l=$?; python3 "$EFF" 没这个 >/dev/null 2>&1; m=$?
 [ "$a$b$c$d$e$f$g" = 0000000 ] && [ "$h$i$j$k$l$m" = 222222 ]; ok "效率基线报表：--eff、--eff --json 出 5 项，坏行跳过、空仓空态、登记项目逐个出、目录不在了说一声；老写法 report 24 不变，多余或不合法的参数退 2 $a$b$c$d$e$f$g $h$i$j$k$l$m" $?
 rm -rf "$CF/dispatch"
+
+# 6. 容错降级：老自检夹具只拷了部分 scripts（没有 efficiency.py）也照常 import placing、quota 并选人选机；
+#    软亲和配置当关掉，说明行不说“平手优先”，试放不写热表（写不了就不写，不崩）
+#    （负向核对：把 placing.py、quota.py 那两处改回无条件 import efficiency，这条直接 ImportError 红）
+D="$T/noeff"; mkdir -p "$D/scripts/engines"
+for f in dispatch.py placing.py places.py quota.py enginefault.py wakes.py flow.py pump_rework.py start.py forms.py fac pump.py cli_ui.py; do cp "$H/scripts/$f" "$D/scripts/"; done
+cp "$H/scripts/engines/fac-path.sh" "$D/scripts/engines/"   # places.py 进口时要读它
+cp -r "$H/scripts/places" "$H/scripts/compat" "$D/scripts/"   # 标签规则、compat 照真份带过来
+rm -f .factory/places "$CF/places"; rm -rf "$CF/probe" "$CF/leases"
+cb noeff <<'BN'
+# 没有效率模块的夹具
+资源：cpu=0.1 mem=0.1。
+BN
+[ ! -e "$D/scripts/efficiency.py" ] || { echo "容错夹具不该有 efficiency.py"; exit 2; }
+python3 - "$D/scripts" "$PWD" > "$T/noeff.out" 2>&1 <<'PYN'
+import sys
+sys.path.insert(0, sys.argv[1])
+import placing, quota   # 缺 efficiency.py：容错导入，不抛 ImportError
+root = sys.argv[2]; brief = root + "/_tmp/factory/noeff/brief.md"
+r = quota.select_engine(root, "作者")
+assert r["engine"] in ("enga", "engb"), r
+assert "平手优先" not in r["note"], r   # 没热表就没软亲和
+p = placing.place(root, "noeff", "engb", "作者", brief, register=False, local_only=True)
+s = p["selected"]
+assert s is not None and s["name"] == "本机", p
+assert "平手优先" not in s["why"]["rule"], s["why"]
+print("NOEFFOK")
+PYN
+has "$(cat "$T/noeff.out")" NOEFFOK; a=$?
+[ "$a" = 0 ] || { echo "--缺 efficiency 容错--"; tail -30 "$T/noeff.out"; }
+ok "缺 efficiency.py 容错降级：老夹具 import placing/quota 不抛、选人选机照常，软亲和当关掉 $a" "$a"
