@@ -423,10 +423,11 @@ def family_of(engine):
 
 def block_reason(engine, at=None):
     """这家因工人故障现在不能派的原因（试用中也算不能派第二件）。额度的事不在这里。"""
+    at = time.time() if at is None else at
     fam = family_of(engine)
     cool = active_fault_cooling(fam, at)
     if cool:
-        return "{} {}，到 {} 再试".format(fam, cool.get("kind") or UPSTREAM, time.strftime("%H:%M", time.localtime(cool["until"])))
+        return "{} {}，到 {} 再试".format(fam, cool.get("kind") or UPSTREAM, cooling_clock(cool["until"], at))
     tr = trial_active(fam, at)
     if tr:
         return "{} 歇够了正拿 {} 试跑，成了才恢复".format(fam, tr.get("job") or "一件活")
@@ -469,7 +470,7 @@ def status_rows(at=None):
         why = compact(st.get("reason") or (cool or {}).get("reason") or "", 100)
         fam = placing.safe_text(fam, False)
         if cool:
-            rows.append("歇着：{}，{}{}，到 {}".format(fam, kind, "（{}）".format(why) if why else "", time.strftime("%H:%M", time.localtime(cool["until"]))))
+            rows.append("歇着：{}，{}{}，到 {}".format(fam, kind, "（{}）".format(why) if why else "", cooling_clock(cool["until"], at)))
         elif tr:
             rows.append("歇够试跑：{}，{}，{} 正在试，成了清掉".format(fam, kind, placing.safe_text(tr.get("job") or "一件活", False)))
         else:

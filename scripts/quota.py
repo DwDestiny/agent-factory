@@ -492,13 +492,8 @@ def refresh_due(root=None):
 
 
 def _cooling_clock(ts, now=None):
-    """冷却恢复时刻：跨过当天本地日期显示 MM-DD HH:MM，当天保持 HH:MM。"""
-    now = time.time() if now is None else now
-    lt = time.localtime(ts)
-    ln = time.localtime(now)
-    if (lt.tm_year, lt.tm_mon, lt.tm_mday) != (ln.tm_year, ln.tm_mon, ln.tm_mday):
-        return time.strftime("%m-%d %H:%M", lt)
-    return time.strftime("%H:%M", lt)
+    """冷却恢复时刻：统一复用 enginefault.cooling_clock（跨过当天本地日期 MM-DD HH:MM，当天 HH:MM）。"""
+    return enginefault.cooling_clock(ts, now)
 
 
 def _cooling_text(engine, now=None):

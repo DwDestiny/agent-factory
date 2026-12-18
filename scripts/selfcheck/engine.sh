@@ -365,3 +365,38 @@ PYMB
 )"; a=$?
 has "$mb" 'busyok True'; b=$?
 [ "$a$b" = 00 ]; ok "上游忙 model/server/engine is busy、capacity exceeded（连字符/下划线/空格变体）判上游故障自动换家 $a$b (${mb})" $?
+
+# 9. 冷却恢复时刻跨天展示（block-reason / status）：和 fault_cooling_text、quota._cooling_text 共用同一个格式化函数：
+#    恢复时刻跨过当天本地日期显示 MM-DD HH:MM 并保留原因，当天（+30 分）保持 HH:MM；CLI 与函数输出一致
+#    （负向核对：block_reason/status_rows 仍各自 time.strftime("%H:%M")，跨天那条不带月日、同日相等但跨天断言红）
+DF19="$T/engcool"; mkdir -p "$DF19/engine-faults"
+cool19="$(FAC_HOME="$DF19" python3 - "$H" "$DF19" <<'PYCOOL19'
+import datetime, json, os, re, subprocess, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import enginefault, quota
+hf = os.environ["FAC_HOME"]; sp = os.path.join(hf, "engine-faults", "engx.json")
+d = datetime.datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+now = d.timestamp(); same = (d + datetime.timedelta(minutes=30)).timestamp(); cross = (d + datetime.timedelta(days=2)).timestamp()
+same_txt = time.strftime("%H:%M", time.localtime(same)); cross_txt = time.strftime("%m-%d %H:%M", time.localtime(cross))
+def put(until):
+    open(sp, "w", encoding="utf-8").write(json.dumps({"until": until, "kind": "上游故障", "reason": "自检原因", "strikes": 1}, ensure_ascii=False))
+put(same)
+br_same = enginefault.block_reason("engx", at=now)
+st_same = enginefault.status_rows(at=now)
+put(cross)
+br_cross = enginefault.block_reason("engx", at=now)
+st_cross = enginefault.status_rows(at=now)
+print("brsame", br_same == "engx 上游故障，到 %s 再试" % same_txt)
+print("brcross", br_cross == "engx 上游故障，到 %s 再试" % cross_txt)
+print("stsame", st_same == ["歇着：engx，上游故障（自检原因），到 %s" % same_txt])
+print("stcross", st_cross == ["歇着：engx，上游故障（自检原因），到 %s" % cross_txt])
+print("neg", "-" in cross_txt and "-" not in same_txt and re.search(r"\d\d-\d\d \d\d:\d\d", br_cross) is not None and re.search(r"到 \d\d:\d\d 再试$", br_same) is not None)
+# CLI 同一函数：真实当前时间下把恢复时刻放到 +2 天，block-reason / status 都显示月日
+put(time.time() + 2 * 86400)
+env = dict(os.environ)
+cli_br = subprocess.check_output([sys.executable, os.path.join(sys.argv[1], "scripts", "enginefault.py"), "block-reason", "engx"], env=env, text=True).strip()
+cli_st = subprocess.check_output([sys.executable, os.path.join(sys.argv[1], "scripts", "enginefault.py"), "status"], env=env, text=True).strip()
+print("cli", re.search(r"^engx 上游故障，到 \d\d-\d\d \d\d:\d\d 再试$", cli_br) is not None and re.search(r"^歇着：engx，上游故障（自检原因），到 \d\d-\d\d \d\d:\d\d$", cli_st) is not None)
+PYCOOL19
+)"; a=$?
+has "$cool19" 'brsame True' && has "$cool19" 'brcross True' && has "$cool19" 'stsame True' && has "$cool19" 'stcross True' && has "$cool19" 'neg True' && has "$cool19" 'cli True'; b=$?
+[ "$a$b" = 00 ]; ok "冷却跨天日期展示（block-reason/status）：跨天 MM-DD HH:MM、当天 +30 分 HH:MM 且保留原因，CLI 与函数同口径 $a$b (${cool19//$'\n'/; })" $?
