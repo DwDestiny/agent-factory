@@ -2,6 +2,13 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.0-beta.4 · 2026-12-18
+
+- **前缀固定、0 等待软亲和与 7 天效率基线（`E1`）**：`scripts/fac` 重排 `brief.run.md`，将静态安全规则、角色规范、手艺短文与结果表说明固定置顶，动态轮次、任务正文与阻断项沉底，提高前缀缓存命中；新增 `scripts/efficiency.py`，支持 15 分钟同项目 0 等待平手软亲和（忙/冷却/超 85% 立即改派别家，绝不干等，`FAC_AFFINITY_TTL=0` 一键关闭）；主控侧与 `engine-lib.sh` 统一落盘 `metrics-cache.jsonl`（兼容 camelCase/snake_case 用量，`FAC_CACHE_FROM_FAC=1` 防重复记行），新增 `fac dispatch report --eff [--json]` 输出 5 项北极星效率基线对照表。
+- **增量 CI 分片与漏检熔断（`E2`）**：新增 `scripts/impact.py` 与 `.factory/impact.json` 影响面映射规范（支持规则映射 ∪ 自动推导 ∪ 作者 `_tmp/evidence/impact.json` 扩面，作者不可缩减底线）；单件 CI 仅在全新临时检出跑命中的分片，碰核心/跨平台/超 12 文件、合批、发版、主线推送或 `FAC_INCR_CI=off` 一律 100% 全量；审查或验收已判 `FAIL` 时 CI 自动早停 `SKIP`；落盘 `metrics-incremental.jsonl`，近 20 件漏检 >5% 或连漏 2 件自动熔断回全量并叫醒主控补映射。
+- **增量单件验收、返工分级与复审满上限 `SKIP`（`E3`）**：单件首轮验收按命中地图 ∪ 作者风险点 + 1 条相邻回归聚焦，第 2 轮返工聚焦上轮失败项与新改动影响面，第 3 轮起、影响面全量或 `FAC_INCR_ACCEPT=off` 自动回退完整单件全量验收（合批与发版前保持全量）；分支审满 `FAC_MAX_REVIEWS` 轮且无手写新审查单时，自动将审查标为 `SKIP` 直接由独立验收复验上一轮阻断项，消除队列卡死；同步记录验收增量遥测。
+- **稳定性与单家族兼容修复**：修复 `scripts/audit.py` 在 `landed.tsv` 短行时的 `IndexError` 崩溃并补回归自检；修复单家族启用（如仅配同一家引擎）遇到历史多作者分支时无法回退同家新会话审验的问题（同时保持 `A9` 与 `ps22` 兼容）。
+
 ## 0.12.0-beta.3 · 2026-12-18
 
 - **命令行一屏可读（`cli-health`）**：`scripts/cli_ui.py` 统一排版；`fac health` 默认收成一屏四区块（要处理 / 在跑与排队 / 资源与额度 / 条件与历史折叠），已合分支的老条件自动归档（保护 0 提交新分支与同名复用分支），提供 `--holds` / `--full` / `--json`；`fac dispatch status` 改为对齐表并支持 `--full` / `--json`，修空队列误报与未知选项静默吞掉问题。
