@@ -675,15 +675,28 @@ def _hotspot_label(a, b):
     return a if len(sa) >= len(sb) else b
 
 
+def _transitive_deps(name, deps):
+    out, stack = set(), list(deps.get(name) or ())
+    while stack:
+        d = stack.pop()
+        if d in out:
+            continue
+        out.add(d)
+        stack.extend(deps.get(d) or ())
+    return out
+
+
 def _find_hotspots(jobs):
     by = {j["name"]: j for j in jobs}
     names = sorted(by)
+    dep_map = {n: [d for d in (by[n].get("deps") or []) if d in by] for n in names}
+    ancestors = {n: _transitive_deps(n, dep_map) for n in names}
     acc = {}
     for i, a in enumerate(names):
         ja = by[a]
         for b in names[i + 1:]:
             jb = by[b]
-            if b in (ja.get("deps") or []) or a in (jb.get("deps") or []):
+            if b in ancestors.get(a, ()) or a in ancestors.get(b, ()):
                 continue
             ta, tb = ja.get("territory") or [], jb.get("territory") or []
             if not territory_overlap(ta, tb):

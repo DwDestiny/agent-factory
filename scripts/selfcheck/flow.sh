@@ -416,4 +416,21 @@ dfc=$?
 [ "$defrc" = 0 ] && [ "$dfc" = 0 ]; ok "DAG·默认扫描跳过 a-ci 等无 brief 的 inflight 检查子道，只统计有真实任务书的在跑活" $?
 rm -rf _tmp/factory/a-real .factory/pump/state.json
 
+# f16. split 热点排除传递依赖：a→b→c 同占 scripts/fac 不误报（负向核对：只排直接依赖，a/c 被报热点，红）
+for jname in a b c; do mkdir -p "$T/dag-trans/$jname"; done
+printf '角色：作者\n类型：主活\n地盘：scripts/fac\n预估：20 分 100 行\n# a\n' > "$T/dag-trans/a/brief.md"
+printf '角色：作者\n类型：主活\n地盘：scripts/fac\n依赖：a\n预估：20 分 100 行\n# b\n' > "$T/dag-trans/b/brief.md"
+printf '角色：作者\n类型：主活\n地盘：scripts/fac\n依赖：b\n预估：20 分 100 行\n# c\n' > "$T/dag-trans/c/brief.md"
+bash "$F" split --graph --json --dir "$T/dag-trans" > "$T/dag-trans.json" 2>&1; transrc=$?
+python3 - "$T/dag-trans.json" <<'PYTRANS' >/dev/null 2>&1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("hotspots") == [], d.get("hotspots")
+assert d.get("cycles") == [], d.get("cycles")
+assert d.get("waves") == 3, d.get("waves")
+assert d.get("max_width") == 1, d.get("max_width")
+PYTRANS
+tc=$?
+[ "$transrc" = 0 ] && [ "$tc" = 0 ]; ok "DAG·a→b→c 传递依赖同占 scripts/fac 不误报热点（hotspots=[]）" $?
+
 clnflow
