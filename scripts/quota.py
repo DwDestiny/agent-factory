@@ -1214,11 +1214,21 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     if free_failed:
         order = ["订阅", "免费", "按量"]
     # 同项目软亲和（scripts/efficiency.py 的热表，FAC_AFFINITY_TTL 缺省 15 分钟）：硬约束都走完了才轮到它，只在同等可用里平手优先。
-    # 作者活、这家 15 分钟内刚跑过同一项目、自己就排在头一档（同收费、额度没降权、免费档没失败过、此刻空闲）才换成它；
+    # 作者活、这家 15 分钟内刚跑过同一项目、自己就排在头一档（同收费、额度没降权、免费档没失败过、此刻空闲）、均衡规则也不要求从它挪走，才换成它；
     # 它忙着、冷却、超 85%、被避开，上面就不在 strict_ok 里，照排序派别家，不等
     hot = efficiency.get_affinity(os.path.basename(os.path.abspath(root))) if role == "作者" and not fast else {}
     he = hot.get("engine") if hot.get("engine") in strict_ok else ""
     demoted = {x[-1]["fam"]: x[0] for x in fam_order}
+
+    def stays_hot(a, b):
+        """均衡规则不要求从热的那家 a 挪到排在最前的 b 才留它（和 balance_family_engine 同一把尺）：两家都查得到额度时，a 比之多用不满 5 个百分点；
+        都查不到时 a 最近的件数不多过 b；一边有一边没有照留"""
+        sa, sb = quota_summary(read_quota(a, now), now), quota_summary(read_quota(b, now), now)
+        if sa and sb:
+            return round(sa["max_used"] - sb["max_used"], 6) < FAMILY_BALANCE_DIFF
+        if not sa and not sb:
+            return not fam_count(b) < fam_count(a)
+        return True
     for tier in order:
         if tiers[tier]:
             g = tiers[tier][0]
@@ -1227,6 +1237,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                 tied = free_key(he)[0] == free_key(g)[0]
             if tied and tier == "订阅":
                 tied = demoted.get(places.family(he) or he, 0) == demoted.get(places.family(g) or g, 0)
+            if tied:
+                tied = stays_hot(he, g)
             if tied:
                 g = he
             a, b = fam_count(g)

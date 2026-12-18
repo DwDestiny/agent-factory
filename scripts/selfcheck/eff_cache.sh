@@ -96,9 +96,14 @@ os.environ.pop("FAC_AFFINITY_TTL")
 base = pick()["engine"]
 assert base in ("enga", "engb"), base
 other = "engb" if base == "enga" else "enga"
-# 热的那家空闲又健康：平手优先命中，说明里说清凭什么
+# 热的那家空闲又健康，两家都查得到额度、差不满 5 个百分点：平手优先命中，说明里说清凭什么
 assert efficiency.record_affinity(proj, other, "本机") is True
+assert pick()["engine"] == base, "都查不到额度、热的那家最近件数多过别家，均衡规则要让开（别的作者活不受影响）"
+quota_file(base, 50.0); quota_file(other, 50.0)
 r = pick(); assert r["engine"] == other and "平手优先" in r["note"] and "不等" not in r["note"], r
+quota_file(other, 54.0); assert pick()["engine"] == other, "差 4 个百分点就让开"
+quota_file(other, 56.0); assert pick()["engine"] == base, "差满 5 个百分点还留在热的那家"
+quota_file(other, 50.0); assert pick()["engine"] == other, "额度回到同一档却不认"
 assert efficiency.get_affinity(proj)["engine"] == other and efficiency.get_affinity("别的项目") == {}
 # 过了窗口：不认
 assert efficiency.get_affinity(proj, now=time.time() + 901) == {}, "过了 15 分钟还认"
@@ -116,7 +121,8 @@ cool(other, False); cool(base, False)
 # 额度过 85%：不给它；回到 50% 又认
 quota_file(other, 90.0); assert pick()["engine"] == base, "热的那家额度过 85% 还给它"
 quota_file(other, 50.0); assert pick()["engine"] == other, "额度健康了却不认"
-shutil.rmtree(cf + "/quota", ignore_errors=True)
+shutil.rmtree(cf + "/quota", ignore_errors=True); assert pick()["engine"] == base, "查不到额度了还按有额度算"
+
 # 审查活避开作者组：热的那家是作者那组就不派，软亲和不越过硬约束
 assert pick("审查", authors=(other,))["engine"] == base, "审查活派回作者那家了"
 # 关着：不记也不认

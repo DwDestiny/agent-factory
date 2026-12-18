@@ -1913,12 +1913,12 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
             good.append(ev)
         if good:
             selected = None
-            # 同项目软亲和（scripts/efficiency.py 的热表）：硬约束都过了才进 good。同等优先级（同一档、猜的工具缺得一样多）里有刚跑过这个项目的场所就先给它；
-            # 它满了、冷却、余量不够，上面就不在 good 里，照排序派别处，不等。说明行里带一句，凭什么选它说真的
+            # 同项目软亲和（scripts/efficiency.py 的热表）：硬约束都过了才进 good。同等优先级（同一档、猜的工具缺得一样多、工作区的有无一样）里有刚跑过这个项目的场所就先给它
+            # （余量够就行，不比谁空出的核多）；它满了、冷却、余量不够，上面就不在 good 里，照排序派别处，不等。说明行里带一句，凭什么选它说真的
             ranked = sorted(good, key=lambda x: sort_key(x, req))
             hot = affinity_host(project, req)
             if hot:
-                same = [x for x in ranked if sort_key(x, req)[:2] == sort_key(ranked[0], req)[:2] and x["name"] == hot]
+                same = [x for x in ranked if sort_key(x, req)[:3] == sort_key(ranked[0], req)[:3] and x["name"] == hot]
                 if same:
                     ranked = same + [x for x in ranked if x is not same[0]]
                     warm = "，同项目 {} 分钟内刚在这跑过，平手优先".format(int(max(1, round(efficiency.ttl() / 60))))
