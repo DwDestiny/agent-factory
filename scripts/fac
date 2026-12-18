@@ -1632,13 +1632,11 @@ run)
   # 证据目录只有一个地方：工作树的 _tmp/evidence/（相对工作树的路径，不写主控机绝对路径；本机、沙箱、远端、插件一样）
   # 自动重选场所（FAC_RETRY）、等额度恢复后接着跑（FAC_RESUME）是同一条 exec 链：沿用第一次发的令牌，泵开工时已经记下它，换一个就对不上
   if { [ "${FAC_RETRY:-0}" -gt 0 ] || [ "${FAC_RESUME:-0}" -gt 0 ]; } && [ -n "${FAC_ROUND:-}" ]; then tok="$FAC_ROUND"; else tok="$(round_tok "$job" "$role")"; fi; export FAC_ROUND="$tok"
-  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; [ -z "$bmin" ] || [ "$((10#$bmin*60))" = "$tmo" ] || printf '\n这一轮实际给 %s 分钟，和下面写的时限不一样时以这行为准。\n' "$((tmo/60))"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
+  # 拼成的任务书分两段。前一段是静态前缀：同项目同角色逐字节一样（安全规则头 → 本机 header → 项目 header → 角色规范 → 手艺短文 → 固定的“结果表”说明），
+  # 连着派的两份活这一段一个字节不差，模型服务的前缀缓存才命中得了（缓存命中见 fac dispatch report --eff）。每轮会变的全放后一段：
+  # 这一轮的时限、轮次令牌、同家验收、任务正文、上一轮阻断项、恢复提示、边查边记。往静态段加东西前先想清它跨任务变不变
+  full="$FD/$job/brief.run.md"; { cat "$SKD/assets/templates/header.md"; PH="$(pfile header.md)"; [ -f "$CFG/header.md" ] && cat "$CFG/header.md"; [ -f "$PH" ] && cat "$PH"; echo; [ "$role" = 验收 ] && { cat "$REF/acceptance-verify.md"; echo; }; [ "$role" = 审查 ] && { cat "$REF/review.md"; echo; }
     craft_attach "$role" "$b" "$ROOT"
-    case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\n结论文件名就是 verdict、不带扩展名（写成 verdict.txt、verdict.md 也认）：文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
-      printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
-      [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
-      审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
-    [ "$role" = 验收 ] && [ "${FAC_SAME_FAMILY:-}" = 1 ] && printf '\n## 同家验收\n机器上只装了这一家工人，这次用同一家新开的会话来验。不要读作者的报告（_tmp/factory/%s/out-*/stdout.txt 之类），只看工作树里的改动和证据；有别的模型就换模型。回执会标“同家验收”。\n' "$job"
     printf '\n## 结果表（任务书里有 A<数字> 判据才要交）\n'
     printf '%s\n' '证据先写进 _tmp/evidence/；form 已在 PATH。逐条记完再交，别手改 result.json 和 form-state.json。'
     printf '%s\n' '[测试]只认机器记录：form check A1 -- <命令>（脚本自己记退出码、用时、输出末尾、提交号）。'
@@ -1646,6 +1644,12 @@ run)
     printf '%s\n' '发现问题：form finding F1 --criterion A1 --severity 阻断|中|轻 --category 界面|逻辑|缺功能|交互|文案|安全 --where <文件:行 或 页面> --what "问题" --expect "应该怎样"。'
     printf '%s\n' '最后：form submit PASS|FAIL|BLOCKED|ENV --why "一句话说明，200 字内"。'
     printf '%s\n' '例子：form check A1 -- python3 -c "print(1)"；printf 看到按钮 > _tmp/evidence/a2.txt；form item A2 PASS --got "按钮显示" --evidence _tmp/evidence/a2.txt；form submit PASS --why "A1、A2 都过"。'
+    [ -z "$bmin" ] || [ "$((10#$bmin*60))" = "$tmo" ] || printf '\n这一轮实际给 %s 分钟，和下面写的时限不一样时以这行为准。\n' "$((tmo/60))";
+    case "$role" in 验收) printf '\n## 这一轮的身份和证据目录\n轮次：%s\n结论文件名就是 verdict、不带扩展名（写成 verdict.txt、verdict.md 也认）：文件里照抄一行上面的“轮次：”。不带、对不上的 verdict 不算这一轮的（上一轮留下的不作数），这次只能记 INCONCLUSIVE。\n' "$tok"
+      printf '证据目录：_tmp/evidence/\nverdict、must-real.txt 和证据都放这里（相对工作树的路径，不要写主控机绝对路径）。\n'
+      [ -z "${FAC_SAMPLES:-}" ] || printf '受控样板：%s（只读，不改、不拷出仓库）\n' "$(samples_path)";;
+      审查|设计) printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。报告第一行照抄上面的“轮次：”；写成别的轮的令牌，这份报告不算这一轮的。\n' "$tok";; esac
+    [ "$role" = 验收 ] && [ "${FAC_SAME_FAMILY:-}" = 1 ] && printf '\n## 同家验收\n机器上只装了这一家工人，这次用同一家新开的会话来验。不要读作者的报告（_tmp/factory/%s/out-*/stdout.txt 之类），只看工作树里的改动和证据；有别的模型就换模型。回执会标“同家验收”。\n' "$job"
     worker_brief "$b"   # 任务书头部主会话写给泵的“绕过：”行不给工人（worker_brief）
     # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
     [ -z "${FAC_REVIEW_ITEMS:-}" ] || printf '%s' "$FAC_REVIEW_ITEMS"
