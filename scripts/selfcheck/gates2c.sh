@@ -176,6 +176,11 @@ printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/other.md
 git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 
+# 11a0. --help 只列对外子命令 check/status（与 SKILL.md 一致），不公开内部 gate；gate --help 照旧可用
+fth="$(bash "$F" fulltest --help 2>&1)"; ft_h=$?; ftg="$(bash "$F" fulltest gate --help 2>&1)"; ft_g=$?
+[ "$ft_h" = 0 ] && has "$fth" 'check' && has "$fth" 'status' && ! has "$fth" 'gate' && [ "$ft_g" = 0 ] && has "$ftg" '--sha'; ft_r=$?
+ok "完整测试 --help：只列对外子命令 check/status（与 SKILL.md 一致），不公开内部 gate；fac fulltest gate --help 照旧可用" $ft_r
+
 # 11a. 缺验收 skill：非 0 拦下，提示先 fac verifier，不写任务书
 FTN="$T/ftn"; mkdir -p "$FTN"; git -C "$FTN" init -q; cd "$FTN" || exit 2
 o="$(bash "$F" fulltest --account tester@example.invalid --dry-run 2>&1)"; ft_a=$?

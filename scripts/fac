@@ -2799,13 +2799,13 @@ land)
       bbuild $(seq 1 $n); [ $m -ge 1 ] || die "都和前面的冲突，一件没合（原因见上）"; btext
       # 一趟 CI 分两步：bstart 推上去（要手动触发的接着触发），bdone 只收结论。二分时一轮先把几条前缀都推上去、触发完，再一起等。<前几件>：整批是空的，查元凶的前缀是数字（分支后缀 -k<前几件>）。
       # bstart <提交> <前几件>：GitHub 上推一条分支，配了 FAC_CI_WORKFLOW 的工作流（只认手动触发）推完再触发一次；跑一趟记一趟；没接代码平台的在这儿就把 FAC_CHECK 跑了，结论记进 RS。
-      # bdone <前几件> <提交>：这一趟的结论，过了 0；没过把失败处打出来，1；没跑完（排队被取消，不是没过）4
+      # bdone <前几件> <提交>：这一趟的结论，过了 0；没过把失败处打出来，1；没等到结果（仍在跑，不是没过）3；没跑完（排队被取消，不是没过）4
       bstart() { local sfx="${2:+-k$2}"; runs=$((runs+1)); if [ "$(forge)" = github ]; then git -C "$ROOT" push -q -f origin "$1:refs/heads/$bname$sfx" || die "推送失败"
         if [ -z "$2" ] && ci_pr "$ROOT" "$1"; then bpr; else cifire "$ROOT" "$bname$sfx"; fi
         else RS[${2:-0}]=$(gate_ok "$1" "batch$sfx" >/dev/null 2>&1; echo $?); [ "${RS[${2:-0}]}" = 0 ] || tail -30 "$FD/gate-batch$sfx.log" >&2; fi; }
       # 整批那一趟（没有前缀后缀）碰上有 pull_request 触发的工作流：推完先开合并请求（标题正文是这一批的，已经有了就不重开），只等它；查元凶的前缀分支没有合并请求，照旧手动触发
       bpr() { local u; u=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url'); [ -n "$u" ] || (cd "$ROOT" && gh pr create --base "$BASE" --head "$bname" --title "$bt" --body-file "$bb" >/dev/null) || die "合并请求没建成，CI 触发不了"; }
-      bdone() { local brc sfx="${1:+-k$1}"; [ "$(forge)" = github ] || { brc="${RS[${1:-0}]}"; [ "$brc" = 0 ]; return $?; }; cireport "$ROOT" "$(ciwait "$ROOT" "$bname$sfx" "$2")" >&2; brc=$?; [ "$brc" = 3 ] && brc=1; return "$brc"; }   # 0 过；1 红、没等到（打出失败处）；4 没跑完（排队被取消，不是没过）
+      bdone() { local brc sfx="${1:+-k$1}"; [ "$(forge)" = github ] || { brc="${RS[${1:-0}]}"; [ "$brc" = 0 ]; return $?; }; cireport "$ROOT" "$(ciwait "$ROOT" "$bname$sfx" "$2")" >&2; return $?; }   # 0 过；1 红（打出失败处）；3 没等到结果（仍在跑，不是没过）；4 没跑完（排队被取消，不是没过）
       bci() { bstart "$1" "" && bdone "" "$1"; }   # 整批（剔过以后剩下的那批）跑一趟 CI
       # 整批红了找元凶：前 k 件的前缀红不红，二分找最早红的那个前缀，它最后一件就是。GitHub 上一轮同时推几条前缀分支并行跑
       # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。推一条等一条就成了串行：一轮先都推上去、触发完，再一条条等。
@@ -2818,7 +2818,7 @@ land)
           g=$((lo-1)); r=$hi
           for ((k=1;k<=per;k++)); do q="${P[k]}"
             bdone "$q" "${CH[q]}"; brc=$?
-            case "$brc" in 4) die "前 $q 件的前缀 CI 没跑完（排队被取消），不是哪一件引起的：这一批一件没合，稍后 fac land --batch 重来";; 0) s=过; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q;; *) s=红; [ "$q" -lt "$r" ] && r=$q;; esac
+            case "$brc" in 4) die "前 $q 件的前缀 CI 没跑完（排队被取消），不是哪一件引起的：这一批一件没合，稍后 fac land --batch 重来";; 3) die "前 $q 件的前缀 CI 没等到结果（仍在跑），不是哪一件引起的：这一批一件没合，稍后查看原 PR 或重跑";; 0) s=过; [ "$q" -le "$r" ] && [ "$q" -gt "$g" ] && g=$q;; *) s=红; [ "$q" -lt "$r" ] && r=$q;; esac
             echo "前 $q 件单独跑：$s"; done
           lo=$((g+1)); hi=$r
         done; culp=$lo; }
@@ -2828,13 +2828,16 @@ land)
         [ -n "${FAC_CHECK:-}" ] || die "没有 CI 的仓库要在 .factory/config 写 FAC_CHECK=<全量检查命令>"; fi
       bci "$tip"; brc=$?
       if [ "$brc" != 0 ]; then
-        [ "$brc" = 4 ] && die "整批 CI 没跑完（排队被取消），不是没过、不是哪一件引起的：这一批一件没合，稍后 fac land --batch 重来"
+        case "$brc" in
+          4) die "整批 CI 没跑完（排队被取消），不是没过、不是哪一件引起的：这一批一件没合，稍后 fac land --batch 重来";;
+          3) die "整批 CI 没等到结果（仍在跑），不是没过、不触发二分，稍后查看原 PR 或重跑";;
+        esac
         echo "整批 CI 红，查是哪件" >&2
         culprit "$m"; cj="${KI[culp]}"; omit "${BJ[KJ[cj]]}" "整批 CI 红是它引起的，剔掉重跑一次"
         bbuild $(for ((p=1;p<=m;p++)); do [ "$p" = "$culp" ] || echo "${KI[p]}"; done)
         [ $m -ge 1 ] || die "剔完没剩的，一件没合"
         tip="$cur"; btext; bci "$tip"; brc=$?
-        [ "$brc" = 0 ] || die "剔了 ${BJ[KJ[cj]]} 重跑$( [ "$brc" = 4 ] && echo 还是没跑完（排队被取消），不是没过 || echo 还是红 )：这一批一件没合，停下报告。剩下 $m 件里还有问题，一件件单独 fac land 看是哪件"
+        [ "$brc" = 0 ] || die "剔了 ${BJ[KJ[cj]]} 重跑$( case "$brc" in (4) echo 还是没跑完（排队被取消），不是没过;; (3) echo 还是没等到结果（仍在跑），不触发二分;; (*) echo 还是红;; esac )：这一批一件没合，停下报告。剩下 $m 件里还有问题，一件件单独 fac land 看是哪件"
         echo "剔了 ${BJ[KJ[cj]]} 重跑，CI 过了"
       fi
       pn="-"
