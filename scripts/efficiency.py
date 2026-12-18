@@ -364,7 +364,7 @@ def summarize(root, days=7.0, now=None):
             hours.add(int(t // 3600))
     for cols in accepts:
         hours.add(int(_epoch(cols[0]) // 3600))
-    passed = len({cols[2] for cols in accepts if cols[4] == "VERIFIED" and cols[2]})
+    passed = len({cols[2] for cols in accepts if cols[4] == "VERIFIED" and cols[2] and not (len(cols) > 5 and cols[5] == "环境失败")})   # 环境失败的那一行不算过
     fp_ok, fp_n = first_pass(accepts)
     # 4. 缓存命中：缓存读的 token / 总输入 token（输入 + 缓存读 + 缓存写），分 cold 和 prefix_warm
     def cache_of(mode):

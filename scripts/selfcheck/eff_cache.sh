@@ -1,0 +1,270 @@
+echo "== 效率：任务书静态前缀、同项目软亲和 0 等待、缓存埋点、效率基线报表（eff-e1-cache）"
+CF="$HOME/.config/factory"; cd "$T/r" || exit 2
+EFF="$H/scripts/efficiency.py"; FD="$PWD/_tmp/factory"
+rm -rf "$CF/affinity.json" "$CF/leases" "$CF/probe" "$CF/quota" "$CF/cooldown" "$CF/dispatch"
+awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory   # 目标闸放行作者
+export FAC_FACTORY_MISMATCH=理由 FAC_NO_GOAL=理由
+cb() { mkdir -p "_tmp/factory/$1"; cat > "_tmp/factory/$1/brief.md"; }
+pre() { python3 - "$1" <<'PYPRE'   # 拼好的任务书里，从头到“## 结果表”那一段最后一句（例子）为止的字节：这一段是静态前缀
+import sys
+t = open(sys.argv[1], "rb").read()
+k = "例子：form check A1".encode("utf-8")
+sys.stdout.buffer.write(t[:t.index(b"\n", t.rindex(k)) + 1])
+PYPRE
+}
+ln() { grep -n -m1 -- "$2" "$FD/$1/brief.run.md" | cut -d: -f1; }   # 头一个对上这一行首写法的行号（没有就空）
+
+# 1. L1 静态前缀：同项目同角色两次派的任务书不同、给的时限不同、带的恢复提示不同，从安全规则头到“结果表”说明逐字节一样；
+#    每轮会变的（这一轮的时限、轮次令牌、任务正文）全在“结果表”后面；老写法照认（证据目录那一行、forms.py config）
+#    （负向核对：把 fac 里拼任务书那段的“这一轮实际给”挪回安全规则头后面，pre1、pre2 不再一样，a 红；轮次那一段挪回“结果表”前面，b 红）
+cb pfx1 <<'B1'
+# 做个小功能甲
+资源：cpu=0.1 mem=0.1。
+
+改 a.py。
+B1
+bash "$F" run engb pfx1 "$X" 60 作者 >/dev/null 2>&1
+cb pfx2 <<'B2'
+# 写另一个功能乙
+资源：cpu=0.1 mem=0.1。
+时限：5 分钟
+
+完全不同的正文：改 b.py、c.py。  （标题不带“修”：带了两份的手艺短文就不一样，前缀本来就该不同）
+B2
+FAC_HALFWAY=1 bash "$F" run engb pfx2 "$X" 90 作者 >/dev/null 2>&1
+pre "$FD/pfx1/brief.run.md" > "$T/pre1"; pre "$FD/pfx2/brief.run.md" > "$T/pre2"
+cmp -s "$T/pre1" "$T/pre2" && [ -s "$T/pre1" ] && has "$(cat "$T/pre1")" '例子：form check A1' && ! has "$(cat "$T/pre1")" '做个小功能甲'; a=$?
+[ "$(ln pfx2 '^## 结果表')" -gt 0 ] && [ "$(ln pfx2 '^## 结果表')" -lt "$(ln pfx2 '^这一轮实际给 1 分钟')" ] && [ "$(ln pfx2 '^这一轮实际给 1 分钟')" -lt "$(ln pfx2 '^# 写另一个功能乙')" ] && [ "$(ln pfx2 '^## 接着上次')" -gt "$(ln pfx2 '^# 写另一个功能乙')" ]; b=$?
+cb pv1 <<'B3'
+角色：验收
+# 验收甲
+资源：cpu=0.1 mem=0.1。
+需要：无界面
+
+看 a。
+B3
+cb pv2 <<'B4'
+角色：验收
+# 验收乙
+资源：cpu=0.1 mem=0.1。
+需要：无界面
+
+看别的，还有 d.py、e.py。
+B4
+FAKE_VERDICT=VERIFIED bash "$F" run engb pv1 "$PWD" 60 验收 >/dev/null 2>&1
+FAKE_VERDICT=VERIFIED FAC_SAME_FAMILY=1 bash "$F" run engb pv2 "$PWD" 60 验收 >/dev/null 2>&1
+pre "$FD/pv1/brief.run.md" > "$T/pre3"; pre "$FD/pv2/brief.run.md" > "$T/pre4"
+cmp -s "$T/pre3" "$T/pre4" && ! cmp -s "$T/pre1" "$T/pre3"; c=$?
+r1="$(sed -n 's/^轮次：//p' "$FD/pv1/brief.run.md" | head -1)"; r2="$(sed -n 's/^轮次：//p' "$FD/pv2/brief.run.md" | head -1)"
+[ -n "$r1" ] && [ "$r1" != "$r2" ] && [ "$(ln pv2 '^## 结果表')" -lt "$(ln pv2 '^轮次：')" ] && [ "$(ln pv2 '^轮次：')" -lt "$(ln pv2 '^## 同家验收')" ] && [ "$(ln pv2 '^## 同家验收')" -lt "$(ln pv2 '^# 验收乙')" ]; d=$?
+grep -q '^证据目录：_tmp/evidence/' "$FD/pv2/brief.run.md" && [ "$(sed -n 's/^角色：//p' "$FD/pv2/brief.run.md" | head -1)" = 验收 ] && [ -s "$FD/pv2/out-engb/stdout.txt" ]; e=$?
+[ "$a$b$c$d$e" = 00000 ]; ok "L1 任务书静态前缀：同项目同角色两次派、时限和轮次不同，安全规则头到结果表说明逐字节一样；时限、轮次、正文、恢复提示都在后面；验收的证据目录行和角色行照认 $a$b$c$d$e" $?
+
+# 2. L2 选人软亲和：硬约束全走完以后，15 分钟内刚跑过同一项目的作者活那家、自己就排在头一档时才平手优先；
+#    它忙着、冷却、超 85%、过了窗口、关着（FAC_AFFINITY_TTL<=0）都立刻派别家，不等；放宽兜底里来的不算可用；审查活避开作者组照旧
+#    （负向核对：quota.py 里把 tied 的判断去掉，忙、冷却、超 85%、过期、关着五条都选回热的那家，红）
+python3 - "$H" "$PWD" "$CF" > "$T/aff.out" 2>&1 <<'PYA'
+import datetime, json, os, shutil, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import quota, placing, efficiency
+root, cf = sys.argv[2], sys.argv[3]
+proj = os.path.basename(root)
+def pick(role="作者", **kw):
+    return quota.select_engine(root, role, **kw)
+def lease(engine):
+    pid = os.getppid()   # 这张登记挂在跑自检的 shell 名下：这节跑完以前它一直在
+    row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": pid, "proc_start": placing.process_start(pid), "ts": time.time(), "remote_pid": "",
+           "job": "blocker", "engine": engine, "role": "作者", "project": proj, "place": "fh", "place_type": "host", "conn": "", "group": ""}
+    with placing.lease_lock():
+        placing.write_lease(row)
+def quota_file(engine, used):
+    os.makedirs(cf + "/quota", exist_ok=True)
+    iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    with open(cf + "/quota/" + engine + ".json", "w", encoding="utf-8") as f:
+        json.dump({"plan": "p", "windows": [{"name": "5小时", "used_pct": used, "resets_at": iso(time.time() + 3600)}]}, f)
+def cool(engine, on):
+    if on:
+        os.makedirs(cf + "/cooldown", exist_ok=True)
+        with open(cf + "/cooldown/" + engine, "w", encoding="utf-8") as f:
+            f.write("%d 测试额度\n" % int(time.time() + 900))
+    else:
+        os.remove(cf + "/cooldown/" + engine)
+os.path.exists(efficiency.affinity_path()) and os.remove(efficiency.affinity_path())   # 前面几条 fac run 派定后已经记过：从空表量起
+os.environ.pop("FAC_AFFINITY_TTL", None)
+assert efficiency.ttl() == 900 and os.environ.update(FAC_AFFINITY_TTL="abc") is None and efficiency.ttl() == 900
+os.environ.pop("FAC_AFFINITY_TTL")
+base = pick()["engine"]
+assert base in ("enga", "engb"), base
+other = "engb" if base == "enga" else "enga"
+# 热的那家空闲又健康：平手优先命中，说明里说清凭什么
+assert efficiency.record_affinity(proj, other, "本机") is True
+r = pick(); assert r["engine"] == other and "平手优先" in r["note"] and "不等" not in r["note"], r
+assert efficiency.get_affinity(proj)["engine"] == other and efficiency.get_affinity("别的项目") == {}
+# 过了窗口：不认
+assert efficiency.get_affinity(proj, now=time.time() + 901) == {}, "过了 15 分钟还认"
+efficiency.record_affinity(proj, other, "本机", ts=time.time() - 1000); assert pick()["engine"] == base, "过期了还认"
+efficiency.record_affinity(proj, other, "本机")
+# 忙着（账号并发满）：不等，立刻派别家
+os.environ["FAC_CAP_" + other.upper()] = "1"; lease(other)
+assert pick()["engine"] == base, "热的那家忙着还等它"
+shutil.rmtree(cf + "/leases", ignore_errors=True); os.environ.pop("FAC_CAP_" + other.upper())
+# 冷却中：立刻派别家
+cool(other, True); assert pick()["engine"] == base, "热的那家在冷却还等它"
+# 两家都冷却、没得选时的放宽兜底：热的那家不在“硬约束全过”里，不加这个分，照排序
+cool(base, True); relaxed = pick(); assert relaxed["engine"] == base, relaxed
+cool(other, False); cool(base, False)
+# 额度过 85%：不给它；回到 50% 又认
+quota_file(other, 90.0); assert pick()["engine"] == base, "热的那家额度过 85% 还给它"
+quota_file(other, 50.0); assert pick()["engine"] == other, "额度健康了却不认"
+shutil.rmtree(cf + "/quota", ignore_errors=True)
+# 审查活避开作者组：热的那家是作者那组就不派，软亲和不越过硬约束
+assert pick("审查", authors=(other,))["engine"] == base, "审查活派回作者那家了"
+# 关着：不记也不认
+for off in ("0", "-5"):
+    os.environ["FAC_AFFINITY_TTL"] = off
+    assert efficiency.record_affinity(proj, other, "本机") is False and efficiency.get_affinity(proj) == {}
+    assert pick()["engine"] == base, "FAC_AFFINITY_TTL=" + off + " 还认热的那家"
+os.environ.pop("FAC_AFFINITY_TTL")
+# 表坏了：当空表，照常选，不崩
+with open(efficiency.affinity_path(), "w", encoding="utf-8") as f:
+    f.write("{坏 json")
+assert pick()["engine"] == base and efficiency.get_affinity(proj) == {}
+with open(efficiency.affinity_path(), "w", encoding="utf-8") as f:
+    f.write(json.dumps({proj: "不是字典", "x": {"engine": 1, "host": 2}}))
+assert efficiency.get_affinity(proj) == {} and efficiency.get_affinity("x") == {}
+os.remove(efficiency.affinity_path())
+print("AFFOK")
+PYA
+has "$(cat "$T/aff.out")" AFFOK; a=$?
+[ "$a" = 0 ] || { echo "--选人--"; tail -8 "$T/aff.out" | cut -c1-300; }
+
+# 3. L2 选机软亲和：两处远程都放得下时，同等优先级里刚跑过同一项目的那处先给；它余量不够、过了窗口、关着都立刻派另一处，不等；
+#    真派定（登记占用）才写热表，fac plan 的试放不写；说明行里说清凭什么
+#    （负向核对：placing.py 里把 same 那一段拿掉，热的那处空闲时仍选 fc，a 红；register=False 也记，c 红）
+cp "$EN/engb" "$EN/zcode"; export FAC_ENGINES="enga engb zcode"
+printf 'fh host fh\nfc host fc\n' > "$CF/places"; printf 'deny 本机\n' > .factory/places; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"
+rm -rf "$CF/probe" "$CF/leases"
+cb pl1 <<'B5'
+# 看一眼
+资源：cpu=0.5 mem=0.5。
+B5
+PATH="$PB:$PATH" PCLI_ZCODE=yes python3 - "$H" "$PWD" > "$T/pl.out" 2>&1 <<'PYB'
+import os, shutil, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing, efficiency
+root = sys.argv[2]; proj = os.path.basename(root); brief = root + "/_tmp/factory/pl1/brief.md"
+os.path.exists(efficiency.affinity_path()) and os.remove(efficiency.affinity_path())   # 前面几条派定已经记过：从空表量起
+def plan(register=False):
+    return placing.place(root, "pl1", "zcode", "审查", brief, register=register)
+def lease(place):
+    pid = os.getppid()
+    row = {"kind": "worker", "cpu": 9999.0, "mem": 0.5, "pid": pid, "proc_start": placing.process_start(pid), "ts": time.time(), "remote_pid": "",
+           "job": "blocker", "engine": "zcode", "role": "作者", "project": proj, "place": place, "place_type": "host", "conn": place, "group": ""}
+    with placing.lease_lock():
+        placing.write_lease(row)
+r = plan()
+assert {e["name"] for e in r["evaluations"] if e["ok"]} == {"fh", "fc"}, [(e["name"], e["reasons"]) for e in r["evaluations"]]
+assert r["selected"]["name"] == "fc", r["selected"]["name"]   # 热表是空的：没有热的那处，名字在前
+efficiency.record_affinity(proj, "zcode", "fh")
+r = plan(); assert r["selected"]["name"] == "fh" and "平手优先" in r["selected"]["why"]["rule"], r["selected"]
+# 热的那处余量不够：立刻派另一处
+lease("fh"); r = plan(); assert r["selected"]["name"] == "fc" and "平手优先" not in r["selected"]["why"]["rule"], r["selected"]["why"]
+shutil.rmtree(os.path.join(os.path.expanduser("~"), ".config", "factory", "leases"), ignore_errors=True)
+# 过了窗口、关着：都不认
+efficiency.record_affinity(proj, "zcode", "fh", ts=time.time() - 1000); assert plan()["selected"]["name"] == "fc", "过期了还认"
+efficiency.record_affinity(proj, "zcode", "fh")
+os.environ["FAC_AFFINITY_TTL"] = "0"; assert plan()["selected"]["name"] == "fc", "关着还认"; os.environ.pop("FAC_AFFINITY_TTL")
+# 试放（fac plan，不登记）不写热表；真派定才写
+os.remove(efficiency.affinity_path()); efficiency.record_affinity(proj, "zcode", "fh")
+assert plan()["selected"]["name"] == "fh" and efficiency.get_affinity(proj)["host"] == "fh"
+r = plan(register=True); assert r["selected"]["name"] == "fh" and "lease_file" in r["selected"]
+got = efficiency.get_affinity(proj); assert got["host"] == "fh" and got["engine"] == "zcode", got
+shutil.rmtree(os.path.join(os.path.expanduser("~"), ".config", "factory", "leases"), ignore_errors=True)
+os.remove(efficiency.affinity_path()); r = plan(register=True)
+assert r["selected"]["name"] == "fc" and efficiency.get_affinity(proj)["host"] == "fc", (r["selected"]["name"], efficiency.get_affinity(proj))
+shutil.rmtree(os.path.join(os.path.expanduser("~"), ".config", "factory", "leases"), ignore_errors=True)
+os.remove(efficiency.affinity_path())
+print("PLOK")
+PYB
+has "$(cat "$T/pl.out")" PLOK; b=$?
+[ "$b" = 0 ] || { echo "--选机--"; tail -8 "$T/pl.out" | cut -c1-300; }
+PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan pl1 zcode 审查 > "$T/o" 2>&1
+grep -q '^决定：host:fc' "$T/o"; c=$?
+printf 'deny 本机\n' > .factory/places; python3 "$EFF" affinity record --project "$(basename "$PWD")" --engine zcode --host fh; rm -rf "$CF/probe"
+PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan pl1 zcode 审查 > "$T/o" 2>&1; grep -q '^决定：host:fh' "$T/o"; d=$?; [ "$d" = 0 ] || { echo "--fac plan--"; grep -v '^ remotely\|^远程' "$T/o" | head -4 | cut -c1-240; }
+python3 "$EFF" affinity get --project "$(basename "$PWD")" > "$T/aff.after"; has "$(cat "$T/aff.after")" '"host": "fh"'; e=$?
+rm -f "$CF/affinity.json"; [ "$a$b$c$d$e" = 00000 ]; ok "L2 同项目软亲和 0 等待：选人、选机都只在硬约束全过、同等可用里平手优先，忙、冷却、超 85%、余量不够、过窗口、FAC_AFFINITY_TTL=0 都立刻派别家；真派定才记热表，试放不记 $a$b$c$d$e" $?
+
+# 4. 缓存埋点：record-cache 认 camelCase 的 usage.json 和 snake_case 的 raw.ndjson 末条，准确算出 cache_hit_pct 落盘；缺文件、坏 JSON 记 0 不报错；
+#    engine-lib.sh 收尾那次尽力调用：写不了、没带 FAC_ROOT 都不改工人的退出码
+#    （负向核对：efficiency.py 的 usage_tokens 少认 cache.read 和 cache_creation_input_tokens，a 里 16.7 变 0.0，红；faceng_record_cache 里把 rc 重新赋值，c 红）
+R="$T/eroot"; mkdir -p "$R" "$T/eo1" "$T/eo2" "$T/eo3"
+printf '{"inputTokens": 1000, "cacheRead": 3000, "cacheWrite": 500}\n' > "$T/eo1/usage.json"
+printf '{"type":"x"}\n{"type":"step","usage":{"input_tokens": 400, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 100}}\n' > "$T/eo2/raw.ndjson"
+rec() { python3 "$EFF" record-cache --root "$R" --project p --job "$1" --role 作者 --engine enga --host 本机 --out "$2" --mode "${3:-cold}" --wall-s 42; }
+rec j1 "$T/eo1" prefix_warm; rec j2 "$T/eo2"; rec j3 "$T/eo3"; printf 'not json' > "$T/eo3/usage.json"; rec j4 "$T/eo3"
+python3 - "$R" > "$T/rec.out" 2>&1 <<'PYC'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1] + "/_tmp/factory/metrics-cache.jsonl", encoding="utf-8") if l.strip()]
+assert [r["job"] for r in rows] == ["j1", "j2", "j3", "j4"], rows
+assert rows[0]["cache_hit_pct"] == 66.7 and rows[0]["mode"] == "prefix_warm" and rows[0]["wall_s"] == 42.0, rows[0]
+assert rows[1]["cache_hit_pct"] == 16.7 and rows[1]["cache_read_tokens"] == 100 and rows[1]["cache_write_tokens"] == 100 and rows[1]["mode"] == "cold", rows[1]
+assert rows[2]["cache_hit_pct"] == 0.0 and rows[3]["cache_hit_pct"] == 0.0, rows[2:]
+assert all(r["project"] == "p" and r["engine"] == "enga" and r["host"] == "本机" and r["role"] == "作者" and r["ts"] > 0 for r in rows)
+print("RECOK")
+PYC
+has "$(cat "$T/rec.out")" RECOK; a=$?
+# engine-lib.sh 收尾那一次：带 FAC_ROOT、找得到脚本就记；写在子 shell 里，工人自己的 rc 不变
+hook() { ( set -u; rc=7; FACENG_NAME=enga FACENG_LIBDIR="${FACENG_LIBDIR:-$H/scripts/engines}" FAC_ROOT="$1" FAC_JOB=hj FAC_PROJECT=p FAC_ROLE=作者 FAC_HOST=本机 FAC_CACHE_MODE="${2:-cold}" FAC_SCRIPTS="${FAC_SCRIPTS:-$H/scripts}"
+  out="$T/eo1"; start=$(( $(date +%s) - 7 )); . "$H/scripts/engines/engine-lib.sh"; faceng_record_cache "$out" "$start"; echo "rc=$rc" ); }
+hook "$R" prefix_warm > "$T/hook.out" 2>&1; has "$(cat "$T/hook.out" 2>&1)" 'rc=7'; b=$?; [ "$b" = 0 ] || { echo "--钩子--"; cut -c1-300 "$T/hook.out"; }
+python3 - "$R" <<'PYH'
+import json, sys
+r = json.loads(open(sys.argv[1] + "/_tmp/factory/metrics-cache.jsonl", encoding="utf-8").read().splitlines()[-1])
+assert r["job"] == "hj" and r["mode"] == "prefix_warm" and r["cache_hit_pct"] == 66.7 and 6 <= r["wall_s"] <= 12, r
+PYH
+h=$?
+hook /proc/self/nope > "$T/hook2.out" 2>&1; has "$(cat "$T/hook2.out")" 'rc=7'; c=$?
+n0="$(grep -c '' "$R/_tmp/factory/metrics-cache.jsonl")"; hook "" > /dev/null 2>&1; [ "$(grep -c '' "$R/_tmp/factory/metrics-cache.jsonl")" = "$n0" ]; d=$?
+FAC_SCRIPTS="$T/没有这个目录" FACENG_LIBDIR="$T/也没有" hook "$R" cold >/dev/null 2>&1; [ "$(grep -c '' "$R/_tmp/factory/metrics-cache.jsonl")" = "$n0" ]; e=$?
+[ "$a$b$c$d$e$h" = 000000 ]; ok "缓存埋点：camelCase、snake_case 末条用量都算得出 cache_hit_pct 并落盘，缺文件、坏 JSON 记 0；engine-lib.sh 收尾尽力记一次，写不了、没带 FAC_ROOT 都不碰工人的退出码 $a$b$c$d$e$h" $?
+
+# 5. 效率基线报表：fac dispatch report --eff 和 --eff --json 出 5 项（端到端 P50/P90、小时吞吐、一次验收通过率、缓存命中分冷热、增量节省）；
+#    坏行跳过不崩，空仓是清楚的空态；老写法 fac dispatch report 24 不变，不合法的参数照旧退 2
+#    （负向核对：efficiency.py 的 first_pass 不跳过“环境失败”，br/c 算一次没过变 2/3，a 红；dispatch.py 里 --eff 那一支拿掉，--eff 退 2，c 红）
+P="$T/rep"; mkdir -p "$P/_tmp/factory"; now=$(date +%s)
+iso() { python3 -c 'import sys,time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(sys.argv[1]))))' "$1"; }
+printf '{"t":"%s","job":"j1","engine":"enga","role":"作者"}\n{"t":"%s","job":"j9","engine":"enga","role":"作者"}\n{"t":"2026-01-01T00:00:00Z","job":"old","engine":"enga","role":"作者"}\n' "$(iso $((now-3000)))" "$(iso $((now-60)))" > "$P/_tmp/factory/tally.jsonl"
+{ printf 'garbage\n[1,2]\n{"ts":"认不出","job":"x"}\n'
+  printf '{"ts":%s,"t":"x","job":"j1","mode":"prefix_warm","input_tokens":1000,"cache_read_tokens":3000,"cache_write_tokens":500,"cache_hit_pct":66.7}\n' "$((now-10))"
+  printf '{"ts":%s,"t":"x","job":"j9","mode":"cold","input_tokens":4000,"cache_read_tokens":0,"cache_write_tokens":0,"cache_hit_pct":0}\n' "$((now-5))"
+  printf '{"ts":%s,"job":"很老","mode":"cold","input_tokens":9,"cache_read_tokens":9,"cache_write_tokens":0}\n' "$((now-8*86400))"; } > "$P/_tmp/factory/metrics-cache.jsonl"
+printf '%s\tv\tbr/a\tenga\tVERIFIED\n%s\tv\tbr/b\tenga\tNO\n%s\tv\tbr/b\tenga\tVERIFIED\n%s\tv\tbr/c\tenga\tVERIFIED\t环境失败\n%s\tv\tbr/c\tenga\tNO\n坏行没有制表符\n' "$(iso $((now-900)))" "$(iso $((now-800)))" "$(iso $((now-700)))" "$(iso $((now-600)))" "$(iso $((now-500)))" > "$P/_tmp/factory/accepts.tsv"
+bash "$F" dispatch report --eff --json --root "$P" > "$T/rj" 2>"$T/rj.err"; rj=$?
+python3 - "$T/rj" > "$T/rj.out" 2>&1 <<'PYR'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); assert len(d["projects"]) == 1 and d["projects"][0]["project"] == "rep", d
+x = d["projects"][0]
+assert x["e2e"] == {"n": 2, "p50_s": 55.0, "p90_s": 2990.0}, x["e2e"]   # j1：开工到收尾 2990 秒；j9：55 秒；old 在窗口外，不算
+assert x["throughput"]["passed"] == 2 and x["throughput"]["active_hours"] >= 1 and x["throughput"]["per_hour"] == round(2 / x["throughput"]["active_hours"], 2), x["throughput"]
+assert x["first_pass"] == {"passed": 1, "n": 3, "pct": 33.3}, x["first_pass"]   # br/a 过；br/b 头一回 NO；br/c 头一回非环境失败是 NO
+assert x["cache"]["prefix_warm"]["hit_pct"] == 66.7 and x["cache"]["prefix_warm"]["n"] == 1, x["cache"]
+assert x["cache"]["cold"]["hit_pct"] == 0.0 and x["cache"]["cold"]["n"] == 1 and x["cache"]["all"]["hit_pct"] == 35.3 and x["cache"]["all"]["n"] == 2 and x["cache"]["all"]["total_tokens"] == 8500, x["cache"]   # 合计：3000 / (4500 + 4000)
+assert x["incremental"] is None and x["bad_rows"] == 3, (x["incremental"], x["bad_rows"])   # metrics 两行坏的（不是 JSON、不是字典）+ accepts 一行；时间认不出的那行静默不算
+print("RJOK")
+PYR
+has "$(cat "$T/rj.out")" RJOK && [ "$rj" = 0 ] && [ ! -s "$T/rj.err" ]; a=$?; [ "$a" = 0 ] || { echo "--报表--"; tail -6 "$T/rj.out" | cut -c1-400; head -5 "$T/rj.err"; }
+bash "$F" dispatch report --eff --root "$P" > "$T/rt" 2>&1; rt=$?
+has "$(cat "$T/rt")" '端到端单件耗时：P50 0.9 分，P90 49.8 分（2 件）' && has "$(cat "$T/rt")" '单件一次验收通过率：33.3%（3 件里 1 件一次过）' && has "$(cat "$T/rt")" '缓存命中率：合计 35.3%（2 件）；cold 0.0%（1 件）；prefix_warm 66.7%（1 件）' && has "$(cat "$T/rt")" '暂无增量样本' && has "$(cat "$T/rt")" '小时吞吐量：' && has "$(cat "$T/rt")" '坏行 3 条已跳过' && [ "$rt" = 0 ]; b=$?
+printf '{"ts":%s,"job":"j1","mode":"incremental","wall_s":60,"est_saved_s":120,"escaped_at_full":false}\n' "$((now-3))" > "$P/_tmp/factory/metrics-incremental.jsonl"
+bash "$F" dispatch report --eff --root "$P" > "$T/rt2" 2>&1; has "$(cat "$T/rt2")" '增量 CI / 验收节省时长：共 2 分（1 趟，均 2.0 分；全量兜底抓到漏检 0 趟）'; c=$?
+mkdir -p "$T/empty"; bash "$F" dispatch report --eff --root "$T/empty" > "$T/re" 2>&1; re=$?
+has "$(cat "$T/re")" '端到端单件耗时：P50 暂无样本' && has "$(cat "$T/re")" '小时吞吐量：暂无样本' && has "$(cat "$T/re")" '暂无增量样本' && [ "$re" = 0 ]; d=$?
+bash "$F" dispatch report --eff --json --root "$T/empty" > "$T/rej" 2>&1; python3 -c 'import json,sys; x=json.load(open(sys.argv[1]))["projects"][0]; assert x["e2e"]["n"]==0 and x["e2e"]["p50_s"] is None and x["throughput"]["per_hour"] is None and x["first_pass"]["pct"] is None and x["cache"]["all"]["n"]==0 and x["incremental"] is None' "$T/rej"; e=$?
+mkdir -p "$CF/dispatch"; printf '%s\n%s\n%s\n' "# 注释" "$T/empty" "$T/不在了" > "$CF/dispatch/projects"
+bash "$F" dispatch report --eff > "$T/reg" 2>&1; has "$(cat "$T/reg")" '·empty：' && has "$(cat "$T/reg")" '目录不在了，跳过'; f=$?
+bash "$F" dispatch report 24 > "$T/ro" 2>&1; ro=$?; has "$(cat "$T/ro")" '最近 24 小时（' && ! has "$(cat "$T/ro")" 'Traceback'; g=$?
+bash "$F" dispatch report 24 5 >/dev/null 2>&1; h=$?; bash "$F" dispatch report --eff 0 >/dev/null 2>&1; i=$?; bash "$F" dispatch report --eff x --nope >/dev/null 2>&1; j=$?
+bash "$F" dispatch report 24 --eff >/dev/null 2>&1; k=$?; python3 "$EFF" >/dev/null 2>&1; l=$?; python3 "$EFF" 没这个 >/dev/null 2>&1; m=$?
+[ "$a$b$c$d$e$f$g" = 0000000 ] && [ "$h$i$j$k$l$m" = 222222 ]; ok "效率基线报表：--eff、--eff --json 出 5 项，坏行跳过、空仓空态、登记项目逐个出、目录不在了说一声；老写法 report 24 不变，多余或不合法的参数退 2 $a$b$c$d$e$f$g $h$i$j$k$l$m" $?
+rm -rf "$CF/dispatch"
