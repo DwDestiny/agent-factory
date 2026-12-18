@@ -14,10 +14,14 @@
 - [fac split 拆活闭环与单项目质量沉淀](project-loop.md)
 - [impact 增量 CI 与 autocheck 增量验收](impact-autocheck.md)
 - [eff_cache：任务书静态前缀、同项目软亲和与效率基线](eff-cache.md)
+- [fac fulltest：完整测试四维核验与正式大版本硬闸](fulltest.md)
+- [fac report 与 fac board：同源复盘、版本对比与五层看板](report-board.md)
+- [health_score：动态健康评分与自适应并发](health-score.md)
+- [fac split --graph/--check-batch：DAG 波次、热点与批次自检](split-graph.md)
+- [fac repo --arch：大文件热点、共改耦合与循环依赖](repo-arch.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交
-- fac accept 派验收活、证据进 `_tmp/evidence/`、回执 VERIFIED/NOT_VERIFIED 全链路
 - fac land 合一件、fac land --batch 批量合并和叠分支
 - fac plan 的容量/在用/预留明细写得对不对（决定行、说明行已写）
 - 需求进来先评审：作者任务书提了没评审、或不采纳的 issue 编号不派；写理由（`FAC_NO_INTAKE`）能过并进 `bypass.tsv`，`fac gates` 算得出
