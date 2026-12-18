@@ -235,3 +235,284 @@ PATH="$T/ebin:$H/scripts/compat:$PATH" "$H/scripts/engines/zcode" "$T/ewt" "$T/e
 mk nv nv; : > _tmp/wt-nv/.agents/skills/verify-x/features/README.md; git -C _tmp/wt-nv commit -qam 功能地图是空的; mk nv2 nv2; git -C _tmp/wt-nv2 rm -rqf .agents && git -C _tmp/wt-nv2 commit -qm 没验收skill; mkdir -p _tmp/factory/nv2acc; printf '验收\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/nv2acc/brief.md; FAC_AUTHOR=enga bash "$F" accept nv2acc engb wt-nv2 > "$T/o2" 2>&1 && bad=1; mkdir -p _tmp/factory/nvacc; printf '验收\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/nvacc/brief.md
 FAC_AUTHOR=enga bash "$F" accept nvacc engb wt-nv > "$T/o" 2>&1; a=$?; has "$(cat "$T/o")" '验收 skill 和功能地图还不齐' && has "$(cat "$T/o2")" '验收 skill 和功能地图还不齐'; b=$?; FAC_NO_VERIFIER=空仓库 FAC_AUTHOR=enga bash "$F" accept nvacc engb wt-nv > "$T/o" 2>&1; ! has "$(cat "$T/o")" '还不齐' && [ $a -ne 0 ] && [ $b = 0 ] && grep -q 没有验收skill _tmp/factory/bypass.tsv; ok "验收 skill 没有或不齐（空功能地图）不派验收，绕过要写理由" $?
 for w in nv nv2 acc-nvacc acc-nv2acc; do git worktree remove --force _tmp/wt-$w 2>/dev/null; done; git branch -qD nv nv2 2>/dev/null; true
+
+# 9. 影响面引擎和单件增量 CI（scripts/impact.py、.factory/impact.json；一次性仓库、假 gh、假自检，不联网）：
+#    清单 = 映射规则 ∪ 同名/引用推导 ∪ 作者加的，作者减不掉底线；核心、跨平台、超 12 文件、FAC_INCR_CI=off、要求全量、映射坏了、取不到改动、熔断跳着，一律全量；
+#    漏检记账，最近 20 件里漏 2 件或连着 2 件跳熔断，人工恢复后重新数；泵的 CI 那道按清单只跑受影响的节，在全新检出里跑，跑完删检出，记指标账；
+#    另一道已判没过的 CI 早停：不等、不重跑；全量抓到增量放过的失败记漏检，熔断跳了叫醒主控
+#    （负向核对：compute_plan 里把作者的 extra_tests 直接当最终清单，1 红；拿掉 max_incremental_files 的判断，4 红；熔断改成漏 1 件就跳，5 红；
+#      ci_main 的 in_checkout 拿掉 finally 里的删检出，6 红；轮询循环里拿掉早停那一段，7 等满 FAC_CI_WAIT_S 才退、7 红；finalize_ci 不认工厂写的 SKIP，9 红）
+IR="$T/incr"; mkdir -p "$IR" "$T/incrbin"
+python3 - "$H" "$IR" > "$T/incr-a.out" 2>&1 <<'PYINC'
+import json, os, subprocess, sys
+H, IR = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import impact
+R = os.path.join(IR, "r")
+def sh(*a, cwd=R):
+    p = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True)
+    assert p.returncode == 0, (a, p.stderr)
+    return p.stdout
+def w(rel, text):
+    p = os.path.join(R, rel); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w", encoding="utf-8").write(text)
+def edit(p, rel, text):
+    q = os.path.join(p, rel); os.makedirs(os.path.dirname(q), exist_ok=True); open(q, "w", encoding="utf-8").write(text)
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+sh("git", "init", "-q", "--bare", os.path.join(IR, "o.git"), cwd=IR)
+sh("git", "clone", "-q", os.path.join(IR, "o.git"), R, cwd=IR)
+w(".gitignore", "_tmp/\n"); w("src/a.py", "def a(): return 1\n"); w("src/b.py", "def b(): return 2\n"); w("src/c.py", "def c(): return 3\n")
+w("src/core.py", "x\n"); w("tests/test_a.py", "import src.a\nfrom src import a\n")
+w("scripts/selfcheck.sh", '#!/usr/bin/env bash\nprintf "%s %s\\n" "$(basename "$PWD")" "$*" >> "$INC_RAN"\n[ "$2" != sec2 ] || { echo "断言坏了：sec2"; exit 1; }\n')
+rows = [("1", "sec1.sh", "2"), ("2", "+sec1.sh sec2.sh", "3"), ("3", "sec3.sh", "1")]
+lines = ["set -u", "sc_shards() {", "  printf '%s" + "\\" + "n' " + "\\"]
+lines += ['    "%s\t%s\t%s"%s' % (a, b, c, " " + "\\" if i < len(rows) - 1 else "") for i, (a, b, c) in enumerate(rows)] + ["}"]
+w("scripts/selfcheck/common.sh", "\n".join(lines) + "\n")
+for s in ("sec1", "sec2", "sec3"):
+    w("scripts/selfcheck/%s.sh" % s, "#!/usr/bin/env bash\necho %s\n" % s)
+w(".factory/config", "FAC_FORGE=github\nFAC_CI_PREFIX=ci/\n")
+w(".github/workflows/check.yml", "name: check\non:\n  push:\n    branches: [main, \"ci/**\"]\njobs: {}\n")
+CFG = {"core_full_paths": ["src/core.py", "src/drv/**"], "cross_platform_paths": ["src/win*"], "max_incremental_files": 12,
+       "rules": [{"paths": ["src/a.py"], "tests": ["sec1"], "features": ["features/a.md"]}, {"paths": ["src/c.py"], "tests": ["sec1"]}],
+       "incremental_cmd": "bash scripts/selfcheck.sh --only {tests}"}
+def cfg(): w(".factory/impact.json", json.dumps(CFG))
+cfg()
+sh("git", "add", "-A"); sh("git", "commit", "-qm", "init"); sh("git", "push", "-q", "origin", "HEAD:main"); sh("git", "fetch", "-q")
+def wt(name, edits):
+    p = os.path.join(IR, "wt-" + name)
+    sh("git", "worktree", "add", "-q", "-b", "factory/" + name, p, "origin/main")
+    edits(p); sh("git", "add", "-A", cwd=p); sh("git", "commit", "-qm", name, cwd=p)
+    return p
+def plan(w, **kw): return impact.compute_plan(R, w, **kw)
+# 1. 规则命中走增量；作者只能并集；底线减不掉
+w1 = wt("inc1", lambda p: edit(p, "src/a.py", "def a(): return 2\n"))
+p = plan(w1)
+chk(p["mode"] == "incremental" and "sec1" in p["tests"] and "tests/test_a.py" in p["tests"] and "features/a.md" in p["features"], "规则 + 同名/引用 → 增量：%s" % json.dumps(p, ensure_ascii=False))
+chk(p["changed_files"] == ["src/a.py"], "改动文件以 git diff 为准")
+edit(w1, "_tmp/evidence/impact.json", json.dumps({"changed_files": [], "most_likely_to_break": ["a 的返回值"], "extra_tests": ["sec3"], "extra_features": ["features/x.md"],
+                                                   "tests": [], "rules": [], "mode": "full", "core_full_paths": []}))
+p = plan(w1)
+chk(p["mode"] == "incremental" and "sec1" in p["tests"] and "sec3" in p["tests"] and p["most_likely_to_break"] == ["a 的返回值"] and "features/x.md" in p["features"],
+    "作者只能加面，减不掉底线：%s" % json.dumps(p, ensure_ascii=False))
+edit(w1, "_tmp/evidence/impact.json", "{坏 json")
+p = plan(w1)
+chk(p["mode"] == "incremental" and "sec1" in p["tests"] and "sec3" not in p["tests"], "作者的评估坏了静默忽略，回到底线")
+edit(w1, "_tmp/evidence/impact.json", json.dumps({"extra_tests": "sec3", "most_likely_to_break": [1]}))
+p = plan(w1)
+chk(p["tests"] == ["sec1", "tests/test_a.py"] and p["most_likely_to_break"] == [], "形状不对的当没写")
+os.remove(os.path.join(w1, "_tmp", "evidence", "impact.json"))
+# 2. 没配映射：只按推导；推不出测试就全量
+os.rename(os.path.join(R, ".factory", "impact.json"), os.path.join(R, ".factory", "impact.json.off"))
+p = plan(w1)
+chk(p["mode"] == "incremental" and p["tests"] == ["tests/test_a.py"], "没配映射只按推导：%s" % json.dumps(p, ensure_ascii=False))
+p = plan(wt("incb", lambda p: edit(p, "src/b.py", "def b(): return 4\n")))
+chk(p["mode"] == "full" and "推不出必测的节" in p["reason"], "推不出确定性测试 → 全量")
+chk(impact.runner_for(R, w1, {"mode": "incremental", "tests": ["sec1", "sec2"]}) == ("bash scripts/selfcheck.sh --only {tests}", ["sec1", "sec2"]), "没配 incremental_cmd、节名都真有 → 内置逐节跑")
+chk(impact.runner_for(R, w1, {"mode": "incremental", "tests": ["sec1", "nope"]})[0] == "" and impact.runner_for(R, w1, {"mode": "incremental", "tests": ["tests/test_a.py"]})[0] == "",
+    "节名不是 scripts/selfcheck 里真有的节、又没配命令 → 跑不了，泵照旧全量")
+os.rename(os.path.join(R, ".factory", "impact.json.off"), os.path.join(R, ".factory", "impact.json"))
+# 3. 核心文件、核心目录、跨平台文件 → 全量
+chk("核心公共文件" in plan(wt("inccore", lambda p: edit(p, "src/core.py", "y\n")))["reason"], "改了核心公共文件 → 全量")
+chk(plan(wt("incdrv", lambda p: edit(p, "src/drv/x/y.sh", "z\n")))["mode"] == "full", "核心目录 ** 下的文件 → 全量")
+pw = plan(wt("incwin", lambda p: edit(p, "src/win.py", "z\n")))
+chk(pw["mode"] == "full" and pw["cross_platform"] is True, "改了跨平台文件 → 全量、cross_platform 为真")
+# 4. 超 12 个文件、FAC_INCR_CI=off、要求全量、映射坏了、取不到改动 → 全量
+chk("超过 max_incremental_files" in plan(wt("incmany", lambda p: [edit(p, "src/f%02d.py" % i, "x\n") for i in range(13)]))["reason"], "改了 13 个文件 → 全量")
+os.environ["FAC_INCR_CI"] = "off"
+chk("FAC_INCR_CI=off" in plan(w1)["reason"], "FAC_INCR_CI=off → 全量")
+os.environ.pop("FAC_INCR_CI")
+chk(plan(w1, force_full=True)["reason"].startswith("要求全量"), "要求全量")
+chk("取不到改动文件" in plan(w1, base="origin/nope")["reason"], "git diff 跑不了 → 全量")
+w(".factory/impact.json", "{坏")
+chk("映射坏了" in plan(w1)["reason"], "映射文件坏了不能当没配 → 全量")
+cfg()
+# 5. 漏检和熔断：一件漏检不跳；最近 20 件里漏 2 件（不相连）跳；连着 2 件跳；人工恢复后重新数
+bp = impact.breaker_path(R)
+def rec(sha, **kw):
+    e = {"job": "j-" + sha, "sha": sha, "mode": "incremental", "ran_tests": ["sec1"], "wall_s": 1, "result": "PASS", "escaped_at_full": False}
+    e.update(kw); impact.record_metric(R, e)
+def rows(): return [json.loads(l) for l in open(impact.metrics_path(R), encoding="utf-8") if l.strip().startswith("{")]
+for i in range(20): rec("s%02d" % i)
+b = impact.breaker_status(R)
+chk(b["tripped"] is False and b["window"] == 20 and not os.path.exists(bp), "20 件没漏检不跳：%s" % b)
+chk(impact.record_full_outcome(R, "s03", [], ["src/a.py"]) == [] and impact.record_full_outcome(R, "no-inc", ["sec2"], ["x"]) == [], "全量没有失败节、或这个提交没增量放过，不算漏检")
+sug = impact.record_full_outcome(R, "s03", ["sec2", "sec3"], ["src/a.py", "src/b.py"])
+chk(sug == [{"paths": ["src/a.py"], "tests": ["sec2", "sec3"]}, {"paths": ["src/b.py"], "tests": ["sec2", "sec3"]}], "漏检建议是 路径→失败节：%s" % sug)
+chk(any(r.get("escaped_at_full") and r.get("sha") == "s03" for r in rows()), "账上记了 escaped_at_full: true")
+b = impact.breaker_status(R)
+chk(b["tripped"] is False and b["escaped"] == 1, "一件漏检不跳：%s" % b)
+for i in range(20, 32): rec("s%02d" % i)
+chk(impact.breaker_status(R)["escaped"] == 0, "漏检的提交出了最近 20 件就不再数")
+impact.record_full_outcome(R, "s20", ["sec2"], ["x"]); rec("s40"); impact.record_full_outcome(R, "s30", ["sec2"], ["x"])
+b = impact.breaker_status(R)
+chk(b["tripped"] is True and b["escaped"] == 2 and "超过 5%" in b["reason"] and "连着" not in b["reason"] and os.path.isfile(bp), "最近 20 件里漏 2 件（不相连）→ 跳：%s" % b)
+chk("增量熔断" in plan(w1)["reason"], "熔断跳着 → 全量")
+chk(impact.reset_breaker(R)["tripped"] is False, "人工恢复：写下 tripped=false")
+chk(impact.breaker_status(R)["tripped"] is False and impact.breaker_status(R)["window"] == 0, "人工恢复：松开、重新数：%s" % impact.breaker_status(R))
+chk(plan(w1)["mode"] == "incremental", "人工恢复：又能走增量：%s" % plan(w1)["reason"])
+rec("n1"); impact.record_full_outcome(R, "n1", ["sec2"], ["x"]); rec("n2"); impact.record_full_outcome(R, "n2", ["sec2"], ["x"])
+b = impact.breaker_status(R)
+chk(b["tripped"] is True and "连着 2 件" in b["reason"] and b["window"] == 2, "连着 2 件漏检 → 跳（恢复以前的不算）：%s" % b)
+open(impact.metrics_path(R), "a").write('{"写到一半\n不是 json\n')
+chk(len(impact.read_metrics(R)) >= 40, "账里有坏行、半行不崩")
+# 6. 命令行和作者评估骨架
+def cli(*a):
+    p = subprocess.run([sys.executable, os.path.join(H, "scripts", "impact.py")] + list(a), capture_output=True, text=True)
+    return p.returncode, p.stdout
+rc, out = cli("breaker-status", "--root", R)
+chk(rc == 0 and json.loads(out)["tripped"] is True, "breaker-status 打得出熔断原因")
+rc, out = cli("plan", "--root", R, "--wt", w1)
+chk(rc == 0 and json.loads(out)["mode"] == "full", "plan：熔断时是全量")
+rc, out = cli("breaker-reset", "--root", R)
+chk(rc == 0 and json.loads(out)["tripped"] is False, "breaker-reset")
+rc, out = cli("record-full", "--sha", "n1", "--failed", "sec2", "--changed", "src/a.py", "--root", R)
+chk(rc == 0 and json.loads(out) and impact.breaker_status(R)["tripped"] is False, "record-full：恢复以后的老漏检不再把熔断器跳起来")
+rc, out = cli("emit-author", "--root", R, "--wt", w1)
+a = open(os.path.join(w1, "_tmp", "evidence", "impact.json"), encoding="utf-8").read()
+chk(rc == 0 and a.count("\n") <= 20 and '"src/a.py"' in a and "extra_tests" in a, "emit-author：改动文件由脚本填，不超过 20 行")
+os.remove(os.path.join(w1, "_tmp", "evidence", "impact.json"))
+print("incr-ab ok")
+PYINC
+r=$?; [ $r = 0 ] || cat "$T/incr-a.out"; ok "影响面清单：规则∪推导∪作者、作者减不掉底线；核心/跨平台/超 12 文件/开关/要求全量/映射坏了/取不到改动/熔断跳着一律全量；漏检记账、窗口内 2 件或连着 2 件跳熔断、恢复后重新数；命令行和作者评估骨架" $r
+cat > "$T/incrbin/gh" <<'GHX'
+#!/usr/bin/env bash
+echo "$*" >> "$INC_GHLOG"
+case "$*" in
+  "run list --branch "*) case "${INC_GH_MODE:-wait}" in green) echo "101 completed success";; red) echo "101 completed failure";; *) echo "101 in_progress ";; esac;;
+  "run view "*"--json jobs"*) echo "check failure ran";;
+  "run view "*"--log-failed") echo "##[error] assertion failed";;
+esac
+exit 0
+GHX
+chmod +x "$T/incrbin/gh"
+: > "$IR/ran.log"; : > "$IR/gh.log"
+incrci() { rm -f "$IR/r/_tmp/factory/$1-ci/ci.json"; ( export PATH="$T/incrbin:$PATH" INC_GH_MODE="${2:-wait}" INC_RAN="$IR/ran.log" INC_GHLOG="$IR/gh.log" FAC_CI_POLL_S=0.05 FAC_CI_WAIT_S=3 FAC_CI_TRIGGER_S=0.3 FAC_INCR_TIMEOUT_S=60 ${3:+FAC_INCR_CI=$3}; python3 "$H/scripts/pump.py" --ci "$IR/r" "$1" --root "$IR/r" > "$IR/$1.out" 2>&1 ); }
+mkwt() { git -C "$IR/r" worktree add -q -b "factory/$1" "$IR/r/_tmp/wt-$1" origin/main 2>/dev/null; echo y >> "$IR/r/_tmp/wt-$1/src/c.py"; git -C "$IR/r/_tmp/wt-$1" commit -qam "$1"; }   # 泵认的作者工作树：<项目根>/_tmp/wt-<活名>
+cires() { python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["status"], "|", r.get("why", ""), "|", r.get("notes", ""))' "$IR/r/_tmp/factory/$1-ci/out-ci/result.json" 2>&1; }
+# 7. 泵的 CI 那道走增量：只跑受影响的节，在全新检出里跑，跑完删检出，不碰 GitHub，记指标账；作者加的节没过就 FAIL 并说出哪一节
+mkwt ci1; incrci ci1; a=$?; c1="$(cires ci1)"
+[ $a = 0 ] && [ "$(wc -l < "$IR/ran.log" | tr -d ' ')" = 1 ] && has "$(cat "$IR/ran.log")" 'wt-cicheck-ci1 --only sec1' && [ ! -s "$IR/gh.log" ] && [ ! -d "$IR/r/_tmp/wt-cicheck-ci1" ] && ! git -C "$IR/r" worktree list | grep -q cicheck && has "$c1" 'PASS | 增量 CI 过：sec1，用时' && has "$c1" '秒 |'; b=$?
+m1="$(python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); print(r["mode"], r["result"], r["ran_tests"], r["sha"] == sys.argv[2])' "$IR/r/_tmp/factory/metrics-incremental.jsonl" "$(git -C "$IR/r/_tmp/wt-ci1" rev-parse HEAD)")"
+[ "$m1" = "incremental PASS ['sec1'] True" ]; d=$?
+mkwt ci2; mkdir -p "$IR/r/_tmp/wt-ci2/_tmp/evidence"; printf '{"most_likely_to_break": ["c 的返回值"], "extra_tests": ["sec2"], "extra_features": []}\n' > "$IR/r/_tmp/wt-ci2/_tmp/evidence/impact.json"; : > "$IR/ran.log"
+incrci ci2; e=$?; c2="$(cires ci2)"
+c2f="$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["findings"][0]["what"])' "$IR/r/_tmp/factory/ci2-ci/out-ci/result.json")"
+[ $e = 0 ] && [ "$(wc -l < "$IR/ran.log" | tr -d ' ')" = 2 ] && has "$c2" 'FAIL | 增量 CI 没过：sec2 |' && has "$c2f" '断言坏了：sec2' && [ ! -d "$IR/r/_tmp/wt-cicheck-ci2" ]; f=$?
+r=0; [ $a$b$d$e$f = 00000 ] || { r=1; echo "--9-7 a=$a b=$b d=$d e=$e f=$f c1=$c1 m1=$m1 c2=$c2"; cat "$IR/ci1.out" "$IR/ci2.out" 2>/dev/null | head -20; }
+ok "泵的 CI 那道走单件增量：只跑受影响的节（sec1）、在全新检出里跑、跑完删检出、不碰 GitHub、记指标账；作者加的节没过就 FAIL 并说出哪一节（${a}${b}${d}${e}${f}）" $r
+# 8. 另一道已判没过：CI 早停，不等、不重跑；没有另一道判没过时照旧（红了先重跑一次再报没过）
+mkwt ci3; mkdir -p "$IR/r/.factory/pump"; printf '%s\n' '{"checks": {"ci3": {"planned": 1, "steps": {"审查": {"status": "FAIL", "block": false}, "CI": {"job": "ci3-ci", "status": ""}}}}}' > "$IR/r/.factory/pump/state.json"
+t0i=$(date +%s); incrci ci3 wait off; g=$?; t1i=$(date +%s); c3="$(cires ci3)"
+[ $g = 0 ] && [ $((t1i-t0i)) -lt 3 ] && has "$c3" 'SKIP | 另一道已判失败，跳过冗余 CI 重跑：审查已经没过' && ! grep -q 'run rerun' "$IR/gh.log" && [ -z "$(git --git-dir="$IR/o.git" branch --list 'ci/*')" ]; h=$?
+: > "$IR/gh.log"; rm -f "$IR/r/.factory/pump/state.json"; incrci ci3 red off; i=$?; c4="$(cires ci3)"
+[ $i = 0 ] && has "$c4" 'FAIL | CI 没过' && [ "$(grep -c '^run rerun ' "$IR/gh.log")" = 1 ]; j=$?
+: > "$IR/gh.log"; printf '%s\n' '{"checks": {"ci3": {"planned": 1, "steps": {"验收": {"status": "PASS"}, "审查": {"status": "FAIL", "block": true}, "CI": {"job": "ci3-ci", "status": ""}}}}}' > "$IR/r/.factory/pump/state.json"
+incrci ci3 red off; k=$?; c5="$(cires ci3)"
+[ $k = 0 ] && has "$c5" 'SKIP | 另一道已判失败，跳过冗余 CI 重跑' && ! grep -q 'run rerun' "$IR/gh.log"; l=$?
+r=0; [ $g$h$i$j$k$l = 000000 ] || { r=1; echo "--9-8 g=$g h=$h i=$i j=$j k=$k l=$l c3=$c3 c4=$c4 c5=$c5"; head -5 "$IR/gh.log"; }
+ok "早停：另一道已判没过，CI 不等（${t1i}−${t0i} 秒内退）、红了也不重跑；没有另一道判没过时照旧红了先重跑一次再报没过（${g}${h}${i}${j}${k}${l}）" $r
+rm -f "$IR/r/.factory/pump/state.json"
+python3 - "$H" "$IR" "$T/incrbin" > "$T/incr-d.out" 2>&1 <<'PYINCD'
+import json, os, subprocess, sys, time
+H, IR, BIN = sys.argv[1:4]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import impact, pump, wakes
+R = os.path.join(IR, "r")
+def sh(*a, cwd=R):
+    p = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True)
+    assert p.returncode == 0, (a, p.stderr)
+    return p.stdout
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+def wt(name):
+    p = os.path.join(R, "_tmp", "wt-" + name)
+    sh("git", "worktree", "add", "-q", "-b", "factory/" + name, p, "origin/main")
+    open(os.path.join(p, "src", "c.py"), "a").write("y\n"); sh("git", "commit", "-qam", name, cwd=p)
+    return p
+def ci(name, mode, incr=None):
+    env = dict(os.environ, PATH=BIN + os.pathsep + os.environ["PATH"], INC_GH_MODE=mode, INC_RAN=os.path.join(IR, "ran.log"), INC_GHLOG=os.path.join(IR, "gh.log"),
+               FAC_CI_POLL_S="0.05", FAC_CI_WAIT_S="3", FAC_CI_TRIGGER_S="0.3", PYTHONUNBUFFERED="1")
+    if incr is not None:
+        env["FAC_INCR_CI"] = incr
+    fd = os.path.join(R, "_tmp", "factory", name + "-ci")
+    try: os.remove(os.path.join(fd, "ci.json"))
+    except OSError: pass
+    p = subprocess.run([sys.executable, os.path.join(H, "scripts", "pump.py"), "--ci", R, name, "--root", R], env=env, capture_output=True, text=True, timeout=60)
+    return p.returncode, json.load(open(os.path.join(fd, "out-ci", "result.json"), encoding="utf-8"))
+def last(): return json.loads(open(impact.metrics_path(R), encoding="utf-8").read().strip().splitlines()[-1])
+# 9. 全量抓到增量放过的失败：记漏检、给出要补的映射；两件就跳熔断，泵收的时候叫醒主控
+for name in ("ci4", "ci5"):
+    p = wt(name)
+    rc, res = ci(name, "wait", incr=None)
+    chk(rc == 0 and res["status"] == "PASS" and last()["mode"] == "incremental" and last()["result"] == "PASS", "%s 先走增量放过：%s %s" % (name, rc, res.get("why")))
+rc, res = ci("ci4", "red", incr="off")
+chk(rc == 0 and res["status"] == "FAIL" and res.get("incr", {}).get("escaped_at_full") is True and res["incr"]["suggestions"] == [{"paths": ["src/c.py"], "tests": ["check"]}] and res["incr"]["breaker"]["tripped"] is False,
+    "全量抓到这个提交的失败：记漏检、给出 路径→失败节，一件不跳：%s" % json.dumps(res.get("incr"), ensure_ascii=False))
+chk(any(r.get("sha") == json.loads(open(os.path.join(R, "_tmp", "factory", "ci4-ci", "ci.json")).read())["sha"] and r.get("escaped_at_full") for r in impact.read_metrics(R)), "指标账上有 escaped_at_full: true")
+rc, res = ci("ci5", "red", incr="off")
+br = res.get("incr", {}).get("breaker") or {}
+chk(rc == 0 and res["status"] == "FAIL" and br.get("tripped") is True and "增量熔断已跳" in res["why"], "第二件漏检：熔断跳了，结果表里说得明白：%s" % res.get("why"))
+st = pump.load_state(R)
+sha5 = json.loads(open(os.path.join(R, "_tmp", "factory", "ci5-ci", "ci.json")).read())["sha"]
+st["checks"] = {"ci5": {"planned": 5.0, "steps": {"审查": {"status": "PASS"}, "CI": {"job": "ci5-ci", "status": "", "tries": 0}}}}
+st["inflight"] = {"ci5-ci": {"thing": "ci5", "planned": 5.0}}
+try:
+    pump.finalize_ci(R, st, "ci5-ci", st["inflight"]["ci5-ci"], step_mode=True)
+except pump.Wake:
+    pass
+ev = open(wakes.events_path(R), encoding="utf-8").read() if os.path.isfile(wakes.events_path(R)) else ""
+chk("增量熔断" in ev and st["checks"]["ci5"]["steps"]["CI"]["status"] == "FAIL", "泵收的时候写一条“增量熔断”叫醒主控：%s" % ev[:200])
+chk(impact.compute_plan(R, os.path.join(R, "_tmp", "wt-ci5"))["mode"] == "full", "熔断以后这个项目的单件 CI 一律全量")
+impact.reset_breaker(R)
+# 10. 泵收 CI：另一道判了没过就不起 CI；CI 没跑成也不重试；工厂写的 SKIP 是结论；上一张检查表起的结果不记到这一张
+def write(name, status, why, source="factory"):
+    pump.ci_write(os.path.join(R, "_tmp", "factory", name + "-ci", "out-ci"), name + "-ci", "r", "abc", status, why, "", [], 0)
+st = {"inflight": {}, "checks": {"ci6": {"planned": 6.0, "steps": {"审查": {"status": "FAIL"}, "CI": {"job": "ci6-ci", "status": "", "tries": 0}}}}}
+try: pump.launch_ci(R, st)   # 这件只有审查一道、已经没过：排完就出结论，老泵抛 Wake 叫人（泵的顶层接）
+except pump.Wake: pass
+chk(st["checks"]["ci6"]["steps"]["CI"]["status"] == "SKIP" and "另一道已判失败，跳过冗余 CI" in st["checks"]["ci6"]["steps"]["CI"]["why"] and not st["inflight"], "另一道判了没过：不起 CI")
+write("ci6", "ENV", "临时检查分支推不上去")
+st = {"inflight": {"ci6-ci": {"thing": "ci6", "planned": 6.0}}, "checks": {"ci6": {"planned": 6.0, "steps": {"审查": {"status": "FAIL"}, "CI": {"job": "ci6-ci", "status": "", "tries": 0}}}}}
+try: pump.finalize_ci(R, st, "ci6-ci", st["inflight"]["ci6-ci"])
+except pump.Wake: pass
+chk(st["checks"]["ci6"]["steps"]["CI"]["status"] == "SKIP" and st["checks"]["ci6"]["steps"]["CI"]["tries"] == 0, "CI 没跑成、另一道已判没过：不重试")
+write("ci7", "SKIP", "另一道已判失败，跳过冗余 CI 重跑")
+st = {"inflight": {"ci7-ci": {"thing": "ci7", "planned": 7.0}}, "checks": {"ci7": {"planned": 7.0, "steps": {"CI": {"job": "ci7-ci", "status": "", "tries": 0}}}}}
+try: pump.finalize_ci(R, st, "ci7-ci", st["inflight"]["ci7-ci"])
+except pump.Wake: pass
+chk(st["checks"]["ci7"]["steps"]["CI"]["status"] == "SKIP" and st["checks"]["ci7"]["steps"]["CI"]["tries"] == 0, "工厂写的 SKIP 是结论，不当没跑成去重跑")
+write("ci8", "PASS", "CI 过了")
+st = {"inflight": {"ci8-ci": {"thing": "ci8", "planned": 8.0}}, "checks": {"ci8": {"planned": 9.0, "steps": {"CI": {"job": "ci8-ci", "status": "", "tries": 0}}}}}
+try: pump.finalize_ci(R, st, "ci8-ci", st["inflight"]["ci8-ci"])
+except pump.Wake: pass
+chk(st["checks"]["ci8"]["steps"]["CI"]["status"] == "" and st["checks"]["ci8"]["steps"]["CI"]["tries"] == 0, "上一张检查表起的 CI 结果不记到这一张")
+write("ci8", "ENV", "推不上去")
+st = {"inflight": {"ci8-ci": {"thing": "ci8", "planned": 9.0}}, "checks": {"ci8": {"planned": 9.0, "steps": {"CI": {"job": "ci8-ci", "status": "", "tries": 0}}}}}
+try: pump.finalize_ci(R, st, "ci8-ci", st["inflight"]["ci8-ci"])
+except pump.Wake: pass
+chk(st["checks"]["ci8"]["steps"]["CI"]["tries"] == 1 and st["checks"]["ci8"]["steps"]["CI"]["status"] == "", "没有另一道判没过：没跑成照旧自动重跑")
+print("incr-d ok")
+PYINCD
+r=$?; [ $r = 0 ] || cat "$T/incr-d.out"; ok "全量抓到增量放过的失败：记漏检、给出要补的映射；两件就跳熔断，泵收的时候叫醒主控；另一道判了没过就不起 CI、没跑成也不重试；工厂写的 SKIP 是结论；上一张检查表起的结果不记到这一张" $r
+# 11. 本仓的映射 .factory/impact.json：JSON 合法，字段齐，映射的节名都是 scripts/selfcheck/ 里真有的节
+python3 - "$H" > "$T/incr-e.out" 2>&1 <<'PYINCE'
+import json, os, sys
+H = sys.argv[1]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import impact
+cfg, err = impact.load_config(H)
+assert not err, err
+for k in ("core_full_paths", "cross_platform_paths", "max_incremental_files", "rules", "incremental_cmd"):
+    assert k in cfg, "缺 " + k
+secs = impact.sections(H)
+bad = sorted({t for r in cfg["rules"] for t in r.get("tests", []) if t not in secs})
+assert secs and not bad, "映射到了不存在的节：%s（有 %d 个节）" % (bad, len(secs))
+assert cfg["max_incremental_files"] == 12 and "scripts/fac" in cfg["core_full_paths"] and "scripts/pump.py" in cfg["core_full_paths"] and ".github/**" in cfg["core_full_paths"], "核心名单缺了该有的"
+assert "{tests}" in cfg["incremental_cmd"] and "selfcheck.sh --only" in cfg["incremental_cmd"], cfg["incremental_cmd"]
+miss = sorted(p for p in sum([r["paths"] for r in cfg["rules"]], []) if not os.path.exists(os.path.join(H, p)))
+assert not miss, "规则指向不存在的文件：" + "、".join(miss)
+print("incr-e ok")
+PYINCE
+r=$?; [ $r = 0 ] || cat "$T/incr-e.out"; ok "本仓映射 .factory/impact.json：合法、字段齐，映射的节名都是真有的节，规则指向的文件都在" $r
