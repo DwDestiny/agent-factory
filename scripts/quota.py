@@ -1046,11 +1046,11 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     blockfams = set(notfams) | authfams
     cand = [g for g in all_names if places.family(g) not in blockfams and g not in blockfams]
     eff_authfams = set(authfams)
-    if not cand and len(blockfams) == 1 and not no_single_fallback:
+    if not cand and authfams and not notfams and not no_single_fallback:
         fams = {places.family(g) for g in all_names}
         if len(fams) == 1:
             cand = list(all_names)
-            eff_authfams = set()   # 只装这一家、还是作者那家：照旧同家，不报“不能验自己的”
+            eff_authfams = set()   # 只启用这一家、分支作者组（含历轮别家作者）盖住了它：照旧同家新会话，不报“不能验自己的”
     ohost = _origin_host(root)
     avoid_vals = [p for p in os.environ.get("FAC_AVOID", "").split() if _host_matches(p, ohost)]
     avoid_entries = [p.rsplit("@", 1)[0] for p in avoid_vals]

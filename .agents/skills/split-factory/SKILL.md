@@ -27,3 +27,5 @@ description: agent-factory 项目拆活要点；写任务书、拆活前必看
 - 陷阱：沙箱命令参数解析凭印象分类，与真实 `git -h` 不符。
   - 反例：把 `git checkout -l/-t` 当带值选项导致 `-lf`/`-tf` 绕过拦截。
   - 正例：先在真 `git` 核对 `-h` 选项表，再在 `gates_hard.sh` 用真 git 仓库做正反样本。
+- 陷阱：在 `.factory/versions.md` 或文档里提前用反引号写未实现的 `fac <子命令>`，触发 `text.sh` 误红。
+  - 正例：规划中尚未落地的子命令改写「某子命令（xxx）」，落代码后再写反引号。
