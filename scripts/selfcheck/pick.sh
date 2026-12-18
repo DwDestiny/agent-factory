@@ -1148,4 +1148,4 @@ r2 = quota.select_engine(".", "验收", nots=["enga"], authors=["enga", "otherfa
 print("ok1", r1["engine"], "ok2", r2["engine"])
 PYSF
 )"
-[ "$sf14" = "ok1 enga ok2 " ]; ok "单家族启用且分支含多轮别家作者时仍允许同家新会话审验，故障排除仍拦（$sf14）" $?
+[ "$sf14" = "ok1 enga ok2 " ]; ok "单家族启用且分支含多轮别家作者时仍允许同家新会话审验，故障排除仍拦（${sf14}）" $?
