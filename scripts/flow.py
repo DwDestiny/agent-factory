@@ -564,9 +564,12 @@ def _scan_dag_default(root):
         except OSError:
             names = []
         for n in names:
-            b = os.path.join(qdir, n, "brief.md")
+            full = os.path.join(qdir, n)
+            b = os.path.join(full, "brief.md")
             if os.path.isfile(b):
                 out.append((n, b))
+            elif os.path.isfile(full) and n.endswith(".md"):
+                out.append((n[:-3], full))
     inflight = {}
     stpath = os.path.join(root, ".factory", "pump", "state.json")
     try:
@@ -691,7 +694,9 @@ def _find_hotspots(jobs):
     for label, names_set in acc.items():
         if len(names_set) < 2:
             continue
-        out.append({"file": label, "pattern": label, "count": len(names_set), "jobs": sorted(names_set)})
+        job_names = sorted(names_set)
+        out.append({"file": label, "pattern": label, "path": label, "count": len(job_names),
+                    "jobs": job_names, "tasks": list(job_names)})
     out.sort(key=lambda x: (-x["count"], x["file"]))
     return out
 
@@ -807,7 +812,8 @@ def _build_suggestions(jobs, hotspots, base):
             label, fw, fmin, tw, tmin, pct, smin)
         out.append({"file": label, "pattern": label, "hotspot": label,
                     "from_waves": fw, "to_waves": tw, "from_min": fmin, "to_min": tmin,
-                    "saved_min": smin, "pct": pct, "speedup_pct": pct, "text": text})
+                    "saved_min": smin, "saved_minutes": smin, "pct": pct, "percent": pct,
+                    "speedup_pct": pct, "text": text})
     return out
 
 
