@@ -147,6 +147,49 @@ ok "派验收前清掉验收工作树的 _tmp/evidence，上一轮的不混进�
 rm -rf _tmp/wt-ce; git branch -qD factory/ce 2>/dev/null || :
 # 没带这一轮令牌的 verdict 不算：带别的轮的令牌、没带令牌，都记 INCONCLUSIVE 并说为什么（负向核对：拿掉 accept 里查令牌那一段，前两条仍判 VERIFIED，红）
 FAKE_NOTOK=1 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌'; q=$?; FAKE_NOTOK=none acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ]; ok "verdict 带别的轮的令牌、没带令牌：不算这一轮的，记 INCONCLUSIVE（${p}、${r}）" $?
+# #78 宽松轮次令牌：没有“轮次：”字段、单独一整行就是本轮令牌（去掉首尾空白与 Markdown * / # / 反引号）也认；单独一整行是别的轮令牌照旧拒收。
+# （负向核对：vtok 只看“轮次：”字段，第一条红；把任意整行都当令牌，第二条红）
+cat > "$EN/engtok" <<'ETOK'
+#!/usr/bin/env bash
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
+mkdir -p "$1/_tmp/evidence"
+{
+  printf 'VERIFIED\n'
+  case "${FAKE_TOKEN_LINE:-plain}" in
+    plain) printf '%s\n' "$tok" ;;
+    markdown) printf '**`%s`**\n' "$tok" ;;
+    wrong) printf 'r0-别的轮\n' ;;
+    empty) : ;;
+  esac
+  printf '体检：0\n'
+} > "$1/_tmp/evidence/verdict"
+echo 截图 > "$1/_tmp/evidence/1.txt"; cp "$2" "$3/got.md"; echo 0 > "$3/rc"
+ETOK
+chmod +x "$EN/engtok"
+acctok() { prem; FAKE_TOKEN_LINE="$1" bash "$F" accept a1 engtok "$X" 60 > "$T/o" 2>&1; }
+acctok plain; a=$?; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '验收 a1：VERIFIED'; q=$?
+acctok markdown; b=$?; p2="$(cut -f6 _tmp/factory/a1/accept.tsv)"
+acctok wrong; c=$?; p3="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没带这一轮的令牌' && has "$(cat "$T/o")" 'r0-别的轮'; r2=$?
+acctok empty; d=$?; p4="$(cut -f6 _tmp/factory/a1/accept.tsv)"
+[ "$a" = 0 ] && [ "$p" = VERIFIED ] && [ "$q" = 0 ] && [ "$b" = 0 ] && [ "$p2" = VERIFIED ] && [ "$c" = 1 ] && [ "$p3" = INCONCLUSIVE ] && [ "$r2" = 0 ] && [ "$d" = 1 ] && [ "$p4" = INCONCLUSIVE ]
+ok "#78 verdict 单独整行本轮令牌（纯令牌或 Markdown 包着）放行；单独整行他轮令牌、缺令牌仍拒收记 INCONCLUSIVE（${p}/${p2}/${p3}/${p4}）" $?
+ftok="$(python3 - "$H" <<'PYFT'
+import os, sys, tempfile
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import fulltest
+dims = "能通：过\n能用：过\n好用：过\n好看：过\n体检：0\n"
+def check(body):
+    d = tempfile.mkdtemp(prefix="ftok-")
+    open(os.path.join(d, "1.txt"), "w").write("证据\n")
+    open(os.path.join(d, "verdict"), "w").write(body)
+    return fulltest.check_verdict(d, "r9-a1b2c3d4", require_account=False)
+a = check("VERIFIED\n**`r9-a1b2c3d4`**\n" + dims)
+b = check("VERIFIED\nr0-别的轮\n" + dims)
+c = check("VERIFIED\n轮次：r9-a1b2c3d4\n" + dims)
+print("fulltest_ok=%d" % (1 if a["verdict"] == "VERIFIED" and a["token_ok"] and b["verdict"] == "INCONCLUSIVE" and not b["token_ok"] and c["verdict"] == "VERIFIED" and c["token_ok"] and "r0-别的轮" in b["why"] else 0))
+PYFT
+)"; has "$ftok" 'fulltest_ok=1'
+ok "#78 fulltest.py 同步认单独整行本轮令牌（含 Markdown），他轮令牌拒收并记 INCONCLUSIVE $ftok" $?
 # VERIFIED 还要体检退出码是 0：不是 0、没写都降成 INCONCLUSIVE；NOT_VERIFIED 写了非 0 照收（负向核对：拿掉查体检那一段，前两条仍判 VERIFIED，红）
 FAKE_CHECK=2 acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '体检退出码是 2，不是 0'; q=$?; FAKE_CHECK=none acc VERIFIED enga; r="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '没写体检的退出码'; s2=$?
 FAKE_CHECK=1 acc NOT_VERIFIED enga; t="$(cut -f6 _tmp/factory/a1/accept.tsv)"; [ "$p" = INCONCLUSIVE ] && [ "$q" = 0 ] && [ "$r" = INCONCLUSIVE ] && [ "$s2" = 0 ] && [ "$t" = NOT_VERIFIED ]; ok "VERIFIED 但体检退出码不是 0、没写：降成 INCONCLUSIVE；NOT_VERIFIED 不降（${p}、${r}、${t}）" $?
@@ -313,3 +356,98 @@ has "$(cat "$T/o")" 转去发版前 && ! has "$(cat "$T/o")" 已解除 && ! has 
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "“没做到 挂到发版前”说“转去发版前”，日志照实写；已经是发版前条件时仍欠着、不报已解除" $?
 rm -f _tmp/factory/holds/factory-hdef.release
 for x in hd hw ht hz hdef; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; rm -f _tmp/factory/holds/factory-hz; true
+# #76 fac stop：本机活的整棵进程树停掉、租约安全释放、stopped_by_user 落盘（含原因和时间戳，非 envfail）；未找到提示且幂等退 0；非法活名拒绝
+mkdir -p _tmp/factory/stoptest
+printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/stoptest/brief.md
+FAKE_SLEEP=30 bash "$F" run engb stoptest "$X" 60 调研 > "$T/stop-run.out" 2>&1 &
+stop_rp=$!
+stop_rf=""; stop_lf=""
+i=0; while [ "$i" -lt 100 ]; do
+  stop_rf="$(ls -d _tmp/factory/running/stoptest-* 2>/dev/null | head -1)"
+  stop_lf="$(ls "$HOME/.config/factory/leases"/*__stoptest-engb 2>/dev/null | head -1)"
+  # 等运行登记和租约都落盘（fac run 先写 running 再选场所登记租约）
+  [ -n "$stop_rf" ] && [ -n "$stop_lf" ] && break
+  i=$((i + 1)); sleep 0.1; done
+stop_tok="$(cut -f7 "$stop_rf" 2>/dev/null)"
+stop_pid="$(cut -f1 "$stop_rf" 2>/dev/null)"
+[ -n "$stop_lf" ] && [ -f "$stop_lf" ] && [ -n "$stop_tok" ]
+stop_ready=$?
+stop_out="$(bash "$F" stop stoptest --reason '用户要求停掉' 2>&1)"; stop_rc=$?
+has "$stop_out" '停了本机活：stoptest' && has "$stop_out" '已写标记'
+stop_say=$?
+[ ! -e "$stop_lf" ] && [ ! -e "$stop_rf" ]
+stop_clean=$?
+token_gone "$stop_tok"; stop_gone=$?
+wait "$stop_rp" 2>/dev/null || :
+mkf="_tmp/factory/stoptest/out-engb/stopped_by_user"
+grep -q '用户要求停掉' "$mkf" 2>/dev/null && grep -q '时间：' "$mkf" 2>/dev/null && grep -Eq '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T' "$mkf" 2>/dev/null && grep -q '非 envfail' "$mkf" 2>/dev/null && [ ! -e _tmp/factory/stoptest/out-engb/envfail ]
+stop_mark=$?
+stop_out2="$(bash "$F" stop stoptest 2>&1)"; stop_rc2=$?
+has "$stop_out2" '没有在跑的活：stoptest'
+stop_again=$?
+stop_bad="$(bash "$F" stop '../坏' 2>&1)"; stop_badrc=$?
+stop_bad2="$(bash "$F" stop 'a b' 2>&1)"; stop_bad2rc=$?
+has "$stop_bad" '活名不对' && has "$stop_bad2" '活名不对'
+stop_badsay=$?
+[ "$stop_ready" = 0 ] && [ "$stop_rc" = 0 ] && [ "$stop_say" = 0 ] && [ "$stop_clean" = 0 ] && [ "$stop_gone" = 0 ] && [ "$stop_mark" = 0 ] && [ "$stop_rc2" = 0 ] && [ "$stop_again" = 0 ] && [ "$stop_badrc" = 2 ] && [ "$stop_bad2rc" = 2 ] && [ "$stop_badsay" = 0 ]
+ok "#76 fac stop：本机停整棵进程树（令牌进程清干净）、租约和 running 登记释放、stopped_by_user 写原因+时间戳且非 envfail；没在跑时提示退 0（幂等）；非法活名退 2（准备=${stop_ready} 停=${stop_rc}/${stop_say} 清=${stop_clean}/${stop_gone} 标记=${stop_mark} 幂等=${stop_rc2}/${stop_again} 非法=${stop_badrc}/${stop_bad2rc}/${stop_badsay}）$stop_out" $?
+# 停止失败/测试中途异常时别留本机进程
+kill "$stop_rp" 2>/dev/null || :; wait "$stop_rp" 2>/dev/null || :; true
+
+# stash_old 归档上一轮主动停活标记：新一轮写 out-* 前把 stopped_by_user 挪进 old/，新目录不残留标记
+mkdir -p _tmp/factory/stashjob/out-engb
+printf '旧轮主动停活\n' > _tmp/factory/stashjob/out-engb/stopped_by_user
+printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/stashjob/brief.md
+FAKE_SLEEP=0 bash "$F" run engb stashjob "$X" 60 调研 > "$T/stashrun.out" 2>&1; st_rc=$?
+st_old="$(ls -d _tmp/factory/stashjob/out-engb/old/*/stopped_by_user 2>/dev/null | head -1)"
+[ "$st_rc" = 0 ] && [ -n "$st_old" ] && grep -q '旧轮主动停活' "$st_old" && [ ! -e _tmp/factory/stashjob/out-engb/stopped_by_user ] && [ ! -e _tmp/factory/stashjob/out-engb/envfail ]
+ok "stash_old 归档 stopped_by_user 到旧轮 old/ 目录，新一轮 out-* 不残留主动停活标记（rc=${st_rc} old=${st_old:-无}）" $?
+rm -rf _tmp/factory/stashjob
+
+# 远程停活失败：destroy stop 非 0 或拉回核对失败都必须保留 lease、running 登记与远程目录，非 0 退出并给恢复提示
+rsb="$T/stopremote"; rm -rf "$rsb"; mkdir -p "$rsb/home" "$rsb/bin"
+rsjob() { printf '%s\t%s\t审查\t%s\t%s\t%s\t%s\t\n' 999999999 "$1" "$X" "$2" "$(date +%s)" "tok-$1" > "$3"; }
+rslease() { python3 - "$H" "$1" "$2" "$3" <<'PYRS'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import placing
+job, wt, out = sys.argv[2], sys.argv[3], sys.argv[4]
+root = os.getcwd()
+row = {"kind": "worker", "cpu": 0.5, "mem": 1, "pid": 999999999, "proc_start": "", "ts": time.time(),
+       "remote_pid": "", "job": job, "engine": "zcode", "role": "审查", "project": os.path.basename(root),
+       "root": root, "wt": wt, "tmo": "60", "place": "fh", "place_type": "host", "conn": "fh",
+       "group": "", "out": out}
+os.makedirs(out, exist_ok=True)
+with placing.lease_lock():
+    path = placing.write_lease(row)
+print(path)
+PYRS
+}
+for rsjobname in rstopfail rstoppull; do
+  mkdir -p "$rsb/home/fac/work/$rsjobname" "$rsb/home/fac/out/$rsjobname" _tmp/factory/running
+  printf 'remote keep\n' > "$rsb/home/fac/work/$rsjobname/keep.txt"
+  rsout="$PWD/_tmp/factory/$rsjobname/out-zcode"
+  printf '%s\t%s\t审查\t%s\t%s\t%s\t%s\t\n' 999999999 "$rsjobname" "$X" "$rsout" "$(date +%s)" "tok-$rsjobname" > "_tmp/factory/running/$rsjobname-zcode"
+done
+rlf="$(rslease rstopfail "$X" "$PWD/_tmp/factory/rstopfail/out-zcode")"; rlf_rc=$?
+rout="$(PATH="$T/bin:$PATH" DRIVER_REMOTE_HOME="$rsb/home" bash "$F" stop rstopfail --reason '停远程失败夹具' 2>&1)"; rrc=$?
+[ "$rlf_rc" = 0 ] && [ -n "$rlf" ] && [ -e "$rlf" ] && [ "$rrc" != 0 ] && has "$rout" '停远程进程树失败' && has "$rout" '占用、运行登记和远程目录都已保留' && has "$rout" '重连后重跑 fac stop rstopfail' && grep -q '停远程进程树失败' "$rlf" && [ -e _tmp/factory/running/rstopfail-zcode ] && [ -d "$rsb/home/fac/work/rstopfail" ] && [ -d "$rsb/home/fac/out/rstopfail" ] && [ ! -e _tmp/factory/rstopfail/out-zcode/stopped_by_user ] && [ ! -e _tmp/factory/rstopfail/out-zcode/envfail ]
+ok "远程 stop 失败（destroy stop 非 0）：保留 lease（已标保留）、running 登记与远程目录，非 0 退出并给恢复提示（rc=${rrc}） $rout" $?
+cat > "$rsb/bin/ssh" <<'ESSH'
+#!/bin/sh
+case " $* " in *" -G "*) printf 'controlpath none\n'; exit 0;; esac
+exit 0
+ESSH
+printf '#!/bin/sh\nexit 1\n' > "$rsb/bin/rsync"; chmod +x "$rsb/bin/ssh" "$rsb/bin/rsync"
+rlf2="$(rslease rstoppull "$X" "$PWD/_tmp/factory/rstoppull/out-zcode")"; rlf2_rc=$?
+rout2="$(PATH="$rsb/bin:$T/bin:$PATH" DRIVER_REMOTE_HOME="$rsb/home" bash "$F" stop rstoppull --reason '拉回失败夹具' 2>&1)"; rrc2=$?
+[ "$rlf2_rc" = 0 ] && [ -n "$rlf2" ] && [ -e "$rlf2" ] && [ "$rrc2" != 0 ] && has "$rout2" '拉回核对失败' && has "$rout2" '占用、运行登记和远程目录都已保留' && has "$rout2" '重连后重跑 fac stop rstoppull' && grep -q '拉回核对失败' "$rlf2" && [ -e _tmp/factory/running/rstoppull-zcode ] && [ -d "$rsb/home/fac/work/rstoppull" ] && [ -d "$rsb/home/fac/out/rstoppull" ] && [ ! -e _tmp/factory/rstoppull/out-zcode/stopped_by_user ] && [ ! -e _tmp/factory/rstoppull/out-zcode/envfail ]
+ok "远程 stop 后拉回核对失败：保留 lease（已标保留）、running 登记与远程目录，非 0 退出并给恢复提示（rc=${rrc2}） $rout2" $?
+# 恢复提示优先取“拉回失败：/重派保护：/错误”摘要行，附带的恢复命令整行完整输出不截断（负向核对：退回取末行末尾 300 字符，摘要行和整条恢复命令都丢）
+rw2="$(printf '%s\n' "$rout2" | grep '^提醒：' | tail -1)"
+rec2="$(printf '%s\n' "$rout2" | grep 'env FAC_PLACE_CONN=fh .*remote\.sh pull' | tail -1)"
+[ -n "$rw2" ] && [ -n "$rec2" ] && has "$rw2" '拉回失败：' && has "$rw2" 'FAC_PLACE_CONN=fh' && has "$rw2" 'FAC_JOB=rstoppull' && has "$rw2" 'FAC_RECOVER=1' && has "$rw2" 'remote.sh pull'
+ok "远程 stop 失败提示取“拉回失败：”摘要行并完整带上恢复命令不截断" $?
+shout="$(bash "$F" stop --help 2>&1)"; shrc=$?
+[ "$shrc" = 0 ] && has "$shout" '写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`'
+ok "fac stop --help 主动停说明写明写入 stopped_by_user 标记供调度泵识别、不写 envfail" $?

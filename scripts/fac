@@ -35,7 +35,9 @@ types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
 report) exec python3 "$HERE/report.py" "${@:2}";;   # 一键复盘：scripts/report.py（默认当前项目近 7 天；--all/--project/--days/--period/--ver/--compare/--md/--tz/--json/--root）
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
+stop) exec python3 "$HERE/stop_job.py" --root "$ROOT" "${@:2}";;
 hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
+places) exec python3 "$HERE/places.py" "${@:2}";;
 ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增子命令不用改这里
   udir="$HERE/ui"; usub="${2:-}"
   ui_list() {
@@ -61,7 +63,7 @@ commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同
     if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
     elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
     else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
-help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
+help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\nfac stop <活名> [--reason <说明>] [--json]\n停掉正在跑的本机或远程活：停整棵进程树、尽量拉回 WIP；远程停活与拉回核对都成功才安全释放占用（失败保留占用/running/远程目录并给恢复提示），写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`（主动停不算环境失败，不连累重派计数）；没找到在跑的活给提示并退出 0（幂等）。\n'; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
 [ -n "$ROOT" ] || [ "${1:-}" = fulltest ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"
 # 项目配置闸的绕过只认这一次命令行带来的环境变量：配置文件能改项目行为，不能替用户永久开闸
@@ -539,6 +541,13 @@ verdict() { round_result "$1" | awk -F'\t' '{print $2}'; }
 # vword 取结论；vfield <文件> <字段名：> 取一个字段；vskip 取没走到的功能地图行（“跳过的地图行：”后面一行一条），没有就不输出
 vword() { awk 'NF{gsub(/^[ \t]+|[ \t]+$/,""); print; exit}' "$1" 2>/dev/null; }
 vfield() { sed -n "s/^$2//p" "$1" 2>/dev/null | head -1 | tr -d '\r'; }
+# #78 宽松轮次令牌：有“轮次：<令牌>”照旧认；没有这个字段、但单独一整行去掉首尾空白与 Markdown * / # / 反引号后会等于本轮令牌，也认。
+vtok_norm() { printf '%s' "$1" | tr -d '\r' | LC_ALL=C sed 's/^[[:space:]#*`]*//; s/[[:space:]#*`]*$//'; }
+vtok() { local f="$1" tok="$2" got line; [ -n "$tok" ] || return 1; got="$(vfield "$f" 轮次：)"
+  if [ -n "$got" ]; then [ "$got" = "$tok" ]; return; fi
+  while IFS= read -r line || [ -n "$line" ]; do [ "$(vtok_norm "$line")" = "$tok" ] && return 0; done < "$f"; return 1; }
+vtok_seen() { local f="$1" g line; g="$(vfield "$f" 轮次：)"; [ -n "$g" ] && { printf '%s' "$g"; return 0; }
+  while IFS= read -r line || [ -n "$line" ]; do line="$(vtok_norm "$line")"; case "$line" in r[0-9]*-*) printf '%s' "$line"; return 0;; esac; done < "$f"; return 0; }
 vskip() { LC_ALL=C awk -v p='跳过的地图行：' 'index($0,p)==1{s=1; v=substr($0,length(p)+1); gsub(/^[ \t]+|[ \t]+$/,"",v); if(v!="" && v!="无")print v; next}
   s && /^[ \t]*$/{next} s && /^[ \t]*-/{sub(/^[ \t]*-[ \t]*/,""); print; next} s{s=0}' "$1" 2>/dev/null; }
 # vwords <文件> 列出这份 verdict 里写到的结论词（只认行首的，前面可带“verdict：”“结论：”；说明句里提到的不算，一行一个）：同一份里写了两个词就是结论冲突。vworst <几个词，空格隔开> 挑最差的
@@ -819,8 +828,8 @@ sweep_uncarried() {   # 巡园要读、却带不到远程去的本机台账，�
   [ ! -e "$fd/cost.jsonl" ] || printf '  费用记录 %s\n' "$fd/cost.jsonl"
   [ "$n" = 0 ] || printf '  审查、验收报告，抽样活的任务书和输出目录：_tmp/factory/<活名>/out-*（%s 件活）\n' "$n"
 }
-stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || [ -e "$o/handover.md" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
-  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson usage.json trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json handover.md; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
+stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || [ -e "$o/handover.md" ] || [ -e "$o/stopped_by_user" ] || return 0; d="$o/old/$(date +%m%d-%H%M%S)"; mkdir -p "$d"
+  for f in rc worker-rc stdout.txt stderr.txt notes.md steps cpu_s raw.ndjson usage.json trajectory.json elapsed_s session_id model.txt quota.txt quota-exhausted.txt ratelimit.txt cooldown round envfail engine-fault.txt relay.log load.txt evidence.sync deliver not-sent result.json handover.md stopped_by_user; do [ -e "$o/$f" ] && mv "$o/$f" "$d/"; done; return 0; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -1037,9 +1046,44 @@ scope_health() { local out rc cnt sf; sf="$(scope_file)"; out="$(scope_scan --tr
   cnt="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
   printf '%s\n' "范围清单说法：全仓库 ${cnt} 处；前 5 处（范围只写在 ${sf}；别的文档放链接）：" | safe_text
   printf '%s\n' "$out" | sed -n '1,5s/^/  /p' | safe_text; }
+# 界面改动口径和 pump.py 的 UI_FILE_RE 一致（另含 board_ui.py）：land/accept 的界面硬闸用
+uigate_changed() { local src="$1" range="$2" f
+  while IFS= read -r f; do [ -n "$f" ] || continue
+    printf '%s\n' "$f" | grep -Eiq '(\.(html?|css|scss|less|js|jsx|ts|tsx|vue|svelte)$|(^|/)(ui|pages|templates|static)/|(^|/)board_ui\.py$)' && return 0
+  done < <(git -C "$src" -c core.quotepath=false diff --no-ext-diff --name-only "$range" 2>/dev/null); return 1; }
+uigate_off() { local v d
+  v="$(printf '%s' "${FAC_UI:-}" | tr '[:upper:]' '[:lower:]')"; case "$v" in no|off|false|0) return 0;; esac
+  d="$(printf '%s' "${FAC_UI_DESIGN:-}" | tr '[:upper:]' '[:lower:]')"; case "$d" in off|no|false|0) return 0;; esac; return 1; }
+uigate_mode() { local m="${FAC_UI_TOKEN_GATE:-}"
+  if [ -z "$m" ] && [ -f "$ROOT/.factory/config" ]; then m="$(sed -n 's/^FAC_UI_TOKEN_GATE=//p' "$ROOT/.factory/config" | tail -1 | tr -d '\r\" ')"; fi
+  m="$(printf '%s' "${m:-strict}" | tr '[:upper:]' '[:lower:]')"; case "$m" in warn) printf warn;; *) printf strict;; esac; }
+# land 界面硬闸：有界面改动才跑 tokens（缺省 strict 拦野色值，传 warn 才只告警）并始终跑 freeze（缺设计冻结包由 freeze 报缺项拦截）
+uigate_land() { local key="$1" src="$2" range="$3" target="$src" tmp="" tip mode out rc fz frz_out frz_rc
+  uigate_off && return 0
+  uigate_changed "$src" "$range" || return 0
+  tip="${range##*..}"
+  if [ -n "$tip" ] && git -C "$src" rev-parse -q --verify "$tip^{tree}" >/dev/null 2>&1; then
+    if [ "$(git -C "$src" rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null)" != "$(git -C "$src" rev-parse -q --verify "$tip^{tree}" 2>/dev/null)" ]; then
+      tmp="$ROOT/_tmp/wt-uigate-$$"; [ ! -e "$tmp" ] && [ ! -L "$tmp" ] || tmp="$tmp-$RANDOM"
+      guard_need_write "$tmp" "界面硬闸临时工作树写不了（软链接指到外面不行）"
+      git -C "$src" worktree add -q --detach "$tmp" "$tip" || die "界面硬闸建不出临时工作树：$tip"
+      target="$tmp"
+    fi
+  fi
+  mode="$(uigate_mode)"
+  out="$(python3 "$HERE/ui/gate.py" tokens "$target" --mode "$mode" 2>&1)"; rc=$?
+  fz="$target"
+  if [ ! -d "$target/.factory/design" ] && [ -d "$ROOT/.factory/design" ]; then fz="$ROOT"; fi
+  frz_out="$(python3 "$HERE/ui/gate.py" freeze "$fz" 2>&1)"; frz_rc=$?
+  [ -z "$tmp" ] || safe_worktree_rm "$tmp" --force >/dev/null 2>&1 || :
+  if [ "$rc" != 0 ]; then block 界面硬闸 "$key" "界面令牌野色值硬闸未通过（FAC_UI_TOKEN_GATE=${mode}）："$'\n'"$out"; fi
+  if [ -n "$out" ] && printf '%s' "$out" | grep -q '发现'; then printf '%s\n' "$out" | safe_text; fi
+  if [ "$frz_rc" != 0 ]; then block 界面硬闸 "$key" "$frz_out"; fi
+  return 0; }
 # 查改动本身的闸，认改动指纹：最近一次审查判了 NO、之后一个字没改；有验收回执。单件查变基后的分支；批里的件查摘出来要进主线的那个提交，
 # 变基、叠在前面的改动上以后内容变了的，原回执不作数。land_content <键> <目录> <diff 范围> [没有回执时先说什么]
 land_content() { local key="$1" src="$2" range="$3" pre="${4:-}" rst
+  uigate_land "$key" "$src" "$range"
   receipt_parts "$src" "$range"
   if [ "$(LC_ALL=C awk -F'\t' -v k="$key" '$1==k{v=$4"\t"$5}END{print v}' "$FD/reviews.tsv" 2>/dev/null)" = "NO"$'\t'"$R_LEGACY" ]; then
     if [ -n "${FAC_OVERRULE:-}" ]; then skiplog 驳回审查 "$key" "$FAC_OVERRULE"; else block 审查 "$key" "审查判的是 NO，之后没改过。改好再来；核过是它错了：FAC_OVERRULE=理由"; fi; fi
@@ -1058,7 +1102,8 @@ land_content() { local key="$1" src="$2" range="$3" pre="${4:-}" rst
   if samefam_who "$FD/receipts/v2-$R_ZERO"; then
     rk="$(brief_risk "$(land_job "$src" "$key")" || :)"
     [ -z "$rk" ] || block 风险 "$key" "这件活的风险是数据/权限/钱/对外接口（${rk}）：同家验收不够，合并前要用户原话。fac receipt $src --user <用户原话> 记下再合"
-  fi; return 0; }
+  fi
+  return 0; }
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
 landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2 !~ /^条件/{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
 land_clean() { safe_worktree_rm "$1" >/dev/null 2>&1 && git branch -qD "$2"; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
@@ -2616,7 +2661,7 @@ PYSEL
   # 文件名认三个：verdict 优先，其次 verdict.txt、verdict.md（验收人常这么写）。令牌、体检、多份冲突照样核；选中的那份归档成证据目录里的 verdict
   pick_verdict() { local f first=1 vn; VF=""; VSAY=""; VRL=""
     while IFS= read -r f; do [ -s "$f" ] || continue; [ -n "$VF" ] || VF="$f"
-      { [ -n "$tok" ] && [ "$(vfield "$f" 轮次：)" = "$tok" ]; } || continue; VRL="$VRL$f"$'\n'
+      { [ -n "$tok" ] && vtok "$f" "$tok"; } || continue; VRL="$VRL$f"$'\n'
       [ "$first" = 1 ] || continue; first=0; VF="$f"
       case "$f" in "$src"/*) cp -a "$src/_tmp/evidence/." "$ev/"; VSAY="verdict 写在被验收的工作树 ${src}/_tmp/evidence，已搬进证据目录（原件留着）";; esac; done < <(
       for f in "$ev" "$src/_tmp/evidence"; do printf '%s\n' "$f/verdict" "$f/verdict.txt" "$f/verdict.md"; done
@@ -2641,7 +2686,7 @@ PYSEL
     # 证据目录里有像结论、名字却不对的（result.txt、verdict_final.md）：点名，说清该叫什么
     vlike="$(verdict_alike)"; [ -z "$vlike" ] || why="${why}。证据目录里有像结论的文件没认出来："$'\n'"$vlike"$'\n'"结论文件名要叫 verdict（不带扩展名；verdict.txt、verdict.md 也认），照任务书头部写"
   else case "$v" in VERIFIED|NOT_VERIFIED|INCONCLUSIVE) ;; *) v=INCONCLUSIVE; why="verdict 第一行不是 VERIFIED、NOT_VERIFIED、INCONCLUSIVE 之一";; esac
-    [ -z "$why" ] && { if [ -n "$tok" ] && [ "$(vfield "$ev/verdict" 轮次：)" = "$tok" ]; then :; else got="$(vfield "$ev/verdict" 轮次：)"; v=INCONCLUSIVE; why="verdict 轮次不对：没带这一轮的令牌（轮次：${tok:-这一轮没发出去}，这份写的是 ${got:-没写}），是别的轮留下的或没照任务书抄"; fi; }
+    [ -z "$why" ] && { if [ -n "$tok" ] && vtok "$ev/verdict" "$tok"; then :; else got="$(vtok_seen "$ev/verdict")"; v=INCONCLUSIVE; why="verdict 轮次不对：没带这一轮的令牌（轮次：${tok:-这一轮没发出去}，这份写的是 ${got:-没写}），是别的轮留下的或没照任务书抄"; fi; }
     # 同一轮出现两种结论（同一份 verdict 里写了两个词，或者顶层和证据子目录里带同一令牌的 verdict 不一样）：不放行，取最差的
     [ -z "$why" ] && [ "$(printf '%s' "$VW" | wc -w)" -ge 2 ] && { v="$(vworst "$VW")"; conf="结论冲突：这一轮的 verdict 里写了两种结论（${VW% }），取最差的 ${v}"; }
     ck="$(vfield "$ev/verdict" 体检：)"; [ "$v" = VERIFIED ] && [ "$ck" != 0 ] && { v=INCONCLUSIVE; why="$([ -n "$ck" ] && echo "验收 skill 的体检退出码是 ${ck}，不是 0" || echo "verdict 没写体检的退出码（体检：<验收 skill 体检命令的退出码>）")"; }; fi
@@ -2657,6 +2702,13 @@ EOFTRI
     else v=INCONCLUSIVE; why="结果表结论是 ${form_status}，不是 PASS/FAIL"; fi
     cf="$(python3 "$HERE/forms.py" conflict "$o/result.json" "$o/stdout.txt" 2>/dev/null)"; [ -z "$cf" ] || conf="$cf"
     if [ "$form_status" = ENV ] && [ "$form_valid" = true ]; then env="环境失败"; envwhy="结果表结论 ENV"; fi
+  fi
+  # 界面硬闸：这次改动涉及界面文件、项目没关界面（FAC_UI=no / FAC_UI_DESIGN=off）时，验收收尾始终核验视觉证据，缺 manifest.json/双宽截图/measure.json 也拦下 VERIFIED 并输出缺项
+  if ! uigate_off && { uigate_changed "$src" "origin/$BASE...$sha" || uigate_changed "$src" "$BASE...$sha"; }; then
+    ui_v_out="$(python3 "$HERE/ui/gate.py" verify "$ev" 2>&1)"; ui_v_rc=$?
+    if [ "$ui_v_rc" != 0 ] && [ "$v" = VERIFIED ]; then
+      v=INCONCLUSIVE; why="界面硬闸 verify 没过（有卡点、漏宽或报错，逐条见下）："$'\n'"$ui_v_out"
+    fi
   fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
   # 限流/额度用完/工人故障：输出目录里有非空的 cooldown、quota-exhausted.txt、engine-fault.txt，验收没出 VERIFIED 且还没记环境失败时，

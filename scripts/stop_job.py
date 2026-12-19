@@ -1,0 +1,665 @@
+#!/usr/bin/env python3
+"""停掉正在跑的活：本机停整棵进程树并释放租约；远程先停工人进程树、再拉回核对，两步都成功才释放占用（任一步失败保留 lease/running/远程目录并给恢复提示）。
+
+Input:  fac stop <活名> [--reason <说明>] [--json]（scripts/fac 传入 --root）。
+Output: 停止结果；写入 stopped_by_user 标记供调度泵识别，不写 envfail（原因 + 时间戳，不算环境失败）；--json 输出结构化结果。
+Pos:    新 #76 停活命令的独立模块，入口 scripts/fac 的 stop 分支。
+"""
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import placing  # noqa: E402
+
+BAD_CHARS = set("$`\"'\\;&|<>()*?")
+
+
+def die(msg, as_json=False, rc=2):
+    if as_json:
+        print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, sort_keys=True))
+    else:
+        print(msg, file=sys.stderr)
+    return rc
+
+
+def valid_job(job):
+    """和 fac 的 okjob 同一套活名规矩：拒绝 ../、/、空格、引号和命令行记号。"""
+    if not job:
+        return False, "活名不能为空"
+    if job.startswith(".") or job.startswith("-"):
+        return False, "不能以 . 或 - 开头"
+    if "/" in job or ".." in job:
+        return False, "不能带 / 和 .."
+    if any(ch.isspace() for ch in job) or "\x00" in job:
+        return False, "不能带空格或控制字符"
+    if any(ch in BAD_CHARS for ch in job):
+        return False, "不能带引号、$ 和别的命令行记号"
+    return True, ""
+
+
+def parse_pid(val):
+    s = str(val or "").strip()
+    if not s.isdigit():
+        return 0
+    n = int(s)
+    return n if n > 0 else 0
+
+
+def proc_state(pid):
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        tail = text[text.rfind(")") + 2:].split()
+        return tail[0] if tail else ""
+    except OSError:
+        return ""
+
+
+def pid_alive(pid, start=""):
+    pid = parse_pid(pid)
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    st = proc_state(pid)
+    if st == "Z":
+        return False
+    if start:
+        if os.path.isdir("/proc"):
+            try:
+                if placing.process_start(pid) != str(start):
+                    return False
+            except Exception:
+                return False
+    return True
+
+
+def proc_map():
+    """pid -> (ppid, state)，Linux 读 /proc，别的系统用 ps。僵尸不算在跑。"""
+    out = {}
+    if os.path.isdir("/proc"):
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            pid = parse_pid(name)
+            try:
+                with open("/proc/%s/stat" % name, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                tail = text[text.rfind(")") + 2:].split()
+                if len(tail) < 2:
+                    continue
+                ppid = parse_pid(tail[1])
+                state = tail[0]
+            except OSError:
+                continue
+            if pid and state != "Z":
+                out[pid] = (ppid, state)
+        return out
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,ppid=,stat="], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return out
+    for line in (r.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        pid, ppid = parse_pid(parts[0]), parse_pid(parts[1])
+        state = parts[2]
+        if pid and state[:1] != "Z":
+            out[pid] = (ppid, state)
+    return out
+
+
+def token_pids(tok):
+    if not tok or not os.path.isdir("/proc"):
+        return set()
+    key = ("FAC_RUN_TOKEN=" + str(tok)).encode("utf-8", "replace")
+    out = set()
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return out
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/environ" % name, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if key in data.split(b"\0"):
+            pid = parse_pid(name)
+            if pid:
+                out.add(pid)
+    return out
+
+
+def tree_pids(roots, tok=""):
+    pmap = proc_map()
+    children = {}
+    for pid, (ppid, _state) in pmap.items():
+        children.setdefault(ppid, set()).add(pid)
+    out = set()
+    stack = [p for p in roots if p > 1]
+    stack.extend(token_pids(tok))
+    mine = {os.getpid(), os.getppid()}
+    while stack:
+        pid = stack.pop()
+        if pid <= 1 or pid in mine or pid in out:
+            continue
+        out.add(pid)
+        for cid in children.get(pid, ()):
+            if cid not in out:
+                stack.append(cid)
+    return out
+
+
+def stop_tree(roots, tok=""):
+    """礼貌 TERM 整棵子进程，等 2 秒再 KILL 剩下的。返回实际动手停过的 pid。"""
+    roots = {p for p in roots if p > 1}
+    pids = tree_pids(roots, tok)
+    live = {p for p in pids if pid_alive(p)}
+    if not live:
+        return []
+    seen = set(live)
+    for pid in sorted(live, reverse=True):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        cur = {p for p in tree_pids(roots, tok) if pid_alive(p)}
+        for pid in cur - live:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        live = cur
+        seen |= cur
+        if not live:
+            break
+        time.sleep(0.05)
+    if live:
+        for pid in sorted(live, reverse=True):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        end = time.time() + 0.5
+        while time.time() < end:
+            live = {p for p in live if pid_alive(p)}
+            if not live:
+                break
+            time.sleep(0.05)
+        seen |= live
+    return sorted(seen)
+
+
+def read_running(fd, job):
+    d = os.path.join(fd, "running")
+    rows = []
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return rows
+    for name in sorted(names):
+        if not name.startswith(job + "-"):
+            continue
+        path = os.path.join(d, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                line = f.readline().rstrip("\n")
+        except OSError:
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2 or parts[1] != job:
+            continue
+        row = {
+            "file": path, "name": name, "pid": parse_pid(parts[0]),
+            "job": parts[1],
+            "role": parts[2] if len(parts) > 2 else "",
+            "wt": parts[3] if len(parts) > 3 else "",
+            "out": parts[4] if len(parts) > 4 else "",
+            "t0": parts[5] if len(parts) > 5 else "",
+            "tok": parts[6] if len(parts) > 6 else "",
+            "start": parts[7] if len(parts) > 7 else "",
+            "engine": name[len(job) + 1:],
+        }
+        row["alive"] = pid_alive(row["pid"], row["start"])
+        rows.append(row)
+    return rows
+
+
+def matching_leases(cfg, root, job):
+    proj = os.path.basename(os.path.abspath(root))
+    root_real = os.path.realpath(root)
+    rows = []
+    try:
+        all_rows = placing.read_leases()
+    except Exception:
+        all_rows = []
+    for row in all_rows:
+        if str(row.get("job") or "") != job:
+            continue
+        if str(row.get("project") or "") == proj:
+            rows.append(row)
+            continue
+        rr = row.get("root")
+        if rr and os.path.realpath(str(rr)) == root_real:
+            rows.append(row)
+    return rows
+
+
+def lease_safe_path(cfg, path):
+    if not path:
+        return ""
+    leases = os.path.realpath(os.path.join(cfg, "leases"))
+    real = os.path.realpath(path)
+    if os.path.dirname(real) != leases:
+        return ""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return ""
+    return path
+
+
+def release_lease_safe(cfg, row):
+    raw = str(row.get("file") or "")
+    if not raw:
+        return False
+    leases = os.path.realpath(os.path.join(cfg, "leases"))
+    real = os.path.realpath(raw)
+    if os.path.dirname(real) != leases:
+        return False
+    if not os.path.lexists(raw):
+        return True
+    path = lease_safe_path(cfg, raw)
+    if not path:
+        return False
+    try:
+        with placing.lease_lock():
+            return bool(placing.release_lease(path, row.get("pid")))
+    except Exception:
+        return False
+
+
+def is_local_lease(row):
+    typ = str(row.get("place_type") or "").strip().lower()
+    place = str(row.get("place") or "").strip().lower()
+    return typ == "local" or (not typ and place == "local")
+
+
+def project_base(root):
+    v = os.environ.get("FAC_BASE", "").strip()
+    if v:
+        return v
+    try:
+        with open(os.path.join(root, ".factory", "config"), encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                line = raw.strip()
+                if line.startswith("FAC_BASE="):
+                    val = line.split("=", 1)[1].strip().strip("\"'")
+                    if val:
+                        return val
+    except OSError:
+        pass
+    return "main"
+
+
+def safe_out_dir(root, out_dir):
+    if not out_dir:
+        return ""
+    p = os.path.abspath(out_dir)
+    if os.path.islink(p):
+        return ""
+    try:
+        ok, real, _why = placing.guard_write(root, p)
+    except Exception:
+        return ""
+    if not ok:
+        return ""
+    fd = os.path.realpath(os.path.join(root, "_tmp", "factory"))
+    if not (real == fd or real.startswith(fd + os.sep)):
+        return ""
+    if os.path.exists(p) and not os.path.isdir(p):
+        return ""
+    return p
+
+
+def write_marker(root, out_dir, reason):
+    p = safe_out_dir(root, out_dir)
+    if not p:
+        return ""
+    try:
+        if not os.path.isdir(p):
+            os.makedirs(p, exist_ok=True)
+        marker = os.path.join(p, "stopped_by_user")
+        if os.path.islink(marker):
+            return ""
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        text = "原因：%s\n时间：%s\n状态：stopped_by_user（用户主动停止；非 envfail，不算环境失败，不连累重派计数）\n" % (reason or "用户要求停止", ts)
+        tmp = marker + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, marker)
+        return marker
+    except OSError:
+        return ""
+
+
+def remote_env(root, job, row, rr, fd):
+    engine = str(row.get("engine") or (rr or {}).get("engine") or "")
+    out_dir = (rr or {}).get("out") or os.path.join(fd, job, "out-" + engine)
+    wt = (rr or {}).get("wt") or str(row.get("wt") or "")
+    if not wt:
+        wt = os.path.join(root, "_tmp", "wt-" + job)
+    brief = os.path.join(fd, job, "brief.run.md")
+    if not os.path.isfile(brief):
+        brief = os.path.join(fd, job, "brief.md")
+    if not os.path.isfile(brief):
+        brief = "/dev/null"
+    conn = str(row.get("conn") or row.get("place") or "")
+    env = os.environ.copy()
+    env.pop("FAC_RECOVER", None)
+    env.update({
+        "FAC_JOB": job,
+        "FAC_ENGINE": engine,
+        "FAC_ROLE": str(row.get("role") or "作者"),
+        "FAC_WORKTREE": wt,
+        "FAC_BRIEF": brief,
+        "FAC_OUT": out_dir,
+        "FAC_TMO": str(row.get("tmo") or 3600),
+        "FAC_BASE": project_base(root),
+        "FAC_PROJECT_ROOT": root,
+        "FAC_PROJECT": os.path.basename(os.path.abspath(root)),
+        "FAC_NOTE_DIR": os.path.join(wt, "_tmp", "notes", "%s-%s" % (job, engine)),
+        "FAC_PLACE": str(row.get("place") or ""),
+        "FAC_PLACE_CONN": conn,
+        "FAC_HOST": conn,
+        "FAC_SAVE_WIP": "1",
+    })
+    if row.get("file"):
+        env["FAC_LEASE_FILE"] = str(row["file"])
+    try:
+        drv = placing.driver_for(str(row.get("place_type") or ""))
+        if drv.get("connect"):
+            env["FAC_PLACE_CONNECT"] = drv["connect"]
+    except Exception:
+        pass
+    return env, out_dir
+
+
+def hold_lease_safe(cfg, row, why):
+    raw = str(row.get("file") or "")
+    path = lease_safe_path(cfg, raw)
+    if not path:
+        return False
+    try:
+        with placing.lease_lock():
+            return bool(placing.hold_lease(path, why))
+    except Exception:
+        return False
+
+
+def remote_failure_hint(job, row, stage, rc, out):
+    lines = out.strip().splitlines() if out.strip() else []
+    summary = ""
+    rest = []
+    for i, raw in enumerate(lines):
+        s = raw.strip()
+        if s.startswith(("拉回失败：", "重派保护：", "错误")):
+            summary = s
+            rest = [ln.strip() for ln in lines[i + 1:] if ln.strip()]
+            break
+    if summary:
+        detail = " ".join([summary] + rest)
+    else:
+        detail = lines[-1].strip() if lines else "没有输出"
+    rec = next((ln.strip() for ln in lines if "remote.sh pull" in ln), "")
+    if rec and rec not in detail:
+        detail = (detail + " " + rec).strip()
+    if not summary and not rec:
+        detail = detail[-300:]
+    return ("远程活 %s（%s）%s失败（退出 %s）：%s。占用、运行登记和远程目录都已保留；"
+            "重连后重跑 fac stop %s，或按恢复命令执行 remote.sh pull（FAC_RECOVER=1）核对拉回"
+            % (job, row.get("place") or "远程", stage, rc, detail, job))
+
+
+def stop_remote(root, job, row, rr, fd):
+    """先停远程工人，再拉回核对、删远程目录。全部成功才释放占用；任一步失败都保留 lease/running/远程目录。"""
+    env, out_dir = remote_env(root, job, row, rr, fd)
+    driver = os.path.join(HERE, "drivers", "remote.sh")
+    outs = []
+    try:
+        r1 = subprocess.run(["bash", driver, "destroy", "stop"], cwd=root, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=300)
+        outs.append(r1.stdout or "")
+        if r1.returncode != 0:
+            return r1.returncode, "".join(outs), out_dir, False, "停远程进程树"
+        env2 = dict(env)
+        env2.pop("FAC_RECOVER", None)
+        env2["FAC_SAVE_WIP"] = "1"
+        r2 = subprocess.run(["bash", driver, "pull"], cwd=root, env=env2,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=300)
+        outs.append(r2.stdout or "")
+        if r2.returncode != 0:
+            return r2.returncode, "".join(outs), out_dir, False, "拉回核对"
+        r3 = subprocess.run(["bash", driver, "destroy", "files"], cwd=root, env=env2,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, timeout=300)
+        outs.append(r3.stdout or "")
+        if r3.returncode != 0:
+            return r3.returncode, "".join(outs), out_dir, False, "清理远程目录"
+    except (OSError, subprocess.SubprocessError) as e:
+        outs.append("调用远程驱动失败：%s" % e)
+        return 1, "".join(outs), out_dir, False, "停远程进程树/拉回核对"
+    released = release_lease_safe(placing.CFG, row)
+    if not released:
+        return 1, "".join(outs), out_dir, False, "释放占用"
+    return 0, "".join(outs), out_dir, released, ""
+
+
+def cmd_stop(args):
+    as_json = bool(args.json)
+    ok, why = valid_job(args.job)
+    if not ok:
+        return die("活名不对：%s。%s" % (args.job, why), as_json)
+    root = os.path.abspath(args.root or os.getcwd())
+    cfg = placing.CFG
+    fd = os.path.join(root, "_tmp", "factory")
+    job = args.job
+    reason = (args.reason or "").strip()
+
+    leases = matching_leases(cfg, root, job)
+    running = read_running(fd, job)
+    running_by_engine = {r.get("engine"): r for r in running}
+    matched_engines = set()
+    stopped = []
+    markers = []
+    warnings = []
+    local_roots = set()
+    local_toks = set()
+    local_entries = []
+    remote_entries = []
+
+    for row in leases:
+        engine = str(row.get("engine") or "")
+        rr = running_by_engine.get(engine)
+        if rr:
+            matched_engines.add(engine)
+        if is_local_lease(row):
+            local_entries.append((row, rr))
+        else:
+            remote_entries.append((row, rr))
+
+    for rr in running:
+        if rr.get("engine") in matched_engines:
+            continue
+        # 没有租约的本地运行登记也照停（比如登记刚被清掉、进程还在）
+        local_entries.append((None, rr))
+
+    # 先处理远程：停远程工人进程树、尽量拉回 WIP、释放占用，再收本机这边的 fac 进程
+    for row, rr in remote_entries:
+        engine = str(row.get("engine") or "")
+        rc, out, out_dir, released, stage = stop_remote(root, job, row, rr, fd)
+        remote_ok = rc == 0
+        if not remote_ok:
+            why = stage + "失败"
+            hold_lease_safe(placing.CFG, row, why)
+            warnings.append(remote_failure_hint(job, row, stage, rc, out))
+        if out.strip():
+            for line in out.strip().splitlines()[-20:]:
+                if not as_json:
+                    print(line)
+        if remote_ok:
+            markers.append((out_dir, engine))
+        stopped.append({
+            "kind": "remote", "job": job, "engine": engine,
+            "place": row.get("place") or "", "lease": row.get("file") or "",
+            "released": released, "rc": rc, "ok": remote_ok,
+        })
+        if not remote_ok:
+            continue   # 保留 lease、running 登记、远程目录和本机这轮的驱动进程，等恢复
+        if rr and rr.get("alive"):
+            if rr.get("pid"):
+                local_roots.add(rr["pid"])
+            if rr.get("tok"):
+                local_toks.add(rr["tok"])
+        if rr and rr.get("file"):
+            placing.guard_remove(root, rr["file"])
+
+    # 本机：整棵进程树 TERM -> 等 2 秒 -> KILL，再安全释放租约
+    local_active = False
+    local_meta = []
+    for row, rr in local_entries:
+        row_pid = parse_pid((row or {}).get("pid"))
+        row_start = str((row or {}).get("proc_start") or "")
+        row_alive = bool(row) and pid_alive(row_pid, row_start)
+        rr_alive = bool(rr and rr.get("alive"))
+        engine = str((row or {}).get("engine") or (rr or {}).get("engine") or "")
+        out_dir = (rr or {}).get("out") or ""
+        if not out_dir and engine:
+            out_dir = os.path.join(fd, job, "out-" + engine)
+        was_active = row_alive or rr_alive
+        if row_alive and row_pid:
+            local_roots.add(row_pid)
+        if rr_alive:
+            if rr.get("pid"):
+                local_roots.add(rr["pid"])
+            if rr.get("tok"):
+                local_toks.add(rr["tok"])
+        if was_active:
+            local_active = True
+        local_meta.append({"row": row, "rr": rr, "engine": engine, "out_dir": out_dir, "was_active": was_active})
+        if out_dir:
+            markers.append((out_dir, engine))
+
+    if local_roots or local_toks:
+        killed = stop_tree(local_roots, next(iter(local_toks), "") if len(local_toks) == 1 else "")
+        # 多个令牌逐个再扫一遍，防脱组子进程
+        for tok in local_toks:
+            extra = stop_tree(set(), tok)
+            if extra:
+                killed = sorted(set(killed) | set(extra))
+    else:
+        killed = []
+
+    for meta in local_meta:
+        row, rr = meta["row"], meta["rr"]
+        engine, out_dir, was_active = meta["engine"], meta["out_dir"], meta["was_active"]
+        released = False
+        if row:
+            released = release_lease_safe(cfg, row)
+        if rr and rr.get("file"):
+            placing.guard_remove(root, rr["file"])
+        if was_active or row:
+            stopped.append({
+                "kind": "local", "job": job, "engine": engine,
+                "pid": (row or {}).get("pid") or (rr or {}).get("pid") or "",
+                "lease": (row or {}).get("file") or "",
+                "released": released, "active": bool(was_active),
+                "killed": killed if was_active else [],
+            })
+        if was_active:
+            local_active = True
+
+    # 去重写 stopped_by_user 标记（只写在输出目录里，不写 envfail）
+    seen_dirs = set()
+    for out_dir, _engine in markers:
+        if not out_dir:
+            continue
+        real = os.path.realpath(os.path.abspath(out_dir))
+        if real in seen_dirs:
+            continue
+        seen_dirs.add(real)
+        marker = write_marker(root, out_dir, reason)
+        if marker:
+            # 给对应结果补上标记路径
+            for rec in reversed(stopped):
+                if rec.get("kind") and rec.get("engine") == _engine:
+                    rec["marker"] = marker
+                    break
+
+    if not stopped and not local_active:
+        msg = "没有在跑的活：%s（无需停止）" % job
+        if as_json:
+            print(json.dumps({"ok": True, "job": job, "stopped": [], "not_found": True, "message": msg},
+                             ensure_ascii=False, sort_keys=True))
+        else:
+            print(msg)
+        return 0
+
+    if as_json:
+        data = {"ok": not warnings, "job": job, "stopped": stopped, "not_found": False,
+                "warnings": warnings, "reason": reason}
+        print(json.dumps(data, ensure_ascii=False, sort_keys=True))
+    else:
+        for rec in stopped:
+            if rec["kind"] == "remote":
+                if rec.get("ok", True):
+                    print("停了远程活：%s（%s）%s" % (job, rec.get("engine") or "工人", "，租约已释放" if rec.get("released") else ""))
+                else:
+                    print("远程活没停成：%s（%s），占用、运行登记和远程目录保留，等恢复" % (job, rec.get("engine") or "工人"))
+            else:
+                if rec.get("active"):
+                    lnote = "已释放" if rec.get("released") else ("无租约" if not rec.get("lease") else "未释放或已不在")
+                    print("停了本机活：%s（%s，pid %s），租约%s" % (
+                        job, rec.get("engine") or "工人", rec.get("pid") or "?", lnote))
+                else:
+                    print("清掉过期记录：%s（%s）" % (job, rec.get("engine") or "工人"))
+            if rec.get("marker"):
+                print("已写标记：%s" % rec["marker"])
+        for w in warnings:
+            print("提醒：" + w)
+    return 0 if not warnings else 1
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        prog="fac stop",
+        usage="fac stop <活名> [--reason <说明>] [--json]",
+        description="停掉正在跑的活：本机停整棵进程树并安全释放租约；远程先停远程工人进程树，再拉回核对，两步都成功才释放占用（失败保留 lease/running/远程目录并非 0 退出）；写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`。未找到在跑的活时提示并退出 0（幂等）。",
+    )
+    ap.add_argument("--root", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--reason", default="", metavar="<说明>", help="停活原因（写进 stopped_by_user 标记）")
+    ap.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    ap.add_argument("job", metavar="<活名>", help="要停的活名")
+    args = ap.parse_args(argv)
+    return cmd_stop(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

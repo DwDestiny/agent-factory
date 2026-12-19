@@ -276,7 +276,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 窗口 `22:38..02:01`（beta 4 条：`30a6ee7` `#94` 看板、`422f15a` `beta.6`、`2d63885`、`669c3ac`，加在途第一波 6 支 `b012-7-*`）；读完 27 份 stdout（0 份空文件），`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 行）。
 
 1. **新提 新37/新38**：
-   - **新37 文档二级子命令无硬拦**：`scripts/selfcheck/text.sh` 只核 `fac <顶层命令>`，漏掉 `fac ui measure` 这类不存在的二级子命令，导致 `.factory/` 方案与新卡出现 7 处残留。当轮清零 `.factory/` 全部 7 处残留，并在 `0.12.0-beta.7` 第二波 `b012-7-du3-wiring` 将 `fac ui <子命令>` 存在性检查写入 `text.sh`。
+   - **新37 文档二级子命令无硬拦**：`scripts/selfcheck/text.sh` 只核 `fac <顶层命令>`，漏掉 `fac ui` 的 `measure` 这类不存在的二级子命令，导致 `.factory/` 方案与新卡出现 7 处残留。当轮清零 `.factory/` 全部 7 处残留，并在 `0.12.0-beta.7` 第二波 `b012-7-du3-wiring` 将 `fac ui <子命令>` 存在性检查写入 `text.sh`。
    - **新38 本地增量 CI 单节 900s 超时直接判 FAIL**：`scripts/pump.py:78` `INCR_TIMEOUT_S = 900` 对 ~1035s 的 `sched.sh` 过紧且 4 支本地增量 CI 并发竞争单机 CPU，致 `du2-uigate` 误退 124 判红（单跑 175/175 全过）。排入 `0.12.0-beta.7` 第二波：调大单节限时、超时判 ENV/限并发，并补齐 `metrics-incremental.jsonl` 的 `est_saved_s` 省时写入与 `该合一批` 叫醒按待合集合去重。
 2. **第一波即将批合消化的老类**：`新31`（空判据禁 PASS）、`新33`（`wakes` CI 失败不过期 + 中/阻断 finding 口径）、`新35`（`brief-check` `--only` 单节名核对）、`新13`（远端 CI `ci.log` + 早停取消 + 精确删分支）、`新21`（`verify-factory` 18 功能地图刷新与 `split-factory` 压缩）均随本轮第一波 6 合 1 合入 `beta`。
 
