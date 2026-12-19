@@ -1012,3 +1012,325 @@ has "$(cat "$T/rf7je")" 'conf.json:1' || a=1
 [ "$r7" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$p7" = 0 ] && [ ! -s "$T/rf7pe" ] && [ "$j7" = 2 ]; r=$?
 [ "$r" = 0 ] || { echo "--san-refix7 r7=$r7 a=$a b=$b p7=$p7 j7=$j7--"; cat "$T/rf7e" "$T/rf7pe" "$T/rf7je"; }
 ok "sanitize 第四轮收口：.sh 与无扩展名 bash 脚本里引号口令赋值后跟 @/_/2>/dev/null/$/tail 全退 2 拦下，外层字符串闭合引号表达式退 0 不误报，JSON 双引号确值仍退 2 拦下，不回显原文" $r
+
+# 23) issue #102 脱敏精准度与 worktree 白名单回退：常量名/键名/i18n/UA/data-cf-beacon 不误报；
+#     高熵/hex/前缀密钥/私钥头/URL 凭据严拦且不回显；旧 worktree 合并读主检出与基线分支 .factory/sanitize-allow
+P102="$T/p102pos"; mkdir -p "$P102"
+cat > "$P102/consts.py" <<'EOP102'
+ENV_HOOK_TOKEN = "APP_HOOK_TOKEN"
+PROBE_NAME_NPM_PREFIX = "npm_prefix_g"
+CSS_VAR = "color-brand-primary"
+CSS_TOKEN = "color-brand-primary"
+i18n_key = "auth.token.invalid"
+MSG_KEY = "auth.token.expired"
+UA_TOKEN = "Googlebot/2.1"
+UA_OTHER = "Mozilla/5.0"
+UA_WEBKIT = "AppleWebKit/537.36"
+UA_BING = "Bingbot/2.0"
+api_key_missing = "api_key_missing"
+v1_api_token_key = "v1_api_token_key"
+EOP102
+cat > "$P102/beacon.html" <<'EOB102'
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef"}'></script>
+EOB102
+python3 "$H/scripts/sanitize.py" scan --root "$P102" > "$T/p102po" 2> "$T/p102pe"; p102=$?
+[ "$p102" = 0 ] && [ ! -s "$T/p102pe" ]; r=$?
+[ "$r" = 0 ] || { echo "--p102pos rc=$p102--"; cat "$T/p102pe"; }
+ok "issue #102 常量/键名/i18n/UA/data-cf-beacon：全大写环境变量名、npm_ 低熵前缀常量、小写连字符/点分键名、爬虫 UA、公开客户端分析标签退 0 不误报" $r
+
+P102N="$T/p102neg"; mkdir -p "$P102N"
+printf '%s\n' \
+  'API_KEY = "aB9xK2mP7qR4zL8n"' \
+  'SECRET_TOKEN = "9f86d081884c7d659a2feaa0c55ad015"' \
+  'TOKEN = "sk-live-realKey987654321"' \
+  'API_KEY = "SecretPass123!"' \
+  'API_KEY = "my-secret-8f9a2c4e1b"' \
+  'API_KEY = "AbCdEfGh12345678"' \
+  '-----BEGIN RSA PRIVATE KEY-----' \
+  'DATABASE_URL = "postgres://admin:ProdP4ssw0rd99!@db.example.com/app"' \
+  'TOKEN = "ok_live_abcdefgh12345678"' > "$P102N/leak.py"
+printf 'TOKEN = "%s%s"\n' 'ghp_' 'RealTokenAbCdEfGhIjKlMnOpQrStUv' >> "$P102N/leak.py"
+cat > "$P102N/beaconbad.html" <<'EOBBAD'
+<script data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef"}' data-x="sk-live-realKey987654321"></script>
+<script data-cf-beacon='{"token": "x"}'></script> -----BEGIN RSA PRIVATE KEY-----
+EOBBAD
+cat > "$P102N/beacon_smuggle.txt" <<'EOBSMUG'
+API_KEY="aB9xK2mP7qR4zL8n" # data-cf-beacon
+PASSWORD="Tr0ub4dor&3xyz" # data-cf-beacon
+<script data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef"}'></script> const API_KEY = "aB9xK2mP7qR4zL8n"
+EOBSMUG
+printf '%s\n' \
+  'API_KEY="aB9xK2mP7qR4zL8n/1.2.3"' \
+  'TOKEN="xK9mP2qR7zL4nW8v/2.0"' \
+  'API_KEY="AbCdEfGhIjKlMnOp/1.2.3"' > "$P102N/ua_leak.py"
+python3 "$H/scripts/sanitize.py" scan --root "$P102N" > "$T/p102no" 2> "$T/p102ne"; n102=$?
+a=0
+for spec in 'leak.py:1:' 'leak.py:2:' 'leak.py:3:' 'leak.py:4:' 'leak.py:5:' 'leak.py:6:' 'leak.py:7:' 'leak.py:8:' 'leak.py:9:' 'leak.py:10:' 'beaconbad.html:1:' 'beaconbad.html:2:' 'beacon_smuggle.txt:1:' 'beacon_smuggle.txt:2:' 'beacon_smuggle.txt:3:' 'ua_leak.py:1:' 'ua_leak.py:2:' 'ua_leak.py:3:'; do has "$(cat "$T/p102ne")" "$spec" || a=1; done
+! grep -qE 'aB9xK2mP7qR4zL8n|9f86d081884c7d659a2feaa0c55ad015|sk-live-realKey|RealTokenAbCdEfGhIjKlMnOpQrStUv|SecretPass123|my-secret-8f9a2c4e1b|AbCdEfGh12345678|ProdP4ssw0rd99|ok_live_abcdefgh12345678|BEGIN RSA|Tr0ub4dor&3xyz|xK9mP2qR7zL4nW8v|AbCdEfGhIjKlMnOp' "$T/p102ne"; b=$?
+[ "$n102" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--p102neg rc=$n102 a=$a b=$b--"; cat "$T/p102ne"; }
+ok "issue #102 负向严拦：高熵混合密钥、16+ 位 hex、sk-/ghp_（动态拼接）/ok_live_ 前缀、混合口令、私钥头、URL userinfo 凭据全退 2 逐行报出且不回显原文；data-cf-beacon 同行夹带前缀/私钥头/赋值、高熵 UA 串均拦" $r
+
+WT102="$T/p102wt"; mkdir -p "$WT102"; git init -q -b main "$WT102"; git -C "$WT102" config user.name t; git -C "$WT102" config user.email t@e
+printf 'API_KEY = "aB9xK2mP7qR4zL8n"\n' > "$WT102/hit.py"
+echo ok > "$WT102/clean.txt"
+git -C "$WT102" add -A; git -C "$WT102" commit -qm old
+OLD102="$(git -C "$WT102" rev-parse HEAD)"
+WT102W="$WT102/_tmp/wt-old"; git -C "$WT102" worktree add -q -b old-wt "$WT102W" "$OLD102"
+python3 "$H/scripts/sanitize.py" scan --root "$WT102W" --rev "$OLD102" > "$T/p102w0o" 2> "$T/p102w0e"; w0=$?
+[ "$w0" = 2 ] && has "$(cat "$T/p102w0e")" 'hit.py:1'; w0ok=$?
+mkdir -p "$WT102/.factory"; printf 'hit.py\n' > "$WT102/.factory/sanitize-allow"
+[ "$(git -C "$WT102W" rev-parse HEAD)" = "$OLD102" ] && ! git -C "$WT102" cat-file -e "$OLD102:.factory/sanitize-allow" 2>/dev/null && [ -z "$(git -C "$WT102W" status --porcelain)" ]; w1=$?
+python3 "$H/scripts/sanitize.py" scan --root "$WT102W" --rev "$OLD102" > "$T/p102w1o" 2> "$T/p102w1e"; w1rc=$?
+[ "$w1rc" = 0 ] && [ ! -s "$T/p102w1e" ]; w2=$?
+printf 'SECRET_TOKEN = "9f86d081884c7d659a2feaa0c55ad015"\n' > "$WT102W/other.py"
+git -C "$WT102W" add other.py; git -C "$WT102W" commit -qm other
+NEW102="$(git -C "$WT102W" rev-parse HEAD)"
+python3 "$H/scripts/sanitize.py" scan --root "$WT102W" --rev "$NEW102" > "$T/p102w2o" 2> "$T/p102w2e"; w3rc=$?
+[ "$w3rc" = 2 ] && has "$(cat "$T/p102w2e")" 'other.py:1' && ! has "$(cat "$T/p102w2e")" 'hit.py' && ! grep -q '9f86d081884c7d659a2feaa0c55ad015' "$T/p102w2e"; w3=$?
+OR102="$T/p102orig"; mkdir -p "$OR102"; git init -q -b main "$OR102"; git -C "$OR102" config user.name t; git -C "$OR102" config user.email t@e
+printf 'API_KEY = "aB9xK2mP7qR4zL8n"\n' > "$OR102/hit.py"; git -C "$OR102" add hit.py; git -C "$OR102" commit -qm old
+OLDOR="$(git -C "$OR102" rev-parse HEAD)"
+OR102W="$OR102/_tmp/wt-old"; git -C "$OR102" worktree add -q -b old-wt "$OR102W" "$OLDOR"
+git init -q --bare "$T/p102origin.git"
+git -C "$OR102" remote add origin "$T/p102origin.git"
+git -C "$OR102" push -q origin main:refs/heads/main
+ORCL="$T/p102clone"; git clone -q "$T/p102origin.git" "$ORCL" 2>/dev/null; git -C "$ORCL" config user.name t; git -C "$ORCL" config user.email t@e
+mkdir -p "$ORCL/.factory"; printf 'hit.py\n' > "$ORCL/.factory/sanitize-allow"
+git -C "$ORCL" add .factory/sanitize-allow; git -C "$ORCL" commit -qm allow
+git -C "$ORCL" push -q origin HEAD:refs/heads/main
+git -C "$OR102" fetch -q origin
+python3 "$H/scripts/sanitize.py" scan --root "$OR102W" --rev "$OLDOR" > "$T/p102o0" 2> "$T/p102o0e"; orc=$?
+[ "$orc" = 0 ] && [ ! -s "$T/p102o0e" ]; w4=$?
+[ "$w0ok$w1$w2$w3$w4" = 00000 ]; r=$?
+[ "$r" = 0 ] || { echo "--p102wt w0=$w0($w0ok) w1=$w1 w2=$w2(rc$w1rc) w3=$w3(rc$w3rc) w4=$w4(rc$orc)--"; cat "$T/p102w0e" "$T/p102w1e" "$T/p102w2e" "$T/p102o0e" 2>/dev/null; }
+ok "issue #102 worktree 白名单回退：旧 worktree/旧提交初始退 2，主检出新增 .factory/sanitize-allow（旧树和旧提交不动）后旧 worktree --rev 旧提交退 0；白名单外敏感文件仍退 2；origin/main 基线白名单也能回退读到" $r
+
+# 23b) issue #102 返工 F3：.factory/no-ship 只读当前 root/rev（旧 worktree 对旧提交建快照不受主检出/基线清单串改），
+#      root 本地清单与显式 --manifest 仍照常生效；.factory/sanitize-allow 的主检出+基线回退保持见上一段
+MF102="$T/p102mf"; mkdir -p "$MF102"; git init -q -b main "$MF102"; git -C "$MF102" config user.name t; git -C "$MF102" config user.email t@e
+echo keep > "$MF102/keep.txt"; git -C "$MF102" add keep.txt; git -C "$MF102" commit -qm old
+MFOLD="$(git -C "$MF102" rev-parse HEAD)"
+MF102W="$MF102/_tmp/wt-old"; git -C "$MF102" worktree add -q -b old-wt "$MF102W" "$MFOLD"
+git init -q --bare "$T/p102mf-origin.git"
+git -C "$MF102" remote add origin "$T/p102mf-origin.git"
+git -C "$MF102" push -q origin main:refs/heads/main
+snaphas() {  # $1=根 $2=提交 $3=文件名：0 快照有该文件，1 快照无该文件，2 快照命令失败
+  local rc names
+  python3 "$H/scripts/sanitize.py" snapshot --root "$1" --rev "$2" > "$T/p102mf.sha" 2> "$T/p102mf.err"; rc=$?
+  [ "$rc" = 0 ] || return 2
+  names="$(git -C "$MF102" ls-tree -r --name-only "$(cat "$T/p102mf.sha")" 2>/dev/null)"
+  has "$names" "$3"
+}
+snaphas "$MF102W" "$MFOLD" keep.txt; m0=$?
+mkdir -p "$MF102/.factory"; printf 'keep.txt\n' > "$MF102/.factory/no-ship"
+snaphas "$MF102W" "$MFOLD" keep.txt; m1=$?
+git -C "$MF102" add .factory/no-ship; git -C "$MF102" commit -qm manifest
+git -C "$MF102" push -q origin main:refs/heads/main
+git -C "$MF102" fetch -q origin
+rm -f "$MF102/.factory/no-ship"
+snaphas "$MF102W" "$MFOLD" keep.txt; m2=$?
+mkdir -p "$MF102W/.factory"; printf 'keep.txt\n' > "$MF102W/.factory/no-ship"
+snaphas "$MF102W" "$MFOLD" keep.txt; m3=$?
+[ "$m3" = 1 ]; m3n=$?
+rm -f "$MF102W/.factory/no-ship"
+python3 "$H/scripts/sanitize.py" check-manifest --root "$MF102W" --rev "$MFOLD" > "$T/p102cm0" 2> "$T/p102cm0e"; cm0=$?
+[ "$cm0" = 0 ] && [ ! -s "$T/p102cm0" ]; m4=$?
+printf 'keep.txt\n' > "$T/p102man.txt"
+python3 "$H/scripts/sanitize.py" check-manifest --root "$MF102W" --rev "$MFOLD" --manifest "$T/p102man.txt" > "$T/p102cm1" 2> "$T/p102cm1e"; cm1=$?
+[ "$cm1" = 0 ] && grep -qxF -- 'keep.txt' "$T/p102cm1"; m5=$?
+[ "$m0$m1$m2$m3n$m4$m5" = 000000 ]; r=$?
+[ "$r" = 0 ] || { echo "--p102mf m0=$m0 m1=$m1 m2=$m2 m3=$m3($m3n) m4=$m4 cm0=$cm0 m5=$m5 cm1=$cm1--"; cat "$T/p102mf.err" "$T/p102cm0e" "$T/p102cm1e" 2>/dev/null; }
+ok "issue #102 F3 清单口径：.factory/no-ship 只读当前 root/rev，旧 worktree 对旧提交建快照不受主检出本地清单及 origin/main 基线清单串改；root 本地清单、显式 --manifest 与 check-manifest 仍生效" $r
+
+# 24) issue #102 第三轮换层收口（F1～F5）：UA 改为已知产品名白名单 + 任意多段版本号；data-cf-beacon 改为 json.loads 结构校验，仅放行纯公开 beacon JSON；
+#     白名单外随机/大小写 UA 串与 beacon 夹带真密钥严拦；行号断言带冒号边界防 leak.py:1 命中 leak.py:10
+PFX_POS="$T/p102fixpos"; mkdir -p "$PFX_POS"
+cat > "$PFX_POS/ua.py" <<'EOPFXPOS'
+API_KEY = "Chrome/120.0.0.0"
+API_KEY = "Edg/120.0.0.0"
+API_KEY = "OPR/105.0.0.0"
+API_KEY = "Mozilla/5.0"
+API_KEY = "Googlebot/2.1"
+EOPFXPOS
+cat > "$PFX_POS/beacon.html" <<'EOPFXPOSB'
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef"}'></script>
+<script data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef", "spa": false}'></script>
+EOPFXPOSB
+python3 "$H/scripts/sanitize.py" scan --root "$PFX_POS" > "$T/pfxpo" 2> "$T/pfxpe"; pfxp=$?
+[ "$pfxp" = 0 ] && [ ! -s "$T/pfxpe" ]; pr=$?
+
+PFX_NEG="$T/p102fixneg"; mkdir -p "$PFX_NEG"
+cat > "$PFX_NEG/ua_leak.py" <<'EOPFXNEG'
+API_KEY="XQZKPVMBWRTYNLHF/1.2.3"
+PASSWORD="xmrktvpzlswndb/1.2.3"
+PASSWORD="xmrktvpZlswNdb/1.2.3"
+API_KEY="aB9xK2mP7qR4zL8n/1.2.3"
+EOPFXNEG
+cat > "$PFX_NEG/beacon_bad.html" <<'EOPFXNEGB'
+<script data-cf-beacon='{"token":"0123456789abcdef0123456789abcdef","api_key":"aB9xK2mP7qR4zL8n"}'></script>
+EOPFXNEGB
+cat > "$PFX_NEG/beacon_ext.txt" <<'EOPFXNEGE'
+<script data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef"}'></script> const API_KEY = "aB9xK2mP7qR4zL8n"
+EOPFXNEGE
+cat > "$PFX_NEG/beacon_broken.html" <<'EOPFXNEGBR'
+<script data-cf-beacon='{"token":"0123456789abcdef0123456789abcdef",, "api_key":"aB9xK2mP7qR4zL8n"}'></script>
+EOPFXNEGBR
+python3 "$H/scripts/sanitize.py" scan --root "$PFX_NEG" > "$T/pfxno" 2> "$T/pfxne"; pfxn=$?
+a=0
+for spec in 'ua_leak.py:1:' 'ua_leak.py:2:' 'ua_leak.py:3:' 'ua_leak.py:4:' 'beacon_bad.html:1:' 'beacon_ext.txt:1:' 'beacon_broken.html:1:'; do has "$(cat "$T/pfxne")" "$spec" || a=1; done
+! grep -qE 'XQZKPVMBWRTYNLHF|xmrktvpzlswndb|xmrktvpZlswNdb|aB9xK2mP7qR4zL8n' "$T/pfxne"; b=$?
+[ "$pfxn" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; nr=$?
+[ "$pr$nr" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--p102fix pos=$pfxp neg=$pfxn a=$a b=$b--"; cat "$T/pfxpe" "$T/pfxne"; }
+ok "issue #102 第三轮换层收口：已知 UA 产品名（Chrome/Edg/OPR/Mozilla/Googlebot）与纯公开 data-cf-beacon（含 spa=false）退 0 放行；白名单外随机/大小写 UA 串、beacon 内夹带 api_key、JSON 损坏、beacon 同行外部夹带真密钥全退 2 精确报行号且不回显原文" $r
+
+# 25) issue #102 第四轮闭式收口（F1～F4）：常见客户端 UA 白名单放行、随机 UA 严拦；
+#     常量/键名严格闭式规则（禁数字/禁混用分隔符/长辅音段）；跨行 data-cf-beacon 放行与夹带拦截且行号精确；
+#     scan --root 路径不存在退出 2 并报中文错误
+R4F1P="$T/r4f1pos"; mkdir -p "$R4F1P"
+cat > "$R4F1P/ua.py" <<'EOR4F1P'
+API_KEY = "python-requests/2.31.0"
+API_KEY = "Go-http-client/1.1"
+API_KEY = "okhttp/4.9.3"
+API_KEY = "PostmanRuntime/7.36.0"
+API_KEY = "Dalvik/2.1.0"
+API_KEY = "node-fetch/1.0"
+API_KEY = "Apache-HttpClient/4.5.13"
+API_KEY = "undici/5.28.0"
+API_KEY = "libwww-perl/6.72"
+API_KEY = "Chrome/120.0.0.0"
+API_KEY = "python-httpx/0.25.0"
+API_KEY = "aiohttp/3.8.5"
+API_KEY = "SemrushBot/7~bl"
+API_KEY = "MJ12bot/v1.4.8"
+EOR4F1P
+python3 "$H/scripts/sanitize.py" scan --root "$R4F1P" > "$T/r4f1po" 2> "$T/r4f1pe"; r4f1p=$?
+R4F1N="$T/r4f1neg"; mkdir -p "$R4F1N"
+cat > "$R4F1N/ua_bad.py" <<'EOR4F1N'
+API_KEY="XQZKPVMBWRTYNLHF/1.2.3"
+PASSWORD="xmrktvpzlswndb/1.2.3"
+EOR4F1N
+python3 "$H/scripts/sanitize.py" scan --root "$R4F1N" > "$T/r4f1no" 2> "$T/r4f1ne"; r4f1n=$?
+a=0
+for spec in 'ua_bad.py:1:' 'ua_bad.py:2:'; do has "$(cat "$T/r4f1ne")" "$spec" || a=1; done
+! grep -qE 'XQZKPVMBWRTYNLHF|xmrktvpzlswndb' "$T/r4f1po" "$T/r4f1pe" "$T/r4f1no" "$T/r4f1ne"; b=$?
+[ "$r4f1p" = 0 ] && [ ! -s "$T/r4f1pe" ] && [ "$r4f1n" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--r4f1 pos=$r4f1p neg=$r4f1n a=$a b=$b--"; cat "$T/r4f1pe" "$T/r4f1ne"; }
+ok "issue #102 第四轮 F1 UA 白名单：python-requests/Go-http-client/okhttp/PostmanRuntime/Dalvik/node-fetch/Apache-HttpClient/undici/libwww-perl 与 Chrome 等退 0 放行；白名单外随机串退 2 拦下且不回显原文" $r
+
+R4F2P="$T/r4f2pos"; mkdir -p "$R4F2P"
+cat > "$R4F2P/const_ok.py" <<'EOR4F2P'
+ENV_HOOK_TOKEN = "APP_HOOK_TOKEN"
+API_KEY = "OPENAI_API_KEY"
+PROBE_NAME_NPM_PREFIX = "npm_prefix_g"
+CSS_VAR = "color-brand-primary"
+i18n_key = "auth.token.invalid"
+EOR4F2P
+python3 "$H/scripts/sanitize.py" scan --root "$R4F2P" > "$T/r4f2po" 2> "$T/r4f2pe"; r4f2p=$?
+R4F2N="$T/r4f2neg"; mkdir -p "$R4F2N"
+cat > "$R4F2N/const_bad.py" <<'EOR4F2N'
+API_KEY = "XQZKPVMBWRTYNLHF1"
+API_KEY = "XQZKPVMBWRTYNLHF_2024"
+API_KEY = "SECRET1234"
+API_KEY = "ADMIN_PASSWORD1"
+API_KEY = "prod.password99"
+API_KEY = "my.secret12"
+API_KEY = "npm_abc.def"
+EOR4F2N
+python3 "$H/scripts/sanitize.py" scan --root "$R4F2N" > "$T/r4f2no" 2> "$T/r4f2ne"; r4f2n=$?
+a=0
+for spec in 'const_bad.py:1:' 'const_bad.py:2:' 'const_bad.py:3:' 'const_bad.py:4:' 'const_bad.py:5:' 'const_bad.py:6:' 'const_bad.py:7:'; do has "$(cat "$T/r4f2ne")" "$spec" || a=1; done
+! grep -qE 'XQZKPVMBWRTYNLHF1|XQZKPVMBWRTYNLHF_2024|SECRET1234|ADMIN_PASSWORD1|prod\.password99|my\.secret12|npm_abc\.def' "$T/r4f2po" "$T/r4f2pe" "$T/r4f2no" "$T/r4f2ne"; b=$?
+[ "$r4f2p" = 0 ] && [ ! -s "$T/r4f2pe" ] && [ "$r4f2n" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--r4f2 pos=$r4f2p neg=$r4f2n a=$a b=$b--"; cat "$T/r4f2pe" "$T/r4f2ne"; }
+ok "issue #102 第四轮 F2 常量/键名闭式规则：APP_HOOK_TOKEN/OPENAI_API_KEY/npm_prefix_g/color-brand-primary/auth.token.invalid 退 0；带数字、混用分隔符、随机长串 XQZKPVMBWRTYNLHF1/…_2024/SECRET1234/ADMIN_PASSWORD1/prod.password99/my.secret12/npm_abc.def 退 2 逐行报出且不回显原文" $r
+
+R4F3P="$T/r4f3pos"; mkdir -p "$R4F3P"
+cat > "$R4F3P/beacon.html" <<'EOR4F3P'
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef"}'></script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{
+  "token": "0123456789abcdef0123456789abcdef"
+}'></script>
+EOR4F3P
+python3 "$H/scripts/sanitize.py" scan --root "$R4F3P" > "$T/r4f3po" 2> "$T/r4f3pe"; r4f3p=$?
+R4F3N="$T/r4f3neg"; mkdir -p "$R4F3N"
+cat > "$R4F3N/beacon_bad_multi.html" <<'EOR4F3N1'
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{
+  "token": "0123456789abcdef0123456789abcdef",
+  "api_key": "aB9xK2mP7qR4zL8n"
+}'></script>
+EOR4F3N1
+cat > "$R4F3N/beacon_bad_single.html" <<'EOR4F3N2'
+<script data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef", "api_key": "aB9xK2mP7qR4zL8n"}'></script>
+EOR4F3N2
+python3 "$H/scripts/sanitize.py" scan --root "$R4F3N" > "$T/r4f3no" 2> "$T/r4f3ne"; r4f3n=$?
+a=0
+for spec in 'beacon_bad_multi.html:3:' 'beacon_bad_single.html:1:'; do has "$(cat "$T/r4f3ne")" "$spec" || a=1; done
+has "$(cat "$T/r4f3ne")" 'beacon_bad_multi.html:2:' && a=1
+! grep -qE 'aB9xK2mP7qR4zL8n' "$T/r4f3po" "$T/r4f3pe" "$T/r4f3no" "$T/r4f3ne"; b=$?
+[ "$r4f3p" = 0 ] && [ ! -s "$T/r4f3pe" ] && [ "$r4f3n" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--r4f3 pos=$r4f3p neg=$r4f3n a=$a b=$b--"; cat "$T/r4f3pe" "$T/r4f3ne"; }
+ok "issue #102 第四轮 F3 跨行 data-cf-beacon：单行与跨行合法标签退 0 放行；单行或跨行夹带 api_key 仍退 2 且行号精确（multi:3、single:1，token 行不误报），不回显原文" $r
+
+R4F4="$T/r4f4/no/such/root"
+python3 "$H/scripts/sanitize.py" scan --root "$R4F4" > "$T/r4f4o" 2> "$T/r4f4e"; r4f4=$?
+python3 "$H/scripts/sanitize.py" scan --root "$R4F4" --rev HEAD > "$T/r4f4o2" 2> "$T/r4f4e2"; r4f4b=$?
+[ "$r4f4" = 2 ] && [ ! -s "$T/r4f4o" ] && has "$(cat "$T/r4f4e")" '不存在' && has "$(cat "$T/r4f4e")" "$R4F4" && [ "$r4f4b" = 2 ] && [ ! -s "$T/r4f4o2" ] && has "$(cat "$T/r4f4e2")" '不存在' && has "$(cat "$T/r4f4e2")" "$R4F4"; r=$?
+[ "$r" = 0 ] || { echo "--r4f4 rc=$r4f4/$r4f4b--"; cat "$T/r4f4e" "$T/r4f4e2"; }
+ok "issue #102 第四轮 F4 scan --root 路径不存在：向 stderr 打印清晰中文报错并退出 2，不静默返回 0" $r
+
+# 26) issue #102 第五轮收尾（F1/F2）：放行纯小写下划线 npm_ 常量，严拦混分隔符与真实 npm_ 令牌（含引号拼接）；
+#     data-cf-beacon 仅掩蔽已核验 token 键值对，其余字段原样送扫，真实公开字段放行、夹带密钥严拦且跨行行号精确
+R5NPM_P="$T/r5npmp"; mkdir -p "$R5NPM_P"
+cat > "$R5NPM_P/const_ok.py" <<'EOR5NPMP'
+PROBE_NAME_NPM_PREFIX = "npm_prefix_g"
+TOKEN = "npm_prefix_g"
+EOR5NPMP
+python3 "$H/scripts/sanitize.py" scan --root "$R5NPM_P" > "$T/r5npmp_o" 2> "$T/r5npmp_e"; r5npmp=$?
+R5NPM_N="$T/r5npmn"; mkdir -p "$R5NPM_N"
+cat > "$R5NPM_N/npm_bad.py" <<'EOR5NPMN'
+TOKEN = "npm_abc.def"
+TOKEN = "npm_" + "AbCd1234EfGh5678"
+TOKEN = "npm_AbCd1234EfGh5678"
+EOR5NPMN
+python3 "$H/scripts/sanitize.py" scan --root "$R5NPM_N" > "$T/r5npmn_o" 2> "$T/r5npmn_e"; r5npmn=$?
+a=0
+for spec in 'npm_bad.py:1:' 'npm_bad.py:2:' 'npm_bad.py:3:'; do has "$(cat "$T/r5npmn_e")" "$spec" || a=1; done
+! grep -qE 'npm_abc\.def|npm_AbCd1234EfGh5678|AbCd1234EfGh5678' "$T/r5npmp_o" "$T/r5npmp_e" "$T/r5npmn_o" "$T/r5npmn_e"; b=$?
+[ "$r5npmp" = 0 ] && [ ! -s "$T/r5npmp_e" ] && [ "$r5npmn" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--r5npm pos=$r5npmp neg=$r5npmn a=$a b=$b--"; cat "$T/r5npmp_e" "$T/r5npmn_e"; }
+ok "issue #102 第五轮 F1 npm_ 常量：npm_prefix_g 赋值退 0 放行；混分隔符 npm_abc.def 与 npm_ 字母数字令牌（含引号拼接）退 2 逐行报出且不回显原文" $r
+
+R5BCN_P="$T/r5bcnp"; mkdir -p "$R5BCN_P"
+cat > "$R5BCN_P/beacon.html" <<'EOR5BCNP'
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"0123456789abcdef0123456789abcdef","rayId":"8a1b2c3d4e5f6789","version":"1.0.0","r":1,"serverTiming":{"name":"cf"},"spa":false}'></script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{
+  "token": "0123456789abcdef0123456789abcdef",
+  "rayId": "8a1b2c3d4e5f6789",
+  "version": "1.0.0",
+  "r": 1,
+  "serverTiming": {"name": "cf"},
+  "spa": false
+}'></script>
+EOR5BCNP
+python3 "$H/scripts/sanitize.py" scan --root "$R5BCN_P" > "$T/r5bcnp_o" 2> "$T/r5bcnp_e"; r5bcnp=$?
+R5BCN_N="$T/r5bcnn"; mkdir -p "$R5BCN_N"
+cat > "$R5BCN_N/beacon_bad_single.html" <<'EOR5BCNN1'
+<script data-cf-beacon='{"token":"0123456789abcdef0123456789abcdef","api_key":"aB9xK2mP7qR4zL8n"}'></script>
+EOR5BCNN1
+cat > "$R5BCN_N/beacon_bad_multi.html" <<'EOR5BCNN2'
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{
+  "token": "0123456789abcdef0123456789abcdef",
+  "rayId": "8a1b2c3d4e5f6789",
+  "secret": "Tr0ub4dor&3xyz"
+}'></script>
+EOR5BCNN2
+python3 "$H/scripts/sanitize.py" scan --root "$R5BCN_N" > "$T/r5bcnn_o" 2> "$T/r5bcnn_e"; r5bcnn=$?
+a=0
+for spec in 'beacon_bad_single.html:1:' 'beacon_bad_multi.html:4:'; do has "$(cat "$T/r5bcnn_e")" "$spec" || a=1; done
+for tokline in 'beacon_bad_multi.html:2:' 'beacon_bad_multi.html:3:'; do has "$(cat "$T/r5bcnn_e")" "$tokline" && a=1; done
+! grep -qE 'aB9xK2mP7qR4zL8n|Tr0ub4dor&3xyz|0123456789abcdef0123456789abcdef' "$T/r5bcnp_o" "$T/r5bcnp_e" "$T/r5bcnn_o" "$T/r5bcnn_e"; b=$?
+[ "$r5bcnp" = 0 ] && [ ! -s "$T/r5bcnp_e" ] && [ "$r5bcnn" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--r5bcn pos=$r5bcnp neg=$r5bcnn a=$a b=$b--"; cat "$T/r5bcnp_e" "$T/r5bcnn_e"; }
+ok "issue #102 第五轮 F2 data-cf-beacon：含 rayId/version/r/serverTiming/spa 的真实公开 beacon（单行与跨行）退 0 放行；夹带 api_key/secret 退 2 且跨行行号精确（multi:4、single:1），token 行不误报、不回显原文" $r
