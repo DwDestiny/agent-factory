@@ -509,6 +509,55 @@ def snapshot(root, job, ps=None):
     return (ps or ProjectState(root)).snapshot(job)
 
 
+CI_FAILURE_TOKENS = ("CI 没过", "CI 红", "CI 卡住")
+CI_FAIL_STATUSES = ("FAIL", "ENV", "BLOCKED")
+
+
+def checks_ci_status(checks, job, thing=""):
+    """从泵状态 checks 取这件活 CI 那道的状态：checks[<活>]["steps"]["CI"]["status"]（CI 活名 -*-ci 也照本体找）。"""
+    if not isinstance(checks, dict):
+        return ""
+    keys = []
+    for k in (job, thing):
+        if k and k not in keys:
+            keys.append(k)
+    if job and job.endswith("-ci") and job[:-3] not in keys:
+        keys.append(job[:-3])
+    for k in keys:
+        plan = checks.get(k)
+        if not isinstance(plan, dict):
+            continue
+        steps = plan.get("steps")
+        if not isinstance(steps, dict):
+            continue
+        ci = steps.get("CI")
+        if isinstance(ci, dict):
+            status = str(ci.get("status") or "").strip()
+            if status:
+                return status
+    return ""
+
+
+def event_mentions_ci_failure(ev):
+    """当前泵写的叫醒事件里只有 reason/action 两句给人看的话：明确写着 CI 没过 / CI 红 / CI 卡住才算。"""
+    if not isinstance(ev, dict):
+        return False
+    for key in ("reason", "action"):
+        text = str(ev.get(key) or "")
+        if any(tok in text for tok in CI_FAILURE_TOKENS):
+            return True
+    return False
+
+
+def current_ci_status(ps, job, thing=""):
+    st = None
+    if ps is not None:
+        st = ps.st if hasattr(ps, "st") else (ps if isinstance(ps, dict) else None)
+    if isinstance(st, dict):
+        return checks_ci_status(st.get("checks"), job, thing).upper()
+    return ""
+
+
 def is_merge_like(ev):
     r = str(ev.get("reason") or "")
     if ev.get("cat") == "merge":
@@ -641,18 +690,24 @@ def judge_event(ev, cur, ps=None, now=None):
                 if not keep_new:
                     return False, "那件活已经合并"
         # 2) 已经过了（双 YES / 在待合并表里）
+        #    CI 失败写出“要返工”时，若事件明确提到 CI 没过、检查表里 CI 仍是 FAIL/ENV/BLOCKED 且还没合进 landed.tsv，
+        #    不得只因先前验收/审查通过（accepts.tsv 的 VERIFIED）就判过期；等 CI 变 PASS 或合入后再照常判。
         merge_like = is_merge_like(ev)
+        thing_now = str(t.get("thing") or thing_of(job))
+        ci_guard = (event_mentions_ci_failure(ev)
+                    and current_ci_status(ps, job, thing_now) in CI_FAIL_STATUSES
+                    and float(t.get("landed_ts") or 0) <= 0)
         if t.get("ready"):
             if not merge_like:
                 if not snap or snap.get("phase") != "ready":
                     ready_ts = float(t.get("ready_ts") or 0)
-                    if not last_t or ready_ts >= last_t - 1 or ready_ts == 0:
+                    if (not last_t or ready_ts >= last_t - 1 or ready_ts == 0) and not ci_guard:
                         return False, "那件活已经过了（双 YES）"
             else:
                 return True, ""
         elif merge_like and snap and snap.get("phase") == "ready":
             return False, "已经不合了或开了新一轮"
-        if t.get("both_yes") and not merge_like:
+        if t.get("both_yes") and not merge_like and not ci_guard:
             ready_ts = float(t.get("ready_ts") or 0)
             if not last_t or ready_ts >= last_t - 1 or ready_ts == 0:
                 return False, "那件活已经过了"

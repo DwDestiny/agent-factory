@@ -1528,3 +1528,204 @@ print("OK")
 PY
 )"
 has "$wake_acc" OK; ok "叫醒账·A1-A6：118 条只留真要处理的；过期/看着像过期没过期；同句 50 次一行次数 50；没人读 3 小时不涨、回来按当时状态；死登记清、等额度/远程/刚起来不清；旧格式坏行轮转并发读重启不丢；交活不误过期、长驻超 quiet_s 不漏叫醒 $wake_acc" $?
+
+# 新33 续/CI：验收已 VERIFIED、审查验收双 YES，随后 CI 失败写出“要返工”叫醒时，wakes.py 不得把它误判过期；
+#         检查表里 CI 仍是真实失败态（FAIL/ENV/BLOCKED）且已合入 landed.tsv 以前照常保留，CI 变 PASS 或合入 landed.tsv 后再判过期。
+#         虚构状态 STUCK 和虚构事件键 ci_status/checks 不再生效（F4）。
+#         （负向核对：去掉 wakes.py 的 CI guard，第一条 unread 变空、红；guard 不分事件是否提 CI，对照那条 unread 变 1、红；
+#          STUCK 若还当失败态，STUCK 那条变 1、红；ci_status/checks 元数据若还认，元数据那条变 1、红）
+python3 - "$H" "$T" > "$T/wake_ci.out" 2>&1 <<'PY'
+import json, os, shutil, sys, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, wakes
+
+def mk(name, action, extra_event=None):
+    r = os.path.join(T, "wakeci-" + name)
+    shutil.rmtree(r, ignore_errors=True)
+    os.makedirs(os.path.join(r, ".factory", "pump"), exist_ok=True)
+    os.makedirs(os.path.join(r, ".factory", "queue"), exist_ok=True)
+    os.makedirs(os.path.join(r, "_tmp", "factory"), exist_ok=True)
+    q = os.path.join(r, ".factory", "queue", name); os.makedirs(q, exist_ok=True)
+    open(os.path.join(q, "brief.md"), "w", encoding="utf-8").write("角色：作者\n资源：cpu=1 mem=1\n# x\n")
+    open(os.path.join(r, "_tmp", "factory", "accepts.tsv"), "w", encoding="utf-8").write(
+        "2026-12-18T00:00:00Z\tv\tfactory-%s\te\t0\tVERIFIED\t1\te\tfactory-%s\n" % (name, name))
+    st = pump.load_state(r)
+    st["verdicts"] = {name: {"审查": "YES", "验收": "YES"}}
+    st["checks"] = {name: {"planned": 1, "steps": {"审查": {"status": "PASS"}, "验收": {"status": "PASS"},
+                                                    "CI": {"job": name + "-ci", "status": "FAIL"}}}}
+    pump.save_state(r, st)
+    st = pump.load_state(r)
+    ev = {"job": name, "reason": "要返工", "action": action}
+    if extra_event:
+        ev.update(extra_event)
+    if extra_event is None:
+        assert pump.append_event(r, st, name, "要返工", action) is True
+    else:
+        # 元数据式的叫醒：直接写一行（文本不提 CI，元数据点明 CI 状态）
+        row = dict(ev, id=1, t=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   state="done", thing=name, cat="decide", level="notify",
+                   snap=wakes.snapshot(r, name), count=1, last=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        open(os.path.join(r, ".factory", "pump", "events.jsonl"), "w", encoding="utf-8").write(json.dumps(row, ensure_ascii=False) + "\n")
+    return r
+
+def set_ci(r, name, status):
+    p = os.path.join(r, ".factory", "pump", "state.json")
+    d = json.load(open(p, encoding="utf-8"))
+    d["checks"][name]["steps"]["CI"]["status"] = status
+    json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+
+def nvalid(r):
+    return len(wakes.unread_events(r))
+
+# 1) 正路：CI 没过 + 双 YES + accepts VERIFIED -> 保留未读
+r = mk("ciw", "ciw 要返工（审查 过；验收 过；CI 没过（CI 没过：测试红））。看返工草稿")
+assert nvalid(r) == 1, nvalid(r)
+# 2) 虚构的 STUCK 不在真实状态里 -> 不算失败态，照常过期
+set_ci(r, "ciw", "STUCK")
+assert nvalid(r) == 0, nvalid(r)
+# 2b) pump 真实会落盘的 ENV / BLOCKED 仍算 CI 没过 -> 保留
+for _st in ("ENV", "BLOCKED"):
+    set_ci(r, "ciw", _st)
+    assert nvalid(r) == 1, (_st, nvalid(r))
+# 3) CI 重跑 PASS -> 正常判过期
+set_ci(r, "ciw", "PASS")
+assert nvalid(r) == 0, nvalid(r)
+# 4) CI 仍 FAIL 但已合入 landed.tsv -> 正常判过期
+set_ci(r, "ciw", "FAIL")
+open(os.path.join(r, "_tmp", "factory", "landed.tsv"), "w", encoding="utf-8").write(
+    "%s\t0.1\tciw\t-\t1\t0\n" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 10)))
+assert nvalid(r) == 0, nvalid(r)
+# 5) 文本同义 CI 红 / CI 卡住也保留
+for nm, txt in (("ciwred", "ciwred 要返工（CI 红：测试挂了）"), ("ciwstuck", "ciwstuck 要返工（CI 卡住：排队取消）")):
+    rr = mk(nm, txt)
+    assert nvalid(rr) == 1, (nm, nvalid(rr))
+# 6) 虚构事件键（ci_status / checks）不是当前泵写的事件，文本没提 CI 就不能当 CI 失败 -> 过期
+rmeta = mk("ciwmeta", "ciwmeta 要返工（审查 过；验收 过）", {"ci_status": "FAIL"})
+assert nvalid(rmeta) == 0, nvalid(rmeta)
+rchk = mk("ciwchk", "ciwchk 要返工（审查 过；验收 过）", {"checks": {"ciwchk": {"steps": {"CI": {"status": "FAIL"}}}}})
+assert nvalid(rchk) == 0, nvalid(rchk)
+# 7) 对照：同样双 YES + CI FAIL，但叫醒文本不提 CI -> 仍按“那件活已经过了”判过期
+rctl = mk("ciwctl", "ciwctl 要返工（审查 过；验收 过）")
+assert nvalid(rctl) == 0, nvalid(rctl)
+assert "ci_status" not in wakes.snapshot(rctl, "ciwctl"), wakes.snapshot(rctl, "ciwctl")
+print("OK")
+PY
+wake_ci="$(cat "$T/wake_ci.out")"
+has "$wake_ci" OK; ok "叫醒账·新33 CI：验收 VERIFIED 双 YES 后 CI FAIL/ENV/BLOCKED 的“要返工”不误过期、CI PASS 或合入 landed.tsv 后才过期；虚构 STUCK 与事件键 ci_status/checks 不再生效，非 CI 叫醒照旧过期 $wake_ci" $?
+
+# 新35：任务书 ## 判据 里引用的自检节名必须是真实分片表里的节；作者活与返工活都拦，误写 --only ui（带引号/反引号/
+#       中文不存在的节也算）退 2 并提示相近合法节名，真实中文节名（--only 文字）和 --only uimeasure 放行退 0。
+#       --only 整段按单节名核对，不按逗号拆：--only forms,pstep / forms,ui 直接退 2 并提示拆成两条 --only 命令
+#       （返工角色用第 3 参数真调 brief-check）。
+#       （负向核对：brief-check 不扫节名，UI 那条退 0 红；只认作者不认返工，返工拦截那条退 0 红；
+#        不认引号/反引号/中文参数，对应条退 0 红；按逗号拆节，组合条退 0 红）
+mkdir -p "$T/n35"
+cat > "$T/n35/ui.md" <<'E'
+角色：作者
+类型：主活
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only ui → 退出 0
+E
+cat > "$T/n35/ui-rework.md" <<'E'
+角色：作者
+类型：返工（第 2 轮）
+工作树：_tmp/wt-x
+资源：cpu=0.1 mem=0.1
+# 返工
+## 判据
+- A1 [测试] bash scripts/selfcheck.sh --only ui → 退出 0
+E
+cat > "$T/n35/ui-rework-ok.md" <<'E'
+角色：作者
+类型：返工（第 2 轮）
+工作树：_tmp/wt-x
+资源：cpu=0.1 mem=0.1
+# 返工
+## 判据
+- A1 [测试] ./fac selfcheck --only uimeasure → 退出 0
+E
+cat > "$T/n35/ui-dq.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only "ui" → 退出 0
+E
+cat > "$T/n35/ui-sq.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only 'ui' → 退出 0
+E
+cat > "$T/n35/ui-bt.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only `ui` → 退出 0
+E
+cat > "$T/n35/ui-cnbad.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only 完全不存在的节 → 退出 0
+E
+cat > "$T/n35/ui-cnok.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only 文字 → 退出 0
+E
+cat > "$T/n35/ok.md" <<'E'
+角色：作者
+类型：返工
+资源：cpu=0.1 mem=0.1
+# 返工
+## 判据
+- A1 [测试] ./fac selfcheck --only uimeasure → 退出 0
+- A2 [测试] bash scripts/selfcheck.sh --only forms && ./fac selfcheck --only pstep → 退出 0
+E
+cat > "$T/n35/comma.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only forms,pstep → 退出 0
+E
+cat > "$T/n35/comma2.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only forms,ui → 退出 0
+E
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui.md" testjob 作者) > "$T/n35/ui.out" 2>&1; a=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-rework.md" testjob 返工) > "$T/n35/rw.out" 2>&1; b=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-rework-ok.md" testjob 返工) > "$T/n35/rwok.out" 2>&1; c=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ok.md" testjob 作者) > "$T/n35/ok.out" 2>&1; d=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/comma.md" testjob 作者) > "$T/n35/comma.out" 2>&1; e=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-dq.md" testjob 返工) > "$T/n35/dq.out" 2>&1; f=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-sq.md" testjob 返工) > "$T/n35/sq.out" 2>&1; g=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-bt.md" testjob 返工) > "$T/n35/bt.out" 2>&1; h=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-cnbad.md" testjob 返工) > "$T/n35/cnbad.out" 2>&1; i=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-cnok.md" testjob 返工) > "$T/n35/cnok.out" 2>&1; j=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/comma2.md" testjob 作者) > "$T/n35/comma2.out" 2>&1; k=$?
+[ "$a" = 2 ] && has "$(cat "$T/n35/ui.out")" 'uimeasure' && has "$(cat "$T/n35/ui.out")" '--only ui' \
+  && [ "$b" = 2 ] && has "$(cat "$T/n35/rw.out")" 'uimeasure' \
+  && [ "$c" = 0 ] && ! has "$(cat "$T/n35/rwok.out")" 'brief-check' \
+  && [ "$d" = 0 ] && ! has "$(cat "$T/n35/ok.out")" 'brief-check' \
+  && [ "$e" = 2 ] && has "$(cat "$T/n35/comma.out")" '不能逗号拼多节' && has "$(cat "$T/n35/comma.out")" '--only forms && ./fac selfcheck --only pstep' \
+  && [ "$f" = 2 ] && has "$(cat "$T/n35/dq.out")" 'uimeasure' \
+  && [ "$g" = 2 ] && has "$(cat "$T/n35/sq.out")" 'uimeasure' \
+  && [ "$h" = 2 ] && has "$(cat "$T/n35/bt.out")" 'uimeasure' \
+  && [ "$i" = 2 ] && has "$(cat "$T/n35/cnbad.out")" '完全不存在的节' \
+  && [ "$j" = 0 ] && ! has "$(cat "$T/n35/cnok.out")" 'brief-check' \
+  && [ "$k" = 2 ] && has "$(cat "$T/n35/comma2.out")" '--only forms && ./fac selfcheck --only ui'
+r=$?; [ $r = 0 ] || { echo "--n35 a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i j=$j k=$k--"; cat "$T/n35/ui.out" "$T/n35/rw.out" "$T/n35/rwok.out" "$T/n35/ok.out" "$T/n35/comma.out" "$T/n35/dq.out" "$T/n35/sq.out" "$T/n35/bt.out" "$T/n35/cnbad.out" "$T/n35/cnok.out" "$T/n35/comma2.out" 2>/dev/null; }
+ok "入队硬检查·新35：判据 --only 带引号/反引号/中文不存在节均退 2 并提示合法节名，--only uimeasure/文字 退 0；逗号拼多节按单节名退 2 并提示拆成两条命令；作者与返工任务书均覆盖" $r
