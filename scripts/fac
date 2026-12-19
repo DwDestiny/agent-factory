@@ -964,6 +964,19 @@ def ran: [.steps[]? | select(.status != "pending" and .status != "queued" and .s
 | [$u[] | select((.conclusion != "cancelled" and .conclusion != "skipped") or ran)] as $r
 | if ($z | length) > 0 and ($r | length) == 0 then "notrun " + ([$z[].name] | join("、")) else $c end' 2>/dev/null)"
   case "$st" in notrun\ *) echo "$st";; *) echo "${2:-unknown}";; esac; }   # 查不到、看着不像一趟运行的，照结论报，不替它猜成没跑完
+# 一趟运行里失败了几个分片（合批 CI 排抖用）：排除汇总作业 ci-ok 和 skipped/cancelled 的作业，输出“失败数 总数”；
+# 查不到、不是 JSON 或字段缺失都安全输出“0 0”（既有非矩阵替身照旧当没分片，不触发重跑）
+ciran_failed_jobs() { local out; out="$(cd "$1" && gh run view "$2" --json jobs 2>/dev/null)" || out=""
+  printf '%s' "$out" | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin); jobs = d["jobs"]
+    if not isinstance(jobs, list): raise ValueError
+    for j in jobs:
+        if not isinstance(j, dict) or "name" not in j or "conclusion" not in j: raise ValueError
+    js = [j for j in jobs if j.get("name") != "ci-ok" and j.get("conclusion") not in ("skipped", "cancelled")]
+    print("%d %d" % (sum(1 for j in js if j.get("conclusion") == "failure"), len(js)))
+except Exception:
+    print("0 0")' 2>/dev/null || echo "0 0"; }
 # 主线 CI：最近一次有结论的（被取消的不算结论；结论是失败、可一趟没跑完的也不算，跳过去看上一趟）。输出 success|failure|unknown 和提交号
 mainci() { local list id="" c="" s n=0; [ "$(forge)" = github ] || { echo unknown; return; }
   list="$(cd "$ROOT" && gh run list -b "$BASE" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 15 --json databaseId,status,conclusion,headSha -q '.[]|select(.status=="completed" and .conclusion!="cancelled" and .conclusion!="skipped")|(.databaseId|tostring)+" "+.conclusion+" "+.headSha[0:7]' 2>/dev/null)" || { echo unknown; return; }
@@ -2859,7 +2872,8 @@ land)
         else RS[${2:-0}]=$(gate_ok "$1" "batch$sfx" >/dev/null 2>&1; echo $?); [ "${RS[${2:-0}]}" = 0 ] || tail -30 "$FD/gate-batch$sfx.log" >&2; fi; }
       # 整批那一趟（没有前缀后缀）碰上有 pull_request 触发的工作流：推完先开合并请求（标题正文是这一批的，已经有了就不重开），只等它；查元凶的前缀分支没有合并请求，照旧手动触发
       bpr() { local u; u=$(cd "$ROOT" && gh pr list --head "$bname" --json url -q '.[0].url'); [ -n "$u" ] || (cd "$ROOT" && gh pr create --base "$BASE" --head "$bname" --title "$bt" --body-file "$bb" >/dev/null) || die "合并请求没建成，CI 触发不了"; }
-      bdone() { local brc sfx="${1:+-k$1}"; [ "$(forge)" = github ] || { brc="${RS[${1:-0}]}"; [ "$brc" = 0 ]; return $?; }; cireport "$ROOT" "$(ciwait "$ROOT" "$bname$sfx" "$2")" >&2; return $?; }   # 0 过；1 红（打出失败处）；3 没等到结果（仍在跑，不是没过）；4 没跑完（排队被取消，不是没过）
+      bdone() { local brc sfx="${1:+-k$1}" crow; [ "$(forge)" = github ] || { brc="${RS[${1:-0}]}"; [ "$brc" = 0 ]; return $?; }; crow="$(ciwait "$ROOT" "$bname$sfx" "$2")"; BATCH_LAST_RID="${crow%% *}"; cireport "$ROOT" "$crow" >&2; return $?; }   # 0 过；1 红（打出失败处）；3 没等到结果（仍在跑，不是没过）；4 没跑完（排队被取消，不是没过）
+      # 最近一次 ciwait 返回的运行号：整批 CI 失败时拿它精确重跑刚失败的那一趟
       bci() { bstart "$1" "" && bdone "" "$1"; }   # 整批（剔过以后剩下的那批）跑一趟 CI
       # 整批红了找元凶：前 k 件的前缀红不红，二分找最早红的那个前缀，它最后一件就是。GitHub 上一轮同时推几条前缀分支并行跑
       # （最多 FAC_BATCH_BISECT 条），不然一轮等一次 CI，红一批比一件件合还慢。推一条等一条就成了串行：一轮先都推上去、触发完，再一条条等。
@@ -2876,11 +2890,23 @@ land)
             echo "前 $q 件单独跑：$s"; done
           lo=$((g+1)); hi=$r
         done; culp=$lo; }
-      tip="$cur"; runs=0; ks=""
+      tip="$cur"; runs=0; ks=""; BATCH_LAST_RID=""
       if [ "$(forge)" = github ]; then [ "$(reposet allow_rebase_merge)" = true ] || die "仓库没开变基合并，fac land --batch 靠它把一批一件一个提交地合进主线。项目负责人去仓库 Settings 勾上 Allow rebase merging（fac init 会查）"
       else [ -x "$ROOT/.factory/land" ] || die "不是 GitHub：在 .factory/land 放一个可执行脚本（参数：工作树 分支 标题 正文文件），负责推送、建合并请求、合并；.factory/config 里写 FAC_CHECK=<全量检查命令>"
         [ -n "${FAC_CHECK:-}" ] || die "没有 CI 的仓库要在 .factory/config 写 FAC_CHECK=<全量检查命令>"; fi
       bci "$tip"; brc=$?
+      if [ "$brc" = 1 ] && [ "$(forge)" = github ] && [ "${FAC_BATCH_FLAKE_RERUN:-1}" != 0 ]; then
+        read -r failed total <<<"$(ciran_failed_jobs "$ROOT" "$BATCH_LAST_RID")"
+        case "$failed" in ''|*[!0-9]*) failed=0;; esac; case "$total" in ''|*[!0-9]*) total=0;; esac
+        maxf="${FAC_BATCH_FLAKE_MAX:-2}"; case "$maxf" in ''|*[!0-9]*) maxf=2;; *) [ "$maxf" -ge 1 ] || maxf=2;; esac
+        if [ "$total" -ge 3 ] && [ "$failed" -ge 1 ] && [ "$failed" -le "$maxf" ]; then
+          echo "整批 CI 仅 ${failed}/${total} 个分片失败（运行 ${BATCH_LAST_RID}），先重跑失败分片 1 次排抖，仍红再二分" >&2
+          if (cd "$ROOT" && gh run rerun "$BATCH_LAST_RID" --failed >/dev/null 2>&1); then
+            bdone "" "$tip"; brc=$?
+            [ "$brc" = 0 ] && echo "整批 CI 重跑失败分片通过，跳过二分直接合并"
+          fi
+        fi
+      fi
       if [ "$brc" != 0 ]; then
         case "$brc" in
           4) die "整批 CI 没跑完（排队被取消），不是没过、不是哪一件引起的：这一批一件没合，稍后 fac land --batch 重来";;
