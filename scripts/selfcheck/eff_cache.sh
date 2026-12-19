@@ -636,3 +636,207 @@ PYF3
 has "$(cat "$T/f3.out")" F3OK; a=$?
 [ "$a" = 0 ] || { echo "--F3 停活信号--"; tail -12 "$T/f3.out"; }
 ok "F3 停活信号（eff_cache）：真 stopped_by_user（非 0 退出）回队且不增 env_retries；rc=0 正常交活伪造空/带字标记不回队；handover stopped / rc=143 不增 consecutive_errors，普通失败照增 $a" "$a"
+
+
+# 10. E2 实改体量硬记账与复盘透出：parse_shortstat / measure_wt_diff（origin/main 不存在回退 HEAD~1..HEAD）、阈值读取非法/非正回退缺省、
+#     record-size CLI 正常 120 行/3 文件不超标、1500 行/15 文件超标并落盘告警、FAC_MAX_DIFF_LINES=100 生效；
+#     efficiency.py report --eff --json、report.py --json/文本/--md、metrics.aggregate() 均准确透出 diff_size/oversized，无文件优雅退化为 0/无样本。
+#     （负向核对：把 oversized 判断改回 False 或 CLI 去掉告警，①②红；阈值写死 1200，③红；report/metrics 不读 metrics-size.jsonl，④红）
+SZR="$T/sz_root"; SZWT="$T/sz_wt"; SZC="$T/sz_custom"; SZE="$T/sz_empty"; SZJ="$T/sz_json"; SZH="$T/sz_home"
+mkdir -p "$SZR" "$SZWT" "$SZE" "$SZJ" "$SZH"
+git init -q "$SZWT"
+git -C "$SZWT" symbolic-ref HEAD refs/heads/main
+git -C "$SZWT" config user.name t
+git -C "$SZWT" config user.email t@example.invalid
+printf 'base\n' > "$SZWT/base.txt"
+git -C "$SZWT" add -A
+git -C "$SZWT" commit -qm base
+git -C "$SZWT" update-ref refs/remotes/origin/main HEAD
+git -C "$SZWT" checkout -q -b factory/small
+python3 - "$SZWT" <<'PYSZMK'
+import os, sys
+root = sys.argv[1]
+for i in range(3):
+    with open(os.path.join(root, "small%d.txt" % i), "w", encoding="utf-8") as f:
+        for j in range(40):
+            f.write("small %d %d\n" % (i, j))
+PYSZMK
+git -C "$SZWT" add -A
+git -C "$SZWT" commit -qm small
+python3 "$EFF" record-size --root "$SZR" --job small --wt "$SZWT" --br factory/small > "$T/sz_small.out" 2>&1; s1=$?
+! has "$(cat "$T/sz_small.out")" '【体量超标】'; s2=$?
+python3 - "$SZR/_tmp/factory/metrics-size.jsonl" <<'PYSZROW'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+assert len(rows) == 1, rows
+r = rows[0]
+assert r["job"] == "small" and r["br"] == "factory/small" and r["role"] == "作者", r
+assert (r["files"], r["insertions"], r["deletions"], r["lines"]) == (3, 120, 0, 120), r
+assert r["oversized"] is False and r["max_lines"] == 1200 and r["max_files"] == 12, r
+assert r["t"].endswith("Z"), r
+print("SZSMALLOK")
+PYSZROW
+s3=$?
+has "$(cat "$T/sz_small.out")" 'oversized=False'; s4=$?
+[ "$s1$s2$s3$s4" = 0000 ]
+ok "实改体量①：正常 120 行 / 3 文件提交 record-size 量取准确、落盘 metrics-size.jsonl，oversized=False 且不打【体量超标】 $s1$s2$s3$s4" $?
+
+git -C "$SZWT" checkout -q -b factory/big origin/main
+python3 - "$SZWT" <<'PYSZBIG'
+import os, sys
+root = sys.argv[1]
+for i in range(15):
+    with open(os.path.join(root, "big%d.txt" % i), "w", encoding="utf-8") as f:
+        for j in range(100):
+            f.write("big %d %d\n" % (i, j))
+PYSZBIG
+git -C "$SZWT" add -A
+git -C "$SZWT" commit -qm big
+python3 "$EFF" record-size --root "$SZR" --job big --wt "$SZWT" --br factory/big > "$T/sz_big.out" 2>&1; b1=$?
+python3 - "$SZR/_tmp/factory/metrics-size.jsonl" <<'PYSZROWS'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+assert [r["job"] for r in rows] == ["small", "big"], rows
+r = rows[1]
+assert (r["files"], r["insertions"], r["deletions"], r["lines"]) == (15, 1500, 0, 1500), r
+assert r["oversized"] is True and r["max_lines"] == 1200 and r["max_files"] == 12, r
+print("SZBIGROWOK")
+PYSZROWS
+b2=$?
+has "$(cat "$T/sz_big.out")" '【体量超标】' && has "$(cat "$T/sz_big.out")" 'files=15' && has "$(cat "$T/sz_big.out")" 'lines=1500' && has "$(cat "$T/sz_big.out")" 'fac split --graph'; b3=$?
+python3 "$EFF" record-size --root "$SZJ" --job bigjson --wt "$SZWT" --br factory/big --json > "$T/sz_big.json" 2> "$T/sz_big.err"; b4=$?
+python3 - "$T/sz_big.json" <<'PYSZJSON'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["job"] == "bigjson" and d["oversized"] is True and d["files"] == 15 and d["lines"] == 1500, d
+print("SZBIGJSONOK")
+PYSZJSON
+b5=$?
+has "$(cat "$T/sz_big.err")" '【体量超标】' && has "$(cat "$T/sz_big.err")" 'fac split --graph'; b6=$?
+[ "$b1$b2$b3$b4$b5$b6" = 000000 ]
+ok "实改体量②：1500 行 / 15 文件提交 record-size 判 oversized=True，落盘 metrics-size.jsonl 并打印【体量超标】、files、lines 与 fac split --graph；--json 输出合法 JSON、告警走标准错误 $b1$b2$b3$b4$b5$b6" $?
+
+git -C "$SZWT" checkout -q factory/small
+FAC_MAX_DIFF_LINES=100 python3 "$EFF" record-size --root "$SZC" --job custom --wt "$SZWT" --br factory/small > "$T/sz_custom.out" 2>&1; c1=$?
+python3 - "$SZC/_tmp/factory/metrics-size.jsonl" "$H" <<'PYSZC'
+import os, sys, json
+sys.path.insert(0, os.path.join(sys.argv[2], "scripts"))
+import efficiency
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+assert len(rows) == 1 and rows[0]["oversized"] is True and rows[0]["max_lines"] == 100 and rows[0]["lines"] == 120, rows
+os.environ.pop("FAC_MAX_DIFF_LINES", None); os.environ.pop("FAC_MAX_DIFF_FILES", None)
+assert efficiency.max_diff_lines() == 1200 and efficiency.max_diff_files() == 12
+for bad in ("abc", "0", "-5", "1.5", ""):
+    os.environ["FAC_MAX_DIFF_LINES"] = bad; os.environ["FAC_MAX_DIFF_FILES"] = bad
+    assert efficiency.max_diff_lines() == 1200 and efficiency.max_diff_files() == 12, bad
+os.environ["FAC_MAX_DIFF_LINES"] = "77"; os.environ["FAC_MAX_DIFF_FILES"] = "3"
+assert efficiency.max_diff_lines() == 77 and efficiency.max_diff_files() == 3
+os.environ.pop("FAC_MAX_DIFF_LINES", None); os.environ.pop("FAC_MAX_DIFF_FILES", None)
+print("SZCUSTOMOK")
+PYSZC
+c2=$?
+has "$(cat "$T/sz_custom.out")" '【体量超标】' && has "$(cat "$T/sz_custom.out")" 'lines=120'; c3=$?
+python3 - "$H" "$T" <<'PYSZDEF'
+import os, subprocess, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import efficiency
+assert efficiency.parse_shortstat(" 3 files changed, 120 insertions(+), 5 deletions(-)") == (3, 120, 5)
+assert efficiency.parse_shortstat(" 1 file changed, 1 insertion(+)") == (1, 1, 0)
+assert efficiency.parse_shortstat(" 1 file changed, 2 deletions(-)") == (1, 0, 2)
+assert efficiency.parse_shortstat("") == (0, 0, 0) and efficiency.parse_shortstat("坏输出") == (0, 0, 0)
+r = os.path.join(sys.argv[2], "sz_nomain"); os.makedirs(r)
+subprocess.run(["git", "init", "-q", r], check=True)
+subprocess.run(["git", "-C", r, "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+subprocess.run(["git", "-C", r, "config", "user.name", "t"], check=True)
+subprocess.run(["git", "-C", r, "config", "user.email", "t@example.invalid"], check=True)
+open(os.path.join(r, "a.txt"), "w", encoding="utf-8").write("a\n")
+subprocess.run(["git", "-C", r, "add", "-A"], check=True)
+subprocess.run(["git", "-C", r, "commit", "-qm", "a"], check=True)
+open(os.path.join(r, "a.txt"), "a", encoding="utf-8").write("b\n")
+subprocess.run(["git", "-C", r, "commit", "-qam", "b"], check=True)
+assert efficiency.measure_wt_diff(r) == (1, 1, 0), efficiency.measure_wt_diff(r)
+many = os.path.join(sys.argv[2], "sz_many"); now = time.time()
+for i in range(7):
+    efficiency.record_diff_size(many, "o%d" % (i + 1), "b", 15, 1500, 0, ts=now - 100 + i)
+s = efficiency.diff_size_summary(many, days=7, now=now)
+assert s["n"] == 7 and s["oversized_n"] == 7 and s["oversized_pct"] == 100.0, s
+assert [x["job"] for x in s["oversized_jobs"]] == ["o7", "o6", "o5", "o4", "o3"], s
+print("SZDEFOK")
+PYSZDEF
+c4=$?
+[ "$c1$c2$c3$c4" = 0000 ]
+ok "实改体量③：FAC_MAX_DIFF_LINES=100 自定义阈值生效（120 行判超标）；非法/非正阈值回退缺省；parse_shortstat 单复数/增删、measure_wt_diff 无 origin/main 回退 HEAD~1..HEAD、超标清单最多 5 条且按最近排序 $c1$c2$c3$c4" $?
+
+python3 - "$H" "$SZR" <<'PYSZOLD'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import efficiency
+efficiency.record_diff_size(sys.argv[2], "old", "factory-old", 1, 10, 0, ts=time.time() - 8 * 86400)
+PYSZOLD
+python3 "$EFF" report --eff --json --root "$SZR" > "$T/sz_eff.json" 2> "$T/sz_eff.err"; d1=$?
+python3 - "$T/sz_eff.json" <<'PYSZEFF'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+x = d["projects"][0]
+assert x["project"] == "sz_root", x
+ds = x["diff_size"]
+assert ds["n"] == 2 and ds["med_lines"] == 810 and ds["p90_lines"] == 1500, ds
+assert ds["oversized_n"] == 1 and ds["oversized_pct"] == 50.0, ds
+assert ds["oversized_jobs"] == [{"job": "big", "files": 15, "lines": 1500}], ds
+for k in ("e2e", "throughput", "first_pass", "cache", "incremental", "bad_rows"):
+    assert k in x, (k, sorted(x))
+print("SZEFFOK")
+PYSZEFF
+d2=$?
+python3 "$EFF" report --eff --root "$SZR" > "$T/sz_eff.txt" 2>&1; d3=$?
+has "$(cat "$T/sz_eff.txt")" '实改体量：2 件，中位 810 行，P90 1500 行，超标 1 件（50.0%）'; d4=$?
+FAC_HOME="$SZH" python3 "$H/scripts/report.py" --root "$SZR" --json > "$T/sz_rep.json" 2> "$T/sz_rep.err"; d5=$?
+python3 - "$T/sz_rep.json" <<'PYSZREP'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+ds = d["diff_size"]
+assert ds["n"] == 2 and ds["med_lines"] == 810 and ds["p90_lines"] == 1500, ds
+assert ds["oversized_n"] == 1 and ds["oversized_pct"] == 50.0, ds
+assert ds["oversized_jobs"] == [{"job": "big", "files": 15, "lines": 1500}], ds
+assert d["projects"][0]["diff_size"]["oversized_n"] == 1, d["projects"][0].get("diff_size")
+rem = " ".join(d.get("reminders") or [])
+assert "1 件" in rem and "big" in rem and "15 文件" in rem and "1500 行" in rem, rem
+print("SZREPOK")
+PYSZREP
+d6=$?
+FAC_HOME="$SZH" python3 "$H/scripts/report.py" --root "$SZR" > "$T/sz_rep.txt" 2>&1; d7=$?
+has "$(cat "$T/sz_rep.txt")" '实改体量：2 件' && has "$(cat "$T/sz_rep.txt")" '提醒：实改体量超标 1 件，最重件 big（15 文件 / 1500 行）'; d8=$?
+FAC_HOME="$SZH" python3 "$H/scripts/report.py" --root "$SZR" --md > "$T/sz_rep.md" 2>&1; d9=$?
+has "$(cat "$T/sz_rep.md")" '实改体量：2 件' && has "$(cat "$T/sz_rep.md")" '复盘提醒：实改体量超标 1 件，最重件 big（15 文件 / 1500 行）'; d10=$?
+python3 - "$H" "$SZR" <<'PYSZMET'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import metrics
+now = time.time()
+agg = metrics.aggregate([sys.argv[2]], now - 3600, now + 60)
+assert agg["oversized"] == 1, agg
+assert "done" in agg and "first_pass" in agg and "handoff" in agg, agg
+PYSZMET
+d11=$?
+FAC_HOME="$SZH" python3 "$H/scripts/report.py" --root "$SZE" > "$T/sz_empty_rep.txt" 2>&1; e1=$?
+FAC_HOME="$SZH" python3 "$H/scripts/report.py" --root "$SZE" --md > "$T/sz_empty_rep.md" 2>&1; e2=$?
+FAC_HOME="$SZH" python3 "$H/scripts/report.py" --root "$SZE" --json > "$T/sz_empty_rep.json" 2>&1; e3=$?
+python3 "$EFF" report --eff --root "$SZE" > "$T/sz_empty_eff.txt" 2>&1; e4=$?
+python3 "$EFF" report --eff --json --root "$SZE" > "$T/sz_empty_eff.json" 2>&1; e5=$?
+python3 - "$T/sz_empty_rep.json" "$T/sz_empty_eff.json" "$H" "$SZE" <<'PYSZEMPTY'
+import json, os, sys, time
+rep = json.load(open(sys.argv[1], encoding="utf-8"))
+eff = json.load(open(sys.argv[2], encoding="utf-8"))["projects"][0]
+for ds in (rep["diff_size"], eff["diff_size"]):
+    assert ds["n"] == 0 and ds["oversized_n"] == 0 and ds["oversized_jobs"] == [], ds
+assert rep["reminders"] == [], rep.get("reminders")
+sys.path.insert(0, os.path.join(sys.argv[3], "scripts"))
+import metrics
+agg = metrics.aggregate([sys.argv[4]], 0, time.time() + 60)
+assert agg["oversized"] == 0, agg
+print("SZEMPTYOK")
+PYSZEMPTY
+e6=$?
+has "$(cat "$T/sz_empty_rep.txt")" '实改体量：无样本' && has "$(cat "$T/sz_empty_rep.md")" '实改体量：无样本' && has "$(cat "$T/sz_empty_eff.txt")" '实改体量：无样本'; e7=$?
+[ "$d1$d2$d3$d4$d5$d6$d7$d8$d9$d10$d11" = 00000000000 ] && [ "$e1$e2$e3$e4$e5$e6$e7" = 0000000 ]
+ok "实改体量④：efficiency.py report --eff --json、report.py --json/文本/--md、metrics.aggregate() 均准确透出 diff_size 与 oversized（2 件里 1 件超标、最重件 big），窗口外旧记录不算；无文件时全部优雅退化为 0 / 无样本 $d1$d2$d3$d4$d5$d6$d7$d8$d9$d10$d11 $e1$e2$e3$e4$e5$e6$e7" $?
