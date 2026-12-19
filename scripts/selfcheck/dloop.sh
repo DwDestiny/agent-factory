@@ -1632,7 +1632,7 @@ with open(os.path.join(outp, "text.out"), encoding="utf-8") as f:
     txt = f.read()
 with open(os.path.join(outp, "json.out"), encoding="utf-8") as f:
     j = json.load(f)
-assert "旧版 " + prev + " → 新版 " + cur in txt, txt[:300]
+assert "旧版 → 新版" in txt and (prev + " → " + cur) in txt, txt[:300]
 assert "fac adopt --done" in txt and "references/principles.md" in txt
 for sec in expected:
     assert "## " + sec["version"] in txt, sec["version"]

@@ -427,7 +427,7 @@ def cmd_adopt(argv=None):
     if as_json:
         print(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True))
         return 0
-    print("工厂规范对齐：旧版 {} → 新版 {}".format(prev or "未知", cur))
+    print("工厂规范对齐（旧版 → 新版）：{} → {}".format(prev or "未知", cur))
     print("CHANGELOG 增量：")
     if delta:
         for sec in delta:
