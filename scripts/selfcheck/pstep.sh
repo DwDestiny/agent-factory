@@ -227,6 +227,18 @@ sys.exit(0 if placing.free_detail(f,[x])[0]==8 and placing.free_detail(f,[y])[0]
 PYI
 [ "$a$b$c$d$e$u" = 000000 ] && [ "$(cat "$T/unre")" = "1 0" ]; r=$?; [ $r = 0 ] || { echo "--ps2b 步=$a 不排=$b 不占=$c 只一次=$d idle=$e 健康=$u $(cat "$T/unre")--"; cat .factory/pump/events.jsonl 2>/dev/null; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
 ok "泵一步·作者输出 envfail 拉回失败：不排下游审查/验收，任务书回队挂起待恢复、只记一次原因，工人停了的不占核；干完 5 分钟没人收的 fac health 报出来" $r
+# ps2b2. 作者排队超时也会写 envfail（fac run 退 75，placement.err 写着排队超过）：那是等位不是拉回失败，
+#        静默回队重试、不进 suspended、不写拉回失败事件、不排下游
+#        （负向核对：envfail 护栏抢在 placement_waited_out 前触发，任务挂起并写拉回失败事件，b/c/d 红）
+cln; qjob pwaitq 作者 zcode 0.5 ""; runstep 1; gone; mkdir -p _tmp/factory/pwaitq/out-zcode
+printf '排队超时没派出去：排队超过 0 分钟，各处都放不下\n' > _tmp/factory/pwaitq/out-zcode/envfail
+printf '没派出去：排队超过 0 分钟，各处都放不下\n' > _tmp/factory/pwaitq/out-zcode/placement.err
+printf '75\n' > _tmp/factory/pwaitq/out-zcode/rc; rm -f _tmp/factory/pwaitq/out-zcode/stdout.txt
+runstep 0; a=$?; python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pwaitq" not in (d.get("suspended") or {}) and not d.get("author_done",{}).get("pwaitq") and not d.get("checks",{}).get("pwaitq") else 1)'; b=$?
+J="$(jj)"; hasf "$J" '"inflight": 0' && hasf "$J" '"cpu": 0.0' && hasf "$J" '"suspended": []'; c=$?
+[ "$(evr pwaitq 拉回失败)" = 0 ] && [ -f .factory/queue/pwaitq/brief.md ] && [ ! -f .factory/queue/pwaitq-审查/brief.md ] && [ ! -f .factory/queue/pwaitq-验收/brief.md ] && grep -q '竞争后放不下，回队等位' "$T/step.out"; d=$?
+[ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps2b2 步=$a 状态=$b 不占=$c 回队不挂=$d--"; cat "$T/step.out"; cat .factory/pump/events.jsonl 2>/dev/null; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
+ok "泵一步·作者排队超时写 envfail 仍按等位静默回队重试：不挂起、不写拉回失败事件、不排下游" $r
 # ps2d. 主会话自己 fac run 的活：被它停掉以后，泵不塞回队列重派、不写事件（负向核对：pump_owned 总回 True，队列里多出这件，红）。
 #       工人干完了、起它的进程一直不退：写一次“收尾卡住”（负向核对：去掉 wrapup_stuck，没有事件，红）
 cln; mkdir -p _tmp/factory/pman; printf '角色：作者\n资源：cpu=0.5 mem=1\n# 任务\n' > _tmp/factory/pman/brief.md; mkdir -p .factory/pump "$CF/leases"; echo '{}' > .factory/pump/state.json

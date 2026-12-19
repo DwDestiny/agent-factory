@@ -502,7 +502,67 @@ def test_envfail_guard():
     chk("拉回失败" in ev and "拉回或清理没成" in ev, "事件应记明拉回失败原因：{}".format(ev[-400:]))
 
 
-{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple, "ci_log": test_ci_log, "ci_cancel": test_ci_cancel, "envfail": test_envfail_guard}[MODE]()
+def test_ci_local_log():
+    r = repo("cilocal")
+    wt = wt_new(r, "lci")
+    write(wt, "scripts/selfcheck.sh", "#!/bin/sh\necho boom; exit 1\n")
+    commit(wt, "lci", "src/a.py", "def a(): return 2\n")
+    old = os.environ.pop("FAC_INCR_CI", None)
+    try:
+        rc = pump.ci_main(r, "lci")
+    finally:
+        if old is not None:
+            os.environ["FAC_INCR_CI"] = old
+    out = os.path.join(r, "_tmp", "factory", "lci-ci", "out-ci")
+    res = json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+    chk(rc == 0 and res.get("status") == "FAIL" and str(res.get("why") or "").startswith("增量 CI 没过："), "本地增量 CI 失败结果不对：{} {}".format(rc, res))
+    chk(not os.path.exists(os.path.join(out, "ci.log")), "本地增量 CI 失败不得落空 ci.log")
+    chk("ci.log" not in str(res.get("why") or "") and "ci.log" not in str(res.get("notes") or ""), "本地增量 CI 的 why/notes 不得指向 ci.log：{}".format(res.get("why")))
+    chk(os.path.isfile(os.path.join(out, "check.log")) and os.path.getsize(os.path.join(out, "check.log")) > 0, "本地增量 CI 失败应有 check.log")
+    r2 = repo("cifaccheck")
+    wt2 = wt_new(r2, "lfc")
+    commit(wt2, "lfc", "src/a.py", "def a(): return 2\n")
+    write(r2, ".factory/config", "FAC_INCR_CI=off\nFAC_CHECK=echo boom; false\nFAC_UI=no\n")
+    rc2 = pump.ci_main(r2, "lfc")
+    out2 = os.path.join(r2, "_tmp", "factory", "lfc-ci", "out-ci")
+    res2 = json.load(open(os.path.join(out2, "result.json"), encoding="utf-8"))
+    chk(rc2 == 0 and res2.get("status") == "FAIL" and res2.get("why") == "FAC_CHECK 退出 1", "FAC_CHECK 失败应保持原 why 格式：{} {}".format(rc2, res2.get("why")))
+    chk(not os.path.exists(os.path.join(out2, "ci.log")), "FAC_CHECK 失败不得落空 ci.log")
+    chk("ci.log" not in str(res2.get("why") or "") and "ci.log" not in str(res2.get("notes") or ""), "FAC_CHECK 的 why/notes 不得指向 ci.log：{}".format(res2.get("why")))
+    chk(os.path.isfile(os.path.join(out2, "check.log")) and os.path.getsize(os.path.join(out2, "check.log")) > 0, "FAC_CHECK 失败应有 check.log")
+
+
+def test_ci_cleanup():
+    r = repo("ciclean")
+    wt = wt_new(r, "cln")
+    sha8 = sh("git", "-C", wt, "rev-parse", "--short=8", "HEAD").strip()
+    siblings = ["ci/foo-" + sha8, "ci/foo-1-" + sha8, "ci/foo-deadbeef"]
+    for b in siblings:
+        sh("git", "-C", wt, "push", "-q", "origin", "HEAD:refs/heads/" + b)
+    err = pump.ci_cleanup_remote(wt, "ci/", "foo", "ci/foo-" + sha8, pushed=True)
+    chk(err == "", "清理临时分支不应报错：{}".format(err))
+    left = set(sh("git", "--git-dir", os.path.join(T, "ac-ciclean", "o.git"), "branch", "--format=%(refname:short)", "--list", "ci/*").splitlines())
+    chk("ci/foo-1-" + sha8 in left, "清理 foo 不得误删兄弟活分支 ci/foo-1-<sha>：{}".format(sorted(left)))
+    chk("ci/foo-" + sha8 not in left and "ci/foo-deadbeef" not in left, "本次分支与 8 位提交号残留应删除：{}".format(sorted(left)))
+
+
+def test_ci_timeout_cancel():
+    r, wt, gh = ci_fixture("citmo", "citm", "101 in_progress \n", "check failure ran\n")
+    old = ci_env(gh)
+    os.environ["FAC_CI_WAIT_S"] = "0.25"
+    try:
+        rc = pump.ci_main(r, "citm")
+    finally:
+        ci_restore(old)
+    res = json.load(open(os.path.join(r, "_tmp", "factory", "citm-ci", "out-ci", "result.json"), encoding="utf-8"))
+    chk(rc == 3 and res.get("status") == "ENV" and "等了" in str(res.get("why") or ""), "CI 等待超时应收 ENV：{} {}".format(rc, res.get("why")))
+    ghl = read(os.path.join(os.path.dirname(r), "gh"), "gh.log")
+    chk("run cancel 101" in ghl, "CI 超时收 ENV 应先同步调用 gh run cancel <rid>：{}".format(ghl))
+    branches = sh("git", "--git-dir", os.path.join(T, "ac-citmo", "o.git"), "branch", "--list", "ci/*").strip()
+    chk(branches == "", "CI 超时收尾后临时检查分支应清理干净：{}".format(branches))
+
+
+{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple, "ci_log": test_ci_log, "ci_cancel": test_ci_cancel, "envfail": test_envfail_guard, "ci_local_log": test_ci_local_log, "ci_cleanup": test_ci_cleanup, "ci_timeout_cancel": test_ci_timeout_cancel}[MODE]()
 print("ok " + MODE)
 PY
 ac_run() { python3 "$T/aclib/run.py" "$H" "$T" "$1" > "$T/ac-$1.out" 2>&1; local r=$?; [ $r = 0 ] || { echo "-- ac $1 --"; cat "$T/ac-$1.out"; }; return $r; }
@@ -517,6 +577,9 @@ ac_run decouple; g=$?
 ac_run ci_log; h=$?
 ac_run ci_cancel; i=$?
 ac_run envfail; j=$?
+ac_run ci_local_log; j2=$?
+ac_run ci_cleanup; j3=$?
+ac_run ci_timeout_cancel; j4=$?
 ok "增量验收首轮聚焦（FAC_INCR_ACCEPT=auto 的非核心小改动）：列出「增量验收范围（仅单件首轮，合批/发版仍跑全量走查）」、规则∪作者 extra_features 命中条目、most_likely_to_break 高风险点、1 条相邻回归路径，并标明其余无关地图行本轮跳过；负向：FAC_INCR_ACCEPT=off 回到原全量验收文案、核心改动退回完整全量并写明原因" $a
 ok "返工验收分级：第 2 轮聚焦「上一轮失败/阻断项 ∪ 本轮新改动影响面」，第 3 轮自动扩回完整单件全量验收并明确标出原因" $b
 ok "单件验收收尾写入 _tmp/factory/metrics-incremental.jsonl：kind=accept、job、sha、mode、round、wall_s、result 齐全" $c
@@ -528,3 +591,6 @@ ok "FAC_INCR_CI 与 FAC_INCR_ACCEPT 解耦：FAC_INCR_CI=off 只让 CI 全量、
 ok "CI FAIL 留证：out-ci/ci.log 落盘非空含失败作业名、退出状态和末尾日志，result.json 与 why/notes 附 ci.log 路径，临时检查分支清理干净" $h
 ok "CI 早停释放槽位：审查先判 FAIL 早停 SKIP 时同步调用 gh run cancel <run_id>，不重跑" $i
 ok "作者 envfail 拉回失败护栏：不派下游审查/验收，任务书放回队列并记明拉回失败原因待恢复" $j
+ok "本地增量 CI / FAC_CHECK 失败不写空 ci.log、why/notes 不指向它，只留 check.log" $j2
+ok "CI 临时分支清理：foo 只删本次分支与 8 位提交号残留，不误删兄弟活 ci/foo-1-<sha> 分支" $j3
+ok "CI 等待超时收 ENV：先同步尽力 gh run cancel <rid> 再删临时分支收尾" $j4

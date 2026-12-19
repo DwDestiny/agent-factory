@@ -3240,17 +3240,19 @@ def ci_write_failure_log(out, status, why, rid, job_rows, conclusion, log_text):
 
 
 def ci_cleanup_remote(wt, pref, thing, br="", pushed=False):
-    """清理本次临时检查分支（及同前缀残留 ci/<活名>-*）：限时、失败不抛异常，返回没删掉的说明（全删掉为空串）。"""
+    """清理本次临时检查分支（及本活名精确带 8 位提交号的残留 ci/<活名>-<sha8>）：限时、失败不抛异常，返回没删掉的说明（全删掉为空串）。
+    活名互为前缀（foo 与 foo-1）时不能按前缀误删兄弟活的分支。"""
     refs = []
     if pref and thing:
+        exact = re.compile(r"^refs/heads/{}-[0-9a-f]{{8}}$".format(re.escape(pref + thing)))
         try:
             p = subprocess.run(["git", "-C", wt, "ls-remote", "--heads", "origin", "refs/heads/{}{}-*".format(pref, thing)],
                                capture_output=True, text=True, timeout=30)
             for line in (p.stdout or "").splitlines():
                 parts = line.split()
-                if len(parts) >= 2 and parts[1].startswith("refs/heads/"):
+                if len(parts) >= 2 and exact.match(parts[1]):
                     name = parts[1][len("refs/heads/"):]
-                    if name.startswith(pref + thing + "-") and name not in refs:
+                    if name not in refs:
                         refs.append(name)
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -3329,7 +3331,7 @@ def ci_main(root, thing):
         nonlocal cur_log, cur_jobs
         why = compact(why, 200)
         logrel = ""
-        if status in ("FAIL", "ENV"):
+        if status in ("FAIL", "ENV") and (rid or pushed):   # 只有走了远端 GitHub CI 才取/落 ci.log；本地增量 CI 与 FAC_CHECK 有自己的 check.log
             if cur_log is None or (not cur_log and rid):
                 cur_log = ci_fetch_log(root, rid)
             jrows = cur_jobs or (ci_jobs(root, rid) if rid else [])
@@ -3513,11 +3515,15 @@ def ci_main(root, thing):
                              "what": why, "expect": "工作流要放行 {}** 分支".format(pref)}]
                 return finish("FAIL", why, notes, findings, rc=0)
             if now > deadline:
+                if rid:
+                    ci_cancel(root, rid)   # 超时收 ENV：先同步尽力取消远端 run，再删分支收尾，别让它白占并发槽
                 return finish("ENV", "等了 {} 分钟没等到 {} 上这个提交的 CI 结果".format(int(wait // 60), br), note, rc=3)
             time.sleep(poll)
             continue
         if rstatus != "completed":
             if now > deadline:
+                if rid:
+                    ci_cancel(root, rid)   # 超时收 ENV：先同步尽力取消远端 run，再删分支收尾，别让它白占并发槽
                 return finish("ENV", "等了 {} 分钟没等到 {} 上这个提交的 CI 结果".format(int(wait // 60), br), note, rc=3)
             time.sleep(poll)
             continue
@@ -3581,9 +3587,16 @@ def finalize_one(root, st, job, children, step_mode=False):
     if info.get("ci"):
         finalize_ci(root, st, job, info, step_mode)   # CI 那道没有工人：结果只认它自己写的 result.json
         return
+    # 同一件同一句话 1 小时最多叫一次：这里不再忘掉事件去重账；新一轮结果不同，内容变了自然会再写
+    log = log_since(root, job, info.get("log_offset", 0))
     if role == "作者":
         envout = outcome.get("out") or ""
         envwhy = compact(read_text(os.path.join(envout, "envfail")), 200) if envout else ""
+        if placement_waited_out(outcome, log):
+            # 排队超时也会留 envfail（fac run 排队到点退 75）：那是等位，不是拉回/清理失败，静默回队重试
+            requeue_job(root, job)
+            print("收：{} 竞争后放不下，回队等位（不占重派名额）".format(job), flush=True)
+            return
         if envwhy:
             # 拉回失败：作者输出目录留了 envfail（远程 pull 没成，最新提交可能没取回来）。绝不拿旧提交排审查/验收/CI，任务回队挂着叫人
             st.setdefault("verdicts", {}).pop(thing, None)
@@ -3593,8 +3606,6 @@ def finalize_one(root, st, job, children, step_mode=False):
             emit(root, st, "拉回失败", "{} 的作者结果没拉回：{}；不排审查、验收、CI。任务书已放回队列，恢复远程结果后再起泵".format(job, envwhy),
                  job=job, level="suspend", step_mode=step_mode)
             return
-    # 同一件同一句话 1 小时最多叫一次：这里不再忘掉事件去重账；新一轮结果不同，内容变了自然会再写
-    log = log_since(root, job, info.get("log_offset", 0))
     if info.get("superseded") and fac_rc == 75 and "已经换别家接手" in log:
         # 等额度时队列里的任务书改过了，泵删了等额度登记把这轮顶掉（dispatch_one）：不当失败、不当额度尽，
         # 不叫醒、不占环境失败/额度次数；队列里已经是新任务书，别用 _tmp 里那份旧的盖回去（不在队列里才补回，见下）。
