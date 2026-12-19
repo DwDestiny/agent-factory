@@ -17,6 +17,7 @@ H, T, MODE = sys.argv[1], sys.argv[2], sys.argv[3]
 sys.path.insert(0, os.path.join(H, "scripts"))
 import impact
 import pump
+import session_reuse
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@e"]
 
@@ -562,7 +563,321 @@ def test_ci_timeout_cancel():
     chk(branches == "", "CI 超时收尾后临时检查分支应清理干净：{}".format(branches))
 
 
-{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple, "ci_log": test_ci_log, "ci_cancel": test_ci_cancel, "envfail": test_envfail_guard, "ci_local_log": test_ci_local_log, "ci_cleanup": test_ci_cleanup, "ci_timeout_cancel": test_ci_timeout_cancel}[MODE]()
+def test_session_reuse():
+    base = os.path.join(T, "sr")
+    shutil.rmtree(base, ignore_errors=True)
+    os.makedirs(base)
+    keys = ("FAC_HOME", "FAC_SESSION_REUSE", "FAC_SESSION_TTL_S", "FAC_SESSION_MAX_CTX", "FAC_SESSION_MAX_ERRORS", "FAC_SESSION_WARM_MAX_JOBS")
+    old = {k: os.environ.get(k) for k in keys}
+    try:
+        home = os.path.join(base, "home"); os.makedirs(home)
+        os.environ["FAC_HOME"] = home
+        for k in keys[1:]:
+            os.environ.pop(k, None)
+        root = os.path.join(base, "r1"); os.makedirs(root)
+        st = session_reuse.status(root)
+        chk(st["effective_mode"] == "rework" and st["warm_enabled"] is False and st["warm_default_off"] is True, st)
+        d = session_reuse.decide(root, job="j1", role="作者", engine="enga")
+        chk(d["action"] == "cold" and "FAC_SESSION_SAVE" in d["env"], d)
+        os.environ["FAC_SESSION_REUSE"] = "off"
+        d = session_reuse.decide(root, job="j1", role="作者", engine="enga", rework=True, round_no=2)
+        chk(d["action"] == "cold" and not d["env"], "FAC_SESSION_REUSE=off 应恒冷启动：%s" % d)
+        os.environ.pop("FAC_SESSION_REUSE")
+        sp = os.path.join(session_reuse.sessions_dir(root), "j1-r1.jsonl")
+        os.makedirs(os.path.dirname(sp), exist_ok=True); open(sp, "w", encoding="utf-8").write("x\n")
+        usage = os.path.join(base, "usage.json"); open(usage, "w", encoding="utf-8").write('{"input_tokens": 1000}\n')
+        rec = session_reuse.record_session(root, job="j1", thing="j1", role="作者", engine="enga", path=sp, usage_path=usage, ok=True)
+        chk(rec and rec.get("path") == sp, rec)
+        d = session_reuse.decide(root, job="j1", thing="j1", engine="enga", rework=True, round_no=2)
+        chk(d["action"] == "resume" and d["mode"] == "rework_resume" and d["env"].get("FAC_SESSION_FILE") == sp, d)
+        d = session_reuse.decide(root, job="j1", thing="j1", engine="enga", rework=True, round_no=3)
+        chk(d["action"] == "cold" and "第 3 轮" in d["reason"], d)
+        os.environ["FAC_SESSION_TTL_S"] = "10"
+        d = session_reuse.decide(root, job="j1", thing="j1", engine="enga", rework=True, round_no=2, now=time.time() + 20)
+        chk(d["action"] == "cold" and "TTL" in d["reason"], d)
+        os.environ.pop("FAC_SESSION_TTL_S")
+        # 上下文 55% 熔断
+        r_ctx = os.path.join(base, "rctx"); os.makedirs(r_ctx)
+        spc = os.path.join(session_reuse.sessions_dir(r_ctx), "c.jsonl"); os.makedirs(os.path.dirname(spc), exist_ok=True); open(spc, "w").write("x\n")
+        big = os.path.join(base, "big.json"); open(big, "w").write('{"input_tokens": 150000}\n')
+        session_reuse.record_session(r_ctx, job="c1", thing="c1", role="作者", engine="enga", path=spc, usage_path=big, ok=True)
+        d = session_reuse.decide(r_ctx, job="c1", thing="c1", engine="enga", rework=True, round_no=2, usage_path=big)
+        chk(d["action"] == "cold" and "上下文" in d["reason"], d)
+        # 同一会话连错 2 轮熔断
+        r_err = os.path.join(base, "rerr"); os.makedirs(r_err)
+        spe = os.path.join(session_reuse.sessions_dir(r_err), "e.jsonl"); os.makedirs(os.path.dirname(spe), exist_ok=True); open(spe, "w").write("x\n")
+        small = os.path.join(base, "small.json"); open(small, "w").write('{"input_tokens": 100}\n')
+        session_reuse.record_session(r_err, job="e1", thing="e1", role="作者", engine="enga", path=spe, usage_path=small, ok=True)
+        session_reuse.record_session(r_err, job="e1", thing="e1", role="作者", engine="enga", path=spe, ok=False)
+        session_reuse.record_session(r_err, job="e1", thing="e1", role="作者", engine="enga", path=spe, ok=False)
+        d = session_reuse.decide(r_err, job="e1", thing="e1", engine="enga", rework=True, round_no=2)
+        chk(d["action"] == "cold" and "连错" in d["reason"], d)
+        # 同项目最近 10 件一次过率跌破基线 >5pp 熔断
+        rq = os.path.join(base, "rq"); os.makedirs(rq)
+        for i in range(10):
+            session_reuse.record_outcome(rq, job="c%d" % i, ok=True, mode_name="cold")
+        for i in range(10):
+            session_reuse.record_outcome(rq, job="n%d" % i, ok=False, mode_name="rework_resume")
+        d = session_reuse.decide(rq, job="q1", role="作者", engine="enga")
+        chk(d["action"] == "cold" and ("质量熔断" in d["reason"] or "一次过率" in d["reason"]), d)
+        session_reuse.reset_quality(rq)
+        chk(session_reuse.status(rq)["quality_tripped"] is False, "reset 后质量熔断应解除")
+        # E5 warm 只有显式配置才生效，温工位池可复用
+        os.environ["FAC_SESSION_REUSE"] = "warm"
+        rw = os.path.join(base, "rw"); os.makedirs(rw)
+        d0 = session_reuse.decide(rw, job="w1", role="作者", engine="enga")
+        chk(d0["action"] == "cold" and "FAC_SESSION_SAVE" in d0["env"], d0)
+        spw = os.path.join(session_reuse.sessions_dir(rw), "w.jsonl"); os.makedirs(os.path.dirname(spw), exist_ok=True); open(spw, "w").write("x\n")
+        session_reuse.record_session(rw, job="w1", thing="w1", role="作者", engine="enga", path=spw, usage_path=small, ok=True, mode_name="warm_pool")
+        dw = session_reuse.decide(rw, job="w2", thing="w2", role="作者", engine="enga")
+        chk(dw["action"] == "warm" and dw["mode"] == "warm_pool" and dw["env"].get("FAC_SESSION_FILE") == spw, dw)
+        # F4 项目 .factory/config 按 --root 从任意 cwd 生效；环境变量优先；TTL 缺省 1200 秒
+        os.environ.pop("FAC_SESSION_REUSE", None)
+        cfg = os.path.join(base, "rcfg"); os.makedirs(os.path.join(cfg, ".factory"))
+        open(os.path.join(cfg, ".factory", "config"), "w", encoding="utf-8").write(
+            "# 注释\nFAC_SESSION_REUSE=fork\nFAC_SESSION_TTL_S=77\nFAC_SESSION_MAX_CTX=0.33\nFAC_SESSION_MAX_ERRORS=4\nFAC_SESSION_WARM_MAX_JOBS=5\n")
+        os.makedirs(os.path.join(cfg, "service", "sub"))
+        oldcwd = os.getcwd()
+        sub_env = {k: v for k, v in os.environ.items() if not k.startswith("FAC_SESSION_")}
+        try:
+            os.chdir(os.path.join(cfg, "service", "sub"))
+            stc = session_reuse.status(cfg)
+            chk(stc["effective_mode"] == "fork" and stc["ttl_s"] == 77.0 and abs(stc["max_ctx"] - 0.33) < 1e-9 and stc["max_errors"] == 4 and stc["warm_max_jobs"] == 5,
+                "项目 config 按 --root 从任意 cwd 读不到：%s" % stc)
+            p = subprocess.run([sys.executable, os.path.join(H, "scripts", "session_reuse.py"), "status", "--root", cfg, "--json"],
+                               cwd=os.path.join(cfg, "service", "sub"), env=sub_env, capture_output=True, text=True)
+            stj = json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else {}
+            chk(p.returncode == 0 and stj.get("ttl_s") == 77.0 and abs(stj.get("max_ctx", 0) - 0.33) < 1e-9 and stj.get("max_errors") == 4 and stj.get("warm_max_jobs") == 5 and stj.get("effective_mode") == "fork",
+                "CLI 从任意 cwd --root 读项目配置失败：%s %s" % (p.returncode, p.stdout[:300]))
+        finally:
+            os.chdir(oldcwd)
+        fresh = os.path.join(base, "rfresh"); os.makedirs(fresh)
+        stf = session_reuse.status(fresh)
+        chk(stf["ttl_s"] == 1200.0 and abs(stf["max_ctx"] - 0.55) < 1e-9 and stf["max_errors"] == 2 and stf["warm_max_jobs"] == 3,
+            "TTL/熔断默认值不对（TTL 应为 1200 秒=20 分钟）：%s" % stf)
+        os.environ["FAC_SESSION_TTL_S"] = "99"
+        try:
+            chk(session_reuse.ttl_s(cfg) == 99.0 and session_reuse.status(cfg)["ttl_s"] == 99.0, "环境变量应优先于项目配置")
+            os.environ["FAC_SESSION_REUSE"] = "off"
+            df = session_reuse.decide(cfg, job="cf1", role="作者", engine="enga")
+            chk(df["action"] == "cold" and not df["env"], "环境变量 FAC_SESSION_REUSE=off 应盖过项目配置 fork：%s" % df)
+        finally:
+            os.environ.pop("FAC_SESSION_TTL_S", None)
+            os.environ.pop("FAC_SESSION_REUSE", None)
+        # F2 fork 不写假 {} 基座；无真实基座/假基座退回冷启动；合法 JSONL 基座才 fork，且 fork 不带 SAVE
+        rf = os.path.join(base, "rfork"); os.makedirs(rf)
+        os.environ.pop("FAC_SESSION_REUSE", None)
+        chk(session_reuse.ensure_fork_base(rf) == "" and not os.path.exists(session_reuse.fork_base_path(rf)), "ensure_fork_base 不应写假基座文件")
+        os.environ["FAC_SESSION_REUSE"] = "fork"
+        d = session_reuse.decide(rf, job="f1", role="作者", engine="pi")
+        chk(d["action"] == "cold" and "无已初始化洁净基座，退回冷启动" in d["reason"] and "FAC_SESSION_FORK" not in d["env"],
+            "无真实基座应退冷启动并写明原因：%s" % d)
+        bp = session_reuse.fork_base_path(rf); os.makedirs(os.path.dirname(bp), exist_ok=True)
+        open(bp, "w", encoding="utf-8").write("{}\n")
+        chk(session_reuse.ensure_fork_base(rf) == "", "假 {} 基座不算合法")
+        d = session_reuse.decide(rf, job="f1", role="作者", engine="pi")
+        chk(d["action"] == "cold" and "无已初始化洁净基座，退回冷启动" in d["reason"] and "FAC_SESSION_FORK" not in d["env"],
+            "假 {} 基座也应退冷启动：%s" % d)
+        open(bp, "w", encoding="utf-8").write('{"type":"session","version":3,"id":"base-ok","timestamp":"2026-12-19T00:00:00Z"}\n{"type":"message","id":"m1"}\n')
+        chk(session_reuse.ensure_fork_base(rf) == bp, "合法 JSONL 会话头应认作真实基座")
+        d = session_reuse.decide(rf, job="f1", role="作者", engine="pi")
+        chk(d["action"] == "fork" and d["mode"] == "fork_warm" and d["env"].get("FAC_SESSION_FORK") == bp and "FAC_SESSION_SAVE" not in d["env"],
+            "有真实基座才 fork，且 fork 与 save 互斥：%s" % d)
+        os.environ.pop("FAC_SESSION_REUSE", None)
+        # F5 pump 会话边界与连错口径：out/session.jsonl 才登记；越界/软链/空不登记；envfail/quota/超时不计连错，代码失败才计
+        rp = os.path.join(base, "rpump"); os.makedirs(rp)
+        o1 = os.path.join(rp, "_tmp", "factory", "j1", "out-pi"); os.makedirs(o1)
+        sp1 = os.path.join(o1, "session.jsonl")
+        open(sp1, "w", encoding="utf-8").write('{"type":"session","version":3,"id":"sx"}\nround=1\n')
+        rec = pump.record_author_session(rp, {}, "j1", "j1", {"engine": "pi"}, {"out": o1, "rc": 0, "quota": False}, 0)
+        proj = session_reuse.load_registry()["projects"][session_reuse._project_key(rp)]
+        chk(rec and rec.get("path") == sp1 and proj["sessions"].get(rec.get("sid"), {}).get("consecutive_errors") == 0,
+            "out/session.jsonl 应登记进 sessions.json：%s" % rec)
+        for nm, files, outcome, frc in (
+            ("envfail", {"envfail": "拉回失败\n"}, {"rc": 1, "quota": False}, 1),
+            ("quota", {"cooldown": "9999999999 额度用完\n"}, {"rc": 1, "quota": True}, 1),
+            ("timeout", {}, {"rc": 124, "quota": False}, 124),
+        ):
+            for k in list(files):
+                open(os.path.join(o1, k), "w", encoding="utf-8").write(files[k])
+            pump.record_author_session(rp, {}, "j1", "j1", {"engine": "pi"}, dict(outcome, out=o1), frc)
+            for k in files:
+                os.remove(os.path.join(o1, k))
+            srec = session_reuse.load_registry()["projects"][session_reuse._project_key(rp)]["sessions"].get(rec["sid"], {})
+            chk(int(srec.get("consecutive_errors") or 0) == 0 and not srec.get("degraded"), "%s 不应计入会话质量连错：%s" % (nm, srec))
+        pump.record_author_session(rp, {}, "j1", "j1", {"engine": "pi"}, {"out": o1, "rc": 1, "quota": False}, 1)
+        pump.record_author_session(rp, {}, "j1", "j1", {"engine": "pi"}, {"out": o1, "rc": 1, "quota": False}, 1)
+        srec = session_reuse.load_registry()["projects"][session_reuse._project_key(rp)]["sessions"].get(rec["sid"], {})
+        chk(int(srec.get("consecutive_errors") or 0) == 2 and srec.get("degraded"), "代码失败应计会话连错并熔断：%s" % srec)
+        for i, kind in enumerate(("outside", "symlink", "empty", "ptrlink", "symlink_jsonl")):
+            rpb = os.path.join(base, "rbad%d" % i); os.makedirs(rpb)
+            ob = os.path.join(rpb, "_tmp", "factory", "jb", "out-pi"); os.makedirs(ob)
+            ext = os.path.join(base, "bad-%d-%s" % (i, kind))
+            if kind == "outside":
+                open(ext, "w", encoding="utf-8").write('{"type":"session","version":3,"id":"x"}\n')
+                open(os.path.join(ob, "session_path"), "w", encoding="utf-8").write(ext + "\n")
+            elif kind == "symlink":
+                open(ext, "w", encoding="utf-8").write("x\n")
+                os.symlink(ext, os.path.join(ob, "session_path"))
+            elif kind == "empty":
+                open(os.path.join(ob, "session_path"), "w", encoding="utf-8").write("\n")
+            elif kind == "ptrlink":
+                open(os.path.join(ob, "s.jsonl"), "w", encoding="utf-8").write('{"type":"session","version":3,"id":"x"}\n')
+                open(ext, "w", encoding="utf-8").write(os.path.join(ob, "s.jsonl") + "\n")
+                os.symlink(ext, os.path.join(ob, "session_path"))
+            else:
+                open(ext, "w", encoding="utf-8").write('{"type":"session","version":3,"id":"x"}\n')
+                os.symlink(ext, os.path.join(ob, "session.jsonl"))
+            recb = pump.record_author_session(rpb, {}, "jb", "jb", {"engine": "pi"}, {"out": ob, "rc": 0, "quota": False}, 0)
+            chk(not recb, "%s 的 session_path 不应被登记：%s" % (kind, recb))
+        open(os.path.join(o1, "stopped_by_user"), "w", encoding="utf-8").write("状态：stopped_by_user（用户主动停止）\n")
+        chk(pump.stopped_by_user(rp, "j1", {"out": o1, "rc": 1}, {"engine": "pi"}, 1) is True, "stopped_by_user 识别应保留（非 0 退出且内容含标记）")
+        os.remove(os.path.join(o1, "stopped_by_user"))
+        open(os.path.join(o1, "stopped_by_user"), "w", encoding="utf-8").write("")
+        chk(pump.stopped_by_user(rp, "j1", {"out": o1, "rc": 1}, {"engine": "pi"}, 1) is False, "空 stopped_by_user 文件不应算用户停活")
+        open(os.path.join(o1, "stopped_by_user"), "w", encoding="utf-8").write("状态：stopped_by_user（用户主动停止）\n")
+        chk(pump.stopped_by_user(rp, "j1", {"out": o1, "rc": 0}, {"engine": "pi"}, 0) is False, "rc=0 正常交活时伪造 stopped_by_user 不应算用户停活")
+        os.remove(os.path.join(o1, "stopped_by_user"))
+        # claude 会话标识（UUID）也可登记并在返工时以 FAC_SESSION_FILE 续接
+        rcl = os.path.join(base, "rclaude"); os.makedirs(rcl)
+        ocl = os.path.join(rcl, "_tmp", "factory", "jc", "out-claude"); os.makedirs(ocl)
+        cid = "12345678-1234-4234-8234-123456789abc"
+        open(os.path.join(ocl, "session_path"), "w", encoding="utf-8").write(cid + "\n")
+        recc = pump.record_author_session(rcl, {}, "jc", "jc", {"engine": "claude"}, {"out": ocl, "rc": 0, "quota": False}, 0)
+        chk(recc and recc.get("path") == cid, "claude 真实会话标识应登记：%s" % recc)
+        dc = session_reuse.decide(rcl, job="jc", thing="jc", role="作者", engine="claude", rework=True, round_no=2)
+        chk(dc["action"] == "resume" and dc["env"].get("FAC_SESSION_FILE") == cid, "claude 返工应以会话标识续接：%s" % dc)
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_stop_signals():
+    base = os.path.join(T, "stopsig")
+    shutil.rmtree(base, ignore_errors=True); os.makedirs(base)
+    keys = ("FAC_HOME", "FAC_SESSION_REUSE")
+    old = {k: os.environ.get(k) for k in keys}
+    try:
+        home = os.path.join(base, "home"); os.makedirs(home)
+        os.environ["FAC_HOME"] = home
+        os.environ.pop("FAC_SESSION_REUSE", None)
+        # F3 正向：真 stopped_by_user（非 0 退出）正常回队、不增 env_retries
+        r = repo("stopsig1")
+        wt = wt_new(r, "ss1")
+        commit(wt, "ss1", "src/a.py", "def a(): return 2\n")
+        author_brief(r, "s1")
+        write(r, "_tmp/factory/s1/out-engb/rc", "143\n")
+        write(r, "_tmp/factory/s1/out-engb/stdout.txt", "报告\n")
+        write(r, "_tmp/factory/s1/out-engb/stopped_by_user", "原因：用户停\n状态：stopped_by_user（主动停止）\n")
+        write(r, ".factory/pump/s1.fac-rc", "143\n")
+        st = pump.load_state(r)
+        st["inflight"]["s1"] = {"pid": 0, "engine": "engb", "role": "作者", "started": time.time() - 3,
+                                "worktree": wt, "recovered": False, "brief_hash": pump.brief_hash(read(r, "_tmp/factory/s1/brief.md"))}
+        st["env_retries"] = {}
+        try:
+            pump.finalize_one(r, st, "s1", {}, step_mode=True)
+        except pump.Wake:
+            pass
+        chk(os.path.isfile(os.path.join(r, ".factory", "queue", "s1", "brief.md")), "真 stopped_by_user 非 0 退出应正常回队")
+        chk(not (st.get("env_retries") or {}).get("s1"), "真 stopped_by_user 回队不应增加 env_retries：%s" % st.get("env_retries"))
+
+        # F3 反向：rc=0 正常交活时伪造空/带字 stopped_by_user 都不触发回队
+        r2 = repo("stopsig2")
+        wt2 = wt_new(r2, "ss2")
+        commit(wt2, "ss2", "src/a.py", "def a(): return 2\n")
+        author_brief(r2, "s2")
+        write(r2, "_tmp/factory/s2/out-engb/rc", "0\n")
+        write(r2, "_tmp/factory/s2/out-engb/stdout.txt", "报告\n结论：YES\n")
+        write(r2, "_tmp/factory/s2/out-engb/stopped_by_user", "")
+        write(r2, ".factory/pump/s2.fac-rc", "0\n")
+        out2 = os.path.join(r2, "_tmp", "factory", "s2", "out-engb")
+        chk(pump.stopped_by_user(r2, "s2", {"out": out2, "rc": 0}, {"engine": "engb"}, 0) is False,
+            "rc=0 正常交活时空 stopped_by_user 不应算停活")
+        write(r2, "_tmp/factory/s2/out-engb/stopped_by_user", "状态：stopped_by_user\n")
+        chk(pump.stopped_by_user(r2, "s2", {"out": out2, "rc": 0}, {"engine": "engb"}, 0) is False,
+            "rc=0 正常交活时带字 stopped_by_user 也不应算停活")
+        st2 = pump.load_state(r2)
+        st2["inflight"]["s2"] = {"pid": 0, "engine": "engb", "role": "作者", "started": time.time() - 3,
+                                 "worktree": wt2, "recovered": False, "brief_hash": pump.brief_hash(read(r2, "_tmp/factory/s2/brief.md"))}
+        st2["env_retries"] = {}
+        try:
+            pump.finalize_one(r2, st2, "s2", {}, step_mode=True)
+        except pump.Wake:
+            pass
+        chk(not os.path.isfile(os.path.join(r2, ".factory", "queue", "s2", "brief.md")),
+            "rc=0 正常交活时伪造 stopped_by_user 不应回队")
+        chk(not (st2.get("env_retries") or {}).get("s2"), "正常交活不应记 env_retries：%s" % st2.get("env_retries"))
+
+        # F3 中性停活：handover stopped / rc=143 不增加 consecutive_errors
+        r3 = os.path.join(base, "neutral"); os.makedirs(r3)
+        write(r3, "_tmp/factory/jn/out-pi/session.jsonl", '{"type":"session","version":3,"id":"sx"}\nround=1\n')
+        o3 = os.path.join(r3, "_tmp", "factory", "jn", "out-pi")
+        rec = pump.record_author_session(r3, {}, "jn", "jn", {"engine": "pi", "session_mode": "rework_resume"},
+                                         {"out": o3, "rc": 0, "quota": False}, 0)
+        chk(bool(rec), "中性停活测试前应能登记会话：%s" % rec)
+        sid = rec["sid"]
+
+        def errs():
+            proj = session_reuse.load_registry()["projects"][session_reuse._project_key(r3)]
+            return int((proj["sessions"].get(sid) or {}).get("consecutive_errors") or 0)
+
+        write(r3, "_tmp/factory/jn/out-pi/handover.md", "# 交接清单\n\n- 怎么停的：stopped\n")
+        pump.record_author_session(r3, {}, "jn", "jn", {"engine": "pi", "session_mode": "rework_resume"},
+                                   {"out": o3, "rc": 1, "quota": False}, 1)
+        chk(errs() == 0, "handover stopped 不应增加 consecutive_errors：%s" % errs())
+        os.remove(os.path.join(o3, "handover.md"))
+        pump.record_author_session(r3, {}, "jn", "jn", {"engine": "pi", "session_mode": "rework_resume"},
+                                   {"out": o3, "rc": 143, "quota": False}, 143)
+        chk(errs() == 0, "rc=143 信号停活不应增加 consecutive_errors：%s" % errs())
+        pump.record_author_session(r3, {}, "jn", "jn", {"engine": "pi", "session_mode": "rework_resume"},
+                                   {"out": o3, "rc": 1, "quota": False}, 1)
+        chk(errs() == 1, "普通失败仍应增加 consecutive_errors：%s" % errs())
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_incr_timeout_batch():
+    chk(pump.INCR_TIMEOUT_S == 1800, "INCR_TIMEOUT_S 缺省应为 1800：%s" % pump.INCR_TIMEOUT_S)
+    r = repo("inctmo")
+    wt = wt_new(r, "it")
+    write(wt, "scripts/selfcheck.sh", "#!/bin/sh\nsleep 3\n")
+    commit(wt, "it", "src/a.py", "def a(): return 2\n")
+    write(r, "scripts/ci/test-durations.txt", "sec1 120\n")
+    old = os.environ.pop("FAC_INCR_CI", None)
+    old_t = os.environ.get("FAC_INCR_TIMEOUT_S")
+    os.environ["FAC_INCR_TIMEOUT_S"] = "0.2"
+    try:
+        rc = pump.ci_main(r, "it")
+    finally:
+        if old is not None:
+            os.environ["FAC_INCR_CI"] = old
+        if old_t is None:
+            os.environ.pop("FAC_INCR_TIMEOUT_S", None)
+        else:
+            os.environ["FAC_INCR_TIMEOUT_S"] = old_t
+    out = os.path.join(r, "_tmp", "factory", "it-ci", "out-ci")
+    res = json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+    chk(rc == 3 and res.get("status") == "ENV" and "本地增量 CI 超时，非代码失败" in str(res.get("why") or ""), "本地增量 CI 超时应判 ENV：%s %s" % (rc, res))
+    rows = [x for x in impact.read_metrics(r) if x.get("mode") == "incremental"]
+    chk(rows and isinstance(rows[-1].get("est_saved_s"), int) and rows[-1]["est_saved_s"] > 0, "增量指标应写非零整数 est_saved_s：%s" % (rows[-1] if rows else None))
+    br = os.path.join(T, "batchrem"); os.makedirs(br, exist_ok=True)
+    st = {}
+    rows3 = [{"job": "j1", "ts": 0}, {"job": "j2", "ts": 0}, {"job": "j3", "ts": 0}]
+    os.environ.pop("FAC_BATCH_REMIND_S", None)
+    chk(pump.batch_remind_due(br, st, rows3, "pending_ge_3", "x", True) is True, "第一次该合一批应提醒")
+    chk(pump.batch_remind_due(br, st, rows3, "pending_ge_3", "x", True) is False, "同一待合集合 15 分钟内不应重复提醒")
+    rows4 = rows3 + [{"job": "j4", "ts": 0}]
+    chk(pump.batch_remind_due(br, st, rows4, "pending_ge_4", "x", True) is True, "新件加入待合集合应再提醒")
+    st["batch_remind"]["ts"] = time.time() - 1000
+    chk(pump.batch_remind_due(br, st, rows4, "pending_ge_4", "x", True) is True, "超过 FAC_BATCH_REMIND_S 应再提醒")
+{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple, "ci_log": test_ci_log, "ci_cancel": test_ci_cancel, "envfail": test_envfail_guard, "ci_local_log": test_ci_local_log, "ci_cleanup": test_ci_cleanup, "ci_timeout_cancel": test_ci_timeout_cancel, "session_reuse": test_session_reuse, "stop_signals": test_stop_signals, "incr_timeout_batch": test_incr_timeout_batch}[MODE]()
 print("ok " + MODE)
 PY
 ac_run() { python3 "$T/aclib/run.py" "$H" "$T" "$1" > "$T/ac-$1.out" 2>&1; local r=$?; [ $r = 0 ] || { echo "-- ac $1 --"; cat "$T/ac-$1.out"; }; return $r; }
@@ -580,6 +895,9 @@ ac_run envfail; j=$?
 ac_run ci_local_log; j2=$?
 ac_run ci_cleanup; j3=$?
 ac_run ci_timeout_cancel; j4=$?
+ac_run session_reuse; j5=$?
+ac_run stop_signals; j7=$?
+ac_run incr_timeout_batch; j6=$?
 ok "增量验收首轮聚焦（FAC_INCR_ACCEPT=auto 的非核心小改动）：列出「增量验收范围（仅单件首轮，合批/发版仍跑全量走查）」、规则∪作者 extra_features 命中条目、most_likely_to_break 高风险点、1 条相邻回归路径，并标明其余无关地图行本轮跳过；负向：FAC_INCR_ACCEPT=off 回到原全量验收文案、核心改动退回完整全量并写明原因" $a
 ok "返工验收分级：第 2 轮聚焦「上一轮失败/阻断项 ∪ 本轮新改动影响面」，第 3 轮自动扩回完整单件全量验收并明确标出原因" $b
 ok "单件验收收尾写入 _tmp/factory/metrics-incremental.jsonl：kind=accept、job、sha、mode、round、wall_s、result 齐全" $c
@@ -594,3 +912,6 @@ ok "作者 envfail 拉回失败护栏：不派下游审查/验收，任务书放
 ok "本地增量 CI / FAC_CHECK 失败不写空 ci.log、why/notes 不指向它，只留 check.log" $j2
 ok "CI 临时分支清理：foo 只删本次分支与 8 位提交号残留，不误删兄弟活 ci/foo-1-<sha> 分支" $j3
 ok "CI 等待超时收 ENV：先同步尽力 gh run cancel <rid> 再删临时分支收尾" $j4
+ok "E4/E5 会话复用：默认 rework 且 warm 默认严格关闭、FAC_SESSION_REUSE=off 恒冷启动；TTL/上下文>55%/同会话连错2轮/最近10件一次过率跌破基线>5pp 三条硬熔断退回 cold；显式 warm 才进温工位池" $j5
+ok "F3 停活信号：真 stopped_by_user（非 0 退出）正常回队且不增 env_retries；rc=0 正常交活时伪造空/带字 stopped_by_user 不触发回队；handover stopped / rc=143 信号停活不增 consecutive_errors，普通失败照增" $j7
+ok "新38：INCR_TIMEOUT_S=1800，本地增量 CI 超时判 ENV 并写明「本地增量 CI 超时，非代码失败」、指标写非零 est_saved_s；该合一批按待合集合 15 分钟去重、新件或超时后再提醒" $j6

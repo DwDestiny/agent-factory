@@ -351,3 +351,112 @@ run_cache zclib prefix_warm > "$T/cache2.out" 2>&1; b=$?
 [ "$a" = 0 ] || { echo "--非 engine-lib 引擎--"; tail -8 "$T/cache1.out" | cut -c1-200; }
 [ "$b" = 0 ] || { echo "--engine-lib 引擎--"; tail -8 "$T/cache2.out" | cut -c1-200; }
 [ "$a$b" = 00 ]; ok "主控侧缓存记账：非 engine-lib.sh 引擎写 usage.json 后 fac run 收尾落 1 行、cache_hit_pct 与 mode 正确；经 engine-lib.sh 的引擎不重复记账 $a$b" $?
+# 8. 真实增量省时 est_saved_s：pump 写 metrics-incremental 时按 scripts/ci/test-durations.txt / 历史 full 中位算整数，full 行写 0；efficiency 对缺字段的旧 incremental 行按同窗口 full_p50 - wall_s 兜底；MODES 兼容会话复用三种 mode
+R2="$T/esr"; R3="$T/esr3"; mkdir -p "$R2/scripts/ci" "$R2/_tmp/factory"
+python3 - "$H" "$R2" "$R3" > "$T/es.out" 2>&1 <<'PYES'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import efficiency, pump
+R = sys.argv[2]; R3 = sys.argv[3]
+open(os.path.join(R, "scripts", "ci", "test-durations.txt"), "w", encoding="utf-8").write("# 全量估时\nsec1 200\nsec2 100\n")
+r1 = pump.record_incr_metric(R, {"job": "j1", "mode": "incremental", "wall_s": 60, "result": "PASS"})
+r2 = pump.record_incr_metric(R, {"job": "j2", "mode": "full", "wall_s": 300, "result": "PASS"})
+assert isinstance(r1["est_saved_s"], int) and r1["est_saved_s"] == 240, r1
+assert r2["est_saved_s"] == 0, r2
+assert pump.INCR_TIMEOUT_S == 1800
+# 旧格式缺 est_saved_s：同窗口 full 样本 300 与 incremental wall 50 -> 省 250
+fd = os.path.join(R3, "_tmp", "factory"); os.makedirs(fd)
+now = time.time()
+with open(os.path.join(fd, "metrics-incremental.jsonl"), "w", encoding="utf-8") as f:
+    f.write(json.dumps({"ts": now - 10, "job": "f", "mode": "full", "wall_s": 300}) + "\n")
+    f.write(json.dumps({"ts": now - 5, "job": "i", "mode": "incremental", "wall_s": 50}) + "\n")
+    f.write(json.dumps({"ts": now - 4, "job": "z", "mode": "incremental", "wall_s": 50, "est_saved_s": 0}) + "\n")
+rep = efficiency.summarize(R3)
+assert rep["incremental"]["saved_s"] == 250, rep["incremental"]
+assert "rework_resume" in efficiency.MODES and "fork_warm" in efficiency.MODES and "warm_pool" in efficiency.MODES
+assert efficiency.record_cache(R, "p", "j", "作者", "pi", "本机", R, mode="rework_resume", wall_s=1, ts=now)
+print("ESOK")
+PYES
+has "$(cat "$T/es.out")" ESOK; a=$?
+[ "$a" = 0 ] || { echo "--est_saved--"; cat "$T/es.out" | tail -8; }
+bash "$F" dispatch report --eff --root "$R2" > "$T/esr.txt" 2>&1; has "$(cat "$T/esr.txt")" '增量 CI / 验收节省时长：共 4 分'; b=$?
+bash "$F" dispatch report --eff --json --root "$R3" > "$T/esr3.json" 2>&1; python3 -c 'import json,sys; x=json.load(open(sys.argv[1]))["projects"][0]["incremental"]; assert x["saved_s"]==250 and x["avg_s"]==83.3, x' "$T/esr3.json"; c=$?
+[ "$a$b$c" = 000 ]; ok "真实增量省时 est_saved_s：pump 按 test-durations/历史 full 中位写整数（full 写 0），efficiency 对缺字段旧行按 full_p50-wall_s 兜底汇总非零，MODES 兼容 rework_resume/fork_warm/warm_pool $a$b$c" $?
+
+# 9. F3 停活信号（在 eff_cache 也补一份正反回归）：真 stopped_by_user（非 0 退出）回队不增 env_retries；rc=0 正常交活伪造空标记不回队；
+#    handover stopped / rc=143 信号停活不增 consecutive_errors，普通失败照增
+F3H="$T/effstophome"; rm -rf "$F3H" "$T/effstop"; mkdir -p "$F3H" "$T/effstop"
+FAC_HOME="$F3H" python3 - "$H" "$T/effstop" > "$T/f3.out" 2>&1 <<'PYF3'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump, session_reuse
+base = sys.argv[2]
+
+def w(root, rel, text):
+    p = os.path.join(root, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+
+r = os.path.join(base, "r1"); os.makedirs(os.path.join(r, "_tmp", "factory", "s1", "out-engb"), exist_ok=True)
+w(r, "_tmp/factory/s1/brief.md", "角色：作者\n资源：cpu=0.1 mem=0.1。\n# 任务\n")
+w(r, "_tmp/factory/s1/out-engb/rc", "143\n")
+w(r, "_tmp/factory/s1/out-engb/stopped_by_user", "原因：用户停\n状态：stopped_by_user（主动停止）\n")
+w(r, ".factory/pump/s1.fac-rc", "143\n")
+st = pump.load_state(r)
+st["inflight"]["s1"] = {"pid": 0, "engine": "engb", "role": "作者", "started": time.time() - 3,
+                        "worktree": r, "recovered": False, "brief_hash": pump.brief_hash("角色：作者\n资源：cpu=0.1 mem=0.1。\n# 任务\n")}
+st["env_retries"] = {}
+st["verdicts"] = {}; st["rounds"] = {}
+try:
+    pump.finalize_one(r, st, "s1", {}, step_mode=True)
+except pump.Wake:
+    pass
+assert os.path.isfile(os.path.join(r, ".factory", "queue", "s1", "brief.md")), "真 stopped_by_user 应回队"
+assert not (st.get("env_retries") or {}).get("s1"), st.get("env_retries")
+
+r2 = os.path.join(base, "r2"); os.makedirs(os.path.join(r2, "_tmp", "factory", "s2", "out-engb"), exist_ok=True)
+w(r2, "_tmp/factory/s2/brief.md", "角色：作者\n资源：cpu=0.1 mem=0.1。\n# 任务\n")
+w(r2, "_tmp/factory/s2/out-engb/rc", "0\n")
+w(r2, "_tmp/factory/s2/out-engb/stdout.txt", "报告\n")
+w(r2, "_tmp/factory/s2/out-engb/stopped_by_user", "")
+w(r2, ".factory/pump/s2.fac-rc", "0\n")
+out2 = os.path.join(r2, "_tmp", "factory", "s2", "out-engb")
+assert pump.stopped_by_user(r2, "s2", {"out": out2, "rc": 0}, {"engine": "engb"}, 0) is False, "rc=0 空标记不应算停活"
+w(r2, "_tmp/factory/s2/out-engb/stopped_by_user", "状态：stopped_by_user\n")
+assert pump.stopped_by_user(r2, "s2", {"out": out2, "rc": 0}, {"engine": "engb"}, 0) is False, "rc=0 带字标记也不应算停活"
+st2 = pump.load_state(r2)
+st2["inflight"]["s2"] = {"pid": 0, "engine": "engb", "role": "调研", "started": time.time() - 3,
+                         "worktree": r2, "recovered": False, "brief_hash": pump.brief_hash("角色：作者\n资源：cpu=0.1 mem=0.1。\n# 任务\n")}
+st2["env_retries"] = {}; st2["verdicts"] = {}; st2["rounds"] = {}
+try:
+    pump.finalize_one(r2, st2, "s2", {}, step_mode=True)
+except pump.Wake:
+    pass
+assert not os.path.isfile(os.path.join(r2, ".factory", "queue", "s2", "brief.md")), "rc=0 正常交活伪造标记不应回队"
+
+r3 = os.path.join(base, "r3"); os.makedirs(os.path.join(r3, "_tmp", "factory", "jn", "out-pi"), exist_ok=True)
+w(r3, "_tmp/factory/jn/out-pi/session.jsonl", '{"type":"session","version":3,"id":"sx"}\nround=1\n')
+o3 = os.path.join(r3, "_tmp", "factory", "jn", "out-pi")
+rec = pump.record_author_session(r3, {}, "jn", "jn", {"engine": "pi", "session_mode": "rework_resume"},
+                                 {"out": o3, "rc": 0, "quota": False}, 0)
+assert rec and rec.get("sid"), rec
+sid = rec["sid"]
+def errs():
+    proj = session_reuse.load_registry()["projects"][session_reuse._project_key(r3)]
+    return int((proj["sessions"].get(sid) or {}).get("consecutive_errors") or 0)
+w(r3, "_tmp/factory/jn/out-pi/handover.md", "# 交接清单\n\n- 怎么停的：stopped\n")
+pump.record_author_session(r3, {}, "jn", "jn", {"engine": "pi", "session_mode": "rework_resume"},
+                           {"out": o3, "rc": 1, "quota": False}, 1)
+assert errs() == 0, errs()
+os.remove(os.path.join(o3, "handover.md"))
+pump.record_author_session(r3, {}, "jn", "jn", {"engine": "pi", "session_mode": "rework_resume"},
+                           {"out": o3, "rc": 143, "quota": False}, 143)
+assert errs() == 0, errs()
+pump.record_author_session(r3, {}, "jn", "jn", {"engine": "pi", "session_mode": "rework_resume"},
+                           {"out": o3, "rc": 1, "quota": False}, 1)
+assert errs() == 1, errs()
+print("F3OK")
+PYF3
+has "$(cat "$T/f3.out")" F3OK; a=$?
+[ "$a" = 0 ] || { echo "--F3 停活信号--"; tail -12 "$T/f3.out"; }
+ok "F3 停活信号（eff_cache）：真 stopped_by_user（非 0 退出）回队且不增 env_retries；rc=0 正常交活伪造空/带字标记不回队；handover stopped / rc=143 不增 consecutive_errors，普通失败照增 $a" "$a"

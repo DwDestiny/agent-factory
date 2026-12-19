@@ -12,18 +12,53 @@ _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd
 FACENG_LIBDIR="$(_self)"; fp="${FAC_PATH_SH:-$FACENG_LIBDIR/fac-path.sh}"; . "$fp"; fac_path
 . "$FACENG_LIBDIR/engine-lib.sh"
 faceng_init pi "${3:-}" || exit $?
+pi_session_args() {   # <工作树> <输出目录>：会话一律落 $out/session.jsonl；fork 与 save 互斥，--fork 只配 --session-dir，绝不再叠 --session
+  local wt="$1" out="$2" o
+  FACENG_SESSION_FLAGS=()
+  mkdir -p "$out" 2>/dev/null || :
+  o="$(cd "$out" 2>/dev/null && pwd -P)" || o="$out"
+  if [ -n "${FAC_SESSION_FORK:-}" ] && faceng_session_ok "$FAC_SESSION_FORK" "$wt" "$o" file; then
+    rm -f "$o/session_path" 2>/dev/null || :
+    mkdir -p "$o/sessions" 2>/dev/null || :
+    [ -L "$o/session.jsonl" ] || rm -f "$o/session.jsonl" 2>/dev/null || :
+    FACENG_SESSION_TARGET=""
+    FACENG_SESSION_FLAGS+=(--fork "$FAC_SESSION_FORK" --session-dir "$o/sessions")
+    FACENG_SESSION_MODE="${FAC_SESSION_MODE:-fork_warm}"
+    return 0
+  fi
+  if [ -n "${FAC_SESSION_FILE:-}" ] && faceng_session_ok "$FAC_SESSION_FILE" "$wt" "$o" file; then
+    if faceng_session_prepare "$wt" "$o"; then
+      FACENG_SESSION_FLAGS+=(--session "$FACENG_SESSION_TARGET")
+      return 0
+    fi
+    FACENG_SESSION_FLAGS+=(--no-session)
+    return 0
+  fi
+  if [ -n "${FAC_SESSION_SAVE:-}" ] && faceng_session_prepare "$wt" "$o"; then
+    FACENG_SESSION_FLAGS+=(--session "$FACENG_SESSION_TARGET")
+    return 0
+  fi
+  FACENG_SESSION_FLAGS+=(--no-session)
+}
 if [ "${ENGINE_LEGACY:-0}" = 1 ]; then
   cd "$1" || exit 2; mkdir -p "$3"
-  args=(-p --no-session)
+  pi_session_args "$1" "$3"
+  args=(-p "${FACENG_SESSION_FLAGS[@]}")
   [ -n "${FAC_PI_PROVIDER:-}" ] && args+=(--provider "$FAC_PI_PROVIDER")
   [ -n "${FAC_PI_MODEL:-}" ] && args+=(--model "$FAC_PI_MODEL")
   [ -n "${FAC_PI_THINKING:-}" ] && args+=(--thinking "$FAC_PI_THINKING")
+  FACENG_SESSION_WT="$1"
   timeout "$4" pi "${args[@]}" < "$2" > "$3/stdout.txt" 2> "$3/stderr.txt"
-  exit $?
+  rc=$?
+  if [ "$rc" = 0 ] && [ -n "${FAC_SESSION_FORK:-}" ]; then faceng_session_pick_fork "$3" || :; fi
+  faceng_session_note "$3" "$rc"
+  faceng_record_cache "$3" "$(date +%s)"
+  exit "$rc"
 fi
 if [ "${1:-}" = --probe ]; then faceng_probe "${2:-:}"; exit $?; fi
 [ $# -ge 4 ] || { echo "用法：pi <工作树> <任务书> <输出目录> <秒>，或 pi --probe <命令>" >&2; exit 2; }
-args=(-p --no-session)
+pi_session_args "$1" "$3"
+args=(-p "${FACENG_SESSION_FLAGS[@]}")
 [ -n "${ENGINE_PROVIDER:-}" ] && args+=(--provider "$ENGINE_PROVIDER")
 [ -n "${ENGINE_MODEL:-}" ] && args+=(--model "$ENGINE_MODEL")
 [ -n "${ENGINE_THINKING:-}" ] && args+=(--thinking "$ENGINE_THINKING")
