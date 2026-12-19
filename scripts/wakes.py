@@ -486,7 +486,6 @@ class ProjectState:
                     "active": active, "active_started": active_started,
                     "ready": ready, "ready_jobs": ready_names, "ready_ts": ready_ts,
                     "landed_ts": landed_ts, "out_ts": out_ts, "both_yes": both_yes,
-                    "ci_status": checks_ci_status(self.st.get("checks"), job, thing),
                     "quota_wait": job in self.quota_wait or thing in self.quota_wait,
                     "wt": wt, "wt_present": bool(wt and os.path.exists(wt))}
         # 项目级（job 为空）：队列空了 / 队列派不动 / 该合一批 / 一步出错
@@ -511,7 +510,7 @@ def snapshot(root, job, ps=None):
 
 
 CI_FAILURE_TOKENS = ("CI 没过", "CI 红", "CI 卡住")
-CI_FAIL_STATUSES = ("FAIL", "STUCK")
+CI_FAIL_STATUSES = ("FAIL", "ENV", "BLOCKED")
 
 
 def checks_ci_status(checks, job, thing=""):
@@ -539,64 +538,18 @@ def checks_ci_status(checks, job, thing=""):
     return ""
 
 
-def _ci_status_val(v):
-    if isinstance(v, dict):
-        v = v.get("status") or v.get("state")
-    if isinstance(v, str):
-        return v.strip().upper()
-    return ""
-
-
-def _iter_strings(obj, depth=0):
-    if depth > 4:
-        return
-    if isinstance(obj, str):
-        yield obj
-    elif isinstance(obj, dict):
-        for v in obj.values():
-            for x in _iter_strings(v, depth + 1):
-                yield x
-    elif isinstance(obj, (list, tuple)):
-        for v in obj:
-            for x in _iter_strings(v, depth + 1):
-                yield x
-
-
 def event_mentions_ci_failure(ev):
-    """叫醒事件的文本或元数据是否明确指向 CI 没过 / CI 红 / CI 卡住。"""
+    """当前泵写的叫醒事件里只有 reason/action 两句给人看的话：明确写着 CI 没过 / CI 红 / CI 卡住才算。"""
     if not isinstance(ev, dict):
         return False
-    fields = ("reason", "action", "state", "why", "detail", "note", "title", "summary")
-    for text in _iter_strings({k: ev.get(k) for k in fields}):
+    for key in ("reason", "action"):
+        text = str(ev.get(key) or "")
         if any(tok in text for tok in CI_FAILURE_TOKENS):
             return True
-    for key in ("ci_status", "ci"):
-        if _ci_status_val(ev.get(key)) in CI_FAIL_STATUSES:
-            return True
-    if str(ev.get("cat") or "").strip().lower() == "ci":
-        return True
-    if str(ev.get("step") or ev.get("stage") or "").strip().upper() == "CI" and _ci_status_val(ev) in CI_FAIL_STATUSES:
-        return True
-    checks = ev.get("checks") if isinstance(ev.get("checks"), dict) else None
-    if isinstance(checks, dict):
-        if _ci_status_val(checks.get("CI")) in CI_FAIL_STATUSES:
-            return True
-        for plan in checks.values():
-            if not isinstance(plan, dict):
-                continue
-            steps = plan.get("steps")
-            if isinstance(steps, dict) and _ci_status_val(steps.get("CI")) in CI_FAIL_STATUSES:
-                return True
     return False
 
 
-def current_ci_status(cur, ps, job, thing=""):
-    t = cur if isinstance(cur, dict) else {}
-    status = _ci_status_val(t.get("ci_status"))
-    if not status and isinstance(t.get("checks"), dict):
-        status = checks_ci_status(t.get("checks"), job, thing).upper()
-    if status:
-        return status
+def current_ci_status(ps, job, thing=""):
     st = None
     if ps is not None:
         st = ps.st if hasattr(ps, "st") else (ps if isinstance(ps, dict) else None)
@@ -737,12 +690,12 @@ def judge_event(ev, cur, ps=None, now=None):
                 if not keep_new:
                     return False, "那件活已经合并"
         # 2) 已经过了（双 YES / 在待合并表里）
-        #    CI 失败写出“要返工”时，若事件明确涉及 CI 没过/红/卡住、当前检查态 CI 仍是 FAIL/STUCK 且还没合进 landed.tsv，
+        #    CI 失败写出“要返工”时，若事件明确提到 CI 没过、检查表里 CI 仍是 FAIL/ENV/BLOCKED 且还没合进 landed.tsv，
         #    不得只因先前验收/审查通过（accepts.tsv 的 VERIFIED）就判过期；等 CI 变 PASS 或合入后再照常判。
         merge_like = is_merge_like(ev)
         thing_now = str(t.get("thing") or thing_of(job))
         ci_guard = (event_mentions_ci_failure(ev)
-                    and current_ci_status(t, ps, job, thing_now) in CI_FAIL_STATUSES
+                    and current_ci_status(ps, job, thing_now) in CI_FAIL_STATUSES
                     and float(t.get("landed_ts") or 0) <= 0)
         if t.get("ready"):
             if not merge_like:

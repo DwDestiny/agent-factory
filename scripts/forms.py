@@ -118,31 +118,10 @@ def canonical_severity(value):
     return SEVERITY_ALIASES.get(s)
 
 
-def finding_resolved(row):
-    if not isinstance(row, dict):
-        return False
-    for key in ("resolved", "fixed", "closed"):
-        v = row.get(key)
-        if v is True:
-            return True
-        if isinstance(v, str) and v.strip().lower() in ("true", "yes", "1", "已解决", "已修复", "是"):
-            return True
-    for key in ("status", "state"):
-        v = row.get(key)
-        if isinstance(v, str) and v.strip().lower() in ("resolved", "fixed", "closed", "done", "已解决", "已修复", "已关闭", "关闭", "完成"):
-            return True
-    return False
-
-
 def blocking_findings(findings):
-    rows = findings.values() if isinstance(findings, dict) else (findings or [])
-    out = []
-    for row in rows:
-        if not isinstance(row, dict) or finding_resolved(row):
-            continue
-        if canonical_severity(row.get("severity")) in ("阻断", "中"):
-            out.append(row)
-    return out
+    """填表状态里记下的中/阻断问题（finding 只有 form finding 落盘的字段，没有额外的已解决标记）。"""
+    return [row for row in (findings or {}).values()
+            if isinstance(row, dict) and canonical_severity(row.get("severity")) in ("阻断", "中")]
 
 
 def role_step(role):

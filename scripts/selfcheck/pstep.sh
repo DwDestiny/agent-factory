@@ -1530,8 +1530,10 @@ PY
 has "$wake_acc" OK; ok "叫醒账·A1-A6：118 条只留真要处理的；过期/看着像过期没过期；同句 50 次一行次数 50；没人读 3 小时不涨、回来按当时状态；死登记清、等额度/远程/刚起来不清；旧格式坏行轮转并发读重启不丢；交活不误过期、长驻超 quiet_s 不漏叫醒 $wake_acc" $?
 
 # 新33 续/CI：验收已 VERIFIED、审查验收双 YES，随后 CI 失败写出“要返工”叫醒时，wakes.py 不得把它误判过期；
-#         检查态 CI 仍是 FAIL/STUCK 且已合入 landed.tsv 以前照常保留，CI 变 PASS 或合入 landed.tsv 后再判过期。
-#         （负向核对：去掉 wakes.py 的 CI guard，第一条 unread 变空、红；guard 不分事件是否提 CI，对照那条 unread 变 1、红）
+#         检查表里 CI 仍是真实失败态（FAIL/ENV/BLOCKED）且已合入 landed.tsv 以前照常保留，CI 变 PASS 或合入 landed.tsv 后再判过期。
+#         虚构状态 STUCK 和虚构事件键 ci_status/checks 不再生效（F4）。
+#         （负向核对：去掉 wakes.py 的 CI guard，第一条 unread 变空、红；guard 不分事件是否提 CI，对照那条 unread 变 1、红；
+#          STUCK 若还当失败态，STUCK 那条变 1、红；ci_status/checks 元数据若还认，元数据那条变 1、红）
 wake_ci="$(python3 - "$H" "$T" <<'PY'
 import json, os, shutil, sys, time
 H, T = sys.argv[1], sys.argv[2]
@@ -1579,9 +1581,13 @@ def nvalid(r):
 # 1) 正路：CI 没过 + 双 YES + accepts VERIFIED -> 保留未读
 r = mk("ciw", "ciw 要返工（审查 过；验收 过；CI 没过（CI 没过：测试红））。看返工草稿")
 assert nvalid(r) == 1, nvalid(r)
-# 2) STUCK 也算 CI 卡住 -> 保留
+# 2) 虚构的 STUCK 不在真实状态里 -> 不算失败态，照常过期
 set_ci(r, "ciw", "STUCK")
-assert nvalid(r) == 1, nvalid(r)
+assert nvalid(r) == 0, nvalid(r)
+# 2b) pump 真实会落盘的 ENV / BLOCKED 仍算 CI 没过 -> 保留
+for _st in ("ENV", "BLOCKED"):
+    set_ci(r, "ciw", _st)
+    assert nvalid(r) == 1, (_st, nvalid(r))
 # 3) CI 重跑 PASS -> 正常判过期
 set_ci(r, "ciw", "PASS")
 assert nvalid(r) == 0, nvalid(r)
@@ -1594,16 +1600,19 @@ assert nvalid(r) == 0, nvalid(r)
 for nm, txt in (("ciwred", "ciwred 要返工（CI 红：测试挂了）"), ("ciwstuck", "ciwstuck 要返工（CI 卡住：排队取消）")):
     rr = mk(nm, txt)
     assert nvalid(rr) == 1, (nm, nvalid(rr))
-# 6) 元数据点明 CI 状态也保留（文本没写 CI 没过）
+# 6) 虚构事件键（ci_status / checks）不是当前泵写的事件，文本没提 CI 就不能当 CI 失败 -> 过期
 rmeta = mk("ciwmeta", "ciwmeta 要返工（审查 过；验收 过）", {"ci_status": "FAIL"})
-assert nvalid(rmeta) == 1, nvalid(rmeta)
+assert nvalid(rmeta) == 0, nvalid(rmeta)
+rchk = mk("ciwchk", "ciwchk 要返工（审查 过；验收 过）", {"checks": {"ciwchk": {"steps": {"CI": {"status": "FAIL"}}}}})
+assert nvalid(rchk) == 0, nvalid(rchk)
 # 7) 对照：同样双 YES + CI FAIL，但叫醒文本不提 CI -> 仍按“那件活已经过了”判过期
 rctl = mk("ciwctl", "ciwctl 要返工（审查 过；验收 过）")
 assert nvalid(rctl) == 0, nvalid(rctl)
+assert "ci_status" not in wakes.snapshot(rctl, "ciwctl"), wakes.snapshot(rctl, "ciwctl")
 print("OK")
 PY
 )"
-has "$wake_ci" OK; ok "叫醒账·新33 CI：验收 VERIFIED 双 YES 后 CI FAIL/STUCK 的“要返工”不误过期、CI PASS 或合入 landed.tsv 后才过期；文本同义与元数据都认，非 CI 叫醒照旧过期 $wake_ci" $?
+has "$wake_ci" OK; ok "叫醒账·新33 CI：验收 VERIFIED 双 YES 后 CI FAIL/ENV/BLOCKED 的“要返工”不误过期、CI PASS 或合入 landed.tsv 后才过期；虚构 STUCK 与事件键 ci_status/checks 不再生效，非 CI 叫醒照旧过期 $wake_ci" $?
 
 # 新35：任务书 ## 判据 里引用的自检节名必须是真实分片表里的节；作者活与返工活都拦，误写 --only ui（带引号/反引号/
 #       中文不存在的节也算）退 2 并提示相近合法节名，真实中文节名（--only 文字）和 --only uimeasure 放行退 0
