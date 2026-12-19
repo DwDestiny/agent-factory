@@ -30,11 +30,12 @@ stage_failure_verdict = places_mod.stage_failure_verdict   # 兼容直接跟着 
 HERE = os.path.dirname(os.path.abspath(__file__))
 QUEUE_POLL = 30
 QUEUE_MAX = 3600
-STARTING_MEM_S = 120
+STARTING_MEM_S = 60
 # 工人活的 CPU：起步这么多秒按登记全扣，之后按登记的这个比例扣（机器实测占用更高就按实测，见 free_detail）。
 # 依据（2026-12-15，9 个项目 793 件活的账）：作者活登记 2 核，平均用量中位 0.15 到 0.41 核、九成不到 0.91 核，大半时间在等模型；
 # 一直按登记扣，机器七成闲着也排队。按 0.45 扣了半天再看 176 件：不管登记 1 核还是 2 核，九成不到 0.5 核，账上订满 7 核的机器实测只用 1.2 核，改成 0.3。构建活照登记扣到底
-STARTING_CPU_S = 300
+# 起步窗可由机器级 FAC_STARTING_CPU_S / FAC_STARTING_MEM_S 覆盖（环境变量 > 本机 config > 缺省），非法/负值回退缺省
+STARTING_CPU_S = 90
 SETTLED_CPU_SHARE = 0.3
 # 账号并发上限（用户 2026-12-14）：devin 在自己机器上同时最多 6 个；zcode 不设，交给资源。
 # 插件 meta 写 account_cap=no 的场所（借来的别家机器）不算进来。要改就配 FAC_CAP_<工人>=N（环境变量或这台机器的 ~/.config/factory/config；账号并发是机器级的，项目 config 里写了不算）。
@@ -333,10 +334,54 @@ def _f(x, default=0.0):
         return default
 
 
+def leases_of_place(place, meta, leases):
+    """属于这处场所的占用登记：同名场所，或插件 meta 写了 group 的同组登记（占用核算和活跃件数同一口径）。"""
+    name = (place or {}).get("name")
+    try:
+        g = group_key(place or {}, meta or {})
+        return [x for x in (leases or []) if isinstance(x, dict) and (x.get("place") == name or (g and x.get("group") == g))]
+    except Exception:
+        return []
+
+
+def active_jobs_of(rows):
+    """这处正在跑的活跃任务件数：非 held 保留态、非 idle 的登记；读不了、坏了都降级 0。"""
+    try:
+        return sum(1 for x in (rows or []) if isinstance(x, dict) and not x.get("held") and not x.get("idle"))
+    except Exception:
+        return 0
+
+
+def _seconds_cfg(key, default):
+    """机器级秒数设置：环境变量优先，其次本机 <FAC_HOME>/config；绝不读项目 .factory/config。非法/负值/非有限值回退缺省。"""
+    raw = _cfg(key)
+    if not raw:
+        return default
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if v != v or v == float("inf") or v == float("-inf") or v < 0:
+        return default
+    return v
+
+
+def starting_cpu_s():
+    """工人活起步全额预留窗（秒）：FAC_STARTING_CPU_S，缺省 90；只认机器级设置。"""
+    return _seconds_cfg("FAC_STARTING_CPU_S", STARTING_CPU_S)
+
+
+def starting_mem_s():
+    """工人活内存预留窗（秒）：FAC_STARTING_MEM_S，缺省 60；只认机器级设置。"""
+    return _seconds_cfg("FAC_STARTING_MEM_S", STARTING_MEM_S)
+
+
 def free_detail(facts, leases, now=None):
-    """预留口径唯一出处。CPU 取实测占用和预留合计的大者，跑稳的工人活预留打折（STARTING_CPU_S、SETTLED_CPU_SHARE）；内存只扣登记不满 120 秒、还没起来的预留。
+    """预留口径唯一出处。CPU 取实测占用和预留合计的大者，跑稳的工人活预留打折（STARTING_CPU_S 缺省 90 秒、SETTLED_CPU_SHARE）；内存只扣登记不满 STARTING_MEM_S 缺省 60 秒、还没起来的预留。
     返回 (cpu 空出, mem 空出, 明细)，明细给 plan 写清每一项怎么扣的。"""
     now = time.time() if now is None else now
+    start_cpu_s = starting_cpu_s()
+    start_mem_s = starting_mem_s()
     total_cpu = _f((facts or {}).get("cpu"), 0.0)
     probe_free_cpu = _f((facts or {}).get("loadfree"), total_cpu)
     measured_used = max(0.0, total_cpu - probe_free_cpu)
@@ -351,12 +396,12 @@ def free_detail(facts, leases, now=None):
             age = now - float(row["ts"])
         except (KeyError, TypeError, ValueError):
             age = 0.0   # 没写登记时间的当刚起步，全扣
-        if age >= STARTING_CPU_S and row.get("kind") != "build":
+        if age >= start_cpu_s and row.get("kind") != "build":
             rc *= SETTLED_CPU_SHARE
         reserved_cpu += rc
         if rc:
             res_by.append("{} {:.1f}".format(row.get("job") or "?", rc))
-        if age < STARTING_MEM_S:
+        if age < start_mem_s:
             reserved_mem += _f(row.get("mem"))
     cpu_free = max(0.0, total_cpu - max(measured_used, reserved_cpu))
     mem_free = mem_total_free - reserved_mem
@@ -1506,7 +1551,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
             why = "连不上" + ("，{} 秒后再试".format(left) if left else "")
         return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": {}, "labels": [], "plugin": meta,
                 "hard": False, "ok": False, "reasons": [why], "hard_reasons": [why],
-                "free_cpu": 0.0, "free_mem": 0.0, "hot": False, "box": "", "box_unknown": False,
+                "free_cpu": 0.0, "free_mem": 0.0, "hot": False, "active_jobs": 0, "box": "", "box_unknown": False,
                 "probe_note": (probe or {}).get("probe_note") or ""}
     cool = cooldown_reason(name, ctx.get("project", ""), ctx.get("now"))
     if cool:
@@ -1586,7 +1631,8 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
         else:
             hard.append("项目排除了这个场所")
 
-    place_lease_rows = [x for x in leases if x.get("place") == name]
+    place_lease_rows = leases_of_place(place, meta, leases)
+    active_jobs = active_jobs_of(place_lease_rows)
     free_cpu, free_mem, fdet = free_detail(facts, place_lease_rows, ctx.get("now"))
     conflict = group_conflict(place, meta, req, leases, facts)
     if conflict:
@@ -1594,7 +1640,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
 
     # 5. 资源。小机器特例：要超过整机七成，就只有完全空着才接。
     total_cpu, total_mem = _f(facts.get("cpu")), _f(facts.get("memtot"))
-    place_rows = [x for x in leases if x.get("place") == name]
+    place_rows = place_lease_rows
     whole = (total_cpu and req["cpu"] > total_cpu * 0.7) or (total_mem and req["mem"] > total_mem * 0.7)
     resource = []
     if whole:
@@ -1645,7 +1691,7 @@ def eval_place(place, probe, req, ctx, leases, box=AUTO):
     ok = hard_ok and not resource
     return {"name": name, "type": typ, "conn": place.get("conn", ""), "facts": facts, "labels": labels, "plugin": meta,
             "hard": hard_ok, "ok": ok, "reasons": hard + resource, "hard_reasons": hard, "garden_exempt": garden_exempt,
-            "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0,
+            "free_cpu": free_cpu, "free_mem": free_mem, "hot": _f(facts.get("ws")) > 0, "active_jobs": active_jobs,
             "box": box["engine"] if box.get("state") == "ok" else "", "box_unknown": typ != "local" and box.get("state") == "unknown",
             "probe_note": (probe or {}).get("probe_note") or ""}
 
@@ -1693,7 +1739,7 @@ def sort_key(ev, req):
     # 软偏好：猜出来的构建工具这只场所缺几样，缺得多的往后靠（不硬拦，只是排序）
     labels = set(ev.get("labels") or [])
     soft_miss = sum(1 for t in req.get("soft_tools") or [] if ("构建:" + t) not in labels)
-    return (layer_for(ev, req), soft_miss, 0 if ev.get("hot") else 1, -ev.get("free_cpu", 0), ev.get("name", ""))
+    return (layer_for(ev, req), soft_miss, 0 if ev.get("hot") else 1, -ev.get("free_cpu", 0), ev.get("active_jobs", 0), ev.get("name", ""))
 
 
 def cooldown_dir():
@@ -2023,15 +2069,25 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
             good.append(ev)
         if good:
             selected = None
-            # 同项目软亲和（scripts/efficiency.py 的热表）：硬约束都过了才进 good。同等优先级（同一档、猜的工具缺得一样多、工作区的有无一样）里有刚跑过这个项目的场所就先给它
-            # （余量够就行，不比谁空出的核多）；它满了、冷却、余量不够，上面就不在 good 里，照排序派别处，不等。说明行里带一句，凭什么选它说真的
+            # 同项目软亲和（scripts/efficiency.py 的热表）：硬约束都过了才进 good。只在真平手附近亲和：同一档、猜的工具缺得一样多、工作区有无一样，
+            # 且最空的机器比热的那处多空出的核数不超过 FAC_AFFINITY_MAX_SKEW_CPU（缺省 1.0 核），热的那处活跃件数不比最空的多 2 件及以上；
+            # 任一失衡就立刻放弃亲和、按排序选最空的，不等。说明行里带一句，凭什么选它说真的
             ranked = sorted(good, key=lambda x: sort_key(x, req))
             hot = affinity_host(project, req)
             if hot:
-                same = [x for x in ranked if sort_key(x, req)[:3] == sort_key(ranked[0], req)[:3] and x["name"] == hot]
+                top = ranked[0]
+                same = [x for x in ranked if sort_key(x, req)[:3] == sort_key(top, req)[:3] and x["name"] == hot]
                 if same:
-                    ranked = same + [x for x in ranked if x is not same[0]]
-                    warm = "，同项目 {} 分钟内刚在这跑过，平手优先".format(int(max(1, round(efficiency.ttl() / 60))))
+                    cand = same[0]
+                    skew = max(0.0, affinity_max_skew_cpu(root))   # <=0 只认完全平手（空余核差 0）
+                    free_gap = _f(top.get("free_cpu", 0)) - _f(cand.get("free_cpu", 0))
+                    try:
+                        jobs_gap = int(cand.get("active_jobs", 0) or 0) - int(top.get("active_jobs", 0) or 0)
+                    except (TypeError, ValueError):
+                        jobs_gap = 0
+                    if free_gap <= skew and jobs_gap <= 1:
+                        ranked = [cand] + [x for x in ranked if x is not cand]
+                        warm = "，同项目 {} 分钟内刚在这跑过，平手优先".format(int(max(1, round(efficiency.ttl() / 60))))
             for ev in ranked:
                 # 占用按场所登记；插件 meta 写了 group 的，同一处的几种用法共用一份（组名加场所名）
                 selected = {"name": ev["name"], "type": ev["type"], "conn": ev["conn"],
@@ -2080,6 +2136,25 @@ def affinity_host(project, req):
         return efficiency.get_affinity(project).get("host") or ""
     except Exception:
         return ""
+
+
+def _affinity_cfg(key, root=""):
+    """机器级软亲和设置的读取：环境变量优先，其次本机 <FAC_HOME>/config；绝不读项目 .factory/config（root 参数仅为兼容旧调用保留）。"""
+    return _cfg(key)
+
+
+def affinity_max_skew_cpu(root=""):
+    """选机软亲和的失衡让步阈值（核）：机器级 FAC_AFFINITY_MAX_SKEW_CPU，缺省 1.0；非法值回退 1.0；<=0 表示仅完全平手才亲和。"""
+    raw = _affinity_cfg("FAC_AFFINITY_MAX_SKEW_CPU", root)
+    if not raw:
+        return 1.0
+    try:
+        n = float(raw)
+    except (TypeError, ValueError):
+        return 1.0
+    if n != n or n == float("inf") or n == float("-inf"):
+        return 1.0
+    return n
 
 
 def place_label(typ, name):
@@ -2140,15 +2215,17 @@ def order_text(ev, req):
 
 
 def beat_text(ev, req, ranked):
-    """同一档里凭什么压过排在后面的那处：猜的工具缺得少、已有工作区、空出核多、名字在前。它在更前的一档就返回空串。"""
+    """同一档里凭什么压过排在后面的那处：猜的工具缺得少、已有工作区、空出核多、在跑件数更少、名字在前。它在更前的一档就返回空串。"""
     for other in ranked:
         if (other["name"], other["type"]) == (ev["name"], ev["type"]):
             continue
         mine, theirs = sort_key(ev, req), sort_key(other, req)
         if mine[0] != theirs[0]:
             break
-        for i, text in enumerate(("猜的工具缺得少", "已有工作区", "空出核多", "名字在前")):
+        for i, text in enumerate(("猜的工具缺得少", "已有工作区", "空出核多", "在跑件数更少", "名字在前")):
             if mine[i + 1] != theirs[i + 1]:
+                if mine[i + 1] > theirs[i + 1]:
+                    return ""   # 排在别的能放场所后面（比如靠软亲和选上的），不能反过来说赢了它
                 return "同档里比 {} {}".format(place_label(other["type"], other["name"]), text)
     return ""
 
