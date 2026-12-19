@@ -8,7 +8,6 @@ Output: <FAC_HOME>/dispatch/last-version；活跃项目 .factory/pump/events.jso
 Pos:    scripts/dispatch.py 调度室启动时调用 notify_projects_on_upgrade；scripts/wakes.py 判“工厂已升级”是否过期；
         scripts/fac 的 adopt 子命令与 health 被动提示调用这里的同一套判断。
 """
-import argparse
 import glob
 import json
 import os
@@ -146,7 +145,7 @@ def changelog_delta(prev_ver, cur_ver, skill_dir=None):
 
 def _issue_report_configured(home):
     p = os.path.join(home, "issue-report-mode")
-    if os.path.isfile(p) and _read_text(p).strip():
+    if os.path.isfile(p):
         return True
     try:
         import issue_report
