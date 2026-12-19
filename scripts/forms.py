@@ -30,8 +30,7 @@ AID_RE = re.compile(r"^A[1-9][0-9]*$")
 FID_RE = re.compile(r"^F[1-9][0-9]*$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 CRITERION_RE = re.compile(r"^(?:- )?A([1-9][0-9]*) \[(测试|接口|界面|实机|人看)\] +(.+?) +→ +(.+?) *$")
-CRITERION_DASH_RE = re.compile(r"^-\s*A([1-9][0-9]*)\b")
-CRITERIA_HEAD_RE = re.compile(r"^#{1,4}\s*判据(?:$|[（(\s：:])")
+CRITERION_LIKE_RE = re.compile(r"^(?:-\s*)?A([1-9][0-9]*)(?=$|[\s\[（(：:])")
 ROLE_STEP = {"作者": "build", "审查": "review", "设计": "review", "验收": "accept", "调研": "walk", "走查": "walk", "CI": "ci", "ci": "ci"}
 STATE_NAME = "form-state.json"
 RESULT_NAME = "result.json"
@@ -89,23 +88,15 @@ def parse_criteria_file(path):
 
 
 def criteria_parse_errors(text):
-    """任务书 ## 判据 节里写成了 - A<数字> 却解析不出有效判据的行（验法不在五类、缺箭头等）。"""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    inside = False
+    """任务书里长得像判据行（行首 A<数字>，带不带 - 前缀都算）却解析不出有效判据的行（验法不在五类、缺箭头等）。
+    识别口径与 parse_criteria_text 同一套：行首 A<数字> 认，节标题（## 判据 / ## 完成判据 / ## 验收判据）和有节标题、无节标题都一样。"""
     errs = []
-    for lineno, line in enumerate(lines, 1):
-        if not inside:
-            if CRITERIA_HEAD_RE.match(line):
-                inside = True
-            continue
-        if re.match(r"^#{1,4}\s+", line):
-            inside = False
-            continue
-        s = line.strip()
-        m = CRITERION_DASH_RE.match(s)
+    for lineno, line in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 1):
+        m = CRITERION_LIKE_RE.match(line)
         if not m or CRITERION_RE.match(line):
             continue
         aid = "A" + m.group(1)
+        s = line.strip()
         km = re.search(r"\[([^\]]+)\]", s)
         if km and km.group(1) not in KINDS:
             errs.append("第 %d 行 %s 的验法 [%s] 不在五类（测试/接口/界面/实机/人看）内" % (lineno, aid, km.group(1)))
