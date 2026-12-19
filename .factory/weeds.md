@@ -274,3 +274,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **新37 文档二级子命令无硬拦**：`scripts/selfcheck/text.sh` 只核 `fac <顶层命令>`，漏掉 `fac ui measure` 这类不存在的二级子命令，导致 `.factory/` 方案与新卡出现 7 处残留。当轮清零 `.factory/` 全部 7 处残留，并在 `0.12.0-beta.7` 第二波 `b012-7-du3-wiring` 将 `fac ui <子命令>` 存在性检查写入 `text.sh`。
    - **新38 本地增量 CI 单节 900s 超时直接判 FAIL**：`scripts/pump.py:78` `INCR_TIMEOUT_S = 900` 对 ~1035s 的 `sched.sh` 过紧且 4 支本地增量 CI 并发竞争单机 CPU，致 `du2-uigate` 误退 124 判红（单跑 175/175 全过）。排入 `0.12.0-beta.7` 第二波：调大单节限时、超时判 ENV/限并发，并补齐 `metrics-incremental.jsonl` 的 `est_saved_s` 省时写入与 `该合一批` 叫醒按待合集合去重。
 2. **第一波即将批合消化的老类**：`新31`（空判据禁 PASS）、`新33`（`wakes` CI 失败不过期 + 中/阻断 finding 口径）、`新35`（`brief-check` `--only` 单节名核对）、`新13`（远端 CI `ci.log` + 早停取消 + 精确删分支）、`新21`（`verify-factory` 18 功能地图刷新与 `split-factory` 压缩）均随本轮第一波 6 合 1 合入 `beta`。
+
+
+## 第十次巡园 2026-12-19（garden-sweep-1219-0333，pi2）
+
+窗口 `02:06..03:33`（beta 合并 6 条：PR #96 4 件、PR #97 `ci-pump-hardening`、PR #98 `gates-forms`，加在途第二波 5 支）；读完 21 份非空 stdout，`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 行）。
+
+1. **新提 新39/新40（已在第二波返工中全部覆盖收口）**：
+   - **新39 门禁/失败路径默认 fail-open 或失败仍退 0**：如 `du3-wiring` `accept` 缺 `manifest.json` 跳过 `verify`、`land` 默认 `warn`；`lead-watchdog-d8` `init --apply` 失败退 0；`remote-hardening` 远程 `stop` 失败先释放 lease、脱敏漏 JSON 引号键。第二波三条返工线均已按 fail-closed 逐条修净并补负向用例。
+   - **新40 长驻状态记短命 CLI PID 且早分发绕过配置加载**：`lead-watchdog-d8` `heartbeat` 写自身一次性 PID、`fac` 早 `exec` 绕过配置加载；第二波返工改为 `hook.py`/`places.py` 自读分层配置、`heartbeat` 支持 `--pid`/默认父进程并按 `host` 校验。
+2. **后续沉淀（归入 `0.12.0-beta.8` / 发版收口）**：`scripts/portability.py` 补充 heredoc 嵌套 `$()` 的 Bash 3.2 静态规则；待第二波 5 件全合入后一并刷新 `verify-factory/features/` 地图与 `split-factory/SKILL.md`（并入 fail-closed 负向用例规范）。
