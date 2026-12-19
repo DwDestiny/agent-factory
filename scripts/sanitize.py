@@ -5,6 +5,12 @@
 #      读取项目可选的 .factory/no-ship 清单（每行一个 glob/路径，# 开头是注释），
 #      snapshot 用临时 index 把清单命中的文件从给定提交的树里剔掉，造一个没有父提交的单提交（不带历史）；
 #      scan 对要出门的文件查常见密钥模式：私钥头、常见 token / API key 值、token/API key 赋值（键名可带 JSON/JS/YAML 引号）、带口令的 URL userinfo。
+#      赋值认完整成对引号里的字面量（引号前同种引号未闭合时视为外层字符串的闭合引号，跳过），
+#      以及配置/纯文本和 shell 脚本（.sh/.bash/.zsh 或 #! 指向 sh/bash/zsh/dash/ksh，含 /usr/bin/env [选项] 写法）里
+#      不含表达式特征的无引号字面量，排除占位/表达式；shell 引号字面量闭合后紧跟任意字符（拼接/重定向/参数）仍拦；
+#      私钥头连注释行也拦（只跳过 re.compile/PATTERNS 正则模式定义行）；
+#      仓库级扫描（--rev 或根目录有 .git）只跳过真正的测试/自检夹具路径，支持 .factory/sanitize-allow 与行内 fac-sanitize-ok。
+import fnmatch
 import os
 import posixpath
 import re
@@ -13,23 +19,46 @@ import sys
 import tempfile
 
 MANIFEST_REL = ".factory/no-ship"
-
-PATTERNS = [
-    ("私钥头", re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----")),
-    ("token/API key", re.compile(
-        r"(?:github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|"
-        r"glpat-[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|"
-        r"sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{12,}|"
-        r"xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{12,})")),
-    ("token/API key 赋值", re.compile(
-        r"(?i)(?:^|[^A-Za-z0-9])"
-        r"[\"']?"
-        r"(?:aws_)?(?:api[_-]?key|apikey|api[_-]?token|access[_-]?key|secret(?:[_-]?access)?[_-]?key|"
-        r"auth[_-]?token|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|"
-        r"token|secret|password|passwd)"
-        r"[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_./+=-]{8,})")),
-    ("URL 里的口令", re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[^\s]+")),
-]
+ALLOW_REL = ".factory/sanitize-allow"
+SKIP_FIXTURE_DIRS = {"tests", "test", "__tests__", "spec", "fixtures"}
+CODE_EXTS = {
+    ".py", ".pyw", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".sh", ".bash", ".zsh",
+    ".go", ".rs", ".java", ".rb", ".php", ".cs", ".c", ".cc", ".cpp", ".h", ".hpp",
+    ".swift", ".kt", ".kts", ".scala", ".pl", ".lua", ".r", ".dart", ".vue", ".svelte",
+    ".html", ".htm",
+}
+SHELL_EXTS = {".sh", ".bash", ".zsh"}
+PLACEHOLDER_WORD_RE = re.compile(
+    r"(?i)(?:fake|dummy|mock|sample|example|placeholder|changeme|your_|xxxx|"
+    r"redacted|do-not-print|invalid|replace_me|000000)")
+KEY_PREFIX_FULL_RE = re.compile(
+    r"^(?:github_pat_|gh[pousr]_|glpat-|npm_|sk_live_|sk_test_|sk-|AKIA|xox[baprs]-|AIza)")
+KEY_PREFIX_ANY_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?:github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|"
+    r"glpat-[A-Za-z0-9_-]{8,}|npm_[A-Za-z0-9_]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|"
+    r"sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{12,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{12,})")
+PRIVATE_KEY_RE = re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----")
+REGEX_DEF_RE = re.compile(r"re\.compile\s*\(|PATTERNS?\b")
+ASSIGN_KEY_RE = re.compile(
+    r"(?i)(?:^|[^A-Za-z0-9])"
+    r"[\"']?"
+    r"(?:aws_)?(?:api[_-]?key|apikey|api[_-]?token|access[_-]?key|secret(?:[_-]?access)?[_-]?key|"
+    r"auth[_-]?token|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|"
+    r"token|secret|password|passwd)"
+    r"[\"']?\s*[:=]\s*")
+URL_USERINFO_RE = re.compile(
+    r"(?<![A-Za-z0-9+.-])"
+    r"[A-Za-z][A-Za-z0-9+.-]*://"
+    r"([^\s:/@\[\]^\\*$<>{}…\x22'`]+):"
+    r"([^\s:/@\[\]^\\*$<>{}…\x22'`]+)@"
+    r"([A-Za-z0-9.-]+)")
+PLACEHOLDER_PASSWORDS = {"pass", "password", "passwd", "token", "secret", "口令", "xxx", "...", "pwd"}
+UNQUOTED_VALUE_RE = re.compile(r"^[^\s,;#\"']+")
+CODE_ACCESS_RE = re.compile(r"(?i)(?:os|sys|data|self|args|env|process|config|secrets|br|tk)\.")
+SHELL_EXPR_CHARS = set("$(){}[]`")
+CROSS_QUOTE_CONCAT_RE = re.compile(r"[\"'`]\s*\+")
 
 HELP = """用法：
   python3 scripts/sanitize.py --help
@@ -39,6 +68,7 @@ HELP = """用法：
 
 scan 对要出门的文件查常见密钥（私钥头、token/API key、带口令 URL），命中任何一处退出 2，
       逐条打“路径:行号: 类别”（不打印密钥原文）；没命中退出 0。给 --rev 就扫该提交的树而不是工作目录。
+      仓库级扫描（--rev 或根目录有 .git）跳过测试/自检夹具路径；支持 .factory/sanitize-allow 与行内 fac-sanitize-ok。
 snapshot 读取 .factory/no-ship（每行一个 glob/路径，# 注释），用临时 index 剔除命中的文件，
       造一个没有父提交的孤儿单提交，把提交号打到标准输出（不带历史）；有清单但剔除后造不出来退出 1。
 check-manifest 只读清单并列出命中的路径（必须给 --rev <提交>），每行一个。
@@ -73,6 +103,18 @@ def read_manifest_text(root, rev="", explicit=""):
         if p.returncode == 0:
             return p.stdout.decode("utf-8", "replace")
     return ""
+
+
+def read_allow_entries(root, rev="", repo=""):
+    path = os.path.join(root, ALLOW_REL)
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return manifest_entries(f.read())
+    if rev:
+        p = run_git(["show", "%s:%s" % (rev, ALLOW_REL)], root, repo, check=False)
+        if p.returncode == 0:
+            return manifest_entries(p.stdout.decode("utf-8", "replace"))
+    return []
 
 
 def manifest_entries(text):
@@ -180,24 +222,239 @@ def list_tree(root, rev, repo=""):
     return out
 
 
-def _scan_text(path, lineno, line, findings):
-    for kind, rx in PATTERNS:
-        if rx.search(line):
-            findings.append((path, lineno, kind))
+def _comment_or_doc(line):
+    s = line.lstrip()
+    return s.startswith(("#", "//", "*", '"' * 3, "'" * 3))
+
+
+def _is_code_file(path, text):
+    base = posixpath.basename(path)
+    ext = posixpath.splitext(base)[1].lower()
+    if ext in CODE_EXTS:
+        return True
+    if not ext and text.startswith("#!"):
+        return True
+    return False
+
+
+SHELL_INTERPS = {"sh", "bash", "zsh", "dash", "ksh"}
+
+
+def _is_shell_file(path, text):
+    ext = posixpath.splitext(posixpath.basename(path))[1].lower()
+    if ext in SHELL_EXTS:
+        return True
+    if not ext and text.startswith("#!"):
+        first = text.splitlines()[0] if text else ""
+        words = first[2:].split()
+        if not words:
+            return False
+        interp = posixpath.basename(words[0])
+        if interp in SHELL_INTERPS:
+            return True
+        if interp == "env":
+            for w in words[1:]:
+                if w.startswith("-"):
+                    continue
+                return posixpath.basename(w) in SHELL_INTERPS
+        return False
+    return False
+
+
+def _secret_value(v):
+    if not v or len(v) < 8 or any(ch.isspace() for ch in v):
+        return False
+    if any(ch in v for ch in "$(){}") or "\\" in v or not v.isascii():
+        return False
+    if PLACEHOLDER_WORD_RE.search(v):
+        return False
+    if KEY_PREFIX_FULL_RE.match(v):
+        return True
+    if "<" in v and ">" in v:
+        return False
+    if v.startswith(("~/", "./", "../")):
+        return False
+    if v.startswith("/") and "://" not in v and v.count("/") >= 2:
+        return False
+    classes = 0
+    if any(ch.islower() for ch in v):
+        classes += 1
+    if any(ch.isupper() for ch in v):
+        classes += 1
+    if any(ch.isdigit() for ch in v):
+        classes += 1
+    if any(not ch.isalnum() for ch in v):
+        classes += 1
+    return classes >= 2
+
+
+def _looks_like_expression(token):
+    if any(ch in token for ch in SHELL_EXPR_CHARS) or any(ch in token for ch in "$(){}"):
+        return True
+    if "\\" in token or CODE_ACCESS_RE.search(token):
+        return True
+    if "\"" in token or "'" in token or "`" in token:
+        return True
+    if CROSS_QUOTE_CONCAT_RE.search(token):
+        return True
+    return False
+
+
+def _rhs_value(line, pos, is_code, is_shell=False):
+    rest = line[pos:]
+    if not rest:
+        return None
+    if rest[0] in "\"'":
+        q = rest[0]
+        if line[:pos].count(q) % 2:
+            return None
+        i = 1
+        while i < len(rest):
+            if rest[i] == "\\":
+                i += 2
+                continue
+            if rest[i] == q:
+                break
+            i += 1
+        if i >= len(rest):
+            return None
+        if is_shell:
+            return rest[1:i]
+        after = rest[i + 1:i + 2]
+        if after and after not in " \t,;)]}#/&|><":
+            return None
+        if after in (" ", "\t"):
+            nxt = rest[i + 1:].lstrip()
+            if nxt and nxt[0] in "+.%":
+                return None
+        return rest[1:i]
+    if is_code and not is_shell:
+        return None
+    raw_m = re.match(r"^[^\s;#&|><]+" if is_shell else r"^[^\s;#]+", rest)
+    if raw_m and _looks_like_expression(raw_m.group(0)):
+        return None
+    if is_shell:
+        if not raw_m:
+            return None
+        v = raw_m.group(0)
+        if _looks_like_expression(v) or not _secret_value(v):
+            return None
+        return v
+    m = UNQUOTED_VALUE_RE.match(rest)
+    if not m:
+        return None
+    v = m.group(0)
+    if _looks_like_expression(v):
+        return None
+    tail = rest[m.end():]
+    if tail and tail[0] in " \t":
+        nxt = tail.lstrip()
+        if nxt and nxt[0] not in "#;," and not nxt.startswith("//"):
+            return None
+    return v
+
+
+def _url_secret(line):
+    if _comment_or_doc(line) or "scheme://" in line:
+        return False
+    for m in URL_USERINFO_RE.finditer(line):
+        user, pwd, host = m.group(1), m.group(2), m.group(3)
+        if pwd.lower() in PLACEHOLDER_PASSWORDS:
+            continue
+        if any(ch in user or ch in pwd for ch in "[]^\\*$<>{}…"):
+            continue
+        if not user.isascii() or not pwd.isascii():
+            continue
+        hl = host.lower().rstrip(".")
+        if hl in ("host", "localhost", "127.0.0.1") or hl.endswith(".invalid"):
+            continue
+        return True
+    return False
+
+
+def _private_key_header(line):
+    if not PRIVATE_KEY_RE.search(line):
+        return False
+    if not _comment_or_doc(line) and REGEX_DEF_RE.search(line):
+        return False
+    return True
+
+
+def _scan_text(path, lineno, line, findings, is_code, is_shell=False):
+    if "fac-sanitize-ok" in line:
+        return
+    if _private_key_header(line):
+        findings.append((path, lineno, "私钥头"))
+    if _url_secret(line):
+        findings.append((path, lineno, "URL 里的口令"))
+    for m in KEY_PREFIX_ANY_RE.finditer(line):
+        if not PLACEHOLDER_WORD_RE.search(m.group(0)):
+            findings.append((path, lineno, "token/API key"))
+            break
+    for m in ASSIGN_KEY_RE.finditer(line):
+        v = _rhs_value(line, m.end(), is_code, is_shell)
+        if v and _secret_value(v):
+            findings.append((path, lineno, "token/API key 赋值"))
+            break
 
 
 def _scan_bytes(path, data, findings):
     if b"\0" in data[:8192]:
         return
     text = data.decode("utf-8", "replace")
+    is_code = _is_code_file(path, text)
+    is_shell = _is_shell_file(path, text)
     for i, line in enumerate(text.splitlines(), 1):
-        _scan_text(path, i, line, findings)
+        _scan_text(path, i, line, findings, is_code, is_shell)
 
 
-def scan_paths(paths, findings):
+def _skipped_fixture_path(path):
+    p = path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    parts = p.split("/")
+    if len(parts) >= 2 and parts[0] == "scripts" and parts[1] == "selfcheck":
+        return True
+    for idx, comp in enumerate(parts[:-1]):
+        if comp in SKIP_FIXTURE_DIRS:
+            return True
+        if comp.startswith("verify-") and idx >= 2 and parts[idx - 2:idx] == [".agents", "skills"]:
+            return True
+    base = parts[-1]
+    if (fnmatch.fnmatchcase(base, "*.test.*") or fnmatch.fnmatchcase(base, "*.spec.*")
+            or fnmatch.fnmatchcase(base, "*_test.*") or fnmatch.fnmatchcase(base, "test_*.*")):
+        return True
+    return False
+
+
+def _path_exempt(path, skip_fixtures, allow_entries):
+    if skip_fixtures and _skipped_fixture_path(path):
+        return True
+    if allow_entries and excluded_path(path, allow_entries):
+        return True
+    return False
+
+
+def _shown_path(full, root_dir):
+    if not root_dir:
+        return full.replace(os.sep, "/")
+    try:
+        rel = os.path.relpath(full, root_dir)
+    except ValueError:
+        return full.replace(os.sep, "/")
+    rel = rel.replace(os.sep, "/")
+    if rel == ".." or rel.startswith("../"):
+        return full.replace(os.sep, "/")
+    return rel
+
+
+def scan_paths(paths, findings, root_dir=None, skip_fixtures=False, allow_entries=()):
     for base in paths:
         if os.path.isfile(base) or os.path.islink(base):
-            _scan_file(base, base, findings)
+            shown = _shown_path(base, root_dir)
+            if _path_exempt(shown, skip_fixtures, allow_entries):
+                continue
+            _scan_file(base, shown, findings)
         elif os.path.isdir(base):
             for dp, ds, fs in os.walk(base):
                 ds[:] = sorted(d for d in ds if d != ".git")
@@ -205,8 +462,10 @@ def scan_paths(paths, findings):
                     p = os.path.join(dp, fn)
                     if os.path.islink(p):
                         continue
-                    rel = os.path.relpath(p, base).replace(os.sep, "/")
-                    _scan_file(p, rel, findings)
+                    shown = _shown_path(p, root_dir)
+                    if _path_exempt(shown, skip_fixtures, allow_entries):
+                        continue
+                    _scan_file(p, shown, findings)
 
 
 def _scan_file(full, shown, findings):
@@ -249,9 +508,15 @@ def _scan_batch_output(out, batch, findings):
             raise RuntimeError("git cat-file --batch 认不清的输出：%s" % out[pos:nl].decode("utf-8", "replace"))
 
 
-def scan_tree(root, rev, findings, repo=""):
+def scan_tree(root, rev, findings, repo="", skip_fixtures=False, allow_entries=()):
     entries = list_tree(root, rev, repo)
-    blobs = [(path, sha) for path, mode, typ, sha in entries if typ == "blob"]
+    blobs = []
+    for path, mode, typ, sha in entries:
+        if typ != "blob":
+            continue
+        if _path_exempt(path, skip_fixtures, allow_entries):
+            continue
+        blobs.append((path, sha))
     if not blobs:
         return
     cmd = git_base(root, repo) + ["cat-file", "--batch"]
@@ -379,13 +644,16 @@ def main(argv):
     if o["cmd"] == "scan":
         findings = []
         try:
+            allow_entries = read_allow_entries(root, o["rev"], o["repo"])
             if o["rev"]:
-                scan_tree(root, o["rev"], findings, o["repo"])
+                scan_tree(root, o["rev"], findings, o["repo"], True, allow_entries)
             else:
                 targets = o["paths"] or [root]
                 if o["root"] and o["paths"]:
                     targets = [p if os.path.isabs(p) else os.path.join(root, p) for p in o["paths"]]
-                scan_paths(targets, findings)
+                root_dir = root if os.path.isdir(root) else None
+                is_repo = bool(root_dir) and os.path.exists(os.path.join(root, ".git"))
+                scan_paths(targets, findings, root_dir, is_repo, allow_entries)
         except (RuntimeError, OSError) as e:
             print("sanitize scan 失败：%s" % e, file=sys.stderr)
             return 1
