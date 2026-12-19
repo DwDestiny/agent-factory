@@ -73,23 +73,23 @@ PYGH
 has "$pp" 'a=2 b=0 c=1 e=0 f=1 g=0 h=0 j=1 k=0 i=0 l=1 m=1 n=0' && has "$pp" 'A=' && has "$pp" '材料：origin/main' && has "$pp" 'C=' && has "$pp" '材料：_ref/other.txt' && has "$pp" 'F=' && has "$pp" '_ref/new.txt' && has "$pp" '还没提交进工作树' && has "$pp" '缺对应 材料：_ref/one.txt' && has "$pp" 'L=' && has "$pp" 'git archive origin/main' && [ "$(printf '%s\n' "$pp" | grep -cE '^(G|I)=')" = 2 ]; r=$?
 ok "任务书正文引用本地分支或 _ref/ 缺对应“材料：”行被拦下并点名缺哪条（材料写了别的 _ref/ 文件不算覆盖，写目录 _ref/ 才算；git archive -o/--output 仍认后面的分支）；_ref/ 没提交进（任务书点名工作树的）HEAD 也拦并点名，写 场所：本机 或 场所：local 放行 $pp" $r
 # fac add 也走同一处：缺材料行任务书不进队列（退出 2）
-mkdir -p "$T/r/_tmp/factory/ghadd"; printf '角色：作者\n资源：cpu=1 mem=1\n# x\n用 git archive origin/main 看\n' > "$T/r/_tmp/factory/ghadd/brief.md"
+mkdir -p "$T/r/_tmp/factory/ghadd"; printf '角色：作者\n资源：cpu=1 mem=1\n地盘：gh/mat/**\n预估：10 分 50 行\n# x\n用 git archive origin/main 看\n' > "$T/r/_tmp/factory/ghadd/brief.md"
 o="$(cd "$T/r" && bash "$F" add ghadd 2>&1)"; r=$?
 [ "$r" = 2 ] && has "$o" '材料：origin/main' && [ ! -e "$T/r/.factory/queue/ghadd/brief.md" ]; a=$?
 ok "fac add 拦住正文引用本地分支却缺“材料：”的任务书，不进队列并点名缺哪行（rc=${r}）" $a
 rm -rf "$T/r/_tmp/factory/ghadd" "$T/r/.factory/queue/ghadd"
 # 只引未提交 _ref/（写了材料行、没提交、没写场所）：fac add 退出 2 并点名；改成 场所：本机 放行
 mkdir -p "$T/r/_tmp/factory/ghref" "$T/r/_ref"; printf 'uncommitted\n' > "$T/r/_ref/only.txt"
-printf '角色：作者\n资源：cpu=1 mem=1\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+printf '角色：作者\n资源：cpu=1 mem=1\n地盘：gh/ref/**\n预估：10 分 50 行\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
 o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
 [ "$r" = 2 ] && has "$o" '_ref/only.txt' && has "$o" '还没提交进工作树' && has "$o" '场所：本机' && [ ! -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
 ok "fac add 拦住只引未提交 _ref/ 的作者任务书（rc=${r}），不进队列并点名 _ref/only.txt 和改法" $a
-printf '角色：作者\n资源：cpu=1 mem=1\n场所：本机\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+printf '角色：作者\n资源：cpu=1 mem=1\n地盘：gh/ref/**\n预估：10 分 50 行\n场所：本机\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
 o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
 [ "$r" = 0 ] && [ -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
 ok "只引未提交 _ref/ 但写了 场所：本机：fac add 放行（rc=${r}），不误拦本机派" $a
 rm -rf "$T/r/.factory/queue/ghref"
-printf '角色：作者\n资源：cpu=1 mem=1\n场所：local\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
+printf '角色：作者\n资源：cpu=1 mem=1\n地盘：gh/ref/**\n预估：10 分 50 行\n场所：local\n材料：_ref/only.txt\n\n# x\n参考 _ref/only.txt 的内容\n' > "$T/r/_tmp/factory/ghref/brief.md"
 o="$(cd "$T/r" && bash "$F" add ghref 2>&1)"; r=$?
 [ "$r" = 0 ] && [ -e "$T/r/.factory/queue/ghref/brief.md" ]; a=$?
 ok "只引未提交 _ref/ 但写了 场所：local：fac add 放行（rc=${r}），local 按本机派算" $a

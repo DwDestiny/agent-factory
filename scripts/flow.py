@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -143,6 +144,261 @@ def territory_overlap(a, b):
             if patterns_overlap(x, y):
                 return True
     return False
+
+
+def scopes_overlap(a, b):
+    """两件活的地盘有没有重叠：和 territory_overlap 同一口径，给入队冲突检测用。"""
+    return territory_overlap(a, b)
+
+
+def overlapping_scopes(a, b):
+    """重叠的地盘路径对：[(新活路径, 老活路径), …]。"""
+    out = []
+    for x in a or []:
+        for y in b or []:
+            if patterns_overlap(x, y):
+                out.append((x, y))
+    return out
+
+
+DEFAULT_SPLIT_MAX_LINES = 600
+DEFAULT_SPLIT_MAX_SCOPES = 10
+SPLIT_BYPASS_GATE = "任务过大"
+
+
+def _off_value(v):
+    return (v or "").strip().lower() in ("off", "0", "no", "false", "v1", "old")
+
+
+def split_gate_enabled(env=None):
+    """拆活硬闸开关：默认开；FAC_SPLIT_GATE=off 或 FAC_FLOW=off 关闭。"""
+    env = os.environ if env is None else env
+    if not enabled(env):
+        return False
+    return not _off_value(env.get("FAC_SPLIT_GATE", "on"))
+
+
+def _split_limit(env, key, default):
+    env = os.environ if env is None else env
+    raw = (env.get(key) or "").strip()
+    if not raw:
+        return default
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return n if n > 0 else default
+
+
+def split_max_lines(env=None):
+    return _split_limit(env, "FAC_SPLIT_MAX_LINES", DEFAULT_SPLIT_MAX_LINES)
+
+
+def split_max_scopes(env=None):
+    return _split_limit(env, "FAC_SPLIT_MAX_SCOPES", DEFAULT_SPLIT_MAX_SCOPES)
+
+
+def _split_base(env):
+    return ((env or os.environ).get("FAC_BASE") or "main").strip() or "main"
+
+
+def _worktree_ahead_of_base(wt, base):
+    """工作树存在且相对基线已有提交（返工判定的兜底口径；查不到按没有提交算，硬闸照拦）。"""
+    if not wt or not os.path.exists(os.path.join(wt, ".git")):
+        return False
+    for ref in ("origin/" + base, base):
+        try:
+            p = subprocess.run(["git", "-C", wt, "rev-list", "--count", ref + "..HEAD"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if p.returncode == 0:
+            try:
+                return int((p.stdout or "0").strip() or "0") > 0
+            except ValueError:
+                return False
+    return False
+
+
+def is_rework_brief(root, job, spec, env=None):
+    """返工任务书：头部 类型：返工、标题以 # 返工： 开头、或工作树已存在且相对基线已有提交。"""
+    if (spec.get("type") or "") == "返工" or (spec.get("type_raw") or "") == "返工":
+        return True
+    text = spec.get("text") or ""
+    if re.search(r"(?m)^#\s*返工\s*[：:]", text):
+        return True
+    cands = []
+    named = (spec.get("worktree") or "").strip()
+    if named:
+        cands.append(named if os.path.isabs(named) else os.path.join(root, named))
+    if job:
+        cands.append(os.path.join(root, "_tmp", "wt-" + job))
+    base = _split_base(env)
+    for wt in cands:
+        if _worktree_ahead_of_base(wt, base):
+            return True
+    return False
+
+
+def split_exempt_reason(root, job, spec, sets=(), env=None):
+    """作者任务书拆活硬闸的豁免原因；空串表示不豁免。"""
+    env = os.environ if env is None else env
+    if (spec.get("role") or "") != "作者":
+        return "非作者"
+    if spec.get("urgent") or (env.get("FAC_URGENT") or "").strip():
+        return "急修"
+    if (spec.get("type") or "") == "急修" or (spec.get("type_raw") or "") == "急修":
+        return "急修"
+    if is_rework_brief(root, job, spec, env):
+        return "返工"
+    if job in ("verifier", "start-trial", "start-p6", "fac-start-trial", "fac-start-p6") or (job or "").startswith("start-trial-"):
+        return "开工自用"
+    if sets:
+        return "fac run 旧口转入"   # fac_toqueue 用 --set 把旧口命令带进头部：兼容旧口，不拿新硬闸拦
+    return ""
+
+
+def split_gate_result(root, job, spec, sets=(), env=None):
+    """作者任务书入队拆活硬闸：返回 {exempt, exempt_reason, errors, over, bypass, max_lines, max_scopes}。"""
+    env = os.environ if env is None else env
+    max_lines, max_scopes = split_max_lines(env), split_max_scopes(env)
+    res = {"exempt": False, "exempt_reason": "", "errors": [], "over": [], "bypass": "",
+           "max_lines": max_lines, "max_scopes": max_scopes}
+    if (spec.get("role") or "") != "作者":
+        res["exempt"] = True; res["exempt_reason"] = "非作者"
+        return res
+    if not split_gate_enabled(env):
+        res["exempt"] = True; res["exempt_reason"] = "开关关闭"
+        return res
+    why = split_exempt_reason(root, job, spec, sets, env)
+    if why:
+        res["exempt"] = True; res["exempt_reason"] = why
+        return res
+    errs = []
+    terr = list(spec.get("territory") or [])
+    if not spec.get("territory_written") or not terr:
+        errs.append("缺 地盘：行：作者任务书必须写清精确改动的目录或文件（如 地盘：scripts/pump.py tests/test_pump.py）；没有地盘就做不了并行冲突检测，也不许无地盘派活")
+    lines = spec.get("estimate_lines")
+    if lines is None:
+        errs.append("缺 预估：行或没写行数：作者任务书要写成 预估：25 分 200 行（分钟和行数都写，用来核体量线）")
+    over = []
+    if lines is not None:
+        try:
+            if int(lines) > max_lines:
+                over.append("预估 {} 行超过上限 {} 行（FAC_SPLIT_MAX_LINES）".format(lines, max_lines))
+        except (TypeError, ValueError):
+            pass
+    if len(terr) > max_scopes:
+        over.append("地盘列了 {} 项超过上限 {} 项（FAC_SPLIT_MAX_SCOPES）".format(len(terr), max_scopes))
+    if over:
+        res["over"] = over
+        reason = ((spec.get("bypass") or {}).get(SPLIT_BYPASS_GATE) or "").strip()
+        if reason:
+            res["bypass"] = reason
+        else:
+            for item in over:
+                errs.append("体量超标：{}：按 fac split --graph 拆成零重叠并行子件；确拆不开就在任务书头部写 绕过：任务过大 <理由> 放行并记账".format(item))
+    res["errors"] = errs
+    return res
+
+
+def split_gate_errors(root, job, spec, sets=(), env=None):
+    return split_gate_result(root, job, spec, sets, env)["errors"]
+
+
+def _split_brief_at(path):
+    """按 pump.parse_brief 的权威口径读一份任务书；导入不了才退回轻量读法。"""
+    spec = _pump_parse_brief(path)
+    if spec is not None:
+        return spec
+    return _parse_dag_brief(os.path.basename(os.path.dirname(path)), path)
+
+
+def active_author_jobs(root, skip_job=""):
+    """当前 .factory/queue/ 与 state.json inflight 里活跃作者活的 [(活名, 任务书要点)]。"""
+    out, seen = [], set()
+    qdir = os.path.join(root, ".factory", "queue")
+    try:
+        names = sorted(os.listdir(qdir))
+    except OSError:
+        names = []
+    for n in names:
+        if not n or n == skip_job:
+            continue
+        b = os.path.join(qdir, n, "brief.md")
+        if not os.path.isfile(b):
+            continue
+        sp = _split_brief_at(b)
+        if not sp or (sp.get("role") or "") != "作者":
+            continue
+        seen.add(n)
+        out.append((n, sp))
+    stpath = os.path.join(root, ".factory", "pump", "state.json")
+    try:
+        with open(stpath, encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    inflight = st.get("inflight") if isinstance(st, dict) and isinstance(st.get("inflight"), dict) else {}
+    for n in sorted(inflight):
+        if not n or n == skip_job or n in seen:
+            continue
+        info = inflight.get(n)
+        if not isinstance(info, dict):
+            info = {}
+        if info.get("kind") == "ci":
+            continue
+        bp = ""
+        cands = []
+        if isinstance(info.get("brief"), str) and info.get("brief"):
+            b = info["brief"]
+            cands.append(b if os.path.isabs(b) else os.path.join(root, b))
+        cands += [os.path.join(root, "_tmp", "factory", n, "brief.md"), os.path.join(qdir, n, "brief.md")]
+        for c in cands:
+            if os.path.isfile(c):
+                bp = c
+                break
+        sp = _split_brief_at(bp) if bp else None
+        role = (sp.get("role") if sp else "") or (info.get("role") or "")
+        if role != "作者":
+            continue
+        if sp is None:
+            sp = {"role": "作者", "territory": [], "territory_raw": "", "deps": []}
+        elif not (sp.get("role") or ""):
+            sp["role"] = "作者"
+        seen.add(n)
+        out.append((n, sp))
+    return out
+
+
+def conflict_warnings(root, job, spec, others=None):
+    """新作者任务书与排队/在跑作者活的地盘重叠（排除已写在两边依赖里的）：返回冲突明细列表。"""
+    if not enabled():
+        return []
+    if (spec.get("role") or "") != "作者":
+        return []
+    terr = list(spec.get("territory") or [])
+    if not terr:
+        return []
+    deps = set(spec.get("deps") or [])
+    rows = active_author_jobs(root, job) if others is None else others
+    out = []
+    for name, other in rows:
+        if not name or name == job:
+            continue
+        if (other.get("role") or "") != "作者":
+            continue
+        oterr = list(other.get("territory") or [])
+        if not oterr or not scopes_overlap(terr, oterr):
+            continue
+        if name in deps or (job and job in set(other.get("deps") or [])):
+            continue
+        pairs = overlapping_scopes(terr, oterr)
+        if not pairs:
+            continue
+        out.append({"job": name, "pairs": pairs, "territory": oterr})
+    out.sort(key=lambda x: x["job"])
+    return out
 
 
 def top_levels(patterns):

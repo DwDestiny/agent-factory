@@ -64,7 +64,7 @@ TICKET_DIR = "internal"   # 内部记号的票放 <本机配置>/internal/<票�
 #            写进机器配置会让这台机器上所有项目一起放行。拦的是主检出的状态，不是这件活的内容，主会话比闸清楚，所以只开这一道
 # 不开的：验收、审查、合并、发版的闸一律不开（任务书是工人和外部正文都能混进来的数据，替不了回执和放行）；目标、方案、需求、复审、材料
 #   也认理由，可它们拦的就是任务书自己的内容和轮数，改任务书就行，没见过队列这条路卡住的，先不开。名单外的写了不放行，当场说（parse_brief）
-BYPASS_GATES = {"项目配置": "FAC_FACTORY_MISMATCH", "开工": "FAC_START_REASON"}   # 开工写在任务书里不认：只认用户原话和 FAC_URGENT，见 scripts/start.py 的 gate_job
+BYPASS_GATES = {"项目配置": "FAC_FACTORY_MISMATCH", "开工": "FAC_START_REASON", "任务过大": "FAC_SPLIT_OVER"}   # 开工写在任务书里不认：只认用户原话和 FAC_URGENT，见 scripts/start.py 的 gate_job；任务过大在 queue_add 记 bypass.tsv
 BYPASS_HEAD_LINES = 12   # “绕过：”只认文件开头这么多行、而且要在空行和标题以前：正文里转述这一行的（外部 issue、工人报告）不算
 AUTO_RETRIES = 2   # 偶发的（环境失败、证据没拉回、没写结论、CI 排队被取消）自动重跑这么多次，不叫醒、不算一轮没过
 CHECK_STEPS = ("审查", "验收", "走查", "CI")   # 作者交活后排的几道，顺序就是 fac dispatch status 那一行里的顺序
@@ -892,12 +892,30 @@ def queue_add(root, job, src, sets=()):
             print("  " + e)
         print("  改 {} 再 fac add {}".format(src, job))
         return 2
+    split = flow.split_gate_result(root, job, spec, sets)
+    if split["errors"]:
+        os.unlink(tmp)
+        print("{} 没放进队列，任务书没过拆活硬闸：".format(job))
+        for e in split["errors"]:
+            print("  " + e)
+        print("  改 {} 再 fac add {}".format(src, job))
+        return 2
     bc = project_brief_check(root, job, src, spec.get("role"))
     if bc != 0:
         os.unlink(tmp)
         return bc
+    conflicts = flow.conflict_warnings(root, job, spec)
+    for c in conflicts:
+        paths = []
+        for x, y in c["pairs"]:
+            paths.append(x if x == y else "{} ↔ {}".format(x, y))
+        print("【并行冲突预警】{} 与 {} 地盘重叠：{}".format(job, c["job"], "；".join(dict.fromkeys(paths))))
+        print("  假冲突请抽末端薄接线或拆文件解耦，真依赖请补 依赖：{} 并用 fac split --graph 校验".format(c["job"]))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     os.replace(tmp, dst)
+    if split.get("bypass"):
+        startmod.append_bypass(root, "任务过大", job, split["bypass"])
+        print("已记账绕闸：任务过大（{}），记入 _tmp/factory/bypass.tsv".format(split["bypass"]))
     if startmod.can_auto_register(root):
         ensure_registered(root)
     names = [x["name"] for x in sorted(scan_queue(root).values(), key=queue_order)]

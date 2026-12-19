@@ -560,4 +560,79 @@ f22def=$?
 has "$gout" '依赖写错：ghost' && has "$hout" '依赖写错：ghost2' && has "$rout" '批次自检：通过' && [ "$grc" = 2 ] && [ "$hrc" = 2 ] && [ "$rrc" = 0 ] && [ "$f22defrc" = 0 ] && [ "$f22def" = 0 ]; ok "DAG·F3 依赖存在性对齐 pump.scan_queue：空目录 queue/ghost 和散文件 queue/ghost2.md 都不算队列任务（退 2 报依赖写错），真实 queue/real/brief.md 放行退 0，默认扫描只认 <名>/brief.md" $?
 rm -rf .factory/queue/ghost .factory/queue/ghost2.md .factory/queue/real .factory/queue
 
+# f23. E1 默认开启的作者任务书拆活硬闸与并行冲突预警（FAC_FLOW 默认开，不关硬闸）
+clnflow
+e1b() { local n="$1"; rm -rf "_tmp/factory/$n"; mkdir -p "_tmp/factory/$n"; cat > "_tmp/factory/$n/brief.md"; }
+
+# ① 缺 地盘：退 2、不进队列、不留空目录，说清精确改动和为何禁止无地盘派活
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n预估：25 分 200 行\n\n# x\n' | e1b e1noland
+o="$(bash "$F" add e1noland 2>&1)"; r=$?
+has "$o" '缺 地盘' && has "$o" '精确改动' && has "$o" '不许无地盘派活' && [ "$r" = 2 ] && [ ! -e .factory/queue/e1noland ]; a=$?
+ok "E1 硬闸①·缺 地盘：退 2 不进队列、不留空目录，说清写精确改动目录/文件与为何禁止无地盘派活" $a
+
+# ② 缺 预估 或缺行数：都退 2，提示写法
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/noest/**\n\n# x\n' | e1b e1noest
+o="$(bash "$F" add e1noest 2>&1)"; r=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/nolines/**\n预估：25 分\n\n# x\n' | e1b e1nolines
+o2="$(bash "$F" add e1nolines 2>&1)"; r2=$?
+has "$o" '预估：25 分 200 行' && has "$o2" '预估：25 分 200 行' && [ "$r" = 2 ] && [ "$r2" = 2 ] && [ ! -e .factory/queue/e1noest ] && [ ! -e .factory/queue/e1nolines ]; a=$?
+ok "E1 硬闸②·缺 预估 或缺行数：退 2 不进队列，提示写成 预估：25 分 200 行" $a
+
+# ③ 预估 30 分 800 行（超 600）退 2，提示 fac split --graph
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/big/**\n预估：30 分 800 行\n\n# x\n' | e1b e1big
+o="$(bash "$F" add e1big 2>&1)"; r=$?
+has "$o" '800' && has "$o" 'FAC_SPLIT_MAX_LINES' && has "$o" 'fac split --graph' && has "$o" '绕过：任务过大' && [ "$r" = 2 ] && [ ! -e .factory/queue/e1big ]; a=$?
+ok "E1 硬闸③·体量超线：预估 30 分 800 行（>600）退 2，提示按 fac split --graph 拆或头部绕过并记账" $a
+
+# ④ 地盘列 11 项（>10）退 2，提示 fac split --graph
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/p1/** e1/p2/** e1/p3/** e1/p4/** e1/p5/** e1/p6/** e1/p7/** e1/p8/** e1/p9/** e1/p10/** e1/p11/**\n预估：25 分 100 行\n\n# x\n' | e1b e1many
+o="$(bash "$F" add e1many 2>&1)"; r=$?
+has "$o" '11' && has "$o" 'FAC_SPLIT_MAX_SCOPES' && has "$o" 'fac split --graph' && [ "$r" = 2 ] && [ ! -e .factory/queue/e1many ]; a=$?
+ok "E1 硬闸④·地盘列 11 项（>10）：退 2 不进队列，提示按 fac split --graph 拆" $a
+
+# ⑤ 头部写 绕过：任务过大 <理由> 放行并写入 bypass.tsv（绝不静默放行）
+rm -f _tmp/factory/bypass.tsv
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/over/**\n预估：30 分 800 行\n绕过：任务过大 协议迁移原子改\n\n# x\n' | e1b e1bypass
+o="$(bash "$F" add e1bypass 2>&1)"; r=$?
+grep -q $'\t任务过大\te1bypass\t协议迁移原子改$' _tmp/factory/bypass.tsv 2>/dev/null && has "$o" '已记账绕闸：任务过大' && has "$o" '已放进队列：e1bypass' && [ "$r" = 0 ] && [ -f .factory/queue/e1bypass/brief.md ]; a=$?
+ok "E1 硬闸⑤·头部写 绕过：任务过大 协议迁移原子改：放行入队并记入 _tmp/factory/bypass.tsv（不静默放行）" $a
+
+# ⑥ 类型：返工 / 急：是 线上故障 / FAC_SPLIT_GATE=off 都放行；标题 # 返工： 与已有提交的工作树也按返工放行
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n类型：返工\n\n# x\n' | e1b e1rework
+o="$(bash "$F" add e1rework 2>&1)"; r=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n急：是 线上故障\n\n# x\n' | e1b e1urg
+o2="$(bash "$F" add e1urg 2>&1)"; r2=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n\n# x\n' | e1b e1off
+o3="$(FAC_SPLIT_GATE=off bash "$F" add e1off 2>&1)"; r3=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n\n# 返工：修一处\n' | e1b e1title
+o4="$(bash "$F" add e1title 2>&1)"; r4=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n工作树：_tmp/wt-x\n\n# x\n' | e1b e1wt
+o5="$(bash "$F" add e1wt 2>&1)"; r5=$?
+[ "$r" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ] && [ "$r5" = 0 ] && [ -f .factory/queue/e1rework/brief.md ] && [ -f .factory/queue/e1urg/brief.md ] && [ -f .factory/queue/e1off/brief.md ] && [ -f .factory/queue/e1title/brief.md ] && [ -f .factory/queue/e1wt/brief.md ]; a=$?
+[ "$a" = 0 ] || { echo "--E1 豁免 r=$r/$r2/$r3/$r4/$r5--"; printf '%s\n' "$o" "$o2" "$o3" "$o4" "$o5" | cut -c1-400; }
+ok "E1 硬闸⑥·豁免：类型：返工、急：是 线上故障、FAC_SPLIT_GATE=off 都放行；# 返工： 标题和已有提交的工作树也算返工放行" $a
+
+# ⑦ 并行冲突预警：两个地盘重叠且未写 依赖： 的作者活入队打印【并行冲突预警】点名活与路径；写上 依赖： 不再预警；inflight 同样比对
+rm -rf .factory/queue/e1* _tmp/factory/e1*
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/conf/**\n预估：20 分 100 行\n\n# x\n' | e1b e1c1
+bash "$F" add e1c1 >/dev/null 2>&1; r1=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/conf/**\n预估：20 分 100 行\n\n# x\n' | e1b e1c2
+o="$(bash "$F" add e1c2 2>&1)"; r2=$?
+has "$o" '【并行冲突预警】' && has "$o" 'e1c1' && has "$o" 'e1/conf/**' && has "$o" '假冲突请抽末端薄接线或拆文件解耦' && has "$o" '依赖：e1c1' && has "$o" 'fac split --graph' && [ "$r2" = 0 ] && [ -f .factory/queue/e1c2/brief.md ]; a=$?
+rm -rf .factory/queue/e1c2 _tmp/factory/e1c2
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/conf/**\n依赖：e1c1\n预估：20 分 100 行\n\n# x\n' | e1b e1c3
+o2="$(bash "$F" add e1c3 2>&1)"; r3=$?
+! has "$o2" '【并行冲突预警】' && [ "$r3" = 0 ] && [ -f .factory/queue/e1c3/brief.md ]; b=$?
+rm -rf .factory/queue/e1c* _tmp/factory/e1c* _tmp/factory/e1i1 _tmp/factory/e1i2
+mkdir -p .factory/pump _tmp/factory/e1i1
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/inflight/**\n预估：20 分 100 行\n\n# x\n' > _tmp/factory/e1i1/brief.md
+python3 -c 'import json; json.dump({"inflight":{"e1i1":{"role":"作者","started":1}}}, open(".factory/pump/state.json","w"))'
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/inflight/**\n预估：20 分 100 行\n\n# x\n' | e1b e1i2
+o3="$(bash "$F" add e1i2 2>&1)"; r4=$?
+has "$o3" '【并行冲突预警】' && has "$o3" 'e1i1' && has "$o3" 'e1/inflight/**' && [ "$r4" = 0 ]; c=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--E1 冲突 a=$a b=$b c=$c--"; printf '%s\n' "$o" "$o2" "$o3" | cut -c1-400; }
+ok "E1 并行冲突预警⑦·地盘重叠且未写依赖入队打【并行冲突预警】点名活与重叠路径并给改法；写上 依赖 后不再预警；state.json inflight 的作者活同样参与比对" $r
+rm -rf .factory/queue/e1* _tmp/factory/e1* _tmp/factory/bypass.tsv
+
 clnflow

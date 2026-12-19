@@ -101,7 +101,7 @@ sed "s#@VSRC@#'$T/r/.agents/skills/verify-x'#; s#@BAD@#$T/st/bad#g" "$EN/$nm" > 
 
 # ---------- A1 空仓库 fac add：不收、没登记、说清第一步、退出码固定 78 ----------
 # 负向核对：queue_add 不调 gate_job 时这件会放进队列并返回 0，红
-np a1; mkdir -p _tmp/factory/a1j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 任务\n' > _tmp/factory/a1j/brief.md
+np a1; mkdir -p _tmp/factory/a1j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/a1/**\n预估：20 分 100 行\n\n# 任务\n' > _tmp/factory/a1j/brief.md
 rm -rf "$HOME/.config/factory/start" "$HOME/.config/factory/dispatch"
 runf env FAC_ENGINES=waga bash "$F" add a1j > "$T/a1.out" 2>&1; a=$?
 has "$(cat "$T/a1.out")" '开工流程没过' && has "$(cat "$T/a1.out")" 'M2' && has "$(cat "$T/a1.out")" 'fac start' && has "$(cat "$T/a1.out")" '不能写理由绕过' && [ ! -e .factory/queue/a1j/brief.md ] && ! grep -qx "$PWD" "$HOME/.config/factory/dispatch/projects" 2>/dev/null && [ ! -e .factory/queue/a1j ]; b=$?
@@ -146,7 +146,7 @@ git log -1 --format=%s origin/main | grep -q '开工试跑' || r=1
 [ -s _tmp/factory/start.json ] || r=1
 [ $r = 0 ] || { echo "--a2 P6 a=$a jc=[$jc] b=$b m6=$m6 landed=$([ -s _tmp/factory/landed.tsv ] && echo yes || echo no) subj=$(git log -1 --format=%s origin/main) sj=$([ -s _tmp/factory/start.json ] && echo yes || echo no)--"; cat "$T/a2.4"; cat _tmp/factory/landed.tsv 2>/dev/null; }
 ok "A2 P6 真派一件最小真活：写、审、验、CI 走完并合并；start.json 记下每步和指纹" $r
-mkdir -p _tmp/factory/a2j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 任务\n' > _tmp/factory/a2j/brief.md
+mkdir -p _tmp/factory/a2j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/a2/**\n预估：20 分 100 行\n\n# 任务\n' > _tmp/factory/a2j/brief.md
 runf env FAC_ENGINES='waga wagb' bash "$F" add a2j > "$T/a2.5" 2>&1; a=$?
 [ $a = 0 ] && [ -f .factory/queue/a2j/brief.md ]; ok "A2 开工全过后 fac add 收活了 $a" $?
 
@@ -163,7 +163,7 @@ PYA3
 rm -f .factory/goal.md
 runf env FAC_ENGINES='waga wagb' bash "$F" start --json > "$T/a3.1" 2>&1; a=$?
 n3="$(jget "$T/a3.1" P3)"; has "$n3" failed; b=$?
-mkdir -p _tmp/factory/a3j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 任务\n' > _tmp/factory/a3j/brief.md
+mkdir -p _tmp/factory/a3j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/a3/**\n预估：20 分 100 行\n\n# 任务\n' > _tmp/factory/a3j/brief.md
 runf env FAC_ENGINES='waga wagb' bash "$F" add a3j > "$T/a3.2" 2>&1; c=$?
 [ $a = 1 ] && [ $b = 0 ] && [ $c = 78 ] && [ ! -e .factory/queue/a3j ]; r=$?
 [ $r = 0 ] || { echo "--a3 hand a=$a b=$b c=$c--"; cat "$T/a3.1" "$T/a3.2"; }
@@ -197,7 +197,7 @@ m2="$(jget "$T/a4.3" M2)"; has "$m2" 'passed' && has "$m2" 'opencode' && has "$m
 
 # ---------- A5 直接往队列目录放任务书：泵同样拦，只叫一次 ----------
 # 负向核对：dispatch_one 不调 gate_job，泵会把这件派出去，红；挂起不去重，事件两条，红
-np a5; mkdir -p .factory/queue/j5; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 任务\n' > .factory/queue/j5/brief.md
+np a5; mkdir -p .factory/queue/j5; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/j5/**\n预估：20 分 100 行\n\n# 任务\n' > .factory/queue/j5/brief.md
 rm -f .factory/pump/events.jsonl
 runf env FAC_ENGINES=waga bash "$F" pump --step --max 1 > "$T/a5.1" 2>&1; a=$?
 runf env FAC_ENGINES=waga bash "$F" pump --step --max 1 > "$T/a5.2" 2>&1; b=$?
@@ -205,14 +205,14 @@ evn="$(grep -c '"job": "j5".*"reason": "开工没过"' .factory/pump/events.json
 [ $a = 0 ] && [ $b = 0 ] && [ "$evn" = 1 ] && [ -f .factory/queue/j5/brief.md ] && [ ! -e _tmp/factory/j5/out-waga ] && grep -q '开工没过' .factory/pump/events.jsonl; r=$?
 [ $r = 0 ] || { echo "--a5 a=$a b=$b n=$evn--"; cat "$T/a5.1" "$T/a5.2" .factory/pump/events.jsonl 2>/dev/null; }
 ok "A5 直接往队列目录放任务书：泵同样拦、挂起留队、只叫一次" $r
-mkdir -p _tmp/factory/verifier; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 建验收 skill\n' > _tmp/factory/verifier/brief.md
+mkdir -p _tmp/factory/verifier; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：.agents/skills/**\n预估：20 分 100 行\n\n# 建验收 skill\n' > _tmp/factory/verifier/brief.md
 runf env FAC_ENGINES=waga bash "$F" add verifier > "$T/a5.3" 2>&1; a=$?
 [ $a = 0 ] && [ -f .factory/queue/verifier/brief.md ]; ok "A5 没过的项目只放行开工自己要的活（建验收 skill：verifier 照收）" $?
 
 # ---------- A6 老项目照常派活，有提示；已在跑的和已排队的不受影响 ----------
 # 负向核对：老项目不认 landed 记录、直接按新项目拦，a/b 红
 np a6; mkdir -p _tmp/factory; printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-old\t1\t1\t0\n' > _tmp/factory/landed.tsv
-mkdir -p _tmp/factory/oldj; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 任务\n' > _tmp/factory/oldj/brief.md
+mkdir -p _tmp/factory/oldj; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/old/**\n预估：20 分 100 行\n\n# 任务\n' > _tmp/factory/oldj/brief.md
 runf env FAC_ENGINES=waga bash "$F" add oldj > "$T/a6.1" 2>&1; a=$?
 has "$(cat "$T/a6.1")" '老项目' && has "$(cat "$T/a6.1")" '只提示不拦' && has "$(cat "$T/a6.1")" '0.12.0'; b=$?
 [ $a = 0 ] && [ $b = 0 ] && [ -f .factory/queue/oldj/brief.md ] && [ -s _tmp/factory/start.json ]; r=$?
@@ -230,7 +230,7 @@ ok "A6 老项目 fac start 也只提示不拦（退出 0）" $r
 
 # ---------- A7 写理由绕不过；带用户原话能过并记账；FAC_URGENT 照走 ----------
 # 负向核对：gate 认任务书头部“绕过：开工”或 FAC_NO_START 时 a 红；用户原话不记账 c 红；FAC_URGENT 不放行 e 红
-np a7; mkdir -p _tmp/factory/a7j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n绕过：开工 我就要做\n\n# 任务\n' > _tmp/factory/a7j/brief.md
+np a7; mkdir -p _tmp/factory/a7j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/a7/**\n预估：20 分 100 行\n绕过：开工 我就要做\n\n# 任务\n' > _tmp/factory/a7j/brief.md
 runf env FAC_ENGINES=waga bash "$F" add a7j > "$T/a7.1" 2>&1; a=$?
 runf env FAC_ENGINES=waga FAC_NO_START=急事 bash "$F" add a7j > "$T/a7.2" 2>&1; b=$?
 [ $a = 78 ] && [ $b = 78 ] && [ ! -e .factory/queue/a7j ] && has "$(cat "$T/a7.1")" '不能写理由绕过'; c=$?
@@ -242,7 +242,7 @@ runf env FAC_ENGINES=waga bash "$F" add a7j > "$T/a7.4" 2>&1; c=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ -f .factory/queue/a7j/brief.md ]; r=$?
 [ $r = 0 ] || { echo "--a7 user a=$a b=$b c=$c--"; cat "$T/a7.3" "$T/a7.4"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
 ok "A7 带用户原话（fac start --user）能过并记账（bypass.tsv + start.json），随后 fac add 收" $r
-np a7b; mkdir -p _tmp/factory/urgj; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 任务\n' > _tmp/factory/urgj/brief.md
+np a7b; mkdir -p _tmp/factory/urgj; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/urg/**\n预估：20 分 100 行\n\n# 任务\n' > _tmp/factory/urgj/brief.md
 runf env FAC_ENGINES=waga FAC_URGENT=线上坏了 bash "$F" add urgj > "$T/a7.5" 2>&1; a=$?
 grep -q $'\t开工\turgj\t急：线上坏了' _tmp/factory/bypass.tsv 2>/dev/null && [ -f .factory/queue/urgj/brief.md ]; b=$?
 [ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a7 urgent a=$a b=$b--"; cat "$T/a7.5"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
@@ -256,8 +256,8 @@ runf env FAC_ENGINES='waga wagb' bash "$F" start --小活 --json > "$T/a8.1" 2>&
 [ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a8 start a=$a b=$b--"; cat "$T/a8.1"; }
 ok "A8 小活一档只核 M1 M2 P1 P3（目标一句话），全过" $r
 mkdir -p _tmp/factory/s1 _tmp/factory/s2
-printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 一\n' > _tmp/factory/s1/brief.md
-printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n\n# 二\n' > _tmp/factory/s2/brief.md
+printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/s1/**\n预估：20 分 100 行\n\n# 一\n' > _tmp/factory/s1/brief.md
+printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/s2/**\n预估：20 分 100 行\n\n# 二\n' > _tmp/factory/s2/brief.md
 runf env FAC_ENGINES='waga wagb' bash "$F" add s1 > "$T/a8.2" 2>&1; c=$?
 runf env FAC_ENGINES='waga wagb' bash "$F" add s2 > "$T/a8.3" 2>&1; d=$?
 has "$(cat "$T/a8.3")" '第二件不收' && [ ! -e .factory/queue/s2 ]; e=$?
@@ -287,7 +287,7 @@ ok "A9 有第二家能用时同家验收照旧拦（fac accept 退 2 叫换一�
 rm -rf _tmp/wt-same; git branch -qD factory/same >/dev/null 2>&1
 # 风险是数据：同家验收不够，合并前要用户原话
 runf bash "$F" wt risky >/dev/null 2>&1; cd "$T/st/a9" || exit 2; echo risk > _tmp/wt-risky/r.txt; git -C _tmp/wt-risky add r.txt; git -C _tmp/wt-risky commit -qm risky
-mkdir -p _tmp/factory/risky _tmp/factory/risky-验收; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n风险：数据\n\n# 任务\n' > _tmp/factory/risky/brief.md
+mkdir -p _tmp/factory/risky _tmp/factory/risky-验收; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/risky/**\n预估：20 分 100 行\n风险：数据\n\n# 任务\n' > _tmp/factory/risky/brief.md
 printf '角色：验收\n引擎：waga 自检\n作者工作树：_tmp/wt-risky\n改动作者：waga\n需要：无界面\n\n# 验\n## 照样要能用的\n没有收紧\n' > _tmp/factory/risky-验收/brief.md
 date +%s > _tmp/factory/last-sweep
 FAC_ENGINES=waga FAC_AUTHOR=waga FAC_UI=no bash "$F" accept risky-验收 waga _tmp/wt-risky 60 > "$T/a9.3" 2>&1; e=$?
