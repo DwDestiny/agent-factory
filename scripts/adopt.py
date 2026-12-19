@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """工厂升级增量对齐：叫醒活跃项目、体检本项目规范缺口、记录已对齐版本（fac adopt）。
 
-Input:  SKILL.md 版本行、CHANGELOG.md、项目 .factory/{goal.md,versions.md,weeds.md,impact.json,brief-check.sh,config,design/tokens.json,pump/listener.json,pump/state.json,pump/synced-version,queue/}、
-        .agents/skills/{verify-*,split-*}/SKILL.md、<FAC_HOME>/{config,dispatch/last-version,issue-report-mode}、本机 leases/
-Output: <FAC_HOME>/dispatch/last-version；活跃项目 .factory/pump/events.jsonl 的“工厂已升级”叫醒；项目 .factory/pump/synced-version；
+Input:  SKILL.md 版本行、CHANGELOG.md、项目 .factory/{goal.md,versions.md,weeds.md,impact.json,brief-check.sh,config,design/<模块>/tokens.json|tokens.css,pump/listener.json,pump/state.json,pump/synced-version,queue/}、
+        .agents/skills/{verify-*,split-*}/SKILL.md、<FAC_HOME>/{config,dispatch/last-version,dispatch/prev-version,issue-report-mode}、本机 leases/
+Output: <FAC_HOME>/dispatch/last-version 与升级前进度 <FAC_HOME>/dispatch/prev-version；活跃项目 .factory/pump/events.jsonl 的“工厂已升级”叫醒；项目 .factory/pump/synced-version；
         CLI（fac adopt [--root] [--done] [--json]）输出增量日志、缺失清单与需重读入口
 Pos:    scripts/dispatch.py 调度室启动时调用 notify_projects_on_upgrade；scripts/wakes.py 判“工厂已升级”是否过期；
         scripts/fac 的 adopt 子命令与 health 被动提示调用这里的同一套判断。
 """
+import calendar
 import glob
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -115,6 +117,25 @@ def read_last_version(fac_home=None):
     return _read_text(last_version_path(fac_home)).strip()
 
 
+def prev_version_path(fac_home=None):
+    return os.path.join(fac_home or default_fac_home(), "dispatch", "prev-version")
+
+
+def read_prev_version(fac_home=None):
+    return _read_text(prev_version_path(fac_home)).strip()
+
+
+def resolve_prev_version(root, cur_ver, fac_home=None):
+    """fac adopt 的旧版起点：项目已对齐版本优先，其次升级前记录，最后空串（只取当前版本最新一段）。"""
+    synced = read_synced_version(root)
+    if synced:
+        return synced
+    prev = read_prev_version(fac_home)
+    if prev and ver_tuple(prev) < ver_tuple(cur_ver):
+        return prev
+    return ""
+
+
 def changelog_delta(prev_ver, cur_ver, skill_dir=None):
     """截取 CHANGELOG.md 的版本段落：prev 到 cur（含 cur 不含 prev）；prev 为空只取最新 cur 一段。"""
     d = skill_dir or SKILL_DIR
@@ -140,7 +161,7 @@ def changelog_delta(prev_ver, cur_ver, skill_dir=None):
     for s in sections:
         if s["version"] == cur_ver or ver_tuple(s["version"]) == cur_t:
             return [s]
-    return []
+    return [sections[0]] if sections else []
 
 
 def _issue_report_configured(home):
@@ -156,6 +177,31 @@ def _issue_report_configured(home):
             return True
         cfg = _kv_file(os.path.join(home, "config")).get("FAC_AUTO_ISSUE", "").strip().lower()
         return cfg in ("ask", "auto", "off")
+
+
+def _design_frozen_module(root):
+    """按 scripts/ui/gate_lib/freeze.py 的口径找已冻结模块：.factory/design/<模块>/ 含 tokens.json 或 tokens.css。"""
+    design = os.path.join(root, ".factory", "design")
+    modules = None
+    try:
+        ui_dir = os.path.join(HERE, "ui")
+        if ui_dir not in sys.path:
+            sys.path.insert(0, ui_dir)
+        from gate_lib import freeze
+        modules = freeze.discover_modules(root, None)
+    except Exception:
+        modules = None
+    if modules is None:
+        try:
+            modules = sorted(name for name in os.listdir(design)
+                             if not name.startswith(".") and os.path.isdir(os.path.join(design, name)))
+        except OSError:
+            modules = []
+    for name in modules:
+        mod_dir = os.path.join(design, name)
+        if os.path.isfile(os.path.join(mod_dir, "tokens.json")) or os.path.isfile(os.path.join(mod_dir, "tokens.css")):
+            return name
+    return ""
 
 
 def audit_project(root, fac_home=None):
@@ -225,11 +271,14 @@ def audit_project(root, fac_home=None):
     cfg = _kv_file(os.path.join(root, ".factory", "config"))
     ui = str(cfg.get("FAC_UI", "")).strip().lower()
     if ui in ("no", "off", "false", "0"):
-        add("ui_design", "skip", "设计冻结 .factory/design/tokens.json（FAC_UI=no，跳过）", "")
-    elif os.path.isfile(os.path.join(root, ".factory", "design", "tokens.json")):
-        ok("ui_design", "设计冻结 .factory/design/tokens.json")
+        add("ui_design", "skip", "设计冻结 .factory/design/<模块>/tokens.json|tokens.css（FAC_UI=no，跳过）", "")
     else:
-        missing("ui_design", "设计冻结 .factory/design/tokens.json", "跑 fac ui gate freeze 生成设计冻结（纯命令行项目在 .factory/config 写 FAC_UI=no）")
+        mod = _design_frozen_module(root)
+        if mod:
+            ok("ui_design", "设计冻结 .factory/design/{}/tokens.json|tokens.css".format(mod))
+        else:
+            missing("ui_design", "设计冻结 .factory/design/<模块>/tokens.json|tokens.css",
+                    "按 assets/design-team/dual-track.md 在 .factory/design/<模块>/ 建好冻结包（tokens.json/tokens.css、states.md 等），再跑 fac ui gate freeze <模块> 校验")
 
     try:
         import hook
@@ -256,22 +305,88 @@ def upgrade_wake_enabled(fac_home=None):
     return str(raw or "").strip().lower() not in _WAKE_OFF
 
 
-def _listener_alive(root):
+def _listener_deadline_ok(row):
+    """listener.json 的 deadline：None 表示不限时；过期或写坏都不算活。"""
+    if not isinstance(row, dict) or "deadline" not in row:
+        return False
+    raw = row.get("deadline")
+    if raw is None or str(raw).strip() == "":
+        return True
+    try:
+        t = time.strptime(str(raw).strip(), "%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return time.time() < calendar.timegm(t)
+
+
+def _cmdline_is_pump(pid):
+    """回退判活：pid 活着、不是僵尸，命令行里确实有 pump.py。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    except OSError:
+        return False
+    if os.path.isdir("/proc"):
+        try:
+            with open("/proc/{}/stat".format(pid), encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            rest = stat[stat.rfind(")") + 2:].split()
+            if not rest or rest[0] in ("Z", "X", "x"):
+                return False
+            with open("/proc/{}/cmdline".format(pid), "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            return "pump.py" in cmd
+        except OSError:
+            return False
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "stat=,command="],
+                             capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if out.returncode != 0:
+        return False
+    lines = (out.stdout or "").strip().splitlines()
+    if not lines:
+        return False
+    parts = lines[0].strip().split(None, 1)
+    if len(parts) < 2 or parts[0].startswith("Z"):
+        return False
+    return "pump.py" in parts[1]
+
+
+def _listener_alive_fallback(root):
+    """导不到 pump 时的安全回退：核对命令行含 pump.py 与未超期的 deadline。"""
     p = os.path.join(root, ".factory", "pump", "listener.json")
     try:
         with open(p, encoding="utf-8") as f:
             row = json.load(f)
-        if not isinstance(row, dict):
-            return False
-        pid = int(row.get("pid") or 0)
-        if pid <= 0:
-            return False
-        start = row.get("proc_start") or row.get("start")
-        if start:
-            return placing.process_alive(pid, str(start))
-        return placing.process_alive(pid, placing.process_start(pid))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError):
         return False
+    if not isinstance(row, dict) or not _listener_deadline_ok(row):
+        return False
+    try:
+        pid = int(row.get("pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    return _cmdline_is_pump(pid)
+
+
+def _listener_alive(root):
+    try:
+        import pump
+    except Exception:
+        return _listener_alive_fallback(root)
+    if not pump.listener_alive(root):
+        return False
+    row = pump.listener_info(root)
+    return isinstance(row, dict) and _listener_deadline_ok(row)
 
 
 def _state_or_lease_active(root):
@@ -327,6 +442,7 @@ def notify_projects_on_upgrade(roots, fac_home=None, cur_ver=None, skill_dir=Non
         return {"triggered": False, "reason": "init", "woken": [], "deferred": []}
     if ver_tuple(cur) <= ver_tuple(last):
         return {"triggered": False, "reason": "unchanged", "woken": [], "deferred": []}
+    _atomic_write(prev_version_path(home), last + "\n")
     _atomic_write(lp, cur + "\n")
     if not upgrade_wake_enabled(home):
         return {"triggered": True, "disabled": True, "woken": [], "deferred": []}
@@ -377,6 +493,19 @@ def pending_hint(root, fac_home=None, skill_dir=None):
     return "本项目还没按新版工厂规范对齐：跑 fac adopt 查看 {} 的增量变更与缺失清单，补齐后执行 fac adopt --done".format(cur)
 
 
+def build_report(root, fac_home=None, cur_ver=None, skill_dir=None):
+    """fac adopt 的文本/JSON 共用报告：先按 synced-version、prev-version、空串定旧版起点。"""
+    home = fac_home or default_fac_home()
+    cur = cur_ver or current_version(skill_dir)
+    prev = resolve_prev_version(root, cur, home)
+    delta = changelog_delta(prev, cur, skill_dir)
+    audit = audit_project(root, home)
+    missing = [x for x in audit if x.get("status") == "missing"]
+    return {"root": root, "prev_version": prev, "cur_version": cur, "changelog": delta,
+            "audit": audit, "missing": missing, "reread": REREAD,
+            "synced_version": read_synced_version(root)}
+
+
 def cmd_adopt(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     root, done, as_json = "", False, False
@@ -417,13 +546,11 @@ def cmd_adopt(argv=None):
         else:
             print("已记录本项目对齐版本：{}（{}）".format(cur, synced_version_path(root)))
         return 0
-    prev = read_last_version(home)
-    delta = changelog_delta(prev, cur)
-    audit = audit_project(root, home)
-    missing = [x for x in audit if x.get("status") == "missing"]
-    obj = {"root": root, "prev_version": prev, "cur_version": cur, "changelog": delta,
-           "audit": audit, "missing": missing, "reread": REREAD,
-           "synced_version": read_synced_version(root)}
+    obj = build_report(root, fac_home=home, cur_ver=cur)
+    prev = obj["prev_version"]
+    delta = obj["changelog"]
+    missing = obj["missing"]
+    audit = obj["audit"]
     if as_json:
         print(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True))
         return 0
