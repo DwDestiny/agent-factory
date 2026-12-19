@@ -94,9 +94,55 @@ if crit_body:
         for sec in sections:
             for label in (sec["id"], sec["stem"], sec["name"]):
                 exact.setdefault(label, sec)
-        all_stems = sorted(sec["stem"] for sec in sections)
-        for mm in re.finditer(r"selfcheck(?:\.sh)?\s+--only(?:\s+|=)([A-Za-z0-9_,-]+)", crit_body):
-            for tok in [x.strip() for x in mm.group(1).split(",") if x.strip()]:
+        all_labels = []
+        for sec in sections:
+            for lab in (sec["stem"], sec["name"]):
+                if lab and lab not in all_labels:
+                    all_labels.append(lab)
+        only_re = re.compile(r"selfcheck(?:\.sh)?\s+--only(?:\s+|=)")
+        trail = "\"'`.,;:!?，。；：！？、）)]}>”’"
+        def only_tokens(body):
+            out = []
+            pos = 0
+            while True:
+                mm = only_re.search(body, pos)
+                if not mm:
+                    break
+                i, n = mm.end(), len(body)
+                while i < n and body[i] in " \t":
+                    i += 1
+                if i >= n or body[i] in "\r\n":
+                    out.append("")
+                    pos = max(i, mm.end())
+                    continue
+                ch = body[i]
+                if ch in "\"'`“”":
+                    close = {"“": "”", "”": "”"}.get(ch, ch)
+                    j = i + 1
+                    while j < n and body[j] not in (close, "\r", "\n"):
+                        j += 1
+                    raw = body[i + 1:j]
+                    pos = j + 1 if j < n and body[j] == close else j
+                else:
+                    j = i
+                    while j < n and not body[j].isspace() and body[j] != "→":
+                        j += 1
+                    raw = body[i:j]
+                    pos = j
+                tok = raw.strip()
+                while tok and tok[0] in "\"'`“”‘’（(":
+                    tok = tok[1:].lstrip()
+                while tok and tok[-1] in trail:
+                    tok = tok[:-1].rstrip()
+                out.append(tok)
+            return out
+        for val in only_tokens(crit_body):
+            toks = [x.strip() for x in re.split(r"[,，]", val) if x.strip()]
+            if not toks:
+                errs.append("判据里 `selfcheck --only` 后面没写自检节名（--only 只能写编号、节文件名或节名）；相近的合法节名：{}".format(
+                    "、".join([sec["stem"] for sec in sections[:5]])))
+                continue
+            for tok in toks:
                 if tok in exact:
                     continue
                 cand = [sec for sec in sections if sec["name"].startswith(tok)]
@@ -107,13 +153,15 @@ if crit_body:
                         tok, "、".join(sec["name"] for sec in cand[:6])))
                     continue
                 pref = [sec["stem"] for sec in sections if sec["stem"].startswith(tok)]
-                close = difflib.get_close_matches(tok, all_stems, n=4, cutoff=0.3)
+                close = difflib.get_close_matches(tok, all_labels, n=4, cutoff=0.3)
                 sug = []
                 for x in pref + close:
                     if x not in sug:
                         sug.append(x)
+                if not sug:
+                    sug = [sec["stem"] for sec in sections[:5]]
                 errs.append("判据里 `selfcheck --only {}` 不在真实自检节表里（--only 只能写编号、节文件名或节名）；相近的合法节名：{}".format(
-                    tok, "、".join(sug[:5]) if sug else "（运行 ./fac selfcheck --list 看全部）"))
+                    tok, "、".join(sug[:5])))
 
 if errs:
     for e in errs:
