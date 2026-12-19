@@ -52,6 +52,7 @@ RULES = [   # 编号、正则、为什么不行、正确写法
     ("gnu-cmd", re.compile(B + r"(sha1sum|sha256sum|sha512sum|md5sum|nproc|realpath)(\s|;|$|\))"), "macOS 没有 sha1sum、md5sum、nproc、realpath", "shasum、sysctl -n hw.ncpu 两头试；核数用 getconf _NPROCESSORS_ONLN"),
     ("heredoc-cmdsub", re.compile(r"\$\(\s*cat\s+<<"), "macOS 自带的 bash 3.2 在 $( ) 里的 here-doc 碰到 case 分支的 ) 会当成命令替换结束，后半段当命令跑（return 报错、语法错）", "IFS= read -r -d '' 变量 <<标签 || :"),
     ("case-cmdsub", re.compile(r"(?:\$|<)\((?:[^()]|\([^()]*\))*\bcase\s[^()]*\sin\s+(?!\()[^\s()][^()]*\)"), "macOS 自带的 bash 3.2 在 $( ) 里碰到 case 分支的 ) 会当成命令替换结束，后半段认错", "分支前面也写左括号：case 某 in (甲) …;; (*) …;; esac"),
+    ("heredoc-cmdsub-rparen", re.compile(r"(?!x)x"), "macOS 自带的 bash 3.2 在 $( ) 里的 here-doc 正文碰到未配对的 ASCII ) 会提前闭合命令替换，后续行报语法错或 unbound variable", "改用临时文件，或别在 $( ... <<TAG ) 的正文里写未配对的 )（case 分支写 (甲)、选项写成文字）"),
     ("wc-cmp", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bwc\s+-[A-Za-z]*l(?:[^()|]|\([^()|]*\))*\)\s*\"?\s*(=|!=|-eq|-ne|-gt|-lt|-ge|-le)\s*\"?\s*(\$\(|[0-9])"), "macOS 的 wc 输出带前导空格，按字符串比会不相等", "先 tr -d ' ' 再比，或 read -r 数 _ < <(… | wc -l) 后用 [ \"$数\" -eq N ]"),
     ("ok-cmdsub-status", re.compile(r"""\$\((?:[^()]|\([^()]*\))*\)[^"]*"\s*\$\?"""), "名字里带命令替换的后面直接跟 $?，取到的是名字里最后那条命令（cat、head）的退出码，不是前一句的：判断结果丢了，这条永远绿", "退出码先存再用，存的就是前一句的：前一句; r=$?; ok \"名字 $(…)\" $r"),
 ]
@@ -233,6 +234,87 @@ def opensub_case(lines):
             caseopen = bool(depth and CASEOPEN.search(rest))
 
 
+def _scan_line_parens(line, depth):
+    """正文行引号外扫括号：返回 (有没有未配对的 ), 扫完后的括号深度)。单行内配对的不算，跨行继续数。"""
+    quote, hit, i, n = None, False, 0, len(line)
+    while i < n:
+        c = line[i]
+        if quote:
+            if quote == '"' and c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in "'\"`":
+            quote = c
+            i += 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            if depth <= 0:
+                hit = True
+            else:
+                depth -= 1
+        i += 1
+    return hit, depth
+
+
+def _paren_depth_step(s, depth):
+    """跨行跟踪未闭合的命令替换/进程替换深度（含 $(( 算术展开）：depth<=0 时找新的 $( / <(，
+    已经开着就逐个认 ( 和 )。s 的引号内容已抹成 q，注释已去掉。"""
+    i, n = 0, len(s)
+    while i < n:
+        if depth <= 0:
+            m = OPENSUB.search(s, i)
+            if not m:
+                return 0
+            depth = 1
+            i = m.end()
+            continue
+        c = s[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        i += 1
+    return depth if depth > 0 else 0
+
+
+def heredoc_cmdsub_rparen(lines):
+    """跨行跟踪上下文：$( 可以开在上一行、下一行才写 <<TAG，也照常进入 here-doc 扫描；
+    正文行引号外出现未配对的 ASCII ) 就报。行号记正文那一行。"""
+    tag, dash = None, False
+    depth = 0        # here-doc 正文外，当前未闭合的 $( / $(( 深度
+    resumed = 0      # 进入 here-doc 前的深度，正文结束后续上
+    body_depth = 0   # here-doc 正文自己的括号计数（正文里配对的不算）
+    for i, l in lines:
+        if tag is not None:
+            if (l.lstrip("\t") if dash else l) == tag:
+                tag, depth, body_depth, resumed = None, resumed, 0, 0
+                continue
+            hit, body_depth = _scan_line_parens(l, body_depth)
+            if hit:
+                yield i, l
+            continue
+        at = comment_at(l)
+        code = l if at is None else l[:at]
+        s = QUOTED.sub(lambda m: "q" * len(m.group(0)), code)
+        d = _paren_depth_step(s, depth)
+        if d <= 0:
+            depth = 0
+            continue
+        hd = HEREDOC.search(code)
+        if hd:
+            resumed = d
+            dash, tag = hd.group(1) == "-", hd.group(2)
+            depth, body_depth = 0, 0
+            continue
+        depth = d
+
+
 def _walk_files(root):
     found = []
     for dp, dirs, fns in os.walk(root):
@@ -258,6 +340,8 @@ def scan(root, only=None):
             out += [(rel, i, rid, l) for rid, rx, _, _ in RULES if (rx.search(b if rid in PLAIN else t if rid == "timeout" else s) or (py and rid == "timeout" and PYCMD.search(t)))
                     and not (rid == "timeout" and shim)]   # .py 里写成列表元素、只装了个 timeout 的字符串，命令规则认不上，PYCMD 补上
         if not py and p.suffix != ".js": out += [(rel, i, "case-cmdsub", l) for i, l in opensub_case(lines_of(p))]
+        if p.suffix in (".md", ".sh", ""):
+            out += [(rel, i, "heredoc-cmdsub-rparen", l) for i, l in heredoc_cmdsub_rparen(lines_of(p))]
     return out
 
 
@@ -322,7 +406,7 @@ def selftest(src):
         al.write_text(head + "\n" + (one % (at + 7)) + "\n" + (one % (at + 9)) + "\n", encoding="utf-8")   # 两处、两条，行号都写错：一一对上，不该挤到同一处
         bad = check(d, only, quiet=True, allow=al)
         if bad: print("两处、两条名单，只是行号写错了就红：%s" % bad[0]); return 1
-        return mdtest(d) or jointest(d) or ruletest(d) or shimtest(d)
+        return mdtest(d) or jointest(d) or ruletest(d) or shimtest(d) or heredortest(d)
     finally: shutil.rmtree(d, ignore_errors=True)
 
 
@@ -350,7 +434,7 @@ def jointest(d):
     (d / "x.sh").write_text('#!/usr/bin/env bash\nx=$(case "$a" in\n  甲) echo x;;\nesac)\n', encoding="utf-8")   # $( 后面直接跟 case，分支另起一行
     (d / "y.sh").write_text('#!/usr/bin/env bash\ncat <(foo | case "$a" in\n  甲) echo x;;\nesac)\ny=$(foo)\ncase "$a" in\n  乙) :;;\nesac\nz=$(case "$a" in\n  (甲) echo x;;\nesac)\n', encoding="utf-8")   # 进程替换同理；同一行关上了的、写了左括号的不报
     got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, {"x.sh", "y.sh", "j.sh", "j.md", "o.sh", "p.sh", "n.sh", "c.sh", "h.sh", "r.sh", "k.sh", "s.sh"}))
-    want = [("c.sh", 4, "case-cmdsub"), ("h.sh", 7, "case-cmdsub"), ("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i"), ("n.sh", 4, "case-cmdsub"), ("o.sh", 4, "case-cmdsub"), ("r.sh", 2, "case-cmdsub"), ("s.sh", 4, "case-cmdsub"), ("x.sh", 3, "case-cmdsub"), ("y.sh", 3, "case-cmdsub")]
+    want = [("c.sh", 4, "case-cmdsub"), ("h.sh", 4, "heredoc-cmdsub-rparen"), ("h.sh", 7, "case-cmdsub"), ("j.md", 3, RULES[0][0]), ("j.sh", 3, "sed-i"), ("n.sh", 4, "case-cmdsub"), ("o.sh", 4, "case-cmdsub"), ("r.sh", 2, "case-cmdsub"), ("s.sh", 4, "case-cmdsub"), ("x.sh", 3, "case-cmdsub"), ("y.sh", 3, "case-cmdsub")]
     if got == want: return 0
     print("续行拼接、四个反引号的代码块、跨行命令替换或进程替换没查对：%s" % got); return 1
 
@@ -391,6 +475,26 @@ def shimtest(d):
     want = [("b.sh", 3, "timeout"), ("c.sh", 2, "timeout"), ("e.sh", 3, "timeout"), ("h.sh", 5, "timeout"), ("i.sh", 6, "timeout"), ("j.js", 2, "timeout"), ("m.md", 4, "timeout"), ("p.py", 3, "timeout"), ("q.py", 3, "timeout"), ("s.sh", 3, "timeout"), ("v.py", 3, "timeout")]
     if got == want: return 0
     print("补 PATH 兜底认宽了（注释、python、js、markdown 里写的，或者不带 command -v 守卫的，也当成了兜底），或者 shell 代码行里的固定写法反倒不认了：\n要 %s\n得 %s" % (want, got)); return 1
+
+
+def heredortest(d):
+    """负向核对（heredoc-cmdsub-rparen）：$(bash <<'E' ... case 分支 ) ... E) 必红；括号配对/引号里的 ) 放行；
+    $( 开在上一行、下一行才写 <<TAG 的跨行写法也要进 here-doc 扫描；$(( 跨行算术不误报；.md 只看 bash 代码块。"""
+    (d / "hd_bad.sh").write_text("#!/usr/bin/env bash\nx=$(bash <<'E'\ncase x in a) echo 1;; esac\nE\n)\n", encoding="utf-8")
+    (d / "hd_opt.sh").write_text("#!/usr/bin/env bash\nx=$(python3 - <<'PY'\nvalue = 1\n)\nPY\n)\n", encoding="utf-8")
+    (d / "hd_good.sh").write_text("#!/usr/bin/env bash\nx=$(python3 - <<'PY'\nprint(1)\nd = {\"a\": (1, 2)}\ns = \") had \"\"\"\nPY\n)\n", encoding="utf-8")
+    (d / "hd.md").write_text("# t\n```bash\nx=$(python3 - <<'PY'\necho a)\nPY\n)\n```\n```text\nx=$(python3 - <<'PY'\necho a)\nPY\n)\n```\n", encoding="utf-8")
+    (d / "hd_cross_bad.sh").write_text("#!/usr/bin/env bash\nx=$(\n  python3 - <<'PY'\n  value = 1\n)\nPY\n)\n", encoding="utf-8")
+    (d / "hd_cross_opt.sh").write_text("#!/usr/bin/env bash\nx=$(\n  python3 - <<'PY'\n  case x in a) echo 1;; esac\nPY\n)\n", encoding="utf-8")
+    (d / "hd_cross_good.sh").write_text("#!/usr/bin/env bash\nx=$(\n  python3 - <<'PY'\n  print((1, 2))\n  s = \") had \"\"\"\n  a = (1\n  + 2)\nPY\n)\n", encoding="utf-8")
+    (d / "hd_cross_arith.sh").write_text("#!/usr/bin/env bash\ny=$((\n  1 +\n  2\n))\nz=$(( $(echo 3) + 4 ))\n", encoding="utf-8")
+    names = {"hd_bad.sh", "hd_opt.sh", "hd_good.sh", "hd.md", "hd_cross_bad.sh", "hd_cross_opt.sh", "hd_cross_good.sh", "hd_cross_arith.sh"}
+    got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, names))
+    want = [("hd.md", 4, "heredoc-cmdsub-rparen"), ("hd_bad.sh", 3, "heredoc-cmdsub-rparen"),
+            ("hd_cross_bad.sh", 5, "heredoc-cmdsub-rparen"), ("hd_cross_opt.sh", 4, "heredoc-cmdsub-rparen"),
+            ("hd_opt.sh", 4, "heredoc-cmdsub-rparen")]
+    if got == want: return 0
+    print("heredoc-cmdsub-rparen 正反核对没查对：要 %s，得 %s" % (want, got)); return 1
 
 
 def main(argv):
