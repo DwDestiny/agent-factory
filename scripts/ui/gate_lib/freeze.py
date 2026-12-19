@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# 设计冻结核验：tokens、states.md 六态、参考样板与 .factory/ui.tsv 定稿记录。
+import os
+import re
+from pathlib import Path
+
+from . import common
+
+STATE_RULES = [
+    ("正常", r"正常"),
+    ("空态", r"空态|空状态"),
+    ("加载", r"加载"),
+    ("出错", r"出错"),
+    ("超长或大数据", r"超长|大数据"),
+    ("移动或窄屏", r"移动|窄屏"),
+]
+REF_EXTS = {".html", ".tsx", ".vue", ".jsx", ".png", ".webp"}
+
+
+def is_worktree_target(target):
+    if "/" in target or os.sep in target or target in (".", ".."):
+        return True
+    tp = Path(target)
+    return tp.is_dir() and common.has_marker(tp)
+
+
+def resolve_freeze_root(explicit, target):
+    if explicit:
+        return Path(explicit).resolve()
+    if is_worktree_target(target):
+        tp = Path(target)
+        if tp.is_dir() or tp.exists():
+            return common.ancestor_root(tp)
+        return tp.resolve()
+    return common.ancestor_root(Path.cwd())
+
+
+def discover_modules(root, only_module):
+    if only_module:
+        return [only_module]
+    base = Path(root) / ".factory" / "design"
+    if not base.is_dir():
+        return []
+    return sorted(p.name for p in base.iterdir() if p.is_dir() and not p.name.startswith("."))
+
+
+def has_reference(mod_dir):
+    if not mod_dir.is_dir():
+        return False
+    for p in mod_dir.rglob("*"):
+        if not p.is_file():
+            continue
+        if p.suffix.lower() in REF_EXTS or p.name.startswith("reference."):
+            return True
+    return False
+
+
+def _stage_is_final(cell):
+    s = cell.strip()
+    if s == "定稿":
+        return True
+    for part in re.split(r"[,，;；|/、:=：()（）\[\]【】]+", s):
+        if part.strip() == "定稿":
+            return True
+    return False
+
+
+def ui_tsv_has_final(root, module):
+    p = Path(root) / ".factory" / "ui.tsv"
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    for raw in lines:
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        cells = [c.strip() for c in (raw.split("\t") if "\t" in raw else raw.split())]
+        has_mod = any(c == module or c.split("/")[-1] == module for c in cells if c)
+        has_final = any(_stage_is_final(c) for c in cells if c)
+        if has_mod and has_final:
+            return True
+    return False
+
+
+def check_freeze_module(root, module):
+    r = Path(root)
+    mod_dir = r / ".factory" / "design" / module
+    missing = []
+    if not mod_dir.is_dir():
+        missing.append({
+            "item": "design_dir",
+            "detail": "缺 .factory/design/%s/ 设计冻结目录" % module,
+            "fix": "建 .factory/design/%s/ 并放齐 tokens、states.md、参考样板" % module,
+        })
+    if not ((mod_dir / "tokens.json").is_file() or (mod_dir / "tokens.css").is_file()):
+        missing.append({
+            "item": "tokens",
+            "detail": "缺 tokens.json 或 tokens.css（.factory/design/%s/）" % module,
+            "fix": "把设计令牌写到 .factory/design/%s/tokens.json 或 tokens.css" % module,
+        })
+    states = mod_dir / "states.md"
+    if not states.is_file():
+        missing.append({
+            "item": "states",
+            "detail": "缺 states.md（.factory/design/%s/）" % module,
+            "fix": "写 .factory/design/%s/states.md，覆盖 6 态：正常/空态/加载/出错/超长或大数据/移动或窄屏" % module,
+        })
+    else:
+        txt = states.read_text(encoding="utf-8", errors="replace")
+        lost = [name for name, pat in STATE_RULES if not re.search(pat, txt)]
+        if lost:
+            missing.append({
+                "item": "states",
+                "detail": "states.md 少状态：%s" % "、".join(lost),
+                "fix": "在 states.md 补齐 6 态关键字：正常/空态/加载/出错/超长或大数据/移动或窄屏",
+            })
+    if not has_reference(mod_dir):
+        missing.append({
+            "item": "reference",
+            "detail": "缺参考样板文件（.html/.tsx/.vue/.jsx/.png/.webp 或 reference.*）",
+            "fix": "在 .factory/design/%s/ 放一份关键页高保真样板（如 reference.html 或 reference.png）" % module,
+        })
+    if not ui_tsv_has_final(root, module):
+        tsv = r / ".factory" / "ui.tsv"
+        detail = ("缺 .factory/ui.tsv 文件，没有模块/页面 %s 的定稿记录" % module) if not tsv.is_file() else ("缺 .factory/ui.tsv 中模块/页面 %s 的定稿记录" % module)
+        missing.append({
+            "item": "ui.tsv",
+            "detail": detail,
+            "fix": "在 .factory/ui.tsv 加一行定稿记录（含页面/模块名 %s 与阶段 定稿）" % module,
+        })
+    return {"module": module, "ok": not missing, "missing": missing}
+
+
+def cmd_freeze(opts, pos):
+    as_json = bool(opts.get("--json"))
+    if len(pos) != 1:
+        return common.usage_error("freeze 要写一个 <模块或工作树>", as_json)
+    target = pos[0]
+    root = resolve_freeze_root(opts.get("--root"), target)
+    why = common.bypass_reason(root)
+    if why:
+        common.emit(as_json, {"ok": True, "bypass": why, "root": str(root)}, ["放行：" + why])
+        return 0
+    worktree_mode = is_worktree_target(target)
+    only = opts.get("--module")
+    if worktree_mode:
+        modules = discover_modules(root, only)
+        glob_missing = []
+        if not modules:
+            glob_missing.append("缺 .factory/design/ 下的模块设计包（目录为空或不存在）")
+    else:
+        modules = [only or target]
+        glob_missing = []
+    results = [check_freeze_module(root, m) for m in modules]
+    ok = not glob_missing and all(r["ok"] for r in results) and (bool(modules) or not worktree_mode)
+    miss_flat = list(glob_missing)
+    for r in results:
+        for m in r["missing"]:
+            miss_flat.append("[%s] %s" % (r["module"], m["detail"]))
+    data = {"ok": ok, "bypass": None, "root": str(root), "modules": results, "missing": miss_flat}
+    if ok:
+        lines = ["设计冻结核验通过：%s（tokens、states.md 6 态、参考样板、.factory/ui.tsv 定稿齐备）" % "、".join(modules)]
+    else:
+        lines = ["设计冻结核验未通过："]
+        for g in glob_missing:
+            lines.append("  - %s" % g)
+        for r in results:
+            for m in r["missing"]:
+                lines.append("  - [%s] %s；补：%s" % (r["module"], m["detail"], m["fix"]))
+        lines.append("补救：按上面每项的“补”补齐后重跑 fac ui gate freeze。")
+    common.emit(as_json, data, lines)
+    return 0 if ok else 2
