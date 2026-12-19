@@ -38,6 +38,7 @@ board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事�
 patrol) exec python3 "$HERE/patrol.py" "${@:2}";;
 issue-report) exec python3 "$HERE/issue_report.py" "${@:2}";;
 adopt) exec python3 "$HERE/adopt.py" --root "$ROOT" "${@:2}";;
+demo) exec python3 "$HERE/demo.py" "${@:2}";;
 stop) exec python3 "$HERE/stop_job.py" --root "$ROOT" "${@:2}";;
 hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
 places) exec python3 "$HERE/places.py" "${@:2}";;

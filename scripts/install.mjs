@@ -1,25 +1,63 @@
 #!/usr/bin/env node
-// Input: --codex、--beta（可选）。Output: 装到对应主管的 skills/factory。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
+// Input: --codex、--antigravity、--beta、--demo、--help（可选）。Output: 装到对应主管的 skills/factory；--demo 本地试玩；--help 用法。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const REPO = process.env.FACTORY_REPO || "https://github.com/DwDestiny/agent-factory.git";
-const beta = process.argv.includes("--beta");
-const codex = process.argv.includes("--codex");
-const root = codex ? join(homedir(), ".agents") : process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-const dest = join(root, "skills", "factory");
+const args = process.argv.slice(2);
 const die = (m) => { console.error(m); process.exit(1); };
+const HELP = `agent-factory 安装器 / installer
+
+用法 / Usage:
+  npx agent-factory                     安装到 Claude Code (~/.claude/skills/factory) / install for Claude Code
+  npx agent-factory --codex             安装到 Codex (~/.agents/skills/factory) / install for Codex
+  npx agent-factory --antigravity       安装到 Antigravity (~/.agents/skills/factory) / install for Antigravity
+  npx agent-factory --beta              使用测试版通道 / use beta channel
+  npx agent-factory --demo [--fast] [--no-open] [--keep] [--out <dir>] [--json]
+                                        30 秒零密钥本地试玩（不联网、不碰安装目录）
+                                        30s zero-key local demo (no network, no install)
+  npx agent-factory --help, -h          显示本用法 / show this help
+
+默认装入 Claude Code。Default installs into Claude Code.
+`;
+
+if (args.includes("--demo")) {
+  const demoScript = join(dirname(fileURLToPath(import.meta.url)), "demo.py");
+  if (!existsSync(demoScript)) die("缺 scripts/demo.py，安装包不完整。 Missing scripts/demo.py in this package.");
+  const extraArgs = args.filter((a) => a !== "--demo");
+  const r = spawnSync("python3", [demoScript, ...extraArgs], { stdio: "inherit" });
+  if (r.error) die("缺 python3，先装上。 Please install python3 first.");
+  process.exit(r.status === null ? 1 : r.status);
+}
+if (args.includes("--help") || args.includes("-h")) {
+  console.log(HELP);
+  process.exit(0);
+}
+const known = new Set(["--codex", "--antigravity", "--beta", "--help", "-h"]);
+const unknown = args.find((a) => !known.has(a));
+if (unknown) {
+  console.error("不认识的参数 / Unknown argument: " + unknown + "\n\n" + HELP);
+  process.exit(2);
+}
+
+const beta = args.includes("--beta");
+const codex = args.includes("--codex");
+const antigravity = args.includes("--antigravity");
+const shared = codex || antigravity;
+const root = shared ? join(homedir(), ".agents") : process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+const dest = join(root, "skills", "factory");
 const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
 
 if (process.platform !== "linux" && process.platform !== "darwin") die("目前只支持 Linux 和 macOS。 Linux and macOS only for now.");
 for (const c of ["git", "bash", "python3"]) if (spawnSync(c, ["--version"], { stdio: "ignore" }).error) die("缺 " + c + "，先装上。 Please install " + c + " first.");
 
-if (codex && lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink())
+if (shared && lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink())
   die(dest + " 是软链接，没动它。请在原目录管理版本。 Manage the linked checkout separately.");
 if (existsSync(dest)) {
-  if (codex) {
+  if (shared) {
     let owned = false;
     try {
       owned = JSON.parse(readFileSync(join(dest, "package.json"), "utf8")).name === "agent-factory"
@@ -47,8 +85,13 @@ catch (e) { die("建不了目录 " + dirname(dest) + "（" + e.code + "），看
 const r = spawnSync("git", ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", tag, REPO, dest], { stdio: "inherit", env });
 if (r.status !== 0) die("安装失败。 Install failed.");
 if (beta) spawnSync("bash", [join(dest, "scripts", "update.sh"), "channel", "beta"], { stdio: "inherit" });
-if (codex) {
-  console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在项目里打开 Codex，说：开工厂。我想做一个……\nIn Codex CLI: $factory I want to build…");
+if (shared) {
+  if (codex) {
+    console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在项目里打开 Codex，说：开工厂。我想做一个……\nIn Codex CLI: $factory I want to build…");
+  }
+  if (antigravity) {
+    console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在 Antigravity 里说“开工厂”。我想做一个……\nIn Antigravity, say: 开工厂 I want to build…");
+  }
 } else {
   spawnSync("bash", [join(dest, "fac"), "commands"], { stdio: "ignore" });
   console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在你的项目里打开 Claude Code，说：开工厂。我想做一个……\nOpen Claude Code in your project and type: /factory I want to build…");

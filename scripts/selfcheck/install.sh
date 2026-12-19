@@ -48,3 +48,92 @@ for c in '"success"' '"","success"' '"cancelled","success"' '"failure","success"
 [ "$jw" = 0 ] && [ "$jr" = 11100000 ]; ok "同一提交的 CI 绿过一次就认，取消的、没跑完的不碍事；有一趟红的、超时的不认，一趟都没绿的不认（${jr}）" $?
 # npx skills add 这类工具会解开软链接、不带 .git
 mkdir -p "$T/cp"; (cd "$H" && tar -ch --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$T/cp"; bash "$T/cp/fac" version | grep -q "^$V" && bash "$T/cp/fac" update | grep -q 'npx skills update'; ok "被别的工具复制安装也能用" $?
+# G2：fac demo / npx agent-factory --demo / npm 公开元数据（全程零联网）
+demo_check() {
+python3 - "$@" <<'PYDEMO'
+import json, os, sys
+jf, outp, hroot, home, tmp = sys.argv[1:6]
+d = json.load(open(jf, encoding="utf-8"))
+assert d.get("ok") is True, d
+steps = d.get("steps") or []
+assert isinstance(steps, list) and len(steps) >= 5, steps
+for s in steps:
+    assert isinstance(s, dict) and all(k in s for k in ("id", "title", "status", "detail")), s
+joined = " ".join(str(s.get("status", "")) + " " + str(s.get("detail", "")) for s in steps)
+assert "FAIL" in joined and "VERIFIED" in joined, joined
+p = d.get("board_html") or ""
+assert os.path.isabs(p) and os.path.isfile(p) and os.path.getsize(p) > 0, p
+assert os.path.realpath(p) == os.path.realpath(os.path.join(outp, "board.html")), p
+page = open(p, encoding="utf-8").read()
+low = page.lower()
+assert "<html" in low and "</html>" in low, "not html"
+assert all(('data-layer="%d"' % i) in page for i in range(1, 6)), "missing 5 layers"
+m = d.get("metrics") or {}
+assert m.get("parallel_jobs") == 3 and m.get("caught_by_gate") == 1, m
+for k in ("first_pass_pct", "ci_saved_pct"):
+    assert isinstance(m.get(k), (int, float)) and 0 <= m[k] <= 100, (k, m)
+assert isinstance(d.get("duration_s"), (int, float)) and d["duration_s"] >= 0, d.get("duration_s")
+banned = [tmp, hroot, os.path.realpath(hroot), home, "/home/", "/tmp/", "/Users/"]
+pw = os.path.join(hroot, ".factory", "private-words")
+if os.path.isfile(pw):
+    for line in open(pw, encoding="utf-8"):
+        w = line.strip()
+        if w and not w.startswith("#"):
+            banned.append(w)
+for w in banned:
+    if w and w in page:
+        raise AssertionError("sensitive/private text in board.html: " + w)
+print("demo ok:", p)
+PYDEMO
+}
+DM_NG="$T/demo-nogit"; mkdir -p "$DM_NG" "$T/demo-home"
+( cd "$DM_NG" && GIT_CEILING_DIRECTORIES="$T" bash "$H/fac" demo --fast --no-open --json --out "$T/demo-out" > "$T/demo.json" 2> "$T/demo.err" ); dm_rc=$?
+demo_check "$T/demo.json" "$T/demo-out" "$H" "$HOME" "$T" > "$T/demo.chk" 2>&1; dm_chk=$?
+[ "$dm_rc" = 0 ] && [ "$dm_chk" = 0 ]; dm_ok=$?
+[ "$dm_ok" = 0 ] || { echo "-- fac demo rc=$dm_rc chk=$dm_chk --"; cat "$T/demo.err" "$T/demo.chk"; }
+ok "fac demo 非 git 目录 --fast --no-open --json --out 跑通：合法 JSON、5 步、board.html 非空含五层且无敏感/私有词" $dm_ok
+[ "$(ls -A "$T/demo-out")" = "board.html" ] && [ -z "$(find "$T/demo-out" -maxdepth 1 -name 'fac-demo-work-*')" ]; dm_out_clean=$?
+ok "fac demo --out 未带 --keep：输出目录只留 board.html，无 fac-demo-work-* 工作树残留" $dm_out_clean
+( cd "$DM_NG" && GIT_CEILING_DIRECTORIES="$T" bash "$H/fac" demo --bogus > "$T/demo_bad.out" 2> "$T/demo_bad.err" ); dm_bad=$?
+[ "$dm_bad" = 2 ] && [ -s "$T/demo_bad.err" ] && grep -q -- '--out' "$T/demo_bad.err"; dm_bad_ok=$?
+ok "fac demo 未知参数 --bogus 向 stderr 打印用法并退出 2" $dm_bad_ok
+( cd "$DM_NG" && GIT_CEILING_DIRECTORIES="$T" HOME="$T/demo-home" CLAUDE_CONFIG_DIR="$T/demo-cc" FACTORY_REPO="https://127.0.0.1:9/never.git" node "$H/scripts/install.mjs" --demo --fast --no-open --json --out "$T/demo-out2" > "$T/demo2.json" 2> "$T/demo2.err" ); dm2_rc=$?
+demo_check "$T/demo2.json" "$T/demo-out2" "$H" "$T/demo-home" "$T" > "$T/demo2.chk" 2>&1; dm2_chk=$?
+[ "$dm2_rc" = 0 ] && [ "$dm2_chk" = 0 ] && [ ! -e "$T/demo-cc" ] && [ ! -e "$T/demo-home/.claude" ] && [ ! -e "$T/demo-home/.agents" ]; dm2_ok=$?
+[ "$dm2_ok" = 0 ] || { echo "-- install --demo rc=$dm2_rc chk=$dm2_chk --"; cat "$T/demo2.err" "$T/demo2.chk"; }
+ok "install.mjs --demo 零联网独立跑通（不碰安装目录），产出合法 JSON 与 board.html" $dm2_ok
+node "$H/scripts/install.mjs" --help > "$T/inst_help.out" 2>&1; dmh_rc=$?
+grep -Fq -- '--demo' "$T/inst_help.out" && grep -Fq -- '--codex' "$T/inst_help.out" && grep -Fq -- '--antigravity' "$T/inst_help.out" && grep -Fq -- '--beta' "$T/inst_help.out"; dmh_has=$?
+[ "$dmh_rc" = 0 ] && [ "$dmh_has" = 0 ]; dmh_ok=$?
+ok "install.mjs --help 退出 0，包含 --demo/--codex/--antigravity/--beta" $dmh_ok
+node "$H/scripts/install.mjs" --bogus > "$T/inst_bogus.out" 2>&1; dm_bogus=$?
+node "$H/scripts/install.mjs" --demo=1 > "$T/inst_demo_eq.out" 2>&1; dm_demo_eq=$?
+[ "$dm_bogus" = 2 ] && [ "$dm_demo_eq" = 2 ] && grep -Fq -- '--demo' "$T/inst_bogus.out" && grep -Fq -- '--demo' "$T/inst_demo_eq.out"; dm_bogus_ok=$?
+ok "install.mjs 未知参数 --bogus / --demo=1 打印用法并退出 2，不静默走安装" $dm_bogus_ok
+node "$H/scripts/install.mjs" --demo --help > "$T/inst_dh.out" 2>&1; dm_dh=$?
+[ "$dm_dh" = 0 ] && grep -Fq '用法 / Usage: fac demo' "$T/inst_dh.out" && grep -Fq -- '--out' "$T/inst_dh.out"; dm_dh_ok=$?
+ok "install.mjs --demo --help 透传 demo.py --help，退出 0 并输出 fac demo 用法" $dm_dh_ok
+DM_AG="$T/aghome"; mkdir -p "$DM_AG"
+HOME="$DM_AG" XDG_CONFIG_HOME="$DM_AG/.config" FACTORY_REPO="file://$U" node "$H/scripts/install.mjs" --antigravity > "$T/ag.out" 2>&1; dm_ag_rc=$?
+[ "$dm_ag_rc" = 0 ] && [ -x "$DM_AG/.agents/skills/factory/fac" ] && grep -q 'Antigravity' "$T/ag.out" && grep -q '在 Antigravity 里说“开工厂”' "$T/ag.out" && [ ! -e "$DM_AG/.claude" ]; dm_ag_ok=$?
+ok "install.mjs --antigravity 装入 ~/.agents/skills/factory 并提示在 Antigravity 里说开工厂" $dm_ag_ok
+python3 - "$H" <<'PYPKG'
+import json, os, sys
+root = sys.argv[1]
+pkg = json.load(open(os.path.join(root, "package.json"), encoding="utf-8"))
+assert pkg.get("private") is not True, "private must be removed"
+desc = pkg.get("description") or ""
+assert ("Multi-agent software factory" in desc and "Claude Code" in desc and "Codex" in desc
+        and "Antigravity" in desc and not any("\u4e00" <= c <= "\u9fff" for c in desc)), desc
+kws = pkg.get("keywords") or []
+assert isinstance(kws, list) and len(kws) >= 15, len(kws)
+assert pkg.get("homepage") and pkg.get("bugs"), (pkg.get("homepage"), pkg.get("bugs"))
+files = pkg.get("files") or []
+need = ["scripts/install.mjs", "scripts/demo.py", "scripts/board_ui.py", "scripts/cli_ui.py"]
+assert all(n in files for n in need), files
+for f in files:
+    assert os.path.exists(os.path.join(root, f)), f
+print("package ok:", len(kws), "keywords")
+PYPKG
+dm_pkg=$?
+ok "package.json 公开就绪：无 private、英文 description、keywords>=15、homepage/bugs 与 files 齐全且路径都存在" $dm_pkg

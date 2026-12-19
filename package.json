@@ -1,16 +1,40 @@
 {
   "name": "agent-factory",
   "version": "0.12.0-beta.9",
-  "private": true,
-  "description": "智能体工厂：带着几家 AI 编程工具干活的 Claude Code / Codex skill",
+  "description": "Multi-agent software factory for Claude Code, Codex & Antigravity — parallel git worktrees, cross-model verification, incremental CI & live dashboard",
   "license": "MIT",
   "repository": "github:DwDestiny/agent-factory",
+  "homepage": "https://github.com/DwDestiny/agent-factory#readme",
+  "bugs": "https://github.com/DwDestiny/agent-factory/issues",
+  "keywords": [
+    "agent-factory",
+    "multi-agent",
+    "coding-agent",
+    "ai-coding",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "opencode",
+    "agent-skills",
+    "git-worktree",
+    "parallel-execution",
+    "code-review",
+    "automated-testing",
+    "ci-cd",
+    "workflow-automation",
+    "developer-tools",
+    "llm-agents",
+    "cli"
+  ],
   "type": "module",
   "bin": {
     "agent-factory": "scripts/install.mjs"
   },
   "files": [
-    "scripts/install.mjs"
+    "scripts/install.mjs",
+    "scripts/demo.py",
+    "scripts/board_ui.py",
+    "scripts/cli_ui.py"
   ],
   "os": [
     "linux",
