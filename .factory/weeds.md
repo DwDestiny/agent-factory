@@ -152,6 +152,11 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前用同 provider/model 做最小 probe 查免费额度；额度尽一次熔断判 ENV 或立即改派别家；空输出不记有效交付 | cli-health（opencode）2026-12-17：out-opencode/stdout.txt 与 raw.ndjson 均 0 字节、usage.json total=0、rc=75，stderr 06:42:11“Free usage limit reached”，无提交（fac-wip-log 仍 fbe2da0）；任务书要求的 cli_ui.py、fac health 四区块、dispatch status/agents、cliui.sh 与 A1–A3 全未做 | 无 | 待拔根 |
+| 过程差评·要求：派前核对任务书引擎硬约束与可用额度；同会话限流 2 次即熔断改派别家；驱动在限流退出时把原因与进度固化进 stdout | b5sweep（devin）2026-12-16：只在旧轮 step31 用 python heredoc 改 scripts/portability.py（驱动替存 6ce11cf +30/-9）；巡园本机/材料/收尾核心、CHANGELOG、负向自检与最终报告全未交，stdout.txt 0 字节；另任务书头部写 引擎：zcode 却派给 devin | 无 | 待拔根 |
+| 过程差评·效率：派前 probe 额度并把 429 按引擎×模型记冷却换家；减少大范围重复 grep/sed，先产出最小改动；任务书给最小阅读清单 | b5sweep（devin）2026-12-16：两轮均限流：old/1216-010140/trajectory.json 32 步/4,227,223 prompt tokens（ratelimit zigzag-lettuce 6 次），本轮 27 步/1,433,671 tokens（cached 1,299,776，amazing-activity 6 次），合计约 59 步/5.66M、仅 1 次编辑/0 提交，大量重复 grep/sed 探索 | 无 | 待拔根 |
+| 过程差评·规矩：驱动限流/超时退出时把 stderr、handover 与已有状态写进 stdout；工人开工先落 notes 骨架 | b5sweep（devin）2026-12-16：trajectory 仅见 read/grep/git log/status/exec 只读与 python 编辑，未见 push/stash 等禁用命令；但两轮结束 stdout.txt 0 字节、无 notes/handover/报告，未按常设规则交代做到哪卡在哪 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe 免费额度；额度尽一次熔断判 ENV 或改派 pi/别家；空输出不记有效交付 | b012-5-dynpick（opencode）2026-12-18：返工只要求修 flow.sh:233 与补 pick.sh 断言；out-opencode/stdout.txt 与 raw.ndjson 均 0 字节、usage total=0、rc=75，13:10:56“Free usage limit reached”，HEAD 仍 5d609a0，无新提交，A1/A2 未跑 | 无 | 待拔根 |
 | 过程差评·要求：落 verdict 后立即先写报告草稿/结论行，70% 前交骨架；驱动 cutoff 把 verdict 与证据索引固化进 stdout；每轮保留 brief.full 快照且 brief.run 不覆盖 | wake-hook-验收（devin）2026-12-17：out-devin/stdout.txt 0 字节、rc=124（09:41:21 cut off）；evidence-1217-085041/verdict 为 VERIFIED、轮次 r3-89cf59d1 与 out-devin/brief.full.md 一致，01-10 证据齐，7 项返工检查完成；但未交最终报告和末尾结论：YES/NO，verdict 09:27 才落（45 分钟时限 70% 为 09:22）；任务目录 brief.run.md 已被后轮 r4 覆盖 | 无 | 待拔根 |
 | 过程差评·效率：派前同 provider/model 做最小 probe 查额度；同会话连续 2 次限流即熔断改派或标 ENV；验收按判据快慢排序并设步数/token 上限，少做重复 sed/grep 探索 | wake-hook-验收（devin）2026-12-17：trajectory 48 步、2,772,948 prompt tokens；08:50:55 开工遇限流原样重试同一 session sordid-butternut 4 次（ratelimit.txt）到 09:01 才首个 agent 回合；09:27:34 写完 verdict 到 09:37:45 下一步间隔 610 秒；最终 50 分钟 rc=124 | 无 | 待拔根 |
 | 过程差评·要求：派前用同 provider/model 做最小 probe 查免费额度；429 一次熔断改派别家或标 ENV；驱动在限流退出时把原因、handover 与已有状态固化进 stdout | b012-2（devin）2026-12-17：brief.run（返工第1轮）要求修 3 条（验收 ENV 重跑 forms 2 红、dispatch.md/pick 缺 OpenCode 说明、作者报告可达）；实际 HEAD 仍 6accb55、0 新提交、0 工具调用（trajectory 11 步 2 条空 agent 回复）、stdout.txt 0 字节、无报告/result.json | 无 | 待拔根 |
@@ -289,3 +294,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **新39 门禁/失败路径默认 fail-open 或失败仍退 0**：如 `du3-wiring` `accept` 缺 `manifest.json` 跳过 `verify`、`land` 默认 `warn`；`lead-watchdog-d8` `init --apply` 失败退 0；`remote-hardening` 远程 `stop` 失败先释放 lease、脱敏漏 JSON 引号键。第二波三条返工线均已按 fail-closed 逐条修净并补负向用例。
    - **新40 长驻状态记短命 CLI PID 且早分发绕过配置加载**：`lead-watchdog-d8` `heartbeat` 写自身一次性 PID、`fac` 早 `exec` 绕过配置加载；第二波返工改为 `hook.py`/`places.py` 自读分层配置、`heartbeat` 支持 `--pid`/默认父进程并按 `host` 校验。
 2. **后续沉淀（归入 `0.12.0-beta.8` / 发版收口）**：`scripts/portability.py` 补充 heredoc 嵌套 `$()` 的 Bash 3.2 静态规则；待第二波 5 件全合入后一并刷新 `verify-factory/features/` 地图与 `split-factory/SKILL.md`（并入 fail-closed 负向用例规范）。
+
+
+## 第十一次巡园 2026-12-19（garden-sweep-1219-0957，pi2）
+
+窗口 `03:39..09:57`（beta 合入 PR #100/#101 共 6 件并发布 `v0.12.0-beta.7`，加在途 `b012-8-*`）；读完 63 份非空 stdout，`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 行）。
+
+1. **新提 新41/新42**：
+   - **新41 判据行缺 `→` 或箭头两侧缺空格导致 5 次 `form submit PASS` 被拒转 BLOCKED**：`forms.py` 要求 ` → ` 两侧空格，但 `.factory/brief-check.sh` 仅检查含 `→` 且泵生成的返工/验收单未复用同一校验；归入 `beta.8` 同步收紧。
+   - **新42 `issue_report` 业务误归因、源码正文外泄、中文路径脱敏残余与并发缺锁**：首轮审查验收及时拦下，已在 `b012-8-pt2-issue-report` 第二轮按白名单结构化字段 + 安装目录校验 + 机器级锁全量清零。
+2. **老类跟进**：
+   - **新32 跨分支配线复发**：PT3 在 PT1/PT2 未合入前验薄路由致首轮报废，已改为先合批 `pt1` + `pt2` + `fix102` 进 `beta`，再变基 `pt3` 做一次性端到端返工；
+   - **新21 功能地图同步**：待 `beta.8` 全件合入后一并刷新 `.agents/skills/verify-factory/features/` 覆盖 `beta.7` + `beta.8` 全部新能力并更新 `split-factory/SKILL.md`。
