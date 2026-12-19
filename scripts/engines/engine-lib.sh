@@ -10,6 +10,124 @@ faceng_realp() { local p="${1:-.}" d r n=0
 faceng_trim() { printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 faceng_assign() { local q; q=$(printf '%s' "$2" | sed "s/'/'\\\\''/g"); eval "$1='${q}'"; }
 faceng_xpath() { case "$1" in "~") echo "$HOME";; "~/"*) echo "$HOME/${1#\~/}";; *) echo "$1";; esac; }
+
+# 会话文件边界：绝对路径、无控制字符和 .. 段、常规文件（读）或可写父目录（存），真实路径落在
+# 工作树/输出目录/FAC_HOME/家目录/临时目录/项目目录这些根里；系统敏感目录一律不放。
+faceng_session_ok() {   # <路径> <工作树> <输出目录> [file|save]
+  local p="$1" wt="${2:-}" out="${3:-}" kind="${4:-file}" orig par tailp pr root base
+  [ -n "$p" ] || return 1
+  p="$(faceng_xpath "$p")"; orig="$p"
+  case "$p" in /*) ;; *) return 1;; esac
+  (LC_ALL=C; case "$p" in *[[:cntrl:]]*) exit 1;; esac) || return 1
+  case "/$p/" in */../*|*/./*) return 1;; esac
+  base="${p##*/}"; par="$(dirname "$p")"; tailp=""
+  if [ "$kind" = save ]; then
+    [ ! -L "$orig" ] || return 1
+    while [ ! -d "$par" ] && [ "$par" != "/" ] && [ -n "$par" ]; do tailp="/${par##*/}${tailp}"; par="$(dirname "$par")"; done
+    [ -d "$par" ] || return 1
+    pr="$(faceng_realp "$par")" || return 1
+    p="${pr%/}${tailp}/${base}"
+    [ ! -d "$p" ] || return 1
+  else
+    [ -d "$par" ] || return 1
+    pr="$(faceng_realp "$par")" || return 1
+    p="${pr%/}/${base}"
+    [ -f "$p" ] && [ ! -L "$orig" ] || return 1
+  fi
+  case "$p" in /etc|/etc/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/root|/root/*|*/.ssh|*/.ssh/*|*/.gnupg|*/.gnupg/*) return 1;; esac
+  for root in "$wt" "$out" "$(dirname "${wt:-/}")" "$(dirname "${out:-/}")" "${FAC_HOME:-}" "${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/factory}" "$HOME" "${TMPDIR:-/tmp}" "${FAC_SESSION_ROOT:-}" "$PWD"; do
+    [ -n "$root" ] || continue
+    root="$(faceng_realp "$root" 2>/dev/null)" || continue
+    root="${root%/}"; [ -n "$root" ] || root=/
+    case "$p" in "$root"|"$root"/*) return 0;; esac
+  done
+  return 1
+}
+
+faceng_session_target() {   # <输出目录>：本轮会话一律落在可写输出目录的 session.jsonl
+  local out="${1:-}" o
+  [ -n "$out" ] || return 1
+  mkdir -p "$out" 2>/dev/null || return 1
+  o="$(cd "$out" 2>/dev/null && pwd -P)" || return 1
+  printf '%s/session.jsonl\n' "${o%/}"
+}
+
+faceng_session_prepare() {   # <工作树> <输出目录>：复续已有合法会话时安全复制到 $out/session.jsonl；冷启动清掉残留，绝不跟随软链
+  local wt="$1" out="$2" dst tmp src
+  FACENG_SESSION_TARGET=""
+  dst="$(faceng_session_target "$out")" || return 1
+  [ ! -L "$dst" ] || return 1
+  rm -f "$out/session_path" 2>/dev/null || :
+  if [ -n "${FAC_SESSION_FILE:-}" ] && faceng_session_ok "$FAC_SESSION_FILE" "$wt" "$out" file; then
+    src="$(faceng_xpath "$FAC_SESSION_FILE")"
+    if [ "$src" != "$dst" ]; then
+      tmp="$out/.session.copy.$$"
+      rm -f "$tmp" 2>/dev/null || :
+      [ ! -L "$tmp" ] || return 1
+      cat "$src" > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || :; return 1; }
+      [ ! -L "$dst" ] || { rm -f "$tmp" 2>/dev/null || :; return 1; }
+      mv -f "$tmp" "$dst" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || :; return 1; }
+    fi
+    FACENG_SESSION_TARGET="$dst"
+    return 0
+  fi
+  if [ -n "${FAC_SESSION_SAVE:-}" ]; then
+    [ ! -L "$dst" ] || return 1
+    rm -f "$dst" 2>/dev/null || :
+    FACENG_SESSION_TARGET="$dst"
+    return 0
+  fi
+  return 1
+}
+
+faceng_session_pick_fork() {   # <输出目录>：pi --fork 在 $out/sessions 下产出新会话，成功后挑最新一份复制到 $out/session.jsonl
+  local out="$1" dir f newest=""
+  dir="$out/sessions"
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  if [ -n "$(faceng_realp "$dir" 2>/dev/null)" ]; then
+    case "$(faceng_realp "$dir" 2>/dev/null)/" in "$(faceng_realp "$out" 2>/dev/null)/"*) ;; *) return 1;; esac
+  else return 1; fi
+  for f in "$dir"/*.jsonl; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest="$f"; fi
+  done
+  [ -n "$newest" ] || return 1
+  local dst="$out/session.jsonl" tmp="$out/.session.fork.$$"
+  [ ! -L "$dst" ] || return 1
+  rm -f "$tmp" 2>/dev/null || :
+  cat "$newest" > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || :; return 1; }
+  [ ! -L "$dst" ] || { rm -f "$tmp" 2>/dev/null || :; return 1; }
+  mv -f "$tmp" "$dst" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || :; return 1; }
+  return 0
+}
+
+faceng_session_mode() {   # 本次会话对应的缓存 mode：优先显式 FAC_SESSION_MODE，再按会话参数推
+  local sm="${FAC_SESSION_MODE:-}"
+  case "$sm" in rework_resume|fork_warm|warm_pool|cold|prefix_warm) echo "$sm"; return 0;; esac
+  if [ -n "${FAC_SESSION_FORK:-}" ]; then echo fork_warm
+  elif [ "${FAC_SESSION_REUSE:-}" = warm ]; then echo warm_pool
+  elif [ -n "${FAC_SESSION_FILE:-}" ] || [ -n "${FAC_SESSION_SAVE:-}" ]; then echo rework_resume
+  else echo "${FAC_CACHE_MODE:-cold}"; fi
+}
+
+faceng_session_note() {   # 工人收尾：只有本轮退出 0 且 $out/session.jsonl 真实存在、非软链、严格在 out 里才写 session_path；mode 照记
+  local out="$1" rc="${2:-0}" p sm or rp o
+  [ -n "${FAC_SESSION_SAVE:-}" ] || [ -n "${FAC_SESSION_FILE:-}" ] || [ -n "${FAC_SESSION_FORK:-}" ] || [ -n "${FAC_SESSION_MODE:-}" ] || return 0
+  mkdir -p "$out" 2>/dev/null || return 0
+  sm="$(faceng_session_mode)"
+  printf '%s\n' "$sm" > "$out/session_mode" 2>/dev/null || :
+  [ "$rc" = 0 ] || return 0
+  p="${FACENG_SESSION_TARGET:-$out/session.jsonl}"
+  [ -n "$p" ] && [ ! -L "$p" ] && [ -f "$p" ] || return 0
+  or="$(faceng_realp "$out" 2>/dev/null)" || return 0
+  rp="$(faceng_realp "$p" 2>/dev/null)" || return 0
+  case "$rp" in "$or"/*) ;; *) return 0;; esac
+  o="$out/.session.path.$$"
+  [ ! -L "$out/session_path" ] || rm -f "$out/session_path" 2>/dev/null || :
+  printf '%s\n' "$rp" > "$o" 2>/dev/null || { rm -f "$o" 2>/dev/null || :; return 0; }
+  mv -f "$o" "$out/session_path" 2>/dev/null || rm -f "$o" 2>/dev/null || :
+  return 0
+}
 faceng_cfgdir() { echo "${FAC_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/factory}"; }
 
 faceng_scrub_env() {   # 环境里的令牌不进工人、不进沙箱。FAC_RUN_TOKEN 是 fac 清进程用的记号，不是凭据，留下
@@ -297,6 +415,7 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
   local cmd0="$1" cmdpath prompt tmo_cmd prefix extra i rc cl kind sec reset reason attempt max start now remain stdin_file home relay msg
   wt="$(cd "$wt" 2>/dev/null && pwd -P)" || { echo "${FACENG_NAME}：工作树进不去：$1" >&2; return 2; }
   mkdir -p "$out" || return 2
+  FACENG_SESSION_WT="$wt"
   out="$(cd "$out" && pwd -P)" || return 2
   faceng_prompt "$brief" "$out" || return 2
   prompt="$FACENG_PROMPT"
@@ -358,6 +477,8 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
     fi
   fi
   faceng_relay_stop
+  if [ "$rc" = 0 ] && [ -n "${FAC_SESSION_FORK:-}" ]; then faceng_session_pick_fork "$out" || :; fi
+  faceng_session_note "$out" "$rc"
   faceng_record_cache "$out" "$start"
   return "$rc"
 }
@@ -370,8 +491,11 @@ faceng_record_cache() {   # 工人收尾记一笔缓存用量（scripts/efficien
   eff="${FAC_SCRIPTS:-${FACENG_LIBDIR:-}/..}/efficiency.py"; [ -f "$eff" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
   tc="$(faceng_timeout_cmd)"
+  local mode="${FAC_CACHE_MODE:-cold}" sm=""
+  if [ -f "$out/session_mode" ]; then sm="$(sed -n 1p "$out/session_mode" 2>/dev/null | tr -d "[:space:]")"; else sm="$(faceng_session_mode 2>/dev/null || :)" ; fi
+  case "$sm" in rework_resume|fork_warm|warm_pool|cold|prefix_warm) mode="$sm";; esac
   ( "$tc" 10 python3 "$eff" record-cache --root "$FAC_ROOT" --project "${FAC_PROJECT:-}" --job "$FAC_JOB" --role "${FAC_ROLE:-}" --engine "$FACENG_NAME" \
-      --host "${FAC_HOST:-}" --out "$out" --mode "${FAC_CACHE_MODE:-cold}" --wall-s "$(( $(date +%s) - start ))" ) >/dev/null 2>&1 || :
+      --host "${FAC_HOST:-}" --out "$out" --mode "$mode" --wall-s "$(( $(date +%s) - start ))" ) >/dev/null 2>&1 || :
 }
 
 faceng_probe() {   # faceng_probe <命令>：和正式跑同一个沙箱、同一条 PATH、同一份清洗后的环境；输出和退出码原样带回

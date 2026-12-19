@@ -14,7 +14,7 @@ from contextlib import contextmanager
 
 DEFAULT_TTL = 900.0   # 软亲和的有效窗口（秒）：15 分钟，模型服务前缀缓存的热窗
 DAY_S = 86400.0
-MODES = ("cold", "prefix_warm")
+MODES = ("cold", "prefix_warm", "rework_resume", "fork_warm", "warm_pool")
 TAIL_BYTES = 2 << 20   # raw.ndjson 只从末尾读这么多找末条用量：整份事件可以很大，前面几条用不上
 
 # 用量三项各家写法不一。输入：input_tokens / inputTokens / input；缓存读：snake_case 的 cache_read_input_tokens（Anthropic）、camelCase 的 cacheRead，
@@ -237,6 +237,14 @@ def record_cache(root, project, job, role, engine, host, outdir, mode="cold", wa
     """一件活收尾记一行缓存用量：<项目根>/_tmp/factory/metrics-cache.jsonl，一行一条 JSON。写不上返回 False，说不说由调用方定"""
     inp, read, write = last_usage(outdir)
     now = time.time() if ts is None else float(ts)
+    # 会话复用引擎在输出目录留了 session_mode（rework_resume/fork_warm/warm_pool）：以它为准，fac 统一收口也记得对
+    try:
+        with open(os.path.join(outdir or "", "session_mode"), encoding="utf-8") as f:
+            sm = f.read().strip().splitlines()[0].strip() if f else ""
+    except (OSError, IndexError):
+        sm = ""
+    if sm in ("rework_resume", "fork_warm", "warm_pool"):
+        mode = sm
     row = {"ts": now, "t": _iso(now), "project": project or os.path.basename(os.path.abspath(root)), "job": job or "", "role": role or "",
            "engine": engine or "", "host": host or "", "mode": mode if mode in MODES else "cold", "wall_s": _num(wall_s),
            "input_tokens": int(inp), "cache_read_tokens": int(read), "cache_write_tokens": int(write),
@@ -374,8 +382,18 @@ def summarize(root, days=7.0, now=None):
         write = sum(_num(d.get("cache_write_tokens"), 0) for d in rows)
         return {"n": len(rows), "input_tokens": int(inp), "cache_read_tokens": int(read), "cache_write_tokens": int(write),
                 "total_tokens": int(inp + read + write), "hit_pct": hit_pct(read, inp + read + write)}
-    # 5. 增量 CI / 验收省了多少：metrics-incremental.jsonl 有才汇总，没有就是暂无增量样本
-    saved = [_num(d.get("est_saved_s"), 0) for d in incr]
+    # 5. 增量 CI / 验收省了多少：显式 est_saved_s 优先；历史缺字段的 incremental 记录若同窗口有 full
+    # 样本，按 max(0, full_p50 - wall_s) 优雅兜底估算；full 行省时为 0
+    full_walls = [_num(d.get("wall_s")) for d in incr if d.get("mode") == "full" and _num(d.get("wall_s")) is not None]
+    full_p50 = _pct_rank(full_walls, 0.5)
+    saved = []
+    for d in incr:
+        if "est_saved_s" in d:
+            saved.append(_num(d.get("est_saved_s"), 0))
+        elif d.get("mode") == "incremental" and full_p50 is not None:
+            saved.append(max(0.0, float(full_p50) - (_num(d.get("wall_s"), 0) or 0.0)))
+        else:
+            saved.append(0)
     incr_path = os.path.join(fd, "metrics-incremental.jsonl")
     incremental = None
     if os.path.isfile(incr_path) and incr:
@@ -403,8 +421,14 @@ def report_text(rep):
     else:
         lines.append("  小时吞吐量：{} 件/小时（通过 {} 件，活跃 {} 小时）".format(th["per_hour"], th["passed"], th["active_hours"]))
     lines.append("  单件一次验收通过率：{}".format("暂无样本" if fp["pct"] is None else "{:.1f}%（{} 件里 {} 件一次过）".format(fp["pct"], fp["n"], fp["passed"])))
-    lines.append("  缓存命中率：合计 {}（{} 件）；cold {}（{} 件）；prefix_warm {}（{} 件）".format(
-        _pct(ca["all"]), ca["all"]["n"], _pct(ca["cold"]), ca["cold"]["n"], _pct(ca["prefix_warm"]), ca["prefix_warm"]["n"]))
+    cache_line = "  缓存命中率：合计 {}（{} 件）；cold {}（{} 件）；prefix_warm {}（{} 件）".format(
+        _pct(ca["all"]), ca["all"]["n"], _pct(ca["cold"]), ca["cold"]["n"], _pct(ca["prefix_warm"]), ca["prefix_warm"]["n"])
+    for m in MODES:
+        if m in ("cold", "prefix_warm"):
+            continue
+        if ca.get(m, {}).get("n", 0) > 0 or m == "all":
+            cache_line += "；{} {}（{} 件）".format(m, _pct(ca[m]), ca[m]["n"])
+    lines.append(cache_line)
     if inc is None:
         lines.append("  增量 CI / 验收节省时长：暂无增量样本")
     else:

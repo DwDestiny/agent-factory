@@ -13,6 +13,21 @@ case "$mode" in
   envtest)
     printf 'token=%s runtoken=%s sandbox=%s secret=%s key=%s\n' "${FAKE_API_TOKEN:-none}" "${FAC_RUN_TOKEN:-none}" "${FACENG_SANDBOXED:-?}" "$([ -e "$HOME/secret" ] && echo visible || echo hidden)" "$([ -r "$FAKE_KEY_PATH" ] && echo visible || echo hidden)"
     echo report; exit 0 ;;
+  sess)
+    echo "report-${0##*/}"
+    echo "args=$*"
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--session" ]; then
+        { printf '{"type":"session","version":3,"id":"fake-sess","cwd":"%s"}\n' "$PWD"; printf 'round=%s\n' "${FAKE_ROUND:-1}"; } > "$a" || { echo "session write failed" >&2; exit 77; }
+      elif [ "$prev" = "--session-dir" ]; then
+        mkdir -p "$a" || exit 77
+        { printf '{"type":"session","version":3,"id":"fake-fork","cwd":"%s"}\n' "$PWD"; printf 'fork=%s\n' "${FAKE_ROUND:-1}"; } > "$a/20260101T000000_fork.jsonl" || exit 77
+      fi
+      prev="$a"
+    done
+    echo err >&2
+    exit "${FAKE_RC:-0}" ;;
   apitest)
     python3 - <<'PYAPI'
 import os,sys,urllib.request,urllib.error,time
@@ -145,3 +160,116 @@ FAKE_PREFIX_LOG="$T/prefix.log"; export FAKE_PREFIX_LOG
 env -i HOME="$HOME" PATH="$ENGP" FAKE_PREFIX_LOG="$T/prefix.log" bash "$H/scripts/engines/pi" "$T/wt-e" "$T/brief.md" "$T/o-prefix" 20 >/dev/null 2>/dev/null; a=$?
 [ "$a" = 0 ] && grep -q prefix-ran "$T/prefix.log" && grep -q report-pi "$T/o-prefix/stdout.txt"; ok "自定义命令前缀由本机配置给" $?
 rm -f "$HOME/.config/factory/engines.d/pi.env"
+# 会话复用参数（F1/F2/F3）：pi 会话一律落本轮可写 $out/session.jsonl；FAC_SESSION_FILE 复续先安全复制不污染原文件；
+# FAC_SESSION_FORK 与 SAVE 互斥，--fork 只配 --session-dir 不再叠 --session；claude 冷启动随机 UUID 传 --session-id，续 --resume，分叉传 --resume --fork-session --session-id；
+# 失败不写 session_path；真 bwrap 沙箱里写会话与续接都成功
+cp "$EB/fakecli" "$EB/claude"; chmod +x "$EB/claude"
+SB="$T/sessb"; rm -rf "$SB"; mkdir -p "$SB/wt" "$SB/home" "$SB/s" "$SB/root"; printf '# 任务\n' > "$SB/b.md"
+srun() { w="$1" out="$2"; shift 2; env -i HOME="$SB/home" PATH="$ENGP" ENGINE_SANDBOX=off FAKE_MODE="${FAKE_MODE:-normal}" FAKE_RC="${FAKE_RC:-0}" "$@" bash "$H/scripts/engines/$w" "$SB/wt" "$SB/b.md" "$out" 20 >/dev/null 2>/dev/null; }
+echo sess > "$SB/s/one.jsonl"
+mkdir -p "$SB/o1" "$SB/o2" "$SB/o3" "$SB/o4"
+srun pi "$SB/o1"; a=$?; grep -q -- '--no-session' "$SB/o1/stdout.txt" && ! grep -q -- '--session ' "$SB/o1/stdout.txt"; a2=$?
+srun pi "$SB/o2" FAKE_MODE=sess FAC_SESSION_FILE="$SB/s/one.jsonl"; b=$?
+grep -qF -- "--session $SB/o2/session.jsonl" "$SB/o2/stdout.txt" && ! grep -q -- '--no-session' "$SB/o2/stdout.txt" && [ -f "$SB/o2/session.jsonl" ] && [ "$(cat "$SB/o2/session_path" 2>/dev/null)" = "$SB/o2/session.jsonl" ] && [ "$(cat "$SB/s/one.jsonl")" = sess ]; b2=$?
+{ printf '{"type":"session","version":3,"id":"base-one","cwd":"%s"}\n' "$SB/wt"; echo '{"type":"message","id":"m1"}'; } > "$SB/s/base.jsonl"
+srun pi "$SB/o3" FAKE_MODE=sess FAC_SESSION_FORK="$SB/s/base.jsonl" FAC_SESSION_SAVE="$SB/o3/should-not.jsonl"; c=$?
+grep -qF -- "--fork $SB/s/base.jsonl" "$SB/o3/stdout.txt" && grep -qF -- "--session-dir $SB/o3/sessions" "$SB/o3/stdout.txt" && ! grep -q -- '--session ' "$SB/o3/stdout.txt" && ! grep -q -- '--no-session' "$SB/o3/stdout.txt" && [ ! -e "$SB/o3/should-not.jsonl" ] && [ -f "$SB/o3/session.jsonl" ] && [ "$(cat "$SB/o3/session_path" 2>/dev/null)" = "$SB/o3/session.jsonl" ]; c2=$?
+srun pi "$SB/o4" FAC_SESSION_FILE=/etc/passwd; d=$?; grep -q -- '--no-session' "$SB/o4/stdout.txt"; d2=$?
+[ "$a$a2$b$b2$c$c2$d$d2" = 00000000 ]; ok "pi 会话参数：默认 --no-session；续接复制到本轮 \$out/session.jsonl 不污染原文件；fork 只传 --fork + --session-dir 绝不叠 --session；越界退回 --no-session $a$a2$b$b2$c$c2$d$d2" $?
+# F1 claude：冷启动随机 UUID 传 --session-id（两次不同）；续 --resume；分叉 --resume <base> --fork-session --session-id <new> 且 session_path 写 <new> 不写基座；失败不写假 session_path
+mkdir -p "$SB/c1" "$SB/c2" "$SB/c3" "$SB/c4" "$SB/c5" "$SB/c6" "$SB/c7" "$SB/c8"
+srun claude "$SB/c1" FAKE_MODE=sess FAC_SESSION_SAVE="$SB/c1/old.jsonl"; e=$?
+sid1="$(cat "$SB/c1/session_path" 2>/dev/null)"
+printf '%s' "$sid1" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; e2=$?
+grep -qF -- "--session-id $sid1" "$SB/c1/stdout.txt" && [ ! -e "$SB/c1/old.jsonl" ]; e3=$?
+srun claude "$SB/c2" FAKE_MODE=sess FAC_SESSION_SAVE="$SB/c2/new.jsonl"; sid2="$(cat "$SB/c2/session_path" 2>/dev/null)"
+printf '%s' "$sid2" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' && [ -n "$sid1" ] && [ "$sid1" != "$sid2" ]; e4=$?
+srun claude "$SB/c3" FAKE_MODE=sess FAKE_RC=1 FAC_SESSION_SAVE="$SB/c3/x.jsonl"; rc3=$?; [ "$rc3" != 0 ] && [ ! -e "$SB/c3/session_path" ]; e5=$?
+srun claude "$SB/c4" FAKE_MODE=sess FAC_SESSION_FILE="$sid1"; grep -qF -- "--resume $sid1" "$SB/c4/stdout.txt" && ! grep -q -- '--session-id' "$SB/c4/stdout.txt" && [ "$(cat "$SB/c4/session_path" 2>/dev/null)" = "$sid1" ]; f=$?
+{ printf '{"type":"session","version":3,"id":"%s","cwd":"%s"}\n' "$sid1" "$SB/wt"; } > "$SB/s/base.jsonl"
+srun claude "$SB/c5" FAKE_MODE=sess FAC_SESSION_FORK="$SB/s/base.jsonl"; sid5="$(cat "$SB/c5/session_path" 2>/dev/null)"
+grep -qF -- "--resume $sid1 --fork-session --session-id $sid5" "$SB/c5/stdout.txt" && printf '%s' "$sid5" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' && [ -n "$sid5" ] && [ "$sid5" != "$sid1" ]; f2=$?
+srun claude "$SB/c6" FAKE_MODE=sess FAC_SESSION_FILE=/etc/passwd; g=$?; ! grep -q -- '--resume\|--session-id' "$SB/c6/stdout.txt" && [ ! -e "$SB/c6/session_path" ]; g2=$?
+srun claude "$SB/c7" FAKE_MODE=sess FAKE_RC=1 FAC_SESSION_FORK="$SB/s/base.jsonl"; rc7=$?; [ "$rc7" != 0 ] && [ ! -e "$SB/c7/session_path" ]; h=$?
+srun claude "$SB/c8" FAKE_MODE=sess FAC_SESSION_SAVE="$SB/c8/a.jsonl"; srun claude "$SB/c8" FAKE_MODE=sess FAC_SESSION_SAVE="$SB/c8/b.jsonl"; sid8="$(cat "$SB/c8/session_path" 2>/dev/null)"; [ -n "$sid8" ] && [ "$sid8" != "$sid1" ] && [ "$sid8" != "$sid2" ] && [ "$sid8" != "$sid5" ]; h2=$?
+[ "$e$e2$e3$e4$e5$f$f2$g$g2$h$h2" = 00000000000 ]; ok "claude 会话（F1）：冷启动每次随机新 UUID 传 --session-id（连续两次不同）；续 --resume；分叉传 --resume <base> --fork-session --session-id <new> 且 session_path 写 <new> 不等于基座；失败/无效引用不写假 session_path $e$e2$e3$e4$e5$f$f2$g$g2$h$h2" $?
+# F2 续接/分叉失败（假 claude FAKE_RC=1 不写 session_path）：pump 回落到 inflight 的 session_ref 记会话连错，2 次后 decide 熔断回 cold
+python3 - "$H" "$SB" "$ENGP" > "$SB/f2.out" 2>&1 <<'PYF2'
+import os, shutil, subprocess, sys
+H, SB, ENGP = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, session_reuse
+home = os.path.join(SB, "f2home"); shutil.rmtree(home, ignore_errors=True); os.makedirs(home)
+os.environ["FAC_HOME"] = home
+for k in ("FAC_SESSION_REUSE", "FAC_SESSION_TTL_S", "FAC_SESSION_MAX_ERRORS", "FAC_SESSION_MAX_CTX"):
+    os.environ.pop(k, None)
+wt = os.path.join(SB, "wt"); brief = os.path.join(SB, "b.md")
+
+def run_fail(out, env_key, ref):
+    os.makedirs(out, exist_ok=True)
+    env = dict(os.environ)
+    env.update({"PATH": ENGP, "HOME": os.path.join(SB, "home"), "ENGINE_SANDBOX": "off",
+                "FAKE_MODE": "sess", "FAKE_RC": "1", env_key: ref})
+    r = subprocess.run(["bash", os.path.join(H, "scripts", "engines", "claude"), wt, brief, out, "20"],
+                       env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and not os.path.exists(os.path.join(out, "session_path")), (r.returncode, r.stderr)
+
+def find_sess(root, ref):
+    proj = session_reuse.load_registry()["projects"][session_reuse._project_key(root)]
+    for s in proj["sessions"].values():
+        if isinstance(s, dict) and s.get("path") == ref:
+            return s
+    return None
+
+# 续接（claude 会话 ID）：连续 2 次失败 -> consecutive_errors=2，第 3 轮 decide cold
+root = os.path.join(SB, "f2resume"); shutil.rmtree(root, ignore_errors=True); os.makedirs(root)
+cid = "12345678-1234-4234-8234-123456789abc"
+session_reuse.record_session(root, job="jr", thing="tr", role="作者", engine="claude", path=cid, ok=True)
+for i in (1, 2):
+    out = os.path.join(root, "_tmp", "factory", "jr", "out-claude-%d" % i)
+    run_fail(out, "FAC_SESSION_FILE", cid)
+    pump.record_author_session(root, {}, "jr", "tr", {"engine": "claude", "session_mode": "rework_resume", "session_ref": cid},
+                               {"out": out, "rc": 1, "quota": False}, 1)
+    assert int(find_sess(root, cid).get("consecutive_errors") or 0) == i, find_sess(root, cid)
+assert find_sess(root, cid).get("degraded") is True
+d = session_reuse.decide(root, job="jr", thing="tr", role="作者", engine="claude", rework=True, round_no=2)
+assert d["action"] == "cold" and ("连错" in d["reason"] or "熔断" in d["reason"]), d
+
+# 分叉（基座会话文件）：连续 2 次失败 -> 基座会话 consecutive_errors=2，第 3 轮 decide cold
+os.environ["FAC_SESSION_REUSE"] = "fork"
+rf = os.path.join(SB, "f2fork"); shutil.rmtree(rf, ignore_errors=True); os.makedirs(rf)
+bp = session_reuse.fork_base_path(rf); os.makedirs(os.path.dirname(bp), exist_ok=True)
+open(bp, "w", encoding="utf-8").write('{"type":"session","version":3,"id":"base-ok-id","cwd":"%s"}\n{"type":"message","id":"m1"}\n' % rf)
+for i in (1, 2):
+    d = session_reuse.decide(rf, job="jf%d" % i, thing="tf%d" % i, role="作者", engine="claude", round_no=1)
+    assert d["action"] == "fork", d
+    ref = d["env"]["FAC_SESSION_FORK"]
+    out = os.path.join(rf, "_tmp", "factory", "jf%d" % i, "out-claude")
+    run_fail(out, "FAC_SESSION_FORK", ref)
+    pump.record_author_session(rf, {}, "jf%d" % i, "tf%d" % i, {"engine": "claude", "session_mode": "fork_warm", "session_ref": ref},
+                               {"out": out, "rc": 1, "quota": False}, 1)
+    assert int(find_sess(rf, ref).get("consecutive_errors") or 0) == i, find_sess(rf, ref)
+assert find_sess(rf, ref).get("degraded") is True
+d = session_reuse.decide(rf, job="jf3", thing="tf3", role="作者", engine="claude", rework=True, round_no=2)
+assert d["action"] == "cold" and ("连错" in d["reason"] or "熔断" in d["reason"]), d
+os.environ.pop("FAC_SESSION_REUSE", None)
+print("F2OK")
+PYF2
+has "$(cat "$SB/f2.out")" F2OK; f2=$?
+[ "$f2" = 0 ] || { echo "-- F2 会话连错 --"; tail -20 "$SB/f2.out"; }
+[ "$f2" = 0 ]; ok "F2 会话失败熔断：假 claude 续接/分叉连续 2 次 FAKE_RC=1 不写 session_path，sessions.json consecutive_errors 递增到 2，第 3 轮 decide 熔断回 cold" $?
+# F1 真 bwrap 沙箱：工作树在主仓里，主仓只读；旧路径 _tmp/factory/sessions 写不了，新路径 $out/session.jsonl 可写；续接先复制且不改原文件
+if bwrap --dev-bind / / -- true >/dev/null 2>&1; then
+  RB="$SB/repo"; mkdir -p "$RB"; git -C "$RB" init -q; git -C "$RB" config user.email t@example.invalid; git -C "$RB" config user.name t
+  echo a > "$RB/a"; git -C "$RB" add -A; git -C "$RB" commit -qm init
+  git -C "$RB" worktree add -q -b wt1 "$RB/_tmp/wt-pi" HEAD
+  mkdir -p "$RB/_tmp/factory/sessions" "$RB/_tmp/factory/job0/out-pi" "$RB/_tmp/factory/job1/out-pi" "$RB/_tmp/factory/job2/out-pi"
+  { printf '{"type":"session","version":3,"id":"prev","cwd":"%s"}\n' "$RB"; echo 'round=old'; } > "$RB/_tmp/factory/job0/out-pi/session.jsonl"
+  env -i HOME="$SB/home" PATH="$ENGP" ENGINE_SANDBOX=auto FAKE_MODE=sess FAC_SESSION_SAVE="$RB/_tmp/factory/sessions/bad.jsonl" bash "$H/scripts/engines/pi" "$RB/_tmp/wt-pi" "$SB/b.md" "$RB/_tmp/factory/job1/out-pi" 20 >/dev/null 2>"$SB/sb1.err"; s1=$?
+  [ "$s1" = 0 ] && grep -qF -- "--session $RB/_tmp/factory/job1/out-pi/session.jsonl" "$RB/_tmp/factory/job1/out-pi/stdout.txt" && [ -f "$RB/_tmp/factory/job1/out-pi/session.jsonl" ] && [ "$(cat "$RB/_tmp/factory/job1/out-pi/session_path" 2>/dev/null)" = "$RB/_tmp/factory/job1/out-pi/session.jsonl" ] && [ ! -e "$RB/_tmp/factory/sessions/bad.jsonl" ]; s2=$?
+  env -i HOME="$SB/home" PATH="$ENGP" ENGINE_SANDBOX=auto FAKE_MODE=sess FAC_SESSION_FILE="$RB/_tmp/factory/job0/out-pi/session.jsonl" bash "$H/scripts/engines/pi" "$RB/_tmp/wt-pi" "$SB/b.md" "$RB/_tmp/factory/job2/out-pi" 20 >/dev/null 2>"$SB/sb2.err"; s3=$?
+  [ "$s3" = 0 ] && grep -qF -- "--session $RB/_tmp/factory/job2/out-pi/session.jsonl" "$RB/_tmp/factory/job2/out-pi/stdout.txt" && [ -f "$RB/_tmp/factory/job2/out-pi/session.jsonl" ] && grep -q '^round=1' "$RB/_tmp/factory/job2/out-pi/session.jsonl" && [ "$(cat "$RB/_tmp/factory/job0/out-pi/session.jsonl")" = "$(printf '{"type":"session","version":3,"id":"prev","cwd":"%s"}\nround=old' "$RB")" ]; s4=$?
+  [ "$s1$s2$s3$s4" = 0000 ]; ok "真 bwrap 沙箱（主仓只读）：写会话落 \$out/session.jsonl 成功不 EROFS；续接先安全复制到本轮 out、不污染上一轮文件 $s1$s2$s3$s4" $?
+else
+  ok "跳过真沙箱写会话：这台机器的 bwrap 起不了沙箱" 0
+fi
