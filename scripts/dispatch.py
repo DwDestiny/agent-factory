@@ -1356,7 +1356,7 @@ def cmd_status(root="", args=None):
         if patrol_high:
             shown = []
             for a in patrol_high[:3]:
-                shown.append("{} {}".format(a.get("project") or "全机", a.get("kind") or "告警"))
+                shown.append("{} {}".format(a.get("project") or "全机", a.get("title") or a.get("kind") or "告警"))
             bits.append("高优 {} 条：{}".format(len(patrol_high), "；".join(shown)))
         if patrol_pending > 0:
             bits.append("待处理工厂问题 {} 条".format(patrol_pending))

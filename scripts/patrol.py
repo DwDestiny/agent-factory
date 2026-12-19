@@ -38,6 +38,8 @@ except Exception:   # pragma: no cover
     hook = None
 
 SCHEMA = 1
+# 巡检自己写的 / 空闲收尾的提示不是阻塞：扫 stuck 和算 unattended 时都不算真实未读
+_NON_BLOCKING_REASONS = frozenset({"巡检阻塞", "队列空了"})
 __all__ = ["patrol_dir", "run_cycle", "read_alerts", "patrol_enabled", "interval_s", "config_value"]
 
 
@@ -1107,6 +1109,17 @@ def _raw_unread_rows(root):
     return rows
 
 
+def _is_real_unread(row):
+    """真实未读：跳过巡检自产的 巡检阻塞、空闲提示 队列空了 和已合入（state=merged）的事件。"""
+    if not isinstance(row, dict):
+        return False
+    if str(row.get("reason") or "").strip() in _NON_BLOCKING_REASONS:
+        return False
+    if str(row.get("state") or "").strip() == "merged":
+        return False
+    return True
+
+
 def _scan_project(root, home, cfg, queue_jobs, lease_rows, fix, now, cycle_id, healed, state):
     name = os.path.basename(root.rstrip(os.sep))
     alerts = []
@@ -1154,8 +1167,21 @@ def _scan_project(root, home, cfg, queue_jobs, lease_rows, fix, now, cycle_id, h
         stats = hook.project_stats(root) if hook is not None else {}
     except Exception:
         stats = {}
+    raw_unread = _raw_unread_rows(root)
+    real_unread_rows = []
+    seen_unread = set()
+    for row in list(stats.get("unread_rows") or []) + raw_unread:
+        if not _is_real_unread(row):
+            continue
+        rid = row.get("id")
+        if rid is not None:
+            key = str(rid)
+            if key in seen_unread:
+                continue
+            seen_unread.add(key)
+        real_unread_rows.append(row)
     for row in (stats.get("unread_rows") or []):
-        if not isinstance(row, dict):
+        if not _is_real_unread(row):
             continue
         t = _parse_ts(row.get("t")) or _parse_ts(row.get("last"))
         if t is None or now - t <= stuck_s:
@@ -1180,33 +1206,17 @@ def _scan_project(root, home, cfg, queue_jobs, lease_rows, fix, now, cycle_id, h
     listener = bool(stats.get("listener"))
     running = int(stats.get("running") or 0)
     queued = int(stats.get("queued") or 0)
-    unread = int(stats.get("unread") or 0)
-    raw_unread = _raw_unread_rows(root)
-    if len(raw_unread) > unread:
-        unread = len(raw_unread)
+    has_work = bool(real_unread_rows) or running > 0 or queued > 0
     unattended = False
-    if hook is not None:
-        old = os.environ.get("FAC_UNATTENDED_S")
-        try:
-            os.environ["FAC_UNATTENDED_S"] = str(unatt_s)
-            unattended = bool(hook.unattended(root, now=now))
-        except Exception:
-            unattended = False
-        finally:
-            if old is None:
-                os.environ.pop("FAC_UNATTENDED_S", None)
-            else:
-                os.environ["FAC_UNATTENDED_S"] = old
-    if not unattended and not listener and (unread or running or queued):
+    if has_work and not listener:
         if unatt_s <= 0:
             unattended = True
         else:
             oldest_unread = None
-            for row in list(stats.get("unread_rows") or []) + raw_unread:
-                if isinstance(row, dict):
-                    t = _parse_ts(row.get("t")) or _parse_ts(row.get("last"))
-                    if t is not None and (oldest_unread is None or t < oldest_unread):
-                        oldest_unread = t
+            for row in real_unread_rows:
+                t = _parse_ts(row.get("t")) or _parse_ts(row.get("last"))
+                if t is not None and (oldest_unread is None or t < oldest_unread):
+                    oldest_unread = t
             oldest_queue = min(queue_jobs.values()) if queue_jobs else None
             oldest_inflight = None
             for info in inflight.values():
@@ -1227,7 +1237,7 @@ def _scan_project(root, home, cfg, queue_jobs, lease_rows, fix, now, cycle_id, h
                     pass
                 if times and now - max(times) > unatt_s:
                     unattended = True
-    if _heartbeat_stale(root, now, unatt_s) and (unread or running or queued):
+    if _heartbeat_stale(root, now, unatt_s) and has_work:
         unattended = True
     if unattended:
         alerts.append(_alert("project", name, "high", "unattended", "unattended",

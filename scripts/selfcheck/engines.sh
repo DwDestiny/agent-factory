@@ -114,9 +114,10 @@ s1=ThreadingHTTPServer(('127.0.0.1',0),H); s1.first=True; threading.Thread(targe
 s2=ThreadingHTTPServer(('127.0.0.1',0),H); threading.Thread(target=s2.serve_forever,daemon=True).start()
 print(s1.server_address[1]); print(s2.server_address[1]); sys.stdout.flush(); threading.Event().wait()
 EUP
+: > "$T/ports"
 python3 "$T/upstream.py" "$T/up.log" > "$T/ports" 2>"$T/up.err" & upid=$!
-i=0; while [ "$(wc -l < "$T/ports" 2>/dev/null | tr -d ' ')" -lt 2 ] && [ $i -lt 300 ] && kill -0 "$upid" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
-[ "$(wc -l < "$T/ports" 2>/dev/null | tr -d ' ')" -ge 2 ] || echo "  假上游没起来：$(tail -5 "$T/up.err" 2>/dev/null | tr '\n' ' ')" >&2
+i=0; while ports_n="$(wc -l < "$T/ports" 2>/dev/null | tr -d ' ')"; [ "${ports_n:-0}" -lt 2 ] && [ $i -lt 300 ] && kill -0 "$upid" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+ports_n="$(wc -l < "$T/ports" 2>/dev/null | tr -d ' ')"; [ "${ports_n:-0}" -ge 2 ] || echo "  假上游没起来：$(tail -5 "$T/up.err" 2>/dev/null | tr '\n' ' ')" >&2
 p1=$(sed -n 1p "$T/ports"); p2=$(sed -n 2p "$T/ports")
 echo key-one > "$T/key1"; echo key-two > "$T/key2"; mkdir -p "$HOME/.config/factory/engines.d" "$T/o-relay"
 cat > "$HOME/.config/factory/engines.d/pi.env" <<ECFG
