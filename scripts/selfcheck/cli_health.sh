@@ -696,7 +696,11 @@ for m in metrics:
     assert cmp_rows[label] == [md_cell(m.get("baseline")), md_cell(m.get("target")), md_cell(m.get("delta"))], (label, cmp_rows[label], m)
 sys.path.insert(0, os.path.join(H, "scripts"))
 import report
-assert report.render_markdown(snap).strip() == md.strip()
+iso_re = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+def norm_range(text):
+    # 两次独立子进程取数可能跨秒：只归一化“时间范围”行里的 ISO 时间戳，全部数值与结构断言照旧
+    return "\n".join(iso_re.sub("<TS>", line) if line.startswith("> 时间范围：") else line for line in text.splitlines())
+assert norm_range(report.render_markdown(snap).strip()) == norm_range(md.strip())
 PYMD2
 r22c=$?
 [ "$r22a" = 0 ] && [ "$r22b" = 0 ] && [ "$r22c" = 0 ]

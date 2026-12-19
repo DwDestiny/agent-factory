@@ -201,8 +201,9 @@ qjob pdes 调研 zcode 0.5 "时限：08 分钟"; runstep 1; reap1 pdes 交活了
 [ "$a$b$c$d$e$f$g$h" = 00000000 ]; r=$?; [ $r = 0 ] || { echo "--ps2a 调研=$f 非验收或时限写法=$g a=$a b=$b c=$c d=$d 时限=$e h=$h--"; cat .factory/pump/events.jsonl "$T/step.out"; }
 ok "泵一步·检查归工厂：作者交活自动排检查不叫醒；全过只写一条可以合了；NOT_VERIFIED 认成没过进返工草稿；第二轮同样结果照样再写；没结论自动重跑 2 次才叫人；时限照任务书写的给" $r
 
-# ps2b. 干完了、远程那份没收干净（占用标着保留、起它的进程已退）：结果照收、写通知，只收一次，不占核；工人没确认停的保留占用照样占着
-#      （负向核对：active_project_leases 不剔掉它，一直当在跑，没有事件，红；free_detail 不看 idle，空出核少 4，红；带 idle 的也没区分，第二条占用不扣，红）
+# ps2b. 干完了、远程那份没收干净（占用标着保留、起它的进程已退）：输出目录有 envfail，不排下游审查/验收/CI，任务书回队挂起待恢复；
+#      只记一次拉回失败事件，不占核；工人没确认停的保留占用照样占着
+#      （负向核对：作者 envfail 护栏不拦，排了审查/验收 brief，b/d 红；active_project_leases 不剔掉它，一直当在跑，没有事件，红；free_detail 不看 idle，空出核少 4，红；带 idle 的也没区分，第二条占用不扣，红）
 cln; qjob pheld 作者 zcode 0.5 ""; runstep 1; gone; mkdir -p "$CF/leases"; for i in $(seq 1 50); do ls "$CF/leases" | grep -q pheld || break; sleep 0.1; done
 printf '拉回失败：拉回或清理没成（驱动退出 3），远程工作目录保留\n' > _tmp/factory/pheld/out-zcode/envfail
 python3 - "$CF/leases/fh__r__pheld-zcode" "$(basename "$PWD")" <<'PYH'
@@ -215,17 +216,29 @@ sys.path.insert(0,sys.argv[1]+"/scripts"); import dispatch
 rc=sys.argv[2]+"/_tmp/factory/pheld/out-zcode/rc"; now=os.path.getmtime(rc)
 print(len(dispatch.unreaped(sys.argv[2],now+400)), len(dispatch.unreaped(sys.argv[2],now+10)))
 PYU
-runstep 0; a=$?; python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("author_done",{}).get("pheld") and d.get("checks",{}).get("pheld") else 1)'; b=$?
-J="$(jj)"; hasf "$J" '"inflight": 0' && hasf "$J" '"cpu": 0.0'; c=$?
-runstep 0; runstep 0; o1="$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("author_done",{}).get("pheld",0))')"; [ -n "$o1" ] && [ "$o1" = "$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("author_done",{}).get("pheld",0))')" ] && [ "$(evr pheld 交活了)" = 0 ] && [ -f .factory/queue/pheld-审查/brief.md ]; d=$?
+runstep 0; a=$?; python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pheld" in (d.get("suspended") or {}) and not d.get("author_done",{}).get("pheld") and not d.get("checks",{}).get("pheld") else 1)'; b=$?
+J="$(jj)"; hasf "$J" '"inflight": 0' && hasf "$J" '"cpu": 0.0' && hasf "$J" '"suspended": ["pheld"]'; c=$?
+runstep 0; runstep 0; [ "$(evr pheld 拉回失败)" = 1 ] && [ "$(evr pheld 交活了)" = 0 ] && [ -f .factory/queue/pheld/brief.md ] && [ ! -f .factory/queue/pheld-审查/brief.md ] && [ ! -f .factory/queue/pheld-验收/brief.md ] && grep -q '"job": "pheld", "reason": "拉回失败"' .factory/pump/events.jsonl && [ "$(grep -c '拉回或清理没成' .factory/pump/events.jsonl)" = 1 ]; d=$?
 python3 "$H/scripts/placing.py" hold --path "$CF/leases/fh__r__pheld-zcode" --why x --idle; python3 - "$H" "$CF/leases/fh__r__pheld-zcode" <<'PYI'; e=$?
 import json,sys
 sys.path.insert(0,sys.argv[1]+"/scripts"); import placing
 f={"cpu":8,"loadfree":8,"memfree":8}; x=json.load(open(sys.argv[2])); y=dict(x); y.pop("idle")
 sys.exit(0 if placing.free_detail(f,[x])[0]==8 and placing.free_detail(f,[y])[0]<8 else 1)
 PYI
-[ "$a$b$c$d$e$u" = 000000 ] && [ "$(cat "$T/unre")" = "1 0" ]; r=$?; [ $r = 0 ] || { echo "--ps2b 步=$a 收结果=$b 不占=$c 只一次=$d idle=$e 健康=$u $(cat "$T/unre")--"; cat .factory/pump/events.jsonl 2>/dev/null; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("checks"))' 2>/dev/null; }
-ok "泵一步·远程没收干净的活照样收结果、排后续检查只收一次，工人停了的不占核；干完 5 分钟没人收的 fac health 报出来" $r
+[ "$a$b$c$d$e$u" = 000000 ] && [ "$(cat "$T/unre")" = "1 0" ]; r=$?; [ $r = 0 ] || { echo "--ps2b 步=$a 不排=$b 不占=$c 只一次=$d idle=$e 健康=$u $(cat "$T/unre")--"; cat .factory/pump/events.jsonl 2>/dev/null; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
+ok "泵一步·作者输出 envfail 拉回失败：不排下游审查/验收，任务书回队挂起待恢复、只记一次原因，工人停了的不占核；干完 5 分钟没人收的 fac health 报出来" $r
+# ps2b2. 作者排队超时也会写 envfail（fac run 退 75，placement.err 写着排队超过）：那是等位不是拉回失败，
+#        静默回队重试、不进 suspended、不写拉回失败事件、不排下游
+#        （负向核对：envfail 护栏抢在 placement_waited_out 前触发，任务挂起并写拉回失败事件，b/c/d 红）
+cln; qjob pwaitq 作者 zcode 0.5 ""; runstep 1; gone; mkdir -p _tmp/factory/pwaitq/out-zcode
+printf '排队超时没派出去：排队超过 0 分钟，各处都放不下\n' > _tmp/factory/pwaitq/out-zcode/envfail
+printf '没派出去：排队超过 0 分钟，各处都放不下\n' > _tmp/factory/pwaitq/out-zcode/placement.err
+printf '75\n' > _tmp/factory/pwaitq/out-zcode/rc; rm -f _tmp/factory/pwaitq/out-zcode/stdout.txt
+runstep 0; a=$?; python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pwaitq" not in (d.get("suspended") or {}) and not d.get("author_done",{}).get("pwaitq") and not d.get("checks",{}).get("pwaitq") else 1)'; b=$?
+J="$(jj)"; hasf "$J" '"inflight": 0' && hasf "$J" '"cpu": 0.0' && hasf "$J" '"suspended": []'; c=$?
+[ "$(evr pwaitq 拉回失败)" = 0 ] && [ -f .factory/queue/pwaitq/brief.md ] && [ ! -f .factory/queue/pwaitq-审查/brief.md ] && [ ! -f .factory/queue/pwaitq-验收/brief.md ] && grep -q '竞争后放不下，回队等位' "$T/step.out"; d=$?
+[ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--ps2b2 步=$a 状态=$b 不占=$c 回队不挂=$d--"; cat "$T/step.out"; cat .factory/pump/events.jsonl 2>/dev/null; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
+ok "泵一步·作者排队超时写 envfail 仍按等位静默回队重试：不挂起、不写拉回失败事件、不排下游" $r
 # ps2d. 主会话自己 fac run 的活：被它停掉以后，泵不塞回队列重派、不写事件（负向核对：pump_owned 总回 True，队列里多出这件，红）。
 #       工人干完了、起它的进程一直不退：写一次“收尾卡住”（负向核对：去掉 wrapup_stuck，没有事件，红）
 cln; mkdir -p _tmp/factory/pman; printf '角色：作者\n资源：cpu=0.5 mem=1\n# 任务\n' > _tmp/factory/pman/brief.md; mkdir -p .factory/pump "$CF/leases"; echo '{}' > .factory/pump/state.json
