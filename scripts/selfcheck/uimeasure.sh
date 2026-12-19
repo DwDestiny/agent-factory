@@ -301,3 +301,510 @@ PY
     r=$?; ok "量数·测试页 $chrome 宽 ${w}：埋的毛病都抓到，正常设计都不报，量到的宽就是这么多 $(cat "$T/um/sum.$w" | head -c 600)" $r   # 退出码先存进 r，理由同上
   done
 fi
+echo "== 界面硬闸"
+# 界面硬闸（scripts/ui/gate.py，走 fac ui gate）：设计冻结核验 freeze、令牌野值静态扫描 tokens、视觉证据核验 verify 的正反用例，以及两个放行开关与 --json。
+ug="$T/uigate"; mkdir -p "$ug"
+uig() { bash "$F" ui gate "$@"; }
+ul="$(bash "$F" ui 2>&1)"; ulrc=$?
+printf '%s\n' "$ul" | grep -q '^gate'
+ugr=$?
+[ "$ugr" = 0 ] && ! has "$ul" 'Traceback' && ! has "$ul" 'gate_lib'
+ugr=$?
+ok "界面硬闸·fac ui 自动发现 gate 子命令且不把 gate_lib 内部模块列成子命令" $ugr
+gh="$(bash "$F" ui gate --help 2>&1)"; gh_rc=$?
+[ "$gh_rc" = 0 ] && has "$gh" 'freeze' && has "$gh" 'tokens' && has "$gh" 'verify' && ! has "$gh" 'Traceback'
+ugr=$?
+ok "界面硬闸·fac ui gate --help 退出 0 且无 Traceback" $ugr
+bn="$(bash "$F" ui gate bogus 2>&1)"; bn_rc=$?
+[ "$bn_rc" = 2 ] && ! has "$bn" 'Traceback'
+ugr=$?
+ok "界面硬闸·非法子命令退出 2" $ugr
+
+fz="$ug/fz"; fmod="$fz/.factory/design/home"; mkdir -p "$fmod" "$fz/.factory"
+cat > "$fmod/states.md" <<'EOF'
+正常
+空态
+加载
+出错
+超长或大数据
+移动或窄屏
+EOF
+printf '<!doctype html><title>ref</title>\n' > "$fmod/reference.html"
+printf '2026-12-18 10:00\t home \t 定稿 \t abc1234\n' > "$fz/.factory/ui.tsv"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" '缺 tokens' && has "$fo" 'tokens.json'
+ugr=$?
+ok "界面硬闸·freeze 缺 tokens 退出 2 并指明缺项" $ugr
+printf '{"ink":"#111"}\n' > "$fmod/tokens.json"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 0 ] && has "$fo" '通过'
+ugr=$?
+ok "界面硬闸·freeze 补齐 tokens 后通过退 0" $ugr
+rm -f "$fmod/states.md"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'states.md'
+ugr=$?
+ok "界面硬闸·freeze 缺 states.md 退出 2 并指明缺项" $ugr
+cat > "$fmod/states.md" <<'EOF'
+正常
+空态
+加载
+出错
+EOF
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'states.md 少状态' && has "$fo" '移动或窄屏'
+ugr=$?
+ok "界面硬闸·freeze states.md 少状态关键字退出 2 并指明缺哪几态" $ugr
+cat > "$fmod/states.md" <<'EOF'
+正常
+空态
+加载
+出错
+超长或大数据
+移动或窄屏
+EOF
+rm -f "$fmod/reference.html"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" '参考样板'
+ugr=$?
+ok "界面硬闸·freeze 缺参考样板退出 2 并指明缺项" $ugr
+printf '<!doctype html><title>ref</title>\n' > "$fmod/reference.html"
+rm -f "$fz/.factory/ui.tsv"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'ui.tsv' && has "$fo" '定稿'
+ugr=$?
+ok "界面硬闸·freeze 缺 .factory/ui.tsv 文件退出 2 并指明缺定稿记录" $ugr
+printf '2026-12-18 10:00\t home \t 草稿 \t abc1234\n' > "$fz/.factory/ui.tsv"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'ui.tsv' && has "$fo" '定稿'
+ugr=$?
+ok "界面硬闸·freeze .factory/ui.tsv 没有该页定稿记录退出 2 并指明缺项" $ugr
+printf '2026-12-18 10:00\t home \t 定稿 \t abc1234\n' > "$fz/.factory/ui.tsv"
+fo="$(uig freeze "$fz" 2>&1)"; frc=$?
+[ "$frc" = 0 ] && has "$fo" '通过'
+ugr=$?
+ok "界面硬闸·freeze 传工作树自动核查全部模块全齐后通过退 0" $ugr
+for stage in 未定稿 待定稿 非定稿; do
+  printf '2026-12-18 10:00\t home \t %s \t abc1234\n' "$stage" > "$fz/.factory/ui.tsv"
+  fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+  [ "$frc" = 2 ] && has "$fo" 'ui.tsv' && has "$fo" '定稿'
+  ok "界面硬闸·freeze ui.tsv 阶段写 $stage 拒绝退 2（不按子串放行）" $?
+done
+printf '2026-12-18 10:00\t home \t 定稿 \t abc1234\n' > "$fz/.factory/ui.tsv"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 0 ] && has "$fo" '通过'
+ugr=$?
+ok "界面硬闸·freeze ui.tsv 阶段精确写 定稿 通过退 0" $ugr
+mkdir -p "$fz/admin"
+fo="$(cd "$fz" && bash "$F" ui gate freeze admin 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'admin' && has "$fo" '.factory/design/admin'
+ugr=$?
+ok "界面硬闸·freeze 裸模块名遇到 cwd 同名目录 admin/ 仍按模块查、缺设计包退 2" $ugr
+
+tok="$ug/tok"; mkdir -p "$tok/.factory" "$tok/src"; git init -q "$tok"
+printf 'base\n' > "$tok/README.md"
+git -C "$tok" add -A; git -C "$tok" commit -qm init
+printf '.wild { color: #ff00aa; }\n' > "$tok/src/wild.css"
+to="$(uig tokens "$tok" --mode strict --root "$tok" 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'src/wild.css' && has "$to" '#ff00aa' && has "$to" ':1 '
+ugr=$?
+ok "界面硬闸·tokens strict 检出新增 .css 硬编码 #ff00aa 退 2，列出文件/行号/命中片段" $ugr
+to="$(uig tokens "$tok" --mode warn --root "$tok" 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" '#ff00aa' && has "$to" 'warn'
+ugr=$?
+ok "界面硬闸·tokens warn 模式只警告退 0" $ugr
+printf 'FAC_UI_TOKEN_GATE=warn\n' > "$tok/.factory/config"
+to="$(uig tokens "$tok" --root "$tok" 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" 'warn' && has "$to" '#ff00aa'
+ugr=$?
+ok "界面硬闸·tokens 默认模式读 .factory/config 的 FAC_UI_TOKEN_GATE=warn" $ugr
+printf 'FAC_UI_TOKEN_GATE=strict\n' > "$tok/.factory/config"
+printf '.w { width: 1600px; }\n' > "$tok/src/wide.css"
+to="$(uig tokens "$tok" --root "$tok" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'width' && has "$to" '1600px' && has "$to" 'wide.css'
+ugr=$?
+ok "界面硬闸·tokens 检出写死超宽像素 width:1600px 退 2" $ugr
+rm -f "$tok/src/wild.css" "$tok/src/wide.css"
+printf ':root { --ink: #ff00aa; }\n' > "$tok/src/tokens.css"
+printf '.a { --local: #ff00aa; color: var(--ink, #ff00aa); /* #ff00aa */ }\n' > "$tok/src/app.css"
+to="$(uig tokens "$tok" --root "$tok" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" '通过'
+ugr=$?
+ok "界面硬闸·tokens 放行 tokens.css、CSS 变量定义/引用 var(--...) 与注释退 0" $ugr
+printf '.x { color: #ff00aa; }\n' > "$tok/src/legacy.css"
+printf 'src/legacy.css:hex\n' > "$tok/.factory/ui-tokens-ok"
+to="$(uig tokens "$tok" --root "$tok" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" '通过'
+ugr=$?
+ok "界面硬闸·tokens 按 路径:规则 白名单放行退 0" $ugr
+printf 'src/legacy.css\n' > "$tok/.factory/ui-tokens-ok"
+to="$(uig tokens "$tok" --root "$tok" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" '通过'
+ugr=$?
+ok "界面硬闸·tokens 按文件前缀白名单放行退 0" $ugr
+printf '.t { color: var(--ink); }\n' > "$tok/src/tracked.css"
+git -C "$tok" add -A; git -C "$tok" commit -qm tracked
+printf '.t { color: var(--ink); }\n.t2 { color: #ff00aa; }\n' > "$tok/src/tracked.css"
+to="$(uig tokens "$tok" --root "$tok" --mode strict --base HEAD 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'tracked.css' && has "$to" '2 [hex] #ff00aa'
+ugr=$?
+ok "界面硬闸·tokens 按 --base HEAD 扫已跟踪文件新增行退 2" $ugr
+printf '.t { color: var(--ink); }\n' > "$tok/src/tracked.css"
+
+tsel="$ug/tok_sel"; mkdir -p "$tsel/.factory" "$tsel/src"
+cat > "$tsel/src/safe.css" <<'EOF'
+#bad { color: var(--ink); }
+#fade.active { background: url(#fade); }
+.icon { fill: url(#fade); }
+EOF
+to="$(uig tokens "$tsel" --root "$tsel" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" '通过'
+ugr=$?
+ok "界面硬闸·tokens 放行 CSS ID 选择器 #bad 与 url(#fade) 退 0" $ugr
+tmin="$ug/tok_min"; mkdir -p "$tmin/.factory" "$tmin/src"
+printf '.a { min-width:1600px; }\n' > "$tmin/src/min.css"
+to="$(uig tokens "$tmin" --root "$tmin" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'min-width' && has "$to" '1600px'
+ugr=$?
+ok "界面硬闸·tokens strict 检出 min-width:1600px 退 2" $ugr
+tinl="$ug/tok_inline"; mkdir -p "$tinl/.factory" "$tinl/src"
+printf '.b { inline-size:1500px; }\n' > "$tinl/src/inline.css"
+to="$(uig tokens "$tinl" --root "$tinl" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'inline-size' && has "$to" '1500px'
+ugr=$?
+ok "界面硬闸·tokens strict 检出 inline-size:1500px 退 2" $ugr
+ttsx="$ug/tok_tsx"; mkdir -p "$ttsx/.factory" "$ttsx/src"
+cat > "$ttsx/src/Card.tsx" <<'EOF'
+export const A = () => <div style={{ width: 1600 }} />;
+export const B = () => <div style={{ minWidth: 1600 }} />;
+export const C = () => <div style={ { width: 1600 } } />;
+EOF
+to="$(uig tokens "$ttsx" --root "$ttsx" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'Card.tsx' && has "$to" '3 处违规'
+ugr=$?
+ok "界面硬闸·tokens strict 检出 TSX style 对象数值宽 width:1600、minWidth:1600 与带空白双括号写法退 2" $ugr
+tmedia="$ug/tok_media"; mkdir -p "$tmedia/.factory" "$tmedia/src"
+cat > "$tmedia/src/media.css" <<'EOF'
+@media (min-width: 1400px) {
+  .a { width: 100%; }
+}
+EOF
+to="$(uig tokens "$tmedia" --root "$tmedia" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" '通过'
+ugr=$?
+ok "界面硬闸·tokens @media 媒体查询条件行 min-width:1400px 不误报退 0" $ugr
+twl="$ug/tok_wl"; mkdir -p "$twl/.factory" "$twl/src"
+printf 'src/legacy.css:hex\n' > "$twl/.factory/ui-tokens-ok"
+printf '.x { color: #ff00aa; }\n' > "$twl/src/legacy.css"
+to="$(uig tokens "$twl" --root "$twl" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" '通过'
+ugr=$?
+ok "界面硬闸·tokens 白名单 src/legacy.css:hex 精确放行 src/legacy.css 退 0" $ugr
+printf '.y { color: #ff00aa; }\n' > "$twl/src/legacy.css.bak"
+to="$(uig tokens "$twl" --root "$twl" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'legacy.css.bak'
+ugr=$?
+ok "界面硬闸·tokens 白名单按路径边界不放行 src/legacy.css.bak 退 2" $ugr
+twld="$ug/tok_wl_dir"; mkdir -p "$twld/.factory" "$twld/src/legacy.css.bak" "$twld/src/styles"
+printf 'src/legacy.css:hex\n' > "$twld/.factory/ui-tokens-ok"
+printf '.z { color: #ff00aa; }\n' > "$twld/src/legacy.css.bak/nested.css"
+to="$(uig tokens "$twld" --root "$twld" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'legacy.css.bak/nested.css'
+ugr=$?
+ok "界面硬闸·tokens 白名单按目录边界不放行 src/legacy.css.bak/ 下的文件退 2" $ugr
+twldir="$ug/tok_wl_dir2"; mkdir -p "$twldir/.factory" "$twldir/src/styles"
+printf 'src/styles\n' > "$twldir/.factory/ui-tokens-ok"
+printf '.ok { color: #ff00aa; }\n' > "$twldir/src/styles/a.css"
+to="$(uig tokens "$twldir" --root "$twldir" --mode strict 2>&1)"; trc=$?
+[ "$trc" = 0 ] && has "$to" '通过'
+ugr=$?
+ok "界面硬闸·tokens 白名单目录前缀 src/styles 放行目录内文件退 0" $ugr
+
+vp="$ug/vp"; mkdir -p "$vp/.factory"
+ev1="$ug/ev1"; mkdir -p "$ev1/shots"
+printf 'PNG-DESKTOP' > "$ev1/shots/home__normal__1440.png"
+printf 'PNG-MOBILE' > "$ev1/shots/home__normal__390.png"
+cat > "$ev1/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal"}]
+EOF
+cat > "$ev1/measure.json" <<'EOF'
+[{"kind":"misaligned","level":"改善","detail":"轻微"}]
+EOF
+vo="$(uig verify "$ev1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390'
+ugr=$?
+ok "界面硬闸·verify 双宽齐且 0 卡点（manifest 宽字段与文件名都认）退 0" $ugr
+evmiss="$ug/ev_miss"; mkdir -p "$evmiss"
+printf '[]\n' > "$evmiss/measure.json"
+cat > "$evmiss/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal"}]
+EOF
+vo="$(uig verify "$evmiss" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '截图文件不存在' && has "$vo" '1440.png' && has "$vo" '390.png'
+ugr=$?
+ok "界面硬闸·verify 截图 PNG 不存在退 2 并列出具体条目与原因" $ugr
+evzero="$ug/ev_zero"; mkdir -p "$evzero/shots"
+printf 'PNG-DESKTOP' > "$evzero/shots/home__normal__1440.png"
+: > "$evzero/shots/home__normal__390.png"
+cp "$ev1/manifest.json" "$evzero/manifest.json"
+printf '[]\n' > "$evzero/measure.json"
+vo="$(uig verify "$evzero" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '0 字节' && has "$vo" '390.png'
+ugr=$?
+ok "界面硬闸·verify 截图文件 0 字节退 2 并指明空文件" $ugr
+evnull="$ug/ev_null"; mkdir -p "$evnull"
+printf 'null\n' > "$evnull/manifest.json"
+printf '[]\n' > "$evnull/measure.json"
+vo="$(uig verify "$evnull" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'null' && has "$vo" 'manifest.json'
+ugr=$?
+ok "界面硬闸·verify manifest.json 为 null 退 2" $ugr
+evbadman="$ug/ev_badman"; mkdir -p "$evbadman"
+printf '{not json\n' > "$evbadman/manifest.json"
+printf '[]\n' > "$evbadman/measure.json"
+vo="$(uig verify "$evbadman" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'manifest.json' && has "$vo" 'JSON'
+ugr=$?
+ok "界面硬闸·verify manifest.json 坏格式退 2" $ugr
+evman="$ug/ev_manerr"; mkdir -p "$evman/shots"
+printf 'PNG-DESKTOP' > "$evman/shots/home__normal__1440.png"
+printf 'PNG-MOBILE' > "$evman/shots/home__normal__390.png"
+printf '[]\n' > "$evman/measure.json"
+cat > "$evman/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440,"error":"页面崩了"},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal"}]
+EOF
+vo="$(uig verify "$evman" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'error' && has "$vo" '页面崩了' && has "$vo" '第 1 条'
+ugr=$?
+ok "界面硬闸·verify manifest 条目有 error 退 2 并指明条目" $ugr
+cat > "$evman/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440,"measureError":"量数挂了"},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal"}]
+EOF
+vo="$(uig verify "$evman" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'measureError' && has "$vo" '第 1 条'
+ugr=$?
+ok "界面硬闸·verify manifest 条目有 measureError 退 2 并指明条目" $ugr
+cat > "$evman/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","consoleErrors":[{"text":"boom"}]}]
+EOF
+vo="$(uig verify "$evman" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'consoleErrors' && has "$vo" '第 2 条'
+ugr=$?
+ok "界面硬闸·verify manifest 条目 consoleErrors 非空退 2 并指明条目" $ugr
+cat > "$evman/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","failedRequests":[{"url":"/api/x","status":500}]}]
+EOF
+vo="$(uig verify "$evman" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'failedRequests' && has "$vo" '第 2 条'
+ugr=$?
+ok "界面硬闸·verify manifest 条目 failedRequests 非空退 2 并指明条目" $ugr
+ev2="$ug/ev2"; mkdir -p "$ev2/shots"
+printf 'PNG-DESKTOP' > "$ev2/shots/home__normal__1440.png"
+cat > "$ev2/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440}]
+EOF
+printf '[]\n' > "$ev2/measure.json"
+vo="$(uig verify "$ev2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '缺移动宽截图'
+ugr=$?
+ok "界面硬闸·verify 缺移动宽截图退 2 并指明缺项" $ugr
+ev3="$ug/ev3"; mkdir -p "$ev3"; cp "$ev1/manifest.json" "$ev3/manifest.json"; cp -R "$ev1/shots" "$ev3/shots"
+vo="$(uig verify "$ev3" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '缺 measure.json'
+ugr=$?
+ok "界面硬闸·verify 缺 measure.json 退 2 并指明缺项" $ugr
+ev4="$ug/ev4"; mkdir -p "$ev4"; cp "$ev1/manifest.json" "$ev4/manifest.json"; cp -R "$ev1/shots" "$ev4/shots"
+cat > "$ev4/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":390,"kind":"overlap","selector":".card","detail":"卡片重叠 40%","level":"卡点"}]
+EOF
+vo="$(uig verify "$ev4" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'overlap' && has "$vo" '卡点'
+ugr=$?
+ok "界面硬闸·verify measure.json 含 overlap 卡点退 2 并指明缺项" $ugr
+ev5="$ug/ev5"; mkdir -p "$ev5"; cp "$ev1/manifest.json" "$ev5/manifest.json"; cp -R "$ev1/shots" "$ev5/shots"
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"overflow-x","selector":"html","detail":"整页横向多出 72px","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'overflow-x' && has "$vo" '改善'
+ugr=$?
+ok "界面硬闸·verify 不豁免 level=改善 的 overflow-x 退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"overlap","selector":".card","detail":"重叠 30%","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'overlap' && has "$vo" '改善'
+ugr=$?
+ok "界面硬闸·verify 不豁免 level=改善 的 overlap 退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"contrast","selector":".muted","detail":"对比度 2.6","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'contrast' && has "$vo" '改善'
+ugr=$?
+ok "界面硬闸·verify 不豁免 level=改善 的 contrast 退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"clipped","selector":".name","detail":"横向截断 18px，没有省略号","level":"卡点"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'clipped' && has "$vo" '卡点'
+ugr=$?
+ok "界面硬闸·verify level=卡点 的 clipped 退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":390,"kind":"tap-size","selector":"#close","detail":"16×16，不到 24","level":"卡点"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'tap-size' && has "$vo" '卡点'
+ugr=$?
+ok "界面硬闸·verify level=卡点 的 tap-size 退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"clipped","selector":".name","detail":"有省略号","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "界面硬闸·verify level=改善 的 clipped 仍按改善放行退 0" $ugr
+evf="$ug/ev_fmt"; mkdir -p "$evf"; cp "$ev1/manifest.json" "$evf/manifest.json"; cp -R "$ev1/shots" "$evf/shots"
+badfmt=0
+for payload in 'null' '42' '"hello"' '{}' '{"meta":"x"}'; do
+  printf '%s\n' "$payload" > "$evf/measure.json"
+  vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+  { [ "$vrc" = 2 ] && has "$vo" 'measure.json' && has "$vo" '格式'; } || badfmt=1
+done
+ok "界面硬闸·verify measure.json 非规范结构 null/42/字符串/{}/{\"meta\":\"x\"} 报格式错误退 2" $badfmt
+printf '{"counts":{"clipped":2}}\n' > "$evf/measure.json"
+vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'clipped'
+ugr=$?
+ok "界面硬闸·verify measure.json 规范 counts 里 clipped=2 按违规退 2" $ugr
+cat > "$evf/measure.json" <<'EOF'
+{"counts":{"clipped":0,"tap-size":0,"misaligned":0,"overlap":0,"overflow":0,"overflow-x":0,"contrast":0,"console-error":0,"page-error":0}}
+EOF
+vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "界面硬闸·verify measure.json 规范 counts 全 0 通过退 0" $ugr
+cat > "$evf/measure.json" <<'EOF'
+[{"kind":"clipped"}]
+EOF
+vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'clipped'
+ugr=$?
+ok "界面硬闸·verify 无 level 的 clipped 按卡点退 2" $ugr
+cat > "$evf/measure.json" <<'EOF'
+[{"kind":"tap-size"}]
+EOF
+vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'tap-size'
+ugr=$?
+ok "界面硬闸·verify 无 level 的 tap-size 按卡点退 2" $ugr
+cat > "$evf/measure.json" <<'EOF'
+[{"kind":"misaligned","level":""}]
+EOF
+vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'misaligned'
+ugr=$?
+ok "界面硬闸·verify 空 level 的 misaligned 按卡点退 2" $ugr
+cat > "$evf/measure.json" <<'EOF'
+[{"kind":"misaligned","level":"轻微"}]
+EOF
+vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'misaligned'
+ugr=$?
+ok "界面硬闸·verify 未知 level 的 misaligned 按卡点退 2" $ugr
+cat > "$evf/measure.json" <<'EOF'
+[{"kind":"misaligned","level":"改善"}]
+EOF
+vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "界面硬闸·verify 显式 level=改善 的 misaligned 放行退 0" $ugr
+evsame="$ug/ev_same"; mkdir -p "$evsame/shots"
+printf 'PNG-SAME' > "$evsame/shots/a.png"
+cat > "$evsame/manifest.json" <<'EOF'
+[{"file":"shots/a.png","page":"home","state":"normal","width":1440},
+ {"file":"./shots/a.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$evsame/measure.json"
+vo="$(uig verify "$evsame" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '独立'
+ugr=$?
+ok "界面硬闸·verify 桌面与移动截图经 os.path.realpath 规范化后指向同一文件退 2" $ugr
+vo="$(uig verify "$ev1" --root "$vp" --require-pair 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'pair.json' && has "$vo" '盲比'
+ugr=$?
+ok "界面硬闸·verify --require-pair 缺 pair.json 退 2" $ugr
+printf '{"conclusion":"输"}\n' > "$ev1/pair.json"
+vo="$(uig verify "$ev1" --root "$vp" --require-pair 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '结论为输'
+ugr=$?
+ok "界面硬闸·verify --require-pair 盲比结论输退 2" $ugr
+printf '{"conclusion":"赢"}\n' > "$ev1/pair.json"
+vo="$(uig verify "$ev1" --root "$vp" --require-pair 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '赢'
+ugr=$?
+ok "界面硬闸·verify --require-pair 盲比结论赢退 0" $ugr
+printf '{"conclusion":"平"}\n' > "$ev1/pair.json"
+vo="$(uig verify "$ev1" --root "$vp" --require-pair 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '平'
+ugr=$?
+ok "界面硬闸·verify --require-pair 盲比结论平退 0" $ugr
+
+bp="$ug/bp"; mkdir -p "$bp/.factory" "$bp/src"
+printf '.wild { color: #ff00aa; }\n' > "$bp/src/wild.css"
+printf 'FAC_UI=no\n' > "$bp/.factory/config"
+b1="$(uig freeze home --root "$bp" 2>&1)"; b1r=$?
+b2="$(uig tokens "$bp" --mode strict --root "$bp" 2>&1)"; b2r=$?
+b3="$(uig verify "$bp/noev" --require-pair --root "$bp" 2>&1)"; b3r=$?
+[ "$b1r" = 0 ] && [ "$b2r" = 0 ] && [ "$b3r" = 0 ] && has "$b1" 'FAC_UI=no' && has "$b2" '放行' && has "$b3" '放行'
+ugr=$?
+ok "界面硬闸·FAC_UI=no 时 freeze/tokens/verify 三子命令自动放行退 0" $ugr
+printf 'FAC_UI_DESIGN=off\n' > "$bp/.factory/config"
+b1="$(uig freeze home --root "$bp" 2>&1)"; b1r=$?
+b2="$(uig tokens "$bp" --mode strict --root "$bp" 2>&1)"; b2r=$?
+b3="$(uig verify "$bp/noev" --require-pair --root "$bp" 2>&1)"; b3r=$?
+[ "$b1r" = 0 ] && [ "$b2r" = 0 ] && [ "$b3r" = 0 ] && has "$b1" 'FAC_UI_DESIGN=off' && has "$b2" '放行' && has "$b3" '放行'
+ugr=$?
+ok "界面硬闸·FAC_UI_DESIGN=off 配置时 freeze/tokens/verify 三子命令自动放行退 0" $ugr
+bp2="$ug/bp2"; mkdir -p "$bp2/.factory"
+e1="$(env FAC_UI_DESIGN=off bash "$F" ui gate freeze home --root "$bp2" 2>&1)"; e1r=$?
+e2="$(env FAC_UI_DESIGN=off bash "$F" ui gate tokens "$bp2" --root "$bp2" 2>&1)"; e2r=$?
+e3="$(env FAC_UI_DESIGN=off bash "$F" ui gate verify "$bp2/noev" --root "$bp2" 2>&1)"; e3r=$?
+[ "$e1r" = 0 ] && [ "$e2r" = 0 ] && [ "$e3r" = 0 ] && has "$e1" 'FAC_UI_DESIGN=off' && has "$e2" '放行' && has "$e3" '放行'
+ugr=$?
+ok "界面硬闸·环境变量 FAC_UI_DESIGN=off 时 freeze/tokens/verify 三子命令自动放行退 0" $ugr
+
+mkdir -p .factory
+cfgsave="$ug/config.before"; hadcfg=0; [ ! -f .factory/config ] || { cp .factory/config "$cfgsave"; hadcfg=1; }
+printf 'FAC_UI_TOKEN_GATE=strict\nFAC_UI_DESIGN=on\n' > .factory/config
+gout="$(bash "$F" gates 2>&1)"; grc=$?
+pk="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]+"/scripts"); import places, placing; keys=("FAC_UI_TOKEN_GATE","FAC_UI_DESIGN"); got=placing.read_project_config("."); bad=[k for k in keys if not places.project_key(k) or places.key_class(k)!="project" or k not in got]; print("MISSING:"+",".join(bad) if bad else "ok"); sys.exit(1 if bad else 0)' "$H" 2>&1)"; pkrc=$?
+if [ "$hadcfg" = 1 ]; then cp "$cfgsave" .factory/config; else rm -f .factory/config; fi
+{ [ "$grc" = 0 ] || [ "$grc" = 1 ]; } && ! has "$gout" '这些是机器级的键' && [ "$pkrc" = 0 ] && has "$pk" 'ok'
+ugr=$?
+ok "界面硬闸·项目 .factory/config 写 FAC_UI_TOKEN_GATE/FAC_UI_DESIGN 归项目键，fac gates 与 places.py 不报机器级的键" $ugr
+
+printf '.bad { color: #ff00aa; }\n' > "$tok/src/bad.css"
+bash "$F" ui gate freeze home --root "$fz" --json > "$ug/j_freeze.json" 2>&1
+bash "$F" ui gate tokens "$tok" --mode strict --root "$tok" --json > "$ug/j_tokens.json" 2>&1
+bash "$F" ui gate verify "$ev1" --root "$vp" --json > "$ug/j_verify.json" 2>&1
+python3 - "$ug/j_freeze.json" "$ug/j_tokens.json" "$ug/j_verify.json" <<'PY' > "$ug/json.out" 2>&1
+import json, sys
+for p in sys.argv[1:]:
+    with open(p, encoding="utf-8") as f:
+        d = json.load(f)
+    if not isinstance(d, dict) or "ok" not in d:
+        raise SystemExit("JSON 缺 ok：%s" % p)
+t = json.load(open(sys.argv[2], encoding="utf-8"))
+if t.get("ok") is not False or not t.get("violations"):
+    raise SystemExit("tokens JSON 没有记下违规")
+print("json_ok=1")
+PY
+jrc=$?
+ok "界面硬闸·--json 三个子命令都输出合法 JSON $(cat "$ug/json.out")" $jrc
