@@ -808,3 +808,100 @@ print("json_ok=1")
 PY
 jrc=$?
 ok "界面硬闸·--json 三个子命令都输出合法 JSON $(cat "$ug/json.out")" $jrc
+
+# fac land / fac accept 界面硬闸接线：缺设计冻结包拦、默认 strict 拦野色值、warn 放行、FAC_UI=no 与 FAC_UI_DESIGN=off 放行；accept 缺 manifest.json 拦 VERIFIED、齐备放行
+uw="$ug/wire"; rm -rf "$uw"; mkdir -p "$uw/repo" "$uw/origin.git"
+git -C "$uw/repo" init -q
+git -C "$uw/repo" config user.name t; git -C "$uw/repo" config user.email t@example.invalid
+printf '_tmp/\n' > "$uw/repo/.gitignore"
+git -C "$uw/repo" add .gitignore; git -C "$uw/repo" commit -qm init
+git -C "$uw/repo" branch -M main
+printf '%s\n' '正文' > "$uw/body"
+git init -q --bare "$uw/origin.git"
+git -C "$uw/repo" remote add origin "$uw/origin.git"
+git -C "$uw/repo" push -q origin main; git -C "$uw/repo" fetch -q
+mkdir -p "$uw/repo/_tmp/factory"; date +%s > "$uw/repo/_tmp/factory/last-sweep"
+lwire_add() { local br="$1" css="$2"; git -C "$uw/repo" worktree add -q "_tmp/wt-$br" -b "factory/$br" main; printf '%s\n' "$css" > "$uw/repo/_tmp/wt-$br/site.css"; git -C "$uw/repo/_tmp/wt-$br" add site.css; git -C "$uw/repo/_tmp/wt-$br" commit -qm "$br"; }
+lwire_land() { local br="$1"; shift; (cd "$uw/repo" && env -u FAC_UI -u FAC_UI_TOKEN_GATE -u FAC_UI_DESIGN -u FAC_FACTORY_MISMATCH "$@" bash "$F" land "_tmp/wt-$br" 标题 "$uw/body" 2>&1); }
+lwire_add clean '.a { color: var(--ink); }'
+lwout="$(lwire_land clean)"; lwrc=$?
+[ "$lwrc" != 0 ] && has "$lwout" '设计冻结核验未通过：' && has "$lwout" '缺 .factory/design/' && [ "$(printf '%s\n' "$lwout" | grep -c '设计冻结核验未通过：')" = 1 ]
+ok "界面硬闸·fac land 有界面改动且无设计冻结包必拦（不再因缺目录跳过 freeze），报缺设计冻结包，前缀只出一遍" $?
+lwire_add wild '.wild { color: #ff00aa; }'
+lwout="$(lwire_land wild)"; lwrc=$?
+[ "$lwrc" != 0 ] && has "$lwout" '界面令牌野色值硬闸未通过' && has "$lwout" 'FAC_UI_TOKEN_GATE=strict' && has "$lwout" '#ff00aa'
+ok "界面硬闸·fac land 未配 FAC_UI_TOKEN_GATE 缺省按 strict 拦野色值" $?
+mkdir -p "$uw/repo/.factory/design/home"
+printf '{"ink":"#111"}\n' > "$uw/repo/.factory/design/home/tokens.json"
+printf '正常\n空态\n加载\n出错\n超长或大数据\n移动或窄屏\n' > "$uw/repo/.factory/design/home/states.md"
+printf '<!doctype html><title>ref</title>\n' > "$uw/repo/.factory/design/home/reference.html"
+printf '2026-12-18 10:00\t home \t 定稿 \t abc1234\n' > "$uw/repo/.factory/ui.tsv"
+git -C "$uw/repo" add .factory/design .factory/ui.tsv; git -C "$uw/repo" commit -qm design; git -C "$uw/repo" push -q origin main; git -C "$uw/repo" fetch -q
+lwire_add wildwarn '.w { color: #ff00aa; }'
+lwout="$(lwire_land wildwarn FAC_UI_TOKEN_GATE=warn)"; lwrc=$?
+[ "$lwrc" != 0 ] && has "$lwout" '没有验收回执' && ! has "$lwout" '界面硬闸' && ! has "$lwout" '界面令牌野色值硬闸未通过' && has "$lwout" 'warn' && has "$lwout" '#ff00aa'
+ok "界面硬闸·fac land 传 FAC_UI_TOKEN_GATE=warn 时野色值只告警放行（过界面闸后因缺回执停）" $?
+lwout="$(lwire_land wildwarn FAC_UI=no)"; lwrc=$?
+[ "$lwrc" != 0 ] && has "$lwout" '没有验收回执' && ! has "$lwout" '界面硬闸' && ! has "$lwout" '#ff00aa' && ! has "$lwout" '设计冻结核验'
+ok "界面硬闸·fac land 配 FAC_UI=no 放行界面硬闸" $?
+lwout="$(lwire_land wildwarn FAC_UI_DESIGN=off)"; lwrc=$?
+[ "$lwrc" != 0 ] && has "$lwout" '没有验收回执' && ! has "$lwout" '界面硬闸' && ! has "$lwout" '#ff00aa' && ! has "$lwout" '设计冻结核验'
+ok "界面硬闸·fac land 配 FAC_UI_DESIGN=off 放行界面硬闸" $?
+# 设计冻结包只在主检出 $ROOT（.factory 只放本地不进 Git）：单件 fac land 用主检出那份核 freeze，不因工作树没有 .factory/design 误拦
+ul="$ug/landlocal"; rm -rf "$ul"; mkdir -p "$ul/repo" "$ul/origin.git"
+git -C "$ul/repo" init -q
+git -C "$ul/repo" config user.name t; git -C "$ul/repo" config user.email t@example.invalid
+printf '_tmp/\n.factory/\n' > "$ul/repo/.gitignore"
+git -C "$ul/repo" add .gitignore; git -C "$ul/repo" commit -qm init
+git -C "$ul/repo" branch -M main
+printf '%s\n' '正文' > "$ul/body"
+git init -q --bare "$ul/origin.git"
+git -C "$ul/repo" remote add origin "$ul/origin.git"
+git -C "$ul/repo" push -q origin main; git -C "$ul/repo" fetch -q
+mkdir -p "$ul/repo/_tmp/factory" "$ul/repo/.factory/design/home"
+date +%s > "$ul/repo/_tmp/factory/last-sweep"
+printf '# 项目规矩\n' > "$ul/repo/.factory/rules.md"
+printf 'FAC_UI_DESIGN=on\n' > "$ul/repo/.factory/config"
+printf '{"ink":"#111"}\n' > "$ul/repo/.factory/design/home/tokens.json"
+printf '正常\n空态\n加载\n出错\n超长或大数据\n移动或窄屏\n' > "$ul/repo/.factory/design/home/states.md"
+printf '<!doctype html><title>ref</title>\n' > "$ul/repo/.factory/design/home/reference.html"
+printf '2026-12-18 10:00\t home \t 定稿 \t abc1234\n' > "$ul/repo/.factory/ui.tsv"
+(cd "$ul/repo" && bash "$F" factory local --ack '自检：.factory 只放本地') >/dev/null 2>&1
+git -C "$ul/repo" worktree add -q "_tmp/wt-local" -b factory/local main
+printf '.a { color: var(--ink); }\n' > "$ul/repo/_tmp/wt-local/site.css"
+git -C "$ul/repo/_tmp/wt-local" add site.css; git -C "$ul/repo/_tmp/wt-local" commit -qm local
+lwout="$( (cd "$ul/repo" && env -u FAC_UI -u FAC_UI_TOKEN_GATE -u FAC_UI_DESIGN -u FAC_FACTORY_MISMATCH bash "$F" land "_tmp/wt-local" 标题 "$ul/body" 2>&1) )"; lwrc=$?
+[ -d "$ul/repo/.factory/design" ] && [ ! -e "$ul/repo/_tmp/wt-local/.factory/design" ] && [ "$lwrc" != 0 ] && has "$lwout" '没有验收回执' && ! has "$lwout" '设计冻结核验未通过' && ! has "$lwout" '界面硬闸'
+ok "界面硬闸·设计冻结包只在主检出 ROOT 目录、工作树无 .factory/design 时单件 fac land 用主检出核 freeze 并放行（停在缺回执）" $?
+(cd "$ul/repo" && bash "$F" factory rm) >/dev/null 2>&1 || :
+# fac accept 收尾：界面改动缺 manifest.json 必拦 VERIFIED 并输出缺项；视觉证据齐备则放行 VERIFIED
+uiwt="_tmp/wt-uia"; git worktree add -q "$uiwt" -b factory/uia main 2>/dev/null || git worktree add -q "$uiwt" factory/uia
+printf '.ui { color: #ff00aa; }\n' > "$uiwt/site.css"; git -C "$uiwt" add site.css; git -C "$uiwt" commit -qm uia
+for uj in uiacc_none uiacc_full; do mkdir -p "_tmp/factory/$uj"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$uj/brief.md"; done
+cat > "$EN/engui" <<'EUI'
+#!/usr/bin/env bash
+tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
+mkdir -p "$1/_tmp/evidence"
+{ printf 'VERIFIED\n轮次：%s\n体检：0\n' "$tok"; } > "$1/_tmp/evidence/verdict"
+if [ "${FAKE_UI_EV:-none}" = full ]; then
+  mkdir -p "$1/_tmp/evidence/shots"
+  printf 'PNG-DESKTOP' > "$1/_tmp/evidence/shots/home__normal__1440.png"
+  printf 'PNG-MOBILE' > "$1/_tmp/evidence/shots/home__normal__390.png"
+  cat > "$1/_tmp/evidence/manifest.json" <<'MAN'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+MAN
+  printf '[]\n' > "$1/_tmp/evidence/measure.json"
+fi
+echo 证据 > "$1/_tmp/evidence/1.txt"
+cp "$2" "$3/got.md"; echo 0 > "$3/rc"
+EUI
+chmod +x "$EN/engui"
+uo="$(FAC_UI=yes FAC_UI_DESIGN=on FAC_AUTHOR=engb FAKE_UI_EV=full bash "$F" accept uiacc_full engui "$uiwt" 60 2>&1)"; urc=$?
+has "$uo" '验收 uiacc_full：VERIFIED'
+[ "$urc" = 0 ] && [ "$(cut -f6 _tmp/factory/uiacc_full/accept.tsv 2>/dev/null)" = VERIFIED ]
+ok "界面硬闸·fac accept 界面改动且 manifest/双宽截图/measure.json 齐备：收尾 verify 放行 VERIFIED" $?
+uo="$(FAC_UI=yes FAC_UI_DESIGN=on FAC_AUTHOR=engb FAKE_UI_EV=none bash "$F" accept uiacc_none engui "$uiwt" 60 2>&1)"; urc=$?
+has "$uo" '界面硬闸 verify 没过' && has "$uo" '缺 manifest.json'
+[ "$urc" != 0 ] && [ "$(cut -f6 _tmp/factory/uiacc_none/accept.tsv 2>/dev/null)" = INCONCLUSIVE ]
+ok "界面硬闸·fac accept 界面改动缺 manifest.json：不再以文件存在为前提，拦住 VERIFIED 并输出缺项" $?

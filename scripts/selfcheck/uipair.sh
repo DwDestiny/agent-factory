@@ -217,3 +217,50 @@ oout="$(python3 "$H/scripts/ui/pair.py" score --key "$U/key.json" --answers "$U/
 has "$nout" '结论：留新版' && has "$oout" '结论：退回旧版'; ok "界面盲比·结论三选一：新全赢留新版、旧全赢退回旧版" $?
 bout="$(python3 "$H/scripts/ui/pair.py" score --key "$U/key.json" --answers "$U/ans-bad.jsonl" 2>&1)"; brc=$?
 [ "$brc" = 0 ] && has "$bout" '编号不认得' && has "$bout" '重复答的' && has "$bout" 'pick 写得不对' && has "$bout" '不是一行 JSON' && has "$bout" '漏答' && ! has "$bout" 'Traceback'; ok "界面盲比·漏答、重复答、编号不认得、写错的行都说清且不崩 $bout" $?
+# --out-json：写出的 pair.json 与 scripts/ui/gate.py verify --require-pair 联动（赢/平放行、输拦截、缺回执拦截）
+jnew="$U/pair-new.json"; jold="$U/pair-old.json"; jtie="$U/pair-tie.json"
+python3 "$H/scripts/ui/pair.py" score --key "$U/key.json" --answers "$U/ans-allnew.jsonl" --out-json "$jnew" > "$U/score-new.out" 2>&1; jnrc=$?
+python3 "$H/scripts/ui/pair.py" score --key "$U/key.json" --answers "$U/ans-allold.jsonl" --out-json "$jold" > "$U/score-old.out" 2>&1; jorc=$?
+python3 "$H/scripts/ui/pair.py" score --key "$U/key.json" --answers "$U/ans-alice.jsonl" "$U/ans-bob.jsonl" --out-json "$jtie" > "$U/score-tie.out" 2>&1; jtrc=$?
+jok="$(python3 - "$jnew" "$jold" "$jtie" "$U/score-new.out" "$U/score-old.out" "$U/score-tie.out" <<'PYJ'
+import json, sys
+a = json.load(open(sys.argv[1], encoding="utf-8"))
+b = json.load(open(sys.argv[2], encoding="utf-8"))
+c = json.load(open(sys.argv[3], encoding="utf-8"))
+need = {"conclusion", "winner", "new", "tie", "old", "agree", "comparable", "per_screen"}
+assert need <= set(a) and need <= set(b) and need <= set(c), "缺字段"
+assert a["conclusion"] == "留新版" and a["winner"] == "new" and a["new"] > a["old"], a
+assert b["conclusion"] == "退回旧版" and b["winner"] == "old" and b["old"] > b["new"], b
+assert c["conclusion"] == "分不出" and c["winner"] == "tie" and c["new"] == c["old"], c
+assert a["agree"] == 2 and a["comparable"] == 2 and c["agree"] == 3 and c["comparable"] == 4, (a, c)
+assert isinstance(a["per_screen"], list) and len(a["per_screen"]) == 2, a["per_screen"]
+for row in a["per_screen"]:
+    assert {"page", "state", "width", "new", "tie", "old"} <= set(row), row
+assert "结论：留新版" in open(sys.argv[4], encoding="utf-8").read()
+assert "结论：退回旧版" in open(sys.argv[5], encoding="utf-8").read()
+assert "结论：分不出" in open(sys.argv[6], encoding="utf-8").read()
+print("outjson_ok=1")
+PYJ
+)"; has "$jok" 'outjson_ok=1' && [ "$jnrc$jorc$jtrc" = 000 ]; ok "界面盲比·--out-json 写出与 gate verify 兼容的 pair.json 回执（赢/平/输三种结论、per_screen、原终端输出不变）$jok" $?
+# --out-json 父目录建不了（父路径是文件）时不得抛 UnboundLocalError/Traceback，干净报错退 2；文案“回执”不再写“收执”
+printf 'blocker\n' > "$U/outjson-blocker"
+bj="$(python3 "$H/scripts/ui/pair.py" score --key "$U/key.json" --answers "$U/ans-allnew.jsonl" --out-json "$U/outjson-blocker/pair.json" 2>&1)"; bjrc=$?
+[ "$bjrc" = 2 ] && has "$bj" '回执 JSON 写不了' && ! has "$bj" 'Traceback' && ! has "$bj" 'UnboundLocalError' && ! has "$bj" '收执'
+ok "界面盲比·--out-json 父目录建不了（父路径是文件）：干净报错退 2、不抛 Traceback，文案为回执 $bj" $?
+uigroot="$U/uigroot"; mkdir -p "$uigroot/.factory" "$uigroot/ev/shots"
+printf 'PNG-DESKTOP' > "$uigroot/ev/shots/home__normal__1440.png"
+printf 'PNG-MOBILE' > "$uigroot/ev/shots/home__normal__390.png"
+python3 - "$uigroot/ev/manifest.json" <<'PYMAN'
+import json, sys
+json.dump([{"file": "shots/home__normal__1440.png", "page": "home", "state": "normal", "width": 1440},
+           {"file": "shots/home__normal__390.png", "page": "home", "state": "normal", "width": 390}],
+          open(sys.argv[1], "w", encoding="utf-8"))
+PYMAN
+printf '[]\n' > "$uigroot/ev/measure.json"
+cp "$jnew" "$uigroot/ev/pair.json"; vwin="$(python3 "$H/scripts/ui/gate.py" verify "$uigroot/ev" --root "$uigroot" --require-pair 2>&1)"; vwinrc=$?
+cp "$jtie" "$uigroot/ev/pair.json"; vtie="$(python3 "$H/scripts/ui/gate.py" verify "$uigroot/ev" --root "$uigroot" --require-pair 2>&1)"; vtierc=$?
+cp "$jold" "$uigroot/ev/pair.json"; vlose="$(python3 "$H/scripts/ui/gate.py" verify "$uigroot/ev" --root "$uigroot" --require-pair 2>&1)"; vloserc=$?
+rm -f "$uigroot/ev/pair.json"
+vmiss="$(python3 "$H/scripts/ui/gate.py" verify "$uigroot/ev" --root "$uigroot" --require-pair 2>&1)"; vmissrc=$?
+[ "$vwinrc" = 0 ] && has "$vwin" '盲比回执为赢' && [ "$vtierc" = 0 ] && has "$vtie" '盲比回执为平' && [ "$vloserc" = 2 ] && has "$vlose" '结论为输' && [ "$vmissrc" = 2 ] && has "$vmiss" 'pair.json'
+ok "界面盲比·pair.json 与 gate verify --require-pair 联动：留新版/分不出放行，退回旧版和缺回执拦下 $vwin | $vtie | $vlose | $vmiss" $?
