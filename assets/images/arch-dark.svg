@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="476" viewBox="0 0 1200 476" role="img" aria-labelledby="ar-dark-title ar-dark-desc">
+  <title id="ar-dark-title">Agent Factory 6-Station Architecture</title>
+  <desc id="ar-dark-desc">Six connected mechanical stations from Plan and Split Hard-Gate to Dispatch Pool, Parallel Worktree Arms, Cross-Model QA Gantry with Red Rework Return Rail, Incremental CI Laser, and Batch Ship plus Patrol.</desc>
+  <defs>
+    <marker id="ar-dark-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#E6EDF3"/>
+    </marker>
+    <marker id="ar-dark-arr-m" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1.2 L7,4 L0,6.8 Z" fill="#8B949E"/>
+    </marker>
+    <marker id="ar-dark-arr-o" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#FF6B35"/>
+    </marker>
+    <marker id="ar-dark-arr-g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#10B981"/>
+    </marker>
+    <marker id="ar-dark-arr-r" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#F87171"/>
+    </marker>
+    <pattern id="ar-dark-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#252D3B" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="1200" height="476" rx="18" fill="#0D1117"/>
+  <rect x="14" y="14" width="1172" height="448" rx="12" fill="none" stroke="#E6EDF3" stroke-width="1.5"/>
+  <line x1="14" y1="56" x2="1186" y2="56" stroke="#2D3542" stroke-width="1"/>
+  <text x="38" y="40" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="700" letter-spacing="1" fill="#E6EDF3">ARCHITECTURE SCHEMATIC  ·  6-STATION PIPELINE</text>
+  <text x="1164" y="40" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" fill="#8B949E">1 DAEMON / MACHINE  ·  ZERO PROSE GATES</text>
+
+  <!-- Connectors Row 1 -->
+  <line x1="388" y1="160" x2="424" y2="160" stroke="#FF6B35" stroke-width="2.2" marker-end="url(#ar-dark-arr-o)"/>
+  <line x1="766" y1="160" x2="802" y2="160" stroke="#FF6B35" stroke-width="2.2" marker-end="url(#ar-dark-arr-o)"/>
+  <!-- Serpentine Conduit from 03 down to 04 -->
+  <path d="M976,234 L976,256 L220,256 L220,272" fill="none" stroke="#E6EDF3" stroke-width="1.8" marker-end="url(#ar-dark-arr)"/>
+  <!-- Connectors Row 2 -->
+  <line x1="388" y1="352" x2="424" y2="352" stroke="#10B981" stroke-width="2.2" marker-end="url(#ar-dark-arr-g)"/>
+  <line x1="766" y1="352" x2="802" y2="352" stroke="#10B981" stroke-width="2.2" marker-end="url(#ar-dark-arr-g)"/>
+
+  <!-- Rework Return Rail (04 QA Gantry -> around right margin -> 03 Parallel Arms) -->
+  <path d="M220,426 L220,446 L1164,446 L1164,160 L1148,160" fill="none" stroke="#F87171" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#ar-dark-arr-r)"/>
+  <rect x="466" y="434" width="298" height="22" rx="4" fill="#2B1418" stroke="#F87171" stroke-width="1"/>
+  <text x="615" y="449" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="700" fill="#F87171">QA / CI FAIL → AUTO REWORK RAIL</text>
+
+  <g transform="translate(52, 86)">
+    <rect x="0" y="0" width="336" height="148" rx="12" fill="#141922" stroke="#E6EDF3" stroke-width="1.6"/>
+    <rect x="14" y="14" width="44" height="28" rx="6" fill="#2A1812" stroke="#FF6B35" stroke-width="1.4"/>
+    <text x="36" y="33" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="700" fill="#FF6B35">01</text>
+    <text x="70" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#E6EDF3">PLAN &amp; GATE</text>
+    <line x1="14" y1="54" x2="322" y2="54" stroke="#2D3542" stroke-width="1"/>
+    <text x="16" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="600" fill="#FF6B35">fac start · fac add</text>
+    <text x="16" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#E6EDF3">600-line &amp; 10-scope</text>
+    <text x="16" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#8B949E">hard split gate</text>
+  </g>
+  <g transform="translate(430, 86)">
+    <rect x="0" y="0" width="336" height="148" rx="12" fill="#141922" stroke="#E6EDF3" stroke-width="1.6"/>
+    <rect x="14" y="14" width="44" height="28" rx="6" fill="#1A212D" stroke="#E6EDF3" stroke-width="1.4"/>
+    <text x="36" y="33" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="700" fill="#E6EDF3">02</text>
+    <text x="70" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#E6EDF3">DISPATCH POOL</text>
+    <line x1="14" y1="54" x2="322" y2="54" stroke="#2D3542" stroke-width="1"/>
+    <text x="16" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="600" fill="#E6EDF3">fac dispatch</text>
+    <text x="16" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#E6EDF3">Single daemon · multi-host</text>
+    <text x="16" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#8B949E">health-scored queue</text>
+  </g>
+  <g transform="translate(808, 86)">
+    <rect x="0" y="0" width="336" height="148" rx="12" fill="#141922" stroke="#E6EDF3" stroke-width="1.6"/>
+    <rect x="14" y="14" width="44" height="28" rx="6" fill="#2A1812" stroke="#FF6B35" stroke-width="1.4"/>
+    <text x="36" y="33" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="700" fill="#FF6B35">03</text>
+    <text x="70" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#E6EDF3">PARALLEL ARMS</text>
+    <line x1="14" y1="54" x2="322" y2="54" stroke="#2D3542" stroke-width="1"/>
+    <text x="16" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="600" fill="#FF6B35">git worktrees</text>
+    <text x="16" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#E6EDF3">3–6× disjoint slices</text>
+    <text x="16" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#8B949E">+ UI token freeze</text>
+  </g>
+  <g transform="translate(52, 278)">
+    <rect x="0" y="0" width="336" height="148" rx="12" fill="#141922" stroke="#E6EDF3" stroke-width="1.6"/>
+    <rect x="14" y="14" width="44" height="28" rx="6" fill="#0D261F" stroke="#10B981" stroke-width="1.4"/>
+    <text x="36" y="33" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="700" fill="#10B981">04</text>
+    <text x="70" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#E6EDF3">QA GANTRY</text>
+    <line x1="14" y1="54" x2="322" y2="54" stroke="#2D3542" stroke-width="1"/>
+    <text x="16" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="600" fill="#10B981">review · accept</text>
+    <text x="16" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#E6EDF3">Different model family</text>
+    <text x="16" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#8B949E">+ 4D fac fulltest</text>
+  </g>
+  <g transform="translate(430, 278)">
+    <rect x="0" y="0" width="336" height="148" rx="12" fill="#141922" stroke="#E6EDF3" stroke-width="1.6"/>
+    <rect x="14" y="14" width="44" height="28" rx="6" fill="#1A212D" stroke="#E6EDF3" stroke-width="1.4"/>
+    <text x="36" y="33" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="700" fill="#E6EDF3">05</text>
+    <text x="70" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#E6EDF3">INCR CI LASER</text>
+    <line x1="14" y1="54" x2="322" y2="54" stroke="#2D3542" stroke-width="1"/>
+    <text x="16" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="600" fill="#E6EDF3">.factory/impact.json</text>
+    <text x="16" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#E6EDF3">Targeted shards + auto</text>
+    <text x="16" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#8B949E">1× flake rerun</text>
+  </g>
+  <g transform="translate(808, 278)">
+    <rect x="0" y="0" width="336" height="148" rx="12" fill="#141922" stroke="#E6EDF3" stroke-width="1.6"/>
+    <rect x="14" y="14" width="44" height="28" rx="6" fill="#0D261F" stroke="#10B981" stroke-width="1.4"/>
+    <text x="36" y="33" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="700" fill="#10B981">06</text>
+    <text x="70" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#E6EDF3">SHIP &amp; PATROL</text>
+    <line x1="14" y1="54" x2="322" y2="54" stroke="#2D3542" stroke-width="1"/>
+    <text x="16" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="15" font-weight="600" fill="#10B981">fac land --batch</text>
+    <text x="16" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#E6EDF3">5-tier fac board · patrol</text>
+    <text x="16" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" fill="#8B949E">+ fac adopt sync</text>
+  </g>
+</svg>
