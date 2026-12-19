@@ -279,6 +279,35 @@ def field_value(text, name):
     return None
 
 
+TOKEN_MARK_RE = re.compile(r"^[ \t*#`]+|[ \t*#`]+$")
+
+
+def token_line(line):
+    """#78 宽松轮次令牌：去掉首尾空白与 Markdown 的 * / # / 反引号。"""
+    return TOKEN_MARK_RE.sub("", line)
+
+
+def verdict_token(text, round_tok):
+    """verdict 里的轮次令牌：有“轮次：<令牌>”字段按字段认；字段空/没有时，单独一整行精确等于本轮令牌也认。"""
+    if not round_tok:
+        return False
+    field = (field_value(text, "轮次") or "").strip()
+    if field:
+        return field == round_tok
+    return any(token_line(line) == round_tok for line in text.splitlines())
+
+
+def seen_token(text):
+    field = (field_value(text, "轮次") or "").strip()
+    if field:
+        return field
+    for line in text.splitlines():
+        s = token_line(line)
+        if re.match(r"^r[0-9]+-\S+$", s):
+            return s
+    return ""
+
+
 def parse_dims(text):
     """返回 {维度: '过'|'不过'|'缺'|'无效'} 和对应的说明。"""
     out = {d: "缺" for d in DIMS}
@@ -408,7 +437,8 @@ def check_verdict(ev, round_tok, explicit_account="", fallback_account="", requi
     tok = field_value(text, "轮次")
     ck = field_value(text, "体检")
     account = check_account(explicit_account, field_value(text, "测试账户"), fallback_account)
-    token_ok = bool(round_tok) and tok == round_tok
+    token_ok = verdict_token(text, round_tok)
+    shown_tok = seen_token(text)
     check_ok = (ck == "0")
     missing = [d for d in DIMS if dims[d] in ("缺", "无效")]
     failed = [d for d in DIMS if dims[d] == "不过"]
@@ -416,7 +446,7 @@ def check_verdict(ev, round_tok, explicit_account="", fallback_account="", requi
     if first not in VERDICTS:
         reasons.append("verdict 第一行不是 VERIFIED/NOT_VERIFIED/INCONCLUSIVE 之一（读到：%s）" % (first or "空"))
     if not token_ok:
-        reasons.append("verdict 轮次不对：这一轮令牌是 %s，这份写的是 %s" % (round_tok or "（没给）", tok or "没写"))
+        reasons.append("verdict 轮次不对：这一轮令牌是 %s，这份写的是 %s" % (round_tok or "（没给）", shown_tok or "没写"))
     if not check_ok:
         reasons.append("体检不是 0：%s" % (ck if ck is not None else "没写体检："))
     if ev_n < 1:

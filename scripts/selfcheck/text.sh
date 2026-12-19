@@ -104,6 +104,14 @@ tdoc="$(mktemp -d)"; printf '%s\n' '跑 `fac nosuchcmd` 要抓出来' '看 scrip
 tgot="$(fac_doc_cmds "$tdoc" | tr '\n' ' ')"; tmiss=""; for c in $(fac_doc_cmds "$tdoc"); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || [ "$c" = help ] || tmiss+="$c "; done
 rm -rf "$tdoc"
 [ "$tgot" = "fulltest nosuchcmd nosuchtwo status " ] && [ "$tmiss" = "nosuchcmd nosuchtwo " ]; ok "fac 命令检查正反校验：路径里 scripts/fac 函数名不算，独立写的 fac nosuchcmd / nosuchtwo 照抓（命中：${tgot}；不存在：${tmiss}）" $?
+# 文里写的 fac ui <子命令>（新37）：二级子命令也在 scripts/ui/ 下有同名入口（.py 或 .mjs），measure.js 这种别的后缀不算；含 .factory/plan/ 与 .factory/versions.md
+fac_ui_doc_cmds() { grep -rhoE '(^|[^/[:alnum:]_-])fac ui [A-Za-z0-9_-]+' "$1" --include=*.md --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump | awk '{print $NF}' | sort -u; }
+miss=""; for c in $(fac_ui_doc_cmds "$H"); do [ -f "$H/scripts/ui/$c.py" ] || [ -f "$H/scripts/ui/$c.mjs" ] || miss+="$c "; done
+[ -z "$miss" ]; ok "文里写的 fac ui 二级子命令都在 scripts/ui/<子命令>.py 或 .mjs $miss" $?
+tu="$(mktemp -d)"; printf '%s\n' '正常写 `fac ui shots` 和 `fac ui gate`' '插回的 `fac ui measure` 要抓出来' '没有的 `fac ui nosuchui` 也抓' '看 scripts/fac ui bogus 和 ./fac ui bogus 不算' '占位写 `fac ui <子命令>` 不算' > "$tu/t.md"
+tugot="$(fac_ui_doc_cmds "$tu" | tr '\n' ' ')"; tumiss=""; for c in $(fac_ui_doc_cmds "$tu"); do [ -f "$H/scripts/ui/$c.py" ] || [ -f "$H/scripts/ui/$c.mjs" ] || tumiss+="$c "; done
+rm -rf "$tu"
+[ "$tugot" = "gate measure nosuchui shots " ] && [ "$tumiss" = "measure nosuchui " ]; ok "fac ui 二级子命令检查正反校验：shots/gate 有入口；插回 fac ui measure 和虚构 nosuchui 照抓（命中：${tugot}；不存在：${tumiss}）" $?
 # 自检开头先把外面带进来的 FAC_ 变量全清掉：派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着会误红（负向核对：拿掉那行 unset，这条红）
 sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自检开头把 FAC_ 开头的变量全清掉，外面带来的绕闸变量不让自检误红" $?
 

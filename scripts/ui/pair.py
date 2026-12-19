@@ -680,10 +680,53 @@ def cmd_score(args):
 
     if global_new > global_old:
         conclusion = "留新版"
+        winner = "new"
     elif global_old > global_new:
         conclusion = "退回旧版"
+        winner = "old"
     else:
         conclusion = "分不出"
+        winner = "tie"
+    if args.out_json:
+        receipt = {
+            "conclusion": conclusion,
+            "winner": winner,
+            "new": global_new,
+            "tie": global_tie,
+            "old": global_old,
+            "agree": agree,
+            "comparable": comparable,
+            "per_screen": [
+                {
+                    "page": str(g.get("page", "")),
+                    "state": str(g.get("state", "")),
+                    "width": str(g.get("width", "")),
+                    "new": s_new,
+                    "tie": s_tie,
+                    "old": s_old,
+                }
+                for g, s_new, s_tie, s_old in per_screen
+            ],
+        }
+        out_path = os.path.abspath(args.out_json)
+        parent = os.path.dirname(out_path)
+        tmp_path = ""
+        try:
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp_path = out_path + ".tmp.%d" % os.getpid()
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(receipt, f, ensure_ascii=False, indent=2, sort_keys=True)
+                f.write("\n")
+            os.replace(tmp_path, out_path)
+        except OSError as e:
+            try:
+                if tmp_path and os.path.isfile(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+            print("pair：回执 JSON 写不了：%s（%s）" % (out_path, e), file=sys.stderr)
+            return 2
     print("每屏结果（新赢 / 平 / 旧赢，多家合起来，加权）：")
     for g, s_new, s_tie, s_old in per_screen:
         label = screen_label((str(g.get("page", "")), str(g.get("state", "")),
@@ -755,6 +798,7 @@ def main(argv=None):
     sc = sub.add_parser("score", help="计分")
     sc.add_argument("--key", required=True)
     sc.add_argument("--answers", nargs="+", required=True)
+    sc.add_argument("--out-json", metavar="<路径>", help="另写一份 fac ui gate verify 能核验的 pair.json 回执")
     sc.set_defaults(fn=cmd_score)
     args = ap.parse_args(argv)
     return args.fn(args)
