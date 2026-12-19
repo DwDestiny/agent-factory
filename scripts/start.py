@@ -20,6 +20,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import placing  # noqa: E402   # scripts/placing.py：边界闸——从文件读数、删和拷回各走一个入口
+try:
+    import issue_report  # noqa: E402   # scripts/issue_report.py：工厂自身 Bug 授权档位、首次向导与上报草稿
+except ImportError:  # 旧副本只拷了部分脚本时降级：不影响开工主流程
+    issue_report = None
 
 SKILL = os.path.dirname(HERE)
 GATE_EXIT = 78
@@ -1485,6 +1489,33 @@ def gate_job(root, job, brief_text="", role="", source="pump", user_quote=""):
     return False, msg, warn
 
 
+def auto_issue_mode():
+    return issue_report.get_mode() if issue_report is not None else "ask"
+
+
+def ask_auto_issue_mode():
+    """首次启动三选一授权（只在交互终端且未设 FAC_NONINTERACTIVE=1 时调用）。"""
+    out = sys.stdout
+    print("首次启动：工厂自身 Bug 上报授权（只问这一次）", file=out)
+    print("  1. ask  （推荐默认：生成脱敏草稿，经你确认后一键提 Issue）", file=out)
+    print("  2. auto （通过四道安全脱敏闸门后自动向 DwDestiny/agent-factory 提交 Issue）", file=out)
+    print("  3. off  （仅留本地草稿，不对外上报）", file=out)
+    while True:
+        print("请选择 [1/2/3，直接回车默认 ask]：", end="", file=out, flush=True)
+        try:
+            raw = sys.stdin.readline()
+        except (OSError, KeyboardInterrupt):
+            raw = ""
+        choice = (raw or "").strip().lower()
+        if choice in ("", "1", "ask"):
+            return "ask"
+        if choice in ("2", "auto"):
+            return "auto"
+        if choice in ("3", "off"):
+            return "off"
+        print("没听懂：%s；写 1/2/3（或 ask/auto/off），直接回车默认 ask" % choice, file=out)
+
+
 def main(argv):
     root = os.path.abspath(os.getcwd())
     args = list(argv)
@@ -1532,11 +1563,12 @@ def main(argv):
             return 2
         print("已记：开工流程按用户原话放行（%s）。记在 _tmp/factory/bypass.tsv" % why)
         return 0
-    # 正常 fac start：解析 --json / --小活 / --user / --ack / --tier
+    # 正常 fac start：解析 --json / --小活 / --user / --ack / --tier / --auto-issue
     as_json = False
     small = False
     tier = None
     uq = ""
+    auto_issue = None
     a = list(args)
     i = 0
     while i < len(a):
@@ -1551,12 +1583,42 @@ def main(argv):
             uq = a[i + 1]; i += 2
         elif x.startswith("--user=") or x.startswith("--ack="):
             uq = x.split("=", 1)[1]; i += 1
+        elif x == "--auto-issue" and i + 1 < len(a):
+            auto_issue = a[i + 1]; i += 2
+        elif x.startswith("--auto-issue="):
+            auto_issue = x.split("=", 1)[1]; i += 1
         elif x in ("-h", "--help"):
-            print("用法：fac start [--json] [--小活] [--user <用户原话>]")
+            print("用法：fac start [--json] [--小活] [--user <用户原话>] [--auto-issue ask|auto|off]")
             return 0
         else:
-            print("不认识的参数：%s。用法：fac start [--json] [--小活] [--user <用户原话>]" % x, file=sys.stderr)
+            print("不认识的参数：%s。用法：fac start [--json] [--小活] [--user <用户原话>] [--auto-issue ask|auto|off]" % x, file=sys.stderr)
             return 2
+    if auto_issue is not None and auto_issue not in ("ask", "auto", "off"):
+        print("--auto-issue 只能是 ask、auto 或 off（收到：%s）" % auto_issue, file=sys.stderr)
+        return 2
+    if issue_report is not None:
+        if auto_issue is not None:
+            try:
+                issue_report.set_mode(auto_issue)
+            except ValueError as e:
+                print(str(e), file=sys.stderr)
+                return 2
+            if not as_json:
+                print("已记录：自动上报工厂 Bug 的授权档位 %s（写入本机配置）" % auto_issue)
+        elif not as_json and not issue_report.is_mode_configured():
+            bad_mode = ""
+            if hasattr(issue_report, "invalid_mode_value"):
+                bad_mode = issue_report.invalid_mode_value() or ""
+            if bad_mode and not as_json:
+                print("提示：自动上报工厂 Bug 的档位值 %s 不是合法值（只能是 ask、auto、off），按未配置处理" % bad_mode)
+            if sys.stdin.isatty() and os.environ.get("FAC_NONINTERACTIVE") != "1":
+                choice = ask_auto_issue_mode()
+                issue_report.set_mode(choice)
+                print("已记录：自动上报工厂 Bug 的授权档位 %s（写入本机配置）" % choice)
+                print("提示：可用 --auto-issue ask|auto|off 修改")
+            else:
+                issue_report.set_mode("ask")
+                print("提示：自动上报工厂 Bug 默认 ask（非交互模式）；可用 --auto-issue ask|auto|off 修改")
     if uq:
         ok, why = record_user(root, uq)
         if not ok:
@@ -1565,6 +1627,7 @@ def main(argv):
         print("已记：开工流程按用户原话放行（%s）。记在 _tmp/factory/bypass.tsv" % why)
         data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=False, save=False)
         if as_json:
+            data["auto_issue_mode"] = auto_issue_mode()
             print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
         else:
             print("开工流程按用户原话放行；还没补的步骤：%s" % (
@@ -1585,6 +1648,7 @@ def main(argv):
     if urgent and first_fail:
         append_bypass(root, "开工", "开工", "急：" + os.environ["FAC_URGENT"].strip())
     if as_json:
+        data["auto_issue_mode"] = auto_issue_mode()
         print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
     else:
         if not first_fail:
