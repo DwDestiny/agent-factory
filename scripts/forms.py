@@ -31,6 +31,8 @@ FID_RE = re.compile(r"^F[1-9][0-9]*$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 CRITERION_RE = re.compile(r"^(?:- )?A([1-9][0-9]*) \[(测试|接口|界面|实机|人看)\] +(.+?) +→ +(.+?) *$")
 CRITERION_LIKE_RE = re.compile(r"^(?:-\s*)?A([1-9][0-9]*)(?=$|[\s\[（(：:])")
+CRITERIA_SECTION_RE = re.compile(r"^##\s+(?:(?:完成[/／]?验收|完成|验收)\s*)?判据(?:$|[（(\s：:])")
+FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
 ROLE_STEP = {"作者": "build", "审查": "review", "设计": "review", "验收": "accept", "调研": "walk", "走查": "walk", "CI": "ci", "ci": "ci"}
 STATE_NAME = "form-state.json"
 RESULT_NAME = "result.json"
@@ -88,10 +90,24 @@ def parse_criteria_file(path):
 
 
 def criteria_parse_errors(text):
-    """任务书里长得像判据行（行首 A<数字>，带不带 - 前缀都算）却解析不出有效判据的行（验法不在五类、缺箭头等）。
-    识别口径与 parse_criteria_text 同一套：行首 A<数字> 认，节标题（## 判据 / ## 完成判据 / ## 验收判据）和有节标题、无节标题都一样。"""
+    """任务书判据节（## 判据 / ## 完成判据 / ## 验收判据 / ## 完成/验收判据，直到下一个 ^## 标题为止，
+    跳过围栏代码块）里长得像判据行（行首 A<数字>，带不带 - 前缀都算）却解析不出有效判据的行。
+    节外的正文、作者报告和 stdout 摘录（哪怕以 A1 开头）不报判据解析错误。"""
     errs = []
-    for lineno, line in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 1):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    in_section = False
+    fence = False
+    for lineno, line in enumerate(lines, 1):
+        if FENCE_RE.match(line):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if re.match(r"^##\s", line):
+            in_section = bool(CRITERIA_SECTION_RE.match(line))
+            continue
+        if not in_section:
+            continue
         m = CRITERION_LIKE_RE.match(line)
         if not m or CRITERION_RE.match(line):
             continue
