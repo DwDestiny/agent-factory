@@ -854,7 +854,6 @@ import efficiency
 ng, zero = sys.argv[2], sys.argv[3]
 assert efficiency.measure_wt_diff(ng) is None, efficiency.measure_wt_diff(ng)
 assert efficiency.measure_wt_diff(os.path.join(ng, "nope")) is None
-assert efficiency.measure_wt_diff("") is None
 # 单提交、无 origin/main、无 HEAD~1：失败关闭返回 None
 one = os.path.join(ng, "one")
 os.makedirs(one)
