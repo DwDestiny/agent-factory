@@ -456,15 +456,22 @@ def refresh_engine(engine, now=None, force=False):
     return read_quota(engine, now)
 
 
+def _split_engine_names(raw):
+    out = []
+    for x in (raw or "").replace(",", " ").split():
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
 def list_engines():
-    """和 fac 的 engines() 同一份候选。FAC_ENGINES 定了（哪怕是空的）就只按它来，空就是一家都没装。"""
+    """和 fac 的 engines() 同一份候选。FAC_ENGINES 定了（哪怕是空的）就只按它来，空就是一家都没装；
+    环境变量没设时回退读本机 config（$FAC_HOME/config 的 FAC_ENGINES，非空才按它来）。"""
     if "FAC_ENGINES" in os.environ:
-        forced = (os.environ.get("FAC_ENGINES") or "").replace(",", " ").split()
-        out = []
-        for x in forced:
-            if x and x not in out:
-                out.append(x)
-        return out
+        return _split_engine_names(os.environ.get("FAC_ENGINES") or "")
+    forced_cfg = _cfg("FAC_ENGINES")
+    if forced_cfg:
+        return _split_engine_names(forced_cfg)
     names = []
     for d, need_cmd in ((os.path.join(fac_home(), "engines"), False), (os.path.join(HERE, "engines"), True)):
         try:

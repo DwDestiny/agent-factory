@@ -636,3 +636,135 @@ ok "E1 并行冲突预警⑦·地盘重叠且未写依赖入队打【并行冲�
 rm -rf .factory/queue/e1* _tmp/factory/e1* _tmp/factory/bypass.tsv
 
 clnflow
+
+# f24. 项目 .factory/config 里的 FAC_SPLIT_GATE=off 与 FAC_SPLIT_MAX_LINES=80 通过 places.PROJECT_KEYS 导出生效：
+#      FAC_SPLIT_GATE=off 时缺 地盘/预估 的作者任务书也能入队；FAC_SPLIT_MAX_LINES=80 时 120 行被拦、60 行放行
+#      （负向核对：把两个键从 PROJECT_KEYS 拿掉，fac 不导出，gateoff 被拒 2、cfgmax 按默认 600 放行，a/b 红）
+orig_cfg="$(cat .factory/config)"
+printf 'FAC_UI=no\nFAC_SPLIT_GATE=off\n' > .factory/config; commit_factory
+e1b f24off <<'B'
+角色：作者
+引擎：enga 自检
+资源：cpu=0.5 mem=1
+
+# 项目配置关闸
+B
+o1="$(bash "$F" add f24off 2>&1)"; r1=$?
+[ "$r1" = 0 ] && [ -f .factory/queue/f24off/brief.md ] && ! has "$o1" '机器级的键'; a=$?
+rm -rf .factory/queue/f24off
+printf 'FAC_UI=no\nFAC_SPLIT_MAX_LINES=80\n' > .factory/config; commit_factory
+e1b f24over <<'B'
+角色：作者
+引擎：enga 自检
+资源：cpu=0.5 mem=1
+地盘：f24/over/**
+预估：25 分 120 行
+
+# 超配置线
+B
+o2="$(bash "$F" add f24over 2>&1)"; r2=$?
+has "$o2" '120 行超过上限 80 行' && has "$o2" 'FAC_SPLIT_MAX_LINES' && [ "$r2" = 2 ] && [ ! -e .factory/queue/f24over ]; b=$?
+e1b f24ok <<'B'
+角色：作者
+引擎：enga 自检
+资源：cpu=0.5 mem=1
+地盘：f24/ok/**
+预估：25 分 60 行
+
+# 配置线内
+B
+o3="$(bash "$F" add f24ok 2>&1)"; r3=$?
+[ "$r3" = 0 ] && [ -f .factory/queue/f24ok/brief.md ]; c=$?
+rm -rf .factory/queue/f24ok
+printf '%s\n' "$orig_cfg" > .factory/config; commit_factory
+rm -rf _tmp/factory/f24off _tmp/factory/f24over _tmp/factory/f24ok
+[ "$a$b$c" = 000 ]; r=$?
+[ $r = 0 ] || { echo "--f24 a=$a b=$b c=$c--"; printf '%s\n' "$o1" "$o2" "$o3" | cut -c1-400; }
+ok "项目 .factory/config 的 FAC_SPLIT_GATE=off 与 FAC_SPLIT_MAX_LINES=80 经 PROJECT_KEYS 生效（关闸放行缺地盘、80 行拦 120 行放 60 行） $a$b$c" $r
+
+# f25. places.PROJECT_KEYS 归属 FAC_BATCH_FLAKE_RERUN/FAC_BATCH_FLAKE_MAX，项目配置能导出；
+#      flow.split_exempt_reason 复用 start.SELF_JOBS（改 start.SELF_JOBS 立即生效），start.py 缺失才回退原元组
+#      （负向核对：flow 自己写死元组，改 start.SELF_JOBS 不生效，c 红）
+f25="$(python3 - "$H" "$T" <<'PYF25' 2>&1
+import os, subprocess, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import places, flow, start
+for k in ("FAC_BATCH_FLAKE_RERUN", "FAC_BATCH_FLAKE_MAX"):
+    assert k in places.PROJECT_KEYS, k
+    assert places.key_class(k) == "project" and places.project_key(k) is True, (k, places.key_class(k))
+root = tempfile.mkdtemp(dir=T)
+os.makedirs(os.path.join(root, ".factory"))
+open(os.path.join(root, ".factory", "config"), "w", encoding="utf-8").write(
+    "FAC_BATCH_FLAKE_RERUN=0\nFAC_BATCH_FLAKE_MAX=1\nFAC_SPLIT_GATE=off\nFAC_SPLIT_MAX_LINES=80\n")
+keys = ("FAC_BATCH_FLAKE_RERUN", "FAC_BATCH_FLAKE_MAX", "FAC_SPLIT_GATE", "FAC_SPLIT_MAX_LINES")
+saved = {k: os.environ.pop(k, None) for k in keys}
+old_home = os.environ.get("FAC_HOME")
+os.environ["FAC_HOME"] = tempfile.mkdtemp(dir=T)
+try:
+    places.load_env_config(root)
+    assert os.environ.get("FAC_BATCH_FLAKE_RERUN") == "0", os.environ.get("FAC_BATCH_FLAKE_RERUN")
+    assert os.environ.get("FAC_BATCH_FLAKE_MAX") == "1", os.environ.get("FAC_BATCH_FLAKE_MAX")
+    assert os.environ.get("FAC_SPLIT_GATE") == "off", os.environ.get("FAC_SPLIT_GATE")
+    assert os.environ.get("FAC_SPLIT_MAX_LINES") == "80", os.environ.get("FAC_SPLIT_MAX_LINES")
+finally:
+    for k, v in saved.items():
+        if v is None: os.environ.pop(k, None)
+        else: os.environ[k] = v
+    if old_home is None: os.environ.pop("FAC_HOME", None)
+    else: os.environ["FAC_HOME"] = old_home
+orig = start.SELF_JOBS
+try:
+    start.SELF_JOBS = tuple(orig) + ("f25-custom-self",)
+    why = flow.split_exempt_reason(root, "f25-custom-self", {"role": "作者"}, env={})
+    assert why == "开工自用", why
+finally:
+    start.SELF_JOBS = orig
+assert flow.split_exempt_reason(root, "verifier", {"role": "作者"}, env={}) == "开工自用"
+assert flow.split_exempt_reason(root, "f25-custom-self", {"role": "作者"}, env={}) == ""
+code = ("import sys\n"
+        "sys.path.insert(0, %r)\n"
+        "sys.modules['start'] = None\n"
+        "import flow\n"
+        "assert flow.split_exempt_reason(%r, 'verifier', {'role': '作者'}, env={}) == '开工自用'\n"
+        "print('F25FALLBACKOK')\n") % (os.path.join(H, "scripts"), root)
+p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+assert p.returncode == 0 and "F25FALLBACKOK" in p.stdout, (p.returncode, p.stdout, p.stderr)
+print("F25OK")
+PYF25
+)"
+has "$f25" F25OK; a=$?
+[ "$a" = 0 ] || { echo "--f25--"; printf '%s\n' "$f25" | tail -15; }
+ok "PROJECT_KEYS 归属 FAC_BATCH_FLAKE_RERUN/FAC_BATCH_FLAKE_MAX 且项目配置导出；flow.split_exempt_reason 复用 start.SELF_JOBS（改名单立即生效，start 缺失回退原元组） $a" "$a"
+
+# f26. quota.list_engines() 环境变量没设 FAC_ENGINES 时回退读 $FAC_HOME/config 的 FAC_ENGINES（按逗号/空格拆、去重）；
+#      环境变量显式设空串仍返回 []（不读 config）；显式非空环境变量盖过 config（负向核对：去掉 config 回退，a 红）
+f26h="$T/qlhome"; rm -rf "$f26h"; mkdir -p "$f26h"
+printf 'FAC_ENGINES=enga, engb enga\n' > "$f26h/config"
+ql1="$(env -u FAC_ENGINES FAC_HOME="$f26h" python3 - "$H" <<'PYQ'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import quota
+print(" ".join(quota.list_engines()))
+PYQ
+)"
+[ "$ql1" = "enga engb" ]; a=$?
+ql2="$(env -u FAC_ENGINES FAC_HOME="$f26h" FAC_ENGINES="" python3 - "$H" <<'PYQ'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import quota
+print(len(quota.list_engines()))
+PYQ
+)"
+[ "$ql2" = 0 ]; b=$?
+ql3="$(env FAC_HOME="$f26h" FAC_ENGINES="onlyone" python3 - "$H" <<'PYQ'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import quota
+print(" ".join(quota.list_engines()))
+PYQ
+)"
+[ "$ql3" = "onlyone" ]; c=$?
+[ "$a$b$c" = 000 ]; r=$?
+[ $r = 0 ] || { echo "--f26 a=$a b=$b c=$c ql=$ql1/$ql2/$ql3--"; }
+ok "quota.list_engines：未设 FAC_ENGINES 回退读 \$FAC_HOME/config 并拆分去重；显式空串返回 []；显式非空盖过 config $a$b$c" $r
