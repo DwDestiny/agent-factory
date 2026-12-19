@@ -1,0 +1,76 @@
+name: Bug report
+description: Report a bug in Agent Factory itself (not a bug in a project built with it).
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in Agent Factory. Please keep this report safe to share:
+        remove API keys, tokens, private machine names, IP addresses, and internal project names.
+        Automated reports from `fac issue-report` already prefill the fields below (template `bug_report.yml`).
+
+        感谢反馈工厂自身的问题。提交前请脱敏：不要包含密钥、私有机器名、内网地址或内部项目名。
+  - type: input
+    id: factory-version
+    attributes:
+      label: Factory version / 工厂版本
+      description: The version reported by `fac` or in `SKILL.md` / `package.json`.
+      placeholder: "0.12.0-beta.9"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS / 操作系统
+      description: Operating system and architecture.
+      placeholder: "Linux x86_64 / macOS arm64 / Windows WSL"
+    validations:
+      required: true
+  - type: dropdown
+    id: host-cli
+    attributes:
+      label: Host CLI / 主机 CLI
+      description: Which coding agent CLI are you running the factory from?
+      options:
+        - Claude Code
+        - Codex
+        - Antigravity
+        - OpenCode
+        - Other / 其他
+    validations:
+      required: true
+  - type: input
+    id: command-module
+    attributes:
+      label: Command or module / 出问题的命令或模块
+      description: The command you ran or the script/module that failed.
+      placeholder: "fac selfcheck --only text / scripts/issue_report.py"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps / 复现步骤
+      description: What did you do, and what happened instead of what you expected?
+      placeholder: |
+        1. Run ...
+        2. See ...
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: sanitized-logs
+    attributes:
+      label: Sanitized logs or evidence / 脱敏日志或证据
+      description: Paste only sanitized output or screenshots. Remove secrets, tokens, private hosts, and internal names.
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmation
+    attributes:
+      label: Confirmation / 确认
+      options:
+        - label: "未包含密钥、私有机器名或内部项目名 (I confirm this report contains no secrets, private machine names, or internal project names.)"
+          required: true

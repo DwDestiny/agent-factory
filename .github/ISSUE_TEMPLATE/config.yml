@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/DwDestiny/agent-factory/discussions
+    about: Ask questions, share how you use Agent Factory, and discuss ideas with the community.
+  - name: Report a security vulnerability
+    url: https://github.com/DwDestiny/agent-factory/security/advisories/new
+    about: Report security issues privately here; do not open a public issue.

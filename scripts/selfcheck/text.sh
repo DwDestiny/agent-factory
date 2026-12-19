@@ -30,12 +30,16 @@ bash -n "$H/.agents/skills/verify-factory/ctl"; ok "验收 skill 的 ctl 过 bas
 trial="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"   # 发版前体验单独算：发版前才读
 issue="$(wc -c < "$H/references/issue.md")"   # 提 issue 的指引也单独算：出了毛病才读
 # 递归算：references、templates 下的子目录都算进来（以前只数顶层，designs/ 这种子目录里放多长都没人管）；开工前几步那两份子目录有自己的额度，不重复算
-total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
+total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
 [ "$total" -le 38000 ]; ok "文字总量 $total 字节，不超过 38000（超了先删，别调高）" $?
 plan="$(cat "$H"/references/plan/*.md "$H"/assets/templates/plan/*.md | wc -c)"   # 开工前几步单独算：用到才读，不占开发那份的额度
 [ "$plan" -le 16000 ]; ok "开工前几步的文字 $plan 字节，不超过 16000（超了先删，别调高）" $?
 [ "$trial" -le 3200 ]; ok "发版前体验的文字 $trial 字节，不超过 3200（超了先删，别调高）" $?
 [ "$issue" -le 1600 ]; ok "提 issue 的指引 $issue 字节，不超过 1600" $?
+if [ -f "$H/references/visibility-checklist.md" ]; then
+  vc="$(wc -c < "$H/references/visibility-checklist.md")"
+  [ "$vc" -le 3200 ]; ok "公开仓可见度清单 $vc 字节，不超过 3200（超了先删，别调高）" $?
+fi
 # 排版本先跟老板对齐：做法里对齐排在定结论前面；评审表有“老板原话”一栏；示例和本仓库的评审表每行都填了（原话或“无需问：理由”），本仓库没有待补、待评审的占位
 bossrows() { LC_ALL=C awk -F'|' -v h="## 需求评审" '$0==h{p=1;next} /^## /{p=0} p&&/^\|/&&!/^\|[-| ]+$/{ if(!hd){hd=1;next} d++; s=$7; gsub(/^ +| +$/,"",s); if(s==""||s~/^</) printf "row%s ", d } END{ if(!hd) printf "no-table "; else if(!d) printf "no-rows "}' "$1"; }   # 表头之后一条数据行都没有也算没填：空表不许绿
 ba="$(grep -n '先跟老板对齐' "$H/references/replan.md" | head -1 | cut -d: -f1)"; bb="$(grep -n '逐条定结论' "$H/references/replan.md" | head -1 | cut -d: -f1)"
@@ -135,10 +139,16 @@ sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自�
 # 借用别家平台机器的接法不进公开仓库，只放本机插件：仓库里（不含 _tmp、.git，和 .factory 下被忽略的运行日志 pump、queue）出现这些词就红。词拆开拼，守卫自己不能带着它们
 dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git --exclude-dir=pump --exclude-dir=queue -- "${dw}-box|${dw}-agent|cloud""-slots|${dw} ssh|${dw} --cloud|云端""位" "$H" | cut -c1-120)"
 [ -z "$leak" ]; ok "仓库里没有借用别家平台机器的专属接法（类型名、旧登记文件、命令、说法都不出现）$leak" $?
-! grep -hoE '(src="|\]\()https?://[^")]*' "$H/README.md" "$H/README.en.md" | LC_ALL=C grep -q '[^ -~]' && head -30 "$H/README.md" | grep -q '^npx ' && head -30 "$H/README.en.md" | grep -q '^npx '; ok "README 图片地址没夹中文，安装命令在最前面" $?
+readme_bad=""; readme_n=0
+for f in "$H"/README*.md; do [ -f "$f" ] || continue
+  readme_n=$((readme_n + 1))
+  if grep -hoE '(src="|\]\()https?://[^")]*' "$f" | LC_ALL=C grep -q '[^ -~]'; then readme_bad="${readme_bad}${f##*/}:image-url "; fi
+  if ! head -30 "$f" | grep -q '^npx '; then readme_bad="${readme_bad}${f##*/}:install-command "; fi
+done
+[ "$readme_n" -ge 1 ] && [ -z "$readme_bad" ]; ok "README 图片地址没夹中文，安装命令在最前面（扫描 ${readme_n} 份 README*.md）$readme_bad" $?
 
 # 标准 skill 结构：正文 SKILL.md，脚本进 scripts/，流程进 references/，模板和图片进 assets/
-miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|package.json|fac|scripts|references|assets|agents|_tmp|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
+miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|CITATION.cff|package.json|fac|scripts|references|assets|agents|_tmp|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
 [ -z "$miss" ]; ok "根目录没有乱放的东西 $miss" $?
 
 grep -q '"darwin"' "$H/package.json" && grep -q darwin "$H/scripts/install.mjs"; ok "安装配置和说明里支持的系统一致" $?
@@ -265,3 +275,17 @@ if "chmod" not in out and "FAC_HOME" not in out: bad.append("没说怎么改")
 print("walive-ok" if not bad else "walive-bad：" + "、".join(bad) + "；输出=" + out[:200])
 PYW
 )"; [ "$walive" = walive-ok ]; ok "调度室目录写不进去：一句人话说清哪个目录写不了、怎么改，退出码非 0，不留 Traceback $walive" $?
+
+# 开源社区信任模板：Issue 表单、PR 模板和根目录社区文件都要存在、非空、结构合法
+community_bad=""
+for p in .github/ISSUE_TEMPLATE/bug_report.yml .github/ISSUE_TEMPLATE/feature_request.yml .github/ISSUE_TEMPLATE/install_help.yml .github/ISSUE_TEMPLATE/config.yml .github/PULL_REQUEST_TEMPLATE.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md CITATION.cff; do
+  [ -s "$H/$p" ] || community_bad="${community_bad}${p} 缺或空；"
+done
+for p in bug_report feature_request install_help; do
+  f="$H/.github/ISSUE_TEMPLATE/${p}.yml"
+  [ -s "$f" ] || continue
+  if ! grep -q '^name:' "$f" || ! grep -q '^body:' "$f"; then community_bad="${community_bad}${p}.yml 缺 name 或 body；"; fi
+done
+if [ -s "$H/.github/ISSUE_TEMPLATE/config.yml" ] && ! grep -q '^contact_links:' "$H/.github/ISSUE_TEMPLATE/config.yml"; then community_bad="${community_bad}config.yml 缺 contact_links；"; fi
+if [ -s "$H/CITATION.cff" ] && ! grep -q '^cff-version:' "$H/CITATION.cff"; then community_bad="${community_bad}CITATION.cff 缺 cff-version；"; fi
+[ -z "$community_bad" ]; ok "开源社区信任模板齐全、非空、结构合法（Issue 表单含 name/body，config 含 contact_links，CITATION 含 cff-version）$community_bad" $?
