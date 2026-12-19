@@ -42,6 +42,7 @@ import impact  # noqa: E402   # scripts/impact.py：影响面（这一轮最少�
 import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
+import efficiency  # noqa: E402   # scripts/efficiency.py：交活实改体量记账（E2）
 import flow  # noqa: E402
 import pump_rework  # noqa: E402
 import quota  # noqa: E402   # scripts/quota.py：收费、额度、选人（fac next 共用）
@@ -2907,6 +2908,18 @@ def plan_checks(root, st, thing, job, outcome, wt):
             "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing),
             "accept_round": round_no}
     st.setdefault("checks", {})[thing] = plan
+    try:
+        if wt:
+            size = efficiency.measure_wt_diff(wt, "origin/" + (os.environ.get("FAC_BASE") or proj_config(root, "FAC_BASE") or "main"))
+            if size is not None:
+                files_n, ins, dels = size
+                row = efficiency.record_diff_size(root, job, efficiency._wt_branch(wt), files_n, ins, dels, role="作者")
+                if row is not None:
+                    plan["diff_size"] = row
+                    if row.get("oversized"):
+                        print(efficiency._oversize_warning(row), flush=True)
+    except Exception:
+        pass   # 量体量失败、记账写不上都不阻断检查排队
     queued = scan_queue(root)
     accept = None
     for step in CHECK_STEPS:
@@ -3113,9 +3126,13 @@ def write_rework(root, st, thing, plan):
     src = os.path.join(root, "_tmp", "factory", plan.get("author_job") or thing, "brief.md")
     brief = read_text(src)
     n = int((st.get("rounds") or {}).get(thing, 0))
-    lines = ["角色：作者", "工作树：" + os.path.relpath(author_tree(root, thing), root),
-             "资源：" + (head_value(brief, "资源") or "cpu=0.5 mem=1"), "时限：" + (head_value(brief, "时限") or "60 分钟"), "",
-             "# 返工：{}（第 {} 轮没过）".format(thing, n),
+    lines = ["角色：作者", "工作树：" + os.path.relpath(author_tree(root, thing), root)]
+    for key in ("地盘", "预估"):
+        val = head_value(brief, key)
+        if val:
+            lines.append("{}：{}".format(key, val))
+    lines += ["资源：" + (head_value(brief, "资源") or "cpu=0.5 mem=1"), "时限：" + (head_value(brief, "时限") or "60 分钟"), "",
+              "# 返工：{}（第 {} 轮没过）".format(thing, n),
              "上一轮审查、验收、CI 里有没过的，几道的问题去重合成这一份。只修下面列的，别的不动；修完照下面的判据自己先过一遍，再交活。", "", "## 没过的问题"]
     seen = {}
     for step in CHECK_STEPS:
@@ -4464,9 +4481,12 @@ def finalize_finished(root, st, children, step_mode=False):
     except Exception as e:
         append_event(root, st, "", "返工件入队出错", "补入返工件时出错（{}：{}）。再看一眼 .factory/pump/state.json 的 rework".format(type(e).__name__, compact(str(e), 200)))
     for job in list(st.get("inflight", {})):
-        if st["inflight"][job].get("launching"):
+        entry = (st.get("inflight") or {}).get(job)   # 本轮收尾的作者活可能触发 plan_checks 把旧 thing-ci 从 inflight 弹掉
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("launching"):
             continue   # “要派”还没接上进程或证据：resolve_launching 每轮重核，不收不丢不重派
-        if job in lease_jobs or child_or_process_alive(st["inflight"][job], children):
+        if job in lease_jobs or child_or_process_alive(entry, children):
             if step_mode:
                 wrapup_stuck(root, st, job)
             continue
@@ -4599,9 +4619,9 @@ def maybe_queue_quality_sweep(root, st, decision, queue=None, inflight=None):
     fd = os.path.join(root, "_tmp", "factory", job)
     os.makedirs(fd, exist_ok=True)
     ev = os.path.join(fd, "prod-evidence.txt")
-    if not os.path.exists(ev):
-        with open(ev, "w", encoding="utf-8"):
-            pass
+    if not os.path.exists(ev) or os.path.getsize(ev) == 0:
+        with open(ev, "w", encoding="utf-8") as f:
+            f.write("（该项目未配置 .factory/evidence.sh，无自动线上证据）\n")
     since_ts = max(last_f, now - 3 * 86400) if last_f > 0 else (now - 3 * 86400)
     since = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(since_ts))
     skd = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

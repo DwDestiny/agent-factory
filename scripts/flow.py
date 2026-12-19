@@ -15,6 +15,16 @@ import subprocess
 import sys
 import time
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+try:   # scripts/start.py：开工自用活名单只有一处（start.SELF_JOBS）；老副本没带 start.py 时回退原元组
+    import start as _start_mod
+except Exception:
+    _start_mod = None
+_SELF_JOBS_FALLBACK = ("verifier", "start-trial", "start-p6", "fac-start-trial", "fac-start-p6")
+
+
 def fac_home():
     return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
 
@@ -240,6 +250,16 @@ def is_rework_brief(root, job, spec, env=None):
     return False
 
 
+def _self_jobs():
+    """开工自用活名单：复用 start.SELF_JOBS（导入失败才回退原元组）。"""
+    if _start_mod is not None:
+        try:
+            return tuple(_start_mod.SELF_JOBS)
+        except (AttributeError, TypeError):
+            pass
+    return _SELF_JOBS_FALLBACK
+
+
 def split_exempt_reason(root, job, spec, sets=(), env=None):
     """作者任务书拆活硬闸的豁免原因；空串表示不豁免。"""
     env = os.environ if env is None else env
@@ -251,7 +271,7 @@ def split_exempt_reason(root, job, spec, sets=(), env=None):
         return "急修"
     if is_rework_brief(root, job, spec, env):
         return "返工"
-    if job in ("verifier", "start-trial", "start-p6", "fac-start-trial", "fac-start-p6") or (job or "").startswith("start-trial-"):
+    if job in _self_jobs() or (job or "").startswith("start-trial-"):
         return "开工自用"
     if sets:
         return "fac run 旧口转入"   # fac_toqueue 用 --set 把旧口命令带进头部：兼容旧口，不拿新硬闸拦

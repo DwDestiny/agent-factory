@@ -319,7 +319,9 @@ def _git_ref_exists(wt, ref):
 
 
 def measure_wt_diff(wt, base="origin/main"):
-    """在工作树 wt 量 git diff --shortstat <base>...HEAD；base（缺省 origin/main）不存在时回退 HEAD~1..HEAD。失败返回 (0, 0, 0)"""
+    """在工作树 wt 量 git diff --shortstat <base>...HEAD；base（缺省 origin/main）不存在时回退 HEAD~1..HEAD。
+    只有至少一条 git diff 真执行成功（returncode == 0）才返回 parse_shortstat（0 改动也是 (0, 0, 0)）；
+    两条都失败（非 git 目录、路径不存在、单提交无 HEAD~1 且无 base）返回 None（失败关闭，不记假样本）。"""
     ref = base or "origin/main"
     if _git_ref_exists(wt, ref):
         p = _git_run(wt, ["diff", "--shortstat", "{0}...HEAD".format(ref)])
@@ -328,7 +330,7 @@ def measure_wt_diff(wt, base="origin/main"):
     p = _git_run(wt, ["diff", "--shortstat", "HEAD~1..HEAD"])
     if p is not None and p.returncode == 0:
         return parse_shortstat(p.stdout)
-    return (0, 0, 0)
+    return None
 
 
 def _int_nonneg(v):
@@ -709,7 +711,11 @@ def cmd_record_size(argv):
     ap.add_argument("--role", default="作者")
     ap.add_argument("--json", action="store_true", help="输出结构化 JSON")
     a = ap.parse_args(argv)
-    files, ins, dels = measure_wt_diff(a.wt, a.base)
+    measured = measure_wt_diff(a.wt, a.base)
+    if measured is None:
+        print("实改体量没量出来：{} 不是 git 工作树、路径不存在，或取不到可比较的基线（{} / HEAD~1）；不写假样本".format(a.wt, a.base), file=sys.stderr)
+        return 1
+    files, ins, dels = measured
     br = a.br or _wt_branch(a.wt)
     row = record_diff_size(a.root, a.job, br, files, ins, dels, role=a.role)
     if row is None:

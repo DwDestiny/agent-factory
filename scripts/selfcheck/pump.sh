@@ -991,6 +991,123 @@ ok "fac health 列中转仓里这个项目还剩几条分支、最老多少天�
 rm -f "$HOME/.config/factory/policy" "$HOME/.config/factory/policy.ack"
 
 
+# 48. P0 回归：finalize_finished 遍历 inflight 时作者交活触发 plan_checks 把旧 thing-ci 从 inflight 弹掉，
+#     外层不抛 KeyError、完整落盘；plan_checks 自动按 origin/主线量取实改体量并往 metrics-size.jsonl 记 1 条
+#     （负向核对：finalize_finished 改回 st["inflight"][job] 下标访问，作者收完下一轮直接 KeyError、state 不落盘，a 红）
+pwire_out="$(python3 - "$H" "$T" <<'PYPWIRE' 2>&1
+import json, os, subprocess, sys, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+root = os.path.join(T, "wire-root"); os.makedirs(root)
+def sh(*a, cwd=root):
+    p = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True)
+    if p.returncode:
+        raise SystemExit("git 命令失败 %r：%s" % (a, p.stderr.strip()[:300]))
+    return p.stdout
+sh("git", "init", "-q", "-b", "main")
+sh("git", "config", "user.name", "t"); sh("git", "config", "user.email", "t@example.invalid")
+open(os.path.join(root, "base.txt"), "w", encoding="utf-8").write("base\n")
+sh("git", "add", "-A"); sh("git", "commit", "-qm", "base")
+sh("git", "update-ref", "refs/remotes/origin/main", "HEAD")
+thing = "pwire"
+wt = os.path.join(root, "_tmp", "wt-" + thing)
+os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+sh("git", "worktree", "add", "-q", "-b", "factory/" + thing, wt, "origin/main")
+for i in range(3):
+    with open(os.path.join(wt, "f%d.txt" % i), "w", encoding="utf-8") as f:
+        f.write("".join("line %d %d\n" % (i, j) for j in range(40)))
+sh("git", "add", "-A", cwd=wt); sh("git", "commit", "-qm", thing, cwd=wt)
+fd = os.path.join(root, "_tmp", "factory", thing); out = os.path.join(fd, "out-engb")
+os.makedirs(out, exist_ok=True)
+brief = "角色：作者\n资源：cpu=0.5 mem=1\n时限：30 分钟\n# 任务\n## 判据\n- A1 [测试] 跑 → 过\n"
+open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
+open(os.path.join(out, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
+open(os.path.join(out, "rc"), "w", encoding="utf-8").write("0\n")
+now = time.time()
+st = {"author_engine": {thing: "engb"}, "rounds": {}, "checks": {},
+      "author_done": {}, "done_briefs": {}, "verdicts": {}, "env_retries": {},
+      "inflight": {thing: {"pid": 0, "engine": "engb", "role": "作者", "started": now - 2, "worktree": wt,
+                           "recovered": False, "brief_hash": pump.brief_hash(brief)},
+                   thing + "-ci": {"pid": 0, "role": "CI", "ci": True, "thing": thing, "started": now - 100}}}
+pump.finalize_finished(root, st, {}, step_mode=False)
+assert (st.get("inflight") or {}) == {}, st.get("inflight")
+sp = os.path.join(root, ".factory", "pump", "state.json")
+assert os.path.isfile(sp), "完整落盘：state.json 不存在"
+saved = json.load(open(sp, encoding="utf-8"))
+assert (saved.get("inflight") or {}) == {}, saved.get("inflight")
+ds = ((saved.get("checks") or {}).get(thing) or {}).get("diff_size") or {}
+assert ds.get("job") == thing and ds.get("files") == 3 and ds.get("lines") == 120 and ds.get("oversized") is False, ds
+mp = os.path.join(root, "_tmp", "factory", "metrics-size.jsonl")
+rows = [json.loads(l) for l in open(mp, encoding="utf-8") if l.strip()]
+assert len(rows) == 1, rows
+r = rows[0]
+assert r["job"] == thing and r["files"] == 3 and r["insertions"] == 120 and r["deletions"] == 0 and r["lines"] == 120, r
+assert r["role"] == "作者" and r["oversized"] is False, r
+print("PWIREOK")
+PYPWIRE
+)"
+has "$pwire_out" PWIREOK; a=$?
+[ "$a" = 0 ] || { echo "--48 finalize/plan_checks 体量--"; tail -20 "$T/pump.out" 2>/dev/null; printf '%s\n' "$pwire_out" | tail -20; }
+ok "P0 回归：finalize_finished 收作者活触发 plan_checks 弹掉旧 thing-ci 不抛 KeyError、完整落盘；plan_checks 自动量实改体量并写 metrics-size.jsonl 1 条 $a" "$a"
+
+# 48b. write_rework 保留原任务书头部 地盘：/预估： 行（紧跟工作树：之后），原任务书没写就不乱补
+rw_out="$(python3 - "$H" "$T" <<'PYRW' 2>&1
+import os, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+base = tempfile.mkdtemp(dir=T)
+root = os.path.join(base, "r1"); thing = "rw1"
+bd = os.path.join(root, "_tmp", "factory", thing); os.makedirs(bd)
+open(os.path.join(bd, "brief.md"), "w", encoding="utf-8").write(
+    "角色：作者\n地盘：scripts/a.py tests/b.sh\n预估：25 分 120 行\n资源：cpu=1 mem=2\n时限：30 分钟\n# 任务\n## 判据\n- A1 [测试] 跑 → 过\n")
+st = {"rounds": {thing: 1}}
+plan = {"author_job": thing, "steps": {"审查": {"status": "FAIL", "why": "不过", "out": "/tmp/o"}}, "files": ["a.py"]}
+text, path = pump.write_rework(root, st, thing, plan)
+assert os.path.isfile(path) and os.path.getsize(path) > 0, path
+lines = text.splitlines()
+wi = next(i for i, l in enumerate(lines) if l.startswith("工作树："))
+assert lines[wi + 1] == "地盘：scripts/a.py tests/b.sh", lines[:8]
+assert lines[wi + 2] == "预估：25 分 120 行", lines[:8]
+assert lines[wi + 3].startswith("资源："), lines[:8]
+root2 = os.path.join(base, "r2"); thing2 = "rw2"
+bd2 = os.path.join(root2, "_tmp", "factory", thing2); os.makedirs(bd2)
+open(os.path.join(bd2, "brief.md"), "w", encoding="utf-8").write("角色：作者\n资源：cpu=1 mem=2\n# 任务\n")
+plan2 = {"author_job": thing2, "steps": {"验收": {"status": "FAIL", "why": "不过", "out": "/tmp/o2"}}, "files": []}
+text2, _ = pump.write_rework(root2, {"rounds": {thing2: 1}}, thing2, plan2)
+assert not any(l.startswith("地盘：") or l.startswith("预估：") for l in text2.splitlines()), text2[:200]
+print("PWRWOK")
+PYRW
+)"
+has "$rw_out" PWRWOK; b=$?
+[ "$b" = 0 ] || { echo "--48b write_rework--"; printf '%s\n' "$rw_out" | tail -10; }
+ok "write_rework 保留原任务书 地盘：/预估： 行（紧跟工作树：之后），原任务书没写就不补 $b" "$b"
+
+# 48c. maybe_queue_quality_sweep 生成非空 prod-evidence.txt，写明未配置 .factory/evidence.sh，不再留 0 字节空文件
+pe_out="$(python3 - "$H" "$T" <<'PYPE' 2>&1
+import os, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+root = tempfile.mkdtemp(dir=T)
+os.makedirs(os.path.join(root, ".factory"))
+open(os.path.join(root, ".factory", "weeds.md"), "w", encoding="utf-8").write("# 草类台账\n")
+st = {}
+job = pump.maybe_queue_quality_sweep(root, st, {"quality_level": "garden", "accept_passed": 0, "accept_total": 5, "quality_failed": []}, queue={}, inflight={})
+assert job, "没排园丁"
+ev = os.path.join(root, "_tmp", "factory", job, "prod-evidence.txt")
+assert os.path.isfile(ev) and os.path.getsize(ev) > 0, ("prod-evidence 空或不存在", ev)
+text = open(ev, encoding="utf-8").read()
+assert "（该项目未配置 .factory/evidence.sh，无自动线上证据）" in text, repr(text)
+print("PWPRODOK")
+PYPE
+)"
+has "$pe_out" PWPRODOK; c=$?
+[ "$c" = 0 ] || { echo "--48c prod-evidence--"; printf '%s\n' "$pe_out" | tail -10; }
+ok "maybe_queue_quality_sweep 生成非空 prod-evidence.txt，写明未配置 .factory/evidence.sh，不留 0 字节 $c" "$c"
+
 # 公开仓库和本机配置的边界：本机登记过的机器名、ssh 地址、会话号，不许出现在仓库跟踪的文件里（CI 上没有本机登记，自然过）
 RH="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"; RC="$RH/.config/factory"
 pw="$( { cat "$RC/hosts" "$RC/places" 2>/dev/null | grep -v '^#' | awk '{print $1; print $2; print $3}' | tr ',' '\n'

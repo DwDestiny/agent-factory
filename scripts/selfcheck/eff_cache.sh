@@ -840,3 +840,91 @@ e6=$?
 has "$(cat "$T/sz_empty_rep.txt")" '实改体量：无样本' && has "$(cat "$T/sz_empty_rep.md")" '实改体量：无样本' && has "$(cat "$T/sz_empty_eff.txt")" '实改体量：无样本'; e7=$?
 [ "$d1$d2$d3$d4$d5$d6$d7$d8$d9$d10$d11" = 00000000000 ] && [ "$e1$e2$e3$e4$e5$e6$e7" = 0000000 ]
 ok "实改体量④：efficiency.py report --eff --json、report.py --json/文本/--md、metrics.aggregate() 均准确透出 diff_size 与 oversized（2 件里 1 件超标、最重件 big），窗口外旧记录不算；无文件时全部优雅退化为 0 / 无样本 $d1$d2$d3$d4$d5$d6$d7$d8$d9$d10$d11 $e1$e2$e3$e4$e5$e6$e7" $?
+
+# 11. 体量失败关闭：measure_wt_diff 在非 git 目录 / 路径不存在 / 单提交无 HEAD~1 且无 base 时返回 None；
+#     record-size 遇到 None 退出 1、不创建也不写入 metrics-size.jsonl、stderr 打清楚的中文失败提示；
+#     合法仓库 0 改动仍返回 (0, 0, 0) 并正常记 0 行样本（负向核对：measure_wt_diff 末行改回 (0, 0, 0) 或 record-size 不看 None，a 红；
+#     cmd_record_size 先 record_diff_size 再判断，b 红）
+SZNG="$T/sz_ng"; SZNGR="$T/sz_ng_root"; SZNGR2="$T/sz_ng_root2"; SZNGZ="$T/sz_ng_zero"
+rm -rf "$SZNG" "$SZNGR" "$SZNGR2" "$SZNGZ"; mkdir -p "$SZNG" "$SZNGR" "$SZNGR2" "$SZNGZ"
+python3 - "$H" "$SZNG" "$SZNGZ" > "$T/sz_ng_py.out" 2>&1 <<'PYSZNG'
+import os, subprocess, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import efficiency
+ng, zero = sys.argv[2], sys.argv[3]
+assert efficiency.measure_wt_diff(ng) is None, efficiency.measure_wt_diff(ng)
+assert efficiency.measure_wt_diff(os.path.join(ng, "nope")) is None
+# 单提交、无 origin/main、无 HEAD~1：失败关闭返回 None
+one = os.path.join(ng, "one")
+os.makedirs(one)
+for a in (["init", "-q", one], ["-C", one, "symbolic-ref", "HEAD", "refs/heads/main"],
+          ["-C", one, "config", "user.name", "t"], ["-C", one, "config", "user.email", "t@example.invalid"]):
+    subprocess.run(["git"] + a, check=True)
+open(os.path.join(one, "a.txt"), "w", encoding="utf-8").write("a\n")
+subprocess.run(["git", "-C", one, "add", "-A"], check=True)
+subprocess.run(["git", "-C", one, "commit", "-qm", "one"], check=True)
+assert efficiency.measure_wt_diff(one) is None, efficiency.measure_wt_diff(one)
+# 合法仓库、有 origin/main、零改动：真实 diff 成功返回 (0, 0, 0)
+subprocess.run(["git", "init", "-q", "-b", "main", zero], check=True)
+subprocess.run(["git", "-C", zero, "config", "user.name", "t"], check=True)
+subprocess.run(["git", "-C", zero, "config", "user.email", "t@example.invalid"], check=True)
+open(os.path.join(zero, "base.txt"), "w", encoding="utf-8").write("base\n")
+subprocess.run(["git", "-C", zero, "add", "-A"], check=True)
+subprocess.run(["git", "-C", zero, "commit", "-qm", "base"], check=True)
+subprocess.run(["git", "-C", zero, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+assert efficiency.measure_wt_diff(zero) == (0, 0, 0), efficiency.measure_wt_diff(zero)
+print("SZNGPYOK")
+PYSZNG
+n1=$?
+python3 "$EFF" record-size --root "$SZNGR" --job ng --wt "$SZNG" --br factory/ng > "$T/sz_ng_cli.out" 2> "$T/sz_ng_cli.err"; n2=$?
+[ "$n2" = 1 ]; n3=$?
+has "$(cat "$T/sz_ng_cli.err")" '实改体量没量出来' && has "$(cat "$T/sz_ng_cli.err")" '不写假样本'; n4=$?
+{ [ ! -e "$SZNGR/_tmp/factory/metrics-size.jsonl" ]; }; n5=$?
+mkdir -p "$SZNGR2/_tmp/factory"; printf '{"job":"keep"}\n' > "$SZNGR2/_tmp/factory/metrics-size.jsonl"; cp "$SZNGR2/_tmp/factory/metrics-size.jsonl" "$T/sz_ng_keep.before"
+python3 "$EFF" record-size --root "$SZNGR2" --job ng2 --wt "$SZNG" --br factory/ng2 > "$T/sz_ng_cli2.out" 2> "$T/sz_ng_cli2.err"; n6=$?
+cmp -s "$SZNGR2/_tmp/factory/metrics-size.jsonl" "$T/sz_ng_keep.before"; n7=$?
+python3 "$EFF" record-size --root "$SZNGR" --job zero --wt "$SZNGZ" --br factory/zero > "$T/sz_ng_zero.out" 2>&1; n8=$?
+python3 - "$SZNGR/_tmp/factory/metrics-size.jsonl" <<'PYSZNGZ'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+assert len(rows) == 1 and rows[0]["job"] == "zero", rows
+r = rows[0]
+assert (r["files"], r["insertions"], r["deletions"], r["lines"]) == (0, 0, 0, 0), r
+assert r["oversized"] is False, r
+print("SZNGZOK")
+PYSZNGZ
+n9=$?
+has "$(cat "$T/sz_ng_zero.out")" 'oversized=False'; n10=$?
+r=0; [ "$n1$n2$n3$n4$n5$n6$n7$n8$n9$n10" = 0100010000 ] || r=1
+[ $r = 0 ] || { echo "--11 n=$n1$n2$n3$n4$n5$n6$n7$n8$n9$n10--"; cat "$T/sz_ng_py.out" "$T/sz_ng_cli.err" 2>/dev/null | tail -10; }
+ok "体量失败关闭：非 git / 路径不存在 / 单提交无 base 调 measure_wt_diff 返回 None；record-size 退 1、stderr 打中文失败提示且不创建/不改写 metrics-size.jsonl；合法零改动仍返 (0,0,0) 并记 0 行样本 $n1$n2$n3$n4$n5$n6$n7$n8$n9$n10" $r
+
+# 12. 仅文件数超标（files=13 > 12、lines=13 <= 1200）：record-size 判 oversized=True 并打【体量超标】与 fac split --graph，
+#     落盘行 max_files=12 max_lines=1200（负向核对：oversized 只看 lines 不看 files，c 红）
+SZFR="$T/sz_files_root"; SZFW="$T/sz_files_wt"; rm -rf "$SZFR" "$SZFW"; mkdir -p "$SZFW"
+git init -q "$SZFW"; git -C "$SZFW" symbolic-ref HEAD refs/heads/main
+git -C "$SZFW" config user.name t; git -C "$SZFW" config user.email t@example.invalid
+printf 'base\n' > "$SZFW/base.txt"; git -C "$SZFW" add -A; git -C "$SZFW" commit -qm base
+git -C "$SZFW" update-ref refs/remotes/origin/main HEAD
+git -C "$SZFW" checkout -q -b factory/files13
+python3 - "$SZFW" <<'PYSZF'
+import os, sys
+for i in range(13):
+    with open(os.path.join(sys.argv[1], "f%02d.txt" % i), "w", encoding="utf-8") as f:
+        f.write("x\n")
+PYSZF
+git -C "$SZFW" add -A; git -C "$SZFW" commit -qm 13files
+python3 "$EFF" record-size --root "$SZFR" --job files13 --wt "$SZFW" --br factory/files13 > "$T/sz_files.out" 2>&1; f1=$?
+python3 - "$SZFR/_tmp/factory/metrics-size.jsonl" <<'PYSZFR'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+assert len(rows) == 1, rows
+r = rows[0]
+assert (r["files"], r["insertions"], r["deletions"], r["lines"]) == (13, 13, 0, 13), r
+assert r["oversized"] is True and r["max_files"] == 12 and r["max_lines"] == 1200, r
+print("SZ FILE OK")
+PYSZFR
+f2=$?
+has "$(cat "$T/sz_files.out")" '【体量超标】' && has "$(cat "$T/sz_files.out")" 'files=13' && has "$(cat "$T/sz_files.out")" 'lines=13' && has "$(cat "$T/sz_files.out")" 'fac split --graph'; f3=$?
+[ "$f1$f2$f3" = 000 ]
+ok "仅文件数超标：files=13 > 12、lines=13 <= 1200 时 record-size 判 oversized=True，打【体量超标】与 fac split --graph，落盘 max_files=12 $f1$f2$f3" $?

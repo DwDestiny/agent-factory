@@ -120,6 +120,10 @@ mkb sr7; mkb sr8; n0=$(cnt); bqueue $'red\nok\n'
 FAC_BATCH_FLAKE_RERUN=0 CI_DEFAULT=red CI_JOBS_JSON="$(shardsj 1)" CI_BATCH_SEQ="$T/cibatch.q" CIR bash "$F" land --batch wt-sr7 wt-sr8; a=$?
 [ $a = 0 ] && ! grep -q '^run rerun ' "$T/cilog" && ! has "$(cat "$T/o")" '先重跑失败分片' && has "$(cat "$T/o")" '整批 CI 红，查是哪件' && grep -q -- '--branch batch/.*-k1' "$T/cilog" && has "$(cat "$T/o")" '剔出 sr7：整批 CI 红是它引起的' && [ "$(cnt)" = $((n0+1)) ] && has "$(cat "$T/o")" 'PR #7 MERGED'
 cok "FAC_BATCH_FLAKE_RERUN=0 时即便 7 分片里 1 份失败也不重跑 --failed，直接进入二分剔掉 sr7" $?
+mkb sr9; mkb sr10; n0=$(cnt); bqueue $'red\nok\n'
+FAC_BATCH_FLAKE_MAX=2 CI_JOBS_JSON="$(shardsj 2)" CI_BATCH_SEQ="$T/cibatch.q" CIR bash "$F" land --batch wt-sr9 wt-sr10; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && has "$(cat "$T/o")" '整批 CI 仅 2/7 个分片失败' && has "$(cat "$T/o")" '先重跑失败分片 1 次排抖，仍红再二分' && has "$(cat "$T/o")" '整批 CI 重跑失败分片通过，跳过二分直接合并' && [ "$(grep -c '^run rerun batch-.* --failed$' "$T/cilog")" = 1 ] && ! grep -q -- '--branch batch/.*-k[0-9]' "$T/cilog" && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 2 ] && has "$(cat "$T/o")" 'PR #7 MERGED' && [ ! -d _tmp/wt-sr9 ] && [ ! -d _tmp/wt-sr10 ]
+cok "合批 CI 7 分片里恰 2 份失败（FAC_BATCH_FLAKE_MAX=2 边界上界）：恰触发 1 次 --failed 重跑并合并成功，0 条 -k 二分分支" $?
 # 7. 汇总作业 ci-ok（scripts/ci-ok.py；.github/workflows/check.yml 最后一个作业，名字固定）：自检拆成 Ubuntu 3 份、macOS 4 份，一份一台机器，一份没过不掐别份。
 # 每一份都要有、都要 success：哪一份没过、被取消、跳过、超时、还在跑，或者这一趟里没有，汇总都红（假作业表在本地验，不真跑 GitHub）；作业表读不懂也红
 mkjobs() { python3 - "$@" <<'PYJ'
@@ -158,7 +162,7 @@ printf '[{"databaseId":777,"headSha":"%s","status":"completed","conclusion":"suc
 CI_RUNS="$T/ciruns.json" CI_SHA="$sha10" CIR bash "$F" land wt-r10 标题-r10 "$T/body"; c=$?
 [ $c = 0 ] && has "$(cat "$T/o")" '已全绿，不重跑' && [ "$(cnt)" = $((n0+1)) ]; d=$?
 [ $b = 0 ] && [ $d = 0 ]; cok "合以前查这个提交全绿过没有：一趟还在跑的不算全绿，照旧等它、等不到不合；绿过一趟的才不重跑" $?
-for x in r2 r3 r8 r9 r10 c1 sr1 sr2 sr3 sr4 sr5 sr6 sr7 sr8; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; date +%s > _tmp/factory/last-sweep; true
+for x in r2 r3 r8 r9 r10 c1 sr1 sr2 sr3 sr4 sr5 sr6 sr7 sr8 sr9 sr10; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; date +%s > _tmp/factory/last-sweep; true
 
 
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; commit_factory; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
