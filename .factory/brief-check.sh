@@ -47,6 +47,8 @@ if crit_body:
         if re.match(r"^-\s*A\d+\b", s):
             if "→" not in s and "->" not in s:
                 errs.append("判据行缺少「→」分隔（测试命令 → 期望结果）：{}".format(s[:90]))
+            elif "→" in s and " → " not in s:
+                errs.append("判据行「→」两侧须留空格（写成 ` → `，与 forms.py 同口径）：{}".format(s[:90]))
             km = re.search(r"\[([^\]]+)\]", s)
             if km and km.group(1) not in VALID_KINDS:
                 errs.append("判据验法 [{}] 不在五类（测试/接口/界面/实机/人看）内，请改成 [测试] 等：{}".format(km.group(1), s[:90]))

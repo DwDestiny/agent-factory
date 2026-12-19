@@ -5,7 +5,7 @@ description: 通用软件工厂：定义业务、梳理业务、方案设计（�
 
 # 工厂模式
 
-> 0.12.0-beta.7 · 2026-12-19 · 通用方法，不含项目内容
+> 0.12.0-beta.8 · 2026-12-19 · 通用方法，不含项目内容
 
 **先让一件活可信，再让很多件活并行**：有人真用过、留证据，不靠作者自述。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
 
@@ -48,10 +48,12 @@ fac add <活名>
 fac pump [分钟]
 fac types
 fac split [--graph|--check-batch]
-fac report [--all] [--days N] [--json] [--period|--ver|--compare|--md|--tz]
+fac report [--all] [--days N] [--json] [--period|--ver|--compare|--md]
 fac ui <子命令>…  双轨见 assets/design-team/dual-track.md
 fac dispatch
-fac board [--out 文件] [--serve [端口] [--key-file 文件]]
+fac patrol [--once|--fix|--json]
+fac issue-report [list|send|mode]
+fac board [--out 文件] [--serve [端口]]
 fac watch [没动静分钟] [最多分钟]
 fac stop <活名>
 fac stage [skip <步骤> <理由>]
@@ -73,4 +75,4 @@ fac said | stats | gates | skills [天数]
 fac update [stable|beta] [--drain]
 fac selfcheck
 ```
-任务书放 `_tmp/factory/<活名>/brief.md`（头部：角色、时限、类型），`fac add` 放队列（`fac run`/`fac accept` 转，退 64）。场所自动选；`FAC_LOCAL_RUN=on` 仅本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。急修 `FAC_URGENT=理由`；绕闸写理由记 `bypass.tsv`。`.factory/config` 见 `scripts/places/README.md`。
+任务书放 `_tmp/factory/<活名>/brief.md`（头：角色/时限/类型），`fac add` 入队（`fac run`/`accept` 转退 64）。场所自动选；`FAC_LOCAL_RUN=on` 仅本机、`FAC_HOST` 限定、`FAC_PLACE_DENY` 禁去。急修 `FAC_URGENT`；绕闸记 `bypass.tsv`。见 `scripts/places/README.md`。

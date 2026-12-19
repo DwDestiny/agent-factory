@@ -19,6 +19,8 @@
 - [health_score：动态健康评分与自适应并发](health-score.md)
 - [fac split --graph/--check-batch：DAG 波次、热点与批次自检](split-graph.md)
 - [fac repo --arch：大文件热点、共改耦合与循环依赖](repo-arch.md)
+- [patrol：全机单实例跨项目自动巡检与安全自愈](patrol.md)
+- [issue-report：工厂内部故障归因、强制脱敏与自动提 Issue](issue-report.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交

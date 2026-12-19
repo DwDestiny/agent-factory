@@ -2,6 +2,21 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.0-beta.8 · 2026-12-19
+
+- **全机单实例跨项目自动巡检与 L1 安全自愈（`PT1`、`PT3`、`PT4`，PR #110、#113）**：
+  - 新增 `scripts/patrol.py` 与 `fac patrol [--once|--fix|--json]`，按全机唯一 `<FAC_HOME>/patrol/lock` 同进程挂载进唯一常驻调度室（绝不按项目派生冗余进程）：全局共享层每轮只扫 1 次（调度室活性、磁盘/inode、home ∪ 仓库全引擎冷却、跨项目饥饿与倾斜、死租约清理），项目隔离层按项目精准写叫醒且过滤巡检自产 `巡检阻塞`/`队列空了`/`merged` 防止空闲项目自激雪球；
+  - 多项目告警合并 1 条主人摘要（出口顺序 `FAC_NOTIFY_CMD` → `FAC_NOTIFY_WEBHOOK` → Linux `notify-send` / macOS `osascript` 桌面回退，仅投递成功才记冷却）；L1 自愈持项目泵锁重读最新磁盘状态再写回，避免覆盖并发 `inflight`/`verdicts`；`fac dispatch status` 顶部单行显示中文告警摘要，`fac health` 与五层看板 `fac board` 同步展示高优告警与待确认 Bug 草稿数。
+- **工厂内部故障归因、强制脱敏自动提 Issue 与首次三选一授权（`PT2`、`PT3`，PR #110、#113）**：
+  - 新增 `scripts/issue_report.py` 与 `fac issue-report [list|show|send|dismiss|mode]`：严格只认安装目录真实工厂栈帧，排除用户项目同名脚本与业务异常；结构化白名单脱敏 + `sanitize.py` 失败关闭复扫 + 全机 12 位指纹去重与 24 小时日限 3 条；
+  - `fac start` 首次引导三选一授权档位（`ask` 默认生成草稿待确认 / `auto` 脱敏自动提交 / `off` 关闭，兼容 `gh` 与预填 GitHub Issue URL 双通道）。
+- **多机均衡调度、并发提速与审验轻量资源档（`balance-places`、`PT3`，PR #110、#113）**：
+  - 修复多台远程打工机软亲和粘性失衡：`scripts/placing.py` 热机软亲和在空核差超过 `FAC_AFFINITY_MAX_SKEW_CPU`（缺省 `1.0`）或在跑件数差 `≥ 2` 时立即让步，`sort_key` 新增 `active_jobs` 次排序破平手，机器级配置键全部登记至 `scripts/places.py` `MACHINE_KEYS`；
+  - 起步全额预留窗从 `300s/120s` 缩短至 `90s/60s`（可配 `FAC_STARTING_CPU_S`/`FAC_STARTING_MEM_S`），同步更新 `scripts/places/README.md`；`scripts/pump.py` `gen_brief` 不再照抄作者 `cpu=2 mem=4`，自动生成审查默认 `0.5核/1G`、无界面验收 `1核/2G`、有界面验收/走查 `1.5核/3G`，实测多机负载拉齐、并发显著提升。
+- **生产故障根治与自检稳定性加固（`#102`、`#103`、`PT3`、`PT4`，PR #110、#113）**：
+  - 修复 Issue `#102`：`scripts/sanitize.py` 消除全大写环境变量名常量、纯小写键名（含 `npm_*`）、常见客户端 UA（含 4 段版本号）及 Cloudflare 公开 `data-cf-beacon` 的误报，同时严拦真密钥，且 worktree 场景合并读取主仓 `.factory/sanitize-allow`；`pump.py` 识别 `推送必败：脱敏扫描命中敏感内容` 立即 `suspend` 叫醒并附 `文件:行号` 与豁免指引，不再白重派 3 次；
+  - 修复 Issue `#103`：`scripts/fac` `ciwait()` 补 `${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"}` 精准过滤目标工作流；修复 `fac said --reviewed` 非 Codex 下崩溃；`plan_checks` 按进程组杀旧 SHA CI 整棵进程树；`gate_sig` 兼看 `<job>/premise.md`；`prune_ready` 清理已合 `-reacc`/`rel-*`；`portability.py` 新增跨行 `$(` + `<<TAG` 未配对 `)` 拦截；根治 `engines.sh:118`、`pstep.sh:423`、`pump.sh:473` 三处高频抖动自检。
+
 ## 0.12.0-beta.7 · 2026-12-19
 
 - **专业设计团队双轨 UI 引擎与端到端试点（`DU1`～`DU3`，PR #96、#100、#101）**：
