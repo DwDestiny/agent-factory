@@ -147,16 +147,25 @@
 |---|---|---|---|---|
 | PT1 单实例跨项目巡检与安全自愈 | 机器级锁保护单实例；全局共享层（场所/磁盘/配额/跨项目饥饿与倾斜只扫 1 次）+ 项目隔离层（阻塞/连合未巡园/主控失联只叫对应项目）；幂等白名单自愈与主人合并摘要告警 | `scripts/patrol.py`、自检节 `patrol.sh` | `0.12.0-beta.8` | 无冗余进程；假阻塞/僵尸租约/主控失联检出与自愈准确；跨项目不串叫；冷却不刷屏 |
 | PT2 工厂 Bug 判定、强制脱敏与自动提 Issue | 白名单区分工厂内部故障与项目业务失败；字段清洗 + `sanitize.py` 二次复扫 fail-closed；全机共享 12 位指纹去重与 24h 上限 3 条；三档授权（`ask` 默认/`auto`/`off`）× `gh`/预填 URL 双通道 | `scripts/issue_report.py`、自检节 `issue_report.sh` | `0.12.0-beta.8` | 业务错判 `not_factory_bug`；含敏感信息必熔断草稿；跨项目同指纹只报 1 次；双通道全过 |
-| PT3 调度/向导/看板接线与小缺陷根治 | `dispatch.py` 同进程定时跑巡检；`start.py` 首次三选一授权；`patrol`/`issue-report` 路由与首行告警；看板顶栏告警；修 `gate_sig`、`prune_ready`、旧 SHA 残留 CI 与 `portability.py` Bash 3.2 heredoc 拦截 | `scripts/dispatch.py`、`scripts/pump.py`、`scripts/start.py`、`scripts/fac`、`scripts/board.py`、`scripts/board_ui.py`、`scripts/portability.py` | `0.12.0-beta.8` | 巡检异常不拖垮派工；4 处缺陷正反回归全绿；看板双宽零溢出 |
+| PT3 调度/向导/看板接线与小缺陷根治 | `dispatch.py` 同进程定时跑巡检；`start.py` 首次三选一授权；`patrol`/`issue-report` 路由与首行告警；看板顶栏告警；修 `gate_sig`、`prune_ready`、旧 SHA 残留 CI、`portability.py` Bash 3.2 heredoc 拦截、Issue `#103`、`fac said --reviewed`、审查/验收轻量资源档与脱敏拦截 0 重试直醒 | `scripts/dispatch.py`、`scripts/pump.py`、`scripts/start.py`、`scripts/fac`、`scripts/board.py`、`scripts/board_ui.py`、`scripts/portability.py` | `0.12.0-beta.8` | 巡检异常不拖垮派工；7 项改造正反回归全绿；看板双宽零溢出 |
+| PT4 巡检自激去重与三处自检抖动根治 | 修 `patrol.py` 过滤自产 `巡检阻塞` 与 `队列空了` 防空闲项目雪球自激、`dispatch.py` 摘要显示中文标题；根治 `engines.sh:118` 竞态、`pstep.sh:423` 等待窗、`pump.sh:473` 35c 排序竞态 | `scripts/patrol.py`、`scripts/dispatch.py`、`scripts/selfcheck/{dloop,engines,pstep,pump}.sh` | `0.12.0-beta.8` | 连续多轮巡检 0 自激新增；3 处高频抖动自检稳固全绿 |
 
-### 0.12 开源增长、仓库转化与极简机械线稿官网分批工程（用户 2026-12-18/19 定，方案 `.factory/plan/visibility-0.12.md`）
+### 0.12 效率止血与硬闸升级（用户 2026-12-19 拍板重排，紧接 `beta.8` 优先于增长批）
 
 | 件 | 做什么 | 主要地盘 | 目标版 | 出口校验门槛 |
 |---|---|---|---|---|
-| G1 GitHub 仓库配置、SEO 与社区模板 | `gh repo edit` 落盘英文高转化 About、20 个高搜 Topics 与 Discussions；1280×640 极简机械线稿 Social Preview；`.github/ISSUE_TEMPLATE/`、`PULL_REQUEST_TEMPLATE.md`、`CONTRIBUTING`/`SECURITY`/`CODE_OF_CONDUCT`/`CITATION.cff` 与双语 Release 模板 | `.github/`、`assets/images/`、`scripts/release`、根社区文件 | `0.12.0-beta.9` | 表单 YAML 有效；Social Preview 精确 `1280×640`；`gh repo view` 核对 20 Topics/About/Discussions 生效 |
-| G2 30 秒零密钥本地试玩与 npm 发布就绪 | 新增 `demo` 子命令与 `npx agent-factory --demo` 零密钥 30 秒跑完并行→验收→增量 CI→合批→5 层看板全流程；`package.json` 移除 `private` 补英文简介与 15+ keywords；多 CLI 零摩擦安装 | `scripts/demo.py`、`scripts/install.mjs`、`scripts/fac`、`package.json` | `0.12.0-beta.9` | 零密钥无网沙箱 30 秒通关并生成 5 层看板；`npm pack --dry-run` 干净无私有残留 |
-| G3 英文默认旗舰双语 README 与机械线稿视频 | 主控亲控：根 `README.md` 切英文默认 + 顶部切换 `README.zh-CN.md`；极简机械线稿（浅/深双主题+少量撞色）25 秒核心闭环演示视频与 Hero/架构 SVG、`beta.7` 实机 5 层看板截图、`Built with Agent Factory` 徽章与 Star History | `README.md`、`README.zh-CN.md`、`assets/images/` | `0.12.0-beta.9` | `text.sh` 全绿（前 30 行含 `npx `、图片 URL 全 ASCII、0 死链）；浅/深双主题零破图；双语 100% 同步 |
-| G4 公开仓转化体检沉淀进工厂 | `fac repo` 公开仓增首屏转化/演示素材/社区模板/Topics 建议检查（内部仓零打扰）；新增主桶外独立清单文档 | `scripts/repo-check.py`、`references/`、`scripts/selfcheck/repo.sh`、`scripts/selfcheck/text.sh` | `0.12.0-beta.9` | 公开假仓缺项出建议、内部仓零打扰；主桶严格 `≤ 38,000` B；`orphans.py` 0 孤儿 |
+| E1 拆活与最大并行入队硬闸 | `fac add` 强拦作者新功能缺 `地盘`/`预估`（含行数）、预估超 600 行或文件过多拦下并提示按 `fac split --graph` 拆小（特例须写理由记账）；入队自动跑地盘冲突检测提示假冲突拆断或补 `依赖` | `scripts/pump.py`、`scripts/flow.py`、`scripts/selfcheck/queue.sh` | `0.12.0-beta.9` | 缺项/超大/地盘撞车均在入队即拦退 2，返工/急修不误拦 |
+| E2 交活体量硬记账与作者自验前置 | 作者交活自动量 `git diff --shortstat`，超 1,200 行或 12 文件记账并在巡检/园丁/下次派活高亮提醒；强化 UI 作者交活前双宽 `measure` 0 卡点自验拦截，压低返工轮次 | `scripts/metrics.py`、`scripts/efficiency.py`、`scripts/selfcheck/eff_cache.sh` | `0.12.0-beta.9` | 实改超标 100% 落账可读；UI 活缺自验提示或未跑双宽即阻断 |
+| E3 合批 CI 失败智能重跑分片再二分 | `fac land --batch` 遇到 ≤2 个分片失败时先自动 `gh run rerun <id> --failed` 重跑 1 次，仍红才进二分排查，消除单分片抖动导致的 30～40 分钟盲目二分 | `scripts/fac`、`scripts/selfcheck/ci.sh` | `0.12.0-beta.9` | 单分片抖动 1 次重跑过直接合；真红重跑仍红照常精准二分 |
+
+### 0.12 开源增长、仓库转化与极简机械线稿官网分批工程（用户 2026-12-18/19 定，方案 `.factory/plan/visibility-0.12.md`，按 12-19 重排顺延至 `beta.10`）
+
+| 件 | 做什么 | 主要地盘 | 目标版 | 出口校验门槛 |
+|---|---|---|---|---|
+| G1 GitHub 仓库配置、SEO 与社区模板 | `gh repo edit` 落盘英文高转化 About、20 个高搜 Topics 与 Discussions；1280×640 极简机械线稿 Social Preview；`.github/ISSUE_TEMPLATE/`、`PULL_REQUEST_TEMPLATE.md`、`CONTRIBUTING`/`SECURITY`/`CODE_OF_CONDUCT`/`CITATION.cff` 与双语 Release 模板 | `.github/`、`assets/images/`、`scripts/release`、根社区文件 | `0.12.0-beta.10` | 表单 YAML 有效；Social Preview 精确 `1280×640`；`gh repo view` 核对 20 Topics/About/Discussions 生效 |
+| G2 30 秒零密钥本地试玩与 npm 发布就绪 | 新增 `demo` 子命令与 `npx agent-factory --demo` 零密钥 30 秒跑完并行→验收→增量 CI→合批→5 层看板全流程；`package.json` 移除 `private` 补英文简介与 15+ keywords；多 CLI 零摩擦安装 | `scripts/demo.py`、`scripts/install.mjs`、`scripts/fac`、`package.json` | `0.12.0-beta.10` | 零密钥无网沙箱 30 秒通关并生成 5 层看板；`npm pack --dry-run` 干净无私有残留 |
+| G3 英文默认旗舰双语 README 与机械线稿视频 | 主控亲控：根 `README.md` 切英文默认 + 顶部切换 `README.zh-CN.md`；极简机械线稿（浅/深双主题+少量撞色）25 秒核心闭环演示视频与 Hero/架构 SVG、`beta.7` 实机 5 层看板截图、`Built with Agent Factory` 徽章与 Star History | `README.md`、`README.zh-CN.md`、`assets/images/` | `0.12.0-beta.10` | `text.sh` 全绿（前 30 行含 `npx `、图片 URL 全 ASCII、0 死链）；浅/深双主题零破图；双语 100% 同步 |
+| G4 公开仓转化体检沉淀进工厂 | `fac repo` 公开仓增首屏转化/演示素材/社区模板/Topics 建议检查（内部仓零打扰）；新增主桶外独立清单文档 | `scripts/repo-check.py`、`references/`、`scripts/selfcheck/repo.sh`、`scripts/selfcheck/text.sh` | `0.12.0-beta.10` | 公开假仓缺项出建议、内部仓零打扰；主桶严格 `≤ 38,000` B；`orphans.py` 0 孤儿 |
 | 第二批 机械线稿流水线官网主页与首发包 | GitHub Pages 静态站：滚动驱动 8 工位极简机械线稿流水线主页（浅/深双主题+少量撞色）+ 免装可交互 5 层看板 Demo + 双语文档站 + 外部社区 Launch Kit | 独立站点目录与部署 workflow | `0.12.0` 后紧接 | 随发版自动部署并回填仓库 Homepage；无障碍 `prefers-reduced-motion` 完整；实机桌面/移动双主题通过视觉检查 |
 
 ## 需求评审
@@ -248,6 +257,8 @@
 | 用户 12-19 | 围绕 Star 率/下载率/安装率做开源增长：英文默认 README、npm 公开发布准备、分两批推进，并以极简机械线稿+纯色+少量撞色（浅/深双主题）打造滚动驱动流水线官网主页 | 采纳 | 方案更新至 `.factory/plan/visibility-0.12.md`（v0.2）：第一批（`beta.9`）把仓库本体拉满（英文默认 `README.md` + `README.zh-CN.md`、30 秒零密钥 `demo`、npm 发布就绪、20 Topics/Discussions/1280×640 线稿 Social Preview、25 秒机械线稿闭环演示视频、`fac repo` 公开仓转化体检）；第二批（`0.12.0` 后紧接）上线 GitHub Pages 滚动驱动 8 工位机械线稿流水线官网主页 + 免装交互 5 层看板 Demo + 外部 Launch Kit | 0.12.0-beta.9（第一批）+ 0.12.0 后紧接（第二批） | 用户 12-19：“不光是可见度，咱们要的是最终的Star率、下载率、安装率……先基于仓库本身去做优化”；拍板“问题一按你建议来，没问题。问题二同意，没问题。问题三，没问题”；并定调官网与品牌风格：“用非常简洁的线条去画出复杂机械的动态运转……把机械臂呀、流水线呐……随着你的视角往前走，进入下一个工厂节点……支持深浅色，整体的风格应该都是线条加纯色，或者说加少量的撞色” |
 | issue #102 | 脱敏扫描误报环境变量名常量/小写标识符/多语言文案/公开客户端标识，且旧工作树不回退读主仓 `.factory/sanitize-allow` | 采纳 | 收紧 `scripts/sanitize.py` `token/API key 赋值` 对全大写环境变量名、纯小写下划线/连字符/点分键名及公开 `data-cf-beacon` 的低熵/常量名过滤（保留高熵密钥、前缀密钥与私钥头严格拦截）；`read_allow_entries` 在 worktree 场景合并读取 git 主检出与基线分支的 `.factory/sanitize-allow` | 0.12.0-beta.8 | 无需问：工厂自身真实误报故障，直接影响在途项目远程派工 |
 | issue #103 | `fac land` 的 `ciwait()` 未按 `FAC_CI_WORKFLOW` 过滤，同分支存在其他排队工作流时干等直到超时 | 采纳 | 在 `scripts/fac` `ciwait()` 调用 `gh run list` 时补 `${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"}`，与 `mainci()`、`fac land` 预检口径一致并补回归自检 | 0.12.0-beta.8 | 无需问：工厂自身真实故障，执行层面修复 |
+| 用户 12-19 | 远程多机负载均衡、缩短起步预留窗与审验轻量资源档 | 采纳 | `placing.py` 热机软亲和失衡让步与 `active_jobs` 次排序、`STARTING_CPU_S=90`/`STARTING_MEM_S=60`（`beta.8`）；`gen_brief` 审查 `0.5核/1G`、无界面验收 `1核/2G`、有界面 `1.5核/3G`（`beta.8` `pt3`） | 0.12.0-beta.8 | 用户 12-19：“检查各机器的负载，以及咱们的调度室的逻辑……为什么并发的任务量并不是很多”；确认加速方案后答：“当然” |
+| 用户 12-19 | 拆活与最大并行从文档升为 `fac add` 硬闸、实改体量记账、合批 CI 失败先重跑分片再二分与三处抖动根治，并重排版本优先止血 | 采纳 | `beta.8` 同步收口 `patrol.py` 自激去重与三处高频自检抖动（`engines`/`pstep`/`pump`）；新增 `0.12.0-beta.9` 效率止血版（`E1` 拆活并行硬闸、`E2` 交活体量硬记账与 UI 自验前置、`E3` 合批 CI ≤2 分片先重跑 1 次再二分）；原开源增长第 1 批（`G1`～`G4`）顺延至 `0.12.0-beta.10`，之后 `0.12.0` 正式发版并紧接官网主页 | 0.12.0-beta.8 + 0.12.0-beta.9（效率止血）→ 0.12.0-beta.10（增长第 1 批） | 用户 12-19：“为何感觉今天的节奏格外慢呢……关于拆活+最大并行，咱们不是弄成方法论放进工厂了吗？还没生效还是咋了？”；拍板：“上述这些问题，加上原来的需求，重新排下优先级版本，抓紧推进执行吧。” |
 
 ## 不放进任何版本的
 - #14 第 1、2 条（默认只在本机、本机放不下默认排队）：用户 2026-12-14 定了云端和远程默认可用，登记加授权即开启。
