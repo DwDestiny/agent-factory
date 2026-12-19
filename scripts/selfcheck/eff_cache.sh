@@ -201,6 +201,182 @@ PATH="$PB:$PATH" PCLI_ZCODE=yes bash "$F" plan pl1 zcode 审查 > "$T/o" 2>&1; g
 python3 "$EFF" affinity get --project "$(basename "$PWD")" > "$T/aff.after"; has "$(cat "$T/aff.after")" '"host": "fh"'; e=$?
 rm -f "$CF/affinity.json"; [ "$a$b$c$d$e" = 00000 ]; ok "L2 同项目软亲和 0 等待：选人、选机都只在硬约束全过、同等可用里平手优先，忙、冷却、超 85%、余量不够、过窗口、FAC_AFFINITY_TTL=0 都立刻派别家；真派定才记热表，试放不记 $a$b$c$d$e" $?
 
+# 3b. 选机软亲和的负载均衡正反回归：两台等价 8 核远程机 fc/fh，热表指向 fh。
+#     核数差 > FAC_AFFINITY_MAX_SKEW_CPU（缺省 1.0）立刻让步选最空的 fc；差 0.5 且活跃件数差 1 仍认亲和选 fh；<=0 只认真平手；非法值回退 1.0。
+#     活跃件数差 2 即使核数差 0.8 <= 1.0 也让步；同等 free_cpu 下 active_jobs 少者胜出（fc 有 1 件、fh 0 件且无亲和 -> 选 fh）；
+#     held 保留态不计入 active_jobs；连续登记 4 件 cpu=2.0 自动 2:2 均摊；MACHINE_KEYS 归属与项目 config 不越权、本机 config/环境变量优先级。
+#     （负向核对：sort_key 去掉 active_jobs，同等 free_cpu 次排序断言红；亲和去掉两道失衡判断，场景 1/2 红；
+#      active_jobs 把 held 算进去，场景 3 红；_affinity_cfg 读项目 .factory/config，键归属/优先级场景红）
+mkdir -p "$PB/hostenv"; printf 'PCPU=8\nPMEMTOT=16\nPMEMFREE=16\nPLOAD1=0\n' > "$PB/hostenv/fc"; cp "$PB/hostenv/fc" "$PB/hostenv/fh"
+rm -rf "$CF/probe" "$CF/leases" "$CF/affinity.json"
+PATH="$PB:$PATH" PCLI_ZCODE=yes python3 - "$H" "$PWD" "$CF" > "$T/bal.out" 2>&1 <<'PYBAL'
+import os, shutil, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing, efficiency
+root, cf = sys.argv[2], sys.argv[3]
+proj = os.path.basename(root)
+brief = os.path.join(root, "_tmp", "factory", "pl1", "brief.md")
+brief2 = os.path.join(root, "_tmp", "factory", "bal", "brief.md")
+os.makedirs(os.path.dirname(brief2), exist_ok=True)
+open(brief2, "w", encoding="utf-8").write("# 均衡\n资源：cpu=2.0 mem=0.5。\n")
+def clean():
+    shutil.rmtree(os.path.join(cf, "leases"), ignore_errors=True)
+    try:
+        os.remove(efficiency.affinity_path())
+    except OSError:
+        pass
+def plan(register=False, job="pl1", b=brief):
+    return placing.place(root, job, "zcode", "审查", b, register=register)
+def lease(place, job, cpu, held=False, idle=False):
+    pid = os.getppid()
+    row = {"kind": "worker", "cpu": float(cpu), "mem": 0.5, "pid": pid, "proc_start": placing.process_start(pid),
+           "ts": time.time(), "remote_pid": "", "job": job, "engine": "zcode", "role": "作者", "project": proj,
+           "place": place, "place_type": "host", "conn": place, "group": ""}
+    if held:
+        row["held"] = held
+    if idle:
+        row["idle"] = True
+    with placing.lease_lock():
+        return placing.write_lease(row)
+def evmap(r):
+    return {e["name"]: e for e in r["evaluations"]}
+assert placing.active_jobs_of([{"held": "保留"}, {"idle": True}, {"place": "fh"}]) == 1
+
+# 场景 1：核数失衡让步（fh 占 2.0 核 -> 差 2.0 > 1.0 选 fc）；占 0.5 核（差 0.5 <= 1.0、件数差 1 <= 1）仍亲和选 fh
+clean()
+assert efficiency.record_affinity(proj, "zcode", "fh") is True
+lease("fh", "skewbig", 2.0)
+r = plan(); ev = evmap(r)
+assert ev["fh"]["active_jobs"] == 1 and ev["fc"]["active_jobs"] == 0, (ev["fh"].get("active_jobs"), ev["fc"].get("active_jobs"))
+assert r["selected"]["name"] == "fc" and "平手优先" not in r["selected"]["why"]["rule"], r["selected"]["why"]
+assert "空出核多" in r["selected"]["why"]["rule"], r["selected"]["why"]
+clean()
+efficiency.record_affinity(proj, "zcode", "fh")
+lease("fh", "skewsmall", 0.5)
+r = plan(); ev = evmap(r)
+assert ev["fh"]["active_jobs"] == 1 and abs(ev["fc"]["free_cpu"] - ev["fh"]["free_cpu"] - 0.5) < 1e-6, (ev["fc"]["free_cpu"], ev["fh"]["free_cpu"])
+assert r["selected"]["name"] == "fh" and "平手优先" in r["selected"]["why"]["rule"], r["selected"]["why"]
+# 非法值回退 1.0：0.5 仍认；0 / 负数只认完全平手；平手时 0 仍亲和
+os.environ["FAC_AFFINITY_MAX_SKEW_CPU"] = "abc"
+assert placing.affinity_max_skew_cpu(root) == 1.0 and plan()["selected"]["name"] == "fh"
+for bad in ("0", "-5"):
+    os.environ["FAC_AFFINITY_MAX_SKEW_CPU"] = bad
+    assert placing.affinity_max_skew_cpu(root) <= 0
+    rr = plan(); assert rr["selected"]["name"] == "fc" and "平手优先" not in rr["selected"]["why"]["rule"], rr["selected"]["why"]
+clean(); efficiency.record_affinity(proj, "zcode", "fh")
+os.environ["FAC_AFFINITY_MAX_SKEW_CPU"] = "0"
+rr = plan(); assert rr["selected"]["name"] == "fh" and "平手优先" in rr["selected"]["why"]["rule"], rr["selected"]["why"]
+os.environ.pop("FAC_AFFINITY_MAX_SKEW_CPU", None)
+print("BAL1OK")
+
+# 场景 2：活跃件数失衡让步（两件 0.4 核轻活：核差 0.8 <= 1.0，但活跃件数差 2 > 1 -> 选 fc）
+clean()
+efficiency.record_affinity(proj, "zcode", "fh")
+lease("fh", "light1", 0.4); lease("fh", "light2", 0.4)
+r = plan(); ev = evmap(r)
+assert ev["fh"]["active_jobs"] == 2 and ev["fc"]["active_jobs"] == 0, (ev["fh"].get("active_jobs"), ev["fc"].get("active_jobs"))
+assert 0 < ev["fc"]["free_cpu"] - ev["fh"]["free_cpu"] <= 1.0, (ev["fc"]["free_cpu"], ev["fh"]["free_cpu"])
+assert r["selected"]["name"] == "fc" and "平手优先" not in r["selected"]["why"]["rule"], r["selected"]["why"]
+print("BAL2OK")
+
+# 场景 3：held 保留态不计入 active_jobs（fh 上只有历史 held、0 件在跑，空余核与 fc 平手 -> 照常亲和选 fh）
+clean()
+efficiency.record_affinity(proj, "zcode", "fh")
+lease("fh", "held1", 0.0, held="拉回失败，待恢复"); lease("fh", "held2", 0.0, held="拉回失败，待恢复")
+lease("fh", "heldidle", 2.0, held="历史保留", idle=True)
+r = plan(); ev = evmap(r)
+assert ev["fh"]["active_jobs"] == 0 and ev["fc"]["active_jobs"] == 0, (ev["fh"].get("active_jobs"), ev["fc"].get("active_jobs"))
+assert ev["fh"]["free_cpu"] == ev["fc"]["free_cpu"] == 8.0, (ev["fh"]["free_cpu"], ev["fc"]["free_cpu"])
+assert r["selected"]["name"] == "fh" and "平手优先" in r["selected"]["why"]["rule"], r["selected"]["why"]
+print("BAL3OK")
+
+# 场景 3b：同等 free_cpu、不同 active_jobs 的次排序精确断言（无亲和；fc 字典序在前但有 1 件在跑，fh 0 件 -> 选 fh）
+clean()
+lease("fc", "fcjob", 0.0)
+r = plan(); ev = evmap(r)
+assert ev["fc"]["free_cpu"] == ev["fh"]["free_cpu"] == 8.0, (ev["fc"]["free_cpu"], ev["fh"]["free_cpu"])
+assert ev["fc"]["active_jobs"] == 1 and ev["fh"]["active_jobs"] == 0, (ev["fc"]["active_jobs"], ev["fh"]["active_jobs"])
+assert placing.sort_key(ev["fh"], r["requirements"]) < placing.sort_key(ev["fc"], r["requirements"]), (placing.sort_key(ev["fh"], r["requirements"]), placing.sort_key(ev["fc"], r["requirements"]))
+assert r["selected"]["name"] == "fh" and "在跑件数更少" in r["selected"]["why"]["rule"], r["selected"]["why"]
+print("BALJOBOK")
+
+# 场景 4：连续 register=True 派 4 件 cpu=2.0 到两台 8 核机，自动 2:2 均匀分摊
+clean()
+efficiency.record_affinity(proj, "zcode", "fh")
+picks = []
+for i in range(4):
+    rr = placing.place(root, "bal%d" % i, "zcode", "审查", brief2, register=True)
+    assert rr["selected"], rr
+    picks.append(rr["selected"]["name"])
+assert picks.count("fc") == 2 and picks.count("fh") == 2, picks
+print("BAL4OK")
+
+# 场景 5：MACHINE_KEYS 归属；项目 .factory/config 写 FAC_AFFINITY_MAX_SKEW_CPU=99 绝不生效；环境变量 > 本机 config > 缺省 1.0
+import places
+for k in ("FAC_AFFINITY_MAX_SKEW_CPU", "FAC_AFFINITY_TTL", "FAC_STARTING_CPU_S", "FAC_STARTING_MEM_S",
+          "FAC_PATROL", "FAC_PATROL_INTERVAL_S", "FAC_AUTO_ISSUE", "FAC_AUTO_ISSUE_DAILY_CAP",
+          "FAC_NOTIFY_CMD", "FAC_NOTIFY_WEBHOOK", "FAC_UPSTREAM_REPO"):
+    assert places.key_class(k) == "machine" and places.project_key(k) is False, (k, places.key_class(k), places.project_key(k))
+assert places.CFG == cf, (places.CFG, cf)
+proj_cfg = os.path.join(root, ".factory", "config")
+machine_cfg = os.path.join(cf, "config")
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+def write_text(path, text):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+def restore_text(path, old_text):
+    if old_text is None:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    else:
+        write_text(path, old_text)
+proj_old, machine_old = read_text(proj_cfg), read_text(machine_cfg)
+os.environ.pop("FAC_AFFINITY_MAX_SKEW_CPU", None)
+try:
+    restore_text(machine_cfg, None)
+    write_text(proj_cfg, "FAC_AFFINITY_MAX_SKEW_CPU=99\n")
+    assert placing.affinity_max_skew_cpu(root) == 1.0, placing.affinity_max_skew_cpu(root)
+    # 行为验证：项目 config 的 99 绝不生效（fh 占 2.0 核 > 缺省 1.0，应让步选最空的 fc）
+    clean(); efficiency.record_affinity(proj, "zcode", "fh"); lease("fh", "projcfg", 2.0)
+    rr = plan(); assert rr["selected"]["name"] == "fc" and "平手优先" not in rr["selected"]["why"]["rule"], rr["selected"]["why"]
+    # 本机 config 生效：2.5 核内仍认热的那处
+    clean(); efficiency.record_affinity(proj, "zcode", "fh"); lease("fh", "machcfg", 2.0)
+    write_text(machine_cfg, "FAC_AFFINITY_MAX_SKEW_CPU=2.5\n")
+    assert placing.affinity_max_skew_cpu(root) == 2.5, placing.affinity_max_skew_cpu(root)
+    rr = plan(); assert rr["selected"]["name"] == "fh" and "平手优先" in rr["selected"]["why"]["rule"], rr["selected"]["why"]
+    # 环境变量盖过本机 config
+    clean(); efficiency.record_affinity(proj, "zcode", "fh"); lease("fh", "envcfg", 2.0)
+    os.environ["FAC_AFFINITY_MAX_SKEW_CPU"] = "0.5"
+    assert placing.affinity_max_skew_cpu(root) == 0.5, placing.affinity_max_skew_cpu(root)
+    rr = plan(); assert rr["selected"]["name"] == "fc" and "平手优先" not in rr["selected"]["why"]["rule"], rr["selected"]["why"]
+    os.environ.pop("FAC_AFFINITY_MAX_SKEW_CPU", None)
+    clean()
+finally:
+    os.environ.pop("FAC_AFFINITY_MAX_SKEW_CPU", None)
+    restore_text(machine_cfg, machine_old); restore_text(proj_cfg, proj_old)
+print("BALCFGOK")
+PYBAL
+has "$(cat "$T/bal.out")" BAL1OK; lb1=$?
+has "$(cat "$T/bal.out")" BAL2OK; lb2=$?
+has "$(cat "$T/bal.out")" BAL3OK; lb3=$?
+has "$(cat "$T/bal.out")" BALJOBOK; lbj=$?
+has "$(cat "$T/bal.out")" BAL4OK; lb4=$?
+has "$(cat "$T/bal.out")" BALCFGOK; lbc=$?
+[ "$lb1$lb2$lb3$lbj$lb4$lbc" = 000000 ] || { echo "--选机均衡--"; tail -20 "$T/bal.out" | cut -c1-300; }
+ok "选机负载均衡回归：核数差 > 阈值让步、0.5 核仍亲和、非法值回退/<=0 只认平手、活跃件数差 2 让步、同 free_cpu 下 active_jobs 少者胜出、held 不计入 active_jobs、4 件自动 2:2 均摊、MACHINE_KEYS 归属与项目 config 不越权 $lb1$lb2$lb3$lbj$lb4$lbc" "$([ "$lb1$lb2$lb3$lbj$lb4$lbc" = 000000 ]; echo $?)"
+rm -f "$PB/hostenv/fc" "$PB/hostenv/fh"; rmdir "$PB/hostenv" 2>/dev/null || :
+rm -rf "$CF/probe" "$CF/leases"; rm -f "$CF/affinity.json"
+
 # 4. 缓存埋点：record-cache 认 camelCase 的 usage.json 和 snake_case 的 raw.ndjson 末条，准确算出 cache_hit_pct 落盘；缺文件、坏 JSON 记 0 不报错；
 #    engine-lib.sh 收尾那次尽力调用：写不了、没带 FAC_ROOT 都不改工人的退出码
 #    （负向核对：efficiency.py 的 usage_tokens 少认 cache.read 和 cache_creation_input_tokens，a 里 16.7 变 0.0，红；faceng_record_cache 里把 rc 重新赋值，c 红）
