@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Input: 仓库目录（默认当前）；可选 --arch（详细架构耦合体检）、--json（结构化输出）；可选 .factory/repo-ok（放行：规则名 路径片段 理由）、.factory/private-words（不许公开的词）。
 Output: 每个毛病一行“必须/建议 [规则] ……”；有“必须”就退出 1。--json 输出 findings 与 arch。Pos: fac repo 调用。只读，不联网，不执行项目的脚本。"""
-import ast, json, os, re, subprocess, sys, urllib.parse
+import ast, json, os, re, signal, subprocess, sys, urllib.parse
 from collections import Counter
+
+try:
+    if hasattr(signal, 'SIGPIPE'):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)   # 管道截断（如 fac repo --arch | head）安静退出，不抛 BrokenPipeError Traceback
+except (AttributeError, OSError, ValueError):
+    pass
 
 argv = sys.argv[1:]
 arch_detail = '--arch' in argv
