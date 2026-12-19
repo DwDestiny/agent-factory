@@ -6,9 +6,11 @@ Input:  ~/.config/factory/ 的 places（一行一处：<名> <类型> <连接方
         scripts/places/rules（规则表）；
         ext/places/<类型>/（场所插件：仓库不认识的类型由本机插件接）
 Output: 场所表、工人表、批处理额度、没记录的授权项；--grant 写授权；--status 给 fac health 列插件场所的空着/在用；--space 给 fac health 报磁盘、inode 剩余；
+        init <名> [--json] [--apply]：D8 新打工机初始化体检（SSH、基础工具、磁盘/inode、~/fac 可写性、工人 CLI、补齐建议；--apply 只建 ~/fac 目录）；
         探测缓存写 ~/.config/factory/probe/<场所>
 Pos:    调度改造第 1 步：只盘点、探测、规则、登记和授权，不做派工决定。接法细节见 scripts/places/README.md
 """
+import argparse
 import calendar
 import concurrent.futures as cf
 import json
@@ -21,7 +23,12 @@ import subprocess
 import sys
 import time
 
-CFG = os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "factory")
+
+def cfg_dir():
+    return os.environ.get("FAC_HOME") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "factory")
+
+
+CFG = cfg_dir()
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_TTL = 24 * 3600   # 静态项缓存 24 小时：工具、核数、系统、总内存
 DYNAMIC_TTL = 2 * 60     # 动态项缓存 2 分钟：空闲内存、磁盘、steal、网络、负载
@@ -35,6 +42,9 @@ PROBE_TIMEOUT = 12       # 每处 12 秒超时（含 ssh 握手；远端脚本�
 CONNECT_TIMEOUT = 25     # 场所插件的 connect 备通道：第一次连可能慢
 STATUS_TIMEOUT = 10      # 场所插件的 status
 MARK = "FACPROBE1"
+INIT_MARK = "FACINIT1"   # places.py init 远程体检的标记行（和探测同一趟连接）
+INIT_APPLY_MARK = "FACAPPLY1"
+BASIC_TOOLS = "git python3 rsync bash timeout".split()   # D8 打工机基础工具；timeout 写进字符串，避开跨平台脚本检查把列表元素当命令
 
 
 ENV_WARNED = set()
@@ -285,6 +295,365 @@ for w in devin zcode agy codex pi dsh opencode; do kv "cli.$w" "$(have $w)"; don
 [ -d "$HOME/fac/ws" ] && kv ws "$(ls "$HOME/fac/ws" 2>/dev/null | wc -l | tr -d ' ')" || kv ws 0
 echo
 '''.strip())
+
+
+INIT_SH = PROBE_SH + r'''
+printf 'FACINIT1'
+for t in git python3 rsync bash timeout; do printf ' %s=%s' "tool.$t" "$(have $t)"; done
+fr="$HOME/fac"
+if [ -d "$fr" ]; then printf ' facexists=yes'; else printf ' facexists=no'; fi
+if [ -d "$fr" ] && [ -w "$fr" ] && [ -x "$fr" ]; then printf ' facroot=yes'; else printf ' facroot=no'; fi
+if [ -w "$HOME" ]; then printf ' homew=yes'; else printf ' homew=no'; fi
+for d in work out kit; do
+  if [ -d "$fr/$d" ] && [ -w "$fr/$d" ] && [ -x "$fr/$d" ]; then printf ' fac.%s=yes' "$d"; else printf ' fac.%s=no' "$d"; fi
+done
+echo
+'''
+
+
+APPLY_SH = ('mkdir -p "$HOME/fac/work" "$HOME/fac/out" "$HOME/fac/kit" && '
+            'if [ -d "$HOME/fac/work" ] && [ -w "$HOME/fac" ] && [ -w "$HOME/fac/work" ] '
+            '&& [ -w "$HOME/fac/out" ] && [ -w "$HOME/fac/kit" ]; then printf "FACAPPLY1 ok=yes\\n"; '
+            'else printf "FACAPPLY1 ok=no\\n"; exit 1; fi')
+
+
+def _init_remote_run(place, script, timeout=None):
+    """走 places.py 已有的连接能力跑一条远程脚本：插件 connect -> ssh，插件 driver -> probe，普通 remote -> rsh。
+    返回 (rc, out, err_text)；连不上时 rc 为 -1。"""
+    typ = place.get("type")
+    plug = plugin(typ)
+    tmo = probe_timeout() if timeout is None else timeout
+    if plug and plug.get("connect"):
+        opts, host = connect_ssh(plug, place)
+        if opts is None:
+            return -1, "", host or "connect 没备好通道"
+        rc, out = rsh(host, script, timeout=tmo, ssh_opts=opts)
+        return rc, out, ""
+    if plug and not plug.get("connect"):
+        return -1, "", "插件场所不支持 SSH 初始化体检/建目录（没有 connect 通道，不能把脚本丢给 driver probe）"
+    rc, out = rsh(place.get("conn", ""), script, timeout=tmo)
+    return rc, out, ""
+
+
+def _init_local_probe():
+    facts = local_facts()
+    tools = {t: bool(shutil.which(t)) for t in BASIC_TOOLS}
+    home = os.path.expanduser("~")
+    root = os.path.join(home, "fac")
+
+    def wdir(p):
+        return os.path.isdir(p) and os.access(p, os.W_OK | os.X_OK)
+    initf = {"facexists": "yes" if os.path.isdir(root) else "no",
+             "facroot": "yes" if wdir(root) else "no",
+             "homew": "yes" if os.access(home, os.W_OK) else "no"}
+    for d in ("work", "out", "kit"):
+        initf["fac." + d] = "yes" if wdir(os.path.join(root, d)) else "no"
+    return {"connected": None, "ssh_detail": "本机，无需 SSH", "facts": facts, "tools": tools, "initf": initf, "errors": []}
+
+
+def _init_remote_probe(place):
+    rc, out, err = _init_remote_run(place, INIT_SH)
+    facts = parse_probe(out) if rc == 0 else None
+    initf = parse_marked(out, INIT_MARK) if rc == 0 else None
+    connected = bool(rc == 0 and (initf is not None or facts is not None))
+    if connected:
+        conn = place.get("conn", "")
+        detail = "已连通" + ("（{}）".format(conn) if conn else "")
+        return {"connected": True, "ssh_detail": detail, "facts": facts or {}, "initf": initf or {}, "errors": []}
+    if rc == 0:
+        why = "SSH 输出里没有可识别的体检标记"
+    elif rc < 0:
+        why = err or "SSH 连不上（超时或启动失败）"
+    else:
+        why = err or "SSH 退出 {}".format(rc)
+    return {"connected": False, "ssh_detail": why, "facts": {}, "initf": {}, "errors": [why]}
+
+
+def _init_probe(place):
+    if place.get("type") == "local":
+        return _init_local_probe()
+    raw = _init_remote_probe(place)
+    if raw["connected"]:
+        initf = raw["initf"]
+        raw["tools"] = {t: (initf.get("tool." + t) == "yes") for t in BASIC_TOOLS}
+    else:
+        raw["tools"] = {t: False for t in BASIC_TOOLS}
+    return raw
+
+
+def _init_apply_local():
+    home = os.path.expanduser("~")
+    root = os.path.join(home, "fac")
+    created = []
+    try:
+        for path in (root, os.path.join(root, "work"), os.path.join(root, "out"), os.path.join(root, "kit")):
+            if not os.path.isdir(path):
+                os.makedirs(path, exist_ok=True)
+                created.append(path)
+        ok = all(os.path.isdir(p) and os.access(p, os.W_OK | os.X_OK)
+                 for p in (root, os.path.join(root, "work"), os.path.join(root, "out"), os.path.join(root, "kit")))
+        return ok, ("已创建 ~/fac/work、~/fac/out、~/fac/kit" if ok else "建了但目录仍不可写"), created
+    except OSError as e:
+        return False, "创建 ~/fac 目录失败：{}：{}".format(type(e).__name__, e), created
+
+
+def _init_apply_remote(place):
+    rc, out, err = _init_remote_run(place, APPLY_SH)
+    facts = parse_marked(out, INIT_APPLY_MARK) or {}
+    ok = rc == 0 and facts.get("ok") == "yes"
+    if ok:
+        return True, "已在远端创建 ~/fac/work、~/fac/out、~/fac/kit"
+    return False, err or "远程创建 ~/fac 目录失败（退出 {}）".format(rc)
+
+
+def init_find_place(name):
+    """按名字找登记过的远程打工机或本机；local/本机 没登记也合成一个本机。"""
+    places = read_places()
+    matches = [p for p in places if p["name"] == name]
+    if name in ("local", "本机"):
+        for p in matches:
+            if p.get("type") == "local":
+                return dict(p)
+        return {"name": name, "type": "local", "conn": "", "opts": []}
+    for typ in ("host", "shared"):
+        for p in matches:
+            if p.get("type") == typ:
+                return dict(p)
+    for p in matches:
+        if p.get("type") not in ("batch", "ci", "local"):
+            return dict(p)
+    for p in matches:
+        if p.get("type") == "local":
+            return dict(p)
+    for p in matches:
+        if p.get("type") in ("batch", "ci"):
+            return dict(p)
+    return None
+
+
+def init_build_report(name, place, raw, applied=False, apply_note=""):
+    typ = place.get("type", "")
+    remote = typ != "local"
+    connected = raw.get("connected")
+    facts = raw.get("facts") or {}
+    initf = raw.get("initf") or {}
+    tools = raw.get("tools") or {}
+    probe_ok = (not remote) or bool(connected)
+    ssh_ok = True if not remote else bool(connected)
+    missing_tools = [t for t in BASIC_TOOLS if not tools.get(t)]
+    found_tools = [t for t in BASIC_TOOLS if tools.get(t)]
+    tools_ok = bool(probe_ok and not missing_tools)
+
+    disk = facts.get("diskfree")
+    inode = facts.get("inodefree")
+    low = low_space(facts) if probe_ok and facts else []
+    space_ok = bool(probe_ok and facts and not low and (disk not in (None, "") or inode not in (None, "")))
+    root_writable = initf.get("facroot") == "yes"
+    root_exists = initf.get("facexists") == "yes"
+    home_writable = initf.get("homew") == "yes"
+    dirs = {d: initf.get("fac." + d) == "yes" for d in ("work", "out", "kit")}
+    work_ok = bool(probe_ok and root_writable and all(dirs.values()))
+    clis = init_installed_clis(facts) if probe_ok else []
+    clis_ok = bool(clis)
+
+    def space_value(v):
+        if v in (None, ""):
+            return "未知"
+        if str(v) == "na":
+            return "不按 inode 计（未知）"
+        return str(v)
+    if not probe_ok:
+        ssh_detail = raw.get("ssh_detail") or "连不上"
+        tools_detail = space_detail = work_detail = clis_detail = "SSH 连不上，没探到"
+        space_detail = "SSH 连不上，磁盘和 inode 余量未知"
+    else:
+        ssh_detail = raw.get("ssh_detail") or ("本机，无需 SSH" if not remote else "已连通")
+        tools_detail = ("齐全（{}）".format("、".join(found_tools)) if not missing_tools
+                        else "缺：{}（已有：{}）".format("、".join(missing_tools), "、".join(found_tools) or "无"))
+        if not facts:
+            space_detail = "磁盘和 inode 余量没探到"
+        elif low:
+            space_detail = "不够：{}（磁盘剩 {}G、inode 剩 {}%）".format("；".join(low), space_value(disk), space_value(inode))
+        else:
+            space_detail = "正常（磁盘剩 {}G、inode 剩 {}%，下限 {}G / {}%）".format(
+                space_value(disk), space_value(inode), _show(floor_number("FAC_DISK_MIN", DISK_MIN_GB)),
+                _show(floor_number("FAC_INODE_MIN", INODE_MIN_PCT)))
+        if work_ok:
+            work_detail = "可写（~/fac 以及 work、out、kit 都在）"
+        else:
+            miss = [d for d in ("work", "out", "kit") if not dirs.get(d)]
+            if not root_writable:
+                miss = ["~/fac"] + ["~/fac/" + d for d in ("work", "out", "kit")]
+            work_detail = "不可写或缺少目录：{}（可用 --apply 创建 ~/fac/{{work,out,kit}}）".format("、".join(miss) or "~/fac")
+        clis_detail = "、".join(clis) if clis else "没探到编程工人 CLI"
+
+    suggestions = []
+    if remote and not connected:
+        suggestions.append("先检查 SSH 连通性：确认登记（{}）和密钥能用，能 ssh 登录后再重跑 python3 scripts/places.py init {}".format(
+            place.get("conn") or name, name))
+    else:
+        if missing_tools:
+            pkg_map = {"git": "git", "python3": "python3", "rsync": "rsync", "bash": "bash", "timeout": "coreutils"}
+            pkgs = " ".join(pkg_map[t] for t in missing_tools)
+            suggestions.append("在{}安装缺失的基础工具（{}）：sudo apt-get update && sudo apt-get install -y {}（按系统换 yum/dnf/brew；体检不会自动装系统包）".format(
+                "远程打工机" if remote else "本机", "、".join(missing_tools), pkgs))
+        if low:
+            suggestions.append("磁盘或 inode 余量不够（{}）：清理旧工作目录、输出或缓存，或换更大的盘".format("；".join(low)))
+        if not work_ok:
+            if remote and place.get("conn"):
+                mk = "ssh {} 'mkdir -p ~/fac/work ~/fac/out ~/fac/kit'".format(shlex.quote(place.get("conn")))
+            else:
+                mk = "mkdir -p ~/fac/work ~/fac/out ~/fac/kit"
+            suggestions.append("创建 ~/fac 工作根目录：{}（或跑 python3 scripts/places.py init {} --apply 自动创建）".format(mk, name))
+        if not clis:
+            suggestions.append("安装至少一家编程工人 CLI（{}），装好放进 PATH 后重跑 python3 scripts/places.py init {} 体检".format(
+                "、".join(WORKERS + ("claude",)), name))
+
+    checks = [
+        {"key": "ssh", "name": "SSH 连通性", "ok": ssh_ok, "status": "skip" if not remote else ("ok" if connected else "fail"),
+         "detail": ssh_detail},
+        {"key": "tools", "name": "基础工具", "ok": tools_ok,
+         "status": "ok" if tools_ok else "fail", "detail": tools_detail,
+         "missing": missing_tools, "found": found_tools},
+        {"key": "space", "name": "磁盘与 inode", "ok": space_ok,
+         "status": "ok" if space_ok else "fail", "detail": space_detail,
+         "diskfree": disk, "inodefree": inode, "low": low},
+        {"key": "workdir", "name": "~/fac 工作根目录可写性", "ok": work_ok,
+         "status": "ok" if work_ok else "fail", "detail": work_detail,
+         "path": "~/fac", "exists": root_exists, "writable": root_writable, "dirs": dirs, "home_writable": home_writable},
+        {"key": "clis", "name": "已安装编程工人 CLI", "ok": clis_ok,
+         "status": "ok" if clis_ok else "fail", "detail": clis_detail, "installed": clis},
+        {"key": "suggestions", "name": "缺失项补齐建议", "ok": not suggestions,
+         "status": "ok" if not suggestions else "todo",
+         "detail": "无（已就绪）" if not suggestions else "有 {} 条一键补齐建议（不会自动装系统包）".format(len(suggestions)),
+         "items": suggestions},
+    ]
+    ready = bool(ssh_ok and tools_ok and space_ok and work_ok and clis_ok)
+    return {
+        "name": name, "type": typ, "conn": place.get("conn", ""), "ready": ready,
+        "checks": checks, "tools": tools, "missing_tools": missing_tools,
+        "diskfree": disk, "inodefree": inode, "space_ok": space_ok, "space_low": low,
+        "workdir": {"path": "~/fac", "exists": root_exists, "writable": root_writable, "dirs": dirs, "ok": work_ok},
+        "clis": clis, "suggestions": suggestions, "applied": bool(applied),
+        "apply_note": apply_note, "errors": list(raw.get("errors") or []),
+    }
+
+
+def init_installed_clis(facts):
+    out = []
+    for w in WORKERS:
+        v = str(facts.get("cli." + w) or "").strip().lower()
+        if v in ("yes", "ok", "true", "1"):
+            out.append(w)
+    v = str(facts.get("claude") or "").strip().lower()
+    if v in ("yes", "ok", "true", "1") and "claude" not in out:
+        out.append("claude")
+    return out
+
+
+def init_unsupported_report(name, place, apply_note=""):
+    """插件场所（带 driver、没有 connect SSH 通道）的 init 结果：明确不支持，不拿未探项目报缺失。"""
+    typ = place.get("type", "")
+    plug = plugin(typ)
+    why = "插件场所（类型 {}）不支持 SSH 初始化体检/建目录：{}".format(
+        typ, "它由本机插件 driver 接，没有 connect 的 SSH 通道" if (plug and plug.get("driver")) else "没有 connect 的 SSH 通道")
+    return {
+        "name": name, "type": typ, "conn": place.get("conn", ""), "ready": False,
+        "supported": False, "checks": [], "tools": {}, "missing_tools": [],
+        "diskfree": None, "inodefree": None, "space_ok": False, "space_low": [],
+        "workdir": {"path": "~/fac", "exists": False, "writable": False, "dirs": {}, "ok": False},
+        "clis": [], "suggestions": [], "applied": False, "apply_note": apply_note,
+        "reason": why, "errors": [why],
+    }
+
+
+def format_init_text(report):
+    if report.get("supported") is False:
+        lines = ["初始化体检：{}（{}{}）".format(report["name"], report["type"],
+                                             " " + report["conn"] if report.get("conn") else ""),
+                 "不支持：{}".format(report.get("reason") or report.get("apply_note") or "该插件场所不支持 SSH 初始化体检/建目录"),
+                 "结论：不支持"]
+        if report.get("apply_note"):
+            lines.append("apply：{}".format(report["apply_note"]))
+        return "\n".join(lines)
+    lines = ["初始化体检：{}（{}{}）".format(report["name"], report["type"],
+                                         " " + report["conn"] if report.get("conn") else "")]
+    for i, chk in enumerate(report.get("checks") or [], 1):
+        lines.append("{}. {}：{}".format(i, chk.get("name"), chk.get("detail")))
+        if chk.get("key") == "suggestions":
+            for item in chk.get("items") or []:
+                lines.append("   - {}".format(item))
+    lines.append("结论：{}".format("已就绪" if report.get("ready") else "未就绪"))
+    if report.get("apply_note"):
+        lines.append("apply：{}".format(report.get("apply_note")))
+    return "\n".join(lines)
+
+
+def cmd_init(argv):
+    ap = argparse.ArgumentParser(prog="places.py init", description="D8 新打工机一键初始化体检（只读；--apply 只创建 ~/fac 目录）")
+    ap.add_argument("name", nargs="?", help="登记过的远程打工机名；本机写 local 或 本机")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON")
+    ap.add_argument("--apply", action="store_true", help="创建 ~/fac/work、~/fac/out、~/fac/kit（不装系统包）")
+    args = ap.parse_args(argv)
+    if not args.name:
+        ap.print_usage(sys.stderr)
+        print("少了场所名：用法 places.py init <名> [--json] [--apply]", file=sys.stderr)
+        return 2
+    load_env_config(find_project_root(os.getcwd()))
+    place = init_find_place(args.name)
+    if place is None:
+        print("没有登记这个打工机：{}（先在 ~/.config/factory/places 登记，或写 local/本机）".format(args.name), file=sys.stderr)
+        return 2
+    if place.get("type") in ("batch", "ci"):
+        print("{} 是 {}，不是能初始化的远程打工机或本机".format(args.name, place.get("type")), file=sys.stderr)
+        return 2
+    typ = place.get("type")
+    plug = plugin(typ)
+    if typ not in TYPES and not plug:
+        print("没有 {} 插件：{} 是未知的场所类型，不能做初始化体检（插件要放在 ~/.config/factory/ext/places/{}/）".format(typ, args.name, typ), file=sys.stderr)
+        return 2
+    if plug and not plug.get("connect"):
+        why = "该插件场所（类型 {}）不支持 SSH 初始化体检/建目录：{}".format(
+            typ, "它由本机插件 driver 接，没有 connect 的 SSH 通道" if plug.get("driver") else "没有 connect 的 SSH 通道")
+        note = "不支持 --apply：插件场所没有 connect 的 SSH 通道，未建 ~/fac 目录" if args.apply else ""
+        if args.as_json:
+            print(json.dumps(init_unsupported_report(args.name, place, note), ensure_ascii=False, indent=2))
+        else:
+            print("初始化体检：{}（{}）".format(args.name, place.get("type")))
+            print(why)
+            if note:
+                print("apply：{}".format(note))
+            print("结论：不支持")
+        return 2
+    raw = _init_probe(place)
+    applied, apply_note, apply_failed = False, "", False
+    if args.apply:
+        if place.get("type") == "local":
+            ok, apply_note, _created = _init_apply_local()
+            applied = bool(ok)
+            if ok:
+                raw = _init_probe(place)
+            else:
+                apply_failed = True
+        elif not raw.get("connected"):
+            apply_note = "SSH 连不上，未创建 ~/fac 目录"
+            apply_failed = True
+        else:
+            ok, apply_note = _init_apply_remote(place)
+            applied = bool(ok)
+            if ok:
+                raw = _init_probe(place)
+            else:
+                apply_failed = True
+    report = init_build_report(args.name, place, raw, applied=applied, apply_note=apply_note)
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(format_init_text(report))
+    if apply_failed:
+        print("初始化体检失败：{}".format(apply_note), file=sys.stderr)
+        return 1
+    return 0
 
 
 def remote_cmd(script):
@@ -1553,10 +1922,11 @@ def relay_grant():
 # 项目写了不算、提示一行，放到 ~/.config/factory/config 或命令行上给。新加的键两处都要归：没归的按机器级算。
 # FAC_NO_ACCEPT、FAC_ACCEPT 还留在表里只是为了认出旧配置：验收闸这两个口子已经关了，写了不起作用，fac 会明说
 PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI_PREFIX", "FAC_AUTO_CI", "FAC_AUTO_REWORK", "FAC_CI_RERUN", "FAC_CI_MIN", "FAC_BATCH_BISECT", "FAC_BATCH_FLOOR",
-                "FAC_INCR_CI", "FAC_INCR_ACCEPT", "FAC_ACCEPT_MIN_TMO", "FAC_TEST_ACCOUNT",
+                "FAC_INCR_CI", "FAC_INCR_ACCEPT", "FAC_INCR_CI_MAX", "FAC_INCR_TIMEOUT_S", "FAC_ACCEPT_MIN_TMO", "FAC_TEST_ACCOUNT",
+                "FAC_BATCH_REMIND_S", "FAC_SESSION_REUSE", "FAC_LEAD_STALE_S",
                 "FAC_MAX_REVIEWS", "FAC_PUBLIC", "FAC_SCOPE", "FAC_UI", "FAC_UI_TOKEN_GATE", "FAC_UI_DESIGN", "FAC_BUILD_TOOLS", "FAC_PR_FOOTER", "FAC_BACKUP_REMOTE",
                 "FAC_PLACE_DENY", "FAC_HOST", "FAC_LOCAL_RUN", "FAC_NO_QUEUE", "FAC_SAMPLES", "FAC_CLOUD")
-MACHINE_KEYS = ("FAC_HOME", "FAC_RO_ALLOW", "FAC_RO_PATHS", "FAC_MATERIAL", "FAC_NO_MATERIAL_CHECK", "FAC_RELAY_REPO", "FAC_RELAY_TIMEOUT", "FAC_TOOLS_DIR", "FAC_ENGINES", "FAC_PREFER", "FAC_AVOID", "FAC_LEAD", "FAC_CAP_", "FAC_COST_", "FAC_QUOTA_",   # FAC_CAP_<工人>：账号并发；FAC_COST_<家>：收费方式；FAC_QUOTA_*：额度查询
+MACHINE_KEYS = ("FAC_HOME", "FAC_RO_ALLOW", "FAC_RO_PATHS", "FAC_MATERIAL", "FAC_NO_MATERIAL_CHECK", "FAC_RELAY_REPO", "FAC_RELAY_TIMEOUT", "FAC_TOOLS_DIR", "FAC_ENGINES", "FAC_PREFER", "FAC_AVOID", "FAC_LEAD", "FAC_LEAD_NOTIFY_CMD", "FAC_LEAD_NOTIFY_COOLDOWN_S", "FAC_LEAD_NOTIFY_TIMEOUT_S", "FAC_CAP_", "FAC_COST_", "FAC_QUOTA_",   # FAC_CAP_<工人>：账号并发；FAC_COST_<家>：收费方式；FAC_QUOTA_*：额度查询
                 "FAC_PLACE", "FAC_PLACE_CONN", "FAC_PLACE_CONNECT", "FAC_PLACE_ONLY", "FAC_YIELD", "FAC_SELF_LOCAL", "FAC_AUTO_UPDATE", "FAC_UPDATE_CHECK",
                 "FAC_CHANNEL", "FAC_COMMANDS", "FAC_FACTORY_MISMATCH", "FAC_URGENT", "FAC_OVERRULE", "FAC_NO_ACCEPT", "FAC_NO_DESIGN", "FAC_NO_GOAL",
                 "FAC_NO_INTAKE", "FAC_NO_TRIAL", "FAC_NO_FULLTEST", "FAC_NO_VERIFIER", "FAC_EXTRA_REVIEW", "FAC_FIX_MAIN", "FAC_SKIP_SWEEP_GATE", "FAC_ISSUE_REPO",
@@ -1582,6 +1952,57 @@ def key_class(k):
 def project_key(k):
     """项目 .factory/config 里这一行键名许不许。没归进名单的也按不许算。"""
     return key_class(k) == "project"
+
+
+def find_project_root(start=None):
+    """从 start（默认当前目录）向上找最近带 .git 或 .factory 的项目根；找不到返回 None。"""
+    p = os.path.abspath(start or os.getcwd())
+    if os.path.isfile(p):
+        p = os.path.dirname(p)
+    while True:
+        if os.path.exists(os.path.join(p, ".git")) or os.path.isdir(os.path.join(p, ".factory")):
+            return p
+        parent = os.path.dirname(p)
+        if parent == p:
+            return None
+        p = parent
+
+
+def _read_config_kv(path, allow=None):
+    """按文本读 KEY=VALUE（不当 shell 执行）：只收 FAC_ 键，键名规则同 scripts/fac；allow 为 None 收全部。"""
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                line = raw.rstrip("\r\n")
+                if "=" not in line or line.lstrip().startswith("#"):
+                    continue
+                k, v = line.split("=", 1)
+                if not re.fullmatch(r"FAC_[A-Z_]+", k):
+                    continue
+                if allow is not None and not allow(k):
+                    continue
+                out.append((k, v))
+    except OSError:
+        return out
+    return out
+
+
+def load_env_config(root=None):
+    """给独立入口（hook.py 的各子命令、places.py 的 init）自行加载配置：
+    命令行环境变量 > 项目 .factory/config（只认 PROJECT_KEYS，机器级键越权不算）> 机器 CFG/config（FAC_ 键）> 缺省。
+    和 scripts/fac 的读法同一套名单（PROJECT_KEYS/MACHINE_KEYS 只有这里一份）。
+    机器 config 里写了 FAC_HOME 时同步刷新模块级 CFG，后续读 places/缓存/台账都落在新目录。"""
+    global CFG
+    if root:
+        for k, v in _read_config_kv(os.path.join(root, ".factory", "config"), allow=project_key):
+            if not os.environ.get(k):
+                os.environ[k] = v
+    cfg = cfg_dir()
+    for k, v in _read_config_kv(os.path.join(cfg, "config"), allow=lambda k: k != "FAC_INTERNAL"):
+        if not os.environ.get(k):
+            os.environ[k] = v
+    CFG = cfg_dir()
 
 
 def policy_keys():
@@ -1999,6 +2420,8 @@ def render_now(places, probed, rules):
 
 
 def main(argv):
+    if argv and argv[0] == "init":
+        return cmd_init(argv[1:])
     if "--grants-missing-count" in argv:
         print(len(missing_grants(read_places())))
         return 0

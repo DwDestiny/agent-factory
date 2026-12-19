@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""主管会话的 Stop 钩子和叫醒监听检查。
+"""主管会话的 Stop 钩子和叫醒监听检查，以及宿主无关的主幕僚心跳看门狗。
 
 Input:  fac hook stop [--format agy|claude|plain] [--root <dir>]（stdin 读 JSON）
         fac hook status [--root <dir>]
         fac hook install [--target agy|claude|both] [--uninstall]
+        fac hook heartbeat [--root <dir>] [--state working|idle] [--pid <PID>]
+        fac hook watchdog [--root <dir>] [--stale-s <秒>] [--notify-cmd <命令>] [--json]
 Output: stop：agy/claude 输出 protojson（{} 或 decision/reason），plain 输出告警并用退出 2 表示触发；
-        status：项目监听、失联告警、本机两处钩子安装状态；install：幂等写入/删除本机钩子配置。
-Pos:    常设规则“有活必挂叫醒”的机械保障。监听落盘和判活在 scripts/pump.py；本文件只读判定，不写 state/events。
+        status：项目监听、失联告警、主幕僚心跳、本机两处钩子安装状态；install：幂等写入/删除本机钩子配置；
+        heartbeat：写 <项目根>/.factory/pump/lead-heartbeat.json（ts、state、host；显式 --pid 或环境变量 FAC_LEAD_PID 时另记 pid）；watchdog：主幕僚疑似断流退 3，正常退 0，--json 输出判定。
+Pos:    常设规则“有活必挂叫醒”的机械保障。监听落盘和判活在 scripts/pump.py；Watchdog 只读项目状态和心跳文件，只在配置回调时写冷却记录。
 """
 import argparse
 import calendar
@@ -14,12 +17,16 @@ import json
 import math
 import os
 import shlex
+import shutil
+import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import places  # noqa: E402   # scripts/places.py：PROJECT_KEYS/MACHINE_KEYS 名单与配置读法只在那里
 import pump  # noqa: E402
 
 AGY_KEY = "fac-wake-guard"
@@ -27,6 +34,10 @@ CLAUDE_MARKER = "hook stop --format claude"
 AGY_MARKER = "hook stop --format agy"
 DEFAULT_UNATTENDED_S = 300.0
 DEFAULT_WAKE_GRACE_S = 60.0   # 旧泵刚到点退出、主控正在换新监听的宽限秒数（FAC_WAKE_GRACE_S 改，0 关闭）
+DEFAULT_LEAD_STALE_S = 1800.0   # 主幕僚心跳多久没更新算卡死（FAC_LEAD_STALE_S 改）
+DEFAULT_LEAD_NOTIFY_COOLDOWN_S = 1800.0   # 卡死回调冷却秒数，期间不重复告警（FAC_LEAD_NOTIFY_COOLDOWN_S 改）
+LEAD_HEARTBEAT_NAME = "lead-heartbeat.json"
+LEAD_WATCHDOG_NAME = "lead-watchdog.json"
 
 
 def fac_entry():
@@ -227,6 +238,267 @@ def _read_json_row(path):
     return row if isinstance(row, dict) else None
 
 
+def lead_heartbeat_path(root):
+    return os.path.join(root, ".factory", "pump", LEAD_HEARTBEAT_NAME)
+
+
+def lead_watchdog_path(root):
+    return os.path.join(root, ".factory", "pump", LEAD_WATCHDOG_NAME)
+
+
+def resolve_lead_root(cli_root):
+    """心跳和看门狗的项目根：先按现有规则向上找，给了 --root 时找不到也认那个目录（便于先落心跳）。"""
+    root = find_project_root(cli_root) if cli_root else find_project_root(os.getcwd())
+    if root:
+        return root
+    if cli_root:
+        return os.path.abspath(cli_root)
+    return None
+
+
+def _lead_ts_value(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        f = float(v)
+        return f if math.isfinite(f) else None
+    if isinstance(v, str) and v.strip():
+        return _parse_hook_ts(v.strip())
+    return None
+
+
+def _lead_heartbeat_read(root):
+    """返回 (心跳行, missing|bad|ok)；读不到、写坏都当没有心跳，不崩。"""
+    if not root:
+        return None, "missing"
+    path = lead_heartbeat_path(root)
+    if not os.path.exists(path):
+        return None, "missing"
+    row = _read_json_row(path)
+    if row is None:
+        return None, "bad"
+    return row, "ok"
+
+
+def _lead_seconds(raw, default):
+    try:
+        v = float(str(raw).strip()) if isinstance(raw, str) else float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v) or v < 0:
+        return default
+    return v
+
+
+def lead_stale_s(cli_value=None):
+    if cli_value is not None:
+        v = _lead_seconds(cli_value, None)
+        if v is not None:
+            return v
+    return _lead_seconds(os.environ.get("FAC_LEAD_STALE_S"), DEFAULT_LEAD_STALE_S)
+
+
+def _lead_num_out(v):
+    return int(v) if float(v).is_integer() else float(v)
+
+
+def _lead_age_text(v):
+    v = float(v)
+    return str(int(v)) if v.is_integer() else "{:.1f}".format(v)
+
+
+def _local_hostname():
+    try:
+        return socket.gethostname()
+    except OSError:
+        return "localhost"
+
+
+def _lead_pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    except OSError:
+        return False
+    if os.path.isdir("/proc"):
+        try:
+            with open("/proc/{}/stat".format(pid), encoding="utf-8", errors="replace") as f:
+                st = f.read()
+            rest = st[st.rfind(")") + 2:].split()
+            if not rest or rest[0] in ("Z", "X", "x"):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def lead_recovery_hint():
+    return ("先确认主幕僚会话是否还活着；恢复后在项目里跑 `fac hook heartbeat --state working` 记一次心跳，"
+            "并在后台任务里起 `./fac pump 55` 接听叫醒；主幕僚已停就 `fac hook heartbeat --state idle` 关闭看门狗")
+
+
+def lead_watchdog_eval(root, stale_s=None, now=None, stats=None):
+    """只读判定主幕僚心跳：working 且超过 stale_s 未更新，同时有未读叫醒、缺监听且有在跑/排队、或本机记录的 PID 已死，就算卡死。"""
+    if stale_s is None:
+        stale_s = lead_stale_s()
+    now = time.time() if now is None else now
+    out = {"enabled": False, "stalled": False, "stale_s": stale_s, "reason": "", "heartbeat": None}
+    if not root:
+        out["reason"] = "找不到项目根（不在工厂项目）"
+        return out
+    row, how = _lead_heartbeat_read(root)
+    if row is None:
+        out["reason"] = "没有主幕僚心跳（未启用）" if how == "missing" else "主幕僚心跳文件读不了（按未启用算）"
+        return out
+    out["enabled"] = True
+    out["heartbeat"] = row
+    state = str(row.get("state") or "").strip().lower()
+    out["state"] = state
+    if state != "working":
+        out["reason"] = "主幕僚心跳状态为 {}（看门狗只在 working 时判）".format(state or "空")
+        return out
+    ts = _lead_ts_value(row.get("ts"))
+    if ts is None:
+        out["reason"] = "主幕僚心跳时间戳读不了（不判卡死）"
+        return out
+    age = now - ts
+    out["age"] = age
+    if age <= stale_s:
+        out["reason"] = "心跳正常（{} 秒前更新，阈值 {} 秒）".format(_lead_age_text(age), _lead_age_text(stale_s))
+        return out
+    st = stats if stats is not None else project_stats(root)
+    out["stats"] = st
+    triggers = []
+    if st.get("unread", 0) > 0:
+        triggers.append("有 {} 条未读叫醒待处理".format(st.get("unread", 0)))
+    if not st.get("listener") and (st.get("running", 0) > 0 or st.get("queued", 0) > 0):
+        triggers.append("没有活着的 fac pump 监听，且有在跑 {} 件、排队 {} 件".format(st.get("running", 0), st.get("queued", 0)))
+    dead_pid = False
+    try:
+        pid = int(row.get("pid"))
+    except (TypeError, ValueError):
+        pid = 0
+    host = str(row.get("host") or "").strip()
+    same_host = bool(host) and host == _local_hostname()
+    if pid > 0 and same_host and not _lead_pid_alive(pid):
+        dead_pid = True
+        triggers.append("心跳记录的本机进程 PID {} 已不存在".format(pid))
+    out["dead_pid"] = dead_pid
+    if not triggers:
+        if pid > 0 and not same_host:
+            pid_note = "心跳记录的主机是 {}，不是本机，未核验 PID".format(host or "空")
+        elif pid > 0:
+            pid_note = "记录的进程还活着"
+        else:
+            pid_note = "没有记 PID"
+        out["reason"] = "心跳已 {} 秒没有更新（阈值 {} 秒），但当前没有未读叫醒、没有缺监听的活（{}）".format(
+            _lead_age_text(age), _lead_age_text(stale_s), pid_note)
+        return out
+    out["stalled"] = True
+    out["reason"] = "主幕僚疑似断流/卡死：心跳停在 working 已 {} 秒（阈值 {} 秒），且{}。恢复：{}".format(
+        _lead_age_text(age), _lead_age_text(stale_s), "；".join(triggers), lead_recovery_hint())
+    return out
+
+
+def lead_notify_command(cli_cmd=None):
+    if cli_cmd is not None and str(cli_cmd).strip():
+        return str(cli_cmd).strip()
+    return (os.environ.get("FAC_LEAD_NOTIFY_CMD") or "").strip()
+
+
+def _lead_notify_plan(raw):
+    """回调命令校验：先按 shell 词法拆成 argv；带管道/重定向这类 shell 语法才交给 sh -c，不把项目数据插进命令。"""
+    s = (raw or "").strip()
+    if not s:
+        return None, "回调命令为空"
+    if len(s) > 4096:
+        return None, "回调命令太长"
+    if any((ord(c) < 32 and c != "\t") or ord(c) == 127 for c in s):
+        return None, "回调命令含控制字符"
+    try:
+        argv = shlex.split(s, posix=True)
+    except ValueError:
+        return None, "回调命令引号不成对"
+    if not argv:
+        return None, "回调命令为空"
+    try:
+        lx = shlex.shlex(s, posix=True, punctuation_chars=True)
+        lx.whitespace_split = True
+        toks = list(lx)
+    except ValueError:
+        toks = []
+    ops = {"(", ")", ";", "<", ">", "|", "&", "&&", "||", ";;", ">>", "<<", "<&", ">&", ">|", "&>"}
+    need_shell = ("`" in s or "$(" in s or any(t in ops or t.startswith(("2>", "1>", "2>&")) for t in toks))
+    if need_shell:
+        sh = shutil.which("sh") or "/bin/sh"
+        return [sh, "-c", s], None
+    return argv, None
+
+
+def _lead_run_notify_argv(argv, root, reason):
+    env = dict(os.environ)
+    env["FAC_LEAD_ROOT"] = root
+    env["FAC_PROJECT_ROOT"] = root
+    env["FAC_LEAD_REASON"] = reason
+    timeout_s = _lead_seconds(os.environ.get("FAC_LEAD_NOTIFY_TIMEOUT_S"), 10.0)
+    if timeout_s <= 0:
+        timeout_s = 10.0
+    try:
+        p = subprocess.run(argv, cwd=root if os.path.isdir(root) else None, env=env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout_s)
+    except (OSError, subprocess.SubprocessError) as e:
+        print("主幕僚看门狗回调没跑起来：{}".format(type(e).__name__), file=sys.stderr)
+        return False
+    if p.returncode != 0:
+        print("主幕僚看门狗回调退出 {}（不影响卡死判定）".format(p.returncode), file=sys.stderr)
+    return p.returncode == 0
+
+
+def lead_maybe_notify(root, now, result, cli_cmd=None):
+    """卡死时按冷却触发一次外部回调；返回是否执行，失败只提示不改变退出码。"""
+    raw = lead_notify_command(cli_cmd)
+    if not raw or not result.get("stalled"):
+        return False
+    cooldown = _lead_seconds(os.environ.get("FAC_LEAD_NOTIFY_COOLDOWN_S"), DEFAULT_LEAD_NOTIFY_COOLDOWN_S)
+    last = None
+    row = _read_json_row(lead_watchdog_path(root))
+    if row is not None:
+        last = _lead_ts_value(row.get("last_notify_ts"))
+    if last is not None and 0 <= now - last < cooldown:
+        return False
+    argv, err = _lead_notify_plan(raw)
+    if argv is None:
+        print("主幕僚看门狗回调未执行：{}".format(err), file=sys.stderr)
+        return False
+    try:
+        _atomic_write_json(lead_watchdog_path(root), {"last_notify_ts": now})
+    except OSError as e:
+        print("主幕僚看门狗记不了回调冷却时间：{}".format(type(e).__name__), file=sys.stderr)
+    _lead_run_notify_argv(argv, root, result.get("reason") or "")
+    return True
+
+
+def lead_status_line(root, now=None):
+    res = lead_watchdog_eval(root, stale_s=lead_stale_s(), now=now)
+    if not res.get("enabled"):
+        return "主幕僚心跳：未启用"
+    if res.get("stalled"):
+        return "主幕僚心跳：疑似断流（{}）".format(res.get("reason") or "")
+    hb = res.get("heartbeat") or {}
+    state = hb.get("state") or "?"
+    age = res.get("age")
+    if res.get("state") == "working" and age is not None:
+        return "主幕僚心跳：正常（状态 working，{} 秒前更新）".format(_lead_age_text(age))
+    return "主幕僚心跳：正常（状态 {}）".format(state)
+
+
 def _last_exit_ts(row):
     """listener.last.json 的 exited_at：认数值 epoch 或 ISO 字符串，认不出返回 None。"""
     v = row.get("exited_at")
@@ -271,13 +543,15 @@ def listener_grace_ok(root, now=None):
 
 def cmd_stop(args):
     fmt = args.format
+    payload = read_payload()
+    root = resolve_root(args.root, payload)
+    places.load_env_config(root)
     if no_wake_hook():
         if fmt in ("agy", "claude"):
             _json_out({})
         else:
             print("已跳过：FAC_NO_WAKE_HOOK 开着，Stop 钩子免检")
         return 0
-    payload = read_payload()
     if fmt == "agy":
         if payload.get("continuationActive"):
             _json_out({})
@@ -290,7 +564,6 @@ def cmd_stop(args):
         if payload.get("stop_hook_active"):
             _json_out({})
             return 0
-    root = resolve_root(args.root, payload)
     if not is_factory(root):
         if fmt in ("agy", "claude"):
             _json_out({})
@@ -539,6 +812,7 @@ def _install_claude(uninstall):
 
 
 def cmd_install(args):
+    places.load_env_config(find_project_root(os.getcwd()))
     order = ["agy", "claude"] if args.target == "both" else [args.target]
     rc = 0
     for target in order:
@@ -649,6 +923,7 @@ def unattended(root, now=None):
 
 def cmd_status(args):
     root = resolve_root(args.root, {})
+    places.load_env_config(root)
     if is_factory(root):
         print("项目：{}".format(root))
         info = pump.listener_info(root)
@@ -663,11 +938,80 @@ def cmd_status(args):
             state, stats["running"], stats["queued"], stats["unread"], "活着" if stats["listener"] else "没有"))
     else:
         print("项目：不在工厂项目")
+    print(lead_status_line(root))
     ap = agy_hooks_path()
     cp = claude_settings_path()
     print("Antigravity 钩子（{}）：{}".format(ap, _installed_desc(ap, "agy")))
     print("Claude 钩子（{}）：{}".format(cp, _installed_desc(cp, "claude")))
     return 0
+
+
+def cmd_heartbeat(args):
+    root = resolve_lead_root(args.root)
+    places.load_env_config(root)
+    if not root:
+        print("找不到项目根：先 cd 到项目里，或用 --root 指定", file=sys.stderr)
+        return 2
+    state = args.state or "working"
+    pid = args.pid
+    if pid is None:
+        raw_pid = (os.environ.get("FAC_LEAD_PID") or "").strip()
+        if raw_pid:
+            try:
+                pid = int(raw_pid)
+            except ValueError:
+                print("FAC_LEAD_PID 要写非负整数（0 表示不记 PID），收到：{}".format(raw_pid), file=sys.stderr)
+                return 2
+        else:
+            pid = 0
+    if pid < 0:
+        label = "--pid" if args.pid is not None else "FAC_LEAD_PID"
+        print("{} 要写非负整数（0 表示不记 PID），收到：{}".format(label, pid), file=sys.stderr)
+        return 2
+    row = {"ts": time.time(), "state": state, "host": _local_hostname()}
+    if pid > 0:
+        row["pid"] = pid
+    try:
+        _atomic_write_json(lead_heartbeat_path(root), row)
+    except OSError as e:
+        print("写不了主幕僚心跳：{}（{}）".format(lead_heartbeat_path(root), type(e).__name__), file=sys.stderr)
+        return 1
+    if pid > 0:
+        print("主幕僚心跳：已记 {}（PID {}，{}）".format(state, pid, root))
+    else:
+        print("主幕僚心跳：已记 {}（未记 PID，{}）".format(state, root))
+    return 0
+
+
+def cmd_watchdog(args):
+    root = resolve_lead_root(args.root)
+    places.load_env_config(root)
+    stale_s = None
+    if args.stale_s is not None:
+        try:
+            v = float(args.stale_s)
+        except (TypeError, ValueError):
+            v = float("nan")
+        if not math.isfinite(v) or v < 0:
+            print("--stale-s 要写非负秒数，收到：{}".format(args.stale_s), file=sys.stderr)
+            return 2
+        stale_s = v
+    if stale_s is None:
+        stale_s = lead_stale_s()
+    now = time.time()
+    res = lead_watchdog_eval(root, stale_s=stale_s, now=now)
+    if res.get("stalled"):
+        lead_maybe_notify(root, now, res, args.notify_cmd)
+    if args.json:
+        _json_out({"stalled": bool(res.get("stalled")), "reason": res.get("reason") or "",
+                   "stale_s": _lead_num_out(stale_s)})
+    elif res.get("stalled"):
+        print("主幕僚心跳：疑似断流/卡死：{}".format(res.get("reason") or ""))
+    elif not res.get("enabled"):
+        print("主幕僚心跳：未启用（{}）".format(res.get("reason") or ""))
+    else:
+        print("主幕僚心跳：正常（{}）".format(res.get("reason") or ""))
+    return 3 if res.get("stalled") else 0
 
 
 def main(argv):
@@ -681,6 +1025,15 @@ def main(argv):
     p = sub.add_parser("install")
     p.add_argument("--target", choices=("agy", "claude", "both"), default="both")
     p.add_argument("--uninstall", action="store_true")
+    p = sub.add_parser("heartbeat")
+    p.add_argument("--root", default="")
+    p.add_argument("--state", choices=("working", "idle"), default="working")
+    p.add_argument("--pid", type=int, default=None, help="记录哪个本机进程的 PID（缺省不记，也可用环境变量 FAC_LEAD_PID；0 表示不记 PID）")
+    p = sub.add_parser("watchdog")
+    p.add_argument("--root", default="")
+    p.add_argument("--stale-s", type=float, default=None)
+    p.add_argument("--notify-cmd", default="")
+    p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     if args.cmd == "stop":
         return cmd_stop(args)
@@ -688,6 +1041,10 @@ def main(argv):
         return cmd_status(args)
     if args.cmd == "install":
         return cmd_install(args)
+    if args.cmd == "heartbeat":
+        return cmd_heartbeat(args)
+    if args.cmd == "watchdog":
+        return cmd_watchdog(args)
     ap.print_usage(sys.stderr)
     return 2
 
