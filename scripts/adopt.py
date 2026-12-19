@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""工厂升级增量对齐：叫醒活跃项目、体检本项目规范缺口、记录已对齐版本（fac adopt）。
+
+Input:  SKILL.md 版本行、CHANGELOG.md、项目 .factory/{goal.md,versions.md,weeds.md,impact.json,brief-check.sh,config,design/tokens.json,pump/listener.json,pump/state.json,pump/synced-version,queue/}、
+        .agents/skills/{verify-*,split-*}/SKILL.md、<FAC_HOME>/{config,dispatch/last-version,issue-report-mode}、本机 leases/
+Output: <FAC_HOME>/dispatch/last-version；活跃项目 .factory/pump/events.jsonl 的“工厂已升级”叫醒；项目 .factory/pump/synced-version；
+        CLI（fac adopt [--root] [--done] [--json]）输出增量日志、缺失清单与需重读入口
+Pos:    scripts/dispatch.py 调度室启动时调用 notify_projects_on_upgrade；scripts/wakes.py 判“工厂已升级”是否过期；
+        scripts/fac 的 adopt 子命令与 health 被动提示调用这里的同一套判断。
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL_DIR = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import placing  # noqa: E402
+import wakes  # noqa: E402
+
+USAGE = "用法：fac adopt [--root <项目根>] [--done] [--json]"
+REREAD = ("SKILL.md、references/principles.md 及对应变更章节")
+_WAKE_OFF = ("off", "0", "false", "no", "关")
+
+
+def default_fac_home():
+    return os.environ.get("FAC_HOME") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+
+
+def _atomic_write(path, text):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), time.time_ns())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _kv_file(path):
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                if s.startswith("export "):
+                    s = s[7:].strip()
+                k, v = s.split("=", 1)
+                out[k.strip()] = v.strip().strip("'\"")
+    except OSError:
+        pass
+    return out
+
+
+def current_version(skill_dir=None):
+    """从 SKILL.md 的 `> <版本> · ...` 行读当前版本号。"""
+    d = skill_dir or SKILL_DIR
+    for line in _read_text(os.path.join(d, "SKILL.md")).splitlines():
+        m = re.match(r"^>\s*([0-9][^\s·]*)", line)
+        if m:
+            return m.group(1)
+    return "0.0.0"
+
+
+def ver_tuple(ver):
+    """版本比较键，与 scripts/start.py 的 ver_key 同口径：0.12.0-beta.8 < 0.12.0-beta.9 < 0.12.0。"""
+    s = (ver or "").strip()
+    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?(?:-beta\.(\d+))?", s)
+    if not m:
+        return (0, 0, 0, 0, 0)
+    base = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+    if m.group(4):
+        return base + (0, int(m.group(4)))
+    return base + (1, 0)
+
+
+def synced_version_path(root):
+    return os.path.join(root, ".factory", "pump", "synced-version")
+
+
+def read_synced_version(root):
+    return _read_text(synced_version_path(root)).strip()
+
+
+def write_synced_version(root, ver):
+    _atomic_write(synced_version_path(root), str(ver).strip() + "\n")
+
+
+def last_version_path(fac_home=None):
+    return os.path.join(fac_home or default_fac_home(), "dispatch", "last-version")
+
+
+def read_last_version(fac_home=None):
+    return _read_text(last_version_path(fac_home)).strip()
+
+
+def changelog_delta(prev_ver, cur_ver, skill_dir=None):
+    """截取 CHANGELOG.md 的版本段落：prev 到 cur（含 cur 不含 prev）；prev 为空只取最新 cur 一段。"""
+    d = skill_dir or SKILL_DIR
+    sections = []
+    cur = None
+    for line in _read_text(os.path.join(d, "CHANGELOG.md")).splitlines():
+        m = re.match(r"^##\s+(\S+)(?:\s+·\s*(.*?))?\s*$", line)
+        if m:
+            cur = {"version": m.group(1), "date": (m.group(2) or "").strip(), "points": []}
+            sections.append(cur)
+            continue
+        if cur is None:
+            continue
+        s = line.strip()
+        if s.startswith("- ") or s.startswith("* "):
+            point = s[2:].strip()
+            if point:
+                cur["points"].append(point)
+    cur_t = ver_tuple(cur_ver)
+    if prev_ver:
+        prev_t = ver_tuple(prev_ver)
+        return [s for s in sections if prev_t < ver_tuple(s["version"]) <= cur_t]
+    for s in sections:
+        if s["version"] == cur_ver or ver_tuple(s["version"]) == cur_t:
+            return [s]
+    return []
+
+
+def _issue_report_configured(home):
+    p = os.path.join(home, "issue-report-mode")
+    if os.path.isfile(p) and _read_text(p).strip():
+        return True
+    try:
+        import issue_report
+        return bool(issue_report.is_mode_configured(home))
+    except Exception:
+        env = (os.environ.get("FAC_AUTO_ISSUE") or "").strip().lower()
+        if env in ("ask", "auto", "off"):
+            return True
+        cfg = _kv_file(os.path.join(home, "config")).get("FAC_AUTO_ISSUE", "").strip().lower()
+        return cfg in ("ask", "auto", "off")
+
+
+def audit_project(root, fac_home=None):
+    """逐项实查本项目还缺哪些新版规范入口，返回 [{id,status,title,fix}]。"""
+    home = fac_home or default_fac_home()
+    out = []
+
+    def add(i, status, title, fix=""):
+        out.append({"id": i, "status": status, "title": title, "fix": fix})
+
+    def missing(i, title, fix):
+        add(i, "missing", title, fix)
+
+    def ok(i, title):
+        add(i, "ok", title, "")
+
+    goal = os.path.join(root, ".factory", "goal.md")
+    if os.path.isfile(goal) and _read_text(goal).strip():
+        ok("goal", "目标说明 .factory/goal.md")
+    else:
+        missing("goal", "目标说明 .factory/goal.md 存在且非空", "照 assets/templates/goal.md 写 .factory/goal.md 并跑 fac goal")
+
+    versions = os.path.join(root, ".factory", "versions.md")
+    if os.path.isfile(versions) and "在做" in _read_text(versions):
+        ok("versions", "版本范围表 .factory/versions.md")
+    else:
+        missing("versions", "版本范围表 .factory/versions.md 含“在做”行", "照 assets/templates/plan/versions.md 建 .factory/versions.md 并写一行在做")
+
+    weeds = os.path.join(root, ".factory", "weeds.md")
+    if os.path.isfile(weeds):
+        ok("weeds", "草类台账 .factory/weeds.md")
+    else:
+        missing("weeds", "草类台账 .factory/weeds.md", "照 assets/templates/weeds.md 建 .factory/weeds.md")
+
+    impact = os.path.join(root, ".factory", "impact.json")
+    impact_ok = False
+    if os.path.isfile(impact):
+        try:
+            with open(impact, encoding="utf-8") as f:
+                json.load(f)
+            impact_ok = True
+        except (OSError, ValueError):
+            impact_ok = False
+    if impact_ok:
+        ok("impact", "影响面映射 .factory/impact.json")
+    else:
+        missing("impact", "影响面映射 .factory/impact.json 为合法 JSON", "补 .factory/impact.json（合法 JSON 影响面映射）")
+
+    bc = os.path.join(root, ".factory", "brief-check.sh")
+    if os.path.isfile(bc) and os.access(bc, os.X_OK):
+        ok("brief_check", "入队任务书检查 .factory/brief-check.sh")
+    else:
+        missing("brief_check", "入队任务书检查 .factory/brief-check.sh 可执行", "建 .factory/brief-check.sh 并 chmod +x")
+
+    verify = glob.glob(os.path.join(root, ".agents", "skills", "verify-*", "SKILL.md"))
+    if any(os.path.isfile(p) for p in verify):
+        ok("verify_skill", "验收 skill .agents/skills/verify-*/SKILL.md")
+    else:
+        missing("verify_skill", "验收 skill .agents/skills/verify-*/SKILL.md", "跑 fac verifier <引擎> 建验收 skill")
+
+    split = glob.glob(os.path.join(root, ".agents", "skills", "split-*", "SKILL.md"))
+    if any(os.path.isfile(p) for p in split):
+        ok("split_skill", "拆活 skill .agents/skills/split-*/SKILL.md")
+    else:
+        missing("split_skill", "拆活 skill .agents/skills/split-*/SKILL.md", "照 assets/examples/split-skill.md 建 .agents/skills/split-<项目>/SKILL.md")
+
+    cfg = _kv_file(os.path.join(root, ".factory", "config"))
+    ui = str(cfg.get("FAC_UI", "")).strip().lower()
+    if ui in ("no", "off", "false", "0"):
+        add("ui_design", "skip", "设计冻结 .factory/design/tokens.json（FAC_UI=no，跳过）", "")
+    elif os.path.isfile(os.path.join(root, ".factory", "design", "tokens.json")):
+        ok("ui_design", "设计冻结 .factory/design/tokens.json")
+    else:
+        missing("ui_design", "设计冻结 .factory/design/tokens.json", "跑 fac ui gate freeze 生成设计冻结（纯命令行项目在 .factory/config 写 FAC_UI=no）")
+
+    try:
+        import hook
+        installed = bool(hook.agy_installed(hook.agy_hooks_path()) or hook.claude_installed(hook.claude_settings_path()))
+        if installed:
+            ok("hooks", "主管 Stop 叫醒钩子")
+        else:
+            missing("hooks", "主管 Stop 叫醒钩子未安装", "fac hook install")
+    except Exception:
+        add("hooks", "skip", "主管 Stop 叫醒钩子（hook 模块不可用，跳过检查）", "fac hook install")
+
+    if _issue_report_configured(home):
+        ok("issue_report", "工厂 Bug 上报授权档位")
+    else:
+        missing("issue_report", "工厂 Bug 上报授权档位未设", "fac issue-report mode ask")
+    return out
+
+
+def upgrade_wake_enabled(fac_home=None):
+    raw = os.environ.get("FAC_UPGRADE_WAKE")
+    if raw is None or str(raw).strip() == "":
+        home = fac_home or default_fac_home()
+        raw = _kv_file(os.path.join(home, "config")).get("FAC_UPGRADE_WAKE", "")
+    return str(raw or "").strip().lower() not in _WAKE_OFF
+
+
+def _listener_alive(root):
+    p = os.path.join(root, ".factory", "pump", "listener.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            row = json.load(f)
+        if not isinstance(row, dict):
+            return False
+        pid = int(row.get("pid") or 0)
+        if pid <= 0:
+            return False
+        start = row.get("proc_start") or row.get("start")
+        if start:
+            return placing.process_alive(pid, str(start))
+        return placing.process_alive(pid, placing.process_start(pid))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _state_or_lease_active(root):
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
+            st = json.load(f)
+        if isinstance(st, dict) and st.get("inflight"):
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        proj = os.path.basename(os.path.abspath(root))
+        rr = os.path.realpath(root)
+        for row in placing.active_leases(placing.read_leases()):
+            if not isinstance(row, dict):
+                continue
+            if row.get("project") == proj:
+                return True
+            rt = row.get("root") or ""
+            if rt and os.path.realpath(str(rt)) == rr:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _queue_active(root):
+    qd = os.path.join(root, ".factory", "queue")
+    try:
+        for n in os.listdir(qd):
+            if os.path.isfile(os.path.join(qd, n, "brief.md")):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def is_project_active(root):
+    if not root or not os.path.isdir(root):
+        return False
+    return _listener_alive(root) or _state_or_lease_active(root) or _queue_active(root)
+
+
+def notify_projects_on_upgrade(roots, fac_home=None, cur_ver=None, skill_dir=None):
+    """调度室启动发现 SKILL.md 版本升高时，只向正在运行的活跃项目发一条去重叫醒。"""
+    home = fac_home or default_fac_home()
+    skill = skill_dir or SKILL_DIR
+    cur = cur_ver or current_version(skill)
+    lp = last_version_path(home)
+    last = _read_text(lp).strip()
+    if not last:
+        _atomic_write(lp, cur + "\n")
+        return {"triggered": False, "reason": "init", "woken": [], "deferred": []}
+    if ver_tuple(cur) <= ver_tuple(last):
+        return {"triggered": False, "reason": "unchanged", "woken": [], "deferred": []}
+    _atomic_write(lp, cur + "\n")
+    if not upgrade_wake_enabled(home):
+        return {"triggered": True, "disabled": True, "woken": [], "deferred": []}
+    action = ("工厂已升级 {} -> {}。1) 跑 fac adopt 查看增量变更与缺失清单；"
+              "2) 重读 SKILL.md、references/principles.md 及对应变更章节；"
+              "3) 补齐后执行 fac adopt --done 确认对齐").format(last, cur)
+    skill_r = os.path.realpath(skill)
+    woken, deferred = [], []
+    cur_t = ver_tuple(cur)
+    for root in roots or []:
+        try:
+            if not root or not os.path.isdir(root):
+                continue
+            if os.path.realpath(root) == skill_r:
+                continue
+            synced = read_synced_version(root)
+            if synced and ver_tuple(synced) >= cur_t:
+                continue
+            if is_project_active(root):
+                try:
+                    wakes.append_event(root, None, "", "工厂已升级", action)
+                    woken.append(root)
+                except Exception:
+                    pass
+            else:
+                deferred.append(root)
+        except Exception:
+            continue
+    return {"triggered": True, "woken": woken, "deferred": deferred}
+
+
+def pending_hint(root, fac_home=None, skill_dir=None):
+    """空闲项目下次 fac health 的一行轻量提示；隔离环境/已对齐/自身仓返回空串。"""
+    home = fac_home or default_fac_home()
+    skill = skill_dir or SKILL_DIR
+    if not root or not os.path.isdir(root):
+        return ""
+    if not os.path.isfile(last_version_path(home)):
+        return ""
+    if not os.path.isdir(os.path.join(root, ".factory")):
+        return ""
+    if os.path.realpath(root) == os.path.realpath(skill):
+        return ""
+    cur = current_version(skill)
+    synced = read_synced_version(root)
+    if synced and ver_tuple(synced) >= ver_tuple(cur):
+        return ""
+    return "本项目还没按新版工厂规范对齐：跑 fac adopt 查看 {} 的增量变更与缺失清单，补齐后执行 fac adopt --done".format(cur)
+
+
+def cmd_adopt(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    root, done, as_json = "", False, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--root":
+            if i + 1 >= len(argv):
+                print("缺少 --root 的路径。" + USAGE, file=sys.stderr)
+                return 2
+            root = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--root="):
+            root = a.split("=", 1)[1]
+            i += 1
+            continue
+        if a == "--done":
+            done = True
+            i += 1
+            continue
+        if a == "--json":
+            as_json = True
+            i += 1
+            continue
+        print("不认识的参数：{}。{}".format(a, USAGE), file=sys.stderr)
+        return 2
+    if not root:
+        root = os.getcwd()
+    root = os.path.abspath(os.path.expanduser(root))
+    cur = current_version()
+    home = default_fac_home()
+    if done:
+        write_synced_version(root, cur)
+        if as_json:
+            print(json.dumps({"done": True, "root": root, "synced_version": cur, "cur_version": cur},
+                             ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print("已记录本项目对齐版本：{}（{}）".format(cur, synced_version_path(root)))
+        return 0
+    prev = read_last_version(home)
+    delta = changelog_delta(prev, cur)
+    audit = audit_project(root, home)
+    missing = [x for x in audit if x.get("status") == "missing"]
+    obj = {"root": root, "prev_version": prev, "cur_version": cur, "changelog": delta,
+           "audit": audit, "missing": missing, "reread": REREAD,
+           "synced_version": read_synced_version(root)}
+    if as_json:
+        print(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
+    print("工厂规范对齐：旧版 {} → 新版 {}".format(prev or "未知", cur))
+    print("CHANGELOG 增量：")
+    if delta:
+        for sec in delta:
+            print("  ## {} · {}".format(sec["version"], sec["date"]))
+            for p in sec.get("points") or []:
+                print("    - " + p)
+    else:
+        print("  （没有找到 {} 到 {} 的更新记录）".format(prev or "起点", cur))
+    print("缺失项清单（{} 项）：".format(len(missing)))
+    if missing:
+        for m in missing:
+            print("  - [{}] {}：{}".format(m["id"], m["title"], m["fix"]))
+    else:
+        print("  无")
+    skips = [x for x in audit if x.get("status") == "skip"]
+    if skips:
+        print("  跳过：" + "；".join(x["title"] for x in skips))
+    print("需重读入口：" + REREAD)
+    print("补齐后执行 fac adopt --done 确认对齐")
+    return 0
+
+
+def main(argv=None):
+    return cmd_adopt(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
