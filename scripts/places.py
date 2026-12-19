@@ -1934,7 +1934,7 @@ PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI
                 "FAC_PLACE_DENY", "FAC_HOST", "FAC_LOCAL_RUN", "FAC_NO_QUEUE", "FAC_SAMPLES", "FAC_CLOUD")
 MACHINE_KEYS = ("FAC_HOME", "FAC_RO_ALLOW", "FAC_RO_PATHS", "FAC_MATERIAL", "FAC_NO_MATERIAL_CHECK", "FAC_RELAY_REPO", "FAC_RELAY_TIMEOUT", "FAC_TOOLS_DIR", "FAC_ENGINES", "FAC_PREFER", "FAC_AVOID", "FAC_LEAD", "FAC_LEAD_NOTIFY_CMD", "FAC_LEAD_NOTIFY_COOLDOWN_S", "FAC_LEAD_NOTIFY_TIMEOUT_S", "FAC_CAP_", "FAC_COST_", "FAC_QUOTA_",   # FAC_CAP_<工人>：账号并发；FAC_COST_<家>：收费方式；FAC_QUOTA_*：额度查询
                 "FAC_AFFINITY_TTL", "FAC_AFFINITY_MAX_SKEW_CPU", "FAC_STARTING_CPU_S", "FAC_STARTING_MEM_S",   # 软亲和与起步预留窗：机器级，项目 .factory/config 写了不算
-                "FAC_PATROL", "FAC_PATROL_", "FAC_AUTO_ISSUE", "FAC_AUTO_ISSUE_", "FAC_NOTIFY_", "FAC_UPSTREAM_REPO",   # 巡检、自动开单、通知出口与上游仓
+                "FAC_PATROL", "FAC_UPGRADE_WAKE", "FAC_PATROL_", "FAC_AUTO_ISSUE", "FAC_AUTO_ISSUE_", "FAC_NOTIFY_", "FAC_UPSTREAM_REPO",   # 巡检、升级叫醒、自动开单、通知出口与上游仓
                 "FAC_PLACE", "FAC_PLACE_CONN", "FAC_PLACE_CONNECT", "FAC_PLACE_ONLY", "FAC_YIELD", "FAC_SELF_LOCAL", "FAC_AUTO_UPDATE", "FAC_UPDATE_CHECK",
                 "FAC_CHANNEL", "FAC_COMMANDS", "FAC_FACTORY_MISMATCH", "FAC_URGENT", "FAC_OVERRULE", "FAC_NO_ACCEPT", "FAC_NO_DESIGN", "FAC_NO_GOAL",
                 "FAC_NO_INTAKE", "FAC_NO_TRIAL", "FAC_NO_FULLTEST", "FAC_NO_VERIFIER", "FAC_EXTRA_REVIEW", "FAC_FIX_MAIN", "FAC_SKIP_SWEEP_GATE", "FAC_ISSUE_REPO",
@@ -1955,6 +1955,11 @@ def key_class(k):
     if k in PROJECT_KEYS:
         return "project"
     return "machine" if k in MACHINE_KEYS or any(k.startswith(x) for x in MACHINE_KEYS if x.endswith("_")) else ""
+
+
+def key_scope(k):
+    """键归哪类（project/machine/空串）；和 key_class 同一处判断。"""
+    return key_class(k)
 
 
 def project_key(k):

@@ -640,6 +640,32 @@ def judge_event(ev, cur, ps=None, now=None):
         snap = ev.get("snap") if isinstance(ev.get("snap"), dict) else None
         last_t = parse_time(ev.get("last")) or parse_time(ev.get("t"))
         t = cur
+        if reason == "工厂已升级":
+            m = re.search(r"(?:->|→)\s*([0-9][0-9A-Za-z.\-]*)", action)
+            target = m.group(1) if m else ""
+            if not target:
+                vers = re.findall(r"\d+\.\d+(?:\.\d+)?(?:-beta\.\d+)?", action)
+                target = vers[-1] if vers else ""
+            try:
+                import adopt
+            except Exception:
+                adopt = None
+            if not target and adopt is not None:
+                try:
+                    target = adopt.current_version()
+                except Exception:
+                    target = ""
+            root = getattr(ps, "root", None) if ps is not None else None
+            if not root and isinstance(ps, dict):
+                root = ps.get("root")
+            if root and target and adopt is not None:
+                try:
+                    synced = adopt.read_synced_version(root)
+                except Exception:
+                    synced = ""
+                if synced and adopt.ver_tuple(synced) >= adopt.ver_tuple(target):
+                    return False, "已完成新版规范增量对齐"
+            return True, ""
         if job and "active" not in t and isinstance(ps, dict):
             pass
         if reason == "队列空了" or (snap and snap.get("phase") == "idle"):

@@ -1517,3 +1517,354 @@ assert "ExecStart=" in txt and "--service run" in txt, txt
 E
 r_s1=$?
 [ "$r_off0" = 0 ] && [ "$r_off1" = 0 ] && [ "$r_off2" = 0 ] && [ "$r_off3" = 0 ] && [ "$r_p0" = 0 ] && [ "$r_p1" = 0 ] && [ "$r_l0" = 0 ] && [ "$r_l1" = 0 ] && [ "$r_l2" = 0 ] && [ "$r_a0" = 0 ] && [ "$r_a1" = 0 ] && [ "$r_a2" = 0 ] && [ "$r_a3" = 0 ] && [ "$r_s0" = 0 ] && [ "$r_s1" = 0 ]; ok "F5 拉起：显式 off / pause / 已有活实例持锁时绝不拉起；异常退出且无锁时 --fix 单实例拉起一次并记 healed（--no-fix 不拉）；systemd 用户服务启用时走 dispatch.py on" $?; [ $? = 0 ] || { cat "$T/f5_off.err" "$T/f5_pause.err" "$T/f5_lock.err" "$T/f5_alive.err" "$T/f5_nofix.err" "$T/f5_sys.err" 2>/dev/null; }
+
+# ---------------------------------------------------------------------------
+# E5 升级自动增量唤醒 + fac adopt 规范补齐 + dispatch status 历史刷屏收口
+# ---------------------------------------------------------------------------
+# 测试 1：版本升级触发（0.12.0-beta.8 → 0.12.0-beta.9）：活跃项目（排队/活 listener）收到结构化叫醒，
+# 空闲项目与 skill 自身仓免打扰，空闲项目 pending_hint 给一行提示；同版本重启与 FAC_UPGRADE_WAKE=off 静默
+python3 - "$H/scripts" "$T/up_e5" <<'PYE5UP'
+import atexit, json, os, subprocess, sys
+scripts, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scripts)
+import adopt
+home = os.path.join(base, "home")
+skill = os.path.join(base, "skill")
+qroot = os.path.join(base, "active_queue")
+lroot = os.path.join(base, "active_listener")
+iroot = os.path.join(base, "idle")
+os.makedirs(skill, exist_ok=True)
+with open(os.path.join(skill, "SKILL.md"), "w", encoding="utf-8") as f:
+    f.write("---\n---\n\n> 0.12.0-beta.9 · 2026-12-19 · 测试\n")
+with open(os.path.join(skill, "CHANGELOG.md"), "w", encoding="utf-8") as f:
+    f.write("# 更新记录\n\n## 0.12.0-beta.9 · 2026-12-19\n- 新版增量要点甲\n- 新版增量要点乙\n\n## 0.12.0-beta.8 · 2026-12-19\n- 旧版要点\n")
+os.makedirs(os.path.join(qroot, ".factory", "queue", "job1"), exist_ok=True)
+with open(os.path.join(qroot, ".factory", "queue", "job1", "brief.md"), "w") as f:
+    f.write("# j\n")
+# 活 listener 用真 pump.py 进程模拟（命令行含 pump.py、未超期），与 pump.listener_alive 判活一致
+stub_pump = os.path.join(base, "pump.py")
+with open(stub_pump, "w", encoding="utf-8") as f:
+    f.write("import time\ntime.sleep(120)\n")
+listener_proc = subprocess.Popen([sys.executable, stub_pump], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+atexit.register(lambda: (listener_proc.terminate(), listener_proc.wait()))
+os.makedirs(os.path.join(lroot, ".factory", "pump"), exist_ok=True)
+with open(os.path.join(lroot, ".factory", "pump", "listener.json"), "w", encoding="utf-8") as f:
+    json.dump({"pid": listener_proc.pid, "started_at": "2026-12-19T00:00:00Z", "deadline": "2099-01-01T00:00:00Z", "mode": "wait"}, f)
+# 空闲项目里的旧 listener 记录指向一个活着但不是 pump.py 的进程（可指测试自己）：不许因此误判活跃
+os.makedirs(os.path.join(iroot, ".factory", "pump"), exist_ok=True)
+with open(os.path.join(iroot, ".factory", "pump", "listener.json"), "w", encoding="utf-8") as f:
+    json.dump({"pid": os.getpid(), "started_at": "2026-12-19T00:00:00Z", "deadline": "2099-01-01T00:00:00Z", "mode": "wait"}, f)
+roots = [qroot, lroot, iroot, skill]
+r0 = adopt.notify_projects_on_upgrade(roots, fac_home=home, cur_ver="0.12.0-beta.9", skill_dir=skill)
+assert r0 == {"triggered": False, "reason": "init", "woken": [], "deferred": []}, r0
+with open(adopt.last_version_path(home), encoding="utf-8") as f:
+    assert f.read().strip() == "0.12.0-beta.9"
+for root in (qroot, lroot, iroot):
+    assert not os.path.exists(os.path.join(root, ".factory", "pump", "events.jsonl"))
+with open(adopt.last_version_path(home), "w", encoding="utf-8") as f:
+    f.write("0.12.0-beta.8\n")
+r1 = adopt.notify_projects_on_upgrade(roots, fac_home=home, cur_ver="0.12.0-beta.9", skill_dir=skill)
+assert r1.get("triggered") is True and not r1.get("disabled"), r1
+assert qroot in r1["woken"] and lroot in r1["woken"], r1
+assert r1["deferred"] == [iroot], r1
+assert skill not in r1["woken"] and skill not in r1["deferred"], r1
+def events(root):
+    p = os.path.join(root, ".factory", "pump", "events.jsonl")
+    if not os.path.isfile(p):
+        return []
+    with open(p, encoding="utf-8") as f:
+        return [json.loads(x) for x in f if x.strip()]
+for root in (qroot, lroot):
+    rows = [x for x in events(root) if x.get("reason") == "工厂已升级"]
+    assert len(rows) == 1, (root, rows)
+    act = rows[0].get("action") or ""
+    assert "0.12.0-beta.8 -> 0.12.0-beta.9" in act, act
+    assert "fac adopt" in act and "fac adopt --done" in act and "references/principles.md" in act, act
+assert not [x for x in events(iroot) if x.get("reason") == "工厂已升级"]
+assert not [x for x in events(skill) if x.get("reason") == "工厂已升级"]
+hint = adopt.pending_hint(iroot, fac_home=home, skill_dir=skill)
+assert "fac adopt" in hint and "0.12.0-beta.9" in hint and "\n" not in hint, repr(hint)
+assert adopt.pending_hint(skill, fac_home=home, skill_dir=skill) == ""
+n_q = len(events(qroot))
+r2 = adopt.notify_projects_on_upgrade(roots, fac_home=home, cur_ver="0.12.0-beta.9", skill_dir=skill)
+assert r2 == {"triggered": False, "reason": "unchanged", "woken": [], "deferred": []}, r2
+assert len(events(qroot)) == n_q
+with open(adopt.last_version_path(home), "w", encoding="utf-8") as f:
+    f.write("0.12.0-beta.8\n")
+old = os.environ.get("FAC_UPGRADE_WAKE")
+os.environ["FAC_UPGRADE_WAKE"] = "off"
+try:
+    r3 = adopt.notify_projects_on_upgrade(roots, fac_home=home, cur_ver="0.12.0-beta.9", skill_dir=skill)
+finally:
+    if old is None:
+        os.environ.pop("FAC_UPGRADE_WAKE", None)
+    else:
+        os.environ["FAC_UPGRADE_WAKE"] = old
+assert r3 == {"triggered": True, "disabled": True, "woken": [], "deferred": []}, r3
+assert len(events(qroot)) == n_q
+os.makedirs(home, exist_ok=True)
+with open(os.path.join(home, "config"), "w", encoding="utf-8") as f:
+    f.write("FAC_UPGRADE_WAKE=off\n")
+with open(adopt.last_version_path(home), "w", encoding="utf-8") as f:
+    f.write("0.12.0-beta.8\n")
+r4 = adopt.notify_projects_on_upgrade(roots, fac_home=home, cur_ver="0.12.0-beta.9", skill_dir=skill)
+assert r4.get("triggered") is True and r4.get("disabled") is True and not r4.get("woken"), r4
+assert len(events(qroot)) == n_q
+# listener 过了 deadline 不算活跃
+with open(os.path.join(lroot, ".factory", "pump", "listener.json"), "w", encoding="utf-8") as f:
+    json.dump({"pid": listener_proc.pid, "started_at": "2026-12-19T00:00:00Z", "deadline": "2000-01-01T00:00:00Z", "mode": "wait"}, f)
+assert adopt._listener_alive(lroot) is False
+print("E5UPOK")
+PYE5UP
+r_up=$?
+[ "$r_up" = 0 ] || { echo "--E5 升级唤醒失败--"; }
+ok "E5 升级触发：0.12.0-beta.8 → 0.12.0-beta.9 活跃排队与活 listener 收到含 fac adopt/fac adopt --done 的工厂已升级叫醒，空闲与自身仓免打扰且空闲 pending_hint 出提示；同版本与 FAC_UPGRADE_WAKE=off（环境/config）静默" "$r_up"
+
+# 测试 2：fac adopt（文本与 --json）输出准确 CHANGELOG 增量与本项目缺失项；--done 落盘 synced-version 后 wakes.judge_event 过期且 pending_hint 变空
+AP="$T/adopt_e5"; AH="$AP/home"; AR="$AP/proj"; mkdir -p "$AH/dispatch" "$AR/.factory/pump" "$AR/.agents/skills/verify-x" "$AR/.agents/skills/split-x"
+printf '0.12.0-beta.7\n' > "$AH/dispatch/prev-version"
+printf '0.12.0-beta.7\n' > "$AH/dispatch/last-version"
+printf '# 目标\n目标内容\n' > "$AR/.factory/goal.md"
+printf '# 版本\n在做：E5\n' > "$AR/.factory/versions.md"
+printf '# 草类台账\n' > "$AR/.factory/weeds.md"
+printf '{}\n' > "$AR/.factory/impact.json"
+printf '#!/bin/sh\nexit 0\n' > "$AR/.factory/brief-check.sh"; chmod +x "$AR/.factory/brief-check.sh"
+printf 'FAC_UI=no\n' > "$AR/.factory/config"
+printf -- '---\nname: verify-x\n---\n' > "$AR/.agents/skills/verify-x/SKILL.md"
+printf -- '---\nname: split-x\n---\n' > "$AR/.agents/skills/split-x/SKILL.md"
+FAC_HOME="$AH" FAC_AGY_HOOKS_FILE="$AP/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP/no-claude.json" bash "$F" adopt --root "$AR" > "$AP/text.out" 2> "$AP/text.err"; r_at=$?
+FAC_HOME="$AH" FAC_AGY_HOOKS_FILE="$AP/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP/no-claude.json" bash "$F" adopt --root "$AR" --json > "$AP/json.out" 2> "$AP/json.err"; r_aj=$?
+python3 - "$H/scripts" "$AH" "$AR" "$AP" <<'PYE5AD'
+import json, os, sys
+scripts, home, root, outp = sys.argv[1:5]
+sys.path.insert(0, scripts)
+import adopt, wakes
+cur = adopt.current_version()
+prev = "0.12.0-beta.7"
+expected = adopt.changelog_delta(prev, cur)
+with open(os.path.join(outp, "text.out"), encoding="utf-8") as f:
+    txt = f.read()
+with open(os.path.join(outp, "json.out"), encoding="utf-8") as f:
+    j = json.load(f)
+assert "旧版 → 新版" in txt and (prev + " → " + cur) in txt, txt[:300]
+assert "fac adopt --done" in txt and "references/principles.md" in txt
+for sec in expected:
+    assert "## " + sec["version"] in txt, sec["version"]
+    if sec.get("points"):
+        assert sec["points"][0][:20] in txt, sec["points"][0][:20]
+assert j["prev_version"] == prev and j["cur_version"] == cur, j
+assert j["changelog"] == expected, j["changelog"]
+assert {x["id"] for x in j["missing"]} == {"hooks", "issue_report"}, j["missing"]
+assert any(x["id"] == "ui_design" and x["status"] == "skip" for x in j["audit"]), j["audit"]
+assert any(x["id"] == "goal" and x["status"] == "ok" for x in j["audit"]), j["audit"]
+assert "references/principles.md" in j["reread"]
+for m in j["missing"]:
+    assert m["fix"], m
+assert "fac hook install" in txt and "fac issue-report mode ask" in txt, txt[-600:]
+h = adopt.pending_hint(root, fac_home=home, skill_dir=os.path.dirname(scripts))
+assert h and "fac adopt" in h and cur in h, repr(h)
+ps = wakes.ProjectState(root)
+ev = {"job": "", "reason": "工厂已升级", "action": "工厂已升级 0.12.0-beta.7 -> " + cur + "。1) 跑 fac adopt"}
+ok, why = wakes.judge_event(ev, ps.snapshot(""), ps)
+assert ok is True, (ok, why)
+print("E5ADPRE")
+PYE5AD
+r_ap=$?
+FAC_HOME="$AH" FAC_AGY_HOOKS_FILE="$AP/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP/no-claude.json" bash "$F" adopt --root "$AR" --done > "$AP/done.out" 2> "$AP/done.err"; r_ad=$?
+python3 - "$H/scripts" "$AH" "$AR" "$AP" <<'PYE5AD2'
+import os, sys
+scripts, home, root, outp = sys.argv[1:5]
+sys.path.insert(0, scripts)
+import adopt, wakes
+cur = adopt.current_version()
+with open(adopt.synced_version_path(root), encoding="utf-8") as f:
+    assert f.read().strip() == cur
+with open(os.path.join(outp, "done.out"), encoding="utf-8") as f:
+    assert "已记录本项目对齐版本" in f.read()
+h = adopt.pending_hint(root, fac_home=home, skill_dir=os.path.dirname(scripts))
+assert h == "", repr(h)
+ps = wakes.ProjectState(root)
+ev = {"job": "", "reason": "工厂已升级", "action": "工厂已升级 0.12.0-beta.7 -> " + cur}
+ok, why = wakes.judge_event(ev, ps.snapshot(""), ps)
+assert ok is False and why == "已完成新版规范增量对齐", (ok, why)
+print("E5ADPOST")
+PYE5AD2
+r_az=$?
+[ "$r_at" = 0 ] && [ "$r_aj" = 0 ] && [ "$r_ap" = 0 ] && [ "$r_ad" = 0 ] && [ "$r_az" = 0 ]; r_adopt=$?
+[ "$r_adopt" = 0 ] || { echo "--E5 fac adopt 失败--"; cat "$AP/text.err" "$AP/json.err" "$AP/done.err" 2>/dev/null; }
+ok "E5 fac adopt：文本与 --json 输出准确 CHANGELOG 增量、缺失项与需重读入口；--done 原子落盘 synced-version 后 wakes.judge_event 判过期（已完成新版规范增量对齐）且 pending_hint 变空" "$r_adopt"
+
+# 测试 2b：真实升级链路——notify_projects_on_upgrade 从 0.12.0-beta.8 升到 0.12.0-beta.9 时原子写 prev-version；
+# 项目没有 synced-version，紧接着 fac adopt 展示 0.12.0-beta.8 → 0.12.0-beta.9 且 changelog 非空
+AC="$T/adopt_chain"; ACS="$AC/skill"; ACH="$AC/home"; ACR="$AC/proj"
+mkdir -p "$ACS/scripts/engines" "$ACH/dispatch" "$ACR/.factory/queue/job1"
+cp "$H/scripts/fac" "$H/scripts/adopt.py" "$H/scripts/placing.py" "$H/scripts/places.py" "$H/scripts/wakes.py" "$ACS/scripts/"
+cp "$H/scripts/engines/fac-path.sh" "$ACS/scripts/engines/"
+printf '# 测试\n> 0.12.0-beta.9 · 2026-12-19 · 测试\n' > "$ACS/SKILL.md"
+printf '# 更新记录\n\n## 0.12.0-beta.9 · 2026-12-19\n- 升级增量要点甲\n- 升级增量要点乙\n\n## 0.12.0-beta.8 · 2026-12-19\n- 旧版要点\n' > "$ACS/CHANGELOG.md"
+printf '# job\n' > "$ACR/.factory/queue/job1/brief.md"
+printf '0.12.0-beta.8\n' > "$ACH/dispatch/last-version"
+python3 - "$H/scripts" "$AC" <<'PYE5CHAIN'
+import os, sys
+scripts, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scripts)
+import adopt
+skill = os.path.join(base, "skill")
+home = os.path.join(base, "home")
+root = os.path.join(base, "proj")
+r = adopt.notify_projects_on_upgrade([root], fac_home=home, cur_ver="0.12.0-beta.9", skill_dir=skill)
+assert r.get("triggered") is True and root in r["woken"], r
+assert not os.path.exists(adopt.synced_version_path(root))
+with open(adopt.last_version_path(home), encoding="utf-8") as f:
+    assert f.read().strip() == "0.12.0-beta.9"
+with open(adopt.prev_version_path(home), encoding="utf-8") as f:
+    assert f.read().strip() == "0.12.0-beta.8"
+print("E5CHAINPRE")
+PYE5CHAIN
+r_c0=$?
+FAC_HOME="$ACH" FAC_AGY_HOOKS_FILE="$AC/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AC/no-claude.json" \
+  bash "$ACS/scripts/fac" adopt --root "$ACR" > "$AC/text.out" 2> "$AC/text.err"; r_ct=$?
+FAC_HOME="$ACH" FAC_AGY_HOOKS_FILE="$AC/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AC/no-claude.json" \
+  bash "$ACS/scripts/fac" adopt --root "$ACR" --json > "$AC/json.out" 2> "$AC/json.err"; r_cj=$?
+python3 - "$AC" <<'PYE5CHAIN2'
+import json, os, sys
+base = sys.argv[1]
+with open(os.path.join(base, "text.out"), encoding="utf-8") as f:
+    txt = f.read()
+with open(os.path.join(base, "json.out"), encoding="utf-8") as f:
+    j = json.load(f)
+assert "0.12.0-beta.8 → 0.12.0-beta.9" in txt, txt[:400]
+assert j.get("prev_version") == "0.12.0-beta.8" and j.get("cur_version") == "0.12.0-beta.9", j
+assert j.get("changelog"), j.get("changelog")
+assert any(sec.get("version") == "0.12.0-beta.9" for sec in j["changelog"]), j["changelog"]
+assert any("升级增量要点甲" in p for sec in j["changelog"] for p in sec.get("points") or []), j["changelog"]
+assert j.get("synced_version") == "", j
+print("E5CHAINOK")
+PYE5CHAIN2
+r_c2=$?
+[ "$r_c0" = 0 ] && [ "$r_ct" = 0 ] && [ "$r_cj" = 0 ] && [ "$r_c2" = 0 ]; r_chain=$?
+[ "$r_chain" = 0 ] || { echo "--E5 升级链路 fac adopt 失败--"; cat "$AC/text.err" "$AC/json.err" 2>/dev/null; }
+ok "E5 升级链路：notify_projects_on_upgrade 从 0.12.0-beta.8 升到 0.12.0-beta.9 时原子写 prev-version；项目无 synced-version，紧接着 fac adopt 展示 0.12.0-beta.8 → 0.12.0-beta.9 且 changelog 非空" "$r_chain"
+
+# 测试 2c：ui_design 按 .factory/design/<模块>/tokens.json|tokens.css 判 ok；缺失指引准确（不再说 freeze 会生成）
+python3 - "$H/scripts" "$T/adopt_ui" <<'PYE5UI'
+import os, sys
+scripts, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scripts)
+import adopt
+home = os.path.join(base, "home")
+def status(root):
+    rows = adopt.audit_project(root, fac_home=home)
+    return [x for x in rows if x["id"] == "ui_design"][0]
+r_json = os.path.join(base, "json")
+os.makedirs(os.path.join(r_json, ".factory", "design", "home"), exist_ok=True)
+with open(os.path.join(r_json, ".factory", "design", "home", "tokens.json"), "w") as f:
+    f.write("{}\n")
+s = status(r_json)
+assert s["status"] == "ok" and "home" in s["title"], s
+r_css = os.path.join(base, "css")
+os.makedirs(os.path.join(r_css, ".factory", "design", "shop"), exist_ok=True)
+with open(os.path.join(r_css, ".factory", "design", "shop", "tokens.css"), "w") as f:
+    f.write(":root{}\n")
+s = status(r_css)
+assert s["status"] == "ok" and "shop" in s["title"], s
+r_bad = os.path.join(base, "missing")
+os.makedirs(os.path.join(r_bad, ".factory", "design"), exist_ok=True)
+with open(os.path.join(r_bad, ".factory", "design", "stray-tokens.json"), "w") as f:
+    f.write("{}\n")
+s = status(r_bad)
+assert s["status"] == "missing", s
+assert "assets/design-team/dual-track.md" in s["fix"] and ".factory/design/<模块>/" in s["fix"], s["fix"]
+assert "再跑 fac ui gate freeze <模块> 校验" in s["fix"] and "生成设计冻结" not in s["fix"], s["fix"]
+print("E5UIOK")
+PYE5UI
+r_ui=$?
+[ "$r_ui" = 0 ] || { echo "--E5 设计冻结判据失败--"; }
+ok "E5 fac adopt：ui_design 按 .factory/design/<模块>/tokens.json 或 tokens.css 判 ok，缺包指引改为按 dual-track 建冻结包再跑 fac ui gate freeze <模块> 校验" "$r_ui"
+
+# 测试 3：patrol._is_real_unread 判定 工厂已升级 非阻塞、不触发 unattended/stuck；places.key_scope 为 machine
+python3 - "$H/scripts" "$T/pat_e5" <<'PYE5PAT'
+import json, os, sys, time
+scripts, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scripts)
+import patrol, places
+assert patrol._is_real_unread({"reason": "工厂已升级", "job": "", "action": "x"}) is False
+assert "工厂已升级" in patrol._NON_BLOCKING_REASONS
+assert places.key_scope("FAC_UPGRADE_WAKE") == "machine"
+assert places.key_class("FAC_UPGRADE_WAKE") == "machine" and places.project_key("FAC_UPGRADE_WAKE") is False
+home = os.path.join(base, "home")
+p_up = os.path.join(base, "p_up")
+p_real = os.path.join(base, "p_real")
+os.makedirs(os.path.join(home, "dispatch"), exist_ok=True)
+for r in (p_up, p_real):
+    os.makedirs(os.path.join(r, ".factory", "pump"), exist_ok=True)
+    os.makedirs(os.path.join(r, ".factory", "queue"), exist_ok=True)
+with open(os.path.join(home, "dispatch", "projects"), "w", encoding="utf-8") as f:
+    f.write(p_up + "\n" + p_real + "\n")
+now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def put(root, reason):
+    row = {"id": 1, "t": iso(now - 3600), "job": "", "reason": reason, "action": "旧提醒"}
+    with open(os.path.join(root, ".factory", "pump", "events.jsonl"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+put(p_up, "工厂已升级")
+put(p_real, "闸门拦下")
+print("E5PATSET")
+PYE5PAT
+r_ps0=$?
+FAC_HOME="$T/pat_e5/home" FAC_PATROL_STUCK_MIN=0 FAC_PATROL_UNATTENDED_MIN=0 FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/pat_e5/out.json" 2> "$T/pat_e5/err.txt"; r_ps1=$?
+python3 - "$T/pat_e5/out.json" <<'PYE5PAT2'
+import json, sys
+alerts = json.load(open(sys.argv[1], encoding="utf-8")).get("alerts") or []
+up_kinds = {a.get("kind") for a in alerts if a.get("project") == "p_up"}
+real_kinds = {a.get("kind") for a in alerts if a.get("project") == "p_real"}
+assert "unattended" not in up_kinds and "stuck" not in up_kinds, up_kinds
+assert "stuck" in real_kinds or "unattended" in real_kinds, real_kinds
+print("E5PATOK")
+PYE5PAT2
+r_ps2=$?
+[ "$r_ps0" = 0 ] && [ "$r_ps1" = 0 ] && [ "$r_ps2" = 0 ]; r_pat=$?
+[ "$r_pat" = 0 ] || { echo "--E5 巡检/places 失败--"; cat "$T/pat_e5/err.txt" 2>/dev/null; }
+ok "E5 巡检非阻塞：patrol._is_real_unread 把工厂已升级当非阻塞、旧升级提示不触发 unattended/stuck（真实未读对照仍告警）；places.key_scope(FAC_UPGRADE_WAKE)=machine" "$r_pat"
+
+# 测试 4：dispatch.check_lines 跳过已完成且无工作树的历史项，识别 landed.tsv 的 thing/factory-thing/factory/thing；活跃步骤、工作树与 full=True 照常显示
+python3 - "$H/scripts" "$T/cl_e5" <<'PYE5CL'
+import json, os, sys
+scripts, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scripts)
+import dispatch
+os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+os.makedirs(os.path.join(root, "_tmp", "wt-wtitem"), exist_ok=True)
+checks = {
+    "hist": {"said": True, "steps": {"审查": {"job": "hist-审查", "status": "PASS"}, "验收": {"job": "hist-验收", "status": "PASS"}}},
+    "fulldone": {"said": True, "steps": {"审查": {"job": "fulldone-审查", "status": "PASS"}}},
+    "active": {"said": True, "steps": {"审查": {"job": "active-审查", "status": "PASS"}, "验收": {"job": "active-验收", "status": ""}}},
+    "wtitem": {"said": True, "steps": {"审查": {"job": "wtitem-审查", "status": "PASS"}}},
+    "plainland": {"said": False, "steps": {"审查": {"job": "plainland-审查", "status": "PASS"}}},
+    "dashland": {"said": False, "steps": {"审查": {"job": "dashland-审查", "status": "PASS"}}},
+    "slashland": {"said": False, "steps": {"审查": {"job": "slashland-审查", "status": "PASS"}}},
+}
+with open(os.path.join(root, ".factory", "pump", "state.json"), "w", encoding="utf-8") as f:
+    json.dump({"inflight": {"active-验收": {"pid": 1}}, "checks": checks}, f)
+with open(os.path.join(root, "_tmp", "factory", "landed.tsv"), "w", encoding="utf-8") as f:
+    f.write("2026-01-01T00:00:00Z\tv1\tplainland\t0\n")
+    f.write("2026-01-01T00:00:00Z\tv1\tfactory-dashland\t0\n")
+    f.write("2026-01-01T00:00:00Z\tv1\tfactory/slashland\t0\n")
+low = dispatch.check_lines(root, full=False)
+high = dispatch.check_lines(root, full=True)
+def hit(lines, name):
+    return any(x.startswith("  " + name + "：") for x in lines)
+assert not hit(low, "hist"), low
+assert hit(high, "hist"), high
+assert hit(low, "active"), low
+assert hit(low, "wtitem"), low
+assert not hit(low, "fulldone") and hit(high, "fulldone"), (low, high)
+for name in ("plainland", "dashland", "slashland"):
+    assert not hit(low, name) and not hit(high, name), (name, low, high)
+print("E5CLOK")
+PYE5CL
+r_cl=$?
+[ "$r_cl" = 0 ] || { echo "--E5 check_lines 过滤失败--"; }
+ok "E5 dispatch status 历史收口：check_lines 非 full 跳过已完成且无工作树的历史项，landed.tsv 同时识别 thing/factory-thing/factory/thing；有活跃步骤或有 _tmp/wt-<thing> 的项以及 full=True 照常显示" "$r_cl"

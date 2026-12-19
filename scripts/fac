@@ -37,6 +37,7 @@ report) exec python3 "$HERE/report.py" "${@:2}";;   # 一键复盘：scripts/rep
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
 patrol) exec python3 "$HERE/patrol.py" "${@:2}";;
 issue-report) exec python3 "$HERE/issue_report.py" "${@:2}";;
+adopt) exec python3 "$HERE/adopt.py" --root "$ROOT" "${@:2}";;
 stop) exec python3 "$HERE/stop_job.py" --root "$ROOT" "${@:2}";;
 hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
 places) exec python3 "$HERE/places.py" "${@:2}";;
@@ -3117,6 +3118,8 @@ print("%d %d" % (hi,pend))' "$CFG" 2>/dev/null || :)"
   trap 'rm -f "$ui_tmp"' EXIT
   [ "$patrol_hi" -gt 0 ] && ui_emit todo yellow "巡检告警 ${patrol_hi} 条（含全局/本项目）：跑 fac patrol 查看"
   [ "$patrol_drafts" -gt 0 ] && ui_emit todo yellow "有待确认的工厂 Bug 草稿 ${patrol_drafts} 条：跑 fac issue-report list 查看"
+  _adopt_hint="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import adopt; print(adopt.pending_hint(sys.argv[2]))' "$HERE" "$ROOT" 2>/dev/null || :)"
+  [ -n "$_adopt_hint" ] && ui_emit todo yellow "$_adopt_hint"
   bad=0
   archived_new="$(archive_merged_holds || :)"
   holds_collect
@@ -3282,9 +3285,10 @@ ${sw_miss}
     fi
   fi
   job="garden-sweep-$(date +%m%d-%H%M)"; mkdir -p "$FD/$job"
-  ev="$FD/$job/prod-evidence.txt"; : > "$ev"
+  ev="$FD/$job/prod-evidence.txt"
   # 线上证据：项目 reference 里定的命令（主幕僚身份跑，工人读不到线上实例），输出只给脱敏摘要
-  PE="$(pfile evidence.sh)"; [ -x "$PE" ] && "$PE" > "$ev" 2>&1
+  PE="$(pfile evidence.sh)"
+  if [ -x "$PE" ]; then "$PE" > "$ev" 2>&1; else printf '%s\n' '（该项目未配置 .factory/evidence.sh，无自动线上证据）' > "$ev"; fi
   sl="$(read_uint "$FD/last-sweep")" || sl=$(( $(date +%s)-3*86400 ))
   since="$(fmt_epoch "$sl" '+%F %T')"
   sed -e "s#<日期>#$(date +%F)#g" -e "s#<台账路径>#$W#g" -e "s#<上次>#$since#g" -e "s#<线上证据>#$ev#g" -e "s#<产出>#$FD/$job/weeds-new.md#g" "$SKD/assets/templates/brief-garden-sweep.md" > "$FD/$job/brief.md"
