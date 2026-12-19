@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an improvement or new capability for Agent Factory.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: pain-goal
+    attributes:
+      label: Pain point and goal / 痛点与目标
+      description: What problem are you running into, and what outcome do you want?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested mechanism or gate design / 建议机制或门禁设计
+      description: How could the factory enforce or automate this? Describe commands, checks, or gates if you have an idea.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered / 备选方案
+      description: Other approaches or workarounds you have tried or thought about.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context / 补充信息
+      description: Links, examples, or screenshots that help explain the request.

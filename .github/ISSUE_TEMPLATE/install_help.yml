@@ -1,0 +1,56 @@
+name: Installation help
+description: Get help installing, updating, or running Agent Factory for the first time.
+title: "[Install]: "
+labels: ["install"]
+body:
+  - type: input
+    id: os
+    attributes:
+      label: OS / 操作系统与架构
+      placeholder: "Linux x86_64 / macOS arm64 / Windows WSL"
+    validations:
+      required: true
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js version / Node 版本
+      placeholder: "output of `node --version`"
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version / Python 版本
+      placeholder: "output of `python3 --version`"
+    validations:
+      required: true
+  - type: input
+    id: git-version
+    attributes:
+      label: Git version / Git 版本
+      placeholder: "output of `git --version`"
+    validations:
+      required: true
+  - type: textarea
+    id: install-command
+    attributes:
+      label: Install command / 执行的安装命令
+      description: The exact command you ran, for example `npx skills add DwDestiny/agent-factory -g`.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: terminal-output
+    attributes:
+      label: Terminal output / 终端输出
+      description: Paste the full output, after removing tokens, private machine names, and internal project names.
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmation
+    attributes:
+      label: Confirmation / 确认
+      options:
+        - label: "未包含密钥、私有机器名或内部项目名 (I confirm this report contains no secrets, private machine names, or internal project names.)"
+          required: true
