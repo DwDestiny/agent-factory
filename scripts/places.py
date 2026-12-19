@@ -895,7 +895,12 @@ def log_is_connection_failure(text, stage=""):
 def stage_failure_verdict(place_name, log_text, rc=None, root="", stage="", now=None):
     """fac run 的 push/prepare/start 失败了要不要冷却这处：和探测同一个判断——
     这台机器上占用账里的活心跳还在最近 3 分钟内，或主控机自己太忙，就别当成机器连不上冷却。"""
-    conn = log_is_connection_failure(log_text, stage) or (rc == 124 and stage in ("push", "start"))
+    t = log_text or ""
+    if "推送必败" in t:
+        return {"cool": False, "note": "推送必败，不是这台机器的问题，不冷却"}
+    if "重派保护" in t:
+        return {"cool": False, "note": "重派保护，不是这台机器的问题，不冷却"}
+    conn = log_is_connection_failure(t, stage) or (rc == 124 and stage in ("push", "start"))
     if not conn:
         return {"cool": True, "note": ""}
     nowt = time.time() if now is None else now
