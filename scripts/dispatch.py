@@ -141,6 +141,25 @@ def pause_path():
     return os.path.join(dispatch_dir(), "pause")
 
 
+def off_path():
+    return os.path.join(dispatch_dir(), "off")
+
+
+def mark_off():
+    """显式 fac dispatch off 的停用标记：巡检 --fix 看到它就绝不自动拉起。"""
+    try:
+        atomic_write(off_path(), "%d\n" % int(time.time()))
+    except OSError:
+        pass
+
+
+def clear_off():
+    try:
+        os.unlink(off_path())
+    except OSError:
+        pass
+
+
 def shares_path():
     return os.path.join(fac_home(), "shares")
 
@@ -885,7 +904,7 @@ def lock_dispatch():
     return fd
 
 
-WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "quota.py", "wakes.py", "flow.py", "pump_rework.py", "start.py", "forms.py", "fac")   # 换版本盯这几个的修改时间
+WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "quota.py", "wakes.py", "flow.py", "pump_rework.py", "start.py", "forms.py", "fac", "patrol.py", "issue_report.py")   # 换版本盯这几个的修改时间
 
 
 def self_sig():
@@ -915,6 +934,7 @@ def cmd_run(service=False):
     if lock_fd is None:
         print("已有调度室在跑：{}".format(os.path.join(dispatch_dir(), "lock")))
         return 2
+    clear_off()
     info = {}
     selfsig = self_sig()
     verbose = bool(os.environ.get("FAC_DISPATCH_VERBOSE"))
@@ -934,6 +954,7 @@ def cmd_run(service=False):
             append_running_sample()
             write_alive()
             metrics_tick(existing, info)
+            patrol_tick(existing, info)
             if verbose or launched:
                 print("一轮完：{} 步，派 {} 件{}".format(steps, launched, "（暂停中，只收结果）" if paused else ""), flush=True)
             if self_sig() != selfsig:
@@ -1064,6 +1085,48 @@ def metrics_tick(roots, info):
         if not _METRICS_SAID:
             _METRICS_SAID = True
             print("监控采样起不来：{}".format(str(e)[:200]), file=sys.stderr, flush=True)
+
+
+_PATROL_LAST = {"home": None, "ts": None}
+_PATROL_WARNED = {"home": None}
+
+
+def patrol_tick(roots, info, now=None):
+    """同进程按 FAC_PATROL_INTERVAL_S 节流跑一轮巡检（FAC_PATROL=off 关）。任何异常只警告一次，绝不拖垮派活。"""
+    home = fac_home()
+    try:
+        import patrol
+    except ImportError:
+        return None
+    except Exception as e:
+        if _PATROL_WARNED.get("home") != home:
+            _PATROL_WARNED["home"] = home
+            print("巡检模块起不来（不影响派活）：{}".format(str(e)[:200]), file=sys.stderr, flush=True)
+        return None
+    try:
+        if not patrol.patrol_enabled(home):
+            return None
+    except Exception:
+        return None
+    now = float(time.time() if now is None else now)
+    if _PATROL_LAST.get("home") != home:
+        _PATROL_LAST.update({"home": home, "ts": None})
+        _PATROL_WARNED["home"] = None
+    try:
+        interval = float(patrol.interval_s(home))
+    except Exception:
+        interval = 300.0
+    last = _PATROL_LAST.get("ts")
+    if last is not None and interval > 0 and now - last < interval:
+        return None
+    _PATROL_LAST["ts"] = now
+    try:
+        return patrol.run_cycle(roots=roots, fix=True, notify=True)
+    except Exception as e:
+        if _PATROL_WARNED.get("home") != home:
+            _PATROL_WARNED["home"] = home
+            print("巡检出错（不影响派活）：{}".format(str(e)[:200]), file=sys.stderr, flush=True)
+        return None
 
 
 def width_info(root, queued=0, running=0, unread=0, full=False):
@@ -1271,6 +1334,33 @@ def cmd_status(root="", args=None):
         else:
             print("不认识的参数：{}。用法：fac dispatch status [--full|--verbose] [--json]".format(a), file=sys.stderr)
             return 2
+    patrol_mod = None
+    patrol_doc = {}
+    try:
+        import patrol as patrol_mod
+        got = patrol_mod.read_alerts()
+        if isinstance(got, dict):
+            patrol_doc = got
+    except Exception:
+        patrol_mod = None
+        patrol_doc = {}
+    patrol_all = patrol_doc.get("alerts") if isinstance(patrol_doc.get("alerts"), list) else []
+    patrol_high = [a for a in patrol_all if isinstance(a, dict) and a.get("level") == "high"]
+    try:
+        patrol_pending = int(patrol_doc.get("pending_issues") or 0)
+    except (TypeError, ValueError):
+        patrol_pending = 0
+    patrol_summary = ""
+    if patrol_high or patrol_pending > 0:
+        bits = []
+        if patrol_high:
+            shown = []
+            for a in patrol_high[:3]:
+                shown.append("{} {}".format(a.get("project") or "全机", a.get("kind") or "告警"))
+            bits.append("高优 {} 条：{}".format(len(patrol_high), "；".join(shown)))
+        if patrol_pending > 0:
+            bits.append("待处理工厂问题 {} 条".format(patrol_pending))
+        patrol_summary = placing.safe_text("【巡检】" + "，".join(bits), False)
     weights = read_shares()
     roots = [r for r in read_projects() if os.path.isdir(r)]
     if root and os.path.isdir(root):
@@ -1306,9 +1396,17 @@ def cmd_status(root="", args=None):
             "engine_faults": rows,
             "today_engines": dict((n, counts.get(n, 0)) for n in names),
             "today_engine_names": names,
+            "patrol": {
+                "alerts": patrol_all,
+                "high": len(patrol_high),
+                "pending_issues": patrol_pending,
+                "summary": patrol_summary,
+            },
         }
         print(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True))
         return 0
+    if patrol_summary:
+        say(patrol_summary)
     if alive:
         say("调度室在跑：pid {}，最后一轮 {} 前".format(alive[0], fmt_dur(time.time() - alive[1])))
     elif roots:
@@ -1581,12 +1679,14 @@ def cmd_on():
         if p.returncode != 0:
             print("装上了单元但起服务没成：{}".format(" ".join((p.stderr or p.stdout or "").split())[:200]), file=sys.stderr)
             return 1
+    clear_off()
     print("调度室已常驻：systemd 用户服务 factory-dispatch.service（重启只停调度室自己，在跑的活不受影响）。停掉：fac dispatch off")
     return 0
 
 
 def cmd_off():
     did = False
+    mark_off()
     if os.path.exists(unit_path()):
         bus = systemctl_user_ok()   # degraded 也算通；真不通才停不了服务本体
         if bus:

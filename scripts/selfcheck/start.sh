@@ -1,4 +1,5 @@
 echo "== 开工流程（fac start 一次一步、关口三处同一函数、同家验收）"
+export FAC_NONINTERACTIVE=1
 # 这一节从公共夹具接着来：HOME 是假的，PATH 里有替身 gh，git 全局署名配好。
 # 新项目都建在 $T/st 下，不受公共夹具那个老项目标记的影响。
 SK="$H/scripts/start.py"
@@ -385,3 +386,875 @@ runf env FAC_ENGINES='waga wagb' FAC_START_P6_TMO=20 bash "$F" start --json > "$
 has "$(jget "$T/a17.out" P6)" 'passed' && has "$(jnext "$T/a17.out")" '' && grep -q 'factory-start-trial' _tmp/factory/landed.tsv 2>/dev/null && git log -1 --format=%s origin/main | grep -q '开工试跑'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a17 a=$a b=$b--"; cat "$T/a17.out"; cat _tmp/factory/landed.tsv 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
 ok "A17 已有 3 条普通未读事件：试跑活不被宽度刹车拦住，fac start 的 P6 照常跑通并合并" $r
+
+# ---------- A18 issue_report：工厂自身 Bug 白名单判定（业务失败/审查 NO/限流不算、不落草稿） ----------
+IR1="$T/ir1"; mkdir -p "$IR1"
+python3 - "$H" "$IR1" <<'PYIR1'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import issue_report as ir
+home = sys.argv[2]
+tb = ('Traceback (most recent call last):\n'
+      '  File "%s", line 42, in run\n'
+      '    tick()\nAssertionError: loop broke' % os.path.join(sys.argv[1], "scripts", "pump.py"))
+checks = []
+r = ir.classify(tb, source="scripts/pump.py")
+checks.append(("factory", r.get("is_factory_bug") is True and r.get("reason") == "factory_bug"))
+for name, text, src, cmd in [
+    ("unit", "AssertionError in app/order.py\npytest tests/test_order.py", "", "pytest"),
+    ("review", "审查结论：NO", "", ""),
+    ("rate", "第三方 CLI 返回 429 rate limit", "", ""),
+]:
+    c = ir.classify(text, source=src, cmd=cmd)
+    checks.append((name, c.get("is_factory_bug") is False and c.get("reason") == "not_factory_bug"))
+    h = os.path.join(home, name)
+    rr = ir.record_candidate(text, source=src, cmd=cmd, fac_home=h)
+    checks.append((name + "_no_draft", rr.get("status") == "not_factory_bug"
+                   and not os.path.isdir(os.path.join(h, "patrol", "issue-drafts"))))
+bad = [n for n, ok in checks if not ok]
+if bad:
+    print("failed:", bad)
+    sys.exit(1)
+PYIR1
+r=$?; [ $r = 0 ] || echo "--IR1 classify--"; ok "IR1 分类：scripts/pump.py Traceback 判工厂自身 Bug；业务单测/审查 NO/429 限流判 not_factory_bug 且不生成草稿" $r
+
+# ---------- A19 issue_report：强制脱敏 + sanitize.py 二次复扫 fail-closed ----------
+IR1B="$T/ir1b"; mkdir -p "$IR1B"
+python3 - "$H" "$IR1B" "$T" <<'PYIR2'
+import json, os, sys
+H, base, T = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+home = os.path.join(base, "redact")
+os.makedirs(os.path.join(home, "dispatch"), exist_ok=True)
+proj = os.path.join(base, "secret-project"); os.makedirs(proj, exist_ok=True)
+with open(os.path.join(home, "dispatch", "projects"), "w", encoding="utf-8") as f:
+    f.write(proj + "\n")
+with open(os.path.join(home, "places"), "w", encoding="utf-8") as f:
+    f.write("privbox host ssh://alice@privhost.internal\n")
+secret = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+tb = ('Traceback (most recent call last):\n'
+      '  File "scripts/pump.py", line 42, in run\n'
+      'AssertionError: boom $HOME/work %s/scripts/pump.py /home/alice/secret-project/app.py '
+      'privbox privhost.internal 10.42.7.9 alice@example.com %s' % (proj, secret))
+os.environ["FAC_AUTO_ISSUE"] = "off"
+priv = ir._private_values(home)
+red = ir._redact_text(tb, priv)
+bad_red = [x for x in ("secret-project", "privbox", "privhost.internal", "10.42.7.9",
+                       "alice@example.com", secret, "$HOME", "/home/alice") if x in red]
+if bad_red or "<PATH>" not in red or "<REDACTED>" not in red:
+    print("redact_text failed", bad_red); sys.exit(1)
+r = ir.record_candidate(tb, source="scripts/pump.py", fac_home=home)
+if r.get("status") != "draft":
+    print("not draft", r); sys.exit(1)
+fp = r["fp"]
+draft = ir._read_json(ir._draft_path(fp, home))
+with open(os.path.join(home, "patrol", "issue-drafts", fp + ".md"), encoding="utf-8") as f:
+    md = f.read()
+blob = draft.get("title", "") + "\n" + draft.get("body", "") + "\n" + md
+bad = [x for x in ("secret-project", "privbox", "privhost.internal", "10.42.7.9",
+                   "alice@example.com", secret, "$HOME", "/home/alice", "boom") if x in blob]
+if bad or draft.get("status") != "draft":
+    print("redact failed", bad); sys.exit(1)
+# 绕过结构化外发：人为让残留绝对路径进入标题/正文，二次复扫必须熔断且绝不调假 gh
+home2 = os.path.join(base, "block"); os.makedirs(home2, exist_ok=True)
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+binp = os.path.join(base, "blockbin"); os.makedirs(binp, exist_ok=True)
+log = os.path.join(T, "ir-block.log")
+gh = os.path.join(binp, "gh")
+with open(gh, "w", encoding="utf-8") as f:
+    f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$IR_BLOCK_GH_LOG"\nexit 0\n')
+os.chmod(gh, 0o755)
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+os.environ["IR_BLOCK_GH_LOG"] = log
+orig_build = ir._build_report
+def leaky_build(cls, error_text, source, cmd, priv, occurrences=1):
+    res = orig_build(cls, error_text, source, cmd, priv, occurrences)
+    res["body"] = res["body"] + "\n" + "/home/alice/secret-project/app.py"
+    return res
+ir._build_report = leaky_build
+try:
+    rb = ir.record_candidate(tb, source="scripts/pump.py", fac_home=home2)
+finally:
+    ir._build_report = orig_build
+d2 = ir._read_json(ir._draft_path(rb.get("fp", ""), home2)) if rb.get("fp") else {}
+gh_called = os.path.exists(log) and os.path.getsize(log) > 0
+if (rb.get("status") != "blocked_sensitive" or d2.get("status") != "blocked_sensitive"
+        or rb.get("url") or d2.get("url") or gh_called or not rb.get("block_reason")):
+    print("block failed", rb, d2, gh_called); sys.exit(1)
+PYIR2
+r=$?; [ $r = 0 ] || echo "--IR2 sanitize--"; ok "IR2 强制脱敏 + fail-closed：路径/项目名/机器名/IP/邮箱/密钥替换为 <PATH>/<REDACTED>；绕过清洗残留命中二次复扫 blocked_sensitive 且不调假 gh" $r
+
+# ---------- A20 issue_report：全机共享指纹去重、24h 日限 3 条、远端已存在同指纹跳过 ----------
+IR2="$T/ir2"; mkdir -p "$IR2" "$T/irbin"
+cat > "$T/irbin/gh" <<'E'
+#!/usr/bin/env bash
+printf '%s\n' "$1 $2" >> "$IR_GH_LOG"
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "issue list") if [ -n "${IR_GH_LIST:-}" ]; then printf '%s\n' "$IR_GH_LIST"; else printf '[]\n'; fi; exit 0 ;;
+  "issue create")
+    n=0; [ -f "$IR_GH_CNT" ] && n="$(cat "$IR_GH_CNT")"
+    n=$((n + 1)); printf '%s\n' "$n" > "$IR_GH_CNT"
+    printf 'https://github.com/DwDestiny/agent-factory/issues/%s\n' "$n"; exit 0 ;;
+esac
+exit 0
+E
+chmod +x "$T/irbin/gh"
+python3 - "$H" "$T/ir2" "$T" <<'PYIR3'
+import json, os, sys
+H, base, T = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+binp = os.path.join(T, "irbin")
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+def tb(line, msg):
+    return ('Traceback (most recent call last):\n  File "scripts/pump.py", line %d, in run\nAssertionError: %s' % (line, msg))
+def drafts_json(home):
+    d = os.path.join(home, "patrol", "issue-drafts")
+    return sorted(x for x in os.listdir(d) if x.endswith(".json")) if os.path.isdir(d) else []
+# 跨项目共享指纹去重（同一 FAC_HOME）
+home = os.path.join(base, "dup"); os.makedirs(os.path.join(home, "dispatch"), exist_ok=True)
+with open(os.path.join(home, "dispatch", "projects"), "w", encoding="utf-8") as f:
+    f.write("/work/proj-a\n/work/proj-b\n")
+log = os.path.join(base, "dup.log"); os.environ["IR_GH_LOG"] = log
+os.environ["FAC_AUTO_ISSUE"] = "ask"
+r1 = ir.record_candidate(tb(10, "same"), source="scripts/pump.py", fac_home=home)
+r2 = ir.record_candidate(tb(10, "same"), source="scripts/pump.py", fac_home=home)
+d1 = ir._read_json(ir._draft_path(r1.get("fp", ""), home))
+blob = json.dumps(d1, ensure_ascii=False)
+if (r1.get("status") != "draft" or r2.get("status") != "duplicate"
+        or d1.get("occurrences") != 2 or len(drafts_json(home)) != 1
+        or "proj-a" in blob or "proj-b" in blob):
+    print("dup failed", r1, r2, d1, drafts_json(home)); sys.exit(1)
+# auto 连续 4 个不同指纹：前 3 条 sent，第 4 条 rate_limited 留本地草稿
+home2 = os.path.join(base, "cap"); os.makedirs(home2, exist_ok=True)
+log2 = os.path.join(base, "cap.log"); cnt2 = os.path.join(base, "cap.cnt")
+os.environ["IR_GH_LOG"] = log2; os.environ["IR_GH_CNT"] = cnt2
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+os.environ.pop("IR_GH_LIST", None)
+statuses = []
+for i in range(4):
+    statuses.append(ir.record_candidate(tb(100 + i, "bug %d" % i), source="scripts/pump.py", fac_home=home2).get("status"))
+creates = open(log2, encoding="utf-8").read().count("issue create") if os.path.exists(log2) else 0
+fp4 = ir.classify(tb(103, "bug 3"), source="scripts/pump.py").get("fingerprint")
+d4 = ir._read_json(ir._draft_path(fp4, home2))
+if (statuses != ["sent", "sent", "sent", "rate_limited"] or creates != 3
+        or ir.sent_24h(home2) != 3 or d4.get("status") != "draft"):
+    print("cap failed", statuses, creates, d4.get("status")); sys.exit(1)
+# 远端 issue list 已含同 fac-fp：跳过开单、写回执、返回 duplicate
+home3 = os.path.join(base, "remote"); os.makedirs(home3, exist_ok=True)
+log3 = os.path.join(base, "remote.log"); cnt3 = os.path.join(base, "remote.cnt")
+os.environ["IR_GH_LOG"] = log3; os.environ["IR_GH_CNT"] = cnt3
+os.environ["IR_GH_LIST"] = '[{"number":5,"url":"https://github.com/DwDestiny/agent-factory/issues/5"}]'
+r3 = ir.record_candidate(tb(200, "remote"), source="scripts/pump.py", fac_home=home3)
+log3txt = open(log3, encoding="utf-8").read() if os.path.exists(log3) else ""
+d3 = ir._read_json(ir._draft_path(r3.get("fp", ""), home3)) if r3.get("fp") else {}
+if (r3.get("status") != "duplicate" or r3.get("number") != 5
+        or "issue create" in log3txt or not d3.get("receipt", {}).get("duplicate")):
+    print("remote failed", r3, log3txt, d3.get("receipt")); sys.exit(1)
+PYIR3
+r=$?; [ $r = 0 ] || echo "--IR3 dedup/cap--"; ok "IR3 跨项目同指纹只 1 份草稿并累计 occurrences；auto 前 3 条 sent、第 4 条 rate_limited 留草稿；远端 gh issue list 已有同 fac-fp 时跳过开单" $r
+
+# ---------- A21 issue_report：三档授权与 gh / 预填 URL 双通道（含无 gh 优雅降级、安全截断） ----------
+IR3="$T/ir3"; mkdir -p "$IR3"
+python3 - "$H" "$T/ir3" "$T" <<'PYIR4'
+import json, os, sys
+H, base, T = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+binp = os.path.join(T, "irbin")
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+def tb(line, msg):
+    return ('Traceback (most recent call last):\n  File "scripts/pump.py", line %d, in run\nAssertionError: %s' % (line, msg))
+# off：只落本地草稿，不调 gh
+home_off = os.path.join(base, "off"); os.makedirs(home_off, exist_ok=True)
+log_off = os.path.join(base, "off.log"); os.environ["IR_GH_LOG"] = log_off
+os.environ["FAC_AUTO_ISSUE"] = "off"
+r = ir.record_candidate(tb(300, "off"), source="scripts/pump.py", fac_home=home_off)
+if r.get("status") != "draft" or r.get("url") or os.path.exists(log_off) or not ir.list_drafts(home_off):
+    print("off failed", r); sys.exit(1)
+# ask：落草稿 + 合法预填 URL；不调 gh；send 后调假 gh 成功
+home_ask = os.path.join(base, "ask"); os.makedirs(home_ask, exist_ok=True)
+log_ask = os.path.join(base, "ask.log"); cnt_ask = os.path.join(base, "ask.cnt")
+os.environ["IR_GH_LOG"] = log_ask; os.environ["IR_GH_CNT"] = cnt_ask
+os.environ["FAC_AUTO_ISSUE"] = "ask"
+r = ir.record_candidate(tb(301, "ask"), source="scripts/pump.py", fac_home=home_ask)
+url = r.get("url", "")
+prefix = "https://github.com/DwDestiny/agent-factory/issues/new?template=bug_report.yml"
+if (r.get("status") != "draft" or not url.startswith(prefix) or len(url) > 3500
+        or os.path.exists(log_ask)):
+    print("ask failed", r, len(url)); sys.exit(1)
+r2 = ir.send_draft(r["fp"], fac_home=home_ask)
+logtxt = open(log_ask, encoding="utf-8").read() if os.path.exists(log_ask) else ""
+if r2.get("status") != "sent" or "issue create" not in logtxt or "issues/1" not in r2.get("url", ""):
+    print("send failed", r2, logtxt); sys.exit(1)
+# 无 gh：auto / send 都优雅降级为草稿 + 安全长度预填 URL，长正文截断 <= 3500
+empty = os.path.join(base, "noghbin"); os.makedirs(empty, exist_ok=True)
+os.environ["PATH"] = empty
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+home_nogh = os.path.join(base, "nogh"); os.makedirs(home_nogh, exist_ok=True)
+r = ir.record_candidate(tb(302, "n" * 8000), source="scripts/pump.py", fac_home=home_nogh)
+u1 = r.get("url", "")
+if (r.get("status") != "draft" or not r.get("degraded") or not u1.startswith(prefix)
+        or len(u1) > 3500):
+    print("nogh auto failed", r.get("status"), len(u1)); sys.exit(1)
+r2 = ir.send_draft(r["fp"], fac_home=home_nogh)
+u2 = r2.get("url", "")
+if r2.get("status") != "draft" or not u2.startswith(prefix) or len(u2) > 3500:
+    print("nogh send failed", r2.get("status"), len(u2)); sys.exit(1)
+PYIR4
+r=$?; [ $r = 0 ] || echo "--IR4 modes--"; ok "IR4 三档授权与双通道：off 不调 gh；ask 生成合法预填 URL、send 调假 gh 成功；无 gh 时 auto/send 降级草稿 + 截断 URL（<=3500）" $r
+# CLI mode --json 输出合法 JSON 含 mode
+IR3M="$T/ir3m"; mkdir -p "$IR3M"
+mj="$(env -u FAC_AUTO_ISSUE PATH="$T/irbin:$PATH" FAC_HOME="$IR3M" python3 "$H/scripts/issue_report.py" mode --json 2>&1)"; r=$?
+has "$mj" '"mode"'; b=$?; [ $r = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || echo "--IR4 mode-- $mj"; ok "IR4 issue_report.py mode --json 退出 0 且输出合法 JSON（含 mode）" $r
+
+# ---------- A22 start.py 首次授权向导：--auto-issue / 非交互默认 ask / 非法值退 2 / --json 字段 / 二次不追问 ----------
+np irw
+IR4="$T/ir4"; IR4B="$T/ir4b"; IR4C="$T/ir4c"
+runf env -u FAC_AUTO_ISSUE -u FAC_NONINTERACTIVE FAC_HOME="$IR4" FAC_ENGINES='' bash "$F" start < /dev/null > "$T/irw1" 2>&1; a=$?
+grep -q '^FAC_AUTO_ISSUE=ask' "$IR4/config" 2>/dev/null && has "$(cat "$T/irw1")" '--auto-issue ask|auto|off' && ! has "$(cat "$T/irw1")" '请选择'; b=$?
+[ "$a" = 1 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--IR5 noninteractive a=$a b=$b--"; cat "$T/irw1"; cat "$IR4/config" 2>/dev/null; }
+ok "IR5 start.py 非交互模式：不阻塞、自动采用默认 ask 并提示可用 --auto-issue 修改" $r
+runf env -u FAC_AUTO_ISSUE FAC_HOME="$IR4B" FAC_ENGINES='' bash "$F" start --auto-issue auto < /dev/null > "$T/irw2" 2>&1; a=$?
+grep -q '^FAC_AUTO_ISSUE=auto' "$IR4B/config" 2>/dev/null && has "$(cat "$T/irw2")" '已记录' ; b=$?
+runf env -u FAC_AUTO_ISSUE FAC_HOME="$IR4B" FAC_ENGINES='' bash "$F" start < /dev/null > "$T/irw3" 2>&1; c=$?
+grep -q '^FAC_AUTO_ISSUE=auto' "$IR4B/config" && ! has "$(cat "$T/irw3")" '请选择' && ! has "$(cat "$T/irw3")" '首次启动'; d=$?
+[ "$a" = 1 ] && [ "$b" = 0 ] && [ "$c" = 1 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--IR5 auto a=$a b=$b c=$c d=$d--"; cat "$T/irw2" "$T/irw3"; cat "$IR4B/config" 2>/dev/null; }
+ok "IR5 start.py --auto-issue auto 写入 <FAC_HOME>/config，二次运行不再追问" $r
+runf env -u FAC_AUTO_ISSUE FAC_HOME="$IR4C" FAC_ENGINES='' bash "$F" start --auto-issue bogus < /dev/null > "$T/irw4" 2>&1; a=$?
+has "$(cat "$T/irw4")" 'ask、auto 或 off'; b=$?
+[ "$a" = 2 ] && [ "$b" = 0 ] && [ ! -e "$IR4C/config" ]; r=$?; [ $r = 0 ] || { echo "--IR5 bogus a=$a b=$b--"; cat "$T/irw4"; }
+ok "IR5 start.py --auto-issue bogus 退出 2 并给清晰提示" $r
+runf env -u FAC_AUTO_ISSUE FAC_HOME="$IR4B" FAC_ENGINES='' bash "$F" start --json < /dev/null > "$T/irw5" 2>&1; a=$?
+python3 - "$T/irw5" <<'PYW'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+sys.exit(0 if d.get("auto_issue_mode") == "auto" and isinstance(d.get("steps"), list) else 1)
+PYW
+b=$?
+[ "$a" = 1 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--IR5 json a=$a b=$b--"; cat "$T/irw5"; }
+ok "IR5 start.py --json 附带 auto_issue_mode 且既有字段保留" $r
+IR4D="$T/ir4d"
+python3 - "$H" "$PWD" "$IR4D" <<'PYIRPTY'
+import os, pty, select, subprocess, sys, time
+H, proj, home = sys.argv[1], sys.argv[2], sys.argv[3]
+master, slave = pty.openpty()
+env = dict(os.environ)
+env["FAC_HOME"] = home
+env["FAC_ENGINES"] = ""
+env.pop("FAC_NONINTERACTIVE", None)
+env.pop("FAC_AUTO_ISSUE", None)
+p = subprocess.Popen([sys.executable, os.path.join(H, "scripts", "start.py"), "--root", proj],
+                     stdin=slave, stdout=slave, stderr=slave, env=env, cwd=proj)
+os.close(slave)
+buf = b""
+sent = False
+t0 = time.time()
+while time.time() - t0 < 10:
+    r, _, _ = select.select([master], [], [], 0.2)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not sent and b"1/2/3" in buf:
+            os.write(master, b"2\n")
+            sent = True
+    if p.poll() is not None:
+        break
+try:
+    p.wait(timeout=3)
+except Exception:
+    p.kill(); p.wait()
+try:
+    os.close(master)
+except OSError:
+    pass
+text = buf.decode("utf-8", "replace")
+conf = ""
+try:
+    conf = open(os.path.join(home, "config"), encoding="utf-8").read()
+except OSError:
+    pass
+ok = sent and "FAC_AUTO_ISSUE=auto" in conf and "首次启动" in text and "1. ask" in text and "3. off" in text
+if not ok:
+    print("pty failed", sent, repr(text[:400]), repr(conf))
+    sys.exit(1)
+PYIRPTY
+r=$?; [ $r = 0 ] || echo "--IR5 pty--"; ok "IR5 start.py 交互终端首次三选一：选 2 写入 auto，只问这一次" $r
+
+# ---------- A23 返工 F1～F8 回归：工厂归因严格白名单 ----------
+IRF1="$T/irf1"; mkdir -p "$IRF1"
+python3 - "$H" "$IRF1" "$T" <<'PYF1'
+import os, sys
+H, base, T = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+binp = os.path.join(base, "bin"); os.makedirs(binp, exist_ok=True)
+log = os.path.join(base, "gh.log")
+gh = os.path.join(binp, "gh")
+with open(gh, "w", encoding="utf-8") as f:
+    f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$IR_F1_LOG"\nexit 0\n')
+os.chmod(gh, 0o755)
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+os.environ["IR_F1_LOG"] = log
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+home = os.path.join(base, "home"); os.makedirs(home, exist_ok=True)
+checks = []
+def tb_for(path):
+    return ('Traceback (most recent call last):\n'
+            '  File "%s", line 7, in f\n'
+            '    x()\nValueError: boom' % path)
+for name, path, src, cmd in [
+    ("orders", "/Users/alice/shop/scripts/orders.py", "", ""),
+    ("orders_src", "/Users/alice/shop/scripts/orders.py", "scripts/orders.py", ""),
+    ("import_orders", "/home/alice/myproject/scripts/import_orders.py", "scripts/import_orders.py", "python3 scripts/import_orders.py"),
+    ("root_pump", "/Users/alice/myproject/pump.py", "pump.py", "python3 pump.py"),
+]:
+    c = ir.classify(tb_for(path), source=src, cmd=cmd)
+    checks.append((name + "_classify", c.get("is_factory_bug") is False and c.get("reason") == "not_factory_bug"))
+    h = os.path.join(home, name)
+    r = ir.record_candidate(tb_for(path), source=src, cmd=cmd, fac_home=h)
+    checks.append((name + "_record", r.get("status") == "not_factory_bug"
+                   and not os.path.isdir(os.path.join(h, "patrol", "issue-drafts"))))
+c = ir.classify(tb_for("scripts/pump.py"))
+checks.append(("rel_factory", c.get("is_factory_bug") is True and c.get("reason") == "factory_bug"))
+c = ir.classify(tb_for(os.path.join(H, "scripts", "pump.py")))
+checks.append(("abs_factory", c.get("is_factory_bug") is True and c.get("reason") == "factory_bug"))
+skill = os.path.join(base, "fakeskill"); os.makedirs(os.path.join(skill, "scripts"), exist_ok=True)
+with open(os.path.join(skill, "scripts", "custom_pump.py"), "w", encoding="utf-8") as f:
+    f.write("# fixture\n")
+old_skill = os.environ.get("FAC_SKILL_DIR")
+os.environ["FAC_SKILL_DIR"] = skill
+try:
+    c = ir.classify(tb_for(os.path.join(skill, "scripts", "custom_pump.py")))
+    checks.append(("inject_abs", c.get("is_factory_bug") is True
+                   and any("scripts/custom_pump.py:7 in f" in x for x in c.get("frames", []))))
+    c = ir.classify(tb_for(os.path.join(skill, "scripts", "orders.py")), source="scripts/orders.py")
+    checks.append(("inject_missing", c.get("is_factory_bug") is False))
+finally:
+    if old_skill is None:
+        os.environ.pop("FAC_SKILL_DIR", None)
+    else:
+        os.environ["FAC_SKILL_DIR"] = old_skill
+checks.append(("no_gh", not (os.path.exists(log) and os.path.getsize(log) > 0)))
+bad = [n for n, ok in checks if not ok]
+if bad:
+    print("F1 failed:", bad); sys.exit(1)
+PYF1
+r=$?; [ $r = 0 ] || echo "--F1--"; ok "F1 严格归因：用户项目 scripts/orders.py、import_orders.py、项目根 pump.py 判 not_factory_bug 不落草稿不调 gh；真工厂相对/绝对/FAC_SKILL_DIR 白名单才判工厂 Bug" $r
+
+# ---------- A24 返工 F2：外发正文/URL/gh 参数 0 源码行、0 业务文本 ----------
+IRF2="$T/irf2"; mkdir -p "$IRF2"
+python3 - "$H" "$IRF2" "$T" <<'PYF2'
+import json, os, sys
+from urllib.parse import unquote
+H, base, T = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+binp = os.path.join(base, "bin"); os.makedirs(binp, exist_ok=True)
+log = os.path.join(base, "gh.log"); cnt = os.path.join(base, "gh.cnt")
+gh = os.path.join(binp, "gh")
+with open(gh, "w", encoding="utf-8") as f:
+    f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$IR_F2_LOG"\n'
+            'case "$1 $2" in\n'
+            '  "auth status") exit 0 ;;\n'
+            '  "issue list") printf "[]\\n"; exit 0 ;;\n'
+            '  "issue create") n=0; [ -f "$IR_F2_CNT" ] && n="$(cat "$IR_F2_CNT")"; '
+            'n=$((n+1)); printf "%s\\n" "$n" > "$IR_F2_CNT"; '
+            'printf "https://github.com/DwDestiny/agent-factory/issues/%s\\n" "$n"; exit 0 ;;\n'
+            'esac\nexit 0\n')
+os.chmod(gh, 0o755)
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+os.environ["IR_F2_LOG"] = log; os.environ["IR_F2_CNT"] = cnt
+def tb(line):
+    return ('Traceback (most recent call last):\n'
+            '  File "scripts/pump.py", line %d, in run\n'
+            '    total = fetch_customer_ssn(profile)\n'
+            'ValueError: Acme Corp order 42 {"name":"张三"}' % line)
+forbidden = ["fetch_customer_ssn", "Acme Corp", "order 42", "张三", "total =", "profile", "Traceback"]
+# ask：草稿 + 预填 URL
+home = os.path.join(base, "ask"); os.makedirs(home, exist_ok=True)
+os.environ["FAC_AUTO_ISSUE"] = "ask"
+r = ir.record_candidate(tb(42), source="scripts/pump.py", fac_home=home)
+if r.get("status") != "draft" or not r.get("fp"):
+    print("F2 ask status", r); sys.exit(1)
+d = ir._read_json(ir._draft_path(r["fp"], home))
+md = open(os.path.join(home, "patrol", "issue-drafts", r["fp"] + ".md"), encoding="utf-8").read()
+blob = d.get("title", "") + "\n" + d.get("body", "") + "\n" + md + "\n" + unquote(r.get("url", ""))
+bad = [x for x in forbidden if x in blob]
+need = ["ValueError", "scripts/pump.py:42 in run", "fac-fp:" + r["fp"], "agent-factory", "Python", "Bash", "发生次数"]
+if bad or any(x not in blob for x in need) or len(r.get("url", "")) > 3500:
+    print("F2 ask failed", bad, [x for x in need if x not in blob]); sys.exit(1)
+# auto：gh issue create 参数同样 0 源码/业务文本
+home2 = os.path.join(base, "auto"); os.makedirs(home2, exist_ok=True)
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+r2 = ir.record_candidate(tb(43), source="scripts/pump.py", fac_home=home2)
+logtxt = open(log, encoding="utf-8").read() if os.path.exists(log) else ""
+if r2.get("status") != "sent" or "issue create" not in logtxt or any(x in logtxt for x in forbidden):
+    print("F2 auto failed", r2.get("status"), [x for x in forbidden if x in logtxt]); sys.exit(1)
+PYF2
+r=$?; [ $r = 0 ] || echo "--F2--"; ok "F2 外发纯白名单字段：Traceback 源码行/业务异常文本不进标题、正文、草稿 md、预填 URL 与 gh issue create 参数，只留版本/平台/Python/Bash/子命令/错误类型/相对栈帧/指纹/次数" $r
+
+# ---------- A25 返工 F3：中文/Unicode 路径完整脱敏 + 残余路径/URL 复扫熔断 ----------
+IRF3="$T/irf3"; mkdir -p "$IRF3"
+python3 - "$H" "$IRF3" "$T" <<'PYF3'
+import os, sys
+from urllib.parse import quote
+H, base, T = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+home = os.path.join(base, "home"); os.makedirs(home, exist_ok=True)
+priv = ir._private_values(home)
+for p in ["/home/ubuntu/我的项目/app.py", "/Users/张三/工作区/foo.py", "/tmp/目录/文件.py"]:
+    red = ir._redact_text(p, priv)
+    if red != "<PATH>" or "我的项目" in red or "张三" in red or "目录" in red or "<PATH>" not in red:
+        print("F3 redact", p, red); sys.exit(1)
+reasons = ir._rescan("", "日志 /home/ubuntu/我的项目/app.py", priv, home)
+if not any(x in reasons for x in ("home_path", "absolute_path")):
+    print("F3 rescan", reasons); sys.exit(1)
+binp = os.path.join(base, "bin"); os.makedirs(binp, exist_ok=True)
+log = os.path.join(base, "gh.log")
+gh = os.path.join(binp, "gh")
+with open(gh, "w", encoding="utf-8") as f:
+    f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$IR_F3_LOG"\nexit 0\n')
+os.chmod(gh, 0o755)
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+os.environ["IR_F3_LOG"] = log
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+def tb(line):
+    return ('Traceback (most recent call last):\n'
+            '  File "scripts/pump.py", line %d, in run\n'
+            '    tick()\nAssertionError: boom' % line)
+# 残余绝对路径进正文：必须熔断、清空 URL、不调 gh
+orig_build = ir._build_report
+def leaky_build(cls, error_text, source, cmd, priv, occurrences=1):
+    res = orig_build(cls, error_text, source, cmd, priv, occurrences)
+    res["body"] += "\n/home/ubuntu/我的项目/app.py"
+    return res
+home1 = os.path.join(base, "home1"); os.makedirs(home1, exist_ok=True)
+ir._build_report = leaky_build
+try:
+    rb = ir.record_candidate(tb(51), source="scripts/pump.py", fac_home=home1)
+finally:
+    ir._build_report = orig_build
+d1 = ir._read_json(ir._draft_path(rb.get("fp", ""), home1)) if rb.get("fp") else {}
+if (rb.get("status") != "blocked_sensitive" or rb.get("url") or d1.get("status") != "blocked_sensitive"
+        or d1.get("url") or (os.path.exists(log) and os.path.getsize(log) > 0)):
+    print("F3 body block", rb, d1); sys.exit(1)
+# 预填 URL 解码后残余绝对路径：同样熔断、清空 URL、不调 gh
+orig_url = ir._prefill_url
+home2 = os.path.join(base, "home2"); os.makedirs(home2, exist_ok=True)
+ir._prefill_url = lambda repo, title, body: (
+    "https://github.com/%s/issues/new?template=bug_report.yml&title=x&body=%s"
+    % (repo, quote("/home/ubuntu/我的项目/app.py", safe="")))
+try:
+    ru = ir.record_candidate(tb(52), source="scripts/pump.py", fac_home=home2)
+finally:
+    ir._prefill_url = orig_url
+du = ir._read_json(ir._draft_path(ru.get("fp", ""), home2)) if ru.get("fp") else {}
+if (ru.get("status") != "blocked_sensitive" or ru.get("url") or du.get("status") != "blocked_sensitive"
+        or du.get("url") or (os.path.exists(log) and os.path.getsize(log) > 0)):
+    print("F3 url block", ru, du); sys.exit(1)
+PYF3
+r=$?; [ $r = 0 ] || echo "--F3--"; ok "F3 全字符集路径脱敏：/home/ubuntu/我的项目/app.py、/Users/张三/工作区/foo.py 整段替换 <PATH>；残余路径进正文或预填 URL 均 blocked_sensitive、清空 URL、不调 gh" $r
+
+# ---------- A26 返工 F4：收窄 timeout 排除，不误伤工厂真实 Bug ----------
+IRF4="$T/irf4"; mkdir -p "$IRF4"
+python3 - "$H" "$IRF4" <<'PYF4'
+import os, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+def tb(msg, exc="AssertionError"):
+    return ('Traceback (most recent call last):\n'
+            '  File "scripts/pump.py", line 42, in run\n'
+            '    tick()\n%s: %s' % (exc, msg))
+checks = []
+r = ir.classify(tb("time" + "out handling broke"))
+checks.append(("assert_timeout", r.get("is_factory_bug") is True and r.get("reason") == "factory_bug"))
+r = ir.classify(tb("'time" + "out'", "KeyError"))
+checks.append(("key_timeout", r.get("is_factory_bug") is True and r.get("reason") == "factory_bug"))
+r = ir.classify(tb("ReadTimeout upstream call", "ValueError"))
+checks.append(("internal_with_readtimeout", r.get("is_factory_bug") is True))
+r = ir.classify("ReadTimeout: upstream timed out", source="upstream")
+checks.append(("upstream", r.get("is_factory_bug") is False and r.get("excluded") == "network_timeout"))
+r = ir.classify("504 Gateway Timeout", source="")
+checks.append(("gateway", r.get("is_factory_bug") is False and r.get("excluded") == "network_timeout"))
+bad = [n for n, ok in checks if not ok]
+if bad:
+    print("F4 failed", bad); sys.exit(1)
+PYF4
+r=$?; [ $r = 0 ] || echo "--F4--"; ok "F4 收窄网络超时：裸 \btimeout\b 不再排除；scripts/pump.py 的 AssertionError/KeyError 即使含 timeout 或 ReadTimeout 仍判工厂 Bug；ReadTimeout/upstream/504 Gateway Timeout 才归 network_timeout" $r
+
+# ---------- A27 返工 F5：双进程并发 record_candidate 严格不超日限 3 条 ----------
+IRF5="$T/irf5"; mkdir -p "$IRF5"
+python3 - "$H" "$IRF5" "$T" <<'PYF5'
+import json, os, subprocess, sys, time
+H, base, T = sys.argv[1], sys.argv[2], sys.argv[3]
+binp = os.path.join(base, "bin"); os.makedirs(binp, exist_ok=True)
+log = os.path.join(base, "gh.log"); cnt = os.path.join(base, "gh.cnt")
+gh = os.path.join(binp, "gh")
+with open(gh, "w", encoding="utf-8") as f:
+    f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$1 $2" >> "$IR_F5_LOG"\n'
+            'case "$1 $2" in\n'
+            '  "auth status") exit 0 ;;\n'
+            '  "issue list") printf "[]\\n"; exit 0 ;;\n'
+            '  "issue create") n=0; [ -f "$IR_F5_CNT" ] && n="$(cat "$IR_F5_CNT")"; '
+            'n=$((n+1)); printf "%s\\n" "$n" > "$IR_F5_CNT"; '
+            'printf "https://github.com/DwDestiny/agent-factory/issues/%s\\n" "$n"; exit 0 ;;\n'
+            'esac\nexit 0\n')
+os.chmod(gh, 0o755)
+home = os.path.join(base, "home"); os.makedirs(home, exist_ok=True)
+trigger = os.path.join(base, "go")
+worker = os.path.join(base, "worker.py")
+with open(worker, "w", encoding="utf-8") as f:
+    f.write('''import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import issue_report as ir
+home, trigger, start = sys.argv[2], sys.argv[3], int(sys.argv[4])
+while not os.path.exists(trigger):
+    time.sleep(0.002)
+out = []
+for i in range(3):
+    line = start + i
+    tb = ('Traceback (most recent call last):\\n'
+          '  File "scripts/pump.py", line %d, in run\\n'
+          '    tick()\\nAssertionError: bug %d' % (line, line))
+    out.append(ir.record_candidate(tb, source="scripts/pump.py", fac_home=home).get("status"))
+print(",".join(out))
+''')
+# worker uses json? remove false reference irrelevant; quote JSON manually to avoid import
+env = dict(os.environ)
+env.update({
+    "FAC_AUTO_ISSUE": "auto", "FAC_AUTO_ISSUE_DAILY_CAP": "3", "FAC_HOME": home,
+    "PATH": binp + os.pathsep + os.environ.get("PATH", ""),
+    "IR_F5_LOG": log, "IR_F5_CNT": cnt, "PYTHONPATH": "",
+})
+p1 = subprocess.Popen([sys.executable, worker, os.path.join(H, "scripts"), home, trigger, "10"],
+                      env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+p2 = subprocess.Popen([sys.executable, worker, os.path.join(H, "scripts"), home, trigger, "20"],
+                      env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+time.sleep(0.1)
+open(trigger, "w").write("go")
+o1, e1 = p1.communicate(timeout=20); o2, e2 = p2.communicate(timeout=20)
+logtxt = open(log, encoding="utf-8").read() if os.path.exists(log) else ""
+creates = logtxt.count("issue create")
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+ledger = ir._read_ledger(home)
+sent = sum(1 for x in ledger if x.get("action") == "sent")
+statuses = (o1.strip() + "," + o2.strip()).split(",")
+if p1.returncode != 0 or p2.returncode != 0:
+    print("F5 children failed", p1.returncode, e1, p2.returncode, e2); sys.exit(1)
+if creates != 3 or sent != 3 or ir.sent_24h(home) != 3 or statuses.count("sent") != 3 or statuses.count("rate_limited") != 3:
+    print("F5 cap failed", creates, sent, ir.sent_24h(home), statuses, e1, e2); sys.exit(1)
+PYF5
+r=$?; [ $r = 0 ] || echo "--F5--"; ok "F5 并发安全：双进程各自并发 record_candidate 6 个不同指纹，文件锁保证日限严格只发 3 条、3 条 rate_limited；gh 只开 3 单" $r
+
+# ---------- A28 返工 F6：show/send/dismiss 非法 fp 退 2 不崩、前缀可剥 ----------
+IRF6="$T/irf6"; mkdir -p "$IRF6"
+python3 - "$H" "$IRF6" <<'PYF6'
+import os, subprocess, sys
+H, base = sys.argv[1], sys.argv[2]
+script = os.path.join(H, "scripts", "issue_report.py")
+home = os.path.join(base, "home"); os.makedirs(home, exist_ok=True)
+env = dict(os.environ)
+env["FAC_HOME"] = home
+env.pop("FAC_AUTO_ISSUE", None)
+for args in [["show", "../data"], ["dismiss", "../alerts"], ["send", "../data"], ["show", ""], ["dismiss", ""]]:
+    p = subprocess.run([sys.executable, script] + args, env=env, capture_output=True, text=True)
+    txt = p.stdout + p.stderr
+    if p.returncode != 2 or "参数错误" not in txt or "Traceback" in txt or "KeyError" in txt:
+        print("F6 invalid", args, p.returncode, txt); sys.exit(1)
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+os.environ["FAC_AUTO_ISSUE"] = "off"
+tb = ('Traceback (most recent call last):\n'
+      '  File "scripts/pump.py", line 33, in run\n'
+      '    tick()\nAssertionError: x')
+r = ir.record_candidate(tb, source="scripts/pump.py", fac_home=home)
+if r.get("status") != "draft":
+    print("F6 draft", r); sys.exit(1)
+p = subprocess.run([sys.executable, script, "show", "fac-fp:" + r["fp"]], env=env, capture_output=True, text=True)
+if p.returncode != 0 or r["fp"] not in p.stdout:
+    print("F6 prefix show", p.returncode, p.stdout, p.stderr); sys.exit(1)
+p = subprocess.run([sys.executable, script, "dismiss", "fac-fp:" + r["fp"]], env=env, capture_output=True, text=True)
+if p.returncode != 0:
+    print("F6 prefix dismiss", p.returncode, p.stdout, p.stderr); sys.exit(1)
+PYF6
+r=$?; [ $r = 0 ] || echo "--F6--"; ok "F6 fp 严格校验：show/send/dismiss 对 ../data、../alerts、空串退 2 并给参数错误不抛 KeyError；合法 fac-fp: 前缀可剥离读写" $r
+
+# ---------- A29 返工 F7：gh issue list 非 JSON 告警安全降级不误判 duplicate ----------
+IRF7="$T/irf7"; mkdir -p "$IRF7"
+python3 - "$H" "$IRF7" <<'PYF7'
+import os, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+binp = os.path.join(base, "bin"); os.makedirs(binp, exist_ok=True)
+log = os.path.join(base, "gh.log"); cnt = os.path.join(base, "gh.cnt")
+gh = os.path.join(binp, "gh")
+with open(gh, "w", encoding="utf-8") as f:
+    f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$1 $2" >> "$IR_F7_LOG"\n'
+            'case "$1 $2" in\n'
+            '  "auth status") exit 0 ;;\n'
+            '  "issue list") printf "%s\\n" "${IR_F7_LIST:-[]}"; exit 0 ;;\n'
+            '  "issue create") n=0; [ -f "$IR_F7_CNT" ] && n="$(cat "$IR_F7_CNT")"; '
+            'n=$((n+1)); printf "%s\\n" "$n" > "$IR_F7_CNT"; '
+            'printf "https://github.com/DwDestiny/agent-factory/issues/%s\\n" "$n"; exit 0 ;;\n'
+            'esac\nexit 0\n')
+os.chmod(gh, 0o755)
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+os.environ["IR_F7_LOG"] = log; os.environ["IR_F7_CNT"] = cnt
+os.environ["IR_F7_LIST"] = "warning: cache glitch (#9 https://github.com/DwDestiny/agent-factory/issues/9)"
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+home = os.path.join(base, "home"); os.makedirs(home, exist_ok=True)
+tb = ('Traceback (most recent call last):\n'
+      '  File "scripts/pump.py", line 61, in run\n'
+      '    tick()\nAssertionError: x')
+r = ir.record_candidate(tb, source="scripts/pump.py", fac_home=home)
+d = ir._read_json(ir._draft_path(r.get("fp", ""), home)) if r.get("fp") else {}
+logtxt = open(log, encoding="utf-8").read() if os.path.exists(log) else ""
+if (r.get("status") == "duplicate" or d.get("receipt", {}).get("duplicate")
+        or r.get("reason") != "gh_list_failed" or r.get("status") != "draft"
+        or "issue create" in logtxt):
+    print("F7 failed", r, d.get("receipt"), logtxt); sys.exit(1)
+PYF7
+r=$?; [ $r = 0 ] || echo "--F7--"; ok "F7 远端查重收紧：gh issue list 输出非 JSON 告警（含编号/链接）按查询失败降级 gh_list_failed，不误判 duplicate" $r
+
+# ---------- A30 返工 F8：FAC_AUTO_ISSUE 非法值按未配置处理并给清晰提示 ----------
+IRF8="$T/irf8"; mkdir -p "$IRF8"
+python3 - "$H" "$IRF8" <<'PYF8'
+import json, os, subprocess, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+home = os.path.join(base, "home"); os.makedirs(home, exist_ok=True)
+old = os.environ.get("FAC_AUTO_ISSUE")
+try:
+    os.environ["FAC_AUTO_ISSUE"] = "bogus"
+    if ir.get_mode(home) != "ask" or ir.is_mode_configured(home) is not False or ir.invalid_mode_value(home) != "bogus":
+        print("F8 env bogus", ir.get_mode(home), ir.is_mode_configured(home)); sys.exit(1)
+    os.environ["FAC_AUTO_ISSUE"] = "auto"
+    if ir.get_mode(home) != "auto" or ir.is_mode_configured(home) is not True:
+        print("F8 env auto"); sys.exit(1)
+    os.environ.pop("FAC_AUTO_ISSUE", None)
+    with open(os.path.join(home, "config"), "w", encoding="utf-8") as f:
+        f.write("FAC_AUTO_ISSUE=bogus\n")
+    if ir.get_mode(home) != "ask" or ir.is_mode_configured(home) is not False:
+        print("F8 cfg bogus", ir.get_mode(home), ir.is_mode_configured(home)); sys.exit(1)
+    with open(os.path.join(home, "config"), "w", encoding="utf-8") as f:
+        f.write("FAC_AUTO_ISSUE=off\n")
+    if ir.get_mode(home) != "off" or ir.is_mode_configured(home) is not True:
+        print("F8 cfg off"); sys.exit(1)
+finally:
+    if old is None:
+        os.environ.pop("FAC_AUTO_ISSUE", None)
+    else:
+        os.environ["FAC_AUTO_ISSUE"] = old
+# 清掉上一段写的 config，避免合法 off 掩盖 env 非法值
+try:
+    os.unlink(os.path.join(home, "config"))
+except OSError:
+    pass
+env = dict(os.environ)
+env["FAC_AUTO_ISSUE"] = "bogus"; env["FAC_HOME"] = home
+p = subprocess.run([sys.executable, os.path.join(H, "scripts", "issue_report.py"), "mode", "--json"],
+                   env=env, capture_output=True, text=True)
+try:
+    obj = json.loads(p.stdout)
+except Exception:
+    print("F8 mode json", p.stdout, p.stderr); sys.exit(1)
+if p.returncode != 0 or obj.get("mode") != "ask" or obj.get("configured") is not False:
+    print("F8 mode json fields", p.returncode, obj); sys.exit(1)
+PYF8
+r=$?; [ $r = 0 ] || echo "--F8--"; ok "F8 非法档位：FAC_AUTO_ISSUE=bogus 或 config 写非法值都按未配置处理（mode=ask、configured=False），合法 auto/off 照旧" $r
+np irf8
+IRF8H="$T/irf8h"; mkdir -p "$IRF8H"
+runf env -u FAC_NONINTERACTIVE FAC_AUTO_ISSUE=bogus FAC_HOME="$IRF8H" FAC_ENGINES='' bash "$F" start < /dev/null > "$T/irf8.start" 2>&1; a=$?
+grep -q '^FAC_AUTO_ISSUE=ask' "$IRF8H/config" 2>/dev/null && has "$(cat "$T/irf8.start")" '--auto-issue ask|auto|off' && has "$(cat "$T/irf8.start")" 'bogus' && ! has "$(cat "$T/irf8.start")" '请选择'; b=$?
+[ "$a" = 1 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--F8 start a=$a b=$b--"; cat "$T/irf8.start"; cat "$IRF8H/config" 2>/dev/null; }
+ok "F8 start.py 遇 FAC_AUTO_ISSUE=bogus 按未配置流程落盘默认 ask 并清晰提示非法值及 --auto-issue ask|auto|off" $r
+
+# ---------- A31 第3轮 F1：绝不从用户绝对路径剥前缀、绝不扫源码行/异常正文 ----------
+IRF9="$T/irf9"; mkdir -p "$IRF9"
+python3 - "$H" "$IRF9" <<'PYF9'
+import json, os, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+binp = os.path.join(base, "bin"); os.makedirs(binp, exist_ok=True)
+log = os.path.join(base, "gh.log")
+gh = os.path.join(binp, "gh")
+with open(gh, "w", encoding="utf-8") as f:
+    f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$IR_F9_LOG"\nexit 0\n')
+os.chmod(gh, 0o755)
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+os.environ["IR_F9_LOG"] = log
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+home = os.path.join(base, "home"); os.makedirs(home, exist_ok=True)
+def tb(path, error="OrderNotFoundError: missing"):
+    return ('Traceback (most recent call last):\n'
+            '  File "%s", line 7, in f\n'
+            '    run()\n%s' % (path, error))
+cases = [
+    ("user_start_src", tb("/Users/alice/shop/scripts/start.py"), "scripts/start.py", ""),
+    ("user_start_cmd", tb("/Users/alice/shop/scripts/start.py"), "", "fac start"),
+    ("user_start_cmd2", tb("/Users/alice/shop/scripts/start.py"), "", "python3 scripts/start.py"),
+    ("orders_source_line", 'Traceback (most recent call last):\n'
+        '  File "/Users/alice/shop/scripts/orders.py", line 9, in load\n'
+        '    subprocess.run(["scripts/fac", "list"])\n'
+        'RuntimeError: failed running scripts/fac', "scripts/fac", ""),
+    ("orders_exc_body", 'Traceback (most recent call last):\n'
+        '  File "/Users/alice/shop/scripts/orders.py", line 9, in load\n'
+        '    x = 1\nRuntimeError: failed running scripts/fac', "", ""),
+    ("user_bash", "/Users/alice/shop/scripts/start.py: line 12: x: unbound variable",
+        "scripts/start.py", ""),
+]
+bad = []
+for name, text, src, cmd in cases:
+    c = ir.classify(text, source=src, cmd=cmd)
+    if c.get("is_factory_bug") is not False or c.get("reason") != "not_factory_bug":
+        bad.append((name, c))
+    h = os.path.join(home, name)
+    r = ir.record_candidate(text, source=src, cmd=cmd, fac_home=h)
+    if r.get("status") != "not_factory_bug" or os.path.isdir(os.path.join(h, "patrol", "issue-drafts")):
+        bad.append((name + "_rec", r))
+if os.path.exists(log) and os.path.getsize(log) > 0:
+    bad.append(("gh", open(log, encoding="utf-8").read()))
+good = ir.classify(tb(os.path.join(H, "scripts", "pump.py"), "AssertionError: x"))
+if good.get("is_factory_bug") is not True or good.get("reason") != "factory_bug":
+    bad.append(("factory_abs", good))
+if bad:
+    print("F9 failed", bad); sys.exit(1)
+PYF9
+r=$?; [ $r = 0 ] || echo "--F9--"; ok "F9 严格归因：用户同名 /Users/alice/shop/scripts/start.py（带 source/cmd scripts/start.py 或 fac start）与 orders.py 源码行/异常正文 scripts/fac 均 not_factory_bug、0 草稿、0 gh；真工厂绝对路径仍判工厂 Bug" $r
+
+# ---------- A32 第3轮 F2：先整段脱敏完整绝对路径再处理裸 $HOME，残余 <PATH>/ 熔断 ----------
+IRF10="$T/irf10"; mkdir -p "$IRF10"
+python3 - "$H" "$IRF10" <<'PYF10'
+import os, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+home = os.path.join(base, "home"); os.makedirs(home, exist_ok=True)
+old_home = os.environ.get("HOME")
+os.environ["HOME"] = "/home/ubuntu"
+try:
+    priv = ir._private_values(home)
+    for p in ("/home/ubuntu/我的项目/app.py", "$HOME/我的项目/app.py", "/Users/张三/工作区/foo.py"):
+        red = ir._redact_text(p, priv)
+        if red != "<PATH>" or "我的项目" in red or "张三" in red or "<PATH>/" in red:
+            print("F10 redact", p, red); sys.exit(1)
+    reasons = ir._rescan("", "日志 <PATH>/我的项目/app.py", priv, home)
+    if "path_fragment" not in reasons:
+        print("F10 rescan fragment", reasons); sys.exit(1)
+finally:
+    if old_home is None:
+        os.environ.pop("HOME", None)
+    else:
+        os.environ["HOME"] = old_home
+binp = os.path.join(base, "bin"); os.makedirs(binp, exist_ok=True)
+log = os.path.join(base, "gh.log")
+gh = os.path.join(binp, "gh")
+with open(gh, "w", encoding="utf-8") as f:
+    f.write('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$IR_F10_LOG"\nexit 0\n')
+os.chmod(gh, 0o755)
+os.environ["PATH"] = binp + os.pathsep + os.environ.get("PATH", "")
+os.environ["IR_F10_LOG"] = log
+os.environ["FAC_AUTO_ISSUE"] = "auto"
+home2 = os.path.join(base, "block"); os.makedirs(home2, exist_ok=True)
+orig_build = ir._build_report
+def leaky(cls, error_text, source, cmd, priv, occurrences=1):
+    res = orig_build(cls, error_text, source, cmd, priv, occurrences)
+    res["body"] += "\n日志 <PATH>/我的项目/app.py"
+    return res
+ir._build_report = leaky
+tb = ('Traceback (most recent call last):\n'
+      '  File "scripts/pump.py", line 51, in run\n'
+      '    tick()\nAssertionError: x')
+try:
+    rb = ir.record_candidate(tb, source="scripts/pump.py", fac_home=home2)
+finally:
+    ir._build_report = orig_build
+d = ir._load_draft(rb.get("fp", ""), home2) if rb.get("fp") else None
+if (rb.get("status") != "blocked_sensitive" or rb.get("url") or not d
+        or d.get("status") != "blocked_sensitive" or d.get("url")
+        or (os.path.exists(log) and os.path.getsize(log) > 0)):
+    print("F10 block", rb, d); sys.exit(1)
+PYF10
+r=$?; [ $r = 0 ] || echo "--F10--"; ok "F10 全字符集路径脱敏顺序：HOME=/home/ubuntu 下 /home/ubuntu/我的项目/app.py 与 \$HOME/我的项目/app.py 一步成 <PATH>；残余 <PATH>/我的项目 进正文 blocked_sensitive、清空 URL、0 gh" $r
+
+# ---------- A33 第3轮 F3：dispatch/projects 登记 fac/factory 不自锁，真私名仍拦 ----------
+IRF11="$T/irf11"; mkdir -p "$IRF11"
+python3 - "$H" "$IRF11" <<'PYF11'
+import os, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import issue_report as ir
+os.environ["FAC_AUTO_ISSUE"] = "ask"
+home = os.path.join(base, "home"); os.makedirs(os.path.join(home, "dispatch"), exist_ok=True)
+with open(os.path.join(home, "dispatch", "projects"), "w", encoding="utf-8") as f:
+    f.write("/tmp/x/fac\n/tmp/x/factory\n")
+tb = ('Traceback (most recent call last):\n'
+      '  File "scripts/pump.py", line 42, in run\n'
+      '    tick()\nAssertionError: x')
+r = ir.record_candidate(tb, source="scripts/pump.py", fac_home=home)
+d = ir._load_draft(r.get("fp", ""), home) if r.get("fp") else None
+if (r.get("status") != "draft" or not d or d.get("status") != "draft"
+        or d.get("url") != r.get("url") or "fac-fp:" not in d.get("title", "")
+        or "agent-factory" not in d.get("body", "")):
+    print("F11 draft", r, d); sys.exit(1)
+home2 = os.path.join(base, "leak"); os.makedirs(os.path.join(home2, "dispatch"), exist_ok=True)
+with open(os.path.join(home2, "dispatch", "projects"), "w", encoding="utf-8") as f:
+    f.write("/tmp/x/fac\n/tmp/x/factory\n/tmp/x/acme-secret-proj\n")
+orig_build = ir._build_report
+def leaky(cls, error_text, source, cmd, priv, occurrences=1):
+    res = orig_build(cls, error_text, source, cmd, priv, occurrences)
+    res["body"] += "\n- 项目：acme-secret-proj"
+    return res
+ir._build_report = leaky
+try:
+    rb = ir.record_candidate(tb, source="scripts/pump.py", fac_home=home2)
+finally:
+    ir._build_report = orig_build
+d2 = ir._load_draft(rb.get("fp", ""), home2) if rb.get("fp") else None
+if (rb.get("status") != "blocked_sensitive" or rb.get("url") or not d2
+        or d2.get("status") != "blocked_sensitive" or d2.get("url")
+        or "private_value" not in (rb.get("block_reason") or [])):
+    print("F11 leak", rb, d2); sys.exit(1)
+PYF11
+r=$?; [ $r = 0 ] || echo "--F11--"; ok "F11 私有名单误自锁：dispatch/projects 登记 /tmp/x/fac 与 /tmp/x/factory 后真工厂 scripts/pump.py Traceback 正常出草稿（保 fac-fp/agent-factory 模板）；动态字段出现 acme-secret-proj 仍 blocked_sensitive 清空 URL" $r
+
+# ---------- A34 第3轮 F4：损坏草稿或缺 fp 的 JSON 走 show/send/dismiss 均干净报错 ----------
+IRF12="$T/irf12"; mkdir -p "$IRF12"
+python3 - "$H" "$IRF12" <<'PYF12'
+import json, os, subprocess, sys
+H, base = sys.argv[1], sys.argv[2]
+script = os.path.join(H, "scripts", "issue_report.py")
+home = os.path.join(base, "home")
+d = os.path.join(home, "patrol", "issue-drafts"); os.makedirs(d, exist_ok=True)
+env = dict(os.environ)
+env["FAC_HOME"] = home; env["FAC_AUTO_ISSUE"] = "ask"
+bad = []
+for label, content in [("empty", "{}"),
+                       ("no_title_body", '{"fp":"aaaaaaaaaaaa"}'),
+                       ("broken_json", "{not json")]:
+    with open(os.path.join(d, "aaaaaaaaaaaa.json"), "w", encoding="utf-8") as f:
+        f.write(content)
+    for args in (["show", "aaaaaaaaaaaa"], ["send", "aaaaaaaaaaaa"], ["dismiss", "aaaaaaaaaaaa"]):
+        p = subprocess.run([sys.executable, script] + args, env=env, capture_output=True, text=True)
+        out = p.stdout + p.stderr
+        if (p.returncode == 0 or "Traceback" in out or "KeyError" in out
+                or "草稿损坏或不存在" not in out):
+            bad.append((label, args, p.returncode, out))
+if bad:
+    print("F12 failed", bad); sys.exit(1)
+PYF12
+r=$?; [ $r = 0 ] || echo "--F12--"; ok "F12 损坏草稿容错：<FAC_HOME>/patrol/issue-drafts/aaaaaaaaaaaa.json 为 {}、缺 title/body 或非法 JSON 时 show/send/dismiss 均退非 0、提示“草稿损坏或不存在”，0 Traceback/KeyError" $r

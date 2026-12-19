@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Input: 命令 scan / snapshot / --help。Output: 扫描命中写到标准错误（只报文件、行号、类别，不打印密钥原文），退出 2；
+# Input: 命令 scan / snapshot / --help。Output: 扫描命中写到标准错误（只报文件、行号、类别，不打印密钥原文）或 scan --root 路径不存在时写中文报错，退出 2；
 #        快照把孤儿单提交的提交号打到标准输出，退出 0；参数或仓库问题退出 1。
 # Pos: scripts/relay.sh 推送中转前调用（scripts/fac 的中转说明指向 relay.sh）；纯标准库，不依赖项目其它模块。
 #      读取项目可选的 .factory/no-ship 清单（每行一个 glob/路径，# 开头是注释），
@@ -9,8 +9,11 @@
 #      以及配置/纯文本和 shell 脚本（.sh/.bash/.zsh 或 #! 指向 sh/bash/zsh/dash/ksh，含 /usr/bin/env [选项] 写法）里
 #      不含表达式特征的无引号字面量，排除占位/表达式；shell 引号字面量闭合后紧跟任意字符（拼接/重定向/参数）仍拦；
 #      私钥头连注释行也拦（只跳过 re.compile/PATTERNS 正则模式定义行）；
-#      仓库级扫描（--rev 或根目录有 .git）只跳过真正的测试/自检夹具路径，支持 .factory/sanitize-allow 与行内 fac-sanitize-ok。
+#      仓库级扫描（--rev 或根目录有 .git）只跳过真正的测试/自检夹具路径，支持 .factory/sanitize-allow 与行内 fac-sanitize-ok；
+#      worktree 场景合并读取当前工作树、--rev 提交、git 主检出与 origin/<FAC_BASE>（缺省依次 main/beta）的
+#      .factory/sanitize-allow 白名单，任一存在即并入；.factory/no-ship 清单只按当前 root/rev 读取，不合并主检出或基线。
 import fnmatch
+import json
 import os
 import posixpath
 import re
@@ -32,13 +35,40 @@ PLACEHOLDER_WORD_RE = re.compile(
     r"(?i)(?:fake|dummy|mock|sample|example|placeholder|changeme|your_|xxxx|"
     r"redacted|do-not-print|invalid|replace_me|000000)")
 KEY_PREFIX_FULL_RE = re.compile(
-    r"^(?:github_pat_|gh[pousr]_|glpat-|npm_|sk_live_|sk_test_|sk-|AKIA|xox[baprs]-|AIza)")
+    r"^(?:github_pat_|gh[pousr]_|glpat-|npm_|sk_live_|sk_test_|sk-|AKIA|xox[baprs]-|AIza|"
+    r"ok_(?:live|test)_)")
 KEY_PREFIX_ANY_RE = re.compile(
     r"(?<![A-Za-z0-9])"
     r"(?:github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|"
-    r"glpat-[A-Za-z0-9_-]{8,}|npm_[A-Za-z0-9_]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|"
-    r"sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{12,}|"
+    r"glpat-[A-Za-z0-9_-]{8,}|npm_[A-Za-z0-9]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}|"
+    r"ok_(?:live|test)_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{12,}|"
     r"xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{12,})")
+KNOWN_UA_PRODUCTS = {
+    "mozilla", "chrome", "chromium", "safari", "firefox", "edg", "edge",
+    "opr", "opera", "applewebkit", "gecko", "trident", "khtml",
+    "googlebot", "bingbot", "baiduspider", "yandexbot", "duckduckbot",
+    "slurp", "sogou", "exabot", "facebookexternalhit", "twitterbot",
+    "linkedinbot", "gptbot", "claudebot", "perplexitybot", "oai-searchbot",
+    "bytespider", "petalbot", "applebot", "curl", "wget", "python-urllib",
+    "axios", "got", "python-requests", "python-httpx", "aiohttp",
+    "go-http-client", "okhttp", "postmanruntime", "dalvik", "node-fetch",
+    "apache-httpclient", "undici", "libwww-perl", "httpie", "insomnia",
+    "faraday", "guzzlehttp", "restsharp", "reqwest", "hyper", "superagent",
+    "playwright", "puppeteer", "headlesschrome", "semrushbot", "ahrefsbot",
+    "mj12bot", "dotbot",
+}
+UA_VALUE_RE = re.compile(r"^([A-Za-z][A-Za-z0-9-]*)/(.+)$")
+UA_VERSION_RE = re.compile(r"^[vV]?\d+(?:\.\d+)*(?:~[A-Za-z0-9]+)?$")
+DATA_CF_BEACON_RE = re.compile(r"data-cf-beacon\s*=\s*(['\"])(\{.*?\})\1", re.DOTALL)
+BEACON_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+BEACON_TOKEN_KV_RE = re.compile(r'(?P<kv>"token"\s*:\s*"[0-9a-fA-F]{32}")')
+UPPER_CONST_RE = re.compile(r"^[A-Z]{2,}(?:_[A-Z]{2,})+$")
+LOWER_IDENT_RES = (
+    ("_", re.compile(r"^[a-z]+(?:_[a-z]+)+$")),
+    ("-", re.compile(r"^[a-z]+(?:-[a-z]+)+$")),
+    (".", re.compile(r"^[a-z]+(?:\.[a-z]+)+$")),
+)
+HEX_LONG_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
 PRIVATE_KEY_RE = re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----")
 REGEX_DEF_RE = re.compile(r"re\.compile\s*\(|PATTERNS?\b")
 ASSIGN_KEY_RE = re.compile(
@@ -68,11 +98,12 @@ HELP = """用法：
 
 scan 对要出门的文件查常见密钥（私钥头、token/API key、带口令 URL），命中任何一处退出 2，
       逐条打“路径:行号: 类别”（不打印密钥原文）；没命中退出 0。给 --rev 就扫该提交的树而不是工作目录。
-      仓库级扫描（--rev 或根目录有 .git）跳过测试/自检夹具路径；支持 .factory/sanitize-allow 与行内 fac-sanitize-ok。
+      仓库级扫描（--rev 或根目录有 .git）跳过测试/自检夹具路径；支持 .factory/sanitize-allow 与行内 fac-sanitize-ok
+      （worktree 会合并主检出与基线分支的白名单）。--root 指向的路径不存在时报错退出 2。
 snapshot 读取 .factory/no-ship（每行一个 glob/路径，# 注释），用临时 index 剔除命中的文件，
       造一个没有父提交的孤儿单提交，把提交号打到标准输出（不带历史）；有清单但剔除后造不出来退出 1。
 check-manifest 只读清单并列出命中的路径（必须给 --rev <提交>），每行一个。
-exit: 0 通过，2 命中敏感内容，1 参数/仓库/清单错误。"""
+exit: 0 通过，2 命中敏感内容或 scan --root 路径不存在，1 参数/仓库/清单错误。"""
 
 
 def git_base(root, repo=""):
@@ -90,7 +121,76 @@ def run_git(args, root, repo="", input_bytes=None, env=None, check=True):
     return p
 
 
-def read_manifest_text(root, rev="", explicit=""):
+def _git_show_text(root, repo, spec):
+    try:
+        p = run_git(["show", spec], root, repo, check=False)
+    except OSError:
+        return None
+    if p.returncode != 0:
+        return None
+    return p.stdout.decode("utf-8", "replace")
+
+
+def _main_checkout_root(root):
+    try:
+        p = subprocess.run(
+            ["git", "-C", root, "rev-parse", "--git-common-dir", "--is-bare-repository"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        return ""
+    if p.returncode != 0:
+        return ""
+    lines = p.stdout.decode("utf-8", "replace").splitlines()
+    if len(lines) < 2 or lines[1].strip() == "true":
+        return ""
+    common = lines[0].strip()
+    if not common:
+        return ""
+    if not os.path.isabs(common):
+        common = os.path.join(root, common)
+    common = os.path.abspath(common)
+    parent = os.path.dirname(common)
+    return parent if parent and parent != common else ""
+
+
+def _project_config(root, key):
+    if not root:
+        return ""
+    try:
+        with open(os.path.join(root, ".factory", "config"), "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, _, v = s.partition("=")
+        if k.strip() == key:
+            return v.strip()
+    return ""
+
+
+def _baseline_refs(root, main_root):
+    base = (os.environ.get("FAC_BASE") or "").strip()
+    if not base:
+        base = _project_config(main_root or root, "FAC_BASE")
+    if base:
+        return ["origin/" + base]
+    return ["origin/main", "origin/beta"]
+
+
+def _read_local_entries(path):
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return manifest_entries(f.read())
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
+def read_manifest_text(root, rev="", explicit="", repo=""):
     if explicit:
         with open(explicit, "r", encoding="utf-8") as f:
             return f.read()
@@ -99,22 +199,33 @@ def read_manifest_text(root, rev="", explicit=""):
         with open(path, "r", encoding="utf-8") as f:
             return f.read()
     if rev:
-        p = run_git(["show", "%s:%s" % (rev, MANIFEST_REL)], root, check=False)
-        if p.returncode == 0:
-            return p.stdout.decode("utf-8", "replace")
+        text = _git_show_text(root, repo, "%s:%s" % (rev, MANIFEST_REL))
+        if text is not None:
+            return text
     return ""
 
 
 def read_allow_entries(root, rev="", repo=""):
-    path = os.path.join(root, ALLOW_REL)
-    if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return manifest_entries(f.read())
+    entries = []
+    seen = set()
+    def add(items):
+        for item in items:
+            if item not in seen:
+                seen.add(item)
+                entries.append(item)
+    add(_read_local_entries(os.path.join(root, ALLOW_REL)))
     if rev:
-        p = run_git(["show", "%s:%s" % (rev, ALLOW_REL)], root, repo, check=False)
-        if p.returncode == 0:
-            return manifest_entries(p.stdout.decode("utf-8", "replace"))
-    return []
+        text = _git_show_text(root, repo, "%s:%s" % (rev, ALLOW_REL))
+        if text is not None:
+            add(manifest_entries(text))
+    main_root = _main_checkout_root(root)
+    if main_root and os.path.realpath(main_root) != os.path.realpath(root):
+        add(_read_local_entries(os.path.join(main_root, ALLOW_REL)))
+    for ref in _baseline_refs(root, main_root):
+        text = _git_show_text(root, repo, "%s:%s" % (ref, ALLOW_REL))
+        if text is not None:
+            add(manifest_entries(text))
+    return entries
 
 
 def manifest_entries(text):
@@ -261,6 +372,35 @@ def _is_shell_file(path, text):
     return False
 
 
+def _is_upper_const_name(v):
+    if not UPPER_CONST_RE.match(v):
+        return False
+    for seg in v.split("_"):
+        if len(seg) >= 8 and not re.search(r"[AEIOUY]", seg):
+            return False
+    return True
+
+
+def _is_lower_ident(v):
+    for sep, rx in LOWER_IDENT_RES:
+        if not rx.match(v):
+            continue
+        for seg in v.split(sep):
+            if len(seg) >= 8 and not re.search(r"[aeiouy]", seg):
+                return False
+        return True
+    return False
+
+
+def _is_ua_value(v):
+    m = UA_VALUE_RE.match(v)
+    if not m:
+        return False
+    if m.group(1).lower() not in KNOWN_UA_PRODUCTS:
+        return False
+    return bool(UA_VERSION_RE.match(m.group(2)))
+
+
 def _secret_value(v):
     if not v or len(v) < 8 or any(ch.isspace() for ch in v):
         return False
@@ -268,8 +408,16 @@ def _secret_value(v):
         return False
     if PLACEHOLDER_WORD_RE.search(v):
         return False
+    if HEX_LONG_RE.match(v):
+        return True
+    if _is_ua_value(v):
+        return False
+    if v.startswith("npm_") and _is_lower_ident(v):
+        return False
     if KEY_PREFIX_FULL_RE.match(v):
         return True
+    if _is_upper_const_name(v) or _is_lower_ident(v):
+        return False
     if "<" in v and ">" in v:
         return False
     if v.startswith(("~/", "./", "../")):
@@ -354,6 +502,32 @@ def _rhs_value(line, pos, is_code, is_shell=False):
     return v
 
 
+def _quoted_concat_value(line, pos):
+    rest = line[pos:].lstrip()
+    parts = []
+    while rest and rest[0] in "\"'":
+        q = rest[0]
+        i = 1
+        while i < len(rest) and rest[i] != q:
+            if rest[i] == "\\":
+                return None
+            i += 1
+        if i >= len(rest):
+            return None
+        parts.append(rest[1:i])
+        rest = rest[i + 1:].lstrip()
+        if not rest:
+            break
+        if rest[0] != "+":
+            return None
+        rest = rest[1:].lstrip()
+        if not rest or rest[0] not in "\"'":
+            return None
+    if len(parts) < 2 or rest:
+        return None
+    return "".join(parts)
+
+
 def _url_secret(line):
     if _comment_or_doc(line) or "scheme://" in line:
         return False
@@ -380,6 +554,26 @@ def _private_key_header(line):
     return True
 
 
+def _mask_data_cf_beacon(text):
+    def mask_kv(s):
+        return "".join(ch if ch in "\r\n" else " " for ch in s)
+
+    def repl(m):
+        try:
+            obj = json.loads(m.group(2))
+        except (ValueError, TypeError):
+            return m.group(0)
+        token = obj.get("token") if isinstance(obj, dict) else None
+        if not isinstance(token, str) or not BEACON_TOKEN_RE.match(token):
+            return m.group(0)
+        raw = m.group(0)
+        masked = BEACON_TOKEN_KV_RE.sub(lambda kv: mask_kv(kv.group(0)), m.group(2))
+        start = m.start(2) - m.start(0)
+        end = m.end(2) - m.start(0)
+        return raw[:start] + masked + raw[end:]
+    return DATA_CF_BEACON_RE.sub(repl, text)
+
+
 def _scan_text(path, lineno, line, findings, is_code, is_shell=False):
     if "fac-sanitize-ok" in line:
         return
@@ -388,11 +582,15 @@ def _scan_text(path, lineno, line, findings, is_code, is_shell=False):
     if _url_secret(line):
         findings.append((path, lineno, "URL 里的口令"))
     for m in KEY_PREFIX_ANY_RE.finditer(line):
-        if not PLACEHOLDER_WORD_RE.search(m.group(0)):
-            findings.append((path, lineno, "token/API key"))
-            break
+        tok = m.group(0)
+        if PLACEHOLDER_WORD_RE.search(tok) or _is_lower_ident(tok):
+            continue
+        findings.append((path, lineno, "token/API key"))
+        break
     for m in ASSIGN_KEY_RE.finditer(line):
         v = _rhs_value(line, m.end(), is_code, is_shell)
+        if not v:
+            v = _quoted_concat_value(line, m.end())
         if v and _secret_value(v):
             findings.append((path, lineno, "token/API key 赋值"))
             break
@@ -401,9 +599,10 @@ def _scan_text(path, lineno, line, findings, is_code, is_shell=False):
 def _scan_bytes(path, data, findings):
     if b"\0" in data[:8192]:
         return
-    text = data.decode("utf-8", "replace")
-    is_code = _is_code_file(path, text)
-    is_shell = _is_shell_file(path, text)
+    raw = data.decode("utf-8", "replace")
+    is_code = _is_code_file(path, raw)
+    is_shell = _is_shell_file(path, raw)
+    text = _mask_data_cf_beacon(raw)
     for i, line in enumerate(text.splitlines(), 1):
         _scan_text(path, i, line, findings, is_code, is_shell)
 
@@ -545,7 +744,7 @@ def report(findings):
 
 
 def make_snapshot(root, rev, repo="", manifest="", msg=""):
-    text = read_manifest_text(root, rev, manifest)
+    text = read_manifest_text(root, rev, manifest, repo)
     entries = manifest_entries(text)
     tree_entries = list_tree(root, rev, repo)
     drop = [path for path, _, _, _ in tree_entries if excluded_path(path, entries)]
@@ -642,6 +841,9 @@ def main(argv):
         return 1
     root = os.path.abspath(o["root"] or os.getcwd())
     if o["cmd"] == "scan":
+        if not os.path.exists(root):
+            print("sanitize scan 失败：--root 指向的路径不存在：%s" % root, file=sys.stderr)
+            return 2
         findings = []
         try:
             allow_entries = read_allow_entries(root, o["rev"], o["repo"])
@@ -674,7 +876,7 @@ def main(argv):
         return 0
     if o["cmd"] == "check-manifest":
         try:
-            text = read_manifest_text(root, o["rev"], o["manifest"])
+            text = read_manifest_text(root, o["rev"], o["manifest"], o["repo"])
             entries = manifest_entries(text)
             rev = o["rev"]
             if not rev:
