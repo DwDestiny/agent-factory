@@ -488,7 +488,7 @@ ok "完整测试 F7：fac gates 统计完整测试闸的拦下与绕过，FAC_NO
 # 19. 返工回归 F8：SKILL.md 恢复既有触发词和谁做什么核心规矩，主桶/SKILL.md/trial 字节不超限
 SKF="$H/SKILL.md"; sk="$(cat "$SKF")"
 has "$sk" '开工厂' && has "$sk" '用工厂推进' && has "$sk" '画业务图' && has "$sk" '值不值得做' && has "$sk" '完整测试' && has "$sk" '同家验收' && has "$sk" '额度用完等不降级' && has "$sk" '合并前要用户原话' && has "$sk" '一个项目一个'; ft_a=$?
-tot18="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$SKF" | wc -c | tr -d ' ')"
+tot18="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$SKF" | wc -c | tr -d ' ')"
 tr18="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/templates/brief-trial.md | wc -c)"
 [ "$tot18" -le 38000 ] && [ "$(wc -c < "$SKF")" -le 9000 ] && [ "$tr18" -le 3200 ]; ft_b=$?
 [ "$ft_a" = 0 ] && [ "$ft_b" = 0 ]; r=$?

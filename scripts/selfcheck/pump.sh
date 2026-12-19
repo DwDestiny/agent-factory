@@ -1085,7 +1085,7 @@ has "$rw_out" PWRWOK; b=$?
 [ "$b" = 0 ] || { echo "--48b write_rework--"; printf '%s\n' "$rw_out" | tail -10; }
 ok "write_rework 保留原任务书 地盘：/预估： 行（紧跟工作树：之后），原任务书没写就不补 $b" "$b"
 
-# 48c. maybe_queue_quality_sweep 生成非空 prod-evidence.txt，写明未配置 .factory/evidence.sh，不再留 0 字节空文件
+# 48c. maybe_queue_quality_sweep 生成非空 prod-evidence.txt，写明未配置 .factory/evidence.sh，不再留 0 字节空文件（exists .factory/evidence.sh 两态回归由 eff_cache.sh 覆盖）
 pe_out="$(python3 - "$H" "$T" <<'PYPE' 2>&1
 import os, sys, tempfile
 H, T = sys.argv[1], sys.argv[2]
@@ -1116,6 +1116,6 @@ hit=""; [ -n "$pw" ] && hit="$(git -C "$H" grep -nIF -f <(printf '%s\n' "$pw") -
 [ -z "$hit" ] || echo "$hit" | sed 's/^/    /'; [ -z "$hit" ]; ok "仓库里没有本机登记的机器名、地址、会话号" $?
 
 # README 不写自检项数：每加一条用例就得改两份 README，各分支一起改必冲突（巡园台账新9）。项数只在自检输出里
-! grep -qE '[0-9]+ 项全过|All [0-9]+ checks' "$H/README.md" "$H/README.en.md"; ok "README 不写自检项数，项数只看自检输出" $?
+! grep -qE '[0-9]+ 项全过|All [0-9]+ checks' "$H"/README*.md; ok "README 不写自检项数，项数只看自检输出" $?
 shims1="$(command -v npm);$(command -v curl);$(command -v ssh)"
 [ "$shims0" = "$T/bin/npm;$T/bin/curl;$T/bin/ssh" ] && [ "$shims1" = "$shims0" ]; ok "自检全程 PATH 上的 npm/curl/ssh 都是替身" $?

@@ -9,7 +9,7 @@ Please follow our [Code of Conduct](CODE_OF_CONDUCT.md). For security issues, do
 - Keep contributions general-purpose. Rules, templates, and scripts in this repository must work for any user's machine and project; do not add project-specific names, machine names, credentials, or local paths. The bar for what belongs here is in [references/learn.md](references/learn.md).
 - Keep machine-specific configuration and secrets out of Git. Personal settings belong under `~/.config/factory/`.
 - Prefer small, focused changes. Reuse existing components and scripts before adding new abstractions.
-- Update documentation together with behavior changes. When a document exists in both Chinese and English (currently [README.md](README.md) and [README.en.md](README.en.md)), keep both in sync.
+- Update documentation together with behavior changes. When a document exists in both Chinese and English (currently [README.md](README.md) and [README.zh-CN.md](README.zh-CN.md)), keep both in sync.
 
 ## Development workflow
 
@@ -51,4 +51,4 @@ Workers are small executable launcher scripts. The authoritative contract, sandb
 
 ## Contributor wall
 
-When your pull request is merged, we add you to the contributor wall in both [README.md](README.md) and [README.en.md](README.en.md), and thank you by name in the changelog. Each entry includes your avatar, name, what you contributed, and the pull request number. Mention in your pull request if you prefer a different display name or avatar link.
+When your pull request is merged, we add you to the contributor wall in both [README.md](README.md) and [README.zh-CN.md](README.zh-CN.md), and thank you by name in the changelog. Each entry includes your avatar, name, what you contributed, and the pull request number. Mention in your pull request if you prefer a different display name or avatar link.

@@ -70,26 +70,36 @@ def scan_growth(root, files, have, rd, public):
         return out
     def add(cid, where, msg):
         if waived('开源转化', where): return
+        msg = msg + '（对照 references/visibility-checklist.md）'
         hint('开源转化', where, msg)
         out['checks'].append({'id': cid, 'where': where, 'message': msg})
     rd_lines = text(rd).splitlines() if rd else []
-    head30 = '\n'.join(rd_lines[:30])
     if rd:
-        low = head30.lower()
-        cmds = ('npx ', 'npm i', 'npm install', 'pnpm add', 'pip install', 'uv tool',
-                'brew install', 'cargo install', 'curl ', 'fac demo')
-        has_cmd = any(c in low for c in cmds)
-        if not has_cmd:  # 前 30 行里的代码块有命令也算
-            fence = None
-            for line in rd_lines[:30]:
-                s = line.strip()
-                m = re.match(r'^(```|~~~)', s)
+        def fenced_flags(ls):
+            flags = []; fence = None
+            for line in ls:
+                st = line.strip()
+                m = re.match(r'^(`{3,}|~{3,})', st)
                 if m:
-                    if fence is None: fence = m.group(1)
-                    elif m.group(1) == fence: fence = None
+                    tok = m.group(1)
+                    if fence is None: fence = tok[0]
+                    elif tok[0] == fence: fence = None
+                    flags.append(False)
                     continue
-                if fence and s and not s.startswith(('#', '//')):
-                    has_cmd = True; break
+                flags.append(fence is not None)
+            return flags
+        def is_cli_cmd(s, fenced=False):
+            # 只认真正的命令行：$ 提示符、装包/运行子命令，或围栏代码块里 bash/sh 接脚本/管道命令；普通英文散文不算
+            s = s.strip()
+            if s.startswith('$ '): return True
+            if not s or s.startswith(('#', '//')): return False
+            if re.match(r'^(?:npx\s+\S|npm\s+(?:i|install|exec)\b|pnpm\s+(?:add|i|install|dlx)\b|yarn\s+(?:add|dlx)\b|pip3?\s+install\b|uv\s+(?:tool|pip|run)\b|brew\s+install\b|cargo\s+install\b|go\s+install\b|curl\s+\S|wget\s+\S|git\s+clone\b|docker\s+(?:run|compose|pull)\b|fac\s+(?:demo|init|update|start|board|health)\b)', s, re.I):
+                return True
+            if fenced and (re.match(r'^(?:bash|sh)\s+(?:(?:-\S+\s+)*\S*\.sh\b|(?:-\S+\s+)*\S*/\S*|<\(|-c\b)', s) or re.search(r'\|\s*(?:bash|sh)(?:\s|$)', s)):
+                return True
+            return False
+        head_lines = rd_lines[:30]
+        has_cmd = any(is_cli_cmd(line, fl) for line, fl in zip(head_lines, fenced_flags(head_lines)))
         if not has_cmd:
             add('install_command', rd, 'README 前 30 行缺少可一键复制的安装或试玩命令')
         rd_text = text(rd)
@@ -107,15 +117,13 @@ def scan_growth(root, files, have, rd, public):
             if path and not path.isascii(): bad_media.append(path)
         if bad_media:
             add('ascii_media', rd, 'README 本地媒体路径含非 ASCII 字符，建议改为纯 ASCII')
-        if any(f.lower() == 'readme.en.md' for f in files):
+        companions = {f.rsplit('/', 1)[-1].lower() for f in files
+                      if f.rsplit('/', 1)[-1].lower() in ('readme.en.md', 'readme.zh-cn.md')}
+        if companions:
             head10 = '\n'.join(rd_lines[:10])
             links = [a or b for a, b in re.findall(r'!?\[[^\]\n]*\]\(\s*<?([^)\s>]+)|href\s*=\s*["\']([^"\']+)["\']', head10, re.I)]
-            has_switch = any('readme.en' in u.lower() for u in links)
-            prose = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`', '', head30)
-            prose = re.sub(r'https?://\S+|<[^>]+>|!?\[([^\]]*)\]\([^)]*\)', r'\1', prose)
-            cjk = len(re.findall(r'[\u4e00-\u9fff]', prose))
-            latin = len(re.findall(r'[A-Za-z]', prose))
-            if not has_switch and cjk >= 8 and cjk > latin:
+            has_switch = any(u.split('#', 1)[0].split('?', 1)[0].rstrip('/').rsplit('/', 1)[-1].lower() in companions for u in links)
+            if not has_switch:
                 add('bilingual_link', rd, '建议在 README 顶部放显眼的双语切换链接')
     missing = []
     low_have = {f.lower() for f in have}
@@ -129,8 +137,8 @@ def scan_growth(root, files, have, rd, public):
         return base in low_have or any(f.rsplit('/', 1)[-1].lower() == base for f in files)
     if not has_doc('CONTRIBUTING.md'): missing.append('CONTRIBUTING.md')
     if not has_doc('SECURITY.md'): missing.append('SECURITY.md')
-    out['missing_community'] = missing
-    if missing:
+    if missing and not waived('开源转化', '.github'):
+        out['missing_community'] = missing
         add('community_templates', '.github', '缺少开源社区信任文件：' + '、'.join(missing))
     return out
 

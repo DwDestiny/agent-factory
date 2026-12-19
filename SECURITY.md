@@ -37,4 +37,4 @@ Agent Factory is a coding agent workflow, so understand these boundaries before 
 - **Issue reports are redacted before sharing.** `fac issue-report` classifies factory bugs, sanitizes text, and fails closed to a local draft when it cannot verify that a report is safe to share. Automated redaction is a safety net, not a guarantee: review every report (and any screenshots or logs) before posting it publicly.
 - **Local configuration is not published.** Machine registrations, host aliases, provider sessions, and authorization answers stay under `~/.config/factory/` and must never be committed.
 
-See the warning in [README.md](README.md) and [README.en.md](README.en.md) for operational details. To report a vulnerability, use GitHub Security Advisories as described above.
+See the warning in [README.md](README.md) and [README.zh-CN.md](README.zh-CN.md) for operational details. To report a vulnerability, use GitHub Security Advisories as described above.

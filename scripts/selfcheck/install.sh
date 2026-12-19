@@ -34,15 +34,58 @@ sed 's/^> [0-9][^ ]* ·/> 1.2.3 ·/' SKILL.md > "$T/s" && mv "$T/s" SKILL.md; se
 rls() { READY_OK=x README_OK=x PATH="$T/rbin:$PATH" bash scripts/release > "$T/o" 2>&1; }
 git checkout -q -b beta; git commit -q --allow-empty -m 新功能; git push -q origin beta; rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 没转正; ok "没转正的功能不会跟着修 bug 发出去" $?
 git checkout -q -b hotfix origin/main; git commit -q --allow-empty -m 修; git push -q origin hotfix; rls && [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ]; ok "修 bug 不等测试期，直接发正式版" $?
-printf '#!/bin/sh\ncase "$1 $2" in "run "*) echo '"'"'[{"conclusion":"success"}]'"'"';; "repo view") echo me;; "pr list") [ -n "$GH_PRFAIL" ] && exit 1; echo stranger; echo me;; esac\nexit 0\n' > "$T/rbin/gh"
-sed 's/^> [0-9][^ ]* ·/> 1.2.4 ·/' SKILL.md > "$T/s" && mv "$T/s" SKILL.md; sed 's/"version": "[^"]*"/"version": "1.2.4"/' package.json > "$T/s" && mv "$T/s" package.json; printf '# x\n\n## 1.2.4\n修\n' > CHANGELOG.md; git commit -qam b; git push -q origin hotfix
+cat > "$T/rbin/gh" <<'GHFAKE'
+#!/bin/sh
+case "$1 $2" in
+  "run "*) echo '[{"conclusion":"success"}]' ;;
+  "repo view") echo me ;;
+  "pr list") [ -n "$GH_PRFAIL" ] && exit 1; echo stranger; echo me ;;
+  "release create")
+    shift 2
+    while [ $# -gt 0 ]; do
+      if [ "$1" = --notes ] && [ -n "${GH_NOTES_OUT:-}" ]; then printf '%s\n' "$2" > "$GH_NOTES_OUT"; fi
+      shift
+    done ;;
+esac
+exit 0
+GHFAKE
+chmod +x "$T/rbin/gh"
+sed 's/^> [0-9][^ ]* ·/> 1.2.4 ·/' SKILL.md > "$T/s" && mv "$T/s" SKILL.md; sed 's/"version": "[^"]*"/"version": "1.2.4"/' package.json > "$T/s" && mv "$T/s" package.json; printf '# x\n\n## 1.2.4\n双语变更正文 1.2.4\n' > CHANGELOG.md; git commit -qam b; git push -q origin hotfix
 rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 贡献者墙; a=$?; GH_PRFAIL=1 rls; [ $? -ne 0 ] && has "$(cat "$T/o")" 查不到; b=$?
-for f in README.md README.en.md; do echo '<a href="https://github.com/stranger">' >> $f; done; git commit -qam c; git push -q origin hotfix
-mkdir -p _tmp/factory; rlr() { README_OK=x PATH="$T/rbin:$PATH" bash scripts/release > "$T/o" 2>&1; }
+echo '<a href="https://github.com/stranger">' >> README.md; git commit -qam c1; git push -q origin hotfix
+rls; m1=$?; has "$(cat "$T/o")" 'README.zh-CN.md 的贡献者墙上还没有他'; m2=$?
+[ "$m1" -ne 0 ] && [ "$m2" = 0 ]; m=$?
+[ "$m" = 0 ] || { echo "--贡献者墙中间态 $m1/$m2--"; cat "$T/o"; }
+ok "贡献者墙只补 README.md 仍拦 README.zh-CN.md，补上后放行" $m
+echo '<a href="https://github.com/stranger">' >> README.zh-CN.md; git commit -qam c; git push -q origin hotfix
+mkdir -p _tmp/factory; relnotes="$T/relnotes.txt"; rlr() { README_OK=x GH_NOTES_OUT="$relnotes" PATH="$T/rbin:$PATH" bash scripts/release > "$T/o" 2>&1; }
 printf 'x\t%s\trel\t测试版\n' "$(git rev-parse HEAD)" > _tmp/factory/ready.tsv; rlr; [ $? -ne 0 ] && has "$(cat "$T/o")" 还没放行; d=$?; printf 'x\t%s\trel\n' "$(git rev-parse HEAD)" >> _tmp/factory/ready.tsv
 rlr; c=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "合了别人的 PR、没上贡献者墙不让发；gh 查不了也不让发；上了墙就能发" $?
 [ $d = 0 ] && [ $c = 0 ]; ok "按测试版放行的提交不能当正式版发，重新放行以后才能" $?
+# 发版说明：双语模板（标题 + Quick Try 命令 + 对应版本 README/README.zh-CN/CHANGELOG 链接 + CHANGELOG 正文）
+rn="$(cat "$relnotes" 2>/dev/null)"
+has "$rn" '## Highlights · 本版亮点 (v1.2.4)' && has "$rn" '### Quick Try · 30 秒本地试玩 & 升级' \
+  && has "$rn" 'npx agent-factory --demo' && has "$rn" 'npx skills add DwDestiny/agent-factory -g' && has "$rn" 'fac update' \
+  && has "$rn" 'README.zh-CN.md' && has "$rn" 'CHANGELOG.md' && has "$rn" '双语变更正文 1.2.4'; rn_r=$?
+[ "$rn_r" = 0 ] || { echo "--Release Notes--"; printf '%s\n' "$rn"; }
+ok "发版 Release Notes 为双语模板：Highlights · 本版亮点、Quick Try 命令、对应版本 README/README.zh-CN/CHANGELOG 链接与 CHANGELOG 正文都在" $rn_r
+# README 同步校验针对 README.md + README.zh-CN.md：改了功能只动一个不放行，两个都更新才放行
+rlsn() { GH_NOTES_OUT="$relnotes" READY_OK=x PATH="$T/rbin:$PATH" bash scripts/release "$@" > "$T/o" 2>&1; }
+echo 'export const feature = 1;' > feature.js
+sed 's/^> [0-9][^ ]* ·/> 1.2.5 ·/' SKILL.md > "$T/s" && mv "$T/s" SKILL.md
+sed 's/"version": "[^"]*"/"version": "1.2.5"/' package.json > "$T/s" && mv "$T/s" package.json
+printf '# x\n\n## 1.2.5\n双语同步校验正文\n' > CHANGELOG.md
+git add -A; git commit -qm 1.2.5; git push -q origin hotfix
+rlsn; e1=$?; has "$(cat "$T/o")" 'README.md 没更新'; e2=$?
+echo '<a href="https://github.com/stranger">' >> README.md; git commit -qam r1; git push -q origin hotfix
+rlsn; e3=$?; has "$(cat "$T/o")" 'README.zh-CN.md 没更新'; e4=$?
+echo '<a href="https://github.com/stranger">' >> README.zh-CN.md; git commit -qam r2; git push -q origin hotfix
+rlsn --now 自检双语同步; e5=$?
+has "$(cat "$relnotes" 2>/dev/null)" '没走测试期：自检双语同步'; e6=$?
+[ "$e1" -ne 0 ] && [ "$e2" = 0 ] && [ "$e3" -ne 0 ] && [ "$e4" = 0 ] && [ "$e5" = 0 ] && [ "$e6" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--README 同步 $e1/$e2/$e3/$e4/$e5/$e6--"; cat "$T/o"; }
+ok "README 同步校验针对 README.md + README.zh-CN.md：缺 README.md 不放行，补上后缺 README.zh-CN.md 仍不放行，两个都更新才放行；--now 理由原样进发版说明" $r
 grep -q 'python3 scripts/ci-ok.py verdict' "$H/scripts/release" && grep -q -- '--json conclusion |' "$H/scripts/release"; jw=$?; jr=""
 for c in '"success"' '"","success"' '"cancelled","success"' '"failure","success"' '"success","timed_out"' '"cancelled"' '""' ''; do o="$(printf '%s' "$c" | sed 's/"[a-z_]*"/{"conclusion":&}/g')"; [ "$(echo "[$o]" | python3 "$H/scripts/ci-ok.py" verdict)" = success ] && jr="${jr}1" || jr="${jr}0"; done
 [ "$jw" = 0 ] && [ "$jr" = 11100000 ]; ok "同一提交的 CI 绿过一次就认，取消的、没跑完的不碍事；有一趟红的、超时的不认，一趟都没绿的不认（${jr}）" $?

@@ -195,7 +195,7 @@ ok "round_result 对缺结论行/结论行写歪/结论行后还有正文的审�
 rm -rf "$FMT"
 
 # 7. 主桶文字总量 ≤ 38000 字节（和 text.sh 同一算法）
-total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
+total="$(find "$H/references" "$H/assets/templates" -name '*.md' | grep -vE '/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$' | xargs cat "$H/SKILL.md" | wc -c | tr -d ' ')"
 [ "$total" -le 38000 ]; ok "主桶文字总量 $total 字节，不超过 38000" $?
 # 7b. text.sh 的主桶阈值断言与这里同为 38000（负向核对：任一处改回旧值，这条红）
 tl="$(grep -E '^\[ "\$total" -le [0-9]+ \]' "$H/scripts/selfcheck/text.sh" | head -1 | grep -oE '[0-9]+' | head -1)"

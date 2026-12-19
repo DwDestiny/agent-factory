@@ -373,3 +373,156 @@ FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG2" > "$T/g4.txt" 2>&1; g4r=
 [ "$g4b" = 0 ] && [ "$g4r" = 0 ] && [ "$g4t" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--开源转化豁免 $g4b/$g4r/$g4t--"; cat "$T/g4.before"; cat "$T/g4.txt"; }
 ok "开源转化：.factory/repo-ok 写 开源转化 README.md / .github 后对应建议消失" $r
+# 公开仓转化体检补齐：ascii_media / bilingual_link / 围栏纯散文 / .factory/repo-ok 豁免 .github 后 JSON missing_community
+GA="$T/growthascii"; mk_growth_repo "$GA"
+mkdir -p "$GA/assets"
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>\n' > "$GA/assets/demo.svg"
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>\n' > "$GA/assets/演示.svg"
+python3 - "$GA/README.md" <<'PYGA'
+import sys
+p = sys.argv[1]
+old = open(p, encoding='utf-8').read()
+body = old.split('\n', 2)[2]
+open(p, 'w', encoding='utf-8').write('# 小工具\n\n```\nnpx agent-factory --demo\n```\n\n![演示](assets/演示.svg)\n\n' + body)
+PYGA
+(cd "$GA" && git add -A && git commit -qm ascii-bad)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GA" --json > "$T/ga1.json" 2>&1; ga1=$?
+python3 - "$T/ga1.json" <<'PYGA2'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert 'ascii_media' in [c['id'] for c in d['growth']['checks']], d['growth']['checks']
+PYGA2
+ga2=$?
+python3 - "$GA/README.md" <<'PYGA3'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read().replace('assets/演示.svg', 'assets/demo.svg')
+open(p, 'w', encoding='utf-8').write(s)
+PYGA3
+(cd "$GA" && git add -A && git commit -qm ascii-ok)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GA" --json > "$T/ga2.json" 2>&1; ga3=$?
+python3 - "$T/ga2.json" <<'PYGA4'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert 'ascii_media' not in [c['id'] for c in d['growth']['checks']], d['growth']['checks']
+PYGA4
+ga4=$?
+[ "$ga1" = 0 ] && [ "$ga2" = 0 ] && [ "$ga3" = 0 ] && [ "$ga4" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--ascii_media $ga1/$ga2/$ga3/$ga4--"; cat "$T/ga1.json" "$T/ga2.json" 2>/dev/null | tail -30; }
+ok "开源转化 ascii_media：README 本地媒体路径含中文命中，改成纯 ASCII 后清零" $r
+GB="$T/growthbil"; mk_growth_repo "$GB"
+printf '# 中文说明\n\n这是中文伴生说明，内容足够长，仅用于双语切换检查。\n' > "$GB/README.zh-CN.md"
+(cd "$GB" && git add -A && git commit -qm zh)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GB" --json > "$T/gb1.json" 2>&1; gb1=$?
+python3 - "$T/gb1.json" <<'PYGB2'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert 'bilingual_link' in [c['id'] for c in d['growth']['checks']], d['growth']['checks']
+PYGB2
+gb2=$?
+python3 - "$GB/README.md" <<'PYGB3'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+open(p, 'w', encoding='utf-8').write('[English](README.md) | [简体中文](README.zh-CN.md)\n\n' + s)
+PYGB3
+(cd "$GB" && git add -A && git commit -qm bil-ok)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GB" --json > "$T/gb2.json" 2>&1; gb3=$?
+python3 - "$T/gb2.json" <<'PYGB4'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert 'bilingual_link' not in [c['id'] for c in d['growth']['checks']], d['growth']['checks']
+PYGB4
+gb4=$?
+[ "$gb1" = 0 ] && [ "$gb2" = 0 ] && [ "$gb3" = 0 ] && [ "$gb4" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--bilingual_link $gb1/$gb2/$gb3/$gb4--"; cat "$T/gb1.json" "$T/gb2.json" 2>/dev/null | tail -30; }
+ok "开源转化 bilingual_link：有 README.zh-CN.md 但 README.md 顶部 10 行缺切换链接时命中，补上后清零" $r
+GF="$T/growthfence"; mk_growth_repo "$GF"
+python3 - "$GF/README.md" <<'PYGF'
+import sys
+p = sys.argv[1]
+old = open(p, encoding='utf-8').read()
+body = old.split('\n', 2)[2]
+open(p, 'w', encoding='utf-8').write('# 小工具\n\n```\n这里只是一段说明文字，不是可复制的安装命令。\nPlain prose inside a fence is not a command.\n```\n\n' + body)
+PYGF
+(cd "$GF" && git add -A && git commit -qm prose)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GF" --json > "$T/gf1.json" 2>&1; gf1=$?
+python3 - "$T/gf1.json" <<'PYGF2'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert 'install_command' in [c['id'] for c in d['growth']['checks']], d['growth']['checks']
+PYGF2
+gf2=$?
+python3 - "$GF/README.md" <<'PYGF3'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read().replace('这里只是一段说明文字，不是可复制的安装命令。', 'npx agent-factory --demo')
+open(p, 'w', encoding='utf-8').write(s)
+PYGF3
+(cd "$GF" && git add -A && git commit -qm cmd)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GF" --json > "$T/gf2.json" 2>&1; gf3=$?
+python3 - "$T/gf2.json" <<'PYGF4'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert 'install_command' not in [c['id'] for c in d['growth']['checks']], d['growth']['checks']
+PYGF4
+gf4=$?
+[ "$gf1" = 0 ] && [ "$gf2" = 0 ] && [ "$gf3" = 0 ] && [ "$gf4" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--fence prose $gf1/$gf2/$gf3/$gf4--"; cat "$T/gf1.json" "$T/gf2.json" 2>/dev/null | tail -30; }
+ok "开源转化：前 30 行围栏里的纯散文不算安装命令（仍报缺命令），换成真正 npx 命令后清零" $r
+# 前 30 行只有英文散文不算安装命令：Docker is optional / Bash 4+ required 必须报缺命令，补真命令后清零
+GP="$T/growthprose"; mk_growth_repo "$GP"
+python3 - "$GP/README.md" <<'PYGP'
+import sys
+p = sys.argv[1]
+old = open(p, encoding='utf-8').read()
+body = old.split('\n', 2)[2]
+open(p, 'w', encoding='utf-8').write(
+    '# 小工具\n\nDocker is optional\nBash 4+ required\n\n```bash\nDocker is optional\nBash 4+ required\n```\n\n' + body)
+PYGP
+(cd "$GP" && git add -A && git commit -qm prose)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GP" --json > "$T/gp1.json" 2>&1; gp1=$?
+python3 - "$T/gp1.json" <<'PYGP2'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert 'install_command' in [c['id'] for c in d['growth']['checks']], d['growth']['checks']
+PYGP2
+gp2=$?
+python3 - "$GP/README.md" <<'PYGP3'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read().replace('Bash 4+ required\n```', 'Bash 4+ required\n$ npx agent-factory --demo\n```', 1)
+open(p, 'w', encoding='utf-8').write(s)
+PYGP3
+(cd "$GP" && git add -A && git commit -qm cmd)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GP" --json > "$T/gp2.json" 2>&1; gp3=$?
+python3 - "$T/gp2.json" <<'PYGP4'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert 'install_command' not in [c['id'] for c in d['growth']['checks']], d['growth']['checks']
+PYGP4
+gp4=$?
+[ "$gp1" = 0 ] && [ "$gp2" = 0 ] && [ "$gp3" = 0 ] && [ "$gp4" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--prose command $gp1/$gp2/$gp3/$gp4--"; cat "$T/gp1.json" "$T/gp2.json" 2>/dev/null | tail -30; }
+ok "开源转化：前 30 行 Docker is optional / Bash 4+ required 等英文散文不算安装命令（仍报缺命令），补真命令后清零" $r
+GO="$T/growthokjson"; mk_growth_repo "$GO"
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GO" --json > "$T/go1.json" 2>&1; go1=$?
+python3 - "$T/go1.json" <<'PYGO1'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert d['growth']['missing_community'], d['growth']
+PYGO1
+go2=$?
+mkdir -p "$GO/.factory"; printf '开源转化 README.md 已知豁免\n开源转化 .github 暂不配置\n' > "$GO/.factory/repo-ok"
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GO" --json > "$T/go2.json" 2>&1; go3=$?
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GO" > "$T/go2.txt" 2>&1; go4=$?
+python3 - "$T/go2.json" <<'PYGO2'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert d['growth']['missing_community'] == [], d['growth']
+PYGO2
+go5=$?
+! has "$(cat "$T/go2.txt")" '[开源转化]'; go6=$?
+[ "$go1" = 0 ] && [ "$go2" = 0 ] && [ "$go3" = 0 ] && [ "$go4" = 0 ] && [ "$go5" = 0 ] && [ "$go6" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--repo-ok missing_community $go1/$go2/$go3/$go4/$go5/$go6--"; cat "$T/go1.json" "$T/go2.json" "$T/go2.txt" 2>/dev/null | tail -40; }
+ok "开源转化：.factory/repo-ok 豁免 .github 后 --json growth.missing_community 清空为 []，文本输出同步无 [开源转化]" $r

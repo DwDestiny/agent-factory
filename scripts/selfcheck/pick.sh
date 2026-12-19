@@ -174,7 +174,7 @@ ok "FAC_DRIVER_POLL 缺省 15 秒，自检夹具明写 0.1 秒" $?
 
 # 7. 模板和说明默认不写引擎行（点名才写，带理由）
 #    （负向核对：brief-author 模板加回“引擎：”，红）
-! grep -q '引擎：' "$H/assets/templates/brief-author.md" && ! grep -q '引擎：' "$H/assets/templates/brief-acceptance.md" && grep -q '引擎默认不写' "$H/README.md" && grep -q 'leave engine out by default' "$H/README.en.md"
+! grep -q '引擎：' "$H/assets/templates/brief-author.md" && ! grep -q '引擎：' "$H/assets/templates/brief-acceptance.md" && grep -q '引擎默认不写' "$H/README.zh-CN.md" && grep -q 'leave engine out by default' "$H/README.md"
 ok "模板和说明默认不写引擎行（点名才写，带理由）" $?
 
 # 8. 收费方式：启动脚本开头“# 收费：免费|订阅|按量”，没标当订阅，本机配置 FAC_COST_<家> 盖过；
@@ -220,13 +220,13 @@ chmod +x "$EN/plainx"
 c5="$(python3 "$H/scripts/quota.py" cost --engine plainx 2>/dev/null)"   # 没标收费行：当订阅
 miss8=""; for eng8 in agy claude codex devin dsh pi zcode opencode; do grep -q '^# 收费：' "$H/scripts/engines/$eng8" || miss8="$miss8 $eng8"; done
 doc8=""
-for f in README.md README.en.md scripts/engines/README.md; do
+for f in README.md README.zh-CN.md scripts/engines/README.md; do
   for kw in 'opencode.ai/install' 'opencode/deepseek-v4.1-flash-free' 'OpenCode does not store any of your data'; do
     has "$(cat "$H/$f")" "$kw" || doc8="$doc8 $f:$kw"
   done
 done
-has "$(cat "$H/README.md")" '不用登录' && has "$(cat "$H/README.md")" '至少装两个不同模型的免费工人' && has "$(cat "$H/README.md")" '突然下架' \
-  && has "$(cat "$H/README.en.md")" 'no sign-in' && has "$(cat "$H/README.en.md")" 'at least two free workers on different models' && has "$(cat "$H/README.en.md")" 'disappear without notice' \
+has "$(cat "$H/README.zh-CN.md")" '不用登录' && has "$(cat "$H/README.zh-CN.md")" '至少装两个不同模型的免费工人' && has "$(cat "$H/README.zh-CN.md")" '突然下架' \
+  && has "$(cat "$H/README.md")" 'no sign-in' && has "$(cat "$H/README.md")" 'at least two free workers on different models' && has "$(cat "$H/README.md")" 'disappear without notice' \
   && has "$(cat "$H/references/dispatch.md")" '建议装 OpenCode' || doc8="${doc8} 词"
 [ "$c5" = 订阅 ] && [ -z "$miss8" ] && [ -z "$doc8" ]; x8=$?
 [ "$a$b$c$d$e$h$i$k$l$m$e9" = 00000000000 ] && [ "$j" = 3 ] && [ "$c4" = 按量 ] && [ "$x8" = 0 ]; r8=$?
