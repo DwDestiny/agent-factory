@@ -1926,7 +1926,7 @@ def relay_grant():
 # MACHINE_KEYS 是机器级的：指向本机路径、授权、账号、模型、场所、工人启动的，闸的绕过理由（只认命令行带来的），和 fac 给子进程传的运行态——
 # 项目写了不算、提示一行，放到 ~/.config/factory/config 或命令行上给。新加的键两处都要归：没归的按机器级算。
 # FAC_NO_ACCEPT、FAC_ACCEPT 还留在表里只是为了认出旧配置：验收闸这两个口子已经关了，写了不起作用，fac 会明说
-PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI_PREFIX", "FAC_AUTO_CI", "FAC_AUTO_REWORK", "FAC_CI_RERUN", "FAC_CI_MIN", "FAC_BATCH_BISECT", "FAC_BATCH_FLOOR",
+PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI_PREFIX", "FAC_AUTO_CI", "FAC_AUTO_REWORK", "FAC_CI_RERUN", "FAC_CI_MIN", "FAC_BATCH_BISECT", "FAC_BATCH_FLOOR", "FAC_BATCH_FLAKE_RERUN", "FAC_BATCH_FLAKE_MAX",
                 "FAC_INCR_CI", "FAC_INCR_ACCEPT", "FAC_INCR_CI_MAX", "FAC_INCR_TIMEOUT_S", "FAC_ACCEPT_MIN_TMO", "FAC_TEST_ACCOUNT",
                 "FAC_BATCH_REMIND_S", "FAC_SESSION_REUSE", "FAC_LEAD_STALE_S",
                 "FAC_SPLIT_GATE", "FAC_SPLIT_MAX_LINES", "FAC_SPLIT_MAX_SCOPES",
