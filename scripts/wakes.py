@@ -643,6 +643,9 @@ def judge_event(ev, cur, ps=None, now=None):
         if reason == "工厂已升级":
             m = re.search(r"(?:->|→)\s*([0-9][0-9A-Za-z.\-]*)", action)
             target = m.group(1) if m else ""
+            if not target:
+                vers = re.findall(r"\d+\.\d+(?:\.\d+)?(?:-beta\.\d+)?", action)
+                target = vers[-1] if vers else ""
             try:
                 import adopt
             except Exception:
