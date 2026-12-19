@@ -290,3 +290,86 @@ assert hot['src/dont.js']['lines'] == 900 and hot['src/dont.js']['level'] == 'wa
 PYF6
 chk=$?; [ "$chk" = 0 ] || cat "$T/dont.json" | tail -20
 ok "热点统计：JS 顶部 // don't edit（含引号/块注释符）不吞后续代码，900 行仍准确报 warn 热点" $chk
+# 公开仓转化体检：缺项命中、补齐清零、内部仓零噪音、.factory/repo-ok 豁免
+mk_growth_repo() {  # 最小公开仓：README 过 200 字但前 30 行无安装命令、无图片，无社区模板
+  local d="$1"; mkdir -p "$d"
+  printf '_tmp/\n' > "$d/.gitignore"
+  echo MIT > "$d/LICENSE"
+  python3 - "$d/README.md" <<'PYGROWTH'
+import sys
+open(sys.argv[1], 'w', encoding='utf-8').write(
+    '# 小工具\n\n' + '这是一个用于公开仓库转化体检的最小示例仓库，说明文字足够长，' * 8 + '\n')
+PYGROWTH
+  (cd "$d" && git init -q && git add -A && git commit -qm init)
+}
+PG1="$T/growthp"; mk_growth_repo "$PG1"
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG1" > "$T/g1.txt" 2>&1; g1r=$?
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG1" --json > "$T/g1.json" 2>&1; g1j=$?
+python3 - "$T/g1.json" <<'PYG1'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+g = d['growth']
+assert g['enabled'] is True, g
+assert g['missing_community'], g
+text = '\n'.join(x.get('message', '') for x in g['checks'])
+assert '前 30 行' in text and '演示图' in text and '社区信任' in text, text
+assert 'findings' in d and 'arch' in d
+PYG1
+g1c=$?
+has "$(cat "$T/g1.txt")" '建议 [开源转化]' && has "$(cat "$T/g1.txt")" 'README 前 30 行缺少可一键复制的安装或试玩命令' && has "$(cat "$T/g1.txt")" 'README 缺少可视化演示图或演示视频' && has "$(cat "$T/g1.txt")" '缺少开源社区信任文件' && has "$(cat "$T/g1.txt")" 'ISSUE_TEMPLATE'; g1t=$?
+[ "$g1r" = 0 ] && [ "$g1j" = 0 ] && [ "$g1c" = 0 ] && [ "$g1t" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--开源转化缺项 $g1r/$g1j/$g1c/$g1t--"; cat "$T/g1.txt"; tail -40 "$T/g1.json"; }
+ok "开源转化：公开仓缺安装命令/演示图/社区模板时给建议级提示且退出 0，JSON growth.enabled 为真并列出 missing_community" $r
+# 测试 3 先在同一缺项仓跑内部模式：零噪音、空结构
+FAC_PUBLIC=off python3 "$H/scripts/repo-check.py" "$PG1" > "$T/g3.txt" 2>&1; g3r=$?
+FAC_PUBLIC=off python3 "$H/scripts/repo-check.py" "$PG1" --json > "$T/g3.json" 2>&1; g3j=$?
+python3 - "$T/g3.json" <<'PYG3'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+assert d['growth'] == {'enabled': False, 'checks': [], 'missing_community': []}, d['growth']
+PYG3
+g3c=$?
+! has "$(cat "$T/g3.txt")" '[开源转化]'; g3t=$?
+[ "$g3r" = 0 ] && [ "$g3j" = 0 ] && [ "$g3c" = 0 ] && [ "$g3t" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--开源转化内部仓 $g3r/$g3j/$g3c/$g3t--"; cat "$T/g3.txt"; cat "$T/g3.json"; }
+ok "开源转化：FAC_PUBLIC=off 的内部仓零噪音，文本 0 条 [开源转化]，JSON growth.enabled 为假且为空结构" $r
+# 测试 2：补齐前 30 行 npx 命令、ASCII 图片和社区模板后清零
+mkdir -p "$PG1/assets" "$PG1/.github/ISSUE_TEMPLATE"
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>\n' > "$PG1/assets/demo.svg"
+python3 - "$PG1/README.md" <<'PYGROWTH2'
+import sys
+p = sys.argv[1]
+old = open(p, encoding='utf-8').read()
+body = old.split('\n', 2)[2]
+open(p, 'w', encoding='utf-8').write(
+    '# 小工具\n\n```\nnpx agent-factory --demo\n```\n\n'
+    '<img src="assets/demo.svg" alt="演示">\n\n' + body)
+PYGROWTH2
+printf 'name: Bug\n' > "$PG1/.github/ISSUE_TEMPLATE/bug.yml"
+printf '## 改动\n' > "$PG1/.github/PULL_REQUEST_TEMPLATE.md"
+printf '# 贡献\n' > "$PG1/CONTRIBUTING.md"
+printf '# 安全\n' > "$PG1/SECURITY.md"
+(cd "$PG1" && git add -A && git commit -qm fix)
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG1" > "$T/g2.txt" 2>&1; g2r=$?
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG1" --json > "$T/g2.json" 2>&1; g2j=$?
+python3 - "$T/g2.json" <<'PYGROWTH2CHK'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+g = d['growth']
+assert g['enabled'] is True and g['checks'] == [] and g['missing_community'] == [], g
+PYGROWTH2CHK
+g2c=$?
+! has "$(cat "$T/g2.txt")" '[开源转化]'; g2t=$?
+[ "$g2r" = 0 ] && [ "$g2j" = 0 ] && [ "$g2c" = 0 ] && [ "$g2t" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--开源转化补齐 $g2r/$g2j/$g2c/$g2t--"; cat "$T/g2.txt"; tail -40 "$T/g2.json"; }
+ok "开源转化：补上前 30 行 npx 命令、ASCII 演示图与社区模板后，[开源转化] 提示清零且退出 0" $r
+# 测试 4：.factory/repo-ok 豁免 README.md 与 .github
+PG2="$T/growthok"; mk_growth_repo "$PG2"
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG2" > "$T/g4.before" 2>&1
+has "$(cat "$T/g4.before")" '建议 [开源转化] README.md' && has "$(cat "$T/g4.before")" '建议 [开源转化] .github'; g4b=$?
+mkdir -p "$PG2/.factory"; printf '开源转化 README.md 已知豁免\n开源转化 .github 暂不配置\n' > "$PG2/.factory/repo-ok"
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG2" > "$T/g4.txt" 2>&1; g4r=$?
+! has "$(cat "$T/g4.txt")" '[开源转化]'; g4t=$?
+[ "$g4b" = 0 ] && [ "$g4r" = 0 ] && [ "$g4t" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--开源转化豁免 $g4b/$g4r/$g4t--"; cat "$T/g4.before"; cat "$T/g4.txt"; }
+ok "开源转化：.factory/repo-ok 写 开源转化 README.md / .github 后对应建议消失" $r

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Input: 仓库目录（默认当前）；可选 --arch（详细架构耦合体检）、--json（结构化输出）；可选 .factory/repo-ok（放行：规则名 路径片段 理由）、.factory/private-words（不许公开的词）。
-Output: 每个毛病一行“必须/建议 [规则] ……”；有“必须”就退出 1。--json 输出 findings 与 arch。Pos: fac repo 调用。只读，不联网，不执行项目的脚本。"""
+Output: 每个毛病一行“必须/建议 [规则] ……”；有“必须”就退出 1。--json 输出 findings、arch 与 growth（公开仓转化体检）。Pos: fac repo 调用。只读，不联网，不执行项目的脚本。"""
 import ast, json, os, re, signal, subprocess, sys, urllib.parse
 from collections import Counter
 
@@ -63,6 +63,77 @@ def say(level, rule, where, msg):
     found.append((level, rule, where, msg))
 must, hint = (lambda *a: say('必须', *a)), (lambda *a: say('建议', *a))
 
+def scan_growth(root, files, have, rd, public):
+    """公开仓转化体检：只在公开仓跑，全为建议级，可用 .factory/repo-ok 按路径豁免。"""
+    out = {'enabled': bool(public), 'checks': [], 'missing_community': []}
+    if not public:
+        return out
+    def add(cid, where, msg):
+        if waived('开源转化', where): return
+        hint('开源转化', where, msg)
+        out['checks'].append({'id': cid, 'where': where, 'message': msg})
+    rd_lines = text(rd).splitlines() if rd else []
+    head30 = '\n'.join(rd_lines[:30])
+    if rd:
+        low = head30.lower()
+        cmds = ('npx ', 'npm i', 'npm install', 'pnpm add', 'pip install', 'uv tool',
+                'brew install', 'cargo install', 'curl ', 'fac demo')
+        has_cmd = any(c in low for c in cmds)
+        if not has_cmd:  # 前 30 行里的代码块有命令也算
+            fence = None
+            for line in rd_lines[:30]:
+                s = line.strip()
+                m = re.match(r'^(```|~~~)', s)
+                if m:
+                    if fence is None: fence = m.group(1)
+                    elif m.group(1) == fence: fence = None
+                    continue
+                if fence and s and not s.startswith(('#', '//')):
+                    has_cmd = True; break
+        if not has_cmd:
+            add('install_command', rd, 'README 前 30 行缺少可一键复制的安装或试玩命令')
+        rd_text = text(rd)
+        if not re.search(r'<img\b|<video\b|!\[|\.(?:svg|png|webp|gif|mp4)\b', rd_text, re.I):
+            add('visual_demo', rd, 'README 缺少可视化演示图或演示视频')
+        refs = [m.group(1) for m in re.finditer(r'!\[[^\]\n]*\]\(\s*<?([^)\s>]+)', rd_text)]
+        for m in re.finditer(r'<(?:img|video|source)\b[^>]*?\b(?:src|poster)\s*=\s*["\']([^"\']+)["\']', rd_text, re.I):
+            refs.append(m.group(1))
+        refs += [m.group(0) for m in re.finditer(r'[^\s"\'()<>`]+\.(?:svg|png|webp|gif|mp4)\b', rd_text, re.I)]
+        bad_media = []
+        for u in refs:
+            u = u.strip().strip('<>')
+            if not u or u.startswith(('#', '//')) or re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', u): continue
+            path = u.split('#', 1)[0].split('?', 1)[0]
+            if path and not path.isascii(): bad_media.append(path)
+        if bad_media:
+            add('ascii_media', rd, 'README 本地媒体路径含非 ASCII 字符，建议改为纯 ASCII')
+        if any(f.lower() == 'readme.en.md' for f in files):
+            head10 = '\n'.join(rd_lines[:10])
+            links = [a or b for a, b in re.findall(r'!?\[[^\]\n]*\]\(\s*<?([^)\s>]+)|href\s*=\s*["\']([^"\']+)["\']', head10, re.I)]
+            has_switch = any('readme.en' in u.lower() for u in links)
+            prose = re.sub(r'```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`', '', head30)
+            prose = re.sub(r'https?://\S+|<[^>]+>|!?\[([^\]]*)\]\([^)]*\)', r'\1', prose)
+            cjk = len(re.findall(r'[\u4e00-\u9fff]', prose))
+            latin = len(re.findall(r'[A-Za-z]', prose))
+            if not has_switch and cjk >= 8 and cjk > latin:
+                add('bilingual_link', rd, '建议在 README 顶部放显眼的双语切换链接')
+    missing = []
+    low_have = {f.lower() for f in have}
+    has_issue = any(f.lower().startswith('.github/issue_template/') and
+                    f.rsplit('/', 1)[-1].lower() not in ('config.yml', 'config.yaml') and
+                    not f.rsplit('/', 1)[-1].startswith('.') for f in files)
+    if not has_issue: missing.append('.github/ISSUE_TEMPLATE/')
+    if '.github/pull_request_template.md' not in low_have: missing.append('.github/PULL_REQUEST_TEMPLATE.md')
+    def has_doc(name):
+        base = name.lower()
+        return base in low_have or any(f.rsplit('/', 1)[-1].lower() == base for f in files)
+    if not has_doc('CONTRIBUTING.md'): missing.append('CONTRIBUTING.md')
+    if not has_doc('SECURITY.md'): missing.append('SECURITY.md')
+    out['missing_community'] = missing
+    if missing:
+        add('community_templates', '.github', '缺少开源社区信任文件：' + '、'.join(missing))
+    return out
+
 pk = {}
 for f in files:
     if f.rsplit('/', 1)[-1] == 'package.json' and not re.search(r'(^|/)(node_modules|tests?|fixtures?|examples?|templates?)/', f):
@@ -77,6 +148,7 @@ if not as_json: print(f"按{'公开' if public else '内部'}仓库查（改：F
 
 # 说明
 rd = next((f for f in sorted(top) if re.match(r'README(\.(md|rst|txt))?$', f, re.I)), None)
+growth = scan_growth(root, files, have, rd, public)
 if not rd: must('说明', '', '没有 README')
 else:
     t = text(rd)
@@ -397,7 +469,7 @@ found = list(dict.fromkeys(found)); found.sort(key=lambda x: x[0] != '必须')
 n = sum(a == '必须' for a, _, _, _ in found)
 if as_json:
     out = {'findings': [{'level': a, 'rule': b, 'where': w, 'message': m, 'text': f'{w}：{m}' if w else m} for a, b, w, m in found],
-           'arch': arch}
+           'arch': arch, 'growth': growth}
     print(json.dumps(out, ensure_ascii=False, indent=2))
 else:
     for a, b, w, m in found: print(f'{a} [{b}] {w}：{m}' if w else f'{a} [{b}] {m}')
