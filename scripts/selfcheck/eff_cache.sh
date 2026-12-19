@@ -841,10 +841,11 @@ has "$(cat "$T/sz_empty_rep.txt")" '实改体量：无样本' && has "$(cat "$T/
 [ "$d1$d2$d3$d4$d5$d6$d7$d8$d9$d10$d11" = 00000000000 ] && [ "$e1$e2$e3$e4$e5$e6$e7" = 0000000 ]
 ok "实改体量④：efficiency.py report --eff --json、report.py --json/文本/--md、metrics.aggregate() 均准确透出 diff_size 与 oversized（2 件里 1 件超标、最重件 big），窗口外旧记录不算；无文件时全部优雅退化为 0 / 无样本 $d1$d2$d3$d4$d5$d6$d7$d8$d9$d10$d11 $e1$e2$e3$e4$e5$e6$e7" $?
 
-# 11. 体量失败关闭：measure_wt_diff 在非 git 目录 / 路径不存在 / 单提交无 HEAD~1 且无 base 时返回 None；
-#     record-size 遇到 None 退出 1、不创建也不写入 metrics-size.jsonl、stderr 打清楚的中文失败提示；
+# 11. 体量失败关闭：measure_wt_diff 在非 git 目录 / 路径不存在 / 单提交无 HEAD~1 且无 base / 空串 / 空白串 / None 时返回 None；
+#     record-size 遇到 None 或空/空白 --wt 退出 1、不创建也不写入 metrics-size.jsonl、stderr 打清楚的中文失败提示；
 #     合法仓库 0 改动仍返回 (0, 0, 0) 并正常记 0 行样本（负向核对：measure_wt_diff 末行改回 (0, 0, 0) 或 record-size 不看 None，a 红；
-#     cmd_record_size 先 record_diff_size 再判断，b 红）
+#     cmd_record_size 先 record_diff_size 再判断，b 红；撤回 _git_run 空串守卫后 git -C "" 回落到 git 仓根目录 zero，
+#     在那里面测 measure_wt_diff("") 会变成 (0, 0, 0) 使 a 红）
 SZNG="$T/sz_ng"; SZNGR="$T/sz_ng_root"; SZNGR2="$T/sz_ng_root2"; SZNGZ="$T/sz_ng_zero"
 rm -rf "$SZNG" "$SZNGR" "$SZNGR2" "$SZNGZ"; mkdir -p "$SZNG" "$SZNGR" "$SZNGR2" "$SZNGZ"
 python3 - "$H" "$SZNG" "$SZNGZ" > "$T/sz_ng_py.out" 2>&1 <<'PYSZNG'
@@ -873,6 +874,11 @@ subprocess.run(["git", "-C", zero, "add", "-A"], check=True)
 subprocess.run(["git", "-C", zero, "commit", "-qm", "base"], check=True)
 subprocess.run(["git", "-C", zero, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
 assert efficiency.measure_wt_diff(zero) == (0, 0, 0), efficiency.measure_wt_diff(zero)
+# 在 git 仓根目录（cwd=zero）测空串 / 空白串 / None：git -C "" 会回落当前进程目录，撤回 _git_run 守卫这里必红
+os.chdir(zero)
+assert efficiency.measure_wt_diff("") is None, efficiency.measure_wt_diff("")
+assert efficiency.measure_wt_diff("   ") is None, efficiency.measure_wt_diff("   ")
+assert efficiency.measure_wt_diff(None) is None, efficiency.measure_wt_diff(None)
 print("SZNGPYOK")
 PYSZNG
 n1=$?
@@ -883,6 +889,13 @@ has "$(cat "$T/sz_ng_cli.err")" '实改体量没量出来' && has "$(cat "$T/sz_
 mkdir -p "$SZNGR2/_tmp/factory"; printf '{"job":"keep"}\n' > "$SZNGR2/_tmp/factory/metrics-size.jsonl"; cp "$SZNGR2/_tmp/factory/metrics-size.jsonl" "$T/sz_ng_keep.before"
 python3 "$EFF" record-size --root "$SZNGR2" --job ng2 --wt "$SZNG" --br factory/ng2 > "$T/sz_ng_cli2.out" 2> "$T/sz_ng_cli2.err"; n6=$?
 cmp -s "$SZNGR2/_tmp/factory/metrics-size.jsonl" "$T/sz_ng_keep.before"; n7=$?
+# 空串 / 空白串 --wt：在 $T/r 这个 git 仓里也退 1、不回落当前目录、不创建也不改写 metrics-size.jsonl
+python3 "$EFF" record-size --root "$SZNGR" --job emptywt --wt "" --br factory/emptywt > "$T/sz_ng_emptywt.out" 2> "$T/sz_ng_emptywt.err"; n11=$?
+[ "$n11" = 1 ]; n12=$?
+has "$(cat "$T/sz_ng_emptywt.err")" '实改体量没量出来' && has "$(cat "$T/sz_ng_emptywt.err")" '不写假样本'; n13=$?
+{ [ ! -e "$SZNGR/_tmp/factory/metrics-size.jsonl" ]; }; n14=$?
+python3 "$EFF" record-size --root "$SZNGR2" --job spacewt --wt "   " --br factory/spacewt > "$T/sz_ng_spacewt.out" 2> "$T/sz_ng_spacewt.err"; n15=$?
+cmp -s "$SZNGR2/_tmp/factory/metrics-size.jsonl" "$T/sz_ng_keep.before"; n16=$?
 python3 "$EFF" record-size --root "$SZNGR" --job zero --wt "$SZNGZ" --br factory/zero > "$T/sz_ng_zero.out" 2>&1; n8=$?
 python3 - "$SZNGR/_tmp/factory/metrics-size.jsonl" <<'PYSZNGZ'
 import json, sys
@@ -895,9 +908,9 @@ print("SZNGZOK")
 PYSZNGZ
 n9=$?
 has "$(cat "$T/sz_ng_zero.out")" 'oversized=False'; n10=$?
-r=0; [ "$n1$n2$n3$n4$n5$n6$n7$n8$n9$n10" = 0100010000 ] || r=1
-[ $r = 0 ] || { echo "--11 n=$n1$n2$n3$n4$n5$n6$n7$n8$n9$n10--"; cat "$T/sz_ng_py.out" "$T/sz_ng_cli.err" 2>/dev/null | tail -10; }
-ok "体量失败关闭：非 git / 路径不存在 / 单提交无 base 调 measure_wt_diff 返回 None；record-size 退 1、stderr 打中文失败提示且不创建/不改写 metrics-size.jsonl；合法零改动仍返 (0,0,0) 并记 0 行样本 $n1$n2$n3$n4$n5$n6$n7$n8$n9$n10" $r
+r=0; [ "$n1$n2$n3$n4$n5$n6$n7$n8$n9$n10$n11$n12$n13$n14$n15$n16" = 0100010000100010 ] || r=1
+[ $r = 0 ] || { echo "--11 n=$n1$n2$n3$n4$n5$n6$n7$n8$n9$n10$n11$n12$n13$n14$n15$n16--"; cat "$T/sz_ng_py.out" "$T/sz_ng_cli.err" "$T/sz_ng_emptywt.err" "$T/sz_ng_spacewt.err" 2>/dev/null | tail -10; }
+ok "体量失败关闭：非 git / 路径不存在 / 单提交无 base / 空串 / 空白串 / None 调 measure_wt_diff 返回 None（在 git 仓根目录也不回落当前目录）；record-size 退 1、stderr 打中文失败提示且不创建/不改写 metrics-size.jsonl；合法零改动仍返 (0,0,0) 并记 0 行样本 $n1$n2$n3$n4$n5$n6$n7$n8$n9$n10$n11$n12$n13$n14$n15$n16" $r
 
 # 12. 仅文件数超标（files=13 > 12、lines=13 <= 1200）：record-size 判 oversized=True 并打【体量超标】与 fac split --graph，
 #     落盘行 max_files=12 max_lines=1200（负向核对：oversized 只看 lines 不看 files，c 红）
@@ -928,3 +941,37 @@ f2=$?
 has "$(cat "$T/sz_files.out")" '【体量超标】' && has "$(cat "$T/sz_files.out")" 'files=13' && has "$(cat "$T/sz_files.out")" 'lines=13' && has "$(cat "$T/sz_files.out")" 'fac split --graph'; f3=$?
 [ "$f1$f2$f3" = 000 ]
 ok "仅文件数超标：files=13 > 12、lines=13 <= 1200 时 record-size 判 oversized=True，打【体量超标】与 fac split --graph，落盘 max_files=12 $f1$f2$f3" $?
+
+# 13. 自动巡园 prod-evidence.txt 两态：项目下无 .factory/evidence.sh 写“该项目未配置…”，存在 .factory/evidence.sh
+#     写“本次自动巡园未执行 …”且不含“未配置”（负向核对：退回永远写“未配置”、忽略 evidence.sh 存在性，两态断言红）
+PERT="$T/pe_two"; rm -rf "$PERT"; mkdir -p "$PERT"
+python3 - "$H" "$PERT" > "$T/pe_two.out" 2>&1 <<'PYPE2'
+import os, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+dec = {"quality_level": "garden", "accept_passed": 0, "accept_total": 5, "quality_failed": []}
+def run(name, has_ev):
+    root = tempfile.mkdtemp(dir=T)
+    os.makedirs(os.path.join(root, ".factory"))
+    open(os.path.join(root, ".factory", "weeds.md"), "w", encoding="utf-8").write("# 草类台账\n")
+    if has_ev:
+        open(os.path.join(root, ".factory", "evidence.sh"), "w", encoding="utf-8").write("#!/bin/sh\necho x\n")
+    job = pump.maybe_queue_quality_sweep(root, {}, dec, queue={}, inflight={})
+    assert job, (name, "没排园丁")
+    ev = os.path.join(root, "_tmp", "factory", job, "prod-evidence.txt")
+    text = open(ev, encoding="utf-8").read()
+    if has_ev:
+        assert text == "（本次自动巡园未执行 .factory/evidence.sh，无自动线上证据）\n", repr(text)
+        assert "未配置" not in text, repr(text)
+    else:
+        assert text == "（该项目未配置 .factory/evidence.sh，无自动线上证据）\n", repr(text)
+        assert "本次自动巡园未执行" not in text, repr(text)
+run("无", False)
+run("有", True)
+print("PETWOOK")
+PYPE2
+p1=$?
+has "$(cat "$T/pe_two.out")" PETWOOK; p2=$?
+[ "$p1$p2" = 00 ] || { echo "--13 p=$p1$p2--"; tail -10 "$T/pe_two.out"; }
+ok "自动巡园 prod-evidence.txt 两态：无 .factory/evidence.sh 写“未配置”，存在 .factory/evidence.sh 写“本次自动巡园未执行…无自动线上证据”且不含“未配置” $p1$p2" $?

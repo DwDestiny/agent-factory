@@ -305,6 +305,9 @@ def parse_shortstat(text):
 
 
 def _git_run(wt, args, timeout=30):
+    # 失败关闭：空串 / 空白串 / 非字符串 / 不存在或不是目录的路径绝不传给 `git -C`（`git -C ""` 会回落到当前进程目录）
+    if not isinstance(wt, str) or not wt.strip() or not os.path.isdir(wt):
+        return None
     env = dict(os.environ)
     env["LC_ALL"] = "C"
     try:
@@ -321,7 +324,8 @@ def _git_ref_exists(wt, ref):
 def measure_wt_diff(wt, base="origin/main"):
     """在工作树 wt 量 git diff --shortstat <base>...HEAD；base（缺省 origin/main）不存在时回退 HEAD~1..HEAD。
     只有至少一条 git diff 真执行成功（returncode == 0）才返回 parse_shortstat（0 改动也是 (0, 0, 0)）；
-    两条都失败（非 git 目录、路径不存在、单提交无 HEAD~1 且无 base）返回 None（失败关闭，不记假样本）。"""
+    两条都失败（非 git 目录、路径不存在、单提交无 HEAD~1 且无 base）返回 None（失败关闭，不记假样本）。
+    wt 为空串 / 空白串 / None / 非目录时 `_git_run` 直接失败关闭，同样返回 None，不回落当前进程目录。"""
     ref = base or "origin/main"
     if _git_ref_exists(wt, ref):
         p = _git_run(wt, ["diff", "--shortstat", "{0}...HEAD".format(ref)])
@@ -711,6 +715,9 @@ def cmd_record_size(argv):
     ap.add_argument("--role", default="作者")
     ap.add_argument("--json", action="store_true", help="输出结构化 JSON")
     a = ap.parse_args(argv)
+    if not isinstance(a.wt, str) or not a.wt.strip():
+        print("实改体量没量出来：--wt 工作树路径为空（{!r}）；不写假样本".format(a.wt), file=sys.stderr)
+        return 1
     measured = measure_wt_diff(a.wt, a.base)
     if measured is None:
         print("实改体量没量出来：{} 不是 git 工作树、路径不存在，或取不到可比较的基线（{} / HEAD~1）；不写假样本".format(a.wt, a.base), file=sys.stderr)
