@@ -45,6 +45,7 @@ import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类
 import flow  # noqa: E402
 import pump_rework  # noqa: E402
 import quota  # noqa: E402   # scripts/quota.py：收费、额度、选人（fac next 共用）
+import session_reuse  # noqa: E402   # scripts/session_reuse.py：E4/E5 会话复用与三条熔断
 import start as startmod  # noqa: E402
 import wakes  # noqa: E402   # scripts/wakes.py：叫醒账、过期判断、死登记清理（和 dispatch.py 共用一处）
 
@@ -75,7 +76,7 @@ CI_POLL_S = 30     # 等 CI 结果多少秒看一次
 CI_WAIT_S = 2400   # 最多等多久
 CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
 CI_TRIGGER_WAIT_S = 180   # 推上去这么久还看不到一趟在跑的，记“CI 没触发”，不再干等
-INCR_TIMEOUT_S = 900   # 单件增量一节最多跑这么久（FAC_INCR_TIMEOUT_S 改）
+INCR_TIMEOUT_S = 1800   # 单件增量一节最多跑这么久（FAC_INCR_TIMEOUT_S 改）
 CI_JOBS_JQ = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped") | (([.steps[]? | select(.status!="pending" and .status!="queued" '
               'and .status!="skipped" and .conclusion!="skipped")] | length) as $r | .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($r|not) then "notrun" else "ran" end))')
 CI_LOG_LINES = 100   # 失败日志只留最后这么多行
@@ -122,7 +123,7 @@ def load_state(root):
     except (OSError, ValueError):
         st = {}
     for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {}), ("author_done", {}), ("done_briefs", {}),
-                         ("suspended", {}), ("ev_dedupe", {}), ("engine_bad", {}), ("engine_faults", {}), ("switch_note", {}), ("flow_reminded", {})):
+                         ("suspended", {}), ("ev_dedupe", {}), ("engine_bad", {}), ("engine_faults", {}), ("switch_note", {}), ("flow_reminded", {}), ("batch_remind", {})):
         st.setdefault(key, default)
     return st
 
@@ -1766,6 +1767,34 @@ def launch(root, job, spec, st, children, step_mode=False):
             env["FAC_SWITCH_WHY"] = str(named_sw.get("why") or "")
             env["FAC_SWITCH_DETAIL"] = compact(str(named_sw.get("why") or ""), 120)
     env["FAC_QUEUE_MAX"] = os.environ.get("FAC_PUMP_QUEUE_MAX", "0")
+    # E4/E5 会话复用：泵环境里带进来的运行态会话参数先摘掉，只按这一件活的判定结果传；off 恒冷启动
+    for _k in ("FAC_SESSION_FILE", "FAC_SESSION_FORK", "FAC_SESSION_SAVE", "FAC_SESSION_MODE"):
+        env.pop(_k, None)
+    session_dec = {}
+    if role == "作者":
+        try:
+            _mode = session_reuse.effective_mode(root)
+            if _mode != "off":
+                _is_rework = spec.get("type") == "返工" or spec.get("type_raw") == "返工" or int((st.get("rounds") or {}).get(thing, 0) or 0) > 0
+                _rnd = (int((st.get("rounds") or {}).get(thing, 0) or 0) + 1) if _is_rework else 1
+                session_dec = session_reuse.decide(root, job=job, role=role, engine=eng, thing=thing, round_no=_rnd, rework=_is_rework)
+                for _k, _v in (session_dec.get("env") or {}).items():
+                    env[_k] = str(_v)
+                env["FAC_SESSION_REUSE"] = _mode
+        except Exception as _e:
+            print("派工：{} 会话复用判定没成（{}），按冷启动".format(job, compact(str(_e), 120)), flush=True)
+            session_dec = {}
+    session_ref = ""
+    if role == "作者" and session_dec:
+        for _k in ("FAC_SESSION_FILE", "FAC_SESSION_FORK"):
+            if env.get(_k):
+                session_ref = str(env.get(_k))
+                break
+        if not session_ref:
+            for _k in ("session_id", "session_path", "session"):
+                if session_dec.get(_k):
+                    session_ref = str(session_dec.get(_k))
+                    break
     if role == "审查":   # 没出结论的自动重跑不算一轮：重跑那几次不让复审闸把这一轮挡在门外
         _chk = ((st.get("checks") or {}).get(thing) or {}).get("steps") or {}
         _st = _chk.get("审查") or {}
@@ -1790,7 +1819,10 @@ def launch(root, job, spec, st, children, step_mode=False):
                            "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src_orig),
                            "place": placement.get("name", ""), "place_type": placement.get("type", ""), "conn": placement.get("conn", ""),
                            "group": placement.get("group", ""), "cpu": placement.get("cpu"), "mem": placement.get("mem"),
-                           "author": spec.get("author", "")}
+                           "author": spec.get("author", ""), "session_mode": session_dec.get("mode", ""),
+                           "session_action": session_dec.get("action", ""), "session_ref": session_ref}
+    if role == "作者" and session_dec:
+        st.setdefault("session_mode_by_thing", {})[thing] = session_dec.get("mode") or "cold"
     if role in JUDGE_ROLES:
         st["inflight"][job]["author_done_at_start"] = st.get("author_done", {}).get(thing, 0)
     if role == "作者":
@@ -2457,8 +2489,9 @@ def record_accept_metric(root, st, thing, job, info, status, plan=None):
         rnd = accept_round_no(st, thing)
     row = {"kind": "accept", "job": job, "sha": accept_sha(root, thing, info), "mode": mode if mode in ("incremental", "full") else "full",
            "round": rnd, "wall_s": wall_s, "result": status}
+    row["est_saved_s"] = est_saved_s(root, row["mode"], wall_s)
     try:
-        impact.record_metric(root, row)
+        record_incr_metric(root, row)
     except Exception as e:
         print("收：{} 验收指标账没记上：{}".format(job, compact(str(e), 160)), flush=True)
     return row
@@ -3296,6 +3329,385 @@ def ci_env_float(name, default):
         return float(default)
 
 
+def _duration_seconds(text):
+    """把一份耗时（纯数字、12s、1.5m、500ms、1m2s）转成秒；认不出返回 None。"""
+    s = str(text or "").strip().lower().replace(" ", "")
+    if not s:
+        return None
+    if s.endswith("ms"):
+        n = _safe_float(s[:-2])
+        return n / 1000.0 if n is not None else None
+    total = 0.0
+    got = False
+    buf = ""
+    for ch in s:
+        if ch.isdigit() or ch == ".":
+            buf += ch
+            continue
+        unit = ch
+        n = _safe_float(buf)
+        if n is None:
+            return None
+        if unit == "m":
+            total += n * 60.0
+        elif unit == "h":
+            total += n * 3600.0
+        elif unit == "s":
+            total += n
+        else:
+            return None
+        got = True
+        buf = ""
+    if buf:
+        n = _safe_float(buf)
+        if n is None:
+            return None
+        total += n
+        got = True
+    return total if got else None
+
+
+def _safe_float(v):
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return None
+    if n != n or n < 0:
+        return None
+    return n
+
+
+def test_durations_total(root):
+    """读项目 scripts/ci/test-durations.txt 的全量估时（秒）。支持 JSON 映射/列表、或每行一个用例耗时。"""
+    path = os.path.join(root, "scripts", "ci", "test-durations.txt")
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    txt = raw.strip()
+    if not txt:
+        return None
+    try:
+        d = json.loads(txt)
+    except ValueError:
+        d = None
+    if isinstance(d, dict):
+        for k in ("total", "total_s", "full_s", "wall_s", "seconds"):
+            n = _safe_float(d.get(k))
+            if n is not None:
+                return n
+        tests = d.get("tests") if isinstance(d.get("tests"), dict) else d
+        vals = [_safe_float(v if not isinstance(v, dict) else (v.get("s") or v.get("seconds") or v.get("wall_s")))
+                for v in tests.values()] if isinstance(tests, dict) else []
+        vals = [x for x in vals if x is not None]
+        return sum(vals) if vals else None
+    if isinstance(d, list):
+        vals = []
+        for x in d:
+            if isinstance(x, (int, float)):
+                vals.append(float(x))
+            elif isinstance(x, dict):
+                for k in ("seconds", "wall_s", "s", "duration"):
+                    n = _safe_float(x.get(k))
+                    if n is not None:
+                        vals.append(n)
+                        break
+            elif isinstance(x, str):
+                n = _duration_seconds(x)
+                if n is not None:
+                    vals.append(n)
+        return sum(vals) if vals else None
+    total = 0.0
+    found = False
+    for line in txt.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "=" in s or "\t" in s:
+            parts = re.split(r"[=\t]+", s)
+            val = None
+            for part in reversed(parts):
+                val = _duration_seconds(part)
+                if val is not None:
+                    break
+        else:
+            toks = s.split()
+            val = _duration_seconds(toks[-1]) if toks else None
+        if val is not None:
+            total += val
+            found = True
+    return total if found else None
+
+
+def full_ci_estimate_s(root):
+    """全量估时：scripts/ci/test-durations.txt 合计，其次历史 mode==full 行的中位 wall_s；都没有返回 None。"""
+    n = test_durations_total(root)
+    if n is not None and n > 0:
+        return n
+    walls = []
+    try:
+        for row in impact.read_metrics(root):
+            if row.get("mode") == "full":
+                w = _safe_float(row.get("wall_s"))
+                if w is not None:
+                    walls.append(w)
+    except Exception:
+        walls = []
+    if walls:
+        walls.sort()
+        m = len(walls)
+        return walls[m // 2] if m % 2 else (walls[m // 2 - 1] + walls[m // 2]) / 2.0
+    return None
+
+
+def est_saved_s(root, mode, wall_s):
+    """增量省时估算（整数秒，下限 0）：full 模式恒 0；增量按全量估时减本次实际耗时。"""
+    if mode != "incremental":
+        return 0
+    full = full_ci_estimate_s(root)
+    if full is None:
+        return 0
+    wall = _safe_float(wall_s) or 0.0
+    return max(0, int(round(float(full) - wall)))
+
+
+def record_incr_metric(root, entry):
+    """写 metrics-incremental.jsonl 的统一入口：补齐整数 est_saved_s（full 为 0）后落盘。"""
+    row = dict(entry) if isinstance(entry, dict) else {}
+    if "est_saved_s" not in row:
+        row["est_saved_s"] = est_saved_s(root, row.get("mode"), row.get("wall_s"))
+    else:
+        try:
+            row["est_saved_s"] = int(row["est_saved_s"])
+        except (TypeError, ValueError):
+            row["est_saved_s"] = est_saved_s(root, row.get("mode"), row.get("wall_s"))
+    return impact.record_metric(root, row)
+
+
+class IncrCiSlot(object):
+    """本地增量 CI 并发软上限：用 <项目>/_tmp/factory/.incr-ci-locks/ 的 flock 槽，超过上限排队等空槽。"""
+    def __init__(self, root):
+        self.root = root
+        self.fh = None
+        self.slot = -1
+
+    def _max(self):
+        raw = proj_config(self.root, "FAC_INCR_CI_MAX") or str(int(ci_env_float("FAC_INCR_CI_MAX", 2)))
+        try:
+            n = int(float(raw))
+        except (TypeError, ValueError):
+            n = 2
+        return max(1, min(64, n))
+
+    def __enter__(self):
+        d = os.path.join(self.root, "_tmp", "factory", ".incr-ci-locks")
+        os.makedirs(d, exist_ok=True)
+        limit = self._max()
+        while True:
+            for i in range(limit):
+                path = os.path.join(d, "slot-{}".format(i))
+                try:
+                    fh = open(path, "a+")
+                except OSError:
+                    continue
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    fh.close()
+                    continue
+                try:
+                    fh.seek(0); fh.truncate(); fh.write("{}\n".format(os.getpid())); fh.flush()
+                except OSError:
+                    pass
+                self.fh, self.slot = fh, i
+                return self
+            time.sleep(0.1)
+
+    def __exit__(self, *exc):
+        if self.fh is not None:
+            try:
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                self.fh.close()
+                self.fh = None
+        return False
+
+
+def _batch_names(rows):
+    return sorted({str(r.get("job") or "") for r in rows if r.get("job")})
+
+
+def batch_remind_due(root, st, rows, trigger, action, step_mode):
+    """`该合一批` 按待合集合去重：同一集合在 FAC_BATCH_REMIND_S（缺省 900 秒）内不重复写；
+    有新件加入集合或超时后再提醒一次。state.json 的 batch_remind 记 {names, trigger, ts}。"""
+    names = _batch_names(rows)
+    now = time.time()
+    try:
+        ttl = float(proj_config(root, "FAC_BATCH_REMIND_S") or 900)
+    except (TypeError, ValueError):
+        ttl = 900.0
+    last = st.get("batch_remind") if isinstance(st.get("batch_remind"), dict) else {}
+    ts = _safe_float(last.get("ts")) or 0.0
+    if last.get("names") == names and now - ts < max(0.0, ttl):
+        return False
+    st["batch_remind"] = {"names": names, "trigger": trigger, "ts": now, "sig": "|".join(names) + "#" + str(trigger)}
+    round_note(root, st, "该合一批", action, step_mode)
+    return True
+
+
+def stopped_by_user(root, job, outcome, info, fac_rc=None):
+    """主动停活标记：仅在非正常成功退出时，输出目录或活目录里有非软链普通文件且内容含 stopped_by_user 才算。"""
+    outcome = outcome or {}
+    rc = outcome.get("rc")
+    if fac_rc in (0, None) and rc in (0, None):
+        return False
+    out = outcome.get("out") or ""
+    cands = []
+    if out:
+        cands.append(os.path.join(out, "stopped_by_user"))
+    fd = os.path.join(root, "_tmp", "factory", job)
+    cands.append(os.path.join(fd, "stopped_by_user"))
+    eng = str((info or {}).get("engine") or "")
+    if eng:
+        cands.append(os.path.join(fd, "out-" + eng, "stopped_by_user"))
+    try:
+        for n in os.listdir(fd):
+            if n.startswith("out-"):
+                cands.append(os.path.join(fd, n, "stopped_by_user"))
+    except OSError:
+        pass
+    for p in cands:
+        if not p or os.path.islink(p) or not os.path.isfile(p):
+            continue
+        found = False
+        try:
+            with open(p, "rb") as f:
+                tail = b""
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    if b"stopped_by_user" in tail + chunk:
+                        found = True
+                        break
+                    tail = chunk[-len(b"stopped_by_user"):]
+        except OSError:
+            continue
+        if found:
+            return True
+    return False
+
+
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
+
+
+def _engine_is_claude(engine):
+    return str(engine or "").strip().lower().split("-")[0] == "claude"
+
+
+def _path_inside_out(path, out):
+    """真实路径严格位于 out-* 目录内，且路径本身不是软链接。"""
+    try:
+        if not path or not out or os.path.islink(path):
+            return False
+        rp, ro = os.path.realpath(path), os.path.realpath(out)
+        return rp != ro and rp.startswith(ro.rstrip(os.sep) + os.sep)
+    except OSError:
+        return False
+
+
+def _safe_session_file(path, out):
+    if not isinstance(path, str) or not path or not os.path.isabs(path):
+        return False
+    if any(ord(c) < 32 or ord(c) == 127 for c in path):
+        return False
+    if os.path.islink(path) or not _path_inside_out(path, out):
+        return False
+    try:
+        return os.path.isfile(path)
+    except OSError:
+        return False
+
+
+def _read_safe_session_pointer(out):
+    """读 $out/session_path 前先核对边界：指针非空、非软链、在 out 内，路径不含控制字符。"""
+    p = os.path.join(out, "session_path")
+    if not _safe_session_file(p, out):
+        return ""
+    try:
+        if os.path.getsize(p) <= 0:
+            return ""
+        with open(p, encoding="utf-8", errors="replace") as f:
+            line = (f.readline() or "").strip()
+    except OSError:
+        return ""
+    if not line or any(ord(c) < 32 or ord(c) == 127 for c in line):
+        return ""
+    return line
+
+
+def record_author_session(root, st, job, thing, info, outcome, fac_rc):
+    """作者收尾：先按边界核对 worker 产出的会话，再登记进 sessions.json；envfail/quota/外部超时/停活信号不计会话连错。
+    续接/分叉失败时 worker 可能不写 session_path/session.jsonl，回落到本轮登记的 session_ref 记连错，防熔断失效。"""
+    try:
+        engine = str((info or {}).get("engine") or "")
+        out = (outcome or {}).get("out") or os.path.join(root, "_tmp", "factory", job, "out-" + engine)
+        out = os.path.abspath(out)
+        sp = ""
+        canon = os.path.join(out, "session.jsonl")
+        if _safe_session_file(canon, out):
+            sp = os.path.realpath(canon)
+        else:
+            txt = _read_safe_session_pointer(out)
+            if txt:
+                if os.path.isabs(txt):
+                    if _safe_session_file(txt, out):
+                        sp = os.path.realpath(txt)
+                elif _engine_is_claude(engine) and SESSION_ID_RE.match(txt) and not txt.startswith("."):
+                    sp = txt
+                else:
+                    cand = os.path.join(out, txt)
+                    if _safe_session_file(cand, out):
+                        sp = os.path.realpath(cand)
+        envfail = read_text(os.path.join(out, "envfail")).strip()
+        rc = (outcome or {}).get("rc")
+        handover = read_text(os.path.join(out, "handover.md"))
+        timeout = rc == 124 or fac_rc == 124
+        if not timeout:
+            timeout = bool(re.search(r"(?m)^- 怎么停的：cutoff\s*$", handover))
+        stopped = fac_rc in (129, 130, 143) or rc in (129, 130, 143)
+        if not stopped:
+            stopped = bool(re.search(r"(?m)^- 怎么停的：stopped\s*$", handover))
+        user_stopped = stopped_by_user(root, job, outcome, info, fac_rc)
+        quota = bool((outcome or {}).get("quota"))
+        if not quota and not (rc == 0 and fac_rc in (0, None)):
+            for mk in ("cooldown", "quota-exhausted.txt", "ratelimit.txt"):
+                try:
+                    if os.path.getsize(os.path.join(out, mk)) > 0:
+                        quota = True
+                        break
+                except OSError:
+                    pass
+        neutral = bool(envfail) or quota or timeout or stopped or user_stopped
+        ok = fac_rc in (0, None) and rc in (0, None) and not envfail and not quota and not timeout and not stopped and not user_stopped
+        mode = str((info or {}).get("session_mode") or "")
+        if not sp:
+            ref = str((info or {}).get("session_ref") or "").strip()
+            if ref and not ok and not neutral:
+                session_reuse.record_outcome(root, job=job, thing=thing, engine=engine, ok=False,
+                                             mode_name=mode or "cold", session_ref=ref, count_error=True)
+            return {}
+        rec = session_reuse.record_session(root, job=job, thing=thing, role="作者", engine=engine,
+                                           path=sp, outdir=out, mode_name=mode, ok=ok, count_error=not neutral)
+        if rec and ok:
+            st.setdefault("author_session", {})[thing] = {"path": sp, "mode": rec.get("mode") or mode, "ts": time.time()}
+        return rec
+    except Exception as e:
+        print("收：{} 会话记录没记上：{}".format(job, compact(str(e), 160)), flush=True)
+        return {}
+
+
 def ci_main(root, thing):
     """CI 那道：把作者工作树的 HEAD 推到一条临时检查分支（前缀 FAC_CI_PREFIX，缺省 fac-check/；只给 CI 用，跑完删，不碰主线、不建合并请求），
     等结果，删分支。同一条红了先重跑没过的那一片一次；一步没跑就被取消（排队超时）算没跑，自动重跑最多 2 次。
@@ -3389,7 +3801,7 @@ def ci_main(root, thing):
         建议补的映射写进结果表的附注，熔断跳了泵收的时候叫醒主控。"""
         incr = {}
         try:
-            impact.record_metric(root, {"job": job, "sha": sha, "mode": "full", "ran_tests": [], "wall_s": int(time.time() - t0), "result": status, "escaped_at_full": False})
+            record_incr_metric(root, {"job": job, "sha": sha, "mode": "full", "ran_tests": [], "wall_s": int(time.time() - t0), "result": status, "escaped_at_full": False})
             if status == "FAIL":
                 failed = failed_tests if failed_tests is not None else [f.get("where") for f in findings or [] if isinstance(f, dict)]
                 sug = impact.record_full_outcome(root, sha, [str(x) for x in failed if x], files)
@@ -3405,8 +3817,9 @@ def ci_main(root, thing):
 
     def incr_run(tmpl, tests):
         """单件增量：只跑清单里的节，一项一次，都在全新检出里（同 FAC_CHECK 那条路）。合批、发版、主线推送不从这里走，永远全量。
-        耗时、跑了哪些、结果记进 _tmp/factory/metrics-incremental.jsonl（scripts/impact.py）。"""
-        blocks, ran, bad = [], [], []
+        耗时、跑了哪些、结果记进 _tmp/factory/metrics-incremental.jsonl（scripts/impact.py）。
+        单节/整体超时（退出码 124）归 ENV（本地增量 CI 超时，非代码失败）走重试通道；并发受 FAC_INCR_CI_MAX 软上限控制。"""
+        blocks, ran, bad, timed_out = [], [], [], []
         limit = ci_env_float("FAC_INCR_TIMEOUT_S", INCR_TIMEOUT_S)
 
         def go(g):
@@ -3419,21 +3832,27 @@ def ci_main(root, thing):
                     rc, log = 124, "跑了超过 {} 秒，停了\n".format(int(limit)) + (outb.decode("utf-8", "replace") if isinstance(outb, bytes) else str(outb))
                 except OSError as e:
                     rc, log = 2, "起不来：{}".format(e)
+                if rc == 124:
+                    timed_out.append(str(t))
                 (ran if rc == 0 else bad).append(str(t))
                 blocks.append((str(t), rc, "== {} 退出 {}\n{}\n".format(t, rc, log)))
             return (1 if bad else 0), "".join(b[2] for b in blocks)
 
-        rc, log = in_checkout(go)
+        with IncrCiSlot(root):
+            rc, log = in_checkout(go)
         secs = int(time.time() - t0)
         if log == "全新检出建不出":
             return finish("ENV", "增量 CI 的全新检出建不出", rc=3)
         forms.atomic_write(os.path.join(out, "check.log"), log[-40000:])
         note = "增量（{}）；日志在 {}/check.log".format(iplan.get("reason") or "", os.path.relpath(out, root))
         try:
-            impact.record_metric(root, {"job": job, "sha": sha, "mode": "incremental", "tests": [str(t) for t in tests], "ran_tests": ran + bad, "wall_s": secs,
-                                        "result": "PASS" if rc == 0 else "FAIL", "escaped_at_full": False, "reason": iplan.get("reason") or ""})
+            record_incr_metric(root, {"job": job, "sha": sha, "mode": "incremental", "tests": [str(t) for t in tests], "ran_tests": ran + bad, "wall_s": secs,
+                                      "result": "ENV" if timed_out else ("PASS" if rc == 0 else "FAIL"),
+                                      "escaped_at_full": False, "reason": iplan.get("reason") or ""})
         except OSError as e:
             note += "；指标账没记上：{}".format(compact(str(e), 160))
+        if timed_out:
+            return finish("ENV", "本地增量 CI 超时，非代码失败：{}（超过 {} 秒，退出 124）".format("、".join(timed_out), int(limit)), note, rc=3)
         if rc == 0:
             return finish("PASS", "增量 CI 过：{}，用时 {} 秒".format("、".join(ran), secs), note)
         tail = next((b[2] for b in reversed(blocks) if b[1]), "")
@@ -3454,10 +3873,17 @@ def ci_main(root, thing):
         if not check:
             return finish("SKIP", "项目没有 CI：没接 GitHub、没有工作流、也没配 FAC_CHECK，跳过")
         def fac_check(g):
-            p = subprocess.run(["bash", "-euo", "pipefail", "-c", check], cwd=g, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800)
-            return p.returncode, p.stdout.decode("utf-8", "replace")
+            limit = ci_env_float("FAC_INCR_TIMEOUT_S", INCR_TIMEOUT_S)
+            try:
+                p = subprocess.run(["bash", "-euo", "pipefail", "-c", check], cwd=g, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
+                return p.returncode, p.stdout.decode("utf-8", "replace")
+            except subprocess.TimeoutExpired as e:
+                outb = e.stdout if e.stdout is not None else b""
+                return 124, "跑了超过 {} 秒，停了\n".format(int(limit)) + (outb.decode("utf-8", "replace") if isinstance(outb, bytes) else str(outb))
         rc, log = in_checkout(fac_check)
         forms.atomic_write(os.path.join(out, "check.log"), log[-40000:])
+        if rc == 124:
+            return full_done("ENV", "本地增量 CI 超时，非代码失败：FAC_CHECK 退出 124", "日志在 {}/check.log".format(os.path.relpath(out, root)), rc=3)
         if rc == 0:
             return full_done("PASS", "FAC_CHECK 过了", "日志在 {}/check.log".format(os.path.relpath(out, root)))
         return full_done("FAIL", "FAC_CHECK 退出 {}".format(rc), "日志在 {}/check.log".format(os.path.relpath(out, root)),
@@ -3587,6 +4013,12 @@ def finalize_one(root, st, job, children, step_mode=False):
     if info.get("ci"):
         finalize_ci(root, st, job, info, step_mode)   # CI 那道没有工人：结果只认它自己写的 result.json
         return
+    if stopped_by_user(root, job, outcome, info, fac_rc):
+        requeue_job(root, job)
+        print("收：{} 被用户主动停活，不计为环境失败；任务书已放回队列".format(job), flush=True)
+        return
+    if role == "作者":
+        record_author_session(root, st, job, thing, info, outcome, fac_rc)
     # 同一件同一句话 1 小时最多叫一次：这里不再忘掉事件去重账；新一轮结果不同，内容变了自然会再写
     log = log_since(root, job, info.get("log_offset", 0))
     if role == "作者":
@@ -3725,6 +4157,12 @@ def finalize_one(root, st, job, children, step_mode=False):
                 quota.mark_free_failure(root, thing, auth)
         if step == "验收":
             record_accept_metric(root, st, thing, job, info, x.get("status") or "", plan)
+            if x.get("status") in ("PASS", "FAIL"):
+                try:
+                    _sm = str((st.get("session_mode_by_thing") or {}).get(thing) or "cold")
+                    session_reuse.record_outcome(root, job=thing, ok=(x.get("status") == "PASS"), mode_name=_sm)
+                except Exception:
+                    pass
         st.setdefault("verdicts", {}).setdefault(thing, {})[step] = "YES" if x["status"] == "PASS" else ("NO" if x["status"] == "FAIL" else "判不了")
         print("收：{}（{}）{}{}{}".format(job, step, x["status"], "，自动重跑 {} 次才出结论".format(x["tries"]) if x["tries"] and x["status"] == "PASS" else "",
               "；" + x["conflict"] if x.get("conflict") and x["conflict"] not in (x.get("why") or "") else ""), flush=True)
@@ -4417,9 +4855,11 @@ def pump_round(root, st, step_mode=False, max_n=None):
         append_event(root, st, "", "这件处理出错", "起 CI 那道时出错（{}：{}）。下一轮再试".format(type(e).__name__, compact(str(e), 200)))
     rows = prune_ready(root)
     if len(rows) >= 3:
-        round_note(root, st, "该合一批", "待合并攒到 {} 件（{}）：跑一次批量合并（fac land），合完再起泵".format(len(rows), "、".join(r["job"] for r in rows)), step_mode)
-    if rows and time.time() - rows[0]["ts"] >= int(os.environ.get("FAC_PUMP_BATCH_S", "3600")):
-        round_note(root, st, "该合一批", "最老的 {} 等了 60 分钟：跑一次批量合并（fac land），合完再起泵".format(rows[0]["job"]), step_mode)
+        batch_remind_due(root, st, rows, "pending_ge_3",
+                         "待合并攒到 {} 件（{}）：跑一次批量合并（fac land），合完再起泵".format(len(rows), "、".join(r["job"] for r in rows)), step_mode)
+    elif rows and time.time() - rows[0]["ts"] >= int(os.environ.get("FAC_PUMP_BATCH_S", "3600")):
+        batch_remind_due(root, st, rows, "oldest_60m",
+                         "最老的 {} 等了 60 分钟：跑一次批量合并（fac land），合完再起泵".format(rows[0]["job"]), step_mode)
     queue = scan_queue(root)
     if prune_suspended(root, st, queue):
         st.pop("stop", None)

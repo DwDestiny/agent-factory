@@ -6,5 +6,103 @@ if [ "${1:-}" = --quota ]; then
   # 这个客户端没有可离线查询的额度接口：查不了按约定退 3，不打印登录态或账号信息
   exit 3
 fi
-cd "$1" || exit 2; mkdir -p "$3"
-timeout "$4" claude -p --dangerously-skip-permissions ${FAC_CLAUDE_MODEL:+--model "$FAC_CLAUDE_MODEL"} < "$2" > "$3/stdout.txt" 2> "$3/stderr.txt"
+_self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
+  case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")" && pwd -P; }
+FACENG_LIBDIR="$(_self)"; . "$FACENG_LIBDIR/engine-lib.sh"
+FACENG_NAME="${FACENG_NAME:-claude}"
+[ $# -ge 4 ] || { echo "用法：claude <工作树> <任务书> <输出目录> <秒>" >&2; exit 2; }
+wt="$1"; brief="$2"; out="$3"; tmo="$4"
+cd "$wt" || exit 2; mkdir -p "$out" || exit 2
+out="$(cd "$out" && pwd -P)" || exit 2
+FACENG_SESSION_WT="$wt"
+rm -f "$out/session_path" 2>/dev/null || :
+
+claude_valid_id() {
+  local v="${1:-}"
+  [ -n "$v" ] || return 1
+  case "$v" in .*|*[!A-Za-z0-9._:-]*) return 1;; esac
+  [ "${#v}" -ge 8 ] && [ "${#v}" -le 128 ]
+}
+
+claude_id_from_ref() {   # <引用：会话标识或指向标识/会话头的文件> <工作树> <输出目录>
+  local v="$1" w="$2" o="$3" id=""
+  [ -n "$v" ] || return 1
+  if claude_valid_id "$v"; then printf '%s\n' "$v"; return 0; fi
+  faceng_session_ok "$v" "$w" "$o" file || return 1
+  id="$(python3 - "$v" <<'PYID' 2>/dev/null
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        line = f.readline().strip()
+    if not line:
+        raise SystemExit(1)
+    try:
+        d = json.loads(line)
+        if isinstance(d, dict):
+            for k in ("sessionId", "session_id", "id"):
+                v = d.get(k)
+                if isinstance(v, str) and v.strip():
+                    print(v.strip())
+                    raise SystemExit(0)
+    except ValueError:
+        pass
+    print(line.split()[0])
+except OSError:
+    raise SystemExit(1)
+PYID
+)" || id=""
+  [ -n "$id" ] && claude_valid_id "$id" || return 1
+  printf '%s\n' "$id"
+}
+
+claude_new_sid() {   # 全新随机 UUID；冷启动/分叉每次都写新会话 ID，同活重试不会撞已有 ID（可带要避开的旧 ID）
+  python3 - "${1:-}" <<'PYSID' 2>/dev/null
+import sys, uuid
+avoid = sys.argv[1] if len(sys.argv) > 1 else ""
+for _ in range(8):
+    s = str(uuid.uuid4())
+    if s != avoid:
+        print(s)
+        break
+else:
+    raise SystemExit(1)
+PYSID
+}
+
+args=(-p --dangerously-skip-permissions)
+[ -n "${FAC_CLAUDE_MODEL:-}" ] && args+=(--model "$FAC_CLAUDE_MODEL")
+sid=""; used=""; base_sid=""
+if [ -n "${FAC_SESSION_FORK:-}" ]; then
+  base_sid="$(claude_id_from_ref "$FAC_SESSION_FORK" "$wt" "$out" 2>/dev/null)" || base_sid=""
+  if [ -n "$base_sid" ]; then
+    sid="$(claude_new_sid "$base_sid" 2>/dev/null)" || sid=""
+    if [ -n "$sid" ] && claude_valid_id "$sid" && [ "$sid" != "$base_sid" ]; then
+      args+=(--resume "$base_sid" --fork-session --session-id "$sid"); used=fork
+    else
+      # 拿不到合法新 ID：仍按基座分叉，但绝不把基座 ID 写回分叉后的 session_path
+      args+=(--resume "$base_sid" --fork-session); sid=""; used=fork_nowrite
+    fi
+  fi
+fi
+if [ -z "$used" ] && [ -n "${FAC_SESSION_FILE:-}" ]; then
+  sid="$(claude_id_from_ref "$FAC_SESSION_FILE" "$wt" "$out" 2>/dev/null)" || sid=""
+  if [ -n "$sid" ]; then args+=(--resume "$sid"); used=resume; fi
+fi
+if [ -z "$used" ] && [ -n "${FAC_SESSION_SAVE:-}" ]; then
+  sid="$(claude_new_sid 2>/dev/null)" || sid=""
+  if [ -n "$sid" ] && claude_valid_id "$sid"; then args+=(--session-id "$sid"); used=cold; else sid=""; fi
+fi
+t0_s="$(date +%s)"
+tmo_cmd="$(faceng_timeout_cmd)"
+"$tmo_cmd" "$tmo" claude "${args[@]}" < "$brief" > "$out/stdout.txt" 2> "$out/stderr.txt"
+rc=$?
+if [ "$rc" = 0 ] && [ -n "$sid" ] && claude_valid_id "$sid" && { [ "$used" = cold ] || [ "$used" = resume ] || { [ "$used" = fork ] && [ "$sid" != "$base_sid" ]; }; } && [ ! -L "$out/session_path" ]; then
+  tmp="$out/.session.path.$$"
+  if [ ! -L "$tmp" ] && printf '%s\n' "$sid" > "$tmp" 2>/dev/null && mv -f "$tmp" "$out/session_path" 2>/dev/null; then
+    printf '%s\n' "$(faceng_session_mode)" > "$out/session_mode" 2>/dev/null || :
+  else
+    rm -f "$tmp" 2>/dev/null || :
+  fi
+fi
+faceng_record_cache "$out" "$t0_s"
+exit "$rc"
