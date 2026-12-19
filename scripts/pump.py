@@ -76,6 +76,9 @@ CI_WAIT_S = 2400   # 最多等多久
 CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
 CI_TRIGGER_WAIT_S = 180   # 推上去这么久还看不到一趟在跑的，记“CI 没触发”，不再干等
 INCR_TIMEOUT_S = 900   # 单件增量一节最多跑这么久（FAC_INCR_TIMEOUT_S 改）
+CI_JOBS_JQ = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped") | (([.steps[]? | select(.status!="pending" and .status!="queued" '
+              'and .status!="skipped" and .conclusion!="skipped")] | length) as $r | .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($r|not) then "notrun" else "ran" end))')
+CI_LOG_LINES = 100   # 失败日志只留最后这么多行
 
 
 def read_text(path):
@@ -1408,7 +1411,7 @@ def mark_read(root, last_id):
 def suspend_job(root, st, job, reason):
     """挂起单件：队列里留着，任务书内容没变、闸要的文件（premise.md 这些）也没变就不再试；哪个变了自动解除（dispatch 里认）。"""
     brief = os.path.join(queue_dir(root), job, "brief.md")
-    st.setdefault("suspended", {})[job] = {"reason": reason, "hash": brief_hash(read_text(brief)), "files": gate_sig(root, job)}
+    st.setdefault("suspended", {})[job] = {"reason": reason, "hash": brief_hash(read_text(brief)), "files": gate_sig(root, job, reason)}
 
 
 def emit(root, st, reason, action, job="", level="notify", step_mode=False):
@@ -2695,6 +2698,10 @@ def plan_checks(root, st, thing, job, outcome, wt):
     if auto_cfg is None or auto_cfg == "":
         auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
     old_plan = (st.get("checks") or {}).get(thing)
+    if old_plan:
+        saved, _se = forms.load_json_file(os.path.join(root, "_tmp", "factory", thing + SUFFIX_OF["CI"], "ci.json"))
+        if isinstance(saved, dict) and saved.get("run_id"):
+            ci_cancel(root, saved["run_id"])   # 新轮次覆盖旧 ci/ 跑次：旧远端 run 若还在跑，立刻取消释放并发槽
     round_no = accept_round_no(st, thing)
     prev_failed = prev_failed_items(old_plan)
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
@@ -3029,12 +3036,34 @@ def conclude(root, st, thing, step_mode):
     return True
 
 
-def gate_sig(root, job):
-    """闸要的文件现在的样子（共同前提 premise.md、目标的 goal.md、方案这几份）：补上了、改过了，挂起自动解除，不用再改任务书。"""
+def factory_sync_sig(root):
+    """主检出 .factory 的同步状态摘要：HEAD 加工作区 .factory（排除运行态 queue/pump）的 porcelain。
+    只是把未提交的 .factory 提交进主线、内容字节没变时 HEAD/status 会变，挂起据此自动解除。"""
+    head, st = "", ""
+    try:
+        p = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+        head = (p.stdout or "").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        q = subprocess.run(["git", "-C", root, "status", "--porcelain", "--", ".factory", ":(exclude).factory/queue", ":(exclude).factory/pump"],
+                           capture_output=True, text=True, timeout=10)
+        st = "\n".join(sorted((q.stdout or "").splitlines()))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return "HEAD={}|STATUS={}".format(head, brief_hash(st)[:16])
+
+
+def gate_sig(root, job, reason=""):
+    """闸要的文件现在的样子（共同前提 premise.md、目标的 goal.md、方案这几份）：补上了、改过了，挂起自动解除，不用再改任务书。
+    .factory 不同步造成的挂起另外拼上主检出 HEAD 与 git status --porcelain .factory 摘要：提交并推送 .factory 后内容没变也要能解挂。"""
     thing = thing_of(job)
     paths = [os.path.join(root, "_tmp", "factory", thing, "premise.md")]
     paths += sorted(glob.glob(os.path.join(root, ".factory", "*.md")) + glob.glob(os.path.join(root, ".factory", "plan", "*.md")))[:40]
-    return "|".join("{}:{}".format(os.path.relpath(p, root), brief_hash(read_text(p))[:12] if os.path.isfile(p) else "-") for p in paths)
+    sig = "|".join("{}:{}".format(os.path.relpath(p, root), brief_hash(read_text(p))[:12] if os.path.isfile(p) else "-") for p in paths)
+    if ".factory" in (reason or ""):
+        sig += "||factory:" + factory_sync_sig(root)
+    return sig
 
 
 def launch_ci(root, st, step_mode=False):
@@ -3047,8 +3076,13 @@ def launch_ci(root, st, step_mode=False):
         job = x["job"]
         if job in (st.get("inflight") or {}):
             continue
+        saved, _se = forms.load_json_file(os.path.join(root, "_tmp", "factory", job, "ci.json"))
+        if isinstance(saved, dict) and saved.get("run_id"):
+            ci_cancel(root, saved["run_id"])   # 旧跑次还在远端（新轮次覆盖旧 ci/ 跑次，或这次要早停跳过）：先同步尽力取消，释放并发槽
         failed = judge_failed(st, thing)
         if failed:   # 审查或验收已经判了没过：这件横竖要返工，CI 不起（起了就是白等几十分钟）
+            wt_ci = author_tree(root, thing)
+            ci_cleanup_remote(wt_ci if os.path.isdir(wt_ci) else root, ci_prefix(root), thing)
             x.update({"status": "SKIP", "why": "另一道已判失败，跳过冗余 CI（{}已经没过）".format(failed)})
             save_state(root, st)
             print("排：{} 的 CI 不跑：{} 已经没过，另一道已判失败，跳过冗余 CI".format(job, failed), flush=True)
@@ -3101,14 +3135,24 @@ def finalize_ci(root, st, job, info, step_mode=False):
         print("收：{}（CI）是上一张检查表起的，作者已经交了新一轮：这个结果不记到这一轮，这一轮的 CI 另起".format(job), flush=True)
         return
     x["out"] = out
+    logrel = str(res.get("log") or "")
+    if not logrel and os.path.isfile(os.path.join(out, "ci.log")):
+        logrel = os.path.relpath(os.path.join(out, "ci.log"), root)
+
+    def with_log(text, limit=200):
+        text = str(text or "")
+        if logrel and "ci.log" not in text:
+            text = (text + "；失败日志：{}".format(logrel)) if text else "失败日志：{}".format(logrel)
+        return compact(text, limit)
+
     if res.get("status") == "SKIP" and res.get("source") == "factory":
         status = "SKIP"   # 工厂自己写的“跳过”（另一道已判失败、早停）：是结论，不是没跑成，不重跑
     if status in ("PASS", "FAIL", "SKIP"):
-        x.update({"status": status, "why": compact(str(res.get("why") or ""), 200), "findings": res.get("findings") or [],
+        x.update({"status": status, "why": with_log(res.get("why"), 320), "findings": res.get("findings") or [],
                   "problems": ["{}".format(f.get("where")) for f in res.get("findings") or [] if isinstance(f, dict)]})
         print("收：{}（CI）{}".format(job, status), flush=True)
     elif judge_failed(st, thing):
-        x.update({"status": "SKIP", "why": "另一道已判失败，跳过冗余 CI 重跑：CI 没跑成也不重跑了"})
+        x.update({"status": "SKIP", "why": with_log("另一道已判失败，跳过冗余 CI 重跑：CI 没跑成也不重跑了", 320)})
         print("收：{}（CI）没跑成；另一道已判失败，跳过冗余 CI 重跑".format(job), flush=True)
     else:
         x["tries"] = int(x.get("tries", 0)) + 1
@@ -3117,7 +3161,7 @@ def finalize_ci(root, st, job, info, step_mode=False):
             print("收：{}（CI）没跑成（{}），自动重跑第 {} 次，不叫醒".format(job, compact(str(res.get("why") or "没留下结果表"), 120), x["tries"]), flush=True)
             save_state(root, st)
             return
-        x.update({"status": "BLOCKED", "why": "CI 连 {} 次没跑成：{}".format(x["tries"], compact(str(res.get("why") or "没留下结果表"), 120))})
+        x.update({"status": "BLOCKED", "why": with_log("CI 连 {} 次没跑成：{}".format(x["tries"], compact(str(res.get("why") or "没留下结果表"), 120)), 320)})
     incr = res.get("incr") if isinstance(res.get("incr"), dict) else {}
     br = incr.get("breaker") if isinstance(incr.get("breaker"), dict) else {}
     if incr.get("escaped_at_full") and br.get("tripped") and step_mode:
@@ -3135,7 +3179,98 @@ def ci_gh(root, args, timeout=90):
     return p.returncode, (p.stdout or "").strip()
 
 
-def ci_write(out, job, round_id, sha, status, why, notes, findings, rc, incr=None):
+def ci_cancel(root, rid):
+    """尽力取消远端 run，释放 GitHub Actions 并发槽：限时、容错、失败不抛异常。"""
+    if not rid:
+        return False
+    try:
+        return ci_gh(root, ["run", "cancel", str(rid)], timeout=30)[0] == 0
+    except Exception:
+        return False
+
+
+def ci_jobs(root, rid, timeout=30):
+    """远端失败/未成功作业的表（作业名 结论 ran/notrun），和 ci_main 里认作业用同一个 jq。"""
+    if not rid:
+        return []
+    _rc, txt = ci_gh(root, ["run", "view", str(rid), "--json", "jobs", "-q", CI_JOBS_JQ], timeout=timeout)
+    return [x.strip() for x in (txt or "").splitlines() if x.strip()]
+
+
+def ci_fetch_log(root, rid, timeout=60):
+    """取失败日志：先 gh run view <id> --log-failed；拿不到再按失败作业 ID 取日志末段。全程限时、不抛异常。"""
+    if not rid:
+        return ""
+    _rc, txt = ci_gh(root, ["run", "view", str(rid), "--log-failed"], timeout=timeout)
+    if txt:
+        return txt
+    rc, raw = ci_gh(root, ["run", "view", str(rid), "--json", "jobs"], timeout=min(30, timeout))
+    if rc != 0 or not raw:
+        return ""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return ""
+    jobs = data.get("jobs") if isinstance(data, dict) else []
+    chunks = []
+    for j in (jobs if isinstance(jobs, list) else [])[:6]:
+        if not isinstance(j, dict) or j.get("conclusion") in ("success", "skipped"):
+            continue
+        jid = j.get("databaseId") or j.get("id")
+        if not jid:
+            continue
+        _rc, t = ci_gh(root, ["run", "view", str(rid), "--job", str(jid), "--log"], timeout=min(30, timeout))
+        if t:
+            chunks.append(t)
+    return "\n".join(chunks)
+
+
+def ci_write_failure_log(out, status, why, rid, job_rows, conclusion, log_text):
+    """把失败作业名、退出状态与最后 100 行核心日志落到 out/ci.log，返回写出的路径。"""
+    tail = (log_text or "").splitlines()
+    if len(tail) > CI_LOG_LINES:
+        tail = tail[-CI_LOG_LINES:]
+    lines = ["CI 失败日志", "状态：{}".format(status), "原因：{}".format(why),
+             "运行 ID：{}".format(rid or "（没取到）"), "结论：{}".format(conclusion or "（没取到）"), "失败作业与退出状态："]
+    lines += ["  " + str(x) for x in (job_rows or [])] or ["  （没取到作业信息）"]
+    lines += ["", "最后 {} 行核心日志：".format(CI_LOG_LINES)] + (tail or ["（没取到日志）"])
+    path = os.path.join(out, "ci.log")
+    forms.atomic_write(path, "\n".join(lines).rstrip() + "\n")
+    return path
+
+
+def ci_cleanup_remote(wt, pref, thing, br="", pushed=False):
+    """清理本次临时检查分支（及同前缀残留 ci/<活名>-*）：限时、失败不抛异常，返回没删掉的说明（全删掉为空串）。"""
+    refs = []
+    if pref and thing:
+        try:
+            p = subprocess.run(["git", "-C", wt, "ls-remote", "--heads", "origin", "refs/heads/{}{}-*".format(pref, thing)],
+                               capture_output=True, text=True, timeout=30)
+            for line in (p.stdout or "").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].startswith("refs/heads/"):
+                    name = parts[1][len("refs/heads/"):]
+                    if name.startswith(pref + thing + "-") and name not in refs:
+                        refs.append(name)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if br and pushed and br not in refs:
+        refs.append(br)
+    failed = []
+    for name in refs:
+        try:
+            p = subprocess.run(["git", "-C", wt, "push", "-q", "origin", "--delete", name], capture_output=True, text=True, timeout=60)
+            ok = p.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if not ok:
+            failed.append(name)
+    if failed:
+        return "临时分支 {} 没删掉：git -C {} push origin --delete {}".format("、".join(failed), wt, " ".join(failed))
+    return ""
+
+
+def ci_write(out, job, round_id, sha, status, why, notes, findings, rc, incr=None, log_path=""):
     """CI 道没有工人：工厂写一份和工人同样的结果表（格式在 forms.py，source 是 factory）。incr 是全量抓到漏检时的附注（escaped_at_full、建议补的映射、熔断器）。"""
     res = {"v": forms.RESULT_V, "job": job, "step": "ci", "round": round_id, "commit": sha, "status": status, "items": [], "findings": findings,
            "why": why, "notes": notes or "", "files": [], "source": "factory", "valid": True, "errors": [], "mismatches": [],
@@ -3143,10 +3278,12 @@ def ci_write(out, job, round_id, sha, status, why, notes, findings, rc, incr=Non
            "controller": {"collected_at": forms.utcnow(), "commit": sha, "tree": "", "files": [], "worker_rc": rc, "base": ""}}
     if incr:
         res["incr"] = incr
+    if log_path:
+        res["log"] = log_path
     forms.atomic_write(os.path.join(out, forms.RESULT_NAME), forms.canonical(res) + "\n")
     forms.atomic_write(os.path.join(out, "rc"), str(rc) + "\n")
     forms.atomic_write(os.path.join(out, "round"), round_id + "\n")
-    forms.atomic_write(os.path.join(out, "stdout.txt"), "CI：{}\n{}\n".format(status, why))
+    forms.atomic_write(os.path.join(out, "stdout.txt"), "CI：{}\n{}{}\n".format(status, why, ("\n" + notes) if notes else ""))
 
 
 def ci_env_float(name, default):
@@ -3176,25 +3313,36 @@ def ci_main(root, thing):
     st, _err = forms.load_json_file(sp)
     if not isinstance(st, dict):
         st = {}
-    round_id, sha, br, pushed = "", "", "", False
-    try:
-        os.unlink(os.path.join(out, forms.RESULT_NAME))   # 上一次没跑成留下的表先拿掉，收的时候只认这一次的
-    except OSError:
-        pass
+    round_id, sha, br, pushed, rid = "", "", "", False, ""
+    pref = ci_prefix(root)
+    cur_jobs, cur_log, cur_conclusion = [], None, ""
+    for stale in (forms.RESULT_NAME, "ci.log"):
+        try:
+            os.unlink(os.path.join(out, stale))   # 上一次留下的表/日志先拿掉，收的时候只认这一次的
+        except OSError:
+            pass
 
     def save():
         forms.atomic_write(sp, forms.canonical(st) + "\n")
 
     def finish(status, why, notes="", findings=None, rc=0, incr=None):
+        nonlocal cur_log, cur_jobs
         why = compact(why, 200)
-        if pushed:
-            try:
-                p = subprocess.run(["git", "-C", wt, "push", "-q", "origin", "--delete", br], capture_output=True, text=True, timeout=60)
-            except (OSError, subprocess.TimeoutExpired):
-                p = None
-            if p is None or p.returncode != 0:
-                notes = (notes + "；" if notes else "") + "临时分支 {} 没删掉：git -C {} push origin --delete {}".format(br, wt, br)
-        ci_write(out, job, round_id, sha, status, why, notes, findings or [], rc, incr=incr)
+        logrel = ""
+        if status in ("FAIL", "ENV"):
+            if cur_log is None or (not cur_log and rid):
+                cur_log = ci_fetch_log(root, rid)
+            jrows = cur_jobs or (ci_jobs(root, rid) if rid else [])
+            cur_jobs = jrows
+            p = ci_write_failure_log(out, status, why, rid, jrows, cur_conclusion, cur_log)
+            logrel = os.path.relpath(p, root)
+            notes = (notes + "；" if notes else "") + "失败日志：{}".format(logrel)
+            why = compact(why + "；失败日志：{}".format(logrel), 320)
+        if status in ("FAIL", "ENV", "SKIP") or pushed:
+            bad = ci_cleanup_remote(wt, pref, thing, br, pushed=pushed)
+            if bad:
+                notes = (notes + "；" if notes else "") + bad
+        ci_write(out, job, round_id, sha, status, why, notes, findings or [], rc, incr=incr, log_path=logrel)
         st["done"] = status
         save()
         print("CI：{} {}".format(status, why), flush=True)
@@ -3208,7 +3356,9 @@ def ci_main(root, thing):
     if not forms.hexok(sha):
         return finish("ENV", "取不到 {} 的提交号".format(wt), rc=3)
     round_id = "ci-" + sha[:12]
-    pref = ci_prefix(root)
+    old_run = str(st.get("run_id") or "") if st.get("sha") and st.get("sha") != sha else ""
+    if old_run:
+        ci_cancel(root, old_run)   # 新轮次覆盖旧 ci/ 跑次：旧提交的远端 run 若还在跑，同步尽力取消释放并发槽
     if st.get("sha") != sha:
         st = {"sha": sha}
     if st.get("prefix") != pref and (not st.get("branch") or not st["branch"].startswith(pref)):
@@ -3327,8 +3477,6 @@ def ci_main(root, thing):
     dispatched = False
     time.sleep(min(8.0, poll))
     jq = '.[] | select(.headSha=="%s") | (.databaseId|tostring)+" "+.status+" "+(.conclusion//"")' % sha
-    jqj = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped") | (([.steps[]? | select(.status!="pending" and .status!="queued" '
-           'and .status!="skipped" and .conclusion!="skipped")] | length) as $r | .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($r|not) then "notrun" else "ran" end))')
     settle = 0.0   # 刚发了重跑：等它从“完了”变回“在跑”再接着等
     while True:
         _grc, raw_rows = ci_gh(root, ["run", "list", "--branch", br, "-L", "10", "--json", "databaseId,headSha,status,conclusion", "-q", jq])
@@ -3342,8 +3490,13 @@ def ci_main(root, thing):
                 rid, rstatus = parts[0], parts[1]
                 conclusion = parts[2].strip() if len(parts) > 2 else ""
         now = time.time()
+        if rid and st.get("run_id") != rid:
+            st["run_id"] = rid
+            save()
         # 早停：同一件事的审查或验收已经判了没过，这件横竖要返工，CI 不再干等、不再重跑红的
         if not (rstatus == "completed" and conclusion == "success") and other_failed():
+            if rid:
+                ci_cancel(root, rid)   # 已有远端 run_id：同步尽力取消，释放并发槽
             return finish("SKIP", "另一道已判失败，跳过冗余 CI 重跑：{}已经没过，不等 {} 的结果了".format(other_failed(), br), note, rc=0)
         if not rid or not rstatus:
             if wf and not dispatched:
@@ -3374,10 +3527,11 @@ def ci_main(root, thing):
         settle = 0.0
         if conclusion == "success":
             return full_done("PASS", "CI 过了", (note + "；" if note else "") + "临时检查分支 {} 的运行 {}".format(br, rid), rc=0)
-        _grc, jobs = ci_gh(root, ["run", "view", rid, "--json", "jobs", "-q", jqj])
+        _grc, jobs = ci_gh(root, ["run", "view", rid, "--json", "jobs", "-q", CI_JOBS_JQ])
         jrows = [x.strip() for x in (jobs or "").splitlines() if x.strip()]
         names = [x.rsplit(" ", 2)[0] for x in jrows]
         all_notrun = bool(jrows) and all(x.endswith(" notrun") for x in jrows)
+        cur_jobs, cur_conclusion = jrows, conclusion
         if all_notrun or conclusion == "cancelled":
             n = int(st.get("cancels", 0) or 0)
             if (all_notrun or conclusion == "cancelled") and n < AUTO_RETRIES:
@@ -3387,6 +3541,7 @@ def ci_main(root, thing):
                     print("CI：一步没跑就被取消（排队超时），算没跑，已重跑第 {} 次".format(n + 1), flush=True)
                     settle = time.time() + poll * 3 + 0.2
                     continue
+            cur_log = ci_fetch_log(root, rid)
             return finish("ENV", "CI 排队被取消 {} 次，没跑成（不是没过）：{}".format(n + 1, "、".join(names) or conclusion or "没有作业"), note, rc=3)
         if not st.get("reran"):
             if ci_gh(root, ["run", "rerun", rid, "--failed"])[0] == 0:
@@ -3395,7 +3550,8 @@ def ci_main(root, thing):
                 print("CI：红了（{}），先重跑没过的那一片一次".format("、".join(names) or conclusion), flush=True)
                 settle = time.time() + poll * 3 + 0.2
                 continue
-        _grc, failed = ci_gh(root, ["run", "view", rid, "--log-failed"], 180)
+        _grc, failed = ci_gh(root, ["run", "view", rid, "--log-failed"], 60)
+        cur_log = failed or ""
         lines = [x.strip() for x in (failed or "").splitlines() if re.search(r"FAIL|ERROR|Error|assert|##\[error\]", x)][:20]
         findings = [{"id": "F{}".format(i + 1), "criterion": "", "severity": "中", "category": "逻辑", "where": x.rsplit(" ", 2)[0],
                      "what": "CI 作业没过（{}）：{}".format(x.rsplit(" ", 2)[-2], "；".join(lines)[:400] or "日志里没认出失败处"), "expect": "这个作业要过"}
@@ -3425,6 +3581,18 @@ def finalize_one(root, st, job, children, step_mode=False):
     if info.get("ci"):
         finalize_ci(root, st, job, info, step_mode)   # CI 那道没有工人：结果只认它自己写的 result.json
         return
+    if role == "作者":
+        envout = outcome.get("out") or ""
+        envwhy = compact(read_text(os.path.join(envout, "envfail")), 200) if envout else ""
+        if envwhy:
+            # 拉回失败：作者输出目录留了 envfail（远程 pull 没成，最新提交可能没取回来）。绝不拿旧提交排审查/验收/CI，任务回队挂着叫人
+            st.setdefault("verdicts", {}).pop(thing, None)
+            remove_ready(root, thing)
+            (st.get("checks") or {}).pop(thing, None)
+            requeue_job(root, job)
+            emit(root, st, "拉回失败", "{} 的作者结果没拉回：{}；不排审查、验收、CI。任务书已放回队列，恢复远程结果后再起泵".format(job, envwhy),
+                 job=job, level="suspend", step_mode=step_mode)
+            return
     # 同一件同一句话 1 小时最多叫一次：这里不再忘掉事件去重账；新一轮结果不同，内容变了自然会再写
     log = log_since(root, job, info.get("log_offset", 0))
     if info.get("superseded") and fac_rc == 75 and "已经换别家接手" in log:
@@ -4084,7 +4252,7 @@ def dispatch(root, st, step_mode=False, max_n=None):
         for spec in rows:
             sus = st.get("suspended", {}).get(spec["name"])
             if sus:
-                sig = gate_sig(root, spec["name"])
+                sig = gate_sig(root, spec["name"], sus.get("reason", ""))
                 if brief_hash(read_text(spec["brief"])) == sus.get("hash") and sus.get("files", "") == sig:
                     continue   # 挂起中：任务书和闸要的文件都没变就不再试，也不算进这一波的宽度
                 st["suspended"].pop(spec["name"], None)   # 任务书改了，或闸要的文件（premise.md 这些）补上了：自动解除
@@ -4104,7 +4272,7 @@ def dispatch(root, st, step_mode=False, max_n=None):
         job = spec["name"]
         sus = st.get("suspended", {}).get(job)
         if sus:
-            sig = gate_sig(root, job)
+            sig = gate_sig(root, job, sus.get("reason", ""))
             if brief_hash(read_text(spec["brief"])) == sus.get("hash") and sus.get("files", "") == sig:
                 continue   # 挂起中：任务书和闸要的文件都没变就不再试
             st["suspended"].pop(job, None)   # 任务书改了，或闸要的文件（premise.md 这些）补上了：自动解除，不用再改任务书
