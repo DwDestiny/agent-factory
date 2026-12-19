@@ -739,3 +739,640 @@ printf '[1]\n' > "$MP/.factory/pump/state.json"; python3 "$DPY" status > "$T/mst
 python3 "$DPY" --root "$MP" leave >/dev/null 2>&1; rm -rf "$MP" "$MH2" "$UP"
 stop_disp
 cd "$T/r" || exit 2
+
+# ---------------------------------------------------------------------------
+# PT1 巡检：全机单实例锁、L1 安全自愈、跨项目隔离叫醒、主人合并通知、30m/24h 去重与 dispatch 集成
+# ---------------------------------------------------------------------------
+# 单实例锁：另一个进程拿着 patrol/lock 时，--once --json 直接返回 skipped=true/reason=locked，不阻塞不重叠
+PH="$T/pat_lock_home"; mkdir -p "$PH/patrol"
+cat > "$T/holdlock.py" <<'E'
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+open(sys.argv[2], "w").write("1")
+time.sleep(30)
+E
+rm -f "$T/pat_locked"
+python3 "$T/holdlock.py" "$PH/patrol/lock" "$T/pat_locked" &
+LHPID=$!
+waitfor '[ -f "$T/pat_locked" ]' 100
+FAC_HOME="$PH" python3 "$H/scripts/patrol.py" --once --json > "$T/pat_lock.json" 2> "$T/pat_lock.err"; r1=$?
+kill "$LHPID" 2>/dev/null; wait "$LHPID" 2>/dev/null; rm -f "$T/pat_locked"
+python3 - "$T/pat_lock.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("skipped") is True and d.get("reason") == "locked", d
+E
+r2=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "巡检：单实例锁被占时 --once --json 直接返回 skipped=true reason=locked（不阻塞不重叠执行）" $?
+
+# 跨项目夹具：projA 有旧阻塞、无人接听、已合 ready 残留、旧 suspended、死租约、远程 held、安全拦截突发、6 件合入；
+# projB 正常。项目 git 仓库有真实分支，用来核对巡检绝不动分支或业务文件
+SH="$T/pat_home"; PA="$T/patA"; PB="$T/patB"
+python3 - "$SH" "$PA" "$PB" <<'E'
+import json, os, subprocess, sys, time
+sh, pa, pb = sys.argv[1:4]
+now = time.time()
+for r in (pa, pb):
+    for d in (".factory/queue", ".factory/pump", "_tmp/factory", "leases"):
+        os.makedirs(os.path.join(sh, d) if d == "leases" else os.path.join(r, d), exist_ok=True)
+os.makedirs(os.path.join(sh, "dispatch"), exist_ok=True)
+open(os.path.join(sh, "dispatch", "projects"), "w").write(pa + "\n" + pb + "\n")
+def git(args):
+    subprocess.run(["git", "-C", pa] + args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+git(["init", "-q"])
+open(os.path.join(pa, "a.txt"), "w").write("base\n")
+git(["add", "a.txt"]); git(["commit", "-qm", "init"]); git(["checkout", "-qb", "side"])
+open(os.path.join(pa, "a.txt"), "w").write("side\n")
+git(["commit", "-qam", "side"])
+# projA：旧排队活 + 已合 ready 残留（x-reacc 对应原活已合且工作树不存在）+ 正常保留项 keepme
+oldb = os.path.join(pa, ".factory", "queue", "oldjob", "brief.md")
+os.makedirs(os.path.dirname(oldb), exist_ok=True); open(oldb, "w").write("# old\n")
+os.utime(oldb, (now - 3600, now - 3600))
+open(os.path.join(pa, ".factory", "queue", "ready.tsv"), "w").write(
+    "%d\tx-reacc\n%d\tkeepme\n" % (now, now))
+open(os.path.join(pa, "_tmp", "factory", "landed.tsv"), "w").write(
+    "%s\tv1\tfactory-x\t0\n" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 1500)) +
+    "".join("%s\tv1\tfactory-y%d\t0\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 1400 + i)), i) for i in range(5)))
+open(os.path.join(pa, "_tmp", "factory", "last-sweep"), "w").write("%d\n" % int(now - 2000))
+json.dump({"suspended": {"gonejob": {"reason": "旧的"}, "oldjob": {"reason": "闸门拦下"}}},
+          open(os.path.join(pa, ".factory", "pump", "state.json"), "w"), ensure_ascii=False)
+open(os.path.join(pa, ".factory", "pump", "events.jsonl"), "w").write(
+    json.dumps({"id": 1, "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 3600)),
+                "job": "evjob", "reason": "闸门拦下", "action": "看"}, ensure_ascii=False) + "\n")
+with open(os.path.join(pa, "_tmp", "factory", "blocked.tsv"), "w") as f:
+    for i in range(3):
+        f.write("%s\t脱敏\tj%d\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 10 - i)), i))
+deadpid = 999999
+while True:
+    try:
+        os.kill(deadpid, 0)
+    except ProcessLookupError:
+        break
+    except PermissionError:
+        pass
+    deadpid -= 1
+row = {"kind": "worker", "cpu": 1, "mem": 1, "pid": deadpid, "proc_start": "x", "ts": now,
+       "job": "dj", "engine": "enga", "role": "作者", "project": "patA", "place": "本机",
+       "place_type": "local", "conn": "", "group": ""}
+open(os.path.join(sh, "leases", "local__patA__dj-enga"), "w").write(json.dumps(row) + "\n")
+row2 = dict(row, place_type="host", conn="remote-host", held="网络失败待恢复", project="patA", job="rj")
+open(os.path.join(sh, "leases", "remote__patA__rj-enga"), "w").write(json.dumps(row2) + "\n")
+E
+PA_HEAD0="$(git -C "$PA" rev-parse HEAD)"; PA_BR0="$(git -C "$PA" branch --show-current)"; PA_TXT0="$(cat "$PA/a.txt")"
+cat > "$T/pat_notify.sh" <<'E'
+#!/bin/sh
+printf 'call\n' >> "$PAT_NOTIFY_LOG"
+cat > "$PAT_ALERT_TEXT"
+E
+chmod +x "$T/pat_notify.sh"
+FAC_HOME="$SH" FAC_NOTIFY_CMD="$T/pat_notify.sh" PAT_NOTIFY_LOG="$T/pat_notify.log" PAT_ALERT_TEXT="$T/pat_alert.txt" \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/pat1.json" 2> "$T/pat1.err"; r1=$?
+# L1 自愈 + 边界保留 + 项目 git 零改动
+python3 - "$SH" "$PA" "$T/pat1.json" "$T/pat_alert.txt" "$T/pat_notify.log" "$PA_HEAD0" "$PA_BR0" "$PA_TXT0" <<'E'
+import json, os, subprocess, sys
+sh, pa, resf, alertf, notifyf, head0, br0, txt0 = sys.argv[1:9]
+d = json.load(open(resf, encoding="utf-8"))
+assert d["schema"] == 1 and all(k in d for k in ("schema", "ts", "cycle_id", "global", "projects", "alerts", "healed", "pending_issues")), d
+assert d["cycle_id"] and isinstance(d["global"], dict) and isinstance(d["projects"], dict)
+alerts = d["alerts"]
+kinds = {(a["scope"], a.get("project"), a["kind"]) for a in alerts}
+assert ("project", "patA", "stuck") in kinds, kinds
+assert ("project", "patA", "unattended") in kinds, kinds
+assert ("project", "patA", "security_burst") in kinds, kinds
+assert ("project", "patA", "sweep_due") in kinds, kinds
+assert not any(a.get("project") == "patB" for a in alerts), alerts
+healed = {h["kind"] for h in d["healed"]}
+assert {"dead_lease", "stale_ready", "stale_suspended"} <= healed, healed
+assert not os.path.exists(os.path.join(sh, "leases", "local__patA__dj-enga"))
+assert os.path.exists(os.path.join(sh, "leases", "remote__patA__rj-enga"))
+ready = open(os.path.join(pa, ".factory", "queue", "ready.tsv"), encoding="utf-8").read()
+assert "x-reacc" not in ready and "keepme" in ready, ready
+st = json.load(open(os.path.join(pa, ".factory", "pump", "state.json"), encoding="utf-8"))
+assert "gonejob" not in st.get("suspended", {}) and "oldjob" in st.get("suspended", {}), st
+assert subprocess.check_output(["git", "-C", pa, "rev-parse", "HEAD"], text=True).strip() == head0
+assert subprocess.check_output(["git", "-C", pa, "branch", "--show-current"], text=True).strip() == br0
+assert open(os.path.join(pa, "a.txt")).read().strip() == txt0.strip()
+log = open(os.path.join(sh, "patrol", "patrol.jsonl"), encoding="utf-8").read()
+assert "dead_lease" in log and "stale_ready" in log
+alertsj = json.load(open(os.path.join(sh, "patrol", "alerts.json"), encoding="utf-8"))
+assert alertsj["schema"] == 1 and "alerts" in alertsj and "healed" in alertsj and "projects" in alertsj and "global" in alertsj and "pending_issues" in alertsj
+assert len(open(notifyf, encoding="utf-8").read().splitlines()) == 1
+assert "patA" in open(alertf, encoding="utf-8").read()
+ev_a = open(os.path.join(pa, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+assert "巡检阻塞" in ev_a
+open(os.path.join(pa, ".factory", "pump", "ev_count"), "w").write(str(ev_a.count("巡检阻塞")))
+E
+r2=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "巡检：L1 自愈清已合 ready.tsv 残留/队列外 suspended/死租约，远程 held 完整保留，项目 git 分支与业务文件零改动，alerts.json 契约字段齐" $?; [ $? = 0 ] || cat "$T/pat1.err"
+python3 - "$SH" "$PA" "$PB" "$T/pat1.json" <<'E'
+import json, os, sys
+sh, pa, pb, resf = sys.argv[1:5]
+d = json.load(open(resf, encoding="utf-8"))
+ev_a = open(os.path.join(pa, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+n = ev_a.count("巡检阻塞")
+want = len([a for a in d["alerts"] if a.get("scope") == "project" and a.get("project") == "patA"])
+assert want >= 3 and n >= want, (n, want)
+pb_ev = os.path.join(pb, ".factory", "pump", "events.jsonl")
+assert (not os.path.exists(pb_ev)) or open(pb_ev, encoding="utf-8").read() == ""
+E
+r1=$?
+[ "$r1" = 0 ]; ok "巡检：projA 的 events.jsonl 收到 巡检阻塞，projB 的 events.jsonl 0 写入（绝不串项目）" $?
+
+# 第二轮（30 分钟冷却期内）：不再发通知、不重复写 events.jsonl、sweep_due 24h 内不重复产生
+FAC_HOME="$SH" FAC_NOTIFY_CMD="$T/pat_notify.sh" PAT_NOTIFY_LOG="$T/pat_notify.log" PAT_ALERT_TEXT="$T/pat_alert.txt" \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/pat2.json" 2> "$T/pat2.err"; r1=$?
+python3 - "$SH" "$PA" "$T/pat2.json" "$T/pat_notify.log" <<'E'
+import json, os, sys
+sh, pa, resf, notifyf = sys.argv[1:5]
+d = json.load(open(resf, encoding="utf-8"))
+assert d["healed"] == [], d["healed"]
+assert not any(a.get("kind") == "sweep_due" for a in d["alerts"]), d["alerts"]
+ev_a = open(pa + "/.factory/pump/events.jsonl", encoding="utf-8").read()
+before = int(open(pa + "/.factory/pump/ev_count", encoding="utf-8").read())
+assert ev_a.count("巡检阻塞") == before, (ev_a.count("巡检阻塞"), before)
+assert len(open(notifyf, encoding="utf-8").read().splitlines()) == 1
+assert not os.path.exists(pa + "/.factory/pump/events.jsonl") or "巡检阻塞" in ev_a
+E
+r2=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "巡检：30 分钟冷却期内第二轮不重复发 FAC_NOTIFY_CMD 通知、不重复写 events.jsonl；sweep_due 24h 内去重" $?; [ $? = 0 ] || cat "$T/pat2.err"
+
+# 双项目同时告警：同一轮 FAC_NOTIFY_CMD 只调 1 次，摘要按项目分组包含两个项目
+DHP="$T/pat_dual_home"; DPA="$T/patDualA"; DPB="$T/patDualB"
+python3 - "$DHP" "$DPA" "$DPB" <<'E'
+import os, sys, time
+sh, pa, pb = sys.argv[1:4]
+now = time.time()
+os.makedirs(os.path.join(sh, "dispatch"), exist_ok=True)
+open(os.path.join(sh, "dispatch", "projects"), "w").write(pa + "\n" + pb + "\n")
+for r in (pa, pb):
+    b = os.path.join(r, ".factory", "queue", "j1", "brief.md")
+    os.makedirs(os.path.dirname(b), exist_ok=True); open(b, "w").write("# x\n")
+    os.utime(b, (now - 3600, now - 3600))
+    os.makedirs(os.path.join(r, ".factory", "pump"), exist_ok=True)
+E
+FAC_HOME="$DHP" FAC_NOTIFY_CMD="$T/pat_notify.sh" PAT_NOTIFY_LOG="$T/pat_dual.log" PAT_ALERT_TEXT="$T/pat_dual.txt" \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/pat_dual.json" 2> "$T/pat_dual.err"; r1=$?
+FAC_HOME="$DHP" FAC_NOTIFY_CMD="$T/pat_notify.sh" PAT_NOTIFY_LOG="$T/pat_dual.log" PAT_ALERT_TEXT="$T/pat_dual.txt" \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/pat_dual2.json" 2> "$T/pat_dual2.err"; r3=$?
+python3 - "$DHP" "$DPA" "$DPB" "$T/pat_dual.log" "$T/pat_dual.txt" <<'E'
+import os, sys
+sh, pa, pb, logf, txtf = sys.argv[1:6]
+lines = open(logf, encoding="utf-8").read().splitlines()
+assert len(lines) == 1, lines
+txt = open(txtf, encoding="utf-8").read()
+assert "patDualA" in txt and "patDualB" in txt, txt
+for r in (pa, pb):
+    ev = open(os.path.join(r, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+    assert "巡检阻塞" in ev, (r, ev)
+E
+r2=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "巡检：双项目同时告警合并成 1 条摘要，FAC_NOTIFY_CMD 仅调用 1 次（防轰炸），各自只叫醒自己项目" $?; [ $? = 0 ] || { cat "$T/pat_dual.err"; cat "$T/pat_dual2.err"; }
+
+# dispatch 同进程 patrol_tick：按间隔节流触发；巡检抛错只警告一次，不中断 one_round 派活
+python3 - "$H/scripts" "$T/pat_tick_home" <<'E'
+import io, os, sys, contextlib
+sys.path.insert(0, sys.argv[1])
+os.environ["FAC_HOME"] = sys.argv[2]
+os.environ["FAC_PATROL_INTERVAL_S"] = "5"
+os.environ["FAC_PATROL"] = "on"
+import dispatch, patrol
+calls = []
+def boom(**kw):
+    calls.append(kw)
+    raise RuntimeError("patrol boom")
+patrol.run_cycle = boom
+dispatch._PATROL_LAST.clear(); dispatch._PATROL_LAST.update({"home": None, "ts": None})
+dispatch._PATROL_WARNED.clear(); dispatch._PATROL_WARNED.update({"home": None})
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    dispatch.patrol_tick([], {}, now=100.0)
+    dispatch.patrol_tick([], {}, now=101.0)
+    dispatch.patrol_tick([], {}, now=106.0)
+assert len(calls) == 2, calls
+assert err.getvalue().count("巡检出错") == 1, err.getvalue()
+pa = os.path.join(sys.argv[2], "proj")
+os.makedirs(os.path.join(pa, ".factory", "queue", "j1"), exist_ok=True)
+open(os.path.join(pa, ".factory", "queue", "j1", "brief.md"), "w").write("# x\n")
+dispatch.project_busy = lambda r: True
+dispatch.cpu_from_leases = lambda n: 0.0
+dispatch.recover_due_held = lambda *a, **k: ""
+seq = []
+left = [1]
+def step(root, maxn):
+    seq.append(os.path.basename(root))
+    got = ["j1"] if left[0] else []
+    left[0] = 0
+    return {"launched": got, "waiting": [], "cpu": 1.0, "stop": ""}
+dispatch.run_step = step
+launched, steps = dispatch.one_round([pa], {}, {}, "", False)
+assert launched == 1 and steps >= 1 and seq and seq[0] == "proj", (launched, steps, seq)
+E
+r1=$?
+[ "$r1" = 0 ]; ok "dispatch：patrol_tick 同进程按 FAC_PATROL_INTERVAL_S 节流触发，巡检抛错只警告一次且不中断 one_round 派活" $?
+
+# dispatch status：有高优巡检告警或待处理 issue 时文本顶部单行摘要（--json 带 patrol 字段），无告警零噪音
+S3H="$T/pat_status_home"; mkdir -p "$S3H/patrol"
+python3 - "$S3H" <<'E'
+import json, os, sys
+sh = sys.argv[1]
+doc = {"schema": 1, "ts": 1700000000, "cycle_id": "cyc-x", "global": {}, "projects": {},
+       "alerts": [{"scope": "project", "project": "pA", "level": "high", "kind": "unattended",
+                   "id": "unattended", "message": "pA 无人接听"}],
+       "healed": [], "pending_issues": 2}
+open(os.path.join(sh, "patrol", "alerts.json"), "w").write(json.dumps(doc, ensure_ascii=False))
+E
+FAC_HOME="$S3H" python3 "$DPY" status > "$T/pat_status.out" 2>&1; r1=$?
+FAC_HOME="$S3H" python3 "$DPY" status --json > "$T/pat_status.json" 2>&1; r2=$?
+python3 - "$T/pat_status.out" "$T/pat_status.json" <<'E'
+import json, sys
+txt = open(sys.argv[1], encoding="utf-8").read().splitlines()
+hits = [l for l in txt if "【巡检】" in l]
+assert len(hits) == 1, txt
+assert "高优 1 条" in hits[0] and "待处理工厂问题 2 条" in hits[0], hits[0]
+d = json.load(open(sys.argv[2], encoding="utf-8"))
+p = d.get("patrol")
+assert isinstance(p, dict) and p.get("high") == 1 and p.get("pending_issues") == 2 and p.get("summary"), p
+E
+r3=$?
+rm -f "$S3H/patrol/alerts.json"
+FAC_HOME="$S3H" python3 "$DPY" status > "$T/pat_status0.out" 2>&1; r4=$?
+FAC_HOME="$S3H" python3 "$DPY" status --json > "$T/pat_status0.json" 2>&1; r5=$?
+python3 - "$T/pat_status0.out" "$T/pat_status0.json" <<'E'
+import json, sys
+txt = open(sys.argv[1], encoding="utf-8").read()
+assert "【巡检】" not in txt, txt
+d = json.load(open(sys.argv[2], encoding="utf-8"))
+p = d.get("patrol") or {}
+assert p.get("high") == 0 and p.get("pending_issues") == 0 and not p.get("summary"), p
+E
+r6=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ] && [ "$r5" = 0 ] && [ "$r6" = 0 ]; ok "dispatch status：有高优告警时文本顶部单行【巡检】摘要、--json 带 patrol 字段；无告警时文本零噪音、patrol 为空" $?
+
+# ---------------------------------------------------------------------------
+# PT1 返工回归（F1～F5）：引擎并集、持锁重读并发写回、告警契约字段、通知失败不记冷却/桌面降级、--fix 单实例拉起
+# ---------------------------------------------------------------------------
+# --- F1：_engines() 并集口径对齐（home/engines ∪ scripts/engines，同名去重，和 quota.list_engines()/fac engines() 同口径）；
+#     home 有已冷却 myeng 且仓库仍有可用引擎时绝不误报 all_workers_cooling，只有全部启用引擎冷却才报
+F1H="$T/f1_home"; F1BIN="$T/f1_bin"; mkdir -p "$F1H/engines" "$F1H/cooldown" "$F1BIN"
+printf '#!/bin/sh\nexit 0\n' > "$F1H/engines/myeng"; chmod +x "$F1H/engines/myeng"
+printf '#!/bin/sh\nexit 0\n' > "$F1H/engines/claude"; chmod +x "$F1H/engines/claude"   # 同名的 home 覆盖 / 去重
+printf '#!/bin/sh\nexit 0\n' > "$F1BIN/claude"; chmod +x "$F1BIN/claude"   # 仓库 scripts/engines/claude 的“命令在 PATH 里”
+python3 - "$H/scripts" "$F1H" "$F1BIN" <<'E'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+os.environ.pop("FAC_ENGINES", None)
+os.environ["FAC_HOME"] = sys.argv[2]
+os.environ["PATH"] = sys.argv[3] + os.pathsep + os.environ["PATH"]
+import patrol, quota
+pe = patrol._engines(sys.argv[2]); qe = quota.list_engines()
+assert "myeng" in pe and "claude" in pe, pe
+assert pe == qe, (pe, qe)
+assert pe.count("claude") == 1 and pe == sorted(set(pe)), pe
+E
+r0=$?
+now_f1="$(date +%s)"
+printf '%s 测试冷却\n' "$((now_f1 + 3600))" > "$F1H/cooldown/myeng"
+env -u FAC_ENGINES FAC_HOME="$F1H" PATH="$F1BIN:$PATH" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f1_part.json" 2> "$T/f1_part.err"; r1=$?
+python3 - "$T/f1_part.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+eng = d.get("global", {}).get("engines") or []
+cool = d.get("global", {}).get("cooling_engines") or []
+assert "myeng" in eng and "claude" in eng, (eng, cool)
+assert cool == ["myeng"], cool
+assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+E
+r2=$?
+python3 - "$T/f1_part.json" "$F1H/cooldown" "$now_f1" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+for e in d["global"]["engines"]:
+    with open(os.path.join(sys.argv[2], e), "w") as f:
+        f.write("%d 全部冷却\n" % (int(sys.argv[3]) + 3600))
+E
+env -u FAC_ENGINES FAC_HOME="$F1H" PATH="$F1BIN:$PATH" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f1_all.json" 2> "$T/f1_all.err"; r3=$?
+python3 - "$T/f1_all.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+eng = d["global"]["engines"]; cool = d["global"]["cooling_engines"]
+assert cool == eng and len(eng) >= 2, (eng, cool)
+hits = [a for a in d["alerts"] if a.get("kind") == "all_workers_cooling"]
+assert len(hits) == 1, d["alerts"]
+assert all(e in hits[0]["detail"] for e in eng), hits[0]
+E
+r4=$?
+[ "$r0" = 0 ] && [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ]; ok "F1 引擎并集：_engines 与 quota.list_engines 同口径（home ∪ scripts/engines，同名去重），home 的 myeng 冷却时不误报全部冷却；全部启用引擎都冷却才报 all_workers_cooling" $?; [ $? = 0 ] || { cat "$T/f1_part.err" "$T/f1_all.err" 2>/dev/null; }
+
+# --- F2：L1 自愈与 pump.py 共用项目泵锁、重新读取最新磁盘文件，只移除确认失效的目标条目，
+#     并发写入的 inflight/verdicts/loops 与 ready.tsv 新行 100% 保留
+F2P="$T/f2proj"; mkdir -p "$F2P/.factory/queue/oldjob" "$F2P/.factory/pump" "$F2P/_tmp/factory" "$T/f2_home/patrol"
+printf '# old\n' > "$F2P/.factory/queue/oldjob/brief.md"
+python3 - "$H/scripts" "$F2P" "$T/f2_home" <<'E'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+root, home = sys.argv[2], sys.argv[3]
+st_path = os.path.join(root, ".factory", "pump", "state.json")
+with open(st_path, "w") as f:
+    json.dump({"suspended": {"gonejob": {"reason": "旧的"}, "oldjob": {"reason": "闸门拦下"}}}, f, ensure_ascii=False)
+with open(st_path, encoding="utf-8") as f:
+    old_snapshot = json.load(f)   # 巡检开头读到的旧快照
+# 模拟并发泵在旧快照读完之后写入新字段
+with open(st_path, encoding="utf-8") as f:
+    cur = json.load(f)
+cur["inflight"] = {"keep1": {"pid": 1, "started": time.time()}}
+cur["verdicts"] = {"oldjob": {"round": "r1", "verdict": "CHANGES_REQUESTED"}}
+cur["loops"] = {"oldjob": {"n": 2}}
+with open(st_path, "w") as f:
+    json.dump(cur, f, ensure_ascii=False, sort_keys=True, indent=2)
+import patrol
+healed = []
+now = time.time()
+got, q = patrol._prune_suspended(root, old_snapshot, True, now, "cyc-f2", os.path.basename(root), healed, home)
+with open(st_path, encoding="utf-8") as f:
+    disk = json.load(f)
+assert "gonejob" not in disk.get("suspended", {}) and "oldjob" in disk.get("suspended", {}), disk
+assert disk.get("inflight") == cur["inflight"], disk
+assert disk.get("verdicts") == cur["verdicts"] and disk.get("loops") == cur["loops"], disk
+assert got.get("inflight") == cur["inflight"] and got.get("verdicts") == cur["verdicts"], got
+assert any(h.get("kind") == "stale_suspended" and h.get("jobs") == ["gonejob"] for h in healed), healed
+import pump
+fd = pump.lock_pump(root); assert fd is not None, "项目泵锁没释放"; os.close(fd)
+E
+r0=$?
+python3 - "$H/scripts" "$F2P" "$T/f2_home" <<'E'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+root, home = sys.argv[2], sys.argv[3]
+ready = os.path.join(root, ".factory", "queue", "ready.tsv")
+with open(ready, "w") as f:
+    f.write("%d\tx-reacc\n%d\tkeepme\n" % (time.time(), time.time()))
+with open(os.path.join(root, "_tmp", "factory", "landed.tsv"), "w") as f:
+    f.write("%s\tv1\tfactory-x\n" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60)))
+import patrol
+orig = patrol._landed_names
+def hook(r):
+    # 巡检读完 ready.tsv 后、落盘前，并发方追加了一行新 ready：只许删失效目标条目，新行必须保留
+    with open(ready, "a") as f:
+        f.write("%d\tnewjob\n" % time.time())
+    patrol._landed_names = orig
+    return orig(r)
+patrol._landed_names = hook
+healed = []
+now = time.time()
+patrol._prune_ready(root, True, now, "cyc-f2r", os.path.basename(root), healed, home)
+with open(ready, encoding="utf-8") as f:
+    lines = [l for l in f.read().splitlines() if l.strip()]
+jobs = [l.split("\t")[1] for l in lines if len(l.split("\t")) >= 2]
+assert "x-reacc" not in jobs and "keepme" in jobs and "newjob" in jobs, lines
+assert any(h.get("kind") == "stale_ready" and "x-reacc" in (h.get("jobs") or []) for h in healed), healed
+import pump
+fd = pump.lock_pump(root); assert fd is not None, "项目泵锁没释放"; os.close(fd)
+E
+r1=$?
+[ "$r0" = 0 ] && [ "$r1" = 0 ]; ok "F2 并发写回：持项目泵锁重读最新文件，只删失效 suspended/ready 条目，并发写入的 inflight/verdicts/loops 与 ready 新行 100% 保留" $?
+
+# --- F3：每条告警（alerts 与 projects[p].alerts）都含完整契约字段：id/level/kind/scope/project/title/detail/action/ts + message 兼容
+F3H="$T/f3_home"; F3P="$T/f3proj"; F3S="$T/f3_stale"
+mkdir -p "$F3H/dispatch" "$F3P/.factory/queue/oldjob" "$F3P/.factory/pump" "$F3P/_tmp/factory" "$F3H/cooldown"
+printf '# old\n' > "$F3P/.factory/queue/oldjob/brief.md"
+printf '%s\n' "$F3P" > "$F3H/dispatch/projects"
+printf '999999 x 1\n' > "$F3H/dispatch/alive"   # alive 过期（死 PID + 旧时间戳）→ dispatch_down，且显式 off 标记阻止拉起
+: > "$F3H/dispatch/off"
+mkdir -p "$F3H/engines"; printf '#!/bin/sh\nexit 0\n' > "$F3H/engines/myeng"; chmod +x "$F3H/engines/myeng"
+printf '%d 测试冷却\n' "$(( $(date +%s) + 3600 ))" > "$F3H/cooldown/myeng"
+python3 - "$F3P" <<'E'
+import json, os, sys, time
+root = sys.argv[1]; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+for p in (os.path.join(root, ".factory", "queue", "oldjob", "brief.md"),):
+    os.utime(p, (now - 3600, now - 3600))
+with open(os.path.join(root, ".factory", "pump", "events.jsonl"), "w") as f:
+    f.write(json.dumps({"id": 1, "t": iso(now - 3600), "job": "evjob", "reason": "闸门拦下", "action": "看"}, ensure_ascii=False) + "\n")
+with open(os.path.join(root, "_tmp", "factory", "blocked.tsv"), "w") as f:
+    for i in range(3):
+        f.write("%s\t脱敏\tj%d\n" % (iso(now - 10 - i), i))
+with open(os.path.join(root, "_tmp", "factory", "landed.tsv"), "w") as f:
+    f.write("".join("%s\tv1\tfactory-y%d\t0\n" % (iso(now - 1400 + i), i) for i in range(6)))
+with open(os.path.join(root, "_tmp", "factory", "last-sweep"), "w") as f:
+    f.write("%d\n" % int(now - 2000))
+E
+env -u FAC_ENGINES FAC_HOME="$F3H" FAC_ENGINES=myeng FAC_DISK_MIN=999999 FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f3.json" 2> "$T/f3.err"; r1=$?
+python3 - "$T/f3.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+alerts = d.get("alerts") or []
+kinds = {a.get("kind") for a in alerts}
+need = {"dispatch_down", "disk", "all_workers_cooling", "cross_project_starvation", "stuck", "sweep_due", "unattended", "security_burst"}
+assert need <= kinds, (need - kinds, kinds)
+proj_alerts = [a for p in (d.get("projects") or {}).values() for a in (p.get("alerts") or [])]
+assert proj_alerts, d.get("projects")
+def check(a):
+    for k in ("id", "level", "kind", "scope", "project", "title", "detail", "action", "ts"):
+        assert k in a, (k, a)
+    assert a["level"] in ("high", "warn"), a
+    assert a["scope"] in ("global", "project"), a
+    assert isinstance(a["ts"], (int, float)) and not isinstance(a["ts"], bool) and a["ts"] > 0, a
+    for k in ("id", "kind", "title", "detail", "action"):
+        assert str(a[k]).strip(), (k, a)
+    assert a["message"] == a["title"] or a["message"] == a["title"] + "：" + a["detail"], a
+for a in alerts + proj_alerts:
+    check(a)
+E
+r2=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "F3 告警契约：alerts 与 projects[p].alerts 每条都含非空 id/level(high|warn)/kind/scope/project/title/detail/action/ts，message==title 或 title+：+detail" $?; [ $? = 0 ] || { cat "$T/f3.err" 2>/dev/null; }
+
+# --- F4：通知出口顺序 cmd→webhook→桌面回退；全部失败/没出口不记冷却，补配成功出口立即补发，成功后冷却生效；桌面通知可静默禁用且失败不抛
+F4H="$T/f4_fail_home"; F4P="$T/f4_fail_proj"; mkdir -p "$F4H/patrol" "$F4H/dispatch" "$F4P/.factory/queue/oldjob" "$F4P/.factory/pump" "$T/f4_bin" "$T/f4_empty"
+printf '%s\n' "$F4P" > "$F4H/dispatch/projects"
+printf '# old\n' > "$F4P/.factory/queue/oldjob/brief.md"
+python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-3600; os.utime(p,(t,t))' "$F4P/.factory/queue/oldjob/brief.md"
+rm -f "$T/f4_ok.log" "$T/f4_fail_notify.log" "$T/f4_ns_ok.log" "$T/f4_ns_off.log" "$T/f4_ns_bad.log"
+FAC_HOME="$F4H" FAC_NOTIFY_CMD="exit 1" FAC_PATROL_DESKTOP_NOTIFY=off \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f4_fail.json" 2> "$T/f4_fail.err"; r1=$?
+python3 - "$F4H" <<'E'
+import json, sys
+st = json.load(open(sys.argv[1] + "/patrol/notify-state.json", encoding="utf-8"))
+assert st.get("notify_keys") == {}, st
+E
+r2=$?
+# 必败命令之后立刻换成功命令：必须立即补发（证明失败那一轮没记冷却）
+FAC_HOME="$F4H" FAC_NOTIFY_CMD="$T/pat_notify.sh" PAT_NOTIFY_LOG="$T/f4_ok.log" PAT_ALERT_TEXT="$T/f4_ok.txt" FAC_PATROL_DESKTOP_NOTIFY=off \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f4_ok.json" 2> "$T/f4_ok.err"; r3=$?
+FAC_HOME="$F4H" FAC_NOTIFY_CMD="$T/pat_notify.sh" PAT_NOTIFY_LOG="$T/f4_ok.log" PAT_ALERT_TEXT="$T/f4_ok.txt" FAC_PATROL_DESKTOP_NOTIFY=off \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f4_ok2.json" 2> "$T/f4_ok2.err"; r4=$?
+python3 - "$F4H" "$T/f4_ok.log" <<'E'
+import json, sys
+st = json.load(open(sys.argv[1] + "/patrol/notify-state.json", encoding="utf-8"))
+keys = st.get("notify_keys") or {}
+assert keys and any("|stuck|" in k for k in keys), keys
+lines = open(sys.argv[2], encoding="utf-8").read().splitlines()
+assert len(lines) == 1, lines   # 补配成功那轮补发 1 次，下一轮 30m 冷却内不再发
+E
+r5=$?
+# 桌面通知回退：cmd 必败 + Linux notify-send（有 DISPLAY）→ 调桌面一次并记冷却
+cat > "$T/f4_bin/notify-send" <<'E'
+#!/bin/sh
+printf '%s\n' "$*" >> "$F4_NS_LOG"
+exit "${F4_NS_RC:-0}"
+E
+chmod +x "$T/f4_bin/notify-send"
+F4DH="$T/f4_desktop_home"; F4DP="$T/f4_desktop_proj"; mkdir -p "$F4DH/dispatch" "$F4DP/.factory/queue/oldjob" "$F4DP/.factory/pump"
+printf '%s\n' "$F4DP" > "$F4DH/dispatch/projects"
+printf '# old\n' > "$F4DP/.factory/queue/oldjob/brief.md"
+python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-3600; os.utime(p,(t,t))' "$F4DP/.factory/queue/oldjob/brief.md"
+env -u FAC_NOTIFY_WEBHOOK FAC_HOME="$F4DH" FAC_NOTIFY_CMD="exit 1" PATH="$T/f4_bin:$PATH" DISPLAY=":99" F4_NS_LOG="$T/f4_ns_ok.log" \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f4_desktop.json" 2> "$T/f4_desktop.err"; r6=$?
+# 被 FAC_PATROL_DESKTOP_NOTIFY=off 静默禁用：不调 notify-send、不记冷却
+F4DOH="$T/f4_desktop_off_home"; F4DOP="$T/f4_desktop_off_proj"; mkdir -p "$F4DOH/dispatch" "$F4DOP/.factory/queue/oldjob" "$F4DOP/.factory/pump"
+printf '%s\n' "$F4DOP" > "$F4DOH/dispatch/projects"
+printf '# old\n' > "$F4DOP/.factory/queue/oldjob/brief.md"
+python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-3600; os.utime(p,(t,t))' "$F4DOP/.factory/queue/oldjob/brief.md"
+env -u FAC_NOTIFY_CMD -u FAC_NOTIFY_WEBHOOK FAC_HOME="$F4DOH" PATH="$T/f4_bin:$PATH" DISPLAY=":99" F4_NS_LOG="$T/f4_ns_off.log" FAC_PATROL_DESKTOP_NOTIFY=off \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f4_off.json" 2> "$T/f4_off.err"; r7=$?
+# notify-send 失败：不抛异常、不记冷却
+F4DFH="$T/f4_desktop_bad_home"; F4DFP="$T/f4_desktop_bad_proj"; mkdir -p "$F4DFH/dispatch" "$F4DFP/.factory/queue/oldjob" "$F4DFP/.factory/pump"
+printf '%s\n' "$F4DFP" > "$F4DFH/dispatch/projects"
+printf '# old\n' > "$F4DFP/.factory/queue/oldjob/brief.md"
+python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-3600; os.utime(p,(t,t))' "$F4DFP/.factory/queue/oldjob/brief.md"
+env -u FAC_NOTIFY_CMD -u FAC_NOTIFY_WEBHOOK FAC_HOME="$F4DFH" PATH="$T/f4_bin:$PATH" DISPLAY=":99" F4_NS_LOG="$T/f4_ns_bad.log" F4_NS_RC=1 \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/f4_bad.json" 2> "$T/f4_bad.err"; r8=$?
+# 没命令（PATH 里没有 notify-send）也不抛异常、不记冷却
+F4NMH="$T/f4_none_home"; F4NMP="$T/f4_none_proj"; mkdir -p "$F4NMH/dispatch" "$F4NMP/.factory/queue/oldjob" "$F4NMP/.factory/pump"
+printf '%s\n' "$F4NMP" > "$F4NMH/dispatch/projects"
+printf '# old\n' > "$F4NMP/.factory/queue/oldjob/brief.md"
+python3 -c 'import os,sys,time; p=sys.argv[1]; t=time.time()-3600; os.utime(p,(t,t))' "$F4NMP/.factory/queue/oldjob/brief.md"
+PY3="$(command -v python3)"
+env -u FAC_NOTIFY_CMD -u FAC_NOTIFY_WEBHOOK FAC_HOME="$F4NMH" PATH="$T/f4_empty" DISPLAY=":99" \
+  "$PY3" "$H/scripts/patrol.py" --once --json > "$T/f4_none.json" 2> "$T/f4_none.err"; r9=$?
+python3 - "$F4DH" "$F4DOH" "$F4DFH" "$F4NMH" "$T/f4_ns_ok.log" "$T/f4_ns_off.log" "$T/f4_ns_bad.log" <<'E'
+import json, os, sys
+dh, doh, dfh, nmh, ns_ok, ns_off, ns_bad = sys.argv[1:8]
+def state(h):
+    return json.load(open(os.path.join(h, "patrol", "notify-state.json"), encoding="utf-8"))
+assert os.path.isfile(ns_ok) and open(ns_ok, encoding="utf-8").read().count("--app-name=agent-factory") == 1, open(ns_ok, encoding="utf-8").read() if os.path.exists(ns_ok) else "missing"
+assert "f4_desktop_proj" in open(ns_ok, encoding="utf-8").read()
+assert state(dh).get("notify_keys"), state(dh)
+assert (not os.path.exists(ns_off) or os.path.getsize(ns_off) == 0), ns_off
+assert state(doh).get("notify_keys") == {}, state(doh)
+assert os.path.exists(ns_bad) and os.path.getsize(ns_bad) > 0
+assert state(dfh).get("notify_keys") == {}, state(dfh)
+assert state(nmh).get("notify_keys") == {}, state(nmh)
+E
+r10=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ] && [ "$r5" = 0 ] && [ "$r6" = 0 ] && [ "$r7" = 0 ] && [ "$r8" = 0 ] && [ "$r9" = 0 ] && [ "$r10" = 0 ]; ok "F4 通知出口：cmd 失败不记冷却、补配成功立即补发且之后冷却生效；cmd 失败回退桌面 notify-send 成功记冷却；FAC_PATROL_DESKTOP_NOTIFY=off / notify-send 失败 / 找不到命令都静默不抛且不记冷却" $?; [ $? = 0 ] || { cat "$T/f4_fail.err" "$T/f4_ok.err" "$T/f4_desktop.err" "$T/f4_off.err" "$T/f4_bad.err" "$T/f4_none.err" 2>/dev/null; }
+
+# --- F5：--fix 单实例拉起调度室：显式 off/pause 或已有活实例锁时绝不拉起；异常退出且无锁时调用一次并记 healed
+F5LOG="$T/f5_restarts.log"
+cat > "$T/f5_restart.sh" <<'E'
+#!/bin/sh
+printf 'restart\n' >> "$F5_RESTART_LOG"
+exit 0
+E
+chmod +x "$T/f5_restart.sh"
+mk_f5_home() {   # $1=home 目录：登记一个项目 + 一行过期 alive
+  rm -rf "$1"; mkdir -p "$1/dispatch" "$1/proj"
+  printf '%s\n' "$1/proj" > "$1/dispatch/projects"
+  printf '999999 x 1\n' > "$1/dispatch/alive"
+}
+# 显式 fac dispatch off：写入停用标记后巡逻 --fix 绝不拉起
+F5O="$T/f5_off_home"; mk_f5_home "$F5O"
+XDG_CONFIG_HOME="$T/f5_xdg_off" FAC_HOME="$F5O" python3 "$DPY" off > "$T/f5_off_disp.out" 2>&1; r_off0=$?
+[ -f "$F5O/dispatch/off" ]; r_off1=$?
+rm -f "$F5LOG"
+env -u FAC_ENGINES FAC_HOME="$F5O" FAC_PATROL_RESTART_CMD="$T/f5_restart.sh" F5_RESTART_LOG="$F5LOG" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json --fix > "$T/f5_off.json" 2> "$T/f5_off.err"; r_off2=$?
+python3 - "$T/f5_off.json" "$F5LOG" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert not os.path.exists(sys.argv[2]), "显式 off 不该拉起"
+assert not any(h.get("kind") == "dispatch_restart" for h in d.get("healed") or []), d.get("healed")
+E
+r_off3=$?
+# 显式 pause：同样绝不拉起
+F5P="$T/f5_pause_home"; mk_f5_home "$F5P"
+ps0="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; print(placing.process_start(int(sys.argv[2])))' "$H/scripts" "$$")"
+printf '%s %s %s\n' "$$" "$ps0" 测试中 > "$F5P/dispatch/pause"
+rm -f "$F5LOG"
+env -u FAC_ENGINES FAC_HOME="$F5P" FAC_PATROL_RESTART_CMD="$T/f5_restart.sh" F5_RESTART_LOG="$F5LOG" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json --fix > "$T/f5_pause.json" 2> "$T/f5_pause.err"; r_p0=$?
+python3 - "$T/f5_pause.json" "$F5LOG" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("global", {}).get("dispatch_paused"), d.get("global")
+assert not os.path.exists(sys.argv[2]), "pause 不该拉起"
+assert not any(h.get("kind") == "dispatch_restart" for h in d.get("healed") or []), d.get("healed")
+E
+r_p1=$?
+# 已有活实例持锁：绝不拉起
+F5L="$T/f5_lock_home"; mk_f5_home "$F5L"
+rm -f "$T/f5_lock_ready"
+python3 "$T/holdlock.py" "$F5L/dispatch/lock" "$T/f5_lock_ready" &
+F5HPID=$!
+waitfor '[ -f "$T/f5_lock_ready" ]' 100; r_l0=$?
+rm -f "$F5LOG"
+env -u FAC_ENGINES FAC_HOME="$F5L" FAC_PATROL_RESTART_CMD="$T/f5_restart.sh" F5_RESTART_LOG="$F5LOG" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json --fix > "$T/f5_lock.json" 2> "$T/f5_lock.err"; r_l1=$?
+kill "$F5HPID" 2>/dev/null; wait "$F5HPID" 2>/dev/null; rm -f "$T/f5_lock_ready"
+python3 - "$T/f5_lock.json" "$F5LOG" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert not os.path.exists(sys.argv[2]), "已有活实例持锁时不该拉起"
+assert not any(h.get("kind") == "dispatch_restart" for h in d.get("healed") or []), d.get("healed")
+E
+r_l2=$?
+# 异常退出且无锁：--fix 调一次拉起并记 healed；--no-fix 不拉起
+F5A="$T/f5_alive_home"; mk_f5_home "$F5A"
+rm -f "$F5LOG"
+env -u FAC_ENGINES FAC_HOME="$F5A" FAC_PATROL_RESTART_CMD="$T/f5_restart.sh" F5_RESTART_LOG="$F5LOG" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json --fix > "$T/f5_alive.json" 2> "$T/f5_alive.err"; r_a0=$?
+python3 - "$T/f5_alive.json" "$F5LOG" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+lines = open(sys.argv[2], encoding="utf-8").read().splitlines() if os.path.exists(sys.argv[2]) else []
+assert len(lines) == 1, lines
+recs = [h for h in d.get("healed") or [] if h.get("kind") == "dispatch_restart"]
+assert len(recs) == 1 and recs[0].get("scope") == "global" and recs[0].get("project") == "", d.get("healed")
+E
+r_a1=$?
+rm -f "$F5LOG"
+env -u FAC_ENGINES FAC_HOME="$F5A" FAC_PATROL_RESTART_CMD="$T/f5_restart.sh" F5_RESTART_LOG="$F5LOG" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json --no-fix > "$T/f5_nofix.json" 2> "$T/f5_nofix.err"; r_a2=$?
+python3 - "$T/f5_nofix.json" "$F5LOG" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert not os.path.exists(sys.argv[2]), "--no-fix 不该拉起"
+assert not any(h.get("kind") == "dispatch_restart" for h in d.get("healed") or []), d.get("healed")
+E
+r_a3=$?
+# systemd 用户服务确已启用（假 systemctl/loginctl + 隔离的单元目录）：走 dispatch.py on 拉起，不传假命令
+F5S="$T/f5_sys_home"; mk_f5_home "$F5S"
+S5H="$T/f5_sys_user_home"; S5XDG="$S5H/.config"; S5BIN="$T/f5_sysbin"
+mkdir -p "$S5XDG/systemd/user" "$S5BIN"
+printf '[Unit]\n' > "$S5XDG/systemd/user/factory-dispatch.service"
+cat > "$S5BIN/systemctl" <<'E'
+#!/bin/sh
+case "$*" in *is-enabled*) echo enabled;; esac
+exit 0
+E
+cat > "$S5BIN/loginctl" <<'E'
+#!/bin/sh
+echo "Linger=yes"
+E
+chmod +x "$S5BIN/systemctl" "$S5BIN/loginctl"
+env -u FAC_ENGINES -u FAC_NOTIFY_CMD -u FAC_NOTIFY_WEBHOOK HOME="$S5H" XDG_CONFIG_HOME="$S5XDG" PATH="$S5BIN:$PATH" \
+  FAC_HOME="$F5S" FAC_PATROL_DESKTOP_NOTIFY=off \
+  python3 "$H/scripts/patrol.py" --once --json --fix > "$T/f5_sys.json" 2> "$T/f5_sys.err"; r_s0=$?
+python3 - "$T/f5_sys.json" "$S5XDG/systemd/user/factory-dispatch.service" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+recs = [h for h in d.get("healed") or [] if h.get("kind") == "dispatch_restart"]
+assert len(recs) == 1, d.get("healed")
+txt = open(sys.argv[2], encoding="utf-8").read()
+assert "ExecStart=" in txt and "--service run" in txt, txt
+E
+r_s1=$?
+[ "$r_off0" = 0 ] && [ "$r_off1" = 0 ] && [ "$r_off2" = 0 ] && [ "$r_off3" = 0 ] && [ "$r_p0" = 0 ] && [ "$r_p1" = 0 ] && [ "$r_l0" = 0 ] && [ "$r_l1" = 0 ] && [ "$r_l2" = 0 ] && [ "$r_a0" = 0 ] && [ "$r_a1" = 0 ] && [ "$r_a2" = 0 ] && [ "$r_a3" = 0 ] && [ "$r_s0" = 0 ] && [ "$r_s1" = 0 ]; ok "F5 拉起：显式 off / pause / 已有活实例持锁时绝不拉起；异常退出且无锁时 --fix 单实例拉起一次并记 healed（--no-fix 不拉）；systemd 用户服务启用时走 dispatch.py on" $?; [ $? = 0 ] || { cat "$T/f5_off.err" "$T/f5_pause.err" "$T/f5_lock.err" "$T/f5_alive.err" "$T/f5_nofix.err" "$T/f5_sys.err" 2>/dev/null; }
