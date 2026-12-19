@@ -146,6 +146,102 @@ def esc(value, limit=None):
     return html.escape(clean_text(value, limit), quote=True)
 
 
+def _pending_issues_value(value):
+    """待确认工厂 Bug 草稿数：只收非负整数，坏值当 0。"""
+    if isinstance(value, bool):
+        return 0
+    try:
+        n = int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return n if n > 0 else 0
+
+
+def _read_patrol_alerts(fac_home):
+    """安全读取巡检告警与待确认 Issue 草稿数（只读）：返回 (alerts, pending_issues)。
+    alerts.json 坏 JSON/缺文件/坏条目都静默忽略；只取 level=="high"，字段经 clean_text 截断清洗。
+    issue-drafts 只统计 status=="draft" 的 *.json 数量，绝不把草稿正文、路径、机器名带出去。"""
+    alerts, pending = [], 0
+    patrol_dir = os.path.join(str(fac_home or ""), "patrol")
+    doc = None
+    try:
+        with open(os.path.join(patrol_dir, "alerts.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError, UnicodeDecodeError, TypeError):
+        doc = None
+    items = doc.get("alerts") if isinstance(doc, dict) else doc
+    if isinstance(items, list):
+        for a in items:
+            if not isinstance(a, dict) or a.get("level") != "high":
+                continue
+            ts = None
+            for key in ("ts", "since", "time", "at"):
+                v = a.get(key)
+                if v is None:
+                    continue
+                ts = parse_iso(v)
+                if ts is None and isinstance(v, str):
+                    try:
+                        ts = float(v)
+                    except (TypeError, ValueError, OverflowError):
+                        ts = None
+                if ts is not None:
+                    break
+            try:
+                raw_title = a.get("title") if isinstance(a.get("title"), str) else ""
+                raw_detail = a.get("detail") if isinstance(a.get("detail"), str) else ""
+                raw_action = a.get("action") if isinstance(a.get("action"), str) else ""
+                raw_message = a.get("message") if isinstance(a.get("message"), str) else ""
+                title = clean_text(raw_title, 160)
+                detail = clean_text(raw_detail, 160)
+                message = clean_text(raw_message, 320)
+                if not title:
+                    # 兼容老格式：只有 message（常见是“标题：详情”），没有就退回 kind/巡检
+                    head, sep, tail = message.partition("：")
+                    if sep and head.strip():
+                        title = clean_text(head, 160)
+                        detail = detail or clean_text(tail, 160)
+                    else:
+                        title = clean_text(raw_message, 160) or clean_text(a.get("kind") or "巡检", 60)
+                if not detail and message and message != title:
+                    detail = clean_text(message, 160)
+                why_text = title
+                if detail and detail != title:
+                    why_text = title + "：" + detail
+                alert = {
+                    "project": clean_text(a.get("project") or "全部项目", 60),
+                    "job": clean_text(a.get("kind") or "巡检", 40),
+                    "why": "巡检：" + clean_text(why_text, 160),
+                    "since": ts,
+                    "source": "patrol",
+                }
+                action = clean_text(raw_action, 240)
+                if action:
+                    alert["action"] = action
+                alerts.append(alert)
+            except Exception:
+                continue
+    drafts_dir = os.path.join(patrol_dir, "issue-drafts")
+    try:
+        names = sorted(os.listdir(drafts_dir))
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(drafts_dir, name)
+        try:
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(d, dict) and d.get("status") == "draft":
+            pending += 1
+    return alerts, pending
+
+
 def parse_iso(value):
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         try:
@@ -890,6 +986,15 @@ def collect(now=None, days=7.0, project=None, ver=None, compare=None, with_repor
                         alerts.append({"project": proj, "job": clean_text(job),
                                        "why": "停着：" + clean_text(why), "since": None})
 
+    patrol_alerts, pending_issues = _read_patrol_alerts(fac_home())
+    have_alert = {(a.get("project"), a.get("job"), a.get("why")) for a in alerts}
+    for pa in patrol_alerts:
+        key = (pa.get("project"), pa.get("job"), pa.get("why"))
+        if key in have_alert:
+            continue
+        have_alert.add(key)
+        alerts.append(pa)
+
     annotate_costs(costs)
 
     # 正在跑：标着保留、进程已经没了的占用不算在跑（和 pump.active_project_leases 同一判断）
@@ -1124,6 +1229,7 @@ def collect(now=None, days=7.0, project=None, ver=None, compare=None, with_repor
         except Exception:
             cache_modes = {}
     return {"now": now, "summary": summary, "alerts": alerts, "machines": machines,
+            "pending_issues": pending_issues,
             "running": running, "waiting": waiting, "charts": charts,
             "project_table": project_table, "worker_table": worker_table,
             "project_unmerged": {r["name"]: r["unmerged"] for r in project_table},
@@ -1195,6 +1301,7 @@ def _live_from(data):
     running, waiting = _public_live_rows(data)
     return {"now": data.get("now"), "summary": data.get("summary") or {},
             "alerts": data.get("alerts") or [], "machines": data.get("machines") or [],
+            "pending_issues": _pending_issues_value(data.get("pending_issues")),
             "running": running, "waiting": waiting,
             "disp_alive": bool(data.get("disp_alive")),
             "machines_full": bool(data.get("machines_full")),
@@ -1484,7 +1591,7 @@ def api_payload(now=None, days=7.0, project="", ver="", compare=""):
     out["now"] = data.get("now", now)
     out["days"] = days
     running, waiting = _public_live_rows(data)
-    for k in ("summary", "alerts", "machines", "disp_alive",
+    for k in ("summary", "alerts", "machines", "pending_issues", "disp_alive",
               "machines_full", "charts", "project_unmerged", "cache_modes"):
         out[k] = data.get(k)
     out["running"] = running

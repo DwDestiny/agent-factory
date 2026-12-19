@@ -266,6 +266,8 @@ main{max-width:var(--container-max);margin:0 auto;padding:18px 24px 64px}
 .alert-list{margin:6px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}
 .alert-list li{display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}
 .alert-list .why{color:var(--err);font-weight:600}
+.alert-list li.alert-pending{border-top:1px solid var(--line);padding-top:5px;margin-top:1px}
+.alert-list li.alert-pending .why{color:var(--warn)}
 .btn-mini{border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:2px 7px;font-size:.72rem;min-height:24px}
 .live-grid{display:grid;grid-template-columns:40% minmax(0,60%);gap:14px;align-items:start}
 .live-title{font-size:.86rem;font-weight:600;margin:0 0 8px;display:flex;justify-content:space-between;gap:8px}
@@ -476,23 +478,45 @@ def _kpis(snap):
 
 def _alerts(live):
     alerts = live.get("alerts") or []
-    if not alerts:
+    if not isinstance(alerts, list):
+        alerts = []
+    try:
+        pending = int(live.get("pending_issues") or 0)
+    except (TypeError, ValueError, OverflowError):
+        pending = 0
+    if pending < 0:
+        pending = 0
+    if not alerts and pending <= 0:
         return ('<div id="alert-bar" class="alert-bar ok">没有要你处理的 · 0 条告警 · 工厂当前没有阻断项</div>')
     now = live.get("now") or time.time()
-    out = ['<div id="alert-bar" class="alert-bar bad"><strong>要你处理（{} 条）</strong><ul class="alert-list">'.format(len(alerts))]
+    total = len(alerts) + (1 if pending > 0 else 0)
+    out = ['<div id="alert-bar" class="alert-bar bad"><strong>要你处理（{} 条）</strong><ul class="alert-list">'.format(total)]
     for a in alerts:
         since = a.get("since")
         dur = fmt_duration(now - float(since)) if since else "时长未知"
-        cmd = "fac health --full"
         why = a.get("why") or ""
-        if "额度" in why:
-            cmd = "fac dispatch status"
+        cmd = a.get("action") or ""
+        if not cmd:
+            if "额度" in why:
+                cmd = "fac dispatch status"
+            elif a.get("source") == "patrol":
+                cmd = "fac patrol"
+            else:
+                cmd = "fac health --full"
         out.append(
             '<li><span>[{} · {}]</span><span class="why">{}</span>'
             '<span>已停 {}</span>'
             '<button type="button" class="btn-mini" data-copy="{}">复制处置提示</button>'
             '<code class="mono tiny">{}</code></li>'.format(
                 esc(a.get("project")), esc(a.get("job")), esc(why), esc(dur), esc_attr(cmd), esc(cmd)))
+    if pending > 0:
+        cmd = "fac issue-report list"
+        out.append(
+            '<li class="alert-pending"><span>[工厂 Bug 草稿 · 待确认]</span>'
+            '<span class="why">待确认工厂 Bug 草稿 {} 条</span>'
+            '<button type="button" class="btn-mini" data-copy="{}">复制处置提示</button>'
+            '<code class="mono tiny">{}</code></li>'.format(
+                pending, esc_attr(cmd), esc(cmd)))
     out.append("</ul></div>")
     return "".join(out)
 
@@ -1404,14 +1428,20 @@ JS = r"""
     return out+'</div>';
   }
   function alertsHtml(live){
-    var alerts=live.alerts||[];
-    if(!alerts.length)return '<div id="alert-bar" class="alert-bar ok">没有要你处理的 · 0 条告警 · 工厂当前没有阻断项</div>';
+    var alerts=live.alerts||[];if(!Array.isArray(alerts))alerts=[];
+    var pending=Number(live.pending_issues||0);if(!isFinite(pending)||pending<0)pending=0;pending=Math.floor(pending);
+    if(!alerts.length&&!pending)return '<div id="alert-bar" class="alert-bar ok">没有要你处理的 · 0 条告警 · 工厂当前没有阻断项</div>';
     var now=num(live.now,Date.now()/1000);
-    var out='<div id="alert-bar" class="alert-bar bad"><strong>要你处理（'+alerts.length+' 条）</strong><ul class="alert-list">';
+    var total=alerts.length+(pending>0?1:0);
+    var out='<div id="alert-bar" class="alert-bar bad"><strong>要你处理（'+total+' 条）</strong><ul class="alert-list">';
     alerts.forEach(function(a){
-      var d=a.since?dur(now-Number(a.since)):'—';var cmd=(a.why||'').indexOf('额度')>=0?'fac dispatch status':'fac health --full';
+      var d=a.since?dur(now-Number(a.since)):'时长未知';var why=a.why||'';var cmd=a.action||(why.indexOf('额度')>=0?'fac dispatch status':(a.source==='patrol'?'fac patrol':'fac health --full'));
       out+='<li><span>['+esc(a.project)+' · '+esc(a.job)+']</span><span class="why">'+esc(a.why)+'</span><span>已停 '+esc(d)+'</span><button type="button" class="btn-mini" data-copy="'+esc(cmd)+'">复制处置提示</button><code class="mono tiny">'+esc(cmd)+'</code></li>';
     });
+    if(pending>0){
+      var pcmd='fac issue-report list';
+      out+='<li class="alert-pending"><span>[工厂 Bug 草稿 · 待确认]</span><span class="why">待确认工厂 Bug 草稿 '+pending+' 条</span><button type="button" class="btn-mini" data-copy="'+esc(pcmd)+'">复制处置提示</button><code class="mono tiny">'+esc(pcmd)+'</code></li>';
+    }
     return out+'</ul></div>';
   }
   function machinesHtml(live){
@@ -1863,7 +1893,7 @@ JS = r"""
   }
   function applyServerData(data){
     if(data.schema===2){
-      var live={now:data.now,summary:data.summary,alerts:data.alerts,machines:data.machines,running:data.running,waiting:data.waiting,disp_alive:data.disp_alive,machines_full:!!data.machines_full,project_unmerged:data.project_unmerged||{}};
+      var live={now:data.now,summary:data.summary,alerts:data.alerts,machines:data.machines,pending_issues:data.pending_issues,running:data.running,waiting:data.waiting,disp_alive:data.disp_alive,machines_full:!!data.machines_full,project_unmerged:data.project_unmerged||{}};
       state.snap=data;state.live=live;state.markdown=data.markdown||'';state.extra={cache_modes:data.cache_modes||{}};state.compareBlock=data.compare||null;
     }
   }
@@ -2001,7 +2031,7 @@ JS = r"""
   }
   function snapshotView(){
     var view=JSON.parse(JSON.stringify(state.snap||{}));
-    if(state.live){view.live={summary:state.live.summary,alerts:state.live.alerts,machines:state.live.machines,running:state.live.running,waiting:state.live.waiting,disp_alive:state.live.disp_alive};}
+    if(state.live){view.live={summary:state.live.summary,alerts:state.live.alerts,pending_issues:state.live.pending_issues,machines:state.live.machines,running:state.live.running,waiting:state.live.waiting,disp_alive:state.live.disp_alive};}
     return view;
   }
   function downloadText(name,text,type){

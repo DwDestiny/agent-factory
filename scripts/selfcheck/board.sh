@@ -1305,7 +1305,7 @@ const sandbox = { document, location: { search, pathname: "/static-a2.html" }, h
   setTimeout() { return 0; }, clearTimeout() {}, URLSearchParams, console };
 vm.createContext(sandbox);
 vm.runInContext(html.slice(jsStart + 8, jsEnd), sandbox, { filename: "board.js" });
-process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML, kpis: el("kpis-slot").innerHTML, compare: el("compare-panel").innerHTML || el("compare-panel-wrap").innerHTML, trends: el("trends-slot").innerHTML }));
+process.stdout.write(JSON.stringify({ workers: el("workers-slot").innerHTML, projects: el("projects-slot").innerHTML, live: el("live-slot").innerHTML, kpis: el("kpis-slot").innerHTML, compare: el("compare-panel").innerHTML || el("compare-panel-wrap").innerHTML, trends: el("trends-slot").innerHTML, alerts: el("alert-bar-slot").innerHTML }));
 JSF1
 F1_DOM_RC=1
 if [ -n "${CHROME_BIN:-$(command -v google-chrome 2>/dev/null || command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || true)}" ]; then
@@ -2029,3 +2029,163 @@ PYUI6
 else
   ok "A2/F6 真实浏览器无头量数：本机没有可用的 Chrome 或 Node(WebSocket)，跳过浏览器截图（已由 --out 静态与 /api/data 测试覆盖）" 0
 fi
+
+# ===== A1 新增：巡检告警与待确认 Issue 草稿接入 #alert-bar（XSS 转义、缺文件/坏 JSON 降级、双端一致） =====
+echo "== 厂况页·巡检告警与待确认 Issue 草稿"
+python3 - "$H" "$T" <<'PYHD'
+import json, os, re, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board, board_ui
+cf = tempfile.mkdtemp(prefix="patrol-", dir=T)
+old = os.environ.get("FAC_HOME")
+os.environ["FAC_HOME"] = cf
+try:
+    # 缺文件：零报错、零额外噪音，保持原零告警状态
+    d0 = board.collect(now=1000)
+    assert d0["pending_issues"] == 0 and d0["alerts"] == [], (d0["pending_issues"], d0["alerts"])
+    p0 = board.render(d0)
+    assert "没有要你处理的 · 0 条告警 · 工厂当前没有阻断项" in p0
+    # 坏 JSON / 坏草稿：静默忽略，不影响采集
+    os.makedirs(os.path.join(cf, "patrol", "issue-drafts"))
+    open(os.path.join(cf, "patrol", "alerts.json"), "w", encoding="utf-8").write("{坏 JSON")
+    open(os.path.join(cf, "patrol", "issue-drafts", "bad.json"), "w", encoding="utf-8").write("{坏")
+    d1 = board.collect(now=1000)
+    assert d1["pending_issues"] == 0 and d1["alerts"] == []
+    # 高优巡检告警 + 待确认草稿；草稿正文/路径/机器名绝不出现
+    json.dump({"alerts": [
+        {"level": "high", "project": "<script>p</script>", "kind": "卡住",
+         "title": "<script>alert(1)</script>" + "长" * 300, "detail": "<img src=x onerror=alert(2)>",
+         "action": "fac dispatch status --x \"<script>3</script>\"", "ts": 900},
+        {"level": "low", "project": "p", "kind": "提示", "title": "低优不算"},
+        {"level": "high", "project": "", "kind": "", "title": "全局问题", "detail": "<svg onload=alert(4)>",
+         "action": "fac patrol --json", "ts": "2020-01-01T00:00:00Z"},
+        {"level": "high", "project": "旧项目", "kind": "旧格式", "message": "旧格式标题：旧格式详情", "ts": 901},
+    ]}, open(os.path.join(cf, "patrol", "alerts.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump({"status": "draft", "body": "SECRET-BODY-MARKER", "path": "/private/secret/path",
+               "machine": "m-secret"}, open(os.path.join(cf, "patrol", "issue-drafts", "d1.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump({"status": "sent", "body": "SECRET-SENT"}, open(os.path.join(cf, "patrol", "issue-drafts", "d2.json"), "w", encoding="utf-8"))
+    al, pending = board._read_patrol_alerts(cf)
+    assert pending == 1 and len(al) == 3, (len(al), pending)
+    assert all(a["source"] == "patrol" and a["why"].startswith("巡检：") for a in al)
+    assert any(a["project"] == "全部项目" and a["job"] == "巡检" for a in al)
+    xss = [a for a in al if a["project"] == "<script>p</script>"][0]
+    assert xss["why"].endswith("…") and len(xss["why"]) <= len("巡检：") + 161, xss["why"]
+    assert "action" in xss and "fac dispatch status" in xss["action"], xss
+    oldfmt = [a for a in al if a["project"] == "旧项目"][0]
+    assert "旧格式标题" in oldfmt["why"] and "旧格式详情" in oldfmt["why"] and "action" not in oldfmt, oldfmt
+    glob = [a for a in al if a["project"] == "全部项目"][0]
+    assert "全局问题" in glob["why"] and "svg" in glob["why"] and glob.get("action") == "fac patrol --json", glob
+    d = board.collect(now=1000)
+    assert d["pending_issues"] == 1 and len(d["alerts"]) == 3, (d["pending_issues"], d["alerts"])
+    page = board.render(d)
+    assert "巡检：&lt;script&gt;alert(1)&lt;/script&gt;" in page and "<script>alert(1)</script>" not in page
+    assert "&lt;svg onload=alert(4)&gt;" in page and "<svg onload=alert(4)>" not in page
+    assert "&lt;script&gt;3&lt;/script&gt;" in page and "<script>3</script>" not in page
+    assert "旧格式标题：旧格式详情" in page and "fac patrol" in page and "fac patrol --json" in page
+    assert "待确认工厂 Bug 草稿 1 条" in page and "fac issue-report list" in page
+    assert "SECRET-BODY-MARKER" not in page and "m-secret" not in page and "/private/secret/path" not in page
+    live = board._live_from(d)
+    assert live["pending_issues"] == 1
+    api = board.api_payload(now=1000, project="p_normal")
+    assert api["pending_issues"] == 1
+    page_static, _data = board.build_static_page(now=1000)
+    m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', page_static, re.S)
+    assert m, "静态页缺 board-data"
+    bd = json.loads(m.group(1))
+    assert bd["live"]["pending_issues"] == 1
+    assert any(a.get("source") == "patrol" for a in bd["live"]["alerts"])
+    assert "SECRET-BODY-MARKER" not in m.group(1) and "m-secret" not in m.group(1)
+    open(os.path.join(T, "patrol-alert.html"), "w", encoding="utf-8").write(page_static)
+    open(os.path.join(T, "patrol-live.json"), "w", encoding="utf-8").write(json.dumps(bd["live"], ensure_ascii=False))
+finally:
+    if old is None:
+        os.environ.pop("FAC_HOME", None)
+    else:
+        os.environ["FAC_HOME"] = old
+print("ok")
+PYHD
+r_py=$?
+r_js=0
+if command -v node >/dev/null 2>&1; then
+  node "$T/f1_node.cjs" "$T/patrol-alert.html" "" > "$T/patrol-node.json" 2> "$T/patrol-node.err"; nrc=$?
+  if [ "$nrc" = 0 ]; then
+    python3 - "$H" "$T" <<'PYHDJS'
+import json, os, sys
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board_ui
+live = json.load(open(os.path.join(T, "patrol-live.json"), encoding="utf-8"))
+got = json.load(open(os.path.join(T, "patrol-node.json"), encoding="utf-8")).get("alerts") or ""
+want = board_ui._alerts(live)
+assert got == want, ("JS 与服务端告警栏不一致", got, want)
+assert "待确认工厂 Bug 草稿 1 条" in got and "fac issue-report list" in got
+assert "<script>alert(1)</script>" not in got and "<script>3</script>" not in got
+assert "&lt;svg onload=alert(4)&gt;" in got and "fac patrol --json" in got
+print("ok")
+PYHDJS
+    r_js=$?
+  else
+    cat "$T/patrol-node.err" 2>/dev/null; r_js=1
+  fi
+fi
+[ "$r_py" = 0 ] && [ "$r_js" = 0 ]
+ok "A1 巡检告警栏：_read_patrol_alerts 容错缺文件/坏 JSON，只取高优并截断清洗，待确认草稿只出计数不泄正文/路径/机器名；alert-bar 展示告警与 issue-report list 提示，XSS 转义，_live_from//api/data/静态 payload.live 透出 pending_issues，JS 与服务端双端一致（负向：漏转义、漏计数或泄露草稿就红）" $?
+
+# ===== 真脚本端到端：临时 FAC_HOME 真跑 fac patrol / issue-report / health / 看板数据接口 =====
+echo "== 厂况页·PT1/PT2 真脚本端到端"
+E2E="$T/e2e-board"; mkdir -p "$E2E/home" "$E2E/cf/dispatch"
+printf '999999 bogus 1\n' > "$E2E/cf/dispatch/alive"
+HOME="$E2E/home" FAC_HOME="$E2E/cf" bash "$F" patrol --once --json > "$T/e2e-patrol.json" 2> "$T/e2e-patrol.err"; e_pr=$?
+python3 - "$T/e2e-patrol.json" "$E2E/cf" <<'PYEP'
+import json, os, sys
+out = json.load(open(sys.argv[1], encoding="utf-8"))
+assert isinstance(out.get("alerts"), list) and out["alerts"], out
+a = out["alerts"][0]
+assert a.get("level") == "high" and a.get("title") and a.get("detail") and a.get("action") and a.get("message"), a
+disk = json.load(open(os.path.join(sys.argv[2], "patrol", "alerts.json"), encoding="utf-8"))
+assert disk.get("alerts") and disk["alerts"][0].get("title") == a["title"], disk
+PYEP
+e_py=$?
+cat > "$T/e2e-tb.txt" <<'E2ETB'
+Traceback (most recent call last):
+  File "scripts/pump.py", line 42, in run
+    tick()
+AssertionError: boom
+E2ETB
+HOME="$E2E/home" FAC_HOME="$E2E/cf" FAC_AUTO_ISSUE=off bash "$F" issue-report record --source scripts/pump.py --error "$(cat "$T/e2e-tb.txt")" > "$T/e2e-rec.out" 2>&1; e_rec=$?
+HOME="$E2E/home" FAC_HOME="$E2E/cf" bash "$F" issue-report list --json > "$T/e2e-list.json" 2> "$T/e2e-list.err"; e_ls=$?
+python3 - "$T/e2e-list.json" "$E2E/cf" <<'PYEL'
+import glob, json, os, sys
+r = json.load(open(sys.argv[1], encoding="utf-8"))
+assert r.get("pending") == 1 and len(r.get("drafts") or []) == 1, r
+d = os.path.join(sys.argv[2], "patrol", "issue-drafts")
+files = [f for f in glob.glob(os.path.join(d, "*.json")) if json.load(open(f, encoding="utf-8")).get("status") == "draft"]
+assert len(files) == 1, files
+PYEL
+e_ld=$?
+FAKE_MAIN=success TMPDIR="$T" HOME="$E2E/home" FAC_HOME="$E2E/cf" bash "$F" health > "$T/e2e-health.out" 2>&1; e_h=$?
+has "$(cat "$T/e2e-health.out")" '巡检告警 1 条' && has "$(cat "$T/e2e-health.out")" 'fac patrol' && has "$(cat "$T/e2e-health.out")" '待确认的工厂 Bug 草稿 1 条' && has "$(cat "$T/e2e-health.out")" 'fac issue-report list'; e_hg=$?
+python3 - "$H" "$E2E/cf" <<'PYEB'
+import json, os, sys
+H, cf = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+os.environ["FAC_HOME"] = cf
+import board
+al, pending = board._read_patrol_alerts(cf)
+assert pending == 1 and len(al) == 1 and al[0]["source"] == "patrol", (al, pending)
+assert "调度室失活" in al[0]["why"] and al[0].get("action", "").startswith("fac dispatch status"), al
+d = board.collect(now=__import__("time").time())
+assert d["pending_issues"] == 1 and any(a.get("source") == "patrol" for a in d["alerts"]), d["alerts"]
+api = board.api_payload(now=d["now"], project="")
+assert api["pending_issues"] == 1 and any(a.get("source") == "patrol" for a in (api.get("alerts") or [])), api.get("alerts")
+page, _ = board.build_static_page(now=d["now"])
+assert "待确认工厂 Bug 草稿 1 条" in page and "fac issue-report list" in page
+assert "巡检：调度室失活" in page and "fac dispatch status" in page and "AssertionError" not in page
+print("ok")
+PYEB
+e_b=$?
+FAC_HOME="$E2E/cf" bash "$F" board --out "$T/e2e-board.html" > "$T/e2e-board.out" 2>&1; e_bo=$?
+has "$(cat "$T/e2e-board.html")" '巡检：调度室失活' && has "$(cat "$T/e2e-board.html")" '待确认工厂 Bug 草稿 1 条' && has "$(cat "$T/e2e-board.html")" 'fac issue-report list'; e_bg=$?
+[ "$e_pr" = 0 ] && [ "$e_py" = 0 ] && [ "$e_rec" = 0 ] && [ "$e_ls" = 0 ] && [ "$e_ld" = 0 ] && [ "$e_h" = 0 ] && [ "$e_hg" = 0 ] && [ "$e_b" = 0 ] && [ "$e_bo" = 0 ] && [ "$e_bg" = 0 ]
+ok "PT1/PT2 真脚本端到端：临时 FAC_HOME 真调 fac patrol --once --json、fac issue-report record/list --json、fac health、board.collect/api_payload/静态页与 fac board --out；告警读 title/detail/action、草稿数一致且引导命令为 fac patrol / fac issue-report list（负向：任一步退出非 0 或计数/字段对不上就红）" $?

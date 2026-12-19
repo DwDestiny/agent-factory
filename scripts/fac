@@ -35,6 +35,8 @@ types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
 report) exec python3 "$HERE/report.py" "${@:2}";;   # 一键复盘：scripts/report.py（默认当前项目近 7 天；--all/--project/--days/--period/--ver/--compare/--md/--tz/--json/--root）
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
+patrol) exec python3 "$HERE/patrol.py" "${@:2}";;
+issue-report) exec python3 "$HERE/issue_report.py" "${@:2}";;
 stop) exec python3 "$HERE/stop_job.py" --root "$ROOT" "${@:2}";;
 hook) exec python3 "$HERE/hook.py" "${@:2}";;   # 叫醒监听与 Stop 钩子（scripts/hook.py）：stop/status/install
 places) exec python3 "$HERE/places.py" "${@:2}";;
@@ -982,7 +984,7 @@ ciwait() { local i row="" st id left="${FAC_CI_RERUN:-2}" n=0; case "$left" in '
   while :; do
     for i in $(seq 1 ${FAC_CI_MIN:-30}); do
       sleep 60
-      row=$(cd "$1" && gh run list --branch "$2" -L 10 --json databaseId,headSha,status,conclusion -q ".[] | select(.headSha==\"$3\" and .conclusion!=\"cancelled\") | (.databaseId|tostring)+\" \"+.status+\" \"+(.conclusion//\"\")" 2>/dev/null | head -1)
+      row=$(cd "$1" && gh run list --branch "$2" ${FAC_CI_WORKFLOW:+-w "$FAC_CI_WORKFLOW"} -L 10 --json databaseId,headSha,status,conclusion -q ".[] | select(.headSha==\"$3\" and .conclusion!=\"cancelled\") | (.databaseId|tostring)+\" \"+.status+\" \"+(.conclusion//\"\")" 2>/dev/null | head -1)
       case "$row" in *" completed "*) break;; esac
     done
     case "$row" in *" completed failure") ;; *) break;; esac; id="${row%% *}"
@@ -1357,7 +1359,7 @@ held_say() {   # 打恢复命令和“不要了就释放”的那条，参数同
 }
 # 终端呈现组件：scripts/cli_ui.py（区块、配色、表格、截断、折叠摘要都在那一份）。fac 这边只往 $ui_tmp 写行协议，最后交给它渲染
 ui_clean() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177' | tr '\t\r\n' '   '; }
-ui_emit() { [ -n "${ui_tmp:-}" ] || return 0; printf 'sec\t%s\t%s\t%s\n' "$1" "$2" "$(ui_clean "$3")" >> "$ui_tmp"; }
+ui_emit() { [ -n "${ui_tmp:-}" ] || return 0; local _sec="$1"; [ "$_sec" = todo ] && _sec=bad; printf 'sec\t%s\t%s\t%s\n' "$_sec" "$2" "$(ui_clean "$3")" >> "$ui_tmp"; }   # cli_ui 只有 bad/run/res/fold 四块：顶部待办并进第一块
 ui_full() { [ -n "${ui_tmp:-}" ] || return 0; printf 'full\t%s\t%s\t%s\n' "$1" "$2" "$(ui_clean "$3")" >> "$ui_tmp"; }
 # 已合进主线的老分支：它的合并前条件自动移进 holds/archive，别再永久霸屏。只做记录的搬动，不改退出码；锁和 fac hold 同一把
 archive_merged_holds() {
@@ -3058,8 +3060,37 @@ health)
     esac
   done
   [ "$h_release" = 1 ] && [ "$h_holds" = 0 ] && [ "$h_full" = 0 ] && [ "$h_json" = 0 ] && h_holds=1
+  patrol_hi=0; patrol_drafts=0
+  _patrol_counts="$(python3 -c 'import glob,json,os,sys
+p=os.path.join(sys.argv[1],"patrol")
+hi=0; pend=0
+try:
+ d=json.load(open(os.path.join(p,"alerts.json"),encoding="utf-8"))
+ a=d.get("alerts") if isinstance(d,dict) else d
+ if isinstance(a,list):
+  hi=sum(1 for x in a if isinstance(x,dict) and x.get("level")=="high")
+except Exception:
+ pass
+try:
+ for f in glob.glob(os.path.join(p,"issue-drafts","*.json")):
+  try:
+   d=json.load(open(f,encoding="utf-8"))
+   if isinstance(d,dict) and d.get("status")=="draft":
+    pend+=1
+  except Exception:
+   pass
+except Exception:
+ pass
+print("%d %d" % (hi,pend))' "$CFG" 2>/dev/null || :)"
+  case "${_patrol_counts:-}" in
+    *' '*) patrol_hi="${_patrol_counts%% *}"; patrol_drafts="${_patrol_counts#* }";;
+  esac
+  case "${patrol_hi:-}" in ''|*[!0-9]*) patrol_hi=0;; esac
+  case "${patrol_drafts:-}" in ''|*[!0-9]*) patrol_drafts=0;; esac
   ui_tmp="$(mktemp "${TMPDIR:-/tmp}/fac-health.XXXXXX")" || die "建不了临时文件"
   trap 'rm -f "$ui_tmp"' EXIT
+  [ "$patrol_hi" -gt 0 ] && ui_emit todo yellow "巡检告警 ${patrol_hi} 条（含全局/本项目）：跑 fac patrol 查看"
+  [ "$patrol_drafts" -gt 0 ] && ui_emit todo yellow "有待确认的工厂 Bug 草稿 ${patrol_drafts} 条：跑 fac issue-report list 查看"
   bad=0
   archived_new="$(archive_merged_holds || :)"
   holds_collect
@@ -3276,10 +3307,20 @@ gates) python3 "$HERE/gates.py" "$FD" "${1:-30}" ;;
 split) exec python3 "$HERE/flow.py" split "$ROOT" "$@" ;;
 said)
   # 用户最近在这个项目里说过的话，主幕僚自己看，挑出纠正过两次的。只在本机读会话记录，不发给工人
-  if codex_lead; then
-    [ "${1:-}" = --reviewed ] || die "不读取 Codex 历史。请在当前会话核对用户纠正过的事，记进台账后用 fac said --reviewed 确认"
-  else python3 "$HERE/audit.py" said "$ROOT" "${1:-7}" || exit 1; fi
-  mkdir -p "$FD" && date +%s > "$FD/last-said" ;;
+  sa_arg="${1:-7}"
+  if [ "$sa_arg" = --reviewed ]; then
+    :   # Codex 读不到历史，主控在当前会话自己核对后确认；Claude 下也认这一句，不当天数传给 audit.py
+  else
+    case "$sa_arg" in ''|*[!0-9]*) sa_bad=1;; *) sa_bad=0; [ "$sa_arg" -gt 0 ] || sa_bad=1;; esac
+    [ "$sa_bad" = 0 ] || { echo "fac said 天数要写正整数（例如 fac said 7），或用 fac said --reviewed 记已核对；收到：${sa_arg}" >&2; exit 2; }
+    if codex_lead; then
+      die "不读取 Codex 历史。请在当前会话核对用户纠正过的事，记进台账后用 fac said --reviewed 确认"
+    fi
+    python3 "$HERE/audit.py" said "$ROOT" "$sa_arg" || exit 1
+  fi
+  mkdir -p "$FD" || die "建不了 $FD"
+  date +%s > "$FD/last-said" || die "写不了 $FD/last-said"
+  [ "$sa_arg" = --reviewed ] && echo "已记下：核对过用户最近说过的话（fac said --reviewed）" ;;
 stats)
   # 按 skill 版本看效果：派工、返工、复审、验收、绕闸门、过程打分
   python3 "$HERE/audit.py" stats "$FD" ;;

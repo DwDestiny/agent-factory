@@ -877,7 +877,254 @@ def test_incr_timeout_batch():
     chk(pump.batch_remind_due(br, st, rows4, "pending_ge_4", "x", True) is True, "新件加入待合集合应再提醒")
     st["batch_remind"]["ts"] = time.time() - 1000
     chk(pump.batch_remind_due(br, st, rows4, "pending_ge_4", "x", True) is True, "超过 FAC_BATCH_REMIND_S 应再提醒")
-{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple, "ci_log": test_ci_log, "ci_cancel": test_ci_cancel, "envfail": test_envfail_guard, "ci_local_log": test_ci_local_log, "ci_cleanup": test_ci_cleanup, "ci_timeout_cancel": test_ci_timeout_cancel, "session_reuse": test_session_reuse, "stop_signals": test_stop_signals, "incr_timeout_batch": test_incr_timeout_batch}[MODE]()
+def test_gate_sig_paths():
+    base = os.path.join(T, "gsig-paths")
+    shutil.rmtree(base, ignore_errors=True)
+    os.makedirs(os.path.join(base, ".factory"), exist_ok=True)
+    job, thing = "foo-验收", "foo"
+    s0 = pump.gate_sig(base, job)
+    write(base, "_tmp/factory/foo/premise.md", "共同前提 1\n")
+    s1 = pump.gate_sig(base, job)
+    chk(s1 != s0, "写 <thing>/premise.md 应变更 gate_sig")
+    write(base, "_tmp/factory/foo-验收/premise.md", "共同前提 2\n")
+    s2 = pump.gate_sig(base, job)
+    chk(s2 != s1, "写 <job>/premise.md 应变更 gate_sig（负向：只认 thing 路径就红）")
+    write(base, "_tmp/factory/foo-验收/premise.md", "共同前提 3\n")
+    s3 = pump.gate_sig(base, job)
+    chk(s3 != s2, "修改 <job>/premise.md 应变更 gate_sig")
+    same = pump.gate_sig(base, "foo")
+    chk(same.count("_tmp/factory/foo/premise.md:") == 1, "job==thing 时 premise 只应出现一次：%s" % same)
+
+
+def test_prune_ready_superseded():
+    root = os.path.join(T, "prune-ready")
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(os.path.join(root, ".factory", "queue"), exist_ok=True)
+    os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+    os.makedirs(os.path.join(root, "_tmp", "wt-baz-reacc"), exist_ok=True)
+    os.makedirs(os.path.join(root, "_tmp", "wt-rel-keep"), exist_ok=True)
+    rows = ["foo", "foo-reacc", "foo-recheck", "foo-acc2", "foo-验收",
+            "bar-reacc", "baz-reacc", "rel-foo", "rel-old", "rel-keep", "live"]
+    write(root, ".factory/queue/ready.tsv",
+          "\n".join("%d\t%s" % (100 + i, j) for i, j in enumerate(rows)) + "\n")
+    write(root, "_tmp/factory/landed.tsv",
+          "1\tv\tfactory-foo\t0\t1\t0\n2\tv\tfactory-baz\t0\t1\t0\n3\tv\tfactory-qux\t0\t1\t0\n")
+    keep = [r["job"] for r in pump.prune_ready(root)]
+    chk(keep == ["bar-reacc", "baz-reacc", "rel-keep", "live"],
+        "已合 foo 的 reacc/recheck/acc2/验收 与独立发版审查 rel-* 残留应划掉，未合 bar-reacc/仍有独立工作树的 baz-reacc 与 rel-keep 保留：%s" % keep)
+    on_disk = [line.split("\t")[1] for line in read(root, ".factory/queue/ready.tsv").splitlines() if line.strip()]
+    chk(on_disk == keep, "ready.tsv 应写回清理后的记录：%s" % on_disk)
+
+
+def test_plan_checks_ci_stale():
+    r, wt, gh = ci_fixture("ciold", "cc1", "101 in_progress \n", "check failure ran\n")
+    author_brief(r, "cc1")
+    old = ci_env(gh)
+    p_bad = p_main = None
+    try:
+        # 负向安全：启动时间对不上（像 PID 复用）不杀
+        p_bad = subprocess.Popen(["sleep", "60"])
+        write(r, "_tmp/factory/cc0/brief.md",
+              "角色：作者\n资源：cpu=0.5 mem=1\n时限：30 分钟\n# 任务：cc0\n## 判据\n- A1 [测试] 跑一下 → 过\n")
+        st_bad = {"author_engine": {"cc0": "zcode"}, "rounds": {}, "checks": {},
+                  "inflight": {"cc0-ci": {"pid": p_bad.pid, "proc_start": "wrong-start", "ci": True, "thing": "cc0",
+                                          "role": "CI", "started": time.time()}}}
+        pump.plan_checks(r, st_bad, "cc0", "cc0", {"out": ""}, wt)
+        chk(p_bad.poll() is None, "启动时间对不上的进程（非本活）不得被误杀")
+        # 目标：旧提交的本地 pump.py --ci 仍在 inflight，另有旧 run_id 与陈旧 ci.json/fac-rc
+        write(r, "_tmp/factory/cc1-ci/ci.json", json.dumps({"sha": "a" * 40, "run_id": "999", "branch": "ci/cc1-old"}))
+        write(r, ".factory/pump/cc1-ci.fac-rc", "1\n")
+        p_main = subprocess.Popen(["sleep", "60"])
+        ps = pump.placing.process_start(p_main.pid)
+        st = {"author_engine": {"cc1": "zcode"}, "rounds": {}, "checks": {},
+              "inflight": {"cc1-ci": {"pid": p_main.pid, "proc_start": ps, "ci": True, "thing": "cc1",
+                                      "role": "CI", "started": time.time()}}}
+        plan = pump.plan_checks(r, st, "cc1", "cc1", {"out": ""}, wt)
+        ended = False
+        for _ in range(150):
+            if p_main.poll() is not None:
+                ended = True
+                break
+            time.sleep(0.02)
+        chk(ended, "旧的 inflight CI 进程应收到 SIGTERM 退出")
+        chk("cc1-ci" not in (st.get("inflight") or {}), "应清理 st['inflight'][ci_job]：%s" % st.get("inflight"))
+        chk(not os.path.exists(os.path.join(r, "_tmp", "factory", "cc1-ci", "ci.json")), "应清理陈旧 ci.json")
+        chk(not os.path.exists(os.path.join(r, ".factory", "pump", "cc1-ci.fac-rc")), "应清理陈旧 fac-rc")
+        chk("run cancel 999" in read(gh, "gh.log"), "应先取消旧 ci.json 的 run_id：%s" % read(gh, "gh.log"))
+        chk(plan["steps"].get("CI", {}).get("status", "") == "", "新轮 CI 应保持可启动（status 空）：%s" % plan["steps"].get("CI"))
+    finally:
+        ci_restore(old)
+        for p in (p_bad, p_main):
+            if p is not None and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=2)
+                except Exception:
+                    pass
+
+
+def _proc_dead(pid):
+    if pid <= 0:
+        return True
+    if os.path.isdir("/proc"):
+        try:
+            with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return True
+        rest = text[text.rfind(")") + 2:].split()
+        return not rest or rest[0] in ("Z", "X", "x")
+    try:
+        os.kill(pid, 0)
+        return False
+    except OSError:
+        return True
+
+
+def test_plan_checks_group_kill():
+    r, wt, gh = ci_fixture("cigroup", "cg1", "101 in_progress \n", "check failure ran\n")
+    author_brief(r, "cg1")
+    old = ci_env(gh)
+    marker = os.path.join(T, "group-kill-marker")
+    childpidf = os.path.join(T, "group-kill-child")
+    p = None
+    try:
+        script = ("python3 -c 'import sys,time\n"
+                  "f=open(sys.argv[1], \"a\")\n"
+                  "while True:\n"
+                  "    f.write(\"x\"); f.flush(); time.sleep(0.02)' \"$1\" & "
+                  "c=$!; printf '%s\\n' \"$c\" > \"$2\"; wait \"$c\"")
+        p = subprocess.Popen(["bash", "-c", script, "wrap", marker, childpidf], start_new_session=True)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if (os.path.isfile(childpidf) and os.path.getsize(childpidf) > 0
+                    and os.path.isfile(marker) and os.path.getsize(marker) > 0):
+                break
+            time.sleep(0.02)
+        chk(os.path.isfile(childpidf) and os.path.getsize(marker) > 0, "bash -c 包装层和写标记子进程没起来")
+        cpid = int(open(childpidf, encoding="utf-8").read().strip())
+        cstart = pump.placing.process_start(cpid)
+        chk(pump.placing.process_alive(cpid, cstart), "子进程一开始应活着")
+        write(r, "_tmp/factory/cg1-ci/ci.json", json.dumps({"sha": "a" * 40, "run_id": "999", "branch": "ci/cg1-old"}))
+        write(r, ".factory/pump/cg1-ci.fac-rc", "1\n")
+        st = {"author_engine": {"cg1": "zcode"}, "rounds": {}, "checks": {},
+              "inflight": {"cg1-ci": {"pid": p.pid, "proc_start": pump.placing.process_start(p.pid), "ci": True,
+                                      "thing": "cg1", "role": "CI", "started": time.time()}}}
+        pump.plan_checks(r, st, "cg1", "cg1", {"out": ""}, wt)
+        p.poll()
+        chk(p.poll() is not None, "旧 CI 的 bash -c 外壳应退出")
+        chk(_proc_dead(cpid), "旧 CI 的写标记子进程应随进程组一起退出（负向：只杀外壳时它还活着）")
+        size0 = os.path.getsize(marker)
+        time.sleep(0.3)
+        chk(os.path.getsize(marker) == size0, "子进程退出后不得再写标记文件")
+        chk("cg1-ci" not in (st.get("inflight") or {}), "应清理 st['inflight'][ci_job]")
+        chk(not os.path.exists(os.path.join(r, "_tmp", "factory", "cg1-ci", "ci.json")), "应清理陈旧 ci.json")
+        chk(not os.path.exists(os.path.join(r, ".factory", "pump", "cg1-ci.fac-rc")), "应清理陈旧 fac-rc")
+    finally:
+        ci_restore(old)
+        if p is not None and p.poll() is None:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=2)
+            except Exception:
+                pass
+
+
+def test_light_resources():
+    r = repo("lightres")
+    wt = wt_new(r, "lr1")
+    commit(wt, "lr1", "src/a.py", "def a(): return 2\n")
+    brief = "角色：作者\n资源：cpu=2 mem=4\n时限：30 分钟\n# 任务：lr1\n## 判据\n- A1 [测试] 跑一下 → 过\n"
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+
+    def res(step, ui=False):
+        b = pump.gen_brief(r, "lr1", step, brief, ["src/a.py"], wt, "", ui, accept=acc)
+        rows = [x for x in b.splitlines() if x.startswith("资源：")]
+        chk(rows, "{} 任务书缺 资源： 行".format(step))
+        return rows[0]
+
+    chk(res("审查") == "资源：cpu=0.5 mem=1", "审查默认资源应为 cpu=0.5 mem=1：%s" % res("审查"))
+    chk(res("验收", False) == "资源：cpu=1 mem=2", "无界面验收默认资源应为 cpu=1 mem=2：%s" % res("验收", False))
+    chk(res("验收", True) == "资源：cpu=1.5 mem=3", "有界面验收默认资源应为 cpu=1.5 mem=3：%s" % res("验收", True))
+    chk(res("走查", True) == "资源：cpu=1.5 mem=3", "走查默认资源应为 cpu=1.5 mem=3：%s" % res("走查", True))
+    # 主控手写的 review.md 不走 gen_brief，资源原样保留
+    clear_queue(r)
+    write(r, ".factory/queue/lr1/review.md", "角色：审查\n资源：cpu=9 mem=9\n# 主控手写审查\n")
+    write(r, "_tmp/factory/lr1/brief.md", brief)
+    pump.plan_checks(r, {"author_engine": {"lr1": "zcode"}, "rounds": {}, "checks": {}}, "lr1", "lr1", {"out": ""}, wt)
+    rb = read(r, ".factory/queue/lr1-审查/brief.md")
+    chk("资源：cpu=9 mem=9" in rb, "主控手写的 review.md 资源不应被 gen_brief 覆盖：%s" % rb[:200])
+
+
+def test_push_fail_deterministic():
+    def run_case(name, job, log_text, driver_text, retries0):
+        r = repo("pf-" + name)
+        wt = wt_new(r, job)
+        commit(wt, job, "src/a.py", "def a(): return 2\n")
+        author_brief(r, job)
+        write(r, ".factory/config", "FAC_UI=no\n")
+        outd = os.path.join(r, "_tmp", "factory", job, "out-engb")
+        write(outd, "rc", "1\n")
+        if driver_text is not None:
+            write(outd, "driver-push.log", driver_text)
+        if log_text is not None:
+            write(r, ".factory/pump/%s.log" % job, log_text)
+        brief_text = read(r, "_tmp/factory/%s/brief.md" % job)
+        st = pump.load_state(r)
+        st.setdefault("inflight", {})[job] = {"pid": 0, "engine": "engb", "role": "作者", "started": time.time() - 3,
+                                              "worktree": wt, "recovered": False, "log_offset": 0,
+                                              "brief_hash": pump.brief_hash(brief_text)}
+        st["env_retries"] = dict(retries0)
+        evfile = os.path.join(r, ".factory", "pump", "events.jsonl")
+        before = len(read(r, ".factory/pump/events.jsonl").splitlines()) if os.path.exists(evfile) else 0
+        woke = None
+        try:
+            pump.finalize_one(r, st, job, {}, step_mode=True)
+        except pump.Wake as w:
+            woke = w
+        chk(woke is not None, "{}：确定性推送失败应立即叫醒".format(name))
+        chk(woke.level == "suspend" and woke.job == job, "{}：应 suspend 挂起这件：{} {}".format(name, woke.level, woke.job))
+        chk("scripts/foo.py:42" in woke.action and ".factory/sanitize-allow" in woke.action and "# fac-sanitize-ok" in woke.action,
+            "{}：叫醒正文应带命中行与修复指引：{}".format(name, woke.action))
+        chk(st.get("env_retries", {}) == retries0, "{}：env_retries 不应递增：{}".format(name, st.get("env_retries")))
+        chk(os.path.isfile(os.path.join(r, ".factory", "queue", job, "brief.md")), "{}：任务书应放回队列".format(name))
+        lines = read(r, ".factory/pump/events.jsonl").splitlines() if os.path.exists(evfile) else []
+        chk(len(lines) == before + 1, "{}：应只写 1 条叫醒，实际 {} 条".format(name, len(lines) - before))
+        chk("scripts/foo.py:42" in lines[-1] and ".factory/sanitize-allow" in lines[-1], "{}：事件应带命中行与白名单提示".format(name))
+
+    hit = "推送必败：脱敏扫描命中敏感内容，没往外推\n敏感内容：scripts/foo.py:42: token/API key\n"
+    run_case("pumplog", "pl1", hit, None, {"pl1": 1})
+    run_case("driverlog", "dl1", "收：远程推送阶段失败\n", hit, {"dl1": 0})
+
+    # 反向：普通非确定性环境失败仍按原逻辑自动重试一次，不 suspend 叫醒
+    r = repo("pf-normal")
+    wt = wt_new(r, "nf1")
+    commit(wt, "nf1", "src/a.py", "def a(): return 2\n")
+    author_brief(r, "nf1")
+    write(r, ".factory/config", "FAC_UI=no\n")
+    outd = os.path.join(r, "_tmp", "factory", "nf1", "out-engb")
+    write(outd, "rc", "1\n")
+    write(outd, "stdout.txt", "开始处理\n")
+    write(r, ".factory/pump/nf1.log", "收：临时连接中断\n")
+    st = pump.load_state(r)
+    st.setdefault("inflight", {})["nf1"] = {"pid": 0, "engine": "engb", "role": "作者", "started": time.time() - 3,
+                                            "worktree": wt, "recovered": False, "log_offset": 0,
+                                            "brief_hash": pump.brief_hash(read(r, "_tmp/factory/nf1/brief.md"))}
+    st["env_retries"] = {}
+    woke = None
+    try:
+        pump.finalize_one(r, st, "nf1", {}, step_mode=True)
+    except pump.Wake as w:
+        woke = w
+    chk(woke is None, "普通环境失败不应 suspend 叫醒：{} {}".format(getattr(woke, "reason", ""), getattr(woke, "action", "")))
+    chk((st.get("env_retries") or {}).get("nf1") == 1, "普通环境失败仍应自动重试记 1 次：{}".format(st.get("env_retries")))
+    chk(os.path.isfile(os.path.join(r, ".factory", "queue", "nf1", "brief.md")), "普通环境失败任务书应回队")
+
+
+{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple, "ci_log": test_ci_log, "ci_cancel": test_ci_cancel, "envfail": test_envfail_guard, "ci_local_log": test_ci_local_log, "ci_cleanup": test_ci_cleanup, "ci_timeout_cancel": test_ci_timeout_cancel, "session_reuse": test_session_reuse, "stop_signals": test_stop_signals, "incr_timeout_batch": test_incr_timeout_batch, "gate_sig_paths": test_gate_sig_paths, "prune_ready_superseded": test_prune_ready_superseded, "plan_checks_ci_stale": test_plan_checks_ci_stale, "plan_checks_group": test_plan_checks_group_kill, "light_resources": test_light_resources, "push_fail": test_push_fail_deterministic}[MODE]()
 print("ok " + MODE)
 PY
 ac_run() { python3 "$T/aclib/run.py" "$H" "$T" "$1" > "$T/ac-$1.out" 2>&1; local r=$?; [ $r = 0 ] || { echo "-- ac $1 --"; cat "$T/ac-$1.out"; }; return $r; }
@@ -898,6 +1145,12 @@ ac_run ci_timeout_cancel; j4=$?
 ac_run session_reuse; j5=$?
 ac_run stop_signals; j7=$?
 ac_run incr_timeout_batch; j6=$?
+ac_run gate_sig_paths; gs=$?
+ac_run prune_ready_superseded; pr=$?
+ac_run plan_checks_ci_stale; pcs=$?
+ac_run plan_checks_group; pcg=$?
+ac_run light_resources; lr=$?
+ac_run push_fail; pfu=$?
 ok "增量验收首轮聚焦（FAC_INCR_ACCEPT=auto 的非核心小改动）：列出「增量验收范围（仅单件首轮，合批/发版仍跑全量走查）」、规则∪作者 extra_features 命中条目、most_likely_to_break 高风险点、1 条相邻回归路径，并标明其余无关地图行本轮跳过；负向：FAC_INCR_ACCEPT=off 回到原全量验收文案、核心改动退回完整全量并写明原因" $a
 ok "返工验收分级：第 2 轮聚焦「上一轮失败/阻断项 ∪ 本轮新改动影响面」，第 3 轮自动扩回完整单件全量验收并明确标出原因" $b
 ok "单件验收收尾写入 _tmp/factory/metrics-incremental.jsonl：kind=accept、job、sha、mode、round、wall_s、result 齐全" $c
@@ -915,3 +1168,75 @@ ok "CI 等待超时收 ENV：先同步尽力 gh run cancel <rid> 再删临时分
 ok "E4/E5 会话复用：默认 rework 且 warm 默认严格关闭、FAC_SESSION_REUSE=off 恒冷启动；TTL/上下文>55%/同会话连错2轮/最近10件一次过率跌破基线>5pp 三条硬熔断退回 cold；显式 warm 才进温工位池" $j5
 ok "F3 停活信号：真 stopped_by_user（非 0 退出）正常回队且不增 env_retries；rc=0 正常交活时伪造空/带字 stopped_by_user 不触发回队；handover stopped / rc=143 信号停活不增 consecutive_errors，普通失败照增" $j7
 ok "新38：INCR_TIMEOUT_S=1800，本地增量 CI 超时判 ENV 并写明「本地增量 CI 超时，非代码失败」、指标写非零 est_saved_s；该合一批按待合集合 15 分钟去重、新件或超时后再提醒" $j6
+ok "gate_sig 双路径：<thing>/premise.md 与 <job>/premise.md 任一处补上或修改都立即变更签名（同活去重不重复）" $gs
+ok "prune_ready 清理已合独立重验与发版审查残留：foo-reacc/foo-recheck/foo-acc2/foo-验收 与 rel-* 随归属活已合或无工作树划掉，未合 bar-reacc、仍有 _tmp/wt-<job> 的 baz-reacc 与 rel-keep 保留" $pr
+ok "plan_checks 清理旧 SHA 残留 CI：先取消旧 ci.json 的 run_id，对仍在本活 inflight[ci_job] 的本地 pid 温和 SIGTERM（校验启动时间，不误杀非本活），清 inflight/陈旧 ci.json/fac-rc 并保持新轮 CI 可启" $pcs
+ok "plan_checks 按进程组终止旧 SHA CI 整棵进程树：bash -c 外壳与写标记子进程 SIGTERM/SIGKILL 后双双退出且子进程不再写入，清 inflight/ci.json/.fac-rc（负向：只杀外壳时子进程继续写、就红）" $pcg
+ok "gen_brief 轻量资源档：作者任务书写 资源：cpu=2 mem=4 时，审查→cpu=0.5 mem=1，无界面验收→cpu=1 mem=2，有界面验收/走查→cpu=1.5 mem=3；主控手写的 review.md 资源不被覆盖（负向：照抄作者重档或覆盖手写就红）" $lr
+ok "确定性推送失败立即叫醒不重试：泵日志或 driver-push.log 出现 推送必败：脱敏扫描命中敏感内容 + scripts/foo.py:42 命中行时，1 次即 suspend 叫醒、env_retries 不递增、叫醒含命中行与 .factory/sanitize-allow / # fac-sanitize-ok 指引；普通环境失败仍自动重试记 1 次（负向：当环境失败空转重派或不叫醒就红）" $pfu
+
+# 新：fac health 顶部巡检告警摘要（高优告警/待确认草稿各 1 行，无告警零额外行）
+HF="$T/hhealth"; mkdir -p "$HF/patrol/issue-drafts"
+FAKE_MAIN=success TMPDIR="$T" FAC_HOME="$HF" bash "$F" health > "$T/hd-empty" 2>&1; he=$?
+printf '{"alerts":[{"level":"low","title":"低优"}]}' > "$HF/patrol/alerts.json"
+printf '{"status":"sent"}' > "$HF/patrol/issue-drafts/s.json"
+FAKE_MAIN=success TMPDIR="$T" FAC_HOME="$HF" bash "$F" health > "$T/hd-quiet" 2>&1; hq=$?
+cmp -s "$T/hd-empty" "$T/hd-quiet"; hc=$?
+printf '{"alerts":[{"level":"high","project":"p","kind":"卡住","title":"卡住了"}]}' > "$HF/patrol/alerts.json"
+FAKE_MAIN=success TMPDIR="$T" FAC_HOME="$HF" bash "$F" health > "$T/hd-hi" 2>&1; hh=$?
+hn="$(grep -c '巡检告警 1 条' "$T/hd-hi")"
+printf '{"status":"draft","body":"SECRET-BODY"}' > "$HF/patrol/issue-drafts/d.json"
+printf '{"alerts":[{"level":"low","title":"低优"}]}' > "$HF/patrol/alerts.json"
+FAKE_MAIN=success TMPDIR="$T" FAC_HOME="$HF" bash "$F" health > "$T/hd-dr" 2>&1; hd=$?
+has "$(cat "$T/hd-dr")" 'issue-report list' && ! has "$(cat "$T/hd-dr")" 'SECRET-BODY'; hg=$?
+[ "$he" = 0 ] && [ "$hq" = 0 ] && [ "$hc" = 0 ] && [ "$hh" = 0 ] && [ "$hn" = 1 ] && [ "$hd" = 0 ] && [ "$hg" = 0 ]
+ok "fac health 顶部巡检告警摘要：缺文件/低优/已发送草稿零额外行，高优告警输出 1 行巡检告警，待确认草稿输出含 issue-report list 的 1 行且不泄正文（负向：多输出或漏告警就红）" $?
+
+# 新：PT1/PT2 真脚本端到端（临时 FAC_HOME 真调 fac patrol / issue-report / health）
+AC_E2E="$T/ac-e2e"; mkdir -p "$AC_E2E/home" "$AC_E2E/cf/dispatch"
+printf '999999 bogus 1\n' > "$AC_E2E/cf/dispatch/alive"
+HOME="$AC_E2E/home" FAC_HOME="$AC_E2E/cf" bash "$F" patrol --once --json > "$T/ac-patrol.json" 2> "$T/ac-patrol.err"; p1=$?
+HOME="$AC_E2E/home" FAC_HOME="$AC_E2E/cf" bash "$F" patrol --once --quiet > /dev/null 2>&1; p2=$?
+cat > "$T/ac-tb.txt" <<'E2ETB'
+Traceback (most recent call last):
+  File "scripts/pump.py", line 42, in run
+    tick()
+AssertionError: boom
+E2ETB
+HOME="$AC_E2E/home" FAC_HOME="$AC_E2E/cf" FAC_AUTO_ISSUE=off bash "$F" issue-report record --source scripts/pump.py --error "$(cat "$T/ac-tb.txt")" > "$T/ac-rec.out" 2>&1; p3=$?
+HOME="$AC_E2E/home" FAC_HOME="$AC_E2E/cf" bash "$F" issue-report list --json > "$T/ac-list.json" 2> "$T/ac-list.err"; p4=$?
+python3 - "$T/ac-patrol.json" "$T/ac-list.json" "$AC_E2E/cf" <<'PYAC'
+import glob, json, os, sys
+p = json.load(open(sys.argv[1], encoding="utf-8"))
+assert isinstance(p.get("alerts"), list) and p["alerts"], p
+a = p["alerts"][0]
+assert a.get("level") == "high" and all(a.get(k) for k in ("title", "detail", "action", "message")), a
+l = json.load(open(sys.argv[2], encoding="utf-8"))
+assert l.get("pending") == 1 and len(l.get("drafts") or []) == 1, l
+d = os.path.join(sys.argv[3], "patrol", "issue-drafts")
+drafts = [f for f in glob.glob(os.path.join(d, "*.json")) if json.load(open(f, encoding="utf-8")).get("status") == "draft"]
+assert len(drafts) == 1, drafts
+PYAC
+p5=$?
+FAKE_MAIN=success TMPDIR="$T" HOME="$AC_E2E/home" FAC_HOME="$AC_E2E/cf" bash "$F" health > "$T/ac-health.out" 2>&1; p6=$?
+has "$(cat "$T/ac-health.out")" '巡检告警 1 条' && has "$(cat "$T/ac-health.out")" 'fac patrol' && has "$(cat "$T/ac-health.out")" '待确认的工厂 Bug 草稿 1 条' && has "$(cat "$T/ac-health.out")" 'fac issue-report list'; p7=$?
+[ "$p1" = 0 ] && [ "$p2" = 0 ] && [ "$p3" = 0 ] && [ "$p4" = 0 ] && [ "$p5" = 0 ] && [ "$p6" = 0 ] && [ "$p7" = 0 ]
+ok "PT1/PT2 真脚本端到端：临时 FAC_HOME 真调 fac patrol --once --json、fac issue-report record/list --json、fac health；告警含 title/detail/action/message，草稿数 status==draft 与 issue-report list 一致，health 顶部提示含 fac patrol / fac issue-report list（负向：真脚本退出非 0 或字段/计数对不上就红）" $?
+
+# 新：fac said --reviewed 在 Claude/Codex 下都能确认，非正整数参数清晰报错退 2
+rm -f _tmp/factory/last-said
+bash "$F" said --reviewed > "$T/sr1" 2>&1; sr1=$?
+c1=1; [ "$sr1" = 0 ] && [ -s _tmp/factory/last-said ] && has "$(cat "$T/sr1")" '已记下' && ! has "$(cat "$T/sr1")" 'Traceback' && c1=0
+rm -f _tmp/factory/last-said
+FAC_LEAD=codex bash "$F" said --reviewed > "$T/sr2" 2>&1; sr2=$?
+c2=1; [ "$sr2" = 0 ] && [ -s _tmp/factory/last-said ] && has "$(cat "$T/sr2")" '已记下' && c2=0
+rm -f _tmp/factory/last-said
+FAC_LEAD=codex bash "$F" said > "$T/sr3" 2>&1; sr3=$?
+c3=1; [ "$sr3" != 0 ] && [ ! -e _tmp/factory/last-said ] && has "$(cat "$T/sr3")" '--reviewed' && c3=0
+rm -f _tmp/factory/last-said
+bash "$F" said 0 > "$T/sr4a" 2>&1; sr4a=$?
+bash "$F" said abc > "$T/sr4b" 2>&1; sr4b=$?
+bash "$F" said --bogus > "$T/sr4c" 2>&1; sr4c=$?
+c4=1; [ "$sr4a" = 2 ] && [ "$sr4b" = 2 ] && [ "$sr4c" = 2 ] && [ ! -e _tmp/factory/last-said ] && has "$(cat "$T/sr4a")" '正整数' && has "$(cat "$T/sr4b")" '正整数' && has "$(cat "$T/sr4c")" '正整数' && c4=0
+[ "$c1" = 0 ] && [ "$c2" = 0 ] && [ "$c3" = 0 ] && [ "$c4" = 0 ]
+ok "fac said --reviewed：Claude 与 Codex 主管下都直接写 last-said、打印确认并退出 0，不再把 --reviewed 传给 audit.py 崩溃；Codex 裸 said 仍拒绝；0/非数字/--bogus 等非正整数参数给清晰用法错误退 2 且不写 last-said（负向：崩溃、误写或退 0 就红）" $?

@@ -1285,14 +1285,36 @@ def landed_jobs(root):
     return out
 
 
+def _ready_superseded_by_base(root, job, landed):
+    """独立重验残留（foo-reacc / foo-recheck / foo-acc2 这类）和独立发版审查（rel-*）在归属活已合入、
+    且自己没有独立未合工作树时算已合掉；发版审查本身不改代码，没有工作树也清掉残留。"""
+    bases = [thing_of(job)]
+    i = 0
+    while i < len(bases):
+        b = bases[i]
+        i += 1
+        cands = [re.sub(r"-(?:reacc|recheck|acc\d+)$", "", b)]
+        if b.startswith("rel-") and len(b) > len("rel-"):
+            cands.append(b[len("rel-"):])
+        for nb in cands:
+            if nb and nb != b and nb not in bases:
+                bases.append(nb)
+    if os.path.lexists(os.path.join(root, "_tmp", "wt-" + job)):
+        return False
+    if any(b in landed for b in bases if b):
+        return True
+    return job.startswith("rel-")
+
+
 def prune_ready(root):
-    """待合并表去重；已经 fac land 合掉的划掉，免得下次起泵又拿旧行叫醒。"""
+    """待合并表去重；已经 fac land 合掉的划掉，免得下次起泵又拿旧行叫醒。
+    独立重验残留：归属活已合入主线且自己没有独立未合工作树（_tmp/wt-<job> 不存在）也划掉。"""
     rows = ready_rows(root)
     landed = landed_jobs(root)
     seen, keep = set(), []
     changed = False
     for r in rows:
-        if r["job"] in seen or r["job"] in landed:
+        if r["job"] in seen or r["job"] in landed or _ready_superseded_by_base(root, r["job"], landed):
             changed = True
             continue
         seen.add(r["job"])
@@ -2647,8 +2669,19 @@ def author_summary(root, out, wt):
     return "（没找到作者结果表 result.json 或 stdout.txt；请按下方判据和改动文件核对）"
 
 
+def _check_resource(step, ui=False):
+    """自动生成的下游检查任务书按角色/界面给轻量默认资源档，不照抄作者任务书的重档。"""
+    if step == "审查":
+        return "cpu=0.5 mem=1"
+    if step == "验收":
+        return "cpu=1.5 mem=3" if ui else "cpu=1 mem=2"
+    if step == "走查":
+        return "cpu=1.5 mem=3"
+    return "cpu=0.5 mem=1"
+
+
 def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=1, prev_failed=None, accept=None):
-    """工厂生成的审查、验收、走查任务书：头部照作者任务书的资源和时限，正文是作者任务书的判据、功能地图碰到的行、改动文件。
+    """工厂生成的审查、验收、走查任务书：资源按角色给轻量档，时限照作者任务书；正文是作者任务书的判据、功能地图碰到的行、改动文件。
     和主控手写的任务书一样过得了 fac add / fac accept 的闸：需要：二选一、照样要能用的、改动作者、作者工作树都在。
     单件验收按影响面增量聚焦（首轮 / 第 2 轮返工）；第 3 轮起、影响面全量、FAC_INCR_ACCEPT=off 时回到完整单件全量验收。"""
     try:
@@ -2661,7 +2694,7 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
     judge = step in ("验收", "走查")
     lines = ["角色：{}".format("验收" if step == "走查" else step), "作者工作树：" + os.path.relpath(wt, root),
              "改动作者：" + (author or "主会话"),
-             "资源：" + (head_value(brief, "资源") or "cpu=0.5 mem=1")]
+             "资源：" + _check_resource(step, ui)]
     if judge:
         lines.append("需要：" + ("界面验收" if step == "走查" or ui else "无界面"))
     tmo_val = head_value(brief, "时限") or "30 分钟"
@@ -2712,6 +2745,104 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
     return "\n".join(lines) + "\n"
 
 
+def _proc_group_alive(pgid):
+    """进程组里还有没有活着的成员（Linux 扫 /proc 时忽略已退出的僵尸；别的系统退回 killpg 0）。"""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    if os.path.isdir("/proc"):
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return True
+        for n in names:
+            if not n.isdigit():
+                continue
+            try:
+                with open("/proc/{}/stat".format(n), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            rest = text[text.rfind(")") + 2:].split()
+            try:
+                if len(rest) > 2 and int(rest[2]) == pgid and rest[0] not in ("Z", "X", "x"):
+                    return True
+            except ValueError:
+                continue
+        return False
+    return True
+
+
+def _stop_ci_group(pid, proc_start, wait_s=2.0):
+    """旧提交的本地 CI（launch_ci 用 start_new_session 起的）连整棵进程树一起停：
+    先按 PID+启动时间确认是本活那一支，再对整组发 SIGTERM，短等退出，没退再补 SIGKILL 并回收。"""
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 1 or pid == os.getpid():
+        return False
+    start = str(proc_start or "")
+    if not start or not placing.process_alive(pid, start):
+        return False
+    try:
+        pgid = os.getpgid(pid)
+    except (ProcessLookupError, PermissionError, OSError):
+        pgid = pid
+    if pgid <= 1 or pgid == os.getpgrp():
+        pgid = 0   # 不把泵自己这一组一起停掉
+
+    def _reap():
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            pass
+
+    def _alive():
+        return _proc_group_alive(pgid) if pgid else placing.process_alive(pid, start)
+
+    def _send(sig):
+        if pgid:
+            try:
+                os.killpg(pgid, sig)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                pass
+            except OSError:
+                pass
+        try:
+            os.kill(pid, sig)
+            return True
+        except (ProcessLookupError, PermissionError, OSError):
+            return False
+
+    if not _send(signal.SIGTERM):
+        _reap()
+        return False
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        _reap()
+        if not _alive():
+            return True
+        time.sleep(0.05)
+    _send(signal.SIGKILL)
+    deadline = time.time() + 1.0
+    while time.time() < deadline:
+        _reap()
+        if not _alive():
+            return True
+        time.sleep(0.05)
+    _reap()
+    return not _alive()
+
+
 def plan_checks(root, st, thing, job, outcome, wt):
     """作者交活，工厂接着排：审查、验收必有；改了界面的加走查；项目有 CI 的加 CI（没有的跳过并写明）。
     主控事先写好的（作者队列目录里的 review.md/accept.md/walk.md、已经排着的同名活）照用；缺的由作者任务书的判据、功能地图碰到的行、改动文件生成。"""
@@ -2731,10 +2862,27 @@ def plan_checks(root, st, thing, job, outcome, wt):
     if auto_cfg is None or auto_cfg == "":
         auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
     old_plan = (st.get("checks") or {}).get(thing)
-    if old_plan:
-        saved, _se = forms.load_json_file(os.path.join(root, "_tmp", "factory", thing + SUFFIX_OF["CI"], "ci.json"))
-        if isinstance(saved, dict) and saved.get("run_id"):
-            ci_cancel(root, saved["run_id"])   # 新轮次覆盖旧 ci/ 跑次：旧远端 run 若还在跑，立刻取消释放并发槽
+    ci_job = thing + SUFFIX_OF["CI"]
+    ci_path = os.path.join(root, "_tmp", "factory", ci_job, "ci.json")
+    saved, _se = forms.load_json_file(ci_path)
+    if isinstance(saved, dict) and saved.get("run_id"):
+        ci_cancel(root, saved["run_id"])   # 新轮次覆盖旧 ci/ 跑次：旧远端 run 若还在跑，立刻取消释放并发槽
+    inflight_ci = (st.get("inflight") or {}).get(ci_job)
+    if isinstance(inflight_ci, dict):
+        # 旧提交的本地 pump.py --ci 还在跑：先温和收尾（只认记下的 PID+启动时间，避开自己/PID≤1/别的活），
+        # 再清掉 inflight 与旧 ci.json/fac-rc，新的提交才能立刻被 launch_ci 拉起。
+        if inflight_ci.get("thing") in (None, "", thing):
+            try:
+                pid = int(inflight_ci.get("pid") or 0)
+            except (TypeError, ValueError):
+                pid = 0
+            _stop_ci_group(pid, str(inflight_ci.get("proc_start") or ""))
+        st["inflight"].pop(ci_job, None)
+    for stale in (ci_path, os.path.join(pump_dir(root), ci_job + ".fac-rc")):
+        try:
+            os.unlink(stale)
+        except OSError:
+            pass
     round_no = accept_round_no(st, thing)
     prev_failed = prev_failed_items(old_plan)
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
@@ -3089,9 +3237,14 @@ def factory_sync_sig(root):
 
 def gate_sig(root, job, reason=""):
     """闸要的文件现在的样子（共同前提 premise.md、目标的 goal.md、方案这几份）：补上了、改过了，挂起自动解除，不用再改任务书。
+    premise.md 两处都认：fac premise_gate 校验 _tmp/factory/<job>/premise.md，旧写法/主控也可能只写 <thing>/premise.md；
+    按路径排序去重，任一路径补上或修改都立即变更签名。
     .factory 不同步造成的挂起另外拼上主检出 HEAD 与 git status --porcelain .factory 摘要：提交并推送 .factory 后内容没变也要能解挂。"""
     thing = thing_of(job)
-    paths = [os.path.join(root, "_tmp", "factory", thing, "premise.md")]
+    premises = [os.path.join(root, "_tmp", "factory", thing, "premise.md")]
+    if job != thing:
+        premises.append(os.path.join(root, "_tmp", "factory", job, "premise.md"))
+    paths = sorted(set(premises))
     paths += sorted(glob.glob(os.path.join(root, ".factory", "*.md")) + glob.glob(os.path.join(root, ".factory", "plan", "*.md")))[:40]
     sig = "|".join("{}:{}".format(os.path.relpath(p, root), brief_hash(read_text(p))[:12] if os.path.isfile(p) else "-") for p in paths)
     if ".factory" in (reason or ""):
@@ -3994,6 +4147,32 @@ def ci_main(root, thing):
         return full_done("FAIL", "CI 没过：{}".format("、".join(names) or conclusion), (note + "；" if note else "") + "临时检查分支 {} 的运行 {}".format(br, rid), findings,
                          failed_tests=names or [conclusion or "CI"])
 
+PUSH_FAIL_RE = re.compile(r"(?:敏感内容：)?\s*((?:[A-Za-z]:)?[A-Za-z0-9_./\\-]+\.[A-Za-z0-9_+-]+:\d+)(?=[:：\s]|$)")
+
+
+def deterministic_push_failure(log, outcome):
+    """失败结果是不是确定性推送失败（驱动打的“推送必败：”）：同时看泵日志和 out/driver-push.log。
+    是就返回 {reason, push_line, hits, sensitive}，不是返回 None。"""
+    out = outcome.get("out") or ""
+    extra = read_text(os.path.join(out, "driver-push.log")) if out else ""
+    text = "\n".join(x for x in (log, extra) if x)
+    if "推送必败：" not in text:
+        return None
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    push_line = next((x for x in lines if "推送必败：" in x), "推送必败：")
+    hits = []
+    for m in PUSH_FAIL_RE.finditer(text):
+        hit = m.group(1)
+        if hit not in hits:
+            hits.append(hit)
+    hits = hits[:10]
+    sensitive = "脱敏扫描命中" in text or "敏感内容：" in text
+    reason = "推送必败：脱敏扫描命中敏感内容" if sensitive else placing.safe_text(push_line).strip()[:160]
+    if hits:
+        reason = placing.safe_text(reason + "（" + "、".join(hits[:3]) + "）").strip()[:160]
+    return {"reason": reason, "push_line": placing.safe_text(push_line).strip()[:200], "hits": hits, "sensitive": sensitive}
+
+
 def finalize_one(root, st, job, children, step_mode=False):
     """收一件跑完的活，按角色接下一步。要叫醒走 emit：老泵抛出去退出，--step 写事件由外层按级别兜。"""
     info = st["inflight"][job]
@@ -4076,6 +4255,18 @@ def finalize_one(root, st, job, children, step_mode=False):
         st.setdefault("quota_hold", {})[job] = {"until": until, "engine": eng, "hash": brief_hash(read_text(os.path.join(queue_dir(root), job, "brief.md")))}
         emit(root, st, "额度尽", "{} 用的 {} 额度用完了，任务书已放回队列，到 {} 自动再派；有别家能接会先给别家。急的话把任务书里的引擎换一家".format(
             job, eng or "那家工人", time.strftime("%m-%d %H:%M", time.localtime(until))), job=job, level="notify", step_mode=step_mode)
+        return
+    push_fail = deterministic_push_failure(log, outcome)
+    if push_fail and (outcome.get("rc") not in (0,) or fac_rc not in (None, 0)):
+        requeue_job(root, job)
+        bits = ["{} 的推送是确定性失败（{}），换场所重派没用，不计环境失败重试，任务书已放回队列".format(job, push_fail["push_line"])]
+        if push_fail["hits"]:
+            bits.append("命中：" + "；".join(push_fail["hits"]))
+        if push_fail["sensitive"]:
+            bits.append("确认无真密钥后在 .factory/sanitize-allow 加白名单或在命中行尾加 # fac-sanitize-ok，再重派")
+        else:
+            bits.append("按驱动日志排掉后再派")
+        emit(root, st, push_fail["reason"], "。".join(bits), job=job, level="suspend", step_mode=step_mode)
         return
     refusal = ""
     if fac_rc in (2, placing.MAT_RC):   # 2：用法错、闸门拦下；77：任务书点名的材料读不到。都不是环境失败：换场所重派没用，照日志里的话叫醒

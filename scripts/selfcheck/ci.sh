@@ -8,17 +8,22 @@ cok() { [ "$2" = 0 ] || { tail -12 "$T/o" 2>/dev/null | sed 's/^/      |/' | hea
 mkdir -p "$T/cbin" "$T/ciq"; : > "$T/ciprs"; printf '#!/usr/bin/env bash\nexit 0\n' > "$T/cbin/sleep"   # 等 CI 不真等
 cat > "$T/cbin/gh" <<'GHEND'
 #!/usr/bin/env bash
-R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'; args="$*"; echo "$args" >> "$CI_LOG"; br=""; sha=""; ti=""; id=""; pr=""
-while [ $# -gt 0 ]; do case "$1" in -b|--branch|--head|--ref) br="$2";; --match-head-commit) sha="$2";; --title) ti="$2";; --body-file) cp "$2" "$CI_BODY";; view|rerun) id="$2";; merge) pr="$3";; esac; shift; done
+R='{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}'; args="$*"; echo "$args" >> "$CI_LOG"; br=""; sha=""; ti=""; id=""; pr=""; wf=""
+while [ $# -gt 0 ]; do case "$1" in -b|--branch|--head|--ref) br="$2";; -w|--workflow) wf="$2";; --match-head-commit) sha="$2";; --title) ti="$2";; --body-file) cp "$2" "$CI_BODY";; view|rerun) id="$2";; merge) pr="$3";; esac; shift; done
 st() { [ -f "$CI_Q/$1.state" ] && cat "$CI_Q/$1.state" || echo "${CI_DEFAULT:-ok}"; }   # 这趟运行现在走到剧本的哪一行
 con() { case "$1" in fail0|red) echo failure;; *) echo success;; esac; }
 case "$args" in
   "api repos/{owner}/{repo}") echo "$R";;
   "run list -b main"*) echo "$CI_MAINLIST";;
   "run list -b "*) [ -n "${CI_RUNS:-}" ] && python3 -c 'import json,sys; print(sum(1 for r in json.load(open(sys.argv[1])) if r.get("headSha")==sys.argv[2] and r.get("conclusion")=="success"))' "$CI_RUNS" "${CI_SHA:-}" || echo 0;;   # 这个提交全绿过没有：$CI_RUNS 给了原始清单（运行号、状态、结论、提交号）就照 jq 那句数，结论是 success 的才算；没给就当没有
-  "run list --branch $br"*) id="${br//\//-}"; n=1; [ -f "$CI_Q/$id.pos" ] && n=$(( $(cat "$CI_Q/$id.pos") + 1 ))
-    if [ -s "$CI_Q/$id" ]; then l="$(sed -n "${n}p" "$CI_Q/$id")"; [ -n "$l" ] || { n=$((n-1)); l="$(sed -n "${n}p" "$CI_Q/$id")"; }; echo "$n" > "$CI_Q/$id.pos"; else l="${CI_DEFAULT:-ok}"; fi
-    echo "$l" > "$CI_Q/$id.state"; case "$l" in in_progress) echo "$id in_progress ";; cancelled) ;; *) echo "$id completed $(con "$l")";; esac;;
+  "run list --branch $br"*) id="${br//\//-}"
+    if [ -n "${CI_WF_REQUIRE:-}" ] && [ "$wf" != "$CI_WF_REQUIRE" ]; then
+      echo "$id completed failure"
+    else
+      n=1; [ -f "$CI_Q/$id.pos" ] && n=$(( $(cat "$CI_Q/$id.pos") + 1 ))
+      if [ -s "$CI_Q/$id" ]; then l="$(sed -n "${n}p" "$CI_Q/$id")"; [ -n "$l" ] || { n=$((n-1)); l="$(sed -n "${n}p" "$CI_Q/$id")"; }; echo "$n" > "$CI_Q/$id.pos"; else l="${CI_DEFAULT:-ok}"; fi
+      echo "$l" > "$CI_Q/$id.state"; case "$l" in in_progress) echo "$id in_progress ";; cancelled) ;; *) echo "$id completed $(con "$l")";; esac
+    fi;;
   "run view $id --json jobs,conclusion"*) case "$(st "$id")" in fail0) echo "notrun check (macos-latest)";; *) con "$(st "$id")";; esac;;
   "run view $id --log-failed") [ "$(st "$id")" = red ] && echo '##[error]断言坏了：assert 1 == 2';;
   "run rerun "*) [ -z "${CI_RERUN_FAIL:-}" ] || { echo "rerun 发不出去" >&2; exit 1; };;
@@ -74,6 +79,15 @@ mkb r5; n0=$(cnt); cq r5 $'ok\n'; FAC_CI_WORKFLOW=ci2.yml CIR bash "$F" land wt-
 cok "工作流没有 pull_request 触发：land 照旧手动触发（cifire），等那一趟" $?
 mk c1 ci1; FAC_CI_WORKFLOW=ci.yml CIR bash "$F" ci wt-c1; a=$?; grep -qxF 'workflow run ci.yml --ref factory/c1' "$T/cilog" && ! grep -q '^pr ' "$T/cilog"; b=$?
 [ $a = 0 ] && [ $b = 0 ]; cok "单独跑 fac ci 不开合并请求：工作流有 pull_request 触发也照旧手动触发，不然没东西可等" $?
+# 5b. Issue #103：ciwait 的 gh run list 在 --branch 之后按 FAC_CI_WORKFLOW 带 -w，过滤掉同提交别的 workflow 失败；没设时不带
+mkb r11; cq r11 $'ok\n'; CI_WF_REQUIRE=ci.yml FAC_CI_WORKFLOW=ci.yml CIR bash "$F" ci wt-r11; a=$?
+wl="$(grep '^run list --branch factory/r11 ' "$T/cilog" | head -1)"
+m1=1; case "$wl" in *"--branch factory/r11 -w ci.yml "*) m1=0;; esac
+mkb r12; cq r12 $'ok\n'; CI_WF_REQUIRE=ci.yml CIR bash "$F" ci wt-r12; c=$?
+wl2="$(grep '^run list --branch factory/r12 ' "$T/cilog" | head -1)"
+m2=0; case "$wl2" in *" -w "*) m2=1;; esac
+[ "$a" = 0 ] && [ "$c" != 0 ] && [ "$m1" = 0 ] && [ "$m2" = 0 ] && [ -n "$wl2" ]; b=$?
+cok "Issue #103 ciwait 按 FAC_CI_WORKFLOW 过滤 workflow：设了时调用日志在 --branch 之后带 -w 并取到本 workflow 成功（同提交别的 workflow 失败被过滤），未设时不带 -w（负向：位置放错或漏 -w 就红）" $b
 # 6. 批次整批没跑完：不是哪一件引起的，不查元凶、不剔件，一件不合、工作树留着，说的是没跑完不是没过
 mkb r8; mkb r9; n0=$(cnt); CI_DEFAULT=fail0 CIR bash "$F" land --batch wt-r8 wt-r9; a=$?
 [ $a -ne 0 ] && has "$(cat "$T/o")" '整批 CI 没跑完（排队被取消），不是没过' && ! has "$(cat "$T/o")" 'CI 红' && ! has "$(cat "$T/o")" '剔出' && ! grep -q -- '--branch batch/.*-k[0-9]' "$T/cilog" && [ "$(grep -c '^run rerun ' "$T/cilog")" = 2 ] && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r8 ] && [ -d _tmp/wt-r9 ]
