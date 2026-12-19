@@ -978,7 +978,7 @@ import json, os, sys
 sh = sys.argv[1]
 doc = {"schema": 1, "ts": 1700000000, "cycle_id": "cyc-x", "global": {}, "projects": {},
        "alerts": [{"scope": "project", "project": "pA", "level": "high", "kind": "unattended",
-                   "id": "unattended", "message": "pA 无人接听"}],
+                   "id": "unattended", "title": "无人接听", "message": "pA 无人接听"}],
        "healed": [], "pending_issues": 2}
 open(os.path.join(sh, "patrol", "alerts.json"), "w").write(json.dumps(doc, ensure_ascii=False))
 E
@@ -990,11 +990,24 @@ txt = open(sys.argv[1], encoding="utf-8").read().splitlines()
 hits = [l for l in txt if "【巡检】" in l]
 assert len(hits) == 1, txt
 assert "高优 1 条" in hits[0] and "待处理工厂问题 2 条" in hits[0], hits[0]
+assert "pA 无人接听" in hits[0] and "unattended" not in hits[0], hits[0]
 d = json.load(open(sys.argv[2], encoding="utf-8"))
 p = d.get("patrol")
 assert isinstance(p, dict) and p.get("high") == 1 and p.get("pending_issues") == 2 and p.get("summary"), p
+assert "pA 无人接听" in p.get("summary") and "unattended" not in p.get("summary"), p
 E
 r3=$?
+python3 - "$S3H" <<'E'
+import json, os, sys
+sh = sys.argv[1]
+doc = {"schema": 1, "ts": 1700000000, "cycle_id": "cyc-x", "global": {}, "projects": {},
+       "alerts": [{"scope": "project", "project": "pA", "level": "high", "kind": "stuck",
+                   "id": "j1", "message": "pA 的任务 j1 挂起"}],
+       "healed": [], "pending_issues": 0}
+open(os.path.join(sh, "patrol", "alerts.json"), "w").write(json.dumps(doc, ensure_ascii=False))
+E
+FAC_HOME="$S3H" python3 "$DPY" status > "$T/pat_status_fb.out" 2>&1; r7=$?
+grep -q '【巡检】' "$T/pat_status_fb.out" && grep -q 'pA stuck' "$T/pat_status_fb.out"; r8=$?
 rm -f "$S3H/patrol/alerts.json"
 FAC_HOME="$S3H" python3 "$DPY" status > "$T/pat_status0.out" 2>&1; r4=$?
 FAC_HOME="$S3H" python3 "$DPY" status --json > "$T/pat_status0.json" 2>&1; r5=$?
@@ -1007,7 +1020,78 @@ p = d.get("patrol") or {}
 assert p.get("high") == 0 and p.get("pending_issues") == 0 and not p.get("summary"), p
 E
 r6=$?
-[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ] && [ "$r5" = 0 ] && [ "$r6" = 0 ]; ok "dispatch status：有高优告警时文本顶部单行【巡检】摘要、--json 带 patrol 字段；无告警时文本零噪音、patrol 为空" $?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ] && [ "$r5" = 0 ] && [ "$r6" = 0 ] && [ "$r7" = 0 ] && [ "$r8" = 0 ]; ok "dispatch status：有高优告警时文本顶部单行【巡检】摘要（优先中文 title，无 title 回退 kind）、--json 带 patrol 字段；无告警时文本零噪音、patrol 为空" $?
+
+# PT4 巡检防自激雪球：自产的 巡检阻塞 / 空闲的 队列空了 / state=merged 不算真实未读，连续 3 轮不雪球；
+# 仅含 队列空了 的空闲项目不误报 stuck/unattended；真实未读的 要返工/闸门拦下 超过阈值照常报 stuck 与 unattended
+P4H="$T/pat4_home"; P4RH="$T/pat4_real_home"; P4SNOW="$T/pat4_snow"; P4IDLE="$T/pat4_idle"; P4REAL="$T/pat4_real"
+mkdir -p "$P4H/dispatch" "$P4H/patrol" "$P4RH/dispatch" "$P4RH/patrol"
+printf '%s\n%s\n' "$P4SNOW" "$P4IDLE" > "$P4H/dispatch/projects"
+printf '%s\n' "$P4REAL" > "$P4RH/dispatch/projects"
+for r in "$P4SNOW" "$P4IDLE" "$P4REAL"; do mkdir -p "$r/.factory/pump" "$r/.factory/queue"; done
+python3 - "$P4SNOW" "$P4IDLE" "$P4REAL" <<'E'
+import json, os, sys, time
+snow, idle, real = sys.argv[1:4]
+now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def put(root, rows):
+    with open(os.path.join(root, ".factory", "pump", "events.jsonl"), "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+put(snow, [
+    {"id": 1, "t": iso(now - 3600), "job": "evjob", "reason": "巡检阻塞", "action": "巡检写的提醒"},
+    {"id": 2, "t": iso(now - 3600), "job": "", "reason": "巡检阻塞", "action": "巡检写的项目提醒"},
+    {"id": 3, "t": iso(now - 3600), "job": "mergedjob", "reason": "要返工", "action": "旧事件", "state": "merged"},
+])
+put(idle, [
+    {"id": 1, "t": iso(now - 3600), "job": "", "reason": "队列空了", "action": "资源空着但没活可派"},
+])
+put(real, [
+    {"id": 1, "t": iso(now - 3600), "job": "rwjob", "reason": "要返工", "action": "改完再来"},
+    {"id": 2, "t": iso(now - 3600), "job": "", "reason": "闸门拦下", "action": "看任务书"},
+])
+E
+r1=0
+for round_i in 1 2 3; do
+  FAC_HOME="$P4H" FAC_PATROL_STUCK_MIN=0 FAC_PATROL_UNATTENDED_MIN=0 FAC_PATROL_WAKE_COOLDOWN_S=0 \
+    python3 "$H/scripts/patrol.py" --once --json > "$T/pat4_snow_$round_i.json" 2> "$T/pat4_snow_$round_i.err" || r1=1
+  python3 - "$T/pat4_snow_$round_i.json" "$P4SNOW" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+snow = sys.argv[2]
+alerts = [a for a in (d.get("alerts") or []) if a.get("project") == "pat4_snow"]
+assert not [a for a in alerts if a.get("kind") == "stuck"], alerts
+assert not [a for a in alerts if a.get("kind") == "unattended"], alerts
+ev = open(os.path.join(snow, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+assert ev.count("巡检阻塞") == 2, ev
+E
+  [ $? = 0 ] || r1=1
+  [ "$round_i" = 3 ] || sleep 1.1
+done
+FAC_HOME="$P4H" FAC_PATROL_STUCK_MIN=0 FAC_PATROL_UNATTENDED_MIN=0 FAC_PATROL_WAKE_COOLDOWN_S=0 \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/pat4_idle.json" 2> "$T/pat4_idle.err"; r2=$?
+python3 - "$T/pat4_idle.json" "$P4IDLE" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+alerts = [a for a in (d.get("alerts") or []) if a.get("project") == "pat4_idle"]
+assert not [a for a in alerts if a.get("kind") in ("stuck", "unattended")], alerts
+ev = open(os.path.join(sys.argv[2], ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+assert "巡检阻塞" not in ev, ev
+E
+r3=$?
+FAC_HOME="$P4RH" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/pat4_real.json" 2> "$T/pat4_real.err"; r4=$?
+python3 - "$T/pat4_real.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+alerts = [a for a in (d.get("alerts") or []) if a.get("project") == "pat4_real"]
+kinds = {a.get("kind") for a in alerts}
+assert "stuck" in kinds and "unattended" in kinds, (kinds, alerts)
+stuck_ids = {a.get("id") for a in alerts if a.get("kind") == "stuck"}
+assert "rwjob" in stuck_ids and "event-2" in stuck_ids, (stuck_ids, alerts)
+E
+r5=$?
+[ "$r1$r2$r3$r4$r5" = 00000 ]; ok "巡检：自产 巡检阻塞 / 队列空了 / state=merged 不算真实未读——连续 3 轮不雪球、空闲项目不误报 stuck/unattended；真实未读 要返工/闸门拦下 照常报" $?
 
 # ---------------------------------------------------------------------------
 # PT1 返工回归（F1～F5）：引擎并集、持锁重读并发写回、告警契约字段、通知失败不记冷却/桌面降级、--fix 单实例拉起

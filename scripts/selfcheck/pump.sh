@@ -83,6 +83,7 @@ setup_cap_host() {
   printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"
   cat > "$CF/ext/remote.sh" <<'E'
 case "$job" in
+  *cap1-short*) sleep "${CAP_SHORT_S:-8}" ;;
   *cap2-long*) sleep "${CAP_LONG_S:-150}" ;;
   *slow*) sleep 3 ;;
   *) sleep 0.5 ;;
@@ -470,18 +471,21 @@ stop_pump; for fp in $fpids; do killgrp "$fp"; done
 kill "$HOLDPID" 2>/dev/null; wait "$HOLDPID" 2>/dev/null
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap2-slow; clear_cap_host
 
-# 35c. 容量只够 2 件入队 3 件：泵同一时刻最多起 2 个 fac run；第 3 件等第 1 件做完才起；长跑 150 秒不算环境失败
+# 35c. 容量只够 2 件入队 3 件：先让优先级 9/8 的两件占满 2 位、租约入账后再入第三件（避开泵等租约超时窗口里的重复估价），
+#      泵同一时刻最多起 2 个 fac run；第 3 件等前两件之一空出位才起；第 1 件 8 秒后先空出位；长跑 150 秒不算环境失败
 setup_cap_host
-qjob cap1-short 调研 zcode 2 "优先：9"; qjob cap2-long 调研 zcode 2 "优先：8"; qjob cap3-short 调研 zcode 2 "优先：7"
 cap_procs() { ps -eo pgid,args= 2>/dev/null | awk -v root="$caproot/_tmp/wt-cap" 'index($0,"/scripts" "/fac run") && index($0,root) { if (!($1 in seen)) { seen[$1]=1; cnt++ } } END { print cnt+0 }'; }
 caproot="$PWD"; waitfor '[ "$(cap_procs)" = 0 ]' 30   # 上一条用例的 fac run 真退干净再量峰值，别把残留进程算进并发
 : > "$T/capcount"; t0cap=$(date +%s)
+qjob cap1-short 调研 zcode 2 "优先：9"; qjob cap2-long 调研 zcode 2 "优先：8"
 start_cap_pump 4
 ( while kill -0 "$PUMPPID" 2>/dev/null; do
     cnt=$(cap_procs)
     echo "$cnt" >> "$T/capcount"
     sleep 0.2
   done ) & MONCAP=$!
+waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "cap1-short-zcode" && ls "$CF/leases" 2>/dev/null | grep -q "cap2-long-zcode"' 120; occupiedcap=$?
+qjob cap3-short 调研 zcode 2 "优先：7"
 a=1
 for i in $(seq 1 600); do
   grep -q '^叫醒：队列空了' "$T/pump.out" 2>/dev/null && { wait "$PUMPPID" 2>/dev/null || :; a=0; break; }   # 先看到收尾叫醒再 wait，进程成僵尸也不空等到超时
@@ -505,8 +509,8 @@ PYO
 ordercap=$?
 tail -1 "$T/pump.out" | grep -q '^叫醒：队列空了'; endedcap=$?
 ! grep -q '环境失败' "$T/pump.out"; noenvcap=$?
-[ $a = 0 ] && [ "$maxcap" -le 2 ] && [ $ordercap = 0 ] && [ $endedcap = 0 ] && [ $noenvcap = 0 ] && [ $((t1cap-t0cap)) -ge 140 ]; r=$?; [ $r = 0 ] || { echo "--35c a=$a maxcap=$maxcap order=$ordercap end=$endedcap noenv=$noenvcap dt=$((t1cap-t0cap))--"; tail -20 "$T/pump.out"; }
-ok "泵·容量只够 2 件入队 3 件：最多起 2 个，第 3 件等第 1 件空出位，150 秒长跑不算环境失败（峰值 ${maxcap}）" $r
+[ $a = 0 ] && [ "$occupiedcap" = 0 ] && [ "$maxcap" -le 2 ] && [ $ordercap = 0 ] && [ $endedcap = 0 ] && [ $noenvcap = 0 ] && [ $((t1cap-t0cap)) -ge 140 ]; r=$?; [ $r = 0 ] || { echo "--35c a=$a occupied=$occupiedcap maxcap=$maxcap order=$ordercap end=$endedcap noenv=$noenvcap dt=$((t1cap-t0cap))--"; tail -20 "$T/pump.out"; }
+ok "泵·容量只够 2 件入队 3 件（优先 9/8 先占满 2 位）：最多起 2 个，第 3 件等第 1 件空出位，150 秒长跑不算环境失败（峰值 ${maxcap}）" $r
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-cap1-short* _tmp/wt-cap2-long* _tmp/wt-cap3-short*; clear_cap_host
 
 # 36. 正常做完：环境失败重派名额清零
