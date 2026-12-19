@@ -87,9 +87,9 @@
    - 输入：产品定位、人群与 `ia-interaction` 输出；
    - 输出：
      - **设计令牌契约**：`tokens.json` 与 `tokens.css`（中性色阶、语义状态色、字体栈与 `tabular-nums`、字阶、间距标尺、圆角、边框/轻阴影、浅/深双主题变量、断点）；
-     - **关键页可运行高保真样板（Golden Reference）**：直接输出带真实脱敏样例数据、可被浏览器打开并通过 `fac ui shots` + `fac ui measure` 零缺陷验收的静态/组件参考实现，彻底消灭“靠文字猜长相”。
+     - **关键页可运行高保真样板（Golden Reference）**：直接输出带真实脱敏样例数据、可被浏览器打开并通过 `fac ui shots`（产出 `measure.json`）+ `fac ui check` 零缺陷验收的静态/组件参考实现，彻底消灭“靠文字猜长相”。
 3. **极端用户与视觉挑刺师（`ui-critic` 角色卡）**：
-   - 独立子代理上下文（不共享设计师的辩护思路），对照 7 类真实极端用户（首次使用、高频赶时间、大数据量、单手手机、户外弱视、出错回退、越权探测）与 **反“AI 塑料感”排雷清单**（拒绝滥用紫蓝渐变、玻璃拟态、无意义大圆角卡片堆砌、假数据、对比度不足、移动端溢出）逐屏挑刺，结合 `fac ui measure` 客观量数输出可执行的修改单。
+   - 独立子代理上下文（不共享设计师的辩护思路），对照 7 类真实极端用户（首次使用、高频赶时间、大数据量、单手手机、户外弱视、出错回退、越权探测）与 **反“AI 塑料感”排雷清单**（拒绝滥用紫蓝渐变、玻璃拟态、无意义大圆角卡片堆砌、假数据、对比度不足、移动端溢出）逐屏挑刺，结合 `fac ui shots` 产出的 `measure.json` 客观量数与 `fac ui check` 输出可执行的修改单。
 4. **双轨协同与做题总流程（`dual-track` 协作卡）**：
    - 把前后端如何无缝解耦讲死：**Step 1** 主幕僚并发派 `ia-interaction` + `visual-system` 出初稿 → **Step 2** 派 `ui-critic` 挑刺 + `fac ui shots`/`measure` 量数修到零卡点 → **Step 3** 主幕僚落盘 `.factory/design/<模块>/` 并写入 `.factory/ui.tsv` 定稿冻结记录（同时冻结 Mock 接口契约）→ **Step 4** 工厂工人按冻结契约**后端 API 与前端接线 100% 并行开发** → **Step 5** 机器量数 + 设计子代理对照样板盲比（`fac ui pair`）终审放行。
 
@@ -103,7 +103,7 @@
    - 扫描本次 `git diff` 新增或修改的前端样式文件（`.css`/`.scss`/`.tsx`/`.vue`/`.html` 样式块，排除 `tokens.*` 定义文件与 `.factory/ui-tokens-ok` 白名单）；
    - 检出未通过 CSS 变量/令牌直接硬编码的野色值（`#hex`/`rgb()`/`hsl()`）或写死超宽像素，按配置输出警告或拦截（默认项目配置 `FAC_UI_TOKEN_GATE=strict` 拦截、`warn` 提醒）。
 3. **视觉证据完整性核验（`fac ui gate verify <证据目录>`）**：
-   - 核验存在桌面（`≥ 1280px`）与移动（`≤ 430px`）双宽度截图、`fac ui measure` 输出报告中重叠=0、横向溢出=0、控制台报错=0、对比度违规=0，以及（涉及改版时）`fac ui pair` 盲比回执；
+   - 核验存在桌面（`≥ 1280px`）与移动（`≤ 430px`）双宽度截图、`fac ui shots` 产出的 `measure.json` 报告中重叠=0、横向溢出=0、控制台报错=0、对比度违规=0，以及（涉及改版时）`fac ui pair` 盲比回执；
    - 与既有 `fac accept` / `fac land` 衔接：带界面改动的工作树在合入前自动校验视觉证据齐备。
 
 ### 3.4 把流程与做题主线捋顺（不突破 38,000 B 主桶预算）
@@ -124,4 +124,4 @@
 | **`0.12.0-beta.6`** | **`PA3` `fac repo` 架构耦合与并行杀手体检** | `scripts/repo-check.py`、`scripts/selfcheck/repo.sh` | 检出 >800/>1200 行热点文件、git 历史高频共改耦合对与 Python/JS 循环依赖；非 git 仓/浅克隆优雅降级不报错；`--arch` 与 `--json` 均通过自检 |
 | **`0.12.0-beta.7`** | **`DU1` 专业设计子代理套件与双轨 UI 流程** | 新目录 `assets/design-team/`（4 份角色与双轨卡）、`references/plan/design.md`、`references/acceptance.md`、`assets/ui/polish.md`、`SKILL.md` | 4 份角色/协作卡齐备且能从 `SKILL.md`/`design.md` 顺着找到（`orphans.py` 0 孤儿）；主桶/开工桶字节均不超标；含 6 态矩阵与设计冻结目录契约 |
 | **`0.12.0-beta.7`** | **`DU2` `fac ui gate` 设计冻结与视觉硬拦截** | `scripts/ui/gate.py`、`scripts/fac`（`ui)` 转发）、UI 自检节 | 缺设计冻结产物/未登 `.factory/ui.tsv` 必拦；diff 含硬编码野色值必检出，走 `tokens.*` 或白名单放行；缺双宽截图或 `measure` 有重叠/溢出/报错必拦；`FAC_UI=no` 与 `FAC_UI_DESIGN=off` 自动放行 |
-| **`0.12.0-beta.7`** | **`DU3` 双轨 UI 端到端试点与盲比闭环** | 在真实界面项目（或本仓看板 `board_ui.py`）执行完整双轨闭环留证 | 留下完整 `.factory/design/` 冻结包 + `fac ui shots` + `fac ui measure`（0 重叠/0 溢出/0 报错）+ `fac ui pair` 盲比胜出证据 |
+| **`0.12.0-beta.7`** | **`DU3` 双轨 UI 端到端试点与盲比闭环** | 在真实界面项目（或本仓看板 `board_ui.py`）执行完整双轨闭环留证 | 留下完整 `.factory/design/` 冻结包 + `fac ui shots`（含 `measure.json`，0 重叠/0 溢出/0 报错）+ `fac ui check` + `fac ui pair` 盲比胜出证据 |

@@ -249,7 +249,7 @@
 | 件 | 地盘（文件边界） | 核心交付 | 独立验收硬门禁 |
 |---|---|---|---|
 | **A1 复盘分析与版本对比引擎** | `scripts/report.py`、`scripts/metrics.py`（仅修 `bypass.tsv` 过滤口径）、`scripts/selfcheck/cli_health.sh`（或独立复盘自检节） | ① 修复 `bypass.tsv` 真绕闸 vs `^条件` 口径（`report.py` + `metrics.py`）；② `schema: 2` 统一快照（整合 `cost`/`accepts`/`landed`/`bypass`/`blocked`/`metrics-cache`/`metrics-incremental`/`grades`/`weeds`/`health_score`/可选 `pricing.json`）；③ 扩展 `fac report` 支持 `--period`、`--ver`、`--compare prev\|vA..vB`、`--md`、`--tz` 及净提效/退化自动判定；④ 补足负向与跨时区自检用例 | 既有 `fac report` 全部自检零破坏；`bypass.tsv` 含 50 条 `条件已兑现` + 1 条真绕闸时 `bypass_true=1` 且 `hold_resolved=50`；`--compare` 准确检出退化与提效；`--md` 与 `--json` 口径逐项一致 |
-| **A2 新一代交互式看板 UI** | `scripts/board.py`（路由、采集、鉴权、`/api/data` 与缓存）、新文件 `scripts/board_ui.py`（CSS/HTML/SVG/内联 JS 渲染层）、`scripts/selfcheck/board.sh`、`.agents/skills/verify-factory/features/board.md`（若需刷新） | ① 从 `board.py` 剥离渲染层至 `board_ui.py`，控制单文件体量；② 实现五层信息架构、浅色/深色双主题、纯 SVG 趋势图与失败浪费条、工人健康与动态并发矩阵、效率北极星与版本对比视图；③ 实现 `/api/data`（与 `/` 同级安全鉴权）与 `--out` 静态内嵌离线双模式、60s 静默刷新不丢筛选态、一键导出 Markdown/JSON；④ 跨天冷却全走浏览器本地时区渲染 | `board.sh` 全部安全/XSS/鉴权/跨平台测试全绿；`fac ui shots` + `fac ui measure` 在桌面 `1440×900` 与移动 `390×844`、浅色与深色模式下均满足 0 元素重叠、0 横向溢出、0 控制台错误、对比度达标；`fac report --all --days 7 --json` 与 `/api/data?days=7` 核心数字 100% 一致 |
+| **A2 新一代交互式看板 UI** | `scripts/board.py`（路由、采集、鉴权、`/api/data` 与缓存）、新文件 `scripts/board_ui.py`（CSS/HTML/SVG/内联 JS 渲染层）、`scripts/selfcheck/board.sh`、`.agents/skills/verify-factory/features/board.md`（若需刷新） | ① 从 `board.py` 剥离渲染层至 `board_ui.py`，控制单文件体量；② 实现五层信息架构、浅色/深色双主题、纯 SVG 趋势图与失败浪费条、工人健康与动态并发矩阵、效率北极星与版本对比视图；③ 实现 `/api/data`（与 `/` 同级安全鉴权）与 `--out` 静态内嵌离线双模式、60s 静默刷新不丢筛选态、一键导出 Markdown/JSON；④ 跨天冷却全走浏览器本地时区渲染 | `board.sh` 全部安全/XSS/鉴权/跨平台测试全绿；`fac ui shots`（含 `measure.json`）+ `fac ui check` 在桌面 `1440×900` 与移动 `390×844`、浅色与深色模式下均满足 0 元素重叠、0 横向溢出、0 控制台错误、对比度达标；`fac report --all --days 7 --json` 与 `/api/data?days=7` 核心数字 100% 一致 |
 
 ---
 
@@ -260,4 +260,4 @@
 1. **口径零分歧**：同时间窗口下，对比 `fac report --all --days 7 --json` 与看板 `/api/data?days=7`，总派工、有效完成、合并数、真绕闸、条件兑现、一次通过率、各引擎失败分桶与中位耗时完全一致。
 2. **时区零错位**：在 UTC 环境下运行服务、在东八区（或指定 `TZ`）浏览器打开，跨天冷却恢复时刻与图表 X 轴均精确按本地时区显示。
 3. **离线与大样本稳健**：在 0 条记录空厂、单项目损坏 JSON、以及上千条历史记录三个场景下，页面渲染耗时 `< 500ms`、无未捕获 JS 错误、静态 `--out` 脱离服务双击打开仍可正常切换与导出。
-4. **视觉真机把关**：通过 `fac ui shots` 与 `fac ui measure` 留下桌面/移动、浅色/深色截图与量数回执，确保信息密度舒适、可读性强、无截断重叠。
+4. **视觉真机把关**：通过 `fac ui shots`（产出 `manifest.json` + `measure.json`）与 `fac ui check` 留下桌面/移动、浅色/深色截图与量数回执，确保信息密度舒适、可读性强、无截断重叠。

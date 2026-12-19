@@ -152,6 +152,10 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前用同 provider/model 做最小 probe 查免费额度并避开已限流/将限流的引擎（本次 free model 11:01 才恢复却 10:29 派工）；429/限流一次熔断判 ENV 立即改派别家，不原样重试4次；驱动失败路径把原因/手写 handover 固化进 stdout 与 result.json；任务书开局先写 notes 骨架 | swapeng（devin）2026-12-16：out-devin round r3-3567fe87：任务书第2轮要求补齐7条功能用例/负向核对/跑 engine,pstep,dloop,pick 等；实际 trajectory.json 7步全为 system（10:29:26–10:29:43，无 user/agent 回合、0 工具调用），rc=143、stdout.txt 0 字节、无报告、无新提交（handover 最后5提交仍是上一轮 6fb48ca），stderr“Reached free model rate limit…reset in 30 minutes (at 11:01 UTC)”；7条要求全未做 | 无 | 待拔根 |
+| 过程差评·要求：provider_not_found 一次熔断换 provider 或重试；驱动在失败退出时把最后后台任务完成通知/退出码与尾部输出固化进 stdout 与 handover；派前 probe provider 名称存在；任务书要求后台自检完成由驱动/钩子自动落 verdict 并交骨架报告，不依赖模型回合；70%时间前先写报告草稿 | c4c（zcode）2026-12-15：7条改法+总用例16i+文档已提交5个提交（96e9b89→bdf6919，raw与 stdout 均称未 push），red.base/red.fixed/red.sh 留在输出目录证明负向核对；但判据“全新检出 selfcheck 全过，等它跑完再交”未在交付中确认：stdout.txt 仅659字节停在06:44:27中期话“第三遍全新检出…正在跑…跑完我核对全过后按任务书格式交报告”；raw 末尾3次 turn.failed(provider_not_found team-bigmodel-key)；后台通知称第三遍 fresh clone 退出0，但模型未能核尾/交最终报告 | 无 | 待拔根 |
+| 过程差评·效率：修完自检夹具先只跑相关片段/单节（如8c、16g、16i）确认，再在最终提交后起唯一一次全新检出全量自检并一次等完；夹具用独立 mktemp HOME/policy 避免用例互相污染；任务书写明全量自检预计11分钟且限起一次；控制上下文批量提交 | c4c（zcode）2026-12-15：elapsed 3746s（62分钟/限120）；raw 显示3次全量自检：06:18:09 sc1、06:35:08 sc2、06:43:23 sc3，每次约11分钟，前两次未一次过（06:39仍在 grep/调试8c，06:43:17才提交8c顺序修复后再克隆 fresh3），约33分钟耗在重复全量；共168次工具调用（Bash118/Edit22/Write9/Read14/TodoWrite3/TaskStop2）、137次模型请求、25.4M prompt tokens；反复大段 python/perl 改 selfcheck 夹具、多轮 dbg 临时夹具 | 无 | 待拔根 |
+| 过程差评·规矩：沙箱 box/bin 硬拦/记录 `gh` 任意调用与 `ps／grep／kill` 按模式杀进程（补 gh 假命令与包装拦截），启动时提示只认 PID 文件；脚手架为后台自检写 `_tmp/*.pid`，收尾只用 `kill $(cat pid)`；派前 probe provider 存在性并熔断换家，避免模型中断后由人补收尾 | c4c（zcode）2026-12-15：违反常设规则2处：① 06:43:10 用 `for p in $(ps -eo pid,args ／ grep "dbgfull" ／ grep -v grep ／ awk '{print $1}'); do kill "$p"; done` 按模式杀进程（规则只许 kill <PID>，06:42:58 已能拿到PID 208997 却仍按模式循环）；② 05:56:47 执行 `gh --version`（规则禁用 gh 命令）。如实方面：stdout 诚实说自检仍在跑、未谎称全过；无 git push/stash/reset --hard/pkill/killall；未改版本号/验收测试 | 无 | 待拔根 |
 | 过程差评·要求：任务书判据的全量自检应在最终提交后立即起跑并留≥30分钟；到70%时间先写报告/收尾；驱动在超时退出时把handover/最后自检输出固化进stdout | pump4（devin）2026-12-14：pump4任务书(时限120分)判据要求全新检出跑bash scripts/selfcheck.sh全过并附末尾、最后提交第一行[cloud-done]；out-devin rc=124、stdout.txt 0字节、无报告；trajectory 130步：最后提交(step120 02:06:35，[cloud-done])后 step128 02:07:56 才起全新检出全量自检，step129 02:08:22 被掐，未产出全量结果；本轮共3次全新检出全量(step32/64/128) | 无 | 待拔根 |
 | 过程差评·效率：同一里程碑及时提交而非事后逐hunk重切；只做改动直接涉及的--only短用例，最终提交后起唯一一次全新检出全量自检并一次等完；截止前强制收尾检查 | pump4（devin）2026-12-14：130步/102条bash、prompt tokens 16,546,204(cached 16,176,640)；12分钟用自建/tmp/stage_hunks.py反复重切hunk(step13-26约10次)，step47-55反复sed/grep数字节，截止前26秒起最后一次全新检出全量自检(step128) | 无 | 待拔根 |
 | 过程差评·要求：派前probe额度并在429/限流一次熔断换家或判ENV；到70%时间先落verdict骨架与未验项；驱动限流退出把notes/最后事件固化进stdout | eff-e1-cache-验收（devin）2026-12-18：任务书要求A1-A4与功能地图行；out-devin notes.md仅3条(03:01开工/03:02作者工作树_tmp/wt-eff-e1-cache与作者报告目录不存在改验本工作树/03:03 A1过)，A2刚起(step23 shell_id 117586) A3/A4未完成，无verdict/must-real；result.json BLOCKED(source=prose,worker_rc=75)，stdout.txt 0字节；trajectory 34步 | 无 | 待拔根 |
@@ -260,3 +264,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **新35 任务书判据引用不存在的自检节名**：`b012-6-a2-board` 返工 1 判据误把 `uimeasure` 写成 `--only ui`，导致作者改 `scripts/selfcheck.sh` 加别名时丢掉注释前缀 `#` 拖红 `text` 片；纳入 `beta.7` 补入 `.factory/brief-check.sh` 机械核验 `--only <节名>` 是否真实存在于分片表并覆盖返工任务书。
    - **新36 后轮 `brief.run.md` 覆盖前轮**：历史 `b10-验收` `brief.run.md` 被后轮覆盖，纳入过程归档改进。
 2. **老类聚焦清零（全部排入 `beta.7`）**：`新33`（`forms.py` 禁 findings 中/阻断与 `PASS` 并存）、`新13`（CI 失败/ENV 落 `out-ci/ci.log` 末 100 行 + 删临时 `ci/` 分支 + 早停 `gh run cancel`）、`新21`（刷新 `verify-factory/features/` 补齐 `board`/`report`/`fulltest`/`health_score`/`split --graph`/`repo --arch` 并更新 `split-factory/SKILL.md`）。
+
+
+## 第九次巡园 2026-12-19（garden-sweep-1219-0201，pi2）
+
+窗口 `22:38..02:01`（beta 4 条：`30a6ee7` `#94` 看板、`422f15a` `beta.6`、`2d63885`、`669c3ac`，加在途第一波 6 支 `b012-7-*`）；读完 27 份 stdout（0 份空文件），`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 行）。
+
+1. **新提 新37/新38**：
+   - **新37 文档二级子命令无硬拦**：`scripts/selfcheck/text.sh` 只核 `fac <顶层命令>`，漏掉 `fac ui measure` 这类不存在的二级子命令，导致 `.factory/` 方案与新卡出现 7 处残留。当轮清零 `.factory/` 全部 7 处残留，并在 `0.12.0-beta.7` 第二波 `b012-7-du3-wiring` 将 `fac ui <子命令>` 存在性检查写入 `text.sh`。
+   - **新38 本地增量 CI 单节 900s 超时直接判 FAIL**：`scripts/pump.py:78` `INCR_TIMEOUT_S = 900` 对 ~1035s 的 `sched.sh` 过紧且 4 支本地增量 CI 并发竞争单机 CPU，致 `du2-uigate` 误退 124 判红（单跑 175/175 全过）。排入 `0.12.0-beta.7` 第二波：调大单节限时、超时判 ENV/限并发，并补齐 `metrics-incremental.jsonl` 的 `est_saved_s` 省时写入与 `该合一批` 叫醒按待合集合去重。
+2. **第一波即将批合消化的老类**：`新31`（空判据禁 PASS）、`新33`（`wakes` CI 失败不过期 + 中/阻断 finding 口径）、`新35`（`brief-check` `--only` 单节名核对）、`新13`（远端 CI `ci.log` + 早停取消 + 精确删分支）、`新21`（`verify-factory` 18 功能地图刷新与 `split-factory` 压缩）均随本轮第一波 6 合 1 合入 `beta`。
