@@ -4620,8 +4620,12 @@ def maybe_queue_quality_sweep(root, st, decision, queue=None, inflight=None):
     os.makedirs(fd, exist_ok=True)
     ev = os.path.join(fd, "prod-evidence.txt")
     if not os.path.exists(ev) or os.path.getsize(ev) == 0:
+        has_ev = os.path.exists(os.path.join(root, ".factory", "evidence.sh"))
         with open(ev, "w", encoding="utf-8") as f:
-            f.write("（该项目未配置 .factory/evidence.sh，无自动线上证据）\n")
+            if has_ev:
+                f.write("（本次自动巡园未执行 .factory/evidence.sh，无自动线上证据）\n")
+            else:
+                f.write("（该项目未配置 .factory/evidence.sh，无自动线上证据）\n")
     since_ts = max(last_f, now - 3 * 86400) if last_f > 0 else (now - 3 * 86400)
     since = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(since_ts))
     skd = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -21,16 +21,19 @@
 bash "$FACTORY_ROOT/fac" adopt --json > "$VF_EV/adopt.json"
 bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only flow > "$VF_EV/flow.log" 2>&1
 bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only eff_cache > "$VF_EV/eff.log" 2>&1
+bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only ci > "$VF_EV/ci.log" 2>&1
 bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only dloop > "$VF_EV/dloop.log" 2>&1
 ```
 
 ## 看到什么算过
 
 - `adopt.json` 含 `current_version`、`changelog`、`checks`、`missing`、`done_cmd` 字段且 JSON 合法；
-- `flow.log`、`eff.log`、`dloop.log` 全部通过（含 `E1` 拆活硬闸与冲突预警、`E2/E4` 实改体量失败关闭与交活落盘、`E5` 升级唤醒/`fac adopt --done` 过期/`patrol` 非阻塞/`check_lines` 历史项过滤）。
+- `flow.log`、`eff.log`、`dloop.log` 全部通过（含 `E1` 拆活硬闸与冲突预警、`E2/E4` 实改体量失败关闭与交活落盘、`E5` 升级唤醒/`fac adopt --done` 过期/`patrol` 非阻塞/`check_lines` 历史项过滤）；
+- `ci.log` 覆盖 `E3` 合批防抖重跑与 `FAC_BATCH_FLAKE_*`（`FAC_BATCH_FLAKE_RERUN`/`FAC_BATCH_FLAKE_MAX` 边界）并全部通过。
 
 ## 容易看错
 
 - 调度室升级唤醒会先推进 `<FAC_HOME>/dispatch/last-version`，必须同步记录 `prev-version`，否则被唤醒项目首次跑 `fac adopt` 会因 `prev == cur` 读不到增量日志。
 - `.factory/design/<模块>/tokens.json|tokens.css` 是设计冻结的真实目录契约（`FAC_UI=no` 记 `skip`），不可误查根 `.factory/design/tokens.json` 或误导 `fac ui gate freeze` 会生成冻结包。
 - `fac adopt --done` 只写运行态 `.factory/pump/synced-version`，绝不修改 Git 跟踪文件、不触发 `factory_sync` 告警。
+- `measure_wt_diff("")` 空串路径必须失败关闭返回 `None`（`git -C ""` 会回落当前进程目录，不能把仓根目录当工作树记假样本）；自动巡园 `prod-evidence.txt` 须按项目下是否存在 `.factory/evidence.sh` 区分文案（存在写「本次自动巡园未执行 .factory/evidence.sh，无自动线上证据」/ 不存在写「该项目未配置 .factory/evidence.sh，无自动线上证据」）。
