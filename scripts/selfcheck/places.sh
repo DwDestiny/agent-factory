@@ -690,3 +690,269 @@ ok=(sel1 and sel1.get("type")=="local" and ex1 and "园丁任务读本机台账�
 print("garden-ok" if ok else "garden-bad sel1=%s say1=%r rs3=%s rs4=%s rs5=%s rs6=%s"%(bool(sel1),say1,rs3,rs4,rs5,rs6))
 PYG
 )"; has "$gy" 'garden-ok'; ok "园丁本机豁免：FAC_PLACE_DENY=本机/local 下 类型：园丁+场所：local/本机 放行本机并注明「园丁任务读本机台账，豁免项目本机排除」；普通作者/无类型/其它角色及 FAC_PLACE_DENY=* 照旧被拦 $gy" $?
+
+# 10. D8 新打工机初始化体检 init：本机只读体检（六项状态 + JSON + 不建目录）与 --apply 建 ~/fac/{work,out,kit}
+IB="$T/initbin"; mkdir -p "$IB"
+for c in git python3 rsync bash timeout; do command -v "$c" >/dev/null 2>&1 || { printf '#!/bin/sh\nexit 0\n' > "$IB/$c"; chmod +x "$IB/$c"; }; done
+for w in devin zcode; do printf '#!/bin/sh\nexit 0\n' > "$IB/$w"; chmod +x "$IB/$w"; done
+PIB() { PATH="$PB:$IB:$PATH" python3 "$H/scripts/places.py" "$@"; }
+rm -rf "$HOME/fac"
+PIB init local --json > "$T/init-local.json" 2> "$T/init-local.err"; il_rc=$?
+[ ! -e "$HOME/fac" ]; il_nocreate=$?
+python3 - "$T/init-local.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["name"]=="local" and d["type"]=="local", d
+assert [c["key"] for c in d["checks"]]==["ssh","tools","space","workdir","clis","suggestions"], d["checks"]
+ck={c["key"]:c for c in d["checks"]}
+assert ck["ssh"]["ok"] is True and ck["ssh"]["status"]=="skip", ck["ssh"]
+assert ck["tools"]["ok"] is True and ck["tools"]["missing"]==[], ck["tools"]
+assert ck["space"]["ok"] is True and ck["space"]["low"]==[], ck["space"]
+assert ck["workdir"]["ok"] is False and ck["workdir"]["exists"] is False and ck["workdir"]["dirs"]=={"work":False,"out":False,"kit":False}, ck["workdir"]
+assert ck["clis"]["ok"] is True and "devin" in ck["clis"]["installed"] and "zcode" in ck["clis"]["installed"], ck["clis"]
+assert d["ready"] is False, d["ready"]
+sug="\n".join(d["suggestions"])
+assert "mkdir -p ~/fac/work ~/fac/out ~/fac/kit" in sug and "--apply" in sug, d["suggestions"]
+PY
+il_v=$?
+PIB init local > "$T/init-local.txt" 2>&1; il_txt_rc=$?
+python3 - "$T/init-local.txt" <<'PY'
+import sys
+t=open(sys.argv[1],encoding="utf-8").read()
+for x in ("1. SSH 连通性", "2. 基础工具", "3. 磁盘与 inode", "4. ~/fac 工作根目录可写性", "5. 已安装编程工人 CLI", "6. 缺失项补齐建议", "未就绪"):
+    assert x in t, (x, t)
+PY
+il_tv=$?
+PIB init local --json --apply > "$T/init-local-apply.json" 2> "$T/init-local-apply.err"; ila_rc=$?
+python3 - "$T/init-local-apply.json" "$HOME" <<'PY'
+import json,os,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+home=sys.argv[2]
+assert d["applied"] is True and d["workdir"]["ok"] is True and d["ready"] is True, d
+assert all(os.path.isdir(os.path.join(home,"fac",x)) for x in ("work","out","kit")), home
+assert not d["suggestions"], d["suggestions"]
+PY
+ila_v=$?
+PIB init local --json > "$T/init-local-direct.json" 2>&1; ilf_rc=$?
+python3 - "$T/init-local-direct.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["name"]=="local" and d["workdir"]["ok"] is True, d
+PY
+ilf_v=$?
+python3 "$H/scripts/places.py" init --help > "$T/init-help.txt" 2>&1; ilh_rc=$?
+grep -q -- '--json' "$T/init-help.txt" && grep -q -- '--apply' "$T/init-help.txt"; ilh_v=$?
+[ "$il_rc$il_nocreate$il_v$il_txt_rc$il_tv$ila_rc$ila_v$ilf_rc$ilf_v$ilh_rc$ilh_v" = 00000000000 ]; rc37=$?
+ok "场所初始化体检·本机：init local 默认纯只读（不建 ~/fac）输出六项状态，JSON 结构齐全、缺 ~/fac 时 workdir=false/ready=false 并给出 mkdir + --apply 建议；--apply 才建 ~/fac/{work,out,kit} 后 ready=true 建议清空；直接 python3 scripts/places.py init 也通，init --help 退 0" $rc37
+
+# 10b. 假远程 init：连通/缺基础工具/CLI/建议；连不上不崩；--apply 只在远端建目录并复查就绪
+mkprobe 'ir1 host fakeh1'
+PCLI_DEVIN=yes PL init ir1 --json > "$T/init-rem.json" 2> "$T/init-rem.err"; ir_rc=$?
+python3 - "$T/init-rem.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+ck={c["key"]:c for c in d["checks"]}
+assert d["type"]=="host" and ck["ssh"]["ok"] is True and ck["ssh"]["status"]=="ok", d
+assert ck["tools"]["ok"] is False and set(ck["tools"]["missing"])=={"git","rsync","bash","timeout"}, ck["tools"]
+assert "python3" in ck["tools"]["found"] and "python3" not in ck["tools"]["missing"], ck["tools"]
+assert ck["space"]["ok"] is True, ck["space"]
+assert ck["workdir"]["ok"] is False, ck["workdir"]
+assert ck["clis"]["ok"] is True and "devin" in ck["clis"]["installed"], ck["clis"]
+sug="\n".join(d["suggestions"])
+for x in ("git", "rsync", "bash", "timeout", "apt-get", "不会自动装系统包", "ssh fakeh1", "mkdir -p ~/fac/work ~/fac/out ~/fac/kit", "--apply"):
+    assert x in sug, (x, sug)
+assert d["ready"] is False, d["ready"]
+PY
+ir_v=$?
+FAKE_MODE=fail PL init ir1 --json > "$T/init-fail.json" 2> "$T/init-fail.err"; irf_rc=$?
+python3 - "$T/init-fail.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+ck={c["key"]:c for c in d["checks"]}
+assert ck["ssh"]["ok"] is False and ck["ssh"]["status"]=="fail", ck["ssh"]
+assert d["ready"] is False and d["suggestions"] and "SSH" in d["suggestions"][0], d
+sug="\n".join(d["suggestions"])
+assert "python3 scripts/places.py init ir1" in sug and "fac places init" not in sug, d["suggestions"]
+PY
+irf_v=$?
+! grep -q 'Traceback' "$T/init-fail.err" "$T/init-fail.json"; irf_nt=$?
+mkprobe 'ir2 host fakeh2'
+IRH="$T/irhome"; mkdir -p "$IRH/.local/bin"
+for c in git rsync bash devin timeout; do printf '#!/bin/sh\nexit 0\n' > "$IRH/.local/bin/$c"; chmod +x "$IRH/.local/bin/$c"; done
+DRIVER_REMOTE_HOME="$IRH" PL init ir2 --json > "$T/init-rem2a.json" 2> "$T/init-rem2a.err"; ir2a_rc=$?
+[ ! -e "$IRH/fac" ]; ir2a_nocreate=$?
+python3 - "$T/init-rem2a.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+ck={c["key"]:c for c in d["checks"]}
+assert ck["ssh"]["ok"] is True and ck["tools"]["ok"] is True and ck["tools"]["missing"]==[], (ck["ssh"],ck["tools"])
+assert ck["workdir"]["ok"] is False and ck["clis"]["ok"] is True and "devin" in ck["clis"]["installed"], (ck["workdir"],ck["clis"])
+assert d["ready"] is False and d["applied"] is False, d
+PY
+ir2a_v=$?
+DRIVER_REMOTE_HOME="$IRH" PL init ir2 --json --apply > "$T/init-rem2b.json" 2> "$T/init-rem2b.err"; ir2b_rc=$?
+python3 - "$T/init-rem2b.json" "$IRH" <<'PY'
+import json,os,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+ck={c["key"]:c for c in d["checks"]}
+rh=sys.argv[2]
+assert d["applied"] is True and ck["workdir"]["ok"] is True and d["ready"] is True, d
+assert all(os.path.isdir(os.path.join(rh,"fac",x)) for x in ("work","out","kit")), rh
+assert not d["suggestions"], d["suggestions"]
+PY
+ir2b_v=$?
+[ "$ir_rc$ir_v$irf_rc$irf_v$irf_nt$ir2a_rc$ir2a_nocreate$ir2a_v$ir2b_rc$ir2b_v" = 0000000000 ]; rc38=$?
+ok "场所初始化体检·假远程：复用 ssh 探测同一趟拿到 SSH/基础工具/磁盘 inode/~/fac/CLI，缺 git/rsync/bash/timeout 时逐项列出并给安装建议（不改系统包）；连不上给 SSH 建议不崩；DRIVER_REMOTE_HOME 只读体检不建目录，--apply 才在远端建 ~/fac/{work,out,kit} 并复查 ready=true" $rc38
+
+# 10c. 新增配置键：Wave-2 五个项目键归 PROJECT_KEYS、FAC_LEAD_NOTIFY_CMD 归 MACHINE_KEYS；项目 .factory/config 写项目键不报错，机器键被认出按错层提示
+python3 - "$H" "$T" <<'PY'
+import os,sys,tempfile
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import places, placing
+proj=("FAC_SESSION_REUSE","FAC_INCR_CI_MAX","FAC_INCR_TIMEOUT_S","FAC_BATCH_REMIND_S","FAC_LEAD_STALE_S")
+for k in proj:
+    assert places.key_class(k)=="project" and places.project_key(k), (k, places.key_class(k))
+for k in ("FAC_LEAD_NOTIFY_CMD","FAC_LEAD_NOTIFY_COOLDOWN_S","FAC_LEAD_NOTIFY_TIMEOUT_S"):
+    assert places.key_class(k)=="machine" and places.project_key(k) is False, (k, places.key_class(k))
+root=tempfile.mkdtemp(dir=sys.argv[2])
+os.makedirs(os.path.join(root,".factory"),exist_ok=True)
+open(os.path.join(root,".factory","config"),"w",encoding="utf-8").write(
+    "FAC_SESSION_REUSE=on\nFAC_INCR_CI_MAX=4\nFAC_INCR_TIMEOUT_S=120\nFAC_BATCH_REMIND_S=60\nFAC_LEAD_STALE_S=900\n")
+got=placing.read_project_config(root)
+for k in proj:
+    assert k in got, (k, got)
+PY
+k_v=$?
+KR="$T/keyrepo"; rm -rf "$KR"; mkdir -p "$KR/.factory"; git init -q "$KR"
+printf 'FAC_SESSION_REUSE=on\nFAC_INCR_CI_MAX=4\nFAC_INCR_TIMEOUT_S=120\nFAC_BATCH_REMIND_S=60\nFAC_LEAD_STALE_S=900\n' > "$KR/.factory/config"
+(cd "$KR" && PATH="$PB:$PATH" bash "$F" gates > "$T/key-gates.out" 2>&1); kg_rc=$?
+! grep -q '机器级的键' "$T/key-gates.out" && ! grep -q '项目 .factory/config' "$T/key-gates.out"; kg_v=$?
+printf 'FAC_LEAD_NOTIFY_CMD=notify.sh\nFAC_LEAD_NOTIFY_COOLDOWN_S=60\nFAC_LEAD_NOTIFY_TIMEOUT_S=5\n' >> "$KR/.factory/config"
+(cd "$KR" && PATH="$PB:$PATH" bash "$F" gates > "$T/key-gates2.out" 2>&1); kg2_rc=$?
+grep -q 'FAC_LEAD_NOTIFY_CMD' "$T/key-gates2.out" && grep -q 'FAC_LEAD_NOTIFY_COOLDOWN_S' "$T/key-gates2.out" && grep -q 'FAC_LEAD_NOTIFY_TIMEOUT_S' "$T/key-gates2.out" && grep -q '机器级的键' "$T/key-gates2.out"; kg2_v=$?
+[ "$k_v$kg_v$kg2_v" = 000 ]; rc39=$?
+ok "新增配置键·FAC_SESSION_REUSE/FAC_INCR_CI_MAX/FAC_INCR_TIMEOUT_S/FAC_BATCH_REMIND_S/FAC_LEAD_STALE_S 归 PROJECT_KEYS 且从项目 .factory/config 读出，fac gates 不报错层；FAC_LEAD_NOTIFY_CMD/FAC_LEAD_NOTIFY_COOLDOWN_S/FAC_LEAD_NOTIFY_TIMEOUT_S 归 MACHINE_KEYS，项目配置写了被认出按机器级提示" $rc39
+
+# 10d. 独立入口自读配置：places.py init 读机器 config（FAC_HOME/config 优先）里的 FAC_DISK_MIN 生效；
+#      项目 .factory/config 写机器级键 FAC_DISK_MIN 不算、不越权覆盖机器配置；命令行环境变量优先
+mkdir -p "$HOME/.config/factory"; CFGF="$HOME/.config/factory/config"; rm -f "$CFGF"
+PL init local --json > "$T/cfg-base.json" 2> "$T/cfg-base.err"; cfg_base_rc=$?
+printf 'FAC_DISK_MIN=999999\n' > "$CFGF"
+PL init local --json > "$T/cfg-mach.json" 2> "$T/cfg-mach.err"; cfg_mach_rc=$?
+FH="$T/fachome"; mkdir -p "$FH"; printf 'FAC_DISK_MIN=777777\n' > "$FH/config"
+FAC_HOME="$FH" PL init local --json > "$T/cfg-fac.json" 2> "$T/cfg-fac.err"; cfg_fac_rc=$?
+CR="$T/cfgproj"; rm -rf "$CR"; mkdir -p "$CR/.factory"; git init -q "$CR"; printf 'FAC_DISK_MIN=1\n' > "$CR/.factory/config"
+(cd "$CR" && PL init local --json > "$T/cfg-proj.json" 2> "$T/cfg-proj.err"); cfg_proj_rc=$?
+FAC_DISK_MIN=5 PL init local --json > "$T/cfg-cli.json" 2> "$T/cfg-cli.err"; cfg_cli_rc=$?
+rm -f "$CFGF"
+python3 - "$T" <<'PY_CFG'
+import json,os,sys
+T=sys.argv[1]
+def load(n): return json.load(open(os.path.join(T,n),encoding="utf-8"))
+def sp(n): return {c["key"]:c for c in load(n)["checks"]}["space"]
+base=sp("cfg-base.json"); mach=sp("cfg-mach.json"); fac=sp("cfg-fac.json"); proj=sp("cfg-proj.json"); cli=sp("cfg-cli.json")
+assert base["ok"] is True, base
+assert mach["ok"] is False and "999999" in mach["detail"] and any("磁盘" in x for x in load("cfg-mach.json")["suggestions"]), (mach, load("cfg-mach.json")["suggestions"])
+assert fac["ok"] is False and "777777" in fac["detail"], fac
+assert proj["ok"] is False and "999999" in proj["detail"], proj
+assert cli["ok"] is True, cli
+PY_CFG
+cfg_v=$?
+[ "$cfg_base_rc$cfg_mach_rc$cfg_fac_rc$cfg_proj_rc$cfg_cli_rc$cfg_v" = 000000 ]; cfg_rc=$?
+ok "独立入口自读配置·places.py init 读机器 config（FAC_HOME/config 优先）的 FAC_DISK_MIN 生效；项目 .factory/config 写机器级 FAC_DISK_MIN 不算、不越权覆盖机器配置；命令行环境变量优先" $cfg_rc
+
+# 10d2. 机器 config 写了 FAC_HOME=<目录> 后，places.py init 读的是该目录下的 places 登记（不是导入时冻结的旧 CFG）
+#       （负向核对：不刷新 CFG，cfgonly 找不到退 2、旧 places 里的 oldonly 反而认）
+FH2="$T/fachome2"; rm -rf "$FH2"; mkdir -p "$FH2"
+printf 'cfgonly host fakeh1\n' > "$FH2/places"
+printf 'oldonly host fakeh1\n' > "$HOME/.config/factory/places"
+rm -f "$CFGF"; printf 'FAC_HOME=%s\n' "$FH2" > "$CFGF"
+PL init cfgonly --json > "$T/cfg-home-init.json" 2> "$T/cfg-home-init.err"; ch_rc=$?
+python3 - "$T/cfg-home-init.json" <<'PY_CH'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+ck={c["key"]:c for c in d["checks"]}
+assert d["name"]=="cfgonly" and d["type"]=="host", d
+assert ck["ssh"]["ok"] is True, ck["ssh"]
+PY_CH
+ch_v=$?
+PL init oldonly --json > "$T/cfg-home-old.json" 2> "$T/cfg-home-old.err"; ch_old_rc=$?
+grep -q '没有登记这个打工机' "$T/cfg-home-old.err"; ch_old_v=$?
+rm -f "$CFGF" "$HOME/.config/factory/places"
+[ "$ch_rc$ch_v$ch_old_rc$ch_old_v" = 0020 ]; ch_rc=$?
+ok "独立入口自读配置·机器 config 写 FAC_HOME=<目录> 后 places.py init 真实读取该目录的 places 登记（cfgonly 认得），不再读旧 CFG 的 places（oldonly 报没有登记）" $ch_rc
+
+# 10e. 插件 driver 场所（无 connect SSH 通道）的 init：明确说不支持 SSH 初始化体检/建目录，不再把脚本丢给 driver probe 后误报缺工具/~/fac 不可写，
+#      也不出 ssh/apt-get 建议；--apply 明确不支持并非 0 退出，绝不自相矛盾退 0（负向：driver 一次都不该被调用）
+XFD="$HOME/.config/factory/ext/places/drvp"; rm -rf "$XFD"; mkdir -p "$XFD"
+printf 'driver=yes\n' > "$XFD/meta"
+cat > "$XFD/driver" <<'E'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DRV_LOG"
+case "${1:-}" in probe) echo "FACPROBE1 type=drvp os=linux cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok cli.devin=yes";; esac
+exit 0
+E
+chmod +x "$XFD/driver"
+mkprobe 'drv1 drvp sess-x'
+DRV_LOG="$T/drvlog"; : > "$DRV_LOG"; export DRV_LOG
+PL init drv1 --json > "$T/init-drv.json" 2> "$T/init-drv.err"; idr_rc=$?
+python3 - "$T/init-drv.json" <<'PY_DRV'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d.get("supported") is False and d.get("ready") is False, d
+assert d.get("checks")==[] and d.get("suggestions")==[] and d.get("applied") is False, d
+assert "不支持 SSH 初始化体检/建目录" in d.get("reason",""), d
+PY_DRV
+idr_v=$?
+[ ! -s "$DRV_LOG" ]; idr_nocall=$?
+PL init drv1 > "$T/init-drv.txt" 2> "$T/init-drv.err2"; idr_t_rc=$?
+grep -q '不支持' "$T/init-drv.txt" && ! grep -qE '缺：|apt-get|mkdir -p ~/fac|ssh sess-x' "$T/init-drv.txt"; idr_t_v=$?
+PL init drv1 --json --apply > "$T/init-drv-apply.json" 2> "$T/init-drv-apply.err"; idr_a_rc=$?
+python3 - "$T/init-drv-apply.json" <<'PY_DRV'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d.get("supported") is False and d.get("applied") is False, d
+assert "不支持 --apply" in d.get("apply_note","") and "未建" in d.get("apply_note",""), d
+assert d.get("suggestions")==[], d
+PY_DRV
+idr_a_v=$?
+[ ! -s "$DRV_LOG" ]; idr_nocall2=$?
+rm -rf "$XFD"
+[ "$idr_rc$idr_v$idr_nocall$idr_t_rc$idr_t_v$idr_a_rc$idr_a_v$idr_nocall2" = "20020200" ]; rc40=$?
+ok "场所初始化体检·插件 driver 场所：init 明确说明该插件场所不支持 SSH 初始化体检/建目录，不调用 driver probe、不误报缺基础工具/~/fac 不可写、不出 ssh/apt-get 建议；--apply 同样明确不支持并退 2（不创建目录、不自相矛盾退 0）" $rc40
+
+# 10f. init 入口边界：batch/ci 行保留识别走专门提示；无插件未知类型直接拒「没有 <类型> 插件」不落普通 SSH；
+#      --apply 建 ~/fac 失败（~/fac 是普通文件）明确报错并非 0 退出（HOME 用 mktemp 临时目录，不碰真实家目录）
+printf 'pb batch colab\npci ci x\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe"
+PL init pb > "$T/init-pb.out" 2> "$T/init-pb.err"; ipb_rc=$?
+PL init pci > "$T/init-pci.out" 2> "$T/init-pci.err"; ipci_rc=$?
+grep -q '是 batch' "$T/init-pb.err" && ! grep -q '没有登记这个打工机' "$T/init-pb.err"; ipb_v=$?
+grep -q '是 ci' "$T/init-pci.err" && ! grep -q '没有登记这个打工机' "$T/init-pci.err"; ipci_v=$?
+printf 'unk1 nosuchtype sess-u\n' > "$HOME/.config/factory/places"; : > "$SSH_LOG"
+PL init unk1 --json > "$T/init-unk.out" 2> "$T/init-unk.err"; iunk_rc=$?
+grep -q '没有 nosuchtype 插件' "$T/init-unk.err" && [ ! -s "$SSH_LOG" ]; iunk_v=$?
+FTH="$T/failhome"; rm -rf "$FTH"; mkdir -p "$FTH"; printf 'not a dir\n' > "$FTH/fac"
+HOME="$FTH" XDG_CONFIG_HOME="$FTH/.config" PL init local --json --apply > "$T/init-applyfail.json" 2> "$T/init-applyfail.err"; iaf_rc=$?
+python3 - "$T/init-applyfail.json" "$FTH" <<'PY_AF'
+import json,os,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+home=sys.argv[2]
+assert d.get("applied") is False, d
+note=d.get("apply_note","")
+assert "创建 ~/fac 目录失败" in note and "FileExistsError" in note, note
+assert os.path.isfile(os.path.join(home,"fac")) and not os.path.isdir(os.path.join(home,"fac")), home
+PY_AF
+iaf_v=$?
+grep -q '初始化体检失败' "$T/init-applyfail.err" && grep -q '创建 ~/fac 目录失败' "$T/init-applyfail.err"; iaf_err=$?
+mkprobe 'irf host fakehf'; FAKE_MODE=fail PL init irf --json --apply > "$T/init-remfail.json" 2> "$T/init-remfail.err"; irf_rc=$?
+python3 - "$T/init-remfail.json" <<'PY_AF2'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d.get("applied") is False and "SSH 连不上" in d.get("apply_note",""), d
+PY_AF2
+irf_v=$?
+grep -q '初始化体检失败' "$T/init-remfail.err"; irf_err=$?
+[ "$ipb_rc" = 2 ] && [ "$ipb_v" = 0 ] && [ "$ipci_rc" = 2 ] && [ "$ipci_v" = 0 ] \
+  && [ "$iunk_rc" = 2 ] && [ "$iunk_v" = 0 ] && [ "$iaf_rc" = 1 ] && [ "$iaf_v" = 0 ] && [ "$iaf_err" = 0 ] \
+  && [ "$irf_rc" = 1 ] && [ "$irf_v" = 0 ] && [ "$irf_err" = 0 ]; rc41=$?
+ok "场所初始化体检·入口边界：batch/ci 走「是 batch/ci 不能初始化」专门提示；无插件未知类型直接拒并报「没有 <类型> 插件」且不发起 SSH；--apply 建 ~/fac 失败（普通文件占位）明确报错并退 1（不再退 0）；远程连不上时 --apply 也退 1" $rc41
