@@ -137,31 +137,39 @@ if crit_body:
                 out.append(tok)
             return out
         for val in only_tokens(crit_body):
-            toks = [x.strip() for x in re.split(r"[,，]", val) if x.strip()]
-            if not toks:
+            tok = val.strip()
+            if not tok:
                 errs.append("判据里 `selfcheck --only` 后面没写自检节名（--only 只能写编号、节文件名或节名）；相近的合法节名：{}".format(
                     "、".join([sec["stem"] for sec in sections[:5]])))
                 continue
-            for tok in toks:
-                if tok in exact:
-                    continue
-                cand = [sec for sec in sections if sec["name"].startswith(tok)]
-                if len(cand) == 1:
-                    continue
-                if len(cand) > 1:
-                    errs.append("判据里 `selfcheck --only {}` 不止一节对得上：{}；写全名、节名或编号".format(
-                        tok, "、".join(sec["name"] for sec in cand[:6])))
-                    continue
-                pref = [sec["stem"] for sec in sections if sec["stem"].startswith(tok)]
-                close = difflib.get_close_matches(tok, all_labels, n=4, cutoff=0.3)
-                sug = []
-                for x in pref + close:
-                    if x not in sug:
-                        sug.append(x)
-                if not sug:
-                    sug = [sec["stem"] for sec in sections[:5]]
-                errs.append("判据里 `selfcheck --only {}` 不在真实自检节表里（--only 只能写编号、节文件名或节名）；相近的合法节名：{}".format(
-                    tok, "、".join(sug[:5])))
+            if re.search(r"[,，]", tok):
+                parts = [x.strip() for x in re.split(r"[,，]", tok) if x.strip()]
+                if len(parts) > 1:
+                    sug = " && ./fac selfcheck ".join("--only " + p for p in parts)
+                    errs.append("判据里 `selfcheck --only {}` 不能逗号拼多节（真实 CLI 把整段当一节，会退 2 没有这一节）；拆成 `{}` 分两次跑".format(
+                        tok, sug))
+                else:
+                    errs.append("判据里 `selfcheck --only {}` 后面多了逗号（--only 只能写一节，真实 CLI 会退 2 没有这一节）；去掉逗号".format(tok))
+                continue
+            if tok in exact:
+                continue
+            cand = [sec for sec in sections if sec["name"].startswith(tok)]
+            if len(cand) == 1:
+                continue
+            if len(cand) > 1:
+                errs.append("判据里 `selfcheck --only {}` 不止一节对得上：{}；写全名、节名或编号".format(
+                    tok, "、".join(sec["name"] for sec in cand[:6])))
+                continue
+            pref = [sec["stem"] for sec in sections if sec["stem"].startswith(tok)]
+            close = difflib.get_close_matches(tok, all_labels, n=4, cutoff=0.3)
+            sug = []
+            for x in pref + close:
+                if x not in sug:
+                    sug.append(x)
+            if not sug:
+                sug = [sec["stem"] for sec in sections[:5]]
+            errs.append("判据里 `selfcheck --only {}` 不在真实自检节表里（--only 只能写编号、节文件名或节名）；相近的合法节名：{}".format(
+                tok, "、".join(sug[:5])))
 
 if errs:
     for e in errs:

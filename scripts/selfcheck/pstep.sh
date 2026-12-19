@@ -1615,10 +1615,11 @@ PY
 has "$wake_ci" OK; ok "叫醒账·新33 CI：验收 VERIFIED 双 YES 后 CI FAIL/ENV/BLOCKED 的“要返工”不误过期、CI PASS 或合入 landed.tsv 后才过期；虚构 STUCK 与事件键 ci_status/checks 不再生效，非 CI 叫醒照旧过期 $wake_ci" $?
 
 # 新35：任务书 ## 判据 里引用的自检节名必须是真实分片表里的节；作者活与返工活都拦，误写 --only ui（带引号/反引号/
-#       中文不存在的节也算）退 2 并提示相近合法节名，真实中文节名（--only 文字）和 --only uimeasure 放行退 0
-#       （含逗号分隔多节也逐个核；返工角色用第 3 参数真调 brief-check）。
+#       中文不存在的节也算）退 2 并提示相近合法节名，真实中文节名（--only 文字）和 --only uimeasure 放行退 0。
+#       --only 整段按单节名核对，不按逗号拆：--only forms,pstep / forms,ui 直接退 2 并提示拆成两条 --only 命令
+#       （返工角色用第 3 参数真调 brief-check）。
 #       （负向核对：brief-check 不扫节名，UI 那条退 0 红；只认作者不认返工，返工拦截那条退 0 红；
-#        不认引号/反引号/中文参数，对应条退 0 红）
+#        不认引号/反引号/中文参数，对应条退 0 红；按逗号拆节，组合条退 0 红）
 mkdir -p "$T/n35"
 cat > "$T/n35/ui.md" <<'E'
 角色：作者
@@ -1688,9 +1689,16 @@ cat > "$T/n35/ok.md" <<'E'
 # 返工
 ## 判据
 - A1 [测试] ./fac selfcheck --only uimeasure → 退出 0
-- A2 [测试] bash scripts/selfcheck.sh --only forms,pstep → 退出 0
+- A2 [测试] bash scripts/selfcheck.sh --only forms && ./fac selfcheck --only pstep → 退出 0
 E
-cat > "$T/n35/ok2.md" <<'E'
+cat > "$T/n35/comma.md" <<'E'
+角色：作者
+资源：cpu=0.1 mem=0.1
+# 任务
+## 判据
+- A1 [测试] ./fac selfcheck --only forms,pstep → 退出 0
+E
+cat > "$T/n35/comma2.md" <<'E'
 角色：作者
 资源：cpu=0.1 mem=0.1
 # 任务
@@ -1701,21 +1709,23 @@ E
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-rework.md" testjob 返工) > "$T/n35/rw.out" 2>&1; b=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-rework-ok.md" testjob 返工) > "$T/n35/rwok.out" 2>&1; c=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ok.md" testjob 作者) > "$T/n35/ok.out" 2>&1; d=$?
-(cd "$H" && bash .factory/brief-check.sh "$T/n35/ok2.md" testjob 作者) > "$T/n35/ok2.out" 2>&1; e=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/comma.md" testjob 作者) > "$T/n35/comma.out" 2>&1; e=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-dq.md" testjob 返工) > "$T/n35/dq.out" 2>&1; f=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-sq.md" testjob 返工) > "$T/n35/sq.out" 2>&1; g=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-bt.md" testjob 返工) > "$T/n35/bt.out" 2>&1; h=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-cnbad.md" testjob 返工) > "$T/n35/cnbad.out" 2>&1; i=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-cnok.md" testjob 返工) > "$T/n35/cnok.out" 2>&1; j=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/comma2.md" testjob 作者) > "$T/n35/comma2.out" 2>&1; k=$?
 [ "$a" = 2 ] && has "$(cat "$T/n35/ui.out")" 'uimeasure' && has "$(cat "$T/n35/ui.out")" '--only ui' \
   && [ "$b" = 2 ] && has "$(cat "$T/n35/rw.out")" 'uimeasure' \
   && [ "$c" = 0 ] && ! has "$(cat "$T/n35/rwok.out")" 'brief-check' \
   && [ "$d" = 0 ] && ! has "$(cat "$T/n35/ok.out")" 'brief-check' \
-  && [ "$e" = 2 ] && has "$(cat "$T/n35/ok2.out")" 'uimeasure' \
+  && [ "$e" = 2 ] && has "$(cat "$T/n35/comma.out")" '不能逗号拼多节' && has "$(cat "$T/n35/comma.out")" '--only forms && ./fac selfcheck --only pstep' \
   && [ "$f" = 2 ] && has "$(cat "$T/n35/dq.out")" 'uimeasure' \
   && [ "$g" = 2 ] && has "$(cat "$T/n35/sq.out")" 'uimeasure' \
   && [ "$h" = 2 ] && has "$(cat "$T/n35/bt.out")" 'uimeasure' \
   && [ "$i" = 2 ] && has "$(cat "$T/n35/cnbad.out")" '完全不存在的节' \
-  && [ "$j" = 0 ] && ! has "$(cat "$T/n35/cnok.out")" 'brief-check'
-r=$?; [ $r = 0 ] || { echo "--n35 a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i j=$j--"; cat "$T/n35/ui.out" "$T/n35/rw.out" "$T/n35/rwok.out" "$T/n35/ok.out" "$T/n35/ok2.out" "$T/n35/dq.out" "$T/n35/sq.out" "$T/n35/bt.out" "$T/n35/cnbad.out" "$T/n35/cnok.out" 2>/dev/null; }
-ok "入队硬检查·新35：判据 --only 带引号/反引号/中文不存在节均退 2 并提示合法节名，--only uimeasure/文字 退 0；作者与返工任务书均覆盖" $r
+  && [ "$j" = 0 ] && ! has "$(cat "$T/n35/cnok.out")" 'brief-check' \
+  && [ "$k" = 2 ] && has "$(cat "$T/n35/comma2.out")" '--only forms && ./fac selfcheck --only ui'
+r=$?; [ $r = 0 ] || { echo "--n35 a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i j=$j k=$k--"; cat "$T/n35/ui.out" "$T/n35/rw.out" "$T/n35/rwok.out" "$T/n35/ok.out" "$T/n35/comma.out" "$T/n35/dq.out" "$T/n35/sq.out" "$T/n35/bt.out" "$T/n35/cnbad.out" "$T/n35/cnok.out" "$T/n35/comma2.out" 2>/dev/null; }
+ok "入队硬检查·新35：判据 --only 带引号/反引号/中文不存在节均退 2 并提示合法节名，--only uimeasure/文字 退 0；逗号拼多节按单节名退 2 并提示拆成两条命令；作者与返工任务书均覆盖" $r
