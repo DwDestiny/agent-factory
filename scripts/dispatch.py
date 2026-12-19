@@ -39,6 +39,10 @@ import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障冷却和试用
 import quota  # noqa: E402   # scripts/quota.py：收费方式、额度和选人共用
 import wakes  # noqa: E402   # scripts/wakes.py：叫醒账和过期判断（和 pump.py 共用一处）
+try:   # scripts/adopt.py：工厂升级增量叫醒（隔离夹具没拷它时跳过叫醒，不拦调度室）
+    import adopt  # noqa: E402
+except Exception:   # pragma: no cover
+    adopt = None
 try:   # scripts/report.py：统一复盘/冷却时间格式；隔离夹具没拷它时用下面的同口径兜底
     import report as report_mod  # noqa: E402
 except ImportError:   # pragma: no cover
@@ -904,7 +908,7 @@ def lock_dispatch():
     return fd
 
 
-WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "quota.py", "wakes.py", "flow.py", "pump_rework.py", "start.py", "forms.py", "fac", "patrol.py", "issue_report.py")   # 换版本盯这几个的修改时间
+WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "quota.py", "wakes.py", "flow.py", "pump_rework.py", "start.py", "forms.py", "fac", "patrol.py", "issue_report.py", "adopt.py")   # 换版本盯这几个的修改时间
 
 
 def self_sig():
@@ -942,6 +946,12 @@ def cmd_run(service=False):
     poll = float(os.environ.get("FAC_DISPATCH_POLL", POLL_S))
     write_alive()
     print("调度室在跑：pid {}，登记在 {}（off 停掉；在跑的活不受影响）".format(os.getpid(), projects_path()), flush=True)
+    existing = [r for r in read_projects() if os.path.isdir(r)]
+    if adopt is not None:
+        try:
+            adopt.notify_projects_on_upgrade(existing)
+        except Exception as e:   # 叫醒失败只记一行，绝不阻断调度室启动
+            print("升级叫醒跳过：{}".format(str(e)[:200]), file=sys.stderr, flush=True)
     try:
         while True:
             roots = read_projects()
@@ -1275,7 +1285,7 @@ def say(text):
     print(placing.safe_text(str(text)))   # 给人看的行：控制字符 / 转义序列不进终端
 
 
-def check_lines(root):
+def check_lines(root, full=False):
     """检查走到哪了，一件事一行：“改完 → 审查过 → 验收在跑 → CI 绿”。读泵的检查表（.factory/pump/state.json 的 checks，pump.py 的 plan_checks 排的）。"""
     try:
         with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
@@ -1298,8 +1308,12 @@ def check_lines(root):
     out = []
     for thing, plan in sorted(checks.items()):
         steps = plan.get("steps") if isinstance(plan, dict) else None
-        if not steps or "factory-" + thing in landed:
+        if not steps or ({thing, "factory-" + thing, "factory/" + thing} & landed):
             continue
+        if not full and isinstance(plan, dict) and plan.get("said"):
+            step_busy = any(isinstance(x, dict) and x.get("job") in infl for x in steps.values())
+            if not step_busy and not os.path.isdir(os.path.join(root, "_tmp", "wt-" + thing)):
+                continue
         words = []
         for step in ("审查", "验收", "走查", "CI"):
             x = steps.get(step)
@@ -1435,7 +1449,7 @@ def cmd_status(root="", args=None):
                     say("  " + p["width"]["quality"])
             if p.get("unattended"):
                 say("无人接听：有在跑/排队或未读叫醒，但没挂 fac pump 监听")
-            for x in check_lines(p["summary"]["root"]):   # 检查走到哪：改完 → 审查过 → 验收在跑 → CI 绿
+            for x in check_lines(p["summary"]["root"], full=full):   # 检查走到哪：改完 → 审查过 → 验收在跑 → CI 绿
                 say(x)
     for x in held_status_lines():
         say(x)
