@@ -12,7 +12,9 @@
 # 动作：
 #   url                              打出中转仓地址（不带用户名口令）
 #   ensure                           中转仓没有就用 gh 建一个私有的；已经有了、或 origin 本来就在 GitHub 上：只核不放。打出一行中转仓地址
-#   push <本地提交> <分支> [--force]  推到中转仓的 <项目前缀>/<分支>，打出一行“<中转仓里的分支> <提交号>”。--force 只许用在自己项目前缀下的这一条
+#   push <本地提交> <分支> [--force]  推到中转仓的 <项目前缀>/<分支>，打出一行“<中转仓里的分支> <提交号>”。--force 只许用在自己项目前缀下的这一条。
+#   出门前过 scripts/sanitize.py：默认扫描要出门的文件里的常见密钥（命中打文件:行号、不打印原文，退出 2，绝不往外推）；
+#   项目有 .factory/no-ship 时只推剔除清单命中的单提交孤儿快照（不带历史），输出和核对都用快照提交号。FAC_RELAY_SANITIZE=off 显式关掉（假测用）。
 #   fetch <分支> [--force]           把中转仓的 <项目前缀>/<分支> 取到本地 refs/fac/relay/<分支>，打出一行“<本地引用> <提交号>”。不看授权：关了以后也要能把那边推回来的东西取走
 #   drop <分支>…                     删中转仓里这个项目的这几条分支，只删 <项目前缀>/ 前缀下的；已经不在的说一声算成功，删不掉说出来、退出非 0。不看授权
 #   stale                            给 fac health 用：有效授权在时列出这个项目在中转仓还剩几条分支、最老多少天（按分支头那个提交的时间），满 3 天提醒清掉；没开不出声
@@ -177,6 +179,28 @@ push)
   sha="$(git -C "$ROOT" rev-parse --verify --quiet "$1^{commit}")" || die "本地没有这个提交：$1"
   [ ! -f "$ISO/shallow" ] || die "这个仓库是浅克隆，GitHub 不收浅克隆推的分支。先补全历史：git fetch --unshallow"
   relay_slug; gate || exit 1
+  push_sha="$sha"
+  san="${FAC_RELAY_SANITIZE:-on}"
+  case "$san" in off|0|no|OFF|NO|false|False) san=off;; *) san=on;; esac
+  if [ "$san" = on ]; then
+    has_manifest=0
+    [ -f "$ROOT/.factory/no-ship" ] && has_manifest=1
+    git -C "$ROOT" cat-file -e "$sha:.factory/no-ship" 2>/dev/null && has_manifest=1
+    if [ "$has_manifest" = 1 ]; then
+      python3 "$HERE/sanitize.py" snapshot --root "$ROOT" --rev "$sha" --repo "$ISO" > "$WD/snap" 2> "$WD/sanerr" || { redact < "$WD/sanerr" | tail -n 10 >&2; die "脱敏快照造不出来，没往外推"; }
+      push_sha="$(sed -n '1p' "$WD/snap")"
+      [ -n "$push_sha" ] || die "脱敏快照没给出提交号，没往外推"
+      python3 "$HERE/sanitize.py" scan --root "$ROOT" --repo "$ISO" --rev "$push_sha" > "$WD/sanout" 2> "$WD/sanerr"; src=$?
+    else
+      python3 "$HERE/sanitize.py" scan --root "$ROOT" --rev "$push_sha" > "$WD/sanout" 2> "$WD/sanerr"; src=$?
+    fi
+    if [ "$src" != 0 ]; then
+      redact < "$WD/sanerr" | tail -n 20 >&2
+      if [ "$src" = 2 ]; then say "中转：脱敏扫描命中敏感内容，没往外推"; exit 2; fi
+      die "脱敏扫描跑不起来（$(twhy "$src")），没往外推"
+    fi
+  fi
+  sha="$push_sha"
   lsr || gitfail "推以前列不出中转仓 ${SLUG} 里自己名下的分支" "$RC" ""; cp "$WD/lsr" "$WD/before"
   gitr "${GITP[@]}" push --no-verify --no-follow-tags "$URL" "$force$sha:$ref" >"$WD/out" 2>"$WD/err"; RC=$?
   [ "$RC" = 0 ] || gitfail "没推上去" "$RC" "$ref"

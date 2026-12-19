@@ -110,3 +110,678 @@ printf '{"lockfileVersion":2}\n' > package-lock.json; git add package-lock.json;
 bash "$F" check -- sh -c 'if [ -f node_modules/marker ]; then echo reused; else printf fresh > node_modules/marker; echo rebuilt; fi' > "$T/o3" 2> "$T/e3"; r3=$?
 [ "$r1" = 0 ] && [ "$(cat "$T/o1")" = built ] && [ "$r2" = 0 ] && [ "$(cat "$T/o2")" = reused ] && [ "$r3" = 0 ] && [ "$(cat "$T/o3")" = rebuilt ] && ckclean; st=$?
 ok "A5 依赖缓存：第二次用上缓存，锁文件变了重建（${r1}${r2}${r3} $(cat "$T/o1")/$(cat "$T/o2")/$(cat "$T/o3")）" "$st"
+
+# ── 远程硬化回归（纯本地假 ssh / 假 rsync / 假仓，不连真机器）：#43 脱敏与断连、#70 _ref、#79 旧副本、Docker 临时清理容错 ──
+RR="$T/rrt"; RRH="$T/rrhome"; mkdir -p "$RR/bin" "$RR/badbin" "$RRH"
+cat > "$RR/bin/ssh" <<'PYSSH'
+#!/usr/bin/env python3
+import os, sys, subprocess
+args = sys.argv[1:]
+if '-G' in args:
+    print('controlpath none'); sys.exit(0)
+if '-O' in args:
+    sys.exit(0)
+takes = {'-o','-p','-l','-i','-F','-S','-L','-R','-D','-J','-W','-b','-c','-m','-E','-e','-I','-Q','-w'}
+i = 0; host = None
+while i < len(args):
+    a = args[i]
+    if a in takes:
+        i += 2; continue
+    if a.startswith('-'):
+        i += 1; continue
+    host = a; i += 1; break
+if not host:
+    sys.stderr.write('fake ssh: 没有目标主机\n'); sys.exit(2)
+cmd = args[i:]
+root = os.environ.get('RR_HOME', '/nonexistent')
+home = os.path.join(root, host)
+os.makedirs(home, exist_ok=True)
+log = os.environ.get('RR_SSH_LOG', '')
+if log:
+    with open(log, 'a', encoding='utf-8') as f:
+        f.write('%s\t%s\n' % (host, (cmd[0][:80] if cmd else '')))
+ff = os.path.join(home, '.sshfail')
+if os.path.isfile(ff) and cmd:
+    try:
+        mode, cnt = open(ff, encoding='utf-8').read().split()
+        mode, cnt = int(mode), int(cnt)
+    except Exception:
+        mode, cnt = 255, 0
+    if cnt > 0:
+        cnt -= 1
+        if cnt > 0:
+            open(ff, 'w', encoding='utf-8').write('%d %d\n' % (mode, cnt))
+        else:
+            os.remove(ff)
+        sys.stderr.write('ssh: connect to host %s port 22: No route to host\n' % host)
+        sys.exit(mode)
+env = dict(os.environ); env['HOME'] = home; env['FAKE_HOST'] = host
+if not cmd:
+    sys.exit(0)
+if len(cmd) == 1:
+    r = subprocess.run(['bash', '-c', cmd[0]], cwd=home, env=env)
+else:
+    r = subprocess.run(cmd, cwd=home, env=env)
+sys.exit(r.returncode)
+PYSSH
+cat > "$RR/bin/rsync" <<'PYRS'
+#!/usr/bin/env python3
+import os, sys, shutil
+args = [x for x in sys.argv[1:] if not x.startswith('-')]
+if len(args) < 2:
+    sys.exit(1)
+srcs, dest = args[:-1], args[-1]
+root = os.environ.get('RR_HOME', '/nonexistent')
+def mp(p):
+    if ':' in p and not p.startswith('/'):
+        h, r = p.split(':', 1)
+        return os.path.join(root, h, r)
+    return p
+dest = mp(dest)
+for s in srcs:
+    s = mp(s)
+    if s.endswith('/'):
+        os.makedirs(dest, exist_ok=True)
+        for x in os.listdir(s):
+            a = os.path.join(s, x); b = os.path.join(dest, x)
+            if os.path.isdir(a):
+                shutil.copytree(a, b, dirs_exist_ok=True, symlinks=True)
+            elif os.path.islink(a):
+                try: os.unlink(b)
+                except OSError: pass
+                os.symlink(os.readlink(a), b)
+            else:
+                shutil.copy2(a, b)
+    elif os.path.isdir(s):
+        os.makedirs(dest, exist_ok=True)
+        shutil.copytree(s, os.path.join(dest, os.path.basename(s.rstrip('/'))), dirs_exist_ok=True, symlinks=True)
+    else:
+        if os.path.isdir(dest):
+            dest = os.path.join(dest, os.path.basename(s))
+        else:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(s, dest)
+PYRS
+cat > "$RR/badbin/rm" <<'EBADRM'
+#!/usr/bin/env bash
+m="${FAKE_RM_FAIL_MARKER:-}"
+for a in "$@"; do case "$a" in -*) continue;; esac
+  if [ -e "$a" ] && [ -d "$a" ] && find "$a" -name "$m" 2>/dev/null | grep -q .; then echo "rm: cannot remove: Permission denied" >&2; exit 1; fi
+done
+exec /bin/rm "$@"
+EBADRM
+cat > "$RR/badbin/chmod" <<'EBADCH'
+#!/usr/bin/env bash
+m="${FAKE_RM_FAIL_MARKER:-}"
+for a in "$@"; do case "$a" in -*) continue;; esac
+  if [ -e "$a" ] && [ -d "$a" ] && find "$a" -name "$m" 2>/dev/null | grep -q .; then exit 1; fi
+done
+exec /bin/chmod "$@"
+EBADCH
+chmod +x "$RR/bin/ssh" "$RR/bin/rsync" "$RR/badbin/rm" "$RR/badbin/chmod"
+
+# 准备一个假项目、一个假工作树（在项目 _tmp 下）、假引擎脚本和不连网的假远程家
+RRP="$RR/proj"; mkdir -p "$RRP"; git init -q -b main "$RRP"; git -C "$RRP" config user.name t; git -C "$RRP" config user.email t@e
+echo init > "$RRP/a.txt"; git -C "$RRP" add a.txt; git -C "$RRP" commit -qm init
+RRWT="$RRP/_tmp/wt-rr"; git -C "$RRP" worktree add -q -b rrw "$RRWT"
+mkdir -p "$RRP/_tmp/factory/rrj"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$RRP/_tmp/factory/rrj/brief.md"
+RROUT="$RRP/_tmp/factory/rrj/out-zcode"; mkdir -p "$RROUT"
+printf '#!/bin/sh\nexit 0\n' > "$RR/eng"; chmod +x "$RR/eng"
+RRJ=rrj; RRBRIEF="$RRP/_tmp/factory/rrj/brief.md"
+rr() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB="$RRJ" FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RRWT" FAC_BRIEF="$RRBRIEF" FAC_OUT="$RROUT" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RRP" FAC_PROJECT=rrproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+rr_env() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB="$RRJ" FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RRWT" FAC_BRIEF="$RRBRIEF" FAC_OUT="$RROUT" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RRP" FAC_PROJECT=rrproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+
+# 1) #43 sanitize.py：.factory/no-ship 单提交剔除 + 密钥扫描退出 2、只报文件行号不回显原文
+MAT="$T/sanmat"; mkdir -p "$MAT/.factory" "$MAT/sub"; git init -q "$MAT"; git -C "$MAT" config user.name t; git -C "$MAT" config user.email t@e
+echo keep > "$MAT/keep.txt"; echo secret > "$MAT/.env"; echo log > "$MAT/debug.log"; echo nested > "$MAT/sub/nested.log"
+printf '.env\n*.log\nsub/\n' > "$MAT/.factory/no-ship"
+git -C "$MAT" add -A; git -C "$MAT" commit -qm one
+snap="$(python3 "$H/scripts/sanitize.py" snapshot --root "$MAT" --rev HEAD 2> "$T/sanerr")"; sr=$?
+git -C "$MAT" cat-file -p "$snap" > "$T/sanp" 2>/dev/null; ! grep -q '^parent ' "$T/sanp"; p1=$?
+names="$(git -C "$MAT" ls-tree -r --name-only "$snap" 2>/dev/null)"
+has "$names" keep.txt && ! has "$names" .env && ! has "$names" debug.log && ! has "$names" sub/nested.log && [ "$(git -C "$MAT" rev-list --count "$snap" 2>/dev/null)" = 1 ]; p2=$?
+BAD="$T/sanbad"; mkdir -p "$BAD"; printf 'first\nAPI_KEY=sk-checksecretabcdefghijklmnop\nhttps://user:supersecretpass@example.com/x\n-----BEGIN OPENSSH PRIVATE KEY-----\n' > "$BAD/leak.txt"
+python3 "$H/scripts/sanitize.py" scan --root "$BAD" > "$T/sano" 2> "$T/sane"; sc=$?
+grep -q 'leak.txt:2' "$T/sane" && grep -q 'leak.txt:3' "$T/sane" && grep -q 'leak.txt:4' "$T/sane" && [ "$sc" = 2 ]; p3=$?
+! grep -q 'sk-checksecret' "$T/sane" && ! grep -q 'supersecretpass' "$T/sane" && ! grep -q 'BEGIN OPENSSH' "$T/sane"; p4=$?
+python3 "$H/scripts/sanitize.py" scan --root "$MAT" >/dev/null 2>&1; cleanrc=$?
+python3 "$H/scripts/sanitize.py" --help > "$T/sanhelp" 2>&1; helprc=$?
+grep -Fq 'check-manifest --rev <提交> [--root <项目根>]' "$T/sanhelp"; p5=$?
+[ "$sr" = 0 ] && [ "$p1" = 0 ] && [ "$p2" = 0 ] && [ "$p3" = 0 ] && [ "$p4" = 0 ] && [ "$cleanrc" = 0 ] && [ "$helprc" = 0 ] && [ "$p5" = 0 ]; r=$?
+ok "脱敏模块：#43 sanitize.py --help 退出 0 且 usage 明写 check-manifest --rev <提交> [--root <项目根>]；.factory/no-ship 剔除 .env/*.log/sub/ 后造无父单提交；扫描命中私钥/API key/口令 URL 退 2 且指明文件行号、不回显密钥原文；干净目录退 0" $r
+
+# 1b) #43 relay.sh 接入：默认扫描命中密钥拦下不出门（退出 2、不回显原文）；有 .factory/no-ship 时只推剔除后的孤儿单提交快照，不是原提交历史
+. "$H/scripts/selfcheck/relayfix.sh"
+REL="$T/relproj"; mkdir -p "$REL"; git init -q -b main "$REL"; git -C "$REL" config user.name t; git -C "$REL" config user.email t@e
+echo hist > "$REL/history.txt"; git -C "$REL" add history.txt; git -C "$REL" commit -qm hist
+printf 'API_KEY=sk-relchecksecretabcdefghijklmnop\n' > "$REL/leak.txt"; git -C "$REL" add leak.txt; git -C "$REL" commit -qm leak
+git -C "$REL" remote add origin https://git.example.com/team/relproj.git
+RELST="$(python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()-60)))')"
+printf 'relay-github=yes # ack=%s\n' "$RELST" > "$CF/policy"; printf '%s\t同意开中转\n' "$RELST" > "$CF/policy.ack"
+FAC_PROJECT_ROOT="$REL" FAC_PROJECT=relproj REnv bash "$RLY" push HEAD feat/leak > "$T/relout" 2>&1; rr1=$?
+[ "$rr1" = 2 ] && has "$(cat "$T/relout")" 'leak.txt:1' && has "$(cat "$T/relout")" '没往外推' && ! has "$(cat "$T/relout")" 'sk-relchecksecret' && [ -z "$(git -C "$RLB" for-each-ref --format='%(refname)')" ]; q1=$?
+mkdir -p "$REL/.factory"; printf 'leak.txt\n' > "$REL/.factory/no-ship"
+FAC_PROJECT_ROOT="$REL" FAC_PROJECT=relproj REnv bash "$RLY" push HEAD feat/leak > "$T/relout2" 2>&1; rr2=$?
+rline="$(cat "$T/relout2")"; rref="${rline%% *}"; rsha="${rline#* }"
+git -C "$RLB" cat-file -p "$rsha" > "$T/relp" 2>/dev/null; ! grep -q '^parent ' "$T/relp"; e1=$?
+rnames="$(git -C "$RLB" ls-tree -r --name-only "$rsha" 2>/dev/null)"
+has "$rnames" history.txt && ! has "$rnames" leak.txt && [ "$(git -C "$RLB" rev-list --count "$rsha" 2>/dev/null)" = 1 ] && [ "$rsha" != "$(git -C "$REL" rev-parse HEAD)" ] && [ "$(git -C "$RLB" rev-parse "$rref" 2>/dev/null)" = "$rsha" ]; e2=$?
+case "$rref" in refs/heads/*/feat/leak) e3=0;; *) e3=1;; esac
+[ "$rr2" = 0 ] && [ "$e1" = 0 ] && [ "$e2" = 0 ] && [ "$e3" = 0 ] && [ "$q1" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--relay rr1=$rr1 q1=$q1 rr2=$rr2 e1=$e1 e2=$e2 e3=$e3 refs=[$(git -C "$RLB" for-each-ref --format='%(refname)')] rline=[$rline]--"; cat "$T/relout" "$T/relout2" 2>/dev/null | tail -12; }
+ok "中转接入：#43 relay.sh 命中密钥直接退出 2 拦下、不打原文、中转仓没进分支；有 .factory/no-ship 时推的是剔除清单后的孤儿单提交（无父、历史文件保留、密钥文件不在、提交号变快照号）" $r
+
+# 2) #43 remote.sh prepare：SSH 255/124 短退避重试一次，仍失败报连接失败不误报缺工人命令；确实缺命令仍报缺命令
+mkdir -p "$RRH/rh/fac/kit/zcode" "$RRH/rh/.local/bin"; cp "$H/scripts/engines/fac-path.sh" "$RRH/rh/fac/kit/zcode/"
+printf '#!/bin/sh\nexit 0\n' > "$RRH/rh/.local/bin/zcode"; chmod +x "$RRH/rh/.local/bin/zcode"
+: > "$RR/ssh.log"
+rm -f "$RRH/rh/.local/bin/zcode" "$RRH/rh/.sshfail"
+RRJ=rrj rr_env prepare FAC_SSH_RETRY_SLEEP=0 > "$T/prep0" 2>&1; c0=$?
+[ "$c0" = 1 ] && has "$(cat "$T/prep0")" '远程缺工人命令：zcode' && ! has "$(cat "$T/prep0")" '远程连接失败'; a=$?
+printf '#!/bin/sh\nexit 0\n' > "$RRH/rh/.local/bin/zcode"; chmod +x "$RRH/rh/.local/bin/zcode"
+printf '255 1\n' > "$RRH/rh/.sshfail"; : > "$RR/ssh.log"
+RRJ=rrj rr_env prepare FAC_SSH_RETRY_SLEEP=0 > "$T/prep1" 2>&1; c1=$?
+[ "$c1" = 0 ] && has "$(cat "$T/prep1")" '重试成功' && [ "$(wc -l < "$RR/ssh.log" | tr -d ' ')" = 2 ]; b=$?
+printf '255 5\n' > "$RRH/rh/.sshfail"; : > "$RR/ssh.log"
+RRJ=rrj rr_env prepare FAC_SSH_RETRY_SLEEP=0 > "$T/prep2" 2>&1; c2=$?
+[ "$c2" = 1 ] && has "$(cat "$T/prep2")" '远程连接失败（退出 255）' && ! has "$(cat "$T/prep2")" '缺工人命令' && [ "$(wc -l < "$RR/ssh.log" | tr -d ' ')" = 2 ]; c=$?
+printf '124 5\n' > "$RRH/rh/.sshfail"; : > "$RR/ssh.log"
+RRJ=rrj rr_env prepare FAC_SSH_RETRY_SLEEP=0 > "$T/prep3" 2>&1; c3=$?
+[ "$c3" = 1 ] && has "$(cat "$T/prep3")" '远程连接失败（退出 124）' && ! has "$(cat "$T/prep3")" '缺工人命令' && [ "$(wc -l < "$RR/ssh.log" | tr -d ' ')" = 2 ]; d=$?
+rm -f "$RRH/rh/.sshfail"
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--prep a=$a($c0) b=$b($c1) c=$c($c2) d=$d($c3)--"; cat "$T/prep0" "$T/prep1" "$T/prep2" "$T/prep3" 2>/dev/null | tail -20; }
+ok "prepare 断连语义：真缺命令退 1 报“远程缺工人命令”；255 第一次失败重试成功；255/124 两次都失败报“远程连接失败（退出 255/124）”，不误报缺工人命令" $r
+
+# 3) #70 _ref：安全（非软链接、项目根内、不含密钥）时 rsync 到远程并写 git info/exclude、只读；软链接/密钥拦下不传
+mkdir -p "$RRWT/_ref"; echo 参考材料 > "$RRWT/_ref/note.txt"
+git -C "$RRWT" rev-parse --git-path info/exclude > "$T/exf"; EXD="$(dirname "$(cat "$T/exf")")"; mkdir -p "$EXD"; printf '_ref/\n' >> "$EXD/exclude"
+RRJ=rrj rr_env push > "$T/refpush" 2>&1; a1=$?
+[ "$a1" = 0 ] && [ -f "$RRH/rh/fac/out/rrj/ref/note.txt" ]; a=$?
+RRB="$RRH/rh/fac/rrproj.git"
+rm -rf "$RRH/rh/fac/work/rrj"; git clone -q "$RRB" "$RRH/rh/fac/work/rrj" 2>/dev/null; git -C "$RRH/rh/fac/work/rrj" checkout -q rrw 2>/dev/null || :
+RRJ=rrj rr_env push > "$T/refpush2" 2>&1; a2=$?
+RF="$RRH/rh/fac/work/rrj/_ref/note.txt"
+[ "$a2" = 0 ] && [ "$(cat "$RF" 2>/dev/null)" = 参考材料 ] && [ ! -w "$RF" ] && grep -qxF '_ref/' "$RRH/rh/fac/work/rrj/.git/info/exclude" && [ -z "$(git -C "$RRH/rh/fac/work/rrj" status --short)" ]; b=$?
+# 软链接 / 含密钥：拦下不传
+mkdir -p "$T/outside"; echo OUTSIDE > "$T/outside/outside.txt"; rm -rf "$RRWT/_ref"; ln -s "$T/outside" "$RRWT/_ref"
+RRJ=rrj rr_env push > "$T/refsym" 2>&1; c1=$?
+[ "$c1" != 0 ] && has "$(cat "$T/refsym")" '_ref' && has "$(cat "$T/refsym")" '软链接' && [ ! -e "$RRH/rh/fac/work/rrj/_ref/outside.txt" ]; c=$?
+rm -f "$RRWT/_ref"; mkdir -p "$RRWT/_ref"; printf 'API_KEY=sk-refsecretabcdefghijklmnop\n' > "$RRWT/_ref/leak.txt"
+RRJ=rrj rr_env push > "$T/refsec" 2>&1; d1=$?
+[ "$d1" != 0 ] && has "$(cat "$T/refsec")" '_ref' && has "$(cat "$T/refsec")" '密钥' && [ ! -e "$RRH/rh/fac/out/rrj/ref/leak.txt" ]; d=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?
+ok "#70 _ref 只读参考目录：安全时 push 用 rsync 带到远程（结果目录和已有工作树），工作树 _ref 只读、写进 .git/info/exclude、git status 干净；软链接和含密钥的 _ref 被拦下不传" $r
+
+# 4) #79 旧副本：远程头已在本机可达引用且远程干净无工人 -> 自动记日志并重置继续推；本机没有的新提交/脏改动/在跑工人仍严格拦下
+OB="$RR/oldproj"; mkdir -p "$OB"; git init -q -b main "$OB"; git -C "$OB" config user.name t; git -C "$OB" config user.email t@e
+echo base > "$OB/base.txt"; git -C "$OB" add base.txt; git -C "$OB" commit -qm base
+OWT="$OB/_tmp/wt-old"; git -C "$OB" worktree add -q -b oldw "$OWT"
+echo old > "$OWT/old.txt"; git -C "$OWT" add old.txt; git -C "$OWT" commit -qm old; OLD="$(git -C "$OWT" rev-parse HEAD)"
+OBARE="$RRH/rh/fac/oldproj.git"; git init -q --bare "$OBARE"; git --git-dir="$OBARE" symbolic-ref HEAD refs/heads/main
+git -C "$OB" push -q "$OBARE" main:refs/heads/main; git -C "$OWT" push -q "$OBARE" HEAD:refs/heads/oldw
+mkdir -p "$OB/_tmp/factory/oldj" "$OB/_tmp/factory/oldj2" "$OB/_tmp/factory/oldj3" "$OB/_tmp/factory/oldj4"
+printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$OB/_tmp/factory/oldj/brief.md"
+printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$OB/_tmp/factory/oldj2/brief.md"
+printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$OB/_tmp/factory/oldj3/brief.md"
+printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$OB/_tmp/factory/oldj4/brief.md"
+mkdir -p "$OB/_tmp/factory/oldj/out-zcode" "$OB/_tmp/factory/oldj2/out-zcode" "$OB/_tmp/factory/oldj3/out-zcode" "$OB/_tmp/factory/oldj4/out-zcode"
+OWT_ENV() { local act="$1" job="$2"; shift 2; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB="$job" FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$OWT" FAC_BRIEF="$OB/_tmp/factory/$job/brief.md" FAC_OUT="$OB/_tmp/factory/$job/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$OB" FAC_PROJECT=oldproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+# 4a 自动重置：本机变基后旧头 OLD 留在 refs/backup/oldw，远程工作目录干净、无工人
+git -C "$OWT" reset -q --hard main; echo new > "$OWT/new.txt"; git -C "$OWT" add new.txt; git -C "$OWT" commit -qm new; NEW="$(git -C "$OWT" rev-parse HEAD)"
+git -C "$OWT" update-ref refs/backup/oldw "$OLD"
+rm -rf "$RRH/rh/fac/work/oldj"; git clone -q "$OBARE" "$RRH/rh/fac/work/oldj"; git -C "$RRH/rh/fac/work/oldj" checkout -q oldw
+OWT_ENV push oldj > "$T/old1" 2>&1; o1=$?
+[ "$o1" = 0 ] && has "$(cat "$T/old1")" '旧副本已安全重置' && has "$(cat "$T/old1")" 'refs/backup/oldw' && grep -q '旧副本已安全重置' "$OB/_tmp/factory/oldj/out-zcode/old-copy.log" && [ "$(git --git-dir="$OBARE" rev-parse refs/heads/oldw)" = "$NEW" ] && [ ! -d "$RRH/rh/fac/work/oldj" ]; a=$?
+# 4b 非祖先：远程唯一新提交 D 不在本机可达引用，仍拦下并列出新提交；inspect-old 也报不能清
+git -C "$OWT" update-ref -d refs/backup/oldw; rm -rf "$RR/tmpcl"; git clone -q "$OBARE" "$RR/tmpcl"; git -C "$RR/tmpcl" checkout -q main; echo unique > "$RR/tmpcl/unique.txt"; git -C "$RR/tmpcl" add unique.txt; git -C "$RR/tmpcl" -c user.name=t -c user.email=t@e commit -qm remote-new; DN="$(git -C "$RR/tmpcl" rev-parse HEAD)"
+git -C "$RR/tmpcl" push -q -f origin HEAD:refs/heads/oldw
+rm -rf "$RRH/rh/fac/work/oldj2"; git clone -q "$OBARE" "$RRH/rh/fac/work/oldj2"; git -C "$RRH/rh/fac/work/oldj2" checkout -q oldw
+OWT_ENV inspect-old oldj2 > "$T/oldoci" 2>&1; ci=$?
+OWT_ENV push oldj2 > "$T/old2" 2>&1; o2=$?
+[ "$ci" != 0 ] && has "$(cat "$T/oldoci")" '旧副本不能清' && has "$(cat "$T/oldoci")" '本机没有的新提交' && [ "$o2" != 0 ] && has "$(cat "$T/old2")" '重派保护' && has "$(cat "$T/old2")" "本机没有的新提交" && has "$(cat "$T/old2")" "$DN" && [ "$(git --git-dir="$OBARE" rev-parse refs/heads/oldw)" = "$DN" ] && [ -d "$RRH/rh/fac/work/oldj2" ]; b=$?
+# 4c 脏改动：旧头在本机 refs/backup，远程工作目录有未跟踪文件 -> 不自动重置，仍拦
+git -C "$OWT" update-ref refs/backup/oldw "$OLD"
+git -C "$OWT" push -q -f "$OBARE" "$OLD:refs/heads/oldw"
+rm -rf "$RRH/rh/fac/work/oldj3"; git clone -q "$OBARE" "$RRH/rh/fac/work/oldj3"; git -C "$RRH/rh/fac/work/oldj3" checkout -q -B oldw "$OLD"; echo dirty > "$RRH/rh/fac/work/oldj3/dirty.txt"
+OWT_ENV push oldj3 > "$T/old3" 2>&1; o3=$?
+[ "$o3" != 0 ] && ! has "$(cat "$T/old3")" '旧副本已安全重置' && has "$(cat "$T/old3")" '重派保护' && [ -d "$RRH/rh/fac/work/oldj3" ]; c=$?
+# 4d 在跑工人：worker.pid 活着 -> 不重置，明确说还有工人在跑
+rm -rf "$RRH/rh/fac/work/oldj4"; git clone -q "$OBARE" "$RRH/rh/fac/work/oldj4"; git -C "$RRH/rh/fac/work/oldj4" checkout -q -B oldw "$OLD"
+git --git-dir="$OBARE" update-ref refs/heads/oldw "$OLD"; mkdir -p "$RRH/rh/fac/out/oldj4"; sleep 30 & op=$!; echo "$op" > "$RRH/rh/fac/out/oldj4/worker.pid"
+OWT_ENV push oldj4 > "$T/old4" 2>&1; o4=$?; kill "$op" 2>/dev/null; wait "$op" 2>/dev/null
+has "$(cat "$T/old4")" '还在跑'; d1=$?; has "$(cat "$T/old4")" '旧副本已安全重置'; d2=$?; [ "$(git --git-dir="$OBARE" rev-parse refs/heads/oldw)" = "$OLD" ]; d3=$?; [ -d "$RRH/rh/fac/work/oldj4" ]; d4=$?
+[ "$o4" != 0 ] && [ "$d1" = 0 ] && [ "$d2" != 0 ] && [ "$d3" = 0 ] && [ "$d4" = 0 ]; d=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--old a=$a(rc=$o1) b=$b(ci=$ci rc=$o2) c=$c(rc=$o3) d=$d(rc=$o4 d1=$d1 d2=$d2 d3=$d3 d4=$d4) DN=$DN NEW=$NEW OLD=$OLD--"; for f in old1 oldoci old2 old3 old4; do echo "[$f]"; tail -6 "$T/$f" 2>/dev/null; done; echo "[refs]"; git --git-dir="$OBARE" for-each-ref; }
+ok "#79 变基旧副本：远程旧头在 refs/backup 且远程干净无工人时自动记日志并安全重置继续推；不在本机可达引用的新提交仍拦下并一次列出新提交号；远程有脏改动或在跑工人时不重置" $r
+
+# 4e 正反回归：远程提交严格领先本机 HEAD 且已在 refs/fac/<活名> -> 不算分叉旧副本，绝不自动重置删目录，
+#     必须走“已先拉回”把提交快进并进本机 HEAD；本机变基分叉（双方互不为祖先）且旧提交在 refs/fac/<活名> 时仍触发 #79 安全重置
+AX="$RR/axproj"; mkdir -p "$AX"; git init -q -b main "$AX"; git -C "$AX" config user.name t; git -C "$AX" config user.email t@e
+echo base > "$AX/base.txt"; git -C "$AX" add base.txt; git -C "$AX" commit -qm base
+AXWT="$AX/_tmp/wt-ax"; git -C "$AX" worktree add -q -b axw "$AXWT"
+echo local > "$AXWT/local.txt"; git -C "$AXWT" add local.txt; git -C "$AXWT" commit -qm local; AXOLD="$(git -C "$AXWT" rev-parse HEAD)"
+AXBARE="$RRH/rh/fac/axproj.git"; git init -q --bare "$AXBARE"; git --git-dir="$AXBARE" symbolic-ref HEAD refs/heads/main
+git -C "$AX" push -q "$AXBARE" main:refs/heads/main; git -C "$AXWT" push -q "$AXBARE" HEAD:refs/heads/axw
+for j in axj axj2; do mkdir -p "$AX/_tmp/factory/$j/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$AX/_tmp/factory/$j/brief.md"; done
+AX_ENV() { local act="$1" job="$2"; shift 2; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB="$job" FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$AXWT" FAC_BRIEF="$AX/_tmp/factory/$job/brief.md" FAC_OUT="$AX/_tmp/factory/$job/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$AX" FAC_PROJECT=axproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+# 正：AXAHEAD 严格领先本机 HEAD，且已在 refs/fac/axj；远程工作目录干净、没有工人
+rm -rf "$RR/axside"; git clone -q "$AXBARE" "$RR/axside"; git -C "$RR/axside" checkout -q axw; echo ahead > "$RR/axside/ahead.txt"; git -C "$RR/axside" add ahead.txt; git -C "$RR/axside" -c user.name=t -c user.email=t@e commit -qm ahead; AXAHEAD="$(git -C "$RR/axside" rev-parse HEAD)"
+git -C "$RR/axside" push -q origin HEAD:refs/heads/axw
+rm -rf "$RRH/rh/fac/work/axj"; git clone -q "$AXBARE" "$RRH/rh/fac/work/axj"; git -C "$RRH/rh/fac/work/axj" checkout -q axw
+git -C "$AXWT" fetch -q "$AXBARE" "+refs/heads/axw:refs/fac/axj"
+AX_ENV push axj > "$T/ax1" 2>&1; xa=$?
+[ "$xa" = 0 ] && has "$(cat "$T/ax1")" '已先拉回' && ! has "$(cat "$T/ax1")" '旧副本已安全重置' && ! grep -q '旧副本已安全重置' "$AX/_tmp/factory/axj/out-zcode/old-copy.log" 2>/dev/null && [ "$(git -C "$AXWT" rev-parse HEAD)" = "$AXAHEAD" ] && [ "$(git -C "$AXWT" rev-parse refs/fac/axj)" = "$AXAHEAD" ] && [ -d "$RRH/rh/fac/work/axj" ] && [ "$(git --git-dir="$AXBARE" rev-parse refs/heads/axw)" = "$AXAHEAD" ]; xa_ok=$?
+# 正：本机变基分叉（AXFORK 与 AXOLD 互不为祖先），旧提交 AXOLD 在 refs/fac/axj2 -> 仍触发 #79 安全重置删旧目录
+git -C "$AXWT" reset -q --hard main; echo fork > "$AXWT/fork.txt"; git -C "$AXWT" add fork.txt; git -C "$AXWT" commit -qm fork; AXFORK="$(git -C "$AXWT" rev-parse HEAD)"
+git -C "$AXWT" update-ref -d refs/fac/axj; git --git-dir="$AXBARE" update-ref refs/heads/axw "$AXOLD"
+rm -rf "$RRH/rh/fac/work/axj2"; git clone -q "$AXBARE" "$RRH/rh/fac/work/axj2"; git -C "$RRH/rh/fac/work/axj2" checkout -q -B axw "$AXOLD"
+git -C "$AXWT" update-ref refs/fac/axj2 "$AXOLD"
+AX_ENV push axj2 > "$T/ax2" 2>&1; xb=$?
+[ "$xb" = 0 ] && has "$(cat "$T/ax2")" '旧副本已安全重置' && has "$(cat "$T/ax2")" 'refs/fac/axj2' && ! has "$(cat "$T/ax2")" '已先拉回' && grep -q '旧副本已安全重置' "$AX/_tmp/factory/axj2/out-zcode/old-copy.log" && [ ! -d "$RRH/rh/fac/work/axj2" ] && [ "$(git -C "$AXWT" rev-parse HEAD)" = "$AXFORK" ] && [ "$(git --git-dir="$AXBARE" rev-parse refs/heads/axw)" = "$AXFORK" ]; xb_ok=$?
+[ "$xa_ok$xb_ok" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--F2-ahead xa=$xa($xa_ok) xb=$xb($xb_ok) AXAHEAD=$AXAHEAD AXOLD=$AXOLD AXFORK=$AXFORK--"; for f in ax1 ax2; do echo "[$f]"; tail -8 "$T/$f" 2>/dev/null; done; git -C "$AXWT" log --oneline --all --decorate -8; }
+ok "F2 领先提交在 refs/fac 中走已先拉回、不误删远程旧副本：远程严格领先本机 HEAD 时快进合并、保留工作目录且不记安全重置；本机变基分叉且旧提交在 refs/fac 时仍触发 #79 安全重置" $r
+
+# 5) Docker 临时残留容错：_tmp 清不掉留清晰警告不算失败；非 _tmp 目录仍严格报错；chmod 兜底能删普通只读目录
+mkdir -p "$RRH/rh/fac/work/dock1/_tmp" "$RRH/rh/fac/out/dock1/o"; echo rootjunk > "$RRH/rh/fac/work/dock1/_tmp/ROOTFILE"
+env PATH="$RR/badbin:$RR/bin:$PATH" RR_HOME="$RRH" FAKE_RM_FAIL_MARKER=ROOTFILE FAC_HOST=rh FAC_JOB=dock1 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RRWT" FAC_BRIEF="$RRBRIEF" FAC_OUT="$RROUT" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RRP" FAC_PROJECT=rrproj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" destroy files > "$T/dk1" 2>&1; k1=$?
+[ "$k1" = 0 ] && has "$(cat "$T/dk1")" '警告' && has "$(cat "$T/dk1")" '_tmp' && [ -f "$RRH/rh/fac/work/dock1/_tmp/ROOTFILE" ]; p1=$?
+mkdir -p "$RRH/rh/fac/work/dock2/src" "$RRH/rh/fac/out/dock2/o"; echo rootjunk > "$RRH/rh/fac/work/dock2/src/ROOTFILE"
+env PATH="$RR/badbin:$RR/bin:$PATH" RR_HOME="$RRH" FAKE_RM_FAIL_MARKER=ROOTFILE FAC_HOST=rh FAC_JOB=dock2 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RRWT" FAC_BRIEF="$RRBRIEF" FAC_OUT="$RROUT" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RRP" FAC_PROJECT=rrproj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" destroy files > "$T/dk2" 2>&1; k2=$?
+[ "$k2" != 0 ] && has "$(cat "$T/dk2")" '远程目录没删' && [ -f "$RRH/rh/fac/work/dock2/src/ROOTFILE" ]; p2=$?
+mkdir -p "$RRH/rh/fac/work/dock3/_tmp/ro" "$RRH/rh/fac/out/dock3/o"; echo x > "$RRH/rh/fac/work/dock3/_tmp/ro/f"; chmod 555 "$RRH/rh/fac/work/dock3/_tmp/ro"
+env PATH="$RR/bin:$PATH" RR_HOME="$RRH" FAC_HOST=rh FAC_JOB=dock3 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RRWT" FAC_BRIEF="$RRBRIEF" FAC_OUT="$RROUT" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RRP" FAC_PROJECT=rrproj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" destroy files > "$T/dk3" 2>&1; k3=$?
+[ "$k3" = 0 ] && [ ! -e "$RRH/rh/fac/work/dock3" ]; p3=$?
+rm -rf "$RRH/rh/fac/work/dock1" "$RRH/rh/fac/work/dock2" "$RRH/rh/fac/out/dock1" "$RRH/rh/fac/out/dock2"
+[ "$p1" = 0 ] && [ "$p2" = 0 ] && [ "$p3" = 0 ]; r=$?
+ok "Docker root 属主临时文件容错：工作树 _tmp/ 清不掉只留清晰警告、destroy files 仍成功；非 _tmp/ 目录清不掉照旧报错；普通只读目录 chmod 兜底能清干净" $r
+
+# 6) F4 #43 sanitize.py scan --rev 大仓防管道死锁：3000+ 文件分批读，秒级结束且照常检出后面的密钥文件（负向核对：改回一次写完全部 SHA 再读 stdout，这条超时/红）
+BIGS="$T/sanbig"; mkdir -p "$BIGS"; git init -q "$BIGS"; git -C "$BIGS" config user.name t; git -C "$BIGS" config user.email t@e
+python3 - "$BIGS" <<'PYBIG'
+import os,sys
+root=sys.argv[1]
+for i in range(3200):
+    d=os.path.join(root,"d%02d"%(i%40)); os.makedirs(d,exist_ok=True)
+    with open(os.path.join(d,"f%04d.txt"%i),"w",encoding="utf-8") as f:
+        f.write("line %d\nok\n"%i)
+PYBIG
+git -C "$BIGS" add -A; git -C "$BIGS" commit -qm big-clean
+t0="$(date +%s)"; "$H/scripts/compat/timeout" 30 python3 "$H/scripts/sanitize.py" scan --root "$BIGS" --rev HEAD >/dev/null 2> "$T/bigerr0"; b0=$?; t1="$(date +%s)"
+mkdir -p "$BIGS/zzz"; printf 'API_KEY=bigsecretvalue123456\n' > "$BIGS/zzz/leak.json"; git -C "$BIGS" add zzz/leak.json; git -C "$BIGS" commit -qm big-leak
+"$H/scripts/compat/timeout" 30 python3 "$H/scripts/sanitize.py" scan --root "$BIGS" --rev HEAD >/dev/null 2> "$T/bigerr1"; b1=$?
+[ "$b0" = 0 ] && [ "$b1" = 2 ] && grep -q 'zzz/leak.json:1' "$T/bigerr1" && ! grep -q 'bigsecretvalue123456' "$T/bigerr1" && [ $((t1 - t0)) -le 20 ]; r=$?
+[ "$r" = 0 ] || { echo "--F4 b0=$b0($(date +%s)-$t0) b1=$b1--"; cat "$T/bigerr0" "$T/bigerr1" 2>/dev/null | tail -5; }
+ok "F4 sanitize.py 大仓扫描：3200 文件 --rev 退出 0 且秒级结束（$((t1 - t0)) 秒），加密钥文件后退出 2 并报到文件行号不回显原文" $r
+
+# 7) F5 #43 sanitize.py 密钥赋值认带引号的键：JSON/JS/YAML 的双引号、单引号键都拦，退出 2 只报文件行号、不回显原文（负向核对：正则不留键名两侧引号，JSON 三条漏放，红）
+JQ="$T/sanjson"; mkdir -p "$JQ"
+printf '{"api_key":"jsonsecretvalue1234"}\n' > "$JQ/conf.json"
+printf '{\n  "password": "anothersecret9999"\n}\n' > "$JQ/conf2.json"
+printf "'auth_token': 'singlequoteSecret88'\n" > "$JQ/conf.js"
+printf 'token: yamlsecretvalue7777\n' > "$JQ/conf.yml"
+printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'MIIFakeKeyBody' '-----END OPENSSH PRIVATE KEY-----' > "$JQ/id_key"
+python3 "$H/scripts/sanitize.py" scan --root "$JQ" > "$T/jsano" 2> "$T/jsane"; jrc=$?
+[ "$jrc" = 2 ] && grep -q 'conf.json:1' "$T/jsane" && grep -q 'conf2.json:2' "$T/jsane" && grep -q 'conf.js:1' "$T/jsane" && grep -q 'conf.yml:1' "$T/jsane" && grep -q 'id_key:1' "$T/jsane"; a=$?
+! grep -q 'jsonsecretvalue1234' "$T/jsane" && ! grep -q 'anothersecret9999' "$T/jsane" && ! grep -q 'singlequoteSecret88' "$T/jsane" && ! grep -q 'yamlsecretvalue7777' "$T/jsane" && ! grep -q 'MIIFakeKeyBody' "$T/jsane"; b=$?
+[ "$a$b" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--F5 rc=$jrc a=$a b=$b--"; cat "$T/jsane"; }
+ok "F5 sanitize.py 引号键：JSON 双引号 api_key/password、JS 单引号 auth_token、YAML 键都退 2 拦下并报文件行号，私钥头也拦，输出不回显任何密钥原文" $r
+
+# 8) F3 #70 _ref 同步目标软链接防护：远程已有工作树的 _ref（或父目录、结果目录 ref）是软链接时拒绝同步，不跟随写入/删除外部目录；正常目标照常同步只读
+RF3="$RR/ref3proj"; mkdir -p "$RF3"; git init -q -b main "$RF3"; git -C "$RF3" config user.name t; git -C "$RF3" config user.email t@e
+echo base > "$RF3/base.txt"; git -C "$RF3" add base.txt; git -C "$RF3" commit -qm base
+RFWT="$RF3/_tmp/wt-rf3"; git -C "$RF3" worktree add -q -b rf3w "$RFWT"
+mkdir -p "$RF3/_tmp/factory/rf3j/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$RF3/_tmp/factory/rf3j/brief.md"
+RF3B="$RRH/rh/fac/ref3proj.git"; git init -q --bare "$RF3B"; git --git-dir="$RF3B" symbolic-ref HEAD refs/heads/rf3w; git -C "$RFWT" push -q "$RF3B" HEAD:refs/heads/rf3w
+mkdir -p "$RFWT/_ref"; echo safe-ref > "$RFWT/_ref/safe.txt"
+RF3EX="$(git -C "$RFWT" rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$RF3EX")"; printf '_ref/\n' >> "$RF3EX"
+RWROOT="$RRH/rh/fac/work/rf3j"; git clone -q "$RF3B" "$RWROOT" 2>/dev/null; git -C "$RWROOT" checkout -q rf3w
+RF3_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=rf3j FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RFWT" FAC_BRIEF="$RF3/_tmp/factory/rf3j/brief.md" FAC_OUT="$RF3/_tmp/factory/rf3j/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RF3" FAC_PROJECT=ref3proj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+chmod -R u+w "$RWROOT/_ref" 2>/dev/null || :; rm -rf "$RWROOT/_ref" "$RRH/rh/fac/out/rf3j/ref"
+OUT3="$T/ref-outer"; mkdir -p "$OUT3" "$RRH/rh/fac/out/rf3j"; echo OUTKEEP > "$OUT3/keep.txt"; echo OUTVICTIM > "$OUT3/victim.txt"
+ln -s "$OUT3" "$RWROOT/_ref"
+RF3_ENV push > "$T/refsym2" 2>&1; c1=$?
+[ "$c1" != 0 ] && has "$(cat "$T/refsym2")" '_ref' && has "$(cat "$T/refsym2")" '软链接' && [ "$(cat "$OUT3/keep.txt")" = OUTKEEP ] && [ -f "$OUT3/victim.txt" ] && [ ! -e "$OUT3/safe.txt" ] && [ -L "$RWROOT/_ref" ]; a=$?
+mv "$RWROOT" "$RWROOT.bak"; ln -s "$OUT3" "$RWROOT"
+RF3_ENV push > "$T/refsym3" 2>&1; c2=$?
+[ "$c2" != 0 ] && has "$(cat "$T/refsym3")" '软链接' && has "$(cat "$T/refsym3")" '_ref' && [ "$(cat "$OUT3/keep.txt")" = OUTKEEP ] && [ -f "$OUT3/victim.txt" ] && [ ! -e "$OUT3/safe.txt" ] && [ ! -e "$OUT3/_ref" ]; b=$?
+rm -f "$RWROOT"; mv "$RWROOT.bak" "$RWROOT"; rm -f "$RWROOT/_ref"
+rm -rf "$RRH/rh/fac/out/rf3j/ref"; ln -s "$OUT3" "$RRH/rh/fac/out/rf3j/ref"
+RF3_ENV push > "$T/refsym4" 2>&1; c3=$?
+[ "$c3" != 0 ] && has "$(cat "$T/refsym4")" '软链接' && has "$(cat "$T/refsym4")" '_ref' && [ "$(cat "$OUT3/keep.txt")" = OUTKEEP ] && [ -f "$OUT3/victim.txt" ] && [ ! -e "$OUT3/safe.txt" ]; c=$?
+rm -f "$RRH/rh/fac/out/rf3j/ref"
+RF3_ENV push > "$T/refpos" 2>&1; c4=$?
+[ "$c4" = 0 ] && [ "$(cat "$RWROOT/_ref/safe.txt" 2>/dev/null)" = safe-ref ] && [ "$(cat "$OUT3/keep.txt")" = OUTKEEP ] && [ ! -e "$OUT3/safe.txt" ] && [ -f "$OUT3/victim.txt" ]; d=$?
+[ "$a$b$c$d" = 0000 ]; r=$?
+[ "$r" = 0 ] || { echo "--F3 a=$a(rc$c1) b=$b(rc$c2) c=$c(rc$c3) d=$d(rc$c4)--"; for f in refsym2 refsym3 refsym4 refpos; do echo "[$f]"; tail -4 "$T/$f" 2>/dev/null; done; ls -la "$OUT3"; }
+ok "F3 _ref 远程软链接防护：目标和父目录是软链接时拒绝同步（报软链接），结果目录 ref 是软链接也拒绝，不穿写不删外部文件；正常目标照常同步" $r
+
+# 9) F1 #79 清旧副本前先 save_extra：自动重置和 inspect-old --clean 删工作目录前把旧副本里另开的分支/tag/stash 取回本机；取不回就拒绝清理、目录和分支都不动
+OX="$RR/oxproj"; mkdir -p "$OX"; git init -q -b main "$OX"; git -C "$OX" config user.name t; git -C "$OX" config user.email t@e
+echo base > "$OX/base.txt"; git -C "$OX" add base.txt; git -C "$OX" commit -qm base
+OXWT="$OX/_tmp/wt-ox"; git -C "$OX" worktree add -q -b oxw "$OXWT"
+echo old > "$OXWT/old.txt"; git -C "$OXWT" add old.txt; git -C "$OXWT" commit -qm old; OXOLD="$(git -C "$OXWT" rev-parse HEAD)"
+OXBARE="$RRH/rh/fac/oxproj.git"; git init -q --bare "$OXBARE"; git --git-dir="$OXBARE" symbolic-ref HEAD refs/heads/main
+git -C "$OX" push -q "$OXBARE" main:refs/heads/main; git -C "$OXWT" push -q "$OXBARE" HEAD:refs/heads/oxw
+for j in ox1 ox2 ox3 ox4 ox5 ox6; do mkdir -p "$OX/_tmp/factory/$j/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$OX/_tmp/factory/$j/brief.md"; done
+OX_ENV() { local act="$1" job="$2"; shift 2; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB="$job" FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$OXWT" FAC_BRIEF="$OX/_tmp/factory/$job/brief.md" FAC_OUT="$OX/_tmp/factory/$job/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$OX" FAC_PROJECT=oxproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+ox_remote() { local job="$1" extra="${2:-}"; rm -rf "$RRH/rh/fac/work/$job"; git clone -q "$OXBARE" "$RRH/rh/fac/work/$job" 2>/dev/null; git -C "$RRH/rh/fac/work/$job" checkout -q -B oxw "$OXOLD"; mkdir -p "$RRH/rh/fac/out/$job"
+  if [ -n "$extra" ]; then git -C "$RRH/rh/fac/work/$job" checkout -q -B "$extra"; echo "$extra" > "$RRH/rh/fac/work/$job/$extra.txt"; git -C "$RRH/rh/fac/work/$job" add "$extra.txt"; git -C "$RRH/rh/fac/work/$job" -c user.name=t -c user.email=t@e commit -qm "$extra"; git -C "$RRH/rh/fac/work/$job" checkout -q oxw; fi; }
+ox_extra_sha() { git -C "$RRH/rh/fac/work/$1" rev-parse "refs/heads/$2"; }
+ox_stash() { echo change > "$RRH/rh/fac/work/$1/base.txt"; git -C "$RRH/rh/fac/work/$1" -c user.name=t -c user.email=t@e stash push -q -m st; }
+ox_hook() { mkdir -p "$OXBARE/hooks"; printf '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/fac-extra/*) echo rejected >&2; exit 1;; esac; done\nexit 0\n' > "$OXBARE/hooks/pre-receive"; chmod +x "$OXBARE/hooks/pre-receive"; }
+ox_nohook() { rm -f "$OXBARE/hooks/pre-receive"; }
+# 本地前进成分叉状态：HEAD=OXNEW，旧头 OXOLD 留在 refs/backup/oxw
+git -C "$OXWT" reset -q --hard main; echo new > "$OXWT/new.txt"; git -C "$OXWT" add new.txt; git -C "$OXWT" commit -qm new; OXNEW="$(git -C "$OXWT" rev-parse HEAD)"; git -C "$OXWT" update-ref refs/backup/oxw "$OXOLD"
+# F1a 正：旧副本有旁支、tag、stash，自动重置前先取回本机 refs/fac/ox1-extra/，再删旧目录继续推
+git --git-dir="$OXBARE" update-ref refs/heads/oxw "$OXOLD"; ox_remote ox1 side1; OX_SIDE="$(ox_extra_sha ox1 side1)"; git -C "$RRH/rh/fac/work/ox1" tag vtag1 "$OX_SIDE"; ox_stash ox1
+OX_ENV push ox1 > "$T/ox1" 2>&1; x1=$?
+[ "$x1" = 0 ] && has "$(cat "$T/ox1")" '旧副本已安全重置' && grep -q '旧副本已安全重置' "$OX/_tmp/factory/ox1/out-zcode/old-copy.log" && [ "$(git --git-dir="$OXBARE" rev-parse refs/heads/oxw)" = "$OXNEW" ] && [ ! -d "$RRH/rh/fac/work/ox1" ] && [ "$(git -C "$OXWT" rev-parse refs/fac/ox1-extra/side1 2>/dev/null)" = "$OX_SIDE" ] && [ "$(git -C "$OXWT" rev-parse refs/fac/ox1-extra/tags/vtag1 2>/dev/null)" = "$OX_SIDE" ] && git -C "$OXWT" for-each-ref --format='%(refname)' refs/fac/ox1-extra/ | grep -q 'stash-' && grep -q 'side1' "$OX/_tmp/factory/ox1/out-zcode/extra.txt" && [ -z "$(git --git-dir="$OXBARE" for-each-ref refs/fac-extra)" ]; a=$?
+# F1b 反：额外分支推不回（钩子拒绝）时拒绝自动清理：旧工作目录、远程分支都不动，本机拿不到识别不吞
+git --git-dir="$OXBARE" update-ref refs/heads/oxw "$OXOLD"; ox_remote ox2 side2; OX_SIDE2="$(ox_extra_sha ox2 side2)"; ox_hook
+OX_ENV push ox2 > "$T/ox2" 2>&1; x2=$?; ox_nohook
+[ "$x2" != 0 ] && has "$(cat "$T/ox2")" '重派保护' && has "$(cat "$T/ox2")" '没能推回' && [ "$(git --git-dir="$OXBARE" rev-parse refs/heads/oxw)" = "$OXOLD" ] && [ -d "$RRH/rh/fac/work/ox2" ] && [ "$(git -C "$RRH/rh/fac/work/ox2" rev-parse refs/heads/side2)" = "$OX_SIDE2" ] && ! git -C "$OXWT" rev-parse -q --verify refs/fac/ox2-extra/side2 >/dev/null 2>&1; b=$?
+# F1c 正：inspect-old 不带清理只报可清；带 FAC_INSPECT_CLEAN=1 清前先取回额外分支再删工作目录和远程分支
+git --git-dir="$OXBARE" update-ref refs/heads/oxw "$OXOLD"; ox_remote ox3 side3; OX_SIDE3="$(ox_extra_sha ox3 side3)"
+OX_ENV inspect-old ox3 > "$T/ox3i" 2>&1; xi=$?
+[ "$xi" = 0 ] && has "$(cat "$T/ox3i")" '旧副本可清' && [ -d "$RRH/rh/fac/work/ox3" ] && [ "$(git --git-dir="$OXBARE" rev-parse refs/heads/oxw)" = "$OXOLD" ] && ! git -C "$OXWT" rev-parse -q --verify refs/fac/ox3-extra/side3 >/dev/null 2>&1; c1=$?
+OX_ENV inspect-old ox3 FAC_INSPECT_CLEAN=1 > "$T/ox3c" 2>&1; xc=$?
+[ "$xc" = 0 ] && has "$(cat "$T/ox3c")" '已清掉远程旧副本' && [ ! -d "$RRH/rh/fac/work/ox3" ] && ! git --git-dir="$OXBARE" rev-parse -q --verify refs/heads/oxw >/dev/null 2>&1 && [ "$(git -C "$OXWT" rev-parse refs/fac/ox3-extra/side3 2>/dev/null)" = "$OX_SIDE3" ]; c2=$?
+# F1d 反：inspect-old --clean 遇到取不回额外分支时拒绝清理，旧目录和远程分支都在
+git --git-dir="$OXBARE" update-ref refs/heads/oxw "$OXOLD"; ox_remote ox4 side4; OX_SIDE4="$(ox_extra_sha ox4 side4)"; ox_hook
+OX_ENV inspect-old ox4 FAC_INSPECT_CLEAN=1 > "$T/ox4c" 2>&1; xd=$?; ox_nohook
+[ "$xd" != 0 ] && has "$(cat "$T/ox4c")" '旧副本不能清' && has "$(cat "$T/ox4c")" '没能推回' && [ -d "$RRH/rh/fac/work/ox4" ] && [ "$(git --git-dir="$OXBARE" rev-parse refs/heads/oxw)" = "$OXOLD" ] && [ "$(git -C "$RRH/rh/fac/work/ox4" rev-parse refs/heads/side4)" = "$OX_SIDE4" ]; c3=$?
+[ "$a$b" = 00 ] && [ "$c1$c2$c3" = 000 ]; r=$?
+[ "$r" = 0 ] || { echo "--F1 a=$a($x1) b=$b($x2) c1=$c1 xi=$xi c2=$c2 xc=$xc c3=$c3 xd=$xd--"; for f in ox1 ox2 ox3i ox3c ox4c; do echo "[$f]"; tail -6 "$T/$f" 2>/dev/null; done; git -C "$OXWT" for-each-ref refs/fac; }
+ok "F1 清旧副本前先取回额外分支/tag/stash：自动重置和 inspect-old --clean 都把旁支取回本机 refs/fac/活名-extra/ 再删；取不回时拒绝清理，目录/分支/额外提交都还在" $r
+
+# 10) F7 inspect-old 清理开关别名：FAC_OLD_CLEAN=1 与 FAC_INSPECT_CLEAN=1 同样安全清掉；FAC_OLD_CLEAN=0 不清、只报可清
+git --git-dir="$OXBARE" update-ref refs/heads/oxw "$OXOLD"; ox_remote ox5 side5; OX_SIDE5="$(ox_extra_sha ox5 side5)"
+OX_ENV inspect-old ox5 FAC_OLD_CLEAN=1 > "$T/ox5c" 2>&1; y1=$?
+[ "$y1" = 0 ] && has "$(cat "$T/ox5c")" '已清掉远程旧副本' && [ ! -d "$RRH/rh/fac/work/ox5" ] && ! git --git-dir="$OXBARE" rev-parse -q --verify refs/heads/oxw >/dev/null 2>&1 && [ "$(git -C "$OXWT" rev-parse refs/fac/ox5-extra/side5 2>/dev/null)" = "$OX_SIDE5" ]; a=$?
+git --git-dir="$OXBARE" update-ref refs/heads/oxw "$OXOLD"; ox_remote ox6
+OX_ENV inspect-old ox6 FAC_OLD_CLEAN=0 > "$T/ox6c" 2>&1; y2=$?
+[ "$y2" = 0 ]; b1=$?
+has "$(cat "$T/ox6c")" '旧副本可清'; b2=$?
+! has "$(cat "$T/ox6c")" '已清掉'; b3=$?
+[ -d "$RRH/rh/fac/work/ox6" ]; b4=$?
+[ "$(git --git-dir="$OXBARE" rev-parse -q --verify refs/heads/oxw 2>/dev/null)" = "$OXOLD" ]; b5=$?
+[ "$b1$b2$b3$b4$b5" = 00000 ]; b=$?
+[ "$a$b" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--F7 a=$a($y1) b=$b($y2 b1=$b1 b2=$b2 b3=$b3 b4=$b4 b5=$b5)--"; tail -6 "$T/ox5c" "$T/ox6c" 2>/dev/null; }
+ok "F7 FAC_OLD_CLEAN 别名与注释一致：FAC_OLD_CLEAN=1 安全清掉旧副本并取回额外分支；FAC_OLD_CLEAN=0 只报可清不清" $r
+
+# 11) F6 stop-job 核对 WIP 推回：push.rc 非 0 时明确报原因、不释放占用、保留远程目录；推回成功后照常取回提交并释放占用
+ST="$RR/stproj"; mkdir -p "$ST"; git init -q -b main "$ST"; git -C "$ST" config user.name t; git -C "$ST" config user.email t@e
+echo base > "$ST/base.txt"; git -C "$ST" add base.txt; git -C "$ST" commit -qm base; STBASE="$(git -C "$ST" rev-parse HEAD)"
+STWT="$ST/_tmp/wt-st"; git -C "$ST" worktree add -q -b stw "$STWT"
+STBARE="$RRH/rh/fac/stproj.git"; git init -q --bare "$STBARE"; git --git-dir="$STBARE" symbolic-ref HEAD refs/heads/stw; git -C "$STWT" push -q "$STBARE" HEAD:refs/heads/stw
+rm -rf "$RRH/rh/fac/work/stj"; git clone -q "$STBARE" "$RRH/rh/fac/work/stj" 2>/dev/null; git -C "$RRH/rh/fac/work/stj" checkout -q stw
+mkdir -p "$RRH/rh/fac/out/stj/o" "$ST/_tmp/factory/stj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$ST/_tmp/factory/stj/brief.md"
+echo dirty > "$RRH/rh/fac/work/stj/dirty.txt"
+STLF="$(python3 - "$H" <<'PYSTLF'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+row={"kind":"worker","cpu":0.5,"mem":1,"pid":999999999,"proc_start":"","ts":time.time(),"remote_pid":"","job":"stj","engine":"zcode","role":"审查","project":"stproj","place":"rh","place_type":"host","conn":"rh","group":""}
+with placing.lease_lock(): print(placing.write_lease(row))
+PYSTLF
+)"
+ST_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=stj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$STWT" FAC_BRIEF="$ST/_tmp/factory/stj/brief.md" FAC_OUT="$ST/_tmp/factory/stj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$ST" FAC_PROJECT=stproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+mkdir -p "$STBARE/hooks"; printf '#!/bin/sh\ncat >/dev/null\necho rejected >&2\nexit 1\n' > "$STBARE/hooks/pre-receive"; chmod +x "$STBARE/hooks/pre-receive"
+ST_ENV stop-job FAC_LEASE_FILE="$STLF" > "$T/st1" 2>&1; s1=$?
+[ "$s1" != 0 ] && has "$(cat "$T/st1")" 'WIP' && has "$(cat "$T/st1")" 'push.rc=' && has "$(cat "$T/st1")" '占用' && has "$(cat "$T/st1")" '不释放' && [ -e "$STLF" ] && [ -d "$RRH/rh/fac/work/stj" ] && [ "$(git --git-dir="$STBARE" rev-parse refs/heads/stw)" = "$STBASE" ]; a=$?
+rm -f "$STBARE/hooks/pre-receive"
+ST_ENV stop-job FAC_LEASE_FILE="$STLF" > "$T/st2" 2>&1; s2=$?
+WIPHEAD="$(git -C "$RRH/rh/fac/work/stj" rev-parse HEAD)"
+[ "$s2" = 0 ] && [ ! -e "$STLF" ] && [ "$WIPHEAD" != "$STBASE" ] && [ "$(git --git-dir="$STBARE" rev-parse refs/heads/stw)" = "$WIPHEAD" ] && [ "$(git -C "$STWT" rev-parse refs/fac/stj 2>/dev/null)" = "$WIPHEAD" ]; b=$?
+[ "$a$b" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--F6 a=$a(rc$s1) b=$b(rc$s2) lf=$(ls "$CF/leases" 2>/dev/null)--"; tail -8 "$T/st1" "$T/st2" 2>/dev/null; }
+ok "F6 stop-job 核对 WIP 推回：push.rc 非 0 时退出非 0、明确说原因、占用不释放、远程目录保留；修好后 WIP 推回、提交取回本机、占用释放" $r
+
+# 12) F2 #43 SSH 推送前脱敏：默认扫描密钥命中就退 2 拦下且远程没进分支/不回显原文；有 .factory/no-ship 时推剔除清单的无父单提交快照（工作分支和 main 基线都不带历史）；FAC_RELAY_SANITIZE=off 可关
+SEC="$RR/secproj"; mkdir -p "$SEC"; git init -q -b main "$SEC"; git -C "$SEC" config user.name t; git -C "$SEC" config user.email t@e
+echo hist > "$SEC/history.txt"; git -C "$SEC" add history.txt; git -C "$SEC" commit -qm hist; SECBASE="$(git -C "$SEC" rev-parse HEAD)"
+printf 'API_KEY=sk-secpushsecretabcdefghijklmnop\n' > "$SEC/leak.txt"; git -C "$SEC" add leak.txt; git -C "$SEC" commit -qm leak; SECHEAD="$(git -C "$SEC" rev-parse HEAD)"
+git init -q --bare "$RR/sec-origin.git"; git -C "$SEC" remote add origin "$RR/sec-origin.git"; git -C "$SEC" push -q origin main; git -C "$SEC" fetch -q origin
+SECWT="$SEC/_tmp/wt-sec"; git -C "$SEC" worktree add -q -b secw "$SECWT"
+mkdir -p "$SEC/_tmp/factory/secj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$SEC/_tmp/factory/secj/brief.md"
+SECBARE="$RRH/rh/fac/secproj.git"
+SEC_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=secj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SECWT" FAC_BRIEF="$SEC/_tmp/factory/secj/brief.md" FAC_OUT="$SEC/_tmp/factory/secj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SEC" FAC_PROJECT=secproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+SEC_ENV push > "$T/sec1" 2>&1; s01=$?
+[ "$s01" = 2 ] && has "$(cat "$T/sec1")" 'leak.txt:1' && has "$(cat "$T/sec1")" '没往外推' && ! has "$(cat "$T/sec1")" 'sk-secpushsecret' && [ -z "$(git --git-dir="$SECBARE" for-each-ref refs/heads 2>/dev/null)" ]; a=$?
+mkdir -p "$SECWT/.factory"; printf 'leak.txt\n' > "$SECWT/.factory/no-ship"
+SEC_ENV push > "$T/sec2" 2>&1; s02=$?
+SW="$(git --git-dir="$SECBARE" rev-parse refs/heads/secw 2>/dev/null)"; SM="$(git --git-dir="$SECBARE" rev-parse refs/heads/main 2>/dev/null)"
+git --git-dir="$SECBARE" cat-file -p "$SW" > "$T/secp1" 2>/dev/null; ! grep -q '^parent ' "$T/secp1"; p1=$?
+SWN="$(git --git-dir="$SECBARE" ls-tree -r --name-only "$SW" 2>/dev/null)"
+has "$SWN" history.txt && ! has "$SWN" leak.txt; p2=$?
+git --git-dir="$SECBARE" cat-file -p "$SM" > "$T/secp2" 2>/dev/null; ! grep -q '^parent ' "$T/secp2"; p3=$?
+SMN="$(git --git-dir="$SECBARE" ls-tree -r --name-only "$SM" 2>/dev/null)"; has "$SMN" history.txt && ! has "$SMN" leak.txt; p4=$?
+[ "$s02" = 0 ] && [ -n "$SW" ] && [ "$SW" != "$SECHEAD" ] && [ "$SW" != "$SECBASE" ] && [ "$(git --git-dir="$SECBARE" rev-list --count "$SW" 2>/dev/null)" = 1 ] && [ -n "$SM" ] && [ "$SM" != "$SECBASE" ] && [ "$(git --git-dir="$SECBARE" rev-list --count "$SM" 2>/dev/null)" = 1 ] && ! git --git-dir="$SECBARE" cat-file -e "$SECHEAD^{commit}" 2>/dev/null && ! git --git-dir="$SECBARE" cat-file -e "$SECBASE^{commit}" 2>/dev/null; p5=$?
+[ "$p1$p2$p3$p4$p5" = 00000 ]; b=$?
+rm -rf "$SECBARE"
+SEC_ENV push FAC_RELAY_SANITIZE=off > "$T/sec3" 2>&1; s03=$?
+SW3="$(git --git-dir="$SECBARE" rev-parse refs/heads/secw 2>/dev/null)"
+[ "$s03" = 0 ] && [ "$SW3" = "$SECHEAD" ] && git --git-dir="$SECBARE" rev-parse -q --verify "$SECBASE^{commit}" >/dev/null 2>&1 && git --git-dir="$SECBARE" ls-tree -r --name-only "$SW3" | grep -qx leak.txt; c=$?
+[ "$a$b" = 00 ] && [ "$c" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--F2 a=$a(rc$s01) b=$b(rc$s02 p=$p1$p2$p3$p4$p5) c=$c(rc$s03) SW=$SW SM=$SM SECHEAD=$SECHEAD SECBASE=$SECBASE--"; tail -8 "$T/sec1" "$T/sec2" "$T/sec3" 2>/dev/null; git --git-dir="$SECBARE" for-each-ref; }
+ok "F2 SSH push 脱敏：密钥命中退出 2 拦下、远程不进分支、不回显原文；有 .factory/no-ship 时 secw 和 main 都推剔除清单的无父单提交快照（不带历史）；FAC_RELAY_SANITIZE=off 可关" $r
+
+# 13) F1 #43 .factory/no-ship 单提交快照推送后的 pull 收尾：push 记 noship.base；假远程工人基于快照新增提交后 pull 退 0，
+#     按原作者合回本机分支、本机 private.txt 完好、远程 private.txt 从未出现；合入后清理远程目录并释放占用
+NS="$RR/nsproj"; mkdir -p "$NS/.factory"; git init -q -b main "$NS"; git -C "$NS" config user.name t; git -C "$NS" config user.email t@e
+echo hist > "$NS/history.txt"; git -C "$NS" add history.txt; git -C "$NS" commit -qm hist
+printf 'private.txt\n' > "$NS/.factory/no-ship"
+printf 'API_KEY=sk-noshipsecretabcdefghijklmnop\n' > "$NS/private.txt"
+git -C "$NS" add -A; git -C "$NS" commit -qm private
+NSWT="$NS/_tmp/wt-ns"; git -C "$NS" worktree add -q -b nsw "$NSWT"
+NSHEAD0="$(git -C "$NSWT" rev-parse HEAD)"
+mkdir -p "$NS/_tmp/factory/nsj/out-zcode" "$NS/_tmp/factory/nsj/out-zcode/o"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$NS/_tmp/factory/nsj/brief.md"
+NSBARE="$RRH/rh/fac/nsproj.git"
+NS_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=nsj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$NSWT" FAC_BRIEF="$NS/_tmp/factory/nsj/brief.md" FAC_OUT="$NS/_tmp/factory/nsj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$NS" FAC_PROJECT=nsproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+NS_ENV push > "$T/ns1" 2>&1; n1=$?
+NSSNAP="$(git --git-dir="$NSBARE" rev-parse refs/heads/nsw 2>/dev/null)"
+NSBASE="$NS/_tmp/factory/nsj/out-zcode/noship.base"
+NSB="$(cat "$NSBASE" 2>/dev/null)"
+NSN="$(git --git-dir="$NSBARE" ls-tree -r --name-only "$NSSNAP" 2>/dev/null)"
+git --git-dir="$NSBARE" cat-file -p "$NSSNAP" > "$T/nsp" 2>/dev/null; ! grep -q '^parent ' "$T/nsp"; a1=$?
+[ "$n1" = 0 ] && [ -n "$NSSNAP" ] && [ "$NSSNAP" != "$NSHEAD0" ]; a2=$?
+has "$NSB" "snap=$NSSNAP" && has "$NSB" "head=$NSHEAD0" && [ -f "$RRH/rh/fac/out/nsj/noship.base" ] && has "$(cat "$RRH/rh/fac/out/nsj/noship.base" 2>/dev/null)" "snap=$NSSNAP"; a3=$?
+has "$NSN" history.txt && ! has "$NSN" private.txt; a4=$?
+# 假远程工人：克隆裸仓的 nsw（脱敏快照，没有 private.txt），新增 work.txt 提交并推回
+NSRW="$RRH/rh/fac/work/nsj"; rm -rf "$NSRW"; git clone -q "$NSBARE" "$NSRW" -b nsw 2>/dev/null
+[ -d "$NSRW" ] && [ ! -e "$NSRW/private.txt" ]; a5=$?
+printf 'work done\n' > "$NSRW/work.txt"; git -C "$NSRW" add work.txt
+git -C "$NSRW" -c user.name='工人甲' -c user.email=worker@example.invalid commit -qm '加 work.txt'
+git -C "$NSRW" push -q origin HEAD:refs/heads/nsw
+NSRHEAD="$(git -C "$NSRW" rev-parse HEAD)"
+NSLF="$(python3 - "$H" <<'PYNSLF'
+import os,sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+row={"kind":"worker","cpu":0.5,"mem":1,"pid":999999999,"proc_start":"","ts":time.time(),"remote_pid":"","job":"nsj","engine":"zcode","role":"审查","project":"nsproj","place":"rh","place_type":"host","conn":"rh","group":""}
+with placing.lease_lock(): print(placing.write_lease(row))
+PYNSLF
+)"
+NS_ENV pull FAC_RECOVER=1 FAC_LEASE_FILE="$NSLF" > "$T/ns2" 2>&1; n2=$?
+[ "$n2" = 0 ]; b1=$?
+has "$(cat "$T/ns2")" '合回本机分支 nsw'; b2=$?
+has "$(cat "$NSWT/private.txt" 2>/dev/null)" 'sk-noshipsecret' && [ "$(git -C "$NSWT" status --porcelain --untracked-files=all 2>/dev/null)" = "" ]; b3=$?
+[ "$(cat "$NSWT/work.txt" 2>/dev/null)" = 'work done' ] && [ "$(git -C "$NSWT" rev-parse HEAD)" != "$NSHEAD0" ]; b4=$?
+# 合回的是新提交（保留原作者/邮箱/提交说明），原远程提交号仍留在本机 refs/fac/nsj 便于核对
+[ "$(git -C "$NSWT" log -1 --format='%an|%ae|%s' 2>/dev/null)" = '工人甲|worker@example.invalid|加 work.txt' ]; b5=$?
+[ "$(git -C "$NSWT" rev-parse refs/fac/nsj 2>/dev/null)" = "$NSRHEAD" ]; b6=$?
+# 远程 private.txt 从未出现（裸仓里没有这个路径），合入后远程目录已清、占用已释放
+! git --git-dir="$NSBARE" rev-list --objects --all 2>/dev/null | grep -q 'private.txt'; b7=$?
+[ ! -d "$NSRW" ] && [ ! -d "$RRH/rh/fac/out/nsj" ] && [ ! -e "$NSLF" ]; b8=$?
+[ "$b1$b2$b3$b4$b5$b6$b7$b8" = 00000000 ]; b=$?
+[ "$a1$b" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--F1-noship a1=$a1 a2=$a2 a3=$a3 a4=$a4 a5=$a5 b=$b(rc=$n2 b1=$b1 b2=$b2 b3=$b3 b4=$b4 b5=$b5 b6=$b6 b7=$b7 b8=$b8 NSSNAP=$NSSNAP NSHEAD0=$NSHEAD0 NSRHEAD=$NSRHEAD)--"; echo "[ns1]"; tail -8 "$T/ns1" 2>/dev/null; echo "[ns2]"; tail -12 "$T/ns2" 2>/dev/null; echo "[base]"; cat "$NSBASE" 2>/dev/null; }
+ok "F1 .factory/no-ship 快照推送收尾：push 记 noship.base（快照号+本机 HEAD，远程留证）；假远程工人基于快照提交 work.txt 后 pull 退 0，按原作者/邮箱/说明合回本机分支 nsw，本机 private.txt 完好未丢，远程 private.txt 从未出现，远程目录已清、占用已释放" $r
+
+# 14) F3 E4 会话复用/缓存变量经 envlines -> run.env -> remote-runner 导出到假 engine 子进程，读到非空值
+ENVP="$RR/envproj"; mkdir -p "$ENVP"; git init -q -b main "$ENVP"; git -C "$ENVP" config user.name t; git -C "$ENVP" config user.email t@e
+echo base > "$ENVP/base.txt"; git -C "$ENVP" add base.txt; git -C "$ENVP" commit -qm base
+ENVWT="$ENVP/_tmp/wt-env"; git -C "$ENVP" worktree add -q -b envw "$ENVWT"
+mkdir -p "$ENVP/_tmp/factory/envj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$ENVP/_tmp/factory/envj/brief.md"
+cat > "$RR/envelop" <<'EENG'
+#!/usr/bin/env bash
+out="$3"
+{
+  printf 'FAC_SESSION_FILE=%s\n' "${FAC_SESSION_FILE:-}"
+  printf 'FAC_SESSION_FORK=%s\n' "${FAC_SESSION_FORK:-}"
+  printf 'FAC_SESSION_SAVE=%s\n' "${FAC_SESSION_SAVE:-}"
+  printf 'FAC_SESSION_MODE=%s\n' "${FAC_SESSION_MODE:-}"
+  printf 'FAC_SESSION_REUSE=%s\n' "${FAC_SESSION_REUSE:-}"
+  printf 'FAC_CACHE_MODE=%s\n' "${FAC_CACHE_MODE:-}"
+} > "$out/envvals.txt"
+exit 0
+EENG
+chmod +x "$RR/envelop"
+ENV_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=envj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$ENVWT" FAC_BRIEF="$ENVP/_tmp/factory/envj/brief.md" FAC_OUT="$ENVP/_tmp/factory/envj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$ENVP" FAC_PROJECT=envproj FAC_ENGINE_SCRIPT="$RR/envelop" FAC_RUN_TOKEN=tokF3 FAC_SESSION_FILE=/tmp/f3-session.jsonl FAC_SESSION_FORK=1 FAC_SESSION_SAVE=/tmp/f3-save.jsonl FAC_SESSION_MODE=resume FAC_SESSION_REUSE=1 FAC_CACHE_MODE=prefix_warm "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+ENV_ENV push > "$T/envpush" 2>&1; e1=$?
+ENV_ENV start > "$T/envstart" 2>&1; e2=$?
+for i in $(seq 1 100); do [ -f "$RRH/rh/fac/out/envj/o/envvals.txt" ] && break; sleep 0.1; done
+for i in $(seq 1 100); do [ -f "$RRH/rh/fac/out/envj/rc" ] && break; sleep 0.1; done
+EV="$(cat "$RRH/rh/fac/out/envj/o/envvals.txt" 2>/dev/null)"
+has "$EV" 'FAC_SESSION_FILE=/tmp/f3-session.jsonl' && has "$EV" 'FAC_SESSION_FORK=1' && has "$EV" 'FAC_SESSION_SAVE=/tmp/f3-save.jsonl' && has "$EV" 'FAC_SESSION_MODE=resume' && has "$EV" 'FAC_SESSION_REUSE=1' && has "$EV" 'FAC_CACHE_MODE=prefix_warm'; a=$?
+[ "$e1" = 0 ] && [ "$e2" = 0 ] && [ "$(cat "$RRH/rh/fac/out/envj/rc" 2>/dev/null)" = 0 ] && [ "$a" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--F3-env e1=$e1 e2=$e2 a=$a--"; echo "[push]"; tail -6 "$T/envpush" 2>/dev/null; echo "[start]"; tail -6 "$T/envstart" 2>/dev/null; echo "[envvals]"; cat "$RRH/rh/fac/out/envj/o/envvals.txt" 2>/dev/null; }
+ok "F3 envlines → run.env → remote-runner 导出：假 engine 子进程读到 FAC_SESSION_FILE/FORK/SAVE/MODE/REUSE 与 FAC_CACHE_MODE 六个非空值" $r
+
+# 15) F4 脱敏扫描/快照失败的报错以“推送必败：”开头（fac 认它不冷却、不换处），stage_failure_verdict 判 cool=False
+F4P="$RR/f4proj"; mkdir -p "$F4P"; git init -q -b main "$F4P"; git -C "$F4P" config user.name t; git -C "$F4P" config user.email t@e
+echo base > "$F4P/base.txt"; git -C "$F4P" add base.txt; git -C "$F4P" commit -qm base
+printf 'API_KEY=sk-f4secretabcdefghijklmnop\n' > "$F4P/leak.txt"; git -C "$F4P" add leak.txt; git -C "$F4P" commit -qm leak
+F4WT="$F4P/_tmp/wt-f4"; git -C "$F4P" worktree add -q -b f4w "$F4WT"
+mkdir -p "$F4P/_tmp/factory/f4j/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$F4P/_tmp/factory/f4j/brief.md"
+F4_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=f4j FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$F4WT" FAC_BRIEF="$F4P/_tmp/factory/f4j/brief.md" FAC_OUT="$F4P/_tmp/factory/f4j/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$F4P" FAC_PROJECT=f4proj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+F4_ENV push > "$T/f4out" 2>&1; f4rc=$?
+[ "$f4rc" = 2 ] && [ "$(head -n1 "$T/f4out")" = '推送必败：脱敏扫描命中敏感内容，没往外推' ] && has "$(cat "$T/f4out")" 'leak.txt:1' && has "$(cat "$T/f4out")" '没往外推' && ! has "$(cat "$T/f4out")" 'sk-f4secret' && [ -z "$(git --git-dir="$RRH/rh/fac/f4proj.git" for-each-ref refs/heads 2>/dev/null)" ]; a=$?
+python3 - "$H" "$T/f4out" >/dev/null 2>&1 <<'PYF4'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing
+log = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+v = placing.stage_failure_verdict("rh", log, 2, "", "push")
+assert v.get("cool") is False, v
+PYF4
+b=$?
+printf '推送必败：脱敏快照造不出来，没往外推\n' > "$T/f4snap"
+python3 - "$H" "$T/f4snap" >/dev/null 2>&1 <<'PYF4S'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing
+log = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+v = placing.stage_failure_verdict("rh", log, 1, "", "push")
+assert v.get("cool") is False, v
+PYF4S
+c=$?
+[ "$a$b$c" = 000 ]; r=$?
+[ "$r" = 0 ] || { echo "--F4 a=$a(rc=$f4rc first=$(head -n1 "$T/f4out" 2>/dev/null)) b=$b c=$c--"; tail -8 "$T/f4out" 2>/dev/null; }
+ok "F4 脱敏拦截以“推送必败：”开头：扫描命中退出 2、远程没进分支、不回显原文；stage_failure_verdict 对扫描命中与快照失败文本都判 cool=False（不冷却、不换处）" $r
+
+# 16) F2 .factory/no-ship 首次 push 后未跑工人再次 push：识别 noship.base，远程头就是快照且干净/无额外分支/无工人时安全重推；
+#     远程快照之后有新提交仍保护不覆盖；远程工作目录有额外未推回分支也不覆盖
+NS2="$RR/ns2proj"; mkdir -p "$NS2/.factory"; git init -q -b main "$NS2"; git -C "$NS2" config user.name t; git -C "$NS2" config user.email t@e
+echo hist > "$NS2/history.txt"; git -C "$NS2" add history.txt; git -C "$NS2" commit -qm hist
+printf 'private.txt\n' > "$NS2/.factory/no-ship"
+printf 'API_KEY=sk-ns2secretabcdefghijklmnop\n' > "$NS2/private.txt"
+git -C "$NS2" add -A; git -C "$NS2" commit -qm private
+NS2WT="$NS2/_tmp/wt-ns2"; git -C "$NS2" worktree add -q -b ns2w "$NS2WT"
+NS2HEAD0="$(git -C "$NS2WT" rev-parse HEAD)"
+mkdir -p "$NS2/_tmp/factory/ns2j/out-zcode" "$NS2/_tmp/factory/ns2j/out-zcode/o"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$NS2/_tmp/factory/ns2j/brief.md"
+NS2BARE="$RRH/rh/fac/ns2proj.git"
+NS2_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=ns2j FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$NS2WT" FAC_BRIEF="$NS2/_tmp/factory/ns2j/brief.md" FAC_OUT="$NS2/_tmp/factory/ns2j/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$NS2" FAC_PROJECT=ns2proj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+NS2_ENV push > "$T/ns2a" 2>&1; p1=$?
+NS2SNAP1="$(git --git-dir="$NS2BARE" rev-parse refs/heads/ns2w 2>/dev/null)"
+NS2NAMES="$(git --git-dir="$NS2BARE" ls-tree -r --name-only "$NS2SNAP1" 2>/dev/null)"
+git --git-dir="$NS2BARE" cat-file -p "$NS2SNAP1" > "$T/ns2p1" 2>/dev/null; ! grep -q '^parent ' "$T/ns2p1"; x1=$?
+[ "$p1" = 0 ] && [ -n "$NS2SNAP1" ] && [ "$NS2SNAP1" != "$NS2HEAD0" ] && has "$NS2NAMES" history.txt && ! has "$NS2NAMES" private.txt && [ "$x1" = 0 ]; a1=$?
+# 连续第二次 push（远程还没工作目录、工人未新提交）：安全重推放行
+NS2_ENV push > "$T/ns2b" 2>&1; p2=$?
+NS2SNAP2="$(git --git-dir="$NS2BARE" rev-parse refs/heads/ns2w 2>/dev/null)"
+NS2NAMES2="$(git --git-dir="$NS2BARE" ls-tree -r --name-only "$NS2SNAP2" 2>/dev/null)"
+[ "$p2" = 0 ] && has "$(cat "$T/ns2b")" '安全重推' && ! has "$(cat "$T/ns2b")" '重派保护' && [ -n "$NS2SNAP2" ] && has "$NS2NAMES2" history.txt && ! has "$NS2NAMES2" private.txt && has "$(cat "$NS2/_tmp/factory/ns2j/out-zcode/noship.base")" "snap=$NS2SNAP2"; a2=$?
+# 第三次 push（远程有干净工作目录、头就是快照）：仍安全重推
+rm -rf "$RRH/rh/fac/work/ns2j"; git clone -q "$NS2BARE" "$RRH/rh/fac/work/ns2j" -b ns2w 2>/dev/null
+NS2_ENV push > "$T/ns2c" 2>&1; p3=$?
+NS2SAFE="$(git --git-dir="$NS2BARE" rev-parse refs/heads/ns2w 2>/dev/null)"
+NS2NAMES3="$(git --git-dir="$NS2BARE" ls-tree -r --name-only "$NS2SAFE" 2>/dev/null)"
+[ "$p3" = 0 ] && has "$(cat "$T/ns2c")" '安全重推' && ! has "$(cat "$T/ns2c")" '重派保护' && has "$NS2NAMES3" history.txt && ! has "$NS2NAMES3" private.txt; a3=$?
+# 负向：远程快照之后有工人新提交，push 仍保护不覆盖
+rm -rf "$RRH/rh/fac/work/ns2j"; git clone -q "$NS2BARE" "$RRH/rh/fac/work/ns2j" -b ns2w 2>/dev/null
+printf 'worker done\n' > "$RRH/rh/fac/work/ns2j/worker.txt"; git -C "$RRH/rh/fac/work/ns2j" add worker.txt
+git -C "$RRH/rh/fac/work/ns2j" -c user.name=t -c user.email=t@e commit -qm 'worker commit'
+git -C "$RRH/rh/fac/work/ns2j" push -q origin HEAD:refs/heads/ns2w
+NS2W="$(git -C "$RRH/rh/fac/work/ns2j" rev-parse HEAD)"
+NS2_ENV push > "$T/ns2d" 2>&1; p4=$?
+[ "$p4" != 0 ] && has "$(cat "$T/ns2d")" '重派保护' && has "$(cat "$T/ns2d")" '新提交' && [ "$(git --git-dir="$NS2BARE" rev-parse refs/heads/ns2w)" = "$NS2W" ] && [ -d "$RRH/rh/fac/work/ns2j" ]; a4=$?
+# 负向：远程工作目录有额外未推回分支（头仍是快照、无脏改动）也不覆盖
+git --git-dir="$NS2BARE" update-ref refs/heads/ns2w "$NS2SAFE"
+git -C "$NS2WT" update-ref -d refs/fac/ns2j 2>/dev/null || :
+rm -rf "$RRH/rh/fac/work/ns2j"; git clone -q "$NS2BARE" "$RRH/rh/fac/work/ns2j" -b ns2w 2>/dev/null
+git -C "$RRH/rh/fac/work/ns2j" checkout -q -b side "$NS2SAFE"; echo side > "$RRH/rh/fac/work/ns2j/side.txt"
+git -C "$RRH/rh/fac/work/ns2j" add side.txt; git -C "$RRH/rh/fac/work/ns2j" -c user.name=t -c user.email=t@e commit -qm side
+git -C "$RRH/rh/fac/work/ns2j" checkout -q ns2w
+NS2_ENV push > "$T/ns2e" 2>&1; p5=$?
+[ "$p5" != 0 ] && has "$(cat "$T/ns2e")" '重派保护' && has "$(cat "$T/ns2e")" '额外' && [ "$(git --git-dir="$NS2BARE" rev-parse refs/heads/ns2w)" = "$NS2SAFE" ]; a5=$?
+[ "$a1$a2$a3$a4$a5" = 00000 ]; r=$?
+[ "$r" = 0 ] || { echo "--F2-noship a1=$a1(rc$p1) a2=$a2(rc$p2) a3=$a3(rc$p3) a4=$a4(rc$p4) a5=$a5(rc$p5) SNAP1=$NS2SNAP1 SNAP2=$NS2SNAP2 SAFE=$NS2SAFE W=$NS2W--"; for f in ns2a ns2b ns2c ns2d ns2e; do echo "[$f]"; tail -8 "$T/$f" 2>/dev/null; done; }
+ok "F2 .factory/no-ship 连续两次 push：远程头就是脱敏快照且干净/无额外分支/无工人时安全重推放行（无工作目录和有干净工作目录都过），远程快照后新提交或额外未推回分支仍重派保护不覆盖" $r
+
+# 17) F1 FAC_MATERIAL 材料分支/提交推送前走同一套脱敏：命中密钥报“推送必败：…”退 2 拦下；有 .factory/no-ship 时推
+#     剔除清单的无父单提交快照（不送清单命中的文件或原历史），prepare/start 按 mat-map 核对与建引用；FAC_RELAY_SANITIZE=off 可关
+F1P="$RR/f1proj"; mkdir -p "$F1P/.factory"; git init -q -b main "$F1P"; git -C "$F1P" config user.name t; git -C "$F1P" config user.email t@e
+echo hist > "$F1P/history.txt"; git -C "$F1P" add history.txt; git -C "$F1P" commit -qm hist; F1H0="$(git -C "$F1P" rev-parse HEAD)"
+printf 'private.txt\n' > "$F1P/.factory/no-ship"
+printf 'API_KEY=sk-f1privatesecretabcdefghijklmnop\n' > "$F1P/private.txt"
+echo keep > "$F1P/keep.txt"; git -C "$F1P" add -A; git -C "$F1P" commit -qm 'private+manifest'; F1OK="$(git -C "$F1P" rev-parse HEAD)"
+F1WT="$F1P/_tmp/wt-f1"; git -C "$F1P" worktree add -q -b f1w "$F1WT"
+F1LWT="$F1P/_tmp/wt-f1leak"; git -C "$F1P" worktree add -q -b matleak "$F1LWT"
+printf 'API_KEY=sk-f1materialleakabcdefghijklmnop\n' > "$F1LWT/leak.txt"; git -C "$F1LWT" add leak.txt
+git -C "$F1LWT" -c user.name=t -c user.email=t@e commit -qm leak; F1LEAK="$(git -C "$F1LWT" rev-parse HEAD)"
+F1OUT="$F1P/_tmp/factory/f1j/out-zcode"; mkdir -p "$F1OUT"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$F1P/_tmp/factory/f1j/brief.md"
+F1BARE="$RRH/rh/fac/f1proj.git"
+F1_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=f1j FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$F1WT" FAC_BRIEF="$F1P/_tmp/factory/f1j/brief.md" FAC_OUT="$F1OUT" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$F1P" FAC_PROJECT=f1proj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+F1_MATOK="$(python3 -c 'import json,sys; print(json.dumps({"branches":[{"name":"matok","ref":"refs/heads/matok","sha":sys.argv[1]}],"commits":[{"name":sys.argv[1],"sha":sys.argv[1]}]}))' "$F1OK")"
+F1_MATLEAK="$(python3 -c 'import json,sys; print(json.dumps({"branches":[{"name":"matleak","ref":"refs/heads/matleak","sha":sys.argv[1]}],"commits":[]}))' "$F1LEAK")"
+# 反：材料提交里含未列入清单的密钥 -> 退 2 拦下，报“推送必败：”，不回显原文，远程没进任何分支，原始提交对象没送出去
+F1_ENV push FAC_MATERIAL="$F1_MATLEAK" > "$T/f1a" 2>&1; f1rc=$?
+[ "$f1rc" = 2 ] && [ "$(head -n1 "$T/f1a")" = '推送必败：脱敏扫描命中敏感内容，没往外推' ] && has "$(cat "$T/f1a")" 'leak.txt:1' && ! has "$(cat "$T/f1a")" 'sk-f1materialleak' && [ -z "$(git --git-dir="$F1BARE" for-each-ref 2>/dev/null)" ] && ! git --git-dir="$F1BARE" cat-file -e "$F1LEAK^{commit}" 2>/dev/null && [ ! -e "$F1OUT/mat-map" ]; a=$?
+# 正：项目有 .factory/no-ship -> 材料分支/提交都推剔除清单的无父单提交快照，不带 private.txt 和原历史；mat-map 记原号->快照号
+F1_ENV push FAC_MATERIAL="$F1_MATOK" > "$T/f1b" 2>&1; f1b_rc=$?
+F1MATREF="refs/heads/fac/mat-${F1OK:0:12}"
+F1MSNAP="$(git --git-dir="$F1BARE" rev-parse "$F1MATREF" 2>/dev/null)"
+F1MTREE="$(git --git-dir="$F1BARE" ls-tree -r --name-only "$F1MSNAP" 2>/dev/null)"
+git --git-dir="$F1BARE" cat-file -p "$F1MSNAP" > "$T/f1mp" 2>/dev/null; ! grep -q '^parent ' "$T/f1mp"; b1=$?
+[ "$f1b_rc" = 0 ] && [ -n "$F1MSNAP" ] && [ "$F1MSNAP" != "$F1OK" ] && has "$F1MTREE" history.txt && has "$F1MTREE" keep.txt && ! has "$F1MTREE" private.txt && [ "$(git --git-dir="$F1BARE" rev-list --count "$F1MSNAP" 2>/dev/null)" = 1 ] && [ "$b1" = 0 ]; b2=$?
+! git --git-dir="$F1BARE" cat-file -e "$F1OK^{commit}" 2>/dev/null && ! git --git-dir="$F1BARE" cat-file -e "$F1H0^{commit}" 2>/dev/null && ! git --git-dir="$F1BARE" rev-list --objects --all 2>/dev/null | grep -q 'private.txt' && has "$(cat "$F1OUT/mat-map" 2>/dev/null)" "$F1OK $F1MSNAP"; b3=$?
+# start 按 mat-map 在远程克隆里建材料分支引用，指到实际推上去的快照而不是本地没有的原提交
+F1_ENV start FAC_MATERIAL="$F1_MATOK" > "$T/f1start" 2>&1; f1s_rc=$?
+for i in $(seq 1 100); do p="$(cat "$RRH/rh/fac/out/f1j/worker.pid" 2>/dev/null)"; [ -n "$p" ] && ! alive "$p" && break; sleep 0.1; done
+[ "$f1s_rc" = 0 ] && [ "$(git -C "$RRH/rh/fac/work/f1j" rev-parse refs/heads/matok 2>/dev/null)" = "$F1MSNAP" ] && [ ! -e "$RRH/rh/fac/work/f1j/private.txt" ]; b4=$?
+rm -rf "$RRH/rh/fac/work/f1j" "$RRH/rh/fac/out/f1j"
+# 快照造不出来也报“推送必败：”（此处用不存在的材料提交号触发）
+F1_MATBAD='{"branches":[],"commits":[{"name":"bad","sha":"0000000000000000000000000000000000000000"}]}'
+F1_ENV push FAC_MATERIAL="$F1_MATBAD" > "$T/f1c" 2>&1; f1c_rc=$?
+[ "$f1c_rc" = 1 ] && grep -qx '推送必败：脱敏快照造不出来，没往外推' "$T/f1c"; c1=$?
+python3 - "$H" "$T/f1c" >/dev/null 2>&1 <<'PYF1F4'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing
+log = open(sys.argv[2], encoding="utf-8", errors="replace").read()
+assert placing.stage_failure_verdict("rh", log, 1, "", "push").get("cool") is False
+PYF1F4
+c2=$?
+# FAC_RELAY_SANITIZE=off 可关：材料含密钥也照原提交推
+F1_ENV push FAC_RELAY_SANITIZE=off FAC_MATERIAL="$F1_MATLEAK" > "$T/f1d" 2>&1; f1d_rc=$?
+F1MLEAKREF="refs/heads/fac/mat-${F1LEAK:0:12}"
+[ "$f1d_rc" = 0 ] && [ "$(git --git-dir="$F1BARE" rev-parse "$F1MLEAKREF" 2>/dev/null)" = "$F1LEAK" ] && git --git-dir="$F1BARE" ls-tree -r --name-only "$F1MLEAKREF" 2>/dev/null | grep -qx leak.txt; d1=$?
+[ "$a$b1$b2$b3$b4$c1$c2$d1" = 00000000 ] && [ "$f1b_rc" = 0 ] && [ "$f1s_rc" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--F1mat a=$a rcA=$f1rc b1=$b1 b2=$b2(rcB=$f1b_rc) b3=$b3 b4=$b4(rcS=$f1s_rc) c1=$c1(rcC=$f1c_rc) c2=$c2 d1=$d1(rcD=$f1d_rc) OK=$F1OK SNAP=$F1MSNAP LEAK=$F1LEAK--"; for f in f1a f1b f1start f1c f1d; do echo "[$f]"; tail -6 "$T/$f" 2>/dev/null; done; }
+ok "F1 FAC_MATERIAL 材料分支/提交走脱敏：含密钥退 2 报“推送必败：”、不回显原文、远程不进分支；有 .factory/no-ship 推剔除清单的无父单提交快照（不送清单命中文件/原历史），start 按映射建引用；快照失败也以“推送必败：”开头且 stage_failure_verdict 不冷却；FAC_RELAY_SANITIZE=off 可关" $r

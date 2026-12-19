@@ -26,6 +26,7 @@ except ImportError:   # pragma: no cover
     efficiency = None
 
 CFG = places_mod.CFG
+stage_failure_verdict = places_mod.stage_failure_verdict   # 兼容直接跟着 placing 调冷却判定的调用方；实现只在 places.py 一处
 HERE = os.path.dirname(os.path.abspath(__file__))
 QUEUE_POLL = 30
 QUEUE_MAX = 3600

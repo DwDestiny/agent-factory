@@ -8,7 +8,7 @@ cd "$HOME/$RW" || { echo 2 > "$out/rc"; exit 2; }
 . "$HOME/$KIT/fac-path.sh"; fac_path cli   # PATH 怎么补只写在一处（fac-path.sh，kit 里那份）：工具目录按远程自己的 FAC_TOOLS_DIR
 command -v timeout >/dev/null 2>&1 || PATH="$HOME/$KIT/compat:$PATH"; export PATH   # macOS 没有 timeout：本机由 fac 起工人以前补了 scripts/compat，远程没有，kit 里带了 compat（push 凑 kit 时拷的）；启动脚本照写的 timeout 才找得到
 export FAC_PATH_SH="$HOME/$KIT/fac-path.sh"   # 启动脚本从这儿补它的 PATH，和 --probe 探的时候是同一条
-export FAC_WORKER_ROLE FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL FAC_RUN_TOKEN
+export FAC_WORKER_ROLE FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL FAC_RUN_TOKEN FAC_SESSION_FILE FAC_SESSION_FORK FAC_SESSION_SAVE FAC_SESSION_MODE FAC_SESSION_REUSE FAC_CACHE_MODE
 mkdir -p "$out/o"; rm -f "$out/o/engine-fault.txt" "$out/o/relay.log"
 mkdir -p _tmp/bin 2>/dev/null || :
 ln -sfn "../notes/$JOB-$ENG/form" "_tmp/bin/form" 2>/dev/null || :
