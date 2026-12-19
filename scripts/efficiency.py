@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-# 效率这一块（E1）：同项目软亲和的热表、缓存用量埋点、7 天效率基线报表。只用标准库，不 import 别的脚本（quota.py、placing.py 要 import 它，反过来就绕成环了）。
-# Input（命令行）：record-cache … ｜ affinity get|record … ｜ report --eff [天数] [--json] [--root <项目根>]
+# 效率这一块（E1/E2）：同项目软亲和的热表、缓存用量埋点、7 天效率基线报表、实改体量记账与统计。只用标准库，不 import 别的脚本（quota.py、placing.py 要 import 它，反过来就绕成环了）。
+# Input（命令行）：record-cache … ｜ record-size … ｜ affinity get|record … ｜ report --eff [天数] [--json] [--root <项目根>]
 # Pos: scripts/quota.py 选人、scripts/placing.py 选机读热表（硬约束走完以后，同等可用里平手优先；热的那家忙就立刻派别家，不等）；
-#      scripts/engines/engine-lib.sh 工人收尾调 record-cache；fac dispatch report --eff（scripts/dispatch.py）调 report；自检在 scripts/selfcheck/eff_cache.sh
+#      scripts/engines/engine-lib.sh 工人收尾调 record-cache；fac dispatch report --eff（scripts/dispatch.py）调 report；
+#      scripts/report.py 复盘与 scripts/metrics.py 小时指标读 metrics-size.jsonl；自检在 scripts/selfcheck/eff_cache.sh
 import argparse
 import fcntl
 import json
 import math
 import os
+import re
+import statistics
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
 
 DEFAULT_TTL = 900.0   # 软亲和的有效窗口（秒）：15 分钟，模型服务前缀缓存的热窗
 DAY_S = 86400.0
+DEFAULT_MAX_DIFF_LINES = 1200   # 实改体量：insertions + deletions 超过就算超标
+DEFAULT_MAX_DIFF_FILES = 12     # 实改体量：changed files 超过就算超标
 MODES = ("cold", "prefix_warm", "rework_resume", "fork_warm", "warm_pool")
 TAIL_BYTES = 2 << 20   # raw.ndjson 只从末尾读这么多找末条用量：整份事件可以很大，前面几条用不上
 
@@ -51,6 +57,28 @@ def _num(v, default=None):
     if n != n or n < 0:
         return default
     return n
+
+
+def _positive_int_env(name, default):
+    """正整数环境变量；没写、写坏、0 或负数都回退缺省"""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        n = int(raw)
+    except ValueError:
+        return default
+    return n if n > 0 else default
+
+
+def max_diff_lines():
+    """实改体量行数阈值：FAC_MAX_DIFF_LINES（缺省 1200，按 insertions + deletions 计）；非法/非正值回退缺省"""
+    return _positive_int_env("FAC_MAX_DIFF_LINES", DEFAULT_MAX_DIFF_LINES)
+
+
+def max_diff_files():
+    """实改体量文件数阈值：FAC_MAX_DIFF_FILES（缺省 12）；非法/非正值回退缺省"""
+    return _positive_int_env("FAC_MAX_DIFF_FILES", DEFAULT_MAX_DIFF_FILES)
 
 
 def _iso(t):
@@ -259,6 +287,144 @@ def record_cache(root, project, job, role, engine, host, outdir, mode="cold", wa
     return True
 
 
+# ── 实改体量记账（E2）──
+
+def metrics_size_path(root):
+    return os.path.join(root, "_tmp", "factory", "metrics-size.jsonl")
+
+
+def parse_shortstat(text):
+    """git diff --shortstat 输出 → (files_n, insertions, deletions)。空串、没改动、认不出都返回 (0, 0, 0)"""
+    s = text if isinstance(text, str) else ""
+    mf = re.search(r"(\d+)\s+files?\s+changed", s, re.I)
+    mi = re.search(r"(\d+)\s+insertions?\(\+\)", s, re.I)
+    md = re.search(r"(\d+)\s+deletions?\(-\)", s, re.I)
+    if not (mf or mi or md):
+        return (0, 0, 0)
+    return (int(mf.group(1)) if mf else 0, int(mi.group(1)) if mi else 0, int(md.group(1)) if md else 0)
+
+
+def _git_run(wt, args, timeout=30):
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    try:
+        return subprocess.run(["git", "-C", str(wt)] + list(args), capture_output=True, text=True, timeout=timeout, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _git_ref_exists(wt, ref):
+    p = _git_run(wt, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"])
+    return bool(p is not None and p.returncode == 0)
+
+
+def measure_wt_diff(wt, base="origin/main"):
+    """在工作树 wt 量 git diff --shortstat <base>...HEAD；base（缺省 origin/main）不存在时回退 HEAD~1..HEAD。失败返回 (0, 0, 0)"""
+    ref = base or "origin/main"
+    if _git_ref_exists(wt, ref):
+        p = _git_run(wt, ["diff", "--shortstat", "{0}...HEAD".format(ref)])
+        if p is not None and p.returncode == 0:
+            return parse_shortstat(p.stdout)
+    p = _git_run(wt, ["diff", "--shortstat", "HEAD~1..HEAD"])
+    if p is not None and p.returncode == 0:
+        return parse_shortstat(p.stdout)
+    return (0, 0, 0)
+
+
+def _int_nonneg(v):
+    n = _num(v, 0)
+    return max(0, int(n or 0))
+
+
+def record_diff_size(root, job, br, files_n, insertions, deletions, role="作者", ts=None):
+    """加锁原子追加一条实改体量到 <root>/_tmp/factory/metrics-size.jsonl；返回落盘的那条 JSON，写不上返回 None"""
+    now = _num(ts, None)
+    if now is None:
+        now = time.time()
+    files = _int_nonneg(files_n)
+    ins = _int_nonneg(insertions)
+    dels = _int_nonneg(deletions)
+    lines = ins + dels
+    max_lines = max_diff_lines()
+    max_files = max_diff_files()
+    oversized = lines > max_lines or files > max_files
+    row = {"t": _iso(now), "job": job or "", "br": br or "", "role": role or "作者",
+           "files": files, "insertions": ins, "deletions": dels, "lines": lines,
+           "oversized": oversized, "max_lines": max_lines, "max_files": max_files}
+    path = metrics_size_path(root)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with _locked(path):
+            old = ""
+            try:
+                with open(path, encoding="utf-8") as f:
+                    old = f.read()
+            except OSError:
+                old = ""
+            if old and not old.endswith("\n"):
+                old += "\n"
+            _atomic_write(path, old + json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    except (OSError, TypeError, ValueError):
+        return None
+    return row
+
+
+def _diff_size_values(d, max_lines=None, max_files=None):
+    """一条实改体量记录的 (files, insertions, deletions, lines, oversized)；缺字段的老行按阈值现算"""
+    files = _int_nonneg(d.get("files"))
+    ins = _int_nonneg(d.get("insertions"))
+    dels = _int_nonneg(d.get("deletions"))
+    lv = _num(d.get("lines"), None)
+    lines = int(lv) if lv is not None else ins + dels
+    ov = d.get("oversized")
+    if isinstance(ov, bool):
+        oversized = ov
+    else:
+        ml = _num(d.get("max_lines"), max_lines if max_lines is not None else max_diff_lines())
+        mf = _num(d.get("max_files"), max_files if max_files is not None else max_diff_files())
+        oversized = lines > int(ml or 0) or files > int(mf or 0)
+    return files, ins, dels, lines, oversized
+
+
+def _clean_median(vals):
+    if not vals:
+        return None
+    med = statistics.median(vals)
+    if float(med).is_integer():
+        return int(med)
+    return round(float(med), 1)
+
+
+def diff_size_summary(root, days=7, now=None):
+    """近 N 天实改体量汇总：条数、中位/P90 行数、超标件数与占比、最近超标清单（最多 5 条）"""
+    now = time.time() if now is None else float(now)
+    try:
+        span = float(days)
+    except (TypeError, ValueError):
+        span = 7.0
+    if span != span:
+        span = 7.0
+    since = now - span * DAY_S
+    rows, _bad = _jsonl_window(metrics_size_path(root), since, now)
+    max_lines, max_files = max_diff_lines(), max_diff_files()
+    items = []
+    for d in rows:
+        t = _epoch(d.get("t", d.get("ts")))
+        if t is None:
+            continue
+        files, _ins, _dels, lines, oversized = _diff_size_values(d, max_lines, max_files)
+        items.append((t, d, files, lines, oversized))
+    vals = [x[3] for x in items]
+    oversized_items = [x for x in items if x[4]]
+    recent = sorted(oversized_items, key=lambda x: (x[0], str(x[1].get("job") or "")), reverse=True)[:5]
+    oversized_jobs = [{"job": str(x[1].get("job") or ""), "files": x[2], "lines": x[3]} for x in recent]
+    n = len(items)
+    return {"n": n, "med_lines": _clean_median(vals), "p90_lines": _pct_rank(vals, 0.9),
+            "oversized_n": len(oversized_items),
+            "oversized_pct": round(100.0 * len(oversized_items) / n, 1) if n else None,
+            "oversized_jobs": oversized_jobs}
+
+
 # ── 7 天效率基线报表 ──
 
 def _pct_rank(vals, q):
@@ -337,7 +503,7 @@ def _ratio(a, b):
 
 
 def summarize(root, days=7.0, now=None):
-    """一个项目近 N 天的 5 项：端到端单件耗时 P50/P90、小时吞吐量、一次验收通过率、缓存命中率（cold 对 prefix_warm）、增量 CI / 验收节省时长"""
+    """一个项目近 N 天：端到端单件耗时 P50/P90、小时吞吐量、一次验收通过率、缓存命中率（cold 对 prefix_warm）、增量 CI / 验收节省时长、实改体量摘要"""
     now = time.time() if now is None else now
     since = now - float(days) * DAY_S
     fd = os.path.join(root, "_tmp", "factory")
@@ -405,7 +571,8 @@ def summarize(root, days=7.0, now=None):
             "throughput": {"passed": passed, "active_hours": len(hours), "per_hour": _ratio(passed, len(hours))},
             "first_pass": {"passed": fp_ok, "n": fp_n, "pct": round(fp_ok / fp_n * 100, 1) if fp_n else None},
             "cache": {m: cache_of(m) for m in MODES + ("all",)},
-            "incremental": incremental}
+            "incremental": incremental,
+            "diff_size": diff_size_summary(root, days, now)}
 
 
 def _fmt_min(sec):
@@ -433,6 +600,13 @@ def report_text(rep):
         lines.append("  增量 CI / 验收节省时长：暂无增量样本")
     else:
         lines.append("  增量 CI / 验收节省时长：共 {:.0f} 分（{} 趟，均 {:.1f} 分；全量兜底抓到漏检 {} 趟）".format(inc["saved_s"] / 60.0, inc["n"], inc["avg_s"] / 60.0, inc["escaped_at_full"]))
+    ds = rep.get("diff_size") or {}
+    if not ds.get("n"):
+        lines.append("  实改体量：无样本")
+    else:
+        lines.append("  实改体量：{} 件，中位 {} 行，P90 {} 行，超标 {} 件（{}）".format(
+            ds.get("n", 0), ds.get("med_lines"), ds.get("p90_lines"), ds.get("oversized_n", 0),
+            "—" if ds.get("oversized_pct") is None else "{:.1f}%".format(ds.get("oversized_pct"))))
     if rep["bad_rows"]:
         lines.append("  （坏行 {} 条已跳过）".format(rep["bad_rows"]))
     return lines
@@ -452,7 +626,7 @@ def cmd_report_eff(argv, fallback_root=""):
         if not (n > 0) or n != n:
             raise argparse.ArgumentTypeError("天数是个大于 0 的数：{} 认不出".format(s))
         return n
-    ap = argparse.ArgumentParser(prog="fac dispatch report --eff", description="效率基线：近 N 天的端到端耗时、吞吐、一次过、缓存命中、增量节省")
+    ap = argparse.ArgumentParser(prog="fac dispatch report --eff", description="效率基线：近 N 天的端到端耗时、吞吐、一次过、缓存命中、增量节省、实改体量")
     ap.add_argument("days", nargs="?", type=days, default=7.0, help="看最近几天（缺省 7）")
     ap.add_argument("--json", action="store_true", help="输出结构化 JSON")
     ap.add_argument("--root", default="", help="只看这个项目根（缺省：调度室登记过的每个项目）")
@@ -512,6 +686,49 @@ def cmd_record_cache(argv):
     return 0
 
 
+def _wt_branch(wt):
+    p = _git_run(wt, ["symbolic-ref", "-q", "--short", "HEAD"], timeout=10)
+    return p.stdout.strip() if p is not None and p.returncode == 0 else ""
+
+
+def _oversize_warning(row):
+    return ("【体量超标】job={} files={} lines={}（阈值 files<={} lines<={}）；"
+            "巨石任务会推高返工，先跑 `fac split --graph` 看拆分图，按子功能拆小再交活").format(
+                row.get("job", ""), row.get("files", 0), row.get("lines", 0),
+                row.get("max_files", max_diff_files()), row.get("max_lines", max_diff_lines()))
+
+
+def cmd_record_size(argv):
+    """record-size：量工作树实改体量并落盘 metrics-size.jsonl；超标时打印醒目告警与 fac split --graph 拆小建议"""
+    ap = argparse.ArgumentParser(prog="efficiency.py record-size", description="量取工作树实改体量并落盘 metrics-size.jsonl")
+    ap.add_argument("--root", required=True, help="项目根（写 <root>/_tmp/factory/metrics-size.jsonl）")
+    ap.add_argument("--job", required=True)
+    ap.add_argument("--wt", required=True, help="工作树（跑 git diff --shortstat <base>...HEAD）")
+    ap.add_argument("--br", default="")
+    ap.add_argument("--base", default="origin/main")
+    ap.add_argument("--role", default="作者")
+    ap.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    a = ap.parse_args(argv)
+    files, ins, dels = measure_wt_diff(a.wt, a.base)
+    br = a.br or _wt_branch(a.wt)
+    row = record_diff_size(a.root, a.job, br, files, ins, dels, role=a.role)
+    if row is None:
+        print("实改体量没记上：{} 写不了".format(metrics_size_path(a.root)), file=sys.stderr)
+        return 1
+    warn = _oversize_warning(row) if row.get("oversized") else ""
+    if a.json:
+        print(json.dumps(row, ensure_ascii=False, sort_keys=True))
+        if warn:
+            print(warn, file=sys.stderr)
+        return 0
+    print("实改体量已记账：job={} files={} insertions={} deletions={} lines={} oversized={}（阈值 files<={} lines<={}）".format(
+        row["job"], row["files"], row["insertions"], row["deletions"], row["lines"], row["oversized"],
+        row["max_files"], row["max_lines"]))
+    if warn:
+        print(warn)
+    return 0
+
+
 def cmd_affinity(argv):
     """affinity get --project <p>：打出这个项目现在热的那处（没有就打 {}）；affinity record --project <p> --engine <e> --host <h>：记一笔（关着就退 1）"""
     ap = argparse.ArgumentParser(prog="efficiency.py affinity")
@@ -530,16 +747,20 @@ def cmd_affinity(argv):
 
 
 def main(argv):
+    usage = ("用法：efficiency.py record-cache --root <项目根> … --out <输出目录> ｜ record-size --root <项目根> --job <活> --wt <工作树> [--br <分支>] [--base <ref>] [--role 作者] [--json] ｜ "
+             "affinity get|record … ｜ report --eff [天数] [--json] [--root <项目根>]")
     if not argv:
-        print("用法：efficiency.py record-cache --root <项目根> … --out <输出目录> ｜ efficiency.py affinity get|record … ｜ efficiency.py report --eff [天数] [--json] [--root <项目根>]", file=sys.stderr)
+        print(usage, file=sys.stderr)
         return 2
     if argv[0] == "record-cache":
         return cmd_record_cache(argv[1:])
+    if argv[0] == "record-size":
+        return cmd_record_size(argv[1:])
     if argv[0] == "affinity":
         return cmd_affinity(argv[1:])
     if argv[0] == "report":
         return cmd_report_eff(argv[1:])
-    print("不认识的子命令：{}。用法：efficiency.py record-cache … ｜ affinity get|record … ｜ report --eff [天数] [--json] [--root <项目根>]".format(argv[0]), file=sys.stderr)
+    print("不认识的子命令：{}。".format(argv[0]) + usage, file=sys.stderr)
     return 2
 
 

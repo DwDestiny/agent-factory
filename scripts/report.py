@@ -184,6 +184,79 @@ def _jsonl_window(path, t0, t1):
     return out
 
 
+DIFF_MAX_LINES_DEFAULT = 1200
+DIFF_MAX_FILES_DEFAULT = 12
+
+
+def _diff_positive_int_env(name, default):
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        n = int(raw)
+    except ValueError:
+        return default
+    return n if n > 0 else default
+
+
+def _diff_size_items(rows):
+    """metrics-size.jsonl 的窗口行 → (t, row, files, lines, oversized)；缺字段按当前阈值现算。"""
+    max_lines = _diff_positive_int_env("FAC_MAX_DIFF_LINES", DIFF_MAX_LINES_DEFAULT)
+    max_files = _diff_positive_int_env("FAC_MAX_DIFF_FILES", DIFF_MAX_FILES_DEFAULT)
+    items = []
+    for d in rows or []:
+        if not isinstance(d, dict):
+            continue
+        t = epoch(d.get("t", d.get("ts")))
+        if t is None:
+            continue
+        files = max(0, int(num(d.get("files"), 0) or 0))
+        ins = max(0, int(num(d.get("insertions"), 0) or 0))
+        dels = max(0, int(num(d.get("deletions"), 0) or 0))
+        lv = num(d.get("lines"), None)
+        lines = int(lv) if lv is not None else ins + dels
+        ov = d.get("oversized")
+        if isinstance(ov, bool):
+            oversized = ov
+        else:
+            ml = num(d.get("max_lines"), max_lines)
+            mf = num(d.get("max_files"), max_files)
+            oversized = lines > int(ml or 0) or files > int(mf or 0)
+        items.append((t, d, files, lines, oversized))
+    return items
+
+
+def _diff_size_summary_items(items):
+    vals = [x[3] for x in items]
+    oversized_items = [x for x in items if x[4]]
+    recent = sorted(oversized_items, key=lambda x: (x[0], str(x[1].get("job") or "")), reverse=True)[:5]
+    oversized_jobs = [{"job": str(x[1].get("job") or ""), "files": x[2], "lines": x[3]} for x in recent]
+    n = len(items)
+    med = None
+    if vals:
+        med = statistics.median(vals)
+        med = int(med) if float(med).is_integer() else round(float(med), 1)
+    return {"n": n, "med_lines": med, "p90_lines": _quantile(vals, 0.9),
+            "oversized_n": len(oversized_items),
+            "oversized_pct": round(100.0 * len(oversized_items) / n, 1) if n else None,
+            "oversized_jobs": oversized_jobs}
+
+
+def _diff_size_summary(rows):
+    return _diff_size_summary_items(_diff_size_items(rows))
+
+
+def _diff_size_text(ds):
+    ds = ds or {}
+    n = ds.get("n") or 0
+    if not n:
+        return "实改体量：无样本"
+    pct = ds.get("oversized_pct")
+    return "实改体量：{} 件，中位 {} 行，P90 {} 行，超标 {} 件（{}）".format(
+        n, ds.get("med_lines"), ds.get("p90_lines"), ds.get("oversized_n", 0),
+        "—" if pct is None else "{:.1f}%".format(pct))
+
+
 def read_pricing():
     """本机可选单价参考：<FAC_HOME>/pricing.json，按引擎写每百万 Token 的 input/cache_read/cache_write/output。
     文件不存在或格式不对就返回空表；公开仓库不写死任何模型价格。"""
@@ -788,10 +861,12 @@ def project_snapshot(root, t0, t1, now, tz="local", ver=""):
 
     cache_rows = _jsonl_window(os.path.join(fd, "metrics-cache.jsonl"), t0, t1)
     incr_rows = _jsonl_window(os.path.join(fd, "metrics-incremental.jsonl"), t0, t1)
+    size_rows = _jsonl_window(os.path.join(fd, "metrics-size.jsonl"), t0, t1)
     if ver:
         vmap = _job_ver_map(rows_all)
         cache_rows = _filter_rows_by_ver(cache_rows, ver, vmap)
         incr_rows = _filter_rows_by_ver(incr_rows, ver, vmap)
+        size_rows = _filter_rows_by_ver(size_rows, ver, vmap)
 
     versions = set()
     for r in rows_all:
@@ -817,6 +892,8 @@ def project_snapshot(root, t0, t1, now, tz="local", ver=""):
         "weeds_open": weeds_open, "grades": grades, "breaker_open": breaker_open,
         "cache_rows": cache_rows,
         "incr_rows": incr_rows,
+        "diff_size_rows": size_rows,
+        "diff_size": _diff_size_summary(size_rows),
         "versions_seen": sorted(versions, key=_version_key),
     }
 
@@ -995,9 +1072,18 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
 
     all_cache_rows = [d for p in ps for d in p["cache_rows"]]
     all_incr_rows = [d for p in ps for d in p["incr_rows"]]
+    all_size_rows = [d for p in ps for d in p["diff_size_rows"]]
     breakers_open = sorted(p["name"] for p in ps if p.get("breaker_open"))
     cache_block = _cache_summary(all_cache_rows, pricing, True)
     incr_block = _incr_summary(all_incr_rows, breakers_open)
+    size_items = _diff_size_items(all_size_rows)
+    diff_size_block = _diff_size_summary_items(size_items)
+    reminders = []
+    if diff_size_block["oversized_n"] > 0:
+        overs = [x for x in size_items if x[4]]
+        heavy = max(overs, key=lambda x: (x[3], x[2], x[0]))
+        reminders.append("实改体量超标 {} 件，最重件 {}（{} 文件 / {} 行）；巨石任务推高返工，先用 fac split --graph 拆小".format(
+            diff_size_block["oversized_n"], str(heavy[1].get("job") or ""), heavy[2], heavy[3]))
 
     all_judge = [j for p in ps for j in p["judge_rows"]]
     engine_rows = []
@@ -1092,6 +1178,7 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
             "top_rework_count": p["top_rework_count"],
             "top_rework": ({"branch": p["top_rework_branch"], "count": p["top_rework_count"]}
                            if p["top_rework_branch"] else None),
+            "diff_size": p.get("diff_size") or _diff_size_summary([]),
         })
 
     # 质量闭环：Top 5 返工分支、按闸名统计拦闸/真绕闸、待拔根、三档打分
@@ -1127,6 +1214,7 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
         "engines": engine_rows, "projects": project_rows,
         "cache_rows": all_cache_rows, "incr_rows": all_incr_rows,
         "efficiency": {"cache": cache_block, "incremental": incr_block},
+        "diff_size": diff_size_block, "reminders": reminders,
         "quality_loop": quality_loop, "versions": versions,
         "first_entries": first_entries,
     }
@@ -1412,6 +1500,8 @@ def snapshot(roots, now=None, days=7.0, project=None, period=None, ver=None, tz=
         "delta": delta,
         "series": series,
         "efficiency": core["efficiency"],
+        "diff_size": core["diff_size"],
+        "reminders": core.get("reminders") or [],
         "quality_loop": core["quality_loop"],
         "versions": core["versions"],
         "compare": compare_block,
@@ -1521,6 +1611,9 @@ def render_text(rep):
             "—" if ov.get("review_ratio") is None else "{:.2f}".format(ov.get("review_ratio"))))
     else:
         lines.append("这一段还没有收工记录。")
+    lines.append(_diff_size_text(rep.get("diff_size")))
+    for r in rep.get("reminders") or []:
+        lines.append("提醒：{}".format(clean(str(r))))
     cmp_blk = rep.get("compare")
     if isinstance(cmp_blk, dict):
         lines.append("{}".format(_section("对比")))
@@ -1614,6 +1707,9 @@ def render_markdown(snap):
         "{}%（{}/{}）".format(fp.get("pct"), fp.get("passed"), fp.get("n"))))
     if isinstance(snap.get("compare"), dict):
         out.append("- 对比结论：{}".format(clean(str(snap["compare"].get("verdict") or "—"))))
+    out.append("- " + _diff_size_text(snap.get("diff_size")))
+    for r in snap.get("reminders") or []:
+        out.append("- 复盘提醒：{}".format(clean(str(r))))
     out.append("")
     out.append("| 指标 | 数值 |")
     out.append("|---|---|")

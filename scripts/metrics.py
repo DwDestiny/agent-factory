@@ -222,9 +222,37 @@ def handoff_gaps(rows, t0, t1):
     return gaps
 
 
+def _positive_env_int(name, default):
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        n = int(raw)
+    except ValueError:
+        return default
+    return n if n > 0 else default
+
+
+def _size_row_oversized(d, max_lines, max_files):
+    """metrics-size.jsonl 一行是否超标：优先认落盘时的 oversized，缺字段按阈值现算（兼容老行）。"""
+    ov = d.get("oversized")
+    if isinstance(ov, bool):
+        return ov
+    lv = num(d.get("lines"), None)
+    if lv is None:
+        lv = (num(d.get("insertions"), 0) or 0) + (num(d.get("deletions"), 0) or 0)
+    files = num(d.get("files"), 0) or 0
+    ml = num(d.get("max_lines"), max_lines) or max_lines
+    mf = num(d.get("max_files"), max_files) or max_files
+    return lv > ml or files > mf
+
+
 def aggregate(roots, t0, t1):
-    """t0～t1 这一段账上发生了什么。"""
+    """t0～t1 这一段账上发生了什么（含窗口内实改体量 oversized 计数）。"""
     done_w, author_s, judge_s, gaps, landed, bypass, bypass_true, hold_resolved, inconclusive = [], 0.0, 0.0, [], 0, 0, 0, 0, 0
+    oversized = 0
+    size_max_lines = _positive_env_int("FAC_MAX_DIFF_LINES", 1200)
+    size_max_files = _positive_env_int("FAC_MAX_DIFF_FILES", 12)
     first = {}
     acc_rows = []
     for r in roots:
@@ -240,6 +268,12 @@ def aggregate(roots, t0, t1):
             elif d.get("role") in JUDGE_ROLES:
                 judge_s += w
         gaps += handoff_gaps(rows, t0, t1)
+        for d in jsonl(os.path.join(fd_dir(r), "metrics-size.jsonl")):
+            t = epoch(d.get("t", d.get("ts")))
+            if t is None or not (t0 < t <= t1):
+                continue
+            if _size_row_oversized(d, size_max_lines, size_max_files):
+                oversized += 1
         for name in ("landed.tsv", "bypass.tsv"):
             for x in tsv(os.path.join(fd_dir(r), name)):
                 t = epoch(x[0]) if x and x[0] else None
@@ -276,7 +310,8 @@ def aggregate(roots, t0, t1):
             "bypass_true": bypass_true, "hold_resolved": hold_resolved,
             "handoff": {"n": len(gaps), "med_s": quantile(gaps, 0.5), "p80_s": quantile(gaps, 0.8), "max_s": max(gaps) if gaps else None},
             "first_pass": fp_row,
-            "inconclusive": inconclusive}
+            "inconclusive": inconclusive,
+            "oversized": oversized}
 
 
 def append_row(row):
