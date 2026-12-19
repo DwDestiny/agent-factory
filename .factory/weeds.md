@@ -152,6 +152,8 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·效率：先只跑直接涉及节/临时抽段，最终提交后只起一次全新检出整份自检并一次等完；基线不跑全量 | places2c（zcode）2026-12-13：139 次工具（Bash88/Edit22/Read14/Write5）、106 次模型请求、19.5M prompt tokens（cache 19.1M），elapsed 2753s；跑了 3 次整份 selfcheck（baseline 2m51、fresh 首跑 3m20 失败、final 3m13）并在 /tmp 反复改 harness h3/h4 与 4 次 sleep 轮询 | 无 | 待拔根 |
+| 过程差评·要求：任务书与 forms 硬闸明确中/阻断 finding 不得 VERIFIED/PASS；验收发现核心新功能从用户入口不可用即判 NOT_VERIFIED/FAIL 并返工 | b012-7-lead-watchdog-d8-走查（pi）2026-12-19：A1/A2/A3 全 PASS 且手工走 heartbeat/watchdog/places init 等并落 23 份证据，但 result.json 记 2 条[中]功能缺陷（F1 hook.py:940 heartbeat 写自身一次性 PID、F2 places.py:315-330 driver 插件 init 忽略 INIT_SH/APPLY_SH 且 --apply applied=false 退 0）仍交 VERIFIED 与 form PASS，违反“不该放行却放行=NOT_VERIFIED”（当时 forms.py 未硬拦，60ad7c5 03:32Z 才补禁中/阻断 PASS） | 无 | 待拔根 |
 | 过程差评·要求：派前用同 provider/model 做最小 probe 查免费额度；额度尽一次熔断判 ENV 或立即改派别家；空输出不记有效交付 | cli-health（opencode）2026-12-17：out-opencode/stdout.txt 与 raw.ndjson 均 0 字节、usage.json total=0、rc=75，stderr 06:42:11“Free usage limit reached”，无提交（fac-wip-log 仍 fbe2da0）；任务书要求的 cli_ui.py、fac health 四区块、dispatch status/agents、cliui.sh 与 A1–A3 全未做 | 无 | 待拔根 |
 | 过程差评·要求：派前核对任务书引擎硬约束与可用额度；同会话限流 2 次即熔断改派别家；驱动在限流退出时把原因与进度固化进 stdout | b5sweep（devin）2026-12-16：只在旧轮 step31 用 python heredoc 改 scripts/portability.py（驱动替存 6ce11cf +30/-9）；巡园本机/材料/收尾核心、CHANGELOG、负向自检与最终报告全未交，stdout.txt 0 字节；另任务书头部写 引擎：zcode 却派给 devin | 无 | 待拔根 |
 | 过程差评·效率：派前 probe 额度并把 429 按引擎×模型记冷却换家；减少大范围重复 grep/sed，先产出最小改动；任务书给最小阅读清单 | b5sweep（devin）2026-12-16：两轮均限流：old/1216-010140/trajectory.json 32 步/4,227,223 prompt tokens（ratelimit zigzag-lettuce 6 次），本轮 27 步/1,433,671 tokens（cached 1,299,776，amazing-activity 6 次），合计约 59 步/5.66M、仅 1 次编辑/0 提交，大量重复 grep/sed 探索 | 无 | 待拔根 |
@@ -306,3 +308,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **老类跟进**：
    - **新32 跨分支配线复发**：PT3 在 PT1/PT2 未合入前验薄路由致首轮报废，已改为先合批 `pt1` + `pt2` + `fix102` 进 `beta`，再变基 `pt3` 做一次性端到端返工；
    - **新21 功能地图同步**：待 `beta.8` 全件合入后一并刷新 `.agents/skills/verify-factory/features/` 覆盖 `beta.7` + `beta.8` 全部新能力并更新 `split-factory/SKILL.md`。
+
+
+## 第十二次巡园 2026-12-19（garden-sweep-1219-1522，pi2）
+
+窗口 `10:02..15:22`（beta 合入 PR #110 四合一 `dc329ee/6dd5fd8/02a4329/bd08916` 与 `aca9f9a`，加在途收口 `pt3`/`pt4`）；读完 23 份非空 stdout，`prod-evidence.txt` 仍 0 字节，过程打分 3 件（9 行）。
+
+1. **新提 新43/新44**：
+   - **新43 负向/回归用例假绿（改回旧实现仍过或子串断言偏松）**：如 `dloop.sh` F1 夹具靠宿主 PATH 偶然拦住、`check.sh` 子串匹配 `leak.py:1` 会误命中 `leak.py:10`；后续新增回归须补“旧实现必红”核对与边界精确断言。
+   - **新44 失败轮 CI 结果被重跑覆盖无留档**：`b012-8-pt3-wiring-fixes-ci` 旧 SHA 失败轮写入 `out-ci` 且缺 `ci.log`，随后新 SHA 重跑 PASS 直接覆盖同目录；纳入 `beta.9` 在重跑前归档 `out-ci/old/` 并按 `sha==HEAD` 验收结果。
+2. **老类与发版同步**：
+   - **新3/新18**：3 处高频抖动（`engines.sh`、`pstep.sh`、`pump.sh`）与巡检自激去重已在 `pt4` 根治；`scripts/places/README.md` 阈值（90/60 秒、0.3 折扣、`active_jobs`/亲和让步）随 `beta.8` 发版同步与 `eff-cache.md` 对齐；
+   - **新21 功能地图同步**：随 `beta.8` 发版统一补齐 `beta.7` + `beta.8` 新增入口地图行（`patrol`/`issue_report`/`stop`/`ui gate`/`hook` 心跳与看门狗）并压缩更新 `split-factory/SKILL.md`。
