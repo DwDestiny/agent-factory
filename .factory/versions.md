@@ -145,8 +145,8 @@
 
 | 件 | 做什么 | 主要地盘 | 目标版 | 出口校验门槛 |
 |---|---|---|---|---|
-| PT1 单实例跨项目巡检与安全自愈 | 机器级锁保护单实例；全局共享层（场所/磁盘/配额/跨项目饥饿与倾斜只扫 1 次）+ 项目隔离层（阻塞/连合未巡园/主控失联只叫对应项目）；幂等白名单自愈与主人合并摘要告警 | `scripts/patrol.py`、自检节 `patrol.sh` | `0.12.0-beta.8` | 无冗余进程；假阻塞/僵尸租约/主控失联检出与自愈准确；跨项目不串叫；冷却不刷屏 |
-| PT2 工厂 Bug 判定、强制脱敏与自动提 Issue | 白名单区分工厂内部故障与项目业务失败；字段清洗 + `sanitize.py` 二次复扫 fail-closed；全机共享 12 位指纹去重与 24h 上限 3 条；三档授权（`ask` 默认/`auto`/`off`）× `gh`/预填 URL 双通道 | `scripts/issue_report.py`、自检节 `issue_report.sh` | `0.12.0-beta.8` | 业务错判 `not_factory_bug`；含敏感信息必熔断草稿；跨项目同指纹只报 1 次；双通道全过 |
+| PT1 单实例跨项目巡检与安全自愈 | 机器级锁保护单实例；全局共享层（场所/磁盘/配额/跨项目饥饿与倾斜只扫 1 次）+ 项目隔离层（阻塞/连合未巡园/主控失联只叫对应项目）；幂等白名单自愈与主人合并摘要告警 | `scripts/patrol.py`、`scripts/selfcheck/dloop.sh` | `0.12.0-beta.8` | 无冗余进程；假阻塞/僵尸租约/主控失联检出与自愈准确；跨项目不串叫；冷却不刷屏 |
+| PT2 工厂 Bug 判定、强制脱敏与自动提 Issue | 白名单区分工厂内部故障与项目业务失败；字段清洗 + `sanitize.py` 二次复扫 fail-closed；全机共享 12 位指纹去重与 24h 上限 3 条；三档授权（`ask` 默认/`auto`/`off`）× `gh`/预填 URL 双通道 | `scripts/issue_report.py`、`scripts/selfcheck/start.sh` | `0.12.0-beta.8` | 业务错判 `not_factory_bug`；含敏感信息必熔断草稿；跨项目同指纹只报 1 次；双通道全过 |
 | PT3 调度/向导/看板接线与小缺陷根治 | `dispatch.py` 同进程定时跑巡检；`start.py` 首次三选一授权；`patrol`/`issue-report` 路由与首行告警；看板顶栏告警；修 `gate_sig`、`prune_ready`、旧 SHA 残留 CI、`portability.py` Bash 3.2 heredoc 拦截、Issue `#103`、`fac said --reviewed`、审查/验收轻量资源档与脱敏拦截 0 重试直醒 | `scripts/dispatch.py`、`scripts/pump.py`、`scripts/start.py`、`scripts/fac`、`scripts/board.py`、`scripts/board_ui.py`、`scripts/portability.py` | `0.12.0-beta.8` | 巡检异常不拖垮派工；7 项改造正反回归全绿；看板双宽零溢出 |
 | PT4 巡检自激去重与三处自检抖动根治 | 修 `patrol.py` 过滤自产 `巡检阻塞` 与 `队列空了` 防空闲项目雪球自激、`dispatch.py` 摘要显示中文标题；根治 `engines.sh:118` 竞态、`pstep.sh:423` 等待窗、`pump.sh:473` 35c 排序竞态 | `scripts/patrol.py`、`scripts/dispatch.py`、`scripts/selfcheck/{dloop,engines,pstep,pump}.sh` | `0.12.0-beta.8` | 连续多轮巡检 0 自激新增；3 处高频抖动自检稳固全绿 |
 
@@ -154,9 +154,10 @@
 
 | 件 | 做什么 | 主要地盘 | 目标版 | 出口校验门槛 |
 |---|---|---|---|---|
-| E1 拆活与最大并行入队硬闸 | `fac add` 强拦作者新功能缺 `地盘`/`预估`（含行数）、预估超 600 行或文件过多拦下并提示按 `fac split --graph` 拆小（特例须写理由记账）；入队自动跑地盘冲突检测提示假冲突拆断或补 `依赖` | `scripts/pump.py`、`scripts/flow.py`、`scripts/selfcheck/queue.sh` | `0.12.0-beta.9` | 缺项/超大/地盘撞车均在入队即拦退 2，返工/急修不误拦 |
-| E2 交活体量硬记账与作者自验前置 | 作者交活自动量 `git diff --shortstat`，超 1,200 行或 12 文件记账并在巡检/园丁/下次派活高亮提醒；强化 UI 作者交活前双宽 `measure` 0 卡点自验拦截，压低返工轮次 | `scripts/metrics.py`、`scripts/efficiency.py`、`scripts/selfcheck/eff_cache.sh` | `0.12.0-beta.9` | 实改超标 100% 落账可读；UI 活缺自验提示或未跑双宽即阻断 |
-| E3 合批 CI 失败智能重跑分片再二分 | `fac land --batch` 遇到 ≤2 个分片失败时先自动 `gh run rerun <id> --failed` 重跑 1 次，仍红才进二分排查，消除单分片抖动导致的 30～40 分钟盲目二分 | `scripts/fac`、`scripts/selfcheck/ci.sh` | `0.12.0-beta.9` | 单分片抖动 1 次重跑过直接合；真红重跑仍红照常精准二分 |
+| E1 拆活与最大并行入队硬闸 | `fac add` 强拦作者新功能缺 `地盘`/`预估`（含行数）、预估超 600 行或地盘超 10 项拦下并提示按 `fac split --graph` 拆小（特例写 `绕过：任务过大` 记账）；入队自动跑地盘冲突检测打印【并行冲突预警】提示假冲突拆断或补 `依赖` | `scripts/pump.py`、`scripts/flow.py`、`scripts/places.py`、`scripts/selfcheck/flow.sh` | `0.12.0-beta.9` | 缺项/超大入队即拦退 2，返工/急修不误拦；地盘撞车打印【并行冲突预警】 |
+| E2 交活体量硬记账与复盘透出 | `scripts/efficiency.py` 落地 `record-size` 与 `metrics-size.jsonl`（超 1,200 行或 12 文件标 `oversized` 与告警），接入 `fac report`、`fac dispatch report --eff` 与 `metrics.py` 复盘统计 | `scripts/efficiency.py`、`scripts/report.py`、`scripts/metrics.py`、`scripts/selfcheck/eff_cache.sh` | `0.12.0-beta.9` | 实改超标 100% 落账可读，复盘与效率报表准确透出 |
+| E3 合批 CI 失败智能重跑分片再二分 | `fac land --batch` 遇到多作业矩阵（≥3）且 ≤2 个分片失败时先自动 `gh run rerun <id> --failed` 重跑 1 次，仍红才进二分排查，消除单分片抖动导致的 30～40 分钟盲目二分 | `scripts/fac`、`scripts/selfcheck/ci.sh` | `0.12.0-beta.9` | 单分片抖动 1 次重跑过直接合；真红重跑仍红照常精准二分 |
+| E4 体量交活自动接线与低项收口 | `pump.py` 作者交活自动调 `record_diff_size` 记账并超标叫醒提示；收口第 13 次巡园实锤低项（`record-size` 非 git 失败关闭、`FAC_BATCH_FLAKE_*` 进 `places.py`、`flow.SELF_JOBS` 去重、补边界回归、`prod-evidence.txt` 非空说明与 `write_rework` 继承 `地盘`） | `scripts/pump.py`、`scripts/efficiency.py`、`scripts/places.py`、`scripts/flow.py`、`scripts/selfcheck/{eff_cache,ci,flow}.sh` | `0.12.0-beta.9` | 交活自动落账且失败关闭；所有新增键与边界用例全绿 |
 
 ### 0.12 开源增长、仓库转化与极简机械线稿官网分批工程（用户 2026-12-18/19 定，方案 `.factory/plan/visibility-0.12.md`，按 12-19 重排顺延至 `beta.10`）
 
