@@ -77,6 +77,7 @@ stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :
 killgrp() { local i; [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || return 0; for i in $(seq 100); do kill -0 -- -"$1" 2>/dev/null || return 0; sleep 0.1; done; }   # 等整组真退了才往下走：它的 git 还占着 index.lock，下一条一提交就撞上（苹果 CI 上撞到过）   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
 waitfor() { local i; for i in $(seq 1 $(( ${2:-240} * 5 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 第二个参数：最多等几个半秒（里面改成每 0.1 秒看一次，总时长不变、平均少等 0.2 秒）
 pump_settled() { python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("settled",0))' 2>/dev/null || echo 0; }
+pump_pid() { python3 -c 'import json,sys; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get(sys.argv[1],{}).get("pid",""))' "$1" 2>/dev/null; }
 wait_pump_settled() { local base="${1:-$(pump_settled)}"; waitfor '[ "$(pump_settled)" -gt '"$base"' ]'; }
 setup_cap_host() {
   printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\ndevin * 自动\n' > "$CF/migrate"
@@ -112,7 +113,9 @@ qjob pa 作者 zcode 0.5 ""; qjob pb 作者 zcode 0.5 "依赖：pz"; qjob pc 作
 start_pump
 waitfor 'grep -q "派：pa" "$T/pump.out" 2>/dev/null'; a=$?
 wait_pump_settled 0; w=$?
+papid=$(pump_pid pa)
 stop_pump
+killgrp "$papid"   # 等 pa 的后台进程真退干净再进下一条用例，别让它接着写产物/占账搅乱 21
 [ $a = 0 ] && [ $w = 0 ] && [ ! -f .factory/queue/pa/brief.md ] && [ -f .factory/queue/pb/brief.md ] && [ -f .factory/queue/pc/brief.md ] && [ -f .factory/queue/pz/brief.md ]; ok "泵矩阵·新入队：有空位派、没空位留队、依赖没满足留队" $?
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
@@ -134,7 +137,8 @@ tail -1 "$T/pump.out" | grep -q '^叫醒：已双 YES，等合并'; d=$?
 printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n改过的内容\n' > .factory/queue/pd/brief.md
 start_pump
 waitfor 'grep -q "^派：pd（zcode" "$T/pump.out" 2>/dev/null'; e=$?
-fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("pd",{}).get("pid",""))' 2>/dev/null)
+waitfor '[ -n "$(pump_pid pd)" ]' 20
+fpid=$(pump_pid pd)
 stop_pump; killgrp "$fpid"
 [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ]; ok "泵·双 YES 后同名同文不重启，内容变了照派新一轮" $?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pd _tmp/factory/pd-验收 _tmp/factory/pd-审查 _tmp/wt-pd
@@ -294,6 +298,28 @@ rm -f .factory/pumpgate.tmp
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·主检出配置不一致退 2：不换场所重派，叫醒原因就是闸门原话" $?
 rm -rf .factory/queue .factory/pump
 
+# 33b2. .factory 未提交导致任务挂起；随后 git commit 对齐（不改文件内容、不改任务书），下一轮自动解挂派发
+#       （负向核对：gate_sig 不拼 HEAD/status 摘要，提交后任务书与文件字节都没变，palign 仍 suspended、不派，b/d/e 红）
+rm -rf .factory/queue .factory/pump "$CF/leases"
+echo x > .factory/align.tmp
+qjob palign 作者 zcode 0.5 ""
+bash "$F" pump --step --max 1 > "$T/step.out" 2>&1
+waitfor '[ -s .factory/pump/palign.fac-rc ]' 60; a=$?
+bash "$F" pump --step --max 1 > "$T/step.out" 2>&1
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "palign" in (d.get("suspended") or {}) else 1)'; b=$?
+[ -f .factory/queue/palign/brief.md ] && [ ! -f .factory/queue/palign-审查/brief.md ] && [ ! -f .factory/queue/palign-验收/brief.md ]; c=$?
+git add .factory/align.tmp && git commit -qm "对齐 .factory" -- .factory/align.tmp && git push -q origin HEAD:main && git fetch -q origin
+git show --name-only --format= HEAD | grep -qx .factory/align.tmp; fc=$?
+bash "$F" pump --step --max 1 > "$T/step.out" 2>&1
+grep -q '挂起解除：palign' "$T/step.out" && grep -q '^派：palign' "$T/step.out"; d=$?
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "palign" not in (d.get("suspended") or {}) else 1)'; e=$?
+fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("palign",{}).get("pid",""))' 2>/dev/null)
+killgrp "$fpid"
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $fc = 0 ] && [ $d = 0 ] && [ $e = 0 ] || { echo "--33b2 a=$a b=$b c=$c fc=$fc d=$d e=$e--"; cat "$T/step.out"; }
+ok "泵·.factory 未提交挂起，git commit 对齐（文件内容/任务书都没变）后下一轮自动解挂派发" $(( a | b | c | fc | d | e ))
+git worktree remove --force _tmp/wt-palign 2>/dev/null || :; git branch -qD factory/palign 2>/dev/null || :
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-palign _tmp/factory/palign
+
 # 33c. 队列任务书头部“绕过：项目配置 <理由>”：主检出停在别的分支时，带理由的那件能派、bypass.tsv 多一条，工人那份 brief.run.md 不带这一行；
 #      同一项目不带的那件照样拦：叫醒第一句是停住的原因、直接给出该加的那一行、日志路径在后面；别的项目不受影响；泵自己环境里带来的 FAC_FACTORY_MISMATCH 不算；
 #      改了任务书重新入队、没带这行的不沿用上一版的放行，带着的照放行
@@ -447,14 +473,21 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap
 # 35c. 容量只够 2 件入队 3 件：泵同一时刻最多起 2 个 fac run；第 3 件等第 1 件做完才起；长跑 150 秒不算环境失败
 setup_cap_host
 qjob cap1-short 调研 zcode 2 "优先：9"; qjob cap2-long 调研 zcode 2 "优先：8"; qjob cap3-short 调研 zcode 2 "优先：7"
-: > "$T/capcount"; caproot="$PWD"; t0cap=$(date +%s)
+cap_procs() { ps -eo pgid,args= 2>/dev/null | awk -v root="$caproot/_tmp/wt-cap" 'index($0,"/scripts" "/fac run") && index($0,root) { if (!($1 in seen)) { seen[$1]=1; cnt++ } } END { print cnt+0 }'; }
+caproot="$PWD"; waitfor '[ "$(cap_procs)" = 0 ]' 30   # 上一条用例的 fac run 真退干净再量峰值，别把残留进程算进并发
+: > "$T/capcount"; t0cap=$(date +%s)
 start_cap_pump 4
 ( while kill -0 "$PUMPPID" 2>/dev/null; do
-    cnt=$(ps -eo pgid,args= 2>/dev/null | awk -v root="$caproot/_tmp/wt-cap" 'index($0,"/scripts" "/fac run") && index($0,root) { if (!($1 in seen)) { seen[$1]=1; cnt++ } } END { print cnt+0 }')
+    cnt=$(cap_procs)
     echo "$cnt" >> "$T/capcount"
     sleep 0.2
   done ) & MONCAP=$!
-a=1; for i in $(seq 1 600); do kill -0 "$PUMPPID" 2>/dev/null || { a=0; break; }; sleep 0.5; done
+a=1
+for i in $(seq 1 600); do
+  grep -q '^叫醒：队列空了' "$T/pump.out" 2>/dev/null && { wait "$PUMPPID" 2>/dev/null || :; a=0; break; }   # 先看到收尾叫醒再 wait，进程成僵尸也不空等到超时
+  kill -0 "$PUMPPID" 2>/dev/null || { wait "$PUMPPID" 2>/dev/null || :; a=0; break; }
+  sleep 0.5
+done
 stop_pump
 for fp in $(python3 -c 'import json; print(" ".join(str(x.get("pid","")) for x in json.load(open(".factory/pump/state.json")).get("inflight",{}).values()))' 2>/dev/null); do killgrp "$fp"; done
 wait "$MONCAP" 2>/dev/null || :; t1cap=$(date +%s)
