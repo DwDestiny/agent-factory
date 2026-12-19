@@ -1534,7 +1534,7 @@ has "$wake_acc" OK; ok "叫醒账·A1-A6：118 条只留真要处理的；过期
 #         虚构状态 STUCK 和虚构事件键 ci_status/checks 不再生效（F4）。
 #         （负向核对：去掉 wakes.py 的 CI guard，第一条 unread 变空、红；guard 不分事件是否提 CI，对照那条 unread 变 1、红；
 #          STUCK 若还当失败态，STUCK 那条变 1、红；ci_status/checks 元数据若还认，元数据那条变 1、红）
-wake_ci="$(python3 - "$H" "$T" <<'PY'
+python3 - "$H" "$T" > "$T/wake_ci.out" 2>&1 <<'PY'
 import json, os, shutil, sys, time
 H, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(H, "scripts"))
@@ -1611,7 +1611,7 @@ assert nvalid(rctl) == 0, nvalid(rctl)
 assert "ci_status" not in wakes.snapshot(rctl, "ciwctl"), wakes.snapshot(rctl, "ciwctl")
 print("OK")
 PY
-)"
+wake_ci="$(cat "$T/wake_ci.out")"
 has "$wake_ci" OK; ok "叫醒账·新33 CI：验收 VERIFIED 双 YES 后 CI FAIL/ENV/BLOCKED 的“要返工”不误过期、CI PASS 或合入 landed.tsv 后才过期；虚构 STUCK 与事件键 ci_status/checks 不再生效，非 CI 叫醒照旧过期 $wake_ci" $?
 
 # 新35：任务书 ## 判据 里引用的自检节名必须是真实分片表里的节；作者活与返工活都拦，误写 --only ui（带引号/反引号/
