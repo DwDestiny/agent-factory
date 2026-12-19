@@ -2,6 +2,21 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.0-beta.7 · 2026-12-19
+
+- **专业设计团队双轨 UI 引擎与端到端试点（`DU1`～`DU3`，PR #96、#100、#101）**：
+  - `DU1`：新增 `assets/design-team/`（信息架构与交互、视觉与设计系统、极端用户挑刺、双轨协作 4 张角色卡）与 `.factory/design/` 设计冻结契约（`tokens.json`、`tokens.css`、`states.md`、`golden/` 高保真样板），在 `SKILL.md`、`references/plan/design.md`、`references/acceptance.md` 与 `assets/ui/polish.md` 捋顺“主幕僚最强模型带专业设计团队定冻结契约并终审、工厂工人并行实现纯技术与后端”的双轨主线；
+  - `DU2` / `DU3`：新增 `scripts/ui/gate.py`（`fac ui gate freeze|tokens|verify`）硬拦截缺设计冻结、diff 硬编码野色值与缺双宽视觉证据，并接进 `fac land` / `fac accept`（支持 `FAC_UI=no`、`FAC_UI_DESIGN=off`、`FAC_UI_TOKENS_ALLOW` 豁免）；`fac ui pair score` 新增 `--out-json` 机读盲比回执；在五层看板上跑通首个双轨试点（冻结设计包 + 10 项 UI Critic 问题 `UC-01`～`UC-10` 清零 + 8:0 盲比胜出），同步修复无 Chrome 环境下 `board.sh` 节点模拟对 `#compare-panel` 的就地更新兼容。
+- **工人会话复用熔断与增量 CI 收口（`E4`、`E5`、`新38`，PR #100）**：
+  - 新增 `scripts/session_reuse.py` 并在 `scripts/engines/{pi,claude,engine-lib.sh}`、`scripts/pump.py` 与 `scripts/drivers/remote-runner.sh` 全链路透传会话复用策略：支持同件返工 `--resume`（`pi` 互斥 `--fork`/`--session`，`claude` 冷启随机 UUID、分叉只写新 UUID `--resume <base> --fork-session --session-id <new>`）、项目洁净基座 `--fork` 与 2 次连错自动熔断回退冷启（`FAC_SESSION_REUSE=off` 一键关闭）；跨小活温工位 `E5` 默认关闭（`FAC_WARM_SLOT=off`）；
+  - 修复 `metrics-incremental.jsonl` 中 `est_saved_s` 省时统计（`fac dispatch report --eff` 实时产出有效省时）；本机增量 CI 补 1800s 超时保护与 `FAC_INCR_CI_MAX=2` 并发上限；`该合一批` 叫醒按就绪集合去重。
+- **远程安全脱敏快照、停活、主控看门狗与新机初始化（`#43`、`#70`、`#76`、`#78`、`#79`、`#82`、`D8`，PR #100、#101）**：
+  - 新增 `scripts/sanitize.py` 与 `.factory/no-ship` 脱敏快照机制：远程推送与 GitHub 中转默认剔除不出门文件并扫描密钥，拉回按差异合回、遇 `"推送必败："` 不冷却换处；二次根治表达式/测试夹具误报并支持 `.factory/sanitize-allow` 与 `# fac-sanitize-ok` 精准豁免，同时补齐 `#!/usr/bin/env sh|bash|zsh` 全形态脚本检测；远程派工自动同步 `_ref/` 只读材料（防软链逃逸）并在真实历史分叉时自动重置远程旧副本（保护严格快进提交），补 Docker `root` 临时残留清理容错；
+  - 新增 `fac stop <活名>`（`scripts/stop_job.py`）支持安全停掉本机/远程整棵进程树、拉回 WIP、写 `stopped_by_user` 标记且不记入环境失败；
+  - 新增 `fac hook heartbeat` / `fac hook watchdog`（`scripts/hook.py`，支持 `--notify-cmd`、`--json`、默认不绑短命子 shell PID 防误判）与 `fac places init <名> [--apply] [--json]`（`scripts/places.py` 新机环境一键体检初始化）。
+- **门禁精度、CI 防抖与仓内验收地图刷新（`新13`、`新21`、`新31`、`新33`、`新35`、`新37`，PR #96、#97、#98、#100）**：
+  - 批合并 CI 等超时（`brc=3`）不再误触发二分拆批；`pump.py` 加固 CI 失败留证、早停取消与精准清分支并修复 `envfail` 护栏；`wakes.py` 修复 CI 失败误判过期；`gates`/`brief-check` 严核空判据与节名；`fac accept` 兼容独立整行轮次令牌；`text.sh` 补齐 `fac ui <子命令>` 二级入口校验与路径去误报；刷新 `.agents/skills/verify-factory/features/` 与 `split-factory/SKILL.md` 全量覆盖 `beta.5`～`beta.6` 新能力。
+
 ## 0.12.0-beta.6 · 2026-12-18
 
 - **复盘分析与版本对比引擎（`A1`，PR #92）**：修复 `scripts/metrics.py` 与 `scripts/report.py` 将 `bypass.tsv` 中 `^条件` 兑现行混入绕闸的历史口径（拆分为 `bypass_true` 真绕闸与 `hold_resolved` 条件兑现）；升级至 `schema: 2`，整合缓存命中（`metrics-cache.jsonl`）、增量 CI/验收省时与熔断（`metrics-incremental.jsonl`）、动态健康分与有效并发、过程打分与园丁待拔根闭环以及可选本机 `<FAC_HOME>/pricing.json` 费用参考；`fac report` 新增 `--period`、`--ver`、`--compare prev|vA..vB`、`--md`、`--tz`，与看板保持 100% 同源数据契约。

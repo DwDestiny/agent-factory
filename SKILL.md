@@ -5,7 +5,7 @@ description: 通用软件工厂：定义业务、梳理业务、方案设计（�
 
 # 工厂模式
 
-> 0.12.0-beta.6 · 2026-12-18 · 通用方法，不含项目内容
+> 0.12.0-beta.7 · 2026-12-19 · 通用方法，不含项目内容
 
 **先让一件活可信，再让很多件活并行**：有人真用过、留证据，不靠作者自述。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
 
@@ -37,9 +37,9 @@ description: 通用软件工厂：定义业务、梳理业务、方案设计（�
 ```
 fac agents [use <工人…>]
 fac issue <草稿> [--send]
-fac health [--holds [分支]|--full|--json|--drop <活名> <工人>]  一屏状态
-fac hook stop|status|install  叫醒监听与钩子
-fac init | resources | cap
+fac health [--holds|--full|--json|--drop <活名> <工人>]
+fac hook stop|status|install|heartbeat|watchdog
+fac init | resources | places | cap
 fac start [--json] [--小活] [--user <原话>]
 fac wt <名字>
 fac plan <活名> <引擎> <角色>
@@ -53,6 +53,7 @@ fac ui <子命令>…  双轨见 assets/design-team/dual-track.md
 fac dispatch
 fac board [--out 文件] [--serve [端口] [--key-file 文件]]
 fac watch [没动静分钟] [最多分钟]
+fac stop <活名>
 fac stage [skip <步骤> <理由>]
 fac commands [--rm]
 fac goal
