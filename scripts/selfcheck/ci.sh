@@ -5,6 +5,7 @@ echo "== 等 CI：没跑完不算红"
 cok() { [ "$2" = 0 ] || { tail -12 "$T/o" 2>/dev/null | sed 's/^/      |/' | head -12; }; ok "$@"; }
 # 替身 gh：每条分支的 CI 怎么走在 $CI_Q/<分支，/ 换成 -> 里，一次查询走一行：in_progress 还在跑、fail0 一步没跑就被取消（整趟结论 failure）、red 跑了步骤才失败、ok 全绿；
 # 走完停在最后一行。运行号就是分支名，gh run view 按它当前走到哪一行答；主线最近几趟由 $CI_MAINLIST 给（运行号 结论 提交号）。每次调用记进 $CI_LOG
+# 可选的 CI_JOBS_JSON 给 run view --json jobs 返回多作业表；CI_BATCH_SEQ 给整批分支（batch/*，不含 -k 前缀分支）共用一份剧本文件；不设时照旧
 mkdir -p "$T/cbin" "$T/ciq"; : > "$T/ciprs"; printf '#!/usr/bin/env bash\nexit 0\n' > "$T/cbin/sleep"   # 等 CI 不真等
 cat > "$T/cbin/gh" <<'GHEND'
 #!/usr/bin/env bash
@@ -20,11 +21,13 @@ case "$args" in
     if [ -n "${CI_WF_REQUIRE:-}" ] && [ "$wf" != "$CI_WF_REQUIRE" ]; then
       echo "$id completed failure"
     else
+      q="$CI_Q/$id"; case "$br" in (batch/*-k*) ;; (batch/*) [ -z "${CI_BATCH_SEQ:-}" ] || q="$CI_BATCH_SEQ";; esac
       n=1; [ -f "$CI_Q/$id.pos" ] && n=$(( $(cat "$CI_Q/$id.pos") + 1 ))
-      if [ -s "$CI_Q/$id" ]; then l="$(sed -n "${n}p" "$CI_Q/$id")"; [ -n "$l" ] || { n=$((n-1)); l="$(sed -n "${n}p" "$CI_Q/$id")"; }; echo "$n" > "$CI_Q/$id.pos"; else l="${CI_DEFAULT:-ok}"; fi
+      if [ -s "$q" ]; then l="$(sed -n "${n}p" "$q")"; [ -n "$l" ] || { n=$((n-1)); l="$(sed -n "${n}p" "$q")"; }; echo "$n" > "$CI_Q/$id.pos"; else l="${CI_DEFAULT:-ok}"; fi
       echo "$l" > "$CI_Q/$id.state"; case "$l" in in_progress) echo "$id in_progress ";; cancelled) ;; *) echo "$id completed $(con "$l")";; esac
     fi;;
   "run view $id --json jobs,conclusion"*) case "$(st "$id")" in fail0) echo "notrun check (macos-latest)";; *) con "$(st "$id")";; esac;;
+  "run view $id --json jobs") [ -z "${CI_JOBS_JSON:-}" ] || printf '%s\n' "$CI_JOBS_JSON";;   # 未设时像原来一样没有输出，既有的非矩阵替身照旧
   "run view $id --log-failed") [ "$(st "$id")" = red ] && echo '##[error]断言坏了：assert 1 == 2';;
   "run rerun "*) [ -z "${CI_RERUN_FAIL:-}" ] || { echo "rerun 发不出去" >&2; exit 1; };;
   "workflow run"*) ;;
@@ -35,7 +38,7 @@ case "$args" in
 esac; exit 0
 GHEND
 chmod +x "$T/cbin/"*
-CIR() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/cbin:$PATH" FAC_FORGE=github CI_Q="$T/ciq" CI_LOG="$T/cilog" CI_PRS="$T/ciprs" CI_GIT="$T/o.git" CI_BODY="$T/cibody" CI_TITLE="$T/cititle" CI_MAINLIST="${CI_MAINLIST:-901 success abc1234}" CI_RUNS="${CI_RUNS:-}" CI_SHA="${CI_SHA:-}"; : > "$CI_LOG"; : > "$CI_PRS"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上跑一趟，输出在 $T/o，gh 的调用在 $T/cilog
+CIR() { echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; ( export PATH="$T/cbin:$PATH" FAC_FORGE=github CI_Q="$T/ciq" CI_LOG="$T/cilog" CI_PRS="$T/ciprs" CI_GIT="$T/o.git" CI_BODY="$T/cibody" CI_TITLE="$T/cititle" CI_MAINLIST="${CI_MAINLIST:-901 success abc1234}" CI_RUNS="${CI_RUNS:-}" CI_SHA="${CI_SHA:-}" CI_JOBS_JSON="${CI_JOBS_JSON:-}" CI_BATCH_SEQ="${CI_BATCH_SEQ:-}"; : > "$CI_LOG"; : > "$CI_PRS"; "$@" > "$T/o" 2>&1 ); }   # GitHub 上跑一趟，输出在 $T/o，gh 的调用在 $T/cilog
 cq() { printf '%s' "$2" > "$T/ciq/factory-$1"; rm -f "$T/ciq/factory-$1.pos" "$T/ciq/factory-$1.state"; }   # 给分支 factory/<名> 换剧本，从头走
 first() { grep '^pr create\|^run list --branch\|^workflow run' "$T/cilog" | head -1 | cut -d' ' -f1-2; }   # 推上去以后头一件做的是什么：开合并请求、等，还是另触发
 # 1. 一趟 0 步取消：自动重跑一次，过了照常合（主线最近一趟也没跑完、上一趟绿：land 前查主线不算红）
@@ -92,6 +95,31 @@ cok "Issue #103 ciwait 按 FAC_CI_WORKFLOW 过滤 workflow：设了时调用日�
 mkb r8; mkb r9; n0=$(cnt); CI_DEFAULT=fail0 CIR bash "$F" land --batch wt-r8 wt-r9; a=$?
 [ $a -ne 0 ] && has "$(cat "$T/o")" '整批 CI 没跑完（排队被取消），不是没过' && ! has "$(cat "$T/o")" 'CI 红' && ! has "$(cat "$T/o")" '剔出' && ! grep -q -- '--branch batch/.*-k[0-9]' "$T/cilog" && [ "$(grep -c '^run rerun ' "$T/cilog")" = 2 ] && ! grep -q '^pr ' "$T/cilog" && [ "$(cnt)" = "$n0" ] && [ -d _tmp/wt-r8 ] && [ -d _tmp/wt-r9 ]
 cok "批次整趟没跑完：重跑 2 次还这样，停下报“没跑完”，不查元凶、不剔件，一件不合" $?
+# 6b. 合批 CI 少量分片失败先自动重跑失败分片 1 次再二分（0.12.0-beta.9 E3）：
+# 只认 GitHub、整批首次真红（brc=1）且失败分片数 1～FAC_BATCH_FLAKE_MAX（缺省 2）、总分片数 ≥3；
+# 重跑绿直接合并（0 条 -k 分支）；重跑仍红只重跑 1 次后照旧二分；3/7 失败或 FAC_BATCH_FLAKE_RERUN=0 不重跑直接二分
+bqueue() { printf '%s\n' "$1" > "$T/cibatch.q"; rm -f "$T/ciq"/batch-*.pos "$T/ciq"/batch-*.state; }   # 整批分支带时间戳：用共用剧本文件给整批这一趟（前缀分支仍走 CI_DEFAULT）
+shardsj() { python3 -c 'import json,sys
+P=["selfcheck (ubuntu-latest, 1/3)","selfcheck (ubuntu-latest, 2/3)","selfcheck (ubuntu-latest, 3/3)","selfcheck (macos-latest, 1/4)","selfcheck (macos-latest, 2/4)","selfcheck (macos-latest, 3/4)","selfcheck (macos-latest, 4/4)"]
+nf=int(sys.argv[1]); jobs=[{"name":n,"conclusion":"failure" if i<nf else "success"} for i,n in enumerate(P)]
+jobs += [{"name":"skip-me","conclusion":"skipped"},{"name":"cancel-me","conclusion":"cancelled"},{"name":"ci-ok","conclusion":"success"}]
+print(json.dumps({"jobs":jobs}))' "$1"; }
+mkb sr1; mkb sr2; n0=$(cnt); bqueue $'red\nok\n'
+CI_JOBS_JSON="$(shardsj 1)" CI_BATCH_SEQ="$T/cibatch.q" CIR bash "$F" land --batch wt-sr1 wt-sr2; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+2)) ] && has "$(cat "$T/o")" '整批 CI 仅 1/7 个分片失败' && has "$(cat "$T/o")" '先重跑失败分片 1 次排抖，仍红再二分' && has "$(cat "$T/o")" '整批 CI 重跑失败分片通过，跳过二分直接合并' && [ "$(grep -c '^run rerun batch-.* --failed$' "$T/cilog")" = 1 ] && ! grep -q -- '--branch batch/.*-k[0-9]' "$T/cilog" && [ "$(grep -c '^run list --branch ' "$T/cilog")" = 2 ] && has "$(cat "$T/o")" 'PR #7 MERGED' && [ ! -d _tmp/wt-sr1 ] && [ ! -d _tmp/wt-sr2 ]
+cok "合批 CI 7 分片里 1 份失败：先 gh run rerun <id> --failed 1 次排抖，重跑绿后直接合并，0 条 -k 二分分支，PR #7 MERGED" $?
+mkb sr3; mkb sr4; n0=$(cnt); bqueue $'red\nred\nok\n'
+CI_DEFAULT=red CI_JOBS_JSON="$(shardsj 1)" CI_BATCH_SEQ="$T/cibatch.q" CIR bash "$F" land --batch wt-sr3 wt-sr4; a=$?
+[ $a = 0 ] && [ "$(cnt)" = $((n0+1)) ] && has "$(cat "$T/o")" '整批 CI 仅 1/7 个分片失败' && [ "$(grep -c '^run rerun ' "$T/cilog")" = 1 ] && ! has "$(cat "$T/o")" '整批 CI 重跑失败分片通过' && has "$(cat "$T/o")" '整批 CI 红，查是哪件' && grep -q -- '--branch batch/.*-k1' "$T/cilog" && has "$(cat "$T/o")" '剔出 sr3：整批 CI 红是它引起的' && has "$(cat "$T/o")" 'PR #7 MERGED' && [ -d _tmp/wt-sr3 ] && [ ! -d _tmp/wt-sr4 ]
+cok "合批 CI 7 分片里 1 份失败、重跑后仍失败：只重跑 1 次不死循环，随后照常进入二分剔掉元凶 sr3，剩下 sr4 合并" $?
+mkb sr5; mkb sr6; n0=$(cnt); bqueue $'red\nok\n'
+FAC_BATCH_FLAKE_MAX=2 CI_DEFAULT=red CI_JOBS_JSON="$(shardsj 3)" CI_BATCH_SEQ="$T/cibatch.q" CIR bash "$F" land --batch wt-sr5 wt-sr6; a=$?
+[ $a = 0 ] && ! grep -q '^run rerun ' "$T/cilog" && ! has "$(cat "$T/o")" '先重跑失败分片' && has "$(cat "$T/o")" '整批 CI 红，查是哪件' && grep -q -- '--branch batch/.*-k1' "$T/cilog" && has "$(cat "$T/o")" '剔出 sr5：整批 CI 红是它引起的' && [ "$(cnt)" = $((n0+1)) ] && has "$(cat "$T/o")" 'PR #7 MERGED'
+cok "合批 CI 7 分片里 3 份失败（超 FAC_BATCH_FLAKE_MAX=2）：不重跑 --failed，直接进入二分剔掉 sr5" $?
+mkb sr7; mkb sr8; n0=$(cnt); bqueue $'red\nok\n'
+FAC_BATCH_FLAKE_RERUN=0 CI_DEFAULT=red CI_JOBS_JSON="$(shardsj 1)" CI_BATCH_SEQ="$T/cibatch.q" CIR bash "$F" land --batch wt-sr7 wt-sr8; a=$?
+[ $a = 0 ] && ! grep -q '^run rerun ' "$T/cilog" && ! has "$(cat "$T/o")" '先重跑失败分片' && has "$(cat "$T/o")" '整批 CI 红，查是哪件' && grep -q -- '--branch batch/.*-k1' "$T/cilog" && has "$(cat "$T/o")" '剔出 sr7：整批 CI 红是它引起的' && [ "$(cnt)" = $((n0+1)) ] && has "$(cat "$T/o")" 'PR #7 MERGED'
+cok "FAC_BATCH_FLAKE_RERUN=0 时即便 7 分片里 1 份失败也不重跑 --failed，直接进入二分剔掉 sr7" $?
 # 7. 汇总作业 ci-ok（scripts/ci-ok.py；.github/workflows/check.yml 最后一个作业，名字固定）：自检拆成 Ubuntu 3 份、macOS 4 份，一份一台机器，一份没过不掐别份。
 # 每一份都要有、都要 success：哪一份没过、被取消、跳过、超时、还在跑，或者这一趟里没有，汇总都红（假作业表在本地验，不真跑 GitHub）；作业表读不懂也红
 mkjobs() { python3 - "$@" <<'PYJ'
@@ -130,7 +158,7 @@ printf '[{"databaseId":777,"headSha":"%s","status":"completed","conclusion":"suc
 CI_RUNS="$T/ciruns.json" CI_SHA="$sha10" CIR bash "$F" land wt-r10 标题-r10 "$T/body"; c=$?
 [ $c = 0 ] && has "$(cat "$T/o")" '已全绿，不重跑' && [ "$(cnt)" = $((n0+1)) ]; d=$?
 [ $b = 0 ] && [ $d = 0 ]; cok "合以前查这个提交全绿过没有：一趟还在跑的不算全绿，照旧等它、等不到不合；绿过一趟的才不重跑" $?
-for x in r2 r3 r8 r9 r10 c1; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; date +%s > _tmp/factory/last-sweep; true
+for x in r2 r3 r8 r9 r10 c1 sr1 sr2 sr3 sr4 sr5 sr6 sr7 sr8; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done; date +%s > _tmp/factory/last-sweep; true
 
 
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; commit_factory; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
