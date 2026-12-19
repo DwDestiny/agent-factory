@@ -5,7 +5,7 @@ plbrief() {   # plbrief <项目根> <活名>：一份能进队列的调研任务
   local rr="$1" j="$2"
   rm -rf "$rr/_tmp/factory/$j" "$rr/.factory/queue/$j"
   mkdir -p "$rr/_tmp/factory/$j"
-  printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n# %s\n' "$j" > "$rr/_tmp/factory/$j/brief.md"
+  printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：projloop/**\n预估：10 分 50 行\n# %s\n' "$j" > "$rr/_tmp/factory/$j/brief.md"
 }
 
 # 1. 没有 .factory/brief-check.sh 的项目照旧入队（负向核对：有钩子就会写记录，这里不能有）

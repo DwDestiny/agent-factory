@@ -30,20 +30,20 @@ idle; clnq
 
 # 2. FAC_PREFER 认任务书头部的“类型：”：小改=enga 只影响类型是小改的作者活；别的作者活不受影响；甲冷却或同时并发满了给别家
 #    （负向核对：FAC_PREFER 只认角色名，p2small 派到 engb，红；fac next 不看 capfull，p2cap 派到 enga，红）
-printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p2small
+printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/p2small/**\n预估：20 分 100 行\n\n# 改\n' | qb p2small
 outside bash "$F" add p2small > "$T/add3" 2>&1; a=$?
 pstep FAC_PREFER='小改=engb'; b=$?
 waitfor '[ -f _tmp/factory/p2small/out-engb/rc ]' 30; c=$?
 grep -q '派：p2small（engb，作者）' "$T/walk.log"; d=$?
 idle; clnq
-printf '角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p2plain
+printf '角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/p2plain/**\n预估：20 分 100 行\n\n# 改\n' | qb p2plain
 outside bash "$F" add p2plain > "$T/add4" 2>&1; e=$?
 pstep FAC_PREFER='小改=engb'; f=$?
 waitfor '[ -f _tmp/factory/p2plain/out-enga/rc ]' 30; g=$?
 [ ! -e _tmp/factory/p2plain/out-engb ]; h=$?
 idle; clnq
 mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+900 )) 测试额度" > "$CF/cooldown/engb"
-printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p2cool
+printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/p2cool/**\n预估：20 分 100 行\n\n# 改\n' | qb p2cool
 outside bash "$F" add p2cool > "$T/add5" 2>&1; i=$?
 pstep FAC_PREFER='小改=engb'; j=$?
 waitfor '[ -f _tmp/factory/p2cool/out-enga/rc ]' 30; k=$?
@@ -58,7 +58,7 @@ row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": pid, "proc_start": placi
 with placing.lease_lock(): placing.write_lease(row)
 PYCAP
 pc0=$?
-printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p2cap
+printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/p2cap/**\n预估：20 分 100 行\n\n# 改\n' | qb p2cap
 outside bash "$F" add p2cap > "$T/add6" 2>&1; l=$?
 pstep FAC_CAP_ENGB=1 FAC_PREFER='小改=engb'; m=$?
 waitfor '[ -f _tmp/factory/p2cap/out-enga/rc ]' 30; z=$?
@@ -135,7 +135,7 @@ pstep FAC_AVOID='enga' FAC_PREFER='调研=enga'; b=$?
 waitfor '[ -f _tmp/factory/p4bare/out-engb/rc ]' 30; c=$?
 [ ! -e _tmp/factory/p4bare/out-enga ]; d=$?
 idle; clnq
-printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p4small
+printf '角色：作者\n类型：小改\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/p4small/**\n预估：20 分 100 行\n\n# 改\n' | qb p4small
 outside bash "$F" add p4small > "$T/add8" 2>&1; e=$?
 pstep FAC_AVOID='enga' FAC_PREFER='小改=enga'; f=$?
 waitfor '[ -f _tmp/factory/p4small/out-engb/rc ]' 30; g=$?
@@ -674,7 +674,7 @@ d = os.path.dirname(sys.argv[1]); os.makedirs(d, exist_ok=True)
 iso = datetime.datetime.fromtimestamp(int(time.time()) + 600, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
 PYQ13E
-printf '角色：作者\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb p13e
+printf '角色：作者\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/p13e/**\n预估：20 分 100 行\n\n# 改\n' | qb p13e
 printf '角色：调研\n引擎：suba 只有那家能做\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13e2
 printf '角色：验收\n引擎：suba 只有那家能做\n作者工作树：_tmp/wt-x\n资源：cpu=0.1 mem=0.1\n需要：无界面\n时限：2 分钟\n\n# 验\n## 照样要能用的\n没有收紧\n' | qb p13ev-验收
 for j in p13e p13e2 p13ev-验收; do outside env FAC_ENGINES='suba subb' bash "$F" add "$j" > "$T/p13eadd-$j" 2>&1 || :; done
@@ -1560,7 +1560,7 @@ PY24L
 )"; a0=$?
 printf '角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb dp4plan
 FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" plan dp4plan dp1 作者 > "$T/dp4plan.out" 2>&1; a=$?
-printf '角色：作者\n引擎：dp1 用户点名\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n' | qb dp4job
+printf '角色：作者\n引擎：dp1 用户点名\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/dp4job/**\n预估：20 分 100 行\n\n# 改\n' | qb dp4job
 outside bash "$F" add dp4job > "$T/dp4add.out" 2>&1; a1=$?
 dpo="$(env -u FAC_INTERNAL FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" pump --step --max 3 2>&1)"; a2=$?
 has "$(cat "$T/dp4plan.out")" 'dp1 账号并发满了' && [ $a -ne 0 ] && [ ! -e _tmp/factory/dp4job/out-dp1 ] && has "$dpo" 'dp4job' && has "$dpo" '账号并发满了'; b=$?
