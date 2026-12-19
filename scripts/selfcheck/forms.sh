@@ -169,6 +169,95 @@ assert not os.path.exists(os.path.join(wt, '_tmp/evidence/result.json'))
 PY
 ok "A2 立即拒：少编号、没证据、枚举错、编号不认识、测试项手写、FAIL 夹 PASS、记完又改，都写清怎么补" $?
 
+# f3b. 新31：任务书判据节（## 判据 / ## 完成判据 / ## 验收判据 / ## 完成/验收判据）里判据行验法非法导致有效 criteria 为空时，
+#     form.json 记 parse_errors，form submit PASS 被拒（FAIL 照常能交）；合法写法照样解析（负向核对：config 不记 parse_errors、
+#     不认 ## 完成/验收判据、不跳过围栏代码块，任一条 rc 变 0 / form.json 断言红）
+#     F1：只扫判据节（到下一个 ^## 标题为止、跳过围栏代码块）；## 作者报告 / 作者交付摘要里的 A1 PASS（退出 0）等摘录不报解析错，
+#         审查/验收任务书仍能正常 form submit PASS（负向核对：扫全篇或扫描围栏，parse_errors 非空、submit PASS rc 非 0，红）
+#     新33：记了 [中]/[阻断] finding 后 form submit PASS 被拒并明说只能交 FAIL 或先修完复验；只有 [轻] finding 照常允许 PASS
+#     （负向核对：submit 不看 findings，中/阻断那条 rc 变 0 红；把所有 finding 都禁掉，轻那条 rc 非 0 红；同义 blocker 也要拦）
+python3 - "$H" "$PWD" <<'PYF33'
+import json, os, shutil, subprocess, sys
+H, root = sys.argv[1:3]
+wt = os.path.join(root, "_tmp", "wt-fokw")
+box = os.path.join(root, "_tmp", "form-gates")
+shutil.rmtree(box, ignore_errors=True); os.makedirs(box)
+for n in ("form", "forms.py"):
+    shutil.copy2(os.path.join(H, "scripts", n), os.path.join(box, n))
+env = dict(os.environ); env["PATH"] = box + os.pathsep + env.get("PATH", "")
+def clean():
+    for fn in ("form-state.json", "result.json"):
+        try: os.unlink(os.path.join(wt, "_tmp", "evidence", fn))
+        except FileNotFoundError: pass
+def cfg(job, rnd, brief, step="build"):
+    clean()
+    bp = os.path.join(box, job + ".md")
+    open(bp, "w", encoding="utf-8").write("# 任务\n资源：cpu=0.1 mem=0.1。\n\n" + brief)
+    p = subprocess.run(["python3", os.path.join(box, "forms.py"), "config", "--brief", bp, "--job", job,
+                        "--step", step, "--round", rnd, "--dir", box], cwd=wt, text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert p.returncode == 0, (job, p.returncode, p.stdout)
+    return json.load(open(os.path.join(box, "form.json"), encoding="utf-8"))
+def run(*args):
+    p = subprocess.run(args, cwd=wt, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return p.returncode, p.stdout
+# 新31：非法验法让有效判据为空；只扫判据节（含 完成/验收 与斜杠标题），跳过围栏代码块，节外摘录不报
+malformed = [
+    ("f31", "## 判据\n- A1 [机跑] 看页面 → 正常\n"),
+    ("f31done", "## 完成判据\n- A1 [机跑] 看页面 → 正常\n"),
+    ("f31acc", "## 验收判据\n- A1 [机跑] 看页面 → 正常\n"),
+    ("f31both", "## 完成/验收判据\n- A1 [机跑] 看页面 → 正常\n"),
+]
+for job, brief in malformed:
+    c = cfg(job, "r-" + job, brief)
+    assert c["criteria"] == [] and c["parse_errors"], (job, c)
+    rc, out = run("form", "submit", "PASS", "--why", "想按 0 条判据过")
+    assert rc != 0 and "parse_errors" in out and "PASS" in out, (job, rc, out)
+    rc, out = run("form", "submit", "FAIL", "--why", "判据写错先交 FAIL")
+    assert rc == 0, (job, rc, out)
+for job, brief in (("f31ok", "## 完成判据\n- A1 [测试] true → 退出 0\n"),
+                   ("f31ok2", "## 验收判据\nA1 [测试] true → 退出 0\n"),
+                   ("f31ok3", "## 判据\n- A1 [测试] true → 退出 0\n```\nA1 PASS（退出 0）\nA2 [机跑] 围栏里的不算 → 嗯\n```\n")):
+    c = cfg(job, "r-" + job, brief)
+    assert len(c["criteria"]) == 1 and c["parse_errors"] == [], (job, c)
+# F1：审查/验收任务书里 ## 作者报告 / 作者交付摘要 的 A1 摘录不算判据解析错，正常交 PASS
+outside = ("## 判据\n- A1 [测试] true → 退出 0\n"
+           "## 作者报告\nA1 PASS（退出 0）\nA2 [机跑] 摘录里的坏行也不算 → 嗯\n"
+           "## 作者交付摘要（自动摘录，供远程沙箱直读）\nA1 PASS（退出 0）\n")
+for step in ("review", "accept"):
+    job = "f1-" + step
+    c = cfg(job, "r-" + job, outside, step)
+    assert len(c["criteria"]) == 1 and c["parse_errors"] == [], (step, c)
+    rc, out = run("form", "check", "A1", "--", "true"); assert rc == 0, (step, rc, out)
+    rc, out = run("form", "submit", "PASS", "--why", "审查/验收一条过")
+    assert rc == 0, (step, rc, out)
+    res = json.load(open(os.path.join(wt, "_tmp", "evidence", "result.json"), encoding="utf-8"))
+    assert res["status"] == "PASS" and res["step"] == step and len(res["items"]) == 1, (step, res)
+    outp = os.path.join(box, "collect-" + job + ".json")
+    p = subprocess.run(["python3", os.path.join(box, "forms.py"), "collect", "--job", job, "--step", step,
+                        "--round", "r-" + job, "--out", outp, "--brief", os.path.join(box, job + ".md"),
+                        "--worktree", wt], cwd=wt, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert p.returncode == 0, (step, p.returncode, p.stdout)
+    x = json.load(open(outp, encoding="utf-8"))
+    assert x["valid"] is True and x["status"] == "PASS" and x["errors"] == [], (step, x)
+# 新33：中 / 阻断 / 同义词拦 PASS，轻放行
+def complete(job, sev):
+    cfg(job, "r-" + job, "A1 [测试] true → 退出 0\n")
+    rc, out = run("form", "check", "A1", "--", "true"); assert rc == 0, (job, rc, out)
+    rc, out = run("form", "finding", "F1", "--criterion", "A1", "--severity", sev, "--category", "逻辑",
+                  "--where", "a.py:1", "--what", "有个问题", "--expect", "改好")
+    assert rc == 0, (job, sev, rc, out)
+    return run("form", "submit", "PASS", "--why", "想带问题交 PASS")
+for sev in ("中", "阻断", "blocker"):
+    rc, out = complete("f33-" + sev, sev)
+    assert rc != 0 and "存在中/阻断问题，结论只能交 FAIL 或先修完复验，不得交 PASS" in out, (sev, rc, out)
+rc, out = complete("f33light", "轻")
+assert rc == 0, (rc, out)
+res = json.load(open(os.path.join(wt, "_tmp", "evidence", "result.json"), encoding="utf-8"))
+assert res["status"] == "PASS" and len(res["findings"]) == 1 and res["findings"][0]["severity"] == "轻", res
+PYF33
+ok "新31/F1 判据解析只扫判据节（含完成/验收判据、跳过围栏）空判据禁交 PASS；审查/验收的 ## 作者报告 里 A1 PASS（退出 0）不误报、正常交 PASS；新33 有中/阻断/同义 blocker 问题禁交 PASS、只有轻问题照常 PASS" $?
+
 # f4. A4 兜底一：作者提交了代码但没交 result.json 照收，source=none、不算 PASS；旧散文 YES/NO 仍照原样判并标 source=prose
 #     （负向核对：没表也硬当 PASS，source/status 变，红；散文被漏标，source 不是 prose，红）
 mk noformw seed; mkdir -p _tmp/factory/noform; printf '# 作者活\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/noform/brief.md
