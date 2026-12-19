@@ -156,6 +156,26 @@ if os.path.isfile(ff) and cmd:
         sys.stderr.write('ssh: connect to host %s port 22: No route to host\n' % host)
         sys.exit(mode)
 env = dict(os.environ); env['HOME'] = home; env['FAKE_HOST'] = host
+try:
+    import pwd
+    host_home = pwd.getpwuid(os.getuid()).pw_dir.rstrip('/')
+except Exception:
+    host_home = ''
+rr_home = os.environ.get('RR_HOME') or ''
+rr_root = os.path.dirname(os.path.abspath(rr_home)) if rr_home else ''
+def under(p, root):
+    return bool(root) and root != '/' and (p == root or p.startswith(root.rstrip('/') + '/'))
+hp = [os.path.join(home, '.local', 'bin')]
+for d in os.environ.get('PATH', '').split(':'):
+    if not d or d in hp:
+        continue
+    if host_home and under(d, host_home) and not under(d, rr_root):
+        continue
+    hp.append(d)
+for d in ('/usr/local/bin', '/usr/bin', '/bin'):
+    if d not in hp:
+        hp.append(d)
+env['PATH'] = ':'.join(hp)
 if not cmd:
     sys.exit(0)
 if len(cmd) == 1:
@@ -785,3 +805,210 @@ F1MLEAKREF="refs/heads/fac/mat-${F1LEAK:0:12}"
 [ "$a$b1$b2$b3$b4$c1$c2$d1" = 00000000 ] && [ "$f1b_rc" = 0 ] && [ "$f1s_rc" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--F1mat a=$a rcA=$f1rc b1=$b1 b2=$b2(rcB=$f1b_rc) b3=$b3 b4=$b4(rcS=$f1s_rc) c1=$c1(rcC=$f1c_rc) c2=$c2 d1=$d1(rcD=$f1d_rc) OK=$F1OK SNAP=$F1MSNAP LEAK=$F1LEAK--"; for f in f1a f1b f1start f1c f1d; do echo "[$f]"; tail -6 "$T/$f" 2>/dev/null; done; }
 ok "F1 FAC_MATERIAL 材料分支/提交走脱敏：含密钥退 2 报“推送必败：”、不回显原文、远程不进分支；有 .factory/no-ship 推剔除清单的无父单提交快照（不送清单命中文件/原历史），start 按映射建引用；快照失败也以“推送必败：”开头且 stage_failure_verdict 不冷却；FAC_RELAY_SANITIZE=off 可关" $r
+
+# 18) sanitize.py 精准度回归（P0）：本仓库真实 HEAD 零误报；假 git 仓的代码表达式/注释 URL/夹具路径/allow/行内标记全放行；
+#     业务源码、配置、私钥、非 git 临时目录里的真密钥照拦退 2、报准确 文件:行号 且不回显原文
+#     （负向核对：放宽赋值/URL/私钥规则、去掉夹具跳过或 allow，对应条红）
+python3 "$H/scripts/sanitize.py" scan --root "$H" --rev HEAD > "$T/prec0o" 2> "$T/prec0e"; p0=$?
+[ "$p0" = 0 ] && [ ! -s "$T/prec0e" ]; r=$?
+[ "$r" = 0 ] || { echo "--san-prec-repo rc=$p0--"; head -20 "$T/prec0e"; }
+ok "sanitize 精准度：本仓库真实 HEAD 扫描退出 0（零误报）" $r
+
+PREC="$T/precpos"; mkdir -p "$PREC/src" "$PREC/tests" "$PREC/.factory"
+cat > "$PREC/src/app.py" <<'PYPOS'
+token = os.environ.get("X")
+"callback_token": data.get("token")
+tok="FAC_RUN_TOKEN="+sys.argv[1]
+SECRET="do-not-print-me"
+token="ok"
+PYPOS
+printf '%s\n' '# https://用户:口令@主机/…' '"""https://user:token@host/…"""' > "$PREC/src/notes.md"
+printf 'API_KEY="sk-live-RealFixtureSecret9988776655"\n' > "$PREC/tests/test_sec.py"
+printf 'allowed.txt\n' > "$PREC/.factory/sanitize-allow"
+printf 'API_KEY="sk-live-AllowedPlainSecret9988776655"\n' > "$PREC/allowed.txt"
+printf 'token = "ghp_RealTokenAbCdEfGhIjKlMnOpQrStUv"  # fac-sanitize-ok\n' > "$PREC/src/marked.py"
+git init -q "$PREC"; git -C "$PREC" config user.name t; git -C "$PREC" config user.email t@e
+git -C "$PREC" add -A; git -C "$PREC" commit -qm pos
+python3 "$H/scripts/sanitize.py" scan --root "$PREC" --rev HEAD > "$T/prec1o" 2> "$T/prec1e"; p1=$?
+python3 "$H/scripts/sanitize.py" scan --root "$PREC" > "$T/prec2o" 2> "$T/prec2e"; p2=$?
+rm -f "$PREC/.factory/sanitize-allow"
+python3 "$H/scripts/sanitize.py" scan --root "$PREC" --rev HEAD > "$T/prec3o" 2> "$T/prec3e"; p3=$?
+[ "$p1" = 0 ] && [ ! -s "$T/prec1e" ] && [ "$p2" = 0 ] && [ ! -s "$T/prec2e" ] && [ "$p3" = 0 ] && [ ! -s "$T/prec3e" ]; r=$?
+[ "$r" = 0 ] || { echo "--san-prec-pos p1=$p1 p2=$p2 p3=$p3--"; head -20 "$T/prec1e" "$T/prec2e" "$T/prec3e"; }
+ok "sanitize 精准度：假 git 仓里代码表达式、注释/文档 URL、tests/ 夹具、.factory/sanitize-allow（工作树和 --rev 树）与行内 fac-sanitize-ok 全放行，退出 0" $r
+
+PRECN="$T/precneg"; mkdir -p "$PRECN/src" "$PRECN/config" "$PRECN/keys" "$PRECN/scripts"
+printf 'x = 1\nAPI_KEY="sk-live-RealSecretKey9988776655"\n' > "$PRECN/src/config.py"
+printf 'token = "ghp_RealTokenAbCdEfGhIjKlMnOpQrStUv"\n' > "$PRECN/.env"
+printf 'DATABASE_URL=postgres://admin:ProdP4ssw0rd99!@db.company.com/app\n' > "$PRECN/config/app.conf"
+printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\n' > "$PRECN/keys/id_rsa"
+printf 'API_KEY=sk-live-LeakFileSecret9988776655\n' > "$PRECN/leak.txt"
+printf 'API_KEY = "sk-live-RealSourceSecret9988776655"\n' > "$PRECN/scripts/real.py"
+git init -q "$PRECN"; git -C "$PRECN" config user.name t; git -C "$PRECN" config user.email t@e
+git -C "$PRECN" add -A; git -C "$PRECN" commit -qm neg
+python3 "$H/scripts/sanitize.py" scan --root "$PRECN" --rev HEAD > "$T/prec4o" 2> "$T/prec4e"; p4=$?
+python3 "$H/scripts/sanitize.py" scan --root "$PRECN" > "$T/prec5o" 2> "$T/prec5e"; p5=$?
+NONG="$T/precnongit"; mkdir -p "$NONG/tests"
+printf 'token = "ghp_NonGitFixtureSecretAbCdEfGhIj123456"\n' > "$NONG/tests/test_sec.py"
+python3 "$H/scripts/sanitize.py" scan --root "$NONG" > "$T/prec6o" 2> "$T/prec6e"; p6=$?
+a=0
+for spec in 'src/config.py:2' '.env:1' 'config/app.conf:1' 'keys/id_rsa:1' 'leak.txt:1' 'scripts/real.py:1'; do
+  has "$(cat "$T/prec4e")" "$spec" || a=1; has "$(cat "$T/prec5e")" "$spec" || a=1
+done
+has "$(cat "$T/prec6e")" 'tests/test_sec.py:1' || a=1
+! grep -qE 'RealSecretKey9988776655|RealTokenAbCdEfGhIjKlMnOpQrStUv|ProdP4ssw0rd99|LeakFileSecret9988776655|RealSourceSecret9988776655|OPENSSH|NonGitFixtureSecret' "$T/prec4e" "$T/prec5e" "$T/prec6e"; b=$?
+[ "$p4" = 2 ] && [ "$p5" = 2 ] && [ "$p6" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--san-prec-neg p4=$p4 p5=$p5 p6=$p6 a=$a b=$b--"; head -30 "$T/prec4e" "$T/prec5e" "$T/prec6e"; }
+ok "sanitize 精准度：业务源码/配置/根目录/非 git 临时目录（含 tests/）里的真硬编码密钥与私钥头全部退 2，报准确 文件:行号 且不回显原文" $r
+
+# 19) sanitize.py 返工安全回归（F1/F2）：shell 无引号真口令、8～15 位非前缀真口令、注释行私钥头、
+#     docs/CHANGELOG/scripts/ci 里的真密钥全部退 2 拦住且不回显原文；shell 表达式与正则模式定义行仍放行
+RF1="$T/refix1"; mkdir -p "$RF1"
+printf 'export DB_PASSWORD=Sup3rS3cretPass99\nexport API_KEY=MySuperSecretRandomValue42\n' > "$RF1/deploy.sh"
+printf 'export API_KEY="$(get_key)"\nexport TOKEN="${MY_TOKEN}"\nPASSWORD=$DB_PASS\nAPI_KEY=prefix"$VAR"\n' > "$RF1/expr.sh"
+git init -q "$RF1"; git -C "$RF1" config user.name t; git -C "$RF1" config user.email t@e
+git -C "$RF1" add -A; git -C "$RF1" commit -qm shell
+python3 "$H/scripts/sanitize.py" scan --root "$RF1" --rev HEAD > "$T/rf1o" 2> "$T/rf1e"; r1=$?
+a=0
+for spec in 'deploy.sh:1' 'deploy.sh:2'; do has "$(cat "$T/rf1e")" "$spec" || a=1; done
+has "$(cat "$T/rf1e")" 'expr.sh' && a=1
+! grep -qE 'Sup3rS3cretPass99|MySuperSecretRandomValue42' "$T/rf1e"; b=$?
+[ "$r1" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--san-refix1 r1=$r1 a=$a b=$b--"; cat "$T/rf1e"; }
+ok "sanitize 返工：deploy.sh 的 export DB_PASSWORD=... / export API_KEY=... 无引号真口令退 2，shell 表达式放行，不回显原文" $r
+
+RF2="$T/refix2"; mkdir -p "$RF2/config" "$RF2/src"
+printf 'PASSWORD=Tr0ub4dor&3\nPASSWORD=admin123\n' > "$RF2/config/prod.env"
+printf 'password="Tr0ub4dor&3xyz"\ntoken = "authorization"\n' > "$RF2/src/app.py"
+printf '{"password": "Tr0ub4dor&3xyz"}\n' > "$RF2/conf.json"
+git init -q "$RF2"; git -C "$RF2" config user.name t; git -C "$RF2" config user.email t@e
+git -C "$RF2" add -A; git -C "$RF2" commit -qm pw8
+python3 "$H/scripts/sanitize.py" scan --root "$RF2" --rev HEAD > "$T/rf2o" 2> "$T/rf2e"; r2=$?
+a=0
+for spec in 'config/prod.env:1' 'config/prod.env:2' 'src/app.py:1' 'conf.json:1'; do has "$(cat "$T/rf2e")" "$spec" || a=1; done
+! has "$(cat "$T/rf2e")" 'src/app.py:2' && ! grep -qE 'Tr0ub4dor|admin123' "$T/rf2e"; b=$?
+[ "$r2" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--san-refix2 r2=$r2 a=$a b=$b--"; cat "$T/rf2e"; }
+ok "sanitize 返工：8～15 位非前缀真口令（Tr0ub4dor&3 / Tr0ub4dor&3xyz / admin123）在 env/代码/JSON 里退 2，纯单类词 authorization 不误报，不回显原文" $r
+
+RF3="$T/refix3"; mkdir -p "$RF3/src"
+printf '# -----BEGIN OPENSSH PRIVATE KEY-----\n' > "$RF3/src/notes.py"
+printf 'PATTERNS = [r"-----BEGIN OPENSSH PRIVATE KEY-----"]\n' > "$RF3/src/patterns.py"
+printf 'rx = re.compile(r"-----BEGIN OPENSSH PRIVATE KEY-----")\n' > "$RF3/src/compiled.py"
+git init -q "$RF3"; git -C "$RF3" config user.name t; git -C "$RF3" config user.email t@e
+git -C "$RF3" add -A; git -C "$RF3" commit -qm pkey
+git -C "$RF3" add -A >/dev/null 2>&1
+python3 "$H/scripts/sanitize.py" scan --root "$RF3" --rev HEAD > "$T/rf3o" 2> "$T/rf3e"; r3=$?
+has "$(cat "$T/rf3e")" 'src/notes.py:1'; a=$?
+! has "$(cat "$T/rf3e")" 'src/patterns.py' && ! has "$(cat "$T/rf3e")" 'src/compiled.py' && ! grep -qE 'OPENSSH|PRIVATE KEY' "$T/rf3e"; b=$?
+[ "$r3" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--san-refix3 r3=$r3 a=$a b=$b--"; cat "$T/rf3e"; }
+ok "sanitize 返工：注释行 # -----BEGIN ... PRIVATE KEY----- 退 2 拦下，re.compile / PATTERNS 正则定义行放行，不回显原文" $r
+
+RF4="$T/refix4"; mkdir -p "$RF4/docs" "$RF4/scripts/ci" "$RF4/tests" "$RF4/scripts/selfcheck" "$RF4/.agents/skills/verify-fixture"
+printf 'API_KEY="sk-live-RealSecretKey9988776655"\n' > "$RF4/docs/runbook.md"
+printf 'API_KEY="sk-live-RealSecretKey9988776655"\n' > "$RF4/scripts/ci/deploy.sh"
+printf 'API_KEY="sk-live-RealSecretKey9988776655"\n' > "$RF4/CHANGELOG.md"
+printf 'API_KEY="sk-live-RealSecretKey9988776655"\n' > "$RF4/tests/test_fixture.py"
+printf 'API_KEY="sk-live-RealSecretKey9988776655"\n' > "$RF4/scripts/selfcheck/fixture.sh"
+printf 'API_KEY="sk-live-RealSecretKey9988776655"\n' > "$RF4/.agents/skills/verify-fixture/doc.md"
+git init -q "$RF4"; git -C "$RF4" config user.name t; git -C "$RF4" config user.email t@e
+git -C "$RF4" add -A; git -C "$RF4" commit -qm skips
+python3 "$H/scripts/sanitize.py" scan --root "$RF4" --rev HEAD > "$T/rf4o" 2> "$T/rf4e"; r4=$?
+a=0
+for spec in 'docs/runbook.md:1' 'scripts/ci/deploy.sh:1' 'CHANGELOG.md:1'; do has "$(cat "$T/rf4e")" "$spec" || a=1; done
+for skip in 'tests/test_fixture.py' 'scripts/selfcheck/fixture.sh' '.agents/skills/verify-fixture/doc.md'; do has "$(cat "$T/rf4e")" "$skip" && a=1; done
+! grep -qE 'RealSecretKey9988776655|sk-live-' "$T/rf4e"; b=$?
+[ "$r4" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--san-refix4 r4=$r4 a=$a b=$b--"; cat "$T/rf4e"; }
+ok "sanitize 返工：docs/runbook.md、scripts/ci/deploy.sh、CHANGELOG.md 里的真密钥退 2 拦下，tests/、scripts/selfcheck/、verify-* 夹具仍跳过，不回显原文" $r
+
+# 20) sanitize.py 返工收口（F1/F2）：无扩展名 #!/usr/bin/env bash 脚本、shell 赋值后跟命令/连接符/重定向必须退 2 且不回显原文
+RF5="$T/refix5"; mkdir -p "$RF5/bin" "$RF5/scripts"
+printf '#!/usr/bin/env bash\nexport DB_PASSWORD=Sup3rS3cretPass99\n' > "$RF5/bin/deploy"
+printf '#!/usr/bin/env sh\nexport DB_PASSWORD=Sup3rS3cretPass88\n' > "$RF5/bin/deploy-sh"
+printf '#!/usr/bin/env zsh\nexport DB_PASSWORD=Sup3rS3cretPass77\n' > "$RF5/bin/deploy-zsh"
+printf '#!/usr/bin/env -S bash\nexport DB_PASSWORD=Sup3rS3cretPass66\n' > "$RF5/bin/deploy-s"
+printf 'DB_PASSWORD=Sup3rS3cretPass99 ./run.sh\nexport API_KEY=MySuperSecretRandomValue42 && echo started\nAPI_KEY=Tr0ub4dor99 || true\nAPI_KEY=MySecretVal999 >/dev/null\nAPI_KEY=MySecretVal888&&echo ok\n' > "$RF5/scripts/runs.sh"
+git init -q "$RF5"; git -C "$RF5" config user.name t; git -C "$RF5" config user.email t@e
+git -C "$RF5" add -A; git -C "$RF5" commit -qm shell-edge
+python3 "$H/scripts/sanitize.py" scan --root "$RF5" --rev HEAD > "$T/rf5o" 2> "$T/rf5e"; r5=$?
+a=0
+for spec in 'bin/deploy:2' 'bin/deploy-sh:2' 'bin/deploy-zsh:2' 'bin/deploy-s:2' 'scripts/runs.sh:1' 'scripts/runs.sh:2' 'scripts/runs.sh:3' 'scripts/runs.sh:4' 'scripts/runs.sh:5'; do has "$(cat "$T/rf5e")" "$spec" || a=1; done
+! grep -qE 'Sup3rS3cretPass|MySuperSecretRandomValue42|Tr0ub4dor99|MySecretVal999|MySecretVal888' "$T/rf5e"; b=$?
+[ "$r5" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--san-refix5 r5=$r5 a=$a b=$b--"; cat "$T/rf5e"; }
+ok "sanitize 返工收口：无扩展名 #!/usr/bin/env bash/sh/zsh/-S bash 脚本与 shell 赋值后跟命令/&&/||/重定向/紧邻连接符全部退 2 拦下，不回显原文" $r
+
+# 21) sanitize.py 第三轮收口（F1/F2/F3）：shell 引号赋值后跟 ./cmd 或紧贴重定向必须退 2 且不回显原文；路径与 <...> 模板占位放行
+RF6="$T/refix6"; mkdir -p "$RF6/bin"
+cat > "$RF6/deploy.sh" <<'EOS'
+DB_PASSWORD="Sup3rS3cretPass99" ./run.sh
+DB_PASSWORD='Sup3rS3cretPass99' ./run.sh
+API_KEY="Sup3rS3cretPass99">/dev/null
+EOS
+cat > "$RF6/bin/deploy" <<'EOS'
+#!/usr/bin/env bash
+DB_PASSWORD="Sup3rS3cretPass99" ./run.sh
+DB_PASSWORD='Sup3rS3cretPass99' ./run.sh
+API_KEY="Sup3rS3cretPass99">/dev/null
+EOS
+RF6P="$T/refix6pos"; mkdir -p "$RF6P"
+cat > "$RF6P/config.py" <<'EOS'
+DEFAULT_TOKEN = "~/.config/codeup/token"
+{"response_token": "sha256=<base64>"}
+EOS
+git init -q "$RF6"; git -C "$RF6" config user.name t; git -C "$RF6" config user.email t@e
+git -C "$RF6" add -A; git -C "$RF6" commit -qm quoted-shell
+git init -q "$RF6P"; git -C "$RF6P" config user.name t; git -C "$RF6P" config user.email t@e
+git -C "$RF6P" add -A; git -C "$RF6P" commit -qm path-placeholder
+python3 "$H/scripts/sanitize.py" scan --root "$RF6" --rev HEAD > "$T/rf6o" 2> "$T/rf6e"; r6=$?
+python3 "$H/scripts/sanitize.py" scan --root "$RF6P" --rev HEAD > "$T/rf6po" 2> "$T/rf6pe"; p6=$?
+a=0
+for spec in 'deploy.sh:1' 'deploy.sh:2' 'deploy.sh:3' 'bin/deploy:2' 'bin/deploy:3' 'bin/deploy:4'; do has "$(cat "$T/rf6e")" "$spec" || a=1; done
+! grep -qE 'Sup3rS3cretPass' "$T/rf6e"; b=$?
+[ "$r6" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$p6" = 0 ] && [ ! -s "$T/rf6pe" ]; r=$?
+[ "$r" = 0 ] || { echo "--san-refix6 r6=$r6 a=$a b=$b p6=$p6--"; cat "$T/rf6e" "$T/rf6pe"; }
+ok "sanitize 第三轮收口：.sh 与无扩展名 bash 脚本里引号口令赋值后跟 ./run.sh 或紧贴重定向退 2 拦下，路径与 <...> 模板占位放行退 0，不回显原文" $r
+
+# 22) sanitize.py 第四轮收口（F1/F2）：shell 引号赋值彻底去掉 after 白名单，闭合引号后跟 @/_/数字重定向/$/字母仍必拦；
+#     外层字符串闭合引号不误报（代码表达式放行），JSON 双引号键值仍拦
+RF7="$T/refix7"; mkdir -p "$RF7/bin"
+cat > "$RF7/deploy.sh" <<'EOS'
+DB_PASSWORD="Sup3rS3cretPass99"@db.internal
+DB_PASSWORD="Sup3rS3cretPass99"2>/dev/null
+DB_PASSWORD='Sup3rS3cretPass99'_prod
+DB_PASSWORD="Sup3rS3cretPass99"$EXTRA
+DB_PASSWORD="Sup3rS3cretPass99"tail
+EOS
+cat > "$RF7/bin/deploy" <<'EOS'
+#!/usr/bin/env bash
+DB_PASSWORD="Sup3rS3cretPass99"@db.internal
+DB_PASSWORD="Sup3rS3cretPass99"2>/dev/null
+DB_PASSWORD='Sup3rS3cretPass99'_prod
+DB_PASSWORD="Sup3rS3cretPass99"$EXTRA
+DB_PASSWORD="Sup3rS3cretPass99"tail
+EOS
+RF7P="$T/refix7pos"; mkdir -p "$RF7P"
+cat > "$RF7P/expr.py" <<'EOS'
+tok="FAC_RUN_TOKEN="+sys.argv[1]
+tok="FAC_RUN_TOKEN="+foo("Sup3rS3cretPass99")
+EOS
+RF7J="$T/refix7json"; mkdir -p "$RF7J"
+printf '{"api_key": "Sup3rS3cretPass99"}\n' > "$RF7J/conf.json"
+git init -q "$RF7"; git -C "$RF7" config user.name t; git -C "$RF7" config user.email t@e
+git -C "$RF7" add -A; git -C "$RF7" commit -qm quoted-tail
+git init -q "$RF7P"; git -C "$RF7P" config user.name t; git -C "$RF7P" config user.email t@e
+git -C "$RF7P" add -A; git -C "$RF7P" commit -qm quoted-expr
+git init -q "$RF7J"; git -C "$RF7J" config user.name t; git -C "$RF7J" config user.email t@e
+git -C "$RF7J" add -A; git -C "$RF7J" commit -qm json-quoted
+python3 "$H/scripts/sanitize.py" scan --root "$RF7" --rev HEAD > "$T/rf7o" 2> "$T/rf7e"; r7=$?
+python3 "$H/scripts/sanitize.py" scan --root "$RF7P" --rev HEAD > "$T/rf7po" 2> "$T/rf7pe"; p7=$?
+python3 "$H/scripts/sanitize.py" scan --root "$RF7J" --rev HEAD > "$T/rf7jo" 2> "$T/rf7je"; j7=$?
+a=0
+for spec in 'deploy.sh:1' 'deploy.sh:2' 'deploy.sh:3' 'deploy.sh:4' 'deploy.sh:5' 'bin/deploy:2' 'bin/deploy:3' 'bin/deploy:4' 'bin/deploy:5' 'bin/deploy:6'; do has "$(cat "$T/rf7e")" "$spec" || a=1; done
+has "$(cat "$T/rf7je")" 'conf.json:1' || a=1
+! grep -qE 'Sup3rS3cretPass' "$T/rf7o" "$T/rf7e" "$T/rf7po" "$T/rf7pe" "$T/rf7jo" "$T/rf7je"; b=$?
+[ "$r7" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$p7" = 0 ] && [ ! -s "$T/rf7pe" ] && [ "$j7" = 2 ]; r=$?
+[ "$r" = 0 ] || { echo "--san-refix7 r7=$r7 a=$a b=$b p7=$p7 j7=$j7--"; cat "$T/rf7e" "$T/rf7pe" "$T/rf7je"; }
+ok "sanitize 第四轮收口：.sh 与无扩展名 bash 脚本里引号口令赋值后跟 @/_/2>/dev/null/$/tail 全退 2 拦下，外层字符串闭合引号表达式退 0 不误报，JSON 双引号确值仍退 2 拦下，不回显原文" $r
