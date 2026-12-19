@@ -49,6 +49,80 @@ COOLDOWN_MAX_S = 691200
 QUOTA_MARKERS = ("quota-exhausted.txt", "ratelimit.txt", "cooldown")
 JUDGE_ROLES = ("审查", "验收")
 NOT_STARTED_RCS = (2, 73, 74, 75, 77, 125, 126, 127)
+MAX_API_DAYS = 365.0
+MAX_SERIES_BUCKETS = 62
+# 出口白名单：只放页面真正展示的字段，conn/root 等本机内部信息一律不出站
+RUNNING_PUBLIC_KEYS = ("project", "job", "role", "engine", "place", "place_type", "cpu", "since")
+WAITING_PUBLIC_KEYS = ("project", "job", "role", "engine", "why", "since", "kind")
+
+
+def _public_rows(rows, keys):
+    out = []
+    for r in rows or []:
+        if isinstance(r, dict):
+            out.append({k: r.get(k) for k in keys})
+    return out
+
+
+def _public_live_rows(data):
+    return (_public_rows(data.get("running"), RUNNING_PUBLIC_KEYS),
+            _public_rows(data.get("waiting"), WAITING_PUBLIC_KEYS))
+
+
+def _clamp_days(days):
+    try:
+        d = float(days)
+    except (TypeError, ValueError):
+        return 7.0
+    if not math.isfinite(d) or d <= 0:
+        return 7.0
+    return min(d, MAX_API_DAYS)
+
+
+def _downsample_snapshot(snap):
+    """series 桶太多时按等宽合并，最多保留 MAX_SERIES_BUCKETS 个桶（避免海量 SVG rect 卡死页面）。"""
+    if not isinstance(snap, dict):
+        return snap
+    series = snap.get("series")
+    if not isinstance(series, dict):
+        return snap
+    buckets = series.get("buckets")
+    if not isinstance(buckets, list) or len(buckets) <= MAX_SERIES_BUCKETS:
+        return snap
+    group = int(math.ceil(len(buckets) / float(MAX_SERIES_BUCKETS)))
+    merged = []
+    for i in range(0, len(buckets), group):
+        chunk = [b for b in buckets[i:i + group] if isinstance(b, dict)]
+        if not chunk:
+            continue
+        item = {"t0": chunk[0].get("t0"), "done": 0, "fail_ext": 0, "fail_work": 0, "merged": 0}
+        concs, fps = [], []
+        for b in chunk:
+            for k in ("done", "fail_ext", "fail_work", "merged"):
+                try:
+                    item[k] += float(b.get(k) or 0)
+                except (TypeError, ValueError):
+                    pass
+            if b.get("conc") is not None:
+                try:
+                    concs.append(float(b.get("conc")))
+                except (TypeError, ValueError):
+                    pass
+            if b.get("first_pass_pct") is not None:
+                try:
+                    fps.append(float(b.get("first_pass_pct")))
+                except (TypeError, ValueError):
+                    pass
+        item["conc"] = int(max(concs)) if concs else None
+        item["first_pass_pct"] = round(sum(fps) / len(fps), 1) if fps else None
+        for k in ("done", "fail_ext", "fail_work", "merged"):
+            if abs(item[k] - round(item[k])) < 1e-9:
+                item[k] = int(round(item[k]))
+        merged.append(item)
+    out = dict(snap)
+    out["series"] = dict(series)
+    out["series"]["buckets"] = merged[:MAX_SERIES_BUCKETS]
+    return out
 
 
 def fac_home():
@@ -462,7 +536,9 @@ def report_snapshot(roots=None, days=7.0, now=None, project=None, ver=None, comp
                              "review_ratio": None}}
     if roots is None:
         roots = read_projects_safe()
-    return report_mod.snapshot(roots, now=now, days=days, project=project, ver=ver, compare=compare, tz=tz)
+    days = _clamp_days(days)
+    snap = report_mod.snapshot(roots, now=now, days=days, project=project, ver=ver, compare=compare, tz=tz)
+    return _downsample_snapshot(snap)
 
 
 def snapshot(roots=None, days=7.0, now=None, project=None, ver=None, compare=None, tz="local"):
@@ -1116,9 +1192,10 @@ def cache_modes_for(roots, now, days=7.0, ver=""):
 # ---------- HTML / 数据承载 ----------
 
 def _live_from(data):
+    running, waiting = _public_live_rows(data)
     return {"now": data.get("now"), "summary": data.get("summary") or {},
             "alerts": data.get("alerts") or [], "machines": data.get("machines") or [],
-            "running": data.get("running") or [], "waiting": data.get("waiting") or [],
+            "running": running, "waiting": waiting,
             "disp_alive": bool(data.get("disp_alive")),
             "machines_full": bool(data.get("machines_full")),
             "project_unmerged": data.get("project_unmerged") or {}}
@@ -1237,10 +1314,10 @@ def build_static_page(now=None):
     for p in pnames:
         try:
             pl = collect(now=now, project=p, with_report=False)
+            pl_running, pl_waiting = _public_live_rows(pl)
             project_live[p] = {"summary": pl.get("summary") or {},
                                "alerts": pl.get("alerts") or [],
-                               "running": pl.get("running") or [],
-                               "waiting": pl.get("waiting") or []}
+                               "running": pl_running, "waiting": pl_waiting}
         except Exception:
             pass
     prev_blocks = {}
@@ -1397,6 +1474,7 @@ def redact_key(text):
 def api_payload(now=None, days=7.0, project="", ver="", compare=""):
     """只读 JSON 接口数据：核心复盘字段来自 report.snapshot（与 fac report --json 同源），再带实时段。"""
     now = float(now if now is not None else time.time())
+    days = _clamp_days(days)
     data = collect(now=now, days=days, project=project or None, ver=ver or None, compare=compare or None)
     snap = data.get("report") or report_snapshot(roots=read_projects_safe(), days=days, now=now,
                                                  project=project or None, ver=ver or None,
@@ -1404,9 +1482,13 @@ def api_payload(now=None, days=7.0, project="", ver="", compare=""):
     out = dict(snap)
     out["schema"] = 2
     out["now"] = data.get("now", now)
-    for k in ("summary", "alerts", "machines", "running", "waiting", "disp_alive",
+    out["days"] = days
+    running, waiting = _public_live_rows(data)
+    for k in ("summary", "alerts", "machines", "disp_alive",
               "machines_full", "charts", "project_unmerged", "cache_modes"):
         out[k] = data.get(k)
+    out["running"] = running
+    out["waiting"] = waiting
     out["markdown"] = _markdown_of(snap)
     return out
 
@@ -1435,6 +1517,10 @@ class BoardHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Robots-Tag", "noindex")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                         "img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
@@ -1519,6 +1605,8 @@ class BoardHandler(http.server.BaseHTTPRequestHandler):
             days = float(days_raw)
             if not math.isfinite(days) or days <= 0:
                 days = 7.0
+            elif days > MAX_API_DAYS:
+                days = MAX_API_DAYS
         except (TypeError, ValueError):
             days = 7.0
         project = one("project", "")

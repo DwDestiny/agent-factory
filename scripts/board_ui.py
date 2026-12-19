@@ -17,7 +17,6 @@ FAIL_LABEL = {
     "stopped": "被停", "env": "环境", "worker": "工人",
 }
 EXTERNAL_KINDS = ("quota", "engine_fault", "env")
-COLORS = ("var(--info)", "var(--ok)", "var(--warn)", "var(--muted)")
 
 
 def _clean(value, limit=None):
@@ -161,7 +160,7 @@ def json_for_script(value):
     return "".join(out)
 
 
-def _delta_badge(value, unit="", good="up", digits=1):
+def _delta_badge(value, unit="", good="up", digits=1, prefix="", baseline=""):
     if value is None or value == "":
         return '<span class="delta neutral">对比 —</span>'
     s = str(value)
@@ -177,9 +176,11 @@ def _delta_badge(value, unit="", good="up", digits=1):
             cls = "pos"
         elif good in ("up", "down"):
             cls = "neg"
-    txt = s
+    txt = prefix + s
     if unit and not txt.endswith(unit):
         txt += unit
+    if baseline:
+        txt += " · 较" + str(baseline).lstrip("较")
     return '<span class="delta {}">{}</span>'.format(cls, esc(txt))
 
 
@@ -210,35 +211,39 @@ def _waste_pct(ov):
 # ---------- CSS ----------
 
 CSS = r"""
-:root{color-scheme:light dark;--bg:#FAF9F7;--surface:#FFFFFF;--surface-2:#F3F2EE;--ink:#18181B;--muted:#646873;--line:#E6E4DF;--ok:#15803D;--ok-bg:#ECFDF3;--warn:#B45309;--warn-bg:#FEF3C7;--err:#B91C1C;--err-bg:#FEF2F2;--info:#1D4ED8;--info-bg:#EFF6FF;--bar-done:#1D4ED8;--bar-fail:#E6C7A8;--bar-ext:#B45309;--bar-qual:#B91C1C}
-@media (prefers-color-scheme: dark){:root{--bg:#111214;--surface:#191B1F;--surface-2:#22252B;--ink:#F3F4F6;--muted:#9CA3AF;--line:#2A2E37;--ok:#4ADE80;--ok-bg:#0D2818;--warn:#FBBF24;--warn-bg:#2D220B;--err:#F87171;--err-bg:#311316;--info:#60A5FA;--info-bg:#13233E;--bar-done:#60A5FA;--bar-fail:#6B5B45;--bar-ext:#FBBF24;--bar-qual:#F87171}}
+:root{color-scheme:light dark;--container-max:1240px;--focus-ring:#1D4ED8;--bg:#FAF9F7;--surface:#FFFFFF;--surface-2:#F3F2EE;--ink:#18181B;--muted:#646873;--line:#E6E4DF;--ok:#15803D;--ok-bg:#ECFDF3;--warn:#B45309;--warn-bg:#FEF3C7;--err:#B91C1C;--err-bg:#FEF2F2;--info:#1D4ED8;--info-bg:#EFF6FF;--bar-done:#1D4ED8;--bar-fail:#E6C7A8;--bar-ext:#B45309;--bar-qual:#B91C1C}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#111214;--surface:#191B1F;--surface-2:#22252B;--ink:#F3F4F6;--muted:#9CA3AF;--line:#2A2E37;--ok:#4ADE80;--ok-bg:#0D2818;--warn:#FBBF24;--warn-bg:#2D220B;--err:#F87171;--err-bg:#311316;--info:#60A5FA;--info-bg:#13233E;--bar-done:#60A5FA;--bar-fail:#6B5B45;--bar-ext:#FBBF24;--bar-qual:#F87171}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#111214;--surface:#191B1F;--surface-2:#22252B;--ink:#F3F4F6;--muted:#9CA3AF;--line:#2A2E37;--ok:#4ADE80;--ok-bg:#0D2818;--warn:#FBBF24;--warn-bg:#2D220B;--err:#F87171;--err-bg:#311316;--info:#60A5FA;--info-bg:#13233E;--bar-done:#60A5FA;--bar-fail:#6B5B45;--bar-ext:#FBBF24;--bar-qual:#F87171}
+:root[data-theme="light"]{color-scheme:light;--bg:#FAF9F7;--surface:#FFFFFF;--surface-2:#F3F2EE;--ink:#18181B;--muted:#646873;--line:#E6E4DF;--ok:#15803D;--ok-bg:#ECFDF3;--warn:#B45309;--warn-bg:#FEF3C7;--err:#B91C1C;--err-bg:#FEF2F2;--info:#1D4ED8;--info-bg:#EFF6FF;--bar-done:#1D4ED8;--bar-fail:#E6C7A8;--bar-ext:#B45309;--bar-qual:#B91C1C}
 *{box-sizing:border-box}
+:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
+.chart .hit:focus-visible{outline-offset:-2px}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;font-size:15px;line-height:1.5;font-variant-numeric:tabular-nums}
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer}
 [hidden]{display:none!important}
 .topbar{position:sticky;top:0;z-index:20;background:var(--surface);border-bottom:1px solid var(--line)}
-.topbar-inner{max-width:1240px;margin:0 auto;padding:8px 24px;min-height:56px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.topbar-inner{max-width:var(--container-max);margin:0 auto;padding:8px 24px;min-height:56px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:8px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
 .pulse{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 4px var(--ok-bg)}
 .pulse.off{background:var(--err);box-shadow:0 0 0 4px var(--err-bg)}
 .pulse-label{font-size:.78rem;color:var(--muted);font-weight:500}
 .controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
-.seg{display:inline-flex;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:2px;gap:2px}
+.seg{display:inline-flex;flex-wrap:wrap;max-width:100%;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:2px;gap:2px}
 .seg button{border:0;background:transparent;padding:5px 9px;border-radius:7px;font-size:.82rem;color:var(--muted);white-space:nowrap}
 .seg button.on{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:0 0 0 1px var(--line)}
-select,.btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:5px 9px;font-size:.82rem;min-height:30px}
+select,.btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:5px 9px;font-size:.82rem;min-height:30px;max-width:100%;min-width:0}
 .btn:hover,.seg button:hover{background:var(--surface-2)}
 .btn.primary{border-color:var(--info);color:var(--info);background:var(--info-bg)}
-.toggle{display:inline-flex;align-items:center;gap:5px;font-size:.82rem;color:var(--muted);white-space:nowrap}
+.toggle{display:inline-flex;align-items:center;gap:5px;font-size:.82rem;color:var(--muted);white-space:nowrap;max-width:100%}
 .updated{font-size:.75rem;color:var(--muted);white-space:nowrap}
-main{max-width:1240px;margin:0 auto;padding:18px 24px 64px}
+main{max-width:var(--container-max);margin:0 auto;padding:18px 24px 64px}
 .layer{margin:0 0 22px}
 .layer-head{display:flex;align-items:baseline;gap:10px;margin:0 0 10px}
 .layer-head h2{font-size:1rem;font-weight:650;margin:0}
 .layer-head .hint{font-size:.78rem;color:var(--muted)}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
 .muted{color:var(--muted)}
 .small{font-size:.82rem}
 .tiny{font-size:.75rem}
@@ -269,7 +274,7 @@ main{max-width:1240px;margin:0 auto;padding:18px 24px 64px}
 .machine-top{display:flex;justify-content:space-between;gap:8px;align-items:baseline;font-size:.85rem}
 .machine-name{font-weight:600;overflow-wrap:anywhere}
 .machine-nums{color:var(--muted);white-space:nowrap}
-.bar{position:relative;height:8px;border-radius:5px;background:var(--surface-2);overflow:visible;margin-top:6px}
+.bar{position:relative;height:8px;border-radius:5px;background:var(--surface-2);border:1px solid var(--line);overflow:visible;margin-top:6px}
 .bar-used{display:block;height:100%;border-radius:5px;background:var(--info)}
 .bar.over .bar-used{background:var(--err)}
 .bar .reserve-tick{position:absolute;top:-3px;bottom:-3px;width:0;border-left:2px dashed var(--warn)}
@@ -289,41 +294,55 @@ td.job{font-weight:600}
 .badge.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
 .badge.err{background:var(--err-bg);color:var(--err);border-color:var(--err)}
 .badge.ok{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
-.meter{display:inline-block;width:70px;height:5px;background:var(--surface-2);vertical-align:middle;border-radius:4px;overflow:hidden;margin-left:5px}
+.meter{display:inline-block;width:70px;height:5px;background:var(--surface-2);border:1px solid var(--line);vertical-align:middle;border-radius:4px;overflow:hidden;margin-left:5px}
 .meter span{display:block;height:100%;background:var(--ok)}
 .meter.warn span{background:var(--warn)}
 .meter.err span{background:var(--err)}
 .trend-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:14px;align-items:start}
+.trend-grid>*,.live-grid>*{min-width:0}
 .charts{max-width:100%}
-.chart{margin:0 0 12px;max-width:100%}
+.chart{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:6px;margin:0 0 12px;max-width:100%}
 .chart:last-child{margin-bottom:0}
-.chart-title{font-size:.8rem;color:var(--muted);margin:0 0 4px;line-height:1.3}
-.chart-body{display:flex;align-items:stretch;gap:6px}
-.y-axis{position:relative;width:26px;height:118px;flex:0 0 26px;font-size:12px;color:var(--muted);line-height:1.2}
-.y-axis span{position:absolute;right:0;white-space:nowrap}
-.y-axis span.top{top:0}
-.y-axis span.mid{top:50%;transform:translateY(-50%)}
-.y-axis span.bottom{bottom:0}
-.chart-plot{position:relative;flex:1;min-width:0;height:118px}
+.chart-title{grid-column:1/-1;font-size:.8rem;color:var(--muted);margin:0 0 4px;line-height:1.3}
+.legend{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;margin:0 0 5px;font-size:.75rem;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:4px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid var(--line)}
+.sw.bar-done{background:var(--bar-done)}
+.sw.bar-ext{background:var(--bar-ext)}
+.sw.bar-qual{background:var(--bar-qual)}
+.sw.line-conc{background:var(--info);height:3px}
+.sw.line-fp{background:var(--ok);height:3px}
+.chart-body{display:contents}
+.y-axis{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-end;min-width:26px;height:118px;font-size:12px;color:var(--muted);line-height:1.2;white-space:nowrap}
+.y-axis span{white-space:nowrap}
+.chart-plot{position:relative;min-width:0;height:118px}
 .chart svg{display:block;width:100%;height:118px;overflow:visible}
 .chart .bar-done{fill:var(--bar-done)}
-.chart .bar-fail{fill:var(--bar-fail)}
 .chart .bar-ext{fill:var(--bar-ext)}
 .chart .bar-qual{fill:var(--bar-qual)}
 .chart .conc{fill:none;stroke:var(--info);stroke-width:2;vector-effect:non-scaling-stroke}
 .chart .fp{fill:none;stroke:var(--ok);stroke-width:2;vector-effect:non-scaling-stroke}
-.conc-dot{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--info);transform:translate(-50%,-50%);pointer-events:none}
+.conc-dot,.fp-dot{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--info);transform:translate(-50%,-50%);pointer-events:none}
+.fp-dot{background:var(--ok)}
 .chart .hit{fill:transparent;cursor:pointer}
 .chart .hit:focus{outline:2px solid var(--info);outline-offset:-2px}
 .chart .grid{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
-.x-axis{position:relative;height:17px;margin-left:32px;font-size:12px;color:var(--muted);line-height:1.2}
+.x-axis{position:relative;height:17px;grid-column:2;margin-left:0;font-size:12px;color:var(--muted);line-height:1.2}
 .x-axis span{position:absolute;top:0;white-space:nowrap}
 .tip{position:fixed;z-index:30;max-width:300px;padding:6px 8px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;font-size:.78rem;line-height:1.4;pointer-events:none;display:none;white-space:normal;overflow-wrap:anywhere}
 .tip.show{display:block}
 .subcard{margin-top:0}
+.subcards{display:grid;gap:14px}
+.error-banner{border:1px solid var(--err);background:var(--err-bg);color:var(--err);border-radius:10px;padding:10px 13px;margin-bottom:12px;font-size:.86rem;overflow-wrap:anywhere}
+.error-banner strong{display:block;margin-bottom:2px}
+.error-actions,.empty-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.readonly-label{color:var(--muted)}
+#worker-table th,#worker-table td,#project-table th,#project-table td{min-width:64px}
+#worker-table th:first-child,#worker-table td:first-child,#project-table th:first-child,#project-table td:first-child{position:sticky;left:0;z-index:1;background:var(--surface)}
+#worker-table th:first-child,#project-table th:first-child{background:var(--surface-2)}
 .subcard h3,.wind h3{font-size:.84rem;font-weight:600;margin:0 0 8px}
 .fail-row{display:grid;grid-template-columns:64px minmax(0,1fr) auto;align-items:center;gap:8px;padding:4px 0;font-size:.8rem}
-.fail-track{height:9px;border-radius:5px;background:var(--surface-2);overflow:hidden}
+.fail-track{height:9px;border-radius:5px;background:var(--surface-2);border:1px solid var(--line);overflow:hidden}
 .fail-fill{display:block;height:100%;min-width:1px}
 .fail-fill.external{background:var(--bar-ext)}
 .fail-fill.quality{background:var(--bar-qual)}
@@ -357,6 +376,7 @@ ul.plain{margin:2px 0;padding-left:1.1rem}
 @media (max-width:1099px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.kpi:nth-child(4),.kpi:nth-child(5){grid-column:span 1}.live-grid,.trend-grid{grid-template-columns:1fr}}
 @media (max-width:759px){
  body{font-size:14px}
+ .topbar{position:static}
  .topbar-inner{padding:7px 14px;gap:7px;min-height:0}
  .controls{margin-left:0;width:100%}
  main{padding:14px 14px 48px}
@@ -367,14 +387,12 @@ ul.plain{margin:2px 0;padding-left:1.1rem}
  th{white-space:normal;font-size:.76rem;padding-right:5px}
  td{padding-right:5px;font-size:.8rem}
  .meter{width:52px}
- .y-axis{width:24px;flex-basis:24px}
- .x-axis{margin-left:30px}
  table.stack,table.stack tbody,table.stack tr,table.stack td{display:block;width:100%}
  table.stack thead{display:none}
  table.stack tr{padding:7px 0}
  table.stack tr+tr{border-top:1px solid var(--line)}
  table.stack td{border:0!important;padding:0;display:inline;margin-right:.65em}
- table.stack td::before{content:attr(data-label) "：";color:var(--muted)}
+ table.stack td[data-label]:not([data-label=""])::before{content:attr(data-label) "：";color:var(--muted)}
  table.stack td.empty{display:none}
  table.stack td.job{display:block;font-weight:600;margin:0 0 2px}
  table.stack td.job::before{content:none}
@@ -382,6 +400,11 @@ ul.plain{margin:2px 0;padding-left:1.1rem}
  table.stack tr.group-row td{display:block;font-size:.78rem;color:var(--muted)}
  table.stack tr.group-row td::before{content:none}
  .fail-row{grid-template-columns:56px minmax(0,1fr) auto;font-size:.76rem}
+}
+@media (max-width:430px){
+ select,.btn,.seg button,.toggle,.btn-mini,.sort-btn,.project-link,summary{min-height:36px}
+ .toggle input[type=checkbox]{width:18px;height:18px}
+ .tiny,.small,.badge,.delta,.updated,.kpi .label,.kpi .sub,.layer-head .hint,.compare-card .label,th,td,summary,.chart-title,.fail-row,.eff-line,.empty,.toast,.tip{font-size:12px}
 }
 """
 
@@ -391,6 +414,7 @@ ul.plain{margin:2px 0;padding-left:1.1rem}
 def _kpis(snap):
     ov = snap.get("overview") or {}
     delta = snap.get("delta") or {}
+    bl = delta.get("baseline_label") or ""
     fp = ov.get("first_pass") or {}
     wall = ov.get("wall") or {}
     handoff = ov.get("handoff") or {}
@@ -413,18 +437,18 @@ def _kpis(snap):
     cards = [
         ("kpi-throughput", "吞吐与合并",
          "{} 件".format(ov.get("done", 0)),
-         _delta_badge(delta.get("merged"), " 件", "up"),
+         _delta_badge(delta.get("merged"), " 件", "up", prefix="合并 ", baseline=bl),
          "总派工 {} · 合并 {} 件 · 完成率 {}".format(
              ov.get("total", 0), ov.get("merged", 0),
              fmt_pct(ov.get("completion_rate")) if ov.get("total") else "—")),
         ("kpi-first-pass", "验收一次过率",
          fmt_pct(fp.get("pct")) if fp.get("n") else "—",
-         _delta_badge(delta.get("first_pass_pct"), " 个百分点", "up"),
+         _delta_badge(delta.get("first_pass_pct"), " 个百分点", "up", baseline=bl),
          "{} / {} 件首轮通过 · 返工 {} 轮（剔除环境失败/没结论）".format(
              fp.get("passed", 0), fp.get("n", 0), fp.get("rework_rounds", 0))),
         ("kpi-pace", "交付节拍 P50",
          fmt_sec(wall.get("median_s")),
-         _delta_badge(delta.get("median_wall_s"), " 秒", "down"),
+         _delta_badge(delta.get("median_wall_s"), " 秒", "down", baseline=bl),
          "交接等待 中位 {} / P80 {}（{} 次）· 审验工时比 {}".format(
              fmt_sec(handoff.get("median_s")), fmt_sec(handoff.get("p80_s")),
              handoff.get("n", 0),
@@ -432,13 +456,13 @@ def _kpis(snap):
         ("kpi-waste", "失败浪费 & 真绕闸",
          "{} · 真绕闸 {} 次".format(fmt_pct(wp) if wp is not None else "—",
                                    ov.get("bypass_true", ov.get("bypass", 0))),
-         _delta_badge(delta.get("waste_pct"), " 个百分点", "down"),
-         "失败浪费 {} 秒（外部 {} / 质量 {}）· 条件兑现 {} 次".format(
-             fmt_num(waste.get("total", 0)), fmt_num(waste.get("external", 0)),
-             fmt_num(waste.get("quality", 0)), ov.get("hold_resolved", 0))),
+         _delta_badge(delta.get("waste_pct"), " 个百分点", "down", baseline=bl),
+         "失败浪费 {}（外部 {} / 质量 {}）· 条件兑现 {} 次".format(
+             fmt_sec(waste.get("total", 0)), fmt_sec(waste.get("external", 0)),
+             fmt_sec(waste.get("quality", 0)), ov.get("hold_resolved", 0))),
         ("kpi-cache", "缓存命中 & 增量省时",
          cache_main,
-         _delta_badge(delta.get("cache_hit_pct"), " 个百分点", "up"),
+         _delta_badge(delta.get("cache_hit_pct"), " 个百分点", "up", baseline=bl),
          "增量省时 {} · {}".format(saved_txt, cost_txt)),
     ]
     out = ['<div class="kpis">']
@@ -449,7 +473,6 @@ def _kpis(snap):
                 cid, esc(label), esc(value), delta_html, esc(sub)))
     out.append("</div>")
     return "".join(out)
-
 
 def _alerts(live):
     alerts = live.get("alerts") or []
@@ -477,7 +500,8 @@ def _alerts(live):
 def _machines(live):
     machines = live.get("machines") or []
     if not machines:
-        return '<div class="empty">还没有登记机器。</div>'
+        return ('<div class="empty">还没有登记机器。运行 <code class="mono">fac places</code> 查看场所，'
+                '或在 <code class="mono">~/.config/factory/places</code> 登记机器。</div>')
     out = []
     for m in machines:
         total = m.get("total")
@@ -575,7 +599,8 @@ def _jobs(live):
                              "place": "", "last": "{}{} · 已等 {}".format(prefix, why, when),
                              "state": "wait"})
     if not rows:
-        return '<div class="empty">没有在跑或等着的活。</div>'
+        return ('<div class="empty">没有在跑或等着的活。运行 <code class="mono">fac dispatch status</code> 查看队列，'
+                '或 <code class="mono">fac add &lt;活名&gt;</code> 派一件。</div>')
 
     def cell(label, value, cls=""):
         value = value or ""
@@ -615,7 +640,7 @@ def _jobs(live):
     out = [table_for(first)]
     if rest:
         out.append('<details><summary>还有 {} 行，点开看</summary>{}</details>'.format(
-            len(rest), table_for(rest, include_group=False)))
+            len(rest), table_for(rest, include_group=True)))
     return "".join(out)
 
 
@@ -625,8 +650,7 @@ def _live_panel(live):
         s.get("running", 0), s.get("waiting", 0), s.get("done24", 0), s.get("merged24", 0))
     mscope = "全机占用 · 占核 / 总核" if live.get("machines_full") else "占核 / 总核"
     return (
-        _alerts(live)
-        + '<p class="live-headline">{}</p>'.format(esc(headline))
+        '<p class="live-headline">{}</p>'.format(esc(headline))
         + '<div class="live-grid">'
         + '<div class="card"><div class="live-title"><span>机器资源池</span><span class="tiny muted">{}</span></div>{}</div>'.format(esc(mscope), _machines(live))
         + '<div class="card"><div class="live-title"><span>在跑与排队</span><span class="tiny muted">前 20 条展开，其余点开看</span></div>{}</div>'.format(_jobs(live))
@@ -679,9 +703,17 @@ def _x_labels(buckets, gran, n=5):
         fb = time.strftime("%H:%M UTC" if gran == "hour" else "%m-%d UTC",
                            time.gmtime(float(b.get("t0") or 0)))
         out.append('<span style="left:{:.2f}%;transform:{}" data-utc-label="{}" data-kind="{}">{}</span>'.format(
-            left, tr, esc(iso), esc(gran), esc(fb)))
+            left, tr, esc(iso), esc("hour" if gran == "hour" else "date"), esc(fb)))
     out.append("</div>")
     return "".join(out)
+
+
+def _legend(items):
+    parts = ['<div class="legend" aria-label="图例">']
+    for cls, label in items:
+        parts.append('<span><i class="sw {}" aria-hidden="true"></i>{}</span>'.format(esc(cls), esc(label)))
+    parts.append("</div>")
+    return "".join(parts)
 
 
 def _trend_svg(snap):
@@ -689,6 +721,7 @@ def _trend_svg(snap):
     buckets = series.get("buckets") or []
     gran = series.get("granularity") or "day"
     is_hour = gran == "hour"
+    gran_attr = "hour" if is_hour else "date"
     max_bar = max([_safe_float(b.get("done")) + _safe_float(b.get("fail_ext")) + _safe_float(b.get("fail_work"))
                    for b in buckets] or [0])
     ytop = max(2.0, max_bar)
@@ -703,7 +736,7 @@ def _trend_svg(snap):
     n = max(1, len(buckets))
     W, H = 240.0, 100.0
     slot = W / float(n)
-    bw = max(2.0, slot * 0.72)
+    bw = max(1.0, min(slot * 0.72, slot * 0.85))
 
     bars = ['<svg viewBox="0 0 240 100" preserveAspectRatio="none" role="img" aria-label="{}">'.format(
         "近 24 小时每小时产出" if is_hour else "日产出")]
@@ -714,23 +747,24 @@ def _trend_svg(snap):
         done = _safe_float(b.get("done"))
         fext = _safe_float(b.get("fail_ext"))
         fqual = _safe_float(b.get("fail_work"))
-        total = done + fext + fqual
         x = i * slot + (slot - bw) / 2.0
         ycur = H
-        for cls, val in (("bar-fail", fqual), ("bar-ext", fext), ("bar-done", done)):
+        for cls, val in (("bar-qual", fqual), ("bar-ext", fext), ("bar-done", done)):
             if val:
                 h = H * val / ytop
                 ycur -= h
                 bars.append('<rect class="{}" x="{:.3f}" y="{:.3f}" width="{:.3f}" height="{:.3f}"/>'.format(
                     cls, x, ycur, bw, h))
         iso = iso_utc(b.get("t0"))
-        fb = "{} UTC 做完 {} 件，没做成 {} 件".format(
+        fb = "{} UTC 做完 {} 件，没做成 {} 件（外部失败 {} 件，质量失败 {} 件）".format(
             time.strftime("%m-%d %H:%M" if is_hour else "%m-%d", time.gmtime(float(b.get("t0") or 0))),
-            int(done), int(fext + fqual))
+            int(done), int(fext + fqual), int(fext), int(fqual))
         bars.append(
             '<rect class="hit" data-measure="ignore" x="{:.3f}" y="0" width="{:.3f}" height="100" tabindex="0" '
-            'data-kind="bar" data-utc="{}" data-done="{}" data-fail="{}"><title>{}</title></rect>'.format(
-                i * slot, slot, esc(iso), int(done), int(fext + fqual), esc(fb)))
+            'data-kind="bar" data-gran="{}" data-utc="{}" data-done="{}" data-fail="{}" '
+            'data-fail-ext="{}" data-fail-qual="{}"><title>{}</title></rect>'.format(
+                i * slot, slot, gran_attr, esc(iso), int(done), int(fext + fqual),
+                int(fext), int(fqual), esc(fb)))
     bars.append("</svg>")
 
     lines = ['<svg viewBox="0 0 240 100" preserveAspectRatio="none" role="img" aria-label="{}">'.format(
@@ -769,7 +803,8 @@ def _trend_svg(snap):
         if v is None:
             continue
         x, y = point(i, v)
-        dot = '<span class="conc-dot" style="left:{:.4f}%;top:{:.4f}%"></span>'.format(x * 100.0 / W, y)
+        dot = '<span class="{}" style="left:{:.4f}%;top:{:.4f}%"></span>'.format(
+            "conc-dot" if is_hour else "fp-dot", x * 100.0 / W, y)
         break
     for i, b in enumerate(buckets):
         iso = iso_utc(b.get("t0"))
@@ -780,21 +815,23 @@ def _trend_svg(snap):
                 "没有采样记录" if is_hour else "一次过率没有记录")
             attr = ""
         else:
-            fb = "{} UTC {} {} 件".format(
+            fb = "{} UTC {} {}{}".format(
                 time.strftime("%m-%d %H:%M" if is_hour else "%m-%d", time.gmtime(float(b.get("t0") or 0))),
                 "同时在跑" if is_hour else "一次过率",
-                _safe_float(v))
+                _safe_float(v), " 件" if is_hour else "%")
             attr = fmt_num(v)
         lines.append(
             '<rect class="hit" data-measure="ignore" x="{:.3f}" y="0" width="{:.3f}" height="100" tabindex="0" '
-            'data-kind="{}" data-utc="{}" data-val="{}"><title>{}</title></rect>'.format(
-                i * slot, slot, "line" if is_hour else "fp", esc(iso), esc(attr), esc(fb)))
+            'data-kind="{}" data-gran="{}" data-utc="{}" data-val="{}"><title>{}</title></rect>'.format(
+                i * slot, slot, "line" if is_hour else "fp", gran_attr, esc(iso), esc(attr), esc(fb)))
     lines.append("</svg>")
     if dot:
         lines.append(dot)
 
     title1 = "每小时做完几件（浅色是没做成的）" if is_hour else "每日产出（柱：完成 / 外部失败 / 质量失败）"
     title2 = "同时在跑几件 · 按做完的算" if is_hour else "日一次过率折线"
+    legend1 = _legend([("bar-done", "完成"), ("bar-ext", "外部失败"), ("bar-qual", "质量失败")])
+    legend2 = _legend([("line-conc" if is_hour else "line-fp", "同时在跑" if is_hour else "一次过率")])
     done_total = sum(_safe_float(b.get("done")) for b in buckets)
     merged_total = sum(_safe_float(b.get("merged")) for b in buckets)
     fail_total = sum(_safe_float(b.get("fail_ext")) + _safe_float(b.get("fail_work")) for b in buckets)
@@ -819,15 +856,14 @@ def _trend_svg(snap):
     return (
         '<p class="small">{}</p>'
         '<div class="charts">'
-        '<div class="chart"><div class="chart-title">{}</div>'
+        '<div class="chart"><div class="chart-title">{}</div>{}'
         '<div class="chart-body">{}<div class="chart-plot">{}</div></div>{}</div>'
-        '<div class="chart"><div class="chart-title">{}</div>'
+        '<div class="chart"><div class="chart-title">{}</div>{}'
         '<div class="chart-body">{}<div class="chart-plot">{}</div></div>{}</div>'
         '</div><p class="small muted">{}</p>'
     ).format(
-        esc(concl), esc(title1), _y_axis(ytop), "".join(bars), _x_labels(buckets, gran),
-        esc(title2), _y_axis(ytop_line), "".join(lines), _x_labels(buckets, gran), esc(fail_line))
-
+        esc(concl), esc(title1), legend1, _y_axis(ytop), "".join(bars), _x_labels(buckets, gran),
+        esc(title2), legend2, _y_axis(ytop_line), "".join(lines), _x_labels(buckets, gran), esc(fail_line))
 
 def _failures(snap):
     ov = snap.get("overview") or {}
@@ -898,7 +934,7 @@ def _trends_panel(snap, live):
         '<div class="trend-grid">'
         '<div class="card"><div class="live-title"><span>趋势与根因</span>'
         '<span class="tiny muted">浏览器本地时区</span></div>{}</div>'
-        '<div>{}{}</div></div>'.format(_trend_svg(snap), _failures(snap), _quality(snap))
+        '<div class="subcards">{}{}</div></div>'.format(_trend_svg(snap), _failures(snap), _quality(snap))
     )
 
 
@@ -936,7 +972,8 @@ def _worker_rows(snap, sort_key="", sort_dir="asc"):
             return m.get(sort_key, 0)
         engines.sort(key=val, reverse=(sort_dir == "desc"))
     if not engines:
-        return '<tr><td colspan="12" class="empty">还没有引擎记录。</td></tr>'
+        return ('<tr><td colspan="12" class="empty">还没有引擎记录。运行 <code class="mono">fac init</code> 配置引擎，'
+                '完成一次派工后这里会显示矩阵。</td></tr>')
     out = []
     for e in engines:
         eng = e.get("engine") or "—"
@@ -986,11 +1023,13 @@ def _worker_rows(snap, sort_key="", sort_dir="asc"):
 
 def _workers_panel(snap, sort_key="", sort_dir="asc"):
     def th(key, label):
-        mark = ""
+        mark = ' <span class="sort-ind" aria-hidden="true">⇅</span>'
+        aria = "none"
         if sort_key == key:
-            mark = " ▲" if sort_dir == "asc" else " ▼"
-        return '<th data-sort="{}"><button type="button" class="sort-btn" data-sort="{}">{}{}</button></th>'.format(
-            esc_attr(key), esc_attr(key), esc(label), mark)
+            mark = ' <span class="sort-ind" aria-hidden="true">{}</span>'.format("▲" if sort_dir == "asc" else "▼")
+            aria = "ascending" if sort_dir == "asc" else "descending"
+        return ('<th data-sort="{}" aria-sort="{}"><button type="button" class="sort-btn" data-sort="{}">'
+                '{}{}</button></th>').format(esc_attr(key), aria, esc_attr(key), esc(label), mark)
     headers = [
         th("engine", "引擎"), "<th>家族</th>", "<th>状态（本地时区冷却）</th>",
         th("health_score", "健康分"), "<th>并发（有效/静态）</th>",
@@ -1009,7 +1048,8 @@ def _projects_panel(snap, live):
     unmerged = live.get("project_unmerged") or {}
     projects = snap.get("projects") or []
     if not projects:
-        return '<div class="empty">没有项目记录。</div>'
+        return ('<div class="empty">没有项目记录。在项目目录里运行 <code class="mono">fac dispatch join</code> 登记项目，'
+                '再运行 <code class="mono">fac dispatch on</code> 启动调度室。</div>')
     out = ['<div class="table-wrap"><table id="project-table"><thead><tr>'
            '<th>项目</th><th>派工</th><th>完成率</th><th>合并</th><th>没合</th>'
            '<th>一次过率</th><th>返工最多分支</th><th>待拔根</th><th>增量熔断</th>'
@@ -1077,6 +1117,22 @@ def _efficiency_panel(snap, cache_modes=None):
     return "".join(out)
 
 
+def _dash(value):
+    if value is None:
+        return "—"
+    s = str(value)
+    if s in ("None", "undefined"):
+        return "—"
+    return value
+
+
+def _compare_guidance():
+    return ('<section id="compare-panel" class="compare-panel">'
+            '<div class="empty">当前只有 1 个版本（或还没有第二个版本），不能和“上期”对比。'
+            '<div class="empty-actions"><button type="button" class="btn primary" data-compare-prev-action="1">'
+            '切回近 7 天并对比上期</button></div></div></section>')
+
+
 def _compare_panel(block, hidden=True):
     if not isinstance(block, dict) or not block:
         return '<section id="compare-panel" class="compare-panel"{}><div class="empty">选择基线与目标版本后显示对照。</div></section>'.format(
@@ -1089,13 +1145,13 @@ def _compare_panel(block, hidden=True):
     out.append('<div class="compare-head"><strong>版本对比</strong>'
                '<span class="verdict {0}">{0}</span>'
                '<span class="muted small">基线 {1} → 目标 {2}</span></div>'.format(
-                   esc(verdict), esc(block.get("baseline_label") or "—"),
-                   esc(block.get("target_label") or "—")))
+                   esc(verdict), esc(_dash(block.get("baseline_label") or "—")),
+                   esc(_dash(block.get("target_label") or "—"))))
     cards = [
-        ("合并吞吐", "{} → {}（{}）".format(base.get("merged"), target.get("merged"), delta.get("merged") if delta.get("merged") is not None else "—")),
-        ("一次过率", "{} → {}（{}）".format(fmt_pct(base.get("first_pass_pct")), fmt_pct(target.get("first_pass_pct")), delta.get("first_pass_pct") if delta.get("first_pass_pct") is not None else "—")),
-        ("单件中位耗时", "{} → {}（{}）".format(fmt_sec(base.get("median_wall_s")), fmt_sec(target.get("median_wall_s")), delta.get("median_wall_s") if delta.get("median_wall_s") is not None else "—")),
-        ("失败浪费占比", "{} → {}（{}）".format(fmt_pct(base.get("waste_pct")), fmt_pct(target.get("waste_pct")), delta.get("waste_pct") if delta.get("waste_pct") is not None else "—")),
+        ("合并吞吐", "{} → {}（{}）".format(_dash(base.get("merged")), _dash(target.get("merged")), _dash(delta.get("merged")))),
+        ("一次过率", "{} → {}（{}）".format(fmt_pct(base.get("first_pass_pct")), fmt_pct(target.get("first_pass_pct")), _dash(delta.get("first_pass_pct")))),
+        ("单件中位耗时", "{} → {}（{}）".format(fmt_sec(base.get("median_wall_s")), fmt_sec(target.get("median_wall_s")), _dash(delta.get("median_wall_s")))),
+        ("失败浪费占比", "{} → {}（{}）".format(fmt_pct(base.get("waste_pct")), fmt_pct(target.get("waste_pct")), _dash(delta.get("waste_pct")))),
     ]
     out.append('<div class="compare-cards">')
     for label, val in cards:
@@ -1105,14 +1161,14 @@ def _compare_panel(block, hidden=True):
                '<th>维度</th><th>基线</th><th>目标</th><th>变化</th></tr></thead><tbody>')
     for r in block.get("metrics") or []:
         out.append('<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
-            esc(r.get("label") or r.get("metric")), esc(r.get("baseline")),
-            esc(r.get("target")), esc(r.get("delta"))))
+            esc(_dash(r.get("label") or r.get("metric"))), esc(_dash(r.get("baseline"))),
+            esc(_dash(r.get("target"))), esc(_dash(r.get("delta")))))
     out.append('</tbody></table></div>')
     reasons = block.get("reasons") or []
     if reasons:
         out.append('<ul class="quality-list small">')
         for r in reasons:
-            out.append('<li>{}</li>'.format(esc(r)))
+            out.append('<li>{}</li>'.format(esc(_dash(r))))
         out.append('</ul>')
     out.append('</section>')
     return "".join(out)
@@ -1126,15 +1182,16 @@ def render_page(snap, live, payload, extra=None, compare_default=None, hidden_co
     versions = payload.get("versions") or snap.get("versions") or []
     live = live or {}
     s = live.get("summary") or {}
-    updated = _time_el(payload.get("now") or snap.get("now") or time.time(), "time")
+    updated = _time_el(payload.get("now") or snap.get("now") or time.time(), "time").replace(
+        "<time ", '<time id="updated-time" ', 1)
     proj_opts = ['<option value="">全部项目</option>']
     for p in project_names:
         proj_opts.append('<option value="{}">{}</option>'.format(esc_attr(p), esc(p)))
     ver_opts = ['<option value="">最近版本</option>']
     for v in versions:
         ver_opts.append('<option value="{}">{}</option>'.format(esc_attr(v), esc(v)))
-    base_opts = ['<option value="__prev__">上期</option>'] if not versions else []
-    target_opts = ['<option value="__prev__">上期</option>'] if not versions else []
+    base_opts = []
+    target_opts = []
     for v in versions:
         base_opts.append('<option value="{}">{}</option>'.format(esc_attr(v), esc(v)))
         target_opts.append('<option value="{}">{}</option>'.format(esc_attr(v), esc(v)))
@@ -1170,7 +1227,8 @@ def render_page(snap, live, payload, extra=None, compare_default=None, hidden_co
       <select id="ver-select" aria-label="按版本" {ver_hidden}>{ver_opts}</select>
       <select id="project-filter" aria-label="项目筛选">{proj_opts}</select>
       <label class="toggle"><input type="checkbox" id="compare-toggle"> 版本对比</label>
-      <span id="compare-selects" class="toggle" hidden>基线 <select id="compare-base" aria-label="基线版本">{base_opts}</select> 目标 <select id="compare-target" aria-label="目标版本">{target_opts}</select></span>
+      <span id="compare-selects" class="toggle" hidden><span id="compare-picks">基线 <select id="compare-base" aria-label="基线版本">{base_opts}</select> 目标 <select id="compare-target" aria-label="目标版本">{target_opts}</select></span><span id="compare-readonly" class="readonly-label" hidden></span></span>
+      <button type="button" class="btn" id="theme-toggle" aria-label="切换浅色/深色主题">深色主题</button>
       <button type="button" class="btn primary" id="export-md">导出复盘 .md</button>
       <button type="button" class="btn" id="copy-json">复制 JSON</button>
       <span class="updated">更新于 {updated}</span>
@@ -1178,6 +1236,8 @@ def render_page(snap, live, payload, extra=None, compare_default=None, hidden_co
   </div>
 </header>
 <main id="app">
+  <div id="error-banner" class="error-banner" role="alert" hidden></div>
+  <div id="alert-bar-slot">{alerts_html}</div>
   <section id="compare-panel-wrap">{compare_panel}</section>
   <section class="layer" data-layer="1" id="layer-kpis">
     <div class="layer-head"><h2>第一层 · 5 张北极星 KPI 决策卡</h2><span class="hint">结论先于明细</span></div>
@@ -1224,7 +1284,9 @@ def render_page(snap, live, payload, extra=None, compare_default=None, hidden_co
         base_opts="".join(base_opts),
         target_opts="".join(target_opts),
         updated=updated,
-        compare_panel=_compare_panel(compare_default, hidden=hidden_compare),
+        alerts_html=_alerts(live),
+        compare_panel=(_compare_guidance() if (snap.get("scope", {}).get("mode") == "ver" and len(versions) < 2)
+                       else _compare_panel(compare_default, hidden=hidden_compare)),
         kpis=_kpis(snap), live_panel=_live_panel(live),
         trends_panel=_trends_panel(snap, live),
         workers_panel=_workers_panel(snap),
@@ -1241,12 +1303,27 @@ JS = r"""
   var payloadEl=document.getElementById('board-data');
   var payload={};
   try{payload=JSON.parse(payloadEl?payloadEl.textContent:'{}');}catch(e){payload={};}
-  var state={days:'7',ver:'',project:'',compare:'',compareOpen:false,sortKey:'',sortDir:'asc',snap:null,live:null,markdown:'',extra:{},compareBlock:null};
+  var state={days:'7',ver:'',project:'',compare:'',compareOpen:false,sortKey:'',sortDir:'asc',snap:null,live:null,markdown:'',extra:{},compareBlock:null,reqSeq:0,abort:null,lastOk:null,pollPaused:false,error:null};
   var tip=document.getElementById('tip');
   var toastEl=document.getElementById('toast');
   var toastTimer=null;
   function toast(msg){if(!toastEl)return;toastEl.textContent=msg;toastEl.classList.add('show');if(toastTimer)clearTimeout(toastTimer);toastTimer=setTimeout(function(){toastEl.classList.remove('show');},2400);}
   function esc(v){return String(v===null||v===undefined?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+  function dash(v){if(v===null||v===undefined)return '—';var s=String(v);return (s==='None'||s==='undefined'||s==='')?'—':s;}
+  function storedTheme(){try{var t=localStorage.getItem('fac-board-theme');return (t==='dark'||t==='light')?t:'';}catch(e){return '';}}
+  function systemTheme(){try{return (window&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';}catch(e){return 'light';}}
+  function applyTheme(theme,persist){
+    try{document.documentElement.setAttribute('data-theme',theme);}catch(e){}
+    if(persist){try{localStorage.setItem('fac-board-theme',theme);}catch(e){}}
+    var btn=document.getElementById('theme-toggle');
+    if(btn){btn.textContent=theme==='dark'?'浅色主题':'深色主题';btn.setAttribute('aria-label',theme==='dark'?'切换到浅色主题':'切换到深色主题');}
+  }
+  function initTheme(){applyTheme(storedTheme()||systemTheme(),false);}
+  function toggleTheme(){var cur='light';try{cur=document.documentElement.getAttribute('data-theme')||systemTheme();}catch(e){}applyTheme(cur==='dark'?'light':'dark',true);}
+  function setBusy(on){
+    var app=document.getElementById('app');
+    if(app&&app.setAttribute)app.setAttribute('aria-busy',on?'true':'false');
+  }
   function pad(n){return n<10?'0'+n:''+n;}
   function num(v,d){var x=Number(v);return isFinite(x)?x:(d||0);}
   function nfmt(v,dig){var x=Number(v);if(!isFinite(x))return '—';if(Math.abs(x-Math.round(x))<1e-9)return String(Math.round(x));return x.toFixed(dig===undefined?2:dig);}
@@ -1281,32 +1358,43 @@ JS = r"""
       el.textContent=fmtDate(s,el.getAttribute('data-kind')||'hour');
     });
   }
-  function deltaBadge(v,unit,good){
+  function deltaBadge(v,unit,good,prefix,baseline){
     if(v===null||v===undefined||v==='')return '<span class="delta neutral">对比 —</span>';
     var s=String(v);var x=Number(s.replace('+',''));var cls='neutral';
     if(isFinite(x)){if(Math.abs(x)<1e-9)cls='neutral';else if((x>0&&good==='up')||(x<0&&good==='down'))cls='pos';else cls='neg';}
-    return '<span class="delta '+cls+'">'+esc(s)+(unit&&s.slice(-unit.length)!==unit?esc(unit):'')+'</span>';
+    var txt=(prefix||'')+s+(unit&&s.slice(-unit.length)!==unit?unit:'');
+    if(baseline)txt+=' · 较'+String(baseline).replace(/^较/,'');
+    return '<span class="delta '+cls+'">'+esc(txt)+'</span>';
   }
   function wastePct(ov){
     var total=num(get(ov,'waste_wall_s','total'),0),sum=num(get(ov,'wall','sum_s'),0);
     return sum>0?Math.round(1000*total/sum)/10:null;
   }
+  function emptyHtml(snap){
+    var hint=snap.empty_hint||'这里没有记录。';
+    var acts=[];
+    if(state.project)acts.push('<button type="button" class="btn" data-empty-action="all-projects">返回全部项目</button>');
+    if(!state.ver&&state.days!=='30')acts.push('<button type="button" class="btn" data-empty-action="days-30">切到近 30 天</button>');
+    if(state.ver)acts.push('<button type="button" class="btn" data-empty-action="clear-ver">清除版本筛选</button>');
+    return '<div class="card empty" id="empty-notice" data-empty="1"><p>'+esc(hint)+'</p>'+(acts.length?('<div class="empty-actions">'+acts.join('')+'</div>'):'')+'</div>';
+  }
   function kpisHtml(snap){
-    if(snap&&snap.empty)return '<div class="empty" id="empty-notice" data-empty="1">'+esc(snap.empty_hint||'这里没有记录。')+'</div>';
+    if(snap&&snap.empty)return emptyHtml(snap);
     var ov=snap.overview||{},delta=snap.delta||{},fp=ov.first_pass||{},wall=ov.wall||{},ho=ov.handoff||{},waste=ov.waste_wall_s||{};
     var cache=get(snap,'efficiency','cache')||{},incr=get(snap,'efficiency','incremental')||{};
+    var bl=delta.baseline_label||'';
     var wp=wastePct(ov);var cost=cache.est_cost_usd_avg;
     var costTxt=cost!==null&&cost!==undefined?('$'+Number(cost).toFixed(4)+'/件'):('净输入 '+tokens(cache.avg_net_input));
     var cards=[
-      ['kpi-throughput','吞吐与合并',num(ov.done)+' 件',deltaBadge(delta.merged,' 件','up'),
+      ['kpi-throughput','吞吐与合并',num(ov.done)+' 件',deltaBadge(delta.merged,' 件','up','合并 ',bl),
        '总派工 '+num(ov.total)+' · 合并 '+num(ov.merged)+' 件 · 完成率 '+(ov.total?pct(ov.completion_rate):'—')],
-      ['kpi-first-pass','验收一次过率',fp.n?pct(fp.pct):'—',deltaBadge(delta.first_pass_pct,' 个百分点','up'),
+      ['kpi-first-pass','验收一次过率',fp.n?pct(fp.pct):'—',deltaBadge(delta.first_pass_pct,' 个百分点','up','',bl),
        num(fp.passed)+' / '+num(fp.n)+' 件首轮通过 · 返工 '+num(fp.rework_rounds)+' 轮（剔除环境失败/没结论）'],
-      ['kpi-waste','失败浪费 & 真绕闸',(wp!==null?pct(wp):'—')+' · 真绕闸 '+num(ov.bypass_true!==undefined?ov.bypass_true:ov.bypass)+' 次',deltaBadge(delta.waste_pct,' 个百分点','down'),
-       '失败浪费 '+nfmt(waste.total)+' 秒（外部 '+nfmt(waste.external)+' / 质量 '+nfmt(waste.quality)+'）· 条件兑现 '+num(ov.hold_resolved)+' 次'],
-      ['kpi-pace','交付节拍 P50',fmtSec(wall.median_s),deltaBadge(delta.median_wall_s,' 秒','down'),
+      ['kpi-pace','交付节拍 P50',fmtSec(wall.median_s),deltaBadge(delta.median_wall_s,' 秒','down','',bl),
        '交接等待 中位 '+fmtSec(ho.median_s)+' / P80 '+fmtSec(ho.p80_s)+'（'+num(ho.n)+' 次）· 审验工时比 '+(ov.review_ratio===null||ov.review_ratio===undefined?'—':Number(ov.review_ratio).toFixed(2))],
-      ['kpi-cache','缓存命中 & 增量省时',cache.hit_pct_weighted===null||cache.hit_pct_weighted===undefined?'—':pct(cache.hit_pct_weighted),deltaBadge(delta.cache_hit_pct,' 个百分点','up'),
+      ['kpi-waste','失败浪费 & 真绕闸',(wp!==null?pct(wp):'—')+' · 真绕闸 '+num(ov.bypass_true!==undefined?ov.bypass_true:ov.bypass)+' 次',deltaBadge(delta.waste_pct,' 个百分点','down','',bl),
+       '失败浪费 '+fmtSec(waste.total)+'（外部 '+fmtSec(waste.external)+' / 质量 '+fmtSec(waste.quality)+'）· 条件兑现 '+num(ov.hold_resolved)+' 次'],
+      ['kpi-cache','缓存命中 & 增量省时',cache.hit_pct_weighted===null||cache.hit_pct_weighted===undefined?'—':pct(cache.hit_pct_weighted),deltaBadge(delta.cache_hit_pct,' 个百分点','up','',bl),
        '增量省时 '+(incr.ci_saved_s===null||incr.ci_saved_s===undefined?'—':dur(incr.ci_saved_s))+' · '+costTxt]
     ];
     var out='<div class="kpis">';
@@ -1328,7 +1416,7 @@ JS = r"""
   }
   function machinesHtml(live){
     var machines=live.machines||[];
-    if(!machines.length)return '<div class="empty">还没有登记机器。</div>';
+    if(!machines.length)return '<div class="empty">还没有登记机器。运行 <code class="mono">fac places</code> 查看场所，或在 <code class="mono">~/.config/factory/places</code> 登记机器。</div>';
     var out='';
     machines.forEach(function(m){
       var total=m.total,used=num(m.used,0);var name=m.display||m.name;var nums,bar='';
@@ -1382,7 +1470,7 @@ JS = r"""
         }
       });
     });
-    if(!rows.length)return '<div class="empty">没有在跑或等着的活。</div>';
+    if(!rows.length)return '<div class="empty">没有在跑或等着的活。运行 <code class="mono">fac dispatch status</code> 查看队列，或 <code class="mono">fac add &lt;活名&gt;</code> 派一件。</div>';
     function cell(label,val,cls){
       if(!val)return '<td class="empty'+(cls?' '+cls:'')+'" data-label=""></td>';
       return '<td class="'+(cls||'')+'" data-label="'+esc(label)+'">'+val+'</td>';
@@ -1396,19 +1484,19 @@ JS = r"""
           rows.forEach(function(x){if(x.project===cur){if(x.state==='run')nr++;else nw++;}});
           out+='<tr class="group-row"><td colspan="5">'+esc(cur)+' · '+nr+' 件在跑，'+nw+' 件在等</td></tr>';
         }
-        var roleCell=r.role?(roleBadge(r.role)+' '+esc(roleText(r.role))):'';
-        out+='<tr><td class="job" data-label="活">'+esc(r.job)+'</td><td data-label="做什么">'+roleCell+'</td>'+cell('谁在做',r.engine?esc(r.engine):'')+cell('在哪台',r.place?esc(r.place):'')+'<td class="time" data-label="">'+esc(r.last)+'</td></tr>';
+        var roleTd=r.role?('<td data-label="做什么">'+roleBadge(r.role)+' '+esc(roleText(r.role))+'</td>'):'<td class="empty" data-label=""></td>';
+        out+='<tr><td class="job" data-label="活">'+esc(r.job)+'</td>'+roleTd+cell('谁在做',r.engine?esc(r.engine):'')+cell('在哪台',r.place?esc(r.place):'')+'<td class="time" data-label="">'+esc(r.last)+'</td></tr>';
       });
       return out+'</tbody></table>';
     }
     var first=rows.slice(0,20),rest=rows.slice(20);var out=tableFor(first,true);
-    if(rest.length)out+='<details><summary>还有 '+rest.length+' 行，点开看</summary>'+tableFor(rest,false)+'</details>';
+    if(rest.length)out+='<details><summary>还有 '+rest.length+' 行，点开看</summary>'+tableFor(rest,true)+'</details>';
     return out;
   }
   function livePanelHtml(live){
     var s=live.summary||{};
     var head='现在 '+num(s.running)+' 件在跑，'+num(s.waiting)+' 件在等。近 24 小时做成 '+num(s.done24)+' 件，合了 '+num(s.merged24)+' 件。';
-    return alertsHtml(live)+'<p class="live-headline">'+esc(head)+'</p><div class="live-grid">'+
+    return '<p class="live-headline">'+esc(head)+'</p><div class="live-grid">'+
       '<div class="card"><div class="live-title"><span>机器资源池</span><span class="tiny muted">'+(live.machines_full?'全机占用 · 占核 / 总核':'占核 / 总核')+'</span></div>'+machinesHtml(live)+'</div>'+
       '<div class="card"><div class="live-title"><span>在跑与排队</span><span class="tiny muted">前 20 条展开，其余点开看</span></div>'+jobsHtml(live)+'</div></div>';
   }
@@ -1429,28 +1517,34 @@ JS = r"""
       var iso=new Date(num(b.t0)*1000).toISOString().replace(/\.\d+Z$/,'Z');
       var d=new Date(num(b.t0)*1000);
       var fb=gran==='hour'?(pad(d.getUTCHours())+':'+pad(d.getUTCMinutes())+' UTC'):(pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())+' UTC');
-      out+='<span style="left:'+left.toFixed(2)+'%;transform:'+tr+'" data-utc-label="'+esc(iso)+'" data-kind="'+esc(gran)+'">'+esc(fb)+'</span>';
+      var kind=gran==='hour'?'hour':'date';
+      out+='<span style="left:'+left.toFixed(2)+'%;transform:'+tr+'" data-utc-label="'+esc(iso)+'" data-kind="'+esc(kind)+'">'+esc(fb)+'</span>';
     });
     return out+'</div>';
   }
+  function chartLegend(items){
+    var out='<div class="legend" aria-label="图例">';
+    items.forEach(function(it){out+='<span><i class="sw '+it[0]+'" aria-hidden="true"></i>'+esc(it[1])+'</span>';});
+    return out+'</div>';
+  }
   function trendSvgHtml(snap){
-    var series=snap.series||{},buckets=series.buckets||[],gran=series.granularity||'day',isHour=gran==='hour';
+    var series=snap.series||{},buckets=series.buckets||[],gran=series.granularity||'day',isHour=gran==='hour',gAttr=isHour?'hour':'date';
     var maxBar=0;buckets.forEach(function(b){maxBar=Math.max(maxBar,num(b.done)+num(b.fail_ext)+num(b.fail_work));});
     var ytop=Math.max(2,maxBar);var lineVals=[];
     buckets.forEach(function(b){var v=isHour?b.conc:b.first_pass_pct;if(v!==null&&v!==undefined)lineVals.push(num(v));});
     var ytopLine=Math.max(2,Math.max.apply(null,lineVals.length?lineVals:[0]));if(!isHour)ytopLine=Math.max(100,ytopLine);
-    var n=Math.max(1,buckets.length),W=240,H=100,slot=W/n,bw=Math.max(2,slot*0.72);
+    var n=Math.max(1,buckets.length),W=240,H=100,slot=W/n,bw=Math.max(1,Math.min(slot*0.72,slot*0.85));
     var bars='<svg viewBox="0 0 240 100" preserveAspectRatio="none" role="img" aria-label="'+(isHour?'近 24 小时每小时产出':'日产出')+'">';
     [0,0.5,1].forEach(function(f){var y=H*f;bars+='<line class="grid" x1="0" y1="'+y.toFixed(3)+'" x2="240" y2="'+y.toFixed(3)+'"/>';});
     buckets.forEach(function(b,i){
       var done=num(b.done),fext=num(b.fail_ext),fqual=num(b.fail_work),x=i*slot+(slot-bw)/2,ycur=H;
-      [['bar-fail',fqual],['bar-ext',fext],['bar-done',done]].forEach(function(pair){
+      [['bar-qual',fqual],['bar-ext',fext],['bar-done',done]].forEach(function(pair){
         var val=pair[1];if(val){var h=H*val/ytop;ycur-=h;bars+='<rect class="'+pair[0]+'" x="'+x.toFixed(3)+'" y="'+ycur.toFixed(3)+'" width="'+bw.toFixed(3)+'" height="'+h.toFixed(3)+'"/>';}
       });
       var iso=new Date(num(b.t0)*1000).toISOString().replace(/\.\d+Z$/,'Z');
       var d=new Date(num(b.t0)*1000);
-      var fb=(pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())+(isHour?' '+pad(d.getUTCHours())+':'+pad(d.getUTCMinutes()):'')+' UTC 做完 '+Math.round(done)+' 件，没做成 '+Math.round(fext+fqual)+' 件');
-      bars+='<rect class="hit" data-measure="ignore" x="'+(i*slot).toFixed(3)+'" y="0" width="'+slot.toFixed(3)+'" height="100" tabindex="0" data-kind="bar" data-utc="'+esc(iso)+'" data-done="'+Math.round(done)+'" data-fail="'+Math.round(fext+fqual)+'"><title>'+esc(fb)+'</title></rect>';
+      var fb=(pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())+(isHour?' '+pad(d.getUTCHours())+':'+pad(d.getUTCMinutes()):'')+' UTC 做完 '+Math.round(done)+' 件，没做成 '+Math.round(fext+fqual)+' 件（外部失败 '+Math.round(fext)+' 件，质量失败 '+Math.round(fqual)+' 件）');
+      bars+='<rect class="hit" data-measure="ignore" x="'+(i*slot).toFixed(3)+'" y="0" width="'+slot.toFixed(3)+'" height="100" tabindex="0" data-kind="bar" data-gran="'+gAttr+'" data-utc="'+esc(iso)+'" data-done="'+Math.round(done)+'" data-fail="'+Math.round(fext+fqual)+'" data-fail-ext="'+Math.round(fext)+'" data-fail-qual="'+Math.round(fqual)+'"><title>'+esc(fb)+'</title></rect>';
     });
     bars+='</svg>';
     var lines='<svg viewBox="0 0 240 100" preserveAspectRatio="none" role="img" aria-label="'+(isHour?'近 24 小时同时在跑的件数':'日一次过率折线')+'">';
@@ -1468,17 +1562,19 @@ JS = r"""
       else{lines+='<polyline class="'+(isHour?'conc':'fp')+'" points="'+seg.map(function(p){return p[1].toFixed(3)+','+p[2].toFixed(3);}).join(' ')+'"/>';}
     });
     var dot='';
-    for(var i=buckets.length-1;i>=0;i--){var v=isHour?buckets[i].conc:buckets[i].first_pass_pct;if(v!==null&&v!==undefined){var pt=point(i,v);dot='<span class="conc-dot" style="left:'+(pt[0]*100/W).toFixed(4)+'%;top:'+pt[1].toFixed(4)+'%"></span>';break;}}
+    for(var i=buckets.length-1;i>=0;i--){var v=isHour?buckets[i].conc:buckets[i].first_pass_pct;if(v!==null&&v!==undefined){var pt=point(i,v);dot='<span class="'+(isHour?'conc-dot':'fp-dot')+'" style="left:'+(pt[0]*100/W).toFixed(4)+'%;top:'+pt[1].toFixed(4)+'%"></span>';break;}}
     buckets.forEach(function(b,i){
       var iso=new Date(num(b.t0)*1000).toISOString().replace(/\.\d+Z$/,'Z');var d=new Date(num(b.t0)*1000);
       var v=isHour?b.conc:b.first_pass_pct;var attr='',fb;
       if(v===null||v===undefined){fb=(pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())+(isHour?' '+pad(d.getUTCHours())+':'+pad(d.getUTCMinutes()):'')+' UTC '+(isHour?'没有采样记录':'一次过率没有记录'));}
-      else{attr=nfmt(v);fb=(pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())+(isHour?' '+pad(d.getUTCHours())+':'+pad(d.getUTCMinutes()):'')+' UTC '+(isHour?'同时在跑 ':'一次过率 ')+attr+' 件');}
-      lines+='<rect class="hit" data-measure="ignore" x="'+(i*slot).toFixed(3)+'" y="0" width="'+slot.toFixed(3)+'" height="100" tabindex="0" data-kind="'+(isHour?'line':'fp')+'" data-utc="'+esc(iso)+'" data-val="'+esc(attr)+'"><title>'+esc(fb)+'</title></rect>';
+      else{attr=nfmt(v);fb=(pad(d.getUTCMonth()+1)+'-'+pad(d.getUTCDate())+(isHour?' '+pad(d.getUTCHours())+':'+pad(d.getUTCMinutes()):'')+' UTC '+(isHour?'同时在跑 ':'一次过率 ')+attr+(isHour?' 件':'%'));}
+      lines+='<rect class="hit" data-measure="ignore" x="'+(i*slot).toFixed(3)+'" y="0" width="'+slot.toFixed(3)+'" height="100" tabindex="0" data-kind="'+(isHour?'line':'fp')+'" data-gran="'+gAttr+'" data-utc="'+esc(iso)+'" data-val="'+esc(attr)+'"><title>'+esc(fb)+'</title></rect>';
     });
     lines+='</svg>'+dot;
     var title1=isHour?'每小时做完几件（浅色是没做成的）':'每日产出（柱：完成 / 外部失败 / 质量失败）';
     var title2=isHour?'同时在跑几件 · 按做完的算':'日一次过率折线';
+    var leg1=chartLegend([['bar-done','完成'],['bar-ext','外部失败'],['bar-qual','质量失败']]);
+    var leg2=chartLegend([[isHour?'line-conc':'line-fp',isHour?'同时在跑':'一次过率']]);
     var doneTotal=0,mergedTotal=0,failTotal=0,fextTotal=0,fqualTotal=0,maxConc=0;
     buckets.forEach(function(b){doneTotal+=num(b.done);mergedTotal+=num(b.merged);fextTotal+=num(b.fail_ext);fqualTotal+=num(b.fail_work);if(b.conc!==null&&b.conc!==undefined)maxConc=Math.max(maxConc,num(b.conc));});
     failTotal=fextTotal+fqualTotal;
@@ -1486,7 +1582,7 @@ JS = r"""
     if(isHour){concl=(doneTotal||failTotal||maxConc)?('近 24 小时做成 '+Math.round(doneTotal)+' 件，合了 '+Math.round(mergedTotal)+' 件；最多同时有 '+nfmt(maxConc)+' 件在跑。'):'最近 24 小时还没有做完的记录。';}
     else{concl=(doneTotal||failTotal)?('近 '+num(snap.days)+' 天做成 '+Math.round(doneTotal)+' 件，合了 '+Math.round(mergedTotal)+' 件；最多同时有 '+nfmt(maxConc)+' 件在跑。'):'这段时间还没有做完的记录。';}
     var failLine=failTotal?('没做成 '+Math.round(failTotal)+' 件（外部 '+Math.round(fextTotal)+' / 质量 '+Math.round(fqualTotal)+'）。'):'没做成 0 件。';
-    return '<p class="small">'+esc(concl)+'</p><div class="charts"><div class="chart"><div class="chart-title">'+esc(title1)+'</div><div class="chart-body">'+yAxis(ytop)+'<div class="chart-plot">'+bars+'</div></div>'+xLabels(buckets,gran)+'</div><div class="chart"><div class="chart-title">'+esc(title2)+'</div><div class="chart-body">'+yAxis(ytopLine)+'<div class="chart-plot">'+lines+'</div></div>'+xLabels(buckets,gran)+'</div></div><p class="small muted">'+esc(failLine)+'</p>';
+    return '<p class="small">'+esc(concl)+'</p><div class="charts"><div class="chart"><div class="chart-title">'+esc(title1)+'</div>'+leg1+'<div class="chart-body">'+yAxis(ytop)+'<div class="chart-plot">'+bars+'</div></div>'+xLabels(buckets,gran)+'</div><div class="chart"><div class="chart-title">'+esc(title2)+'</div>'+leg2+'<div class="chart-body">'+yAxis(ytopLine)+'<div class="chart-plot">'+lines+'</div></div>'+xLabels(buckets,gran)+'</div></div><p class="small muted">'+esc(failLine)+'</p>';
   }
   var FAIL_KINDS=['quota','engine_fault','time'+'out','stopped','env','worker'];
   var FAIL_LABEL={quota:'限流',engine_fault:'引擎故障',stopped:'被停',env:'环境',worker:'工人'}; FAIL_LABEL['time'+'out']='超时';
@@ -1520,7 +1616,7 @@ JS = r"""
     return out+'</div></div>';
   }
   function trendsPanelHtml(snap){
-    return '<div class="trend-grid"><div class="card"><div class="live-title"><span>趋势与根因</span><span class="tiny muted">浏览器本地时区</span></div>'+trendSvgHtml(snap)+'</div><div>'+failuresHtml(snap)+qualityHtml(snap)+'</div></div>';
+    return '<div class="trend-grid"><div class="card"><div class="live-title"><span>趋势与根因</span><span class="tiny muted">浏览器本地时区</span></div>'+trendSvgHtml(snap)+'</div><div class="subcards">'+failuresHtml(snap)+qualityHtml(snap)+'</div></div>';
   }
   function cooldownHtml(e){
     if(e.status==='disabled')return '<span class="muted">已停用</span>';
@@ -1547,7 +1643,7 @@ JS = r"""
       var fn=keyMap[state.sortKey]||keyMap.done;
       engines.sort(function(a,b){var x=fn(a),y=fn(b);var r=(x<y?-1:x>y?1:0);return state.sortDir==='desc'?-r:r;});
     }
-    if(!engines.length)return '<tr><td colspan="12" class="empty">还没有引擎记录。</td></tr>';
+    if(!engines.length)return '<tr><td colspan="12" class="empty">还没有引擎记录。运行 <code class="mono">fac init</code> 配置引擎，完成一次派工后这里会显示矩阵。</td></tr>';
     var out='';
     engines.forEach(function(e){
       var hs=e.health_score;var hsPct=hs===null||hs===undefined?0:Math.max(0,Math.min(100,Number(hs)));
@@ -1563,7 +1659,7 @@ JS = r"""
       var fkTxt=FAIL_KINDS.map(function(k){return FAIL_LABEL[k]+' '+num(fk[k]);}).join(' ');
       var cacheTxt=e.cache_hit_pct===null||e.cache_hit_pct===undefined?'—':pct(e.cache_hit_pct);
       var cacheSub=(e.est_cost_usd_avg!==null&&e.est_cost_usd_avg!==undefined)?('$'+Number(e.est_cost_usd_avg).toFixed(4)+'/件'):tokens(e.avg_net_input);
-      out+='<tr data-engine="'+esc(e.engine)+'"><td><span class="mono">'+esc(e.engine)+'</span></td><td><span class="badge">'+esc(e.family||'—')+'</span></td><td>'+cooldownHtml(e)+'</td><td>'+hsHtml+'</td><td>'+esc(capTxt)+shrink+'</td><td>'+num(e.done)+' / '+num(e.merged)+'</td><td>'+esc(pct(e.rate))+'</td><td>'+esc(fkTxt)+'</td><td>'+esc(fpTxt)+'</td><td>'+esc(jvTxt)+'</td><td>'+esc(fmtSec(e.median_s))+'</td><td>'+esc(cacheTxt)+'<div class="tiny muted">'+esc(cacheSub)+'</div></td></tr>';
+      out+='<tr data-engine="'+esc(e.engine)+'"><td><span class="mono">'+esc(e.engine)+'</span></td><td><span class="badge">'+esc(e.family||'—')+'</span></td><td>'+cooldownHtml(e)+'</td><td>'+hsHtml+'</td><td>'+esc(capTxt)+shrink+'</td><td>'+num(e.done)+' / '+num(e.merged)+'</td><td>'+esc(pct(e.rate))+'</td><td class="tiny">'+esc(fkTxt)+'</td><td>'+esc(fpTxt)+'</td><td>'+esc(jvTxt)+'</td><td>'+esc(fmtSec(e.median_s))+'</td><td>'+esc(cacheTxt)+'<div class="tiny muted">'+esc(cacheSub)+'</div></td></tr>';
     });
     return out;
   }
@@ -1572,15 +1668,17 @@ JS = r"""
     var head='';
     cols.forEach(function(c){
       if(c[0]){
-        var mark=state.sortKey===c[0]?(state.sortDir==='asc'?' ▲':' ▼'):'';
-        head+='<th data-sort="'+c[0]+'"><button type="button" class="sort-btn" data-sort="'+c[0]+'">'+esc(c[1])+mark+'</button></th>';
+        var active=state.sortKey===c[0];
+        var mark=active?('<span class="sort-ind" aria-hidden="true">'+(state.sortDir==='asc'?'▲':'▼')+'</span>'):'<span class="sort-ind" aria-hidden="true">⇅</span>';
+        var aria=active?(state.sortDir==='asc'?'ascending':'descending'):'none';
+        head+='<th data-sort="'+c[0]+'" aria-sort="'+aria+'"><button type="button" class="sort-btn" data-sort="'+c[0]+'">'+esc(c[1])+' '+mark+'</button></th>';
       }else head+='<th>'+esc(c[1])+'</th>';
     });
     return '<div class="table-wrap"><table id="worker-table"><thead><tr>'+head+'</tr></thead><tbody>'+workerRowsHtml(snap)+'</tbody></table></div>';
   }
   function projectsPanelHtml(snap,live){
     var unmerged=live.project_unmerged||{},projects=snap.projects||[];
-    if(!projects.length)return '<div class="empty">没有项目记录。</div>';
+    if(!projects.length)return '<div class="empty">没有项目记录。在项目目录里运行 <code class="mono">fac dispatch join</code> 登记项目，再运行 <code class="mono">fac dispatch on</code> 启动调度室。</div>';
     var out='<div class="table-wrap"><table id="project-table"><thead><tr><th>项目</th><th>派工</th><th>完成率</th><th>合并</th><th>没合</th><th>一次过率</th><th>返工最多分支</th><th>待拔根</th><th>增量熔断</th></tr></thead><tbody>';
     projects.forEach(function(p){
       var name=p.project||p.name||'';var um=unmerged[name];var umTxt=(um===null||um===undefined)?'':String(um);
@@ -1606,16 +1704,19 @@ JS = r"""
     out+='<div class="eff-block"><strong class="small">E2/E3 增量 CI / 验收省时与兜底</strong><p class="eff-line">增量 CI '+ciI+'/'+ciT+' 趟（'+esc(ciT?pct(100*ciI/ciT):'—')+'）· 增量验收 '+acI+'/'+acT+' 次（'+esc(acT?pct(100*acI/acT):'—')+'）· 累计省时 '+esc(dur(incr.ci_saved_s))+'</p><p class="eff-line">全量兜底漏检 '+num(incr.escaped_n)+' 次（'+esc(pct(incr.escaped_pct))+'）· 熔断器：<span class="badge '+(breakers.length?'err':'ok')+'">'+(breakers.length?('开（'+esc(breakers.join('、'))+'）'):'关')+'</span></p></div></div></div>';
     return out;
   }
+  function compareGuidanceHtml(){
+    return '<div class="empty">当前只有 1 个版本（或还没有第二个版本），不能和“上期”对比。<div class="empty-actions"><button type="button" class="btn primary" data-compare-prev-action="1">切回近 7 天并对比上期</button></div></div>';
+  }
   function compareHtml(block){
     if(!block)return '<div class="empty">选择基线与目标版本后显示对照。</div>';
     var verdict=block.verdict||'基本持平',base=block.baseline||{},target=block.target||{},delta=block.delta||{};
-    var cards=[['合并吞吐',base.merged+' → '+target.merged+'（'+(delta.merged!==null&&delta.merged!==undefined?delta.merged:'—')+'）'],['一次过率',pct(base.first_pass_pct)+' → '+pct(target.first_pass_pct)+'（'+(delta.first_pass_pct!==null&&delta.first_pass_pct!==undefined?delta.first_pass_pct:'—')+'）'],['单件中位耗时',fmtSec(base.median_wall_s)+' → '+fmtSec(target.median_wall_s)+'（'+(delta.median_wall_s!==null&&delta.median_wall_s!==undefined?delta.median_wall_s:'—')+'）'],['失败浪费占比',pct(base.waste_pct)+' → '+pct(target.waste_pct)+'（'+(delta.waste_pct!==null&&delta.waste_pct!==undefined?delta.waste_pct:'—')+'）']];
-    var out='<div class="compare-head"><strong>版本对比</strong><span class="verdict '+esc(verdict)+'">'+esc(verdict)+'</span><span class="muted small">基线 '+esc(block.baseline_label||'—')+' → 目标 '+esc(block.target_label||'—')+'</span></div><div class="compare-cards">';
+    var cards=[['合并吞吐',dash(base.merged)+' → '+dash(target.merged)+'（'+dash(delta.merged)+'）'],['一次过率',pct(base.first_pass_pct)+' → '+pct(target.first_pass_pct)+'（'+dash(delta.first_pass_pct)+'）'],['单件中位耗时',fmtSec(base.median_wall_s)+' → '+fmtSec(target.median_wall_s)+'（'+dash(delta.median_wall_s)+'）'],['失败浪费占比',pct(base.waste_pct)+' → '+pct(target.waste_pct)+'（'+dash(delta.waste_pct)+'）']];
+    var out='<div class="compare-head"><strong>版本对比</strong><span class="verdict '+esc(verdict)+'">'+esc(verdict)+'</span><span class="muted small">基线 '+esc(dash(block.baseline_label||'—'))+' → 目标 '+esc(dash(block.target_label||'—'))+'</span></div><div class="compare-cards">';
     cards.forEach(function(c){out+='<div class="compare-card"><div class="label">'+esc(c[0])+'</div><div class="value">'+esc(c[1])+'</div></div>';});
     out+='</div><div class="table-wrap"><table><thead><tr><th>维度</th><th>基线</th><th>目标</th><th>变化</th></tr></thead><tbody>';
-    (block.metrics||[]).forEach(function(r){out+='<tr><td>'+esc(r.label||r.metric)+'</td><td>'+esc(r.baseline)+'</td><td>'+esc(r.target)+'</td><td>'+esc(r.delta)+'</td></tr>';});
+    (block.metrics||[]).forEach(function(r){out+='<tr><td>'+esc(dash(r.label||r.metric))+'</td><td>'+esc(dash(r.baseline))+'</td><td>'+esc(dash(r.target))+'</td><td>'+esc(dash(r.delta))+'</td></tr>';});
     out+='</tbody></table></div>';
-    if((block.reasons||[]).length){out+='<ul class="quality-list small">';block.reasons.forEach(function(r){out+='<li>'+esc(r)+'</li>';});out+='</ul>';}
+    if((block.reasons||[]).length){out+='<ul class="quality-list small">';block.reasons.forEach(function(r){out+='<li>'+esc(dash(r))+'</li>';});out+='</ul>';}
     return out;
   }
   function emptySnapshot(project,ver){
@@ -1690,11 +1791,17 @@ JS = r"""
     }
     return 'all:'+state.days;
   }
+  function versionsList(){return payload.versions||[];}
+  function minimizeCompareForVer(){
+    if(state.ver&&state.compare&&state.compare.indexOf('..')<0)state.compare='';
+  }
   function currentQuery(){
     var p=new URLSearchParams();
     if(state.ver)p.set('ver',state.ver);else p.set('days',state.days);
     if(state.project)p.set('project',state.project);
-    if(state.compare)p.set('compare',state.compare);
+    var cmp=state.compare||'';
+    if(state.ver&&cmp==='prev')cmp='';
+    if(cmp)p.set('compare',cmp);
     return p.toString();
   }
   function syncUrl(){
@@ -1702,6 +1809,14 @@ JS = r"""
   }
   function openDetails(){var s=[];document.querySelectorAll('#live-slot details').forEach(function(d,i){if(d.open)s.push(i);});return s;}
   function restoreDetails(idx){document.querySelectorAll('#live-slot details').forEach(function(d,i){if(idx.indexOf(i)>=0)d.open=true;});}
+  function updateTimestamp(ts){
+    var el=document.getElementById('updated-time');if(!el)return;
+    var n=Number(ts);if(!isFinite(n)||n<=0)return;
+    var iso=new Date(n*1000).toISOString().replace(/\.\d+Z$/,'Z');
+    if(el.setAttribute)el.setAttribute('data-utc',iso);
+    var kind=(el.getAttribute&&el.getAttribute('data-kind'))||'time';
+    el.textContent=fmtDate(iso,kind);
+  }
   function updateTopbar(){
     document.querySelectorAll('[data-days]').forEach(function(b){b.classList.toggle('on',!state.ver&&b.getAttribute('data-days')===state.days);});
     var vb=document.querySelector('[data-mode-ver]');if(vb)vb.classList.toggle('on',!!state.ver);
@@ -1711,17 +1826,29 @@ JS = r"""
     var cs=document.getElementById('compare-selects');if(cs)cs.hidden=!state.compareOpen;
     updateCompareSelects();
   }
+  function renderComparePanel(){
+    var wrap=document.getElementById('compare-panel-wrap');
+    if(!wrap)return;
+    var insufficient=!!state.ver&&versionsList().length<2;
+    var inner;
+    if(insufficient)inner=compareGuidanceHtml();
+    else if(state.compareOpen)inner=compareHtml(state.compareBlock);
+    else inner='<div class="empty">选择基线与目标版本后显示对照。</div>';
+    wrap.innerHTML='<section id="compare-panel" class="compare-panel"'+(state.compareOpen?'':' hidden')+'>'+inner+'</section>';
+    localize(document.getElementById('compare-panel')||wrap);
+  }
   function renderAll(){
     var snap=state.snap||{};
     var live=state.live||{};
+    var alertSlot=document.getElementById('alert-bar-slot');
+    if(alertSlot)alertSlot.innerHTML=alertsHtml(live);
     document.getElementById('kpis-slot').innerHTML=kpisHtml(snap);
     document.getElementById('live-slot').innerHTML=livePanelHtml(live);
     document.getElementById('trends-slot').innerHTML=trendsPanelHtml(snap);
     document.getElementById('workers-slot').innerHTML=workersPanelHtml(snap);
     document.getElementById('projects-slot').innerHTML=projectsPanelHtml(snap,live);
     document.getElementById('efficiency-slot').innerHTML=efficiencyHtml(snap,state.extra||{});
-    var panel=document.getElementById('compare-panel');
-    if(panel){panel.innerHTML=compareHtml(state.compareBlock);panel.hidden=!state.compareOpen;}
+    renderComparePanel();
     var ds=document.getElementById('disp-state');var pulse=document.querySelector('.brand .pulse');
     if(ds){ds.textContent=live.disp_alive?'调度室在线':'调度室离线';}
     if(pulse){pulse.classList.toggle('off',!live.disp_alive);}
@@ -1733,23 +1860,77 @@ JS = r"""
       state.snap=data;state.live=live;state.markdown=data.markdown||'';state.extra={cache_modes:data.cache_modes||{}};state.compareBlock=data.compare||null;
     }
   }
+  function captureOk(){
+    state.lastOk={days:state.days,ver:state.ver,project:state.project,compare:state.compare,compareOpen:state.compareOpen};
+  }
+  function restoreLastOk(){
+    var o=state.lastOk;if(!o)return;
+    state.days=o.days;state.ver=o.ver;state.project=o.project;state.compare=o.compare;state.compareOpen=o.compareOpen;
+  }
+  function classifyError(err,timedOut){
+    var status=err&&err.status;
+    if(timedOut)return {kind:'request_timeout',title:'请求超时',msg:'请求超过 10 秒还没返回，已保留上次有效快照。'};
+    if(status===401||status===403)return {kind:'auth',title:'鉴权失效（HTTP '+status+'）',msg:'网关或服务拒绝了当前会话，已保留上次有效快照；请重新加载页面。'};
+    if(status===404)return {kind:'key',title:'钥匙或访问地址失效（HTTP 404）',msg:'Cookie 可能已过期，或服务地址已变化；已保留上次有效快照。'};
+    if(status===400)return {kind:'bad',title:'请求参数有误（HTTP 400）',msg:'当前筛选组合不被接受，已保留上次有效快照。'};
+    if(status>=500)return {kind:'server',title:'服务端出错（HTTP '+status+'）',msg:'服务端暂时无法汇总数据，已保留上次有效快照。'};
+    return {kind:'net',title:'连接失败',msg:'断网、服务停机或响应不是合法 JSON；已保留上次有效快照。'};
+  }
+  function clearError(){
+    state.error=null;state.pollPaused=false;
+    var el=document.getElementById('error-banner');
+    if(el){el.hidden=true;el.innerHTML='';}
+  }
+  function showError(info){
+    state.error=info;
+    if(info.kind==='auth'||info.kind==='key')state.pollPaused=true;
+    var el=document.getElementById('error-banner');if(!el)return;
+    var acts='';
+    if(info.kind==='auth'||info.kind==='key')acts+='<button type="button" class="btn" data-error-action="reload">重新加载页面</button>';
+    acts+='<button type="button" class="btn primary" data-error-action="retry">立即重试</button>';
+    acts+='<button type="button" class="btn" data-error-action="export">导出当前快照 JSON</button>';
+    el.innerHTML='<strong>'+esc(info.title)+'</strong><span>'+esc(info.msg)+'</span><div class="error-actions">'+acts+'</div>';
+    el.hidden=false;
+  }
   function loadAndRender(){
     var details=openDetails();
     if(payload.mode==='serve'){
+      var seq=++state.reqSeq;
+      if(state.abort){try{state.abort.abort();}catch(e){}}
+      var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+      state.abort=ctrl;
+      var timedOut=false;
+      var tid=setTimeout(function(){timedOut=true;if(ctrl){try{ctrl.abort();}catch(e){}}},10000);
+      setBusy(true);
       var q=currentQuery();var url='/api/data'+(q?'?'+q:'');
-      return fetch(url,{credentials:'same-origin',cache:'no-store'}).then(function(r){
-        if(!r.ok)throw new Error('HTTP '+r.status);
-        return r.json();
+      return fetch(url,{credentials:'same-origin',cache:'no-store',signal:ctrl?ctrl.signal:undefined}).then(function(r){
+        if(!r.ok){var e=new Error('HTTP '+r.status);e.status=r.status;throw e;}
+        return r.json().catch(function(){var e=new Error('bad json');throw e;});
       }).then(function(data){
-        applyServerData(data);renderAll();restoreDetails(details);syncUrl();
-      }).catch(function(){renderAll();restoreDetails(details);});
+        if(seq!==state.reqSeq)return;
+        clearTimeout(tid);state.abort=null;setBusy(false);
+        applyServerData(data);
+        clearError();captureOk();
+        renderAll();restoreDetails(details);syncUrl();
+        updateTimestamp(data.now);
+      }).catch(function(err){
+        if(seq!==state.reqSeq)return;
+        clearTimeout(tid);state.abort=null;setBusy(false);
+        if(err&&err.name==='AbortError'&&!timedOut)return;
+        var info=classifyError(err,timedOut);
+        restoreLastOk();
+        updateTopbar();syncUrl();
+        showError(info);restoreDetails(details);
+      });
     }
     state.snap=staticSnapshot();
     state.live=staticLive();
     state.compareBlock=state.compareOpen?staticCompare():null;
     state.markdown=(payload.markdowns||{})[markdownKey()]||'';
     state.extra={cache_modes:get(payload,'cache_modes',state.days)||{}};
+    clearError();captureOk();
     renderAll();restoreDetails(details);syncUrl();
+    updateTimestamp((state.snap&&state.snap.now)||payload.now);
   }
   function refreshStatic(){
     state.snap=staticSnapshot();state.live=staticLive();
@@ -1757,20 +1938,31 @@ JS = r"""
     state.markdown=(payload.markdowns||{})[markdownKey()]||'';
     state.extra={cache_modes:get(payload,'cache_modes',state.days)||{}};
     renderAll();
+    updateTimestamp((state.snap&&state.snap.now)||payload.now);
   }
   function selectCompareDefault(){
-    var versions=payload.versions||[];
+    var versions=versionsList();
+    if(state.ver){
+      if(versions.length>=2)state.compare=versions[versions.length-2]+'..'+versions[versions.length-1];
+      else state.compare='';
+      return;
+    }
     if(versions.length>=2)state.compare=versions[versions.length-2]+'..'+versions[versions.length-1];
-    else if(versions.length===1&&state.days)state.compare='prev';
+    else state.compare='prev';
   }
   function updateCompareSelects(){
     var bs=document.getElementById('compare-base'),ts=document.getElementById('compare-target');
     if(!bs||!ts)return;
-    if(state.compare==='prev'){
-      if(!bs.querySelector('option[value="__prev__"]')){var o=document.createElement('option');o.value='__prev__';o.textContent='上期';bs.appendChild(o);}
-      if(!ts.querySelector('option[value="__prev__"]')){var o2=document.createElement('option');o2.value='__prev__';o2.textContent='上期';ts.appendChild(o2);}
-      bs.value='__prev__';ts.value='__prev__';return;
+    var picks=document.getElementById('compare-picks'),ro=document.getElementById('compare-readonly');
+    var insufficient=!!state.ver&&versionsList().length<2;
+    var isPrev=state.compare==='prev';
+    if(picks)picks.hidden=isPrev||insufficient;
+    if(ro){
+      if(isPrev&&!insufficient){ro.hidden=false;ro.textContent='前 '+(state.days||'7')+' 天 → 本窗口';}
+      else if(insufficient){ro.hidden=false;ro.textContent='版本不足（只有 '+versionsList().length+' 个版本），无法对比';}
+      else{ro.hidden=true;ro.textContent='';}
     }
+    if(isPrev||insufficient)return;
     var parts=(state.compare||'').split('..');
     if(parts.length===2){bs.value=parts[0];ts.value=parts[1];}
   }
@@ -1783,27 +1975,59 @@ JS = r"""
       a.href=url;a.download='factory-report-'+Date.now()+'.md';document.body.appendChild(a);a.click();
       setTimeout(function(){URL.revokeObjectURL(url);if(a.parentNode)a.parentNode.removeChild(a);},0);
       toast('已导出复盘 .md');
-    }catch(e){copyText(md);toast('已复制复盘 Markdown');}
+    }catch(e){copyText(md,function(ok){toast(ok?'已复制复盘 Markdown':'导出失败，复制也没成功');});}
   }
-  function copyText(text){
-    if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});return;}
-    var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.left='-9999px';document.body.appendChild(ta);ta.select();
-    try{document.execCommand('copy');}catch(e){}
-    document.body.removeChild(ta);
+  function legacyCopy(text){
+    try{
+      var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.left='-9999px';document.body.appendChild(ta);ta.select();
+      var ok=false;try{ok=document.execCommand('copy');}catch(e){ok=false;}
+      document.body.removeChild(ta);return !!ok;
+    }catch(e){return false;}
   }
-  function copyJson(){
+  function copyText(text,done){
+    done=typeof done==='function'?done:function(){};
+    if(navigator&&navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(function(){done(true);}).catch(function(){done(legacyCopy(text));});
+      return;
+    }
+    done(legacyCopy(text));
+  }
+  function snapshotView(){
     var view=JSON.parse(JSON.stringify(state.snap||{}));
     if(state.live){view.live={summary:state.live.summary,alerts:state.live.alerts,machines:state.live.machines,running:state.live.running,waiting:state.live.waiting,disp_alive:state.live.disp_alive};}
-    copyText(JSON.stringify(view,null,2));toast('已复制当前视图 JSON');
+    return view;
+  }
+  function downloadText(name,text,type){
+    try{
+      var blob=new Blob([text],{type:type});
+      var a=document.createElement('a');var url=URL.createObjectURL(blob);
+      a.href=url;a.download=name;document.body.appendChild(a);a.click();
+      setTimeout(function(){URL.revokeObjectURL(url);if(a.parentNode)a.parentNode.removeChild(a);},0);
+      return true;
+    }catch(e){return false;}
+  }
+  function exportCurrentJson(){
+    var text=JSON.stringify(snapshotView(),null,2);
+    if(downloadText('factory-snapshot-'+Date.now()+'.json',text,'application/json;charset=utf-8')){toast('已导出当前快照 JSON');}
+    else copyText(text,function(ok){toast(ok?'已复制当前快照 JSON':'导出失败，请手动复制');});
+  }
+  function copyJson(){
+    var text=JSON.stringify(snapshotView(),null,2);
+    copyText(text,function(ok){toast(ok?'已复制当前视图 JSON':'复制失败，请手动复制');});
   }
   function showTip(el,x,y){
     if(!tip)return;
     var kind=el.getAttribute('data-kind');
     var s=el.getAttribute('data-utc')||'';
+    var fk=(el.getAttribute('data-gran')==='hour')?'day':'date';
     var txt=s;
-    if(kind==='bar'){txt=fmtDate(s,'day')+' 做完 '+el.getAttribute('data-done')+' 件，没做成 '+el.getAttribute('data-fail')+' 件';}
-    else if(kind==='line'){var c=el.getAttribute('data-val');txt=fmtDate(s,'day')+' '+(c===''?'没有采样记录':'同时在跑 '+c+' 件');}
-    else if(kind==='fp'){var v=el.getAttribute('data-val');txt=fmtDate(s,'day')+' '+(v===''?'一次过率没有记录':'一次过率 '+v+'%');}
+    if(kind==='bar'){
+      var fe=el.getAttribute('data-fail-ext'),fq=el.getAttribute('data-fail-qual');
+      var failTxt=(fe!==null&&fq!==null)?('外部失败 '+fe+' 件，质量失败 '+fq+' 件'):('没做成 '+el.getAttribute('data-fail')+' 件');
+      txt=fmtDate(s,fk)+' 做完 '+el.getAttribute('data-done')+' 件，'+failTxt;
+    }
+    else if(kind==='line'){var c=el.getAttribute('data-val');txt=fmtDate(s,fk)+' '+(c===''?'没有采样记录':'同时在跑 '+c+' 件');}
+    else if(kind==='fp'){var v=el.getAttribute('data-val');txt=fmtDate(s,fk)+' '+(v===''?'一次过率没有记录':'一次过率 '+v+'%');}
     tip.textContent=txt;tip.classList.add('show');
     var w=tip.offsetWidth||220,h=tip.offsetHeight||40;
     var vw=window.innerWidth||390;
@@ -1818,56 +2042,98 @@ JS = r"""
   document.addEventListener('mouseout',function(ev){if(hitOf(ev))hideTip();});
   document.addEventListener('focusin',function(ev){var el=hitOf(ev);if(el){var r=el.getBoundingClientRect();showTip(el,r.left,r.top);}});
   document.addEventListener('focusout',function(ev){if(hitOf(ev))hideTip();});
-  document.addEventListener('keydown',function(ev){var el=hitOf(ev);if(el&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();var r=el.getBoundingClientRect();showTip(el,r.left,r.top);}});
+  document.addEventListener('keydown',function(ev){
+    if(ev.key==='Escape'){hideTip();return;}
+    var el=hitOf(ev);if(el&&(ev.key==='Enter'||ev.key===' ')){ev.preventDefault();var r=el.getBoundingClientRect();showTip(el,r.left,r.top);}
+  });
   document.addEventListener('click',function(ev){
     var t=ev.target;
+    if(tip&&tip.classList&&tip.classList.contains('show')&&!(t&&t.closest&&t.closest('.chart .hit')))hideTip();
     if(!t||!t.closest)return;
+    var errAct=t.closest('[data-error-action]');
+    if(errAct){
+      var act=errAct.getAttribute('data-error-action');
+      if(act==='retry')loadAndRender();
+      else if(act==='reload'){try{location.reload();}catch(e){}}
+      else if(act==='export')exportCurrentJson();
+      return;
+    }
+    var emptyAct=t.closest('[data-empty-action]');
+    if(emptyAct){
+      var ea=emptyAct.getAttribute('data-empty-action');
+      if(ea==='all-projects')state.project='';
+      else if(ea==='days-30'){state.ver='';state.days='30';}
+      else if(ea==='clear-ver')state.ver='';
+      if(payload.mode==='serve')loadAndRender();else refreshStatic();
+      syncUrl();return;
+    }
+    var prevAct=t.closest('[data-compare-prev-action]');
+    if(prevAct){
+      state.ver='';state.days='7';state.compareOpen=true;state.compare='prev';
+      if(payload.mode==='serve')loadAndRender();else loadAndRender();
+      syncUrl();return;
+    }
     var seg=t.closest('[data-days]');
     if(seg){state.ver='';state.days=seg.getAttribute('data-days');if(payload.mode==='serve')loadAndRender();else refreshStatic();syncUrl();return;}
     var vbtn=t.closest('[data-mode-ver]');
     if(vbtn){
-      var versions=payload.versions||[];
-      if(versions.length){state.ver=versions[versions.length-1];}else{state.ver='';toast('还没有版本记录');}
-      state.days='7';
+      var versions=versionsList();
+      if(versions.length){state.ver=versions[versions.length-1];state.days='7';minimizeCompareForVer();if(state.compareOpen&&!state.compare)selectCompareDefault();}
+      else{state.ver='';toast('还没有版本记录，保留当前时间窗');return;}
       if(payload.mode==='serve')loadAndRender();else refreshStatic();syncUrl();return;
     }
     var pl=t.closest('.project-link');
     if(pl){var name=pl.getAttribute('data-project')||'';state.project=(state.project===name?'':name);if(payload.mode==='serve')loadAndRender();else refreshStatic();syncUrl();return;}
     var cp=t.closest('[data-copy]');
-    if(cp){copyText(cp.getAttribute('data-copy'));toast('已复制处置提示');return;}
+    if(cp){var txt=cp.getAttribute('data-copy');copyText(txt,function(ok){toast(ok?'已复制处置提示':'复制失败，请手动复制');});return;}
     var sortEl=t.closest('[data-sort]');
     if(sortEl){
       var key=sortEl.getAttribute('data-sort');
       if(state.sortKey===key)state.sortDir=(state.sortDir==='asc'?'desc':'asc');else{state.sortKey=key;state.sortDir='asc';}
-      document.getElementById('workers-slot').innerHTML=workersPanelHtml(state.snap||{});localize(document.getElementById('workers-slot'));return;
+      var slot=document.getElementById('workers-slot');
+      slot.innerHTML=workersPanelHtml(state.snap||{});localize(slot);
+      var nb=slot.querySelector&&slot.querySelector('[data-sort="'+key+'"]');if(nb&&nb.focus)nb.focus();
+      return;
     }
   });
   document.addEventListener('change',function(ev){
     var t=ev.target;
     if(!t)return;
     if(t.id==='project-filter'){state.project=t.value||'';if(payload.mode==='serve')loadAndRender();else refreshStatic();syncUrl();return;}
-    if(t.id==='ver-select'){state.ver=t.value||'';if(payload.mode==='serve')loadAndRender();else refreshStatic();syncUrl();return;}
+    if(t.id==='ver-select'){state.ver=t.value||'';minimizeCompareForVer();if(state.compareOpen&&!state.compare)selectCompareDefault();if(payload.mode==='serve')loadAndRender();else refreshStatic();syncUrl();return;}
     if(t.id==='compare-toggle'){
       state.compareOpen=!!t.checked;
-      if(state.compareOpen&&!state.compare)selectCompareDefault();
+      if(state.compareOpen){
+        if(state.ver&&versionsList().length<2)state.compare='';
+        else if(!state.compare)selectCompareDefault();
+      }
       if(!state.compareOpen)state.compare='';
-      if(payload.mode==='serve')loadAndRender();else{state.compareBlock=state.compareOpen?staticCompare():null;updateTopbar();var panel=document.getElementById('compare-panel');if(panel){panel.innerHTML=compareHtml(state.compareBlock);panel.hidden=!state.compareOpen;}localize(panel||document);}
+      if(payload.mode==='serve'){
+        if(state.compareOpen&&state.ver&&versionsList().length<2){updateTopbar();renderComparePanel();syncUrl();return;}
+        loadAndRender();
+      } else {
+        state.compareBlock=state.compareOpen?staticCompare():null;
+        updateTopbar();renderComparePanel();
+      }
       syncUrl();return;
     }
     if(t.id==='compare-base'||t.id==='compare-target'){
       var bs=document.getElementById('compare-base'),ts=document.getElementById('compare-target');
       if(bs&&ts&&state.compareOpen){
+        if(state.ver&&versionsList().length<2){state.compare='';updateTopbar();renderComparePanel();return;}
         if(ts.value==='__prev__'||bs.value==='__prev__')state.compare='prev';
         else if(bs.value&&ts.value)state.compare=bs.value+'..'+ts.value;
-        if(payload.mode==='serve')loadAndRender();else{state.compareBlock=staticCompare();updateTopbar();var p2=document.getElementById('compare-panel');if(p2){p2.innerHTML=compareHtml(state.compareBlock);p2.hidden=!state.compareOpen;}localize(p2||document);}
+        if(payload.mode==='serve')loadAndRender();else{state.compareBlock=staticCompare();updateTopbar();renderComparePanel();}
         syncUrl();
       }
     }
   });
   document.getElementById('export-md').addEventListener('click',exportMarkdown);
   document.getElementById('copy-json').addEventListener('click',copyJson);
-  function bindCompareSelects(){}
+  var themeBtn=document.getElementById('theme-toggle');
+  if(themeBtn&&themeBtn.addEventListener)themeBtn.addEventListener('click',toggleTheme);
   function refreshTick(){
+    if(state.pollPaused)return;
     if(document.visibilityState!=='visible')return;
     if(document.activeElement&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;
     if(payload.mode==='serve')loadAndRender();
@@ -1879,17 +2145,20 @@ JS = r"""
   }
   document.addEventListener('visibilitychange',schedule);
   function boot(){
+    initTheme();
     var q=new URLSearchParams(location.search);
     var d=q.get('days');state.days=(d==='1'||d==='30')?d:'7';
     if(q.get('ver')){state.ver=q.get('ver');state.days='7';}
     if(q.get('project'))state.project=q.get('project');
-    if(q.get('compare')){state.compare=q.get('compare');state.compareOpen=true;}
+    if(q.get('compare')){state.compare=q.get('compare');state.compareOpen=true;minimizeCompareForVer();}
+    var nonDefault=!!q.toString()&&((q.get('days')&&q.get('days')!=='7')||q.get('ver')||q.get('project')||q.get('compare'));
     if(payload.mode==='serve'){
-      if(!payload.snapshots||!payload.snapshots['7']){loadAndRender();return;}
+      if(!payload.snapshots||!payload.snapshots['7']){loadAndRender();schedule();return;}
+      if(nonDefault){loadAndRender();schedule();return;}
       state.snap=payload.snapshots['7'];state.live=payload.live||{};state.markdown=(payload.markdowns||{})['all:7']||'';
-      state.extra={cache_modes:payload.cache_modes||{}};
-      renderAll();syncUrl();
-      if(q.toString()&&(q.get('days')&&q.get('days')!=='7'||q.get('ver')||q.get('project')||q.get('compare')))loadAndRender();
+      state.extra={cache_modes:get(payload,'cache_modes','7')||{}};
+      captureOk();
+      renderAll();updateTimestamp(payload.now||state.snap.now);syncUrl();
     }else{
       loadAndRender();
     }

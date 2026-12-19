@@ -1,0 +1,332 @@
+/* ==========================================================================
+ * agent-factory · board 模块设计令牌（Design Tokens）
+ * 版本：0.12.0-beta.7 | 与 .factory/design/board/tokens.json 100% 同名对齐
+ * 规则：页面与组件样式只允许引用 var(--*)，严禁出现硬编码野色值或写死超宽像素。
+ * ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+
+  /* 1. 中性色阶（Neutral Ramp：暖纸感浅色 + 冷岩灰深色锚点） */
+  --neutral-0: #FFFFFF;
+  --neutral-50: #FAF9F7;
+  --neutral-100: #F3F2EE;
+  --neutral-150: #F3F4F6;
+  --neutral-200: #E6E4DF;
+  --neutral-300: #C9C6BE;
+  --neutral-400: #9CA3AF;
+  --neutral-450: #8E8A82;
+  --neutral-500: #646873;
+  --neutral-550: #687080;
+  --neutral-600: #4B505C;
+  --neutral-700: #363B45;
+  --neutral-750: #2A2E37;
+  --neutral-800: #22252B;
+  --neutral-850: #191B1F;
+  --neutral-900: #18181B;
+  --neutral-950: #111214;
+
+  /* 2. 主题色与语义色（浅色默认，与 scripts/board_ui.py 18 个变量 100% 同名对齐） */
+  --bg: #FAF9F7;
+  --surface: #FFFFFF;
+  --surface-2: #F3F2EE;
+  --ink: #18181B;
+  --muted: #646873;
+  --line: #E6E4DF;
+  --line-strong: #8E8A82;
+
+  --ok: #15803D;
+  --ok-bg: #ECFDF3;
+  --warn: #B45309;
+  --warn-bg: #FEF3C7;
+  --err: #B91C1C;
+  --err-bg: #FEF2F2;
+  --info: #1D4ED8;
+  --info-bg: #EFF6FF;
+
+  --focus-ring: #1D4ED8;
+  --focus-ring-bg: #EFF6FF;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+
+  /* SVG 与条形图数据语义色 */
+  --bar-done: #1D4ED8;
+  --bar-fail: #E6C7A8;
+  --bar-ext: #B45309;
+  --bar-qual: #B91C1C;
+
+  /* 3. 排版（Typography：系统无衬线中文回退 + 等宽栈 + tabular-nums + 字阶） */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-numeric: tabular-nums;
+
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  --lh-tight: 1.2;
+  --lh-snug: 1.35;
+  --lh-normal: 1.5;
+  --lh-relaxed: 1.55;
+
+  --text-2xs: 0.75rem;
+  --text-xs: 0.78rem;
+  --text-sm: 0.82rem;
+  --text-md: 0.86rem;
+  --text-base: 0.9375rem;
+  --text-base-mobile: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: 1.05rem;
+  --text-kpi: 1.65rem;
+  --text-kpi-mobile: 1.35rem;
+
+  /* 4. 间距标尺（4/8px 阶梯）与布局基准尺寸 */
+  --space-0: 0px;
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  --container-max: 1240px;
+  --topbar-height: 56px;
+  --chart-height: 118px;
+  --tap-min: 24px;
+  --tap-mobile: 36px;
+
+  /* 5. 圆角、边框、阴影与层级 */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --radius-circle: 50%;
+
+  --border-width: 1px;
+  --border-width-focus: 2px;
+  --border-width-reserve: 2px;
+
+  --shadow-xs: 0 0 0 1px var(--line);
+  --shadow-sm: 0 2px 8px rgba(24, 24, 27, 0.08);
+  --shadow-md: 0 6px 20px rgba(24, 24, 27, 0.14);
+  --shadow-pulse-ok: 0 0 0 4px var(--ok-bg);
+  --shadow-pulse-err: 0 0 0 4px var(--err-bg);
+  --shadow-focus: 0 0 0 2px var(--surface), 0 0 0 4px var(--focus-ring);
+
+  --z-sticky: 20;
+  --z-tooltip: 30;
+  --z-toast: 40;
+
+  /* 6. 断点参考令牌（与 fac ui shots 桌面 >=1280px、移动 <=430px 及看板现网断点对齐） */
+  --bp-mobile-max: 430px;
+  --bp-compact-max: 759px;
+  --bp-tablet-max: 1099px;
+  --bp-desktop-min: 1280px;
+}
+
+/* 跟随系统深色模式（未被 data-theme="light" 显式覆盖时生效） */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111214;
+    --surface: #191B1F;
+    --surface-2: #22252B;
+    --ink: #F3F4F6;
+    --muted: #9CA3AF;
+    --line: #2A2E37;
+    --line-strong: #687080;
+
+    --ok: #4ADE80;
+    --ok-bg: #0D2818;
+    --warn: #FBBF24;
+    --warn-bg: #2D220B;
+    --err: #F87171;
+    --err-bg: #311316;
+    --info: #60A5FA;
+    --info-bg: #13233E;
+
+    --focus-ring: #60A5FA;
+    --focus-ring-bg: #13233E;
+
+    --bar-done: #60A5FA;
+    --bar-fail: #6B5B45;
+    --bar-ext: #FBBF24;
+    --bar-qual: #F87171;
+
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.36);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.50);
+  }
+}
+
+/* 显式深色主题切换（适用于 <html> 根切换或局部双主题对照容器） */
+:root[data-theme="dark"],
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111214;
+  --surface: #191B1F;
+  --surface-2: #22252B;
+  --ink: #F3F4F6;
+  --muted: #9CA3AF;
+  --line: #2A2E37;
+  --line-strong: #687080;
+
+  --ok: #4ADE80;
+  --ok-bg: #0D2818;
+  --warn: #FBBF24;
+  --warn-bg: #2D220B;
+  --err: #F87171;
+  --err-bg: #311316;
+  --info: #60A5FA;
+  --info-bg: #13233E;
+
+  --focus-ring: #60A5FA;
+  --focus-ring-bg: #13233E;
+
+  --bar-done: #60A5FA;
+  --bar-fail: #6B5B45;
+  --bar-ext: #FBBF24;
+  --bar-qual: #F87171;
+
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.50);
+}
+
+/* 显式浅色主题切换（可覆盖深色系统偏好或用于同屏对照） */
+:root[data-theme="light"],
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #FAF9F7;
+  --surface: #FFFFFF;
+  --surface-2: #F3F2EE;
+  --ink: #18181B;
+  --muted: #646873;
+  --line: #E6E4DF;
+  --line-strong: #8E8A82;
+
+  --ok: #15803D;
+  --ok-bg: #ECFDF3;
+  --warn: #B45309;
+  --warn-bg: #FEF3C7;
+  --err: #B91C1C;
+  --err-bg: #FEF2F2;
+  --info: #1D4ED8;
+  --info-bg: #EFF6FF;
+
+  --focus-ring: #1D4ED8;
+  --focus-ring-bg: #EFF6FF;
+
+  --bar-done: #1D4ED8;
+  --bar-fail: #E6C7A8;
+  --bar-ext: #B45309;
+  --bar-qual: #B91C1C;
+
+  --shadow-sm: 0 2px 8px rgba(24, 24, 27, 0.08);
+  --shadow-md: 0 6px 20px rgba(24, 24, 27, 0.14);
+}
+
+/* ==========================================================================
+ * 7. 基础工具规则（tabular-nums、等宽字体、焦点可见与双宽断点骨架）
+ * ========================================================================== */
+
+.tabular-nums,
+body,
+table,
+.kpi .value,
+.machine-nums,
+.y-axis,
+.x-axis,
+.compare-card .value {
+  font-variant-numeric: var(--font-numeric);
+}
+
+.font-mono,
+.mono {
+  font-family: var(--font-mono);
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+a:focus-visible,
+.chart .hit:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.focus-ring:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.chart .hit:focus-visible {
+  outline-offset: calc(var(--focus-ring-width) * -1);
+}
+
+/* 桌面宽屏（>= 1280px，对齐 fac ui shots 桌面验收宽） */
+@media (min-width: 1280px) {
+  .topbar-inner,
+  main {
+    max-width: var(--container-max);
+  }
+}
+
+/* 中屏过渡（<= 1099px，对齐 scripts/board_ui.py 现网断点） */
+@media (max-width: 1099px) {
+  .kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .live-grid,
+  .trend-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 平板窄屏与堆叠表切换（<= 759px，对齐 scripts/board_ui.py 现网断点） */
+@media (max-width: 759px) {
+  body {
+    font-size: var(--text-base-mobile);
+  }
+  .kpis,
+  .compare-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .kpi .value {
+    font-size: var(--text-kpi-mobile);
+  }
+}
+
+/* 移动窄屏（<= 430px，对齐 fac ui shots 移动验收宽） */
+@media (max-width: 430px) {
+  .topbar-inner {
+    padding: var(--space-2) var(--space-3);
+    gap: var(--space-2);
+  }
+  main {
+    padding: var(--space-3) var(--space-3) var(--space-12);
+  }
+  .kpis {
+    grid-template-columns: 1fr;
+    gap: var(--space-2);
+  }
+  .compare-cards {
+    grid-template-columns: 1fr;
+  }
+  select,
+  .btn,
+  .seg button {
+    min-height: var(--tap-mobile);
+  }
+  .btn-mini,
+  .sort-btn,
+  .project-link,
+  summary {
+    min-height: var(--tap-min);
+  }
+}

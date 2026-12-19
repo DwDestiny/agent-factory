@@ -1,4 +1,8 @@
 echo "== 厂况页"
+# 沙箱 TMPDIR 常落在主仓 _tmp 下：换短 TMPDIR 防 Chrome SingletonSocket 路径超长，也挡住 git 向上认成主仓
+_tmp="${TMPDIR:-}"
+if [ "${#_tmp}" -gt 40 ]; then export TMPDIR="/tmp"; fi
+if [ -n "${T:-}" ]; then export GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES:+$GIT_CEILING_DIRECTORIES:}$T"; fi
 # 这一节单独一片。公共夹具 sc_fixture 已建好假 HOME、假仓库、替身；这里再造项目：
 # 正常的、缺 cost/landed 文件的、有坏行/半行/坏 state/坏 quota 的。全部时间以 ANCHOR（现在）为基准。
 CF="$HOME/.config/factory"
@@ -182,12 +186,12 @@ for text in ("吞吐与合并", "验收一次过率", "交付节拍 P50", "失�
 for tok in ("--bg:#FAF9F7", "--surface:#FFFFFF", "--surface-2:#F3F2EE", "--ink:#18181B", "--muted:#646873",
             "--line:#E6E4DF", "--ok:#15803D", "--warn:#B45309", "--err:#B91C1C", "--info:#1D4ED8",
             "--bg:#111214", "--surface:#191B1F", "prefers-color-scheme: dark", "tabular-nums",
-            "PingFang SC", "max-width:1240px", "position:sticky"):
+            "PingFang SC", "--container-max:1240px", "max-width:var(--container-max)", "position:sticky"):
     assert tok in page, tok
 # 顶栏与纯 SVG 图：无 SVG <text>、热区可 Tab、本地时区 data-utc、60 秒静默刷新、导出/复制
 assert html_part.count("<svg") == 2 and "<text" not in html_part
 assert 'data-kind="bar"' in page and ('data-kind="fp"' in page or 'data-kind="line"' in page)
-assert 'tabindex="0"' in page and 'class="conc-dot"' in page
+assert 'tabindex="0"' in page and 'conc-dot' in page and 'fp-dot' in page
 assert "近 24 小时" in page and "近 7 天" in page and "近 30 天" in page and "按版本" in page
 assert "全部项目" in page and "版本对比" in page and "导出复盘 .md" in page and "复制 JSON" in page
 assert "UTC" in page and 'data-utc="' in page and "visibilitychange" in page and "60000" in page
@@ -210,8 +214,8 @@ assert "健康分" in page and "一次过率" in page and "缓存命中 / Token"
 wtbl = page.split('<table id="worker-table">', 1)[1].split('</table>', 1)[0]
 clean = lambda x: __import__('html').unescape(re.sub(r'<[^>]+>', '', x)).strip()
 wths = [clean(x) for x in re.findall(r'<th\b[^>]*>(.*?)</th>', wtbl.split('</thead>', 1)[0], re.S)]
-assert wths == ["引擎", "家族", "状态（本地时区冷却）", "健康分", "并发（有效/静态）", "完成 / 合并",
-                "跑成率", "失败拆解", "一次过率", "审验有效率", "中位耗时", "缓存命中 / Token"], wths
+assert wths == ["引擎 ⇅", "家族", "状态（本地时区冷却）", "健康分 ⇅", "并发（有效/静态）", "完成 / 合并 ⇅",
+                "跑成率 ⇅", "失败拆解", "一次过率 ⇅", "审验有效率", "中位耗时 ⇅", "缓存命中 / Token ⇅"], wths
 wbody = wtbl.split('<tbody>', 1)[1]
 for ra in re.findall(r'<tr\b[^>]*>(.*?)</tr>', wbody, re.S):
     tds = re.findall(r'<td\b[^>]*>(.*?)</td>', ra, re.S)
@@ -1239,8 +1243,8 @@ clean = lambda s: H.unescape(re.sub(r"<[^>]+>", "", s)).strip()
 m = re.search(r'<table id="worker-table">\s*<thead>\s*<tr>(.*?)</tr>\s*</thead>\s*<tbody>(.*?)</tbody>\s*</table>', workers_html, re.S)
 assert m, "%s 里没有工人表" % mode
 ths = [clean(x) for x in re.findall(r"<th\b[^>]*>(.*?)</th>", m.group(1), re.S)]
-WANT_THS = ["引擎", "家族", "状态（本地时区冷却）", "健康分", "并发（有效/静态）", "完成 / 合并",
-            "跑成率", "失败拆解", "一次过率", "审验有效率", "中位耗时", "缓存命中 / Token"]
+WANT_THS = ["引擎 ⇅", "家族", "状态（本地时区冷却）", "健康分 ⇅", "并发（有效/静态）", "完成 / 合并 ⇅",
+            "跑成率 ⇅", "失败拆解", "一次过率 ⇅", "审验有效率", "中位耗时 ⇅", "缓存命中 / Token ⇅"]
 assert ths == WANT_THS, ("表头不是短表头 12 列", ths)
 for old in ("<th>做成</th>", "<th>做完几件</th>", "合了几件", "做成的占多少", "中间那件用了多久", "今天做完", "没做成 7 件："):
     assert old not in workers_html and old not in projects_html, old
@@ -1760,6 +1764,180 @@ JSF6
 else
   ok "F6 measure.js related() 正反回归：本机没有 node，跳过（由浏览器量数用例兜底）" 0
 fi
+
+# UC-01~UC-10 / A3 回归：脱敏、错误与时间戳、KPI 卡序与口径、图表语义、移动端堆叠、日视图 X 轴与桶数上限、
+# 首屏告警与空值兜底、可访问性/安全头、设计冻结包与 Golden 样板。
+python3 - "$H" "$T" "$F" <<'PYUC'
+import html as H, json, os, re, sys, tempfile, time, urllib.parse
+H, T, F = sys.argv[1], sys.argv[2], sys.argv[3]
+tmp = tempfile.mkdtemp(prefix="uc-", dir=T)
+cf = os.path.join(tmp, "cf")
+os.environ["FAC_HOME"] = cf
+os.environ["FAC_ENGINES"] = "eng-a eng-b"
+for sub in ("dispatch", "leases", "probe", "cooldown", "engines"):
+    os.makedirs(os.path.join(cf, sub), exist_ok=True)
+for e in ("eng-a", "eng-b"):
+    p = os.path.join(cf, "engines", e); open(p, "w").write("#!/bin/sh\nexit 0\n"); os.chmod(p, 0o755)
+now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+sys.path.insert(0, os.path.join(H, "scripts"))
+import board, placing
+start = placing.process_start(os.getpid())
+open(os.path.join(cf, "dispatch", "alive"), "w").write("%d %s %d\n" % (os.getpid(), start, now))
+json.dump({"state": "ok", "facts": {"cpu": 8}}, open(os.path.join(cf, "probe", "本机"), "w"))
+roots = []
+for name in ("alpha-service", "beta-cli"):
+    root = os.path.join(tmp, name); roots.append(root)
+    for d in ("_tmp/factory", ".factory/pump", ".factory/queue"):
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+open(os.path.join(cf, "dispatch", "projects"), "w").write("\n".join(roots) + "\n")
+# 当前窗口 + 上一窗口记录、两版本、验收、合并、缓存
+rows = [
+    ("alpha-service", "a1", "eng-a", 3600, 120, 0, "v1"),
+    ("alpha-service", "a2", "eng-b", 3000, 180, 1, "v2"),
+    ("alpha-service", "a3", "eng-a", 2400, 90, 0, "v2"),
+    ("alpha-service", "a4", "eng-b", 10 * 86400, 150, 0, "v1"),
+    ("alpha-service", "a5", "eng-a", 12 * 86400, 110, 1, "v2"),
+    ("beta-cli", "b1", "eng-b", 5000, 200, 0, "v1"),
+    ("beta-cli", "b2", "eng-a", 4200, 160, 0, "v2"),
+    ("beta-cli", "b3", "eng-b", 11 * 86400, 130, 0, "v1"),
+]
+for pname, job, eng, off, wall, rc, ver in rows:
+    root = os.path.join(tmp, pname)
+    with open(os.path.join(root, "_tmp", "factory", "cost.jsonl"), "a") as f:
+        f.write(json.dumps({"t": iso(now - off), "job": job, "engine": eng, "role": "作者",
+                            "br": "factory-" + job, "wall_s": wall, "rc": rc, "ph": "end",
+                            "fail_kind": ("timeout" if job == "a2" else "quota") if rc else "", "ver": ver}) + "\n")
+for pname in ("alpha-service", "beta-cli"):
+    root = os.path.join(tmp, pname)
+    with open(os.path.join(root, "_tmp", "factory", "landed.tsv"), "w") as f:
+        f.write("%s\tv1\tfactory-a1\t0\t1\t0\n" % iso(now - 3500))
+    with open(os.path.join(root, "_tmp", "factory", "accepts.tsv"), "w") as f:
+        f.write("%s\tv1\tfactory-a1\teng-a\tVERIFIED\t\tx1\n" % iso(now - 3400))
+        f.write("%s\tv2\tfactory-a2\teng-b\tNOT_VERIFIED\t\tx2\n" % iso(now - 3200))
+    with open(os.path.join(root, "_tmp", "factory", "metrics-cache.jsonl"), "w") as f:
+        f.write(json.dumps({"ts": iso(now - 2000), "job": "a1", "engine": "eng-a", "mode": "warm",
+                            "input_tokens": 20000, "cache_read_tokens": 180000, "cache_write_tokens": 0,
+                            "wall_s": 610, "ver": "v2"}) + "\n")
+# 占用账带 conn；排队带 root，页面/API 都不许带出
+lease = {"kind": "worker", "mem": 1, "pid": os.getpid(), "proc_start": start, "place": "local",
+         "place_type": "local", "conn": "secret-conn-value", "project": "alpha-service",
+         "job": "run-secret", "engine": "eng-a", "role": "作者", "cpu": 2, "ts": now - 60}
+open(os.path.join(cf, "leases", "l1"), "w").write(json.dumps(lease) + "\n")
+qd = os.path.join(tmp, "alpha-service", ".factory", "queue", "wait-secret"); os.makedirs(qd, exist_ok=True)
+open(os.path.join(qd, "brief.md"), "w").write("角色：审查\n")
+json.dump({"suspended": {"wait-secret": {"reason": "等人工确认"}}},
+          open(os.path.join(tmp, "alpha-service", ".factory", "pump", "state.json"), "w"), ensure_ascii=False)
+# 静态页 + 内嵌 JSON
+page, data = board.build_static_page(now=now)
+m = re.search(r'<script type="application/json" id="board-data">(.*?)</script>', page, re.S)
+assert m, "静态页缺 board-data"
+bd = json.loads(m.group(1))
+assert "secret-conn-value" not in m.group(1) and tmp not in m.group(1)
+def walk_live(obj, path=""):
+    if isinstance(obj, dict):
+        if "running" in obj and isinstance(obj["running"], list):
+            for r in obj["running"]:
+                assert "conn" not in r and "root" not in r, (path, r)
+        if "waiting" in obj and isinstance(obj["waiting"], list):
+            for r in obj["waiting"]:
+                assert "conn" not in r and "root" not in r, (path, r)
+        for k, v in obj.items():
+            walk_live(v, path + "/" + str(k))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            walk_live(v, path + "[%d]" % i)
+walk_live(bd)
+assert "conn" not in (bd["live"].get("running") or [{}])[0] and "root" not in (bd["live"].get("waiting") or [{}])[0]
+# 安全头 + /api/data 上限与脱敏
+srv = board.make_server(0, None)
+import http.client, threading
+th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
+def api_get(q):
+    c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+    c.request("GET", "/api/data?" + q); r = c.getresponse(); body = r.read()
+    hd = {k.lower(): v for k, v in r.getheaders()}; c.close(); return r.status, hd, body
+try:
+    st, hd, body = api_get("days=9999&compare=prev")
+    assert st == 200, st
+    assert hd.get("x-frame-options") == "DENY", hd
+    csp = hd.get("content-security-policy", "")
+    assert "default-src 'none'" in csp and "script-src 'unsafe-inline'" in csp and "frame-ancestors 'none'" in csp, csp
+    api = json.loads(body.decode("utf-8"))
+    assert api["days"] <= 365 and len(api["series"]["buckets"]) <= 62, (api["days"], len(api["series"]["buckets"]))
+    assert "secret-conn-value" not in body.decode("utf-8") and tmp not in body.decode("utf-8")
+    for r in api.get("running") or []: assert "conn" not in r and "root" not in r, r
+    for r in api.get("waiting") or []: assert "conn" not in r and "root" not in r, r
+    st, hd2, body2 = api_get("days=7")
+    assert st == 200 and hd2.get("x-frame-options") == "DENY"
+    api7 = json.loads(body2.decode("utf-8"))
+    assert "conn" not in json.dumps(api7.get("running") or []) and "root" not in json.dumps(api7.get("waiting") or [])
+finally:
+    srv.shutdown(); srv.server_close()
+# SSR/JS 5 卡顺序一致 + 口径 + 图表语义
+order = ["kpi-throughput", "kpi-first-pass", "kpi-pace", "kpi-waste", "kpi-cache"]
+ssr = page.split('id="kpis-slot"', 1)[1].split('data-layer="2"', 1)[0]
+assert [ssr.index(x) for x in order] == sorted(ssr.index(x) for x in order), "SSR KPI 卡序错"
+assert "较前 7 天" in ssr and "合并 +" in ssr, "KPI 环比缺基线与口径"
+html_part = page.split('<script type="application/json"')[0]
+assert 'class="bar-qual"' in html_part and 'class="bar-fail"' not in html_part, "质量失败柱未换 bar-qual"
+assert re.search(r"一次过率[^<]*\d+(?:\.\d+)?%", html_part) and not re.search(r"一次过率[^<]*\d+(?:\.\d+)?\s*件", html_part), "一次过率 title 单位错"
+assert "None →" not in html_part and "undefined" not in html_part, "SSR 对比卡露出 None/undefined"
+assert 'id="error-banner"' in html_part and 'id="updated-time"' in html_part
+for need in ('id="theme-toggle"', 'data-theme="dark"', 'data-theme="light"', ':focus-visible',
+             'max-width:var(--container-max)', 'position:static', 'td[data-label]:not([data-label=""])::before',
+             'position:sticky', 'aria-sort', '⇅', 'data-error-action="retry"', 'data-error-action="export"'):
+    assert need in page, need
+js = page[page.rfind("<script>"):]
+for text in ("fac init", "fac dispatch join", "fac add", "fac dispatch status", "返回全部项目"):
+    assert text in page or text in js, text
+for need in ("AbortController", "10000", "error-banner", "updated-time", "legacyCopy", "compare-prev-action", "minimizeCompareForVer", "showTip", "data-gran", "includeGroup", "bar-qual", "fp-dot", "pagehide" if False else "Escape"):
+    assert need in js, need
+assert "class=\"bar-fail\"" not in js, "JS 柱图仍在用 bar-fail"
+# 空值兜底：直接喂带 None 的对比块
+cmp_html = board.board_ui._compare_panel({"verdict": None, "baseline_label": None, "target_label": None,
+    "baseline": {"merged": None, "first_pass_pct": None, "median_wall_s": None, "waste_pct": None},
+    "target": {}, "delta": {}, "metrics": [{"label": None, "baseline": None, "target": None, "delta": None}], "reasons": [None]}, hidden=False)
+assert "None" not in cmp_html and "undefined" not in cmp_html and "—" in cmp_html
+# JS 渲染行为（Node；没有用 Chrome 兜底）: 卡序、bar-qual、%、空值
+import shutil
+node_bin = shutil.which("node")
+if node_bin and os.path.exists(os.path.join(T, "f1_node.cjs")):
+    import subprocess
+    page_path = os.path.join(T, "uc-static.html")
+    open(page_path, "w", encoding="utf-8").write(page)
+    r = subprocess.run([node_bin, os.path.join(T, "f1_node.cjs"), page_path, "?days=7&compare=prev"], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr[-500:]
+    rendered = json.loads(r.stdout)
+    k = rendered["kpis"]
+    assert [k.index(x) for x in order] == sorted(k.index(x) for x in order), "JS KPI 卡序错"
+    assert "较前 7 天" in k and "合并 +" in k, "JS KPI 环球缺口径"
+    assert "None →" not in rendered["compare"] and "undefined" not in rendered["compare"], "JS 对比卡露空值"
+    assert 'class="bar-qual"' in rendered["trends"] and 'class="bar-fail"' not in rendered["trends"], "JS 柱图未换 bar-qual"
+    assert re.search(r"一次过率[^<]*\d+(?:\.\d+)?%", rendered["trends"]) and not re.search(r"一次过率[^<]*\d+(?:\.\d+)?\s*件", rendered["trends"])
+# A3 设计冻结包与 Golden 样板
+for rel in (".factory/design/board/tokens.json", ".factory/design/board/tokens.css",
+            ".factory/design/board/states.md", ".factory/design/board/golden/index.html", ".factory/ui.tsv"):
+    assert os.path.isfile(os.path.join(H, rel)), "缺 " + rel
+states_txt = open(os.path.join(H, ".factory/design/board/states.md"), encoding="utf-8").read()
+for kw in ("正常", "空态", "加载", "出错", "超长", "大数据", "移动", "窄屏"):
+    assert kw in states_txt, "states.md 缺 " + kw
+golden = open(os.path.join(H, ".factory/design/board/golden/index.html"), encoding="utf-8").read()
+assert "http://" not in golden and "https://" not in golden and "<img" not in golden
+assert "alpha-service" in golden and "beta-cli" in golden and "gamma-web" in golden and "eng-a" in golden and "eng-b" in golden
+for kw in ("theme-toggle", "data-theme=\"dark\"", "golden-toolbar", "正常态", "空态", "加载态", "出错态", "极长文本或大数据态", "移动端窄屏态"):
+    assert kw in golden, "golden 缺 " + kw
+tsv = open(os.path.join(H, ".factory/ui.tsv"), encoding="utf-8").read()
+assert "board" in tsv and "定稿" in tsv
+import subprocess
+for target in ("board", "."):
+    rr = subprocess.run(["bash", F, "ui", "gate", "freeze", target], cwd=H, capture_output=True, text=True, timeout=30)
+    assert rr.returncode == 0, ("fac ui gate freeze %s 失败" % target, rr.stdout, rr.stderr)
+print("UC_OK")
+PYUC
+r_uc=$?
+[ "$r_uc" = 0 ] || cat "$T/uc.err" 2>/dev/null
+ok "UC-01~UC-10 / A3 回归：静态/API 零 conn/root 泄露、X-Frame-Options/CSP、KPI 卡序与口径一致、bar-qual 与 % 单位、None/undefined 兜底、移动端/主题/可访问性/空态引导、days≤365 且桶数≤62、设计冻结包与 Golden 样板及 fac ui gate freeze 退出 0" "$r_uc"
 
 # 真实浏览器无头量数（有 Chrome 且 Node 自带 WebSocket 时跑）：仓库原版 fac ui shots + measure.js 直接量 --serve 与 --out 静态页，
 # 桌面 1440 与移动 390 都 0 overlap、0 横向溢出、0 控制台报错、0 失败请求、0 外链。
