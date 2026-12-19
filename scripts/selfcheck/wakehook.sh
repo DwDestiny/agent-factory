@@ -614,3 +614,461 @@ stop_run plain "$PL"; opr=$?; opo="$(cat "$T/wk-stop.out")"
 [ "$rlp$vlast$la$lc$lpr$oa$voa" = 0000000 ] && [ "$lja" = "{}" ] && [ "$ljc" = "{}" ] \
   && ! has "$lpo" '无人接听' && has "$opo" '无人接听' && [ "$opr" = 2 ]; rc7b=$?
 ok "Stop 钩子·真 fac pump 正常到点退出后删 listener.json 并原子写 listener.last.json；宽限内立即放行（agy/claude {}、plain 正常退 0），把 exited_at 改旧超宽限后必拦（agy continue、plain 退 2）" $rc7b
+
+# 8. 主幕僚心跳与看门狗（#82）：heartbeat 落盘、正常/未启用、三种卡死触发、idle 不判、阈值 env/参数、status 展示
+wk_hb_write() { python3 - "$WP" "$1" "$2" "$3" "${4:--}" <<'PY'
+import json,os,socket,sys,time
+root,age,pid,state,host=sys.argv[1],float(sys.argv[2]),int(sys.argv[3]),sys.argv[4],sys.argv[5]
+if host == "-": host=socket.gethostname()
+row={"ts":time.time()-age,"pid":pid,"state":state,"host":host}
+p=os.path.join(root,".factory","pump","lead-heartbeat.json")
+os.makedirs(os.path.dirname(p),exist_ok=True)
+json.dump(row,open(p,"w",encoding="utf-8"))
+PY
+}
+wk_watch() { bash "$F" hook watchdog --root "$WP" "$@" > "$T/wk-wd.out" 2> "$T/wk-wd.err"; return $?; }
+wk_dead_pid() { python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)'; }
+wk_heartbeat_file() { python3 -c 'import json,os,sys; print(os.path.join(sys.argv[1],".factory","pump","lead-heartbeat.json"))' "$WP"; }
+
+reset_wp; rm -f "$WP/.factory/pump/lead-heartbeat.json" "$WP/.factory/pump/lead-watchdog.json"
+env -u FAC_LEAD_PID bash "$F" hook heartbeat --root "$WP" > "$T/wk-hb.out" 2>&1; hb_rc=$?
+python3 - "$WP" <<'PY'
+import json,os,socket,sys,time
+p=os.path.join(sys.argv[1],".factory","pump","lead-heartbeat.json")
+d=json.load(open(p,encoding="utf-8"))
+assert set(d)=={"ts","state","host"}, d
+assert isinstance(d["ts"],(int,float)) and abs(time.time()-d["ts"]) < 30, d
+assert d["state"]=="working" and d["host"]==socket.gethostname(), d
+PY
+hb_v=$?
+(cd "$WP" && env -u FAC_LEAD_PID bash "$F" hook heartbeat --state idle >/dev/null 2>&1); hbi_rc=$?
+python3 - "$WP" <<'PY'
+import json,os,sys
+d=json.load(open(os.path.join(sys.argv[1],".factory","pump","lead-heartbeat.json"),encoding="utf-8"))
+assert d["state"]=="idle", d
+PY
+hbi_v=$?
+[ "$hb_rc$hb_v$hbi_rc$hbi_v" = 0000 ]; rc19=$?
+ok "主幕僚心跳·fac hook heartbeat 写 <项目根>/.factory/pump/lead-heartbeat.json（缺省只有 ts/state/host 不记 PID，默认 working），--state idle 更新状态，不带 --root 时从当前项目向上找根" $rc19
+
+reset_wp; rm -f "$WP/.factory/pump/lead-heartbeat.json" "$WP/.factory/pump/lead-watchdog.json"
+st_none="$(bash "$F" hook status --root "$WP" 2>&1)"; st_none_rc=$?
+wk_watch --json; none_rc=$?
+has "$st_none" "主幕僚心跳：未启用"; st_none_has=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert set(d)=={"stalled","reason","stale_s"}, d
+assert d["stalled"] is False and d["stale_s"]==1800, d
+PY
+none_v=$?
+bash "$F" hook heartbeat --root "$WP" >/dev/null 2>&1; hb2_rc=$?
+wk_watch --json; fresh_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False and "正常" in d["reason"], d
+PY
+fresh_v=$?
+st_fresh="$(bash "$F" hook status --root "$WP" 2>&1)"; has "$st_fresh" "主幕僚心跳：正常"; st_fresh_has=$?
+[ "$st_none_rc$none_rc$st_none_has$none_v$hb2_rc$fresh_rc$fresh_v$st_fresh_has" = 00000000 ]; rc20=$?
+ok "主幕僚看门狗·无心跳退 0 且 status 显示“主幕僚心跳：未启用”；刚写 working 心跳退 0（--json 恰好 stalled/reason/stale_s 且 stalled=false），status 显示“主幕僚心跳：正常”" $rc20
+
+# 10. 三种卡死触发：未读叫醒 / 无监听且有排队（监听活着不误报） / 本机记录 PID 已死；idle 不判
+reset_wp; sleep 30 & wk_lp1=$!
+wk_hb_write 100 "$wk_lp1" working
+python3 - "$WP/.factory/pump/events.jsonl" <<'PY'
+import json,sys,time
+row={"id":1,"t":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"job":"","reason":"自检未读","action":"看一眼"}
+open(sys.argv[1],"w",encoding="utf-8").write(json.dumps(row,ensure_ascii=False)+"\n")
+PY
+rm -f "$WP/.factory/pump/events.read"
+wk_watch --stale-s 30 --json; un_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and d["stale_s"]==30, d
+for x in ("未读叫醒", "恢复", "fac hook heartbeat", "./fac pump 55"):
+    assert x in d["reason"], (x, d["reason"])
+PY
+un_v=$?
+st_stall="$(FAC_LEAD_STALE_S=30 bash "$F" hook status --root "$WP" 2>&1)"; has "$st_stall" "主幕僚心跳：疑似断流"; st_stall_has=$?
+kill "$wk_lp1" 2>/dev/null; wait "$wk_lp1" 2>/dev/null
+
+reset_wp; qbrief jwd; sleep 30 & wk_lp2=$!
+wk_hb_write 100 "$wk_lp2" working
+wk_watch --stale-s 30 --json; q_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and "没有活着的 fac pump 监听" in d["reason"] and "排队 1 件" in d["reason"], d
+PY
+q_v=$?
+# 挂上真监听后同样过期心跳不误报
+FAC_PUMP_POLL=0.1 bash "$F" pump 0.05 > "$T/wk-wd-pump.out" 2>&1 & wk_pl=$!
+waitfor 'listener_is "$WP" "$wk_pl" pump' 60; wk_lw=$?
+wk_watch --stale-s 30 --json; q_alive_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False, d
+PY
+q_alive_v=$?
+kill -TERM "$wk_pl" 2>/dev/null; wait "$wk_pl" 2>/dev/null
+kill "$wk_lp2" 2>/dev/null; wait "$wk_lp2" 2>/dev/null
+[ "$un_rc$un_v$st_stall_has$q_rc$q_v$wk_lw$q_alive_rc$q_alive_v" = 30030000 ]; rc21=$?
+ok "主幕僚看门狗·卡死触发：过期 working + 未读叫醒（活 PID 也判）退 3、status 显示疑似断流；过期 working + 无监听且有排队退 3；挂上真 fac pump 监听后同样条件退 0 不误报" $rc21
+
+reset_wp
+wk_dp="$(wk_dead_pid)"
+wk_hb_write 100 "$wk_dp" working
+wk_watch --stale-s 30 --json; dead_rc=$?
+python3 - "$T/wk-wd.out" "$wk_dp" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and ("PID "+sys.argv[2]) in d["reason"] and "已不存在" in d["reason"], d
+PY
+dead_v=$?
+# 正常活着 PID + 无未读/无活/无监听：不判卡死
+sleep 30 & wk_lp3=$!
+wk_hb_write 100 "$wk_lp3" working
+wk_watch --stale-s 30 --json; live_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False, d
+PY
+live_v=$?
+# 状态 idle + 过期 + 死 PID + 排队也不判卡死
+qbrief jidle
+wk_hb_write 100 "$wk_dp" idle
+wk_watch --stale-s 30 --json; idle_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False, d
+PY
+idle_v=$?
+kill "$wk_lp3" 2>/dev/null; wait "$wk_lp3" 2>/dev/null
+[ "$dead_rc$dead_v$live_rc$live_v$idle_rc$idle_v" = 300000 ]; rc22=$?
+ok "主幕僚看门狗·过期 working 且本机记录的 PID 已死（无未读、无排队）退 3 并点名 PID；PID 活着且无其它迹象退 0；idle 即使过期、死 PID、有排队也不判卡死" $rc22
+
+# 11. 阈值：FAC_LEAD_STALE_S 覆盖默认，--stale-s 盖过环境变量
+reset_wp
+wk_dp2="$(wk_dead_pid)"
+wk_hb_write 20 "$wk_dp2" working
+FAC_LEAD_STALE_S=10 wk_watch --json; env_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and d["stale_s"]==10, d
+PY
+env_v=$?
+FAC_LEAD_STALE_S=100 wk_watch --stale-s 10 --json; cli_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and d["stale_s"]==10, d
+PY
+cli_v=$?
+FAC_LEAD_STALE_S=100 wk_watch --json; env_ok_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False and d["stale_s"]==100, d
+PY
+env_ok_v=$?
+[ "$env_rc$env_v$cli_rc$cli_v$env_ok_rc$env_ok_v" = 303000 ]; rc23=$?
+ok "主幕僚看门狗·超过阈值才判卡死：FAC_LEAD_STALE_S=10 覆盖默认 1800（stale_s=10）；命令行 --stale-s 10 盖过 FAC_LEAD_STALE_S=100；阈值放大到 100 时同一份 20 秒心跳退 0" $rc23
+
+# 12. 外部回调：--notify-cmd 与 FAC_LEAD_NOTIFY_CMD，首次触发一次、冷却期不刷屏、argv 带空格路径/参数安全、--json 不被回调输出污染
+reset_wp
+wk_dp3="$(wk_dead_pid)"
+wk_hb_write 100 "$wk_dp3" working
+ND="$T/wk notify"; mkdir -p "$ND"
+cat > "$ND/notify.sh" <<'E'
+#!/bin/sh
+printf '%s\n' "$*" >> "$NOTIFY_LOG_FILE"
+echo 'callback-output-must-not-pollute-json'
+E
+chmod +x "$ND/notify.sh"
+wk_nlog="$T/wk-notify.log"; : > "$wk_nlog"; export NOTIFY_LOG_FILE="$wk_nlog"
+wk_watch --stale-s 30 --json --notify-cmd "'$ND/notify.sh' hello world"; n1_rc=$?
+python3 - "$T/wk-wd.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert set(d)=={"stalled","reason","stale_s"} and d["stalled"] is True, d
+PY
+n1_v=$?
+wk_watch --stale-s 30 --json --notify-cmd "'$ND/notify.sh' hello world"; n2_rc=$?
+n1="$(wc -l < "$wk_nlog" | tr -d ' ')"
+python3 - "$WP/.factory/pump/lead-watchdog.json" <<'PY'
+import json,os,sys,time
+p=sys.argv[1]
+d=json.load(open(p,encoding="utf-8"))
+assert isinstance(d.get("last_notify_ts"),(int,float)) and time.time()-d["last_notify_ts"] < 120, d
+d["last_notify_ts"]=time.time()-4000
+json.dump(d,open(p,"w",encoding="utf-8"))
+PY
+wk_m=$?
+wk_watch --stale-s 30 --json --notify-cmd "'$ND/notify.sh' hello world"; n3_rc=$?
+n2="$(wc -l < "$wk_nlog" | tr -d ' ')"
+rm -f "$WP/.factory/pump/lead-watchdog.json"
+FAC_LEAD_NOTIFY_CMD="'$ND/notify.sh' from-env" wk_watch --stale-s 30 --json; n4_rc=$?
+n3="$(wc -l < "$wk_nlog" | tr -d ' ')"
+# 心跳恢复后不触发
+bash "$F" hook heartbeat --root "$WP" >/dev/null 2>&1
+wk_watch --stale-s 30 --json --notify-cmd "'$ND/notify.sh' fresh"; nf_rc=$?
+n4="$(wc -l < "$wk_nlog" | tr -d ' ')"
+python3 - "$wk_nlog" "$n1" "$n2" "$n3" "$n4" <<'PY'
+import sys
+lines=open(sys.argv[1],encoding="utf-8").read().splitlines()
+n1,n2,n3,n4=[int(x) for x in sys.argv[2:6]]
+assert n1==1 and n2==2 and n3==3 and n4==3, (n1,n2,n3,n4,lines)
+assert lines == ["hello world","hello world","from-env"], lines
+PY
+nv=$?
+[ "$n1_rc$n1_v$n2_rc$wk_m$n3_rc$n4_rc$nf_rc$nv" = "30303300" ] && [ "$n3" = 3 ] && [ "$n4" = 3 ]; rc24=$?
+ok "主幕僚看门狗·外部回调：--notify-cmd 与 FAC_LEAD_NOTIFY_CMD 都触发（带空格路径和多个参数按 argv 安全调用），首次触发 1 次、冷却期不重复、冷却过期后再触发，--json 输出不被回调内容污染，心跳恢复后不触发" $rc24
+
+# 13. 独立入口自读配置：./fac hook watchdog/status 读项目 .factory/config（只认 PROJECT_KEYS）与机器 config（机器级键），命令行环境变量优先
+CFCFG="$CF/config"; CFBAK="$T/wk-cfg.bak"; rm -f "$CFBAK"; [ -f "$CFCFG" ] && cp "$CFCFG" "$CFBAK"
+rm -f "$CFCFG"
+reset_wp; wk_dp4="$(wk_dead_pid)"; wk_hb_write 100 "$wk_dp4" working
+rm -f "$WP/.factory/config"
+mkdir -p "$WP/.factory"; printf 'FAC_LEAD_STALE_S=10\n' > "$WP/.factory/config"
+wk_watch --json; c13_proj_rc=$?
+python3 - "$T/wk-wd.out" <<'PY_WKCFG'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and d["stale_s"]==10, d
+PY_WKCFG
+c13_proj_v=$?
+st_cfg="$(bash "$F" hook status --root "$WP" 2>&1)"; has "$st_cfg" "主幕僚心跳：疑似断流"; c13_status_has=$?
+FAC_LEAD_STALE_S=200 wk_watch --json; c13_cli_rc=$?
+python3 - "$T/wk-wd.out" <<'PY_WKCFG'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False and d["stale_s"]==200, d
+PY_WKCFG
+c13_cli_v=$?
+rm -f "$WP/.factory/config"
+wk_hb_write 2000 "$wk_dp4" working
+wk_watch --json; c13_default_rc=$?
+python3 - "$T/wk-wd.out" <<'PY_WKCFG'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and d["stale_s"]==1800, d
+PY_WKCFG
+c13_default_v=$?
+rm -f "$WP/.factory/config"
+# 机器 config 的 FAC_LEAD_NOTIFY_CMD 生效；项目 .factory/config 写同一个机器级键不算（机器配置没写时不触发回调）
+ND2="$T/wk cfg notify"; mkdir -p "$ND2"
+cat > "$ND2/n.sh" <<'E'
+#!/bin/sh
+printf '%s\n' "$*" >> "$NOTIFY_LOG_FILE"
+E
+chmod +x "$ND2/n.sh"
+: > "$T/wk-cfg-notify.log"; export NOTIFY_LOG_FILE="$T/wk-cfg-notify.log"
+printf 'FAC_LEAD_NOTIFY_COOLDOWN_S=0\nFAC_LEAD_NOTIFY_CMD=%s\n' "'$ND2/n.sh' from-machine" > "$CFCFG"
+printf 'FAC_LEAD_NOTIFY_CMD=%s\n' "'$ND2/n.sh' from-project" > "$WP/.factory/config"
+rm -f "$WP/.factory/pump/lead-watchdog.json"
+wk_watch --stale-s 30 --json; c13_notify_rc=$?
+c13_log1="$(cat "$T/wk-cfg-notify.log")"
+rm -f "$CFCFG" "$WP/.factory/config" "$WP/.factory/pump/lead-watchdog.json"
+: > "$T/wk-cfg-notify.log"
+printf 'FAC_LEAD_NOTIFY_CMD=%s\n' "'$ND2/n.sh' from-project-only" > "$WP/.factory/config"
+wk_watch --stale-s 30 --json; c13_projonly_rc=$?
+c13_log2="$(cat "$T/wk-cfg-notify.log")"
+rm -f "$WP/.factory/config"
+# status 的机器配置也由 hook.py 自读：FAC_AGY_HOOKS_FILE 来自机器 config
+printf 'FAC_AGY_HOOKS_FILE=%s\n' "$T/custom-hooks.json" > "$CFCFG"
+st_hooks="$(bash "$F" hook status --root "$WP" 2>&1)"; has "$st_hooks" "$T/custom-hooks.json"; c13_hooks_has=$?
+rm -f "$CFCFG"; [ -f "$CFBAK" ] && cp "$CFBAK" "$CFCFG"
+[ "$c13_default_rc" = 3 ] && [ "$c13_default_v" = 0 ] && [ "$c13_proj_rc" = 3 ] && [ "$c13_proj_v" = 0 ] \
+  && [ "$c13_status_has" = 0 ] && [ "$c13_cli_rc" = 0 ] && [ "$c13_cli_v" = 0 ] \
+  && [ "$c13_notify_rc" = 3 ] && [ "$c13_projonly_rc" = 3 ] && [ "$c13_hooks_has" = 0 ] \
+  && [ "$c13_log1" = "from-machine" ] && [ -z "$c13_log2" ]; c13_rc=$?
+ok "独立入口自读配置·./fac hook watchdog 读项目 .factory/config 的 FAC_LEAD_STALE_S=10（阈值变 10）、命令行 FAC_LEAD_STALE_S=200 优先；status 同样读项目配置显示疑似断流；机器 config 的 FAC_LEAD_NOTIFY_CMD 触发回调，项目配置写机器级 FAC_LEAD_NOTIFY_CMD 不算；机器配置 FAC_AGY_HOOKS_FILE 在 status 生效" $c13_rc
+
+# 13b. hook stop / install 也在执行前加载机器与项目分层配置：机器 config 的 FAC_NO_WAKE_HOOK=on、FAC_WAKE_GRACE_S=0 对 stop 生效，
+#      FAC_AGY_HOOKS_FILE 对 install 生效；项目 .factory/config 写机器级键不算
+CFCFG="$CF/config"; CFBAK2="$T/wk-cfg2.bak"; rm -f "$CFBAK2"; [ -f "$CFCFG" ] && cp "$CFCFG" "$CFBAK2"; rm -f "$CFCFG"
+reset_wp; qbrief jnwcfg
+payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
+FAC_NO_WAKE_HOOK= stop_run agy "$PL"; c13b_base_rc=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+c13b_base_v=$?
+printf 'FAC_NO_WAKE_HOOK=on\n' > "$WP/.factory/config"
+FAC_NO_WAKE_HOOK= stop_run agy "$PL"; c13b_proj_rc=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+c13b_proj_v=$?
+rm -f "$WP/.factory/config"
+printf 'FAC_NO_WAKE_HOOK=on\n' > "$CFCFG"
+FAC_NO_WAKE_HOOK= stop_run agy "$PL"; c13b_na_rc=$?
+c13b_na_json="$(tr -d ' \n' < "$T/wk-stop.out")"
+FAC_NO_WAKE_HOOK= stop_run claude "$PL"; c13b_nc_rc=$?
+c13b_nc_json="$(tr -d ' \n' < "$T/wk-stop.out")"
+FAC_NO_WAKE_HOOK= stop_run plain "$PL"; c13b_np_rc=$?
+c13b_np_out="$(cat "$T/wk-stop.out")"
+rm -f "$CFCFG"
+reset_wp; qbrief jgracecfg; wk_listener_dead exited_at -2 -2
+FAC_WAKE_GRACE_S= stop_run agy "$PL"; c13b_gb_rc=$?
+c13b_gb_json="$(tr -d ' \n' < "$T/wk-stop.out")"
+printf 'FAC_WAKE_GRACE_S=0\n' > "$WP/.factory/config"
+FAC_WAKE_GRACE_S= stop_run agy "$PL"; c13b_gp_rc=$?
+c13b_gp_json="$(tr -d ' \n' < "$T/wk-stop.out")"
+rm -f "$WP/.factory/config"
+printf 'FAC_WAKE_GRACE_S=0\n' > "$CFCFG"
+FAC_WAKE_GRACE_S= stop_run agy "$PL"; c13b_gm_rc=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+c13b_gm_v=$?
+FAC_WAKE_GRACE_S= stop_run plain "$PL"; c13b_gmp_rc=$?
+rm -f "$CFCFG"
+[ "$c13b_base_rc$c13b_base_v" = 00 ] && [ "$c13b_proj_rc$c13b_proj_v" = 00 ] \
+  && [ "$c13b_na_rc" = 0 ] && [ "$c13b_na_json" = '{}' ] && [ "$c13b_nc_rc" = 0 ] && [ "$c13b_nc_json" = '{}' ] \
+  && [ "$c13b_np_rc" = 0 ] && has "$c13b_np_out" '已跳过' \
+  && [ "$c13b_gb_rc" = 0 ] && [ "$c13b_gb_json" = '{}' ] \
+  && [ "$c13b_gp_rc" = 0 ] && [ "$c13b_gp_json" = '{}' ] \
+  && [ "$c13b_gm_rc" = 0 ] && [ "$c13b_gm_v" = 0 ] && [ "$c13b_gmp_rc" = 2 ]; c13b_stop_rc=$?
+ok "Stop 钩子·机器 config 的 FAC_NO_WAKE_HOOK=on 让 agy/claude 放行 {}、plain 已跳过退 0，FAC_WAKE_GRACE_S=0 关掉换棒宽限改为拦下（agy continue、plain 退 2）；项目 .factory/config 写这两个机器级键不算" $c13b_stop_rc
+GA="$T/cfg-agy-hooks.json"; GC="$T/cfg-claude-settings.json"; rm -f "$GA" "$GC" "$HOME/.gemini/config/hooks.json" "$HOME/.claude/settings.json"
+printf 'FAC_AGY_HOOKS_FILE=%s\nFAC_CLAUDE_SETTINGS_FILE=%s\n' "$GA" "$GC" > "$CFCFG"
+env -u FAC_AGY_HOOKS_FILE -u FAC_CLAUDE_SETTINGS_FILE bash "$F" hook install --target agy > "$T/wk-cfg-inst.out" 2>&1; c13b_ins_rc=$?
+[ -f "$GA" ] && [ ! -e "$HOME/.gemini/config/hooks.json" ]; c13b_ins_f=$?
+python3 - "$GA" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert "fac-wake-guard" in d and d["fac-wake-guard"]["Stop"][0]["command"].endswith("hook stop --format agy"), d
+PY
+c13b_ins_v=$?
+env -u FAC_AGY_HOOKS_FILE -u FAC_CLAUDE_SETTINGS_FILE bash "$F" hook install --target claude > "$T/wk-cfg-instc.out" 2>&1; c13b_insc_rc=$?
+[ -f "$GC" ] && [ ! -e "$HOME/.claude/settings.json" ]; c13b_insc_f=$?
+python3 - "$GC" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+h=d["hooks"]["Stop"]
+assert any(hh.get("command","").endswith("hook stop --format claude") for g in h for hh in g.get("hooks",[])), d
+PY
+c13b_insc_v=$?
+rm -f "$CFCFG"; [ -f "$CFBAK2" ] && cp "$CFBAK2" "$CFCFG"
+[ "$c13b_ins_rc$c13b_ins_f$c13b_ins_v$c13b_insc_rc$c13b_insc_f$c13b_insc_v" = 000000 ]; c13b_inst_rc=$?
+ok "钩子安装·机器 config 的 FAC_AGY_HOOKS_FILE/FAC_CLAUDE_SETTINGS_FILE 对 hook install 生效，写入指定文件而不碰默认位置" $c13b_inst_rc
+
+# 14. 主幕僚心跳 PID 判活：缺省不记 PID（经短命父 shell 调 ./fac hook heartbeat 写心跳后过期也退 0 不误判）；
+#     仅显式 --pid 或环境变量 FAC_LEAD_PID 才记 pid 并按本机 host 核验存活性；--pid 传死 PID 判卡死退 3；
+#     --pid 0 不记 PID；心跳主机不同不拿本机 PID 误判
+wk_age_hb() { python3 - "$WP/.factory/pump/lead-heartbeat.json" <<'PY_AGE14'
+import json,sys,time
+p=sys.argv[1]; d=json.load(open(p,encoding="utf-8")); d["ts"]=time.time()-100; json.dump(d,open(p,"w",encoding="utf-8"))
+PY_AGE14
+}
+reset_wp; rm -f "$WP/.factory/pump/lead-heartbeat.json" "$WP/.factory/pump/lead-watchdog.json"
+(cd "$H" && env -u FAC_LEAD_PID bash -c './fac hook heartbeat --root "$1" --state working' _ "$WP" > "$T/wk-hb14.out" 2>&1); hb14_rc=$?
+python3 - "$WP" <<'PY_HB14'
+import json,os,socket,sys
+p=os.path.join(sys.argv[1],".factory","pump","lead-heartbeat.json")
+d=json.load(open(p,encoding="utf-8"))
+assert set(d)=={"ts","state","host"}, d
+assert d.get("state")=="working" and d.get("host")==socket.gethostname(), d
+PY_HB14
+hb14_v=$?
+wk_age_hb
+wk_watch --stale-s 30 --json; hb14_old_rc=$?
+python3 - "$T/wk-wd.out" <<'PY_HB14'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False and "没有记 PID" in d["reason"], d
+PY_HB14
+hb14_old_v=$?
+sleep 30 & wk_lp14=$!
+env -u FAC_LEAD_PID bash "$F" hook heartbeat --root "$WP" --pid "$wk_lp14" > "$T/wk-hb14l.out" 2>&1; hb14live_rc=$?
+python3 - "$WP" "$wk_lp14" <<'PY_HB14'
+import json,os,sys
+p=os.path.join(sys.argv[1],".factory","pump","lead-heartbeat.json")
+d=json.load(open(p,encoding="utf-8"))
+pid=d.get("pid")
+assert isinstance(pid,int) and pid==int(sys.argv[2]), d
+os.kill(pid,0)
+PY_HB14
+hb14live_v=$?
+wk_age_hb
+wk_watch --stale-s 30 --json; hb14live_wd_rc=$?
+python3 - "$T/wk-wd.out" <<'PY_HB14'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False and "还活着" in d["reason"], d
+PY_HB14
+hb14live_wd_v=$?
+kill "$wk_lp14" 2>/dev/null; wait "$wk_lp14" 2>/dev/null
+wk_dp5="$(wk_dead_pid)"
+env -u FAC_LEAD_PID bash "$F" hook heartbeat --root "$WP" --pid "$wk_dp5" > "$T/wk-hb14d.out" 2>&1; hb14d_rc=$?
+wk_age_hb
+wk_watch --stale-s 30 --json; hb14_dead_rc=$?
+python3 - "$T/wk-wd.out" "$wk_dp5" <<'PY_HB14'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and ("PID "+sys.argv[2]) in d["reason"] and "已不存在" in d["reason"], d
+PY_HB14
+hb14_dead_v=$?
+env -u FAC_LEAD_PID bash "$F" hook heartbeat --root "$WP" --pid 0 > "$T/wk-hb14z.out" 2>&1; hb14z_rc=$?
+python3 - "$WP" <<'PY_HB14'
+import json,os,socket,sys
+d=json.load(open(os.path.join(sys.argv[1],".factory","pump","lead-heartbeat.json"),encoding="utf-8"))
+assert "pid" not in d and d.get("state")=="working" and d.get("host")==socket.gethostname(), d
+PY_HB14
+hb14z_v=$?
+wk_age_hb
+wk_watch --stale-s 30 --json; hb14z_wd_rc=$?
+python3 - "$T/wk-wd.out" <<'PY_HB14'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False and "没有记 PID" in d["reason"], d
+PY_HB14
+hb14z_wd_v=$?
+wk_dp_env="$(wk_dead_pid)"
+FAC_LEAD_PID="$wk_dp_env" bash "$F" hook heartbeat --root "$WP" > "$T/wk-hb14e.out" 2>&1; hb14env_rc=$?
+python3 - "$WP" "$wk_dp_env" <<'PY_HB14'
+import json,os,sys
+d=json.load(open(os.path.join(sys.argv[1],".factory","pump","lead-heartbeat.json"),encoding="utf-8"))
+assert d.get("pid")==int(sys.argv[2]), d
+PY_HB14
+hb14env_v=$?
+wk_age_hb
+wk_watch --stale-s 30 --json; hb14env_dead_rc=$?
+python3 - "$T/wk-wd.out" "$wk_dp_env" <<'PY_HB14'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is True and ("PID "+sys.argv[2]) in d["reason"] and "已不存在" in d["reason"], d
+PY_HB14
+hb14env_dead_v=$?
+FAC_LEAD_PID=abc bash "$F" hook heartbeat --root "$WP" > "$T/wk-hb14bad.out" 2>&1; hb14bad_rc=$?
+grep -q 'FAC_LEAD_PID' "$T/wk-hb14bad.out"; hb14bad_v=$?
+reset_wp; wk_dp6="$(wk_dead_pid)"; wk_hb_write 100 "$wk_dp6" working "other-host.invalid"
+wk_watch --stale-s 30 --json; hb14_host_rc=$?
+python3 - "$T/wk-wd.out" <<'PY_HB14'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["stalled"] is False and "未核验 PID" in d["reason"], d
+PY_HB14
+hb14_host_v=$?
+env -u FAC_LEAD_PID bash "$F" hook heartbeat --root "$WP" --pid -1 > "$T/wk-hb14n.out" 2>&1; hb14n_rc=$?
+grep -q -- '--pid' "$T/wk-hb14n.out"; hb14n_v=$?
+[ "$hb14_rc$hb14_v$hb14_old_rc$hb14_old_v" = 0000 ] \
+  && [ "$hb14live_rc$hb14live_v$hb14live_wd_rc$hb14live_wd_v" = 0000 ] \
+  && [ "$hb14d_rc$hb14_dead_rc$hb14_dead_v" = 030 ] \
+  && [ "$hb14z_rc$hb14z_v$hb14z_wd_rc$hb14z_wd_v" = 0000 ] \
+  && [ "$hb14env_rc$hb14env_v$hb14env_dead_rc$hb14env_dead_v" = 0030 ] \
+  && [ "$hb14bad_rc$hb14bad_v" = 20 ] \
+  && [ "$hb14_host_rc$hb14_host_v$hb14n_rc$hb14n_v" = 0020 ]; hb14_rc=$?
+ok "主幕僚心跳 PID 判活·经 bash -c './fac hook heartbeat --state working' 缺省不记 PID，过期且无未读/无排队/无缺监听退 0 不误报；显式 --pid 活 PID 退 0、死 PID 退 3 并点名 PID；FAC_LEAD_PID 同样记 PID 并参与判死；--pid 0 不记 PID；心跳主机不同不拿本机 PID 误判；负 --pid 或非法 FAC_LEAD_PID 拒并退 2" $hb14_rc
