@@ -18,12 +18,12 @@ description: 通用软件工厂：定义业务、梳理业务、方案设计（�
 | 4 开发 | `/factory` | 下面流程 |
 | 每版发之前 | `/factory-trial` | `references/trial.md` |
 
-前四行另读 `references/plan/rules.md`；Codex 用 `$factory` 加步骤名。先 `fac health` 处理“要处理”；有活、工人空着、不用拍板直接派。
+前四行另读 `references/plan/rules.md`；Codex 用 `$factory` 加步骤名。先 `fac health` 看“要处理”；有活、工人空着、不用拍板直接派。
 
-按需读：references/start.md 开工 | references/feature.md 功能 | references/acceptance.md 验收 | references/review.md 审查 | references/bug-fix.md 修 bug | references/dispatch.md 派工 | references/integrate.md 合并 | references/release.md 发版 | references/overnight.md 通宵 | references/learn.md 教训 | references/issue.md 毛病。
+按需读：references/start.md | references/feature.md | references/acceptance.md | references/review.md | references/bug-fix.md | references/dispatch.md | references/integrate.md | references/release.md | references/overnight.md | references/learn.md | references/issue.md。
 
 ## 一条线
-目标→①清楚了吗→排版本→每版：定形状→②做法对吗→写→验收→合并→发版前体验→修→③拿得出手吗→发版。三道审见 `references/start.md`、`feature.md`、`release.md`。**排版本**：对照 `.factory/goal.md`，**先跟老板对齐**后再定结论、动版本表、拆活（见 `references/replan.md`）。**完整测试**（大版本发版前、结束工厂任务前、用户说「完整测试」）：`fac fulltest` 调项目测试 skill，测试账户全流程核能通/能用/好用/好看，正式大版本 `fac ready` 查记录。
+目标→①清楚了吗→排版本→每版：定形状→②做法对吗→写→验收→合并→发版前体验→修→③拿得出手吗→发版。三道审见 `references/start.md`、`feature.md`、`release.md`。**排版本**：对照 `.factory/goal.md`，**先跟老板对齐**后再定结论、版本表、拆活（`references/replan.md`）。**完整测试**（大版本发版前、结束任务前、用户说「完整测试」）：`fac fulltest` 调项目测试 skill，测试账户核能通/能用/好用/好看，正式大版本 `fac ready` 查记录。
 
 ## 谁做什么
 - **主幕僚**：定目标、写任务书、派工、核证据、合并、发版、复盘；不写代码、不跑全量测试；一个项目一个。
@@ -37,8 +37,8 @@ description: 通用软件工厂：定义业务、梳理业务、方案设计（�
 ```
 fac agents [use <工人…>]
 fac issue <草稿> [--send]
-fac health [--holds [分支]|--full|--json|--drop <活名> <工人>]  一屏状态；--holds 展开
-fac hook stop|status|install  叫醒监听与 Stop 钩子
+fac health [--holds [分支]|--full|--json|--drop <活名> <工人>]  一屏状态
+fac hook stop|status|install  叫醒监听与钩子
 fac init | resources | cap
 fac start [--json] [--小活] [--user <原话>]
 fac wt <名字>
@@ -48,7 +48,8 @@ fac add <活名>
 fac pump [分钟]
 fac types
 fac split [--graph|--check-batch]
-fac report [--all] [--days N] [--json]
+fac report [--all] [--days N] [--json] [--period|--ver|--compare|--md|--tz]
+fac ui <子命令>…  双轨见 assets/design-team/dual-track.md
 fac dispatch
 fac board [--out 文件] [--serve [端口] [--key-file 文件]]
 fac watch [没动静分钟] [最多分钟]
@@ -71,4 +72,4 @@ fac said | stats | gates | skills [天数]
 fac update [stable|beta] [--drain]
 fac selfcheck
 ```
-任务书放 `_tmp/factory/<活名>/brief.md`（头部：角色、时限、类型），`fac add` 放队列（`fac run`/`fac accept` 也转，退 64）。场所自动选；`FAC_LOCAL_RUN=on` 仅本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。急修 `FAC_URGENT=理由`；绕闸写理由记 `bypass.tsv`。`.factory/config` 键见 `scripts/places/README.md`。
+任务书放 `_tmp/factory/<活名>/brief.md`（头部：角色、时限、类型），`fac add` 放队列（`fac run`/`fac accept` 转，退 64）。场所自动选；`FAC_LOCAL_RUN=on` 仅本机、`FAC_HOST=名` 限定、`FAC_PLACE_DENY` 禁去。急修 `FAC_URGENT=理由`；绕闸写理由记 `bypass.tsv`。`.factory/config` 见 `scripts/places/README.md`。
