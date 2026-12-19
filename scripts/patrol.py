@@ -39,7 +39,7 @@ except Exception:   # pragma: no cover
 
 SCHEMA = 1
 # 巡检自己写的 / 空闲收尾的提示不是阻塞：扫 stuck 和算 unattended 时都不算真实未读
-_NON_BLOCKING_REASONS = frozenset({"巡检阻塞", "队列空了"})
+_NON_BLOCKING_REASONS = frozenset({"巡检阻塞", "队列空了", "工厂已升级"})
 __all__ = ["patrol_dir", "run_cycle", "read_alerts", "patrol_enabled", "interval_s", "config_value"]
 
 
@@ -1110,7 +1110,7 @@ def _raw_unread_rows(root):
 
 
 def _is_real_unread(row):
-    """真实未读：跳过巡检自产的 巡检阻塞、空闲提示 队列空了 和已合入（state=merged）的事件。"""
+    """真实未读：跳过巡检自产的 巡检阻塞、空闲提示 队列空了、升级提示 工厂已升级 和已合入（state=merged）的事件。"""
     if not isinstance(row, dict):
         return False
     if str(row.get("reason") or "").strip() in _NON_BLOCKING_REASONS:
