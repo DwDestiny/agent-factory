@@ -2,6 +2,24 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.0-beta.9 · 2026-12-19
+
+- **拆活与最大并行升级为 `fac add` 默认硬闸及入队冲突预警（`E1`，PR #114）**：
+  - `scripts/flow.py` 与 `scripts/pump.py` 默认开启作者拆活硬闸（`FAC_SPLIT_GATE=on`、`FAC_SPLIT_MAX_LINES=600`、`FAC_SPLIT_MAX_SCOPES=10`，均登记为 `PROJECT_KEYS`）：缺 `地盘：` / 缺 `预估：`（含行数）或超体量线直接退 2 拦截并引导 `fac split --graph`，显式 `绕过：任务过大 <理由>` 记入 `bypass.tsv`（返工、急修、开工自用与 `FAC_SPLIT_GATE=off` 豁免）；
+  - 入队自动比对活跃与排队作者活地盘，重叠且未写 `依赖：` 时打印 `【并行冲突预警】` 点名冲突路径与解耦/依赖改法。
+- **交活实改体量硬记账与复盘透出（`E2`、`E4`，PR #114、#116）**：
+  - `scripts/efficiency.py` 新增 `parse_shortstat`、`measure_wt_diff`（非 git/不可读 diff 失败关闭返回 `None`）、`record_diff_size`、`diff_size_summary` 与 `record-size` 子命令，默认阈值 `FAC_MAX_DIFF_LINES=1200` / `FAC_MAX_DIFF_FILES=12`，超标打 `【体量超标】`；
+  - `scripts/pump.py` `plan_checks` 在作者交活时自动落盘 `_tmp/factory/metrics-size.jsonl`，`fac dispatch report --eff`、`scripts/report.py`（文本/`--md`/`--json`）与 `scripts/metrics.py` `aggregate()` 全面透出体量中位/P90/超标统计与复盘提醒。
+- **合批 CI 少量分片失败先自动重跑 1 次再二分（`E3`、`E4`，PR #114、#116）**：
+  - `scripts/fac` `land --batch` 在 GitHub 矩阵 CI（总分片 ≥ 3）首次真红且失败分片在 `1..FAC_BATCH_FLAKE_MAX`（默认 2，且 `FAC_BATCH_FLAKE_RERUN != 0`，两键均登记为 `PROJECT_KEYS`）时，先执行一次 `gh run rerun <id> --failed` 重跑失败分片，通过即直接合并，仍红才进入二分拆批。
+- **工厂升级自动增量唤醒与 `fac adopt` 规范对齐（`E5`，PR #117）**：
+  - 新增 `scripts/adopt.py` 与 `fac adopt [--done|--json]`：自动截取 `旧版 → 新版` `CHANGELOG.md` 增量（保留 `<FAC_HOME>/dispatch/prev-version` 防止唤醒后读空），机查本项目标准化缺口（`.factory/{goal,versions,weeds}.md`、`impact.json`、`brief-check.sh`、`verify-*`/`split-*` skill、`.factory/design/<模块>/` 冻结包、`fac hook install`、`issue-report` 档位），补齐后 `fac adopt --done` 落盘 `.factory/pump/synced-version` 并令升级叫醒在 `wakes.py` 自动过期；
+  - `scripts/dispatch.py` 启动检测 `SKILL.md` 版本真正升高时，仅向活跃项目主控（复用 `pump.listener_alive` 判活或有在跑/排队活）发去重叫醒 `工厂已升级`（`FAC_UPGRADE_WAKE=off` 可关，同版本重启静默）；空闲项目免打扰并在下次 `fac health` 给单行被动提示；`scripts/patrol.py` 将 `工厂已升级` 列入非阻塞事件，绝不雪球告警。
+- **生产故障根治与命令行可读性收口（`E4`、`E5`，PR #116、#117）**：
+  - 修复 `scripts/pump.py` `finalize_finished` 迭代中因 `plan_checks` 弹出旧提交 `-ci` 引发的 `KeyError` 死循环崩溃；
+  - 修复 `scripts/quota.py` `list_engines()` 在 `FAC_ENGINES` 未进环境变量时未回退读 `$FAC_HOME/config` 导致 `fac dispatch status` 误列停用引擎的问题；
+  - `scripts/dispatch.py` `check_lines(root, full=False)` 补齐 `thing`/`factory-<thing>`/`factory/<thing>` 匹配并默认跳过已完成且无工作树的独立审验历史项，消除刷屏；`write_rework` 保留原任务书 `地盘：`/`预估：`；`flow.py` 复用 `start.SELF_JOBS`；未配 `.factory/evidence.sh` 时 `prod-evidence.txt` 写明提示不再留 0 字节空文件。
+
 ## 0.12.0-beta.8 · 2026-12-19
 
 - **全机单实例跨项目自动巡检与 L1 安全自愈（`PT1`、`PT3`、`PT4`，PR #110、#113）**：

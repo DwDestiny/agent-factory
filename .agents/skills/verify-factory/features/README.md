@@ -21,6 +21,7 @@
 - [fac repo --arch：大文件热点、共改耦合与循环依赖](repo-arch.md)
 - [patrol：全机单实例跨项目自动巡检与安全自愈](patrol.md)
 - [issue-report：工厂内部故障归因、强制脱敏与自动提 Issue](issue-report.md)
+- [adopt：升级自动增量唤醒、拆活硬闸、体量记账与合批防抖重跑](adopt.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交

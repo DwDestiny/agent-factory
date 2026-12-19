@@ -127,7 +127,7 @@
 - **授权**：本机不算迁移；其余写 `migrate` 里哪一行说“自动”（构建活不算迁移）；插件场所、批处理另写 `policy` 里哪个键要是 yes。
 - **也能放、出局**：过得去、只是排在后面的只列名；出局的写原因摘要（括号里的数字明细只在 `fac plan` 里，要哪个键 `=yes` 的留着），最多 6 处。别处都能放就没有“出局”这段。
 - **改法**：`FAC_LOCAL_RUN=on` 只在本机；`FAC_HOST=名` 限定一处；`FAC_PLACE_DENY=名,类型,*` 禁去（环境变量或 `.factory/config`，环境变量优先）。
-- 项目 `.factory/config` 只许写项目自己的键，名单只一份：`scripts/places.py` 的 `PROJECT_KEYS`（`FAC_BASE`、`FAC_CHECK`、`FAC_CI_WORKFLOW`、`FAC_CI_PREFIX`、`FAC_AUTO_CI`、`FAC_AUTO_REWORK`、`FAC_UI`、`FAC_SCOPE`、`FAC_PLACE_DENY` 这些）。指向本机路径、授权、账号、模型、场所的机器级键（`FAC_HOME`、`FAC_RELAY_REPO`、`FAC_TOOLS_DIR`、`FAC_ENGINES` 这些，`MACHINE_KEYS`）项目写了不算、`fac` 提示一行，放到 `~/.config/factory/config` 或命令行上。
+- 项目 `.factory/config` 只许写项目自己的键，名单只一份：`scripts/places.py` 的 `PROJECT_KEYS`（`FAC_BASE`、`FAC_CHECK`、`FAC_CI_WORKFLOW`、`FAC_CI_PREFIX`、`FAC_AUTO_CI`、`FAC_AUTO_REWORK`、`FAC_BATCH_FLAKE_RERUN`、`FAC_BATCH_FLAKE_MAX`、`FAC_SPLIT_GATE`、`FAC_SPLIT_MAX_LINES`、`FAC_SPLIT_MAX_SCOPES`、`FAC_UI`、`FAC_SCOPE`、`FAC_PLACE_DENY` 这些）。指向本机路径、授权、账号、模型、场所及全机巡检/升级唤醒的机器级键（`FAC_HOME`、`FAC_RELAY_REPO`、`FAC_TOOLS_DIR`、`FAC_ENGINES`、`FAC_PATROL*`、`FAC_UPGRADE_WAKE` 这些，`MACHINE_KEYS`）项目写了不算、`fac` 提示一行，放到 `~/.config/factory/config` 或命令行上。
 
 排不上时每轮重估后打一行排队提示：第几位（活的票按来的先后）、共几件在等；“在等空位”是资源、占用、冷却、让路、先来后到这些等得到的原因，“要改设置才进得去”是差授权、差工人、项目排除这些等不来的。头一回和内容变了才打，不每 30 秒刷一行。它写进 `placement.err`（泵读它认“排队超过”），也从 `fac run` 的 stderr 实时打出来（`fac` 把自己的 stderr 存到 3 号描述符交给 `placing.py`）。设了 `FAC_NO_QUEUE` 不排队，直接退回本机，说明行里写明。
 
