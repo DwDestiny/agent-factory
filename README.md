@@ -25,7 +25,7 @@ npx skills add DwDestiny/agent-factory -g # install for Claude Code / Codex / An
 > [!NOTE]
 > The skill's internal prompts and `fac` terminal output are in Chinese; you can talk to your lead agent in English.
 
-[Interactive Site](https://dwdestiny.github.io/agent-factory/) · [Demo](#see-the-assembly-line-in-action) · [Why a Factory](#solo-ai-vs-agent-factory) · [Architecture](#6-station-architecture) · [Live Dashboard](#5-tier-live-dashboard) · [Quick Start](#quick-start) · [Commands](#essential-commands) · [Badge](#built-with-agent-factory) · [Contributors](#contributors-wall)
+[Interactive Transfer-Line Site](https://dwdestiny.github.io/agent-factory/) · [Live 5-Tier Board](https://dwdestiny.github.io/agent-factory/demo-board-en.html) · [Demo](#see-the-assembly-line-in-action) · [Why a Factory](#solo-ai-vs-agent-factory) · [Architecture](#6-station-architecture) · [Live Dashboard](#5-tier-live-dashboard) · [Quick Start](#quick-start) · [Commands](#essential-commands) · [Badge](#built-with-agent-factory) · [Contributors](#contributors-wall)
 
 ---
 

@@ -22,7 +22,7 @@ npx @destinydw/agent-factory --demo        # 30 秒零密钥本地沙箱体验�
 npx skills add DwDestiny/agent-factory -g # 一键安装（Claude Code / Codex / Antigravity）
 ```
 
-[在线交互官网](https://dwdestiny.github.io/agent-factory/) · [动态演示](#流水线实景演示) · [单兵 vs 工厂](#单兵-ai-vs-智能体工厂) · [6 工位架构](#6-工位流水线架构) · [五层看板](#五层决策实时看板) · [快速上手](#快速上手) · [常用命令](#常用命令) · [项目徽章](#built-with-agent-factory) · [贡献者墙](#贡献者墙)
+[在线精密流水线官网](https://dwdestiny.github.io/agent-factory/?lang=zh) · [五层实时看板](https://dwdestiny.github.io/agent-factory/demo-board-zh.html) · [动态演示](#流水线实景演示) · [单兵 vs 工厂](#单兵-ai-vs-智能体工厂) · [6 工位架构](#6-工位流水线架构) · [五层看板](#五层决策实时看板) · [快速上手](#快速上手) · [常用命令](#常用命令) · [项目徽章](#built-with-agent-factory) · [贡献者墙](#贡献者墙)
 
 ---
 

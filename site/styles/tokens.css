@@ -1,56 +1,232 @@
-/* Input: 无. Output: 浅/深双主题精密工程线稿设计令牌. Pos: site/ 全部页面与 SVG 机械工位的唯一色彩与排印源 */
-:root,
-[data-theme="light"] {
+/* Agent Factory — Archival Horological Design Tokens & Anatomy Isometric Surface System
+ * 95% archival paper/obsidian + graphite linework; 5% restrained surgical signal accents.
+ */
+
+:root {
   color-scheme: light;
-  --bg: #FAF9F5;
+  --page: #FAFAFA;
   --surface: #FFFFFF;
-  --surface-2: #F2F0E8;
-  --ink: #141413;
-  --ink-2: #3F3E3A;
-  --muted: #6B6962;
-  --guide: #C8C5BC;
-  --guide-soft: #E6E3DA;
-  --grid-dot: rgba(20, 20, 19, 0.085);
-  --orange: #FF5A1F;
-  --orange-bg: #FFF1EB;
-  --orange-ink: #C93E0C;
-  --green: #10B981;
-  --green-bg: #ECFDF5;
-  --green-ink: #047857;
-  --red: #EF4444;
-  --red-bg: #FEF2F2;
-  --red-ink: #B91C1C;
-  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.05);
-  --shadow-md: 0 8px 24px rgba(20, 20, 19, 0.06);
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  --radius-sm: 6px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --header-h: 56px;
-  --max-w: 1280px;
+  --surface-subtle: #F3F3F1;
+  --ink: #161618;
+  --ink-secondary: #525258;
+  --muted: #84848B;
+  --rule: #E4E4E2;
+  --rule-strong: #C8C8C4;
+
+  --accent: #D9480F;
+  --accent-soft: rgba(217, 72, 15, 0.08);
+  --pass: #1B7F52;
+  --pass-soft: rgba(27, 127, 82, 0.09);
+  --info: #2558D4;
+  --info-soft: rgba(37, 88, 212, 0.08);
+  --warn: #B86B00;
+  --warn-soft: rgba(184, 107, 0, 0.10);
+
+  /* Global Transfer-Line Mechanical Tokens */
+  --rail-steel: #C6C6C2;
+  --rail-track-bg: #F4F4F1;
+  --rail-tooth: #A6A6AC;
+  --rail-active: #161618;
+  --carrier-fill: #FFFFFF;
+  --carrier-shade: #EFEFEC;
+  --carrier-stroke: #1A1A1F;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --radius-sm: 4px;
+  --radius-md: 6px;
 }
 
-[data-theme="dark"] {
+:root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0D1117;
-  --surface: #141922;
-  --surface-2: #1A212D;
-  --ink: #E6EDF3;
-  --ink-2: #B9C4D0;
-  --muted: #8B949E;
-  --guide: #2D3542;
-  --guide-soft: #1E2530;
-  --grid-dot: rgba(230, 237, 243, 0.065);
-  --orange: #FF5A1F;
-  --orange-bg: #2A1812;
-  --orange-ink: #FF8254;
-  --green: #10B981;
-  --green-bg: #0D261F;
-  --green-ink: #34D399;
-  --red: #EF4444;
-  --red-bg: #2B1418;
-  --red-ink: #F87171;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --page: #0B0B0B;
+  --surface: #121214;
+  --surface-subtle: #18181B;
+  --ink: #ECECEF;
+  --ink-secondary: #A1A1AA;
+  --muted: #6C6C75;
+  --rule: #222226;
+  --rule-strong: #383840;
+
+  --accent: #FF6B35;
+  --accent-soft: rgba(255, 107, 53, 0.14);
+  --pass: #4FD18B;
+  --pass-soft: rgba(79, 209, 139, 0.12);
+  --info: #6B9BFF;
+  --info-soft: rgba(107, 155, 255, 0.12);
+  --warn: #F5B041;
+  --warn-soft: rgba(245, 176, 65, 0.14);
+
+  --rail-steel: #36363F;
+  --rail-track-bg: #131316;
+  --rail-tooth: #4E4E5A;
+  --rail-active: #ECECEF;
+  --carrier-fill: #1A1A1F;
+  --carrier-shade: #121216;
+  --carrier-stroke: #E6E6EC;
+}
+
+/* =========================================================================
+ * ANATOMY ISOMETRIC ENGINE (MIT-licensed Anatomy iso.css calibration)
+ * ========================================================================= */
+.iso {
+  --anatomy-page: #0B0B0B;
+  --anatomy-card: #121214;
+  --anatomy-text: #A1A1AA;
+  --anatomy-strong: #ECECEF;
+  --anatomy-muted: #6C6C75;
+  --anatomy-paper: #131315;
+  --anatomy-face: #1B1B1F;
+  --anatomy-top: #1D1D21;
+  --anatomy-shade-0: #0F0F11;
+  --anatomy-shade-1: #131316;
+  --anatomy-shade-2: #17171B;
+  --anatomy-shade-3: #1B1B20;
+  --anatomy-lit-top: #28282E;
+  --anatomy-lit-shade: #1F1F24;
+  --anatomy-hi: #DCDCE2;
+  --anatomy-mid: #787882;
+  --anatomy-lo: #45454D;
+  --anatomy-faint: #2A2A30;
+  --anatomy-lit: #FFFFFF;
+  --anatomy-halo: #000000;
+  --anatomy-halo-opacity: 0.72;
+  --anatomy-dot: #E4E4E8;
+  --anatomy-red: #FF6B6B;
+  --anatomy-green: #4FD18B;
+  --anatomy-blue: #6B9BFF;
+  --anatomy-accent: #FF6B35;
+  --anatomy-pass: #4FD18B;
+  --anatomy-weight: 0.68px;
+  --anatomy-mono: var(--font-mono);
+}
+
+.iso[data-theme="light"] {
+  --anatomy-page: #FAFAFA;
+  --anatomy-card: #FFFFFF;
+  --anatomy-text: #525258;
+  --anatomy-strong: #161618;
+  --anatomy-muted: #84848B;
+  --anatomy-paper: #FFFFFF;
+  --anatomy-face: #FFFFFF;
+  --anatomy-top: #FFFFFF;
+  --anatomy-shade-0: #DADAD6;
+  --anatomy-shade-1: #E4E4E0;
+  --anatomy-shade-2: #ECECE9;
+  --anatomy-shade-3: #F4F4F1;
+  --anatomy-lit-top: #FFFFFF;
+  --anatomy-lit-shade: #EFEFEC;
+  --anatomy-hi: #1F1F24;
+  --anatomy-mid: #6E6E74;
+  --anatomy-lo: #A4A4AA;
+  --anatomy-faint: #D0D0D4;
+  --anatomy-lit: #0A0A0C;
+  --anatomy-halo: #8A8A80;
+  --anatomy-halo-opacity: 0.28;
+  --anatomy-dot: #2A2A30;
+  --anatomy-red: #D9383A;
+  --anatomy-green: #1B7F52;
+  --anatomy-blue: #2558D4;
+  --anatomy-accent: #D9480F;
+  --anatomy-pass: #1B7F52;
+  --anatomy-weight: 0.7px;
+}
+
+.iso-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.iso-svg path,
+.iso-svg circle {
+  vector-effect: non-scaling-stroke;
+}
+
+.iso-fill { fill: var(--anatomy-paper); stroke: none; }
+.iso-solid[data-lit] > .iso-fill { fill: var(--anatomy-face); }
+.iso-shade, .iso-top { stroke: none; }
+.iso-shade[data-shade="0"] { fill: var(--anatomy-shade-0); }
+.iso-shade[data-shade="1"] { fill: var(--anatomy-shade-1); }
+.iso-shade[data-shade="2"] { fill: var(--anatomy-shade-2); }
+.iso-shade[data-shade="3"] { fill: var(--anatomy-shade-3); }
+.iso-top { fill: var(--anatomy-top); }
+.iso-solid[data-lit] > .iso-top { fill: var(--anatomy-lit-top); }
+.iso-solid[data-lit] > .iso-shade { fill: var(--anatomy-lit-shade); }
+.iso-solid[data-lit] > .iso-edge { stroke: var(--anatomy-lit); }
+
+.iso-halo {
+  fill: var(--anatomy-halo);
+  stroke: none;
+  filter: blur(10px);
+  opacity: var(--anatomy-halo-opacity);
+  transform: translateY(3px);
+}
+
+.iso-line {
+  fill: none;
+  stroke: var(--anatomy-lo);
+  stroke-width: var(--anatomy-weight);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.iso-line[data-tone="hi"] { stroke: var(--anatomy-hi); }
+.iso-line[data-tone="mid"] { stroke: var(--anatomy-mid); }
+.iso-line[data-tone="lo"] { stroke: var(--anatomy-lo); }
+.iso-line[data-tone="faint"] { stroke: var(--anatomy-faint); }
+.iso-line[data-tone="lit"] { stroke: var(--anatomy-lit); }
+.iso-line[data-tone="red"] { stroke: var(--anatomy-red); }
+.iso-line[data-tone="green"] { stroke: var(--anatomy-green); }
+.iso-line[data-tone="blue"] { stroke: var(--anatomy-blue); }
+.iso-line[data-tone="accent"] { stroke: var(--anatomy-accent); stroke-width: 1.05px; }
+.iso-line[data-tone="pass"] { stroke: var(--anatomy-pass); stroke-width: 1.05px; }
+.iso-line[data-dotted] { stroke-dasharray: 0.01 3.5; stroke-width: 1px; }
+.iso-line[data-dashed] { stroke-dasharray: 3.5 3.5; }
+.iso-line[data-flow] { stroke-dasharray: 2.5 6.5; animation: iso-flow 1.4s linear infinite; }
+
+@keyframes iso-flow {
+  to { stroke-dashoffset: -18; }
+}
+
+.iso-wire-end {
+  fill: var(--anatomy-paper);
+  stroke: var(--anatomy-lo);
+  stroke-width: var(--anatomy-weight);
+}
+.iso-wire[data-tone="hi"] .iso-wire-end { stroke: var(--anatomy-hi); }
+.iso-wire[data-tone="mid"] .iso-wire-end { stroke: var(--anatomy-mid); }
+.iso-wire[data-tone="accent"] .iso-wire-end { stroke: var(--anatomy-accent); }
+.iso-wire[data-tone="pass"] .iso-wire-end { stroke: var(--anatomy-pass); }
+
+.iso-dot { fill: var(--anatomy-dot); stroke: none; }
+.iso-dot[data-tone="hi"] { fill: var(--anatomy-hi); }
+.iso-dot[data-tone="mid"] { fill: var(--anatomy-mid); }
+.iso-dot[data-tone="lo"] { fill: var(--anatomy-lo); }
+
+.iso-face-text {
+  font-family: var(--anatomy-mono);
+  fill: var(--anatomy-hi);
+  letter-spacing: 0.08em;
+  font-weight: 600;
+}
+
+.iso-perlage { opacity: 0.30; }
+:root[data-theme="dark"] .iso-perlage { opacity: 0.22; }
+
+.iso-interactive { cursor: pointer; }
+.iso-interactive:hover .iso-top { fill: var(--anatomy-lit-top); }
+.iso-interactive:hover .iso-line[data-tone="hi"] { stroke: var(--anatomy-accent); }
+
+/* Alarm highlight states driven by interactive triggers ([O], [B], [Q]) */
+.is-alarm .iso-line[data-tone="lit"],
+.is-alarm .iso-line[data-tone="hi"] { stroke: var(--anatomy-accent); }
+.is-pass-flash .iso-line[data-tone="pass"] { stroke-width: 1.5px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .iso-line[data-flow] { animation: none; }
 }
