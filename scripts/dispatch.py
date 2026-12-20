@@ -423,7 +423,7 @@ def signature(roots):
     cd_dir = os.path.join(fac_home(), "cooldown")
     if os.path.isdir(cd_dir):
         for name in sorted(os.listdir(cd_dir)):
-            if name.endswith(".tmp"):
+            if not quota.is_cooldown_file(name):
                 continue
             p = os.path.join(cd_dir, name)
             try:
@@ -960,6 +960,10 @@ def cmd_run(service=False):
                 write_projects(existing)   # 目录没了自动划掉
             weights = read_shares()
             paused = pause_reason()
+            try:
+                quota.probe_expired_cooldowns()
+            except Exception:
+                pass
             launched, steps = one_round(existing, weights, info, paused, verbose)
             append_running_sample()
             write_alive()
@@ -1453,6 +1457,12 @@ def cmd_status(root="", args=None):
                 say(x)
     for x in held_status_lines():
         say(x)
+    try:
+        recent = quota.recent_recovered()
+    except Exception:
+        recent = []
+    if recent:
+        say("刚自动复工：{}".format("、".join(recent)))
     if rows:
         say("工人故障冷却：{}".format("；".join(rows)))
     if names:

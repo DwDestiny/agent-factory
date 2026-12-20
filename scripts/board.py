@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import dispatch  # noqa: E402
+import quota as quota_mod  # noqa: E402   # scripts/quota.py：冷却文件名的统一过滤（is_cooldown_file / cooldown_engines）
 import placing  # noqa: E402
 import places as places_mod  # noqa: E402
 import pump  # noqa: E402
@@ -1191,12 +1192,7 @@ def collect(now=None, days=7.0, project=None, ver=None, compare=None, with_repor
     wnames = set(c["engine"] or "—" for c in costs if cut7 <= c["t"] <= now + 1)
     wnames.update(merged_by_engine)
     wnames.update(enabled_engines())
-    try:
-        for n in os.listdir(os.path.join(fac_home(), "cooldown")):
-            if os.path.isfile(os.path.join(fac_home(), "cooldown", n)):
-                wnames.add(n)
-    except OSError:
-        pass
+    wnames.update(quota_mod.cooldown_engines())
     wnames.discard("")
     worker_table = []
     enabled = set(enabled_engines())

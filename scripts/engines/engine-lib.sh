@@ -412,7 +412,7 @@ faceng_exec_once() {   # 参数已经全在全局里；FACENG_USE_BOX=1 走 bwra
 
 faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdin|nostdin> <命令…>；命令参数里用到的提示文件由脚本先 faceng_prompt 生成
   local wt="$1" brief="$2" out="$3" tmo="$4" inmode="$5"; shift 5
-  local cmd0="$1" cmdpath prompt tmo_cmd prefix extra i rc cl kind sec reset reason attempt max start now remain stdin_file home relay msg
+  local cmd0="$1" cmdpath prompt tmo_cmd prefix extra i rc cl kind sec reset reason attempt max start now remain stdin_file home relay msg sz
   wt="$(cd "$wt" 2>/dev/null && pwd -P)" || { echo "${FACENG_NAME}：工作树进不去：$1" >&2; return 2; }
   mkdir -p "$out" || return 2
   FACENG_SESSION_WT="$wt"
@@ -452,6 +452,15 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
     [ "$remain" -gt 0 ] || { rc=124; break; }
     stdin_file=""; [ "$inmode" = stdin ] && stdin_file="$prompt"
     faceng_exec_once "$tmo_cmd" "$remain" "$wt" "$stdin_file" > "$out/stdout.txt" 2> "$out/stderr.txt"; rc=$?
+    if [ "$rc" = 0 ]; then
+      sz="$(wc -c < "$out/stdout.txt" 2>/dev/null | tr -d ' ')"
+      case "${sz:-}" in ''|*[!0-9]*) sz=0;; esac
+      if [ "$sz" -le 2048 ]; then
+        cl="$(faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
+        IFS=$'\t' read -r kind sec reset reason <<< "$cl" 2>/dev/null || kind=""
+        [ "$kind" = quota ] && rc=75
+      fi
+    fi
     if [ "$rc" = 0 ] && [ ! -s "$out/stdout.txt" ]; then
       printf '%s\n' "${FACENG_NAME}：工人自己退 0 但没出报告，按失败处理" >> "$out/stderr.txt"; rc=41
     fi

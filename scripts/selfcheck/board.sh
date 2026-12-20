@@ -99,6 +99,10 @@ os.makedirs(os.path.join(CF, "cooldown"), exist_ok=True)
 open(os.path.join(CF, "cooldown", "engb"), "w").write("%d 五小时额度\n" % (now + 3600))
 open(os.path.join(CF, "cooldown", "enga"), "w").write("%d 过期\n" % (now - 10))
 open(os.path.join(CF, "cooldown", "zcode"), "w").write("坏时间 额度\n")
+# 冷却目录里的日志和临时文件不是工人：report/board 都不能把它们列出来（负向核对：列出来就红）
+open(os.path.join(CF, "cooldown", "recovered.log"), "w").write("2026-12-20T00:00:00Z\tenga\t周额度用完\n")
+open(os.path.join(CF, "cooldown", "engb.tmp"), "w").write("%d 写一半\n" % (now + 60))
+open(os.path.join(CF, "cooldown", ".hidden"), "w").write("%d 隐藏\n" % (now + 60))
 PY
 
 OUT="$T/board.html"
@@ -137,6 +141,8 @@ assert "enga" in wt and "engb" in wt, sorted(wt)
 assert (wt["enga"]["done"], wt["enga"]["total"], wt["enga"]["cooldown_until"], wt["enga"]["status"]) == (0, 0, None, "能接活"), wt["enga"]
 assert wt["engb"]["status"] == "额度用完" and int(wt["engb"]["cooldown_until"]) == int(now + 3600), wt["engb"]
 assert wt["zcode"]["status"] == "已停用", wt["zcode"]   # zcode 干过活但不在 FAC_ENGINES 启用名单里
+# 冷却目录里的 recovered.log、*.tmp、隐藏文件不当工人列出来
+assert not [n for n in wt if n in ("recovered.log", "engb.tmp", ".hidden")], sorted(wt)
 # 名单里写了、启动脚本已经没了的，也是已停用（负向核对：只看名单不看脚本，engmissing 会是“能接活”，红）
 old_fe = os.environ.get("FAC_ENGINES")
 os.environ["FAC_ENGINES"] = "enga engb engmissing"
@@ -969,6 +975,7 @@ day_end = time.mktime(time.localtime(now)[:3] + (23, 59, 59, 0, 0, -1))
 until_same = now + max(1, min(300, int(day_end - now) - 1)) if day_end - now >= 2 else now + 1
 open(os.path.join(CF, "cooldown", "enga"), "w").write("%d 周额度用完\n" % until_cross)
 open(os.path.join(CF, "cooldown", "engb"), "w").write("%d 当日额度\n" % until_same)
+open(os.path.join(CF, "cooldown", "recovered.log"), "w").write("2026-12-20T00:00:00Z\tenga\t周额度用完\n")
 cross_exp = time.strftime("%m-%d %H:%M", time.localtime(until_cross)) + "（周额度用完）"
 same_day = time.strftime("%Y-%m-%d", time.localtime(until_same)) == time.strftime("%Y-%m-%d", time.localtime(now))
 same_exp = time.strftime("%H:%M", time.localtime(until_same)) if same_day else time.strftime("%m-%d %H:%M", time.localtime(until_same)) + "（当日额度）"
@@ -996,6 +1003,8 @@ assert eng["enga"]["first_pass"] == {"n": 3, "passed": 1, "pct": 33.3}, eng["eng
 assert (eng["engb"]["total"], eng["engb"]["quota"], eng["engb"]["engine_fault"], eng["engb"]["median_s"]) == (4, 1, 1, 30.0), eng["engb"]
 assert eng["engb"]["first_pass"] == {"n": 4, "passed": 3, "pct": 75.0}, eng["engb"]["first_pass"]
 assert eng["enga"]["cooldown_text"] == meta["cross_exp"] and "（周额度用完）" in eng["enga"]["cooldown_text"], eng["enga"]["cooldown_text"]
+# 冷却目录里的 recovered.log 不能被 fac report 当成一家工人（负向核对：列出来就红）
+assert "recovered.log" not in eng and "recovered.log" not in [e["engine"] for e in rep["engines"]], sorted(eng)
 assert eng["engb"]["cooldown_text"] == meta["same_exp"], eng["engb"]["cooldown_text"]
 if meta["same_day"]:
     assert len(eng["engb"]["cooldown_text"]) == 5 and "-" not in eng["engb"]["cooldown_text"], eng["engb"]["cooldown_text"]

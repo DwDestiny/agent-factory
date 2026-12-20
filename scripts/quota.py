@@ -49,6 +49,10 @@ FAMILY_BALANCE_DIFF = 5.0
 SINGLE_ACCOUNT_REASONS = ("单账号", "只用这个账号", "仅此账号")
 LONG_COOLDOWN_S = 1800         # 异族均长冷却（缺省 30 分钟）才临时退回同家新会话审验
 LONG_COOLDOWN_NOTE = "异族均长冷却，临时退回同家新会话审验（异族恢复后自动切回）"
+RECOVERED_LOG = "recovered.log"
+PROBE_COOLDOWN_S = 300.0       # 过期冷却每引擎最小探测间隔（秒）
+RECOVERED_KEEP = 50
+_PROBE_LAST = {}
 HEALTH_DEMOTE_DIFF = health_score.HEALTH_DEMOTE_DIFF if health_score is not None else float("inf")   # 和 health_score 共用一个常量（没有 health_score 时用不上）
 
 
@@ -344,18 +348,19 @@ def _kill_group(proc):
         pass
 
 
-def query_engine(engine, wait_s=None):
-    """叫启动脚本 --quota；查不了（没实现、非零、超时、坏 JSON）返回 None。不打印它的输出。"""
+def _query_engine_result(engine, wait_s=None):
+    """叫启动脚本 --quota，返回 (状态, 额度)：ok=退出 0 且 JSON 合法；no_interface=没写 --quota 或按约定退 3；
+    failed=超时、其它非零、坏 JSON 或结构不对。不打印它的输出。"""
     script = engine_script(engine)
     if not script:
-        return None
+        return "no_interface", None
     try:
         with open(script, encoding="utf-8", errors="replace") as f:
             body = f.read(200000)
     except OSError:
-        return None
+        return "failed", None
     if "--quota" not in body:
-        return None
+        return "no_interface", None
     if wait_s is None:
         try:
             wait_s = float(os.environ.get("FAC_QUOTA_TIMEOUT", "20"))
@@ -372,18 +377,29 @@ def query_engine(engine, wait_s=None):
             out, _ = proc.communicate(timeout=wait_s)
         except subprocess.TimeoutExpired:
             _kill_group(proc)
-            return None
+            return "failed", None
+        if proc.returncode == 3:
+            return "no_interface", None
         if proc.returncode != 0:
-            return None
+            return "failed", None
         txt = (out or b"").decode("utf-8", "replace").strip()
         if not txt or "\n" in txt:
-            return None
+            return "failed", None
         obj = json.loads(txt)
     except (OSError, ValueError, Exception):
         if proc is not None and proc.poll() is None:
             _kill_group(proc)
-        return None
-    return validate_quota(obj)
+        return "failed", None
+    q = validate_quota(obj)
+    if q is None:
+        return "failed", None
+    return "ok", q
+
+
+def query_engine(engine, wait_s=None):
+    """叫启动脚本 --quota；查不了（没实现、非零、超时、坏 JSON）返回 None。不打印它的输出。"""
+    status, q = _query_engine_result(engine, wait_s)
+    return q if status == "ok" else None
 
 
 def _append_hist(engine, q, ts):
@@ -441,19 +457,224 @@ def refresh_engine(engine, now=None, force=False):
     if p:
         q = query_engine(engine)
         if q is not None:
-            try:
-                _atomic_write(quota_path(engine), json.dumps(q, ensure_ascii=False, separators=(",", ":")) + "\n")
-                _append_hist(engine, q, now)
-            except OSError:
-                pass
+            _persist_quota(engine, q, now)
+        else:
+            _touch_quota_last(engine, now)
+    else:
+        _touch_quota_last(engine, now)
+    return read_quota(engine, now)
+
+
+def query_quota(engine, wait_s=None):
+    return query_engine(engine, wait_s)
+
+
+def refresh_quota(engine, now=None, force=False):
+    return refresh_engine(engine, now, force)
+
+
+def cooldown_path(engine):
+    return os.path.join(fac_home(), "cooldown", str(engine))
+
+
+def is_cooldown_file(name):
+    """cooldown/ 里哪些条目是某家的冷却文件：跳过 recovered.log、隐藏文件、*.tmp/含 .tmp 的临时文件。
+    quota.py、dispatch.py、report.py、board.py 扫这个目录时统一用它，别把日志当工人列出来。"""
+    if not isinstance(name, str) or not name:
+        return False
+    return not (name == RECOVERED_LOG or name.startswith(".") or ".tmp" in name or name.endswith(".log"))
+
+
+def cooldown_engines():
+    """cooldown/ 目录里的引擎名（只留 is_cooldown_file 认的文件，按名字排序）。"""
+    d = os.path.join(fac_home(), "cooldown")
     try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    out = []
+    for n in sorted(names):
+        if not is_cooldown_file(n):
+            continue
+        p = os.path.join(d, n)
+        try:
+            if os.path.isfile(p) and not os.path.islink(p):
+                out.append(n)
+        except OSError:
+            continue
+    return out
+
+
+def _cool_reason(reason):
+    s = re.sub(r"[\t\r\n]+", " ", str(reason or "")).strip()
+    return s or "额度用完"
+
+
+def _bad_cooldown_engine(engine):
+    return (not isinstance(engine, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", engine)
+            or ".." in engine or engine == RECOVERED_LOG)
+
+
+def parse_cooldown_until(spec, now=None):
+    """冷却到什么时候：30m/6h/2d/纯整数秒/Unix epoch/ISO 时间；认不出返回 None。"""
+    now = time.time() if now is None else float(now)
+    s = str(spec or "").strip()
+    if not s:
+        return None
+    m = re.match(r"^(\d+)\s*([smhdw]?)$", s, re.I)
+    if m:
+        n = int(m.group(1))
+        if n <= 0:
+            return None
+        u = m.group(2).lower()
+        if not u:
+            return n if n >= 1000000000 else int(now + n)
+        mult = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[u]
+        return int(now + n * mult)
+    m = re.match(r"^(\d+)\s*(秒|分钟|分|小时|时|天|周)$", s)
+    if m:
+        n = int(m.group(1))
+        if n <= 0:
+            return None
+        mult = {"秒": 1, "分钟": 60, "分": 60, "小时": 3600, "时": 3600, "天": 86400, "周": 604800}[m.group(2)]
+        return int(now + n * mult)
+    ts = parse_iso(s)
+    if ts is not None:
+        return int(ts)
+    return None
+
+
+def write_cooldown(engine, until, reason=""):
+    _atomic_write(cooldown_path(engine), "%d %s\n" % (int(until), _cool_reason(reason)))
+
+
+def _read_recovered_lines():
+    p = os.path.join(fac_home(), "cooldown", RECOVERED_LOG)
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return p, f.read().splitlines()
+    except OSError:
+        return p, []
+
+
+def _append_recovered(engine, reason, now):
+    p, lines = _read_recovered_lines()
+    iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    lines.append("%s\t%s\t%s" % (iso, engine, _cool_reason(reason)))
+    _atomic_write(p, "\n".join(lines[-RECOVERED_KEEP:]) + "\n")
+
+
+def recent_recovered(now=None, window_s=3600):
+    now = time.time() if now is None else float(now)
+    _p, lines = _read_recovered_lines()
+    out = []
+    for line in reversed(lines[-RECOVERED_KEEP:]):
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        ts = parse_iso(parts[0])
+        if ts is None or not (0 <= now - ts <= window_s):
+            continue
+        eng = parts[1].strip()
+        if eng and eng not in out:
+            out.append(eng)
+    return out
+
+
+def _touch_quota_last(engine, now):
+    try:
+        last = quota_last_path(engine)
         os.makedirs(os.path.dirname(last), exist_ok=True)
         with open(last, "a", encoding="utf-8"):
             pass
         os.utime(last, (now, now))
     except OSError:
         pass
-    return read_quota(engine, now)
+
+
+def _persist_quota(engine, q, now):
+    try:
+        _atomic_write(quota_path(engine), json.dumps(q, ensure_ascii=False, separators=(",", ":")) + "\n")
+        _append_hist(engine, q, now)
+    except OSError:
+        pass
+    _touch_quota_last(engine, now)
+
+
+def _probe_wait_s():
+    raw = os.environ.get("FAC_QUOTA_TIMEOUT", "")
+    try:
+        x = float(raw) if raw else float(QUERY_WAIT)
+    except (TypeError, ValueError):
+        x = float(QUERY_WAIT)
+    if x <= 0:
+        x = float(QUERY_WAIT)
+    return min(x, 5.0)
+
+
+def probe_expired_cooldowns(now=None):
+    """扫描到期的 cooldown/<引擎>：无接口（没 --quota 或退 3）到期复工；有接口的查一次，<95% 复工、
+    仍 95%+ 续冷；超时/非 0 非 3/坏 JSON 只续冷不删冷却不记复工；每引擎至少隔 300 秒。"""
+    now = time.time() if now is None else float(now)
+    cd = os.path.join(fac_home(), "cooldown")
+    try:
+        names = sorted(os.listdir(cd))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        if not is_cooldown_file(name):
+            continue
+        p = os.path.join(cd, name)
+        if not os.path.isfile(p) or os.path.islink(p):
+            continue
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                raw = f.read()
+            parts = raw.split(None, 1)
+            until = int(float(parts[0]))
+        except (OSError, ValueError, IndexError, OverflowError):
+            continue
+        if until > now:
+            continue
+        key = (fac_home(), name)
+        last = _PROBE_LAST.get(key)
+        if last is not None and now - last < PROBE_COOLDOWN_S:
+            continue
+        _PROBE_LAST[key] = now
+        reason = _cool_reason(parts[1] if len(parts) > 1 else "")
+        # 三种结局分开：ok=查到额度；no_interface=没 --quota 或按约定退 3（到点就复工）；
+        # failed=超时、非 0 非 3、坏 JSON（查询本身故障：绝不删冷却、绝不记复工，只续冷等下个周期）
+        status, q = _query_engine_result(name, wait_s=_probe_wait_s())
+        if status == "failed":
+            until = int(now + PROBE_COOLDOWN_S)
+            try:
+                write_cooldown(name, until, reason)
+            except OSError:
+                pass
+            out.append({"engine": name, "action": "probe_failed", "until": until, "reason": reason})
+            continue
+        if status == "ok":
+            _persist_quota(name, q, now)
+            _line, new_until, kind = quota_block_line(name, q, priority=True, now=now)
+            if kind == "quota95":
+                until = max(int(new_until) if new_until and new_until > now else 0, int(now + PROBE_COOLDOWN_S))
+                try:
+                    write_cooldown(name, until, reason)
+                except OSError:
+                    pass
+                out.append({"engine": name, "action": "renewed", "until": until, "reason": reason})
+                continue
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+        try:
+            _append_recovered(name, reason, now)
+        except OSError:
+            pass
+        out.append({"engine": name, "action": "recovered", "until": 0, "reason": reason})
+    return out
 
 
 def _split_engine_names(raw):
@@ -1779,6 +2000,12 @@ def main(argv):
     p.add_argument("--root", required=True)
     p.add_argument("--thing", required=True)
     p.add_argument("--engine", action="append", default=[])
+    p = sub.add_parser("cooldown")
+    p.add_argument("engine")
+    p.add_argument("duration")
+    p.add_argument("reason", nargs="?", default="")
+    p = sub.add_parser("resume")
+    p.add_argument("engine")
     args = ap.parse_args(argv)
     if args.cmd == "next":
         bpath = args.brief
@@ -1882,6 +2109,32 @@ def main(argv):
         return 1
     if args.cmd == "mark-free-fail":
         mark_free_failure(args.root, args.thing, args.engine)
+        return 0
+    if args.cmd == "cooldown":
+        if _bad_cooldown_engine(args.engine):
+            print("引擎名不合法：{}".format(args.engine), file=sys.stderr)
+            return 2
+        until = parse_cooldown_until(args.duration, now=time.time())
+        if until is None:
+            print("冷却时长或时间不合法：{}（支持 30m、6h、2d、纯整数秒、Unix epoch 或 ISO 时间）".format(args.duration), file=sys.stderr)
+            return 2
+        try:
+            write_cooldown(args.engine, until, args.reason)
+        except OSError as e:
+            print("写入冷却文件失败：{}".format(e), file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd == "resume":
+        if _bad_cooldown_engine(args.engine):
+            print("引擎名不合法：{}".format(args.engine), file=sys.stderr)
+            return 2
+        try:
+            os.unlink(cooldown_path(args.engine))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print("删除冷却文件失败：{}".format(e), file=sys.stderr)
+            return 1
         return 0
     ap.print_help()
     return 2

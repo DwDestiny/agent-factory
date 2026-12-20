@@ -1868,3 +1868,198 @@ PYE5CL
 r_cl=$?
 [ "$r_cl" = 0 ] || { echo "--E5 check_lines 过滤失败--"; }
 ok "E5 dispatch status 历史收口：check_lines 非 full 跳过已完成且无工作树的历史项，landed.tsv 同时识别 thing/factory-thing/factory/thing；有活跃步骤或有 _tmp/wt-<thing> 的项以及 full=True 照常显示" "$r_cl"
+
+# --- 全厂商到期自动复工：quota.py cooldown/resume、probe_expired_cooldowns（20% 复工记日志 / 98% 续冷 / 无 --quota 清理 / 节流 / 非法时长）
+#     负向核对：probe 不刷新额度直接删、不续写新时刻、不跳过 recovered.log/.tmp、不节流，对应用例红
+QH="$T/quota_resume_home"
+python3 - "$H" "$QH" > "$T/qresume.out" 2>&1 <<'PYQR'
+import json, os, subprocess, sys, time, calendar
+H, QH = sys.argv[1], sys.argv[2]
+scripts = os.path.join(H, "scripts")
+os.environ["FAC_HOME"] = QH
+os.environ.pop("FAC_ENGINES", None)
+sys.path.insert(0, scripts)
+import quota
+Q = os.path.join(scripts, "quota.py")
+home = QH
+cd = os.path.join(home, "cooldown")
+eng = os.path.join(home, "engines")
+os.makedirs(cd, exist_ok=True)
+os.makedirs(eng, exist_ok=True)
+
+def write_engine(name, pct, reset_off):
+    p = os.path.join(eng, name)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("""#!/usr/bin/env python3
+import json, sys, time
+pct = %d
+off = %d
+if sys.argv[1:2] == ["--quota"]:
+    t = time.time() + off
+    print(json.dumps({"plan": "test", "windows": [{"name": "weekly", "used_pct": pct, "resets_at": time.strftime("%%Y-%%m-%%dT%%H:%%M:%%SZ", time.gmtime(t))}]}))
+""" % (pct, reset_off))
+    os.chmod(p, 0o755)
+
+def cli(*a):
+    return subprocess.run([sys.executable, Q] + list(a), env=dict(os.environ, FAC_HOME=home),
+                          capture_output=True, text=True)
+
+def cpath(name):
+    return os.path.join(cd, name)
+
+# cooldown 支持 30m/6h/2d/整数秒/Unix epoch/ISO；resume 幂等；非法时长退 2 不动旧文件
+now0 = time.time()
+r = cli("cooldown", "myeng", "30m", "测试冷却")
+assert r.returncode == 0, r.stderr
+parts = open(cpath("myeng"), encoding="utf-8").read().split(None, 1)
+assert abs(int(parts[0]) - (now0 + 1800)) <= 5 and parts[1].strip() == "测试冷却", parts
+for name, dur, expect in (
+        ("fmt1", "6h", now0 + 21600),
+        ("fmt2", "2d", now0 + 172800),
+        ("fmt3", "120", now0 + 120),
+        ("fmt4", "4102444800", 4102444800),
+        ("fmt5", "2099-12-23T09:58:00Z", calendar.timegm(time.strptime("2099-12-23 09:58:00", "%Y-%m-%d %H:%M:%S")))):
+    r = cli("cooldown", name, dur, "基准")
+    assert r.returncode == 0, (name, r.stderr)
+    got = int(open(cpath(name), encoding="utf-8").read().split()[0])
+    assert (abs(got - expect) <= 5 if expect > 1000000000 and dur.endswith(("h", "d")) or dur.isdigit() and int(dur) < 1000000000 else got == int(expect)), (name, dur, got, expect)
+r = cli("resume", "myeng")
+assert r.returncode == 0 and not os.path.exists(cpath("myeng"))
+r = cli("resume", "myeng")
+assert r.returncode == 0, r.stderr
+r = cli("cooldown", "myeng", "30m", "原冷却")
+assert r.returncode == 0
+before = open(cpath("myeng"), encoding="utf-8").read()
+for bad in ("abc", "0", "-5", "12x", ""):
+    r = cli("cooldown", "myeng", bad, "坏")
+    assert r.returncode == 2 and r.stderr.strip(), (bad, r.returncode, r.stderr)
+    assert open(cpath("myeng"), encoding="utf-8").read() == before, bad
+    assert not [n for n in os.listdir(cd) if ".tmp" in n], os.listdir(cd)
+os.unlink(cpath("myeng"))
+for n in list(os.listdir(cd)):
+    os.unlink(cpath(n))
+
+write_engine("eng20", 20, 3600)
+write_engine("eng98", 98, 3600)
+plain = os.path.join(eng, "plaineng")
+with open(plain, "w", encoding="utf-8") as f:
+    f.write("#!/usr/bin/env bash\nexit 0\n")
+os.chmod(plain, 0o755)
+now = time.time()
+for name, reason in (("eng20", "二十额度"), ("eng98", "九八额度"), ("plaineng", "无接口额度")):
+    open(cpath(name), "w", encoding="utf-8").write("%d %s\n" % (int(now) - 10, reason))
+open(cpath("recovered.log"), "w", encoding="utf-8").write("")
+open(cpath("x.tmp"), "w", encoding="utf-8").write("%d 临时\n" % (int(now) - 10))
+res = quota.probe_expired_cooldowns(now=now)
+by = {x["engine"]: x for x in res}
+assert by.get("eng20", {}).get("action") == "recovered", res
+assert not os.path.exists(cpath("eng20"))
+assert by.get("eng98", {}).get("action") == "renewed", res
+assert os.path.exists(cpath("eng98"))
+t98, why98 = open(cpath("eng98"), encoding="utf-8").read().split(None, 1)
+assert int(t98) > int(now) and abs(int(t98) - (now + 3600)) <= 5 and why98.strip() == "九八额度", (t98, why98)
+assert by.get("plaineng", {}).get("action") == "recovered", res
+assert not os.path.exists(cpath("plaineng"))
+assert os.path.exists(cpath("x.tmp")), "应跳过 .tmp 文件"
+log = open(cpath("recovered.log"), encoding="utf-8").read().splitlines()
+assert len(log) == 2, log
+fields = {}
+for line in log:
+    p = line.split("\t")
+    assert len(p) == 3, p
+    fields[p[1]] = p
+assert fields["eng20"][2] == "二十额度" and fields["plaineng"][2] == "无接口额度", fields
+assert "eng98" not in fields, fields
+
+# 每引擎 300s 节流：100s 内不重复探测，超过 300s 才再探
+open(cpath("eng20"), "w", encoding="utf-8").write("%d 再来\n" % (int(now) - 5))
+res2 = quota.probe_expired_cooldowns(now=now + 100)
+assert os.path.exists(cpath("eng20")) and not any(x["engine"] == "eng20" for x in res2), res2
+res3 = quota.probe_expired_cooldowns(now=now + 301)
+assert any(x["engine"] == "eng20" and x["action"] == "recovered" for x in res3), res3
+assert not os.path.exists(cpath("eng20"))
+
+# recovered.log 只留最近 50 行
+with open(cpath("recovered.log"), "w", encoding="utf-8") as f:
+    for i in range(60):
+        f.write("2000-01-01T00:00:00Z\told%d\t旧\n" % i)
+open(cpath("plaineng"), "w", encoding="utf-8").write("%d 又一次\n" % (int(now) + 990))
+res4 = quota.probe_expired_cooldowns(now=now + 1000)
+assert any(x["engine"] == "plaineng" and x["action"] == "recovered" for x in res4), res4
+lines = open(cpath("recovered.log"), encoding="utf-8").read().splitlines()
+assert len(lines) == 50 and lines[-1].split("\t")[1] == "plaineng", (len(lines), lines[-1] if lines else "")
+rec = quota.recent_recovered(now=now + 1001)
+assert "plaineng" in rec and "eng98" not in rec, rec
+
+# dispatch status 不把 recovered.log 当冷却文件，并给刚自动复工的一行提示
+ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+with open(cpath("recovered.log"), "w", encoding="utf-8") as f:
+    f.write("%s\teng20\t周额度用完\n" % ts)
+st = subprocess.run([sys.executable, os.path.join(scripts, "dispatch.py"), "status"],
+                    env=dict(os.environ, FAC_HOME=home), capture_output=True, text=True, timeout=30)
+assert st.returncode == 0, st.stderr
+assert "刚自动复工：eng20" in st.stdout, st.stdout[-1200:]
+assert "recovered.log" not in st.stdout, st.stdout[-1200:]
+
+# --quota 三种结局：退 3（无接口）到期复工；退 0 <95% 复工、>=95% 续冷；
+# 超时、非 0 非 3、坏 JSON（查询故障）保持冷却、不记 recovered.log。
+def write_engine_body(name, body):
+    p = os.path.join(eng, name)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("#!/usr/bin/env bash\n" + body)
+    os.chmod(p, 0o755)
+
+def write_quota_engine(name, pct):
+    p = os.path.join(eng, name)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("""#!/usr/bin/env python3
+import json, sys, time
+if sys.argv[1:2] == ["--quota"]:
+    t = time.time() + 30 * 86400
+    print(json.dumps({"plan": "test", "windows": [{"name": "weekly", "used_pct": %d, "resets_at": time.strftime("%%Y-%%m-%%dT%%H:%%M:%%SZ", time.gmtime(t))}]}))
+    sys.exit(0)
+""" % pct)
+    os.chmod(p, 0o755)
+
+write_quota_engine("ok20eng", 20)
+write_quota_engine("ok95eng", 95)
+write_quota_engine("ok96eng", 96)
+
+write_engine_body("exit3eng", "[ \"${1:-}\" = --quota ] && exit 3\nexit 0\n")
+write_engine_body("sloweng", "[ \"${1:-}\" = --quota ] && sleep 30\nexit 0\n")
+write_engine_body("faileng", "[ \"${1:-}\" = --quota ] && exit 1\nexit 0\n")
+write_engine_body("badeng", "[ \"${1:-}\" = --quota ] && { echo not-json; exit 0; }\nexit 0\n")
+
+probe_t = now + 5000
+quota._PROBE_LAST.clear()
+open(cpath("recovered.log"), "w", encoding="utf-8").write("")
+for name in ("exit3eng", "ok20eng", "ok95eng", "ok96eng", "sloweng", "faileng", "badeng"):
+    open(cpath(name), "w", encoding="utf-8").write("%d 三种结局\n" % (int(probe_t) - 10))
+os.environ["FAC_QUOTA_TIMEOUT"] = "1"
+try:
+    res5 = quota.probe_expired_cooldowns(now=probe_t)
+finally:
+    os.environ.pop("FAC_QUOTA_TIMEOUT", None)
+by5 = {x["engine"]: x for x in res5}
+assert by5.get("exit3eng", {}).get("action") == "recovered", res5
+assert not os.path.exists(cpath("exit3eng"))
+assert by5.get("ok20eng", {}).get("action") == "recovered", res5
+assert not os.path.exists(cpath("ok20eng"))
+assert by5.get("ok95eng", {}).get("action") == "renewed", res5
+assert os.path.exists(cpath("ok95eng"))
+assert by5.get("ok96eng", {}).get("action") == "renewed", res5
+assert os.path.exists(cpath("ok96eng"))
+for name in ("sloweng", "faileng", "badeng"):
+    assert by5.get(name, {}).get("action") == "probe_failed", (name, res5)
+    assert os.path.exists(cpath(name)), name
+    assert int(open(cpath(name), encoding="utf-8").read().split()[0]) >= int(probe_t + 290), (name, open(cpath(name)).read())
+log5 = open(cpath("recovered.log"), encoding="utf-8").read().splitlines()
+names5 = [x.split("\t")[1] for x in log5 if x.count("\t") >= 2]
+assert "exit3eng" in names5 and "ok20eng" in names5, names5
+assert not [x for x in names5 if x in ("ok95eng", "ok96eng", "sloweng", "faileng", "badeng")], names5
+print("QR_OK")
+PYQR
+r_qr=$?; has "$(cat "$T/qresume.out" 2>/dev/null)" QR_OK; r_qr2=$?
+[ "$r_qr" = 0 ] && [ "$r_qr2" = 0 ]; r_qr=$?
+[ "$r_qr" = 0 ] || { echo "-- quota resume --"; cat "$T/qresume.out" 2>/dev/null; }
+ok "到期自动复工：cooldown/resume 时长解析与非法退 2；probe 到期 --quota 20% 清冷却记 recovered.log、98% 续写新时刻、无接口清理、300s 节流、recovered.log 留 50 行；--quota 退 3 到期复工、退 0 <95% 复工 / >=95% 续冷、超时/非 0/坏 JSON 保持冷却且不记复工；status 提示刚自动复工且不把 recovered.log 当冷却文件" "$r_qr"
