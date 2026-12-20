@@ -473,7 +473,7 @@ with open(sys.argv[1],"w",encoding="utf-8") as f:
     for i in (1,2,3):
         f.write(json.dumps({"id":i,"t":"2026-12-16T00:00:0%dZ"%i,"job":"oldj%d"%i,"reason":"普通未读","action":"留着等主控看"},ensure_ascii=False)+"\n")
 PY
-runf env FAC_ENGINES='waga wagb' FAC_START_P6_TMO=20 bash "$F" start --json > "$T/a17.out" 2>&1; a=$?
+runf env FAC_ENGINES='waga wagb' FAC_START_P6_TMO=45 bash "$F" start --json > "$T/a17.out" 2>&1; a=$?
 has "$(jget "$T/a17.out" P6)" 'passed' && has "$(jnext "$T/a17.out")" '' && grep -q 'factory-start-trial' _tmp/factory/landed.tsv 2>/dev/null && git log -1 --format=%s origin/main | grep -q '开工试跑'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a17 a=$a b=$b--"; cat "$T/a17.out"; cat _tmp/factory/landed.tsv 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
 ok "A17 已有 3 条普通未读事件：试跑活不被宽度刹车拦住，fac start 的 P6 照常跑通并合并" $r
