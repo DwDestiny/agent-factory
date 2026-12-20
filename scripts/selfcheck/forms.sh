@@ -236,25 +236,40 @@ def cfg(job, rnd, brief, step="build"):
 def run(*args):
     p = subprocess.run(args, cwd=wt, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return p.returncode, p.stdout
-# 新31：非法验法让有效判据为空；只扫判据节（含 完成/验收 与斜杠标题），跳过围栏代码块，节外摘录不报
+# 新29/31：非法验法/标准别名节（## 验收标准/## 完成标准/## 交付标准）让有效判据为空；只扫判据节（含 完成/验收 与斜杠标题），
+# 跳过围栏代码块，节外摘录不报；标准节有实质条目却 0 条有效判据必拦并点名行号/节名/格式示例
 malformed = [
     ("f31", "## 判据\n- A1 [机跑] 看页面 → 正常\n"),
     ("f31done", "## 完成判据\n- A1 [机跑] 看页面 → 正常\n"),
     ("f31acc", "## 验收判据\n- A1 [机跑] 看页面 → 正常\n"),
     ("f31both", "## 完成/验收判据\n- A1 [机跑] 看页面 → 正常\n"),
+    ("f29std-cmd", "## 验收标准\n- A1 [命令] 跑一遍 → 退出 0\n"),
+    ("f29std-nokind", "## 完成标准：\n- A1 跑一遍 → 退出 0\n"),
+    ("f29std-noa1", "## 交付标准（必须）\n- 跑一遍测试全部通过\n"),
+    ("f29std-paren", "## 验收标准（含界面）\n* A1 [测试] 缺箭头\n"),
 ]
 for job, brief in malformed:
     c = cfg(job, "r-" + job, brief)
     assert c["criteria"] == [] and c["parse_errors"], (job, c)
+    assert "A<数字>" in c["parse_errors"][0] and "A1 [测试]" in c["parse_errors"][0], (job, c["parse_errors"])
+    title = brief.splitlines()[0].lstrip("#").strip().split("：")[0].split("（")[0]
+    assert title.split()[-1] in " ".join(c["parse_errors"]), (job, title, c["parse_errors"])
     rc, out = run("form", "submit", "PASS", "--why", "想按 0 条判据过")
     assert rc != 0 and "parse_errors" in out and "PASS" in out, (job, rc, out)
     rc, out = run("form", "submit", "FAIL", "--why", "判据写错先交 FAIL")
     assert rc == 0, (job, rc, out)
 for job, brief in (("f31ok", "## 完成判据\n- A1 [测试] true → 退出 0\n"),
                    ("f31ok2", "## 验收判据\nA1 [测试] true → 退出 0\n"),
-                   ("f31ok3", "## 判据\n- A1 [测试] true → 退出 0\n```\nA1 PASS（退出 0）\nA2 [机跑] 围栏里的不算 → 嗯\n```\n")):
+                   ("f31ok3", "## 判据\n- A1 [测试] true → 退出 0\n```\nA1 PASS（退出 0）\nA2 [机跑] 围栏里的不算 → 嗯\n```\n"),
+                   ("f29ok", "## 验收标准\n- A1 [测试] true → 退出 0\n"),
+                   ("f29ok2", "## 完成标准：\nA1 [测试] true → 退出 0\n"),
+                   ("f29ok3", "## 交付标准（必须）\n- A1 [界面] 打开页面 → 按钮显示\n")):
     c = cfg(job, "r-" + job, brief)
     assert len(c["criteria"]) == 1 and c["parse_errors"] == [], (job, c)
+# 新29/31：没有判据节的旧简短任务书不误拦；标准别名节里空节/只有围栏不算实质条目也不误拦
+for job, brief in (("f29old", ""), ("f29empty", "## 验收标准\n\n"), ("f29fence", "## 验收标准\n```\n- 例子 → 输出\n```\n")):
+    c = cfg(job, "r-" + job, brief)
+    assert c["criteria"] == [] and c["parse_errors"] == [], (job, c)
 # F1：审查/验收任务书里 ## 作者报告 / 作者交付摘要 的 A1 摘录不算判据解析错，正常交 PASS
 outside = ("## 判据\n- A1 [测试] true → 退出 0\n"
            "## 作者报告\nA1 PASS（退出 0）\nA2 [机跑] 摘录里的坏行也不算 → 嗯\n"
@@ -291,7 +306,7 @@ assert rc == 0, (rc, out)
 res = json.load(open(os.path.join(wt, "_tmp", "evidence", "result.json"), encoding="utf-8"))
 assert res["status"] == "PASS" and len(res["findings"]) == 1 and res["findings"][0]["severity"] == "轻", res
 PYF33
-ok "新31/F1 判据解析只扫判据节（含完成/验收判据、跳过围栏）空判据禁交 PASS；审查/验收的 ## 作者报告 里 A1 PASS（退出 0）不误报、正常交 PASS；新33 有中/阻断/同义 blocker 问题禁交 PASS、只有轻问题照常 PASS" $?
+ok "新29/31/F1 判据解析只扫判据节（含完成/验收判据与验收/完成/交付标准别名节、跳过围栏）空判据禁交 PASS；标准节缺 [测试]/用 [命令]/无 A1 条目必拦，合法标准节与无判据节旧简短任务书放行；审查/验收的 ## 作者报告 里 A1 PASS（退出 0）不误报、正常交 PASS；新33 有中/阻断/同义 blocker 问题禁交 PASS、只有轻问题照常 PASS" $?
 
 # f4. A4 兜底一：作者提交了代码但没交 result.json 照收，source=none、不算 PASS；旧散文 YES/NO 仍照原样判并标 source=prose
 #     （负向核对：没表也硬当 PASS，source/status 变，红；散文被漏标，source 不是 prose，红）

@@ -31,7 +31,8 @@ FID_RE = re.compile(r"^F[1-9][0-9]*$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 CRITERION_RE = re.compile(r"^(?:- )?A([1-9][0-9]*) \[(测试|接口|界面|实机|人看)\] +(\S(?:.*?\S)?)[ \t]*→[ \t]*(\S(?:.*?\S)?)[ \t]*$")
 CRITERION_LIKE_RE = re.compile(r"^(?:-\s*)?A([1-9][0-9]*)(?=$|[\s\[（(：:])")
-CRITERIA_SECTION_RE = re.compile(r"^##\s+(?:(?:完成[/／]?验收|完成|验收)\s*)?判据(?:$|[（(\s：:])")
+CRITERIA_SECTION_RE = re.compile(r"^##\s+(?:(?:(?:完成[/／]?验收|完成|验收)\s*)?判据|(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准)(?:$|[（(\s：:])")
+CRITERIA_STD_SECTION_RE = re.compile(r"^##\s+(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准(?:$|[（(\s：:])")
 FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
 ROLE_STEP = {"作者": "build", "审查": "review", "设计": "review", "验收": "accept", "调研": "walk", "走查": "walk", "CI": "ci", "ci": "ci"}
 STATE_NAME = "form-state.json"
@@ -89,51 +90,77 @@ def parse_criteria_file(path):
     return parse_criteria_text(read_text(path))
 
 
-def criteria_parse_errors(text):
-    """任务书判据节（## 判据 / ## 完成判据 / ## 验收判据 / ## 完成/验收判据，直到下一个 ^## 标题为止，
+def criteria_parse_errors(text, allow_legacy_criteria=False):
+    """任务书判据节（## 判据 / ## 完成判据 / ## 验收判据 / ## 完成/验收判据，以及
+    ## 验收标准 / ## 完成标准 / ## 交付标准，带不带冒号/括号都认，直到下一个 ^## 标题为止，
     跳过围栏代码块）里长得像判据行（行首 A<数字>，带不带 - 前缀都算）却解析不出有效判据的行。
+    节内有实质条目却一条有效判据都没解析出来时也报错并给正确格式示例；
+    allow_legacy_criteria=True 只对老的 ## 判据 节保留旧兼容（pump 队列入口沿用），标准别名节仍严格拦。
     节外的正文、作者报告和 stdout 摘录（哪怕以 A1 开头）不报判据解析错误。"""
     errs = []
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    in_section = False
-    fence = False
+    state = {"in": False, "std": False, "fence": False, "heading_line": 0, "title": "", "content": False, "valid": 0, "err0": 0}
+
+    def close_section():
+        if state["in"] and state["content"] and state["valid"] == 0 and len(errs) == state["err0"]:
+            if state["std"] or not allow_legacy_criteria:
+                errs.append("第 %d 行 判据节「%s」有实质条目，却一条有效判据都没解析出来：要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望"
+                            "（例：A1 [测试] python3 -c \"print(1)\" → 退出 0）" % (state["heading_line"], state["title"]))
+
+    def fmt(msg, lineno, aid):
+        return "判据节「%s」第 %d 行 %s %s（要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望，例：A1 [测试] python3 -c \"print(1)\" → 退出 0）" % (
+            state["title"], lineno, aid, msg)
+
     for lineno, line in enumerate(lines, 1):
         if FENCE_RE.match(line):
-            fence = not fence
+            state["fence"] = not state["fence"]
             continue
-        if fence:
+        if state["fence"]:
             continue
         if re.match(r"^##\s", line):
-            in_section = bool(CRITERIA_SECTION_RE.match(line))
+            close_section()
+            msec = CRITERIA_SECTION_RE.match(line)
+            state["in"] = bool(msec)
+            state["std"] = bool(CRITERIA_STD_SECTION_RE.match(line))
+            state["content"] = False
+            state["valid"] = 0
+            state["err0"] = len(errs)
+            if msec:
+                state["heading_line"] = lineno
+                state["title"] = line.strip().lstrip("#").strip()
             continue
-        if not in_section:
+        if not state["in"]:
+            continue
+        if line.strip():
+            state["content"] = True
+        if CRITERION_RE.match(line):
+            state["valid"] += 1
             continue
         m = CRITERION_LIKE_RE.match(line)
-        if not m or CRITERION_RE.match(line):
+        if not m:
             continue
         aid = "A" + m.group(1)
         s = line.strip()
         km = re.search(r"\[([^\]]+)\]", s)
         if km and km.group(1) not in KINDS:
-            errs.append("第 %d 行 %s 的验法 [%s] 不在五类（测试/接口/界面/实机/人看）内" % (lineno, aid, km.group(1)))
+            errs.append(fmt("的验法 [%s] 不在五类（测试/接口/界面/实机/人看）内" % km.group(1), lineno, aid))
         elif "→" not in s and "->" not in s:
-            errs.append("第 %d 行 %s 缺少「→」分隔（要写 怎么做 → 期望）" % (lineno, aid))
+            errs.append(fmt("缺少「→」分隔", lineno, aid))
         elif "→" in s:
             mb = re.match(r"^(?:-\s*)?A[1-9][0-9]*\s*\[[^\]]*\](.*)$", s)
             how, sep, expect = (mb.group(1) if mb else "").partition("→")
             if not sep:
-                errs.append("第 %d 行 %s 写法不合规（要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）" % (lineno, aid))
+                errs.append(fmt("写法不合规", lineno, aid))
             elif not how.strip():
-                errs.append("第 %d 行 %s 空做法（→ 前面要写怎么做）" % (lineno, aid))
+                errs.append(fmt("空做法（→ 前面要写怎么做）", lineno, aid))
             elif not expect.strip():
-                errs.append("第 %d 行 %s 空期望（→ 后面要写期望看到什么）" % (lineno, aid))
+                errs.append(fmt("空期望（→ 后面要写期望看到什么）", lineno, aid))
             else:
-                errs.append("第 %d 行 %s 写法不合规（要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）" % (lineno, aid))
+                errs.append(fmt("写法不合规", lineno, aid))
         else:
-            errs.append("第 %d 行 %s 写法不合规（要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）" % (lineno, aid))
+            errs.append(fmt("写法不合规", lineno, aid))
+    close_section()
     return errs
-
-
 def canonical_severity(value):
     if not isinstance(value, str):
         return None

@@ -72,7 +72,7 @@ CHECK_STEPS = ("审查", "验收", "走查", "CI")   # 作者交活后排的几�
 SUFFIX_OF = {"审查": "-审查", "验收": "-验收", "走查": "-走查", "CI": "-ci"}
 PRE_WRITTEN = {"审查": "review.md", "验收": "accept.md", "走查": "walk.md"}   # 主控事先放在作者队列目录里的
 UI_FILE_RE = re.compile(r"\.(html?|css|scss|less|[jt]sx?|vue|svelte)$|(?:^|/)(?:ui|pages|templates|static)/", re.I)
-CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:完成|验收)\s*)?判据(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...））
+CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:(?:完成[/／]?验收|完成|验收)\s*)?判据|(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准)(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...），也认 ## 验收标准/完成标准/交付标准）
 CI_POLL_S = 30     # 等 CI 结果多少秒看一次
 CI_WAIT_S = 2400   # 最多等多久
 CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
@@ -573,7 +573,7 @@ def _check_brief_materials(text, role, path, out):
 
 def _check_brief_criteria(text, role, out):
     """任务书判据节（## 判据 / ## 完成判据 / ## 验收判据）里的非法判据行一律拦下；作者任务书只有空话、没有具体命令/期望时也拦下；没写判据节的旧简短任务书不动。"""
-    out["errors"].extend(forms.criteria_parse_errors(text))
+    out["errors"].extend(forms.criteria_parse_errors(text, allow_legacy_criteria=True))
     if role != "作者":
         return
     lines = text.splitlines()
@@ -3897,6 +3897,43 @@ def record_author_session(root, st, job, thing, info, outcome, fac_rc):
         return {}
 
 
+def _archive_old_ci(out):
+    """重跑 CI 前把上一轮 out-ci 里非空的 result.json / ci.log / check.log 留到 out-ci/old/<时间戳>-<原名>；
+    同秒冲突加序号、不覆盖已有归档；归档失败只跳过（不阻断重跑），调用方随后照常清理当前路径。"""
+    old = os.path.join(out, "old")
+    for name in (forms.RESULT_NAME, "ci.log", "check.log"):
+        src = os.path.join(out, name)
+        try:
+            if not os.path.isfile(src) or os.path.getsize(src) <= 0:
+                continue
+            with open(src, "rb") as f:
+                data = f.read()
+            os.makedirs(old, exist_ok=True)
+            ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            tmp = os.path.join(old, ".tmp-%s-%d-%d" % (name, os.getpid(), time.time_ns()))
+            with open(tmp, "wb") as f:
+                f.write(data)
+            try:
+                n = 0
+                while True:
+                    base = "%s-%s" % (ts, name) if n == 0 else "%s-%d-%s" % (ts, n, name)
+                    dst = os.path.join(old, base)
+                    try:
+                        os.link(tmp, dst)
+                        break
+                    except FileExistsError:
+                        n += 1
+                        if n > 10000:
+                            break
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+        except Exception:
+            continue
+
+
 def ci_main(root, thing):
     """CI 那道：把作者工作树的 HEAD 推到一条临时检查分支（前缀 FAC_CI_PREFIX，缺省 fac-check/；只给 CI 用，跑完删，不碰主线、不建合并请求），
     等结果，删分支。同一条红了先重跑没过的那一片一次；一步没跑就被取消（排队超时）算没跑，自动重跑最多 2 次。
@@ -3919,9 +3956,10 @@ def ci_main(root, thing):
     round_id, sha, br, pushed, rid = "", "", "", False, ""
     pref = ci_prefix(root)
     cur_jobs, cur_log, cur_conclusion = [], None, ""
-    for stale in (forms.RESULT_NAME, "ci.log"):
+    _archive_old_ci(out)   # 上一轮的非空表/日志先留到 out-ci/old/，归档失败也不挡这一轮
+    for stale in (forms.RESULT_NAME, "ci.log", "check.log"):
         try:
-            os.unlink(os.path.join(out, stale))   # 上一次留下的表/日志先拿掉，收的时候只认这一次的
+            os.unlink(os.path.join(out, stale))   # 留档后拿掉上一轮的表/日志，收的时候只认这一次的
         except OSError:
             pass
 
