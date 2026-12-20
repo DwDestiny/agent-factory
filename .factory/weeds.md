@@ -152,6 +152,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前 probe 该 provider/model 可用性；单次模型请求设 <=90s 超时，同 provider×model 连续 2 次超时即熔断写冷却换家；起跑 5 分钟无首字/无工具调用自动判卡死并改派（同一件后来 pi2 在 15 分钟轮内做完）。 | v013-ci-kit（pi-subq）2026-12-20：任务书判据 A1-A3（时限 35 分钟）一项未跑：out-pi-subq stdout 0B、stderr 0B、usage 全 0、handover 无 WIP（最后 5 提交还是上一轮 5e16416 等）、form-collect.log 空；raw.ndjson 42 行仅 4 个空 assistant、0 工具调用、3 次 Request timed out。 | 无 | 待拔根 |
+| 过程差评·效率：同 provider×model 连续 2 次超时/无首字即熔断并按引擎×模型记冷却，换健康工人重派；降低单请求超时；自动重试与换家交给调度层，不在同一会话原样重投。 | v013-ci-kit（pi-subq）2026-12-20：24 分钟（14:24:01-14:48:55Z）4 次原样打同一 openkodo deepseek-v4.1-flash-1214 请求，每次挂约 5 分钟（auto_retry_start attempt 1-3 "Request timed out.: This operation was aborted (20)"），总 token 0、工具调用 0、产出 0，无熔断换家。 | 无 | 待拔根 |
+| 过程差评·规矩：驱动/运行器开工即自动落 notes 骨架；超时或 stopped 退出时把 heartbeat、stderr/driver-remote.log 最后事件与 handover 固化进 stdout；停止原因按真实错误生成，不记成额度用完。 | v013-ci-kit（pi-subq）2026-12-20：常设规则要求没做完也写清做到哪/卡在哪，实际 stdout.txt 0B、无 notes.md，handover 是驱动生成且“没有可提交改动”；stop 原因写“pi-subq 今日免费额度用完”，与 raw 的 Request timed out 不符。raw 无工具调用，未见禁用命令。 | 无 | 待拔根 |
+| 过程差评·要求：派前用同 provider/model 做最小 probe 查免费额度并避开已限流 opencode；额度尽一次熔断标 ENV 立即改派别家；控制器把 rc=75 明确记成环境失败且不占轮次。 | v013-fac-accept-ready-fix（opencode）2026-12-20：本轮 r3-8b3b28e9 的 A1-A3 一项未验：out-opencode stdout 0B、raw.ndjson 0B、usage total 0、worker-rc/rc=75、result.json BLOCKED source=none（仅忽略旧审查表），WIP 日志仍是上一轮提交 98c9231 等，无新提交无报告。 | 无 | 待拔根 |
+| 过程差评·规矩：运行器在 API 流错误/rc=75 时把 quota-exhausted、stderr 最后事件与“未开工”写进 stdout；任务书要求开工先落 notes 骨架的规则由驱动预建，不能只靠模型首回合。 | v013-fac-accept-ready-fix（opencode）2026-12-20：worker 无任何回合：stdout.txt 0B、无 notes.md/handover/报告，未交代做到哪卡在哪；只有驱动写的 quota-exhausted.txt 与 cooldown。无命令轨迹可核禁用命令。 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe 该 provider/model 并避开故障模型；单请求超时+连续 2 次超时熔断换家；验收任务开局先落 INCONCLUSIVE verdict 与证据目录骨架，超时/停止时由驱动把状态固化进 stdout。 | v013-ui-gates-fix-验收（pi-subq）2026-12-20：验收任务（时限 45 分钟、判据 A1-A3、轮次 r1-0aa48bac）未跑任何一条：out-pi-subq stdout 0B、usage 全 0、raw 42 行 0 工具调用、无 verdict/证据；result.json 仅驱动兜底 BLOCKED source=prose worker_rc=73，handover “没有可提交改动”；同件后来由 out-pi 16:02 交 VERIFIED。 | 无 | 待拔根 |
+| 过程差评·效率：同 provider/model 连续 2 次超时熔断写冷却并改派健康引擎；把单次请求超时压到 <=90s；对“起跑 N 分钟 0 事件/0 工具调用”设看门狗自动判卡死。 | v013-ui-gates-fix-验收（pi-subq）2026-12-20：14:28:35-14:51:40Z 共 23 分钟 4 次原样请求（3 次 auto_retry_start "Request timed out.: This operation was aborted (20)"），0 token、0 工具调用、0 证据，无换家；时间到被用户 stop。 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在 stopped/cutoff/超时退出时把最后事件、心跳和 handover 写进 stdout；开工预落 notes 与 verdict 骨架；停止原因按 driver-remote.log 的真实错误填写。 | v013-ui-gates-fix-验收（pi-subq）2026-12-20：常设规则要求没做完把做到哪/卡在哪写进报告：实际 stdout.txt 0B、无 notes.md、无 verdict/证据；stop 原因记“pi-subq 今日免费额度用完”而 raw 显示 Request timed out。raw 0 工具调用，未见禁用命令。 | 无 | 待拔根 |
 | 过程差评·要求：70% 前落报告/verdict 骨架，form 只用任务书里的判据编号，不手改 result.json | v0121-quota-resume（pi-subq）2026-12-20：out-pi-subq/stdout.txt 仅 57B，rc=124 cutoff，handover 无 diff 统计，result.json 报 A1 不在任务书判据里 | 无 | 待拔根 |
 | 过程差评·效率：点名短用例串行跑，最后一次提交后再起一次全新检出并等完 | v0121-quota-resume（pi-subq）2026-12-20：raw 末尾并行起 4 份 --only 自检，cutoff 前未收齐 | 无 | 待拔根 |
 | 过程差评·规矩：开工先落 notes 骨架，cutoff 前把做到哪/卡在哪写进 stdout，form 用法按任务书 | v0121-quota-resume（pi-subq）2026-12-20：result.json 有 job/step/round/A1 不匹配等 11 条错误，stdout 未交完整报告 | 无 | 待拔根 |
@@ -373,3 +381,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **过程打分与后续演进（纳入 `0.13.0` 园丁清场）**：
    - `v0121-quota-resume` 首次返工暴露两点过程问题：① `pi-subq` 截断前未交骨架且 `form` 引用了任务书外编号 `A1`，需在 `form` 提交前机械校验判据编号属于当前 brief；② `opencode` 免费额度尽 `rc=75` 时 `stdout` 为 0B，后续在驱动失败路径固化原因/进度摘要进 `stdout`；
    - `split-factory/SKILL.md` 同步强调 70% 时限前先落报告/verdict 骨架，不并行起多份 `--only` 拖爆 cutoff。
+
+## 第十七次巡园 2026-12-20（garden-sweep-1220-1611，pi2）
+
+窗口 `09:23..16:24`（`origin/main` 11 条 `e02aa9a..15acd0c`，含 `v0.12.1` / `v0.12.2` / `v0.12.3` 三版正式发布及 `v0.13.0` Wave 1 六路并行切片）；读完 61 份 stdout（48 非空 + 13 空字节），过程打分 3 件（9 行已落 `grades.tsv`）。
+
+1. **新提 新52/新53 与拦法失效明细**：
+   - **新52（判据偏窄，A1–A3 全绿仍被走查/「照样要能用的」打回）**：`v013-ci-kit` 与 `v0123-readme-acc` 均出现机器判据全退 0 但用户入口/「照样要能用的」未覆及 → 已同步收进 `.agents/skills/split-factory/SKILL.md`（判据必须覆盖用户入口走查与「照样要能用的」项）。
+   - **新53（模型请求超时不熔断，整批空转）**：`pi-subq` 8 件活 0 工具调用、0 文本，连撞 3–5 次 `Request timed out` 空转 23–33 分钟（同时 OpenKodo `model_daily_limit` 无 `x-ratelimit-reset` 头致 `relay.py` 空转 145 次）→ `relay.py` 已当场热修解析正文重置时刻，驱动层超时连续 2 次熔断与空 stdout 固化收进 Wave 2 `v013-quota-fault-fix`。
+   - **拦法失效复发**：① `新30`：`impact._bad_sections` 把独立单测 `scripts/ci_kit_test.py` 原样塞进 `--only` 致增量 CI 假红；② `新29/新31`：`## 验收标准` 或非法验法（`[验证]`/`[机核]`/`[命令]`）致 `criteria=[]` 仍可 `form submit PASS`；③ `新13/新44`：CI ENV/重跑无 `out-ci/old/` 归档与 `ci.log` 落盘；均纳入 Wave 2 根治。
+2. **功能地图同步清单（归 Wave 2 收口补齐）**：补齐 `.agents/skills/verify-factory/features/` 中 0.12.1 配额自动复工/`recovered.log` 过滤、`fac accept` 排队超时不污染 `accepts.tsv`、`stale_shared_result` 与 `ci_kit` 入口，修正 `demo.md:11` 旧包名 `npx agent-factory` → `@destinydw/agent-factory` 与 `fulltest` 检出的 7 处示例漂移。

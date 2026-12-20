@@ -4,7 +4,7 @@ description: agent-factory 项目拆活要点；写任务书、拆活前必看
 ---
 # agent-factory 拆活要点
 
-> 2026-12-18 · 主控（≤ 4 KB；机械判定先升进 `.factory/brief-check.sh`）
+> 2026-12-20 · 主控（≤ 4 KB；机械判定先升进 `.factory/brief-check.sh`）
 
 ## 模块地盘切法
 - `scripts/pump.py`、`scripts/fac`、`scripts/selfcheck/common.sh` 为高并发核心入口：同波拆独立子模块（如 `scripts/impact.py`）与自检片（`scripts/selfcheck/<节>.sh`）；共用入口、同文档只放一支改。
@@ -28,10 +28,9 @@ description: agent-factory 项目拆活要点；写任务书、拆活前必看
 - [ ] 禁止删断言代替修代码；边界补空串 / 非法值 / 旧实现必红负向核对（撤回修复必红、恢复必绿）。
 
 ## 常见返工陷阱
-- 改 `references/` 或 `assets/templates/` 致主桶超 38,000 B：反例塞模板/长说明且只跑 `--only 1`；正例新示例放 `assets/examples/`，改主桶同步精简跑 `--only gates_hard`。
-- 多字节 UTF-8 或边界值只用 ASCII/宽松值测，代码坏了仍绿：反例 4 KB 闸只测 `"x"*4096/4097`、未测汉字 `1365/1366`（`4095/4098 B`）；正例硬闸写精确临界值和负向改坏必红样例。
-- 沙箱命令参数凭印象分类，与真 `git -h` 不符：反例把 `git checkout -l/-t` 当带值选项致 `-lf`/`-tf` 绕过；正例先核对 `git -h`，在 `gates_hard.sh` 用真 git 仓库做正反样本。
-- 在 `.factory/versions.md` 或文档提前用反引号写未实现 `fac <子命令>`，触发 `text.sh` 误红：正例未落地子命令写「某子命令（xxx）」，落代码后再加反引号。
-- 判据自创 `[机跑]` 或横切规则只改单层、只用合成目录自检：正例只写 `[测试|接口|界面|实机|人看]` 五类（`brief-check.sh` 硬拦）；横切规则（冷却展示、动态并发、限流去重）逐入口列全并用真实 `out`（含 `placement.json`）端到端回归。
-- 返工只修同一 finding 的一半条件（如只对齐分隔符漏补依赖存在性校验）：正例返工单把同一 finding 多条改好条件拆成独立 A 判据，逐条可核。
-- 第二轮同类解析又写一份（依赖分隔符/头部字段），和权威入口分叉：正例直接换层复用单一权威入口（`pump.parse_brief`/`pump.scan_queue`）。
+- 改 `references/` 或 `assets/templates/` 致主桶超 38,000 B：新示例放 `assets/examples/`，改主桶同步精简并跑 `--only gates_hard`。
+- 多字节 UTF-8 或边界值只测宽松值：硬闸补精确临界值（如汉字 `1365/1366` 对应 `4095/4098 B`）与撤回必红样例。
+- 沙箱命令参数凭印象分类：先核 `git -h`，在 `gates_hard.sh` 用真 git 仓做正反样本。
+- 文档提前用反引号写未实现 `fac <子命令>` 触发 `text.sh` 误红：未落地先写文字，落代码后再加反引号。
+- 判据自创验法或改用 `## 验收标准` 致 `criteria=[]` 跳机核：一律 `## 判据` + 五类 `[测试|接口|界面|实机|人看]`（验收/返工同过 `brief-check`），覆及用户入口与「照样要能用的」；正文 `--only` 节名也先核 `fac selfcheck --list`。
+- 返工漏修 finding 后半句或重复写第二套解析：多条件拆独立 A 判据；解析复用权威入口（`pump.parse_brief`/`pump.scan_queue`）。
