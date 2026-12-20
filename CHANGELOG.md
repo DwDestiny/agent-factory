@@ -2,6 +2,14 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.3 · 2026-12-20
+
+> 将 GitHub 仓库双语 README、全套品牌配图、官网实录动图与 1280×640 社媒预览卡全面对齐新版官网的瑞士精密钟表图纸视觉体系（纯文档与视觉资产升级，功能零变动）。
+
+- **双语旗舰 README 降密重构（`README.md`、`README.zh-CN.md`）**：统一为瑞士精密画册排版，改用克制单色元信息徽章条、前 21 行直出 `npx` 试玩与全局安装命令、6 行工位速查表与折叠进阶命令区；英文与简体中文 README 分别严格绑定纯英文/纯简体中文看板配图与文档站入口。
+- **全套 2× 同源瑞士钟表品牌配图与官网实录动图（`assets/images/`）**：直接由官网 Anatomy 精密引擎与瑞士表盘双语看板渲染替换全部旧图——含浅/深双主题 `hero-{light,dark}.webp`、`arch-{light,dark}.webp`、`board-{en,zh}-{light,dark}.webp`，以及 96 帧官网实录四幕交互动图 `demo-pipeline.webp`（体积自 2.0 MB 压降至 1.03 MB，涵盖总装运转、`[E]` 四层爆炸拆解、`[B]` 缺陷踢回返工轨与表盘停靠）。
+- **全新 1280×640 社媒预览卡（`assets/images/social-preview.png`、`site/assets/social-preview.png`）**：纸白底 + 角标基准线 + 巨幅悬浮 `Fig 00` 总装台 + `$ npx @destinydw/agent-factory --demo`，同步更新 GitHub Pages `og:image` 与仓库社媒预览图。
+
 ## 0.12.2 · 2026-12-20
 
 > 修复官网内嵌看板中英混杂、`file://` 本地打开模块跨域、以及 GitHub Pages 发版竞态取消问题，同步将官网全面升级为跨屏连续机械流水线交互体验。

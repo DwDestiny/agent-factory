@@ -1,6 +1,6 @@
 {
   "name": "@destinydw/agent-factory",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "description": "Multi-agent software factory for Claude Code, Codex & Antigravity — parallel git worktrees, cross-model verification, incremental CI & live dashboard",
   "license": "MIT",
   "repository": "github:DwDestiny/agent-factory",
