@@ -193,14 +193,68 @@
     }
 
     // 7. 遮挡：可点元素和文字，被别的元素压住多少。遮挡的有：有背景的、图片图形、别的可点元素、别的元素的文字
+    // 文字矩形先按会裁剪的祖先裁成实际看得见的部分再算遮挡；第 4 步截断检测照旧用 lines 里未裁切的原始矩形
+    // 裁剪沿 CSS 包含块链逐级向上，不是无条件走 parentNode：absolute 跳过 static 祖先，fixed 只认建立 fixed 包含块的祖先；横竖两轴独立裁
+    const CLIP_OVERFLOW = { hidden: 1, clip: 1, scroll: 1, auto: 1 };
+    const posOf = (s) => String(s.position || "").toLowerCase();
+    const establishesCB = (s) => {
+      if (String(s.transform || "none") !== "none") return true;
+      if (String(s.perspective || "none") !== "none") return true;
+      if (String(s.filter || "none") !== "none") return true;
+      const bf = s.backdropFilter || s.webkitBackdropFilter;
+      if (bf && String(bf) !== "none") return true;
+      const solo = (v) => { const t = String(v == null ? "" : v).trim().toLowerCase(); return t !== "" && t !== "none"; };
+      if (solo(s.translate) || solo(s.rotate) || solo(s.scale)) return true;
+      const contain = String(s.contain || "").toLowerCase().split(/\s+/);
+      if (contain.some((v) => v === "paint" || v === "layout" || v === "strict" || v === "content")) return true;
+      const will = String(s.willChange || "").toLowerCase().split(/[\s,]+/);
+      if (will.some((v) => v === "transform" || v === "perspective" || v === "filter" || v === "backdrop-filter" || v === "translate" || v === "rotate" || v === "scale")) return true;
+      return false;
+    };
+    const clipBy = (el, b) => {
+      const s = cs(el), ox = String(s.overflowX || "").toLowerCase(), oy = String(s.overflowY || "").toLowerCase();
+      const cx = !!CLIP_OVERFLOW[ox], cy = !!CLIP_OVERFLOW[oy];
+      if (!cx && !cy) return b;
+      const ar = el.getBoundingClientRect();
+      let x = b[0], y = b[1], w = b[2], h = b[3];
+      if (cx) { const l = Math.max(x, ar.left), rr = Math.min(x + w, ar.left + ar.width); x = l; w = rr - l; }
+      if (cy) { const t = Math.max(y, ar.top), bb = Math.min(y + h, ar.top + ar.height); y = t; h = bb - t; }
+      if (w <= 0 || h <= 0) return null;
+      return [x, y, w, h];
+    };
+    const visibleTextRect = (el, r) => {
+      let b = r, cur = el;
+      while (cur && cur.nodeType === 1) {
+        b = clipBy(cur, b);
+        if (!b) return null;
+        const p = posOf(cs(cur));
+        if (p === "absolute") {
+          let a = cur.parentNode;
+          for (; a && a.nodeType === 1; a = a.parentNode) {
+            const as = cs(a);
+            if (posOf(as) !== "static" || establishesCB(as)) break;
+          }
+          cur = a && a.nodeType === 1 ? a : null;
+        } else if (p === "fixed") {
+          let a = cur.parentNode;
+          for (; a && a.nodeType === 1; a = a.parentNode) if (establishesCB(cs(a))) break;
+          cur = a && a.nodeType === 1 ? a : null;
+        } else {
+          cur = cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null;
+        }
+      }
+      return b;
+    };
     const click = els.filter((e) => isClick(e.el));
     const painted = new Set(els.filter((e) => REPLACE[tag(e.el)] || (color(e.s.backgroundColor) || [0, 0, 0, 0])[3] >= 0.3).map((e) => e.el));
     const occ = [], subj = [];
     for (const e of els) if (painted.has(e.el)) occ.push({ el: e.el, b: e.b, kind: "paint" });
     for (const e of click) { occ.push({ el: e.el, b: e.b, kind: "link" }); subj.push({ el: e.el, b: e.b, kind: "link", text: textOf(e.el) }); }
     for (const L of lines) if (L.rects.length) for (const r of L.rects) {
-      occ.push({ el: L.parent, b: r, kind: "text" });
-      subj.push({ el: L.parent, b: r, kind: "text", text: L.text });
+      const vr = visibleTextRect(L.parent, r);
+      if (!vr) continue;
+      occ.push({ el: L.parent, b: vr, kind: "text" });
+      subj.push({ el: L.parent, b: vr, kind: "text", text: L.text });
     }
     const sib = (x, ref) => { for (let a = x; a && a.nodeType === 1 && a !== ref; a = a.parentNode) if (a.parentNode === ref.parentNode) return a; return null; };   // ref 自己不算它自己的兄弟：色块是 ref 里面的子元素时，往上走会碰上 ref 本身
     const inside = (a, b) => { for (let e = a.parentNode; e; e = e.parentNode) if (e === b) return true; return false; };
