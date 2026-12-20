@@ -152,6 +152,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：70% 前落报告/verdict 骨架，form 只用任务书里的判据编号，不手改 result.json | v0121-quota-resume（pi-subq）2026-12-20：out-pi-subq/stdout.txt 仅 57B，rc=124 cutoff，handover 无 diff 统计，result.json 报 A1 不在任务书判据里 | 无 | 待拔根 |
+| 过程差评·效率：点名短用例串行跑，最后一次提交后再起一次全新检出并等完 | v0121-quota-resume（pi-subq）2026-12-20：raw 末尾并行起 4 份 --only 自检，cutoff 前未收齐 | 无 | 待拔根 |
+| 过程差评·规矩：开工先落 notes 骨架，cutoff 前把做到哪/卡在哪写进 stdout，form 用法按任务书 | v0121-quota-resume（pi-subq）2026-12-20：result.json 有 job/step/round/A1 不匹配等 11 条错误，stdout 未交完整报告 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe 额度，429 一次熔断改派别家 | v0121-quota-resume（opencode）2026-12-20：rc=75 quota-exhausted.txt，stdout.txt 0B，无报告，A1-A4 未验 | 无 | 待拔根 |
+| 过程差评·效率：额度尽立即停，不反复重试同一会话 | v0121-quota-resume（opencode）2026-12-20：41 步 4.33M tokens，最终 0 产出报告 | 无 | 待拔根 |
+| 过程差评·规矩：驱动失败路径把原因/状态固化进 stdout，工人开工先写 notes 骨架 | v0121-quota-resume（opencode）2026-12-20：stdout.txt 0B、无 notes/handover，未交代做到哪 | 无 | 待拔根 |
 | 过程差评·效率：验收脚本先做语法/作用域自检再跑矩阵 | port2a3（devin）2026-12-14：证据：notes 23:28 复现矩阵因脚本作用域错误重跑一次 | 无 | 待拔根 |
 | 过程差评·要求：负向核对逐条拆成判据并交 form check；中/阻断 finding 禁 PASS（已落 forms.py）；报告耗时由 out/elapsed_s 自动填，禁手写；每轮 brief 留快照防覆盖 | eff-e1-cache（zcode）2026-12-18：任务书给的 brief.run.md 已被 03:41 的 r3 返工覆盖（新36 复发），实际 out-zcode 跑的是 out-zcode/brief.full.md 的 r2 E1 任务（14.8KB）；任务 4 要求“逐条负向核对”，stdout 自认只做了 L1 一条、其余仅写注释没真撤；result.json 记 F1/F2 两条 [中]（缓存采集只覆盖不走 engine-lib 的三家且不写 usage，FAC_ROOT 远程不落盘）仍 form submit PASS；stdout 称“时限70分钟，实际约2小时25分”与 out-zcode/elapsed_s=2791、raw 01:43:46–02:30:16（46.5 分）不符 | 无 | 待拔根 |
 | 过程差评·规矩：每完成一条立即 git commit；泵/驱动收尾用 `git log <base>..HEAD` 核提交数与任务条目对应并提示或阻断（drivers7 同病仍未拦） | p1r2（devin）2026-12-14：常设规则“每做完一条就提交一次”：5 条改法只 3 个提交（9446e21 合成第 1/3/4/5 条+SKILL，3f766a0 第 2 条，f456aeb 全部测试+README），trajectory step20/21 自认“only three commits, claiming per-item might be misleading”但报告未解释；其余守规：35 次工具无禁用命令、未改验收测试、不 push、删临时 worktree、如实报 294 项全过 | 无 | 待拔根 |
