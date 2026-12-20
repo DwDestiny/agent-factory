@@ -1,177 +1,224 @@
-<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://dwdestiny.github.io/agent-factory/">Interactive Site ↗</a> · <a href="https://dwdestiny.github.io/agent-factory/demo-board-en.html">Live Board ↗</a></p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/images/hero-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/images/hero-light.svg">
-  <img src="assets/images/hero-light.svg" alt="Agent Factory: One lead directs. Parallel workers build, cross-model QA proves it, scripts ship it." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/images/hero-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/images/hero-light.webp">
+  <img src="assets/images/hero-light.webp" alt="Agent Factory — One lead architects. A precision line ships." width="100%">
 </picture>
 
 <p align="center">
-  <a href="#quick-start"><img src="https://img.shields.io/badge/npx-30s_zero--key_demo-FF5A1F?logo=npm&logoColor=white" alt="30s zero-key demo"></a>
-  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=141922&label=release" alt="Release"></a>
-  <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/DwDestiny/agent-factory/stargazers"><img src="https://img.shields.io/github/stars/DwDestiny/agent-factory?color=10B981&label=stars" alt="GitHub Stars"></a>
-  <img src="https://img.shields.io/badge/license-MIT-141922" alt="MIT License">
-  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-141922" alt="Platform: Linux | macOS">
+  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?style=flat-square&label=release&labelColor=525258&color=161618" alt="Release"></a>
+  <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/DwDestiny/agent-factory/check.yml?style=flat-square&label=ci&labelColor=161618" alt="CI"></a>
+  <a href="https://github.com/DwDestiny/agent-factory/stargazers"><img src="https://img.shields.io/github/stars/DwDestiny/agent-factory?style=flat-square&label=stars&labelColor=525258&color=161618" alt="GitHub Stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-161618?style=flat-square&labelColor=525258" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-161618?style=flat-square&labelColor=525258" alt="Platform: Linux | macOS">
 </p>
 
-**Turn Claude Code, Codex, or Antigravity from a solo coder into a multi-agent software factory.** Your expensive model stays in the director's chair—specifying, splitting, reviewing evidence, and deciding merges—while parallel workers build in isolated `git worktrees`, an independent model family verifies every change hands-on, and deterministic scripts enforce every gate.
+**One lead architects. A precision line ships.** Turn Claude Code, Codex, or Antigravity from a single chat thread into a governed multi-worktree software factory—isolated `git worktrees` build in parallel, an independent model family verifies hands-on, and executable gates enforce every rule.
 
 ```bash
-npx @destinydw/agent-factory --demo        # 30s zero-API-key local sandbox demo
-npx skills add DwDestiny/agent-factory -g # install for Claude Code / Codex / Antigravity
+npx @destinydw/agent-factory --demo        # 30s zero-key local sandbox
+npx skills add DwDestiny/agent-factory -g  # install for Claude Code / Codex / Antigravity
 ```
 
-> [!NOTE]
-> The skill's internal prompts and `fac` terminal output are in Chinese; you can talk to your lead agent in English.
-
-[Interactive Transfer-Line Site](https://dwdestiny.github.io/agent-factory/) · [Live 5-Tier Board](https://dwdestiny.github.io/agent-factory/demo-board-en.html) · [Demo](#see-the-assembly-line-in-action) · [Why a Factory](#solo-ai-vs-agent-factory) · [Architecture](#6-station-architecture) · [Live Dashboard](#5-tier-live-dashboard) · [Quick Start](#quick-start) · [Commands](#essential-commands) · [Badge](#built-with-agent-factory) · [Contributors](#contributors-wall)
+<p align="center"><a href="#transfer-line">Transfer Line</a> · <a href="#solo-vs-factory">Solo vs. Factory</a> · <a href="#6-stations">6 Stations</a> · <a href="#live-board">Live Board</a> · <a href="#quick-start">Quick Start</a> · <a href="#commands">Commands</a> · <a href="#contributors">Contributors</a></p>
 
 ---
 
-## See the Assembly Line in Action
+## Transfer Line
 
-<img src="assets/images/demo-pipeline.webp" alt="Animated mechanical blueprint of Agent Factory: split hard-gate, 3 parallel worktree arms, independent cross-model QA caliper catching a defect and routing it down the red rework rail, re-verifying green, incremental CI, and live 5-tier board." width="100%">
+Every requirement travels from raw spec to stamped release across six hard-gated stations. Explore the scroll-driven mechanical line on the [interactive website](https://dwdestiny.github.io/agent-factory/).
 
-*One requirement enters the hopper → hard split gate checks zero-overlap scopes → 3 parallel worktree arms build simultaneously → a different model family clamps down in the QA caliper, catches a bug (`FAIL · F1`), bounces it back down the red rework rail, re-verifies `VERIFIED ✓` → incremental CI runs only impacted shards → batch land ships and updates the live 5-tier board.*
+<img src="assets/images/demo-pipeline.webp" alt="Animated blueprint of the Agent Factory transfer line: split caliper hard gate, three parallel git worktree bays, cross-model QA comparator kicking a defect onto the rework rail, re-verification pass, incremental CI, and live 5-tier telemetry board." width="100%">
+
+<sub>Intake caliper enforces zero-overlap scopes → 3 parallel worktree bays build simultaneously → an independent model family inspects under the QA comparator, rejects defects onto the rework rail (<code>FAIL · F1</code>), and re-verifies (<code>VERIFIED ✓</code>) → incremental CI runs only impacted shards → atomic batch merge updates the 5-tier board.</sub>
 
 ---
 
-## Solo AI vs. Agent Factory
+## Solo vs. Factory
 
 | Dimension | Solo Coding Agent | Agent Factory |
 |---|---|---|
-| **Lead quota burn** | Most expensive model edits every file & runs tests | **7% weekly Claude Max quota** across 4 parallel repos overnight |
-| **Parallelism** | Serial 1-task-at-a-time loop | **3–6× DAG parallelism** enforced by `fac add` hard split gate (`≤ 600` lines, `≤ 10` scopes) |
-| **Verification** | Author grades its own homework | **Different model family** runs hands-on acceptance + evidence receipt (`fac receipt`); same-family fresh session only when 1 worker exists |
-| **CI & Merge Gates** | Written reminders agents forget under load | **Executable gates**: unverified work, wild UI color literals, broken main, or secret leaks cannot merge |
-| **CI Cost & Flakes** | Full test matrix on every tiny edit | **Incremental CI** (`.factory/impact.json`) + auto **1× failed-shard rerun** before bisect + miss circuit breaker |
-| **Operations** | Manual babysitting across terminals | **1 resident dispatcher + in-process cross-project patrol** (`fac dispatch`, `fac patrol`), live 5-tier `fac board`, and `fac adopt` upgrade sync |
+| **Lead quota** | Top model writes every line and runs tests | **7% weekly Claude Max quota** across 4 parallel repos overnight |
+| **Parallelism** | Serial single-task loop | **3–6× DAG parallelism** via `fac add` split gate (`≤ 600` LOC, `≤ 10` scopes) |
+| **Verification** | Author grades its own output | **Different model family** verifies hands-on with `fac receipt` (fresh same-family session only when one worker exists) |
+| **Merge discipline** | Prose reminders forgotten under load | **Executable gates**: unverified diffs, hardcoded UI colors, broken main, or leaked secrets cannot merge |
+| **CI & flakes** | Full matrix on every small edit | **Incremental CI** (`.factory/impact.json`) plus **1× failed-shard rerun** before bisect |
+| **Operations** | Manual babysitting across terminals | **One resident dispatcher + in-process `fac patrol`**, live `fac board`, and `fac adopt` upgrade sync |
 
 ---
 
-## 6-Station Architecture
+## 6 Stations
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/images/arch-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/images/arch-light.svg">
-  <img src="assets/images/arch-light.svg" alt="Agent Factory 6-station architecture: Plan & Split Hard-Gate, Single-Instance Dispatch Pool, Parallel Worktree Arms, Cross-Model QA Gantry with Auto Rework Rail, Incremental CI Laser, and Batch Ship & Patrol." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/images/arch-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/images/arch-light.webp">
+  <img src="assets/images/arch-light.webp" alt="Agent Factory 6-station schematic: Intake & Split, Parallel Worktrees, Cross-Model QA with rework rail, Incremental CI & Batch, Self-Healing Patrol Governor, and Fulltest & Release." width="100%">
 </picture>
 
-- **Full delivery chain (start anywhere, skip anything)**: `/factory-define` (scope) → `/factory-worth` (ROI, optional) → `/factory-map` (roles & swimlanes) → `/factory-design` (architecture & version plan) → `/factory` (parallel build, cross-model QA, batch land) → `/factory-trial` (picky-user simulation) → `fac fulltest` (4-dimension test-account pass before major release).
-- **Dual-track UI engineering** (`assets/design-team/dual-track.md`): Your strongest lead model + specialist design subagents freeze tokens, states, and golden mockups in `.factory/design/<module>/`; parallel workers implement; `fac ui gate` blocks hardcoded colors and missing dual-width screenshots before merge.
-- **Zero-session cross-project patrol**: One resident dispatcher daemon per machine runs in-process `fac patrol` across every registered project—catching dead leases, stalled queues, and factory-owned bugs (strictly allowlist-redacted and rescanned by `scripts/sanitize.py` before drafting via `fac issue-report`).
-- **Incremental upgrade sync**: When the factory updates and restarts, active project leads automatically receive an upgrade wake and run `fac adopt` to inspect the exact `CHANGELOG` delta and project gaps, then `fac adopt --done` to clear it.
+| Station | Role | Mechanism |
+|---|---|---|
+| **ST-01 · Intake & Split** | Scope guard | Checks zero-overlap DAG file scopes and enforces `≤ 600` LOC / `≤ 10` scopes on enqueue |
+| **ST-02 · Parallel Bays** | Isolated build | Runs jobs in dedicated `git worktrees` routed by live CPU/RAM reserve and health score |
+| **ST-03 · Cross-Model QA** | Independent proof | Blocks self-approval; defects trip the rework rail until signed round tokens turn green |
+| **ST-04 · Incremental CI** | Fast verification | Maps diffs to impacted shards, reruns 1–2 flaky shards once, then merges atomically |
+| **ST-05 · Patrol Governor** | Single-instance ops | One machine-wide dispatcher runs in-process patrol, quota cooldown tracking, and auto-resume |
+| **ST-06 · Fulltest & Release** | Release stamp | Fresh-account 4-lens pass (Pass · Use · Delight · Craft), dual-OS CI, and synced docs |
+
+<details>
+<summary><b>Delivery chain, dual-track UI &amp; upgrade sync</b></summary>
+
+<br>
+
+- **Start anywhere, skip anything**: `/factory-define` (scope) → `/factory-worth` (ROI, optional) → `/factory-map` (roles & swimlanes) → `/factory-design` (architecture & version plan) → `/factory` (parallel build, cross-model QA, batch land) → `/factory-trial` (picky-user simulation) → `fac fulltest` (4-lens pass before major releases).
+- **Dual-track UI engineering** ([assets/design-team/dual-track.md](assets/design-team/dual-track.md)): Your lead and design subagents freeze tokens, states, and mockups in `.factory/design/<module>/`; parallel workers implement; `fac ui gate` blocks hardcoded colors and missing dual-width screenshots.
+- **In-process cross-project patrol**: One resident dispatcher runs `fac patrol` across every registered repo—clearing dead leases, flagging stalled queues, and drafting factory-owned bugs through allowlist redaction and `scripts/sanitize.py` via `fac issue-report`.
+- **Incremental upgrade sync**: After a factory update restarts the dispatcher, active leads wake automatically and run `fac adopt` to review the exact `CHANGELOG` delta, then `fac adopt --done`.
+- **Full architecture &amp; principles**: Read the [online documentation](https://dwdestiny.github.io/agent-factory/docs/index.html?lang=en).
+
+</details>
 
 ---
 
-## 5-Tier Live Dashboard
+## Live Board
 
-`fac board` builds a zero-dependency offline HTML dashboard; `fac board --serve` serves it locally on `127.0.0.1:8790` with light/dark themes, multi-window (`1d`/`7d`/`30d`), per-project filtering, version comparison, and one-click `.md` / JSON retrospective export (`fac report` shares the exact same `schema: 2` data contract).
+`fac board` generates a zero-dependency offline HTML report; `fac board --serve` runs it live on `127.0.0.1:8790` with light/dark themes, `1d`/`7d`/`30d` windows, per-project filters, version diffs, and `.md`/JSON export sharing the `schema: 2` contract with `fac report`.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/images/board-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="assets/images/board-light.png">
-  <img src="assets/images/board-light.png" alt="Agent Factory 5-tier live decision dashboard showing throughput, acceptance first-pass rate, delivery P50, failure waste, cache hit rate, machine pool, and active parallel jobs." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/images/board-en-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/images/board-en-light.webp">
+  <img src="assets/images/board-en-light.webp" alt="Agent Factory 5-tier chronometer telemetry board (English): North-Star KPIs, live machine pool, daily trend and 6-bucket waste breakdown, worker matrix, and version efficiency diff." width="100%">
 </picture>
+
+<p align="center"><a href="https://dwdestiny.github.io/agent-factory/demo-board-en.html"><b>Open the interactive English 5-tier board ↗</b></a></p>
 
 ---
 
 ## Quick Start
 
-### 1. Try the 30-second zero-API-key sandbox demo
-No paid keys, no remote hosts, no changes to your real repositories:
+### 01 · Try the 30-second local sandbox
+
+No API keys, no remote hosts, and zero changes to your repositories:
 
 ```bash
 npx @destinydw/agent-factory --demo
 ```
 
-It spins up an isolated temporary git repository, runs 3 parallel worktree slices, catches & fixes a deliberate defect in cross-model QA, passes incremental CI, batch-merges, and outputs a live self-contained 5-tier `fac board` HTML report.
+It creates a temporary git repository, runs three parallel worktree slices, catches and fixes a deliberate defect in cross-model QA, runs incremental CI, batch-merges, and outputs a self-contained 5-tier `fac board` HTML report.
 
-### 2. Install for your coding CLI (Linux & macOS)
+### 02 · Install globally (Linux & macOS)
 
-| Host Lead CLI | Install Command | Start in Your Project |
+| Lead CLI | Install Command | Start Inside a Project |
 |---|---|---|
 | **Claude Code** | `npx skills add DwDestiny/agent-factory -g` (or `npx @destinydw/agent-factory`) | `/factory I want to build…` |
 | **Codex CLI** | `npx @destinydw/agent-factory --codex` | `$factory I want to build…` |
 | **Antigravity** | `npx @destinydw/agent-factory --antigravity` | Say: `start the factory. I want to build…` |
 | **Beta channel** | Append `--beta` (e.g. `npx @destinydw/agent-factory --beta`) | Switch anytime with `fac update beta` |
 
-Prerequisites: `git`, `bash`, `python3`, `node >= 18` (plus `gh` for GitHub PR/CI automation; Chrome/Chromium for `fac ui shots`).
+<sub>Requires <code>git</code>, <code>bash</code>, <code>python3</code>, and <code>node &gt;= 18</code> (optional: <code>gh</code> for GitHub PR/CI automation; Chrome/Chromium for <code>fac ui shots</code>).</sub>
 
-### 3. First run in a repository
-Run `~/.claude/skills/factory/fac` (or `~/.agents/skills/factory/fac`) from your repo root—referred to as `fac` below:
+### 03 · Initialize inside a repository
+
+From your repo root, run `~/.claude/skills/factory/fac` (or `~/.agents/skills/factory/fac`), aliased as `fac` below:
 
 ```bash
-fac agents            # discover installed workers & billing/quota windows
-fac resources         # probe local & optional remote worker machines
-fac start             # guided step-by-step project onboarding
-fac hook install      # install client Stop guard so active queues never go unattended
-fac dispatch join && fac dispatch on   # join the single-instance machine dispatcher
+fac agents                             # discover workers & quota windows
+fac resources                          # probe local & optional remote hosts
+fac start                              # guided project onboarding
+fac hook install                       # install Stop guard for active queues
+fac dispatch join && fac dispatch on   # join the single-instance dispatcher
 ```
 
-> **Workers & free tier (optional)**: When queueing briefs, leave engine out by default—the dispatcher picks automatically by cost tier, quota, and health score. To add a free worker with no sign-in, install OpenCode (`curl -fsSL https://opencode.ai/install | bash`, default model `opencode/deepseek-v4.1-flash-free`; per official docs, *OpenCode does not store any of your data*). Free models can disappear without notice, so configure at least two free workers on different models (see [scripts/engines/README.md](scripts/engines/README.md)).
+> [!NOTE]
+> The skill's internal prompts and `fac` CLI output are in Chinese; you can talk to your lead agent in English.
+
+<details>
+<summary><b>Optional: worker selection &amp; zero-cost free tier</b></summary>
+
+<br>
+
+When queueing briefs, leave engine out by default—the dispatcher selects automatically by cost tier, live quota, and health score. To add a free worker with no sign-in, install OpenCode (`curl -fsSL https://opencode.ai/install | bash`, default model `opencode/deepseek-v4.1-flash-free`; per official docs, *OpenCode does not store any of your data*). Free models can disappear without notice, so configure at least two free workers on different models (see [scripts/engines/README.md](scripts/engines/README.md)).
+
+</details>
 
 ---
 
-## Essential Commands
+## Commands
+
+| Task | Command |
+|---|---|
+| 30s local sandbox demo | `fac demo [--fast] [--no-open] [--out <dir>] [--json]` |
+| Guided project onboarding | `fac start [--json] [--小活]` |
+| Enqueue work (split gate + conflict check) | `fac add <task>` |
+| Wait for review, acceptance & CI wakes | `fac pump` |
+| Record acceptance receipt & batch merge | `fac receipt <wt> <task>` → `fac land <wt> <title> <body>` (`--batch`) |
+| 5-tier live or offline dashboard | `fac board [--out <file>] [--serve [port]]` |
+| Retrospective & version comparison | `fac report [--all] [--days N\|--period day\|week\|month] [--ver <v>] [--compare prev\|vA..vB] [--md\|--json]` |
+
+<details>
+<summary><b>Full command reference</b></summary>
+
+<br>
 
 | Purpose | Command |
 |---|---|
-| 30s zero-API-key local sandbox demo | `fac demo [--fast] [--no-open] [--out <dir>] [--json]` |
 | One-screen health check | `fac health [--holds] [--full] [--json]` |
-| 5-tier live & offline dashboard | `fac board [--out <file>] [--serve [port]]` |
-| One-command retrospective & version diff | `fac report [--all] [--days N\|--period day\|week\|month] [--ver <v>] [--compare prev\|vA..vB] [--md\|--json]` |
-| Guided project onboarding | `fac start [--json] [--小活]` |
-| Queue work with hard split gate & conflict warning | `fac add <task>` (`fac split --graph` / `--check-batch` analyzes DAG waves & hotspots) |
-| Wait for combined review + acceptance + CI wakes | `fac pump` (`fac hook install` / `status` / `heartbeat` / `watchdog`) |
-| Single-instance multi-project dispatcher & telemetry | `fac dispatch [status\|on\|off\|join\|share\|report --eff]` |
-| Single-instance cross-project patrol & safe auto-heal | `fac patrol [--once\|--fix\|--json]` |
-| Incremental rule & config sync after factory upgrade | `fac adopt [--done\|--json]` |
-| Sanitized factory-bug drafting & reporting | `fac issue-report [list\|show\|send\|dismiss\|mode]` |
-| Cleanly stop a local or remote job with WIP recovery | `fac stop <task> [--reason <note>] [--json]` |
-| Record acceptance approval & merge (single or batch) | `fac receipt <wt> <task>` → `fac land <wt> <title> <body>` (`--batch` auto-reruns 1–2 flaky CI shards once before bisect) |
-| UI capture, design token gate & blind A/B compare | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
-| Repo checkup, architecture coupling & growth audit | `fac repo [--arch] [--json]` |
-| Pre-release trial, 4D full test & release gate | `fac trial` · `fac fulltest` · `fac ready <review-task>` |
-| Workers, places, cleanup & self-check | `fac agents` · `fac places init <host>` · `fac tidy` · `fac update` · `fac selfcheck` |
+| DAG waves & batch hotspot check | `fac split --graph` · `fac split --check-batch` |
+| Stop guard, heartbeat & watchdog | `fac hook install` / `status` / `heartbeat` / `watchdog` |
+| Machine-wide dispatcher & efficiency baseline | `fac dispatch [status\|on\|off\|join\|share\|report --eff]` |
+| Cross-project patrol & safe auto-heal | `fac patrol [--once\|--fix\|--json]` |
+| Incremental sync after factory upgrade | `fac adopt [--done\|--json]` |
+| Sanitized factory-bug drafts & reporting | `fac issue-report [list\|show\|send\|dismiss\|mode]` |
+| Stop local or remote job with WIP recovery | `fac stop <task> [--reason <note>] [--json]` |
+| UI capture, token gate & blind A/B compare | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
+| Repo checkup & architecture coupling audit | `fac repo [--arch] [--json]` |
+| Pre-release trial, 4-lens fulltest & release gate | `fac trial` · `fac fulltest` · `fac ready <review-task>` |
+| Workers, places, cleanup, updates & self-check | `fac agents` · `fac places init <host>` · `fac tidy` · `fac update` · `fac selfcheck` |
 
-See `fac help`, [SKILL.md](SKILL.md), [scripts/places/README.md](scripts/places/README.md), and [scripts/engines/README.md](scripts/engines/README.md) for the complete reference and custom worker integration guide.
+See `fac help`, [SKILL.md](SKILL.md), [scripts/places/README.md](scripts/places/README.md), and [scripts/engines/README.md](scripts/engines/README.md) for full flags and custom engine integration.
+
+</details>
+
+<details>
+<summary><b>Security, sanitization &amp; current limits</b></summary>
+
+<br>
+
+- **No secrets leave your machine**: Remote pushes and optional GitHub relays strip `.factory/no-ship` paths into a single-commit snapshot and scan with [scripts/sanitize.py](scripts/sanitize.py) before transfer (`.factory/sanitize-allow` and `# fac-sanitize-ok` allowlists). Image generation keys stay behind a loopback token relay outside worker sandboxes.
+- **Executable boundaries**: Destructive worker commands (`git push`, `git reset --hard`, `git stash`, `pkill`/`killall`) are blocked inside sandboxes by [scripts/engines/git-guard.sh](scripts/engines/git-guard.sh); deletions, integer reads, and terminal sanitization go through `scripts/boundary.py`.
+- **Current limits**: Linux & macOS only (Linux systemd enforces resource limits and sandboxing; macOS runs the dispatcher in foreground via `fac dispatch run`). `fac sweep` runs locally. `fac ui shots` requires Chrome or Chromium. Direct `gh pr merge` bypasses local gates unless protected by GitHub branch rules.
+
+</details>
 
 ---
 
-## Security, Sanitization & Current Limits
+## Contributors
 
-- **No secrets leave your machine**: Remote pushes and optional GitHub relays strip `.factory/no-ship` files into a single-commit snapshot and run `scripts/sanitize.py` before transfer (with `.factory/sanitize-allow` and `# fac-sanitize-ok` allowlists). Image generation keys stay behind a loopback token relay outside worker sandboxes.
-- **Hard gates over prose**: Destructive worker commands (`git push`, `git reset --hard`, `git stash`, `pkill`/`killall`) are blocked inside sandboxes by `scripts/engines/git-guard.sh`; all deletions, file reads, and terminal sanitization go through `scripts/boundary.py`.
-- **Current limits**: Linux & macOS only (Linux systemd provides resource limits & Linux sandbox isolation; macOS runs the dispatcher in foreground via `fac dispatch run`). `fac sweep` runs locally. `fac ui shots` requires Chrome or Chromium. Direct `gh pr merge` bypasses local gates unless protected by GitHub branch rules.
+**Get one pull request merged and you are on the wall** (and credited by name in the release notes).
+
+| Contributor | Contributions |
+|:---:|---|
+| <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="72" alt="McBonB avatar"><br><b>McBonB</b></a> | **First contributor** — macOS support ([#2](https://github.com/DwDestiny/agent-factory/pull/2)), ZCode ([#2](https://github.com/DwDestiny/agent-factory/pull/2)) &amp; Pi ([#3](https://github.com/DwDestiny/agent-factory/pull/3)) worker engines |
+| <a href="https://github.com/Pidan0"><img src="https://avatars.githubusercontent.com/u/45560548?v=4&s=160" width="72" alt="Pidan0 avatar"><br><b>Pidan0</b></a> | Codex lead support ([#4](https://github.com/DwDestiny/agent-factory/pull/4)), Antigravity &amp; DeepSeek worker engines ([#4](https://github.com/DwDestiny/agent-factory/pull/4)), `fac agents` discovery ([#4](https://github.com/DwDestiny/agent-factory/pull/4)) |
+| **You next?** | Add a worker engine ([guide](scripts/engines/README.md)), Windows support, or a reusable lesson ([candidates](references/candidates.md)) |
+
+<p align="center"><a href="https://github.com/DwDestiny/agent-factory/graphs/contributors"><img src="https://contrib.rocks/image?repo=DwDestiny/agent-factory" alt="All contributors"></a></p>
 
 ---
 
-## Built with Agent Factory
+<details>
+<summary><b>Built with Agent Factory badge</b></summary>
 
-Using Agent Factory to build your open-source project? Add the badge to your README:
+<br>
 
 ```markdown
-[![Built with Agent Factory](https://img.shields.io/badge/Built_with-Agent_Factory-FF5A1F?style=flat-square&logo=github)](https://github.com/DwDestiny/agent-factory)
+[![Built with Agent Factory](https://img.shields.io/badge/Built_with-Agent_Factory-161618?style=flat-square&labelColor=525258)](https://github.com/DwDestiny/agent-factory)
 ```
 
-[![Built with Agent Factory](https://img.shields.io/badge/Built_with-Agent_Factory-FF5A1F?style=flat-square&logo=github)](https://github.com/DwDestiny/agent-factory)
+[![Built with Agent Factory](https://img.shields.io/badge/Built_with-Agent_Factory-161618?style=flat-square&labelColor=525258)](https://github.com/DwDestiny/agent-factory)
 
-## Credits & License
+</details>
 
-The verification skill workflow adapts ideas from Lauren Tan's ([@poteto](https://x.com/poteto)) [pstack](https://github.com/poteto/pstack) (`create-verification-skill` / `maintain-verification-skill`, MIT; see [NOTICE.md](NOTICE.md)). Process grading and version comparison were inspired by Warp's [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec). Independent project, not affiliated with pstack or Cursor.
+<sub>Verification workflows adapt ideas from Lauren Tan's (<a href="https://x.com/poteto">@poteto</a>) <a href="https://github.com/poteto/pstack">pstack</a> (MIT; see <a href="NOTICE.md">NOTICE.md</a>). Process grading and version comparison draw inspiration from Warp's <a href="https://github.com/warpdotdev/open-factory-spec">Open Factory Spec</a>. Independent project, not affiliated with pstack or Cursor.</sub>
 
-Released under the [MIT License](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-
-## Contributors Wall
-
-**Get one pull request merged and you're on the wall** (and thanked by name in the release notes).
-
-| Contributor | What they built |
-|:---:|---|
-| <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="80" alt="McBonB avatar"><br><b>McBonB</b></a> | 🥇 **First contributor**<br>macOS support ([#2](https://github.com/DwDestiny/agent-factory/pull/2))<br>ZCode ([#2](https://github.com/DwDestiny/agent-factory/pull/2)) & Pi ([#3](https://github.com/DwDestiny/agent-factory/pull/3)) worker engines |
-| <a href="https://github.com/Pidan0"><img src="https://avatars.githubusercontent.com/u/45560548?v=4&s=160" width="80" alt="Pidan0 avatar"><br><b>Pidan0</b></a> | Codex lead support ([#4](https://github.com/DwDestiny/agent-factory/pull/4))<br>Antigravity & DeepSeek worker engines ([#4](https://github.com/DwDestiny/agent-factory/pull/4))<br>`fac agents` worker discovery ([#4](https://github.com/DwDestiny/agent-factory/pull/4)) |
-| **You next?** | Add a worker engine ([guide](scripts/engines/README.md)), Windows support, or a battle-tested lesson ([candidates](references/candidates.md)) |
-
-<a href="https://github.com/DwDestiny/agent-factory/graphs/contributors"><img src="https://contrib.rocks/image?repo=DwDestiny/agent-factory" alt="All contributors"></a>
+<sub><a href="LICENSE">MIT License</a> · <a href="https://dwdestiny.github.io/agent-factory/docs/index.html?lang=en">Docs</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Security</a> · <a href="CODE_OF_CONDUCT.md">Code of Conduct</a></sub>
