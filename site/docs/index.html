@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — Agent Factory</title>
+  <meta name="description" content="Quick start, architecture, 10 principles, single-agent vs factory benchmarks, and fail-closed security whitepaper for Agent Factory.">
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+  <link rel="stylesheet" href="../styles/tokens.css">
+  <link rel="stylesheet" href="../styles/main.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../index.html">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M2 12V4h4.5L9.5 8 6.5 12H2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            <line x1="9.5" y1="8" x2="14" y2="8" stroke="#FF5A1F" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="13.5" cy="8" r="1.8" fill="#FF5A1F"/>
+          </svg>
+        </span>
+        <span>Agent Factory</span>
+        <span class="brand-dwg">DOCS · AF-012</span>
+      </a>
+      <div class="topbar-actions">
+        <a class="nav-link nav-link-hide-sm" href="../index.html" data-d="nav.home">← Assembly Line</a>
+        <a class="nav-link nav-link-hide-sm" href="../demo-board.html" target="_blank" rel="noopener" data-d="nav.board">Live Board</a>
+        <button id="btn-lang" class="ctrl-btn" type="button">中文</button>
+        <button id="btn-theme" class="ctrl-btn" type="button">☾ Dark</button>
+        <a class="btn-primary" href="https://github.com/DwDestiny/agent-factory" target="_blank" rel="noopener"><span class="star-full-label">★ GitHub</span><span class="star-short-label" hidden>★</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="docs-shell">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <h3 data-d="toc.title">Contents</h3>
+      <a href="../index.html" data-d="nav.home">← Assembly Line</a>
+      <a href="#quickstart" data-d="toc.qs">1. Quick Start (30s)</a>
+      <a href="#architecture" data-d="toc.arch">2. Architecture &amp; 10 Principles</a>
+      <a href="#comparison" data-d="toc.cmp">3. Single Agent vs Factory</a>
+      <a href="#security" data-d="toc.sec">4. Security &amp; Sanitization</a>
+    </aside>
+
+    <article class="docs-article">
+      <section id="quickstart">
+        <div class="station-meta">DOC-01 · QUICK START</div>
+        <h1 data-d="qs.h">Quick Start</h1>
+        <p class="station-lead" data-d="qs.p">Try the full multi-agent pipeline locally in 30 seconds with zero API keys, or install the skill globally for Claude Code, Codex, and Antigravity.</p>
+        <pre><code># 1. Try 30-second local sandbox (no API key, no repo touched)
+npx agent-factory --demo
+
+# 2. Install globally for Claude Code / Codex / Antigravity
+npx skills add DwDestiny/agent-factory -g
+
+# 3. Initialize inside any git project &amp; inspect live dashboard
+fac start
+fac board --serve</code></pre>
+        <p data-d="qs.free">Need zero-cost parallel workers? Install OpenCode (no sign-in required, default free model <code>opencode/deepseek-v4.1-flash-free</code>) and leave engine names out of briefs so the dispatcher routes automatically.</p>
+      </section>
+
+      <section id="architecture">
+        <div class="station-meta is-green">DOC-02 · ARCHITECTURE</div>
+        <h2 data-d="arch.h">Architecture &amp; Ten Principles</h2>
+        <p data-d="arch.p">Agent Factory enforces a strict separation between direction and execution: one high-reasoning lead defines goals, writes verifiable briefs, and approves merges; parallel workers execute inside isolated git worktrees; independent models review and verify every change.</p>
+        <ol class="bullet-list" style="margin-top: 12px;">
+          <li data-d="arch.1"><strong>Zero-overlap DAG splitting</strong> — <code>fac add</code> enforces ≤600 LOC / ≤10 scopes by default and warns on colliding paths.</li>
+          <li data-d="arch.2"><strong>Dual-Track UI</strong> — strongest lead + design subagents freeze <code>tokens.json</code> and 6 UI states; <code>fac ui gate</code> blocks hard-coded colors.</li>
+          <li data-d="arch.3"><strong>Cross-model QA &amp; Receipts</strong> — author never approves its own merge; <code>fac accept</code> verifies round tokens and evidence receipts.</li>
+          <li data-d="arch.4"><strong>Incremental CI + Batch Land</strong> — per-branch impact mapping cuts CI time 40–78%; <code>fac land --batch</code> runs full dual-platform CI once per wave.</li>
+          <li data-d="arch.5"><strong>Single-Instance Patrol</strong> — 1 machine runs 1 dispatcher + 1 in-process patrol across all projects with zero redundant background daemons.</li>
+        </ol>
+      </section>
+
+      <section id="comparison">
+        <div class="station-meta">DOC-03 · BENCHMARKS</div>
+        <h2 data-d="cmp.h">Single Agent vs Software Factory</h2>
+        <table class="compare-table" style="margin-top: 14px;">
+          <thead>
+            <tr>
+              <th data-d="cmp.c1">Metric</th>
+              <th data-d="cmp.c2">Single-Agent Loop</th>
+              <th data-d="cmp.c3">Agent Factory</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td data-d="cmp.m1">Concurrent features</td><td data-d="cmp.s1">1 sequential thread</td><td class="compare-good" data-d="cmp.f1">3–6 isolated worktrees in parallel</td></tr>
+            <tr><td data-d="cmp.m2">Lead weekly quota</td><td data-d="cmp.s2">100% exhausted mid-sprint</td><td class="compare-good" data-d="cmp.f2">~7% (delegates heavy coding)</td></tr>
+            <tr><td data-d="cmp.m3">Verification independence</td><td data-d="cmp.s3">Self-reported "done"</td><td class="compare-good" data-d="cmp.f3">Cross-model review + receipt + fulltest</td></tr>
+            <tr><td data-d="cmp.m4">Branch CI wait</td><td data-d="cmp.s4">Full suite every push</td><td class="compare-good" data-d="cmp.f4">Incremental shard map + 1× batch full CI</td></tr>
+            <tr><td data-d="cmp.m5">Stuck / rate-limit recovery</td><td data-d="cmp.s5">Silent stall</td><td class="compare-good" data-d="cmp.f5">Dynamic health score + auto engine swap</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="security">
+        <div class="station-meta is-red">DOC-04 · SECURITY &amp; SANITIZATION</div>
+        <h2 data-d="sec.h">Security &amp; Fail-Closed Sanitization</h2>
+        <p data-d="sec.p">Because coding agents execute shell commands autonomously, Agent Factory layers four mechanical guardrails rather than relying on prose reminders:</p>
+        <ul class="bullet-list">
+          <li data-d="sec.1"><strong>Git &amp; Boundary Guardrails</strong> — worker sandboxes intercept destructive git flags (<code>reset --hard</code>, <code>checkout -f</code>, <code>push</code>) and enforce realpath symlink checks before any delete/copy.</li>
+          <li data-d="sec.2"><strong>Credential Isolation</strong> — local machine config lives strictly in <code>~/.config/factory/</code>; selfcheck scans the public repo against local host/config registries.</li>
+          <li data-d="sec.3"><strong>Fail-Closed Sanitizer</strong> — <code>scripts/sanitize.py</code> scans outgoing diffs, demo artifacts, and automated bug drafts for API keys, private keys, and host paths, blocking transmission on any match.</li>
+          <li data-d="sec.4"><strong>Explicit Consent for Bug Reporting</strong> — <code>fac issue-report</code> defaults to <code>ask</code> mode (local draft only) and deduplicates by 12-char fingerprint with a 3/day cap.</li>
+        </ul>
+      </section>
+    </article>
+  </main>
+
+  <footer class="footer">
+    <div>MIT License · Agent Factory</div>
+    <div class="footer-links">
+      <a href="../index.html">Homepage</a>
+      <a href="../demo-board.html" target="_blank" rel="noopener">Live Board</a>
+      <a href="https://github.com/DwDestiny/agent-factory" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </footer>
+
+  <script type="module">
+    const D = {
+      en: {
+        'nav.home': '← Assembly Line', 'nav.board': 'Live Board',
+        'toc.title': 'Contents', 'toc.qs': '1. Quick Start (30s)', 'toc.arch': '2. Architecture & 10 Principles',
+        'toc.cmp': '3. Single Agent vs Factory', 'toc.sec': '4. Security & Sanitization',
+        'qs.h': 'Quick Start',
+        'qs.p': 'Try the full multi-agent pipeline locally in 30 seconds with zero API keys, or install the skill globally for Claude Code, Codex, and Antigravity.',
+        'qs.free': 'Need zero-cost parallel workers? Install OpenCode (no sign-in required, default free model `opencode/deepseek-v4.1-flash-free`) and leave engine names out of briefs so the dispatcher routes automatically.',
+        'arch.h': 'Architecture & Ten Principles',
+        'arch.p': 'Agent Factory enforces a strict separation between direction and execution: one high-reasoning lead defines goals, writes verifiable briefs, and approves merges; parallel workers execute inside isolated git worktrees; independent models review and verify every change.',
+        'arch.1': '**Zero-overlap DAG splitting** — `fac add` enforces ≤600 LOC / ≤10 scopes by default and warns on colliding paths.',
+        'arch.2': '**Dual-Track UI** — strongest lead + design subagents freeze `tokens.json` and 6 UI states; `fac ui gate` blocks hard-coded colors.',
+        'arch.3': '**Cross-model QA & Receipts** — author never approves its own merge; `fac accept` verifies round tokens and evidence receipts.',
+        'arch.4': '**Incremental CI + Batch Land** — per-branch impact mapping cuts CI time 40–78%; `fac land --batch` runs full dual-platform CI once per wave.',
+        'arch.5': '**Single-Instance Patrol** — 1 machine runs 1 dispatcher + 1 in-process patrol across all projects with zero redundant background daemons.',
+        'cmp.h': 'Single Agent vs Software Factory',
+        'cmp.c1': 'Metric', 'cmp.c2': 'Single-Agent Loop', 'cmp.c3': 'Agent Factory',
+        'cmp.m1': 'Concurrent features', 'cmp.s1': '1 sequential thread', 'cmp.f1': '3–6 isolated worktrees in parallel',
+        'cmp.m2': 'Lead weekly quota', 'cmp.s2': '100% exhausted mid-sprint', 'cmp.f2': '~7% (delegates heavy coding)',
+        'cmp.m3': 'Verification independence', 'cmp.s3': 'Self-reported "done"', 'cmp.f3': 'Cross-model review + receipt + fulltest',
+        'cmp.m4': 'Branch CI wait', 'cmp.s4': 'Full suite every push', 'cmp.f4': 'Incremental shard map + 1× batch full CI',
+        'cmp.m5': 'Stuck / rate-limit recovery', 'cmp.s5': 'Silent stall', 'cmp.f5': 'Dynamic health score + auto engine swap',
+        'sec.h': 'Security & Fail-Closed Sanitization',
+        'sec.p': 'Because coding agents execute shell commands autonomously, Agent Factory layers four mechanical guardrails rather than relying on prose reminders:',
+        'sec.1': '**Git & Boundary Guardrails** — worker sandboxes intercept destructive git flags (`reset --hard`, `checkout -f`, `push`) and enforce realpath symlink checks before any delete/copy.',
+        'sec.2': '**Credential Isolation** — local machine config lives strictly in `~/.config/factory/`; selfcheck scans the public repo against local host/config registries.',
+        'sec.3': '**Fail-Closed Sanitizer** — `scripts/sanitize.py` scans outgoing diffs, demo artifacts, and automated bug drafts for API keys, private keys, and host paths, blocking transmission on any match.',
+        'sec.4': '**Explicit Consent for Bug Reporting** — `fac issue-report` defaults to `ask` mode (local draft only) and deduplicates by 12-char fingerprint with a 3/day cap.',
+      },
+      zh: {
+        'nav.home': '← 返回机械流水线首页', 'nav.board': '在线看板',
+        'toc.title': '文档目录', 'toc.qs': '1. 30 秒快速上手', 'toc.arch': '2. 架构原理与核心原则',
+        'toc.cmp': '3. 单兵 AI vs 软件工厂', 'toc.sec': '4. 安全与失败关闭脱敏白皮书',
+        'qs.h': '30 秒快速上手',
+        'qs.p': '零 API 密钥在本地沙箱 30 秒跑通完整多智能体流水线，或一行命令为 Claude Code、Codex 与 Antigravity 全局安装。',
+        'qs.free': '想零成本接入免费工人？安装 OpenCode（免登录，默认免费模型 `opencode/deepseek-v4.1-flash-free`），任务书引擎留空即可由调度室自动派单。',
+        'arch.h': '架构原理与核心原则',
+        'arch.p': 'Agent Factory 严格分离“拍板把关”与“并行施工”：最强模型主管负责定目标、拆零重叠任务书、把控验收与合并；工人池在隔离 git worktree 并行编码；独立异族模型交叉审验并留证。',
+        'arch.1': '**零重叠 DAG 拆活硬闸** — `fac add` 默认限制单件 ≤600 行 / ≤10 项地盘，地盘撞车入队即预警。',
+        'arch.2': '**双轨 UI 设计冻结** — 最强模型主管带设计子代理先冻结 `tokens.json` 与 6 态规范，`fac ui gate` 拦截野色值。',
+        'arch.3': '**跨模型独立审验与回执** — 写代码的模型绝不自己批合并，`fac accept` 机核轮次令牌与验收回执。',
+        'arch.4': '**增量 CI + 批量合批** — 单件按影响面只跑关联分片提速 40%–78%，`fac land --batch` 一趟全量双平台 CI 合批。',
+        'arch.5': '**全机单实例自动巡检** — 1 台机器仅 1 套调度室与同进程巡检，零冗余守护进程、跨项目严格隔离。',
+        'cmp.h': '单兵 AI 对话 vs Agent Factory 软件工厂',
+        'cmp.c1': '核心维度', 'cmp.c2': '单兵 AI 循环', 'cmp.c3': 'Agent Factory 软件工厂',
+        'cmp.m1': '并行吞吐', 'cmp.s1': '单线程一次做 1 件', 'cmp.f1': '3–6 路隔离 worktree 同步推进',
+        'cmp.m2': '主管周额度', 'cmp.s2': '做到一半耗尽限流', 'cmp.f2': '约 7%（重活全交并行工人池）',
+        'cmp.m3': '验收独立性', 'cmp.s3': '作者自写自夸“做好了”', 'cmp.f3': '跨模型审验 + 机核回执 + 四维完整测试',
+        'cmp.m4': '分支 CI 耗时', 'cmp.s4': '每次推送跑全量', 'cmp.f4': '单件增量分片 + 合批 1 次双平台全量',
+        'cmp.m5': '限流与卡死恢复', 'cmp.s5': '静默挂死无人知晓', 'cmp.f5': '动态健康评分 + 自动换家 + 单实例自愈巡检',
+        'sec.h': '安全与失败关闭脱敏白皮书',
+        'sec.p': '编程智能体自主执行终端命令，必须靠机械护栏而非散文提醒兜底。Agent Factory 内置四层硬护栏：',
+        'sec.1': '**Git 与边界硬护栏** — 工人沙箱拦截 `reset --hard`、`checkout -f`、`push` 等破坏命令，删拷一律先核 realpath 软链接。',
+        'sec.2': '**凭据与公开仓隔离** — 本机机器配置仅放 `~/.config/factory/`，自检自动比对本机登记表防泄露。',
+        'sec.3': '**失败关闭脱敏扫描** — `scripts/sanitize.py` 复扫外发 diff、试玩产物与 Bug 草稿，命中密钥或私有路径直接熔断。',
+        'sec.4': '**显式授权提 Issue** — `fac issue-report` 默认 `ask` 仅落本机草稿，12 位指纹全机去重且 24 小时上限 3 条。',
+      },
+    };
+    let lang = (new URLSearchParams(location.search).get('lang') || localStorage.getItem('af-site-lang') || 'en') === 'zh' ? 'zh' : 'en';
+    let theme = localStorage.getItem('af-site-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const langBtn = document.getElementById('btn-lang');
+    const themeBtn = document.getElementById('btn-theme');
+    const renderRich = (el, text) => {
+      el.textContent = '';
+      const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+      let last = 0, m;
+      while ((m = re.exec(text)) !== null) {
+        if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+        const tag = m[1] !== undefined ? 'strong' : 'code';
+        const node = document.createElement(tag);
+        node.textContent = m[1] !== undefined ? m[1] : m[2];
+        el.appendChild(node);
+        last = re.lastIndex;
+      }
+      if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+    };
+    const renderLang = () => {
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      langBtn.textContent = lang === 'zh' ? 'EN' : '中文';
+      document.querySelectorAll('[data-d]').forEach((el) => {
+        const v = D[lang][el.getAttribute('data-d')];
+        if (v !== undefined) renderRich(el, v);
+      });
+      try { localStorage.setItem('af-site-lang', lang); } catch (_) {}
+    };
+    const renderTheme = () => {
+      document.documentElement.setAttribute('data-theme', theme);
+      themeBtn.textContent = theme === 'dark' ? '☀ Light' : '☾ Dark';
+      try { localStorage.setItem('af-site-theme', theme); } catch (_) {}
+    };
+    renderLang();
+    renderTheme();
+    langBtn.addEventListener('click', () => { lang = lang === 'en' ? 'zh' : 'en'; renderLang(); });
+    themeBtn.addEventListener('click', () => { theme = theme === 'dark' ? 'light' : 'dark'; renderTheme(); });
+  </script>
+</body>
+</html>
