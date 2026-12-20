@@ -49,6 +49,9 @@ else
 fi
 TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
 if [ -z "${PROJECT:-}" ]; then [ -n "${ROOT:-}" ] && PROJECT="$(basename "$ROOT")"; fi
+# 共享依赖缓存按项目分目录的 repo-key：只留字母数字 ._-，去掉开头的点/横线，不留下跨目录穿越
+REPO_KEY="$(printf '%s' "$PROJECT" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | sed 's/^[.-]*//')"
+[ -n "$REPO_KEY" ] || REPO_KEY="project"
 BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
 # 活名会拼进远程的路径（~/fac/out/<活名>、~/fac/work/<活名>），删目录、扫残留都按它拼：带 / 或 .. 的会跑到别处去
 case "$JOB" in ''|.*|*/*|*..*|-*) echo "活名不对：${JOB}。不能带 / 和 ..，也不能用 . 或 - 开头" >&2; exit 2;;
@@ -220,6 +223,541 @@ envlines() {
   for v in FAC_DEVIN_MODEL FAC_ZCODE_MODEL FAC_ZCODE_MODE FAC_PI_PROVIDER FAC_PI_MODEL FAC_AGY_MODEL FAC_CODEX_MODEL FAC_SESSION_FILE FAC_SESSION_FORK FAC_SESSION_SAVE FAC_SESSION_MODE FAC_SESSION_REUSE FAC_CACHE_MODE; do
     [ -n "${!v:-}" ] && qp '%s=%q\n' "$v" "${!v}"
   done
+  # #106：仓库带了 scripts/ui/ 时，start 远端按有效工具目录把 FAC_UI_SHOTS_DIR 写进 run.env（和 FAC_TOOLS_DIR 一起导出）
+  [ -d "$HERE/../ui" ] && [ ! -L "$HERE/../ui" ] && printf 'UI_SHOTS_ON=1\n'
+}
+# ── #106 远程工具包与项目依赖缓存 ──
+# scripts/ui/（不含 __pycache__/*.pyc 等临时产物）的内容指纹；没有目录或空目录返回 1，调用方静默跳过
+ui_shots_hash() {
+  local d="$HERE/../ui"
+  [ -d "$d" ] && [ ! -L "$d" ] || return 1
+  python3 - "$d" <<'PYUIH' 2>/dev/null
+import hashlib, os, sys
+root = sys.argv[1]
+skipd = {"__pycache__", ".git", ".pytest_cache", "node_modules", "_tmp"}
+skipf = {".DS_Store"}
+skipsuf = (".pyc", ".pyo", ".swp", ".swo", ".tmp", "~")
+h = hashlib.sha256(); n = 0
+for dp, dns, fns in os.walk(root):
+    dns[:] = sorted(x for x in dns if x not in skipd)
+    for fn in sorted(fns):
+        if fn in skipf or fn.endswith(skipsuf): continue
+        p = os.path.join(dp, fn)
+        if os.path.islink(p): continue
+        try:
+            st = os.stat(p); data = open(p, "rb").read()
+        except OSError:
+            continue
+        rel = os.path.relpath(p, root).replace(os.sep, "/")
+        h.update(rel.encode("utf-8")); h.update(b"\0")
+        h.update(oct(st.st_mode & 0o111).encode("ascii")); h.update(b"\0")
+        h.update(data); h.update(b"\0"); n += 1
+if not n: sys.exit(1)
+print(h.hexdigest())
+PYUIH
+}
+# 把工厂仓库 scripts/ui/ 按内容指纹同步到远端 "$TOOLS_DIR/ui-shots"（TOOLS_DIR 由远端 kit 里的 fac-path.sh 算，未配置落 $HOME/fac/tools）：
+# 指纹没变就跳过；源目录不在静默跳过，普通失败只打警告不挡派工；工具目录、ui-shots 或指纹文件任一级是软链接/解析出界就拒绝并返回非零
+ui_shots_sync() {
+  local d h remote rc uitmp tools home target gmsg script
+  d="$HERE/../ui"; [ -d "$d" ] && [ ! -L "$d" ] || return 0
+  h="$(ui_shots_hash)" || return 0
+  [ -n "$h" ] || return 0
+  script="$(tools_remote_begin)
+tools_resolve
+tools_guard \"\" || { printf 'FACGUARDERR=%s\n' \"\$TOOLS_GUARD_WHY\"; exit 3; }
+tools_guard \"ui-shots\" dir || { printf 'FACGUARDERR=%s\n' \"\$TOOLS_GUARD_WHY\"; exit 3; }
+uireal=\"\$TOOLS_TARGET_REAL\"
+tools_guard \".ui-shots.sha\" file || { printf 'FACGUARDERR=%s\n' \"\$TOOLS_GUARD_WHY\"; exit 3; }
+s=''
+if [ -f \"\$TOOLS_DIR/.ui-shots.sha\" ]; then s=\"\$(cat \"\$TOOLS_DIR/.ui-shots.sha\" 2>/dev/null || :)\"; fi
+printf 'FACUISHA=%s\nFACTOOLS=%s\nFACHOME=%s\nFACUIREAL=%s\n' \"\$s\" \"\$TOOLS_DIR\" \"\$HOME\" \"\$uireal\"
+if [ -d \"\$TOOLS_DIR/ui-shots\" ] && [ ! -L \"\$TOOLS_DIR/ui-shots\" ] && [ -f \"\$TOOLS_DIR/ui-shots/shots.mjs\" ] && [ ! -L \"\$TOOLS_DIR/ui-shots/shots.mjs\" ]; then echo FACUIOK=1; fi"
+  remote="$(rsh "$script" 2>/dev/null)"; rc=$?
+  if [ "$rc" != 0 ]; then
+    gmsg="$(printf '%s\n' "$remote" | sed -n 's/^FACGUARDERR=//p' | tail -1)"
+    if [ "$rc" = 3 ] || [ -n "$gmsg" ]; then
+      echo "拒绝同步 ui-shots：远端工具目录路径越界或是软链接（${gmsg:-校验没通过}），不写入、不删除远程文件" >&2
+      return 1
+    fi
+    echo "警告：读不到远程 ui-shots 版本指纹（$(twhy "$rc" "$T_SSH")），不挡这次派工" >&2
+    return 0
+  fi
+  tools="$(printf '%s\n' "$remote" | sed -n 's/^FACTOOLS=//p' | tail -1)"
+  home="$(printf '%s\n' "$remote" | sed -n 's/^FACHOME=//p' | tail -1)"
+  [ "$(printf '%s\n' "$remote" | sed -n 's/^FACUISHA=//p' | tail -1)" = "$h" ] && printf '%s\n' "$remote" | grep -qxF 'FACUIOK=1' && return 0
+  uitmp="$(mktemp -d 2>/dev/null)" || { echo "警告：ui-shots 同步暂存目录建不了，跳过同步" >&2; return 0; }
+  # rsync 前先在本地按同一套过滤规则凑一份干净暂存（去掉 __pycache__、*.pyc 等临时产物；远端假 rsync 不一定认 --exclude）
+  if ! python3 - "$d" "$uitmp" <<'PYUISTAGE' 2>/dev/null
+import os, shutil, sys
+src, dst = sys.argv[1], sys.argv[2]
+skipd = {"__pycache__", ".git", ".pytest_cache", "node_modules", "_tmp"}
+skipf = {".DS_Store"}
+skipsuf = (".pyc", ".pyo", ".swp", ".swo", ".tmp", "~")
+for dp, dns, fns in os.walk(src):
+    dns[:] = sorted(x for x in dns if x not in skipd and not os.path.islink(os.path.join(dp, x)))
+    rel = os.path.relpath(dp, src)
+    out = dst if rel == "." else os.path.join(dst, rel)
+    os.makedirs(out, exist_ok=True)
+    for fn in sorted(fns):
+        if fn in skipf or fn.endswith(skipsuf): continue
+        p = os.path.join(dp, fn)
+        if os.path.islink(p): continue
+        try: shutil.copy2(p, os.path.join(out, fn))
+        except OSError: pass
+PYUISTAGE
+  then rm -rf "$uitmp"; echo "警告：ui-shots 工具包暂存失败，跳过同步" >&2; return 0; fi
+  # 建目标目录和 rsync --delete 前再逐级核一次：任一级是软链接/出界就拒绝，绝不继续
+  script="$(tools_remote_begin)
+tools_resolve
+tools_guard \"ui-shots\" dir || { printf 'FACGUARDERR=%s\n' \"\$TOOLS_GUARD_WHY\"; exit 3; }
+mkdir -p \"\$TOOLS_DIR\" \"\$TOOLS_DIR/ui-shots\" || exit 4
+tools_guard \"ui-shots\" dir || { printf 'FACGUARDERR=%s\n' \"\$TOOLS_GUARD_WHY\"; exit 3; }"
+  remote="$(rsh "$script" 2>/dev/null)"; rc=$?
+  if [ "$rc" != 0 ]; then
+    rm -rf "$uitmp"
+    gmsg="$(printf '%s\n' "$remote" | sed -n 's/^FACGUARDERR=//p' | tail -1)"
+    if [ "$rc" = 3 ] || [ -n "$gmsg" ]; then
+      echo "拒绝同步 ui-shots：远端工具目录路径越界或是软链接（${gmsg:-校验没通过}），未执行 rsync --delete" >&2
+      return 1
+    fi
+    echo "警告：远程 ui-shots 目录建不了（$(twhy "$rc" "$T_SSH")），跳过同步" >&2
+    return 0
+  fi
+  case "$tools" in
+    "$home"/*) target="${tools#"$home"/}/ui-shots";;
+    *) target="$tools/ui-shots";;
+  esac
+  xfer rsync -a --delete "$uitmp/" "$H:$target/" >/dev/null 2>&1; rc=$?
+  rm -rf "$uitmp"
+  [ "$rc" = 0 ] || { echo "警告：ui-shots 工具包同步失败（$(twhy "$rc" "$T_XFER")）：$H:~/${target}" >&2; return 0; }
+  script="$(tools_remote_begin)
+tools_resolve
+tools_guard \".ui-shots.sha\" file || { printf 'FACGUARDERR=%s\n' \"\$TOOLS_GUARD_WHY\"; exit 3; }
+t=\"\$TOOLS_DIR/.ui-shots.sha.tmp.\$\$\"
+if [ -L \"\$t\" ] || [ -e \"\$t\" ]; then printf 'FACGUARDERR=%s\n' \"暂存文件 \$t 已存在或是软链接\"; exit 3; fi
+printf '%s\n' $(q "$h") > \"\$t\" && mv -f \"\$t\" \"\$TOOLS_DIR/.ui-shots.sha\""
+  remote="$(rsh "$script" 2>/dev/null)"; rc=$?
+  if [ "$rc" != 0 ]; then
+    gmsg="$(printf '%s\n' "$remote" | sed -n 's/^FACGUARDERR=//p' | tail -1)"
+    if [ "$rc" = 3 ] || [ -n "$gmsg" ]; then
+      echo "拒绝写入 ui-shots 版本指纹：远端工具目录路径越界或是软链接（${gmsg:-校验没通过}）" >&2
+      return 1
+    fi
+    echo "警告：ui-shots 版本指纹写不进远程（$(twhy "$rc" "$T_SSH")）" >&2
+  fi
+  return 0
+}
+# dep_local_guard：工作树内相对路径逐级非软链接、真路径严格在工作树内；不通过告警并返回 1（绝不进入 deps_plan/rsync）
+dep_local_guard() {
+  python3 - "$WT" "$1" <<'PYDEPG'
+import os, sys
+wt, rel = sys.argv[1], sys.argv[2].strip().replace("\\", "/")
+def warn(msg):
+    print("远程依赖：忽略清单路径 %s：%s" % (rel, msg), file=sys.stderr)
+parts = [x for x in rel.split("/") if x not in ("", ".")]
+if not rel or rel.startswith("/") or not parts or any(x == ".." for x in parts):
+    warn("不在工作树内"); sys.exit(1)
+cur = wt
+for i, part in enumerate(parts):
+    cur = os.path.join(cur, part)
+    if os.path.islink(cur):
+        warn("%s 是软链接" % "/".join(parts[:i+1])); sys.exit(1)
+root = os.path.realpath(wt)
+real = os.path.realpath(os.path.join(wt, *parts))
+try:
+    inside = os.path.commonpath([root, real]) == root and real != root
+except ValueError:
+    inside = False
+if not inside:
+    warn("真路径越出工作树（%s）" % real); sys.exit(1)
+sys.exit(0)
+PYDEPG
+}
+# remote_deps_plan：读项目 .factory/config 的 FAC_REMOTE_DEPS（环境变量优先；缺省 auto），输出每行 kind<TAB>sha256<TAB>相对工作树的清单文件
+remote_deps_plan() {
+  python3 - "$WT" "$ROOT" "${FAC_REMOTE_DEPS:-}" <<'PYRDP'
+import hashlib, os, re, sys
+wt, root, envval = sys.argv[1], sys.argv[2], sys.argv[3]
+val = envval.strip()
+if not val:
+    for base in (wt, root):
+        if base and os.path.isfile(os.path.join(base, ".factory", "config")):
+            try:
+                with open(os.path.join(base, ".factory", "config"), encoding="utf-8", errors="replace") as f:
+                    for raw in f:
+                        line = raw.rstrip("\r\n")
+                        if not line or line.lstrip().startswith("#") or "=" not in line: continue
+                        k, v = line.split("=", 1)
+                        if k.strip() == "FAC_REMOTE_DEPS":
+                            val = v.strip()
+            except OSError:
+                pass
+            if val: break
+if not val: val = "auto"
+low = val.lower()
+if low in ("off", "0", "no", "false"): sys.exit(0)
+def warn(rel, msg):
+    print("远程依赖：忽略清单路径 %s：%s" % (rel, msg), file=sys.stderr)
+def safe_rel(rel):
+    rel = rel.strip().replace("\\", "/")
+    parts = [x for x in rel.split("/") if x not in ("", ".")]
+    if not rel or rel.startswith("/") or not parts or any(x == ".." for x in parts):
+        warn(rel, "不在工作树内"); return None
+    cur = wt
+    for i, part in enumerate(parts):
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            warn(rel, "%s 是软链接" % "/".join(parts[:i+1])); return None
+    rootreal = os.path.realpath(wt)
+    real = os.path.realpath(os.path.join(wt, *parts))
+    try:
+        inside = os.path.commonpath([rootreal, real]) == rootreal and real != rootreal
+    except ValueError:
+        inside = False
+    if not inside:
+        warn(rel, "真路径越出工作树（%s）" % real); return None
+    return "/".join(parts)
+def add(kind, rel):
+    rel_norm = safe_rel(rel)
+    if rel_norm is None: return
+    p = os.path.join(wt, *rel_norm.split("/"))
+    if not os.path.isfile(p): return
+    try: data = open(p, "rb").read()
+    except OSError: return
+    print("%s\t%s\t%s" % (kind, hashlib.sha256(data).hexdigest(), rel_norm))
+def auto_node():
+    if os.path.isfile(os.path.join(wt, "package-lock.json")): add("node", "package-lock.json")
+def auto_py():
+    for rel in ("requirements-dev.txt", "requirements.txt"):
+        if os.path.isfile(os.path.join(wt, rel)): add("py", rel); break
+if low == "auto":
+    auto_node(); auto_py()
+else:
+    for t in [x for x in re.split(r"[,;\s]+", val) if x]:
+        tl = t.lower()
+        if tl in ("off", "0", "no", "false"): sys.exit(0)
+        if tl == "auto": auto_node(); auto_py(); continue
+        if tl in ("node", "npm", "nodejs"): auto_node(); continue
+        if tl in ("py", "python", "python3", "pip", "venv"): auto_py(); continue
+        rel = t
+        if tl.startswith("node:"): add("node", t.split(":", 1)[1]); continue
+        if tl.startswith("py:"): add("py", t.split(":", 1)[1]); continue
+        bl = os.path.basename(rel).lower()
+        if bl == "package-lock.json" or bl.endswith("-lock.json") or "package" in bl: add("node", rel)
+        elif bl.startswith("requirements") or bl.endswith(".txt"): add("py", rel)
+PYRDP
+}
+# 远程侧脚本正文：按 plan（base64，避免引号/换行）查共享缓存、命中建软链接并写 exclude，未命中在锁内构建并写 .ready；全程只降级不失败
+deps_script_body() {   # <plan base64> [noguard]：嵌进 start 时外层已定义过 TOOLGUARD，传 noguard 不重复印（远程命令行有长度上限）
+  local b64="$1" noguard="${2:-}" inst="${FAC_REMOTE_DEPS_INSTALL:-on}"
+  printf 'PLAN_B64=%s\nRW=%s\nROUT=%s\nDEPS_INSTALL=%s\nREPO_KEY=%s\n' "$b64" "$(q "$RW")" "$(q "$ROUT")" "$(q "$inst")" "$(q "$REPO_KEY")"
+  printf 'TOOLS_KIT=%s\nexport FAC_REMOTE_DEPS_LOCK_WAIT=%s\n' "$(q "$KIT")" "$(q "${FAC_REMOTE_DEPS_LOCK_WAIT:-}")"
+  [ -n "$noguard" ] || printf '%s\n' "$TOOLGUARD"
+  cat <<'EOD'
+(
+set +e
+plan="$(printf '%s' "$PLAN_B64" | base64 -d 2>/dev/null || printf '%s' "$PLAN_B64" | base64 -D 2>/dev/null)"
+[ -n "$plan" ] || exit 0
+home="${HOME:-}"
+if [ -z "$home" ] || [ "$home" = / ]; then echo "远程依赖：家目录说不清，跳过" >&2; exit 0; fi
+tools_resolve
+tools_guard "deps/$REPO_KEY" dir || { echo "远程依赖：拒绝准备共享缓存：$TOOLS_GUARD_WHY" >&2; exit 3; }
+depsroot="$TOOLS_DIR/deps/$REPO_KEY"
+rw="$home/$RW"
+outdir="$home/$ROUT"
+allow="${DEPS_INSTALL:-on}"
+case "$allow" in off|0|no|false|OFF|NO|FALSE|False) allow=0;; *) allow=1;; esac
+mkdir -p "$depsroot" 2>/dev/null || { echo "远程依赖：共享缓存目录建不了，跳过：$depsroot" >&2; exit 0; }
+tools_guard "deps/$REPO_KEY" dir || { echo "远程依赖：拒绝准备共享缓存：$TOOLS_GUARD_WHY" >&2; exit 3; }
+sha256_file() {
+  local f="$1" h="" c="sha256sum"
+  if command -v "$c" >/dev/null 2>&1; then
+    h="$("$c" "$f" 2>/dev/null)"; h="${h%% *}"
+  elif command -v shasum >/dev/null 2>&1; then
+    h="$(shasum -a 256 "$f" 2>/dev/null)"; h="${h%% *}"
+  elif command -v python3 >/dev/null 2>&1; then
+    h="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$f" 2>/dev/null)"
+  fi
+  printf '%s' "$h"
+}
+verify_hash() {   # verify_hash <实际使用的清单文件> <计划哈希> <标签>：核对不了或不符一律拒绝
+  local f="$1" want="$2" label="$3" h
+  h="$(sha256_file "$f")"
+  if [ -z "$h" ] || [ "$h" != "$want" ]; then
+    echo "远程依赖：${label} 的 sha256 与计划 ${want:0:16} 不符（实际 ${h:-算不出}），拒绝构建缓存、不写 .ready" >&2
+    return 1
+  fi
+  return 0
+}
+add_exclude() {
+  local e="$rw/.git/info/exclude" entry="$1"
+  [ -d "$rw/.git" ] || return 0
+  mkdir -p "$rw/.git/info" 2>/dev/null || :
+  [ -f "$e" ] || : > "$e" 2>/dev/null || return 0
+  if [ -f "$e" ] && ! grep -qxF "$entry" "$e" 2>/dev/null; then printf '%s\n' "$entry" >> "$e" 2>/dev/null || :; fi
+}
+link_dep() {
+  local cache="$1" inner="$2" name="$3" entry="$4" link target cur
+  [ -d "$rw" ] || return 0
+  target="$cache/$inner"; link="$rw/$name"
+  if [ -L "$link" ]; then
+    cur="$(readlink "$link" 2>/dev/null || : )"
+    [ "$cur" = "$target" ] || rm -f "$link" 2>/dev/null || :
+  fi
+  if [ -L "$link" ]; then :
+  elif [ -e "$link" ]; then echo "远程依赖：$name 不是软链接，保留原样不覆盖（缓存 ${cache}）" >&2
+  else ln -s "$target" "$link" 2>/dev/null && echo "远程依赖：$name 已链接共享缓存 $cache" >&2 || echo "远程依赖：$name 软链接建不了（目标 ${target}）" >&2; fi
+  add_exclude "$entry"
+  case "$entry" in */) ;; *) add_exclude "$entry/" ;; esac
+}
+find_ready_cache() {
+  local kind="$1" inner="$2" full="$3" d base h
+  for d in "$depsroot/$kind"-*; do
+    [ -d "$d" ] || continue
+    [ ! -L "$d" ] || continue
+    base="${d##*/}"; h="${base#${kind}-}"
+    case "$h" in ''|*[!0-9a-f]*) continue;; esac
+    [ "${#h}" -ge 6 ] || continue
+    case "$full" in "$h"*) ;; *) continue;; esac
+    if [ -f "$d/.ready" ] && [ ! -L "$d/.ready" ] && [ -d "$d/$inner" ] && [ ! -L "$d/$inner" ]; then printf '%s' "$d"; return 0; fi
+  done
+  return 1
+}
+find_incomplete_cache() {
+  local kind="$1" inner="$2" full="$3" d base h
+  for d in "$depsroot/$kind"-*; do
+    [ -d "$d" ] || continue
+    [ ! -L "$d" ] || continue
+    base="${d##*/}"; h="${base#${kind}-}"
+    case "$h" in ''|*[!0-9a-f]*) continue;; esac
+    [ "${#h}" -ge 6 ] || continue
+    case "$full" in "$h"*) ;; *) continue;; esac
+    if [ ! -f "$d/.ready" ] || [ -L "$d/.ready" ] || [ ! -d "$d/$inner" ] || [ -L "$d/$inner" ]; then printf '%s' "$d"; return 0; fi
+  done
+  return 1
+}
+lock_take() {
+  local lock="$1" wait="${FAC_REMOTE_DEPS_LOCK_WAIT:-120}"
+  case "$wait" in ''|*[!0-9]*|0) wait=120;; esac
+  if command -v flock >/dev/null 2>&1; then
+    if ! { exec 8>"$lock"; } 2>/dev/null; then return 1; fi
+    flock -w "$wait" 8 2>/dev/null || { { exec 8>&-; } 2>/dev/null || :; return 1; }
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! { exec 8>"$lock"; } 2>/dev/null; then return 1; fi
+    python3 -c '
+import fcntl, signal, sys
+def give_up(*_): sys.exit(1)
+w = int(sys.argv[2])
+if w > 0: signal.alarm(w)
+else: sys.exit(1)
+signal.signal(signal.SIGALRM, give_up)
+fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX)
+' 8 "$wait" >/dev/null 2>&1 || { { exec 8>&-; } 2>/dev/null || :; return 1; }
+    return 0
+  fi
+  return 2
+}
+publish_ready() {
+  local final="$1" hash="$2" rel="$3"
+  [ -d "$final" ] && [ ! -L "$final" ] || return 1
+  tools_guard "$rel" dir || { echo "远程依赖：拒绝写缓存完成标记：$TOOLS_GUARD_WHY" >&2; return 3; }
+  tools_guard "$rel/.ready" file || { echo "远程依赖：拒绝写缓存完成标记：$TOOLS_GUARD_WHY" >&2; return 3; }
+  if [ -L "$final/.ready.tmp.$$" ] || [ -e "$final/.ready.tmp.$$" ]; then echo "远程依赖：完成标记暂存文件已存在或是软链接：$final/.ready.tmp.$$" >&2; return 1; fi
+  printf '%s\n' "$hash" > "$final/.ready.tmp.$$" 2>/dev/null || return 1
+  mv -f "$final/.ready.tmp.$$" "$final/.ready" 2>/dev/null || { rm -f "$final/.ready.tmp.$$" 2>/dev/null || :; return 1; }
+  chmod -R a-w "$final" 2>/dev/null || return 1
+  return 0
+}
+clean_cache_dir() {
+  local final="$1" rel="$2"
+  tools_guard "$rel" dir || { echo "远程依赖：拒绝清理缓存：$TOOLS_GUARD_WHY" >&2; return 3; }
+  chmod -R u+w "$final" 2>/dev/null || :
+  rm -rf "$final" 2>/dev/null || :
+  return 0
+}
+while IFS=$'\t' read -r kind full rel; do
+  [ -n "${kind:-}" ] || continue
+  case "$kind" in node|py) ;; *) continue;; esac
+  case "$full" in ''|*[!0-9a-f]*) continue;; esac
+  [ "${#full}" -ge 32 ] || continue
+  case "$rel" in ''|/*|../*|*/../*|*'/..'|*' '*|*$'\t'*|*$'\n'*|*$'\r'*) continue;; esac
+  if [ "$kind" = node ]; then inner="node_modules"; name="node_modules"; entry="node_modules"; tool="npm"
+  else inner=".venv"; name=".venv"; entry=".venv"; tool="python3"; fi
+  hit="$(find_ready_cache "$kind" "$inner" "$full")"
+  if [ -z "$hit" ]; then
+    incomplete="$(find_incomplete_cache "$kind" "$inner" "$full")"
+    if [ "$allow" != 1 ]; then
+      if [ -n "$incomplete" ]; then echo "远程依赖：缓存未就绪（缺 .ready）不复用：${incomplete}；安装已关（FAC_REMOTE_DEPS_INSTALL=${DEPS_INSTALL}），跳过" >&2
+      else echo "远程依赖：缓存未命中（$kind-${full:0:16}），安装已关（FAC_REMOTE_DEPS_INSTALL=${DEPS_INSTALL}），降级跳过" >&2; fi
+    elif ! command -v "$tool" >/dev/null 2>&1; then
+      if [ -n "$incomplete" ]; then echo "远程依赖：缓存未就绪（缺 .ready）不复用：${incomplete}；远程没有 ${tool}，降级跳过" >&2
+      else echo "远程依赖：缓存未命中（$kind-${full:0:16}），远程没有 ${tool}，降级跳过安装" >&2; fi
+    else
+      (
+        rel_final="deps/$REPO_KEY/$kind-$full"
+        lockrel="deps/$REPO_KEY/.lock-$kind-${full:0:16}"
+        tools_guard "$lockrel" file || { echo "远程依赖：拒绝写入安装锁 ${lockrel}：$TOOLS_GUARD_WHY" >&2; exit 3; }
+        lock="$depsroot/.lock-$kind-${full:0:16}"
+        lock_take "$lock"; lr=$?
+        if [ "$lr" = 2 ]; then echo "远程依赖：没有 flock 也没有 python3，无法加锁，跳过安装：$kind-${full:0:16}" >&2; exit 0; fi
+        if [ "$lr" != 0 ]; then echo "远程依赖：等安装锁失败或超时，跳过：$lock" >&2; exit 0; fi
+        hit="$(find_ready_cache "$kind" "$inner" "$full")"
+        if [ -n "$hit" ]; then exit 0; fi
+        tools_guard "$rel_final" dir || { echo "远程依赖：拒绝操作共享缓存 ${rel_final}：$TOOLS_GUARD_WHY" >&2; exit 3; }
+        final="$depsroot/$kind-$full"
+        m="$outdir/deps-manifest/$(basename "$rel")"
+        [ -f "$m" ] || m="$rw/$rel"
+        if [ ! -f "$m" ] || [ -L "$m" ]; then echo "远程依赖：找不到清单文件 ${rel}，降级跳过安装（$kind-${full:0:16}）" >&2; exit 0; fi
+        verify_hash "$m" "$full" "清单 ${rel}" || exit 1
+        if [ "$kind" = node ]; then
+          tmp="$depsroot/.tmp-node-$$"
+          tools_guard "deps/$REPO_KEY/.tmp-node-$$" dir || { echo "远程依赖：拒绝操作临时缓存目录：$TOOLS_GUARD_WHY" >&2; exit 3; }
+          rm -rf "$tmp" 2>/dev/null || :
+          if ! mkdir -p "$tmp" 2>/dev/null; then echo "远程依赖：临时目录建不了，降级跳过安装" >&2; exit 0; fi
+          tools_guard "deps/$REPO_KEY/.tmp-node-$$" dir || { echo "远程依赖：拒绝操作临时缓存目录：$TOOLS_GUARD_WHY" >&2; exit 3; }
+          cp "$m" "$tmp/package-lock.json" 2>/dev/null || { echo "远程依赖：清单 ${rel} 拷进构建目录失败，降级跳过安装（$kind-${full:0:16}）" >&2; exit 1; }   # 自定义 lockfile 名（npm-shrinkwrap.json 等）统一叫 package-lock.json，npm ci 才认
+          verify_hash "$tmp/package-lock.json" "$full" "拷进构建目录的 ${rel}" || exit 1
+          pj="$outdir/deps-manifest/package.json"; [ -f "$pj" ] || pj="$rw/package.json"
+          [ -f "$pj" ] && [ ! -L "$pj" ] && cp "$pj" "$tmp/package.json" 2>/dev/null || :
+          if ( cd "$tmp" && npm ci --no-audit --no-fund >"$tmp/.install.log" 2>&1 ) && [ -d "$tmp/node_modules" ] && [ ! -L "$tmp/node_modules" ]; then
+            if [ -e "$final" ] || [ -L "$final" ]; then clean_cache_dir "$final" "$rel_final" || exit 3; fi
+            if ! verify_hash "$tmp/package-lock.json" "$full" "发布 .ready 前的 ${rel}"; then exit 1; fi
+            if mkdir -p "$final" 2>/dev/null && mv "$tmp/node_modules" "$final/node_modules" 2>/dev/null; then
+              publish_ready "$final" "$full" "$rel_final"; prc=$?
+              if [ "$prc" = 0 ]; then echo "远程依赖：已构建共享缓存 $final" >&2
+              elif [ "$prc" = 3 ]; then exit 3
+              else echo "远程依赖：写完成标记 .ready 或设只读失败，放弃这份缓存：$final" >&2; clean_cache_dir "$final" "$rel_final" || exit 3; fi
+            else echo "远程依赖：node_modules 移进共享缓存失败，降级跳过（$kind-${full:0:16}）" >&2; fi
+          else
+            echo "远程依赖：npm ci 安装失败（$kind-${full:0:16}，清单 ${rel}），降级跳过，工作树未改" >&2
+          fi
+          chmod -R u+w "$tmp" 2>/dev/null || :; rm -rf "$tmp" 2>/dev/null || :
+        else
+          if [ -e "$final" ] || [ -L "$final" ]; then clean_cache_dir "$final" "$rel_final" || exit 3; fi
+          if mkdir -p "$final" 2>/dev/null; then
+            if python3 -m venv "$final/.venv" >"$final/.install.log" 2>&1 && [ -x "$final/.venv/bin/python" ]; then
+              if ! verify_hash "$m" "$full" "安装前的 ${rel}"; then clean_cache_dir "$final" "$rel_final" || exit 3; exit 1; fi
+              if ( cd "$(dirname "$m")" 2>/dev/null || cd "$rw" 2>/dev/null || cd "$final"; "$final/.venv/bin/python" -m pip install -q -r "$m" ) >>"$final/.install.log" 2>&1; then
+                if ! verify_hash "$m" "$full" "发布 .ready 前的 ${rel}"; then clean_cache_dir "$final" "$rel_final" || exit 3; exit 1; fi
+                publish_ready "$final" "$full" "$rel_final"; prc=$?
+                if [ "$prc" = 0 ]; then echo "远程依赖：已构建共享缓存 $final" >&2
+                elif [ "$prc" = 3 ]; then exit 3
+                else echo "远程依赖：写完成标记 .ready 或设只读失败，放弃这份缓存：$final" >&2; clean_cache_dir "$final" "$rel_final" || exit 3; fi
+              else
+                echo "远程依赖：pip 安装失败（$kind-${full:0:16}，清单 ${rel}），降级跳过，工作树未改" >&2; clean_cache_dir "$final" "$rel_final" || exit 3
+              fi
+            else
+              echo "远程依赖：python3 -m venv 失败（$kind-${full:0:16}，清单 ${rel}），降级跳过，工作树未改" >&2; clean_cache_dir "$final" "$rel_final" || exit 3
+            fi
+          else echo "远程依赖：共享缓存目录建不了，降级跳过（$kind-${full:0:16}）" >&2; fi
+        fi
+        { exec 8>&-; } 2>/dev/null || :
+      ); brc=$?
+      if [ "$brc" = 3 ]; then exit 3; fi
+      if [ "$brc" != 0 ]; then echo "远程依赖：$kind-${full:0:16} 备场失败，降级继续" >&2; fi
+      hit="$(find_ready_cache "$kind" "$inner" "$full")"
+    fi
+  fi
+  if [ -n "$hit" ]; then link_dep "$hit" "$inner" "$name" "$entry"; fi
+done <<<"$plan"
+exit 0
+)
+EOD
+}
+remote_deps_b64() {   # 有清单且未关时打 plan 的 base64；否则返回 1（不连远程、零开销）
+  local plan
+  plan="$(remote_deps_plan)" || return 1
+  [ -n "$plan" ] || return 1
+  printf '%s' "$plan" | base64 | tr -d '\n'
+}
+# deps_out_check <dir|file> [文件名]：远端同步 deps-manifest 前逐级核 $ROUT、$ROUT/deps-manifest 与目标文件
+# 每一级非软链接、真路径严格等于家目录真路径拼出的预期位置；dir 模式负责建 deps-manifest（建前后都核），file 模式核目标文件不是软链接/不是目录
+# 失败原因放 DEP_WHY，返回 1；调用方核不过绝不执行 mkdir/rsync（rsync 会跟随目标侧软链接）
+deps_out_check() {
+  local mode="$1" name="${2:-}" out rc
+  DEP_WHY=""
+  out="$(rsh "mode=$(q "$mode")
+job=$(q "$JOB")
+name=$(q "$name")
+home=\"\${HOME:-}\"
+home=\"\${home%/}\"
+{ [ -n \"\$home\" ] && [ \"\$home\" != / ]; } || { echo '家目录说不清，拒绝同步 deps-manifest'; exit 3; }
+hr=\"\$(cd \"\$home\" 2>/dev/null && pwd -P)\" || { echo '家目录进不去，拒绝同步 deps-manifest'; exit 3; }
+rel=\"fac/out/\$job/deps-manifest\"
+base=\"\"
+if [ \"\$mode\" = file ]; then
+  case \"\$name\" in ''|.*|*/*) echo \"依赖清单文件名不对：\$name\"; exit 3;; esac
+  rel=\"\$rel/\$name\"; base=\"\$name\"
+fi
+walk() {
+  local cur exp part oldifs real d
+  cur=\"\$home\"; exp=\"\$hr\"; set -f; oldifs=\"\$IFS\"; IFS=/
+  for part in \$rel; do
+    IFS=\"\$oldifs\"
+    if [ -z \"\$part\" ] || [ \"\$part\" = . ] || [ \"\$part\" = .. ]; then set +f; IFS=\"\$oldifs\"; echo \"路径段不对：\$rel\"; return 3; fi
+    cur=\"\$cur/\$part\"; exp=\"\$exp/\$part\"
+    if [ -L \"\$cur\" ]; then set +f; IFS=\"\$oldifs\"; echo \"\$part 是软链接，拒绝同步 deps-manifest（不跟随写入）\"; return 3; fi
+    if [ -e \"\$cur\" ]; then
+      if [ \"\$mode\" = file ] && [ \"\$cur\" = \"\$home/\$rel\" ]; then
+        if [ ! -f \"\$cur\" ]; then set +f; IFS=\"\$oldifs\"; echo \"目标 \$rel 不是普通文件，拒绝同步\"; return 3; fi
+        d=\"\$(cd \"\${cur%/*}\" 2>/dev/null && pwd -P)\" || { set +f; IFS=\"\$oldifs\"; echo \"目标 \$rel 进不去，拒绝同步\"; return 3; }
+        real=\"\$d/\$base\"
+      else
+        if [ ! -d \"\$cur\" ]; then set +f; IFS=\"\$oldifs\"; echo \"\$part 不是目录，拒绝同步 deps-manifest\"; return 3; fi
+        real=\"\$(cd \"\$cur\" 2>/dev/null && pwd -P)\" || { set +f; IFS=\"\$oldifs\"; echo \"\$part 进不去，拒绝同步 deps-manifest\"; return 3; }
+      fi
+      if [ \"\$real\" != \"\$exp\" ]; then set +f; IFS=\"\$oldifs\"; echo \"\$rel 的真路径 \$real 不在预期位置 \${exp}，拒绝同步 deps-manifest\"; return 3; fi
+    fi
+    IFS=/
+  done
+  set +f; IFS=\"\$oldifs\"
+  return 0
+}
+walk || exit 3
+if [ \"\$mode\" = dir ]; then
+  mkdir -p \"\$home/\$rel\" 2>/dev/null || { echo \"deps-manifest 目录建不了：\$rel\"; exit 4; }
+  walk || exit 3
+fi
+exit 0" 2>&1)"; rc=$?
+  [ "$rc" = 0 ] && return 0
+  DEP_WHY="$(printf '%s\n' "$out" | tail -n 1)"
+  [ -n "$DEP_WHY" ] || DEP_WHY="校验没通过（$(twhy "$rc" "$T_SSH")）"
+  return 1
+}
+remote_deps_apply() {   # <prepare|start>：prepare 时顺带把清单暂存到远程结果目录，供还没有工作树时按 lockfile 构建
+  local mode="${1:-prepare}" plan b64 rc f rel inst base
+  plan="$(remote_deps_plan)" || plan=""
+  [ -n "$plan" ] || return 0
+  inst="${FAC_REMOTE_DEPS_INSTALL:-on}"
+  case "$inst" in off|0|no|false|OFF|NO|FALSE|False) ;; *)
+    if [ "$mode" = prepare ] && [ -z "${FAC_REMOTE_DEPS_SKIP_STAGE:-}" ]; then
+      deps_out_check dir || { echo "拒绝同步依赖清单到远端 $ROUT/deps-manifest：${DEP_WHY}" >&2; return 1; }
+      while IFS=$'\t' read -r _dk _dh rel; do
+        [ -n "${rel:-}" ] || continue
+        dep_local_guard "$rel" || continue
+        [ -f "$WT/$rel" ] || continue
+        base="$(basename "$rel")"
+        deps_out_check file "$base" || { echo "拒绝同步依赖清单到远端 $ROUT/deps-manifest/${base}：${DEP_WHY}" >&2; return 1; }
+        xfer rsync -a "$WT/$rel" "$H:$ROUT/deps-manifest/$base" >/dev/null 2>&1 || :
+      done <<<"$plan"
+      if printf '%s\n' "$plan" | grep -q '^node	'; then
+        if [ -e "$WT/package.json" ] || [ -L "$WT/package.json" ]; then
+          if dep_local_guard "package.json" && [ -f "$WT/package.json" ]; then
+            deps_out_check file "package.json" || { echo "拒绝同步依赖清单到远端 $ROUT/deps-manifest/package.json：${DEP_WHY}" >&2; return 1; }
+            xfer rsync -a "$WT/package.json" "$H:$ROUT/deps-manifest/package.json" >/dev/null 2>&1 || :
+          fi
+        fi
+      fi
+    fi ;;
+  esac
+  b64="$(printf '%s' "$plan" | base64 | tr -d '\n')"
+  rsh "$(deps_script_body "$b64")"; rc=$?
+  if [ "$rc" = 3 ]; then echo "拒绝准备远程依赖：共享缓存路径越界或是软链接（见上），未写入、未删除" >&2; return 1; fi
+  if [ "$rc" != 0 ]; then echo "远程依赖：准备命令失败（$(twhy "$rc" "$T_SSH")），降级继续" >&2; fi
+  return 0
 }
 # ── 远程这份能不能丢：只此一处 ──
 # 正常收尾、超时收尾、恢复命令（都是 pull）、重派前拉回（push）全先问 settle（下面要 -f 推、start 要删远程工作目录重新克隆，都先问）。三样全核过才返回 0：
@@ -535,6 +1073,126 @@ sweep_branch_delete() {
 }
 EOG
 GUARD="$(declare -f not_ref)"$'\n'"$GUARD"   # 本机收尾（rstate）和远程扫残留用同一份 not_ref：只放进一边，另一边就是“没有这个命令”，没提交的改动全当成干净
+# ── #106 远程工具目录边界守卫（ui-shots / deps 写入、删除、rsync --delete 前都先核）：─
+# 有效工具目录统一在远端用 kit 里的 fac-path.sh（fac_tools_dir）解析，没配置落 $HOME/fac/tools。
+# 目标与每一级子路径都不许是软链接，真路径必须严格落在工具目录根内；核不过返回 3、TOOLS_GUARD_WHY 写原因，调用方绝不跟着执行 rsync --delete / rm -rf / 写入。
+IFS= read -r -d '' TOOLGUARD <<'EOT' || :
+TOOLS_GUARD_WHY=""; TOOLS_REAL=""; TOOLS_DIR_REAL=""; TOOLS_TARGET_REAL=""
+tools_resolve() {
+  local k="${TOOLS_KIT:-}"
+  if [ -n "$k" ] && [ -f "$HOME/$k/fac-path.sh" ] && [ ! -L "$HOME/$k/fac-path.sh" ]; then
+    . "$HOME/$k/fac-path.sh" 2>/dev/null || :
+    fac_tools_dir 2>/dev/null || :
+  fi
+  TOOLS_DIR="${FAC_TOOLS_DIR:-$HOME/fac/tools}"
+  case "$TOOLS_DIR" in "~") TOOLS_DIR="$HOME";; "~/"*) TOOLS_DIR="$HOME/${TOOLS_DIR#\~/}";; esac
+}
+tools_bad() { TOOLS_GUARD_WHY="$1"; return 3; }
+tools_ctrl() { (LC_ALL=C; case "$1" in *[[:cntrl:]]*) exit 0;; esac; exit 1); }
+tools_guard_root() {
+  local home hr tools rest pre cur part oldifs real exp
+  TOOLS_GUARD_WHY=""; TOOLS_REAL=""
+  home="${HOME:-}"
+  if [ -z "$home" ] || [ "$home" = / ]; then tools_bad "家目录说不清，拒绝操作工具目录"; return 3; fi
+  tools="${TOOLS_DIR:-}"; tools="${tools%/}"
+  if [ -z "$tools" ] || [ "$tools" = / ] || [ "$tools" = "$home" ]; then tools_bad "合法工具目录说不清：${TOOLS_DIR:-（空）}，拒绝操作"; return 3; fi
+  case "$tools" in /*) ;; *) tools_bad "工具目录不是绝对路径：${tools}，拒绝操作"; return 3;; esac
+  if tools_ctrl "$tools"; then tools_bad "工具目录路径带控制字符，拒绝操作"; return 3; fi
+  case "/$tools/" in */../*|*/./*) tools_bad "工具目录路径含 . 或 .. 段：${tools}，拒绝操作"; return 3;; esac
+  hr="$(cd "$home" 2>/dev/null && pwd -P)" || { tools_bad "家目录进不去：${home}，拒绝操作"; return 3; }
+  pre=""; rest=""
+  case "$tools" in
+    "$home"/*) pre="$home"; rest="${tools#"$home"/}";;
+    "$hr"/*) pre="$hr"; rest="${tools#"$hr"/}";;
+  esac
+  if [ -n "$pre" ]; then
+    cur="$pre"; exp="$hr"; set -f; oldifs="$IFS"; IFS=/
+    for part in $rest; do
+      IFS="$oldifs"
+      if [ -z "$part" ] || [ "$part" = . ] || [ "$part" = .. ]; then set +f; IFS="$oldifs"; tools_bad "工具目录路径不对：${tools}，拒绝操作"; return 3; fi
+      cur="$cur/$part"; exp="$exp/$part"
+      if [ -L "$cur" ]; then set +f; IFS="$oldifs"; tools_bad "工具目录路径 $cur 是软链接，拒绝操作"; return 3; fi
+      if [ -e "$cur" ]; then
+        if [ ! -d "$cur" ]; then set +f; IFS="$oldifs"; tools_bad "工具目录路径 $cur 不是目录，拒绝操作"; return 3; fi
+        real="$(cd "$cur" 2>/dev/null && pwd -P)" || { set +f; IFS="$oldifs"; tools_bad "工具目录路径 $cur 进不去，拒绝操作"; return 3; }
+        if [ "$real" != "$exp" ]; then set +f; IFS="$oldifs"; tools_bad "工具目录路径真路径 $real 不等于预期 ${exp}，拒绝操作"; return 3; fi
+      fi
+      IFS=/
+    done
+    set +f; IFS="$oldifs"; TOOLS_REAL="$exp"
+  else
+    cur=""; exp=""; set -f; oldifs="$IFS"; IFS=/
+    for part in $tools; do
+      IFS="$oldifs"
+      if [ -z "$part" ]; then IFS=/; continue; fi
+      if [ "$part" = . ] || [ "$part" = .. ]; then set +f; IFS="$oldifs"; tools_bad "工具目录路径不对：${tools}，拒绝操作"; return 3; fi
+      cur="$cur/$part"; exp="$exp/$part"
+      if [ -L "$cur" ]; then set +f; IFS="$oldifs"; tools_bad "工具目录路径 $cur 是软链接，拒绝操作"; return 3; fi
+      if [ -e "$cur" ]; then
+        if [ ! -d "$cur" ]; then set +f; IFS="$oldifs"; tools_bad "工具目录路径 $cur 不是目录，拒绝操作"; return 3; fi
+        real="$(cd "$cur" 2>/dev/null && pwd -P)" || { set +f; IFS="$oldifs"; tools_bad "工具目录路径 $cur 进不去，拒绝操作"; return 3; }
+        if [ "$real" != "$exp" ]; then set +f; IFS="$oldifs"; tools_bad "工具目录路径真路径 $real 不等于预期 ${exp}，拒绝操作"; return 3; fi
+      fi
+      IFS=/
+    done
+    set +f; IFS="$oldifs"; TOOLS_REAL="$exp"
+  fi
+  return 0
+}
+tools_guard_dir_rel() {
+  local rel="${1:-}" cur exp part oldifs real
+  TOOLS_GUARD_WHY=""; TOOLS_DIR_REAL=""
+  tools_guard_root || return $?
+  cur="$TOOLS_DIR"; exp="$TOOLS_REAL"
+  if [ -n "$rel" ]; then
+    if tools_ctrl "$rel"; then tools_bad "路径带控制字符，拒绝操作"; return 3; fi
+    case "$rel" in /*|*/|*//*|.|..|../*|*/../*|*/./*|./*) tools_bad "路径不对：${rel}，拒绝操作"; return 3;; esac
+    set -f; oldifs="$IFS"; IFS=/
+    for part in $rel; do
+      IFS="$oldifs"
+      if [ -z "$part" ] || [ "$part" = . ] || [ "$part" = .. ]; then set +f; IFS="$oldifs"; tools_bad "路径不对：${rel}，拒绝操作"; return 3; fi
+      cur="$cur/$part"; exp="$exp/$part"
+      if [ -L "$cur" ]; then set +f; IFS="$oldifs"; tools_bad "路径 $cur 是软链接，拒绝操作"; return 3; fi
+      if [ -e "$cur" ]; then
+        if [ ! -d "$cur" ]; then set +f; IFS="$oldifs"; tools_bad "路径 $cur 不是目录，拒绝操作"; return 3; fi
+        real="$(cd "$cur" 2>/dev/null && pwd -P)" || { set +f; IFS="$oldifs"; tools_bad "路径 $cur 进不去，拒绝操作"; return 3; }
+        if [ "$real" != "$exp" ]; then set +f; IFS="$oldifs"; tools_bad "路径真路径 ${real} 不在工具目录预期位置 ${exp}，拒绝操作"; return 3; fi
+      fi
+      IFS=/
+    done
+    set +f; IFS="$oldifs"
+  fi
+  TOOLS_DIR_REAL="$exp"
+  return 0
+}
+tools_guard() {
+  local rel="${1:-}" mode="${2:-any}" parent base cur expected real d
+  TOOLS_GUARD_WHY=""; TOOLS_TARGET_REAL=""
+  rel="${rel%/}"
+  if [ -z "$rel" ]; then tools_guard_dir_rel "" || return $?; TOOLS_TARGET_REAL="$TOOLS_DIR_REAL"; return 0; fi
+  if tools_ctrl "$rel"; then tools_bad "路径带控制字符，拒绝操作"; return 3; fi
+  case "$rel" in /*|*//*|.|..|../*|*/../*|*/./*|./*) tools_bad "路径不对：${rel}，拒绝操作"; return 3;; esac
+  parent="${rel%/*}"; [ "$parent" = "$rel" ] && parent=""
+  base="${rel##*/}"
+  case "$base" in ''|.|..) tools_bad "路径不对：${rel}，拒绝操作"; return 3;; esac
+  tools_guard_dir_rel "$parent" || return $?
+  if [ -n "$parent" ]; then cur="$TOOLS_DIR/$parent/$base"; expected="$TOOLS_DIR_REAL/$base"; else cur="$TOOLS_DIR/$base"; expected="$TOOLS_DIR_REAL/$base"; fi
+  if [ -L "$cur" ]; then tools_bad "目标 $cur 是软链接，拒绝操作"; return 3; fi
+  if [ -e "$cur" ]; then
+    if [ "$mode" = dir ] && [ ! -d "$cur" ]; then tools_bad "目标 $cur 不是目录，拒绝操作"; return 3; fi
+    if [ "$mode" = file ] && [ ! -f "$cur" ]; then tools_bad "目标 $cur 不是普通文件，拒绝操作"; return 3; fi
+    if [ -d "$cur" ]; then
+      real="$(cd "$cur" 2>/dev/null && pwd -P)" || { tools_bad "目标 $cur 进不去，拒绝操作"; return 3; }
+    else
+      d="${cur%/*}"; real="$(cd "$d" 2>/dev/null && pwd -P)/$base" || { tools_bad "目标 $cur 进不去，拒绝操作"; return 3; }
+    fi
+    if [ "$real" != "$expected" ]; then tools_bad "目标真路径 ${real} 不在工具目录预期位置 ${expected}，拒绝操作"; return 3; fi
+  fi
+  TOOLS_TARGET_REAL="$expected"
+  return 0
+}
+EOT
+tools_remote_begin() { printf 'TOOLS_KIT=%s\n%s\n' "$(q "$KIT")" "$TOOLGUARD"; }
 # destroy stop 和 stop-job 共用同一段远程停进程脚本：按令牌、按工作目录认整棵进程树，先 TERM 后 KILL，确认没了才算停干净
 IFS= read -r -d '' STOP_BODY <<EOS || :
 FAC_RUN_TOKEN=""   # 只认这件活登记的令牌：从环境里继承来的是别人的，照它停会停错（2026-12-15：审查测这段时把自己停了）
@@ -899,6 +1557,7 @@ GIT_OPTIONAL_LOCKS=0 git status --short > "\$out/fac-wip-status.txt" 2>/dev/null
 before=\$(git rev-parse HEAD)
 git add -A
 git reset -q -- _ref/ 2>/dev/null || :
+for d in node_modules .venv; do if [ -L "\$d" ]; then git reset -q -- "\$d" 2>/dev/null || :; fi; done
 if git diff --cached --quiet 2>/dev/null; then : > "\$out/fac-wip.sha"
 else git commit -q -m "fac 在被掐断时替工人保存：$JOB" >/dev/null 2>&1 || git -c user.name=fac -c user.email=fac@localhost commit -q -m "fac 在被掐断时替工人保存：$JOB" >/dev/null; fi
 after=\$(git rev-parse HEAD)
@@ -1365,6 +2024,8 @@ mv "\$t" "\$k" || { echo "新 kit 换不上名：\$t → \${k}，旧的挪回原
 rm -rf "\$old"
 EOSS
   rsh "$swap" || exit 1
+  ui_shots_sync || exit 1
+  remote_deps_apply prepare || exit 1
   xfer rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
   [ -d "${FAC_NOTE_DIR:-}" ] && xfer rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
   xfer rsync -a "$BRIEF" "$H:$ROUT/brief.run.md" || exit 1
@@ -1430,6 +2091,8 @@ prepare)
     esac
   done
   [ "$prc" = 0 ] || { echo "远程连接失败（退出 ${prc}）：重试 1 次仍失败：$H" >&2; exit 1; }
+  ui_shots_sync || exit 1
+  remote_deps_apply prepare || exit 1
   EP2="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
   grep -q -- '--probe' "$EP2" 2>/dev/null || exit 0   # 启动脚本没实现 --probe 的没什么可探（要构建工具的活选场所时已经不放远程）
   FAC_BOX_KIT="$KIT" FAC_BOX_ENGINE="$ENG" FAC_NEED_TOOLS="${FAC_NEED_TOOLS:-}" python3 - "$HERE/.." "$H" "$SSHX" <<'PYBOX'
@@ -1528,10 +2191,18 @@ PYREF
     rsh "mkdir -p $(q "$ROUT")" >/dev/null 2>&1 || :
     ref_stage "$ROUT/ref" || exit 1
   fi
+  deps_part=""
+  if deps_b64="$(remote_deps_b64)"; then deps_part="$(deps_script_body "$deps_b64" noguard)"; fi
   IFS= read -r -d '' script <<EOS || :   # 不把 cat 的 here-doc 套进命令替换：bash 3.2 在那里碰到 case 的 ) 会当成括号结束
 set -e
 $GUARD
+TOOLS_KIT=$(q "$KIT")
+$TOOLGUARD
 $envs
+tools_resolve
+if [ "\${UI_SHOTS_ON:-0}" = 1 ]; then
+  tools_guard "ui-shots" dir || { echo "拒绝启动：远端工具目录路径越界或是软链接（\${TOOLS_GUARD_WHY}）" >&2; exit 3; }
+fi
 out="\$HOME/\$ROUT"
 rmtmp "\$JOB" || { echo "\$DELWHY" >&2; exit 3; }   # 上一轮留下的临时目录（同名活重派）先清掉；结果目录是软链接、不在 ~/fac/out 下的就不清、不派
 if [ -f "\$out/worker.pid" ] && kill -0 "\$(cat "\$out/worker.pid")" 2>/dev/null; then
@@ -1545,6 +2216,7 @@ rmdel work "\$JOB" || { echo "\$DELWHY" >&2; exit 3; }   # 上一轮的克隆：
 git clone -q "\$HOME/fac/$PROJECT.git" "\$HOME/\$RW" -b "\$BRANCH"
 if [ -L "\$HOME/\$RW/_tmp" ]; then echo "分支里的 _tmp 是软链接，不派：会写到、删到别处去" >&2; exit 3; fi   # fac run 派之前就拦了，这里是最后一道
 rm -rf "\$HOME/\$RW/_tmp/evidence"
+$deps_part
 if [ -d "\$out/ref" ]; then
   if [ -L "\$HOME/\$RW/_ref" ]; then echo "参考目录 _ref 在远程工作树里是软链接，不派" >&2; exit 3; fi
   mkdir -p "\$HOME/\$RW/_ref"
@@ -1562,6 +2234,9 @@ ln -sfn "\$out/notes" "\$HOME/\$RW/_tmp/notes/\$JOB-\$ENG"
 cat > "\$out/run.env" <<'EOFENV'
 $envs
 EOFENV
+# #106：把远端有效工具目录透传给 runner/工人（engine-lib.sh 照它把工具目录只读挂进 bwrap 沙箱）；FAC_UI_SHOTS_DIR 跟着指到 \$TOOLS_DIR/ui-shots
+(export LC_ALL=C; printf 'export FAC_TOOLS_DIR=%q\n' "\$TOOLS_DIR") >> "\$out/run.env"
+if [ "\${UI_SHOTS_ON:-0}" = 1 ]; then (export LC_ALL=C; printf 'export FAC_UI_SHOTS_DIR=%q\n' "\$TOOLS_DIR/ui-shots") >> "\$out/run.env"; fi
 # 这件活的临时目录：~/fac/out/<活名>/tmp，活结束连结果目录一起删。路径超过 64 字节就放不下套接字了（上限 104 字节），换短的专属目录 /tmp/fac-<uid>/<活名>，路径登记在结果目录里
 t="\$HOME/fac/out/\$JOB/tmp"   # 活名用上面写进 run.env 的 JOB 变量，不在双引号里拼转义过的活名：中文会留下一串转义，收尾时对不上目录（2026-12-15）
 if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/\$JOB"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
