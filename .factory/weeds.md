@@ -152,6 +152,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·效率：验收脚本先做语法/作用域自检再跑矩阵 | port2a3（devin）2026-12-14：证据：notes 23:28 复现矩阵因脚本作用域错误重跑一次 | 无 | 待拔根 |
 | 过程差评·要求：负向核对逐条拆成判据并交 form check；中/阻断 finding 禁 PASS（已落 forms.py）；报告耗时由 out/elapsed_s 自动填，禁手写；每轮 brief 留快照防覆盖 | eff-e1-cache（zcode）2026-12-18：任务书给的 brief.run.md 已被 03:41 的 r3 返工覆盖（新36 复发），实际 out-zcode 跑的是 out-zcode/brief.full.md 的 r2 E1 任务（14.8KB）；任务 4 要求“逐条负向核对”，stdout 自认只做了 L1 一条、其余仅写注释没真撤；result.json 记 F1/F2 两条 [中]（缓存采集只覆盖不走 engine-lib 的三家且不写 usage，FAC_ROOT 远程不落盘）仍 form submit PASS；stdout 称“时限70分钟，实际约2小时25分”与 out-zcode/elapsed_s=2791、raw 01:43:46–02:30:16（46.5 分）不符 | 无 | 待拔根 |
 | 过程差评·规矩：每完成一条立即 git commit；泵/驱动收尾用 `git log <base>..HEAD` 核提交数与任务条目对应并提示或阻断（drivers7 同病仍未拦） | p1r2（devin）2026-12-14：常设规则“每做完一条就提交一次”：5 条改法只 3 个提交（9446e21 合成第 1/3/4/5 条+SKILL，3f766a0 第 2 条，f456aeb 全部测试+README），trajectory step20/21 自认“only three commits, claiming per-item might be misleading”但报告未解释；其余守规：35 次工具无禁用命令、未改验收测试、不 push、删临时 worktree、如实报 294 项全过 | 无 | 待拔根 |
 | 过程差评·效率：负向核对只跑涉及的自检节或单测（新版 --only；0.10.3 抽对应段），整份只在最终提交后全新检出跑 1 次；基线不要跑整份 | drivers7（zcode）2026-12-13：整份 selfcheck 跑 8 次：基线 #18、pos #52、负向 n1-n4 #53/#54/#70/#71、pos2 #69、fresh #80，单次 4m02–4m15，合计约 32 分钟 CPU 时间；负向核对只需跑改动涉及的节/用例；另复制整树 /tmp/d7-* 多份并逐份跑全量 | 无 | 待拔根 |
