@@ -12,6 +12,10 @@
 
 ## 输出
 ### 1. 设计令牌契约（`tokens.json` + `tokens.css`）
+先按项目模式二选一：
+- **`greenfield`（绿地新产品）**：下面全套令牌由你从 0 设计并冻结。
+- **`host-extend`（存量成熟宿主增模块）**：先登记宿主基线（`.factory/ui-host.json` 或 `.factory/design/<模块>/host.json`，含 `mode: "host-extend"`、`host_tokens`、`brand_allow`）；**仅输出增量业务语义变量**（如 `--mod-card-gap`）或 `var(--宿主令牌)` 引用，**严禁复制完整宿主 `:root` 令牌表**、严禁重定义宿主既有变量。
+
 两份文件同一套命名，机器可 diff、可校验：
 - **中性色阶**：背景/表面/边框/主次文字（如 50–950），标出对比度关系。
 - **语义色**：成功/警告/危险/信息/焦点环，前景与背景成对给。
@@ -36,3 +40,8 @@
 - [ ] 关键页样板可运行、状态可切、`fac ui shots`（`manifest.json` / `measure.json`）零卡点。
 - [ ] 脱敏数据保留真实长尾，不出现假数据与占位图。
 - [ ] 交付路径与定稿记录写进 `.factory/ui.tsv`（由主幕僚冻结）。
+
+## 宿主扩展模式自检（`host-extend`）
+- [ ] 0 覆盖宿主 `:root`：只交付增量业务语义变量，不重定义宿主 `host_tokens` 里已有的 `--*` 变量（`fac ui gate tokens` 的 `host-token-override` 为 0）。
+- [ ] 0 手画品牌 SVG：品牌 Logo 只从宿主官方品牌组件导入并登记 `brand_allow`，不在业务模块内联手画（`hand-drawn-brand` 为 0）。
+- [ ] 复用宿主页头/内容列/控件尺寸：页头高度与左边线、正文水平边距、主/次按钮高度与圆角、容器边框与信息密度均对齐宿主现有核心页。

@@ -14,6 +14,8 @@ RULE_ALIASES = {
     "rgb": {"rgb", "rgba", "color", "color-rgb", "wild-color", "hardcoded-color", "野色值", "色值", "*"},
     "hsl": {"hsl", "hsla", "color", "color-hsl", "wild-color", "hardcoded-color", "野色值", "色值", "*"},
     "width": {"width", "wide", "wide-width", "width-px", "wide-px", "pixel", "超宽", "超宽像素", "宽度", "写死超宽像素", "*"},
+    "host-token-override": {"host-token-override", "host-token", "host-override", "token-override", "宿主令牌", "宿主覆盖", "*"},
+    "hand-drawn-brand": {"hand-drawn-brand", "brand", "brand-svg", "hand-drawn", "手画品牌", "品牌", "*"},
 }
 ALL_RULE_NAMES = set().union(*RULE_ALIASES.values())
 COLOR_RULES = [
@@ -396,8 +398,55 @@ def scan_file_styles(path, added_lines, rel, root_cfg, whitelist):
     return out
 
 
-def collect_tokens_violations(target, root_cfg, base_arg):
+def collect_tokens_violations(target, root_cfg, base_arg, host_opts=None):
     whitelist = load_whitelist(root_cfg)
+    host_opts = host_opts or {}
+    cli_host_tokens_raw = host_opts.get("--host-tokens") or []
+    cli_host_tokens = [x for x in cli_host_tokens_raw if str(x).strip()]
+    cli_brand_allow = host_opts.get("--brand-allow") or []
+    cli_host_mode = str(host_opts.get("--mode") or "").strip().lower() == "host-extend"
+    hcfg = common.load_host_config(root_cfg)
+    if hcfg["errors"]:
+        return None, "；".join(hcfg["errors"])
+    host_extend = bool(cli_host_tokens_raw) or cli_host_mode or hcfg["mode"] == "host-extend"
+    host_paths, brand_allow, host_vars = [], [], {}
+    if host_extend:
+        host_paths = [common.resolve_under(x, root_cfg, target)
+                      for x in (hcfg["host_tokens"] + cli_host_tokens)]
+        if not host_paths:
+            srcs = list(hcfg.get("mode_sources") or [])
+            if cli_host_mode:
+                srcs.append("命令行 --mode host-extend")
+            if cli_host_tokens_raw and not cli_host_tokens:
+                srcs.append("命令行 --host-tokens")
+            where = "、".join(srcs) or "配置"
+            msg = ("生效模式 host-extend（来自 %s）缺少有效的 host_tokens："
+                   "未声明、写了空串/空列表或未传 --host-tokens，请登记宿主令牌 CSS 路径" % where)
+            decl = "、".join(hcfg.get("host_tokens_sources") or [])
+            if decl:
+                msg += "（host_tokens 声明位置：%s）" % decl
+            return None, msg
+        brand_allow = hcfg["brand_allow"] + cli_brand_allow
+        host_vars, host_errors = common.load_host_vars(host_paths, root_cfg)
+        if host_errors:
+            return None, "；".join(host_errors)
+    host_baselines = {p.resolve() for p in host_paths}
+    module_dirs = [Path(x) for x in (hcfg.get("module_dirs_resolved") or [])]
+
+    def in_module_dirs(path):
+        if not module_dirs:
+            return True
+        try:
+            rp = path.resolve()
+        except OSError:
+            return False
+        for md in module_dirs:
+            try:
+                rp.relative_to(md)
+                return True
+            except ValueError:
+                continue
+        return False
     repo = git_repo_of(target)
     additions = {}
     base_desc = "全目录"
@@ -463,9 +512,25 @@ def collect_tokens_violations(target, root_cfg, base_arg):
                 except OSError:
                     continue
                 additions.setdefault(p, set()).update(range(1, n + 1))
+    if host_extend:
+        design_dir = Path(root_cfg) / ".factory" / "design"
+        if design_dir.is_dir():
+            for dp, dirs, fns in os.walk(design_dir):
+                dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__")]
+                for fn in fns:
+                    p = Path(dp) / fn
+                    if is_frontend_file(p) and p not in additions:
+                        try:
+                            n = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
+                        except OSError:
+                            continue
+                        additions[p] = set(range(1, n + 1))
     violations = []
     for path, lines in sorted(additions.items(), key=lambda kv: str(kv[0])):
-        if re.match(r"^tokens\.", path.name, re.I):
+        if host_extend:
+            if path.resolve() in host_baselines:
+                continue
+        elif re.match(r"^tokens\.", path.name, re.I):
             continue
         try:
             rel = path.resolve().relative_to(Path(root_cfg).resolve()).as_posix()
@@ -475,7 +540,24 @@ def collect_tokens_violations(target, root_cfg, base_arg):
             except ValueError:
                 rel = str(path)
         violations.extend(scan_file_styles(path, lines, rel, root_cfg, whitelist))
-    return (violations, base_desc), None
+        if not host_extend:
+            continue
+        if not in_module_dirs(path):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        ext = effective_ext(path)
+        for v in common.scan_host_token_defs(text, lines, host_vars, rel, ext):
+            if not is_whitelisted(rel, path, "host-token-override", whitelist):
+                violations.append(v)
+        if common.is_path_listed(rel, path, brand_allow, root_cfg, target):
+            continue
+        for v in common.scan_brand_svgs(text, lines, rel, ext):
+            if not is_whitelisted(rel, path, "hand-drawn-brand", whitelist):
+                violations.append(v)
+    return (violations, base_desc, host_extend), None
 
 
 def _git_lines(repo, *args):
@@ -497,30 +579,43 @@ def cmd_tokens(opts, pos):
     if why:
         common.emit(as_json, {"ok": True, "bypass": why, "root": str(root_cfg)}, ["放行：" + why])
         return 0
-    mode = opts.get("--mode") or os.environ.get("FAC_UI_TOKEN_GATE") or common.read_config(root_cfg).get("FAC_UI_TOKEN_GATE") or "strict"
-    mode = str(mode).strip().lower()
+    raw_mode = opts.get("--mode") or os.environ.get("FAC_UI_TOKEN_GATE") or common.read_config(root_cfg).get("FAC_UI_TOKEN_GATE") or "strict"
+    mode = str(raw_mode).strip().lower()
+    if mode == "host-extend":
+        opts["--mode"] = "host-extend"
+        mode = "strict"
     if mode not in ("strict", "warn"):
-        return common.usage_error("--mode 只能是 strict 或 warn，现在是：%s" % mode, as_json)
+        return common.usage_error("--mode 只能是 strict、warn 或 host-extend，现在是：%s" % raw_mode, as_json)
     if not target.exists():
         return common.usage_error("目录不存在：%s" % target, as_json)
-    res, err = collect_tokens_violations(target, root_cfg, opts.get("--base"))
+    res, err = collect_tokens_violations(target, root_cfg, opts.get("--base"), opts)
     if err:
         return common.usage_error(err, as_json)
-    violations, base_desc = res
+    violations, base_desc, host_extend = res
     ok = (not violations) if mode == "strict" else True
     data = {"ok": ok, "bypass": None, "root": str(root_cfg), "mode": mode,
-            "base": base_desc, "violations": violations}
+            "base": base_desc, "host_extend": host_extend, "violations": violations}
     if not violations:
-        lines = ["令牌合规扫描通过：没有发现硬编码野色值或写死超宽像素（模式：%s）" % mode]
+        if host_extend:
+            lines = ["令牌合规扫描通过：没有发现硬编码野色值、写死超宽像素或宿主扩展违规（模式：%s）" % mode]
+        else:
+            lines = ["令牌合规扫描通过：没有发现硬编码野色值或写死超宽像素（模式：%s）" % mode]
     else:
         head = "令牌合规扫描发现 %d 处违规（%s 模式%s）：" % (
             len(violations), mode, "拦截" if mode == "strict" else "只警告不拦截")
         lines = [head]
         for v in violations:
-            lines.append("  %s:%d [%s] %s —— %s" % (v["file"], v["line"], v["rule"], v["match"], v["snippet"]))
+            detail = "  %s:%d [%s] %s —— %s" % (v["file"], v["line"], v["rule"], v["match"], v["snippet"])
+            if v["rule"] == "host-token-override":
+                detail += "（宿主基线：%s）" % v.get("host_file", "")
+            elif v["rule"] == "hand-drawn-brand":
+                detail += "（%s）" % v.get("hint", "改从宿主官方品牌组件导入")
+            lines.append(detail)
         if mode == "warn":
             lines.append("提醒：请改用 tokens.* / CSS 变量（var(--...)），或在 .factory/ui-tokens-ok 登记白名单。")
         else:
             lines.append("补救：改用 tokens.* / CSS 变量（var(--...)），或在 .factory/ui-tokens-ok 按文件前缀或 路径:规则 放行。")
+        if host_extend:
+            lines.append("宿主扩展：禁重定义宿主 :root 令牌；品牌 Logo 改从宿主官方品牌组件导入，不手画山寨 SVG。")
     common.emit(as_json, data, lines)
     return 0 if ok else 2

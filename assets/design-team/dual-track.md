@@ -2,6 +2,14 @@
 
 > 宿主无关协作卡：任何主幕僚宿主（Claude Code / Antigravity / Codex 等）都照这份派专业设计子代理与工厂工人。入口：方案设计第 5～6 步 `references/plan/design.md`；打磨与定稿 `assets/ui/polish.md`。
 
+## 两种模式：`greenfield` 与 `host-extend`
+| 模式 | 适用 | 必须做 | 硬禁 |
+|---|---|---|---|
+| `greenfield` | 绿地新产品，没有既有宿主设计系统 | 按下方双轨从 0 冻结自己的 `tokens.json`/`tokens.css` 与关键页样板 | — |
+| `host-extend` | 在已有成熟设计系统的宿主产品里新增模块/页面 | 先登记宿主基线令牌与官方品牌组件：`.factory/ui-host.json` 或 `.factory/design/<模块>/host.json`（`{"mode":"host-extend","host_tokens":["宿主/tokens.css"],"brand_allow":["宿主/BrandLockup.tsx"]}`），再继承宿主壳层与设计系统 | 严禁重定义宿主 `:root` 令牌、手画山寨品牌 SVG、绕开宿主 `PageHeader`/内容列/基础控件自造副本 |
+
+`host-extend` 的硬拦截由 `fac ui gate tokens` 执行：重定义宿主既有 `--*` 变量报 `host-token-override`；`hand-drawn-brand` 检测 `<svg>` 起始标签属性（含 JSX `{...}` 表达式里的 `=>`/比较符不截断）、`<title>` 品牌词（`brand|logo|lockup|wordmark|brandmark`），以及文件名/组件名命中品牌线索（如 `Logo.tsx`、`BrandMark.vue`、`*logo*.jsx`）的内联 `<svg>`；`brand_allow` 白名单文件放行。纯增量业务语义变量（如 `--mod-card-gap`）与 `var(--宿主令牌)` 引用放行。配置 `mode` 只允许 `greenfield`/`host-extend`：省略 `mode` 才默认 `greenfield`，显式写 `""`、`null`、非字符串或非法枚举值均退 2 并列出合法值；顶层键只允许 `mode`/`host_tokens`/`brand_allow`/`module_dirs`（`hostTokens` 拼错即退 2）。生效模式为 `host-extend`（来自 `.factory/ui-host.json`、`.factory/design/<模块>/host.json`、`.factory/ui.tsv` 的 `mode=host-extend` 或命令行 `--mode host-extend`）时，必须提供有效 `host_tokens`：未写、空串 `""`、空列表 `[]` 或未传 `--host-tokens` 都报错并点名缺 `host_tokens` 与配置来源退 2；`host_tokens` 路径缺失、目录、读不了、空/无 `--*` 定义或字段类型错同样 fail-closed 退 2；`.factory/ui-host.json` 或 `host.json` 是断链/悬空软链接也报错点名路径退 2。`module_dirs` 非空时，`host-token-override` 与 `hand-drawn-brand` 只扫描列出的业务模块目录（路径相对项目根，必须存在、是目录且不越出项目根，否则退 2）；省略或空则扫描全项目并排除宿主令牌文件自身。
+
 ## 两条轨道怎么分
 | 轨道 | 谁来做 | 负责 | 禁止 |
 |---|---|---|---|
@@ -21,6 +29,7 @@
 - **0B 定表达方式与跨屏全局连续机制（不限于类比，可选影像/视频/艺术风格/装置等）**：从五大表达载体（物理/机械类比、摄影/AI 生图、短片/交互动态影像、艺术与平面流派、数据雕塑/可操作沙箱）中选主副手段；并写清跨屏/跨板块的传送带、机械臂接力、一镜到底或共享元素等全局连续交互链路，严禁硬切为孤岛卡片。
 - **0C 获确认后再展开逐屏详设与冻结包**：核心与表达方式经确认后，才逐屏写焦点、数据对应、跨屏交接点、招牌互动与概念图（每页两三个拉得开的方向），再冻结令牌、高保真样板与 Mock 契约。
 - 新做页面走 0A→0B→0C；改版页面复用既有方向（已有定稿页/组件库/冻结令牌），换风格或换布局才重走前置门禁。
+- `host-extend`（在已有成熟产品壳里加新功能）：先登记宿主基线令牌与官方品牌组件，先继承宿主壳层与设计系统，再确定模块内表达；不另造第二套样式体系。
 - 固定输入：业务图 `map.md`、页面清单与页卡 `assets/ui/page-card.md`、产品定位与人群。
 
 ## 五步做题总流程
@@ -32,6 +41,7 @@
 ### Step 2 独立挑刺与量数
 - 派 `ui-critic` 在独立上下文中按 7 类极端用户 + 反“AI 塑料感”清单逐屏挑刺（不看设计师辩护）。
 - 机器量数：`fac ui shots` 同时产 `manifest.json` 与 `measure.json`（核对意见用 `fac ui check`），核对重叠、截断、对比度、没对齐、横向溢出、控制台报错、点击区域；桌面 ≥1280px、移动 ≤430px 双宽。
+- 第 8 项 Host Parity（`host-extend`）：宿主现有核心页与新模块页同宽并排，核对 Logo 几何、页头高度与左边线、正文水平边距、主/次按钮高度与圆角、容器边框与信息密度（细则见 `assets/design-team/ui-critic.md`）；任一项脱档定为阻断。
 - 设计师按修改单与量数改到零卡点；评的人交空单也算过。没进步时回主幕僚裁，不空转。
 
 ### Step 3 冻结
@@ -47,9 +57,10 @@
 ├── tokens.json      # 可机检设计令牌：中性色阶、语义色、字体栈与 tabular-nums、字阶、间距、圆角、边框、阴影、浅/深双主题变量、断点
 ├── tokens.css       # 与 tokens.json 同名的 CSS 变量（浅/深主题 + 断点），页面只引用这些变量
 ├── states.md        # 页面信息层级、操作反馈链、6 态完整矩阵、Mock 接口字段契约与五种样例
+├── host.json        # 仅 host-extend：{"mode":"host-extend","host_tokens":[...],"brand_allow":[...],"module_dirs":[...]}；也可放 .factory/ui-host.json，非法 mode/键/路径或断链软链接退 2
 └── golden/          # 关键页可运行高保真样板（Golden Reference）：可打开实现 + 脱敏样例数据 + 状态开关 + 双宽截图与量数证据
 ```
-缺任一件不得进入工程轨；样板与 `tokens.json`/`tokens.css` 是定稿基准。
+缺任一件不得进入工程轨；样板与 `tokens.json`/`tokens.css` 是定稿基准；`host-extend` 的 `host.json` 须登记宿主令牌与官方品牌白名单（`host_tokens`/`brand_allow`/`module_dirs` 值为字符串或列表；`host_tokens` 必须非空有效，`module_dirs` 非空时只扫这些相对项目根且不越出项目根的已存在目录）。
 
 ### Step 4 工程轨 100% 并行开发
 - 后端工人按冻结的 Mock 接口契约写 API、数据库、鉴权、性能与测试。

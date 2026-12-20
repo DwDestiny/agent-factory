@@ -1041,3 +1041,277 @@ uo="$(FAC_UI=yes FAC_UI_DESIGN=on FAC_AUTHOR=engb FAKE_UI_EV=none bash "$F" acce
 has "$uo" '界面硬闸 verify 没过' && has "$uo" '缺 manifest.json'
 [ "$urc" != 0 ] && [ "$(cut -f6 _tmp/factory/uiacc_none/accept.tsv 2>/dev/null)" = INCONCLUSIVE ]
 ok "界面硬闸·fac accept 界面改动缺 manifest.json：不再以文件存在为前提，拦住 VERIFIED 并输出缺项" $?
+
+# #121 成熟宿主扩展模式（host-extend）：禁止重定义宿主 :root 令牌与手画品牌 SVG，官方品牌组件白名单/普通图标/警告模式/绿地零回归
+h121="$ug/h121"; rm -rf "$h121"; mkdir -p "$h121/.factory" "$h121/host" "$h121/mod"
+cat > "$h121/.factory/ui-host.json" <<'EOF'
+{"mode": "host-extend", "host_tokens": ["host/tokens.css"], "brand_allow": ["host/BrandLockup.tsx"]}
+EOF
+cat > "$h121/host/tokens.css" <<'EOF'
+:root {
+  --app-control-h-md: 32px;
+  --app-column-inline: 800px;
+}
+EOF
+cat > "$h121/host/BrandLockup.tsx" <<'EOF'
+export const BrandLockup = () => <svg aria-label="Brand"><path d="M0 0" /></svg>;
+EOF
+cat > "$h121/mod/tokens.css" <<'EOF'
+/* 模块自己新建的 tokens 文件也要照扫 */
+:root { --app-control-h-md: 36px; }
+EOF
+ho="$(uig tokens "$h121" --root "$h121" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host-token-override' && has "$ho" '--app-control-h-md' && has "$ho" 'mod/tokens.css:2' && has "$ho" 'host/tokens.css'
+ok "#121 host-extend 模块 mod/tokens.css 重定义宿主 --app-control-h-md 退 2，指出变量与文件行号及宿主基线" $?
+cat > "$h121/mod/tokens.css" <<'EOF'
+:root { --mod-card-gap: 12px; }
+.mod { padding: var(--app-control-h-md); }
+EOF
+ho="$(uig tokens "$h121" --root "$h121" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过'
+ok "#121 host-extend 纯增量 --mod-card-gap 与 var(--app-control-h-md) 引用退 0" $?
+cat > "$h121/mod/Header.tsx" <<'EOF'
+export const Header = () => (
+  <svg aria-label="Brand" viewBox="0 0 24 24"><path d="M0 0" /></svg>
+);
+EOF
+ho="$(uig tokens "$h121" --root "$h121" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hand-drawn-brand' && has "$ho" 'mod/Header.tsx:2' && has "$ho" '官方品牌组件'
+ok "#121 host-extend 模块手写 <svg aria-label=Brand> 退 2，指出 hand-drawn-brand、行号并提示改从宿主官方品牌组件导入" $?
+cat > "$h121/mod/Header.tsx" <<'EOF'
+export const Header = () => (
+  <svg aria-label="Close" viewBox="0 0 24 24"><path d="M0 0" /></svg>
+);
+EOF
+ho="$(uig tokens "$h121" --root "$h121" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过' && ! has "$ho" 'hand-drawn-brand'
+ok "#121 host-extend 官方 host/BrandLockup.tsx 在 brand_allow 内与模块普通 <svg aria-label=Close> 均放行退 0" $?
+printf ':root { --app-column-inline: 900px; }\n' > "$h121/mod/tokens.css"
+ho="$(uig tokens "$h121" --root "$h121" --mode warn 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" 'host-token-override' && has "$ho" '--app-column-inline' && has "$ho" 'warn'
+ok "#121 host-extend --mode warn 告警宿主令牌覆写仍退 0" $?
+printf ':root { --mod-card-gap: 12px; }\n' > "$h121/mod/tokens.css"
+h121g="$ug/h121_green"; rm -rf "$h121g"; mkdir -p "$h121g/.factory" "$h121g/src"
+printf ':root { --app-control-h-md: 36px; }\n' > "$h121g/src/tokens.css"
+printf '<svg aria-label="Brand"><title>Brand Logo</title></svg>\n' > "$h121g/src/Header.tsx"
+ho="$(uig tokens "$h121g" --root "$h121g" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过'
+ok "#121 未配 host-extend 的普通 greenfield 项目行为零回归（tokens.css 与 Brand SVG 照旧放行退 0）" $?
+h121m="$ug/h121_modcfg"; rm -rf "$h121m"; mkdir -p "$h121m/.factory/design/home" "$h121m/host" "$h121m/mod"
+printf ':root { --app-control-h-md: 32px; }\n' > "$h121m/host/tokens.css"
+cat > "$h121m/.factory/design/home/host.json" <<'EOF'
+{"mode": "host-extend", "host_tokens": ["host/tokens.css"], "brand_allow": ["host/BrandLockup.tsx"]}
+EOF
+printf ':root { --app-control-h-md: 36px; }\n' > "$h121m/mod/tokens.css"
+ho="$(uig tokens "$h121m" --root "$h121m" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host-token-override' && has "$ho" '--app-control-h-md'
+ok "#121 .factory/design/<模块>/host.json 声明 host-extend 同样拦宿主令牌覆写退 2" $?
+h121c="$ug/h121_cli"; rm -rf "$h121c"; mkdir -p "$h121c/.factory" "$h121c/host" "$h121c/mod"
+printf ':root { --app-control-h-md: 32px; }\n' > "$h121c/host/tokens.css"
+printf ':root { --app-control-h-md: 36px; }\n' > "$h121c/mod/tokens.css"
+ho="$(uig tokens "$h121c" --root "$h121c" --host-tokens host/tokens.css --brand-allow host/BrandLockup.tsx --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host-token-override' && has "$ho" '--app-control-h-md'
+ok "#121 命令行 --host-tokens 直接启用宿主扩展校验并拦覆写退 2" $?
+h121t="$ug/h121_tsv"; rm -rf "$h121t"; mkdir -p "$h121t/.factory" "$h121t/host" "$h121t/mod"
+printf ':root { --app-control-h-md: 32px; }\n' > "$h121t/host/tokens.css"
+printf '{"host_tokens": ["host/tokens.css"]}\n' > "$h121t/.factory/ui-host.json"
+printf '2026-12-20 10:00\t home \t 定稿 \t abc1234 \t mode=host-extend\n' > "$h121t/.factory/ui.tsv"
+printf '<svg aria-label="Brand"></svg>\n' > "$h121t/mod/Header.tsx"
+ho="$(uig tokens "$h121t" --root "$h121t" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hand-drawn-brand' && has "$ho" 'mod/Header.tsx:1'
+ok "#121 .factory/ui.tsv 带 mode=host-extend 记录也启用宿主扩展校验（拦手画品牌 SVG 退 2）" $?
+h121w="$ug/h121_wl"; rm -rf "$h121w"; mkdir -p "$h121w/.factory" "$h121w/host" "$h121w/mod"
+printf ':root { --app-control-h-md: 32px; }\n' > "$h121w/host/tokens.css"
+cat > "$h121w/.factory/ui-host.json" <<'EOF'
+{"mode": "host-extend", "host_tokens": ["host/tokens.css"], "brand_allow": []}
+EOF
+printf ':root { --app-control-h-md: 36px; }\n' > "$h121w/mod/tokens.css"
+printf '<svg aria-label="Brand"></svg>\n' > "$h121w/mod/Header.tsx"
+printf 'mod/tokens.css:host-token-override\nmod/Header.tsx:hand-drawn-brand\n' > "$h121w/.factory/ui-tokens-ok"
+ho="$(uig tokens "$h121w" --root "$h121w" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过'
+ok "#121 .factory/ui-tokens-ok 支持 host-token-override 与 hand-drawn-brand 别名白名单放行退 0" $?
+
+# #121 返工：host_tokens 缺失/目录/空文件/错类型 fail-closed，mode/键名配置校验，Logo 文件名线索，// 注释不误报
+h121f1="$ug/h121_f1"; rm -rf "$h121f1"; mkdir -p "$h121f1/.factory" "$h121f1/mod"
+printf '<svg aria-label="Close"></svg>\n' > "$h121f1/mod/Icon.tsx"
+printf '{"mode": "host-extend", "host_tokens": ["host/missing.css"]}\n' > "$h121f1/.factory/ui-host.json"
+ho="$(uig tokens "$h121f1" --root "$h121f1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host/missing.css' && has "$ho" '不存在'
+ok "#121 F1 host_tokens 路径不存在 fail-closed 退 2 并点名路径" $?
+mkdir -p "$h121f1/host/tokensdir"
+printf '{"mode": "host-extend", "host_tokens": ["host/tokensdir"]}\n' > "$h121f1/.factory/ui-host.json"
+ho="$(uig tokens "$h121f1" --root "$h121f1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host/tokensdir' && has "$ho" '目录'
+ok "#121 F1 host_tokens 指向目录 fail-closed 退 2 并点名路径" $?
+: > "$h121f1/host/empty.css"
+printf '{"mode": "host-extend", "host_tokens": ["host/empty.css"]}\n' > "$h121f1/.factory/ui-host.json"
+ho="$(uig tokens "$h121f1" --root "$h121f1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host/empty.css' && has "$ho" 'CSS 自定义变量'
+ok "#121 F1 host_tokens 空文件无 --* 定义 fail-closed 退 2 并点名路径" $?
+printf '/* 只有注释 --app-comment: 1px */\n' > "$h121f1/host/empty.css"
+ho="$(uig tokens "$h121f1" --root "$h121f1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host/empty.css' && has "$ho" 'CSS 自定义变量'
+ok "#121 F1 host_tokens 只有注释没有 --* 定义 fail-closed 退 2" $?
+printf '{"mode": "host-extend", "host_tokens": 123}\n' > "$h121f1/.factory/ui-host.json"
+ho="$(uig tokens "$h121f1" --root "$h121f1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host_tokens' && has "$ho" '.factory/ui-host.json'
+ok "#121 F1 host_tokens 字段类型错（非 list/str）退 2 并点名字段" $?
+printf '{"mode": "host-extend", "brand_allow": {"a": 1}, "module_dirs": 7}\n' > "$h121f1/.factory/ui-host.json"
+ho="$(uig tokens "$h121f1" --root "$h121f1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'brand_allow' && has "$ho" 'module_dirs'
+ok "#121 F1 brand_allow / module_dirs 字段类型错同样退 2" $?
+printf '{"mode": "host-extend", "host_tokens": ["host/tokens.css"]}\n' > "$h121f1/.factory/ui-host.json"
+printf ':root { --app-x: 1px; }\n' > "$h121f1/host/tokens.css"
+ho="$(uig tokens "$h121f1" --root "$h121f1" --host-tokens host/absent.css --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host/absent.css' && has "$ho" '不存在'
+ok "#121 F1 命令行 --host-tokens 路径不存在 fail-closed 退 2 并点名路径" $?
+h121f1m="$ug/h121_f1_hostjson"; rm -rf "$h121f1m"; mkdir -p "$h121f1m/.factory/design/home" "$h121f1m/mod"
+printf '{"mode": "host-extend", "host_tokens": ["host/no-tokens.css"]}\n' > "$h121f1m/.factory/design/home/host.json"
+printf '<svg aria-label="Close"></svg>\n' > "$h121f1m/mod/Icon.tsx"
+ho="$(uig tokens "$h121f1m" --root "$h121f1m" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host/no-tokens.css' && has "$ho" '不存在'
+ok "#121 F1 .factory/design/<模块>/host.json 声明的 host_tokens 缺失同样退 2 点名路径" $?
+
+h121f2="$ug/h121_f2"; rm -rf "$h121f2"; mkdir -p "$h121f2/.factory" "$h121f2/mod"
+printf '<svg aria-label="Close"></svg>\n' > "$h121f2/mod/Icon.tsx"
+printf '{"mode": "host_exten"}\n' > "$h121f2/.factory/ui-host.json"
+ho="$(uig tokens "$h121f2" --root "$h121f2" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host_exten' && has "$ho" 'greenfield' && has "$ho" 'host-extend'
+ok "#121 F2 配置 mode 写错 host_exten 退 2 并列出合法值" $?
+printf '{"mode": "host extend"}\n' > "$h121f2/.factory/ui-host.json"
+ho="$(uig tokens "$h121f2" --root "$h121f2" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host extend' && has "$ho" 'greenfield' && has "$ho" 'host-extend'
+ok "#121 F2 配置 mode 写错 host extend 退 2 并列出合法值" $?
+printf '{"mode": "host-extend", "hostTokens": ["host/tokens.css"]}\n' > "$h121f2/.factory/ui-host.json"
+ho="$(uig tokens "$h121f2" --root "$h121f2" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hostTokens' && has "$ho" 'host_tokens' && has "$ho" 'brand_allow' && has "$ho" 'mode'
+ok "#121 F2 未知配置键 hostTokens 退 2 并列出合法键" $?
+
+h121f3="$ug/h121_f3"; rm -rf "$h121f3"; mkdir -p "$h121f3/.factory" "$h121f3/host" "$h121f3/mod"
+printf ':root { --app-control-h-md: 32px; }\n' > "$h121f3/host/tokens.css"
+printf 'export const BrandLockup = () => <svg aria-label="Brand"></svg>;\n' > "$h121f3/host/BrandLockup.tsx"
+printf '{"mode": "host-extend", "host_tokens": ["host/tokens.css"], "brand_allow": ["host/BrandLockup.tsx"]}\n' > "$h121f3/.factory/ui-host.json"
+printf 'export const Logo = () => <svg viewBox="0 0 24 24"><path d="M0 0" /></svg>;\n' > "$h121f3/mod/Logo.tsx"
+ho="$(uig tokens "$h121f3" --root "$h121f3" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hand-drawn-brand' && has "$ho" 'mod/Logo.tsx:1'
+ok "#121 F3 文件名 Logo.tsx 内联 <svg> 无品牌属性也必拦退 2" $?
+printf '{"mode": "host-extend", "host_tokens": ["host/tokens.css"], "brand_allow": ["host/BrandLockup.tsx", "mod/Logo.tsx"]}\n' > "$h121f3/.factory/ui-host.json"
+ho="$(uig tokens "$h121f3" --root "$h121f3" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过' && ! has "$ho" 'hand-drawn-brand'
+ok "#121 F3 品牌文件名文件列入 brand_allow 白名单放行退 0" $?
+rm -f "$h121f3/mod/Logo.tsx"
+printf '{"mode": "host-extend", "host_tokens": ["host/tokens.css"], "brand_allow": ["host/BrandLockup.tsx"]}\n' > "$h121f3/.factory/ui-host.json"
+printf 'export const Icon = () => <svg viewBox="0 0 24 24"><path d="M0 0" /></svg>;\n' > "$h121f3/mod/Icon.tsx"
+ho="$(uig tokens "$h121f3" --root "$h121f3" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过' && ! has "$ho" 'hand-drawn-brand'
+ok "#121 F3 普通 Icon.tsx 无品牌字样内联 <svg> 不误拦退 0" $?
+printf 'export const BrandMark = () => <svg viewBox="0 0 24 24"><path d="M0 0" /></svg>;\n' > "$h121f3/mod/Widget.tsx"
+ho="$(uig tokens "$h121f3" --root "$h121f3" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hand-drawn-brand' && has "$ho" 'mod/Widget.tsx:1'
+ok "#121 F3 组件名 BrandMark 命中品牌线索的内联 <svg> 也必拦退 2" $?
+
+h121f4="$ug/h121_f4"; rm -rf "$h121f4"; mkdir -p "$h121f4/.factory" "$h121f4/host" "$h121f4/mod"
+printf ':root { --app-control-h-md: 32px; }\n' > "$h121f4/host/tokens.css"
+printf '{"mode": "host-extend", "host_tokens": ["host/tokens.css"], "brand_allow": ["host/BrandLockup.tsx"]}\n' > "$h121f4/.factory/ui-host.json"
+printf '// <svg aria-label="Brand"></svg>\nconst u = "https://example.com/a";\n' > "$h121f4/mod/Header.tsx"
+ho="$(uig tokens "$h121f4" --root "$h121f4" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过' && ! has "$ho" 'hand-drawn-brand'
+ok "#121 F4 // 注释里的品牌 <svg> 不误报，https:// URL 不被误当注释" $?
+printf 'const u = "https://example.com/a";\n<svg aria-label="Brand"></svg>\n' > "$h121f4/mod/Header.tsx"
+ho="$(uig tokens "$h121f4" --root "$h121f4" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hand-drawn-brand' && has "$ho" 'mod/Header.tsx:2'
+ok "#121 F4 真实未注释的品牌 <svg> 仍必拦退 2" $?
+
+# #121 第二轮返工：F1 缺/空 host_tokens 与断链配置 fail-closed，F2 JSX 表达式的 > 不截断，F3 module_dirs 生效与校验，F4 显式空/null mode 退 2
+h121r1="$ug/h121_r1"; rm -rf "$h121r1"; mkdir -p "$h121r1/.factory" "$h121r1/mod"
+printf '<svg aria-label="Close"></svg>\n' > "$h121r1/mod/Icon.tsx"
+printf '{"mode":"host-extend"}\n' > "$h121r1/.factory/ui-host.json"
+ho="$(uig tokens "$h121r1" --root "$h121r1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host_tokens' && has "$ho" '.factory/ui-host.json'
+ok "#121 R1 F1 host-extend 缺 host_tokens 退 2，点名缺 host_tokens 与来源 .factory/ui-host.json" $?
+printf '{"mode":"host-extend","host_tokens":[]}\n' > "$h121r1/.factory/ui-host.json"
+ho="$(uig tokens "$h121r1" --root "$h121r1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host_tokens' && has "$ho" '.factory/ui-host.json'
+ok "#121 R1 F1 host_tokens 空列表 [] 退 2，点名缺 host_tokens 与配置来源" $?
+printf '{"mode":"host-extend","host_tokens":""}\n' > "$h121r1/.factory/ui-host.json"
+ho="$(uig tokens "$h121r1" --root "$h121r1" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host_tokens' && has "$ho" '.factory/ui-host.json'
+ok "#121 R1 F1 host_tokens 空串退 2，点名缺 host_tokens 与配置来源" $?
+h121r2="$ug/h121_r2"; rm -rf "$h121r2"; mkdir -p "$h121r2/.factory" "$h121r2/mod"
+printf '2026-12-20 10:00\t home \t 定稿 \t abc1234 \t mode=host-extend\n' > "$h121r2/.factory/ui.tsv"
+printf '<svg aria-label="Brand"></svg>\n' > "$h121r2/mod/Header.tsx"
+ho="$(uig tokens "$h121r2" --root "$h121r2" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host_tokens' && has "$ho" '.factory/ui.tsv'
+ok "#121 R1 F1 仅 .factory/ui.tsv 写 mode=host-extend 且无 host_tokens 退 2，点名来源 .factory/ui.tsv" $?
+h121r3="$ug/h121_r3"; rm -rf "$h121r3"; mkdir -p "$h121r3/.factory" "$h121r3/mod"
+ln -s missing-host.json "$h121r3/.factory/ui-host.json"
+printf '<svg aria-label="Close"></svg>\n' > "$h121r3/mod/Icon.tsx"
+ho="$(uig tokens "$h121r3" --root "$h121r3" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" '.factory/ui-host.json' && has "$ho" '软链接'
+ok "#121 R1 F1 .factory/ui-host.json 是断链软链接 fail-closed 退 2 并点名路径" $?
+h121r3d="$ug/h121_r3d"; rm -rf "$h121r3d"; mkdir -p "$h121r3d/.factory/design/home" "$h121r3d/mod"
+ln -s missing-host.json "$h121r3d/.factory/design/home/host.json"
+printf '<svg aria-label="Close"></svg>\n' > "$h121r3d/mod/Icon.tsx"
+ho="$(uig tokens "$h121r3d" --root "$h121r3d" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" '.factory/design/home/host.json' && has "$ho" '软链接'
+ok "#121 R1 F1 设计目录 host.json 是断链软链接 fail-closed 退 2 并点名路径" $?
+h121r4="$ug/h121_r4"; rm -rf "$h121r4"; mkdir -p "$h121r4/mod"
+ho="$(uig tokens "$h121r4" --root "$h121r4" --mode host-extend 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host_tokens' && has "$ho" '--mode host-extend'
+ok "#121 R1 F1 命令行 --mode host-extend 未传 --host-tokens 退 2，点名缺 host_tokens 与命令行来源" $?
+h121r5="$ug/h121_r5"; rm -rf "$h121r5"; mkdir -p "$h121r5/.factory" "$h121r5/host" "$h121r5/mod"
+printf ':root { --app-x: 1px; }\n' > "$h121r5/host/tokens.css"
+printf '{"mode":"host-extend","host_tokens":["host/tokens.css"]}\n' > "$h121r5/.factory/ui-host.json"
+printf 'export const Header = () => <svg onClick={() => go()} aria-label="Brand Logo"><path d="M0 0" /></svg>;\n' > "$h121r5/mod/Header.tsx"
+ho="$(uig tokens "$h121r5" --root "$h121r5" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hand-drawn-brand' && has "$ho" 'mod/Header.tsx:1'
+ok "#121 R2 F2 单行 <svg onClick={() => go()} aria-label=\"Brand Logo\"> 不被 JSX 箭头截断，报 hand-drawn-brand 退 2" $?
+printf 'export const Header = () => (\n  <svg\n    onClick={() => setOpen(value > 10 ? "big > small" : `a > b`)}\n    aria-label="Brand Logo"\n  >\n    <path d="M0 0" />\n  </svg>\n);\n' > "$h121r5/mod/Header.tsx"
+ho="$(uig tokens "$h121r5" --root "$h121r5" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hand-drawn-brand' && has "$ho" 'mod/Header.tsx:2'
+ok "#121 R2 F2 多行 JSX 箭头/比较符/引号表达式里的 > 不截断，后续 aria-label 品牌属性照常拦退 2" $?
+printf 'export const Header = () => <svg onClick={() => go()}><path d="M0 0" /></svg>;\n' > "$h121r5/mod/Header.tsx"
+ho="$(uig tokens "$h121r5" --root "$h121r5" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过' && ! has "$ho" 'hand-drawn-brand'
+ok "#121 R2 F2 普通无品牌属性 <svg onClick={() => go()}><path/></svg> 不误报退 0" $?
+h121r6="$ug/h121_r6"; rm -rf "$h121r6"; mkdir -p "$h121r6/.factory" "$h121r6/host" "$h121r6/mod-a" "$h121r6/other"
+printf ':root { --app-control-h-md: 32px; }\n' > "$h121r6/host/tokens.css"
+printf '{"mode":"host-extend","host_tokens":["host/tokens.css"],"module_dirs":["mod-a"]}\n' > "$h121r6/.factory/ui-host.json"
+printf '<svg aria-label="Brand Logo"></svg>\n' > "$h121r6/other/Header.tsx"
+printf ':root { --app-control-h-md: 36px; }\n' > "$h121r6/other/tokens.css"
+printf '<svg aria-label="Close"></svg>\n' > "$h121r6/mod-a/Icon.tsx"
+ho="$(uig tokens "$h121r6" --root "$h121r6" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过' && ! has "$ho" 'hand-drawn-brand' && ! has "$ho" 'host-token-override'
+ok "#121 R3 F3 module_dirs:[mod-a] 只扫 mod-a，other/ 的品牌 SVG 与宿主令牌覆写均不扫退 0" $?
+printf '<svg aria-label="Brand Logo"></svg>\n' > "$h121r6/mod-a/Header.tsx"
+ho="$(uig tokens "$h121r6" --root "$h121r6" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'hand-drawn-brand' && has "$ho" 'mod-a/Header.tsx:1' && ! has "$ho" 'other/Header.tsx'
+ok "#121 R3 F3 module_dirs 列出的 mod-a 内品牌 SVG 照常拦退 2，不点名 other/" $?
+printf '{"mode":"host-extend","host_tokens":["host/tokens.css"],"module_dirs":["mod-missing"]}\n' > "$h121r6/.factory/ui-host.json"
+ho="$(uig tokens "$h121r6" --root "$h121r6" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'module_dirs' && has "$ho" 'mod-missing' && has "$ho" '不存在'
+ok "#121 R3 F3 module_dirs 含不存在路径退 2 并点名 module_dirs 与路径" $?
+printf 'x\n' > "$h121r6/mod-a/notdir.txt"
+printf '{"mode":"host-extend","host_tokens":["host/tokens.css"],"module_dirs":["mod-a/notdir.txt"]}\n' > "$h121r6/.factory/ui-host.json"
+ho="$(uig tokens "$h121r6" --root "$h121r6" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'module_dirs' && has "$ho" '不是目录'
+ok "#121 R3 F3 module_dirs 指向非目录退 2" $?
+printf '{"mode":"host-extend","host_tokens":["host/tokens.css"],"module_dirs":["../outside"]}\n' > "$h121r6/.factory/ui-host.json"
+ho="$(uig tokens "$h121r6" --root "$h121r6" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'module_dirs' && has "$ho" '越出项目根'
+ok "#121 R3 F3 module_dirs 越出项目根退 2" $?
+h121r7="$ug/h121_r7"; rm -rf "$h121r7"; mkdir -p "$h121r7/.factory" "$h121r7/host" "$h121r7/mod"
+printf ':root { --app-x: 1px; }\n' > "$h121r7/host/tokens.css"
+printf '{"mode":"","host_tokens":["host/tokens.css"]}\n' > "$h121r7/.factory/ui-host.json"
+ho="$(uig tokens "$h121r7" --root "$h121r7" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'mode' && has "$ho" 'greenfield' && has "$ho" 'host-extend' && has "$ho" '""'
+ok "#121 R4 F4 显式 mode 空串退 2 并列出合法值 greenfield / host-extend" $?
+printf '{"mode":null,"host_tokens":["host/tokens.css"]}\n' > "$h121r7/.factory/ui-host.json"
+ho="$(uig tokens "$h121r7" --root "$h121r7" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'mode' && has "$ho" 'null' && has "$ho" 'greenfield' && has "$ho" 'host-extend'
+ok "#121 R4 F4 显式 mode null 退 2 并列出合法值 greenfield / host-extend" $?
+printf '{"mode":123,"host_tokens":["host/tokens.css"]}\n' > "$h121r7/.factory/ui-host.json"
+ho="$(uig tokens "$h121r7" --root "$h121r7" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'mode' && has "$ho" 'greenfield' && has "$ho" 'host-extend'
+ok "#121 R4 F4 显式 mode 非字符串类型退 2 并列出合法值" $?
