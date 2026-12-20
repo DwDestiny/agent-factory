@@ -5,9 +5,9 @@ description: 通用软件工厂：定义业务、梳理业务、方案设计（�
 
 # 工厂模式
 
-> 0.12.0-beta.9 · 2026-12-19 · 通用方法，不含项目内容
+> 0.12.0-beta.10 · 2026-12-20 · 通用方法，不含项目内容
 
-**先让一件活可信，再让很多件活并行**：有人真用过、留证据，不靠作者自述。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
+**先让一件活可信，再让很多件活并行**：有人真用过、留证据。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
 
 | 步骤 | 快捷命令 | 读 |
 |---|---|---|
@@ -36,8 +36,9 @@ description: 通用软件工厂：定义业务、梳理业务、方案设计（�
 ## 命令
 ```
 fac agents [use <工人…>]
+fac demo [--fast|--no-open|--out|--json]
 fac issue <草稿> [--send]
-fac health [--holds|--full|--json|--drop <活名> <工人>]
+fac health [--holds|--full|--json|--drop]
 fac hook stop|status|install|heartbeat|watchdog
 fac init | resources | places | cap
 fac start [--json] [--小活] [--user <原话>]
@@ -48,21 +49,21 @@ fac add <活名>
 fac pump [分钟]
 fac types
 fac split [--graph|--check-batch]
-fac report [--all] [--days N] [--json] [--period|--ver|--compare|--md]
+fac report [--all|--days N|--json|--period|--ver|--compare|--md]
 fac ui <子命令>…  双轨见 assets/design-team/dual-track.md
 fac dispatch
 fac patrol [--once|--fix|--json]
 fac adopt [--done|--json]
 fac issue-report [list|show|send|dismiss|mode]
-fac board [--out 文件] [--serve [端口]]
-fac watch [没动静分钟] [最多分钟]
+fac board [--out|--serve]
+fac watch [静|总分]
 fac stop <活名>
 fac stage [skip <步骤> <理由>]
 fac commands [--rm]
 fac goal
 fac repo
 fac trial [版本]
-fac fulltest [--ver] [--account] [--engine] [--dry-run] | check | status
+fac fulltest [--ver|--account|--engine|--dry-run]|check|status
 fac ready <外人审活名> [--beta]
 fac verifier <引擎>
 fac receipt <作者工作树> <验收活名> | --user <原话>

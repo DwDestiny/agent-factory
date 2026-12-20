@@ -2,6 +2,23 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.0-beta.10 · 2026-12-20
+
+- **30 秒零密钥本地试玩 `fac demo` 与 npm 发布就绪（`G2`，PR #118）**：
+  - 新增 `scripts/demo.py` 与 `fac demo [--fast] [--no-open] [--keep] [--out <目录>] [--json]`（非 git 目录亦可零密钥、离线运行）：在隔离临时目录 30 秒内真实走完「3 路独立 git worktree 并行施工 → 独立验收拦截修复 → 增量测试 → 自动合批 → 生成 100% 脱敏五层决策看板 HTML」，支持 `SIGINT` 干净清理；
+  - `scripts/install.mjs` 新增 `--demo`（零联网直达试玩）、`--antigravity` 与 `--help`（未知参数/非法值退 2 不误装）；`package.json` 移除 `"private": true`、补齐英文高转化简介与 18 个高搜 `keywords` 及独立试玩 `files` 清单，做好 `0.12.0` 正式发布 npm 准备。
+- **英文默认旗舰双语 README、极简机械线稿视觉套件与双语发版模板（`G3`，PR #119）**：
+  - 根 `README.md` 升级为英文默认旗舰说明，原中文说明同步迁至 `README.zh-CN.md`（删除 `README.en.md` 与 16 张旧卡通图），顶部显眼双语切换，前 30 行提供可复制 `npx agent-factory --demo` 与一键安装命令，新增 `Built with Agent Factory` 徽章与 Star History；
+  - `assets/images/` 全面替换为浅/深双主题自适应的**极简精密机械线稿**视觉套件（`hero-{light,dark}.svg`、`arch-{light,dark}.svg`、`social-preview.png`、`board-{light,dark}.png`、2.0 MB 函数式机械流水线动图 `demo-pipeline.webp`），并新增独立清单 `references/visibility-checklist.md`（主桶 38,000 B 外单独限长 `<= 3,200` B）；
+  - `scripts/release` 适配 `README.md` + `README.zh-CN.md` 同步与贡献者墙校验，升级 GitHub Release Notes 为中英双语亮点与 Quick Try 模板；同步清理 `AGENTS.md`、`CONTRIBUTING.md`、`SECURITY.md`、`.github/SECURITY.md` 的 `README.en.md` 链接。
+- **GitHub 社区信任模板与 `fac repo` 公开仓增长体检（`G1`、`G4`，PR #118、#119）**：
+  - 新增 `.github/ISSUE_TEMPLATE/{bug_report,feature_request,install_help,config}.yml`（衔接 `fac issue-report` 脱敏字段并指向 Discussions 与 Security Advisories）、`.github/PULL_REQUEST_TEMPLATE.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CITATION.cff`，并完成 GitHub 仓库英文 About、20 个高搜 Topics 与 Discussions 配置；
+  - `scripts/repo-check.py` 新增公开仓转化体检 `scan_growth`（仅公开仓出 `建议 [开源转化]`，内部仓零打扰）：核查前 30 行真实 CLI 安装/试玩命令（拒绝英文散文误判）、视觉演示图/视频与纯 ASCII 媒体路径、社区模板、双语切换链接并联动 `references/visibility-checklist.md`，支持 `.factory/repo-ok` 豁免且 `--json` 字段完全一致。
+- **第十四次巡园实锤边界修复与地图同步（`G5`，PR #119）**：
+  - 修复 `scripts/efficiency.py` `_git_run` 与 `record-size` 传入空串/空白/`None` 工作树时 `git -C ""` 回落当前目录写假样本的问题，恢复空串 fail-closed 自检断言；
+  - 修复 `scripts/pump.py` `maybe_queue_quality_sweep` 生成 `prod-evidence.txt` 时按是否存在 `.factory/evidence.sh` 区分文案，补充两态回归用例；
+  - 同步刷新 `.agents/skills/verify-factory/features/`（`adopt.md` 补 `--only ci`、新增 `demo.md`）与 `.agents/skills/split-factory/SKILL.md`（纳入 E1 默认拆活硬闸、并行冲突预警、返工保留地盘与基线写法）。
+
 ## 0.12.0-beta.9 · 2026-12-19
 
 - **拆活与最大并行升级为 `fac add` 默认硬闸及入队冲突预警（`E1`，PR #114）**：
