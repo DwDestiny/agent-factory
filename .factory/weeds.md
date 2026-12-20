@@ -345,3 +345,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **新45（低 findings 承接闭环）**：4 份审查共 12 条 `[低]` 无逐条处置表；`G2` 第 2 轮已带回处理低项，`beta.10` 同步修掉 `beta.9` 遗留的 2 条 E4 实锤低项（`scripts/efficiency.py` `measure_wt_diff("")` 空串回落当前目录、恢复被删空串断言；`scripts/pump.py` 仅确无 `.factory/evidence.sh` 才写“未配置”），并在下一轮园丁 PR 给 `forms.py`/`pump.py` 补 findings 逐条处置闭环；
    - **新43/新39/新17/新18**：补齐空串 fail-closed 与 g4 `ascii_media`/`bilingual_link` 正反自检用例、用真 YAML 解析校验社区模板、安装命令仅认代码围栏内命令行；
    - **新21（功能地图与拆活文档同步）**：随 `beta.10` 给 `.agents/skills/verify-factory/features/adopt.md` 补 `--only ci`（覆盖 E3 合批重跑），重写压缩 `.agents/skills/split-factory/SKILL.md` 纳入 E1 默认拆活硬闸与基线写法，并补齐 `beta.10`（`demo`/社区模板/公开仓体检）地图行。
+
+
+## 第十五次巡园 2026-12-20（garden-sweep-1220-0453，pi-beam）
+
+窗口 `12-19 21:44..12-20 04:53`（beta 合入 PR #118/#119、发布 `v0.12.0-beta.10` `980bcb8`、完成 `0.12` 三路独立体验与全量 `fac fulltest`，并提前拦下 `0.12.0` 正式版 `LEGACY_BLOCK_FROM` 阻断）；`prod-evidence.txt` 非空（41 B），过程打分 9 行已记 `grades.tsv`。
+
+1. **新提 新47–新51（及即刻处置）**：
+   - **新47（sanitize 已知前缀 fail-open）**：裸写全小写已知前缀与含占位词的已知前缀绕过扫描 → **已在 `b012-trial-fixes` 根治并补正负向自检（随 0.12.0 合入）**。
+   - **新48（无 origin/远端不可达仓库 `fac health` 误报 remote）**：`factory_sync` `elif` 分支误置 `rdiff=1` 与第 306 行漏查 `refs/heads/$BASE` → **已在 `b012-trial-fixes` 根治并补真实不可达 HTTPS 远端实测与自检（随 0.12.0 合入）**。
+   - **新49/新50/新51（帮助/契约低项、`fac repo` 默认汇总、`--user` 授权与真绕闸区分）**：已登记进 #120，与工人刷新时间解析 + 退 0 限额拦截 + 到点自动探活复工闭环一同排入 **`0.12.1`** 收口。
+2. **老类跟进**：发版前拦截的 `LEGACY_BLOCK_FROM="0.12.0"` 与成熟仓库 `p6_evidence` 识别已在 `b012-legacy-p6-fix` 根治（随 `0.12.0` 合入）。
