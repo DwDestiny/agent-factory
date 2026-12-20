@@ -1632,3 +1632,222 @@ rm -f "$CF/cooldown/fam1" "$EN/fam1" "$EN/fam2" "$EN/famb3"
 [ "$a26" = fam2 ] && [ "$a" = 0 ] && [ "$j26" = famb3 ] && [ "$b" = 0 ] && [ "$j26s" = fam2 ] && [ "$c" = 0 ]; r=$?
 [ "$r" = 0 ] || echo "--26 a26=${a26} j26=${j26} j26s=${j26s} rc=${a}${b}${c}--"
 ok "has_alternative 按引擎名排除：同一家双账号 fam1 冷却时作者 alt 返回 fam2；验收有异族时只选异族，单家族才同家姐妹（${a26}/${j26}/${j26s}）" $r
+
+# 27. has_alternative 绝不把任何被 engine_block_line 挡住的引擎（含刚限流 near、试跑锁定 trial、冷却、95%、非优先 85%、并发满）
+#     当成能立即接活的替代者：候选还必须经 engine_block_line 核验，非空就返回空，避免两家长冷却时退回 75 打转
+#     （负向核对：has_alternative 只信 select_engine 的兜底返回值，pi-beam/zcode 都冷却时仍返回 zcode，红；
+#      只拦 cooling/fault_cooling/quota95/quota85/capped 漏 near/trial 时，刚限流候选仍返回 zcode，红）
+D27="$T/alt27"; mkdir -p "$D27/h/engines" "$D27/r/_tmp/factory" "$D27/h/cooldown" "$D27/h/quota" "$D27/h/leases"
+for e27 in pi-beam zcode; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$D27/h/engines/$e27"; done
+chmod +x "$D27/h/engines/"*
+alt27="$(FAC_HOME="$D27/h" FAC_ENGINES='pi-beam zcode' python3 - "$H" "$D27" <<'PYA27'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import enginefault, placing, quota
+D = sys.argv[2]; fac = os.environ["FAC_HOME"]; root = D + "/r"; now = time.time()
+def put_cd(name, until, why="额度用完"):
+    with open(os.path.join(fac, "cooldown", name), "w", encoding="utf-8") as f:
+        f.write("%d %s\n" % (int(until), why))
+def clean_cd():
+    for n in ("pi-beam", "zcode"):
+        try: os.unlink(os.path.join(fac, "cooldown", n))
+        except OSError: pass
+
+def put_near(name, t=None):
+    os.makedirs(os.path.join(fac, "near-limit"), exist_ok=True)
+    with open(os.path.join(fac, "near-limit", name), "w", encoding="utf-8") as f:
+        f.write("%d 最近一次限流\n" % int(now if t is None else t))
+def put_q(name, pct):
+    with open(os.path.join(fac, "quota", name + ".json"), "w", encoding="utf-8") as f:
+        json.dump({"plan": "p", "windows": [{"name": "5小时", "used_pct": pct,
+                   "resets_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3600))}]}, f)
+def lease(job, eng):
+    row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": os.getpid(), "proc_start": placing.process_start(os.getpid()),
+           "ts": now, "remote_pid": "", "job": job, "engine": eng, "role": "作者", "project": "r",
+           "place": "本机", "place_type": "local", "conn": "", "group": ""}
+    with placing.lease_lock():
+        return placing.write_lease(row)
+# 1. 两家都额度冷却：不能把 zcode 当替代者
+put_cd("pi-beam", now + 900); put_cd("zcode", now + 900)
+print("bothcool", repr(quota.has_alternative(root, "作者", "pi-beam")))
+# 2. 只剩另一家冷却：同样不接
+os.unlink(os.path.join(fac, "cooldown", "pi-beam"))
+print("altcool", repr(quota.has_alternative(root, "作者", "pi-beam")))
+clean_cd()
+# 2b. 刚限流（near）：不能把仍在 near 的 zcode 当替代者
+put_near("zcode")
+print("near", repr(quota.has_alternative(root, "作者", "pi-beam")))
+os.unlink(os.path.join(fac, "near-limit", "zcode"))
+# 2c. 试跑锁定（trial）：不能把正在试跑的 zcode 当替代者
+os.makedirs(os.path.dirname(enginefault.state_path("zcode")), exist_ok=True)
+with open(enginefault.state_path("zcode"), "w", encoding="utf-8") as f:
+    json.dump({"family": "zcode", "failures": [], "strikes": 1, "until": 0, "kind": "上游故障",
+               "reason": "502", "trial": {"job": "tj", "engine": "zcode", "root": root, "started": now}}, f)
+print("trial", repr(quota.has_alternative(root, "作者", "pi-beam")))
+try: os.unlink(enginefault.state_path("zcode"))
+except OSError: pass
+# 3. 工人故障冷却（上游故障两件起冷却）
+enginefault.record_failure("zcode", "zcode", "j1", "上游故障", "502")
+enginefault.record_failure("zcode", "zcode", "j2", "上游故障", "502")
+print("faultcool", repr(quota.has_alternative(root, "作者", "pi-beam")))
+try: os.remove(os.path.join(fac, "cooldown", "zcode"))
+except OSError: pass
+stp = enginefault.state_path("zcode")
+try: os.unlink(stp)
+except OSError: pass
+# 4. 85% 只挡非优先；标了优先的活照旧能接
+put_q("zcode", 86.0)
+print("q85", repr(quota.has_alternative(root, "作者", "pi-beam")))
+print("q85pri", repr(quota.has_alternative(root, "作者", "pi-beam", priority=True)))
+# 5. 95% 优先也不接
+put_q("zcode", 96.0)
+print("q95", repr(quota.has_alternative(root, "作者", "pi-beam", priority=True)))
+# 6. 并发满（FAC_CAP_ZCODE=1 且一条活跃租约）不接
+os.unlink(os.path.join(fac, "quota", "zcode.json"))
+os.environ["FAC_CAP_ZCODE"] = "1"
+lf = lease("l1", "zcode")
+print("capped", repr(quota.has_alternative(root, "作者", "pi-beam")))
+try: os.unlink(lf)
+except OSError: pass
+PYA27
+)"; a=$?
+has "$alt27" "bothcool ''" && has "$alt27" "altcool ''" && has "$alt27" "near ''" && has "$alt27" "trial ''" && has "$alt27" "faultcool ''" && has "$alt27" "q85 ''" && has "$alt27" "q85pri 'zcode'" && has "$alt27" "q95 ''" && has "$alt27" "capped ''"; b=$?
+rm -rf "$D27"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--27 a=$a b=$b--"; echo "$alt27"; }
+ok "has_alternative 只认能立即接活的替代者：刚限流 near/试跑锁定 trial/额度冷却/工人故障冷却/非优先 85%/95%/并发满都返回空，优先 85% 照旧可接 $a$b" $r
+
+# 28. _dyn_caps 与 placing 同源读静态账号并发上限（FAC_CAP_<工人> 或启动脚本头部“# 账号并发上限：N”）：
+#     pi 静态上限 2 且有 2 条活跃租约（2/2）时直接标 capped，选人让给空闲姐妹 pi2；未满照旧不标
+#     （负向核对：_dyn_caps 不算引擎静态上限，启动脚本写了上限也选满额 pi、不让 pi2，红）
+D28="$T/cap28"; mkdir -p "$D28/h/engines" "$D28/r/_tmp/factory" "$D28/h/leases"
+printf '#!/usr/bin/env bash\n# 同一家：pi\n# 账号并发上限：2\necho 0 > "$3/rc"\n' > "$D28/h/engines/pi"
+printf '#!/usr/bin/env bash\n# 同一家：pi\necho 0 > "$3/rc"\n' > "$D28/h/engines/pi2"
+chmod +x "$D28/h/engines/pi" "$D28/h/engines/pi2"
+cap28="$(FAC_HOME="$D28/h" FAC_ENGINES='pi pi2' python3 - "$H" "$D28" <<'PYC28'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing, quota
+D = sys.argv[2]; fac = os.environ["FAC_HOME"]; root = D + "/r"; now = time.time()
+def lease(job, eng):
+    row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": os.getpid(), "proc_start": placing.process_start(os.getpid()),
+           "ts": now, "remote_pid": "", "job": job, "engine": eng, "role": "作者", "project": "r",
+           "place": "本机", "place_type": "local", "conn": "", "group": ""}
+    with placing.lease_lock():
+        return placing.write_lease(row)
+l1 = lease("a1", "pi"); l2 = lease("a2", "pi")
+cap, reasons = quota._dyn_caps(root, engines=["pi", "pi2"])
+print("hdr", "pi" in cap, "pi2" in cap)
+r = quota.select_engine(root, "作者")
+print("pick", r.get("engine"), any("pi 先不选" in x and "上限" in x for x in r.get("stderr") or []))
+os.unlink(l1)
+cap, _ = quota._dyn_caps(root, engines=["pi", "pi2"])
+print("one", "pi" in cap)
+os.unlink(l2)
+# 同一来源也认 FAC_CAP_<工人>（去掉脚本头部的行）
+open(os.path.join(fac, "engines", "pi"), "w", encoding="utf-8").write("#!/usr/bin/env bash\n# 同一家：pi\necho 0 > \"$3/rc\"\n")
+os.chmod(os.path.join(fac, "engines", "pi"), 0o755)
+os.environ["FAC_CAP_PI"] = "2"
+l3 = lease("a3", "pi"); l4 = lease("a4", "pi")
+cap, _ = quota._dyn_caps(root, engines=["pi", "pi2"])
+print("env", "pi" in cap, "pi2" in cap)
+for f in (l3, l4):
+    try: os.unlink(f)
+    except OSError: pass
+PYC28
+)"; a=$?
+has "$cap28" "hdr True False" && has "$cap28" "pick pi2 True" && has "$cap28" "one False" && has "$cap28" "env True False"; b=$?
+rm -rf "$D28"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--28 a=$a b=$b--"; echo "$cap28"; }
+ok "静态账号并发上限同步进选人：启动脚本“账号并发上限”与 FAC_CAP_<工人> 2/2 都标 capped 让出空闲姐妹 pi2，未满不挡 $a$b" $r
+
+# 29. 静态账号并发上限唯一真源贯穿放置：启动脚本头部“# 账号并发上限：2”（无 FAC_CAP_*、不在 WORKER_CAPS、无空闲姐妹）
+#     跑满 2 条活跃非构建租约后，placing.place() / placing.py plan / fac plan 都拒放第 3 件，原因写“账号并发满了（2 件）”；
+#     构建租约不算账号并发，撤掉两条工人租约只留构建租约时照放
+#     （负向核对：placing.static_cap_limit 不读启动脚本头部，只照 WORKER_CAPS/FAC_CAP，第 3 件照放，红）
+D29="$T/cap29"; DH29="$D29/h"; DR29="$D29/r"
+mkdir -p "$DH29/engines" "$DR29/_tmp/factory/p29" "$DR29/.factory"
+printf '#!/usr/bin/env bash\n# 账号并发上限：2\necho 0 > "$3/rc"\n' > "$DH29/engines/hdr2"
+chmod +x "$DH29/engines/hdr2"
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' > "$DR29/_tmp/factory/p29/brief.md"
+printf 'FAC_UI=no\n' > "$DR29/.factory/config"
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p29cap
+cap29="$(FAC_HOME="$DH29" FAC_ENGINES='hdr2' python3 - "$H" "$DR29" "$PWD" <<'PYC29'
+import os, subprocess, sys, time
+H, root, facroot = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, H + "/scripts")
+import placing
+brief = os.path.join(root, "_tmp", "factory", "p29", "brief.md")
+pid = os.getpid(); ps = placing.process_start(pid)
+def lease(job, kind="worker"):
+    row = {"kind": kind, "cpu": 0.1, "mem": 0.1, "pid": pid, "proc_start": ps, "ts": time.time(),
+           "remote_pid": "", "job": job, "engine": "hdr2", "role": "作者", "project": os.path.basename(root),
+           "place": "本机", "place_type": "local", "conn": "", "group": ""}
+    with placing.lease_lock():
+        return placing.write_lease(row)
+l1 = lease("p29a"); l2 = lease("p29b")
+print("static", placing.static_cap_limit("hdr2"), placing.cap_limit("hdr2"))
+print("bc", placing.base_context(root, "hdr2", True)["caps"].get("hdr2"))
+print("capfull", "hdr2" in placing.cap_full_engines())
+r = placing.place(root, "p29", "hdr2", "调研", brief, register=False)
+reasons = [x for ev in r.get("evaluations") or [] for x in ev.get("reasons") or []]
+print("place", r.get("selected") is None, any("账号并发满了（2 件）" in x for x in reasons))
+cli = subprocess.run([sys.executable, os.path.join(H, "scripts", "placing.py"), "plan", "--root", root,
+                      "--job", "p29", "--engine", "hdr2", "--role", "调研", "--brief", brief],
+                     capture_output=True, text=True, env=dict(os.environ))
+cout = cli.stdout + cli.stderr
+print("cli", cli.returncode, "账号并发满了（2 件）" in cout, "决定：local" not in cout)
+fac = subprocess.run(["bash", os.path.join(H, "fac"), "plan", "p29cap", "hdr2", "调研"],
+                     cwd=facroot, capture_output=True, text=True, env=dict(os.environ))
+fout = fac.stdout + fac.stderr
+print("facplan", fac.returncode, "账号并发满了（2 件）" in fout, "决定：local" not in fout)
+os.unlink(l1); os.unlink(l2)
+lb = lease("p29build", "build")
+r2 = placing.place(root, "p29", "hdr2", "调研", brief, register=False)
+print("buildfree", bool(r2.get("selected")))
+os.unlink(lb)
+PYC29
+)"; a=$?
+has "$cap29" "static 2 2" && has "$cap29" "bc 2" && has "$cap29" "capfull True" && has "$cap29" "place True True" && has "$cap29" "cli 1 True True" && has "$cap29" "facplan 1 True True" && has "$cap29" "buildfree True"; b=$?
+rm -rf "$D29" _tmp/factory/p29cap
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--29 a=$a b=$b--"; echo "$cap29"; }
+ok "启动脚本头部“账号并发上限”唯一真源贯穿放置：2/2 后 placing.place()/placing.py plan/fac plan 都拒放第 3 件并报“账号并发满了（2 件）”，构建租约不算 $a$b" $r
+
+# 30. 放宽兜底不拿冷却引擎压过并发暂满的在役引擎：1 个 capped 付费引擎（devin 并发满）+ 1 个 cooling 免费引擎（pi-beam 冷却中）时，
+#     quota.py next 必须返回非冷却的 devin（供放置层清晰报并发满），绝不挑冷却中的 pi-beam；全部都在冷却时照旧兜底（免费优先）
+#     （负向核对：放宽候选不剔 cooling，免费优先选到冷却的 pi-beam，红）
+D30="$T/nocool30"; DH30="$D30/h"; DR30="$D30/r"
+mkdir -p "$DH30/engines" "$DR30/_tmp/factory" "$DH30/cooldown"
+printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$DH30/engines/devin"
+printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$DH30/engines/pi-beam"
+chmod +x "$DH30/engines/devin" "$DH30/engines/pi-beam"
+printf '%d 日额度用完\n' "$(( $(date +%s) + 21600 ))" > "$DH30/cooldown/pi-beam"
+nocool30="$(FAC_HOME="$DH30" FAC_ENGINES='devin pi-beam' python3 - "$H" "$DR30" <<'PYC30'
+import os, subprocess, sys, time
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, H + "/scripts")
+import placing, quota
+env = dict(os.environ); env["FAC_CAP_DEVIN"] = "1"
+os.environ["FAC_CAP_DEVIN"] = "1"
+row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": os.getpid(), "proc_start": placing.process_start(os.getpid()),
+       "ts": time.time(), "remote_pid": "", "job": "blk30", "engine": "devin", "role": "作者", "project": "r",
+       "place": "本机", "place_type": "local", "conn": "", "group": ""}
+with placing.lease_lock():
+    lf = placing.write_lease(row)
+r = quota.select_engine(root, "作者")
+print("sel", r.get("engine"))
+p = subprocess.run([sys.executable, os.path.join(H, "scripts", "quota.py"), "next", "--root", root, "--role", "作者"],
+                   capture_output=True, text=True, env=env)
+print("next", p.returncode, (p.stdout.strip().split() or [""])[0])
+os.unlink(lf)
+# 全部都在冷却：照旧放宽兜底，免费优先照旧（不是空选）
+os.environ.pop("FAC_CAP_DEVIN", None)
+with open(os.path.join(os.environ["FAC_HOME"], "cooldown", "devin"), "w", encoding="utf-8") as f:
+    f.write("%d 日额度用完\n" % int(time.time() + 21600))
+r2 = quota.select_engine(root, "作者")
+print("allcool", r2.get("engine"))
+PYC30
+)"; a=$?
+has "$nocool30" "sel devin" && has "$nocool30" "next 0 devin" && has "$nocool30" "allcool pi-beam"; b=$?
+rm -rf "$D30"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--30 a=$a b=$b--"; echo "$nocool30"; }
+ok "放宽兜底不拿冷却压过在役：devin 并发满 + pi-beam 冷却中时 quota.py next 返回非冷却的 devin，不挑冷却的 pi-beam；全冷却照旧兜底 $a$b" $r

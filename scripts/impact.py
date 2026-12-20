@@ -272,8 +272,10 @@ def _selfcheck_files(wt):
 
 def _bad_sections(wt, tests, cmd):
     """工作树有 scripts/selfcheck/common.sh 时，按分片表校验测试名：
-    模板含 --only（或者测试名看起来是 scripts/selfcheck/*.sh 的节名）时，任何不在 sections(wt) 里的
-    名字（common/run/partition/cipre/goal/rb/schedproj 这类辅助脚本）都算非法，调用方要立刻回退全量。"""
+    模板含 --only（如 bash scripts/selfcheck.sh --only {tests}）时，任何不在 sections(wt) 里的名字
+    （common/run/partition 这类辅助脚本，以及 scripts/ci_kit_test.py、tests/test_a.py 这类 .py 单测路径）
+    都算非法，调用方要立刻回退全量；不含 --only 的自定义测试命令（如 pytest {tests}）照旧保留文件路径。
+    没写命令、或命令里没有 --only 时，只拦明显是自检节名/辅助脚本、却不是真节的名字。"""
     secs = sections(wt)
     if not secs:
         return []
@@ -281,12 +283,15 @@ def _bad_sections(wt, tests, cmd):
     files = _selfcheck_files(wt)
     if not cmd:
         return [t for t in tests if not SECTION_RE.fullmatch(t) or t not in secs]
+    only_mode = bool(re.search(r"(?:^|\s)--only(?:\s|=|$)", cmd))
     bad = []
     for t in tests:
         if t in secs:
             continue
         if not isinstance(t, str) or not t:
             bad.append(str(t)); continue
+        if only_mode:
+            bad.append(t); continue
         if t.startswith("scripts/selfcheck/"):
             bad.append(t); continue
         # 只有“看起来就是自检节名”的简单词（common/run/partition/nope…，或工作树里 scripts/selfcheck/<名>.sh

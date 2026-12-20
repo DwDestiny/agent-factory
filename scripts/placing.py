@@ -38,7 +38,7 @@ STARTING_MEM_S = 60
 STARTING_CPU_S = 90
 SETTLED_CPU_SHARE = 0.3
 # 账号并发上限（用户 2026-12-14）：devin 在自己机器上同时最多 6 个；zcode 不设，交给资源。
-# 插件 meta 写 account_cap=no 的场所（借来的别家机器）不算进来。要改就配 FAC_CAP_<工人>=N（环境变量或这台机器的 ~/.config/factory/config；账号并发是机器级的，项目 config 里写了不算）。
+# 插件 meta 写 account_cap=no 的场所（借来的别家机器）不算进来。要改就配 FAC_CAP_<工人>=N（环境变量或这台机器的 ~/.config/factory/config；账号并发是机器级的，项目 config 里写了不算），或在启动脚本头部写“# 账号并发上限：N”（优先级 FAC_CAP > WORKER_CAPS > 脚本头部，唯一真源 static_cap_limit）。
 WORKER_CAPS = {"devin": 6}
 DRIVER_TYPES = {"host", "shared"}
 
@@ -1367,19 +1367,49 @@ def _health_score_module():
     return health_score
 
 
+CAP_RE = re.compile(r"^#\s*账号并发上限[：:]\s*(\d+)\s*$")
+
+
+def _script_cap_limit(engine):
+    """启动脚本头部“# 账号并发上限：N”里的正整数上限（同原先 CAP_RE 的读法）：找不到脚本、读不到、
+    没写或非法值（非正整数）都返回 None。"""
+    try:
+        path = places_mod.engine_script(engine)
+    except Exception:
+        return None
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(4000)
+    except OSError:
+        return None
+    for line in text.splitlines():
+        m = CAP_RE.match(line)
+        if m:
+            try:
+                n = int(m.group(1))
+            except (TypeError, ValueError):
+                return None
+            return n if n > 0 else None
+    return None
+
+
 def static_cap_limit(engine):
-    """静态的账号并发上限：FAC_CAP_<工人>（环境变量优先，其次本机 config），没配就照 WORKER_CAPS 的缺省。"""
-    if engine in WORKER_CAPS:
-        cap = WORKER_CAPS[engine]
-    else:
-        cap = None
-    v = _cfg("FAC_CAP_" + engine.upper().replace("-", "_"))
+    """静态的账号并发上限（唯一真源）：FAC_CAP_<工人>（环境变量优先，其次本机 config）> WORKER_CAPS 的缺省
+    > 启动脚本头部“# 账号并发上限：N”（~/.config/factory/engines 优先，再仓库 scripts/engines）；都没有返回 None。"""
+    if not engine:
+        return None
+    cap = WORKER_CAPS.get(engine)
+    v = _cfg("FAC_CAP_" + str(engine).upper().replace("-", "_"))
     if v:
         try:
             cap = int(v)
         except ValueError:
             pass
-    return cap
+    if cap is not None:
+        return cap
+    return _script_cap_limit(engine)
 
 
 def _effective_cap_for(engine, static, root=None, now=None, snapshot=None):
@@ -1411,7 +1441,7 @@ def _effective_cap_for(engine, static, root=None, now=None, snapshot=None):
 
 
 def cap_limit(engine, root=None, now=None, snapshot=None):
-    """这家工人的实际账号并发上限：静态上限（FAC_CAP_<工人>/WORKER_CAPS）与 health_score.effective_cap 取 min；
+    """这家工人的实际账号并发上限：静态上限（FAC_CAP_<工人>/WORKER_CAPS/启动脚本头部“# 账号并发上限：N”）与 health_score.effective_cap 取 min；
     未配静态上限但处于限流收缩态时取 effective_cap；FAC_DYN_PICK=off 或没有 health_score 时退回静态上限。"""
     base = static_cap_limit(engine)
     return _effective_cap_for(engine, base, root=root, now=now, snapshot=snapshot)
@@ -1929,16 +1959,13 @@ def driver_flags():
 
 
 def base_context(root, engine, engine_present):
-    caps = dict(WORKER_CAPS)
-    cfg = read_project_config(root)
-    for w in set(caps) | ({engine} if engine else set()):
-        try:
-            key = "FAC_CAP_" + w.upper().replace("-", "_")
-            v = os.environ.get(key) or cfg.get(key)
-            if v:
-                caps[w] = int(v)
-        except ValueError:
-            pass
+    names = set(WORKER_CAPS)
+    if engine:
+        names.add(engine)
+    for k in list(os.environ) + _cfg_keys():
+        if k.startswith("FAC_CAP_"):
+            names.add(k[8:].lower().replace("_", "-"))
+    statics = {w: static_cap_limit(w) for w in names}
     now = time.time()
     hs = _health_score_module()
     snap = None
@@ -1948,10 +1975,11 @@ def base_context(root, engine, engine_present):
     except Exception:
         snap = None
     dyn_caps = {}
-    for w in list(caps) + ([engine] if engine and engine not in caps else []):
-        eff = _effective_cap_for(w, caps.get(w), root=root, now=now, snapshot=snap)
+    for w in sorted(names):
+        eff = _effective_cap_for(w, statics.get(w), root=root, now=now, snapshot=snap)
         if eff is not None:
             dyn_caps[w] = eff
+    cfg = read_project_config(root)
     return {"rules": places_mod.read_rules(), "migrate": places_mod.read_migrate(), "policy": places_mod.read_policy(),
             "denies": project_denies(root), "caps": dyn_caps, "engine": engine, "engine_present": engine_present,
             "batch_floor": os.environ.get("FAC_BATCH_FLOOR", cfg.get("FAC_BATCH_FLOOR", "30")), "now": now,
