@@ -214,10 +214,10 @@ runf env FAC_ENGINES=waga bash "$F" add verifier > "$T/a5.3" 2>&1; a=$?
 np a6; mkdir -p _tmp/factory; printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-old\t1\t1\t0\n' > _tmp/factory/landed.tsv
 mkdir -p _tmp/factory/oldj; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/old/**\n预估：20 分 100 行\n\n# 任务\n' > _tmp/factory/oldj/brief.md
 runf env FAC_ENGINES=waga bash "$F" add oldj > "$T/a6.1" 2>&1; a=$?
-has "$(cat "$T/a6.1")" '老项目' && has "$(cat "$T/a6.1")" '只提示不拦' && has "$(cat "$T/a6.1")" '0.12.0'; b=$?
+has "$(cat "$T/a6.1")" '老项目' && has "$(cat "$T/a6.1")" '只提示不拦' && has "$(cat "$T/a6.1")" '0.13.0'; b=$?
 [ $a = 0 ] && [ $b = 0 ] && [ -f .factory/queue/oldj/brief.md ] && [ -s _tmp/factory/start.json ]; r=$?
 [ $r = 0 ] || { echo "--a6 add a=$a b=$b--"; cat "$T/a6.1"; }
-ok "A6 老项目第一次碰到自动核一遍（写 start.json），fac add 照常收并提示“这一版只提示不拦、0.12.0 起拦”" $r
+ok "A6 老项目第一次碰到自动核一遍（写 start.json），fac add 照常收并提示“这一版只提示不拦、0.13.0 起拦”" $r
 runf env FAC_ENGINES=waga bash "$F" pump --step --max 1 > "$T/a6.2" 2>&1; c=$?
 grep -qF -- '"launched": ["oldj"]' "$T/a6.2"; d=$?
 [ $c = 0 ] && [ $d = 0 ]; r=$?; [ $r = 0 ] || { echo "--a6 pump c=$c d=$d--"; cat "$T/a6.2"; cat .factory/pump/events.jsonl 2>/dev/null; }
@@ -227,6 +227,97 @@ runf env FAC_ENGINES=waga bash "$F" start > "$T/a6.3" 2>&1; a=$?
 has "$(cat "$T/a6.3")" '老项目' && has "$(cat "$T/a6.3")" '不拦'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a6 start a=$a b=$b--"; cat "$T/a6.3"; }
 ok "A6 老项目 fac start 也只提示不拦（退出 0）" $r
+
+# ---------- A6 回归：0.13.0 起拦老项目、0.12.0 只提示；成熟仓库真实合并+VERIFIED 回执认作 P6 通过、伪造/缺项不认 ----------
+# ① 负向核对：LEGACY_BLOCK_FROM 仍写 0.12.0（或 legacy_blocked 不看版本）时红；老项目缺真实回执与目标仍被放行时红
+R1="$T/reg1"; mkdir -p "$R1/_tmp/factory"
+printf '2026-01-01T00:00:00Z\t0.11.0\tfactory-old\t1\t1\t0\n' > "$R1/_tmp/factory/landed.tsv"
+env FAC_HOME="$T/reg1home" python3 - "$H" "$R1" <<'PYREG1'
+import contextlib, io, os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+start.current_version = lambda: "0.12.0"
+assert start.legacy_blocked() is False, "0.12.0 should not block"
+start.current_version = lambda: "0.13.0"
+assert start.legacy_blocked() is True, "0.13.0 should block"
+assert start.is_old_project(root), "fixture should be old project"
+assert start.old_allowed(root) is False, "old project with only landed record should be blocked"
+ok, msg, warn = start.gate_job(root, "oldj")
+assert ok is False, msg
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    rc = start.main(["gate", "--job", "oldj", "--root", root])
+assert rc == 78, rc
+assert "开工流程没过" in err.getvalue(), err.getvalue()
+PYREG1
+r=$?; [ $r = 0 ] || echo "--reg1--"
+ok "A6 回归①：0.12.0 下 legacy_blocked 为假、0.13.0 下为真；只有 landed.tsv 缺回执与目标的老项目 gate_job 拒收、gate 退 78" $r
+# ② 正向：真实合并行 + 分支匹配的 VERIFIED v2 回执（>=7 列）即算 P6 证据，不要求 factory-start-trial
+# 负向核对：p6_evidence 仍只认 factory-start-trial 时，这个没有试跑记录的成熟仓库红
+R2="$T/reg2"; mkdir -p "$R2/_tmp/factory/receipts"
+printf '2026-12-19T00:00:00Z\t0.12.0\tfactory-real-pr1\t1\t1\t0\n' > "$R2/_tmp/factory/landed.tsv"
+printf 'VERIFIED\t2026-12-20T00:00:00Z\tfactory-real-pr1\twaga\tv2\t1\thash\tsha\n' > "$R2/_tmp/factory/receipts/v2-real1"
+env FAC_HOME="$T/reg2home" python3 - "$H" "$R2" <<'PYREG2'
+import os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+start.current_version = lambda: "0.13.0"
+lines, rec = start.p6_evidence(root)
+assert lines and rec, (lines, rec)
+assert all("factory-start-trial" not in x for x in lines), lines
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "passed", res
+PYREG2
+r=$?; [ $r = 0 ] || echo "--reg2--"
+ok "A6 回归②：只有真实 landed.tsv 与匹配的 VERIFIED v2-* 回执、无 start-trial，p6_evidence 非空且 0.13.0 下 check_p6 直接 passed" $r
+# ③ 负向：只有 landed 无回执 / USER 非 VERIFIED / 分支不匹配 / 回执不足 7 列，一律不认
+# 负向核对：回退不看 VERIFIED、列数或分支匹配，任一假证据会被误判 passed 红
+R3="$T/reg3"; mkdir -p "$R3"
+env FAC_HOME="$T/reg3home" python3 - "$H" "$R3" <<'PYREG3'
+import os, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+start.current_version = lambda: "0.13.0"
+landed = "2026-12-19T00:00:00Z\t0.12.0\tfactory-real-pr1\t1\t1\t0\n"
+cases = {
+    "only_landed": {},
+    "user_receipt": {"v2-u": "USER\t2026-12-20T00:00:00Z\tfactory-real-pr1\twaga\tv2\t1\thash\tsha\n"},
+    "branch_mismatch": {"v2-m": "VERIFIED\t2026-12-20T00:00:00Z\tfactory-other-pr\twaga\tv2\t1\thash\tsha\n"},
+    "short_cols": {"v2-s": "VERIFIED\t2026-12-20T00:00:00Z\tfactory-real-pr1\twaga\tv2\t1\n"},
+}
+bad = []
+for name, recs in cases.items():
+    root = os.path.join(base, name)
+    os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+    with open(os.path.join(root, "_tmp", "factory", "landed.tsv"), "w", encoding="utf-8") as f:
+        f.write(landed)
+    if recs:
+        os.makedirs(os.path.join(root, "_tmp", "factory", "receipts"), exist_ok=True)
+        for fn, txt in recs.items():
+            with open(os.path.join(root, "_tmp", "factory", "receipts", fn), "w", encoding="utf-8") as f:
+                f.write(txt)
+    lines, rec = start.p6_evidence(root)
+    res = start.check_p6(root, run_it=False)
+    if lines or rec or res.get("status") != "failed":
+        bad.append((name, lines, rec, res.get("status")))
+assert not bad, bad
+# 正面对照：同一套夹具换成真实匹配的 VERIFIED 回执必须认（把回退去掉就红）
+ctrl = os.path.join(base, "control")
+os.makedirs(os.path.join(ctrl, "_tmp", "factory", "receipts"), exist_ok=True)
+with open(os.path.join(ctrl, "_tmp", "factory", "landed.tsv"), "w", encoding="utf-8") as f:
+    f.write(landed)
+with open(os.path.join(ctrl, "_tmp", "factory", "receipts", "v2-real"), "w", encoding="utf-8") as f:
+    f.write("VERIFIED\t2026-12-20T00:00:00Z\tfactory-real-pr1\twaga\tv2\t1\thash\tsha\n")
+lines, rec = start.p6_evidence(ctrl)
+assert lines and rec, ("control", lines, rec)
+res = start.check_p6(ctrl, run_it=False)
+assert res.get("status") == "passed", ("control", res)
+PYREG3
+r=$?; [ $r = 0 ] || echo "--reg3--"
+ok "A6 回归③：只有 landed 无回执、USER 回执、分支不匹配、回执不足 7 列四种假证据下 p6_evidence 均空、check_p6 均 failed；真回执对照 passed" $r
 
 # ---------- A7 写理由绕不过；带用户原话能过并记账；FAC_URGENT 照走 ----------
 # 负向核对：gate 认任务书头部“绕过：开工”或 FAC_NO_START 时 a 红；用户原话不记账 c 红；FAC_URGENT 不放行 e 红
