@@ -134,6 +134,25 @@ FAC_LOCAL_RUN=on bash "$F" run engb sj _tmp/wt-x 60 作者 > "$T/ro" 2>&1; lr=$?
 FAC_CHECK=true bash "$F" land _tmp/wt-x 标题 "$T/sync-body" > "$T/o" 2>&1; la=$?
 ! grep -q '主检出的 .factory' "$T/ro" && [ $lr = 0 ] && [ $la = 0 ]; r=$?; [ $r = 0 ] || { echo "--autoalign la=$la lr=$lr--"; cat "$T/o" "$T/ro"; }; ok "只是落后远端主线：能自动对齐的直接快进对齐（派作者、合并都不用写理由）" $r; rm -rf "$T/fs-up2"
 git fetch -q origin; git remote set-url origin "$T/no-such-remote"; bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o"; b=$?; [ $a = 0 ] && [ $b = 0 ]; ok "远端拿不到时跳过和远端一致这一项，不拿旧缓存报错" $?
+# 无 origin / 远端不可达且无本地缓存时跳过 remote 比对，不误报拉最新；停在别的分支仍按本地 BASE 查 branch
+# （负向核对：恢复旧 elif 分支，a、b 红；branch 不再看本地 BASE，c 红；第 306 行早退漏查 refs/heads/$BASE，d 红）
+sync_setup; git remote remove origin; git update-ref -d refs/remotes/origin/main
+bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o" && ! grep -q '拉最新' "$T/o"; b=$?
+[ $a = 0 ] && [ $b = 0 ]; ok "无 origin 的纯本地仓库：.factory 已提交在 main 上，health 退 0 不误报 remote $a$b" $?
+sync_setup; git update-ref -d refs/remotes/origin/main; git remote set-url origin "$T/no-such-remote"
+! git rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; p=$?
+bash "$F" health > "$T/o" 2>&1; a=$?; ! grep -q '主检出的 .factory' "$T/o" && ! grep -q '拉最新' "$T/o"; b=$?
+[ $p = 0 ] && [ $a = 0 ] && [ $b = 0 ]; ok "远端 URL 不可达且从未 fetch（无 origin/main 缓存）：health 退 0 不报 remote $p$a$b" $?
+sync_setup; git remote remove origin; git update-ref -d refs/remotes/origin/main; git checkout -q -b side; echo '# side' >> .factory/config; git add .factory/config; git commit -qm side配置不同
+bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '切回 main' "$T/o" && ! grep -q '拉最新' "$T/o"; b=$?
+[ $a -ne 0 ] && [ $b = 0 ]; ok "无 origin 时停在 side 且 .factory 改了：health 非 0 报切回 main，不报拉最新" $?
+sync_setup; git remote remove origin; git update-ref -d refs/remotes/origin/main; git checkout -q -b side; git rm -rq .factory; git commit -qm side删掉factory
+bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '切回 main' "$T/o" && ! grep -q '拉最新' "$T/o"; b=$?
+bash "$F" sync > "$T/o2" 2>&1; d=$?; [ $d = 0 ] && has "$(cat "$T/o2")" '切回 main'; d=$?
+[ $a -ne 0 ] && [ $b = 0 ] && [ $d = 0 ]; ok "无 origin 时 main 有 .factory、side 删掉 .factory 并提交：health 非 0 报切回 main，fac sync 有输出" $?
+sync_setup; git remote remove origin; git update-ref -d refs/remotes/origin/main; echo '# 未提交' >> .factory/config
+bash "$F" health > "$T/o" 2>&1; a=$?; grep -q '没进主线提交' "$T/o" && ! grep -q '拉最新' "$T/o"; b=$?
+[ $a -ne 0 ] && [ $b = 0 ]; ok "无 origin 时有未提交 .factory 修改：health 仍非 0 报没进主线提交" $?
 # .factory 只放本地的项目（公开仓库，.factory 不进 Git）：用户点头后 fac factory local --ack <用户原话> 记进本机 ~/.config/factory/factory-local（一行一个：项目根的真实路径、日期、原话）。
 # 记了以后派作者、合并、批合不用写理由，bypass.tsv 不多一行，调度室接入（fac dispatch join 先问 fac sync）不多话，health 显示一行；同一台机器上别的项目照旧拦；
 # 写在项目 .factory/config 里的不算；撤了以后照拦；主线上也有一份时照拦并说清；本地那份缺该有的文件时也拦

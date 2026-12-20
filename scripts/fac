@@ -297,26 +297,35 @@ factory_local() { local r p rest; [ -s "$CFG/factory-local" ] || return 1; r="$(
 factory_local_missing() { local f miss=""; for f in rules.md config; do [ -s "$ROOT/.factory/$f" ] || miss="${miss:+${miss}、}$f"; done; printf '%s' "$miss"; }
 # 主检出读的 .factory 是不是主线那份。输出一行一条：branch/local/remote；不适用或一致就不输出。远端拿不到时跳过 remote，不报错。
 # 声明了只放本地的项目不和主线比，只查本地那份齐不齐（thin）；可 HEAD 或 origin/FAC_BASE 上有一份 .factory 就是两头打架（both），下面照没声明的接着比、照拦
-factory_sync() { local br st n ex loc has_head=0 rdiff=0
+factory_sync() { local br st n ex loc has_head=0 rdiff=0 bdiff=0
   if loc="$(factory_local)"; then
     if ! factory_tree_has HEAD && { ! factory_fetch || ! factory_tree_has "origin/$BASE"; }; then
       loc="$(factory_local_missing)"; [ -z "$loc" ] || printf 'thin\t%s\n' "$loc"; return 0; fi
     printf 'both\t\n'; fi
   st="$(git -C "$ROOT" status --porcelain --ignored --untracked-files=all -- .factory $(factory_excludes) 2>/dev/null)"
-  [ -n "$st" ] || git -C "$ROOT" ls-files -- .factory $(factory_excludes) 2>/dev/null | grep -q . || factory_tree_has HEAD || factory_tree_has "origin/$BASE" || return 0
+  [ -n "$st" ] || git -C "$ROOT" ls-files -- .factory $(factory_excludes) 2>/dev/null | grep -q . || factory_tree_has HEAD || factory_tree_has "origin/$BASE" || factory_tree_has "refs/heads/$BASE" || return 0
   br="$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)"
   git -C "$ROOT" rev-parse -q --verify HEAD >/dev/null && has_head=1 || has_head=0
   # 只有内容真的和主线不一样才算冲突：主检出停在别的分支、但 .factory 和 origin/BASE 一字不差，不算打架
+  # 远端拿不到时跳过 remote 比对；停在别的分支时仍拿 HEAD 和本地 BASE 的 .factory 比，不同只算 branch，不算 remote
   if [ $has_head = 1 ] && factory_fetch; then
     if factory_tree_has "origin/$BASE"; then
       git -C "$ROOT" diff --quiet HEAD "origin/$BASE" -- .factory $(factory_excludes) 2>/dev/null || rdiff=1
     else
       factory_tree_has HEAD && rdiff=1
     fi
-  elif [ $has_head = 1 ] && ! factory_tree_has "origin/$BASE"; then
-    factory_tree_has HEAD && rdiff=1
+  elif [ $has_head = 1 ] && [ "$br" != "$BASE" ]; then
+    if git -C "$ROOT" rev-parse -q --verify "refs/heads/$BASE" >/dev/null 2>&1; then
+      if factory_tree_has HEAD && factory_tree_has "refs/heads/$BASE"; then
+        git -C "$ROOT" diff --quiet HEAD "refs/heads/$BASE" -- .factory $(factory_excludes) 2>/dev/null || bdiff=1
+      elif factory_tree_has HEAD || factory_tree_has "refs/heads/$BASE"; then
+        bdiff=1
+      fi
+    elif base_missing; then
+      factory_tree_has HEAD && bdiff=1
+    fi
   fi
-  if { [ "$br" != "$BASE" ] && { [ -n "$st" ] || [ "$rdiff" = 1 ]; }; }; then printf 'branch\t%s\n' "${br:-游离 HEAD}"; fi
+  if { [ "$br" != "$BASE" ] && { [ -n "$st" ] || [ "$rdiff" = 1 ] || [ "$bdiff" = 1 ]; }; }; then printf 'branch\t%s\n' "${br:-游离 HEAD}"; fi
   if [ -n "$st" ]; then
     if ! git -C "$ROOT" ls-files -- .factory $(factory_excludes) 2>/dev/null | grep -q . && git -C "$ROOT" check-ignore -q .factory 2>/dev/null; then
       printf 'ignored\t\n'

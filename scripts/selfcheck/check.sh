@@ -1334,3 +1334,30 @@ for tokline in 'beacon_bad_multi.html:2:' 'beacon_bad_multi.html:3:'; do has "$(
 [ "$r5bcnp" = 0 ] && [ ! -s "$T/r5bcnp_e" ] && [ "$r5bcnn" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--r5bcn pos=$r5bcnp neg=$r5bcnn a=$a b=$b--"; cat "$T/r5bcnp_e" "$T/r5bcnn_e"; }
 ok "issue #102 第五轮 F2 data-cf-beacon：含 rayId/version/r/serverTiming/spa 的真实公开 beacon（单行与跨行）退 0 放行；夹带 api_key/secret 退 2 且跨行行号精确（multi:4、single:1），token 行不误报、不回显原文" $r
+
+# 27) 0.12 边界收口：已知密钥前缀（除 npm_ 纯小写标识符外）严格 fail-closed，不因全小写标识符或 fake/example 等占位词放行；
+#     npm_ 纯小写常量、非前缀占位值、行内 fac-sanitize-ok 继续放行
+R5PFX_P="$T/r5pfxp"; mkdir -p "$R5PFX_P"
+cat > "$R5PFX_P/prefix_ok.py" <<'EOR5PFXP'
+TOKEN = "npm_prefix_g"
+SECRET = "do-not-print-me"
+API_KEY = "your_placeholder_here"
+token = "ghp_abcdefghijklmnopqrstuvwx"  # fac-sanitize-ok
+EOR5PFXP
+python3 "$H/scripts/sanitize.py" scan --root "$R5PFX_P" > "$T/r5pfxp_o" 2> "$T/r5pfxp_e"; r5pfxp=$?
+R5PFX_N="$T/r5pfxn"; mkdir -p "$R5PFX_N"
+cat > "$R5PFX_N/prefix_bad.py" <<'EOR5PFXN'
+ghp_abcdefghijklmnopqrstuvwx
+sk-ant-abcdefghijklmnopqrstuvwx
+GITHUB_TOKEN="ghp_fake1234567890abcdef"
+ANTHROPIC_API_KEY="sk-ant-api03-example1234567890"
+ghp_fake1234567890abcdef
+ACCESS_KEY = "AKIAEXAMPLE1234"
+EOR5PFXN
+python3 "$H/scripts/sanitize.py" scan --root "$R5PFX_N" > "$T/r5pfxn_o" 2> "$T/r5pfxn_e"; r5pfxn=$?
+a=0
+for spec in 'prefix_bad.py:1:' 'prefix_bad.py:2:' 'prefix_bad.py:3:' 'prefix_bad.py:4:' 'prefix_bad.py:5:' 'prefix_bad.py:6:'; do has "$(cat "$T/r5pfxn_e")" "$spec" || a=1; done
+! grep -qE 'ghp_abcdefghijklmnopqrstuvwx|sk-ant-abcdefghijklmnopqrstuvwx|ghp_fake1234567890abcdef|sk-ant-api03-example1234567890|AKIAEXAMPLE1234' "$T/r5pfxp_o" "$T/r5pfxp_e" "$T/r5pfxn_o" "$T/r5pfxn_e"; b=$?
+[ "$r5pfxp" = 0 ] && [ ! -s "$T/r5pfxp_e" ] && [ "$r5pfxn" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--r5pfx pos=$r5pfxp neg=$r5pfxn a=$a b=$b--"; cat "$T/r5pfxp_e" "$T/r5pfxn_e"; }
+ok "0.12 边界：全小写裸写 ghp_/sk-ant-、含 fake/example 的已知前缀赋值/裸写/短 AKIA 全部退 2 逐行报 文件:行号 且不回显原文；npm_prefix_g、do-not-print-me、your_placeholder_here 与带 fac-sanitize-ok 的已知前缀退 0、stderr 为空" $r
