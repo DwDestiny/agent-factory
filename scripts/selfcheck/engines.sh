@@ -9,6 +9,10 @@ case "$mode" in
   slow) sleep 5 ;;
   ratelimit) if [ ! -e "$FAKE_MARK" ]; then touch "$FAKE_MARK"; echo 'rate limit, try again' >&2; exit 9; fi ;;
   quota) echo 'exceeded your current quota, retry after 2 seconds' >&2; exit 9 ;;
+  quota0) echo 'Error: Agent error: Your weekly usage quota has been exhausted.'; exit 0 ;;
+  quota0err) echo 'Error: Agent error: Your weekly usage quota has been exhausted.' >&2; exit 0 ;;
+  bigreport) i=0; while [ "$i" -lt 60 ]; do i=$((i+1)); echo "quota discussion line $i: normal long report mentioning quota and cooldown behavior across engines"; done; exit 0 ;;
+  shortquotaish) printf '%s\n' '改好了：把并发上限从 3 提到 5，余额和 credit 字段也补了测试，billing 说明和 balance 对账更新了，全部测试通过。'; exit 0 ;;
   empty) exit 0 ;;
   envtest)
     printf 'token=%s runtoken=%s sandbox=%s secret=%s key=%s\n' "${FAKE_API_TOKEN:-none}" "${FAC_RUN_TOKEN:-none}" "${FACENG_SANDBOXED:-?}" "$([ -e "$HOME/secret" ] && echo visible || echo hidden)" "$([ -r "$FAKE_KEY_PATH" ] && echo visible || echo hidden)"
@@ -65,6 +69,88 @@ mkdir -p "$T/o-timeout"; FAKE_MODE=slow runpi slow "$T/o-timeout" 1; a=$?; [ "$a
 mkdir -p "$T/o-rate"; : > "$T/rate.mark"; rm "$T/rate.mark"; FAKE_MARK="$T/rate.mark" runpi ratelimit "$T/o-rate" 20; a=$?; grep -q report-pi "$T/o-rate/stdout.txt" && grep -q 'rate limit' "$T/o-rate/stderr.attempt1"; b=$?; [ "$a$b" = 00 ]; ok "限流后接着跑：重跑成功，第一轮输出留档" $?
 # 额度用完：cooldown 一行是未来的 epoch 和原因
 mkdir -p "$T/o-quota"; runpi quota "$T/o-quota" 20; a=$?; read -r cu cw < "$T/o-quota/cooldown" 2>/dev/null; [ "$a" != 0 ] && [ "$cu" -gt "$(date +%s)" ] && [ -n "$cw" ]; ok "额度用完写 cooldown（恢复时刻和原因）" $?
+# 刷新时间解析：自然语言相对时间、中文绝对时刻、ISO、UTC 时刻、中文组合时长
+CLF="$H/scripts/engines/engine-classify.py"
+python3 - "$CLF" > "$T/classify.out" 2>&1 <<'PYCL'
+import calendar, os, subprocess, sys, tempfile, time
+clf = sys.argv[1]
+def run(t):
+    fd, p = tempfile.mkstemp(); os.close(fd)
+    with open(p, "w", encoding="utf-8") as f: f.write(t)
+    try: out = subprocess.check_output(["python3", clf, p], text=True).rstrip("\n")
+    finally: os.unlink(p)
+    parts = out.split("\t")
+    assert len(parts) == 4, out
+    return parts[0], int(parts[1]), int(parts[2]), parts[3]
+now = int(time.time())
+k, s, r, why = run("You have reached your usage limit. reset in 33 minutes (at 04:01 UTC)")
+assert k == "quota" and r > now and s >= 60, (k, s, r)
+g = time.gmtime(r)
+assert (g.tm_hour, g.tm_min, g.tm_sec) == (4, 1, 0), time.gmtime(r)
+k, s, r, why = run("quota exceeded, reset in 2 hours 15 minutes")
+assert k == "quota" and s == 8100 and abs(r - (now + s)) <= 3, (k, s, r)
+k, s, r, why = run("7 天使用上限（2099-12-23 09:58 恢复）")
+exp = int(time.mktime(time.strptime("2099-12-23 09:58", "%Y-%m-%d %H:%M")))
+assert k == "quota" and r == exp and abs(s - max(60, exp - now)) <= 2, (k, s, r, exp)
+k, s, r, why = run("Error: Agent error: Your weekly usage quota has been exhausted.")
+assert k == "quota", (k, s, r)
+k, s, r, why = run("resets at 2099-12-23T09:58:00Z")
+expz = calendar.timegm(time.strptime("2099-12-23 09:58:00", "%Y-%m-%d %H:%M:%S"))
+assert k == "quota" and r == expz, (k, s, r, expz)
+k, s, r, why = run("额度将在 2 小时 15 分钟后恢复")
+assert k == "quota" and s == 8100, (k, s, r)
+k, s, r, why = run("改好了：把并发上限从 3 提到 5，余额和 credit 字段也补了测试，billing 说明和 balance 对账更新了，全部测试通过。")
+assert k == "other", (k, s, r)
+k, s, r, why = run("额度/余额不足")
+assert k == "quota", (k, s, r)
+k, s, r, why = run("余额/额度不足")
+assert k == "quota", (k, s, r)
+k, s, r, why = run("your balance/quota is low")
+assert k == "quota", (k, s, r)
+# 并列斜杠词组不是路径：只有真文件路径才被 scrub 掉；「使用上限」是任务书点名的限额报错短语
+for t in ("额度/余额不足", "余额/额度不足", "额度 /余额不足", "额度/ 余额不足", "额度 / 余额不足",
+          "your balance/quota is low", "your balance /quota is low", "your balance/ quota is low", "your credit/balance is too low",
+          "使用上限", "7 天使用上限"):
+    k, s, r, why = run(t)
+    assert k == "quota", (t, k, s, r)
+for t in ("改好了：把并发上限从 3 提到 5，余额和 credit 字段也补了测试，全部测试通过。",
+          "把额度上限改成 10，测试通过。",
+          "余额还剩 3 元，billing 正常。",
+          "credit balance 字段已更新。",
+          "billing 和 balance 两个字段名改了。",
+          "usage limit 的参数改成 10。",
+          "看 /tmp/quota/exhausted.log:12 的原始报错",
+          "看 ~/quota/exhausted 的原始报错",
+          "看 scripts/quota/exhausted.py:12 的原始报错"):
+    k, s, r, why = run(t)
+    assert k == "other", (t, k, s, r)
+k, s, r, why = run("看 scripts/engines/pi 和 /var/log/fac/dispatch.log:12 里的逻辑")
+assert k == "other", (k, s, r)
+print("CLFOK")
+PYCL
+r=$?; has "$(cat "$T/classify.out" 2>/dev/null)" CLFOK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/classify.out" 2>/dev/null
+ok "刷新时间解析：reset in 33 minutes (at 04:01 UTC)、reset in 2 hours 15 minutes、7 天使用上限（2099-12-23 09:58 恢复）、weekly usage quota、ISO Z、中文组合时长、正常短报告（含上限/余额/credit/balance/billing/usage limit）判 other、真路径被 scrub、斜杠并列「额度/余额不足」「your balance/quota is low」判 quota" "$r"
+# 退出码 0 但吐出限额错误：仍拦成 75 并写 cooldown（stdout / stderr 两种）
+mkdir -p "$T/o-quota0"; runpi quota0 "$T/o-quota0" 20; a=$?
+read -r qu qw < "$T/o-quota0/cooldown" 2>/dev/null || :
+[ "$a" = 75 ] && [ -f "$T/o-quota0/cooldown" ] && [ "${qu:-0}" -gt "$(date +%s)" ] && [ -n "${qw:-}" ]; b=$?
+mkdir -p "$T/o-quota0e"; runpi quota0err "$T/o-quota0e" 20; c=$?
+[ "$c" = 75 ] && [ -f "$T/o-quota0e/cooldown" ]; d=$?
+[ "$a$b$c$d" = "750750" ]; r=$?
+ok "CLI 退 0 但吐出 weekly usage quota 错误：拦为 rc=75 并写 cooldown（stdout/stderr）" "$r"
+# 负向：正常退 0 的长报告（3KB+，正文提到 quota）仍退 0 且不写 cooldown
+mkdir -p "$T/o-big"; runpi bigreport "$T/o-big" 20; a=$?
+sz="$(wc -c < "$T/o-big/stdout.txt" 2>/dev/null | tr -d ' ')"
+[ "$a" = 0 ] && [ "${sz:-0}" -gt 2048 ] && grep -q quota "$T/o-big/stdout.txt" && [ ! -e "$T/o-big/cooldown" ]; b=$?
+[ "$a$b" = "00" ]; r=$?
+ok "负向：正常退 0 的长报告（>2KB、正文提到 quota）不被误杀，不写 cooldown" "$r"
+# 负向：正常退 0 的短报告（≤2KB，正文含「上限」「余额」「credit」「balance」「billing」）不误判 quota、不改 rc、不写 cooldown
+mkdir -p "$T/o-short"; runpi shortquotaish "$T/o-short" 20; a=$?
+sz="$(wc -c < "$T/o-short/stdout.txt" 2>/dev/null | tr -d ' ')"
+ck="$(python3 "$CLF" "$T/o-short/stdout.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 0 ] && [ "${sz:-0}" -le 2048 ] && grep -q '上限' "$T/o-short/stdout.txt" && grep -q '余额' "$T/o-short/stdout.txt" && grep -q 'credit' "$T/o-short/stdout.txt" && grep -q 'balance' "$T/o-short/stdout.txt" && grep -q 'billing' "$T/o-short/stdout.txt" && [ "$ck" = other ] && [ ! -e "$T/o-short/cooldown" ]; b=$?
+[ "$a$b" = "00" ]; r=$?
+ok "负向：正常退 0 的短报告（≤2048B、含上限/余额/credit/balance/billing）不误判 quota，保持 rc=0、判 other、不写 cooldown" "$r"
 # 自己退 0 但没出报告：按失败处理
 mkdir -p "$T/o-empty"; runpi empty "$T/o-empty" 20; a=$?; [ "$a" = 41 ] && grep -q '没出报告' "$T/o-empty/stderr.txt"; ok "工人退 0 但没出报告按失败处理" $?
 # 环境里的令牌不跟进去；git stash 被拦；真把 bwrap 从 PATH 里拿掉时退回直接跑、说一句没上沙箱

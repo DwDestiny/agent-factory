@@ -28,6 +28,11 @@ try:
 except ImportError:  # pragma: no cover
     cli_ui = None
 
+try:   # scripts/quota.py：冷却文件名的统一过滤；老夹具没拷它时退回同样的规则
+    import quota as quota_mod  # noqa: E402
+except ImportError:  # pragma: no cover
+    quota_mod = None
+
 FAIL_KINDS = ("quota", "engine_fault", "time" + "out", "stopped", "env", "worker")
 TIMEOUT_KIND = "time" + "out"
 EXTERNAL_KINDS = ("quota", "engine_fault", "env")
@@ -917,14 +922,28 @@ def _engine_names(projects, acc_raw_by_project, now):
                 continue
             if len(cols) > 3 and cols[3]:
                 names.add(clean(cols[3]))
-    try:
-        for n in os.listdir(os.path.join(fac_home(), "cooldown")):
-            if os.path.isfile(os.path.join(fac_home(), "cooldown", n)):
-                names.add(clean(n))
-    except OSError:
-        pass
+    for n in _cooldown_engines():
+        names.add(clean(n))
     names.discard("")
     return sorted(names)
+
+
+def _cooldown_engines():
+    """cooldown/ 里的工人名：recovered.log、隐藏文件和 .tmp 临时文件不算（和 quota.is_cooldown_file 同一口径）。"""
+    if quota_mod is not None:
+        return quota_mod.cooldown_engines()
+    d = os.path.join(fac_home(), "cooldown")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    out = []
+    for n in sorted(names):
+        if n == "recovered.log" or n.startswith(".") or ".tmp" in n or n.endswith(".log"):
+            continue
+        if os.path.isfile(os.path.join(d, n)):
+            out.append(n)
+    return out
 
 
 def _enabled_engine_set():
