@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "project": "agent-factory",
+  "visibility": "unknown",
+  "account_limits": {
+    "max_total_jobs": 20,
+    "max_macos_jobs": 5
+  },
+  "runners": [
+    {
+      "label": "macos-latest",
+      "type": "github-hosted",
+      "os": "macos",
+      "max_concurrency": 5,
+      "jobs_in_workflows": 4
+    },
+    {
+      "label": "ubuntu-latest",
+      "type": "github-hosted",
+      "os": "linux",
+      "max_concurrency": 20,
+      "jobs_in_workflows": 5
+    }
+  ],
+  "recommended_shards": {
+    "max_total_jobs": 20,
+    "max_macos_jobs": 5,
+    "current_push_total_jobs": 9,
+    "current_push_macos_jobs": 4,
+    "suggested_push_total_jobs": 9,
+    "suggested_push_macos_jobs": 4,
+    "notes": [
+      "可见性探测不到，按保守并发计算（总 20 / macOS 5）"
+    ]
+  },
+  "local_precheck": [
+    "python3 scripts/repo-check.py .",
+    "python3 scripts/orphans.py .",
+    "python3 scripts/portability.py .",
+    "python3 scripts/boundary.py .",
+    "python3 scripts/sanitize.py scan --root ."
+  ],
+  "detected_entries": [
+    "scripts/selfcheck.sh"
+  ],
+  "generated_at": "2026-12-20T15:50:24Z",
+  "workflows": [
+    {
+      "file": "check.yml",
+      "name": "check",
+      "push": true,
+      "jobs": [
+        {
+          "name": "selfcheck",
+          "count": 7,
+          "macos": 4,
+          "runners": [
+            "ubuntu-latest",
+            "macos-latest"
+          ]
+        },
+        {
+          "name": "ci-ok",
+          "count": 1,
+          "macos": 0,
+          "runners": [
+            "ubuntu-latest"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "pages.yml",
+      "name": "Deploy GitHub Pages",
+      "push": true,
+      "jobs": [
+        {
+          "name": "deploy",
+          "count": 1,
+          "macos": 0,
+          "runners": [
+            "ubuntu-latest"
+          ]
+        }
+      ]
+    }
+  ],
+  "workflow_totals": {
+    "push_jobs": 9,
+    "push_macos_jobs": 4
+  }
+}

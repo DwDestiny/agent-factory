@@ -23,6 +23,7 @@
 - [issue-report：工厂内部故障归因、强制脱敏与自动提 Issue](issue-report.md)
 - [adopt：升级自动增量唤醒、拆活硬闸、体量记账与合批防抖重跑](adopt.md)
 - [demo 与开源增长：30 秒零密钥试玩、多通道安装、双语发版与公开仓转化体检](demo.md)
+- [ci-kit：项目内 CI 资源清单、项目专属 CI Skill 与推送前预检](ci-kit.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交
