@@ -2,6 +2,16 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.12.1 · 2026-12-20
+
+> 用户批准随 `0.12.1` 正式版同步上线机械线稿官网、`@destinydw/agent-factory` 更名与四项修复（PR #124 / #125 / #126）。
+
+- **极简机械线稿 8 工位官网、在线 5 层看板与双语文档（PR #124）**：新增 `site/` 静态官网（1440px / 390px 响应式、Light / Dark 双主题、中英双语切换、SVG 机械流水线滚动动画、内嵌离线 5 层看板 `site/demo-board.html` 与双语文档 `site/docs/index.html`）及 `.github/workflows/pages.yml` GitHub Pages 自动部署。
+- **npm 包更名 `@destinydw/agent-factory` 与 README 精简（PR #125）**：包名与所有 `npx` 安装/试玩命令统一迁至 `@destinydw/agent-factory`（`scripts/install.mjs` 保留对旧名 `agent-factory` 的升级兼容）；移除中英文 README 中过早展示的 Star History 图表，`references/visibility-checklist.md` 调整为达百星后按需开启。
+- **验收与结果表防假失败修复（PR #125）**：`fac accept` 遇排队超时未派发（`rc=75` 且 `envfail` 标明没派出去/排队超时、无工人输出）时不再向 `accepts.tsv` 追加失败行污染一次过率；`scripts/forms.py` 新增 `stale_shared_result`，忽略共享工作树里跨任务/跨阶段遗留的旧 `result.json`（保留同任务同阶段错轮次的反伪造拦截）。
+- **CI 自检分片权重实测校准（PR #126）**：按 35 节自检实测耗时重标 `scripts/selfcheck/common.sh` `sc_shards()` 权重，解决 `sched.sh` 等重节旧估时过小导致单分片拥堵失衡的问题。
+- **通用配额重置时间解析、退 0 限额拦截与自动探活复工（PR #126）**：`scripts/engines/engine-classify.py` 补齐 `reset in N minutes/hours/days`、`at HH:MM UTC`、`YYYY-MM-DD HH:MM 恢复` 解析，收紧额度短语避免误拦含「上限/余额/credit/balance/billing」的正常短报告并修复 `scrub` 误伤「额度/余额不足」等并列短语；`engine-lib.sh` 拦截退 0 短额度报错为 `rc=75` 并写冷却；`scripts/quota.py` + `scripts/dispatch.py` 新增 `probe_expired_cooldowns()` 周期自动复核复工（退 3 无额度接口到期自动复工、退 0 `<95%` 复工 / `>=95%` 续冷、查询超时/错误/坏 JSON 保持冷却）并记录 `recovered.log`，`report.py` / `board.py` 共用 `is_cooldown_file` 过滤避免把日志列成工人。
+
 ## 0.12.0 · 2026-12-20
 
 > 用户批准提前转（2026-12-20，从 `v0.12.0-beta.10` 直接转正；23 页功能地图 `fac fulltest` 四维全过、三路发版前体验 0 阻断、双平台 8/8 CI 全绿）。
