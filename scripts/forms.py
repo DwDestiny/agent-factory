@@ -29,7 +29,7 @@ SOURCES = ("form", "prose", "factory", "none")   # factory：没有工人的那�
 AID_RE = re.compile(r"^A[1-9][0-9]*$")
 FID_RE = re.compile(r"^F[1-9][0-9]*$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
-CRITERION_RE = re.compile(r"^(?:- )?A([1-9][0-9]*) \[(测试|接口|界面|实机|人看)\] +(.+?) +→ +(.+?) *$")
+CRITERION_RE = re.compile(r"^(?:- )?A([1-9][0-9]*) \[(测试|接口|界面|实机|人看)\] +(\S(?:.*?\S)?)[ \t]*→[ \t]*(\S(?:.*?\S)?)[ \t]*$")
 CRITERION_LIKE_RE = re.compile(r"^(?:-\s*)?A([1-9][0-9]*)(?=$|[\s\[（(：:])")
 CRITERIA_SECTION_RE = re.compile(r"^##\s+(?:(?:完成[/／]?验收|完成|验收)\s*)?判据(?:$|[（(\s：:])")
 FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
@@ -118,6 +118,17 @@ def criteria_parse_errors(text):
             errs.append("第 %d 行 %s 的验法 [%s] 不在五类（测试/接口/界面/实机/人看）内" % (lineno, aid, km.group(1)))
         elif "→" not in s and "->" not in s:
             errs.append("第 %d 行 %s 缺少「→」分隔（要写 怎么做 → 期望）" % (lineno, aid))
+        elif "→" in s:
+            mb = re.match(r"^(?:-\s*)?A[1-9][0-9]*\s*\[[^\]]*\](.*)$", s)
+            how, sep, expect = (mb.group(1) if mb else "").partition("→")
+            if not sep:
+                errs.append("第 %d 行 %s 写法不合规（要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）" % (lineno, aid))
+            elif not how.strip():
+                errs.append("第 %d 行 %s 空做法（→ 前面要写怎么做）" % (lineno, aid))
+            elif not expect.strip():
+                errs.append("第 %d 行 %s 空期望（→ 后面要写期望看到什么）" % (lineno, aid))
+            else:
+                errs.append("第 %d 行 %s 写法不合规（要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）" % (lineno, aid))
         else:
             errs.append("第 %d 行 %s 写法不合规（要写 A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）" % (lineno, aid))
     return errs

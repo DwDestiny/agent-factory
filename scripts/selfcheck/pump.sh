@@ -1108,6 +1108,101 @@ has "$pe_out" PWPRODOK; c=$?
 [ "$c" = 0 ] || { echo "--48c prod-evidence--"; printf '%s\n' "$pe_out" | tail -10; }
 ok "maybe_queue_quality_sweep 生成非空 prod-evidence.txt，写明未配置 .factory/evidence.sh，不留 0 字节 $c" "$c"
 
+# 49. #104 根仓巡园（running 登记目录是仓库根 root）不误拦 root/_tmp/ 下独立子工作树；
+#     目标就是根仓本身、目标包含这件活的 out 目录、另一个活登记在子工作树时其父/子路径照旧拦
+p104_out="$(python3 - "$H" "$T" <<'PY104' 2>&1
+import os, subprocess, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import placing
+root = tempfile.mkdtemp(dir=T)
+rd = os.path.join(root, "_tmp", "factory", "running"); os.makedirs(rd)
+wt_foo = os.path.join(root, "_tmp", "wt-foo")
+ev_foo = os.path.join(wt_foo, "_tmp", "evidence")
+wt_out = os.path.join(root, "_tmp", "wt-out")
+out_g = os.path.join(wt_out, "_tmp", "out")
+for d in (ev_foo, out_g):
+    os.makedirs(d, exist_ok=True)
+proc = subprocess.Popen(["sleep", "30"])
+try:
+    def reg(name, wt, out):
+        with open(os.path.join(rd, name), "w", encoding="utf-8") as f:
+            f.write("\t".join([str(proc.pid), name, "作者", wt, out, "0", "tok"]) + "\n")
+    bad = []
+    def need(cond, msg):
+        if not cond: bad.append(msg)
+    reg("garden-sweep-test", root, out_g)
+    need(placing.path_in_use(root, wt_foo) == "", "根仓巡园误拦独立子工作树：%s" % placing.path_in_use(root, wt_foo))
+    need("在用" in placing.path_in_use(root, root), "目标根仓本身要拦")
+    need("在用" in placing.path_in_use(root, wt_out), "目标包含活着的 out 目录要拦：%s" % placing.path_in_use(root, wt_out))
+    reg("foo", wt_foo, os.path.join(root, "_tmp", "factory", "foo", "out"))
+    need("在用" in placing.path_in_use(root, ev_foo), "子工作树登记必须拦住其下证据目录")
+    need("在用" in placing.path_in_use(root, wt_foo), "子工作树登记必须拦住工作树本身")
+    need("在用" in placing.path_in_use(root, os.path.join(root, "_tmp")), "子工作树登记必须拦住父目录")
+    if bad:
+        raise SystemExit("; ".join(bad))
+finally:
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill(); proc.wait()
+print("PW104OK")
+PY104
+)"
+has "$p104_out" PW104OK; a=$?
+[ "$a" = 0 ] || { echo "--49 #104 path_in_use--"; printf '%s\n' "$p104_out" | tail -10; }
+ok "#104 根仓巡园登记在仓根不误拦 _tmp 下独立子工作树；根仓本身、包含 out 目录、子工作树登记及其父/子路径照旧拦 $a" "$a"
+
+# 50. #111 队列任务书坏判据（如 [实测]）在 queue_add 入队前和 scan_queue 扫描时就被拦下并报行号与原因；
+#     没写判据节的免判据活、箭头紧贴的合法判据照常放行
+p111_out="$(FAC_URGENT="自检坏判据" python3 - "$H" "$T" <<'PY111' 2>&1
+import contextlib, io, os, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+root = tempfile.mkdtemp(dir=T)
+os.makedirs(os.path.join(root, "_tmp", "factory", "pump"))
+bad = ("角色：作者\n资源：cpu=0.1 mem=0.1\n时限：5 分钟\n"
+       "# 任务\n## 判据\n- A1 [实测] 跑 → 过\n")
+src = os.path.join(root, "bad.md")
+open(src, "w", encoding="utf-8").write(bad)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+    rc = pump.queue_add(root, "p111add", src)
+out = buf.getvalue()
+bad_msgs = []
+def need(cond, msg):
+    if not cond: bad_msgs.append(msg)
+need(rc == 2, "queue_add 没拒收坏判据：rc=%r out=%r" % (rc, out))
+need("第 6 行" in out and "A1" in out and ("实测" in out or "五类" in out), "queue_add 报错没指到行和原因：%r" % out)
+need(not os.path.exists(os.path.join(root, ".factory", "queue", "p111add", "brief.md")), "坏判据任务书进了队列")
+qb = os.path.join(root, ".factory", "queue", "p111scan")
+os.makedirs(qb)
+open(os.path.join(qb, "brief.md"), "w", encoding="utf-8").write(bad)
+okb = os.path.join(root, ".factory", "queue", "p111ok")
+os.makedirs(okb)
+open(os.path.join(okb, "brief.md"), "w", encoding="utf-8").write(
+    "角色：作者\n资源：cpu=0.1 mem=0.1\n时限：5 分钟\n# 任务\n不写判据节的免判据活\n")
+okb2 = os.path.join(root, ".factory", "queue", "p111space")
+os.makedirs(okb2)
+open(os.path.join(okb2, "brief.md"), "w", encoding="utf-8").write(
+    "角色：作者\n资源：cpu=0.1 mem=0.1\n时限：5 分钟\n# 任务\n## 判据\n- A1 [界面] 启动隔离服务（1280 与 390）→ 0 报错\n")
+rows = pump.scan_queue(root)
+errs = rows["p111scan"]["errors"]
+need(any("第 6 行" in e and "A1" in e and ("实测" in e or "五类" in e) for e in errs),
+     "scan_queue 没拦下坏判据或没报行号原因：%r" % errs)
+need(rows["p111ok"]["errors"] == [], "无判据免判据活被误拦：%r" % rows["p111ok"]["errors"])
+need(rows["p111space"]["errors"] == [], "紧贴 → 的合法判据被误拦：%r" % rows["p111space"]["errors"])
+if bad_msgs:
+    raise SystemExit("; ".join(bad_msgs))
+print("PW111OK")
+PY111
+)"
+has "$p111_out" PW111OK; b=$?
+[ "$b" = 0 ] || { echo "--50 #111 判据入队预检--"; printf '%s\n' "$p111_out" | tail -10; }
+ok "#111 坏判据在 queue_add/scan_queue 前即拦下并报行号与原因，无判据活与紧贴 → 的合法判据照常放行 $b" "$b"
+
 # 公开仓库和本机配置的边界：本机登记过的机器名、ssh 地址、会话号，不许出现在仓库跟踪的文件里（CI 上没有本机登记，自然过）
 RH="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"; RC="$RH/.config/factory"
 pw="$( { cat "$RC/hosts" "$RC/places" 2>/dev/null | grep -v '^#' | awk '{print $1; print $2; print $3}' | tr ',' '\n'

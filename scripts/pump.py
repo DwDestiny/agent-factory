@@ -572,7 +572,8 @@ def _check_brief_materials(text, role, path, out):
 
 
 def _check_brief_criteria(text, role, out):
-    """作者任务书的判据节（## 判据 / ## 完成判据 / ## 验收判据）只有空话、没有具体命令/期望时拦下；没写判据节的旧简短任务书不动。"""
+    """任务书判据节（## 判据 / ## 完成判据 / ## 验收判据）里的非法判据行一律拦下；作者任务书只有空话、没有具体命令/期望时也拦下；没写判据节的旧简短任务书不动。"""
+    out["errors"].extend(forms.criteria_parse_errors(text))
     if role != "作者":
         return
     lines = text.splitlines()

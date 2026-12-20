@@ -26,6 +26,41 @@ assert 'CRITERION_RE' not in fac and 'parse_criteria_text' not in fac
 PY
 ok "判据语法只在 forms.py 一份：两种行首认、缩进和错种类不认、重复编号同一处报" $?
 
+# f1b. #111：判据 → 两侧允许 0 个或多个水平空白（中文标点紧贴、完全无空格都认）；
+#      空做法、空期望、错类型 [实测]、漏 → 必报解析错，且箭头两侧的空白不吃换行
+python3 - "$H" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import forms
+text = (
+    "## 判据\n"
+    "- A1 [界面] 启动隔离服务（1280 与 390）→ 0 报错\n"
+    "A2 [测试] 做法→期望\n"
+    "- A3 [测试] 做法\t→\t期望\n"
+)
+rows = forms.parse_criteria_text(text)
+assert [r["id"] for r in rows] == ["A1", "A2", "A3"], rows
+assert rows[0]["how"] == "启动隔离服务（1280 与 390）" and rows[0]["expect"] == "0 报错", rows[0]
+assert rows[1]["how"] == "做法" and rows[1]["expect"] == "期望", rows[1]
+assert rows[2]["how"] == "做法" and rows[2]["expect"] == "期望", rows[2]
+assert forms.criteria_parse_errors(text) == [], forms.criteria_parse_errors(text)
+bad = (
+    "## 判据\n"
+    "- A1 [测试] → 期望\n"
+    "- A2 [测试] 做法 → \n"
+    "- A3 [实测] 做法 → 期望\n"
+    "- A4 [测试] 做法 期望\n"
+)
+errs = forms.criteria_parse_errors(bad)
+assert len(errs) == 4 and all("第 %d 行" % n in e and "A%d" % (n - 1) in e for n, e in zip(range(2, 6), errs)), errs
+assert any("空做法" in e for e in errs) and any("空期望" in e for e in errs), errs
+assert any("实测" in e or "五类" in e for e in errs), errs
+assert any("缺少「→」" in e for e in errs), errs
+assert forms.parse_criteria_text("A1 [测试] 做法\n→ 期望\n") == []
+assert forms.parse_criteria_text("A1 [测试] 做法 →\n期望\n") == []
+PY
+ok "#111 判据 → 两侧空格容错（中文标点紧贴、无空格也解析）且空做法/空期望/错类型/漏 → 必报解析错" $?
+
 # 本节的替身工人：按活名走正路、坏路、只提交不交表、远程路。每条命令的失败先写进 out，不让工人自己提前失败——那样测的是 fac 不是 form
 cat > "$EN/zcode" <<'E'
 #!/usr/bin/env bash
