@@ -40,6 +40,13 @@
 - `fac resources` 只盘机器，不探工人沙箱，表里不注沙箱里缺什么；要看某家工人在哪能干什么，用 `fac plan`。
 - 坏了的方向都是“不放”：`--probe` 坏了只会少放；把脚本里 `--probe` 那段拿掉就回到老行为（本机照机器探测，远程不接要构建工具的活）。
 
+## 远程打工机的工具包与项目依赖缓存
+
+- 有效工具目录 `TOOLS_DIR`：远端统一用 kit 里的 `scripts/engines/fac-path.sh`（`fac_tools_dir`）解析——环境变量或远程 `~/.config/factory/config` 的 `FAC_TOOLS_DIR`，都没配就落 `$HOME/fac/tools`。`remote.sh start` 把 `FAC_TOOLS_DIR="$TOOLS_DIR"` 写进远程 `run.env` 导出给 runner 和工人；`scripts/engines/engine-lib.sh` 照它把整个工具目录 `--ro-bind` 只读挂进 `bwrap` 沙箱（默认 `ENGINE_SANDBOX=auto`），所以沙箱里能读到 `node_modules`、`.venv` 软链接的目标和 `ui-shots`，写不进。
+- `ui-shots`：`scripts/drivers/remote.sh` 在 `push` 和 `prepare` 两处都按需把工厂仓库的 `scripts/ui/`（`shots.mjs`、`cdp.mjs`、`measure.js`、`gate.py`、`gate_lib/` 等，不含 `__pycache__`、`*.pyc` 这类临时产物）同步到远程 `"$TOOLS_DIR/ui-shots"`，版本指纹写在 `"$TOOLS_DIR/.ui-shots.sha"`；指纹没变且 `shots.mjs` 在就跳过（幂等，不重写现场），指纹变了才重同步。远程 `run.env` 导出 `FAC_UI_SHOTS_DIR="$TOOLS_DIR/ui-shots"`，带 Chrome 的工人可直接执行 `shots.mjs` / `measure.js`；本机仓库没有 `scripts/ui/` 时静默跳过，不报错。
+- 项目依赖缓存：项目 `.factory/config` 可写 `FAC_REMOTE_DEPS=auto|off`（缺省 `auto`；也可写逗号/空格分隔的清单文件或 `node`/`py` 指定清单，`off` 一键关闭；环境变量 `FAC_REMOTE_DEPS` 优先，`FAC_REMOTE_DEPS=off` 同样生效）。`auto` 时 `remote.sh prepare`（进离线沙箱前）按工作树 `package-lock.json` 与 `requirements-dev.txt` / `requirements.txt` 的文件内容哈希，定位远程共享缓存 `"$TOOLS_DIR/deps/<repo-key>/node-<hash>"`、`"$TOOLS_DIR/deps/<repo-key>/py-<hash>"`（`<repo-key>` 是项目名只留字母数字 `.` `_` `-` 后的目录名，不同项目同哈希锁文件互不污染；旧的 `~/fac/cache/deps/` 不再使用、可手动清掉）：命中缓存（目录里带完成标记 `.ready`）就把 `node_modules` / `.venv` 以软链接连进远程工作树（指向 `"$TOOLS_DIR/deps/<repo-key>/..."`），并写进 `.git/info/exclude` 保持 `git status` 干净；未命中时只在远程有对应工具（`npm` / `python3`）且没设 `FAC_REMOTE_DEPS_INSTALL=off` 的情况下加锁构建共享缓存，`FAC_REMOTE_DEPS_LOCK_WAIT` 显式透传到远端备场命令环境，自定义 Node lockfile 名（`npm-shrinkwrap.json` 或 `node:<路径>` 指定的文件）拷进构建临时目录时统一命名为 `package-lock.json`；成功后写 `.ready` 并对最终缓存目录执行 `chmod -R a-w`（内核级只读挂载之外再加一层文件系统只读，非沙箱环境工人也改不了共享缓存；清理/重建前只对要删的目录补 `u+w`），失败只打清晰日志降级、不破坏原工作树。缺 `.ready` 的半截缓存永不复用；`pull`、`stop`、`sweep` 与清理只清工作树里的软链接，不把依赖当未提交改动提交，也不删共享缓存。自定义 `FAC_TOOLS_DIR` 时 `ui-shots` 和 `deps` 都落在该目录并被沙箱挂载。不含 lockfile 的纯脚本/文档项目不做任何依赖准备。
+- 边界守卫：写、删或 `rsync -a --delete` 远端 `ui-shots` / `deps` 以前，`remote.sh` 用远端工具目录守卫逐级核对 `TOOLS_DIR` 和目标（含 `.ready`、锁文件、临时目录）：任何一级是软链接、不是目录/普通文件，或真路径解析出 `TOOLS_DIR` 根以外，立刻打印原因、拒绝操作并返回非零，绝不执行 `rsync --delete`、`rm -rf` 或写入（普通连接/安装失败照旧只警告降级）。
+
 ## 任务书点名的材料
 
 工人非读不可的外部东西，在任务书里**单起一行“材料：…”**（可以一段多行，到空行、标题或下一个“某某：”为止），派之前核读不读得到（巡园台账新10：沙箱里拿不到分支和提交，作者手解 7 处冲突）。正文里顺带提到的不算：不拦、不影响放哪，本机真有的文件，派的时候提醒一行。这一段里认三样（只有 `placing.brief_materials` 一处认）：(a) 路径——`~`、`/home`、`/Users`、`/tmp` 开头的（反引号、引号里原样取，中文标点不截；带换行、控制字符的当读不到；裸写的遇空白、括号和标点结束；`~` 当场展开），本活工作树里、本活自己的 `_tmp/factory/<活名>/` 里的不算外部；(b) 提交——7–40 位十六进制、本机仓库认得的，认不得的当普通文字；(c) 分支——本机 `refs/heads`、`refs/remotes` 认得的名字（含 `origin/beta`）。

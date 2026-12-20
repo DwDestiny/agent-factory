@@ -301,13 +301,13 @@ RRJ=rrj rr_env prepare FAC_SSH_RETRY_SLEEP=0 > "$T/prep0" 2>&1; c0=$?
 printf '#!/bin/sh\nexit 0\n' > "$RRH/rh/.local/bin/zcode"; chmod +x "$RRH/rh/.local/bin/zcode"
 printf '255 1\n' > "$RRH/rh/.sshfail"; : > "$RR/ssh.log"
 RRJ=rrj rr_env prepare FAC_SSH_RETRY_SLEEP=0 > "$T/prep1" 2>&1; c1=$?
-[ "$c1" = 0 ] && has "$(cat "$T/prep1")" '重试成功' && [ "$(wc -l < "$RR/ssh.log" | tr -d ' ')" = 2 ]; b=$?
+[ "$c1" = 0 ] && has "$(cat "$T/prep1")" '重试成功' && [ "$(grep -c '短退避' "$T/prep1")" = 1 ] && ! has "$(cat "$T/prep1")" '仍连不上'; b=$?
 printf '255 5\n' > "$RRH/rh/.sshfail"; : > "$RR/ssh.log"
 RRJ=rrj rr_env prepare FAC_SSH_RETRY_SLEEP=0 > "$T/prep2" 2>&1; c2=$?
-[ "$c2" = 1 ] && has "$(cat "$T/prep2")" '远程连接失败（退出 255）' && ! has "$(cat "$T/prep2")" '缺工人命令' && [ "$(wc -l < "$RR/ssh.log" | tr -d ' ')" = 2 ]; c=$?
+[ "$c2" = 1 ] && has "$(cat "$T/prep2")" '远程连接失败（退出 255）' && ! has "$(cat "$T/prep2")" '缺工人命令' && [ "$(grep -c '远程连接失败（退出 255）' "$T/prep2")" = 2 ]; c=$?
 printf '124 5\n' > "$RRH/rh/.sshfail"; : > "$RR/ssh.log"
 RRJ=rrj rr_env prepare FAC_SSH_RETRY_SLEEP=0 > "$T/prep3" 2>&1; c3=$?
-[ "$c3" = 1 ] && has "$(cat "$T/prep3")" '远程连接失败（退出 124）' && ! has "$(cat "$T/prep3")" '缺工人命令' && [ "$(wc -l < "$RR/ssh.log" | tr -d ' ')" = 2 ]; d=$?
+[ "$c3" = 1 ] && has "$(cat "$T/prep3")" '远程连接失败（退出 124）' && ! has "$(cat "$T/prep3")" '缺工人命令' && [ "$(grep -c '远程连接失败（退出 124）' "$T/prep3")" = 2 ]; d=$?
 rm -f "$RRH/rh/.sshfail"
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--prep a=$a($c0) b=$b($c1) c=$c($c2) d=$d($c3)--"; cat "$T/prep0" "$T/prep1" "$T/prep2" "$T/prep3" 2>/dev/null | tail -20; }
@@ -1361,3 +1361,341 @@ for spec in 'prefix_bad.py:1:' 'prefix_bad.py:2:' 'prefix_bad.py:3:' 'prefix_bad
 [ "$r5pfxp" = 0 ] && [ ! -s "$T/r5pfxp_e" ] && [ "$r5pfxn" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--r5pfx pos=$r5pfxp neg=$r5pfxn a=$a b=$b--"; cat "$T/r5pfxp_e" "$T/r5pfxn_e"; }
 ok "0.12 边界：全小写裸写 ghp_/sk-ant-、含 fake/example 的已知前缀赋值/裸写/短 AKIA 全部退 2 逐行报 文件:行号 且不回显原文；npm_prefix_g、do-not-print-me、your_placeholder_here 与带 fac-sanitize-ok 的已知前缀退 0、stderr 为空" $r
+
+# ── #106 远程依赖缓存与 ui-shots 工具包（离线假 ssh/rsync，不连网；含负向核对：撤掉 exclude 写入或 .ready 校验时下面必红）──
+RD="$RR/rdproj"; mkdir -p "$RD"; git init -q -b main "$RD"; git -C "$RD" config user.name t; git -C "$RD" config user.email t@e
+echo base > "$RD/base.txt"; git -C "$RD" add base.txt; git -C "$RD" commit -qm base
+RDWT="$RD/_tmp/wt-rd"; git -C "$RD" worktree add -q -b rdw "$RDWT"
+printf '{"lockfileVersion":3,"name":"rd","dependencies":{}}\n' > "$RDWT/package-lock.json"
+printf '{"name":"rd","version":"1.0.0"}\n' > "$RDWT/package.json"
+printf 'requests==2.0.0\n' > "$RDWT/requirements.txt"
+printf '_tmp/\n' > "$RDWT/.gitignore"
+git -C "$RDWT" add -A; git -C "$RDWT" commit -qm deps
+RDOUT="$RD/_tmp/factory/rdj/out-zcode"; mkdir -p "$RDOUT"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$RD/_tmp/factory/rdj/brief.md"
+RDBARE="$RRH/rh/fac/rdproj.git"
+RD_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=rdj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RDWT" FAC_BRIEF="$RD/_tmp/factory/rdj/brief.md" FAC_OUT="$RDOUT" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RD" FAC_PROJECT=rdproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+mkdir -p "$RRH/rh/.local/bin"; printf '#!/bin/sh\nexit 0\n' > "$RRH/rh/.local/bin/zcode"; chmod +x "$RRH/rh/.local/bin/zcode"
+rm -rf "$RRH/rh/fac/tools" "$RRH/rh/fac/cache" "$RRH/rh/fac/out/rdj" "$RRH/rh/fac/work/rdj"
+RDDEPS="$RRH/rh/fac/tools/deps/rdproj"
+NH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$RDWT/package-lock.json")"
+PH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$RDWT/requirements.txt")"
+mkdir -p "$RDDEPS/node-$NH/node_modules/pkg" "$RDDEPS/py-$PH/.venv/bin"
+printf 'node-cache\n' > "$RDDEPS/node-$NH/node_modules/pkg/marker"; printf '%s\n' "$NH" > "$RDDEPS/node-$NH/.ready"
+printf 'py-cache\n' > "$RDDEPS/py-$PH/.venv/bin/marker"; printf '%s\n' "$PH" > "$RDDEPS/py-$PH/.ready"
+# ① ui-shots 随 push 同步到假远程 ~/fac/tools/ui-shots，幂等（指纹没变不重写 marker）；指纹变了才重新同步
+RD_ENV push > "$T/rdpush1" 2>&1; rd_r1=$?
+UI="$RRH/rh/fac/tools/ui-shots"
+[ "$rd_r1" = 0 ] && [ -f "$UI/shots.mjs" ] && [ -f "$UI/measure.js" ] && [ -f "$UI/gate.py" ] && [ -f "$UI/gate_lib/verify.py" ] && cmp -s "$H/scripts/ui/shots.mjs" "$UI/shots.mjs" && [ -s "$RRH/rh/fac/tools/.ui-shots.sha" ]; rd_u1=$?
+touch_rel -60 "$RRH/rh/fac/tools/.ui-shots.sha"
+RD_ENV push > "$T/rdpush2" 2>&1; rd_r2=$?
+rd_mt="$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$RRH/rh/fac/tools/.ui-shots.sha")"
+[ "$rd_r2" = 0 ] && [ "$rd_mt" -le $(( $(date +%s) - 30 )) ] && cmp -s "$H/scripts/ui/measure.js" "$UI/measure.js"; rd_u2=$?
+printf 'broken\n' > "$UI/shots.mjs"
+printf 'stale\n' > "$RRH/rh/fac/tools/.ui-shots.sha"
+RD_ENV push FAC_REMOTE_DEPS_INSTALL=off > "$T/rdprepui" 2>&1; rd_r3=$?
+[ "$rd_r3" = 0 ] && cmp -s "$H/scripts/ui/shots.mjs" "$UI/shots.mjs" && grep -qE '^[0-9a-f]{64}$' "$RRH/rh/fac/tools/.ui-shots.sha" && ! grep -qxF 'stale' "$RRH/rh/fac/tools/.ui-shots.sha"; rd_u3=$?
+[ "$rd_u1$rd_u2$rd_u3" = 000 ]; r=$?
+[ "$r" = 0 ] || { echo "--rd-ui r=$rd_r1/$rd_r2/$rd_r3 u=$rd_u1$rd_u2$rd_u3--"; tail -6 "$T/rdpush1" "$T/rdpush2" "$T/rdprepui" 2>/dev/null; }
+ok "#106 ui-shots 随 push 同步到远程 ~/fac/tools/ui-shots（shots.mjs/measure.js/gate.py/gate_lib 齐全）、指纹不变幂等跳过不覆盖现场文件、指纹变了才重同步" $r
+
+# ② 缓存命中（带 .ready）：prepare 把 node_modules / .venv 软链接进远程工作树并写 .git/info/exclude，git status 干净；
+#    start 把 FAC_UI_SHOTS_DIR 经 run.env 导出给工人子进程；destroy files 只清工作树软链接、不删共享缓存
+rd_wt_clone() { rm -rf "$RRH/rh/fac/work/rdj"; git clone -q "$RDBARE" "$RRH/rh/fac/work/rdj" -b rdw 2>/dev/null; }
+rd_wt_clone
+RD_ENV prepare > "$T/rdprep" 2>&1; rd_p=$?
+RWTD="$RRH/rh/fac/work/rdj"
+[ "$rd_p" = 0 ] && [ -L "$RWTD/node_modules" ] && [ "$(readlink "$RWTD/node_modules")" = "$RDDEPS/node-$NH/node_modules" ] && [ -L "$RWTD/.venv" ] && [ "$(readlink "$RWTD/.venv")" = "$RDDEPS/py-$PH/.venv" ]; rd_h1=$?
+grep -qxF 'node_modules' "$RWTD/.git/info/exclude" 2>/dev/null && grep -qxF '.venv' "$RWTD/.git/info/exclude" 2>/dev/null; rd_h2=$?
+[ -z "$(git -C "$RWTD" status --porcelain --untracked-files=all 2>/dev/null)" ] && [ -f "$RWTD/node_modules/pkg/marker" ] && [ -f "$RWTD/.venv/bin/marker" ]; rd_h3=$?
+mkdir -p "$RRH/rh/fac/kit/zcode" "$RRH/rh/fac/out/rdj"
+cat > "$RRH/rh/fac/kit/zcode/engine" <<'EENG'
+#!/usr/bin/env bash
+printf '%s\n' "${FAC_UI_SHOTS_DIR:-}" > "$3/uishots_dir.txt"
+exit 0
+EENG
+chmod +x "$RRH/rh/fac/kit/zcode/engine"
+RD_ENV start > "$T/rdstart" 2>&1; rd_s=$?
+for rd_i in $(seq 1 100); do [ -f "$RRH/rh/fac/out/rdj/rc" ] && break; sleep 0.1; done
+rd_ui_dir="$(cat "$RRH/rh/fac/out/rdj/o/uishots_dir.txt" 2>/dev/null)"
+[ "$rd_s" = 0 ] && grep -q 'FAC_UI_SHOTS_DIR=' "$RRH/rh/fac/out/rdj/run.env" && [ -n "$rd_ui_dir" ] && [ -f "$rd_ui_dir/shots.mjs" ]; rd_h4=$?
+RD_ENV destroy > "$T/rddestroy" 2>&1; rd_d=$?
+[ "$rd_d" = 0 ] && [ ! -e "$RWTD" ] && [ -f "$RDDEPS/node-$NH/node_modules/pkg/marker" ] && [ -f "$RDDEPS/py-$PH/.venv/bin/marker" ] && [ -f "$RDDEPS/node-$NH/.ready" ] && [ -f "$RDDEPS/py-$PH/.ready" ]; rd_h5=$?
+[ "$rd_h1$rd_h2$rd_h3$rd_h4$rd_h5" = 00000 ]; r=$?
+[ "$r" = 0 ] || { echo "--rd-hit p=$rd_p s=$rd_s d=$rd_d h=$rd_h1$rd_h2$rd_h3$rd_h4$rd_h5 ui=[$rd_ui_dir]--"; tail -10 "$T/rdprep" "$T/rdstart" "$T/rddestroy" 2>/dev/null; git -C "$RWTD" status --short 2>/dev/null; }
+ok "#106 远程依赖缓存命中：prepare 自动把 node_modules/.venv 软链接到 TOOLS_DIR/deps/rdproj 并写 .git/info/exclude、git status 干净；start 导出的 FAC_UI_SHOTS_DIR 工人子进程读得到；destroy 只清工作树软链接、共享缓存保留" $r
+
+# ③ FAC_REMOTE_DEPS=off（项目 .factory/config 与环境变量）严格跳过不建链
+rd_wt_clone
+RD_ENV prepare FAC_REMOTE_DEPS=off > "$T/rdoffenv" 2>&1; rd_o1=$?
+[ "$rd_o1" = 0 ] && [ ! -e "$RWTD/node_modules" ] && [ ! -L "$RWTD/node_modules" ] && [ ! -e "$RWTD/.venv" ] && [ ! -L "$RWTD/.venv" ] && { [ ! -f "$RWTD/.git/info/exclude" ] || ! grep -q 'node_modules' "$RWTD/.git/info/exclude"; }; rd_o2=$?
+rd_wt_clone
+mkdir -p "$RDWT/.factory"; printf 'FAC_REMOTE_DEPS=off\n' > "$RDWT/.factory/config"
+RD_ENV prepare > "$T/rdoffcfg" 2>&1; rd_o3=$?
+rm -f "$RDWT/.factory/config"; rmdir "$RDWT/.factory" 2>/dev/null || :
+[ "$rd_o3" = 0 ] && [ ! -e "$RWTD/node_modules" ] && [ ! -L "$RWTD/node_modules" ] && [ ! -e "$RWTD/.venv" ] && [ ! -L "$RWTD/.venv" ] && { [ ! -f "$RWTD/.git/info/exclude" ] || ! grep -q 'node_modules' "$RWTD/.git/info/exclude"; }; rd_o4=$?
+[ "$rd_o2$rd_o4" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--rd-off env=$rd_o1($rd_o2) cfg=$rd_o3($rd_o4)--"; tail -6 "$T/rdoffenv" "$T/rdoffcfg" 2>/dev/null; }
+ok "#106 FAC_REMOTE_DEPS=off（环境变量与项目 .factory/config 两处）严格跳过：不建 node_modules/.venv 软链接、不写 exclude" $r
+
+# ④ 半截缓存（缺 .ready）不被误复用：即使目录和依赖内容都在，也不建链、不覆盖，日志写清并降级成功
+printf '{"lockfileVersion":3,"fixture":"half"}\n' > "$RDWT/package-lock.json"
+printf 'requests==9.9.9\n' > "$RDWT/requirements.txt"
+NH2="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$RDWT/package-lock.json")"
+PH2="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$RDWT/requirements.txt")"
+mkdir -p "$RDDEPS/node-$NH2/node_modules/pkg" "$RDDEPS/py-$PH2/.venv/bin"
+printf 'half-node\n' > "$RDDEPS/node-$NH2/node_modules/pkg/marker"; printf 'half-py\n' > "$RDDEPS/py-$PH2/.venv/bin/marker"
+rd_wt_clone
+RD_ENV prepare FAC_REMOTE_DEPS_INSTALL=off > "$T/rdhalf" 2>&1; rd_x1=$?
+[ "$rd_x1" = 0 ] && [ ! -e "$RWTD/node_modules" ] && [ ! -L "$RWTD/node_modules" ] && [ ! -e "$RWTD/.venv" ] && [ ! -L "$RWTD/.venv" ] && [ ! -e "$RDDEPS/node-$NH2/.ready" ] && [ ! -e "$RDDEPS/py-$PH2/.ready" ] && [ -f "$RDDEPS/node-$NH2/node_modules/pkg/marker" ]; rd_x2=$?
+has "$(cat "$T/rdhalf")" '缓存未就绪' && has "$(cat "$T/rdhalf")" '.ready'; rd_x3=$?
+[ "$rd_x2$rd_x3" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--rd-half rc=$rd_x1 x=$rd_x2$rd_x3--"; tail -10 "$T/rdhalf" 2>/dev/null; ls -la "$RWTD" 2>/dev/null; }
+ok "#106 半截缓存（缺 .ready）不被复用：node/py 目录内容都在也不建软链接、不写完成标记，打“缓存未就绪（缺 .ready）”日志并降级退出 0" $r
+
+# ⑤ 未命中缓存时按 lockfile 构建共享缓存：远程有 npm、允许备场 -> 构建 node_modules 并写 .ready，软链接进工作树、git status 干净
+#   负向核对：撤回 .ready 校验（③④ 会复用半截缓存）或撤回 exclude 写入（② git status/exclude 断言红），本段必红
+printf '{"lockfileVersion":3,"fixture":"build"}\n' > "$RDWT/package-lock.json"
+NH3="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$RDWT/package-lock.json")"
+cat > "$RRH/rh/.local/bin/npm" <<'ENPM'
+#!/usr/bin/env bash
+[ "${1:-}" = ci ] || exit 1
+mkdir -p node_modules/fake && printf 'built\n' > node_modules/fake/marker
+exit 0
+ENPM
+chmod +x "$RRH/rh/.local/bin/npm"
+rd_wt_clone
+RD_ENV prepare FAC_REMOTE_DEPS=node > "$T/rdbuild" 2>&1; rd_b1=$?
+[ "$rd_b1" = 0 ] && [ -f "$RDDEPS/node-$NH3/.ready" ] && [ -f "$RDDEPS/node-$NH3/node_modules/fake/marker" ] && [ -L "$RWTD/node_modules" ] && [ "$(readlink "$RWTD/node_modules")" = "$RDDEPS/node-$NH3/node_modules" ] && grep -qxF 'node_modules' "$RWTD/.git/info/exclude" && [ -z "$(git -C "$RWTD" status --porcelain --untracked-files=all 2>/dev/null)" ]; r=$?
+[ "$r" = 0 ] || { echo "--rd-build rc=$rd_b1 NH3=$NH3--"; tail -12 "$T/rdbuild" 2>/dev/null; ls -la "$RDDEPS" 2>/dev/null; git -C "$RWTD" status --short 2>/dev/null; }
+ok "#106 未命中缓存按 lockfile 构建：远程有 npm 且允许备场时构建 node_modules、写 .ready、软链接进工作树并写 exclude 保持 git status 干净" $r
+rm -f "$RRH/rh/.local/bin/npm"
+
+# ── #106 返工 F1–F4：工具目录统一到 TOOLS_DIR、只读缓存、bwrap 沙箱实测、软链接边界守卫、自定义 lockfile 与 FAC_TOOLS_DIR ──
+DEFAULT_TOOLS="$RRH/rh/fac/tools"
+rd_sha() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+box_engine_probe() {   # <远程家目录> <远程工作树> <run.env> <沙箱内命令>：真走 scripts/engines/engine-lib.sh 的 bwrap 沙箱
+  local rh="$1" wd="$2" re="$3" cmd="$4"
+  ( cd "$wd" || exit 1
+    set +u
+    . "$re"
+    set -u
+    env HOME="$rh" PATH="/usr/local/bin:/usr/bin:/bin:$RR/bin" FAC_PATH_SH="$H/scripts/engines/fac-path.sh" \
+      bash "$H/scripts/engines/zcode" --probe "$cmd" )
+}
+BOX_HAS=0
+if command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / -- true >/dev/null 2>&1; then BOX_HAS=1; fi
+
+# F3 共享依赖缓存构建完为只读（touch 写共享缓存失败）；destroy 仍只清工作树软链接、共享缓存完好保留
+if touch "$RDDEPS/node-$NH3/node_modules/fake/evil" 2>/dev/null; then f3_touch=1; else f3_touch=0; fi
+if printf x >> "$RDDEPS/node-$NH3/.ready" 2>/dev/null; then f3_ready=1; else f3_ready=0; fi
+[ "$f3_touch" = 0 ] && [ "$f3_ready" = 0 ] && [ ! -e "$RDDEPS/node-$NH3/node_modules/fake/evil" ] && [ ! -w "$RDDEPS/node-$NH3" ] && [ -f "$RDDEPS/node-$NH3/node_modules/fake/marker" ]; f3_a=$?
+RD_ENV destroy > "$T/rd_f3_destroy" 2>&1; f3_d=$?
+[ "$f3_d" = 0 ] && [ ! -e "$RWTD" ] && [ -f "$RDDEPS/node-$NH3/node_modules/fake/marker" ] && [ -f "$RDDEPS/node-$NH3/.ready" ] && [ ! -w "$RDDEPS/node-$NH3" ]; f3_b=$?
+[ "$f3_a$f3_b" = 00 ]; r=$?
+[ "$r" = 0 ] || { echo "--F3 touch=$f3_touch ready=$f3_ready destroy=$f3_d a=$f3_a b=$f3_b--"; tail -8 "$T/rd_f3_destroy" 2>/dev/null; ls -ld "$RDDEPS/node-$NH3" 2>/dev/null; }
+ok "F3 共享依赖缓存构建完 chmod -R a-w 只读（touch 写缓存目录、node_modules、.ready 全部失败）；destroy 只删工作树软链接、共享缓存与 .ready 完好保留" $r
+
+# F1 默认 ENGINE_SANDBOX=auto 下真经 engine-lib.sh 的 bwrap 沙箱：工作树 node_modules / .venv 软链接目标与 FAC_UI_SHOTS_DIR/shots.mjs 可读，写软链接目标被只读挂载拦住
+printf '{"lockfileVersion":3,"name":"rd","dependencies":{}}\n' > "$RDWT/package-lock.json"
+printf 'requests==2.0.0\n' > "$RDWT/requirements.txt"
+RD_ENV push FAC_REMOTE_DEPS_INSTALL=off > "$T/rd_box_push" 2>&1; f1_push=$?
+rd_wt_clone
+RD_ENV prepare FAC_REMOTE_DEPS_INSTALL=off > "$T/rd_box_prep" 2>&1; f1_p=$?
+RD_ENV start > "$T/rd_box_start" 2>&1; f1_s=$?
+for f1_i in $(seq 1 100); do [ -f "$RRH/rh/fac/out/rdj/rc" ] && break; sleep 0.1; done
+F1R="$RRH/rh/fac/out/rdj/run.env"
+grep -q '^export FAC_TOOLS_DIR=' "$F1R" 2>/dev/null && grep -q '^export FAC_UI_SHOTS_DIR=' "$F1R" 2>/dev/null; f1_e=$?
+f1_box=0; f1_out=""
+if [ "$BOX_HAS" = 1 ] && [ "$f1_p" = 0 ] && [ "$f1_s" = 0 ]; then
+  f1_cmd='set -e
+[ -f node_modules/pkg/marker ] || { echo NO_NODE; exit 11; }
+[ -f .venv/bin/marker ] || { echo NO_VENV; exit 12; }
+[ -f "$FAC_UI_SHOTS_DIR/shots.mjs" ] || { echo NO_UI; exit 13; }
+if ( : > node_modules/fac-evil ) 2>/dev/null; then echo WRITABLE_NODE; exit 14; fi
+if ( : > .venv/fac-evil ) 2>/dev/null; then echo WRITABLE_VENV; exit 15; fi
+if ( : > "$FAC_UI_SHOTS_DIR/fac-evil" ) 2>/dev/null; then echo WRITABLE_UI; exit 16; fi
+echo BOXOK'
+  box_engine_probe "$RRH/rh" "$RRH/rh/fac/work/rdj" "$F1R" "$f1_cmd" > "$T/rd_box_out" 2> "$T/rd_box_err"; f1_rc=$?
+  f1_out="$(cat "$T/rd_box_out" 2>/dev/null)"
+  [ "$f1_rc" = 0 ] && [ "$f1_out" = BOXOK ] && [ ! -e "$DEFAULT_TOOLS/ui-shots/fac-evil" ] && [ ! -e "$RDDEPS/node-$NH/node_modules/fac-evil" ] && [ ! -e "$RDDEPS/py-$PH/.venv/fac-evil" ]; f1_box=$?
+else
+  f1_box=0
+fi
+[ "$f1_push" = 0 ] && [ "$f1_p" = 0 ] && [ "$f1_s" = 0 ] && [ "$f1_e" = 0 ] && [ "$f1_box" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--F1 push=$f1_push p=$f1_p s=$f1_s e=$f1_e box=$f1_box BOX_HAS=$BOX_HAS out=[$f1_out]--"; tail -8 "$T/rd_box_push" "$T/rd_box_prep" "$T/rd_box_start" "$T/rd_box_out" "$T/rd_box_err" 2>/dev/null; sed -n '1,30p' "$F1R" 2>/dev/null; }
+ok "F1 真 bwrap 沙箱（默认 ENGINE_SANDBOX=auto）：run.env 透传 FAC_TOOLS_DIR/FAC_UI_SHOTS_DIR；沙箱内可读工作树 node_modules、.venv 软链接目标与 ui-shots/shots.mjs，往软链接目标写入被只读挂载拦住" $r
+RD_ENV destroy > "$T/rd_box_destroy" 2>&1 || :
+
+# F4.2 自定义 Node lockfile（npm-shrinkwrap.json）拷进构建临时目录时统一命名 package-lock.json，npm ci 不因文件名不匹配失败
+cat > "$RRH/rh/.local/bin/npm" <<'ENPM'
+#!/usr/bin/env bash
+[ "${1:-}" = ci ] || exit 1
+[ -f package-lock.json ] || exit 1
+grep -q '"fixture":"shrinkwrap"' package-lock.json || exit 1
+mkdir -p node_modules/fake && printf 'built-shrink\n' > node_modules/fake/marker
+exit 0
+ENPM
+chmod +x "$RRH/rh/.local/bin/npm"
+printf '{"lockfileVersion":3,"fixture":"shrinkwrap"}\n' > "$RDWT/npm-shrinkwrap.json"
+SH="$(rd_sha "$RDWT/npm-shrinkwrap.json")"
+rd_wt_clone
+RD_ENV prepare FAC_REMOTE_DEPS=node:npm-shrinkwrap.json > "$T/rd_shrink" 2>&1; sh_r=$?
+[ "$sh_r" = 0 ] && [ -f "$RDDEPS/node-$SH/.ready" ] && [ -f "$RDDEPS/node-$SH/node_modules/fake/marker" ] && grep -qx 'built-shrink' "$RDDEPS/node-$SH/node_modules/fake/marker" && [ -L "$RWTD/node_modules" ] && [ "$(readlink "$RWTD/node_modules")" = "$RDDEPS/node-$SH/node_modules" ] && [ ! -w "$RDDEPS/node-$SH" ]; r=$?
+[ "$r" = 0 ] || { echo "--F4.2 rc=$sh_r SH=$SH--"; tail -12 "$T/rd_shrink" 2>/dev/null; ls -la "$RDDEPS" 2>/dev/null; }
+ok "F4 自定义 Node lockfile（npm-shrinkwrap.json）拷入构建临时目录时统一命名为 package-lock.json，npm ci 能读到并成功构建共享缓存" $r
+
+# F4.3 FAC_REMOTE_DEPS_LOCK_WAIT 显式透传到远端备场命令环境：锁被占时按传入的 1 秒超时跳过安装、不卡默认 120 秒
+printf '{"lockfileVersion":3,"fixture":"lockwait"}\n' > "$RDWT/package-lock.json"
+NH4="$(rd_sha "$RDWT/package-lock.json")"
+LOCKF="$RDDEPS/.lock-node-${NH4:0:16}"
+python3 - "$LOCKF" <<'PYLOCK' &
+import fcntl, sys, time
+f = open(sys.argv[1], "w")
+fcntl.flock(f, fcntl.LOCK_EX)
+open(sys.argv[1] + ".held", "w").close()
+time.sleep(30)
+PYLOCK
+lockpid=$!
+for lw_i in $(seq 1 100); do [ -f "$LOCKF.held" ] && break; sleep 0.1; done
+lw_t0="$(date +%s)"
+RD_ENV prepare FAC_REMOTE_DEPS=node FAC_REMOTE_DEPS_LOCK_WAIT=1 > "$T/rd_lockwait" 2>&1; lw_r=$?
+lw_t1="$(date +%s)"
+kill "$lockpid" 2>/dev/null || :; wait "$lockpid" 2>/dev/null || :
+rm -f "$LOCKF.held"
+lw_el=$((lw_t1 - lw_t0))
+[ "$lw_r" = 0 ] && has "$(cat "$T/rd_lockwait")" '等安装锁失败或超时' && [ "$lw_el" -ge 1 ] && [ "$lw_el" -le 15 ] && [ ! -e "$RDDEPS/node-$NH4" ]; r=$?
+[ "$r" = 0 ] || { echo "--F4.3 rc=$lw_r elapsed=$lw_el--"; tail -10 "$T/rd_lockwait" 2>/dev/null; }
+ok "F4 FAC_REMOTE_DEPS_LOCK_WAIT 透传到远端备场命令环境：锁被占时等传入的 1 秒后写“等安装锁失败或超时”并降级成功（${lw_el} 秒），不卡默认 120 秒" $r
+
+# F4.4 自定义 FAC_TOOLS_DIR：ui-shots 与 deps 都落自定义工具目录内，run.env 透传、软链接指向自定义目录、bwrap 沙箱可读只读
+CFG_RH="$RRH/rh/.config/factory/config"
+mkdir -p "$(dirname "$CFG_RH")"
+cp "$CFG_RH" "$T/config.rh.bak" 2>/dev/null || rm -f "$T/config.rh.bak"
+printf 'FAC_TOOLS_DIR=~/custom-tools\n' > "$CFG_RH"
+CUSTOM_TOOLS="$RRH/rh/custom-tools"; CUSTOM_DEPS="$CUSTOM_TOOLS/deps/rdproj"
+rm -rf "$CUSTOM_TOOLS"
+mkdir -p "$CUSTOM_DEPS/node-$NH/node_modules/pkg" "$CUSTOM_DEPS/py-$PH/.venv/bin"
+printf 'custom-node\n' > "$CUSTOM_DEPS/node-$NH/node_modules/pkg/marker"; printf '%s\n' "$NH" > "$CUSTOM_DEPS/node-$NH/.ready"
+printf 'custom-py\n' > "$CUSTOM_DEPS/py-$PH/.venv/bin/marker"; printf '%s\n' "$PH" > "$CUSTOM_DEPS/py-$PH/.ready"
+printf '{"lockfileVersion":3,"name":"rd","dependencies":{}}\n' > "$RDWT/package-lock.json"
+printf 'requests==2.0.0\n' > "$RDWT/requirements.txt"
+RD_ENV push FAC_REMOTE_DEPS_INSTALL=off > "$T/rd_custom_push" 2>&1; cu_push=$?
+rd_wt_clone
+RD_ENV prepare FAC_REMOTE_DEPS_INSTALL=off > "$T/rd_custom_prep" 2>&1; cu_prep=$?
+RD_ENV start > "$T/rd_custom_start" 2>&1; cu_start=$?
+for cu_i in $(seq 1 100); do [ -f "$RRH/rh/fac/out/rdj/rc" ] && break; sleep 0.1; done
+CUR="$RRH/rh/fac/out/rdj/run.env"
+[ -f "$CUSTOM_TOOLS/ui-shots/shots.mjs" ] && [ -f "$CUSTOM_TOOLS/.ui-shots.sha" ]; cu_ui=$?
+[ -L "$RWTD/node_modules" ] && [ "$(readlink "$RWTD/node_modules")" = "$CUSTOM_DEPS/node-$NH/node_modules" ] && [ -L "$RWTD/.venv" ] && [ "$(readlink "$RWTD/.venv")" = "$CUSTOM_DEPS/py-$PH/.venv" ]; cu_link=$?
+cu_env="$( ( set +u; . "$CUR" >/dev/null 2>&1; printf '%s|%s' "${FAC_TOOLS_DIR:-}" "${FAC_UI_SHOTS_DIR:-}" ) )"
+[ "$cu_env" = "$CUSTOM_TOOLS|$CUSTOM_TOOLS/ui-shots" ]; cu_envr=$?
+cu_box=0
+if [ "$BOX_HAS" = 1 ] && [ "$cu_push" = 0 ] && [ "$cu_prep" = 0 ] && [ "$cu_start" = 0 ]; then
+  cu_cmd='set -e
+[ -f node_modules/pkg/marker ] || { echo NO_NODE; exit 11; }
+[ -f .venv/bin/marker ] || { echo NO_VENV; exit 12; }
+[ -f "$FAC_UI_SHOTS_DIR/shots.mjs" ] || { echo NO_UI; exit 13; }
+if ( : > node_modules/fac-evil ) 2>/dev/null; then echo WRITABLE_NODE; exit 14; fi
+if ( : > .venv/fac-evil ) 2>/dev/null; then echo WRITABLE_VENV; exit 15; fi
+if ( : > "$FAC_UI_SHOTS_DIR/fac-evil" ) 2>/dev/null; then echo WRITABLE_UI; exit 16; fi
+echo CUSTOMBOXOK'
+  box_engine_probe "$RRH/rh" "$RRH/rh/fac/work/rdj" "$CUR" "$cu_cmd" > "$T/rd_custom_box" 2> "$T/rd_custom_box_err"; cu_rc=$?
+  [ "$cu_rc" = 0 ] && [ "$(cat "$T/rd_custom_box" 2>/dev/null)" = CUSTOMBOXOK ]; cu_box=$?
+fi
+[ "$cu_push" = 0 ] && [ "$cu_prep" = 0 ] && [ "$cu_start" = 0 ] && [ "$cu_ui" = 0 ] && [ "$cu_link" = 0 ] && [ "$cu_envr" = 0 ] && [ "$cu_box" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--F4.4 push=$cu_push prep=$cu_prep start=$cu_start ui=$cu_ui link=$cu_link env=[$cu_env] box=$cu_box BOX_HAS=$BOX_HAS--"; tail -8 "$T/rd_custom_push" "$T/rd_custom_prep" "$T/rd_custom_start" "$T/rd_custom_box" "$T/rd_custom_box_err" 2>/dev/null; cat "$CUR" 2>/dev/null; }
+ok "F4 自定义 FAC_TOOLS_DIR：ui-shots（含指纹）与 deps 缓存都落自定义工具目录内，node_modules/.venv 软链接指向它，run.env 导出 FAC_TOOLS_DIR/FAC_UI_SHOTS_DIR，bwrap 沙箱只读可读" $r
+RD_ENV destroy > "$T/rd_custom_destroy" 2>&1 || :
+rm -f "$CFG_RH"
+if [ -f "$T/config.rh.bak" ]; then cp "$T/config.rh.bak" "$CFG_RH"; fi
+
+# F4.1 prepare 也按需同步 ui-shots（幂等快跳过；指纹/现场坏了才重新同步），与 push 两处一致
+printf 'broken-prepare\n' > "$UI/shots.mjs"
+printf 'stale\n' > "$DEFAULT_TOOLS/.ui-shots.sha"
+RD_ENV prepare FAC_REMOTE_DEPS=off > "$T/rd_prepsync" 2>&1; ps_r=$?
+[ "$ps_r" = 0 ] && cmp -s "$H/scripts/ui/shots.mjs" "$UI/shots.mjs" && grep -qE '^[0-9a-f]{64}$' "$DEFAULT_TOOLS/.ui-shots.sha" && ! grep -qxF 'stale' "$DEFAULT_TOOLS/.ui-shots.sha"; r=$?
+[ "$r" = 0 ] || { echo "--F4.1 rc=$ps_r--"; tail -10 "$T/rd_prepsync" 2>/dev/null; }
+ok "F4 prepare 也按需同步 ui-shots：现场被改坏、指纹过期时重新同步恢复 shots.mjs 与 64 位指纹（push 侧原有回归照旧）" $r
+
+# F2 边界守卫负向回归：预先在 ui-shots、deps、deps/<repo-key> 任一级换成指向外部目录的软链接，同步/备场必须拒绝（返回非零、报软链接），外部目录文件完好无损
+NEG_UI="$T/neg-ui-outer"; NEG_DEPS="$T/neg-deps-outer"
+mkdir -p "$NEG_UI" "$NEG_DEPS"
+printf 'UIKEEP\n' > "$NEG_UI/keep.txt"; printf 'UIVICTIM\n' > "$NEG_UI/victim.txt"
+printf 'DEPKEEP\n' > "$NEG_DEPS/keep.txt"; printf 'DEPVICTIM\n' > "$NEG_DEPS/victim.txt"
+rm -rf "$UI"; ln -s "$NEG_UI" "$UI"
+RD_ENV prepare FAC_REMOTE_DEPS=off > "$T/neg_ui_prep" 2>&1; neg_u1=$?
+RD_ENV push FAC_REMOTE_DEPS_INSTALL=off > "$T/neg_ui_push" 2>&1; neg_u2=$?
+[ "$neg_u1" != 0 ] && [ "$neg_u2" != 0 ] && has "$(cat "$T/neg_ui_prep")" '软链接' && has "$(cat "$T/neg_ui_push")" '软链接' && [ "$(cat "$NEG_UI/keep.txt")" = UIKEEP ] && [ -f "$NEG_UI/victim.txt" ] && [ ! -e "$NEG_UI/shots.mjs" ] && [ -L "$UI" ]; neg_u=$?
+rm -f "$UI"
+RD_ENV prepare FAC_REMOTE_DEPS=off > "$T/neg_ui_restore" 2>&1; neg_ur=$?
+[ "$neg_ur" = 0 ] && [ ! -L "$UI" ] && cmp -s "$H/scripts/ui/shots.mjs" "$UI/shots.mjs" && [ "$(cat "$NEG_UI/keep.txt")" = UIKEEP ]; neg_u3=$?
+mv "$DEFAULT_TOOLS/deps" "$T/deps.neg.bak"
+ln -s "$NEG_DEPS" "$DEFAULT_TOOLS/deps"
+rd_wt_clone
+RD_ENV prepare FAC_REMOTE_DEPS=node > "$T/neg_deps" 2>&1; neg_d1=$?
+[ "$neg_d1" != 0 ] && has "$(cat "$T/neg_deps")" '软链接' && [ "$(cat "$NEG_DEPS/keep.txt")" = DEPKEEP ] && [ -f "$NEG_DEPS/victim.txt" ] && [ ! -e "$NEG_DEPS/rdproj" ] && [ ! -e "$NEG_DEPS/deps" ] && [ ! -e "$RWTD/node_modules" ] && [ ! -L "$RWTD/node_modules" ]; neg_d=$?
+rm -f "$DEFAULT_TOOLS/deps"
+mv "$T/deps.neg.bak" "$DEFAULT_TOOLS/deps"
+mv "$RDDEPS" "$T/rdproj.neg.bak"
+ln -s "$NEG_DEPS" "$RDDEPS"
+rd_wt_clone
+RD_ENV prepare FAC_REMOTE_DEPS=node > "$T/neg_repokey" 2>&1; neg_k1=$?
+[ "$neg_k1" != 0 ] && has "$(cat "$T/neg_repokey")" '软链接' && [ "$(cat "$NEG_DEPS/keep.txt")" = DEPKEEP ] && [ -f "$NEG_DEPS/victim.txt" ] && [ ! -e "$NEG_DEPS/node-$NH" ] && [ ! -e "$NEG_DEPS/.lock-node" ]; neg_k=$?
+rm -f "$RDDEPS"
+mv "$T/rdproj.neg.bak" "$RDDEPS"
+[ "$neg_u" = 0 ] && [ "$neg_u3" = 0 ] && [ "$neg_d" = 0 ] && [ "$neg_k" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--F2 ui=(rc$neg_u1/rc$neg_u2,ok$neg_u) restore=(rc$neg_ur,ok$neg_u3) deps=(rc$neg_d1,ok$neg_d) repo=(rc$neg_k1,ok$neg_k)--"; tail -8 "$T/neg_ui_prep" "$T/neg_ui_push" "$T/neg_ui_restore" "$T/neg_deps" "$T/neg_repokey" 2>/dev/null; }
+ok "F2 远端 ui-shots / deps / deps 下项目级任一级是软链接时：push/prepare 立刻拒绝并返回非零、报软链接，不执行 rsync --delete/rm/写入，外部目录 keep/victim 文件完好无损；恢复正常目录后照常同步" $r
+
+# F5 远端旧工作树含旧 lockfile 时，构建必须以本机暂存到 deps-manifest 的新清单为准并核对 sha256：新缓存产物必须是 NEW 不是 OLD
+cat > "$RRH/rh/.local/bin/npm" <<'ENPM'
+#!/usr/bin/env bash
+[ "${1:-}" = ci ] || exit 1
+[ -f package-lock.json ] || exit 1
+m="$(sed -n 's/.*"fixture":"\([^"]*\)".*/\1/p' package-lock.json | head -1)"
+[ -n "$m" ] || exit 1
+mkdir -p node_modules/fake && printf '%s\n' "$m" > node_modules/fake/marker
+exit 0
+ENPM
+chmod +x "$RRH/rh/.local/bin/npm"
+printf '{"lockfileVersion":3,"fixture":"OLD-F5"}\n' > "$T/f5-old.lock"
+printf '{"lockfileVersion":3,"fixture":"NEW-F5"}\n' > "$RDWT/package-lock.json"
+NH5="$(rd_sha "$RDWT/package-lock.json")"
+mkdir -p "$RRH/rh/fac/work/rdj"
+cp "$T/f5-old.lock" "$RRH/rh/fac/work/rdj/package-lock.json"
+printf '{"name":"rd","version":"1.0.0"}\n' > "$RRH/rh/fac/work/rdj/package.json"
+rm -rf "$RDDEPS/node-$NH5"
+RD_ENV prepare FAC_REMOTE_DEPS=node > "$T/rd_f5" 2>&1; f5_r=$?
+[ "$f5_r" = 0 ] && [ -f "$RDDEPS/node-$NH5/.ready" ] && [ -f "$RDDEPS/node-$NH5/node_modules/fake/marker" ] && grep -qx 'NEW-F5' "$RDDEPS/node-$NH5/node_modules/fake/marker" && ! grep -qx 'OLD-F5' "$RDDEPS/node-$NH5/node_modules/fake/marker" && grep -q 'NEW-F5' "$RRH/rh/fac/out/rdj/deps-manifest/package-lock.json"; r=$?
+[ "$r" = 0 ] || { echo "--F5 rc=$f5_r NH5=$NH5--"; tail -12 "$T/rd_f5" 2>/dev/null; ls -la "$RDDEPS/node-$NH5" 2>/dev/null; cat "$RDDEPS/node-$NH5/node_modules/fake/marker" 2>/dev/null; cat "$RRH/rh/fac/out/rdj/deps-manifest/package-lock.json" 2>/dev/null; }
+ok "F5 远端旧工作树同路径 lockfile 是旧内容时必须用本机暂存的 deps-manifest 并核对 sha256 构建：新缓存产物含 NEW 而非 OLD" $r
+rm -f "$RRH/rh/.local/bin/npm"
+
+# F6 工作树内父目录是软链接且越界：node:link/secret.lock 必须被逐级校验告警忽略，绝不进 deps_plan 与远端 deps-manifest
+F6EXT="$T/f6-ext"; mkdir -p "$F6EXT"; printf 'F6SECRET\n' > "$F6EXT/secret.lock"
+rm -f "$RDWT/link"; ln -s "$F6EXT" "$RDWT/link"
+mkdir -p "$RDWT/.factory"; printf 'FAC_REMOTE_DEPS=node:link/secret.lock\n' > "$RDWT/.factory/config"
+rm -rf "$RRH/rh/fac/out/rdj/deps-manifest"
+RD_ENV prepare > "$T/rd_f6" 2>&1; f6_r=$?
+[ "$f6_r" = 0 ] && has "$(cat "$T/rd_f6")" '软链接' && has "$(cat "$T/rd_f6")" 'link/secret.lock' && [ "$(cat "$F6EXT/secret.lock")" = F6SECRET ] && [ ! -e "$RRH/rh/fac/out/rdj/deps-manifest/secret.lock" ] && [ ! -L "$RRH/rh/fac/out/rdj/deps-manifest/secret.lock" ]; r=$?
+[ "$r" = 0 ] || { echo "--F6 rc=$f6_r--"; tail -12 "$T/rd_f6" 2>/dev/null; ls -la "$RRH/rh/fac/out/rdj/deps-manifest" 2>/dev/null; }
+ok "F6 工作树内父目录软链接越界（node:link/secret.lock）被逐级校验告警忽略，外部文件不进入远端 deps-manifest" $r
+rm -f "$RDWT/link" "$RDWT/.factory/config"; rmdir "$RDWT/.factory" 2>/dev/null || :
+
+# 验收 F1 远端 deps-manifest 目标软链接防覆写：prepare 必须拒绝，外部受害目录原文件完好不被覆盖
+VICTIM="$T/deps-manifest-victim"; mkdir -p "$VICTIM"
+printf 'ORIGINAL-LOCK\n' > "$VICTIM/package-lock.json"
+printf 'VICTIM-KEEP\n' > "$VICTIM/keep.txt"
+mkdir -p "$RRH/rh/fac/out/rdj"
+rm -rf "$RRH/rh/fac/out/rdj/deps-manifest"
+ln -s "$VICTIM" "$RRH/rh/fac/out/rdj/deps-manifest"
+printf '{"lockfileVersion":3,"fixture":"NEW-F5"}\n' > "$RDWT/package-lock.json"
+RD_ENV prepare FAC_REMOTE_DEPS=node > "$T/rd_f1_neg" 2>&1; f1n_r=$?
+[ "$f1n_r" != 0 ] && has "$(cat "$T/rd_f1_neg")" '软链接' && has "$(cat "$T/rd_f1_neg")" 'deps-manifest' && [ "$(cat "$VICTIM/package-lock.json")" = ORIGINAL-LOCK ] && [ "$(cat "$VICTIM/keep.txt")" = VICTIM-KEEP ] && [ -L "$RRH/rh/fac/out/rdj/deps-manifest" ]; r=$?
+[ "$r" = 0 ] || { echo "--F1-neg rc=$f1n_r--"; tail -12 "$T/rd_f1_neg" 2>/dev/null; ls -la "$RRH/rh/fac/out/rdj" "$VICTIM" 2>/dev/null; }
+ok "验收 F1 远端 deps-manifest 是指向外部目录的软链接时：prepare 逐级校验立刻拒绝报软链接并返回非零，外部目录原文件完好不被覆盖" $r
+rm -f "$RRH/rh/fac/out/rdj/deps-manifest"
+
+# 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）
+if [ -d "$DEFAULT_TOOLS" ]; then chmod -R u+w "$DEFAULT_TOOLS" 2>/dev/null || :; fi
+if [ -d "$RRH/rh/custom-tools" ]; then chmod -R u+w "$RRH/rh/custom-tools" 2>/dev/null || :; fi
