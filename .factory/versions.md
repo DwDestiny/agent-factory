@@ -272,6 +272,7 @@
 | issue #112 | `ui/gate.py verify` 只查证据顶层导致多场景子目录双宽证据被降级 `INCONCLUSIVE` | 采纳 | `scripts/ui/gate.py verify` 支持递归识别多场景子目录双宽证据包并保留顶层兼容，任一子场景失败仍严格报错 | 0.13 Wave 1 | 无需问：UI 门禁真误杀 bug |
 | issue #121 | 双轨 UI 规范缺少“已有成熟设计系统宿主”的继承铁律与同框一致度门禁 | 采纳 | 排入 `0.13` Wave 2 补齐宿主令牌继承规则、防覆写 `:root` 门禁与同框一致度核查 | 0.13 Wave 2 | 无需问：双轨 UI 工程护栏增强 |
 | issue #123 | `fac accept` 忽略任务书「需要：无界面」且 `uigate_changed` 误判纯非 UI `.ts` 模块 | 采纳 | `scripts/fac` 验收尊重 `需要：无界面` 不强跑 `ui/gate.py verify`，`uigate_changed` 排除纯测试/非 UI `.ts`/`.js` 模块（保留 `.tsx`/`.jsx`/`.css`/`.html`/UI 页面严格拦截） | 0.13 Wave 1 | 无需问：工厂门禁真误拦 bug |
+| issue #127 | `fac stop` 未释放 `enginefault` 试用锁且 `fac accept` 未检查 `enginetrial`，导致跨家验收死锁（exit 75） | 采纳 | `scripts/stop_job.py` 停活时自动调用 `enginefault.release_trial(fam, job)`，`scripts/patrol.py` 清理失活孤儿试跑锁，`scripts/fac` 跨家验收可用性检查同步计入 `enginetrial` | 0.13 Wave 3 | 无需问：跨家验收死锁 bug |
 
 ## 不放进任何版本的
 - #14 第 1、2 条（默认只在本机、本机放不下默认排队）：用户 2026-12-14 定了云端和远程默认可用，登记加授权即开启。
