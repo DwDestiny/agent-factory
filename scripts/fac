@@ -2757,7 +2757,18 @@ EOFTRI
     for _a in $au; do python3 "$HERE/quota.py" mark-free-fail --root "$ROOT" --thing "$athing" --engine "$_a" >/dev/null 2>&1 || :; done
   fi
   printf '%s\x1f%s\x1f%s\x1f%s\n' "$id" "$acc_ctx" "$acc_legacy" "$acc_code" > "$rec.fingerprint"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:-}" "$job" >> "$FD/accepts.tsv"
+  # 压根没派出去的排队超时（本机满载、需要界面验收、试放退 75）不算一轮：工人没启动，不往全项目的 accepts.tsv 追加失败行，免得拉垮一次过率、误降宽。
+  # 只认同轮 envfail 写明“没派出去/排队超时”且本轮确实没有工人输出；工人启动后限流/崩溃/写错 verdict 的失败照常记
+  not_sent=0
+  if [ "$rc" = 75 ]; then
+    nswhy="$(cat "$o/envfail" 2>/dev/null)"
+    case "$nswhy" in *没派出去*|*排队超时*) [ -s "$o/stdout.txt" ] || not_sent=1;; esac
+  fi
+  if [ "$not_sent" = 1 ]; then
+    echo "== 验收 $job 没派出去（排队超时），不记 accepts.tsv，不算一轮" >&2
+  else
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$(brkey "$src")" "$eng" "$v" "${env:-}" "$job" >> "$FD/accepts.tsv"
+  fi
   # 旧 verdict/verdict.txt 路也把最终判定写回结果表并标 source=prose；结构表那一路不重写，保留主控复核出来的 errors/mismatches
   if [ "$form_src" != form ]; then
     case "$v" in VERIFIED) pv=YES;; NOT_VERIFIED) pv=NO;; *) pv=判不了;; esac

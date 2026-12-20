@@ -1240,3 +1240,31 @@ bash "$F" said --bogus > "$T/sr4c" 2>&1; sr4c=$?
 c4=1; [ "$sr4a" = 2 ] && [ "$sr4b" = 2 ] && [ "$sr4c" = 2 ] && [ ! -e _tmp/factory/last-said ] && has "$(cat "$T/sr4a")" '正整数' && has "$(cat "$T/sr4b")" '正整数' && has "$(cat "$T/sr4c")" '正整数' && c4=0
 [ "$c1" = 0 ] && [ "$c2" = 0 ] && [ "$c3" = 0 ] && [ "$c4" = 0 ]
 ok "fac said --reviewed：Claude 与 Codex 主管下都直接写 last-said、打印确认并退出 0，不再把 --reviewed 传给 audit.py 崩溃；Codex 裸 said 仍拒绝；0/非数字/--bogus 等非正整数参数给清晰用法错误退 2 且不写 last-said（负向：崩溃、误写或退 0 就红）" $?
+
+# 排队超时没派出去的验收不往 accepts.tsv 追加失败行（工人压根没启动）；工人真跑过的失败、NOT_VERIFIED 照常记
+# （负向核对：不看 envfail 一律记，正向那条红；没派出去也记成“没结论”，负向那条红）
+acq() {
+  local tag="$1"; shift
+  bash "$F" wt "accq-$tag" >/dev/null 2>&1 || return 1
+  echo "$tag" > "_tmp/wt-accq-$tag/accqw"; git -C "_tmp/wt-accq-$tag" add -A; git -C "_tmp/wt-accq-$tag" commit -qm "accq $tag" || return 1
+  mkdir -p "_tmp/factory/accq-$tag"
+  printf '# 验收\n资源：%s。\n需要：无界面\n## 照样要能用的\n没有收紧\n' "${ACCQ_RES:-cpu=0.1 mem=0.1}" > "_tmp/factory/accq-$tag/brief.md"
+  FAC_AUTHOR=engb bash "$F" accept "accq-$tag" "$@" "_tmp/wt-accq-$tag" 60 > "$T/accq-$tag.out" 2>&1
+}
+rows() { LC_ALL=C awk -F'\t' -v j="accq-$1" '$7==j{c++}END{print c+0}' _tmp/factory/accepts.tsv 2>/dev/null || echo 0; }
+# ① 正向：本机满载、试放退 75、envfail 写“排队超时没派出去”：不追加新行，但 envfail 和单件记录照留
+n0="$(rows notsent)"
+( unset FAC_NO_QUEUE; FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=0.1" FAC_QUEUE_MAX=0 FAC_QUEUE_POLL=0.2 ACCQ_RES="cpu=4 mem=1" FAKE_VERDICT=VERIFIED acq notsent enga ); e=$?; n1="$(rows notsent)"
+[ "$e" = 1 ] && [ "$n0" = "$n1" ] && [ -s _tmp/factory/accq-notsent/out-enga/envfail ] && [ -f _tmp/factory/accq-notsent/accept.tsv ] && [ "$(cat _tmp/factory/accq-notsent/out-enga/rc)" = 75 ]; a=$?
+# ② 负向：工人真跑过、交了 NOT_VERIFIED：照常追加一行，结论原样
+n2="$(rows realfail)"
+( FAKE_VERDICT=NOT_VERIFIED acq realfail enga )
+e=$?; n3="$(rows realfail)"
+[ "$e" = 1 ] && [ "$n3" = $((n2 + 1)) ] && LC_ALL=C awk -F'\t' -v j=accq-realfail '$7==j{last=$5 FS $6}END{exit !(last=="NOT_VERIFIED" FS "")}' _tmp/factory/accepts.tsv; b=$?
+# ③ 负向：工人真启动过、跑了但失败（退出 1），没有“没派出去”的 envfail：照常追加
+n4="$(rows crash75)"
+( FAKE_VERDICT=VERIFIED FAKE_RC=1 acq crash75 enga )
+e=$?; n5="$(rows crash75)"
+[ "$n5" = $((n4 + 1)) ]; c=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ $r = 0 ] || { echo "--accq a=$a b=$b c=$c e=$e n=$n0/$n1/$n2/$n3/$n4/$n5--"; LC_ALL=C awk -F'\t' '$7 ~ /^accq-/{print $5, $6, $7}' _tmp/factory/accepts.tsv 2>/dev/null; tail -5 "$T/accq-notsent.out" "$T/accq-realfail.out" "$T/accq-crash75.out" 2>/dev/null | cut -c1-240; }
+ok "排队超时没派出去的验收不记 accepts.tsv（envfail、单件记录照留）；工人真跑过的 NOT_VERIFIED 和启动后失败的照常记（负向）" $r

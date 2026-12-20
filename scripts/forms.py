@@ -927,6 +927,14 @@ def form_result_wake(res):
     return {"status": status, "summary": "；".join(bits), "next": nxt, "env": status == "ENV", "conflict": ctext}
 
 
+def stale_shared_result(raw, job, step, round_id):
+    """工作树里那份 result.json 是不是别的活、或同一件活另一阶段留下的旧表。
+    反伪造：job 和 step 都对得上、只是轮次不对的，不算旧表遗留，仍按结果表严格拦截（valid=false）。"""
+    if raw.get("job") == job and raw.get("step") == step:
+        return False
+    return raw.get("round") != round_id
+
+
 def collect_result(ns):
     wt = ns.worktree or ""
     evres = os.path.join(wt, "_tmp", "evidence", RESULT_NAME) if wt else ""
@@ -957,19 +965,31 @@ def collect_result(ns):
             errors.append(str(e))
         files = changed_files(wt, ns.base)
     state = None
-    if wt:
-        sp = os.path.join(wt, "_tmp", "evidence", STATE_NAME)
-        if os.path.exists(sp):
-            state, serr = load_json_file(sp)
-            if serr:
-                errors.append(serr)
-                state = None
+    state_err = None
+    sp = os.path.join(wt, "_tmp", "evidence", STATE_NAME) if wt else ""
+    if sp and os.path.exists(sp):
+        state, state_err = load_json_file(sp)
+        if state_err:
+            state = None
+    ignored_old = False
     if evres and os.path.exists(evres):
         raw, jerr = load_json_file(evres)
         source = "form"
         if jerr:
             errors.append(jerr)
             raw = None
+        elif isinstance(raw, dict) and stale_shared_result(raw, ns.job, ns.step, ns.round):
+            # 共享工作树里别的活/另一阶段留下的旧表（作者 build 的表被审查 review 读到）：不算是这一轮的结果表，落回散文兜底
+            mismatches.append("忽略共享工作树遗留的旧阶段结果表（job=%s step=%s round=%s；这一轮是 job=%s step=%s round=%s）" % (
+                raw.get("job"), raw.get("step"), raw.get("round"), ns.job, ns.step, ns.round))
+            # 同目录的 form-state.json 也是那一阶段的：不拿它核填表回执，也不报它的错
+            state = None
+            ignored_old = True
+            raw = None
+            source = "none"
+    if state_err and not ignored_old:
+        errors.append(state_err)
+        state = None
     if raw is not None:
         verrs, vmis = validate_result(raw, criteria, wt, ns.job, ns.step, ns.round, state, parse_errors=brief_parse_errors)
         errors.extend(verrs)
@@ -987,6 +1007,7 @@ def collect_result(ns):
         else:
             machine, items, findings, status, why, notes = {}, [], [], "BLOCKED", "", ""
     else:
+        # 旧表被忽略时 source 已回到 none，这里就按散文兜底或 source=none 走
         if source == "form":
             machine, items, findings, status, why, notes = {}, [], [], "BLOCKED", "", ""
         elif ns.prose_verdict:

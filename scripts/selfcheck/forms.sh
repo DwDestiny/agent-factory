@@ -585,3 +585,42 @@ assert 'A1 PASS 但 form check 记的退出码是 1' in x['errors'][0], x['error
 PY
 c=$?; [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f13 a=$a b=$b c=$c--"; cat "$T/pformbad.out"; cat _tmp/factory/pformbad-验收/out-engform/result.json 2>/dev/null | head -20; }; fclean pformbad
 ok "结果表未通过主控复核：泵叫醒带出 result.json 第一条 errors 原因" $r
+
+# f14. 共享工作树里旧阶段遗留的 result.json 不串轮污染：作者 build 的表被审查 review 读到，且不是这一轮的 round
+#      （负向核对：不判旧表遗留，source 仍为 form、valid=false 把审查判卡住，正向断言红；
+#       反伪造：job/step 都对、只是 round 不对的表仍必须 source=form、valid=false 严格拦截，忽略它就红）
+mk staleformw seed; mkdir -p _tmp/factory/staleform
+printf '# 审查\n资源：cpu=0.1 mem=0.1\nA1 [测试] true → 退出 0\n' > _tmp/factory/staleform/brief.md
+python3 - _tmp/wt-staleformw/_tmp/evidence <<'PY'
+import json, os, sys
+d = sys.argv[1]; os.makedirs(d, exist_ok=True)
+json.dump({"v": 1, "job": "feat1", "step": "build", "round": "r1-old", "status": "PASS", "why": "作者旧表",
+           "items": [], "findings": []}, open(os.path.join(d, "result.json"), "w", encoding="utf-8"), ensure_ascii=False)
+json.dump({"v": 1, "job": "feat1", "step": "build", "round": "r1-old", "items": {}, "findings": {}},
+          open(os.path.join(d, "form-state.json"), "w", encoding="utf-8"), ensure_ascii=False)
+PY
+python3 "$H/scripts/forms.py" collect --job feat1-审查 --step review --round r1-new --out "$T/stale-old.json" --brief _tmp/factory/staleform/brief.md --worktree _tmp/wt-staleformw --prose-verdict YES > "$T/stale-old.log" 2>&1; a=$?
+python3 - "$T/stale-old.json" <<'PY'
+import json, sys
+x = json.load(open(sys.argv[1], encoding="utf-8"))
+assert x["source"] == "prose" and x["valid"] is True and x["status"] == "PASS", (x["source"], x["valid"], x["status"], x["errors"])
+assert any("忽略共享工作树遗留的旧阶段结果表" in m and "job=feat1 step=build round=r1-old" in m for m in x["mismatches"]), x["mismatches"]
+assert not x["errors"], x["errors"]
+PY
+b=$?
+python3 - _tmp/wt-staleformw/_tmp/evidence <<'PY'
+import json, os, sys
+d = sys.argv[1]
+json.dump({"v": 1, "job": "feat1-审查", "step": "review", "round": "r1-old", "status": "PASS", "why": "旧轮次重放",
+           "items": [], "findings": []}, open(os.path.join(d, "result.json"), "w", encoding="utf-8"), ensure_ascii=False)
+PY
+python3 "$H/scripts/forms.py" collect --job feat1-审查 --step review --round r1-new --out "$T/stale-forge.json" --brief _tmp/factory/staleform/brief.md --worktree _tmp/wt-staleformw --prose-verdict YES > "$T/stale-forge.log" 2>&1; c=$?
+python3 - "$T/stale-forge.json" <<'PY'
+import json, sys
+x = json.load(open(sys.argv[1], encoding="utf-8"))
+assert x["source"] == "form" and x["valid"] is False, (x["source"], x["valid"])
+assert any("round 对不上" in e and "r1-old" in e for e in x["errors"]), x["errors"]
+PY
+d=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f14 a=$a b=$b c=$c d=$d--"; cat "$T/stale-old.log" "$T/stale-forge.log" 2>/dev/null; }
+ok "旧阶段遗留结果表不串轮：别的活/另一阶段的旧表被忽略、落回散文兜底并记 mismatches；同 job/step 只差轮次的表仍严格拦截（valid=false）" $r
