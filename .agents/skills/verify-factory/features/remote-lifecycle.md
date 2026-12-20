@@ -5,6 +5,9 @@
 | 形态 × 入口 | 状态 |
 |---|---|
 | 假 ssh/假 rsync × `remote.sh` | `scripts/selfcheck.sh` 覆盖 |
+| #106 远程工具包同步 × `scripts/drivers/remote.sh`（`ui_shots_sync`，push/prepare 两处）：按 `scripts/ui/` 内容指纹幂等同步到 `$FAC_TOOLS_DIR/ui-shots`（默认 `~/fac/tools/ui-shots`），指纹落 `.ui-shots.sha`；`start` 经 `run.env` 导出 `FAC_TOOLS_DIR` 与 `FAC_UI_SHOTS_DIR` | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
+| #106 远程共享依赖缓存 × `scripts/drivers/remote.sh`（`remote_deps_plan`/`deps_script_body`/`remote_deps_apply`）：按 lockfile sha256 共享只读 `$FAC_TOOLS_DIR/deps/<repo-key>/node\|py-<hash>`，`FAC_REMOTE_DEPS=auto\|off\|清单`（环境变量优先、也读 `.factory/config`）；prepare 把清单暂存到远端结果目录 `deps-manifest` 并逐级核 sha256 与软链接边界，构建后写 `.ready` 再 `chmod -R a-w` 防写，命中则把 `node_modules`/`.venv` 软链接进工作树并写 `.git/info/exclude` | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
+| #106 远程沙箱与降级 × `scripts/engines/engine-lib.sh`：按 `run.env` 的 `FAC_TOOLS_DIR` 用 `bwrap --ro-bind` 把工具目录和依赖缓存只读挂进沙箱；远程缺 `npm`/`python3`、安装失败、等锁超时或 `FAC_REMOTE_DEPS_INSTALL=off` 时降级跳过，不改工作树、不发布半截 `.ready` 缓存 | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
 | 真远程打工机 | 替身盖不住，要主幕僚复验 |
 
 ## 怎么到这里
@@ -15,6 +18,7 @@
 
 验收替身不连 ssh；要看的行为在自检里核对：
 
+- #106 远程工具包与依赖缓存：`push`/`prepare` 按 `scripts/ui/` 内容指纹幂等同步到 `$FAC_TOOLS_DIR/ui-shots`（指纹落 `.ui-shots.sha`），`start` 在 `run.env` 导出 `FAC_TOOLS_DIR` 与 `FAC_UI_SHOTS_DIR`；按 lockfile sha256 共享只读缓存 `$FAC_TOOLS_DIR/deps/<repo-key>/node|py-<hash>`，开关 `FAC_REMOTE_DEPS=auto|off|清单`（环境变量优先，也读 `.factory/config`），`prepare` 把清单暂存到远端结果目录 `deps-manifest` 并逐级核 sha256/软链接边界，构建后写 `.ready` 再 `chmod -R a-w` 防写；命中时把 `node_modules`/`.venv` 软链接进工作树并写 `.git/info/exclude`，远程缺 `npm`/`python3`、安装失败、等锁超时或 `FAC_REMOTE_DEPS_INSTALL=off` 时降级跳过、不改工作树、不发布半截缓存；`scripts/engines/engine-lib.sh` 用 `bwrap --ro-bind` 只读挂入 `$FAC_TOOLS_DIR`。
 - 到点或被停：先按 `FAC_RUN_TOKEN` 清本轮进程树，未提交改动收成 WIP，`handover.md` 指回去。
 - “远程这份能不能丢”只由 `remote.sh` 的 `settle` 一处回答，正常收尾、超时收尾、恢复命令、重派前拉回都走它。三样全核过才删远程工作目录、释放占用、报成功：远程工作目录的 HEAD 按提交号已在本机仓库；没有未提交的改动（有就先收成 WIP 再核）；本轮推回的退出码是 0。任一不过：退出非 0、保远程目录、占用标保留、打印一条 `remote.sh pull` 恢复命令。
 - 恢复命令一律带 `FAC_RECOVER=1 FAC_SAVE_WIP=1`，照抄执行后提交和没进提交的改动都要回本机，核对过了目录才删、占用才释放。
