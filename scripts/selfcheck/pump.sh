@@ -907,6 +907,31 @@ cirun cij; ci7_2="$(cires cij)"
 case "$ci7_2" in PASS*) c7c=0;; (*) c7c=1;; esac
 grep -q '^workflow run check.yml --ref ci/cij-' "$cigh/gh.log"; c7d=$?
 [ "$c7a$c7b$c7c$c7d" = 0000 ]; ok "CI 防双触发：push 已有运行不补 workflow_dispatch 并跳过 cancelled，push 没触发才补调 workflow_dispatch（${c7a}${c7b}${c7c}${c7d} ${ci7} / ${ci7_2}）" $?
+# 46c. 新13/44：重跑 CI 前上一轮非空 result.json / ci.log / check.log 归档进 out-ci/old/（内容完整保留，当前 result.json 只反映第二轮）；
+#      归档目标被文件占住（权限/形状异常）不崩溃，当前路径照常清理
+ciout="$ciroot/_tmp/factory/cij-ci/out-ci"
+rm -rf "$ciout"
+printf '301 completed failure\n' > "$cigh/list.txt"; printf 'selfcheck failure ran\n' > "$cigh/jobs.txt"
+: > "$cigh/rerun.log"
+cirun cij; c8=$?; ci8="$(cires cij)"
+case "$ci8" in FAIL*) c8a=0;; (*) c8a=1;; esac
+printf '上轮本地检查日志\n' > "$ciout/check.log"
+cp "$ciout/result.json" "$T/ci-round1-result.json"; cp "$ciout/ci.log" "$T/ci-round1-ci.log"; cp "$ciout/check.log" "$T/ci-round1-check.log"
+printf '301 completed success\n' > "$cigh/list.txt"; printf 'selfcheck success ran\n' > "$cigh/jobs.txt"
+cirun cij; c9=$?; ci9="$(cires cij)"
+case "$ci9" in PASS*) c9a=0;; (*) c9a=1;; esac
+old="$ciout/old"
+oldres="$(ls "$old" 2>/dev/null | grep -- '-result.json$' | head -1)"
+oldci="$(ls "$old" 2>/dev/null | grep -- '-ci.log$' | head -1)"
+oldchk="$(ls "$old" 2>/dev/null | grep -- '-check.log$' | head -1)"
+[ -n "$oldres" ] && cmp -s "$old/$oldres" "$T/ci-round1-result.json" && [ -n "$oldci" ] && cmp -s "$old/$oldci" "$T/ci-round1-ci.log" && [ -n "$oldchk" ] && cmp -s "$old/$oldchk" "$T/ci-round1-check.log" && [ ! -e "$ciout/ci.log" ] && [ ! -e "$ciout/check.log" ] && grep -q '"status":"PASS"' "$ciout/result.json" && ! grep -q '"status":"FAIL"' "$ciout/result.json"; c10=$?
+rm -rf "$ciout"; mkdir -p "$ciout"; printf '旧表\n' > "$ciout/result.json"; printf '旧日志\n' > "$ciout/ci.log"; printf '占住归档路径\n' > "$ciout/old"
+cirun cij; c11=$?; ci10="$(cires cij)"
+case "$ci10" in PASS*) c11a=0;; (*) c11a=1;; esac
+[ -f "$ciout/old" ] && [ ! -e "$ciout/ci.log" ] && [ ! -e "$ciout/check.log" ]; c12=$?
+[ "$c8$c8a$c9$c9a$c10$c11$c11a$c12" = 00000000 ]; r=$?
+[ $r = 0 ] || { echo "--46c c8=$c8 c8a=$c8a c9=$c9 c9a=$c9a c10=$c10 c11=$c11 c11a=$c11a c12=$c12 ci8=$ci8 ci9=$ci9 ci10=$ci10--"; ls -la "$ciout" "$old" 2>/dev/null; }
+ok "新13/44：重跑 CI 前上一轮非空 result.json/ci.log/check.log 归档进 out-ci/old/ 且内容完整，当前 result.json 只认第二轮；归档路径异常降级不崩、当前日志照常清理" $r
 cd "$SP" || exit 2; rm -rf _tmp/wt-cij _tmp/wt-cij2; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij" 2>/dev/null; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij2" 2>/dev/null
 
 # 47. 自动生成的审查、验收、走查任务书：改动带界面文件自动加走查；任务书头部有“改动作者”“作者工作树”“需要：”“照样要能用的”，
