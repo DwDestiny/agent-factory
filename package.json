@@ -3,7 +3,10 @@
   "version": "0.12.3",
   "description": "Multi-agent software factory for Claude Code, Codex & Antigravity — parallel git worktrees, cross-model verification, incremental CI & live dashboard",
   "license": "MIT",
-  "repository": "github:DwDestiny/agent-factory",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DwDestiny/agent-factory.git"
+  },
   "homepage": "https://dwdestiny.github.io/agent-factory/",
   "bugs": "https://github.com/DwDestiny/agent-factory/issues",
   "keywords": [

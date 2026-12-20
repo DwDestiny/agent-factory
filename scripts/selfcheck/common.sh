@@ -125,6 +125,49 @@ mk() { bash "$F" wt "$1" >/dev/null 2>&1; echo "$2" > "_tmp/wt-$1/$1"; git -C "_
 mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
 }
 
+sc_sched_proj() {   # 调度后两节单跑用的轻量初始化：建调度项目、假工人和登记，不跑 schedproj.sh 里的租约用例（那两条只在 sched.sh 报一次）
+  CF="$HOME/.config/factory"; mkdir -p "$CF/ext"
+  XF="$CF/ext/places"; mkdir -p "$XF/fakesess"
+  printf 'order.build=6\norder.worker=0\norder.light=4\npolicy=code-to-fake-cloud\nrepo=code-to-fake-cloud\ngroup=fakeg\nshare=one\naccount_cap=no\n' > "$XF/fakesess/meta"
+  cat > "$XF/fakesess/driver" <<'ECSC'
+#!/usr/bin/env bash
+# 假 driver，照七个动作的契约：probe 吐一行探测事实（这家装了 devin）；其余动作记下名字，第二次 poll 报做完，pull 写一份报告
+echo "$1 conn=${FAC_PLACE_CONN:-} connect=${FAC_PLACE_CONNECT:-未带}" >> "${FAKE_DRV_LOG:-/dev/null}"
+case "${1:-}" in
+  probe) echo "FACPROBE1 type=fakesess os=linux arch=x86_64 cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok cli.devin=yes" ;;
+  poll) n=$(cat "${FAC_OUT:?}/fake-n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAC_OUT/fake-n"; [ "$n" -ge 2 ] && echo "done rc=0" || echo running ;;
+  pull) printf 'fakesess 报告\n' > "${FAC_OUT:?}/stdout.txt" ;;
+esac; exit 0
+ECSC
+  chmod +x "$XF/fakesess/driver"
+  SP="$T/schedproj"; git init -q --bare "$T/sp.git"; git clone -q "$T/sp.git" "$SP" 2>/dev/null; cd "$SP" || exit 2
+  echo a > a; echo _tmp/ > .gitignore; mkdir -p .agents/skills/verify-x/features
+  printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md
+  printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md
+  printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md
+  git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+  cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"
+  mkdir -p .factory _tmp/factory/sq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md; : > _tmp/factory/.legacy-start
+  printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+}
+busy_local() { python3 - "$H" "$$" <<'PYB'
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+pid=int(sys.argv[2])
+row={"kind":"worker","cpu":99,"mem":1,"pid":pid,"proc_start":placing.process_start(pid),"ts":time.time(),"remote_pid":"","job":"busy","engine":"zcode","role":"作者","project":"schedproj","place":"本机","place_type":"local","conn":"","group":""}
+with placing.lease_lock(): placing.write_lease(row)
+PYB
+}
+free_local() { python3 - "$H" <<'PYF'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease("本机","schedproj","busy","zcode")
+if r: placing.release_lease(r["file"],r.get("pid"))
+PYF
+}
+
 sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计秒数。带 + 的只搭状态、不报结果（ok 换成空的），不带的照常报；每一节只在一片里报结果
                # 输出按编号的顺序打，和起的先后无关；估计长的先起。只跑一节：fac selfcheck --only <节名或编号>
   printf '%s\n' \
@@ -139,7 +182,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "9	repo.sh	69" \
     "10	install.sh	13" \
     "11	places.sh	66" \
-    "12	+places.sh sched.sh	891" \
+    "12	+places.sh sched.sh	332" \
     "13	+places.sh +schedproj.sh +rb.sh pump.sh	461" \
     "14	pstep.sh	315" \
     "15	dloop.sh	67" \
@@ -162,7 +205,9 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "32	projloop.sh	6" \
     "33	autocheck.sh	22" \
     "34	+places.sh eff_cache.sh	85" \
-    "35	metrics.sh	2"
+    "35	metrics.sh	2" \
+    "36	+places.sh sched_b.sh	351" \
+    "37	+places.sh sched_c.sh	330"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）
