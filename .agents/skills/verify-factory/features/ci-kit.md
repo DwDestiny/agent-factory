@@ -6,8 +6,10 @@
 |---|---|
 | 本机命令行 × `python3 scripts/ci_kit.py audit --root . [--days N] [--json]`：用 `gh` 统计各 workflow 排队/准备/运行三段耗时、矩阵分片失衡比、失败/取消重跑浪费 | 本文件覆盖（假 `gh` 验结构化输出） |
 | 本机命令行 × `python3 scripts/ci_kit.py init --root . [--force] [--self-hosted <名=并发>...] [--json]`：写 `.factory/ci-budget.json` 与项目内 `.agents/skills/ci-<项目>/SKILL.md`，建 `.claude`/`.agent` 相对软链接 | 本文件覆盖 |
-| 本机命令行 × `python3 scripts/ci_kit.py check --root . [--json]`：展开 workflow 矩阵，核对单次 push 总 job 与 macOS job 是否超过 `account_limits` | 本文件覆盖 |
+| 本机命令行 × `python3 scripts/ci_kit.py check --root . [--json]`：展开 workflow 矩阵，静态求值 `runs-on`/`matrix` 表达式，核对单次 push 总 job 与 macOS job 是否超过 `account_limits` | 本文件覆盖 |
 | 本机命令行 × `python3 scripts/ci_kit.py precheck --root . [--json]`：按顺序跑预算里的 `local_precheck`，任一失败立即停 | 本文件覆盖 |
+| 表达式求值 × `runs-on` 静态表达式、大小写无关 `==`/`!=`、`format`、静态 `fromJSON` 矩阵展开与动态项 fail-closed | 本文件覆盖 |
+| 入口现状 × 当前仓库只接 `python3 scripts/ci_kit.py audit \| init \| precheck \| check`；`fac ci` 四子命令薄接线待 `v013-ci-wire` 合入后补齐 | 本文件覆盖（当前入口） |
 | 快捷命令 × `assets/commands/factory-ci.md`（`/factory-ci`）：定位已安装的 `ci_kit.py` 并分派 audit/init/precheck/check | 本文件覆盖 |
 | 项目内产物 × `.agents/skills/ci-<项目>/SKILL.md` 加 `.claude/skills/ci-<项目>`、`.agent/skills/ci-<项目>` 相对软链接（`--> ../../.agents/skills/ci-<项目>`），不写 `$HOME` | 本文件覆盖 |
 | 真 GitHub 仓库上 `audit` 的 `gh` 认证与真实 CI 运行数据 | 假 `gh` 盖不住，需在有 `gh` 登录态的机器上复验 |
@@ -16,7 +18,9 @@
 
 用户要“给某个仓库生成它自己的 CI skill”，或推送前核对 CI 并发与本地预检时走这条线。命令入口是 `assets/commands/factory-ci.md`（先定位已安装工厂 skill 里的 `scripts/ci_kit.py`，找不到 `fac` 时回退 `$HOME/.claude/skills/factory/scripts/ci_kit.py`、`$HOME/.agents/skills/factory/scripts/ci_kit.py`、`$HOME/.agent/skills/factory/scripts/ci_kit.py`，本仓内回退 `scripts/ci_kit.py`）。`init` 渲染模板是 `assets/examples/ci-skill-template.md`；本仓试点产物是 `.factory/ci-budget.json` 与 `.agents/skills/ci-agent-factory/SKILL.md`；完整回归在 `scripts/ci_kit_test.py`。模板与生成条约定的段落在 `assets/examples/ci-skill-template.md`，改字段要同步改 `scripts/ci_kit.py` 的 `render_skill`。
 
-`check` 与 `init` 解析 `.github/workflows/*.yml`/`*.yaml`：支持开头 `---` 与结尾 `...` 文档标记、跨多行 `[...]`/`{...}` flow 集合、矩阵 `include`/`exclude`；环境装有 PyYAML 时直接用 `yaml.safe_load`，没有时用标准库兜底解析器。遇到兜底解析器不支持的复杂语法（锚点 `&`、别名 `*`、合并键 `<<`、标签、闭合不全的 flow 集合、多文档等）会明确报 `解析失败` 并非零退出，不会静默少算 `on.push`、`matrix`、`include` 或 macOS job。
+`check` 与 `init` 解析 `.github/workflows/*.yml`/`*.yaml`：支持开头 `---` 与结尾 `...` 文档标记、跨多行 `[...]`/`{...}` flow 集合、矩阵 `include`/`exclude`；环境装有 PyYAML 时直接用 `yaml.safe_load`，没有时用标准库兜底解析器。兜底解析器不支持的复杂语法（锚点 `&`、别名 `*`、合并键 `<<`、标签、闭合不全的 flow 集合、多文档等）会明确报 `解析失败` 并非零退出，不会静默少算 `on.push`、`matrix`、`include` 或 macOS job。
+
+`runs-on` 与 `matrix` 里的 `${{ ... }}` 会做静态求值：点号/下标取 `matrix` 值、`||`/`&&`/`!`、按 GitHub Actions 语义忽略字符串大小写的 `==`/`!=`、三元式、`format(...)`、列表展平，以及 `fromJSON('...')` 解析静态 JSON（可用于展开矩阵轴/`include`）；求值不了的动态项（未知上下文/函数、非法 `fromJSON`、动态矩阵或非列表项等）按 fail-closed 记入 `violations`，`check` 对 push workflow 退 1 并写明作业与表达式，`init` 在预算 `notes` 里逐条提醒，不把算不出的 job 静默算 0。
 
 `init` 在写任何文件之前先预检 `.factory`、`.agents`、`.claude`、`.agent` 及各自的 `skills/` 子目录：已存在但不是目录（普通文件），或指向项目外部的软链接，都会立即报错并非零退出，不写预算、不写 skill、不建软链接；`--self-hosted gpu=4 --self-hosted highmem=2` 时 `runs-on: [self-hosted, gpu, highmem]` 的每个自定义标签都计入各自 runner 的 `jobs_in_workflows`。
 
@@ -100,6 +104,8 @@ rm -rf "$T"
 
 `check` 对超限退 1 并给出压缩建议（总 job 与 macOS 分片分别核对）；缺 `.factory/ci-budget.json` 时 `check`/`precheck` 退 2 并提示先跑 `init`；`init` 再次运行保留并去重手工加进 `local_precheck` 的命令，`--self-hosted` 只在 `init` 时生效，非 0 退出要带上 `.claude`/目录冲突或 YAML 解析报错原因。
 
+当前真实入口是 `python3 scripts/ci_kit.py audit|init|precheck|check`（参数见上）；`fac ci` 的四子命令薄接线待 `v013-ci-wire` 合入后补齐。`assets/commands/factory-ci.md` 是快捷命令 `/factory-ci`；本仓内找不到已安装的 `ci_kit.py` 时回退 `scripts/ci_kit.py`，项目根不要假设它在 `scripts/`。
+
 ## 容易看错的地方
 
 - workflow 文件开头有 `---`、结尾有 `...` 是合法 YAML，必须跳过文档标记；只认缩进、不折叠多行 flow 集合的解析会把 `on.push`、`matrix`、`include` 或 macOS job 少算成 0，所以本工具遇到不支持的语法会明确报错退非零，不会假装合规。
@@ -108,3 +114,6 @@ rm -rf "$T"
 - `.claude`、`.agents`、`.claude/skills`、`.agent/skills` 等父路径若已是普通文件或外指软链接，`init` 在写任何文件前就报错退非零；不要绕开预检手工补半个 `.factory/ci-budget.json`，先删掉冲突文件或改回项目内目录。
 - `check` 只统计 `on` 含 `push` 的 workflow；`audit` 只认 GitHub 远端且有 `gh`，假 `gh` 只能验解析与输出结构，真耗时与重跑结论要在有登录态的真仓库上看。
 - 快捷命令 `assets/commands/factory-ci.md` 只负责定位 `ci_kit.py` 并分派四个子命令，不负责安装工厂；`ci_kit.py` 由已安装的工厂 skill 提供，在项目根不要假设它在本仓 `scripts/`。
+- `runs-on` 与矩阵里的 `${{ ... }}` 不是原样当字符串：`matrix.os`/`matrix['os']`、`||`/`&&`/`!`、`==`/`!=`（字符串比较大小写无关）、三元式、`format`、列表展平与静态 `fromJSON` 都能静态求值；解析不了或动态项按 fail-closed 拦下，不要为了让 `check` 变绿改回写死字符串。
+- YAML 锚点 `&`、别名 `*`、合并键 `<<`、标签与多文档在兜底解析器下明确报 `解析失败` 退非零；环境装了 PyYAML 时走 `yaml.safe_load`（支持锚点），不要把两种环境的解析结果当成一定一样。
+- 当前真实入口是 `python3 scripts/ci_kit.py audit|init|precheck|check`：`check` 超限/动态项退 1，缺预算退 2；`fac ci` 四子命令薄接线待 `v013-ci-wire` 合入后补齐，旧的 `fac ci <工作树>` 只是推分支等 CI 的另一条路，别把两者混用。

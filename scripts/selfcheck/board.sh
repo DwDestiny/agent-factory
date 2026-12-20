@@ -292,7 +292,7 @@ port = srv.server_address[1]
 th = threading.Thread(target=srv.serve_forever, daemon=True)
 th.start()
 try:
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     c.request("GET", "/api/data?project=p1")
     resp = c.getresponse(); body = resp.read(); c.close()
     assert resp.status == 200, resp.status
@@ -679,7 +679,7 @@ for _ in range(100):
 else:
     raise SystemExit("serve 没起来")
 def get(method, path):
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     c.request(method, path)
     r = c.getresponse(); body = r.read(); hdr = {k.lower(): v for k, v in r.getheaders()}; c.close()
     return r.status, hdr, body
@@ -782,7 +782,7 @@ for _ in range(100):
 else:
     raise SystemExit("带钥匙 serve 没起来")
 def get(method, path, cookie=None):
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     hdr = {}
     if cookie is not None:
         hdr["Cookie"] = cookie

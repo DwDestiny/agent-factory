@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # agent-factory 项目入队硬检查（.factory/brief-check.sh）
 # 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
-# 判据里 --only 引用了不存在的自检节名（新35）。
+# 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）。
 set -eu
 brief="${1:-}"
 role="${3:-${FAC_ROLE:-}}"
@@ -32,26 +32,69 @@ for line in text.splitlines():
     if s.startswith("地盘：") or s.startswith("地盘:"):
         territory = s.split("：", 1)[-1] if "：" in s else s.split(":", 1)[-1]
 
-# 切出 ## 判据 节（同时认带括号/说明后缀的模板标题，如 ## 判据（逐条编号；验法：...））
-m = re.search(r"(?m)^#{1,4}\s*判据(?:$|[（(\s：:])[^\n]*$", text)
-crit_body = ""
-if m:
-    rest = text[m.end():]
-    m2 = re.search(r"(?m)^#{1,4}\s+", rest)
-    crit_body = rest[:m2.start()] if m2 else rest
-
+# 切出判据节：与 forms.py 同口径（## 判据 / 完成判据 / 验收判据 / 完成/验收判据，以及
+# ## 验收标准 / ## 完成标准 / ## 交付标准，带括号/冒号/说明后缀都认；到下一个 ^## 标题为止；跳过围栏代码块）。
+# 判据行写法也与 forms.py 同口径：→ 两侧允许 0 个或多个水平空白；空判据节必拦。
+CRITERION_RE = re.compile(r"^(?:- )?A([1-9][0-9]*) \[(测试|接口|界面|实机|人看)\] +(\S(?:.*?\S)?)[ \t]*→[ \t]*(\S(?:.*?\S)?)[ \t]*$")
+CRITERION_LIKE_RE = re.compile(r"^(?:-\s*)?A([1-9][0-9]*)(?=$|[\s\[（(：:])")
+CRITERIA_SECTION_RE = re.compile(r"^##\s+(?:(?:(?:完成[/／]?验收|完成|验收)\s*)?判据|(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准)(?:$|[（(\s：:])")
+FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
 VALID_KINDS = {"测试", "接口", "界面", "实机", "人看"}
+lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+sections = []
+st = {"in": False, "fence": False, "title": "", "line": 0, "valid": 0, "err0": 0, "lines": []}
+def close_section():
+    if not st["in"]:
+        return
+    if st["valid"] == 0 and len(errs) == st["err0"]:
+        errs.append("第 %d 行 判据节「%s」没有任何有效判据行（空判据）：要写 - A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望（例：- A1 [测试] python3 -c \"print(1)\" → 退出 0）" % (st["line"], st["title"]))
+    sections.append("\n".join(st["lines"]))
+    st["in"] = False
+for lineno, line in enumerate(lines, 1):
+    if FENCE_RE.match(line):
+        st["fence"] = not st["fence"]
+        continue
+    if st["fence"]:
+        continue
+    if re.match(r"^##\s", line):
+        close_section()
+        msec = CRITERIA_SECTION_RE.match(line)
+        if msec:
+            st.update({"in": True, "title": line.strip().lstrip("#").strip(), "line": lineno,
+                       "valid": 0, "err0": len(errs), "lines": []})
+        continue
+    if not st["in"]:
+        continue
+    st["lines"].append(line)
+    if CRITERION_RE.match(line):
+        st["valid"] += 1
+        continue
+    m = CRITERION_LIKE_RE.match(line)
+    if not m:
+        continue
+    aid = "A" + m.group(1)
+    s = line.strip()
+    km = re.search(r"\[([^\]]+)\]", s)
+    if km and km.group(1) not in VALID_KINDS:
+        errs.append("判据验法 [{}] 不在五类（测试/接口/界面/实机/人看）内，请改成 [测试] 等：{}".format(km.group(1), s[:90]))
+    elif "→" not in s and "->" not in s:
+        errs.append("判据行缺少「→」分隔（测试命令 → 期望结果）：{}".format(s[:90]))
+    elif "→" in s:
+        mb = re.match(r"^(?:-\s*)?A[1-9][0-9]*\s*\[[^\]]*\](.*)$", s)
+        how, sep, expect = (mb.group(1) if mb else "").partition("→")
+        if not sep:
+            errs.append("判据行写法不合规（要写 - A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）：{}".format(s[:90]))
+        elif not how.strip():
+            errs.append("判据行空做法（→ 前面要写怎么做）：{}".format(s[:90]))
+        elif not expect.strip():
+            errs.append("判据行空期望（→ 后面要写期望看到什么）：{}".format(s[:90]))
+        else:
+            errs.append("判据行写法不合规（要写 - A<数字> [测试|接口|界面|实机|人看] 怎么做 → 期望）：{}".format(s[:90]))
+    else:
+        errs.append("判据行写法不合规（须用「→」分隔；`->` 不算）：{}".format(s[:90]))
+close_section()
+crit_body = "\n".join(sections)
 if crit_body:
-    for ln in crit_body.splitlines():
-        s = ln.strip()
-        if re.match(r"^-\s*A\d+\b", s):
-            if "→" not in s and "->" not in s:
-                errs.append("判据行缺少「→」分隔（测试命令 → 期望结果）：{}".format(s[:90]))
-            elif "→" in s and " → " not in s:
-                errs.append("判据行「→」两侧须留空格（写成 ` → `，与 forms.py 同口径）：{}".format(s[:90]))
-            km = re.search(r"\[([^\]]+)\]", s)
-            if km and km.group(1) not in VALID_KINDS:
-                errs.append("判据验法 [{}] 不在五类（测试/接口/界面/实机/人看）内，请改成 [测试] 等：{}".format(km.group(1), s[:90]))
     if "作者报告" in crit_body:
         errs.append("判据中不得以「作者报告」为验收入口：请改成直接跑命令或查代码/证据")
     if re.search(r"git\s+diff\s+origin/[A-Za-z0-9._/-]+(?!\.\.)", crit_body):

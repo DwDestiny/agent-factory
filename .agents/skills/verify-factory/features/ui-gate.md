@@ -1,0 +1,60 @@
+# fac ui gate：设计冻结、令牌合规、视觉证据与成熟宿主扩展
+
+## 子功能
+
+| 形态 × 入口 | 状态 |
+|---|---|
+| 本机命令行 × `fac ui gate freeze <模块或工作树> [--module <名>] [--root <目录>] [--json]`：核验 `.factory/design/<模块>/` 的 `tokens.json`/`tokens.css`、`states.md` 六态、参考样板与 `.factory/ui.tsv` 定稿记录 | 本文件覆盖 |
+| 本机命令行 × `fac ui gate tokens <工作树或目录> [--base <提交>] [--mode strict\|warn\|host-extend] [--host-tokens <路径>]… [--brand-allow <路径>]… [--root <目录>] [--json]`：静态扫描新增/修改前端样式里的野色值、写死超宽像素；宿主扩展模式追加宿主令牌覆写与手画品牌 SVG 拦截 | 本文件覆盖（#121） |
+| 本机命令行 × `fac ui gate verify <证据目录> [--require-pair] [--root <目录>] [--json]`：核验 `manifest.json`/`measure.json`、桌面 ≥1280px 与移动 ≤430px 双宽截图、0 卡点、可选盲比回执 `pair.json` | 本文件覆盖 |
+| 多场景证据 × 顶层无 `manifest.json` 时递归扫描子场景目录（含 `manifest.json`/`measure.json`/`pair.json`/`shots/`/截图），逐个子场景核验并点名缺件、缺宽或卡点 | 本文件覆盖（#112） |
+| 量数脚本 × `scripts/ui/measure.js`（`fac ui shots` 产出 `measure.json`，`fac ui check` 对照意见）与自检分片 `./fac selfcheck --only uimeasure`：文本包含块裁剪、独立变换、遮挡与多场景正反回归 | 本文件覆盖（#105） |
+| 设计双轨 × `assets/design-team/dual-track.md`、`assets/design-team/visual-system.md`、`references/plan/design.md`：`greenfield` 从 0 冻结，`host-extend` 继承宿主令牌与官方品牌组件并核对 Host Parity | 本文件覆盖 |
+| 真 Chromium 桌面/移动渲染观感、真宿主页同框一致度与人工盲比 | 替身盖不住，需带浏览器的真环境复验 |
+
+## 怎么到这里
+
+`fac ui gate` 由 `scripts/fac` 的 `ui` 分派到 `scripts/ui/gate.py`（三个子命令：`freeze`、`tokens`、`verify`；另有同级的 `scripts/ui/shots.mjs`、`scripts/ui/check.py`、`scripts/ui/pair.py` 负责截双宽图、核对量数与盲比）。三个子命令先看项目 `.factory/config` 或环境变量（环境变量优先）：`FAC_UI=no`（`off`/`false`/`0` 同义，纯命令行项目）或 `FAC_UI_DESIGN=off`（`no`/`false`/`0` 同义）时自动放行退 0；否则缺项、违规或用法错误退 2。
+
+视觉证据的来源是 `fac ui shots`：按页面清单截桌面宽（≥1280px）与移动宽（≤430px）并写 `manifest.json`、`measure.json`；`scripts/ui/measure.js` 检出 `overlap`、`clipped`、`contrast`、`misaligned`、`overflow-x`、`tap-size` 六类（`console` 不归 measure，控制台/页面报错由 `shots.mjs` 记进 `manifest.json` 的 `consoleErrors`/`failedRequests`），每屏每宽都要有独立非空截图文件。`fac ui check` 用同一份量数核对模型意见（量到了、编造、要人看、没写种类照留），`fac ui pair` 做新旧左右随机盲比，`score --out-json` 写 `pair.json` 回执。
+
+`#105` 的文本包含块裁剪在 `scripts/ui/measure.js` 的遮挡检测里：文字矩形先沿 CSS 包含块链逐级、横竖两轴独立裁剪成实际可见部分，再算遮挡；`position: absolute` 跳过 static 祖先，`position: fixed` 只认建立 fixed 包含块的祖先，`transform`/`perspective`/`filter`/`backdrop-filter` 非 `none`、`contain` 含 `paint`/`layout`/`strict`/`content`、独立变换 `translate`/`rotate`/`scale` 非 `none`，或 `will-change` 列了 `transform`/`perspective`/`filter`/`backdrop-filter`/`translate`/`rotate`/`scale` 之一，都算建立包含块。第 4 步截断检测仍用未裁剪原始矩形，因此 `text-overflow: ellipsis` 不再误报 `overlap`，绝对/固定定位文本也不会被非包含块祖先误裁漏报。
+
+`#112` 的 `fac ui gate verify` 兼容两种证据目录：顶层有 `manifest.json` 时按单场景核验；顶层没有时递归找子场景目录（含 `manifest.json`/`measure.json`/`pair.json`、`shots/` 子目录或直接截图文件，跳过隐藏目录与 `shots` 自身），逐个场景核验并把每个子场景的缺件、缺宽、卡点点名到 `子场景 <相对路径>：…`；任一子场景不过整次退 2。
+
+`#121` 的成熟宿主 `host-extend` 模式：`.factory/ui-host.json`、`.factory/design/<模块>/host.json` 或 `.factory/ui.tsv` 里的 `mode=host-extend`，以及命令行 `--mode host-extend` 或 `--host-tokens` 启用。合法配置键只有 `mode`、`host_tokens`、`brand_allow`、`module_dirs`（值为字符串或字符串列表）；`mode` 省略时默认 `greenfield`，只允许 `greenfield`/`host-extend`，显式写 `""`、`null`、非字符串、未知值、未知键或断链配置软链接均 fail-closed 报错退 2。生效模式为 `host-extend` 时必须提供有效 `host_tokens`：缺字段、空串、空列表、路径不存在/是目录/读不了/无 `--*` 自定义变量、字段类型错均退 2 并点名配置来源。启用后 `host-token-override` 禁止业务模块重定义宿主 `host_tokens` 里已有的 `--*` 变量（纯增量变量如 `--mod-card-gap` 与 `var(--宿主令牌)` 引用放行）；`hand-drawn-brand` 拦截手画品牌 `<svg>`（起始标签属性、`<title>` 品牌词，以及文件名/组件名命中 `brand`/`logo`/`lockup`/`wordmark`/`brandmark` 线索的内联 SVG），`brand_allow` 列出的官方品牌组件文件放行；两者都可用 `.factory/ui-tokens-ok` 按 `路径:规则` 白名单放行。`module_dirs` 非空时 `host-token-override` 与 `hand-drawn-brand` 只扫这些业务模块目录（路径不存在、不是目录或越出项目根退 2；野色值/超宽像素仍全项目扫）；`--mode host-extend` 按 strict 拦截，`--mode warn` 只警告不拦截、退 0。
+
+`#121` 同时把双轨设计流程分两种模式：`greenfield` 按双轨从 0 冻结 `tokens.json`/`tokens.css` 与关键页高保真样板；`host-extend`（成熟宿主加模块/页面）先登记宿主基线令牌与官方品牌组件，复用宿主壳层、页头/内容列与基础控件，不另造第二套样式体系；设计轨出 `.factory/design/<模块>/` 冻结包（`tokens.json`/`tokens.css`、`states.md` 六态、`golden/`，`host-extend` 另附 `host.json`）并写 `.factory/ui.tsv` 定稿记录，工程轨只照冻结物接线；设计子代理按 `assets/design-team/ui-critic.md` 做 Host Parity（同宽并排核对 Logo 几何、页头高度与左边线、正文水平边距、主/次按钮高度与圆角、容器边框与信息密度，脱档算阻断）。
+
+## 怎么操作
+
+先照 `../SKILL.md` 的“启动”搭好夹具，再在临时项目里真跑正反样本（不需要真浏览器）：
+
+```bash
+[ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
+# 设计冻结包：缺件退 2，补齐 tokens/states.md/golden/ui.tsv 后放行
+T="$(mktemp -d)"; P="$T/proj"; mkdir -p "$P/.factory/design/home" "$P/.factory/design/home/golden"
+printf ':root{--color-bg:#fff;}\n' > "$P/.factory/design/home/tokens.css"
+printf '正常 空态 加载 出错 超长或大数据 移动或窄屏\n' > "$P/.factory/design/home/states.md"
+printf '<html>x</html>\n' > "$P/.factory/design/home/golden/reference.html"
+printf 'home\t定稿\n' > "$P/.factory/ui.tsv"
+bash "$FACTORY_ROOT/scripts/fac" ui gate freeze "$P" --root "$P" --json > "$VF_EV/ui-gate-freeze.json" 2>&1
+# 令牌扫描：野色值 strict 退 2；宿主扩展重定义宿主变量、手画品牌 SVG 也退 2
+printf '.x{color:#123456;}\n' > "$P/app.css"
+bash "$FACTORY_ROOT/scripts/fac" ui gate tokens "$P" --root "$P" --mode strict > "$VF_EV/ui-gate-tokens.log" 2>&1; [ $? = 2 ]
+# 视觉证据：桌面/移动两张独立截图 + measure.json 0 卡点；多场景缺一子目录也退 2
+bash "$FACTORY_ROOT/scripts/fac" ui gate verify "$VF_EV/ui-shots" --json > "$VF_EV/ui-gate-verify.json" 2>&1
+# 完整回归（包含块裁剪、独立变换、多场景、宿主扩展 F1–F4 / R1–R4、白名单与注释正反用例）
+bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only uimeasure > "$VF_EV/uimeasure.log" 2>&1
+```
+
+`fac ui gate freeze` 核验 `.factory/design/<模块>/`（`tokens.json` 或 `tokens.css`、`states.md` 六态关键词“正常/空态/加载/出错/超长或大数据/移动或窄屏”、至少一份 `.html`/`.tsx`/`.vue`/`.jsx`/`.png`/`.webp` 或 `reference.*` 样板）及 `.factory/ui.tsv` 中含模块名与“定稿”的记录。`fac ui gate tokens` 默认扫相对 `--base`（缺省主线/HEAD）的新增修改行与未跟踪前端文件；`--mode strict` 有违规退 2，`--mode host-extend` 启用宿主扩展并按 strict 拦截，`--mode warn` 列出问题但退 0。`fac ui gate verify` 核验 `manifest.json` 的条目/宽度与无 `error`/`measureError`/`consoleErrors`/`failedRequests`、桌面与移动两张独立非空截图文件、`measure.json` 中 0 卡点（`overflow`/`overlap`/`contrast`/`console-error`/`page-error` 即使标 `改善` 也不豁免）；传 `--require-pair` 时还要求 `pair.json` 结论为赢或平。
+
+## 容易看错的地方
+
+- `fac ui gate verify` 的顶层目录没有 `manifest.json` 并不等于没证据：它会按多场景扫描子目录；只放一个 `shots/` 或只放 `pair.json` 的残缺子场景也会被列出并点名缺件，不能当成通过。
+- `measure.js` 的遮挡检测用“沿包含块链裁剪后的可见文字矩形”，第 4 步截断检测用原始矩形；只改其中一处会让省略号文本误报 `overlap` 或让绝对/固定定位文本被误裁漏报。
+- `host-extend` 的配置校验是 fail-closed：`hostTokens` 这类拼错的键、非法/空/null/非字符串 mode、缺/空串/空列表/路径不存在/目录/读不了/无 `--*` 定义的 `host_tokens`、不在项目内/不存在/不是目录的 `module_dirs`、断链配置软链接都退 2；`module_dirs` 只限定 `host-token-override` 与 `hand-drawn-brand`，野色值/超宽像素仍照全项目扫；只有 `brand_allow` 里的官方品牌组件（或 `.factory/ui-tokens-ok` 白名单）能放行手画品牌 SVG，普通 `aria-label="Close"` 图标不算品牌。
+- `greenfield` 与 `host-extend` 不是两套命令：同一套 `fac ui gate tokens/verify/freeze` 中，`host-extend` 由 `tokens` 的配置/参数切换宿主扩展校验，`freeze`/`verify` 用法不变；`FAC_UI=no` 或 `FAC_UI_DESIGN=off` 时三子命令自动放行。
+- 设计双轨的冻结包与 `.factory/ui.tsv` 是工人接线的定稿基准：工人不得私造野色值、野字体、手画品牌 Logo 或绕开宿主 `PageHeader`/内容列/基础控件自造副本；Host Parity 任一脱档都算阻断。
+- 自检 `./fac selfcheck --only uimeasure` 只验脚本和替身能覆盖的规则，不证明真浏览器里的渲染观感；真页面要带 Chromium 跑 `fac ui shots` 并人验双宽截图。

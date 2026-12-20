@@ -24,13 +24,12 @@
 - [adopt：升级自动增量唤醒、拆活硬闸、体量记账与合批防抖重跑](adopt.md)
 - [demo 与开源增长：30 秒零密钥试玩、多通道安装、双语发版与公开仓转化体检](demo.md)
 - [ci-kit：项目内 CI 资源清单、项目专属 CI Skill 与推送前预检](ci-kit.md)
+- [fac ui gate：设计冻结、令牌合规、视觉证据与成熟宿主扩展](ui-gate.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交
-- fac land 合一件、fac land --batch 批量合并和叠分支
 - fac plan 的容量/在用/预留明细写得对不对（决定行、说明行已写）
 - 需求进来先评审：作者任务书提了没评审、或不采纳的 issue 编号不派；写理由（`FAC_NO_INTAKE`）能过并进 `bypass.tsv`，`fac gates` 算得出
 - `fac health` 报打开的 issue 里没进范围表（`FAC_SCOPE`，缺省 `.factory/versions.md`）需求评审表的（gh 不可用就跳过）
 - fac selfcheck 本身怎么验（改动自检脚本时）
-- 发版前体验和发版
 - 场所插件的更多形态和沙箱派工

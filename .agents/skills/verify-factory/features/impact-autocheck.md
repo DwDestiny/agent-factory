@@ -9,6 +9,8 @@
 | 本机命令行 × `FAC_INCR_CI=off` 与 `FAC_INCR_ACCEPT=off` 解耦 | 本文件覆盖 |
 | 本机命令行 × 单件验收首轮/第 2 轮增量聚焦、第 3 轮全量、审满 `FAC_MAX_REVIEWS` 轮审查 SKIP | 本文件覆盖 |
 | 本机命令行 × 漏检账本 `_tmp/factory/metrics-incremental.jsonl` 与熔断器 `.factory/pump/incr-breaker.json` | 本文件覆盖 |
+| 本机命令行 × 重跑归档：重跑 CI 前把上一轮非空 `result.json`/`ci.log`/`check.log` 归档进 `out-ci/old/<时间戳>-<原名>`，当前 `result.json` 只反映新一轮；归档路径异常降级不崩、仍清当前日志 | 本文件覆盖 |
+| 本机命令行 × `ci.log` 落盘不变量：远端 GitHub CI 的 FAIL/ENV 落非空 `out-ci/ci.log`（失败作业名、退出状态、末 100 行），`result.json` 与 `why/notes` 附 `ci.log` 路径；本地增量 CI 与 `FAC_CHECK` 失败只留 `check.log`，不写空 `ci.log`、也不指向它 | 本文件覆盖 |
 | 真 GitHub 工作流上的增量 CI 与真发版全量 | 替身盖不住，要真仓库/CI 复验 |
 
 ## 怎么到这里
@@ -33,8 +35,10 @@ python3 "$FACTORY_ROOT/scripts/impact.py" breaker-reset --root .
 - 没有 `result.json` 的审查/验收任务书也要能从内嵌的 `## 作者交付摘要（自动摘录，供远程沙箱直读）` 看到作者判定/报告摘录；摘录 ≤1200 字符、过 `safe_text` 且不含密钥。
 - 验收收尾在 `_tmp/factory/metrics-incremental.jsonl` 记 `kind=accept`、`job`、`sha`、`mode`、`round`、`wall_s`、`result`；CI 增量在同文件记 `kind=ci` 等。
 - 审满 `FAC_MAX_REVIEWS` 轮且无手写 review 时 `plan_checks` 把审查标 `SKIP`（原因“已审满上限，由独立验收复验上一轮阻断项”），不把队列卡死。
+- 每次重跑 CI 前先调 `_archive_old_ci`：`_tmp/factory/<活名>-ci/out-ci/` 里上一轮非空的 `result.json`、`ci.log`、`check.log` 原样归档到 `out-ci/old/<UTC时间戳>-<原名>`（同秒冲突加序号、不覆盖已有归档），随后清掉当前路径；归档失败只跳过，不阻断新一轮，当前日志照常清理。验收和复盘只看当前 `result.json`，历史轮去 `out-ci/old/`。
+- `ci.log` 只在真正走了远端 GitHub CI 且结果是 `FAIL`/`ENV` 时由 `pump.ci_write_failure_log` 落盘，必须非空，内容含失败作业名、退出状态和末尾核心日志，`result.json` 的 `log` 与 `why`/`notes` 都附相对路径；本地增量 CI、`FAC_CHECK` 失败由 `check.log` 留证，不得写 0 字节 `ci.log`、不得让 `why`/`notes` 指向 `ci.log`（负向用例在 `--only autocheck` 的 `ci_log`/`ci_local_log`）。
 
-完整回归：`./fac selfcheck --only autocheck` 与 `./fac selfcheck --only ci`（以及 `eff_cache` 里的效率报表）。负向核对：去掉增量分支/解耦/摘要/时限保底/审满 SKIP 时对应断言变红。
+完整回归：`./fac selfcheck --only autocheck` 与 `./fac selfcheck --only ci`（以及 `eff_cache` 里的效率报表），重跑归档的正反用例在 `./fac selfcheck --only pump`（46c：旧 `result.json`/`ci.log`/`check.log` 完整归档、当前只认第二轮、`out-ci/old` 路径异常降级）。负向核对：去掉增量分支/解耦/摘要/时限保底/审满 SKIP、不归档旧轮、写空 `ci.log` 或让本地 CI 指向 `ci.log` 时对应断言变红。
 
 ## 容易看错的地方
 
@@ -42,3 +46,5 @@ python3 "$FACTORY_ROOT/scripts/impact.py" breaker-reset --root .
 - 核心文件、跨平台文件、超过 `max_incremental_files`（缺省 12）、推不出必测节、坏映射、熔断跳着、请求全量，任一条都全量；作者只能往清单里加，不能删底线。
 - 全量抓到失败时，若这个提交之前增量放过（指标账里有 `mode=incremental`、`result=PASS`），会记一条 `escaped_at_full` 并按最近 20 件漏检比例/连续漏检熔断；熔断后要人工 `breaker-reset`，别让代码偷偷跳过。
 - 审查/验收已判 `FAIL` 时 CI 这道会 `SKIP` 早停；`FAC_INCR_ACCEPT=off` 的验收任务书只写全量原因，不含增量验收段，但判据、作者摘要、改动文件仍必须完整在内嵌正文里。
+- 重跑 CI 会先归档旧 `result.json`/`ci.log`/`check.log` 并把当前路径清掉：只看到当前 `result.json` 是 PASS 不能说明上一轮没红，排查历史失败要去 `out-ci/old/`；`out-ci/old` 被同名文件占住时归档降级跳过，但当前日志仍会被清掉、不会崩。
+- `ci.log` 非空只承诺远端 GitHub CI 的 `FAIL`/`ENV`；本地增量 CI 和 `FAC_CHECK` 失败没有 `ci.log` 是设计如此（只看 `check.log`），别为了补日志写一个空 `ci.log` 或在 `why/notes` 里挂假路径。
