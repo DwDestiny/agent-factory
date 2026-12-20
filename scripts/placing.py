@@ -2620,11 +2620,19 @@ def path_in_use(root, real, skip_pid=0, skip_out=""):
                 continue
             if so and len(parts) > 4 and parts[4] and os.path.realpath(parts[4]) == so:
                 continue
+            out_real = os.path.realpath(parts[4]) if len(parts) > 4 and parts[4] else ""
             for i in (3, 4):
                 if len(parts) > i and parts[i]:
                     rp = os.path.realpath(parts[i])
-                    if _under(rp, real) or _under(real, rp):
+                    if _under(rp, real):
                         return "在用：进程 %d（%s）还在这件活里" % (pid, n)
+                    if _under(real, rp):
+                        # 登记在仓根 rr 本身（根仓巡园/只读调研）不占 rr/_tmp/ 下独立的子工作树或证据目录；
+                        # 目标就是 rr 本身、或恰好等于/包含这件活的 out 目录，照旧拦
+                        in_tmp = real != rr and _under(real, os.path.join(rr, "_tmp"))
+                        hits_out = bool(out_real) and _under(out_real, real)
+                        if not (rp == rr and in_tmp and not hits_out):
+                            return "在用：进程 %d（%s）还在这件活里" % (pid, n)
         except OSError:
             continue
     # 进程当前工作目录在里面也算在用（只读 git 后台助手不算，见 _proc_cwds）；没有 /proc 也没有 lsof 就是看不清，留着
