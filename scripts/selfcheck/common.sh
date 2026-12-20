@@ -128,41 +128,41 @@ mk x one; X="$T/r/_tmp/wt-x"; echo 正文 > "$T/body"
 sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计秒数。带 + 的只搭状态、不报结果（ok 换成空的），不带的照常报；每一节只在一片里报结果
                # 输出按编号的顺序打，和起的先后无关；估计长的先起。只跑一节：fac selfcheck --only <节名或编号>
   printf '%s\n' \
-    "1	text.sh	2" \
-    "2	gates.sh	53" \
-    "3	+goal.sh plan.sh	12" \
-    "4	gates2a.sh	120" \
-    "5	gates2b.sh	260" \
-    "6	gates2c.sh	150" \
-    "7	batch.sh	27" \
-    "8	+batch.sh +goal.sh +cipre.sh ci.sh	80" \
-    "9	repo.sh	3" \
-    "10	install.sh	4" \
-    "11	places.sh	46" \
-    "12	+places.sh sched.sh	163" \
-    "13	+places.sh +schedproj.sh +rb.sh pump.sh	133" \
-    "14	pstep.sh	90" \
-    "15	dloop.sh	90" \
-    "16	queue.sh	50" \
-    "17	pick.sh	60" \
-    "18	engine.sh	20" \
-    "19	board.sh	8" \
-    "20	start.sh	220" \
-    "21	uipair.sh	2" \
-    "22	uimeasure.sh	6" \
-    "23	flow.sh	25" \
-    "24	engines.sh	35" \
-    "25	uishots.sh	35" \
-    "26	uiimg.sh	24" \
-    "27	+places.sh forms.sh	90" \
-    "28	check.sh	40" \
-    "29	cli_health.sh	4" \
-    "30	wakehook.sh	12" \
-    "31	gates_hard.sh	6" \
-    "32	projloop.sh	20" \
-    "33	autocheck.sh	15" \
-    "34	+places.sh eff_cache.sh	25" \
-    "35	metrics.sh	5"
+    "1	text.sh	15" \
+    "2	gates.sh	153" \
+    "3	+goal.sh plan.sh	17" \
+    "4	gates2a.sh	117" \
+    "5	gates2b.sh	226" \
+    "6	gates2c.sh	81" \
+    "7	batch.sh	90" \
+    "8	+batch.sh +goal.sh +cipre.sh ci.sh	178" \
+    "9	repo.sh	69" \
+    "10	install.sh	13" \
+    "11	places.sh	66" \
+    "12	+places.sh sched.sh	891" \
+    "13	+places.sh +schedproj.sh +rb.sh pump.sh	461" \
+    "14	pstep.sh	315" \
+    "15	dloop.sh	67" \
+    "16	queue.sh	83" \
+    "17	pick.sh	76" \
+    "18	engine.sh	14" \
+    "19	board.sh	40" \
+    "20	start.sh	366" \
+    "21	uipair.sh	3" \
+    "22	uimeasure.sh	18" \
+    "23	flow.sh	47" \
+    "24	engines.sh	8" \
+    "25	uishots.sh	2" \
+    "26	uiimg.sh	7" \
+    "27	+places.sh forms.sh	147" \
+    "28	check.sh	92" \
+    "29	cli_health.sh	86" \
+    "30	wakehook.sh	39" \
+    "31	gates_hard.sh	9" \
+    "32	projloop.sh	6" \
+    "33	autocheck.sh	22" \
+    "34	+places.sh eff_cache.sh	85" \
+    "35	metrics.sh	2"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）
