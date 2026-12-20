@@ -28,6 +28,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import placing  # noqa: E402
+import enginefault  # noqa: E402
 try:
     import wakes  # noqa: E402
 except Exception:   # pragma: no cover
@@ -707,6 +708,75 @@ def _restart_dispatch(home):
     return False, "dispatch.py on 退出 {}".format(p.returncode) + ("：" + out if out else "")
 
 
+def _job_in_running(roots, job):
+    for root in roots:
+        rd = os.path.join(root, "_tmp", "factory", "running")
+        try:
+            names = os.listdir(rd)
+        except OSError:
+            continue
+        for name in names:
+            if name == job or name.startswith(job + "-"):
+                p = os.path.join(rd, name)
+                if os.path.isfile(p) and not os.path.islink(p):
+                    return True
+    return False
+
+
+def _cleanup_orphan_trials(home, roots, lease_rows, fix, now, cycle_id, healed):
+    """清理 enginefault 里活跃但已不在 running、也没有对应活跃租约的孤儿试用锁。"""
+    released = []
+    try:
+        active_jobs = {str(x.get("job") or "") for x in placing.active_leases(lease_rows)}
+    except Exception:
+        active_jobs = set()
+    d = os.path.join(home, "engine-faults")
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return released
+    for name in names:
+        if name.startswith(".") or not name.endswith(".json"):
+            continue
+        family = name[:-5]
+        if not family:
+            continue
+        try:
+            tr = enginefault.trial_active(family, now)
+        except Exception:
+            continue
+        if not isinstance(tr, dict):
+            continue
+        job = str(tr.get("job") or "")
+        if not job or job in active_jobs:
+            continue
+        check_roots = list(roots)
+        rt = str(tr.get("root") or "")
+        if rt and os.path.isdir(rt):
+            rr = os.path.realpath(rt)
+            if not any(os.path.realpath(x) == rr for x in check_roots):
+                check_roots.append(rt)
+        if _job_in_running(check_roots, job):
+            continue
+        if not fix:
+            continue
+        try:
+            enginefault.release_trial(family, job)
+            after = enginefault.trial_active(family, now)
+        except Exception:
+            continue
+        if after and after.get("job") == job:
+            continue
+        rec = {"kind": "orphan_trial", "scope": "global",
+               "project": _safe(os.path.basename(rt.rstrip(os.sep)) if rt else "", False),
+               "job": _safe(job), "id": _safe(family, False),
+               "detail": _safe("释放失活孤儿试用锁（不在 running、无活跃租约）", False)}
+        healed.append(rec)
+        _log_healed(home, cycle_id, now, rec)
+        released.append({"family": family, "job": job})
+    return released
+
+
 def _scan_global(home, roots, queue_map, lease_rows, fix, now, cycle_id, healed, cfg):
     alerts = []
     disk, inode, pin = _local_space()
@@ -823,6 +893,9 @@ def _scan_global(home, roots, queue_map, lease_rows, fix, now, cycle_id, healed,
                    "job": _safe(row.get("job") or ""), "id": _safe(row.get("lease_name") or "")}
             healed.append(rec)
             _log_healed(home, cycle_id, now, rec)
+    trials = _cleanup_orphan_trials(home, roots, lease_rows, fix, now, cycle_id, healed)
+    if trials:
+        info["trials_released"] = trials
     return info, alerts
 
 

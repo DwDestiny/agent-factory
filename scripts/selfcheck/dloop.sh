@@ -2063,3 +2063,273 @@ r_qr=$?; has "$(cat "$T/qresume.out" 2>/dev/null)" QR_OK; r_qr2=$?
 [ "$r_qr" = 0 ] && [ "$r_qr2" = 0 ]; r_qr=$?
 [ "$r_qr" = 0 ] || { echo "-- quota resume --"; cat "$T/qresume.out" 2>/dev/null; }
 ok "到期自动复工：cooldown/resume 时长解析与非法退 2；probe 到期 --quota 20% 清冷却记 recovered.log、98% 续写新时刻、无接口清理、300s 节流、recovered.log 留 50 行；--quota 退 3 到期复工、退 0 <95% 复工 / >=95% 续冷、超时/非 0/坏 JSON 保持冷却且不记复工；status 提示刚自动复工且不把 recovered.log 当冷却文件" "$r_qr"
+
+# ---------------------------------------------------------------------------
+# Wave 3A：fac ci 子命令接线、adopt 项目内 CI Skill 体检、#127 试用锁与跨家验收回归
+# ---------------------------------------------------------------------------
+# ci_kit 全部单测；fac ci init/check/precheck/audit --help 转发、--root 透传、未知参数退 2、fac ci <wt> 向后兼容
+cd "$H" || exit 2
+# 系统 python 若带可选的 PyYAML，ci_kit.py 会走 PyYAML 分支（锚点可解析），和仓库内置 yaml 解析器的负向用例口径不同；
+# 在 PYTHONPATH 前临时藏起 yaml 模块，按仓库内置解析器口径跑完整单测（不改仓库代码、不依赖外网）
+mkdir -p "$T/ci_noyaml"; printf 'raise ImportError("yaml hidden by dloop ci_kit_test fixture")\n' > "$T/ci_noyaml/yaml.py"
+PYTHONPATH="$T/ci_noyaml${PYTHONPATH:+:$PYTHONPATH}" python3 -m unittest scripts/ci_kit_test.py > "$T/ci_kit_ut.out" 2>&1; r_ci_ut=$?
+grep -qE '^Ran [1-9][0-9]* tests?' "$T/ci_kit_ut.out" && grep -qE '^OK( |$)' "$T/ci_kit_ut.out"; r_ci_ut2=$?
+[ "$r_ci_ut" = 0 ] && [ "$r_ci_ut2" = 0 ]; r_ci_ut=$?
+[ "$r_ci_ut" = 0 ] || tail -20 "$T/ci_kit_ut.out"
+ok "Wave3A ci_kit_test.py 单测全过（python3 -m unittest scripts/ci_kit_test.py，${r_ci_ut}）" "$r_ci_ut"
+cd "$T/r" || exit 2
+CW="$T/ci_wire_proj"; mkdir -p "$CW/.github/workflows"
+git -C "$CW" init -q; git -C "$CW" config user.name t; git -C "$CW" config user.email t@example.invalid
+printf 'name: ci\non: [push]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n' > "$CW/.github/workflows/ci.yml"
+git -C "$CW" add -A; git -C "$CW" commit -qm init
+bash "$F" ci --help > "$T/ci_help.out" 2>&1; r_ci_help=$?
+grep -q 'audit' "$T/ci_help.out" && grep -q 'precheck' "$T/ci_help.out" && grep -q 'check' "$T/ci_help.out"; r_ci_help2=$?
+bash "$F" ci -h >/dev/null 2>&1; r_ci_helph=$?
+( cd "$CW" && bash "$F" ci init --json > "$T/ci_init.out" 2> "$T/ci_init.err" ); r_ci_init=$?
+python3 - "$T/ci_init.out" "$CW" <<'PYCIINIT'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+root = sys.argv[2]
+assert d.get("ok") is True and d.get("project") == "ci-wire-proj", d
+assert os.path.isfile(os.path.join(root, ".factory", "ci-budget.json"))
+assert os.path.isfile(os.path.join(root, ".agents", "skills", "ci-ci-wire-proj", "SKILL.md"))
+for base in (".claude/skills", ".agent/skills"):
+    p = os.path.join(root, base, "ci-ci-wire-proj")
+    assert os.path.islink(p) and not os.path.isabs(os.readlink(p)), (base, os.readlink(p) if os.path.islink(p) else "")
+PYCIINIT
+r_ci_init2=$?
+bash "$F" ci check --root "$CW" --json > "$T/ci_check.out" 2> "$T/ci_check.err"; r_ci_check=$?
+python3 - "$T/ci_check.out" <<'PYCICHK'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("totals", {}).get("macos_jobs") == 0, d
+PYCICHK
+r_ci_check2=$?
+bash "$F" ci precheck --root="$CW" --json > "$T/ci_pre.out" 2> "$T/ci_pre.err"; r_ci_pre=$?
+python3 - "$T/ci_pre.out" <<'PYCIPRE'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True, d
+PYCIPRE
+r_ci_pre2=$?
+bash "$F" ci audit --help > "$T/ci_aud_help.out" 2>&1; r_ci_audh=$?
+bash "$F" ci audit --root "$CW" --json > "$T/ci_audit.out" 2>&1; r_ci_aud=$?
+has "$(cat "$T/ci_audit.out")" '不是 GitHub 仓库'; r_ci_audmsg=$?
+bash "$F" ci check --bogus > "$T/ci_bogus.out" 2>&1; r_ci_bogus=$?
+bash "$F" ci init --root > "$T/ci_bogus2.out" 2>&1; r_ci_bogus2=$?
+# 原有 fac ci <工作树> 向后兼容：照旧推送工作树并等 CI、汇报结果（假 gh / 假 sleep 不联网）
+CIB="$T/ci_oldbin"; mkdir -p "$CIB"
+cat > "$CIB/gh" <<'ECIGH'
+#!/bin/sh
+case "$*" in
+  "run list -b main"*) echo "901 success abc1234";;
+  "api repos/{owner}/{repo}") echo '{"allow_merge_commit":true,"allow_rebase_merge":true,"allow_squash_merge":true}';;
+  "run list --branch factory/ciold"*) echo "77 completed success";;
+  *) echo 0;;
+esac
+exit 0
+ECIGH
+printf '#!/bin/sh\nexit 0\n' > "$CIB/sleep"; chmod +x "$CIB/gh" "$CIB/sleep"
+mk ciold ciold
+PATH="$CIB:$PATH" bash "$F" ci wt-ciold > "$T/ci_old.out" 2>&1; r_ci_old=$?
+grep -q 'CI：77 completed success' "$T/ci_old.out"; r_ci_old2=$?
+git -C "$T/r" worktree remove --force "$T/r/_tmp/wt-ciold" 2>/dev/null; git -C "$T/r" branch -qD factory/ciold 2>/dev/null
+[ "$r_ci_help" = 0 ] && [ "$r_ci_help2" = 0 ] && [ "$r_ci_helph" = 0 ] && [ "$r_ci_init" = 0 ] && [ "$r_ci_init2" = 0 ] \
+  && [ "$r_ci_check" = 0 ] && [ "$r_ci_check2" = 0 ] && [ "$r_ci_pre" = 0 ] && [ "$r_ci_pre2" = 0 ] \
+  && [ "$r_ci_audh" = 0 ] && [ "$r_ci_aud" = 1 ] && [ "$r_ci_audmsg" = 0 ] \
+  && [ "$r_ci_bogus" = 2 ] && [ "$r_ci_bogus2" = 2 ] && [ "$r_ci_old" = 0 ] && [ "$r_ci_old2" = 0 ]; r_ci_all=$?
+this_r=$r_ci_all
+[ "$r_ci_all" = 0 ] || { echo "--fac ci 接线 ${r_ci_help}/${r_ci_help2}/${r_ci_helph} init=${r_ci_init}/${r_ci_init2} check=${r_ci_check}/${r_ci_check2} pre=${r_ci_pre}/${r_ci_pre2} audit=${r_ci_audh}/${r_ci_aud}/${r_ci_audmsg} bogus=${r_ci_bogus}/${r_ci_bogus2} old=${r_ci_old}/${r_ci_old2}--"; cat "$T/ci_init.err" "$T/ci_check.err" "$T/ci_pre.err" "$T/ci_audit.out" "$T/ci_old.out" 2>/dev/null | tail -30; }
+ok "Wave3A fac ci 子命令族：init/check/precheck/audit --help 转发到 ci_kit，默认补 --root 且 --root/--root= 透传，未知参数退 2，audit 缺 GitHub 退 1；fac ci <wt> 原路径照旧推送并汇报 CI" "$this_r"
+
+# fac adopt --json：项目有 .github/workflows/ 但缺 CI 预算/Skill/软链接时报缺口，fac ci init 补齐后消失
+AD="$T/adopt_ci"; ADR="$AD/proj"; ADH="$AD/home"; mkdir -p "$ADR/.github/workflows" "$ADH" "$ADR/.factory"
+printf 'name: ci\non: [push]\njobs: {}\n' > "$ADR/.github/workflows/ci.yml"
+FAC_HOME="$ADH" FAC_AGY_HOOKS_FILE="$AD/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AD/no-claude.json" bash "$F" adopt --root "$ADR" --json > "$AD/miss.json" 2> "$AD/miss.err"; r_ad_miss=$?
+python3 - "$AD/miss.json" <<'PYADCI'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+m = [x for x in d.get("missing") or [] if x.get("id") == "ci_skill"]
+assert m and "fac ci init" in m[0].get("fix", ""), m
+a = [x for x in d.get("audit") or [] if x.get("id") == "ci_skill"]
+assert a and a[0].get("status") == "missing", a
+PYADCI
+r_ad_miss2=$?
+bash "$F" ci init --root "$ADR" --json > "$AD/init.out" 2>&1; r_ad_init=$?
+FAC_HOME="$ADH" FAC_AGY_HOOKS_FILE="$AD/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AD/no-claude.json" bash "$F" adopt --root "$ADR" --json > "$AD/ok.json" 2> "$AD/ok.err"; r_ad_ok=$?
+python3 - "$AD/ok.json" <<'PYADCI2'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert not [x for x in d.get("missing") or [] if x.get("id") == "ci_skill"], d.get("missing")
+a = [x for x in d.get("audit") or [] if x.get("id") == "ci_skill"]
+assert a and a[0].get("status") == "ok", a
+PYADCI2
+r_ad_ok2=$?
+[ "$r_ad_miss" = 0 ] && [ "$r_ad_miss2" = 0 ] && [ "$r_ad_init" = 0 ] && [ "$r_ad_ok" = 0 ] && [ "$r_ad_ok2" = 0 ]; r_ad=$?
+this_r=$r_ad
+[ "$r_ad" = 0 ] || { echo "--adopt ci ${r_ad_miss}/${r_ad_miss2}/${r_ad_init}/${r_ad_ok}/${r_ad_ok2}--"; cat "$AD/miss.err" "$AD/init.out" "$AD/ok.err" 2>/dev/null | tail -20; }
+ok "Wave3A fac adopt：有 .github/workflows/ 缺 .factory/ci-budget.json / ci-<项目> Skill / 相对软链接时报 ci_skill 缺口并给 fac ci init；fac ci init 补齐后缺口消失" "$this_r"
+
+# #127 正 regression 1：fac stop 终止带活跃 trial 锁的任务后立即释放 trial-active
+T127="$T/t127_stop"; mkdir -p "$T127" "$CF/engine-faults"
+python3 - "$H" "$PWD" <<'PY127T'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import enginefault
+st = enginefault.default_state("engb")
+st.update({"strikes": 1, "until": 0, "trial": {"job": "t127stop", "engine": "engb", "root": sys.argv[2], "started": time.time()}})
+enginefault.write_state("engb", st)
+PY127T
+r_t127_prep=$?
+python3 "$H/scripts/enginefault.py" trial-active engb >/dev/null 2>&1; r_t127_active=$?
+mk t127wt t127wt
+mkdir -p _tmp/factory/t127stop
+printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/t127stop/brief.md
+FAKE_SLEEP=30 bash "$F" run engb t127stop _tmp/wt-t127wt 60 调研 > "$T127/run.out" 2>&1 &
+t127_p=$!
+r_t127_ready=1
+for i in $(seq 1 100); do
+  t127_lf="$(ls "$CF/leases"/*__t127stop-engb 2>/dev/null | head -1)"
+  if [ -n "$t127_lf" ] && [ -f "$t127_lf" ] && [ -f _tmp/factory/running/t127stop-engb ]; then r_t127_ready=0; break; fi
+  sleep 0.1
+done
+bash "$F" stop t127stop --reason '回归停活' --json > "$T127/stop.json" 2> "$T127/stop.err"; r_t127_stop=$?
+python3 - "$T127/stop.json" <<'PY127STOP'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True, d
+tr = d.get("trials_released") or []
+assert any(x.get("family") == "engb" and x.get("released") is True for x in tr), tr
+assert any(x.get("engine") == "engb" and x.get("trial_released") is True for x in d.get("stopped") or []), d
+PY127STOP
+r_t127_json=$?
+python3 "$H/scripts/enginefault.py" trial-active engb >/dev/null 2>&1; r_t127_gone=$?
+r_t127_state=0
+if [ "$r_t127_gone" = 0 ]; then r_t127_state=1; else
+python3 - "$H" <<'PY127ST'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import enginefault
+assert not (enginefault.read_state("engb").get("trial")), enginefault.read_state("engb")
+PY127ST
+r_t127_state=$?
+fi
+kill "$t127_p" 2>/dev/null || :; wait "$t127_p" 2>/dev/null || :
+rm -f "$CF/engine-faults/engb.json"
+git -C "$T/r" worktree remove --force "$T/r/_tmp/wt-t127wt" 2>/dev/null; git -C "$T/r" branch -qD factory/t127wt 2>/dev/null
+rm -rf _tmp/factory/t127stop
+[ "$r_t127_prep" = 0 ] && [ "$r_t127_active" = 0 ] && [ "$r_t127_ready" = 0 ] && [ "$r_t127_stop" = 0 ] \
+  && [ "$r_t127_json" = 0 ] && [ "$r_t127_gone" != 0 ] && [ "$r_t127_state" = 0 ]; r_t127_1=$?
+this_r=$r_t127_1
+[ "$r_t127_1" = 0 ] || { echo "--127 stop prep=$r_t127_prep active=$r_t127_active ready=$r_t127_ready stop=$r_t127_stop json=$r_t127_json gone=$r_t127_gone state=$r_t127_state--"; cat "$T127/stop.err" "$T127/stop.json" "$T127/run.out" 2>/dev/null | tail -20; }
+ok "Wave3A #127 fac stop：终止带活跃 trial 锁的任务后按引擎家族调用 release_trial 释放试用锁（JSON 记 trials_released/stopped.trial_released，enginefault trial-active 立即释放）" "$this_r"
+
+# #127 正反 regression 2：patrol 清理失活孤儿 trial；在 running 或有活跃租约的、以及 --no-fix 都不动
+PAT="$T/pat_trial"; PH="$PAT/home"; PR="$PAT/proj"; mkdir -p "$PH/dispatch" "$PH/engine-faults" "$PR/_tmp/factory/running" "$PAT"
+: > "$PH/dispatch/off"
+printf '999999 x 1\n' > "$PH/dispatch/alive"
+sleep 30 &
+pat_pid=$!
+python3 - "$H" "$PR" "$PH" "$pat_pid" <<'PY127PAT'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import enginefault, placing
+root, home, pid = sys.argv[2], sys.argv[3], int(sys.argv[4])
+now = time.time()
+for fam, job in (("famtrial", "ghostjob"), ("famrun", "livejob"), ("famtlease", "leasejob")):
+    st = enginefault.default_state(fam)
+    st.update({"strikes": 1, "until": 0, "trial": {"job": job, "engine": fam + "eng", "root": root, "started": now}})
+    os.environ["FAC_HOME"] = home
+    enginefault.write_state(fam, st)
+open(os.path.join(root, "_tmp", "factory", "running", "livejob-engx"), "w").write("x\n")
+row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": pid, "proc_start": placing.process_start(pid),
+       "ts": now, "job": "leasejob", "engine": "engx", "role": "作者",
+       "project": os.path.basename(root), "root": root, "place": "本机", "place_type": "local",
+       "conn": "", "group": ""}
+os.environ["FAC_HOME"] = home
+placing.CFG = home
+with placing.lease_lock():
+    placing.write_lease(row)
+PY127PAT
+r_pat_prep=$?
+FAC_HOME="$PH" python3 "$H/scripts/patrol.py" --once --json --root "$PR" > "$PAT/pat.json" 2> "$PAT/pat.err"; r_pat_rc=$?
+python3 - "$PAT/pat.json" "$PH" <<'PY127PATCHK'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+healed = d.get("healed") or []
+assert any(x.get("kind") == "orphan_trial" and x.get("id") == "famtrial" and x.get("job") == "ghostjob" for x in healed), healed
+home = sys.argv[2]
+def trial(fam):
+    try:
+        return json.load(open(os.path.join(home, "engine-faults", fam + ".json"), encoding="utf-8")).get("trial")
+    except Exception:
+        return None
+assert not trial("famtrial"), trial("famtrial")
+assert (trial("famrun") or {}).get("job") == "livejob", trial("famrun")
+assert (trial("famtlease") or {}).get("job") == "leasejob", trial("famtlease")
+PY127PATCHK
+r_pat_chk=$?
+# 再建一个孤儿，用 --no-fix 跑：不能释放
+python3 - "$H" "$PR" "$PH" <<'PY127PAT2'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import enginefault
+os.environ["FAC_HOME"] = sys.argv[3]
+st = enginefault.default_state("famnofix")
+st.update({"strikes": 1, "until": 0, "trial": {"job": "nofixjob", "engine": "famnofixeng", "root": sys.argv[2], "started": time.time()}})
+enginefault.write_state("famnofix", st)
+PY127PAT2
+FAC_HOME="$PH" python3 "$H/scripts/patrol.py" --once --json --no-fix --root "$PR" > "$PAT/pat2.json" 2> "$PAT/pat2.err"; r_pat2_rc=$?
+python3 - "$PH" <<'PY127PAT2CHK'
+import json, os, sys
+st = json.load(open(os.path.join(sys.argv[1], "engine-faults", "famnofix.json"), encoding="utf-8"))
+assert (st.get("trial") or {}).get("job") == "nofixjob", st
+PY127PAT2CHK
+r_pat2_chk=$?
+kill "$pat_pid" 2>/dev/null || :; wait "$pat_pid" 2>/dev/null || :
+[ "$r_pat_prep" = 0 ] && [ "$r_pat_rc" = 0 ] && [ "$r_pat_chk" = 0 ] && [ "$r_pat2_rc" = 0 ] && [ "$r_pat2_chk" = 0 ]; r_t127_2=$?
+this_r=$r_t127_2
+[ "$r_t127_2" = 0 ] || { echo "--127 patrol prep=$r_pat_prep rc=$r_pat_rc chk=$r_pat_chk rc2=$r_pat2_rc chk2=$r_pat2_chk--"; cat "$PAT/pat.err" "$PAT/pat2.err" 2>/dev/null | tail -20; }
+ok "Wave3A #127 patrol：自动释放不在 running 且无活跃租约的孤儿 trial 锁并记 healed；有 running 登记或有活跃租约的不动，--no-fix 只看不释放" "$this_r"
+
+# #127 正反 regression 3：fac accept 把非作者家族的活跃 trial 锁算进 allrest（与 pump 同口径，不落 exit 75）；无 trial 有健康他家仍严格拒同家验收；alt 同家换档跳过 trial 引擎
+mk t127acc t127acc
+mkdir -p _tmp/factory/t127acc
+printf '# 验收 t127acc\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/t127acc/brief.md
+T127W="$T/r/_tmp/wt-t127acc"
+python3 - "$H" "$PWD" <<'PY127ACC'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import enginefault
+st = enginefault.default_state("enga")
+st.update({"strikes": 1, "until": 0, "trial": {"job": "otherjob", "engine": "enga", "root": sys.argv[2], "started": time.time()}})
+enginefault.write_state("enga", st)
+PY127ACC
+FAC_AUTHOR=engb bash "$F" accept t127acc engb "$T127W" 60 > "$T/t127_acc_pos.out" 2>&1; r_ac_pos=$?
+has "$(cat "$T/t127_acc_pos.out")" '另一家（enga）额度用完/在歇：等它，不降级同家验收' && [ "$r_ac_pos" != 75 ] && [ ! -e _tmp/factory/t127acc/accept.tsv ]; r_ac_pos2=$?
+rm -f "$CF/engine-faults/enga.json"
+FAC_AUTHOR=engb bash "$F" accept t127acc engb "$T127W" 60 > "$T/t127_acc_neg.out" 2>&1; r_ac_neg=$?
+has "$(cat "$T/t127_acc_neg.out")" '就是作者' && has "$(cat "$T/t127_acc_neg.out")" '换一家验' && ! has "$(cat "$T/t127_acc_neg.out")" '等它，不降级同家验收' && [ "$r_ac_neg" = 2 ] && [ ! -e _tmp/factory/t127acc/accept.tsv ]; r_ac_neg2=$?
+# alt 同家换档：enga 长冷却 + 同家 engb-fast 挂 trial 锁；应跳过 engb-fast，仍用 engb 验
+cp "$EN/engb" "$EN/engb-fast"; chmod +x "$EN/engb-fast"
+mkdir -p "$CF/cooldown"
+printf '%d 长冷却\n' "$(( $(date +%s) + 7200 ))" > "$CF/cooldown/enga"
+python3 - "$H" "$PWD" <<'PY127ACC2'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import enginefault
+st = enginefault.default_state("engb")
+st.update({"strikes": 1, "until": 0, "trial": {"job": "otherjob", "engine": "engb", "root": sys.argv[2], "started": time.time()}})
+enginefault.write_state("engb", st)
+PY127ACC2
+FAKE_VERDICT=VERIFIED FAC_AUTHOR=engb bash "$F" accept t127acc engb "$T127W" 60 > "$T/t127_acc_alt.out" 2>&1; r_ac_alt=$?
+t127_eng="$(cut -f3 _tmp/factory/t127acc/accept.tsv 2>/dev/null)"
+[ "$r_ac_alt" = 0 ] && [ "$t127_eng" = "engb" ]; r_ac_alt2=$?
+rm -f "$EN/engb-fast" "$CF/cooldown/enga" "$CF/engine-faults/engb.json" "$CF/engine-faults/enga.json"
+git -C "$T/r" worktree remove --force "$T/r/_tmp/wt-acc-t127acc" 2>/dev/null; git -C "$T/r" branch -qD acc/t127acc 2>/dev/null
+git -C "$T/r" worktree remove --force "$T127W" 2>/dev/null; git -C "$T/r" branch -qD factory/t127acc 2>/dev/null
+rm -rf _tmp/factory/t127acc _tmp/wt-t127acc
+[ "$r_ac_pos" != 75 ] && [ "$r_ac_pos2" = 0 ] && [ "$r_ac_neg" = 2 ] && [ "$r_ac_neg2" = 0 ] && [ "$r_ac_alt" = 0 ] && [ "$r_ac_alt2" = 0 ]; r_t127_3=$?
+this_r=$r_t127_3
+[ "$r_t127_3" = 0 ] || { echo "--127 accept pos=$r_ac_pos/$r_ac_pos2 neg=$r_ac_neg/$r_ac_neg2 alt=$r_ac_alt/$r_ac_alt2 eng=$t127_eng--"; cat "$T/t127_acc_pos.out" "$T/t127_acc_neg.out" "$T/t127_acc_alt.out" 2>/dev/null | tail -30; }
+ok "Wave3A #127 fac accept：非作者家族挂 trial 锁时计入 allrest（与 pump 同口径、不落 exit 75）；无 trial 且有健康他家仍严格拒同家验收；alt 同家换档跳过挂 trial 的引擎（${r_ac_pos}/${r_ac_neg}/${r_ac_alt}/${t127_eng:-无}）" "$this_r"

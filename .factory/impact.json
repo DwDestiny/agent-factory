@@ -104,7 +104,10 @@
     {
       "paths": [
         "scripts/dispatch.py",
-        "scripts/pump_rework.py"
+        "scripts/pump_rework.py",
+        "scripts/ci_kit.py",
+        "scripts/ci_kit_test.py",
+        "scripts/stop_job.py"
       ],
       "tests": [
         "dloop"

@@ -2299,6 +2299,14 @@ PYM
   if [ -s "$out/notes.md" ]; then echo "-- 断之前记下的（$out/notes.md），不算完整报告"; report_tail 3000 "$out/notes.md"; fi
   exit $rc ;;
 ci)
+  case "${1:-}" in
+    audit|init|precheck|check)
+      ci_root=0
+      for a in "$@"; do case "$a" in --root|--root=*) ci_root=1;; esac; done
+      if [ "$ci_root" = 0 ]; then exec python3 "$HERE/ci_kit.py" "$@" --root "$ROOT"; fi
+      exec python3 "$HERE/ci_kit.py" "$@" ;;
+    -h|--help) exec python3 "$HERE/ci_kit.py" "$@" ;;
+  esac
   wt="${1:?工作树}"; case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; sha="$(git -C "$wt" rev-parse HEAD)"
   git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
@@ -2622,7 +2630,7 @@ accept)
     if [ -n "$others" ]; then
       capped="$(python3 "$HERE/placing.py" capfull --root "$ROOT" 2>/dev/null || :)"
       allrest=1
-      for g in $others; do cooling "$g" >/dev/null || nearlimit "$g" >/dev/null || grep -qxF -- "$g" <<<"$capped" || allrest=0; done
+      for g in $others; do cooling "$g" >/dev/null || nearlimit "$g" >/dev/null || grep -qxF -- "$g" <<<"$capped" || enginetrial "$(fam "$g")" || allrest=0; done
       if [ "$allrest" = 1 ]; then
         all_long=1
         for g in $others; do python3 "$HERE/quota.py" long-cooled --root "$ROOT" --engine "$g" --role 验收 >/dev/null 2>&1 || all_long=0; done
@@ -2638,7 +2646,7 @@ accept)
       alt=""; for g in $(engines); do [ "$g" = "$eng" ] && continue
         case " $au " in (*" $g "*) continue;; esac
         case " $au_fams " in (*" $(fam "$g") "*) ;; (*) continue;; esac
-        cooling "$g" >/dev/null && continue; nearlimit "$g" >/dev/null && continue; alt="$g"; break; done
+        cooling "$g" >/dev/null && continue; nearlimit "$g" >/dev/null && continue; enginetrial "$(fam "$g")" && continue; alt="$g"; break; done
       [ -z "$alt" ] || eng="$alt"
       samefam=1
     fi
