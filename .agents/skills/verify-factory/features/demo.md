@@ -8,7 +8,7 @@
 | `scripts/install.mjs --demo / --antigravity / --help` 与 `package.json` npm 公开发布元数据 × 离线直达试玩、未知参数退 2 不误装 | 本文件覆盖 |
 | GitHub 社区信任模板（`.github/ISSUE_TEMPLATE/*.yml`、`PULL_REQUEST_TEMPLATE.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CITATION.cff`）与 `README.md` / `README.zh-CN.md` 双语同步及双语 Release Notes | 本文件覆盖 |
 | `scripts/repo-check.py` `scan_growth` × 公开仓首屏命令/演示媒体/ASCII 路径/社区模板/双语切换检查（联动 `references/visibility-checklist.md`，内部仓零打扰，`.factory/repo-ok` 豁免同步 `--json`） | 本文件覆盖 |
-| 有桌面真机 `fac demo` 自动开浏览器、真网 `npx agent-factory` 与真 `gh release create` | 替身盖不住；发版前真机补验 |
+| 有桌面真机 `fac demo` 自动开浏览器、真网 `npx @destinydw/agent-factory` 与真 `gh release create` | 替身盖不住；发版前真机补验 |
 
 ## 怎么到这里
 
