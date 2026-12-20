@@ -1141,6 +1141,40 @@ rm -rf "$CF/quota" "$CF/cooldown" _tmp/factory/k14f; clnq; rm -f "$EN/k1" "$EN/k
 [ "$a$b$c$d$e$f$g$h$i$k" = 0000000000 ] && [ "$j" != 0 ]; r=$?; [ $r = 0 ] || { echo "--14f kbal=$kbal kn85=$kn85 kncool=$kncool knbad85=$knbad85 rc=$j/$knbadcool--"; }
 ok "同家族替派不跨收费档、不自动选 -fast：点名 k1 过 85% 或冷却只改派同档兄弟 k1a；只有按量/-fast 兄弟时 balance 不改派、冷却时 fac next --job 也不切去（${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}${k}）" $r
 
+# 14h. 高周占比不反换：点名 pi2（周用量 86.4%）、兄弟 pi（周用量 94.8%）、priority=True 时留在 pi2；
+#      两边用量相等也留在 pi2；点名 pi（94.8%）、兄弟 pi2（86.4%）、priority=True 时正常切到 pi2；
+#      named_bad 兜底不退化：点名 pi（96% ≥ 95% 停派）、兄弟 pi2（88%）照常切到 pi2
+#      （负向核对：退回 >= HIGH_PCT 就无条件 switch=True，第一条会反换到用量更高的 pi，红）
+{ printf '#!/usr/bin/env bash\n# 收费：订阅\n# 同一家：pi\n'; tail -n +2 "$EN/enga"; } > "$EN/pi"
+{ printf '#!/usr/bin/env bash\n# 收费：订阅\n# 同一家：pi\n'; tail -n +2 "$EN/enga"; } > "$EN/pi2"
+chmod +x "$EN/pi" "$EN/pi2"
+rm -rf "$CF/quota"; mkdir -p "$CF/quota"
+pi_bal="$(FAC_ENGINES='pi pi2' python3 - "$H" "$PWD" "$CF" <<'PYB14H'
+import datetime,json,os,sys,time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root=sys.argv[2]; qd=os.path.join(sys.argv[3],"quota"); n=time.time()
+iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+def put(name,pct):
+    open(os.path.join(qd,name+".json"),"w").write(json.dumps({"plan":"p","windows":[{"name":"每周","used_pct":pct,"resets_at":iso(n+7*86400)}]}))
+def bal(named, priority=True):
+    return quota.balance_family_engine(root,"调研",named,reason="用户点名",priority=priority)
+put("pi2",86.4); put("pi",94.8)
+r=bal("pi2"); print("keep", r.get("engine"), "SW" if r.get("note") or r.get("engine")!="pi2" else "NOSW")
+put("pi",86.4)
+r=bal("pi2"); print("equal", r.get("engine"), "SW" if r.get("note") or r.get("engine")!="pi2" else "NOSW")
+put("pi",94.8)
+r=bal("pi"); print("swap", r.get("engine"), r.get("why"))
+put("pi",96.0); put("pi2",88.0)
+r=bal("pi"); print("bad", r.get("engine"), r.get("why"))
+PYB14H
+)"; a=$?
+has "$pi_bal" 'keep pi2 NOSW' && has "$pi_bal" 'equal pi2 NOSW' && \
+  has "$pi_bal" 'swap pi2 同家族均衡：pi 已用 94.8% → 改派 pi2（已用 86.4%）' && \
+  has "$pi_bal" 'bad pi2 同家族均衡：pi 已用 96% → 改派 pi2（已用 88%）'; b=$?
+rm -rf "$CF/quota" "$CF/cooldown"; rm -f "$EN/pi" "$EN/pi2"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--14h a=$a b=$b--"; echo "$pi_bal"; }
+ok "同家族高占比不反换：点名 pi2(86.4%) 不切向 pi(94.8%) 或同用量，点名 pi(94.8%) 切向更宽裕 pi2(86.4%)，pi 96% 硬阻断照常切 pi2(88%) $a$b" $r
+
 # 14g. 单家族启用时，分支作者组含多轮别家作者也允许退回同家新会话审验，纯故障排除（nots）仍拦截
 sf14="$(FAC_ENGINES='enga' python3 - "$H" <<'PYSF'
 import sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import quota

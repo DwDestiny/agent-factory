@@ -1193,7 +1193,9 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
     na, nb = counts.get(named, (0, 0))
     switch = bool(named_bad)
     if not switch and named_s and named_s["max_used"] >= HIGH_PCT:
-        switch = True
+        # 过 85% 未硬阻断：只能切给用量严格更低的兄弟；用量相等或更高时留在原账号，避免把 pi2(86.4%) 反换到 pi(94.8%)。
+        # best 额度查不到时沿用原规则（没有更低证据，仍让开高占比的点名账号）。
+        switch = (not best["summary"]) or best["summary"]["max_used"] < named_s["max_used"]
     if not switch and named_s and best["summary"]:
         switch = round(named_s["max_used"] - best["summary"]["max_used"], 6) >= FAMILY_BALANCE_DIFF
     if not switch and not named_s and not best["summary"]:
