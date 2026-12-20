@@ -1,0 +1,2061 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<title>Agent Factory · 5-Tier Telemetry Board</title>
+<script>(function(){try{var q=new URLSearchParams(location.search).get("theme");var th=(q==="dark"||q==="light")?q:localStorage.getItem("af-site-theme");if(th==="dark"||th==="light")document.documentElement.setAttribute("data-theme",th);}catch(_){}})();</script>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #FAFAFA;
+  --surface: #FFFFFF;
+  --surface-2: #F3F3F1;
+  --ink: #161618;
+  --ink-2: #4A4A52;
+  --muted: #6C6C75;
+  --line: #E4E4E2;
+  --line-strong: #C8C8C4;
+  --accent: #D9480F;
+  --accent-bg: rgba(217, 72, 15, 0.08);
+  --accent-line: rgba(217, 72, 15, 0.30);
+  --ok: #1B7F52;
+  --ok-bg: rgba(27, 127, 82, 0.08);
+  --ok-line: rgba(27, 127, 82, 0.28);
+  --warn: #B45309;
+  --warn-bg: rgba(180, 83, 9, 0.09);
+  --warn-line: rgba(180, 83, 9, 0.30);
+  --err: #D9383A;
+  --err-bg: rgba(217, 56, 58, 0.08);
+  --err-line: rgba(217, 56, 58, 0.28);
+  --info: #2558D4;
+  --info-bg: rgba(37, 88, 212, 0.08);
+  --info-line: rgba(37, 88, 212, 0.28);
+  --bar-done: #2558D4;
+  --bar-ext: #B45309;
+  --bar-qual: #D9383A;
+  --fp-wash: rgba(27, 127, 82, 0.09);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 6px;
+  --radius-sm: 4px;
+  --max-w: 1280px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0B0B0B;
+  --surface: #121214;
+  --surface-2: #18181B;
+  --ink: #ECECEF;
+  --ink-2: #B0B0B9;
+  --muted: #8E8E98;
+  --line: #222226;
+  --line-strong: #383840;
+  --accent: #FF6B35;
+  --accent-bg: rgba(255, 107, 53, 0.14);
+  --accent-line: rgba(255, 107, 53, 0.38);
+  --ok: #4FD18B;
+  --ok-bg: rgba(79, 209, 139, 0.11);
+  --ok-line: rgba(79, 209, 139, 0.30);
+  --warn: #FBBF24;
+  --warn-bg: rgba(251, 191, 36, 0.12);
+  --warn-line: rgba(251, 191, 36, 0.32);
+  --err: #FF6B6B;
+  --err-bg: rgba(255, 107, 107, 0.12);
+  --err-line: rgba(255, 107, 107, 0.32);
+  --info: #6B9BFF;
+  --info-bg: rgba(107, 155, 255, 0.12);
+  --info-line: rgba(107, 155, 255, 0.32);
+  --bar-done: #6B9BFF;
+  --bar-ext: #FBBF24;
+  --bar-qual: #FF6B6B;
+  --fp-wash: rgba(79, 209, 139, 0.11);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; background: var(--bg); }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.48;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.mono { font-family: var(--font-mono); }
+.muted { color: var(--muted); }
+.ok-txt { color: var(--ok); }
+.warn-txt { color: var(--warn); }
+.err-txt { color: var(--err); }
+.info-txt { color: var(--info); }
+.accent-txt { color: var(--accent); }
+
+/* ---------- Top Instrument Bar ---------- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.topbar-inner {
+  max-width: var(--max-w);
+  margin: 0 auto;
+  padding: 9px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.serial-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-line);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+.brand-name {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+.disp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-line);
+  color: var(--ok);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.led {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+.led::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ok);
+  opacity: 0.55;
+  animation: led-pulse 2.2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+@keyframes led-pulse {
+  0% { transform: scale(0.85); opacity: 0.65; }
+  70% { transform: scale(1.65); opacity: 0; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .led::after { animation: none; opacity: 0.35; }
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.seg {
+  display: inline-flex;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+.seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 3px;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.seg button:hover { color: var(--ink); }
+.seg button.on {
+  background: var(--ink);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.ctrl-select, .ctrl-btn, .ctrl-check {
+  height: 28px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.ctrl-select {
+  padding-right: 22px;
+  cursor: pointer;
+}
+.ctrl-select:hover, .ctrl-btn:hover, .ctrl-check:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+.ctrl-check {
+  cursor: pointer;
+  user-select: none;
+  color: var(--ink-2);
+}
+.ctrl-check input {
+  margin: 0;
+  accent-color: var(--accent);
+  width: 13px;
+  height: 13px;
+  cursor: pointer;
+}
+.ctrl-check.is-on {
+  border-color: var(--accent-line);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 550;
+}
+.ctrl-btn.primary {
+  border-color: var(--accent-line);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 550;
+}
+.ctrl-btn.primary:hover {
+  border-color: var(--accent);
+}
+
+/* ---------- Main Container ---------- */
+.main {
+  max-width: var(--max-w);
+  margin: 0 auto;
+  padding: 14px 18px 40px;
+}
+
+/* ---------- Alert Strip ---------- */
+.alert-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  border-radius: var(--radius);
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-line);
+  border-left: 3px solid var(--ok);
+  font-size: 12.5px;
+}
+.alert-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ok);
+  font-weight: 550;
+  min-width: 0;
+}
+.alert-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+.alert-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+.filter-chip button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 2px;
+  font-size: 11px;
+  text-decoration: underline;
+}
+
+/* ---------- Version Compare Panel ---------- */
+.compare-panel {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.compare-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.compare-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.compare-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.compare-card {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  min-width: 0;
+}
+.compare-card .cc-label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.compare-card .cc-delta {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ok);
+  line-height: 1.2;
+}
+.compare-card .cc-range {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-2);
+  margin-top: 3px;
+}
+.compare-foot {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ---------- Layer Sections ---------- */
+.layer { margin-bottom: 18px; }
+.layer:last-child { margin-bottom: 0; }
+.layer-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+}
+.layer-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.layer-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.layer-hint {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: auto;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 13px 15px;
+  min-width: 0;
+}
+.card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.card-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+}
+.card-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* ---------- Layer 1 · 5 KPI Cards ---------- */
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.kpi {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  transition: border-color 0.15s ease;
+}
+.kpi:hover { border-color: var(--line-strong); }
+.kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.kpi-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 550;
+}
+.kpi-num {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  opacity: 0.75;
+}
+.kpi-value {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--ink);
+}
+.kpi-value .unit {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-left: 3px;
+}
+.delta-pill {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.delta-pill.pos { background: var(--ok-bg); color: var(--ok); }
+.delta-pill.warn { background: var(--warn-bg); color: var(--warn); }
+.kpi-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Layer 2 · Live Factory Floor ---------- */
+.live-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 38%) minmax(0, 62%);
+  gap: 12px;
+  align-items: stretch;
+}
+.node-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.node-item:first-of-type { border-top: 0; padding-top: 2px; }
+.node-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.node-id {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.node-spec {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  margin-left: 6px;
+}
+.node-cores {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.gauge-track {
+  position: relative;
+  height: 9px;
+  margin: 8px 0 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow: visible;
+}
+.gauge-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--info);
+  transition: width 0.25s ease;
+}
+.gauge-fill.is-accent { background: var(--accent); }
+.gauge-tick {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 0;
+  border-left: 2px dashed var(--warn);
+}
+.gauge-quarter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+  opacity: 0.7;
+  pointer-events: none;
+}
+.node-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.pool-foot {
+  margin: 10px 0 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ---------- Tables & Badges ---------- */
+.table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+th {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  background: var(--surface-2);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+  color: var(--ink);
+}
+tbody tr:last-child td { border-bottom: 0; }
+th.num, td.num { text-align: right; }
+.nowrap { white-space: nowrap; }
+#live-table th, #live-table td { padding: 7px 6px; }
+#live-table th:first-child, #live-table td:first-child { padding-left: 8px; }
+#live-table th:last-child, #live-table td:last-child { padding-right: 8px; }
+
+.group-row td {
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 5px 8px;
+}
+.slice-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.slice-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.badge.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
+.badge.info { background: var(--info-bg); border-color: var(--info-line); color: var(--info); }
+.badge.accent { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent); }
+.badge.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn); }
+.badge.err { background: var(--err-bg); border-color: var(--err-line); color: var(--err); }
+.badge-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* ---------- Layer 3 · Trends & Root-Cause ---------- */
+.trend-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.chart-block { margin-bottom: 14px; }
+.chart-block:last-child { margin-bottom: 0; }
+.chart-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.chart-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.legend span { display: inline-flex; align-items: center; gap: 4px; }
+.sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+.sw.done { background: var(--bar-done); }
+.sw.ext { background: var(--bar-ext); }
+.sw.qual { background: var(--bar-qual); }
+.sw.fp { background: var(--ok); height: 2.5px; width: 12px; }
+.sw.target { border-top: 1.5px dashed var(--muted); height: 0; width: 12px; }
+
+.chart-shell {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: stretch;
+}
+.y-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  height: 112px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  padding: 1px 0;
+}
+.svg-wrap { position: relative; min-width: 0; height: 112px; }
+.svg-wrap svg { display: block; width: 100%; height: 112px; overflow: visible; }
+.svg-grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.svg-target { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.65; vector-effect: non-scaling-stroke; }
+.svg-bar-done { fill: var(--bar-done); }
+.svg-bar-ext { fill: var(--bar-ext); }
+.svg-bar-qual { fill: var(--bar-qual); }
+.svg-fp-area { fill: var(--fp-wash); }
+.svg-fp-line { fill: none; stroke: var(--ok); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.fp-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  border: 1.5px solid var(--surface);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.svg-hit { fill: transparent; cursor: pointer; }
+.svg-hit:hover, .svg-hit:focus { fill: var(--accent-bg); outline: none; }
+
+.x-axis {
+  grid-column: 2;
+  display: flex;
+  margin-top: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+.x-axis.centered span { flex: 1; text-align: center; }
+.x-axis.spread { justify-content: space-between; }
+
+.right-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.fail-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) 74px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+.fail-lbl { color: var(--ink-2); white-space: nowrap; }
+.fail-track {
+  height: 7px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.fail-fill { display: block; height: 100%; border-radius: 2px; }
+.fail-fill.external { background: var(--bar-ext); }
+.fail-fill.quality { background: var(--bar-qual); }
+.fail-val {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.sub-foot {
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rework-list {
+  margin: 0 0 8px;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.rework-list li { margin: 3px 0; }
+.grades-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* ---------- Layer 4 · Workers Sortable Matrix ---------- */
+.sort-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.sort-btn:hover { color: var(--ink); }
+.sort-btn.is-sorted { color: var(--ink); }
+.sort-ind { color: var(--muted); font-size: 10px; }
+.sort-btn.is-sorted .sort-ind { color: var(--accent); }
+
+.health-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.meter {
+  display: inline-block;
+  width: 58px;
+  height: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.meter span { display: block; height: 100%; background: var(--ok); }
+.meter.warn span { background: var(--warn); }
+.meter.err span { background: var(--err); }
+
+/* ---------- Layer 5 · Per-Project Summary + Efficiency ---------- */
+.proj-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.proj-row { cursor: pointer; transition: background 0.14s ease; }
+.proj-row:hover td { background: var(--surface-2); }
+.proj-row.is-selected td { background: var(--accent-bg); }
+.proj-row.is-selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.proj-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.proj-row.is-selected .proj-btn { color: var(--accent); }
+
+.eff-block {
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+.eff-block:first-of-type { border-top: 0; padding-top: 0; }
+.eff-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ink);
+  margin-bottom: 3px;
+}
+.eff-line {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+/* ---------- Tooltip & Toast ---------- */
+.tip {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  display: none;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  max-width: 280px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.tip.show { display: block; }
+.toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  pointer-events: none;
+  max-width: calc(100vw - 32px);
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+/* ---------- Responsive Breakpoints ---------- */
+@media (max-width: 1080px) {
+  .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .live-grid, .trend-grid, .proj-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  .topbar { position: static; }
+  .topbar-inner { padding: 9px 12px; }
+  .main { padding: 12px 12px 32px; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpis .kpi:nth-child(5) { grid-column: 1 / -1; }
+  .compare-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .layer-hint { margin-left: 0; width: 100%; }
+  .controls { width: 100%; }
+}
+@media (max-width: 440px) {
+  .kpi { padding: 10px 11px; }
+  .kpi-value { font-size: 18px; }
+  .card { padding: 11px 12px; }
+  .fail-row { grid-template-columns: 72px minmax(0, 1fr) 68px; font-size: 11.5px; }
+  .ctrl-btn, .ctrl-select, .ctrl-check { font-size: 11.5px; padding: 0 7px; }
+  .seg button { padding: 4px 7px; font-size: 11px; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="serial-tag">AF-05</span>
+      <span class="brand-name">5-Tier Telemetry Board</span>
+      <span class="disp-pill"><span class="led" aria-hidden="true"></span><span>Dispatcher Online</span></span>
+    </div>
+    <div class="controls">
+      <div class="seg" id="win-seg" role="group" aria-label="Time window">
+        <button type="button" data-win="24h" aria-pressed="false">24h</button>
+        <button type="button" data-win="7d" class="on" aria-pressed="true">7d</button>
+        <button type="button" data-win="30d" aria-pressed="false">30d</button>
+      </div>
+      <select class="ctrl-select" id="project-filter" aria-label="Project filter">
+        <option value="all">All Projects</option>
+        <option value="acme-api">acme-api</option>
+        <option value="acme-web">acme-web</option>
+        <option value="acme-cli">acme-cli</option>
+      </select>
+      <label class="ctrl-check" id="compare-wrap" title="v0.11.0 → v0.12.1">
+        <input type="checkbox" id="compare-toggle">
+        <span>Compare Versions</span>
+      </label>
+      <button type="button" class="ctrl-btn" id="btn-theme" aria-label="Toggle light or dark theme">☾ Dark</button>
+      <button type="button" class="ctrl-btn primary" id="btn-export-md">Export .md</button>
+      <button type="button" class="ctrl-btn" id="btn-copy-json">Copy JSON</button>
+    </div>
+  </div>
+</header>
+
+<main class="main" id="app">
+  <div class="alert-strip" role="status">
+    <div class="alert-main">
+      <span class="alert-dot" aria-hidden="true"></span>
+      <span id="alert-text"></span>
+    </div>
+    <div class="alert-meta">
+      <span id="filter-chip-slot"></span>
+      <span id="snap-ts"></span>
+    </div>
+  </div>
+
+  <section id="compare-panel" class="compare-panel" hidden></section>
+
+  <section class="layer" data-layer="1" id="layer-kpis">
+    <div class="layer-head">
+      <span class="layer-code">L01</span>
+      <h2>North-Star KPI Cards</h2>
+      <span class="layer-hint">Conclusions before logs</span>
+    </div>
+    <div class="kpis" id="kpis-slot"></div>
+  </section>
+
+  <section class="layer" data-layer="2" id="layer-live">
+    <div class="layer-head">
+      <span class="layer-code">L02</span>
+      <h2>Live Factory Floor</h2>
+      <span class="layer-hint">Machine headroom & active worktrees</span>
+    </div>
+    <div id="live-slot"></div>
+  </section>
+
+  <section class="layer" data-layer="3" id="layer-trends">
+    <div class="layer-head">
+      <span class="layer-code">L03</span>
+      <h2>Trends & Root-Cause Diagnostics</h2>
+      <span class="layer-hint">Pure SVG telemetry · hover or focus points</span>
+    </div>
+    <div id="trends-slot"></div>
+  </section>
+
+  <section class="layer" data-layer="4" id="layer-workers">
+    <div class="layer-head">
+      <span class="layer-code">L04</span>
+      <h2>Worker Efficiency & Dynamic Routing Matrix</h2>
+      <span class="layer-hint">Click column headers to sort</span>
+    </div>
+    <div class="card" id="workers-slot"></div>
+  </section>
+
+  <section class="layer" data-layer="5" id="layer-projects">
+    <div class="layer-head">
+      <span class="layer-code">L05</span>
+      <h2>Per-Project Health Summary</h2>
+      <span class="layer-hint">Click a project row to filter dashboard</span>
+    </div>
+    <div id="projects-slot"></div>
+  </section>
+</main>
+
+<div id="tip" class="tip" role="tooltip"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script>
+(function () {
+  "use strict";
+
+  var DATA = {"snapshotUtc":"2026-12-20 02:51 UTC","alert":{"blockers":0,"running":3,"queued":2,"cooldownEngines":1,"resumeUtc":"00:01 UTC"},"nodes":[{"id":"node-local","spec":"4c / 16 GB","usedCores":2.5,"totalCores":4.0,"reserveCores":3.0,"activeSlices":1,"projects":["acme-web"]},{"id":"node-build-01","spec":"8c / 32 GB","usedCores":4.0,"totalCores":8.0,"reserveCores":6.0,"activeSlices":2,"projects":["acme-api","acme-cli"]}],"liveSlices":[{"slice":"auth-jwt-refresh","branch":"feat/auth-jwt-refresh","project":"acme-api","role":"author","engine":"engine-alpha","node":"node-build-01","elapsedS":862,"status":"running"},{"slice":"ui-token-audit","branch":"feat/ui-token-audit","project":"acme-web","role":"review","engine":"engine-beta","node":"node-local","elapsedS":408,"status":"reviewing"},{"slice":"ci-shard-map","branch":"fix/ci-shard-map","project":"acme-cli","role":"accept","engine":"engine-delta","node":"node-build-01","elapsedS":255,"status":"verifying"},{"slice":"webhook-retry-backoff","branch":"feat/webhook-retry-backoff","project":"acme-api","role":"author","engine":"engine-alpha","node":"auto","elapsedS":180,"status":"queued"},{"slice":"table-csv-stream","branch":"feat/table-csv-stream","project":"acme-web","role":"author","engine":"engine-delta","node":"auto","elapsedS":65,"status":"queued"}],"compare":{"fromVer":"v0.11.0","toVer":"v0.12.1","sampleN":46,"bypasses":0,"cards":[{"key":"merged","from":"31","to":"46","delta":"+48%","good":true},{"key":"firstPass","from":"81.2%","to":"92.6%","delta":"+11.4%","good":true},{"key":"p50","from":"21m 20s","to":"14m 07s","delta":"-34%","good":true},{"key":"waste","from":"6.5%","to":"3.1%","delta":"-52%","good":true}],"rows":[{"key":"merged","from":"31","to":"46","delta":"+48%","good":true},{"key":"firstPass","from":"81.2%","to":"92.6%","delta":"+11.4 pp","good":true},{"key":"p50","from":"21m 20s","to":"14m 07s","delta":"-34%","good":true},{"key":"waste","from":"6.5%","to":"3.1%","delta":"-52%","good":true},{"key":"cacheHit","from":"86.4%","to":"94.2%","delta":"+7.8 pp","good":true},{"key":"ciSaved","from":"2h 18m","to":"5h 42m","delta":"+148%","good":true},{"key":"escaped","from":"1.4%","to":"0.0%","delta":"-1.4 pp","good":true}]},"windows":{"24h":{"labels":["04:00","08:00","12:00","16:00","20:00","00:00"],"projects":{"acme-api":{"dispatched":4,"merged":4,"mergedDelta":1,"fpPass":4,"fpTotal":4,"fpDelta":2.5,"reworkRounds":0,"p50S":730,"p50DeltaPct":-14,"handoffP50S":88,"handoffP80S":165,"qaRatio":0.31,"wastePct":1.4,"wasteDelta":-0.8,"wasteExtM":4,"wasteQualM":0,"bypasses":0,"cacheHit":95.8,"cacheMed":95.5,"cacheDelta":1.6,"ciSavedM":30,"ciIncr":4,"ciTotal":4,"netInput":1640,"topRework":{"branch":"auth-jwt-refresh","rounds":1,"engine":"engine-alpha"},"gateBlocks":0,"weedsOpen":0,"grades":{"spec":[4,4,"A+"],"eff":[4,4,"A+"],"rules":[4,4,"A+"]},"series":[{"m":1,"e":0,"q":0,"fp":100.0},{"m":0,"e":1,"q":0,"fp":null},{"m":1,"e":0,"q":0,"fp":100.0},{"m":1,"e":0,"q":0,"fp":100.0},{"m":0,"e":0,"q":0,"fp":null},{"m":1,"e":0,"q":0,"fp":100.0}],"failBuckets":{"quota":[1,4],"fault":[0,0],"timeout":[0,0],"stopped":[0,0],"env":[0,0],"worker":[0,0]},"workers":[{"id":"engine-alpha","status":"active","health":98,"effCap":3,"statCap":4,"merged":2,"total":2,"fp":100.0,"medS":710,"cache":96.2,"netInput":1590},{"id":"engine-beta","status":"active","health":95,"effCap":2,"statCap":3,"merged":1,"total":1,"fp":100.0,"medS":780,"cache":95.1,"netInput":1720},{"id":"engine-gamma","status":"cooldown","health":84,"effCap":0,"statCap":2,"merged":0,"total":0,"fp":null,"medS":null,"cache":93.0,"netInput":1810},{"id":"engine-delta","status":"active","health":93,"effCap":2,"statCap":2,"merged":1,"total":1,"fp":100.0,"medS":690,"cache":95.4,"netInput":1650}]},"acme-web":{"dispatched":3,"merged":3,"mergedDelta":1,"fpPass":3,"fpTotal":3,"fpDelta":3.2,"reworkRounds":1,"p50S":815,"p50DeltaPct":-11,"handoffP50S":96,"handoffP80S":185,"qaRatio":0.36,"wastePct":2.4,"wasteDelta":-1.1,"wasteExtM":3,"wasteQualM":3,"bypasses":0,"cacheHit":94.9,"cacheMed":94.7,"cacheDelta":1.9,"ciSavedM":22,"ciIncr":3,"ciTotal":3,"netInput":1810,"topRework":{"branch":"ui-token-audit","rounds":1,"engine":"engine-beta"},"gateBlocks":1,"weedsOpen":0,"grades":{"spec":[3,3,"A+"],"eff":[3,3,"A"],"rules":[3,3,"A+"]},"series":[{"m":0,"e":0,"q":0,"fp":null},{"m":1,"e":0,"q":0,"fp":100.0},{"m":0,"e":0,"q":1,"fp":75.0},{"m":1,"e":0,"q":0,"fp":100.0},{"m":1,"e":0,"q":0,"fp":100.0},{"m":0,"e":0,"q":0,"fp":null}],"failBuckets":{"quota":[1,3],"fault":[0,0],"timeout":[0,0],"stopped":[0,0],"env":[0,0],"worker":[1,3]},"workers":[{"id":"engine-alpha","status":"active","health":97,"effCap":3,"statCap":4,"merged":1,"total":1,"fp":100.0,"medS":790,"cache":95.3,"netInput":1760},{"id":"engine-beta","status":"active","health":94,"effCap":2,"statCap":3,"merged":1,"total":1,"fp":92.0,"medS":845,"cache":94.6,"netInput":1860},{"id":"engine-gamma","status":"cooldown","health":81,"effCap":0,"statCap":2,"merged":0,"total":0,"fp":null,"medS":null,"cache":92.1,"netInput":1940},{"id":"engine-delta","status":"active","health":92,"effCap":2,"statCap":2,"merged":1,"total":1,"fp":100.0,"medS":775,"cache":94.8,"netInput":1790}]},"acme-cli":{"dispatched":2,"merged":2,"mergedDelta":1,"fpPass":2,"fpTotal":2,"fpDelta":2.0,"reworkRounds":0,"p50S":695,"p50DeltaPct":-16,"handoffP50S":74,"handoffP80S":140,"qaRatio":0.29,"wastePct":1.6,"wasteDelta":-0.6,"wasteExtM":2,"wasteQualM":0,"bypasses":0,"cacheHit":95.2,"cacheMed":95.0,"cacheDelta":1.4,"ciSavedM":16,"ciIncr":2,"ciTotal":2,"netInput":1580,"topRework":{"branch":"ci-shard-map","rounds":1,"engine":"engine-delta"},"gateBlocks":0,"weedsOpen":0,"grades":{"spec":[2,2,"A+"],"eff":[2,2,"A+"],"rules":[2,2,"A+"]},"series":[{"m":0,"e":0,"q":0,"fp":null},{"m":0,"e":0,"q":0,"fp":null},{"m":1,"e":0,"q":0,"fp":100.0},{"m":0,"e":0,"q":0,"fp":null},{"m":1,"e":0,"q":0,"fp":100.0},{"m":0,"e":0,"q":0,"fp":null}],"failBuckets":{"quota":[0,0],"fault":[0,0],"timeout":[0,0],"stopped":[0,0],"env":[1,2],"worker":[0,0]},"workers":[{"id":"engine-alpha","status":"active","health":97,"effCap":3,"statCap":4,"merged":1,"total":1,"fp":100.0,"medS":710,"cache":95.6,"netInput":1540},{"id":"engine-beta","status":"active","health":94,"effCap":2,"statCap":3,"merged":0,"total":0,"fp":null,"medS":null,"cache":94.5,"netInput":1610},{"id":"engine-gamma","status":"cooldown","health":82,"effCap":0,"statCap":2,"merged":0,"total":0,"fp":null,"medS":null,"cache":92.4,"netInput":1690},{"id":"engine-delta","status":"active","health":94,"effCap":2,"statCap":2,"merged":1,"total":1,"fp":100.0,"medS":680,"cache":94.9,"netInput":1600}]}}},"7d":{"labels":["12-14","12-15","12-16","12-17","12-18","12-19","12-20"],"projects":{"acme-api":{"dispatched":21,"merged":20,"mergedDelta":7,"fpPass":11,"fpTotal":12,"fpDelta":5.1,"reworkRounds":2,"p50S":830,"p50DeltaPct":-20,"handoffP50S":96,"handoffP80S":188,"qaRatio":0.33,"wastePct":2.6,"wasteDelta":-2.1,"wasteExtM":11,"wasteQualM":4,"bypasses":0,"cacheHit":95.1,"cacheMed":94.9,"cacheDelta":2.8,"ciSavedM":158,"ciIncr":19,"ciTotal":20,"netInput":1710,"topRework":{"branch":"auth-jwt-refresh","rounds":2,"engine":"engine-alpha"},"gateBlocks":1,"weedsOpen":0,"grades":{"spec":[11,11,"A+"],"eff":[11,12,"A"],"rules":[12,12,"A+"]},"series":[{"m":2,"e":0,"q":0,"fp":90.0},{"m":3,"e":1,"q":0,"fp":92.0},{"m":3,"e":0,"q":0,"fp":94.0},{"m":2,"e":0,"q":1,"fp":88.0},{"m":4,"e":0,"q":0,"fp":96.0},{"m":4,"e":1,"q":0,"fp":95.0},{"m":2,"e":0,"q":0,"fp":100.0}],"failBuckets":{"quota":[2,7],"fault":[1,2],"timeout":[0,0],"stopped":[0,0],"env":[1,2],"worker":[1,4]},"workers":[{"id":"engine-alpha","status":"active","health":98,"effCap":3,"statCap":4,"merged":9,"total":9,"fp":95.5,"medS":800,"cache":96.0,"netInput":1640},{"id":"engine-beta","status":"active","health":95,"effCap":2,"statCap":3,"merged":5,"total":5,"fp":96.0,"medS":885,"cache":94.8,"netInput":1750},{"id":"engine-gamma","status":"cooldown","health":83,"effCap":0,"statCap":2,"merged":3,"total":4,"fp":88.0,"medS":945,"cache":92.6,"netInput":1910},{"id":"engine-delta","status":"active","health":92,"effCap":2,"statCap":2,"merged":3,"total":3,"fp":93.3,"medS":740,"cache":94.5,"netInput":1690}]},"acme-web":{"dispatched":17,"merged":16,"mergedDelta":5,"fpPass":9,"fpTotal":10,"fpDelta":4.4,"reworkRounds":1,"p50S":920,"p50DeltaPct":-15,"handoffP50S":112,"handoffP80S":212,"qaRatio":0.37,"wastePct":3.8,"wasteDelta":-1.6,"wasteExtM":10,"wasteQualM":6,"bypasses":0,"cacheHit":93.4,"cacheMed":93.2,"cacheDelta":2.1,"ciSavedM":114,"ciIncr":15,"ciTotal":16,"netInput":1920,"topRework":{"branch":"ui-token-audit","rounds":2,"engine":"engine-beta"},"gateBlocks":2,"weedsOpen":0,"grades":{"spec":[8,9,"A"],"eff":[9,9,"A"],"rules":[9,9,"A+"]},"series":[{"m":2,"e":0,"q":0,"fp":86.0},{"m":2,"e":0,"q":1,"fp":84.0},{"m":2,"e":1,"q":0,"fp":90.0},{"m":3,"e":0,"q":0,"fp":92.0},{"m":3,"e":0,"q":0,"fp":93.0},{"m":3,"e":0,"q":0,"fp":94.0},{"m":1,"e":0,"q":0,"fp":95.0}],"failBuckets":{"quota":[2,6],"fault":[0,0],"timeout":[1,3],"stopped":[0,0],"env":[1,4],"worker":[1,3]},"workers":[{"id":"engine-alpha","status":"active","health":96,"effCap":3,"statCap":4,"merged":6,"total":6,"fp":93.3,"medS":860,"cache":94.6,"netInput":1850},{"id":"engine-beta","status":"active","health":94,"effCap":2,"statCap":3,"merged":5,"total":6,"fp":94.4,"medS":935,"cache":93.4,"netInput":1960},{"id":"engine-gamma","status":"cooldown","health":80,"effCap":0,"statCap":2,"merged":2,"total":2,"fp":82.5,"medS":1010,"cache":90.8,"netInput":2080},{"id":"engine-delta","status":"active","health":90,"effCap":2,"statCap":2,"merged":3,"total":3,"fp":90.0,"medS":790,"cache":92.9,"netInput":1870}]},"acme-cli":{"dispatched":11,"merged":10,"mergedDelta":3,"fpPass":5,"fpTotal":5,"fpDelta":4.9,"reworkRounds":1,"p50S":765,"p50DeltaPct":-19,"handoffP50S":88,"handoffP80S":168,"qaRatio":0.3,"wastePct":2.9,"wasteDelta":-1.8,"wasteExtM":5,"wasteQualM":2,"bypasses":0,"cacheHit":93.8,"cacheMed":93.6,"cacheDelta":2.2,"ciSavedM":70,"ciIncr":10,"ciTotal":10,"netInput":1690,"topRework":{"branch":"ci-shard-map","rounds":1,"engine":"engine-delta"},"gateBlocks":0,"weedsOpen":0,"grades":{"spec":[5,5,"A+"],"eff":[6,6,"A+"],"rules":[6,6,"A+"]},"series":[{"m":1,"e":0,"q":0,"fp":92.0},{"m":1,"e":0,"q":0,"fp":94.0},{"m":2,"e":0,"q":0,"fp":96.0},{"m":1,"e":1,"q":0,"fp":90.0},{"m":2,"e":0,"q":0,"fp":96.0},{"m":2,"e":0,"q":0,"fp":98.0},{"m":1,"e":0,"q":0,"fp":100.0}],"failBuckets":{"quota":[1,3],"fault":[0,0],"timeout":[0,0],"stopped":[1,2],"env":[1,2],"worker":[0,0]},"workers":[{"id":"engine-alpha","status":"active","health":97,"effCap":3,"statCap":4,"merged":3,"total":4,"fp":93.8,"medS":760,"cache":94.9,"netInput":1630},{"id":"engine-beta","status":"active","health":93,"effCap":2,"statCap":3,"merged":3,"total":3,"fp":95.0,"medS":845,"cache":93.6,"netInput":1730},{"id":"engine-gamma","status":"cooldown","health":82,"effCap":0,"statCap":2,"merged":1,"total":1,"fp":86.0,"medS":920,"cache":91.5,"netInput":1840},{"id":"engine-delta","status":"active","health":91,"effCap":2,"statCap":2,"merged":3,"total":3,"fp":91.7,"medS":690,"cache":93.2,"netInput":1660}]}}},"30d":{"labels":["11-23","11-26","11-29","12-02","12-05","12-08","12-11","12-14","12-17","12-20"],"projects":{"acme-api":{"dispatched":78,"merged":74,"mergedDelta":22,"fpPass":43,"fpTotal":47,"fpDelta":6.4,"reworkRounds":8,"p50S":910,"p50DeltaPct":-24,"handoffP50S":108,"handoffP80S":215,"qaRatio":0.35,"wastePct":3.4,"wasteDelta":-2.7,"wasteExtM":46,"wasteQualM":21,"bypasses":0,"cacheHit":93.8,"cacheMed":93.5,"cacheDelta":4.1,"ciSavedM":592,"ciIncr":70,"ciTotal":74,"netInput":1820,"topRework":{"branch":"auth-jwt-refresh","rounds":3,"engine":"engine-alpha"},"gateBlocks":4,"weedsOpen":0,"grades":{"spec":[42,44,"A"],"eff":[43,46,"A"],"rules":[47,47,"A+"]},"series":[{"m":6,"e":1,"q":1,"fp":84.0},{"m":7,"e":1,"q":0,"fp":86.0},{"m":6,"e":0,"q":1,"fp":88.0},{"m":8,"e":1,"q":0,"fp":90.0},{"m":7,"e":0,"q":0,"fp":91.0},{"m":8,"e":0,"q":1,"fp":90.0},{"m":8,"e":1,"q":0,"fp":92.0},{"m":8,"e":0,"q":0,"fp":94.0},{"m":8,"e":1,"q":0,"fp":95.0},{"m":8,"e":0,"q":0,"fp":96.0}],"failBuckets":{"quota":[7,28],"fault":[2,8],"timeout":[2,9],"stopped":[1,4],"env":[3,10],"worker":[2,8]},"workers":[{"id":"engine-alpha","status":"active","health":96,"effCap":3,"statCap":4,"merged":31,"total":32,"fp":93.4,"medS":865,"cache":94.8,"netInput":1740},{"id":"engine-beta","status":"active","health":94,"effCap":2,"statCap":3,"merged":19,"total":20,"fp":94.0,"medS":945,"cache":93.5,"netInput":1860},{"id":"engine-gamma","status":"cooldown","health":81,"effCap":0,"statCap":2,"merged":11,"total":13,"fp":84.6,"medS":1030,"cache":91.0,"netInput":2010},{"id":"engine-delta","status":"active","health":91,"effCap":2,"statCap":2,"merged":13,"total":13,"fp":91.2,"medS":810,"cache":93.2,"netInput":1790}]},"acme-web":{"dispatched":64,"merged":59,"mergedDelta":17,"fpPass":34,"fpTotal":39,"fpDelta":5.8,"reworkRounds":7,"p50S":995,"p50DeltaPct":-19,"handoffP50S":124,"handoffP80S":240,"qaRatio":0.39,"wastePct":4.6,"wasteDelta":-2.2,"wasteExtM":42,"wasteQualM":26,"bypasses":0,"cacheHit":91.9,"cacheMed":91.6,"cacheDelta":3.5,"ciSavedM":426,"ciIncr":55,"ciTotal":59,"netInput":2010,"topRework":{"branch":"ui-token-audit","rounds":3,"engine":"engine-beta"},"gateBlocks":5,"weedsOpen":1,"grades":{"spec":[34,37,"A"],"eff":[34,38,"A-"],"rules":[38,39,"A"]},"series":[{"m":5,"e":1,"q":1,"fp":80.0},{"m":5,"e":0,"q":1,"fp":82.0},{"m":6,"e":1,"q":0,"fp":85.0},{"m":6,"e":0,"q":1,"fp":86.0},{"m":6,"e":1,"q":0,"fp":88.0},{"m":6,"e":0,"q":0,"fp":89.0},{"m":6,"e":1,"q":0,"fp":90.0},{"m":7,"e":0,"q":0,"fp":91.0},{"m":6,"e":0,"q":0,"fp":92.0},{"m":6,"e":0,"q":0,"fp":93.0}],"failBuckets":{"quota":[6,24],"fault":[2,7],"timeout":[3,12],"stopped":[1,4],"env":[3,11],"worker":[3,10]},"workers":[{"id":"engine-alpha","status":"active","health":95,"effCap":3,"statCap":4,"merged":24,"total":25,"fp":91.2,"medS":930,"cache":93.1,"netInput":1930},{"id":"engine-beta","status":"active","health":92,"effCap":2,"statCap":3,"merged":17,"total":19,"fp":92.0,"medS":1015,"cache":91.8,"netInput":2050},{"id":"engine-gamma","status":"cooldown","health":79,"effCap":0,"statCap":2,"merged":8,"total":10,"fp":80.0,"medS":1105,"cache":89.4,"netInput":2180},{"id":"engine-delta","status":"active","health":89,"effCap":2,"statCap":2,"merged":10,"total":10,"fp":88.5,"medS":875,"cache":91.5,"netInput":1960}]},"acme-cli":{"dispatched":42,"merged":40,"mergedDelta":12,"fpPass":25,"fpTotal":27,"fpDelta":5.5,"reworkRounds":3,"p50S":840,"p50DeltaPct":-22,"handoffP50S":95,"handoffP80S":182,"qaRatio":0.31,"wastePct":3.5,"wasteDelta":-2.4,"wasteExtM":24,"wasteQualM":11,"bypasses":0,"cacheHit":92.6,"cacheMed":92.3,"cacheDelta":3.8,"ciSavedM":258,"ciIncr":39,"ciTotal":40,"netInput":1770,"topRework":{"branch":"ci-shard-map","rounds":2,"engine":"engine-delta"},"gateBlocks":2,"weedsOpen":0,"grades":{"spec":[26,27,"A+"],"eff":[25,27,"A"],"rules":[27,27,"A+"]},"series":[{"m":3,"e":0,"q":1,"fp":86.0},{"m":4,"e":1,"q":0,"fp":88.0},{"m":4,"e":0,"q":0,"fp":90.0},{"m":4,"e":0,"q":0,"fp":91.0},{"m":4,"e":1,"q":0,"fp":92.0},{"m":4,"e":0,"q":0,"fp":94.0},{"m":4,"e":0,"q":0,"fp":94.0},{"m":5,"e":0,"q":0,"fp":95.0},{"m":4,"e":0,"q":0,"fp":96.0},{"m":4,"e":0,"q":0,"fp":96.0}],"failBuckets":{"quota":[4,15],"fault":[1,4],"timeout":[1,4],"stopped":[1,3],"env":[2,5],"worker":[1,4]},"workers":[{"id":"engine-alpha","status":"active","health":96,"effCap":3,"statCap":4,"merged":15,"total":16,"fp":93.0,"medS":830,"cache":93.7,"netInput":1710},{"id":"engine-beta","status":"active","health":93,"effCap":2,"statCap":3,"merged":11,"total":11,"fp":94.2,"medS":895,"cache":92.4,"netInput":1810},{"id":"engine-gamma","status":"cooldown","health":81,"effCap":0,"statCap":2,"merged":4,"total":5,"fp":84.0,"medS":970,"cache":90.2,"netInput":1920},{"id":"engine-delta","status":"active","health":91,"effCap":2,"statCap":2,"merged":10,"total":10,"fp":91.5,"medS":755,"cache":92.1,"netInput":1740}]}}}}};
+  var T = {"htmlLang":"en","docTitle":"Agent Factory · 5-Tier Telemetry Board","brandTitle":"5-Tier Telemetry Board","dispOnline":"Dispatcher Online","winGroupAria":"Time window","winLabels":{"24h":"24h","7d":"7d","30d":"30d"},"priorLabel":{"24h":"prior 24h","7d":"prior 7d","30d":"prior 30d"},"projectAria":"Project filter","allProjects":"All Projects","compareToggle":"Compare Versions","compareShort":"v0.11.0 → v0.12.1","themeToDark":"Dark","themeToLight":"Light","themeAria":"Toggle light or dark theme","exportMd":"Export .md","copyJson":"Copy JSON","alertTpl":"{blockers} blockers · {running} worktrees running · {cooldown} engine auto-resuming at {resumeUtc}","filterActive":"Filtered: {project}","clearFilter":"Reset","compareTitle":"Version Comparison","compareVerdict":"Net Speedup","compareRange":"Baseline v0.11.0 → Target v0.12.1","compareCols":["Metric","Baseline v0.11.0","Target v0.12.1","Delta"],"compareMetricNames":{"merged":"Merged Throughput","firstPass":"First-Pass Rate","p50":"Delivery P50","waste":"Failure Waste","cacheHit":"Prefix Cache Hit","ciSaved":"Incremental CI Saved","escaped":"Full-CI Escaped Defects"},"compareFoot":"Sufficient sample (n={n} merged slices) · {bypasses} true bypasses · incremental CI circuit breaker closed.","layers":{"l1":{"code":"L01","title":"North-Star KPI Cards","hint":"Conclusions before logs"},"l2":{"code":"L02","title":"Live Factory Floor","hint":"Machine headroom & active worktrees"},"l3":{"code":"L03","title":"Trends & Root-Cause Diagnostics","hint":"Pure SVG telemetry · hover or focus points"},"l4":{"code":"L04","title":"Worker Efficiency & Dynamic Routing Matrix","hint":"Click column headers to sort"},"l5":{"code":"L05","title":"Per-Project Health Summary","hint":"Click a project row to filter dashboard"}},"kpi":{"mergedLabel":"Merged Throughput","mergedUnit":"slices","mergedDelta":"+{n} vs {prior}","mergedSub":"{dispatched} dispatched · {merged} merged · {rate}% completion","fpLabel":"First-Pass Acceptance","fpDelta":"+{n} pp vs {prior}","fpSub":"{pass} / {total} first-round pass · {rework} rework rounds","p50Label":"Delivery Cadence P50","p50Delta":"{n}% faster","p50Sub":"Handoff P50 {hp50} / P80 {hp80} · QA ratio {qa}x","wasteLabel":"Failure Waste & Bypasses","wasteVal":"{pct}% · {byp} bypass","wasteDelta":"{n} pp vs {prior}","wasteSub":"Waste {tot} (ext {ext} / qual {qual}) · 0 true bypasses","cacheLabel":"Cache Hit & CI Saved","cacheDelta":"+{n} pp vs {prior}","cacheSub":"Incremental CI saved {saved} · {net} net tokens/slice"},"live":{"poolTitle":"Machine Resource Pool","poolHint":"Used / total cores · 75% reserve tick","coresUnit":"cores","reserveLbl":"Reserve {r}c (75%)","activeCount":"{n} active","poolFoot":"Backpressure guard active — reserves 25% host headroom for responsive interactive work.","wtTitle":"Active Worktrees & Queue","wtHint":"{run} running · {q} queued","cols":["Slice / Branch","Role","Engine","Node","Elapsed","Status"],"queuedGroup":"Queued ({n})","emptySlices":"No active or queued slices for {project}.","roles":{"author":"Author","review":"Review","accept":"Accept"},"statuses":{"running":"Running","reviewing":"Reviewing","verifying":"Verifying","queued":"Queued"},"queuedAgo":"Wait {t}","nodeAuto":"auto-route"},"trends":{"chartCardTitle":"Throughput & First-Pass Trend","chartCardHint":"Window: {win}","barTitle":{"24h":"4h Bucket Output","7d":"Daily Output","30d":"3-Day Output"},"legendMerged":"Merged","legendExt":"External Fail","legendQual":"Quality Fail","fpTitle":"First-Pass Acceptance Rate (%)","legendFp":"First-Pass %","legendTarget":"90% Target","tipBar":"{label} · Merged {m} · Ext fail {e} · Qual fail {q}","tipFp":"{label} · First-Pass {v}","tipNoData":"No sample","wasteTitle":"6-Bucket Failure Waste","wasteHint":"External vs Quality","buckets":[{"key":"quota","label":"Rate Limit","kind":"external"},{"key":"fault","label":"Engine Fault","kind":"external"},{"key":"timeout","label":"Timeout","kind":"quality"},{"key":"stopped","label":"Stopped","kind":"quality"},{"key":"env","label":"Environment","kind":"external"},{"key":"worker","label":"Worker","kind":"quality"}],"bucketVal":"{c}x · {m}m","wasteFoot":"Total waste {tot}m (external {ext}m / quality {qual}m) · 0 true bypasses.","reworkTitle":"Rework Hotspots & Quality Loop","reworkItem":"{project} / {branch} · {rounds} {unit} · {engine}","roundOne":"round","roundMany":"rounds","reworkNone":"No rework hotspots recorded in this window.","gateLine":"Gate interceptions: {blocks} (all auto-reworked) · Gardener debt: {weeds} open","grades":{"spec":"Spec","eff":"Efficiency","rules":"Rules"}},"workers":{"cols":[{"key":"id","label":"Engine","sort":true},{"key":"status","label":"Status","sort":false},{"key":"health","label":"Health Score","sort":true},{"key":"slots","label":"Slots","sort":false},{"key":"merged","label":"Merged","sort":true},{"key":"fp","label":"First-Pass %","sort":true},{"key":"medS","label":"Median Time","sort":true},{"key":"cache","label":"Cache Hit %","sort":true}],"statusActive":"Active","statusCooldown":"Auto-resume 00:01 UTC","tokensSub":"{n} net tok"},"projects":{"tableTitle":"Project Health Matrix","tableHint":"Click row to toggle filter","cols":["Project","Dispatched","Merged","First-Pass %","Median P50","Top Rework","Breaker"],"breakerClosed":"Closed","roundsFmt":"{branch} ({r}r)","effTitle":"Efficiency North-Star (E1–E3)","e1Head":"E1 · Prefix Cache","e1Body":"Weighted {w}% (median {m}%) · {net} net input tokens / slice","e2Head":"E2 · Incremental CI","e2Body":"{incr} / {tot} incremental runs ({pct}%) · saved {saved}","e3Head":"E3 · Full-Suite Safety Net","e3Body":"Full-CI escaped defects: 0 (0.0%) · Circuit breaker:"},"toast":{"mdExported":"Exported retrospective Markdown ({file})","jsonCopied":"Copied active telemetry snapshot JSON","copyFallback":"Clipboard unavailable; snapshot logged to console","filterSet":"Filtered dashboard to {project}","filterCleared":"Showing all projects"},"md":{"title":"# Agent Factory Retrospective ({win} · {scope})","generated":"Snapshot: {ts}","kpiHead":"## North-Star KPIs","workersHead":"## Worker Efficiency","projectsHead":"## Per-Project Summary","compareHead":"## Version Comparison (v0.11.0 -> v0.12.1)","filePrefix":"factory-retro"}};
+
+  var state = {
+    win: "7d",
+    project: "all",
+    compare: false,
+    theme: "light",
+    sortKey: "health",
+    sortDir: "desc"
+  };
+
+  function fmt(tpl, map) {
+    return String(tpl).replace(/\{(\w+)\}/g, function (_, k) {
+      return map[k] !== undefined ? String(map[k]) : "";
+    });
+  }
+
+  function esc(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtDurS(sec) {
+    if (sec === null || sec === undefined) return "\u2014";
+    var s = Math.round(sec);
+    var m = Math.floor(s / 60);
+    var r = s % 60;
+    if (m === 0) return r + "s";
+    return m + "m " + (r < 10 ? "0" : "") + r + "s";
+  }
+
+  function fmtDurM(mins) {
+    var m = Math.round(mins);
+    var h = Math.floor(m / 60);
+    var r = m % 60;
+    if (h === 0) return r + "m";
+    return h + "h " + (r < 10 ? "0" : "") + r + "m";
+  }
+
+  function fmtNum(n) {
+    return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  /* ---------- Theme Sync ---------- */
+  function detectInitialTheme() {
+    try {
+      var q = new URLSearchParams(window.location.search).get("theme");
+      if (q === "dark" || q === "light") return q;
+      var saved = window.localStorage.getItem("af-site-theme");
+      if (saved === "dark" || saved === "light") return saved;
+    } catch (_) {}
+    return "light";
+  }
+
+  function setTheme(theme, persist) {
+    state.theme = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    if (persist) {
+      try { window.localStorage.setItem("af-site-theme", state.theme); } catch (_) {}
+    }
+    var btn = document.getElementById("btn-theme");
+    if (btn) {
+      btn.textContent = state.theme === "dark"
+        ? ("\u2600 " + T.themeToLight)
+        : ("\u263E " + T.themeToDark);
+    }
+  }
+
+  window.addEventListener("message", function (e) {
+    if (e.data && e.data.type === "af-theme") {
+      setTheme(e.data.theme, false);
+    }
+  });
+
+  /* ---------- Aggregation Engine ---------- */
+  function getActiveSnapshot() {
+    var wObj = DATA.windows[state.win];
+    var pKeys = state.project === "all" ? ["acme-api", "acme-web", "acme-cli"] : [state.project];
+    var list = pKeys.map(function (k) { return wObj.projects[k]; });
+
+    var dispatched = 0, merged = 0, mergedDelta = 0;
+    var fpPass = 0, fpTotal = 0, reworkRounds = 0;
+    var p50Num = 0, p50DeltaNum = 0, hp50Num = 0, hp80Num = 0, qaNum = 0;
+    var wasteNum = 0, wasteDeltaNum = 0, wasteExtM = 0, wasteQualM = 0, bypasses = 0;
+    var cacheNum = 0, cacheMedNum = 0, cacheDeltaNum = 0, ciSavedM = 0, ciIncr = 0, ciTotal = 0, netNum = 0;
+    var fpDeltaNum = 0, gateBlocks = 0, weedsOpen = 0;
+
+    list.forEach(function (p) {
+      var wt = p.dispatched || 1;
+      dispatched += p.dispatched;
+      merged += p.merged;
+      mergedDelta += p.mergedDelta;
+      fpPass += p.fpPass;
+      fpTotal += p.fpTotal;
+      fpDeltaNum += p.fpDelta * wt;
+      reworkRounds += p.reworkRounds;
+      p50Num += p.p50S * wt;
+      p50DeltaNum += p.p50DeltaPct * wt;
+      hp50Num += p.handoffP50S * wt;
+      hp80Num += p.handoffP80S * wt;
+      qaNum += p.qaRatio * wt;
+      wasteNum += p.wastePct * wt;
+      wasteDeltaNum += p.wasteDelta * wt;
+      wasteExtM += p.wasteExtM;
+      wasteQualM += p.wasteQualM;
+      bypasses += p.bypasses;
+      cacheNum += p.cacheHit * wt;
+      cacheMedNum += p.cacheMed * wt;
+      cacheDeltaNum += p.cacheDelta * wt;
+      ciSavedM += p.ciSavedM;
+      ciIncr += p.ciIncr;
+      ciTotal += p.ciTotal;
+      netNum += p.netInput * wt;
+      gateBlocks += p.gateBlocks;
+      weedsOpen += p.weedsOpen;
+    });
+
+    var denom = dispatched || 1;
+    var fpPct = fpTotal ? +(fpPass * 100 / fpTotal).toFixed(1) : 100.0;
+    var completionPct = dispatched ? +(merged * 100 / dispatched).toFixed(1) : 100.0;
+
+    // Aggregate time series
+    var labels = wObj.labels;
+    var series = labels.map(function (lbl, idx) {
+      var m = 0, e = 0, q = 0, fpSum = 0, fpCnt = 0;
+      list.forEach(function (p) {
+        var pt = p.series[idx];
+        m += pt.m;
+        e += pt.e;
+        q += pt.q;
+        if (pt.fp !== null) { fpSum += pt.fp; fpCnt += 1; }
+      });
+      return {
+        label: lbl,
+        m: m,
+        e: e,
+        q: q,
+        fp: fpCnt ? +(fpSum / fpCnt).toFixed(1) : null
+      };
+    });
+
+    // Aggregate failure buckets
+    var bucketKeys = ["quota", "fault", "timeout", "stopped", "env", "worker"];
+    var failBuckets = {};
+    bucketKeys.forEach(function (bk) {
+      var c = 0, mins = 0;
+      list.forEach(function (p) { c += p.failBuckets[bk][0]; mins += p.failBuckets[bk][1]; });
+      failBuckets[bk] = [c, mins];
+    });
+
+    // Aggregate workers
+    var workerMap = {};
+    var workerOrder = ["engine-alpha", "engine-beta", "engine-gamma", "engine-delta"];
+    workerOrder.forEach(function (id) {
+      workerMap[id] = {
+        id: id, status: "active", healthSum: 0, cnt: 0, effCap: 0, statCap: 0,
+        merged: 0, total: 0, fpSum: 0, fpCnt: 0, medSum: 0, medCnt: 0,
+        cacheSum: 0, netSum: 0
+      };
+    });
+    list.forEach(function (p) {
+      p.workers.forEach(function (w) {
+        var acc = workerMap[w.id];
+        acc.status = w.status;
+        acc.effCap = w.effCap;
+        acc.statCap = w.statCap;
+        acc.healthSum += w.health;
+        acc.cnt += 1;
+        acc.merged += w.merged;
+        acc.total += w.total;
+        if (w.fp !== null) { acc.fpSum += w.fp; acc.fpCnt += 1; }
+        if (w.medS !== null) { acc.medSum += w.medS; acc.medCnt += 1; }
+        acc.cacheSum += w.cache;
+        acc.netSum += w.netInput;
+      });
+    });
+    var workers = workerOrder.map(function (id) {
+      var a = workerMap[id];
+      return {
+        id: a.id,
+        status: a.status,
+        health: Math.round(a.healthSum / (a.cnt || 1)),
+        effCap: a.effCap,
+        statCap: a.statCap,
+        merged: a.merged,
+        total: a.total,
+        fp: a.fpCnt ? +(a.fpSum / a.fpCnt).toFixed(1) : null,
+        medS: a.medCnt ? Math.round(a.medSum / a.medCnt) : null,
+        cache: +(a.cacheSum / (a.cnt || 1)).toFixed(1),
+        netInput: Math.round(a.netSum / (a.cnt || 1))
+      };
+    });
+
+    // Rework hotspots & grades
+    var reworks = pKeys.map(function (pk) {
+      var tr = wObj.projects[pk].topRework;
+      return { project: pk, branch: tr.branch, rounds: tr.rounds, engine: tr.engine };
+    }).filter(function (x) { return x.rounds > 0; });
+
+    var grades = { spec: [0, 0, "A"], eff: [0, 0, "A"], rules: [0, 0, "A+"] };
+    ["spec", "eff", "rules"].forEach(function (gk) {
+      var pass = 0, tot = 0;
+      list.forEach(function (p) { pass += p.grades[gk][0]; tot += p.grades[gk][1]; });
+      var ratio = tot ? pass / tot : 1;
+      var letter = ratio >= 0.98 ? "A+" : (ratio >= 0.92 ? "A" : "A-");
+      grades[gk] = [pass, tot, letter];
+    });
+
+    // Per-project rows for Layer 5 (always all 3 projects for the active window)
+    var projectRows = ["acme-api", "acme-web", "acme-cli"].map(function (pk) {
+      var p = wObj.projects[pk];
+      return {
+        project: pk,
+        dispatched: p.dispatched,
+        merged: p.merged,
+        fpPct: p.fpTotal ? +(p.fpPass * 100 / p.fpTotal).toFixed(1) : 100.0,
+        p50S: p.p50S,
+        topRework: p.topRework
+      };
+    });
+
+    return {
+      win: state.win,
+      project: state.project,
+      dispatched: dispatched,
+      merged: merged,
+      mergedDelta: mergedDelta,
+      completionPct: completionPct,
+      fpPass: fpPass,
+      fpTotal: fpTotal,
+      fpPct: fpPct,
+      fpDelta: +(fpDeltaNum / denom).toFixed(1),
+      reworkRounds: reworkRounds,
+      p50S: Math.round(p50Num / denom),
+      p50DeltaPct: Math.round(p50DeltaNum / denom),
+      handoffP50S: Math.round(hp50Num / denom),
+      handoffP80S: Math.round(hp80Num / denom),
+      qaRatio: (qaNum / denom).toFixed(2),
+      wastePct: +(wasteNum / denom).toFixed(1),
+      wasteDelta: +(wasteDeltaNum / denom).toFixed(1),
+      wasteExtM: wasteExtM,
+      wasteQualM: wasteQualM,
+      bypasses: bypasses,
+      cacheHit: +(cacheNum / denom).toFixed(1),
+      cacheMed: +(cacheMedNum / denom).toFixed(1),
+      cacheDelta: +(cacheDeltaNum / denom).toFixed(1),
+      ciSavedM: ciSavedM,
+      ciIncr: ciIncr,
+      ciTotal: ciTotal,
+      netInput: Math.round(netNum / denom),
+      series: series,
+      failBuckets: failBuckets,
+      reworks: reworks,
+      gateBlocks: gateBlocks,
+      weedsOpen: weedsOpen,
+      grades: grades,
+      workers: workers,
+      projectRows: projectRows
+    };
+  }
+
+  /* ---------- Renderers ---------- */
+  function renderAlert() {
+    var a = DATA.alert;
+    document.getElementById("alert-text").textContent = fmt(T.alertTpl, {
+      blockers: a.blockers,
+      running: a.running,
+      cooldown: a.cooldownEngines,
+      resumeUtc: a.resumeUtc
+    });
+    document.getElementById("snap-ts").textContent = DATA.snapshotUtc;
+
+    var chipSlot = document.getElementById("filter-chip-slot");
+    if (state.project !== "all") {
+      chipSlot.innerHTML =
+        '<span class="filter-chip">' +
+        esc(fmt(T.filterActive, { project: state.project })) +
+        ' <button type="button" id="btn-clear-filter">' + esc(T.clearFilter) + "</button></span>";
+      var btn = document.getElementById("btn-clear-filter");
+      if (btn) {
+        btn.addEventListener("click", function () {
+          setProject("all", true);
+        });
+      }
+    } else {
+      chipSlot.innerHTML = "";
+    }
+  }
+
+  function renderCompare() {
+    var panel = document.getElementById("compare-panel");
+    var lbl = document.getElementById("compare-wrap");
+    panel.hidden = !state.compare;
+    if (lbl) lbl.classList.toggle("is-on", state.compare);
+    if (!state.compare) return;
+
+    var c = DATA.compare;
+    var cardsHtml = c.cards.map(function (card) {
+      return (
+        '<div class="compare-card">' +
+          '<div class="cc-label">' + esc(T.compareMetricNames[card.key]) + "</div>" +
+          '<div class="cc-delta">' + esc(card.delta) + "</div>" +
+          '<div class="cc-range">' + esc(card.from + " \u2192 " + card.to) + "</div>" +
+        "</div>"
+      );
+    }).join("");
+
+    var rowsHtml = c.rows.map(function (r) {
+      return (
+        "<tr>" +
+          "<td>" + esc(T.compareMetricNames[r.key]) + "</td>" +
+          '<td class="num mono muted">' + esc(r.from) + "</td>" +
+          '<td class="num mono">' + esc(r.to) + "</td>" +
+          '<td class="num"><span class="badge ok">' + esc(r.delta) + "</span></td>" +
+        "</tr>"
+      );
+    }).join("");
+
+    panel.innerHTML =
+      '<div class="compare-head">' +
+        '<div class="compare-head-left">' +
+          '<span class="layer-code">CMP</span>' +
+          '<strong>' + esc(T.compareTitle) + "</strong>" +
+          '<span class="badge ok">' + esc(T.compareVerdict) + "</span>" +
+        "</div>" +
+        '<span class="card-sub">' + esc(T.compareRange) + "</span>" +
+      "</div>" +
+      '<div class="compare-cards">' + cardsHtml + "</div>" +
+      '<div class="table-wrap"><table><thead><tr>' +
+        "<th>" + esc(T.compareCols[0]) + "</th>" +
+        '<th class="num">' + esc(T.compareCols[1]) + "</th>" +
+        '<th class="num">' + esc(T.compareCols[2]) + "</th>" +
+        '<th class="num">' + esc(T.compareCols[3]) + "</th>" +
+      "</tr></thead><tbody>" + rowsHtml + "</tbody></table></div>" +
+      '<p class="compare-foot">' + esc(fmt(T.compareFoot, { n: c.sampleN, bypasses: c.bypasses })) + "</p>";
+  }
+
+  function renderKpis(snap) {
+    var prior = T.priorLabel[snap.win];
+    var wasteTotM = snap.wasteExtM + snap.wasteQualM;
+    var cards = [
+      {
+        id: "kpi-merged",
+        idx: "01",
+        label: T.kpi.mergedLabel,
+        value: esc(snap.merged) + '<span class="unit">' + esc(T.kpi.mergedUnit) + "</span>",
+        delta: fmt(T.kpi.mergedDelta, { n: snap.mergedDelta, prior: prior }),
+        sub: fmt(T.kpi.mergedSub, { dispatched: snap.dispatched, merged: snap.merged, rate: snap.completionPct.toFixed(1) })
+      },
+      {
+        id: "kpi-fp",
+        idx: "02",
+        label: T.kpi.fpLabel,
+        value: esc(snap.fpPct.toFixed(1) + "%"),
+        delta: fmt(T.kpi.fpDelta, { n: snap.fpDelta.toFixed(1), prior: prior }),
+        sub: fmt(T.kpi.fpSub, { pass: snap.fpPass, total: snap.fpTotal, rework: snap.reworkRounds })
+      },
+      {
+        id: "kpi-p50",
+        idx: "03",
+        label: T.kpi.p50Label,
+        value: esc(fmtDurS(snap.p50S)),
+        delta: fmt(T.kpi.p50Delta, { n: Math.abs(snap.p50DeltaPct) }),
+        sub: fmt(T.kpi.p50Sub, { hp50: fmtDurS(snap.handoffP50S), hp80: fmtDurS(snap.handoffP80S), qa: snap.qaRatio })
+      },
+      {
+        id: "kpi-waste",
+        idx: "04",
+        label: T.kpi.wasteLabel,
+        value: esc(fmt(T.kpi.wasteVal, { pct: snap.wastePct.toFixed(1), byp: snap.bypasses })),
+        delta: fmt(T.kpi.wasteDelta, { n: snap.wasteDelta.toFixed(1), prior: prior }),
+        sub: fmt(T.kpi.wasteSub, { tot: fmtDurM(wasteTotM), ext: fmtDurM(snap.wasteExtM), qual: fmtDurM(snap.wasteQualM) })
+      },
+      {
+        id: "kpi-cache",
+        idx: "05",
+        label: T.kpi.cacheLabel,
+        value: esc(snap.cacheHit.toFixed(1) + "%"),
+        delta: fmt(T.kpi.cacheDelta, { n: snap.cacheDelta.toFixed(1), prior: prior }),
+        sub: fmt(T.kpi.cacheSub, { saved: fmtDurM(snap.ciSavedM), net: fmtNum(snap.netInput) })
+      }
+    ];
+
+    document.getElementById("kpis-slot").innerHTML = cards.map(function (c) {
+      return (
+        '<article class="kpi" id="' + c.id + '">' +
+          '<div class="kpi-top"><span class="kpi-label">' + esc(c.label) + '</span><span class="kpi-num">' + c.idx + "</span></div>" +
+          '<div class="kpi-value">' + c.value + "</div>" +
+          '<span class="delta-pill pos">' + esc(c.delta) + "</span>" +
+          '<div class="kpi-sub">' + esc(c.sub) + "</div>" +
+        "</article>"
+      );
+    }).join("");
+  }
+
+  function renderLive() {
+    var nodesHtml = DATA.nodes.map(function (nd) {
+      var usedPct = +(nd.usedCores * 100 / nd.totalCores).toFixed(1);
+      var resPct = +(nd.reserveCores * 100 / nd.totalCores).toFixed(1);
+      var fillCls = nd.usedCores >= nd.reserveCores ? "gauge-fill is-accent" : "gauge-fill";
+      return (
+        '<div class="node-item">' +
+          '<div class="node-top">' +
+            '<div><span class="node-id">' + esc(nd.id) + '</span><span class="node-spec">' + esc(nd.spec) + "</span></div>" +
+            '<span class="node-cores">' + nd.usedCores.toFixed(1) + " / " + nd.totalCores.toFixed(1) + " " + esc(T.live.coresUnit) + "</span>" +
+          "</div>" +
+          '<div class="gauge-track">' +
+            '<span class="gauge-quarter" style="left:25%"></span>' +
+            '<span class="gauge-quarter" style="left:50%"></span>' +
+            '<span class="' + fillCls + '" style="width:' + usedPct + '%"></span>' +
+            '<span class="gauge-tick" style="left:' + resPct + '%" title="' + esc(fmt(T.live.reserveLbl, { r: nd.reserveCores.toFixed(1) })) + '"></span>' +
+          "</div>" +
+          '<div class="node-meta">' +
+            "<span>" + usedPct + "% \u00b7 " + esc(fmt(T.live.activeCount, { n: nd.activeSlices })) + "</span>" +
+            "<span>" + esc(fmt(T.live.reserveLbl, { r: nd.reserveCores.toFixed(1) })) + "</span>" +
+          "</div>" +
+        "</div>"
+      );
+    }).join("");
+
+    var slices = DATA.liveSlices.filter(function (s) {
+      return state.project === "all" || s.project === state.project;
+    });
+    var active = slices.filter(function (s) { return s.status !== "queued"; });
+    var queued = slices.filter(function (s) { return s.status === "queued"; });
+
+    function roleCls(r) {
+      if (r === "author") return "info";
+      if (r === "review") return "accent";
+      return "ok";
+    }
+    function statusCls(st) {
+      if (st === "running") return "ok";
+      if (st === "reviewing") return "accent";
+      if (st === "verifying") return "info";
+      return "";
+    }
+    function rowHtml(s) {
+      var isQ = s.status === "queued";
+      var qMin = Math.max(1, Math.round(s.elapsedS / 60)) + "m";
+      var timeStr = isQ ? fmt(T.live.queuedAgo, { t: qMin }) : fmtDurS(s.elapsedS);
+      var nodeStr = s.node === "auto" ? T.live.nodeAuto : s.node;
+      return (
+        "<tr>" +
+          "<td>" +
+            '<div class="slice-name nowrap">' + esc(s.slice) + "</div>" +
+            '<div class="slice-sub nowrap">' + esc(s.project + " \u00b7 " + s.branch) + "</div>" +
+          "</td>" +
+          '<td class="nowrap"><span class="badge ' + roleCls(s.role) + '">' + esc(T.live.roles[s.role]) + "</span></td>" +
+          '<td class="mono nowrap">' + esc(s.engine) + "</td>" +
+          '<td class="mono muted nowrap">' + esc(nodeStr) + "</td>" +
+          '<td class="num mono muted nowrap">' + esc(timeStr) + "</td>" +
+          '<td class="nowrap"><span class="badge ' + statusCls(s.status) + '"><span class="badge-dot"></span>' + esc(T.live.statuses[s.status]) + "</span></td>" +
+        "</tr>"
+      );
+    }
+
+    var tbody = "";
+    if (!slices.length) {
+      tbody = '<tr><td colspan="6" class="muted">' + esc(fmt(T.live.emptySlices, { project: state.project })) + "</td></tr>";
+    } else {
+      tbody = active.map(rowHtml).join("");
+      if (queued.length) {
+        tbody += '<tr class="group-row"><td colspan="6">' + esc(fmt(T.live.queuedGroup, { n: queued.length })) + "</td></tr>";
+        tbody += queued.map(rowHtml).join("");
+      }
+    }
+
+    document.getElementById("live-slot").innerHTML =
+      '<div class="live-grid">' +
+        '<div class="card">' +
+          '<div class="card-head"><h3 class="card-title">' + esc(T.live.poolTitle) + '</h3><span class="card-sub">' + esc(T.live.poolHint) + "</span></div>" +
+          nodesHtml +
+          '<p class="pool-foot">' + esc(T.live.poolFoot) + "</p>" +
+        "</div>" +
+        '<div class="card">' +
+          '<div class="card-head"><h3 class="card-title">' + esc(T.live.wtTitle) + '</h3><span class="card-sub">' + esc(fmt(T.live.wtHint, { run: active.length, q: queued.length })) + "</span></div>" +
+          '<div class="table-wrap"><table id="live-table"><thead><tr>' +
+            "<th>" + esc(T.live.cols[0]) + "</th>" +
+            "<th>" + esc(T.live.cols[1]) + "</th>" +
+            "<th>" + esc(T.live.cols[2]) + "</th>" +
+            "<th>" + esc(T.live.cols[3]) + "</th>" +
+            '<th class="num">' + esc(T.live.cols[4]) + "</th>" +
+            "<th>" + esc(T.live.cols[5]) + "</th>" +
+          "</tr></thead><tbody>" + tbody + "</tbody></table></div>" +
+        "</div>" +
+      "</div>";
+  }
+
+  function renderTrends(snap) {
+    var ser = snap.series;
+    var n = ser.length;
+    var W = 420, H = 100;
+    var step = W / n;
+    var maxBar = 1;
+    ser.forEach(function (pt) {
+      var tot = pt.m + pt.e + pt.q;
+      if (tot > maxBar) maxBar = tot;
+    });
+    // Round up maxBar cleanly
+    var yMax = maxBar <= 4 ? 4 : (maxBar <= 8 ? 8 : Math.ceil(maxBar / 4) * 4);
+    var barW = Math.min(28, step * 0.54);
+
+    var barElems = "";
+    for (var i = 0; i < n; i++) {
+      var pt = ser[i];
+      var cx = i * step + (step - barW) / 2;
+      var yCur = H;
+      if (pt.m > 0) {
+        var hm = (pt.m / yMax) * H;
+        yCur -= hm;
+        barElems += '<rect class="svg-bar-done" x="' + cx.toFixed(1) + '" y="' + yCur.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + hm.toFixed(1) + '" rx="1.5"/>';
+      }
+      if (pt.e > 0) {
+        var he = (pt.e / yMax) * H;
+        yCur -= he;
+        barElems += '<rect class="svg-bar-ext" x="' + cx.toFixed(1) + '" y="' + yCur.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + he.toFixed(1) + '" rx="1"/>';
+      }
+      if (pt.q > 0) {
+        var hq = (pt.q / yMax) * H;
+        yCur -= hq;
+        barElems += '<rect class="svg-bar-qual" x="' + cx.toFixed(1) + '" y="' + yCur.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + hq.toFixed(1) + '" rx="1"/>';
+      }
+      var tipTxt = fmt(T.trends.tipBar, { label: pt.label, m: pt.m, e: pt.e, q: pt.q });
+      barElems += '<rect class="svg-hit" tabindex="0" x="' + (i * step).toFixed(1) + '" y="0" width="' + step.toFixed(1) + '" height="' + H + '" data-tip="' + esc(tipTxt) + '"/>';
+    }
+
+    var barSvg =
+      '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" role="img" aria-label="' + esc(T.trends.barTitle[snap.win]) + '">' +
+        '<line class="svg-grid" x1="0" y1="0" x2="' + W + '" y2="0"/>' +
+        '<line class="svg-grid" x1="0" y1="50" x2="' + W + '" y2="50"/>' +
+        '<line class="svg-grid" x1="0" y1="100" x2="' + W + '" y2="100"/>' +
+        barElems +
+      "</svg>";
+
+    // First-Pass Line Chart (60% to 100% scale; CSS dots stay perfectly circular at any aspect ratio)
+    var fpPts = [];
+    var fpDotEls = "";
+    var fpHits = "";
+    for (var j = 0; j < n; j++) {
+      var p2 = ser[j];
+      var xMid = j * step + step / 2;
+      if (p2.fp !== null) {
+        var clamped = Math.max(60, Math.min(100, p2.fp));
+        var yPos = H - ((clamped - 60) / 40) * H;
+        fpPts.push([xMid, yPos]);
+        var xPct = (xMid * 100 / W).toFixed(3);
+        var yPct = (yPos * 100 / H).toFixed(3);
+        fpDotEls += '<span class="fp-dot" style="left:' + xPct + "%;top:" + yPct + '%"></span>';
+      }
+      var fpTip = fmt(T.trends.tipFp, { label: p2.label, v: p2.fp !== null ? (p2.fp.toFixed(1) + "%") : T.trends.tipNoData });
+      fpHits += '<rect class="svg-hit" tabindex="0" x="' + (j * step).toFixed(1) + '" y="0" width="' + step.toFixed(1) + '" height="' + H + '" data-tip="' + esc(fpTip) + '"/>';
+    }
+    var polyPoints = fpPts.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ");
+    var areaPoints = fpPts.length >= 2
+      ? (fpPts[0][0].toFixed(1) + "," + H + " " + polyPoints + " " + fpPts[fpPts.length - 1][0].toFixed(1) + "," + H)
+      : "";
+    var yTarget = H - ((90 - 60) / 40) * H; // 90% reference line = y 25
+
+    var fpSvg =
+      '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none" role="img" aria-label="' + esc(T.trends.fpTitle) + '">' +
+        '<line class="svg-grid" x1="0" y1="0" x2="' + W + '" y2="0"/>' +
+        '<line class="svg-grid" x1="0" y1="50" x2="' + W + '" y2="50"/>' +
+        '<line class="svg-grid" x1="0" y1="100" x2="' + W + '" y2="100"/>' +
+        '<line class="svg-target" x1="0" y1="' + yTarget.toFixed(1) + '" x2="' + W + '" y2="' + yTarget.toFixed(1) + '"/>' +
+        (areaPoints ? '<polygon class="svg-fp-area" points="' + areaPoints + '"/>' : "") +
+        (polyPoints ? '<polyline class="svg-fp-line" points="' + polyPoints + '"/>' : "") +
+        fpHits +
+      "</svg>" + fpDotEls;
+
+    var xCentered = n <= 7;
+    var xIndices = xCentered ? ser.map(function (_, idx) { return idx; }) : [0, 3, 6, n - 1];
+    var xAxisCls = xCentered ? "x-axis centered" : "x-axis spread";
+    var xAxisHtml = xIndices.map(function (idx) { return "<span>" + esc(ser[idx].label) + "</span>"; }).join("");
+
+    // 6-Bucket Failure Waste
+    var maxMins = 1;
+    T.trends.buckets.forEach(function (b) {
+      var m = snap.failBuckets[b.key][1];
+      if (m > maxMins) maxMins = m;
+    });
+    var bucketsHtml = T.trends.buckets.map(function (b) {
+      var pair = snap.failBuckets[b.key];
+      var pct = pair[1] > 0 ? Math.max(6, +(pair[1] * 100 / maxMins).toFixed(1)) : 0;
+      return (
+        '<div class="fail-row">' +
+          '<span class="fail-lbl">' + esc(b.label) + "</span>" +
+          '<span class="fail-track"><span class="fail-fill ' + b.kind + '" style="width:' + pct + '%"></span></span>' +
+          '<span class="fail-val">' + esc(fmt(T.trends.bucketVal, { c: pair[0], m: pair[1] })) + "</span>" +
+        "</div>"
+      );
+    }).join("");
+
+    // Rework & Quality Loop
+    var reworkHtml = snap.reworks.length
+      ? '<ul class="rework-list">' + snap.reworks.map(function (rw) {
+          var unit = rw.rounds === 1 ? T.trends.roundOne : T.trends.roundMany;
+          return "<li>" + esc(fmt(T.trends.reworkItem, { project: rw.project, branch: rw.branch, rounds: rw.rounds, unit: unit, engine: rw.engine })) + "</li>";
+        }).join("") + "</ul>"
+      : '<p class="muted" style="margin:0 0 8px;font-size:12px">' + esc(T.trends.reworkNone) + "</p>";
+
+    var gradesHtml = ["spec", "eff", "rules"].map(function (gk) {
+      var g = snap.grades[gk];
+      return '<span class="badge ok">' + esc(T.trends.grades[gk] + " " + g[2] + " (" + g[0] + "/" + g[1] + ")") + "</span>";
+    }).join("");
+
+    document.getElementById("trends-slot").innerHTML =
+      '<div class="trend-grid">' +
+        '<div class="card">' +
+          '<div class="card-head"><h3 class="card-title">' + esc(T.trends.chartCardTitle) + '</h3><span class="card-sub">' + esc(fmt(T.trends.chartCardHint, { win: T.winLabels[snap.win] })) + "</span></div>" +
+          '<div class="chart-block">' +
+            '<div class="chart-top"><span class="chart-name">' + esc(T.trends.barTitle[snap.win]) + '</span><div class="legend"><span><i class="sw done"></i>' + esc(T.trends.legendMerged) + '</span><span><i class="sw ext"></i>' + esc(T.trends.legendExt) + '</span><span><i class="sw qual"></i>' + esc(T.trends.legendQual) + "</span></div></div>" +
+            '<div class="chart-shell"><div class="y-axis"><span>' + yMax + "</span><span>" + (yMax / 2) + '</span><span>0</span></div><div class="svg-wrap">' + barSvg + '</div><div class="' + xAxisCls + '">' + xAxisHtml + "</div></div>" +
+          "</div>" +
+          '<div class="chart-block">' +
+            '<div class="chart-top"><span class="chart-name">' + esc(T.trends.fpTitle) + '</span><div class="legend"><span><i class="sw fp"></i>' + esc(T.trends.legendFp) + '</span><span><i class="sw target"></i>' + esc(T.trends.legendTarget) + "</span></div></div>" +
+            '<div class="chart-shell"><div class="y-axis"><span>100</span><span>80</span><span>60</span></div><div class="svg-wrap">' + fpSvg + '</div><div class="' + xAxisCls + '">' + xAxisHtml + "</div></div>" +
+          "</div>" +
+        "</div>" +
+        '<div class="right-stack">' +
+          '<div class="card">' +
+            '<div class="card-head"><h3 class="card-title">' + esc(T.trends.wasteTitle) + '</h3><span class="card-sub">' + esc(T.trends.wasteHint) + "</span></div>" +
+            bucketsHtml +
+            '<p class="sub-foot">' + esc(fmt(T.trends.wasteFoot, { tot: snap.wasteExtM + snap.wasteQualM, ext: snap.wasteExtM, qual: snap.wasteQualM })) + "</p>" +
+          "</div>" +
+          '<div class="card">' +
+            '<div class="card-head"><h3 class="card-title">' + esc(T.trends.reworkTitle) + "</h3></div>" +
+            reworkHtml +
+            '<div class="muted" style="font-size:12px">' + esc(fmt(T.trends.gateLine, { blocks: snap.gateBlocks, weeds: snap.weedsOpen })) + "</div>" +
+            '<div class="grades-row">' + gradesHtml + "</div>" +
+          "</div>" +
+        "</div>" +
+      "</div>";
+
+    bindTooltips();
+  }
+
+  function renderWorkers(snap) {
+    var rows = snap.workers.slice();
+    var k = state.sortKey;
+    var mul = state.sortDir === "asc" ? 1 : -1;
+    rows.sort(function (a, b) {
+      var av = a[k], bv = b[k];
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      if (typeof av === "string") return av.localeCompare(bv) * mul;
+      return (av - bv) * mul;
+    });
+
+    var ths = T.workers.cols.map(function (col) {
+      var isNum = ["health", "slots", "merged", "fp", "medS", "cache"].indexOf(col.key) >= 0;
+      var cls = isNum ? ' class="num"' : "";
+      if (!col.sort) return "<th" + cls + ">" + esc(col.label) + "</th>";
+      var active = state.sortKey === col.key;
+      var arrow = active ? (state.sortDir === "asc" ? "\u25B4" : "\u25BE") : "\u2195";
+      var ariaSort = active ? (state.sortDir === "asc" ? "ascending" : "descending") : "none";
+      return (
+        "<th" + cls + ' aria-sort="' + ariaSort + '">' +
+          '<button type="button" class="sort-btn' + (active ? " is-sorted" : "") + '" data-sort="' + col.key + '">' +
+            esc(col.label) + ' <span class="sort-ind" aria-hidden="true">' + arrow + "</span>" +
+          "</button>" +
+        "</th>"
+      );
+    }).join("");
+
+    var tbody = rows.map(function (w) {
+      var stBadge = w.status === "active"
+        ? '<span class="badge ok"><span class="badge-dot"></span>' + esc(T.workers.statusActive) + "</span>"
+        : '<span class="badge warn"><span class="badge-dot"></span>' + esc(T.workers.statusCooldown) + "</span>";
+      var mCls = w.health >= 90 ? "meter" : (w.health >= 80 ? "meter warn" : "meter err");
+      var fpTxt = w.fp !== null ? (w.fp.toFixed(1) + "%") : "\u2014";
+      return (
+        '<tr data-engine="' + esc(w.id) + '">' +
+          '<td class="mono nowrap" style="font-weight:600">' + esc(w.id) + "</td>" +
+          '<td class="nowrap">' + stBadge + "</td>" +
+          '<td class="num nowrap"><span class="health-cell"><span class="mono">' + w.health + '</span><span class="' + mCls + '"><span style="width:' + w.health + '%"></span></span></span></td>' +
+          '<td class="num mono muted nowrap">' + w.effCap + "/" + w.statCap + "</td>" +
+          '<td class="num mono nowrap">' + w.merged + " / " + w.total + "</td>" +
+          '<td class="num mono nowrap">' + esc(fpTxt) + "</td>" +
+          '<td class="num mono nowrap">' + esc(fmtDurS(w.medS)) + "</td>" +
+          '<td class="num nowrap"><div class="mono">' + w.cache.toFixed(1) + '%</div><div class="slice-sub">' + esc(fmt(T.workers.tokensSub, { n: fmtNum(w.netInput) })) + "</div></td>" +
+        "</tr>"
+      );
+    }).join("");
+
+    document.getElementById("workers-slot").innerHTML =
+      '<div class="table-wrap"><table id="worker-table"><thead><tr>' + ths + "</tr></thead><tbody>" + tbody + "</tbody></table></div>";
+
+    var btns = document.querySelectorAll("#worker-table .sort-btn");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener("click", function () {
+        var key = this.getAttribute("data-sort");
+        if (state.sortKey === key) {
+          state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
+        } else {
+          state.sortKey = key;
+          state.sortDir = (key === "id" || key === "medS") ? "asc" : "desc";
+        }
+        renderWorkers(getActiveSnapshot());
+      });
+    }
+  }
+
+  function renderProjects(snap) {
+    var rowsHtml = snap.projectRows.map(function (r) {
+      var sel = state.project === r.project;
+      return (
+        '<tr class="proj-row' + (sel ? " is-selected" : "") + '" data-project="' + esc(r.project) + '">' +
+          '<td class="nowrap"><button type="button" class="proj-btn" data-project="' + esc(r.project) + '">' + esc(r.project) + "</button></td>" +
+          '<td class="num mono nowrap">' + r.dispatched + "</td>" +
+          '<td class="num mono nowrap">' + r.merged + "</td>" +
+          '<td class="num mono nowrap">' + r.fpPct.toFixed(1) + "%</td>" +
+          '<td class="num mono nowrap">' + esc(fmtDurS(r.p50S)) + "</td>" +
+          '<td class="mono muted nowrap" style="font-size:11.5px">' + esc(fmt(T.projects.roundsFmt, { branch: r.topRework.branch, r: r.topRework.rounds })) + "</td>" +
+          '<td class="nowrap"><span class="badge ok">' + esc(T.projects.breakerClosed) + "</span></td>" +
+        "</tr>"
+      );
+    }).join("");
+
+    var incrPct = snap.ciTotal ? (snap.ciIncr * 100 / snap.ciTotal).toFixed(1) : "100.0";
+
+    document.getElementById("projects-slot").innerHTML =
+      '<div class="proj-grid">' +
+        '<div class="card">' +
+          '<div class="card-head"><h3 class="card-title">' + esc(T.projects.tableTitle) + '</h3><span class="card-sub">' + esc(T.projects.tableHint) + "</span></div>" +
+          '<div class="table-wrap"><table id="project-table"><thead><tr>' +
+            "<th>" + esc(T.projects.cols[0]) + "</th>" +
+            '<th class="num">' + esc(T.projects.cols[1]) + "</th>" +
+            '<th class="num">' + esc(T.projects.cols[2]) + "</th>" +
+            '<th class="num">' + esc(T.projects.cols[3]) + "</th>" +
+            '<th class="num">' + esc(T.projects.cols[4]) + "</th>" +
+            "<th>" + esc(T.projects.cols[5]) + "</th>" +
+            "<th>" + esc(T.projects.cols[6]) + "</th>" +
+          "</tr></thead><tbody>" + rowsHtml + "</tbody></table></div>" +
+        "</div>" +
+        '<div class="card">' +
+          '<div class="card-head"><h3 class="card-title">' + esc(T.projects.effTitle) + "</h3></div>" +
+          '<div class="eff-block">' +
+            '<div class="eff-title">' + esc(T.projects.e1Head) + "</div>" +
+            '<p class="eff-line">' + esc(fmt(T.projects.e1Body, { w: snap.cacheHit.toFixed(1), m: snap.cacheMed.toFixed(1), net: fmtNum(snap.netInput) })) + "</p>" +
+          "</div>" +
+          '<div class="eff-block">' +
+            '<div class="eff-title">' + esc(T.projects.e2Head) + "</div>" +
+            '<p class="eff-line">' + esc(fmt(T.projects.e2Body, { incr: snap.ciIncr, tot: snap.ciTotal, pct: incrPct, saved: fmtDurM(snap.ciSavedM) })) + "</p>" +
+          "</div>" +
+          '<div class="eff-block">' +
+            '<div class="eff-title">' + esc(T.projects.e3Head) + "</div>" +
+            '<p class="eff-line">' + esc(T.projects.e3Body) + ' <span class="badge ok">' + esc(T.projects.breakerClosed) + "</span></p>" +
+          "</div>" +
+        "</div>" +
+      "</div>";
+
+    var trs = document.querySelectorAll("#project-table tbody tr.proj-row");
+    for (var i = 0; i < trs.length; i++) {
+      trs[i].addEventListener("click", function () {
+        var proj = this.getAttribute("data-project");
+        setProject(state.project === proj ? "all" : proj, true);
+      });
+    }
+  }
+
+  /* ---------- Interactive Tooltips ---------- */
+  var tipEl = null;
+  function showTip(text, x, y) {
+    if (!tipEl) tipEl = document.getElementById("tip");
+    tipEl.textContent = text;
+    tipEl.classList.add("show");
+    var tw = tipEl.offsetWidth || 180;
+    var th = tipEl.offsetHeight || 32;
+    var left = Math.min(window.innerWidth - tw - 10, Math.max(10, x - tw / 2));
+    var top = y - th - 12;
+    if (top < 10) top = y + 14;
+    tipEl.style.left = left + "px";
+    tipEl.style.top = top + "px";
+  }
+  function hideTip() {
+    if (tipEl) tipEl.classList.remove("show");
+  }
+  function bindTooltips() {
+    var hits = document.querySelectorAll(".svg-hit");
+    for (var i = 0; i < hits.length; i++) {
+      (function (el) {
+        var txt = el.getAttribute("data-tip") || "";
+        el.addEventListener("mouseenter", function (ev) { showTip(txt, ev.clientX, ev.clientY); });
+        el.addEventListener("mousemove", function (ev) { showTip(txt, ev.clientX, ev.clientY); });
+        el.addEventListener("mouseleave", hideTip);
+        el.addEventListener("focus", function () {
+          var r = el.getBoundingClientRect();
+          showTip(txt, r.left + r.width / 2, r.top);
+        });
+        el.addEventListener("blur", hideTip);
+        el.addEventListener("click", function (ev) { showTip(txt, ev.clientX, ev.clientY); });
+      })(hits[i]);
+    }
+  }
+
+  /* ---------- Toast & Exports ---------- */
+  var toastTimer = null;
+  function showToast(msg) {
+    var el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove("show"); }, 2400);
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () {
+        return legacyCopy(text);
+      });
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+  function legacyCopy(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch (_) { return false; }
+  }
+
+  function buildMarkdown(snap) {
+    var scope = snap.project === "all" ? T.allProjects : snap.project;
+    var lines = [
+      fmt(T.md.title, { win: T.winLabels[snap.win], scope: scope }),
+      "",
+      fmt(T.md.generated, { ts: DATA.snapshotUtc }),
+      "",
+      T.md.kpiHead,
+      "- " + T.kpi.mergedLabel + ": " + snap.merged + " (" + snap.dispatched + " -> " + snap.completionPct.toFixed(1) + "%)",
+      "- " + T.kpi.fpLabel + ": " + snap.fpPct.toFixed(1) + "% (" + snap.fpPass + "/" + snap.fpTotal + ")",
+      "- " + T.kpi.p50Label + ": " + fmtDurS(snap.p50S),
+      "- " + T.kpi.wasteLabel + ": " + snap.wastePct.toFixed(1) + "% / 0",
+      "- " + T.kpi.cacheLabel + ": " + snap.cacheHit.toFixed(1) + "% (" + fmtDurM(snap.ciSavedM) + ")",
+      "",
+      T.md.workersHead
+    ];
+    snap.workers.forEach(function (w) {
+      lines.push("- " + w.id + " | " + w.health + " | " + w.merged + "/" + w.total + " | " + (w.fp !== null ? w.fp.toFixed(1) + "%" : "-") + " | " + fmtDurS(w.medS) + " | " + w.cache.toFixed(1) + "%");
+    });
+    lines.push("", T.md.projectsHead);
+    snap.projectRows.forEach(function (p) {
+      lines.push("- " + p.project + " | " + p.merged + "/" + p.dispatched + " | " + p.fpPct.toFixed(1) + "% | " + fmtDurS(p.p50S));
+    });
+    if (state.compare) {
+      lines.push("", T.md.compareHead);
+      DATA.compare.rows.forEach(function (r) {
+        lines.push("- " + T.compareMetricNames[r.key] + ": " + r.from + " -> " + r.to + " (" + r.delta + ")");
+      });
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  function exportMarkdown() {
+    var snap = getActiveSnapshot();
+    var md = buildMarkdown(snap);
+    var file = T.md.filePrefix + "-" + snap.win + (snap.project !== "all" ? "-" + snap.project : "") + ".md";
+    try {
+      var blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = file;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    } catch (_) {}
+    copyText(md);
+    showToast(fmt(T.toast.mdExported, { file: file }));
+  }
+
+  function exportJson() {
+    var snap = getActiveSnapshot();
+    var payload = {
+      snapshotUtc: DATA.snapshotUtc,
+      window: snap.win,
+      project: snap.project,
+      kpis: {
+        merged: snap.merged,
+        dispatched: snap.dispatched,
+        firstPassPct: snap.fpPct,
+        p50Seconds: snap.p50S,
+        failureWastePct: snap.wastePct,
+        trueBypasses: snap.bypasses,
+        cacheHitPct: snap.cacheHit,
+        incrementalCiSavedMinutes: snap.ciSavedM
+      },
+      nodes: DATA.nodes,
+      workers: snap.workers,
+      projects: snap.projectRows,
+      compare: state.compare ? DATA.compare : null
+    };
+    var txt = JSON.stringify(payload, null, 2);
+    copyText(txt).then(function (ok) {
+      if (ok) {
+        showToast(T.toast.jsonCopied);
+      } else {
+        showToast(T.toast.copyFallback);
+      }
+    });
+  }
+
+  /* ---------- State Transitions ---------- */
+  function setProject(proj, announce) {
+    state.project = proj || "all";
+    var sel = document.getElementById("project-filter");
+    if (sel) sel.value = state.project;
+    renderAll();
+    if (announce) {
+      showToast(state.project === "all"
+        ? T.toast.filterCleared
+        : fmt(T.toast.filterSet, { project: state.project }));
+    }
+  }
+
+  function renderAll() {
+    var snap = getActiveSnapshot();
+    renderAlert();
+    renderCompare();
+    renderKpis(snap);
+    renderLive();
+    renderTrends(snap);
+    renderWorkers(snap);
+    renderProjects(snap);
+  }
+
+  function init() {
+    setTheme(detectInitialTheme(), false);
+
+    // Wire segmented time windows
+    var segBtns = document.querySelectorAll("#win-seg button");
+    for (var i = 0; i < segBtns.length; i++) {
+      segBtns[i].addEventListener("click", function () {
+        state.win = this.getAttribute("data-win");
+        for (var j = 0; j < segBtns.length; j++) {
+          var on = segBtns[j].getAttribute("data-win") === state.win;
+          segBtns[j].classList.toggle("on", on);
+          segBtns[j].setAttribute("aria-pressed", on ? "true" : "false");
+        }
+        renderAll();
+      });
+    }
+
+    // Wire project filter
+    document.getElementById("project-filter").addEventListener("change", function () {
+      setProject(this.value, false);
+    });
+
+    // Wire version compare checkbox
+    document.getElementById("compare-toggle").addEventListener("change", function () {
+      state.compare = !!this.checked;
+      renderCompare();
+    });
+
+    // Wire theme toggle
+    document.getElementById("btn-theme").addEventListener("click", function () {
+      setTheme(state.theme === "dark" ? "light" : "dark", true);
+    });
+
+    // Wire exports
+    document.getElementById("btn-export-md").addEventListener("click", exportMarkdown);
+    document.getElementById("btn-copy-json").addEventListener("click", exportJson);
+
+    renderAll();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>
