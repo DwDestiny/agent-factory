@@ -24,11 +24,11 @@
         <span class="brand-dwg">DOCS · AF-012</span>
       </a>
       <div class="topbar-actions">
-        <a class="nav-link" href="../index.html" data-d="nav.home">← Assembly Line</a>
-        <a class="nav-link" href="../demo-board.html" target="_blank" rel="noopener" data-d="nav.board">Live Board</a>
+        <a class="nav-link nav-link-hide-sm" href="../index.html" data-d="nav.home">← Assembly Line</a>
+        <a class="nav-link nav-link-hide-sm" href="../demo-board.html" target="_blank" rel="noopener" data-d="nav.board">Live Board</a>
         <button id="btn-lang" class="ctrl-btn" type="button">中文</button>
         <button id="btn-theme" class="ctrl-btn" type="button">☾ Dark</button>
-        <a class="btn-primary" href="https://github.com/DwDestiny/agent-factory" target="_blank" rel="noopener">★ GitHub</a>
+        <a class="btn-primary" href="https://github.com/DwDestiny/agent-factory" target="_blank" rel="noopener"><span class="star-full-label">★ GitHub</span><span class="star-short-label" hidden>★</span></a>
       </div>
     </div>
   </header>
@@ -36,6 +36,7 @@
   <main class="docs-shell">
     <aside class="docs-sidebar" aria-label="Documentation navigation">
       <h3 data-d="toc.title">Contents</h3>
+      <a href="../index.html" data-d="nav.home">← Assembly Line</a>
       <a href="#quickstart" data-d="toc.qs">1. Quick Start (30s)</a>
       <a href="#architecture" data-d="toc.arch">2. Architecture &amp; 10 Principles</a>
       <a href="#comparison" data-d="toc.cmp">3. Single Agent vs Factory</a>
@@ -124,9 +125,14 @@ fac board --serve</code></pre>
         'toc.cmp': '3. Single Agent vs Factory', 'toc.sec': '4. Security & Sanitization',
         'qs.h': 'Quick Start',
         'qs.p': 'Try the full multi-agent pipeline locally in 30 seconds with zero API keys, or install the skill globally for Claude Code, Codex, and Antigravity.',
-        'qs.free': 'Need zero-cost parallel workers? Install OpenCode (no sign-in required, default free model opencode/deepseek-v4.1-flash-free) and leave engine names out of briefs so the dispatcher routes automatically.',
+        'qs.free': 'Need zero-cost parallel workers? Install OpenCode (no sign-in required, default free model `opencode/deepseek-v4.1-flash-free`) and leave engine names out of briefs so the dispatcher routes automatically.',
         'arch.h': 'Architecture & Ten Principles',
         'arch.p': 'Agent Factory enforces a strict separation between direction and execution: one high-reasoning lead defines goals, writes verifiable briefs, and approves merges; parallel workers execute inside isolated git worktrees; independent models review and verify every change.',
+        'arch.1': '**Zero-overlap DAG splitting** — `fac add` enforces ≤600 LOC / ≤10 scopes by default and warns on colliding paths.',
+        'arch.2': '**Dual-Track UI** — strongest lead + design subagents freeze `tokens.json` and 6 UI states; `fac ui gate` blocks hard-coded colors.',
+        'arch.3': '**Cross-model QA & Receipts** — author never approves its own merge; `fac accept` verifies round tokens and evidence receipts.',
+        'arch.4': '**Incremental CI + Batch Land** — per-branch impact mapping cuts CI time 40–78%; `fac land --batch` runs full dual-platform CI once per wave.',
+        'arch.5': '**Single-Instance Patrol** — 1 machine runs 1 dispatcher + 1 in-process patrol across all projects with zero redundant background daemons.',
         'cmp.h': 'Single Agent vs Software Factory',
         'cmp.c1': 'Metric', 'cmp.c2': 'Single-Agent Loop', 'cmp.c3': 'Agent Factory',
         'cmp.m1': 'Concurrent features', 'cmp.s1': '1 sequential thread', 'cmp.f1': '3–6 isolated worktrees in parallel',
@@ -136,6 +142,10 @@ fac board --serve</code></pre>
         'cmp.m5': 'Stuck / rate-limit recovery', 'cmp.s5': 'Silent stall', 'cmp.f5': 'Dynamic health score + auto engine swap',
         'sec.h': 'Security & Fail-Closed Sanitization',
         'sec.p': 'Because coding agents execute shell commands autonomously, Agent Factory layers four mechanical guardrails rather than relying on prose reminders:',
+        'sec.1': '**Git & Boundary Guardrails** — worker sandboxes intercept destructive git flags (`reset --hard`, `checkout -f`, `push`) and enforce realpath symlink checks before any delete/copy.',
+        'sec.2': '**Credential Isolation** — local machine config lives strictly in `~/.config/factory/`; selfcheck scans the public repo against local host/config registries.',
+        'sec.3': '**Fail-Closed Sanitizer** — `scripts/sanitize.py` scans outgoing diffs, demo artifacts, and automated bug drafts for API keys, private keys, and host paths, blocking transmission on any match.',
+        'sec.4': '**Explicit Consent for Bug Reporting** — `fac issue-report` defaults to `ask` mode (local draft only) and deduplicates by 12-char fingerprint with a 3/day cap.',
       },
       zh: {
         'nav.home': '← 返回机械流水线首页', 'nav.board': '在线看板',
@@ -143,14 +153,14 @@ fac board --serve</code></pre>
         'toc.cmp': '3. 单兵 AI vs 软件工厂', 'toc.sec': '4. 安全与失败关闭脱敏白皮书',
         'qs.h': '30 秒快速上手',
         'qs.p': '零 API 密钥在本地沙箱 30 秒跑通完整多智能体流水线，或一行命令为 Claude Code、Codex 与 Antigravity 全局安装。',
-        'qs.free': '想零成本接入免费工人？安装 OpenCode（免登录，默认免费模型 opencode/deepseek-v4.1-flash-free），任务书引擎留空即可由调度室自动派单。',
+        'qs.free': '想零成本接入免费工人？安装 OpenCode（免登录，默认免费模型 `opencode/deepseek-v4.1-flash-free`），任务书引擎留空即可由调度室自动派单。',
         'arch.h': '架构原理与核心原则',
         'arch.p': 'Agent Factory 严格分离“拍板把关”与“并行施工”：最强模型主管负责定目标、拆零重叠任务书、把控验收与合并；工人池在隔离 git worktree 并行编码；独立异族模型交叉审验并留证。',
-        'arch.1': '零重叠 DAG 拆活硬闸 — fac add 默认限制单件 ≤600 行 / ≤10 项地盘，地盘撞车入队即预警。',
-        'arch.2': '双轨 UI 设计冻结 — 最强模型主管带设计子代理先冻结 tokens.json 与 6 态规范，fac ui gate 拦截野色值。',
-        'arch.3': '跨模型独立审验与回执 — 写代码的模型绝不自己批合并，fac accept 机核轮次令牌与验收回执。',
-        'arch.4': '增量 CI + 批量合批 — 单件按影响面只跑关联分片提速 40%–78%，fac land --batch 一趟全量双平台 CI 合批。',
-        'arch.5': '全机单实例自动巡检 — 1 台机器仅 1 套调度室与同进程巡检，零冗余守护进程、跨项目严格隔离。',
+        'arch.1': '**零重叠 DAG 拆活硬闸** — `fac add` 默认限制单件 ≤600 行 / ≤10 项地盘，地盘撞车入队即预警。',
+        'arch.2': '**双轨 UI 设计冻结** — 最强模型主管带设计子代理先冻结 `tokens.json` 与 6 态规范，`fac ui gate` 拦截野色值。',
+        'arch.3': '**跨模型独立审验与回执** — 写代码的模型绝不自己批合并，`fac accept` 机核轮次令牌与验收回执。',
+        'arch.4': '**增量 CI + 批量合批** — 单件按影响面只跑关联分片提速 40%–78%，`fac land --batch` 一趟全量双平台 CI 合批。',
+        'arch.5': '**全机单实例自动巡检** — 1 台机器仅 1 套调度室与同进程巡检，零冗余守护进程、跨项目严格隔离。',
         'cmp.h': '单兵 AI 对话 vs Agent Factory 软件工厂',
         'cmp.c1': '核心维度', 'cmp.c2': '单兵 AI 循环', 'cmp.c3': 'Agent Factory 软件工厂',
         'cmp.m1': '并行吞吐', 'cmp.s1': '单线程一次做 1 件', 'cmp.f1': '3–6 路隔离 worktree 同步推进',
@@ -160,22 +170,36 @@ fac board --serve</code></pre>
         'cmp.m5': '限流与卡死恢复', 'cmp.s5': '静默挂死无人知晓', 'cmp.f5': '动态健康评分 + 自动换家 + 单实例自愈巡检',
         'sec.h': '安全与失败关闭脱敏白皮书',
         'sec.p': '编程智能体自主执行终端命令，必须靠机械护栏而非散文提醒兜底。Agent Factory 内置四层硬护栏：',
-        'sec.1': 'Git 与边界硬护栏 — 工人沙箱拦截 reset --hard / checkout -f / push 等破坏命令，删拷一律先核 realpath 软链接。',
-        'sec.2': '凭据与公开仓隔离 — 本机机器配置仅放 ~/.config/factory/，自检自动比对本机登记表防泄露。',
-        'sec.3': '失败关闭脱敏扫描 — scripts/sanitize.py 复扫外发 diff、试玩产物与 Bug 草稿，命中密钥或私有路径直接熔断。',
-        'sec.4': '显式授权提 Issue — fac issue-report 默认 ask 仅落本机草稿，12 位指纹全机去重且 24 小时上限 3 条。',
+        'sec.1': '**Git 与边界硬护栏** — 工人沙箱拦截 `reset --hard`、`checkout -f`、`push` 等破坏命令，删拷一律先核 realpath 软链接。',
+        'sec.2': '**凭据与公开仓隔离** — 本机机器配置仅放 `~/.config/factory/`，自检自动比对本机登记表防泄露。',
+        'sec.3': '**失败关闭脱敏扫描** — `scripts/sanitize.py` 复扫外发 diff、试玩产物与 Bug 草稿，命中密钥或私有路径直接熔断。',
+        'sec.4': '**显式授权提 Issue** — `fac issue-report` 默认 `ask` 仅落本机草稿，12 位指纹全机去重且 24 小时上限 3 条。',
       },
     };
     let lang = (new URLSearchParams(location.search).get('lang') || localStorage.getItem('af-site-lang') || 'en') === 'zh' ? 'zh' : 'en';
     let theme = localStorage.getItem('af-site-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     const langBtn = document.getElementById('btn-lang');
     const themeBtn = document.getElementById('btn-theme');
+    const renderRich = (el, text) => {
+      el.textContent = '';
+      const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+      let last = 0, m;
+      while ((m = re.exec(text)) !== null) {
+        if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+        const tag = m[1] !== undefined ? 'strong' : 'code';
+        const node = document.createElement(tag);
+        node.textContent = m[1] !== undefined ? m[1] : m[2];
+        el.appendChild(node);
+        last = re.lastIndex;
+      }
+      if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+    };
     const renderLang = () => {
       document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
       langBtn.textContent = lang === 'zh' ? 'EN' : '中文';
       document.querySelectorAll('[data-d]').forEach((el) => {
         const v = D[lang][el.getAttribute('data-d')];
-        if (v !== undefined) el.textContent = v;
+        if (v !== undefined) renderRich(el, v);
       });
       try { localStorage.setItem('af-site-lang', lang); } catch (_) {}
     };
