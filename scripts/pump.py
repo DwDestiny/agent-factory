@@ -72,7 +72,7 @@ CHECK_STEPS = ("审查", "验收", "走查", "CI")   # 作者交活后排的几�
 SUFFIX_OF = {"审查": "-审查", "验收": "-验收", "走查": "-走查", "CI": "-ci"}
 PRE_WRITTEN = {"审查": "review.md", "验收": "accept.md", "走查": "walk.md"}   # 主控事先放在作者队列目录里的
 UI_FILE_RE = re.compile(r"\.(html?|css|scss|less|[jt]sx?|vue|svelte)$|(?:^|/)(?:ui|pages|templates|static)/", re.I)
-CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:完成|验收)\s*)?判据(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...））
+CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:(?:完成[/／]?验收|完成|验收)\s*)?判据|(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准)(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...），也认 ## 验收标准/完成标准/交付标准）
 CI_POLL_S = 30     # 等 CI 结果多少秒看一次
 CI_WAIT_S = 2400   # 最多等多久
 CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
@@ -573,7 +573,7 @@ def _check_brief_materials(text, role, path, out):
 
 def _check_brief_criteria(text, role, out):
     """任务书判据节（## 判据 / ## 完成判据 / ## 验收判据）里的非法判据行一律拦下；作者任务书只有空话、没有具体命令/期望时也拦下；没写判据节的旧简短任务书不动。"""
-    out["errors"].extend(forms.criteria_parse_errors(text))
+    out["errors"].extend(forms.criteria_parse_errors(text, allow_legacy_criteria=True))
     if role != "作者":
         return
     lines = text.splitlines()
