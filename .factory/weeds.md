@@ -391,3 +391,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **新53（模型请求超时不熔断，整批空转）**：`pi-subq` 8 件活 0 工具调用、0 文本，连撞 3–5 次 `Request timed out` 空转 23–33 分钟（同时 OpenKodo `model_daily_limit` 无 `x-ratelimit-reset` 头致 `relay.py` 空转 145 次）→ `relay.py` 已当场热修解析正文重置时刻，驱动层超时连续 2 次熔断与空 stdout 固化收进 Wave 2 `v013-quota-fault-fix`。
    - **拦法失效复发**：① `新30`：`impact._bad_sections` 把独立单测 `scripts/ci_kit_test.py` 原样塞进 `--only` 致增量 CI 假红；② `新29/新31`：`## 验收标准` 或非法验法（`[验证]`/`[机核]`/`[命令]`）致 `criteria=[]` 仍可 `form submit PASS`；③ `新13/新44`：CI ENV/重跑无 `out-ci/old/` 归档与 `ci.log` 落盘；均纳入 Wave 2 根治。
 2. **功能地图同步清单（归 Wave 2 收口补齐）**：补齐 `.agents/skills/verify-factory/features/` 中 0.12.1 配额自动复工/`recovered.log` 过滤、`fac accept` 排队超时不污染 `accepts.tsv`、`stale_shared_result` 与 `ci_kit` 入口，修正 `demo.md:11` 旧包名 `npx agent-factory` → `@destinydw/agent-factory` 与 `fulltest` 检出的 7 处示例漂移。
+
+## 第十八次巡园 2026-12-20（garden-sweep-1220-2155，pi2）
+
+窗口 `16:33..21:55`（`origin/beta` 6 条 `db650bca..9cd22ad6`，含 `v013-design-flow-v2`、`v013-placing-forms-fix`、`v013-ui-gates-fix`、`v013-ci-kit`、`v013-garden-gates`）；读完 67 份 `out-*/stdout.txt`（6 份 0B），过程打分 3 件（9 行已落 `grades.tsv`）。
+
+1. **新提 新54/新55 与去向**：
+   - **新54（同提交审查与走查结论相反、走查缺上一轮审查报告）**：`v013-quota-fault-fix` 同提交 `f3d94c3` 审查判 NO 而走查因未见上轮审查报告判 VERIFIED → 后续在派工/验收闸挂接同轮最新审查 `[阻断]/[中]` 行并禁止审查 NO 同提交走查过关。
+   - **新55（自检断言对含中文路径不鲁棒）**：`sched_b` 在含中文字符的工作树路径下 8 项恢复命令断言误红，迫使走查/验收改拷 ASCII 临时树重跑 → 归后续清场把相关断言改为路径无关或 ASCII 临时树。
+2. **老类复发与已就绪/排期处置**：
+   - **已就绪待本批（Batch #5）合入根治**：`新30`（`impact._bad_sections` 非节名回退全量）与 `新25/新53` 每日免费额度 `model_daily_limit`/traceback 502 分类已在 `v013-quota-fault-fix` 根治；`新39`（`host-extend` 缺 `host_tokens`/错 `mode`/错键 fail-closed）已在 `v013-ui-mature-host` R2 修复；`新13/新44`（`out-ci/old/` 归档）已在 `9cd22ad6` 合入待复验。
+   - **纳入 Wave 3 收口**：`新18/新41/新45`（`.factory/brief-check.sh` 与 `forms.py` 判据别名/箭头规则同源）、`quota.py` `balance_family_engine` 高周占比反换修复、`board.sh` macOS `timeout=5→20` 排抖、`#127` 试跑锁释放与 `fac ci` 接线，以及功能地图补齐 `ui-gate`/`ci-kit` 细节与清理 README「以后补」已实现项。
+
