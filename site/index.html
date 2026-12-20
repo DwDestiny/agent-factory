@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Factory — Multi-Agent Software Factory for Claude Code, Codex &amp; Antigravity</title>
+  <meta name="description" content="One lead directs. Parallel workers build, verify &amp; ship. Isolated git worktrees, cross-model QA, incremental CI, single-instance patrol &amp; live 5-tier dashboard.">
+  <meta property="og:title" content="Agent Factory — Multi-Agent Software Factory">
+  <meta property="og:description" content="Parallel git worktrees, cross-model QA, incremental CI &amp; live 5-tier dashboard. Try the 30s zero-API-key sandbox.">
+  <meta property="og:image" content="assets/social-preview.png">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="styles/tokens.css">
+  <link rel="stylesheet" href="styles/main.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#s0">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M2 12V4h4.5L9.5 8 6.5 12H2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            <line x1="9.5" y1="8" x2="14" y2="8" stroke="#FF5A1F" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="13.5" cy="8" r="1.8" fill="#FF5A1F"/>
+          </svg>
+        </span>
+        <span>Agent Factory</span>
+        <span class="brand-dwg">DWG AF-012</span>
+      </a>
+
+      <nav class="station-nav" aria-label="Assembly line stations">
+        <a class="station-pill is-active" href="#s0">00</a>
+        <a class="station-pill" href="#s1">01</a>
+        <a class="station-pill" href="#s2">02</a>
+        <a class="station-pill" href="#s3">03</a>
+        <a class="station-pill" href="#s4">04</a>
+        <a class="station-pill" href="#s5">05</a>
+        <a class="station-pill" href="#s6">06</a>
+        <a class="station-pill" href="#s7">07</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <a class="nav-link nav-link-hide-sm" href="#s6" data-i18n="nav.demo">Live Board</a>
+        <a class="nav-link" href="docs/index.html" data-i18n="nav.docs">Docs</a>
+        <button id="btn-lang" class="ctrl-btn" type="button" data-i18n="ctrl.lang">中文</button>
+        <button id="btn-theme" class="ctrl-btn" type="button">☾ Dark</button>
+        <a class="btn-primary" href="https://github.com/DwDestiny/agent-factory" target="_blank" rel="noopener">
+          <span aria-hidden="true">★</span>
+          <span class="star-full-label" data-i18n="nav.star">Star on GitHub</span>
+          <span class="star-short-label" aria-hidden="true" style="display:none">GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div id="scroll-progress-bar" class="scroll-progress-bar" aria-hidden="true"></div>
+
+  <main class="factory-line">
+    <div class="guide-rail" aria-hidden="true">
+      <div id="guide-rail-fill" class="guide-rail-fill"></div>
+    </div>
+    <div class="guide-carriage" aria-hidden="true"></div>
+
+    <!-- STATION 00 · FEED HOPPER (HERO) -->
+    <section id="s0" class="station is-active" data-station="s0">
+      <div class="station-detent" aria-hidden="true">00</div>
+      <div class="station-grid is-hero">
+        <div>
+          <div class="station-meta" data-i18n="s0.meta">ST-00 · INTAKE HOPPER</div>
+          <h1 class="hero-title" data-i18n="s0.title">One lead directs. Parallel workers build, verify &amp; ship.</h1>
+          <p class="station-lead" data-i18n="s0.lead">Turn Claude Code, Codex, or Antigravity from a single-threaded coder into a disciplined software factory—isolated git worktrees, cross-model QA, incremental CI, and a live 5-tier dashboard.</p>
+
+          <div class="cmd-stack">
+            <div class="cmd-row">
+              <div class="cmd-code">
+                <span class="cmd-prompt">$</span>
+                <span>npx agent-factory --demo</span>
+                <span class="cmd-comment" data-i18n="s0.cmd1_comment"># 30s local sandbox</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy="npx agent-factory --demo" data-i18n="ctrl.copy">Copy</button>
+            </div>
+            <div class="cmd-row is-subtle">
+              <div class="cmd-code">
+                <span class="cmd-prompt">$</span>
+                <span>npx skills add DwDestiny/agent-factory -g</span>
+                <span class="cmd-comment" data-i18n="s0.cmd2_comment"># install</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy="npx skills add DwDestiny/agent-factory -g" data-i18n="ctrl.copy">Copy</button>
+            </div>
+          </div>
+
+          <div class="cta-row">
+            <a class="btn-primary btn-primary-lg" href="#s6" data-i18n="s0.cta_demo">Try Interactive Board</a>
+            <a class="btn-outline-lg" href="docs/index.html" data-i18n="s0.cta_docs">Read Architecture Docs</a>
+          </div>
+
+          <div class="spec-strip cols-4">
+            <div class="spec-card"><div class="spec-k" data-i18n="s0.kpi1_k">PARALLELISM</div><div class="spec-v is-orange" data-i18n="s0.kpi1_v">3–6× DAG</div></div>
+            <div class="spec-card"><div class="spec-k" data-i18n="s0.kpi2_k">LEAD WEEKLY QUOTA</div><div class="spec-v is-green" data-i18n="s0.kpi2_v">7%</div></div>
+            <div class="spec-card"><div class="spec-k" data-i18n="s0.kpi3_k">UNVERIFIED MERGES</div><div class="spec-v" data-i18n="s0.kpi3_v">0 BYPASS</div></div>
+            <div class="spec-card"><div class="spec-k" data-i18n="s0.kpi4_k">LOCAL SANDBOX</div><div class="spec-v" data-i18n="s0.kpi4_v">30s · $0</div></div>
+          </div>
+        </div>
+
+        <div class="plate">
+          <div class="plate-head">
+            <span class="plate-title">PLATE 00 · FEED HOPPER</span>
+            <div class="plate-controls">
+              <span class="plate-pct">0%</span>
+              <button class="plate-replay" type="button" data-i18n="ctrl.replay">Replay</button>
+            </div>
+          </div>
+          <div class="plate-canvas">
+            <svg class="plate-svg" viewBox="0 0 720 460" role="img" aria-label="Feed hopper mechanical blueprint"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATION 01 · BLUEPRINT DAG SPLITTER -->
+    <section id="s1" class="station" data-station="s1">
+      <div class="station-detent" aria-hidden="true">01</div>
+      <div class="station-grid">
+        <div>
+          <div class="station-meta" data-i18n="s1.meta">ST-01 · BLUEPRINT SPLITTER</div>
+          <h2 class="station-title" data-i18n="s1.title">Hard-gated zero-overlap DAG splitting.</h2>
+          <p class="station-lead" data-i18n="s1.lead">Oversized tasks stall agents and create merge hell. Before a single worker starts, fac add enforces strict scope boundaries and computes conflict-free parallel waves.</p>
+          <ul class="bullet-list">
+            <li data-i18n="s1.b1">Default hard-gate blocks briefs exceeding 600 LOC or 10 file scopes before queueing.</li>
+            <li data-i18n="s1.b2">fac split --graph detects cyclic dependencies, hot files, and warns on unchained scope overlap.</li>
+            <li data-i18n="s1.b3">Every brief carries explicit verifiable exit criteria—no vague "looks good" handoffs.</li>
+          </ul>
+          <div class="cmd-row is-subtle">
+            <div class="cmd-code"><span class="cmd-prompt">$</span><span>fac split --graph &amp;&amp; fac add feat-auth</span></div>
+            <button class="copy-btn" type="button" data-copy="fac split --graph && fac add feat-auth" data-i18n="ctrl.copy">Copy</button>
+          </div>
+          <div class="spec-strip">
+            <div class="spec-card"><div class="spec-k" data-i18n="s1.k1">MAX SLICE</div><div class="spec-v is-orange" data-i18n="s1.v1">≤ 600 LOC</div></div>
+            <div class="spec-card"><div class="spec-k" data-i18n="s1.k2">CONFLICT CHECK</div><div class="spec-v is-green" data-i18n="s1.v2">AUTO DAG</div></div>
+          </div>
+        </div>
+        <div class="plate">
+          <div class="plate-head">
+            <span class="plate-title">PLATE 01 · DAG SPLITTER</span>
+            <div class="plate-controls">
+              <span class="plate-pct">0%</span>
+              <button class="plate-replay" type="button" data-i18n="ctrl.replay">Replay</button>
+            </div>
+          </div>
+          <div class="plate-canvas">
+            <svg class="plate-svg" viewBox="0 0 720 460" role="img" aria-label="Zero-overlap DAG splitter blueprint"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATION 02 · MULTI-BAY ASSEMBLY & DUAL-TRACK UI -->
+    <section id="s2" class="station" data-station="s2">
+      <div class="station-detent" aria-hidden="true">02</div>
+      <div class="station-grid">
+        <div>
+          <div class="station-meta" data-i18n="s2.meta">ST-02 · MULTI-BAY ASSEMBLY</div>
+          <h2 class="station-title" data-i18n="s2.title">Parallel git worktrees + Dual-Track UI design freeze.</h2>
+          <p class="station-lead" data-i18n="s2.lead">Your strongest model leads architecture and freezes UI design tokens; cheaper parallel workers implement isolated branches simultaneously while the dispatcher balances load and quota.</p>
+          <ul class="bullet-list">
+            <li data-i18n="s2.b1">Dual-Track UI: specialized design team locks tokens.json, 6 UI states, and golden spec; fac ui gate blocks rogue hex colors.</li>
+            <li data-i18n="s2.b2">Zero manual placement: dispatcher scores engines by cost tier, remaining quota, rate-limit health, and remote CPU/RAM.</li>
+            <li data-i18n="s2.b3">Rework sessions auto-resume cleanly; repeated failures trip a circuit breaker back to cold start.</li>
+          </ul>
+          <div class="cmd-row is-subtle">
+            <div class="cmd-code"><span class="cmd-prompt">$</span><span>fac ui gate freeze &amp;&amp; fac dispatch status</span></div>
+            <button class="copy-btn" type="button" data-copy="fac ui gate freeze && fac dispatch status" data-i18n="ctrl.copy">Copy</button>
+          </div>
+          <div class="spec-strip">
+            <div class="spec-card"><div class="spec-k" data-i18n="s2.k1">WORKTREE ISOLATION</div><div class="spec-v is-green" data-i18n="s2.v1">100%</div></div>
+            <div class="spec-card"><div class="spec-k" data-i18n="s2.k2">RATE-LIMIT ROUTING</div><div class="spec-v is-orange" data-i18n="s2.v2">DYNAMIC</div></div>
+          </div>
+        </div>
+        <div class="plate">
+          <div class="plate-head">
+            <span class="plate-title">PLATE 02 · PARALLEL ARMS &amp; DESIGN JIG</span>
+            <div class="plate-controls">
+              <span class="plate-pct">0%</span>
+              <button class="plate-replay" type="button" data-i18n="ctrl.replay">Replay</button>
+            </div>
+          </div>
+          <div class="plate-canvas">
+            <svg class="plate-svg" viewBox="0 0 720 460" role="img" aria-label="Parallel assembly arms and UI freeze jig blueprint"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATION 03 · INDEPENDENT QA GANTRY -->
+    <section id="s3" class="station" data-station="s3">
+      <div class="station-detent" aria-hidden="true">03</div>
+      <div class="station-grid">
+        <div>
+          <div class="station-meta is-red" data-i18n="s3.meta">ST-03 · INDEPENDENT QA GANTRY</div>
+          <h2 class="station-title" data-i18n="s3.title">Cross-model review, verification &amp; automatic rework rail.</h2>
+          <p class="station-lead" data-i18n="s3.lead">The agent that writes code never approves its own merge. Independent reviewers and verifiers execute real commands, collect machine-checked receipts, and automatically bounce defects back.</p>
+          <ul class="bullet-list">
+            <li data-i18n="s3.b1">Cross-engine verification by default—different model family reviews diff and runs real acceptance tests.</li>
+            <li data-i18n="s3.b2">Any blocker or failed check diverts the branch onto the rework rail automatically with exact reproduction steps.</li>
+            <li data-i18n="s3.b3">Major releases enforce fac fulltest across 4 dimensions: reachable, functional, usable, and polished.</li>
+          </ul>
+          <div class="cmd-row is-subtle">
+            <div class="cmd-code"><span class="cmd-prompt">$</span><span>fac fulltest --ver 0.12.0 &amp;&amp; fac gates</span></div>
+            <button class="copy-btn" type="button" data-copy="fac fulltest --ver 0.12.0 && fac gates" data-i18n="ctrl.copy">Copy</button>
+          </div>
+          <div class="spec-strip">
+            <div class="spec-card"><div class="spec-k" data-i18n="s3.k1">EVIDENCE RECEIPT</div><div class="spec-v is-green" data-i18n="s3.v1">REQUIRED</div></div>
+            <div class="spec-card"><div class="spec-k" data-i18n="s3.k2">BYPASS TOLERANCE</div><div class="spec-v is-red" data-i18n="s3.v2">0 TRUE</div></div>
+          </div>
+        </div>
+        <div class="plate">
+          <div class="plate-head">
+            <span class="plate-title">PLATE 03 · QA CALIPER &amp; REWORK RAIL</span>
+            <div class="plate-controls">
+              <span class="plate-pct">0%</span>
+              <button class="plate-replay" type="button" data-i18n="ctrl.replay">Replay</button>
+            </div>
+          </div>
+          <div class="plate-canvas">
+            <svg class="plate-svg" viewBox="0 0 720 460" role="img" aria-label="Cross-model QA caliper and red rework loop blueprint"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATION 04 · INCREMENTAL CI LASER -->
+    <section id="s4" class="station" data-station="s4">
+      <div class="station-detent" aria-hidden="true">04</div>
+      <div class="station-grid">
+        <div>
+          <div class="station-meta is-green" data-i18n="s4.meta">ST-04 · INCREMENTAL CI LASER</div>
+          <h2 class="station-title" data-i18n="s4.title">Test only what changed—full dual-platform safety on merge.</h2>
+          <p class="station-lead" data-i18n="s4.lead">Per-branch checks map touched files via .factory/impact.json to run only impacted test shards. Batch merges and releases always execute the complete Ubuntu + macOS matrix.</p>
+          <ul class="bullet-list">
+            <li data-i18n="s4.b1">Cuts single-branch CI wait by 40–78% while keeping full-suite regression coverage on merge.</li>
+            <li data-i18n="s4.b2">Smart 1× flake rerun automatically retries 1–2 transient matrix shards before bisecting a batch.</li>
+            <li data-i18n="s4.b3">Miss-rate circuit breaker auto-falls back to 100% full CI if any escaped defect is detected.</li>
+          </ul>
+          <div class="cmd-row is-subtle">
+            <div class="cmd-code"><span class="cmd-prompt">$</span><span>fac selfcheck --only text &amp;&amp; fac report --md</span></div>
+            <button class="copy-btn" type="button" data-copy="fac selfcheck --only text && fac report --md" data-i18n="ctrl.copy">Copy</button>
+          </div>
+          <div class="spec-strip">
+            <div class="spec-card"><div class="spec-k" data-i18n="s4.k1">BRANCH CI SAVINGS</div><div class="spec-v is-green" data-i18n="s4.v1">-40% ~ -78%</div></div>
+            <div class="spec-card"><div class="spec-k" data-i18n="s4.k2">RELEASE MATRIX</div><div class="spec-v" data-i18n="s4.v2">100% FULL</div></div>
+          </div>
+        </div>
+        <div class="plate">
+          <div class="plate-head">
+            <span class="plate-title">PLATE 04 · INCREMENTAL CI SCANNER</span>
+            <div class="plate-controls">
+              <span class="plate-pct">0%</span>
+              <button class="plate-replay" type="button" data-i18n="ctrl.replay">Replay</button>
+            </div>
+          </div>
+          <div class="plate-canvas">
+            <svg class="plate-svg" viewBox="0 0 720 460" role="img" aria-label="Incremental CI laser scanner blueprint"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATION 05 · BATCH MERGE PRESS -->
+    <section id="s5" class="station" data-station="s5">
+      <div class="station-detent" aria-hidden="true">05</div>
+      <div class="station-grid">
+        <div>
+          <div class="station-meta" data-i18n="s5.meta">ST-05 · BATCH MERGE PRESS</div>
+          <h2 class="station-title" data-i18n="s5.title">Land 3–5 verified branches in one CI pass.</h2>
+          <p class="station-lead" data-i18n="s5.lead">Instead of queueing serialized PRs one by one, fac land --batch merges zero-overlap verified branches into a single batch PR, runs full dual-platform CI once, and ships bilingual releases.</p>
+          <ul class="bullet-list">
+            <li data-i18n="s5.b1">One commit per verified slice in deterministic order—clean git history with automatic bisect on real conflicts.</li>
+            <li data-i18n="s5.b2">Automated bilingual Release Notes, contributor wall guard, and upgrade auto-wake across active projects.</li>
+            <li data-i18n="s5.b3">Worktrees, temporary branches, and stale artifacts clean up automatically after merge.</li>
+          </ul>
+          <div class="cmd-row is-subtle">
+            <div class="cmd-code"><span class="cmd-prompt">$</span><span>fac land --batch _tmp/wt-api _tmp/wt-ui _tmp/wt-test</span></div>
+            <button class="copy-btn" type="button" data-copy="fac land --batch _tmp/wt-api _tmp/wt-ui _tmp/wt-test" data-i18n="ctrl.copy">Copy</button>
+          </div>
+          <div class="spec-strip">
+            <div class="spec-card"><div class="spec-k" data-i18n="s5.k1">CI RUNS PER WAVE</div><div class="spec-v is-orange" data-i18n="s5.v1">1× BATCH</div></div>
+            <div class="spec-card"><div class="spec-k" data-i18n="s5.k2">BILINGUAL RELEASE</div><div class="spec-v is-green" data-i18n="s5.v2">AUTO</div></div>
+          </div>
+        </div>
+        <div class="plate">
+          <div class="plate-head">
+            <span class="plate-title">PLATE 05 · HYDRAULIC MERGE PRESS</span>
+            <div class="plate-controls">
+              <span class="plate-pct">0%</span>
+              <button class="plate-replay" type="button" data-i18n="ctrl.replay">Replay</button>
+            </div>
+          </div>
+          <div class="plate-canvas">
+            <svg class="plate-svg" viewBox="0 0 720 460" role="img" aria-label="Hydraulic batch merge press blueprint"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATION 06 · 24/7 CONTROL ROOM & INTERACTIVE LIVE 5-TIER BOARD -->
+    <section id="s6" class="station" data-station="s6">
+      <div class="station-detent" aria-hidden="true">06</div>
+      <div class="station-grid">
+        <div>
+          <div class="station-meta is-green" data-i18n="s6.meta">ST-06 · 24/7 CONTROL ROOM &amp; LIVE BOARD</div>
+          <h2 class="station-title" data-i18n="s6.title">One daemon across all repos. Click the live 5-tier board below.</h2>
+          <p class="station-lead" data-i18n="s6.lead">Install once and forget daemon sprawl: a single lightweight dispatcher and in-process patrol monitor every repo, self-heal dead leases, draft sanitized bug reports, and feed this real 5-tier decision board.</p>
+          <ul class="bullet-list">
+            <li data-i18n="s6.b1">Single-instance architecture: 1 machine = 1 dispatch + 1 patrol, strict per-project wake isolation.</li>
+            <li data-i18n="s6.b2">Fail-closed sanitization strips paths, hosts, and secrets before any bug draft ever leaves your machine.</li>
+            <li data-i18n="s6.b3">Interact directly with the live 5-tier board below—switch 24h/7d/14d/30d windows, compare versions, and toggle Light/Dark.</li>
+          </ul>
+          <div class="cmd-row is-subtle">
+            <div class="cmd-code"><span class="cmd-prompt">$</span><span>fac patrol --once --json &amp;&amp; fac board --serve</span></div>
+            <button class="copy-btn" type="button" data-copy="fac patrol --once --json && fac board --serve" data-i18n="ctrl.copy">Copy</button>
+          </div>
+        </div>
+        <div class="plate">
+          <div class="plate-head">
+            <span class="plate-title">PLATE 06 · SINGLE-INSTANCE PATROL</span>
+            <div class="plate-controls">
+              <span class="plate-pct">0%</span>
+              <button class="plate-replay" type="button" data-i18n="ctrl.replay">Replay</button>
+            </div>
+          </div>
+          <div class="plate-canvas">
+            <svg class="plate-svg" viewBox="0 0 720 460" role="img" aria-label="Single-instance cross-project patrol blueprint"></svg>
+          </div>
+        </div>
+      </div>
+
+      <!-- REAL INTERACTIVE CLICKABLE 5-TIER FAC BOARD DEMO -->
+      <div class="board-showcase">
+        <div class="board-bar">
+          <div class="board-bar-left">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span data-i18n="s6.board_title">LIVE INTERACTIVE DEMO  ·  FAC BOARD (100% SYNTHETIC SANITIZED DATA)</span>
+          </div>
+          <a class="ctrl-btn" href="demo-board.html" target="_blank" rel="noopener" data-i18n="s6.board_open">Open Fullscreen ↗</a>
+        </div>
+        <iframe id="live-board-iframe" class="board-iframe" src="demo-board.html" title="Agent Factory Interactive 5-Tier Board Demo" loading="lazy"></iframe>
+      </div>
+    </section>
+
+    <!-- STATION 07 · SHIPPING DOCK & ECOSYSTEM -->
+    <section id="s7" class="station" data-station="s7">
+      <div class="station-detent" aria-hidden="true">07</div>
+      <div class="station-grid">
+        <div>
+          <div class="station-meta is-green" data-i18n="s7.meta">ST-07 · SHIPPING DOCK</div>
+          <h2 class="station-title" data-i18n="s7.title">Try the 30-second local sandbox. Zero API keys.</h2>
+          <p class="station-lead" data-i18n="s7.lead">See real parallel git worktrees, a cross-model rejection &amp; fix loop, incremental tests, batch merge, and a generated 5-tier dashboard right on your machine.</p>
+
+          <table class="compare-table" aria-label="Single Agent vs Agent Factory comparison">
+            <thead>
+              <tr>
+                <th data-i18n="s7.cmp_h1">Dimension</th>
+                <th data-i18n="s7.cmp_h2">Single-Agent Chat</th>
+                <th data-i18n="s7.cmp_h3">Agent Factory</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="s7.r1_1">Parallel throughput</td>
+                <td data-i18n="s7.r1_2">1 task at a time</td>
+                <td class="compare-good" data-i18n="s7.r1_3">3–6× isolated worktrees (DAG)</td>
+              </tr>
+              <tr>
+                <td data-i18n="s7.r2_1">Quality gate</td>
+                <td data-i18n="s7.r2_2">Author grades own work</td>
+                <td class="compare-good" data-i18n="s7.r2_3">Cross-model review + receipt + CI</td>
+              </tr>
+              <tr>
+                <td data-i18n="s7.r3_1">Lead model quota</td>
+                <td data-i18n="s7.r3_2">Exhausted mid-sprint</td>
+                <td class="compare-good" data-i18n="s7.r3_3">~7% weekly lead usage</td>
+              </tr>
+              <tr>
+                <td data-i18n="s7.r4_1">Multi-repo ops</td>
+                <td data-i18n="s7.r4_2">Manual babysitting</td>
+                <td class="compare-good" data-i18n="s7.r4_3">1 single-instance daemon + patrol</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <p style="margin: 18px 0 8px; font-size: 13px; color: var(--muted);" data-i18n="s7.badge_label">Built with Agent Factory badge (copy into your README):</p>
+          <div class="cmd-row is-subtle">
+            <div class="cmd-code"><span>[![Built with Agent Factory](https://img.shields.io/badge/Built_with-Agent_Factory-FF5A1F?style=flat-square&amp;logo=github)](https://github.com/DwDestiny/agent-factory)</span></div>
+            <button class="copy-btn" type="button" data-copy="[![Built with Agent Factory](https://img.shields.io/badge/Built_with-Agent_Factory-FF5A1F?style=flat-square&logo=github)](https://github.com/DwDestiny/agent-factory)" data-i18n="ctrl.copy">Copy</button>
+          </div>
+
+          <h3 style="margin: 22px 0 8px; font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);" data-i18n="s7.contrib_title">Contributors</h3>
+          <div class="contrib-grid">
+            <a class="contrib-card" href="https://github.com/McBonB" target="_blank" rel="noopener">
+              <img class="contrib-avatar" src="https://avatars.githubusercontent.com/u/71627420?v=4&amp;s=96" alt="McBonB">
+              <div>
+                <div class="contrib-name">McBonB</div>
+                <div class="contrib-desc" data-i18n="s7.c1_desc">First contributor · macOS support, ZCode &amp; Pi engines (#2, #3)</div>
+              </div>
+            </a>
+            <a class="contrib-card" href="https://github.com/Pidan0" target="_blank" rel="noopener">
+              <img class="contrib-avatar" src="https://avatars.githubusercontent.com/u/45560548?v=4&amp;s=96" alt="Pidan0">
+              <div>
+                <div class="contrib-name">Pidan0</div>
+                <div class="contrib-desc" data-i18n="s7.c2_desc">Codex lead support, Antigravity/DeepSeek engines &amp; fac agents (#4)</div>
+              </div>
+            </a>
+          </div>
+        </div>
+
+        <div class="plate">
+          <div class="plate-head">
+            <span class="plate-title">PLATE 07 · SHIPPING DOCK</span>
+            <div class="plate-controls">
+              <span class="plate-pct">0%</span>
+              <button class="plate-replay" type="button" data-i18n="ctrl.replay">Replay</button>
+            </div>
+          </div>
+          <div class="plate-canvas">
+            <svg class="plate-svg" viewBox="0 0 720 460" role="img" aria-label="Outbound shipping dock crane blueprint"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div data-i18n="footer.note">MIT License · Open-source software engineering factory for AI coding agents.</div>
+    <div class="footer-links">
+      <a href="https://github.com/DwDestiny/agent-factory" target="_blank" rel="noopener">GitHub</a>
+      <a href="docs/index.html" data-i18n="nav.docs">Docs</a>
+      <a href="demo-board.html" target="_blank" rel="noopener" data-i18n="nav.demo">Live Board</a>
+      <a href="https://github.com/DwDestiny/agent-factory/discussions" target="_blank" rel="noopener">Discussions</a>
+      <a href="https://github.com/DwDestiny/agent-factory/releases" target="_blank" rel="noopener">Releases</a>
+    </div>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

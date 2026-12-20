@@ -148,7 +148,7 @@ done
 [ "$readme_n" -ge 1 ] && [ -z "$readme_bad" ]; ok "README 图片地址没夹中文，安装命令在最前面（扫描 ${readme_n} 份 README*.md）$readme_bad" $?
 
 # 标准 skill 结构：正文 SKILL.md，脚本进 scripts/，流程进 references/，模板和图片进 assets/
-miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|CITATION.cff|package.json|fac|scripts|references|assets|agents|_tmp|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
+miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|CITATION.cff|package.json|fac|scripts|references|assets|agents|site|_tmp|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
 [ -z "$miss" ]; ok "根目录没有乱放的东西 $miss" $?
 
 grep -q '"darwin"' "$H/package.json" && grep -q darwin "$H/scripts/install.mjs"; ok "安装配置和说明里支持的系统一致" $?
