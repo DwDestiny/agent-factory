@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import placing  # noqa: E402
+import enginefault  # noqa: E402
 
 BAD_CHARS = set("$`\"'\\;&|<>()*?")
 
@@ -472,6 +473,23 @@ def stop_remote(root, job, row, rr, fd):
     return 0, "".join(outs), out_dir, released, ""
 
 
+def release_job_trial(job, engine):
+    """停活成功后按引擎家族释放挂在这件活上的恢复试用锁；返回记录给 JSON/人看。"""
+    fam = enginefault.family_of(str(engine or ""))
+    if not fam:
+        return None
+    try:
+        before = enginefault.trial_active(fam)
+        had = bool(before and before.get("job") == job)
+        enginefault.release_trial(fam, job)
+        after = enginefault.trial_active(fam)
+        cleared = not (after and after.get("job") == job)
+    except Exception:
+        had = False
+        cleared = False
+    return {"family": fam, "job": job, "had": had, "released": bool(had and cleared)}
+
+
 def cmd_stop(args):
     as_json = bool(args.json)
     ok, why = valid_job(args.job)
@@ -494,6 +512,7 @@ def cmd_stop(args):
     local_toks = set()
     local_entries = []
     remote_entries = []
+    trial_targets = []
 
     for row in leases:
         engine = str(row.get("engine") or "")
@@ -533,6 +552,8 @@ def cmd_stop(args):
         })
         if not remote_ok:
             continue   # 保留 lease、running 登记、远程目录和本机这轮的驱动进程，等恢复
+        if released:
+            trial_targets.append((stopped[-1], engine))
         if rr and rr.get("alive"):
             if rr.get("pid"):
                 local_roots.add(rr["pid"])
@@ -583,18 +604,36 @@ def cmd_stop(args):
         released = False
         if row:
             released = release_lease_safe(cfg, row)
+        rr_removed = True
         if rr and rr.get("file"):
-            placing.guard_remove(root, rr["file"])
+            rr_removed = bool(placing.guard_remove(root, rr["file"])[0])
         if was_active or row:
-            stopped.append({
+            rec = {
                 "kind": "local", "job": job, "engine": engine,
                 "pid": (row or {}).get("pid") or (rr or {}).get("pid") or "",
                 "lease": (row or {}).get("file") or "",
                 "released": released, "active": bool(was_active),
                 "killed": killed if was_active else [],
-            })
+            }
+            stopped.append(rec)
+            if (released if row else True) and rr_removed:
+                trial_targets.append((rec, engine))
         if was_active:
             local_active = True
+
+    trials = []
+    for rec, engine in trial_targets:
+        fam = enginefault.family_of(str(engine or ""))
+        if not fam:
+            continue
+        info = next((x for x in trials if x.get("family") == fam and x.get("job") == job), None)
+        if info is None:
+            info = release_job_trial(job, engine) or {}
+            if info:
+                trials.append(info)
+        if info:
+            rec["trial_released"] = bool(info.get("released"))
+            rec["trial_family"] = info.get("family") or fam
 
     # 去重写 stopped_by_user 标记（只写在输出目录里，不写 envfail）
     seen_dirs = set()
@@ -616,15 +655,15 @@ def cmd_stop(args):
     if not stopped and not local_active:
         msg = "没有在跑的活：%s（无需停止）" % job
         if as_json:
-            print(json.dumps({"ok": True, "job": job, "stopped": [], "not_found": True, "message": msg},
-                             ensure_ascii=False, sort_keys=True))
+            print(json.dumps({"ok": True, "job": job, "stopped": [], "not_found": True, "message": msg,
+                              "trials_released": []}, ensure_ascii=False, sort_keys=True))
         else:
             print(msg)
         return 0
 
     if as_json:
         data = {"ok": not warnings, "job": job, "stopped": stopped, "not_found": False,
-                "warnings": warnings, "reason": reason}
+                "warnings": warnings, "reason": reason, "trials_released": trials}
         print(json.dumps(data, ensure_ascii=False, sort_keys=True))
     else:
         for rec in stopped:
@@ -642,6 +681,9 @@ def cmd_stop(args):
                     print("清掉过期记录：%s（%s）" % (job, rec.get("engine") or "工人"))
             if rec.get("marker"):
                 print("已写标记：%s" % rec["marker"])
+        for tr in trials:
+            if tr.get("released"):
+                print("已释放试用锁：%s（%s）" % (tr.get("family") or "", job))
         for w in warnings:
             print("提醒：" + w)
     return 0 if not warnings else 1

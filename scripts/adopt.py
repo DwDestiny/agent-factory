@@ -179,6 +179,54 @@ def _issue_report_configured(home):
         return cfg in ("ask", "auto", "off")
 
 
+def _ci_project_name(root):
+    """和 scripts/ci_kit.py 的 detect_project 同口径：package.json name、origin 仓库名、目录名，取首个能用的。"""
+    try:
+        import ci_kit
+        from pathlib import Path
+        return ci_kit.detect_project(Path(root))
+    except Exception:
+        cands = []
+        pkg = os.path.join(root, "package.json")
+        if os.path.isfile(pkg):
+            try:
+                data = json.loads(_read_text(pkg))
+                if isinstance(data, dict) and data.get("name"):
+                    cands.append(str(data["name"]).split("/")[-1])
+            except (ValueError, TypeError):
+                pass
+        try:
+            p = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"],
+                               capture_output=True, text=True, timeout=5)
+            if p.returncode == 0 and p.stdout.strip():
+                base = p.stdout.strip().rstrip("/").split("/")[-1].split(":")[-1]
+                if base.endswith(".git"):
+                    base = base[:-4]
+                cands.append(base)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        cands.append(os.path.basename(os.path.abspath(root)))
+        for c in cands:
+            name = re.sub(r"[^a-z0-9]+", "-", str(c or "").lower()).strip("-")
+            if name:
+                return name
+        return "project"
+
+
+def _ci_relative_link_ok(root, rel, target_dir):
+    p = os.path.join(root, rel)
+    if not os.path.islink(p):
+        return False
+    try:
+        raw = os.readlink(p)
+    except OSError:
+        return False
+    if os.path.isabs(raw):
+        return False
+    real = os.path.realpath(os.path.join(os.path.dirname(p), raw))
+    return real == os.path.realpath(target_dir)
+
+
 def _design_frozen_module(root):
     """按 scripts/ui/gate_lib/freeze.py 的口径找已冻结模块：.factory/design/<模块>/ 含 tokens.json 或 tokens.css。"""
     design = os.path.join(root, ".factory", "design")
@@ -294,6 +342,19 @@ def audit_project(root, fac_home=None):
         ok("issue_report", "工厂 Bug 上报授权档位")
     else:
         missing("issue_report", "工厂 Bug 上报授权档位未设", "fac issue-report mode ask")
+
+    if os.path.isdir(os.path.join(root, ".github", "workflows")):
+        proj = _ci_project_name(root)
+        budget = os.path.join(root, ".factory", "ci-budget.json")
+        skill_dir = os.path.join(root, ".agents", "skills", "ci-{}".format(proj))
+        skill = os.path.join(skill_dir, "SKILL.md")
+        links_ok = all(_ci_relative_link_ok(root, os.path.join(base, "ci-{}".format(proj)), skill_dir)
+                       for base in (".claude/skills", ".agent/skills"))
+        title = "项目内 CI Skill 与预算 .factory/ci-budget.json、.agents/skills/ci-{}/SKILL.md 及 .claude/.agent 相对软链接".format(proj)
+        if os.path.isfile(budget) and os.path.isfile(skill) and links_ok:
+            ok("ci_skill", title)
+        else:
+            missing("ci_skill", title, "fac ci init")
     return out
 
 
