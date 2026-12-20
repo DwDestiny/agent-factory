@@ -332,3 +332,68 @@ python3 "$H/scripts/boundary.py" --selftest "$H" > "$T/ghb2" 2>&1; b2=$?
 [ "$b1" = 0 ] && [ "$b2" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--ghboundary b1=$b1 b2=$b2--"; tail -5 "$T/ghb1" "$T/ghb2"; }
 ok "边界闸棘轮（boundary.py）和它的负向核对（--selftest）都退出 0 $b1 $b2" $r
+
+# 11. fac ready ft_big 修补版：versions.md 写两位 0.12 但 SKILL.md 写 0.12.1 → 末位修补版不拦 fulltest；改回 0.12.0 → 大版本照旧硬拦 fulltest
+FTB="$T/ftb"; FTBO="$T/ftb.git"; git init -q --bare "$FTBO"; git clone -q "$FTBO" "$FTB" 2>/dev/null; cd "$FTB" || exit 2
+printf '_tmp/\n.factory/\n' > .gitignore
+echo MIT > LICENSE
+python3 -c 'print("说明 " * 100)' > README.md
+printf 'x=1\n' > i.js
+printf '{"name":"ftb","version":"0.12.1","description":"d","license":"MIT","repository":"x","main":"i.js"}\n' > package.json
+printf '%s\n' '---' 'name: ftb' 'description: d' '---' '> 0.12.1 · 2026-12-20 · 自检' > SKILL.md
+mkdir -p .agents/skills/verify-ftb/features
+printf -- '---\nname: verify-ftb\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-ftb/SKILL.md
+printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-ftb/features/README.md
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ftb/features/flow.md
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+mkdir -p .factory _tmp/factory/rel
+printf '| 版本 | 状态 |\n|---|---|\n| 0.12 | 在做 |\n' > .factory/versions.md
+printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse HEAD)" > _tmp/factory/rel/brief.md
+FAKE_SAY='结论：YES' FAC_NO_QUEUE=1 bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1
+o="$(FAC_NO_TRIAL=自检 bash "$F" ready rel 2>&1)"; a=$?
+has "$o" '放行：' && [ "$a" = 0 ] && ! has "$o" '完整测试（fac fulltest）'; b=$?
+python3 -c 'import sys; p="SKILL.md"; t=open(p,encoding="utf-8").read(); t=t.replace("> 0.12.1", "> 0.12.0"); open(p,"w",encoding="utf-8").write(t)'
+git add SKILL.md; git commit -qm 'SKILL 0.12.0'; git push -q origin HEAD:main
+o2="$(FAC_NO_TRIAL=自检 bash "$F" ready rel 2>&1)"; c=$?
+has "$o2" '完整测试' && has "$o2" 'fac fulltest' && [ "$c" != 0 ]; d=$?
+cd "$T/r" || :
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" != 0 ] && [ "$d" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--ft_big a=$a b=$b c=$c d=$d--"; printf '%s\n' "$o" "$o2"; }
+ok "fac ready ft_big：versions.md 写两位 0.12、SKILL.md 写 0.12.1 的末位修补版不拦 fulltest 并放行；SKILL.md 改回 0.12.0 的正式大版本照旧被 fulltest 硬闸拦下（${a}${b}${c}${d}）" $r
+
+# 12. 项目内 Skill 路径规范：skill_links 给 .agents/skills/verify-* 补 .claude/skills 和 .agent/skills 相对软链接；不写 $HOME，不穿过指向外面的软链接
+SL="$T/sklinks"; SB="$T/skbad"; mkdir -p "$SL/.agents/skills/verify-demo"
+echo x > "$SL/.agents/skills/verify-demo/SKILL.md"
+sed -n '/^skill_links() {/,/done; }/p' "$H/scripts/fac" > "$T/skfn.sh"; printf '\nskill_links "$1"\n' >> "$T/skfn.sh"
+bash "$T/skfn.sh" "$SL"; a=0
+[ -L "$SL/.claude/skills/verify-demo" ] && [ "$(readlink "$SL/.claude/skills/verify-demo")" = "../../.agents/skills/verify-demo" ] || a=1
+[ -L "$SL/.agent/skills/verify-demo" ] && [ "$(readlink "$SL/.agent/skills/verify-demo")" = "../../.agents/skills/verify-demo" ] || a=1
+[ ! -e "$HOME/.claude/skills/verify-demo" ] && [ ! -e "$HOME/.agent/skills/verify-demo" ] || a=1
+mkdir -p "$SB/.agents/skills/verify-bad" "$SB/.agent/skills" "$HOME/skcatch"
+ln -s "$HOME/skcatch" "$SB/.claude"; ln -s "$HOME/skcatch" "$SB/.agent/skills/verify-bad"
+bash "$T/skfn.sh" "$SB"; b=0
+[ ! -e "$HOME/skcatch/skills" ] || b=1
+[ -L "$SB/.agent/skills/verify-bad" ] && [ "$(readlink "$SB/.agent/skills/verify-bad")" = "../../.agents/skills/verify-bad" ] || b=1
+[ "$a$b" = 00 ]; ok "skill_links：项目内正本留在 .agents/skills/verify-*，.claude/skills 与 .agent/skills 补相对软链接；不往 \$HOME 写、不穿过指向 \$HOME 的软链接，已有的错软链接改回相对" $?
+
+# 13. fac verifier 收尾提交 skill_links 补出的相对软链接：模拟工人只提交 .agents/skills/verify-demo + .claude/skills/verify-demo，
+#     .agent/skills/verify-demo 由 skill_links 补建并显式提交；fac verifier 退出 0 后工作树干净、fac accept 不再因脏树拒派
+cat > "$EN/vdemo" <<'EVD'
+#!/usr/bin/env bash
+wt="$1"; out="$3"
+mkdir -p "$wt/.agents/skills/verify-demo/features" "$wt/.claude/skills" "$out"
+printf -- '---\nname: verify-demo\ndescription: 自检验收 skill\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > "$wt/.agents/skills/verify-demo/SKILL.md"
+printf '# 功能地图\n- [流程](flow.md)\n' > "$wt/.agents/skills/verify-demo/features/README.md"
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$wt/.agents/skills/verify-demo/features/flow.md"
+ln -sfn ../../.agents/skills/verify-demo "$wt/.claude/skills/verify-demo"
+git -C "$wt" add -- .agents/skills/verify-demo .claude/skills/verify-demo
+git -C "$wt" commit -qm '验收 skill'
+printf '建好了\n' > "$out/stdout.txt"; echo 0 > "$out/rc"
+exit 0
+EVD
+chmod +x "$EN/vdemo"
+FAC_NO_GOAL=自检 FAC_ENGINES="enga engb vdemo" bash "$F" verifier vdemo > "$T/vdemo.out" 2>&1; a=$?
+VW="$T/r/_tmp/wt-verifier"
+[ "$a" = 0 ] && [ -z "$(git -C "$VW" status --porcelain)" ] && [ -L "$VW/.agent/skills/verify-demo" ] && [ "$(readlink "$VW/.agent/skills/verify-demo")" = "../../.agents/skills/verify-demo" ] && [ -f "$VW/.agent/skills/verify-demo/SKILL.md" ] && [ -n "$(git -C "$VW" ls-files -- .agent/skills/verify-demo)" ]; b=$?
+[ "$b" = 0 ] || { echo "--verifier-skill-links rc=$a--"; tail -20 "$T/vdemo.out"; git -C "$VW" status --porcelain 2>/dev/null; }
+ok "fac verifier 收尾提交 skill_links 补出的相对软链接：只提交 .agents+.claude 的工人跑完退出 0，git status --porcelain 干净，.agent/skills/verify-demo 相对软链接生效并入库（负向核对：退回只调 skill_links 不提交，工作树脏、这条红）" $b

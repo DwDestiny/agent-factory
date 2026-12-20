@@ -161,11 +161,14 @@ faceng_load_one() {   # faceng_load_one <文件>：只认白名单键；值不�
   done < "$f"
 }
 
-faceng_init() {   # faceng_init <家> [输出目录]：定工人名、读配置、清环境。输出目录 out-<名字> 能认出变体名（远程那份叫 engine）
-  local fam="$1" outd="${2:-}" base cf
+faceng_init() {   # faceng_init <家> [输出目录]：定工人名、读配置、清环境。输出目录末段 out-<名字> 才认出变体名（远程那份叫 engine）
+  local fam="$1" outd="${2:-}" base cf ob
   FACENG_FAMILY="$fam"
   base="${0##*/}"
-  if [ -z "${FACENG_NAME:-}" ]; then case "$outd" in */out-*) FACENG_NAME="${outd##*/out-}";; *) FACENG_NAME="$base";; esac; fi
+  if [ -z "${FACENG_NAME:-}" ]; then
+    ob="${outd%/}"; ob="${ob##*/}"
+    case "$ob" in out-*) FACENG_NAME="${ob#out-}";; *) FACENG_NAME="$base";; esac
+  fi
   case "${FACENG_NAME}" in ''|engine|pi|zcode|devin) ;; *) ;; esac
   [ -n "${FACENG_NAME}" ] || FACENG_NAME="$fam"
   [ "${FACENG_NAME}" = engine ] && FACENG_NAME="$fam"

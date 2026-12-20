@@ -1013,7 +1013,7 @@ ok "界面硬闸·设计冻结包只在主检出 ROOT 目录、工作树无 .fac
 # fac accept 收尾：界面改动缺 manifest.json 必拦 VERIFIED 并输出缺项；视觉证据齐备则放行 VERIFIED
 uiwt="_tmp/wt-uia"; git worktree add -q "$uiwt" -b factory/uia main 2>/dev/null || git worktree add -q "$uiwt" factory/uia
 printf '.ui { color: #ff00aa; }\n' > "$uiwt/site.css"; git -C "$uiwt" add site.css; git -C "$uiwt" commit -qm uia
-for uj in uiacc_none uiacc_full; do mkdir -p "_tmp/factory/$uj"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$uj/brief.md"; done
+for uj in uiacc_none uiacc_full; do mkdir -p "_tmp/factory/$uj"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：界面验收\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$uj/brief.md"; done
 cat > "$EN/engui" <<'EUI'
 #!/usr/bin/env bash
 tok="$(sed -n 's/^轮次：//p' "$2" | head -1)"
