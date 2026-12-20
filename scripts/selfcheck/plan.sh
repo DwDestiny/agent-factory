@@ -28,7 +28,7 @@ sed 's/^| 写好了 |$/| T01 | 连点出两单，还没复验过 | 逻辑 | 中 
 sed 's/已修 |$/复验过 |/' $TV/v1.md > "$T/tv" && cp "$T/tv" $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0; echo '找出 1 条，没回' >> $TV/v1.md; bash "$F" trial >/dev/null 2>&1 && c=0; echo '12-12 说过，没回' >> $TV/v1.md; bash "$F" trial >/dev/null 2>&1; d=$?; bash "$F" trial ../x >/dev/null 2>&1; e=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && [ $c -ne 0 ] && has "$(cat "$T/o")" 没复验 && [ $d = 0 ] && [ $e -ne 0 ]; ok "发版前体验：没清单、没填完、没复验、没写哪天告诉用户的都不过" $?; rm -rf $TV .factory/versions.md
 mkdir -p "$T/cmd/commands"; echo 我的 > "$T/cmd/commands/factory-map.md"; (cd / && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands) > "$T/o"; C="$T/cmd/commands"
-[ "$(ls "$C" | wc -l | tr -d ' ')" = 7 ] && [ "$(cat "$C/factory-map.md")" = 我的 ] && grep -qF "$H/references/plan/define.md" "$C/factory-define.md" && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands --rm >/dev/null && [ "$(ls "$C")" = factory-map.md ]; ok "快捷命令装得上、拿得掉，不动你自己的" $?
+[ "$(ls "$C" | wc -l | tr -d ' ')" = "$(ls "$H/assets/commands"/*.md | wc -l | tr -d ' ')" ] && [ "$(cat "$C/factory-map.md")" = 我的 ] && grep -qF "$H/references/plan/define.md" "$C/factory-define.md" && CLAUDE_CONFIG_DIR="$T/cmd" bash "$F" commands --rm >/dev/null && [ "$(ls "$C")" = factory-map.md ]; ok "快捷命令装得上、拿得掉，不动你自己的" $?
 # Codex 主管也可以通过软链接使用。不能读 Claude 历史、写 Claude 命令或把空记录当成核对过。
 mkdir -p "$HOME/.agents/skills"; ln -s "$H" "$HOME/.agents/skills/factory"; CX="$HOME/.agents/skills/factory/fac"
 (
