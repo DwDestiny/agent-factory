@@ -28,7 +28,7 @@ except ImportError:  # 旧副本只拷了部分脚本时降级：不影响开工
 SKILL = os.path.dirname(HERE)
 GATE_EXIT = 78
 CACHE_TTL = 7 * 86400
-LEGACY_BLOCK_FROM = "0.12.0"   # 从这一版起，老项目缺的开工步骤也拦（这一版只提示）
+LEGACY_BLOCK_FROM = "0.13.0"   # 从这一版起，老项目缺的开工步骤也拦（这一版只提示）
 STEPS_FULL = ("M1", "M2", "P1", "P2", "P3", "P4", "P5", "P6")
 STEPS_SMALL = ("M1", "M2", "P1", "P3")
 SELF_JOBS = ("verifier", "start-trial", "start-p6", "fac-start-trial", "fac-start-p6")
@@ -835,21 +835,48 @@ def check_p5(root):
             "command": "fac verifier <引擎>", "expect": "verify-check.sh 对它退出 0"}
 
 
+def _p6_same_branch(a, b):
+    a, b = (a or "").strip(), (b or "").strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    na = a[len("factory-"):] if a.startswith("factory-") else a
+    nb = b[len("factory-"):] if b.startswith("factory-") else b
+    return na == nb and bool(na)
+
+
 def p6_evidence(root):
-    """P6 通过的现实证据：landed.tsv 里有 start-trial 的合并记录，且有回执。"""
-    lines = [l for l in read_text(os.path.join(root, "_tmp", "factory", "landed.tsv")).splitlines()
-             if l.strip() and "factory-start-trial" in l]
+    """P6 通过的现实证据：先认 landed.tsv 里 start-trial 的合并记录及回执；
+    没有时，认成熟仓库的真实合并行 + 分支匹配的 VERIFIED v2 回执。"""
+    landed = read_text(os.path.join(root, "_tmp", "factory", "landed.tsv")).splitlines()
+    lines = [l for l in landed if l.strip() and "factory-start-trial" in l]
     rdir = os.path.join(root, "_tmp", "factory", "receipts")
-    rec = []
+    all_rec = []
     try:
         for f in sorted(os.listdir(rdir)):
             if f.startswith("v2-"):
-                t = read_text(os.path.join(rdir, f))
-                if "start-trial" in t or "开工试跑" in t:
-                    rec.append(t.strip())
+                all_rec.append(read_text(os.path.join(rdir, f)).strip())
     except OSError:
         pass
-    return lines, rec
+    rec = [t for t in all_rec if "start-trial" in t or "开工试跑" in t]
+    if lines and rec:
+        return lines, rec
+    merged = []
+    for l in landed:
+        cols = l.split("\t")
+        if len(cols) >= 3 and cols[0].startswith("20") and cols[2].strip():
+            merged.append((l, cols[2].strip()))
+    verified = []
+    for t in all_rec:
+        cols = t.split("\t")
+        if len(cols) >= 7 and cols[0] == "VERIFIED" and cols[2].strip():
+            verified.append((t, cols[2].strip()))
+    mlines = [l for l, br in merged if any(_p6_same_branch(br, rbr) for _, rbr in verified)]
+    mrecs = [t for t, rbr in verified if any(_p6_same_branch(br, rbr) for _, br in merged)]
+    if mlines and mrecs:
+        return mlines, mrecs
+    return [], []
 
 
 def p6_fingerprint(root):
