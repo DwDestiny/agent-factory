@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="#quick-start"><img src="https://img.shields.io/badge/npx-30s_zero--key_demo-FF5A1F?logo=npm&logoColor=white" alt="30s zero-key demo"></a>
-  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?include_prereleases&color=141922&label=release" alt="Release"></a>
+  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=141922&label=release" alt="Release"></a>
   <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/DwDestiny/agent-factory/stargazers"><img src="https://img.shields.io/github/stars/DwDestiny/agent-factory?color=10B981&label=stars" alt="GitHub Stars"></a>
   <img src="https://img.shields.io/badge/license-MIT-141922" alt="MIT License">

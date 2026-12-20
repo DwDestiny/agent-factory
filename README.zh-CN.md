@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="#快速上手"><img src="https://img.shields.io/badge/npx-30%E7%A7%92%E9%9B%B6%E5%AF%86%E9%92%A5%E8%AF%95%E7%8E%A9-FF5A1F?logo=npm&logoColor=white" alt="30 秒零密钥试玩"></a>
-  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?include_prereleases&color=141922&label=%E7%89%88%E6%9C%AC" alt="版本"></a>
+  <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?color=141922&label=%E7%89%88%E6%9C%AC" alt="版本"></a>
   <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml/badge.svg" alt="自检"></a>
   <a href="https://github.com/DwDestiny/agent-factory/stargazers"><img src="https://img.shields.io/github/stars/DwDestiny/agent-factory?color=10B981&label=Stars" alt="GitHub Stars"></a>
   <img src="https://img.shields.io/badge/license-MIT-141922" alt="MIT 许可">
