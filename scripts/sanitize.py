@@ -7,7 +7,8 @@
 #      scan 对要出门的文件查常见密钥模式：私钥头、常见 token / API key 值、token/API key 赋值（键名可带 JSON/JS/YAML 引号）、带口令的 URL userinfo。
 #      赋值认完整成对引号里的字面量（引号前同种引号未闭合时视为外层字符串的闭合引号，跳过），
 #      以及配置/纯文本和 shell 脚本（.sh/.bash/.zsh 或 #! 指向 sh/bash/zsh/dash/ksh，含 /usr/bin/env [选项] 写法）里
-#      不含表达式特征的无引号字面量，排除占位/表达式；shell 引号字面量闭合后紧跟任意字符（拼接/重定向/参数）仍拦；
+#      不含表达式特征的无引号字面量，排除占位/表达式；已知密钥前缀（除 npm_ 纯小写标识符外）不因 fake/example 等占位词放行；
+#      shell 引号字面量闭合后紧跟任意字符（拼接/重定向/参数）仍拦；
 #      私钥头连注释行也拦（只跳过 re.compile/PATTERNS 正则模式定义行）；
 #      仓库级扫描（--rev 或根目录有 .git）只跳过真正的测试/自检夹具路径，支持 .factory/sanitize-allow 与行内 fac-sanitize-ok；
 #      worktree 场景合并读取当前工作树、--rev 提交、git 主检出与 origin/<FAC_BASE>（缺省依次 main/beta）的
@@ -406,16 +407,16 @@ def _secret_value(v):
         return False
     if any(ch in v for ch in "$(){}") or "\\" in v or not v.isascii():
         return False
+    if v.startswith("npm_") and _is_lower_ident(v):
+        return False
+    if KEY_PREFIX_FULL_RE.match(v):
+        return True
     if PLACEHOLDER_WORD_RE.search(v):
         return False
     if HEX_LONG_RE.match(v):
         return True
     if _is_ua_value(v):
         return False
-    if v.startswith("npm_") and _is_lower_ident(v):
-        return False
-    if KEY_PREFIX_FULL_RE.match(v):
-        return True
     if _is_upper_const_name(v) or _is_lower_ident(v):
         return False
     if "<" in v and ">" in v:
@@ -583,7 +584,7 @@ def _scan_text(path, lineno, line, findings, is_code, is_shell=False):
         findings.append((path, lineno, "URL 里的口令"))
     for m in KEY_PREFIX_ANY_RE.finditer(line):
         tok = m.group(0)
-        if PLACEHOLDER_WORD_RE.search(tok) or _is_lower_ident(tok):
+        if tok.startswith("npm_") and _is_lower_ident(tok):
             continue
         findings.append((path, lineno, "token/API key"))
         break
