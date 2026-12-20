@@ -1729,3 +1729,117 @@ E
   && [ "$k" = 2 ] && has "$(cat "$T/n35/comma2.out")" '--only forms && ./fac selfcheck --only ui'
 r=$?; [ $r = 0 ] || { echo "--n35 a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i j=$j k=$k--"; cat "$T/n35/ui.out" "$T/n35/rw.out" "$T/n35/rwok.out" "$T/n35/ok.out" "$T/n35/comma.out" "$T/n35/dq.out" "$T/n35/sq.out" "$T/n35/bt.out" "$T/n35/cnbad.out" "$T/n35/cnok.out" "$T/n35/comma2.out" 2>/dev/null; }
 ok "入队硬检查·新35：判据 --only 带引号/反引号/中文不存在节均退 2 并提示合法节名，--only uimeasure/文字 退 0；逗号拼多节按单节名退 2 并提示拆成两条命令；作者与返工任务书均覆盖" $r
+
+# pse0b. 试跑僵尸锁：超过宽限期（FAC_ENGINE_TRIAL_GRACE_S，缺省 60s）后核 leases/ 与 running/（尊重 FAC_HOME）里
+#        是否还有对应 (job, engine) 的活跃租约或存活进程；两者都无就自动清 trial 并返回 None，不盲锁整家 4 小时；
+#        宽限内、活跃租约、存活进程都照旧算在试。上游故障文本匹配只忽略 Python traceback 的 File 引用行和紧随其后的
+#        至多 1 行源码及可选 caret 行（self.send_error(502) 这种源码片段不算真实 HTTP 502），
+#        traceback 之后带缩进包裹的真实 HTTP 502 上游错误仍要认出，真 502 照旧判上游故障。
+#        （负向核对：trial_active 不看租约/进程，僵尸锁永不清，红；infer_fault 不剥 traceback 源码行，断管 traceback 判上游故障，红；
+#          greedy 吞掉 File 后所有缩进行，包裹的真实 502 漏判，红）
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYEF'
+import json, os, sys, time
+H, T = sys.argv[1], sys.argv[2]
+home = os.path.join(T, "efzombie"); root = os.path.join(T, "efzroot"); out = os.path.join(T, "efztb")
+os.makedirs(os.path.join(home, "engine-faults"), exist_ok=True)
+os.makedirs(root, exist_ok=True); os.makedirs(out, exist_ok=True)
+os.environ["FAC_HOME"] = home
+os.environ.pop("FAC_ENGINE_TRIAL_GRACE_S", None)
+import enginefault, placing
+now = time.time()
+def set_trial(started, job="tj", engine="zcode"):
+    p = os.path.join(home, "engine-faults", "zcode.json")
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"family": "zcode", "failures": [], "strikes": 1, "until": 0, "kind": "上游故障",
+                   "reason": "502", "trial": {"job": job, "engine": engine, "root": root, "started": started}}, f)
+def lease(name, job, eng, pid=None, start=None, dead=False):
+    d = os.path.join(home, "leases"); os.makedirs(d, exist_ok=True)
+    if dead:
+        row = {"job": job, "engine": eng, "pid": 999999, "proc_start": "1", "kind": "worker"}
+    else:
+        pid = pid or os.getpid()
+        row = {"job": job, "engine": eng, "pid": pid, "proc_start": start or placing.process_start(pid), "kind": "worker"}
+    with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+# 1. 宽限内：进程还没落盘也算在试
+set_trial(now - 10)
+assert enginefault.trial_active("zcode"), "宽限内应算在试"
+# 2. 超过宽限期，无租约无进程：僵尸锁清掉并返回 None
+set_trial(now - 120)
+assert enginefault.trial_active("zcode") is None, "僵尸试跑锁应清掉"
+assert enginefault.read_state("zcode").get("trial") is None, "trial 字段应自动清除"
+assert enginefault.start_trial("zcode", "next", "zcode", root), "僵尸锁清掉后应能重新登记下一条试跑"
+# 3. FAC_ENGINE_TRIAL_GRACE_S=0 时刚超过 1 秒就核
+os.environ["FAC_ENGINE_TRIAL_GRACE_S"] = "0"
+set_trial(now - 2)
+assert enginefault.trial_active("zcode") is None, "宽限 0 时应立即核并清僵尸"
+os.environ.pop("FAC_ENGINE_TRIAL_GRACE_S", None)
+# 4. 对应 (job, engine) 的活跃租约：保留试用
+set_trial(now - 120)
+lease("efz-live-lease", "tj", "zcode")
+assert enginefault.trial_active("zcode"), "活跃租约在应保留试用"
+os.unlink(os.path.join(home, "leases", "efz-live-lease"))
+# 5. 租约是别件活/别家引擎或死进程：不算，照样清
+set_trial(now - 120)
+lease("efz-other-job", "other", "zcode")
+assert enginefault.trial_active("zcode") is None, "别的活的租约不算本件试用"
+set_trial(now - 120)
+lease("efz-other-eng", "tj", "devin")
+assert enginefault.trial_active("zcode") is None, "别家引擎的租约不算本件试用"
+for n in ("efz-other-job", "efz-other-eng"):
+    try: os.unlink(os.path.join(home, "leases", n))
+    except OSError: pass
+set_trial(now - 120)
+lease("efz-dead", "tj", "zcode", dead=True)
+assert enginefault.trial_active("zcode") is None, "死进程的租约不算活跃"
+try: os.unlink(os.path.join(home, "leases", "efz-dead"))
+except OSError: pass
+# 6. 对应 (job, engine) 的存活进程（配置 running/<pid>）：保留试用；文件里的进程已死则清
+rd = os.path.join(home, "running"); os.makedirs(rd, exist_ok=True)
+set_trial(now - 120)
+open(os.path.join(rd, str(os.getpid())), "w").close()
+assert enginefault.trial_active("zcode"), "存活的 running 进程应保留试用"
+os.unlink(os.path.join(rd, str(os.getpid())))
+set_trial(now - 120)
+open(os.path.join(rd, "999999"), "w").close()
+assert enginefault.trial_active("zcode") is None, "已死的 running 进程不算"
+try: os.unlink(os.path.join(rd, "999999"))
+except OSError: pass
+# 7. traceback 源码行里的 502 不算上游故障；真 502 照旧
+tb = ('Traceback (most recent call last):\n'
+      '  File "/app/server.py", line 42, in send_error\n'
+      '    self.send_error(502)\n'
+      '    ^^^^^^^^^^^^^^^^^^^^\n'
+      'BrokenPipeError: [Errno 32] Broken pipe\n')
+open(os.path.join(out, "stderr.txt"), "w", encoding="utf-8").write(tb)
+open(os.path.join(out, "rc"), "w").write("1\n")
+got = enginefault.infer_fault(out, rc=1)
+assert got is None, "traceback 源码里的 502 不能判上游故障：%r" % (got,)
+# 7b. traceback 之后带缩进包裹的真实 HTTP 502 上游错误不能被一起剥掉
+tb_wrapped = ('  Traceback (most recent call last):\n'
+      '    File "/app/server.py", line 42, in send_error\n'
+      '      self.send_error(502)\n'
+      '      ^^^^^^^^^^^^^^^^^^^^\n'
+      '    BrokenPipeError: [Errno 32] Broken pipe\n'
+      '  upstream response:\n'
+      '    HTTP 502 Bad Gateway from upstream\n')
+open(os.path.join(out, "stderr.txt"), "w", encoding="utf-8").write(tb_wrapped)
+got = enginefault.infer_fault(out, rc=1)
+assert got and got.get("kind") == enginefault.UPSTREAM, "traceback 之后缩进包裹的真 502 应判上游故障：%r" % (got,)
+# 7c. 无 caret 时 File 行后只剥 1 行源码，紧跟的缩进真 502 仍要认出
+tb_no_caret = ('Traceback (most recent call last):\n'
+      '  File "/app/server.py", line 42, in send_error\n'
+      '    self.send_error(502)\n'
+      '    HTTP 502 Bad Gateway from upstream\n')
+open(os.path.join(out, "stderr.txt"), "w", encoding="utf-8").write(tb_no_caret)
+got = enginefault.infer_fault(out, rc=1)
+assert got and got.get("kind") == enginefault.UPSTREAM, "无 caret 时紧随源码行的缩进真 502 应判上游故障：%r" % (got,)
+open(os.path.join(out, "stderr.txt"), "w", encoding="utf-8").write("HTTP 502 Bad Gateway from upstream\n")
+got = enginefault.infer_fault(out, rc=1)
+assert got and got.get("kind") == enginefault.UPSTREAM, "真 502 仍应判上游故障：%r" % (got,)
+print("EFZOK")
+PYEF
+e=$?; has "$(cat "$T/efz.out" 2>/dev/null)" EFZOK >/dev/null 2>&1
+# 上一行只是占位，真结果看 python 退出码（断言失败会非 0，且 stderr 已打出原因）
+[ $e = 0 ]; r=$?; [ $r = 0 ] || { echo "--pse0b e=$e--"; }
+ok "试跑僵尸锁：超宽限后无活跃租约/存活进程自动清 trial（宽限 0 可立验）；有对应租约或存活进程照旧在试；traceback 源码 502 不再误判上游故障，traceback 后带缩进包裹的真 502 仍判上游故障 $e" $r

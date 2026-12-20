@@ -309,14 +309,17 @@ def chk(cond, msg):
 sh("git", "init", "-q", "--bare", os.path.join(IR, "o.git"), cwd=IR)
 sh("git", "clone", "-q", os.path.join(IR, "o.git"), R, cwd=IR)
 w(".gitignore", "_tmp/\n"); w("src/a.py", "def a(): return 1\n"); w("src/b.py", "def b(): return 2\n"); w("src/c.py", "def c(): return 3\n")
-w("src/core.py", "x\n"); w("tests/test_a.py", "import src.a\nfrom src import a\n")
+w("src/core.py", "x\n"); w("scripts/sec1.py", "x\n"); w("scripts/refsrc.py", "r\n")
+w("scripts/ci_kit.py", "def kit(): return 1\n"); w("scripts/ci_kit_test.py", "def test_kit(): assert True\n")
 w("scripts/selfcheck.sh", '#!/usr/bin/env bash\nprintf "%s %s\\n" "$(basename "$PWD")" "$*" >> "$INC_RAN"\n[ "$2" != sec2 ] || { echo "断言坏了：sec2"; exit 1; }\n')
 rows = [("1", "sec1.sh", "2"), ("2", "+sec1.sh sec2.sh", "3"), ("3", "sec3.sh", "1")]
 lines = ["set -u", "sc_shards() {", "  printf '%s" + "\\" + "n' " + "\\"]
 lines += ['    "%s\t%s\t%s"%s' % (a, b, c, " " + "\\" if i < len(rows) - 1 else "") for i, (a, b, c) in enumerate(rows)] + ["}"]
 w("scripts/selfcheck/common.sh", "\n".join(lines) + "\n")
 for s in ("sec1", "sec2", "sec3"):
-    w("scripts/selfcheck/%s.sh" % s, "#!/usr/bin/env bash\necho %s\n" % s)
+    body = "#!/usr/bin/env bash\necho %s\n" % s
+    if s == "sec2": body += "# see scripts/refsrc.py\n"
+    w("scripts/selfcheck/%s.sh" % s, body)
 w(".factory/config", "FAC_FORGE=github\nFAC_CI_PREFIX=ci/\n")
 w(".github/workflows/check.yml", "name: check\non:\n  push:\n    branches: [main, \"ci/**\"]\njobs: {}\n")
 CFG = {"core_full_paths": ["src/core.py", "src/drv/**"], "cross_platform_paths": ["src/win*"], "max_incremental_files": 12,
@@ -334,8 +337,11 @@ def plan(w, **kw): return impact.compute_plan(R, w, **kw)
 # 1. 规则命中走增量；作者只能并集；底线减不掉
 w1 = wt("inc1", lambda p: edit(p, "src/a.py", "def a(): return 2\n"))
 p = plan(w1)
-chk(p["mode"] == "incremental" and "sec1" in p["tests"] and "tests/test_a.py" in p["tests"] and "features/a.md" in p["features"], "规则 + 同名/引用 → 增量：%s" % json.dumps(p, ensure_ascii=False))
+chk(p["mode"] == "incremental" and p["tests"] == ["sec1"] and "features/a.md" in p["features"], "规则命中 → 增量：%s" % json.dumps(p, ensure_ascii=False))
 chk(p["changed_files"] == ["src/a.py"], "改动文件以 git diff 为准")
+w_der = wt("incder", lambda p: (edit(p, "scripts/sec1.py", "x2\n"), edit(p, "scripts/refsrc.py", "r2\n")))
+p = plan(w_der)
+chk(p["mode"] == "incremental" and p["tests"] == ["sec1", "sec2"], "同名/引用推导 → 增量：%s" % json.dumps(p, ensure_ascii=False))
 edit(w1, "_tmp/evidence/impact.json", json.dumps({"changed_files": [], "most_likely_to_break": ["a 的返回值"], "extra_tests": ["sec3"], "extra_features": ["features/x.md"],
                                                    "tests": [], "rules": [], "mode": "full", "core_full_paths": []}))
 p = plan(w1)
@@ -346,12 +352,12 @@ p = plan(w1)
 chk(p["mode"] == "incremental" and "sec1" in p["tests"] and "sec3" not in p["tests"], "作者的评估坏了静默忽略，回到底线")
 edit(w1, "_tmp/evidence/impact.json", json.dumps({"extra_tests": "sec3", "most_likely_to_break": [1]}))
 p = plan(w1)
-chk(p["tests"] == ["sec1", "tests/test_a.py"] and p["most_likely_to_break"] == [], "形状不对的当没写")
+chk(p["tests"] == ["sec1"] and p["most_likely_to_break"] == [], "形状不对的当没写")
 os.remove(os.path.join(w1, "_tmp", "evidence", "impact.json"))
 # 2. 没配映射：只按推导；推不出测试就全量
 os.rename(os.path.join(R, ".factory", "impact.json"), os.path.join(R, ".factory", "impact.json.off"))
-p = plan(w1)
-chk(p["mode"] == "incremental" and p["tests"] == ["tests/test_a.py"], "没配映射只按推导：%s" % json.dumps(p, ensure_ascii=False))
+p = plan(w_der)
+chk(p["mode"] == "incremental" and p["tests"] == ["sec1", "sec2"], "没配映射只按推导：%s" % json.dumps(p, ensure_ascii=False))
 p = plan(wt("incb", lambda p: edit(p, "src/b.py", "def b(): return 4\n")))
 chk(p["mode"] == "full" and "推不出必测的节" in p["reason"], "推不出确定性测试 → 全量")
 chk(impact.runner_for(R, w1, {"mode": "incremental", "tests": ["sec1", "sec2"]}) == ("bash scripts/selfcheck.sh --only {tests}", ["sec1", "sec2"]), "没配 incremental_cmd、节名都真有 → 内置逐节跑")
@@ -368,6 +374,21 @@ chk(plan(wt_common)["mode"] == "full", "改 common.sh 要回退全量：%s" % js
 chk(impact.runner_for(R, wt_common, {"mode": "incremental", "tests": ["common"]})[0] == "", "runner_for 不得输出 --only common")
 chk(impact.runner_for(R, wt_common, {"mode": "incremental", "tests": ["run", "partition"]})[0] == "", "runner_for 不得输出辅助脚本节名")
 chk(impact.runner_for(R, wt_common, {"mode": "incremental", "tests": ["sec1"]})[0] == "bash scripts/selfcheck.sh --only {tests}", "合法节名仍照旧可增量")
+# 2c. 模板含 --only 时，任何不在 sections(wt) 里的名字（含 scripts/ci_kit_test.py、tests/test_a.py 这类 .py 单测路径）
+#     都判非法并回退全量，绝不拼出 --only scripts/ci_kit_test.py 假红；不含 --only 的自定义命令照常保留文件路径
+w_ck = wt("incck", lambda p: edit(p, "scripts/ci_kit.py", "def kit(): return 2\n"))
+p = plan(w_ck)
+chk(p["mode"] == "full" and "scripts/ci_kit_test.py" in p["reason"], "--only 下 .py 单测路径回退全量：%s" % json.dumps(p, ensure_ascii=False))
+chk(impact._bad_sections(w_ck, ["scripts/ci_kit_test.py", "tests/test_a.py"], "bash scripts/selfcheck.sh --only {tests}") == ["scripts/ci_kit_test.py", "tests/test_a.py"],
+    "--only 下任何非节名都进 bad")
+chk(impact._bad_sections(w_ck, ["scripts/ci_kit_test.py", "tests/test_a.py"], "pytest {tests}") == [], "非 --only 命令保留 .py 路径")
+chk(impact.runner_for(R, w_ck, {"mode": "incremental", "tests": ["scripts/ci_kit_test.py"]})[0] == "", "--only 下 .py 路径不得进增量命令")
+w(".factory/impact.json", json.dumps(dict(CFG, incremental_cmd="pytest {tests}")))
+p = plan(w_ck)
+chk(p["mode"] == "incremental" and "scripts/ci_kit_test.py" in p["tests"], "非 --only 自定义测试命令照常保留文件路径：%s" % json.dumps(p, ensure_ascii=False))
+chk(impact.runner_for(R, w_ck, {"mode": "incremental", "tests": ["scripts/ci_kit_test.py", "tests/test_a.py"]}) == ("pytest {tests}", ["scripts/ci_kit_test.py", "tests/test_a.py"]),
+    "pytest {tests} 路径透传")
+cfg()
 # 3. 核心文件、核心目录、跨平台文件 → 全量
 chk("核心公共文件" in plan(wt("inccore", lambda p: edit(p, "src/core.py", "y\n")))["reason"], "改了核心公共文件 → 全量")
 chk(plan(wt("incdrv", lambda p: edit(p, "src/drv/x/y.sh", "z\n")))["mode"] == "full", "核心目录 ** 下的文件 → 全量")

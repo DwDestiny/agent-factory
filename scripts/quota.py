@@ -873,6 +873,21 @@ def _dyn_snapshot(root, now):
         return None
 
 
+def _static_cap_of(engine):
+    """静态账号并发上限：唯一真源在 placing.static_cap_limit（FAC_CAP_<工人> > WORKER_CAPS > 启动脚本头部
+    “# 账号并发上限：N”）。都没有或非法返回 None。"""
+    try:
+        cap = placing.static_cap_limit(engine)
+    except Exception:
+        return None
+    if cap is None:
+        return None
+    try:
+        return int(cap)
+    except (TypeError, ValueError):
+        return None
+
+
 def _dyn_caps(root, now=None, engines=None, snapshot=None):
     """把静态并发满和动态收缩后满的引擎并在一起：返回 (capped 列表, 动态阻塞原因表)。"""
     now = time.time() if now is None else now
@@ -881,17 +896,29 @@ def _dyn_caps(root, now=None, engines=None, snapshot=None):
     except Exception:
         capped = []
     reasons = {}
+    try:
+        leases = placing.active_leases(placing.read_leases())
+    except Exception:
+        leases = []
+    names = list(engines) if engines is not None else list_engines()
+    # 静态账号并发上限也照活跃租约数当场核（含启动脚本头部的“账号并发上限”）：满了在选人阶段就标 capped，
+    # 让出给同家族空闲姐妹账号，不给 placing 拒放再回队的裂脑机会。
+    for g in names:
+        cap = _static_cap_of(g)
+        if cap is None:
+            continue
+        try:
+            running = placing.cap_count(g, leases)
+        except Exception:
+            running = 0
+        if running >= cap and g not in capped:
+            capped.append(g)
     if health_score is None:
         return capped, reasons
     try:
         if not health_score.enabled():
             return capped, reasons
         snap = snapshot if isinstance(snapshot, dict) else health_score.build_snapshot(root=root, now=now)
-        try:
-            leases = placing.active_leases(placing.read_leases())
-        except Exception:
-            leases = []
-        names = list(engines) if engines is not None else list_engines()
         for g in names:
             try:
                 base = placing.static_cap_limit(g) if hasattr(placing, "static_cap_limit") else placing.cap_limit(g)
@@ -1652,6 +1679,11 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             if s and s["max_used"] >= HIGH_PCT and not priority:
                 continue
             q.append(g)
+        # 放宽兜底：有非冷却候选（capped/near 等在役引擎）时只留它们，别让还在 cooling 的引擎（哪怕免费）
+        # 压过并发暂满的引擎；全部都在冷却时保持原有兜底顺序
+        live = [x for x in q if kind_by.get(x) != "cooling"]
+        if live:
+            q = live
         ok = q
     if not ok:
         return {"engine": "", "note": fallback_note, "why": "\n".join(msg), "stderr": msg, "kinds": kind_by}
@@ -1916,7 +1948,9 @@ def _brief_meta(path):
 
 def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priority=False, extra_nots=()):
     """有别家能接这家活的额度吗？只按具体引擎名排除 engine 本身（同一家姐妹账号额度独立、未冷却照旧可替）；
-    理由写“只有那家能做”的不换。审查/验收仍受作者组与长冷却回退同一套规则约束，绝不把作者家族塞给审验。"""
+    理由写“只有那家能做”的不换。候选还要经 engine_block_line 核一遍：冷却（含工人故障冷却）、95%、
+    非优先的 85%、并发满都不算能立即接活，返回空串，免得把另一家同样在歇的当替代者反复退 75。
+    审查/验收仍受作者组与长冷却回退同一套规则约束，绝不把作者家族塞给审验。"""
     meta = _brief_meta(brief) if brief else {}
     if "只有那家能做" in (meta.get("reason") or ""):
         return ""
@@ -1930,6 +1964,12 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
                         job_thing=_thing_of(job) if job else "", exclude_engines=[engine])
     alt = res.get("engine") or ""
     if not alt or alt == engine:
+        return ""
+    now = time.time()
+    capped, capped_why = _dyn_caps(root, now=now, engines=list_engines())
+    line, _kind, _until = engine_block_line(root, alt, role=role, priority=priority or meta.get("priority", False),
+                                            capped=capped, capped_why=capped_why, now=now)
+    if line:
         return ""
     if role in JUDGE_ROLES:
         authfams = {places.family(x) for x in auths if x}

@@ -13,6 +13,7 @@ case "$mode" in
   quota0err) echo 'Error: Agent error: Your weekly usage quota has been exhausted.' >&2; exit 0 ;;
   bigreport) i=0; while [ "$i" -lt 60 ]; do i=$((i+1)); echo "quota discussion line $i: normal long report mentioning quota and cooldown behavior across engines"; done; exit 0 ;;
   shortquotaish) printf '%s\n' '改好了：把并发上限从 3 提到 5，余额和 credit 字段也补了测试，billing 说明和 balance 对账更新了，全部测试通过。'; exit 0 ;;
+  dailyquotaish) printf '%s\n' 'Daily free request allowance: 100 requests remaining today'; exit 0 ;;
   empty) exit 0 ;;
   envtest)
     printf 'token=%s runtoken=%s sandbox=%s secret=%s key=%s\n' "${FAKE_API_TOKEN:-none}" "${FAC_RUN_TOKEN:-none}" "${FACENG_SANDBOXED:-?}" "$([ -e "$HOME/secret" ] && echo visible || echo hidden)" "$([ -r "$FAKE_KEY_PATH" ] && echo visible || echo hidden)"
@@ -366,3 +367,44 @@ if bwrap --dev-bind / / -- true >/dev/null 2>&1; then
 else
   ok "跳过真沙箱写会话：这台机器的 bwrap 起不了沙箱" 0
 fi
+
+# 每日免费额度耗尽：model_daily_limit 与 daily free (request) allowance 都要有耗尽/错误语境才判 quota，
+# 并解析 resets at 00:00 UTC 的精确 UTC 重置时刻，不再落成普通 rate（被 try again 抢走）15 秒重试；
+# 正常成功短输出里的剩余额度字样（rc=0）必须判 other、保持 rc=0、不写 cooldown。
+# （负向核对：strong_quota 少这两条，带 try again 的报错落成 rate，红；这两条裸匹配，正常短输出判 quota，红）
+python3 - "$H/scripts/engines/engine-classify.py" > "$T/classify-daily.out" 2>&1 <<'PYCLD'
+import calendar, os, subprocess, sys, tempfile, time
+clf = sys.argv[1]
+def run(t):
+    fd, p = tempfile.mkstemp(); os.close(fd)
+    with open(p, "w", encoding="utf-8") as f: f.write(t)
+    try: out = subprocess.check_output(["python3", clf, p], text=True).rstrip("\n")
+    finally: os.unlink(p)
+    parts = out.split("\t")
+    assert len(parts) == 4, out
+    return parts[0], int(parts[1]), int(parts[2]), parts[3]
+now = int(time.time()); g = time.gmtime(now)
+mid = calendar.timegm((g.tm_year, g.tm_mon, g.tm_mday, 0, 0, 0, 0, 0, 0))
+if mid <= now: mid += 86400
+for t in ("Error: model_daily_limit reached. Please try again later. resets at 00:00 UTC",
+          "Free tier: daily free request allowance exhausted. Too many requests, try again. resets at 00:00 UTC",
+          "daily free allowance exceeded, try again later. Resets at 00:00 UTC",
+          "{\"error\":{\"code\":\"model_daily_limit\"}} resets at 00:00 UTC",
+          "{\"error\":{\"type\":\"model_daily_limit\"}} resets at 00:00 UTC"):
+    k, s, r, why = run(t)
+    assert k == "quota", (t, k, s, r)
+    assert r == mid and abs(s - max(60, mid - now)) <= 2, (t, k, s, r, mid)
+for t in ("Daily free request allowance: 100 requests remaining today",
+          "model_daily_limit is mentioned in docs, remaining today"):
+    k, s, r, why = run(t)
+    assert k == "other", (t, k, s, r)
+print("CLFDOK")
+PYCLD
+r=$?; has "$(cat "$T/classify-daily.out" 2>/dev/null)" CLFDOK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/classify-daily.out" 2>/dev/null
+ok "每日免费额度：耗尽/错误语境下 model_daily_limit / daily free request allowance 判 quota，resets at 00:00 UTC 解析为下一次 UTC 零点时间戳而不是普通 rate 15 秒重试；正常剩余额度短输出判 other" "$r"
+# 负向集成：正常退 0 的短输出「Daily free request allowance: 100 requests remaining today」判 other、保持 rc=0、不写 cooldown
+mkdir -p "$T/o-dailyish"; runpi dailyquotaish "$T/o-dailyish" 20; a=$?
+ck="$(python3 "$CLF" "$T/o-dailyish/stdout.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 0 ] && grep -q 'Daily free request allowance: 100 requests remaining today' "$T/o-dailyish/stdout.txt" && [ "$ck" = other ] && [ ! -e "$T/o-dailyish/cooldown" ]; b=$?
+[ "$a$b" = "00" ]; r=$?
+ok "负向：正常退 0 的短输出含每日免费额度剩余字样（100 requests remaining）不误判 quota，判 other、保持 rc=0、不写 cooldown" "$r"

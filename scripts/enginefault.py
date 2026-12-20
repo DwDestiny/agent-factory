@@ -27,6 +27,7 @@ BASE_COOLDOWN_S = 900   # 上游故障、起不来先歇 15 分钟
 MAX_COOLDOWN_S = 14400  # 再倒翻倍，最多 4 小时
 SEVERE_COOLDOWN_S = 86400
 TRIAL_S = 4 * 3600      # 试用一件最长这么久（任务书最长 3 小时，留收尾余量）
+TRIAL_GRACE_S = 60      # 刚登记试用的宽限：这段时间里进程/租约还没落盘不算僵尸
 WAKE_DEDUPE_S = 3600
 
 
@@ -174,6 +175,30 @@ def activity_seen(outdir):
     return False
 
 
+_TB_FILE_RE = re.compile(r'^\s*File\s+"[^"]*",\s*line\s+\d+(?:,\s*in\s+.*)?$')
+_TB_CARET_RE = re.compile(r'^\s*[\^~]+\s*$')
+
+
+def _strip_traceback_source(text):
+    """去掉 Python traceback 的 File 引用行和紧跟的至多 1 行缩进源码及可选 caret 行，
+    免得源码里的 502 被当成上游 502 故障；不吞后续带缩进的真实错误/状态码行。"""
+    out = []
+    lines = (text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if _TB_FILE_RE.match(line):
+            i += 1
+            if i < len(lines) and lines[i][:1] in (" ", "\t") and not _TB_FILE_RE.match(lines[i]):
+                i += 1
+            if i < len(lines) and _TB_CARET_RE.match(lines[i]):
+                i += 1
+            continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
 def infer_fault(outdir, rc=None, started=0):
     """没写 engine-fault.txt 时认常见的。认不出返回 None；机器、场所的事不在这里猜。"""
     if not outdir:
@@ -185,7 +210,7 @@ def infer_fault(outdir, rc=None, started=0):
         t = read_text(os.path.join(outdir, name))
         if t:
             blobs.append(t)
-    text = "\n".join(blobs)
+    text = _strip_traceback_source("\n".join(blobs))
     low = text.lower()
     def hit(kind, pat, default):
         detail = first_matching_line(text, pat) or default
@@ -265,6 +290,146 @@ def fault_cooling_text(family, at=None):
     return "到 {} 恢复（{}{}）".format(cooling_clock(cool["until"], at), cool.get("kind") or UPSTREAM, "：{}".format(why) if why else "")
 
 
+def _trial_grace_s():
+    raw = os.environ.get("FAC_ENGINE_TRIAL_GRACE_S", "")
+    if raw == "":
+        return float(TRIAL_GRACE_S)
+    try:
+        v = float(raw)
+        return v if v >= 0 else 0.0
+    except ValueError:
+        return float(TRIAL_GRACE_S)
+
+
+def _pid_alive(pid):
+    try:
+        p = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if p <= 1:
+        return False
+    try:
+        os.kill(p, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _proc_cmdline(pid):
+    try:
+        with open("/proc/{}/cmdline".format(int(pid)), "rb") as f:
+            raw = f.read(8192)
+        return raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        import subprocess
+        p = subprocess.run(["ps", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True, timeout=3)
+        return (p.stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def _trial_lease_active(fac, tr):
+    job = str(tr.get("job") or "")
+    engine = str(tr.get("engine") or "")
+    d = os.path.join(fac, "leases")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return False
+    for name in names:
+        if name.startswith(".") or name == "queue" or name.endswith(".tmp"):
+            continue
+        path = os.path.join(d, name)
+        try:
+            if not os.path.isfile(path):
+                continue
+        except OSError:
+            continue
+        row = placing.read_json_line(path)
+        if not isinstance(row, dict):
+            continue
+        if job and str(row.get("job") or "") != job:
+            continue
+        if engine and str(row.get("engine") or "") != engine:
+            continue
+        if not job and not engine:
+            continue
+        if row.get("lost") or row.get("held"):
+            return True
+        pid = row.get("pid")
+        start = row.get("proc_start") or ""
+        if start:
+            try:
+                if placing.process_alive(pid, start):
+                    return True
+            except Exception:
+                pass
+        elif _pid_alive(pid):
+            return True
+    return False
+
+
+def _trial_running_active(fac, tr):
+    job = str(tr.get("job") or "")
+    engine = str(tr.get("engine") or "")
+    d = os.path.join(fac, "running")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return False
+    for name in names:
+        if name.startswith("."):
+            continue
+        path = os.path.join(d, name)
+        try:
+            if not os.path.isfile(path):
+                continue
+        except OSError:
+            continue
+        m = re.match(r"(\d+)", name)
+        pid = int(m.group(1)) if m else 0
+        if not pid:
+            pid = placing.read_uint_text(read_text(path, 200), 1, 0) or 0
+        if not _pid_alive(pid):
+            continue
+        text = _proc_cmdline(pid)
+        if not text:
+            return True   # 读不到命令行：保守当它还在跑，不清试用
+        if job and job not in text:
+            if "fac" in text and re.search(r"\brun\b", text):
+                continue   # 明明白白是别的活
+            return True
+        if engine and engine not in text:
+            if "fac" in text and re.search(r"\brun\b", text):
+                continue
+            return True
+        return True
+    return False
+
+
+def _trial_has_activity(tr):
+    fac = fac_home()
+    return _trial_lease_active(fac, tr) or _trial_running_active(fac, tr)
+
+
+def _clear_zombie_trial(family, tr):
+    def clr(st):
+        cur = st.get("trial") or {}
+        if not cur:
+            return
+        same = (str(cur.get("job") or "") == str(tr.get("job") or "") and
+                str(cur.get("engine") or "") == str(tr.get("engine") or "") and
+                str(cur.get("started")) == str(tr.get("started")))
+        if same:
+            st["trial"] = None
+    try:
+        update_state(family, clr)
+    except Exception:
+        pass
+
+
 def trial_active(family, at=None):
     at = at or now()
     st = read_state(family)
@@ -277,8 +442,13 @@ def trial_active(family, at=None):
         limit = float(os.environ.get("FAC_ENGINE_TRIAL_S", TRIAL_S))
     except ValueError:
         limit = TRIAL_S
-    if tr and began and at - began <= limit:
+    if not (tr and began and at - began <= limit):
+        return None
+    if at - began <= _trial_grace_s():
         return tr
+    if _trial_has_activity(tr):
+        return tr
+    _clear_zombie_trial(family, tr)
     return None
 
 
