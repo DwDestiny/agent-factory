@@ -12,14 +12,14 @@ const die = (m) => { console.error(m); process.exit(1); };
 const HELP = `agent-factory 安装器 / installer
 
 用法 / Usage:
-  npx agent-factory                     安装到 Claude Code (~/.claude/skills/factory) / install for Claude Code
-  npx agent-factory --codex             安装到 Codex (~/.agents/skills/factory) / install for Codex
-  npx agent-factory --antigravity       安装到 Antigravity (~/.agents/skills/factory) / install for Antigravity
-  npx agent-factory --beta              使用测试版通道 / use beta channel
-  npx agent-factory --demo [--fast] [--no-open] [--keep] [--out <dir>] [--json]
-                                        30 秒零密钥本地试玩（不联网、不碰安装目录）
-                                        30s zero-key local demo (no network, no install)
-  npx agent-factory --help, -h          显示本用法 / show this help
+  npx @destinydw/agent-factory                安装到 Claude Code (~/.claude/skills/factory) / install for Claude Code
+  npx @destinydw/agent-factory --codex        安装到 Codex (~/.agents/skills/factory) / install for Codex
+  npx @destinydw/agent-factory --antigravity  安装到 Antigravity (~/.agents/skills/factory) / install for Antigravity
+  npx @destinydw/agent-factory --beta         使用测试版通道 / use beta channel
+  npx @destinydw/agent-factory --demo [--fast] [--no-open] [--keep] [--out <dir>] [--json]
+                                              30 秒零密钥本地试玩（不联网、不碰安装目录）
+                                              30s zero-key local demo (no network, no install)
+  npx @destinydw/agent-factory --help, -h     显示本用法 / show this help
 
 默认装入 Claude Code。Default installs into Claude Code.
 `;
@@ -60,7 +60,8 @@ if (existsSync(dest)) {
   if (shared) {
     let owned = false;
     try {
-      owned = JSON.parse(readFileSync(join(dest, "package.json"), "utf8")).name === "agent-factory"
+      const pkgName = JSON.parse(readFileSync(join(dest, "package.json"), "utf8")).name;
+      owned = (pkgName === "@destinydw/agent-factory" || pkgName === "agent-factory")
         && existsSync(join(dest, ".git"));
     } catch { /* 不能确认来源时保留原目录 */ }
     if (!owned) die(dest + " 已有其他安装，请用原方式更新。 Use the original installer to update.");

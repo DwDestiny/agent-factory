@@ -51,7 +51,7 @@ case "$v" in
   else notes="$notes"$'\n\n'"没走测试期：$why"; fi ;;
 esac
 # 发版说明：中英双语（标题 + 原样 CHANGELOG 正文 + 30 秒试玩/升级 + 对应版本 README/CHANGELOG 链接）
-notes="$(printf '## Highlights · 本版亮点 (v%s)\n\n%s\n\n### Quick Try · 30 秒本地试玩 & 升级\n\n```bash\nnpx agent-factory --demo\nnpx skills add DwDestiny/agent-factory -g\nfac update\n```\n\n- [README (English)](https://github.com/DwDestiny/agent-factory/blob/v%s/README.md)\n- [README (简体中文)](https://github.com/DwDestiny/agent-factory/blob/v%s/README.zh-CN.md)\n- [CHANGELOG](https://github.com/DwDestiny/agent-factory/blob/v%s/CHANGELOG.md)\n' "$v" "$notes" "$v" "$v" "$v")"
+notes="$(printf '## Highlights · 本版亮点 (v%s)\n\n%s\n\n### Quick Try · 30 秒本地试玩 & 升级\n\n```bash\nnpx @destinydw/agent-factory --demo\nnpx skills add DwDestiny/agent-factory -g\nfac update\n```\n\n- [README (English)](https://github.com/DwDestiny/agent-factory/blob/v%s/README.md)\n- [README (简体中文)](https://github.com/DwDestiny/agent-factory/blob/v%s/README.zh-CN.md)\n- [CHANGELOG](https://github.com/DwDestiny/agent-factory/blob/v%s/CHANGELOG.md)\n' "$v" "$notes" "$v" "$v" "$v")"
 git tag -a "v$v" -m "v$v"
 if [ "$pre" = --latest ]; then git push -q --atomic origin "v$v" "HEAD:refs/heads/main" "HEAD:refs/heads/stable"; else git push -q origin "v$v"; fi
 gh release create "v$v" --verify-tag --title "v$v" --notes "$notes" $pre

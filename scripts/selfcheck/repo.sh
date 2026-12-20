@@ -342,7 +342,7 @@ p = sys.argv[1]
 old = open(p, encoding='utf-8').read()
 body = old.split('\n', 2)[2]
 open(p, 'w', encoding='utf-8').write(
-    '# 小工具\n\n```\nnpx agent-factory --demo\n```\n\n'
+    '# 小工具\n\n```\nnpx @destinydw/agent-factory --demo\n```\n\n'
     '<img src="assets/demo.svg" alt="演示">\n\n' + body)
 PYGROWTH2
 printf 'name: Bug\n' > "$PG1/.github/ISSUE_TEMPLATE/bug.yml"
@@ -383,7 +383,7 @@ import sys
 p = sys.argv[1]
 old = open(p, encoding='utf-8').read()
 body = old.split('\n', 2)[2]
-open(p, 'w', encoding='utf-8').write('# 小工具\n\n```\nnpx agent-factory --demo\n```\n\n![演示](assets/演示.svg)\n\n' + body)
+open(p, 'w', encoding='utf-8').write('# 小工具\n\n```\nnpx @destinydw/agent-factory --demo\n```\n\n![演示](assets/演示.svg)\n\n' + body)
 PYGA
 (cd "$GA" && git add -A && git commit -qm ascii-bad)
 FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$GA" --json > "$T/ga1.json" 2>&1; ga1=$?
@@ -456,7 +456,7 @@ gf2=$?
 python3 - "$GF/README.md" <<'PYGF3'
 import sys
 p = sys.argv[1]
-s = open(p, encoding='utf-8').read().replace('这里只是一段说明文字，不是可复制的安装命令。', 'npx agent-factory --demo')
+s = open(p, encoding='utf-8').read().replace('这里只是一段说明文字，不是可复制的安装命令。', 'npx @destinydw/agent-factory --demo')
 open(p, 'w', encoding='utf-8').write(s)
 PYGF3
 (cd "$GF" && git add -A && git commit -qm cmd)
@@ -491,7 +491,7 @@ gp2=$?
 python3 - "$GP/README.md" <<'PYGP3'
 import sys
 p = sys.argv[1]
-s = open(p, encoding='utf-8').read().replace('Bash 4+ required\n```', 'Bash 4+ required\n$ npx agent-factory --demo\n```', 1)
+s = open(p, encoding='utf-8').read().replace('Bash 4+ required\n```', 'Bash 4+ required\n$ npx @destinydw/agent-factory --demo\n```', 1)
 open(p, 'w', encoding='utf-8').write(s)
 PYGP3
 (cd "$GP" && git add -A && git commit -qm cmd)

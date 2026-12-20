@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Input: 无（可选 --fast、--no-open、--keep、--out <目录>、--json、--help）。
 Output: 本地临时示例仓库上的真实并行 Git 工作流与自包含五层看板 board.html；--json 输出机器可读 JSON。
-Pos: `fac demo` / `npx agent-factory --demo` 的入口；零联网、零 API Key，只用标准库和同目录 board_ui.py/cli_ui.py。"""
+Pos: `fac demo` / `npx @destinydw/agent-factory --demo` 的入口；零联网、零 API Key，只用标准库和同目录 board_ui.py/cli_ui.py。"""
 import html
 import json
 import os

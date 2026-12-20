@@ -18,7 +18,7 @@
 **Turn Claude Code, Codex, or Antigravity from a solo coder into a multi-agent software factory.** Your expensive model stays in the director's chair—specifying, splitting, reviewing evidence, and deciding merges—while parallel workers build in isolated `git worktrees`, an independent model family verifies every change hands-on, and deterministic scripts enforce every gate.
 
 ```bash
-npx agent-factory --demo                  # 30s zero-API-key local sandbox demo
+npx @destinydw/agent-factory --demo        # 30s zero-API-key local sandbox demo
 npx skills add DwDestiny/agent-factory -g # install for Claude Code / Codex / Antigravity
 ```
 
@@ -83,7 +83,7 @@ npx skills add DwDestiny/agent-factory -g # install for Claude Code / Codex / An
 No paid keys, no remote hosts, no changes to your real repositories:
 
 ```bash
-npx agent-factory --demo
+npx @destinydw/agent-factory --demo
 ```
 
 It spins up an isolated temporary git repository, runs 3 parallel worktree slices, catches & fixes a deliberate defect in cross-model QA, passes incremental CI, batch-merges, and outputs a live self-contained 5-tier `fac board` HTML report.
@@ -92,10 +92,10 @@ It spins up an isolated temporary git repository, runs 3 parallel worktree slice
 
 | Host Lead CLI | Install Command | Start in Your Project |
 |---|---|---|
-| **Claude Code** | `npx skills add DwDestiny/agent-factory -g` (or `npx agent-factory`) | `/factory I want to build…` |
-| **Codex CLI** | `npx agent-factory --codex` | `$factory I want to build…` |
-| **Antigravity** | `npx agent-factory --antigravity` | Say: `start the factory. I want to build…` |
-| **Beta channel** | Append `--beta` (e.g. `npx agent-factory --beta`) | Switch anytime with `fac update beta` |
+| **Claude Code** | `npx skills add DwDestiny/agent-factory -g` (or `npx @destinydw/agent-factory`) | `/factory I want to build…` |
+| **Codex CLI** | `npx @destinydw/agent-factory --codex` | `$factory I want to build…` |
+| **Antigravity** | `npx @destinydw/agent-factory --antigravity` | Say: `start the factory. I want to build…` |
+| **Beta channel** | Append `--beta` (e.g. `npx @destinydw/agent-factory --beta`) | Switch anytime with `fac update beta` |
 
 Prerequisites: `git`, `bash`, `python3`, `node >= 18` (plus `gh` for GitHub PR/CI automation; Chrome/Chromium for `fac ui shots`).
 
@@ -157,18 +157,6 @@ Using Agent Factory to build your open-source project? Add the badge to your REA
 ```
 
 [![Built with Agent Factory](https://img.shields.io/badge/Built_with-Agent_Factory-FF5A1F?style=flat-square&logo=github)](https://github.com/DwDestiny/agent-factory)
-
-## Star History
-
-<a href="https://star-history.com/#DwDestiny/agent-factory&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=DwDestiny/agent-factory&type=Date&theme=dark">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=DwDestiny/agent-factory&type=Date">
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=DwDestiny/agent-factory&type=Date" width="100%">
-  </picture>
-</a>
-
----
 
 ## Credits & License
 
