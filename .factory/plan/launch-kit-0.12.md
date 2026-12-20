@@ -3,7 +3,7 @@
 > v0.1 · 2026-12-20 · 维护：主控 · 配合 `v0.12.0` 正式版 + GitHub Pages 机械线稿官网上线使用（所有数据均为本仓实测与脱敏样本）
 
 ## 0. 发布前核对清单
-- [ ] `v0.12.0` 正式版已推 `main`/`stable` 且 npm 包 `agent-factory` 可 `npx agent-factory --demo` 直跑；
+- [ ] `v0.12.0` 正式版已推 `main`/`stable` 且 npm 包 `@destinydw/agent-factory` 可 `npx @destinydw/agent-factory --demo` 直跑；
 - [ ] GitHub Pages 官网 `https://dwdestiny.github.io/agent-factory/` 已自动部署并填入仓库 `Homepage`；
 - [ ] 仓库 Social Preview（1280×640 机械线稿）已生效；
 - [ ] 准备好 16 秒高清演示视频（`_tmp/batch2-seed/demo-pipeline.mp4`）供 X / 掘金 / 少数派嵌入。
@@ -29,7 +29,7 @@
 > You can try the full pipeline locally in 30 seconds with **zero API keys** (it spins up a temp sandbox repo, runs 3 parallel worktrees, triggers a QA rejection & fix, runs incremental tests, batch-merges, and opens a 5-tier telemetry board):
 >
 > ```
-> npx agent-factory --demo
+> npx @destinydw/agent-factory --demo
 > ```
 >
 > Live interactive 5-tier board & mechanical assembly-line tour: https://dwdestiny.github.io/agent-factory/
@@ -47,7 +47,7 @@
 **Body要点**：
 1. 痛点直击：单兵聊天模式烧光周额度、自己写自己说“测试通过”、多分支冲突不断；
 2. 解法三板斧：主管只定目标与拆活（周额度降到 ~7%）+ 隔离 worktree 并行 + 跨模型审验回执 + 增量 CI 合批；
-3. 30 秒零密钥试玩命令 `npx agent-factory --demo` + 在线可点五层看板链接 + 附上机械线稿动图/视频；
+3. 30 秒零密钥试玩命令 `npx @destinydw/agent-factory --demo` + 在线可点五层看板链接 + 附上机械线稿动图/视频；
 4. `r/LocalLLaMA` 版重点突出**免登录免费 OpenCode 工人**与跨模型混合调度（高智商模型把关 + 便宜/免费模型并行搬砖）。
 
 ---
@@ -58,7 +58,7 @@
   `Single AI coding agents hit 3 walls fast: serial speed, self-graded bugs, and burned weekly quotas.`
   `We open-sourced Agent Factory: 1 lead directs, parallel workers build in isolated git worktrees, a different model verifies with machine receipts, and batch CI ships 3–5 branches in 1 pass.`
   `Try it in 30s with $0 / no API keys:`
-  `npx agent-factory --demo`
+  `npx @destinydw/agent-factory --demo`
   `https://dwdestiny.github.io/agent-factory/` [Attach `demo-pipeline.mp4`]
 - **Tweet 2 (Architecture)**：拆活硬闸（≤600 LOC）+ 双轨 UI 冻结（`tokens.json`）+ 红色返工轨；
 - **Tweet 3 (Live Board & Numbers)**：贴上实机五层决策看板截图与在线交互链接（`demo-board.html`）；
@@ -72,7 +72,7 @@
 `开源了一个把 Claude Code / Codex 变成「软件工厂」的工具：隔离 worktree 并行开发 + 跨模型交叉验收 + 增量 CI + 五层看板（30 秒零密钥本地可试玩）`
 
 **结构**：
-1. **30 秒先看效果**：直接给 `npx agent-factory --demo` 和机械线稿官网/在线可点五层看板链接，不废话；
+1. **30 秒先看效果**：直接给 `npx @destinydw/agent-factory --demo` 和机械线稿官网/在线可点五层看板链接，不废话；
 2. **真踩过的坑怎么变成硬护栏**：为什么「散文规则」拦不住 Agent → 升级成 `fac add` 拆活硬闸、独立 `fac accept` 回执、`fac ui gate` 令牌扫描、`fac land --batch` 合批与全机单实例巡检；
 3. **成本与效率实测**：最强模型只做主幕僚把关（周额度压到 ~7%），重体力并行交给高性价比或免登录免费 OpenCode 工人；
 4. **开源与安全红线**：MIT 协议、本地配置与公开仓严格隔离、失败关闭脱敏扫描；欢迎 Star / PR / 体验反馈。

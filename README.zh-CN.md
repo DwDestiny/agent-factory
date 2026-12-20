@@ -18,7 +18,7 @@
 **把 Claude Code、Codex 或 Antigravity 从单兵写手升级成多智能体软件工厂。** 最贵的模型只坐指挥台——想清楚需求、拆并行任务、核验收证据、拍板合并；便宜且高速的并行工人在隔离 `git worktree` 里同时施工，另一家独立模型真用一遍验过才给合并，所有规矩全写进拦截脚本。
 
 ```bash
-npx agent-factory --demo                  # 30 秒零密钥本地沙箱体验全流程
+npx @destinydw/agent-factory --demo        # 30 秒零密钥本地沙箱体验全流程
 npx skills add DwDestiny/agent-factory -g # 一键安装（Claude Code / Codex / Antigravity）
 ```
 
@@ -80,7 +80,7 @@ npx skills add DwDestiny/agent-factory -g # 一键安装（Claude Code / Codex /
 不花 API 费用、不连远程机、不碰你的真实仓库：
 
 ```bash
-npx agent-factory --demo
+npx @destinydw/agent-factory --demo
 ```
 
 命令会在临时沙箱自动建一个真 Git 仓库，跑通 3 路并行工作树施工 → 独立验收抓出缺陷并返工过检 → 增量 CI → 一次合批 → 生成可直接在浏览器打开的五层看板 HTML。
@@ -89,10 +89,10 @@ npx agent-factory --demo
 
 | 主管 CLI | 安装命令 | 在项目里启动 |
 |---|---|---|
-| **Claude Code** | `npx skills add DwDestiny/agent-factory -g`（或 `npx agent-factory`） | `/factory 我想做一个……` |
-| **Codex CLI** | `npx agent-factory --codex` | `$factory 我想做一个……` |
-| **Antigravity** | `npx agent-factory --antigravity` | 直接说：`开工厂。我想做一个……` |
-| **测试版通道** | 末尾加 `--beta`（如 `npx agent-factory --beta`） | 随时用 `fac update beta` 切换 |
+| **Claude Code** | `npx skills add DwDestiny/agent-factory -g`（或 `npx @destinydw/agent-factory`） | `/factory 我想做一个……` |
+| **Codex CLI** | `npx @destinydw/agent-factory --codex` | `$factory 我想做一个……` |
+| **Antigravity** | `npx @destinydw/agent-factory --antigravity` | 直接说：`开工厂。我想做一个……` |
+| **测试版通道** | 末尾加 `--beta`（如 `npx @destinydw/agent-factory --beta`） | 随时用 `fac update beta` 切换 |
 
 环境依赖：`git`、`bash`、`python3`、`node >= 18`（GitHub PR/CI 自动化需 `gh`；界面截图需 Chrome/Chromium）。
 
@@ -154,18 +154,6 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 ```
 
 [![Built with Agent Factory](https://img.shields.io/badge/Built_with-Agent_Factory-FF5A1F?style=flat-square&logo=github)](https://github.com/DwDestiny/agent-factory)
-
-## Star 趋势
-
-<a href="https://star-history.com/#DwDestiny/agent-factory&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=DwDestiny/agent-factory&type=Date&theme=dark">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=DwDestiny/agent-factory&type=Date">
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=DwDestiny/agent-factory&type=Date" width="100%">
-  </picture>
-</a>
-
----
 
 ## 致谢与许可
 

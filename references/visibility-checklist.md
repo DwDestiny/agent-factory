@@ -22,7 +22,7 @@
 
 ## 4. 社区信任与传播飞轮
 - **标准信任件**：`.github/ISSUE_TEMPLATE/`（Bug / 需求 / 安装求助 + `config.yml`）、`.github/PULL_REQUEST_TEMPLATE.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`CITATION.cff`。
-- **裂变钩子**：提供可一键复制的 `Built with <Project>` 徽章、贡献者墙、双语亮点 Release Notes 与 Star History。
+- **裂变钩子**：提供可一键复制的 `Built with <Project>` 徽章、贡献者墙与双语亮点 Release Notes；达百星后再按需开启 Star History。
 
 ## 5. 自动核查
 - 公开仓在合入与发版前跑 `fac repo`（`FAC_PUBLIC=on`）核对 `[开源转化]` 建议项；确实不适用的条目写入 `.factory/repo-ok` 注明理由，内部仓 `FAC_PUBLIC=off` 零打扰。

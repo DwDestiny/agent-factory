@@ -520,7 +520,7 @@ function buildS07(svg) {
   const crate = el('g', {}, trolley);
   el('rect', { x: -84, y: 204, width: 168, height: 84, rx: 10, class: 'dw-badge-g' }, crate);
   txt('AGENT FACTORY', { x: 0, y: 234, 'text-anchor': 'middle', class: 'dw-lbl' }, crate);
-  txt('npx agent-factory', { x: 0, y: 256, 'text-anchor': 'middle', class: 'dw-g-txt' }, crate);
+  txt('@destinydw/agent-factory', { x: 0, y: 256, 'text-anchor': 'middle', class: 'dw-g-txt' }, crate);
   txt('MIT · OPEN SOURCE', { x: 0, y: 274, 'text-anchor': 'middle', class: 'dw-mut' }, crate);
 
   // Shipping Roller Deck

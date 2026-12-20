@@ -13,6 +13,10 @@ CDX="$HOME/.agents/skills/factory"
 mkdir -p "$T/other/.agents/skills/factory/scripts"
 echo 'touch "$HOME/ran"' > "$T/other/.agents/skills/factory/scripts/update.sh"
 ! HOME="$T/other" ni --codex > "$T/o" 2>&1 && [ ! -e "$T/other/ran" ]; ok "不运行同名目录里的陌生更新脚本" $?
+mkdir -p "$T/legacy/.agents/skills/factory/scripts" "$T/legacy/.agents/skills/factory/.git"
+printf '{"name":"agent-factory"}\n' > "$T/legacy/.agents/skills/factory/package.json"
+printf '#!/bin/sh\necho LEGACY_UPDATE_OK\n' > "$T/legacy/.agents/skills/factory/scripts/update.sh"
+HOME="$T/legacy" ni --codex > "$T/o" 2>&1 && has "$(cat "$T/o")" LEGACY_UPDATE_OK && [ ! -e "$T/legacy/.claude" ]; ok "install.mjs 仍认可旧目录 package.json name=agent-factory 并交给更新脚本" $?
 ni --codex > "$T/o" 2>&1 && grep -Fq '$factory' "$T/o" && [ -x "$CDX/fac" ] && grep -Fq '$factory' "$CDX/agents/openai.yaml" && [ ! -e "$CLAUDE_CONFIG_DIR" ]; ok "只装 Codex，不写 Claude 目录" $?
 ni > "$T/o" 2>&1 && [ "$(bash "$D/fac" version | sed 's/（.*//')" = 0.9.0 ]; ok "npx 装的是正式版，不是测试版" $?
 bash "$D/fac" update > "$T/o" 2>&1 && has "$(cat "$T/o")" 已经是最新; ok "没有新正式版就不动" $?
@@ -66,7 +70,7 @@ rlr; c=$?
 # 发版说明：双语模板（标题 + Quick Try 命令 + 对应版本 README/README.zh-CN/CHANGELOG 链接 + CHANGELOG 正文）
 rn="$(cat "$relnotes" 2>/dev/null)"
 has "$rn" '## Highlights · 本版亮点 (v1.2.4)' && has "$rn" '### Quick Try · 30 秒本地试玩 & 升级' \
-  && has "$rn" 'npx agent-factory --demo' && has "$rn" 'npx skills add DwDestiny/agent-factory -g' && has "$rn" 'fac update' \
+  && has "$rn" 'npx @destinydw/agent-factory --demo' && has "$rn" 'npx skills add DwDestiny/agent-factory -g' && has "$rn" 'fac update' \
   && has "$rn" 'README.zh-CN.md' && has "$rn" 'CHANGELOG.md' && has "$rn" '双语变更正文 1.2.4'; rn_r=$?
 [ "$rn_r" = 0 ] || { echo "--Release Notes--"; printf '%s\n' "$rn"; }
 ok "发版 Release Notes 为双语模板：Highlights · 本版亮点、Quick Try 命令、对应版本 README/README.zh-CN/CHANGELOG 链接与 CHANGELOG 正文都在" $rn_r
@@ -91,7 +95,7 @@ for c in '"success"' '"","success"' '"cancelled","success"' '"failure","success"
 [ "$jw" = 0 ] && [ "$jr" = 11100000 ]; ok "同一提交的 CI 绿过一次就认，取消的、没跑完的不碍事；有一趟红的、超时的不认，一趟都没绿的不认（${jr}）" $?
 # npx skills add 这类工具会解开软链接、不带 .git
 mkdir -p "$T/cp"; (cd "$H" && tar -ch --exclude=.git --exclude=_tmp --exclude=assets .) | tar -x -C "$T/cp"; bash "$T/cp/fac" version | grep -q "^$V" && bash "$T/cp/fac" update | grep -q 'npx skills update'; ok "被别的工具复制安装也能用" $?
-# G2：fac demo / npx agent-factory --demo / npm 公开元数据（全程零联网）
+# G2：fac demo / npx @destinydw/agent-factory --demo / npm 公开元数据（全程零联网）
 demo_check() {
 python3 - "$@" <<'PYDEMO'
 import json, os, sys
@@ -164,6 +168,7 @@ python3 - "$H" <<'PYPKG'
 import json, os, sys
 root = sys.argv[1]
 pkg = json.load(open(os.path.join(root, "package.json"), encoding="utf-8"))
+assert pkg.get("name") == "@destinydw/agent-factory", pkg.get("name")
 assert pkg.get("private") is not True, "private must be removed"
 desc = pkg.get("description") or ""
 assert ("Multi-agent software factory" in desc and "Claude Code" in desc and "Codex" in desc
