@@ -233,6 +233,12 @@ rm -f "$HOME/.config/factory/engines.d/pi.env"; kill "$upid" 2>/dev/null; wait "
 mkdir -p "$T/o-var"; ln -s "$H/scripts/engines/pi" "$EN/pi-free"; mkdir -p "$HOME/.config/factory/engines.d"; printf 'ENGINE_MODEL=free-m\nENGINE_SANDBOX=off\n' > "$HOME/.config/factory/engines.d/pi-free.env"
 env -i HOME="$HOME" PATH="$ENGP" bash "$EN/pi-free" "$T/wt-e" "$T/brief.md" "$T/o-var" 20 >/dev/null 2>/dev/null; a=$?
 [ "$a" = 0 ] && grep -q -- '--model free-m' "$T/o-var/stdout.txt"; ok "同一个命令用软链接加几行配置当另一个名字" $?
+# 祖先路径含 /out-opencode/、末段却叫 myrun：只按末段文件名认 out-*，不从祖先路径里截出带 / 的畸形变体名（负向核对：退回 */out-* 旧写法，读不到 pi-free.env，型号进不了参数，红）
+mkdir -p "$T/out-opencode/tmp/myrun"
+env -i HOME="$HOME" PATH="$ENGP" bash "$EN/pi-free" "$T/wt-e" "$T/brief.md" "$T/out-opencode/tmp/myrun" 20 >/dev/null 2>"$T/out-anc.err"; a=$?
+[ "$a" = 0 ] && grep -q -- '--model free-m' "$T/out-opencode/tmp/myrun/stdout.txt"; b=$?
+[ "$a$b" = 00 ] || { echo "--祖先 /out-opencode/ rc=$a grep=$b--"; cat "$T/out-anc.err" 2>/dev/null; cat "$T/out-opencode/tmp/myrun/stdout.txt" 2>/dev/null; }
+[ "$a$b" = 00 ]; ok "输出目录祖先含 /out-opencode/ 但末段叫 myrun：软链接变体照旧认出 pi-free、读到它自己的配置（退出 0、型号进参数）" $?
 rm -f "$EN/pi-free" "$HOME/.config/factory/engines.d/pi-free.env"
 # 自定义命令前缀：本机企业包装这类接法不进仓库，配置给在命令前面
 mkdir -p "$T/o-prefix"; cat > "$T/prefix" <<'EPR'

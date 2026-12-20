@@ -454,3 +454,49 @@ ok "远程 stop 失败提示取“拉回失败：”摘要行并完整带上恢�
 shout="$(bash "$F" stop --help 2>&1)"; shrc=$?
 [ "$shrc" = 0 ] && has "$shout" '写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`'
 ok "fac stop --help 主动停说明写明写入 stopped_by_user 标记供调度泵识别、不写 envfail" $?
+
+# #123 界面改动判定：纯 .ts/.js/.mjs/.cjs 排掉明显非 UI 的（测试、类型声明、lib/ipc/server 等目录）；UI 目录、site/js 和 .tsx/.jsx/.css/.html 照旧严格算
+ug="$T/ug"; git init -q "$ug"; git -C "$ug" config user.name t; git -C "$ug" config user.email t@example.invalid
+echo base > "$ug/base"; git -C "$ug" add -A; git -C "$ug" commit -qm base
+sed -n '/^uigate_changed() {/,/return 1; }/p' "$H/scripts/fac" > "$T/ugfn.sh"; printf '\nuigate_changed "$1" HEAD~1..HEAD\n' >> "$T/ugfn.sh"
+ugone() { local p="$1" want="$2"; mkdir -p "$ug/$(dirname "$p")"; echo x >> "$ug/$p"; git -C "$ug" add -A; git -C "$ug" commit -qm "add $p"
+  bash "$T/ugfn.sh" "$ug"; [ "$?" = "$want" ]; }
+ugbad=""
+for p in desktop/src/lib/factoryNative.ts foo.test.ts desktop/src/lib/foo.spec.js desktop/src/types/api.d.ts server/api.ts desktop/src/ipc/bridge.js desktop/src/utils/fmt.mjs desktop/src/server/store.cjs; do
+  ugone "$p" 1 || ugbad="$ugbad 误判UI:$p"
+done
+for p in desktop/src/views/App.tsx site/js/app.js a.css site/index.html desktop/src/components/Panel.ts desktop/src/ui/state.ts desktop/src/lib/widget.tsx desktop/src/pages/home.js; do
+  ugone "$p" 0 || ugbad="$ugbad 漏判UI:$p"
+done
+[ -z "$ugbad" ]; ok "#123 uigate_changed：仅改非 UI 的 .ts/.js/.mjs/.cjs（测试/声明/lib/ipc/server 等）不误判界面改动；改 .tsx/.jsx/.css/.html、site/js、views/ui/pages/components 照旧判界面改动 $ugbad" $?
+# #123 验收任务书写“需要：无界面”：改动虽碰到界面文件也不因缺 manifest.json 被 ui/gate.py verify 误拦；写“需要：界面验收”的照旧严格拦下
+cp _tmp/factory/accepts.tsv "$T/acc123.bak" 2>/dev/null || :; acc123_had=0; [ -f "$T/acc123.bak" ] && acc123_had=1
+mk uix uix; mkdir -p _tmp/wt-uix/desktop/src/views; echo App > _tmp/wt-uix/desktop/src/views/App.tsx; git -C _tmp/wt-uix add -A; git -C _tmp/wt-uix commit -qm 'UI 改动'
+mkdir -p _tmp/factory/ui1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/ui1/brief.md
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui1 enga _tmp/wt-uix 60 > "$T/uio1" 2>&1; a=$?
+[ "$a" = 0 ] && [ "$(cut -f6 _tmp/factory/ui1/accept.tsv 2>/dev/null)" = VERIFIED ] && has "$(cat "$T/uio1")" '== 验收 ui1：VERIFIED' && ! has "$(cat "$T/uio1")" '界面硬闸 verify 没过'; b=$?
+mkdir -p _tmp/factory/ui2; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：界面验收\n## 照样要能用的\n没有收紧\n' > _tmp/factory/ui2/brief.md
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui2 enga _tmp/wt-uix 60 > "$T/uio2" 2>&1; c=$?
+[ "$(cut -f6 _tmp/factory/ui2/accept.tsv 2>/dev/null)" = INCONCLUSIVE ] && has "$(cat "$T/uio2")" '界面硬闸 verify 没过' && [ "$c" = 1 ]; d=$?
+# 全角空格正例：行首 U+3000 的合法“需要：无界面”按 placing.ui_need 的精确词判为无界面，同样跳过 verify（负向核对：退回 grep 只认 ASCII 空白，这条被 verify 拦成 INCONCLUSIVE，红）
+mkdir -p _tmp/factory/ui3; python3 -c 'import sys; sys.stdout.write("# 验收\n资源：cpu=0.1 mem=0.1。\n\u3000需要：无界面\n## 照样要能用的\n没有收紧\n")' > _tmp/factory/ui3/brief.md
+python3 -c 'import sys; b=open(sys.argv[1],"rb").read(); sys.exit(0 if b"\xe3\x80\x80" in b and b"\\u3000" not in b else 1)' _tmp/factory/ui3/brief.md; g3=$?
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui3 enga _tmp/wt-uix 60 > "$T/uio3" 2>&1; e=$?
+[ "$e" = 0 ] && [ "$(cut -f6 _tmp/factory/ui3/accept.tsv 2>/dev/null)" = VERIFIED ] && has "$(cat "$T/uio3")" '== 验收 ui3：VERIFIED' && ! has "$(cat "$T/uio3")" '界面硬闸 verify 没过' && [ "$g3" = 0 ]; f=$?
+# 精确词反例：FAC_UI=yes 下写“需要：无界面验收”不是精确词“无界面”，uibrief_no_ui 不误判；
+# 端到端写“需要：界面验收。不是无界面验收”时照常走 ui/gate.py verify（缺 manifest.json → INCONCLUSIVE）
+# （负向核对：退回 grep 子串，两条都把“无界面”误当无界面，一条 uibrief_no_ui 判成 0，一条 VERIFIED，红）
+printf 'FAC_UI=yes\n' > .factory/config
+mkdir -p _tmp/factory/ui4; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面验收\n## 照样要能用的\n没有收紧\n' > _tmp/factory/ui4/brief.md
+sed -n '/^uibrief_no_ui() {/,/^uigate_off()/p' "$H/scripts/fac" | sed '$d' > "$T/uifn.sh"
+( FD="$PWD/_tmp/factory"; ROOT="$PWD"; HERE="$H/scripts"; . "$T/uifn.sh"; FAC_UI=yes uibrief_no_ui ui4 ); g=$?
+mkdir -p _tmp/factory/ui5; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：界面验收。不是无界面验收\n## 照样要能用的\n没有收紧\n' > _tmp/factory/ui5/brief.md
+FAC_UI=yes FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui5 enga _tmp/wt-uix 60 > "$T/uio5" 2>&1; h=$?
+rm -f .factory/config
+[ "$(cut -f6 _tmp/factory/ui5/accept.tsv 2>/dev/null)" = INCONCLUSIVE ] && has "$(cat "$T/uio5")" '界面硬闸 verify 没过' && [ "$h" = 1 ]; i=$?
+git worktree remove --force _tmp/wt-uix 2>/dev/null; git branch -qD factory/uix 2>/dev/null
+rm -rf _tmp/factory/ui1 _tmp/factory/ui2 _tmp/factory/ui3 _tmp/factory/ui4 _tmp/factory/ui5
+if [ "$acc123_had" = 1 ]; then cp "$T/acc123.bak" _tmp/factory/accepts.tsv; else rm -f _tmp/factory/accepts.tsv; fi
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 1 ] && [ "$d" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ] && [ "$g" != 0 ] && [ "$h" = 1 ] && [ "$i" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--#123 accept ui1=$a/$b ui2=$c/$d ui3=$e/$f ui4_no_ui_rc=$g ui5=$h/$i--"; cat "$T/uio1" "$T/uio2" "$T/uio3" "$T/uio5" 2>/dev/null; }
+ok "#123 fac accept 尊重任务书“需要：无界面”：碰到界面文件也不跑 ui/gate.py verify 误拦（仍判 VERIFIED）；“需要：界面验收”照旧严格因缺 manifest.json 判 INCONCLUSIVE；全角空格开头的“需要：无界面”同样判无界面；FAC_UI=yes 下“需要：无界面验收”等非精确词不误判、照常走 verify（${a}${b}${c}${d}${e}${f}${g}${h}${i}）" $r
