@@ -386,19 +386,10 @@ def pair_conclusion(data):
     return "", "pair.json 读不出结论（需要 conclusion/result/结论 等字段）"
 
 
-def cmd_verify(opts, pos):
-    as_json = bool(opts.get("--json"))
-    if len(pos) != 1:
-        return common.usage_error("verify 要写一个 <证据目录>", as_json)
-    ev = Path(pos[0]).resolve()
-    root = resolve_verify_root(opts.get("--root"), ev)
-    why = common.bypass_reason(root)
-    if why:
-        common.emit(as_json, {"ok": True, "bypass": why, "root": str(root)}, ["放行：" + why])
-        return 0
+def check_package(ev, require_pair=False):
+    """核验一个证据场景包（manifest.json、measure.json、双宽截图与可选 pair.json）。"""
     problems = []
     blockers = []
-    manifest_data = None
     manifest_valid = False
     widths = []
     desktop_files = set()
@@ -410,7 +401,6 @@ def cmd_verify(opts, pos):
         manifest_data, err = load_json_file(manifest)
         if err:
             problems.append("manifest.json 读不了：%s" % err)
-            manifest_data = None
         else:
             entries, merr = manifest_entries(manifest_data)
             if merr:
@@ -459,7 +449,7 @@ def cmd_verify(opts, pos):
         if desktop_files and mobile_files and not any(d != m for d in desktop_files for m in mobile_files):
             problems.append("缺桌面宽与移动宽两张独立的非空截图文件（现有：%s）" % "、".join(sorted(desktop_files | mobile_files)))
     pair_info = None
-    if opts.get("--require-pair"):
+    if require_pair:
         pj = ev / "pair.json"
         if not pj.is_file():
             problems.append("缺盲比回执 pair.json（用了 --require-pair，需给出赢/平结论）")
@@ -476,6 +466,102 @@ def cmd_verify(opts, pos):
                     problems.append("盲比回执 pair.json 无法判定：%s" % cerr)
                 elif concl == "输":
                     problems.append("盲比回执结论为输（要求赢或平，不能退回旧版）")
+    return {
+        "problems": problems, "blockers": blockers, "widths": widths,
+        "desktop": desktop, "mobile": mobile, "pair": pair_info,
+    }
+
+
+IMG_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def find_scenario_dirs(ev):
+    """顶层没有 manifest.json 时，找直接/嵌套子目录里的场景包：含 manifest/measure，或含 shots 子目录/直接截图文件/pair.json（跳过隐藏目录与 shots 目录本身）。"""
+    base = ev.resolve()
+    found = []
+    for cur, dirs, files in os.walk(base):
+        all_dirs = sorted(dirs)
+        dirs[:] = [d for d in all_dirs if not d.startswith(".") and d != "shots"]
+        cur_path = Path(cur)
+        if cur_path == base:
+            continue
+        has_shots = "shots" in all_dirs or (cur_path / "shots").is_dir()
+        has_image = any(Path(f).suffix.lower() in IMG_SUFFIXES for f in files)
+        if ("manifest.json" in files or "measure.json" in files or "pair.json" in files
+                or has_shots or has_image):
+            found.append(cur_path)
+            dirs[:] = []
+    return found
+
+
+def emit_scenarios(as_json, ev, root, scenarios, require_pair):
+    results = []
+    problems = []
+    blockers = []
+    widths = set()
+    desktop = set()
+    mobile = set()
+    base = ev.resolve()
+    for sd in scenarios:
+        try:
+            rel = sd.resolve().relative_to(base).as_posix()
+        except (OSError, ValueError):
+            rel = str(sd)
+        res = check_package(sd, require_pair)
+        for p in res["problems"]:
+            problems.append("子场景 %s：%s" % (rel, p))
+        for b in res["blockers"]:
+            b = dict(b)
+            b["scenario"] = rel
+            blockers.append(b)
+        widths.update(res["widths"])
+        desktop.update(res["desktop"])
+        mobile.update(res["mobile"])
+        results.append({
+            "dir": rel, "ok": not res["problems"],
+            "widths": {"all": res["widths"], "desktop": res["desktop"], "mobile": res["mobile"]},
+            "blockers": res["blockers"], "missing": res["problems"], "pair": res["pair"],
+        })
+    ok = not problems
+    data = {
+        "ok": ok, "bypass": None, "root": str(root), "evidence": str(ev),
+        "scenarios": results,
+        "widths": {"all": sorted(widths), "desktop": sorted(desktop), "mobile": sorted(mobile)},
+        "blockers": blockers, "pair": None, "missing": problems,
+    }
+    if ok:
+        lines = ["视觉证据核验通过：%d 个场景子目录双宽截图齐、measure 无卡点（%s）" % (
+            len(results), "、".join(r["dir"] for r in results))]
+    else:
+        lines = ["视觉证据核验未通过："]
+        for p in problems:
+            lines.append("  - %s" % p)
+        lines.append("补救：按上面缺项补齐截图/measure.json/盲比回执后重跑 fac ui gate verify。")
+    common.emit(as_json, data, lines)
+    return 0 if ok else 2
+
+
+def cmd_verify(opts, pos):
+    as_json = bool(opts.get("--json"))
+    if len(pos) != 1:
+        return common.usage_error("verify 要写一个 <证据目录>", as_json)
+    ev = Path(pos[0]).resolve()
+    root = resolve_verify_root(opts.get("--root"), ev)
+    why = common.bypass_reason(root)
+    if why:
+        common.emit(as_json, {"ok": True, "bypass": why, "root": str(root)}, ["放行：" + why])
+        return 0
+    require_pair = bool(opts.get("--require-pair"))
+    scenarios = find_scenario_dirs(ev) if ev.is_dir() and not (ev / "manifest.json").is_file() else []
+    if scenarios:
+        return emit_scenarios(as_json, ev, root, scenarios, require_pair)
+    res = check_package(ev, require_pair)
+    problems = res["problems"]
+    blockers = res["blockers"]
+    widths = res["widths"]
+    desktop = res["desktop"]
+    mobile = res["mobile"]
+    pair_info = res["pair"]
     ok = not problems
     data = {
         "ok": ok, "bypass": None, "root": str(root), "evidence": str(ev),

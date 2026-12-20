@@ -18,14 +18,14 @@ TOP_HELP = """用法：fac ui gate <子命令> [参数…] [--json] [--root <目
   tokens <工作树或目录> [--base <提交>] [--mode strict|warn] [--root <目录>] [--json]
       静态扫描新增/修改前端样式行里的硬编码野色值与写死超宽像素。
   verify <证据目录> [--require-pair] [--root <目录>] [--json]
-      核验视觉证据：manifest.json/measure.json、桌面/移动双宽截图、0 卡点与可选盲比回执。
+      核验视觉证据：manifest.json/measure.json、桌面/移动双宽截图、0 卡点与可选盲比回执；顶层无 manifest 时逐个子场景目录核验。
 
 FAC_UI=no（纯命令行项目）或 FAC_UI_DESIGN=off 时三子命令自动放行，退出 0。
 退出码：0 通过/放行；2 缺项、违规或用法错误。"""
 SUB_HELP = {
     "freeze": "用法：fac ui gate freeze <模块或工作树> [--module <名>] [--root <目录>] [--json]\n核验 .factory/design/<模块>/（tokens、states.md 6 态、参考样板）与 .factory/ui.tsv 定稿记录。",
     "tokens": "用法：fac ui gate tokens <工作树或目录> [--base <提交>] [--mode strict|warn] [--root <目录>] [--json]\n扫描新增/修改前端样式里的硬编码野色值（#hex/rgb()/hsl()）与写死超宽像素。",
-    "verify": "用法：fac ui gate verify <证据目录> [--require-pair] [--root <目录>] [--json]\n核验 manifest.json/measure.json、桌面(>=1280)与移动(<=430)双宽截图、0 卡点，传 --require-pair 时核盲比回执 pair.json。",
+    "verify": "用法：fac ui gate verify <证据目录> [--require-pair] [--root <目录>] [--json]\n核验 manifest.json/measure.json、桌面(>=1280)与移动(<=430)双宽截图、0 卡点，传 --require-pair 时核盲比回执 pair.json；顶层没有 manifest.json 时扫描子目录，逐个子场景核验。",
 }
 
 

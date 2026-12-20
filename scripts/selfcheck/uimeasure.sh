@@ -82,6 +82,28 @@ add("d18 文字被自己那块里定位的色块压住", 1, () => { const p = E(
 add("d19 角标压到自己那块里的字", 1, () => { const w = E({ x: 0, y: 0, w: 300, h: 60, cs: { position: "relative" } }); T(w, "这里有一段标题文字", [[0, 0, 144, 19]]);
   const b = E({ x: 16, y: 0, w: 56, h: 20, cls: "hot", cs: Object.assign({ position: "absolute" }, WHITE) }); w.childNodes.push(b); b.parentNode = w;
   const out = page([w])(); const f = of(out, "overlap"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("39%") >= 0; });
+add("d20 去掉 overflow:hidden，长标题真溢出压住右侧按钮，报遮挡", 1, () => { const c = E({ x: 10, y: 10, w: 160, h: 24, id: "title", cs: { textOverflow: "ellipsis", whiteSpace: "nowrap" } });
+  T(c, "一条很长会被省略号截断的标题", [[10, 14, 260, 16]]);
+  const b = E({ x: 190, y: 10, w: 80, h: 24, tag: "button", id: "go", cs: WHITE }); T(b, "按钮", [[196, 14, 68, 16]]);
+  const out = page([c, b])(); const f = of(out, "overlap"); return f.some((x) => String(x.detail).indexOf("button#go") >= 0 && x.level === "卡点") && shape(out); });
+add("d21 静态 overflow:hidden 祖先里的绝对定位文字不被误裁，仍报遮挡", 1, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { overflowX: "hidden", overflowY: "hidden" } });
+  const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "absolute" } }); T(a, "绝对定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  const out = page([w, b])(); return of(out, "overlap").some((f) => f.selector === "button#go" && f.level === "卡点") && shape(out); });
+add("d22 普通相对定位 overflow:hidden 祖先里的 fixed 文字不被误裁，仍报遮挡", 1, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { position: "relative", overflowX: "hidden", overflowY: "hidden" } });
+  const a = E({ x: 800, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[800, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 990, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  const out = page([w, b])(); return of(out, "overlap").some((f) => f.selector === "button#go" && f.level === "卡点") && shape(out); });
+add("d23 overflow-x hidden overflow-y visible：只裁横向，纵向伸出的字照报遮挡", 1, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { overflowX: "hidden", overflowY: "visible" } }); T(w, "这块的字纵向伸出去", [[10, 20, 100, 16]]);
+  const b = E({ x: 50, y: 30, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  const out = page([w, b])(); return of(out, "overlap").some((f) => f.selector === "button#go") && shape(out); });
+add("d24 overflow-y hidden overflow-x visible：只裁纵向，横向伸出的字照报遮挡", 1, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { overflowX: "visible", overflowY: "hidden" } }); T(w, "这块的字横向伸出去", [[140, 4, 120, 16]]);
+  const b = E({ x: 200, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  const out = page([w, b])(); return of(out, "overlap").some((f) => f.selector === "button#go") && shape(out); });
+add("d25 translate/rotate/scale 为 none 不建立包含块：相对定位 overflow:hidden 祖先里的 fixed 文字不被裁，仍报遮挡", 1, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { position: "relative", overflowX: "hidden", overflowY: "hidden", translate: "none", rotate: "none", scale: "none", willChange: "auto" } });
+  const a = E({ x: 800, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[800, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 990, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  const out = page([w, b])(); return of(out, "overlap").some((f) => f.selector === "button#go" && f.level === "卡点") && shape(out); });
 
 // 长得像毛病、其实是正常设计：一种都不许报
 add("n1 角标在卡片角上，没压到字", 0, () => { const w = E({ x: 0, y: 0, w: 300, h: 200, cs: { position: "relative" } }), c = E({ x: 0, y: 0, w: 300, h: 200, tag: "a", cls: "card", attrs: { href: "#" } });
@@ -119,6 +141,34 @@ add("n17 文字下面垫着的色块（自己那块的子元素，没写定位�
   return page([p])().length === 0; });
 add("n18 角标在自己那块的角上，没压到字", 0, () => { const w = E({ x: 0, y: 0, w: 300, h: 60, cs: { position: "relative" } }); T(w, "这里有一段标题文字", [[0, 0, 144, 19]]);
   const b = E({ x: 240, y: 0, w: 56, h: 20, cls: "hot", cs: Object.assign({ position: "absolute" }, WHITE) }); w.childNodes.push(b); b.parentNode = w; return page([w])().length === 0; });
+add("n19 单行省略号截断的长标题紧邻右侧按钮，不报遮挡", 0, () => { const c = E({ x: 10, y: 10, w: 160, h: 24, id: "title", cs: { overflowX: "hidden", overflowY: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } });
+  T(c, "一条很长会被省略号截断的标题", [[10, 14, 260, 16]]);
+  const b = E({ x: 190, y: 10, w: 80, h: 24, tag: "button", id: "go", cs: WHITE }); T(b, "按钮", [[196, 14, 68, 16]]);
+  const out = page([c, b])(); const cl = of(out, "clipped"), f = of(out, "overlap"); return cl.length === 1 && cl[0].level === "改善" && String(cl[0].detail).indexOf("有省略号") >= 0 && f.length === 0 && shape(out); });
+add("n20 相对定位 overflow:hidden 祖先成为包含块：绝对定位文字被裁，不误报遮挡", 0, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { position: "relative", overflowX: "hidden", overflowY: "hidden" } });
+  const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "absolute" } }); T(a, "绝对定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  return of(page([w, b])(), "overlap").length === 0; });
+add("n21 带 transform 的 overflow:hidden 祖先成为 fixed 包含块：固定定位文字被裁，不误报遮挡", 0, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { transform: "translateZ(0)", overflowX: "hidden", overflowY: "hidden" } });
+  const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  return of(page([w, b])(), "overlap").length === 0; });
+add("n22 带 translate 的 overflow:hidden 祖先成为 fixed 包含块：固定定位文字被裁，不误报遮挡", 0, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { translate: "1px", overflowX: "hidden", overflowY: "hidden" } });
+  const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  return of(page([w, b])(), "overlap").length === 0; });
+add("n23 带 rotate 的 overflow:hidden 祖先成为 fixed 包含块：固定定位文字被裁，不误报遮挡", 0, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { rotate: "1deg", overflowX: "hidden", overflowY: "hidden" } });
+  const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  return of(page([w, b])(), "overlap").length === 0; });
+add("n24 带 scale 的 overflow:hidden 祖先成为 fixed 包含块：固定定位文字被裁，不误报遮挡", 0, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { scale: "0.99", overflowX: "hidden", overflowY: "hidden" } });
+  const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  return of(page([w, b])(), "overlap").length === 0; });
+add("n25 will-change 写 translate 的 overflow:hidden 祖先成为 fixed 包含块：固定定位文字被裁，不误报遮挡", 0, () => { const w = E({ x: 0, y: 0, w: 160, h: 24, cs: { willChange: "translate", overflowX: "hidden", overflowY: "hidden" } });
+  const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
+  const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
+  return of(page([w, b])(), "overlap").length === 0; });
 
 let bad = 0; const miss = [], fp = [];
 for (const c of cases) {
@@ -134,7 +184,7 @@ process.exit(bad ? 1 : 0);
 JS
 if [ "$have_node" = 1 ]; then   # 没有 node 的机器开头说过跳过，靠它的这几项不报（退出码改对以后，不留这一手会红）
   node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
-  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 19 种埋的毛病都抓到，18 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
+  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 25 种埋的毛病都抓到，25 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
   # 负向核对：把“没有省略号算卡点”改坏，d1 红
   sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
   node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; r=$?
@@ -213,6 +263,15 @@ a.n1{position:relative;display:block;width:300px;height:100px;border:1px solid #
 .n10 a{color:#06c}.n11 button{width:20px;height:20px}.n11 .far{margin-left:180px;width:80px;height:40px}
 .n12{background:rgba(0,0,0,.5);color:#000;padding:8px;width:300px}.n13{width:80px;overflow:hidden;white-space:nowrap}.n14{font-size:24px;color:#8e8e8e}
 a.n15{display:inline-block;width:14px;height:14px;background:#345}
+/* F1 包含块链正反回归：.p16 省略号常规流；.p17 相对定位裁剪；.p18 静态 overflow 不裁绝对定位；.p19 普通相对 overflow 不裁 fixed；.p20 transform 建立 fixed 包含块后裁剪；.p21 translate 建立 fixed 包含块后裁剪；.p22 去掉 translate 后不裁 fixed 文字 */
+.p16,.p17,.p18{position:relative;width:340px;height:32px}.p16 .ell{width:160px;height:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p17 .wrap{position:relative;width:160px;height:24px;overflow:hidden}.p18 .wrap{position:static;width:160px;height:24px;overflow:hidden}
+.p17 .abs,.p18 .abs{position:absolute;left:0;top:0;width:520px;white-space:nowrap;line-height:24px}
+.p16 .adj,.p17 .adj,.p18 .adj{position:absolute;left:190px;top:0;width:80px;height:24px}
+.p19{position:relative;width:160px;height:24px;overflow:hidden}.p19 .fix{position:fixed;left:800px;top:0;width:520px;white-space:nowrap;line-height:24px}.p19 .adj{position:fixed;left:990px;top:0;width:80px;height:24px}
+.p20{position:relative;width:160px;height:24px;overflow:hidden;transform:translateZ(0)}.p20 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p20 .adj{position:absolute;left:190px;top:0;width:80px;height:24px}
+.p21{position:relative;width:160px;height:24px;overflow:hidden;translate:1px}.p21 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p21 .adj{position:fixed;left:190px;top:0;width:80px;height:24px}
+.p22{position:relative;width:160px;height:24px;overflow:hidden}.p22 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p22 .adj{position:fixed;left:190px;top:0;width:80px;height:24px}
 </style>
 <body>
 <section class="case cd1" data-case="d1"><p class="cap">埋的毛病 1：人名被截断，没有省略号</p><div class="d1" id="d1">王小明发来的一条很长的消息</div></section>
@@ -230,6 +289,13 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
 <section class="case cd13" data-case="d13"><p class="cap">埋的毛病 13：角标压到字上</p><div id="d13">这里有一段标题文字<span class="hot"></span></div></section>
 <section class="case cd14" data-case="d14"><p class="cap">埋的毛病 14：粘顶栏盖住排在它后面的内容</p><div class="n4"><div class="stick"></div><p class="under-next">被顶栏压住的第一行</p></div></section>
 <section class="case cd15" data-case="d15"><p class="cap">埋的毛病 15：窄屏上两个小图标链接挨着（只在窄屏量）</p><a class="n15" href="#a"></a><a class="n15" href="#b"></a></section>
+<section class="case cd16" data-case="d16"><p class="cap">F1 正例：省略号常规流文字被裁剪，不误报 overlap</p><div class="p16"><div class="ell">这是一段很长很长会被省略号截断的标题文字</div><button class="adj">按钮</button></div></section>
+<section class="case cd17" data-case="d17"><p class="cap">F1 正例：position:relative 祖先成为包含块，绝对定位文字被裁剪不报 overlap</p><div class="p17"><div class="wrap"><div class="abs">这是一段很长很长的绝对定位文字会穿过旁边的按钮区域</div></div><button class="adj">按钮</button></div></section>
+<section class="case cd18" data-case="d18"><p class="cap">F1 反例：静态 overflow:hidden 祖先不裁绝对定位文字，必须报 overlap</p><div class="p18"><div class="wrap"><span class="abs">这是一段很长很长的绝对定位文字会穿过旁边的按钮区域</span></div><button class="adj">按钮</button></div></section>
+<section class="case cd19" data-case="d19"><p class="cap">F1 反例：普通相对定位 overflow:hidden 祖先不裁 fixed 文字，必须报 overlap</p><div class="p19"><div class="fix">这是一段很长很长的固定定位文字会穿过旁边的按钮区域</div><button class="adj">按钮</button></div></section>
+<section class="case cd20" data-case="d20"><p class="cap">F1 正例：transform 建立 fixed 包含块，fixed 文字被裁剪不报 overlap</p><div class="p20"><p class="fix">这是一段很长很长的固定定位文字会穿过旁边的按钮区域</p><button class="adj">按钮</button></div></section>
+<section class="case cd21" data-case="d21"><p class="cap">F1 正例：translate 建立 fixed 包含块，fixed 文字被裁剪不报 overlap</p><div class="p21"><p class="fix">这是一段很长很长的固定定位文字会穿过旁边的按钮区域</p><button class="adj">按钮</button></div></section>
+<section class="case cd22" data-case="d22"><p class="cap">F1 反例：去掉 translate 后 fixed 文字不被裁，压住按钮必须报 overlap</p><div class="p22"><p class="fix">这是一段很长很长的固定定位文字会穿过旁边的按钮区域</p><button class="adj">按钮</button></div></section>
 <section class="case cn1" data-case="n1"><p class="cap">正常设计 1：角标在卡片角上</p><a class="n1" href="#card"><span style="position:absolute;left:12px;top:12px">卡片标题</span><span class="badge"></span></a></section>
 <section class="case cn2" data-case="n2"><p class="cap">正常设计 2：头像堆</p><div class="n2"><a href="#u1"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a><a href="#u2"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a><a href="#u3"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a></div></section>
 <section class="case cn3" data-case="n3"><p class="cap">正常设计 3：弹层盖住后面的字</p><div id="n3">后面的说明文字<div class="modal" role="dialog"></div></div></section>
@@ -263,9 +329,12 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
     if (wide ? k === "d15" : k === "n15") return;   // 点击区域只在窄屏量：宽屏上毛病 15 不计；窄屏上“宽屏不量”那两条跟毛病 15 一样要报，不算正常设计
     (k.charAt(0) === "d" ? d : n).push(k);
   });
-  var need = { d3: "竖向" };   // 不光要报，报的还得是这个毛病：d3 埋的是竖向截断，报成横向的不算抓到
+  var need = { d3: "竖向", d16: "有省略号", d17: "clipped", d18: "overlap", d19: "overlap", d20: "clipped", d21: "clipped", d22: "overlap" };   // 不光要报，报的还得是这个毛病：d3 埋的是竖向截断，报成横向的不算抓到
+  var ban = { d16: "overlap", d17: "overlap", d20: "overlap", d21: "overlap" };   // 正例同时不许误报 overlap
   var miss = d.filter(function (k) { return !hit[k] || (need[k] && !hit[k].some(function (x) { return x.indexOf(need[k]) >= 0; })); }), fp = n.filter(function (k) { return hit[k]; });
-  var s = "UMBEGIN" + JSON.stringify({ width: window.innerWidth, caught: d.length - miss.length, defects: d.length, false: fp.length, normals: n.length, miss: miss, fp: fp, hit: hit }) + "UMEND";
+  var wrong = d.filter(function (k) { return ban[k] && (hit[k] || []).some(function (x) { return x.indexOf(ban[k]) >= 0; }); });
+  var caught = d.filter(function (k) { return miss.indexOf(k) < 0 && wrong.indexOf(k) < 0; }).length;
+  var s = "UMBEGIN" + JSON.stringify({ width: window.innerWidth, caught: caught, defects: d.length, false: fp.length, normals: n.length, miss: miss, wrong: wrong, fp: fp, hit: hit }) + "UMEND";
   document.getElementById("out").textContent = s;
   if (window.parent !== window) parent.postMessage(s, "*");   // 套在 iframe 里量（窄屏）：结果交给外层
 })();
@@ -293,9 +362,10 @@ import json, re, sys
 m = re.search(r"UMBEGIN(.*?)UMEND", open(sys.argv[1], encoding="utf-8").read(), re.S)
 if not m: print("测试页没有量出结果（没跑到脚本，或者浏览器没起来）"); sys.exit(3)
 d = json.loads(m.group(1)); want = int(sys.argv[2])
-ok = d["caught"] == d["defects"] and d["false"] == 0 and d["width"] == want
-print("宽 %d%s：埋的毛病 %d 种抓到 %d，正常设计 %d 种误报 %d%s%s%s" % (d["width"], "" if d["width"] == want else "（要 %d，没量到这么宽）" % want, d["defects"], d["caught"], d["normals"], d["false"],
-      "；没抓到 " + " ".join(d["miss"]) if d["miss"] else "", "；误报 " + " ".join(k + "（" + "；".join(d["hit"][k]) + "）" for k in d["fp"]) if d["fp"] else "", ""))
+ok = d["caught"] == d["defects"] and d["false"] == 0 and d["width"] == want and not d.get("wrong")
+print("宽 %d%s：埋的毛病 %d 种抓到 %d，正常设计 %d 种误报 %d%s%s%s%s" % (d["width"], "" if d["width"] == want else "（要 %d，没量到这么宽）" % want, d["defects"], d["caught"], d["normals"], d["false"],
+      "；没抓到 " + " ".join(d["miss"]) if d["miss"] else "", "；不该报 " + " ".join(k + "（" + "；".join(d["hit"][k]) + "）" for k in d.get("wrong", [])) if d.get("wrong") else "",
+      "；误报 " + " ".join(k + "（" + "；".join(d["hit"][k]) + "）" for k in d["fp"]) if d["fp"] else "", ""))
 sys.exit(0 if ok else 1)
 PY
     r=$?; ok "量数·测试页 $chrome 宽 ${w}：埋的毛病都抓到，正常设计都不报，量到的宽就是这么多 $(cat "$T/um/sum.$w" | head -c 600)" $r   # 退出码先存进 r，理由同上
@@ -535,6 +605,72 @@ vo="$(uig verify "$ev1" --root "$vp" 2>&1)"; vrc=$?
 [ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390'
 ugr=$?
 ok "界面硬闸·verify 双宽齐且 0 卡点（manifest 宽字段与文件名都认）退 0" $ugr
+ui_scene() {   # 造一个双宽齐、0 卡点的场景包目录
+  mkdir -p "$1/shots"
+  printf 'PNG-DESKTOP' > "$1/shots/home__normal__1440.png"
+  printf 'PNG-MOBILE' > "$1/shots/home__normal__390.png"
+  cat > "$1/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+  printf '[]\n' > "$1/measure.json"
+}
+evm="$ug/ev_multi"; rm -rf "$evm"; mkdir -p "$evm/.hidden/shots" "$evm/shots"
+ui_scene "$evm/ui-fresh"; ui_scene "$evm/ui-gate"; ui_scene "$evm/nested/extra"
+printf 'not json\n' > "$evm/.hidden/manifest.json"; printf '[]\n' > "$evm/.hidden/measure.json"   # 隐藏目录不扫
+printf 'PNG-HIDDEN' > "$evm/.hidden/shots/home__normal__1440.png"
+printf '[]\n' > "$evm/shots/measure.json"; printf 'PNG-TOP' > "$evm/shots/home__normal__1440.png"   # shots 目录本身不扫
+vo="$(uig verify "$evm" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '3 个场景' && has "$vo" 'ui-fresh' && has "$vo" 'ui-gate' && has "$vo" 'nested/extra'
+ugr=$?
+ok "界面硬闸·verify 顶层无 manifest 时扫描子目录：ui-fresh/ui-gate/嵌套子场景双宽齐且 0 卡点全过退 0，跳过隐藏目录与 shots" $ugr
+evm_bad="$ug/ev_multi_bad"; rm -rf "$evm_bad"; mkdir -p "$evm_bad"
+ui_scene "$evm_bad/ui-fresh"; ui_scene "$evm_bad/ui-gate"
+rm -f "$evm_bad/ui-gate/shots/home__normal__390.png"
+cat > "$evm_bad/ui-gate/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440}]
+EOF
+vo="$(uig verify "$evm_bad" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'ui-gate' && has "$vo" '缺移动宽截图'
+ugr=$?
+ok "界面硬闸·verify 多场景中 ui-gate 缺 390px 移动宽截图退 2 并点名 ui-gate" $ugr
+evm_blk="$ug/ev_multi_blk"; rm -rf "$evm_blk"; mkdir -p "$evm_blk"
+ui_scene "$evm_blk/ui-fresh"; ui_scene "$evm_blk/ui-gate"
+cat > "$evm_blk/ui-gate/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":390,"kind":"overlap","selector":".card","detail":"卡片重叠 40%","level":"卡点"}]
+EOF
+vo="$(uig verify "$evm_blk" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'ui-gate' && has "$vo" 'overlap' && has "$vo" '卡点'
+ugr=$?
+ok "界面硬闸·verify 多场景中 ui-gate 含 overlap 卡点退 2 并点名 ui-gate" $ugr
+evm_part="$ug/ev_multi_partial"; rm -rf "$evm_part"; mkdir -p "$evm_part/ui-partial/shots"
+ui_scene "$evm_part/ui-fresh"
+printf 'PNG-DESKTOP' > "$evm_part/ui-partial/shots/home__normal__1440.png"
+printf 'PNG-MOBILE' > "$evm_part/ui-partial/shots/home__normal__390.png"
+vo="$(uig verify "$evm_part" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'ui-partial' && has "$vo" '缺 manifest.json' && has "$vo" '缺 measure.json'
+ugr=$?
+ok "界面硬闸·verify 完整场景 + 仅含 shots 双宽截图却缺 manifest/measure 的残缺场景退 2 并点名残缺子场景" $ugr
+evm_img="$ug/ev_multi_img"; rm -rf "$evm_img"; mkdir -p "$evm_img/ui-imgonly"
+ui_scene "$evm_img/ui-fresh"
+printf 'PNG-DESKTOP' > "$evm_img/ui-imgonly/home__normal__1440.png"
+printf 'PNG-MOBILE' > "$evm_img/ui-imgonly/home__normal__390.png"
+vo="$(uig verify "$evm_img" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'ui-imgonly' && has "$vo" '缺 manifest.json' && has "$vo" '缺 measure.json'
+ugr=$?
+ok "界面硬闸·verify 子场景目录直接放截图文件但缺 manifest/measure 也退 2 并点名" $ugr
+evm_pair="$ug/ev_multi_pair"; rm -rf "$evm_pair"; mkdir -p "$evm_pair/ui-paironly"
+ui_scene "$evm_pair/ui-fresh"
+printf '{"conclusion":"赢"}\n' > "$evm_pair/ui-paironly/pair.json"
+vo="$(uig verify "$evm_pair" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'ui-paironly' && has "$vo" '缺 manifest.json' && has "$vo" '缺 measure.json'
+ugr=$?
+ok "界面硬闸·verify 子场景目录只有 pair.json 也按残缺场景退 2 并点名" $ugr
+evm_none="$ug/ev_multi_none"; rm -rf "$evm_none"; mkdir -p "$evm_none/shots" "$evm_none/.hidden"
+vo="$(uig verify "$evm_none" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'manifest.json'
+ugr=$?
+ok "界面硬闸·verify 顶层与子目录都没有场景包照旧退 2" $ugr
 evmiss="$ug/ev_miss"; mkdir -p "$evmiss"
 printf '[]\n' > "$evmiss/measure.json"
 cat > "$evmiss/manifest.json" <<'EOF'
