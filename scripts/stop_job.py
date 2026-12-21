@@ -718,6 +718,15 @@ def cmd_stop(args):
             queue_removed = True
 
     if not stopped and not local_active:
+        if drop and warnings:
+            msg = "取消失败：%s（%s）" % (job, "；".join(warnings))
+            if as_json:
+                print(json.dumps({"ok": False, "job": job, "dropped": False, "stopped": [], "not_found": False,
+                                  "queue_removed": queue_removed, "message": msg, "warnings": warnings,
+                                  "trials_released": []}, ensure_ascii=False, sort_keys=True))
+            else:
+                print(msg)
+            return 1
         if drop and not warnings and queue_removed:
             msg = "已取消排队活：%s（队列目录已清理，不再回队）" % job
             if as_json:

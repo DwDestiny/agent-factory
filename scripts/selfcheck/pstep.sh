@@ -1998,3 +1998,25 @@ killsteps; cln; rm -rf _tmp/wt-pdropold _tmp/factory/pdropold*
 [ $r = 0 ] || { echo "--ps-new4 run=$do_run/$do_wait fin=$do_fin flow=$do_flow py=$do_py--"; cat "$T/step.out" 2>/dev/null | tail -30; ls .factory/queue 2>/dev/null; }
 ok "dropped_by_user 按本轮隔离：旧轮残留 out-zcode/dropped_by_user 不误杀新轮同名活 rc=0 收尾并照排检查；本轮 drop 标记仍返回 True" $r
 
+# ps-new5. fac stop --drop 排队活队列目录清理失败（软链接/删不掉）必须非 0 退出、JSON ok=false，
+#          文本明确报清理队列目录失败原因，不能报“也没有排队，无需取消”或退 0。
+#          （负向核对：落到统一提示 ok=true/退 0，或文本不说失败原因，各条红）
+cln; mkdir -p .factory/queue "$T/qtarget"
+ln -s "$T/qtarget" .factory/queue/pdropsym
+bash "$F" stop pdropsym --drop --json > "$T/dropsym.json" 2> "$T/dropsym.err"; ds_rc=$?
+python3 - "$T/dropsym.json" <<'PYDS'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is False and d.get("dropped") is False, d
+assert d.get("warnings"), d
+assert "清理队列目录失败" in (d.get("message") or "") or any("清理队列目录失败" in w for w in d.get("warnings") or []), d
+PYDS
+ds_json=$?
+bash "$F" stop pdropsym --drop > "$T/dropsym.txt" 2>&1; ds_txt_rc=$?
+grep -q '清理队列目录失败' "$T/dropsym.txt" && ! grep -q '也没有排队，无需取消' "$T/dropsym.txt"; ds_txt=$?
+[ -L .factory/queue/pdropsym ]; ds_keep=$?
+[ "$ds_rc" != 0 ] && [ "$ds_txt_rc" != 0 ] && [ "$ds_json" = 0 ] && [ "$ds_txt" = 0 ] && [ "$ds_keep" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new5 rc=$ds_rc txt_rc=$ds_txt_rc json=$ds_json txt=$ds_txt keep=$ds_keep--"; cat "$T/dropsym.json" "$T/dropsym.err" "$T/dropsym.txt" 2>/dev/null; }
+cln
+ok "fac stop --drop：队列目录清理失败（软链接）时非 0 退出、JSON ok=false，文本明确报清理失败原因，不再报无需取消" $r
+
