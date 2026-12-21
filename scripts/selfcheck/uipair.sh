@@ -2,6 +2,7 @@ echo "== 界面盲比"
 # 界面盲比（scripts/ui/pair.py）：同页同状态同宽配对、左右对调两份、校准图、答案表不进给评的目录、计分。
 # 本节只用标准库造假截图（手写 PNG）与假答卷，不联网、不启动真智能体；没有 Pillow 时验 html 那条路。
 U="$T/uipair"; mkdir -p "$U"
+# #141 盲比联动夹具：uipng 在 common.sh（纯标准库 struct+zlib 生成真实双色非空白 PNG）
 python3 - "$U" <<'PYGEN'
 import json, os, struct, sys, zlib
 base = sys.argv[1]
@@ -248,8 +249,8 @@ bj="$(python3 "$H/scripts/ui/pair.py" score --key "$U/key.json" --answers "$U/an
 [ "$bjrc" = 2 ] && has "$bj" '回执 JSON 写不了' && ! has "$bj" 'Traceback' && ! has "$bj" 'UnboundLocalError' && ! has "$bj" '收执'
 ok "界面盲比·--out-json 父目录建不了（父路径是文件）：干净报错退 2、不抛 Traceback，文案为回执 $bj" $?
 uigroot="$U/uigroot"; mkdir -p "$uigroot/.factory" "$uigroot/ev/shots"
-printf 'PNG-DESKTOP' > "$uigroot/ev/shots/home__normal__1440.png"
-printf 'PNG-MOBILE' > "$uigroot/ev/shots/home__normal__390.png"
+uipng "$uigroot/ev/shots/home__normal__1440.png" 1440 900
+uipng "$uigroot/ev/shots/home__normal__390.png" 390 844
 python3 - "$uigroot/ev/manifest.json" <<'PYMAN'
 import json, sys
 json.dump([{"file": "shots/home__normal__1440.png", "page": "home", "state": "normal", "width": 1440},

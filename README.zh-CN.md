@@ -184,7 +184,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 <br>
 
 - **密钥不出本机**：往远程或可选 GitHub 中转推送代码前，会按 `.factory/no-ship` 生成单提交脱敏快照，再用 [scripts/sanitize.py](scripts/sanitize.py) 扫描拦截（支持 `.factory/sanitize-allow` 与 `# fac-sanitize-ok` 白名单）；生图密钥留在沙箱外的本机回环转发里。
-- **靠脚本挡住越界操作**：工人沙箱内的危险命令（`git push`、`git reset --hard`、`git stash`、`pkill` / `killall`）由 [scripts/engines/git-guard.sh](scripts/engines/git-guard.sh) 直接拦下；文件删除、读数字和终端文字清洗都统一走 `scripts/boundary.py`；`fac ci <工作树>` 做关联工作树双向核验，`fac ui gate` 的 `host-extend` 模式把 `host_tokens` 严格锁在项目根内样式表上。
+- **靠脚本挡住越界操作**：工人沙箱内的危险命令（`git push`、`git reset --hard`、`git stash`、`pkill` / `killall`）由 [scripts/engines/git-guard.sh](scripts/engines/git-guard.sh) 直接拦下；文件删除、读数字和终端文字清洗都统一走 `scripts/boundary.py`；`fac ci <工作树>` 做关联工作树双向核验，`fac hook stop` 默认零宽限期严格拦住未读叫醒，远程依赖软链经 `git rev-parse --git-path info/exclude` 隔离不污染工作区，`fac ui gate` 同时锁住 `host_tokens` 项目根内样式表边界并对 PNG/JPEG/WebP 视觉证据强制校验扩展名一致性、真实图像结构与视觉空白假图。
 - **目前还有这些限制**：目前只支持 Linux 和 macOS（Linux 用 systemd 做资源限制和沙箱隔离；macOS 用 `fac dispatch run` 在前台跑调度室）；`npx @destinydw/agent-factory --demo` 零密钥离线可跑，全局安装工厂 skill 需要 `git` 与访问 GitHub 的网络；巡园 `fac sweep` 只在本机跑；`fac ui shots` 需要本机装有 Chrome 或 Chromium；如果直接运行 `gh pr merge` 会绕过本地门禁，建议配合 GitHub 分支保护规则使用。
 
 </details>

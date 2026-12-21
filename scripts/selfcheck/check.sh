@@ -1696,6 +1696,78 @@ RD_ENV prepare FAC_REMOTE_DEPS=node > "$T/rd_f1_neg" 2>&1; f1n_r=$?
 ok "验收 F1 远端 deps-manifest 是指向外部目录的软链接时：prepare 逐级校验立刻拒绝报软链接并返回非零，外部目录原文件完好不被覆盖" $r
 rm -f "$RRH/rh/fac/out/rdj/deps-manifest"
 
+# ── #139 顶层未跟踪软链 .venv/node_modules 不算脏（不触发重派保护死锁），worktree 的 info/exclude 也写得对（离线假 ssh/rsync，不连网）──
+SYM="$RR/symproj"; mkdir -p "$SYM"; git init -q -b main "$SYM"; git -C "$SYM" config user.name t; git -C "$SYM" config user.email t@e
+printf '.venv/\nnode_modules/\n' > "$SYM/.gitignore"
+echo base > "$SYM/base.txt"; git -C "$SYM" add -A; git -C "$SYM" commit -qm init
+SYMWT="$SYM/_tmp/wt-sym"; git -C "$SYM" worktree add -q -b symw "$SYMWT"
+SYMBARE="$RRH/rh/fac/symproj.git"; git init -q --bare "$SYMBARE"; git --git-dir="$SYMBARE" symbolic-ref HEAD refs/heads/symw
+git -C "$SYM" push -q "$SYMBARE" main:refs/heads/main; git -C "$SYMWT" push -q "$SYMBARE" HEAD:refs/heads/symw
+SYMDEPS="$T/sym-cache"; mkdir -p "$SYMDEPS/venv" "$SYMDEPS/nm"; printf 'venv-cache\n' > "$SYMDEPS/venv/marker"; printf 'nm-cache\n' > "$SYMDEPS/nm/marker"
+SYM_ENV() { local job="$1" act="$2"; shift 2; mkdir -p "$SYM/_tmp/factory/$job/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$SYM/_tmp/factory/$job/brief.md"; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB="$job" FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SYMWT" FAC_BRIEF="$SYM/_tmp/factory/$job/brief.md" FAC_OUT="$SYM/_tmp/factory/$job/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SYM" FAC_PROJECT=symproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+sym_remote() { local job="$1"; rm -rf "$RRH/rh/fac/work/$job"; git clone -q "$SYMBARE" "$RRH/rh/fac/work/$job" -b symw 2>/dev/null; ln -s "$SYMDEPS/venv" "$RRH/rh/fac/work/$job/.venv"; ln -s "$SYMDEPS/nm" "$RRH/rh/fac/work/$job/node_modules"; }
+# 正向 A：只有顶层软链（没有真实改动），不提前写 info/exclude；push 不得死锁，也不把软链收进提交
+SYMHEAD0="$(git -C "$SYMWT" rev-parse HEAD)"
+sym_remote symj
+SYM_ENV symj push > "$T/sympush1" 2>&1; sym1=$?
+[ "$sym1" = 0 ] && ! has "$(cat "$T/sympush1")" '重派保护：远程工作目录还有没进提交的东西' && [ "$(git -C "$SYMWT" rev-parse HEAD)" = "$SYMHEAD0" ] && ! git -C "$SYMWT" ls-tree -r --name-only HEAD | grep -qE '^(\.venv|node_modules)$'; sym_a=$?
+# 正向 B：顶层软链 + 一处真实未提交代码改动；WIP 收进真实改动、不收软链，软链写进实际 info/exclude，同步回本机
+sym_remote symj2; echo real-change > "$RRH/rh/fac/work/symj2/base.txt"
+SYM_ENV symj2 push > "$T/sympush2" 2>&1; sym2=$?
+SYMRW2="$RRH/rh/fac/work/symj2"
+[ "$sym2" = 0 ] && ! has "$(cat "$T/sympush2")" '重派保护：远程工作目录还有没进提交的东西' && has "$(git -C "$SYMWT" log -1 --format=%s)" 'fac 在被掐断时替工人保存' && [ "$(git -C "$SYMWT" show HEAD:base.txt 2>/dev/null)" = real-change ] && ! git -C "$SYMWT" ls-tree -r --name-only HEAD | grep -qE '^(\.venv|node_modules)$' && [ "$(git --git-dir="$SYMBARE" rev-parse refs/heads/symw)" = "$(git -C "$SYMWT" rev-parse HEAD)" ] && grep -qxF '.venv' "$SYMRW2/.git/info/exclude" && grep -qxF 'node_modules' "$SYMRW2/.git/info/exclude" && [ -z "$(git -C "$SYMRW2" status --short --untracked-files=all 2>/dev/null)" ] && [ -L "$SYMRW2/.venv" ] && [ -L "$SYMRW2/node_modules" ] && [ "$(cat "$SYMDEPS/venv/marker")" = venv-cache ] && [ "$(cat "$SYMDEPS/nm/marker")" = nm-cache ]; sym_b=$?
+[ "$sym_a" = 0 ] && [ "$sym_b" = 0 ]; sym_r=$?
+[ "$sym_r" = 0 ] || { echo "--#139 pos sym1=$sym1 sym2=$sym2 a=$sym_a b=$sym_b--"; for f in sympush1 sympush2; do echo "[$f]"; tail -10 "$T/$f" 2>/dev/null; done; git -C "$SYMWT" log --oneline -3; git -C "$SYMWT" ls-tree -r --name-only HEAD; cat "$SYMRW2/.git/info/exclude" 2>/dev/null | tail -5; git -C "$SYMRW2" status --short 2>/dev/null; }
+ok "#139 正向：.gitignore 写带尾斜杠 .venv/ 和 node_modules/、远程顶层是这两个软链（不提前写 info/exclude）时 remote.sh push 退 0 不报重派保护脏东西；只有软链不收进提交，带真实改动时 WIP 收进真实改动且不含软链、软链写进 info/exclude 且 git status 干净" $sym_r
+
+# worktree（.git 是普通文件指向 gitdir）里 prepare 的 add_exclude 也要写进真实 info/exclude，父目录不存在时建出来
+WTM="$RR/wtmain"; mkdir -p "$WTM"; git init -q -b main "$WTM"; git -C "$WTM" config user.name t; git -C "$WTM" config user.email t@e
+echo base > "$WTM/base.txt"; git -C "$WTM" add base.txt; git -C "$WTM" commit -qm base
+mkdir -p "$RRH/rh/fac/work"; rm -rf "$RRH/rh/fac/work/wtj"; git -C "$WTM" worktree add -q -b wtw "$RRH/rh/fac/work/wtj"
+rm -rf "$WTM/.git/info" "$RRH/rh/fac/work/wtj/node_modules" "$RRH/rh/fac/work/wtj/.venv"
+WTP="$RR/wtproj"; mkdir -p "$WTP"; git init -q -b main "$WTP"; git -C "$WTP" config user.name t; git -C "$WTP" config user.email t@e
+printf '{"lockfileVersion":3,"fixture":"wt"}\n' > "$WTP/package-lock.json"; printf 'requests==2.0.0\n' > "$WTP/requirements.txt"
+echo base > "$WTP/base.txt"; git -C "$WTP" add -A; git -C "$WTP" commit -qm init
+WTWT="$WTP/_tmp/wt-wt"; git -C "$WTP" worktree add -q -b wtlocal "$WTWT"
+mkdir -p "$WTP/_tmp/factory/wtj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$WTP/_tmp/factory/wtj/brief.md"
+WTDEPS="$RRH/rh/fac/tools/deps/wtproj"
+WNH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WTWT/package-lock.json")"
+WPH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WTWT/requirements.txt")"
+mkdir -p "$WTDEPS/node-$WNH/node_modules/pkg" "$WTDEPS/py-$WPH/.venv/bin"
+printf 'node-cache\n' > "$WTDEPS/node-$WNH/node_modules/pkg/marker"; printf '%s\n' "$WNH" > "$WTDEPS/node-$WNH/.ready"
+printf 'py-cache\n' > "$WTDEPS/py-$WPH/.venv/bin/marker"; printf '%s\n' "$WPH" > "$WTDEPS/py-$WPH/.ready"
+mkdir -p "$RRH/rh/.local/bin" "$RRH/rh/fac/kit/zcode"; cp "$H/scripts/engines/fac-path.sh" "$RRH/rh/fac/kit/zcode/"; printf '#!/bin/sh\nexit 0\n' > "$RRH/rh/.local/bin/zcode"; chmod +x "$RRH/rh/.local/bin/zcode"
+env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=wtj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$WTWT" FAC_BRIEF="$WTP/_tmp/factory/wtj/brief.md" FAC_OUT="$WTP/_tmp/factory/wtj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$WTP" FAC_PROJECT=wtproj FAC_ENGINE_SCRIPT="$RR/eng" FAC_REMOTE_DEPS_INSTALL=off bash "$H/scripts/drivers/remote.sh" prepare > "$T/wtprep" 2>&1; wt_r=$?
+WTEX="$(git -C "$RRH/rh/fac/work/wtj" rev-parse --git-path info/exclude 2>/dev/null)"; case "$WTEX" in /*) ;; '') ;; *) WTEX="$RRH/rh/fac/work/wtj/$WTEX";; esac
+[ "$wt_r" = 0 ] && [ -f "$RRH/rh/fac/work/wtj/.git" ] && [ ! -d "$RRH/rh/fac/work/wtj/.git" ] && [ -L "$RRH/rh/fac/work/wtj/node_modules" ] && [ -L "$RRH/rh/fac/work/wtj/.venv" ] && [ -n "$WTEX" ] && [ -f "$WTEX" ] && grep -qxF 'node_modules' "$WTEX" && grep -qxF '.venv' "$WTEX" && [ -z "$(git -C "$RRH/rh/fac/work/wtj" status --porcelain --untracked-files=all 2>/dev/null)" ]; wt_ok=$?
+[ "$wt_ok" = 0 ] || { echo "--#139 worktree rc=$wt_r ex=[$WTEX]--"; tail -10 "$T/wtprep" 2>/dev/null; ls -la "$RRH/rh/fac/work/wtj" 2>/dev/null; cat "$WTEX" 2>/dev/null; }
+ok "#139 worktree 兼容：远程工作目录的 .git 是普通文件（git worktree gitdir）、info 目录不存在时，prepare 的 add_exclude 仍经 git rev-parse --git-path info/exclude 建父目录并把 node_modules/.venv 写进真实 exclude，git status 干净" $wt_ok
+
+# 负向：真实普通文件 .venv/node_modules（非软链）绝不能被过滤，rstate 照旧报脏并触发 WIP 收尾
+RP="$RR/realproj"; mkdir -p "$RP"; git init -q -b main "$RP"; git -C "$RP" config user.name t; git -C "$RP" config user.email t@e
+printf '.venv/\nnode_modules/\n' > "$RP/.gitignore"; echo base > "$RP/base.txt"; git -C "$RP" add -A; git -C "$RP" commit -qm init
+RPWT="$RP/_tmp/wt-real"; git -C "$RP" worktree add -q -b realw "$RPWT"
+RPBARE="$RRH/rh/fac/realproj.git"; git init -q --bare "$RPBARE"; git --git-dir="$RPBARE" symbolic-ref HEAD refs/heads/realw; git -C "$RP" push -q "$RPBARE" main:refs/heads/main; git -C "$RPWT" push -q "$RPBARE" HEAD:refs/heads/realw
+RPRW="$RRH/rh/fac/work/realj"; rm -rf "$RPRW"; git clone -q "$RPBARE" "$RPRW" -b realw 2>/dev/null; printf 'real-venv-file\n' > "$RPRW/.venv"; printf 'real-nm-file\n' > "$RPRW/node_modules"
+mkdir -p "$RP/_tmp/factory/realj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$RP/_tmp/factory/realj/brief.md"
+env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=realj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RPWT" FAC_BRIEF="$RP/_tmp/factory/realj/brief.md" FAC_OUT="$RP/_tmp/factory/realj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RP" FAC_PROJECT=realproj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" push > "$T/realpush" 2>&1; real_r=$?
+[ "$real_r" = 0 ] && ! has "$(cat "$T/realpush")" '重派保护：远程工作目录还有没进提交的东西' && [ "$(git -C "$RPWT" show HEAD:.venv 2>/dev/null)" = real-venv-file ] && [ "$(git -C "$RPWT" show HEAD:node_modules 2>/dev/null)" = real-nm-file ] && git -C "$RPWT" ls-tree HEAD .venv | grep -q '^100644 '; real_ok=$?
+[ "$real_ok" = 0 ] || { echo "--#139 real rc=$real_r--"; tail -10 "$T/realpush" 2>/dev/null; git -C "$RPWT" ls-tree -r HEAD 2>/dev/null; }
+ok "#139 负向：远程工作目录放的是真实普通文件 .venv/node_modules（非软链）时 rstate 绝不过滤，仍触发 WIP 收尾把它们按普通文件收进提交并同步，不会被当成软链忽略" $real_ok
+
+# 负向：已被跟踪的软链被修改（非 ??）绝不能被过滤，照旧报脏触发重派保护
+TP="$RR/trkproj"; mkdir -p "$TP"; git init -q -b main "$TP"; git -C "$TP" config user.name t; git -C "$TP" config user.email t@e
+mkdir -p "$T/trk-targetA" "$T/trk-targetB"; echo A > "$T/trk-targetA/a"; echo B > "$T/trk-targetB/b"
+ln -s "$T/trk-targetA" "$TP/.venv"; git -C "$TP" add .venv; git -C "$TP" commit -qm init
+TPWT="$TP/_tmp/wt-trk"; git -C "$TP" worktree add -q -b trkw "$TPWT"
+TPBARE="$RRH/rh/fac/trkproj.git"; git init -q --bare "$TPBARE"; git --git-dir="$TPBARE" symbolic-ref HEAD refs/heads/trkw; git -C "$TP" push -q "$TPBARE" main:refs/heads/main; git -C "$TPWT" push -q "$TPBARE" HEAD:refs/heads/trkw
+TPRW="$RRH/rh/fac/work/trkj"; rm -rf "$TPRW"; git clone -q "$TPBARE" "$TPRW" -b trkw 2>/dev/null; rm -f "$TPRW/.venv"; ln -s "$T/trk-targetB" "$TPRW/.venv"
+mkdir -p "$TP/_tmp/factory/trkj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$TP/_tmp/factory/trkj/brief.md"
+env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=trkj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$TPWT" FAC_BRIEF="$TP/_tmp/factory/trkj/brief.md" FAC_OUT="$TP/_tmp/factory/trkj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$TP" FAC_PROJECT=trkproj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" push > "$T/trkpush" 2>&1; trk_r=$?
+[ "$trk_r" != 0 ] && has "$(cat "$T/trkpush")" '重派保护：远程工作目录还有没进提交的东西' && has "$(cat "$T/trkpush")" 'M .venv' && [ -d "$TPRW" ]; trk_ok=$?
+[ "$trk_ok" = 0 ] || { echo "--#139 tracked rc=$trk_r--"; tail -10 "$T/trkpush" 2>/dev/null; git -C "$TPRW" status --short 2>/dev/null; }
+ok "#139 负向：已被跟踪的软链 .venv 被改成指向别处（状态是 M 不是 ??）时 rstate 绝不过滤，照旧报脏触发重派保护并保留远程工作目录" $trk_ok
+
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）
 if [ -d "$DEFAULT_TOOLS" ]; then chmod -R u+w "$DEFAULT_TOOLS" 2>/dev/null || :; fi
 if [ -d "$RRH/rh/custom-tools" ]; then chmod -R u+w "$RRH/rh/custom-tools" 2>/dev/null || :; fi
