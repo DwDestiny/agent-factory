@@ -537,11 +537,16 @@ def _normalize_alert(a, now):
 
 
 def _cooling_until(home, engine, now):
+    # 只有真正共享同账号额度的变体后缀才回落查父引擎名；独立引擎（如 pi-ant、opencode-ember）只看自身账本
     tries = [engine]
-    if engine.endswith("-cloud"):
-        tries.append(engine[:-len("-cloud")])
-    if "-" in engine:
-        tries.append(engine.rsplit("-", 1)[0])
+    cur = engine
+    while True:
+        suf = next((s for s in ("-cloud", "-fast") if cur.endswith(s) and len(cur) > len(s)), None)
+        if not suf:
+            break
+        cur = cur[:-len(suf)]
+        if cur not in tries:
+            tries.append(cur)
     for name in tries:
         try:
             with open(os.path.join(home, "cooldown", name), encoding="utf-8", errors="replace") as f:

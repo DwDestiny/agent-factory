@@ -1150,6 +1150,64 @@ E
 r4=$?
 [ "$r0" = 0 ] && [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ]; ok "F1 引擎并集：_engines 与 quota.list_engines 同口径（home ∪ scripts/engines，同名去重），home 的 myeng 冷却时不误报全部冷却；全部启用引擎都冷却才报 all_workers_cooling" $?; [ $? = 0 ] || { cat "$T/f1_part.err" "$T/f1_all.err" 2>/dev/null; }
 
+# --- F1b：patrol 冷却归属只让 -cloud/-fast 变体继承父引擎账本，独立连字符引擎绝不连坐；
+#     负向核对：退回按最后一个 "-" 盲切父名 → pi-ant/opencode-ember/eng-alt 连坐并误报 all_workers_cooling，红；
+#     去掉 -fast/-cloud 回落 → 变体继承断言红
+PTC="$T/pt_cool"; mkdir -p "$PTC"; now_ptc="$(date +%s)"; until_ptc="$((now_ptc + 3600))"
+pt_pat() { env -u FAC_ENGINES FAC_HOME="$1" FAC_ENGINES="$2" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= PATH="$T/bin:$PATH" python3 "$H/scripts/patrol.py" --once --json > "$3" 2> "$3.err"; }
+# 正向防连坐：父引擎额度 98.9% 未过重置，独立连字符引擎各自无冷却，全部只看自身账本
+PTC_Q="$PTC/quota_home"; mkdir -p "$PTC_Q/quota"
+for e in pi opencode eng; do printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_Q/quota/$e.json"; done
+pt_pat "$PTC_Q" "pi pi-ant pi-beam pi-subq opencode-ember eng-alt" "$T/pt_quota.json"; r1=$?
+python3 - "$T/pt_quota.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["eng-alt", "opencode-ember", "pi", "pi-ant", "pi-beam", "pi-subq"], g
+assert g["cooling_engines"] == ["pi"], g
+assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+E
+r2=$?
+# 父引擎 cooldown/ 与 engine-faults/ 冷却同样不连坐独立引擎（含同级前缀）
+PTC_C="$PTC/cd_home"; mkdir -p "$PTC_C/cooldown" "$PTC_C/engine-faults"
+printf '%s 测试冷却\n' "$until_ptc" > "$PTC_C/cooldown/pi"
+printf '{"family":"pi","until":%s}\n' "$until_ptc" > "$PTC_C/engine-faults/pi.json"
+pt_pat "$PTC_C" "pi pi-ant" "$T/pt_cd.json"; r3=$?
+python3 - "$T/pt_cd.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
+assert g["cooling_engines"] == ["pi"], g
+assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+E
+r4=$?
+# 变体继承保持：devin-fast 随 cooldown/devin，claude-cloud 随 quota/claude，全部冷却仍只报一条 all_workers_cooling
+PTC_V="$PTC/var_home"; mkdir -p "$PTC_V/cooldown" "$PTC_V/quota"
+printf '%s 测试冷却\n' "$until_ptc" > "$PTC_V/cooldown/devin"
+printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_V/quota/claude.json"
+pt_pat "$PTC_V" "devin devin-fast claude claude-cloud" "$T/pt_var.json"; r5=$?
+python3 - "$T/pt_var.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
+eng = ["claude", "claude-cloud", "devin", "devin-fast"]
+assert g["engines"] == eng and g["cooling_engines"] == eng, g
+hits = [a for a in d.get("alerts") or [] if a.get("kind") == "all_workers_cooling"]
+assert len(hits) == 1 and all(e in hits[0]["detail"] for e in eng), (hits, d.get("alerts"))
+E
+r6=$?
+# 全冷却仍报警：pi 与独立 pi-ant 各自都在冷却（一个 cooldown、一个自身 quota 超 95%）→ 两面都算、正确报警
+PTC_A="$PTC/all_home"; mkdir -p "$PTC_A/cooldown" "$PTC_A/quota"
+printf '%s 测试冷却\n' "$until_ptc" > "$PTC_A/cooldown/pi"
+printf '{"plan":"pro","windows":[{"name":"周","used_pct":96.5,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_A/quota/pi-ant.json"
+pt_pat "$PTC_A" "pi pi-ant" "$T/pt_all.json"; r7=$?
+python3 - "$T/pt_all.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
+assert g["cooling_engines"] == ["pi", "pi-ant"], g
+hits = [a for a in d.get("alerts") or [] if a.get("kind") == "all_workers_cooling"]
+assert len(hits) == 1 and all(e in hits[0]["detail"] for e in ["pi", "pi-ant"]), (hits, d.get("alerts"))
+E
+r8=$?
+[ "$r1$r2$r3$r4$r5$r6$r7$r8" = 00000000 ]; ptc_r=$?; ok "F1b 冷却归属：独立连字符引擎 pi-ant/pi-beam/pi-subq/opencode-ember/eng-alt 不继承父引擎 cooldown/engine-faults/quota、不误报全部冷却；devin-fast 与 claude-cloud 变体仍继承父冷却并报警；全部启用引擎自身都冷却时照常报 all_workers_cooling" "$ptc_r"; [ "$ptc_r" = 0 ] || { for x in quota cd var all; do cat "$T/pt_$x.json.err" 2>/dev/null; done; }
+
 # --- F2：L1 自愈与 pump.py 共用项目泵锁、重新读取最新磁盘文件，只移除确认失效的目标条目，
 #     并发写入的 inflight/verdicts/loops 与 ready.tsv 新行 100% 保留
 F2P="$T/f2proj"; mkdir -p "$F2P/.factory/queue/oldjob" "$F2P/.factory/pump" "$F2P/_tmp/factory" "$T/f2_home/patrol"
