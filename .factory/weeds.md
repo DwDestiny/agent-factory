@@ -152,6 +152,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前用同 provider/model 最小 probe 查免费额度并避开已限流 opencode；额度尽一次熔断标 ENV 立即改派别家；驱动在 rc=75 时把 quota-exhausted 与最后事件固化进 stdout；空交付不记 valid=true | v013-sched-split（opencode）2026-12-20：out-opencode: rc=75 免费额度用完，raw.ndjson 与 stdout.txt 均 0 B，0 工具调用、usage total 0、0 提交（HEAD 仍 402f818 前轮），result.json BLOCKED source=none 却 valid=true；A1（sched/sched_b/sched_c 三节）、A2（partition+text+ci）、A3（pages.yml/package.json/portability/orphans）一条都没跑 | 无 | 待拔根 |
+| 过程差评·效率：runs cooldown 前先把同 model 的失败按引擎×模型记冷却，由调度层换健康工人重派，不在同一处等 | v013-sched-split（opencode）2026-12-20：13:43 派工，13:43:41 即 stream error 免费额度用完，13:44 才写 cooldown 与 quota-exhausted.txt，13:45 收尾；0 token、0 产出，同会话没有换家重试（这一点守住了），但整件活对 50 分钟时限是纯浪费 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预建 notes 骨架；rc=75 退出时把原因、最后事件与“未开工”写进 stdout，result 标 ENV 而不是 valid=true 的 BLOCKED | v013-sched-split（opencode）2026-12-20：常设规则要求没做完写清做到哪/卡在哪：stdout.txt 0 B、无 notes.md/handover/报告，只有驱动写的 quota-exhausted.txt 和 cooldown；raw 0 B 无命令轨迹，未见禁用命令，也无从核 | 无 | 待拔根 |
+| 过程差评·要求：先产出可提交的小改动（哪怕先写回已测的几节）再继续计时；把计时拆成并行或以既有 metrics 数据估计，别串行吃满时限；70% 时先交报告骨架 | v0121-ci-rebalance（pi-beam）2026-12-20：out-pi-beam: rc=124 cutoff（elapsed 2250s 对 37 分钟时限），raw.ndjson 81 行仅 7 次工具调用（读 brief、3 次大段 sed、--list、写 /tmp/run_timings.sh、串行计时 8 节），0 提交，fac-wip-status/diffstat 均空；A1（text/ci 全绿）、A2（分片均衡）以及任务书主体“35 节全部实测并写回 sc_shards()”都没交 | 无 | 待拔根 |
+| 过程差评·效率：先按预估从最慢的 sched/pump/start/gates2b 排关键路径并设时间预算；用 3 路小并发计时（后轮 out-pi2 正是这么做的）；到 70% 立即落报告 | v0121-ci-rebalance（pi-beam）2026-12-20：37 分钟时限里串行跑 `--only` 8 节（raw 末尾停在 9-12 节），单节最长 sched 816s（同件后一轮 out-pi2 的实测），最慢几节注定跑不完；50%/70% 快照都只有空的 git status/diff；无重复读同一文件，但把有限时间全投在最慢的串行路径上，比熟手多很多步 | 无 | 待拔根 |
+| 过程差评·规矩：工人每完成一步写 notes；驱动在 cutoff 时把 notes、最后命令输出与进度固化进 stdout；result 空交付标 valid=false | v0121-ci-rebalance（pi-beam）2026-12-20：常设规则要求没做完把做到哪/卡在哪写进报告：stdout.txt 0 B，handover.md 是驱动生成的（“没有可提交改动，或没能做成 / 没取回改动清单”），result.json BLOCKED source=none valid=true；raw 里未见禁用命令（只用 bash/read），工作树未改 | 无 | 待拔根 |
 | 过程差评·要求：派前用同 provider/model 最小 probe 查免费额度并避开已限流 opencode；额度尽一次熔断标 ENV 立即改派别家；控制器把 rc=75 记环境失败不占轮次；每轮 brief 留快照 | v013-ui-gates-fix（opencode）2026-12-20：当轮任务书在 out-opencode/brief.full.md（返工第2轮：measure.js visibleTextRect 包含块链+F1正反回归，A1 uimeasure+uishots、A2 portability+boundary，时限25分；第5列 brief.run.md 已被19:15返工第3轮覆盖=新36）。18:44派工，18:45:32报 Free usage limit reached rc=75；stdout.txt/raw.ndjson 0B、usage total 0、0 提交（HEAD 仍 786de008 前轮）、result BLOCKED source=none，A1/A2与F1全未做 | 无 | 待拔根 |
 | 过程差评·规矩：驱动在 rc=75/零回合时把 quota-exhausted、stderr 最后事件与“未开工”固化进 stdout；开工 notes 骨架由驱动预建；result 标 ENV 而非 valid=true BLOCKED | v013-ui-gates-fix（opencode）2026-12-20：worker 无任何回合：stdout.txt 0B、无 notes.md/handover/报告，未交代做到哪卡在哪；只有驱动写 quota-exhausted.txt/cooldown/ratelimit.txt，result source=none notes 空；raw 0B 无命令轨迹，未见禁用命令 | 无 | 待拔根 |
 | 过程差评·要求：派前用同 provider/model 最小 probe 查免费额度并避开已限流 opencode；额度尽一次熔断标 ENV 立即改派别家；控制器把 rc=75 记环境失败不占轮次；每轮 brief 留快照 | v013-remote-deps（opencode）2026-12-20：当轮任务书在 out-opencode/brief.full.md（返工第2轮 F1-F4：bwrap 只读挂载、软链/真路径守卫、只读缓存、自定义 lockfile/FAC_TOOLS_DIR，A1 check+places+text、A2 portability+boundary+orphans+sanitize，时限35分；第5列 brief.run.md 已被20:36返工第3轮覆盖=新36）。19:47派工，19:47:54报 Free usage limit reached rc=75；stdout.txt/raw.ndjson 0B、usage total 0、0 提交（HEAD 仍 7fcd3a547 前轮）、result BLOCKED source=none，A1/A2未做 | 无 | 待拔根 |
@@ -423,5 +429,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 
 1. **新提 新56（任务书/判据引用目标工作树不存在的入口或地图行）**：`v013-garden-sync` 判据 A2 误写 `.agents/skills/verify-factory/scripts/ctl`（实际路径 `.agents/skills/verify-factory/ctl`），`v013-ui-mature-host` 验收附带主线地图行 → 后续纳入 `.factory/brief-check.sh` 派前路径存在性校验。
 2. **老类与地图跟进**：`v013-ui-mature-host` R3 与 `v013-quota-fault-fix` 均已变基复验 VERIFIED 待 Batch #6 合流；`v013-garden-sync`（`brief-check.sh` 同源、`board.sh` 超时、`ui-gate.md` 与 README 清理）正三路审验中；`remote-lifecycle.md`（`#106`）与 `accept-verdict.md`（`#123`）地图补行纳入收尾切片 `v013-balance-fix`。
+
+## 第二十次巡园 2026-12-21（garden-sweep-1221-0031，pi-subq）
+
+窗口自 `2026-12-20 22:47:20`（`origin/beta` 6 条 `29c72724..167195cf`，含 PR #134/#135 与 `0.13.0-beta.1` 发版准备）；读完 20 份 stdout（含 3 份 `old/`），过程打分 3 件（9 行已落 `grades.tsv`）。
+
+1. **即刻收口项**：`scripts/fac` `ci)` 分支对未知子命令/无参/非 git 目录落入 git 报错（与 `rel-013-beta1` 外审 `[中]` 同源）已在途切片 `v013-ci-ux-fix` 根治。
+2. **老类与下轮园丁 PR 候选（留待 `0.13.0-beta.2` / 转正前收口）**：
+   - `新21`（地图/文档与代码漂移）：`features/adopt.md:30` 字段名（`cur_version`/`audit`/`missing`）、`assets/commands/factory-ci.md:38` 与 `features/ci-kit.md` 的 `fac ci` 接线现状、`features/patrol.md` 与 `features/accept-verdict.md` 补 `#127` 试跑锁/孤儿 trial 条目，并在 `verify-factory/ctl` 加命令/参数机械比对；
+   - `新56`：`.factory/brief-check.sh` 补判据内仓库路径存在性硬拦，`.agents/skills/split-factory/SKILL.md` 补入口先核实与计时类活先交小改动；
+   - `新1/新25/新26/新45`：空 stdout 时 `result.json` 置 `valid=false`、主桶文字预算（37997/38000 B）提前腾出余量、`quota.py:1198` 同家族 3 账号反换边界补入 `health-score.md`。
 
 
