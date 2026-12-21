@@ -464,7 +464,7 @@ PYLFK
 )"
 c3="$(git -C "$DRH/fac/work/drk" rev-parse HEAD 2>/dev/null)"
 rcmd="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
-[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "$(shq "FAC_LEASE_FILE=$lfk")"; rc19k1=$?
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "FAC_LEASE_FILE=$(shq "$lfk")"; rc19k1=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rk" 2>&1; r=$?
 wipk="$(cat _tmp/factory/drk/out-zcode/fac-wip.sha 2>/dev/null)"
 [ "$r" = 0 ] && has "$(cat "$T/rk")" '恢复完成' && [ -n "$wipk" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$c3" HEAD 2>/dev/null && git -C _tmp/wt-cut merge-base --is-ancestor "$wipk" HEAD 2>/dev/null && [ "$(git -C _tmp/wt-cut show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drk" ] && [ ! -e "$lfk" ]; rc19k2=$?
@@ -488,7 +488,7 @@ PYLFC
 )"
 ccn="$(git -C "$DRH/fac/work/drkc" rev-parse HEAD 2>/dev/null)"
 rcmdc="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
-[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drkc" ] && [ -n "$lfc" ] && [ -n "$ccn" ] && [ -n "$rcmdc" ] && has "$rcmdc" 'FAC_RECOVER=1' && has "$rcmdc" 'FAC_SAVE_WIP=1' && has "$rcmdc" "$(shq "FAC_LEASE_FILE=$lfc")" && has "$rcmdc" "$(shq "FAC_WORKTREE=$SP/_tmp/中文工作树")"; rc19k3=$?
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drkc" ] && [ -n "$lfc" ] && [ -n "$ccn" ] && [ -n "$rcmdc" ] && has "$rcmdc" 'FAC_RECOVER=1' && has "$rcmdc" 'FAC_SAVE_WIP=1' && has "$rcmdc" "FAC_LEASE_FILE=$(shq "$lfc")" && has "$rcmdc" "FAC_WORKTREE=$(shq "$SP/_tmp/中文工作树")"; rc19k3=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmdc" > "$T/rkc" 2>&1; r=$?
 wipc="$(cat _tmp/factory/drkc/out-zcode/fac-wip.sha 2>/dev/null)"
 [ "$r" = 0 ] && has "$(cat "$T/rkc")" '恢复完成' && [ -n "$wipc" ] && git -C "_tmp/中文工作树" merge-base --is-ancestor "$ccn" HEAD 2>/dev/null && git -C "_tmp/中文工作树" merge-base --is-ancestor "$wipc" HEAD 2>/dev/null && [ "$(git -C "_tmp/中文工作树" show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drkc" ] && [ ! -e "$lfc" ]; rc19k4=$?
