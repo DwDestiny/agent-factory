@@ -382,7 +382,12 @@ def load_json_file(path):
 def widths_from_name(name):
     base = os.path.basename(str(name))
     stem = os.path.splitext(base)[0]
-    return [int(m.group(1)) for m in re.finditer(r"(?:^|[_-])(\d{3,4})(?=$|[_-])", stem)]
+    for pat in (r"__(\d{3,4})(?:px)?$", r"(?:[_-])(\d{3,4})(?:px|x\d{3,4})?$", r"^(\d{3,4})(?:px|x\d{3,4})?$"):
+        m = re.search(pat, stem)
+        if m:
+            w = int(m.group(1))
+            return [w] if w > 0 else []
+    return []
 
 
 def width_value(v):
@@ -517,9 +522,13 @@ def validate_manifest(evidence, entries):
         for k in ("width", "宽", "viewport", "vw", "widths"):
             if k in ent and ent[k] is not None:
                 ent_widths.update(width_value(ent[k]))
-        for k in ("file", "文件", "path", "文件名", "name"):
-            if ent.get(k):
-                ent_widths.update(widths_from_name(ent[k]))
+        if not ent_widths:
+            for k in ("file", "文件", "path", "文件名", "name"):
+                if ent.get(k):
+                    guessed = widths_from_name(ent[k])
+                    if guessed:
+                        ent_widths.update(guessed)
+                        break
         ent_widths = {w for w in ent_widths if w > 0}
         info, ierr = inspect_image(cand_res)
         real_w = real_h = None
