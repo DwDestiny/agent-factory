@@ -2311,16 +2311,44 @@ ci)
   [ -n "${1:-}" ] || die "用法：fac ci audit|init|precheck|check [选项] 或 fac ci <工作树>"
   wt="$1"; case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
   # 不是已有的 git 工作树就当子命令打错：别让 git -C 刷 fatal 再报“推送失败”。
-  # 必须是 $wt 自己是工作树根：只看 --is-inside-work-tree 的话，仓库里的普通目录（fac ci .、fac ci _tmp、fac ci factory）
-  # 会沿父目录认到主仓库，接着强推主检出的分支。按真实路径比对根目录，兼容 macOS /var→/private/var 软链。
-  wt_real=""; wt_top=""; wt_top_real=""
-  if [ -d "$wt" ] && [ -e "$wt/.git" ]; then
-    wt_real="$(cd "$wt" 2>/dev/null && pwd -P)" || wt_real=""
-    wt_top="$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" || wt_top=""
-    [ -n "$wt_top" ] && wt_top_real="$(cd "$wt_top" 2>/dev/null && pwd -P)" || wt_top_real=""
+  # 只放行本仓已登记的关联工作树：只看目录里有没有 .git、或 --is-inside-work-tree 都不行——
+  #   fac ci _tmp/.. 解析回主检出 $ROOT，fac ci . / fac ci _tmp / 普通子目录会沿父目录认到主仓库，
+  #   仓库外伪造目录放个 `.git` 文件写 gitdir: <repo>/.git 也会被认成工作树；这几种都会接着强推分支。
+  # 真路径用 cd ... && pwd -P 取，兼容 macOS /var→/private/var 软链；关联工作树的 .git 必是普通文件，主检出是目录。
+  ci_usage() { die "未知的 ci 子命令或不存在的工作树：${wt}（可用子命令：audit | init | precheck | check，或传入已有工作树路径）"; }
+  root_real=""; wt_real=""; wt_reg=0
+  root_real="$(cd "$ROOT" 2>/dev/null && pwd -P)" || root_real=""
+  wt_real="$(cd "$wt" 2>/dev/null && pwd -P)" || wt_real=""
+  [ -n "$root_real" ] && [ -n "$wt_real" ] && [ "$wt_real" != "$root_real" ] && [ -f "$wt/.git" ] || ci_usage
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    w_real="$(cd "$w" 2>/dev/null && pwd -P)" || w_real=""
+    if [ -n "$w_real" ] && [ "$w_real" != "$root_real" ] && [ "$w_real" = "$wt_real" ]; then wt_reg=1; fi
+  done < <(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  [ "$wt_reg" = 1 ] || ci_usage
+  # 路径登记着、目录里有 .git 还不够：.git 必须双向指回本仓 worktrees/ 里的元数据。
+  #   把已登记工作树的 .git 改成 gitdir: <主仓>/.git（删后重建的 stale 路径也一样），git 照样当它是工作树；
+  #   串指另一个关联工作树的 .git/worktrees/<别的>，回链就指到别人那里。两种都会接着强推分支。
+  # 目录都用 git 自己算出的值再 cd ... && pwd -P 取真路径：非绝对路径按所在目录拼，兼容 macOS /var→/private/var 软链与旧 git。
+  ci_absdir() { case "$1" in /*) printf '%s\n' "$1";; *) printf '%s/%s\n' "$2" "$1";; esac; }
+  root_cdir=""; wt_gdir=""; wt_cdir=""; wt_ok=0
+  root_cdir="$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null)" || root_cdir=""
+  [ -z "$root_cdir" ] || root_cdir="$(cd "$(ci_absdir "$root_cdir" "$ROOT")" 2>/dev/null && pwd -P)" || root_cdir=""
+  wt_gdir="$(git -C "$wt" rev-parse --git-dir 2>/dev/null)" || wt_gdir=""
+  [ -z "$wt_gdir" ] || wt_gdir="$(cd "$(ci_absdir "$wt_gdir" "$wt")" 2>/dev/null && pwd -P)" || wt_gdir=""
+  wt_cdir="$(git -C "$wt" rev-parse --git-common-dir 2>/dev/null)" || wt_cdir=""
+  [ -z "$wt_cdir" ] || wt_cdir="$(cd "$(ci_absdir "$wt_cdir" "$wt")" 2>/dev/null && pwd -P)" || wt_cdir=""
+  if [ -n "$root_cdir" ] && [ "$wt_cdir" = "$root_cdir" ]; then
+    case "$wt_gdir" in "$root_cdir/worktrees/"?*) wt_ok=1;; esac   # 必须严格在 worktrees/ 下，不能等于主仓 .git
   fi
-  [ -n "$wt_real" ] && [ "$wt_real" = "$wt_top_real" ] \
-    || die "未知的 ci 子命令或不存在的工作树：$1（可用子命令：audit | init | precheck | check，或传入已有工作树路径）"
+  if [ "$wt_ok" = 1 ]; then
+    back_p=""; back_dir=""
+    if [ -s "$wt_gdir/gitdir" ]; then back_p="$(sed -n 1p "$wt_gdir/gitdir" 2>/dev/null)" || back_p=""; fi
+    case "$back_p" in /*) ;; ?*) back_p="$wt_gdir/$back_p";; esac
+    [ -z "$back_p" ] || back_dir="$(cd "$(dirname "$back_p")" 2>/dev/null && pwd -P)" || back_dir=""
+    [ -n "$back_dir" ] && [ "$back_dir" = "$wt_real" ] || wt_ok=0
+  fi
+  [ "$wt_ok" = 1 ] || ci_usage
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; sha="$(git -C "$wt" rev-parse HEAD)"
   git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
   cireport "$wt" "$(cirow "$wt" "$br" "$sha")"; exit $? ;;   # 没跑完退 4（排队被取消，不是没过），红退 1

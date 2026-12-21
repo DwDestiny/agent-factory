@@ -2144,6 +2144,14 @@ ci_subdir dot .; r_ci_subdot=$?
 ci_subdir tmp _tmp; r_ci_subtmp=$?
 ci_subdir plain not-a-wt; r_ci_subplain=$?
 rmdir _tmp/not-a-wt 2>/dev/null
+# 路径穿越回主检出（$ROOT 自己）与仓库外伪造 .git 文件：都要拦下，一次 push 也不许发
+mkdir -p _tmp/sub
+ci_subdir dotdot _tmp/..; r_ci_dotdot=$?
+ci_subdir dotdotdot _tmp/../.; r_ci_dotdotdot=$?
+ci_subdir subdotdot _tmp/sub/../..; r_ci_subdotdot=$?
+mkdir -p "$T/forgedwt"; printf 'gitdir: %s/.git\n' "$T/r" > "$T/forgedwt/.git"
+ci_subdir forged "$T/forgedwt"; r_ci_forged=$?
+rmdir _tmp/sub 2>/dev/null
 # 原有 fac ci <工作树> 向后兼容：照旧推送工作树并等 CI、汇报结果（假 gh / 假 sleep 不联网）
 CIB="$T/ci_oldbin"; mkdir -p "$CIB"
 cat > "$CIB/gh" <<'ECIGH'
@@ -2160,17 +2168,39 @@ printf '#!/bin/sh\nexit 0\n' > "$CIB/sleep"; chmod +x "$CIB/gh" "$CIB/sleep"
 mk ciold ciold
 PATH="$CIB:$PATH" bash "$F" ci wt-ciold > "$T/ci_old.out" 2>&1; r_ci_old=$?
 grep -q 'CI：77 completed success' "$T/ci_old.out"; r_ci_old2=$?
+# 同一棵关联工作树换个写法（_tmp/ 前缀、绝对路径）也要照样放行推送并汇报 CI
+PATH="$CIB:$PATH" bash "$F" ci _tmp/wt-ciold > "$T/ci_old_rel.out" 2>&1; r_ci_old_rel=$?
+grep -q 'CI：77 completed success' "$T/ci_old_rel.out"; r_ci_old_rel2=$?
+PATH="$CIB:$PATH" bash "$F" ci "$T/r/_tmp/wt-ciold" > "$T/ci_old_abs.out" 2>&1; r_ci_old_abs=$?
+grep -q 'CI：77 completed success' "$T/ci_old_abs.out"; r_ci_old_abs2=$?
+# 已登记工作树的 .git 被改写：指向主仓 .git、串指另一棵工作树的元数据，都要拦下且 0 次 push。
+# 路径仍在 worktree list 里，只有回链能看出来；每回改完都用事先拷的副本恢复，不碰别的用例的工作树。
+mk ciother ciother
+ci_gbak="$T/ci_old_git.bak"; cp "$T/r/_tmp/wt-ciold/.git" "$ci_gbak"
+ci_wtgit() { local name="$1"; shift; CIPUSHLOG="$T/ci_push_$name.log" PATH="$CIBH:$PATH" bash "$F" ci "$T/r/_tmp/wt-ciold" > "$T/ci_wt_$name.out" 2>&1; local rc=$?
+  has "$(cat "$T/ci_wt_$name.out")" '未知的 ci 子命令或不存在的工作树' && has "$(cat "$T/ci_wt_$name.out")" 'audit | init | precheck | check' \
+    && ! has "$(cat "$T/ci_wt_$name.out")" 'fatal:' && ! has "$(cat "$T/ci_wt_$name.out")" '推送失败' \
+    && [ ! -s "$T/ci_push_$name.log" ]; local c=$?
+  cp "$ci_gbak" "$T/r/_tmp/wt-ciold/.git"; [ "$rc" = 2 ] && [ "$c" = 0 ]; }
+printf 'gitdir: %s/.git\n' "$T/r" > "$T/r/_tmp/wt-ciold/.git"
+ci_wtgit forgedmain; r_ci_wtforged=$?
+printf 'gitdir: %s/.git/worktrees/wt-ciother\n' "$T/r" > "$T/r/_tmp/wt-ciold/.git"
+ci_wtgit crosslink; r_ci_wtcross=$?
+git -C "$T/r" worktree remove --force "$T/r/_tmp/wt-ciother" 2>/dev/null; git -C "$T/r" branch -qD factory/ciother 2>/dev/null
 git -C "$T/r" worktree remove --force "$T/r/_tmp/wt-ciold" 2>/dev/null; git -C "$T/r" branch -qD factory/ciold 2>/dev/null
 [ "$r_ci_help" = 0 ] && [ "$r_ci_help2" = 0 ] && [ "$r_ci_helph" = 0 ] && [ "$r_ci_init" = 0 ] && [ "$r_ci_init2" = 0 ] \
   && [ "$r_ci_check" = 0 ] && [ "$r_ci_check2" = 0 ] && [ "$r_ci_pre" = 0 ] && [ "$r_ci_pre2" = 0 ] \
   && [ "$r_ci_audh" = 0 ] && [ "$r_ci_aud" = 1 ] && [ "$r_ci_audmsg" = 0 ] \
   && [ "$r_ci_bogus" = 2 ] && [ "$r_ci_bogus2" = 2 ] && [ "$r_ci_old" = 0 ] && [ "$r_ci_old2" = 0 ] \
+  && [ "$r_ci_old_rel" = 0 ] && [ "$r_ci_old_rel2" = 0 ] && [ "$r_ci_old_abs" = 0 ] && [ "$r_ci_old_abs2" = 0 ] \
+  && [ "$r_ci_wtforged" = 0 ] && [ "$r_ci_wtcross" = 0 ] \
   && [ "$r_ci_unk" = 2 ] && [ "$r_ci_unk2" = 0 ] && [ "$r_ci_noarg" = 2 ] && [ "$r_ci_noarg2" = 0 ] \
   && [ "$r_ci_notgit" = 2 ] && [ "$r_ci_notgit2" = 0 ] \
-  && [ "$r_ci_subdot" = 0 ] && [ "$r_ci_subtmp" = 0 ] && [ "$r_ci_subplain" = 0 ]; r_ci_all=$?
+  && [ "$r_ci_subdot" = 0 ] && [ "$r_ci_subtmp" = 0 ] && [ "$r_ci_subplain" = 0 ] \
+  && [ "$r_ci_dotdot" = 0 ] && [ "$r_ci_dotdotdot" = 0 ] && [ "$r_ci_subdotdot" = 0 ] && [ "$r_ci_forged" = 0 ]; r_ci_all=$?
 this_r=$r_ci_all
-[ "$r_ci_all" = 0 ] || { echo "--fac ci 接线 ${r_ci_help}/${r_ci_help2}/${r_ci_helph} init=${r_ci_init}/${r_ci_init2} check=${r_ci_check}/${r_ci_check2} pre=${r_ci_pre}/${r_ci_pre2} audit=${r_ci_audh}/${r_ci_aud}/${r_ci_audmsg} bogus=${r_ci_bogus}/${r_ci_bogus2} old=${r_ci_old}/${r_ci_old2} 未知子命令=${r_ci_unk}/${r_ci_unk2} 无参=${r_ci_noarg}/${r_ci_noarg2} 非 git 目录=${r_ci_notgit}/${r_ci_notgit2} 仓库内普通目录=${r_ci_subdot}/${r_ci_subtmp}/${r_ci_subplain}--"; cat "$T/ci_init.err" "$T/ci_check.err" "$T/ci_pre.err" "$T/ci_audit.out" "$T/ci_old.out" "$T/ci_unk.out" "$T/ci_noarg.out" "$T/ci_notgit.out" "$T/ci_sub_dot.out" "$T/ci_sub_tmp.out" "$T/ci_sub_plain.out" 2>/dev/null | tail -30; }
-ok "Wave3A fac ci 子命令族：init/check/precheck/audit --help 转发到 ci_kit，默认补 --root 且 --root/--root= 透传，未知参数退 2，audit 缺 GitHub 退 1；fac ci <wt> 原路径照旧推送并汇报 CI；未知子命令/无参数/非 git 目录/仓库内普通目录（.、_tmp、普通子目录）当场报用法退 2，不刷 fatal 也不报推送失败" "$this_r"
+[ "$r_ci_all" = 0 ] || { echo "--fac ci 接线 ${r_ci_help}/${r_ci_help2}/${r_ci_helph} init=${r_ci_init}/${r_ci_init2} check=${r_ci_check}/${r_ci_check2} pre=${r_ci_pre}/${r_ci_pre2} audit=${r_ci_audh}/${r_ci_aud}/${r_ci_audmsg} bogus=${r_ci_bogus}/${r_ci_bogus2} old=${r_ci_old}/${r_ci_old2}/${r_ci_old_rel}/${r_ci_old_rel2}/${r_ci_old_abs}/${r_ci_old_abs2} 已登记树伪造=${r_ci_wtforged}/${r_ci_wtcross} 未知子命令=${r_ci_unk}/${r_ci_unk2} 无参=${r_ci_noarg}/${r_ci_noarg2} 非 git 目录=${r_ci_notgit}/${r_ci_notgit2} 仓库内普通目录=${r_ci_subdot}/${r_ci_subtmp}/${r_ci_subplain} 穿越与伪造=${r_ci_dotdot}/${r_ci_dotdotdot}/${r_ci_subdotdot}/${r_ci_forged}--"; cat "$T/ci_init.err" "$T/ci_check.err" "$T/ci_pre.err" "$T/ci_audit.out" "$T/ci_old.out" "$T/ci_old_rel.out" "$T/ci_old_abs.out" "$T/ci_unk.out" "$T/ci_noarg.out" "$T/ci_notgit.out" "$T/ci_sub_dot.out" "$T/ci_sub_tmp.out" "$T/ci_sub_plain.out" "$T/ci_sub_dotdot.out" "$T/ci_sub_dotdotdot.out" "$T/ci_sub_subdotdot.out" "$T/ci_sub_forged.out" "$T/ci_wt_forgedmain.out" "$T/ci_wt_crosslink.out" 2>/dev/null | tail -30; }
+ok "Wave3A fac ci 子命令族：init/check/precheck/audit --help 转发到 ci_kit，默认补 --root 且 --root/--root= 透传，未知参数退 2，audit 缺 GitHub 退 1；fac ci <wt> 原路径照旧推送并汇报 CI；未知子命令/无参数/非 git 目录/仓库内普通目录（.、_tmp、普通子目录）/路径穿越回主检出（_tmp/..、_tmp/../.、_tmp/sub/../..）/仓库外伪造 .git 文件/已登记工作树伪造主仓 .git 或串指别的元数据，均当场报用法退 2，不刷 fatal 也不报推送失败、0 次 push" "$this_r"
 
 # fac adopt --json：项目有 .github/workflows/ 但缺 CI 预算/Skill/软链接时报缺口，fac ci init 补齐后消失
 AD="$T/adopt_ci"; ADR="$AD/proj"; ADH="$AD/home"; mkdir -p "$ADR/.github/workflows" "$ADH" "$ADR/.factory"
