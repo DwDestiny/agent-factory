@@ -2,6 +2,18 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.13.1 · 2026-12-21
+
+> 正式热修版（从 `v0.13.0` 主线 `main` 开 `hotfix` 分支修复 3 个线上边界缺陷：`#137`、`#139`、`#141`，不携带 `beta` 未转正功能）。
+
+- **`Stop` 钩子未读叫醒默认严格拦截（`#137`，`scripts/hook.py`、`scripts/selfcheck/wakehook.sh`）**：将 `DEFAULT_WAKE_GRACE_S` 默认值从 `60` 秒收紧为 `0` 秒——`fac pump` 刚退出后只要仍有未读叫醒或排队活，主控立刻被 `Stop` 钩子拦住提醒续挂监听，不再因 60 秒换棒宽限期被静默放行；仍支持显式配置 `FAC_WAKE_GRACE_S > 0` 按需开启宽限。
+- **远程工作树共享依赖软链防误记未跟踪改动（`#139`，`scripts/drivers/remote.sh`、`scripts/selfcheck/check.sh`）**：远程 `add_exclude` 改用 `git rev-parse --git-path info/exclude` 兼容 linked worktree，`wip_save_remote` 自动将未跟踪的 `node_modules`/`.venv` 依赖软链写入局部排除表，`rstate` 精准过滤顶层未跟踪依赖软链，消除只读依赖缓存挂接后被误判工作区脏或漏带真实文件的问题。
+- **视觉证据硬闸真图解析与防伪造加固（`#141`，`scripts/ui/gate_lib/verify.py`、`scripts/selfcheck/{common,uimeasure,uipair}.sh`）**：
+  - 扩展名与文件头魔数强制一致（`.png` 必走完整 PNG 校验，堵死 17 字节 JPEG 头伪装 `.png` 绕过）；
+  - 纯 Python 标准库完整解析 PNG `IHDR`/`PLTE`/`tRNS`/`IDAT`/`IEND`（支持滤波 0–4、调色板、8/16-bit、Adam7 隔行与 decompression bomb 限流），按视觉等效色（展开 `PLTE`/`tRNS` 且将全 `alpha=0` 归一透明）拦截 `1×1` 伪图、纯单色/全透明空白图与缺 `PLTE` 非法索引图；
+  - JPEG 校验 `SOF`+`SOS`+扫描数据+`EOI`，WebP 校验 RIFF 长度与真实 `VP8`/`VP8L`/`VP8X` 帧块载荷，拒绝无像素空壳；
+  - 声明宽度按显式 `width` 优先，缺省时依次回退末尾宽度段与中间分隔宽度段（兼容 `home-390-normal.png` 2× HiDPI，同时不把 `404__normal__1440.png` 或裸 `shots/404.png` 的页面编号误判成宽度 `404`）。
+
 ## 0.13.0 · 2026-12-21
 
 > 用户批准提前转（2026-12-21，从 `v0.13.0-beta.1` 转正；已完成三路独立发版前体验、阻断与中等级项全部修净复验、`fac fulltest` 四维完整测试、跨家外人终审 `YES` 与双平台 8/8 CI 全绿，全程 0 绕过）。
