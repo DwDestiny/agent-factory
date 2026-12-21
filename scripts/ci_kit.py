@@ -2,7 +2,7 @@
 # Input: 子命令 audit / init / precheck / check；--root <目录>（默认当前目录）、--json；audit 另有 --days <天数>，
 #        init 另有 --force、--self-hosted <名=并发>（可多次）。
 # Output: 人看的摘要或 --json 结构化结果。成功/合规/预检全过退出 0；检查不过或 audit 失败退出 1；未知子命令/参数、缺配置退出 2。
-# Pos: 项目内 CI 资源工具（Wave 1 独立脚本，Wave 2 再由 fac 薄接线进 scripts/fac）。
+# Pos: 项目内 CI 资源工具（独立脚本，已由 fac ci 薄接线进 scripts/fac）。
 #      init 生成 <root>/.factory/ci-budget.json、项目内 <root>/.agents/skills/ci-<project>/SKILL.md，
 #      并在项目内建 .claude/skills 与 .agent/skills 的相对软链接；绝不在主目录或项目外写任何东西。
 #      check 静态求值 runs-on 与 matrix 里的常见表达式；无法静态展开时按 fail-closed 记入 violations 拦住 push workflow。
@@ -883,7 +883,8 @@ def detect_precheck(root):
         try:
             if "pytest" in pp.read_text(encoding="utf-8"): pytest_marked = True
         except OSError: pass
-    if has_py_tests and pytest_marked: add("python3 -m pytest -q")
+    if has_py_tests:
+        add("python3 -m pytest -q" if pytest_marked else "python3 -m unittest discover -s tests")
     pkg = root / "package.json"
     if pkg.is_file():
         try:
@@ -905,7 +906,8 @@ def detect_entries(root):
         try:
             if "pytest" in pp.read_text(encoding="utf-8"): pytest_marked = True
         except OSError: pass
-    if pytest_marked or (tests_dir.is_dir() and any(tests_dir.glob("test_*.py"))): out.append("pytest")
+    if pytest_marked: out.append("pytest")
+    elif tests_dir.is_dir() and any(tests_dir.glob("test_*.py")): out.append("unittest")
     pkg = root / "package.json"
     if pkg.is_file():
         try:
@@ -1073,8 +1075,9 @@ def ensure_symlink(root, link_path, target, force):
         if not force: return "conflict", "已存在指向别处的软链接 %s -> %s，未传 --force，不覆盖（要改请加 --force）" % (link_path, cur)
         os.unlink(str(link_path))
     elif os.path.lexists(str(link_path)):
-        if not force: return "conflict", "已存在同名文件或目录 %s，未传 --force，不覆盖（要改请加 --force）" % link_path
-        if link_path.is_dir(): return "error", "%s 是目录，不自动替换" % link_path
+        if link_path.is_dir():
+            return "error", "目标已是普通目录，不自动覆盖，请手动移走后再运行 `fac ci init`"
+        if not force: return "conflict", "已存在同名文件 %s，未传 --force，不覆盖（要改请加 --force）" % link_path
         os.unlink(str(link_path))
     tmp = parent / (".%s.link-%d" % (link_path.name, os.getpid())); n = 0
     while os.path.lexists(str(tmp)):
@@ -1148,7 +1151,8 @@ def cmd_init(opts):
         print("项目：%s（可见性：%s）" % (project, visibility))
         print("已写入：.factory/ci-budget.json"); print("已写入：%s" % skill_rel)
         for l in links:
-            label = {"created": "已建立", "kept": "已存在且指向一致，保留"}.get(l["status"], l["status"])
+            label = {"created": "已建立", "kept": "已存在且指向一致，保留",
+                     "conflict": "冲突（未覆盖）", "error": "失败"}.get(l["status"], l["status"])
             print("%s软链接：%s -> %s" % (label, l["path"], l["target"]))
         for w in warnings: print("提示：" + w, file=sys.stderr)
     return 0 if ok else 1
@@ -1158,7 +1162,7 @@ def cmd_init(opts):
 def cmd_precheck(opts):
     root = opts["root"]; cfg = root / ".factory" / "ci-budget.json"
     if not cfg.is_file():
-        msg = "缺少 .factory/ci-budget.json，请先运行：python3 scripts/ci_kit.py init --root ."
+        msg = "缺少 .factory/ci-budget.json，请先运行：fac ci init --root ."
         if opts["json"]: emit_json({"ok": False, "error": msg})
         else: print("ci_kit precheck：" + msg, file=sys.stderr)
         return 2
@@ -1195,8 +1199,12 @@ def cmd_precheck(opts):
         if not opts["json"]:
             print("过 %s" % cmd)
             if (p.stdout or "").rstrip(): print((p.stdout or "").rstrip())
-    if opts["json"]: emit_json({"ok": True, "total": len(results), "results": results})
-    else: print("precheck 全过（%d 条）" % len(results))
+    if opts["json"]:
+        if results: emit_json({"ok": True, "total": len(results), "results": results})
+        else: emit_json({"ok": True, "total": 0, "results": [], "skipped": True,
+                         "note": "未配置本地预检项（0 条），未执行验证"})
+    elif results: print("precheck 全过（%d 条）" % len(results))
+    else: print("未配置本地预检项（0 条），未执行验证")
     return 0
 
 
@@ -1204,7 +1212,7 @@ def cmd_precheck(opts):
 def cmd_check(opts):
     root = opts["root"]; cfg = root / ".factory" / "ci-budget.json"
     if not cfg.is_file():
-        msg = "缺少 .factory/ci-budget.json，请先运行：python3 scripts/ci_kit.py init --root ."
+        msg = "缺少 .factory/ci-budget.json，请先运行：fac ci init --root ."
         if opts["json"]: emit_json({"ok": False, "error": msg})
         else: print("ci_kit check：" + msg, file=sys.stderr)
         return 2
