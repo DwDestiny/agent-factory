@@ -3849,8 +3849,12 @@ def _user_marker_paths(root, job, outcome, info):
     return []
 
 
+DROP_ACTION_RE = re.compile(r"动作\s*[:：]\s*drop\b", re.I)
+
+
 def clear_dropped_markers(root, job):
-    """派新轮次前清掉 _tmp/factory/<job>/ 与 out-*/ 里上一轮残留的 dropped_by_user。"""
+    """派新轮次前清掉 _tmp/factory/<job>/ 与 out-*/ 里上一轮残留的 dropped_by_user，
+    以及带“动作：drop”的 stopped_by_user（旧的 --drop 标记不得误杀新轮）。"""
     fd = os.path.join(root, "_tmp", "factory", job)
     dirs = [fd]
     try:
@@ -3859,13 +3863,19 @@ def clear_dropped_markers(root, job):
         pass
     removed = 0
     for d in dirs:
-        p = os.path.join(d, "dropped_by_user")
-        try:
-            if os.path.isfile(p) and not os.path.islink(p):
+        for name in ("dropped_by_user", "stopped_by_user"):
+            p = os.path.join(d, name)
+            try:
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+                if name == "stopped_by_user":
+                    with open(p, encoding="utf-8", errors="replace") as f:
+                        if not DROP_ACTION_RE.search(f.read(65536)):
+                            continue
                 os.unlink(p)
                 removed += 1
-        except OSError:
-            pass
+            except OSError:
+                pass
     return removed
 
 
@@ -3889,18 +3899,19 @@ def _current_round_id(root, job, outcome, info):
 
 
 def _drop_marker_is_current(path, text, cur_round, started):
-    """标记是不是本轮写的：有 round 令牌先按令牌核；没有可核对令牌时只认 epoch/mtime >= 本轮 started。"""
+    """标记是不是本轮写的：有 round 令牌先按令牌核，并且 epoch/mtime 必须 >= 本轮 started；
+    没有可核对令牌时也只认 epoch/mtime >= 本轮 started。"""
     mr, epoch = _marker_round_epoch(text)
-    if cur_round and mr:
-        return mr == cur_round
-    if started <= 0:
+    if cur_round and mr and mr != cur_round:
         return False
+    if started <= 0:
+        return bool(cur_round and mr and mr == cur_round)
     try:
         mtime = os.path.getmtime(path)
     except OSError:
         return False
     ts = float(epoch) if epoch > 0 else float(mtime)
-    return ts >= started - 1
+    return ts >= started
 
 
 def dropped_by_user(root, job, outcome, info, fac_rc=None):
@@ -3921,7 +3932,7 @@ def dropped_by_user(root, job, outcome, info, fac_rc=None):
                     text = f.read(65536)
             except OSError:
                 continue
-            if name == "stopped_by_user" and not re.search(r"动作\s*[:：]\s*drop\b", text, re.I):
+            if name == "stopped_by_user" and not DROP_ACTION_RE.search(text):
                 continue
             if _drop_marker_is_current(path, text, cur_round, started):
                 return True

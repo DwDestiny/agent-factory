@@ -2070,3 +2070,70 @@ ui_rules=$?
 [ "$ui_rules" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--ps-new6 ui_rules=$ui_rules--"; }
 ok "ui_files_changed 与 fac uigate_changed 同口径：site/AGENTS.md 非 UI 自动 需要：无界面；site/js/app.js、site/index.html 判 UI 不写 需要：无界面" $r
+
+# ps-new7. 旧轮带 动作：drop 且同 round 的 stopped_by_user（时间戳早于本轮 started）：
+#          重派同名活遇早闸非 0 退出（未刷新 round）时 dropped_by_user() 必须返回 False、
+#          不得静默删除队列，照常发阻塞/挂起事件；本轮真实 --drop 仍返回 True 且不回队。
+#          （负向核对：不清理带 动作：drop 的 stopped_by_user、round 匹配时不核 epoch/mtime、误杀新轮删队列，各条红）
+cln; rm -rf _tmp/factory/pdropgate .factory/queue/pdropgate* _tmp/wt-pdropgate
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYDG'
+import os, sys, time, tempfile, shutil
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+root = tempfile.mkdtemp(prefix="dropgate-", dir=sys.argv[2])
+try:
+    fd = os.path.join(root, "_tmp", "factory", "pg")
+    out = os.path.join(fd, "out-zcode")
+    out2 = os.path.join(fd, "out-devin")
+    os.makedirs(out); os.makedirs(out2)
+    old_round, old_epoch = "r0-old", 100
+    old_s = "round：%s\nepoch：%d\n动作：drop\n" % (old_round, old_epoch)
+    for d in (fd, out):
+        for n in ("dropped_by_user", "stopped_by_user"):
+            p = os.path.join(d, n)
+            open(p, "w", encoding="utf-8").write(old_s)
+            os.utime(p, (old_epoch, old_epoch))
+    assert pump.dropped_by_user(root, "pg", {"out": out, "rc": 0},
+                                {"engine": "zcode", "round": old_round, "started": time.time()}, 0) is False, \
+        "同 round 但早于本轮 started 的旧 动作：drop 不得算本轮"
+    os.unlink(os.path.join(out, "stopped_by_user"))
+    assert pump.dropped_by_user(root, "pg", {"out": out, "rc": 0},
+                                {"engine": "zcode", "round": old_round, "started": time.time()}, 0) is False, \
+        "同 round 但早于本轮 started 的旧 dropped_by_user 不得算本轮"
+    now = int(time.time())
+    open(os.path.join(out, "dropped_by_user"), "w", encoding="utf-8").write(
+        "round：r2-new\nepoch：%d\n动作：drop\n" % now)
+    open(os.path.join(out, "stopped_by_user"), "w", encoding="utf-8").write(
+        "round：r2-new\nepoch：%d\n动作：drop\n" % now)
+    assert pump.dropped_by_user(root, "pg", {"out": out, "rc": 0},
+                                {"engine": "zcode", "round": "r2-new", "started": time.time() - 5}, 0) is True, \
+        "本轮真实 --drop 应返回 True"
+    normal = os.path.join(out2, "stopped_by_user")
+    open(normal, "w", encoding="utf-8").write("round：r2-new\n状态：stopped_by_user（主动停止）\n")
+    n = pump.clear_dropped_markers(root, "pg")
+    assert n == 4, n
+    for d in (fd, out):
+        for nm in ("dropped_by_user", "stopped_by_user"):
+            assert not os.path.exists(os.path.join(d, nm)), (d, nm)
+    assert os.path.isfile(normal), "常规 stopped_by_user（无 动作：drop）不应被清掉"
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYDG
+dg_py=$?
+mkdir -p _tmp/factory/pdropgate/out-zcode
+printf 'r0-old\n' > _tmp/factory/pdropgate/out-zcode/round
+printf 'r0-old\n' > _tmp/factory/pdropgate/round
+printf 'round：r0-old\nepoch：100\n状态：stopped_by_user（用户主动停止）\n动作：drop\n' > _tmp/factory/pdropgate/out-zcode/stopped_by_user
+touch_rel -60 _tmp/factory/pdropgate/out-zcode/stopped_by_user _tmp/factory/pdropgate/out-zcode/round _tmp/factory/pdropgate/round
+echo x > .factory/pb.tmp
+qjob pdropgate 作者 zcode 0.5 ""
+runstep; dg_run=$?
+waitfor '[ -s .factory/pump/pdropgate.fac-rc ]' 60; dg_wait=$?
+runstep 0; dg_fin=$?
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pdropgate" in (d.get("suspended") or {}) and "pdropgate" not in (d.get("inflight") or {}) else 1)'; dg_state=$?
+[ -f .factory/queue/pdropgate/brief.md ] && [ ! -e _tmp/factory/pdropgate/out-zcode/stopped_by_user ] && ! grep -q '已被用户 --drop 取消' "$T/step.out" && grep -q '"job": "pdropgate"' .factory/pump/events.jsonl && grep -q '主检出的 .factory' .factory/pump/events.jsonl; dg_flow=$?
+rm -f .factory/pb.tmp
+killsteps; cln; rm -rf _tmp/wt-pdropgate _tmp/factory/pdropgate*
+[ "$dg_py$dg_run$dg_wait$dg_fin$dg_state$dg_flow" = 000000 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new7 py=$dg_py run=$dg_run wait=$dg_wait fin=$dg_fin state=$dg_state flow=$dg_flow--"; cat "$T/step.out" 2>/dev/null | tail -30; cat .factory/pump/events.jsonl 2>/dev/null | tail -10; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
+ok "旧轮带 动作：drop 且同 round 的 stopped_by_user（早于本轮 started）不误杀新轮：旧标记清掉、早闸失败仍返回 False、队列不删并发挂起事件；本轮真实 --drop 仍返回 True 不回队" $r
