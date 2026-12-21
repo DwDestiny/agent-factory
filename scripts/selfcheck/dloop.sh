@@ -1150,6 +1150,181 @@ E
 r4=$?
 [ "$r0" = 0 ] && [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ]; ok "F1 引擎并集：_engines 与 quota.list_engines 同口径（home ∪ scripts/engines，同名去重），home 的 myeng 冷却时不误报全部冷却；全部启用引擎都冷却才报 all_workers_cooling" $?; [ $? = 0 ] || { cat "$T/f1_part.err" "$T/f1_all.err" 2>/dev/null; }
 
+# --- F1b：patrol 冷却归属对齐派工唯一真源 quota.py/enginefault.py/places.py：
+#     额度冷却 cooldown/ 与 quota/ 只认精确引擎名（同家别档不连坐）；工人故障 engine-faults/ 先精确名再 places.family 家族。
+#     端到端对照回归（真实可执行启动脚本 + quota.engine_block_line / patrol.py --once --json）：
+#       既有 3 组：额度不连坐、-fast 额度不误连坐、家族故障不漏报；
+#       新增：订阅制同家族 sibling（pi-fast 自身无 quota 文件，回退读 quota/pi.json 两者都停派）、免费 pi-ant 不串读、
+#             过期 >30 分钟 98% quota 快照不算数不误报全冷却。
+#       负向核对：退回 patrol 自写 quota 精确名读法 → 订阅 sibling 组红（pi-fast 漏计、不报全冷却）；
+#                 退回不看 30 分钟新鲜度 → 过期快照组红；退回硬编码 -fast/-cloud 后缀 → 第 2、3 组红（devin-fast 连坐、pi-ant 家族故障漏报）；
+#                 退回按最后一个 "-" 盲切父名 → 第 1 组红（pi-ant 被 pi 的额度/冷却连坐）。
+PTC="$T/pt_cool"; mkdir -p "$PTC"; now_ptc="$(date +%s)"; until_ptc="$((now_ptc + 3600))"
+pt_pat() { env -u FAC_ENGINES FAC_HOME="$1" FAC_ENGINES="$2" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= PATH="$T/bin:$PATH" python3 "$H/scripts/patrol.py" --once --json > "$3" 2> "$3.err"; }
+pt_eng() { printf '#!/bin/sh\nexit 0\n' > "$1"; chmod +x "$1"; }
+
+# 1) 额度不连坐：pi 有 98.9% 未重置额度与自身额度冷却，pi-ant 标“同一家：pi”且免费（free 不回退读订阅家族额度）但自身无任何账本 → 只 pi 冷却、不报全冷却；quota 放行 pi-ant
+PTC_Q="$PTC/quota_home"; mkdir -p "$PTC_Q/engines" "$PTC_Q/cooldown" "$PTC_Q/quota"
+pt_eng "$PTC_Q/engines/pi"
+printf '#!/bin/sh\n# 同一家：pi\n# 收费：免费\nexit 0\n' > "$PTC_Q/engines/pi-ant"; chmod +x "$PTC_Q/engines/pi-ant"
+printf '%s 测试额度冷却\n' "$until_ptc" > "$PTC_Q/cooldown/pi"
+printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_Q/quota/pi.json"
+pt_pat "$PTC_Q" "pi pi-ant" "$T/pt_quota.json"; r1=$?
+FAC_HOME="$PTC_Q" python3 - "$H/scripts" "$T/pt_quota.json" "$now_ptc" <<'E'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["pi", "pi-ant"], g
+assert g["cooling_engines"] == ["pi"], g
+assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+import places, quota
+assert places.family("pi-ant") == "pi", places.family("pi-ant")
+now = float(sys.argv[3])
+line_pi, kind_pi, _ = quota.engine_block_line("", "pi", now=now)
+line_ant, kind_ant, _ = quota.engine_block_line("", "pi-ant", now=now)
+assert line_pi and kind_pi == "cooling", (line_pi, kind_pi)
+assert line_ant == "" and kind_ant == "", (line_ant, kind_ant)
+E
+r2=$?
+[ "$r1$r2" = 00 ]; r_q=$?
+ok "F1b 额度不连坐：pi 98.9% 额度 + cooldown/pi 只算 pi，标“同一家：pi”的 pi-ant 不被连坐、不报 all_workers_cooling；与 quota.engine_block_line 放行 pi-ant 一致" "$r_q"
+[ "$r_q" = 0 ] || cat "$T/pt_quota.json.err" 2>/dev/null
+
+# 2) -fast 额度不误连坐：仅 cooldown/devin，devin-fast 不被判冷却、不报全冷却；quota 与 pick 放行 devin-fast
+PTC_F="$PTC/fast_home"; mkdir -p "$PTC_F/engines" "$PTC_F/cooldown"
+pt_eng "$PTC_F/engines/devin"; pt_eng "$PTC_F/engines/devin-fast"
+printf '%s 测试额度冷却\n' "$until_ptc" > "$PTC_F/cooldown/devin"
+pt_pat "$PTC_F" "devin devin-fast" "$T/pt_fast.json"; r3=$?
+FAC_HOME="$PTC_F" python3 - "$H/scripts" "$T/pt_fast.json" "$now_ptc" <<'E'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["devin", "devin-fast"], g
+assert g["cooling_engines"] == ["devin"], g
+assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+import quota
+now = float(sys.argv[3])
+line_dev, kind_dev, _ = quota.engine_block_line("", "devin", now=now)
+line_fast, kind_fast, _ = quota.engine_block_line("", "devin-fast", now=now)
+assert line_dev and kind_dev == "cooling", (line_dev, kind_dev)
+assert line_fast == "" and kind_fast == "", (line_fast, kind_fast)
+E
+r4=$?
+[ "$r3$r4" = 00 ]; r_f=$?
+ok "F1b -fast 额度不误连坐：cooldown/devin 只算 devin，不把 devin-fast 判冷却、不报 all_workers_cooling；与 quota.engine_block_line 放行 devin-fast 一致" "$r_f"
+[ "$r_f" = 0 ] || cat "$T/pt_fast.json.err" 2>/dev/null
+
+# 3) 家族故障不漏报：pi 与标“同一家：pi”的 pi-ant，写 engine-faults/pi.json 未过期 → 两者均计入 cooling_engines 并报 all_workers_cooling；
+#    与 quota._cooling_text / enginefault.active_fault_cooling（pump 拦派口径）同家族一致
+PTC_FA="$PTC/fault_home"; mkdir -p "$PTC_FA/engines" "$PTC_FA/engine-faults"
+pt_eng "$PTC_FA/engines/pi"
+printf '#!/bin/sh\n# 同一家：pi\n# 收费：免费\nexit 0\n' > "$PTC_FA/engines/pi-ant"; chmod +x "$PTC_FA/engines/pi-ant"
+printf '{"family":"pi","until":%s,"kind":"上游故障","reason":"自检 502"}\n' "$until_ptc" > "$PTC_FA/engine-faults/pi.json"
+pt_pat "$PTC_FA" "pi pi-ant" "$T/pt_fault.json"; r5=$?
+FAC_HOME="$PTC_FA" python3 - "$H/scripts" "$T/pt_fault.json" "$now_ptc" <<'E'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["pi", "pi-ant"], g
+assert g["cooling_engines"] == ["pi", "pi-ant"], g
+hits = [a for a in d.get("alerts") or [] if a.get("kind") == "all_workers_cooling"]
+assert len(hits) == 1 and all(e in hits[0]["detail"] for e in ("pi", "pi-ant")), (hits, d.get("alerts"))
+import enginefault, places, quota
+now = float(sys.argv[3])
+assert places.family("pi-ant") == "pi", places.family("pi-ant")
+assert enginefault.active_fault_cooling("pi", now), enginefault.read_state("pi")
+assert enginefault.active_fault_cooling(places.family("pi-ant"), now), enginefault.read_state("pi")
+text = quota._cooling_text("pi-ant", now)
+assert text and "上游故障" in text, text
+line_ant, kind_ant, until_ant = quota.engine_block_line("", "pi-ant", now=now)
+assert line_ant and kind_ant == "cooling" and until_ant > now, (line_ant, kind_ant, until_ant)
+E
+r6=$?
+[ "$r5$r6" = 00 ]; r_fa=$?
+ok "F1b 家族故障不漏报：engine-faults/pi.json 未过期时 pi 与标“同一家：pi”的 pi-ant 均计入 cooling_engines 并触发 all_workers_cooling；与 quota._cooling_text / enginefault.active_fault_cooling（pump 拦派）一致" "$r_fa"
+[ "$r_fa" = 0 ] || cat "$T/pt_fault.json.err" 2>/dev/null
+
+# 4) 订阅制同家族 sibling：pi（订阅）与 pi-fast（# 同一家：pi、# 收费：订阅，自身无 quota 文件）；quota/pi.json 98.9% 未过重置 →
+#    quota.engine_block_line 按 read_quota 同家族回退停派两者，patrol 两者都计入 cooling_engines 并报 all_workers_cooling；
+#    对照免费 pi-ant（# 同一家：pi、# 收费：免费）：quota 放行、patrol cooling_engines 不含它、有它就不报全冷却
+PTC_S="$PTC/sib_home"; mkdir -p "$PTC_S/engines" "$PTC_S/quota"
+printf '#!/bin/sh\n# 收费：订阅\nexit 0\n' > "$PTC_S/engines/pi"; chmod +x "$PTC_S/engines/pi"
+printf '#!/bin/sh\n# 同一家：pi\n# 收费：订阅\nexit 0\n' > "$PTC_S/engines/pi-fast"; chmod +x "$PTC_S/engines/pi-fast"
+printf '#!/bin/sh\n# 同一家：pi\n# 收费：免费\nexit 0\n' > "$PTC_S/engines/pi-ant"; chmod +x "$PTC_S/engines/pi-ant"
+printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_S/quota/pi.json"
+pt_pat "$PTC_S" "pi pi-fast" "$T/pt_sib.json"; r_s1=$?
+FAC_HOME="$PTC_S" python3 - "$H/scripts" "$T/pt_sib.json" "$now_ptc" <<'E'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["pi", "pi-fast"], g
+assert g["cooling_engines"] == ["pi", "pi-fast"], g
+hits = [a for a in d.get("alerts") or [] if a.get("kind") == "all_workers_cooling"]
+assert len(hits) == 1 and all(e in hits[0]["detail"] for e in ("pi", "pi-fast")), (hits, d.get("alerts"))
+import places, quota
+now = float(sys.argv[3])
+assert places.family("pi-fast") == "pi", places.family("pi-fast")
+assert places.family("pi-ant") == "pi", places.family("pi-ant")
+line_pi, kind_pi, until_pi = quota.engine_block_line("", "pi", now=now)
+line_fast, kind_fast, until_fast = quota.engine_block_line("", "pi-fast", now=now)
+line_ant, kind_ant, _ = quota.engine_block_line("", "pi-ant", now=now)
+assert line_pi and kind_pi == "quota95" and until_pi > now, (line_pi, kind_pi, until_pi)
+assert line_fast and kind_fast == "quota95" and until_fast > now, (line_fast, kind_fast, until_fast)
+assert line_ant == "" and kind_ant == "", (line_ant, kind_ant)
+E
+r_s2=$?
+pt_pat "$PTC_S" "pi pi-fast pi-ant" "$T/pt_sib_ant.json"; r_s3=$?
+FAC_HOME="$PTC_S" python3 - "$T/pt_sib_ant.json" <<'E'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["pi", "pi-ant", "pi-fast"], g
+assert g["cooling_engines"] == ["pi", "pi-fast"], g
+assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+E
+r_s4=$?
+# home 与进程 FAC_HOME 不同：_cooling_until 临时绑定后再 finally 还原，仍按传入 home 命中订阅同家族冷却
+FAC_HOME="$T/pt_other_home" python3 - "$H/scripts" "$PTC_S" "$now_ptc" <<'E'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import patrol, places
+home = sys.argv[2]; now = float(sys.argv[3]); other = os.environ.get("FAC_HOME")
+assert other and other != home, (other, home)
+assert patrol._cooling_until(home, "pi-fast", now) > now
+assert os.environ.get("FAC_HOME") == other, os.environ.get("FAC_HOME")
+assert places.CFG == other, places.CFG
+E
+r_s5=$?
+[ "$r_s1$r_s2$r_s3$r_s4$r_s5" = 00000 ]; r_sib=$?
+ok "F1b 订阅同家族 sibling：pi 98.9% 额度停派 pi 与标“同一家：pi”的订阅 pi-fast（自身无 quota 文件），patrol 两者均计入 cooling_engines 并报 all_workers_cooling；免费 pi-ant 不回退读订阅额度，quota 与 patrol 放行且不报全冷却；home 与进程环境不同时临时绑定并还原" "$r_sib"
+[ "$r_sib" = 0 ] || { cat "$T/pt_sib.json.err" "$T/pt_sib_ant.json.err" 2>/dev/null; }
+
+# 5) 过期 >30 分钟 98% quota 快照不算数：read_quota 当查不到，pi/pi-fast 均不判冷却、不报全冷却
+PTC_X="$PTC/stale_home"; mkdir -p "$PTC_X/engines" "$PTC_X/quota"
+printf '#!/bin/sh\n# 收费：订阅\nexit 0\n' > "$PTC_X/engines/pi"; chmod +x "$PTC_X/engines/pi"
+printf '#!/bin/sh\n# 同一家：pi\n# 收费：订阅\nexit 0\n' > "$PTC_X/engines/pi-fast"; chmod +x "$PTC_X/engines/pi-fast"
+printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_X/quota/pi.json"
+python3 -c 'import os,sys,time; t=time.time()-2400; os.utime(sys.argv[1], (t,t))' "$PTC_X/quota/pi.json"
+pt_pat "$PTC_X" "pi pi-fast" "$T/pt_stale.json"; r_s6=$?
+FAC_HOME="$PTC_X" python3 - "$H/scripts" "$T/pt_stale.json" "$now_ptc" <<'E'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["pi", "pi-fast"], g
+assert g["cooling_engines"] == [], g
+assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+import quota
+now = float(sys.argv[3])
+assert quota.read_quota("pi", now=now) is None, quota.read_quota("pi", now=now)
+assert quota.read_quota("pi-fast", now=now) is None, quota.read_quota("pi-fast", now=now)
+for eng in ("pi", "pi-fast"):
+    line, kind, until = quota.engine_block_line("", eng, priority=True, now=now)
+    assert line == "" and kind == "", (eng, line, kind, until)
+E
+r_s7=$?
+[ "$r_s6$r_s7" = 00 ]; r_stale=$?
+ok "F1b 过期快照：quota/pi.json 超过 30 分钟（98.9%）不算数，pi 与订阅同家族 pi-fast 均不判冷却、不报 all_workers_cooling；与 quota.read_quota / engine_block_line 一致" "$r_stale"
+[ "$r_stale" = 0 ] || cat "$T/pt_stale.json.err" 2>/dev/null
+
 # --- F2：L1 自愈与 pump.py 共用项目泵锁、重新读取最新磁盘文件，只移除确认失效的目标条目，
 #     并发写入的 inflight/verdicts/loops 与 ready.tsv 新行 100% 保留
 F2P="$T/f2proj"; mkdir -p "$F2P/.factory/queue/oldjob" "$F2P/.factory/pump" "$F2P/_tmp/factory" "$T/f2_home/patrol"
