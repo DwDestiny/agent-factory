@@ -2,6 +2,29 @@ echo "== 界面盲比"
 # 界面盲比（scripts/ui/pair.py）：同页同状态同宽配对、左右对调两份、校准图、答案表不进给评的目录、计分。
 # 本节只用标准库造假截图（手写 PNG）与假答卷，不联网、不启动真智能体；没有 Pillow 时验 html 那条路。
 U="$T/uipair"; mkdir -p "$U"
+# #141 盲比联动夹具：纯标准库 struct+zlib 生成真实双色非空白 PNG（黑底+左上小块白像素，仅数百字节）
+cat > "$T/bin/uipng" <<'PYPNG'
+#!/usr/bin/env python3
+import struct, sys, zlib
+path, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+mode = sys.argv[4] if len(sys.argv) > 4 else "two"
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+if mode == "white":
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\xff\xff\xff" * w for _ in range(h))
+else:
+    rb = (w + 7) // 8
+    bw, bh = max(1, min(4, rb)), max(1, min(8, h))
+    row1 = b"\xff" * bw + b"\x00" * (rb - bw)
+    row0 = b"\x00" * rb
+    ihdr = struct.pack(">IIBBBBB", w, h, 1, 0, 0, 0, 0)
+    raw = b"".join(b"\x00" + (row1 if y < bh else row0) for y in range(h))
+open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+                       + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+PYPNG
+chmod +x "$T/bin/uipng"
+ui_png() { "$T/bin/uipng" "$@"; }
 python3 - "$U" <<'PYGEN'
 import json, os, struct, sys, zlib
 base = sys.argv[1]
@@ -248,8 +271,8 @@ bj="$(python3 "$H/scripts/ui/pair.py" score --key "$U/key.json" --answers "$U/an
 [ "$bjrc" = 2 ] && has "$bj" '回执 JSON 写不了' && ! has "$bj" 'Traceback' && ! has "$bj" 'UnboundLocalError' && ! has "$bj" '收执'
 ok "界面盲比·--out-json 父目录建不了（父路径是文件）：干净报错退 2、不抛 Traceback，文案为回执 $bj" $?
 uigroot="$U/uigroot"; mkdir -p "$uigroot/.factory" "$uigroot/ev/shots"
-printf 'PNG-DESKTOP' > "$uigroot/ev/shots/home__normal__1440.png"
-printf 'PNG-MOBILE' > "$uigroot/ev/shots/home__normal__390.png"
+ui_png "$uigroot/ev/shots/home__normal__1440.png" 1440 900
+ui_png "$uigroot/ev/shots/home__normal__390.png" 390 844
 python3 - "$uigroot/ev/manifest.json" <<'PYMAN'
 import json, sys
 json.dump([{"file": "shots/home__normal__1440.png", "page": "home", "state": "normal", "width": 1440},
