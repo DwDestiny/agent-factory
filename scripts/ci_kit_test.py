@@ -460,6 +460,51 @@ class InitTest(unittest.TestCase):
             self.assertEqual(link["status"], "error")
             self.assertTrue(any("目标已是普通目录" in w for w in out["warnings"]))
 
+    def test_init_mock_only_file_is_pytest_not_unittest(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_mock.py").write_text(
+                "from unittest.mock import patch\n\ndef test_x():\n    with patch('os.getcwd'):\n        pass\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
+    def test_init_mixed_unittest_and_bare_pytest_dir_is_pytest(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_a.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            (root / "tests" / "test_b.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
+    def test_init_pytest_marker_without_tests_dir_keeps_pytest_entry(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("pytest", budget["detected_entries"])
+            self.assertNotIn("unittest", budget["detected_entries"])
+
     def test_template_and_repo_skill_drop_wave2_wording(self):
         for name, rel in (("template", "assets/examples/ci-skill-template.md"),
                           ("repo-skill", ".agents/skills/ci-agent-factory/SKILL.md")):
@@ -642,6 +687,26 @@ class PrecheckTest(unittest.TestCase):
             empty = run_kit(["precheck", "--root", str(root)])
             self.assertNotEqual(empty.returncode, 0)
             self.assertIn("0 个用例", empty.stderr)
+
+    def test_precheck_rejects_unittest_zero_tests_when_exit_code_is_5(self):
+        """Python 3.12+ 的 unittest 收集 0 个用例退 5（旧版退 0），两种都得报“0 个用例”。"""
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            for code in (0, 5):
+                with self.subTest(exit_code=code):
+                    fake = ("python3 -c \"import sys; sys.stderr.write('Ran 0 tests in 0.001s\\n\\nNO TESTS RAN\\n'); "
+                            "sys.exit(%d)\" unittest" % code)
+                    target = base / ("exit%d" % code)
+                    target.mkdir(parents=True, exist_ok=True)
+                    root = self._root_with(target, [fake])
+                    p = run_kit(["precheck", "--root", str(root)])
+                    self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                    self.assertIn("0 个用例", p.stderr)
+                    pj = run_kit(["precheck", "--root", str(root), "--json"])
+                    self.assertEqual(pj.returncode, 1, pj.stdout + pj.stderr)
+                    out = json.loads(pj.stdout)
+                    self.assertFalse(out["ok"])
+                    self.assertIn("0 个用例", out["message"])
 
     def test_precheck_missing_config_exit_2_and_hints_init(self):
         with tempfile.TemporaryDirectory() as d:
