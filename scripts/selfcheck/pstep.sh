@@ -2020,3 +2020,38 @@ grep -q '清理队列目录失败' "$T/dropsym.txt" && ! grep -q '也没有排�
 cln
 ok "fac stop --drop：队列目录清理失败（软链接）时非 0 退出、JSON ok=false，文本明确报清理失败原因，不再报无需取消" $r
 
+# ps-new6. ui_files_changed 与 scripts/fac uigate_changed 口径 1:1：site/AGENTS.md 判非 UI（自动带 需要：无界面），
+#          site/js/app.js 与 site/index.html 判 UI（不写 需要：无界面）。
+#          （负向核对：任意 site/ 都算 UI 时 site/AGENTS.md 条红；site/js 或 html 不算 UI 时另两条红）
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYUI'
+import os, sys, tempfile, shutil
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+assert pump.ui_files_changed(["site/AGENTS.md"]) is False, "site/AGENTS.md 不是界面改动"
+assert pump.ui_files_changed(["site/README.md"]) is False, "site/README.md 不是界面改动"
+assert pump.ui_files_changed(["site/js/app.js"]) is True, "site/js/app.js 是界面改动"
+assert pump.ui_files_changed(["site/index.html"]) is True, "site/index.html 是界面改动"
+assert pump.ui_files_changed(["web/src/ui/x.ts"]) is True
+assert pump.ui_files_changed(["web/src/tests/x.ts"]) is False
+assert pump.ui_files_changed(["web/src/lib/x.js"]) is False
+assert pump.ui_files_changed(["src/board_ui.py"]) is True
+root = tempfile.mkdtemp(prefix="ui-", dir=T)
+try:
+    wt = os.path.join(root, "wt"); os.makedirs(wt)
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+    brief = "角色：作者\n资源：cpu=1 mem=1\n需要：无界面\n# 任务\n## 判据\n- A1 [测试] true → 0\n"
+    for step in ("验收", "走查"):
+        b = pump.gen_brief(root, "puix", step, brief, ["site/AGENTS.md"], wt, "", False, accept=acc)
+        assert "需要：无界面" in b and "需要：界面验收" not in b, (step, b[:300])
+    for f in ("site/js/app.js", "site/index.html"):
+        for step in ("验收", "走查"):
+            b = pump.gen_brief(root, "puix", step, brief, [f], wt, "", False, accept=acc)
+            assert "需要：界面验收" in b and "需要：无界面" not in b, (f, step, b[:300])
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYUI
+ui_rules=$?
+[ "$ui_rules" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new6 ui_rules=$ui_rules--"; }
+ok "ui_files_changed 与 fac uigate_changed 同口径：site/AGENTS.md 非 UI 自动 需要：无界面；site/js/app.js、site/index.html 判 UI 不写 需要：无界面" $r

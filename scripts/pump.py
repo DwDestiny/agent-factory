@@ -71,17 +71,17 @@ AUTO_RETRIES = 2   # 偶发的（环境失败、证据没拉回、没写结论�
 CHECK_STEPS = ("审查", "验收", "走查", "CI")   # 作者交活后排的几道，顺序就是 fac dispatch status 那一行里的顺序
 SUFFIX_OF = {"审查": "-审查", "验收": "-验收", "走查": "-走查", "CI": "-ci"}
 PRE_WRITTEN = {"审查": "review.md", "验收": "accept.md", "走查": "walk.md"}   # 主控事先放在作者队列目录里的
-UI_FILE_RE = re.compile(r"\.(html?|css|scss|less|[jt]sx?|vue|svelte)$|(?:^|/)(?:ui|pages|templates|static)/", re.I)
 UI_GATE_EXT_RE = re.compile(r"\.(?:html?|css|scss|less|jsx|tsx|vue|svelte)$", re.I)
-UI_GATE_DIR_RE = re.compile(r"(?:^|/)(?:ui|pages|views|components|templates|static|styles|site)/", re.I)
+UI_GATE_DIR_RE = re.compile(r"(?:^|/)(?:ui|pages|views|components|templates|static|styles|site/js)/", re.I)
 UI_GATE_SKIP_RE = re.compile(r"\.(?:test|spec)\.|\.d\.ts$", re.I)
 UI_GATE_SKIP_DIRS = ("/__tests__/", "/tests/", "/test/", "/lib/", "/ipc/", "/bridge/", "/server/",
                      "/backend/", "/api/", "/scripts/", "/types/", "/utils/", "/hooks/", "/store/", "/services/")
 
 
 def ui_files_changed(files):
-    """和 scripts/fac 的 uigate_changed 同一口径：界面文件/目录算界面改动；纯 .ts/.js 里明显非 UI 的
-    测试、声明、lib/ipc/server 等不算；site/ 等界面目录照旧算。"""
+    """和 scripts/fac 的 uigate_changed（1117-1130 行）同一口径：界面扩展名/board_ui.py 和界面目录
+    （ui/pages/views/components/templates/static/styles/site/js，不是任意 site/）算界面改动；
+    纯 .ts/.js/.mjs/.cjs 里测试、声明和 lib/ipc/server 等目录不算。"""
     for f in files or []:
         p = "/" + str(f).replace("\\", "/").lower().lstrip("/")
         if p.endswith("/board_ui.py") or UI_GATE_EXT_RE.search(p) or UI_GATE_DIR_RE.search(p):
