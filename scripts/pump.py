@@ -2752,12 +2752,15 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
     judge = step in ("验收", "走查")
     prio_val = head_value(brief, "优先").strip() if brief else ""
     if not re.match(r"^\d$", prio_val or ""):
-        prio_val = "8"
+        # 作者任务书没写 优先：时，只有正常开启流程模式才默认 8；FAC_FLOW=off 回旧做法，不凭空写
+        prio_val = "8" if flow.enabled() else ""
     has_ui_files = ui_files_changed(files)
     auto_no_ui = brief_needs_no_ui(brief) and not has_ui_files
     lines = ["角色：{}".format("验收" if step == "走查" else step), "作者工作树：" + os.path.relpath(wt, root),
              "改动作者：" + (author or "主会话"),
-             "资源：" + _check_resource(step, ui), "优先：" + prio_val]
+             "资源：" + _check_resource(step, ui)]
+    if prio_val:
+        lines.append("优先：" + prio_val)
     if judge:
         if step == "走查":
             need = "无界面" if auto_no_ui else "界面验收"

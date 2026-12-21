@@ -1922,6 +1922,21 @@ try:
     assert "需要：界面验收" in b, b[:300]
     b = pump.gen_brief(root, "prx", "验收", "角色：作者\n资源：cpu=1 mem=1\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
     assert "优先：8" in b and "需要：无界面" in b, b[:300]
+    # FAC_FLOW=off：作者没写 优先：时不凭空写 优先：8；作者明确写了仍照常继承
+    old_flow = os.environ.get("FAC_FLOW")
+    try:
+        os.environ["FAC_FLOW"] = "off"
+        b = pump.gen_brief(root, "prx", "验收", "角色：作者\n资源：cpu=1 mem=1\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
+        assert "优先：" not in b, b[:300]
+        b = pump.gen_brief(root, "prx", "验收", "角色：作者\n资源：cpu=1 mem=1\n优先：7\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
+        assert "优先：7" in b, b[:300]
+        b = pump.gen_brief(root, "prx", "走查", "角色：作者\n资源：cpu=1 mem=1\n优先：8\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
+        assert "优先：8" in b, b[:300]
+    finally:
+        if old_flow is None:
+            os.environ.pop("FAC_FLOW", None)
+        else:
+            os.environ["FAC_FLOW"] = old_flow
 finally:
     shutil.rmtree(root, ignore_errors=True)
 PYPR
