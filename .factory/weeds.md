@@ -152,6 +152,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前用同 provider/model 最小 probe 查免费额度并避开已限流 pi-subq；额度尽一次熔断标 ENV 立即改派别家 | v013-placing-forms-fix-验收（pi-subq）2026-12-20：out-pi-subq/rc=73、raw 58 行 0 工具调用、usage 全 0、stdout.txt 0B、result BLOCKED source=prose；A1-A3 全未跑 | 无 | 待拔根 |
+| 过程差评·效率：同 provider×model 连续 2 次超时/无首字即熔断按引擎×模型记冷却并换健康工人，单请求超时≤90s | v013-placing-forms-fix-验收（pi-subq）2026-12-20：out-pi-subq/raw.ndjson 58 行仅 4 次空 assistant、0 工具调用、无换家、23 分钟挂起 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在 stopped/cutoff/超时退出时把最后事件、心跳与 handover 写进 stdout；开工预落 notes 骨架 | v013-placing-forms-fix-验收（pi-subq）2026-12-20：out-pi-subq/stdout.txt 0B、无 notes.md/verdict/证据；常设规则要求没做完写清做到哪卡在哪未履行 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe 该 provider/model 可用性；单请求超时+连续 2 次超时熔断换家 | v013-placing-forms-fix-走查（pi-subq）2026-12-20：out-pi-subq/rc=73、raw 58 行 0 工具调用、usage 全 0、stdout.txt 0B；A1-A3 全未跑 | 无 | 待拔根 |
+| 过程差评·效率：同 provider×model 连续 2 次超时熔断写冷却并改派健康引擎；把单次请求超时压到≤90s | v013-placing-forms-fix-走查（pi-subq）2026-12-20：out-pi-subq/raw.ndjson 58 行 4 个空 assistant、0 工具调用、0 token、无换家 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预建 notes/verdict 骨架；stopped/cutoff/超时退出时把 heartbeat、driver-remote.log 最后错误与 handover 固化进 stdout | v013-placing-forms-fix-走查（pi-subq）2026-12-20：out-pi-subq/stdout.txt 0B、无 notes.md/verdict/证据；停止原因与真实错误不符 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe 该 provider/model 可用性；单请求超时≤90s，连续 2 次超时熔断换家 | v013-design-flow-v2-走查（pi-subq）2026-12-20：out-pi-subq/rc=124 cutoff、raw 42 行 0 工具调用、usage 全 0、stdout.txt 0B；A1 未跑 | 无 | 待拔根 |
+| 过程差评·效率：同 provider×model 连续 2 次超时或 429 带 reset 立即熔断按引擎×模型记冷却并换家 | v013-design-flow-v2-走查（pi-subq）2026-12-20：out-pi-subq/raw.ndjson 42 行 0 工具调用、0 token、4 次原样请求挂约 5 分钟无熔断 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在 stopped/cutoff/超时退出时把最后事件、心跳和 handover 写进 stdout；开工预落 notes 与 verdict 骨架 | v013-design-flow-v2-走查（pi-subq）2026-12-20：out-pi-subq/stdout.txt 0B、无 notes.md/verdict/证据；handover 驱动生成“没有可提交改动” | 无 | 待拔根 |
 | 过程差评·要求：派前用同 provider/model 最小 probe 查免费额度并避开已限流 opencode；额度尽一次熔断标 ENV 立即改派别家；驱动在 rc=75 时把 quota-exhausted 与最后事件固化进 stdout；空交付不记 valid=true | v013-sched-split（opencode）2026-12-20：out-opencode: rc=75 免费额度用完，raw.ndjson 与 stdout.txt 均 0 B，0 工具调用、usage total 0、0 提交（HEAD 仍 402f818 前轮），result.json BLOCKED source=none 却 valid=true；A1（sched/sched_b/sched_c 三节）、A2（partition+text+ci）、A3（pages.yml/package.json/portability/orphans）一条都没跑 | 无 | 待拔根 |
 | 过程差评·效率：runs cooldown 前先把同 model 的失败按引擎×模型记冷却，由调度层换健康工人重派，不在同一处等 | v013-sched-split（opencode）2026-12-20：13:43 派工，13:43:41 即 stream error 免费额度用完，13:44 才写 cooldown 与 quota-exhausted.txt，13:45 收尾；0 token、0 产出，同会话没有换家重试（这一点守住了），但整件活对 50 分钟时限是纯浪费 | 无 | 待拔根 |
 | 过程差评·规矩：驱动开工预建 notes 骨架；rc=75 退出时把原因、最后事件与“未开工”写进 stdout，result 标 ENV 而不是 valid=true 的 BLOCKED | v013-sched-split（opencode）2026-12-20：常设规则要求没做完写清做到哪/卡在哪：stdout.txt 0 B、无 notes.md/handover/报告，只有驱动写的 quota-exhausted.txt 和 cooldown；raw 0 B 无命令轨迹，未见禁用命令，也无从核 | 无 | 待拔根 |
@@ -439,5 +448,20 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - `新21`（地图/文档与代码漂移）：`features/adopt.md:30` 字段名（`cur_version`/`audit`/`missing`）、`assets/commands/factory-ci.md:38` 与 `features/ci-kit.md` 的 `fac ci` 接线现状、`features/patrol.md` 与 `features/accept-verdict.md` 补 `#127` 试跑锁/孤儿 trial 条目，并在 `verify-factory/ctl` 加命令/参数机械比对；
    - `新56`：`.factory/brief-check.sh` 补判据内仓库路径存在性硬拦，`.agents/skills/split-factory/SKILL.md` 补入口先核实与计时类活先交小改动；
    - `新1/新25/新26/新45`：空 stdout 时 `result.json` 置 `valid=false`、主桶文字预算（37997/38000 B）提前腾出余量、`quota.py:1198` 同家族 3 账号反换边界补入 `health-score.md`。
+
+## 第二十一次巡园 2026-12-21（garden-sweep-1221-0748，pi-beam）
+
+窗口自 `2026-12-21 00:31`（`origin/beta` 5 条 `f7ca1127..7ddce7fe`，含 `v0.13.0-beta.1` 发版、三路独立发版前体验修复 PR #136/#138/#140 与 `0.13.0` 正式版转正准备）；过程打分 3 件（9 行由 `fac swept` 自动入账）。
+
+1. **老类复发与本轮根治状态**：
+   - `新7`（按名拼路径缺根边界核验）：`fac ci` 工作树校验暴露 `_tmp/..` 穿越主检出与仓外伪造 `.git` 两类绕过 → PR #136/#138 已升为 `git worktree list --porcelain` + 双向 `.git`/`worktrees/<name>/gitdir` 硬核验。
+   - `新15`（出口/输入边界缺统一硬闸）：`host-extend` 的 `host_tokens` 越界路径、非样式表与 `module_dirs` 自豁免 → PR #138 已补齐项目根真实路径、样式表扩展名白名单与 `module_dirs` 互斥硬拦。
+   - `新17`（正则替代语义判）：`ci_kit` 用正则判定 Python 测试风格漏 `pytest` 纯类/`unittest` 别名且零用例假绿 → PR #140 已升为 Python 标准库 `ast.parse` 递归语义扫描并统一拦截 `Ran 0 tests` 退出码 0/5。
+   - `新10/新53`（免费额度/超时空转零产出）：过程打分 3 件均系上游超时/每日限额零产出，单请求超时 ≤90s 与连续 2 次超时熔断换家留待 `0.14` 驱动层统一收敛。
+2. **新提 新57 与下轮三栏收口（归入 `0.14` 排期）**：
+   - **新57（单 PR 混入多主题致改动体积偏大）**：PR #140 同时承载 `ast` 重写、空预检提示、重复 `init` 清理与软链冲突文案（804 行）→ 后续在 `.agents/skills/split-factory/SKILL.md` 强调按主题拆分小 PR。
+   - **提前转正合规核对**：`0.13.0` 提前转正系用户于 2026-12-21 明确点名批准（非破例），已按 `AGENTS.md` 写入 `CHANGELOG.md`（不计新草）。
+   - **升硬拦/进验收**：`0.14` 在 `.agents/skills/verify-factory/features/` 补 `fac ci` 双向 gitdir 安全守卫、`host-extend` `host_tokens` 项目根边界与 `ci_kit` `ast` 防假绿三行，并将 `ci_kit` 旧正则漏检样本纳入棘轮测试。
+
 
 
