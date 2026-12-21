@@ -6,7 +6,7 @@
 #      init 生成 <root>/.factory/ci-budget.json、项目内 <root>/.agents/skills/ci-<project>/SKILL.md，
 #      并在项目内建 .claude/skills 与 .agent/skills 的相对软链接；绝不在主目录或项目外写任何东西。
 #      check 静态求值 runs-on 与 matrix 里的常见表达式；无法静态展开时按 fail-closed 记入 violations 拦住 push workflow。
-import datetime, json, os, re, shutil, subprocess, sys, tempfile
+import ast, datetime, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 COMMANDS = ("audit", "init", "precheck", "check")
@@ -863,51 +863,163 @@ def analyze_workflows(root):
 
 
 # ---------- init ----------
-def _py_test_files(root):
+def _is_pytest_test_file(path):
+    name = path.name
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def _scan_tests_tree(root):
     tests_dir = root / "tests"
-    return sorted(tests_dir.glob("test_*.py")) if tests_dir.is_dir() else []
+    out = {"tests_dir": tests_dir, "all_py": [], "test_files": [], "conftest": False, "scan_error": False}
+    if not tests_dir.is_dir(): return out
+
+    def onerror(_err):
+        out["scan_error"] = True
+
+    for dirpath, dirnames, filenames in os.walk(str(tests_dir), topdown=True, onerror=onerror, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for name in sorted(filenames):
+            if not name.endswith(".py"): continue
+            p = Path(dirpath) / name
+            out["all_py"].append(p)
+            if name == "conftest.py": out["conftest"] = True
+            if _is_pytest_test_file(p): out["test_files"].append(p)
+    out["all_py"].sort()
+    out["test_files"].sort()
+    return out
 
 
-def _uses_unittest_testcase(text):
-    """文件真的用了 unittest.TestCase 才算 unittest；只 import unittest.mock 不算。"""
-    if re.search(r"\bunittest\.(?:IsolatedAsyncio)?TestCase\b", text): return True
-    if re.search(r"(?m)^\s*from\s+unittest\s+import\s+[^\n]*\bTestCase\b", text) and \
-            re.search(r"(?m)^\s*class\s+\w+\s*\([^)]*\bTestCase\b", text): return True
+def _py_test_files(root):
+    return list(_scan_tests_tree(root)["test_files"])
+
+
+def _pytest_marked(root, scan):
+    if scan["conftest"]: return True
+    if any((root / n).exists() for n in ("pytest.ini", "tox.ini")): return True
+    pp = root / "pyproject.toml"
+    if pp.is_file():
+        try:
+            if "pytest" in pp.read_text(encoding="utf-8"): return True
+        except OSError: pass
     return False
 
 
-def _has_bare_pytest_style(text):
-    """裸顶层 def test_ 或直接 import pytest 的文件属于 pytest 风格。"""
-    if re.search(r"(?m)^(?:async\s+)?def\s+test_", text): return True
-    if re.search(r"(?m)^\s*(?:import\s+pytest\b|from\s+pytest\b)", text): return True
+def _dotted_name(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _testcase_aliases(tree):
+    module_aliases = set(); case_aliases = set(); imported = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "unittest": module_aliases.add(a.asname or "unittest")
+                elif a.name == "unittest.case":
+                    if a.asname: case_aliases.add(a.asname)
+                    else: module_aliases.add("unittest")
+        elif isinstance(node, ast.ImportFrom) and node.module in ("unittest", "unittest.case"):
+            for a in node.names:
+                if a.name in ("TestCase", "IsolatedAsyncioTestCase"): imported.add(a.asname or a.name)
+    return module_aliases, case_aliases, imported
+
+
+def _is_testcase_base(node, module_aliases, case_aliases, imported):
+    dotted = _dotted_name(node)
+    if not dotted: return False
+    if dotted in imported: return True
+    for alias in case_aliases:
+        if dotted in (alias + ".TestCase", alias + ".IsolatedAsyncioTestCase"): return True
+    for alias in module_aliases:
+        if dotted in (alias + ".TestCase", alias + ".IsolatedAsyncioTestCase",
+                      alias + ".case.TestCase", alias + ".case.IsolatedAsyncioTestCase"):
+            return True
+    return False
+
+
+def _analyze_test_module(tree):
+    module_aliases, case_aliases, imported = _testcase_aliases(tree)
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+    by_name = {n.name: n for n in classes}
+    memo = {}
+
+    def class_is_testcase(node, active=()):
+        if node.name in memo: return memo[node.name]
+        if node.name in active: return False
+        active = active + (node.name,)
+        hit = False
+        for base in node.bases:
+            if _is_testcase_base(base, module_aliases, case_aliases, imported):
+                hit = True
+                break
+            if isinstance(base, ast.Name) and base.id in by_name and class_is_testcase(by_name[base.id], active):
+                hit = True
+                break
+        memo[node.name] = hit
+        return hit
+
+    testcase_found = False; pytest_class = False
+    for node in classes:
+        is_testcase = class_is_testcase(node)
+        testcase_found = testcase_found or is_testcase
+        if node.name.startswith("Test") and not is_testcase: pytest_class = True
+    pytest_import = False; bare_test = False
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            if any(a.name == "pytest" or a.name.startswith("pytest.") for a in node.names): pytest_import = True
+        elif isinstance(node, ast.ImportFrom):
+            if node.module and (node.module == "pytest" or node.module.startswith("pytest.")): pytest_import = True
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            bare_test = True
+    return {"testcase": testcase_found, "pytest": pytest_import or bare_test or pytest_class}
+
+
+def _nested_test_missing_package(tests_dir, path):
+    try: rel_parent = path.parent.relative_to(tests_dir)
+    except ValueError: return False
+    if not rel_parent.parts: return False
+    cur = tests_dir
+    for part in rel_parent.parts:
+        cur = cur / part
+        if not (cur / "__init__.py").is_file(): return True
     return False
 
 
 def detect_py_test_style(root):
-    """判断 Python 测试该用 pytest 还是 unittest discover。
+    """递归判断 Python 测试该用 pytest 还是 unittest discover。
 
-    - 有 pytest 标记（pytest.ini/tox.ini，或 pyproject.toml 含 pytest）一律 "pytest"，不管有没有 tests/test_*.py；
-    - 无标记但有 tests/test_*.py 时逐文件判定：只有全部文件都真的用了 unittest.TestCase、且没有裸 def test_ /
-      import pytest 的文件，才返回 "unittest"；只用 unittest.mock、混合目录、读不到的文件一律 "pytest"，
-      绝不误生成 unittest discover 去静默跳过失败用例；
-    - 既无标记也无 tests/test_*.py 返回 None。
+    pytest 标记（pytest.ini/tox.ini、pyproject.toml 含 pytest、tests/ 下任一层 conftest.py）一律返回 "pytest"；
+    无标记时按 pytest 默认收集口径递归找 test_*.py 与 *_test.py。出现 *_test.py、conftest.py、嵌套非包目录、
+    解析失败、顶层 import pytest、顶层 def test*，或不继承 TestCase 的顶层 class Test* 时一律返回 "pytest"；
+    只有至少找到一个合法 unittest.TestCase 子类且这些 pytest/不确定信号全为 0，才返回 "unittest"。
     """
-    files = _py_test_files(root)
-    if any((root / n).exists() for n in ("pytest.ini", "tox.ini")): return "pytest"
-    pp = root / "pyproject.toml"
-    if pp.is_file():
-        try:
-            if "pytest" in pp.read_text(encoding="utf-8"): return "pytest"
-        except OSError: pass
+    scan = _scan_tests_tree(root)
+    files = scan["test_files"]
+    if _pytest_marked(root, scan): return "pytest"
     if not files: return None
-    all_unittest = True
+    pytest_signal = bool(scan["scan_error"])
+    testcase_found = False
     for p in files:
-        try: text = p.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            all_unittest = False
+        if p.name.endswith("_test.py"): pytest_signal = True
+        if not p.name.startswith("test_"): continue
+        if _nested_test_missing_package(scan["tests_dir"], p): pytest_signal = True
+        try:
+            tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+            pytest_signal = True
             continue
-        if not _uses_unittest_testcase(text) or _has_bare_pytest_style(text): all_unittest = False
-    return "unittest" if all_unittest else "pytest"
+        info = _analyze_test_module(tree)
+        testcase_found = testcase_found or info["testcase"]
+        if info["pytest"]: pytest_signal = True
+    if pytest_signal: return "pytest"
+    if testcase_found: return "unittest"
+    return "pytest"
 
 
 def detect_precheck(root):
