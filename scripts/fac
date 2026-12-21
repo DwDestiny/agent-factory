@@ -369,7 +369,7 @@ block() { local g="$1" j="$2"; mkdir -p "$FD"; printf '%s\t%s\t%s\n' "$(date -u 
   [ ! -d "$FD/$j" ] || printf '%s\n%s\n' "$g" "$*" > "$FD/$j/blocked.txt"; die "$*"; }
 # 用户正被影响的急修：FAC_URGENT=理由。只免不伤质量的几道，验收不免
 urgent() { [ -n "${FAC_URGENT:-}" ] && skiplog "$1" "$2" "急：$FAC_URGENT"; }
-wtpath() { case "$1" in /*) echo "$1";; _tmp/*) echo "$ROOT/$1";; *) echo "$ROOT/_tmp/$1";; esac; }
+wtpath() { case "$1" in .|./) echo "$ROOT";; /*) echo "$1";; _tmp/*) echo "$ROOT/$1";; *) echo "$ROOT/_tmp/$1";; esac; }
 # 分支名当记录的键；游离 HEAD 用第二个参数兜底
 brkey() { local b; b="$(git -C "$1" symbolic-ref -q --short HEAD)" || b="${2:-detached}"; echo "${b//\//-}"; }
 # 这条分支最近一次验收记录（accept.tsv 第 9 段是分支键；老记录没有就不认）。accept_last <键>，读到返回 0，字段在 LA_*

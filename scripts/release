@@ -7,6 +7,88 @@ set -eu
 _root() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
   case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")/.." && pwd -P; }
 cd "$(_root)"; die() { echo "$*" >&2; exit 1; }
+# 正式版发布后收敛 Issue：按本次提交和本版 CHANGELOG 明确写到的已修 Issue，关闭仍开放的；测试版只提醒；FAC_CLOSE_ISSUES=off 跳过。
+# gh 失败只打告警和手工关闭命令，不回滚已发布的 tag/Release。
+close_fixed_issues() {
+  python3 - "$1" "$(git rev-parse --short HEAD)" "$2" <<'PYCLOSE' || true
+import json, re, subprocess, sys
+
+v, sha, prev = sys.argv[1], sys.argv[2], sys.argv[3]
+cmd = ["git", "log", "--format=%s%n%b", (prev + "..HEAD") if prev else "HEAD"]
+try:
+    log = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode("utf-8", "replace")
+except OSError:
+    log = ""
+try:
+    text = open("CHANGELOG.md", encoding="utf-8").read()
+except OSError:
+    text = ""
+section = ""
+m = re.search(r"(?m)^##[ \t]+" + re.escape(v) + r"(?:[ \t].*)?$", text)
+if m:
+    rest = text[m.end():]
+    nxt = re.search(r"(?m)^##[ \t]", rest)
+    section = rest[:nxt.start()] if nxt else rest
+blob = log + "\n" + section
+blob = re.sub(r"https?://[^\s)）]+", " ", blob)
+blob = re.sub(r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d+", " ", blob)
+nums = set()
+for rx in (r"(?:Fixes|Closes|Resolves)\s+#(\d+)", r"(?:\(|（)#(\d+)(?:\)|）)", r"`#(\d+)`"):
+    for mm in re.finditer(rx, blob):
+        nums.add(int(mm.group(1)))
+if not nums:
+    print("本次没有命中已修 Issue")
+    sys.exit(0)
+ordered = sorted(nums)
+msg = "已在正式版 v%s（%s）发布并修复。" % (v, sha)
+def manual():
+    for n in ordered:
+        sys.stderr.write('手工关闭：gh issue close %d -c "%s"\n' % (n, msg))
+try:
+    r = subprocess.run(["gh", "issue", "list", "--state", "open", "--limit", "200", "--json", "number,title"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+except OSError as e:
+    sys.stderr.write("警告：gh 跑不了（%s），本次引用的 Issue 没有自动关闭\n" % e)
+    manual()
+    sys.exit(0)
+if r.returncode != 0:
+    sys.stderr.write("警告：查不到开放 Issue（gh issue list 失败），本次引用的 Issue 没有自动关闭\n")
+    manual()
+    sys.exit(0)
+try:
+    data = json.loads(r.stdout.decode("utf-8", "replace") or "[]")
+    if not isinstance(data, list):
+        raise ValueError("not list")
+except Exception:
+    sys.stderr.write("警告：gh issue list 返回的不是 JSON，本次引用的 Issue 没有自动关闭\n")
+    manual()
+    sys.exit(0)
+open_map = {}
+for item in data:
+    if isinstance(item, dict) and isinstance(item.get("number"), int):
+        open_map[item["number"]] = str(item.get("title") or "")
+closed = []
+for n in ordered:
+    if n not in open_map:
+        continue
+    title = open_map[n]
+    if "发版后" in title:
+        continue
+    try:
+        cr = subprocess.run(["gh", "issue", "close", str(n), "-c", msg], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as e:
+        sys.stderr.write("警告：关闭 Issue #%d 失败（%s）；手工关闭：gh issue close %d -c \"%s\"\n" % (n, e, n, msg))
+        continue
+    if cr.returncode == 0:
+        closed.append(n)
+        print("已关闭 Issue #%d：%s" % (n, title))
+    else:
+        sys.stderr.write("警告：关闭 Issue #%d 失败；手工关闭：gh issue close %d -c \"%s\"\n" % (n, n, msg))
+if closed:
+    print("已关闭本次已修的 Issue：%s" % "、".join("#%d" % n for n in closed))
+else:
+    print("本次引用的 Issue 没有仍开放需要关闭的")
+PYCLOSE
+}
 [ -z "${FAC_NO_ACCEPT:-}" ] || echo "FAC_NO_ACCEPT 这个口子关了：设了也不放行。正路：fac accept（验收后只改几行带 --short）；纯文档/版本号 land 自己认定；用户本人看过用 fac receipt <树> --user 原话" >&2
 [ "${FAC_ACCEPT:-on}" != off ] || echo "FAC_ACCEPT=off 这个口子关了：设了也不放行。正路：fac accept（验收后只改几行带 --short）；纯文档/版本号 land 自己认定；用户本人看过用 fac receipt <树> --user 原话" >&2
 v="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' SKILL.md | head -1)"; why=""
@@ -55,3 +137,10 @@ notes="$(printf '## Highlights · 本版亮点 (v%s)\n\n%s\n\n### Quick Try · 3
 git tag -a "v$v" -m "v$v"
 if [ "$pre" = --latest ]; then git push -q --atomic origin "v$v" "HEAD:refs/heads/main" "HEAD:refs/heads/stable"; else git push -q origin "v$v"; fi
 gh release create "v$v" --verify-tag --title "v$v" --notes "$notes" $pre
+if [ "${FAC_CLOSE_ISSUES:-on}" = off ]; then
+  echo "FAC_CLOSE_ISSUES=off：跳过自动关闭已修 Issue"
+elif [ "$pre" = --latest ]; then
+  close_fixed_issues "$v" "$ls" || true
+else
+  echo "提醒：测试版不自动关闭 Issue；正式版发布后会按提交与 CHANGELOG 自动关闭已修开放 Issue"
+fi

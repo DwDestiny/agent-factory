@@ -500,3 +500,111 @@ if [ "$acc123_had" = 1 ]; then cp "$T/acc123.bak" _tmp/factory/accepts.tsv; else
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 1 ] && [ "$d" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ] && [ "$g" != 0 ] && [ "$h" = 1 ] && [ "$i" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--#123 accept ui1=$a/$b ui2=$c/$d ui3=$e/$f ui4_no_ui_rc=$g ui5=$h/$i--"; cat "$T/uio1" "$T/uio2" "$T/uio3" "$T/uio5" 2>/dev/null; }
 ok "#123 fac accept 尊重任务书“需要：无界面”：碰到界面文件也不跑 ui/gate.py verify 误拦（仍判 VERIFIED）；“需要：界面验收”照旧严格因缺 manifest.json 判 INCONCLUSIVE；全角空格开头的“需要：无界面”同样判无界面；FAC_UI=yes 下“需要：无界面验收”等非精确词不误判、照常走 verify（${a}${b}${c}${d}${e}${f}${g}${h}${i}）" $r
+
+# wtpath "." 与 "./" 回到仓库根（不再错拼成 _tmp/.）：临时仓里在主检出根目录对 "." 做验收并 fac receipt . <活名>，R_CTX 非空且能签收；
+# wt-foo、_tmp/wt-foo、/abs 仍按原样解析（负向核对：wtpath 不认 "."，R_CTX 为空、receipt 签不了，红）
+DR="$T/dotrepo"; git init -q --bare "$T/dot.git"; git clone -q "$T/dot.git" "$DR" 2>/dev/null
+(
+  cd "$DR" || exit 1
+  echo base > a; echo _tmp/ > .gitignore
+  mkdir -p .agents/skills/verify-x/features
+  printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md
+  printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md
+  printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md
+  git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+  git checkout -q -b feature-dot; printf 'x = 1\n' > code.py; git add code.py; git commit -qm '改代码'; git push -q origin feature-dot; git fetch -q origin
+  mkdir -p _tmp/factory/dotj
+  printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/dotj/brief.md
+  FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept dotj enga . 60 > "$T/dotacc" 2>&1
+  echo $? > "$T/dotacc.rc"
+  cut -f6 _tmp/factory/dotj/accept.tsv 2>/dev/null > "$T/dotacc.v"
+  cut -d $'\x1f' -f2 _tmp/factory/dotj/accept.tsv.fingerprint 2>/dev/null > "$T/dotacc.ctx"
+  bash "$F" receipt . dotj > "$T/dotrcp" 2>&1
+  echo $? > "$T/dotrcp.rc"
+)
+da="$(cat "$T/dotacc.rc")"; dv="$(cat "$T/dotacc.v")"; dc="$(cat "$T/dotacc.ctx")"; drc="$(cat "$T/dotrcp.rc")"
+[ "$da" = 0 ] && [ "$dv" = VERIFIED ] && [ -n "$dc" ] && [ "$drc" = 0 ] && has "$(cat "$T/dotrcp")" '已记' && ! has "$(cat "$T/dotrcp")" '上下文变过'
+r=$?
+[ "$r" = 0 ] || { echo "--wtpath dot accept=$da/$dv ctx=${dc:-空} receipt=$drc--"; cat "$T/dotacc" "$T/dotrcp" 2>/dev/null; }
+sed -n '/^wtpath() {/p' "$H/scripts/fac" > "$T/wtfn.sh"
+wp="$(bash -c '. "$1"; ROOT=/r; for x in . ./ wt-foo _tmp/wt-foo /abs; do printf "%s|" "$(wtpath "$x")"; done' _ "$T/wtfn.sh")"
+[ "$wp" = "/r|/r|/r/_tmp/wt-foo|/r/_tmp/wt-foo|/abs|" ] || r=1
+[ "$wp" = "/r|/r|/r/_tmp/wt-foo|/r/_tmp/wt-foo|/abs|" ] || { echo "--wtpath 解析：$wp--"; }
+ok "wtpath \".\" 与 \"./\" 回到仓库根：临时仓主检出根目录对 . 验收并 fac receipt . <活名>，R_CTX 非空、成功签收不报上下文变过；wt-foo、_tmp/wt-foo、/abs 解析不变（${da}/${dv}/${drc}）" $r
+
+# scripts/release 正式版发版后自动关闭本次已修开放 Issue：提交/CHANGELOG 命中的关，无关开放单、owner/other#99 上游编号、URL 上游编号不关；
+# FAC_CLOSE_ISSUES=off 不关，测试版 -beta.1 只提醒不关，gh issue list 失败只告警给手工命令、不回滚已发布的 tag/Release（离线假 gh + 本地裸远端）
+RB="$T/rbin"; mkdir -p "$RB"
+cat > "$RB/gh" <<'GHREL'
+#!/bin/sh
+case "$1 $2" in
+  "run "*) echo '[{"conclusion":"success"}]' ;;
+  "repo view") echo me ;;
+  "pr list") : ;;
+  "issue list")
+    [ -n "${GH_LIST_FAIL:-}" ] && exit 1
+    printf '%s\n' "${GH_OPEN_JSON:-[]}" ;;
+  "issue close")
+    printf '%s\n' "$*" >> "${GH_CLOSE_LOG:-/dev/null}"
+    [ -n "${GH_CLOSE_FAIL:-}" ] && exit 1 ;;
+  "release create") : ;;
+  *) : ;;
+esac
+exit 0
+GHREL
+chmod +x "$RB/gh"
+RL="$T/rlsrepo"; mkdir -p "$RL"
+(cd "$H" && tar -c --exclude=.git --exclude=_tmp .) | tar -x -C "$RL"
+(
+  cd "$RL" || exit 1
+  git init -q; git checkout -q -b beta
+  rver() { sed "s/^> [0-9][^ ]* ·/> $1 ·/" SKILL.md > "$T/rv.s" && mv "$T/rv.s" SKILL.md
+    sed "s/\"version\": \"[^\"]*\"/\"version\": \"$1\"/" package.json > "$T/rv.p" && mv "$T/rv.p" package.json; }
+  fail() { echo "FAIL: $*"; exit 1; }
+  rver 9.9.0
+  cat > CHANGELOG.md <<'CHREL'
+# x
+
+## 9.9.0
+
+- 括号引用（#12）与反引号 `#11`
+- 上游 owner/other#99 和 URL https://github.com/other/repo/issues/88 不算
+CHREL
+  git add -A; git commit -qm 'fix: 修好若干 (#14)' -m 'Fixes #13'
+  git init -q --bare "$T/rls.git"; git remote add origin "$T/rls.git"
+  git push -q origin HEAD:main HEAD:beta; git fetch -q origin
+  open1='[{"number":11,"title":"问题11"},{"number":12,"title":"问题12"},{"number":13,"title":"问题13"},{"number":14,"title":"问题14"},{"number":15,"title":"无关开放单"},{"number":99,"title":"上游问题"},{"number":88,"title":"URL 上游"}]'
+  rm -f "$T/close1"
+  GH_OPEN_JSON="$open1" GH_CLOSE_LOG="$T/close1" README_OK=x READY_OK=x PATH="$RB:$PATH" bash scripts/release --now 自检 > "$T/rel1.out" 2>&1 || fail "正式版发版退出非 0：$(cat "$T/rel1.out")"
+  s0="$(git rev-parse --short HEAD)"
+  [ "$(awk 'END{print NR+0}' "$T/close1" 2>/dev/null)" = 4 ] || fail "正式版关单数不是 4：$(cat "$T/close1" 2>/dev/null)"
+  [ "$(cut -d' ' -f3 "$T/close1" | sort -n | tr '\n' ' ')" = "11 12 13 14 " ] || fail "正式版关单号不对：$(cat "$T/close1")"
+  grep -qF "已在正式版 v9.9.0（${s0}）发布并修复。" "$T/close1" || fail "关单说明没有正式版号与提交号：$(cat "$T/close1")"
+  grep -qF '已关闭 Issue #11' "$T/rel1.out" && grep -qF '已关闭本次已修的 Issue' "$T/rel1.out" || fail "没打印已关闭清单：$(cat "$T/rel1.out")"
+  ! grep -qE 'close (15|99|88) ' "$T/close1" || fail "误关了无关/上游 Issue：$(cat "$T/close1")"
+  git rev-parse -q --verify refs/tags/v9.9.0 >/dev/null || fail "正式版 tag 没建"
+  [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)" ] || fail "正式版没推 main"
+  rver 9.9.1; printf '# x\n\n## 9.9.1\n- 修复（#21）\n' > CHANGELOG.md
+  git add -A; git commit -qm 'fix: 再修一个 (#21)'; git push -q origin beta
+  rm -f "$T/close2"
+  FAC_CLOSE_ISSUES=off GH_OPEN_JSON='[{"number":21,"title":"问题21"}]' GH_CLOSE_LOG="$T/close2" README_OK=x READY_OK=x PATH="$RB:$PATH" bash scripts/release --now 自检 > "$T/rel2.out" 2>&1 || fail "FAC_CLOSE_ISSUES=off 发版退出非 0：$(cat "$T/rel2.out")"
+  [ ! -s "$T/close2" ] || fail "FAC_CLOSE_ISSUES=off 还关了单：$(cat "$T/close2")"
+  grep -qF 'FAC_CLOSE_ISSUES=off' "$T/rel2.out" || fail "FAC_CLOSE_ISSUES=off 没提示跳过：$(cat "$T/rel2.out")"
+  git rev-parse -q --verify refs/tags/v9.9.1 >/dev/null || fail "9.9.1 tag 没建"
+  rver 9.9.2-beta.1; printf '# x\n\n## 9.9.2-beta.1\n- 修复（#31）\n' > CHANGELOG.md
+  git add -A; git commit -qm 'fix: 测试版修复 (#31)'; git push -q origin beta
+  rm -f "$T/close3"
+  GH_OPEN_JSON='[{"number":31,"title":"问题31"}]' GH_CLOSE_LOG="$T/close3" README_OK=x READY_OK=x PATH="$RB:$PATH" bash scripts/release > "$T/rel3.out" 2>&1 || fail "测试版发版退出非 0：$(cat "$T/rel3.out")"
+  [ ! -s "$T/close3" ] || fail "测试版还关了单：$(cat "$T/close3")"
+  grep -qF '测试版不自动关闭 Issue' "$T/rel3.out" || fail "测试版没打印提醒：$(cat "$T/rel3.out")"
+  git rev-parse -q --verify refs/tags/v9.9.2-beta.1 >/dev/null || fail "测试版 tag 没建"
+  rver 9.9.3; printf '# x\n\n## 9.9.3\n- 列表失败也照发\n' > CHANGELOG.md
+  git add -A; git commit -qm 'fix: 列表失败也发出去 (#41)' -m 'Fixes #41'; git push -q origin beta
+  rm -f "$T/close4"
+  GH_LIST_FAIL=1 GH_OPEN_JSON='[]' GH_CLOSE_LOG="$T/close4" README_OK=x READY_OK=x PATH="$RB:$PATH" bash scripts/release --now 自检 > "$T/rel4.out" 2>&1 || fail "gh issue list 失败把发版带挂了：$(cat "$T/rel4.out")"
+  [ ! -s "$T/close4" ] || fail "gh issue list 失败还关了单：$(cat "$T/close4")"
+  grep -qF '警告' "$T/rel4.out" && grep -qF '手工关闭：gh issue close 41 -c' "$T/rel4.out" && grep -qF "已在正式版 v9.9.3（$(git rev-parse --short HEAD)）发布并修复。" "$T/rel4.out" || fail "gh 失败没给告警和手工命令：$(cat "$T/rel4.out")"
+  git rev-parse -q --verify refs/tags/v9.9.3 >/dev/null || fail "gh 失败后正式版 tag 没建"
+) > "$T/reltest.log" 2>&1; rlrc=$?
+[ "$rlrc" = 0 ] || { echo "--release 关单回归--"; cat "$T/reltest.log"; }
+ok "scripts/release 正式版自动关本次提交/CHANGELOG 明确写到的已修开放 Issue（跳过无关开放单、owner/other#99 与 URL 上游编号）；FAC_CLOSE_ISSUES=off 不关、测试版 -beta.1 只提醒不关；gh issue list 失败只告警给手工关闭命令、不回滚已发布的 tag/Release" $rlrc
