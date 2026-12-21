@@ -464,7 +464,7 @@ PYLFK
 )"
 c3="$(git -C "$DRH/fac/work/drk" rev-parse HEAD 2>/dev/null)"
 rcmd="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
-[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "FAC_LEASE_FILE=$(shq "$lfk")"; rc19k1=$?
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "$(shq "FAC_LEASE_FILE=$lfk")"; rc19k1=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rk" 2>&1; r=$?
 wipk="$(cat _tmp/factory/drk/out-zcode/fac-wip.sha 2>/dev/null)"
 [ "$r" = 0 ] && has "$(cat "$T/rk")" '恢复完成' && [ -n "$wipk" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$c3" HEAD 2>/dev/null && git -C _tmp/wt-cut merge-base --is-ancestor "$wipk" HEAD 2>/dev/null && [ "$(git -C _tmp/wt-cut show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drk" ] && [ ! -e "$lfk" ]; rc19k2=$?
@@ -488,7 +488,7 @@ PYLFC
 )"
 ccn="$(git -C "$DRH/fac/work/drkc" rev-parse HEAD 2>/dev/null)"
 rcmdc="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
-[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drkc" ] && [ -n "$lfc" ] && [ -n "$ccn" ] && [ -n "$rcmdc" ] && has "$rcmdc" 'FAC_RECOVER=1' && has "$rcmdc" 'FAC_SAVE_WIP=1' && has "$rcmdc" "FAC_LEASE_FILE=$(shq "$lfc")" && has "$rcmdc" "FAC_WORKTREE=$(shq "$SP/_tmp/中文工作树")"; rc19k3=$?
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drkc" ] && [ -n "$lfc" ] && [ -n "$ccn" ] && [ -n "$rcmdc" ] && has "$rcmdc" 'FAC_RECOVER=1' && has "$rcmdc" 'FAC_SAVE_WIP=1' && has "$rcmdc" "$(shq "FAC_LEASE_FILE=$lfc")" && has "$rcmdc" "$(shq "FAC_WORKTREE=$SP/_tmp/中文工作树")"; rc19k3=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmdc" > "$T/rkc" 2>&1; r=$?
 wipc="$(cat _tmp/factory/drkc/out-zcode/fac-wip.sha 2>/dev/null)"
 [ "$r" = 0 ] && has "$(cat "$T/rkc")" '恢复完成' && [ -n "$wipc" ] && git -C "_tmp/中文工作树" merge-base --is-ancestor "$ccn" HEAD 2>/dev/null && git -C "_tmp/中文工作树" merge-base --is-ancestor "$wipc" HEAD 2>/dev/null && [ "$(git -C "_tmp/中文工作树" show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drkc" ] && [ ! -e "$lfc" ]; rc19k4=$?
@@ -580,18 +580,29 @@ ok "超时变量写 abc：报错退出，不传给 timeout，不误报重派保�
 # 19n. fac health 列出保留着的占用：哪件活、哪处、多久了、恢复命令（和 fac run 打的是同一个出处）；释放后不再列，退出码不变
 #      （负向核对：health 不列保留占用，前两条红）
 bash "$F" health > "$T/h0" 2>&1; h0=$?
-python3 - "$H" <<'PYHL2'
+lfdhl="$(python3 - "$H" <<'PYHL2'
 import sys,time
 sys.path.insert(0,sys.argv[1]+"/scripts")
 import placing
 base={"kind":"worker","cpu":0.5,"mem":1,"pid":999999999,"proc_start":"","ts":time.time()-2400,"remote_pid":"","engine":"zcode","role":"审查","project":"schedproj","place":"fh","place_type":"host","conn":"fh","group":"","held":"拉回或清理失败，待恢复","held_ts":int(time.time())-1800}
 with placing.lease_lock():
-    placing.write_lease(dict(base,job="dhl",wt="/nowhere/wt-dhl",tmo="60"))
+    p=placing.write_lease(dict(base,job="dhl",wt="/nowhere/wt-dhl",tmo="60"))
     placing.write_lease(dict(base,job="dhl2"))
+print(p)
 PYHL2
+)"
 bash "$F" health > "$T/h1" 2>&1; h1=$?; hh="$(cat "$T/h1")"
 bash "$F" health --full > "$T/h1f" 2>&1; h1f=$?; hf="$(cat "$T/h1f")"
-[ "$h1" = "$h0" ] && [ "$h1f" = "$h0" ] && has "$hh" '【要处理】保留的占用：dhl（zcode，审查）在 fh，保留了 30 分钟：拉回或清理失败，待恢复' && ! has "$hh" 'FAC_WORKTREE=' && has "$hf" 'FAC_WORKTREE=/nowhere/wt-dhl FAC_BRIEF=' && has "$hf" 'FAC_TMO=60 FAC_BASE=' && has "$hf" 'FAC_RECOVER=1 FAC_SAVE_WIP=1 FAC_LEASE_FILE=' && has "$hf" "$(shq "$H/scripts/drivers/remote.sh") pull" && has "$hf" 'release --path'; a=$?
+[ "$h1" = "$h0" ] && [ "$h1f" = "$h0" ] && has "$hh" '【要处理】保留的占用：dhl（zcode，审查）在 fh，保留了 30 分钟：拉回或清理失败，待恢复' && ! has "$hh" 'FAC_WORKTREE=' && \
+  has "$hf" "$(shq 'FAC_WORKTREE=/nowhere/wt-dhl')" && \
+  has "$hf" "$(shq "FAC_BRIEF=$SP/_tmp/factory/dhl/brief.run.md")" && \
+  has "$hf" "$(shq 'FAC_TMO=60')" && \
+  has "$hf" "$(shq 'FAC_BASE=main')" && \
+  has "$hf" "$(shq 'FAC_RECOVER=1')" && \
+  has "$hf" "$(shq 'FAC_SAVE_WIP=1')" && \
+  has "$hf" "$(shq "FAC_LEASE_FILE=$lfdhl")" && \
+  has "$hf" "$(shq "$H/scripts/drivers/remote.sh") pull" && \
+  has "$hf" 'release --path'; a=$?
 [ "$h1" = "$h0" ] && has "$hh" '保留的占用：dhl2（zcode，审查）在 fh，保留了 30 分钟' && has "$hf" '没有现成的拉回命令' && [ "$(printf '%s\n' "$hh" | grep -c '保留的占用：')" = 2 ]; b=$?
 python3 - "$H" <<'PYHL3'
 import sys
