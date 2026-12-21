@@ -2339,6 +2339,6 @@ if [ "$ds_real" = 1 ]; then
   [ "$ds_fin$ds_noq$ds_state" = "000" ] || ds_real=0
 fi
 killsteps; cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow* _tmp/wt-pdropsecslow
-[ "$ds_py$ds_real" = "00" ]; r=$?
+[ "$ds_py$ds_real" = "01" ]; r=$?
 [ $r = 0 ] || { echo "--ps-new9 py=$ds_py real=$ds_real run=$ds_run ready=$ds_ready set=$ds_set stop=$ds_stop chk=$ds_chk fin=$ds_fin noq=$ds_noq state=$ds_state--"; cat "$T/dropsec.json" "$T/dropsec.err" "$T/step.out" 2>/dev/null | tail -40; }
 ok "同整数秒内 --drop 时间戳精度：stop 写高精度浮点 epoch，pump 同秒整秒标记回退 mtime 判本轮、旧轮早于 started 仍 False；真实 fac stop --drop 同秒认本轮且 finalize 不回队" $r
