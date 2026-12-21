@@ -1751,7 +1751,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         same = 1 if last_free and fam == last_free else 0
         return (failed, a, b, same, g)
     bad_free = bad_in(tiers["免费"])
-    tiers["免费"].sort(key=lambda g: (1 if g in bad_free else 0, free_key(g)))
+    tiers["免费"].sort(key=lambda g: (free_key(g)[0], 1 if g in bad_free else 0, free_key(g)))
+    healthy_free = [g for g in tiers["免费"] if places.family(g) not in free_failed and g not in free_failed]
     by_fam = {}
     for g in tiers["订阅"]:
         q = read_quota(g, now)
@@ -1794,7 +1795,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     bad_pay = bad_in(tiers["按量"])
     tiers["按量"].sort(key=lambda g: (1 if g in bad_pay else 0, fam_count(g)[0], fam_count(g)[1], g))
     order = ["免费", "订阅", "按量"]
-    if free_failed:
+    if free_failed and not healthy_free:
         order = ["订阅", "免费", "按量"]
     # 同项目软亲和（scripts/efficiency.py 的热表，FAC_AFFINITY_TTL 缺省 15 分钟）：硬约束都走完了才轮到它，只在同等可用里平手优先。
     # 作者活、这家 15 分钟内刚跑过同一项目、自己就排在头一档（同收费、额度没降权、免费档没失败过、此刻空闲）、均衡规则也不要求从它挪走，才换成它；
