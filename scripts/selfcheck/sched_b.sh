@@ -97,7 +97,7 @@ DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FA
 kill "$wp" 2>/dev/null || :; rm -f "$CF/cooldown/zcode"
 firstbad="$(cat "$T/o")"
 rhead="$(git --git-dir="$DRH/fac/schedproj.git" rev-parse cutw 2>/dev/null)"
-[ "$a" != 0 ] && has "$firstbad" '拉回失败' && has "$firstbad" '远程路径：fh:~/fac/work/dcut2' && has "$firstbad" '重连后一条命令拉回' && has "$firstbad" 'remote.sh pull' && has "$firstbad" 'FAC_RECOVER=1' && [ -d "$DRH/fac/work/dcut2" ] && [ -d "$DRH/fac/out/dcut2" ] && find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rc19b=$?
+[ "$a" != 0 ] && has "$firstbad" '拉回失败' && has "$firstbad" '远程路径：fh:~/fac/work/dcut2' && has "$firstbad" '重连后一条命令拉回' && has "$firstbad" "$(shq "$H/scripts/drivers/remote.sh") pull" && has "$firstbad" 'FAC_RECOVER=1' && [ -d "$DRH/fac/work/dcut2" ] && [ -d "$DRH/fac/out/dcut2" ] && find "$CF/leases" -maxdepth 1 -type f ! -name .lock 2>/dev/null | grep -q .; rc19b=$?
 lf="$(python3 - "$H" <<'PYLF'
 import sys
 sys.path.insert(0,sys.argv[1]+"/scripts")
@@ -124,7 +124,7 @@ rc19hold=$?
 t0=$(date +%s)
 DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_QUEUE_MAX=2 FAC_QUEUE_POLL=0.2 "$H/scripts/compat/timeout" 60 bash "$F" run zcode dcut2 _tmp/wt-cut 60 审查 > "$T/reheld" 2>&1; h=$?
 hel=$(( $(date +%s) - t0 )); hrep="$(cat "$T/reheld")"
-[ "$h" = 73 ] && [ "$hel" -lt 20 ] && has "$hrep" '这件活上次没收干净，不排队、不重派' && has "$hrep" '先恢复再重派' && has "$hrep" 'FAC_RECOVER=1' && has "$hrep" 'remote.sh pull' && has "$hrep" "$(shq "FAC_LEASE_FILE=$lf") " && [ -e "$lf" ] && [ -d "$DRH/fac/work/dcut2" ]; rc19h=$?
+[ "$h" = 73 ] && [ "$hel" -lt 20 ] && has "$hrep" '这件活上次没收干净，不排队、不重派' && has "$hrep" '先恢复再重派' && has "$hrep" 'FAC_RECOVER=1' && has "$hrep" "$(shq "$H/scripts/drivers/remote.sh") pull" && has "$hrep" "$(shq "FAC_LEASE_FILE=$lf") " && [ -e "$lf" ] && [ -d "$DRH/fac/work/dcut2" ]; rc19h=$?
 [ "$rc19h" = 0 ] || { echo "--19h fac=$h 用时=${hel}s--"; cat "$T/reheld"; }
 ok "同名活的占用标保留时重派：当场退出 73、给出恢复命令，不排队空等（${hel} 秒）" $rc19h
 # 19c. 没拉回的远程提交还在时重派同名活：push 前先把它拉回本机再派；拉不回（本机分支和它分叉）就停下，远程提交不被盖掉
@@ -464,7 +464,7 @@ PYLFK
 )"
 c3="$(git -C "$DRH/fac/work/drk" rev-parse HEAD 2>/dev/null)"
 rcmd="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
-[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "$(shq "FAC_LEASE_FILE=$lfk")"; rc19k1=$?
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "FAC_LEASE_FILE=$(shq "$lfk")"; rc19k1=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rk" 2>&1; r=$?
 wipk="$(cat _tmp/factory/drk/out-zcode/fac-wip.sha 2>/dev/null)"
 [ "$r" = 0 ] && has "$(cat "$T/rk")" '恢复完成' && [ -n "$wipk" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$c3" HEAD 2>/dev/null && git -C _tmp/wt-cut merge-base --is-ancestor "$wipk" HEAD 2>/dev/null && [ "$(git -C _tmp/wt-cut show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drk" ] && [ ! -e "$lfk" ]; rc19k2=$?
@@ -488,7 +488,7 @@ PYLFC
 )"
 ccn="$(git -C "$DRH/fac/work/drkc" rev-parse HEAD 2>/dev/null)"
 rcmdc="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
-[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drkc" ] && [ -n "$lfc" ] && [ -n "$ccn" ] && [ -n "$rcmdc" ] && has "$rcmdc" 'FAC_RECOVER=1' && has "$rcmdc" 'FAC_SAVE_WIP=1' && has "$rcmdc" "$(shq "FAC_LEASE_FILE=$lfc")" && has "$rcmdc" "$(shq "FAC_WORKTREE=$SP/_tmp/中文工作树")"; rc19k3=$?
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drkc" ] && [ -n "$lfc" ] && [ -n "$ccn" ] && [ -n "$rcmdc" ] && has "$rcmdc" 'FAC_RECOVER=1' && has "$rcmdc" 'FAC_SAVE_WIP=1' && has "$rcmdc" "FAC_LEASE_FILE=$(shq "$lfc")" && has "$rcmdc" "FAC_WORKTREE=$(shq "$SP/_tmp/中文工作树")"; rc19k3=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmdc" > "$T/rkc" 2>&1; r=$?
 wipc="$(cat _tmp/factory/drkc/out-zcode/fac-wip.sha 2>/dev/null)"
 [ "$r" = 0 ] && has "$(cat "$T/rkc")" '恢复完成' && [ -n "$wipc" ] && git -C "_tmp/中文工作树" merge-base --is-ancestor "$ccn" HEAD 2>/dev/null && git -C "_tmp/中文工作树" merge-base --is-ancestor "$wipc" HEAD 2>/dev/null && [ "$(git -C "_tmp/中文工作树" show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drkc" ] && [ ! -e "$lfc" ]; rc19k4=$?
@@ -591,7 +591,7 @@ with placing.lease_lock():
 PYHL2
 bash "$F" health > "$T/h1" 2>&1; h1=$?; hh="$(cat "$T/h1")"
 bash "$F" health --full > "$T/h1f" 2>&1; h1f=$?; hf="$(cat "$T/h1f")"
-[ "$h1" = "$h0" ] && [ "$h1f" = "$h0" ] && has "$hh" '【要处理】保留的占用：dhl（zcode，审查）在 fh，保留了 30 分钟：拉回或清理失败，待恢复' && ! has "$hh" 'FAC_WORKTREE=' && has "$hf" 'FAC_WORKTREE=/nowhere/wt-dhl FAC_BRIEF=' && has "$hf" 'FAC_TMO=60 FAC_BASE=' && has "$hf" 'FAC_RECOVER=1 FAC_SAVE_WIP=1 FAC_LEASE_FILE=' && has "$hf" 'remote.sh pull' && has "$hf" 'release --path'; a=$?
+[ "$h1" = "$h0" ] && [ "$h1f" = "$h0" ] && has "$hh" '【要处理】保留的占用：dhl（zcode，审查）在 fh，保留了 30 分钟：拉回或清理失败，待恢复' && ! has "$hh" 'FAC_WORKTREE=' && has "$hf" 'FAC_WORKTREE=/nowhere/wt-dhl FAC_BRIEF=' && has "$hf" 'FAC_TMO=60 FAC_BASE=' && has "$hf" 'FAC_RECOVER=1 FAC_SAVE_WIP=1 FAC_LEASE_FILE=' && has "$hf" "$(shq "$H/scripts/drivers/remote.sh") pull" && has "$hf" 'release --path'; a=$?
 [ "$h1" = "$h0" ] && has "$hh" '保留的占用：dhl2（zcode，审查）在 fh，保留了 30 分钟' && has "$hf" '没有现成的拉回命令' && [ "$(printf '%s\n' "$hh" | grep -c '保留的占用：')" = 2 ]; b=$?
 python3 - "$H" <<'PYHL3'
 import sys
@@ -625,7 +625,7 @@ with placing.lease_lock():
 print(p)
 PYCN
 )"
-rcmd="$(bash "$F" health --full 2>/dev/null | grep '^  env FAC_.*remote\.sh pull$' | tail -1)"
+rcmd="$(bash "$F" health --full 2>/dev/null | awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}')"
 ( cd "$SP" && DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" ) > "$T/rcn.out" 2>&1; crc=$?
 [ -n "$rcmd" ] && has "$rcmd" 'env FAC_PLACE_CONN=' && [ "$crc" = 0 ] && has "$(cat "$T/rcn.out")" '恢复完成' && git -C "$WTCN" merge-base --is-ancestor "$cnsha" HEAD 2>/dev/null && [ "$(git -C "$WTCN" show HEAD:left-cn.txt 2>/dev/null)" = left-cn ] && [ ! -d "$DRH/fac/work/$JOBCN" ] && [ ! -e "$lcn" ]; a=$?
 [ "$a" = 0 ] || { echo "--19n2 rc=$crc lcn=$lcn rcmd=$rcmd--"; tail -12 "$T/rcn.out"; cat "$T/rcn.out" | head -5; }
