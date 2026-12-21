@@ -150,6 +150,7 @@ BRAND_WORDS = {"brand", "logo", "lockup", "wordmark", "brandmark"}
 HOST_MODES = ("greenfield", "host-extend")
 HOST_CONFIG_KEYS = ("mode", "host_tokens", "brand_allow", "module_dirs")
 HOST_PATH_KEYS = ("host_tokens", "brand_allow")
+HOST_TOKEN_EXTS = (".css", ".scss", ".sass", ".less", ".pcss", ".styl")
 LINE_COMMENT_EXTS = (".scss", ".less", ".tsx", ".jsx", ".vue", ".html")
 VAR_DEF_RE = re.compile(r"(?<![\w-])(--[A-Za-z0-9_-]+)['\"]?\s*:")
 SVG_RE = re.compile(r"<svg\b", re.I)
@@ -234,11 +235,41 @@ def _validate_module_dir(raw, root, disp, cfg):
         cfg["module_dirs_resolved"].append(val)
 
 
+def validate_host_token_path(raw, resolved, source, root, module_dirs_resolved=()):
+    """校验单条 host_tokens：必须严格落在项目根内、仅样式表扩展名、不在 module_dirs 内。"""
+    root_res = Path(root).resolve()
+    cand = Path(resolved)
+    if not cand.is_absolute():
+        cand = root_res / cand
+    try:
+        res = cand.resolve()
+    except OSError:
+        res = cand
+    try:
+        res.relative_to(root_res)
+        inside = res != root_res
+    except ValueError:
+        inside = False
+    if not inside:
+        return "%s 的 host_tokens 路径越出项目根：%s" % (source, raw)
+    if not res.is_dir() and res.suffix.lower() not in HOST_TOKEN_EXTS:
+        return "%s 的 host_tokens 仅支持样式表文件（%s）：%s" % (
+            source, "、".join(HOST_TOKEN_EXTS), raw)
+    for md in module_dirs_resolved or ():
+        try:
+            res.relative_to(Path(md).resolve())
+        except ValueError:
+            continue
+        return "%s 的 host_tokens 路径位于 module_dirs 内，不能冒充宿主基线：%s" % (source, raw)
+    return None
+
+
 def load_host_config(root):
     """读 .factory/ui-host.json、.factory/design/*/host.json 与 .factory/ui.tsv 的 mode=host-extend。"""
     root = Path(root)
     cfg = {"mode": "greenfield", "host_tokens": [], "brand_allow": [], "module_dirs": [],
-           "module_dirs_resolved": [], "mode_sources": [], "host_tokens_sources": [], "errors": []}
+           "module_dirs_resolved": [], "mode_sources": [], "host_tokens_sources": [],
+           "host_token_entries": [], "errors": []}
     files = []
     p = root / ".factory" / "ui-host.json"
     if p.is_symlink() or p.exists():
@@ -298,13 +329,21 @@ def load_host_config(root):
             for raw in _parse_str_list(data[key], key, disp, cfg["errors"]):
                 q = Path(raw)
                 if not q.is_absolute() and not (root / q).exists() and (fp.parent / q).exists():
-                    cfg[key].append(str((fp.parent / q).resolve()))
+                    val = str((fp.parent / q).resolve())
                 else:
-                    cfg[key].append(raw)
+                    val = raw
+                cfg[key].append(val)
+                if key == "host_tokens":
+                    cfg["host_token_entries"].append((val, disp))
         if "module_dirs" in data:
             for raw in _parse_str_list(data["module_dirs"], "module_dirs", disp, cfg["errors"]):
                 cfg["module_dirs"].append(raw)
                 _validate_module_dir(raw, root, disp, cfg)
+    for raw, source in cfg["host_token_entries"]:
+        err = validate_host_token_path(
+            raw, raw, source, root, cfg["module_dirs_resolved"])
+        if err:
+            cfg["errors"].append(err)
     tsv = root / ".factory" / "ui.tsv"
     if tsv.is_file():
         try:

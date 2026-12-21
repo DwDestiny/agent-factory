@@ -1315,3 +1315,46 @@ printf '{"mode":123,"host_tokens":["host/tokens.css"]}\n' > "$h121r7/.factory/ui
 ho="$(uig tokens "$h121r7" --root "$h121r7" --mode strict 2>&1)"; hrc=$?
 [ "$hrc" = 2 ] && has "$ho" 'mode' && has "$ho" 'greenfield' && has "$ho" 'host-extend'
 ok "#121 R4 F4 显式 mode 非字符串类型退 2 并列出合法值" $?
+
+# #121 第三轮返工：host_tokens 越出项目根（相对/绝对/外指软链接/命令行）与业务组件/模块内文件自豁免一律 fail-closed 退 2
+h121x="$ug/h121_bound/proj"; rm -rf "$ug/h121_bound"; mkdir -p "$h121x/.factory" "$h121x/host" "$h121x/mod"
+printf ':root { --app-control-h-md: 32px; }\n' > "$h121x/host/tokens.css"
+printf ':root { --outside-secret: 1px; }\n' > "$ug/h121_bound/outside-tokens.css"
+printf '{"mode":"host-extend","host_tokens":["../outside-tokens.css"]}\n' > "$h121x/.factory/ui-host.json"
+ho="$(uig tokens "$h121x" --root "$h121x" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" '../outside-tokens.css' && has "$ho" '越出项目根' && has "$ho" '.factory/ui-host.json'
+ok "#121 X1 host_tokens ../outside-tokens.css 越出项目根 fail-closed 退 2，点名路径与配置来源" $?
+printf '{"mode":"host-extend","host_tokens":["%s"]}\n' "$ug/h121_bound/outside-tokens.css" > "$h121x/.factory/ui-host.json"
+ho="$(uig tokens "$h121x" --root "$h121x" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'outside-tokens.css' && has "$ho" '越出项目根' && has "$ho" '.factory/ui-host.json'
+ok "#121 X2 host_tokens 根外绝对路径越出项目根 fail-closed 退 2，点名路径与配置来源" $?
+ln -s ../../outside-tokens.css "$h121x/host/escape.css"
+printf '{"mode":"host-extend","host_tokens":["host/escape.css"]}\n' > "$h121x/.factory/ui-host.json"
+ho="$(uig tokens "$h121x" --root "$h121x" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'host/escape.css' && has "$ho" '越出项目根' && has "$ho" '.factory/ui-host.json'
+ok "#121 X3 host_tokens 指向根外的软链接越出项目根 fail-closed 退 2，点名路径与配置来源" $?
+printf '{"mode":"host-extend","host_tokens":["host/tokens.css"]}\n' > "$h121x/.factory/ui-host.json"
+ho="$(uig tokens "$h121x" --root "$h121x" --host-tokens ../outside-tokens.css --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" '../outside-tokens.css' && has "$ho" '越出项目根' && has "$ho" '命令行 --host-tokens'
+ok "#121 X4 命令行 --host-tokens ../outside-tokens.css 越出项目根 fail-closed 退 2，点名路径与命令行来源" $?
+printf 'export const Header = () => <svg aria-label="Brand"></svg>;\n' > "$h121x/mod/Header.tsx"
+printf '{"mode":"host-extend","host_tokens":["mod/Header.tsx"]}\n' > "$h121x/.factory/ui-host.json"
+ho="$(uig tokens "$h121x" --root "$h121x" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'mod/Header.tsx' && has "$ho" '仅支持样式表文件' && has "$ho" '.factory/ui-host.json'
+ok "#121 X5 业务组件 mod/Header.tsx 写进 host_tokens 借自豁免退 2，点名路径与仅支持样式表文件" $?
+printf '{"mode":"host-extend","host_tokens":["host/tokens.css"]}\n' > "$h121x/.factory/ui-host.json"
+ho="$(uig tokens "$h121x" --root "$h121x" --host-tokens mod/Header.tsx --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'mod/Header.tsx' && has "$ho" '仅支持样式表文件' && has "$ho" '命令行 --host-tokens'
+ok "#121 X6 命令行 --host-tokens mod/Header.tsx 非样式表文件退 2，点名路径与来源" $?
+rm -f "$h121x/mod/Header.tsx"
+printf ':root { --app-control-h-md: 36px; }\n' > "$h121x/mod/tokens.css"
+printf '{"mode":"host-extend","host_tokens":["mod/tokens.css"],"module_dirs":["mod"]}\n' > "$h121x/.factory/ui-host.json"
+ho="$(uig tokens "$h121x" --root "$h121x" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 2 ] && has "$ho" 'mod/tokens.css' && has "$ho" 'module_dirs' && has "$ho" '不能冒充宿主基线' && has "$ho" '.factory/ui-host.json'
+ok "#121 X7 module_dirs:[mod] 时 host_tokens mod/tokens.css 位于 module_dirs 内不能冒充宿主基线，退 2 点名路径" $?
+printf ':root { --mod-card-gap: 12px; }\n' > "$h121x/mod/tokens.css"
+printf '{"mode":"host-extend","host_tokens":["host/tokens.css"],"module_dirs":["mod"]}\n' > "$h121x/.factory/ui-host.json"
+ho="$(uig tokens "$h121x" --root "$h121x" --mode strict 2>&1)"; hrc=$?
+[ "$hrc" = 0 ] && has "$ho" '通过'
+ok "#121 X8 合法宿主样式表 host/tokens.css（根内、样式表扩展名、不在 module_dirs 内）继续退 0 通过" $?
+rm -rf "$ug/h121_bound"
