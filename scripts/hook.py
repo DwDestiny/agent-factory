@@ -33,7 +33,7 @@ AGY_KEY = "fac-wake-guard"
 CLAUDE_MARKER = "hook stop --format claude"
 AGY_MARKER = "hook stop --format agy"
 DEFAULT_UNATTENDED_S = 300.0
-DEFAULT_WAKE_GRACE_S = 60.0   # 旧泵刚到点退出、主控正在换新监听的宽限秒数（FAC_WAKE_GRACE_S 改，0 关闭）
+DEFAULT_WAKE_GRACE_S = 0.0   # Stop 钩子换棒宽限默认关闭；仅 FAC_WAKE_GRACE_S 显式设正数才开启
 DEFAULT_LEAD_STALE_S = 1800.0   # 主幕僚心跳多久没更新算卡死（FAC_LEAD_STALE_S 改）
 DEFAULT_LEAD_NOTIFY_COOLDOWN_S = 1800.0   # 卡死回调冷却秒数，期间不重复告警（FAC_LEAD_NOTIFY_COOLDOWN_S 改）
 LEAD_HEARTBEAT_NAME = "lead-heartbeat.json"
@@ -510,9 +510,9 @@ def _last_exit_ts(row):
 
 
 def listener_grace_ok(root, now=None):
-    """换棒宽限：listener.json 的 PID 已不活跃但 updated_at/exited_at（或文件 mtime）还在宽限内，
-    或正常退出删掉 listener.json 后留下的 listener.last.json 的 exited_at 还在宽限内，且无未读叫醒：Stop 钩子先不拦。
-    读不到、解析不了、时间对不上都返回 False（按原规则拦）。"""
+    """换棒宽限（默认关闭，仅 FAC_WAKE_GRACE_S 显式设正数时开启）：listener.json 的 PID 已不活跃但
+    updated_at/exited_at（或文件 mtime）还在宽限内，或正常退出删掉 listener.json 后留下的 listener.last.json
+    的 exited_at 还在宽限内，且无未读叫醒：Stop 钩子先不拦。宽限为 0、读不到、解析不了、时间对不上都返回 False（按原规则拦）。"""
     grace = wake_grace_s()
     if grace <= 0:
         return False
