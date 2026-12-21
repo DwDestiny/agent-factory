@@ -26,6 +26,7 @@ print("1" if pump.listener_alive(sys.argv[1]) else "0")
 PY
 }
 stop_run() { local fmt="$1" payload="$2"; shift 2; printf '%s' "$payload" | bash "$F" hook stop --format "$fmt" "$@" > "$T/wk-stop.out" 2> "$T/wk-stop.err"; return $?; }
+stop_run_unset() { local fmt="$1" payload="$2"; shift 2; ( unset FAC_WAKE_GRACE_S; printf '%s' "$payload" | bash "$F" hook stop --format "$fmt" "$@" > "$T/wk-stop.out" 2> "$T/wk-stop.err" ); return $?; }
 payload_cwd() { python3 -c 'import json,sys; print(json.dumps({"cwd":sys.argv[1]}))' "$WP"; }
 
 # 1. 监听落盘与生命周期：真 pump 起动时 listener.json 完整、listener_alive 真、status 看得到；到点退出自动清理
@@ -514,8 +515,9 @@ PY
 vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || nwbad="$nwbad off=$r/$vr"
 [ -z "$nwbad" ]; ok "Stop 钩子·FAC_NO_WAKE_HOOK=1/on/true 直接放行（agy/claude 输出 {} 退 0，plain 打印“已跳过”退 0），设 0 照旧按排队拦下 $nwbad" $?
 
-# 7. 换棒宽限：listener.json 虽是死/非活跃 PID，但 updated_at/exited_at（或文件 mtime）还在宽限内且无未读叫醒 → 放行；
-#    超过宽限、FAC_WAKE_GRACE_S=0 关闭、或有未读叫醒 → 立即按原规则拦截（负向核对：不判宽限，宽限内第一条红；宽限不看时间一直放行，超宽限那条红；没排除未读，未读那条红）
+# 7. 换棒宽限（opt-in）：仅显式 FAC_WAKE_GRACE_S 设正数才开启；60 秒宽限内且无未读叫醒时，
+#    listener.json 虽是死/非活跃 PID 但 updated_at/exited_at（或文件 mtime）还在宽限内 → 放行；
+#    超过宽限、设 0/负数/非法值、或有未读叫醒 → 立即按原规则拦截（负向核对：不判宽限，宽限内第一条红；宽限不看时间一直放行，超宽限那条红；没排除未读，未读那条红）
 reset_wp; qbrief jgrace; rm -f "$WP/.factory/pump/listener.json" "$WP/.factory/pump/events.jsonl" "$WP/.factory/pump/events.read"
 payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
 wk_listener_dead() { python3 - "$WP" "$1" "$2" "$3" <<'PY'
@@ -532,33 +534,47 @@ if mt != "keep":
 PY
 }
 gbad=""
-# exited_at 刚刚（文件 mtime 也刚刚）：放行
+# 显式 FAC_WAKE_GRACE_S=60：exited_at 刚刚（文件 mtime 也刚刚）：放行
 wk_listener_dead exited_at -2 -2
-stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad fresh-exited=$r/$j"
-stop_run claude "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad fresh-claude=$r/$j"
-stop_run plain "$PL"; r=$?; po="$(cat "$T/wk-stop.out")"; [ "$r" = 0 ] && ! has "$po" '无人接听' || gbad="$gbad fresh-plain=$r/$po"
+FAC_WAKE_GRACE_S=60 stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad grace60-exited=$r/$j"
+FAC_WAKE_GRACE_S=60 stop_run claude "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad grace60-claude=$r/$j"
+FAC_WAKE_GRACE_S=60 stop_run plain "$PL"; r=$?; po="$(cat "$T/wk-stop.out")"; [ "$r" = 0 ] && ! has "$po" '无人接听' || gbad="$gbad grace60-plain=$r/$po"
 # updated_at 30 秒前、文件 mtime 拨到 2 分钟前：仍按 updated_at 算在 60 秒宽限内
 wk_listener_dead updated_at -30 -120
-stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad updated30=$r/$j"
-# 没有字段，靠文件 mtime：刚刚放行，拨回 120 秒超宽限就拦
+FAC_WAKE_GRACE_S=60 stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad updated30=$r/$j"
+# 没有字段，靠文件 mtime：刚刚在宽限内放行
 wk_listener_dead none 0 0
-stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad mtime-fresh=$r/$j"
+FAC_WAKE_GRACE_S=60 stop_run agy "$PL"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"; [ "$r$j" = "0{}" ] || gbad="$gbad mtime-fresh=$r/$j"
+# 同一份刚退出记录，设 0 / 负数 / 非法值都按默认关闭立即拦
 FAC_WAKE_GRACE_S=0 stop_run agy "$PL"; r=$?
 python3 - "$T/wk-stop.out" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
 PY
 vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad grace0=$r/$vr"
+FAC_WAKE_GRACE_S=-5 stop_run agy "$PL"; r=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad grace-neg=$r/$vr"
+FAC_WAKE_GRACE_S=abc stop_run agy "$PL"; r=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad grace-bad=$r/$vr"
+# 宽限设 60 但文件 mtime 120 秒前 → 超宽限拦
 wk_listener_dead none 0 -120
-stop_run agy "$PL"; r=$?
+FAC_WAKE_GRACE_S=60 stop_run agy "$PL"; r=$?
 python3 - "$T/wk-stop.out" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
 PY
 vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad mtime-old=$r/$vr"
-# exited_at 120 秒前（文件 mtime 拨到现在也按字段算超宽限）
+# exited_at 120 秒前（文件 mtime 拨到现在也按字段算超宽限）→ plain 退 2
 wk_listener_dead exited_at -120 0
-stop_run plain "$PL"; r=$?; po="$(cat "$T/wk-stop.out")"
+FAC_WAKE_GRACE_S=60 stop_run plain "$PL"; r=$?; po="$(cat "$T/wk-stop.out")"
 [ "$r" = 2 ] && has "$po" '无人接听' || gbad="$gbad exited-old=$r/$po"
 # 宽限内但有未读叫醒事件：立即拦
 wk_listener_dead exited_at -2 -2
@@ -568,16 +584,16 @@ row={"id":1,"t":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"job":"","reas
 open(sys.argv[1],"w",encoding="utf-8").write(json.dumps(row,ensure_ascii=False)+"\n")
 PY
 rm -f "$WP/.factory/pump/events.read"
-stop_run agy "$PL"; r=$?
+FAC_WAKE_GRACE_S=60 stop_run agy "$PL"; r=$?
 python3 - "$T/wk-stop.out" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["decision"]=="continue" and "未读叫醒 1 条" in d["reason"], d
 PY
 vr=$?; [ "$r" = 0 ] && [ "$vr" = 0 ] || gbad="$gbad unread=$r/$vr"
-[ -z "$gbad" ]; ok "Stop 钩子·换棒宽限：listener.json 是非活跃 PID 但 updated_at/exited_at（或文件 mtime）在默认 60 秒内且无未读叫醒时放行（agy/claude {}、plain 正常退 0）；超过宽限、FAC_WAKE_GRACE_S=0 关闭、或存在未读叫醒时立即按原规则拦截 $gbad" $?
+[ -z "$gbad" ]; ok "Stop 钩子·换棒宽限（显式 FAC_WAKE_GRACE_S=60 才开启）：listener.json 是非活跃 PID 但 updated_at/exited_at（或文件 mtime）在 60 秒内且无未读叫醒时放行（agy/claude {}、plain 正常退 0）；超过宽限、设 0/负数/非法值、或存在未读叫醒时立即按原规则拦截 $gbad" $?
 
 # 7b. 真 fac pump 正常到点退出：listener.json 照旧删掉，listener.last.json 记下 exited_at/pid；
-#     立刻调 fac hook stop 在宽限内放行，把 exited_at 改旧超宽限后必拦（负向：不写 last 或宽限不看 last 都红）
+#     默认不设 FAC_WAKE_GRACE_S 时立刻必拦；显式 FAC_WAKE_GRACE_S=60 时宽限内放行，把 exited_at 改旧超宽限后必拦
 reset_wp; qbrief jlast; rm -f "$WP/.factory/pump/listener.json" "$WP/.factory/pump/listener.last.json" "$WP/.factory/pump/events.jsonl" "$WP/.factory/pump/events.read"
 FAC_PUMP_POLL=0.1 bash "$F" pump 0.01 > "$T/wk-pump-last.out" 2>&1; rlp=$?
 python3 - "$WP" <<'PY'
@@ -593,9 +609,12 @@ assert abs(time.time()-float(d["exited_at"])) < 60, d
 PY
 vlast=$?
 payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
-stop_run agy "$PL"; la=$?; lja="$(tr -d ' \n' < "$T/wk-stop.out")"
-stop_run claude "$PL"; lc=$?; ljc="$(tr -d ' \n' < "$T/wk-stop.out")"
-stop_run plain "$PL"; lpr=$?; lpo="$(cat "$T/wk-stop.out")"
+stop_run_unset agy "$PL"; da=$?; cp "$T/wk-stop.out" "$T/wk-stop-7b-da.json"
+stop_run_unset claude "$PL"; dc=$?; cp "$T/wk-stop.out" "$T/wk-stop-7b-dc.json"
+stop_run_unset plain "$PL"; dpr=$?; dpo="$(cat "$T/wk-stop.out")"
+FAC_WAKE_GRACE_S=60 stop_run agy "$PL"; la=$?; lja="$(tr -d ' \n' < "$T/wk-stop.out")"
+FAC_WAKE_GRACE_S=60 stop_run claude "$PL"; lc=$?; ljc="$(tr -d ' \n' < "$T/wk-stop.out")"
+FAC_WAKE_GRACE_S=60 stop_run plain "$PL"; lpr=$?; lpo="$(cat "$T/wk-stop.out")"
 python3 - "$WP/.factory/pump/listener.last.json" <<'PY'
 import json,sys,time
 p=sys.argv[1]
@@ -603,17 +622,81 @@ d=json.load(open(p,encoding="utf-8"))
 d["exited_at"]=time.time()-120
 open(p,"w",encoding="utf-8").write(json.dumps(d))
 PY
-stop_run agy "$PL"; oa=$?
+FAC_WAKE_GRACE_S=60 stop_run agy "$PL"; oa=$?
 python3 - "$T/wk-stop.out" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1],encoding="utf-8"))
 assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
 PY
 voa=$?
-stop_run plain "$PL"; opr=$?; opo="$(cat "$T/wk-stop.out")"
-[ "$rlp$vlast$la$lc$lpr$oa$voa" = 0000000 ] && [ "$lja" = "{}" ] && [ "$ljc" = "{}" ] \
-  && ! has "$lpo" '无人接听' && has "$opo" '无人接听' && [ "$opr" = 2 ]; rc7b=$?
-ok "Stop 钩子·真 fac pump 正常到点退出后删 listener.json 并原子写 listener.last.json；宽限内立即放行（agy/claude {}、plain 正常退 0），把 exited_at 改旧超宽限后必拦（agy continue、plain 退 2）" $rc7b
+FAC_WAKE_GRACE_S=60 stop_run plain "$PL"; opr=$?; opo="$(cat "$T/wk-stop.out")"
+python3 - "$T/wk-stop-7b-da.json" "$T/wk-stop-7b-dc.json" <<'PY'
+import json,sys
+a=json.load(open(sys.argv[1],encoding="utf-8")); c=json.load(open(sys.argv[2],encoding="utf-8"))
+assert a.get("decision")=="continue" and "排队 1 件" in a.get("reason",""), a
+assert c.get("decision")=="block" and "排队 1 件" in c.get("reason",""), c
+PY
+vdj=$?
+[ "$rlp$vlast" = 00 ] && [ "$da$dc$vdj" = 000 ] && [ "$dpr" = 2 ] && has "$dpo" '无人接听' \
+  && [ "$la$lc$lpr" = 000 ] && [ "$lja" = "{}" ] && [ "$ljc" = "{}" ] && ! has "$lpo" '无人接听' \
+  && [ "$oa$voa$opr" = 002 ] && has "$opo" '无人接听'; rc7b=$?
+ok "Stop 钩子·真 fac pump 正常到点退出后删 listener.json 并原子写 listener.last.json；默认关闭宽限立刻拦（agy continue、claude block、plain 退 2），显式 FAC_WAKE_GRACE_S=60 宽限内放行（agy/claude {}、plain 正常退 0），把 exited_at 改旧超宽限后必拦（agy continue、plain 退 2）" $rc7b
+
+# 7c. #137 回归：默认不设 FAC_WAKE_GRACE_S 时换棒宽限关闭；旧泵 10 秒前刚退出（listener.last.json 的 exited_at = now - 10s，
+#     listener.json 已删）、无未读叫醒但有排队活，agy/claude/plain 三格式一律立刻拦截，绝不放行 {}
+reset_wp; qbrief jstop137; rm -f "$WP/.factory/pump/listener.json" "$WP/.factory/pump/listener.last.json" "$WP/.factory/pump/events.jsonl" "$WP/.factory/pump/events.read"
+python3 - "$WP" <<'PY'
+import json,os,subprocess,sys,time
+root=sys.argv[1]
+p=subprocess.Popen(["true"]); p.wait()
+lp=os.path.join(root,".factory","pump","listener.last.json")
+with open(lp,"w",encoding="utf-8") as f:
+    json.dump({"exited_at":time.time()-10,"pid":p.pid},f)
+PY
+c137w=$?
+payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
+stop_run_unset agy "$PL"; r137a=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="continue" and "排队 1 件" in d["reason"] and "未读叫醒 0 条" in d["reason"], d
+PY
+v137a=$?
+stop_run_unset claude "$PL"; r137c=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="block" and "排队 1 件" in d["reason"] and "未读叫醒 0 条" in d["reason"], d
+PY
+v137c=$?
+stop_run_unset plain "$PL"; r137p=$?; po137="$(cat "$T/wk-stop.out")"
+[ "$r137p" = 2 ] && has "$po137" '无人接听' && ! has "$po137" '正常'; v137p=$?
+[ "$c137w" = 0 ] && [ "$r137a$v137a$r137c$v137c" = 0000 ] && [ "$r137p" = 2 ] && [ "$v137p" = 0 ]; rc7c=$?
+ok "Stop 钩子·#137 回归：默认不设 FAC_WAKE_GRACE_S 时换棒宽限关闭，listener.json 已删且 listener.last.json 的 exited_at 在 10 秒前、无未读叫醒但有排队，agy 返回 continue、claude 返回 block、plain 退 2，绝不放行 {}" $rc7c
+
+# 7d. #137 回归：默认下死 PID 的 listener.json 仅在 10 秒前更新（updated_at / exited_at / mtime 都是 now - 10s），
+#     无未读叫醒但有排队，agy/claude/plain 三格式仍一律立刻拦截
+reset_wp; qbrief jstop137b; rm -f "$WP/.factory/pump/listener.last.json" "$WP/.factory/pump/events.jsonl" "$WP/.factory/pump/events.read"
+wk_listener_dead updated_at -10 -10
+payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
+stop_run_unset agy "$PL"; r137da=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="continue" and "排队 1 件" in d["reason"] and "未读叫醒 0 条" in d["reason"], d
+PY
+v137da=$?
+stop_run_unset claude "$PL"; r137dc=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="block" and "排队 1 件" in d["reason"] and "未读叫醒 0 条" in d["reason"], d
+PY
+v137dc=$?
+stop_run_unset plain "$PL"; r137dp=$?; po137d="$(cat "$T/wk-stop.out")"
+[ "$r137dp" = 2 ] && has "$po137d" '无人接听' && ! has "$po137d" '正常'; v137dp=$?
+[ "$r137da$v137da$r137dc$v137dc" = 0000 ] && [ "$r137dp" = 2 ] && [ "$v137dp" = 0 ]; rc7d=$?
+ok "Stop 钩子·#137 回归：默认下死 PID 的 listener.json 10 秒前刚更新、无未读叫醒但有排队，agy 仍 continue、claude 仍 block、plain 仍退 2，绝不放行 {}" $rc7d
 
 # 8. 主幕僚心跳与看门狗（#82）：heartbeat 落盘、正常/未启用、三种卡死触发、idle 不判、阈值 env/参数、status 展示
 wk_hb_write() { python3 - "$WP" "$1" "$2" "$3" "${4:--}" <<'PY'
@@ -891,7 +974,8 @@ rm -f "$CFCFG"; [ -f "$CFBAK" ] && cp "$CFBAK" "$CFCFG"
   && [ "$c13_log1" = "from-machine" ] && [ -z "$c13_log2" ]; c13_rc=$?
 ok "独立入口自读配置·./fac hook watchdog 读项目 .factory/config 的 FAC_LEAD_STALE_S=10（阈值变 10）、命令行 FAC_LEAD_STALE_S=200 优先；status 同样读项目配置显示疑似断流；机器 config 的 FAC_LEAD_NOTIFY_CMD 触发回调，项目配置写机器级 FAC_LEAD_NOTIFY_CMD 不算；机器配置 FAC_AGY_HOOKS_FILE 在 status 生效" $c13_rc
 
-# 13b. hook stop / install 也在执行前加载机器与项目分层配置：机器 config 的 FAC_NO_WAKE_HOOK=on、FAC_WAKE_GRACE_S=0 对 stop 生效，
+# 13b. hook stop / install 也在执行前加载机器与项目分层配置：机器 config 的 FAC_NO_WAKE_HOOK=on 对 stop 生效；
+#      FAC_WAKE_GRACE_S 默认关闭，只有机器 config（或环境变量）显式设 60 才开启宽限，项目 .factory/config 写不算；
 #      FAC_AGY_HOOKS_FILE 对 install 生效；项目 .factory/config 写机器级键不算
 CFCFG="$CF/config"; CFBAK2="$T/wk-cfg2.bak"; rm -f "$CFBAK2"; [ -f "$CFCFG" ] && cp "$CFCFG" "$CFBAK2"; rm -f "$CFCFG"
 reset_wp; qbrief jnwcfg
@@ -919,12 +1003,37 @@ FAC_NO_WAKE_HOOK= stop_run plain "$PL"; c13b_np_rc=$?
 c13b_np_out="$(cat "$T/wk-stop.out")"
 rm -f "$CFCFG"
 reset_wp; qbrief jgracecfg; wk_listener_dead exited_at -2 -2
+payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
 FAC_WAKE_GRACE_S= stop_run agy "$PL"; c13b_gb_rc=$?
-c13b_gb_json="$(tr -d ' \n' < "$T/wk-stop.out")"
-printf 'FAC_WAKE_GRACE_S=0\n' > "$WP/.factory/config"
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+c13b_gb_v=$?
+printf 'FAC_WAKE_GRACE_S=60\n' > "$WP/.factory/config"
 FAC_WAKE_GRACE_S= stop_run agy "$PL"; c13b_gp_rc=$?
-c13b_gp_json="$(tr -d ' \n' < "$T/wk-stop.out")"
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+c13b_gp_v=$?
 rm -f "$WP/.factory/config"
+printf 'FAC_WAKE_GRACE_S=60\n' > "$CFCFG"
+FAC_WAKE_GRACE_S= stop_run agy "$PL"; c13b_gm60a_rc=$?
+c13b_gm60a_json="$(tr -d ' \n' < "$T/wk-stop.out")"
+FAC_WAKE_GRACE_S= stop_run claude "$PL"; c13b_gm60c_rc=$?
+c13b_gm60c_json="$(tr -d ' \n' < "$T/wk-stop.out")"
+FAC_WAKE_GRACE_S= stop_run plain "$PL"; c13b_gm60p_rc=$?
+c13b_gm60p_out="$(cat "$T/wk-stop.out")"
+FAC_WAKE_GRACE_S=0 stop_run agy "$PL"; c13b_env0_rc=$?
+python3 - "$T/wk-stop.out" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["decision"]=="continue" and "排队 1 件" in d["reason"], d
+PY
+c13b_env0_v=$?
 printf 'FAC_WAKE_GRACE_S=0\n' > "$CFCFG"
 FAC_WAKE_GRACE_S= stop_run agy "$PL"; c13b_gm_rc=$?
 python3 - "$T/wk-stop.out" <<'PY'
@@ -938,10 +1047,14 @@ rm -f "$CFCFG"
 [ "$c13b_base_rc$c13b_base_v" = 00 ] && [ "$c13b_proj_rc$c13b_proj_v" = 00 ] \
   && [ "$c13b_na_rc" = 0 ] && [ "$c13b_na_json" = '{}' ] && [ "$c13b_nc_rc" = 0 ] && [ "$c13b_nc_json" = '{}' ] \
   && [ "$c13b_np_rc" = 0 ] && has "$c13b_np_out" '已跳过' \
-  && [ "$c13b_gb_rc" = 0 ] && [ "$c13b_gb_json" = '{}' ] \
-  && [ "$c13b_gp_rc" = 0 ] && [ "$c13b_gp_json" = '{}' ] \
+  && [ "$c13b_gb_rc" = 0 ] && [ "$c13b_gb_v" = 0 ] \
+  && [ "$c13b_gp_rc" = 0 ] && [ "$c13b_gp_v" = 0 ] \
+  && [ "$c13b_gm60a_rc" = 0 ] && [ "$c13b_gm60a_json" = '{}' ] \
+  && [ "$c13b_gm60c_rc" = 0 ] && [ "$c13b_gm60c_json" = '{}' ] \
+  && [ "$c13b_gm60p_rc" = 0 ] && ! has "$c13b_gm60p_out" '无人接听' \
+  && [ "$c13b_env0_rc" = 0 ] && [ "$c13b_env0_v" = 0 ] \
   && [ "$c13b_gm_rc" = 0 ] && [ "$c13b_gm_v" = 0 ] && [ "$c13b_gmp_rc" = 2 ]; c13b_stop_rc=$?
-ok "Stop 钩子·机器 config 的 FAC_NO_WAKE_HOOK=on 让 agy/claude 放行 {}、plain 已跳过退 0，FAC_WAKE_GRACE_S=0 关掉换棒宽限改为拦下（agy continue、plain 退 2）；项目 .factory/config 写这两个机器级键不算" $c13b_stop_rc
+ok "Stop 钩子·机器 config 的 FAC_NO_WAKE_HOOK=on 让 agy/claude 放行 {}、plain 已跳过退 0；FAC_WAKE_GRACE_S 默认关闭（未设/设 0 都拦），机器 config 设 60 才开启宽限（agy/claude {}、plain 正常退 0），环境变量设 0 优先关闭；项目 .factory/config 写 FAC_NO_WAKE_HOOK 或 FAC_WAKE_GRACE_S 都不算" $c13b_stop_rc
 GA="$T/cfg-agy-hooks.json"; GC="$T/cfg-claude-settings.json"; rm -f "$GA" "$GC" "$HOME/.gemini/config/hooks.json" "$HOME/.claude/settings.json"
 printf 'FAC_AGY_HOOKS_FILE=%s\nFAC_CLAUDE_SETTINGS_FILE=%s\n' "$GA" "$GC" > "$CFCFG"
 env -u FAC_AGY_HOOKS_FILE -u FAC_CLAUDE_SETTINGS_FILE bash "$F" hook install --target agy > "$T/wk-cfg-inst.out" 2>&1; c13b_ins_rc=$?
