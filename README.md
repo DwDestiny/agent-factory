@@ -71,7 +71,8 @@ Every requirement travels from raw spec to stamped release across six hard-gated
 <br>
 
 - **Start anywhere, skip anything**: `/factory-define` (scope) → `/factory-worth` (ROI, optional) → `/factory-map` (roles & swimlanes) → `/factory-design` (architecture & version plan) → `/factory` (parallel build, cross-model QA, batch land) → `/factory-trial` (picky-user simulation) → `fac fulltest` (4-lens pass before major releases).
-- **Dual-track UI engineering** ([assets/design-team/dual-track.md](assets/design-team/dual-track.md)): Your lead and design subagents freeze tokens, states, and mockups in `.factory/design/<module>/`; parallel workers implement; `fac ui gate` blocks hardcoded colors and missing dual-width screenshots.
+- **Dual-track UI engineering** ([assets/design-team/dual-track.md](assets/design-team/dual-track.md)): Your lead and design subagents freeze tokens, states, and mockups in `.factory/design/<module>/` (supporting both `greenfield` and mature-host **`host-extend`** mode); parallel workers implement; `fac ui gate` blocks hardcoded colors, host-token overrides, hand-drawn brand SVGs, and missing dual-width screenshots.
+- **Repo-scoped CI governance & remote dependency cache**: `fac ci init` audits available CI runners and writes `.factory/ci-budget.json` plus a repo-local `.agents/skills/ci-<project>/SKILL.md` (with relative `.claude`/`.agent` symlinks, never polluting `$HOME`); `fac ci check` statically verifies workflow matrix/shard budgets. Remote workers automatically sync `ui-shots` and share read-only lockfile-hashed `node_modules`/`.venv` caches inside `bwrap` (`FAC_REMOTE_DEPS=auto`).
 - **In-process cross-project patrol**: One resident dispatcher runs `fac patrol` across every registered repo—clearing dead leases, flagging stalled queues, and drafting factory-owned bugs through allowlist redaction and `scripts/sanitize.py` via `fac issue-report`.
 - **Incremental upgrade sync**: After a factory update restarts the dispatcher, active leads wake automatically and run `fac adopt` to review the exact `CHANGELOG` delta, then `fac adopt --done`.
 - **Full architecture &amp; principles**: Read the [online documentation](https://dwdestiny.github.io/agent-factory/docs/index.html?lang=en).
@@ -170,6 +171,7 @@ When queueing briefs, leave engine out by default—the dispatcher selects autom
 | Incremental sync after factory upgrade | `fac adopt [--done\|--json]` |
 | Sanitized factory-bug drafts & reporting | `fac issue-report [list\|show\|send\|dismiss\|mode]` |
 | Stop local or remote job with WIP recovery | `fac stop <task> [--reason <note>] [--json]` |
+| Repo-scoped CI audit, skill init & budget check | `fac ci [audit\|init\|precheck\|check]` |
 | UI capture, token gate & blind A/B compare | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
 | Repo checkup & architecture coupling audit | `fac repo [--arch] [--json]` |
 | Pre-release trial, 4-lens fulltest & release gate | `fac trial` · `fac fulltest` · `fac ready <review-task>` |

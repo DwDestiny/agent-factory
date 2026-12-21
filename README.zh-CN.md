@@ -71,7 +71,8 @@ npx skills add DwDestiny/agent-factory -g  # 全局安装（Claude Code / Codex 
 <br>
 
 - **从哪一步开始都行，不需要的环节可以跳过**：`/factory-define`（定义业务）→ `/factory-worth`（评估必要性，可选）→ `/factory-map`（梳理角色与泳道图）→ `/factory-design`（方案设计与排版本）→ `/factory`（并行开发、跨模型审验、合批）→ `/factory-trial`（发版前挑剔用户体验）→ `fac fulltest`（大版本前四维实机全测）。
-- **双轨界面设计**（[assets/design-team/dual-track.md](assets/design-team/dual-track.md)）：主控先带设计子代理在 `.factory/design/<模块>/` 冻结设计令牌、交互状态与样板，再放并行工人写代码；合并前由 `fac ui gate` 拦住硬编码色值和漏交双宽截图的改动。
+- **双轨界面设计**（[assets/design-team/dual-track.md](assets/design-team/dual-track.md)）：主控先带设计子代理在 `.factory/design/<模块>/` 冻结设计令牌、交互状态与样板（支持全新项目 `greenfield` 与成熟宿主扩展 **`host-extend`** 两种模式），再放并行工人写代码；合并前由 `fac ui gate` 拦住硬编码色值、覆写宿主令牌、手画品牌 SVG 与漏交双宽截图的改动。
+- **项目内 CI 治理与远程依赖缓存**：`fac ci init` 按仓库可用 CI 资源生成 `.factory/ci-budget.json` 与项目内 `.agents/skills/ci-<项目>/SKILL.md`（配 `.claude`/`.agent` 相对软链接，不污染全局 `$HOME`），`fac ci audit|precheck|check` 静态核对 workflow 分片预算；远程打工机默认自动同步 `ui-shots` 并按 lockfile 哈希共享只读 `node_modules`/`.venv` 缓存（`FAC_REMOTE_DEPS=auto`，`bwrap` 只读挂载）。
 - **同进程跨项目巡检**：全机只有 1 个常驻调度室，同进程定期跑 `fac patrol` 看护全部登记项目——清理死租约、提醒卡住的队列，遇到工厂自身故障则经白名单脱敏和 `scripts/sanitize.py` 复扫后走 `fac issue-report` 生成草稿。
 - **升级后增量对齐**：工厂升级重启时会自动唤醒正在跑的活跃项目主控；你跑 `fac adopt` 就能看到新版 `CHANGELOG` 增量和项目缺项，补齐后跑 `fac adopt --done` 消除提醒。
 - **完整文档与十条原则**：查看[简体中文在线文档](https://dwdestiny.github.io/agent-factory/docs/index.html?lang=zh)。
@@ -167,6 +168,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 | 升级工厂后按增量对齐规范 | `fac adopt [--done\|--json]` |
 | 工厂自身故障脱敏开单管理 | `fac issue-report [list\|show\|send\|dismiss\|mode]` |
 | 安全停掉本机或远程活并收 WIP | `fac stop <活名> [--reason <说明>] [--json]` |
+| 项目内 CI 审计、生成 CI Skill 与预算核查 | `fac ci [audit\|init\|precheck\|check]` |
 | 界面截图、设计门禁与盲比 | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
 | 仓库体检与架构耦合分析 | `fac repo [--arch] [--json]` |
 | 发版前体验、四维全测与放行 | `fac trial` · `fac fulltest` · `fac ready <外人审活名>` |

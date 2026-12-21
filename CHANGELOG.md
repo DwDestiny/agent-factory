@@ -2,6 +2,28 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.13.0-beta.1 · 2026-12-21
+
+> 落地项目内 CI 资源治理（`fac ci` 命令族与项目级 `ci-<项目>` Skill）、成熟设计系统宿主扩展硬闸（`host-extend`）、远程打工机 `ui-shots` 同步与按 lockfile 共享只读依赖缓存、macOS 三片拆分 CI 提速，并集中根治 8 个跨项目实测 Issue（`#104`、`#105`、`#106`、`#111`、`#112`、`#121`、`#123`、`#127`）与多项调度配额缺陷。
+
+- **项目内 CI 资源治理与命令族（`fac ci audit|init|precheck|check`、`scripts/ci_kit.py`、`scripts/adopt.py`）**：
+  - 按仓库实际可用 CI 资源生成 `.factory/ci-budget.json` 与项目内 `.agents/skills/ci-<项目>/SKILL.md`（同步建 `.claude/skills/`、`.agent/skills/` 相对软链接，严禁写入全局 `$HOME`），并纳入 `fac adopt` 升级缺口体检与开工/合并 SOP；
+  - `fac ci audit` 统计各 workflow 排队/准备/运行三段耗时与重跑浪费；`fac ci check` 静态求值 `runs-on` 与 `matrix` 表达式（大小写无关 `==`/`!=`、`fromJSON`，无法展开项 fail-closed）防止超分片；`fac ci <工作树>` 原有推送等 CI 路径完整向后兼容。
+- **macOS CI 提速与抖动根治（`scripts/selfcheck/{sched,sched_b,sched_c,common,start,board}.sh`）**：
+  - 将最慢单节 `sched.sh` 拆分为 `sched`、`sched_b`、`sched_c` 三片并按实测权重回填分片表，双平台 8/8 CI 全量耗时压至约 13–15 分钟；同步放宽 `start.sh A17` 与 `board.sh` 读超时至 20 秒消除 macOS 并发抖动；修复 `package.json` `repository` 标准对象格式。
+- **远程打工机工具包同步与按 lockfile 共享只读依赖缓存（`#106`，`scripts/drivers/remote.sh`）**：
+  - 按指纹幂等同步 `scripts/ui/` 至远端 `$FAC_TOOLS_DIR/ui-shots` 并通过 `run.env` 导出 `FAC_UI_SHOTS_DIR`；
+  - 新增 `FAC_REMOTE_DEPS`（默认 `auto`）按 `package-lock.json` / `requirements*.txt` sha256 构建只读共享缓存（`$FAC_TOOLS_DIR/deps/<repo-key>/<kind>-<hash>`），经 `deps-manifest` 暂存校验、软链接边界防逃逸、内核锁保护与 `bwrap --ro-bind` 挂载进沙箱，工作树软链 `node_modules`/`.venv` 保持干净。
+- **成熟宿主 UI 扩展模式与三阶段创意流程（`#121`、`scripts/ui/gate.py`、`assets/design-team/`）**：
+  - `fac ui gate` 新增 `host-extend` 模式（支持 `.factory/ui-host.json`、`host.json`、`.factory/ui.tsv`、`--mode host-extend` / `--host-tokens`），拦截业务模块覆写宿主 `:root` 令牌（`host-token-override`）与手画品牌 `<svg>`（`hand-drawn-brand`，支持 JSX `{...}` 表达式状态机、文件名线索与 `//` 注释剥离），缺基线/空配置/断链/无效 `mode` 与 `module_dirs` 全部严格 fail-closed 退出 2；
+  - 双轨设计规范升级为三阶段创意工作流（核心表达→整体载体→跨屏连贯交互），补充第 8 项 Host Parity 同框一致度检查；
+  - 修复 `#105` 文本包含块裁剪与独立变换遮挡误报、修复 `#112` 多场景子目录双宽证据校验。
+- **调度、配额、故障分类与门禁全链路根治（`#104`、`#111`、`#123`、`#127`）**：
+  - `scripts/placing.py` 与 `scripts/quota.py` 统一静态账号并发上限真源、放宽兜底优先非冷却在役引擎、`has_alternative` 全阻塞态校验、修复 `balance_family_engine` 高周占比反换（`86.4% → 94.8%`）；
+  - `scripts/engines/engine-classify.py` 支持每日免费额度耗尽（`model_daily_limit` / `daily free allowance` 耗尽语境）与 `resets at HH:MM UTC` 精确解析；`scripts/enginefault.py` 避免把 traceback 源码 `502` 误判为上游故障并自愈孤儿试跑锁；
+  - 修复 `#127`：`fac stop` 停活释放同家族试跑锁、`patrol.py` 清理失活孤儿试跑锁、`fac accept` 同步检查 `enginetrial` 消除 `exit 75` 死锁；
+  - 修复 `#104` 嵌套工作树 `path_in_use` 误拦、`#111` 判据箭头空格容错与入队预检、`#123` 验收尊重「需要：无界面」与 `uigate_changed` 排除非 UI 模块，并同步 `forms.py` / `.factory/brief-check.sh` 判据别名与空判据拦截、`out-ci/old/` 重跑归档、`impact.py` 非节名回退全量与 0.13 验收功能地图（新增 `ui-gate.md` 等）。
+
 ## 0.12.3 · 2026-12-20
 
 > 将 GitHub 仓库双语 README、全套品牌配图、官网实录动图与 1280×640 社媒预览卡全面对齐新版官网的瑞士精密钟表图纸视觉体系（纯文档与视觉资产升级，功能零变动）。
