@@ -35,6 +35,6 @@ fi
 - 推送前跑本地预检清单：`python3 "$CI_KIT" precheck --root .`
 - 推送前核对并发分片上限：`python3 "$CI_KIT" check --root .`
 
-Wave 2 上线后可直接用 `fac ci` 快捷入口。生成的预算写在 `.factory/ci-budget.json`，项目内 skill 写在 `.agents/skills/ci-<项目>/SKILL.md`，并在项目内建 `.claude/skills` 与 `.agent/skills` 的相对软链接；渲染模板是 `assets/examples/ci-skill-template.md`，回归测试是 `scripts/ci_kit_test.py`（`python3 -m unittest -v scripts/ci_kit_test.py`）。不要把生成的 skill 写到全局目录。
+已安装 `fac` 时可直接用 `fac ci precheck/check/audit --root .`；没有 `fac` 时用上面定位出的 `python3 "$CI_KIT" ... --root .`。生成的预算写在 `.factory/ci-budget.json`，项目内 skill 写在 `.agents/skills/ci-<项目>/SKILL.md`，并在项目内建 `.claude/skills` 与 `.agent/skills` 的相对软链接；渲染模板是 `assets/examples/ci-skill-template.md`，回归测试是 `scripts/ci_kit_test.py`（`python3 -m unittest -v scripts/ci_kit_test.py`）。不要把生成的 skill 写到全局目录。
 
 用户说：$ARGUMENTS
