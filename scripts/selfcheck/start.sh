@@ -76,6 +76,20 @@ addvers() { cat > .factory/versions.md <<'E'
 | v1 | 能用 | 1 | 走通 | 在做 |
 E
 }
+skill_ver_copy() {  # skill_ver_copy <隔离目录> <版本号>：拷一份自检 skill 并在副本 SKILL.md 里写指定版本，真工作树不动
+  local dst="$1" ver="$2"
+  { mkdir -p "$dst" && cp -a "$H/scripts" "$H/assets" "$H/references" "$H/.agents" "$dst/" && cp "$H/SKILL.md" "$dst/SKILL.md" && \
+    python3 - "$dst/SKILL.md" "$ver" <<'PYVER'
+import re, sys
+p, ver = sys.argv[1], sys.argv[2]
+t = open(p, encoding="utf-8").read()
+n = re.sub(r"^> [0-9][^ ]* ", "> %s " % ver, t, count=1, flags=re.M)
+if not re.search(r"^> %s " % re.escape(ver), n, re.M):
+    raise SystemExit("isolated SKILL.md version not changed")
+open(p, "w", encoding="utf-8").write(n)
+PYVER
+  } || return 1
+}
 # 这一节自己的假工人：M2 探活回一句话；P6 作者真改文件并提交；验收写 verdict；审查判 YES
 for nm in waga wagb; do cat > "$EN/$nm" <<'E'
 #!/usr/bin/env bash
@@ -210,20 +224,24 @@ runf env FAC_ENGINES=waga bash "$F" add verifier > "$T/a5.3" 2>&1; a=$?
 [ $a = 0 ] && [ -f .factory/queue/verifier/brief.md ]; ok "A5 没过的项目只放行开工自己要的活（建验收 skill：verifier 照收）" $?
 
 # ---------- A6 老项目照常派活，有提示；已在跑的和已排队的不受影响 ----------
-# 负向核对：老项目不认 landed 记录、直接按新项目拦，a/b 红
+# 负向核对：老项目不认 landed 记录、直接按新项目拦，a/b 红。
+# 版本固定到 0.13.0 的隔离副本里验“老项目只提示不拦”：真工作树升到 0.14.0 时这几条仍应验老版本行为，不能误红
+H13_BEFORE="$(cksum < "$H/SKILL.md")"; L13="$T/lg13"; F13="$L13/scripts/fac"
+skill_ver_copy "$L13" 0.13.0 && [ -f "$L13/scripts/start.py" ] && [ "$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$L13/SKILL.md" | head -1)" = 0.13.0 ] && [ "$(cksum < "$H/SKILL.md")" = "$H13_BEFORE" ]; r=$?
+ok "A6 老项目提示夹具：隔离副本固定 0.13.0，真工作树 SKILL.md 不动" $r
 np a6; mkdir -p _tmp/factory; printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-old\t1\t1\t0\n' > _tmp/factory/landed.tsv
 mkdir -p _tmp/factory/oldj; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/old/**\n预估：20 分 100 行\n\n# 任务\n' > _tmp/factory/oldj/brief.md
-runf env FAC_ENGINES=waga bash "$F" add oldj > "$T/a6.1" 2>&1; a=$?
+runf env FAC_ENGINES=waga bash "$F13" add oldj > "$T/a6.1" 2>&1; a=$?
 has "$(cat "$T/a6.1")" '老项目' && has "$(cat "$T/a6.1")" '只提示不拦' && has "$(cat "$T/a6.1")" '0.14.0'; b=$?
 [ $a = 0 ] && [ $b = 0 ] && [ -f .factory/queue/oldj/brief.md ] && [ -s _tmp/factory/start.json ]; r=$?
 [ $r = 0 ] || { echo "--a6 add a=$a b=$b--"; cat "$T/a6.1"; }
 ok "A6 老项目第一次碰到自动核一遍（写 start.json），fac add 照常收并提示“这一版只提示不拦、0.14.0 起拦”" $r
-runf env FAC_ENGINES=waga bash "$F" pump --step --max 1 > "$T/a6.2" 2>&1; c=$?
+runf env FAC_ENGINES=waga bash "$F13" pump --step --max 1 > "$T/a6.2" 2>&1; c=$?
 grep -qF -- '"launched": ["oldj"]' "$T/a6.2"; d=$?
 [ $c = 0 ] && [ $d = 0 ]; r=$?; [ $r = 0 ] || { echo "--a6 pump c=$c d=$d--"; cat "$T/a6.2"; cat .factory/pump/events.jsonl 2>/dev/null; }
 ok "A6 老项目已排队的活泵照样派得出去（不受新闸影响）" $r
 sleep 1
-runf env FAC_ENGINES=waga bash "$F" start > "$T/a6.3" 2>&1; a=$?
+runf env FAC_ENGINES=waga bash "$F13" start > "$T/a6.3" 2>&1; a=$?
 has "$(cat "$T/a6.3")" '老项目' && has "$(cat "$T/a6.3")" '不拦'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a6 start a=$a b=$b--"; cat "$T/a6.3"; }
 ok "A6 老项目 fac start 也只提示不拦（退出 0）" $r
@@ -321,18 +339,9 @@ ok "A6 回归③：只有 landed 无回执、USER 回执、分支不匹配、回
 
 # ④ 端到端版本模拟：只在隔离副本里把 SKILL.md 标成 0.14.0；未开工老项目 fac add 硬拦退 78，补齐开工并跑过 fac start 后照收退 0
 # 负向核对：真工作树的 SKILL.md 不能被这条改；隔离副本缺 scripts/start.py 或没改成 0.14.0 时马上红
-E2="$T/reg014"; RS="$E2/skill"; mkdir -p "$RS"
-cp -a "$H/scripts" "$H/assets" "$H/references" "$H/.agents" "$RS/"
-cp "$H/SKILL.md" "$RS/SKILL.md"
-python3 - "$RS/SKILL.md" <<'PYV14'
-import re, sys
-p = sys.argv[1]
-t = open(p, encoding="utf-8").read()
-n = re.sub(r"^> 0\.13\.1 ", "> 0.14.0 ", t, count=1, flags=re.M)
-assert n != t, "isolated SKILL.md version not changed"
-open(p, "w", encoding="utf-8").write(n)
-PYV14
-[ $? = 0 ] && [ -f "$RS/scripts/start.py" ] && [ "$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$RS/SKILL.md" | head -1)" = 0.14.0 ] && [ "$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)" != 0.14.0 ]; r=$?
+E2="$T/reg014"; RS="$E2/skill"; H14_BEFORE="$(cksum < "$H/SKILL.md")"
+skill_ver_copy "$RS" 0.14.0
+r=$?; [ $r = 0 ] && [ -f "$RS/scripts/start.py" ] && [ "$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$RS/SKILL.md" | head -1)" = 0.14.0 ] && [ "$(cksum < "$H/SKILL.md")" = "$H14_BEFORE" ]; r=$?
 ok "A6 回归④准备：版本模拟只落在隔离副本，真工作树 SKILL.md 不动" $r
 RF="$RS/scripts/fac"; PO="$E2/origin.git"; PR="$E2/proj"
 git init -q --bare "$PO"; git clone -q "$PO" "$PR" 2>/dev/null; cd "$PR" || exit 2
@@ -369,7 +378,13 @@ runf env FAC_ENGINES=waga FAC_NO_START=急事 bash "$F" add a7j > "$T/a7.2" 2>&1
 [ $c = 0 ]; r=$?; [ $r = 0 ] || { echo "--a7 reason a=$a b=$b--"; cat "$T/a7.1" "$T/a7.2"; }
 ok "A7 写理由（任务书头部“绕过：开工”、FAC_NO_START=理由）绕不过，退 78、没进队列" $r
 runf env FAC_ENGINES=waga bash "$F" start --user '用户说这一件先做，别的不急' > "$T/a7.3" 2>&1; a=$?
-grep -q $'\t开工\t开工\t用户原话：用户说这一件先做' _tmp/factory/bypass.tsv 2>/dev/null && grep -q '用户原话' _tmp/factory/start.json 2>/dev/null; b=$?
+grep -q $'\t开工\t开工\t用户原话：用户说这一件先做' _tmp/factory/bypass.tsv 2>/dev/null && python3 - "$PWD/_tmp/factory/start.json" <<'PYA7'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+rows = d.get("user_consent") or []
+assert any(x.get("target") == "开工" and x.get("quote") == "用户说这一件先做，别的不急" for x in rows), rows
+PYA7
+b=$?
 runf env FAC_ENGINES=waga bash "$F" add a7j > "$T/a7.4" 2>&1; c=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ -f .factory/queue/a7j/brief.md ]; r=$?
 [ $r = 0 ] || { echo "--a7 user a=$a b=$b c=$c--"; cat "$T/a7.3" "$T/a7.4"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
