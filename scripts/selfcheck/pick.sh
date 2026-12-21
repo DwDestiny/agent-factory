@@ -1,12 +1,70 @@
 echo "== 派谁（引擎理由、类型优先、额度和并发、避开、今天件数）"
 CF="$HOME/.config/factory"; Q=.factory/queue; FD="$PWD/_tmp/factory"
-awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory   # 目标闸放行作者
-outside() { env -u FAC_INTERNAL "$@"; }
+legacy_start_ready() {   # 0.14.0 起老项目缺的开工步骤也拦：普通业务夹具照“已经补齐开工”的成熟老项目搭
+  bash "$F" init > "$T/legacy-init.out" 2>&1 || { cat "$T/legacy-init.out"; exit 1; }
+  awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md
+  cat > .factory/versions.md <<'E'
+# 版本规划：自检夹具
+
+| 版本 | 发完谁能做成什么 | 含哪几件 | 怎样算完 | 状态 |
+|---|---|---|---|---|
+| v1 | 能用 | 1 | 走通 | 在做 |
+E
+  mkdir -p _tmp/factory/receipts
+  grep -qF $'2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0' _tmp/factory/landed.tsv 2>/dev/null || \
+    printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0\n' >> _tmp/factory/landed.tsv
+  printf 'VERIFIED\t2026-01-02T00:00:00Z\tfactory-legacy-ready\tenga\tv2\t1\thash\tsha\n' > _tmp/factory/receipts/v2-legacy-ready
+  commit_factory
+  env -u FAC_INTERNAL FAC_ENGINES='enga engb' bash "$F" start > "$T/legacy-start.out" 2>&1 || { cat "$T/legacy-start.out"; exit 1; }   # 真核一遍：M2 缓存和现实证据都留下，fac add 的 gate_mode 才算合规开工
+  commit_factory   # fac start 的 P1 会补 .factory/config 草稿：开工核完再提交一次，泵派的活不撞“项目配置没进主线”
+}
+legacy_start_ready
+m2_ok() {   # m2_ok <FAC_ENGINES>：按这套工人把本机 M2 结果留成有效缓存；0.14 起 gate_mode 按当前工人集合的指纹认 M2
+  FAC_ENGINES="$1" python3 - "$H" "$PWD" <<'PYM2'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import start
+root = sys.argv[2]
+cands = start.engine_candidates()
+fp = start.engine_fingerprint(cands)
+c = start.load_cache("m2.json")
+if c.get("fingerprint") == fp and c.get("pass"):
+    at = float(c.get("at") or 0)
+    if 0 <= time.time() - at < start.CACHE_TTL:
+        raise SystemExit(0)
+if cands:
+    res = start.check_m2(root, do_probe=True)
+    if res.get("status") != "passed":
+        print(res.get("detail") or res, file=sys.stderr)
+        raise SystemExit(1)
+else:
+    start.save_cache("m2.json", {"at": time.time(), "iso": start.now_iso(), "fingerprint": fp, "pass": True,
+        "usable": [], "families": [], "evidence": ["自检夹具：空工人集合"], "summary": "工人能用", "warning": ""})
+PYM2
+}
+outside() {   # 照外面敲的样子（不带夹具常票）；开工闸认的 M2 缓存按这次实际用的工人集合对齐
+  local fe="${FAC_ENGINES-}" x has=0
+  for x in "$@"; do case "$x" in FAC_ENGINES=*) fe="${x#FAC_ENGINES=}"; has=1;; esac; done
+  [ "$has" = 1 ] || fe="${FAC_ENGINES-}"
+  m2_ok "$fe" || exit 1
+  env -u FAC_INTERNAL "$@"
+}
 qb() { mkdir -p "_tmp/factory/$1"; cat > "_tmp/factory/$1/brief.md"; }
-pstep() { env -u FAC_INTERNAL "$@" bash "$F" pump --step --max 3 >> "$T/walk.log" 2>&1; }
+pstep() { outside "$@" bash "$F" pump --step --max 3 >> "$T/walk.log" 2>&1; }
 waitfor() { local i; for i in $(seq 1 $(( ${2:-30} * 10 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 idle() { waitfor '! ls "$CF/leases" 2>/dev/null | grep -q "__" && [ -z "$(ls "$CF/running" 2>/dev/null)" ]' 30; }
 clnq() { rm -rf .factory/queue .factory/pump "$CF/leases"; }
+quota_due() {   # quota_due <额度 JSON>：把重置时刻拨到已过（等价于到点），不靠墙钟赌慢机
+  python3 - "$1" <<'PYQD'
+import datetime, json, sys, time
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+iso = datetime.datetime.fromtimestamp(int(time.time()) - 1, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+for w in d.get("windows") or []:
+    w["resets_at"] = iso
+open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False))
+PYQD
+}
 
 # 1. 引擎行只写名字没写理由：不算数，按 FAC_PREFER 挑，fac add 当场提示、派工那行说清楚；带理由的照写的派
 #    （负向核对：parse_brief 把只写名字的仍当写了引擎，p1bare 派到 enga，红；launch 那句删掉，日志那句红）
@@ -579,7 +637,7 @@ done
 python3 - "$CF/quota/suba.json" <<'PYQ13'
 import datetime, json, os, sys, time
 d = os.path.dirname(sys.argv[1]); os.makedirs(d, exist_ok=True)
-reset = int(time.time()) + 5
+reset = int(time.time()) + 300
 iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
 open(os.path.join(d, ".p13reset"), "w").write(str(reset))
@@ -590,7 +648,7 @@ outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13step1
   [ -f .factory/queue/p13a/brief.md ] && [ -f .factory/queue/p13b/brief.md ] && [ -f .factory/queue/p13c/brief.md ]; b=$?
 nres="$(grep -o '等 suba 的额度恢复' "$T/p13step1" | wc -l | tr -d ' ')"; [ "$nres" -ge 3 ] && grep -q '重置' "$T/p13step1"; c=$?
 clk="$(date +%H:%M)"; ds="$(FAC_ENGINES='suba subb' bash "$F" dispatch status 2>&1)"; has "$ds" '等 suba 的额度恢复'; d=$?
-while [ "$(date +%s)" -le "$(( $(cat "$CF/quota/.p13reset") + 1 ))" ]; do sleep 0.2; done
+quota_due "$CF/quota/suba.json"
 outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13step2" 2>&1; e=$?
 waitfor '[ -f _tmp/factory/p13a/out-suba/rc ] && [ -f _tmp/factory/p13b/out-suba/rc ] && [ -f _tmp/factory/p13c/out-suba/rc ]' 30; f=$?
 [ ! -e _tmp/factory/p13a/out-subb ] && [ ! -e _tmp/factory/p13b/out-subb ] && [ ! -e _tmp/factory/p13c/out-subb ]; g=$?
@@ -618,7 +676,7 @@ printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n'
 outside env FAC_ENGINES='suba' bash "$F" add p13q >/dev/null 2>&1; a=$?
 mkdir -p "$CF/quota"; python3 - "$CF/quota/suba.json" <<'PYQ13C'
 import datetime, json, os, sys, time
-reset = int(time.time()) + 5
+reset = int(time.time()) + 300
 iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 85.0, "resets_at": iso}]}))
 open(os.path.join(os.path.dirname(sys.argv[1]), ".p13reset"), "w").write(str(reset))
@@ -628,7 +686,7 @@ outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 > "$T/p13qstep" 2>&
 grep -q 'suba：额度用过 85%，只留给标了优先的活' "$T/p13qstep" && grep -q '重置' "$T/p13qstep"; d=$?
 ! grep -q '"reason": "没有可选的工人"' .factory/pump/events.jsonl 2>/dev/null; e=$?
 stq="$(FAC_ENGINES='suba' bash "$F" dispatch status 2>&1)"; has "$stq" 'suba：额度用过 85%，只留给标了优先的活'; f=$?
-while [ "$(date +%s)" -le "$(( $(cat "$CF/quota/.p13reset") + 1 ))" ]; do sleep 0.2; done
+quota_due "$CF/quota/suba.json"
 outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 >> "$T/p13qstep" 2>&1; g=$?
 waitfor '[ -f _tmp/factory/p13q/out-suba/rc ]' 30; h=$?
 idle; clnq; rm -rf _tmp/factory/p13q "$CF/quota"
@@ -1596,7 +1654,7 @@ printf '角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n'
 FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" plan dp4plan dp1 作者 > "$T/dp4plan.out" 2>&1; a=$?
 printf '角色：作者\n引擎：dp1 用户点名\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/dp4job/**\n预估：20 分 100 行\n\n# 改\n' | qb dp4job
 outside bash "$F" add dp4job > "$T/dp4add.out" 2>&1; a1=$?
-dpo="$(env -u FAC_INTERNAL FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" pump --step --max 3 2>&1)"; a2=$?
+dpo="$(outside env FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" pump --step --max 3 2>&1)"; a2=$?
 has "$(cat "$T/dp4plan.out")" 'dp1 账号并发满了' && [ $a -ne 0 ] && [ ! -e _tmp/factory/dp4job/out-dp1 ] && has "$dpo" 'dp4job' && has "$dpo" '账号并发满了'; b=$?
 kill "$dpp24" 2>/dev/null; wait "$dpp24" 2>/dev/null; rm -f "$dp4lease"; clnq; rm -rf _tmp/factory/dp4plan _tmp/factory/dp4job "$EN/dp1" "$EN/dp2"
 [ "$a0$b" = 00 ] || echo "--24 a0=${a0} a=${a} a1=${a1} a2=${a2} b=${b} plan=$(cat "$T/dp4plan.out") pump=${dpo}--"
