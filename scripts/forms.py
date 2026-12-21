@@ -392,6 +392,22 @@ def tail_bytes(path, limit):
     return data, size
 
 
+def blank_stdout_file(path):
+    """工人 stdout 是不是 0 字节或全空白；读不到时不在这里冒充空输出。"""
+    try:
+        if os.path.getsize(path) == 0:
+            return True
+        with open(path, "rb") as f:
+            while True:
+                data = f.read(65536)
+                if not data:
+                    return True
+                if data.strip():
+                    return False
+    except OSError:
+        return False
+
+
 def write_check_log(path, command, rc, elapsed, commit, tree, output, total_size):
     head = [
         "命令：%s" % command,
@@ -1028,6 +1044,15 @@ def collect_result(ns):
     if state_err and not ignored_old:
         errors.append(state_err)
         state = None
+    stdout_path = getattr(ns, "stdout", "") or ""
+    if not stdout_path:
+        out_abs = os.path.abspath(ns.out)
+        if os.path.basename(out_abs) == RESULT_NAME:
+            cand = os.path.join(os.path.dirname(out_abs), "stdout.txt")
+            if os.path.exists(cand):
+                stdout_path = cand
+    if stdout_path and os.path.isfile(stdout_path) and blank_stdout_file(stdout_path):
+        errors.append("工人 stdout 为空，未产生有效本轮交付：%s" % stdout_path)
     if raw is not None:
         verrs, vmis = validate_result(raw, criteria, wt, ns.job, ns.step, ns.round, state, parse_errors=brief_parse_errors)
         errors.extend(verrs)
@@ -1092,6 +1117,7 @@ def cmd_collect(args):
     ap.add_argument("--base", default="")
     ap.add_argument("--worker-rc", type=int, default=0)
     ap.add_argument("--prose-verdict", default="")
+    ap.add_argument("--stdout", default="")
     ns = ap.parse_args(args)
     if ns.step not in STEPS:
         sys.stderr.write("step 值不在表里：%s；能选：%s\n" % (ns.step, "|".join(STEPS)))

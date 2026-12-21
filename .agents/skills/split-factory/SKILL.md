@@ -24,6 +24,8 @@ description: agent-factory 项目拆活要点；写任务书、拆活前必看
 - [ ] 改 `scripts/engines/`、`scripts/box/` 或 `scripts/drivers/remote.sh`：附真命令/真 git 负向核对，不靠纯字符串断言。
 - [ ] 改自检时间窗口（冷却/重置）：先 `fac add` 再写重置时间戳，免慢速 macOS CI 超窗误红。
 - [ ] 判据引用 `--only <节名>`：先对照 `fac selfcheck --list` 核实，不臆造节名/别名。
+- [ ] 一单只装一个主题，拆小 PR；无关改动另开任务书，不混出大 PR。
+- [ ] 判据里的命令、参数、仓内路径入队前先核实真实存在（含 `scripts/`、`references/`、`.agents/skills/`）。
 - [ ] 判据 diff 基线写 `HEAD^...HEAD` 或显式基线提交号，不写可能过期的 `origin/beta...HEAD`。
 - [ ] 禁止删断言代替修代码；边界补空串 / 非法值 / 旧实现必红负向核对（撤回修复必红、恢复必绿）。
 

@@ -157,6 +157,47 @@ b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--fok rc=$a 核=$b--"; tail -25 "$T/fok.out" | cut -c1-240; cat _tmp/factory/fok/out-zcode/fsubmit.log 2>/dev/null; cat _tmp/factory/fok/out-zcode/form-collect.log 2>/dev/null; }
 ok "A1 本机端到端：脚本和判据送到、工人逐条填、主控 git 重核、三份证据链回 result.json" $r
 
+# f2b. 新1/新25：工人 stdout 0 字节或全空白时，哪怕工作树里残留了能通过复核的 result.json，collect 也必须标 valid=false
+#      并写明“工人 stdout 为空，未产生有效本轮交付”；同目录 stdout.txt 不存在或有真内容、显式 --stdout 有真内容时照旧有效
+#      （负向核对：不看 stdout 或只看 0 字节不看全空白，empty/blank 两条 valid 仍 true，红；把无 stdout 也判 invalid，none 那条红）
+python3 - "$H" "$PWD" <<'PYF2B'
+import json, os, shutil, subprocess, sys
+H, root = sys.argv[1:3]
+wt = os.path.join(root, "_tmp", "wt-fokw")
+raw = json.load(open(os.path.join(wt, "_tmp", "evidence", "result.json"), encoding="utf-8"))
+brief = os.path.join(root, "_tmp", "factory", "fok", "brief.md")
+box = os.path.join(root, "_tmp", "form-stdout-cases")
+shutil.rmtree(box, ignore_errors=True)
+os.makedirs(box)
+def collect(name, content, explicit=False):
+    outd = os.path.join(box, name)
+    os.makedirs(outd)
+    if content is not None:
+        open(os.path.join(outd, "stdout.txt"), "wb").write(content)
+    cmd = ["python3", os.path.join(H, "scripts", "forms.py"), "collect", "--job", raw["job"], "--step", raw["step"],
+           "--round", raw["round"], "--out", os.path.join(outd, "result.json"), "--brief", brief,
+           "--worktree", wt, "--base", "origin/main", "--worker-rc", "0"]
+    if explicit:
+        ext = os.path.join(box, name + "-explicit-empty")
+        open(ext, "wb").write(b"")
+        cmd += ["--stdout", ext]
+    p = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert p.returncode == 0, (name, p.returncode, p.stdout)
+    return json.load(open(os.path.join(outd, "result.json"), encoding="utf-8")), p.stdout
+none, nout = collect("none", None)
+filled, fout = collect("filled", "报告\n".encode())
+empty, eout = collect("empty", b"")
+blank, bout = collect("blank", b" \n\t\r\n")
+explicit, xout = collect("explicit", "有内容\n".encode(), explicit=True)
+assert none["valid"] is True and none["errors"] == [], (none["valid"], none["errors"])
+assert filled["valid"] is True and filled["errors"] == [], (filled["valid"], filled["errors"])
+for name, x in (("empty", empty), ("blank", blank), ("explicit", explicit)):
+    assert x["source"] == "form" and x["valid"] is False, (name, x["source"], x["valid"], x["errors"])
+    assert any("工人 stdout 为空，未产生有效本轮交付" in e for e in x["errors"]), (name, x["errors"])
+assert "valid=false" in eout and "valid=false" in bout and "valid=false" in xout, (eout, bout, xout)
+PYF2B
+ok "新1/新25 空 stdout 收口：0 字节/全空白 stdout 强制 valid=false 并写明未交付；无 stdout 或有内容 stdout 收集行为不变" $?
+
 # f3. A2 立即拒：少编号、没证据、枚举错、编号不认识、测试项手写、FAIL 夹在 PASS 里、记完后代码又改；
 #     每次退出非零并写清怎么补/能选什么（负向核对：哪一条照常收下，对应 rc 变 0，红）
 python3 - "$PWD" <<'PY'

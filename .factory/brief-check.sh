@@ -18,7 +18,7 @@ else
 fi
 
 python3 - "$brief" "$proj_root" <<'PY'
-import difflib, os, re, subprocess, sys
+import difflib, fnmatch, os, re, subprocess, sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 errs = []
@@ -215,6 +215,56 @@ if crit_body:
                 sug = [sec["stem"] for sec in sections[:5]]
             errs.append("判据里 `selfcheck --only {}` 不在真实自检节表里（--only 只能写编号、节文件名或节名）；相近的合法节名：{}".format(
                 tok, "、".join(sug[:5])))
+    # 新56：判据里显式引用的本仓 scripts/、.agents/skills/、references/ 具体文件路径必须真实存在
+    # （不限扩展名，无扩展名脚本也查；./ 前缀规范化后同查；目录、通配符/花括号路径跳过）；
+    # 作者活本轮要新建的文件可以用 地盘： 声明豁免（支持目录前缀与 fnmatch 通配，含 /*、/**）。
+    # 只认裸仓内相对路径；_tmp/、/tmp/ 等示例里的同形路径因前面带 / 不匹配。查不出时按拦截类缺省算拦。
+    path_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts|\.agents/skills|references)/[A-Za-z0-9_./*?\[\]-]+)")
+    territory_tokens = []
+    for tok in re.split(r"\s+", territory.strip()):
+        tok = tok.strip("\"'`“”‘’（）()[]<>，,、;；")
+        if tok:
+            territory_tokens.append(tok)
+    def _strip_dot_slash(p):
+        while p.startswith("./"):
+            p = p[2:]
+        return p
+    def in_territory(path):
+        path = _strip_dot_slash(path)
+        for tok in territory_tokens:
+            t = _strip_dot_slash(tok)
+            base = t.rstrip("/")
+            if base.endswith("/**"):
+                base = base[:-3].rstrip("/")
+            elif base.endswith("/*"):
+                base = base[:-2].rstrip("/")
+            if base and (path == base or path.startswith(base + "/")):
+                return True
+            if t and fnmatch.fnmatchcase(path, t.rstrip("/") or t):
+                return True
+        return False
+    missing_paths = []
+    seen_paths = set()
+    for match in path_re.finditer(crit_body):
+        raw = match.group(1)
+        if any(c in raw for c in "*?["):
+            continue
+        end = match.end()
+        if end < len(crit_body) and crit_body[end] in "*?[{":
+            continue
+        rel = _strip_dot_slash(raw).rstrip(".,;:")
+        if not rel or rel.endswith("/"):
+            continue
+        if rel in seen_paths:
+            continue
+        seen_paths.add(rel)
+        full = os.path.join(root, *rel.split("/"))
+        if os.path.isdir(full) or os.path.isfile(full) or in_territory(rel):
+            continue
+        missing_paths.append(rel)
+    if missing_paths:
+        errs.append("判据引用的仓库路径不存在：{}；改成真实存在的路径。作者活若本轮要新建它，必须把该文件或所在目录写进 地盘：".format(
+            "、".join(missing_paths)))
 
 if errs:
     for e in errs:

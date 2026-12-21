@@ -286,3 +286,122 @@ PY
 [ "$qr" = 0 ] && has "$qout" 'quality-dedupe-ok warn-events=2 garden-events=2'; b=$?
 [ "$b" = 0 ] || { echo "--quality dedupe rc=$qr--"; printf '%s\n' "$qout"; }
 ok "质量信号·满 1 小时或只新增 VERIFIED 不拿同一批失败重复叫；新增非 VERIFIED 才再叫，叫醒和园丁任务书都点明 brief-check/split/verify 三落点" $b
+
+# 11. 新56：判据里显式引用的本仓 scripts/、references/、.agents/skills/ 路径必须真实存在；
+#      作者活本轮要新建的文件可用 地盘： 声明豁免，_tmp/ 与 /tmp/ 里的反例/临时目录示例不误拦
+#      （负向核对：不扫仓内路径，missing/multi 两条退 0 红；不看 地盘： 声明，declared 退 2 红；
+#       把 _tmp/、/tmp/ 示例也当仓内路径，tmp 那条退 2 红）
+mkdir -p "$T/n56"
+cat > "$T/n56/missing.md" <<'E56'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] python3 scripts/no_such_file.py → 退出 0
+E56
+cat > "$T/n56/multi.md" <<'E56'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] test -f `.agents/skills/verify-factory/features/no_such.md` -a -f "references/no_such.md" → 退出 0
+E56
+cat > "$T/n56/declared.md" <<'E56'
+角色：作者
+地盘：scripts/no_such_file.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] python3 scripts/no_such_file.py → 退出 0
+E56
+cat > "$T/n56/declared-dir.md" <<'E56'
+角色：作者
+地盘：scripts/newfan/
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] python3 scripts/newfan/no_such_file.py → 退出 0
+E56
+cat > "$T/n56/real.md" <<'E56'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] python3 scripts/forms.py --help → 退出 0
+- A2 [测试] test -f .agents/skills/verify-factory/features/ci-kit.md -a -f references/learn.md → 退出 0
+E56
+cat > "$T/n56/tmp.md" <<'E56'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] ls _tmp/scripts/no_such_file.py /tmp/scripts/no_such_file.py → 退出 0
+E56
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/missing.md" testjob 作者) > "$T/n56/missing.out" 2>&1; a=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/multi.md" testjob 作者) > "$T/n56/multi.out" 2>&1; b=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/declared.md" testjob 作者) > "$T/n56/declared.out" 2>&1; c=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/declared-dir.md" testjob 作者) > "$T/n56/declared-dir.out" 2>&1; d=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/real.md" testjob 作者) > "$T/n56/real.out" 2>&1; e=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/tmp.md" testjob 作者) > "$T/n56/tmp.out" 2>&1; f=$?
+[ "$a" = 2 ] && has "$(cat "$T/n56/missing.out")" '判据引用的仓库路径不存在' && has "$(cat "$T/n56/missing.out")" 'scripts/no_such_file.py' \
+  && [ "$b" = 2 ] && has "$(cat "$T/n56/multi.out")" '.agents/skills/verify-factory/features/no_such.md' && has "$(cat "$T/n56/multi.out")" 'references/no_such.md' \
+  && [ "$c" = 0 ] && [ ! -s "$T/n56/declared.out" ] \
+  && [ "$d" = 0 ] && [ ! -s "$T/n56/declared-dir.out" ] \
+  && [ "$e" = 0 ] && [ ! -s "$T/n56/real.out" ] \
+  && [ "$f" = 0 ] && [ ! -s "$T/n56/tmp.out" ]; r=$?
+[ $r = 0 ] || { echo "--n56 a=$a b=$b c=$c d=$d e=$e f=$f--"; cat "$T/n56/missing.out" "$T/n56/multi.out" "$T/n56/declared.out" "$T/n56/declared-dir.out" "$T/n56/real.out" "$T/n56/tmp.out" 2>/dev/null; }
+ok "入队硬检查·新56：判据引用不存在 scripts/references/.agents 路径退 2 并点名；地盘声明新文件、真实存在路径与 _tmp//tmp 示例退 0" $r
+
+# 12. 新56 补：无扩展名脚本与 ./ 前缀同样做路径预检；地盘： 通配符豁免本轮新建文件
+#     （负向核对：只认 .py/.sh/.mjs/.md 白名单，extless 两条退 0 红；不剥 ./ 前缀，dotslash 退 0 红；
+#      地盘不认 fnmatch 通配，wildcard 退 2 红；把真实存在无扩展名 scripts/fac 误判缺失，real-extless 退 2 红）
+cat > "$T/n56/extless.md" <<'E56'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] python3 .agents/skills/verify-factory/scripts/ctl --help → 退出 0
+- A2 [测试] bash scripts/no_such_script → 退出 0
+E56
+cat > "$T/n56/dotslash.md" <<'E56'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] python3 ./scripts/no_such_dotslash.py → 退出 0
+- A2 [测试] test -f ./.agents/skills/verify-factory/scripts/ctl → 退出 0
+- A3 [测试] cat ./references/no_such.md → 退出 0
+E56
+cat > "$T/n56/wildcard.md" <<'E56'
+角色：作者
+地盘：scripts/newfan/*.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] python3 scripts/newfan/tool.py --help → 退出 0
+E56
+cat > "$T/n56/real-extless.md" <<'E56'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] bash scripts/fac --help → 退出 0
+- A2 [测试] test -f ./scripts/forms.py -a -f .agents/skills/verify-factory/features/health-score.md → 退出 0
+E56
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/extless.md" testjob 作者) > "$T/n56/extless.out" 2>&1; a=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/dotslash.md" testjob 作者) > "$T/n56/dotslash.out" 2>&1; b=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/wildcard.md" testjob 作者) > "$T/n56/wildcard.out" 2>&1; c=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n56/real-extless.md" testjob 作者) > "$T/n56/real-extless.out" 2>&1; d=$?
+[ "$a" = 2 ] && has "$(cat "$T/n56/extless.out")" '判据引用的仓库路径不存在' && has "$(cat "$T/n56/extless.out")" '.agents/skills/verify-factory/scripts/ctl' && has "$(cat "$T/n56/extless.out")" 'scripts/no_such_script' \
+  && [ "$b" = 2 ] && has "$(cat "$T/n56/dotslash.out")" 'scripts/no_such_dotslash.py' && has "$(cat "$T/n56/dotslash.out")" '.agents/skills/verify-factory/scripts/ctl' && has "$(cat "$T/n56/dotslash.out")" 'references/no_such.md' \
+  && [ "$c" = 0 ] && [ ! -s "$T/n56/wildcard.out" ] \
+  && [ "$d" = 0 ] && [ ! -s "$T/n56/real-extless.out" ]; r=$?
+[ $r = 0 ] || { echo "--n56b a=$a b=$b c=$c d=$d--"; cat "$T/n56/extless.out" "$T/n56/dotslash.out" "$T/n56/wildcard.out" "$T/n56/real-extless.out" 2>/dev/null; }
+ok "入队硬检查·新56补：无扩展名脚本与 ./ 前缀缺失路径退 2 并点名；地盘通配符豁免新建文件、真实存在无扩展名 scripts/fac 与已有文件退 0" $r

@@ -8,7 +8,7 @@
 | 总开关 `FAC_DYN_PICK=off` × 所有入口退回静态顺序与 `base_cap`、`throttled=False` | 本文件覆盖 |
 | 同一次限流 × `cooldown/`、`near-limit/`、`cost.jsonl(fail_kind=quota)` 三账本按 120 秒窗口去重 | 本文件覆盖 |
 | 异族长冷却（≥30 分钟或 95% 且重置还久）× 审验临时退回同家新会话，短冷却/恢复切回，开关可关 | 本文件覆盖 |
-| 同家族多账号独立额度 × `has_alternative` / `balance_family_engine` 兄弟切换（同收费档、非 `-fast`、差 ≥5 点、单账号理由不换） | 本文件覆盖 |
+| 同家族多账号独立额度 × `has_alternative` / `balance_family_engine` 兄弟切换（同收费档、非 `-fast`、差 ≥5 点、单账号理由不换；过 85% 未硬阻断时只准切向用量严格更低的兄弟，3 账号相等/更高不反换，硬阻断兜底仍可让开） | 本文件覆盖 |
 | 动态并发全路径 × `fac plan`、`fac next --job`、泵试放与点名预检统一 `min(static_cap, effective_cap)` | 本文件覆盖 |
 | 真机多家工人真实额度与长期限流波动 | 替身盖不住；要真机长窗口复验 |
 
@@ -18,7 +18,7 @@
 
 `effective_cap(engine, base_cap, ...)` 在窗口内高频限流（独立事件 ≥2 次且限流率 ≥25%）时按阶梯收缩（`6→3→2→1`，最低 1；未设静态基础上限给临时保护上限 `FAC_DYN_THROTTLE_CAP` 缺省 2），连续 3 次成功且限流率退回阈值以下、或冷却已过且无新限流后回弹到 `base_cap`。`scripts/placing.py`、`scripts/quota.py`、`scripts/fac`（`fac next` 点名预检、`fac accept` 同家闸）与泵试放共用这一上限和长冷却判断；`scripts/report.py` 与看板显示同一份健康分与 `effective_cap/static_cap`。同一次限流会同时落到 cooldown、near-limit 与 cost 三本账，按同引擎 120 秒窗口取各账本条数最大值算独立事件数。
 
-审验角色在异族全部长冷却（`cooling`/`quota95` 且剩余 ≥ `FAC_LONG_COOLDOWN_S` 缺省 1800 秒）时临时退回作者家族新会话并在 note 注明；短冷却不退，异族恢复立刻切回；`FAC_LONG_COOLDOWN_FALLBACK=off` 或 `no_single_fallback` 禁止回退。同家族切换按具体引擎名排除被点名账号，不整家封杀；只选同收费档、非 `-fast` 的兄弟，额度差 ≥5 个百分点（精确比较）才换；理由含“单账号/只用这个账号/仅此账号”不换；验收有未长冷却异族时只选异族，单家族或异族全长冷却才允许同家姐妹。
+审验角色在异族全部长冷却（`cooling`/`quota95` 且剩余 ≥ `FAC_LONG_COOLDOWN_S` 缺省 1800 秒）时临时退回作者家族新会话并在 note 注明；短冷却不退，异族恢复立刻切回；`FAC_LONG_COOLDOWN_FALLBACK=off` 或 `no_single_fallback` 禁止回退。同家族切换按具体引擎名排除被点名账号，不整家封杀；只选同收费档、非 `-fast` 的兄弟，额度差 ≥5 个百分点（精确比较）才换；理由含“单账号/只用这个账号/仅此账号”不换；验收有未长冷却异族时只选异族，单家族或异族全长冷却才允许同家姐妹。点名账号过 85% 但未硬阻断时，均衡只能换去用量严格更低的兄弟：3 账号场景里 `pi2 86.4% / pi 94.8%` 不得反换到 `pi`，相等也不换；反向 `pi 94.8% → pi2 86.4%` 可换，若 `pi 96%` 已硬阻断则照常让开给 `pi2 88%`。
 
 ## 怎么操作
 
@@ -96,7 +96,7 @@ alt="$(FAC_HOME="$HOME_T" FAC_ENGINES='fam1 fam2' python3 "$FACTORY_ROOT/scripts
 [ "$alt" = fam2 ]
 ```
 
-全量回归在 `./fac selfcheck --only pick`（动态评分、并发收缩、长冷却回退、兄弟切换、三账去重、动态并发全路径）和 `--only cli_health`（`schema: 2` 接入健康分/有效并发）。
+全量回归在 `./fac selfcheck --only pick`（动态评分、并发收缩、长冷却回退、兄弟切换、三账去重、动态并发全路径；含 `pi2 86.4%` 不反换 `pi 94.8%`、反向低用量可切换）和 `--only cli_health`（`schema: 2` 接入健康分/有效并发）。
 
 ## 容易看错的地方
 
@@ -105,4 +105,4 @@ alt="$(FAC_HOME="$HOME_T" FAC_ENGINES='fam1 fam2' python3 "$FACTORY_ROOT/scripts
 - 同一次限流的三个账本按同引擎 120 秒窗口取各账本最大值合并为 1 次，不是把三账相加；同一账本里的两条真实记录仍算 2 次。
 - `rc=75/129/130/143`（没派出去、用户主动停）不算真失败；样本不足（限流事件 <2 或首过样本 <3）该项中性不扣分，恢复要看连续成功 3 次或冷却已过且无新限流。
 - 异族回退只在审验角色且异族全部处于长冷却（≥ `FAC_LONG_COOLDOWN_S`，或 95% 停派且重置还那么久）时发生；短冷却不退，异族恢复立刻切回；`FAC_LONG_COOLDOWN_FALLBACK=off` 和 `no_single_fallback` 都禁止，`fac accept` 要读同一口径（`quota.py long-cooled`）。
-- 同家族兄弟切换只按具体引擎名排除，不能整家封杀；只切同收费档、非 `-fast` 兄弟，额度差 ≥5 个百分点，理由含“单账号/只用这个账号/仅此账号”不换；验收有未长冷却异族时只选异族。
+- 同家族兄弟切换只按具体引擎名排除，不能整家封杀；只切同收费档、非 `-fast` 兄弟，额度差 ≥5 个百分点，理由含“单账号/只用这个账号/仅此账号”不换；验收有未长冷却异族时只选异族。过 85% 未硬阻断时还要防反换：只能去用量严格更低的账号，相等/更高都留原账号；硬阻断（如 ≥95% 停派）不受这个限制。
