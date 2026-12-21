@@ -1580,7 +1580,8 @@ for l in sys.stdin:
     while IFS= read -r hl; do [ -n "$hl" ] && ui_full bad gray "$hl"; done <<<"$(held_say "$f" "$pl" "$cn" "$drv" "$cx" "$hj" "$he" "$role" "$hwt" "$htmo")"
   done
 }
-case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt) need=2;; hold|wt|next|ci|verifier|plan|issue|add) need=1;; *) need=0;; esac
+# ci 不在 need 表里：无参数时要报 ci 自己的用法（带子命令），不是从 SKILL.md 抄两行
+case "$cmd" in run|go|accept) need=3;; land) [ "${1:-}" = --batch ] && need=2 || need=3;; receipt) need=2;; hold|wt|next|verifier|plan|issue|add) need=1;; *) need=0;; esac
 # 活名会拼进路径（任务书、输出目录、要删的旧目录），带 / 或 .. 的会跑到别处去
 okjob() { case "$1" in .*|*/*|*..*|-*) die "活名不对：${1}。不能带 / 和 ..，也不能用 . 或 - 开头";; *[[:space:]]*|*[\$\`\"\'\\\;\&\|\<\>\(\)\*\?]*) die "活名不对：${1}。不能带空格、引号、\$ 和别的命令行记号（它要拼进远程脚本）";; esac; }
 case "$cmd" in run|go|fits) okjob "${2:-}";; accept|ready|plan|add) okjob "${1:-}";; receipt) [ "${2:-}" = --user ] || okjob "${2:-}";; esac
@@ -2307,7 +2308,11 @@ ci)
       exec python3 "$HERE/ci_kit.py" "$@" ;;
     -h|--help) exec python3 "$HERE/ci_kit.py" "$@" ;;
   esac
-  wt="${1:?工作树}"; case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
+  [ -n "${1:-}" ] || die "用法：fac ci audit|init|precheck|check [选项] 或 fac ci <工作树>"
+  wt="$1"; case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
+  # 不是已有的 git 工作树就当子命令打错：别让 git -C 刷 fatal 再报“推送失败”
+  [ -d "$wt" ] && git -C "$wt" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || die "未知的 ci 子命令或不存在的工作树：$1（可用子命令：audit | init | precheck | check，或传入已有工作树路径）"
   br="$(git -C "$wt" rev-parse --abbrev-ref HEAD)"; sha="$(git -C "$wt" rev-parse HEAD)"
   git -C "$wt" push -q -f origin "HEAD:$br" || die "推送失败"
   cireport "$wt" "$(cirow "$wt" "$br" "$sha")"; exit $? ;;   # 没跑完退 4（排队被取消，不是没过），红退 1

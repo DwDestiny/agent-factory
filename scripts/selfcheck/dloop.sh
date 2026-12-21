@@ -2117,6 +2117,15 @@ bash "$F" ci audit --root "$CW" --json > "$T/ci_audit.out" 2>&1; r_ci_aud=$?
 has "$(cat "$T/ci_audit.out")" '不是 GitHub 仓库'; r_ci_audmsg=$?
 bash "$F" ci check --bogus > "$T/ci_bogus.out" 2>&1; r_ci_bogus=$?
 bash "$F" ci init --root > "$T/ci_bogus2.out" 2>&1; r_ci_bogus2=$?
+# 子命令打错 / 不带参数 / 给的不是 git 工作树：当场报清楚用法，别落到 git -C 刷 fatal 再报“推送失败”
+bash "$F" ci nosuchsub > "$T/ci_unk.out" 2>&1; r_ci_unk=$?
+has "$(cat "$T/ci_unk.out")" '未知的 ci 子命令或不存在的工作树' && has "$(cat "$T/ci_unk.out")" 'audit | init | precheck | check' \
+  && ! has "$(cat "$T/ci_unk.out")" 'fatal: cannot change to' && ! has "$(cat "$T/ci_unk.out")" '推送失败'; r_ci_unk2=$?
+bash "$F" ci > "$T/ci_noarg.out" 2>&1; r_ci_noarg=$?
+has "$(cat "$T/ci_noarg.out")" 'audit|init|precheck|check' && ! has "$(cat "$T/ci_noarg.out")" 'fatal:'; r_ci_noarg2=$?
+mkdir -p "$T/notgit"
+bash "$F" ci "$T/notgit" > "$T/ci_notgit.out" 2>&1; r_ci_notgit=$?
+has "$(cat "$T/ci_notgit.out")" '未知的 ci 子命令或不存在的工作树' && ! has "$(cat "$T/ci_notgit.out")" '推送失败'; r_ci_notgit2=$?
 # 原有 fac ci <工作树> 向后兼容：照旧推送工作树并等 CI、汇报结果（假 gh / 假 sleep 不联网）
 CIB="$T/ci_oldbin"; mkdir -p "$CIB"
 cat > "$CIB/gh" <<'ECIGH'
@@ -2137,10 +2146,12 @@ git -C "$T/r" worktree remove --force "$T/r/_tmp/wt-ciold" 2>/dev/null; git -C "
 [ "$r_ci_help" = 0 ] && [ "$r_ci_help2" = 0 ] && [ "$r_ci_helph" = 0 ] && [ "$r_ci_init" = 0 ] && [ "$r_ci_init2" = 0 ] \
   && [ "$r_ci_check" = 0 ] && [ "$r_ci_check2" = 0 ] && [ "$r_ci_pre" = 0 ] && [ "$r_ci_pre2" = 0 ] \
   && [ "$r_ci_audh" = 0 ] && [ "$r_ci_aud" = 1 ] && [ "$r_ci_audmsg" = 0 ] \
-  && [ "$r_ci_bogus" = 2 ] && [ "$r_ci_bogus2" = 2 ] && [ "$r_ci_old" = 0 ] && [ "$r_ci_old2" = 0 ]; r_ci_all=$?
+  && [ "$r_ci_bogus" = 2 ] && [ "$r_ci_bogus2" = 2 ] && [ "$r_ci_old" = 0 ] && [ "$r_ci_old2" = 0 ] \
+  && [ "$r_ci_unk" = 2 ] && [ "$r_ci_unk2" = 0 ] && [ "$r_ci_noarg" = 2 ] && [ "$r_ci_noarg2" = 0 ] \
+  && [ "$r_ci_notgit" = 2 ] && [ "$r_ci_notgit2" = 0 ]; r_ci_all=$?
 this_r=$r_ci_all
-[ "$r_ci_all" = 0 ] || { echo "--fac ci 接线 ${r_ci_help}/${r_ci_help2}/${r_ci_helph} init=${r_ci_init}/${r_ci_init2} check=${r_ci_check}/${r_ci_check2} pre=${r_ci_pre}/${r_ci_pre2} audit=${r_ci_audh}/${r_ci_aud}/${r_ci_audmsg} bogus=${r_ci_bogus}/${r_ci_bogus2} old=${r_ci_old}/${r_ci_old2}--"; cat "$T/ci_init.err" "$T/ci_check.err" "$T/ci_pre.err" "$T/ci_audit.out" "$T/ci_old.out" 2>/dev/null | tail -30; }
-ok "Wave3A fac ci 子命令族：init/check/precheck/audit --help 转发到 ci_kit，默认补 --root 且 --root/--root= 透传，未知参数退 2，audit 缺 GitHub 退 1；fac ci <wt> 原路径照旧推送并汇报 CI" "$this_r"
+[ "$r_ci_all" = 0 ] || { echo "--fac ci 接线 ${r_ci_help}/${r_ci_help2}/${r_ci_helph} init=${r_ci_init}/${r_ci_init2} check=${r_ci_check}/${r_ci_check2} pre=${r_ci_pre}/${r_ci_pre2} audit=${r_ci_audh}/${r_ci_aud}/${r_ci_audmsg} bogus=${r_ci_bogus}/${r_ci_bogus2} old=${r_ci_old}/${r_ci_old2} 未知子命令=${r_ci_unk}/${r_ci_unk2} 无参=${r_ci_noarg}/${r_ci_noarg2} 非 git 目录=${r_ci_notgit}/${r_ci_notgit2}--"; cat "$T/ci_init.err" "$T/ci_check.err" "$T/ci_pre.err" "$T/ci_audit.out" "$T/ci_old.out" "$T/ci_unk.out" "$T/ci_noarg.out" "$T/ci_notgit.out" 2>/dev/null | tail -30; }
+ok "Wave3A fac ci 子命令族：init/check/precheck/audit --help 转发到 ci_kit，默认补 --root 且 --root/--root= 透传，未知参数退 2，audit 缺 GitHub 退 1；fac ci <wt> 原路径照旧推送并汇报 CI；未知子命令/无参数/非 git 目录当场报用法退 2，不刷 fatal 也不报推送失败" "$this_r"
 
 # fac adopt --json：项目有 .github/workflows/ 但缺 CI 预算/Skill/软链接时报缺口，fac ci init 补齐后消失
 AD="$T/adopt_ci"; ADR="$AD/proj"; ADH="$AD/home"; mkdir -p "$ADR/.github/workflows" "$ADH" "$ADR/.factory"
