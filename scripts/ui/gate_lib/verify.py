@@ -249,13 +249,19 @@ def _inspect_jpeg(f):
     f.seek(0)
     if f.read(2) != b"\xff\xd8":
         return _img_err("JPEG 文件头不对")
+    saw_sof = saw_sos = False
+    scan_data = 0
+    w = h = 0
     while True:
         b = f.read(1)
         if not b:
-            return _img_err("JPEG 缺少 SOF 尺寸段")
+            if not saw_sof:
+                return _img_err("JPEG 缺少 SOF 尺寸段")
+            if not saw_sos:
+                return _img_err("JPEG 缺少 SOS 段")
+            return _img_err("JPEG 缺少 EOI 结束标记")
         if b != b"\xff":
             continue
-        m = b""
         while True:
             m = f.read(1)
             if not m:
@@ -266,9 +272,69 @@ def _inspect_jpeg(f):
         if code == 0xD8 or code == 0x01 or 0xD0 <= code <= 0xD7:
             continue
         if code == 0xD9:
-            return _img_err("JPEG 缺少 SOF 尺寸段")
+            if not saw_sof:
+                return _img_err("JPEG 缺少 SOF 尺寸段")
+            if not saw_sos:
+                return _img_err("JPEG 缺少 SOS 段")
+            if scan_data < 1:
+                return _img_err("JPEG 缺少扫描数据")
+            return {"format": "JPEG", "width": w, "height": h, "solid": None}, None
         if code == 0xDA:
-            return _img_err("JPEG 在 SOF 前遇到 SOS")
+            if not saw_sof:
+                return _img_err("JPEG 在 SOF 前遇到 SOS")
+            lb = f.read(2)
+            if len(lb) < 2:
+                return _img_err("JPEG 文件被截断")
+            seg_len = struct.unpack(">H", lb)[0]
+            if seg_len < 6:
+                return _img_err("JPEG SOS 段不完整")
+            if not _skip_exact(f, seg_len - 2):
+                return _img_err("JPEG 文件被截断")
+            saw_sos = True
+            scan_data = 0
+            while True:
+                b = f.read(1)
+                if not b:
+                    return _img_err("JPEG 缺少 EOI 结束标记")
+                if b != b"\xff":
+                    scan_data += 1
+                    continue
+                while True:
+                    m = f.read(1)
+                    if not m:
+                        return _img_err("JPEG 缺少 EOI 结束标记")
+                    if m != b"\xff":
+                        break
+                mc = m[0]
+                if mc == 0x00:
+                    scan_data += 1
+                    continue
+                if 0xD0 <= mc <= 0xD7:
+                    continue
+                if mc == 0xD9:
+                    if scan_data < 1:
+                        return _img_err("JPEG 缺少扫描数据")
+                    return {"format": "JPEG", "width": w, "height": h, "solid": None}, None
+                if mc == 0xDA:
+                    lb = f.read(2)
+                    if len(lb) < 2:
+                        return _img_err("JPEG 文件被截断")
+                    seg_len = struct.unpack(">H", lb)[0]
+                    if seg_len < 6:
+                        return _img_err("JPEG SOS 段不完整")
+                    if not _skip_exact(f, seg_len - 2):
+                        return _img_err("JPEG 文件被截断")
+                    continue
+                if mc == 0xD8 or mc == 0x01:
+                    continue
+                lb = f.read(2)
+                if len(lb) < 2:
+                    return _img_err("JPEG 文件被截断")
+                seg_len = struct.unpack(">H", lb)[0]
+                if seg_len < 2:
+                    return _img_err("JPEG 段长度不合法")
+                if not _skip_exact(f, seg_len - 2):
+                    return _img_err("JPEG 文件被截断")
         lb = f.read(2)
         if len(lb) < 2:
             return _img_err("JPEG 文件被截断")
@@ -285,9 +351,62 @@ def _inspect_jpeg(f):
             _prec, h, w = struct.unpack(">BHH", data[:5])
             if w == 0 or h == 0 or data[5] == 0:
                 return _img_err("JPEG SOF 宽高不合法")
-            return {"format": "JPEG", "width": w, "height": h, "solid": None}, None
+            if not _skip_exact(f, payload - 6):
+                return _img_err("JPEG 文件被截断")
+            saw_sof = True
+            continue
         if not _skip_exact(f, payload):
             return _img_err("JPEG 文件被截断")
+
+
+def _webp_vp8_dims(data):
+    if len(data) <= 10 or data[3:6] != b"\x9d\x01\x2a":
+        return None
+    w = struct.unpack("<H", data[6:8])[0] & 0x3FFF
+    h = struct.unpack("<H", data[8:10])[0] & 0x3FFF
+    if w == 0 or h == 0:
+        return None
+    return w, h
+
+
+def _webp_vp8l_dims(data):
+    if len(data) <= 5 or data[0] != 0x2F:
+        return None
+    bits = struct.unpack("<I", data[1:5])[0]
+    w = (bits & 0x3FFF) + 1
+    h = ((bits >> 14) & 0x3FFF) + 1
+    if w <= 0 or h <= 0:
+        return None
+    return w, h
+
+
+def _webp_anmf_ok(data):
+    if len(data) <= 16:
+        return "WebP ANMF 块缺少帧数据"
+    pos = 16
+    found = False
+    while pos < len(data):
+        if pos + 8 > len(data):
+            return "WebP ANMF 帧块被截断"
+        fourcc = data[pos:pos + 4]
+        size = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        start = pos + 8
+        end = start + size
+        if end > len(data):
+            return "WebP ANMF 帧块被截断"
+        chunk = data[start:end]
+        if fourcc == b"VP8 ":
+            if _webp_vp8_dims(chunk) is None:
+                return "WebP ANMF 内嵌 VP8 块头不合法"
+            found = True
+        elif fourcc == b"VP8L":
+            if _webp_vp8l_dims(chunk) is None:
+                return "WebP ANMF 内嵌 VP8L 块头不合法"
+            found = True
+        pos = end + (size & 1)
+    if not found:
+        return "WebP ANMF 缺少内嵌 VP8/VP8L 帧块"
+    return None
 
 
 def _inspect_webp(f):
@@ -295,48 +414,91 @@ def _inspect_webp(f):
     hdr = f.read(12)
     if len(hdr) < 12 or hdr[:4] != b"RIFF" or hdr[8:12] != b"WEBP":
         return _img_err("WebP 文件头不对")
-    while True:
+    riff_size = struct.unpack("<I", hdr[4:8])[0]
+    if riff_size < 12:
+        return _img_err("WebP RIFF 声明长度不合法")
+    try:
+        file_size = os.fstat(f.fileno()).st_size
+    except OSError:
+        file_size = 0
+    if file_size < 8 + riff_size:
+        return _img_err("WebP 文件被截断（RIFF 声明 %d 字节）" % riff_size)
+    limit = 8 + riff_size
+    vp8x_dims = None
+    frame_dims = None
+    saw_frame = False
+    while f.tell() < limit:
+        if limit - f.tell() < 8:
+            return _img_err("WebP 文件被截断")
         ch = f.read(8)
-        if not ch:
-            return _img_err("WebP 缺少 VP8/VP8L/VP8X 块")
         if len(ch) < 8:
             return _img_err("WebP 文件被截断")
         fourcc, size = struct.unpack("<4sI", ch)
         if size > MAX_IMAGE_RAW:
             return _img_err("WebP 块长度异常（%d 字节）" % size)
+        if f.tell() + size > limit:
+            return _img_err("WebP 文件被截断")
         data = _read_exact(f, size)
         if data is None:
             return _img_err("WebP 文件被截断")
-        if size % 2:
+        if size % 2 and f.tell() < limit:
             f.read(1)
         if fourcc == b"VP8 ":
-            if size < 10 or data[3:6] != b"\x9d\x01\x2a":
+            dims = _webp_vp8_dims(data)
+            if dims is None:
                 return _img_err("WebP VP8 块头不合法")
-            w = struct.unpack("<H", data[6:8])[0] & 0x3FFF
-            h = struct.unpack("<H", data[8:10])[0] & 0x3FFF
-            if w == 0 or h == 0:
-                return _img_err("WebP VP8 宽高不合法")
-            return {"format": "WebP", "width": w, "height": h, "solid": None}, None
-        if fourcc == b"VP8L":
-            if size < 5 or data[0] != 0x2F:
+            if frame_dims is None:
+                frame_dims = dims
+            saw_frame = True
+        elif fourcc == b"VP8L":
+            dims = _webp_vp8l_dims(data)
+            if dims is None:
                 return _img_err("WebP VP8L 块头不合法")
-            bits = struct.unpack("<I", data[1:5])[0]
-            w = (bits & 0x3FFF) + 1
-            h = ((bits >> 14) & 0x3FFF) + 1
-            return {"format": "WebP", "width": w, "height": h, "solid": None}, None
-        if fourcc == b"VP8X":
+            if frame_dims is None:
+                frame_dims = dims
+            saw_frame = True
+        elif fourcc == b"VP8X":
             if size < 10:
                 return _img_err("WebP VP8X 块头不合法")
             w = int.from_bytes(data[4:7], "little") + 1
             h = int.from_bytes(data[7:10], "little") + 1
-            return {"format": "WebP", "width": w, "height": h, "solid": None}, None
+            if w <= 0 or h <= 0:
+                return _img_err("WebP VP8X 宽高不合法")
+            vp8x_dims = (w, h)
+        elif fourcc == b"ANMF":
+            if size <= 16:
+                return _img_err("WebP ANMF 块缺少帧数据")
+            err = _webp_anmf_ok(data)
+            if err:
+                return _img_err(err)
+            saw_frame = True
+    if vp8x_dims is not None:
+        if not saw_frame:
+            return _img_err("WebP VP8X 容器缺少合法图像帧块（VP8/VP8L/ANMF）")
+        return {"format": "WebP", "width": vp8x_dims[0], "height": vp8x_dims[1], "solid": None}, None
+    if frame_dims is not None:
+        return {"format": "WebP", "width": frame_dims[0], "height": frame_dims[1], "solid": None}, None
+    return _img_err("WebP 缺少 VP8/VP8L/VP8X 块")
 
 
 def inspect_image(path):
-    """只读文件头/流式解压核验图像真实尺寸与 PNG 是否纯单色。返回 (info, err)。"""
+    """按扩展名强一致校验文件头，并流式核验 PNG/JPEG/WebP 真实尺寸与结构。返回 (info, err)。"""
+    ext = os.path.splitext(str(path))[1].lower()
     try:
         with open(path, "rb") as f:
             head = f.read(16)
+            if ext == ".png":
+                if not head.startswith(PNG_SIGNATURE):
+                    return _img_err("扩展名 .png 与文件头格式不符")
+                return _inspect_png(f)
+            if ext in (".jpg", ".jpeg"):
+                if head[:2] != b"\xff\xd8":
+                    return _img_err("扩展名 %s 与文件头格式不符" % ext)
+                return _inspect_jpeg(f)
+            if ext == ".webp":
+                if not (len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"):
+                    return _img_err("扩展名 .webp 与文件头格式不符")
+                return _inspect_webp(f)
             if head.startswith(PNG_SIGNATURE):
                 return _inspect_png(f)
             if head[:2] == b"\xff\xd8":
@@ -382,7 +544,7 @@ def load_json_file(path):
 def widths_from_name(name):
     base = os.path.basename(str(name))
     stem = os.path.splitext(base)[0]
-    for pat in (r"__(\d{3,4})(?:px)?$", r"(?:[_-])(\d{3,4})(?:px|x\d{3,4})?$", r"^(\d{3,4})(?:px|x\d{3,4})?$"):
+    for pat in (r"__(\d{3,4})(?:px)?$", r"(?:[_-])(\d{3,4})(?:px|x\d{3,4})?$", r"^(\d{3,4})(?:px|x\d{3,4})$"):
         m = re.search(pat, stem)
         if m:
             w = int(m.group(1))
