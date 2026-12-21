@@ -408,3 +408,94 @@ ck="$(python3 "$CLF" "$T/o-dailyish/stdout.txt" 2>/dev/null | cut -f1)"
 [ "$a" = 0 ] && grep -q 'Daily free request allowance: 100 requests remaining today' "$T/o-dailyish/stdout.txt" && [ "$ck" = other ] && [ ! -e "$T/o-dailyish/cooldown" ]; b=$?
 [ "$a$b" = "00" ]; r=$?
 ok "负向：正常退 0 的短输出含每日免费额度剩余字样（100 requests remaining）不误判 quota，判 other、保持 rc=0、不写 cooldown" "$r"
+
+# 上游可重试故障与连续超时零产出熔断：engine-classify 识别可重试上游报错（上游故障）与单次请求超时零产出（timeout_zero），
+# 排除 traceback 源码行和评审/报告里的正常讨论；enginefault 对同一引擎短窗口连续 2 次 timeout_zero 短冷却熔断并写明原因；
+# 正常任务里的 timed out 讨论不误判；traceback 源码 self.send_error(502) 仍不误判上游故障；既有 401/403/404/每日额度不回归。
+# （负向核对：去掉上游可重试文案或 timeout_zero 识别，对应断言红；不按引擎计数/不写“连续超时零产出暂避”，熔断断言红；去掉讨论/源码过滤，负向断言红）
+EF28="$T/ef_tz"; mkdir -p "$EF28"
+python3 - "$H" "$EF28" > "$T/ef_tz.out" 2>&1 <<'PYEF28'
+import os, subprocess, sys, tempfile, time
+H, base = sys.argv[1], sys.argv[2]
+os.environ["FAC_HOME"] = os.path.join(base, "home")
+sys.path.insert(0, os.path.join(H, "scripts"))
+import enginefault
+clf = os.path.join(H, "scripts", "engines", "engine-classify.py")
+def run(t):
+    fd, p = tempfile.mkstemp(); os.close(fd)
+    with open(p, "w", encoding="utf-8") as f: f.write(t)
+    try: out = subprocess.check_output(["python3", clf, p], text=True).rstrip("\n")
+    finally: os.unlink(p)
+    parts = out.split("\t")
+    assert len(parts) == 4, out
+    return parts[0], int(parts[1]), int(parts[2]), parts[3]
+for t in ("The model could not complete this request", "overloaded_error", "service_unavailable",
+          "upstream connect error or disconnect/reset before headers", "HTTP 502 Bad Gateway"):
+    k, s, r, why = run(t)
+    assert k == "上游故障" and s == 0 and r == 0, (t, k, s, r)
+for t in ("Request timed out", "openai.APITimeoutError: Request timed out.", "ReadTimeout: upstream read failed",
+          "request timed out after 30s", "Error: timed out after 90 seconds"):
+    k, s, r, why = run(t)
+    assert k == "timeout_zero" and s == 0 and r == 0, (t, k, s, r)
+for t in ("代码评审：Request timed out 的处理已经补了测试，全部通过",
+          "修复了 ReadTimeout 重试逻辑的讨论",
+          "We discussed how timed out after 30s is handled in review",
+          'Traceback (most recent call last):\n  File "a.py", line 1, in f\n    raise ReadTimeout("x")\n    ^^^^^^^^^^^^^^\nValueError: boom'):
+    k, s, r, why = run(t)
+    assert k == "other", (t, k, s, r)
+
+def mk(name, files, rc=1):
+    d = os.path.join(base, name); os.makedirs(d, exist_ok=True)
+    for k, v in files.items():
+        with open(os.path.join(d, k), "w", encoding="utf-8") as f: f.write(v)
+    if rc is not None:
+        with open(os.path.join(d, "rc"), "w", encoding="utf-8") as f: f.write(str(rc))
+    return d
+for i, (msg, want) in enumerate((
+        ("HTTP 401 Unauthorized: invalid api key", enginefault.AUTH),
+        ("HTTP 403 Forbidden", enginefault.AUTH),
+        ("HTTP 404 model_not_found: no such model", enginefault.DOWN),
+        ("The model could not complete this request", enginefault.UPSTREAM),
+        ("overloaded_error", enginefault.UPSTREAM),
+        ("service_unavailable", enginefault.UPSTREAM),
+        ("upstream connect error or disconnect/reset before headers", enginefault.UPSTREAM),
+        ("HTTP 502 Bad Gateway", enginefault.UPSTREAM))):
+    got = enginefault.infer_fault(mk("f%d" % i, {"stderr.txt": msg + "\n"}), rc=1)
+    assert got and got.get("kind") == want, (msg, want, got)
+for i, msg in enumerate(("Request timed out", "APITimeoutError: Request timed out.",
+                         "ReadTimeout: boom", "request timed out after 30s")):
+    got = enginefault.infer_fault(mk("tz%d" % i, {"stderr.txt": msg + "\n", "stdout.txt": ""}), rc=1)
+    assert got and got.get("kind") == enginefault.TIMEOUT_ZERO, (msg, got)
+d = mk("norm1", {"stdout.txt": "报告：修复了 Request timed out 的处理，测试通过。\n", "stderr.txt": ""}, rc=0)
+assert enginefault.infer_fault(d, rc=0) is None, enginefault.infer_fault(d, rc=0)
+d = mk("norm2", {"stdout.txt": "正常交付报告：讨论了 timed out after 30s 的处理。\n",
+                 "stderr.txt": "review: Request timed out discussion handled\n"}, rc=0)
+assert enginefault.infer_fault(d, rc=0) is None, enginefault.infer_fault(d, rc=0)
+d = mk("tbsrc", {"stderr.txt": ('Traceback (most recent call last):\n'
+                                '  File "/app/server.py", line 42, in send_error\n'
+                                '    self.send_error(502)\n'
+                                '    ^^^^^^^^^^^^^^^^^^^^\n'
+                                'BrokenPipeError: [Errno 32] Broken pipe\n')})
+assert enginefault.infer_fault(d, rc=1) is None, "traceback 源码 502 不能误判"
+now = time.time()
+r1 = enginefault.record_failure("fam_tz", "eng_tz", "j1", enginefault.TIMEOUT_ZERO, "Request timed out", at=now)
+assert not r1["cooled"], r1
+r2 = enginefault.record_failure("fam_tz", "eng_tz", "j2", enginefault.TIMEOUT_ZERO, "Request timed out", at=now + 1)
+assert r2["cooled"] and 290 <= r2["until"] - (now + 1) <= 310, r2
+assert "连续超时零产出暂避" in r2["detail"], r2
+with open(os.path.join(os.environ["FAC_HOME"], "cooldown", "fam_tz"), encoding="utf-8") as f:
+    cd = f.read()
+assert "连续超时零产出暂避" in cd and "timeout_zero" in cd, cd
+cool = enginefault.active_fault_cooling("fam_tz", at=now + 2)
+assert cool and cool.get("kind") == enginefault.TIMEOUT_ZERO, cool
+# 同一家不同引擎各一次不连坐
+assert not enginefault.record_failure("fam_tz2", "eng_a", "a1", enginefault.TIMEOUT_ZERO, "Request timed out", at=now)["cooled"]
+assert not enginefault.record_failure("fam_tz2", "eng_b", "b1", enginefault.TIMEOUT_ZERO, "Request timed out", at=now + 1)["cooled"]
+# 既有上游故障两件起 15 分钟冷却照旧
+assert not enginefault.record_failure("fam_up", "eng", "u1", enginefault.UPSTREAM, "502", at=now)["cooled"]
+ru = enginefault.record_failure("fam_up", "eng", "u2", enginefault.UPSTREAM, "502", at=now + 1)
+assert ru["cooled"] and 890 <= ru["until"] - (now + 1) <= 910, ru
+print("EF28OK")
+PYEF28
+r=$?; has "$(cat "$T/ef_tz.out" 2>/dev/null)" EF28OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/ef_tz.out" 2>/dev/null
+ok "上游可重试报错识别（上游故障）与超时零产出识别（timeout_zero）；同一引擎连续 2 次 timeout_zero 短冷却熔断并写明“连续超时零产出暂避”；同家不同引擎不连坐；正常任务 timed out 讨论与 traceback 源码 502 不误判；401/403/404/每日额度与既有上游冷却不回归" "$r"

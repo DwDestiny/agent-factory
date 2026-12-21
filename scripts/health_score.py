@@ -7,6 +7,7 @@
   - 滑动窗口缺省近 6 小时（FAC_DYN_WINDOW_S=21600）。
   - 4 项因子：限流频次、真失败率、作为作者的首次验收通过率（兼算返工率）、额度余量；
     样本不足时中性不罚分，没有样本时所有引擎中性相等（既有静态顺序不变）。
+  - 限流事件按引擎名归桶、按引擎名查询（不按家族连坐）：同家族两家独立引擎各算各的。
   - 自适应并发上限 effective_cap(engine, base_cap, ...)：窗口内高频限流时按阶梯收缩
     （6 -> 3 -> 2 -> 1，最低保留 1），未设基础上限的给临时保护上限（FAC_DYN_THROTTLE_CAP 缺省 2）；
     恢复稳定后回弹到原 base_cap。
@@ -259,7 +260,7 @@ def _scan_cooldowns(since, now, throttle):
         in_window = (since <= mt <= now + 300) or until > now
         if not in_window:
             continue
-        throttle.setdefault(_family(n), []).append({"ts": float(mt), "kind": "cooldown", "until": float(until), "engine": n})
+        throttle.setdefault(n, []).append({"ts": float(mt), "kind": "cooldown", "until": float(until), "engine": n})
 
 
 def _scan_near_limit(since, now, throttle):
@@ -291,7 +292,7 @@ def _scan_near_limit(since, now, throttle):
             except OSError:
                 continue
         if since <= ts <= now + 300:
-            throttle.setdefault(_family(n), []).append({"ts": float(ts), "kind": "near", "until": 0.0, "engine": n})
+            throttle.setdefault(n, []).append({"ts": float(ts), "kind": "near", "until": 0.0, "engine": n})
 
 
 def build_snapshot(root=None, now=None, win_s=None):
@@ -312,7 +313,7 @@ def build_snapshot(root=None, now=None, win_s=None):
     for eng, rows in runs.items():
         for row in rows:
             if row["fail_kind"] == "quota":
-                throttle.setdefault(_family(eng), []).append({"ts": row["ts"], "kind": "fail_kind", "until": 0.0, "engine": eng})
+                throttle.setdefault(eng, []).append({"ts": row["ts"], "kind": "fail_kind", "until": 0.0, "engine": eng})
     first = {}
     for a in sorted(accepts, key=lambda x: x["ts"]):
         if a["env"] in ("环境失败", "没结论") or a["verdict"] in ("INCONCLUSIVE", "没结论", "环境失败"):
@@ -394,7 +395,6 @@ def _throttle_event_count(events):
 
 
 def _stats(engine, snap, now):
-    fam = _family(engine)
     rows = sorted(snap.get("runs", {}).get(engine, []), key=lambda r: r["ts"])
     considered = [r for r in rows if r["rc"] is not None and r["rc"] not in IGNORE_RC]
     done_n = len(considered)
@@ -406,7 +406,7 @@ def _stats(engine, snap, now):
             streak += 1
         else:
             break
-    events = sorted(snap.get("throttle", {}).get(fam, []), key=lambda e: e["ts"])
+    events = sorted(snap.get("throttle", {}).get(engine, []), key=lambda e: e["ts"])
     throttle_count = _throttle_event_count(events)
     attempts = max(done_n, throttle_count)
     total = attempts
