@@ -72,6 +72,43 @@ CHECK_STEPS = ("审查", "验收", "走查", "CI")   # 作者交活后排的几�
 SUFFIX_OF = {"审查": "-审查", "验收": "-验收", "走查": "-走查", "CI": "-ci"}
 PRE_WRITTEN = {"审查": "review.md", "验收": "accept.md", "走查": "walk.md"}   # 主控事先放在作者队列目录里的
 UI_FILE_RE = re.compile(r"\.(html?|css|scss|less|[jt]sx?|vue|svelte)$|(?:^|/)(?:ui|pages|templates|static)/", re.I)
+UI_GATE_EXT_RE = re.compile(r"\.(?:html?|css|scss|less|jsx|tsx|vue|svelte)$", re.I)
+UI_GATE_DIR_RE = re.compile(r"(?:^|/)(?:ui|pages|views|components|templates|static|styles|site)/", re.I)
+UI_GATE_SKIP_RE = re.compile(r"\.(?:test|spec)\.|\.d\.ts$", re.I)
+UI_GATE_SKIP_DIRS = ("/__tests__/", "/tests/", "/test/", "/lib/", "/ipc/", "/bridge/", "/server/",
+                     "/backend/", "/api/", "/scripts/", "/types/", "/utils/", "/hooks/", "/store/", "/services/")
+
+
+def ui_files_changed(files):
+    """和 scripts/fac 的 uigate_changed 同一口径：界面文件/目录算界面改动；纯 .ts/.js 里明显非 UI 的
+    测试、声明、lib/ipc/server 等不算；site/ 等界面目录照旧算。"""
+    for f in files or []:
+        p = "/" + str(f).replace("\\", "/").lower().lstrip("/")
+        if p.endswith("/board_ui.py") or UI_GATE_EXT_RE.search(p) or UI_GATE_DIR_RE.search(p):
+            return True
+        if p.endswith((".ts", ".js", ".mjs", ".cjs")):
+            if UI_GATE_SKIP_RE.search(p):
+                continue
+            if any(seg in p for seg in UI_GATE_SKIP_DIRS):
+                continue
+            return True
+    return False
+
+
+def brief_need_words(text):
+    """从任务书正文里按 placing 的“需要：”行规矩取词（多行合并），和 placing.need_lines 同一认法。"""
+    words = []
+    for line in (text or "").splitlines():
+        m = placing.NEED_RE.match(line)
+        if m:
+            words += [x for x in re.split(r"[,，、;；\s]+", m.group(1).strip())
+                      if x and x not in ("无", "没有", "none")]
+    return words
+
+
+def brief_needs_no_ui(text):
+    words = brief_need_words(text)
+    return placing.UI_OFF in words and placing.UI_LABEL not in words
 CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:(?:完成[/／]?验收|完成|验收)\s*)?判据|(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准)(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...），也认 ## 验收标准/完成标准/交付标准）
 CI_POLL_S = 30     # 等 CI 结果多少秒看一次
 CI_WAIT_S = 2400   # 最多等多久
@@ -2712,11 +2749,20 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
     if step == "验收" and acc is None:
         acc = accept_focus(root, wt, round_no)
     judge = step in ("验收", "走查")
+    prio_val = head_value(brief, "优先").strip() if brief else ""
+    if not re.match(r"^\d$", prio_val or ""):
+        prio_val = "8"
+    has_ui_files = ui_files_changed(files)
+    auto_no_ui = brief_needs_no_ui(brief) and not has_ui_files
     lines = ["角色：{}".format("验收" if step == "走查" else step), "作者工作树：" + os.path.relpath(wt, root),
              "改动作者：" + (author or "主会话"),
-             "资源：" + _check_resource(step, ui)]
+             "资源：" + _check_resource(step, ui), "优先：" + prio_val]
     if judge:
-        lines.append("需要：" + ("界面验收" if step == "走查" or ui else "无界面"))
+        if step == "走查":
+            need = "无界面" if auto_no_ui else "界面验收"
+        else:
+            need = "无界面" if (not (ui or has_ui_files) or auto_no_ui) else "界面验收"
+        lines.append("需要：" + need)
     tmo_val = head_value(brief, "时限") or "30 分钟"
     if step == "验收":   # 作者任务书给得短（如 25 分钟）不能照抄：自动生成的多片自检验收兜底不少于 FAC_ACCEPT_MIN_TMO（缺省 45 分钟）
         auth_min = (brief_minutes(brief) if brief else None) or 30
@@ -2872,7 +2918,7 @@ def plan_checks(root, st, thing, job, outcome, wt):
         files = forms.changed_files(wt, "origin/" + (os.environ.get("FAC_BASE", "main")))
     except Exception:
         files = []
-    ui = any(UI_FILE_RE.search(f) for f in files) or bool(re.search(r"(?m)^需要：.*界面", brief))
+    ui = ui_files_changed(files) or (placing.UI_LABEL in brief_need_words(brief))
     author = author_of(root, st, thing, job)
     author_group = quota.collect_authors(root, thing=thing, wt=wt, extra="", st=st)
     if author and author != "主会话" and author not in author_group:
