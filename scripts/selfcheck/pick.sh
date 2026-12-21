@@ -1690,7 +1690,7 @@ cat > _tmp/factory/sfacc2-验收/brief.md <<'E25B'
 没有收紧
 E25B
 echo "$(( $(date +%s)+300 )) 额度用完" > "$CF/cooldown/sf2"
-outside env FAC_ENGINES='sf1 sf2' bash "$F" accept sfacc2-验收 sf1 _tmp/wt-sfacc2 60 > "$T/sf25short" 2>&1; c=$?
+FAC_ENGINES='sf1 sf2' bash "$F" accept sfacc2-验收 sf1 _tmp/wt-sfacc2 60 > "$T/sf25short" 2>&1; c=$?
 has "$(cat "$T/sf25short")" '等它，不降级同家验收' && [ "$c" = 2 ] && [ ! -e _tmp/factory/sfacc2-验收/accept.tsv ]; d=$?
 rm -f "$CF/cooldown/sf2"; rm -rf _tmp/factory/sfacc2-验收 _tmp/wt-sfacc2
 git worktree remove --force _tmp/wt-sfacc2 2>/dev/null; git branch -qD factory/sfacc2 2>/dev/null; rm -f "$EN/sf1" "$EN/sf2"
