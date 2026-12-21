@@ -220,3 +220,109 @@ sc_r=0; [ "$SC_FAILS" = 0 ] && [ "$bad" = 0 ] || sc_r=1
 printf '%s\t%s\t%s\n' "$n" "$SC_FAILS" "$bad" > "$SC_STATUS"
 exit "$sc_r"
 }
+
+# 自检共用的 PNG 夹具：uipng <路径> <宽> <高> [two|white|solid|palette|16bit|adam7] [filter=1..4]
+# 纯标准库 struct+zlib，默认 two：1-bit 灰度非空白（黑底+左上小块白像素）；white 为 8-bit RGB 纯白
+uipng() {
+python3 - "$@" <<'PYPNG'
+import struct, sys, zlib
+path, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+rest = sys.argv[4:]
+mode = "two"
+opts = {}
+for a in rest:
+    if "=" in a:
+        k, v = a.split("=", 1)
+        opts[k] = v
+    else:
+        mode = a
+filt = int(opts.get("filter", "0"))
+
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+
+def paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    return a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+
+def apply_filter(row, prev, bpp, f):
+    if f == 0:
+        return b"\x00" + row
+    out = bytearray(len(row))
+    for i in range(len(row)):
+        a = row[i - bpp] if i >= bpp else 0
+        b = prev[i] if prev is not None else 0
+        c = prev[i - bpp] if prev is not None and i >= bpp else 0
+        if f == 1:
+            pr = a
+        elif f == 2:
+            pr = b
+        elif f == 3:
+            pr = (a + b) >> 1
+        else:
+            pr = paeth(a, b, c)
+        out[i] = (row[i] - pr) & 255
+    return bytes([f]) + bytes(out)
+
+ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+plte = None
+interlace = 0
+if mode == "white":
+    bit_depth, color_type, bpp = 8, 2, 3
+    row = b"\xff\xff\xff" * w
+    rows = [row] * h
+elif mode == "palette":
+    bit_depth, color_type, bpp = 8, 3, 1
+    plte = b"\xff\x00\x00\x00\x00\x00"
+    bw = max(1, min(4, w))
+    rows = [bytes([0]) * bw + bytes([1]) * (w - bw)] * h
+elif mode == "16bit":
+    bit_depth, color_type, bpp = 16, 0, 2
+    bw = max(1, min(4, w))
+    rows = [(b"\xff\xff" * bw + b"\x00\x00" * (w - bw))] * h
+elif mode == "adam7":
+    bit_depth, color_type, bpp, interlace = 8, 0, 1, 1
+    rows = None
+elif mode == "solid":
+    bit_depth, color_type, bpp = 1, 0, 1
+    rb = (w + 7) // 8
+    rows = [b"\xff" * rb] * h
+else:
+    bit_depth, color_type, bpp = 1, 0, 1
+    rb = (w + 7) // 8
+    bw, bh = max(1, min(4, rb)), max(1, min(8, h))
+    row1 = b"\xff" * bw + b"\x00" * (rb - bw)
+    row0 = b"\x00" * rb
+    rows = [row1 if y < bh else row0 for y in range(h)]
+
+raw = bytearray()
+if interlace == 1:
+    for x0, y0, dx, dy in ADAM7:
+        pw = 0 if w <= x0 else (w - x0 + dx - 1) // dx
+        ph = 0 if h <= y0 else (h - y0 + dy - 1) // dy
+        if not pw or not ph:
+            continue
+        prev = None
+        for j in range(ph):
+            row = bytearray(pw)
+            if j == 0 and x0 == 0 and y0 == 0:
+                row[0] = 255
+            r = bytes(row)
+            raw.extend(apply_filter(r, prev, bpp, filt))
+            prev = r
+else:
+    prev = None
+    for r in rows:
+        raw.extend(apply_filter(r, prev, bpp, filt))
+        prev = r
+
+ihdr = struct.pack(">IIBBBBB", w, h, bit_depth, color_type, 0, 0, interlace)
+out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+if plte is not None:
+    out += chunk(b"PLTE", plte)
+out += chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
+open(path, "wb").write(out)
+PYPNG
+}
+export -f uipng

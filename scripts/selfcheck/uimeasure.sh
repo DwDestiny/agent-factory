@@ -591,9 +591,58 @@ ugr=$?
 ok "界面硬闸·tokens 白名单目录前缀 src/styles 放行目录内文件退 0" $ugr
 
 vp="$ug/vp"; mkdir -p "$vp/.factory"
+# #141 夹具：uipng 在 common.sh（默认 1-bit 双色非空白；white 8-bit RGB 纯白；另支持滤波/调色板/16-bit/Adam7）
+cat > "$T/bin/uijpg" <<'PYJPG'
+#!/usr/bin/env python3
+import struct, sys
+path, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+mode = sys.argv[4] if len(sys.argv) > 4 else "full"
+# SOF0：精度 8、高、宽、1 个分量（长度 11）；head 模式只留 SOI+SOF0+EOI 共 17 字节
+sof = b"\xff\xc0\x00\x0b\x08" + struct.pack(">HH", h, w) + b"\x01\x01\x11\x00"
+if mode == "head":
+    open(path, "wb").write(b"\xff\xd8" + sof + b"\xff\xd9")
+else:
+    # SOI + SOF0 + SOS（1 分量，长度 8）+ 含字节填充 FF00/重启标记 FFD0 的扫描载荷 + EOI
+    sos = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00"
+    scan = b"\x12\x34\xff\x00\x56\xff\xd0\x78\x9a"
+    open(path, "wb").write(b"\xff\xd8" + sof + sos + scan + b"\xff\xd9")
+PYJPG
+chmod +x "$T/bin/uijpg"
+ui_jpg() { "$T/bin/uijpg" "$@"; }
+cat > "$T/bin/uiwebp" <<'PYWEBP'
+#!/usr/bin/env python3
+import struct, sys
+path, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+mode = sys.argv[4] if len(sys.argv) > 4 else "vp8l"
+def chunk(fourcc, payload):
+    out = fourcc + struct.pack("<I", len(payload)) + payload
+    if len(payload) % 2:
+        out += b"\x00"
+    return out
+def vp8l_payload(w, h):
+    bits = (w - 1) | ((h - 1) << 14)
+    return b"\x2f" + struct.pack("<I", bits) + b"\x00\x01"   # 5 字节头 + 非空位流载荷
+def vp8_payload(w, h):
+    hdr = b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", w, h)   # 10 字节帧头
+    return hdr + b"\x10\x20"   # 非空位流载荷
+def riff(body):
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+if mode == "emptyvp8x":
+    vx = b"\x00" * 4 + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little")
+    open(path, "wb").write(riff(b"WEBP" + chunk(b"VP8X", vx)))
+elif mode == "vp8":
+    open(path, "wb").write(riff(b"WEBP" + chunk(b"VP8 ", vp8_payload(w, h))))
+elif mode == "vp8x":
+    vx = b"\x00" * 4 + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little")
+    open(path, "wb").write(riff(b"WEBP" + chunk(b"VP8X", vx) + chunk(b"VP8L", vp8l_payload(w, h))))
+else:
+    open(path, "wb").write(riff(b"WEBP" + chunk(b"VP8L", vp8l_payload(w, h))))
+PYWEBP
+chmod +x "$T/bin/uiwebp"
+ui_webp() { "$T/bin/uiwebp" "$@"; }
 ev1="$ug/ev1"; mkdir -p "$ev1/shots"
-printf 'PNG-DESKTOP' > "$ev1/shots/home__normal__1440.png"
-printf 'PNG-MOBILE' > "$ev1/shots/home__normal__390.png"
+uipng "$ev1/shots/home__normal__1440.png" 1440 900
+uipng "$ev1/shots/home__normal__390.png" 390 844
 cat > "$ev1/manifest.json" <<'EOF'
 [{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
  {"file":"shots/home__normal__390.png","page":"home","state":"normal"}]
@@ -607,8 +656,8 @@ ugr=$?
 ok "界面硬闸·verify 双宽齐且 0 卡点（manifest 宽字段与文件名都认）退 0" $ugr
 ui_scene() {   # 造一个双宽齐、0 卡点的场景包目录
   mkdir -p "$1/shots"
-  printf 'PNG-DESKTOP' > "$1/shots/home__normal__1440.png"
-  printf 'PNG-MOBILE' > "$1/shots/home__normal__390.png"
+  uipng "$1/shots/home__normal__1440.png" 1440 900
+  uipng "$1/shots/home__normal__390.png" 390 844
   cat > "$1/manifest.json" <<'EOF'
 [{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
  {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
@@ -645,16 +694,16 @@ ugr=$?
 ok "界面硬闸·verify 多场景中 ui-gate 含 overlap 卡点退 2 并点名 ui-gate" $ugr
 evm_part="$ug/ev_multi_partial"; rm -rf "$evm_part"; mkdir -p "$evm_part/ui-partial/shots"
 ui_scene "$evm_part/ui-fresh"
-printf 'PNG-DESKTOP' > "$evm_part/ui-partial/shots/home__normal__1440.png"
-printf 'PNG-MOBILE' > "$evm_part/ui-partial/shots/home__normal__390.png"
+uipng "$evm_part/ui-partial/shots/home__normal__1440.png" 1440 900
+uipng "$evm_part/ui-partial/shots/home__normal__390.png" 390 844
 vo="$(uig verify "$evm_part" --root "$vp" 2>&1)"; vrc=$?
 [ "$vrc" = 2 ] && has "$vo" 'ui-partial' && has "$vo" '缺 manifest.json' && has "$vo" '缺 measure.json'
 ugr=$?
 ok "界面硬闸·verify 完整场景 + 仅含 shots 双宽截图却缺 manifest/measure 的残缺场景退 2 并点名残缺子场景" $ugr
 evm_img="$ug/ev_multi_img"; rm -rf "$evm_img"; mkdir -p "$evm_img/ui-imgonly"
 ui_scene "$evm_img/ui-fresh"
-printf 'PNG-DESKTOP' > "$evm_img/ui-imgonly/home__normal__1440.png"
-printf 'PNG-MOBILE' > "$evm_img/ui-imgonly/home__normal__390.png"
+uipng "$evm_img/ui-imgonly/home__normal__1440.png" 1440 900
+uipng "$evm_img/ui-imgonly/home__normal__390.png" 390 844
 vo="$(uig verify "$evm_img" --root "$vp" 2>&1)"; vrc=$?
 [ "$vrc" = 2 ] && has "$vo" 'ui-imgonly' && has "$vo" '缺 manifest.json' && has "$vo" '缺 measure.json'
 ugr=$?
@@ -682,7 +731,7 @@ vo="$(uig verify "$evmiss" --root "$vp" 2>&1)"; vrc=$?
 ugr=$?
 ok "界面硬闸·verify 截图 PNG 不存在退 2 并列出具体条目与原因" $ugr
 evzero="$ug/ev_zero"; mkdir -p "$evzero/shots"
-printf 'PNG-DESKTOP' > "$evzero/shots/home__normal__1440.png"
+uipng "$evzero/shots/home__normal__1440.png" 1440 900
 : > "$evzero/shots/home__normal__390.png"
 cp "$ev1/manifest.json" "$evzero/manifest.json"
 printf '[]\n' > "$evzero/measure.json"
@@ -705,8 +754,8 @@ vo="$(uig verify "$evbadman" --root "$vp" 2>&1)"; vrc=$?
 ugr=$?
 ok "界面硬闸·verify manifest.json 坏格式退 2" $ugr
 evman="$ug/ev_manerr"; mkdir -p "$evman/shots"
-printf 'PNG-DESKTOP' > "$evman/shots/home__normal__1440.png"
-printf 'PNG-MOBILE' > "$evman/shots/home__normal__390.png"
+uipng "$evman/shots/home__normal__1440.png" 1440 900
+uipng "$evman/shots/home__normal__390.png" 390 844
 printf '[]\n' > "$evman/measure.json"
 cat > "$evman/manifest.json" <<'EOF'
 [{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440,"error":"页面崩了"},
@@ -741,7 +790,7 @@ vo="$(uig verify "$evman" --root "$vp" 2>&1)"; vrc=$?
 ugr=$?
 ok "界面硬闸·verify manifest 条目 failedRequests 非空退 2 并指明条目" $ugr
 ev2="$ug/ev2"; mkdir -p "$ev2/shots"
-printf 'PNG-DESKTOP' > "$ev2/shots/home__normal__1440.png"
+uipng "$ev2/shots/home__normal__1440.png" 1440 900
 cat > "$ev2/manifest.json" <<'EOF'
 [{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440}]
 EOF
@@ -862,7 +911,7 @@ vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
 ugr=$?
 ok "界面硬闸·verify 显式 level=改善 的 misaligned 放行退 0" $ugr
 evsame="$ug/ev_same"; mkdir -p "$evsame/shots"
-printf 'PNG-SAME' > "$evsame/shots/a.png"
+uipng "$evsame/shots/a.png" 1440 900
 cat > "$evsame/manifest.json" <<'EOF'
 [{"file":"shots/a.png","page":"home","state":"normal","width":1440},
  {"file":"./shots/a.png","page":"home","state":"normal","width":390}]
@@ -891,6 +940,502 @@ vo="$(uig verify "$ev1" --root "$vp" --require-pair 2>&1)"; vrc=$?
 [ "$vrc" = 0 ] && has "$vo" '平'
 ugr=$?
 ok "界面硬闸·verify --require-pair 盲比结论平退 0" $ugr
+
+# #141 真实图像头尺寸与空白假图拦截正负回归
+r141n1="$ug/r141_1x1"; rm -rf "$r141n1"; mkdir -p "$r141n1/shots"
+uipng "$r141n1/shots/home__normal__1280.png" 1 1 white
+uipng "$r141n1/shots/home__normal__390.png" 1 1 white
+cat > "$r141n1/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1280.png","page":"home","state":"normal","width":1280},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141n1/measure.json"
+vo="$(uig verify "$r141n1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '1x1' && has "$vo" '不符' && has "$vo" '纯单色空白假图'
+ugr=$?
+ok "#141 verify 两张 1x1 空白 PNG + 手写 manifest 声明 1280/390 + measure [] 退 2，报 1x1 与不符/纯单色空白假图" $ugr
+r141n2="$ug/r141_text"; rm -rf "$r141n2"; mkdir -p "$r141n2/shots"
+printf 'PNG-DESKTOP' > "$r141n2/shots/home__normal__1440.png"
+uipng "$r141n2/shots/home__normal__390.png" 390 844
+cat > "$r141n2/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141n2/measure.json"
+vo="$(uig verify "$r141n2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '不是合法图像文件'
+ugr=$?
+ok "#141 verify 纯文本假 .png（PNG-DESKTOP）退 2 并报不是合法图像文件" $ugr
+r141n3="$ug/r141_white"; rm -rf "$r141n3"; mkdir -p "$r141n3/shots"
+uipng "$r141n3/shots/home__normal__1440.png" 1440 900 white
+uipng "$r141n3/shots/home__normal__390.png" 390 844 white
+cat > "$r141n3/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141n3/measure.json"
+vo="$(uig verify "$r141n3" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '纯单色空白假图' && has "$vo" '空白' && has "$vo" '纯色'
+ugr=$?
+ok "#141 verify 真实尺寸 1440x900 与 390x844 但整张纯白单色 PNG 退 2 并报空白/纯色" $ugr
+r141n4="$ug/r141_mismatch"; rm -rf "$r141n4"; mkdir -p "$r141n4/shots"
+uipng "$r141n4/shots/home__normal__1280.png" 400 300
+uipng "$r141n4/shots/home__normal__390.png" 390 844
+cat > "$r141n4/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1280.png","page":"home","state":"normal","width":1280},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141n4/measure.json"
+vo="$(uig verify "$r141n4" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '真实尺寸 400x300 与声明宽度 1280 不符'
+ugr=$?
+ok "#141 verify 真实尺寸 400x300 非空白 PNG 却声明 width 1280 退 2，报真实尺寸 400x300 与声明宽度 1280 不符" $ugr
+r141p5="$ug/r141_hidpi"; rm -rf "$r141p5"; mkdir -p "$r141p5/shots"
+uipng "$r141p5/shots/home__normal__1280.png" 2560 1600
+uipng "$r141p5/shots/home__normal__390.png" 780 1688
+cat > "$r141p5/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1280.png","page":"home","state":"normal","width":1280},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141p5/measure.json"
+vo="$(uig verify "$r141p5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify 2× HiDPI 非空白 PNG（2560x1600 声明 1280、780x1688 声明 390）退 0 通过" $ugr
+r141p6="$ug/r141_nowidth"; rm -rf "$r141p6"; mkdir -p "$r141p6/shots"
+uipng "$r141p6/shots/desk.png" 1440 900
+uipng "$r141p6/shots/mob.png" 390 844
+cat > "$r141p6/manifest.json" <<'EOF'
+[{"file":"shots/desk.png","page":"home","state":"normal"},
+ {"file":"shots/mob.png","page":"home","state":"normal"}]
+EOF
+printf '[]\n' > "$r141p6/measure.json"
+vo="$(uig verify "$r141p6" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390'
+ugr=$?
+ok "#141 verify 条目与文件名都无声明宽度时按真实像素宽度参与桌面/移动双宽判定退 0" $ugr
+
+# #141 F1 返工：404 页面文件名不再把开头页面编号当声明宽度；显式 width 优先，缺省只认文件名末尾宽度段
+r141f1="$ug/r141_404_explicit"; rm -rf "$r141f1"; mkdir -p "$r141f1/shots"
+uipng "$r141f1/shots/404__normal__1440.png" 1440 900
+uipng "$r141f1/shots/404__normal__390.png" 390 844
+cat > "$r141f1/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal","width":1440},
+ {"file":"shots/404__normal__390.png","page":"404","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141f1/measure.json"
+vo="$(uig verify "$r141f1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 F1 verify 404__normal__1440/390.png 带显式 width 1440/390 退 0，不把页面编号 404 当声明宽度" $ugr
+r141f2="$ug/r141_404_nowidth"; rm -rf "$r141f2"; mkdir -p "$r141f2/shots"
+uipng "$r141f2/shots/404__normal__1440.png" 1440 900
+uipng "$r141f2/shots/404__normal__390.png" 390 844
+cat > "$r141f2/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal"},
+ {"file":"shots/404__normal__390.png","page":"404","state":"normal"}]
+EOF
+printf '[]\n' > "$r141f2/measure.json"
+vo="$(uig verify "$r141f2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 F1 verify 404__normal__1440/390.png 不带显式 width 时回退文件名末尾宽度 1440/390 退 0" $ugr
+r141f3="$ug/r141_404_mismatch"; rm -rf "$r141f3"; mkdir -p "$r141f3/shots"
+uipng "$r141f3/shots/404__normal__1440.png" 400 300
+uipng "$r141f3/shots/404__normal__390.png" 390 844
+cat > "$r141f3/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal"},
+ {"file":"shots/404__normal__390.png","page":"404","state":"normal"}]
+EOF
+printf '[]\n' > "$r141f3/measure.json"
+vo="$(uig verify "$r141f3" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '真实尺寸 400x300 与声明宽度 1440 不符' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 F1 verify 404__normal__1440.png 实为 400x300 退 2 并报与声明宽度 1440 不符，不报 404" $ugr
+r141f4="$ug/r141_file_first"; rm -rf "$r141f4"; mkdir -p "$r141f4/shots"
+uipng "$r141f4/shots/404__normal__1440.png" 1440 900
+uipng "$r141f4/shots/404__normal__390.png" 390 844
+cat > "$r141f4/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal","name":"404__normal__390.png"},
+ {"file":"shots/404__normal__390.png","page":"404","state":"normal","name":"404__normal__1440.png"}]
+EOF
+printf '[]\n' > "$r141f4/measure.json"
+vo="$(uig verify "$r141f4" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 F1 verify 未给显式宽度时 file 字段宽度优先于 name 回退，不把两者数字混进声明宽度" $ugr
+r141j1="$ug/r141_jpeg_ok"; rm -rf "$r141j1"; mkdir -p "$r141j1/shots"
+ui_jpg "$r141j1/shots/home__normal__1440.jpg" 1440 900
+ui_jpg "$r141j1/shots/home__normal__390.jpg" 390 844
+cat > "$r141j1/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.jpg","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.jpg","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141j1/measure.json"
+vo="$(uig verify "$r141j1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify 完整 JPEG（SOI+SOF0+SOS+扫描载荷含 FF00/FFD0+EOI，1440x900/390x844）放行退 0" $ugr
+r141j2="$ug/r141_jpeg_bad"; rm -rf "$r141j2"; mkdir -p "$r141j2/shots"
+ui_jpg "$r141j2/shots/home__normal__1280.jpg" 400 300
+ui_jpg "$r141j2/shots/home__normal__390.jpg" 390 844
+cat > "$r141j2/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1280.jpg","page":"home","state":"normal","width":1280},
+ {"file":"shots/home__normal__390.jpg","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141j2/measure.json"
+vo="$(uig verify "$r141j2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '真实尺寸 400x300 与声明宽度 1280 不符'
+ugr=$?
+ok "#141 verify JPEG 真实尺寸 400x300 声明 1280 不符退 2" $ugr
+r141w1="$ug/r141_webp_ok"; rm -rf "$r141w1"; mkdir -p "$r141w1/shots"
+ui_webp "$r141w1/shots/home__normal__1440.webp" 1440 900 vp8x
+ui_webp "$r141w1/shots/home__normal__390.webp" 390 844 vp8x
+cat > "$r141w1/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.webp","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.webp","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141w1/measure.json"
+vo="$(uig verify "$r141w1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify 合法 VP8X+VP8L 非空载荷 WebP（1440x900/390x844）放行退 0" $ugr
+r141w2="$ug/r141_webp_bad"; rm -rf "$r141w2"; mkdir -p "$r141w2/shots"
+ui_webp "$r141w2/shots/home__normal__1280.webp" 400 300
+ui_webp "$r141w2/shots/home__normal__390.webp" 390 844
+cat > "$r141w2/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1280.webp","page":"home","state":"normal","width":1280},
+ {"file":"shots/home__normal__390.webp","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141w2/measure.json"
+vo="$(uig verify "$r141w2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '真实尺寸 400x300 与声明宽度 1280 不符'
+ugr=$?
+ok "#141 verify WebP 真实尺寸 400x300 声明 1280 不符退 2" $ugr
+
+# F1 返工：WebP VP8L / VP8 完整正例；PNG 滤波/调色板/16-bit/Adam7 分支；伪装与空壳 4 条负向；404.png 裸文件名回归
+r141w3="$ug/r141_webp_vp8l"; rm -rf "$r141w3"; mkdir -p "$r141w3/shots"
+ui_webp "$r141w3/shots/home__normal__1440.webp" 1440 900
+ui_webp "$r141w3/shots/home__normal__390.webp" 390 844
+cat > "$r141w3/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.webp","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.webp","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141w3/measure.json"
+vo="$(uig verify "$r141w3" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify 合法 VP8L 非空载荷 WebP（1440x900/390x844）放行退 0" $ugr
+r141w4="$ug/r141_webp_vp8"; rm -rf "$r141w4"; mkdir -p "$r141w4/shots"
+ui_webp "$r141w4/shots/home__normal__1440.webp" 1440 900 vp8
+ui_webp "$r141w4/shots/home__normal__390.webp" 390 844 vp8
+cat > "$r141w4/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.webp","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.webp","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141w4/measure.json"
+vo="$(uig verify "$r141w4" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify 合法 VP8 有损非空载荷 WebP（1440x900/390x844）放行退 0" $ugr
+
+for rf in 1 2 3 4; do
+  rd="$ug/r141_png_filter$rf"; rm -rf "$rd"; mkdir -p "$rd/shots"
+  uipng "$rd/shots/home__normal__1440.png" 1440 900 two filter=$rf
+  uipng "$rd/shots/home__normal__390.png" 390 844 two filter=$rf
+  cat > "$rd/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+  printf '[]\n' > "$rd/measure.json"
+  vo="$(uig verify "$rd" --root "$vp" 2>&1)"; vrc=$?
+  [ "$vrc" = 0 ] && has "$vo" '通过'
+  ugr=$?
+  ok "#141 verify PNG 滤波器 $rf 非空白（1440x900/390x844）正确反滤波放行退 0" $ugr
+done
+for rf in 1 2 3 4; do
+  rd="$ug/r141_png_solid_filter$rf"; rm -rf "$rd"; mkdir -p "$rd/shots"
+  uipng "$rd/shots/home__normal__1440.png" 1440 900 solid filter=$rf
+  uipng "$rd/shots/home__normal__390.png" 390 844 solid filter=$rf
+  cat > "$rd/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+  printf '[]\n' > "$rd/measure.json"
+  vo="$(uig verify "$rd" --root "$vp" 2>&1)"; vrc=$?
+  [ "$vrc" = 2 ] && has "$vo" '纯单色空白假图'
+  ugr=$?
+  ok "#141 verify PNG 滤波器 $rf 滤波后仍是纯单色空白假图退 2" $ugr
+done
+r141pal="$ug/r141_png_palette"; rm -rf "$r141pal"; mkdir -p "$r141pal/shots"
+uipng "$r141pal/shots/home__normal__1440.png" 1440 900 palette
+uipng "$r141pal/shots/home__normal__390.png" 390 844 palette
+cat > "$r141pal/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141pal/measure.json"
+vo="$(uig verify "$r141pal" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify PNG 调色板 color_type=3（1440x900/390x844）非空白放行退 0" $ugr
+r141p16="$ug/r141_png_16bit"; rm -rf "$r141p16"; mkdir -p "$r141p16/shots"
+uipng "$r141p16/shots/home__normal__1440.png" 1440 900 16bit
+uipng "$r141p16/shots/home__normal__390.png" 390 844 16bit
+cat > "$r141p16/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141p16/measure.json"
+vo="$(uig verify "$r141p16" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify PNG 16-bit（1440x900/390x844）非空白放行退 0" $ugr
+r141ad="$ug/r141_png_adam7"; rm -rf "$r141ad"; mkdir -p "$r141ad/shots"
+uipng "$r141ad/shots/home__normal__1440.png" 1440 900 adam7
+uipng "$r141ad/shots/home__normal__390.png" 390 844 adam7
+cat > "$r141ad/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141ad/measure.json"
+vo="$(uig verify "$r141ad" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify PNG Adam7 隔行 interlace=1（1440x900/390x844）非空白放行退 0" $ugr
+
+r141x1="$ug/r141_jpghead_as_png"; rm -rf "$r141x1"; mkdir -p "$r141x1/shots"
+ui_jpg "$r141x1/shots/home__normal__1440.png" 1440 900 head
+uipng "$r141x1/shots/home__normal__390.png" 390 844
+cat > "$r141x1/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141x1/measure.json"
+vo="$(uig verify "$r141x1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '扩展名 .png 与文件头格式不符'
+ugr=$?
+ok "#141 F1 17 字节 JPEG SOF0 头伪装命名为 home__normal__1440.png 退 2 拦截扩展名与格式不符" $ugr
+r141x2="$ug/r141_jpg_no_sos"; rm -rf "$r141x2"; mkdir -p "$r141x2/shots"
+ui_jpg "$r141x2/shots/home__normal__1440.jpg" 1440 900 head
+ui_jpg "$r141x2/shots/home__normal__390.jpg" 390 844
+cat > "$r141x2/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.jpg","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.jpg","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141x2/measure.json"
+vo="$(uig verify "$r141x2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '不是合法图像文件' && has "$vo" 'SOS'
+ugr=$?
+ok "#141 F1 17 字节无 SOS/无扫描数据 JPEG 命名为 .jpg 退 2 拦截" $ugr
+r141x3="$ug/r141_webp_empty_vp8x"; rm -rf "$r141x3"; mkdir -p "$r141x3/shots"
+ui_webp "$r141x3/shots/home__normal__1440.webp" 1440 900 emptyvp8x
+ui_webp "$r141x3/shots/home__normal__390.webp" 390 844
+cat > "$r141x3/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.webp","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.webp","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141x3/measure.json"
+vo="$(uig verify "$r141x3" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'VP8X' && has "$vo" '缺少合法图像帧块'
+ugr=$?
+ok "#141 F1 30 字节空 VP8X 无图像帧块命名为 .webp 退 2 拦截" $ugr
+r141x4="$ug/r141_png_as_jpg"; rm -rf "$r141x4"; mkdir -p "$r141x4/shots"
+uipng "$r141x4/shots/home__normal__1440.jpg" 1440 900
+ui_jpg "$r141x4/shots/home__normal__390.jpg" 390 844
+cat > "$r141x4/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.jpg","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.jpg","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141x4/measure.json"
+vo="$(uig verify "$r141x4" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '扩展名 .jpg 与文件头格式不符'
+ugr=$?
+ok "#141 F1 合法 PNG 改名为 .jpg 退 2 拦截扩展名与文件头格式不符" $ugr
+r141x5="$ug/r141_webp_as_png"; rm -rf "$r141x5"; mkdir -p "$r141x5/shots"
+ui_webp "$r141x5/shots/home__normal__1440.png" 1440 900
+uipng "$r141x5/shots/home__normal__390.png" 390 844
+cat > "$r141x5/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141x5/measure.json"
+vo="$(uig verify "$r141x5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '扩展名 .png 与文件头格式不符'
+ugr=$?
+ok "#141 F1 合法 WebP 改名为 .png 退 2 拦截扩展名与文件头格式不符" $ugr
+
+r141f5="$ug/r141_404_bare"; rm -rf "$r141f5"; mkdir -p "$r141f5/shots"
+uipng "$r141f5/shots/404.png" 1440 900
+uipng "$r141f5/shots/home__normal__390.png" 390 844
+cat > "$r141f5/manifest.json" <<'EOF'
+[{"file":"shots/404.png","page":"404","state":"normal"},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal"}]
+EOF
+printf '[]\n' > "$r141f5/measure.json"
+vo="$(uig verify "$r141f5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 F4 shots/404.png 无 width 真实 1440x900 按真实像素宽度 1440 参与双宽判定放行退 0" $ugr
+r141f6="$ug/r141_404_bare_negative"; rm -rf "$r141f6"; mkdir -p "$r141f6/shots"
+uipng "$r141f6/shots/404.png" 400 300
+uipng "$r141f6/shots/home__normal__390.png" 390 844
+cat > "$r141f6/manifest.json" <<'EOF'
+[{"file":"shots/404.png","page":"404","state":"normal"},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal"}]
+EOF
+printf '[]\n' > "$r141f6/measure.json"
+vo="$(uig verify "$r141f6" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '缺桌面宽截图' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 F4 shots/404.png 无 width 真实 400x300 不会被误当声明宽度 404，按真实宽度报缺桌面宽退 2" $ugr
+
+# hotfix-141 第 3 轮：PNG 索引色 PLTE 校验、按 PLTE/tRNS/Alpha 视觉等效判纯色空白、文件名中间宽度段
+cat > "$T/bin/uipngx" <<'PYPNGX'
+#!/usr/bin/env python3
+import struct, sys, zlib
+path, w, h, mode = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+def png(ct, bd, rows, plte=None, trns=None, plte_after=False):
+    raw = b"".join(b"\x00" + r for r in rows)
+    out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, bd, ct, 0, 0, 0))
+    if plte is not None and not plte_after:
+        out += chunk(b"PLTE", plte)
+    if trns is not None:
+        out += chunk(b"tRNS", trns)
+    out += chunk(b"IDAT", zlib.compress(raw))
+    if plte is not None and plte_after:
+        out += chunk(b"PLTE", plte)
+    out += chunk(b"IEND", b"")
+    open(path, "wb").write(out)
+if mode == "palwhite":
+    png(3, 8, [bytes(i % 2 for i in range(w))] * h, plte=b"\xff\xff\xff\xff\xff\xff")
+elif mode == "paltrans":
+    png(3, 8, [bytes(i % 2 for i in range(w))] * h, plte=b"\xff\x00\x00\x00\xff\x00", trns=b"\x00\x00")
+elif mode == "noplte":
+    png(3, 8, [bytes(w)] * h)
+elif mode == "plteafter":
+    png(3, 8, [bytes(i % 2 for i in range(w))] * h, plte=b"\xff\xff\xff\xff\xff\xff", plte_after=True)
+elif mode == "paloob":
+    png(3, 8, [bytes([5]) + bytes(w - 1)] * h, plte=b"\xff\xff\xff\xff\xff\xff")
+elif mode == "rgbatrans":
+    half = w // 2
+    png(6, 8, [(b"\x00\x00\x00\x00" * half) + (b"\xff\xff\xff\x00" * (w - half))] * h)
+elif mode == "rgbatext":
+    rows = []
+    for y in range(h):
+        row = bytearray(b"\x00\x00\x00\x00" * w)
+        if y < 4:
+            for x in range(min(8, w)):
+                row[x * 4:x * 4 + 4] = b"\x11\x22\x33\xff"
+        rows.append(bytes(row))
+    png(6, 8, rows)
+else:
+    raise SystemExit("unknown mode " + mode)
+PYPNGX
+chmod +x "$T/bin/uipngx"
+ui_pngx() { "$T/bin/uipngx" "$@"; }
+r141pw="$ug/r141_png_palette_white_solid"; rm -rf "$r141pw"; mkdir -p "$r141pw/shots"
+ui_pngx "$r141pw/shots/home__normal__1440.png" 1440 900 palwhite
+ui_pngx "$r141pw/shots/home__normal__390.png" 390 844 palwhite
+cat > "$r141pw/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141pw/measure.json"
+vo="$(uig verify "$r141pw" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '纯单色空白假图'
+ugr=$?
+ok "#141 verify PNG 调色板两项 PLTE 同为白色且像素索引 0/1 交替退 2 拦截纯单色空白假图" $ugr
+r141pt="$ug/r141_png_palette_transparent"; rm -rf "$r141pt"; mkdir -p "$r141pt/shots"
+ui_pngx "$r141pt/shots/home__normal__1440.png" 1440 900 paltrans
+ui_pngx "$r141pt/shots/home__normal__390.png" 390 844 paltrans
+cat > "$r141pt/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141pt/measure.json"
+vo="$(uig verify "$r141pt" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '纯单色空白假图'
+ugr=$?
+ok "#141 verify PNG 调色板两项 tRNS alpha=0 全透明且像素索引 0/1 交替退 2 拦截纯单色空白假图" $ugr
+r141rt="$ug/r141_png_rgba_transparent"; rm -rf "$r141rt"; mkdir -p "$r141rt/shots"
+ui_pngx "$r141rt/shots/home__normal__1440.png" 1440 900 rgbatrans
+ui_pngx "$r141rt/shots/home__normal__390.png" 390 844 rgbatrans
+cat > "$r141rt/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141rt/measure.json"
+vo="$(uig verify "$r141rt" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '纯单色空白假图'
+ugr=$?
+ok "#141 verify PNG RGBA 整张 alpha=0、底层 RGB 黑白各半退 2 拦截纯单色空白假图" $ugr
+r141rx="$ug/r141_png_rgba_text"; rm -rf "$r141rx"; mkdir -p "$r141rx/shots"
+ui_pngx "$r141rx/shots/home__normal__1440.png" 1440 900 rgbatext
+ui_pngx "$r141rx/shots/home__normal__390.png" 390 844 rgbatext
+cat > "$r141rx/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141rx/measure.json"
+vo="$(uig verify "$r141rx" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify PNG RGBA 透明背景 + 不透明文字块（真实截图形态）放行退 0" $ugr
+r141np="$ug/r141_png_no_plte"; rm -rf "$r141np"; mkdir -p "$r141np/shots"
+ui_pngx "$r141np/shots/home__normal__1440.png" 1440 900 noplte
+ui_pngx "$r141np/shots/home__normal__390.png" 390 844 noplte
+cat > "$r141np/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141np/measure.json"
+vo="$(uig verify "$r141np" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '不是合法图像文件' && has "$vo" 'PLTE'
+ugr=$?
+ok "#141 verify color_type=3 缺少 PLTE 块退 2 拦截非法索引色 PNG" $ugr
+r141pa="$ug/r141_png_plte_after_idat"; rm -rf "$r141pa"; mkdir -p "$r141pa/shots"
+ui_pngx "$r141pa/shots/home__normal__1440.png" 1440 900 plteafter
+ui_pngx "$r141pa/shots/home__normal__390.png" 390 844 plteafter
+cat > "$r141pa/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141pa/measure.json"
+vo="$(uig verify "$r141pa" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'PLTE'
+ugr=$?
+ok "#141 verify color_type=3 的 PLTE 出现在 IDAT 之后退 2 拦截非法索引色 PNG" $ugr
+r141po="$ug/r141_png_palette_oob"; rm -rf "$r141po"; mkdir -p "$r141po/shots"
+ui_pngx "$r141po/shots/home__normal__1440.png" 1440 900 paloob
+ui_pngx "$r141po/shots/home__normal__390.png" 390 844 paloob
+cat > "$r141po/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141po/measure.json"
+vo="$(uig verify "$r141po" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '不是合法图像文件' && has "$vo" '调色板索引越界'
+ugr=$?
+ok "#141 verify PNG 调色板像素索引越界退 2 拦截非法索引色 PNG" $ugr
+r141mw="$ug/r141_mid_width"; rm -rf "$r141mw"; mkdir -p "$r141mw/shots"
+uipng "$r141mw/shots/404__normal__1440.png" 1440 900
+uipng "$r141mw/shots/404.png" 1440 900
+uipng "$r141mw/shots/404__normal.png" 1440 900
+uipng "$r141mw/shots/home-390-normal.png" 780 1688
+cat > "$r141mw/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal"},
+ {"file":"shots/404.png","page":"404","state":"normal"},
+ {"file":"shots/404__normal.png","page":"404","state":"normal"},
+ {"file":"shots/home-390-normal.png","page":"home","state":"normal"}]
+EOF
+printf '[]\n' > "$r141mw/measure.json"
+vo="$(uig verify "$r141mw" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 verify 中间分隔宽度段 home-390-normal.png（2× 780x1688）放行退 0，404__normal__1440.png/404.png/404__normal.png 不误判 404" $ugr
 
 bp="$ug/bp"; mkdir -p "$bp/.factory" "$bp/src"
 printf '.wild { color: #ff00aa; }\n' > "$bp/src/wild.css"
@@ -1021,8 +1566,8 @@ mkdir -p "$1/_tmp/evidence"
 { printf 'VERIFIED\n轮次：%s\n体检：0\n' "$tok"; } > "$1/_tmp/evidence/verdict"
 if [ "${FAKE_UI_EV:-none}" = full ]; then
   mkdir -p "$1/_tmp/evidence/shots"
-  printf 'PNG-DESKTOP' > "$1/_tmp/evidence/shots/home__normal__1440.png"
-  printf 'PNG-MOBILE' > "$1/_tmp/evidence/shots/home__normal__390.png"
+  uipng "$1/_tmp/evidence/shots/home__normal__1440.png" 1440 900
+  uipng "$1/_tmp/evidence/shots/home__normal__390.png" 390 844
   cat > "$1/_tmp/evidence/manifest.json" <<'MAN'
 [{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
  {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
