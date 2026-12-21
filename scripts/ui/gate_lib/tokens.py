@@ -411,8 +411,21 @@ def collect_tokens_violations(target, root_cfg, base_arg, host_opts=None):
     host_extend = bool(cli_host_tokens_raw) or cli_host_mode or hcfg["mode"] == "host-extend"
     host_paths, brand_allow, host_vars = [], [], {}
     if host_extend:
-        host_paths = [common.resolve_under(x, root_cfg, target)
-                      for x in (hcfg["host_tokens"] + cli_host_tokens)]
+        token_items = list(hcfg.get("host_token_entries") or [])
+        if not token_items and hcfg.get("host_tokens"):
+            fallback = "、".join(hcfg.get("host_tokens_sources") or []) or ".factory/ui-host.json"
+            token_items = [(x, fallback) for x in hcfg["host_tokens"]]
+        token_items += [(x, "命令行 --host-tokens") for x in cli_host_tokens]
+        host_paths = [common.resolve_under(raw, root_cfg, target)
+                      for raw, _ in token_items]
+        path_errors = []
+        for (raw, source), hp in zip(token_items, host_paths):
+            err = common.validate_host_token_path(
+                raw, hp, source, root_cfg, hcfg.get("module_dirs_resolved") or [])
+            if err and err not in path_errors:
+                path_errors.append(err)
+        if path_errors:
+            return None, "；".join(path_errors)
         if not host_paths:
             srcs = list(hcfg.get("mode_sources") or [])
             if cli_host_mode:
