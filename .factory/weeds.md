@@ -152,6 +152,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前用同 provider/model 最小 probe 查额度并避开 429 线路；429 一次熔断按引擎×模型写冷却改派别家；驱动失败路径把最后事件与“未开工”固化进 stdout；空交付 valid=false；每轮 brief.run 留快照不覆盖 | hotfix-141-ui-png-ihdr（pi-beam）2026-12-21：out-pi-beam rc=1、elapsed_s=15、raw.ndjson 37 行 4 个 agent_start 0 工具调用 0 token、usage.json 全 0、stdout.txt 0B、driver-remote.log 429 Too Many Requests、cooldown 免费次数当天用完；A1-A3 全未跑（HEAD 仍 b2adfbfa）；brief.run.md 已被 13:35 第 3 轮覆盖，当轮见 out-pi-beam/brief.full.md（r1-9223597e/35 分） | 无 | 待拔根 |
+| 过程差评·效率：同 provider×model 连续 2 次 429/超时即熔断写冷却换健康工人，单请求超时≤90s；不在同一会话原样重投 | hotfix-141-ui-png-ihdr（pi-beam）2026-12-21：15 秒内 3 次 auto_retry_start 同一 429 请求、0 工具调用、0 token、无换家即结束，A1-A3 零产出 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预建 notes 骨架；失败/限流退出时把最后事件、心跳与 handover 固化进 stdout；空 stdout 判 valid=false | hotfix-141-ui-png-ihdr（pi-beam）2026-12-21：stdout.txt 0B、stderr 0B、无 notes.md/handover/报告；“没做完写清做到哪卡在哪”未履行；result.json BLOCKED source=none valid=true（空交付仍标有效）；raw 无工具调用，未见禁用命令 | 无 | 待拔根 |
+| 过程差评·要求：派前查 devin 剩余额度并避开限流引擎（当日 10:42、15:39、16:10–16:14 已多次撞限流）；限流一次熔断标 ENV 立即改派；驱动失败把最后事件/handover 固化进 stdout；每轮 brief.run 留快照不覆盖 | v014-release-wtpath（devin）2026-12-21：out-devin trajectory 14 步、仅 5 次只读工具调用（skill/git status+grep）、0 新提交、无结果表无报告；A1 gates2b/A2 gates+text/A3 未跑；16:12 开工 16:14 撞 free model rate limit（reset 18:01 UTC，stderr）；当轮 worktree 已有前轮 67aebbb/033cac1（前轮 pi-ant 16:11 cutoff handover 存于 out-pi-ant/old/1221-161603）；brief.run.md 已被 16:16 pi-ant 轮覆盖 | 无 | 待拔根 |
+| 过程差评·效率：派前最小 probe 避开限流模型；起跑后同 provider×model 连续 2 次限流/超时立即熔断换家；给最小阅读清单，先交小改动再深挖 | v014-release-wtpath（devin）2026-12-21：2 分钟 14 步/5 次工具、total_prompt_tokens 176020（cached 120736）、completion 3720；撞限流后无换家，整轮零产出 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预建 notes 骨架；限流/失败退出把 notes 与最后事件固化进 stdout；空 stdout 判 valid=false | v014-release-wtpath（devin）2026-12-21：stdout.txt 0B、无 notes.md/handover/最终报告与结果表；result.json BLOCKED source=none valid=true（空交付仍标有效）；轨迹仅只读 git/grep，未见禁用命令 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe devin 额度并避开限流引擎（同分钟审查/走查/验收 3 件 devin 全撞）；A1 长自检先起，70% 前落 INCONCLUSIVE verdict 骨架；限流一次熔断换家；驱动退出把 notes/最后证据固化进 stdout；每轮 brief.run 留快照不覆盖 | v014-remote-ref-png-验收（devin）2026-12-21：out-devin trajectory 34 步、final_metrics prompt 1570779（cached 1470272）/completion 10905；notes.md 仅 2 条（16:10 开工/16:11 确认 HEAD=09591f3 与 A1 进行中），evidence-1221-160953-722856 有 form-check-A1 与 ui-manual good/badcrc/trail 夹具但无 verdict/must-real/结果表；A2/A3 未跑；16:10:31 开工 16:14:08 撞 free model rate limit（reset 18:01 UTC）；brief.run.md 已 r2 覆盖 | 无 | 待拔根 |
+| 过程差评·效率：派前查额度换健康引擎；按判据快慢排关键路径（先 A1+A3 短检查再长片），设步数/token 预算；减少大段重复 sed/rg；限流第 2 次即熔断换家 | v014-remote-ref-png-验收（devin）2026-12-21：3.5 分钟 34 步/1.57M prompt tokens（cached 1.47M）、大量 sed/rg 探索与并行夹具；撞限流前 A1/A2/A3 未收齐、无 verdict，零交付 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在限流/cutoff 退出时把 notes、最后事件与已有证据固化进 stdout；开工即落 verdict 骨架；空 stdout/无 verdict 判 valid=false | v014-remote-ref-png-验收（devin）2026-12-21：stdout.txt 0B、无 verdict/must-real/最终报告；result.json BLOCKED source=prose valid=true（实际无散文报告，旧兜底把空交付标有效）；notes 如实记 2 条、轨迹未见禁用命令且未读作者 out-* 报告（同家验收守规） | 无 | 待拔根 |
 | 过程差评·要求：派前用同 provider/model 最小 probe 查免费额度并避开已限流 pi-subq；额度尽一次熔断标 ENV 立即改派别家 | v013-placing-forms-fix-验收（pi-subq）2026-12-20：out-pi-subq/rc=73、raw 58 行 0 工具调用、usage 全 0、stdout.txt 0B、result BLOCKED source=prose；A1-A3 全未跑 | 无 | 待拔根 |
 | 过程差评·效率：同 provider×model 连续 2 次超时/无首字即熔断按引擎×模型记冷却并换健康工人，单请求超时≤90s | v013-placing-forms-fix-验收（pi-subq）2026-12-20：out-pi-subq/raw.ndjson 58 行仅 4 次空 assistant、0 工具调用、无换家、23 分钟挂起 | 无 | 待拔根 |
 | 过程差评·规矩：驱动在 stopped/cutoff/超时退出时把最后事件、心跳与 handover 写进 stdout；开工预落 notes 骨架 | v013-placing-forms-fix-验收（pi-subq）2026-12-20：out-pi-subq/stdout.txt 0B、无 notes.md/verdict/证据；常设规则要求没做完写清做到哪卡在哪未履行 | 无 | 待拔根 |
@@ -462,6 +471,19 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **新57（单 PR 混入多主题致改动体积偏大）**：PR #140 同时承载 `ast` 重写、空预检提示、重复 `init` 清理与软链冲突文案（804 行）→ 后续在 `.agents/skills/split-factory/SKILL.md` 强调按主题拆分小 PR。
    - **提前转正合规核对**：`0.13.0` 提前转正系用户于 2026-12-21 明确点名批准（非破例），已按 `AGENTS.md` 写入 `CHANGELOG.md`（不计新草）。
    - **升硬拦/进验收**：`0.14` 在 `.agents/skills/verify-factory/features/` 补 `fac ci` 双向 gitdir 安全守卫、`host-extend` `host_tokens` 项目根边界与 `ci_kit` `ast` 防假绿三行，并将 `ci_kit` 旧正则漏检样本纳入棘轮测试。
+
+## 第二十二次巡园 2026-12-21（garden-sweep-1221-1737，pi-ant）
+
+窗口自 `2026-12-21 07:52:15`（含 `#137`/`#139`/`#141`、`v0.13.1` 正式发布与 `v0.14.0` Wave 1 首轮运行）；读完 68 份 stdout（12 份 0B），过程打分 3 件（9 行由 `fac swept` 自动入账）。
+
+1. **老类复发与 `v0.14.0` 收口状态**：
+   - `新25/新53/新1`（12 起限流/429 空 stdout 与空交付 `valid=true`）：`v014-forms-garden` 已实现空 stdout `valid=false`，`v014-health-classify` 已实现限流按引擎隔离与连续 2 次超时熔断。
+   - `新46`（沙箱 `origin/main` 实为 `beta` 致外审误判）：`v014-remote-ref-png` 已修正 `remote.sh` 按 `$BASE` 保留 `origin/$BASE` 并单独同步真实 `origin/main`。
+   - `新55`（含中文路径 `sched_b` 自检误红）与 `新56`（判据路径预检覆盖无扩展名/`./`/地盘通配）：已在 `v014-legacy-fixtures` 与 `v014-forms-garden` 收口。
+   - `新21/新18`（功能地图与文档漂移）：`ci-kit.md:119` 过时注记、`engines/README.md:105` 缺 `timeout_zero`、`remote-lifecycle.md` 补 `#139` 与 `BASE=beta`、`health-score.md` 补按引擎隔离，均排入 `v0.14.0` Wave 2 统一清零。
+2. **新提 新58**：
+   - **新58（自检把待拦行为断言成“应放行”，假绿夹具锁死漏洞）**：`hotfix-141` r2 `uimeasure.sh` 把 17 字节无扫描载荷 JPEG 头写成正例，致 A1 全绿仍被打回；后续拦截类自检必须附“撤回修复必红”负向验证，验收用独立样本复测。
+
 
 
 
