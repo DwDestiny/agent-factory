@@ -536,28 +536,43 @@ def _normalize_alert(a, now):
     return _alert(scope, project, level, kind, aid, title, detail, action, ts)
 
 
-def _cooling_until(home, engine, now):
-    # 只有真正共享同账号额度的变体后缀才回落查父引擎名；独立引擎（如 pi-ant、opencode-ember）只看自身账本
-    tries = [engine]
-    cur = engine
-    while True:
-        suf = next((s for s in ("-cloud", "-fast") if cur.endswith(s) and len(cur) > len(s)), None)
-        if not suf:
-            break
-        cur = cur[:-len(suf)]
-        if cur not in tries:
-            tries.append(cur)
-    for name in tries:
+def _family_of(home, engine):
+    """引擎家族：统一复用 places.family（认 home/engines 启动脚本里的“# 同一家：”声明）。
+    places.CFG 是模块级状态，按传入的 home 临时切换再还原，避免 home != 默认 FAC_HOME 时读错脚本目录。"""
+    mod = getattr(placing, "places_mod", None)
+    if mod is None:
         try:
-            with open(os.path.join(home, "cooldown", name), encoding="utf-8", errors="replace") as f:
-                parts = f.read().split(None, 1)
-            t = float(parts[0])
-            if now < t < now + 691200:
-                return t
-        except (OSError, ValueError, IndexError):
-            pass
-    for name in tries:
-        st = _read_json(os.path.join(home, "engine-faults", name + ".json"))
+            import places as mod
+        except Exception:
+            return engine
+    old = getattr(mod, "CFG", None)
+    try:
+        mod.CFG = home
+        return mod.family(engine) or engine
+    except Exception:
+        return engine
+    finally:
+        if old is not None:
+            mod.CFG = old
+
+
+def _cooling_until(home, engine, now):
+    # 口径对齐派工唯一真源：cooldown/ 与 quota/ 只认精确引擎名（同一家别档额度和冷却都各自独立）；
+    # engine-faults/ 先查精确名，再按 places.family(engine) 查同一家的工人故障（如 pi-ant 标“同一家：pi”随 pi）。
+    try:
+        with open(os.path.join(home, "cooldown", engine), encoding="utf-8", errors="replace") as f:
+            parts = f.read().split(None, 1)
+        t = float(parts[0])
+        if now < t < now + 691200:
+            return t
+    except (OSError, ValueError, IndexError):
+        pass
+    fam = _family_of(home, engine) if engine else ""
+    names = [engine]
+    if fam and fam != engine:
+        names.append(fam)
+    for name in names:
+        st = _read_json(os.path.join(home, "engine-faults", enginefault.safe_name(name) + ".json"))
         if isinstance(st, dict):
             try:
                 t = float(st.get("until") or 0)
@@ -565,20 +580,19 @@ def _cooling_until(home, engine, now):
                 t = 0
             if t > now:
                 return t
-    for name in tries:
-        q = _read_json(os.path.join(home, "quota", name + ".json"))
-        if not isinstance(q, dict):
+    q = _read_json(os.path.join(home, "quota", engine + ".json"))
+    if not isinstance(q, dict):
+        return 0
+    for w in q.get("windows") or []:
+        if not isinstance(w, dict):
             continue
-        for w in q.get("windows") or []:
-            if not isinstance(w, dict):
-                continue
-            try:
-                used = float(w.get("used_pct") or 0)
-            except (TypeError, ValueError):
-                continue
-            reset = _parse_ts(w.get("resets_at"))
-            if used >= 95.0 and reset and reset > now:
-                return reset
+        try:
+            used = float(w.get("used_pct") or 0)
+        except (TypeError, ValueError):
+            continue
+        reset = _parse_ts(w.get("resets_at"))
+        if used >= 95.0 and reset and reset > now:
+            return reset
     return 0
 
 

@@ -1150,63 +1150,95 @@ E
 r4=$?
 [ "$r0" = 0 ] && [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ]; ok "F1 引擎并集：_engines 与 quota.list_engines 同口径（home ∪ scripts/engines，同名去重），home 的 myeng 冷却时不误报全部冷却；全部启用引擎都冷却才报 all_workers_cooling" $?; [ $? = 0 ] || { cat "$T/f1_part.err" "$T/f1_all.err" 2>/dev/null; }
 
-# --- F1b：patrol 冷却归属只让 -cloud/-fast 变体继承父引擎账本，独立连字符引擎绝不连坐；
-#     负向核对：退回按最后一个 "-" 盲切父名 → pi-ant/opencode-ember/eng-alt 连坐并误报 all_workers_cooling，红；
-#     去掉 -fast/-cloud 回落 → 变体继承断言红
+# --- F1b：patrol 冷却归属对齐派工唯一真源 quota.py/enginefault.py/places.py：
+#     额度冷却 cooldown/ 与 quota/ 只认精确引擎名（同家别档不连坐）；工人故障 engine-faults/ 先精确名再 places.family 家族。
+#     三组端到端对照回归（真实可执行启动脚本 + quota.engine_block_line / patrol.py --once --json）：
+#       负向核对：退回硬编码 -fast/-cloud 后缀 → 第 2、3 组红（devin-fast 连坐、pi-ant 家族故障漏报）；
+#                 退回按最后一个 "-" 盲切父名 → 第 1 组红（pi-ant 被 pi 的额度/冷却连坐）。
 PTC="$T/pt_cool"; mkdir -p "$PTC"; now_ptc="$(date +%s)"; until_ptc="$((now_ptc + 3600))"
 pt_pat() { env -u FAC_ENGINES FAC_HOME="$1" FAC_ENGINES="$2" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= PATH="$T/bin:$PATH" python3 "$H/scripts/patrol.py" --once --json > "$3" 2> "$3.err"; }
-# 正向防连坐：父引擎额度 98.9% 未过重置，独立连字符引擎各自无冷却，全部只看自身账本
-PTC_Q="$PTC/quota_home"; mkdir -p "$PTC_Q/quota"
-for e in pi opencode eng; do printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_Q/quota/$e.json"; done
-pt_pat "$PTC_Q" "pi pi-ant pi-beam pi-subq opencode-ember eng-alt" "$T/pt_quota.json"; r1=$?
-python3 - "$T/pt_quota.json" <<'E'
+pt_eng() { printf '#!/bin/sh\nexit 0\n' > "$1"; chmod +x "$1"; }
+
+# 1) 额度不连坐：pi 有 98.9% 未重置额度与自身额度冷却，pi-ant 标“同一家：pi”且免费（free 不回退读订阅家族额度）但自身无任何账本 → 只 pi 冷却、不报全冷却；quota 放行 pi-ant
+PTC_Q="$PTC/quota_home"; mkdir -p "$PTC_Q/engines" "$PTC_Q/cooldown" "$PTC_Q/quota"
+pt_eng "$PTC_Q/engines/pi"
+printf '#!/bin/sh\n# 同一家：pi\n# 收费：免费\nexit 0\n' > "$PTC_Q/engines/pi-ant"; chmod +x "$PTC_Q/engines/pi-ant"
+printf '%s 测试额度冷却\n' "$until_ptc" > "$PTC_Q/cooldown/pi"
+printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_Q/quota/pi.json"
+pt_pat "$PTC_Q" "pi pi-ant" "$T/pt_quota.json"; r1=$?
+FAC_HOME="$PTC_Q" python3 - "$H/scripts" "$T/pt_quota.json" "$now_ptc" <<'E'
 import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
-assert g["engines"] == ["eng-alt", "opencode-ember", "pi", "pi-ant", "pi-beam", "pi-subq"], g
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["pi", "pi-ant"], g
 assert g["cooling_engines"] == ["pi"], g
 assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+import places, quota
+assert places.family("pi-ant") == "pi", places.family("pi-ant")
+now = float(sys.argv[3])
+line_pi, kind_pi, _ = quota.engine_block_line("", "pi", now=now)
+line_ant, kind_ant, _ = quota.engine_block_line("", "pi-ant", now=now)
+assert line_pi and kind_pi == "cooling", (line_pi, kind_pi)
+assert line_ant == "" and kind_ant == "", (line_ant, kind_ant)
 E
 r2=$?
-# 父引擎 cooldown/ 与 engine-faults/ 冷却同样不连坐独立引擎（含同级前缀）
-PTC_C="$PTC/cd_home"; mkdir -p "$PTC_C/cooldown" "$PTC_C/engine-faults"
-printf '%s 测试冷却\n' "$until_ptc" > "$PTC_C/cooldown/pi"
-printf '{"family":"pi","until":%s}\n' "$until_ptc" > "$PTC_C/engine-faults/pi.json"
-pt_pat "$PTC_C" "pi pi-ant" "$T/pt_cd.json"; r3=$?
-python3 - "$T/pt_cd.json" <<'E'
+[ "$r1$r2" = 00 ]; r_q=$?
+ok "F1b 额度不连坐：pi 98.9% 额度 + cooldown/pi 只算 pi，标“同一家：pi”的 pi-ant 不被连坐、不报 all_workers_cooling；与 quota.engine_block_line 放行 pi-ant 一致" "$r_q"
+[ "$r_q" = 0 ] || cat "$T/pt_quota.json.err" 2>/dev/null
+
+# 2) -fast 额度不误连坐：仅 cooldown/devin，devin-fast 不被判冷却、不报全冷却；quota 与 pick 放行 devin-fast
+PTC_F="$PTC/fast_home"; mkdir -p "$PTC_F/engines" "$PTC_F/cooldown"
+pt_eng "$PTC_F/engines/devin"; pt_eng "$PTC_F/engines/devin-fast"
+printf '%s 测试额度冷却\n' "$until_ptc" > "$PTC_F/cooldown/devin"
+pt_pat "$PTC_F" "devin devin-fast" "$T/pt_fast.json"; r3=$?
+FAC_HOME="$PTC_F" python3 - "$H/scripts" "$T/pt_fast.json" "$now_ptc" <<'E'
 import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
-assert g["cooling_engines"] == ["pi"], g
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["devin", "devin-fast"], g
+assert g["cooling_engines"] == ["devin"], g
 assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+import quota
+now = float(sys.argv[3])
+line_dev, kind_dev, _ = quota.engine_block_line("", "devin", now=now)
+line_fast, kind_fast, _ = quota.engine_block_line("", "devin-fast", now=now)
+assert line_dev and kind_dev == "cooling", (line_dev, kind_dev)
+assert line_fast == "" and kind_fast == "", (line_fast, kind_fast)
 E
 r4=$?
-# 变体继承保持：devin-fast 随 cooldown/devin，claude-cloud 随 quota/claude，全部冷却仍只报一条 all_workers_cooling
-PTC_V="$PTC/var_home"; mkdir -p "$PTC_V/cooldown" "$PTC_V/quota"
-printf '%s 测试冷却\n' "$until_ptc" > "$PTC_V/cooldown/devin"
-printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_V/quota/claude.json"
-pt_pat "$PTC_V" "devin devin-fast claude claude-cloud" "$T/pt_var.json"; r5=$?
-python3 - "$T/pt_var.json" <<'E'
+[ "$r3$r4" = 00 ]; r_f=$?
+ok "F1b -fast 额度不误连坐：cooldown/devin 只算 devin，不把 devin-fast 判冷却、不报 all_workers_cooling；与 quota.engine_block_line 放行 devin-fast 一致" "$r_f"
+[ "$r_f" = 0 ] || cat "$T/pt_fast.json.err" 2>/dev/null
+
+# 3) 家族故障不漏报：pi 与标“同一家：pi”的 pi-ant，写 engine-faults/pi.json 未过期 → 两者均计入 cooling_engines 并报 all_workers_cooling；
+#    与 quota._cooling_text / enginefault.active_fault_cooling（pump 拦派口径）同家族一致
+PTC_FA="$PTC/fault_home"; mkdir -p "$PTC_FA/engines" "$PTC_FA/engine-faults"
+pt_eng "$PTC_FA/engines/pi"
+printf '#!/bin/sh\n# 同一家：pi\n# 收费：免费\nexit 0\n' > "$PTC_FA/engines/pi-ant"; chmod +x "$PTC_FA/engines/pi-ant"
+printf '{"family":"pi","until":%s,"kind":"上游故障","reason":"自检 502"}\n' "$until_ptc" > "$PTC_FA/engine-faults/pi.json"
+pt_pat "$PTC_FA" "pi pi-ant" "$T/pt_fault.json"; r5=$?
+FAC_HOME="$PTC_FA" python3 - "$H/scripts" "$T/pt_fault.json" "$now_ptc" <<'E'
 import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
-eng = ["claude", "claude-cloud", "devin", "devin-fast"]
-assert g["engines"] == eng and g["cooling_engines"] == eng, g
-hits = [a for a in d.get("alerts") or [] if a.get("kind") == "all_workers_cooling"]
-assert len(hits) == 1 and all(e in hits[0]["detail"] for e in eng), (hits, d.get("alerts"))
-E
-r6=$?
-# 全冷却仍报警：pi 与独立 pi-ant 各自都在冷却（一个 cooldown、一个自身 quota 超 95%）→ 两面都算、正确报警
-PTC_A="$PTC/all_home"; mkdir -p "$PTC_A/cooldown" "$PTC_A/quota"
-printf '%s 测试冷却\n' "$until_ptc" > "$PTC_A/cooldown/pi"
-printf '{"plan":"pro","windows":[{"name":"周","used_pct":96.5,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_A/quota/pi-ant.json"
-pt_pat "$PTC_A" "pi pi-ant" "$T/pt_all.json"; r7=$?
-python3 - "$T/pt_all.json" <<'E'
-import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8")); g = d["global"]
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["pi", "pi-ant"], g
 assert g["cooling_engines"] == ["pi", "pi-ant"], g
 hits = [a for a in d.get("alerts") or [] if a.get("kind") == "all_workers_cooling"]
-assert len(hits) == 1 and all(e in hits[0]["detail"] for e in ["pi", "pi-ant"]), (hits, d.get("alerts"))
+assert len(hits) == 1 and all(e in hits[0]["detail"] for e in ("pi", "pi-ant")), (hits, d.get("alerts"))
+import enginefault, places, quota
+now = float(sys.argv[3])
+assert places.family("pi-ant") == "pi", places.family("pi-ant")
+assert enginefault.active_fault_cooling("pi", now), enginefault.read_state("pi")
+assert enginefault.active_fault_cooling(places.family("pi-ant"), now), enginefault.read_state("pi")
+text = quota._cooling_text("pi-ant", now)
+assert text and "上游故障" in text, text
+line_ant, kind_ant, until_ant = quota.engine_block_line("", "pi-ant", now=now)
+assert line_ant and kind_ant == "cooling" and until_ant > now, (line_ant, kind_ant, until_ant)
 E
-r8=$?
-[ "$r1$r2$r3$r4$r5$r6$r7$r8" = 00000000 ]; ptc_r=$?; ok "F1b 冷却归属：独立连字符引擎 pi-ant/pi-beam/pi-subq/opencode-ember/eng-alt 不继承父引擎 cooldown/engine-faults/quota、不误报全部冷却；devin-fast 与 claude-cloud 变体仍继承父冷却并报警；全部启用引擎自身都冷却时照常报 all_workers_cooling" "$ptc_r"; [ "$ptc_r" = 0 ] || { for x in quota cd var all; do cat "$T/pt_$x.json.err" 2>/dev/null; done; }
+r6=$?
+[ "$r5$r6" = 00 ]; r_fa=$?
+ok "F1b 家族故障不漏报：engine-faults/pi.json 未过期时 pi 与标“同一家：pi”的 pi-ant 均计入 cooling_engines 并触发 all_workers_cooling；与 quota._cooling_text / enginefault.active_fault_cooling（pump 拦派）一致" "$r_fa"
+[ "$r_fa" = 0 ] || cat "$T/pt_fault.json.err" 2>/dev/null
 
 # --- F2：L1 自愈与 pump.py 共用项目泵锁、重新读取最新磁盘文件，只移除确认失效的目标条目，
 #     并发写入的 inflight/verdicts/loops 与 ready.tsv 新行 100% 保留
