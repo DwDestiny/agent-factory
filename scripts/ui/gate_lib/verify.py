@@ -114,10 +114,129 @@ def _row_all_same(row, pw, bit_depth, channels, ref):
     return True, ref
 
 
-def _png_is_solid(raw, w, h, bit_depth, color_type, interlace):
+TRANSPARENT = ("T",)
+
+
+def _png_palette_entries(plte):
+    if plte is None:
+        return []
+    if isinstance(plte, (bytes, bytearray)):
+        if len(plte) % 3:
+            raise ValueError("PNG 调色板不合法")
+        return [(plte[i], plte[i + 1], plte[i + 2]) for i in range(0, len(plte), 3)]
+    out = []
+    for ent in plte:
+        if len(ent) < 3:
+            raise ValueError("PNG 调色板不合法")
+        out.append((int(ent[0]), int(ent[1]), int(ent[2])))
+    return out
+
+
+def _png_palette_same(row, pw, bit_depth, palette, trns, ref):
+    n = len(palette)
+    tlen = len(trns) if trns is not None else 0
+    if bit_depth == 8:
+        indices = row[:pw]
+    else:
+        per = 8 // bit_depth
+        mask = (1 << bit_depth) - 1
+        indices = (((row[x // per] >> (8 - bit_depth * (x % per + 1))) & mask) for x in range(pw))
+    for idx in indices:
+        if idx >= n:
+            raise ValueError("PNG 调色板索引越界")
+        r, g, b = palette[idx]
+        a = trns[idx] if idx < tlen else 255
+        key = TRANSPARENT if a == 0 else (r, g, b, a)
+        if ref is None:
+            ref = key
+        elif key != ref:
+            return False, ref
+    return True, ref
+
+
+def _png_alpha_same(row, pw, bit_depth, color_type, ref):
+    if bit_depth == 8:
+        step = 2 if color_type == 4 else 4
+        for i in range(0, pw * step, step):
+            a = row[i + step - 1]
+            if a == 0:
+                key = TRANSPARENT
+            elif color_type == 4:
+                key = (row[i], a)
+            else:
+                key = (row[i], row[i + 1], row[i + 2], a)
+            if ref is None:
+                ref = key
+            elif key != ref:
+                return False, ref
+        return True, ref
+    step = 4 if color_type == 4 else 8
+    for i in range(0, pw * step, step):
+        a = (row[i + step - 2] << 8) | row[i + step - 1]
+        if a == 0:
+            key = TRANSPARENT
+        elif color_type == 4:
+            key = ((row[i] << 8) | row[i + 1], a)
+        else:
+            key = ((row[i] << 8) | row[i + 1], (row[i + 2] << 8) | row[i + 3],
+                   (row[i + 4] << 8) | row[i + 5], a)
+        if ref is None:
+            ref = key
+        elif key != ref:
+            return False, ref
+    return True, ref
+
+
+def _png_trns_same(row, pw, bit_depth, color_type, trns_val, ref):
+    if color_type == 0:
+        if bit_depth < 8:
+            per = 8 // bit_depth
+            mask = (1 << bit_depth) - 1
+            samples = (((row[x // per] >> (8 - bit_depth * (x % per + 1))) & mask) for x in range(pw))
+        elif bit_depth == 8:
+            samples = row[:pw]
+        else:
+            samples = (((row[i] << 8) | row[i + 1]) for i in range(0, pw * 2, 2))
+        for v in samples:
+            key = TRANSPARENT if v == trns_val else (v,)
+            if ref is None:
+                ref = key
+            elif key != ref:
+                return False, ref
+        return True, ref
+    if bit_depth == 8:
+        for i in range(0, pw * 3, 3):
+            rgb = (row[i], row[i + 1], row[i + 2])
+            key = TRANSPARENT if rgb == trns_val else rgb
+            if ref is None:
+                ref = key
+            elif key != ref:
+                return False, ref
+        return True, ref
+    for i in range(0, pw * 6, 6):
+        rgb = ((row[i] << 8) | row[i + 1], (row[i + 2] << 8) | row[i + 3], (row[i + 4] << 8) | row[i + 5])
+        key = TRANSPARENT if rgb == trns_val else rgb
+        if ref is None:
+            ref = key
+        elif key != ref:
+            return False, ref
+    return True, ref
+
+
+def _png_is_solid(raw, w, h, bit_depth, color_type, interlace, plte=None, trns=None):
     channels = PNG_CHANNELS[color_type]
     bpp_bits = channels * bit_depth
     bpp_bytes = max(1, (bpp_bits + 7) // 8)
+    palette = _png_palette_entries(plte) if color_type == 3 else None
+    if color_type == 3 and not palette:
+        raise ValueError("PNG 索引色缺少合法 PLTE 块")
+    trns_gray = trns_rgb = None
+    if trns is not None:
+        if color_type == 0 and isinstance(trns, (bytes, bytearray)) and len(trns) == 2:
+            trns_gray = (trns[0] << 8) | trns[1]
+        elif color_type == 2 and isinstance(trns, (bytes, bytearray)) and len(trns) == 6:
+            trns_rgb = ((trns[0] << 8) | trns[1], (trns[2] << 8) | trns[3], (trns[4] << 8) | trns[5])
+    fast = color_type in (0, 2) and trns_gray is None and trns_rgb is None
     offset = 0
     ref = None
     for pw, ph in _png_passes(w, h, interlace):
@@ -131,7 +250,16 @@ def _png_is_solid(raw, w, h, bit_depth, color_type, interlace):
             offset += 1 + row_bytes
             unf = _unfilter_row(filt, row, prev, bpp_bytes)
             prev = unf
-            same, ref = _row_all_same(unf, pw, bit_depth, channels, ref)
+            if fast:
+                same, ref = _row_all_same(unf, pw, bit_depth, channels, ref)
+            elif color_type == 3:
+                same, ref = _png_palette_same(unf, pw, bit_depth, palette, trns, ref)
+            elif color_type in (4, 6):
+                same, ref = _png_alpha_same(unf, pw, bit_depth, color_type, ref)
+            elif color_type == 0:
+                same, ref = _png_trns_same(unf, pw, bit_depth, 0, trns_gray, ref)
+            else:
+                same, ref = _png_trns_same(unf, pw, bit_depth, 2, trns_rgb, ref)
             if not same:
                 return False
     if offset != len(raw):
@@ -145,6 +273,8 @@ def _inspect_png(f):
     decomp = None
     expected = None
     saw_ihdr = saw_idat = saw_iend = False
+    saw_plte = saw_trns = False
+    plte = trns = None
     w = h = bit_depth = color_type = interlace = 0
     chunk_no = 0
     while True:
@@ -178,9 +308,53 @@ def _inspect_png(f):
                 return _img_err("PNG 图像数据过大（%dx%d，疑似 decompression bomb）" % (w, h))
             decomp = zlib.decompressobj()
             continue
+        if ctype == b"PLTE":
+            if not saw_ihdr:
+                return _img_err("PNG 缺少 IHDR")
+            if saw_idat:
+                return _img_err("PNG 索引色缺少合法 PLTE 块（PLTE 出现在 IDAT 之后）")
+            if saw_plte:
+                return _img_err("PNG 索引色缺少合法 PLTE 块（PLTE 重复）")
+            if length == 0 or length % 3 != 0 or length > 768:
+                return _img_err("PNG 索引色缺少合法 PLTE 块（PLTE 长度 %d 不合法）" % length)
+            data = _read_exact(f, length)
+            crc = _read_exact(f, 4)
+            if data is None or crc is None:
+                return _img_err("PNG 文件被截断")
+            if zlib.crc32(ctype + data) & 0xffffffff != struct.unpack(">I", crc)[0]:
+                return _img_err("PNG PLTE 校验和不对")
+            plte = data
+            saw_plte = True
+            continue
+        if ctype == b"tRNS":
+            if not saw_ihdr:
+                return _img_err("PNG 缺少 IHDR")
+            if saw_idat:
+                return _img_err("PNG tRNS 块出现在 IDAT 之后")
+            if saw_trns:
+                return _img_err("PNG tRNS 块重复")
+            data = _read_exact(f, length)
+            crc = _read_exact(f, 4)
+            if data is None or crc is None:
+                return _img_err("PNG 文件被截断")
+            if zlib.crc32(ctype + data) & 0xffffffff != struct.unpack(">I", crc)[0]:
+                return _img_err("PNG tRNS 校验和不对")
+            if color_type == 3:
+                if not saw_plte or length == 0 or length > len(plte) // 3:
+                    return _img_err("PNG tRNS 长度不合法")
+            elif color_type in (0, 2):
+                if length != (2 if color_type == 0 else 6):
+                    return _img_err("PNG tRNS 长度不合法")
+            else:
+                return _img_err("PNG tRNS 不适用于带 Alpha 的颜色类型")
+            trns = data
+            saw_trns = True
+            continue
         if ctype == b"IDAT":
             if not saw_ihdr:
                 return _img_err("PNG 缺少 IHDR")
+            if color_type == 3 and not saw_plte:
+                return _img_err("PNG 索引色缺少合法 PLTE 块")
             data = _read_exact(f, length)
             crc = _read_exact(f, 4)
             if data is None or crc is None:
@@ -239,7 +413,7 @@ def _inspect_png(f):
     if not decomp.eof or len(raw) != expected:
         return _img_err("PNG IDAT 压缩流损坏或截断")
     try:
-        solid = _png_is_solid(raw, w, h, bit_depth, color_type, interlace)
+        solid = _png_is_solid(raw, w, h, bit_depth, color_type, interlace, plte=plte, trns=trns)
     except ValueError as e:
         return _img_err(str(e))
     return {"format": "PNG", "width": w, "height": h, "solid": solid}, None
@@ -549,6 +723,10 @@ def widths_from_name(name):
         if m:
             w = int(m.group(1))
             return [w] if w > 0 else []
+    m = re.search(r"(?<=[_-])(\d{3,4})(?:px|x\d{3,4})?(?=[_-])", stem)
+    if m:
+        w = int(m.group(1))
+        return [w] if w > 0 else []
     return []
 
 
