@@ -384,10 +384,11 @@ def write_marker(root, out_dir, reason, drop=False):
         marker = os.path.join(p, "stopped_by_user")
         if os.path.islink(marker):
             return ""
-        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        epoch = int(time.time())
+        now = time.time()
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        epoch = f"{now:.6f}"
         rnd = current_round(p)
-        head = "原因：%s\n时间：%s\nepoch：%d\n" % (reason or "用户要求停止", ts, epoch)
+        head = "原因：%s\n时间：%s\nepoch：%s\n" % (reason or "用户要求停止", ts, epoch)
         if rnd:
             head += "round：%s\n" % rnd
         text = head + "状态：stopped_by_user（用户主动停止；非 envfail，不算环境失败，不连累重派计数）\n"
@@ -417,10 +418,11 @@ def write_dropped_marker(root, job, reason):
         marker = os.path.join(p, "dropped_by_user")
         if os.path.islink(marker):
             return ""
-        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        epoch = int(time.time())
+        now = time.time()
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        epoch = f"{now:.6f}"
         rnd = current_round(p)
-        head = "原因：%s\n时间：%s\nepoch：%d\n" % (reason or "用户要求取消", ts, epoch)
+        head = "原因：%s\n时间：%s\nepoch：%s\n" % (reason or "用户要求取消", ts, epoch)
         if rnd:
             head += "round：%s\n" % rnd
         text = head + "状态：dropped_by_user（用户 --drop 取消，不再回队）\n动作：drop\n"

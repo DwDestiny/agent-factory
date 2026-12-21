@@ -3880,10 +3880,10 @@ def clear_dropped_markers(root, job):
 
 
 def _marker_round_epoch(text):
-    """从用户停活/取消标记里读 round 令牌和 epoch 时间戳（老标记没有就返回空/0）。"""
+    """从用户停活/取消标记里读 round 令牌和 epoch 秒（支持浮点秒；老标记没有就返回空/0.0）。"""
     mr = re.search(r"(?m)^\s*(?:round|轮次)\s*[:：]\s*(\S+)", text or "", re.I)
-    me = re.search(r"(?m)^\s*(?:epoch|时间戳)\s*[:：]\s*(\d+)", text or "", re.I)
-    return (mr.group(1).strip() if mr else "", int(me.group(1)) if me else 0)
+    me = re.search(r"(?m)^\s*(?:epoch|时间戳)\s*[:：]\s*(\d+(?:\.\d+)?)", text or "", re.I)
+    return (mr.group(1).strip() if mr else "", float(me.group(1)) if me else 0.0)
 
 
 def _current_round_id(root, job, outcome, info):
@@ -3900,8 +3900,8 @@ def _current_round_id(root, job, outcome, info):
 
 def _drop_marker_is_current(path, text, cur_round, started):
     """标记是不是本轮写的：有 round 令牌先按令牌核，并且 epoch/mtime 必须 >= 本轮 started；
-    没有可核对令牌时也只认 epoch/mtime >= 本轮 started。"""
-    mr, epoch = _marker_round_epoch(text)
+    新式浮点 epoch 按浮点比；旧式整秒 epoch 同整数秒时回退看高精度 mtime；无 epoch 时按 mtime。"""
+    mr, _epoch = _marker_round_epoch(text)
     if cur_round and mr and mr != cur_round:
         return False
     if started <= 0:
@@ -3910,8 +3910,19 @@ def _drop_marker_is_current(path, text, cur_round, started):
         mtime = os.path.getmtime(path)
     except OSError:
         return False
-    ts = float(epoch) if epoch > 0 else float(mtime)
-    return ts >= started
+    me = re.search(r"(?m)^\s*(?:epoch|时间戳)\s*[:：]\s*(\d+(?:\.\d+)?)", text or "", re.I)
+    if me:
+        raw = me.group(1)
+        if "." in raw:
+            return float(raw) >= started
+        e_int = int(raw)
+        s_int = int(started)
+        if e_int < s_int:
+            return False
+        if e_int > s_int:
+            return True
+        return float(mtime) >= started
+    return float(mtime) >= started
 
 
 def dropped_by_user(root, job, outcome, info, fac_rc=None):

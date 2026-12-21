@@ -2215,3 +2215,130 @@ dk2_py=$?
 cln; rm -rf _tmp/factory/pdropchk* _tmp/factory/pdropchk2* _tmp/wt-pdropchk*
 ok "排队检查活 fac stop --drop：删队列并写 dropped_by_user 标记、同步收口 checks 待跑步/挂起/等待项，泵一步不重排；泵对带标记的悬空检查步兜底收口且不误清无标记步" $r
 
+
+# ps-new9. 同整数秒内 --drop 时间戳精度：stop_job 写高精度浮点 epoch；pump 对浮点 epoch 按浮点比，
+#          对旧式整秒 epoch 同整数秒回退看高精度 mtime，不能把同一秒内后发生的真实 --drop 误判成旧轮；
+#          早于 started 的旧轮标记（含同整数秒早 0.2 秒）仍判 False，不误杀新轮。
+#          （负向核对：stop 写整秒 epoch 或 pump 直接拿整秒 epoch 与浮点 started 比，同秒正条红；同秒旧轮不核 mtime/epoch，负条红）
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYDSEC'
+import os, sys, tempfile, shutil
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+root = tempfile.mkdtemp(prefix="dropsec-", dir=sys.argv[2])
+try:
+    fd = os.path.join(root, "_tmp", "factory", "ps")
+    out = os.path.join(fd, "out-zcode")
+    os.makedirs(out)
+    started = 1797880000.45
+    info = {"engine": "zcode", "round": "r1", "started": started}
+    outcome = {"out": out, "rc": 0}
+
+    def write_both(text, mtime):
+        for name in ("dropped_by_user", "stopped_by_user"):
+            p = os.path.join(out, name)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.utime(p, (mtime, mtime))
+
+    # 正向：新式高精度浮点 epoch >= started
+    write_both("round：r1\nepoch：1797880000.720000\n动作：drop\n", 1797880000.72)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is True, "浮点 epoch 同秒应算本轮"
+    # 正向：旧式整秒 epoch 恰同整数秒，回退高精度 mtime >= started
+    write_both("round：r1\nepoch：1797880000\n动作：drop\n", 1797880000.65)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is True, "整秒同秒且 mtime 晚于 started 应算本轮"
+    # 正向：无 epoch 按 mtime
+    write_both("round：r1\n动作：drop\n", 1797880000.50)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is True, "无 epoch 按 mtime 应算本轮"
+    # 正向：旧式整秒 epoch 晚于 started 所在整数秒，即使 mtime 旧也算本轮
+    write_both("round：r1\nepoch：1797880001\n动作：drop\n", 1797880000.10)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is True, "整秒 epoch 晚一轮应算本轮"
+    # 负向：上一轮同整数秒但早 0.2 秒（epoch/mtime 都 < started）
+    write_both("round：r1\nepoch：1797880000.250000\n动作：drop\n", 1797880000.25)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "同秒早于 started 的浮点标记不得算本轮"
+    # 负向：旧式整秒同整数秒但 mtime 早于 started
+    write_both("round：r1\nepoch：1797880000\n动作：drop\n", 1797880000.25)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "整秒同秒且 mtime 早于 started 不得算本轮"
+    # 负向：旧式整秒 epoch 早于 started 整数秒，即使 mtime 很新也 False
+    write_both("round：r1\nepoch：1797879999\n动作：drop\n", 1797880001.0)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "整秒 epoch 早一轮不得算本轮"
+    # 负向：浮点 epoch 略早于 started，即使 mtime 很新也 False
+    write_both("round：r1\nepoch：1797880000.440000\n动作：drop\n", 1797880000.72)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "浮点 epoch 早于 started 不得算本轮"
+    # 负向：round 不匹配
+    write_both("round：r0-old\nepoch：1797880000.720000\n动作：drop\n", 1797880000.72)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "旧 round 不得算本轮"
+    assert pump._marker_round_epoch("epoch：1797880000.450000\n") == ("", 1797880000.45), "应解析浮点 epoch"
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYDSEC
+ds_py=$?
+
+# 真实流程：启动慢活，停稳后把该轮 started 设成刚发生的浮点秒，在同一整数秒内立刻 fac stop --drop，
+# 断言 stop 写浮点 epoch、dropped_by_user() True 且 finalize 不回队。
+ds_real=0; ds_run=0; ds_ready=0; ds_stop=0; ds_chk=0
+cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow*
+for ds_attempt in 1 2 3; do
+  cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow*
+  qjob pdropsecslow 作者 zcode 0.5 ""
+  runstep 1; ds_run=$?
+  waitfor '[ -f _tmp/factory/running/pdropsecslow-zcode ] && ls "$CF/leases"/*__pdropsecslow-zcode >/dev/null 2>&1' 60; ds_ready=$?
+  python3 - "$PWD" <<'PYDSSET'
+import json, os, sys, time
+root = sys.argv[1]
+p = os.path.join(root, ".factory", "pump", "state.json")
+st = json.load(open(p, encoding="utf-8"))
+info = (st.get("inflight") or {}).get("pdropsecslow")
+assert info, "应有在跑登记"
+# 对齐到整数秒开头后把 started 记成刚发生的浮点秒，保证 stop 与 started 同整数秒
+t = time.time()
+if t - int(t) > 0.05:
+    time.sleep(1.02 - (t - int(t)))
+info["started"] = time.time()
+tmp = p + ".tmp.dropsec"
+json.dump(st, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
+os.replace(tmp, p)
+PYDSSET
+  ds_set=$?
+  bash "$F" stop pdropsecslow --drop --reason '同秒取消' --json > "$T/dropsec.json" 2> "$T/dropsec.err"; ds_stop=$?
+  PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" <<'PYDSR'
+import json, os, re, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+root = sys.argv[2]
+job = "pdropsecslow"
+st = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+info = (st.get("inflight") or {}).get(job)
+assert info, "应有在跑登记"
+out = os.path.join(root, "_tmp", "factory", job, "out-zcode")
+marker = os.path.join(out, "dropped_by_user")
+text = open(marker, encoding="utf-8").read()
+m = re.search(r"(?m)^\s*epoch\s*[:：]\s*(\S+)", text)
+assert m, text
+raw = m.group(1)
+assert "." in raw, "stop 写入的 epoch 应为高精度浮点秒，实际：%r" % raw
+started = float(info.get("started") or 0)
+if int(float(raw)) != int(started):
+    print("跨整数秒重试 started=%r epoch=%s" % (started, raw))
+    sys.exit(42)
+outcome = pump.read_outcome(root, job, started, info.get("round", ""))
+assert pump.dropped_by_user(root, job, outcome, info, 0) is True, "同整数秒 --drop 应认本轮"
+PYDSR
+  ds_chk=$?
+  if [ "$ds_chk" = 42 ]; then
+    killsteps; cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow*
+    continue
+  fi
+  if [ "$ds_run$ds_ready$ds_set$ds_stop$ds_chk" = "00000" ]; then ds_real=1; fi
+  break
+done
+ds_fin=1; ds_noq=1; ds_state=1
+if [ "$ds_real" = 1 ]; then
+  gone; runstep 0; ds_fin=$?
+  grep -q '已被用户 --drop 取消，不再回队' "$T/step.out"; ds_noq=$?
+  [ ! -e .factory/queue/pdropsecslow ] && python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pdropsecslow" not in d.get("inflight",{}) else 1)'; ds_state=$?
+  [ "$ds_fin$ds_noq$ds_state" = "000" ] || ds_real=0
+fi
+killsteps; cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow* _tmp/wt-pdropsecslow
+[ "$ds_py$ds_real" = "00" ]; r=$?
+[ $r = 0 ] || { echo "--ps-new9 py=$ds_py real=$ds_real run=$ds_run ready=$ds_ready set=$ds_set stop=$ds_stop chk=$ds_chk fin=$ds_fin noq=$ds_noq state=$ds_state--"; cat "$T/dropsec.json" "$T/dropsec.err" "$T/step.out" 2>/dev/null | tail -40; }
+ok "同整数秒内 --drop 时间戳精度：stop 写高精度浮点 epoch，pump 同秒整秒标记回退 mtime 判本轮、旧轮早于 started 仍 False；真实 fac stop --drop 同秒认本轮且 finalize 不回队" $r
