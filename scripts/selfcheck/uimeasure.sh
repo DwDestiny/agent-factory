@@ -614,6 +614,28 @@ open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
 PYPNG
 chmod +x "$T/bin/uipng"
 ui_png() { "$T/bin/uipng" "$@"; }
+cat > "$T/bin/uijpg" <<'PYJPG'
+#!/usr/bin/env python3
+import struct, sys
+path, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+# 最小合法 JPEG 头：FFD8 + SOF0（精度 8、高、宽、1 个分量）+ EOI
+data = b"\xff\xd8\xff\xc0\x00\x0b\x08" + struct.pack(">HH", h, w) + b"\x01\x01\x11\x00\xff\xd9"
+open(path, "wb").write(data)
+PYJPG
+chmod +x "$T/bin/uijpg"
+ui_jpg() { "$T/bin/uijpg" "$@"; }
+cat > "$T/bin/uiwebp" <<'PYWEBP'
+#!/usr/bin/env python3
+import struct, sys
+path, w, h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+# 最小合法 WebP（VP8X）：RIFF/WEBP + VP8X 块，宽高各存减去 1 的 24 位小端值
+payload = b"\x00" * 4 + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little")
+chunk = b"VP8X" + struct.pack("<I", len(payload)) + payload
+body = b"WEBP" + chunk
+open(path, "wb").write(b"RIFF" + struct.pack("<I", len(body)) + body)
+PYWEBP
+chmod +x "$T/bin/uiwebp"
+ui_webp() { "$T/bin/uiwebp" "$@"; }
 ev1="$ug/ev1"; mkdir -p "$ev1/shots"
 ui_png "$ev1/shots/home__normal__1440.png" 1440 900
 ui_png "$ev1/shots/home__normal__390.png" 390 844
@@ -988,6 +1010,104 @@ vo="$(uig verify "$r141p6" --root "$vp" 2>&1)"; vrc=$?
 [ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390'
 ugr=$?
 ok "#141 verify 条目与文件名都无声明宽度时按真实像素宽度参与桌面/移动双宽判定退 0" $ugr
+
+# #141 F1 返工：404 页面文件名不再把开头页面编号当声明宽度；显式 width 优先，缺省只认文件名末尾宽度段
+r141f1="$ug/r141_404_explicit"; rm -rf "$r141f1"; mkdir -p "$r141f1/shots"
+ui_png "$r141f1/shots/404__normal__1440.png" 1440 900
+ui_png "$r141f1/shots/404__normal__390.png" 390 844
+cat > "$r141f1/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal","width":1440},
+ {"file":"shots/404__normal__390.png","page":"404","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141f1/measure.json"
+vo="$(uig verify "$r141f1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 F1 verify 404__normal__1440/390.png 带显式 width 1440/390 退 0，不把页面编号 404 当声明宽度" $ugr
+r141f2="$ug/r141_404_nowidth"; rm -rf "$r141f2"; mkdir -p "$r141f2/shots"
+ui_png "$r141f2/shots/404__normal__1440.png" 1440 900
+ui_png "$r141f2/shots/404__normal__390.png" 390 844
+cat > "$r141f2/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal"},
+ {"file":"shots/404__normal__390.png","page":"404","state":"normal"}]
+EOF
+printf '[]\n' > "$r141f2/measure.json"
+vo="$(uig verify "$r141f2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过' && has "$vo" '1440' && has "$vo" '390' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 F1 verify 404__normal__1440/390.png 不带显式 width 时回退文件名末尾宽度 1440/390 退 0" $ugr
+r141f3="$ug/r141_404_mismatch"; rm -rf "$r141f3"; mkdir -p "$r141f3/shots"
+ui_png "$r141f3/shots/404__normal__1440.png" 400 300
+ui_png "$r141f3/shots/404__normal__390.png" 390 844
+cat > "$r141f3/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal"},
+ {"file":"shots/404__normal__390.png","page":"404","state":"normal"}]
+EOF
+printf '[]\n' > "$r141f3/measure.json"
+vo="$(uig verify "$r141f3" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '真实尺寸 400x300 与声明宽度 1440 不符' && ! has "$vo" '声明宽度 404'
+ugr=$?
+ok "#141 F1 verify 404__normal__1440.png 实为 400x300 退 2 并报与声明宽度 1440 不符，不报 404" $ugr
+r141f4="$ug/r141_file_first"; rm -rf "$r141f4"; mkdir -p "$r141f4/shots"
+ui_png "$r141f4/shots/404__normal__1440.png" 1440 900
+ui_png "$r141f4/shots/404__normal__390.png" 390 844
+cat > "$r141f4/manifest.json" <<'EOF'
+[{"file":"shots/404__normal__1440.png","page":"404","state":"normal","name":"404__normal__390.png"},
+ {"file":"shots/404__normal__390.png","page":"404","state":"normal","name":"404__normal__1440.png"}]
+EOF
+printf '[]\n' > "$r141f4/measure.json"
+vo="$(uig verify "$r141f4" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 F1 verify 未给显式宽度时 file 字段宽度优先于 name 回退，不把两者数字混进声明宽度" $ugr
+r141j1="$ug/r141_jpeg_ok"; rm -rf "$r141j1"; mkdir -p "$r141j1/shots"
+ui_jpg "$r141j1/shots/home__normal__1440.jpg" 1440 900
+ui_jpg "$r141j1/shots/home__normal__390.jpg" 390 844
+cat > "$r141j1/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.jpg","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.jpg","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141j1/measure.json"
+vo="$(uig verify "$r141j1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify 合法 SOF0 头 JPEG（1440x900/390x844）放行退 0" $ugr
+r141j2="$ug/r141_jpeg_bad"; rm -rf "$r141j2"; mkdir -p "$r141j2/shots"
+ui_jpg "$r141j2/shots/home__normal__1280.jpg" 400 300
+ui_jpg "$r141j2/shots/home__normal__390.jpg" 390 844
+cat > "$r141j2/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1280.jpg","page":"home","state":"normal","width":1280},
+ {"file":"shots/home__normal__390.jpg","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141j2/measure.json"
+vo="$(uig verify "$r141j2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '真实尺寸 400x300 与声明宽度 1280 不符'
+ugr=$?
+ok "#141 verify JPEG 真实尺寸 400x300 声明 1280 不符退 2" $ugr
+r141w1="$ug/r141_webp_ok"; rm -rf "$r141w1"; mkdir -p "$r141w1/shots"
+ui_webp "$r141w1/shots/home__normal__1440.webp" 1440 900
+ui_webp "$r141w1/shots/home__normal__390.webp" 390 844
+cat > "$r141w1/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.webp","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.webp","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141w1/measure.json"
+vo="$(uig verify "$r141w1" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "#141 verify 合法 VP8X 头 WebP（1440x900/390x844）放行退 0" $ugr
+r141w2="$ug/r141_webp_bad"; rm -rf "$r141w2"; mkdir -p "$r141w2/shots"
+ui_webp "$r141w2/shots/home__normal__1280.webp" 400 300
+ui_webp "$r141w2/shots/home__normal__390.webp" 390 844
+cat > "$r141w2/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1280.webp","page":"home","state":"normal","width":1280},
+ {"file":"shots/home__normal__390.webp","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141w2/measure.json"
+vo="$(uig verify "$r141w2" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '真实尺寸 400x300 与声明宽度 1280 不符'
+ugr=$?
+ok "#141 verify WebP 真实尺寸 400x300 声明 1280 不符退 2" $ugr
 
 bp="$ug/bp"; mkdir -p "$bp/.factory" "$bp/src"
 printf '.wild { color: #ff00aa; }\n' > "$bp/src/wild.css"
