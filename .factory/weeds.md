@@ -152,6 +152,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前用同 provider/model 最小 probe；同 provider×model 连续 2 次失败/超时即熔断换家；驱动失败退出把最后事件与“未开工”固化进 stdout；空 stdout 时连 source=prose/none 兜底也判 valid=false；每轮 brief.run 留快照不覆盖 | v013-ci-ux-fix-验收（pi-beam）2026-12-21：out-pi-beam rc=1 elapsed=203s stdout.txt 0B、无 notes/verdict/证据；raw.ndjson 42 行 4 个 agent_start、0 工具调用、usage total=0；driver-remote.log 4 次“模型出错”；A1-A3 未跑；result.json BLOCKED source=prose valid=true；brief.run.md 已被 r6 覆盖（当轮 r5-60720e54 见 brief.full.md） | 无 | 待拔根 |
+| 过程差评·效率：同 provider×model 连续 2 次错误即熔断写冷却换家，不在同一会话原样重投；单请求超时/重试上限≤90s；调度层按健康状态派工 | v013-ci-ux-fix-验收（pi-beam）2026-12-21：203 秒内 4 次原样请求 openkodo beam-1.0-contributor 均 stopReason=error（raw 4 个 agent_start/message_end，0 工具、0 token、无换家） | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预建 notes 骨架；失败/中断退出把原因、最后事件、heartbeat、handover 固化进 stdout；空 stdout/无交付判 valid=false 并标 ENV | v013-ci-ux-fix-验收（pi-beam）2026-12-21：stdout.txt 0B、无 notes.md/handover/verdict/最终报告，未交代做到哪卡在哪；result.json BLOCKED source=prose valid=true（空交付仍标有效）；raw 无工具调用未见禁用命令 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe opencode 免费额度并避开已限流引擎；额度尽一次熔断标 ENV 改派；空交付不记 valid=true | v014-release-wtpath（opencode）2026-12-21：out-opencode rc=75（15:39:02 Free usage limit reached）、stdout.txt/raw.ndjson 0B、usage total=0、0 提交（HEAD afca04b9 前轮）；A1 gates2b/A2 gates+text/A3 全未跑；result.json BLOCKED source=none valid=true | 无 | 待拔根 |
+| 过程差评·效率：同 provider×model 记冷却并在冷却期内不派；额度尽由调度层换健康工人；派前最小 probe 查额度 | v014-release-wtpath（opencode）2026-12-21：0 token/0 步/约 1 分钟即 rc=75；同 provider×model 当日已多次 Free usage limit reached，派工时未避开也未换家 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预建 notes 骨架；rc=75 退出把 quota-exhausted、stderr 最后事件与“未开工”写进 stdout；result 标 ENV/valid=false 而非 valid=true | v014-release-wtpath（opencode）2026-12-21：stdout 0B、raw 0B、无 notes.md/handover/报告，未交代做到哪卡在哪；result.json BLOCKED source=none valid=true；无命令轨迹可核禁用命令 | 无 | 待拔根 |
+| 过程差评·要求：派前 probe 免费额度；同引擎×模型额度尽/连续 2 次失败即熔断换 pi-ant（同件 pi-ant 21:38-21:48 已交 4a6f75e/5edd4a27）；控制器按 round/job/step 清旧 _tmp/evidence/result.json，禁止跨轮收表 | v014-stop-drop（opencode）2026-12-21：本轮 r8-e1a0e47c（25 分钟单点收口）21:24 派工 21:26 rc=75 Free usage limit reached；stdout/raw 0B、usage 0、无新提交（HEAD d699d3c3 前轮）；A1-A3 未跑；out-opencode/result.json 收进 r7-2f20b919 旧表（round 对不上、A1 expect 被写过、回执对不上，valid=false） | 无 | 待拔根 |
+| 过程差评·效率：同 provider×model 记冷却期间不再派；额度尽一次熔断换家；调度层按健康状态/冷却过滤工人 | v014-stop-drop（opencode）2026-12-21：0 token/0 步/2 分钟失败；同 job opencode 已连续 3 轮 rc=75（old/1221-194502、old/1221-212353、当前 r8）全撞同一免费额度，纯浪费轮次 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预建 notes；rc=75 退出固化原因/未执行项进 stdout；控制器只收本轮新表并归档旧表，空交付标 valid=false/ENV | v014-stop-drop（opencode）2026-12-21：stdout 0B、raw 0B、无 notes.md/handover/报告，未交代做到哪卡在哪；stderr 有 quota 错误但未固化进 stdout；result.json 是上一轮旧表（status PASS/why 旧轮，valid=false），本轮无交付交代；raw 0B 无命令轨迹 | 无 | 待拔根 |
 | 过程差评·要求：派前用同 provider/model 最小 probe 查额度并避开 429 线路；429 一次熔断按引擎×模型写冷却改派别家；驱动失败路径把最后事件与“未开工”固化进 stdout；空交付 valid=false；每轮 brief.run 留快照不覆盖 | hotfix-141-ui-png-ihdr（pi-beam）2026-12-21：out-pi-beam rc=1、elapsed_s=15、raw.ndjson 37 行 4 个 agent_start 0 工具调用 0 token、usage.json 全 0、stdout.txt 0B、driver-remote.log 429 Too Many Requests、cooldown 免费次数当天用完；A1-A3 全未跑（HEAD 仍 b2adfbfa）；brief.run.md 已被 13:35 第 3 轮覆盖，当轮见 out-pi-beam/brief.full.md（r1-9223597e/35 分） | 无 | 待拔根 |
 | 过程差评·效率：同 provider×model 连续 2 次 429/超时即熔断写冷却换健康工人，单请求超时≤90s；不在同一会话原样重投 | hotfix-141-ui-png-ihdr（pi-beam）2026-12-21：15 秒内 3 次 auto_retry_start 同一 429 请求、0 工具调用、0 token、无换家即结束，A1-A3 零产出 | 无 | 待拔根 |
 | 过程差评·规矩：驱动开工预建 notes 骨架；失败/限流退出时把最后事件、心跳与 handover 固化进 stdout；空 stdout 判 valid=false | hotfix-141-ui-png-ihdr（pi-beam）2026-12-21：stdout.txt 0B、stderr 0B、无 notes.md/handover/报告；“没做完写清做到哪卡在哪”未履行；result.json BLOCKED source=none valid=true（空交付仍标有效）；raw 无工具调用，未见禁用命令 | 无 | 待拔根 |
@@ -483,6 +492,18 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - `新21/新18`（功能地图与文档漂移）：`ci-kit.md:119` 过时注记、`engines/README.md:105` 缺 `timeout_zero`、`remote-lifecycle.md` 补 `#139` 与 `BASE=beta`、`health-score.md` 补按引擎隔离，均排入 `v0.14.0` Wave 2 统一清零。
 2. **新提 新58**：
    - **新58（自检把待拦行为断言成“应放行”，假绿夹具锁死漏洞）**：`hotfix-141` r2 `uimeasure.sh` 把 17 字节无扫描载荷 JPEG 头写成正例，致 A1 全绿仍被打回；后续拦截类自检必须附“撤回修复必红”负向验证，验收用独立样本复测。
+
+## 第二十三次巡园 2026-12-21（garden-sweep-1221-2224，pi-ant）
+
+窗口自 `2026-12-21 17:44:29`（`beta` 合入 PR `#143`/`#144`/`#145` 及在途 `v014-patrol-cooling-fix`、`v014-stop-drop`）；读完 38 份 stdout（7 份 0B），过程打分 3 件（9 行由 `fac swept` 自动入账）。
+
+1. **新提 新59 / 新60**：
+   - **新59（验收把同提交阻断降级成轻仍交 PASS）**：`v014-legacy-fixtures` r1 同提交审查报 `F1[阻断]`、走查报 `NOT_VERIFIED`，验收把同问题降为 `F1[轻]` 交 `PASS`；后续在 `verify-factory` 与 `forms.py` 补同提交审查/走查结论与严重度互核。
+   - **新60（CI 0 步排队取消/空日志仍判 FAIL+中 finding）**：GitHub Actions `macos-latest` 排队超时 0 步 `cancelled` 仍被记成 `FAIL` 并写空 `ci.log`；后续应按 `ENV` 重试且不计代码失败。
+2. **老类复发与下轮收口**：
+   - `新25/新53`（`opencode` 3 次因跨厂商均衡被拉去撞免费限额，将在 Wave 2 `v014-cache-sticky` 根治）；
+   - `新18/新21`（`patrol.py` 已在 `c9f44e10` 直接复用 `quota.engine_block_line` 唯一真源；发版收口时同步补齐 `patrol.md`、双语 README 与 `fac help` 的 `fac stop --drop`）。
+
 
 
 
