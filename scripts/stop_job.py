@@ -355,6 +355,25 @@ def _write_text_marker(path, text):
         return False
 
 
+def current_round(out_dir):
+    """当前轮次令牌：先看这一轮 out 目录的 round，再看活目录的 round；都没有返回空。"""
+    if not out_dir:
+        return ""
+    cands = [os.path.join(out_dir, "round"),
+             os.path.join(os.path.dirname(os.path.abspath(out_dir)), "round")]
+    for p in cands:
+        try:
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            with open(p, encoding="utf-8", errors="replace") as f:
+                t = f.read(200).strip()
+            if t:
+                return t
+        except OSError:
+            continue
+    return ""
+
+
 def write_marker(root, out_dir, reason, drop=False):
     p = safe_out_dir(root, out_dir)
     if not p:
@@ -366,7 +385,12 @@ def write_marker(root, out_dir, reason, drop=False):
         if os.path.islink(marker):
             return ""
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        text = "原因：%s\n时间：%s\n状态：stopped_by_user（用户主动停止；非 envfail，不算环境失败，不连累重派计数）\n" % (reason or "用户要求停止", ts)
+        epoch = int(time.time())
+        rnd = current_round(p)
+        head = "原因：%s\n时间：%s\nepoch：%d\n" % (reason or "用户要求停止", ts, epoch)
+        if rnd:
+            head += "round：%s\n" % rnd
+        text = head + "状态：stopped_by_user（用户主动停止；非 envfail，不算环境失败，不连累重派计数）\n"
         if drop:
             text += "动作：drop\n"
         if not _write_text_marker(marker, text):
@@ -374,7 +398,7 @@ def write_marker(root, out_dir, reason, drop=False):
         if drop:
             dropped = os.path.join(p, "dropped_by_user")
             if not os.path.islink(dropped):
-                dtext = "原因：%s\n时间：%s\n状态：dropped_by_user（用户 --drop 取消，不再回队）\n动作：drop\n" % (reason or "用户要求停止", ts)
+                dtext = head + "状态：dropped_by_user（用户 --drop 取消，不再回队）\n动作：drop\n"
                 _write_text_marker(dropped, dtext)
         return marker
     except OSError:

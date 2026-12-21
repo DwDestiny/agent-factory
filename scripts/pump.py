@@ -1887,6 +1887,7 @@ def launch(root, job, spec, st, children, step_mode=False):
         os.unlink(rcfile)
     except OSError:
         pass
+    clear_dropped_markers(root, job)   # 新轮开跑前清掉上一轮残留的 --drop 标记，旧轮取消不得误杀新轮
     env["FAC_PUMP_RC"] = rcfile
     secs = str(run_timeout_seconds(spec))
     if role == "验收":
@@ -3835,51 +3836,92 @@ def stopped_by_user(root, job, outcome, info, fac_rc=None):
 
 
 def _user_marker_paths(root, job, outcome, info):
-    """用户停活/取消标记可能落在的位置：这一轮 out 目录、活目录、以及活目录下所有 out-*。"""
+    """本轮用户取消标记只看本次运行对应的 out 目录（不扫活目录和别的 out-*，旧轮残留不得误杀新轮）。"""
     out = (outcome or {}).get("out") or ""
-    cands = []
     if out:
-        cands.append(out)
-    fd = os.path.join(root, "_tmp", "factory", job)
-    cands.append(fd)
+        return [out]
     eng = str((info or {}).get("engine") or "")
     if eng:
-        cands.append(os.path.join(fd, "out-" + eng))
+        return [os.path.join(root, "_tmp", "factory", job, "out-" + eng)]
+    return []
+
+
+def clear_dropped_markers(root, job):
+    """派新轮次前清掉 _tmp/factory/<job>/ 与 out-*/ 里上一轮残留的 dropped_by_user。"""
+    fd = os.path.join(root, "_tmp", "factory", job)
+    dirs = [fd]
     try:
-        for n in os.listdir(fd):
-            if n.startswith("out-"):
-                cands.append(os.path.join(fd, n))
+        dirs += [os.path.join(fd, n) for n in os.listdir(fd) if n.startswith("out-")]
     except OSError:
         pass
-    out_list, seen = [], set()
-    for d in cands:
-        if not d:
-            continue
-        real = os.path.realpath(os.path.abspath(d))
-        if real in seen:
-            continue
-        seen.add(real)
-        out_list.append(d)
-    return out_list
+    removed = 0
+    for d in dirs:
+        p = os.path.join(d, "dropped_by_user")
+        try:
+            if os.path.isfile(p) and not os.path.islink(p):
+                os.unlink(p)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _marker_round_epoch(text):
+    """从用户停活/取消标记里读 round 令牌和 epoch 时间戳（老标记没有就返回空/0）。"""
+    mr = re.search(r"(?m)^\s*(?:round|轮次)\s*[:：]\s*(\S+)", text or "", re.I)
+    me = re.search(r"(?m)^\s*(?:epoch|时间戳)\s*[:：]\s*(\d+)", text or "", re.I)
+    return (mr.group(1).strip() if mr else "", int(me.group(1)) if me else 0)
+
+
+def _current_round_id(root, job, outcome, info):
+    r = str((info or {}).get("round") or "").strip()
+    if r:
+        return r
+    out = (outcome or {}).get("out") or ""
+    if out:
+        t = read_text(os.path.join(out, "round")).strip()
+        if t:
+            return t
+    return read_text(os.path.join(root, "_tmp", "factory", job, "round")).strip()
+
+
+def _drop_marker_is_current(path, text, cur_round, started):
+    """标记是不是本轮写的：有 round 令牌先按令牌核；没有可核对令牌时只认 epoch/mtime >= 本轮 started。"""
+    mr, epoch = _marker_round_epoch(text)
+    if cur_round and mr:
+        return mr == cur_round
+    if started <= 0:
+        return False
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return False
+    ts = float(epoch) if epoch > 0 else float(mtime)
+    return ts >= started - 1
 
 
 def dropped_by_user(root, job, outcome, info, fac_rc=None):
-    """--drop 取消标记：目录里有非软链普通文件 dropped_by_user，或 stopped_by_user 写着“动作：drop”。
-    不看退出码：--drop 就是要连已经跑完的这轮也彻底取消、不回队。"""
+    """--drop 取消标记：只认本次运行 out 目录里本轮写的 dropped_by_user，或 stopped_by_user 写着“动作：drop”。
+    按 round 令牌或 epoch/mtime >= 本轮 started 隔离旧轮；不看退出码：--drop 连已经跑完的这轮也取消、不回队。"""
+    cur_round = _current_round_id(root, job, outcome, info)
+    try:
+        started = float((info or {}).get("started") or 0)
+    except (TypeError, ValueError):
+        started = 0.0
     for d in _user_marker_paths(root, job, outcome, info):
-        drop = os.path.join(d, "dropped_by_user")
-        if os.path.isfile(drop) and not os.path.islink(drop):
-            return True
-        marker = os.path.join(d, "stopped_by_user")
-        if not os.path.isfile(marker) or os.path.islink(marker):
-            continue
-        try:
-            with open(marker, encoding="utf-8", errors="replace") as f:
-                text = f.read(65536)
-        except OSError:
-            continue
-        if re.search(r"动作\s*[:：]\s*drop\b", text, re.I):
-            return True
+        for name in ("dropped_by_user", "stopped_by_user"):
+            path = os.path.join(d, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read(65536)
+            except OSError:
+                continue
+            if name == "stopped_by_user" and not re.search(r"动作\s*[:：]\s*drop\b", text, re.I):
+                continue
+            if _drop_marker_is_current(path, text, cur_round, started):
+                return True
     return False
 
 

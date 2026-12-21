@@ -1959,3 +1959,42 @@ rm -f "$EN/pfz1" "$EN/pfz2" "$EN/psz3"; rm -rf _tmp/factory/pffiso
 [ "$ff_iso" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--ps-new3 ff_iso=$ff_iso--"; }
 ok "free-failed 按引擎隔离：只跳过记录过的失败免费引擎，同活健康免费照常选；全部失败或单免费失败才升级订阅，无关旧名字不连坐" $r
+
+# ps-new4. dropped_by_user 按本轮作用域隔离：旧轮残留 out-zcode/dropped_by_user 不清掉新轮同名活 rc=0 收尾，
+#          旧标记不误杀新轮（dropped_by_user 返回 False，检查步骤照排）；本轮 --drop 标记仍返回 True。
+#          （负向核对：派新轮不清旧标记或 dropped_by_user 扫所有 out-*，旧轮条红；本轮标记不认，正向条红）
+cln; rm -rf _tmp/factory/pdropold .factory/queue/pdropold*
+mkdir -p _tmp/factory/pdropold/out-zcode
+printf 'round：r0-old\nepoch：100\n状态：dropped_by_user（旧轮残留）\n动作：drop\n' > _tmp/factory/pdropold/out-zcode/dropped_by_user
+printf 'r0-old\n' > _tmp/factory/pdropold/out-zcode/round
+touch_rel -60 _tmp/factory/pdropold/out-zcode/dropped_by_user _tmp/factory/pdropold/out-zcode/round
+qjob pdropold 作者 zcode 0.5 ""
+runstep 1; do_run=$?
+waitfor '[ -f _tmp/factory/pdropold/out-zcode/rc ]' 60; do_wait=$?; gone; runstep 0; do_fin=$?
+[ ! -e _tmp/factory/pdropold/out-zcode/dropped_by_user ] && [ -f .factory/queue/pdropold-审查/brief.md ] && [ -f .factory/queue/pdropold-验收/brief.md ] && ! grep -q '已被用户 --drop 取消' "$T/step.out"; do_flow=$?
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYDO'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+out = os.path.join(sys.argv[2], "dropold-root", "out-zcode")
+os.makedirs(out, exist_ok=True)
+open(os.path.join(out, "round"), "w", encoding="utf-8").write("r2-new\n")
+open(os.path.join(out, "dropped_by_user"), "w", encoding="utf-8").write("round：r1-old\nepoch：100\n动作：drop\n")
+os.utime(os.path.join(out, "dropped_by_user"), (100, 100))
+assert pump.dropped_by_user(sys.argv[2], "pold", {"out": out, "rc": 0}, {"engine": "zcode", "round": "r2-new", "started": time.time()}, 0) is False, "旧轮 dropped_by_user 不得算本轮"
+now = int(time.time())
+open(os.path.join(out, "dropped_by_user"), "w", encoding="utf-8").write("round：r2-new\nepoch：%d\n动作：drop\n" % now)
+assert pump.dropped_by_user(sys.argv[2], "pold", {"out": out, "rc": 0}, {"engine": "zcode", "round": "r2-new", "started": time.time() - 5}, 0) is True, "本轮 dropped_by_user 应返回 True"
+os.unlink(os.path.join(out, "dropped_by_user"))
+open(os.path.join(out, "stopped_by_user"), "w", encoding="utf-8").write("round：r2-new\nepoch：%d\n动作：drop\n" % now)
+assert pump.dropped_by_user(sys.argv[2], "pold", {"out": out, "rc": 0}, {"engine": "zcode", "round": "r2-new", "started": time.time() - 5}, 0) is True, "本轮 动作：drop 应返回 True"
+open(os.path.join(out, "stopped_by_user"), "w", encoding="utf-8").write("round：r1-old\nepoch：100\n动作：drop\n")
+os.utime(os.path.join(out, "stopped_by_user"), (100, 100))
+assert pump.dropped_by_user(sys.argv[2], "pold", {"out": out, "rc": 0}, {"engine": "zcode", "round": "r2-new", "started": time.time()}, 0) is False, "旧轮 动作：drop 不得算本轮"
+PYDO
+do_py=$?
+killsteps; cln; rm -rf _tmp/wt-pdropold _tmp/factory/pdropold*
+[ "$do_run$do_wait$do_fin$do_flow$do_py" = 00000 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new4 run=$do_run/$do_wait fin=$do_fin flow=$do_flow py=$do_py--"; cat "$T/step.out" 2>/dev/null | tail -30; ls .factory/queue 2>/dev/null; }
+ok "dropped_by_user 按本轮隔离：旧轮残留 out-zcode/dropped_by_user 不误杀新轮同名活 rc=0 收尾并照排检查；本轮 drop 标记仍返回 True" $r
+
