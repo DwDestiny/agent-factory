@@ -19,9 +19,38 @@ E
   commit_factory   # fac start 的 P1 会补 .factory/config 草稿：开工核完再提交一次，泵派的活不撞“项目配置没进主线”
 }
 legacy_start_ready
-outside() { env -u FAC_INTERNAL "$@"; }
+m2_ok() {   # m2_ok <FAC_ENGINES>：按这套工人把本机 M2 结果留成有效缓存；0.14 起 gate_mode 按当前工人集合的指纹认 M2
+  FAC_ENGINES="$1" python3 - "$H" "$PWD" <<'PYM2'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import start
+root = sys.argv[2]
+cands = start.engine_candidates()
+fp = start.engine_fingerprint(cands)
+c = start.load_cache("m2.json")
+if c.get("fingerprint") == fp and c.get("pass"):
+    at = float(c.get("at") or 0)
+    if 0 <= time.time() - at < start.CACHE_TTL:
+        raise SystemExit(0)
+if cands:
+    res = start.check_m2(root, do_probe=True)
+    if res.get("status") != "passed":
+        print(res.get("detail") or res, file=sys.stderr)
+        raise SystemExit(1)
+else:
+    start.save_cache("m2.json", {"at": time.time(), "iso": start.now_iso(), "fingerprint": fp, "pass": True,
+        "usable": [], "families": [], "evidence": ["自检夹具：空工人集合"], "summary": "工人能用", "warning": ""})
+PYM2
+}
+outside() {   # 照外面敲的样子（不带夹具常票）；开工闸认的 M2 缓存按这次实际用的工人集合对齐
+  local fe="${FAC_ENGINES-}" x has=0
+  for x in "$@"; do case "$x" in FAC_ENGINES=*) fe="${x#FAC_ENGINES=}"; has=1;; esac; done
+  [ "$has" = 1 ] || fe="${FAC_ENGINES-}"
+  m2_ok "$fe" || exit 1
+  env -u FAC_INTERNAL "$@"
+}
 qb() { mkdir -p "_tmp/factory/$1"; cat > "_tmp/factory/$1/brief.md"; }
-pstep() { env -u FAC_INTERNAL "$@" bash "$F" pump --step --max 3 >> "$T/walk.log" 2>&1; }
+pstep() { outside "$@" bash "$F" pump --step --max 3 >> "$T/walk.log" 2>&1; }
 waitfor() { local i; for i in $(seq 1 $(( ${2:-30} * 10 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 idle() { waitfor '! ls "$CF/leases" 2>/dev/null | grep -q "__" && [ -z "$(ls "$CF/running" 2>/dev/null)" ]' 30; }
 clnq() { rm -rf .factory/queue .factory/pump "$CF/leases"; }
@@ -1614,7 +1643,7 @@ printf '角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n'
 FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" plan dp4plan dp1 作者 > "$T/dp4plan.out" 2>&1; a=$?
 printf '角色：作者\n引擎：dp1 用户点名\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/dp4job/**\n预估：20 分 100 行\n\n# 改\n' | qb dp4job
 outside bash "$F" add dp4job > "$T/dp4add.out" 2>&1; a1=$?
-dpo="$(env -u FAC_INTERNAL FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" pump --step --max 3 2>&1)"; a2=$?
+dpo="$(outside env FAC_ENGINES='dp1 dp2' FAC_CAP_DP1=6 bash "$F" pump --step --max 3 2>&1)"; a2=$?
 has "$(cat "$T/dp4plan.out")" 'dp1 账号并发满了' && [ $a -ne 0 ] && [ ! -e _tmp/factory/dp4job/out-dp1 ] && has "$dpo" 'dp4job' && has "$dpo" '账号并发满了'; b=$?
 kill "$dpp24" 2>/dev/null; wait "$dpp24" 2>/dev/null; rm -f "$dp4lease"; clnq; rm -rf _tmp/factory/dp4plan _tmp/factory/dp4job "$EN/dp1" "$EN/dp2"
 [ "$a0$b" = 00 ] || echo "--24 a0=${a0} a=${a} a1=${a1} a2=${a2} b=${b} plan=$(cat "$T/dp4plan.out") pump=${dpo}--"
@@ -1661,7 +1690,7 @@ cat > _tmp/factory/sfacc2-验收/brief.md <<'E25B'
 没有收紧
 E25B
 echo "$(( $(date +%s)+300 )) 额度用完" > "$CF/cooldown/sf2"
-FAC_ENGINES='sf1 sf2' bash "$F" accept sfacc2-验收 sf1 _tmp/wt-sfacc2 60 > "$T/sf25short" 2>&1; c=$?
+outside env FAC_ENGINES='sf1 sf2' bash "$F" accept sfacc2-验收 sf1 _tmp/wt-sfacc2 60 > "$T/sf25short" 2>&1; c=$?
 has "$(cat "$T/sf25short")" '等它，不降级同家验收' && [ "$c" = 2 ] && [ ! -e _tmp/factory/sfacc2-验收/accept.tsv ]; d=$?
 rm -f "$CF/cooldown/sf2"; rm -rf _tmp/factory/sfacc2-验收 _tmp/wt-sfacc2
 git worktree remove --force _tmp/wt-sfacc2 2>/dev/null; git branch -qD factory/sfacc2 2>/dev/null; rm -f "$EN/sf1" "$EN/sf2"
