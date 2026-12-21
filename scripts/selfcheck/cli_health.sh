@@ -965,3 +965,50 @@ PY27
 r27d=$?
 [ "$r27a" = 2 ] && [ "$r27b" = 2 ] && has "$(cat "$T/r27a")" '--compare <vA>..<vB>' && has "$(cat "$T/r27b")" '--compare <vA>..<vB>' && ! has "$(cat "$T/r27a")" '"schema"' && [ "$r27c" = 0 ] && [ "$r27d" = 0 ]
 ok "--ver 与 --compare prev 同时传退出 2 并提示改用 --compare <vA>..<vB>（snapshot 同拒），--ver 配版本对照照旧可用" $?
+
+# 28. 健康评分限流按引擎名隔离、不按家族连坐：同家族 eng_a / eng_b（启动脚本写 # 同一家：pi）
+#     eng_a 多次冷却/限流缩容到 effective_cap=2；eng_b 0 限流保持满分 100、满容 6、未限流；
+#     cooldown/、near-limit/、cost.jsonl(fail_kind=quota) 三种账本都只算到引擎自己头上。
+#     （负向核对：任一处仍按 _family 归桶或按 fam 查询，eng_b 会沾到 eng_a 的限流事件，count 不为 0、分数/并发掉下来，红）
+HF28="$T/hf28_iso"; RF28="$T/rf28_iso"; mkdir -p "$HF28/engines" "$HF28/cooldown" "$HF28/near-limit" "$RF28/_tmp/factory"
+for e in eng_a eng_b; do printf '#!/bin/sh\n# 同一家：pi\nexit 0\n' > "$HF28/engines/$e"; chmod +x "$HF28/engines/$e"; done
+python3 - "$RF28" "$HF28" <<'PYH28'
+import json, os, sys, time
+root, home = sys.argv[1], sys.argv[2]
+fd = os.path.join(root, "_tmp", "factory"); now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+rows = [
+    {"t": iso(now - 3000), "job": "a0", "engine": "eng_a", "role": "作者", "br": "factory-a0", "wall_s": 10, "rc": 0, "ph": "end", "fail_kind": "quota"},
+    {"t": iso(now - 2500), "job": "a1", "engine": "eng_a", "role": "作者", "br": "factory-a1", "wall_s": 10, "rc": 0, "ph": "end", "fail_kind": "quota"},
+    {"t": iso(now - 1200), "job": "b0", "engine": "eng_b", "role": "作者", "br": "factory-b0", "wall_s": 10, "rc": 0, "ph": "end", "fail_kind": ""},
+]
+open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8").write("\n".join(json.dumps(x) for x in rows) + "\n")
+cd = os.path.join(home, "cooldown", "eng_a")
+open(cd, "w", encoding="utf-8").write("%d 额度用完\n" % int(now + 3600))
+os.utime(cd, (now - 800, now - 800))
+open(os.path.join(home, "near-limit", "eng_a"), "w", encoding="utf-8").write("%d 最近一次限流\n" % int(now - 300))
+json.dump({"now": now}, open(os.path.join(home, "meta.json"), "w"))
+PYH28
+FAC_HOME="$HF28" FAC_CAP_ENG_A=6 FAC_CAP_ENG_B=6 python3 - "$H" "$RF28" "$HF28" > "$T/h28.out" 2>&1 <<'PYH28B'
+import json, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import health_score, places
+root, home = sys.argv[2], sys.argv[3]
+now = json.load(open(os.path.join(home, "meta.json")))["now"]
+assert places.family("eng_a") == places.family("eng_b") == "pi", (places.family("eng_a"), places.family("eng_b"))
+snap = health_score.build_snapshot(root=root, now=now)
+assert set(snap.get("throttle", {})) == {"eng_a"}, snap.get("throttle")
+rep = health_score.report(root=root, engines=["eng_a", "eng_b"], now=now)
+a, b = rep["eng_a"], rep["eng_b"]
+assert a["family"] == "pi" and b["family"] == "pi", (a, b)
+assert a["throttled"] is True and a["effective_cap"] == 2, a
+assert a["throttle_count"] == 4 and a["score"] < 100.0, a
+assert b["throttled"] is False and b["effective_cap"] == 6, b
+assert b["throttle_count"] == 0 and b["throttle_rate"] == 0.0 and b["score"] == 100.0, b
+assert b["factors"]["throttle"]["count"] == 0 and b["factors"]["throttle"]["neutral"] is True, b["factors"]["throttle"]
+assert health_score.effective_cap("eng_a", 6, root=root, now=now) == 2
+assert health_score.effective_cap("eng_b", 6, root=root, now=now) == 6
+print("H28OK")
+PYH28B
+r=$?; has "$(cat "$T/h28.out" 2>/dev/null)" H28OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/h28.out" 2>/dev/null
+ok "健康评分限流按引擎隔离：同家族 eng_a/eng_b（# 同一家：pi）eng_a 多次冷却限流缩到 effective_cap=2，eng_b 0 限流保持满分 100/满容 6/未限流，cooldown/near-limit/fail_kind 只算到 eng_a" "$r"

@@ -19,12 +19,15 @@ DOWN = "下架"
 AUTH = "登录失效"
 UPSTREAM = "上游故障"
 STARTUP = "起不来"
+TIMEOUT_ZERO = "timeout_zero"
 KINDS = (DOWN, AUTH, UPSTREAM, STARTUP)
+FAULT_KINDS = KINDS + (TIMEOUT_ZERO,)
 SEVERE = (DOWN, AUTH)
 
 WINDOW_S = 600          # 10 分钟内在不同的活上倒 2 次
 BASE_COOLDOWN_S = 900   # 上游故障、起不来先歇 15 分钟
 MAX_COOLDOWN_S = 14400  # 再倒翻倍，最多 4 小时
+TIMEOUT_COOLDOWN_S = 300  # 同一引擎连续 2 次超时零产出：短冷却 5 分钟暂避，换别家
 SEVERE_COOLDOWN_S = 86400
 TRIAL_S = 4 * 3600      # 试用一件最长这么久（任务书最长 3 小时，留收尾余量）
 TRIAL_GRACE_S = 60      # 刚登记试用的宽限：这段时间里进程/租约还没落盘不算僵尸
@@ -138,7 +141,7 @@ def explicit_fault(outdir, since=0):
         return None
     parts = line.split(None, 1)
     kind = parts[0]
-    if kind not in KINDS:
+    if kind not in FAULT_KINDS:
         return None
     detail = parts[1].strip() if len(parts) > 1 else ""
     return {"kind": kind, "detail": compact(detail or kind), "source": "engine-fault.txt", "explicit": True}
@@ -199,6 +202,51 @@ def _strip_traceback_source(text):
     return "\n".join(out)
 
 
+_TIMEOUT_RE = re.compile(
+    r"(?i)(?:request\s+timed\s+out|APITimeoutError|ReadTimeout|"
+    r"timed\s+out\s+after(?:\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?))?)"
+)
+_TIMEOUT_DISCUSS_RE = re.compile(
+    r"(?i)(?:修复|处理|测试|评审|讨论|文档|说明|注释|用例|通过|改了|提到|新增|补充|覆盖|验证|"
+    r"\bfix(?:ed|es)?\b|\bhandl(?:e|ed|ing)\b|\btests?\b|\bassert\b|\bpytest\b|"
+    r"\bdocs?\b|\breadme\b|\bcomments?\b|\bmentions?\b|\bdiscuss(?:ed|es|ing)?\b|\breview\b|\bcoverage\b)"
+)
+_TIMEOUT_CODE_RE = re.compile(r"^\s*(?:#|//|/\*|\*|raise\s|return\s|def\s|class\s|print\s*\(|assert\s)")
+_TIMEOUT_STRONG_RE = re.compile(
+    r"(?i)(?:^|[\s:：.])(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?:APITimeoutError|ReadTimeout|TimeoutError|Error|Exception)\s*:|"
+    r"^Traceback\b|^\s*E\s+\w|(?:HTTP|status)\s*[45]\d\d"
+)
+
+
+def _zero_output(outdir):
+    """stdout 没写出有效报告（缺失、空或只有空白）：算零产出。"""
+    p = os.path.join(outdir, "stdout.txt")
+    try:
+        with open(p, "rb") as f:
+            data = f.read(65536)
+    except OSError:
+        return True
+    return not data.strip()
+
+
+def _timeout_fault_line(text):
+    """真实超时报错语境：排除 traceback 源码行与评审/报告里的正常讨论。"""
+    for line in _strip_traceback_source(text).splitlines():
+        line = (line or "").strip()
+        if not line or not _TIMEOUT_RE.search(line):
+            continue
+        if _TIMEOUT_CODE_RE.match(line):
+            continue
+        if _TIMEOUT_DISCUSS_RE.search(line) and not _TIMEOUT_STRONG_RE.search(line):
+            continue
+        if re.search(r"(?i)timed\s+out\s+after\b", line):
+            if not (re.search(r"(?i)timed\s+out\s+after\s+\d", line)
+                    or re.search(r"(?i)(?:\berror\b|\bexception\b|\bfailed\b|\baborted\b|HTTP\s*[45]\d\d|超时)", line)):
+                continue
+        return line
+    return ""
+
+
 def infer_fault(outdir, rc=None, started=0):
     """没写 engine-fault.txt 时认常见的。认不出返回 None；机器、场所的事不在这里猜。"""
     if not outdir:
@@ -221,9 +269,17 @@ def infer_fault(outdir, rc=None, started=0):
         return hit(AUTH, r"(?i).*(?:\b401\b|unauthorized|invalid[\s_-]*(?:api[\s_-]*)?key|authentication|token[\s_-]*expired|login[\s_-]*required).*", "401 登录失效")
     if re.search(r"\b403\b|forbidden|permission[\s_-]*denied.+(?:api|model|provider|account)|access[\s_-]*denied", low):
         return hit(AUTH, r"(?i).*(?:\b403\b|forbidden|access[\s_-]*denied).*", "403 登录失效")
-    busy_pat = r"(?:model|server|engine)[\s_-]*(?:is[\s_-]*)?busy|capacity[\s_-]*exceeded"
+    busy_pat = r"(?:model|server|engine)[\s_-]*(?:is[\s_-]*)?busy|capacity[\s_-]*exceeded|could[\s_-]*not[\s_-]*complete[\s_-]*this[\s_-]*request|overloaded[_ -]?error|service[_ -]?unavailable|upstream[\s_-]*connect[\s_-]*error"
     if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error|" + busy_pat, low):
         return hit(UPSTREAM, r"(?i).*(?:\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error|" + busy_pat + r").*", "上游 5xx")
+    if _zero_output(outdir):
+        tz_text = text
+        raw = read_text(os.path.join(outdir, "raw.ndjson"))
+        if raw:
+            tz_text = tz_text + "\n" + raw
+        tz_hit = _timeout_fault_line(tz_text)
+        if tz_hit:
+            return {"kind": TIMEOUT_ZERO, "detail": compact(tz_hit), "source": "stderr/relay", "explicit": False}
     if re.search(r"connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|temporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution|name[\s_-]*or[\s_-]*service[\s_-]*not[\s_-]*known|econnrefused|etimedout|连不上", low):
         return hit(UPSTREAM, r"(?i).*(?:connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|temporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution|econnrefused|etimedout).*", "连不上上游")
     if re.search(r"command[\s_-]*not[\s_-]*found|no[\s_-]*such[\s_-]*file[\s_-]*or[\s_-]*directory|起不来", low):
@@ -535,10 +591,12 @@ def record_failure(family, engine, job, kind, detail, at=None):
                     rows.append(x)
             except (TypeError, ValueError, AttributeError):
                 continue
-        if not any(x.get("job") == job and x.get("engine") == engine and x.get("kind") == kind and at - float(x.get("t", 0)) < 20 for x in rows):
+        dup = any(x.get("job") == job and x.get("engine") == engine and x.get("kind") == kind and at - float(x.get("t", 0)) < 20 for x in rows)
+        if kind == TIMEOUT_ZERO or not dup:
             rows.append({"t": at, "job": job, "engine": engine, "kind": kind, "detail": detail})
         st["failures"] = rows[-30:]
         jobs = {x.get("job") for x in rows if x.get("kind") in KINDS}
+        tz_same_engine = [x for x in rows if x.get("kind") == TIMEOUT_ZERO and x.get("engine") == engine]
         try:
             strikes = int(st.get("strikes") or 0)
         except (TypeError, ValueError):
@@ -552,6 +610,8 @@ def record_failure(family, engine, job, kind, detail, at=None):
         st["trial"] = None
         cooled = False
         new_episode = False
+        timeout_trip = kind == TIMEOUT_ZERO and len(tz_same_engine) >= 2
+        detail_out = detail
         if active:
             cooled = True   # 已经歇着了：开打前已在跑的那些倒了照换工人，同一波上游故障不反复加重
             if kind in SEVERE:
@@ -561,6 +621,20 @@ def record_failure(family, engine, job, kind, detail, at=None):
                 old_cd = read_cooldown(family, at)
                 file_until = max(until, int((old_cd or {}).get("until") or 0))
                 atomic_write(cooldown_path(family), "{} {}：{}\n".format(file_until, kind, detail or "工人故障"))
+        elif timeout_trip or (kind == TIMEOUT_ZERO and (trial or strikes > 0)):
+            # 同一引擎短窗口内连续 2 次超时零产出（或试用/复歇时又超时零产出）：短冷却熔断换家
+            strikes = strikes + 1 if (trial or strikes > 0) else 1
+            until = int(at + TIMEOUT_COOLDOWN_S)
+            detail_out = "连续超时零产出暂避" + ("（{}）".format(detail) if detail and detail != kind else "")
+            st.update({"until": until, "strikes": strikes, "kind": TIMEOUT_ZERO, "reason": detail_out})
+            old_cd = read_cooldown(family, at)
+            file_until = max(until, int((old_cd or {}).get("until") or 0))
+            why = "{}：{}".format(TIMEOUT_ZERO, detail_out)
+            if old_cd and old_cd.get("until", 0) > until and old_cd.get("reason") and old_cd.get("reason") != why:
+                why = "{}；{}".format(old_cd["reason"], why)
+            atomic_write(cooldown_path(family), "{} {}\n".format(file_until, why))
+            cooled = True
+            new_episode = True
         elif kind in SEVERE or trial or strikes > 0 or len(jobs) >= 2:
             if kind in SEVERE:
                 secs = SEVERE_COOLDOWN_S
@@ -583,7 +657,7 @@ def record_failure(family, engine, job, kind, detail, at=None):
             st["login_warned"] = True
             login_notify = True
         return {"cooled": cooled, "new_episode": new_episode, "until": int(float(st.get("until") or 0)), "strikes": int(st.get("strikes") or 0),
-                "jobs": sorted(x for x in jobs if x), "login_notify": login_notify, "kind": kind, "detail": detail}
+                "jobs": sorted(x for x in jobs if x), "login_notify": login_notify, "kind": kind, "detail": detail_out}
     return update_state(family, rec)
 
 

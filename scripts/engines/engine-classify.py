@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 把工人输出和转发状态归成 rate/quota/other：输出 <类>\t<秒>\t<恢复epoch>\t<原因>。只看末尾，避免报告里提到这个词就误判。
+# 把工人输出和转发状态归成 rate/quota/上游故障/timeout_zero/other：输出 <类>\t<秒>\t<恢复epoch>\t<原因>。只看末尾，避免报告里提到这个词就误判。
 import calendar, json, os, re, sys, time
 
 def tail(p, n=65536):
@@ -99,6 +99,81 @@ def _scrub_paths(text):
     text = re.sub(r"(?<![\w./-])(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.(?:" + _PATH_EXT + r")(?![A-Za-z0-9_])(?::\d+)?", " ", text)
     return text
 
+_TB_FILE_RE = re.compile(r'^\s*File\s+"[^"]*",\s*line\s+\d+(?:,\s*in\s+.*)?$')
+_TB_CARET_RE = re.compile(r'^\s*[\^~]+\s*$')
+_UPSTREAM_RE = re.compile(
+    r"(?i)(?:the\s+model\s+could\s+not\s+complete\s+this\s+request|"
+    r"overloaded[_ -]?error|service[_ -]?unavailable|upstream\s+connect\s+error|bad\s+gateway)"
+)
+_TIMEOUT_RE = re.compile(
+    r"(?i)(?:request\s+timed\s+out|APITimeoutError|ReadTimeout|"
+    r"timed\s+out\s+after(?:\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?))?)"
+)
+_DISCUSS_RE = re.compile(
+    r"(?i)(?:修复|处理|测试|评审|讨论|文档|说明|注释|用例|通过|改了|提到|新增|补充|覆盖|验证|"
+    r"\bfix(?:ed|es)?\b|\bhandl(?:e|ed|ing)\b|\btests?\b|\bassert\b|\bpytest\b|"
+    r"\bdocs?\b|\breadme\b|\bcomments?\b|\bmentions?\b|\bdiscuss(?:ed|es|ing)?\b|\breview\b|\bcoverage\b)"
+)
+_CODE_LINE_RE = re.compile(r"^\s*(?:#|//|/\*|\*|raise\s|return\s|def\s|class\s|print\s*\(|assert\s)")
+_STRONG_ERR_RE = re.compile(
+    r"(?i)(?:^|[\s:：.])(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?:APITimeoutError|ReadTimeout|TimeoutError|Error|Exception)\s*:|"
+    r"^Traceback\b|^\s*E\s+\w|(?:HTTP|status)\s*[45]\d\d"
+)
+
+
+def _strip_traceback_source(text):
+    """去掉 Python traceback 的 File 引用行和紧跟的至多 1 行缩进源码及可选 caret 行，
+    免得源码里的超时/网关字样被当成真实报错；不吞后续缩进的真实错误行。"""
+    out = []
+    lines = (text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if _TB_FILE_RE.match(line):
+            i += 1
+            if i < len(lines) and lines[i][:1] in (" ", "\t") and not _TB_FILE_RE.match(lines[i]):
+                i += 1
+            if i < len(lines) and _TB_CARET_RE.match(lines[i]):
+                i += 1
+            continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
+def _compact(s, limit=120):
+    return " ".join((s or "").split())[:limit]
+
+
+def _error_line(line):
+    line = (line or "").strip()
+    if not line or _TB_FILE_RE.match(line) or _TB_CARET_RE.match(line):
+        return False
+    if _CODE_LINE_RE.match(line):
+        return False
+    if _DISCUSS_RE.search(line) and not _STRONG_ERR_RE.search(line):
+        return False
+    return True
+
+
+def _upstream_hit(text):
+    for line in _strip_traceback_source(text).splitlines():
+        if _UPSTREAM_RE.search(line) and _error_line(line):
+            return _compact(line)
+    return ""
+
+
+def _timeout_hit(text):
+    for line in _strip_traceback_source(text).splitlines():
+        if not _TIMEOUT_RE.search(line) or not _error_line(line):
+            continue
+        if re.search(r"(?i)timed\s+out\s+after\b", line):
+            if not (re.search(r"(?i)timed\s+out\s+after\s+\d", line)
+                    or re.search(r"(?i)(?:\berror\b|\bexception\b|\bfailed\b|\baborted\b|HTTP\s*[45]\d\d|超时)", line)):
+                continue
+        return _compact(line)
+    return ""
+
 
 def main():
     now = int(time.time())
@@ -134,8 +209,15 @@ def main():
         r"(?:上限|限额|额度)[^\n。.;；]{0,10}(?:已|已经)?(?:用完|不足|耗尽|达到|超出)",
     ))
     kind = "other"
+    hit_line = ""
     if re.search(strong_quota, scrub): kind = "quota"
-    if re.search(r"rate.?limit|429|too many requests|try again|限流", scrub) and not re.search(strong_quota, scrub): kind = "rate"
+    if kind == "other":
+        up = _upstream_hit(text)
+        if up: kind = "上游故障"; hit_line = up
+    if kind == "other":
+        tz = _timeout_hit(text)
+        if tz: kind = "timeout_zero"; hit_line = tz
+    if kind == "other" and re.search(r"rate.?limit|429|too many requests|try again|限流", scrub): kind = "rate"
     if state.get("kind") in ("rate", "quota"): kind = state["kind"]
     sec = num(state.get("retry_after"))
     reset = num(state.get("reset"))
@@ -159,8 +241,11 @@ def main():
     if kind == "other" and (abs_reset or sec > 0):
         if re.search(r"reset(?:s)?\s+(?:in|at|after)\b|恢复|重置", scrub):
             kind = "quota"
-    reason = (state.get("reason") or ("额度用完" if kind == "quota" else "限流")).replace("\n", " ")[:120]
+    if kind == "上游故障": reason = hit_line or "上游可重试故障"
+    elif kind == "timeout_zero": reason = hit_line or "单次请求超时零产出"
+    else: reason = (state.get("reason") or ("额度用完" if kind == "quota" else "限流")).replace("\n", " ")[:120]
     if kind == "other": print("other\t0\t0\t")
+    elif kind in ("上游故障", "timeout_zero"): print("%s\t0\t0\t%s" % (kind, reason))
     else: print("%s\t%d\t%d\t%s" % (kind, sec, reset, reason))
     return 0
 if __name__ == "__main__": sys.exit(main())
