@@ -2137,3 +2137,81 @@ killsteps; cln; rm -rf _tmp/wt-pdropgate _tmp/factory/pdropgate*
 [ "$dg_py$dg_run$dg_wait$dg_fin$dg_state$dg_flow" = 000000 ]; r=$?
 [ $r = 0 ] || { echo "--ps-new7 py=$dg_py run=$dg_run wait=$dg_wait fin=$dg_fin state=$dg_state flow=$dg_flow--"; cat "$T/step.out" 2>/dev/null | tail -30; cat .factory/pump/events.jsonl 2>/dev/null | tail -10; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
 ok "旧轮带 动作：drop 且同 round 的 stopped_by_user（早于本轮 started）不误杀新轮：旧标记清掉、早闸失败仍返回 False、队列不删并发挂起事件；本轮真实 --drop 仍返回 True 不回队" $r
+
+# ps-new8. 排队检查活 fac stop --drop：删队列同时写 _tmp/factory/<job>/dropped_by_user（时间戳+动作：drop），
+#          并同步收口 .factory/pump/state.json 里指向它的 checks 步/挂起/等待项；随后泵一步不卡死、不重排。
+#          泵兜底：status=="" 的检查步，job 不在队列/不在 inflight 且 dropped_by_user 存在时也直接收口；
+#          没有标记的待跑步不误清。
+#          （负向核对：stop 不同步清 checks 或不写标记，A 条红；泵不兜底清，B 条红；兜底不看标记误清 keepchk，C 条红）
+cln; rm -rf _tmp/factory/pdropchk* .factory/queue/pdropchk*
+mkdir -p .factory/queue/pdropchk-审查
+printf '角色：审查\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pdropchk-审查/brief.md
+python3 - "$PWD" <<'PYDC'
+import json, os, sys
+root = sys.argv[1]
+os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+st = {
+    "suspended": {"pdropchk-审查": {"reason": "x", "hash": "1"}},
+    "waiting": {"pdropchk-审查": "等依赖", "pdropchk-验收": "排队"},
+    "checks": {"pdropchk": {"author_job": "pdropchk", "steps": {
+        "审查": {"job": "pdropchk-审查", "status": "", "tries": 0},
+        "验收": {"job": "pdropchk-验收", "status": "PASS", "tries": 0},
+    }}},
+}
+json.dump(st, open(os.path.join(root, ".factory", "pump", "state.json"), "w", encoding="utf-8"), ensure_ascii=False)
+PYDC
+bash "$F" stop pdropchk-审查 --drop --json > "$T/dropchk.json" 2> "$T/dropchk.err"; dk_rc=$?
+python3 - "$T/dropchk.json" "$PWD" <<'PYDC2'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is True, d
+root = sys.argv[2]
+assert not os.path.exists(os.path.join(root, ".factory", "queue", "pdropchk-审查")), "队列目录应删除"
+st = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+steps = ((st.get("checks") or {}).get("pdropchk") or {}).get("steps") or {}
+assert not any(isinstance(x, dict) and x.get("job") == "pdropchk-审查" for x in steps.values()), steps
+assert not any(isinstance(x, dict) and x.get("status", "") == "" and x.get("job") == "pdropchk-审查" for x in steps.values()), steps
+assert "pdropchk-审查" not in (st.get("suspended") or {}), st.get("suspended")
+assert "pdropchk-审查" not in (st.get("waiting") or {}), st.get("waiting")
+marker = os.path.join(root, "_tmp", "factory", "pdropchk-审查", "dropped_by_user")
+assert os.path.isfile(marker), "应写 _tmp/factory/<job>/dropped_by_user"
+text = open(marker, encoding="utf-8").read()
+assert "动作：drop" in text and "epoch：" in text and "时间：" in text, text
+PYDC2
+dk_py=$?
+runstep 1; dk_step=$?
+! grep -q '^派：pdropchk-审查' "$T/step.out"; dk_re=$?
+[ ! -e .factory/queue/pdropchk-审查 ]; dk_noq=$?
+# 泵兜底：只有 state 里的悬空步 + dropped_by_user 标记，没有队列目录/在跑登记；泵一步应直接收口。
+cln; rm -rf _tmp/factory/pdropchk2*
+python3 - "$PWD" <<'PYDC3'
+import json, os, sys
+root = sys.argv[1]
+os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+os.makedirs(os.path.join(root, "_tmp", "factory", "pdropchk2-审查"), exist_ok=True)
+open(os.path.join(root, "_tmp", "factory", "pdropchk2-审查", "dropped_by_user"), "w", encoding="utf-8").write("时间：2026-01-01T00:00:00Z\nepoch：1\n动作：drop\n")
+st = {"checks": {"pdropchk2": {"author_job": "pdropchk2", "steps": {
+    "审查": {"job": "pdropchk2-审查", "status": "", "tries": 0},
+    "验收": {"job": "pdropchk2-验收", "status": "PASS", "tries": 0},
+}}, "keepchk": {"author_job": "keepchk", "steps": {
+    "审查": {"job": "keepchk-审查", "status": "", "tries": 0},
+}}}}
+json.dump(st, open(os.path.join(root, ".factory", "pump", "state.json"), "w", encoding="utf-8"), ensure_ascii=False)
+PYDC3
+runstep 1; dk2_step=$?
+python3 - "$PWD" <<'PYDC4'
+import json, os, sys
+root = sys.argv[1]
+st = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+steps = ((st.get("checks") or {}).get("pdropchk2") or {}).get("steps") or {}
+assert not any(isinstance(x, dict) and x.get("job") == "pdropchk2-审查" for x in steps.values()), steps
+keep = ((st.get("checks") or {}).get("keepchk") or {}).get("steps") or {}
+assert (keep.get("审查") or {}).get("status", "") == "" and (keep.get("审查") or {}).get("job") == "keepchk-审查", keep
+assert not os.path.exists(os.path.join(root, ".factory", "queue", "pdropchk2-审查")), "不应重排已 drop 的检查活"
+PYDC4
+dk2_py=$?
+[ "$dk_rc" = 0 ] && [ "$dk_py" = 0 ] && [ "$dk_step" = 0 ] && [ "$dk_re" = 0 ] && [ "$dk_noq" = 0 ] && [ "$dk2_step" = 0 ] && [ "$dk2_py" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new8 rc=$dk_rc py=$dk_py step=$dk_step re=$dk_re noq=$dk_noq step2=$dk2_step py2=$dk2_py--"; cat "$T/dropchk.json" "$T/dropchk.err" "$T/step.out" 2>/dev/null | tail -40; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
+cln; rm -rf _tmp/factory/pdropchk* _tmp/factory/pdropchk2* _tmp/wt-pdropchk*
+ok "排队检查活 fac stop --drop：删队列并写 dropped_by_user 标记、同步收口 checks 待跑步/挂起/等待项，泵一步不重排；泵对带标记的悬空检查步兜底收口且不误清无标记步" $r
+

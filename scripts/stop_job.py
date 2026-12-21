@@ -405,6 +405,61 @@ def write_marker(root, out_dir, reason, drop=False):
         return ""
 
 
+def write_dropped_marker(root, job, reason):
+    """排队活 --drop：在 _tmp/factory/<job>/dropped_by_user 写本轮取消标记（时间戳 + 动作：drop）。"""
+    fd = os.path.join(root, "_tmp", "factory")
+    p = safe_out_dir(root, os.path.join(fd, job))
+    if not p:
+        return ""
+    try:
+        if not os.path.isdir(p):
+            os.makedirs(p, exist_ok=True)
+        marker = os.path.join(p, "dropped_by_user")
+        if os.path.islink(marker):
+            return ""
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        epoch = int(time.time())
+        rnd = current_round(p)
+        head = "原因：%s\n时间：%s\nepoch：%d\n" % (reason or "用户要求取消", ts, epoch)
+        if rnd:
+            head += "round：%s\n" % rnd
+        text = head + "状态：dropped_by_user（用户 --drop 取消，不再回队）\n动作：drop\n"
+        return marker if _write_text_marker(marker, text) else ""
+    except OSError:
+        return ""
+
+
+def clean_dropped_state(root, job):
+    """排队活 --drop 后同步按 pump.clear_dropped_job 同口径收口 state.json 的检查步/挂起/等待项。返回警告或空。"""
+    path = os.path.join(root, ".factory", "pump", "state.json")
+    if os.path.islink(path) or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        return "读不出 .factory/pump/state.json（%s），检查链状态没同步收口" % e
+    if not isinstance(data, dict):
+        return "读不出 .factory/pump/state.json（不是对象），检查链状态没同步收口"
+    try:
+        import pump
+        pump.clear_dropped_job(root, data, job)
+        tmp = path + ".tmp.%d" % os.getpid()
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n")
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception as e:
+        return "同步清理 .factory/pump/state.json 失败：%s" % e
+    return ""
+
+
 def drop_queue_dir(root, job):
     """--drop 清队列目录：走 placing.guard_remove 的边界闸，返回 (成功, 原来有没有, 原因)。"""
     qdir = os.path.join(root, ".factory", "queue", job)
@@ -717,6 +772,13 @@ def cmd_stop(args):
         elif existed:
             queue_removed = True
 
+    if drop and queue_removed and not stopped and not local_active and not warnings:
+        if not write_dropped_marker(root, job, reason):
+            warnings.append("写 drop 标记失败：_tmp/factory/%s/dropped_by_user" % job)
+        w = clean_dropped_state(root, job)
+        if w:
+            warnings.append(w)
+
     if not stopped and not local_active:
         if drop and warnings:
             msg = "取消失败：%s（%s）" % (job, "；".join(warnings))
@@ -778,7 +840,7 @@ def main(argv):
     ap = argparse.ArgumentParser(
         prog="fac stop",
         usage="fac stop <活名> [--drop] [--reason <说明>] [--json]",
-        description="停掉正在跑的活：本机停整棵进程树并安全释放租约；远程先停远程工人进程树，再拉回核对，两步都成功才释放占用（失败保留 lease/running/远程目录并非 0 退出）；写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`。未找到在跑的活时提示并退出 0（幂等）。带 `--drop` 时写 dropped_by_user / 动作：drop，清掉队列目录且不再回队。",
+        description="停掉正在跑的活：本机停整棵进程树并安全释放租约；远程先停远程工人进程树，再拉回核对，两步都成功才释放占用（失败保留 lease/running/远程目录并非 0 退出）；写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`。未找到在跑的活时提示并退出 0（幂等）。带 `--drop` 时写 dropped_by_user / 动作：drop，清掉队列目录且不再回队；排队检查活还会同步收口泵检查表里指向它的待跑步与挂起/等待项。",
     )
     ap.add_argument("--root", default="", help=argparse.SUPPRESS)
     ap.add_argument("--drop", action="store_true", help="彻底取消这件活：不回队，清理 .factory/queue/<活名> 并写 dropped_by_user 标记")

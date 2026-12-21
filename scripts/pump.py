@@ -3940,11 +3940,12 @@ def dropped_by_user(root, job, outcome, info, fac_rc=None):
 
 
 def clear_dropped_job(root, st, job):
-    """--drop 收尾：清掉挂起/对应 checks 步状态，队列目录不留，绝不回队。"""
-    try:
-        (st.get("suspended") or {}).pop(job, None)
-    except Exception:
-        pass
+    """--drop 收尾：清掉挂起/等待/对应 checks 步状态，队列目录不留，绝不回队。"""
+    for key in ("suspended", "waiting"):
+        try:
+            (st.get(key) or {}).pop(job, None)
+        except Exception:
+            pass
     checks = st.get("checks")
     if isinstance(checks, dict):
         thing = thing_of(job)
@@ -3964,6 +3965,39 @@ def clear_dropped_job(root, st, job):
         placing.guard_remove(root, os.path.join(queue_dir(root), job))
     except Exception:
         pass
+
+
+def reap_dropped_checks(root, st):
+    """兜底收口排队检查活的悬空步：checks 里 status=="" 的步，其 job 既不在队列也不在 inflight，
+    且 _tmp/factory/<job>/dropped_by_user 在（排队时被 fac stop --drop 删了队列），按 clear_dropped_job 收口。"""
+    checks = st.get("checks")
+    if not isinstance(checks, dict):
+        return []
+    queued = scan_queue(root)
+    inflight = st.get("inflight") or {}
+    jobs = []
+    for t in sorted(checks):
+        plan = checks.get(t)
+        if not isinstance(plan, dict):
+            continue
+        steps = plan.get("steps")
+        if not isinstance(steps, dict):
+            continue
+        for step in sorted(steps):
+            x = steps.get(step)
+            if not isinstance(x, dict) or x.get("status", "") != "":
+                continue
+            job = str(x.get("job") or "")
+            if not job or job in queued or job in inflight or job in jobs:
+                continue
+            marker = os.path.join(root, "_tmp", "factory", job, "dropped_by_user")
+            if os.path.islink(marker) or not os.path.isfile(marker):
+                continue
+            jobs.append(job)
+    for job in jobs:
+        clear_dropped_job(root, st, job)
+        print("收：{} 已被用户 --drop 取消（排队检查活），清掉挂起的检查步".format(job), flush=True)
+    return jobs
 
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
@@ -5301,6 +5335,11 @@ def pump_round(root, st, step_mode=False, max_n=None):
     except Exception:
         pass
     stop = finalize_finished(root, st, dispatch.children, step_mode)
+    try:
+        if reap_dropped_checks(root, st):
+            save_state(root, st)
+    except Exception as e:
+        append_event(root, st, "", "这件处理出错", "收口已 --drop 的排队检查步时出错（{}：{}）。下一轮再试".format(type(e).__name__, compact(str(e), 200)))
     if step_mode:
         flush_deferred_wakes(root, st, True)   # 收尾时压着的事先说：这一轮接着派的事（比如没有别家可派）写在后头，同一件活留最新一条时不会把更新的事盖掉
     try:
