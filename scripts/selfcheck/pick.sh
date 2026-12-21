@@ -54,6 +54,17 @@ pstep() { outside "$@" bash "$F" pump --step --max 3 >> "$T/walk.log" 2>&1; }
 waitfor() { local i; for i in $(seq 1 $(( ${2:-30} * 10 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 idle() { waitfor '! ls "$CF/leases" 2>/dev/null | grep -q "__" && [ -z "$(ls "$CF/running" 2>/dev/null)" ]' 30; }
 clnq() { rm -rf .factory/queue .factory/pump "$CF/leases"; }
+quota_due() {   # quota_due <额度 JSON>：把重置时刻拨到已过（等价于到点），不靠墙钟赌慢机
+  python3 - "$1" <<'PYQD'
+import datetime, json, sys, time
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+iso = datetime.datetime.fromtimestamp(int(time.time()) - 1, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+for w in d.get("windows") or []:
+    w["resets_at"] = iso
+open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False))
+PYQD
+}
 
 # 1. 引擎行只写名字没写理由：不算数，按 FAC_PREFER 挑，fac add 当场提示、派工那行说清楚；带理由的照写的派
 #    （负向核对：parse_brief 把只写名字的仍当写了引擎，p1bare 派到 enga，红；launch 那句删掉，日志那句红）
@@ -626,7 +637,7 @@ done
 python3 - "$CF/quota/suba.json" <<'PYQ13'
 import datetime, json, os, sys, time
 d = os.path.dirname(sys.argv[1]); os.makedirs(d, exist_ok=True)
-reset = int(time.time()) + 5
+reset = int(time.time()) + 300
 iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
 open(os.path.join(d, ".p13reset"), "w").write(str(reset))
@@ -637,7 +648,7 @@ outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13step1
   [ -f .factory/queue/p13a/brief.md ] && [ -f .factory/queue/p13b/brief.md ] && [ -f .factory/queue/p13c/brief.md ]; b=$?
 nres="$(grep -o '等 suba 的额度恢复' "$T/p13step1" | wc -l | tr -d ' ')"; [ "$nres" -ge 3 ] && grep -q '重置' "$T/p13step1"; c=$?
 clk="$(date +%H:%M)"; ds="$(FAC_ENGINES='suba subb' bash "$F" dispatch status 2>&1)"; has "$ds" '等 suba 的额度恢复'; d=$?
-while [ "$(date +%s)" -le "$(( $(cat "$CF/quota/.p13reset") + 1 ))" ]; do sleep 0.2; done
+quota_due "$CF/quota/suba.json"
 outside env FAC_ENGINES='suba subb' bash "$F" pump --step --max 3 > "$T/p13step2" 2>&1; e=$?
 waitfor '[ -f _tmp/factory/p13a/out-suba/rc ] && [ -f _tmp/factory/p13b/out-suba/rc ] && [ -f _tmp/factory/p13c/out-suba/rc ]' 30; f=$?
 [ ! -e _tmp/factory/p13a/out-subb ] && [ ! -e _tmp/factory/p13b/out-subb ] && [ ! -e _tmp/factory/p13c/out-subb ]; g=$?
@@ -665,7 +676,7 @@ printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n'
 outside env FAC_ENGINES='suba' bash "$F" add p13q >/dev/null 2>&1; a=$?
 mkdir -p "$CF/quota"; python3 - "$CF/quota/suba.json" <<'PYQ13C'
 import datetime, json, os, sys, time
-reset = int(time.time()) + 5
+reset = int(time.time()) + 300
 iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 85.0, "resets_at": iso}]}))
 open(os.path.join(os.path.dirname(sys.argv[1]), ".p13reset"), "w").write(str(reset))
@@ -675,7 +686,7 @@ outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 > "$T/p13qstep" 2>&
 grep -q 'suba：额度用过 85%，只留给标了优先的活' "$T/p13qstep" && grep -q '重置' "$T/p13qstep"; d=$?
 ! grep -q '"reason": "没有可选的工人"' .factory/pump/events.jsonl 2>/dev/null; e=$?
 stq="$(FAC_ENGINES='suba' bash "$F" dispatch status 2>&1)"; has "$stq" 'suba：额度用过 85%，只留给标了优先的活'; f=$?
-while [ "$(date +%s)" -le "$(( $(cat "$CF/quota/.p13reset") + 1 ))" ]; do sleep 0.2; done
+quota_due "$CF/quota/suba.json"
 outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 >> "$T/p13qstep" 2>&1; g=$?
 waitfor '[ -f _tmp/factory/p13q/out-suba/rc ]' 30; h=$?
 idle; clnq; rm -rf _tmp/factory/p13q "$CF/quota"
