@@ -319,6 +319,47 @@ PYREG3
 r=$?; [ $r = 0 ] || echo "--reg3--"
 ok "A6 回归③：只有 landed 无回执、USER 回执、分支不匹配、回执不足 7 列四种假证据下 p6_evidence 均空、check_p6 均 failed；真回执对照 passed" $r
 
+# ④ 端到端版本模拟：只在隔离副本里把 SKILL.md 标成 0.14.0；未开工老项目 fac add 硬拦退 78，补齐开工并跑过 fac start 后照收退 0
+# 负向核对：真工作树的 SKILL.md 不能被这条改；隔离副本缺 scripts/start.py 或没改成 0.14.0 时马上红
+E2="$T/reg014"; RS="$E2/skill"; mkdir -p "$RS"
+cp -a "$H/scripts" "$H/assets" "$H/references" "$H/.agents" "$RS/"
+cp "$H/SKILL.md" "$RS/SKILL.md"
+python3 - "$RS/SKILL.md" <<'PYV14'
+import re, sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+n = re.sub(r"^> 0\.13\.1 ", "> 0.14.0 ", t, count=1, flags=re.M)
+assert n != t, "isolated SKILL.md version not changed"
+open(p, "w", encoding="utf-8").write(n)
+PYV14
+[ $? = 0 ] && [ -f "$RS/scripts/start.py" ] && [ "$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$RS/SKILL.md" | head -1)" = 0.14.0 ] && [ "$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$H/SKILL.md" | head -1)" != 0.14.0 ]; r=$?
+ok "A6 回归④准备：版本模拟只落在隔离副本，真工作树 SKILL.md 不动" $r
+RF="$RS/scripts/fac"; PO="$E2/origin.git"; PR="$E2/proj"
+git init -q --bare "$PO"; git clone -q "$PO" "$PR" 2>/dev/null; cd "$PR" || exit 2
+printf '_tmp/\n' > .gitignore; echo x > app.txt
+mkdir -p .agents/skills; cp -r "$T/r/.agents/skills/verify-x" .agents/skills/
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+mkdir -p _tmp/factory/lg014
+printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-lg-old\t1\t1\t0\n' > _tmp/factory/landed.tsv
+printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：app.txt\n预估：1 分 1 行\n\n# 任务\n' > _tmp/factory/lg014/brief.md
+runf env FAC_ENGINES='waga wagb' bash "$RF" add lg014 > "$T/reg014-add1" 2>&1; a=$?
+[ $a = 78 ] && [ ! -e .factory/queue/lg014/brief.md ] && has "$(cat "$T/reg014-add1")" '开工流程没过' && has "$(cat "$T/reg014-add1")" '先跑 fac start'; b=$?
+[ $b = 0 ] || { echo "--reg014 blocked a=$a b=$b--"; cat "$T/reg014-add1"; }
+ok "A6 回归④拦截：模拟 0.14.0 下只有老 landed 记录、没开工的项目 fac add 硬拦退 78、不进队列" $b
+runf env FAC_ENGINES='waga wagb' bash "$RF" init > "$T/reg014-init" 2>&1; a=$?
+mkdir -p .factory; addgoal; addvers
+git add .factory; git commit -qm '开工：目标和版本'; git push -q origin HEAD:main; git fetch -q origin
+mkdir -p _tmp/factory/receipts
+printf 'VERIFIED\t2026-01-02T00:00:00Z\tfactory-lg-old\twaga\tv2\t1\thash\tsha\n' > _tmp/factory/receipts/v2-lg-old
+runf env FAC_ENGINES='waga wagb' bash "$RF" start > "$T/reg014-start" 2>&1; b=$?
+[ $a = 0 ] && [ $b = 0 ] && has "$(cat "$T/reg014-start")" '开工流程全过' && [ -s _tmp/factory/start.json ]; c=$?
+[ $c = 0 ] || { echo "--reg014 start init=$a start=$b c=$c--"; cat "$T/reg014-init" "$T/reg014-start"; }
+ok "A6 回归④开工：同一个老项目补齐目标、版本、验收与真实合并回执后 fac start 全过退 0" $c
+runf env FAC_ENGINES='waga wagb' bash "$RF" add lg014 > "$T/reg014-add2" 2>&1; a=$?
+[ $a = 0 ] && [ -f .factory/queue/lg014/brief.md ]; r=$?
+[ $r = 0 ] || { echo "--reg014 add2 a=$a--"; cat "$T/reg014-add2"; }
+ok "A6 回归④放行：补齐开工后 fac add 立即放行退 0、进队列" $r
+
 # ---------- A7 写理由绕不过；带用户原话能过并记账；FAC_URGENT 照走 ----------
 # 负向核对：gate 认任务书头部“绕过：开工”或 FAC_NO_START 时 a 红；用户原话不记账 c 红；FAC_URGENT 不放行 e 红
 np a7; mkdir -p _tmp/factory/a7j; printf '角色：作者\n引擎：waga 自检\n资源：cpu=0.1 mem=0.1\n地盘：start/a7/**\n预估：20 分 100 行\n绕过：开工 我就要做\n\n# 任务\n' > _tmp/factory/a7j/brief.md

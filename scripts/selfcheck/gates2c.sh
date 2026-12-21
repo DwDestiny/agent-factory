@@ -1,5 +1,39 @@
 echo "== 闸门（续·合并）"
 
+legacy_start_ready() {   # 0.14.0 起老项目缺的开工步骤也拦：普通业务夹具照“已经补齐开工”的成熟老项目搭；加 local 参数时登记 .factory 只放本地
+  local local_factory="${1:-}"
+  bash "$F" init > "$T/legacy-init.out" 2>&1 || { cat "$T/legacy-init.out"; exit 1; }
+  mkdir -p .factory
+  awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md
+  cat > .factory/versions.md <<'E'
+# 版本规划：自检夹具
+
+| 版本 | 发完谁能做成什么 | 含哪几件 | 怎样算完 | 状态 |
+|---|---|---|---|---|
+| v1 | 能用 | 1 | 走通 | 在做 |
+E
+  mkdir -p _tmp/factory/receipts
+  grep -qF $'2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0' _tmp/factory/landed.tsv 2>/dev/null || \
+    printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0\n' >> _tmp/factory/landed.tsv
+  printf 'VERIFIED\t2026-01-02T00:00:00Z\tfactory-legacy-ready\tenga\tv2\t1\thash\tsha\n' > _tmp/factory/receipts/v2-legacy-ready
+  if [ "$local_factory" = local ]; then
+    cat > .factory/rules.md <<'E'
+# 完整测试夹具的工厂规矩
+
+- CI：自检替身，不联网。
+- 验收：.agents/skills/verify-ft。
+- 分支：main。
+- 发版：只测 fac ready 的闸门。
+E
+    bash "$F" factory local --ack '用户说完整测试夹具的 .factory 只放本地' >> "$T/legacy-init.out" 2>&1 || { cat "$T/legacy-init.out"; exit 1; }
+  else
+    commit_factory
+  fi
+  env -u FAC_INTERNAL FAC_ENGINES='enga engb' bash "$F" start > "$T/legacy-start.out" 2>&1 || { cat "$T/legacy-start.out"; exit 1; }   # 真核一遍：M2 缓存和现实证据都留下，fac add 的 gate_mode 才算合规开工
+  [ "$local_factory" = local ] || commit_factory   # fac start 的 P1 会补 .factory/config 草稿：开工核完再提交一次，泵派的活不撞“项目配置没进主线”
+}
+legacy_start_ready
+
 # 这一节自己搭最小状态：factory-x 是 engb 写的，已有一份 VERIFIED 验收和回执；不靠前两节喂状态
 printf '{"t":"%s","job":"setup","engine":"engb","role":"作者","br":"factory-x","ver":"%s"}\n' "$(date -u +%FT%TZ)" "自检" >> _tmp/factory/tally.jsonl
 mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/a1/brief.md
@@ -175,6 +209,7 @@ printf '# 功能地图\n- [流程](flow.md)\n- [别的](other.md)\n' > .agents/s
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/flow.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/other.md
 git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+legacy_start_ready local
 
 # 11a0. --help 只列对外子命令 check/status（与 SKILL.md 一致），不公开内部 gate；gate --help 照旧可用
 fth="$(bash "$F" fulltest --help 2>&1)"; ft_h=$?; ftg="$(bash "$F" fulltest gate --help 2>&1)"; ft_g=$?
@@ -297,7 +332,7 @@ echo e2e >> i.js; git add i.js; git commit -qm "完整测试端到端"
 H2="$(git rev-parse HEAD)"
 printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$H2" > _tmp/factory/rel/brief.md
 FAKE_SAY='结论：YES' FAC_NO_QUEUE=1 bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1
-printf 'FAC_UI=yes\n' > .factory/config; mkdir -p _tmp/factory; : > _tmp/factory/.legacy-start
+printf 'FAC_UI=yes\n' > .factory/config; mkdir -p _tmp/factory
 o="$(bash "$F" fulltest --ver 2.0.0 --account tester@example.invalid 2>&1)"; ft_a=$?
 FTB2="$FT/_tmp/factory/fulltest/brief.md"; [ -s "$FTB2" ]; ft_b=$?
 FVD=$'VERIFIED\n能通：过，主流程走通\n能用：过，事项办成\n好用：过，提示清楚\n好看：过，排版清楚'
@@ -508,7 +543,8 @@ printf -- '---\nname: verify-ft\ndescription: d\n---\n## 启动\nx\n## 体检\nx
 printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-ft/features/README.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/flow.md
 git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
-mkdir -p .factory _tmp/factory/rel .factory/trial; : > _tmp/factory/.legacy-start
+mkdir -p .factory _tmp/factory/rel .factory/trial
+legacy_start_ready local
 printf 'FAC_UI=no\n' > .factory/config
 printf '| 版本 | 状态 |\n|---|---|\n| 2.0.0 | 在做 |\n' > .factory/versions.md
 cat > .factory/trial/2.0.0.md <<'E'

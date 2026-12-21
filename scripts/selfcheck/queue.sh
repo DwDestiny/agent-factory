@@ -6,7 +6,25 @@ steps() { local i; for i in $(seq 1 "${1:-6}"); do outside bash "$F" pump --step
 outside() { env -u FAC_INTERNAL "$@"; }   # 照外面敲的样子：不带夹具的常票
 qjobs() { local d; for d in "$Q"/*/; do [ -d "$d" ] && basename "$d"; done; }   # 队列里的活名（队列目录里还有泵自己的 ready.tsv）
 Q=.factory/queue
-awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory   # 目标闸放行作者
+legacy_start_ready() {   # 0.14.0 起老项目缺的开工步骤也拦：普通业务夹具照“已经补齐开工”的成熟老项目搭
+  bash "$F" init > "$T/legacy-init.out" 2>&1 || { cat "$T/legacy-init.out"; exit 1; }
+  awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md
+  cat > .factory/versions.md <<'E'
+# 版本规划：自检夹具
+
+| 版本 | 发完谁能做成什么 | 含哪几件 | 怎样算完 | 状态 |
+|---|---|---|---|---|
+| v1 | 能用 | 1 | 走通 | 在做 |
+E
+  mkdir -p _tmp/factory/receipts
+  grep -qF $'2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0' _tmp/factory/landed.tsv 2>/dev/null || \
+    printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0\n' >> _tmp/factory/landed.tsv
+  printf 'VERIFIED\t2026-01-02T00:00:00Z\tfactory-legacy-ready\tenga\tv2\t1\thash\tsha\n' > _tmp/factory/receipts/v2-legacy-ready
+  commit_factory
+  env -u FAC_INTERNAL FAC_ENGINES='enga engb' bash "$F" start > "$T/legacy-start.out" 2>&1 || { cat "$T/legacy-start.out"; exit 1; }   # 真核一遍：M2 缓存和现实证据都留下，fac add 的 gate_mode 才算合规开工
+  commit_factory   # fac start 的 P1 会补 .factory/config 草稿：开工核完再提交一次，泵派的活不撞“项目配置没进主线”
+}
+legacy_start_ready
 qb() { mkdir -p "_tmp/factory/$1"; cat > "_tmp/factory/$1/brief.md"; }   # qb <活名>：任务书写进 _tmp/factory/<活名>/brief.md
 
 # 1. fac add：任务书（头部写全）放进 .factory/queue/<活名>/，头部原样；没起工人；说已放进队列、等结果用 fac pump；调度室没在跑就顺带说清
