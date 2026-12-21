@@ -187,8 +187,8 @@ See `fac help`, [SKILL.md](SKILL.md), [scripts/places/README.md](scripts/places/
 <br>
 
 - **No secrets leave your machine**: Remote pushes and optional GitHub relays strip `.factory/no-ship` paths into a single-commit snapshot and scan with [scripts/sanitize.py](scripts/sanitize.py) before transfer (`.factory/sanitize-allow` and `# fac-sanitize-ok` allowlists). Image generation keys stay behind a loopback token relay outside worker sandboxes.
-- **Executable boundaries**: Destructive worker commands (`git push`, `git reset --hard`, `git stash`, `pkill`/`killall`) are blocked inside sandboxes by [scripts/engines/git-guard.sh](scripts/engines/git-guard.sh); deletions, integer reads, and terminal sanitization go through `scripts/boundary.py`.
-- **Current limits**: Linux & macOS only (Linux systemd enforces resource limits and sandboxing; macOS runs the dispatcher in foreground via `fac dispatch run`). `fac sweep` runs locally. `fac ui shots` requires Chrome or Chromium. Direct `gh pr merge` bypasses local gates unless protected by GitHub branch rules.
+- **Executable boundaries**: Destructive worker commands (`git push`, `git reset --hard`, `git stash`, `pkill`/`killall`) are blocked inside sandboxes by [scripts/engines/git-guard.sh](scripts/engines/git-guard.sh); deletions, integer reads, and terminal sanitization go through `scripts/boundary.py`; `fac ci <wt>` verifies bidirectional linked-worktree registration and `fac ui gate` `host-extend` enforces project-root stylesheet boundaries for `host_tokens`.
+- **Current limits**: Linux & macOS only (Linux systemd enforces resource limits and sandboxing; macOS runs the dispatcher in foreground via `fac dispatch run`). `npx @destinydw/agent-factory --demo` runs offline with zero keys, while global skill installation clones from GitHub and requires `git` + network access. `fac sweep` runs locally. `fac ui shots` requires Chrome or Chromium. Direct `gh pr merge` bypasses local gates unless protected by GitHub branch rules.
 
 </details>
 
