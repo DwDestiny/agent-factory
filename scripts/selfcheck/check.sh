@@ -1768,6 +1768,37 @@ env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC
 [ "$trk_ok" = 0 ] || { echo "--#139 tracked rc=$trk_r--"; tail -10 "$T/trkpush" 2>/dev/null; git -C "$TPRW" status --short 2>/dev/null; }
 ok "#139 负向：已被跟踪的软链 .venv 被改成指向别处（状态是 M 不是 ??）时 rstate 绝不过滤，照旧报脏触发重派保护并保留远程工作目录" $trk_ok
 
+# v014 远程基线 ref 区分：主仓有 origin/main（旧正式版）与 origin/beta（含未转正提交），当前在基于 origin/main 的 hotfix 分支走 remote.sh 推送逻辑；
+# 沙箱内 origin/main 必须是真实主线（hotfix 祖先），origin/beta 是真实 beta（不是 hotfix 祖先），不再把 beta 冒充 origin/main；BASE=main 的默认仓库行为不变。
+RFP="$RR/refproj"; mkdir -p "$RFP"; git init -q -b main "$RFP"; git -C "$RFP" config user.name t; git -C "$RFP" config user.email t@e
+printf 'main-old\n' > "$RFP/ver.txt"; git -C "$RFP" add ver.txt; git -C "$RFP" commit -qm main-old; RFMAIN="$(git -C "$RFP" rev-parse HEAD)"
+git -C "$RFP" checkout -q -b beta; printf 'beta-new\n' > "$RFP/beta.txt"; git -C "$RFP" add beta.txt; git -C "$RFP" commit -qm beta-new; RFBETA="$(git -C "$RFP" rev-parse HEAD)"
+git -C "$RFP" checkout -q main
+git -C "$RFP" update-ref refs/remotes/origin/main "$RFMAIN"
+git -C "$RFP" update-ref refs/remotes/origin/beta "$RFBETA"
+RFWT="$RFP/_tmp/wt-ref"; git -C "$RFP" worktree add -q -b hotfix "$RFWT" "$RFMAIN"
+printf 'fix\n' > "$RFWT/fix.txt"; git -C "$RFWT" add fix.txt; git -C "$RFWT" commit -qm hotfix-fix; RFHOT="$(git -C "$RFWT" rev-parse HEAD)"
+mkdir -p "$RFP/_tmp/factory/refj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$RFP/_tmp/factory/refj/brief.md"
+REF_ENV() { local act="$1" job="$2"; shift 2; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB="$job" FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RFWT" FAC_BRIEF="$RFP/_tmp/factory/$job/brief.md" FAC_OUT="$RFP/_tmp/factory/$job/out-zcode" FAC_TMO=60 FAC_BASE=beta FAC_PROJECT_ROOT="$RFP" FAC_PROJECT=refproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+REF_ENV push refj > "$T/refpush" 2>&1; rfrc=$?
+RFBARE="$RRH/rh/fac/refproj.git"
+rm -rf "$RR/refclone"; git clone -q -b hotfix "$RFBARE" "$RR/refclone" 2>/dev/null; RCL="$RR/refclone"
+rf_a=0; { [ "$rfrc" = 0 ] && [ "$(git --git-dir="$RFBARE" rev-parse refs/heads/main 2>/dev/null)" = "$RFMAIN" ] && [ "$(git --git-dir="$RFBARE" rev-parse refs/heads/beta 2>/dev/null)" = "$RFBETA" ] && [ "$(git --git-dir="$RFBARE" rev-parse refs/heads/hotfix 2>/dev/null)" = "$RFHOT" ]; } || rf_a=1
+rf_b=0; { [ "$(git -C "$RCL" rev-parse origin/main 2>/dev/null)" = "$RFMAIN" ] && [ "$(git -C "$RCL" rev-parse origin/beta 2>/dev/null)" = "$RFBETA" ] && git -C "$RCL" merge-base --is-ancestor origin/main HEAD 2>/dev/null && ! git -C "$RCL" merge-base --is-ancestor origin/beta HEAD 2>/dev/null; } || rf_b=1
+# 对照（默认分支就是 main，无 beta）：行为与既有完全一致，只推远程 main 和干活分支，不凭空造 beta ref
+RFM="$RR/refmain"; mkdir -p "$RFM"; git init -q -b main "$RFM"; git -C "$RFM" config user.name t; git -C "$RFM" config user.email t@e
+printf 'base\n' > "$RFM/base.txt"; git -C "$RFM" add base.txt; git -C "$RFM" commit -qm base; RFMMAIN="$(git -C "$RFM" rev-parse HEAD)"
+git -C "$RFM" update-ref refs/remotes/origin/main "$RFMMAIN"
+RFMWT="$RFM/_tmp/wt-refm"; git -C "$RFM" worktree add -q -b hotfix "$RFMWT" "$RFMMAIN"
+printf 'fixm\n' > "$RFMWT/fix.txt"; git -C "$RFMWT" add fix.txt; git -C "$RFMWT" commit -qm hotfix-fixm; RFMHOT="$(git -C "$RFMWT" rev-parse HEAD)"
+mkdir -p "$RFM/_tmp/factory/refmj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$RFM/_tmp/factory/refmj/brief.md"
+env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=refmj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$RFMWT" FAC_BRIEF="$RFM/_tmp/factory/refmj/brief.md" FAC_OUT="$RFM/_tmp/factory/refmj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$RFM" FAC_PROJECT=refmproj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" push > "$T/refmpush" 2>&1; rfrcm=$?
+RFMBARE="$RRH/rh/fac/refmproj.git"
+rf_c=0; { [ "$rfrcm" = 0 ] && [ "$(git --git-dir="$RFMBARE" rev-parse refs/heads/main 2>/dev/null)" = "$RFMMAIN" ] && [ "$(git --git-dir="$RFMBARE" rev-parse refs/heads/hotfix 2>/dev/null)" = "$RFMHOT" ] && [ -z "$(git --git-dir="$RFMBARE" rev-parse -q --verify refs/heads/beta 2>/dev/null)" ]; } || rf_c=1
+[ "$rf_a$rf_b$rf_c" = 000 ]; rf_r=$?
+[ "$rf_r" = 0 ] || { echo "--v014 remote refs rfrc=$rfrc rf_a=$rf_a rf_b=$rf_b rfrcm=$rfrcm rf_c=$rf_c MAIN=$RFMAIN BETA=$RFBETA HOT=$RFHOT--"; for f in refpush refmpush; do echo "[$f]"; tail -8 "$T/$f" 2>/dev/null; done; echo '[refs]'; git --git-dir="$RFBARE" for-each-ref 2>/dev/null; git --git-dir="$RFMBARE" for-each-ref 2>/dev/null; }
+ok "v014 远程基线 ref 区分：BASE=beta 时远程 origin/main 是真实主线（hotfix 祖先）、origin/beta 是真实 beta（不是 hotfix 祖先），不再把 beta 冒充 origin/main；BASE=main 默认仓库行为与既有完全一致" $rf_r
+
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）
 if [ -d "$DEFAULT_TOOLS" ]; then chmod -R u+w "$DEFAULT_TOOLS" 2>/dev/null || :; fi
 if [ -d "$RRH/rh/custom-tools" ]; then chmod -R u+w "$RRH/rh/custom-tools" 2>/dev/null || :; fi

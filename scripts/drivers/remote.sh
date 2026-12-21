@@ -58,10 +58,12 @@ case "$JOB" in ''|.*|*/*|*..*|-*) echo "活名不对：${JOB}。不能带 / 和 
   *[[:space:]]*|*[\$\`\"\'\\\;\&\|\<\>\(\)\*\?]*) echo "活名不对：${JOB}。不能带空格、引号、\$ 和别的命令行记号（它要拼进远程脚本）" >&2; exit 2;; esac   # fac 入口拦过一道；恢复命令、手工调驱动走不到那里，这里再拦
 # 派工前顺手扫这台远程机时，几天没动才算过期：FAC_KEEP_DAYS（缺省 3；不是正整数按 3）
 KEEP="${FAC_KEEP_DAYS:-3}"; case "$KEEP" in ''|*[!0-9]*|0) KEEP=3;; esac
-# 远程裸仓库里基线那份固定叫 main（工人在远程拿 origin/main 当基线）。工人干活的分支：平常就是本机当前分支名，拉回、重派保护都按它找远程的头。
-# 本机当前分支和基线同名（或就叫 main）时改成活名分支 fac/<活名>：基线那格和干活分支不能是同一个目标（同一个目标推两份，git 报 dst ref … more than one src，
-# 换哪处都推不上），也不让工人在主线名的分支上提交、推回来动本机主线。这时基线就是工作树的 HEAD，只推它这一份：主检出比 origin/<基线> 超前，工人看到的基线
-# 跟着超前（多出的提交在工作树里，本来就要一起交给工人）；落后也是工作树这份（工作树停在哪，工人从哪起步）。不另推 origin 那份
+# 远程裸仓库里的参考基线按项目实际基线分支名保留 refs/heads/$BASE（工人在远程看 origin/$BASE，例如 BASE=beta 是 origin/beta，不再把 beta 强盖成 origin/main）。
+# 主仓另有真实 origin/main 且与 $BASE 不同时，同时把真实 origin/main 推成远程的 origin/main；BASE=main 时和以前完全一样。
+# 工人干活的分支：平常就是本机当前分支名，拉回、重派保护都按它找远程的头。
+# 本机当前分支就是基线（或叫 main）时改成活名分支 fac/<活名>：基线那格和干活分支不能是同一个目标（同一个目标推两份，git 报 dst ref … more than one src，
+# 换哪处都推不上），也不让工人在主线名的分支上提交、推回来动本机主线。本机当前分支就是基线本身时，基线就是工作树的 HEAD，只推它这一份：主检出比 origin/<基线> 超前，
+# 工人看到的基线跟着超前（多出的提交在工作树里，本来就要一起交给工人）；落后也是工作树这份（工作树停在哪，工人从哪起步）。不另推 origin 那份
 wbranch() { case "$1" in "$BASE"|main) printf 'fac/%s' "$(printf '%s' "$JOB" | tr -c 'A-Za-z0-9_-' '-')";; *) printf '%s' "$1";; esac; }
 # 场所插件带 connect 的（fac 传 FAC_PLACE_CONNECT=<插件>/connect）：先让它把通道备好，标准输出一行 ssh 选项、一行主机名
 # （通道自己吐的东西在前面，取末尾两行）。之后 ssh、rsync（RSYNC_RSH）、git（GIT_SSH_COMMAND）都走这条通道；
@@ -1054,7 +1056,7 @@ sweep_branch_list() {
   wts="$(git --git-dir="$b" worktree list --porcelain 2>/dev/null)" || { echo "留全部作者分支：看不出裸仓库有没有挂别的工作树"; return 0; }   # 裸仓库可能挂着别处的工作树（git worktree add），正检出的分支不删
   while IFS= read -r f; do
     br="${f#"$b/refs/heads/"}"
-    case "$br" in main|fac/mat-*|-*|*' '*|*$'\t'*) continue;; esac
+    case "$br" in main|"$BASE"|fac/mat-*|-*|*' '*|*$'\t'*) continue;; esac   # 基线和材料分支不是作者分支，不扫
     fresh_ref "$f" && continue
     sha="$(git --git-dir="$b" rev-parse -q --verify "refs/heads/$br" 2>/dev/null)"; [ -n "$sha" ] || continue
     has=""; for w in "$HOME"/fac/work/*; do [ -e "$w" ] || continue; [ "$(git -C "$w" symbolic-ref -q --short HEAD 2>/dev/null)" = "$br" ] && has=1; done
@@ -1893,11 +1895,20 @@ mkdir -p $(q "$KIT") $(q "$ROUT/o") $(q "$ROUT/notes") $(q "$(dirname "$RW")")
     git -C "$WT" cat-file -e "$head_src:.factory/no-ship" 2>/dev/null && SANITIZE_MANIFEST=1
   fi
   if [ -n "$head_src" ]; then sanitize_push_rev "$head_src"; head_push="$SAN_SHA"; else head_push="HEAD"; fi
-  main_push=""
-  if [ "$BRANCH" != "$lbr" ]; then main_push="$head_push"
+  # 参考基线按实际基线分支名推成远程 origin/$BASE；主仓另有真实 origin/main 且与 $BASE 不同时，再单独同步成远程 origin/main。
+  # 本机当前分支就是基线本身时，基线是工作树 HEAD（见 wbranch）；否则取 refs/remotes/origin/$BASE。
+  # 两条都走同一套脱敏：非快照路径保留提交历史，.factory/no-ship 路径仍是无父单提交快照，不泄密也不漏未出门文件
+  base_push=""; base_src=""; main_push=""
+  if [ "$lbr" = "$BASE" ]; then base_push="$head_push"
   elif git -C "$WT" rev-parse -q --verify "refs/remotes/origin/$BASE" >/dev/null 2>&1; then
     base_src="$(git -C "$WT" rev-parse "refs/remotes/origin/$BASE")"
-    sanitize_push_rev "$base_src"; main_push="$SAN_SHA"
+    sanitize_push_rev "$base_src"; base_push="$SAN_SHA"
+  fi
+  if [ "$BASE" != main ] && git -C "$WT" rev-parse -q --verify "refs/remotes/origin/main" >/dev/null 2>&1; then
+    main_src="$(git -C "$WT" rev-parse "refs/remotes/origin/main")"
+    if [ -n "$head_src" ] && [ "$main_src" = "$head_src" ]; then main_push="$head_push"
+    elif [ -n "$base_src" ] && [ "$main_src" = "$base_src" ]; then main_push="$base_push"
+    else sanitize_push_rev "$main_src"; main_push="$SAN_SHA"; fi
   fi
   # 任务书点名的提交、分支（FAC_MATERIAL）推送前也走同一套脱敏链路（默认开、FAC_RELAY_SANITIZE=off 关）：
   # 命中密钥报“推送必败：…”退 2 拦下；项目有 .factory/no-ship 时按每个材料提交造剔除清单的无父单提交快照再推（不带原历史），
@@ -2077,8 +2088,8 @@ EOSS
   rsh "rm -rf $(q "$ROUT/evidence-prev")" || exit 1
   if [ "$ROLE" = 验收 ] && [ "${FAC_RESUME:-0}" != 0 ] && [ -d "$WT/_tmp/evidence" ]; then xfer rsync -a "$WT/_tmp/evidence/" "$H:$ROUT/evidence-prev/" || exit 1; fi
   refs=("$head_push:refs/heads/$BRANCH")
-  if [ "$BRANCH" != "$lbr" ]; then refs+=("$main_push:refs/heads/main")   # 同名：基线那格（远程叫 main）和干活分支各一份，都是工作树的 HEAD（见 wbranch），同一个目标不推两份
-  elif [ -n "$main_push" ]; then refs+=("$main_push:refs/heads/main"); fi
+  [ -n "$base_push" ] && refs+=("$base_push:refs/heads/$BASE")   # 基线按实际分支名保留 refs/remotes/origin/<BASE>（BASE=main 时就是原来的 main）
+  if [ "$BASE" != main ] && [ -n "$main_push" ]; then refs+=("$main_push:refs/heads/main"); fi   # 真实 origin/main 与 $BASE 不同，另外同步
   # 推不上分两类。在哪处都一样失败的（refspec 冲突、对象缺失、工作树没有提交：不是网络、权限、磁盘）换处重试只是空转：打一行“推送必败：”（fac run 认它：
   # 不冷却、不换处），带上 git 原文的末几行。连不上、超时、没权限、磁盘满这些照旧退非 0，fac run 冷却换处
   plog="$(xfer git -C "$WT" push -q -f "$H:$BARE" "${refs[@]}" 2>&1)"; prc=$?
