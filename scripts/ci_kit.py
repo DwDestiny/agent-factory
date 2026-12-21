@@ -863,6 +863,25 @@ def analyze_workflows(root):
 
 
 # ---------- init ----------
+def detect_py_test_style(root):
+    """判断 tests/test_*.py 属于哪种风格：有 pytest 标记记 "pytest"；内容真的用了 unittest 记 "unittest"；
+    其余（裸 def test_x(): assert ... 的 pytest 风格）也记 "pytest"，绝不误生成 unittest discover 去静默跳过。
+    没有 Python 测试返回 None。"""
+    tests_dir = root / "tests"
+    if not (tests_dir.is_dir() and any(tests_dir.glob("test_*.py"))): return None
+    if any((root / n).exists() for n in ("pytest.ini", "tox.ini")): return "pytest"
+    pp = root / "pyproject.toml"
+    if pp.is_file():
+        try:
+            if "pytest" in pp.read_text(encoding="utf-8"): return "pytest"
+        except OSError: pass
+    for p in sorted(tests_dir.glob("test_*.py")):
+        try: text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError): continue
+        if re.search(r"\bunittest\b", text): return "unittest"
+    return "pytest"
+
+
 def detect_precheck(root):
     cmds = []
     def add(c):
@@ -875,16 +894,9 @@ def detect_precheck(root):
         ("scripts/sanitize.py", "python3 scripts/sanitize.py scan --root ."),
     ):
         if (root / rel).is_file(): add(cmd)
-    tests_dir = root / "tests"
-    has_py_tests = tests_dir.is_dir() and any(tests_dir.glob("test_*.py"))
-    pytest_marked = any((root / n).exists() for n in ("pytest.ini", "tox.ini"))
-    pp = root / "pyproject.toml"
-    if pp.is_file():
-        try:
-            if "pytest" in pp.read_text(encoding="utf-8"): pytest_marked = True
-        except OSError: pass
-    if has_py_tests:
-        add("python3 -m pytest -q" if pytest_marked else "python3 -m unittest discover -s tests")
+    style = detect_py_test_style(root)
+    if style == "pytest": add("python3 -m pytest -q")
+    elif style == "unittest": add("python3 -m unittest discover -s tests")
     pkg = root / "package.json"
     if pkg.is_file():
         try:
@@ -899,15 +911,8 @@ def detect_precheck(root):
 def detect_entries(root):
     out = []
     if (root / "scripts" / "selfcheck.sh").is_file(): out.append("scripts/selfcheck.sh")
-    tests_dir = root / "tests"
-    pytest_marked = any((root / n).exists() for n in ("pytest.ini", "tox.ini"))
-    pp = root / "pyproject.toml"
-    if pp.is_file():
-        try:
-            if "pytest" in pp.read_text(encoding="utf-8"): pytest_marked = True
-        except OSError: pass
-    if pytest_marked: out.append("pytest")
-    elif tests_dir.is_dir() and any(tests_dir.glob("test_*.py")): out.append("unittest")
+    style = detect_py_test_style(root)
+    if style: out.append(style)
     pkg = root / "package.json"
     if pkg.is_file():
         try:
@@ -1187,15 +1192,21 @@ def cmd_precheck(opts):
             if opts["json"]: emit_json({"ok": False, "error": msg, "failed": cmd, "results": results})
             else: print("ci_kit precheck：" + msg, file=sys.stderr)
             return 1
-        results.append({"command": cmd, "returncode": p.returncode, "output": (p.stdout or "") + (p.stderr or "")})
-        if p.returncode != 0:
-            out = (p.stdout or "") + (p.stderr or "")
-            msg = "precheck 失败：%s（退出 %d），后续命令不再执行" % (cmd, p.returncode)
-            if opts["json"]: emit_json({"ok": False, "failed": cmd, "returncode": p.returncode, "message": msg, "results": results})
+        out = (p.stdout or "") + (p.stderr or "")
+        results.append({"command": cmd, "returncode": p.returncode, "output": out})
+        zero_tests = p.returncode == 0 and "unittest" in cmd and re.search(r"(?m)^Ran 0 tests\b", out)
+        if zero_tests or p.returncode != 0:
+            code = 1 if zero_tests else p.returncode
+            if zero_tests:
+                results[-1]["returncode"] = code
+                msg = "precheck 失败：%s 仅收集到 0 个用例（拒绝 0 用例假绿）" % cmd
+            else:
+                msg = "precheck 失败：%s（退出 %d），后续命令不再执行" % (cmd, p.returncode)
+            if opts["json"]: emit_json({"ok": False, "failed": cmd, "returncode": code, "message": msg, "results": results})
             else:
                 if out.strip(): print(out.rstrip())
                 print("ci_kit precheck：" + msg, file=sys.stderr)
-            return p.returncode if 0 < p.returncode < 256 else 1
+            return code if 0 < code < 256 else 1
         if not opts["json"]:
             print("过 %s" % cmd)
             if (p.stdout or "").rstrip(): print((p.stdout or "").rstrip())

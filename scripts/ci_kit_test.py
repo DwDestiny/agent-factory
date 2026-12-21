@@ -390,6 +390,49 @@ class InitTest(unittest.TestCase):
             self.assertIn("python3 -m pytest -q", budget["local_precheck"])
             self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
 
+    def test_init_unittest_style_generated_command_really_runs_fail_then_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            test_file = root / "tests" / "test_u.py"
+            test_file.write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_eq(self):\n        self.assertEqual(1, 2)\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("unittest", budget["detected_entries"])
+            self.assertEqual(budget["local_precheck"], ["python3 -m unittest discover -s tests"])
+            # 真跑：失败的 assertEqual 必须让 precheck 非 0，不能被当成全过
+            bad = run_kit(["precheck", "--root", str(root), "--json"])
+            self.assertNotEqual(bad.returncode, 0, bad.stdout + bad.stderr)
+            self.assertFalse(json.loads(bad.stdout)["ok"])
+            # 改成通过后应全过，且回执说的就是真发生了的事。换一个新文件名，免得同一秒内等长重写时
+            # Python 复用上一轮的 .pyc
+            test_file.unlink()
+            (root / "tests" / "test_u_ok.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_eq(self):\n        self.assertEqual(1, 1)\n",
+                encoding="utf-8")
+            good = run_kit(["precheck", "--root", str(root)])
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertIn("precheck 全过（1 条）", good.stdout)
+
+    def test_init_bare_pytest_style_file_never_generates_unittest_discover(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_p.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
     def test_init_plain_directory_at_link_path_reports_conflict_label_without_force_hint(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
@@ -578,6 +621,27 @@ class PrecheckTest(unittest.TestCase):
             self.assertNotEqual(p2.returncode, 0)
             self.assertIn(fail_cmd, p2.stderr)
             self.assertIn("后续命令不再执行", p2.stderr)
+
+    def test_precheck_rejects_unittest_zero_tests_fake_green(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = self._root_with(base, ["python3 -m unittest discover -s tests"])
+            (root / "tests").mkdir()
+            (root / "tests" / "test_p.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+            p = run_kit(["precheck", "--root", str(root)])
+            self.assertNotEqual(p.returncode, 0, "Ran 0 tests 且退 0 不算全过")
+            self.assertIn("0 个用例", p.stderr)
+            self.assertNotIn("precheck 全过", p.stdout)
+            pj = run_kit(["precheck", "--root", str(root), "--json"])
+            self.assertNotEqual(pj.returncode, 0)
+            out = json.loads(pj.stdout)
+            self.assertFalse(out["ok"])
+            self.assertIn("0 个用例", out["message"])
+            # 空 tests/ 目录同样必须拦下
+            (root / "tests" / "test_p.py").unlink()
+            empty = run_kit(["precheck", "--root", str(root)])
+            self.assertNotEqual(empty.returncode, 0)
+            self.assertIn("0 个用例", empty.stderr)
 
     def test_precheck_missing_config_exit_2_and_hints_init(self):
         with tempfile.TemporaryDirectory() as d:
