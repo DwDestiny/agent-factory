@@ -2273,72 +2273,62 @@ finally:
 PYDSEC
 ds_py=$?
 
-# 真实流程：启动慢活，停稳后把该轮 started 设成刚发生的浮点秒，在同一整数秒内立刻 fac stop --drop，
-# 断言 stop 写浮点 epoch、dropped_by_user() True 且 finalize 不回队。
+# 真实流程：正常起跑慢活并跑一次真实 fac stop --drop，断言标记在、stop 写的高精度浮点 epoch >= started；
+# 再用这个真实 epoch 构造严格同整数秒且 <= epoch 的确定性 started 写回 state，在同一真实标记上断言
+# dropped_by_user() True，随后真实 pump 收尾：日志写已取消、队列无残留、inflight 清空。
+# （不依赖真实挂钟跑进 <1 秒的重试；慢机 fac stop 耗时数秒也 100% 稳定。）
 ds_real=0; ds_run=0; ds_ready=0; ds_stop=0; ds_chk=0
 cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow*
-for ds_attempt in 1 2 3; do
-  cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow*
-  qjob pdropsecslow 作者 zcode 0.5 ""
-  runstep 1; ds_run=$?
-  waitfor '[ -f _tmp/factory/running/pdropsecslow-zcode ] && ls "$CF/leases"/*__pdropsecslow-zcode >/dev/null 2>&1' 60; ds_ready=$?
-  python3 - "$PWD" <<'PYDSSET'
-import json, os, sys, time
-root = sys.argv[1]
-p = os.path.join(root, ".factory", "pump", "state.json")
-st = json.load(open(p, encoding="utf-8"))
-info = (st.get("inflight") or {}).get("pdropsecslow")
-assert info, "应有在跑登记"
-# 对齐到整数秒开头后把 started 记成刚发生的浮点秒，保证 stop 与 started 同整数秒
-t = time.time()
-if t - int(t) > 0.05:
-    time.sleep(1.02 - (t - int(t)))
-info["started"] = time.time()
-tmp = p + ".tmp.dropsec"
-json.dump(st, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
-os.replace(tmp, p)
-PYDSSET
-  ds_set=$?
-  bash "$F" stop pdropsecslow --drop --reason '同秒取消' --json > "$T/dropsec.json" 2> "$T/dropsec.err"; ds_stop=$?
-  PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" <<'PYDSR'
-import json, os, re, sys
+qjob pdropsecslow 作者 zcode 0.5 ""
+runstep 1; ds_run=$?
+waitfor '[ -f _tmp/factory/running/pdropsecslow-zcode ] && ls "$CF/leases"/*__pdropsecslow-zcode >/dev/null 2>&1' 60; ds_ready=$?
+bash "$F" stop pdropsecslow --drop --reason '同秒取消' --json > "$T/dropsec.json" 2> "$T/dropsec.err"; ds_stop=$?
+PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" <<'PYDSR'
+import json, math, os, re, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
 import pump
 root = sys.argv[2]
 job = "pdropsecslow"
-st = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+p = os.path.join(root, ".factory", "pump", "state.json")
+st = json.load(open(p, encoding="utf-8"))
 info = (st.get("inflight") or {}).get(job)
 assert info, "应有在跑登记"
 out = os.path.join(root, "_tmp", "factory", job, "out-zcode")
 marker = os.path.join(out, "dropped_by_user")
+assert os.path.isfile(marker), "stop --drop 应写 dropped_by_user 标记"
 text = open(marker, encoding="utf-8").read()
 m = re.search(r"(?m)^\s*epoch\s*[:：]\s*(\S+)", text)
 assert m, text
 raw = m.group(1)
 assert "." in raw, "stop 写入的 epoch 应为高精度浮点秒，实际：%r" % raw
 started = float(info.get("started") or 0)
-if int(float(raw)) != int(started):
-    print("跨整数秒重试 started=%r epoch=%s" % (started, raw))
-    sys.exit(42)
-outcome = pump.read_outcome(root, job, started, info.get("round", ""))
-assert pump.dropped_by_user(root, job, outcome, info, 0) is True, "同整数秒 --drop 应认本轮"
+epoch_f = float(raw)
+assert epoch_f >= started, "stop --drop 写入的 epoch 应不早于 started：started=%r epoch=%r" % (started, raw)
+# 确定性构造同一整数秒内且不长于 epoch_f 的 started（不受 fac stop 耗时跨秒影响）
+frac = epoch_f - math.floor(epoch_f)
+if frac >= 0.001:
+    same_sec_started = math.floor(epoch_f) + frac / 2.0
+else:
+    same_sec_started = epoch_f
+assert int(same_sec_started) == int(epoch_f), "same_sec_started 应与 epoch 同整数秒"
+assert same_sec_started <= epoch_f, "same_sec_started 不应晚于 epoch"
+info["started"] = same_sec_started
+tmp = p + ".tmp.dropsec"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(st, f, ensure_ascii=False)
+os.replace(tmp, p)
+outcome = pump.read_outcome(root, job, same_sec_started, info.get("round", ""))
+assert pump.dropped_by_user(root, job, outcome, info, 0) is True, "同一真实标记在确定性同秒 started 下应认本轮"
 PYDSR
-  ds_chk=$?
-  if [ "$ds_chk" = 42 ]; then
-    killsteps; cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow*
-    continue
-  fi
-  if [ "$ds_run$ds_ready$ds_set$ds_stop$ds_chk" = "00000" ]; then ds_real=1; fi
-  break
-done
+ds_chk=$?
 ds_fin=1; ds_noq=1; ds_state=1
-if [ "$ds_real" = 1 ]; then
+if [ "$ds_run$ds_ready$ds_stop$ds_chk" = "0000" ]; then
   gone; runstep 0; ds_fin=$?
   grep -q '已被用户 --drop 取消，不再回队' "$T/step.out"; ds_noq=$?
   [ ! -e .factory/queue/pdropsecslow ] && python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pdropsecslow" not in d.get("inflight",{}) else 1)'; ds_state=$?
-  [ "$ds_fin$ds_noq$ds_state" = "000" ] || ds_real=0
+  [ "$ds_fin$ds_noq$ds_state" = "000" ] && ds_real=1
 fi
 killsteps; cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow* _tmp/wt-pdropsecslow
 [ "$ds_py$ds_real" = "01" ]; r=$?
-[ $r = 0 ] || { echo "--ps-new9 py=$ds_py real=$ds_real run=$ds_run ready=$ds_ready set=$ds_set stop=$ds_stop chk=$ds_chk fin=$ds_fin noq=$ds_noq state=$ds_state--"; cat "$T/dropsec.json" "$T/dropsec.err" "$T/step.out" 2>/dev/null | tail -40; }
-ok "同整数秒内 --drop 时间戳精度：stop 写高精度浮点 epoch，pump 同秒整秒标记回退 mtime 判本轮、旧轮早于 started 仍 False；真实 fac stop --drop 同秒认本轮且 finalize 不回队" $r
+[ $r = 0 ] || { echo "--ps-new9 py=$ds_py real=$ds_real run=$ds_run ready=$ds_ready stop=$ds_stop chk=$ds_chk fin=$ds_fin noq=$ds_noq state=$ds_state--"; cat "$T/dropsec.json" "$T/dropsec.err" "$T/step.out" 2>/dev/null | tail -40; }
+ok "同整数秒内 --drop 时间戳精度：stop 写高精度浮点 epoch，pump 同秒整秒标记回退 mtime 判本轮、旧轮早于 started 仍 False；真实 fac stop --drop 标记按确定性同秒 started 认本轮且 finalize 不回队" $r
