@@ -1420,6 +1420,51 @@ vo="$(uig verify "$r141po" --root "$vp" 2>&1)"; vrc=$?
 [ "$vrc" = 2 ] && has "$vo" '不是合法图像文件' && has "$vo" '调色板索引越界'
 ugr=$?
 ok "#141 verify PNG 调色板像素索引越界退 2 拦截非法索引色 PNG" $ugr
+# v014 PNG IEND 严格校验：破坏 IEND CRC32 与合法 PNG 末尾追加 JUNKTRAIL 都必须退 2；正常 PNG/JPEG/WebP 正例照旧退 0
+cat > "$T/bin/uipng_tamper" <<'PYTAMP'
+#!/usr/bin/env python3
+import sys
+path, mode = sys.argv[1], sys.argv[2]
+data = bytearray(open(path, "rb").read())
+i = data.rfind(b"IEND")
+if i < 4 or i + 8 > len(data):
+    raise SystemExit("no IEND")
+if mode == "badcrc":
+    data[i + 4] ^= 0xff
+elif mode == "trail":
+    data += b"JUNKTRAIL"
+else:
+    raise SystemExit("unknown mode " + mode)
+open(path, "wb").write(data)
+PYTAMP
+chmod +x "$T/bin/uipng_tamper"
+ui_tamper() { "$T/bin/uipng_tamper" "$@"; }
+r141icrc="$ug/r141_png_iend_crc"; rm -rf "$r141icrc"; mkdir -p "$r141icrc/shots"
+uipng "$r141icrc/shots/home__normal__1440.png" 1440 900
+uipng "$r141icrc/shots/home__normal__390.png" 390 844
+ui_tamper "$r141icrc/shots/home__normal__1440.png" badcrc
+cat > "$r141icrc/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141icrc/measure.json"
+vo="$(uig verify "$r141icrc" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'IEND 校验和不对'
+ugr=$?
+ok "v014 verify PNG IEND CRC32 被篡改退 2 并报 IEND 校验和不对" $ugr
+r141itrail="$ug/r141_png_iend_trail"; rm -rf "$r141itrail"; mkdir -p "$r141itrail/shots"
+uipng "$r141itrail/shots/home__normal__1440.png" 1440 900
+uipng "$r141itrail/shots/home__normal__390.png" 390 844
+ui_tamper "$r141itrail/shots/home__normal__390.png" trail
+cat > "$r141itrail/manifest.json" <<'EOF'
+[{"file":"shots/home__normal__1440.png","page":"home","state":"normal","width":1440},
+ {"file":"shots/home__normal__390.png","page":"home","state":"normal","width":390}]
+EOF
+printf '[]\n' > "$r141itrail/measure.json"
+vo="$(uig verify "$r141itrail" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'IEND 后存在多余尾部数据'
+ugr=$?
+ok "v014 verify 合法 PNG 末尾追加 JUNKTRAIL 尾部垃圾退 2 并报 IEND 后存在多余尾部数据" $ugr
 r141mw="$ug/r141_mid_width"; rm -rf "$r141mw"; mkdir -p "$r141mw/shots"
 uipng "$r141mw/shots/404__normal__1440.png" 1440 900
 uipng "$r141mw/shots/404.png" 1440 900

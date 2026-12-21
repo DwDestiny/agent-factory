@@ -388,6 +388,10 @@ def _inspect_png(f):
             crc = _read_exact(f, 4)
             if crc is None:
                 return _img_err("PNG 文件被截断")
+            if zlib.crc32(ctype) & 0xffffffff != struct.unpack(">I", crc)[0]:
+                return _img_err("PNG IEND 校验和不对")
+            if f.read(1):
+                return _img_err("PNG IEND 后存在多余尾部数据")
             saw_iend = True
             break
         if not _skip_exact(f, length + 4):
