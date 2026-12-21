@@ -16,6 +16,7 @@ LINUX_RE = re.compile(r"ubuntu|linux", re.I)
 WIN_RE = re.compile(r"windows|win-", re.I)
 FAIL_CONCLUSIONS = {"failure", "cancelled", "timed_out", "startup_failure"}
 TEMPLATE_REL = os.path.join("assets", "examples", "ci-skill-template.md")
+AUTO_PY_TEST_CMDS = ("python3 -m unittest discover -s tests", "python3 -m pytest -q")
 
 
 def usage():
@@ -1276,8 +1277,10 @@ def cmd_init(opts):
                 old_precheck = [c for c in old_budget["local_precheck"] if isinstance(c, str) and c.strip()]
         except (OSError, ValueError, TypeError):
             old_precheck = []
+    new_precheck = list(budget.get("local_precheck") or [])
     merged_precheck = []
-    for cmd in old_precheck + list(budget.get("local_precheck") or []):
+    for cmd in old_precheck + new_precheck:
+        if cmd in AUTO_PY_TEST_CMDS and cmd not in new_precheck: continue
         if cmd not in merged_precheck: merged_precheck.append(cmd)
     budget["local_precheck"] = merged_precheck
     atomic_write(cfg_path, json.dumps(budget, ensure_ascii=False, indent=2) + "\n")

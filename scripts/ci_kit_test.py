@@ -563,6 +563,35 @@ class InitTest(unittest.TestCase):
             self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
             self.assertEqual(budget["detected_entries"], ["pytest"])
 
+    def test_reinit_replaces_stale_auto_test_command_but_keeps_manual_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            test_file = root / "tests" / "test_u.py"
+            test_file.write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            env = env_with(binp, base / "home")
+            p = run_kit(["init", "--root", str(root), "--json"], env=env)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget_path = root / ".factory" / "ci-budget.json"
+            budget = json.loads(budget_path.read_text(encoding="utf-8"))
+            self.assertIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            budget["local_precheck"].append("echo custom")
+            budget_path.write_text(json.dumps(budget, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            test_file.unlink()
+            (root / "tests" / "test_now_pytest.py").write_text(
+                "def test_ok():\n    assert True\n", encoding="utf-8")
+            p2 = run_kit(["init", "--root", str(root), "--json"], env=env)
+            self.assertEqual(p2.returncode, 0, p2.stderr + p2.stdout)
+            merged = json.loads(budget_path.read_text(encoding="utf-8"))["local_precheck"]
+            self.assertIn("python3 -m pytest -q", merged)
+            self.assertNotIn("python3 -m unittest discover -s tests", merged)
+            self.assertIn("echo custom", merged)
+
     def test_init_unittest_aliases_detect_unittest_and_precheck_really_runs(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
