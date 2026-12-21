@@ -28,7 +28,7 @@ except ImportError:  # 旧副本只拷了部分脚本时降级：不影响开工
 SKILL = os.path.dirname(HERE)
 GATE_EXIT = 78
 CACHE_TTL = 7 * 86400
-LEGACY_BLOCK_FROM = "0.13.0"   # 从这一版起，老项目缺的开工步骤也拦（这一版只提示）
+LEGACY_BLOCK_FROM = "0.14.0"   # 从这一版起，老项目缺的开工步骤也拦（这一版只提示）
 STEPS_FULL = ("M1", "M2", "P1", "P2", "P3", "P4", "P5", "P6")
 STEPS_SMALL = ("M1", "M2", "P1", "P3")
 SELF_JOBS = ("verifier", "start-trial", "start-p6", "fac-start-trial", "fac-start-p6")
