@@ -24,3 +24,5 @@
 
 ## 机器和工人
 工人见 `scripts/engines/README.md`，机器见 `scripts/places/README.md`，驱动 `scripts/drivers/`；远程不放凭据。别的仓库或凭据用 `scripts/box/devin` 包一层，前后用 `scripts/box/repos-check` 核。
+
+- `fac stop <活名> --drop`：彻底取消，不回队；不带 `--drop` 照旧回队换引擎。

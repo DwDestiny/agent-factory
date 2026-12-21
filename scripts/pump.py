@@ -3788,6 +3788,82 @@ def stopped_by_user(root, job, outcome, info, fac_rc=None):
     return False
 
 
+def _user_marker_paths(root, job, outcome, info):
+    """用户停活/取消标记可能落在的位置：这一轮 out 目录、活目录、以及活目录下所有 out-*。"""
+    out = (outcome or {}).get("out") or ""
+    cands = []
+    if out:
+        cands.append(out)
+    fd = os.path.join(root, "_tmp", "factory", job)
+    cands.append(fd)
+    eng = str((info or {}).get("engine") or "")
+    if eng:
+        cands.append(os.path.join(fd, "out-" + eng))
+    try:
+        for n in os.listdir(fd):
+            if n.startswith("out-"):
+                cands.append(os.path.join(fd, n))
+    except OSError:
+        pass
+    out_list, seen = [], set()
+    for d in cands:
+        if not d:
+            continue
+        real = os.path.realpath(os.path.abspath(d))
+        if real in seen:
+            continue
+        seen.add(real)
+        out_list.append(d)
+    return out_list
+
+
+def dropped_by_user(root, job, outcome, info, fac_rc=None):
+    """--drop 取消标记：目录里有非软链普通文件 dropped_by_user，或 stopped_by_user 写着“动作：drop”。
+    不看退出码：--drop 就是要连已经跑完的这轮也彻底取消、不回队。"""
+    for d in _user_marker_paths(root, job, outcome, info):
+        drop = os.path.join(d, "dropped_by_user")
+        if os.path.isfile(drop) and not os.path.islink(drop):
+            return True
+        marker = os.path.join(d, "stopped_by_user")
+        if not os.path.isfile(marker) or os.path.islink(marker):
+            continue
+        try:
+            with open(marker, encoding="utf-8", errors="replace") as f:
+                text = f.read(65536)
+        except OSError:
+            continue
+        if re.search(r"动作\s*[:：]\s*drop\b", text, re.I):
+            return True
+    return False
+
+
+def clear_dropped_job(root, st, job):
+    """--drop 收尾：清掉挂起/对应 checks 步状态，队列目录不留，绝不回队。"""
+    try:
+        (st.get("suspended") or {}).pop(job, None)
+    except Exception:
+        pass
+    checks = st.get("checks")
+    if isinstance(checks, dict):
+        thing = thing_of(job)
+        for t in list(checks):
+            plan = checks.get(t)
+            if not isinstance(plan, dict):
+                continue
+            steps = plan.get("steps")
+            if isinstance(steps, dict):
+                for step in list(steps):
+                    x = steps.get(step)
+                    if isinstance(x, dict) and x.get("job") == job:
+                        steps.pop(step, None)
+            if plan.get("author_job") == job or (t == thing and t == job):
+                checks.pop(t, None)
+    try:
+        placing.guard_remove(root, os.path.join(queue_dir(root), job))
+    except Exception:
+        pass
+
+
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
 
 
@@ -4265,6 +4341,10 @@ def finalize_one(root, st, job, children, step_mode=False):
         return
     if info.get("ci"):
         finalize_ci(root, st, job, info, step_mode)   # CI 那道没有工人：结果只认它自己写的 result.json
+        return
+    if dropped_by_user(root, job, outcome, info, fac_rc):
+        clear_dropped_job(root, st, job)
+        print("收：{} 已被用户 --drop 取消，不再回队".format(job), flush=True)
         return
     if stopped_by_user(root, job, outcome, info, fac_rc):
         requeue_job(root, job)
