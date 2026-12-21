@@ -357,6 +357,86 @@ class InitTest(unittest.TestCase):
             skill = (root / ".agents" / "skills" / "ci-repo" / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("`python3 -m custom.lint`", skill)
 
+    def test_init_detects_unittest_when_python_tests_have_no_pytest_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_sample.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("unittest", budget["detected_entries"])
+            self.assertNotIn("pytest", budget["detected_entries"])
+            self.assertIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertNotIn("python3 -m pytest -q", budget["local_precheck"])
+
+    def test_init_detects_pytest_only_when_marked(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_sample.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+            (root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("pytest", budget["detected_entries"])
+            self.assertNotIn("unittest", budget["detected_entries"])
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+
+    def test_init_plain_directory_at_link_path_reports_conflict_label_without_force_hint(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            blocker = root / ".claude" / "skills" / "ci-repo"
+            blocker.mkdir(parents=True)
+            (blocker / "keep.txt").write_text("keep\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            env = env_with(binp, base / "home")
+            for extra in ([], ["--force"]):
+                with self.subTest(force=bool(extra)):
+                    p = run_kit(["init", "--root", str(root)] + extra, env=env)
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertIn("目标已是普通目录，不自动覆盖，请手动移走后再运行 `fac ci init`", p.stderr)
+                    self.assertNotIn("--force", p.stdout + p.stderr)
+                    self.assertIn("失败软链接：", p.stdout)
+                    self.assertNotIn("conflict软链接", p.stdout + p.stderr)
+                    self.assertNotIn("error软链接", p.stdout + p.stderr)
+                    self.assertTrue((blocker / "keep.txt").is_file(), "普通目录不应被替换或删除")
+            pj = run_kit(["init", "--root", str(root), "--json"], env=env)
+            self.assertNotEqual(pj.returncode, 0)
+            out = json.loads(pj.stdout)
+            self.assertFalse(out["ok"])
+            link = [l for l in out["links"] if l["path"] == ".claude/skills/ci-repo"][0]
+            self.assertEqual(link["status"], "error")
+            self.assertTrue(any("目标已是普通目录" in w for w in out["warnings"]))
+
+    def test_template_and_repo_skill_drop_wave2_wording(self):
+        for name, rel in (("template", "assets/examples/ci-skill-template.md"),
+                          ("repo-skill", ".agents/skills/ci-agent-factory/SKILL.md")):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=name):
+                self.assertNotIn("Wave 2", text)
+                self.assertIn("CI_KIT=", text)
+                self.assertIn('python3 "$CI_KIT" precheck --root .', text)
+                self.assertIn("fac ci precheck/check/audit --root .", text)
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            rendered = (root / ".agents" / "skills" / "ci-repo" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertNotIn("Wave 2", rendered)
+            self.assertIn('python3 "$CI_KIT" precheck --root .', rendered)
+            self.assertIn("fac ci precheck/check/audit --root .", rendered)
+
     def test_unknown_subcommand_and_arg_exit_2(self):
         p = run_kit(["nosuch"])
         self.assertEqual(p.returncode, 2)
@@ -462,6 +542,22 @@ class PrecheckTest(unittest.TestCase):
             self.assertEqual(out["total"], 2)
             self.assertTrue((root / "done.txt").is_file())
 
+    def test_precheck_empty_commands_reports_not_configured(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with(Path(d), [])
+            p = run_kit(["precheck", "--root", str(root)])
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertIn("未配置本地预检项（0 条），未执行验证", p.stdout)
+            self.assertNotIn("precheck 全过", p.stdout)
+            pj = run_kit(["precheck", "--root", str(root), "--json"])
+            self.assertEqual(pj.returncode, 0, pj.stderr + pj.stdout)
+            out = json.loads(pj.stdout)
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["total"], 0)
+            self.assertEqual(out["results"], [])
+            self.assertTrue(out["skipped"])
+            self.assertEqual(out["note"], "未配置本地预检项（0 条），未执行验证")
+
     def test_precheck_stops_at_first_failing_command(self):
         with tempfile.TemporaryDirectory() as d:
             fail_cmd = "python3 -c \"import sys; sys.exit(3)\""
@@ -489,6 +585,8 @@ class PrecheckTest(unittest.TestCase):
             self.assertEqual(p.returncode, 2)
             self.assertIn("init", p.stderr)
             self.assertIn("ci-budget.json", p.stderr)
+            self.assertIn("fac ci init --root .", p.stderr)
+            self.assertNotIn("python3 scripts/ci_kit.py", p.stderr)
 
 
 class CheckTest(unittest.TestCase):
@@ -504,6 +602,13 @@ class CheckTest(unittest.TestCase):
         wfdir.mkdir(parents=True)
         (wfdir / "ci.yml").write_text(workflow_text, encoding="utf-8")
         return root
+
+    def test_check_missing_config_exit_2_and_hints_fac_ci_init(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = run_kit(["check", "--root", d])
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("fac ci init --root .", p.stderr)
+            self.assertNotIn("python3 scripts/ci_kit.py", p.stderr)
 
     def test_check_blocks_macos_over_five(self):
         entries = "\n".join("          - {os: macos-latest, part: %d/6}" % i for i in range(1, 7))
