@@ -29,6 +29,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import placing  # noqa: E402
 import enginefault  # noqa: E402
+import quota  # noqa: E402
 try:
     import wakes  # noqa: E402
 except Exception:   # pragma: no cover
@@ -536,64 +537,49 @@ def _normalize_alert(a, now):
     return _alert(scope, project, level, kind, aid, title, detail, action, ts)
 
 
-def _family_of(home, engine):
-    """引擎家族：统一复用 places.family（认 home/engines 启动脚本里的“# 同一家：”声明）。
-    places.CFG 是模块级状态，按传入的 home 临时切换再还原，避免 home != 默认 FAC_HOME 时读错脚本目录。"""
-    mod = getattr(placing, "places_mod", None)
-    if mod is None:
-        try:
-            import places as mod
-        except Exception:
-            return engine
-    old = getattr(mod, "CFG", None)
-    try:
-        mod.CFG = home
-        return mod.family(engine) or engine
-    except Exception:
-        return engine
-    finally:
-        if old is not None:
-            mod.CFG = old
-
-
 def _cooling_until(home, engine, now):
-    # 口径对齐派工唯一真源：cooldown/ 与 quota/ 只认精确引擎名（同一家别档额度和冷却都各自独立）；
-    # engine-faults/ 先查精确名，再按 places.family(engine) 查同一家的工人故障（如 pi-ant 标“同一家：pi”随 pi）。
+    """这一家冷却到什么时候：直接复用派工唯一真源 quota.engine_block_line（cooldown/、家族故障、
+    quota.read_quota 精确名 + 订阅同家族回退 + 免费不串读 + 30 分钟新鲜度），再补查本家自身故障账本。
+    home 可能与进程环境不同：临时绑定 FAC_HOME/places.CFG，finally 还原。"""
+    if not engine:
+        return 0
+    home = os.path.abspath(home)
+    old_env = os.environ.get("FAC_HOME")
+    places_mod = getattr(placing, "places_mod", None)
+    old_places_cfg = getattr(places_mod, "CFG", None) if places_mod is not None else None
     try:
-        with open(os.path.join(home, "cooldown", engine), encoding="utf-8", errors="replace") as f:
-            parts = f.read().split(None, 1)
-        t = float(parts[0])
-        if now < t < now + 691200:
-            return t
-    except (OSError, ValueError, IndexError):
-        pass
-    fam = _family_of(home, engine) if engine else ""
-    names = [engine]
-    if fam and fam != engine:
-        names.append(fam)
-    for name in names:
-        st = _read_json(os.path.join(home, "engine-faults", enginefault.safe_name(name) + ".json"))
-        if isinstance(st, dict):
+        os.environ["FAC_HOME"] = home
+        if places_mod is not None and old_places_cfg is not None:
+            places_mod.CFG = home
+        _line, kind, until = quota.engine_block_line("", engine, priority=True, now=now)
+        if kind in ("cooling", "quota95"):
             try:
-                t = float(st.get("until") or 0)
+                t = float(until)
             except (TypeError, ValueError):
-                t = 0
+                t = 0.0
+            if not math.isfinite(t):
+                t = 0.0
             if t > now:
                 return t
-    q = _read_json(os.path.join(home, "quota", engine + ".json"))
-    if not isinstance(q, dict):
+            if t == 0:
+                return now + 1
+        # engine_block_line 的家族故障只在 fam != engine 时查；本家自己的 engine-faults/<engine>.json 也要认
+        cool = enginefault.active_fault_cooling(engine, now)
+        if cool:
+            try:
+                t = float(cool.get("until") or 0)
+            except (TypeError, ValueError):
+                t = 0.0
+            if math.isfinite(t) and t > now:
+                return t
         return 0
-    for w in q.get("windows") or []:
-        if not isinstance(w, dict):
-            continue
-        try:
-            used = float(w.get("used_pct") or 0)
-        except (TypeError, ValueError):
-            continue
-        reset = _parse_ts(w.get("resets_at"))
-        if used >= 95.0 and reset and reset > now:
-            return reset
-    return 0
+    finally:
+        if old_env is None:
+            os.environ.pop("FAC_HOME", None)
+        else:
+            os.environ["FAC_HOME"] = old_env
+        if places_mod is not None and old_places_cfg is not None:
+            places_mod.CFG = old_places_cfg
 
 
 def _remote_idle_places(home, lease_rows, now):
