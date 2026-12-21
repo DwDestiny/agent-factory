@@ -1,6 +1,7 @@
 echo "== 调度·中段（远程驱动、交接与恢复）"
 command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"   # 这节里有真跑的 timeout；各片开头（common.sh）已经补过，这里是按文件认的那一行
 sc_sched_proj
+shq() { (export LC_ALL=C; printf '%q' "$1"); }   # held_say 也按 LC_ALL=C 打 %q：中文路径会变转义写法
 
 # 18a. 仓库里的真 remote.sh 跑完整七个动作（只替 ssh/rsync）：相对 _tmp 工作树不重复前缀，note.sh 真到远程，输出/记账由主体收口
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
@@ -123,7 +124,7 @@ rc19hold=$?
 t0=$(date +%s)
 DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_QUEUE_MAX=2 FAC_QUEUE_POLL=0.2 "$H/scripts/compat/timeout" 60 bash "$F" run zcode dcut2 _tmp/wt-cut 60 审查 > "$T/reheld" 2>&1; h=$?
 hel=$(( $(date +%s) - t0 )); hrep="$(cat "$T/reheld")"
-[ "$h" = 73 ] && [ "$hel" -lt 20 ] && has "$hrep" '这件活上次没收干净，不排队、不重派' && has "$hrep" '先恢复再重派' && has "$hrep" 'FAC_RECOVER=1' && has "$hrep" 'remote.sh pull' && has "$hrep" "FAC_LEASE_FILE=$lf " && [ -e "$lf" ] && [ -d "$DRH/fac/work/dcut2" ]; rc19h=$?
+[ "$h" = 73 ] && [ "$hel" -lt 20 ] && has "$hrep" '这件活上次没收干净，不排队、不重派' && has "$hrep" '先恢复再重派' && has "$hrep" 'FAC_RECOVER=1' && has "$hrep" 'remote.sh pull' && has "$hrep" "$(shq "FAC_LEASE_FILE=$lf") " && [ -e "$lf" ] && [ -d "$DRH/fac/work/dcut2" ]; rc19h=$?
 [ "$rc19h" = 0 ] || { echo "--19h fac=$h 用时=${hel}s--"; cat "$T/reheld"; }
 ok "同名活的占用标保留时重派：当场退出 73、给出恢复命令，不排队空等（${hel} 秒）" $rc19h
 # 19c. 没拉回的远程提交还在时重派同名活：push 前先把它拉回本机再派；拉不回（本机分支和它分叉）就停下，远程提交不被盖掉
@@ -462,14 +463,38 @@ print(r["file"] if r else "")
 PYLFK
 )"
 c3="$(git -C "$DRH/fac/work/drk" rev-parse HEAD 2>/dev/null)"
-rcmd="$(grep '^  env FAC_.*remote\.sh pull$' "$T/o" | tail -1)"
-[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "FAC_LEASE_FILE=$lfk"; rc19k1=$?
+rcmd="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drk" ] && [ -n "$lfk" ] && [ -n "$c3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_RECOVER=1' && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$rcmd" "$(shq "FAC_LEASE_FILE=$lfk")"; rc19k1=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rk" 2>&1; r=$?
 wipk="$(cat _tmp/factory/drk/out-zcode/fac-wip.sha 2>/dev/null)"
 [ "$r" = 0 ] && has "$(cat "$T/rk")" '恢复完成' && [ -n "$wipk" ] && git -C _tmp/wt-cut merge-base --is-ancestor "$c3" HEAD 2>/dev/null && git -C _tmp/wt-cut merge-base --is-ancestor "$wipk" HEAD 2>/dev/null && [ "$(git -C _tmp/wt-cut show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drk" ] && [ ! -e "$lfk" ]; rc19k2=$?
 [ "$rc19k2" = 0 ] || { echo "--19k fac=$a recover=$r c3=$c3 wip=$wipk--"; cat "$T/o" | tail -8; cat "$T/rk"; ls "$CF/leases" 2>&1; }
 ok "拉回超时留下的保留占用：打的恢复命令带 FAC_RECOVER=1、FAC_SAVE_WIP=1 和登记文件；远程目录还在" $rc19k1
 ok "照恢复命令原样执行：3 个提交和没进提交的改动都回本机，核对过了才删远程目录、释放占用" $rc19k2
+
+# 19k2. 中文路径回归：工作树在含中文子目录下时，恢复命令里的 %q 转义照样能严格核对、原样执行
+#      （负向核对：断言拿中文路径原文直接比，或提取仍要求 pull 前没有转义尾巴，这条红）
+git worktree add -q "_tmp/中文工作树" -b cncut 2>/dev/null || git worktree add -q "_tmp/中文工作树"
+FSIM="$T/中文工厂"; mkdir -p "$FSIM"; cp -a "$H/scripts" "$H/assets" "$H/references" "$H/.agents" "$FSIM/" 2>/dev/null; cp "$H/SKILL.md" "$FSIM/SKILL.md"; FC="$FSIM/scripts/fac"
+mkdir -p _tmp/factory/drkc; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/drkc/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_XFER_TIMEOUT=2 RSYNC_HANG=/drkc/o/ "$H/scripts/compat/timeout" 90 bash "$FC" run zcode drkc "_tmp/中文工作树" 60 调研 > "$T/o" 2>&1; a=$?
+lfc="$(python3 - "$H" <<'PYLFC'
+import sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import placing
+r=placing.find_lease("fh","schedproj","drkc","zcode")
+print(r["file"] if r else "")
+PYLFC
+)"
+ccn="$(git -C "$DRH/fac/work/drkc" rev-parse HEAD 2>/dev/null)"
+rcmdc="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
+[ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drkc" ] && [ -n "$lfc" ] && [ -n "$ccn" ] && [ -n "$rcmdc" ] && has "$rcmdc" 'FAC_RECOVER=1' && has "$rcmdc" 'FAC_SAVE_WIP=1' && has "$rcmdc" "$(shq "FAC_LEASE_FILE=$lfc")" && has "$rcmdc" "$(shq "FAC_WORKTREE=$SP/_tmp/中文工作树")"; rc19k3=$?
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmdc" > "$T/rkc" 2>&1; r=$?
+wipc="$(cat _tmp/factory/drkc/out-zcode/fac-wip.sha 2>/dev/null)"
+[ "$r" = 0 ] && has "$(cat "$T/rkc")" '恢复完成' && [ -n "$wipc" ] && git -C "_tmp/中文工作树" merge-base --is-ancestor "$ccn" HEAD 2>/dev/null && git -C "_tmp/中文工作树" merge-base --is-ancestor "$wipc" HEAD 2>/dev/null && [ "$(git -C "_tmp/中文工作树" show "HEAD:left.txt" 2>/dev/null)" = uncommitted ] && [ ! -d "$DRH/fac/work/drkc" ] && [ ! -e "$lfc" ]; rc19k4=$?
+[ "$rc19k3" = 0 ] && [ "$rc19k4" = 0 ] || { echo "--19k2 fac=$a recover=$r ccn=$ccn wip=$wipc--"; cat "$T/o" | tail -8; cat "$T/rkc"; ls "$CF/leases" 2>&1; }
+ok "中文工作树路径：恢复命令按同一套 %q 转义严格核对，worktree/lease 都在命令里" $rc19k3
+ok "中文工作树路径：照恢复命令原样执行，提交和未提交改动回本机后才删远程目录、释放占用" $rc19k4
 
 # 19l. runner 干完推不上裸仓库、留下 push.rc=128（不制造卡顿）：以前 pull 只看裸仓库的分支头，fac run 照样退 0、删远程工作目录、释放占用，提交直接丢。
 #      现在“能不能丢”只问 settle：push.rc 不是 0 就判不能丢——非零退出、远程目录还在、占用标保留、打恢复命令；照恢复命令执行（带 WIP 的那一轮重推）提交才回本机
@@ -493,7 +518,7 @@ print(rows[0]["file"] if rows else "")
 PYLFL
 )"
 u3="$(git -C "$DRH/fac/work/drl" rev-parse HEAD 2>/dev/null)"
-rcmd="$(grep '^  env FAC_.*remote\.sh pull$' "$T/o" | tail -1)"
+rcmd="$(awk '/^  env FAC_/ && /remote\.sh/ && / pull$/ {x=$0} END{print x}' "$T/o")"
 [ "$a" != 0 ] && [ "$a" != 124 ] && [ -d "$DRH/fac/work/drl" ] && [ -n "$lfl" ] && [ -n "$u3" ] && [ -n "$rcmd" ] && has "$rcmd" 'FAC_SAVE_WIP=1' && has "$(cat "$T/o")" 'push.rc=128' && has "$(cat "$T/o")" '重连后一条命令拉回' && ! git -C _tmp/wt-cut merge-base --is-ancestor "$u3" HEAD 2>/dev/null; rc19l1=$?
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" bash -c "$rcmd" > "$T/rl" 2>&1; r=$?
 [ "$r" = 0 ] && has "$(cat "$T/rl")" '恢复完成' && git -C _tmp/wt-cut merge-base --is-ancestor "$u3" HEAD 2>/dev/null && [ ! -d "$DRH/fac/work/drl" ] && [ ! -e "$lfl" ]; rc19l2=$?
