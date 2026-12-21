@@ -172,7 +172,7 @@ def no_wake_hook():
 
 
 def wake_grace_s():
-    """换棒宽限秒数：FAC_WAKE_GRACE_S 缺省 60，0（或负数）关闭；写坏按缺省。"""
+    """换棒宽限秒数：FAC_WAKE_GRACE_S 默认 0（关闭），显式设正数才开启；0/负数/非法值都按 0 关闭。"""
     raw = (os.environ.get("FAC_WAKE_GRACE_S") or "").strip()
     if not raw:
         return DEFAULT_WAKE_GRACE_S
