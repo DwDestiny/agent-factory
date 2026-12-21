@@ -491,9 +491,12 @@ verify_hash() {   # verify_hash <实际使用的清单文件> <计划哈希> <�
   return 0
 }
 add_exclude() {
-  local e="$rw/.git/info/exclude" entry="$1"
-  [ -d "$rw/.git" ] || return 0
-  mkdir -p "$rw/.git/info" 2>/dev/null || :
+  local e entry="$1"
+  [ -d "$rw" ] || return 0
+  e="$(git -C "$rw" rev-parse --git-path info/exclude 2>/dev/null)" || return 0
+  [ -n "$e" ] || return 0
+  case "$e" in /*) ;; *) e="$rw/$e";; esac
+  mkdir -p "$(dirname "$e")" 2>/dev/null || :
   [ -f "$e" ] || : > "$e" 2>/dev/null || return 0
   if [ -f "$e" ] && ! grep -qxF "$entry" "$e" 2>/dev/null; then printf '%s\n' "$entry" >> "$e" 2>/dev/null || :; fi
 }
@@ -1298,12 +1301,40 @@ pull_back() {
   git -C "$WT" merge -q --ff-only "$2" 2>/dev/null && return 0
   git -C "$WT" update-ref "refs/fac/$JOB" "$2" 2>/dev/null; pbwhy="取回的提交不能快进（本机分支和它分叉了），留在 refs/fac/$JOB"; return 1
 }
-# 远程工作目录此刻的样子：头的提交号、没进提交的东西（_ref/ 不进提交，不算）、runner 留的 push.rc；目录不在打 FAC_RW=missing。
+# 远程工作目录此刻的样子：头的提交号、没进提交的东西（_ref/ 不进提交，不算；顶层未跟踪且远端真实是软链的 node_modules/.venv 也不算脏，
+# 但普通文件/目录和已被跟踪修改、改名、删除的软链照旧算脏）、runner 留的 push.rc；目录不在打 FAC_RW=missing。
 # 连不上、问不出返回非 0：看不清不等于干净
 rstate() {
-  local o; rwt=""; rdirty=""; pushrc=""; rwmiss=""
-  o="$(rsh "if [ -d \"\$HOME/$RW\" ]; then cd \"\$HOME/$RW\" 2>/dev/null || exit 3; h=\"\$(git rev-parse HEAD 2>/dev/null)\" || exit 4; printf 'FAC_RWT=%s\n' \"\$h\"; d=\"\$(GIT_OPTIONAL_LOCKS=0 git status --short --untracked-files=all 2>/dev/null)\" || exit 4; [ -z \"\$d\" ] || printf '%s\n' \"\$d\" | sed 's/^/FAC_DIRTY:/'; else echo FAC_RW=missing; fi
-[ -f \"\$HOME/$ROUT/push.rc\" ] && printf 'FAC_PUSHRC=%s\n' \"\$(cat \"\$HOME/$ROUT/push.rc\")\"; exit 0" 2>/dev/null)" || return 1
+  local o rs; rwt=""; rdirty=""; pushrc=""; rwmiss=""
+  IFS= read -r -d '' rs <<'EOS' || :
+if [ -d "$HOME/$RW" ]; then
+  cd "$HOME/$RW" 2>/dev/null || exit 3
+  h="$(git rev-parse HEAD 2>/dev/null)" || exit 4
+  printf 'FAC_RWT=%s\n' "$h"
+  st="$(GIT_OPTIONAL_LOCKS=0 git status --short --untracked-files=all 2>/dev/null)" || exit 4
+  if [ -n "$st" ]; then
+    printf '%s\n' "$st" | while IFS= read -r line; do
+      drop=0
+      case "$line" in
+        '?? '*)
+          p="${line#\?\? }"
+          case "$p" in
+            '"'*'"'|"'"*"'") p="${p#?}"; p="${p%?}";;
+          esac
+          case "$p" in
+            node_modules|.venv) if [ -L "$p" ]; then drop=1; fi;;
+          esac;;
+      esac
+      [ "$drop" = 1 ] || printf 'FAC_DIRTY:%s\n' "$line"
+    done
+  fi
+else
+  echo FAC_RW=missing
+fi
+[ -f "$HOME/$ROUT/push.rc" ] && printf 'FAC_PUSHRC=%s\n' "$(cat "$HOME/$ROUT/push.rc")"
+exit 0
+EOS
+  o="$(rsh "RW=$(q "$RW"); ROUT=$(q "$ROUT")"$'\n'"$rs" 2>/dev/null)" || return 1
   rwt="$(printf '%s\n' "$o" | sed -n 's/^FAC_RWT=//p' | tail -1)"
   rdirty="$(printf '%s\n' "$o" | sed -n 's/^FAC_DIRTY://p' | not_ref)"
   pushrc="$(printf '%s\n' "$o" | sed -n 's/^FAC_PUSHRC=//p' | tail -1)"
@@ -1557,7 +1588,20 @@ GIT_OPTIONAL_LOCKS=0 git status --short > "\$out/fac-wip-status.txt" 2>/dev/null
 before=\$(git rev-parse HEAD)
 git add -A
 git reset -q -- _ref/ 2>/dev/null || :
-for d in node_modules .venv; do if [ -L "\$d" ]; then git reset -q -- "\$d" 2>/dev/null || :; fi; done
+for d in node_modules .venv; do
+  if [ -L "\$d" ]; then
+    git reset -q -- "\$d" 2>/dev/null || :
+    if ! git ls-files --error-unmatch -- "\$d" >/dev/null 2>&1; then
+      e="\$(git rev-parse --git-path info/exclude 2>/dev/null)" || e=""
+      case "\$e" in /*) ;; '') ;; *) e="\$HOME/$RW/\$e";; esac
+      if [ -n "\$e" ]; then
+        mkdir -p "\$(dirname "\$e")" 2>/dev/null || :
+        [ -f "\$e" ] || : > "\$e" 2>/dev/null || :
+        if [ -f "\$e" ] && ! grep -qxF "\$d" "\$e" 2>/dev/null; then printf '%s\n' "\$d" >> "\$e" 2>/dev/null || :; fi
+      fi
+    fi
+  fi
+done
 if git diff --cached --quiet 2>/dev/null; then : > "\$out/fac-wip.sha"
 else git commit -q -m "fac 在被掐断时替工人保存：$JOB" >/dev/null 2>&1 || git -c user.name=fac -c user.email=fac@localhost commit -q -m "fac 在被掐断时替工人保存：$JOB" >/dev/null; fi
 after=\$(git rev-parse HEAD)
