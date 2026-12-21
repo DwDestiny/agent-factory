@@ -863,23 +863,51 @@ def analyze_workflows(root):
 
 
 # ---------- init ----------
-def detect_py_test_style(root):
-    """判断 tests/test_*.py 属于哪种风格：有 pytest 标记记 "pytest"；内容真的用了 unittest 记 "unittest"；
-    其余（裸 def test_x(): assert ... 的 pytest 风格）也记 "pytest"，绝不误生成 unittest discover 去静默跳过。
-    没有 Python 测试返回 None。"""
+def _py_test_files(root):
     tests_dir = root / "tests"
-    if not (tests_dir.is_dir() and any(tests_dir.glob("test_*.py"))): return None
+    return sorted(tests_dir.glob("test_*.py")) if tests_dir.is_dir() else []
+
+
+def _uses_unittest_testcase(text):
+    """文件真的用了 unittest.TestCase 才算 unittest；只 import unittest.mock 不算。"""
+    if re.search(r"\bunittest\.(?:IsolatedAsyncio)?TestCase\b", text): return True
+    if re.search(r"(?m)^\s*from\s+unittest\s+import\s+[^\n]*\bTestCase\b", text) and \
+            re.search(r"(?m)^\s*class\s+\w+\s*\([^)]*\bTestCase\b", text): return True
+    return False
+
+
+def _has_bare_pytest_style(text):
+    """裸顶层 def test_ 或直接 import pytest 的文件属于 pytest 风格。"""
+    if re.search(r"(?m)^(?:async\s+)?def\s+test_", text): return True
+    if re.search(r"(?m)^\s*(?:import\s+pytest\b|from\s+pytest\b)", text): return True
+    return False
+
+
+def detect_py_test_style(root):
+    """判断 Python 测试该用 pytest 还是 unittest discover。
+
+    - 有 pytest 标记（pytest.ini/tox.ini，或 pyproject.toml 含 pytest）一律 "pytest"，不管有没有 tests/test_*.py；
+    - 无标记但有 tests/test_*.py 时逐文件判定：只有全部文件都真的用了 unittest.TestCase、且没有裸 def test_ /
+      import pytest 的文件，才返回 "unittest"；只用 unittest.mock、混合目录、读不到的文件一律 "pytest"，
+      绝不误生成 unittest discover 去静默跳过失败用例；
+    - 既无标记也无 tests/test_*.py 返回 None。
+    """
+    files = _py_test_files(root)
     if any((root / n).exists() for n in ("pytest.ini", "tox.ini")): return "pytest"
     pp = root / "pyproject.toml"
     if pp.is_file():
         try:
             if "pytest" in pp.read_text(encoding="utf-8"): return "pytest"
         except OSError: pass
-    for p in sorted(tests_dir.glob("test_*.py")):
+    if not files: return None
+    all_unittest = True
+    for p in files:
         try: text = p.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError): continue
-        if re.search(r"\bunittest\b", text): return "unittest"
-    return "pytest"
+        except (OSError, UnicodeDecodeError):
+            all_unittest = False
+            continue
+        if not _uses_unittest_testcase(text) or _has_bare_pytest_style(text): all_unittest = False
+    return "unittest" if all_unittest else "pytest"
 
 
 def detect_precheck(root):
@@ -895,7 +923,7 @@ def detect_precheck(root):
     ):
         if (root / rel).is_file(): add(cmd)
     style = detect_py_test_style(root)
-    if style == "pytest": add("python3 -m pytest -q")
+    if style == "pytest" and _py_test_files(root): add("python3 -m pytest -q")
     elif style == "unittest": add("python3 -m unittest discover -s tests")
     pkg = root / "package.json"
     if pkg.is_file():
@@ -1194,7 +1222,8 @@ def cmd_precheck(opts):
             return 1
         out = (p.stdout or "") + (p.stderr or "")
         results.append({"command": cmd, "returncode": p.returncode, "output": out})
-        zero_tests = p.returncode == 0 and "unittest" in cmd and re.search(r"(?m)^Ran 0 tests\b", out)
+        # Python 3.12+ 的 unittest 收集 0 个用例时退出码是 5（旧版是 0），两种都要先按 0 用例拦下
+        zero_tests = "unittest" in cmd and re.search(r"(?m)^Ran 0 tests\b", out)
         if zero_tests or p.returncode != 0:
             code = 1 if zero_tests else p.returncode
             if zero_tests:
