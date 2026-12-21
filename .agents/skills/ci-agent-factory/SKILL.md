@@ -67,7 +67,7 @@ fi
 
 一键执行：`python3 "$CI_KIT" precheck --root .`
 
-> Wave 2 上线后可直接用 `fac ci` 快捷入口；当前命令统一写 `python3 "$CI_KIT" ... --root .`。
+> 已安装 `fac` 时直接用 `fac ci precheck/check/audit --root .`；没有 `fac` 时用上面定位出的 `python3 "$CI_KIT" ... --root .`。
 
 ## 三、分片上限红线
 

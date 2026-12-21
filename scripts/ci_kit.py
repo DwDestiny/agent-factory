@@ -2,11 +2,11 @@
 # Input: 子命令 audit / init / precheck / check；--root <目录>（默认当前目录）、--json；audit 另有 --days <天数>，
 #        init 另有 --force、--self-hosted <名=并发>（可多次）。
 # Output: 人看的摘要或 --json 结构化结果。成功/合规/预检全过退出 0；检查不过或 audit 失败退出 1；未知子命令/参数、缺配置退出 2。
-# Pos: 项目内 CI 资源工具（Wave 1 独立脚本，Wave 2 再由 fac 薄接线进 scripts/fac）。
+# Pos: 项目内 CI 资源工具（独立脚本，已由 fac ci 薄接线进 scripts/fac）。
 #      init 生成 <root>/.factory/ci-budget.json、项目内 <root>/.agents/skills/ci-<project>/SKILL.md，
 #      并在项目内建 .claude/skills 与 .agent/skills 的相对软链接；绝不在主目录或项目外写任何东西。
 #      check 静态求值 runs-on 与 matrix 里的常见表达式；无法静态展开时按 fail-closed 记入 violations 拦住 push workflow。
-import datetime, json, os, re, shutil, subprocess, sys, tempfile
+import ast, datetime, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 COMMANDS = ("audit", "init", "precheck", "check")
@@ -16,6 +16,7 @@ LINUX_RE = re.compile(r"ubuntu|linux", re.I)
 WIN_RE = re.compile(r"windows|win-", re.I)
 FAIL_CONCLUSIONS = {"failure", "cancelled", "timed_out", "startup_failure"}
 TEMPLATE_REL = os.path.join("assets", "examples", "ci-skill-template.md")
+AUTO_PY_TEST_CMDS = ("python3 -m unittest discover -s tests", "python3 -m pytest -q")
 
 
 def usage():
@@ -863,6 +864,165 @@ def analyze_workflows(root):
 
 
 # ---------- init ----------
+def _is_pytest_test_file(path):
+    name = path.name
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def _scan_tests_tree(root):
+    tests_dir = root / "tests"
+    out = {"tests_dir": tests_dir, "all_py": [], "test_files": [], "conftest": False, "scan_error": False}
+    if not tests_dir.is_dir(): return out
+
+    def onerror(_err):
+        out["scan_error"] = True
+
+    for dirpath, dirnames, filenames in os.walk(str(tests_dir), topdown=True, onerror=onerror, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for name in sorted(filenames):
+            if not name.endswith(".py"): continue
+            p = Path(dirpath) / name
+            out["all_py"].append(p)
+            if name == "conftest.py": out["conftest"] = True
+            if _is_pytest_test_file(p): out["test_files"].append(p)
+    out["all_py"].sort()
+    out["test_files"].sort()
+    return out
+
+
+def _py_test_files(root):
+    return list(_scan_tests_tree(root)["test_files"])
+
+
+def _pytest_marked(root, scan):
+    if scan["conftest"]: return True
+    if any((root / n).exists() for n in ("pytest.ini", "tox.ini")): return True
+    pp = root / "pyproject.toml"
+    if pp.is_file():
+        try:
+            if "pytest" in pp.read_text(encoding="utf-8"): return True
+        except OSError: pass
+    return False
+
+
+def _dotted_name(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _testcase_aliases(tree):
+    module_aliases = set(); case_aliases = set(); imported = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "unittest": module_aliases.add(a.asname or "unittest")
+                elif a.name == "unittest.case":
+                    if a.asname: case_aliases.add(a.asname)
+                    else: module_aliases.add("unittest")
+        elif isinstance(node, ast.ImportFrom) and node.module in ("unittest", "unittest.case"):
+            for a in node.names:
+                if a.name in ("TestCase", "IsolatedAsyncioTestCase"): imported.add(a.asname or a.name)
+    return module_aliases, case_aliases, imported
+
+
+def _is_testcase_base(node, module_aliases, case_aliases, imported):
+    dotted = _dotted_name(node)
+    if not dotted: return False
+    if dotted in imported: return True
+    for alias in case_aliases:
+        if dotted in (alias + ".TestCase", alias + ".IsolatedAsyncioTestCase"): return True
+    for alias in module_aliases:
+        if dotted in (alias + ".TestCase", alias + ".IsolatedAsyncioTestCase",
+                      alias + ".case.TestCase", alias + ".case.IsolatedAsyncioTestCase"):
+            return True
+    return False
+
+
+def _analyze_test_module(tree):
+    module_aliases, case_aliases, imported = _testcase_aliases(tree)
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+    by_name = {n.name: n for n in classes}
+    memo = {}
+
+    def class_is_testcase(node, active=()):
+        if node.name in memo: return memo[node.name]
+        if node.name in active: return False
+        active = active + (node.name,)
+        hit = False
+        for base in node.bases:
+            if _is_testcase_base(base, module_aliases, case_aliases, imported):
+                hit = True
+                break
+            if isinstance(base, ast.Name) and base.id in by_name and class_is_testcase(by_name[base.id], active):
+                hit = True
+                break
+        memo[node.name] = hit
+        return hit
+
+    testcase_found = False; pytest_class = False
+    for node in classes:
+        is_testcase = class_is_testcase(node)
+        testcase_found = testcase_found or is_testcase
+        if node.name.startswith("Test") and not is_testcase: pytest_class = True
+    pytest_import = False; bare_test = False
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            if any(a.name == "pytest" or a.name.startswith("pytest.") for a in node.names): pytest_import = True
+        elif isinstance(node, ast.ImportFrom):
+            if node.module and (node.module == "pytest" or node.module.startswith("pytest.")): pytest_import = True
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            bare_test = True
+    return {"testcase": testcase_found, "pytest": pytest_import or bare_test or pytest_class}
+
+
+def _nested_test_missing_package(tests_dir, path):
+    try: rel_parent = path.parent.relative_to(tests_dir)
+    except ValueError: return False
+    if not rel_parent.parts: return False
+    cur = tests_dir
+    for part in rel_parent.parts:
+        cur = cur / part
+        if not (cur / "__init__.py").is_file(): return True
+    return False
+
+
+def detect_py_test_style(root):
+    """递归判断 Python 测试该用 pytest 还是 unittest discover。
+
+    pytest 标记（pytest.ini/tox.ini、pyproject.toml 含 pytest、tests/ 下任一层 conftest.py）一律返回 "pytest"；
+    无标记时按 pytest 默认收集口径递归找 test_*.py 与 *_test.py。出现 *_test.py、conftest.py、嵌套非包目录、
+    解析失败、顶层 import pytest、顶层 def test*，或不继承 TestCase 的顶层 class Test* 时一律返回 "pytest"；
+    只有至少找到一个合法 unittest.TestCase 子类且这些 pytest/不确定信号全为 0，才返回 "unittest"。
+    """
+    scan = _scan_tests_tree(root)
+    files = scan["test_files"]
+    if _pytest_marked(root, scan): return "pytest"
+    if not files: return None
+    pytest_signal = bool(scan["scan_error"])
+    testcase_found = False
+    for p in files:
+        if p.name.endswith("_test.py"): pytest_signal = True
+        if not p.name.startswith("test_"): continue
+        if _nested_test_missing_package(scan["tests_dir"], p): pytest_signal = True
+        try:
+            tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+            pytest_signal = True
+            continue
+        info = _analyze_test_module(tree)
+        testcase_found = testcase_found or info["testcase"]
+        if info["pytest"]: pytest_signal = True
+    if pytest_signal: return "pytest"
+    if testcase_found: return "unittest"
+    return "pytest"
+
+
 def detect_precheck(root):
     cmds = []
     def add(c):
@@ -875,15 +1035,9 @@ def detect_precheck(root):
         ("scripts/sanitize.py", "python3 scripts/sanitize.py scan --root ."),
     ):
         if (root / rel).is_file(): add(cmd)
-    tests_dir = root / "tests"
-    has_py_tests = tests_dir.is_dir() and any(tests_dir.glob("test_*.py"))
-    pytest_marked = any((root / n).exists() for n in ("pytest.ini", "tox.ini"))
-    pp = root / "pyproject.toml"
-    if pp.is_file():
-        try:
-            if "pytest" in pp.read_text(encoding="utf-8"): pytest_marked = True
-        except OSError: pass
-    if has_py_tests and pytest_marked: add("python3 -m pytest -q")
+    style = detect_py_test_style(root)
+    if style == "pytest" and _py_test_files(root): add("python3 -m pytest -q")
+    elif style == "unittest": add("python3 -m unittest discover -s tests")
     pkg = root / "package.json"
     if pkg.is_file():
         try:
@@ -898,14 +1052,8 @@ def detect_precheck(root):
 def detect_entries(root):
     out = []
     if (root / "scripts" / "selfcheck.sh").is_file(): out.append("scripts/selfcheck.sh")
-    tests_dir = root / "tests"
-    pytest_marked = any((root / n).exists() for n in ("pytest.ini", "tox.ini"))
-    pp = root / "pyproject.toml"
-    if pp.is_file():
-        try:
-            if "pytest" in pp.read_text(encoding="utf-8"): pytest_marked = True
-        except OSError: pass
-    if pytest_marked or (tests_dir.is_dir() and any(tests_dir.glob("test_*.py"))): out.append("pytest")
+    style = detect_py_test_style(root)
+    if style: out.append(style)
     pkg = root / "package.json"
     if pkg.is_file():
         try:
@@ -1073,8 +1221,9 @@ def ensure_symlink(root, link_path, target, force):
         if not force: return "conflict", "已存在指向别处的软链接 %s -> %s，未传 --force，不覆盖（要改请加 --force）" % (link_path, cur)
         os.unlink(str(link_path))
     elif os.path.lexists(str(link_path)):
-        if not force: return "conflict", "已存在同名文件或目录 %s，未传 --force，不覆盖（要改请加 --force）" % link_path
-        if link_path.is_dir(): return "error", "%s 是目录，不自动替换" % link_path
+        if link_path.is_dir():
+            return "error", "目标已是普通目录，不自动覆盖，请手动移走后再运行 `fac ci init`"
+        if not force: return "conflict", "已存在同名文件 %s，未传 --force，不覆盖（要改请加 --force）" % link_path
         os.unlink(str(link_path))
     tmp = parent / (".%s.link-%d" % (link_path.name, os.getpid())); n = 0
     while os.path.lexists(str(tmp)):
@@ -1128,8 +1277,10 @@ def cmd_init(opts):
                 old_precheck = [c for c in old_budget["local_precheck"] if isinstance(c, str) and c.strip()]
         except (OSError, ValueError, TypeError):
             old_precheck = []
+    new_precheck = list(budget.get("local_precheck") or [])
     merged_precheck = []
-    for cmd in old_precheck + list(budget.get("local_precheck") or []):
+    for cmd in old_precheck + new_precheck:
+        if cmd in AUTO_PY_TEST_CMDS and cmd not in new_precheck: continue
         if cmd not in merged_precheck: merged_precheck.append(cmd)
     budget["local_precheck"] = merged_precheck
     atomic_write(cfg_path, json.dumps(budget, ensure_ascii=False, indent=2) + "\n")
@@ -1148,7 +1299,8 @@ def cmd_init(opts):
         print("项目：%s（可见性：%s）" % (project, visibility))
         print("已写入：.factory/ci-budget.json"); print("已写入：%s" % skill_rel)
         for l in links:
-            label = {"created": "已建立", "kept": "已存在且指向一致，保留"}.get(l["status"], l["status"])
+            label = {"created": "已建立", "kept": "已存在且指向一致，保留",
+                     "conflict": "冲突（未覆盖）", "error": "失败"}.get(l["status"], l["status"])
             print("%s软链接：%s -> %s" % (label, l["path"], l["target"]))
         for w in warnings: print("提示：" + w, file=sys.stderr)
     return 0 if ok else 1
@@ -1158,7 +1310,7 @@ def cmd_init(opts):
 def cmd_precheck(opts):
     root = opts["root"]; cfg = root / ".factory" / "ci-budget.json"
     if not cfg.is_file():
-        msg = "缺少 .factory/ci-budget.json，请先运行：python3 scripts/ci_kit.py init --root ."
+        msg = "缺少 .factory/ci-budget.json，请先运行：fac ci init --root ."
         if opts["json"]: emit_json({"ok": False, "error": msg})
         else: print("ci_kit precheck：" + msg, file=sys.stderr)
         return 2
@@ -1183,20 +1335,31 @@ def cmd_precheck(opts):
             if opts["json"]: emit_json({"ok": False, "error": msg, "failed": cmd, "results": results})
             else: print("ci_kit precheck：" + msg, file=sys.stderr)
             return 1
-        results.append({"command": cmd, "returncode": p.returncode, "output": (p.stdout or "") + (p.stderr or "")})
-        if p.returncode != 0:
-            out = (p.stdout or "") + (p.stderr or "")
-            msg = "precheck 失败：%s（退出 %d），后续命令不再执行" % (cmd, p.returncode)
-            if opts["json"]: emit_json({"ok": False, "failed": cmd, "returncode": p.returncode, "message": msg, "results": results})
+        out = (p.stdout or "") + (p.stderr or "")
+        results.append({"command": cmd, "returncode": p.returncode, "output": out})
+        # Python 3.12+ 的 unittest 收集 0 个用例时退出码是 5（旧版是 0），两种都要先按 0 用例拦下
+        zero_tests = "unittest" in cmd and re.search(r"(?m)^Ran 0 tests\b", out)
+        if zero_tests or p.returncode != 0:
+            code = 1 if zero_tests else p.returncode
+            if zero_tests:
+                results[-1]["returncode"] = code
+                msg = "precheck 失败：%s 仅收集到 0 个用例（拒绝 0 用例假绿）" % cmd
+            else:
+                msg = "precheck 失败：%s（退出 %d），后续命令不再执行" % (cmd, p.returncode)
+            if opts["json"]: emit_json({"ok": False, "failed": cmd, "returncode": code, "message": msg, "results": results})
             else:
                 if out.strip(): print(out.rstrip())
                 print("ci_kit precheck：" + msg, file=sys.stderr)
-            return p.returncode if 0 < p.returncode < 256 else 1
+            return code if 0 < code < 256 else 1
         if not opts["json"]:
             print("过 %s" % cmd)
             if (p.stdout or "").rstrip(): print((p.stdout or "").rstrip())
-    if opts["json"]: emit_json({"ok": True, "total": len(results), "results": results})
-    else: print("precheck 全过（%d 条）" % len(results))
+    if opts["json"]:
+        if results: emit_json({"ok": True, "total": len(results), "results": results})
+        else: emit_json({"ok": True, "total": 0, "results": [], "skipped": True,
+                         "note": "未配置本地预检项（0 条），未执行验证"})
+    elif results: print("precheck 全过（%d 条）" % len(results))
+    else: print("未配置本地预检项（0 条），未执行验证")
     return 0
 
 
@@ -1204,7 +1367,7 @@ def cmd_precheck(opts):
 def cmd_check(opts):
     root = opts["root"]; cfg = root / ".factory" / "ci-budget.json"
     if not cfg.is_file():
-        msg = "缺少 .factory/ci-budget.json，请先运行：python3 scripts/ci_kit.py init --root ."
+        msg = "缺少 .factory/ci-budget.json，请先运行：fac ci init --root ."
         if opts["json"]: emit_json({"ok": False, "error": msg})
         else: print("ci_kit check：" + msg, file=sys.stderr)
         return 2

@@ -357,6 +357,291 @@ class InitTest(unittest.TestCase):
             skill = (root / ".agents" / "skills" / "ci-repo" / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("`python3 -m custom.lint`", skill)
 
+    def test_init_detects_unittest_when_python_tests_have_no_pytest_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_sample.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("unittest", budget["detected_entries"])
+            self.assertNotIn("pytest", budget["detected_entries"])
+            self.assertIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertNotIn("python3 -m pytest -q", budget["local_precheck"])
+
+    def test_init_detects_pytest_only_when_marked(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_sample.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+            (root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("pytest", budget["detected_entries"])
+            self.assertNotIn("unittest", budget["detected_entries"])
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+
+    def test_init_unittest_style_generated_command_really_runs_fail_then_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            test_file = root / "tests" / "test_u.py"
+            test_file.write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_eq(self):\n        self.assertEqual(1, 2)\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("unittest", budget["detected_entries"])
+            self.assertEqual(budget["local_precheck"], ["python3 -m unittest discover -s tests"])
+            # 真跑：失败的 assertEqual 必须让 precheck 非 0，不能被当成全过
+            bad = run_kit(["precheck", "--root", str(root), "--json"])
+            self.assertNotEqual(bad.returncode, 0, bad.stdout + bad.stderr)
+            self.assertFalse(json.loads(bad.stdout)["ok"])
+            # 改成通过后应全过，且回执说的就是真发生了的事。换一个新文件名，免得同一秒内等长重写时
+            # Python 复用上一轮的 .pyc
+            test_file.unlink()
+            (root / "tests" / "test_u_ok.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_eq(self):\n        self.assertEqual(1, 1)\n",
+                encoding="utf-8")
+            good = run_kit(["precheck", "--root", str(root)])
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertIn("precheck 全过（1 条）", good.stdout)
+
+    def test_init_bare_pytest_style_file_never_generates_unittest_discover(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_p.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
+    def test_init_plain_directory_at_link_path_reports_conflict_label_without_force_hint(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            blocker = root / ".claude" / "skills" / "ci-repo"
+            blocker.mkdir(parents=True)
+            (blocker / "keep.txt").write_text("keep\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            env = env_with(binp, base / "home")
+            for extra in ([], ["--force"]):
+                with self.subTest(force=bool(extra)):
+                    p = run_kit(["init", "--root", str(root)] + extra, env=env)
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertIn("目标已是普通目录，不自动覆盖，请手动移走后再运行 `fac ci init`", p.stderr)
+                    self.assertNotIn("--force", p.stdout + p.stderr)
+                    self.assertIn("失败软链接：", p.stdout)
+                    self.assertNotIn("conflict软链接", p.stdout + p.stderr)
+                    self.assertNotIn("error软链接", p.stdout + p.stderr)
+                    self.assertTrue((blocker / "keep.txt").is_file(), "普通目录不应被替换或删除")
+            pj = run_kit(["init", "--root", str(root), "--json"], env=env)
+            self.assertNotEqual(pj.returncode, 0)
+            out = json.loads(pj.stdout)
+            self.assertFalse(out["ok"])
+            link = [l for l in out["links"] if l["path"] == ".claude/skills/ci-repo"][0]
+            self.assertEqual(link["status"], "error")
+            self.assertTrue(any("目标已是普通目录" in w for w in out["warnings"]))
+
+    def test_init_mock_only_file_is_pytest_not_unittest(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_mock.py").write_text(
+                "from unittest.mock import patch\n\ndef test_x():\n    with patch('os.getcwd'):\n        pass\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
+    def test_init_mixed_unittest_and_bare_pytest_dir_is_pytest(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_a.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            (root / "tests" / "test_b.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
+    def test_init_pytest_marker_without_tests_dir_keeps_pytest_entry(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("pytest", budget["detected_entries"])
+            self.assertNotIn("unittest", budget["detected_entries"])
+
+    def test_init_same_file_pytest_plain_class_forces_pytest(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_mix.py").write_text(
+                "import unittest\n\n"
+                "class U(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        pass\n\n"
+                "class TestPlain:\n"
+                "    def test_red(self):\n"
+                "        assert False\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
+    def test_init_nested_non_package_test_dir_forces_pytest(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests" / "sub").mkdir(parents=True)
+            (root / "tests" / "test_ok.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            (root / "tests" / "sub" / "test_nested.py").write_text(
+                "import unittest\n\nclass N(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
+    def test_init_suffix_test_file_forces_pytest(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_a.py").write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            (root / "tests" / "foo_test.py").write_text("def test_red():\n    assert False\n", encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertIn("python3 -m pytest -q", budget["local_precheck"])
+            self.assertNotIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            self.assertEqual(budget["detected_entries"], ["pytest"])
+
+    def test_reinit_replaces_stale_auto_test_command_but_keeps_manual_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            test_file = root / "tests" / "test_u.py"
+            test_file.write_text(
+                "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            env = env_with(binp, base / "home")
+            p = run_kit(["init", "--root", str(root), "--json"], env=env)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget_path = root / ".factory" / "ci-budget.json"
+            budget = json.loads(budget_path.read_text(encoding="utf-8"))
+            self.assertIn("python3 -m unittest discover -s tests", budget["local_precheck"])
+            budget["local_precheck"].append("echo custom")
+            budget_path.write_text(json.dumps(budget, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            test_file.unlink()
+            (root / "tests" / "test_now_pytest.py").write_text(
+                "def test_ok():\n    assert True\n", encoding="utf-8")
+            p2 = run_kit(["init", "--root", str(root), "--json"], env=env)
+            self.assertEqual(p2.returncode, 0, p2.stderr + p2.stdout)
+            merged = json.loads(budget_path.read_text(encoding="utf-8"))["local_precheck"]
+            self.assertIn("python3 -m pytest -q", merged)
+            self.assertNotIn("python3 -m unittest discover -s tests", merged)
+            self.assertIn("echo custom", merged)
+
+    def test_init_unittest_aliases_detect_unittest_and_precheck_really_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            (root / "tests").mkdir()
+            (root / "tests" / "test_alias.py").write_text(
+                "import unittest as u\n\n"
+                "class T(u.TestCase):\n"
+                "    def test_one(self):\n"
+                "        self.assertEqual(1, 1)\n",
+                encoding="utf-8")
+            (root / "tests" / "test_import_alias.py").write_text(
+                "from unittest import TestCase as TC\n\n"
+                "class T2(TC):\n"
+                "    def test_two(self):\n"
+                "        self.assertEqual(2, 2)\n",
+                encoding="utf-8")
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            budget = json.loads((root / ".factory" / "ci-budget.json").read_text(encoding="utf-8"))
+            self.assertEqual(budget["detected_entries"], ["unittest"])
+            self.assertEqual(budget["local_precheck"], ["python3 -m unittest discover -s tests"])
+            good = run_kit(["precheck", "--root", str(root), "--json"])
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            out = json.loads(good.stdout)
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["total"], 1)
+            self.assertIn("Ran 2 tests", out["results"][0]["output"])
+
+    def test_template_and_repo_skill_drop_wave2_wording(self):
+        for name, rel in (("template", "assets/examples/ci-skill-template.md"),
+                          ("repo-skill", ".agents/skills/ci-agent-factory/SKILL.md")):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=name):
+                self.assertNotIn("Wave 2", text)
+                self.assertIn("CI_KIT=", text)
+                self.assertIn('python3 "$CI_KIT" precheck --root .', text)
+                self.assertIn("fac ci precheck/check/audit --root .", text)
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"; root.mkdir()
+            binp = fake_gh_bin(base, {"repo": {"visibility": "PUBLIC", "isPrivate": False}})
+            p = run_kit(["init", "--root", str(root), "--json"], env=env_with(binp, base / "home"))
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            rendered = (root / ".agents" / "skills" / "ci-repo" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertNotIn("Wave 2", rendered)
+            self.assertIn('python3 "$CI_KIT" precheck --root .', rendered)
+            self.assertIn("fac ci precheck/check/audit --root .", rendered)
+
     def test_unknown_subcommand_and_arg_exit_2(self):
         p = run_kit(["nosuch"])
         self.assertEqual(p.returncode, 2)
@@ -462,6 +747,22 @@ class PrecheckTest(unittest.TestCase):
             self.assertEqual(out["total"], 2)
             self.assertTrue((root / "done.txt").is_file())
 
+    def test_precheck_empty_commands_reports_not_configured(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with(Path(d), [])
+            p = run_kit(["precheck", "--root", str(root)])
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertIn("未配置本地预检项（0 条），未执行验证", p.stdout)
+            self.assertNotIn("precheck 全过", p.stdout)
+            pj = run_kit(["precheck", "--root", str(root), "--json"])
+            self.assertEqual(pj.returncode, 0, pj.stderr + pj.stdout)
+            out = json.loads(pj.stdout)
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["total"], 0)
+            self.assertEqual(out["results"], [])
+            self.assertTrue(out["skipped"])
+            self.assertEqual(out["note"], "未配置本地预检项（0 条），未执行验证")
+
     def test_precheck_stops_at_first_failing_command(self):
         with tempfile.TemporaryDirectory() as d:
             fail_cmd = "python3 -c \"import sys; sys.exit(3)\""
@@ -483,12 +784,55 @@ class PrecheckTest(unittest.TestCase):
             self.assertIn(fail_cmd, p2.stderr)
             self.assertIn("后续命令不再执行", p2.stderr)
 
+    def test_precheck_rejects_unittest_zero_tests_fake_green(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = self._root_with(base, ["python3 -m unittest discover -s tests"])
+            (root / "tests").mkdir()
+            (root / "tests" / "test_p.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+            p = run_kit(["precheck", "--root", str(root)])
+            self.assertNotEqual(p.returncode, 0, "Ran 0 tests 且退 0 不算全过")
+            self.assertIn("0 个用例", p.stderr)
+            self.assertNotIn("precheck 全过", p.stdout)
+            pj = run_kit(["precheck", "--root", str(root), "--json"])
+            self.assertNotEqual(pj.returncode, 0)
+            out = json.loads(pj.stdout)
+            self.assertFalse(out["ok"])
+            self.assertIn("0 个用例", out["message"])
+            # 空 tests/ 目录同样必须拦下
+            (root / "tests" / "test_p.py").unlink()
+            empty = run_kit(["precheck", "--root", str(root)])
+            self.assertNotEqual(empty.returncode, 0)
+            self.assertIn("0 个用例", empty.stderr)
+
+    def test_precheck_rejects_unittest_zero_tests_when_exit_code_is_5(self):
+        """Python 3.12+ 的 unittest 收集 0 个用例退 5（旧版退 0），两种都得报“0 个用例”。"""
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            for code in (0, 5):
+                with self.subTest(exit_code=code):
+                    fake = ("python3 -c \"import sys; sys.stderr.write('Ran 0 tests in 0.001s\\n\\nNO TESTS RAN\\n'); "
+                            "sys.exit(%d)\" unittest" % code)
+                    target = base / ("exit%d" % code)
+                    target.mkdir(parents=True, exist_ok=True)
+                    root = self._root_with(target, [fake])
+                    p = run_kit(["precheck", "--root", str(root)])
+                    self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                    self.assertIn("0 个用例", p.stderr)
+                    pj = run_kit(["precheck", "--root", str(root), "--json"])
+                    self.assertEqual(pj.returncode, 1, pj.stdout + pj.stderr)
+                    out = json.loads(pj.stdout)
+                    self.assertFalse(out["ok"])
+                    self.assertIn("0 个用例", out["message"])
+
     def test_precheck_missing_config_exit_2_and_hints_init(self):
         with tempfile.TemporaryDirectory() as d:
             p = run_kit(["precheck", "--root", d])
             self.assertEqual(p.returncode, 2)
             self.assertIn("init", p.stderr)
             self.assertIn("ci-budget.json", p.stderr)
+            self.assertIn("fac ci init --root .", p.stderr)
+            self.assertNotIn("python3 scripts/ci_kit.py", p.stderr)
 
 
 class CheckTest(unittest.TestCase):
@@ -504,6 +848,13 @@ class CheckTest(unittest.TestCase):
         wfdir.mkdir(parents=True)
         (wfdir / "ci.yml").write_text(workflow_text, encoding="utf-8")
         return root
+
+    def test_check_missing_config_exit_2_and_hints_fac_ci_init(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = run_kit(["check", "--root", d])
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("fac ci init --root .", p.stderr)
+            self.assertNotIn("python3 scripts/ci_kit.py", p.stderr)
 
     def test_check_blocks_macos_over_five(self):
         entries = "\n".join("          - {os: macos-latest, part: %d/6}" % i for i in range(1, 7))
