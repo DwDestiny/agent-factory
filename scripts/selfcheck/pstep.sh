@@ -1843,3 +1843,119 @@ e=$?; has "$(cat "$T/efz.out" 2>/dev/null)" EFZOK >/dev/null 2>&1
 # 上一行只是占位，真结果看 python 退出码（断言失败会非 0，且 stderr 已打出原因）
 [ $e = 0 ]; r=$?; [ $r = 0 ] || { echo "--pse0b e=$e--"; }
 ok "试跑僵尸锁：超宽限后无活跃租约/存活进程自动清 trial（宽限 0 可立验）；有对应租约或存活进程照旧在试；traceback 源码 502 不再误判上游故障，traceback 后带缩进包裹的真 502 仍判上游故障 $e" $r
+
+# ps-new1. fac stop --drop：排队中的活直接安全清理队列目录，--json 返回 dropped/ok；在跑的活停进程、写 stopped_by_user 动作：drop
+#          和同目录 dropped_by_user，不保留待重派队列目录；pump 收尾清掉 inflight/checks 且不回队。
+#          常规 fac stop 不带 --drop 照旧停进程、写 stopped_by_user 并放回队列。
+#          （负向核对：--drop 还回队、不写 dropped_by_user、finalize 不认 dropped_by_user、常规 stop 不回队，各条红）
+cln
+mkdir -p .factory/queue/pdropq; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pdropq/brief.md
+bash "$F" stop pdropq --drop --json > "$T/dropq.json" 2> "$T/dropq.err"; dq_rc=$?
+python3 - "$T/dropq.json" <<'PYDQ'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is True, d
+PYDQ
+dq_json=$?
+[ "$dq_rc" = 0 ] && [ "$dq_json" = 0 ] && [ ! -e .factory/queue/pdropq ]; dq=$?
+cln
+qjob pdrop1slow 作者 zcode 0.5 ""
+runstep 1; dq_run=$?
+waitfor '[ -f _tmp/factory/running/pdrop1slow-zcode ] && ls "$CF/leases"/*__pdrop1slow-zcode >/dev/null 2>&1' 60; dq_ready=$?
+bash "$F" stop pdrop1slow --drop --reason '取消测试' --json > "$T/droprun.json" 2> "$T/droprun.err"; dr_rc=$?
+python3 - "$T/droprun.json" <<'PYDR'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is True, d
+PYDR
+dr_json=$?
+[ -f _tmp/factory/pdrop1slow/out-zcode/stopped_by_user ] && grep -q '动作：drop' _tmp/factory/pdrop1slow/out-zcode/stopped_by_user && [ -f _tmp/factory/pdrop1slow/out-zcode/dropped_by_user ] && [ ! -e .factory/queue/pdrop1slow ] && [ ! -e _tmp/factory/pdrop1slow/out-zcode/envfail ]; dr_mark=$?
+gone; runstep 0
+grep -q '已被用户 --drop 取消，不再回队' "$T/step.out" && [ ! -e .factory/queue/pdrop1slow ]; dr_noq=$?
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pdrop1slow" not in d.get("inflight",{}) else 1)'; dr_inf=$?
+killsteps; cln; rm -rf _tmp/wt-pdrop1slow _tmp/factory/pdrop1slow
+qjob pnorm1slow 作者 zcode 0.5 ""
+runstep 1; nm_run=$?
+waitfor '[ -f _tmp/factory/running/pnorm1slow-zcode ] && ls "$CF/leases"/*__pnorm1slow-zcode >/dev/null 2>&1' 60; nm_ready=$?
+bash "$F" stop pnorm1slow --reason '常规停止' --json > "$T/stopnorm.json" 2> "$T/stopnorm.err"; nm_rc=$?
+[ -f _tmp/factory/pnorm1slow/out-zcode/stopped_by_user ] && ! grep -q '动作：drop' _tmp/factory/pnorm1slow/out-zcode/stopped_by_user && [ ! -e _tmp/factory/pnorm1slow/out-zcode/dropped_by_user ]; nm_mark=$?
+gone; runstep 0
+[ -f .factory/queue/pnorm1slow/brief.md ] && grep -q '被用户主动停活' "$T/step.out" && grep -q '任务书已放回队列' "$T/step.out"; nm_q=$?
+killsteps; cln; rm -rf _tmp/wt-pnorm1slow _tmp/factory/pnorm1slow
+[ "$dq$dq_rc$dq_json$dq_run$dq_ready$dr_rc$dr_json$dr_mark$dr_noq$dr_inf$nm_run$nm_ready$nm_rc$nm_mark$nm_q" = 000000000000000 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new1 dq=$dq/$dq_rc/$dq_json/$dq_run/$dq_ready dr=$dr_rc/$dr_json/$dr_mark/$dr_noq/$dr_inf nm=$nm_run/$nm_ready/$nm_rc/$nm_mark/$nm_q--"; cat "$T/dropq.json" "$T/dropq.err" "$T/droprun.json" "$T/droprun.err" "$T/stopnorm.json" "$T/stopnorm.err" "$T/step.out" 2>/dev/null | tail -40; }
+ok "fac stop --drop：排队活清队列目录并返回 dropped/ok；在跑活停进程、写 动作：drop+dropped_by_user、不回队且 pump 清掉 inflight；常规 fac stop 照旧回队" $r
+
+# ps-new2. 自动生成审验任务书继承作者 优先：（没写默认 8）；作者明确 需要：无界面 且改动非 UI 文件时，
+#          验收/走查写 需要：无界面；涉及 UI 文件（site/ 等）照旧严格写 需要：界面验收。
+#          （负向核对：不继承优先、默认不是 8、无界面作者生成界面验收、UI 文件被放成无界面，各条红）
+cln
+qjob ppri9 作者 zcode 0.5 $'优先：9\n需要：无界面'
+runstep 1; pr_run=$?; waitfor '[ -f _tmp/factory/ppri9/out-zcode/rc ]' 60; pr_wait=$?; gone; runstep 0
+[ -f .factory/queue/ppri9-审查/brief.md ] && grep -q '^优先：9$' .factory/queue/ppri9-审查/brief.md \
+  && [ -f .factory/queue/ppri9-验收/brief.md ] && grep -q '^优先：9$' .factory/queue/ppri9-验收/brief.md \
+  && grep -q '^需要：无界面$' .factory/queue/ppri9-验收/brief.md \
+  && [ ! -e .factory/queue/ppri9-走查 ]; pr9=$?
+cln
+qjob ppri8 作者 zcode 0.5 ""
+runstep 1; pr8_run=$?; waitfor '[ -f _tmp/factory/ppri8/out-zcode/rc ]' 60; pr8_wait=$?; gone; runstep 0
+[ -f .factory/queue/ppri8-审查/brief.md ] && grep -q '^优先：8$' .factory/queue/ppri8-审查/brief.md \
+  && [ -f .factory/queue/ppri8-验收/brief.md ] && grep -q '^优先：8$' .factory/queue/ppri8-验收/brief.md \
+  && grep -q '^需要：无界面$' .factory/queue/ppri8-验收/brief.md; pr8=$?
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYPR'
+import os, sys, tempfile, shutil
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+root = tempfile.mkdtemp(prefix="pr-", dir=T)
+try:
+    wt = os.path.join(root, "wt"); os.makedirs(wt)
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+    brief = "角色：作者\n资源：cpu=1 mem=1\n优先：7\n需要：无界面\n# 任务\n## 判据\n- A1 [测试] true → 0\n"
+    b = pump.gen_brief(root, "prx", "验收", brief, ["src/a.py"], wt, "", False, accept=acc)
+    assert "优先：7" in b and "需要：无界面" in b, b[:300]
+    b = pump.gen_brief(root, "prx", "走查", brief, ["src/a.py"], wt, "", False, accept=acc)
+    assert "优先：7" in b and "需要：无界面" in b, b[:300]
+    b = pump.gen_brief(root, "prx", "验收", brief, ["site/index.html"], wt, "", True, accept=acc)
+    assert "需要：界面验收" in b, b[:300]
+    b = pump.gen_brief(root, "prx", "走查", brief, ["site/index.html"], wt, "", True, accept=acc)
+    assert "需要：界面验收" in b, b[:300]
+    b = pump.gen_brief(root, "prx", "验收", "角色：作者\n资源：cpu=1 mem=1\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
+    assert "优先：8" in b and "需要：无界面" in b, b[:300]
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYPR
+pr_py=$?
+killsteps; cln; rm -rf _tmp/wt-ppri9 _tmp/factory/ppri9* _tmp/wt-ppri8 _tmp/factory/ppri8*
+[ "$pr_run$pr_wait$pr9$pr8_run$pr8_wait$pr8$pr_py" = 0000000 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new2 run=$pr_run/$pr_wait pr9=$pr9 run8=$pr8_run/$pr8_wait pr8=$pr8 py=$pr_py--"; cat "$T/step.out" 2>/dev/null; head -20 .factory/queue/ppri9-审查/brief.md .factory/queue/ppri9-验收/brief.md .factory/queue/ppri8-审查/brief.md .factory/queue/ppri8-验收/brief.md 2>/dev/null; }
+ok "审验任务书继承 优先：（默认 8）；作者 需要：无界面 且非 UI 改动自动写 需要：无界面；UI 文件（site/ 等）照旧严格 需要：界面验收" $r
+
+# ps-new3. free-failed 按引擎隔离：只跳过列表里记录过的失败免费引擎，同活另一家健康免费引擎照常选中；
+#          所有可用免费引擎都在 free-failed（或只有一家免费且已失败）才切去订阅引擎；无关旧名字不连坐健康免费。
+#          （负向核对：free-failed 非空就整体切订阅，第一条/无关名字条红；只看列表不看可用性，第二条红）
+mkdir -p _tmp/factory/pffiso
+for e in pfz1 pfz2; do printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$EN/$e"; chmod +x "$EN/$e"; done
+printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$EN/psz3"; chmod +x "$EN/psz3"
+python3 - "$H" "$PWD" <<'PYFF'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump, quota
+root = sys.argv[2]
+fp = os.path.join(root, "_tmp", "factory", "pffiso", "free-failed")
+def pick(engs, content):
+    open(fp, "w", encoding="utf-8").write(content)
+    os.environ["FAC_ENGINES"] = engs
+    a = quota.select_engine(root, "作者", job_thing="pffiso").get("engine")
+    b = pump.choose_engine(root, "pffiso", {"role": "作者"}, {})
+    return a, b
+assert pick("pfz1 pfz2 psz3", "pfz1\n") == ("pfz2", "pfz2"), "一家失败时健康免费应照常选中"
+assert pick("pfz1 pfz2 psz3", "pfz1\npfz2\n") == ("psz3", "psz3"), "全部免费都失败才切订阅"
+assert pick("pfz1 psz3", "pfz1\n") == ("psz3", "psz3"), "单免费失败照旧升级订阅"
+assert pick("pfz1 psz3", "oldfree\n") == ("pfz1", "pfz1"), "无关旧名字不应连坐健康免费"
+PYFF
+ff_iso=$?
+rm -f "$EN/pfz1" "$EN/pfz2" "$EN/psz3"; rm -rf _tmp/factory/pffiso
+[ "$ff_iso" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new3 ff_iso=$ff_iso--"; }
+ok "free-failed 按引擎隔离：只跳过记录过的失败免费引擎，同活健康免费照常选；全部失败或单免费失败才升级订阅，无关旧名字不连坐" $r
