@@ -15,7 +15,7 @@
 
 有 `.github/workflows/` 时 `fac ci init` 建 CI Skill/预算；推前/改工作流 `fac ci precheck && fac ci check`（`assets/commands/factory-ci.md`）。
 
-`--小活` 只核 M1 M2 P1 P3，只许一件、不发版。拆活照 `fac split`。开工闸 `scripts/start.py` 只认用户原话（`--user <原话>`，记 `bypass.tsv`）和 `FAC_URGENT`；老项目先提示，`0.13.0` 起拦。模板：`assets/templates/goal.md` / `assets/examples/goal.md`、`assets/templates/plan/versions.md` / `assets/examples/versions.md`。
+`--小活` 只核 M1 M2 P1 P3，只许一件、不发版。拆活照 `fac split`。开工闸 `scripts/start.py` 只认用户原话（`--user <原话>`，记 `bypass.tsv`）和 `FAC_URGENT`；老项目先提示，`0.14.0` 起拦。模板：`assets/templates/goal.md` / `assets/examples/goal.md`、`assets/templates/plan/versions.md` / `assets/examples/versions.md`。
 
 ## 第一道审查：清楚了吗
 新项目/换方向/开新活做，小活不做。有 `.factory/plan/` 抄 `goal.md`，问法照 `references/plan/rules.md` 第 2 条；照模板戳走一遍/走歪一遍/换家复述，对不上就改；对得上、用户点头、`fac goal` 过才算过。老项目先看主线、没合分支、台账。
