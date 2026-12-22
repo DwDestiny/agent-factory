@@ -152,6 +152,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前同 provider/model 最小 probe；收表只认 round_start 之后的提交（forms.py），本轮那种“收上轮提交”判无交付 | proto-worker-store（pi-beam）2026-12-22：stdout.txt 0B、rc=1、elapsed 205s；raw 42 行 0 个工具事件、usage 全 0，A1/A2 未跑、无报告；result.json 记“未产生有效本轮交付”却收上轮 commit=6853d37 与 2 个文件 | 无 | 待拔根 |
+| 过程差评·效率：drivers/remote.sh 对同 provider×model 连续 2 次错误即熔断换家；心跳只涨字节不改动用例两步即收 | proto-worker-store（pi-beam）2026-12-22：11:08:57→11:11:58 四个心跳各对应一次“模型出错”，4 次原样重试、0 工具调用、0 token；fac-wip-log 只有基线 5 条与上轮 6853d37 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预落 notes/verdict 骨架，退出把最后事件与 handover 固化进 stdout（drivers/remote.sh） | proto-worker-store（pi-beam）2026-12-22：stdout 0B、fac-wip-status 空，没写做到哪、卡在哪；跳过的检查未交代；raw 无工具调用可核禁用命令 | 无 | 待拔根 |
+| 过程差评·要求：任务书把 A1 放前 10 分钟先跑；先交最小可提交改动再深挖（split-factory 清单） | proto-worker-store（pi-subq）2026-12-22：stdout 32B 仅“I'll start by reading the brief.”，0 提交（result commit=a7919197 基线、files=[]），A1/A2 一条未交 | 无 | 待拔根 |
+| 过程差评·效率：心跳涨而 diffstat 为 0 连续 2 个采样即判空转收尾；同错误两次停止重试 | proto-worker-store（pi-subq）2026-12-22：350s、raw 300 行 1.52MB、167 次工具事件、usage 500675、driver-remote 4 次模型出错；心跳 09:55:28→10:00:29 字节 14164→1533225 而 fac-wip-diffstat 始终 0 | 无 | 待拔根 |
+| 过程差评·规矩：开工即写 notes 骨架；驱动在失败退出时固化最后事件（drivers/remote.sh） | proto-worker-store（pi-subq）2026-12-22：无 notes.md/verdict，stdout 32B 未交代做到哪卡在哪；4 次原样重试后才退，未按常设规则写清 | 无 | 待拔根 |
+| 过程差评·要求：派前核对模型可用并避开已限流引擎；空交付判 valid=false 时同时要求驱动写 handover | proto-report-deliveries（pi-subq）2026-12-22：stdout.txt 0B、rc=1、368s、0 提交、files=[]，A1/A2 未交；result 记“工人 stdout 为空，未产生有效本轮交付” | 无 | 待拔根 |
+| 过程差评·效率：心跳字节停涨即收；按判据先跑 metrics 节再深挖 report.py | proto-report-deliveries（pi-subq）2026-12-22：raw 311 行 992494 token、168 次工具事件；心跳 09:55:10→10:01:11 字节 12308→2017155，最后 60 秒字节不变仍继续，0 改动、4 次模型出错 | 无 | 待拔根 |
+| 过程差评·规矩：驱动 cutoff 时把 notes、最后证据与 handover 写进 stdout（drivers/remote.sh） | proto-report-deliveries（pi-subq）2026-12-22：0B stdout、无 notes/handover，未交代做到哪卡在哪；result 是驱动兜底而非工人报告 | 无 | 待拔根 |
 | 过程差评·要求：远端连续 2 次同类模型错误就熔断，把原因和进度写进 stdout；pull 空字节而心跳已有 57,571 B 时先重拉 | proto-report-deliveries（pi-beam）2026-12-22：out-pi-beam/stdout.txt 0B、rc=1，无提交（fac-wip.sha 空、fac-wip-log 只有基线 5 条），brief 的 A1/A2 一条没交 | 无 | 待拔根 |
 | 过程差评·效率：同一报错两次即停、换家或先跑 5 分钟 smoke 任务书验证远端通路 | proto-report-deliveries（pi-beam）2026-12-22：3 分钟（1797933768→1797933948）内把同一请求原样重试 4 次，输出字节从 12,308 涨到 57,571 后停住，0 工具输出落地 | 无 | 待拔根 |
 | 过程差评·要求：同上报错熔断+收尾固化；试放用 smoke 任务书，别用 30 分钟正式书 | proto-switches-places（pi-subq）2026-12-22：out-pi-subq/stdout.txt 0B、rc=1；fac-wip.sha 空；A1/A2 未交；driver-remote 只有 4 行模型出错 | 无 | 待拔根 |
@@ -543,6 +552,19 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **老类复发与三栏去向**：
    - `新60`（CI 排队 0 步 `cancelled` 仍判 `FAIL`）与 `新26`（主桶 38KB 仅剩 61B，已在 `#150` 方案中严控 `W2-B` 不往 `references/`/`assets/templates/` 加文档）。
    - **升硬拦/进验收**：`forms.py` 拦非 0 退出与帮助文本；CI 0 步 `cancelled` 判 `ENV`；随 `#150` 落地补齐 `verify-factory/features/` 对应行。
+
+## 第二十六次巡园 2026-12-22（garden-sweep-1222-1333，pi）
+
+窗口自 `10:33:36`（含 PR `#156` 5 件合入 `beta`、`#151` 死锁修复与 `#150` Wave 1 四路开发/审查）；读完 14 份 stdout，过程打分 3 件（由 `fac swept` 自动入账）。
+
+1. **新提 新68–新70 与当前收口**：
+   - **新68（发版条目早于依赖切片合入主线）**：`v014-beta2-bump` 基于 `a5c12b7e` 预先写入了 `#151` 死锁修复说明，而 `#151` 仍在侧支未合入 `beta`，被审查准确拦下；改为先合 `#151` 进 `beta` 再变基复审发版，并在 `.factory/brief-check.sh` 与发版核对中排入祖先链检查。
+   - **新69（空交付轮次收集到上一轮旧提交）**：上游报错空输出（0B、`rc=1`）时 `result.json` 仍带回上轮旧提交；后续在 `forms.py` 按本轮起点时间核对提交归属。
+   - **新70（远端同模型反复报错空转与作者报告不到沙箱）**：上游报错 4 次原样重试且心跳涨改动 0，以及 2 份审查反映作者报告未进沙箱；后续在远端驱动补连续 2 次熔断、空转收尾与作者摘要随书投喂。
+2. **老类复发与三栏去向**：
+   - `新60/新13`（窗口内 4 份独立 `ci/*` 因免费 macOS 排队取消呈 ENV/SKIP，已取消冗余独立 CI 集中保障合批 PR 绿灯）；
+   - **进验收**：`0.14.0-beta.2` 与 `#150` 合入后同步补齐 `.agents/skills/verify-factory/features/` 中成熟仓免重跑、`fac tidy`、OpenCode v2.6+、npm OIDC、`report.py` 交付明细与 `#150` 开放控制协议对应行。
+
 
 
 
