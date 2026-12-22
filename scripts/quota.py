@@ -1811,12 +1811,12 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
 
     def stays_hot(a, b):
         """均衡规则不要求从热的那家 a 挪到排在最前的 b 才留它（和 balance_family_engine 同一把尺）：两家都查得到额度时，a 比之多用不满 5 个百分点；
-        都查不到时 a 最近的件数不多过 b；一边有一边没有照留"""
+        都查不到时保留热引擎 a 吃满 KV 前缀缓存（不再按近期件数乒乓）；一边有一边没有照留"""
         sa, sb = quota_summary(read_quota(a, now), now), quota_summary(read_quota(b, now), now)
         if sa and sb:
             return round(sa["max_used"] - sb["max_used"], 6) < FAMILY_BALANCE_DIFF
         if not sa and not sb:
-            return not fam_count(b) < fam_count(a)
+            return True
         return True
     for tier in order:
         if tiers[tier]:
