@@ -1469,6 +1469,8 @@ def cap_full_engines(root=None):
         snap = None
     full = []
     for n in sorted(names):
+        if not n or n.lower() == "none":   # 哨兵 none（“这台没有要派的工人”这类写法）不是工人名，不拿它去比账号并发
+            continue
         cap = _effective_cap_for(n, static_cap_limit(n), root=root, now=now, snapshot=snap)
         if cap is not None and cap_count(n, leases) >= cap:
             full.append(n)
@@ -1552,10 +1554,24 @@ def box_why(box, tool, label, facts, machine, typ):
     return ""
 
 
+def dead_place(place, why):
+    """连评价都不用的一处：FAC_DISABLED_PLACES 停用的、本机策略禁用这家 CLI 的。和 eval_place 返回同一个形状，hard 是 False（不该它等）。"""
+    return {"name": place.get("name"), "type": place.get("type"), "conn": place.get("conn", ""), "facts": {}, "labels": [],
+            "plugin": plugin_of(place.get("type")) or {}, "hard": False, "ok": False, "reasons": [why], "hard_reasons": [why],
+            "garden_exempt": False, "free_cpu": 0.0, "free_mem": 0.0, "hot": False, "active_jobs": 0, "box": "",
+            "box_unknown": False, "probe_note": ""}
+
+
 def eval_place(place, probe, req, ctx, leases, box=AUTO):
     """硬过滤 8 条。返回字典：hard（资源以外是否过）、ok、reasons、free。
-    box 是这家工人在这处沙箱里探到的（places.box_result；本机的由调用方在锁外探好传进来，没给远程只读缓存）。"""
+    box 是这家工人在这处沙箱里探到的（places.box_result；本机的由调用方在锁外探好传进来，没给远程只读缓存）。
+    头两条先看开关，不看资源：这处被停用了（FAC_DISABLED_PLACES）、本机这处这家人被本机策略封了（YCP_BLOCKED_HARNESSES/FAC_BLOCKED_CLIS）——
+    两者都当场硬淘汰，排队等不来；远端场所（host/shared/插件）不看本机的封禁名单，照常放行。"""
     typ, name = place.get("type"), place.get("name")
+    if not place.get("enabled", True):
+        return dead_place(place, "已停用")
+    if typ == "local" and places_mod.resolve_blocked_local_harness(engine=req.get("engine", "")):
+        return dead_place(place, "本机策略禁用该 CLI（policy_blocked）")
     plug = plugin_of(typ)
     meta = plug.get("meta") or {}
     machine = (probe or {}).get("facts") or {}
@@ -1992,8 +2008,7 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
     if req.get("need_errors") or req.get("ui_missing"):
         return req, [], {}, []
     rows = places_mod.read_places()
-    if not any(p["type"] == "local" for p in rows):
-        rows.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": []})
+    places_mod.ensure_local_place(rows)   # 没显式登记本机就补一条合成的“本机”，enabled 照 FAC_DISABLED_PLACES 判
     if local_only:
         rows = [p for p in rows if p["type"] == "local"]
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
@@ -2038,8 +2053,7 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
     if req.get("need_errors") or req.get("ui_missing"):
         return no_place(root, req)
     rows = places_mod.read_places()
-    if not any(p["type"] == "local" for p in rows):
-        rows.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": []})
+    places_mod.ensure_local_place(rows)   # 没显式登记本机就补一条合成的“本机”，enabled 照 FAC_DISABLED_PLACES 判
     if local_only:
         rows = [p for p in rows if p["type"] == "local"]
         only = ""   # FAC_LOCAL_RUN=on 就是只在本机；这时 FAC_HOST 不再收窄
@@ -2197,15 +2211,38 @@ def place_label(typ, name):
 # 说明行里“怎么改”的三个设置，只有这一份：fac run 打的、fac plan 打的、文档里说的都照它
 HOWTO = "改法：FAC_LOCAL_RUN=on 只在本机；FAC_HOST=名 限定一处；FAC_PLACE_DENY=名,类型,* 禁去"
 # 这些出局原因等一等不会自己变，要改设置或装东西；其余（资源、占用、冷却、让路、先来后到）等得到
-NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ", RELAY_OUT, "任务书点名", "材料读不到", "整台都装不下")
+NEVER_WAITS = ("没授权", "项目排除了", "差 工人", "差 构建", "仓库上不去", "只列不调度", "批处理只收", "远程驱动没接", "没有 ", RELAY_OUT, "任务书点名", "材料读不到", "整台都装不下",
+               "已停用", "本机策略禁用")   # 场所停用、本机策略封 CLI：都是改设置的事，全部停用时也不傻等排队
 TOO_BIG = "整台都装不下"
+# 这两条出局原因等到 QUEUE_MAX 也不会自己变好：都是改设置的事（FAC_DISABLED_PLACES 去掉停用、FAC_BLOCKED_CLIS 放行）
+SETTINGS_DEAD = ("已停用", "本机策略禁用")
+SETTINGS_FIX = "改设置再派：FAC_DISABLED_PLACES 去掉停用的场所，FAC_BLOCKED_CLIS 放行这家 CLI"
+
+
+def settings_dead(reasons):
+    """这处的原因全是“停用/本机策略封了这家 CLI”：等不来，要改设置。混着别的（资源、占用）就不算——那些等得到。"""
+    return bool(reasons) and all(r.startswith(SETTINGS_DEAD) for r in reasons)
 
 
 def nowhere_fits(evaluations):
-    """每一处要么嫌活太大、要么是设置上就不让去，其中有嫌大的：再等也没用，当场停。只是差工人、差工具的那处不算——装得下，装上或再探一次就能放，照旧排着。"""
+    """每一处要么嫌活太大、要么是设置上就不让去，其中有嫌大的：再等也没用，当场停。只是差工人、差工具的那处不算——装得下，装上或再探一次就能放，照旧排着。
+    还有一种：一处也不剩，且每处的原因全是停用/本机策略封 CLI——这两条等到 QUEUE_MAX 也不会变，同样当场停。其余死因（没授权、项目排除、资源、占用）照旧排队。"""
     fixable = ("差 ", "没有 ")
-    bad = [[r for r in ev.get("reasons") or [] if r.startswith(NEVER_WAITS) and not r.startswith(fixable)] for ev in evaluations]
-    return bool(bad) and all(bad) and any(r.startswith(TOO_BIG) for rs in bad for r in rs)
+    reasons = [ev.get("reasons") or [] for ev in evaluations]
+    bad = [[r for r in rs if r.startswith(NEVER_WAITS) and not r.startswith(fixable)] for rs in reasons]
+    if bad and all(bad) and any(r.startswith(TOO_BIG) for rs in bad for r in rs):
+        return True
+    return bool(reasons) and all(settings_dead(rs) for rs in reasons)
+
+
+def no_fit_reason(evaluations):
+    """一处也放不下、等也等不来时那半句话：哪几处停用/被本机策略挡着（只报这几条原因）。"""
+    items = []
+    for ev in evaluations:
+        why = "、".join(dict.fromkeys(brief_reason(r) for r in ev.get("reasons") or [] if r.startswith(SETTINGS_DEAD))) or "出局"
+        items.append("{}（{}）".format(place_label(ev["type"], ev["name"]), why))
+    more = "等，共 {} 处".format(len(items)) if len(items) > 4 else ""
+    return "、".join(items[:4]) + more
 
 
 def brief_reason(text):
@@ -2425,9 +2462,15 @@ def wait_place(args):
                 print(json.dumps({"ok": True, "selected": sel, "requirements": last["requirements"]}, ensure_ascii=False, sort_keys=True))
                 return 0
             if nowhere_fits(last["evaluations"]):
-                print(human_plan(last), file=sys.stderr)
-                print("没派出去：要 cpu {:g} 核、内存 {:g}G，没有一处整台装得下，排队也等不来。改任务书的“资源：”一行".format(
-                    last["requirements"]["cpu"], last["requirements"]["mem"]), file=sys.stderr)
+                big = any(r.startswith(TOO_BIG) for ev in last["evaluations"] for r in ev.get("reasons") or [])
+                # 当场退出、不排队：plan 里别再写一句“决定：排队”（装不下那条照旧，别处测试看着它）
+                print(human_plan(last) if big else human_plan(last, queue_ok=False), file=sys.stderr)
+                if big:
+                    print("没派出去：要 cpu {:g} 核、内存 {:g}G，没有一处整台装得下，排队也等不来。改任务书的“资源：”一行".format(
+                        last["requirements"]["cpu"], last["requirements"]["mem"]), file=sys.stderr)
+                else:
+                    # 全是停用/本机策略封 CLI：等 QUEUE_MAX 也不会变好，当场退 2，说清是哪几处、改哪个设置
+                    print("没派出去：{}，排队也等不来。{}".format(no_fit_reason(last["evaluations"]), SETTINGS_FIX), file=sys.stderr)
                 return 2
             if os.environ.get("FAC_NO_QUEUE"):
                 # 自检和紧急替身用：显式说不要排队时退回本机，不让测试真等。正常派工不设这个键。

@@ -3,6 +3,8 @@
 
 Input:  ~/.config/factory/ 的 places（一行一处：<名> <类型> <连接方式> [选项]；同名不同类型是同一处的几种用法）、
         hosts（旧，每行当一个 host）、migrate、policy（GitHub 中转的有效授权 relay_grant 一处判断：这一行带的时间记号和 policy.ack 里对得上的原话）；
+        本机策略开关：config 或环境变量的 FAC_DISABLED_PLACES（停用哪些场所，写名字或类型，local/本机 算本机这处）、
+        YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS（本机不许跑哪些 CLI；判断只在 disabled_place_names、is_place_disabled、blocked_local_clis、resolve_blocked_local_harness 四处）；
         scripts/places/rules（规则表）；
         ext/places/<类型>/（场所插件：仓库不认识的类型由本机插件接）
 Output: 场所表、工人表、批处理额度、没记录的授权项；--grant 写授权；--status 给 fac health 列插件场所的空着/在用；--space 给 fac health 报磁盘、inode 剩余；
@@ -414,7 +416,8 @@ def init_find_place(name):
         for p in matches:
             if p.get("type") == "local":
                 return dict(p)
-        return {"name": name, "type": "local", "conn": "", "opts": []}
+        return {"name": name, "type": "local", "conn": "", "opts": [],
+                "enabled": not is_place_disabled(name, "local")}
     for typ in ("host", "shared"):
         for p in matches:
             if p.get("type") == typ:
@@ -887,11 +890,225 @@ def box_put(name, conn, typ, engine, res, sig):
     return row
 
 
+# ── 本机策略的两个开关：哪些场所停用了（FAC_DISABLED_PLACES）、本机不许跑哪些 CLI（YCP_BLOCKED_HARNESSES 通用接法、FAC_BLOCKED_CLIS）──
+# 都从环境变量和这台机器的 config（~/.config/factory/config）读，判断只在这里一处：read_places、local_facts、box_result、placing.eval_place 都问这些函数。
+# 它们是收窄用的开关，不是安全边界：没设、文件读不到、值写歪都算没开，照旧放行（真读不到 config 不等于把整台机器停掉）。
+LOCAL_PLACE_NAMES = ("local", "本机")
+
+
+def _cfg_value(key):
+    """这台机器的 ~/.config/factory/config 里一个 FAC_ 键的值（只按文本读，不当 shell 执行）；没写、读不到返回空串。
+    fac 会把 config 导进环境；直接 import 这里的调用方没有，所以自己读一遍。同一个键写了几行按第一行（和 fac 的读法一样）。"""
+    for k, v in _read_config_kv(os.path.join(CFG, "config")):
+        if k == key:
+            return v
+    return ""
+
+
+def _name_tokens(raws):
+    """几串用空白或逗号分隔的名字 -> 名字集合（去空、去重）。大小写照原样收，要按小写比的时候调用方自己转。"""
+    return {x for r in raws for x in re.split(r"[\s,]+", r or "") if x}
+
+
+def disabled_place_names():
+    """停用了哪些场所：FAC_DISABLED_PLACES（环境变量、这台机器的 config；空格或逗号分隔，写名字、类型或 local/本机）。
+    没设、读不到是空集合——停用是收窄用的开关，读不到不当成全停。"""
+    return _name_tokens((os.environ.get("FAC_DISABLED_PLACES") or "", _cfg_value("FAC_DISABLED_PLACES")))
+
+
+def is_place_disabled(name, typ=""):
+    """这处停没停用：名字或类型（都不分大小写；类型如 host、shared）任一个在 FAC_DISABLED_PLACES 里；
+    本机这处另外还认 local、本机 这两个词（登记里叫什么、合成的那条都算）；别的场所不拿 local 去关远程。"""
+    off = disabled_place_names()
+    if not off:
+        return False
+    low = {x.lower() for x in off}
+    if (name or "").lower() in low:
+        return True
+    if typ and typ.lower() in low:
+        return True
+    if typ == "local" or (name or "").lower() in LOCAL_PLACE_NAMES:
+        return bool(low & set(LOCAL_PLACE_NAMES))
+    return False
+
+
+def blocked_local_clis():
+    """本机不许用的 CLI（小写集合）：YCP_BLOCKED_HARNESSES（YCP 那边的通用名字）、FAC_BLOCKED_CLIS（环境变量、这台机器的 config），
+    逗号或空白分隔。没设、读不到是空集合。"""
+    return {x.lower() for x in _name_tokens((os.environ.get("YCP_BLOCKED_HARNESSES") or "",
+                                             os.environ.get("FAC_BLOCKED_CLIS") or "",
+                                             _cfg_value("FAC_BLOCKED_CLIS")))}
+
+
+def _command_words(text):
+    """一条命令行拆成词：按 shell 的引号规矩（shlex）；引号没合上就按空白粗拆——这是本机策略，宁可多认一个名字，不因拆不开就放过。"""
+    text = (text or "").strip()
+    if not text:
+        return []
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+_ENV_ARG_OPTS = ("-u", "--unset", "-C", "--chdir", "-S", "--split-string")   # env 里带参数的选项：跳两个词
+
+
+def _command_exe(words):
+    """前导的 env 包装和 VAR=VAL 赋值剥掉，剩下第一个词就是要执行的命令；空命令行返回空串。
+    env FOO=1 alias-runner、FOO=1 alias-runner、env -u FOO alias-runner 都落到 alias-runner 上。"""
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
+            i += 1
+        elif w.startswith("-"):
+            i += 2 if w in _ENV_ARG_OPTS else 1
+        elif os.path.basename(w) == "env":
+            i += 1
+        else:
+            return w
+    return ""
+
+
+def _exe_names(exe):
+    """一条命令能指到的所有名字（小写）：本身、去掉目录的名字、which 或展开 ~ 之后解开软链的真文件名。
+    软链改名（alias-runner -> fakeblk）和写绝对路径都照真文件算。"""
+    exe = (exe or "").strip()
+    if not exe:
+        return set()
+    real = shutil.which(exe) or os.path.expanduser(exe)
+    return {x.lower() for x in (os.path.basename(exe), exe, os.path.basename(real), os.path.basename(os.path.realpath(real))) if x}
+
+
+def _engine_env_pair(engine, key):
+    """这台机器的 ~/.config/factory/engines.d/<engine>.env 里有没有这个键、值是什么（只按文本读，不当 shell 执行）。
+    同一个键写了几行按第一行（engine-lib.sh 也是先读到的管用）。engine 只认名字，带目录的不读。"""
+    if not engine or "/" in engine or engine in (".", ".."):
+        return False, ""
+    try:
+        with open(os.path.join(CFG, "engines.d", engine + ".env"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == key:
+                    return True, v.strip()
+    except OSError:
+        pass
+    return False, ""
+
+
+def _engine_env_value(engine, key):
+    """engines.d/<engine>.env 里一个键的值；没写、读不到返回空串（同一个键写了几行按第一行）。"""
+    return _engine_env_pair(engine, key)[1]
+
+
+def _engine_wrapper_targets(engine):
+    """包装脚本正文（去掉注释行）引用的目标本家脚本名：路径里的 engines/<名>，以及 exec/命令位置上的已知启动脚本名。
+    例：pi-ember 的 `exec .../scripts/engines/pi "$@"` 或 `exec pi "$@"` -> ["pi"]；型号字符串里的同名单词不算。"""
+    p = _engine_file(engine or "")
+    if not p:
+        return []
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return []
+    names = set(WORKERS)
+    for d in (os.path.join(CFG, "engines"), os.path.join(HERE, "engines")):
+        try:
+            names |= set(os.listdir(d))
+        except OSError:
+            pass
+    known = {n for n in names if _engine_file(n)}
+    out = []
+
+    def add(n):
+        if n and n != engine and n not in out and "/" not in n and n not in (".", ".."):
+            out.append(n)
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        for m in re.finditer(r"engines/([A-Za-z0-9][A-Za-z0-9._-]*)", line):
+            add(m.group(1))
+        for m in re.finditer(r"(?:^|[;&|]\s*|\bexec\s+)(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*[\"']?(?:\S*/)?([A-Za-z0-9][A-Za-z0-9._-]*)", line):
+            if m.group(1) in known:
+                add(m.group(1))
+    return out
+
+
+def _engine_env_sources(engine):
+    """这家工人本机实际会加载的 engines.d 配置名，按生效先后去重：<engine> 自己 > cli_of(engine)（“# 用的命令：”/本家命令）
+    > 包装脚本引用的目标本家脚本名 > family(engine)（“# 同一家：”或短横前缀）。engine-lib.sh 由实际执行的本家脚本加载它的 .env。"""
+    out = []
+
+    def add(n):
+        if n and n not in out and "/" not in n and n not in (".", ".."):
+            out.append(n)
+    if not engine:
+        return out
+    add(engine)
+    add(cli_of(engine))
+    for n in _engine_wrapper_targets(engine):
+        add(n)
+    add(family(engine))
+    return out
+
+
+def _engine_env_lookup(engine, key):
+    """这家工人本机实际生效的 ENGINE_* 键，复刻 engine-lib.sh 的 faceng_init/faceng_load_one 顺序：
+    环境变量已经设了就用它（设成空串也算设了，不当 shell 执行）；否则按 _engine_env_sources：
+    engines.d/<engine>.env > engines.d/<cli_of(engine)>.env（及包装脚本引用的目标本家脚本名）> engines.d/<family(engine)>.env。
+    都没有返回 (False, "")。"""
+    if key in os.environ:
+        return True, os.environ.get(key) or ""
+    for name in _engine_env_sources(engine):
+        found, val = _engine_env_pair(name, key)
+        if found:
+            return True, val
+    return False, ""
+
+
+def resolve_blocked_local_harness(harness="", command="", engine=""):
+    """本机策略禁用的 CLI 叫什么（返回封的那个名字，没封返回空串）。候选名：harness、入参 command（一条要执行的命令行）、
+    engine 在本机实际生效的 ENGINE_CMD / ENGINE_CMD_PREFIX——按 engine-lib.sh 的真实生效顺序：环境变量 > engines.d/<engine>.env >
+    engines.d/<cli_of(engine)> / 包装脚本引用的目标本家脚本 .env > engines.d/<family(engine)>.env，
+    都没给才回退启动脚本“用的命令”/cli_of(engine)/目标本家脚本/引擎名本身。
+    每个候选都按名字、去掉目录的名字、which/展开 ~ 后解开软链的真文件名比：软链改名、写绝对路径、env 包装都绕不过去。"""
+    blocked = blocked_local_clis()
+    if not blocked:
+        return ""
+    names = _exe_names(harness)
+    if engine:
+        found, cmd = _engine_env_lookup(engine, "ENGINE_CMD")
+        if found and cmd:
+            names |= _exe_names(_command_exe(_command_words(cmd)))
+        else:
+            # 高优先层都没给 ENGINE_CMD（或给的是空串，engine-lib.sh 会落到家名）：回退启动脚本“用的命令”、cli_of、目标本家脚本、引擎名本身
+            names |= _exe_names(cli_of(engine))
+            for t in _engine_wrapper_targets(engine):
+                names |= _exe_names(t)
+            names |= _exe_names(engine)
+        found, prefix = _engine_env_lookup(engine, "ENGINE_CMD_PREFIX")
+        if found and prefix:
+            names |= _exe_names(_command_exe(_command_words(prefix)))
+    if command:
+        names |= _exe_names(_command_exe(_command_words(command)))
+    hit = sorted(names & blocked)
+    return hit[0] if hit else ""
+
+
 def box_result(place, engine, sig=None):
     """这家工人在这处自己的沙箱里看得到什么：{"state": ok|fail, facts, rc}，没有返回 None。
     单独缓存、自己的有效期（BOX_TTL）、跨活共用；键是这处、这家工人、启动脚本的指纹、FAC_TOOLS_DIR 的有效值（本机的现在算，远程的是机器探测带回来的）——哪个变了就重探。
     本机的缓存不作数就现在探一遍（起沙箱约半秒）；远程选场所在推 kit 之前，探不了，只读缓存：驱动 prepare 探完 fac run 记进来，没有就是 None。
-    启动脚本没实现 --probe 的不探、不读，返回 None（派工照机器探测走）。"""
+    启动脚本没实现 --probe 的不探、不读，返回 None（派工照机器探测走）。
+    本机这处、这家工人在本机策略里被封了（places.blocked_local_clis）：前置短路，连 --probe 都不起，绝不在本机执行被禁的 CLI。"""
+    if place.get("type") == "local" and resolve_blocked_local_harness(engine=engine):
+        return None
     script = engine_script(engine)
     if not script or not engine_probes(script):
         return None
@@ -1097,7 +1314,11 @@ def local_facts(yield_pat=""):
                 pass
     facts["chrome"] = chrome
     facts["image"] = "ok" if image_configured() else "no"
+    blocked = blocked_local_clis()   # 本机策略封掉的 CLI（含 node 这些工具名）：连 which 都不查、更不起进程，一律记 no
     for t, _label, _cmd, aargs, *_ in TOOLS:
+        if t.lower() in blocked:
+            facts[t] = "no"
+            continue
         args = list(aargs)
         exe = shutil.which(t)
         ok = False
@@ -1109,8 +1330,12 @@ def local_facts(yield_pat=""):
         elif exe:
             ok = True
         facts[t] = "ok" if ok else "no"
-    facts["claude"] = "yes" if shutil.which("claude") else "no"
+    blocked = blocked_local_clis()   # 上面已前置短路：不查 which、不起进程；这里只管 claude 与各工人命令的事实
+    facts["claude"] = "no" if "claude" in blocked else ("yes" if shutil.which("claude") else "no")
     for w in WORKERS:
+        if w.lower() in blocked:
+            facts["cli." + w] = "no"
+            continue
         facts["cli." + w] = "yes" if shutil.which(w) else "no"
     facts["net"] = net_probe()
     facts.update(self_local_pin())   # 自检钉了本机容量就用钉的数
@@ -1585,7 +1810,7 @@ def read_places():
     out = []
     def add(name, typ, conn, *opts):
         if not any(x["name"] == name and x["type"] == typ for x in out):
-            out.append({"name": name, "type": typ, "conn": conn, "opts": list(opts)})
+            out.append({"name": name, "type": typ, "conn": conn, "opts": list(opts), "enabled": not is_place_disabled(name, typ)})
     p = os.path.join(CFG, "places")
     if os.path.isfile(p):
         with open(p, encoding="utf-8") as f:
@@ -1607,6 +1832,16 @@ def read_places():
                 if hn and not any(x["name"] == hn for x in out):
                     add(hn, "host", hn)
     return out
+
+
+def ensure_local_place(rows):
+    """场所表里没显式登记本机（类型 local）就补一条合成的“本机”：名字、类型、连接、选项和 read_places 的一样，
+    enabled 也照 FAC_DISABLED_PLACES 判。登记里写了自己的 local 行就不动它——停用与否在 read_places 里已经标好。返回传进来的这份表。"""
+    rows = rows if rows is not None else []
+    if not any((r or {}).get("type") == "local" for r in rows):
+        rows.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": [],
+                        "enabled": not is_place_disabled("本机", "local")})
+    return rows
 
 
 def read_rules(path=None):
@@ -1935,7 +2170,7 @@ PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI
 MACHINE_KEYS = ("FAC_HOME", "FAC_RO_ALLOW", "FAC_RO_PATHS", "FAC_MATERIAL", "FAC_NO_MATERIAL_CHECK", "FAC_RELAY_REPO", "FAC_RELAY_TIMEOUT", "FAC_TOOLS_DIR", "FAC_ENGINES", "FAC_PREFER", "FAC_AVOID", "FAC_LEAD", "FAC_LEAD_NOTIFY_CMD", "FAC_LEAD_NOTIFY_COOLDOWN_S", "FAC_LEAD_NOTIFY_TIMEOUT_S", "FAC_CAP_", "FAC_COST_", "FAC_QUOTA_",   # FAC_CAP_<工人>：账号并发；FAC_COST_<家>：收费方式；FAC_QUOTA_*：额度查询
                 "FAC_AFFINITY_TTL", "FAC_AFFINITY_MAX_SKEW_CPU", "FAC_STARTING_CPU_S", "FAC_STARTING_MEM_S",   # 软亲和与起步预留窗：机器级，项目 .factory/config 写了不算
                 "FAC_PATROL", "FAC_UPGRADE_WAKE", "FAC_PATROL_", "FAC_AUTO_ISSUE", "FAC_AUTO_ISSUE_", "FAC_NOTIFY_", "FAC_UPSTREAM_REPO",   # 巡检、升级叫醒、自动开单、通知出口与上游仓
-                "FAC_PLACE", "FAC_PLACE_CONN", "FAC_PLACE_CONNECT", "FAC_PLACE_ONLY", "FAC_YIELD", "FAC_SELF_LOCAL", "FAC_AUTO_UPDATE", "FAC_UPDATE_CHECK",
+                "FAC_PLACE", "FAC_PLACE_CONN", "FAC_PLACE_CONNECT", "FAC_PLACE_ONLY", "FAC_DISABLED_PLACES", "FAC_BLOCKED_CLIS", "FAC_YIELD", "FAC_SELF_LOCAL", "FAC_AUTO_UPDATE", "FAC_UPDATE_CHECK",
                 "FAC_CHANNEL", "FAC_COMMANDS", "FAC_FACTORY_MISMATCH", "FAC_URGENT", "FAC_OVERRULE", "FAC_NO_ACCEPT", "FAC_NO_DESIGN", "FAC_NO_GOAL",
                 "FAC_NO_INTAKE", "FAC_NO_TRIAL", "FAC_NO_FULLTEST", "FAC_NO_VERIFIER", "FAC_EXTRA_REVIEW", "FAC_FIX_MAIN", "FAC_SKIP_SWEEP_GATE", "FAC_ISSUE_REPO",
                 "FAC_PROBE_TIMEOUT", "FAC_PROBE_COOLDOWN", "FAC_CONNECT_TIMEOUT", "FAC_SSH_TIMEOUT", "FAC_PULL_TIMEOUT", "FAC_XFER_TIMEOUT",
@@ -2328,9 +2563,7 @@ def space_line(name, facts):
 def space_report(fresh=False):
     """--space：本机和各处的磁盘、inode 剩余各一行，低于下限的标【要处理】并退出 1。探测走缓存（动态项两分钟），不另起一轮；
     缓存没有了（头一回、--fresh）逐处并行探：连不上的每处要等满探测超时，串着一处处问，场所多了就慢"""
-    places = read_places()
-    if not any(p["type"] == "local" for p in places):
-        places.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": []})
+    places = ensure_local_place(read_places())
     todo = [p for p in places if p["type"] not in ("batch", "ci")]
     got = {}
     if todo:
@@ -2481,9 +2714,7 @@ def main(argv):
         if ack and any(is_relay_yes(kv) for kv in kvs):
             print(f"用户同意的原话和时间记进了 {RELAY_ACK_FILE}")
         return 0
-    places = read_places()
-    if not any(p["type"] == "local" for p in places):
-        places.insert(0, {"name": "本机", "type": "local", "conn": "", "opts": []})
+    places = ensure_local_place(read_places())
     probed = probe_all(places, fresh=fresh)
     rules = read_rules()
     if "--now" in argv:

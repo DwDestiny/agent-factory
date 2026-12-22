@@ -956,3 +956,389 @@ grep -q '初始化体检失败' "$T/init-remfail.err"; irf_err=$?
   && [ "$iunk_rc" = 2 ] && [ "$iunk_v" = 0 ] && [ "$iaf_rc" = 1 ] && [ "$iaf_v" = 0 ] && [ "$iaf_err" = 0 ] \
   && [ "$irf_rc" = 1 ] && [ "$irf_v" = 0 ] && [ "$irf_err" = 0 ]; rc41=$?
 ok "场所初始化体检·入口边界：batch/ci 走「是 batch/ci 不能初始化」专门提示；无插件未知类型直接拒并报「没有 <类型> 插件」且不发起 SSH；--apply 建 ~/fac 失败（普通文件占位）明确报错并退 1（不再退 0）；远程连不上时 --apply 也退 1" $rc41
+
+# 10g. 场所停用（FAC_DISABLED_PLACES）与本机 CLI 策略（YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS，Issue #150）
+#      停用：登记的远端场所、合成和显式登记的“本机”都认 local/本机 这两个词；FAC_DISABLED_PLACES 写名字或类型（host/shared 等整类）都停，eval_place 硬淘汰“已停用”并进 NEVER_WAITS 不傻等；
+#            远端场所不被本机的停用牵连；机器 config 里写的和命令行给的一样管用。
+#      策略：fakeblk 被执行就写标记文件，alias-runner 是指向它的软链——封的是 fakeblk，从软链名、绝对路径、env 包装、启动脚本头部、engines.d 的 ENGINE_CMD 都要认得出来；
+#            local_facts 不查被封的 CLI 的 which、box_result 不在本机起 --probe（标记文件不出现），eval_place 对本机硬淘汰 policy_blocked，远端 host 照常放行。
+CFGD="$HOME/.config/factory"; rm -f "$CFGD/config"; rm -rf "$CFGD/probe" "$CFGD/engines.d" "$CFGD/leases"
+unset FAC_DISABLED_PLACES FAC_BLOCKED_CLIS YCP_BLOCKED_HARNESSES
+printf 'dp1 host fakeh1\n' > "$CFGD/places"
+python3 - "$H" <<'PY_DP'
+import os,sys
+H=sys.argv[1]
+sys.path.insert(0,H+"/scripts")
+import places, placing
+CFGD=os.path.join(os.path.expanduser("~"),".config","factory")
+CFGF=os.path.join(CFGD,"config"); PLF=os.path.join(CFGD,"places")
+def rows(): return places.read_places()
+def local(rs): return [r for r in rs if r.get("type")=="local"][0]
+def ev(p): return placing.eval_place(p, {}, {"kind":"worker","engine":"enga"}, {}, [])
+for k in ("FAC_DISABLED_PLACES","FAC_BLOCKED_CLIS","YCP_BLOCKED_HARNESSES"):
+    os.environ.pop(k,None)
+# 都没设：一处也不停，合成的“本机”照旧有、enabled 是 True
+rs=rows(); assert [r for r in rs if r["name"]=="dp1"][0]["enabled"] is True, rs
+rs=places.ensure_local_place(rs); lr=local(rs)
+assert lr["name"]=="本机" and lr["enabled"] is True, rs
+assert "已停用" not in ev(lr)["reasons"], ev(lr)["reasons"]
+# 停用集合写 本机：合成的本机停用，直接硬淘汰，不傻等（原因全落在 NEVER_WAITS 里）
+os.environ["FAC_DISABLED_PLACES"]="本机"
+rs=places.ensure_local_place(rows()); lr=local(rs)
+assert lr["enabled"] is False, rs
+r=ev(lr)
+assert r["ok"] is False and r["hard"] is False and r["reasons"]==["已停用"] and r["hard_reasons"]==["已停用"], r
+assert all(x.startswith(placing.NEVER_WAITS) for x in r["reasons"]), (r["reasons"], placing.NEVER_WAITS)
+assert [r for r in rs if r["name"]=="dp1"][0]["enabled"] is True, rs
+# 写 local 一样管本机
+os.environ["FAC_DISABLED_PLACES"]="local"
+assert local(places.ensure_local_place(rows()))["enabled"] is False
+# 点登记的远端场所：只停那一处，本机不动
+os.environ["FAC_DISABLED_PLACES"]="dp1"
+rs=places.ensure_local_place(rows())
+d=[r for r in rs if r["name"]=="dp1"][0]
+assert d["enabled"] is False and local(rs)["enabled"] is True, rs
+assert ev(d)["reasons"]==["已停用"], ev(d)
+# 机器 config 里写 FAC_DISABLED_PLACES：一样生效（环境变量清掉，只留配置）
+os.environ.pop("FAC_DISABLED_PLACES",None)
+with open(CFGF,"w",encoding="utf-8") as f: f.write("FAC_DISABLED_PLACES=dp1\n")
+assert [r for r in rows() if r["name"]=="dp1"][0]["enabled"] is False, rows()
+assert places.is_place_disabled("本机","local") is False
+# 登记里显式写了 local 行：不另补合成的“本机”，停用照认（local 一词管到它）
+with open(PLF,"w",encoding="utf-8") as f: f.write("dp1 host fakeh1\nmylocal local -\n")
+with open(CFGF,"w",encoding="utf-8") as f: f.write("")
+rs=places.ensure_local_place(rows())
+assert [r["name"] for r in rs if r["type"]=="local"]==["mylocal"], rs
+with open(CFGF,"w",encoding="utf-8") as f: f.write("FAC_DISABLED_PLACES=local\n")
+rs=places.ensure_local_place(rows()); lr=local(rs)
+assert lr["name"]=="mylocal" and lr["enabled"] is False, rs
+assert ev(lr)["reasons"]==["已停用"], ev(lr)
+# 写类型：host 停所有 host 型场所，shared 与 local 不误伤；写 shared 只停 shared；大小写不分
+with open(PLF,"w",encoding="utf-8") as f: f.write("dp1 host fakeh1\nsh1 shared -\n")
+with open(CFGF,"w",encoding="utf-8") as f: f.write("")
+os.environ["FAC_DISABLED_PLACES"]="host"
+rs=places.ensure_local_place(rows())
+d=[r for r in rs if r["name"]=="dp1"][0]; s=[r for r in rs if r["name"]=="sh1"][0]; lr=local(rs)
+assert d["enabled"] is False and s["enabled"] is True and lr["enabled"] is True, rs
+assert ev(d)["ok"] is False and ev(d)["reasons"]==["已停用"], ev(d)
+assert places.is_place_disabled("dp1","host") is True
+assert places.is_place_disabled("x","local") is False
+os.environ["FAC_DISABLED_PLACES"]="Shared"
+rs=places.ensure_local_place(rows())
+d=[r for r in rs if r["name"]=="dp1"][0]; s=[r for r in rs if r["name"]=="sh1"][0]; lr=local(rs)
+assert s["enabled"] is False and d["enabled"] is True and lr["enabled"] is True, rs
+assert ev(s)["reasons"]==["已停用"], ev(s)
+# 机器 config 里写类型一样生效；写 本机 不影响 host/shared
+os.environ.pop("FAC_DISABLED_PLACES",None)
+with open(CFGF,"w",encoding="utf-8") as f: f.write("FAC_DISABLED_PLACES=host\n")
+rs=places.ensure_local_place(rows())
+assert [r for r in rs if r["name"]=="dp1"][0]["enabled"] is False, rs
+assert [r for r in rs if r["name"]=="sh1"][0]["enabled"] is True, rs
+assert local(rs)["enabled"] is True, rs
+with open(CFGF,"w",encoding="utf-8") as f: f.write("FAC_DISABLED_PLACES=本机\n")
+rs=places.ensure_local_place(rows())
+assert [r for r in rs if r["name"]=="dp1"][0]["enabled"] is True, rs
+assert [r for r in rs if r["name"]=="sh1"][0]["enabled"] is True, rs
+assert local(rs)["enabled"] is False, rs
+PY_DP
+dp_v=$?
+ok "场所停用·FAC_DISABLED_PLACES 正负向：没设时不添乱（合成的本机 enabled）；写名字或类型（host/shared 整类停用、大小写不分，别的类型与本机不误伤）都认，写 本机/local 时合成与显式登记的本机都 enabled=False，eval_place 硬淘汰“已停用”（ok=False、hard=False、原因只有这一条）并进 NEVER_WAITS 不傻等；点远端场所名只停那一处、本机不动；机器 config 里写的同样生效" $dp_v
+
+BLK="$T/blk"; rm -rf "$BLK"; mkdir -p "$BLK/bin"; MARK="$BLK/ran"
+cat > "$BLK/bin/fakeblk" <<E
+#!/bin/sh
+printf ran > "$MARK"
+E
+chmod +x "$BLK/bin/fakeblk"; ALIAS="$T/bin/alias-runner"; ln -sf "$BLK/bin/fakeblk" "$ALIAS"   # 放进 PATH：按名字查就是要 which 解得开软链
+ENX="$HOME/.config/factory/engines"; mkdir -p "$ENX" "$HOME/.config/factory/engines.d"
+cat > "$ENX/blkeng" <<E
+#!/usr/bin/env bash
+# 用的命令：fakeblk
+[ "\${1:-}" = --probe ] || exit 3
+"$ALIAS" --version >/dev/null 2>&1 || :
+echo "FACBOX1 node=ok python3=ok"
+E
+chmod +x "$ENX/blkeng"
+printf 'ENGINE_CMD=%s\n' "$ALIAS" > "$HOME/.config/factory/engines.d/cfgeng.env"
+printf 'FAC_BLOCKED_CLIS=fakeblk\n' > "$HOME/.config/factory/config"
+python3 - "$H" "$BLK" "$ALIAS" <<'PY_BLK'
+import os,sys
+H,BLK,ALIAS=sys.argv[1],sys.argv[2],sys.argv[3]
+sys.path.insert(0,H+"/scripts")
+import places, placing
+MARK=os.path.join(BLK,"ran"); CFGF=os.path.join(os.path.expanduser("~"),".config","factory","config")
+os.environ["YCP_BLOCKED_HARNESSES"]="FakeBlk, claude"
+assert places.blocked_local_clis()=={"fakeblk","claude"}, places.blocked_local_clis()
+# 软链改名、绝对路径、env 包装、env 带参数、前置赋值：都要落到软链解开的真文件名上
+assert places.resolve_blocked_local_harness(harness="fakeblk")=="fakeblk"
+assert places.resolve_blocked_local_harness(harness="alias-runner")=="fakeblk"
+assert places.resolve_blocked_local_harness(command=ALIAS+" --version")=="fakeblk"
+assert places.resolve_blocked_local_harness(command="env FOO=1 alias-runner --version")=="fakeblk"
+assert places.resolve_blocked_local_harness(command="FOO=1 alias-runner")=="fakeblk"
+assert places.resolve_blocked_local_harness(command="env -u HOME alias-runner")=="fakeblk"
+# 按工人名：启动脚本头部“用的命令”、engines.d/<工人>.env 的 ENGINE_CMD
+assert places.resolve_blocked_local_harness(engine="blkeng")=="fakeblk"
+assert places.resolve_blocked_local_harness(engine="cfgeng")=="fakeblk"
+# 负向：没封的名字、别的工人、别的命令
+assert places.resolve_blocked_local_harness(harness="enga")==""
+assert places.resolve_blocked_local_harness(command="env FOO=1 notblocked")==""
+assert places.resolve_blocked_local_harness(engine="enga")==""
+# FAC_BLOCKED_CLIS（环境变量）按名字本身也封得住；机器 config 里的 FAC_BLOCKED_CLIS 一样管用
+os.environ.pop("YCP_BLOCKED_HARNESSES",None); os.environ["FAC_BLOCKED_CLIS"]="alias-runner"
+assert places.resolve_blocked_local_harness(harness="alias-runner")=="alias-runner"
+os.environ.pop("FAC_BLOCKED_CLIS",None)
+with open(CFGF,"w",encoding="utf-8") as f: f.write("FAC_BLOCKED_CLIS=fakeblk\n")
+assert places.blocked_local_clis()=={"fakeblk"}, places.blocked_local_clis()
+assert places.resolve_blocked_local_harness(harness="alias-runner")=="fakeblk"
+with open(CFGF,"w",encoding="utf-8") as f: f.write("")   # 配置清掉：下面只靠环境变量，负向对照才不会被配置文件继续封着
+# local_facts：封了的 CLI 连 which 都不查（查了就当场报错），也不起进程
+os.environ["YCP_BLOCKED_HARNESSES"]="fakeblk, pi, claude"
+real_which=places.shutil.which
+def guarded(name):
+    if (name or "").lower() in ("fakeblk","pi","claude"):
+        raise AssertionError("本机策略封了的 CLI 还去查 which："+str(name))
+    return real_which(name)
+places.shutil.which=guarded
+try:
+    facts=places.local_facts()
+finally:
+    places.shutil.which=real_which
+assert facts["cli.pi"]=="no", facts["cli.pi"]
+assert facts["claude"]=="no", facts["claude"]
+assert not os.path.exists(MARK), "local_facts 执行了被封的 CLI"
+# box_result：本机这处封了就不起 --probe（标记文件不出现）；不封时真起一次、标记文件出现——上面那条才不是假绿
+os.environ["YCP_BLOCKED_HARNESSES"]="fakeblk"
+pl={"name":"本机","type":"local","conn":"","opts":[],"enabled":True}
+assert places.box_result(pl,"blkeng") is None, "封了还在本机起 --probe"
+assert not os.path.exists(MARK), "封了的 CLI 在本机被执行了"
+os.environ.pop("YCP_BLOCKED_HARNESSES",None)
+r=places.box_result(pl,"blkeng")
+assert r and r.get("state")=="ok", r
+assert os.path.exists(MARK), "对照没跑起来（标记文件没出现），上面那条证明不了什么"
+os.unlink(MARK)
+# eval_place：本机这处硬淘汰 policy_blocked；同一个工人在远端 host 上照常放行
+os.environ["YCP_BLOCKED_HARNESSES"]="fakeblk"
+r=placing.eval_place(pl, {}, {"kind":"worker","engine":"blkeng"}, {}, [])
+assert r["ok"] is False and r["reasons"]==["本机策略禁用该 CLI（policy_blocked）"], r
+assert all(x.startswith(placing.NEVER_WAITS) for x in r["reasons"]), (r["reasons"], placing.NEVER_WAITS)
+host={"name":"dpx-ph","type":"host","conn":"fakeh1","opts":[],"enabled":True}
+probe={"state":"ok","facts":{"os":"linux","cpu":"4","memtot":"16","memfree":"8","loadfree":"4","steal":"0","yieldfree":"ok","net":"ok","diskfree":"40","inodefree":"80","cli.fakeblk":"yes"}}
+ctx={"rules":[],"migrate":{},"policy":{},"denies":set(),"caps":{},"engine":"blkeng","engine_present":True,"now":0,"relay":False,"project":"x","batch_floor":"30"}
+rf=placing.eval_place(host, probe, {"kind":"worker","cpu":0.5,"mem":1,"engine":"blkeng","tools":[],"mat":{}}, ctx, [])
+assert "本机策略禁用该 CLI（policy_blocked）" not in (rf.get("reasons") or []), rf
+assert "已停用" not in (rf.get("reasons") or []), rf
+# 账上限不认哨兵 none（大小写都一样）：FAC_ENGINES 写 none、FAC_CAP_NONE=0 时不当它满员
+os.environ["FAC_ENGINES"]="none"; os.environ["FAC_CAP_NONE"]="0"
+assert "none" not in placing.cap_full_engines(), placing.cap_full_engines()
+os.environ["FAC_ENGINES"]="None"
+assert "none" not in [x.lower() for x in placing.cap_full_engines()], placing.cap_full_engines()
+PY_BLK
+blk_v=$?
+ok "本机 CLI 策略·YCP_BLOCKED_HARNESSES/FAC_BLOCKED_CLIS 正负向：软链改名（alias-runner -> fakeblk）、绝对路径、env 包装/前置赋值、启动脚本头部的“用的命令”、engines.d 的 ENGINE_CMD 都认得出来，没封的名字与别的工人不误伤；local_facts 不查被封 CLI 的 which 也不起进程，box_result 在本机这处封着时返回 None、标记文件不出现（不封时真起一次、标记出现）；eval_place 对本机硬淘汰 policy_blocked 并进 NEVER_WAITS，远端 host 同一家工人照常放行；cap_full_engines 不把哨兵 none 当工人" $blk_v
+
+# 10g-a. 变体工人（# 同一家：pi）自己没 .env：ENGINE_CMD 按 engine-lib.sh 顺序回退读本家 engines.d/pi.env
+VAR="$ENX/pi-free"; cat > "$VAR" <<'E'
+#!/usr/bin/env bash
+# 用的命令：pi
+# 同一家：pi
+exit 0
+E
+chmod +x "$VAR"
+printf 'ENGINE_CMD=fakeblk\n' > "$HOME/.config/factory/engines.d/pi.env"
+python3 - "$H" <<'PY_VAR'
+import os,sys
+H=sys.argv[1]; sys.path.insert(0,H+"/scripts")
+import places, placing
+envd=os.path.join(os.path.expanduser("~"),".config","factory","engines.d")
+os.environ["YCP_BLOCKED_HARNESSES"]="fakeblk"
+os.environ.pop("ENGINE_CMD",None); os.environ.pop("ENGINE_CMD_PREFIX",None)
+# 变体自己没 pi-free.env，回退读本家 pi.env 的 ENGINE_CMD=fakeblk
+assert places.family("pi-free")=="pi", places.family("pi-free")
+assert places.resolve_blocked_local_harness(engine="pi-free")=="fakeblk", places.resolve_blocked_local_harness(engine="pi-free")
+pl={"name":"本机","type":"local","conn":"","opts":[],"enabled":True}
+r=placing.eval_place(pl, {}, {"kind":"worker","engine":"pi-free"}, {}, [])
+assert r["ok"] is False and r["reasons"]==["本机策略禁用该 CLI（policy_blocked）"], r
+assert all(x.startswith(placing.NEVER_WAITS) for x in r["reasons"]), (r["reasons"], placing.NEVER_WAITS)
+# 负向：本家 .env 写的不是封的 CLI 时不误伤
+with open(os.path.join(envd,"pi.env"),"w",encoding="utf-8") as f: f.write("ENGINE_CMD=notblocked\n")
+assert places.resolve_blocked_local_harness(engine="pi-free")=="", places.resolve_blocked_local_harness(engine="pi-free")
+r=placing.eval_place(pl, {}, {"kind":"worker","engine":"pi-free"}, {}, [])
+assert "本机策略禁用该 CLI（policy_blocked）" not in (r.get("reasons") or []), r
+# 变体自己 .env 写了别的命令：盖过本家 .env（engine-lib.sh 顺序），不误伤
+with open(os.path.join(envd,"pi.env"),"w",encoding="utf-8") as f: f.write("ENGINE_CMD=fakeblk\n")
+with open(os.path.join(envd,"pi-free.env"),"w",encoding="utf-8") as f: f.write("ENGINE_CMD=notblocked\n")
+assert places.resolve_blocked_local_harness(engine="pi-free")=="", places.resolve_blocked_local_harness(engine="pi-free")
+os.unlink(os.path.join(envd,"pi-free.env"))
+# 远端 SSH 场所照常放行：本机策略不牵连远程
+host={"name":"dpx-ph","type":"host","conn":"fakeh1","opts":[],"enabled":True}
+probe={"state":"ok","facts":{"os":"linux","cpu":"4","memtot":"16","memfree":"8","loadfree":"4","steal":"0","yieldfree":"ok","net":"ok","diskfree":"40","inodefree":"80","cli.pi":"yes"}}
+ctx={"rules":[],"migrate":{"pi-free":"自动"},"policy":{},"denies":set(),"caps":{},"engine":"pi-free","engine_present":True,"now":0,"relay":False,"project":"x","batch_floor":"30"}
+rf=placing.eval_place(host, probe, {"kind":"worker","cpu":0.5,"mem":1,"engine":"pi-free","tools":[],"mat":{}}, ctx, [])
+assert "本机策略禁用该 CLI（policy_blocked）" not in (rf.get("reasons") or []), rf
+assert "已停用" not in (rf.get("reasons") or []), rf
+PY_VAR
+var_v=$?
+ok "本机 CLI 策略·变体本家 .env 回退：变体工人 pi-free（# 同一家：pi、自己没 .env）按 engine-lib.sh 顺序回退读 engines.d/pi.env 的 ENGINE_CMD=fakeblk，resolve_blocked_local_harness 与 eval_place 对本机硬淘汰 policy_blocked；本家 .env 没封、变体自己 .env 盖过本家时不误伤；远端 SSH 场所照常放行" $var_v
+rm -f "$VAR" "$HOME/.config/factory/engines.d/pi.env" "$HOME/.config/factory/engines.d/pi-free.env"
+
+# 10g-b. 环境变量 ENGINE_CMD / ENGINE_CMD_PREFIX 覆盖无 .env 的普通工人
+PLAIN="$ENX/plaineng"; cat > "$PLAIN" <<'E'
+#!/usr/bin/env bash
+# 用的命令：pi
+exit 0
+E
+chmod +x "$PLAIN"
+python3 - "$H" <<'PY_ENV'
+import os,sys
+H=sys.argv[1]; sys.path.insert(0,H+"/scripts")
+import places, placing
+os.environ["YCP_BLOCKED_HARNESSES"]="fakeblk"
+os.environ.pop("ENGINE_CMD",None); os.environ.pop("ENGINE_CMD_PREFIX",None)
+pl={"name":"本机","type":"local","conn":"","opts":[],"enabled":True}
+# 负向：没设环境变量、没 .env、脚本用的命令不是封的
+assert places.resolve_blocked_local_harness(engine="plaineng")=="", places.resolve_blocked_local_harness(engine="plaineng")
+r=placing.eval_place(pl, {}, {"kind":"worker","engine":"plaineng"}, {}, [])
+assert "本机策略禁用该 CLI（policy_blocked）" not in (r.get("reasons") or []), r
+# 环境变量 ENGINE_CMD=fakeblk 最高优先，覆盖无 .env 的普通工人
+os.environ["ENGINE_CMD"]="fakeblk"
+assert places.resolve_blocked_local_harness(engine="plaineng")=="fakeblk", places.resolve_blocked_local_harness(engine="plaineng")
+r=placing.eval_place(pl, {}, {"kind":"worker","engine":"plaineng"}, {}, [])
+assert r["ok"] is False and r["reasons"]==["本机策略禁用该 CLI（policy_blocked）"], r
+# 环境变量 ENGINE_CMD_PREFIX="env FOO=1 fakeblk" 一样拦（env 包装剥掉）
+os.environ.pop("ENGINE_CMD"); os.environ["ENGINE_CMD_PREFIX"]="env FOO=1 fakeblk"
+assert places.resolve_blocked_local_harness(engine="plaineng")=="fakeblk", places.resolve_blocked_local_harness(engine="plaineng")
+r=placing.eval_place(pl, {}, {"kind":"worker","engine":"plaineng"}, {}, [])
+assert r["ok"] is False and r["reasons"]==["本机策略禁用该 CLI（policy_blocked）"], r
+# 负向：环境变量给没封的命令不误伤
+os.environ.pop("ENGINE_CMD_PREFIX",None); os.environ["ENGINE_CMD"]="notblocked"
+assert places.resolve_blocked_local_harness(engine="plaineng")=="", places.resolve_blocked_local_harness(engine="plaineng")
+r=placing.eval_place(pl, {}, {"kind":"worker","engine":"plaineng"}, {}, [])
+assert "本机策略禁用该 CLI（policy_blocked）" not in (r.get("reasons") or []), r
+# 远端 SSH 场所照常放行
+os.environ["ENGINE_CMD"]="fakeblk"
+host={"name":"dpx-ph","type":"host","conn":"fakeh1","opts":[],"enabled":True}
+probe={"state":"ok","facts":{"os":"linux","cpu":"4","memtot":"16","memfree":"8","loadfree":"4","steal":"0","yieldfree":"ok","net":"ok","diskfree":"40","inodefree":"80","cli.pi":"yes"}}
+ctx={"rules":[],"migrate":{"plaineng":"自动"},"policy":{},"denies":set(),"caps":{},"engine":"plaineng","engine_present":True,"now":0,"relay":False,"project":"x","batch_floor":"30"}
+rf=placing.eval_place(host, probe, {"kind":"worker","cpu":0.5,"mem":1,"engine":"plaineng","tools":[],"mat":{}}, ctx, [])
+assert "本机策略禁用该 CLI（policy_blocked）" not in (rf.get("reasons") or []), rf
+assert "已停用" not in (rf.get("reasons") or []), rf
+PY_ENV
+env_v=$?
+ok "本机 CLI 策略·环境变量最高优先：ENGINE_CMD=fakeblk 与 ENGINE_CMD_PREFIX=‘env FOO=1 fakeblk’ 覆盖无 .env 的普通工人时，resolve_blocked_local_harness 与 eval_place 对本机硬淘汰 policy_blocked；没设、给没封的命令不误伤；远端 SSH 场所照常放行" $env_v
+rm -f "$PLAIN"
+rm -f "$HOME/.config/factory/config" "$HOME/.config/factory/engines.d/cfgeng.env" "$ENX/blkeng" "$ALIAS"
+
+# 10g-c. 变体自己没 .env，头部写“# 同一家：ember”+“# 用的命令：pi”：ENGINE_CMD 按 engine-lib.sh 顺序读到 engines.d/pi.env（用的命令那一层）；
+#        没有用的命令、只有包装脚本调本家 pi 的，一样读到 pi.env；都没有才看本家 ember.env。
+#        （负向核对：_engine_env_sources 只留 <engine>.env 与本家那一层，下面三条都红）
+EMB="$ENX/pi-ember"; cat > "$EMB" <<'E'
+#!/usr/bin/env bash
+# 同一家：ember
+# 用的命令：pi
+exit 0
+E
+chmod +x "$EMB"
+WRP="$ENX/wrapember"; cat > "$WRP" <<'E'
+#!/usr/bin/env bash
+# 包装脚本：自己不起命令，交给本家 pi
+exec "$(cd "$(dirname "$0")/../.." && pwd)/scripts/engines/pi" "$@"
+E
+chmod +x "$WRP"
+printf 'ENGINE_CMD=fakeblk\n' > "$HOME/.config/factory/engines.d/pi.env"
+python3 - "$H" <<'PY_EMB'
+import os,sys
+H=sys.argv[1]; sys.path.insert(0,H+"/scripts")
+import places, placing
+envd=os.path.join(os.path.expanduser("~"),".config","factory","engines.d")
+pl={"name":"本机","type":"local","conn":"","opts":[],"enabled":True}
+os.environ["YCP_BLOCKED_HARNESSES"]="fakeblk"
+os.environ.pop("ENGINE_CMD",None); os.environ.pop("ENGINE_CMD_PREFIX",None)
+def blocked(eng):
+    r=placing.eval_place(pl, {}, {"kind":"worker","engine":eng}, {}, [])
+    return r["ok"] is False and r["reasons"]==["本机策略禁用该 CLI（policy_blocked）"]
+assert places.same_family_marker("pi-ember")=="ember", places.same_family_marker("pi-ember")
+assert places.family("pi-ember")=="ember" and places.cli_of("pi-ember")=="pi", (places.family("pi-ember"), places.cli_of("pi-ember"))
+# 用的命令那一层（engines.d/pi.env）说 fakeblk：本机必拦
+assert places.resolve_blocked_local_harness(engine="pi-ember")=="fakeblk", places.resolve_blocked_local_harness(engine="pi-ember")
+assert blocked("pi-ember"), placing.eval_place(pl, {}, {"kind":"worker","engine":"pi-ember"}, {}, [])
+# 包装脚本调本家 pi：一样读到 pi.env，一样拦
+assert places.resolve_blocked_local_harness(engine="wrapember")=="fakeblk", places.resolve_blocked_local_harness(engine="wrapember")
+assert blocked("wrapember"), placing.eval_place(pl, {}, {"kind":"worker","engine":"wrapember"}, {}, [])
+# 只有本家 ember.env 时看它（pi.env 拿掉）
+os.unlink(os.path.join(envd,"pi.env"))
+with open(os.path.join(envd,"ember.env"),"w",encoding="utf-8") as f: f.write("ENGINE_CMD=fakeblk\n")
+assert places.resolve_blocked_local_harness(engine="pi-ember")=="fakeblk", places.resolve_blocked_local_harness(engine="pi-ember")
+assert blocked("pi-ember"), placing.eval_place(pl, {}, {"kind":"worker","engine":"pi-ember"}, {}, [])
+# 负向：三层写的都不是封的 CLI 时不误伤
+with open(os.path.join(envd,"ember.env"),"w",encoding="utf-8") as f: f.write("ENGINE_CMD=notblocked\n")
+assert places.resolve_blocked_local_harness(engine="pi-ember")=="", places.resolve_blocked_local_harness(engine="pi-ember")
+assert not blocked("pi-ember"), placing.eval_place(pl, {}, {"kind":"worker","engine":"pi-ember"}, {}, [])
+PY_EMB
+emb_v=$?
+ok "本机 CLI 策略·同一家/包装脚本的 .env 回退：pi-ember（# 同一家：ember、# 用的命令：pi）按 engine-lib.sh 顺序读到 engines.d/pi.env 的 ENGINE_CMD=fakeblk，包装脚本调本家 pi 的 wrapember 一样读到；只留本家 ember.env 时看它；三层都不是封的 CLI 时不误伤——resolve_blocked_local_harness 与本机 eval_place（policy_blocked）都对着看" $emb_v
+rm -f "$EMB" "$WRP" "$HOME/.config/factory/engines.d/pi.env" "$HOME/.config/factory/engines.d/ember.env"
+
+# 10g-d. 封掉的工具（node 是 TOOLS 的一项）local_facts 前置短路：不查 which、不起进程，假 node 的哨兵文件不出现；
+#        不封时真起一次、哨兵出现——上面那条才不是假绿。（负向核对：短路只留给 cli.<工人>，哨兵文件出现，红）
+mkdir -p "$T/bin"; NODEMARK="$T/bin/node-ran"; rm -f "$NODEMARK"
+cat > "$T/bin/node" <<E
+#!/bin/sh
+printf ran > "$NODEMARK"
+exit 0
+E
+chmod +x "$T/bin/node"
+PATH="$T/bin:$PB:$PATH" python3 - "$H" "$NODEMARK" <<'PY_NODE'
+import os,sys
+H,MARK=sys.argv[1],sys.argv[2]
+sys.path.insert(0,H+"/scripts")
+import places
+os.environ.pop("FAC_BLOCKED_CLIS",None)
+os.environ["YCP_BLOCKED_HARNESSES"]="node"
+assert "node" in places.blocked_local_clis(), places.blocked_local_clis()
+real_which=places.shutil.which
+def guarded(name):
+    if (name or "").lower() == "node":
+        raise AssertionError("本机策略封了的工具还去查 which："+str(name))
+    return real_which(name)
+places.shutil.which=guarded
+try:
+    facts=places.local_facts()
+finally:
+    places.shutil.which=real_which
+assert facts["node"]=="no", facts["node"]
+assert not os.path.exists(MARK), "local_facts 执行了被封的 node（哨兵文件出现了）"
+# 负向对照：不封时真起一次，哨兵文件出现
+os.environ.pop("YCP_BLOCKED_HARNESSES",None)
+facts=places.local_facts()
+assert facts["node"]=="ok", facts["node"]
+assert os.path.exists(MARK), "对照没跑起来（哨兵文件没出现），上面那条证明不了什么"
+PY_NODE
+node_v=$?
+ok "本机 CLI 策略·封掉的工具前置短路：YCP_BLOCKED_HARNESSES=node 时 local_facts 不查 node 的 which、不起 node 进程（假 node 的哨兵文件不出现，facts.node=no）；不封时真起一次、哨兵出现" $node_v
+rm -f "$T/bin/node" "$NODEMARK"
+
+# 11. 全停用/全被本机策略挡着时 wait 当场退 2（不空等 QUEUE_MAX=3600）：说清哪几处、改哪个设置；
+#     一处停用、一处只是资源不够的照旧排队。
+#     （负向核对：nowhere_fits 不认“全是停用”，这里退 75 而且说“排队超过”，红；--max-wait 5 兜住 3600 秒的空等，
+#      耗时 <3 秒分辨“当场退”和“等满 5 秒才退”；不写 timeout 命令，macOS 上没有）
+mkdir -p "$T/q1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$T/q1/brief.md"
+printf 'dp1 host fakeh1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe" "$HOME/.config/factory/leases"
+: > "$SSH_LOG"
+s0="$SECONDS"
+out=$(cd "$T/q1" && env -u FAC_NO_QUEUE -u FAC_QUEUE_MAX -u FAC_QUEUE_POLL FAC_DISABLED_PLACES='dp1,本机' PATH="$PB:$PATH" python3 "$H/scripts/placing.py" wait --root "$T/q1" --job q1 --engine enga --brief "$T/q1/brief.md" --role 作者 --max-wait 5 --poll 0.2 2>&1); w_rc=$?
+w_el=$((SECONDS - s0))
+has "$out" '本机（已停用）' && has "$out" '远程 dp1（已停用）' && has "$out" 'FAC_DISABLED_PLACES 去掉停用的场所' && ! has "$out" '决定：排队'; w_msg=$?
+[ "$w_rc" = 2 ] && [ "$w_el" -lt 3 ] && [ "$w_msg" = 0 ]; w_a=$?
+# 只有本机 + 本机策略封了这家 CLI：同样当场退 2
+rm -rf "$HOME/.config/factory/probe" "$HOME/.config/factory/leases"
+s1="$SECONDS"
+out=$(cd "$T/q1" && env -u FAC_NO_QUEUE -u FAC_QUEUE_MAX FAC_DISABLED_PLACES='dp1' YCP_BLOCKED_HARNESSES='pi' PATH="$PB:$PATH" python3 "$H/scripts/placing.py" wait --root "$T/q1" --job q2 --engine pi --brief "$T/q1/brief.md" --role 作者 --no-engine --max-wait 5 --poll 0.2 2>&1); w2_rc=$?
+w2_el=$((SECONDS - s1))
+[ "$w2_rc" = 2 ] && [ "$w2_el" -lt 3 ]; w2_a=$?
+# 负向对照：一处停用、一处只是资源不够（等得到）→ 照旧排队，退 75（限 1 秒，不真等一小时）
+out3=$(cd "$T/q1" && env -u FAC_NO_QUEUE FAC_DISABLED_PLACES='dp1' FAC_SELF_LOCAL="cpu=1 memtot=1 memfree=0.2 loadfree=1 diskfree=40 inodefree=80" PATH="$PB:$PATH" python3 "$H/scripts/placing.py" wait --root "$T/q1" --job q3 --engine enga --brief "$T/q1/brief.md" --role 作者 --max-wait 1 --poll 0.2 2>&1); w3_rc=$?
+w3_msg=$(has "$out3" '排队超过 0 分钟' && echo y)
+[ "$w3_rc" = 75 ] && [ "$w3_msg" = y ]; w_b=$?
+[ "$w_a" = 0 ] && [ "$w2_a" = 0 ] && [ "$w_b" = 0 ] || { echo "--wait 全停用 a=$w_a(rc=$w_rc el=$w_el) w2=$w2_a(rc=$w2_rc el=$w2_el) w_b=$w_b(rc=$w3_rc)--"; printf '%s\n%s\n' "$out" "$out3"; }
+[ "$w_a" = 0 ] && [ "$w2_a" = 0 ] && [ "$w_b" = 0 ]; ok "wait 不空等：FAC_DISABLED_PLACES 把 dp1 与本机全停用时当场退 2（<3 秒，不写“决定：排队”），说清两处都停用并指出改 FAC_DISABLED_PLACES；本机策略封了这家 CLI 时同样当场退 2；只停一处、另一处只是资源不够的照旧排队（退 75）" $?
+rm -f "$HOME/.config/factory/config"; rm -rf "$HOME/.config/factory/places"
