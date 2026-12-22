@@ -152,6 +152,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前探针确认账号周额度；换算家/本机可用引擎；0 步错误不记"已派"而重排 | proto-worker-store-acc-r2（devin-fast）2026-12-22：stdout 0B、rc=1、6 步全 system 0 agent 步 0 工具 0 token，stderr "weekly usage quota has been exhausted"，A1/A2 未跑、无 verdict/报告 | 无 | 待拔根 |
+| 过程差评·效率：派工前读 health/quota 冷却；任务书"已复工"由探针实测生成，不手写 | proto-worker-store-acc-r2（devin-fast）2026-12-22：18:49:56→18:49:58 2 秒结束，0 工具调用、0 token、无 notes 无 handover，纯空跑 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工即落 notes 骨架，退出把 stderr/额度原因写进 stdout 与 result | proto-worker-store-acc-r2（devin-fast）2026-12-22：无 notes.md/verdict/stdout（0B），未交代做到哪卡在哪；result 兜底 valid=false 但 commit 仍填 8b07b874、files 3 个 | 无 | 待拔根 |
+| 过程差评·要求：先落 verdict/结果表骨架；A1 最先跑并立刻 form；派前确认 devin 额度解冻 | proto-switches-places-验收（devin）2026-12-22：14:45:53→14:48:13 25 步 2m20s，只落 2 行 notes（开工+体检）与 preflight，A1 后台跑到一半，0 verdict/0 结果表/0B stdout；撞免费限流 11 分钟 rc=1 | 无 | 待拔根 |
+| 过程差评·要求：先交 verdict/结果表骨架；A1 先 form check 再探查；结果只认 round_start 后提交 | proto-worker-store-验收（pi2）2026-12-22：18:03→18:44 46 次工具、notes 仅 2 行，A1 自测未交；0 verdict/0 结果表/0B stdout，rc=73，用户 --drop；result 记 8b07b874 旧提交/files 且旧散文兜底 | 无 | 待拔根 |
+| 过程差评·效率：识别 weekly_credit_limit/长冷却码立即终止换家；同 provider×model 连续 2 次错误熔断；心跳涨而 diffstat 0 两次即停 | proto-worker-store-验收（pi2）2026-12-22：18:09 起撞 weekly_credit_limit（33 小时后恢复），8 轮 auto_retry、relay 49 次 429、1.69M token、heartbeat 15KB→2.6MB，35 分钟 0 进展；fac-wip-diffstat 0 | 无 | 待拔根 |
+| 过程差评·规矩：驱动失败退出把 notes/最后证据写进 stdout；开工预落 verdict 骨架 | proto-worker-store-验收（pi2）2026-12-22：notes 只记到 18:08，之后 35 分钟未更新；无 verdict/handover，未交代卡在哪；被用户 --drop 收尾 | 无 | 待拔根 |
 | 过程差评·要求：派前同 provider/model 最小 probe；收表只认 round_start 之后的提交（forms.py），本轮那种“收上轮提交”判无交付 | proto-worker-store（pi-beam）2026-12-22：stdout.txt 0B、rc=1、elapsed 205s；raw 42 行 0 个工具事件、usage 全 0，A1/A2 未跑、无报告；result.json 记“未产生有效本轮交付”却收上轮 commit=6853d37 与 2 个文件 | 无 | 待拔根 |
 | 过程差评·效率：drivers/remote.sh 对同 provider×model 连续 2 次错误即熔断换家；心跳只涨字节不改动用例两步即收 | proto-worker-store（pi-beam）2026-12-22：11:08:57→11:11:58 四个心跳各对应一次“模型出错”，4 次原样重试、0 工具调用、0 token；fac-wip-log 只有基线 5 条与上轮 6853d37 | 无 | 待拔根 |
 | 过程差评·规矩：驱动开工预落 notes/verdict 骨架，退出把最后事件与 handover 固化进 stdout（drivers/remote.sh） | proto-worker-store（pi-beam）2026-12-22：stdout 0B、fac-wip-status 空，没写做到哪、卡在哪；跳过的检查未交代；raw 无工具调用可核禁用命令 | 无 | 待拔根 |
@@ -564,6 +571,18 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **老类复发与三栏去向**：
    - `新60/新13`（窗口内 4 份独立 `ci/*` 因免费 macOS 排队取消呈 ENV/SKIP，已取消冗余独立 CI 集中保障合批 PR 绿灯）；
    - **进验收**：`0.14.0-beta.2` 与 `#150` 合入后同步补齐 `.agents/skills/verify-factory/features/` 中成熟仓免重跑、`fac tidy`、OpenCode v2.6+、npm OIDC、`report.py` 交付明细与 `#150` 开放控制协议对应行。
+
+## 第二十七次巡园 2026-12-22（garden-sweep-1222-1907，pi）
+
+窗口自 `13:36:17`（含第 26 次巡园归档、`#151` 合入 `beta`、`0.14.0-beta.2` 发版与 `#150` Wave 1 返工验收）；读完 33 份 stdout，过程打分 3 件（9 行由 `fac swept` 自动入账）。
+
+1. **新提 新71–新73 与当前收口**：
+   - **新71（中断轮次推理/工具中间态 stdout 仍判 `valid=true`）**：超时或掐断轮次只留下推理碎片或原始工具调用片段（`worker_rc!=0` 或 `source=none`）时，结果收集仍标 `valid=true`；后续在 `forms.py` 对非 0 退出码、`source=none`、0B 或原始调用片段强制判 `valid=false`，且空交付不回填分支旧提交。
+   - **新72（同提交放宽放行单复审直接拿 YES）**：发版审查首轮提出 `[中]` 放行单范围问题后，二轮扩写放行单在同一提交复审即过；后续在拆活与复审规范中要求同提交复审必须逐条关闭上轮 `[阻断]/[中]`，放行单调整须单列 diff 并经主幕僚明确确认。
+   - **新73（派前额度账与任务书状态不符及长冷却未联动）**：周额耗尽的订阅/快速档账号未自动写冷却或未联动主档冷却，导致派上去空跑或 429 重试空转；已将两处配额冷却漏联动与返工改名活自动 CI 拼错工作树路径记入待修清单，后续落地配额探针自动写冷却、429 分类长冷却与连续 2 次出错熔断。
+2. **老类复发与三栏去向**：
+   - `新13/新60`（独立 CI 遇 0 步 `cancelled` 与返工改名活取不到工作树路径呈 `ENV`，已记入 `verify-factory/ctl` 判 `CI_UNVERIFIED` 与自动 CI 读取任务书工作树路径待修）；
+   - **升硬拦/进验收**：`.factory/brief-check.sh` 补发版提交祖先链检查；`forms.py` 与驱动补非 0 退出/空转熔断；待 `#150` 合入后一并补齐 `.agents/skills/verify-factory/features/` 欠账（`#151` 试跑修复、成熟仓免重跑、`fac tidy`、OpenCode v2.6+、npm OIDC 与 `#150` 开放控制协议）。
 
 
 
