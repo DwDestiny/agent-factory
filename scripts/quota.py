@@ -1198,8 +1198,7 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
         switch = (not best["summary"]) or best["summary"]["max_used"] < named_s["max_used"]
     if not switch and named_s and best["summary"]:
         switch = round(named_s["max_used"] - best["summary"]["max_used"], 6) >= FAMILY_BALANCE_DIFF
-    if not switch and not named_s and not best["summary"]:
-        switch = (best["a"], best["b"]) < (na, nb)
+    # 点名账号健康且双方都查不到可量化额度：保留原账号吃满 KV 前缀缓存，不再按近期派工次数乒乓切走
     if not switch:
         return out
     if named_s and best["summary"]:

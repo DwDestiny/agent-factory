@@ -1943,3 +1943,54 @@ has "$nocool30" "sel devin" && has "$nocool30" "next 0 devin" && has "$nocool30"
 rm -rf "$D30"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--30 a=$a b=$b--"; echo "$nocool30"; }
 ok "放宽兜底不拿冷却压过在役：devin 并发满 + pi-beam 冷却中时 quota.py next 返回非冷却的 devin，不挑冷却的 pi-beam；全冷却照旧兜底 $a$b" $r
+
+# 31. 同家族均衡无额度保缓存：点名账号健康且双方查不到额度时，不按近期派工次数切走（哪怕 10 次 vs 0 次）；
+#     点名账号冷却 / 刚限流 near / 并发满 capped 时立刻改派健康同家兄弟
+#     （负向核对：恢复旧计数比较，第一条按 10 次 vs 0 次切去 c2，红；named_bad 三态不换，红）
+D31="$T/fam31"; DH31="$D31/h"; DR31="$D31/r"
+mkdir -p "$DH31/engines" "$DR31/_tmp/factory"
+printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH31/engines/c1"
+{ printf '#!/usr/bin/env bash\n# 同一家：c1\n'; tail -n +2 "$DH31/engines/c1"; } > "$DH31/engines/c2"
+chmod +x "$DH31/engines/c1" "$DH31/engines/c2"
+python3 - "$DR31" <<'PYB31T'
+import json, os, sys
+p = os.path.join(sys.argv[1], "_tmp", "factory", "tally.jsonl")
+with open(p, "w", encoding="utf-8") as f:
+    for i in range(10):
+        f.write(json.dumps({"t": "x", "job": "j%d" % i, "engine": "c1", "role": "调研", "br": "b%d" % i}) + "\n")
+PYB31T
+balfam31="$(FAC_HOME="$DH31" FAC_ENGINES='c1 c2' python3 - "$H" "$DR31" "$DH31" <<'PYB31'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing, quota
+root, home = sys.argv[2], sys.argv[3]
+def bal():
+    return quota.balance_family_engine(root, "调研", "c1", reason="用户点名")
+r = bal()
+print("keep", r.get("engine"), "NOSW" if not r.get("note") else "SW")
+os.makedirs(os.path.join(home, "cooldown"), exist_ok=True)
+open(os.path.join(home, "cooldown", "c1"), "w", encoding="utf-8").write("%d 冷却\n" % int(time.time() + 900))
+r = bal()
+print("cool", r.get("engine"), r.get("why"))
+os.remove(os.path.join(home, "cooldown", "c1"))
+os.makedirs(os.path.join(home, "near-limit"), exist_ok=True)
+open(os.path.join(home, "near-limit", "c1"), "w", encoding="utf-8").write("%d 最近限流\n" % int(time.time()))
+r = bal()
+print("near", r.get("engine"), r.get("why"))
+os.remove(os.path.join(home, "near-limit", "c1"))
+os.environ["FAC_CAP_C1"] = "1"
+row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": os.getpid(), "proc_start": placing.process_start(os.getpid()),
+       "ts": time.time(), "remote_pid": "", "job": "blk31", "engine": "c1", "role": "作者", "project": "r",
+       "place": "本机", "place_type": "local", "conn": "", "group": ""}
+with placing.lease_lock():
+    lf = placing.write_lease(row)
+r = bal()
+print("cap", r.get("engine"), r.get("why"))
+os.unlink(lf)
+os.environ.pop("FAC_CAP_C1", None)
+PYB31
+)"; a=$?
+has "$balfam31" 'keep c1 NOSW' && has "$balfam31" 'cool c2 同家族均衡：' && has "$balfam31" 'near c2 同家族均衡：' && has "$balfam31" 'cap c2 同家族均衡：'; b=$?
+rm -rf "$D31"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--31 a=$a b=$b--"; echo "$balfam31"; }
+ok "同家族无额度保缓存：点名健康且双方查不到额度时即使近期 10 次 vs 0 次也不切走；冷却/刚限流/并发满立刻改派健康同家兄弟 $a$b" $r
