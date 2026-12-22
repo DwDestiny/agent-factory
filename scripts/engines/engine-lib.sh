@@ -143,7 +143,7 @@ faceng_scrub_env() {   # 环境里的令牌不进工人、不进沙箱。FAC_RUN
 faceng_load_one() {   # faceng_load_one <文件>：只认白名单键；值不当 shell 执行。已设的（环境、变体配置）不盖
   local f="$1" k v keys
   [ -f "$f" ] || return 0
-  keys=' ENGINE_CMD ENGINE_CMD_PREFIX ENGINE_INSTALL ENGINE_MODEL ENGINE_PROVIDER ENGINE_THINKING ENGINE_MODE ENGINE_TOOLSEARCH ENGINE_EXTRA_ARGS ENGINE_BASE_ENV ENGINE_TOKEN_ENV ENGINE_AUTH_HEADER ENGINE_AUTH_PREFIX ENGINE_MODELS ENGINE_UPSTREAM ENGINE_KEY_FILE ENGINE_RELAY ENGINE_SANDBOX ENGINE_HIDDEN ENGINE_CPU_LIMIT ENGINE_MEM_MB ENGINE_RATE_RETRIES ENGINE_RATE_WAIT ENGINE_COOLDOWN_SECONDS ENGINE_REQUIRE_MODEL ENGINE_LEGACY '
+  keys=' ENGINE_CMD ENGINE_CMD_PREFIX ENGINE_INSTALL ENGINE_MODEL ENGINE_PROVIDER ENGINE_THINKING ENGINE_MODE ENGINE_TOOLSEARCH ENGINE_DISPLAY_NAME ENGINE_EXTRA_ARGS ENGINE_BASE_ENV ENGINE_TOKEN_ENV ENGINE_AUTH_HEADER ENGINE_AUTH_PREFIX ENGINE_MODELS ENGINE_UPSTREAM ENGINE_KEY_FILE ENGINE_RELAY ENGINE_SANDBOX ENGINE_HIDDEN ENGINE_CPU_LIMIT ENGINE_MEM_MB ENGINE_RATE_RETRIES ENGINE_RATE_WAIT ENGINE_COOLDOWN_SECONDS ENGINE_REQUIRE_MODEL ENGINE_LEGACY '
   while IFS='=' read -r k v || [ -n "$k" ]; do
     k=$(faceng_trim "$k"); case "$k" in ''|\#*) continue;; esac
     v=$(printf '%s' "${v:-}" | sed 's/\r$//')
@@ -153,6 +153,8 @@ faceng_load_one() {   # faceng_load_one <文件>：只认白名单键；值不�
       ENGINE_ENV) FACENG_ENV_LINES="${FACENG_ENV_LINES}${v}
 ";;
       ENGINE_HIDE) FACENG_HIDE_LINES="${FACENG_HIDE_LINES}${v}
+";;
+      ENGINE_KEY_REF) FACENG_KEY_REFS="${FACENG_KEY_REFS}${v}
 ";;
       *)
         case "$keys" in *" $k "*) ;; *) echo "engines.d：不认识的键 ${k}（${f}），没生效" >&2; continue;; esac
@@ -173,7 +175,7 @@ faceng_init() {   # faceng_init <家> [输出目录]：定工人名、读配置�
   [ -n "${FACENG_NAME}" ] || FACENG_NAME="$fam"
   [ "${FACENG_NAME}" = engine ] && FACENG_NAME="$fam"
   FACENG_CFG="$(faceng_cfgdir)"
-  FACENG_LINES=""; FACENG_ENV_LINES=""; FACENG_HIDE_LINES=""
+  FACENG_LINES=""; FACENG_ENV_LINES=""; FACENG_HIDE_LINES=""; FACENG_KEY_REFS=""
   cf="$FACENG_CFG/engines.d"
   [ "${FACENG_NAME}" = "$fam" ] || faceng_load_one "$cf/${FACENG_NAME}.env"
   faceng_load_one "$cf/$fam.env"
@@ -327,6 +329,12 @@ faceng_sandbox_setup() {   # faceng_sandbox_setup <工作树> <输出目录> <�
   { printf '%s\n' "$HOME/.ssh" "$HOME/.config/gh" "$HOME/.npmrc" "$HOME/.git-credentials" "$HOME/.netrc"; faceng_list_file "$FACENG_CFG/box-hidden"; printf '%s\n' "$FACENG_HIDE_LINES"; printf '%s\n' "${ENGINE_HIDDEN:-}" | tr ':' '\n';
     while IFS= read -r line || [ -n "$line" ]; do [ -n "$line" ] || continue; IFS='|' read -r _ln _lu lk _rest <<< "$line"; [ -z "$lk" ] || { kp="$(faceng_xpath "$lk")"; printf '%s\n' "$kp"; kr="$(faceng_realp "$kp" 2>/dev/null)" && [ "$kr" != "$kp" ] && printf '%s\n' "$kr"; }; done <<< "$FACENG_LINES"
     [ -z "${ENGINE_KEY_FILE:-}" ] || { kp="$(faceng_xpath "$ENGINE_KEY_FILE")"; printf '%s\n' "$kp"; kr="$(faceng_realp "$kp" 2>/dev/null)" && [ "$kr" != "$kp" ] && printf '%s\n' "$kr"; }
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -n "$line" ] || continue
+      kp="${line#*:}"; [ -n "$kp" ] || continue
+      kp="$(faceng_xpath "$kp")"; printf '%s\n' "$kp"
+      kr="$(faceng_realp "$kp" 2>/dev/null)" && [ "$kr" != "$kp" ] && printf '%s\n' "$kr"
+    done <<< "${FACENG_KEY_REFS:-}"
   } | while IFS= read -r p; do
     [ -n "$p" ] || continue
     p="$(faceng_xpath "$p")"
@@ -348,6 +356,21 @@ faceng_env_build() {   # faceng_env_build <家目录> <沙箱1/0> [转发地址]
     [ -z "${ENGINE_BASE_ENV:-}" ] || FACENG_ENVV+=("$ENGINE_BASE_ENV=$relay")
     [ -z "${ENGINE_TOKEN_ENV:-}" ] || FACENG_ENVV+=("$ENGINE_TOKEN_ENV=factory-relay")
   fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    n="${line%%:*}"; v="${line#*:}"
+    case "$n" in [ABCDEFGHIJKLMNOPQRSTUVWXYZ]*) ;; *) echo "${FACENG_NAME}：ENGINE_KEY_REF 的变量名要符合 ^[A-Z][A-Z0-9_]*$，跳过：${n}" >&2; continue;; esac
+    case "$n" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]*) echo "${FACENG_NAME}：ENGINE_KEY_REF 的变量名要符合 ^[A-Z][A-Z0-9_]*$，跳过：${n}" >&2; continue;; esac
+    case "$n" in PATH|HOME|IFS|BASH_ENV|ENV|PYTHONPATH|LD_*|DYLD_*|FAC_*|YCP_*)
+      echo "${FACENG_NAME}：ENGINE_KEY_REF 不许注入系统变量 ${n}，跳过" >&2; continue;; esac
+    [ -n "$v" ] || { echo "${FACENG_NAME}：ENGINE_KEY_REF 要写 键名:文件路径，跳过：${n}" >&2; continue; }
+    v="$(faceng_xpath "$v")"
+    [ -f "$v" ] && [ -r "$v" ] || { echo "${FACENG_NAME}：ENGINE_KEY_REF 的密钥文件读不到：${v}" >&2; continue; }
+    local kv; kv=""
+    IFS= read -r kv < "$v" || :
+    kv="${kv%$'\r'}"
+    FACENG_ENVV+=("$n=$kv")
+  done <<< "${FACENG_KEY_REFS:-}"
 }
 
 faceng_relay_spec_write() {   # 行格式：名字|上游|密钥文件。密钥文件只写路径，转发进程在沙箱外读，值不进命令行、不进日志
