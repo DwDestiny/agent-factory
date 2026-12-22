@@ -36,3 +36,5 @@ description: agent-factory 项目拆活要点；写任务书、拆活前必看
 - 文档提前用反引号写未实现 `fac <子命令>` 触发 `text.sh` 误红：未落地先写文字，落代码后再加反引号。
 - 判据自创验法或改用 `## 验收标准` 致 `criteria=[]` 跳机核：一律 `## 判据` + 五类 `[测试|接口|界面|实机|人看]`（验收/返工同过 `brief-check`），覆及用户入口与「照样要能用的」；正文 `--only` 节名也先核 `fac selfcheck --list`。
 - 返工漏修 finding 后半句或重复写第二套解析：多条件拆独立 A 判据；解析复用权威入口（`pump.parse_brief`/`pump.scan_queue`）。
+- 自检/脚本禁引第三方库（如 `import yaml`），仅用标准库或复用 `ci_kit` 兜底。
+- 切路径活名与主线名禁写死（如 `parts.index("factory")`、硬编码 `main`），改用 `os.path.relpath` 相对 `_tmp/factory` 及读 `.factory/config` 的 `FAC_BASE`。
