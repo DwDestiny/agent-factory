@@ -55,6 +55,40 @@ MAX_RETRIES = 4
 
 variant = os.environ.get("FAC_OPENCODE_VARIANT") or "max"   # 思考档，缺省最高：low、high、max
 
+# 一次性探测 opencode CLI 能力（每次进程缓存，不在每轮重试时重复执行）
+_CLI_CAPS = None
+
+def cli_caps():
+    global _CLI_CAPS
+    if _CLI_CAPS is not None:
+        return _CLI_CAPS
+    help_text = ""
+    ok = False
+    try:
+        r = subprocess.run(["opencode", "run", "--help"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=5)
+        help_text = r.stdout or ""
+        ok = True
+    except Exception:
+        help_text = ""
+        ok = False
+    has_pure = "--pure" in help_text
+    has_standalone = "--standalone" in help_text
+    has_archived = "--archived" in help_text
+    has_variant = "--variant" in help_text
+    lower_error = "error" in help_text  # 小写 error 选项
+    if not ok:
+        # 默认回退到现代 v2 风格
+        caps = {"pure": False, "standalone": True, "archived": True, "variant": False,
+                "lower_error": True, "v2": True}
+    else:
+        v1 = has_pure and not lower_error
+        caps = {"pure": has_pure, "standalone": (not has_pure) and (has_standalone or True),
+                "archived": (not has_pure) and has_archived, "variant": has_variant,
+                "lower_error": lower_error, "v1": v1}
+    _CLI_CAPS = caps
+    return caps
+
 start_mono = time.monotonic()
 deadline = start_mono + tmo
 
@@ -127,16 +161,17 @@ def note_engine_fault(events=(), extra=""):
 # 键名依据官方配置文档 https://opencode.ai/docs/config （沙箱不联网，按已知的 1.19.x schema 写）：
 #   model、small_model 选默认模型；agent.compaction / agent.title（以及 summary）是压缩、起标题等内建 agent 的模型；
 #   enabled_providers 是 provider 白名单，只放行这个模型所在的 provider。不写用户自己的配置文件，只通过环境变量传这份内容。
-provider = model.split("/", 1)[0] if "/" in model else "opencode"
+config_model = model.split("#", 1)[0]
+provider = config_model.split("/", 1)[0] if "/" in config_model else "opencode"
 config = {
     "$schema": "https://opencode.ai/config.json",
-    "model": model,
-    "small_model": model,
+    "model": config_model,
+    "small_model": config_model,
     "enabled_providers": [provider],
     "agent": {
-        "compaction": {"model": model},
-        "title": {"model": model},
-        "summary": {"model": model},
+        "compaction": {"model": config_model},
+        "title": {"model": config_model},
+        "summary": {"model": config_model},
     },
 }
 child_env = os.environ.copy()
@@ -185,11 +220,20 @@ def add_usage(tokens):
     global usage_total, usage_input, usage_output, usage_cache_read
     if not isinstance(tokens, dict):
         return
-    total = num(tokens.get("total"))
     inp = num(tokens.get("input"))
     outp = num(tokens.get("output"))
+    reasoning = num(tokens.get("reasoning"))
     cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
     cr = num(cache.get("read", tokens.get("cache_read", tokens.get("cacheRead", 0))))
+    cw = num(cache.get("write", tokens.get("cache_write", tokens.get("cacheWrite", 0))))
+    raw_total = tokens.get("total")
+    if raw_total is None or num(raw_total) == 0:
+        if inp or outp or reasoning or cr or cw:
+            total = inp + outp + reasoning + cr + cw
+        else:
+            total = 0
+    else:
+        total = num(raw_total)
     usage_total += total
     usage_input += inp
     usage_output += outp
@@ -402,8 +446,27 @@ while True:
         timed_out = True
         break
     attempt = retries_done + 1
-    args = ["opencode", "run", "--pure", "--auto", "-m", model, "--variant", variant, "--format", "json",
-            "--print-logs", "--log-level", "ERROR"]   # 免费额度用完时它不报错、不退出，只在日志里写一句就干等
+    caps = cli_caps()
+    args = ["opencode", "run"]
+    if caps.get("pure"):
+        args += ["--pure"]
+    else:
+        args += ["--standalone"]
+        if caps.get("archived"):
+            args += ["--archived"]
+    args += ["--auto"]
+    if caps.get("variant"):
+        args += ["-m", model, "--variant", variant]
+    else:
+        if variant and "#" not in model:
+            args += ["-m", "%s#%s" % (model, variant)]
+        else:
+            args += ["-m", model]
+    if caps.get("pure") and not caps.get("lower_error"):
+        log_level = "ERROR"
+    else:
+        log_level = "error"
+    args += ["--format", "json", "--print-logs", "--log-level", log_level]   # 免费额度用完时它不报错、不退出，只在日志里写一句就干等
     if session_id:
         args += ["-s", session_id]
     elif attempt > 1:
