@@ -152,6 +152,10 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：验收任务书点名的体检与相邻用户入口回归须实跑并落日志，体检码抄 ctl check 真实退出码；未跑的地图行按参考格式列名/合并写进 verdict，缺项须降结论 | v014-fix151-p6-deadlock-验收（pi-beam）2026-12-22：只跑 ./fac selfcheck --only start（dup两次）与 A2 静态+diff 读取；raw 18 次工具全程未跑 verify-factory/ctl setup/check 与相邻用户入口 fac start 回归，却在 verdict 写“体检：0”；跳过的24行地图只写一句“其余无关地图行本轮单件跳过”，未逐条交代；证据 out-pi-beam/raw.ndjson 命令1-17、evidence-1222-084551-1095555/verdict、out-pi-beam/result.json | 无 | 待拔根 |
+| 过程差评·效率：先定 A1 只跑一次 form check（给足 timeout 或后台等待），不先手动跑同一长命令；静态/diff 并行 | v014-fix151-p6-deadlock-验收（pi-beam）2026-12-22：840s 中约775s 是同一慢命令跑两遍：命令6直接 ./fac selfcheck --only start 395.9s，命令14又 form check A1 -- ./fac selfcheck --only start 379.5s；其余仅读取 diff 与 form 帮助；证据 raw.ndjson 工具时间线、evidence-1222-084551-1095555/form-check-A1...log、out-pi-beam/result.json items A1 duration_seconds=379.375 | 无 | 待拔根 |
+| 过程差评·规矩：开工先跑 ctl setup/check 落 notes，之后每查一项记一条；verdict 体检抄真实退出码；未做的检查在 verdict/报告列明并相应降结论，不许写假体检 | v014-fix151-p6-deadlock-验收（pi-beam）2026-12-22：未运行 ctl setup/check 却把“体检：0”写进 verdict（raw 0 次 ctl）；notes.md 仅 09:00 一条末行“A1/A2全过”，未按边查边记开工/逐项记；未交代跳过的地图行与未做的相邻回归，报告称“未发现问题”；证据 out-pi-beam/notes.md（64B）、raw.ndjson、evidence-1222-084551-1095555/verdict | 无 | 待拔根 |
+| 过程差评·效率：长自检首次就后台+timeout≥600（或任务书写明），等待用一次阻塞/单次轮询，不重复跑整节 A1；forms.py/fac/acceptance 各读一次，复用 SKILL 现成验收段落 | proto-switches-engines-r2-验收（pi-ant）2026-12-22：90 工具（85 bash+3 write+2 read）/61 turns/4.35M tokens（usage totalTokens 4,347,777），18:57→19:12 共912s；A1 首次 form check 19:00 超时 300s 被杀后又重开后台跑 310.8s（同一 A1 跑两遍），6 次 sleep 30–75s 与约10轮 ps/tail 轮询；反复分段读 forms.py/fac/acceptance；证据 raw.ndjson 839 行、usage.json、notes.md | 无 | 待拔根 |
 | 过程差评·要求：派前探针确认账号周额度；换算家/本机可用引擎；0 步错误不记"已派"而重排 | proto-worker-store-acc-r2（devin-fast）2026-12-22：stdout 0B、rc=1、6 步全 system 0 agent 步 0 工具 0 token，stderr "weekly usage quota has been exhausted"，A1/A2 未跑、无 verdict/报告 | 无 | 待拔根 |
 | 过程差评·效率：派工前读 health/quota 冷却；任务书"已复工"由探针实测生成，不手写 | proto-worker-store-acc-r2（devin-fast）2026-12-22：18:49:56→18:49:58 2 秒结束，0 工具调用、0 token、无 notes 无 handover，纯空跑 | 无 | 待拔根 |
 | 过程差评·规矩：驱动开工即落 notes 骨架，退出把 stderr/额度原因写进 stdout 与 result | proto-worker-store-acc-r2（devin-fast）2026-12-22：无 notes.md/verdict/stdout（0B），未交代做到哪卡在哪；result 兜底 valid=false 但 commit 仍填 8b07b874、files 3 个 | 无 | 待拔根 |
@@ -583,6 +587,16 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **老类复发与三栏去向**：
    - `新13/新60`（独立 CI 遇 0 步 `cancelled` 与返工改名活取不到工作树路径呈 `ENV`，已记入 `verify-factory/ctl` 判 `CI_UNVERIFIED` 与自动 CI 读取任务书工作树路径待修）；
    - **升硬拦/进验收**：`.factory/brief-check.sh` 补发版提交祖先链检查；`forms.py` 与驱动补非 0 退出/空转熔断；待 `#150` 合入后一并补齐 `.agents/skills/verify-factory/features/` 欠账（`#151` 试跑修复、成熟仓免重跑、`fac tidy`、OpenCode v2.6+、npm OIDC 与 `#150` 开放控制协议）。
+
+## 第二十八次巡园 2026-12-22（garden-sweep-1222-2224，pi）
+
+窗口自 `19:12:27`（含第 27 次巡园归档、`#150` Wave 1 五切片 PR `#167` 合入 `beta` 以及 Wave 2 能力域与文档审验）；读完 15 份 stdout，过程打分 3 件（9 行由 `fac swept` 自动入账）。
+
+1. **新提 新74 与当前收口**：
+   - **新74（`task.action` drop/stop 先 `sync` 推 `finished` 后显式 `dropped/stopped` 被去重跳过）**：队列任务被 `drop`/`stop` 时，先同步差分推出 `stage=finished`，随后手动补发的 `dropped`/`stopped` 因同任务已有 `stage_changed` 被跳过，导致动作回执与订阅事件阶段不一致；记入后续园丁清理单。
+2. **老类复发与三栏去向**：
+   - `新32/新52`（`W2-B` 文档先于 `W2-A` 能力域合入，静态检查全绿但实跑示例返回 `-32601`，且请求/响应混排粘贴报 `-32600`）：已改为先合 `W2-A` 入 `beta`，再变基返工 `W2-B` 并拆开请求/响应示例块做实跑校验；
+   - `新54/新59`（同提交审查与验收并排跑结论不一致）、`新60/新13`（CI `cancelled ran` 无失败日志仍写 `[中]` 并生假返工单）与 `新21`（`.agents/skills/verify-factory/features/` 欠账及 `adopt.md` 字段名同步）：归入后续三件园丁 PR 队列。
 
 
 
