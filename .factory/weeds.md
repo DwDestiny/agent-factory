@@ -152,6 +152,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：验收前先按 verify-factory/SKILL.md 走用户入口与地图行，落 verdict/must-real.txt | v014-npm-oidc-验收（opencode）2026-12-22：result.json worker_rc=1，stdout.txt 仅 opencode --help 帮助输出，无 verdict/证据/提交 | 无 | 待拔根 |
+| 过程差评·效率：派前确认模型/引擎可用并按判据点名跑自检与体检命令 | v014-npm-oidc-验收（opencode）2026-12-22：raw.ndjson 仅 28 行、无任何检查命令执行，空转帮助输出 | 无 | 待拔根 |
+| 过程差评·规矩：开工先落 notes/verdict 骨架，失败前把原因固化进 stdout | v014-npm-oidc-验收（opencode）2026-12-22：常设规则要求没做完也写做到哪/卡在哪；stdout/result 无失败交代，worker_rc=1 | 无 | 待拔根 |
+| 过程差评·要求：验收按地图行逐项落 verdict，并把体检与用户入口证据写入 _tmp/evidence | v014-opencode-v26-验收（pi-subq）2026-12-22：stdout.txt 0 字节、result.json valid=false、无 verdict/证据 | 无 | 待拔根 |
+| 过程差评·效率：到 70% 时间先落 verdict 骨架，避免超时空转 | v014-opencode-v26-验收（pi-subq）2026-12-22：raw.ndjson 42 行但 stdout 0 字节，无有效交付 | 无 | 待拔根 |
+| 过程差评·规矩：驱动/工人在 cutoff 时把 handover 与最后输出固化进 stdout | v014-opencode-v26-验收（pi-subq）2026-12-22：stdout.txt 0 字节，未按常设规则交代做到哪/卡在哪 | 无 | 待拔根 |
+| 过程差评·要求：A1/A2 与 engine 自检均未执行，派前 probe 额度并熔断改派 | v014-opencode-v26（opencode）2026-12-22：quota-exhausted.txt 显示免费额度耗尽，raw.ndjson 0 行、无提交/报告 | 无 | 待拔根 |
+| 过程差评·效率：派前同 provider/model 最小 probe，额度尽一次熔断 | v014-opencode-v26（opencode）2026-12-22：0 工具调用、0 token，撞 Free usage limit reached 后空转 | 无 | 待拔根 |
+| 过程差评·规矩：开工先写 notes 骨架，驱动在 rc=75 时把原因固化进 stdout | v014-opencode-v26（opencode）2026-12-22：stdout.txt 0 字节、fac-wip-status.txt 为空，未交代做到哪 | 无 | 待拔根 |
 | 过程差评·要求：派前用同 provider/model 最小 probe；同 provider×model 连续 2 次失败/超时即熔断换家；驱动失败退出把最后事件与“未开工”固化进 stdout；空 stdout 时连 source=prose/none 兜底也判 valid=false；每轮 brief.run 留快照不覆盖 | v013-ci-ux-fix-验收（pi-beam）2026-12-21：out-pi-beam rc=1 elapsed=203s stdout.txt 0B、无 notes/verdict/证据；raw.ndjson 42 行 4 个 agent_start、0 工具调用、usage total=0；driver-remote.log 4 次“模型出错”；A1-A3 未跑；result.json BLOCKED source=prose valid=true；brief.run.md 已被 r6 覆盖（当轮 r5-60720e54 见 brief.full.md） | 无 | 待拔根 |
 | 过程差评·效率：同 provider×model 连续 2 次错误即熔断写冷却换家，不在同一会话原样重投；单请求超时/重试上限≤90s；调度层按健康状态派工 | v013-ci-ux-fix-验收（pi-beam）2026-12-21：203 秒内 4 次原样请求 openkodo beam-1.0-contributor 均 stopReason=error（raw 4 个 agent_start/message_end，0 工具、0 token、无换家） | 无 | 待拔根 |
 | 过程差评·规矩：驱动开工预建 notes 骨架；失败/中断退出把原因、最后事件、heartbeat、handover 固化进 stdout；空 stdout/无交付判 valid=false 并标 ENV | v013-ci-ux-fix-验收（pi-beam）2026-12-21：stdout.txt 0B、无 notes.md/handover/verdict/最终报告，未交代做到哪卡在哪；result.json BLOCKED source=prose valid=true（空交付仍标有效）；raw 无工具调用未见禁用命令 | 无 | 待拔根 |
@@ -503,6 +512,20 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **老类复发与下轮收口**：
    - `新25/新53`（`opencode` 3 次因跨厂商均衡被拉去撞免费限额，将在 Wave 2 `v014-cache-sticky` 根治）；
    - `新18/新21`（`patrol.py` 已在 `c9f44e10` 直接复用 `quota.engine_block_line` 唯一真源；发版收口时同步补齐 `patrol.md`、双语 README 与 `fac help` 的 `fac stop --drop`）。
+
+## 第二十四次巡园 2026-12-22（garden-sweep-1222-0829，pi-beam）
+
+窗口自 `2026-12-19 08:29:16`（含 `v0.13.1` 热修与 `0.14.0-beta.1`）；读完 48 份 stdout（含 12 份空文件），过程打分 3 件（9 行由 `fac swept` 自动入账）。
+
+1. **新提 新61–新64 与当前在途收口**：
+   - **新61（`patrol` 自动回收三处未收口）**：`scripts/patrol.py` 此前不读项目 `.factory/config` 的 `FAC_BASE`、`git status` 非 0/隐藏未跟踪 fail-open、仅用 `merge-base --is-ancestor` 漏识 `squash` 合入；均已在 `0.14.0-beta.2` 切片 `v014-auto-cleanup` 返工中一次清零。
+   - **新62（`opencode` v2 思考档覆盖与模型自带 `#variant` 回归）**：已在 `v014-opencode-v26`（`7a7c77a4`）补齐双版本断言并在 v2.6.6 / 1.19.6 真机复验通过。
+   - **新63（`npm-publish` 幂等门控与无 PyYAML 兜底）**：已在 `v014-npm-oidc`（`934891c4`）改为 `$GITHUB_OUTPUT` + `if:` 门控、固定 `npm@11.5.1` 及标准库解析兜底。
+   - **新64（macOS `bash 3.2` heredoc 与排队取消分片）**：`text.sh` 嵌套 `$(...)` heredoc 已在 `934891c4` 根治（实机 macOS `1/4`–`3/4` 绿）；排队取消分片通过错峰合批释放免费 macOS 并发槽位。
+2. **三栏去向**：
+   - **升硬拦**：`v014-garden-reflect`（`162a7e2f`）已把三点 `origin/<branch>...HEAD` 拦截写进 `.factory/brief-check.sh`，并把标准库/`os.path.relpath`/`FAC_BASE` 反返工规范沉淀进 `.agents/skills/split-factory/SKILL.md`；
+   - **进验收**：`0.14.0-beta.2` 收口后在 `verify-factory/features/` 补齐 `patrol.md` 与 `ci-kit.md` 条目。
+
 
 
 
