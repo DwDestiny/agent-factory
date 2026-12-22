@@ -2,6 +2,16 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.14.0-beta.2 · 2026-12-22
+
+> 测试版：成熟仓库免重跑 P6 与 `#151` 试跑死锁修复、OpenCode v2.6+ 兼容、已合工作树与超大日志安全自动清理、GitHub Actions npm Trusted Publishing OIDC 零密钥自动发包、任务书质量硬检与拆活防返工沉淀（PR `#156` + `#151`）。
+
+- **成熟仓库免重跑 P6 与 `#151` 试跑死锁修复（PR `#156` + `#151`）**：`scripts/start.py` 识别已有主线交付历史的成熟仓库新克隆不再强插无意义 `START-TRIAL.md`；修复历史孤儿 `_tmp/factory/start-trial/out-*` 导致的 `trial_started()` 永久 300s 死锁并加固清理 `landed.tsv`/`receipts/` 后的 7 天 `p6.json` 缓存耐久；
+- **OpenCode v2.6+ 兼容并兼顾 v1.x（PR `#156`）**：`scripts/engines/opencode-run.py` 启动前自动探测 `opencode run --help`，v2.6+ 切换 `--standalone`/`--archived`/`-m model#variant`/小写 `--log-level error` 并补齐缺 `tokens.total` 的求和统计，v1.x 照旧走 `--pure`/`--variant`/`ERROR`；
+- **已合工作树与超大日志安全自动清理（PR `#156`）**：`scripts/fac`（`land_clean`/`accept`/`tidy --yes`）统一带 `--force` 且按 `git status --porcelain --untracked-files=all` 退出 0 fail-closed 护盘；`scripts/patrol.py` 读项目 `.factory/config` 的 `FAC_BASE`、与 `inbase` 同口径识别 `squash` 合入、基于 `os.path.relpath` 保护含 `/factory/` 路径在跑活，自动回收超龄已合干净工作树与超龄超大非活跃 `raw.ndjson`；
+- **GitHub Actions npm Trusted Publishing OIDC 零密钥自动发包（PR `#156`）**：新增 `.github/workflows/npm-publish.yml`，监听 `release: published` 与 `workflow_dispatch`，固定 `npm@11.5.1`、`--provenance` 与 `-beta.` 自动分流 `beta` dist-tag，`$GITHUB_OUTPUT` + `if:` 门控实现已发布版本幂等跳过；
+- **任务书质量硬检与拆活防返工沉淀（PR `#156`）**：`.factory/brief-check.sh` 补拦三点 `origin/<branch>...HEAD`，`.agents/skills/split-factory/SKILL.md` 沉淀仅标准库、`os.path.relpath` 与 `FAC_BASE` 规范。
+
 ## 0.14.0-beta.1 · 2026-12-22
 
 > 测试版：`0.14.0` 老项目开工硬拦截正式生效，并收口永久取消任务、按引擎隔离限流与上游故障熔断、无额度热引擎缓存粘性、巡园单一真源冷却与远程/图像/表单/发版收口（PR `#143`～`#148`）。
