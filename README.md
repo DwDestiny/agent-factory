@@ -75,6 +75,7 @@ Every requirement travels from raw spec to stamped release across six hard-gated
 - **Repo-scoped CI governance & remote dependency cache**: `fac ci init` audits available CI runners and writes `.factory/ci-budget.json` plus a repo-local `.agents/skills/ci-<project>/SKILL.md` (with relative `.claude`/`.agent` symlinks, never polluting `$HOME`); `fac ci check` statically verifies workflow matrix/shard budgets. Remote workers automatically sync `ui-shots` and share read-only lockfile-hashed `node_modules`/`.venv` caches inside `bwrap` (`FAC_REMOTE_DEPS=auto`).
 - **In-process cross-project patrol**: One resident dispatcher runs `fac patrol` across every registered repo—clearing dead leases, flagging stalled queues, and drafting factory-owned bugs through allowlist redaction and `scripts/sanitize.py` via `fac issue-report`.
 - **Incremental upgrade sync**: After a factory update restarts the dispatcher, active leads wake automatically and run `fac adopt` to review the exact `CHANGELOG` delta, then `fac adopt --done`.
+- **Quota stickiness &amp; fault isolation**: Rate-limit buckets and `effective_cap` are tracked per exact engine name so sibling accounts no longer penalize each other; upstream retryable errors and two consecutive zero-output timeouts trip a short circuit breaker and switch workers; healthy hot engines keep KV prefix-cache stickiness when neither side exposes `--quota`, and all-cooling fallbacks pick the earliest recovery time.
 - **Full architecture &amp; principles**: Read the [online documentation](https://dwdestiny.github.io/agent-factory/docs/index.html?lang=en).
 
 </details>
@@ -170,7 +171,7 @@ When queueing briefs, leave engine out by default—the dispatcher selects autom
 | Cross-project patrol & safe auto-heal | `fac patrol [--once\|--fix\|--json]` |
 | Incremental sync after factory upgrade | `fac adopt [--done\|--json]` |
 | Sanitized factory-bug drafts & reporting | `fac issue-report [list\|show\|send\|dismiss\|mode]` |
-| Stop local or remote job with WIP recovery | `fac stop <task> [--reason <note>] [--json]` |
+| Stop local or remote job with WIP recovery (`--drop` permanently cancels, no requeue) | `fac stop <task> [--drop] [--reason <note>] [--json]` |
 | Repo-scoped CI audit, skill init & budget check | `fac ci [audit\|init\|precheck\|check]` |
 | UI capture, token gate & blind A/B compare | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
 | Repo checkup & architecture coupling audit | `fac repo [--arch] [--json]` |
