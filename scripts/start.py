@@ -961,15 +961,36 @@ def p6_fingerprint(root):
     return fp_of([os.path.realpath(root)] + lines + rec)
 
 
+def _p6_landed_cleared(root):
+    for p in (os.path.join(root, "_tmp", "factory", "landed.tsv"),
+              os.path.join(root, ".factory", "landed.tsv")):
+        if not os.path.lexists(p):
+            continue
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                if f.read().strip():
+                    return False
+        except OSError:
+            return False
+    return True
+
+
 def p6_cache_ok(root):
     fp = p6_fingerprint(root)
     c = load_cache("p6.json")
     if not isinstance(c, dict):
         c = {}
     e = c.get(os.path.realpath(root)) or {}
-    if e.get("fingerprint") == fp and e.get("pass"):
+    if not isinstance(e, dict):
+        e = {}
+    try:
         at = float(e.get("at") or 0)
-        if 0 <= time.time() - at < CACHE_TTL:
+    except (TypeError, ValueError):
+        at = 0
+    if e.get("pass") and e.get("fingerprint") and 0 <= time.time() - at < CACHE_TTL:
+        if e.get("fingerprint") == fp:
+            return True, fp, e
+        if _p6_landed_cleared(root):
             return True, fp, e
     return False, fp, e
 
@@ -1001,20 +1022,51 @@ def pick_author_engine(root):
     return cs[0] if cs else ""
 
 
-def trial_started(root):
-    """这个活名的试跑已经放出去了（在排、在跑、有过输出）：再敲 fac start 是接着等，不重放。失败过的会换活名，所以一个名字只放一次。"""
-    tj = trial_job(root)
-    if os.path.isfile(os.path.join(root, ".factory", "queue", tj, "brief.md")):
-        return True
-    try:
-        if any(re.match(re.escape(tj) + r"(-验收|-审查)?-[A-Za-z0-9._]+(-fast|-cloud)?\Z", n) for n in os.listdir(os.path.join(root, "_tmp", "factory", "running"))):
-            return True
-    except OSError:
-        pass
+def _trial_has_out(root, tj):
     try:
         return any(n.startswith("out-") for n in os.listdir(os.path.join(root, "_tmp", "factory", tj)))
     except OSError:
         return False
+
+
+def _trial_is_live(root, tj):
+    names = (tj, tj + "-验收", tj + "-审查")
+    for name in names:
+        if os.path.isfile(os.path.join(root, ".factory", "queue", name, "brief.md")):
+            return True
+    try:
+        pat = re.compile(re.escape(tj) + r"(-验收|-审查)?-[A-Za-z0-9._]+(-fast|-cloud)?\Z")
+        if any(pat.match(n) for n in os.listdir(os.path.join(root, "_tmp", "factory", "running"))):
+            return True
+    except OSError:
+        pass
+    for line in read_text(os.path.join(root, ".factory", "queue", "ready.tsv")).splitlines():
+        if line.strip() and line.split("\t")[-1] in names:
+            return True
+    try:
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    for key in ("inflight", "waiting"):
+        bucket = state.get(key)
+        if isinstance(bucket, dict):
+            live = bucket.keys()
+        elif isinstance(bucket, list):
+            live = [x.get("job") if isinstance(x, dict) else x for x in bucket]
+        else:
+            live = ()
+        if any(str(j) in names for j in live):
+            return True
+    return False
+
+
+def trial_started(root):
+    """这个活名的试跑是否真的还在排/在跑/待合：只认队列任务书、running、ready、泵状态；
+    历史遗留的孤儿 out-* 目录不算在跑。"""
+    return _trial_is_live(root, trial_job(root))
 
 
 def write_trial_briefs(root):
@@ -1112,18 +1164,23 @@ def of_trial(root, name):
 
 
 def retry_trial(root):
-    """上一回试跑停在了某一步，人照提示修好后再跑 fac start，就是要重试：换个活名从头来。
+    """上一回试跑停在了某一步，或只剩历史孤儿的 out-* 目录（已无排队/在跑/待合），人照提示修好后再跑 fac start，就是要重试：换个活名从头来。
     没停过的不动（还在走的接着走，已经审验过的接着合）。"""
     if not tmp_ok(root):
         return   # 本项目的 _tmp 是软链接指到外面的：不往里写回数，也不删东西
     try:
-        state = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
+            state = json.load(f)
     except (OSError, ValueError):
         state = {}
-    if not any(of_trial(root, j) for j in (state.get("suspended") or {})) and \
-            not any(e.get("reason") in BAD_EVENTS for e in trial_events(root)):
-        return
+    if not isinstance(state, dict):
+        state = {}
     old = trial_job(root)
+    stopped = any(of_trial(root, j) for j in (state.get("suspended") or {})) or \
+        any(e.get("reason") in BAD_EVENTS for e in trial_events(root))
+    stale = _trial_has_out(root, old) and not _trial_is_live(root, old)
+    if not (stopped or stale):
+        return
     n = int(old.rsplit("-", 1)[1]) if old != "start-trial" else 1
     for j in (old, old + "-验收", old + "-审查"):   # 上一回还排着的撤掉，免得和这一回一起跑
         placing.guard_remove(root, os.path.join(root, ".factory", "queue", j))   # 先过边界闸：取真路径，在用的、看不清的留着

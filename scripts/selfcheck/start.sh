@@ -1561,3 +1561,165 @@ assert res.get("status") == "failed", res
 PYMNEG4
 r=$?; [ $r = 0 ] || echo "--mature neg4--"; ok "成熟仓负向④：landed.tsv 存在但无 VERIFIED 回执 → 原有拦截仍 failed" $r
 cd "$T/r" || exit 2
+
+# ---------- issue #151：清理 landed.tsv/receipts 后 P6 缓存耐久与历史 start-trial out-* 孤儿目录不再死锁 ----------
+# 回归①-a：状态机单元正负向（trial_started / retry_trial）
+R151U="$T/r151u"; rm -rf "$R151U"; mkdir -p "$R151U"
+env FAC_HOME="$T/r151u-home" python3 - "$H" "$R151U" <<'PY151U'
+import json, os, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+
+def mkroot(name, out=True, briefs=(), running=(), ready=(), state=None):
+    root = os.path.join(base, name)
+    os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+    if out:
+        os.makedirs(os.path.join(root, "_tmp", "factory", "start-trial", "out-fake"), exist_ok=True)
+    for b in briefs:
+        d = os.path.join(root, ".factory", "queue", b)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "brief.md"), "w", encoding="utf-8") as f:
+            f.write("brief\n")
+    if running:
+        d = os.path.join(root, "_tmp", "factory", "running")
+        os.makedirs(d, exist_ok=True)
+        for n in running:
+            with open(os.path.join(d, n), "w", encoding="utf-8") as f:
+                f.write("")
+    if ready:
+        d = os.path.join(root, ".factory", "queue")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "ready.tsv"), "w", encoding="utf-8") as f:
+            for n in ready:
+                f.write("2026-12-20T00:00:00Z\t%s\n" % n)
+    if state is not None:
+        d = os.path.join(root, ".factory", "pump")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "state.json"), "w", encoding="utf-8") as f:
+            json.dump(state, f)
+    return root
+
+def attempt(root):
+    p = os.path.join(root, "_tmp", "factory", "start-trial.attempt")
+    if not os.path.isfile(p):
+        return ""
+    with open(p, encoding="utf-8") as f:
+        return f.read().strip()
+
+r = mkroot("orphan")
+assert start.trial_started(r) is False, "orphan out-* must not count as running"
+start.retry_trial(r)
+assert attempt(r) == "2" and start.trial_job(r) == "start-trial-2", (attempt(r), start.trial_job(r))
+start.retry_trial(r)
+assert attempt(r) == "2", "second retry must not bump again"
+
+live_cases = [
+    ("queue", dict(briefs=("start-trial",))),
+    ("queue_acc", dict(briefs=("start-trial-验收",))),
+    ("running", dict(running=("start-trial-waga",))),
+    ("running_rev", dict(running=("start-trial-审查-waga-fast",))),
+    ("ready", dict(ready=("start-trial",))),
+    ("inflight", dict(state={"inflight": {"start-trial": {"pid": 1}}})),
+    ("waiting", dict(state={"waiting": {"start-trial-验收": "等额度"}})),
+]
+for name, kw in live_cases:
+    root = mkroot(name, **kw)
+    assert start.trial_started(root) is True, "should be live: " + name
+    start.retry_trial(root)
+    assert attempt(root) == "" and start.trial_job(root) == "start-trial", ("must not bump: " + name, attempt(root))
+PY151U
+r=$?; [ $r = 0 ] || echo "--r151 unit--"; ok "issue #151 回归①-a：历史孤儿 out-* 不算在跑、retry_trial 递增到 start-trial-2 且不重复递增；队列/running/ready/泵 inflight+waiting 活跃态仍 live 且不误递增" $r
+
+# 回归①-b：端到端：历史孤儿 out-* + 清空 landed/receipts + 无 p6.json 缓存，fac start 立刻重派 start-trial-2 并走通合并
+np r151a; mkdir -p .factory; addgoal; addvers; addland; addverify
+git add -A; git commit -qm setup; git push -q origin HEAD:main; git fetch -q origin
+mkdir -p _tmp/factory/start-trial/out-fake
+rm -f _tmp/factory/landed.tsv; rm -rf _tmp/factory/receipts .factory/queue _tmp/factory/running .factory/pump
+runf env FAC_ENGINES='waga wagb' FAC_START_P6_TMO=25 bash "$F" start --json > "$T/r151a.out" 2>&1; a=$?
+m6="$(jget "$T/r151a.out" P6)"
+att="$(tr -d '\r\n ' < _tmp/factory/start-trial.attempt 2>/dev/null)"
+grep -q 'factory-start-trial-2' _tmp/factory/landed.tsv 2>/dev/null; b=$?
+[ "$(git log --format=%s origin/main | grep -c '开工试跑')" = 1 ] && [ "$(jnext "$T/r151a.out")" = "" ]; c=$?
+r=0; [ "$a" = 0 ] || r=1; has "$m6" 'passed' || r=1; [ "$att" = 2 ] || r=1; [ "$b" = 0 ] || r=1; [ "$c" = 0 ] || r=1
+[ $r = 0 ] || { echo "--r151 e2e a=$a att=[$att] b=$b c=$c--"; cat "$T/r151a.out"; cat _tmp/factory/landed.tsv 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
+ok "issue #151 回归①-b：历史孤儿 out-* + 清空 landed/receipts + 无 p6.json 缓存：fac start 不空转、重派 start-trial-2 并走通合并" $r
+cd "$T/r" || exit 2
+
+# 回归②：7 天 p6.json 缓存抗清理耐久（landed/receipts 均删）与过期/假证据/pass 非真严格负向
+R151C="$T/r151c"; rm -rf "$R151C"; mkdir -p "$R151C"
+env python3 - "$H" "$R151C" <<'PY151C'
+import json, os, shutil, sys, time
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+
+LANDED = "2026-12-19T00:00:00Z\t0.12.0\tfactory-real-pr1\t1\t1\t0\n"
+REC = "VERIFIED\t2026-12-20T00:00:00Z\tfactory-real-pr1\twaga\tv2\t1\thash\tsha\n"
+
+def make_cached(name, age_days=0, keep=None, pass_flag=True):
+    root = os.path.join(base, name)
+    fd = os.path.join(root, "_tmp", "factory")
+    rd = os.path.join(fd, "receipts")
+    os.makedirs(rd, exist_ok=True)
+    with open(os.path.join(fd, "landed.tsv"), "w", encoding="utf-8") as f:
+        f.write(LANDED)
+    with open(os.path.join(rd, "v2-real1"), "w", encoding="utf-8") as f:
+        f.write(REC)
+    home = os.path.join(base, "home-" + name)
+    os.makedirs(home, exist_ok=True)
+    os.environ["FAC_HOME"] = home
+    res = start.check_p6(root, run_it=False)
+    assert res.get("status") == "passed", (name, res)
+    key = os.path.realpath(root)
+    fp_old = start.p6_fingerprint(root)
+    cp = start.cache_path("p6.json")
+    with open(cp, encoding="utf-8") as f:
+        c = json.load(f)
+    assert c.get(key, {}).get("pass") is True and c[key].get("fingerprint"), (name, c)
+    assert c[key]["fingerprint"] == fp_old, (name, c[key]["fingerprint"], fp_old)
+    c[key]["at"] = time.time() - age_days * 86400
+    if not pass_flag:
+        c[key]["pass"] = False
+    with open(cp, "w", encoding="utf-8") as f:
+        json.dump(c, f)
+    shutil.rmtree(rd)
+    os.unlink(os.path.join(fd, "landed.tsv"))
+    if keep is not None:
+        rel, text = keep
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+    return root, home, fp_old
+
+root, home, fp_old = make_cached("durable", age_days=1)
+os.environ["FAC_HOME"] = home
+lines, rec = start.p6_evidence(root)
+assert not lines and not rec, (lines, rec)
+assert start.p6_fingerprint(root) != fp_old, "fixture should change fingerprint after cleanup"
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "passed", res
+assert any("缓存" in x for x in res.get("evidence") or []), res
+
+root, home, fp_old = make_cached("expired", age_days=8)
+os.environ["FAC_HOME"] = home
+assert start.p6_cache_ok(root)[0] is False
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "failed", res
+
+for name, rel in (("fake_tmp", "_tmp/factory/landed.tsv"), ("fake_dot", ".factory/landed.tsv")):
+    root, home, fp_old = make_cached(name, age_days=0, keep=(rel, LANDED))
+    os.environ["FAC_HOME"] = home
+    lines, rec = start.p6_evidence(root)
+    assert not lines and not rec, (name, lines, rec)
+    assert start.p6_cache_ok(root)[0] is False, name
+    res = start.check_p6(root, run_it=False)
+    assert res.get("status") == "failed", (name, res)
+
+root, home, fp_old = make_cached("badpass", age_days=0, pass_flag=False)
+os.environ["FAC_HOME"] = home
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "failed", res
+PY151C
+r=$?; [ $r = 0 ] || echo "--r151 cache--"; ok "issue #151 回归②：清理 landed/receipts 后 7 天内合法 p6.json 缓存仍 passed；超 7 天、landed 假证据（_tmp 与 .factory）、pass 非真均 failed" $r
