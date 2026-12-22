@@ -207,7 +207,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "34	+places.sh eff_cache.sh	85" \
     "35	metrics.sh	2" \
     "36	+places.sh sched_b.sh	351" \
-    "37	+places.sh sched_c.sh	330"
+    "37	+places.sh sched_c.sh	330" \
+    "38	proto.sh	25"
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）
