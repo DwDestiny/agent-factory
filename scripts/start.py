@@ -846,9 +846,74 @@ def _p6_same_branch(a, b):
     return na == nb and bool(na)
 
 
+def _p6_git_mature_evidence(root):
+    """成熟仓库新克隆：当 _tmp/factory/landed.tsv 与 .factory/landed.tsv 均为空/不存在时，
+    检查 origin/<BASE> 主线树上的可核验交付历史。任一条件不满足返回 [], []（fail-closed）。"""
+    base = cfg_base(root)
+    ref = "origin/%s" % base
+    rc, _, _ = run(["git", "-C", root, "rev-parse", "--git-dir"], cwd=root)
+    if rc != 0:
+        return [], []
+    rc, sha, _ = run(["git", "-C", root, "rev-parse", "--verify", ref], cwd=root)
+    if rc != 0 or not sha.strip():
+        return [], []
+    sha = sha.strip()
+    rc, out, _ = run(["git", "-C", root, "ls-tree", "-r", "--name-only", ref], cwd=root)
+    if rc != 0:
+        return [], []
+    paths = [x.strip() for x in (out or "").splitlines() if x.strip()]
+    if ".factory/goal.md" not in paths:
+        return [], []
+    if ".factory/versions.md" not in paths:
+        return [], []
+    if not any(re.match(r"\.(agents|claude)/skills/verify-[^/]+/SKILL\.md", p) for p in paths):
+        return [], []
+    rc, vtxt, _ = run(["git", "-C", root, "show", "%s:.factory/versions.md" % ref], cwd=root)
+    if rc != 0:
+        return [], []
+    version_evidence = None
+    found_delivered = False
+    for line in (vtxt or "").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cols = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cols) < 2:
+            continue
+        last = cols[-1]
+        if (last == "已发" or last == "已合"
+                or last.startswith("已发（") or last.startswith("已合（")
+                or last.startswith("测试版（")):
+            found_delivered = True
+            version_evidence = "%s / %s" % (cols[0], last)
+            break
+    if not found_delivered:
+        return [], []
+    # 交付历史：tag 或 log 痕迹
+    rc, tags, _ = run(["git", "-C", root, "tag", "--merged", ref, "v*"], cwd=root)
+    has_tag = (rc == 0 and bool((tags or "").strip()))
+    has_trace = False
+    if not has_tag:
+        rc, log, _ = run(["git", "-C", root, "log", "-n", "50", "--format=%H%x09%s%x09%b%x1e", ref], cwd=root)
+        if rc == 0:
+            for entry in (log or "").split("\x1e"):
+                if "开工试跑" in entry:
+                    has_trace = True
+                    break
+                if "VERIFIED" in entry and ("验收" in entry or "回执" in entry):
+                    has_trace = True
+                    break
+    if not (has_tag or has_trace):
+        return [], []
+    kind = "tag" if has_tag else "trace"
+    lines = ["git-mature: %s %s %s" % (ref, sha, kind)]
+    recs = ["git-versions: %s" % (version_evidence or "已发")]
+    return lines, recs
+
+
 def p6_evidence(root):
     """P6 通过的现实证据：先认 landed.tsv 里 start-trial 的合并记录及回执；
-    没有时，认成熟仓库的真实合并行 + 分支匹配的 VERIFIED v2 回执。"""
+    没有时，认成熟仓库的真实合并行 + 分支匹配的 VERIFIED v2 回执；
+    两者 landed 均空时，再认 Git 主线上的成熟交付历史。"""
     landed = read_text(os.path.join(root, "_tmp", "factory", "landed.tsv")).splitlines()
     lines = [l for l in landed if l.strip() and "factory-start-trial" in l]
     rdir = os.path.join(root, "_tmp", "factory", "receipts")
@@ -876,6 +941,18 @@ def p6_evidence(root):
     mrecs = [t for t, rbr in verified if any(_p6_same_branch(br, rbr) for _, br in merged)]
     if mlines and mrecs:
         return mlines, mrecs
+    # 优先级 3：仅当两处 landed 均不存在或为空时，才查 Git 主线成熟交付历史
+    tmp_landed = os.path.join(root, "_tmp", "factory", "landed.tsv")
+    dot_landed = os.path.join(root, ".factory", "landed.tsv")
+    def _empty_or_absent(p):
+        try:
+            return (not os.path.isfile(p)) or (not read_text(p).strip())
+        except OSError:
+            return True
+    if _empty_or_absent(tmp_landed) and _empty_or_absent(dot_landed):
+        ml, mr = _p6_git_mature_evidence(root)
+        if ml and mr:
+            return ml, mr
     return [], []
 
 
@@ -1230,12 +1307,16 @@ def check_p6(root, run_it=True):
     cache_ok, fp, ce = p6_cache_ok(root)
     lines, rec = p6_evidence(root)
     if lines and rec:
+        mature = any("git-mature" in (l or "") for l in lines)
         ev = ["开工试跑已合并：" + lines[-1][:160]] + (["回执：" + rec[-1][:200]] if rec else [])
+        if mature:
+            ev = ev + ["成熟仓库已有主线交付历史（新克隆免重复试跑）"]
         if not cache_ok:
             save_p6_cache(root, fp, ev)
         if run_it:
             pass
-        return {"status": "passed", "evidence": ev, "fingerprint": fp, "summary": "试跑一件走完"}
+        summary = "成熟仓库已有主线交付历史（新克隆免重复试跑）" if mature else "试跑一件走完"
+        return {"status": "passed", "evidence": ev, "fingerprint": fp, "summary": summary}
     if cache_ok:
         return {"status": "passed", "evidence": ["缓存：" + now_iso() + " 前核过（有效期 7 天）"] + (ce.get("evidence") or []),
                 "fingerprint": fp, "summary": "试跑一件走完（缓存）"}
