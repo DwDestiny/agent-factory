@@ -3,7 +3,7 @@
 Input:  stdin 每行一个 JSON-RPC 2.0 请求（单行上限 8 MiB）；FAC_HOME/XDG_CONFIG_HOME 决定本机配置目录。
 Output: dup 出来的私有 fd 只写协议帧；其余一切（含子进程 stdout）全落 stderr。
 Pos:    scripts/fac 的 proto 子命令 exec 本文件（顶层分发，在进仓库根拦截之前，远端 ssh -T 在 $HOME 就能拉起）；
-        能力域由 proto_factory.register_factory_domain(server) 注册，没合入时传输/握手/取消/幂等/订阅照跑。
+        能力域由 proto_factory.py 的 register_factory_domain(server) 注册，没合入时传输/握手/取消/幂等/订阅照跑。
         serve_stream(in_stream, writer, server) 供测试夹具直接调用。
 """
 import concurrent.futures, errno, glob, hashlib, json, os, sys, threading, time, uuid
