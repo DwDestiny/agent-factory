@@ -21,7 +21,7 @@ npx @destinydw/agent-factory --demo        # 30 秒零密钥本地沙箱试玩
 npx skills add DwDestiny/agent-factory -g  # 全局安装（Claude Code / Codex / Antigravity）
 ```
 
-<p align="center"><a href="#流水线演示">流水线演示</a> · <a href="#单兵与工厂">单兵与工厂</a> · <a href="#六道工位">六道工位</a> · <a href="#五层看板">五层看板</a> · <a href="#快速上手">快速上手</a> · <a href="#命令参考">命令参考</a> · <a href="#贡献者墙">贡献者墙</a></p>
+<p align="center"><a href="#流水线演示">流水线演示</a> · <a href="#单兵与工厂">单兵与工厂</a> · <a href="#六道工位">六道工位</a> · <a href="#五层看板">五层看板</a> · <a href="#快速上手">快速上手</a> · <a href="#命令参考">命令参考</a> · <a href="#开放控制协议">开放控制协议</a> · <a href="#贡献者墙">贡献者墙</a></p>
 
 ---
 
@@ -153,6 +153,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 | 签验收回执并合批上主线 | `fac receipt <工作树> <活名>` → `fac land <工作树> <标题> <正文>`（`--batch`） |
 | 生成离线或实时五层看板 | `fac board [--out <文件>] [--serve [端口]]` |
 | 导出复盘与跨版本对比 | `fac report [--all] [--days N\|--period day\|week\|month] [--ver <版>] [--compare prev\|vA..vB] [--md\|--json]` |
+| 开放控制协议（stdio NDJSON 上的 YCP v1） | `fac proto` · `ssh -T -o BatchMode=yes host 'fac proto'` |
 
 <details>
 <summary><b>展开查看：全部命令速查</b></summary>
@@ -189,6 +190,44 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 - **目前还有这些限制**：目前只支持 Linux 和 macOS（Linux 用 systemd 做资源限制和沙箱隔离；macOS 用 `fac dispatch run` 在前台跑调度室）；`npx @destinydw/agent-factory --demo` 零密钥离线可跑，全局安装工厂 skill 需要 `git` 与访问 GitHub 的网络；巡园 `fac sweep` 只在本机跑；`fac ui shots` 需要本机装有 Chrome 或 Chromium；如果直接运行 `gh pr merge` 会绕过本地门禁，建议配合 GitHub 分支保护规则使用。
 
 </details>
+
+---
+
+## 开放控制协议
+
+`fac proto` 用 YCP v1 JSON-RPC 2.0 控制通道暴露整套工厂能力：stdio 上每行一帧 JSON（NDJSON），不需要 TTY，可直接通过 `ssh -T` 直连：
+
+```bash
+fac proto
+ssh -T -o BatchMode=yes host 'fac proto'
+```
+
+- **握手与无损增量事件**：`initialize` 协商 YCP v1，返回 `bootId`、`domains` 与 `capabilities`（含 `factory` 能力清单）。`ycp/subscribe` 推送 1s 轮询同步的无损增量事件并支持按 `sinceSeq` 续播；配合 `factory.snapshot` 按 `event.seq > snapshot.seq` 续播，不漏不重。内置 `ycp/ping`、`$/cancelRequest`，写操作方法支持 `clientRequestId` 幂等键。
+- **工厂控制**：`factory.snapshot` 读状态、`factory.resources.scan` 发起资源扫描；`factory.worker.add` / `factory.worker.toggle` / `factory.worker.rename` 管理工人，`factory.place.toggle` 管理场所；`factory.task.dispatch` 派发任务、`factory.task.action` 操作任务；`factory.dispatch.toggle` 暂停或恢复调度；`factory.report.query` 查询复盘数据。
+- **本机策略护栏**：`YCP_BLOCKED_HARNESSES`（及 `FAC_BLOCKED_CLIS`）在本机拦下点名的 CLI 工人，远端场所照常放行。
+
+**请求**（把这几行喂给 `fac proto`）：
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1.0"}}
+{"jsonrpc":"2.0","id":2,"method":"ycp/subscribe","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"factory.snapshot","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"ycp/ping","params":{}}
+{"jsonrpc":"2.0","id":5,"method":"ycp/shutdown","params":{}}
+```
+
+**响应**（示例值；boot ID 与列表随本机状态变化）：
+
+```json
+{"jsonrpc":"2.0","method":"ycp/ready","params":{"bootId":"boot-1"}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.0","bootId":"boot-1","serverInfo":{"name":"agent-factory","version":"x.y.z"},"domains":["factory"],"capabilities":{"factory":["snapshot","events","cursorReplay","resourcesScan","workerManage","placeManage","dispatch","taskAction","dispatchToggle","reportQuery"]},"deprecations":[]}}
+{"jsonrpc":"2.0","id":2,"result":{"subscriptionId":"boot-1-1","bootId":"boot-1","seq":0,"resyncRequired":false,"replayed":0,"events":[]}}
+{"jsonrpc":"2.0","id":3,"result":{"workers":[{"id":"pi","harness":"pi","model":"","displayName":"pi","family":"pi","enabled":true,"status":"idle","quota":null,"stats7d":{"done":0,"total":0,"merged":0,"rate":null,"medianS":null,"avgS":null,"firstPassPct":null,"byKind":{"arch":0,"dev":0,"review":0,"test":0,"debug":0}},"cost":"订阅"}],"places":[{"id":"local","name":"本机","type":"local","enabled":true,"status":"unknown","cpu":null,"mem":null,"load":null,"free":null,"stale":true,"tags":[]}],"ciPipelines":[],"projects":[],"idleWorkerIds":["pi"],"recentFeed":[],"dispatchPaused":false,"summary":{"workers":1,"workersEnabled":1,"workersBlocked":0,"places":1,"placesEnabled":1,"projects":0,"queued":0,"running":0,"waiting":0,"idleWorkers":1,"dispatchPaused":false,"recentFeed":0},"bootId":"boot-1","seq":0}}
+{"jsonrpc":"2.0","id":4,"result":{"pong":true,"bootId":"boot-1","seq":0,"ts":1700000000.0}}
+{"jsonrpc":"2.0","id":5,"result":{"ok":true}}
+```
+
+启动时 stdout 先发 `ycp/ready` 帧；之后每个请求与响应各占一行，stdout 只写协议帧，诊断信息全部走 stderr。
 
 ---
 

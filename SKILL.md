@@ -37,6 +37,7 @@ description: 软件工厂：定义业务、梳理业务、方案设计（可跳�
 ```
 fac agents [use <工人…>]
 fac demo [--fast|--no-open|--out|--json]
+fac proto
 fac issue <草稿> [--send]
 fac health [--holds|--full|--json|--drop]
 fac hook stop|status|install|heartbeat|watchdog
