@@ -28,6 +28,8 @@ exec "${FAC_SKILL_DIR:-$HOME/.claude/skills/factory}/scripts/engines/opencode" "
 | `ENGINE_CMD_PREFIX` | 放在命令前面的自定义前缀（shell 式引号，按词拆，不当 shell 跑）；企业版或本机包装用它 |
 | `ENGINE_INSTALL` | 命令安装目录或文件。上沙箱时只读挂进去；命令在家目录下、没配它，只挂解开的命令本体，不够就配安装目录 |
 | `ENGINE_MODEL`、`ENGINE_PROVIDER`、`ENGINE_THINKING`、`ENGINE_MODE`、`ENGINE_TOOLSEARCH` | 型号和各家自己的参数；不写就不带 |
+| `ENGINE_DISPLAY_NAME` | 列表里显示的名字（`fac agents`、`fac proto` 的 `displayName`）；不写按“命令 · 型号”生成。`fac proto` 的改名只改这一项，不动 `engines/<工人>` 的文件名。`engine-lib.sh` 认这个键（不报“不认识的键”），只用于显示，不注入工人环境 |
+| `ENGINE_KEY_REF` | 密钥路径引用 `<KEY>:<文件路径>`，可重复；`engine-lib.sh` 清环境后从 `0600` 文件读首行注入工人环境（变量名要符合 `^[A-Z][A-Z0-9_]*$`，`PATH`/`HOME`/`IFS`/`LD_*`/`DYLD_*`/`BASH_ENV`/`ENV`/`PYTHONPATH`/`FAC_*`/`YCP_*` 一律跳过），并在沙箱里隐藏密钥文件本体（含软链接的真路径）。明文不写进 `.env`，也不回显到日志或标准错误 |
 | `ENGINE_EXTRA_ARGS` | 追加给命令的参数（shell 式引号） |
 | `ENGINE_ENV` | 额外给工人的 `NAME=VALUE`，可重复；环境里的 `*KEY*`、`*TOKEN*`、`*SECRET*`、`*AUTH*` 启动前一律清掉，只有这里显式写的进去 |
 | `ENGINE_HIDE` / `ENGINE_HIDDEN` | 要盖住的路径；前者可重复一行一个，后者冒号分隔。借用机器的令牌文件路径写本机 `~/.config/factory/box-hidden`，不进仓库 |
@@ -37,6 +39,8 @@ exec "${FAC_SKILL_DIR:-$HOME/.claude/skills/factory}/scripts/engines/opencode" "
 | `ENGINE_LEGACY=1` | 退回旧薄脚本的跑法（迁移期用） |
 
 没有 bwrap、没有 systemd 的机器（macOS）照跑：没有沙箱时在标准错误说一句“没上沙箱”，退回直接跑；`--probe` 和正式跑仍走同一条 PATH、同一份清洗后的环境。有 bwrap 时家目录换成本活临时假家目录，真家目录里的密钥、登录态进不去；`~/.config/factory/box-hidden` 和配置里的路径再盖一层。
+
+`fac proto`（Issue #150）的 `factory.worker.add` / `worker.rename` 用 `scripts/proto_store.py` 按这张表落盘：密钥写到 `~/.config/factory/keys/<工人>/<KEY>.key`（目录 `0700`、文件 `0600`），`engines.d/<工人>.env` 只写 `ENGINE_KEY_REF=<KEY>:<路径>`，包装脚本运行时读文件、并在 `exec` 前导出 `FACENG_NAME=<工人>`，`engine-lib.sh` 据此加载 `engines.d/<工人>.env`（即使输出目录不叫 `out-<工人>`）再把密钥注入工人环境；不经 `engine-lib.sh` 的 harness 仍由包装脚本直接读密钥文件导出。文件里和接口返回值都不出现密钥明文。
 
 ### 线路、密钥和型号白名单
 
