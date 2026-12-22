@@ -1405,3 +1405,159 @@ if bad:
     print("F12 failed", bad); sys.exit(1)
 PYF12
 r=$?; [ $r = 0 ] || echo "--F12--"; ok "F12 损坏草稿容错：<FAC_HOME>/patrol/issue-drafts/aaaaaaaaaaaa.json 为 {}、缺 title/body 或非法 JSON 时 show/send/dismiss 均退非 0、提示“草稿损坏或不存在”，0 Traceback/KeyError" $r
+
+# ---------- A6 回归：成熟仓库新克隆（无 landed.tsv/receipts）认 Git 主线交付历史 ----------
+# 正向：带真实 origin/main 裸仓的成熟克隆，主线含 goal.md、versions.md（已发）、verify skill、带 VERIFIED+验收 提交
+MPOS="$T/mature-pos"; rm -rf "$MPOS"; mkdir -p "$MPOS"
+git init -q --bare "$MPOS/origin.git"
+git clone -q "$MPOS/origin.git" "$MPOS/proj" 2>/dev/null
+cd "$MPOS/proj" || exit 2
+mkdir -p .factory .agents/skills/verify-demo
+printf '# goal\n' > .factory/goal.md
+cat > .factory/versions.md <<'E'
+| 版本 | 发完谁能做成什么 | 含哪几件 | 怎样算完 | 状态 |
+|---|---|---|---|---|
+| v1 | 能用 | 1 | 走通 | 已发 |
+E
+printf '# skill\n' > .agents/skills/verify-demo/SKILL.md
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+git commit --allow-empty -qm "合并验收 VERIFIED 回执" >/dev/null 2>&1
+git push -q origin HEAD:main; git fetch -q origin
+rm -rf _tmp
+env FAC_HOME="$T/mature-pos-home" python3 - "$H" "$MPOS/proj" <<'PYMPOS'
+import os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+start.current_version = lambda: "0.14.0"
+lines, rec = start.p6_evidence(root)
+assert lines and rec, (lines, rec)
+assert any("git-mature" in x for x in lines), lines
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "passed", res
+assert res.get("summary") == "成熟仓库已有主线交付历史（新克隆免重复试跑）", res
+PYMPOS
+r=$?; [ $r = 0 ] || echo "--mature pos--"; ok "成熟仓新克隆正向：p6_evidence 非空、check_p6 passed 且摘要标明成熟仓库" $r
+cd "$T/r" || exit 2
+
+# 负向①：仅“在做”的新建仓
+MNEG1="$T/mature-neg1"; rm -rf "$MNEG1"; mkdir -p "$MNEG1"
+git init -q --bare "$MNEG1/origin.git"
+git clone -q "$MNEG1/origin.git" "$MNEG1/proj" 2>/dev/null
+cd "$MNEG1/proj" || exit 2
+mkdir -p .factory .agents/skills/verify-demo
+printf '# goal\n' > .factory/goal.md
+cat > .factory/versions.md <<'E'
+| 版本 | 状态 |
+| v1 | 在做 |
+E
+printf '# skill\n' > .agents/skills/verify-demo/SKILL.md
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+git tag v0.1.0 2>/dev/null; git push -q origin v0.1.0 2>/dev/null
+rm -rf _tmp
+env FAC_HOME="$T/mature-neg1-home" python3 - "$H" "$MNEG1/proj" <<'PYMNEG1'
+import os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+start.current_version = lambda: "0.14.0"
+lines, rec = start.p6_evidence(root)
+assert not lines and not rec, (lines, rec)
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "failed", res
+PYMNEG1
+r=$?; [ $r = 0 ] || echo "--mature neg1--"; ok "成熟仓负向①：versions 只有 在做 → p6_evidence 空、check_p6 failed" $r
+cd "$T/r" || exit 2
+
+# 负向②：versions 写了 已发 但 origin/main 只有普通 init 提交且无 v* 标签
+MNEG2="$T/mature-neg2"; rm -rf "$MNEG2"; mkdir -p "$MNEG2"
+git init -q --bare "$MNEG2/origin.git"
+git clone -q "$MNEG2/origin.git" "$MNEG2/proj" 2>/dev/null
+cd "$MNEG2/proj" || exit 2
+mkdir -p .factory .agents/skills/verify-demo
+printf '# goal\n' > .factory/goal.md
+cat > .factory/versions.md <<'E'
+| 版本 | 状态 |
+| v1 | 已发 |
+E
+printf '# skill\n' > .agents/skills/verify-demo/SKILL.md
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+rm -rf _tmp
+env FAC_HOME="$T/mature-neg2-home" python3 - "$H" "$MNEG2/proj" <<'PYMNEG2'
+import os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+start.current_version = lambda: "0.14.0"
+lines, rec = start.p6_evidence(root)
+assert not lines and not rec, (lines, rec)
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "failed", res
+PYMNEG2
+r=$?; [ $r = 0 ] || echo "--mature neg2--"; ok "成熟仓负向②：已发 但无交付提交/标签 → p6_evidence 空、check_p6 failed" $r
+cd "$T/r" || exit 2
+
+# 负向③：仅本地未推主线伪造
+MNEG3="$T/mature-neg3"; rm -rf "$MNEG3"; mkdir -p "$MNEG3"
+git init -q --bare "$MNEG3/origin.git"
+git clone -q "$MNEG3/origin.git" "$MNEG3/proj" 2>/dev/null
+cd "$MNEG3/proj" || exit 2
+mkdir -p .factory .agents/skills/verify-demo
+printf '# goal\n' > .factory/goal.md
+# origin 上 versions 只有 在做
+cat > .factory/versions.md <<'E'
+| 版本 | 状态 |
+| v1 | 在做 |
+E
+printf '# skill\n' > .agents/skills/verify-demo/SKILL.md
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+# 本地改成 已发 但不推
+cat > .factory/versions.md <<'E'
+| 版本 | 状态 |
+| v1 | 已发 |
+E
+rm -rf _tmp
+env FAC_HOME="$T/mature-neg3-home" python3 - "$H" "$MNEG3/proj" <<'PYMNEG3'
+import os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+start.current_version = lambda: "0.14.0"
+lines, rec = start.p6_evidence(root)
+assert not lines and not rec, (lines, rec)
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "failed", res
+PYMNEG3
+r=$?; [ $r = 0 ] || echo "--mature neg3--"; ok "成熟仓负向③：仅本地伪造 已发 → p6_evidence 空、check_p6 failed" $r
+cd "$T/r" || exit 2
+
+# 负向④：已有 landed.tsv 但缺真回执，即使 git 历史满足，仍 failed（原有 A6 回归③）
+MNEG4="$T/mature-neg4"; rm -rf "$MNEG4"; mkdir -p "$MNEG4"
+git init -q --bare "$MNEG4/origin.git"
+git clone -q "$MNEG4/origin.git" "$MNEG4/proj" 2>/dev/null
+cd "$MNEG4/proj" || exit 2
+mkdir -p .factory .agents/skills/verify-demo
+printf '# goal\n' > .factory/goal.md
+cat > .factory/versions.md <<'E'
+| 版本 | 状态 |
+| v1 | 已发 |
+E
+printf '# skill\n' > .agents/skills/verify-demo/SKILL.md
+git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q origin
+git commit --allow-empty -qm "合并验收 VERIFIED 回执" >/dev/null 2>&1
+git push -q origin HEAD:main; git fetch -q origin
+mkdir -p _tmp/factory
+printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-old\t1\t1\t0\n' > _tmp/factory/landed.tsv
+env FAC_HOME="$T/mature-neg4-home" python3 - "$H" "$MNEG4/proj" <<'PYMNEG4'
+import os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import start
+start.current_version = lambda: "0.14.0"
+lines, rec = start.p6_evidence(root)
+assert not lines and not rec, (lines, rec)
+res = start.check_p6(root, run_it=False)
+assert res.get("status") == "failed", res
+PYMNEG4
+r=$?; [ $r = 0 ] || echo "--mature neg4--"; ok "成熟仓负向④：landed.tsv 存在但无 VERIFIED 回执 → 原有拦截仍 failed" $r
+cd "$T/r" || exit 2
