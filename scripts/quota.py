@@ -196,13 +196,13 @@ def validate_quota(obj):
 
 
 def read_quota(engine, now=None, max_age=QUOTA_TTL):
-    """读这一家的额度文件，过期或坏的一律当查不到。免费引擎不回退读非免费同家族账号的额度。"""
+    """读这一家的额度文件，过期或坏的一律当查不到。仅同收费档的同家族账号才回退读取额度文件；跨计费档（免费/订阅/按量）绝不互相回退。"""
     now = time.time() if now is None else now
     names = []
     if engine:
         names.append(engine)
         fam = places.family(engine)
-        if fam and fam != engine and not (cost_of(engine) == "免费" and cost_of(fam) != "免费"):
+        if fam and fam != engine and cost_of(engine) == cost_of(fam):
             names.append(fam)
     for name in names:
         p = quota_path(name)

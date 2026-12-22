@@ -1298,6 +1298,34 @@ r_s5=$?
 ok "F1b 订阅同家族 sibling：pi 98.9% 额度停派 pi 与标“同一家：pi”的订阅 pi-fast（自身无 quota 文件），patrol 两者均计入 cooling_engines 并报 all_workers_cooling；免费 pi-ant 不回退读订阅额度，quota 与 patrol 放行且不报全冷却；home 与进程环境不同时临时绑定并还原" "$r_sib"
 [ "$r_sib" = 0 ] || { cat "$T/pt_sib.json.err" "$T/pt_sib_ant.json.err" 2>/dev/null; }
 
+# 4b) 按量引擎同家族 sibling：pi（订阅）98.9% 未过重置；标“同一家：pi”、# 收费：按量 的 pi-pay 自身无 quota 文件 →
+#     read_quota 不回退读订阅额度，quota.engine_block_line 放行；patrol 不把它计入 cooling_engines，存在健康按量引擎时不报 all_workers_cooling
+PTC_P="$PTC/payg_home"; mkdir -p "$PTC_P/engines" "$PTC_P/quota"
+printf '#!/bin/sh\n# 收费：订阅\nexit 0\n' > "$PTC_P/engines/pi"; chmod +x "$PTC_P/engines/pi"
+printf '#!/bin/sh\n# 同一家：pi\n# 收费：按量\nexit 0\n' > "$PTC_P/engines/pi-pay"; chmod +x "$PTC_P/engines/pi-pay"
+printf '{"plan":"pro","windows":[{"name":"周","used_pct":98.9,"resets_at":"2099-01-01T00:00:00Z"}]}\n' > "$PTC_P/quota/pi.json"
+pt_pat "$PTC_P" "pi pi-pay" "$T/pt_payg.json"; r_p1=$?
+FAC_HOME="$PTC_P" python3 - "$H/scripts" "$T/pt_payg.json" "$now_ptc" <<'E'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+d = json.load(open(sys.argv[2], encoding="utf-8")); g = d["global"]
+assert g["engines"] == ["pi", "pi-pay"], g
+assert g["cooling_engines"] == ["pi"], g
+assert not any(a.get("kind") == "all_workers_cooling" for a in d.get("alerts") or []), d.get("alerts")
+import places, quota
+now = float(sys.argv[3])
+assert places.family("pi-pay") == "pi", places.family("pi-pay")
+line_pi, kind_pi, until_pi = quota.engine_block_line("", "pi", now=now)
+line_pay, kind_pay, _ = quota.engine_block_line("", "pi-pay", now=now)
+assert line_pi and kind_pi == "quota95" and until_pi > now, (line_pi, kind_pi, until_pi)
+assert line_pay == "" and kind_pay == "", (line_pay, kind_pay)
+assert quota.read_quota("pi-pay", now=now) is None
+E
+r_p2=$?
+[ "$r_p1$r_p2" = 00 ]; r_payg=$?
+ok "F1b 按量引擎不同计费档不连坐：pi 98.9% 额度只停 pi；标“同一家：pi”、# 收费：按量 的 pi-pay read_quota 返回 None、engine_block_line 放行，patrol 不计入 cooling_engines 且不报 all_workers_cooling" "$r_payg"
+[ "$r_payg" = 0 ] || { cat "$T/pt_payg.json.err" 2>/dev/null; }
+
 # 5) 过期 >30 分钟 98% quota 快照不算数：read_quota 当查不到，pi/pi-fast 均不判冷却、不报全冷却
 PTC_X="$PTC/stale_home"; mkdir -p "$PTC_X/engines" "$PTC_X/quota"
 printf '#!/bin/sh\n# 收费：订阅\nexit 0\n' > "$PTC_X/engines/pi"; chmod +x "$PTC_X/engines/pi"
