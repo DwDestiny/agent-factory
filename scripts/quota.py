@@ -1198,8 +1198,7 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
         switch = (not best["summary"]) or best["summary"]["max_used"] < named_s["max_used"]
     if not switch and named_s and best["summary"]:
         switch = round(named_s["max_used"] - best["summary"]["max_used"], 6) >= FAMILY_BALANCE_DIFF
-    if not switch and not named_s and not best["summary"]:
-        switch = (best["a"], best["b"]) < (na, nb)
+    # 点名账号健康且双方都查不到可量化额度：保留原账号吃满 KV 前缀缓存，不再按近期派工次数乒乓切走
     if not switch:
         return out
     if named_s and best["summary"]:
@@ -1645,23 +1644,26 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     ok = []
     why_by = {}
     kind_by = {}
+    until_by = {}
     # 作者那组不派，也要逐家说清（不能验自己的）
     for g in all_names:
         if role in JUDGE_ROLES and places.family(g) in eff_authfams:
-            line, kind, _until = engine_block_line(root, g, role=role, priority=priority, author_fams=eff_authfams,
+            line, kind, until = engine_block_line(root, g, role=role, priority=priority, author_fams=eff_authfams,
                                                    capped=capped, capped_why=capped_why, now=now)
             if line:
                 why_by[g] = line
                 kind_by[g] = kind
+                until_by[g] = until
                 msg.append(line)
     for g in cand:
         if g in why_by:
             continue
-        line, kind, _until = engine_block_line(root, g, role=role, priority=priority, capped=capped,
+        line, kind, until = engine_block_line(root, g, role=role, priority=priority, capped=capped,
                                                capped_why=capped_why, now=now)
         if line:
             why_by[g] = line
             kind_by[g] = kind
+            until_by[g] = until
         else:
             ok.append(g)
     for g in cand:
@@ -1682,10 +1684,15 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                 continue
             q.append(g)
         # 放宽兜底：有非冷却候选（capped/near 等在役引擎）时只留它们，别让还在 cooling 的引擎（哪怕免费）
-        # 压过并发暂满的引擎；全部都在冷却时保持原有兜底顺序
+        # 压过并发暂满的引擎；全部都在冷却时优先最早恢复的那批（60 秒并列宽容，同批仍按原档位决胜），
+        # 避免 5 小时冷却的免费引擎压过 20 分钟恢复的订阅引擎
         live = [x for x in q if kind_by.get(x) != "cooling"]
         if live:
             q = live
+        elif q:
+            earliest = min((until_by.get(x, 0) for x in q if until_by.get(x, 0) > now), default=0)
+            if earliest > 0:
+                q = [x for x in q if until_by.get(x, 0) > now and until_by[x] <= earliest + 60]
         ok = q
     if not ok:
         return {"engine": "", "note": fallback_note, "why": "\n".join(msg), "stderr": msg, "kinds": kind_by}
@@ -1812,12 +1819,12 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
 
     def stays_hot(a, b):
         """均衡规则不要求从热的那家 a 挪到排在最前的 b 才留它（和 balance_family_engine 同一把尺）：两家都查得到额度时，a 比之多用不满 5 个百分点；
-        都查不到时 a 最近的件数不多过 b；一边有一边没有照留"""
+        都查不到时保留热引擎 a 吃满 KV 前缀缓存（不再按近期件数乒乓）；一边有一边没有照留"""
         sa, sb = quota_summary(read_quota(a, now), now), quota_summary(read_quota(b, now), now)
         if sa and sb:
             return round(sa["max_used"] - sb["max_used"], 6) < FAMILY_BALANCE_DIFF
         if not sa and not sb:
-            return not fam_count(b) < fam_count(a)
+            return True
         return True
     for tier in order:
         if tiers[tier]:

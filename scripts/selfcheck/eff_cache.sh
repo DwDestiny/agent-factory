@@ -61,8 +61,8 @@ grep -q '^证据目录：_tmp/evidence/' "$FD/pv2/brief.run.md" && [ "$(sed -n '
 [ "$a$b$c$d$e" = 00000 ]; ok "L1 任务书静态前缀：同项目同角色两次派、时限和轮次不同，安全规则头到结果表说明逐字节一样；时限、轮次、正文、恢复提示都在后面；验收的证据目录行和角色行照认 $a$b$c$d$e" $?
 
 # 2. L2 选人软亲和：硬约束全走完以后，15 分钟内刚跑过同一项目的作者活那家、自己就排在头一档时才平手优先；
-#    它忙着、冷却、超 85%、过了窗口、关着（FAC_AFFINITY_TTL<=0）都立刻派别家，不等；放宽兜底里来的不算可用；审查活避开作者组照旧
-#    （负向核对：quota.py 里把 tied 的判断去掉，忙、冷却、超 85%、过期、关着五条都选回热的那家，红）
+#    两家都查不到额度时热引擎连续保缓存（不按近期件数乒乓），受忙/冷却/限流/不健康/超 85%/过期/关闭/审查避作者等全部硬约束立刻让步、0 等待；
+#    放宽兜底里来的不算可用（负向核对：quota.py 里 stays_hot 无额度改回按件数比较，连续保缓存那条红；把 tied 判断去掉，忙、冷却、限流、不健康、超 85%、过期、关着都选回热的那家，红）
 python3 - "$H" "$PWD" "$CF" > "$T/aff.out" 2>&1 <<'PYA'
 import datetime, json, os, shutil, sys, time
 sys.path.insert(0, sys.argv[1] + "/scripts")
@@ -89,6 +89,14 @@ def cool(engine, on):
             f.write("%d 测试额度\n" % int(time.time() + 900))
     else:
         os.remove(cf + "/cooldown/" + engine)
+def near(engine, on):
+    p = cf + "/near-limit/" + engine
+    if on:
+        os.makedirs(cf + "/near-limit", exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("%d 最近一次限流\n" % int(time.time()))
+    else:
+        os.remove(p)
 os.path.exists(efficiency.affinity_path()) and os.remove(efficiency.affinity_path())   # 前面几条 fac run 派定后已经记过：从空表量起
 os.environ.pop("FAC_AFFINITY_TTL", None)
 assert efficiency.ttl() == 900 and os.environ.update(FAC_AFFINITY_TTL="abc") is None and efficiency.ttl() == 900
@@ -96,9 +104,14 @@ os.environ.pop("FAC_AFFINITY_TTL")
 base = pick()["engine"]
 assert base in ("enga", "engb"), base
 other = "engb" if base == "enga" else "enga"
-# 热的那家空闲又健康，两家都查得到额度、差不满 5 个百分点：平手优先命中，说明里说清凭什么
+# 热的那家空闲又健康、两家都查不到额度：连续派工计数往热的那家记也不切走，热引擎连派保缓存
 assert efficiency.record_affinity(proj, other, "本机") is True
-assert pick()["engine"] == base, "都查不到额度、热的那家最近件数多过别家，均衡规则要让开（别的作者活不受影响）"
+for i in range(4):
+    r = pick()
+    assert r["engine"] == other and "平手优先" in r["note"], r
+    with open(os.path.join(root, "_tmp", "factory", "tally.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"t": "x", "job": "hot%d" % i, "engine": other, "role": "作者", "br": "hot%d" % i}) + "\n")
+# 两家都查得到额度、差不满 5 个百分点：平手优先命中，说明里说清凭什么
 quota_file(base, 50.0); quota_file(other, 50.0)
 r = pick(); assert r["engine"] == other and "平手优先" in r["note"] and "不等" not in r["note"], r
 quota_file(other, 54.0); assert pick()["engine"] == other, "差 4 个百分点就让开"
@@ -118,10 +131,28 @@ cool(other, True); assert pick()["engine"] == base, "热的那家在冷却还等
 # 两家都冷却、没得选时的放宽兜底：热的那家不在“硬约束全过”里，不加这个分，照排序
 cool(base, True); relaxed = pick(); assert relaxed["engine"] == base, relaxed
 cool(other, False); cool(base, False)
+# 刚限流 near：立刻派别家；限流恢复又认热的那家
+near(other, True); assert pick()["engine"] == base, "热的那家刚限流还等它"
+near(other, False); assert pick()["engine"] == other, "限流恢复后却不认热的那家"
 # 额度过 85%：不给它；回到 50% 又认
 quota_file(other, 90.0); assert pick()["engine"] == base, "热的那家额度过 85% 还给它"
 quota_file(other, 50.0); assert pick()["engine"] == other, "额度健康了却不认"
-shutil.rmtree(cf + "/quota", ignore_errors=True); assert pick()["engine"] == base, "查不到额度了还按有额度算"
+shutil.rmtree(cf + "/quota", ignore_errors=True); assert pick()["engine"] == other, "查不到额度了却离开热的那家"
+# 健康分明显更差（落差 >= HEALTH_DEMOTE_DIFF）：立刻派别家；恢复健康又认热的那家
+costp = os.path.join(root, "_tmp", "factory", "cost.jsonl")
+old_cost = open(costp, encoding="utf-8").read() if os.path.exists(costp) else None
+now = time.time()
+os.makedirs(os.path.dirname(costp), exist_ok=True)
+with open(costp, "a", encoding="utf-8") as f:
+    for i in range(12):
+        f.write(json.dumps({"t": now - 120 + i, "job": "bad%d" % i, "engine": other, "role": "调研", "rc": 1, "br": "bad%d" % i}) + "\n")
+assert pick()["engine"] == base, "热的那家健康分明显更差还选它"
+if old_cost is None:
+    os.remove(costp)
+else:
+    with open(costp, "w", encoding="utf-8") as f:
+        f.write(old_cost)
+assert pick()["engine"] == other, "健康恢复后却不认热的那家"
 
 # 审查活避开作者组：热的那家是作者那组就不派，软亲和不越过硬约束
 assert pick("审查", authors=(other,))["engine"] == base, "审查活派回作者那家了"
