@@ -3,8 +3,7 @@
 # Output: register_factory_domain(server) 注册 10 个 factory.* 方法，StateHub 按 1s 本地签名推送增量事件。
 # Pos: scripts/proto.py load_domains 软加载；复用 board/places/quota/dispatch/report/proto_store，零平行状态机。
 import json, os, re, subprocess, sys, threading, time, uuid
-HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path: sys.path.insert(0, HERE)
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE) if HERE not in sys.path else None
 import board, dispatch, places, proto_store, quota, report
 _proto = sys.modules.get("proto") or sys.modules.get("__main__")
 if _proto is None or not hasattr(_proto, "RpcError"): import proto as _proto
@@ -21,8 +20,7 @@ def _try(fn, *args, default=None, **kwargs):
 def _get(params, *names, default=None): return next((params[name] for name in names if name in params), default)
 def _bool(params, name, *aliases):
     value = _get(params, name, *aliases)
-    if not isinstance(value, bool): _err(-32602, "INVALID_PARAMS", "%s 要是布尔值" % name)
-    return value
+    return value if isinstance(value, bool) else _err(-32602, "INVALID_PARAMS", "%s 要是布尔值" % name)
 def _clean(value, limit=200):
     try: return board.clean_text(value, limit)
     except Exception: return " ".join(str(value or "").split())[:limit]
@@ -45,24 +43,25 @@ def _write_under(root, path, text, mode=0o600):
     if not (real_parent == root_real or real_parent.startswith(root_real.rstrip(os.sep) + os.sep)): _err(-32004, "POLICY_BLOCKED", "写的位置不在项目根里")
     with open(tmp, "w", encoding="utf-8") as f: f.write(text)
     os.chmod(tmp, mode); os.replace(tmp, path)
+def _drop(root, path, rmdir=False):
+    rr = os.path.realpath(root).rstrip(os.sep) + os.sep
+    if path and not os.path.islink(path) and os.path.realpath(path).startswith(rr): _try(os.rmdir if rmdir else os.unlink, path)
+def _restore(root, path, old): _try(_write_under, root, path, old) if old is not None else _drop(root, path)
 def _job_id(value):
     job = value if isinstance(value, str) else ""
     if not job or len(job) > 128 or job.startswith((".", "-")) or "/" in job or "\\" in job or ".." in job or any(c in BAD_JOB_CHARS or ord(c) < 32 for c in job): _err(-32602, "INVALID_PARAMS", "jobId 不合法：不能为空、/、\\、..、. 或 - 开头、空白或命令行记号")
     return job
 def _blocked_by(harness="", command="", engine=""): return _try(places.resolve_blocked_local_harness, harness=harness or "", command=command or "", engine=engine or "", default="") or ""
-def _worker_blocked(entry):
-    return bool(_blocked_by(entry.get("harness") or "", "", entry.get("id") or "") or _try(quota.blocked_local_cli, entry.get("id") or "", default=False))
+def _worker_blocked(entry): return bool(_blocked_by(entry.get("harness") or "", "", entry.get("id") or "") or _try(quota.blocked_local_cli, entry.get("id") or "", default=False))
 def _policy_err(hit): _err(-32004, "POLICY_BLOCKED", "本机 CLI 已被策略封禁：%s" % hit, {"policy": "blocked_harness", "exitCode": 126})
-def _number(value):
-    num = _try(float, value); return None if num is None else (int(num) if num.is_integer() else num)
+def _number(value): num = _try(float, value); return None if num is None else (int(num) if num.is_integer() else num)
 def _brief_values(text):
     head = re.split(r"(?m)^[ \t]*(?:#.*)?$", text or "", 1)[0]; out = {}
     for match in re.finditer(r"(?m)^(角色|引擎|类型|工作树|作者工作树)：[ \t]*(.*)$", "\n".join(head.splitlines()[:80])): out.setdefault(match.group(1), match.group(2).strip())
     return out
 def _brief_info(path): return _brief_values(_read(path)[:8192])
 def _public_place(row, result, now):
-    typ, name = row.get("type") or "", row.get("name") or ""; pid = "local" if typ == "local" else name
-    enabled = bool(row.get("enabled", True)) and not places.is_place_disabled(name, typ); state = (result or {}).get("state") or "unknown"
+    typ, name = row.get("type") or "", row.get("name") or ""; pid = "local" if typ == "local" else name; enabled = bool(row.get("enabled", True)) and not places.is_place_disabled(name, typ); state = (result or {}).get("state") or "unknown"
     status = "disabled" if not enabled else {"ok": "ready", "slow": "slow", "cooldown": "unreachable", "unreachable": "unreachable", "noplugin": "unavailable"}.get(state, "unknown")
     facts, ts = (result or {}).get("facts") or {}, (result or {}).get("dynamic_ts") or (result or {}).get("ts"); stale = _try(lambda: (now - float(ts)) > getattr(board, "STALE_S", 30), default=True)
     return {"id": pid, "name": _clean(name, 120), "type": _clean(typ, 30), "enabled": enabled, "status": status, "cpu": _number(facts.get("cpu")), "mem": _number(facts.get("memtot")), "load": _number(facts.get("loadfree")), "free": _number(facts.get("memfree")), "stale": bool(stale), "tags": []}
@@ -71,15 +70,12 @@ def _stats7d(row):
     return {"done": int(row.get("done") or 0), "total": int(row.get("total") or 0), "merged": int(row.get("merged") or 0), "rate": row.get("rate"), "medianS": row.get("median_s"), "avgS": row.get("avg_s"), "firstPassPct": first.get("pct"), "byKind": {k: int(bk.get(k) or 0) for k in KINDS}}
 def _quota_public(q):
     if not isinstance(q, dict): return None
-    windows = [{"name": _clean(w.get("name"), 80), "used_pct": w.get("used_pct"), "resets_at": _clean(w.get("resets_at"), 60)} for w in (q.get("windows") or []) if isinstance(w, dict)]
-    return {"plan": _clean(q.get("plan"), 80), "summary": _try(quota.quota_summary, q), "windows": windows}
+    return {"plan": _clean(q.get("plan"), 80), "summary": _try(quota.quota_summary, q), "windows": [{"name": _clean(w.get("name"), 80), "used_pct": w.get("used_pct"), "resets_at": _clean(w.get("resets_at"), 60)} for w in (q.get("windows") or []) if isinstance(w, dict)]}
 def _worker_public(entry, stat_row, running):
     wid, blocked, enabled = entry.get("id") or "", _worker_blocked(entry), bool(entry.get("enabled"))
-    q = _try(quota.read_quota, wid); status = "blocked" if blocked else ("disabled" if not enabled else ("busy" if wid in running else "idle"))
-    family = entry.get("family") or _try(places.family, wid, default=wid)
+    q = _try(quota.read_quota, wid); status = "blocked" if blocked else ("disabled" if not enabled else ("busy" if wid in running else "idle")); family = entry.get("family") or _try(places.family, wid, default=wid)
     out = {"id": wid, "harness": _clean(entry.get("harness"), 60), "model": _clean(entry.get("model"), 120), "displayName": _clean(entry.get("displayName"), 200), "family": _clean(family, 80), "enabled": enabled, "status": status, "quota": _quota_public(q), "stats7d": _stats7d(stat_row), "cost": _clean(entry.get("cost"), 20)}
-    if blocked: out["blockReason"] = "policy_blocked"
-    return out
+    out.update({"blockReason": "policy_blocked"} if blocked else {}); return out
 def _scan_project(root, roots):
     proj, qdir = _clean(os.path.basename(os.path.normpath(root)), 120), os.path.join(root, ".factory", "queue")
     names = _try(lambda: sorted(os.listdir(qdir)), default=[]); queue = [n for n in names if os.path.isfile(os.path.join(qdir, n, "brief.md"))]
@@ -90,30 +86,24 @@ def _scan_project(root, roots):
     rework = {job: max(1, int(_number(rounds.get(job)) or 1)) for job in queue if str(infos[job].get("类型") or "").startswith("返工")}
     for job in waiting: tasks.setdefault(job, {"stage": "waiting", "role": "", "type": "", "engine": ""})
     for job in suspended: tasks[job] = dict(tasks.get(job) or {"role": "", "type": "", "engine": ""}, stage="suspended")
-    for job, info in inflight.items():
-        info = info if isinstance(info, dict) else {}; tasks[job] = {"stage": "running", "role": _clean(info.get("role"), 30), "type": _clean(info.get("type"), 60), "engine": _clean(info.get("engine"), 60)}
-    for job, count in rounds.items():
-        value = _try(lambda c=count: int(c or 0), default=0)
-        if value > 0: rework[job] = max(rework.get(job, 0), value)
+    for job, info in inflight.items(): info = info if isinstance(info, dict) else {}; tasks[job] = {"stage": "running", "role": _clean(info.get("role"), 30), "type": _clean(info.get("type"), 60), "engine": _clean(info.get("engine"), 60)}
+    for job, count in rounds.items(): value = _try(lambda c=count: int(c or 0), default=0); rework.update({job: max(rework.get(job, 0), value)}) if value > 0 else None
     rework.update({job: max(rework.get(job, 0), int(_number(info.get("round")) or 1)) for job, info in auto_rw.items() if isinstance(info, dict)})
     fdir = os.path.join(root, "_tmp", "factory")
     for job in _try(lambda: os.listdir(fdir), default=[]):
-        job_dir = os.path.join(fdir, job); files = [x for x in _try(lambda d=job_dir: os.listdir(d), default=[]) if x.startswith("rework") and x.endswith(".md")]
-        if job != "running" and not os.path.islink(job_dir) and os.path.isdir(job_dir) and files: rework[job] = max(rework.get(job, 0), len(files))
+        job_dir = os.path.join(fdir, job); files = [x for x in _try(lambda d=job_dir: os.listdir(d), default=[]) if x.startswith("rework") and x.endswith(".md")]; rework.update({job: max(rework.get(job, 0), len(files))}) if job != "running" and not os.path.islink(job_dir) and os.path.isdir(job_dir) and files else None
     rows = [_try(json.loads, line) for line in _try(lambda: board.read_lines(os.path.join(root, ".factory", "pump", "events.jsonl")), default=[])[-40:]]
     feed = [{"projectId": proj, "project": proj, "id": row.get("id"), "t": _clean(row.get("t"), 40), "jobId": _clean(row.get("job"), 120), "reason": _scrub(row.get("reason"), roots, 200), "action": _scrub(row.get("action"), roots, 200)} for row in rows if isinstance(row, dict)]
     ci = [{"projectId": proj, "jobId": _clean(job, 120), "engine": _clean(info.get("engine"), 60), "status": "running"} for job, info in inflight.items() if isinstance(info, dict) and (info.get("ci") or info.get("role") == "CI")]
     ci += [{"projectId": proj, "jobId": _clean(job, 120), "engine": "", "status": "queued"} for job in queue if job.endswith("-ci")]
     landed = [{"projectId": proj, "branch": _clean(row.get("branch"), 160), "mergedAt": _clean(board.iso_utc(row.get("t")) if row.get("t") else "", 40)} for row in _try(lambda: board.read_landed(root), default=[])]
     return {"project": {"id": proj, "name": proj, "queued": len(queue), "running": len(inflight), "waiting": len(waiting), "suspended": len(suspended)}, "tasks": tasks, "rework": rework, "feed": feed, "ci": ci, "landed": landed}
-def _branch_job(branch):
-    text = str(branch or ""); return next((text[len(p):] for p in ("factory-", "factory/") if text.startswith(p) and len(text) > len(p)), text)
-def _path_sig(path):
+def _branch_job(branch): text = str(branch or ""); return next((text[len(p):] for p in ("factory-", "factory/") if text.startswith(p) and len(text) > len(p)), text)
+def _path_sig(path, depth=2):
     try:
         st = os.stat(path); parts = [(st.st_ino, st.st_mtime_ns, st.st_size)]
-        if os.path.isdir(path) and not os.path.islink(path):
-            for name in _try(lambda: sorted(os.listdir(path))[:128], default=[]):
-                sub = _try(lambda n=name: os.stat(os.path.join(path, n))); parts.append((name, sub.st_ino, sub.st_mtime_ns, sub.st_size) if sub else (name, None))
+        if depth > 0 and os.path.isdir(path) and not os.path.islink(path):
+            for name in _try(lambda: sorted(os.listdir(path))[:128], default=[]): parts.append((name, _path_sig(os.path.join(path, name), depth - 1)))
         return tuple(parts)
     except OSError: return None
 class StateHub:
@@ -137,7 +127,7 @@ class StateHub:
     def sync(self, force=False):
         with _cfg_lock, self._state_lock: return self._sync_locked(force)
     def _sig_locked(self):
-        cfg = proto_store.cfg_dir(); paths = [os.path.join(cfg, item) for item in ("leases", "cooldown", "probe", "dispatch", "dispatch/projects", "dispatch/alive", "dispatch/pause", "config", "places", "hosts", "engines", "engines.d")] + [os.path.join(root, x) for root in self._projects for x in (".factory/pump/state.json", ".factory/pump/events.jsonl", ".factory/queue", "_tmp/factory/cost.jsonl", "_tmp/factory/landed.tsv", "_tmp/factory/running")]
+        cfg = proto_store.cfg_dir(); paths = [os.path.join(cfg, item) for item in ("leases", "cooldown", "probe", "dispatch", "dispatch/projects", "dispatch/alive", "dispatch/pause", "config", "places", "hosts", "engines", "engines.d", "quota")] + [os.path.join(root, x) for root in self._projects for x in (".factory/pump", ".factory/pump/state.json", ".factory/pump/events.jsonl", ".factory/queue", "_tmp/factory", "_tmp/factory/accepts.tsv", "_tmp/factory/cost.jsonl", "_tmp/factory/landed.tsv", "_tmp/factory/running")]
         return tuple((path, _path_sig(path)) for path in paths)
     def _sync_locked(self, force):
         sig = self._sig_locked()
@@ -151,8 +141,7 @@ class StateHub:
     def emit(self, event_type, payload):
         with self._state_lock, self._q_lock: return self.server.bus.publish(event_type, payload)
     def _root_for(self, project_id): return next((r for r in self._projects if os.path.basename(os.path.normpath(r)) == str(project_id or "")), None)
-    def _ref_for(self, project_id, job_id):
-        root, job = self._root_for(project_id), str(job_id or ""); return None if not root or not job else _try(proto_store.read_external_ref, root, job)
+    def _ref_for(self, project_id, job_id): root, job = self._root_for(project_id), str(job_id or ""); return None if not root or not job else _try(proto_store.read_external_ref, root, job)
     def _build_locked(self):
         now, roots = time.time(), _roots(); self._projects = roots; entries = _try(proto_store.list_workers, default=[])
         snap = _try(report.snapshot, roots, now=now, days=7.0, default={}) or {}; engine_rows = {row.get("engine") or row.get("name") or "": row for row in snap.get("engines") or [] if isinstance(row, dict)}
@@ -230,8 +219,7 @@ class StateHub:
         if "places" in targets: [self.emit("factory.place.telemetry", {"placeId": p.get("id"), "place": p}) for p in snap.get("places") or [] if ("factory.place.telemetry", p.get("id"), None) not in done]
         if "workers" in targets: [self.emit("factory.worker.updated", {"workerId": w.get("id"), "worker": w}) for w in snap.get("workers") or [] if ("factory.worker.updated", None, w.get("id")) not in done]
 def _find_project(project_id):
-    want = project_id.strip(); match = next((r for r in _roots() if os.path.basename(os.path.normpath(r)) == want or os.path.realpath(r) == os.path.realpath(want)), None)
-    return (match, os.path.basename(os.path.normpath(match))) if match else (None, None)
+    want = project_id.strip(); match = next((r for r in _roots() if os.path.basename(os.path.normpath(r)) == want or os.path.realpath(r) == os.path.realpath(want)), None); return (match, os.path.basename(os.path.normpath(match))) if match else (None, None)
 def _resolve_project(project_id, task_id=""):
     if project_id is not None:
         if not isinstance(project_id, str) or not project_id.strip(): _err(-32602, "INVALID_PARAMS", "projectId 要是非空字符串")
@@ -251,9 +239,7 @@ def _run_proc(argv, cwd, tmo=30):
     except subprocess.TimeoutExpired: return -32006, "", "执行超时"
     except OSError as exc: return -1, "", str(exc)
 def _fac_error(text, roots):
-    raw = (text or "").strip() or "fac 被拦下"
-    if any(word in raw for word in ("同名已在队列", "正在合", "冲突", "不干净")): _err(-32003, "CONFLICT", _scrub(raw, roots, 300))
-    _err(-32004, "POLICY_BLOCKED", _scrub(raw, roots, 300))
+    raw = (text or "").strip() or "fac 被拦下"; _err(-32003, "CONFLICT", _scrub(raw, roots, 300)) if any(word in raw for word in ("同名已在队列", "正在合", "冲突", "不干净")) else None; _err(-32004, "POLICY_BLOCKED", _scrub(raw, roots, 300))
 def _m_snapshot(hub, params):
     project = params.get("project")
     if project is not None and (not isinstance(project, str) or not project.strip()): _err(-32602, "INVALID_PARAMS", "project 要是非空字符串")
@@ -312,12 +298,17 @@ def _m_task_dispatch(hub, params):
     if engine and (_blocked_by(engine, "", engine) or _blocked_by("", "", engine)): _policy_err(engine)
     quote, ext = params.get("userConsentQuote", params.get("user_consent_quote")), params.get("externalRef", params.get("external_ref"))
     if (quote is not None and not isinstance(quote, str)) or (ext is not None and not isinstance(ext, str)): _err(-32602, "INVALID_PARAMS", "userConsentQuote 和 externalRef 要是字符串")
-    quote = (quote or "").strip(); brief_path = os.path.join(root, "_tmp", "factory", job, "brief.md"); old_text = _read(brief_path) if os.path.isfile(brief_path) else None
+    if ext is not None and any(ord(ch) < 32 or 0x7f <= ord(ch) <= 0x9f for ch in ext): _err(-32602, "INVALID_PARAMS", "externalRef 只能是单行文字，不能带换行或控制字符")
+    ext = _store(proto_store._single, ext, "externalRef") if ext is not None else ext; _err(-32602, "INVALID_PARAMS", "externalRef 最长 4096 字") if ext is not None and len(ext) > 4096 else None
+    quote = (quote or "").strip(); brief_path = os.path.join(root, "_tmp", "factory", job, "brief.md"); old_text = _read(brief_path) if os.path.isfile(brief_path) else None; qjob = os.path.join(root, ".factory", "queue", job); q_had = os.path.lexists(qjob)
+    metas = [(p, _read(p) if os.path.isfile(p) else None) for p in (os.path.join(root, b, job, "meta.json") for b in (".factory/queue", "_tmp/factory"))]
     _write_under(root, brief_path, text); argv = ["bash", os.path.join(HERE, "fac"), "add", job] + (["--user", quote] if quote else []); rc, out, err = _run_proc(argv, root, 45)
     if rc != 0:
-        _try(_write_under, root, brief_path, old_text) if old_text is not None else _try(os.remove, brief_path)
+        _restore(root, brief_path, old_text)
         _fac_error((out + "\n" + err) if (out or err) else "任务书被 fac add 拦下", [root])
-    stored_ref = _store(proto_store.write_external_ref, root, job, ext) if ext is not None else None
+    try: stored_ref = _store(proto_store.write_external_ref, root, job, ext) if ext is not None else None
+    except Exception:
+        [ _restore(root, p, old) for p, old in metas ]; _drop(root, os.path.join(qjob, "brief.md")); _drop(root, qjob, rmdir=True) if not q_had else None; _restore(root, brief_path, old_text); raise
     _, events = hub.sync(True); payload = {"projectId": proj, "jobId": job, "taskId": job, "stage": "queued", **({"externalRef": stored_ref} if stored_ref is not None else {})}
     if not any(e[0] == "factory.task.stage_changed" and (e[1] or {}).get("jobId") == job for e in events): hub.emit("factory.task.stage_changed", payload)
     return {"projectId": proj, "jobId": job, "stage": "queued", "queued": True, "externalRef": stored_ref}
@@ -341,7 +332,8 @@ def _m_task_action(hub, params):
         if rework_brief is not None and not isinstance(rework_brief, str): _err(-32602, "INVALID_PARAMS", "reworkBrief 要是字符串")
         note = ""
         if isinstance(rework_brief, str) and rework_brief.strip():
-            note, brief_path = rework_brief.strip(), os.path.join(root, "_tmp", "factory", job, "brief.md"); existing = _read(brief_path); _write_under(root, os.path.join(root, "_tmp", "factory", job, "rework.md"), note + "\n")
+            note, jdir = rework_brief.strip(), os.path.join(root, "_tmp", "factory", job); brief_path, rw_path = os.path.join(jdir, "brief.md"), os.path.join(jdir, "rework.md"); old_brief, old_rw, jexisted = (_read(brief_path) if os.path.isfile(brief_path) else None), (_read(rw_path) if os.path.isfile(rw_path) else None), os.path.isdir(jdir)
+            existing = old_brief or ""; _write_under(root, rw_path, note + "\n")
             if not existing.strip(): _write_under(root, brief_path, note + "\n")
             elif note not in existing: _write_under(root, brief_path, existing.rstrip("\n") + "\n\n## 返工说明\n" + note + "\n")
         rc, out, err = _run_proc(["bash", os.path.join(HERE, "fac"), "add", job], root, 45)
@@ -350,7 +342,9 @@ def _m_task_action(hub, params):
             stp = os.path.join(root, ".factory", "pump", "state.json"); st = board.read_json(stp)
             if isinstance(st.get("suspended"), dict) and job in st["suspended"]: st["suspended"].pop(job, None); _try(_write_under, root, stp, json.dumps(st, ensure_ascii=False, sort_keys=True) + "\n")
             rc = 0
-        if rc != 0: _fac_error((out + "\n" + err) if (out or err) else "返工任务书被 fac add 拦下", [root])
+        if rc != 0:
+            if note: _restore(root, brief_path, old_brief); _restore(root, rw_path, old_rw); _drop(root, jdir, rmdir=True) if not jexisted else None
+            _fac_error((out + "\n" + err) if (out or err) else "返工任务书被 fac add 拦下", [root])
         _, events = hub.sync(True); ref = hub._ref_for(proj, job); payload = {"projectId": proj, "jobId": job, "taskId": job, "rework": True, **({"externalRef": ref} if ref else {})}
         if not any(e[0] == "factory.task.rework" and (e[1] or {}).get("jobId") == job for e in events): hub.emit("factory.task.rework", payload)
         return {"taskId": job, "projectId": proj, "action": "rework", "ok": True, "rework": True, "externalRef": ref}
