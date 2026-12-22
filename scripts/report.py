@@ -15,6 +15,7 @@ import statistics
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -41,6 +42,8 @@ JUDGE_ROLES = ("验收", "审查")
 GRADE_DIMS = ("要求", "效率", "规矩")
 ENV_REMARKS = ("环境失败", "没结论")
 DAY_S = 86400.0
+KIND_BUCKETS = ("arch", "dev", "review", "test", "debug")   # 5 维工种完成件数（调研/设计、作者、审查、验收、返工）
+MAX_RANGE_DAYS = 366.0   # 自定义起止窗口最多看一年，再长就是拿错参数了
 COOLDOWN_MAX_S = 691200
 PERIOD_DAYS = {"day": 1.0, "week": 7.0, "month": 30.0}
 
@@ -62,7 +65,7 @@ def fac_home():
 
 
 def epoch(value):
-    """ISO 时间或纪秒转 epoch；认不出返回 None。"""
+    """ISO-8601 时间（Z 或 ±HH:MM 时区偏移）或纪秒转 UTC epoch；无时区按 UTC；认不出返回 None。"""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
@@ -71,9 +74,22 @@ def epoch(value):
             return v if math.isfinite(v) else None
         except (ValueError, OverflowError):
             return None
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s:
+        return None
+    if s[-1] in ("Z", "z"):
+        s = s[:-1] + "+00:00"
     try:
-        return time.mktime(time.strptime(str(value)[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
-    except (ValueError, TypeError, OverflowError):
+        dt = datetime.fromisoformat(s)
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        return dt.timestamp()
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -498,6 +514,7 @@ def normalize_cost(raw, root=""):
     return {"root": root, "project": clean(os.path.basename(root)) if root else "",
             "t": t, "job": job, "engine": clean(raw.get("engine")),
             "role": clean(raw.get("role")), "host": clean(raw.get("host")),
+            "type": clean(raw.get("type")),
             "wall_s": wall, "rc": int_rc(raw.get("rc")), "ph": ph,
             "br": clean(raw.get("br")), "fail_kind": fail_kind_of(raw),
             "host_cores": hc, "ver": clean(raw.get("ver"))}
@@ -751,6 +768,161 @@ def resolve_author_engine(entry, maps):
     return ""
 
 
+def _landed_entries(fd):
+    """landed.tsv 全量（6 列格式不变，只读）：时间认不出的不要；分支名归一化，返工轮次照第 4 列整数。"""
+    out = []
+    for cols in tsv_rows(os.path.join(fd, "landed.tsv")):
+        if not cols or not cols[0]:
+            continue
+        t = epoch(cols[0])
+        if t is None:
+            continue
+        br = clean(cols[2]) if len(cols) > 2 else ""
+        out.append({"t": t, "ver": clean(cols[1]) if len(cols) > 1 else "",
+                    "branch": br, "key": normalize_branch_key(br),
+                    "reviews": int(num(cols[3], 0) or 0) if len(cols) > 3 else 0})
+    out.sort(key=lambda x: (x["t"], x["branch"]))
+    return out
+
+
+def _generation_start(land_times, key, t):
+    """这条分支这一代从哪算起：同一条分支上一次合进主线的时刻；第一条是 0。"""
+    prev = 0.0
+    for x in land_times.get(key) or []:
+        if x < t:
+            prev = x
+        else:
+            break
+    return prev
+
+
+def _land_times(landed):
+    times = {}
+    for lr in landed:
+        times.setdefault(lr["key"], []).append(lr["t"])
+    for v in times.values():
+        v.sort()
+    return times
+
+
+def _generation_bounds(landed):
+    """每条 landed 记录的归属窗口：(上一代合入, 本代合入]，同一分支互不相交；同一时刻两条时后者为空窗。"""
+    bounds = {}
+    by_key = {}
+    for lr in landed:
+        by_key.setdefault(lr["key"], []).append(lr)
+    for rows in by_key.values():
+        prev = 0.0
+        for lr in sorted(rows, key=lambda x: x["t"]):
+            bounds[id(lr)] = (prev, lr["t"])
+            prev = lr["t"]
+    return bounds
+
+
+def _mark_legacy_rework(rows, landed):
+    """老 cost 行没写 type 时：同一 (项目, 分支) 在本代此前已经有过作者收工行，就按返工算（写进 legacy_rework）。
+    “本代”同样从这条分支上一次合进主线算起，同名分支历史复用不会把上一代的作者行算进来。"""
+    times = _land_times(landed)
+    last = {}
+    for r in sorted(rows, key=lambda x: x["t"]):
+        if r.get("ph") == "start" or (r.get("role") or "") not in ("作者", ""):
+            continue
+        key = normalize_branch_key(r.get("br"))
+        if not key:
+            continue
+        gen = _generation_start(times, key, r["t"])
+        seen = last.get((r.get("root") or r.get("project"), key))
+        r["legacy_rework"] = bool(seen is not None and seen > gen)
+        last[(r.get("root") or r.get("project"), key)] = r["t"]
+
+
+def _kind_of(row):
+    """一件成功收工的活归到哪一维工种：arch / dev / review / test / debug；认不出来就不算。"""
+    role = row.get("role") or ""
+    job = str(row.get("job") or "")
+    if role in ("调研", "设计"):
+        return "arch"
+    if role == "审查" or job.endswith("-审查"):
+        return "review"
+    if role in ("验收", "走查", "CI") or job.endswith(("-验收", "-走查", "-ci")):
+        return "test"
+    if role in ("作者", ""):
+        if str(row.get("type") or "").startswith(("返工", "急修")) or row.get("legacy_rework"):
+            return "debug"
+        return "dev"
+    return ""
+
+
+def _deliveries(project, rows_all, tally_rows, size_rows, acc_rows, landed, landed_rows, maps):
+    """逐笔交付明细：按归一化分支名 + 同分支互不相交的半开区间 (上一代合入, 本代合入] 把每笔账只归唯一一代。
+    只出账上的字段（jobId、作者引擎、行数、验收轮次），不带绝对路径和凭据。"""
+    times = _land_times(landed)
+    bounds = _generation_bounds(landed)
+    out = []
+    for lr in landed_rows:
+        key = lr["key"]
+        lo, hi = bounds.get(id(lr)) or (_generation_start(times, key, lr["t"]), lr["t"])
+        job, eng, wall, seen_t = "", "", 0.0, None
+        author_rows = []
+        for r in rows_all:
+            if r.get("ph") == "start" or (r.get("role") or "") not in ("作者", ""):
+                continue
+            if normalize_branch_key(r.get("br")) != key or not (lo < r["t"] <= hi):
+                continue
+            author_rows.append(r)
+            wall += r.get("wall_s") or 0.0
+            if seen_t is None or r["t"] >= seen_t:
+                seen_t, job, eng = r["t"], r.get("job") or job, r.get("engine") or eng
+        for d in tally_rows:
+            if str(d.get("role") or "") != "作者" or normalize_branch_key(d.get("br")) != key:
+                continue
+            t = epoch(d.get("t"))
+            if t is None or not (lo < t <= hi):
+                continue
+            if seen_t is None or t >= seen_t:
+                seen_t, job, eng = t, clean(d.get("job")) or job, clean(d.get("engine")) or eng
+        lines_added = lines_deleted = files_changed = None
+        size_t = None
+        for d in size_rows:
+            if normalize_branch_key(d.get("br")) != key and (not job or str(d.get("job") or "") != job):
+                continue
+            t = epoch(d.get("ts", d.get("t")))
+            if t is None or not (lo < t <= hi):
+                continue
+            if size_t is None or t >= size_t:
+                size_t = t
+                files_changed = int(num(d.get("files"), 0) or 0)
+                lines_added = int(num(d.get("insertions"), 0) or 0)
+                lines_deleted = int(num(d.get("deletions"), 0) or 0)
+        verdicts = []
+        for cols in acc_rows:
+            if accept_skipped(cols) or normalize_branch_key(cols[2] if len(cols) > 2 else "") != key:
+                continue
+            t = epoch(cols[0]) if cols and cols[0] else None
+            if t is None or not (lo < t <= hi):
+                continue
+            verdicts.append((t, cols[4] if len(cols) > 4 else ""))
+        first_pass = None
+        if verdicts:
+            verdicts.sort(key=lambda x: x[0])
+            first_pass = verdicts[0][1] == "VERIFIED"
+            rework = sum(1 for _t, v in verdicts if v != "VERIFIED")
+        elif author_rows:
+            done = [r for r in author_rows if r.get("rc") == 0]
+            typed = sum(1 for r in done
+                        if str(r.get("type") or "").startswith(("返工", "急修")) or r.get("legacy_rework"))
+            rework = max(typed, max(0, len(done) - 1))
+        else:
+            rework = max(0, int(lr.get("reviews") or 0) - 1)   # 无验收也无作者记录：扣掉首轮的审验轮数
+        out.append({"project": project, "branch": lr["branch"], "jobId": job,
+                    "workerId": eng or resolve_author_engine({"branch": lr["branch"], "job": job}, maps),
+                    "mergedAt": iso(lr["t"]), "merged_t": lr["t"], "ver": lr["ver"],
+                    "linesAdded": lines_added, "linesDeleted": lines_deleted,
+                    "filesChanged": files_changed, "reworkCount": rework,
+                    "firstPass": first_pass, "wallSeconds": round(float(wall), 1)})
+    return out
+
+
 def project_snapshot(root, t0, t1, now, tz="local", ver=""):
     """一个项目的窗口快照：只读账本，不改文件。"""
     fd = os.path.join(root, "_tmp", "factory")
@@ -760,6 +932,7 @@ def project_snapshot(root, t0, t1, now, tz="local", ver=""):
     ends = [r for r in rows if r.get("ph") != "start"]
     inwin = [r for r in ends if t0 <= r["t"] <= t1]
     maps = author_engine_maps(root, rows)
+    landed = _landed_entries(fd)
     acc_all = read_accept_rows(root)
     acc_raw = _strip_ver_filter(acc_all, ver)
     entries = first_acceptances(acc_raw, since=t0, until=t1)
@@ -792,17 +965,7 @@ def project_snapshot(root, t0, t1, now, tz="local", ver=""):
         top_branch, top_count = br, n
         break
 
-    landed_rows = []
-    for cols in tsv_rows(os.path.join(fd, "landed.tsv")):
-        if not cols or not cols[0]:
-            continue
-        t = epoch(cols[0])
-        if t is None or not (t0 <= t <= t1):
-            continue
-        if ver and (len(cols) < 2 or str(cols[1]).strip() != ver):
-            continue
-        landed_rows.append({"t": t, "ver": clean(cols[1]) if len(cols) > 1 else "",
-                            "branch": clean(cols[2]) if len(cols) > 2 else ""})
+    landed_rows = [lr for lr in landed if t0 <= lr["t"] <= t1 and (not ver or lr["ver"] == ver)]
 
     bypass_true = hold_resolved = 0
     bypass_by_gate, blocked_by_gate = {}, {}
@@ -880,16 +1043,22 @@ def project_snapshot(root, t0, t1, now, tz="local", ver=""):
     for cols in acc_all:
         if len(cols) > 1 and str(cols[1]).strip():
             versions.add(clean(cols[1]))
-    for cols in tsv_rows(os.path.join(fd, "landed.tsv")):
-        if len(cols) > 1 and str(cols[1]).strip():
-            versions.add(clean(cols[1]))
+    for lr in landed:
+        if lr["ver"]:
+            versions.add(lr["ver"])
+
+    _mark_legacy_rework(rows, landed)
+    size_all = _jsonl_window(os.path.join(fd, "metrics-size.jsonl"), 0.0, float("inf"))
+    deliveries = _deliveries(name, rows, jsonl_rows(os.path.join(fd, "tally.jsonl")), size_all,
+                             acc_raw, landed, landed_rows, maps)
 
     return {
         "name": name, "project": name, "root": root,
         "rows": rows, "costs": inwin, "accepts": acc_raw,
         "accept_entries": entries, "author_map": maps,
         "judge_rows": judge_rows,
-        "landed": len(landed_rows), "landed_rows": landed_rows,
+        "landed": len(landed_rows), "landed_rows": landed_rows, "landed_all": landed,
+        "deliveries": deliveries,
         "bypass": bypass_true, "bypass_true": bypass_true, "hold_resolved": hold_resolved,
         "bypass_by_gate": bypass_by_gate, "blocked_by_gate": blocked_by_gate,
         "handoff_gaps": handoff_gaps(rows, t0, t1),
@@ -963,7 +1132,10 @@ def _enabled_engine_set():
             pass
     if val:
         explicit = True
-        return sorted({x for x in val.replace(",", " ").split() if x}), explicit
+        # 显式写 none（大小写无关）就是一家工人都不启用：不把 "none" 当引擎名，也不回退去扫目录
+        # （扫描会把本机装过的都算启用，和“全停”正好相反）。混着写时只认真名字，其余照旧。
+        real = sorted({x for x in val.replace(",", " ").split() if x and x.lower() != "none"})
+        return real if real else set(), explicit
     names = set()
     for d, need_cmd in ((os.path.join(fac_home(), "engines"), False), (os.path.join(HERE, "engines"), True)):
         try:
@@ -1116,6 +1288,13 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
                 eb[fk] += 1
         eentries = [e for e in first_entries if e.get("author_engine") == eng]
         efp = first_pass_stats(eentries, entries=True)
+        ekind = dict((k, 0) for k in KIND_BUCKETS)   # 5 维工种完成件数：只看窗口内的成功收工行
+        for r in erows:
+            if r.get("rc") != 0:
+                continue
+            kind = _kind_of(r)
+            if kind:
+                ekind[kind] += 1
         cool = cooldown_info(eng, now)
         cool_text = format_cooldown(cool["until"], cool["reason"], now, tz) if cool else ""
         wstat = stat_block([r.get("wall_s") for r in erows])
@@ -1162,7 +1341,7 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
             "health_score": hrow.get("score") if hrow else None,
             "static_cap": static_cap, "effective_cap": effective_cap,
             "throttled": throttled,
-            "total": len(erows), "done": edone,
+            "total": len(erows), "done": edone, "by_kind": ekind,
             "rate": pct(edone, len(erows)), "success_rate": pct(edone, len(erows)),
             "merged": merged_by_engine.get(eng, 0),
             "quota": eb["quota"], "engine_fault": eb["engine_fault"], "timeout": eb[TIMEOUT_KIND],
@@ -1228,9 +1407,18 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
         "grades": grades,
     }
     versions = sorted({v for p in ps for v in (p.get("versions_seen") or []) if v}, key=_version_key)
+    # 逐笔交付明细：几个项目的合起来按合入时间倒序（新的在上）；merged_t 只用来排序，不往外输出
+    deliveries = []
+    for p in ps:
+        for d in p.get("deliveries") or []:
+            item = dict(d)
+            item.pop("merged_t", None)
+            deliveries.append((d.get("merged_t") or 0.0, item))
+    deliveries.sort(key=lambda x: -x[0])
     return {
         "projects_data": ps, "overview": overview,
         "engines": engine_rows, "projects": project_rows,
+        "deliveries": [x[1] for x in deliveries],
         "cache_rows": all_cache_rows, "incr_rows": all_incr_rows,
         "efficiency": {"cache": cache_block, "incremental": incr_block},
         "diff_size": diff_size_block, "reminders": reminders,
@@ -1444,9 +1632,28 @@ def _series_block(ps, now, t0, t1, days, tz="local"):
     return {"granularity": granularity, "buckets": buckets}
 
 
-def snapshot(roots, now=None, days=7.0, project=None, period=None, ver=None, tz="local", compare=None):
-    """统一复盘快照：fac report --json 与 board 数据 API 共用这一份（schema: 2，向后兼容）。"""
+def _range_window(from_ts, to_ts):
+    """自定义起止窗口：两个一起给、都有、from < to、跨度不超过 MAX_RANGE_DAYS；认不出就抛 ValueError。没给返回 None。"""
+    if from_ts is None and to_ts is None:
+        return None
+    if from_ts is None or to_ts is None:
+        raise ValueError("from_ts 和 to_ts 要一起给：只给一头，窗口的另一头不知道")
+    a, b = epoch(from_ts), epoch(to_ts)
+    if a is None or b is None:
+        raise ValueError("认不出 from_ts / to_ts：写 ISO-8601（2026-01-02T03:04:05）或 epoch 秒")
+    if a >= b:
+        raise ValueError("from_ts 要早于 to_ts：现在 from_ts={}、to_ts={}".format(iso(a), iso(b)))
+    if b - a > MAX_RANGE_DAYS * DAY_S:
+        raise ValueError("窗口跨度超过 {:g} 天：现在 {:g} 天".format(MAX_RANGE_DAYS, (b - a) / DAY_S))
+    return a, b
+
+
+def snapshot(roots, now=None, days=7.0, project=None, period=None, ver=None, tz="local", compare=None,
+             from_ts=None, to_ts=None):
+    """统一复盘快照：fac report --json 与 board 数据 API 共用这一份（schema: 2，向后兼容）。
+    from_ts / to_ts 给自定义起止窗口（ISO-8601 或 epoch 秒）；不给时照旧看 days / period / ver。"""
     now = time.time() if now is None else float(now)
+    window = _range_window(from_ts, to_ts)
     try:
         days = float(days)
     except (TypeError, ValueError):
@@ -1463,6 +1670,11 @@ def snapshot(roots, now=None, days=7.0, project=None, period=None, ver=None, tz=
     mode = "ver" if ver else ("period" if period else "days")
     t1 = now + 1.0
     t0 = 0.0 if mode == "ver" else now - days * DAY_S
+    if window:
+        t0, t1 = window
+        if not ver:
+            mode = "range"
+        days = (t1 - t0) / DAY_S   # delta 和曲线照这个窗口的等长做，不再用 days 参数
     if roots is None:
         roots = registered_roots()
     seen, clean_roots = set(), []
@@ -1507,14 +1719,15 @@ def snapshot(roots, now=None, days=7.0, project=None, period=None, ver=None, tz=
             tgt_core = _analyze_core(clean_roots, now, 0.0, t1, tz=tz_norm, ver=vb, pricing=pricing)
             compare_block = _compare_block(base_core, tgt_core, va, vb, "versions")
 
-    series = _series_block(core["projects_data"], now, t0, t1, days, tz_norm)
+    series = _series_block(core["projects_data"], t1 if window else now, t0, t1, days, tz_norm)
     return {
         "schema": 2,
-        "days": days, "from": iso(t0) if t0 > 0 else "", "to": iso(now), "now": now,
+        "days": days, "from": iso(t0) if t0 > 0 else "", "to": iso(t1 if window else now), "now": now,
         "scope": {"mode": mode, "days": days, "ver": ver or "", "tz": tz_label(tz_norm, now)},
         "project_names": [p["name"] for p in core["projects"]],
         "projects": core["projects"], "by_project": core["projects"],
         "engines": core["engines"], "by_engine": core["engines"],
+        "deliveries": core["deliveries"],
         "overview": ov,
         "delta": delta,
         "series": series,

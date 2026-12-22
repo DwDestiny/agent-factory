@@ -3177,7 +3177,9 @@ def write_rework(root, st, thing, plan):
     src = os.path.join(root, "_tmp", "factory", plan.get("author_job") or thing, "brief.md")
     brief = read_text(src)
     n = int((st.get("rounds") or {}).get(thing, 0))
-    lines = ["角色：作者", "工作树：" + os.path.relpath(author_tree(root, thing), root)]
+    # 头部写上类型：收工时 fac 照这一行把 type 写进 cost.jsonl，复盘按 type 把返工记进 debug（见 scripts/report.py 的 by_kind）
+    lines = ["角色：作者", "类型：返工（第 {} 轮）".format(max(n, 1)),
+             "工作树：" + os.path.relpath(author_tree(root, thing), root)]
     for key in ("地盘", "预估"):
         val = head_value(brief, key)
         if val:
