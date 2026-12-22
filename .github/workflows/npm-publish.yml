@@ -1,0 +1,105 @@
+name: Publish npm Package (OIDC)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag ref to publish (e.g. v0.14.0-beta.2)'
+        required: false
+        type: string
+
+concurrency:
+  group: npm-publish-${{ github.event.release.tag_name || inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.ref || github.ref }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade and verify npm
+        run: |
+          set -euo pipefail
+          cur="$(npm --version)"
+          lowest="$(printf '%s\n%s\n' "11.5.1" "$cur" | sort -V | head -n1)"
+          if [ "$lowest" != "11.5.1" ]; then
+            npm install -g npm@11.5.1
+          fi
+          node -v
+          npm -v
+          npm_ver="$(npm --version)"
+          lowest="$(printf '%s\n%s\n' "11.5.1" "$npm_ver" | sort -V | head -n1)"
+          if [ "$lowest" != "11.5.1" ]; then
+            echo "npm >= 11.5.1 is required for Trusted Publishing"
+            exit 1
+          fi
+
+      - name: Validate version and derive dist-tag
+        id: validate
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name || inputs.ref || '' }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="$(node -p "require('./package.json').name")"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          echo "Package: ${PKG_NAME}@${PKG_VER}"
+          [ "$PKG_NAME" = "@destinydw/agent-factory" ] || { echo "Unexpected package name: $PKG_NAME"; exit 1; }
+          if ! printf '%s' "$PKG_VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$'; then
+            echo "Invalid version format: $PKG_VER"
+            exit 1
+          fi
+          if [ -n "${TAG_NAME}" ]; then
+            [ "${TAG_NAME}" = "v${PKG_VER}" ] || { echo "Tag mismatch: ${TAG_NAME} != v${PKG_VER}"; exit 1; }
+          fi
+          if printf '%s' "$PKG_VER" | grep -q -- '-beta\.'; then
+            DIST_TAG="beta"
+          else
+            DIST_TAG="latest"
+          fi
+          echo "dist_tag=${DIST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "pkg_ver=${PKG_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Check if version already published
+        id: check_published
+        env:
+          PKG_NAME: ${{ steps.validate.outputs.pkg_name }}
+          PKG_VER: ${{ steps.validate.outputs.pkg_ver }}
+        run: |
+          set -euo pipefail
+          if npm view "${PKG_NAME}@${PKG_VER}" version --registry=https://registry.npmjs.org/ >/tmp/npm-view.txt 2>&1; then
+            echo "Version ${PKG_NAME}@${PKG_VER} already published; skipping."
+            cat /tmp/npm-view.txt
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Version not published yet; proceeding."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pack dry run
+        if: steps.check_published.outputs.published != 'true'
+        run: npm pack --dry-run
+
+      - name: Publish
+        if: steps.check_published.outputs.published != 'true'
+        env:
+          DIST_TAG: ${{ steps.validate.outputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          npm publish --access public --provenance --tag "$DIST_TAG" --registry=https://registry.npmjs.org/
