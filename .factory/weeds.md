@@ -152,6 +152,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：远端连续 2 次同类模型错误就熔断，把原因和进度写进 stdout；pull 空字节而心跳已有 57,571 B 时先重拉 | proto-report-deliveries（pi-beam）2026-12-22：out-pi-beam/stdout.txt 0B、rc=1，无提交（fac-wip.sha 空、fac-wip-log 只有基线 5 条），brief 的 A1/A2 一条没交 | 无 | 待拔根 |
+| 过程差评·效率：同一报错两次即停、换家或先跑 5 分钟 smoke 任务书验证远端通路 | proto-report-deliveries（pi-beam）2026-12-22：3 分钟（1797933768→1797933948）内把同一请求原样重试 4 次，输出字节从 12,308 涨到 57,571 后停住，0 工具输出落地 | 无 | 待拔根 |
+| 过程差评·要求：同上报错熔断+收尾固化；试放用 smoke 任务书，别用 30 分钟正式书 | proto-switches-places（pi-subq）2026-12-22：out-pi-subq/stdout.txt 0B、rc=1；fac-wip.sha 空；A1/A2 未交；driver-remote 只有 4 行模型出错 | 无 | 待拔根 |
+| 过程差评·效率：心跳字节涨而改动 0 即判空转，提前收；pull 后核对字节，不对就重拉 | proto-switches-places（pi-subq）2026-12-22：6 分钟（1797933293→1797933654）内输出字节从 12,469 涨到 1,968,060、改动数始终 0，最终 0 字节交付，全部丢掉 | 无 | 待拔根 |
+| 过程差评·要求：同报错两次熔断换家；远端 pull 空时重拉并固化 handover | proto-switches-places（pi-beam）2026-12-22：out-pi-beam/stdout.txt 0B、rc=1；fac-wip-log 只有基线；driver-remote 4 行模型出错；未交 A1/A2 | 无 | 待拔根 |
+| 过程差评·效率：连续同类错误停止重试，先验远端可跑再派正式活 | proto-switches-places（pi-beam）2026-12-22：3 分钟（1797933739→1797933919）原样重试 4 次，字节 12,469→57,688 后停，0 产出 | 无 | 待拔根 |
 | 过程差评·要求：验收前先按 verify-factory/SKILL.md 走用户入口与地图行，落 verdict/must-real.txt | v014-npm-oidc-验收（opencode）2026-12-22：result.json worker_rc=1，stdout.txt 仅 opencode --help 帮助输出，无 verdict/证据/提交 | 无 | 待拔根 |
 | 过程差评·效率：派前确认模型/引擎可用并按判据点名跑自检与体检命令 | v014-npm-oidc-验收（opencode）2026-12-22：raw.ndjson 仅 28 行、无任何检查命令执行，空转帮助输出 | 无 | 待拔根 |
 | 过程差评·规矩：开工先落 notes/verdict 骨架，失败前把原因固化进 stdout | v014-npm-oidc-验收（opencode）2026-12-22：常设规则要求没做完也写做到哪/卡在哪；stdout/result 无失败交代，worker_rc=1 | 无 | 待拔根 |
