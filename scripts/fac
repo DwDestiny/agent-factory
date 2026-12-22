@@ -35,6 +35,7 @@ types) exec python3 "$HERE/flow.py" types;;
 dispatch) exec python3 "$HERE/dispatch.py" --root "$ROOT" "${@:2}";;   # 调度室是全机的事，不要求在 git 仓库里；join/leave 才要项目根
 report) exec python3 "$HERE/report.py" "${@:2}";;   # 一键复盘：scripts/report.py（默认当前项目近 7 天；--all/--project/--days/--period/--ver/--compare/--md/--tz/--json/--root）
 board) exec python3 "$HERE/board.py" "${@:2}";;   # 厂况页也是全机的事，不要求在 git 仓库里
+proto) exec python3 "$HERE/proto.py" "${@:2}";;   # YCP v1 控制协议（scripts/proto.py）：全机的事，不要求在 git 仓库里，也不吃静态 config 快照
 patrol) exec python3 "$HERE/patrol.py" "${@:2}";;
 issue-report) exec python3 "$HERE/issue_report.py" "${@:2}";;
 adopt) exec python3 "$HERE/adopt.py" --root "$ROOT" "${@:2}";;
@@ -103,8 +104,18 @@ BASE="${FAC_BASE:-main}"
 VER="$(sed -n 's/^> \([0-9][^ ]*\) .*/\1/p' "$SKD/SKILL.md" | head -1)"
 # 工人接口：engines/<名字> <工作树> <任务书> <输出目录> <限时秒数>。先找 ~/.config/factory/engines，再找本 skill 的 engines。
 engine() { local d; for d in "$CFG/engines" "$HERE/engines"; do [ -x "$d/$1" ] && { echo "$d/$1"; return 0; }; done; return 1; }
-engines() { local f; [ -n "${FAC_ENGINES:-}" ] && { echo "$FAC_ENGINES" | tr ', ' '\n\n' | sed '/^$/d'; return; }
+engines() { local f el
+  if [ -n "${FAC_ENGINES:-}" ]; then
+    el="$(printf '%s' "$FAC_ENGINES" | tr '[:upper:]' '[:lower:]' | tr -d ' ,')"
+    [ "$el" != none ] || return 0   # FAC_ENGINES=none：一家都不派，绝不回退扫 engines/
+    echo "$FAC_ENGINES" | tr ', ' '\n\n' | sed '/^$/d'; return
+  fi
   { for f in "$CFG"/engines/*; do [ -x "$f" ] && basename "$f"; done; for f in "$HERE"/engines/*; do [ -x "$f" ] && command -v "$(basename "$f")" >/dev/null && basename "$f"; done; } | sort -u; }
+# 本机 CLI 策略护栏：YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS 点名的家在本机一律不启动（远端 SSH 场所照旧放行）
+blocked_cli_list() { printf '%s,%s\n' "${YCP_BLOCKED_HARNESSES:-}" "${FAC_BLOCKED_CLIS:-}" | tr '[:upper:]' '[:lower:]' | tr ', ' '\n\n' | sed '/^$/d'; }
+blocked_harness() { local h; h="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"; [ -n "$h" ] || return 1
+  blocked_cli_list | grep -qxF "$h"; }
+harness_of() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import places; print(places.cli_of(sys.argv[2]))' "$HERE" "${1:-}" 2>/dev/null || printf '%s\n' "${1:-}"; }
 # 启动脚本开头写的“# 同一家：某人”（独占一行、顶格，和“# 用的命令：”同一种读法）；没写返回空
 samefam() { local ep; ep="$(engine "${1:-}")" || return 0
   head -c 4000 "$ep" 2>/dev/null | sed -n -e 's/^#[[:space:]]*同一家：[[:space:]]*\([A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' -e 's/^#[[:space:]]*同一家:[[:space:]]*\([A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' | head -1; }
@@ -1597,8 +1608,11 @@ align)
   case "${1:-}" in --check) echo "提示词没有冲突"; exit 0;; *) echo "用法：fac align --check" >&2; exit 2;; esac ;;
 agents)
   if [ "${1:-}" = use ]; then   # 用户看过清单、定了用哪几家：记进本机配置，以后自动选人只在这里面选
-    shift; [ $# -ge 1 ] || die "用法：fac agents use <工人名…>，先跑 fac agents 看有哪些"
-    for g in "$@"; do engine "$g" >/dev/null || die "没有 ${g} 的启动脚本，fac agents 里列的才能用"; done
+    shift; [ $# -ge 1 ] || die "用法：fac agents use <工人名…>|none，先跑 fac agents 看有哪些"
+    for g in "$@"; do
+      case "$(printf '%s' "$g" | tr '[:upper:]' '[:lower:]')" in none) continue;; esac   # none：一家都不派，不回退扫 engines/
+      engine "$g" >/dev/null || die "没有 ${g} 的启动脚本，fac agents 里列的才能用"
+    done
     mkdir -p "$CFG" && { grep -v '^FAC_ENGINES=' "$CFG/config" 2>/dev/null; echo "FAC_ENGINES=$*"; } > "$CFG/config.new" && mv "$CFG/config.new" "$CFG/config" || die "写不进 $CFG/config"
     echo "记下了：以后只派 $*。要改再跑一次 fac agents use"; exit 0
   fi
@@ -2127,6 +2141,13 @@ PYM
     ;;
   local)
   # 本机也是同一套场所：place() 已登记，下面只启动。systemd 有就进资源组，没有就照跑。
+  # 本机 CLI 策略护栏：点名的家在本机不启动（远端 SSH 场所不受影响），拒绝启动并退 126
+  bh="$(harness_of "$eng")"
+  if blocked_harness "$bh" || blocked_harness "$eng"; then
+    echo "本机不启动 ${eng}（${bh} 在 YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS 里）：换一家工人，或把这件活派到远端场所" >&2
+    [ -d "${out:-}" ] && echo 126 > "$out/rc"
+    exit 126
+  fi
   unit="fac-$(echo "$job" | tr -c 'A-Za-z0-9_-' '-')-$$"
   export FAC_WORKER_ROLE="$role"
   w=("$ep" "$wt" "$full" "$out" "$tmo"); append_cost start; rm -f "$out/rc"
