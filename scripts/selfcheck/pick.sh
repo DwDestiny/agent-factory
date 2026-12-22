@@ -94,6 +94,7 @@ pstep FAC_PREFER='小改=engb'; b=$?
 waitfor '[ -f _tmp/factory/p2small/out-engb/rc ]' 30; c=$?
 grep -q '派：p2small（engb，作者）' "$T/walk.log"; d=$?
 idle; clnq
+rm -f "$CF/affinity.json"   # 清掉上一条的热表：无额度同项目热引擎会合法连派保缓存，这里单测 FAC_PREFER 类型匹配不掺亲和
 printf '角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n地盘：pick/p2plain/**\n预估：20 分 100 行\n\n# 改\n' | qb p2plain
 outside bash "$F" add p2plain > "$T/add4" 2>&1; e=$?
 pstep FAC_PREFER='小改=engb'; f=$?
@@ -1994,3 +1995,42 @@ has "$balfam31" 'keep c1 NOSW' && has "$balfam31" 'cool c2 同家族均衡：' &
 rm -rf "$D31"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--31 a=$a b=$b--"; echo "$balfam31"; }
 ok "同家族无额度保缓存：点名健康且双方查不到额度时即使近期 10 次 vs 0 次也不切走；冷却/刚限流/并发满立刻改派健康同家兄弟 $a$b" $r
+
+# 32. 全冷却放宽兜底选最早恢复：免费冷却 5 小时 vs 订阅冷却 20 分钟选订阅 20 分钟；5 小时 vs 2 天选 5 小时；
+#     差 ≤60 秒并列仍按原档位优先免费（超过 60 秒则选更早恢复的）；存在在役 capped 候选时仍压过任何冷却引擎
+#     （负向核对：放宽兜底不按恢复时间筛选，第一条会按免费优先选 5 小时的 fz5，红；去掉 60 秒并列宽容，第三条红）
+D32="$T/cool32"; DH32="$D32/h"; DR32="$D32/r"
+mkdir -p "$DH32/engines" "$DH32/cooldown" "$DR32/_tmp/factory"
+for e in fz5 sz20 fz5b sz2d fzlate szearly fcool; do printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$DH32/engines/$e"; done
+for e in sz20 sz2d szearly cpay; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$DH32/engines/$e"; done
+chmod +x "$DH32/engines/"*
+for spec in 'fz5 18000' 'sz20 1200' 'fz5b 18000' 'sz2d 172800' 'fzlate 1830' 'szearly 1800' 'fcool 18000'; do set -- $spec; printf '%d 测额度\n' "$(( $(date +%s) + $2 ))" > "$DH32/cooldown/$1"; done
+cool32="$(FAC_HOME="$DH32" python3 - "$H" "$DR32" "$DH32" <<'PYC32'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing, quota
+root, home = sys.argv[2], sys.argv[3]
+def pick(names):
+    os.environ["FAC_ENGINES"] = names
+    return quota.select_engine(root, "作者").get("engine")
+print("min20", pick("fz5 sz20"))
+print("min5h", pick("fz5b sz2d"))
+print("tie60", pick("fzlate szearly"))
+now = int(time.time())
+open(os.path.join(home, "cooldown", "fzlate"), "w", encoding="utf-8").write("%d 测额度\n" % (now + 1890))
+print("over60", pick("fzlate szearly"))
+os.environ["FAC_CAP_CPAY"] = "1"
+row = {"kind": "worker", "cpu": 0.1, "mem": 0.1, "pid": os.getpid(), "proc_start": placing.process_start(os.getpid()),
+       "ts": time.time(), "remote_pid": "", "job": "blk32", "engine": "cpay", "role": "作者", "project": "r",
+       "place": "本机", "place_type": "local", "conn": "", "group": ""}
+with placing.lease_lock():
+    lf = placing.write_lease(row)
+print("livemax", pick("cpay fcool"))
+os.unlink(lf)
+os.environ.pop("FAC_CAP_CPAY", None)
+PYC32
+)"; a=$?
+has "$cool32" 'min20 sz20' && has "$cool32" 'min5h fz5b' && has "$cool32" 'tie60 fzlate' && has "$cool32" 'over60 szearly' && has "$cool32" 'livemax cpay'; b=$?
+rm -rf "$D32"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--32 a=$a b=$b--"; echo "$cool32"; }
+ok "全冷却最早恢复：5h 免费 vs 20m 订阅选订阅，5h vs 2天选 5h，差≤60秒并列仍按原档位优先免费、>60秒选更早恢复；在役 capped 候选仍压过任何冷却引擎 $a$b" $r
