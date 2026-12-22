@@ -1137,6 +1137,61 @@ rm -rf "$CF/quota"; rm -f "$EN/fsub" "$EN/ffree" "$EN/fsub2"
 [ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--14e fq=$fq agfree=$agfree dsfree=$dsfree rc=$a$b$c$d$e$f--"; }
 ok "免费引擎不串读同家族订阅额度：read_quota 返回 None、不显示订阅余额，fac agents/dispatch status 也不挂订阅套餐；订阅档兄弟仍照旧回退（${a}${b}${c}${d}${e}${f}）" $r
 
+# 14e2. 按量引擎不回退读同家族订阅额度：pi 订阅账号 98.9% 停派时，订阅变体 pi-fast 照常回退停派；
+#       按量 pi-pay 与免费 pi-free 的 read_quota 返回 None、engine_block_line 放行；select_engine 按 免费→订阅→按量 三档选，
+#       免费与订阅都不可用时落到按量兜底 pi-pay
+payhome="$T/payhome"; rm -rf "$payhome"; mkdir -p "$payhome/engines" "$payhome/quota"
+cat > "$payhome/engines/pi" <<'ES'
+#!/usr/bin/env bash
+# 收费：订阅
+echo 0 > "$3/rc"; printf '报告\n' > "$3/stdout.txt"
+ES
+{ printf '#!/usr/bin/env bash\n# 同一家：pi\n# 收费：订阅\n'; tail -n +2 "$payhome/engines/pi"; } > "$payhome/engines/pi-fast"
+{ printf '#!/usr/bin/env bash\n# 同一家：pi\n# 收费：按量\n'; tail -n +2 "$payhome/engines/pi"; } > "$payhome/engines/pi-pay"
+{ printf '#!/usr/bin/env bash\n# 同一家：pi\n# 收费：免费\n'; tail -n +2 "$payhome/engines/pi"; } > "$payhome/engines/pi-free"
+chmod +x "$payhome/engines/pi" "$payhome/engines/pi-fast" "$payhome/engines/pi-pay" "$payhome/engines/pi-free"
+python3 - "$payhome/quota/pi.json" <<'PYB14P'
+import datetime,json,time
+n=time.time(); iso=lambda t: datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace("+00:00","Z")
+open(__import__("sys").argv[1],"w").write(json.dumps({"plan":"订阅套餐","checked_at":n,"left_usd":12.5,"windows":[{"name":"周","used_pct":98.9,"resets_at":iso(n+3600)}]}))
+PYB14P
+pq="$(FAC_HOME="$payhome" FAC_ENGINES='pi pi-fast pi-pay pi-free' python3 - "$H" "$payhome" <<'PYB14Q'
+import sys, os, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+os.environ.setdefault("FAC_HOME", sys.argv[2])
+import quota, places
+q_fast=quota.read_quota("pi-fast"); q_pay=quota.read_quota("pi-pay"); q_free=quota.read_quota("pi-free")
+print("fastOK", bool(q_fast and q_fast.get("plan")=="订阅套餐"))
+print("payNone", q_pay is None)
+print("freeNone", q_free is None)
+now=time.time()
+lp,kindp,_=quota.engine_block_line("", "pi", now=now)
+lf,kindf,_=quota.engine_block_line("", "pi-fast", now=now)
+lpa,kindpa,_=quota.engine_block_line("", "pi-pay", now=now)
+lfr,kindfr,_=quota.engine_block_line("", "pi-free", now=now)
+print("piBlocked", bool(lp) and kindp=="quota95")
+print("fastBlocked", bool(lf) and kindf=="quota95")
+print("payAllowed", lpa=="" and kindpa=="")
+print("freeAllowed", lfr=="" and kindfr=="")
+r1=quota.select_engine(".", "调研").get("engine","")
+print("selectedFree", r1)
+PYB14Q
+)"; a=$?
+has "$pq" 'fastOK True' && has "$pq" 'payNone True' && has "$pq" 'freeNone True' && has "$pq" 'piBlocked True' && has "$pq" 'fastBlocked True' && has "$pq" 'payAllowed True' && has "$pq" 'freeAllowed True' && has "$pq" 'selectedFree pi-free'; b=$?
+pq2="$(FAC_HOME="$payhome" FAC_ENGINES='pi pi-fast pi-pay' python3 - "$H" "$payhome" <<'PYB14R'
+import sys, os
+sys.path.insert(0, sys.argv[1] + "/scripts")
+os.environ.setdefault("FAC_HOME", sys.argv[2])
+import quota
+r=quota.select_engine(".", "调研").get("engine","")
+print("selectedPayg", r)
+PYB14R
+)"; c=$?
+has "$pq2" 'selectedPayg pi-pay'; d=$?
+rm -rf "$payhome"
+[ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--14e2 pq=$pq pq2=$pq2 rc=$a$b$c$d--"; }
+ok "按量引擎不回退订阅额度：订阅变体 pi-fast 照常停派；pi-pay/pi-free read_quota 为 None 且放行；select_engine 免费优先、免费与订阅不可用时落到 pi-pay（${a}${b}${c}${d}）" $r
+
 # 14f. 同家族替派不跨收费档、不自动选 -fast：点名订阅账号 k1 过 85% 或冷却，
 #      同家族存在额度更宽裕的按量档 k1-pay（1%）和 -fast 档 k1-fast（1%），
 #      也只能改派同收费档、非 -fast 的兄弟 k1a（30%），balance_family_engine 与 fac next --job 一致；
