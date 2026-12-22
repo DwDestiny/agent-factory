@@ -289,3 +289,137 @@ done
 if [ -s "$H/.github/ISSUE_TEMPLATE/config.yml" ] && ! grep -q '^contact_links:' "$H/.github/ISSUE_TEMPLATE/config.yml"; then community_bad="${community_bad}config.yml 缺 contact_links；"; fi
 if [ -s "$H/CITATION.cff" ] && ! grep -q '^cff-version:' "$H/CITATION.cff"; then community_bad="${community_bad}CITATION.cff 缺 cff-version；"; fi
 [ -z "$community_bad" ]; ok "开源社区信任模板齐全、非空、结构合法（Issue 表单含 name/body，config 含 contact_links，CITATION 含 cff-version）$community_bad" $?
+
+# npm Trusted Publishing 工作流：静态安全/OIDC 核验（release published、无 push、OIDC 权限、Node 22、固定 npm@11.5.1 且保留 >=11.5.1 强校验、查重写 GITHUB_OUTPUT 并门控 pack/publish、--provenance/--access public、beta 路由、无 NPM_TOKEN、run 中无表达式注入）；复用 scripts/ci_kit.py 的标准库兜底解析，python3 -S 模拟无 PyYAML
+# 输出先落临时文件再读回来，不把 here-doc 包在 $( ... ) 里：macOS 自带的 bash 3.2 解析命令替换里的 here-doc 会把正文中的 ${ 当成没闭合的参数展开，报 unexpected EOF
+# 文字这节在夹具以前跑，没有 $T，临时目录自己建
+npmwf_td="$(mktemp -d)"; npmwf_of="$npmwf_td/out"
+python3 -S - "$H" > "$npmwf_of" 2>&1 <<'PY'
+import re, sys
+
+def run_blocks(raw):
+    lines = raw.splitlines(); out = []; i = 0
+    def ind(line): return len(line) - len(line.lstrip(" "))
+    while i < len(lines):
+        if not re.match(r"^\s*run:\s*[|>][+-]?\s*$", lines[i]):
+            i += 1; continue
+        base = ind(lines[i]); i += 1; buf = []
+        while i < len(lines):
+            line = lines[i]
+            if line.strip() and ind(line) <= base: break
+            buf.append(line); i += 1
+        while buf and not buf[-1].strip(): buf.pop()
+        mi = min((ind(x) for x in buf if x.strip()), default=base + 1)
+        vals = [x[mi:] if x.strip() else "" for x in buf]
+        out.append("\n".join(vals) + ("\n" if vals else ""))
+    return out
+
+def is_false(v):
+    return v is False or str(v).lower() == "false"
+
+def validate(raw):
+    errs = []
+    try: doc = ci_kit._load_workflow_doc(raw, "npm-publish.yml")
+    except Exception as e: return ["parse: %s" % e]
+    if not isinstance(doc, dict): return ["top not map"]
+    onv = doc.get("on")
+    if not isinstance(onv, dict): errs.append("on not map")
+    else:
+        if "push" in onv: errs.append("has push trigger")
+        rel = onv.get("release")
+        if not (isinstance(rel, dict) and "published" in (rel.get("types") or [])): errs.append("release published missing")
+        wd = onv.get("workflow_dispatch")
+        if not isinstance(wd, dict): errs.append("no workflow_dispatch")
+        else:
+            ref = ((wd.get("inputs") or {}).get("ref") or {})
+            if not is_false(ref.get("required")): errs.append("ref not optional")
+            if ref.get("type") != "string": errs.append("ref type not string")
+            if "Tag ref to publish" not in str(ref.get("description", "")): errs.append("ref description missing")
+    if doc.get("name") != "Publish npm Package (OIDC)": errs.append("name mismatch")
+    conc = doc.get("concurrency") or {}
+    if not is_false(conc.get("cancel-in-progress")): errs.append("cancel-in-progress not false")
+    if "npm-publish-" not in str(conc.get("group", "")): errs.append("concurrency group missing")
+    perms = doc.get("permissions") or {}
+    if perms.get("contents") != "read": errs.append("contents perm")
+    if perms.get("id-token") != "write": errs.append("id-token perm")
+    job = ((doc.get("jobs") or {}).get("publish") or {})
+    if not job: errs.append("no publish job"); return errs
+    if job.get("runs-on") != "ubuntu-latest": errs.append("runs-on")
+    steps = job.get("steps") or []
+    blocks = run_blocks(raw)
+    want_blocks = [s for s in steps if isinstance(s, dict) and str(s.get("run", "")) in ("|", "|-", "|+", ">", ">-", ">+")]
+    if len(blocks) != len(want_blocks): errs.append("run block parse mismatch")
+    else:
+        for s, b in zip(want_blocks, blocks): s["run"] = b
+    byname = {}
+    for s in steps:
+        if isinstance(s, dict): byname[str(s.get("name"))] = s
+    checkout = [s for s in steps if isinstance(s, dict) and str(s.get("uses", "")).startswith("actions/checkout@")]
+    checkout_ref = "$" + "{{ github.event.release.tag_name || inputs.ref || github.ref }}"
+    if not checkout or checkout_ref not in str((checkout[0].get("with") or {}).get("ref", "")):
+        errs.append("checkout ref")
+    setup = [s for s in steps if isinstance(s, dict) and str(s.get("uses", "")).startswith("actions/setup-node@")]
+    if not setup: errs.append("no setup-node")
+    else:
+        w = setup[0].get("with") or {}
+        if str(w.get("node-version")) != "22": errs.append("node version")
+        if w.get("registry-url") != "https://registry.npmjs.org": errs.append("registry url")
+    uprun = str((byname.get("Upgrade and verify npm") or {}).get("run", ""))
+    if "npm@latest" in raw: errs.append("floating npm@latest")
+    if not re.search(r"npm\s+install\s+-g\s+npm@11\.5\.1(?:\s|$)", uprun): errs.append("fixed npm@11.5.1 install missing")
+    if "npm_ver" not in uprun or "exit 1" not in uprun or "npm >= 11.5.1 is required" not in uprun:
+        errs.append("npm >=11.5.1 strong check missing")
+    valrun = str((byname.get("Validate version and derive dist-tag") or {}).get("run", ""))
+    for needle, err in (("@destinydw/agent-factory", "package name pin missing"), ("DIST_TAG", "dist tag missing"), ('DIST_TAG="beta"', "beta assignment missing"), ('DIST_TAG="latest"', "latest assignment missing"), ('dist_tag=${DIST_TAG}', "dist-tag output missing")):
+        if needle not in valrun: errs.append(err)
+    chk = byname.get("Check if version already published") or {}
+    chkrun = str(chk.get("run", ""))
+    if chk.get("id") != "check_published": errs.append("check_published id missing")
+    for value in ("true", "false"):
+        if not re.search(r"published=%s[^\n]*GITHUB_OUTPUT|GITHUB_OUTPUT[^\n]*published=%s" % (value, value), chkrun):
+            errs.append("published=%s GITHUB_OUTPUT missing" % value)
+    gate = "steps.check_published.outputs.published != 'true'"
+    for name in ("Pack dry run", "Publish"):
+        step = byname.get(name) or {}
+        if step.get("if") != gate: errs.append(name + " if gate missing")
+    packrun = str((byname.get("Pack dry run") or {}).get("run", ""))
+    pubrun = str((byname.get("Publish") or {}).get("run", ""))
+    if "npm pack --dry-run" not in packrun: errs.append("pack dry-run missing")
+    if "npm publish" not in pubrun: errs.append("publish missing")
+    if "--provenance" not in pubrun: errs.append("provenance missing")
+    if "--access public" not in pubrun: errs.append("access public exact missing")
+    if "--tag \"$DIST_TAG\"" not in pubrun: errs.append("dist-tag publish argument missing")
+    if "NPM_TOKEN" in raw: errs.append("NPM_TOKEN present")
+    for s in steps:
+        if isinstance(s, dict) and ("$" + "{{ github.event.") in str(s.get("run", "")):
+            errs.append("expr injection in run"); break
+    return errs
+
+root = sys.argv[1]
+sys.path.insert(0, root + "/scripts")
+import ci_kit
+path = root + "/.github/workflows/npm-publish.yml"
+try: raw = open(path, encoding="utf-8").read()
+except OSError as e:
+    print("missing: %s" % e); sys.exit(1)
+errs = validate(raw)
+neg = []
+def expect_bad(label, old, new, needle):
+    if old not in raw:
+        neg.append(label + " mutation source missing"); return
+    bad = validate(raw.replace(old, new, 1))
+    if not any(needle in x for x in bad): neg.append(label + " not caught")
+expect_bad("pack gate", "        if: steps.check_published.outputs.published != 'true'\n        run: npm pack --dry-run", "        run: npm pack --dry-run", "Pack dry run if gate missing")
+expect_bad("publish gate", "        if: steps.check_published.outputs.published != 'true'\n        env:\n          DIST_TAG", "        env:\n          DIST_TAG", "Publish if gate missing")
+expect_bad("output true", '            echo "published=true" >> "$GITHUB_OUTPUT"\n', "", "published=true GITHUB_OUTPUT missing")
+expect_bad("output false", '            echo "published=false" >> "$GITHUB_OUTPUT"\n', "", "published=false GITHUB_OUTPUT missing")
+expect_bad("floating npm", "npm install -g npm@11.5.1", "npm install -g npm@latest", "floating npm@latest")
+expect_bad("check id", "        id: check_published\n", "", "check_published id missing")
+if neg: errs.append("negative checks failed: " + ", ".join(neg))
+if errs:
+    print("; ".join(errs)); sys.exit(1)
+print("OK ci_kit fallback/no-PyYAML, negative 6/6")
+PY
+npmwf_rc=$?
+npmwf_out="$(cat "$npmwf_of")"; rm -rf "$npmwf_td"
+[ "$npmwf_rc" = 0 ]; ok "npm-publish.yml 静态安全/OIDC 核验（release published、无 push、OIDC 权限、Node 22、固定 npm@11.5.1 且保留 >=11.5.1 强校验、查重写 GITHUB_OUTPUT 并门控 pack/publish、--provenance/--access public、beta 路由、无 NPM_TOKEN、run 中无表达式注入；python3 -S 无 PyYAML 解析，正反向样例）$npmwf_out" $?
