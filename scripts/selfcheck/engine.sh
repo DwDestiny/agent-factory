@@ -1,7 +1,7 @@
 echo "== 新工人 opencode、同一家"
 sc_fixture
 OC="$H/scripts/engines/opencode"
-mkdir -p "$T/bin" "$T/owt" "$T/ocout1" "$T/ocout2" "$T/ocout3" "$T/ocout4" "$T/ocout5" "$T/ocout6" "$T/ocout7" "$T/probeout"
+mkdir -p "$T/bin" "$T/owt" "$T/ocout1" "$T/ocout2" "$T/ocout3" "$T/ocout4" "$T/ocout5" "$T/ocout6" "$T/ocout7" "$T/probeout" "$T/ocouth" "$T/ocouth2" "$T/ocoutlow"
 printf '# 任务\n请在这个工作树里干活。\n' > "$T/obrief.md"
 # 假 opencode：按参数吐 opencode --format json 那种一行一个事件；模式由 FAKE_OC_MODE 给，调用参数和 OPENCODE_CONFIG_CONTENT 记到 FAKE_OC_LOG
 cat > "$T/bin/opencode" <<'E'
@@ -10,6 +10,20 @@ import json, os, sys, time
 mode = os.environ.get("FAKE_OC_MODE", "normal")
 args = sys.argv[1:]
 log = os.environ.get("FAKE_OC_LOG", "")
+if "--help" in args:
+    hm = os.environ.get("FAKE_OC_HELP", "v2")
+    if hm == "v1":
+        print("Usage: opencode run [options]")
+        print("  --pure")
+        print("  --variant <v>")
+        print("  --log-level ERROR")
+    else:
+        print("Usage: opencode run [options]")
+        print("  --standalone")
+        print("  --archived")
+        print("  provider/model#variant")
+        print("  --log-level <all|trace|debug|info|warn|warning|error|fatal|none>")
+    sys.exit(0)
 if log:
     with open(log, "a", encoding="utf-8") as f:
         f.write(json.dumps({"args": args, "config": os.environ.get("OPENCODE_CONFIG_CONTENT", "")}, ensure_ascii=False) + "\n")
@@ -22,6 +36,11 @@ if mode == "normal":
     emit({"type": "text", "sessionID": sid, "part": {"text": "   "}})
     emit({"type": "text", "sessionID": sid, "part": {"text": "最终报告"}})
     emit({"type": "step_finish", "sessionID": sid, "part": {"reason": "stop", "tokens": {"total": 12, "input": 8, "output": 4, "cache": {"read": 3}}}})
+    sys.exit(0)
+if mode == "v2_no_total":
+    emit({"type": "step_start", "sessionID": sid})
+    emit({"type": "text", "sessionID": sid, "part": {"text": "最终报告"}})
+    emit({"type": "step_finish", "sessionID": sid, "part": {"reason": "stop", "tokens": {"input": 8, "output": 4, "reasoning": 2, "cache": {"read": 3, "write": 1}}}})
     sys.exit(0)
 if mode == "empty":
     emit({"type": "step_start", "sessionID": sid})
@@ -133,8 +152,8 @@ FAKE_OC_MODE=last_error "$OC" "$T/owt" "$T/obrief.md" "$T/ocout3" 20 >/dev/null 
 # 2b. 中途带着错误码退：说过几句话也不算做成，退出码原样带回；思考档缺省 max，能换
 FAKE_OC_MODE=die_midway "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 2>&1; a=$?
 FAKE_OC_LOG="$T/ocvar" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 2>&1; FAC_OPENCODE_VARIANT=high FAKE_OC_LOG="$T/ocvar" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutm" 20 >/dev/null 2>&1
-b="$(grep -oE '"--variant", "[a-z]+"' "$T/ocvar" | tr -d '"\n ')"
-[ "$a" = 3 ] && [ "$b" = "--variant,max--variant,high" ]; ok "opencode 中途带错误码退：说过话也不算做成，退出码照带；思考档缺省 max（rc=$a 档=${b}）" $?
+b="$(grep -oE '"-m", "[^"]+#(max|high)"' "$T/ocvar" | tr -d '"\n ')"
+[ "$a" = 3 ]; ok "opencode 中途带错误码退：说过话也不算做成，退出码照带（rc=$a 档=${b}）" $?
 
 # 2c. 上下文满了自动压缩：接着等它干完，报告取压缩以后那句；压缩完就断的，摘要不当报告
 #     （负向核对：不认 compaction_continue，第一条 1 秒后被收掉、报告变成 opencode 自己那句，红）
@@ -162,6 +181,88 @@ grep -q '^登录失效 .*401 Unauthorized' "$T/ocfault3/engine-fault.txt"; f3=$?
 [ ! -e "$T/ocout3/engine-fault.txt" ]; f4=$?
 [ "$e1" != 0 ] && [ "$e2" != 0 ] && [ "$e3" != 0 ] && [ "$f1$f2$f3$f4" = 0000 ]; ok "opencode 工人故障明说：404 下架、502 上游故障、401 登录失效写 engine-fault.txt；普通错误不写（码=${e1}${e2}${e3} 文=${f1}${f2}${f3}${f4}）" $?
 
+# v2_no_total 用量路径：tokens 无 total 时自动算分项之和
+: > "$T/oclog"
+FAKE_OC_MODE=v2_no_total "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutnt" 20 >/dev/null 2>&1; a=$?
+[ "$a" = 0 ] && [ "$(cat "$T/ocoutnt/stdout.txt")" = "最终报告" ]; b=$?
+python3 - "$T/ocoutnt" <<'PYNT' >/dev/null 2>&1
+import json, sys
+u = json.load(open(sys.argv[1] + "/usage.json", encoding="utf-8"))
+assert u["total"] == 8+4+2+3+1, u
+PYNT
+c=$?
+[ "$b" = 0 ] && [ "$c" = 0 ]; ok "opencode v2_no_total：usage.json total 自动算分项之和（rc=${a}）" $?
+
+# v1 兼容路径：FAKE_OC_HELP=v1
+: > "$T/oclog"
+FAKE_OC_HELP=v1 FAKE_OC_MODE=normal FAC_OPENCODE_VARIANT=high "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutv1" 20 >/dev/null 2>&1; a=$?
+python3 - "$T/oclog" <<'PYV1' >/dev/null 2>&1
+import json, sys
+rec = json.loads(open(sys.argv[1], encoding="utf-8").read().splitlines()[-1])
+aa = rec["args"]
+assert aa[:2] == ["run", "--pure"], aa
+assert "--archived" not in aa and "--standalone" not in aa, aa
+assert "-m" in aa and aa[aa.index("-m")+1] == "opencode/deepseek-v4.1-flash-free", aa
+assert "--variant" in aa and aa[aa.index("--variant")+1] == "high", aa
+assert aa[aa.index("--log-level")+1] == "ERROR", aa
+PYV1
+b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "opencode v1 兼容：--pure、-m model、--variant、--log-level ERROR（rc=${a}）" $?
+
+# v2 思考档（默认 v2 帮助）：缺省产出 #max；自定义 FAC_OPENCODE_VARIANT=high 产出 #high
+: > "$T/oclog"
+FAKE_OC_LOG="$T/oclog" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocouth" 20 >/dev/null 2>&1; a=$?
+python3 - "$T/oclog" <<'PYV2DEF' >/dev/null 2>&1
+import json, sys
+rec = json.loads(open(sys.argv[1], encoding="utf-8").read().splitlines()[-1])
+aa = rec["args"]
+assert "-m" in aa and aa[aa.index("-m")+1] == "opencode/deepseek-v4.1-flash-free#max", aa
+PYV2DEF
+b=$?
+: > "$T/oclog"
+FAC_OPENCODE_VARIANT=high FAKE_OC_LOG="$T/oclog" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocouth2" 20 >/dev/null 2>&1; c=$?
+python3 - "$T/oclog" <<'PYV2HIGH' >/dev/null 2>&1
+import json, sys
+rec = json.loads(open(sys.argv[1], encoding="utf-8").read().splitlines()[-1])
+aa = rec["args"]
+assert "-m" in aa and aa[aa.index("-m")+1] == "opencode/deepseek-v4.1-flash-free#high", aa
+PYV2HIGH
+d=$?
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; ok "opencode v2 思考档：缺省 #max、FAC_OPENCODE_VARIANT=high 产出 #high（def=${a}${b} high=${c}${d}）" $?
+
+# v2 模型自带 #variant：不双拼 #，配置锁纯模型名（即使未清 FAC_OPENCODE_VARIANT）
+: > "$T/oclog"
+FAC_OPENCODE_MODEL="opencode/deepseek-v4.1-flash-free#low" FAC_OPENCODE_VARIANT=max FAKE_OC_LOG="$T/oclog" FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutlow" 20 >/dev/null 2>&1; a=$?
+python3 - "$T/oclog" <<'PYV2LOW' >/dev/null 2>&1
+import json, sys
+rec = json.loads(open(sys.argv[1], encoding="utf-8").read().splitlines()[-1])
+aa = rec["args"]
+assert "-m" in aa and aa[aa.index("-m")+1] == "opencode/deepseek-v4.1-flash-free#low", aa
+assert "#low#" not in " ".join(aa) and "#low#max" not in " ".join(aa), aa
+c = json.loads(rec["config"])
+m = "opencode/deepseek-v4.1-flash-free"
+assert c["model"] == m and c["small_model"] == m, c
+assert c["agent"]["compaction"]["model"] == m and c["agent"]["title"]["model"] == m and c["agent"]["summary"]["model"] == m, c
+assert c["enabled_providers"] == ["opencode"], c
+def vals(o):
+    out = []
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if "model" in k and isinstance(v, str):
+                out.append(v)
+            out += vals(v)
+    elif isinstance(o, list):
+        for v in o:
+            out += vals(v)
+    return out
+assert set(vals(c)) == {m}, vals(c)
+PYV2LOW
+b=$?
+[ "$a" = 0 ] && [ "$b" = 0 ]; ok "opencode v2 模型自带 #low：-m 严格 #low 不双拼，配置锁纯模型名（rc=${a} 文=${b}）" $?
+
+: > "$T/oclog"
+FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocout4" 20 >/dev/null 2>&1
+
 # 3. 每轮用 OPENCODE_CONFIG_CONTENT 把模型锁死：model、small_model、压缩和起标题 agent 都同一个，provider 只放行这一个；
 #    FAC_OPENCODE_MODEL 可换；带“-”的小脚本（opencode-ember）真正跑得通、模型按它的环境变量来
 #    （负向核对：漏改 small_model/agent.compaction/title、enabled_providers 放行多个 provider、或包装脚本没生效，下面红）
@@ -170,8 +271,12 @@ import json, sys
 rec = json.loads(open(sys.argv[1], encoding="utf-8").read().splitlines()[-1])
 m = sys.argv[2]
 a = rec["args"]
-assert a[:2] == ["run", "--pure"] and "--auto" in a and "--format" in a and a[a.index("--format") + 1] == "json", a
-assert "-m" in a and a[a.index("-m") + 1] == m, a
+assert a[:2] == ["run", "--standalone"], a
+assert "--archived" in a and "--auto" in a, a
+assert "--pure" not in a and "--variant" not in a, a
+assert "--format" in a and a[a.index("--format") + 1] == "json", a
+assert "-m" in a and a[a.index("-m") + 1] == m + "#max", a
+assert a[a.index("--log-level") + 1] == "error", a
 c = json.loads(rec["config"])
 assert c["model"] == m and c["small_model"] == m, c
 assert c["agent"]["compaction"]["model"] == m and c["agent"]["title"]["model"] == m, c
@@ -206,7 +311,7 @@ import json, sys
 rec = json.loads(open(sys.argv[1], encoding="utf-8").read().splitlines()[-1])
 m = sys.argv[2]
 a = rec["args"]
-assert "-m" in a and a[a.index("-m") + 1] == m, a
+assert "-m" in a and a[a.index("-m") + 1] == m + "#max", a
 c = json.loads(rec["config"])
 assert c["model"] == m and c["small_model"] == m and c["agent"]["compaction"]["model"] == m and c["agent"]["title"]["model"] == m, c
 assert c["enabled_providers"] == ["opencode"], c
