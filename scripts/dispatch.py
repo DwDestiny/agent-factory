@@ -17,7 +17,8 @@ Pos:    调度改造“调度室”这一半。泵那一半（--step、事件、
   已读游标 <项目>/.factory/pump/events.read 只有一个整数（写临时文件再换名）。
 - 调度室在不在跑：dispatch/alive 一行 “<pid> <启动时间标识> <最后一轮 epoch>”，判活用 placing.process_alive，且最后一轮在 5 分钟内。
 - 项目在不在册：dispatch/projects，一行一个项目根的真实路径。
-- 暂停标记 dispatch/pause，一行 “<pid> <启动时间标识> <原因>”：有它且写它的进程还在，调度室只收结果（--max 0）不派新活；
+- 暂停标记 dispatch/pause，两种写法：一串 “<pid> <启动时间标识> <原因>”（fac update --drain，写它的进程还在才算），
+  或 “manual <epoch> <原因>”（dispatch.set_paused 写的跨连接持久暂停，不看进程）。有它调度室只收结果（--max 0）不派新活；
   进程没了标记不算（fac update --drain 中途被杀也不留死标记）。
 """
 import argparse
@@ -321,13 +322,35 @@ def dispatch_alive():
     return pid, last
 
 
+def _drain_active():
+    """有没有活跃的数字 <pid> 排水锁（fac update --drain）：写它的进程还在才算，manual 不算。"""
+    try:
+        with open(pause_path(), encoding="utf-8") as f:
+            parts = f.read().split(None, 2)
+    except OSError:
+        return False
+    if len(parts) < 2 or parts[0].lower() == "manual":
+        return False
+    try:
+        pid = int(parts[0])
+    except ValueError:
+        return False
+    return placing.process_alive(pid, parts[1])
+
+
 def pause_reason():
-    """暂停派新活的原因；没在暂停返回空串。写标记的进程没了（fac update --drain 中途被杀）标记不算。"""
+    """暂停派新活的原因；没在暂停返回空串。
+    manual <epoch> <原因> 是跨连接持久暂停（dispatch.set_paused）：首词 manual 就认，不看进程；
+    数字写法是 fac update --drain 的排水锁，写它的进程没了（中途被杀）标记不算。"""
     try:
         with open(pause_path(), encoding="utf-8") as f:
             parts = f.read().split(None, 2)
     except OSError:
         return ""
+    if not parts:
+        return ""
+    if parts[0].lower() == "manual":
+        return parts[2].strip() if len(parts) > 2 and parts[2].strip() else "暂停派新活"
     if len(parts) < 2:
         return ""
     try:
@@ -337,6 +360,26 @@ def pause_reason():
     if placing.process_alive(pid, parts[1]):
         return parts[2].strip() if len(parts) > 2 else "暂停派新活"
     return ""
+
+
+def set_paused(paused, reason=""):
+    """跨连接持久暂停派新活（proto 的 dispatch.set_paused）：写/删 dispatch/pause 的 manual 标记，返回当前暂停原因。
+    paused=True 写 “manual <epoch> <原因>”（原因缺省“已暂停派新活”）；paused=False 删标记（本来没有也算成功）。
+    活跃的排水锁（fac update --drain 写的数字 <pid>）不覆盖、不删：升排水现场还在，抛 RuntimeError("CONFLICT:drain_active")。
+    并发：写和删都只碰这一个文件（atomic_write 临时文件加改名；删是原子的），同时来以最后一个动作为准，
+    做到一半被杀最多留旧的或新的完整标记，不会留半行。"""
+    if _drain_active():
+        raise RuntimeError("CONFLICT:drain_active")
+    if paused:
+        text = "manual %d %s\n" % (int(time.time()), str(reason or "").strip() or "已暂停派新活")
+        atomic_write(pause_path(), text)
+    else:
+        try:
+            os.unlink(pause_path())
+        except OSError:
+            if os.path.exists(pause_path()):   # 删不掉且还在：照实报错，别谎说已恢复派活
+                raise
+    return pause_reason()
 
 
 def queue_entries(root):
@@ -1243,7 +1286,7 @@ def unreaped(root, now):
 
 
 def engine_names():
-    names = set((os.environ.get("FAC_ENGINES") or "").replace(",", " ").split())
+    names = {x for x in (os.environ.get("FAC_ENGINES") or "").replace(",", " ").split() if x and x.lower() != "none"}   # none 是全关哨兵词，不是引擎名
     here = os.path.dirname(os.path.abspath(__file__))
     for d in (os.path.join(fac_home(), "engines"), os.path.join(here, "engines")):
         try:

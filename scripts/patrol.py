@@ -390,7 +390,9 @@ def _dispatch_state(home, now):
     try:
         with open(pp, encoding="utf-8", errors="replace") as f:
             parts = f.read().split(None, 2)
-        if len(parts) >= 2:
+        if parts and parts[0].lower() == "manual":
+            paused = parts[2].strip() if len(parts) > 2 and parts[2].strip() else "暂停派新活"   # 跨连接持久暂停（dispatch.set_paused），不看写它的进程
+        elif len(parts) >= 2:
             try:
                 pid = int(parts[0])
             except ValueError:
@@ -448,7 +450,8 @@ def _local_space():
 
 def _engines(home):
     """启用引擎：和 quota.list_engines() / fac engines() 同一套并集去重口径。
-    FAC_ENGINES（环境或本机 config）优先；否则 home/engines ∪ scripts/engines（仓库那半要命令在 PATH 里），
+    FAC_ENGINES（环境或本机 config）优先；只有 none（大小写无关）就是全关：直接返回 []，绝不回退扫 engines/，
+    也不把 none 当引擎名（混排时过滤掉）；否则 home/engines ∪ scripts/engines（仓库那半要命令在 PATH 里），
     同名只留一份（启动脚本解析顺序 home 优先）。"""
     raw = None
     if "FAC_ENGINES" in os.environ:
@@ -460,7 +463,7 @@ def _engines(home):
     if raw is not None:
         forced = []
         for x in raw.replace(",", " ").split():
-            if x and x not in forced:
+            if x and x.lower() != "none" and x not in forced:
                 forced.append(x)
         return sorted(forced)
     names = []

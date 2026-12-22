@@ -46,6 +46,8 @@ HIGH_PCT = 85.0
 STOP_PCT = 95.0
 SUB_DEMOTE_PCT = 70.0
 FAMILY_BALANCE_DIFF = 5.0
+BLOCKED_CLI_KEYS = ("YCP_BLOCKED_HARNESSES", "FAC_BLOCKED_CLIS")   # 本机 CLI 策略护栏：这些 CLI 一律不碰（和 places 同一套口径）
+NONE_ENGINE = "none"   # FAC_ENGINES 里的全关哨兵词：不是引擎名，全关时零回退
 SINGLE_ACCOUNT_REASONS = ("单账号", "只用这个账号", "仅此账号")
 LONG_COOLDOWN_S = 1800         # 异族均长冷却（缺省 30 分钟）才临时退回同家新会话审验
 LONG_COOLDOWN_NOTE = "异族均长冷却，临时退回同家新会话审验（异族恢复后自动切回）"
@@ -348,12 +350,49 @@ def _kill_group(proc):
         pass
 
 
+def _blocked_cli_names():
+    """YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS 里的本机 CLI 名：逗号、空格分隔，写成路径只比末段，不分大小写。"""
+    names = set()
+    for key in BLOCKED_CLI_KEYS:
+        for x in re.split(r"[,\s]+", (os.environ.get(key) or "").strip()):
+            x = x.strip().strip("'\"")
+            if x:
+                names.add(os.path.basename(x).lower())
+    return names
+
+
+def blocked_local_cli(engine):
+    """这家工人命中的本机 CLI 是否被策略挡住（YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS）。
+    places.resolve_blocked_local_harness() 有了就先用它（W1-A 并进来后全仓同一处判断）；没有就按同一套口径
+    读环境变量：CLI 取 places.cli_of()（“# 用的命令：”优先），只比命令名，路径和软链写法归一成末段。
+    名单没配就是不拦；名单配了、CLI 解析崩了按引擎名兜底（拿不准就不碰本机 CLI）。"""
+    fn = getattr(places, "resolve_blocked_local_harness", None)
+    if callable(fn):
+        try:
+            r = fn(engine=engine or "")
+            if r is not None:
+                return bool(r)
+        except Exception:   # 新接口口径不同（参数个数/返回结构）：不赌，回到下面按环境变量查
+            pass
+    names = _blocked_cli_names()
+    if not names:
+        return False
+    try:
+        cli = places.cli_of(engine or "")
+    except Exception:
+        cli = engine or ""
+    return os.path.basename(str(cli or "")).strip().strip("'\"").lower() in names
+
+
 def _query_engine_result(engine, wait_s=None):
     """叫启动脚本 --quota，返回 (状态, 额度)：ok=退出 0 且 JSON 合法；no_interface=没写 --quota 或按约定退 3；
-    failed=超时、其它非零、坏 JSON 或结构不对。不打印它的输出。"""
+    failed=超时、其它非零、坏 JSON 或结构不对；blocked=命中的本机 CLI 被策略挡住（不执行、不读它的家目录）。
+    不打印它的输出。"""
     script = engine_script(engine)
     if not script:
         return "no_interface", None
+    if blocked_local_cli(engine):
+        return "blocked", None   # 前置短路：--quota 子进程和 ~/.<cli> 一概不碰
     try:
         with open(script, encoding="utf-8", errors="replace") as f:
             body = f.read(200000)
@@ -646,6 +685,8 @@ def probe_expired_cooldowns(now=None):
         # 三种结局分开：ok=查到额度；no_interface=没 --quota 或按约定退 3（到点就复工）；
         # failed=超时、非 0 非 3、坏 JSON（查询本身故障：绝不删冷却、绝不记复工，只续冷等下个周期）
         status, q = _query_engine_result(name, wait_s=_probe_wait_s())
+        if status == "blocked":
+            continue   # 本机 CLI 被策略挡住：不查、不撤冷却，等策略放开
         if status == "failed":
             until = int(now + PROBE_COOLDOWN_S)
             try:
@@ -678,16 +719,18 @@ def probe_expired_cooldowns(now=None):
 
 
 def _split_engine_names(raw):
+    """按逗号/空格拆、去重；“none”是全关哨兵词，不是引擎名，混排时过滤掉。"""
     out = []
     for x in (raw or "").replace(",", " ").split():
-        if x and x not in out:
+        if x and x.lower() != NONE_ENGINE and x not in out:
             out.append(x)
     return out
 
 
 def list_engines():
-    """和 fac 的 engines() 同一份候选。FAC_ENGINES 定了（哪怕是空的）就只按它来，空就是一家都没装；
-    环境变量没设时回退读本机 config（$FAC_HOME/config 的 FAC_ENGINES，非空才按它来）。"""
+    """和 fac 的 engines() 同一份候选。FAC_ENGINES 定了（哪怕是空的）就只按它来，空或只有 none 就是一家都没装；
+    环境变量没设时回退读本机 config（$FAC_HOME/config 的 FAC_ENGINES，非空才按它来）。
+    none 全关时直接返回空列表，绝不回退去扫 engines/ 目录，也不把 none 当引擎名。"""
     if "FAC_ENGINES" in os.environ:
         return _split_engine_names(os.environ.get("FAC_ENGINES") or "")
     forced_cfg = _cfg("FAC_ENGINES")

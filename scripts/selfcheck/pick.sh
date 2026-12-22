@@ -2089,3 +2089,174 @@ has "$cool32" 'min20 sz20' && has "$cool32" 'min5h fz5b' && has "$cool32" 'tie60
 rm -rf "$D32"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--32 a=$a b=$b--"; echo "$cool32"; }
 ok "全冷却最早恢复：5h 免费 vs 20m 订阅选订阅，5h vs 2天选 5h，差≤60秒并列仍按原档位优先免费、>60秒选更早恢复；在役 capped 候选仍压过任何冷却引擎 $a$b" $r
+
+# 33. FAC_ENGINES=none 全关零回退：临时 FAC_HOME 的 engines/ 里有可执行脚本、config 写 FAC_ENGINES=none 时，
+#     quota.list_engines() / board.enabled_engines() / patrol._engines() / start.engine_candidates() 都精确返回 []，
+#     绝不回退去扫 engines/，也不把 none 当引擎名；混排（onlyone none）只滤掉哨兵词。
+#     （负向核对：_split_engine_names 不过滤 none，第一条 quota 变 ['none']；list_engines 的 none 分支回退扫目录，变 ['onlyone']）
+D33="$T/non33"; DH33="$D33/h"; mkdir -p "$DH33/engines" "$D33/root/_tmp"
+printf '#!/usr/bin/env bash\nexit 3\n' > "$DH33/engines/onlyone"; chmod +x "$DH33/engines/onlyone"
+printf 'FAC_ENGINES=none\n' > "$DH33/config"
+none33="$(env -u FAC_ENGINES FAC_HOME="$DH33" python3 - "$H" "$DH33" <<'PYN33'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+home = sys.argv[2]
+import quota, board, patrol, start
+print("quota=%r" % quota.list_engines())
+print("board=%r" % board.enabled_engines())
+print("patrol=%r" % patrol._engines(home))
+print("start=%r" % start.engine_candidates())
+PYN33
+)"; a=$?
+has "$none33" 'quota=[]' && has "$none33" 'board=[]' && has "$none33" 'patrol=[]' && has "$none33" 'start=[]' && ! grep -q 'none' <<<"$none33"; b=$?
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--33 a=$a b=$b--"; echo "$none33"; }
+ok "FAC_ENGINES=none 全关零回退：engines/ 里有可执行脚本也精确返回 []，不把 none 当引擎名 $a$b" $r
+printf 'FAC_ENGINES=onlyone none\n' > "$DH33/config"
+mix33="$(env -u FAC_ENGINES FAC_HOME="$DH33" python3 - "$H" "$DH33" <<'PYN33'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+home = sys.argv[2]
+import quota, board, patrol, start
+print("quota=%r" % quota.list_engines())
+print("board=%r" % board.enabled_engines())
+print("patrol=%r" % patrol._engines(home))
+print("start=%r" % start.engine_candidates())
+PYN33
+)"; a=$?
+has "$mix33" "quota=['onlyone']" && has "$mix33" "board=['onlyone']" && has "$mix33" "patrol=['onlyone']" && has "$mix33" "start=['onlyone']" && ! grep -q 'none' <<<"$mix33"; b=$?
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--33mix a=$a b=$b--"; echo "$mix33"; }
+ok "FAC_ENGINES 混排（onlyone none）只滤掉 none 哨兵词，四家读数都只留真引擎 $a$b" $r
+
+# 34. 跨连接持久暂停：dispatch.set_paused(True, "维护") 写 manual <epoch> <原因>，写它的进程退出后另一个进程
+#     pause_reason() 仍返回“维护”、巡检也认；set_paused(False) 清除且幂等；有活跃数字 <pid> 排水锁时
+#     增删都拒（RuntimeError("CONFLICT:drain_active")）且不覆盖现场。
+#     （负向核对：pause_reason 不认 manual 首词，第二条就返回空；set_paused 不查排水锁，conflict 两条 falsed）
+env -u FAC_ENGINES FAC_HOME="$DH33" python3 - "$H" <<'PYN34'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import dispatch
+dispatch.set_paused(True, "维护")
+PYN34
+a=$?
+grep -qx 'manual [0-9][0-9]* 维护' "$DH33/dispatch/pause"; b=$?
+pause34="$(env -u FAC_ENGINES FAC_HOME="$DH33" python3 - "$H" <<'PYN34'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import dispatch, patrol, placing
+raw = open(dispatch.pause_path(), encoding="utf-8").read().split()
+print("reason=%s" % dispatch.pause_reason())
+print("patrol=%s" % patrol._dispatch_state(os.environ["FAC_HOME"], 0)["paused"])
+print("cleared=%r" % dispatch.set_paused(False))
+print("gone=%d" % (0 if os.path.exists(dispatch.pause_path()) else 1))
+print("idem=%r" % dispatch.set_paused(False))
+open(dispatch.pause_path(), "w", encoding="utf-8").write("%d %s 排水\n" % (os.getpid(), placing.process_start(os.getpid())))
+for flag in (False, True):
+    try:
+        dispatch.set_paused(flag)
+        print("conflict_%s=falsed" % ("on" if flag else "off"))
+    except RuntimeError as e:
+        print("conflict_%s=%s" % ("on" if flag else "off", e))
+print("kept=%d" % (1 if "排水" in open(dispatch.pause_path(), encoding="utf-8").read() else 0))
+print("drain=%s" % dispatch.pause_reason())
+PYN34
+)"; c=$?
+has "$pause34" 'reason=维护' && has "$pause34" 'patrol=维护' && has "$pause34" 'cleared=' && has "$pause34" 'gone=1' && has "$pause34" 'idem=' \
+  && has "$pause34" 'conflict_off=CONFLICT:drain_active' && has "$pause34" 'conflict_on=CONFLICT:drain_active' && has "$pause34" 'kept=1' && has "$pause34" 'drain=排水'; d=$?
+[ "$a$b$c$d" = 0000 ]; r=$?; [ $r = 0 ] || { echo "--34 a=$a b=$b c=$c d=$d--"; cat "$DH33/dispatch/pause" 2>/dev/null; echo "$pause34"; }
+ok "跨连接持久暂停：manual 标记写它的进程退出后仍生效、巡检同口径、可清除且幂等；活跃排水锁时增删都拒 CONFLICT:drain_active 不覆盖现场 $a$b$c$d" $r
+
+# 35. 本机 CLI 策略护栏前置短路：YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS 里的 CLI，quota._query_engine_result
+#     和 start.engine_probe 都零执行（启动脚本一行都不跑，更不读 ~/.<cli>）；# 用的命令： 命中同一家也算；
+#     名单外的照常查额度、照常试活。
+#     （负向核对：去掉 _query_engine_result 的前置短路，blocked 那条会真跑脚本写 ran，before=0 红）
+MARK33="$D33/ran"
+for e in fakeblk freeeng; do
+  cat > "$DH33/engines/$e" <<'E33'
+#!/usr/bin/env bash
+# 用的命令：__CLI__
+if [ "$1" = --quota ]; then
+  echo ran >> "$MARK33"
+  printf '%s\n' '{"plan":"free","windows":[]}'
+  exit 0
+fi
+echo ran >> "$MARK33"
+echo "好的"
+E33
+  sed -i.bak "s/__CLI__/$e/" "$DH33/engines/$e" && rm -f "$DH33/engines/$e.bak"
+  chmod +x "$DH33/engines/$e"
+done
+printf '#!/usr/bin/env bash\n# 用的命令：fakeblk\nexit 0\n' > "$DH33/engines/aliasblk"; chmod +x "$DH33/engines/aliasblk"
+guard35="$(env -u FAC_ENGINES -u YCP_BLOCKED_HARNESSES -u FAC_BLOCKED_CLIS FAC_HOME="$DH33" MARK33="$MARK33" python3 - "$H" "$D33/root" <<'PYN35'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import quota, start
+root = sys.argv[2]
+mark = os.environ["MARK33"]
+def ran():
+    try:
+        return sum(1 for _ in open(mark, encoding="utf-8"))
+    except OSError:
+        return 0
+os.environ["YCP_BLOCKED_HARNESSES"] = "fakeblk"
+print("ycp=%s" % quota._query_engine_result("fakeblk")[0])
+print("alias=%d" % (1 if quota.blocked_local_cli("aliasblk") else 0))
+print("probe=%s" % ("blocked" if "策略挡住" in start.engine_probe(root, "fakeblk")[1] else "ran"))
+os.environ.pop("YCP_BLOCKED_HARNESSES")
+os.environ["FAC_BLOCKED_CLIS"] = "FAKEBLK"
+print("fac=%s" % quota._query_engine_result("fakeblk")[0])
+print("before=%d" % ran())
+print("free=%s" % quota._query_engine_result("freeeng")[0])
+start.engine_probe(root, "freeeng")
+print("after=%d" % ran())
+PYN35
+)"; a=$?
+has "$guard35" 'ycp=blocked' && has "$guard35" 'alias=1' && has "$guard35" 'probe=blocked' && has "$guard35" 'fac=blocked' \
+  && has "$guard35" 'before=0' && has "$guard35" 'free=ok' && has "$guard35" 'after=2'; b=$?
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--35 a=$a b=$b--"; echo "$guard35"; }
+ok "本机 CLI 策略护栏前置短路：两个名单变量、大小写、# 用的命令 命中都零执行（before=0），名单外照常查额度并试活（after=2） $a$b" $r
+
+# 36. places.resolve_blocked_local_harness 关键字传参（#150 W1-B F1）：真实签名 (harness="", command="", engine="")，
+#     quota._query_engine_result / start.engine_probe 都必须传 engine=<引擎名> 关键字，不能按位置绑到 harness；
+#     传对时两家都走策略挡住短路且启动脚本零执行。
+#     （负向核对：任一处改回 fn(engine or "") 位置传参，假桩收到的 harness='kweng'、engine=''，q/p 都变成 ran）
+D36="$T/kw36"; DH36="$D36/h"; DR36="$D36/root"; MARK36="$D36/ran"
+mkdir -p "$DH36/engines" "$DR36/_tmp/factory"
+cat > "$DH36/engines/kweng" <<'E36'
+#!/usr/bin/env bash
+# 用的命令：kwcli
+if [ "$1" = "--quota" ]; then
+  echo ran >> "$KW_MARK"
+  printf '%s\n' '{"plan":"free","windows":[]}'
+  exit 0
+fi
+echo ran >> "$KW_MARK"
+echo "好的"
+E36
+chmod +x "$DH36/engines/kweng"
+kw36="$(env -u FAC_ENGINES -u YCP_BLOCKED_HARNESSES -u FAC_BLOCKED_CLIS FAC_HOME="$DH36" KW_MARK="$MARK36" FAC_START_PROBE_TMO=5 python3 - "$H" "$DR36" <<'PYN36'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import places, quota, start
+root = sys.argv[2]
+mark = os.environ["KW_MARK"]
+calls = []
+def resolve_blocked_local_harness(harness="", command="", engine=""):
+    calls.append((harness, command, engine))
+    return "kwcli" if engine == "kweng" else ""
+places.resolve_blocked_local_harness = resolve_blocked_local_harness
+def ran():
+    try:
+        return sum(1 for _ in open(mark, encoding="utf-8"))
+    except OSError:
+        return 0
+print("q=%s" % quota._query_engine_result("kweng")[0])
+print("p=%s" % ("blocked" if "策略挡住" in start.engine_probe(root, "kweng")[1] else "ran"))
+print("ran=%d" % ran())
+print("calls=%d" % len(calls))
+print("kw_ok=%d" % (1 if len(calls) >= 2 and all(h == "" and c == "" and e == "kweng" for h, c, e in calls) else 0))
+print("seen=%r" % (calls,))
+PYN36
+)"; a=$?
+has "$kw36" 'q=blocked' && has "$kw36" 'p=blocked' && has "$kw36" 'ran=0' && has "$kw36" 'kw_ok=1'; b=$?
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--36 a=$a b=$b--"; echo "$kw36"; }
+ok "places.resolve_blocked_local_harness 关键字传参：quota 与 start 都只传 engine=<引擎名>、harness 为空，两处都被挡住且脚本零执行 $a$b" $r

@@ -648,7 +648,8 @@ stats_snapshot = report_snapshot
 
 
 def enabled_engines():
-    """和 scripts/fac 的 engines() 同一套：FAC_ENGINES（环境或本机 config）优先，其次是可执行的启动脚本。"""
+    """和 scripts/fac 的 engines() 同一套：FAC_ENGINES（环境或本机 config）优先，其次是可执行的启动脚本。
+    FAC_ENGINES 里只有 none（大小写无关）就是全关：直接返回空，绝不回退去扫 engines/，也不把 none 当引擎名。"""
     val = (os.environ.get("FAC_ENGINES") or "").strip()
     if not val:
         try:
@@ -661,7 +662,7 @@ def enabled_engines():
         except OSError:
             pass
     if val:
-        return sorted({x for x in val.replace(",", " ").split() if x})
+        return sorted({x for x in val.replace(",", " ").split() if x and x.lower() != "none"})
     names = set()
     for d, need_cmd in ((os.path.join(fac_home(), "engines"), False),
                         (os.path.join(HERE, "engines"), True)):

@@ -20,6 +20,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import placing  # noqa: E402   # scripts/placing.py：边界闸——从文件读数、删和拷回各走一个入口
+import places  # noqa: E402   # scripts/places.py：“# 用的命令：”和本机 CLI 策略护栏（YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS）的同一套名字解析
 try:
     import issue_report  # noqa: E402   # scripts/issue_report.py：工厂自身 Bug 授权档位、首次向导与上报草稿
 except ImportError:  # 旧副本只拷了部分脚本时降级：不影响开工主流程
@@ -222,12 +223,30 @@ def engine_script(name):
     return ""
 
 
+def _config_engines():
+    """本机 config（$FAC_HOME/config）里的 FAC_ENGINES：没写返回 None，写了（含空值）原样返回。"""
+    try:
+        with open(os.path.join(fac_home(), "config"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, sep, v = line.rstrip("\n").partition("=")
+                if sep and k.strip() == "FAC_ENGINES":
+                    return v.strip()
+    except OSError:
+        pass
+    return None
+
+
 def engine_candidates():
-    """本机候选工人：FAC_ENGINES 指定的，或者配置目录里的脚本；随带的脚本要有对应命令才算。"""
+    """本机候选工人：FAC_ENGINES 指定的，或者配置目录里的脚本；随带的脚本要有对应命令才算。
+    FAC_ENGINES（环境或本机 config）优先；里面只有 none（大小写无关）就是全关，直接返回 []，
+    绝不回退去扫 engines/ 目录，也不把 none 当引擎名。"""
     names = []
-    if "FAC_ENGINES" in os.environ:
-        for x in re.split(r"[,\s]+", os.environ.get("FAC_ENGINES", "").strip()):
-            if x and x not in names:
+    raw = os.environ.get("FAC_ENGINES")
+    if raw is None:
+        raw = _config_engines() or None   # 本机 config 写了空值当没写（和 quota.list_engines 同一口径）
+    if raw is not None:
+        for x in re.split(r"[,\s]+", raw.strip()):
+            if x and x.lower() != "none" and x not in names:
                 names.append(x)
         return names
     for d in engine_dirs():
@@ -267,13 +286,43 @@ def engine_fingerprint(cands):
     return fp_of(parts)
 
 
+def _blocked_cli(name):
+    """这家工人命中的本机 CLI 是否被策略挡住：和 scripts/quota.py 的 blocked_local_cli 同一套口径（改一处就改两处）。
+    places.resolve_blocked_local_harness() 有了就先用它；没有就按同一套口径读环境变量：CLI 取 places.cli_of()
+    （“# 用的命令：”优先），只比命令名，路径和软链写法归一成末段；名单没配就是不拦。"""
+    fn = getattr(places, "resolve_blocked_local_harness", None)
+    if callable(fn):
+        try:
+            r = fn(engine=name or "")
+            if r is not None:
+                return bool(r)
+        except Exception:   # 新接口口径不同（参数个数/返回结构）：不赌，回到下面按环境变量查
+            pass
+    names = set()
+    for key in ("YCP_BLOCKED_HARNESSES", "FAC_BLOCKED_CLIS"):
+        for x in re.split(r"[,\s]+", (os.environ.get(key) or "").strip()):
+            x = x.strip().strip("'\"")
+            if x:
+                names.add(os.path.basename(x).lower())
+    if not names:
+        return False
+    try:
+        cli = places.cli_of(name or "")
+    except Exception:
+        cli = name or ""
+    return os.path.basename(str(cli or "")).strip().strip("'\"").lower() in names
+
+
 def engine_probe(root, name):
-    """真派一句话的活：成功返回 (ok, detail, kind)。kind: ok / login / missing / other。"""
+    """真派一句话的活：成功返回 (ok, detail, kind)。kind: ok / login / missing / other。
+    本机 CLI 被策略挡住（YCP_BLOCKED_HARNESSES / FAC_BLOCKED_CLIS）时前置短路：不执行、不试活。"""
     p = engine_script(name)
     if not p:
         if os.path.isfile(os.path.join(HERE, "engines", name)) and not shutil.which(name):
             return False, "缺命令 " + name, "missing"
         return False, "没有启动脚本", "missing"
+    if _blocked_cli(name):
+        return False, "本机 CLI 被策略挡住（YCP_BLOCKED_HARNESSES/FAC_BLOCKED_CLIS），不试活", "other"
     if not tmp_ok(root):
         return False, "本项目的 _tmp 是软链接或不在项目里：写、删、拷回只碰真 _tmp，换成真目录再来", "other"
     base = os.path.join(root, "_tmp", "factory", "start-m2")
