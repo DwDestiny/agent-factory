@@ -526,6 +526,19 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **升硬拦**：`v014-garden-reflect`（`162a7e2f`）已把三点 `origin/<branch>...HEAD` 拦截写进 `.factory/brief-check.sh`，并把标准库/`os.path.relpath`/`FAC_BASE` 反返工规范沉淀进 `.agents/skills/split-factory/SKILL.md`；
    - **进验收**：`0.14.0-beta.2` 收口后在 `verify-factory/features/` 补齐 `patrol.md` 与 `ci-kit.md` 条目。
 
+## 第二十五次巡园 2026-12-22（garden-sweep-1222-1029，pi）
+
+窗口 `08:31:34..10:29`（含 `0.14.0-beta.2` 收口与 `#150` Wave 1 首轮派工）；读完 14 份非空 stdout、6 份远端上游报错中断与 2 份 CI 日志，过程打分 3 件（9 行由 `fac swept` 自动入账）。
+
+1. **新提 新65–新67 与跟进**：
+   - **新65（远端心跳有产出字节但上游报错中断后回传为空）**：远端上游 5xx 中断时心跳字节增长但未拉回有效输出，且未落表的小片段文本仍被 `forms.py` 记成 `valid=true`；后续在 `forms.py` 对 `worker_rc!=0` 无表/帮助输出强制 `valid=false`，并在远端拉回核对心跳字节。
+   - **新66（`opencode` v2.6+ 拒收 `--pure`/`--variant` 且把帮助文本当输出）**：该问题已由在途合批的 `v014-opencode-v26`（`7a7c77a4`，含 v2.6.6 / 1.19.6 真机复验）根治；`forms.py` 拦截帮助文本另并入后续园丁切片。
+   - **新67（`fac tidy --yes` 末尾冗余 `worktree prune` 与 `FAC_TIDY_FRESH_S` 非数字宽容）**：来自 `v014-auto-cleanup` 审查两条 `[低]` 建议，记录台账排入下轮收口清理。
+2. **老类复发与三栏去向**：
+   - `新60`（CI 排队 0 步 `cancelled` 仍判 `FAIL`）与 `新26`（主桶 38KB 仅剩 61B，已在 `#150` 方案中严控 `W2-B` 不往 `references/`/`assets/templates/` 加文档）。
+   - **升硬拦/进验收**：`forms.py` 拦非 0 退出与帮助文本；CI 0 步 `cancelled` 判 `ENV`；随 `#150` 落地补齐 `verify-factory/features/` 对应行。
+
+
 
 
 

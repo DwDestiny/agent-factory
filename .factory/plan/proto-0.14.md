@@ -1,6 +1,6 @@
-# Issue #150 `fac proto`（YCP v1 `factory.*` 能力域）架构设计与并行拆活方案
+# Issue #150 开放控制协议入口（`proto` 子命令 / YCP v1 `factory.*` 能力域）架构设计与并行拆活方案
 
-> 2026-12-22 · 面向 Phase 1 MVP（stdio NDJSON + `ssh -T` 直连 + 10 项 `factory.*` 方法 + `<=80` 行参考客户端 + `selfcheck/proto.sh`）
+> 2026-12-22 · 面向 Phase 1 MVP（stdio NDJSON + `ssh -T` 直连 + 10 项 `factory.*` 方法 + `<=80` 行参考客户端 + 独立协议自检片）
 
 ## 一、全仓门禁红线与隐蔽约束（实读核实）
 1. **主桶 38,000B 预算仅剩 61B**：`SKILL.md` 当前 `4,606 B`，但 `text.sh`/`gates_hard.sh` 统计的主桶（`SKILL.md + references/** + assets/templates/**`）实测 `37,939 / 38,000 B`。严禁在 `references/` 或 `assets/templates/` 新增文档；参考客户端放 `assets/examples/proto_client.py`；凡改 `SKILL.md` 的任务书判据必须带 `./fac selfcheck --only gates_hard`。
@@ -36,4 +36,4 @@
 | Wave 1 | `W1-E` `proto-worker-store` | `scripts/proto_store.py` `scripts/engines/README.md` | ~320 | 无 |
 | Wave 2 | `W2-A` `proto-factory-domain` | `scripts/proto_factory.py` | ~385 | Wave 1 全部 |
 | Wave 2 | `W2-B` `proto-docs` | `SKILL.md` `README.md` `README.zh-CN.md` `AGENTS.md` | ~90 | `W1-D` |
-| Wave 3 | `W3-A` `proto-client-selfcheck` | `assets/examples/proto_client.py` `scripts/selfcheck/proto.sh` `scripts/selfcheck/common.sh` | ~385 | `W2-A`, `W2-B` |
+| Wave 3 | `W3-A` `proto-client-selfcheck` | `assets/examples/proto_client.py`、`proto.sh`（待建于 `scripts/selfcheck/`）、`scripts/selfcheck/common.sh` | ~385 | `W2-A`, `W2-B` |
