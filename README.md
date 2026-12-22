@@ -21,7 +21,7 @@ npx @destinydw/agent-factory --demo        # 30s zero-key local sandbox
 npx skills add DwDestiny/agent-factory -g  # install for Claude Code / Codex / Antigravity
 ```
 
-<p align="center"><a href="#transfer-line">Transfer Line</a> · <a href="#solo-vs-factory">Solo vs. Factory</a> · <a href="#6-stations">6 Stations</a> · <a href="#live-board">Live Board</a> · <a href="#quick-start">Quick Start</a> · <a href="#commands">Commands</a> · <a href="#contributors">Contributors</a></p>
+<p align="center"><a href="#transfer-line">Transfer Line</a> · <a href="#solo-vs-factory">Solo vs. Factory</a> · <a href="#6-stations">6 Stations</a> · <a href="#live-board">Live Board</a> · <a href="#quick-start">Quick Start</a> · <a href="#commands">Commands</a> · <a href="#open-control-protocol">Protocol</a> · <a href="#contributors">Contributors</a></p>
 
 ---
 
@@ -156,6 +156,7 @@ When queueing briefs, leave engine out by default—the dispatcher selects autom
 | Record acceptance receipt & batch merge | `fac receipt <wt> <task>` → `fac land <wt> <title> <body>` (`--batch`) |
 | 5-tier live or offline dashboard | `fac board [--out <file>] [--serve [port]]` |
 | Retrospective & version comparison | `fac report [--all] [--days N\|--period day\|week\|month] [--ver <v>] [--compare prev\|vA..vB] [--md\|--json]` |
+| Open control protocol (YCP v1 over stdio NDJSON) | `fac proto` · `ssh -T -o BatchMode=yes host 'fac proto'` |
 
 <details>
 <summary><b>Full command reference</b></summary>
@@ -192,6 +193,44 @@ See `fac help`, [SKILL.md](SKILL.md), [scripts/places/README.md](scripts/places/
 - **Current limits**: Linux & macOS only (Linux systemd enforces resource limits and sandboxing; macOS runs the dispatcher in foreground via `fac dispatch run`). `npx @destinydw/agent-factory --demo` runs offline with zero keys, while global skill installation clones from GitHub and requires `git` + network access. `fac sweep` runs locally. `fac ui shots` requires Chrome or Chromium. Direct `gh pr merge` bypasses local gates unless protected by GitHub branch rules.
 
 </details>
+
+---
+
+## Open Control Protocol
+
+`fac proto` exposes the factory over a YCP v1 JSON-RPC 2.0 control channel: one newline-delimited JSON frame per line on stdio, no TTY required, so it also works directly over `ssh -T`:
+
+```bash
+fac proto
+ssh -T -o BatchMode=yes host 'fac proto'
+```
+
+- **Handshake & lossless incremental events**: `initialize` negotiates YCP v1 and returns `bootId`, `domains`, and `capabilities` (including the `factory` capability list). `ycp/subscribe` streams 1s-polled lossless incremental events and replays from `sinceSeq`; pair it with `factory.snapshot` and resume from `event.seq > snapshot.seq` with no gaps or duplicates. `ycp/ping`, `$/cancelRequest`, and `clientRequestId` idempotency for mutating methods are built in.
+- **Factory control**: `factory.snapshot` reads state and `factory.resources.scan` starts a resource scan; `factory.worker.add` / `factory.worker.toggle` / `factory.worker.rename` manage workers, `factory.place.toggle` manages places, `factory.task.dispatch` and `factory.task.action` dispatch and act on tasks, `factory.dispatch.toggle` pauses or resumes dispatch, and `factory.report.query` queries retrospectives.
+- **Local policy guard**: `YCP_BLOCKED_HARNESSES` (plus `FAC_BLOCKED_CLIS`) blocks named local CLI harnesses on this machine while remote places stay available.
+
+**Request** (feed these lines to `fac proto`):
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1.0"}}
+{"jsonrpc":"2.0","id":2,"method":"ycp/subscribe","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"factory.snapshot","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"ycp/ping","params":{}}
+{"jsonrpc":"2.0","id":5,"method":"ycp/shutdown","params":{}}
+```
+
+**Response** (sample values; boot IDs and lists vary per machine):
+
+```json
+{"jsonrpc":"2.0","method":"ycp/ready","params":{"bootId":"boot-1"}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.0","bootId":"boot-1","serverInfo":{"name":"agent-factory","version":"x.y.z"},"domains":["factory"],"capabilities":{"factory":["snapshot","events","cursorReplay","resourcesScan","workerManage","placeManage","dispatch","taskAction","dispatchToggle","reportQuery"]},"deprecations":[]}}
+{"jsonrpc":"2.0","id":2,"result":{"subscriptionId":"boot-1-1","bootId":"boot-1","seq":0,"resyncRequired":false,"replayed":0,"events":[]}}
+{"jsonrpc":"2.0","id":3,"result":{"workers":[{"id":"pi","harness":"pi","model":"","displayName":"pi","family":"pi","enabled":true,"status":"idle","quota":null,"stats7d":{"done":0,"total":0,"merged":0,"rate":null,"medianS":null,"avgS":null,"firstPassPct":null,"byKind":{"arch":0,"dev":0,"review":0,"test":0,"debug":0}},"cost":"订阅"}],"places":[{"id":"local","name":"本机","type":"local","enabled":true,"status":"unknown","cpu":null,"mem":null,"load":null,"free":null,"stale":true,"tags":[]}],"ciPipelines":[],"projects":[],"idleWorkerIds":["pi"],"recentFeed":[],"dispatchPaused":false,"summary":{"workers":1,"workersEnabled":1,"workersBlocked":0,"places":1,"placesEnabled":1,"projects":0,"queued":0,"running":0,"waiting":0,"idleWorkers":1,"dispatchPaused":false,"recentFeed":0},"bootId":"boot-1","seq":0}}
+{"jsonrpc":"2.0","id":4,"result":{"pong":true,"bootId":"boot-1","seq":0,"ts":1700000000.0}}
+{"jsonrpc":"2.0","id":5,"result":{"ok":true}}
+```
+
+On start, stdout emits a `ycp/ready` frame; each request and response is then one line. stdout carries only protocol frames and diagnostics go to stderr.
 
 ---
 
