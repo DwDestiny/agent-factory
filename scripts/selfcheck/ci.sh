@@ -3,6 +3,7 @@
 # 真红（有作业跑了步骤才失败）照旧不合、打失败处；主线最近一趟没跑完的跳过去看上一趟；工作流对 pull_request 有触发时 land 只等合并请求那一趟，不另触发
 echo "== 等 CI：没跑完不算红"
 cok() { [ "$2" = 0 ] || { tail -12 "$T/o" 2>/dev/null | sed 's/^/      |/' | head -12; }; ok "$@"; }
+cok2() { [ "$2" = 0 ] || { tail -8 "$T/o" "$T/o2" 2>/dev/null | sed 's/^/      |/'; }; ok "$@"; }   # 两个输出都看一眼
 # 替身 gh：每条分支的 CI 怎么走在 $CI_Q/<分支，/ 换成 -> 里，一次查询走一行：in_progress 还在跑、fail0 一步没跑就被取消（整趟结论 failure）、red 跑了步骤才失败、ok 全绿；
 # 走完停在最后一行。运行号就是分支名，gh run view 按它当前走到哪一行答；主线最近几趟由 $CI_MAINLIST 给（运行号 结论 提交号）。每次调用记进 $CI_LOG
 # 可选的 CI_JOBS_JSON 给 run view --json jobs 返回多作业表；CI_BATCH_SEQ 给整批分支（batch/*，不含 -k 前缀分支）共用一份剧本文件；不设时照旧
@@ -168,6 +169,37 @@ for x in r2 r3 r8 r9 r10 c1 sr1 sr2 sr3 sr4 sr5 sr6 sr7 sr8 sr9 sr10; do git wor
 mkdir -p _tmp/factory/garden-sweep-1; echo t > .factory/weeds.md; commit_factory; sleep 1.1; echo w > _tmp/factory/garden-sweep-1/weeds-new.md; touch_rel 2 _tmp/factory/garden-sweep-1/weeds-new.md
 bash "$F" tidy > "$T/o"; has "$(cat "$T/o")" '可删 wt-acc-a1' || has "$(cat "$T/o")" '留 wt-acc-a1'; has "$(cat "$T/o")" '留 wt-y'; ok "tidy 不动没合的" $?
 git worktree add -q -b done "$T/r/_tmp/wt-done" HEAD; git -C _tmp/wt-done commit -q --allow-empty -m 空; bash "$F" tidy >/dev/null; [ -d _tmp/wt-done ]; a=$?; bash "$F" tidy --yes >/dev/null; [ $a = 0 ] && [ ! -d _tmp/wt-done ] && [ -d _tmp/wt-y ]; ok "tidy 默认只列，--yes 只删合完的" $?
+# 只有 .gitignore 忽略的东西（_tmp/ 下的垃圾）不算没提交：已合、干净的那个照样收、分支清掉；
+# 有没提交的改动的照留——改过跟踪文件的、有没忽略的新文件的，两种都留
+# （尸体：.gitignore 里只有 _tmp/，所以 wt-igdone 的 _tmp/junk.log 不进 status，wt-igunt 的 new.txt 进）
+git worktree add -q -b igdone "$T/r/_tmp/wt-igdone" HEAD; git -C _tmp/wt-igdone commit -q --allow-empty -m 空
+mkdir -p _tmp/wt-igdone/_tmp; echo junk > _tmp/wt-igdone/_tmp/junk.log
+git worktree add -q -b igdirty "$T/r/_tmp/wt-igdirty" HEAD; echo 改 > _tmp/wt-igdirty/a
+git worktree add -q -b igunt "$T/r/_tmp/wt-igunt" HEAD; echo 新 > _tmp/wt-igunt/new.txt
+[ -z "$(git -C _tmp/wt-igdone status --porcelain)" ] && [ -n "$(git -C _tmp/wt-igdirty status --porcelain)" ] && [ -n "$(git -C _tmp/wt-igunt status --porcelain --untracked-files=all)" ]; a=$?
+bash "$F" tidy --yes > "$T/o"; b=$?
+[ $a = 0 ] && [ $b = 0 ] && [ ! -d _tmp/wt-igdone ] && ! git rev-parse -q --verify refs/heads/igdone >/dev/null && [ -d _tmp/wt-igdirty ] && [ -d _tmp/wt-igunt ] && has "$(cat "$T/o")" '已删 wt-igdone' && has "$(cat "$T/o")" '留 wt-igdirty：有没提交的东西' && has "$(cat "$T/o")" '留 wt-igunt：有没提交的东西'
+ok "tidy：只有忽略文件（_tmp/junk.log）的已合工作树照样删、分支清掉；改过跟踪文件的、有没忽略新文件的都留" $?
+# F2：仓库配置 status.showUntrackedFiles=no 会隐藏未跟踪文件；tidy 必须显式 --untracked-files=all 看见并保留工作树
+git worktree add -q -b igcfg "$T/r/_tmp/wt-igcfg" HEAD; git -C _tmp/wt-igcfg commit -q --allow-empty -m 空; echo note > _tmp/wt-igcfg/local-notes.txt
+git -C "$T/r" config status.showUntrackedFiles no
+bash "$F" tidy --yes > "$T/o"; b=$?
+git -C "$T/r" config --unset status.showUntrackedFiles
+[ $b = 0 ] && [ -d _tmp/wt-igcfg ] && [ "$(cat _tmp/wt-igcfg/local-notes.txt)" = note ] && has "$(cat "$T/o")" '留 wt-igcfg：有没提交的东西'
+ok "tidy：status.showUntrackedFiles=no 隐藏未跟踪文件时仍用 --untracked-files=all 看见并保留工作树与 local-notes.txt" $?
+# F2：git status 非 0 且 stdout 为空（损坏索引）时 fail-closed 保留工作树与 local-notes.txt
+git worktree add -q -b igbad "$T/r/_tmp/wt-igbad" HEAD; echo note > _tmp/wt-igbad/local-notes.txt
+badidx="$(git -C _tmp/wt-igbad rev-parse --git-path index)"; case "$badidx" in /*) ;; *) badidx="_tmp/wt-igbad/$badidx";; esac
+printf 'broken index' > "$badidx"
+bash "$F" tidy --yes > "$T/o"; b=$?
+[ $b = 0 ] && [ -d _tmp/wt-igbad ] && [ "$(cat _tmp/wt-igbad/local-notes.txt)" = note ] && has "$(cat "$T/o")" '留 wt-igbad：有没提交的东西'
+ok "tidy：损坏索引导致 git status 非 0 且无输出时 fail-closed 保留工作树与 local-notes.txt" $?
+# HEAD == origin/main 的空工作树刚从主线开的先留（报“刚从主线开的”），超了 FAC_TIDY_FRESH_S 才删、分支清掉
+git branch -qD freshw 2>/dev/null; git worktree add -q -b freshw "$T/r/_tmp/wt-fresh" origin/main; touch_rel 0 _tmp/wt-fresh   # 刚开的：年龄钉死在 0，不看文件系统给的 mtime
+bash "$F" tidy --yes > "$T/o"; a=$?; [ -d _tmp/wt-fresh ] && kept=1 || kept=0   # 第一趟的结果当场记下：第二趟会把它删掉
+FAC_TIDY_FRESH_S=0 bash "$F" tidy --yes > "$T/o2"; b=$?
+[ $a = 0 ] && [ $kept = 1 ] && has "$(cat "$T/o")" '留 wt-fresh：刚从主线开的' && [ $b = 0 ] && has "$(cat "$T/o2")" '已删 wt-fresh' && [ ! -d _tmp/wt-fresh ] && ! git rev-parse -q --verify refs/heads/freshw >/dev/null
+cok2 "tidy：HEAD == origin/main 的空工作树 24h 内留（刚从主线开的），FAC_TIDY_FRESH_S=0 到期就删、分支清掉" $?   # 两趟的输出都看
 bash "$F" swept >/dev/null 2>&1; [ $? -ne 0 ]; ok "台账没更新不给记巡园" $?
 cp .factory/weeds.md "$T/weeds"; touch_rel 9 .factory/weeds.md; bash "$F" swept > "$T/o" 2>&1; has "$(cat "$T/o")" 'fac said'; ok "没看用户说过的话不给记巡园" $?
 unset CLAUDE_CONFIG_DIR; L="$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$L"; now="$(date -u +%FT%TZ)"

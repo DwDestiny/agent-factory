@@ -929,6 +929,110 @@ E
 r2=$?
 [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "巡检：双项目同时告警合并成 1 条摘要，FAC_NOTIFY_CMD 仅调用 1 次（防轰炸），各自只叫醒自己项目" $?; [ $? = 0 ] || { cat "$T/pat_dual.err"; cat "$T/pat_dual2.err"; }
 
+# 回收：项目根路径里带 /factory/（真安装路径 …/skills/factory/_tmp/factory/… 就是这样）、主线是 beta（项目 .factory/config 写 FAC_BASE=beta）的项目，--fix 也要认得：
+# 已合 origin/beta、干净、超龄（含忽略文件 _tmp/cache）的工作树收；脏的、没合入的、没超龄的、软链接的都留；
+# 超龄超大的 raw.ndjson 收（stdout.txt/usage.json/两个 .tsv 原样留着），running/ 和队列里那几件的同名 raw.ndjson 一个都不许动
+# 后两件是上一轮验收抓到的两处：活名按 "factory" 字符串取段会错（路径里本来就有 factory），_base_branch 不看项目 FAC_BASE 会退回 main
+RCH="$T/pat_recl_home"; RCP="$T/pf/factory/proj"; mkdir -p "$RCH/dispatch" "$RCH/patrol"
+PD="$(pwd)"; git init -q --bare "$T/precl.git"; git clone -q "$T/precl.git" "$RCP" 2>/dev/null; cd "$RCP" || exit 2
+echo a > a.txt; echo _tmp/ > .gitignore; git add -A; git commit -qm init; git checkout -qb beta; git push -q origin HEAD:beta; git fetch -q
+mkdir -p .factory; printf 'FAC_BASE=beta\n' > .factory/config
+printf '%s\n' "$RCP" > "$RCH/dispatch/projects"
+git worktree add -q -b factory/wt-old "$RCP/_tmp/wt-old" origin/beta; mkdir -p _tmp/wt-old/_tmp; echo cache > _tmp/wt-old/_tmp/cache
+git worktree add -q -b factory/wt-dirty "$RCP/_tmp/wt-dirty" origin/beta; echo 改 > _tmp/wt-dirty/a.txt
+git worktree add -q -b factory/wt-unmerged "$RCP/_tmp/wt-unmerged" origin/beta; echo 新 > _tmp/wt-unmerged/new.txt; git -C _tmp/wt-unmerged add -A; git -C _tmp/wt-unmerged commit -qm 新
+git worktree add -q -b factory/wt-fresh "$RCP/_tmp/wt-fresh" origin/beta; touch_rel 0 _tmp/wt-fresh   # 没超龄：年龄钉死在 0
+# F1 squash 正回归：分支和主线各自提交完全相同内容，不是祖先关系，但 merge-tree 合出的树与 origin/beta 相同
+git worktree add -q -b factory/wt-squash "$RCP/_tmp/wt-squash" origin/beta
+echo squash > _tmp/wt-squash/sq.txt; git -C _tmp/wt-squash add sq.txt; git -C _tmp/wt-squash commit -qm 分支加sq
+echo squash > sq.txt; git add sq.txt; git commit -qm 主线压合sq; git push -q origin HEAD:beta; git fetch -q
+sq_sha="$(git -C _tmp/wt-squash rev-parse HEAD)"
+git -C "$RCP" merge-base --is-ancestor "$sq_sha" origin/beta && sq_anc=1 || sq_anc=0
+[ "$sq_anc" = 0 ] && [ "$(git -C "$RCP" merge-tree --write-tree origin/beta "$sq_sha")" = "$(git -C "$RCP" rev-parse 'origin/beta^{tree}')" ]; r_sq_setup=$?
+# F2 负回归：仓库配置隐藏未跟踪文件；该超龄已合工作树必须保留，local-notes.txt 完好
+git worktree add -q -b factory/wt-hidden "$RCP/_tmp/wt-hidden" origin/beta; echo 'hidden local notes' > _tmp/wt-hidden/local-notes.txt
+git config status.showUntrackedFiles no
+# F2 负回归：git status 非 0 且 stdout 为空（损坏索引）；该超龄已合工作树必须保留，local-notes.txt 完好
+git worktree add -q -b factory/wt-badidx "$RCP/_tmp/wt-badidx" origin/beta; echo 'badidx local notes' > _tmp/wt-badidx/local-notes.txt
+badidx="$(git -C _tmp/wt-badidx rev-parse --git-path index)"; case "$badidx" in /*) ;; *) badidx="_tmp/wt-badidx/$badidx";; esac
+printf 'broken index' > "$badidx"
+badidx_out="$(git -C _tmp/wt-badidx status --porcelain --untracked-files=all 2>/dev/null)"; badidx_rc=$?
+[ "$badidx_rc" != 0 ] && [ -z "$badidx_out" ]; r_bad_setup=$?
+mkdir -p "$T/pf/factory/outside"; echo 外 > "$T/pf/factory/outside/keep.txt"; ln -s "$T/pf/factory/outside" _tmp/wt-link
+touch_rel -172800 _tmp/wt-old _tmp/wt-dirty _tmp/wt-unmerged _tmp/wt-squash _tmp/wt-hidden _tmp/wt-badidx
+RF="$RCP/_tmp/factory"; mkdir -p "$RF/running" .factory/queue/qjob
+python3 - "$RF" .factory/queue/qjob/brief.md <<'E'
+import os, sys
+rf, qbrief = sys.argv[1:3]
+for job in ("deadjob", "runjob", "qjob", "youngjob"):
+    d = os.path.join(rf, job, "out-enga"); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "raw.ndjson"), "w").write("x" * 1300000)
+d = os.path.join(rf, "smalljob", "out-enga"); os.makedirs(d, exist_ok=True)
+open(os.path.join(d, "raw.ndjson"), "w").write("小" * 10)
+open(os.path.join(rf, "deadjob", "out-enga", "stdout.txt"), "w").write("报告\n")
+open(os.path.join(rf, "deadjob", "out-enga", "usage.json"), "w").write('{"tokens":1}\n')
+open(os.path.join(rf, "landed.tsv"), "w").write("2026-01-01T00:00:00Z\tv1\tfactory-x\t0\n")
+open(os.path.join(rf, "blocked.tsv"), "w").write("2026-01-01T00:00:00Z\t脱敏\tj1\n")
+open(os.path.join(rf, "running", "runjob"), "w").write("12345\n")
+open(qbrief, "w").write("# 队列里的活\n")
+E
+touch_rel -700000 "$RF/deadjob/out-enga/raw.ndjson" "$RF/runjob/out-enga/raw.ndjson" "$RF/qjob/out-enga/raw.ndjson" "$RF/smalljob/out-enga/raw.ndjson"
+RECL() { ( export FAC_HOME="$RCH" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD=; python3 "$H/scripts/patrol.py" --once --json "$@" > "$T/recl.json" 2> "$T/recl.err" ); }
+RECL --no-fix; r1=$?
+python3 - "$RCP" "$RF" "$T/recl.json" <<'E'
+import json, os, sys
+rcp, rf, f = sys.argv[1:4]
+d = json.load(open(f, encoding="utf-8"))
+kinds = {h["kind"] for h in (d.get("healed") or [])}
+assert "stale_worktree" not in kinds and "stale_raw_log" not in kinds, kinds
+for p in ("_tmp/wt-old", "_tmp/wt-dirty", "_tmp/wt-unmerged", "_tmp/wt-fresh", "_tmp/wt-squash", "_tmp/wt-hidden", "_tmp/wt-badidx"):
+    assert os.path.isdir(os.path.join(rcp, p)), p
+for p, want in (("_tmp/wt-hidden/local-notes.txt", "hidden local notes\n"), ("_tmp/wt-badidx/local-notes.txt", "badidx local notes\n")):
+    assert open(os.path.join(rcp, p), encoding="utf-8").read() == want, p
+assert os.path.islink(os.path.join(rcp, "_tmp/wt-link"))
+for p in ("deadjob/out-enga/raw.ndjson", "runjob/out-enga/raw.ndjson", "qjob/out-enga/raw.ndjson",
+          "youngjob/out-enga/raw.ndjson", "smalljob/out-enga/raw.ndjson", "landed.tsv", "blocked.tsv"):
+    assert os.path.exists(os.path.join(rf, p)), p
+E
+r2=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ]; ok "巡检回收 --no-fix：不动工作树与 raw.ndjson，healed 不含回收项（FAC_BASE=beta、路径含 /factory/）" $?; [ $? = 0 ] || cat "$T/recl.err"
+RECL --fix; r1=$?
+python3 - "$RCP" "$RF" "$T/recl.json" "$T/pf/factory/outside" <<'E'
+import json, os, subprocess, sys
+rcp, rf, f, outside = sys.argv[1:5]
+d = json.load(open(f, encoding="utf-8"))
+healed = d.get("healed") or []
+wts = [h for h in healed if h["kind"] == "stale_worktree"]
+raws = [h for h in healed if h["kind"] == "stale_raw_log"]
+assert any(str(h.get("path") or "").endswith("/_tmp/wt-old") for h in wts), wts
+assert any(str(h.get("path") or "").endswith("/_tmp/wt-squash") for h in wts), wts   # F1 squash 合入也要认
+assert any(str(h.get("path") or "").endswith("/deadjob/out-enga/raw.ndjson") for h in raws), raws
+assert not os.path.exists(os.path.join(rcp, "_tmp/wt-old")), "已合 origin/beta 的超龄干净工作树该收掉"
+assert not subprocess.check_output(["git", "-C", rcp, "branch", "--list", "factory/wt-old"], text=True).strip()
+assert not os.path.exists(os.path.join(rcp, "_tmp/wt-squash")), "squash 合入的超龄干净工作树该收掉"
+assert not subprocess.check_output(["git", "-C", rcp, "branch", "--list", "factory/wt-squash"], text=True).strip()
+for p in ("_tmp/wt-dirty", "_tmp/wt-unmerged", "_tmp/wt-fresh"):   # 脏的、没合的、没超龄的留
+    assert os.path.isdir(os.path.join(rcp, p)), p
+for d in ("_tmp/wt-hidden", "_tmp/wt-badidx"):   # F2 隐藏未跟踪/status 非 0：fail-closed 保留
+    assert os.path.isdir(os.path.join(rcp, d)), d
+for p, want in (("_tmp/wt-hidden/local-notes.txt", "hidden local notes\n"), ("_tmp/wt-badidx/local-notes.txt", "badidx local notes\n")):
+    assert open(os.path.join(rcp, p), encoding="utf-8").read() == want, p
+assert os.path.islink(os.path.join(rcp, "_tmp/wt-link")), "软链接工作树不许动"
+assert os.path.exists(os.path.join(outside, "keep.txt")), "软链接指向的外面目录不许动"
+assert not os.path.exists(os.path.join(rf, "deadjob/out-enga/raw.ndjson")), "没在跑的超龄超大 raw.ndjson 该收"
+for job in ("runjob", "qjob", "youngjob"):   # running/、队列里的、没超龄的一个字节都不许少
+    p = os.path.join(rf, job, "out-enga", "raw.ndjson")
+    assert os.path.getsize(p) == 1300000, (p, os.path.getsize(p))
+p = os.path.join(rf, "smalljob/out-enga/raw.ndjson")
+assert os.path.getsize(p) == len("小".encode("utf-8")) * 10, (p, os.path.getsize(p))   # 体积不够大也留
+for p in ("deadjob/out-enga/stdout.txt", "deadjob/out-enga/usage.json", "landed.tsv", "blocked.tsv"):
+    assert os.path.exists(os.path.join(rf, p)), p
+assert open(os.path.join(rf, "landed.tsv"), encoding="utf-8").read() == "2026-01-01T00:00:00Z\tv1\tfactory-x\t0\n"
+E
+r2=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r_sq_setup" = 0 ] && [ "$r_bad_setup" = 0 ]; ok "巡检回收 --fix：认项目 FAC_BASE=beta，收已合 origin/beta 的超龄干净工作树（带忽略文件）与 squash 合入的，收没在跑的超龄超大 raw.ndjson；脏的/没合的/没超龄的/软链接的留，隐藏未跟踪（status.showUntrackedFiles=no）与 git status 非 0 的 fail-closed 保留且 local-notes.txt 完好，running/ 与队列里的（路径含 /factory/）完好，stdout/usage/台账原样" $?; [ $? = 0 ] || cat "$T/recl.err"
+cd "$PD" || exit 2
+
 # dispatch 同进程 patrol_tick：按间隔节流触发；巡检抛错只警告一次，不中断 one_round 派活
 python3 - "$H/scripts" "$T/pat_tick_home" <<'E'
 import io, os, sys, contextlib

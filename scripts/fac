@@ -1188,7 +1188,9 @@ land_content() { local key="$1" src="$2" range="$3" pre="${4:-}" rst
   return 0; }
 # 记一笔“合了”，再删工作树、本地和远端的分支。真在主线上才调
 landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1" "$(reviews "$1" "$2" | head -1)" "$(grep -cF "\"role\":\"作者\",\"br\":\"$1\"" "$TALLY" 2>/dev/null)" "$(LC_ALL=C awk -F'\t' -v k="$1" '$3==k && $2 !~ /^条件/{n++}END{print n+0}' "$FD/bypass.tsv" 2>/dev/null | head -1)" >> "$FD/landed.tsv"; }
-land_clean() { safe_worktree_rm "$1" >/dev/null 2>&1 && git branch -qD "$2"; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
+# 工作树是否真干净：git status 必须退出 0 且输出为空；--untracked-files=all 防止仓库配置隐藏未跟踪文件。查不出算不干净
+wt_clean() { local out; out="$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null)" && [ -z "$out" ]; }
+land_clean() { if wt_clean "$1"; then if safe_worktree_rm "$1" --force; then git -C "$ROOT" branch -qD "$2" 2>/dev/null || true; else echo "警告：删除工作树失败，已保留：$1" >&2; fi; else echo "警告：工作树不干净，已保留：$1" >&2; fi; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
 # 这件活的活名：派工账里这条分支最后一次作者活记的活名；没记的（旧项目）取工作树目录名去掉 wt-
 land_job() { local jb; jb="$(grep -F "\"role\":\"作者\",\"br\":\"$2\"" "$TALLY" 2>/dev/null | tail -1 | sed -n 's/.*"job":"\([^"]*\)".*/\1/p')"; echo "${jb:-${1##*/wt-}}"; }
 # 回执是不是同家验收（v2 回执第 4 段 who 里带“同家验收”）
@@ -2930,7 +2932,7 @@ EOFTRI
     else echo "看过证据再开回执：fac receipt $src $job"; fi
   fi
   # 出了结论就收掉这一轮的验收工作树和分支（结论、报告、台账都在 _tmp/factory/<活名> 下留着；证据刚才已经搬进证据目录）。验收人动过文件的留着给人看
-  if [ -z "$ch" ]; then safe_worktree_rm "$w" >/dev/null 2>&1 && git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null; else echo "验收工作树留着（验收人动过文件）：$w"; fi
+  if [ -z "$ch" ]; then if safe_worktree_rm "$w" --force; then git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null || true; else echo "警告：删除验收工作树失败，已保留：$w" >&2; fi; else echo "验收工作树留着（验收人动过文件）：$w"; fi
   [ "$v" = VERIFIED ] && [ $rc -eq 0 ] ;;
 receipt)
   # 开验收回执。绑改动内容指纹：变基后仍有效，改了内容就作废；代码另核上下文指纹。只认真跑过的验收，或用户本人的原话。
@@ -3148,11 +3150,16 @@ tidy)
   for w in "$ROOT"/_tmp/wt-*; do [ -e "$w/.git" ] || continue; b="$(git -C "$w" symbolic-ref -q --short HEAD)"; n="$(basename "$w")"
     if [ -L "$w" ]; then echo "留 ${n}：是软链接，删下去会删到别处"; continue
     elif cut -f4 "$FD"/running/* 2>/dev/null | grep -qxF "$w"; then echo "留 ${n}：有工人在用"
-    elif [ -n "$(git -C "$w" status --porcelain)" ]; then echo "留 ${n}：有没提交的东西"
+    elif ! wt_clean "$w"; then echo "留 ${n}：有没提交的东西"
     elif ! inbase "$(git -C "$w" rev-parse HEAD)"; then echo "留 ${n}：有主线上没有的内容"
-    elif [ "$(git -C "$w" rev-parse HEAD)" = "$(git -C "$ROOT" rev-parse "origin/$BASE")" ] && [ -n "$b" ] && [ "${b#acc/}" = "$b" ]; then echo "留 ${n}：刚从主线开的"
-    elif [ "${1:-}" = --yes ]; then safe_worktree_rm "$w" && { [ -z "$b" ] || git -C "$ROOT" branch -qD "$b"; echo "已删 $n"; }
-    else echo "可删 $n"; fi; done ;;
+    elif [ "$(git -C "$w" rev-parse HEAD)" = "$(git -C "$ROOT" rev-parse "origin/$BASE")" ] && [ -n "$b" ] && [ "${b#acc/}" = "$b" ]; then
+      _age="$(python3 -c 'import os,sys,time; print(int(time.time()-os.stat(sys.argv[1]).st_mtime))' "$w" 2>/dev/null || echo 999999)"
+      _fresh="${FAC_TIDY_FRESH_S:-86400}"
+      if [ "$_age" -lt "$_fresh" ]; then echo "留 ${n}：刚从主线开的"; continue; fi
+      if [ "${1:-}" = --yes ]; then safe_worktree_rm "$w" --force && { [ -z "$b" ] || git -C "$ROOT" branch -qD "$b"; echo "已删 $n"; }; else echo "可删 $n"; fi
+    elif [ "${1:-}" = --yes ]; then safe_worktree_rm "$w" --force && { [ -z "$b" ] || git -C "$ROOT" branch -qD "$b"; echo "已删 $n"; }
+    else echo "可删 $n"; fi; done
+    if [ "${1:-}" = --yes ]; then git -C "$ROOT" worktree prune 2>/dev/null || true; fi ;;
 held-recover)
   # 调度室/内部用：照 fac health 打的同一条恢复命令去收一条保留的占用（参数是登记文件）。
   # 先由调用方设置 cwd 到项目根，保证 ROOT/FD 和登记里的一致；这条命令走的还是驱动 pull（FAC_RECOVER=1、FAC_SAVE_WIP=1）

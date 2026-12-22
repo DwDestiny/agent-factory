@@ -1198,6 +1198,289 @@ def _is_real_unread(row):
     return True
 
 
+
+def _strip_cfg_value(raw):
+    """项目 config 的一行值：去掉引号与行尾注释；值里带 # 的用引号包起来。"""
+    v = str(raw or "").strip()
+    if not v:
+        return ""
+    q = v[0]
+    if q in ("'", '"'):
+        end = v.find(q, 1)
+        if end > 0:
+            return v[1:end].strip()
+    for i, ch in enumerate(v):
+        if ch == "#" and i > 0 and v[i - 1].isspace():
+            v = v[:i]
+            break
+    return v.strip()
+
+
+def _project_cfg_value(root, key):
+    """<root>/.factory/config 的 key=值（只读一行，读不到算没有）。"""
+    p = os.path.join(root, ".factory", "config")
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, val = s.split("=", 1)
+        if k.strip() != key:
+            continue
+        v = _strip_cfg_value(val)
+        if v:
+            return v
+    return ""
+
+
+def _base_branch(root):
+    """主线分支名：环境变量 FAC_BASE 优先，其次项目 .factory/config 的 FAC_BASE，最后看 origin/HEAD、main、master。
+
+    只认 origin/HEAD 会让配了 FAC_BASE=beta/develop 的仓库静默退回 main：已合入 origin/beta 的过期干净工作树就永远收不了。
+    """
+    v = os.environ.get("FAC_BASE", "").strip()
+    if v:
+        return v[2:] if v.startswith("origin/") else v
+    v = _project_cfg_value(root, "FAC_BASE")
+    if v:
+        return v[2:] if v.startswith("origin/") else v
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", root, "symbolic-ref", "refs/remotes/origin/HEAD"],
+            stderr=subprocess.DEVNULL, text=True).strip()
+        if out.startswith("refs/remotes/origin/"):
+            return out[len("refs/remotes/origin/"):]
+    except Exception:
+        pass
+    for name in ("main", "master"):
+        try:
+            subprocess.run(["git", "-C", root, "rev-parse", "--verify", "-q", "refs/heads/" + name],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            continue
+        return name
+    return "main"
+
+
+def _is_merged_into_base(root, base, sha):
+    """sha 的内容是否已全在 origin/<base> 上（普通合入、祖先提交、squash 压合入都认）。
+
+    先比 merge-tree --write-tree 合出的树与 origin/<base> 的树是否相同；只有旧版 git
+    不认 --write-tree 时才退回 merge-base --is-ancestor。出错、冲突、没合入一律 False。
+    """
+    ref = "origin/" + base
+    try:
+        bp = subprocess.run(["git", "-C", root, "rev-parse", ref + "^{tree}"],
+                            capture_output=True, text=True)
+    except Exception:
+        return False
+    if bp.returncode != 0:
+        return False
+    base_tree = bp.stdout.strip()
+    if not base_tree:
+        return False
+    try:
+        mp = subprocess.run(["git", "-C", root, "merge-tree", "--write-tree", ref, sha],
+                            capture_output=True, text=True)
+    except Exception:
+        return False
+    if mp.returncode == 0:
+        merged_tree = mp.stdout.strip()
+        return bool(merged_tree) and merged_tree == base_tree
+    err = ((mp.stderr or "") + (mp.stdout or "")).lower()
+    if not (mp.returncode == 129 or "unknown option" in err or "usage: git merge-tree" in err):
+        return False
+    try:
+        return subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", sha, ref],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except Exception:
+        return False
+
+
+def _active_lease_rows(lease_rows):
+    try:
+        return placing.active_leases(lease_rows)
+    except Exception:
+        return list(lease_rows or [])
+
+
+def _reclaim_project_artifacts(root, lease_rows, fix, now, cycle_id, name, healed, home):
+    if not fix:
+        return
+    if not patrol_enabled(home):
+        return
+    active = _active_lease_rows(lease_rows)
+    qjobs = _queue_jobs(root)
+    base = _base_branch(root)
+    wt_age_s = _cfg_float("FAC_PATROL_WT_AGE_S", 86400.0, home, 0.0)
+    raw_age_s = _cfg_float("FAC_PATROL_RAW_AGE_S", 604800.0, home, 0.0)
+    raw_min_bytes = int(_cfg_float("FAC_PATROL_RAW_MIN_BYTES", 1048576.0, home, 0.0))
+
+    # ① 已合且干净的过期工作树回收
+    wt_glob = os.path.join(root, "_tmp", "wt-*")
+    import glob as _glob
+    for w in sorted(_glob.glob(wt_glob)):
+        if not os.path.isdir(w) and not os.path.islink(w):
+            continue
+        if os.path.islink(w):
+            continue
+        job = os.path.basename(w)
+        if job.startswith("wt-"):
+            job = job[3:]
+        # guard
+        try:
+            ok, real, why = placing.guard_path(root, w, "delete")
+        except Exception:
+            ok = False
+        if not ok:
+            continue
+        # not in running/*
+        if _job_in_running([root], job):
+            continue
+        try:
+            rd = os.path.join(root, "_tmp", "factory", "running")
+            for rn in os.listdir(rd):
+                rp = os.path.join(rd, rn)
+                if os.path.isfile(rp) and not os.path.islink(rp):
+                    try:
+                        if w in open(rp, encoding="utf-8", errors="replace").read():
+                            raise RuntimeError("in running")
+                    except RuntimeError:
+                        raise
+                    except OSError:
+                        pass
+        except RuntimeError:
+            continue
+        except OSError:
+            pass
+        # active leases
+        in_lease = False
+        for row in active:
+            wt = row.get("wt") or row.get("worktree") or ""
+            if wt and os.path.realpath(str(wt)) == os.path.realpath(w):
+                in_lease = True
+                break
+            if str(row.get("project") or "") == name and str(row.get("job") or "") == job:
+                in_lease = True
+                break
+        if in_lease:
+            continue
+        # queue
+        if job in qjobs:
+            continue
+        # git status 必须退出 0 且完全为空；--untracked-files=all 防止仓库配置隐藏未跟踪文件
+        try:
+            cp = subprocess.run(["git", "-C", w, "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, text=True)
+        except Exception:
+            continue
+        if cp.returncode != 0 or cp.stdout != "":
+            continue
+        # merged into origin/<base>
+        try:
+            sha = subprocess.check_output(["git", "-C", w, "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
+        except Exception:
+            continue
+        if not _is_merged_into_base(root, base, sha):
+            continue
+        # mtime age
+        try:
+            age = now - os.stat(w).st_mtime
+        except OSError:
+            continue
+        if age <= wt_age_s:
+            continue
+        # action
+        branch = ""
+        try:
+            branch = subprocess.check_output(["git", "-C", w, "symbolic-ref", "-q", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
+        except Exception:
+            branch = ""
+        try:
+            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", w], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            continue
+        if branch and branch != base:
+            try:
+                subprocess.run(["git", "-C", root, "branch", "-D", branch], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        try:
+            subprocess.run(["git", "-C", root, "worktree", "prune"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+        rec = {"kind": "stale_worktree", "scope": "project", "project": name,
+               "path": w, "id": "stale_worktree:" + os.path.basename(w)}
+        healed.append(rec)
+        _log_healed(home, cycle_id, now, rec)
+
+    # ② 超期超大 raw.ndjson 回收
+    raw_glob = os.path.join(root, "_tmp", "factory", "*", "out-*", "raw.ndjson")
+    for pth in sorted(_glob.glob(raw_glob)):
+        if os.path.islink(pth):
+            continue
+        # located under root/_tmp/factory
+        real = os.path.realpath(pth)
+        base_factory = os.path.realpath(os.path.join(root, "_tmp", "factory"))
+        if not (real == base_factory or real.startswith(base_factory + os.sep)):
+            continue
+        # guard
+        try:
+            ok, rreal, why = placing.guard_path(root, pth, "delete")
+        except Exception:
+            ok = False
+        if not ok:
+            continue
+        # live name：相对 _tmp/factory 的第一段就是活名。不能按 "factory" 字符串取段：项目根自身可能含 factory
+        # （真实安装路径 …/skills/factory/_tmp/factory/<job>/…），那样会错解成 _tmp，正在跑的活就被当成死的删掉
+        try:
+            rel = os.path.relpath(real, base_factory)
+        except Exception:
+            continue
+        if rel == "." or rel.startswith(".."):
+            continue
+        job = rel.split(os.sep, 1)[0]
+        if not job or job in (".", "..") or os.sep not in rel:
+            continue
+        if _job_in_running([root], job):
+            continue
+        in_lease = False
+        for row in active:
+            if str(row.get("project") or "") == name and str(row.get("job") or "") == job:
+                in_lease = True
+                break
+        if in_lease:
+            continue
+        if job in qjobs:
+            continue
+        # also running files contain job? covered
+        # mtime & size
+        try:
+            st = os.stat(pth)
+        except OSError:
+            continue
+        age = now - st.st_mtime
+        if age <= raw_age_s:
+            continue
+        if st.st_size < raw_min_bytes:
+            continue
+        # unlink
+        try:
+            os.unlink(pth)
+        except OSError:
+            continue
+        rec = {"kind": "stale_raw_log", "scope": "project", "project": name,
+               "path": pth, "bytes": st.st_size,
+               "id": "stale_raw_log:" + pth}
+        healed.append(rec)
+        _log_healed(home, cycle_id, now, rec)
+
+
 def _scan_project(root, home, cfg, queue_jobs, lease_rows, fix, now, cycle_id, healed, state):
     name = os.path.basename(root.rstrip(os.sep))
     alerts = []
@@ -1207,6 +1490,7 @@ def _scan_project(root, home, cfg, queue_jobs, lease_rows, fix, now, cycle_id, h
         st = {}
     st, _ = _prune_suspended(root, st, fix, now, cycle_id, name, healed, home)
     _prune_ready(root, fix, now, cycle_id, name, healed, home)
+    _reclaim_project_artifacts(root, lease_rows, fix, now, cycle_id, name, healed, home)
     sus = st.get("suspended") if isinstance(st.get("suspended"), dict) else {}
     waiting = st.get("waiting") if isinstance(st.get("waiting"), dict) else {}
     inflight = st.get("inflight") if isinstance(st.get("inflight"), dict) else {}
