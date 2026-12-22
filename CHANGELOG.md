@@ -2,6 +2,17 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.14.0-beta.1 · 2026-12-22
+
+> 测试版：`0.14.0` 老项目开工硬拦截正式生效，并收口永久取消任务、按引擎隔离限流与上游故障熔断、无额度热引擎缓存粘性、巡园单一真源冷却与远程/图像/表单/发版收口（PR `#143`～`#148`）。
+
+- **`0.14.0` 老项目开工硬拦截正式生效（PR `#145`）**：`LEGACY_BLOCK_FROM = "0.14.0"` 正式启用，补齐 `start`/`queue`/`pick`/`gates2c` 老项目夹具并修复中文路径 `%q` 恢复命令断言；
+- **`fac stop <活名> --drop` 永久取消与按引擎名隔离 `free-failed`（PR `#147`）**：支持本机/远程任务永久取消（远程经 `destroy stop → pull → destroy files` 安全收口）、排队未跑任务同步清理 `state.json` 检查链、落盘带轮次与精确 epoch 的 `stopped_by_user`/`dropped_by_user` 防止回队与误杀新轮；`free-failed` 细化到具体免费引擎名；
+- **保护无额度热引擎 KV 前缀缓存粘性与全冷却最早恢复兜底（PR `#148`）**：`balance_family_engine` 与 `select_engine` 的 `stays_hot` 在双方无 `--quota` 且热引擎健康时不按派工次数乒乓切换（故障/限流/满并发/超 85%/过期立刻零等待让步）；全冷却放宽兜底按 `until` 选最早恢复时刻（含 60 秒并列宽容）；
+- **限流按引擎隔离与上游可重试故障/连续超时熔断（PR `#143`）**：`health_score.py` 按具体引擎名独立归桶统计限流与 `effective_cap`；`engine-classify.py` 与 `enginefault.py` 识别上游可重试报错与单请求连续 2 次超时自动熔断换家；
+- **`patrol` 复用 `quota` 唯一真源消除跨账号连坐误报（PR `#146`）**：`scripts/patrol.py` `_cooling_until` 复用 `quota.engine_block_line(..., priority=True)` 与 `enginefault.active_fault_cooling`，避免高用量姐妹账号连坐健康免费引擎误报 `all_workers_cooling`；
+- **远程基线引用对齐、PNG `IEND` 完整性校验、表单/任务书预检与正式版自动关单（PR `#143`、`#144`）**：`remote.sh` 按真实 `origin/$BASE` 保留基线引用并独立同步真实 `origin/main`；`verify.py` 校验 PNG `IEND` CRC32 与尾部垃圾字节；`forms.py` 空 stdout 判 `valid=false`；`.factory/brief-check.sh` 增加仓库路径存在性预检；`scripts/release` 正式发版自动关闭本次已修开放 Issue（支持 `FAC_CLOSE_ISSUES=off`），`fac` 修复 `wtpath "."` 根仓解析。
+
 ## 0.13.1 · 2026-12-21
 
 > 正式热修版（从 `v0.13.0` 主线 `main` 开 `hotfix` 分支修复 3 个线上边界缺陷：`#137`、`#139`、`#141`，不携带 `beta` 未转正功能）。

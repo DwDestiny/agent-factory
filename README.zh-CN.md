@@ -75,6 +75,7 @@ npx skills add DwDestiny/agent-factory -g  # 全局安装（Claude Code / Codex 
 - **项目内 CI 治理与远程依赖缓存**：`fac ci init` 按仓库可用 CI 资源生成 `.factory/ci-budget.json` 与项目内 `.agents/skills/ci-<项目>/SKILL.md`（配 `.claude`/`.agent` 相对软链接，不污染全局 `$HOME`），`fac ci audit|precheck|check` 静态核对 workflow 分片预算；远程打工机默认自动同步 `ui-shots` 并按 lockfile 哈希共享只读 `node_modules`/`.venv` 缓存（`FAC_REMOTE_DEPS=auto`，`bwrap` 只读挂载）。
 - **同进程跨项目巡检**：全机只有 1 个常驻调度室，同进程定期跑 `fac patrol` 看护全部登记项目——清理死租约、提醒卡住的队列，遇到工厂自身故障则经白名单脱敏和 `scripts/sanitize.py` 复扫后走 `fac issue-report` 生成草稿。
 - **升级后增量对齐**：工厂升级重启时会自动唤醒正在跑的活跃项目主控；你跑 `fac adopt` 就能看到新版 `CHANGELOG` 增量和项目缺项，补齐后跑 `fac adopt --done` 消除提醒。
+- **配额粘性与故障隔离**：限流统计与 `effective_cap` 按具体引擎名独立归桶，同家族姐妹账号不再互相连坐；识别上游可重试报错与单请求连续 2 次零产出超时，触发短冷却熔断并自动换家；热引擎健康且双方都查不到 `--quota` 时保持 KV 前缀缓存粘性，全冷却兜底按最早恢复时刻选择。
 - **完整文档与十条原则**：查看[简体中文在线文档](https://dwdestiny.github.io/agent-factory/docs/index.html?lang=zh)。
 
 </details>
@@ -167,7 +168,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 | 跨项目巡检与安全自愈 | `fac patrol [--once\|--fix\|--json]` |
 | 升级工厂后按增量对齐规范 | `fac adopt [--done\|--json]` |
 | 工厂自身故障脱敏开单管理 | `fac issue-report [list\|show\|send\|dismiss\|mode]` |
-| 安全停掉本机或远程活并收 WIP | `fac stop <活名> [--reason <说明>] [--json]` |
+| 安全停掉本机或远程活并收 WIP（`--drop` 永久取消不回队） | `fac stop <活名> [--drop] [--reason <说明>] [--json]` |
 | 项目内 CI 审计、生成 CI Skill 与预算核查 | `fac ci [audit\|init\|precheck\|check]` |
 | 界面截图、设计门禁与盲比 | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
 | 仓库体检与架构耦合分析 | `fac repo [--arch] [--json]` |
