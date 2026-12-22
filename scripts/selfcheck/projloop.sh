@@ -405,3 +405,70 @@ E56
   && [ "$d" = 0 ] && [ ! -s "$T/n56/real-extless.out" ]; r=$?
 [ $r = 0 ] || { echo "--n56b a=$a b=$b c=$c d=$d--"; cat "$T/n56/extless.out" "$T/n56/dotslash.out" "$T/n56/wildcard.out" "$T/n56/real-extless.out" 2>/dev/null; }
 ok "入队硬检查·新56补：无扩展名脚本与 ./ 前缀缺失路径退 2 并点名；地盘通配符豁免新建文件、真实存在无扩展名 scripts/fac 与已有文件退 0" $r
+
+# 13. brief-check：origin/<分支> 两点/三点 diff 一律拦，合法基线 diff 放行；split-factory/SKILL.md ≤ 4096 B
+mkdir -p "$T/nbc"
+cat > "$T/nbc/three.md" <<'EBC'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] git diff --name-only origin/beta...HEAD → 退出 0
+EBC
+cat > "$T/nbc/two.md" <<'EBC'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] git diff origin/main → 退出 0
+EBC
+cat > "$T/nbc/stat.md" <<'EBC'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] git diff --stat origin/main..HEAD → 退出 0
+EBC
+cat > "$T/nbc/legit1.md" <<'EBC'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] git diff --name-only 06210167...HEAD → 退出 0
+EBC
+cat > "$T/nbc/legit2.md" <<'EBC'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] git diff HEAD^..HEAD → 退出 0
+EBC
+cat > "$T/nbc/log.md" <<'EBC'
+角色：作者
+地盘：scripts/forms.py
+预估：5 分 10 行
+# 任务
+## 判据
+- A1 [测试] git log --oneline origin/beta..HEAD → 退出 0
+EBC
+(cd "$H" && bash .factory/brief-check.sh "$T/nbc/three.md" testjob 作者) > "$T/nbc/three.out" 2>&1; a=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/nbc/two.md" testjob 作者) > "$T/nbc/two.out" 2>&1; b=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/nbc/stat.md" testjob 作者) > "$T/nbc/stat.out" 2>&1; c=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/nbc/legit1.md" testjob 作者) > "$T/nbc/legit1.out" 2>&1; d=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/nbc/legit2.md" testjob 作者) > "$T/nbc/legit2.out" 2>&1; e=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/nbc/log.md" testjob 作者) > "$T/nbc/log.out" 2>&1; f=$?
+skbytes=$(wc -c < "$H/.agents/skills/split-factory/SKILL.md" | tr -d ' ')
+[ "$a" = 2 ] && has "$(cat "$T/nbc/three.out")" '判据中避免写 `git diff origin/<分支>`' \
+  && [ "$b" = 2 ] && has "$(cat "$T/nbc/two.out")" '判据中避免写 `git diff origin/<分支>`' \
+  && [ "$c" = 2 ] && has "$(cat "$T/nbc/stat.out")" '判据中避免写 `git diff origin/<分支>`' \
+  && [ "$d" = 0 ] && [ ! -s "$T/nbc/legit1.out" ] \
+  && [ "$e" = 0 ] && [ ! -s "$T/nbc/legit2.out" ] \
+  && [ "$f" = 0 ] && [ ! -s "$T/nbc/log.out" ] \
+  && [ "$skbytes" -le 4096 ]; r=$?
+[ $r = 0 ] || { echo "--nbc a=$a b=$b c=$c d=$d e=$e f=$f sk=$skbytes--"; cat "$T/nbc"/*.out 2>/dev/null; }
+ok "入队硬检查·origin diff 两点/三点一律拦、合法基线与 git log 放行、split-factory SKILL.md ≤ 4096 B" $r
