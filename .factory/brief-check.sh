@@ -97,7 +97,7 @@ crit_body = "\n".join(sections)
 if crit_body:
     if "作者报告" in crit_body:
         errs.append("判据中不得以「作者报告」为验收入口：请改成直接跑命令或查代码/证据")
-    if re.search(r"git\s+diff\s+origin/[A-Za-z0-9._/-]+(?!\.\.)", crit_body):
+    if re.search(r"git\s+diff\b[^\n]*origin/[A-Za-z0-9._/-]+", crit_body):
         errs.append("判据中避免写 `git diff origin/<分支>`（远程裸仓常无该追踪分支）；请改写 `<起点提交>..HEAD` 或 `git log`")
     if re.search(r"(?:^|\s)(?:SKILL\.md|references/|assets/templates/)", territory):
         if "gates_hard" not in crit_body and "gates_hard" not in text:
