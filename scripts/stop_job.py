@@ -338,7 +338,43 @@ def safe_out_dir(root, out_dir):
     return p
 
 
-def write_marker(root, out_dir, reason):
+def _write_text_marker(path, text):
+    if os.path.islink(path):
+        return False
+    tmp = path + ".tmp.%d" % os.getpid()
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def current_round(out_dir):
+    """当前轮次令牌：先看这一轮 out 目录的 round，再看活目录的 round；都没有返回空。"""
+    if not out_dir:
+        return ""
+    cands = [os.path.join(out_dir, "round"),
+             os.path.join(os.path.dirname(os.path.abspath(out_dir)), "round")]
+    for p in cands:
+        try:
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            with open(p, encoding="utf-8", errors="replace") as f:
+                t = f.read(200).strip()
+            if t:
+                return t
+        except OSError:
+            continue
+    return ""
+
+
+def write_marker(root, out_dir, reason, drop=False):
     p = safe_out_dir(root, out_dir)
     if not p:
         return ""
@@ -348,15 +384,92 @@ def write_marker(root, out_dir, reason):
         marker = os.path.join(p, "stopped_by_user")
         if os.path.islink(marker):
             return ""
-        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        text = "原因：%s\n时间：%s\n状态：stopped_by_user（用户主动停止；非 envfail，不算环境失败，不连累重派计数）\n" % (reason or "用户要求停止", ts)
-        tmp = marker + ".tmp.%d" % os.getpid()
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, marker)
+        now = time.time()
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        epoch = f"{now:.6f}"
+        rnd = current_round(p)
+        head = "原因：%s\n时间：%s\nepoch：%s\n" % (reason or "用户要求停止", ts, epoch)
+        if rnd:
+            head += "round：%s\n" % rnd
+        text = head + "状态：stopped_by_user（用户主动停止；非 envfail，不算环境失败，不连累重派计数）\n"
+        if drop:
+            text += "动作：drop\n"
+        if not _write_text_marker(marker, text):
+            return ""
+        if drop:
+            dropped = os.path.join(p, "dropped_by_user")
+            if not os.path.islink(dropped):
+                dtext = head + "状态：dropped_by_user（用户 --drop 取消，不再回队）\n动作：drop\n"
+                _write_text_marker(dropped, dtext)
         return marker
     except OSError:
         return ""
+
+
+def write_dropped_marker(root, job, reason):
+    """排队活 --drop：在 _tmp/factory/<job>/dropped_by_user 写本轮取消标记（时间戳 + 动作：drop）。"""
+    fd = os.path.join(root, "_tmp", "factory")
+    p = safe_out_dir(root, os.path.join(fd, job))
+    if not p:
+        return ""
+    try:
+        if not os.path.isdir(p):
+            os.makedirs(p, exist_ok=True)
+        marker = os.path.join(p, "dropped_by_user")
+        if os.path.islink(marker):
+            return ""
+        now = time.time()
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        epoch = f"{now:.6f}"
+        rnd = current_round(p)
+        head = "原因：%s\n时间：%s\nepoch：%s\n" % (reason or "用户要求取消", ts, epoch)
+        if rnd:
+            head += "round：%s\n" % rnd
+        text = head + "状态：dropped_by_user（用户 --drop 取消，不再回队）\n动作：drop\n"
+        return marker if _write_text_marker(marker, text) else ""
+    except OSError:
+        return ""
+
+
+def clean_dropped_state(root, job):
+    """排队活 --drop 后同步按 pump.clear_dropped_job 同口径收口 state.json 的检查步/挂起/等待项。返回警告或空。"""
+    path = os.path.join(root, ".factory", "pump", "state.json")
+    if os.path.islink(path) or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        return "读不出 .factory/pump/state.json（%s），检查链状态没同步收口" % e
+    if not isinstance(data, dict):
+        return "读不出 .factory/pump/state.json（不是对象），检查链状态没同步收口"
+    try:
+        import pump
+        pump.clear_dropped_job(root, data, job)
+        tmp = path + ".tmp.%d" % os.getpid()
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n")
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception as e:
+        return "同步清理 .factory/pump/state.json 失败：%s" % e
+    return ""
+
+
+def drop_queue_dir(root, job):
+    """--drop 清队列目录：走 placing.guard_remove 的边界闸，返回 (成功, 原来有没有, 原因)。"""
+    qdir = os.path.join(root, ".factory", "queue", job)
+    existed = os.path.lexists(qdir)
+    if not existed:
+        return True, False, ""
+    ok, why = placing.guard_remove(root, qdir)
+    return bool(ok), existed, why
 
 
 def remote_env(root, job, row, rr, fd):
@@ -500,6 +613,7 @@ def cmd_stop(args):
     fd = os.path.join(root, "_tmp", "factory")
     job = args.job
     reason = (args.reason or "").strip()
+    drop = bool(getattr(args, "drop", False))
 
     leases = matching_leases(cfg, root, job)
     running = read_running(fd, job)
@@ -644,7 +758,7 @@ def cmd_stop(args):
         if real in seen_dirs:
             continue
         seen_dirs.add(real)
-        marker = write_marker(root, out_dir, reason)
+        marker = write_marker(root, out_dir, reason, drop=drop)
         if marker:
             # 给对应结果补上标记路径
             for rec in reversed(stopped):
@@ -652,18 +766,51 @@ def cmd_stop(args):
                     rec["marker"] = marker
                     break
 
+    queue_removed = False
+    if drop:
+        okq, existed, whyq = drop_queue_dir(root, job)
+        if not okq:
+            warnings.append("清理队列目录失败：%s" % (whyq or "边界闸没让删"))
+        elif existed:
+            queue_removed = True
+
+    if drop and queue_removed and not stopped and not local_active and not warnings:
+        if not write_dropped_marker(root, job, reason):
+            warnings.append("写 drop 标记失败：_tmp/factory/%s/dropped_by_user" % job)
+        w = clean_dropped_state(root, job)
+        if w:
+            warnings.append(w)
+
     if not stopped and not local_active:
-        msg = "没有在跑的活：%s（无需停止）" % job
+        if drop and warnings:
+            msg = "取消失败：%s（%s）" % (job, "；".join(warnings))
+            if as_json:
+                print(json.dumps({"ok": False, "job": job, "dropped": False, "stopped": [], "not_found": False,
+                                  "queue_removed": queue_removed, "message": msg, "warnings": warnings,
+                                  "trials_released": []}, ensure_ascii=False, sort_keys=True))
+            else:
+                print(msg)
+            return 1
+        if drop and not warnings and queue_removed:
+            msg = "已取消排队活：%s（队列目录已清理，不再回队）" % job
+            if as_json:
+                print(json.dumps({"ok": True, "job": job, "dropped": True, "stopped": [], "not_found": False,
+                                  "message": msg, "trials_released": []}, ensure_ascii=False, sort_keys=True))
+            else:
+                print(msg)
+            return 0
+        msg = "没有在跑的活：%s（无需停止）" % job if not drop else "没有在跑的活：%s（也没有排队，无需取消）" % job
         if as_json:
-            print(json.dumps({"ok": True, "job": job, "stopped": [], "not_found": True, "message": msg,
-                              "trials_released": []}, ensure_ascii=False, sort_keys=True))
+            print(json.dumps({"ok": True, "job": job, "dropped": False, "stopped": [], "not_found": True, "message": msg,
+                              "trials_released": [], "warnings": warnings}, ensure_ascii=False, sort_keys=True))
         else:
             print(msg)
         return 0
 
     if as_json:
         data = {"ok": not warnings, "job": job, "stopped": stopped, "not_found": False,
-                "warnings": warnings, "reason": reason, "trials_released": trials}
+                "warnings": warnings, "reason": reason, "trials_released": trials,
+                "dropped": bool(drop and not warnings), "queue_removed": queue_removed}
         print(json.dumps(data, ensure_ascii=False, sort_keys=True))
     else:
         for rec in stopped:
@@ -681,6 +828,8 @@ def cmd_stop(args):
                     print("清掉过期记录：%s（%s）" % (job, rec.get("engine") or "工人"))
             if rec.get("marker"):
                 print("已写标记：%s" % rec["marker"])
+        if drop and not warnings:
+            print("已按 --drop 取消：%s（不再回队）" % job)
         for tr in trials:
             if tr.get("released"):
                 print("已释放试用锁：%s（%s）" % (tr.get("family") or "", job))
@@ -692,10 +841,11 @@ def cmd_stop(args):
 def main(argv):
     ap = argparse.ArgumentParser(
         prog="fac stop",
-        usage="fac stop <活名> [--reason <说明>] [--json]",
-        description="停掉正在跑的活：本机停整棵进程树并安全释放租约；远程先停远程工人进程树，再拉回核对，两步都成功才释放占用（失败保留 lease/running/远程目录并非 0 退出）；写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`。未找到在跑的活时提示并退出 0（幂等）。",
+        usage="fac stop <活名> [--drop] [--reason <说明>] [--json]",
+        description="停掉正在跑的活：本机停整棵进程树并安全释放租约；远程先停远程工人进程树，再拉回核对，两步都成功才释放占用（失败保留 lease/running/远程目录并非 0 退出）；写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`。未找到在跑的活时提示并退出 0（幂等）。带 `--drop` 时写 dropped_by_user / 动作：drop，清掉队列目录且不再回队；排队检查活还会同步收口泵检查表里指向它的待跑步与挂起/等待项。",
     )
     ap.add_argument("--root", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--drop", action="store_true", help="彻底取消这件活：不回队，清理 .factory/queue/<活名> 并写 dropped_by_user 标记")
     ap.add_argument("--reason", default="", metavar="<说明>", help="停活原因（写进 stopped_by_user 标记）")
     ap.add_argument("--json", action="store_true", help="输出结构化 JSON")
     ap.add_argument("job", metavar="<活名>", help="要停的活名")

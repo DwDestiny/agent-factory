@@ -1843,3 +1843,492 @@ e=$?; has "$(cat "$T/efz.out" 2>/dev/null)" EFZOK >/dev/null 2>&1
 # 上一行只是占位，真结果看 python 退出码（断言失败会非 0，且 stderr 已打出原因）
 [ $e = 0 ]; r=$?; [ $r = 0 ] || { echo "--pse0b e=$e--"; }
 ok "试跑僵尸锁：超宽限后无活跃租约/存活进程自动清 trial（宽限 0 可立验）；有对应租约或存活进程照旧在试；traceback 源码 502 不再误判上游故障，traceback 后带缩进包裹的真 502 仍判上游故障 $e" $r
+
+# ps-new1. fac stop --drop：排队中的活直接安全清理队列目录，--json 返回 dropped/ok；在跑的活停进程、写 stopped_by_user 动作：drop
+#          和同目录 dropped_by_user，不保留待重派队列目录；pump 收尾清掉 inflight/checks 且不回队。
+#          常规 fac stop 不带 --drop 照旧停进程、写 stopped_by_user 并放回队列。
+#          （负向核对：--drop 还回队、不写 dropped_by_user、finalize 不认 dropped_by_user、常规 stop 不回队，各条红）
+cln
+mkdir -p .factory/queue/pdropq; printf '角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pdropq/brief.md
+bash "$F" stop pdropq --drop --json > "$T/dropq.json" 2> "$T/dropq.err"; dq_rc=$?
+python3 - "$T/dropq.json" <<'PYDQ'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is True, d
+PYDQ
+dq_json=$?
+[ "$dq_rc" = 0 ] && [ "$dq_json" = 0 ] && [ ! -e .factory/queue/pdropq ]; dq=$?
+cln
+qjob pdrop1slow 作者 zcode 0.5 ""
+runstep 1; dq_run=$?
+waitfor '[ -f _tmp/factory/running/pdrop1slow-zcode ] && ls "$CF/leases"/*__pdrop1slow-zcode >/dev/null 2>&1' 60; dq_ready=$?
+bash "$F" stop pdrop1slow --drop --reason '取消测试' --json > "$T/droprun.json" 2> "$T/droprun.err"; dr_rc=$?
+python3 - "$T/droprun.json" <<'PYDR'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is True, d
+PYDR
+dr_json=$?
+[ -f _tmp/factory/pdrop1slow/out-zcode/stopped_by_user ] && grep -q '动作：drop' _tmp/factory/pdrop1slow/out-zcode/stopped_by_user && [ -f _tmp/factory/pdrop1slow/out-zcode/dropped_by_user ] && [ ! -e .factory/queue/pdrop1slow ] && [ ! -e _tmp/factory/pdrop1slow/out-zcode/envfail ]; dr_mark=$?
+gone; runstep 0
+grep -q '已被用户 --drop 取消，不再回队' "$T/step.out" && [ ! -e .factory/queue/pdrop1slow ]; dr_noq=$?
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pdrop1slow" not in d.get("inflight",{}) else 1)'; dr_inf=$?
+killsteps; cln; rm -rf _tmp/wt-pdrop1slow _tmp/factory/pdrop1slow
+qjob pnorm1slow 作者 zcode 0.5 ""
+runstep 1; nm_run=$?
+waitfor '[ -f _tmp/factory/running/pnorm1slow-zcode ] && ls "$CF/leases"/*__pnorm1slow-zcode >/dev/null 2>&1' 60; nm_ready=$?
+bash "$F" stop pnorm1slow --reason '常规停止' --json > "$T/stopnorm.json" 2> "$T/stopnorm.err"; nm_rc=$?
+[ -f _tmp/factory/pnorm1slow/out-zcode/stopped_by_user ] && ! grep -q '动作：drop' _tmp/factory/pnorm1slow/out-zcode/stopped_by_user && [ ! -e _tmp/factory/pnorm1slow/out-zcode/dropped_by_user ]; nm_mark=$?
+gone; runstep 0
+[ -f .factory/queue/pnorm1slow/brief.md ] && grep -q '被用户主动停活' "$T/step.out" && grep -q '任务书已放回队列' "$T/step.out"; nm_q=$?
+killsteps; cln; rm -rf _tmp/wt-pnorm1slow _tmp/factory/pnorm1slow
+[ "$dq$dq_rc$dq_json$dq_run$dq_ready$dr_rc$dr_json$dr_mark$dr_noq$dr_inf$nm_run$nm_ready$nm_rc$nm_mark$nm_q" = 000000000000000 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new1 dq=$dq/$dq_rc/$dq_json/$dq_run/$dq_ready dr=$dr_rc/$dr_json/$dr_mark/$dr_noq/$dr_inf nm=$nm_run/$nm_ready/$nm_rc/$nm_mark/$nm_q--"; cat "$T/dropq.json" "$T/dropq.err" "$T/droprun.json" "$T/droprun.err" "$T/stopnorm.json" "$T/stopnorm.err" "$T/step.out" 2>/dev/null | tail -40; }
+ok "fac stop --drop：排队活清队列目录并返回 dropped/ok；在跑活停进程、写 动作：drop+dropped_by_user、不回队且 pump 清掉 inflight；常规 fac stop 照旧回队" $r
+
+# ps-new2. 自动生成审验任务书继承作者 优先：（没写默认 8）；作者明确 需要：无界面 且改动非 UI 文件时，
+#          验收/走查写 需要：无界面；涉及 UI 文件（site/ 等）照旧严格写 需要：界面验收。
+#          （负向核对：不继承优先、默认不是 8、无界面作者生成界面验收、UI 文件被放成无界面，各条红）
+cln
+qjob ppri9 作者 zcode 0.5 $'优先：9\n需要：无界面'
+runstep 1; pr_run=$?; waitfor '[ -f _tmp/factory/ppri9/out-zcode/rc ]' 60; pr_wait=$?; gone; runstep 0
+[ -f .factory/queue/ppri9-审查/brief.md ] && grep -q '^优先：9$' .factory/queue/ppri9-审查/brief.md \
+  && [ -f .factory/queue/ppri9-验收/brief.md ] && grep -q '^优先：9$' .factory/queue/ppri9-验收/brief.md \
+  && grep -q '^需要：无界面$' .factory/queue/ppri9-验收/brief.md \
+  && [ ! -e .factory/queue/ppri9-走查 ]; pr9=$?
+cln
+qjob ppri8 作者 zcode 0.5 ""
+runstep 1; pr8_run=$?; waitfor '[ -f _tmp/factory/ppri8/out-zcode/rc ]' 60; pr8_wait=$?; gone; runstep 0
+[ -f .factory/queue/ppri8-审查/brief.md ] && grep -q '^优先：8$' .factory/queue/ppri8-审查/brief.md \
+  && [ -f .factory/queue/ppri8-验收/brief.md ] && grep -q '^优先：8$' .factory/queue/ppri8-验收/brief.md \
+  && grep -q '^需要：无界面$' .factory/queue/ppri8-验收/brief.md; pr8=$?
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYPR'
+import os, sys, tempfile, shutil
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+root = tempfile.mkdtemp(prefix="pr-", dir=T)
+try:
+    wt = os.path.join(root, "wt"); os.makedirs(wt)
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+    brief = "角色：作者\n资源：cpu=1 mem=1\n优先：7\n需要：无界面\n# 任务\n## 判据\n- A1 [测试] true → 0\n"
+    b = pump.gen_brief(root, "prx", "验收", brief, ["src/a.py"], wt, "", False, accept=acc)
+    assert "优先：7" in b and "需要：无界面" in b, b[:300]
+    b = pump.gen_brief(root, "prx", "走查", brief, ["src/a.py"], wt, "", False, accept=acc)
+    assert "优先：7" in b and "需要：无界面" in b, b[:300]
+    b = pump.gen_brief(root, "prx", "验收", brief, ["site/index.html"], wt, "", True, accept=acc)
+    assert "需要：界面验收" in b, b[:300]
+    b = pump.gen_brief(root, "prx", "走查", brief, ["site/index.html"], wt, "", True, accept=acc)
+    assert "需要：界面验收" in b, b[:300]
+    b = pump.gen_brief(root, "prx", "验收", "角色：作者\n资源：cpu=1 mem=1\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
+    assert "优先：8" in b and "需要：无界面" in b, b[:300]
+    # FAC_FLOW=off：作者没写 优先：时不凭空写 优先：8；作者明确写了仍照常继承
+    old_flow = os.environ.get("FAC_FLOW")
+    try:
+        os.environ["FAC_FLOW"] = "off"
+        b = pump.gen_brief(root, "prx", "验收", "角色：作者\n资源：cpu=1 mem=1\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
+        assert "优先：" not in b, b[:300]
+        b = pump.gen_brief(root, "prx", "验收", "角色：作者\n资源：cpu=1 mem=1\n优先：7\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
+        assert "优先：7" in b, b[:300]
+        b = pump.gen_brief(root, "prx", "走查", "角色：作者\n资源：cpu=1 mem=1\n优先：8\n# 任务\n", ["src/a.py"], wt, "", False, accept=acc)
+        assert "优先：8" in b, b[:300]
+    finally:
+        if old_flow is None:
+            os.environ.pop("FAC_FLOW", None)
+        else:
+            os.environ["FAC_FLOW"] = old_flow
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYPR
+pr_py=$?
+killsteps; cln; rm -rf _tmp/wt-ppri9 _tmp/factory/ppri9* _tmp/wt-ppri8 _tmp/factory/ppri8*
+[ "$pr_run$pr_wait$pr9$pr8_run$pr8_wait$pr8$pr_py" = 0000000 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new2 run=$pr_run/$pr_wait pr9=$pr9 run8=$pr8_run/$pr8_wait pr8=$pr8 py=$pr_py--"; cat "$T/step.out" 2>/dev/null; head -20 .factory/queue/ppri9-审查/brief.md .factory/queue/ppri9-验收/brief.md .factory/queue/ppri8-审查/brief.md .factory/queue/ppri8-验收/brief.md 2>/dev/null; }
+ok "审验任务书继承 优先：（默认 8）；作者 需要：无界面 且非 UI 改动自动写 需要：无界面；UI 文件（site/ 等）照旧严格 需要：界面验收" $r
+
+# ps-new3. free-failed 按引擎隔离：只跳过列表里记录过的失败免费引擎，同活另一家健康免费引擎照常选中；
+#          所有可用免费引擎都在 free-failed（或只有一家免费且已失败）才切去订阅引擎；无关旧名字不连坐健康免费。
+#          （负向核对：free-failed 非空就整体切订阅，第一条/无关名字条红；只看列表不看可用性，第二条红）
+mkdir -p _tmp/factory/pffiso
+for e in pfz1 pfz2; do printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$EN/$e"; chmod +x "$EN/$e"; done
+printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$EN/psz3"; chmod +x "$EN/psz3"
+python3 - "$H" "$PWD" <<'PYFF'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump, quota
+root = sys.argv[2]
+fp = os.path.join(root, "_tmp", "factory", "pffiso", "free-failed")
+def pick(engs, content):
+    open(fp, "w", encoding="utf-8").write(content)
+    os.environ["FAC_ENGINES"] = engs
+    a = quota.select_engine(root, "作者", job_thing="pffiso").get("engine")
+    b = pump.choose_engine(root, "pffiso", {"role": "作者"}, {})
+    return a, b
+assert pick("pfz1 pfz2 psz3", "pfz1\n") == ("pfz2", "pfz2"), "一家失败时健康免费应照常选中"
+assert pick("pfz1 pfz2 psz3", "pfz1\npfz2\n") == ("psz3", "psz3"), "全部免费都失败才切订阅"
+assert pick("pfz1 psz3", "pfz1\n") == ("psz3", "psz3"), "单免费失败照旧升级订阅"
+assert pick("pfz1 psz3", "oldfree\n") == ("pfz1", "pfz1"), "无关旧名字不应连坐健康免费"
+PYFF
+ff_iso=$?
+rm -f "$EN/pfz1" "$EN/pfz2" "$EN/psz3"; rm -rf _tmp/factory/pffiso
+[ "$ff_iso" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new3 ff_iso=$ff_iso--"; }
+ok "free-failed 按引擎隔离：只跳过记录过的失败免费引擎，同活健康免费照常选；全部失败或单免费失败才升级订阅，无关旧名字不连坐" $r
+
+# ps-new4. dropped_by_user 按本轮作用域隔离：旧轮残留 out-zcode/dropped_by_user 不清掉新轮同名活 rc=0 收尾，
+#          旧标记不误杀新轮（dropped_by_user 返回 False，检查步骤照排）；本轮 --drop 标记仍返回 True。
+#          （负向核对：派新轮不清旧标记或 dropped_by_user 扫所有 out-*，旧轮条红；本轮标记不认，正向条红）
+cln; rm -rf _tmp/factory/pdropold .factory/queue/pdropold*
+mkdir -p _tmp/factory/pdropold/out-zcode
+printf 'round：r0-old\nepoch：100\n状态：dropped_by_user（旧轮残留）\n动作：drop\n' > _tmp/factory/pdropold/out-zcode/dropped_by_user
+printf 'r0-old\n' > _tmp/factory/pdropold/out-zcode/round
+touch_rel -60 _tmp/factory/pdropold/out-zcode/dropped_by_user _tmp/factory/pdropold/out-zcode/round
+qjob pdropold 作者 zcode 0.5 ""
+runstep 1; do_run=$?
+waitfor '[ -f _tmp/factory/pdropold/out-zcode/rc ]' 60; do_wait=$?; gone; runstep 0; do_fin=$?
+[ ! -e _tmp/factory/pdropold/out-zcode/dropped_by_user ] && [ -f .factory/queue/pdropold-审查/brief.md ] && [ -f .factory/queue/pdropold-验收/brief.md ] && ! grep -q '已被用户 --drop 取消' "$T/step.out"; do_flow=$?
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYDO'
+import os, sys, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+out = os.path.join(sys.argv[2], "dropold-root", "out-zcode")
+os.makedirs(out, exist_ok=True)
+open(os.path.join(out, "round"), "w", encoding="utf-8").write("r2-new\n")
+open(os.path.join(out, "dropped_by_user"), "w", encoding="utf-8").write("round：r1-old\nepoch：100\n动作：drop\n")
+os.utime(os.path.join(out, "dropped_by_user"), (100, 100))
+assert pump.dropped_by_user(sys.argv[2], "pold", {"out": out, "rc": 0}, {"engine": "zcode", "round": "r2-new", "started": time.time()}, 0) is False, "旧轮 dropped_by_user 不得算本轮"
+now = int(time.time())
+open(os.path.join(out, "dropped_by_user"), "w", encoding="utf-8").write("round：r2-new\nepoch：%d\n动作：drop\n" % now)
+assert pump.dropped_by_user(sys.argv[2], "pold", {"out": out, "rc": 0}, {"engine": "zcode", "round": "r2-new", "started": time.time() - 5}, 0) is True, "本轮 dropped_by_user 应返回 True"
+os.unlink(os.path.join(out, "dropped_by_user"))
+open(os.path.join(out, "stopped_by_user"), "w", encoding="utf-8").write("round：r2-new\nepoch：%d\n动作：drop\n" % now)
+assert pump.dropped_by_user(sys.argv[2], "pold", {"out": out, "rc": 0}, {"engine": "zcode", "round": "r2-new", "started": time.time() - 5}, 0) is True, "本轮 动作：drop 应返回 True"
+open(os.path.join(out, "stopped_by_user"), "w", encoding="utf-8").write("round：r1-old\nepoch：100\n动作：drop\n")
+os.utime(os.path.join(out, "stopped_by_user"), (100, 100))
+assert pump.dropped_by_user(sys.argv[2], "pold", {"out": out, "rc": 0}, {"engine": "zcode", "round": "r2-new", "started": time.time()}, 0) is False, "旧轮 动作：drop 不得算本轮"
+PYDO
+do_py=$?
+killsteps; cln; rm -rf _tmp/wt-pdropold _tmp/factory/pdropold*
+[ "$do_run$do_wait$do_fin$do_flow$do_py" = 00000 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new4 run=$do_run/$do_wait fin=$do_fin flow=$do_flow py=$do_py--"; cat "$T/step.out" 2>/dev/null | tail -30; ls .factory/queue 2>/dev/null; }
+ok "dropped_by_user 按本轮隔离：旧轮残留 out-zcode/dropped_by_user 不误杀新轮同名活 rc=0 收尾并照排检查；本轮 drop 标记仍返回 True" $r
+
+# ps-new5. fac stop --drop 排队活队列目录清理失败（软链接/删不掉）必须非 0 退出、JSON ok=false，
+#          文本明确报清理队列目录失败原因，不能报“也没有排队，无需取消”或退 0。
+#          （负向核对：落到统一提示 ok=true/退 0，或文本不说失败原因，各条红）
+cln; mkdir -p .factory/queue "$T/qtarget"
+ln -s "$T/qtarget" .factory/queue/pdropsym
+bash "$F" stop pdropsym --drop --json > "$T/dropsym.json" 2> "$T/dropsym.err"; ds_rc=$?
+python3 - "$T/dropsym.json" <<'PYDS'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is False and d.get("dropped") is False, d
+assert d.get("warnings"), d
+assert "清理队列目录失败" in (d.get("message") or "") or any("清理队列目录失败" in w for w in d.get("warnings") or []), d
+PYDS
+ds_json=$?
+bash "$F" stop pdropsym --drop > "$T/dropsym.txt" 2>&1; ds_txt_rc=$?
+grep -q '清理队列目录失败' "$T/dropsym.txt" && ! grep -q '也没有排队，无需取消' "$T/dropsym.txt"; ds_txt=$?
+[ -L .factory/queue/pdropsym ]; ds_keep=$?
+[ "$ds_rc" != 0 ] && [ "$ds_txt_rc" != 0 ] && [ "$ds_json" = 0 ] && [ "$ds_txt" = 0 ] && [ "$ds_keep" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new5 rc=$ds_rc txt_rc=$ds_txt_rc json=$ds_json txt=$ds_txt keep=$ds_keep--"; cat "$T/dropsym.json" "$T/dropsym.err" "$T/dropsym.txt" 2>/dev/null; }
+cln
+ok "fac stop --drop：队列目录清理失败（软链接）时非 0 退出、JSON ok=false，文本明确报清理失败原因，不再报无需取消" $r
+
+# ps-new6. ui_files_changed 与 scripts/fac uigate_changed 口径 1:1：site/AGENTS.md 判非 UI（自动带 需要：无界面），
+#          site/js/app.js 与 site/index.html 判 UI（不写 需要：无界面）。
+#          （负向核对：任意 site/ 都算 UI 时 site/AGENTS.md 条红；site/js 或 html 不算 UI 时另两条红）
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYUI'
+import os, sys, tempfile, shutil
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+assert pump.ui_files_changed(["site/AGENTS.md"]) is False, "site/AGENTS.md 不是界面改动"
+assert pump.ui_files_changed(["site/README.md"]) is False, "site/README.md 不是界面改动"
+assert pump.ui_files_changed(["site/js/app.js"]) is True, "site/js/app.js 是界面改动"
+assert pump.ui_files_changed(["site/index.html"]) is True, "site/index.html 是界面改动"
+assert pump.ui_files_changed(["web/src/ui/x.ts"]) is True
+assert pump.ui_files_changed(["web/src/tests/x.ts"]) is False
+assert pump.ui_files_changed(["web/src/lib/x.js"]) is False
+assert pump.ui_files_changed(["src/board_ui.py"]) is True
+root = tempfile.mkdtemp(prefix="ui-", dir=T)
+try:
+    wt = os.path.join(root, "wt"); os.makedirs(wt)
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+    brief = "角色：作者\n资源：cpu=1 mem=1\n需要：无界面\n# 任务\n## 判据\n- A1 [测试] true → 0\n"
+    for step in ("验收", "走查"):
+        b = pump.gen_brief(root, "puix", step, brief, ["site/AGENTS.md"], wt, "", False, accept=acc)
+        assert "需要：无界面" in b and "需要：界面验收" not in b, (step, b[:300])
+    for f in ("site/js/app.js", "site/index.html"):
+        for step in ("验收", "走查"):
+            b = pump.gen_brief(root, "puix", step, brief, [f], wt, "", False, accept=acc)
+            assert "需要：界面验收" in b and "需要：无界面" not in b, (f, step, b[:300])
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYUI
+ui_rules=$?
+[ "$ui_rules" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new6 ui_rules=$ui_rules--"; }
+ok "ui_files_changed 与 fac uigate_changed 同口径：site/AGENTS.md 非 UI 自动 需要：无界面；site/js/app.js、site/index.html 判 UI 不写 需要：无界面" $r
+
+# ps-new7. 旧轮带 动作：drop 且同 round 的 stopped_by_user（时间戳早于本轮 started）：
+#          重派同名活遇早闸非 0 退出（未刷新 round）时 dropped_by_user() 必须返回 False、
+#          不得静默删除队列，照常发阻塞/挂起事件；本轮真实 --drop 仍返回 True 且不回队。
+#          （负向核对：不清理带 动作：drop 的 stopped_by_user、round 匹配时不核 epoch/mtime、误杀新轮删队列，各条红）
+cln; rm -rf _tmp/factory/pdropgate .factory/queue/pdropgate* _tmp/wt-pdropgate
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYDG'
+import os, sys, time, tempfile, shutil
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+root = tempfile.mkdtemp(prefix="dropgate-", dir=sys.argv[2])
+try:
+    fd = os.path.join(root, "_tmp", "factory", "pg")
+    out = os.path.join(fd, "out-zcode")
+    out2 = os.path.join(fd, "out-devin")
+    os.makedirs(out); os.makedirs(out2)
+    old_round, old_epoch = "r0-old", 100
+    old_s = "round：%s\nepoch：%d\n动作：drop\n" % (old_round, old_epoch)
+    for d in (fd, out):
+        for n in ("dropped_by_user", "stopped_by_user"):
+            p = os.path.join(d, n)
+            open(p, "w", encoding="utf-8").write(old_s)
+            os.utime(p, (old_epoch, old_epoch))
+    assert pump.dropped_by_user(root, "pg", {"out": out, "rc": 0},
+                                {"engine": "zcode", "round": old_round, "started": time.time()}, 0) is False, \
+        "同 round 但早于本轮 started 的旧 动作：drop 不得算本轮"
+    os.unlink(os.path.join(out, "stopped_by_user"))
+    assert pump.dropped_by_user(root, "pg", {"out": out, "rc": 0},
+                                {"engine": "zcode", "round": old_round, "started": time.time()}, 0) is False, \
+        "同 round 但早于本轮 started 的旧 dropped_by_user 不得算本轮"
+    now = int(time.time())
+    open(os.path.join(out, "dropped_by_user"), "w", encoding="utf-8").write(
+        "round：r2-new\nepoch：%d\n动作：drop\n" % now)
+    open(os.path.join(out, "stopped_by_user"), "w", encoding="utf-8").write(
+        "round：r2-new\nepoch：%d\n动作：drop\n" % now)
+    assert pump.dropped_by_user(root, "pg", {"out": out, "rc": 0},
+                                {"engine": "zcode", "round": "r2-new", "started": time.time() - 5}, 0) is True, \
+        "本轮真实 --drop 应返回 True"
+    normal = os.path.join(out2, "stopped_by_user")
+    open(normal, "w", encoding="utf-8").write("round：r2-new\n状态：stopped_by_user（主动停止）\n")
+    n = pump.clear_dropped_markers(root, "pg")
+    assert n == 4, n
+    for d in (fd, out):
+        for nm in ("dropped_by_user", "stopped_by_user"):
+            assert not os.path.exists(os.path.join(d, nm)), (d, nm)
+    assert os.path.isfile(normal), "常规 stopped_by_user（无 动作：drop）不应被清掉"
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYDG
+dg_py=$?
+mkdir -p _tmp/factory/pdropgate/out-zcode
+printf 'r0-old\n' > _tmp/factory/pdropgate/out-zcode/round
+printf 'r0-old\n' > _tmp/factory/pdropgate/round
+printf 'round：r0-old\nepoch：100\n状态：stopped_by_user（用户主动停止）\n动作：drop\n' > _tmp/factory/pdropgate/out-zcode/stopped_by_user
+touch_rel -60 _tmp/factory/pdropgate/out-zcode/stopped_by_user _tmp/factory/pdropgate/out-zcode/round _tmp/factory/pdropgate/round
+echo x > .factory/pb.tmp
+qjob pdropgate 作者 zcode 0.5 ""
+runstep; dg_run=$?
+waitfor '[ -s .factory/pump/pdropgate.fac-rc ]' 60; dg_wait=$?
+runstep 0; dg_fin=$?
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pdropgate" in (d.get("suspended") or {}) and "pdropgate" not in (d.get("inflight") or {}) else 1)'; dg_state=$?
+[ -f .factory/queue/pdropgate/brief.md ] && [ ! -e _tmp/factory/pdropgate/out-zcode/stopped_by_user ] && ! grep -q '已被用户 --drop 取消' "$T/step.out" && grep -q '"job": "pdropgate"' .factory/pump/events.jsonl && grep -q '主检出的 .factory' .factory/pump/events.jsonl; dg_flow=$?
+rm -f .factory/pb.tmp
+killsteps; cln; rm -rf _tmp/wt-pdropgate _tmp/factory/pdropgate*
+[ "$dg_py$dg_run$dg_wait$dg_fin$dg_state$dg_flow" = 000000 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new7 py=$dg_py run=$dg_run wait=$dg_wait fin=$dg_fin state=$dg_state flow=$dg_flow--"; cat "$T/step.out" 2>/dev/null | tail -30; cat .factory/pump/events.jsonl 2>/dev/null | tail -10; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
+ok "旧轮带 动作：drop 且同 round 的 stopped_by_user（早于本轮 started）不误杀新轮：旧标记清掉、早闸失败仍返回 False、队列不删并发挂起事件；本轮真实 --drop 仍返回 True 不回队" $r
+
+# ps-new8. 排队检查活 fac stop --drop：删队列同时写 _tmp/factory/<job>/dropped_by_user（时间戳+动作：drop），
+#          并同步收口 .factory/pump/state.json 里指向它的 checks 步/挂起/等待项；随后泵一步不卡死、不重排。
+#          泵兜底：status=="" 的检查步，job 不在队列/不在 inflight 且 dropped_by_user 存在时也直接收口；
+#          没有标记的待跑步不误清。
+#          （负向核对：stop 不同步清 checks 或不写标记，A 条红；泵不兜底清，B 条红；兜底不看标记误清 keepchk，C 条红）
+cln; rm -rf _tmp/factory/pdropchk* .factory/queue/pdropchk*
+mkdir -p .factory/queue/pdropchk-审查
+printf '角色：审查\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n# 任务\n' > .factory/queue/pdropchk-审查/brief.md
+python3 - "$PWD" <<'PYDC'
+import json, os, sys
+root = sys.argv[1]
+os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+st = {
+    "suspended": {"pdropchk-审查": {"reason": "x", "hash": "1"}},
+    "waiting": {"pdropchk-审查": "等依赖", "pdropchk-验收": "排队"},
+    "checks": {"pdropchk": {"author_job": "pdropchk", "steps": {
+        "审查": {"job": "pdropchk-审查", "status": "", "tries": 0},
+        "验收": {"job": "pdropchk-验收", "status": "PASS", "tries": 0},
+    }}},
+}
+json.dump(st, open(os.path.join(root, ".factory", "pump", "state.json"), "w", encoding="utf-8"), ensure_ascii=False)
+PYDC
+bash "$F" stop pdropchk-审查 --drop --json > "$T/dropchk.json" 2> "$T/dropchk.err"; dk_rc=$?
+python3 - "$T/dropchk.json" "$PWD" <<'PYDC2'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is True, d
+root = sys.argv[2]
+assert not os.path.exists(os.path.join(root, ".factory", "queue", "pdropchk-审查")), "队列目录应删除"
+st = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+steps = ((st.get("checks") or {}).get("pdropchk") or {}).get("steps") or {}
+assert not any(isinstance(x, dict) and x.get("job") == "pdropchk-审查" for x in steps.values()), steps
+assert not any(isinstance(x, dict) and x.get("status", "") == "" and x.get("job") == "pdropchk-审查" for x in steps.values()), steps
+assert "pdropchk-审查" not in (st.get("suspended") or {}), st.get("suspended")
+assert "pdropchk-审查" not in (st.get("waiting") or {}), st.get("waiting")
+marker = os.path.join(root, "_tmp", "factory", "pdropchk-审查", "dropped_by_user")
+assert os.path.isfile(marker), "应写 _tmp/factory/<job>/dropped_by_user"
+text = open(marker, encoding="utf-8").read()
+assert "动作：drop" in text and "epoch：" in text and "时间：" in text, text
+PYDC2
+dk_py=$?
+runstep 1; dk_step=$?
+! grep -q '^派：pdropchk-审查' "$T/step.out"; dk_re=$?
+[ ! -e .factory/queue/pdropchk-审查 ]; dk_noq=$?
+# 泵兜底：只有 state 里的悬空步 + dropped_by_user 标记，没有队列目录/在跑登记；泵一步应直接收口。
+cln; rm -rf _tmp/factory/pdropchk2*
+python3 - "$PWD" <<'PYDC3'
+import json, os, sys
+root = sys.argv[1]
+os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+os.makedirs(os.path.join(root, "_tmp", "factory", "pdropchk2-审查"), exist_ok=True)
+open(os.path.join(root, "_tmp", "factory", "pdropchk2-审查", "dropped_by_user"), "w", encoding="utf-8").write("时间：2026-01-01T00:00:00Z\nepoch：1\n动作：drop\n")
+st = {"checks": {"pdropchk2": {"author_job": "pdropchk2", "steps": {
+    "审查": {"job": "pdropchk2-审查", "status": "", "tries": 0},
+    "验收": {"job": "pdropchk2-验收", "status": "PASS", "tries": 0},
+}}, "keepchk": {"author_job": "keepchk", "steps": {
+    "审查": {"job": "keepchk-审查", "status": "", "tries": 0},
+}}}}
+json.dump(st, open(os.path.join(root, ".factory", "pump", "state.json"), "w", encoding="utf-8"), ensure_ascii=False)
+PYDC3
+runstep 1; dk2_step=$?
+python3 - "$PWD" <<'PYDC4'
+import json, os, sys
+root = sys.argv[1]
+st = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+steps = ((st.get("checks") or {}).get("pdropchk2") or {}).get("steps") or {}
+assert not any(isinstance(x, dict) and x.get("job") == "pdropchk2-审查" for x in steps.values()), steps
+keep = ((st.get("checks") or {}).get("keepchk") or {}).get("steps") or {}
+assert (keep.get("审查") or {}).get("status", "") == "" and (keep.get("审查") or {}).get("job") == "keepchk-审查", keep
+assert not os.path.exists(os.path.join(root, ".factory", "queue", "pdropchk2-审查")), "不应重排已 drop 的检查活"
+PYDC4
+dk2_py=$?
+[ "$dk_rc" = 0 ] && [ "$dk_py" = 0 ] && [ "$dk_step" = 0 ] && [ "$dk_re" = 0 ] && [ "$dk_noq" = 0 ] && [ "$dk2_step" = 0 ] && [ "$dk2_py" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--ps-new8 rc=$dk_rc py=$dk_py step=$dk_step re=$dk_re noq=$dk_noq step2=$dk2_step py2=$dk2_py--"; cat "$T/dropchk.json" "$T/dropchk.err" "$T/step.out" 2>/dev/null | tail -40; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")))' 2>/dev/null; }
+cln; rm -rf _tmp/factory/pdropchk* _tmp/factory/pdropchk2* _tmp/wt-pdropchk*
+ok "排队检查活 fac stop --drop：删队列并写 dropped_by_user 标记、同步收口 checks 待跑步/挂起/等待项，泵一步不重排；泵对带标记的悬空检查步兜底收口且不误清无标记步" $r
+
+
+# ps-new9. 同整数秒内 --drop 时间戳精度：stop_job 写高精度浮点 epoch；pump 对浮点 epoch 按浮点比，
+#          对旧式整秒 epoch 同整数秒回退看高精度 mtime，不能把同一秒内后发生的真实 --drop 误判成旧轮；
+#          早于 started 的旧轮标记（含同整数秒早 0.2 秒）仍判 False，不误杀新轮。
+#          （负向核对：stop 写整秒 epoch 或 pump 直接拿整秒 epoch 与浮点 started 比，同秒正条红；同秒旧轮不核 mtime/epoch，负条红）
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYDSEC'
+import os, sys, tempfile, shutil
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+root = tempfile.mkdtemp(prefix="dropsec-", dir=sys.argv[2])
+try:
+    fd = os.path.join(root, "_tmp", "factory", "ps")
+    out = os.path.join(fd, "out-zcode")
+    os.makedirs(out)
+    started = 1797880000.45
+    info = {"engine": "zcode", "round": "r1", "started": started}
+    outcome = {"out": out, "rc": 0}
+
+    def write_both(text, mtime):
+        for name in ("dropped_by_user", "stopped_by_user"):
+            p = os.path.join(out, name)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.utime(p, (mtime, mtime))
+
+    # 正向：新式高精度浮点 epoch >= started
+    write_both("round：r1\nepoch：1797880000.720000\n动作：drop\n", 1797880000.72)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is True, "浮点 epoch 同秒应算本轮"
+    # 正向：旧式整秒 epoch 恰同整数秒，回退高精度 mtime >= started
+    write_both("round：r1\nepoch：1797880000\n动作：drop\n", 1797880000.65)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is True, "整秒同秒且 mtime 晚于 started 应算本轮"
+    # 正向：无 epoch 按 mtime
+    write_both("round：r1\n动作：drop\n", 1797880000.50)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is True, "无 epoch 按 mtime 应算本轮"
+    # 正向：旧式整秒 epoch 晚于 started 所在整数秒，即使 mtime 旧也算本轮
+    write_both("round：r1\nepoch：1797880001\n动作：drop\n", 1797880000.10)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is True, "整秒 epoch 晚一轮应算本轮"
+    # 负向：上一轮同整数秒但早 0.2 秒（epoch/mtime 都 < started）
+    write_both("round：r1\nepoch：1797880000.250000\n动作：drop\n", 1797880000.25)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "同秒早于 started 的浮点标记不得算本轮"
+    # 负向：旧式整秒同整数秒但 mtime 早于 started
+    write_both("round：r1\nepoch：1797880000\n动作：drop\n", 1797880000.25)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "整秒同秒且 mtime 早于 started 不得算本轮"
+    # 负向：旧式整秒 epoch 早于 started 整数秒，即使 mtime 很新也 False
+    write_both("round：r1\nepoch：1797879999\n动作：drop\n", 1797880001.0)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "整秒 epoch 早一轮不得算本轮"
+    # 负向：浮点 epoch 略早于 started，即使 mtime 很新也 False
+    write_both("round：r1\nepoch：1797880000.440000\n动作：drop\n", 1797880000.72)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "浮点 epoch 早于 started 不得算本轮"
+    # 负向：round 不匹配
+    write_both("round：r0-old\nepoch：1797880000.720000\n动作：drop\n", 1797880000.72)
+    assert pump.dropped_by_user(root, "ps", outcome, info, 0) is False, "旧 round 不得算本轮"
+    assert pump._marker_round_epoch("epoch：1797880000.450000\n") == ("", 1797880000.45), "应解析浮点 epoch"
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYDSEC
+ds_py=$?
+
+# 真实流程：正常起跑慢活并跑一次真实 fac stop --drop，断言标记在、stop 写的高精度浮点 epoch >= started；
+# 再用这个真实 epoch 构造严格同整数秒且 <= epoch 的确定性 started 写回 state，在同一真实标记上断言
+# dropped_by_user() True，随后真实 pump 收尾：日志写已取消、队列无残留、inflight 清空。
+# （不依赖真实挂钟跑进 <1 秒的重试；慢机 fac stop 耗时数秒也 100% 稳定。）
+ds_real=0; ds_run=0; ds_ready=0; ds_stop=0; ds_chk=0
+cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow*
+qjob pdropsecslow 作者 zcode 0.5 ""
+runstep 1; ds_run=$?
+waitfor '[ -f _tmp/factory/running/pdropsecslow-zcode ] && ls "$CF/leases"/*__pdropsecslow-zcode >/dev/null 2>&1' 60; ds_ready=$?
+bash "$F" stop pdropsecslow --drop --reason '同秒取消' --json > "$T/dropsec.json" 2> "$T/dropsec.err"; ds_stop=$?
+PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" <<'PYDSR'
+import json, math, os, re, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import pump
+root = sys.argv[2]
+job = "pdropsecslow"
+p = os.path.join(root, ".factory", "pump", "state.json")
+st = json.load(open(p, encoding="utf-8"))
+info = (st.get("inflight") or {}).get(job)
+assert info, "应有在跑登记"
+out = os.path.join(root, "_tmp", "factory", job, "out-zcode")
+marker = os.path.join(out, "dropped_by_user")
+assert os.path.isfile(marker), "stop --drop 应写 dropped_by_user 标记"
+text = open(marker, encoding="utf-8").read()
+m = re.search(r"(?m)^\s*epoch\s*[:：]\s*(\S+)", text)
+assert m, text
+raw = m.group(1)
+assert "." in raw, "stop 写入的 epoch 应为高精度浮点秒，实际：%r" % raw
+started = float(info.get("started") or 0)
+epoch_f = float(raw)
+assert epoch_f >= started, "stop --drop 写入的 epoch 应不早于 started：started=%r epoch=%r" % (started, raw)
+# 确定性构造同一整数秒内且不长于 epoch_f 的 started（不受 fac stop 耗时跨秒影响）
+frac = epoch_f - math.floor(epoch_f)
+if frac >= 0.001:
+    same_sec_started = math.floor(epoch_f) + frac / 2.0
+else:
+    same_sec_started = epoch_f
+assert int(same_sec_started) == int(epoch_f), "same_sec_started 应与 epoch 同整数秒"
+assert same_sec_started <= epoch_f, "same_sec_started 不应晚于 epoch"
+info["started"] = same_sec_started
+tmp = p + ".tmp.dropsec"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(st, f, ensure_ascii=False)
+os.replace(tmp, p)
+outcome = pump.read_outcome(root, job, same_sec_started, info.get("round", ""))
+assert pump.dropped_by_user(root, job, outcome, info, 0) is True, "同一真实标记在确定性同秒 started 下应认本轮"
+PYDSR
+ds_chk=$?
+ds_fin=1; ds_noq=1; ds_state=1
+if [ "$ds_run$ds_ready$ds_stop$ds_chk" = "0000" ]; then
+  gone; runstep 0; ds_fin=$?
+  grep -q '已被用户 --drop 取消，不再回队' "$T/step.out"; ds_noq=$?
+  [ ! -e .factory/queue/pdropsecslow ] && python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pdropsecslow" not in d.get("inflight",{}) else 1)'; ds_state=$?
+  [ "$ds_fin$ds_noq$ds_state" = "000" ] && ds_real=1
+fi
+killsteps; cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow* _tmp/wt-pdropsecslow
+[ "$ds_py$ds_real" = "01" ]; r=$?
+[ $r = 0 ] || { echo "--ps-new9 py=$ds_py real=$ds_real run=$ds_run ready=$ds_ready stop=$ds_stop chk=$ds_chk fin=$ds_fin noq=$ds_noq state=$ds_state--"; cat "$T/dropsec.json" "$T/dropsec.err" "$T/step.out" 2>/dev/null | tail -40; }
+ok "同整数秒内 --drop 时间戳精度：stop 写高精度浮点 epoch，pump 同秒整秒标记回退 mtime 判本轮、旧轮早于 started 仍 False；真实 fac stop --drop 标记按确定性同秒 started 认本轮且 finalize 不回队" $r

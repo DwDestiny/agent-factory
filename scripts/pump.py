@@ -71,7 +71,44 @@ AUTO_RETRIES = 2   # 偶发的（环境失败、证据没拉回、没写结论�
 CHECK_STEPS = ("审查", "验收", "走查", "CI")   # 作者交活后排的几道，顺序就是 fac dispatch status 那一行里的顺序
 SUFFIX_OF = {"审查": "-审查", "验收": "-验收", "走查": "-走查", "CI": "-ci"}
 PRE_WRITTEN = {"审查": "review.md", "验收": "accept.md", "走查": "walk.md"}   # 主控事先放在作者队列目录里的
-UI_FILE_RE = re.compile(r"\.(html?|css|scss|less|[jt]sx?|vue|svelte)$|(?:^|/)(?:ui|pages|templates|static)/", re.I)
+UI_GATE_EXT_RE = re.compile(r"\.(?:html?|css|scss|less|jsx|tsx|vue|svelte)$", re.I)
+UI_GATE_DIR_RE = re.compile(r"(?:^|/)(?:ui|pages|views|components|templates|static|styles|site/js)/", re.I)
+UI_GATE_SKIP_RE = re.compile(r"\.(?:test|spec)\.|\.d\.ts$", re.I)
+UI_GATE_SKIP_DIRS = ("/__tests__/", "/tests/", "/test/", "/lib/", "/ipc/", "/bridge/", "/server/",
+                     "/backend/", "/api/", "/scripts/", "/types/", "/utils/", "/hooks/", "/store/", "/services/")
+
+
+def ui_files_changed(files):
+    """和 scripts/fac 的 uigate_changed（1117-1130 行）同一口径：界面扩展名/board_ui.py 和界面目录
+    （ui/pages/views/components/templates/static/styles/site/js，不是任意 site/）算界面改动；
+    纯 .ts/.js/.mjs/.cjs 里测试、声明和 lib/ipc/server 等目录不算。"""
+    for f in files or []:
+        p = "/" + str(f).replace("\\", "/").lower().lstrip("/")
+        if p.endswith("/board_ui.py") or UI_GATE_EXT_RE.search(p) or UI_GATE_DIR_RE.search(p):
+            return True
+        if p.endswith((".ts", ".js", ".mjs", ".cjs")):
+            if UI_GATE_SKIP_RE.search(p):
+                continue
+            if any(seg in p for seg in UI_GATE_SKIP_DIRS):
+                continue
+            return True
+    return False
+
+
+def brief_need_words(text):
+    """从任务书正文里按 placing 的“需要：”行规矩取词（多行合并），和 placing.need_lines 同一认法。"""
+    words = []
+    for line in (text or "").splitlines():
+        m = placing.NEED_RE.match(line)
+        if m:
+            words += [x for x in re.split(r"[,，、;；\s]+", m.group(1).strip())
+                      if x and x not in ("无", "没有", "none")]
+    return words
+
+
+def brief_needs_no_ui(text):
+    words = brief_need_words(text)
+    return placing.UI_OFF in words and placing.UI_LABEL not in words
 CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:(?:完成[/／]?验收|完成|验收)\s*)?判据|(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准)(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...），也认 ## 验收标准/完成标准/交付标准）
 CI_POLL_S = 30     # 等 CI 结果多少秒看一次
 CI_WAIT_S = 2400   # 最多等多久
@@ -1850,6 +1887,7 @@ def launch(root, job, spec, st, children, step_mode=False):
         os.unlink(rcfile)
     except OSError:
         pass
+    clear_dropped_markers(root, job)   # 新轮开跑前清掉上一轮残留的 --drop 标记，旧轮取消不得误杀新轮
     env["FAC_PUMP_RC"] = rcfile
     secs = str(run_timeout_seconds(spec))
     if role == "验收":
@@ -2712,11 +2750,23 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
     if step == "验收" and acc is None:
         acc = accept_focus(root, wt, round_no)
     judge = step in ("验收", "走查")
+    prio_val = head_value(brief, "优先").strip() if brief else ""
+    if not re.match(r"^\d$", prio_val or ""):
+        # 作者任务书没写 优先：时，只有正常开启流程模式才默认 8；FAC_FLOW=off 回旧做法，不凭空写
+        prio_val = "8" if flow.enabled() else ""
+    has_ui_files = ui_files_changed(files)
+    auto_no_ui = brief_needs_no_ui(brief) and not has_ui_files
     lines = ["角色：{}".format("验收" if step == "走查" else step), "作者工作树：" + os.path.relpath(wt, root),
              "改动作者：" + (author or "主会话"),
              "资源：" + _check_resource(step, ui)]
+    if prio_val:
+        lines.append("优先：" + prio_val)
     if judge:
-        lines.append("需要：" + ("界面验收" if step == "走查" or ui else "无界面"))
+        if step == "走查":
+            need = "无界面" if auto_no_ui else "界面验收"
+        else:
+            need = "无界面" if (not (ui or has_ui_files) or auto_no_ui) else "界面验收"
+        lines.append("需要：" + need)
     tmo_val = head_value(brief, "时限") or "30 分钟"
     if step == "验收":   # 作者任务书给得短（如 25 分钟）不能照抄：自动生成的多片自检验收兜底不少于 FAC_ACCEPT_MIN_TMO（缺省 45 分钟）
         auth_min = (brief_minutes(brief) if brief else None) or 30
@@ -2872,7 +2922,7 @@ def plan_checks(root, st, thing, job, outcome, wt):
         files = forms.changed_files(wt, "origin/" + (os.environ.get("FAC_BASE", "main")))
     except Exception:
         files = []
-    ui = any(UI_FILE_RE.search(f) for f in files) or bool(re.search(r"(?m)^需要：.*界面", brief))
+    ui = ui_files_changed(files) or (placing.UI_LABEL in brief_need_words(brief))
     author = author_of(root, st, thing, job)
     author_group = quota.collect_authors(root, thing=thing, wt=wt, extra="", st=st)
     if author and author != "主会话" and author not in author_group:
@@ -3788,6 +3838,179 @@ def stopped_by_user(root, job, outcome, info, fac_rc=None):
     return False
 
 
+def _user_marker_paths(root, job, outcome, info):
+    """本轮用户取消标记只看本次运行对应的 out 目录（不扫活目录和别的 out-*，旧轮残留不得误杀新轮）。"""
+    out = (outcome or {}).get("out") or ""
+    if out:
+        return [out]
+    eng = str((info or {}).get("engine") or "")
+    if eng:
+        return [os.path.join(root, "_tmp", "factory", job, "out-" + eng)]
+    return []
+
+
+DROP_ACTION_RE = re.compile(r"动作\s*[:：]\s*drop\b", re.I)
+
+
+def clear_dropped_markers(root, job):
+    """派新轮次前清掉 _tmp/factory/<job>/ 与 out-*/ 里上一轮残留的 dropped_by_user，
+    以及带“动作：drop”的 stopped_by_user（旧的 --drop 标记不得误杀新轮）。"""
+    fd = os.path.join(root, "_tmp", "factory", job)
+    dirs = [fd]
+    try:
+        dirs += [os.path.join(fd, n) for n in os.listdir(fd) if n.startswith("out-")]
+    except OSError:
+        pass
+    removed = 0
+    for d in dirs:
+        for name in ("dropped_by_user", "stopped_by_user"):
+            p = os.path.join(d, name)
+            try:
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+                if name == "stopped_by_user":
+                    with open(p, encoding="utf-8", errors="replace") as f:
+                        if not DROP_ACTION_RE.search(f.read(65536)):
+                            continue
+                os.unlink(p)
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _marker_round_epoch(text):
+    """从用户停活/取消标记里读 round 令牌和 epoch 秒（支持浮点秒；老标记没有就返回空/0.0）。"""
+    mr = re.search(r"(?m)^\s*(?:round|轮次)\s*[:：]\s*(\S+)", text or "", re.I)
+    me = re.search(r"(?m)^\s*(?:epoch|时间戳)\s*[:：]\s*(\d+(?:\.\d+)?)", text or "", re.I)
+    return (mr.group(1).strip() if mr else "", float(me.group(1)) if me else 0.0)
+
+
+def _current_round_id(root, job, outcome, info):
+    r = str((info or {}).get("round") or "").strip()
+    if r:
+        return r
+    out = (outcome or {}).get("out") or ""
+    if out:
+        t = read_text(os.path.join(out, "round")).strip()
+        if t:
+            return t
+    return read_text(os.path.join(root, "_tmp", "factory", job, "round")).strip()
+
+
+def _drop_marker_is_current(path, text, cur_round, started):
+    """标记是不是本轮写的：有 round 令牌先按令牌核，并且 epoch/mtime 必须 >= 本轮 started；
+    新式浮点 epoch 按浮点比；旧式整秒 epoch 同整数秒时回退看高精度 mtime；无 epoch 时按 mtime。"""
+    mr, _epoch = _marker_round_epoch(text)
+    if cur_round and mr and mr != cur_round:
+        return False
+    if started <= 0:
+        return bool(cur_round and mr and mr == cur_round)
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return False
+    me = re.search(r"(?m)^\s*(?:epoch|时间戳)\s*[:：]\s*(\d+(?:\.\d+)?)", text or "", re.I)
+    if me:
+        raw = me.group(1)
+        if "." in raw:
+            return float(raw) >= started
+        e_int = int(raw)
+        s_int = int(started)
+        if e_int < s_int:
+            return False
+        if e_int > s_int:
+            return True
+        return float(mtime) >= started
+    return float(mtime) >= started
+
+
+def dropped_by_user(root, job, outcome, info, fac_rc=None):
+    """--drop 取消标记：只认本次运行 out 目录里本轮写的 dropped_by_user，或 stopped_by_user 写着“动作：drop”。
+    按 round 令牌或 epoch/mtime >= 本轮 started 隔离旧轮；不看退出码：--drop 连已经跑完的这轮也取消、不回队。"""
+    cur_round = _current_round_id(root, job, outcome, info)
+    try:
+        started = float((info or {}).get("started") or 0)
+    except (TypeError, ValueError):
+        started = 0.0
+    for d in _user_marker_paths(root, job, outcome, info):
+        for name in ("dropped_by_user", "stopped_by_user"):
+            path = os.path.join(d, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read(65536)
+            except OSError:
+                continue
+            if name == "stopped_by_user" and not DROP_ACTION_RE.search(text):
+                continue
+            if _drop_marker_is_current(path, text, cur_round, started):
+                return True
+    return False
+
+
+def clear_dropped_job(root, st, job):
+    """--drop 收尾：清掉挂起/等待/对应 checks 步状态，队列目录不留，绝不回队。"""
+    for key in ("suspended", "waiting"):
+        try:
+            (st.get(key) or {}).pop(job, None)
+        except Exception:
+            pass
+    checks = st.get("checks")
+    if isinstance(checks, dict):
+        thing = thing_of(job)
+        for t in list(checks):
+            plan = checks.get(t)
+            if not isinstance(plan, dict):
+                continue
+            steps = plan.get("steps")
+            if isinstance(steps, dict):
+                for step in list(steps):
+                    x = steps.get(step)
+                    if isinstance(x, dict) and x.get("job") == job:
+                        steps.pop(step, None)
+            if plan.get("author_job") == job or (t == thing and t == job):
+                checks.pop(t, None)
+    try:
+        placing.guard_remove(root, os.path.join(queue_dir(root), job))
+    except Exception:
+        pass
+
+
+def reap_dropped_checks(root, st):
+    """兜底收口排队检查活的悬空步：checks 里 status=="" 的步，其 job 既不在队列也不在 inflight，
+    且 _tmp/factory/<job>/dropped_by_user 在（排队时被 fac stop --drop 删了队列），按 clear_dropped_job 收口。"""
+    checks = st.get("checks")
+    if not isinstance(checks, dict):
+        return []
+    queued = scan_queue(root)
+    inflight = st.get("inflight") or {}
+    jobs = []
+    for t in sorted(checks):
+        plan = checks.get(t)
+        if not isinstance(plan, dict):
+            continue
+        steps = plan.get("steps")
+        if not isinstance(steps, dict):
+            continue
+        for step in sorted(steps):
+            x = steps.get(step)
+            if not isinstance(x, dict) or x.get("status", "") != "":
+                continue
+            job = str(x.get("job") or "")
+            if not job or job in queued or job in inflight or job in jobs:
+                continue
+            marker = os.path.join(root, "_tmp", "factory", job, "dropped_by_user")
+            if os.path.islink(marker) or not os.path.isfile(marker):
+                continue
+            jobs.append(job)
+    for job in jobs:
+        clear_dropped_job(root, st, job)
+        print("收：{} 已被用户 --drop 取消（排队检查活），清掉挂起的检查步".format(job), flush=True)
+    return jobs
+
+
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
 
 
@@ -4265,6 +4488,10 @@ def finalize_one(root, st, job, children, step_mode=False):
         return
     if info.get("ci"):
         finalize_ci(root, st, job, info, step_mode)   # CI 那道没有工人：结果只认它自己写的 result.json
+        return
+    if dropped_by_user(root, job, outcome, info, fac_rc):
+        clear_dropped_job(root, st, job)
+        print("收：{} 已被用户 --drop 取消，不再回队".format(job), flush=True)
         return
     if stopped_by_user(root, job, outcome, info, fac_rc):
         requeue_job(root, job)
@@ -5119,6 +5346,11 @@ def pump_round(root, st, step_mode=False, max_n=None):
     except Exception:
         pass
     stop = finalize_finished(root, st, dispatch.children, step_mode)
+    try:
+        if reap_dropped_checks(root, st):
+            save_state(root, st)
+    except Exception as e:
+        append_event(root, st, "", "这件处理出错", "收口已 --drop 的排队检查步时出错（{}：{}）。下一轮再试".format(type(e).__name__, compact(str(e), 200)))
     if step_mode:
         flush_deferred_wakes(root, st, True)   # 收尾时压着的事先说：这一轮接着派的事（比如没有别家可派）写在后头，同一件活留最新一条时不会把更新的事盖掉
     try:
