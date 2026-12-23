@@ -1024,7 +1024,7 @@ def measure_items(data):
     return []
 
 
-FORCED_BLOCK_GROUPS = ("overflow", "console-error", "page-error", "broken-img", "placeholder")
+FORCED_BLOCK_GROUPS = ("overflow", "console-error", "page-error", "broken-img")
 
 
 def collect_measure_blockers(data):

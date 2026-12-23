@@ -2,7 +2,7 @@
 //   {"page","state","width","kind","selector","text","box":[x,y,w,h],"detail","level":"卡点|改善"}
 // kind 只有 overlap、clipped、contrast、misaligned、overflow-x、tap-size、broken-img、placeholder（console 不归这里）。用法：uiMeasure({page, state, width})，
 // width 不写取窗口宽；width 不超过 480 才量点击区域。只读页面，不改它。
-// 什么算卡点：字被切掉又没有省略号（看错）、一大块被盖住（办不成）、对比度不到 2（看不清）、整页横向溢出、破图、代码占位残渣。其余算改善。
+// 什么算卡点：字被切掉又没有省略号（看错）、一大块被盖住（办不成）、对比度不到 2（看不清）、整页横向溢出、破图、lorem ipsum/[object Object] 漏出。TODO/FIXME 和 undefined/NaN 只按改善提醒交终审，其余算改善。
 //
 // 认得出的“故意叠放”（都不报）：
 //   弹层   dialog、role=dialog/alertdialog/tooltip/menu/listbox、aria-modal：它和里面的东西，跟外面的互不相报；被它盖住的不报
@@ -18,7 +18,6 @@
   const TOP = { dialog: 1, alertdialog: 1, tooltip: 1, menu: 1, listbox: 1 };
   const SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, HEAD: 1 };
   const PH_SKIP = { CODE: 1, PRE: 1, KBD: 1, SAMP: 1, SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, HEAD: 1 };
-  const PH_CONTROL = { BUTTON: 1, A: 1, OPTION: 1, SUMMARY: 1 };
   const attr = (el, n) => (el.getAttribute ? el.getAttribute(n) : null);
   const tag = (el) => String(el.tagName || "").toUpperCase();
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -126,24 +125,26 @@
       }
     }
 
-    // 3c. 代码占位残渣：只拦 100% 明确的漏出。TODO/FIXME 必须带冒号和说明；undefined/NaN 只拦孤立渲染值或键值末尾
-    const PH = [
+    // 3c. 占位残渣分层：lorem ipsum/[object Object] 是 100% 客观漏出算卡点；TODO/FIXME 带冒号和说明、undefined/NaN 孤立渲染值或键值末尾可能是真实文案，算改善提醒
+    const PH_HARD = [
       [/\blorem\s+ipsum\b/i, "lorem ipsum"],
-      [/(?:^|[\s(（\[【])(?:TODO|FIXME)\s*[:：]\s*\S/, "TODO/FIXME"],
       [/\[object Object\]/, "[object Object]"],
+    ];
+    const PH_SOFT = [
+      [/(?:^|[\s(（\[【])(?:TODO|FIXME)\s*[:：]\s*\S/, "TODO/FIXME"],
     ];
     const PH_SOLO = /^(?:undefined|NaN)(?:\s*(?:%|px|元|条|个|次|ms|s))?$/;
     const PH_TAIL = /(?:[:：=]\s*)(?:undefined|NaN)(?:\s*(?:%|px|元|条|个|次|ms|s))?$/;
-    const inPhControl = (el) => { for (let e = el; e && e.nodeType === 1; e = e.parentNode) if (PH_CONTROL[tag(e)]) return true; return false; };
     for (const t of phTexts) {
       const raw = t.node.data || "";
       const par = t.parent;
-      const ctl = inPhControl(par);
-      const hit = PH.filter((p) => !(ctl && p[1] === "TODO/FIXME") && p[0].test(raw));
+      const hard = PH_HARD.filter((p) => p[0].test(raw));
+      const soft = PH_SOFT.filter((p) => p[0].test(raw));
       const trimmed = raw.trim();
-      if (PH_SOLO.test(trimmed) || PH_TAIL.test(trimmed)) hit.push([null, "undefined/NaN"]);
+      if (PH_SOLO.test(trimmed) || PH_TAIL.test(trimmed)) soft.push([null, "undefined/NaN"]);
+      const hit = hard.concat(soft);
       if (!hit.length) continue;
-      push("placeholder", par, byEl.has(par) ? byEl.get(par).b : box(par), "占位残渣：" + hit.map((p) => p[1]).join("、"), "卡点", raw.replace(/\s+/g, " ").trim().slice(0, 40));
+      push("placeholder", par, byEl.has(par) ? byEl.get(par).b : box(par), "占位残渣：" + hit.map((p) => p[1]).join("、"), hard.length ? "卡点" : "改善", raw.replace(/\s+/g, " ").trim().slice(0, 40));
     }
 
     // 4. 文字被截断：横着或竖着伸出了最近一个会裁的祖先的内框；有省略号的、要滚动才看得到的另标
