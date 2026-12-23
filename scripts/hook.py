@@ -4,15 +4,28 @@
 Input:  fac hook stop [--format agy|claude|plain] [--root <dir>]（stdin 读 JSON）
         fac hook status [--root <dir>]
         fac hook install [--target agy|claude|both] [--uninstall]
-        fac hook heartbeat [--root <dir>] [--state working|idle] [--pid <PID>]
+        fac hook heartbeat [--root <dir>] [--state working|idle] [--pid <PID>] [--session-id <id>]
+        fac hook claim [--root <dir>] --session-id <id> [--ttl-s <秒>] | --clear
+        fac hook unclaim [--root <dir>]
         fac hook watchdog [--root <dir>] [--stale-s <秒>] [--notify-cmd <命令>] [--json]
-Output: stop：agy/claude 输出 protojson（{} 或 decision/reason），plain 输出告警并用退出 2 表示触发；
-        status：项目监听、失联告警、主幕僚心跳、本机两处钩子安装状态；install：幂等写入/删除本机钩子配置；
-        heartbeat：写 <项目根>/.factory/pump/lead-heartbeat.json（ts、state、host；显式 --pid 或环境变量 FAC_LEAD_PID 时另记 pid）；watchdog：主幕僚疑似断流退 3，正常退 0，--json 输出判定。
+Output: stop：只读，绝不写归属也不建 .factory/pump；agy/claude 输出 protojson（{} 或 decision/reason），
+        plain 输出告警并用退出 2 表示触发；只有 lead-session.json 归属有效、lead-heartbeat.json 是带同一个 session_id
+        的未超时 working 心跳、且当前 payload 会话号与归属不同，才按旁观会话放行 {}；归属缺失/过期/损坏、心跳缺失/
+        status：项目监听进程、失联告警、主幕僚心跳、主管会话归属（与监听进程分开显示）、本机两处钩子安装状态；
+        install：幂等写入/删除本机钩子配置；
+        claim：显式登记或刷新主管会话归属 <项目根>/.factory/pump/lead-session.json，写 ts、ttl_s、expires_at
+        （缺省 TTL 14400 秒，环境变量 FAC_LEAD_SESSION_TTL_S 可覆盖；只认 1～86400 的有限秒数）；归属已是别的未过期
+        会话时拒绝退 2，--force 才接管；--clear 或 unclaim 立即清除归属；
+        heartbeat：写 <项目根>/.factory/pump/lead-heartbeat.json（ts、state、host；显式 --pid 或环境变量 FAC_LEAD_PID
+        时另记 pid；仅显式 --session-id 才记 session_id，state=working 时写入/刷新归属（归属已是别的未过期会话时
+        只记心跳、不改归属并提示），不隐式读取 CLAUDE_SESSION_ID 等环境变量；state=idle 立即清除归属）；
+        watchdog：主幕僚疑似断流退 3，正常退 0，--json 输出判定。
 Pos:    常设规则“有活必挂叫醒”的机械保障。监听落盘和判活在 scripts/pump.py；Watchdog 只读项目状态和心跳文件，只在配置回调时写冷却记录。
 """
 import argparse
 import calendar
+import contextlib
+import fcntl
 import json
 import math
 import os
@@ -36,7 +49,13 @@ DEFAULT_UNATTENDED_S = 300.0
 DEFAULT_WAKE_GRACE_S = 0.0   # Stop 钩子换棒宽限默认关闭；仅 FAC_WAKE_GRACE_S 显式设正数才开启
 DEFAULT_LEAD_STALE_S = 1800.0   # 主幕僚心跳多久没更新算卡死（FAC_LEAD_STALE_S 改）
 DEFAULT_LEAD_NOTIFY_COOLDOWN_S = 1800.0   # 卡死回调冷却秒数，期间不重复告警（FAC_LEAD_NOTIFY_COOLDOWN_S 改）
+DEFAULT_LEAD_SESSION_TTL_S = 14400.0   # 主管会话归属默认有效期 4 小时（FAC_LEAD_SESSION_TTL_S 覆盖，只认 1～86400 秒）
+MIN_LEAD_SESSION_TTL_S = 1.0   # 归属有效期下限：不到 1 秒的归属等于没有
+MAX_LEAD_SESSION_TTL_S = 86400.0   # 归属有效期上限 1 天：再长等于不过期
+PAYLOAD_SESSION_KEYS = ("session_id", "sessionId", "conversation_id", "conversationId")
 LEAD_HEARTBEAT_NAME = "lead-heartbeat.json"
+LEAD_SESSION_NAME = "lead-session.json"
+LEAD_SESSION_LOCK_NAME = "lead-session.lock"
 LEAD_WATCHDOG_NAME = "lead-watchdog.json"
 
 
@@ -158,7 +177,7 @@ def stop_reason(stats):
         msg += "，没有活着的 fac pump 监听"
     elif stats.get("unread", 0) > 0:
         msg += "，有未读叫醒事件待处理"
-    msg += "；请用后台任务启动 ./fac pump 55 监听叫醒再结束本轮"
+    msg += "；请用后台任务启动 ./fac pump 55 监听叫醒再结束本轮（仅工厂主管会话启动，非主管会话请勿代起监听）"
     return msg
 
 
@@ -240,6 +259,185 @@ def _read_json_row(path):
 
 def lead_heartbeat_path(root):
     return os.path.join(root, ".factory", "pump", LEAD_HEARTBEAT_NAME)
+
+
+def lead_session_path(root):
+    return os.path.join(root, ".factory", "pump", LEAD_SESSION_NAME)
+
+
+def lead_session_lock_path(root):
+    return os.path.join(root, ".factory", "pump", LEAD_SESSION_LOCK_NAME)
+
+
+@contextlib.contextmanager
+def _lead_session_lock(root):
+    """主管会话归属唯一一把锁：与 lead-session.json 同目录的独立锁文件，跨进程排他；写法同 placing.py。"""
+    path = lead_session_lock_path(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if shutil.which("flock"):
+            subprocess.run(["flock", "-x", str(fd)], pass_fds=(fd,), check=True)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _clean_session_id(raw):
+    """合法会话号：非空字符串、不带空白/控制字符、不超过 256 字符；数字、布尔、数组、对象一律不算。"""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or len(s) > 256:
+        return None
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in s):
+        return None
+    return s
+
+
+def extract_payload_session_id(payload):
+    """只从当前 hook payload 提取会话标识；payload 没有就返回 None，绝不拿环境变量兜底。"""
+    if not isinstance(payload, dict):
+        return None
+    for key in PAYLOAD_SESSION_KEYS:
+        if key in payload:
+            return _clean_session_id(payload[key])
+    return None
+
+
+def _lead_ttl_s(raw):
+    """归属有效期秒数：只认 1 <= v <= 86400 的有限数；inf/nan/超大/不足 1 秒/非数字都返回 None。"""
+    try:
+        v = float(str(raw).strip()) if isinstance(raw, str) else float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(v) or v < MIN_LEAD_SESSION_TTL_S or v > MAX_LEAD_SESSION_TTL_S:
+        return None
+    return v
+
+
+def lead_session_ttl_s(cli_value=None):
+    """命令行给了就用命令行的（调用方先用 _lead_ttl_s 核过）；否则读 FAC_LEAD_SESSION_TTL_S，非法值忽略回退默认。"""
+    if cli_value is not None:
+        return _lead_ttl_s(cli_value)
+    v = _lead_ttl_s(os.environ.get("FAC_LEAD_SESSION_TTL_S"))
+    return v if v is not None else DEFAULT_LEAD_SESSION_TTL_S
+
+
+def _owner_row_sid(row):
+    for key in ("session_id", "sessionId", "owner_sid", "ownerSid", "sid"):
+        sid = _clean_session_id(row.get(key))
+        if sid:
+            return sid
+    return None
+
+
+def _owner_claim_sid(root, now=None):
+    """只读核对 lead-session.json 本身，返回 (owner_sid, why)：ok 只在归属存在、结构合法、未过 TTL 时成立；
+    missing/bad/expired 都返回 None。写入归属前的防抢占检查只看这一层。"""
+    if not root:
+        return None, "missing"
+    path = lead_session_path(root)
+    if not os.path.exists(path):
+        return None, "missing"
+    row = _read_json_row(path)
+    if not isinstance(row, dict):
+        return None, "bad"
+    sid = _owner_row_sid(row)
+    if not sid:
+        return None, "bad"
+    ts = _lead_ts_value(row.get("ts"))
+    if ts is None:
+        return None, "bad"
+    now = time.time() if now is None else now
+    stored_ttl = None
+    for key in ("ttl_s", "ttl"):
+        if key in row:
+            stored_ttl = _lead_ttl_s(row.get(key))
+            if stored_ttl is None:
+                return None, "bad"
+            break
+    ttl = stored_ttl if stored_ttl is not None else lead_session_ttl_s()
+    env_ttl = _lead_ttl_s(os.environ.get("FAC_LEAD_SESSION_TTL_S"))
+    if env_ttl is not None:
+        ttl = min(ttl, env_ttl)
+    if ts > now + 60 or now - ts > ttl:
+        return None, "expired"
+    if "expires_at" in row:
+        exp = _lead_ts_value(row.get("expires_at"))
+        if exp is None:
+            return None, "bad"
+        if now > exp:
+            return None, "expired"
+    return sid, "ok"
+
+
+def _owner_claim_state(root, now=None):
+    """只读核对归属能否让 Stop 放行旁观者，返回 (owner_sid, why)。
+    why=ok 要同时成立：lead-session.json 存在、结构合法、未过 TTL；lead-heartbeat.json 存在、结构合法、
+    state=working、带 session_id 且等于归属会话、未超过 stale_s。任一条不成立都返回 None，由调用方 fail-closed。"""
+    sid, why = _owner_claim_sid(root, now)
+    if why != "ok":
+        return None, why
+    now = time.time() if now is None else now
+    hb_path = lead_heartbeat_path(root)
+    if not os.path.exists(hb_path):
+        return None, "heartbeat_missing"
+    hb = _read_json_row(hb_path)
+    if not isinstance(hb, dict):
+        return None, "heartbeat_bad"
+    if str(hb.get("state") or "").strip().lower() != "working":
+        return None, "idle"
+    hb_ts = _lead_ts_value(hb.get("ts"))
+    if hb_ts is None:
+        return None, "heartbeat_bad"
+    if hb_ts > now + 60 or now - hb_ts > lead_stale_s():
+        return None, "heartbeat_stale"
+    if _clean_session_id(hb.get("session_id")) != sid:
+        return None, "heartbeat_sid"
+    return sid, "ok"
+
+
+def _write_owner_sid(root, sid, now=None, ttl_s=None):
+    sid = _clean_session_id(sid)
+    if not root or not sid:
+        return False
+    now = time.time() if now is None else now
+    ttl = lead_session_ttl_s(ttl_s)
+    try:
+        _atomic_write_json(lead_session_path(root),
+                           {"session_id": sid, "ts": now, "ttl_s": ttl, "expires_at": now + ttl})
+    except OSError:
+        return False
+    return True
+
+
+def _clear_owner_sid(root):
+    if not root:
+        return False
+    try:
+        os.unlink(lead_session_path(root))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def owner_status_line(root, now=None):
+    sid, why = _owner_claim_state(root, now)
+    if why == "ok":
+        return "主管会话归属：{}（有效）".format(sid)
+    labels = {"missing": "未认领或已清除", "expired": "已过期", "bad": "归属文件损坏或读不了",
+              "idle": "心跳 idle 已作废", "heartbeat_missing": "没有带会话号的主幕僚心跳",
+              "heartbeat_stale": "心跳已过期", "heartbeat_bad": "心跳文件损坏或读不了",
+              "heartbeat_sid": "心跳不是归属会话的"}
+    return "主管会话归属：无（{}）".format(labels.get(why, "无效"))
 
 
 def lead_watchdog_path(root):
@@ -571,6 +769,17 @@ def cmd_stop(args):
             print("正常：不在工厂项目，无需监听")
         return 0
     stats = project_stats(root)
+    current_sid = extract_payload_session_id(payload)
+    owner_sid, _why = _owner_claim_state(root)
+    # 三条同时成立才放行旁观者：归属有效（lead-session.json 合法未过期）、归属会话的 working 心跳带同一个 session_id
+    # 且未超时、当前 payload 会话号是合法字符串且与归属不同。只读核对；任一条不成立都照常拦截。
+    # 旁观会话隔离：只读核对归属；归属缺失/过期/损坏、payload 无会话号或与归属相同都照常拦截。
+    if owner_sid and current_sid and owner_sid != current_sid:
+        if fmt in ("agy", "claude"):
+            _json_out({})
+        else:
+            print("非主管会话，已放行")
+        return 0
     if not stop_triggered(stats):
         if fmt in ("agy", "claude"):
             _json_out({})
@@ -939,6 +1148,7 @@ def cmd_status(args):
     else:
         print("项目：不在工厂项目")
     print(lead_status_line(root))
+    print(owner_status_line(root))
     ap = agy_hooks_path()
     cp = claude_settings_path()
     print("Antigravity 钩子（{}）：{}".format(ap, _installed_desc(ap, "agy")))
@@ -968,18 +1178,124 @@ def cmd_heartbeat(args):
         label = "--pid" if args.pid is not None else "FAC_LEAD_PID"
         print("{} 要写非负整数（0 表示不记 PID），收到：{}".format(label, pid), file=sys.stderr)
         return 2
-    row = {"ts": time.time(), "state": state, "host": _local_hostname()}
+    raw_sid = getattr(args, "session_id", "") or ""
+    sid = None
+    if raw_sid:
+        sid = _clean_session_id(raw_sid)
+        if not sid:
+            print("--session-id 含空白/控制字符或过长，收到：{}".format(raw_sid), file=sys.stderr)
+            return 2
+    now = time.time()
+    row = {"ts": now, "state": state, "host": _local_hostname()}
     if pid > 0:
         row["pid"] = pid
+    if sid and state == "working":
+        row["session_id"] = sid
     try:
         _atomic_write_json(lead_heartbeat_path(root), row)
     except OSError as e:
         print("写不了主幕僚心跳：{}（{}）".format(lead_heartbeat_path(root), type(e).__name__), file=sys.stderr)
         return 1
+    if state == "idle":
+        try:
+            with _lead_session_lock(root):
+                cleared = _clear_owner_sid(root)
+        except (OSError, subprocess.SubprocessError):
+            print("加不了主管会话归属锁：{}".format(lead_session_lock_path(root)), file=sys.stderr)
+            return 1
+        if not cleared:
+            print("清除不了主管会话归属", file=sys.stderr)
+            return 1
+    elif sid:
+        try:
+            with _lead_session_lock(root):
+                owner_sid, why = _owner_claim_sid(root, now)
+                if why == "ok" and owner_sid != sid:
+                    print("主管会话归属仍是 {}（未过期），本次心跳只记心跳、不改归属；主管换会话请用 fac hook claim --session-id {} --force 接管".format(
+                        owner_sid, sid), file=sys.stderr)
+                elif not _write_owner_sid(root, sid, now=now):
+                    print("写不了主管会话归属", file=sys.stderr)
+                    return 1
+        except (OSError, subprocess.SubprocessError):
+            print("加不了主管会话归属锁：{}".format(lead_session_lock_path(root)), file=sys.stderr)
+            return 1
     if pid > 0:
         print("主幕僚心跳：已记 {}（PID {}，{}）".format(state, pid, root))
     else:
         print("主幕僚心跳：已记 {}（未记 PID，{}）".format(state, root))
+    return 0
+
+
+def cmd_claim(args):
+    root = resolve_root(getattr(args, "root", ""), {})
+    places.load_env_config(root)
+    if not root:
+        print("找不到项目根：先 cd 到项目里，或用 --root 指定", file=sys.stderr)
+        return 2
+    if getattr(args, "clear", False):
+        try:
+            with _lead_session_lock(root):
+                cleared = _clear_owner_sid(root)
+        except (OSError, subprocess.SubprocessError):
+            print("加不了主管会话归属锁：{}".format(lead_session_lock_path(root)), file=sys.stderr)
+            return 1
+        if not cleared:
+            print("清除不了主管会话归属", file=sys.stderr)
+            return 1
+        print("已清除主管会话归属（{}）".format(root))
+        return 0
+    raw_sid = getattr(args, "session_id", "") or ""
+    sid = _clean_session_id(raw_sid)
+    if not sid:
+        print("缺少有效会话标识：用 --session-id <id> 显式指定", file=sys.stderr)
+        return 2
+    ttl_arg = getattr(args, "ttl_s", None)
+    if ttl_arg is not None:
+        ttl = _lead_ttl_s(ttl_arg)
+        if ttl is None:
+            print("--ttl-s 要写 {}～{} 秒之间的有限秒数，收到：{}".format(
+                _lead_age_text(MIN_LEAD_SESSION_TTL_S), _lead_age_text(MAX_LEAD_SESSION_TTL_S), ttl_arg), file=sys.stderr)
+            return 2
+    else:
+        ttl = lead_session_ttl_s()
+    now = time.time()
+    try:
+        with _lead_session_lock(root):
+            owner_sid, why = _owner_claim_sid(root, now)
+            took_over = None
+            if why == "ok" and owner_sid != sid:
+                if not getattr(args, "force", False):
+                    print("主管会话归属已是 {}（未过期），不覆盖；如确需接管请加 `--force`".format(owner_sid), file=sys.stderr)
+                    return 2
+                took_over = owner_sid
+            if not _write_owner_sid(root, sid, now=now, ttl_s=ttl):
+                print("写不了主管会话归属", file=sys.stderr)
+                return 1
+    except (OSError, subprocess.SubprocessError):
+        print("加不了主管会话归属锁：{}".format(lead_session_lock_path(root)), file=sys.stderr)
+        return 1
+    ttl_text = str(int(ttl)) if float(ttl).is_integer() else str(ttl)
+    note = "，已接管原归属会话 {}".format(took_over) if took_over else ""
+    print("已认领主管会话：{}（{}，有效期 {} 秒{}）".format(sid, root, ttl_text, note))
+    return 0
+
+
+def cmd_unclaim(args):
+    root = resolve_root(getattr(args, "root", ""), {})
+    places.load_env_config(root)
+    if not root:
+        print("找不到项目根：先 cd 到项目里，或用 --root 指定", file=sys.stderr)
+        return 2
+    try:
+        with _lead_session_lock(root):
+            cleared = _clear_owner_sid(root)
+    except (OSError, subprocess.SubprocessError):
+        print("加不了主管会话归属锁：{}".format(lead_session_lock_path(root)), file=sys.stderr)
+        return 1
+    if not cleared:
+        print("清除不了主管会话归属", file=sys.stderr)
+        return 1
+    print("已清除主管会话归属（{}）".format(root))
     return 0
 
 
@@ -1029,6 +1345,16 @@ def main(argv):
     p.add_argument("--root", default="")
     p.add_argument("--state", choices=("working", "idle"), default="working")
     p.add_argument("--pid", type=int, default=None, help="记录哪个本机进程的 PID（缺省不记，也可用环境变量 FAC_LEAD_PID；0 表示不记 PID）")
+    p.add_argument("--session-id", "--session", dest="session_id", default="", help="显式记录主管会话标识（不读环境变量）；working 时同时写入/刷新归属（归属已是别的未过期会话时只记心跳不改归属），idle 时清除归属")
+    p = sub.add_parser("claim")
+    p.add_argument("--root", default="")
+    p.add_argument("--session-id", "--session", dest="session_id", default="", help="显式认领/更新主管会话标识")
+    p.add_argument("--sid", dest="session_id", help=argparse.SUPPRESS)
+    p.add_argument("--ttl-s", type=float, default=None, help="归属有效期（1～86400 秒），缺省读 FAC_LEAD_SESSION_TTL_S 或 14400")
+    p.add_argument("--force", action="store_true", help="归属已是别的未过期会话时也接管（缺省拒绝退 2）")
+    p.add_argument("--clear", action="store_true", help="立即清除主管会话归属")
+    p = sub.add_parser("unclaim")
+    p.add_argument("--root", default="")
     p = sub.add_parser("watchdog")
     p.add_argument("--root", default="")
     p.add_argument("--stale-s", type=float, default=None)
@@ -1043,6 +1369,10 @@ def main(argv):
         return cmd_install(args)
     if args.cmd == "heartbeat":
         return cmd_heartbeat(args)
+    if args.cmd == "claim":
+        return cmd_claim(args)
+    if args.cmd == "unclaim":
+        return cmd_unclaim(args)
     if args.cmd == "watchdog":
         return cmd_watchdog(args)
     ap.print_usage(sys.stderr)

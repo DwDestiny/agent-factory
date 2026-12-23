@@ -8,11 +8,13 @@
 | 本机命令行 × `FAC_NO_WAKE_HOOK=1\|on\|true` 免检直接放行 | 本文件覆盖 |
 | 本机命令行 × `FAC_WAKE_GRACE_S` 换棒宽限（Stop 钩子默认关闭 0 秒，仅显式设正数才开启） | 本文件覆盖 |
 | 本机命令行 × `fac hook status`、`fac hook install` / `--uninstall` 幂等安装 | 本文件覆盖 |
+| 本机命令行 × `fac hook claim --session-id <id> [--ttl-s <秒>] [--force]`、`fac hook unclaim`（同 `claim --clear`）：主管会话归属 `.factory/pump/lead-session.json` | 本文件覆盖 |
+| 本机命令行 × `fac hook heartbeat --state working\|idle [--session-id <id>]`：主幕僚心跳 `.factory/pump/lead-heartbeat.json`，`working` 且带 `--session-id` 才让归属生效 | 本文件覆盖 |
 | 真 Antigravity / Claude Code 运行时 × Stop 钩子回调 | 替身盖不住，要真机复验 |
 
 ## 怎么到这里
 
-工厂项目（有 `.factory/queue` 或 `.factory/pump`）的主管会话结束时，Antigravity 的 `hooks.json`（顶层键 `fac-wake-guard`）或 Claude Code 的 `settings.json`（`hooks.Stop`）会调用 `fac hook stop`。判断只读：监听是否活着看 `pump.listener_alive`（`.factory/pump/listener.json` 的 PID 必须是活着的 pump.py），在跑件数、排队件数、未读叫醒条数读项目现状，不改 `state.json` / `events.read`。
+工厂项目（有 `.factory/queue` 或 `.factory/pump`）的主管会话结束时，Antigravity 的 `hooks.json`（顶层键 `fac-wake-guard`）或 Claude Code 的 `settings.json`（`hooks.Stop`）会调用 `fac hook stop`。判断只读：监听是否活着看 `pump.listener_alive`（`.factory/pump/listener.json` 的 PID 必须是活着的 pump.py），在跑件数、排队件数、未读叫醒条数读项目现状，不改 `state.json` / `events.read`。主管会话归属（`fac hook claim`）有效、带同会话的新鲜 `working` 心跳、且当前 payload 会话号与归属不同时才放行旁观者（输出 `{}`）；归属或心跳缺失/过期/对不上、payload 无会话号一律照常检查。
 
 ## 怎么操作
 
@@ -32,10 +34,12 @@ FAC_WAKE_GRACE_S=60 bash "$FACTORY_ROOT/scripts/fac" hook stop --format plain   
 - `FAC_NO_WAKE_HOOK` 认 `1`、`on`、`true`（大小写不敏感）：`agy` / `claude` 输出 `{}`，`plain` 打印“已跳过”，退出 0；别的值照常检查。
 - 换棒宽限默认关闭（0 秒），只有显式在环境变量或机器 config 设正数 `FAC_WAKE_GRACE_S`（如 `60`）才开启；项目 `.factory/config` 里写不算。开启后看两处：`.factory/pump/listener.json` 在、PID 已不活跃、`updated_at`/`exited_at`/文件 mtime 在宽限内；或正常退出删除 `listener.json` 后留下的 `.factory/pump/listener.last.json` 的 `exited_at` 在宽限内；两种情况都要求没有未读叫醒。默认下即使旧泵 10 秒前刚退出也立刻拦截；超过宽限、写 `0`/负数/非法值、或有未读叫醒时立即按原规则拦截。
 - 防死循环：agy 的 `continuationActive: true`、非 `NO_TOOL_CALL` 的终止原因，claude 的 `stop_hook_active: true` 一律放行；`terminationReason` 为 null/空串照常检查。
+- 谁在什么时候认领：只有主管会话认领。主管开工挂监听那一步跑 `fac hook claim --session-id <本会话号>`，之后每次 `fac hook heartbeat --state working --session-id <本会话号>` 刷新心跳和归属；归属生效要两者同时成立——`lead-session.json` 未过期，且 `lead-heartbeat.json` 是同会话、未超时（`FAC_LEAD_STALE_S`，缺省 1800 秒）的 `working` 心跳。别的会话不认领、不带 `--session-id` 发心跳。
+- 主管换会话：旧归属未过期时新会话的 `claim` 会被拒绝（退 2），要用 `fac hook claim --session-id <新会话号> --force` 接管；`heartbeat --state working --session-id` 遇到别人的未过期归属只记心跳、不改归属。收工用 `fac hook unclaim`（或 `fac hook heartbeat --state idle`）清掉归属。有效期 `--ttl-s` / `FAC_LEAD_SESSION_TTL_S` 只认 1～86400 秒，缺省 14400。
 
 ## 容易看错的地方
 
-- 钩子只读：跑完不能多出 `state.json`、`events.read` 或 `.factory/pump/` 目录（只有 `.factory/queue` 的目录也判托管但只读）。
+- 钩子只读：跑完不能多出 `state.json`、`events.read` 或 `.factory/pump/` 目录（只有 `.factory/queue` 的目录也判托管但只读）；`lead-session.json` 不创建、不改写，`lead-heartbeat.json` 同样只读不碰。
 - `listener.json` 里的 PID 死了、或正常到点退出后 `listener.json` 被删只留 `listener.last.json`，默认都不放行：Stop 钩子换棒宽限默认关闭（0 秒），旧泵 10 秒前刚退出也立刻拦。只有显式设正数 `FAC_WAKE_GRACE_S` 才有宽限窗口，超过宽限或出现未读事件马上拦。
 - `plain` 触发退 2、正常/宽限放行退 0；`agy` / `claude` 的触发输出严格只有 `decision` 和 `reason` 两个字段。
 - 安装/卸载保留文件里别的钩子和全部字段，不打印敏感内容；`fac hook status` 发现入口路径不存在会提示重新 `fac hook install`。
