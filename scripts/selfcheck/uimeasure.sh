@@ -115,9 +115,11 @@ add("d29 占位残渣：FIXME", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 
   const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("FIXME") >= 0; });
 add("d30 占位残渣：[object Object]", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "渲染结果 [object Object]", [[10, 10, 180, 16]]);
   const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("[object Object]") >= 0; });
-add("d31 占位残渣：独立 undefined", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "状态 undefined 未处理", [[10, 10, 180, 16]]);
+add("d31 占位残渣：孤立渲染值 undefined", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "undefined", [[10, 10, 80, 16]]);
   const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("undefined") >= 0; });
-add("d32 占位残渣：独立 NaN", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "数值 NaN 异常", [[10, 10, 180, 16]]);
+add("d32 占位残渣：孤立渲染值 NaN%", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40, tag: "span" }); T(p, "NaN%", [[10, 10, 80, 16]]);
+  const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("NaN") >= 0; });
+add("d33 占位残渣：键值末尾 余额：NaN", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "余额：NaN", [[10, 10, 100, 16]]);
   const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("NaN") >= 0; });
 
 // 长得像毛病、其实是正常设计：一种都不许报
@@ -198,6 +200,15 @@ add("n33 极简大留白展示页：85% 留白、非对称构图、渐变没法�
   const muted = E({ x: 900, y: 660, w: 360, h: 20, cs: { color: "rgb(160, 160, 160)" } }); T(muted, "弱说明字", [[900, 660, 80, 16]]);
   const out = page([hero, side, muted])();
   return out.filter((f) => f.level === "卡点").length === 0 && of(out, "contrast").some((f) => String(f.detail).indexOf("没法量") === 0) && of(out, "contrast").some((f) => String(f.detail).indexOf("2.6") === 4); });
+add("n34 看板 TODO 列头、TODO 按钮与 FIXME (3) 计数不误报", 0, () => {
+  const h = E({ x: 0, y: 0, w: 120, h: 32 }); T(h, "TODO", [[10, 10, 48, 16]]);
+  const b = E({ x: 0, y: 40, w: 120, h: 32, tag: "button" }); T(b, "TODO", [[10, 50, 48, 16]]);
+  const c = E({ x: 0, y: 80, w: 140, h: 32 }); T(c, "FIXME (3)", [[10, 90, 80, 16]]);
+  return of(page([h, b, c])(), "placeholder").length === 0; });
+add("n35 合法 JavaScript 正文里的 undefined/NaN 不误报", 0, () => { const p = E({ x: 0, y: 0, w: 500, h: 40 }); T(p, "In JavaScript, undefined and NaN are values.", [[10, 10, 330, 16]]);
+  return of(page([p])(), "placeholder").length === 0; });
+add("n36 交互控件里的 TODO: 说明按控件文案豁免", 0, () => { const b = E({ x: 0, y: 0, w: 160, h: 32, tag: "button" }); T(b, "TODO: 接接口", [[10, 10, 100, 16]]);
+  return of(page([b])(), "placeholder").length === 0; });
 
 let bad = 0; const miss = [], fp = [];
 for (const c of cases) {
@@ -213,7 +224,7 @@ process.exit(bad ? 1 : 0);
 JS
 if [ "$have_node" = 1 ]; then   # 没有 node 的机器开头说过跳过，靠它的这几项不报（退出码改对以后，不留这一手会红）
   node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
-  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 32 种埋的毛病都抓到，33 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
+  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 33 种埋的毛病都抓到，36 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
   # 负向核对：把“没有省略号算卡点”改坏，d1 红
   sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
   node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; r=$?

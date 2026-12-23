@@ -18,6 +18,7 @@
   const TOP = { dialog: 1, alertdialog: 1, tooltip: 1, menu: 1, listbox: 1 };
   const SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, HEAD: 1 };
   const PH_SKIP = { CODE: 1, PRE: 1, KBD: 1, SAMP: 1, SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, HEAD: 1 };
+  const PH_CONTROL = { BUTTON: 1, A: 1, OPTION: 1, SUMMARY: 1 };
   const attr = (el, n) => (el.getAttribute ? el.getAttribute(n) : null);
   const tag = (el) => String(el.tagName || "").toUpperCase();
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -116,18 +117,23 @@
         push("broken-img", e.el, e.b, "图片加载失败：已经加载完（complete=true）但 naturalWidth 为 0", "卡点", attr(e.el, "alt") || textOf(e.el));
     }
 
-    // 3c. 代码占位残渣：可见文本里漏出 lorem ipsum、TODO/FIXME、[object Object]、独立的 undefined/NaN
+    // 3c. 代码占位残渣：只拦 100% 明确的漏出。TODO/FIXME 必须带冒号和说明；undefined/NaN 只拦孤立渲染值或键值末尾
     const PH = [
       [/\blorem\s+ipsum\b/i, "lorem ipsum"],
-      [/\b(?:TODO|FIXME)\b\s*[:：]?/, "TODO/FIXME"],
+      [/(?:^|[\s(（\[【])(?:TODO|FIXME)\s*[:：]\s*\S/, "TODO/FIXME"],
       [/\[object Object\]/, "[object Object]"],
-      [/(?<![A-Za-z0-9_])(?:undefined|NaN)(?![A-Za-z0-9_])/, "undefined/NaN"],
     ];
+    const PH_SOLO = /^(?:undefined|NaN)(?:\s*(?:%|px|元|条|个|次|ms|s))?$/;
+    const PH_TAIL = /(?:[:：=]\s*)(?:undefined|NaN)(?:\s*(?:%|px|元|条|个|次|ms|s))?$/;
+    const inPhControl = (el) => { for (let e = el; e && e.nodeType === 1; e = e.parentNode) if (PH_CONTROL[tag(e)]) return true; return false; };
     for (const t of phTexts) {
       const raw = t.node.data || "";
-      const hit = PH.filter((p) => p[0].test(raw));
-      if (!hit.length) continue;
       const par = t.parent;
+      const ctl = inPhControl(par);
+      const hit = PH.filter((p) => !(ctl && p[1] === "TODO/FIXME") && p[0].test(raw));
+      const trimmed = raw.trim();
+      if (PH_SOLO.test(trimmed) || PH_TAIL.test(trimmed)) hit.push([null, "undefined/NaN"]);
+      if (!hit.length) continue;
       push("placeholder", par, byEl.has(par) ? byEl.get(par).b : box(par), "占位残渣：" + hit.map((p) => p[1]).join("、"), "卡点", raw.replace(/\s+/g, " ").trim().slice(0, 40));
     }
 
