@@ -2,6 +2,17 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.14.0-beta.3 · 2026-12-23
+
+> 测试版：Issue `#150` 开放控制协议（`fac proto`，YCP v1）Phase 1 MVP 全部 8 个切片合入（PR `#167`、`#168`、`#169`）。
+
+- **顶层 `fac proto` 入口与纯标准库 YCP v1 JSON-RPC 2.0 传输内核（`scripts/proto.py`，PR `#167`）**：OS `fd 1` 隔离、8 MiB 上限、单连接并发、`$/cancelRequest`、`clientRequestId` `0600` 幂等、`EventBus` 环与背压；
+- **`factory.*` 10 项能力域与 `StateHub` 1s `os.stat` 增量事件枢纽（`scripts/proto_factory.py`，PR `#168`）**：出口脱敏零 `conn`/密钥；
+- **工人三元组与本机配置原子落盘（`scripts/proto_store.py`，PR `#167`）**：`ENGINE_KEY_REF` 穿过清洗与 `ENGINE_DISPLAY_NAME`；
+- **场所停用开关 `FAC_DISABLED_PLACES`、`FAC_ENGINES=none` 零回退、持久暂停与本机 CLI 策略护栏 `YCP_BLOCKED_HARNESSES`/`FAC_BLOCKED_CLIS`（PR `#167`）**；
+- **复盘自定义窗口 `from/to`、`byKind` 5 维与逐笔 `deliveries[]` 明细（`scripts/report.py`、`scripts/pump.py`，PR `#167`）**；
+- **64 行纯标准库参考客户端 `assets/examples/proto_client.py` 与独立自检第 38 片 `scripts/selfcheck/proto.sh`（17 项正负覆盖）（PR `#169`）**。
+
 ## 0.14.0-beta.2 · 2026-12-22
 
 > 测试版：成熟仓库免重跑 P6 与 `#151` 试跑死锁修复、OpenCode v2.6+ 兼容、已合工作树与超大日志安全自动清理、GitHub Actions npm Trusted Publishing OIDC 零密钥自动发包、任务书质量硬检与拆活防返工沉淀（PR `#156` + `#151`）。

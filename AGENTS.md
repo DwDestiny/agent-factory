@@ -12,7 +12,7 @@
 | `scripts/install.mjs`、`update.sh`、`release` | npx 安装、更新、维护者发版 |
 | `scripts/repo-check.py` | 仓库体检，`fac repo` 调用 |
 | `.agents/skills/verify-factory/` | 本仓库的验收 skill；`.claude/skills/verify-factory` 是相对软链接 |
-| `assets/` | `templates/` 任务书模板（`plan/` 是开工前几步的交付模板），`commands/` 快捷命令，`images/` README 配图（AI 生成，`-en` 是英文版），`swimlane/` 业务图泳道图的生成脚本和样例，`examples/` 开工前几步的写法、图的规范和一套填完的示例，`craft/` 按活附给工人的手艺短文（`FAC_CRAFT=off` 关掉，项目自己的放 `.factory/craft/<同名>.md`） |
+| `assets/` | `templates/` 任务书模板（`plan/` 是开工前几步的交付模板），`commands/` 快捷命令，`images/` README 配图（AI 生成，`-en` 是英文版），`swimlane/` 业务图泳道图的生成脚本和样例，`examples/` 开工前几步的写法、图的规范和一套填完的示例（`examples/proto_client.py` 是参考协议客户端），`craft/` 按活附给工人的手艺短文（`FAC_CRAFT=off` 关掉，项目自己的放 `.factory/craft/<同名>.md`） |
 | `site/` | 极简机械线稿 8 工位官网、在线 5 层看板演示与双语文档（GitHub Pages 部署源，见 `site/AGENTS.md`） |
 | `fac` | 快捷入口，转给 `scripts/fac` |
 | `README.md`、`README.zh-CN.md` | 英文默认与中文说明，改一份就同步另一份 |
