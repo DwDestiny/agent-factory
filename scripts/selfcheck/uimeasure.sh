@@ -18,6 +18,7 @@ function E(o) {
     getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }, hasAttribute(n) { return n in this.attrs; },
     get textContent() { return this.childNodes.map((c) => (c.nodeType === 3 ? c.data : c.textContent)).join(""); },
     clientWidth: o.w, clientHeight: o.h, scrollWidth: o.sw === undefined ? o.w : o.sw, scrollHeight: o.sh === undefined ? o.h : o.sh, cs: Object.assign({}, BASE, o.cs || {}) };
+  if ("complete" in o) e.complete = o.complete; if ("naturalWidth" in o) e.naturalWidth = o.naturalWidth;
   if (o.id) e.attrs.id = o.id; if (o.cls) e.attrs.class = o.cls;
   (o.kids || []).forEach((k) => { k.parentNode = e; e.childNodes.push(k); });
   return e;
@@ -56,7 +57,7 @@ add("d7 同一排圆角不一样", 1, () => { const row = E({ x: 0, y: 400, w: 4
 add("d8 同一排顶边不齐", 1, () => { const row = E({ x: 0, y: 500, w: 400, h: 60, kids: [0, 100, 200].map((x, i) => E({ x, y: i === 1 ? 506 : 500, w: 80, h: 40, tag: "button", cls: "btn" })) });
   const out = page([row])(); const f = of(out, "misaligned"); return f.length === 1 && String(f[0].selector).indexOf("button.btn:nth-of-type(2)") >= 0 && String(f[0].detail).indexOf("顶边") >= 0; });
 add("d9 整页横向溢出", 1, () => { const out = page([E({ x: 0, y: 0, w: 1600, h: 100 })], 1512)(); const f = of(out, "overflow-x");
-  return f.length === 1 && String(f[0].detail).indexOf("72") >= 0 && f[0].level === "改善"; });
+  return f.length === 1 && String(f[0].detail).indexOf("72") >= 0 && f[0].level === "卡点"; });
 add("d10 按钮被有背景的块盖住一半多", 1, () => { const b = E({ x: 100, y: 500, w: 120, h: 40, tag: "button", id: "buy" }), p = E({ x: 150, y: 500, w: 200, h: 60, cls: "banner", cs: WHITE });
   const out = page([b, p])(); const f = of(out, "overlap"); return f.length === 1 && f[0].selector === "button#buy" && f[0].level === "卡点" && String(f[0].detail).indexOf("58%") >= 0; });
 add("d11 文字被色块压住", 1, () => { const p = E({ x: 100, y: 600, w: 200, h: 20 }); T(p, "一段说明文字", [[100, 600, 200, 16]]); const t = E({ x: 120, y: 596, w: 160, h: 24, cls: "tag", cs: WHITE });
@@ -104,6 +105,20 @@ add("d25 translate/rotate/scale 为 none 不建立包含块：相对定位 overf
   const a = E({ x: 800, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[800, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
   const b = E({ x: 990, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
   const out = page([w, b])(); return of(out, "overlap").some((f) => f.selector === "button#go" && f.level === "卡点") && shape(out); });
+add("d26 可见破图：complete=true 且 naturalWidth=0", 1, () => { const im = E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0, attrs: { alt: "产品图" } });
+  const out = page([im])(); const f = of(out, "broken-img"); return f.length === 1 && f[0].level === "卡点" && String(f[0].selector).indexOf("img") >= 0 && shape(out); });
+add("d27 占位残渣：lorem ipsum", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "Lorem ipsum dolor sit amet", [[10, 10, 200, 16]]);
+  const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("lorem ipsum") >= 0 && shape(out); });
+add("d28 占位残渣：TODO 冒号", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "待办 TODO：补齐数据", [[10, 10, 180, 16]]);
+  const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("TODO") >= 0; });
+add("d29 占位残渣：FIXME", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "FIXME: 换接口", [[10, 10, 180, 16]]);
+  const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("FIXME") >= 0; });
+add("d30 占位残渣：[object Object]", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "渲染结果 [object Object]", [[10, 10, 180, 16]]);
+  const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("[object Object]") >= 0; });
+add("d31 占位残渣：独立 undefined", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "状态 undefined 未处理", [[10, 10, 180, 16]]);
+  const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("undefined") >= 0; });
+add("d32 占位残渣：独立 NaN", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "数值 NaN 异常", [[10, 10, 180, 16]]);
+  const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("NaN") >= 0; });
 
 // 长得像毛病、其实是正常设计：一种都不许报
 add("n1 角标在卡片角上，没压到字", 0, () => { const w = E({ x: 0, y: 0, w: 300, h: 200, cs: { position: "relative" } }), c = E({ x: 0, y: 0, w: 300, h: 200, tag: "a", cls: "card", attrs: { href: "#" } });
@@ -169,6 +184,20 @@ add("n25 will-change 写 translate 的 overflow:hidden 祖先成为 fixed 包含
   const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
   const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
   return of(page([w, b])(), "overlap").length === 0; });
+add("n26 loading=lazy 未加载完的图（complete=false）不报破图", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: false, naturalWidth: 0, attrs: { loading: "lazy" } })])().length === 0);
+add("n27 display:none 的破图不报", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0, cs: { display: "none" } })])().length === 0);
+add("n28 data-measure=ignore 的破图不报", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0, attrs: { "data-measure": "ignore" } })])().length === 0);
+add("n29 正常图片 complete=true 且 naturalWidth>0 不报", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 120 })])().length === 0);
+add("n30 code/pre 里的 lorem/TODO/undefined/NaN 不报", 0, () => { const c = E({ x: 0, y: 0, w: 400, h: 40, tag: "code" }); T(c, "lorem ipsum TODO: undefined NaN", [[10, 10, 300, 16]]);
+  const p = E({ x: 0, y: 60, w: 400, h: 40, tag: "pre" }); T(p, "FIXME: [object Object]", [[10, 70, 300, 16]]); return page([c, p])().length === 0; });
+add("n31 data-measure=ignore 里的占位残渣不报", 0, () => { const w = E({ x: 0, y: 0, w: 300, h: 40, attrs: { "data-measure": "ignore" } }); T(w, "lorem ipsum TODO:", [[10, 10, 200, 16]]); return page([w])().length === 0; });
+add("n32 mastodon/banana/NaNcy 普通词子串不误报占位残渣", 0, () => { const p = E({ x: 0, y: 0, w: 400, h: 40 }); T(p, "mastodon banana NaNcy", [[10, 10, 220, 16]]); return of(page([p])(), "placeholder").length === 0; });
+add("n33 极简大留白展示页：85% 留白、非对称构图、渐变没法量、2.6:1 弱字零卡点", 0, () => {
+  const hero = E({ x: 0, y: 0, w: 1440, h: 220, cls: "hero", cs: { backgroundImage: "linear-gradient(#123,#789)" } }); T(hero, "大标题", [[80, 60, 300, 40]]);
+  const side = E({ x: 900, y: 600, w: 360, h: 80, cls: "side" }); T(side, "次要说明", [[900, 620, 120, 16]]);
+  const muted = E({ x: 900, y: 660, w: 360, h: 20, cs: { color: "rgb(160, 160, 160)" } }); T(muted, "弱说明字", [[900, 660, 80, 16]]);
+  const out = page([hero, side, muted])();
+  return out.filter((f) => f.level === "卡点").length === 0 && of(out, "contrast").some((f) => String(f.detail).indexOf("没法量") === 0) && of(out, "contrast").some((f) => String(f.detail).indexOf("2.6") === 4); });
 
 let bad = 0; const miss = [], fp = [];
 for (const c of cases) {
@@ -184,11 +213,18 @@ process.exit(bad ? 1 : 0);
 JS
 if [ "$have_node" = 1 ]; then   # 没有 node 的机器开头说过跳过，靠它的这几项不报（退出码改对以后，不留这一手会红）
   node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
-  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 25 种埋的毛病都抓到，25 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
+  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 32 种埋的毛病都抓到，33 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
   # 负向核对：把“没有省略号算卡点”改坏，d1 红
   sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
   node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; r=$?
-  [ $r = 1 ] && has "$(cat "$T/um/bad.out")" 'd1 人名横向截断'; r=$?; ok "量数负向核对：把“没有省略号算卡点”改坏，用例红" $r
+  [ $r = 1 ] && has "$(cat "$T/um/bad.out")" 'd1 人名横向截断' && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad.js"; r=$?; ok "量数负向核对：把“没有省略号算卡点”改坏，用例红" $r
+  # 负向核对：把破图判定改坏，d26 红；把占位判定改坏，d27 红
+  sed 's/e\.el\.complete === true && e\.el\.naturalWidth === 0/false/' "$H/scripts/ui/measure.js" > "$T/um/bad-img.js"
+  node "$um/fake.js" "$T/um/bad-img.js" > "$T/um/bad-img.out" 2>&1; r=$?
+  [ $r = 1 ] && has "$(cat "$T/um/bad-img.out")" 'd26 可见破图' && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad-img.js"; r=$?; ok "量数负向核对：把破图判定改坏，d26 红" $r
+  sed 's/const hit = PH\.filter((p) => p\[0\]\.test(raw));/const hit = [];/' "$H/scripts/ui/measure.js" > "$T/um/bad-ph.js"
+  node "$um/fake.js" "$T/um/bad-ph.js" > "$T/um/bad-ph.out" 2>&1; r=$?
+  [ $r = 1 ] && has "$(cat "$T/um/bad-ph.out")" 'd27 占位残渣' && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad-ph.js"; r=$?; ok "量数负向核对：把占位残渣判定改坏，d27 红" $r
 fi
 # 核对：同屏同位置对上算量到；量过了没有算编造、记到那家名下；没法量、没量过的屏、控制台、宽屏上的点击区域、没写位置的算要人看；没人提的补成意见
 cat > "$T/um/measure.json" <<'J'
@@ -227,6 +263,16 @@ has "$nodeb" "kept 乙 overlap 量到了"; ok "核对负向核对：把编造改
 : > "$T/um/empty.jsonl"; mkdir -p "$T/um/o3"; e="$(umcheck "$T/um/measure.json" "$T/um/empty.jsonl" "$T/um/o3")"
 has "$e" "rc=0" && has "$e" "没收到意见" && ! has "$e" "kept measure contrast"; ok "没有值得提的交空文件：合格，不记编造，“没法量”的不补成意见 $e" $?
 python3 "$um/check.py" --measure "$T/um/opinions.jsonl" --opinions "$T/um/empty.jsonl" --out "$T/um/o4" >/dev/null 2>&1; [ $? = 2 ]; ok "量数文件坏了退出 2" $?
+cat > "$T/um/measure_new.json" <<'J'
+[{"page":"home","state":"","width":1440,"kind":"broken-img","selector":"img#hero","box":[0,0,120,80],"detail":"图片加载失败","level":"卡点"},
+ {"page":"home","state":"","width":1440,"kind":"placeholder","selector":"#lede","box":[0,100,200,20],"detail":"占位残渣：lorem ipsum","level":"卡点"}]
+J
+cat > "$T/um/opinions_new.jsonl" <<'J'
+{"who":"甲","page":"home","state":"","width":1440,"type":"卡点","claim":"broken-img","selector":"img#hero","box":[0,0,120,80],"seen":"破图","change":"","gain":"大","cost":"小","evidence":"x"}
+{"who":"甲","page":"home","state":"","width":1440,"type":"卡点","claim":"placeholder","selector":"#lede","box":[0,100,200,20],"seen":"占位文案","change":"","gain":"中","cost":"小","evidence":"x"}
+J
+mkdir -p "$T/um/o5"; newgot="$(umcheck "$T/um/measure_new.json" "$T/um/opinions_new.jsonl" "$T/um/o5")"
+has "$newgot" "kept 甲 broken-img 量到了" && has "$newgot" "kept 甲 placeholder 量到了" && ! has "$newgot" "dropped"; ok "核对识别新类别：broken-img/placeholder 对上量数算量到，不丢弃" $?
 # 真排版的测试页：本机有 Chrome 或 Chromium 才跑（无头 --dump-dom 取结果）；没有就跳过说一声，不算红
 chrome=""
 for c in "${CHROME:-}" google-chrome google-chrome-stable chromium chromium-browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; do
@@ -371,6 +417,9 @@ PY
     r=$?; ok "量数·测试页 $chrome 宽 ${w}：埋的毛病都抓到，正常设计都不报，量到的宽就是这么多 $(cat "$T/um/sum.$w" | head -c 600)" $r   # 退出码先存进 r，理由同上
   done
 fi
+# 文档口径：旧冲突词清零（DU2、严禁硬切、孤岛卡片、禁静态分割线）
+oldhit="$(grep -nE 'DU2|严禁硬切|孤岛卡片|禁止每屏各自为政|仅用静态横线或分割线硬切' "$H/assets/ui/direction.md" "$H/assets/ui/polish.md" "$H/assets/ui/brief-ui.md" "$H/assets/design-team/ia-interaction.md" "$H/assets/design-team/dual-track.md" "$H/assets/design-team/visual-system.md" "$H/assets/design-team/ui-critic.md" || true)"
+[ -z "$oldhit" ]; ok "文档口径对齐：七份 UI 文档无旧冲突词残留 $oldhit" $?
 echo "== 界面硬闸"
 # 界面硬闸（scripts/ui/gate.py，走 fac ui gate）：设计冻结核验 freeze、令牌野值静态扫描 tokens、视觉证据核验 verify 的正反用例，以及两个放行开关与 --json。
 ug="$T/uigate"; mkdir -p "$ug"
@@ -821,19 +870,68 @@ vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
 ugr=$?
 ok "界面硬闸·verify 不豁免 level=改善 的 overflow-x 退 2" $ugr
 cat > "$ev5/measure.json" <<'EOF'
-[{"page":"home","state":"normal","width":1440,"kind":"overlap","selector":".card","detail":"重叠 30%","level":"改善"}]
+[{"page":"home","state":"normal","width":1440,"kind":"overlap","selector":".card","detail":"重叠 15%","level":"改善"}]
 EOF
 vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
-[ "$vrc" = 2 ] && has "$vo" 'overlap' && has "$vo" '改善'
+[ "$vrc" = 0 ] && has "$vo" '通过'
 ugr=$?
-ok "界面硬闸·verify 不豁免 level=改善 的 overlap 退 2" $ugr
+ok "界面硬闸·verify level=改善 的 overlap 按提醒放行退 0" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"overlap","selector":".card","detail":"重叠 40%","level":"卡点"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'overlap' && has "$vo" '卡点'
+ugr=$?
+ok "界面硬闸·verify level=卡点 的 overlap 退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"overlap","selector":".card","detail":"重叠 40%"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'overlap'
+ugr=$?
+ok "界面硬闸·verify 缺 level 的 overlap 按卡点退 2" $ugr
 cat > "$ev5/measure.json" <<'EOF'
 [{"page":"home","state":"normal","width":1440,"kind":"contrast","selector":".muted","detail":"对比度 2.6","level":"改善"}]
 EOF
 vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
-[ "$vrc" = 2 ] && has "$vo" 'contrast' && has "$vo" '改善'
+[ "$vrc" = 0 ] && has "$vo" '通过'
 ugr=$?
-ok "界面硬闸·verify 不豁免 level=改善 的 contrast 退 2" $ugr
+ok "界面硬闸·verify level=改善 的 contrast 按提醒放行退 0" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"contrast","selector":".muted","detail":"对比度 1.4","level":"卡点"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'contrast' && has "$vo" '卡点'
+ugr=$?
+ok "界面硬闸·verify level=卡点 的 contrast 退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"contrast","selector":".muted","detail":"对比度 1.4"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'contrast'
+ugr=$?
+ok "界面硬闸·verify 缺 level 的 contrast 按卡点退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"broken-img","selector":"img#hero","detail":"图片加载失败：complete=true 但 naturalWidth=0","level":"卡点"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'broken-img' && has "$vo" '破图'
+ugr=$?
+ok "界面硬闸·verify 破图 broken-img 卡点退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"placeholder","selector":"#lede","detail":"占位残渣：lorem ipsum","level":"卡点"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'placeholder' && has "$vo" '占位残渣'
+ugr=$?
+ok "界面硬闸·verify 占位残渣 placeholder 卡点退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"placeholder","selector":"#lede","detail":"占位残渣：lorem ipsum"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'placeholder'
+ugr=$?
+ok "界面硬闸·verify 缺 level 的 placeholder 按卡点退 2" $ugr
 cat > "$ev5/measure.json" <<'EOF'
 [{"page":"home","state":"normal","width":1440,"kind":"clipped","selector":".name","detail":"横向截断 18px，没有省略号","level":"卡点"}]
 EOF
@@ -869,7 +967,7 @@ vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
 ugr=$?
 ok "界面硬闸·verify measure.json 规范 counts 里 clipped=2 按违规退 2" $ugr
 cat > "$evf/measure.json" <<'EOF'
-{"counts":{"clipped":0,"tap-size":0,"misaligned":0,"overlap":0,"overflow":0,"overflow-x":0,"contrast":0,"console-error":0,"page-error":0}}
+{"counts":{"clipped":0,"tap-size":0,"misaligned":0,"overlap":0,"overflow":0,"overflow-x":0,"contrast":0,"console-error":0,"page-error":0,"broken-img":0,"placeholder":0}}
 EOF
 vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
 [ "$vrc" = 0 ] && has "$vo" '通过'

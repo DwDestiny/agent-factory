@@ -1143,11 +1143,12 @@ def check_package(ev, require_pair=False):
                 blockers = collect_measure_blockers(mdata)
                 for b in blockers:
                     if b.get("item"):
+                        label = BLOCK_LABELS.get(b.get("group"), b.get("group"))
                         if b.get("is_ka"):
-                            head = "measure.json 有 %s 卡点（kind=%s）" % (b.get("group"), b.get("kind"))
+                            head = "measure.json 有 %s 卡点（kind=%s）" % (label, b.get("kind"))
                         else:
                             head = "measure.json 有 %s 违规（kind=%s, level=%s）" % (
-                                b.get("group"), b.get("kind"), b.get("level"))
+                                label, b.get("kind"), b.get("level"))
                         tail = "：%s" % b.get("detail", "")
                     else:
                         head = "measure.json 有 %s 卡点" % b.get("group")
