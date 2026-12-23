@@ -1083,7 +1083,7 @@ w1_out=$(cat "$T/pump.out")
 [ $w1_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$w1_out" && grep -q '^叫醒：作者未交卷' <<<"$w1_out" && [ "$(grep -c '^派：pwip171（' <<<"$w1_out")" = 2 ] \
   && [ ! -e .factory/queue/pwip171-审查 ] && [ ! -e .factory/queue/pwip171-验收 ] && [ ! -e .factory/queue/pwip171-走查 ] \
   && ! grep -q $'\tpwip171' .factory/queue/ready.tsv 2>/dev/null \
-  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwip171")==2 and "pwip171" not in (d.get("checks") or {}) and "pwip171" not in (d.get("author_done") or {}), d'; w1_ok=$?
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwip171")==2 and d.get("author_done",{}).get("pwip171") and "pwip171" not in (d.get("checks") or {}) and "pwip171" not in (d.get("verdicts") or {}), d'; w1_ok=$?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/ptail171* _tmp/wt-ptail171*
 qjob ptail171 作者 zcode 0.5 ""
 start_pump
@@ -1092,7 +1092,7 @@ t1_out=$(cat "$T/pump.out")
 [ $t1_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$t1_out" && grep -q '^叫醒：作者未交卷' <<<"$t1_out" && grep -q '</｜DSML｜' <<<"$t1_out" && [ "$(grep -c '^派：ptail171（' <<<"$t1_out")" = 2 ] \
   && [ ! -e .factory/queue/ptail171-审查 ] && [ ! -e .factory/queue/ptail171-验收 ] && [ ! -e .factory/queue/ptail171-走查 ] \
   && ! grep -q $'\tptail171' .factory/queue/ready.tsv 2>/dev/null \
-  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("ptail171")==2 and "ptail171" not in (d.get("checks") or {}), d'; t1_ok=$?
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("ptail171")==2 and d.get("author_done",{}).get("ptail171") and "ptail171" not in (d.get("checks") or {}) and "ptail171" not in (d.get("verdicts") or {}), d'; t1_ok=$?
 [ "$w1_wait$w1_ok$t1_wait$t1_ok" = 0000 ] || { echo "--#165 w1=$w1_wait/$w1_ok t1=$t1_wait/$t1_ok--"; printf '%s\n---\n' "$w1_out"; printf '%s\n' "$t1_out"; }
 [ "$w1_wait$w1_ok$t1_wait$t1_ok" = 0000 ]; r=$?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwip171* _tmp/factory/ptail171* _tmp/wt-pwip171* _tmp/wt-ptail171*
@@ -1143,10 +1143,104 @@ g_out=$(cat "$T/pump.out")
   && ! grep -q $'\tpwiponce171' .factory/queue/ready.tsv 2>/dev/null \
   && git -C _tmp/wt-pwiponce171 log -1 --format=%s 2>/dev/null | grep -q '^fac 在被掐断时替工人保存：pwiponce171' \
   && [ "$(git -C _tmp/wt-pwiponce171 log -5 --format=%s 2>/dev/null | grep -c '^fac 在被掐断时替工人保存：')" = 1 ] \
-  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwiponce171")==2 and "pwiponce171" not in (d.get("checks") or {}) and "pwiponce171" not in (d.get("author_done") or {}), d'; g_ok=$?
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwiponce171")==2 and d.get("author_done",{}).get("pwiponce171") and "pwiponce171" not in (d.get("checks") or {}) and "pwiponce171" not in (d.get("verdicts") or {}), d'; g_ok=$?
 [ "$g_wait$g_ok" = 00 ] || { echo "--#165 返工 F2 wait=$g_wait ok=$g_ok--"; printf '%s\n' "$g_out" | tail -25; }
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
 ok "#165 返工 F2：自动重派后第二轮 rc=0 没提交、HEAD 仍是 WIP 抢救提交：不派生三路审验、叫醒主控、不写 ready" $(( g_wait | g_ok ))
+
+# 48h. #171 返工 F1：一件开工于作者 WIP 轮之前的旧验收，在作者连续 2 次 WIP 未交卷（第 2 次叫醒主控、队列与 inflight 均无作者）
+#      之后晚归并交 PASS：stale_judge_result 稳定判旧并丢弃，绝不写 ready.tsv 或发“可以合了”。
+#      （负向核对：撤回 author_done 推进与清旧检查表/结论缓存，旧 PASS 会被采信、写 ready 或叫可以合了，红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwipold171* _tmp/wt-pwipold171*
+qjob pwipold171 作者 zcode 0.5 ""
+mkdir -p _tmp/factory/pwipold171-验收
+printf '角色：验收\n引擎：devin 自检\n资源：cpu=0.5 mem=1\n改动作者：zcode\n作者工作树：_tmp/wt-pwipold171\n需要：无界面\n# 验收\n## 照样要能用的\n没有收紧\n' > _tmp/factory/pwipold171-验收/brief.md
+sleep 120 & oldpid=$!
+old_start="$(python3 - "$H" "$PWD" "$oldpid" <<'PYOLD'
+import json, os, sys, time
+H, root, pid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import placing, pump
+started = time.time() - 300
+st = {
+    "inflight": {"pwipold171-验收": {
+        "pid": pid, "proc_start": placing.process_start(pid), "engine": "devin", "role": "验收",
+        "started": started, "author_done_at_start": 0, "worktree": "", "before_head": "",
+        "log_offset": 0, "brief_hash": "",
+    }},
+    "author_done": {}, "checks": {"pwipold171": {
+        "author_job": "pwipold171", "files": [], "said": False, "auto": False,
+        "steps": {
+            "审查": {"job": "pwipold171-审查", "status": "PASS", "out": "_tmp/factory/pwipold171-审查/out-devin", "tries": 0},
+            "验收": {"job": "pwipold171-验收", "status": "", "tries": 0},
+            "走查": {"job": "pwipold171-走查", "status": "SKIP", "why": "没改界面", "tries": 0},
+        },
+    }},
+    "verdicts": {"pwipold171": {"审查": "YES"}},
+    "rounds": {},
+}
+pump.save_state(root, st)
+print(repr(started))
+PYOLD
+)"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 120; wold1=$?
+cp "$T/pump.out" "$T/pwipold1.out"
+kill "$oldpid" 2>/dev/null; wait "$oldpid" 2>/dev/null || :
+rm -rf .factory/queue "$CF/leases"
+python3 - "$H" "$PWD" <<'PYOLD1' > "$T/pwipold-check1.txt" 2>&1
+import json, os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+p = os.path.join(root, ".factory", "pump", "state.json")
+d = json.load(open(p, encoding="utf-8"))
+assert "pwipold171" not in (d.get("inflight") or {}), d.get("inflight")
+assert not os.path.exists(os.path.join(root, ".factory", "queue", "pwipold171")), "第 2 次叫醒后作者不应还在队列"
+assert d.get("author_done", {}).get("pwipold171"), "WIP 收口必须推进 author_done"
+assert "pwipold171" not in (d.get("checks") or {}), d.get("checks")
+assert "pwipold171" not in (d.get("verdicts") or {}), d.get("verdicts")
+print("PWOLD1OK")
+PYOLD1
+old1_ok=$?
+mkdir -p _tmp/factory/pwipold171-验收/out-devin _tmp/factory/pwipold171-验收/evidence
+printf '0\n' > _tmp/factory/pwipold171-验收/out-devin/rc
+printf '报告\n结论：YES\n' > _tmp/factory/pwipold171-验收/out-devin/stdout.txt
+printf '{"source":"form","valid":true,"status":"PASS","why":"逐条核过","items":[],"findings":[]}\n' > _tmp/factory/pwipold171-验收/out-devin/result.json
+printf 'VERIFIED\n轮次：r1-pwipold171\n体检：0\n跳过的地图行：无\n' > _tmp/factory/pwipold171-验收/evidence/verdict
+ev_abs="$PWD/_tmp/factory/pwipold171-验收/evidence"
+printf 'id171\tsha171\tdevin\tzcode\t0\tVERIFIED\t1\t%s\n' "$ev_abs" > _tmp/factory/pwipold171-验收/accept.tsv
+printf '0\n' > .factory/pump/pwipold171-验收.fac-rc
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 120; wold2=$?
+cp "$T/pump.out" "$T/pwipold2.out"
+python3 - "$H" "$PWD" "$old_start" <<'PYOLD2' > "$T/pwipold-check2.txt" 2>&1
+import json, os, sys, time
+H, root, old_start = sys.argv[1], sys.argv[2], float(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+d = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+assert "pwipold171-验收" not in (d.get("inflight") or {}), d.get("inflight")
+assert "pwipold171" not in (d.get("checks") or {}), d.get("checks")
+assert "pwipold171" not in (d.get("verdicts") or {}), d.get("verdicts")
+assert d.get("author_done", {}).get("pwipold171"), d.get("author_done")
+assert pump.stale_judge_result(root, d, "pwipold171", {"started": old_start, "author_done_at_start": 0}) is True, "旧验收带旧 author_done_at_start 必须判旧"
+assert pump.stale_judge_result(root, d, "pwipold171", {"started": old_start}) is True, "旧验收缺 author_done_at_start 也必须判旧"
+print("PWOLD2OK")
+PYOLD2
+old2_ok=$?
+a=0
+[ "$wold1$wold2" = 00 ] && grep -q '自动重派第 1 次' "$T/pwipold1.out" && grep -q '连续 2 次未正常提交' "$T/pwipold1.out" && [ "$(grep -c '^派：pwipold171（' "$T/pwipold1.out")" = 2 ] && grep -q '^叫醒：作者未交卷' "$T/pwipold1.out" || a=1
+b=0
+[ "$old1_ok" = 0 ] && grep -q PWOLD1OK "$T/pwipold-check1.txt" || b=1
+c=0
+[ "$old2_ok" = 0 ] && grep -q PWOLD2OK "$T/pwipold-check2.txt" || c=1
+dck=0
+grep -q '^收：pwipold171-验收 是上一轮验收结果，没算进这一轮' "$T/pwipold2.out" && ! grep -q '可以合了' "$T/pwipold1.out" && ! grep -q '可以合了' "$T/pwipold2.out" && ! grep -q $'\tpwipold171' .factory/queue/ready.tsv 2>/dev/null || dck=1
+[ "$a$b$c$dck" = 0000 ] || { echo "--48h a=$a b=$b c=$c d=$dck w=$wold1/$wold2--"; cat "$T/pwipold-check1.txt" "$T/pwipold-check2.txt" 2>/dev/null; printf '%s\n' '--- first pump ---'; tail -20 "$T/pwipold1.out" 2>/dev/null; printf '%s\n' '--- second pump ---'; tail -20 "$T/pwipold2.out" 2>/dev/null; }
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwipold171* _tmp/wt-pwipold171*
+git worktree remove --force _tmp/wt-pwipold171 2>/dev/null || :; git branch -qD factory/pwipold171 2>/dev/null || :
+ok "#171 返工 F1 并发边界：旧验收开工于作者 WIP 轮之前，作者连续 2 次 WIP 未交卷（第 2 次叫醒、无作者在队/在跑）后旧验收晚归 PASS：判旧丢弃，不写 ready、不叫可以合了" $(( a | b | c | dck ))
 
 # 47. 自动生成的审查、验收、走查任务书：改动带界面文件自动加走查；任务书头部有“改动作者”“作者工作树”“需要：”“照样要能用的”，
 #      真过得了 fac add 的闸；用替身从头走一遍全过只叫一次；主控事先放在作者队列目录里的 accept.md 优先照用

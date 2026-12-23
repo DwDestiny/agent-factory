@@ -4902,6 +4902,10 @@ def finalize_one(root, st, job, children, step_mode=False):
             before_head = read_text(os.path.join(root, "_tmp", "factory", job, "before_head")).strip()
         incomplete, why = author_wip_incomplete(root, job, author_wt, outcome.get("out", ""), before_head)
         if incomplete:
+            # 推进作者代际并清掉旧检查表/结论缓存：旧审查、验收晚归时必须认成上一轮，不能采信更不能再写 ready
+            st.setdefault("author_done", {})[thing] = time.time()
+            st.setdefault("checks", {}).pop(thing, None)
+            st.setdefault("verdicts", {}).pop(thing, None)
             remove_ready(root, thing)
             retries = st.setdefault("wip_incomplete_retries", {}).get(job, 0) + 1
             st.setdefault("wip_incomplete_retries", {})[job] = retries
