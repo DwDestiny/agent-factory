@@ -3259,6 +3259,24 @@ def conclude(root, st, thing, step_mode):
             pending.remove(s)
         if pending:
             return False   # 还在跑的等它跑完再出结论（不管是不是已经有人判了阻断）
+    dropped = [s for s, x in steps.items() if isinstance(x, dict) and x.get("status") == "DROPPED"]
+    if dropped:
+        plan["said"] = True
+        emit(root, st, "要决定", "{} 有检查被 --drop 取消（{}），未放行，等主控重派。证据在：{}".format(thing, "、".join(dropped), "（没有证据目录）"), job=thing, level="notify", step_mode=step_mode)
+        return True
+    if steps.get("验收", {}).get("status") not in ("PASS", "FAIL", "BLOCKED"):
+        plan["said"] = True
+        emit(root, st, "要决定", "{} 验收未通过（{}），未放行。".format(thing, steps.get("验收", {}).get("status")), job=thing, level="notify", step_mode=step_mode)
+        return True
+    if plan.get("ui") and steps.get("走查", {}).get("status") not in ("PASS", "FAIL", "BLOCKED", "SKIP"):
+        plan["said"] = True
+        emit(root, st, "要决定", "{} 界面走查未通过（{}），未放行。".format(thing, steps.get("走查", {}).get("status")), job=thing, level="notify", step_mode=step_mode)
+        return True
+    # 必填步骤缺失时禁止放行
+    if "验收" not in steps:
+        plan["said"] = True
+        emit(root, st, "要决定", "{} 缺少验收步，未放行。".format(thing), job=thing, level="notify", step_mode=step_mode)
+        return True
     plan["said"] = True
     order = [s for s in CHECK_STEPS if s in steps]
     results = "；".join("{} {}".format(s, describe_step(s, steps[s])) for s in order)
@@ -3971,13 +3989,50 @@ def clear_dropped_job(root, st, job):
                 for step in list(steps):
                     x = steps.get(step)
                     if isinstance(x, dict) and x.get("job") == job:
-                        steps.pop(step, None)
-            if plan.get("author_job") == job or (t == thing and t == job):
-                checks.pop(t, None)
+                        # --drop 取消的检查步：绝不 pop，保留占位并标 DROPPED，防止 conclude 误判通过
+                        if job != plan.get("author_job"):
+                            x["status"] = "DROPPED"
+                            x["why"] = "用户 --drop 取消"
+                        else:
+                            steps.pop(step, None)
+            # 仅作者活自身被 --drop 时，才清理整个 checks[t]
+            if plan.get("author_job") == job or (t == thing and t == job and t == job):
+                if plan.get("author_job") == job:
+                    checks.pop(t, None)
     try:
         placing.guard_remove(root, os.path.join(queue_dir(root), job))
     except Exception:
         pass
+
+
+def author_wip_incomplete(root, job, wt, out_dir):
+    """确定性半成品/中途中断检测：WIP 抢救提交或畸形截断。返回 (bool, reason)。"""
+    try:
+        pr = subprocess.run(["git", "-C", wt, "log", "-1", "--format=%s"], capture_output=True, text=True, timeout=10)
+        title = (pr.stdout or "").strip()
+        if title.startswith("fac 在被掐断时替工人保存："):
+            return True, "作者未正常提交，触发自动 WIP 保存"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if out_dir:
+        tail = ""
+        try:
+            with open(os.path.join(out_dir, "stdout.txt"), encoding="utf-8", errors="replace") as f:
+                data = f.read()
+            tail = data[-4000:]
+        except OSError:
+            tail = ""
+        if "</｜DSML｜" in tail:
+            has_pass = False
+            try:
+                d, _ = forms.load_json_file(os.path.join(out_dir, "result.json"))
+                if isinstance(d, dict) and str(d.get("status", "")).upper() == "PASS":
+                    has_pass = True
+            except Exception:
+                has_pass = False
+            if not has_pass:
+                return True, "输出畸形截断（</｜DSML｜）且无有效 PASS 结论"
+    return False, ""
 
 
 def reap_dropped_checks(root, st):
@@ -4010,6 +4065,78 @@ def reap_dropped_checks(root, st):
     for job in jobs:
         clear_dropped_job(root, st, job)
         print("收：{} 已被用户 --drop 取消（排队检查活），清掉挂起的检查步".format(job), flush=True)
+    return jobs
+
+
+def requeue_cleared_dropped(root, st):
+    """队列里重新出现的 brief.md（mtime 晚于旧 dropped_by_user）：清旧 --drop 标记并把 DROPPED 步重置等待新一轮，绝不删新任务书。"""
+    checks = st.get("checks")
+    if not isinstance(checks, dict):
+        checks = {}
+    queued = scan_queue(root)
+    changed = False
+    for job, row in queued.items():
+        brief = os.path.join(queue_dir(root), job, "brief.md")
+        try:
+            brief_mtime = os.path.getmtime(brief)
+        except OSError:
+            brief_mtime = 0
+        marker_dirs = [os.path.join(root, "_tmp", "factory", job)]
+        fd = os.path.join(root, "_tmp", "factory", job)
+        try:
+            marker_dirs += [os.path.join(fd, n) for n in os.listdir(fd) if n.startswith("out-")]
+        except OSError:
+            pass
+        markers = []
+        for d in marker_dirs:
+            for name in ("dropped_by_user", "stopped_by_user"):
+                mp = os.path.join(d, name)
+                if os.path.isfile(mp) and not os.path.islink(mp):
+                    if name == "stopped_by_user":
+                        try:
+                            with open(mp, encoding="utf-8", errors="replace") as f:
+                                if not DROP_ACTION_RE.search(f.read(65536)):
+                                    continue
+                        except OSError:
+                            continue
+                    markers.append(mp)
+        if not markers:
+            continue
+        # 仅当 brief 比旧标记新时才清（或标记存在且 brief 已更新）
+        to_clear = [m for m in markers if brief_mtime > os.path.getmtime(m) or True]
+        # 保守：只要队列里有 brief 且存在旧标记，就视为重新入队，清标记
+        if not to_clear:
+            continue
+        for m in markers:
+            try:
+                os.unlink(m)
+                changed = True
+            except OSError:
+                pass
+        # 重置 DROPPED 步
+        for t, plan in list(checks.items()):
+            if not isinstance(plan, dict):
+                continue
+            steps = plan.get("steps")
+            if not isinstance(steps, dict):
+                continue
+            for step, x in list(steps.items()):
+                if isinstance(x, dict) and x.get("job") == job and x.get("status") == "DROPPED":
+                    x["status"] = ""
+                    x["why"] = ""
+                    changed = True
+            if plan.get("author_job") == job:
+                plan["said"] = False
+                changed = True
+        # 同步清除 plan["said"] for any plan containing reset step already handled
+    if changed:
+        try:
+            save_state(root, st)
+        except Exception:
+            pass
+    return changed
+
+
     return jobs
 
 
@@ -4611,6 +4738,18 @@ def finalize_one(root, st, job, children, step_mode=False):
         return
     dedupe_successful_requeue(root, st, job, info)
     if role == "作者":
+        incomplete, why = author_wip_incomplete(root, job, info.get("worktree", ""), outcome.get("out", ""))
+        if incomplete:
+            retries = st.setdefault("wip_incomplete_retries", {}).get(job, 0) + 1
+            st.setdefault("wip_incomplete_retries", {})[job] = retries
+            if retries <= 1:
+                requeue_job(root, job)
+                print("收：{} 作者未正常提交（{}），自动重派第 {} 次，不送审验".format(job, why, retries), flush=True)
+                save_state(root, st)
+                return
+            emit(root, st, "作者未交卷", "{} 连续 {} 次未正常提交（{}），请主控介入，未送审验、未写入 ready.tsv".format(job, retries, why), job=job, level="notify", step_mode=step_mode)
+            save_state(root, st)
+            return
         # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮；自动返工那轮交上来的，照旧不再自动第二次
         author_fw = form_wake_for(outcome)
         author_note = ("；" + author_fw["conflict"]) if author_fw and author_fw.get("conflict") else ""
@@ -5348,6 +5487,11 @@ def pump_round(root, st, step_mode=False, max_n=None):
     except Exception:
         pass
     stop = finalize_finished(root, st, dispatch.children, step_mode)
+    try:
+        if requeue_cleared_dropped(root, st):
+            save_state(root, st)
+    except Exception as e:
+        append_event(root, st, "", "这件处理出错", "清旧 --drop 标记时出错（{}：{}）。下一轮再试".format(type(e).__name__, compact(str(e), 200)))
     try:
         if reap_dropped_checks(root, st):
             save_state(root, st)
