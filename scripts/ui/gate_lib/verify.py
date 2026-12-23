@@ -1024,7 +1024,7 @@ def measure_items(data):
     return []
 
 
-FORCED_BLOCK_GROUPS = ("overflow", "console-error", "page-error")
+FORCED_BLOCK_GROUPS = ("overflow", "console-error", "page-error", "broken-img", "placeholder")
 
 
 def collect_measure_blockers(data):
@@ -1034,19 +1034,23 @@ def collect_measure_blockers(data):
         if not isinstance(it, dict):
             continue
         kind = it.get("kind")
+        missing_kind = kind is None or not str(kind).strip()
         grp = kind_group(kind)
         level = it.get("level")
         level_s = str(level).strip() if level is not None else ""
-        forced = grp in FORCED_BLOCK_GROUPS
+        forced = grp in FORCED_BLOCK_GROUPS or missing_kind
         if not forced and level_s == "改善":
             continue
         is_ka = (level_s == "卡点") or (not forced and level_s != "改善")
+        detail = it.get("detail", "")
+        if missing_kind:
+            detail = "若要写 counts 汇总，应把 counts 放在顶层对象里" + ("；原 detail：%s" % detail if detail not in (None, "") else "")
         info = {
             "group": grp or (str(kind).strip() if kind is not None and str(kind).strip() else "卡点"),
             "kind": kind, "level": level_s or "（未写 level，按卡点）",
-            "item": True, "is_ka": is_ka,
+            "item": True, "is_ka": is_ka, "missing_kind": missing_kind,
             "page": it.get("page"), "state": it.get("state"), "width": it.get("width"),
-            "selector": it.get("selector"), "detail": it.get("detail", ""),
+            "selector": it.get("selector"), "detail": detail,
         }
         blockers.append(info)
     return blockers
@@ -1144,15 +1148,22 @@ def check_package(ev, require_pair=False):
                 for b in blockers:
                     if b.get("item"):
                         label = BLOCK_LABELS.get(b.get("group"), b.get("group"))
-                        if b.get("is_ka"):
+                        if b.get("missing_kind"):
+                            head = "measure.json 列表条目缺少 kind 字段"
+                        elif b.get("is_ka"):
                             head = "measure.json 有 %s 卡点（kind=%s）" % (label, b.get("kind"))
                         else:
                             head = "measure.json 有 %s 违规（kind=%s, level=%s）" % (
                                 label, b.get("kind"), b.get("level"))
                         tail = "：%s" % b.get("detail", "")
                     else:
-                        head = "measure.json 有 %s 卡点" % b.get("group")
-                        tail = "：%s" % b.get("detail", "")
+                        label = BLOCK_LABELS.get(b.get("group"), b.get("group"))
+                        head = "measure.json 有 %s 卡点" % label
+                        detail = str(b.get("detail", ""))
+                        prefix = str(label) + " "
+                        if detail.startswith(prefix):
+                            detail = detail[len(prefix):]
+                        tail = "：%s" % detail
                     if b.get("page") is not None or b.get("selector") is not None:
                         where = "页 %s / 状态 %s / 宽 %s / %s" % (
                             b.get("page", ""), b.get("state", ""), b.get("width", ""), b.get("selector", "") or "（无选择器）")

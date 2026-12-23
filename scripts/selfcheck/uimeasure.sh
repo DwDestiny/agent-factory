@@ -953,6 +953,20 @@ vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
 ugr=$?
 ok "界面硬闸·verify 缺 level 的 placeholder 按卡点退 2" $ugr
 cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"broken-img","selector":"img#hero","detail":"图片加载失败：complete=true 但 naturalWidth=0","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'broken-img' && has "$vo" '破图'
+ugr=$?
+ok "界面硬闸·verify level=改善 的 broken-img 仍强制拦截退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"placeholder","selector":"#lede","detail":"占位残渣：lorem ipsum","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'placeholder' && has "$vo" '占位残渣'
+ugr=$?
+ok "界面硬闸·verify level=改善 的 placeholder 仍强制拦截退 2" $ugr
+cat > "$ev5/measure.json" <<'EOF'
 [{"page":"home","state":"normal","width":1440,"kind":"clipped","selector":".name","detail":"横向截断 18px，没有省略号","level":"卡点"}]
 EOF
 vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
@@ -986,6 +1000,21 @@ vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
 [ "$vrc" = 2 ] && has "$vo" 'clipped'
 ugr=$?
 ok "界面硬闸·verify measure.json 规范 counts 里 clipped=2 按违规退 2" $ugr
+badlabel=0
+for k in broken-img placeholder; do
+  label=破图; [ "$k" = placeholder ] && label=占位残渣
+  printf '{"counts":{"%s":2}}\n' "$k" > "$evf/measure.json"
+  vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+  { [ "$vrc" = 2 ] && has "$vo" "measure.json 有 $label 卡点：违规数 2" && ! has "$vo" "$label 卡点：$label"; } || badlabel=1
+done
+ok "界面硬闸·verify counts 违规输出统一中文标签且不重复前缀" $badlabel
+cat > "$evf/measure.json" <<'EOF'
+[{"counts":{"broken-img":2}}]
+EOF
+vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '缺少 kind 字段' && has "$vo" 'counts' && has "$vo" '顶层对象' && ! has "$vo" 'kind=None'
+ugr=$?
+ok "界面硬闸·verify 列表条目缺 kind 提示 counts 应放顶层对象且不输出 kind=None" $ugr
 cat > "$evf/measure.json" <<'EOF'
 {"counts":{"clipped":0,"tap-size":0,"misaligned":0,"overlap":0,"overflow":0,"overflow-x":0,"contrast":0,"console-error":0,"page-error":0,"broken-img":0,"placeholder":0}}
 EOF
