@@ -952,6 +952,10 @@ def queue_add(root, job, src, sets=()):
         print("  假冲突请抽末端薄接线或拆文件解耦，真依赖请补 依赖：{} 并用 fac split --graph 校验".format(c["job"]))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     os.replace(tmp, dst)
+    try:
+        _clear_requeued_drop(root, job)
+    except Exception as e:
+        print("提示：{} 入队后清旧 --drop 标记失败（{}），泵下一轮再试".format(job, type(e).__name__))
     if split.get("bypass"):
         startmod.append_bypass(root, "任务过大", job, split["bypass"])
         print("已记账绕闸：任务过大（{}），记入 _tmp/factory/bypass.tsv".format(split["bypass"]))
@@ -1805,6 +1809,24 @@ def launch(root, job, spec, st, children, step_mode=False):
     src = read_text(effective_brief(root, spec)) or src_orig
     with open(os.path.join(fd, "brief.md"), "w", encoding="utf-8") as f:
         f.write(src)
+    before_head = ""
+    if wt:
+        try:
+            hp = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+            if hp.returncode == 0:
+                before_head = (hp.stdout or "").strip()
+        except (OSError, subprocess.TimeoutExpired):
+            before_head = ""
+    try:
+        bh = os.path.join(fd, "before_head")
+        if before_head:
+            with open(bh + ".tmp", "w", encoding="utf-8") as f:
+                f.write(before_head + "\n")
+            os.replace(bh + ".tmp", bh)
+        else:
+            os.unlink(bh)
+    except OSError:
+        pass
     logf = os.path.join(pump_dir(root), job + ".log")
     try:
         log_offset = os.path.getsize(logf)
@@ -1896,7 +1918,7 @@ def launch(root, job, spec, st, children, step_mode=False):
         argv = ["bash", fac_path(), "run", eng, job, wt, secs, role]
     # 先落盘“要派这件”（还没有 pid）：被杀在起进程前后，重启都认得出这件派过没有
     st["inflight"][job] = {"pid": 0, "proc_start": "", "launching": True, "engine": eng, "role": role,
-                           "started": time.time(), "worktree": wt, "log_offset": log_offset, "brief_hash": brief_hash(src_orig),
+                           "started": time.time(), "worktree": wt, "before_head": before_head, "log_offset": log_offset, "brief_hash": brief_hash(src_orig),
                            "place": placement.get("name", ""), "place_type": placement.get("type", ""), "conn": placement.get("conn", ""),
                            "group": placement.get("group", ""), "cpu": placement.get("cpu"), "mem": placement.get("mem"),
                            "author": spec.get("author", ""), "session_mode": session_dec.get("mode", ""),
@@ -3236,55 +3258,79 @@ def idle_tail(root, st, thing):
 def conclude(root, st, thing, step_mode):
     """几道都有结果后只叫一次。全过：“可以合了”，改了什么、各道结果、证据在哪、还挂着什么条件、要敲的一条命令。
     有没过的：“要返工”，几道的问题去重合成一份写好的返工任务书草稿，不自动返工（.factory/config 写 FAC_AUTO_REWORK=on 的照旧自动）。
-    某一道判了阻断问题：其余还没开工的不再开工，直接出结论；在跑的等它跑完。BLOCKED 马上叫人。"""
+    某一道判了阻断问题：其余还没开工的不再开工，直接出结论；在跑的等它跑完。BLOCKED 马上叫人。
+    被 --drop 取消的步绝不等于通过；验收缺/非 PASS，或要求走查但走查非 PASS，绝不写 ready.tsv。"""
     plan = (st.get("checks") or {}).get(thing)
-    if not plan or plan.get("said"):
+    if not isinstance(plan, dict) or plan.get("said"):
         return False
-    steps = plan["steps"]
+    raw_steps = plan.get("steps")
+    steps = raw_steps if isinstance(raw_steps, dict) else {}
+
+    def row(step):
+        x = steps.get(step)
+        return x if isinstance(x, dict) else {}
+
     infl = st.get("inflight") or {}
-    blocked = [s for s, x in steps.items() if x.get("status") == "BLOCKED"]
-    hard = [s for s, x in steps.items() if x.get("status") == "FAIL" and x.get("block")]
-    pending = [s for s, x in steps.items() if x.get("status", "") == ""]
+    blocked = [s for s in steps if row(s).get("status") == "BLOCKED"]
+    hard = [s for s in steps if row(s).get("status") == "FAIL" and row(s).get("block")]
+    pending = [s for s in steps if isinstance(steps.get(s), dict) and steps[s].get("status", "") == ""]
     if pending and not blocked and not hard:
         return False   # 还有道没出结果，等着
     if pending:
         queue = scan_queue(root)
         for s in list(pending):
             x = steps[s]
-            if x["job"] in infl:
+            j = str(x.get("job") or x.get("dropped_job") or "")
+            if j and j in infl:
                 continue
-            if x["job"] in queue:
-                dequeue(root, x["job"])
+            if j and j in queue:
+                dequeue(root, j)
             x["status"] = "STOPPED"
+            x["why"] = x.get("why") or "另一道已先出结论，未跑完"
             pending.remove(s)
         if pending:
             return False   # 还在跑的等它跑完再出结论（不管是不是已经有人判了阻断）
-    dropped = [s for s, x in steps.items() if isinstance(x, dict) and x.get("status") == "DROPPED"]
+    dropped = [s for s in steps if row(s).get("status") == "DROPPED"]
     if dropped:
         plan["said"] = True
-        emit(root, st, "要决定", "{} 有检查被 --drop 取消（{}），未放行，等主控重派。证据在：{}".format(thing, "、".join(dropped), "（没有证据目录）"), job=thing, level="notify", step_mode=step_mode)
+        emit(root, st, "要决定", "{} 有检查已取消（--drop）：{}，未放行、未写 ready.tsv，等主控重派。证据在：{}".format(thing, "、".join(dropped), "（没有证据目录）"), job=thing, level="notify", step_mode=step_mode)
         return True
-    if steps.get("验收", {}).get("status") not in ("PASS", "FAIL", "BLOCKED"):
-        plan["said"] = True
-        emit(root, st, "要决定", "{} 验收未通过（{}），未放行。".format(thing, steps.get("验收", {}).get("status")), job=thing, level="notify", step_mode=step_mode)
-        return True
-    if plan.get("ui") and steps.get("走查", {}).get("status") not in ("PASS", "FAIL", "BLOCKED", "SKIP"):
-        plan["said"] = True
-        emit(root, st, "要决定", "{} 界面走查未通过（{}），未放行。".format(thing, steps.get("走查", {}).get("status")), job=thing, level="notify", step_mode=step_mode)
-        return True
-    # 必填步骤缺失时禁止放行
-    if "验收" not in steps:
-        plan["said"] = True
-        emit(root, st, "要决定", "{} 缺少验收步，未放行。".format(thing), job=thing, level="notify", step_mode=step_mode)
-        return True
-    plan["said"] = True
     order = [s for s in CHECK_STEPS if s in steps]
-    results = "；".join("{} {}".format(s, describe_step(s, steps[s])) for s in order)
-    evid = "；".join("{} {}".format(s, steps[s].get("evidence") or steps[s].get("out") or "（没有证据目录）") for s in order if steps[s].get("status") == "PASS")
-    evid_all = "；".join("{} {}".format(s, steps[s].get("evidence") or steps[s].get("out") or "（没有证据目录）") for s in order if steps[s].get("out") or steps[s].get("evidence"))
-    failed = [s for s in order if steps[s].get("status") == "FAIL"]
+    results = "；".join("{} {}".format(s, describe_step(s, row(s))) for s in order)
+    failed = [s for s in order if row(s).get("status") == "FAIL"]
+    evid = "；".join("{} {}".format(s, row(s).get("evidence") or row(s).get("out") or "（没有证据目录）") for s in order if row(s).get("status") == "PASS")
+    evid_all = "；".join("{} {}".format(s, row(s).get("evidence") or row(s).get("out") or "（没有证据目录）") for s in order if row(s).get("out") or row(s).get("evidence"))
     tail = idle_tail(root, st, thing)
     if not failed and not blocked:
+        bad_shape = [s for s in steps if not isinstance(steps.get(s), dict)]
+        acc = row("验收")
+        acc_why = ""
+        if "验收" not in steps:
+            acc_why = "缺少验收步"
+        elif acc.get("status") != "PASS":
+            acc_why = "验收 {}（须 PASS）".format(acc.get("status") or "未出结果")
+        walk_why = ""
+        if plan.get("ui"):
+            w = row("走查")
+            exempt = bool(plan.get("ui_exempt") or plan.get("walk_exempt") or plan.get("no_walk")
+                          or w.get("exempt") or w.get("waived") or w.get("non_author_code"))
+            if not exempt:
+                if "走查" not in steps:
+                    walk_why = "缺少界面走查步"
+                elif w.get("status") != "PASS":
+                    walk_why = "走查 {}（须 PASS）".format(w.get("status") or "未出结果")
+        not_ready = []
+        if bad_shape:
+            not_ready.append("步骤状态形状不对：{}".format("、".join(bad_shape)))
+        if acc_why:
+            not_ready.append(acc_why)
+        if walk_why:
+            not_ready.append(walk_why)
+        if not_ready:
+            plan["said"] = True
+            emit(root, st, "要决定", "{} 必填检查未通过（{}），未放行、未写 ready.tsv。证据在：{}".format(thing, "；".join(not_ready), evid_all or "（没有证据目录）"), job=thing, level="notify", step_mode=step_mode)
+            return True
+        plan["said"] = True
         append_ready(root, thing)
         wt = author_tree(root, thing)
         try:
@@ -3303,9 +3349,10 @@ def conclude(root, st, thing, step_mode):
             os.path.relpath(wt, root), title or thing, os.path.relpath(body, root), tail), job=thing, level="notify", step_mode=step_mode)
         print("收：{} 几道都过了，进待合并".format(thing), flush=True)
         return True
+    plan["said"] = True
     evid_all = evid_all or "（没有证据目录）"
     if not failed:
-        emit(root, st, "要决定", "{} 有检查卡住了，要人处理（任务书矛盾、要决定、要登录、要花钱这类）：{}。处理完把 .factory/queue/<活名>/brief.md 改好重新入队，再起泵。证据在：{}{}".format(
+        emit(root, st, "要决定", "{} 有检查卡住了，要人处理（任务书矛盾、要决定、要登录、花钱这类）：{}。处理完把 .factory/queue/<活名>/brief.md 改好重新入队，再起泵。证据在：{}{}".format(
             thing, results, evid_all, tail), job=thing, level="notify", step_mode=step_mode)
         return True
     rounds = st.setdefault("rounds", {})
@@ -3970,8 +4017,114 @@ def dropped_by_user(root, job, outcome, info, fac_rc=None):
     return False
 
 
+def _drop_marker_paths(root, job):
+    """这件活目录及 out-*/ 里当前算数的 --drop 标记（普通 stopped_by_user 不算）。"""
+    fd = os.path.join(root, "_tmp", "factory", job)
+    dirs = [fd]
+    try:
+        dirs += [os.path.join(fd, n) for n in sorted(os.listdir(fd)) if n.startswith("out-")]
+    except OSError:
+        pass
+    out = []
+    for d in dirs:
+        for name in ("dropped_by_user", "stopped_by_user"):
+            p = os.path.join(d, name)
+            try:
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+                if name == "stopped_by_user":
+                    with open(p, encoding="utf-8", errors="replace") as f:
+                        if not DROP_ACTION_RE.search(f.read(65536)):
+                            continue
+                out.append(p)
+            except OSError:
+                continue
+    return out
+
+
+def _brief_mtime_ns(root, job):
+    p = os.path.join(queue_dir(root), job, "brief.md")
+    try:
+        if os.path.islink(p):
+            return None
+        return os.stat(p).st_mtime_ns
+    except OSError:
+        return None
+
+
+def _markers_older_than_brief(markers, brief_ns):
+    """新任务书严格晚于所有旧 --drop 标记时才算重新入队；任一个标记更新或读不到都保守不算。"""
+    if brief_ns is None or not markers:
+        return False
+    for p in markers:
+        try:
+            if brief_ns <= os.stat(p).st_mtime_ns:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _reset_dropped_steps(st, job):
+    """把被同 job 取消的 DROPPED 检查步恢复成待跑：删掉旧占位的 dropped_job、补回 job，并放开结论。"""
+    checks = (st or {}).get("checks") if isinstance(st, dict) else None
+    if not isinstance(checks, dict):
+        return False
+    changed = False
+    for t in list(checks):
+        plan = checks.get(t)
+        if not isinstance(plan, dict):
+            continue
+        steps = plan.get("steps")
+        if not isinstance(steps, dict):
+            continue
+        reset_plan = False
+        for step in list(steps):
+            x = steps.get(step)
+            if not isinstance(x, dict) or x.get("status") != "DROPPED":
+                continue
+            owner = x.get("dropped_job") or x.get("job")
+            if owner != job:
+                continue
+            x["job"] = job
+            x.pop("dropped_job", None)
+            x["status"] = ""
+            x["why"] = ""
+            reset_plan = True
+            changed = True
+        if reset_plan:
+            plan["said"] = False
+    return changed
+
+
+def _clear_requeued_drop(root, job, st=None):
+    """显式入队（fac add）或同 job 重新入队：清掉旧 --drop 标记并恢复 DROPPED 步，不碰新任务书。"""
+    changed = False
+    for mp in _drop_marker_paths(root, job):
+        try:
+            os.unlink(mp)
+            changed = True
+        except OSError:
+            pass
+    own_state = st is None
+    if own_state:
+        sp = os.path.join(root, ".factory", "pump", "state.json")
+        if os.path.islink(sp) or not os.path.isfile(sp):
+            return changed
+        st = load_state(root)
+    if isinstance(st, dict) and _reset_dropped_steps(st, job):
+        changed = True
+    if own_state and changed:
+        try:
+            save_state(root, st)
+        except Exception:
+            pass
+    return changed
+
+
 def clear_dropped_job(root, st, job):
-    """--drop 收尾：清掉挂起/等待/对应 checks 步状态，队列目录不留，绝不回队。"""
+    """--drop 收尾：取消的检查步保留占位并标 DROPPED，作者活本身被取消才清整个 checks[t]；
+    队列里若已有晚于旧 drop 标记的新任务书则留着，绝不误删新入队。"""
     for key in ("suspended", "waiting"):
         try:
             (st.get(key) or {}).pop(job, None)
@@ -3984,60 +4137,89 @@ def clear_dropped_job(root, st, job):
             plan = checks.get(t)
             if not isinstance(plan, dict):
                 continue
+            is_author = plan.get("author_job") == job or (not plan.get("author_job") and t == thing and t == job)
+            if is_author:
+                checks.pop(t, None)
+                continue
             steps = plan.get("steps")
-            if isinstance(steps, dict):
-                for step in list(steps):
-                    x = steps.get(step)
-                    if isinstance(x, dict) and x.get("job") == job:
-                        # --drop 取消的检查步：绝不 pop，保留占位并标 DROPPED，防止 conclude 误判通过
-                        if job != plan.get("author_job"):
-                            x["status"] = "DROPPED"
-                            x["why"] = "用户 --drop 取消"
-                        else:
-                            steps.pop(step, None)
-            # 仅作者活自身被 --drop 时，才清理整个 checks[t]
-            if plan.get("author_job") == job or (t == thing and t == job and t == job):
-                if plan.get("author_job") == job:
-                    checks.pop(t, None)
-    try:
-        placing.guard_remove(root, os.path.join(queue_dir(root), job))
-    except Exception:
-        pass
-
-
-def author_wip_incomplete(root, job, wt, out_dir):
-    """确定性半成品/中途中断检测：WIP 抢救提交或畸形截断。返回 (bool, reason)。"""
-    try:
-        pr = subprocess.run(["git", "-C", wt, "log", "-1", "--format=%s"], capture_output=True, text=True, timeout=10)
-        title = (pr.stdout or "").strip()
-        if title.startswith("fac 在被掐断时替工人保存："):
-            return True, "作者未正常提交，触发自动 WIP 保存"
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    if out_dir:
-        tail = ""
+            if not isinstance(steps, dict):
+                continue
+            for step in list(steps):
+                x = steps.get(step)
+                if not isinstance(x, dict):
+                    continue
+                if x.get("job") != job and x.get("dropped_job") != job:
+                    continue
+                x["status"] = "DROPPED"
+                x["why"] = "用户 --drop 取消"
+                x["dropped_job"] = job
+                x.pop("job", None)
+    qdir = os.path.join(queue_dir(root), job)
+    keep_queue = False
+    if os.path.isfile(os.path.join(qdir, "brief.md")):
+        markers = _drop_marker_paths(root, job)
+        brief_ns = _brief_mtime_ns(root, job)
+        keep_queue = _markers_older_than_brief(markers, brief_ns)
+    if not keep_queue:
         try:
-            with open(os.path.join(out_dir, "stdout.txt"), encoding="utf-8", errors="replace") as f:
-                data = f.read()
-            tail = data[-4000:]
-        except OSError:
-            tail = ""
+            placing.guard_remove(root, qdir)
+        except Exception:
+            pass
+
+
+def _read_tail_text(path, limit=4000):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - int(limit)))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def author_wip_incomplete(root, job, wt, out_dir, before_head=""):
+    """确定性半成品/中途中断检测：派工后新产生的 WIP 抢救提交或尾部畸形截断且无有效结论。返回 (bool, reason)。"""
+    head, title = "", ""
+    if wt:
+        try:
+            pr = subprocess.run(["git", "-C", wt, "log", "-1", "--format=%H%x00%s"], capture_output=True, text=True, timeout=10)
+            if pr.returncode == 0 and pr.stdout:
+                parts = pr.stdout.rstrip("\n").split("\x00", 1)
+                head = parts[0].strip()
+                title = parts[1].strip() if len(parts) > 1 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    before = str(before_head or "").strip()
+    if not before and root and job:
+        before = read_text(os.path.join(root, "_tmp", "factory", job, "before_head")).strip()
+    if title.startswith("fac 在被掐断时替工人保存：") and (not before or head != before):
+        return True, "作者未正常提交，触发自动 WIP 保存，未送审验"
+    if out_dir:
+        tail = _read_tail_text(os.path.join(out_dir, "stdout.txt"), 4000)
         if "</｜DSML｜" in tail:
             has_pass = False
             try:
-                d, _ = forms.load_json_file(os.path.join(out_dir, "result.json"))
-                if isinstance(d, dict) and str(d.get("status", "")).upper() == "PASS":
+                res = forms.valid_form_result(out_dir)
+                if isinstance(res, dict) and res.get("status") == "PASS":
                     has_pass = True
             except Exception:
                 has_pass = False
             if not has_pass:
-                return True, "输出畸形截断（</｜DSML｜）且无有效 PASS 结论"
+                try:
+                    prose = forms.prose_conclusion(os.path.join(out_dir, "stdout.txt"))
+                    if isinstance(prose, dict) and prose.get("verdict") == "YES":
+                        has_pass = True
+                except Exception:
+                    pass
+            if not has_pass:
+                return True, "作者未正常提交，输出畸形截断（</｜DSML｜）且无有效 PASS 结论，未送审验"
     return False, ""
 
 
 def reap_dropped_checks(root, st):
-    """兜底收口排队检查活的悬空步：checks 里 status=="" 的步，其 job 既不在队列也不在 inflight，
-    且 _tmp/factory/<job>/dropped_by_user 在（排队时被 fac stop --drop 删了队列），按 clear_dropped_job 收口。"""
+    """兜底收口排着的检查步：待跑的 step 对应 job 有本轮 --drop 标记（队列还在但任务书不晚于标记，或已不在队列且不在跑），
+    按 clear_dropped_job 保留占位标 DROPPED。没有标记的、或已重新入队新任务书的步不误清。"""
     checks = st.get("checks")
     if not isinstance(checks, dict):
         return []
@@ -4055,11 +4237,13 @@ def reap_dropped_checks(root, st):
             x = steps.get(step)
             if not isinstance(x, dict) or x.get("status", "") != "":
                 continue
-            job = str(x.get("job") or "")
-            if not job or job in queued or job in inflight or job in jobs:
+            job = str(x.get("job") or x.get("dropped_job") or "")
+            if not job or job in inflight or job in jobs:
                 continue
-            marker = os.path.join(root, "_tmp", "factory", job, "dropped_by_user")
-            if os.path.islink(marker) or not os.path.isfile(marker):
+            markers = _drop_marker_paths(root, job)
+            if not markers:
+                continue
+            if job in queued and _markers_older_than_brief(markers, _brief_mtime_ns(root, job)):
                 continue
             jobs.append(job)
     for job in jobs:
@@ -4069,75 +4253,35 @@ def reap_dropped_checks(root, st):
 
 
 def requeue_cleared_dropped(root, st):
-    """队列里重新出现的 brief.md（mtime 晚于旧 dropped_by_user）：清旧 --drop 标记并把 DROPPED 步重置等待新一轮，绝不删新任务书。"""
-    checks = st.get("checks")
-    if not isinstance(checks, dict):
-        checks = {}
+    """队列里重新出现的 brief.md（mtime 晚于旧 drop 标记，或旧标记已由 fac add 清掉）：清旧标记、
+    把 DROPPED 步重置等待新一轮并放开 plan["said"]，绝不删新任务书。"""
     queued = scan_queue(root)
     changed = False
-    for job, row in queued.items():
-        brief = os.path.join(queue_dir(root), job, "brief.md")
-        try:
-            brief_mtime = os.path.getmtime(brief)
-        except OSError:
-            brief_mtime = 0
-        marker_dirs = [os.path.join(root, "_tmp", "factory", job)]
-        fd = os.path.join(root, "_tmp", "factory", job)
-        try:
-            marker_dirs += [os.path.join(fd, n) for n in os.listdir(fd) if n.startswith("out-")]
-        except OSError:
-            pass
-        markers = []
-        for d in marker_dirs:
-            for name in ("dropped_by_user", "stopped_by_user"):
-                mp = os.path.join(d, name)
-                if os.path.isfile(mp) and not os.path.islink(mp):
-                    if name == "stopped_by_user":
-                        try:
-                            with open(mp, encoding="utf-8", errors="replace") as f:
-                                if not DROP_ACTION_RE.search(f.read(65536)):
-                                    continue
-                        except OSError:
-                            continue
-                    markers.append(mp)
-        if not markers:
+    for job in sorted(queued):
+        brief_ns = _brief_mtime_ns(root, job)
+        if brief_ns is None:
             continue
-        # 仅当 brief 比旧标记新时才清（或标记存在且 brief 已更新）
-        to_clear = [m for m in markers if brief_mtime > os.path.getmtime(m) or True]
-        # 保守：只要队列里有 brief 且存在旧标记，就视为重新入队，清标记
-        if not to_clear:
-            continue
-        for m in markers:
-            try:
-                os.unlink(m)
-                changed = True
-            except OSError:
-                pass
-        # 重置 DROPPED 步
-        for t, plan in list(checks.items()):
-            if not isinstance(plan, dict):
+        markers = _drop_marker_paths(root, job)
+        if markers:
+            if not _markers_older_than_brief(markers, brief_ns):
                 continue
-            steps = plan.get("steps")
-            if not isinstance(steps, dict):
+            ok = True
+            for mp in markers:
+                try:
+                    os.unlink(mp)
+                except OSError:
+                    ok = False
+            if not ok:
                 continue
-            for step, x in list(steps.items()):
-                if isinstance(x, dict) and x.get("job") == job and x.get("status") == "DROPPED":
-                    x["status"] = ""
-                    x["why"] = ""
-                    changed = True
-            if plan.get("author_job") == job:
-                plan["said"] = False
-                changed = True
-        # 同步清除 plan["said"] for any plan containing reset step already handled
+            changed = True
+        if _reset_dropped_steps(st, job):
+            changed = True
     if changed:
         try:
             save_state(root, st)
         except Exception:
             pass
     return changed
-
-
-    return jobs
 
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
@@ -4738,8 +4882,13 @@ def finalize_one(root, st, job, children, step_mode=False):
         return
     dedupe_successful_requeue(root, st, job, info)
     if role == "作者":
-        incomplete, why = author_wip_incomplete(root, job, info.get("worktree", ""), outcome.get("out", ""))
+        author_wt = info.get("worktree") or author_tree(root, thing)
+        before_head = str(info.get("before_head") or "").strip()
+        if not before_head:
+            before_head = read_text(os.path.join(root, "_tmp", "factory", job, "before_head")).strip()
+        incomplete, why = author_wip_incomplete(root, job, author_wt, outcome.get("out", ""), before_head)
         if incomplete:
+            remove_ready(root, thing)
             retries = st.setdefault("wip_incomplete_retries", {}).get(job, 0) + 1
             st.setdefault("wip_incomplete_retries", {})[job] = retries
             if retries <= 1:
@@ -4750,6 +4899,7 @@ def finalize_one(root, st, job, children, step_mode=False):
             emit(root, st, "作者未交卷", "{} 连续 {} 次未正常提交（{}），请主控介入，未送审验、未写入 ready.tsv".format(job, retries, why), job=job, level="notify", step_mode=step_mode)
             save_state(root, st)
             return
+        st.setdefault("wip_incomplete_retries", {}).pop(job, None)
         # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮；自动返工那轮交上来的，照旧不再自动第二次
         author_fw = form_wake_for(outcome)
         author_note = ("；" + author_fw["conflict"]) if author_fw and author_fw.get("conflict") else ""
@@ -5466,7 +5616,8 @@ def recover_inflight(root, st):
         if job and job not in st["inflight"]:
             old_brief = os.path.join(root, "_tmp", "factory", job, "brief.md")
             st["inflight"][job] = {"pid": x.get("pid", 0), "proc_start": x.get("proc_start", ""), "engine": x.get("engine", ""), "role": x.get("role", ""),
-                                   "started": x.get("ts", time.time()), "worktree": "", "recovered": True, "log_offset": 0, "brief_hash": brief_hash(read_text(old_brief))}
+                                   "started": x.get("ts", time.time()), "worktree": "", "before_head": read_text(os.path.join(root, "_tmp", "factory", job, "before_head")).strip(),
+                                   "recovered": True, "log_offset": 0, "brief_hash": brief_hash(read_text(old_brief))}
     for job, info in list(st.get("inflight", {}).items()):
         if not info.get("pid"):
             continue   # 还没起来的“要派”：队列里那份留着，核出没起来要靠它重派
@@ -5497,6 +5648,18 @@ def pump_round(root, st, step_mode=False, max_n=None):
             save_state(root, st)
     except Exception as e:
         append_event(root, st, "", "这件处理出错", "收口已 --drop 的排队检查步时出错（{}：{}）。下一轮再试".format(type(e).__name__, compact(str(e), 200)))
+    for thing in list((st.get("checks") or {})):
+        plan = (st.get("checks") or {}).get(thing)
+        if not isinstance(plan, dict) or plan.get("said"):
+            continue
+        steps = plan.get("steps")
+        if not isinstance(steps, dict) or not any(isinstance(x, dict) and x.get("status") == "DROPPED" for x in steps.values()):
+            continue
+        try:
+            conclude(root, st, thing, step_mode)
+        except Wake:
+            if not step_mode:
+                raise
     if step_mode:
         flush_deferred_wakes(root, st, True)   # 收尾时压着的事先说：这一轮接着派的事（比如没有别家可派）写在后头，同一件活留最新一条时不会把更新的事盖掉
     try:

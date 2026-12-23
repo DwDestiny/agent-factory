@@ -35,9 +35,13 @@ case "$job" in
   *bad*) rc=3 ;;
   *pround*) say=$'轮次：r0-别的轮\n结论：YES' ;;
   *no1*) say="结论：NO" ;;
+  *pwip*)
+    echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "fac 在被掐断时替工人保存：$job" 2>/dev/null || : ;;
+  *ptail*) say="做到一半"$'\n</｜DSML｜' ;;
   *-审查|*-验收|*-走查) say="结论：YES" ;;
 esac
 case "$job" in
+  *pwip*|*ptail*) ;;   # 未正常交卷的替身：只有 WIP 提交或尾部畸形截断
   *-审查|*-验收|*-走查) ;;   # 评审、验收、走查不改产品代码
   *) echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "$job 作者改动" 2>/dev/null || : ;;
 esac
@@ -933,6 +937,107 @@ case "$ci10" in PASS*) c11a=0;; (*) c11a=1;; esac
 [ $r = 0 ] || { echo "--46c c8=$c8 c8a=$c8a c9=$c9 c9a=$c9a c10=$c10 c11=$c11 c11a=$c11a c12=$c12 ci8=$ci8 ci9=$ci9 ci10=$ci10--"; ls -la "$ciout" "$old" 2>/dev/null; }
 ok "新13/44：重跑 CI 前上一轮非空 result.json/ci.log/check.log 归档进 out-ci/old/ 且内容完整，当前 result.json 只认第二轮；归档路径异常降级不崩、当前日志照常清理" $r
 cd "$SP" || exit 2; rm -rf _tmp/wt-cij _tmp/wt-cij2; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij" 2>/dev/null; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij2" 2>/dev/null
+
+# 48d. #171：--drop 取消 -验收 后其余检查通过：conclude 绝不写 ready.tsv/叫可以合了；
+#      同名 -验收 重入队时清旧 drop 标记、恢复 DROPPED 步并保留新任务书，验收真 PASS 后才放行。
+tab_out="$(python3 - "$H" "$T" <<'PYTAB' 2>&1
+import json, os, sys, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+root = os.path.join(T, "tab171"); os.makedirs(root, exist_ok=True)
+q = os.path.join(root, ".factory", "queue"); os.makedirs(q, exist_ok=True)
+fd = os.path.join(root, "_tmp", "factory"); os.makedirs(fd, exist_ok=True)
+thing = "drop171"
+step_job = thing + "-验收"
+for j in (thing + "-审查", step_job):
+    os.makedirs(os.path.join(q, j), exist_ok=True)
+    open(os.path.join(q, j, "brief.md"), "w", encoding="utf-8").write("角色：审查\n# 任务\n")
+st = {"checks": {thing: {"author_job": thing, "steps": {
+    "审查": {"job": thing + "-审查", "status": "PASS", "out": "/tmp/rev", "tries": 0},
+    "验收": {"job": step_job, "status": "", "out": "/tmp/acc", "tries": 0},
+}}, "rounds": {}}}
+marker = os.path.join(fd, step_job, "dropped_by_user")
+os.makedirs(os.path.dirname(marker), exist_ok=True)
+open(marker, "w", encoding="utf-8").write("时间：2026-01-01T00:00:00Z\nepoch：1\n动作：drop\n")
+pump.clear_dropped_job(root, st, step_job)
+step = st["checks"][thing]["steps"]["验收"]
+assert step.get("status") == "DROPPED" and "job" not in step and step.get("dropped_job") == step_job, step
+assert not os.path.exists(os.path.join(q, step_job)), "取消的排队验收应删队列"
+try:
+    pump.conclude(root, st, thing, True)
+except pump.Wake as w:
+    assert "已取消" in w.reason + w.action and w.reason != "可以合了", (w.reason, w.action)
+else:
+    raise AssertionError("DROP 结论应叫醒")
+assert not os.path.exists(pump.ready_path(root)), "DROP 后绝不能写 ready.tsv"
+assert st["checks"][thing].get("said") is True, st["checks"][thing]
+ev = open(os.path.join(root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+assert "已取消" in ev and "未放行" in ev and "可以合了" not in ev, ev
+# 同名重入队：新 brief 比旧标记晚；即便先再走 clear_dropped_job 也不能删掉它
+time.sleep(0.02)
+os.makedirs(os.path.join(q, step_job), exist_ok=True)
+new_brief = os.path.join(q, step_job, "brief.md")
+open(new_brief, "w", encoding="utf-8").write("角色：验收\n引擎：zcode 自检\n# 新验收\n")
+pump.clear_dropped_job(root, st, step_job)
+assert os.path.isfile(new_brief) and os.path.isfile(marker), "clear_dropped_job 不得删晚于旧标记的新任务书"
+assert pump.requeue_cleared_dropped(root, st), "同 job 新任务书应触发清旧标记"
+assert os.path.isfile(new_brief) and not os.path.exists(marker), "清旧标记不得删新任务书"
+step = st["checks"][thing]["steps"]["验收"]
+assert step.get("status") == "" and step.get("job") == step_job and "dropped_job" not in step, step
+assert st["checks"][thing].get("said") is False, st["checks"][thing]
+# 重入队后验收正常通过，才放行
+step["status"] = "PASS"; step["out"] = "/tmp/acc2"
+try:
+    pump.conclude(root, st, thing, True)
+except pump.Wake as w:
+    assert w.reason == "可以合了", (w.reason, w.action)
+else:
+    raise AssertionError("验收 PASS 应叫可以合了")
+assert os.path.isfile(pump.ready_path(root)) and "\t" + thing in open(pump.ready_path(root), encoding="utf-8").read(), "验收 PASS 后应写 ready.tsv"
+# 显式入队口：_clear_requeued_drop 直接清旧标记并恢复，不删队列
+thing2 = "add171"; j2 = thing2 + "-验收"
+os.makedirs(os.path.join(q, j2), exist_ok=True)
+open(os.path.join(q, j2, "brief.md"), "w", encoding="utf-8").write("角色：验收\n# 新\n")
+m2 = os.path.join(fd, j2, "dropped_by_user"); os.makedirs(os.path.dirname(m2), exist_ok=True)
+open(m2, "w", encoding="utf-8").write("动作：drop\n")
+st["checks"][thing2] = {"author_job": thing2, "said": True, "steps": {"验收": {"status": "DROPPED", "why": "用户 --drop 取消", "dropped_job": j2}}}
+assert pump._clear_requeued_drop(root, j2, st), "显式入队应清旧标记"
+assert not os.path.exists(m2) and os.path.isfile(os.path.join(q, j2, "brief.md")), "显式入队清标记不得删 brief"
+s2 = st["checks"][thing2]["steps"]["验收"]
+assert s2.get("status") == "" and s2.get("job") == j2 and "dropped_job" not in s2 and st["checks"][thing2].get("said") is False, (s2, st["checks"][thing2])
+print("PTABOK")
+PYTAB
+)"
+tab_rc=$?
+case "$tab_out" in *PTABOK*) tab_ok=0;; (*) tab_ok=1;; esac
+[ $tab_rc = 0 ] && [ $tab_ok = 0 ] || { echo "--#171 drop 收口--"; printf '%s\n' "$tab_out"; }
+ok "#171 --drop 取消验收不写 ready；同名重入队清旧标记并保留新任务书、验收通过后才放行" $(( tab_rc | tab_ok ))
+
+# 48e. #165：作者 rc=0 但仅产生“fac 在被掐断时替工人保存：”WIP 提交或尾部含 </｜DSML｜：
+#      不触发 plan_checks/三路审验，自动重派仅 1 次，第 2 次明确叫醒主控，绝不写 ready.tsv。
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwip171* _tmp/factory/ptail171* _tmp/wt-pwip171* _tmp/wt-ptail171*
+qjob pwip171 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w1_wait=$?
+w1_out=$(cat "$T/pump.out")
+[ $w1_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$w1_out" && grep -q '^叫醒：作者未交卷' <<<"$w1_out" && [ "$(grep -c '^派：pwip171（' <<<"$w1_out")" = 2 ] \
+  && [ ! -e .factory/queue/pwip171-审查 ] && [ ! -e .factory/queue/pwip171-验收 ] && [ ! -e .factory/queue/pwip171-走查 ] \
+  && ! grep -q $'\tpwip171' .factory/queue/ready.tsv 2>/dev/null \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwip171")==2 and "pwip171" not in (d.get("checks") or {}) and "pwip171" not in (d.get("author_done") or {}), d'; w1_ok=$?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/ptail171* _tmp/wt-ptail171*
+qjob ptail171 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; t1_wait=$?
+t1_out=$(cat "$T/pump.out")
+[ $t1_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$t1_out" && grep -q '^叫醒：作者未交卷' <<<"$t1_out" && grep -q '</｜DSML｜' <<<"$t1_out" && [ "$(grep -c '^派：ptail171（' <<<"$t1_out")" = 2 ] \
+  && [ ! -e .factory/queue/ptail171-审查 ] && [ ! -e .factory/queue/ptail171-验收 ] && [ ! -e .factory/queue/ptail171-走查 ] \
+  && ! grep -q $'\tptail171' .factory/queue/ready.tsv 2>/dev/null \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("ptail171")==2 and "ptail171" not in (d.get("checks") or {}), d'; t1_ok=$?
+[ "$w1_wait$w1_ok$t1_wait$t1_ok" = 0000 ] || { echo "--#165 w1=$w1_wait/$w1_ok t1=$t1_wait/$t1_ok--"; printf '%s\n---\n' "$w1_out"; printf '%s\n' "$t1_out"; }
+[ "$w1_wait$w1_ok$t1_wait$t1_ok" = 0000 ]; r=$?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwip171* _tmp/factory/ptail171* _tmp/wt-pwip171* _tmp/wt-ptail171*
+ok "#165 作者仅 WIP 提交或尾部 </｜DSML｜ 不派生三路审验、仅自动重派 1 次后叫醒主控、不写 ready" $r
 
 # 47. 自动生成的审查、验收、走查任务书：改动带界面文件自动加走查；任务书头部有“改动作者”“作者工作树”“需要：”“照样要能用的”，
 #      真过得了 fac add 的闸；用替身从头走一遍全过只叫一次；主控事先放在作者队列目录里的 accept.md 优先照用
