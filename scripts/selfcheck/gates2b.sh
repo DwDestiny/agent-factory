@@ -462,13 +462,13 @@ sed -n '/^uigate_changed() {/,/return 1; }/p' "$H/scripts/fac" > "$T/ugfn.sh"; p
 ugone() { local p="$1" want="$2"; mkdir -p "$ug/$(dirname "$p")"; echo x >> "$ug/$p"; git -C "$ug" add -A; git -C "$ug" commit -qm "add $p"
   bash "$T/ugfn.sh" "$ug"; [ "$?" = "$want" ]; }
 ugbad=""
-for p in desktop/src/lib/factoryNative.ts foo.test.ts desktop/src/lib/foo.spec.js desktop/src/types/api.d.ts server/api.ts desktop/src/ipc/bridge.js desktop/src/utils/fmt.mjs desktop/src/server/store.cjs; do
+for p in desktop/src/lib/factoryNative.ts foo.test.ts desktop/src/lib/foo.spec.js desktop/src/types/api.d.ts server/api.ts desktop/src/ipc/bridge.js desktop/src/utils/fmt.mjs desktop/src/server/store.cjs desktop/src/conn/generated/dto.ts src/conn/client.ts; do
   ugone "$p" 1 || ugbad="$ugbad 误判UI:$p"
 done
-for p in desktop/src/views/App.tsx site/js/app.js a.css site/index.html desktop/src/components/Panel.ts desktop/src/ui/state.ts desktop/src/lib/widget.tsx desktop/src/pages/home.js; do
+for p in desktop/src/views/App.tsx site/js/app.js a.css site/index.html desktop/src/components/Panel.ts desktop/src/ui/state.ts desktop/src/lib/widget.tsx desktop/src/pages/home.js src/generated/Panel.tsx; do
   ugone "$p" 0 || ugbad="$ugbad 漏判UI:$p"
 done
-[ -z "$ugbad" ]; ok "#123 uigate_changed：仅改非 UI 的 .ts/.js/.mjs/.cjs（测试/声明/lib/ipc/server 等）不误判界面改动；改 .tsx/.jsx/.css/.html、site/js、views/ui/pages/components 照旧判界面改动 $ugbad" $?
+[ -z "$ugbad" ]; ok "#123 uigate_changed：仅改非 UI 的 .ts/.js/.mjs/.cjs（测试/声明/lib/ipc/server/generated/conn 等）不误判界面改动；改 .tsx/.jsx/.css/.html、site/js、views/ui/pages/components、generated 里的 .tsx 照旧判界面改动 $ugbad" $?
 # #123 验收任务书写“需要：无界面”：改动虽碰到界面文件也不因缺 manifest.json 被 ui/gate.py verify 误拦；写“需要：界面验收”的照旧严格拦下
 cp _tmp/factory/accepts.tsv "$T/acc123.bak" 2>/dev/null || :; acc123_had=0; [ -f "$T/acc123.bak" ] && acc123_had=1
 mk uix uix; mkdir -p _tmp/wt-uix/desktop/src/views; echo App > _tmp/wt-uix/desktop/src/views/App.tsx; git -C _tmp/wt-uix add -A; git -C _tmp/wt-uix commit -qm 'UI 改动'

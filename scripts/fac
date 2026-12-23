@@ -834,12 +834,13 @@ sweep_say() { awk -F'：' '$2 ~ /^留/ { k[++n]=$0; p=$1; r=$3; gsub(/ [0-9]+ /,
 # 巡园（fac sweep 派的）三处认同一套：活名 garden-sweep-*；最近一次巡园的活目录（sweep_last）；要交的产出 weeds-new.md 就在那一个目录里。
 # 以前的毛病：巡园被派到远程，工人读不到本机台账、产出也回不来，却退出 0；fac swept 捡了更早一次留下的 weeds-new.md，记成“巡过了”
 sweep_job() { case "$1" in (garden-sweep-*) return 0;; (*) return 1;; esac; }
-sweep_last() {   # 最近一次巡园的活名：garden-sweep-月日-时分，按活名里的时间排；月日比今天还晚的是去年的。名字里没带时间的排在最前、按名字排。一次都没巡过就是空
-  local d k m best="" bk="" today; today="$(date +%m%d)"
+sweep_last() {   # 最近一次巡园的活名：garden-sweep-月日-时分（也认 pump 自动入队的 q 前缀，如 garden-sweep-q月日-时分），按活名里的时间排；月日比今天（UTC）还晚的是去年的。名字里没带时间的排在最前、按名字排。一次都没巡过就是空
+  local d k m ts q best="" bk="" today; today="$(date -u +%m%d)"
   for d in "$FD"/garden-sweep-*; do
-    [ -d "$d" ] || continue; k="${d##*/}"; m="${k#garden-sweep-}"
-    case "$m" in ([0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9])
-      m="${m:0:4}"; if [ $((10#$m)) -gt $((10#$today)) ]; then k="1$k"; else k="2$k"; fi;;
+    [ -d "$d" ] || continue; k="${d##*/}"; m="${k#garden-sweep-}"; ts="${m#q}"; q=""
+    [ "$ts" = "$m" ] || q="1"
+    case "$ts" in ([0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9])
+      m="${ts:0:4}"; if [ $((10#$m)) -gt $((10#$today)) ]; then k="1$ts$q"; else k="2$ts$q"; fi;;
       (*) k="0$k";; esac
     [ "$k" \< "$bk" ] || { best="${d##*/}"; bk="$k"; }
   done
@@ -1134,7 +1135,7 @@ uigate_changed() { local src="$1" range="$2" f p
       *.ts|*.js|*.mjs|*.cjs)
         case "$p" in *.test.*|*.spec.*|*.d.ts) continue;; esac
         case "$p" in
-          */__tests__/*|*/tests/*|*/test/*|*/lib/*|*/ipc/*|*/bridge/*|*/server/*|*/backend/*|*/api/*|*/scripts/*|*/types/*|*/utils/*|*/hooks/*|*/store/*|*/services/*) continue;;
+          */__tests__/*|*/tests/*|*/test/*|*/lib/*|*/ipc/*|*/bridge/*|*/server/*|*/backend/*|*/api/*|*/scripts/*|*/types/*|*/utils/*|*/hooks/*|*/store/*|*/services/*|*/generated/*|*/conn/*) continue;;
         esac
         return 0;;
     esac
@@ -3461,7 +3462,7 @@ ${sw_miss}
 巡园默认只放本机。确要它去：先把这些拷进工作树（_ref/）再改任务书；要去本机：FAC_HOST=local fac sweep"
     fi
   fi
-  job="garden-sweep-$(date +%m%d-%H%M)"; mkdir -p "$FD/$job"
+  job="garden-sweep-$(date -u +%m%d-%H%M)"; mkdir -p "$FD/$job"
   ev="$FD/$job/prod-evidence.txt"
   # 线上证据：项目 reference 里定的命令（主幕僚身份跑，工人读不到线上实例），输出只给脱敏摘要
   PE="$(pfile evidence.sh)"

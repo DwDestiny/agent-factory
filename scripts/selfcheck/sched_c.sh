@@ -483,8 +483,8 @@ EZS
 chmod +x "$EN/sgp"; export FAC_ENGINES="enga engb sgp"
 mkdir -p "$T/swbin"; swdate="$(command -v date)"; cat > "$T/swbin/date" <<EZSD   # 用 here-doc 写：printf 的格式串会把 +%m%d 当成格式符
 #!/usr/bin/env bash
-[ "\$*" = "+%m%d-%H%M" ] && [ -n "\${FAKE_SWEEP_STAMP:-}" ] && { echo "\$FAKE_SWEEP_STAMP"; exit 0; }
-[ "\$*" = "+%m%d" ] && [ -n "\${FAKE_SWEEP_TODAY:-}" ] && { echo "\$FAKE_SWEEP_TODAY"; exit 0; }
+[ "\$*" = "-u +%m%d-%H%M" ] && [ -n "\${FAKE_SWEEP_STAMP:-}" ] && { echo "\$FAKE_SWEEP_STAMP"; exit 0; }
+[ "\$*" = "-u +%m%d" ] && [ -n "\${FAKE_SWEEP_TODAY:-}" ] && { echo "\$FAKE_SWEEP_TODAY"; exit 0; }
 exec $swdate "\$@"
 EZSD
 chmod +x "$T/swbin/date"
@@ -555,6 +555,15 @@ mkdir -p "$(SWD 1205-1010)"; FAKE_SWEEP_TODAY=1206 SW > "$T/swg3" 2>&1   # 年�
 has "$(cat "$T/swg3")" '最近一次巡园 garden-sweep-1205-1010'; rc34g3=$((rc34g3+$?))
 rm -rf "$(SWD 0105-1010)" "$(SWD 1231-2359)" "$(SWD 1205-1010)"
 ok "34g3 最近一次巡园按活名里的时间排，跨年也认：一月里看，去年 12-31 那次不算最近" $rc34g3
+# 34g4. 自动入队的 q 前缀也认，且按剥掉 q 后的时间排，不被 q 字母颠倒（负向核对：不剥 q 或拿带 q 的原文当比较键，这条红）
+sed -n '/^sweep_last() {/,/^}/p' "$H/scripts/fac" > "$T/swlast.sh"; printf 'FD="$1"; sweep_last\n' >> "$T/swlast.sh"
+SWLAST() { PATH="$T/swbin:$T/bin:$PATH" FAKE_SWEEP_TODAY=1230 bash "$T/swlast.sh" "$SWP/_tmp/factory"; }
+mkdir -p "$(SWD 1221-0737)" "$(SWD q1222-1212)"
+g1="$(SWLAST)"; mkdir -p "$(SWD 1222-1213)"; g2="$(SWLAST)"
+[ "$g1" = 'garden-sweep-q1222-1212' ] && [ "$g2" = 'garden-sweep-1222-1213' ]; rc34g4=$?
+[ "$rc34g4" = 0 ] || { echo "--34g4 仅前两者=[$g1] 三者都在=[$g2]--"; }
+rm -rf "$(SWD 1221-0737)" "$(SWD q1222-1212)" "$(SWD 1222-1213)"
+ok "34g4 最近一次巡园认自动入队的 q 前缀（仅前两者时取 garden-sweep-q1222-1212），三项都在时取 garden-sweep-1222-1213，不被 q 字母颠倒" $rc34g4
 
 # 34h. 平时能用的不许坏：巡园改完，审查活、作者活照样派远程（FAC_HOST=fh）
 cat > "$EN/zcode" <<'EZB1S'
