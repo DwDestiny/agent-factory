@@ -242,9 +242,29 @@ if [ "$have_node" = 1 ]; then   # 没有 node 的机器开头说过跳过，靠�
   sed 's/e\.el\.complete === true && e\.el\.naturalWidth === 0/false/' "$H/scripts/ui/measure.js" > "$T/um/bad-img.js"
   node "$um/fake.js" "$T/um/bad-img.js" > "$T/um/bad-img.out" 2>&1; r=$?
   [ $r = 1 ] && has "$(cat "$T/um/bad-img.out")" 'd26 可见破图' && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad-img.js"; r=$?; ok "量数负向核对：把破图判定改坏，d26 红" $r
-  sed 's/const hit = PH\.filter((p) => p\[0\]\.test(raw));/const hit = [];/' "$H/scripts/ui/measure.js" > "$T/um/bad-ph.js"
+  sed -e 's/        if (!src && !srcset) continue;//' -e 's/        if (lazyWaiting || nativeWaiting) continue;//' "$H/scripts/ui/measure.js" > "$T/um/bad-img-lazy.js"
+  node "$um/fake.js" "$T/um/bad-img-lazy.js" > "$T/um/bad-img-lazy.out" 2>&1; r=$?
+  [ $r = 1 ] && has "$(cat "$T/um/bad-img-lazy.out")" 'n37 自定义懒加载图' && has "$(cat "$T/um/bad-img-lazy.out")" 'n41 无 src/srcset' && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad-img-lazy.js"; r=$?; ok "量数负向核对：撤掉懒加载与未赋源豁免，零误杀用例红" $r
+  sed 's/const hit = PH\.filter((p) => !(ctl && p\[1\] === "TODO\/FIXME") && p\[0\]\.test(raw));/const hit = [];/' "$H/scripts/ui/measure.js" > "$T/um/bad-ph.js"
   node "$um/fake.js" "$T/um/bad-ph.js" > "$T/um/bad-ph.out" 2>&1; r=$?
   [ $r = 1 ] && has "$(cat "$T/um/bad-ph.out")" 'd27 占位残渣' && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad-ph.js"; r=$?; ok "量数负向核对：把占位残渣判定改坏，d27 红" $r
+  python3 - "$H/scripts/ui/measure.js" "$T/um/bad-ph-wide.js" <<'PY'
+import sys
+src, out = sys.argv[1], sys.argv[2]
+s = open(src, encoding='utf-8').read()
+a = r'      [/(?:^|[\s(（\[【])(?:TODO|FIXME)\s*[:：]\s*\S/, "TODO/FIXME"],'
+b = r'      [/\b(?:TODO|FIXME)\b\s*[:：]?/, "TODO/FIXME"],'
+c = '      if (PH_SOLO.test(trimmed) || PH_TAIL.test(trimmed)) hit.push([null, "undefined/NaN"]);'
+d = r'      if (/(?<![A-Za-z0-9_])(?:undefined|NaN)(?![A-Za-z0-9_])/.test(raw)) hit.push([null, "undefined/NaN"]);'
+e = '!(ctl && p[1] === "TODO/FIXME") && '
+for x, y in ((a, b), (c, d), (e, '')):
+    if s.count(x) != 1:
+        raise SystemExit('占位负向替换锚点不对：' + x[:40])
+    s = s.replace(x, y, 1)
+open(out, 'w', encoding='utf-8').write(s)
+PY
+  node "$um/fake.js" "$T/um/bad-ph-wide.js" > "$T/um/bad-ph-wide.out" 2>&1; r=$?
+  [ $r = 1 ] && has "$(cat "$T/um/bad-ph-wide.out")" 'n34 看板 TODO' && has "$(cat "$T/um/bad-ph-wide.out")" 'n35 合法 JavaScript' && has "$(cat "$T/um/bad-ph-wide.out")" 'n36 交互控件' && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad-ph-wide.js"; r=$?; ok "量数负向核对：撤回占位残渣收紧，TODO/undefined/NaN 零误杀用例红" $r
 fi
 # 核对：同屏同位置对上算量到；量过了没有算编造、记到那家名下；没法量、没量过的屏、控制台、宽屏上的点击区域、没写位置的算要人看；没人提的补成意见
 cat > "$T/um/measure.json" <<'J'
@@ -338,6 +358,7 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
 .p20{position:relative;width:160px;height:24px;overflow:hidden;transform:translateZ(0)}.p20 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p20 .adj{position:absolute;left:190px;top:0;width:80px;height:24px}
 .p21{position:relative;width:160px;height:24px;overflow:hidden;translate:1px}.p21 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p21 .adj{position:fixed;left:190px;top:0;width:80px;height:24px}
 .p22{position:relative;width:160px;height:24px;overflow:hidden}.p22 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p22 .adj{position:fixed;left:190px;top:0;width:80px;height:24px}
+img.uisize{width:120px;height:80px;display:block;background:#eee}.todo-btn{min-width:88px;min-height:32px}
 </style>
 <body>
 <section class="case cd1" data-case="d1"><p class="cap">埋的毛病 1：人名被截断，没有省略号</p><div class="d1" id="d1">王小明发来的一条很长的消息</div></section>
@@ -362,6 +383,13 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
 <section class="case cd20" data-case="d20"><p class="cap">F1 正例：transform 建立 fixed 包含块，fixed 文字被裁剪不报 overlap</p><div class="p20"><p class="fix">这是一段很长很长的固定定位文字会穿过旁边的按钮区域</p><button class="adj">按钮</button></div></section>
 <section class="case cd21" data-case="d21"><p class="cap">F1 正例：translate 建立 fixed 包含块，fixed 文字被裁剪不报 overlap</p><div class="p21"><p class="fix">这是一段很长很长的固定定位文字会穿过旁边的按钮区域</p><button class="adj">按钮</button></div></section>
 <section class="case cd22" data-case="d22"><p class="cap">F1 反例：去掉 translate 后 fixed 文字不被裁，压住按钮必须报 overlap</p><div class="p22"><p class="fix">这是一段很长很长的固定定位文字会穿过旁边的按钮区域</p><button class="adj">按钮</button></div></section>
+<section class="case cd23" data-case="d23"><p class="cap">埋的毛病 23：真实 404 破图</p><img class="uisize" src="missing-product.png" alt="产品图"></section>
+<section class="case cd24" data-case="d24"><p class="cap">埋的毛病 24：lorem ipsum 占位文案</p><div>Lorem ipsum dolor sit amet</div></section>
+<section class="case cd25" data-case="d25"><p class="cap">埋的毛病 25：TODO 冒号占位</p><div>TODO: 接接口</div></section>
+<section class="case cd26" data-case="d26"><p class="cap">埋的毛病 26：孤立 undefined 渲染值</p><div>undefined</div></section>
+<section class="case cd27" data-case="d27"><p class="cap">埋的毛病 27：孤立 NaN% 渲染值</p><span>NaN%</span></section>
+<section class="case cd28" data-case="d28"><p class="cap">埋的毛病 28：键值末尾 NaN 渲染值</p><div>余额：NaN</div></section>
+<section class="case cd29" data-case="d29"><p class="cap">埋的毛病 29：[object Object] 漏出</p><div>渲染结果 [object Object]</div></section>
 <section class="case cn1" data-case="n1"><p class="cap">正常设计 1：角标在卡片角上</p><a class="n1" href="#card"><span style="position:absolute;left:12px;top:12px">卡片标题</span><span class="badge"></span></a></section>
 <section class="case cn2" data-case="n2"><p class="cap">正常设计 2：头像堆</p><div class="n2"><a href="#u1"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a><a href="#u2"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a><a href="#u3"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt=""></a></div></section>
 <section class="case cn3" data-case="n3"><p class="cap">正常设计 3：弹层盖住后面的字</p><div id="n3">后面的说明文字<div class="modal" role="dialog"></div></div></section>
@@ -377,6 +405,12 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
 <section class="case cn13" data-case="n13"><p class="cap">正常设计 13：标了不量</p><div class="n13" data-measure="ignore">王小明发来的一条很长的消息</div></section>
 <section class="case cn14" data-case="n14"><p class="cap">正常设计 14：大字对比度够 3</p><div class="n14">够大的灰字标题</div></section>
 <section class="case cn15" data-case="n15"><p class="cap">正常设计 15：宽屏不量点击区域（窄屏上这两条算毛病 15 的同类，不算这里）</p><a href="#c" style="display:inline-block;width:14px;height:14px;background:#345"></a><a href="#e" style="display:inline-block;width:14px;height:14px;background:#345"></a></section>
+<section class="case cn16" data-case="n16"><p class="cap">正常设计 16：TODO 列头、TODO 按钮与 FIXME (3) 计数</p><div class="board-col">TODO</div><button class="todo-btn">TODO</button><div>FIXME (3)</div></section>
+<section class="case cn17" data-case="n17"><p class="cap">正常设计 17：合法 JavaScript 正文</p><div>In JavaScript, undefined and NaN are values.</div></section>
+<section class="case cn18" data-case="n18"><p class="cap">正常设计 18：自定义懒加载 data-src 且 src 为空</p><img class="uisize" src="" data-src="real-product.png" alt="懒加载产品图"></section>
+<section class="case cn19" data-case="n19"><p class="cap">正常设计 19：自定义懒加载 data-src 且 data: 占位</p><img class="uisize" src="data:image/gif;base64,AAAA" data-src="real-product.png" alt="懒加载产品图"></section>
+<section class="case cn20" data-case="n20"><p class="cap">正常设计 20：首屏外原生 loading=lazy 图片</p><img class="uisize" loading="lazy" src="missing-product.png" alt="首屏外图片"></section>
+<section class="case cn21" data-case="n21"><p class="cap">正常设计 21：交互控件里的 TODO 冒号文案</p><button class="todo-btn">TODO: 接接口</button></section>
 <pre id="out"></pre>
 <script src="measure.js"></script>
 <script>
@@ -395,7 +429,8 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
     if (wide ? k === "d15" : k === "n15") return;   // 点击区域只在窄屏量：宽屏上毛病 15 不计；窄屏上“宽屏不量”那两条跟毛病 15 一样要报，不算正常设计
     (k.charAt(0) === "d" ? d : n).push(k);
   });
-  var need = { d3: "竖向", d16: "有省略号", d17: "clipped", d18: "overlap", d19: "overlap", d20: "clipped", d21: "clipped", d22: "overlap" };   // 不光要报，报的还得是这个毛病：d3 埋的是竖向截断，报成横向的不算抓到
+  var need = { d3: "竖向", d16: "有省略号", d17: "clipped", d18: "overlap", d19: "overlap", d20: "clipped", d21: "clipped", d22: "overlap",
+    d23: "broken-img", d24: "placeholder", d25: "placeholder", d26: "placeholder", d27: "placeholder", d28: "placeholder", d29: "placeholder" };   // 不光要报，报的还得是这个毛病：d3 埋的是竖向截断，报成横向的不算抓到
   var ban = { d16: "overlap", d17: "overlap", d20: "overlap", d21: "overlap" };   // 正例同时不许误报 overlap
   var miss = d.filter(function (k) { return !hit[k] || (need[k] && !hit[k].some(function (x) { return x.indexOf(need[k]) >= 0; })); }), fp = n.filter(function (k) { return hit[k]; });
   var wrong = d.filter(function (k) { return ban[k] && (hit[k] || []).some(function (x) { return x.indexOf(ban[k]) >= 0; }); });
@@ -997,7 +1032,7 @@ done
 ok "界面硬闸·verify measure.json 非规范结构 null/42/字符串/{}/{\"meta\":\"x\"} 报格式错误退 2" $badfmt
 printf '{"counts":{"clipped":2}}\n' > "$evf/measure.json"
 vo="$(uig verify "$evf" --root "$vp" 2>&1)"; vrc=$?
-[ "$vrc" = 2 ] && has "$vo" 'clipped'
+[ "$vrc" = 2 ] && has "$vo" 'measure.json 有 截断 卡点：违规数 2'
 ugr=$?
 ok "界面硬闸·verify measure.json 规范 counts 里 clipped=2 按违规退 2" $ugr
 badlabel=0
