@@ -34,6 +34,7 @@ esac
 case "$job" in
   *bad*) rc=3 ;;
   *pround*) say=$'轮次：r0-别的轮\n结论：YES' ;;
+  *pwiponce*) [ -e "$(dirname "$out")/pwip-once" ] || { : > "$(dirname "$out")/pwip-once"; echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "fac 在被掐断时替工人保存：$job" 2>/dev/null || :; } ;;   # 只在第一轮留下 WIP 抢救提交；第二轮 rc=0、什么都没提交
   *no1*) say="结论：NO" ;;
   *pwip*)
     echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "fac 在被掐断时替工人保存：$job" 2>/dev/null || : ;;
@@ -71,7 +72,11 @@ if [ "${FAC_WORKER_ROLE:-}" != "作者" ]; then
   esac
 fi
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
-echo "$rc" > "$out/rc"; exit "$rc"
+echo "$rc" > "$out/rc"
+case "$job" in
+  *pdrip*-验收) [ -e "$(dirname "$out")/linger-once" ] || { : > "$(dirname "$out")/linger-once"; sleep 12; } ;;   # 第一轮结果都写好了人还没退：留给 --drop 取消这一轮（第二轮照常马上退）
+esac
+exit "$rc"
 E
 cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
@@ -1052,7 +1057,7 @@ open(os.path.join(od, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
 w, why = pump.author_wip_incomplete(root, "pwip", g, od, base)
 need(w is True and "WIP" in why, "派工后新出现的 WIP 抢救提交算未交卷：%s %s" % (w, why))
 w, why = pump.author_wip_incomplete(root, "pwip", g, od, git("rev-parse", "HEAD").stdout.strip())
-need(w is False, "派工前就在的旧提交不算：%s %s" % (w, why))
+need(w is True and "WIP" in why, "分支顶上是 WIP 抢救提交就算没交卷，不管它在不在派工基线之前（自动重派那轮的基线就是它）：%s %s" % (w, why))
 open(os.path.join(od, "stdout.txt"), "w", encoding="utf-8").write("做到一半\n</｜DSML｜\n")
 w, why = pump.author_wip_incomplete(root, "ptail", "", od, "")
 need(w is True and "DSML" in why, "尾部畸形截断且无结论算未交卷：%s %s" % (w, why))
@@ -1092,6 +1097,55 @@ t1_out=$(cat "$T/pump.out")
 [ "$w1_wait$w1_ok$t1_wait$t1_ok" = 0000 ]; r=$?
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwip171* _tmp/factory/ptail171* _tmp/wt-pwip171* _tmp/wt-ptail171*
 ok "#165 作者仅 WIP 提交或尾部 </｜DSML｜ 不派生三路审验、仅自动重派 1 次后叫醒主控、不写 ready" $r
+
+# 48f. #171 返工 F1：在跑的 -验收 被 fac stop --drop 取消、泵还没收尸时就 fac add 同名同内容重入队：入队不得删掉这一轮还没收的 --drop 标记；
+#      泵重启后旧轮照按取消收口（DROPPED），它已经写好的 PASS 不算数、不写 ready.tsv、不叫可以合了；重入队的任务书不被当成“在跑那轮自己出队前留下的”删掉；
+#      下一拍清旧标记、重置这一步，真派新一轮，新一轮 PASS 了才放行
+#      （负向核对：_clear_requeued_drop 不看 inflight 就删标记，入队后标记没了、没有“已被用户 --drop 取消”，a/b 红；
+#        drop_queue_dup/recover_inflight 不认“--drop 之后才入队”，重入队的任务书被当重复删掉、新一轮派不出去，c 红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdrip171* _tmp/wt-pdrip171*
+qjob pdrip171 作者 zcode 0.5 ""
+start_pump
+waitfor 'ls _tmp/factory/pdrip171-验收/out-*/rc >/dev/null 2>&1 && [ -e _tmp/factory/pdrip171-验收/linger-once ]' 120; f1_ready=$?
+f1_inflight="$(python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); print("pdrip171-验收" in (d.get("inflight") or {}))' 2>/dev/null)"
+stop_pump   # 泵不在场：这一轮停在“跑完了、还没收尸”，重入队发生在收尸之前
+bash "$F" stop pdrip171-验收 --drop --reason '自检：#171 返工 F1' --json > "$T/f1-stop.json" 2> "$T/f1-stop.err"; f1_stop=$?
+bash "$F" add pdrip171-验收 > "$T/f1-add.out" 2>&1; f1_add=$?
+f1_markers="$(ls _tmp/factory/pdrip171-验收/out-*/dropped_by_user 2>/dev/null | wc -l)"
+f1_brief="$(head -1 .factory/queue/pdrip171-验收/brief.md 2>/dev/null)"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; f1_wait=$?
+f1_out=$(cat "$T/pump.out")
+a=0
+[ "$f1_ready$f1_wait" = 00 ] && [ "$f1_inflight" = True ] && [ $f1_stop = 0 ] && grep -q '"dropped": true' "$T/f1-stop.json" && [ $f1_add = 0 ] && grep -q '已放进队列：pdrip171-验收' "$T/f1-add.out" \
+  && [ "$f1_markers" -ge 1 ] && [ -n "$f1_brief" ] || a=1
+b=0
+grep -q '^收：pdrip171-验收 已被用户 --drop 取消' <<<"$f1_out" && ! grep -q '同名同内容重复入队已去掉' <<<"$f1_out" || b=1
+c=0
+[ "$(grep -c '^派：pdrip171-验收（' <<<"$f1_out")" = 2 ] && grep -q '^叫醒：可以合了' <<<"$f1_out" && grep -q $'\tpdrip171' .factory/queue/ready.tsv 2>/dev/null \
+  && [ "$(grep -n '已被用户 --drop 取消' <<<"$f1_out" | head -1 | cut -d: -f1)" -lt "$(grep -n '^收：pdrip171-验收（验收）PASS' <<<"$f1_out" | head -1 | cut -d: -f1)" ] \
+  && [ "$(grep -n '^收：pdrip171-验收（验收）PASS' <<<"$f1_out" | head -1 | cut -d: -f1)" -lt "$(grep -n '^叫醒：可以合了' <<<"$f1_out" | head -1 | cut -d: -f1)" ] || c=1
+[ "$a$b$c" = 000 ] || { echo "--#171 返工 F1 ready=$f1_ready inflight=$f1_inflight stop=$f1_stop add=$f1_add markers=$f1_markers wait=$f1_wait a=$a b=$b c=$c--"; cat "$T/f1-add.out" "$T/f1-stop.err" 2>/dev/null | tail -5; printf '%s\n' "$f1_out" | tail -25; }
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdrip171* _tmp/wt-pdrip171*
+ok "#171 返工 F1：--drop 取消在跑的验收后未收尸就 fac add 同名重入队：旧轮仍判 DROPPED、旧 PASS 不算、不早写 ready；新任务书留下并真派新一轮，新一轮 PASS 才可以合了 $a$b$c" $(( a | b | c ))
+
+# 48g. #165 返工 F2：作者第一轮被掐断留下 WIP 抢救提交、自动重派 1 次后，第二轮 rc=0 什么都没提交、HEAD 还停在那个 WIP 提交上：
+#      照样算没交卷，不派生三路审验，叫醒主控，不写 ready.tsv
+#      （负向核对：author_wip_incomplete 要 head != before 才算，第二轮的基线就是那个 WIP 提交、判成正常交卷，叫醒不是“作者未交卷”、队列里排出审查，b 红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
+qjob pwiponce171 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; g_wait=$?
+g_out=$(cat "$T/pump.out")
+[ $g_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$g_out" && grep -q '^叫醒：作者未交卷' <<<"$g_out" && grep -q '连续 2 次未正常提交' <<<"$g_out" && [ "$(grep -c '^派：pwiponce171（' <<<"$g_out")" = 2 ] \
+  && [ ! -e .factory/queue/pwiponce171-审查 ] && [ ! -e .factory/queue/pwiponce171-验收 ] && [ ! -e .factory/queue/pwiponce171-走查 ] \
+  && ! grep -q $'\tpwiponce171' .factory/queue/ready.tsv 2>/dev/null \
+  && git -C _tmp/wt-pwiponce171 log -1 --format=%s 2>/dev/null | grep -q '^fac 在被掐断时替工人保存：pwiponce171' \
+  && [ "$(git -C _tmp/wt-pwiponce171 log -5 --format=%s 2>/dev/null | grep -c '^fac 在被掐断时替工人保存：')" = 1 ] \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwiponce171")==2 and "pwiponce171" not in (d.get("checks") or {}) and "pwiponce171" not in (d.get("author_done") or {}), d'; g_ok=$?
+[ "$g_wait$g_ok" = 00 ] || { echo "--#165 返工 F2 wait=$g_wait ok=$g_ok--"; printf '%s\n' "$g_out" | tail -25; }
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
+ok "#165 返工 F2：自动重派后第二轮 rc=0 没提交、HEAD 仍是 WIP 抢救提交：不派生三路审验、叫醒主控、不写 ready" $(( g_wait | g_ok ))
 
 # 47. 自动生成的审查、验收、走查任务书：改动带界面文件自动加走查；任务书头部有“改动作者”“作者工作树”“需要：”“照样要能用的”，
 #      真过得了 fac add 的闸；用替身从头走一遍全过只叫一次；主控事先放在作者队列目录里的 accept.md 优先照用

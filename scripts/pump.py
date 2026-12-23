@@ -4064,6 +4064,15 @@ def _markers_older_than_brief(markers, brief_ns):
     return True
 
 
+def _brief_requeued_after_drop(root, job):
+    """队列里这份任务书是 --drop 之后才重新入队的：有旧的取消标记，且任务书比所有标记都晚。
+    它不是在跑那轮出队前留下的自己那份，去重不得删。"""
+    brief_ns = _brief_mtime_ns(root, job)
+    if brief_ns is None:
+        return False
+    return _markers_older_than_brief(_drop_marker_paths(root, job), brief_ns)
+
+
 def _reset_dropped_steps(st, job):
     """把被同 job 取消的 DROPPED 检查步恢复成待跑：删掉旧占位的 dropped_job、补回 job，并放开结论。"""
     checks = (st or {}).get("checks") if isinstance(st, dict) else None
@@ -4098,6 +4107,16 @@ def _reset_dropped_steps(st, job):
 
 def _clear_requeued_drop(root, job, st=None):
     """显式入队（fac add）或同 job 重新入队：清掉旧 --drop 标记并恢复 DROPPED 步，不碰新任务书。"""
+    own_state = st is None
+    if own_state:
+        st = None
+        sp = os.path.join(root, ".factory", "pump", "state.json")
+        if not os.path.islink(sp) and os.path.isfile(sp):
+            st = load_state(root)
+    if isinstance(st, dict) and job in (st.get("inflight") or {}):
+        # 这件上一轮还没收（还在跑，或跑完了泵还没收）：--drop 的标记要留给收尸那一眼认，旧轮才按取消收口。
+        # 现在删了，旧轮的 PASS 就被当成这一轮的结果。标记和 DROPPED 步等收口后下一拍 requeue_cleared_dropped 清，新任务书留在队列里
+        return False
     changed = False
     for mp in _drop_marker_paths(root, job):
         try:
@@ -4105,12 +4124,6 @@ def _clear_requeued_drop(root, job, st=None):
             changed = True
         except OSError:
             pass
-    own_state = st is None
-    if own_state:
-        sp = os.path.join(root, ".factory", "pump", "state.json")
-        if os.path.islink(sp) or not os.path.isfile(sp):
-            return changed
-        st = load_state(root)
     if isinstance(st, dict) and _reset_dropped_steps(st, job):
         changed = True
     if own_state and changed:
@@ -4179,7 +4192,7 @@ def _read_tail_text(path, limit=4000):
 
 
 def author_wip_incomplete(root, job, wt, out_dir, before_head=""):
-    """确定性半成品/中途中断检测：派工后新产生的 WIP 抢救提交或尾部畸形截断且无有效结论。返回 (bool, reason)。"""
+    """确定性半成品/中途中断检测：分支顶上是 WIP 抢救提交，或尾部畸形截断且无有效结论。返回 (bool, reason)。"""
     head, title = "", ""
     if wt:
         try:
@@ -4190,10 +4203,9 @@ def author_wip_incomplete(root, job, wt, out_dir, before_head=""):
                 title = parts[1].strip() if len(parts) > 1 else ""
         except (OSError, subprocess.TimeoutExpired):
             pass
-    before = str(before_head or "").strip()
-    if not before and root and job:
-        before = read_text(os.path.join(root, "_tmp", "factory", job, "before_head")).strip()
-    if title.startswith("fac 在被掐断时替工人保存：") and (not before or head != before):
+    # 分支顶上还是 WIP 抢救提交就算没交卷，不看它在不在派工基线之前：自动重派那一轮的基线就是上一轮的 WIP 提交，
+    # 第二轮什么都没提交时它既在基线上、也在顶上，照旧是没交卷
+    if title.startswith("fac 在被掐断时替工人保存："):
         return True, "作者未正常提交，触发自动 WIP 保存，未送审验"
     if out_dir:
         tail = _read_tail_text(os.path.join(out_dir, "stdout.txt"), 4000)
@@ -4968,9 +4980,10 @@ LAUNCH_GRACE_S = 120   # “要派”落盘后证据（占用账/running/round/.
 
 
 def drop_queue_dup(root, job, info):
-    """确认这件已经派出去以后，队列里同指纹的那份是它自己（被杀在出队前留下的），不是新入队：去掉。"""
+    """确认这件已经派出去以后，队列里同指纹的那份是它自己（被杀在出队前留下的），不是新入队：去掉。
+    --drop 之后才重新入队的同内容任务书是要重跑的新一轮，不算它自己。"""
     qb = os.path.join(queue_dir(root), job, "brief.md")
-    if os.path.isfile(qb) and brief_hash(read_text(qb)) == info.get("brief_hash", ""):
+    if os.path.isfile(qb) and brief_hash(read_text(qb)) == info.get("brief_hash", "") and not _brief_requeued_after_drop(root, job):
         dequeue(root, job)
 
 
@@ -5621,9 +5634,7 @@ def recover_inflight(root, st):
     for job, info in list(st.get("inflight", {}).items()):
         if not info.get("pid"):
             continue   # 还没起来的“要派”：队列里那份留着，核出没起来要靠它重派
-        qb = os.path.join(queue_dir(root), job, "brief.md")
-        if os.path.isfile(qb) and brief_hash(read_text(qb)) == info.get("brief_hash", ""):
-            dequeue(root, job)
+        drop_queue_dup(root, job, info)
 
 
 def pump_round(root, st, step_mode=False, max_n=None):
