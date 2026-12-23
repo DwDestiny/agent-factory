@@ -2,6 +2,17 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.14.0-beta.4 · 2026-12-23
+
+> 测试版：门禁与调度止血，7 项修复与改进（Issue `#171`、`#165`、`#164`、`#163`、`#162`、`#161`、`#154`；PR `#174`、`#175`、`#176`）：`--drop` 审验误判“可以合了”、自动 WIP 未交卷进审验、429 长窗口配额耗尽、上游故障与短冷却饿死后排作者活。
+
+- **`fac stop --drop` 取消检查步标 `DROPPED`、自动 WIP/截断未交卷拦截与审验代际分离（`scripts/pump.py`，Issue `#171`、`#165`，PR `#175`）**：取消审查/验收步时保留占位并标 `DROPPED`，不从检查链弹出，不再误判“可以合了”或写 `ready.tsv`；重入队只清已收口旧轮标记，未 `finalize` 的旧轮保留 `dropped_by_user`，不误伤同名新轮；作者 `rc=0` 却只留自动 WIP 抢救提交（`fac 在被掐断时替工人保存：`）或尾部畸形截断的判为未交卷，最多自动重派 1 次，仍未交卷就叫醒主控、不派生三路审验；状态模型新增独立单调水位 `judge_cutoff` 与 `author_done` 解耦，未交卷时推进 `judge_cutoff` 并清空 `author_done`/`checks`/`verdicts`/`ready.tsv`，早先开工的旧验收晚归必被 `stale_judge_result` 丢弃，`own_author_done` 不再放行队列中带依赖的验收；
+- **429 周/月/日长窗口配额耗尽快速写冷却退出 `75`、额度 100% 用尽停派（`scripts/engines/engine-relay.py` / `engine-classify.py` / `engine-lib.sh`、`scripts/quota.py`，Issue `#164`，PR `#174`、`#176`）**：转发层读 429 响应体识别 `weekly_credit_limit`/`monthly_credit_limit`/`daily_credit_limit`/`model_daily_limit` 等长窗口耗尽并缓存耗尽线路，多线路混判与轮转顺序无关，仅全线路长窗口耗尽时判 `quota` 并取最早重置时刻；日期/关键词单一真源统一，支持无 `UTC` 的 `refills at`、`refill in N hours` 与带时区偏移（如 `+08:00`）的 ISO 精确换算；命中后无视报告长度强写冷却并统一退出 `75`，月度冷却钳位至 `<= 691200` 秒；`quota.py` 对未过期且 `used_pct >= 100` 的窗口沿用 `quota95` 冷却至重置时刻，`fac agents`、`fac next --job` 与 `long-cooled` 一致识别用尽并在重置后自动恢复；
+- **上游零提交故障不计入作者、短冷却/故障冷却只等不挂、工作树路径读任务书（`scripts/pump.py`、`scripts/quota.py`，Issue `#163`，PR `#174`、`#176`）**：`authors` / `collect_authors` 顶层与 `old/<round>` 各自独立判定实跑，纯上游故障零提交不污染作者列表（旧轮实跑失败仍计入作者，防同家放水）；审验活排除作者后剩余候选全在短冷却或故障冷却（`WAIT_STALL_KINDS`）时进入带最早恢复时刻 `_wait_until` 的自动等待，不再项目级 `stop` 饿死后排作者活，也不误进永久 `suspended`；全员皆作者时 `--step` 单件挂起并把逐家原因写进 `suspended[job].reason`；`author_tree()` 优先读任务书头部 `工作树：` 并校验路径仍在仓库根目录内（防 `../` 或软链逃逸）；
+- **尊重作者任务书“需要：无界面”、补排除生成与连接目录、`sweep_last` 兼容 `q` 前缀（`scripts/fac`、`scripts/pump.py`，Issue `#162`、`#161`，PR `#174`、`#176`）**：`plan_checks` / `gen_brief` 尊重作者任务书的 `需要：无界面`，跳过走查并向验收任务书透传；`uigate_changed()` 与 `UI_GATE_SKIP_DIRS` 补充排除 `/generated/` 与 `/conn/`（`.tsx/.jsx/.css/.html` 等真实界面文件照旧严拦）；`sweep_last()` 识别泵自动入队的 `garden-sweep-qMMDD-HHMM` 目录（剥离可选 `q` 前缀），按归一化时间戳排序并统一采用 UTC；
+- **Stop 钩子按主管会话归属隔离旁观会话（`scripts/hook.py`，Issue `#154`，PR `#174`）**：`stop` 保持只读，新增 `fac hook claim [--force]` / `unclaim`（登记或刷新 `.factory/pump/lead-session.json`，TTL 1～86400 秒，覆写他人未过期归属需 `--force`）与 `heartbeat --session-id` 同会话校验；只有“有效归属 + 同会话未超时 working 心跳 + 合法且不同于归属的 payload 会话号”同时满足才放行旁观会话（不诱发双开 `fac pump`），其余一律 fail-closed 拦截，对主管会话完整保留 `#137` 的 0 秒宽限；`lead-session.lock`（`fcntl.flock`）串行化 `claim` / `unclaim` / `heartbeat` 读改写，根治并发认领竞态；
+- **调度与门禁打磨（`scripts/fac`、`scripts/pump.py`，PR `#176`）**：`fac accept` 同家回退保留不在作者名单且可用的原选引擎，需换同家替补时按费用档次（`免费 < 订阅 < 按量`）限制，绝不把免费或订阅工人误升到按量引擎；`ciran_state` 与 `CI_JOBS_JQ` 将 `cancelled` 且无 `failure`/`timed_out` 步的 CI 作业判为 `notrun`（不再造假 FAIL）；修复 `fac health --drop` 校验里 `$CF` 笔误为 `$CFG`，消除 `set -u` 下未定义变量崩溃；`fac run` 写侧对 8 天以上、1 年以内的月度长冷却钳位至 `now + 691200 - 60`，与 5 处读侧 `< now + 691200` 口径统一；`gate_sig()` 纳入 `_tmp/factory/start.json`、`.factory/start.done` 与 `_tmp/factory/landed.tsv`，P6 过关后挂起自动解挂。
+
 ## 0.14.0-beta.3 · 2026-12-23
 
 > 测试版：Issue `#150` 开放控制协议（`fac proto`，YCP v1）Phase 1 MVP 全部 8 个切片合入（PR `#167`、`#168`、`#169`）。
