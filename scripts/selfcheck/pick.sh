@@ -1370,7 +1370,8 @@ PY16
 has "$cap16" 'cap1 3' && has "$cap16" 'nocap 2' && has "$cap16" 'envcap 4' && has "$cap16" 'cap2 2' && has "$cap16" 'cap3 1' && has "$cap16" 'rebound 6' && has "$cap16" 'off 6' && has "$cap16" 'expired 6'; b=$?
 [ "$a$b" = 00 ]; ok "自适应并发上限：高频限流 6→3→2→1 阶梯收缩、无基础上限给保护上限且可配，稳定/冷却已过后回弹，FAC_DYN_PICK=off 原样返回 $a$b (${cap16//$'\n'/; })" $?
 
-# 17. 异族全处于长冷却（≥30m）时自动退回作者家族新会话审验并在 note 注明；短冷却（5m）不退回；异族恢复后立刻切回；
+# 17. 异族全处于长冷却（≥30m）时自动退回作者家族新会话审验并在 note 注明；短冷却（5m）不退回、不逐家放宽强派，
+#     返回空引擎等最早恢复的那家；异族恢复后立刻切回；
 #     95% 停派且重置剩余 ≥ 阈值同样算长冷却；no_single_fallback 和 FAC_LONG_COOLDOWN_FALLBACK=off 禁止回退
 #     （负向核对：不看冷却长度一律退回，short 变 ja、红；看一次就不再检查，recover 仍 ja、红）
 DR17="$T/dynfb"; DH17="$T/dynfbf"; mkdir -p "$DR17/_tmp/factory" "$DH17/cooldown" "$DH17/quota"
@@ -1391,7 +1392,7 @@ r = quota.select_engine(root, "验收", authors=["ja"])
 print("long", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
 cool(["jb", "jc"], 300)
 r = quota.select_engine(root, "验收", authors=["ja"])
-print("short", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+print("short", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""), int(r.get("until") or 0) > 0)
 cool(["jb", "jc"], 3600); uncool(["jb"])
 r = quota.select_engine(root, "验收", authors=["ja"])
 print("recover", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
@@ -1419,8 +1420,8 @@ r = quota.select_engine(root, "验收", authors=["ja"], no_single_fallback=True)
 print("nosingle", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
 PY17
 )"; a=$?
-has "$fb17" 'long ja True' && has "$fb17" 'short jb False' && has "$fb17" 'recover jb False' && has "$fb17" 'nofallback jb False' && has "$fb17" 'q95long ja True' && has "$fb17" 'q95short  False' && has "$fb17" 'swoff  False' && has "$fb17" 'nosingle  False'; b=$?
-[ "$a$b" = 00 ]; ok "异族全长冷却退回同家审验并注明：长冷却(≥30m)/95% 长重置退回，短冷却/恢复/95% 短重置不回退，恢复立刻切回异族，开关可关 $a$b" $?
+has "$fb17" 'long ja True' && has "$fb17" 'short  False True' && has "$fb17" 'recover jb False' && has "$fb17" 'nofallback jb False' && has "$fb17" 'q95long ja True' && has "$fb17" 'q95short  False' && has "$fb17" 'swoff  False' && has "$fb17" 'nosingle  False'; b=$?
+[ "$a$b" = 00 ]; ok "异族全长冷却退回同家审验并注明：长冷却(≥30m)/95% 长重置退回，短冷却（1 家也）返回空引擎等最早恢复、不退回，恢复立刻切回异族，开关可关 $a$b" $?
 
 # 18. collect_authors 忽略只有 rc=75 / not-sent 的空壳试探（tally/cost/out-*），但不放过真作者
 #     （负向核对：不认 75 试探，enga/engc/enge/engf 被算进作者组，红；太保守把非 75 的真作者漏掉，engb/engd/engg/engh/engi 少一个，红）
@@ -2260,3 +2261,205 @@ PYN36
 has "$kw36" 'q=blocked' && has "$kw36" 'p=blocked' && has "$kw36" 'ran=0' && has "$kw36" 'kw_ok=1'; b=$?
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--36 a=$a b=$b--"; echo "$kw36"; }
 ok "places.resolve_blocked_local_harness 关键字传参：quota 与 start 都只传 engine=<引擎名>、harness 为空，两处都被挡住且脚本零执行 $a$b" $r
+
+# 37. 额度 100%（未过期）统一按既有 "quota95" 硬拦：普通/优先/“只有那家能做”的 pinned_wait/long-cooled 都拦，
+#     fac agents 展示也标成冷却中（绝不标“可用”），过期窗口照归零；全冷却放宽兜底不把 100% 用尽的当成有额度放出来
+#     （负向核对：新造下游不认识的类别名 quota_exhausted，kind 不是 quota95、long-cooled 退 1，红；
+#      report 不标额度用完/不记冷却，agents 仍写“可用”，红；放宽兜底不剔 100%，alone 选到 qx，红）
+D37="$T/q100"; DH37="$D37/h"; DR37="$D37/r"
+mkdir -p "$DH37/engines" "$DH37/quota" "$DR37/_tmp/factory"
+printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH37/engines/qx"
+chmod +x "$DH37/engines/qx"
+python3 - "$DH37" <<'PY37Q'
+import json, os, sys, time
+hf = sys.argv[1]; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+d = {"plan": "p", "checked_at": now,
+     "windows": [{"name": "5小时", "used_pct": 100.0, "resets_at": iso(now + 7200)}]}
+with open(os.path.join(hf, "quota", "qx.json"), "w", encoding="utf-8") as f:
+    f.write(json.dumps(d))
+PY37Q
+q100="$(FAC_HOME="$DH37" FAC_ENGINES='qx' python3 - "$H" "$DR37" <<'PY37L'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]; now = time.time()
+q = quota.read_quota("qx", now)
+l0, u0, k0 = quota.quota_block_line("qx", q, priority=False, now=now)
+l1, u1, k1 = quota.quota_block_line("qx", q, priority=True, now=now)
+pl, pu = quota.pinned_wait(root, "审查", "qx", "只有那家能做", now=now)
+rl = quota.report_line("qx", now)
+print("plain", k0, u0 > now, "已用 100%" in l0, "额度用完" in l0)
+print("prio", k1, u1 == u0, l1 == l0)
+print("pinned", bool(pl), pu == u0, "额度用完" in pl)
+print("report", "已用 100.0%" in rl, "额度用完" in rl)
+qexp = {"plan": "p", "windows": [{"name": "5小时", "used_pct": 100.0, "resets_at": "2020-01-01T00:00:00Z"}]}
+le, ue, ke = quota.quota_block_line("qx", qexp, priority=False, now=now)
+print("expired", le == "", ke == "" and ue == 0)
+PY37L
+)"; a=$?
+FAC_HOME="$DH37" FAC_ENGINES='qx' python3 "$H/scripts/quota.py" long-cooled --engine qx --root "$DR37"; b=$?
+rm -rf "$DH37/cooldown"
+ag37="$(FAC_HOME="$DH37" FAC_ENGINES='qx' bash "$F" agents 2>&1)"; c=$?
+row37="$(printf '%s\n' "$ag37" | grep '^qx：')"
+has "$row37" '冷却中' && has "$row37" '已用 100.0%' && has "$row37" '额度用完' && ! has "$row37" '可用'; d=$?
+mkdir -p "$DH37/cooldown"; printf '%d 冷却\n' "$(( $(date +%s) + 600 ))" > "$DH37/cooldown/qy"
+fb37="$(FAC_HOME="$DH37" FAC_ENGINES='qx qy' python3 - "$H" "$DR37" <<'PY37F'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]
+print("relax", quota.select_engine(root, "作者").get("engine"))
+os.environ["FAC_ENGINES"] = "qx"
+print("alone", repr(quota.select_engine(root, "作者").get("engine")))
+PY37F
+)"; e=$?
+has "$q100" 'plain quota95 True True True' && has "$q100" 'prio quota95 True True' && has "$q100" 'pinned True True True' \
+  && has "$q100" 'report True True' && has "$q100" 'expired True True' && has "$fb37" 'relax qy' && has "$fb37" "alone ''"; f=$?
+rm -rf "$D37"
+[ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--37 a=$a b=$b c=$c d=$d e=$e f=$f--"; echo "$q100"; echo "$fb37"; echo "row=$row37"; }
+ok "额度 100% 统一按 quota95 硬拦：普通/优先/点名 pinned_wait/long-cooled 都拦并带重置时刻，fac agents 标冷却中不写可用，过期窗口归零，全冷却放宽不放出 100% 用尽的 $a$b$c$d$e$f" $r
+
+# 38. collect_authors 真实形态：out-<eng>/rc=1 且顶层带 engine-fault.txt / quota-exhausted.txt / envfail（零输出零改动）
+#     不收作作者，验收能派它；fail_kind=worker 的失败与真留了输出的 rc=1 照旧收作作者；fail_kind=quota 不收
+#     （负向核对：把所有 rc!=0 当试探，worker/wcost 掉出作者组，红；故障标记不认，faulty 混进作者组、验收选不到它，红）
+D38="$T/au100"; DH38="$D38/h"; DR38="$D38/r"; mkdir -p "$DR38/_tmp/factory/pj38"
+for e38 in faulty qcost envfail worker; do
+  mkdir -p "$DR38/_tmp/factory/pj38/out-$e38"; printf '1\n' > "$DR38/_tmp/factory/pj38/out-$e38/rc"
+done
+printf '上游故障\n' > "$DR38/_tmp/factory/pj38/out-faulty/engine-fault.txt"
+printf '额度用完\n' > "$DR38/_tmp/factory/pj38/out-qcost/quota-exhausted.txt"
+printf '没派出去\n' > "$DR38/_tmp/factory/pj38/out-envfail/envfail"
+printf '改好了\n' > "$DR38/_tmp/factory/pj38/out-worker/stdout.txt"
+mkdir -p "$DH38/engines"
+for e38 in faulty worker wcost; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH38/engines/$e38"; done
+chmod +x "$DH38/engines/"*
+au38="$(FAC_HOME="$DH38" FAC_ENGINES='faulty worker wcost' python3 - "$H" "$DR38" <<'PY38'
+import json, os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]; fd = os.path.join(root, "_tmp", "factory"); jd = os.path.join(fd, "pj38")
+rows = [
+    {"t": "2026-12-23T00:00:00Z", "job": "pj38", "engine": "wcost", "role": "作者", "br": "factory-pj38", "rc": 1, "fail_kind": "worker"},
+    {"t": "2026-12-23T00:00:00Z", "job": "pj38", "engine": "qcost", "role": "作者", "br": "factory-pj38", "rc": 1, "fail_kind": "quota"},
+]
+with open(os.path.join(fd, "tally.jsonl"), "w", encoding="utf-8") as f:
+    f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+for n in ("faulty", "qcost", "envfail", "worker"):
+    print(n, quota._probe_tree_verdict(os.path.join(jd, "out-" + n)))
+au = quota.collect_authors(root, thing="pj38")
+print("authors", " ".join(sorted(au)))
+r = quota.select_engine(root, "验收", authors=au)
+print("accept", r.get("engine"))
+PY38
+)"; a=$?
+has "$au38" 'faulty probe' && has "$au38" 'qcost probe' && has "$au38" 'envfail probe' && has "$au38" 'worker real' \
+  && has "$au38" 'authors wcost worker' && has "$au38" 'accept faulty'; b=$?
+rm -rf "$D38"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--38 a=$a b=$b--"; echo "$au38"; }
+ok "collect_authors 真实形态：rc=1 + engine-fault/quota-exhausted/envfail 零输出不算作者、验收能派它；fail_kind=worker 与有输出的 rc=1 照收，fail_kind=quota 不收 $a$b" $r
+
+# 39. 审验角色跨家短冷却：1 家异族短冷却（<30m）也返回空引擎等它（返回最早恢复时刻、不弹作者家、不强派）；
+#     ≥2 家异族均短冷却同样等最早恢复的那家；异族均长冷却（≥30m）原有同家回退照常生效
+#     （负向核对：只处理 len(non_author)==1，两家短冷却时放宽强派 zca，two 变 zca 且 until 为 0，红；
+#      不返回 until，one/two 的恢复时刻断言红；长冷却不回退，long 变空，红）
+D39="$T/jud39"; DH39="$D39/h"; DR39="$D39/r"
+mkdir -p "$DH39/engines" "$DH39/cooldown" "$DR39/_tmp/factory"
+for e39 in pi zca zcb; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH39/engines/$e39"; done
+chmod +x "$DH39/engines/"*
+j39="$(FAC_HOME="$DH39" FAC_ENGINES='pi zca zcb' python3 - "$H" "$DR39" <<'PY39'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]; now = time.time(); hf = os.environ["FAC_HOME"]
+cd = os.path.join(hf, "cooldown")
+os.environ["FAC_AUTHOR"] = "pi"
+def cool(names, sec):
+    for n in names:
+        with open(os.path.join(cd, n), "w", encoding="utf-8") as f:
+            f.write("%d 额度用完\n" % int(now + sec))
+def pick(role, nofb=False):
+    return quota.select_engine(root, role, authors=["pi"], no_single_fallback=nofb)
+cool(["zca"], 600)
+os.environ["FAC_ENGINES"] = "pi zca"
+r = pick("审查")
+print("one", repr(r.get("engine")), abs((r.get("until") or 0) - (now + 600)) <= 2, "冷却至" in "".join(r.get("stderr") or []))
+print("onealt", repr(quota.has_alternative(root, "审查", "zca")))
+os.environ["FAC_ENGINES"] = "pi zca zcb"
+cool(["zca", "zcb"], 600)
+r = pick("审查")
+print("two", repr(r.get("engine")), abs((r.get("until") or 0) - (now + 600)) <= 2, "zca" in " ".join(r.get("stderr") or []), "pi" not in (r.get("note") or ""))
+print("twoalt", repr(quota.has_alternative(root, "审查", "zca")), repr(quota.has_alternative(root, "审查", "zcb")))
+print("nofb", repr(pick("审查", nofb=True).get("engine")))
+cool(["zca"], 3600); cool(["zcb"], 7200)
+r = pick("审查")
+print("long", repr(r.get("engine")), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+print("longalt", repr(quota.has_alternative(root, "审查", "zca")))
+PY39
+)"; a=$?
+has "$j39" "one '' True True" && has "$j39" "onealt ''" && has "$j39" "two '' True True True" \
+  && has "$j39" "twoalt '' ''" && has "$j39" "nofb ''" && has "$j39" "long 'pi' True" && has "$j39" "longalt 'pi'"; b=$?
+rm -rf "$D39"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--39 a=$a b=$b--"; echo "$j39"; }
+ok "审验跨家短冷却：1 家及 2 家异族都返回空引擎等最早恢复（带 until、不弹作者家、不强派、has_alternative 同为空），≥30m 照常同家回退（${j39//$'\n'/; }）" $r
+
+# 40. 走查角色同受跨家族纪律约束：JUDGE_ROLES 含走查；异族短冷却时走查也返回空引擎等它（不弹作者家），
+#     有异族可用时不选作者家；异族均长冷却时走查同样照常同家回退
+#     （负向核对：JUDGE_ROLES 去掉走查，walk 直接选到作者家 pi，红）
+D40="$T/walk40"; DH40="$D40/h"; DR40="$D40/r"
+mkdir -p "$DH40/engines" "$DH40/cooldown" "$DR40/_tmp/factory"
+for e40 in pi zca zcb; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH40/engines/$e40"; done
+chmod +x "$DH40/engines/"*
+w40="$(FAC_HOME="$DH40" FAC_ENGINES='pi zca zcb' python3 - "$H" "$DR40" <<'PY40'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]; now = time.time(); cd = os.path.join(os.environ["FAC_HOME"], "cooldown")
+os.environ["FAC_AUTHOR"] = "pi"
+def cool(names, sec):
+    for n in names:
+        with open(os.path.join(cd, n), "w", encoding="utf-8") as f:
+            f.write("%d 额度用完\n" % int(now + sec))
+print("role", "走查" in quota.JUDGE_ROLES)
+cool(["zca", "zcb"], 600)
+r = quota.select_engine(root, "走查", authors=["pi"])
+print("walk", repr(r.get("engine")), abs((r.get("until") or 0) - (now + 600)) <= 2)
+print("walkalt", repr(quota.has_alternative(root, "走查", "zca")))
+try: os.remove(os.path.join(cd, "zca"))
+except OSError: pass
+r = quota.select_engine(root, "走查", authors=["pi"])
+print("walkz", repr(r.get("engine")), "pi" not in (r.get("note") or ""))
+cool(["zca", "zcb"], 3600)
+r = quota.select_engine(root, "走查", authors=["pi"])
+print("walklong", repr(r.get("engine")), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
+PY40
+)"; a=$?
+has "$w40" 'role True' && has "$w40" "walk '' True" && has "$w40" "walkalt ''" && has "$w40" "walkz 'zca' True" && has "$w40" "walklong 'pi' True"; b=$?
+rm -rf "$D40"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--40 a=$a b=$b--"; echo "$w40"; }
+ok "走查同受跨家约束：JUDGE_ROLES 含走查，异族短冷却时走查也等最早恢复、has_alternative 为空，有异族可用时不弹作者家，均长冷却照常同家回退 $a$b" $r
+
+# 41. 顶层与 old/<round> 各自独立判：顶层故障轮（rc=1 + engine-fault.txt 零输出）+ old/r1 实跑失败（rc=1、无故障标记零输出）
+#     仍判 real、collect_authors 收作作者；顶层与 old/r1 每一轮都只有 rc=1 + engine-fault.txt（零输出）才判 probe、不收作者
+#     （负向核对：拿顶层故障标记盖整棵树，正例判 probe、enga 掉出作者组，红；不按轮各看故障标记，反例 old/r1 的 rc=1 被当实跑，红）
+D41="$T/oldround41"; DR41="$D41/r"
+P41="$DR41/_tmp/factory/pj41p/out-enga"; N41="$DR41/_tmp/factory/pj41n/out-engb"
+mkdir -p "$P41/old/r1" "$N41/old/r1"
+printf '1\n' > "$P41/rc"; printf '上游故障\n' > "$P41/engine-fault.txt"
+printf '1\n' > "$P41/old/r1/rc"
+printf '1\n' > "$N41/rc"; printf '上游故障\n' > "$N41/engine-fault.txt"
+printf '1\n' > "$N41/old/r1/rc"; printf '上游故障\n' > "$N41/old/r1/engine-fault.txt"
+o41="$(python3 - "$H" "$DR41" <<'PY41'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root = sys.argv[2]
+op = os.path.join(root, "_tmp", "factory", "pj41p", "out-enga")
+on = os.path.join(root, "_tmp", "factory", "pj41n", "out-engb")
+au_p = quota.collect_authors(root, thing="pj41p")
+au_n = quota.collect_authors(root, thing="pj41n")
+print("posverdict", quota._probe_tree_verdict(op))
+print("posauthor", au_p == ["enga"])
+print("negverdict", quota._probe_tree_verdict(on))
+print("negauthor_empty", au_n == [])
+PY41
+)"; a=$?
+has "$o41" 'posverdict real' && has "$o41" 'posauthor True' \
+  && has "$o41" 'negverdict probe' && has "$o41" 'negauthor_empty True'; b=$?
+rm -rf "$D41"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--41 a=$a b=$b--"; echo "$o41"; }
+ok "old/<round> 与顶层各自独立判：顶层故障 + old/r1 实跑失败仍算作者；每轮都只有 rc=1+故障标记零输出才判试探不收作者 $a$b" $r
