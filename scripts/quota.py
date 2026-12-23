@@ -41,7 +41,7 @@ QUOTA_JSON_KEYS_RE = re.compile(r"^[A-Za-z0-9_ .:+-]+$")
 QUOTA_TTL = 30 * 60          # 过期 30 分钟不算数
 QUOTA_REFRESH = 10 * 60      # 泵每 10 分钟查一次
 QUERY_WAIT = 20              # 启动脚本 --quota 最多 20 秒
-JUDGE_ROLES = ("审查", "验收")
+JUDGE_ROLES = ("审查", "验收", "走查")
 HIGH_PCT = 85.0
 STOP_PCT = 95.0
 SUB_DEMOTE_PCT = 70.0
@@ -49,6 +49,8 @@ FAMILY_BALANCE_DIFF = 5.0
 BLOCKED_CLI_KEYS = ("YCP_BLOCKED_HARNESSES", "FAC_BLOCKED_CLIS")   # 本机 CLI 策略护栏：这些 CLI 一律不碰（和 places 同一套口径）
 NONE_ENGINE = "none"   # FAC_ENGINES 里的全关哨兵词：不是引擎名，全关时零回退
 SINGLE_ACCOUNT_REASONS = ("单账号", "只用这个账号", "仅此账号")
+# 收工记录里这些失败类别是环境/额度/上游故障，不是工人自己写出来的：不算作者
+UPSTREAM_FAIL_KINDS = ("env", "quota", "rate", "engine_fault", "engine-fault", "upstream")
 LONG_COOLDOWN_S = 1800         # 异族均长冷却（缺省 30 分钟）才临时退回同家新会话审验
 LONG_COOLDOWN_NOTE = "异族均长冷却，临时退回同家新会话审验（异族恢复后自动切回）"
 RECOVERED_LOG = "recovered.log"
@@ -316,11 +318,25 @@ def quota_summary(q, now=None):
     return {"max_used": max(w["effective_used"] for w in ws), "score": min(w["score"] for w in ws), "windows": ws}
 
 
+def exhausted_windows(q, now=None):
+    """用到 100% 且还没到重置时刻的窗口：这类引擎一律停派（标了优先也一样），类别沿用既有的 "quota95"。"""
+    now = time.time() if now is None else now
+    return [w for w in quota_windows(q, now) if (not w["expired"]) and w["used_pct"] >= 100.0]
+
+
+def quota_exhausted_until(q, now=None):
+    """任一未过期窗口用到 100%：返回最晚那个窗口的重置时刻（停派到此为止）；没有返回 0。"""
+    ws = exhausted_windows(q, now)
+    return max(w["reset"] for w in ws) if ws else 0
+
+
 def quota_block_reason(q, priority=False, treat_85=True):
-    """额度是不是挡住这家：95% 停派；85% 只给标了优先/最前的活。"""
+    """额度是不是挡住这家：100% 一律停派；95% 停派；85% 只给标了优先/最前的活。"""
     s = quota_summary(q)
     if not s:
         return ""
+    if exhausted_windows(q):
+        return "额度用完 100%，停派"
     if s["max_used"] >= STOP_PCT:
         return "额度用过 95%，停派"
     if treat_85 and s["max_used"] >= HIGH_PCT and not priority:
@@ -827,11 +843,18 @@ def quota_reset_for(q, threshold, now=None):
 
 def quota_block_line(engine, q, priority=False, now=None):
     """额度挡住这家时的一行原因（含几点重置）：(话, 恢复时刻, 类别)。不挡返回 ("", 0, "")。
-    95% 停派（标了优先/最前也一样）；85% 只留给标了优先/最前的活。窗口过了重置时刻按归零算。"""
+    100% 一律停派（标了优先/最前也一样，类别与 95% 同一个 "quota95"，下游 pinned_wait/long-cooled/patrol 都认）；
+    95% 停派；85% 只留给标了优先/最前的活。窗口过了重置时刻按归零算。"""
     now = time.time() if now is None else now
     s = quota_summary(q, now)
     if not s:
         return "", 0, ""
+    ex = exhausted_windows(q, now)
+    if ex:
+        until = max(w["reset"] for w in ex)
+        names = "、".join(sorted({w["name"] for w in ex if w["name"]})) or "额度"
+        at = "，{} 重置".format(_fmt_reset(until)) if until else ""
+        return "{}：{} 已用 100%，额度用完，停派{}".format(engine, names, at), until, "quota95"
     if s["max_used"] >= STOP_PCT:
         until = quota_reset_for(q, STOP_PCT, now)
         at = "，{} 重置".format(_fmt_reset(until)) if until else ""
@@ -1382,19 +1405,45 @@ _PROBE_META_FILES = {
     "remote-sweep.txt", "image-relay.log",
 }
 
+# 和 fac 的 cost_fail_kind 同一套：这几个标记出现在某一轮目录的顶层，说明那一轮是环境/额度/上游故障，不是工人自己跑出来的
+_FAULT_MARKER_FILES = ("engine-fault.txt", "envfail", "quota-exhausted.txt", "cooldown")
 
-def _probe_tree_verdict(base):
-    """看一个 out-<eng> 目录（连同 old/*）是实跑、试探还是看不出，统一判定：
-    - "real"：有非 75 的 rc/worker-rc，或有非空有效输出（stdout.txt/notes.md/steps 或其它非元数据文件）；
-    - "probe"：没有实跑痕迹，只看得到 not-sent 或 rc==75（old/ 里的 round、placement.txt、envfail、
-      cooldown、ratelimit.txt、quota-exhausted.txt、engine-fault.txt 等元数据不单独算实跑痕迹）；
-    - "none"：目录不在，或既没有实跑痕迹也没有 75/not-sent 凭据。
-    """
+
+def _tree_fault_marker(base):
+    """这一轮目录的顶层有没有这一轮自己的环境/额度/上游故障标记（只看这一轮，不拿 old/ 里别的轮的）。"""
+    return any(os.path.exists(os.path.join(base, fn)) for fn in _FAULT_MARKER_FILES)
+
+
+def _round_dirs(old):
+    """out-<eng>/old/ 下每一轮的历史目录（直接子目录，一轮一个；不跟随软链接）。"""
+    try:
+        names = sorted(os.listdir(old))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        p = os.path.join(old, n)
+        if os.path.isdir(p) and not os.path.islink(p):
+            out.append(p)
+    return out
+
+
+def _round_verdict(base, skip_old=False):
+    """只看一轮目录本身（顶层这一轮不伸进 old/*）是实跑、试探还是看不出：
+    - "real"：rc/worker-rc 是 0，或有非空有效输出（stdout.txt/notes.md/steps 或其它非元数据文件）；
+      非 0 非 75 的失败（worker/timeout/stopped）没有故障标记，或真留了输出或改动，都算实跑；
+    - "probe"：没有实跑痕迹，只看得到 not-sent 或 rc==75；或 rc 非 0 非 75 且这一轮自己带着环境/额度/上游
+      故障标记（engine-fault.txt、envfail、quota-exhausted.txt、cooldown）而一个字的输出都没有；
+    - "none"：目录不在，或既没有实跑痕迹也没有 75/not-sent 凭据。"""
     if not os.path.isdir(base):
         return "none"
+    root = os.path.normpath(base)
     marker = False
+    failed_rc = False
     for dp, dirs, files in os.walk(base):
         dirs.sort()
+        if skip_old and os.path.normpath(dp) == root:
+            dirs[:] = [d for d in dirs if d != "old"]   # old/<round> 各自单独判，不混进顶层这一轮
         for fn in sorted(files):
             p = os.path.join(dp, fn)
             if fn == "not-sent":
@@ -1405,23 +1454,41 @@ def _probe_tree_verdict(base):
                 if v is not None:
                     if v == 75:
                         marker = True
+                    elif v != 0:
+                        failed_rc = True   # 先记着：看完整轮有没有实跑输出/改动再定
                     else:
                         return "real"
-                continue
-            if fn in ("stdout.txt", "notes.md", "steps"):
-                if _nonempty_file(p):
-                    return "real"
                 continue
             if fn in _PROBE_META_FILES or fn.startswith(("snapshot-", "driver-", "fac-wip-")):
                 continue
             if _nonempty_file(p):
                 return "real"
-    return "probe" if marker else "none"
+    if failed_rc and _tree_fault_marker(base):
+        # 真 fac run 退出时总会写 rc（非 75）：这一轮带着上游/环境/额度标记又零输出，是故障轮，不是工人写出来的
+        return "probe"
+    return "real" if failed_rc else ("probe" if marker else "none")
+
+
+def _probe_tree_verdict(base):
+    """看一个 out-<eng> 目录（连同 old/*）是实跑、试探还是看不出：顶层这一轮和 old/<round> 每一轮各自独立判，
+    任何一轮是实跑就是实跑；每一轮都只是试探/上游故障（没有实跑痕迹）才判试探。
+    详细判定见 _round_verdict。"""
+    if not os.path.isdir(base):
+        return "none"
+    verdict = "none"
+    roots = [base] + _round_dirs(os.path.join(base, "old"))
+    for i, rd in enumerate(roots):
+        v = _round_verdict(rd, skip_old=(i == 0))
+        if v == "real":
+            return "real"
+        if v == "probe":
+            verdict = "probe"
+    return verdict
 
 
 def _old_has_real_trace(old):
-    """out-<eng>/old/ 里有旧轮实跑留下的东西（不是只有 not-sent 或 rc=75 的空壳）。"""
-    return _probe_tree_verdict(old) == "real"
+    """out-<eng>/old/ 里有旧轮实跑留下的东西（每一轮各自判，不是只有 not-sent 或 rc=75 的空壳）。"""
+    return any(_round_verdict(p) == "real" for p in _round_dirs(old))
 
 
 def _out_probe_only(outdir):
@@ -1494,14 +1561,24 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
 
     def mark_row(row):
         rc = _author_rc(row)
+        eng = (row.get("engine") or "").strip() if isinstance(row, dict) else ""
+        fk = row.get("fail_kind") if isinstance(row, dict) else None
+        fk = fk.strip().lower() if isinstance(fk, str) else ""
         is_probe = (rc == 75) or bool(row.get("not_sent")) or bool(row.get("not-sent"))
-        if rc is not None and rc != 75:
-            eng = (row.get("engine") or "").strip()
+        if rc == 0:
             if eng:
                 real_ledger.add(eng)
             mark(eng, "real")
+        elif fk in UPSTREAM_FAIL_KINDS:
+            # 环境/额度/限流/上游故障：这一笔不是工人自己写出来的，不算作者（out-<eng> 有实跑痕迹仍可翻案）
+            mark(eng, "probe")
         elif is_probe:
             mark(row.get("engine"), "probe")
+        elif rc is not None:
+            # 真正的 worker/timeout/stopped 失败：工人真跑过，照旧算作者
+            if eng:
+                real_ledger.add(eng)
+            mark(eng, "real")
         else:
             mark(row.get("engine"), "unknown")   # 真 tally 不带 rc：先记着，等 out-<eng> 判定
 
@@ -1651,21 +1728,30 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     snap = _dyn_snapshot(root, now)
     capped, capped_why = _dyn_caps(root, now, engines=all_names, snapshot=snap)
     fallback_note = ""
-    # 异族全处于长冷却（或 95% 停派且重置还很久）：审验角色临时退回作者家族的新会话，异族一恢复就切回
-    if role in JUDGE_ROLES and authfams and cand and not no_single_fallback and _long_cooldown_fallback_on():
+    # 异族全处于长冷却（或 95%/100% 停派且重置还很久）：审验角色临时退回作者家族的新会话，异族一恢复就切回；
+    # 短冷却（< 长冷却阈值）时无论 1 家还是多家、no_single_fallback 真假，都绝不切回作者家族，也不放宽强派还在歇的异族，返回等待
+    if role in JUDGE_ROLES and authfams and cand:
         non_author = [g for g in cand if places.family(g) not in authfams and g not in authfams]
         long_s = _long_cooldown_s()
-
-        def long_blocked(g):
+        waits = []   # (engine, kind, until, line)：真在等时间（冷却/额度）且能说出恢复时刻的那几家
+        for g in non_author:
             line, kind, until = engine_block_line(root, g, role=role, priority=priority, capped=capped,
                                                   capped_why=capped_why, now=now)
-            if not line:
-                return False
-            if kind in ("cooling", "quota95") and until and (until - now) >= long_s - 1.0:
-                return True
-            return False
+            if line and kind in ("cooling", "quota95") and until and until > now:
+                waits.append((g, kind, until, line))
+        all_waiting = bool(non_author) and len(waits) == len(non_author)
+        all_long = all_waiting and all((until - now) >= long_s - 1.0 for _g, _k, until, _line in waits)
+        if all_waiting and not (all_long and _long_cooldown_fallback_on() and not no_single_fallback):
+            # 全部非作者异族都在短冷却/短额度等待：不切回作者家族，也不把还在歇的异族放宽强派；
+            # 返回空引擎并带上最早恢复的那家及恢复时刻，让上层等或换别处
+            g0, kind0, until0, line0 = min(waits, key=lambda x: x[2])
+            clock0 = enginefault.cooling_clock(until0, now)
+            what = "冷却至" if kind0 == "cooling" else "额度恢复至"
+            wmsg = "{}，等 {} {} {}".format(line0, g0, what, clock0)
+            msg.append(wmsg)
+            return {"engine": "", "note": "", "why": "\n".join(msg), "stderr": msg, "kinds": {}, "until": until0}
 
-        if non_author and all(long_blocked(g) for g in non_author):
+        if all_long and _long_cooldown_fallback_on() and not no_single_fallback:
             author_avail = []
             for g in all_names:
                 if g in ex_set:
@@ -1718,9 +1804,11 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         for g in cand:
             if _trial_active(g):
                 continue
-            # 95% 停派，不拿额度兜底；冷却/最近限流/并发满照之前的额度兜底可以给一个
+            # 95%/100% 停派，不拿额度兜底（100% 用尽的绝不当成还有额度放出来）；冷却/最近限流/并发满照之前的额度兜底可以给一个
             qq = read_quota(g, now)
             s = quota_summary(qq, now)
+            if quota_exhausted_until(qq, now):
+                continue
             if s and s["max_used"] >= STOP_PCT:
                 continue
             if s and s["max_used"] >= HIGH_PCT and not priority:
@@ -1947,6 +2035,25 @@ def _read_hist(engine):
     return out
 
 
+def _note_exhausted_cooldown(engine, until, reason, now=None):
+    """展示时顺手把“额度用到 100%，等到重置”记进冷却账（和 fac run 收工写 cooldown 是同一份）：
+    fac agents / fac dispatch status 的状态列据此标“冷却中”，不会把用尽的引擎标成“可用”；已有更晚的冷却不动。写不了不影响展示。"""
+    now = time.time() if now is None else now
+    if not engine or not until or until <= now or _bad_cooldown_engine(engine):
+        return
+    try:
+        with open(cooldown_path(engine), encoding="utf-8") as f:
+            old = int(float(f.read().split(None, 1)[0] or 0))
+    except (OSError, ValueError, IndexError):
+        old = 0
+    if old >= until:
+        return   # 已经在歇到更晚：不拿额度重置把长冷却改短
+    try:
+        write_cooldown(engine, until, reason)
+    except OSError:
+        pass
+
+
 def report_line(engine, now=None):
     """一家一行：收费方式、每个窗口用了多少、几点重置、按现在的用法哪天用完。"""
     now = time.time() if now is None else now
@@ -1968,6 +2075,12 @@ def report_line(engine, now=None):
             parts.append("{} 已用 {:.1f}%，{} 重置，{}".format(w["name"], w["used_pct"], reset, quota_eta_line(engine, w, now, hist)))
     if "left_usd" in q:
         parts.append("余额 ${:.2f}".format(q["left_usd"]))
+    ex = exhausted_windows(q, now)
+    if ex:
+        until = max(w["reset"] for w in ex)
+        names = "、".join(sorted({w["name"] for w in ex if w["name"]})) or "额度"
+        parts.append("额度用完 100%，停派{}".format("，{} 重置".format(_fmt_reset(until)) if until else ""))
+        _note_exhausted_cooldown(engine, until, "{} 已用 100%，额度用完".format(names), now)
     return "；".join(parts)
 
 
