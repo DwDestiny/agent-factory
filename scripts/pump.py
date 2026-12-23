@@ -160,7 +160,7 @@ def load_state(root):
             st = json.load(f)
     except (OSError, ValueError):
         st = {}
-    for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {}), ("author_done", {}), ("done_briefs", {}),
+    for key, default in (("inflight", {}), ("env_retries", {}), ("verdicts", {}), ("rounds", {}), ("author_done", {}), ("judge_cutoff", {}), ("done_briefs", {}),
                          ("suspended", {}), ("ev_dedupe", {}), ("engine_bad", {}), ("engine_faults", {}), ("switch_note", {}), ("flow_reminded", {}), ("batch_remind", {})):
         st.setdefault(key, default)
     return st
@@ -1926,7 +1926,8 @@ def launch(root, job, spec, st, children, step_mode=False):
     if role == "作者" and session_dec:
         st.setdefault("session_mode_by_thing", {})[thing] = session_dec.get("mode") or "cold"
     if role in JUDGE_ROLES:
-        st["inflight"][job]["author_done_at_start"] = st.get("author_done", {}).get(thing, 0)
+        st["inflight"][job]["author_done_at_start"] = max(st.get("author_done", {}).get(thing, 0) or 0,
+                                                              st.get("judge_cutoff", {}).get(thing, 0) or 0)
     if role == "作者":
         st.setdefault("author_engine", {})[thing] = eng
         ae = st.setdefault("author_engines", {}).setdefault(thing, [])
@@ -2132,7 +2133,7 @@ def stale_judge_result(root, st, thing, info):
                 return True
         except (TypeError, ValueError):
             return True
-    done = st.get("author_done", {}).get(thing, 0)
+    done = max(st.get("author_done", {}).get(thing, 0) or 0, st.get("judge_cutoff", {}).get(thing, 0) or 0)
     if not done:
         return False
     base = info.get("author_done_at_start")
@@ -4902,8 +4903,10 @@ def finalize_one(root, st, job, children, step_mode=False):
             before_head = read_text(os.path.join(root, "_tmp", "factory", job, "before_head")).strip()
         incomplete, why = author_wip_incomplete(root, job, author_wt, outcome.get("out", ""), before_head)
         if incomplete:
-            # 推进作者代际并清掉旧检查表/结论缓存：旧审查、验收晚归时必须认成上一轮，不能采信更不能再写 ready
-            st.setdefault("author_done", {})[thing] = time.time()
+            # WIP 未交卷：只推进旧审验失效水位 judge_cutoff，作者交活信号 author_done 必须清掉，旧检查表/结论/待合并也清掉
+            st.setdefault("judge_cutoff", {})[thing] = max(float(st.get("judge_cutoff", {}).get(thing, 0) or 0), time.time())
+            st.setdefault("author_done", {}).pop(thing, None)
+            st.setdefault("done_briefs", {}).pop(thing, None)
             st.setdefault("checks", {}).pop(thing, None)
             st.setdefault("verdicts", {}).pop(thing, None)
             remove_ready(root, thing)
@@ -4921,7 +4924,9 @@ def finalize_one(root, st, job, children, step_mode=False):
         # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮；自动返工那轮交上来的，照旧不再自动第二次
         author_fw = form_wake_for(outcome)
         author_note = ("；" + author_fw["conflict"]) if author_fw and author_fw.get("conflict") else ""
-        st.setdefault("author_done", {})[thing] = time.time()
+        now = time.time()
+        st.setdefault("author_done", {})[thing] = now
+        st.setdefault("judge_cutoff", {})[thing] = max(float(st.get("judge_cutoff", {}).get(thing, 0) or 0), now)
         st.setdefault("done_briefs", {})[thing] = info.get("brief_hash", "")
         st.setdefault("verdicts", {}).pop(thing, None)
         remove_ready(root, thing)
@@ -5091,6 +5096,8 @@ def own_author_done(root, job, role, dep, st, queue, inflight):
         return False
     if st.get("author_done", {}).get(dep):
         return True
+    if st.get("judge_cutoff", {}).get(dep) or st.get("wip_incomplete_retries", {}).get(dep, 0) > 0:
+        return False   # 泵记过这件作者活只到 WIP 未交卷：不能回退看 rc==0 放行
     base = os.path.join(root, "_tmp", "factory", dep)   # 主会话自己派的作者活，泵没记：看最近那家的退出码
     try:
         rcs = [os.path.join(base, x, "rc") for x in os.listdir(base) if x.startswith("out-")]
