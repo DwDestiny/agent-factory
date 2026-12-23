@@ -1108,6 +1108,7 @@ qjob pdrip171 作者 zcode 0.5 ""
 start_pump
 waitfor 'ls _tmp/factory/pdrip171-验收/out-*/rc >/dev/null 2>&1 && [ -e _tmp/factory/pdrip171-验收/linger-once ]' 120; f1_ready=$?
 f1_inflight="$(python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); print("pdrip171-验收" in (d.get("inflight") or {}))' 2>/dev/null)"
+f1_out1="$(cat "$T/pump.out")"   # 第一遍泵的输出先留下：重启会盖掉 pump.out，派件数和先后要两遍合起来看
 stop_pump   # 泵不在场：这一轮停在“跑完了、还没收尸”，重入队发生在收尸之前
 bash "$F" stop pdrip171-验收 --drop --reason '自检：#171 返工 F1' --json > "$T/f1-stop.json" 2> "$T/f1-stop.err"; f1_stop=$?
 bash "$F" add pdrip171-验收 > "$T/f1-add.out" 2>&1; f1_add=$?
@@ -1115,9 +1116,9 @@ f1_markers="$(ls _tmp/factory/pdrip171-验收/out-*/dropped_by_user 2>/dev/null 
 f1_brief="$(head -1 .factory/queue/pdrip171-验收/brief.md 2>/dev/null)"
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; f1_wait=$?
-f1_out=$(cat "$T/pump.out")
+f1_out="$f1_out1"$'\n'"$(cat "$T/pump.out")"
 a=0
-[ "$f1_ready$f1_wait" = 00 ] && [ "$f1_inflight" = True ] && [ $f1_stop = 0 ] && grep -q '"dropped": true' "$T/f1-stop.json" && [ $f1_add = 0 ] && grep -q '已放进队列：pdrip171-验收' "$T/f1-add.out" \
+[ "$f1_ready$f1_wait" = 00 ] && [ "$f1_inflight" = True ] && grep -q '^派：pdrip171-验收（' <<<"$f1_out1" && [ $f1_stop = 0 ] && grep -q '"dropped": true' "$T/f1-stop.json" && [ $f1_add = 0 ] && grep -q '已放进队列：pdrip171-验收' "$T/f1-add.out" \
   && [ "$f1_markers" -ge 1 ] && [ -n "$f1_brief" ] || a=1
 b=0
 grep -q '^收：pdrip171-验收 已被用户 --drop 取消' <<<"$f1_out" && ! grep -q '同名同内容重复入队已去掉' <<<"$f1_out" || b=1
