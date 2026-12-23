@@ -111,10 +111,19 @@
     const de = doc.documentElement;
     if (de && de.scrollWidth > de.clientWidth + EPS) push("overflow-x", de, [0, 0, r1(de.clientWidth), r1(view.innerHeight || 0)], "整页横向多出 " + r1(de.scrollWidth - de.clientWidth) + "px", "卡点");
 
-    // 3b. 破图：可见、没被忽略、已经加载完（complete === true）但自然宽度是 0 的图片。lazy 未加载完的不报
+    // 3b. 破图：要有真实 src/srcset 且已经加载完但 naturalWidth 是 0。没赋源的节点、还没触发的懒加载图、首屏外 native lazy 都不报
+    const LAZY_DATA = ["data-src", "data-lazy-src", "data-original", "data-srcset"];
     for (const e of els) {
-      if (tag(e.el) === "IMG" && e.el.complete === true && e.el.naturalWidth === 0)
+      if (tag(e.el) === "IMG" && e.el.complete === true && e.el.naturalWidth === 0) {
+        const src = String(attr(e.el, "src") || "").trim(), srcset = String(attr(e.el, "srcset") || "").trim();
+        if (!src && !srcset) continue;
+        const outside = e.b[1] >= (view.innerHeight || 0) || e.b[1] + e.b[3] <= 0;
+        const customLazy = LAZY_DATA.some((n) => attr(e.el, n) !== null);
+        const lazyWaiting = customLazy && (!src || /^data:/i.test(src) || outside);
+        const nativeWaiting = String(attr(e.el, "loading") || "").toLowerCase() === "lazy" && outside;
+        if (lazyWaiting || nativeWaiting) continue;
         push("broken-img", e.el, e.b, "图片加载失败：已经加载完（complete=true）但 naturalWidth 为 0", "卡点", attr(e.el, "alt") || textOf(e.el));
+      }
     }
 
     // 3c. 代码占位残渣：只拦 100% 明确的漏出。TODO/FIXME 必须带冒号和说明；undefined/NaN 只拦孤立渲染值或键值末尾

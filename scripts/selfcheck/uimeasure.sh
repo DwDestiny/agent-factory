@@ -105,7 +105,7 @@ add("d25 translate/rotate/scale 为 none 不建立包含块：相对定位 overf
   const a = E({ x: 800, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[800, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
   const b = E({ x: 990, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
   const out = page([w, b])(); return of(out, "overlap").some((f) => f.selector === "button#go" && f.level === "卡点") && shape(out); });
-add("d26 可见破图：complete=true 且 naturalWidth=0", 1, () => { const im = E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0, attrs: { alt: "产品图" } });
+add("d26 可见破图：complete=true 且 naturalWidth=0", 1, () => { const im = E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0, attrs: { alt: "产品图", src: "missing-product.png" } });
   const out = page([im])(); const f = of(out, "broken-img"); return f.length === 1 && f[0].level === "卡点" && String(f[0].selector).indexOf("img") >= 0 && shape(out); });
 add("d27 占位残渣：lorem ipsum", 1, () => { const p = E({ x: 0, y: 0, w: 300, h: 40 }); T(p, "Lorem ipsum dolor sit amet", [[10, 10, 200, 16]]);
   const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "卡点" && String(f[0].detail).indexOf("lorem ipsum") >= 0 && shape(out); });
@@ -186,10 +186,10 @@ add("n25 will-change 写 translate 的 overflow:hidden 祖先成为 fixed 包含
   const a = E({ x: 0, y: 0, w: 520, h: 24, cs: { position: "fixed" } }); T(a, "固定定位的长文字会穿过按钮", [[0, 4, 384, 16]]); w.childNodes.push(a); a.parentNode = w;
   const b = E({ x: 190, y: 0, w: 80, h: 24, tag: "button", id: "go", cs: WHITE });
   return of(page([w, b])(), "overlap").length === 0; });
-add("n26 loading=lazy 未加载完的图（complete=false）不报破图", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: false, naturalWidth: 0, attrs: { loading: "lazy" } })])().length === 0);
+add("n26 loading=lazy 未加载完的图（complete=false）不报破图", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: false, naturalWidth: 0, attrs: { loading: "lazy", src: "missing-product.png" } })])().length === 0);
 add("n27 display:none 的破图不报", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0, cs: { display: "none" } })])().length === 0);
 add("n28 data-measure=ignore 的破图不报", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0, attrs: { "data-measure": "ignore" } })])().length === 0);
-add("n29 正常图片 complete=true 且 naturalWidth>0 不报", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 120 })])().length === 0);
+add("n29 正常图片 complete=true 且 naturalWidth>0 不报", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 120, attrs: { src: "ok.png" } })])().length === 0);
 add("n30 code/pre 里的 lorem/TODO/undefined/NaN 不报", 0, () => { const c = E({ x: 0, y: 0, w: 400, h: 40, tag: "code" }); T(c, "lorem ipsum TODO: undefined NaN", [[10, 10, 300, 16]]);
   const p = E({ x: 0, y: 60, w: 400, h: 40, tag: "pre" }); T(p, "FIXME: [object Object]", [[10, 70, 300, 16]]); return page([c, p])().length === 0; });
 add("n31 data-measure=ignore 里的占位残渣不报", 0, () => { const w = E({ x: 0, y: 0, w: 300, h: 40, attrs: { "data-measure": "ignore" } }); T(w, "lorem ipsum TODO:", [[10, 10, 200, 16]]); return page([w])().length === 0; });
@@ -209,6 +209,15 @@ add("n35 合法 JavaScript 正文里的 undefined/NaN 不误报", 0, () => { con
   return of(page([p])(), "placeholder").length === 0; });
 add("n36 交互控件里的 TODO: 说明按控件文案豁免", 0, () => { const b = E({ x: 0, y: 0, w: 160, h: 32, tag: "button" }); T(b, "TODO: 接接口", [[10, 10, 100, 16]]);
   return of(page([b])(), "placeholder").length === 0; });
+add("n37 自定义懒加载图 data-src 且 src 为空不报破图", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0,
+  attrs: { src: "", "data-src": "real-product.png" } })])().length === 0);
+add("n38 自定义懒加载图 data-src 且 src 是 data: 占位不报破图", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0,
+  attrs: { src: "data:image/gif;base64,R0lGODlhAQABAAAAACw=", "data-src": "real-product.png" } })])().length === 0);
+add("n39 自定义懒加载图在首屏外未触发不报破图", 0, () => page([E({ x: 0, y: 900, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0,
+  attrs: { src: "missing-product.png", "data-original": "real-product.png" } })])().length === 0);
+add("n40 原生 loading=lazy 且首屏外的图不报破图", 0, () => page([E({ x: 0, y: 900, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0,
+  attrs: { src: "missing-product.png", loading: "lazy" } })])().length === 0);
+add("n41 无 src/srcset 的未赋值 img 节点不报破图", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0 })])().length === 0);
 
 let bad = 0; const miss = [], fp = [];
 for (const c of cases) {
@@ -224,7 +233,7 @@ process.exit(bad ? 1 : 0);
 JS
 if [ "$have_node" = 1 ]; then   # 没有 node 的机器开头说过跳过，靠它的这几项不报（退出码改对以后，不留这一手会红）
   node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
-  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 33 种埋的毛病都抓到，36 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
+  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 33 种埋的毛病都抓到，41 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
   # 负向核对：把“没有省略号算卡点”改坏，d1 红
   sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
   node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; r=$?
