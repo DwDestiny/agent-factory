@@ -10,16 +10,18 @@
   2. **接缝 ② `must-walk.json` 与 `impact.compute_plan` 顶层预留 `"graph"` 元数据槽位**：默认 `{"provider": "none", "fresh": false}`，`fulltest.py` 原样透传保留，到 `0.15.0` 直接注入图谱诊断与扩面链路，零破坏向下兼容。
 - **`v0.15.0`（与 `#150` Phase 2、PR `#71` 同版并行推进）**：分 3 波次 8 路零冲突 DAG 完整落地双后端 Provider、增量 CI `∪` 扩面、`#157` 入边反证升档、`fac split --graph` 隐性符号耦合预警、`fac repo --arch|--graph` 体检、以及面向沙箱与远端工人的零凭据脱敏调用链简报。
 
-### 1.2 双后端定位分层与三级自动降级阶梯（`FAC_CODEGRAPH=auto`）
+### 1.2 项目画像自适应选档与三级平滑降级（`FAC_CODEGRAPH=auto`）
 
-| 层级 | 后端 | 适用场景与核心不可替代能力 | 门槛与激活条件 |
-|---|---|---|---|
-| **Tier 1（默认主力）** | `colbymchenry/codegraph` | 公开仓与 90% 日常项目主力：本地 `.codegraph/` SQLite、实时工作树感知、原生 `affected --stdin --cross-tier --json`（穿透 HTTP/队列/事件推导测试）与 `cycles --json` | 单二进制、零云账号、零 Docker；检测到可执行文件且项目已初始化 `.codegraph/` 即自动启用 |
-| **Tier 2（高阶选配）** | `cloudspannerecosystem/spannercg` | 重度强类型大仓与多仓微服务集群：① `--scip <artifact>` 编译器级零误报引用；② 兄弟仓免检出跨仓影响查询（`impact <sym> --repo <peer> --depth N --json`，联动 `#157` `.factory/topology.json`） | 本机配置了 `FAC_SPANNERCG_*`（指向本地免费 Spanner Omni Docker 或团队只读 Cloud Spanner）且 `status` 探活就绪时启用 |
-| **Tier 3（确定性兜底）** | 工厂纯标准库基线 | `impact.py`（规则 + `derive`）、`impact_chains.py`（`#157`）、`flow.py`（文件地盘互斥）、`repo-check.py`（内置 `scan_cycles`） | 零外部依赖，未装/未建索引/超时/报错/陈旧一律 100% 平滑退回 |
+`FAC_CODEGRAPH=auto`（默认）不是被动等用户手工配好才用，而是**先对当前项目做轻量本地画像（< 200ms，纯只读）**，按四个客观维度自动判定该项目最匹配的等级，再按本机实际工具就绪情况自动启用或平滑降级：
+- **画像四维**：① 语言覆盖率（TS/JS/Py/Go/Rust/Java/C#/C/C++/Swift 等 30+ 支持语言占比 vs Bash/Markdown）；② 索引规模（受支持代码文件数）；③ 多仓拓扑（是否配了 `.factory/topology.json` 跨仓契约）；④ 本机工具就绪度（`codegraph` CLI、`spannercg` CLI + 可达端点）。
 
-- `FAC_CODEGRAPH=off`：直接走 Tier 3，零子进程开销。
-- `FAC_CODEGRAPH=auto`（默认）：单仓 `affected`/`cycles`/工作树增量对账优先 Tier 1 `codegraph`；当 `.factory/topology.json` 声明跨仓依赖且 Tier 2 `spannercg` 探活正常时，跨仓契约冲击（`--repo <peer>`）与最新已提交 SCIP 入边优先查 `spannercg`；任一外部后端异常立即静默降级下一层，在 `degraded_reason` 留痕，绝不阻断流水线。
+| 项目画像（自动识别） | 目标等级 | 自动启用与平滑降级动作（零隐形联网、零自动拉 Docker、零 Git 污染） |
+|---|---|---|
+| **小仓 / 纯 Shell / 文档仓**<br>（受支持代码文件 `< 50`，或 Bash/Shell/文档占比 `> 80%`） | **Tier 3（内置确定性基线）** | 自动保持纯内置规则（`impact.py` + `#157` + `flow.py` + `repo-check.py`），不建 `.codegraph/`、零额外开销 |
+| **中大型单仓业务项目**<br>（TS/Py/Go/Rust/Java 等受支持文件 `≥ 50` 且无跨仓拓扑） | **Tier 1（本地 `codegraph` SQLite）** | ① 本机已装 `codegraph` CLI：首次 `fac start` / `fac repo --graph` / `fac split --graph` 时**自动初始化本地 `.codegraph/`**（通过 `git rev-parse --git-path info/exclude` 自动排除，绝不脏工作树）并启用全链路图谱；可通过 `FAC_CODEGRAPH_AUTO_INIT=off` 关自动初始化；<br>② 未装 `codegraph`：平滑回退 Tier 3，在 `fac start`/`fac health` 给出一条精准安装提示（绝不偷偷下载二进制、绝不阻断开工） |
+| **多仓协作 / 超大强类型仓**<br>（存在 `.factory/topology.json` 跨仓契约，或强类型代码文件 `≥ 1,500`） | **Tier 2（`spannercg` + `--scip`）** | ① 本机已配通 `spannercg`（本地免费 Spanner Omni 或团队只读 Cloud Spanner）：自动启用跨仓查询（`--repo <peer>`）与 `--scip` 精确入边，同时单仓工作树实时对账由 Tier 1 `codegraph` 互补；<br>② 未配通 `spannercg`：**自动平滑降级到 Tier 1 `codegraph`**（若 `codegraph` 亦未装再降 Tier 3），并在 `fac start`/`fac health` 提示可按需升级至 Tier 2（绝不自动起 Docker 或开通云资源） |
+
+- `FAC_CODEGRAPH=off`：显式关闭，直接走 Tier 3，零子进程开销；显式写 `codegraph` 或 `spannercg` 时强制优先对应后端（不可用时仍安全回退 Tier 3 并留痕 `degraded_reason`，绝不阻断流水线）。
 
 ---
 
@@ -73,7 +75,7 @@
 - **零新增顶层命令**：全部复用既有 `fac split --graph`、`fac repo`（扩展 `--graph`/`--graph-init`/`--graph-sync`）与 `fac fulltest`，`SKILL.md`/`references/`/`assets/templates/` 净增 `0 B`；`scripts/fac` → `scripts/codegraph_brief.py` → `scripts/codegraph.py` → 示例文档全链路 0 孤儿。
 
 ### 3.2 新增配置键（公开仓 vs 本机边界）
-- **`PROJECT_KEYS`**（可进项目 `.factory/config`）：`FAC_CODEGRAPH`（`auto|codegraph|spannercg|off`）、`FAC_CODEGRAPH_DEPTH`（`1..5`，默认 `2`）、`FAC_CODEGRAPH_BRIEF`（`on|off`，默认 `on`）。
+- **`PROJECT_KEYS`**（可进项目 `.factory/config`）：`FAC_CODEGRAPH`（`auto|codegraph|spannercg|off`）、`FAC_CODEGRAPH_AUTO_INIT`（`on|off`，默认 `on`，控制 `auto` 命中 Tier 1 时是否自动在 `info/exclude` 隔离下建 `.codegraph/`）、`FAC_CODEGRAPH_DEPTH`（`1..5`，默认 `2`）、`FAC_CODEGRAPH_BRIEF`（`on|off`，默认 `on`）。
 - **`MACHINE_KEYS`**（仅认 `~/.config/factory/config` 或环境变量，项目写无效并告警）：`FAC_CODEGRAPH_` 前缀（`FAC_CODEGRAPH_BIN`/`FAC_CODEGRAPH_TIMEOUT_S`）、`FAC_SPANNERCG_` 前缀（`FAC_SPANNERCG_BIN`/`FAC_SPANNERCG_ENDPOINT`/`FAC_SPANNERCG_PROJECT`/`FAC_SPANNERCG_INSTANCE`/`FAC_SPANNERCG_DATABASE`）。
 
 ### 3.3 分波次零冲突最大并行 DAG
@@ -94,7 +96,7 @@
 
 ## 四、反模式与明确不做清单
 1. **绝不打包第三方二进制或增加 `package.json` 依赖**：保持纯标准库与零强制外部依赖。
-2. **绝不由 `fac` 自动启停 Spanner Omni Docker 容器，也不在未初始化的仓偷偷建 `.codegraph/`**。
+2. **绝不由 `fac` 自动启停 Spanner Omni Docker 容器或偷偷联网下载二进制**：小仓/纯 Shell 仓自动走 Tier 3 零落盘；仅在项目画像命中 Tier 1 且本机已装 `codegraph` CLI（且未关 `FAC_CODEGRAPH_AUTO_INIT`）时才自动在 `info/exclude` 隔离下建 `.codegraph/`，保证 `git status` 永远干净。
 3. **绝不把 GCP/Spanner 凭据、数据库连接或整份 `.codegraph/` 库塞进工人 `bwrap` 沙箱或远端打工机**。
 4. **绝不用图谱做任何减法**：不减确定性测试、不绕 `core_full_paths`、不降 `#157` 验收档位、不把未覆盖语言当“0 影响”。
 5. **绝不进调度热循环（`dispatch`/`patrol`/`proto`）与 `brief.run.md` 静态前缀段**。
