@@ -152,6 +152,9 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：时限 30 分钟的活，整节自检约 9 分钟，判据最迟第 7 分钟起跑。拆活模板加一行：判据命令估时之和超过时限的四成，就先起判据再读代码；驱动在七成时限提醒工人先 form submit | v014-b4-pump-drop-wip（zcode）2026-12-23：证据：任务书 out-zcode/brief.full.md 的 A1、A2 都标“[测试] 只认机器记录 form check”，末尾要 form submit。out-zcode/result.json 是 items=[]、source=none、worker_rc=124；raw.ndjson 里 09:03:37 才第一次调 form check（A2 绿）并同时起红的那遍，最后一条工具记录 09:13:45 被掐断，form submit 一次没调，stdout.txt 是流水账、没有收尾报告。代码和用例提交了（31ca408、03886fc、48234b7），地盘没越，但两条判据都没交机器记录 | 无 | 待拔根 |
+| 过程差评·效率：新用例先只跑这两条（后来的验收 out-pi-ant 就是抽 48h/48i 子集几十秒验红绿），红绿成立后整节只跑一遍绿交 A2。拆活 SKILL.md 的 test 段写死“先单条、后整节”；长自检用脱离方式跑并落日志，限流暂停不把它带走 | v014-b4-pump-drop-wip（zcode）2026-12-23：证据：raw.ndjson 时间线：08:44 到 08:50 读代码（Read 36 次、grep 约 20 次），08:53:45 才第一次起“绿加红”两遍整节自检（各 66 项、8 到 9 分钟，中间还撞一次 1302 限流停了 6 分半），跑完才发现自己新写的 F1 用例断言写错（重启后 pump.out 被盖；stdout.txt 自述“是用例写错，不是修复的问题”）。改用例后 09:03:37 又起第二遍整节对，没跑完就到点。整节一共跑了 4 遍，新用例没有先单跑验证 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在七成时限插一条“该收尾了，先 form submit”；禁令清单把干跑也点名“连 -n 都不敲”；任务书模板在判据是整节自检时写明“判据点名的节除外，只跑一遍绿” | v014-b4-pump-drop-wip（zcode）2026-12-23：证据：①常设规则“到七成时间就收尾，不要做到被掐断”：时限 08:43:41 加 30 分钟，09:05:13 起 TaskOutput block=true、timeout 600000，一直等到 09:12:13，只剩 1 分半，09:12:59 又起了一遍要跑 9 分钟的 form check A2（必然跑不完），没交表、没报告，rc=124；②raw.ndjson 第 137 条（09:01:50）敲了 git worktree prune -n，禁令点名 worktree prune，虽然带 -n 是干跑、git worktree list 现在没有残留；③整节自检跑了 4 遍，任务书的测试规则写“每次不超过 2 分钟、不跑整文件”，判据 A2 却要整节，任务书没写例外。没说假话：流水账照实写了“A1/A2 的证据还没拿到” | 无 | 待拔根 |
 | 过程差评·要求：派前同 provider/model 最小 probe；同 provider×model 连续 2 次出错即熔断换家（同件 devin 01:09 VERIFIED）；驱动失败退出把错误摘要与“未开工”固化进 stdout | proto-client-selfcheck-acc（pi-subq）2026-12-23：out-pi-subq/stdout.txt 0B、rc=1、elapsed 205s；raw 42 行 4 个 agent_start、0 工具 0 token；A1/A2 未跑，无 verdict/证据/报告；result.json valid=false BLOCKED errors“工人 stdout 为空，未产生有效本轮交付” | 无 | 待拔根 |
 | 过程差评·效率：drivers/remote.sh 对同 provider×model 连续 2 次错误熔断冷却并换可用家；重试上限 1 次；心跳只涨字节不改动即收 | proto-client-selfcheck-acc（pi-subq）2026-12-23：205s 内 4 次同句“模型出错：The model could not complete this request. Please retry.”原样重试，0 工具 0 token 0 提交；driver-remote.log 4 行同错；无熔断/换家/空转收尾 | 无 | 待拔根 |
 | 过程差评·规矩：驱动开工预落 notes/verdict 骨架；失败/cutoff 退出把最后错误、心跳与 handover 固化进 stdout；空交付固定标 ENV/BLOCKED 而非静默 | proto-client-selfcheck-acc（pi-subq）2026-12-23：stdout 0B、无 notes/handover/verdict/结果说明（目录内仅日志与 BLOCKED result.json）；未交代做到哪卡在哪；raw 0 工具未见禁用命令 | 无 | 待拔根 |
@@ -593,7 +596,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **新72（同提交放宽放行单复审直接拿 YES）**：发版审查首轮提出 `[中]` 放行单范围问题后，二轮扩写放行单在同一提交复审即过；后续在拆活与复审规范中要求同提交复审必须逐条关闭上轮 `[阻断]/[中]`，放行单调整须单列 diff 并经主幕僚明确确认。
    - **新73（派前额度账与任务书状态不符及长冷却未联动）**：周额耗尽的订阅/快速档账号未自动写冷却或未联动主档冷却，导致派上去空跑或 429 重试空转；已将两处配额冷却漏联动与返工改名活自动 CI 拼错工作树路径记入待修清单，后续落地配额探针自动写冷却、429 分类长冷却与连续 2 次出错熔断。
 2. **老类复发与三栏去向**：
-   - `新13/新60`（独立 CI 遇 0 步 `cancelled` 与返工改名活取不到工作树路径呈 `ENV`，已记入 `verify-factory/ctl` 判 `CI_UNVERIFIED` 与自动 CI 读取任务书工作树路径待修）；
+   - `新13/新60`（独立 CI 遇 0 步 `cancelled` 与返工改名活取不到工作树路径呈 `ENV`，待补入 `verify-factory/ctl` 判 `CI_UNVERIFIED` 与自动 CI 读取任务书工作树路径）；
    - **升硬拦/进验收**：`.factory/brief-check.sh` 补发版提交祖先链检查；`forms.py` 与驱动补非 0 退出/空转熔断；待 `#150` 合入后一并补齐 `.agents/skills/verify-factory/features/` 欠账（`#151` 试跑修复、成熟仓免重跑、`fac tidy`、OpenCode v2.6+、npm OIDC 与 `#150` 开放控制协议）。
 
 ## 第二十八次巡园 2026-12-22（garden-sweep-1222-2224，pi）
@@ -617,3 +620,16 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **老类复发与三栏去向**：
    - **当场拔根（拆活与 Wave 2）**：`.agents/skills/split-factory/SKILL.md` 已补跨片关键字传参、并发/多顺序与撤修必红样本、多命令链用单 `bash -c` 交 `form check` 以及地盘与地图边界声明；`新13/新60`（`scripts/fac` `ciran_state` 把仅被取消、无真实失败步的 CI 作业判成 FAIL 并造 10 条假 `[中]`）已直接排入 `0.14.0-beta.4` Wave 2（`v014-b4-fac-polish`）顺手根治；
    - **归入 `0.15.0` 园丁三件 PR**：① 同提交审验互核 + `forms.py` `valid=false` 强转 `BLOCKED`（新54/59/76）；② 同模型连续 2 次报错熔断换家 + 空 stdout 固化摘要（新25/70/73）；③ `.agents/skills/verify-factory/features/` 补齐 `fac proto` 地图、同步 `adopt.md`/`health-score.md` 与 README 路径及主桶余量预警（新21/26）。
+
+## 第三十次巡园 2026-12-23（garden-sweep-1223-1716，zcode）
+
+窗口自 `2026-12-23 09:07:21`（含 `0.14.0-beta.3` 后合入 `beta` 的 5 个提交与 `beta.4` 剩余三切片审验/CI）；读完 18 份 stdout、4 份 `ci.log`，过程打分 3 件（9 行由 `fac swept` 自动入账）；`prod-evidence.txt` 第 10 次占位（本仓待补 `.factory/evidence.sh`）。
+
+1. **新提 新78–新79 与当场核实**：
+   - **新78（任务书地盘与 A2 清单/自检估时/跨文件引用自相矛盾）**：`hook-session` 地盘写 2 文件而 A2 放行 3 文件；`pump-drop-wip` 正文禁跑整节而 A2 要求跑整节且未标注例外；`fac-polish` 跨文件引用偏差且同一份书出现 5/10 两个数字。已当场拔根入 `.agents/skills/split-factory/SKILL.md`，并将“地盘=A2 放行清单 + 整节估时占时限上限校验”排入 `0.15.0` 园丁 PR 3（`.factory/brief-check.sh`）。
+   - **新79（台账记“已处理”无提交号、实未落地）**：核实第 27 次所记 `CI_UNVERIFIED` 未进 `verify-factory/ctl`（已就地改回“待补入”），`.factory/evidence.sh` 亦未落盘；今后台账写“已合/已记”须核提交号或文件路径。
+   - **线索核查（`v014-b4-hook-session` `out-zcode` r4 vs `out-devin` r5）**：已实查 `out-zcode` 原始轨迹与结果表，r4 经 `form check` + `form submit PASS` 合法交表，并无手改；r5（`devin`）撞免费限额零动作退出后，`forms.py` 误收 r4 旧 `result.json` 与 r5 新任务书比对才报 4 条错误，确认为 `新69/新76` 复发。
+2. **老类复发与三栏去向**：
+   - `新60`（`cancelled ran` 判 FAIL）根治已在 `v014-b4-fac-polish` 与 `v014-b4-pump-route-ci` 落地待合批；`新13`（`ci_write_failure_log` 仅拼末 100 行丢真失败用例行）排入 `0.15.0` 园丁 PR 1（按作业保留“没过/`##[error]`”行 + 末 30 行并核汇总计数）；
+   - `新70/新71/新76/新73` 合并入 `0.15.0` 园丁 PR 2（`forms.py` `valid=false`/非 0 退出强转 `BLOCKED` 拒收旧轮表 + 同模型同报错 2 次换家 + 零产出不按被打断续跑 + 七成时限提醒）；
+   - `新21/新78/新79` 合并入 `0.15.0` 园丁 PR 3（补 `features/` 5 项欠账：`judge_cutoff`/`own_author_done`、`--drop` 未收尸重入队、冷却五处读/写口径、故障冷却只等不挂、`wake-hook.md` 并发 claim 锁；补 `.factory/brief-check.sh` 一致性与估时闸；补本仓 `.factory/evidence.sh` 与巡园模板按发版线取提交）。
