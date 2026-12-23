@@ -625,3 +625,194 @@ assert not miss, "规则指向不存在的文件：" + "、".join(miss)
 print("incr-e ok")
 PYINCE
 r=$?; [ $r = 0 ] || cat "$T/incr-e.out"; ok "本仓映射 .factory/impact.json：合法、字段齐，映射的节名都是真有的节，规则指向的文件都在" $r
+
+# 12. 分级链路影响面（scripts/impact_chains.py）：L1 局部展示、L2 契约链路成品验、L3 Fail-Closed 全量；
+#     同仓 contract:// 联动、跨仓 topology 记 peer_shas/missing_peers；graph 双接缝和 extra_signals 只升不降；
+#     旧项目没配 chains 时小范围纯展示 L1、业务文件安全回退 L3 并提示 emit-chains
+#     （本轮实测负向核对：撤 core 守卫则核心独立用例红、撤 cross 守卫则跨平台独立用例红、撤盲区守卫则链路+盲区混合用例红；恢复后全块绿）
+python3 - "$H" "$T/chains" > "$T/chains.out" 2>&1 <<'PYCHAINS'
+import json, os, subprocess, sys, tempfile
+H, BASE = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import impact, impact_chains
+
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+
+def run(*a, cwd=None):
+    p = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True, timeout=20)
+    if p.returncode != 0:
+        raise SystemExit("命令没过 {}：{}".format(a, p.stderr[-400:]))
+    return p.stdout.strip()
+
+os.makedirs(BASE, exist_ok=True)
+T = tempfile.mkdtemp(prefix="chains-", dir=BASE)
+R = os.path.join(T, "r"); os.makedirs(R)
+def w(rel, text, root=R):
+    p = os.path.join(root, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f: f.write(text)
+CFG = {
+    "core_full_paths": ["src/core.py"],
+    "cross_platform_paths": ["src/win*"],
+    "max_incremental_files": 5,
+    "leaf_ui_paths": ["ui/*.css", "ui/*.html"],
+    "max_incremental_chains": 2,
+    "chains": [
+        {"id": "pay-ui", "paths": ["src/pay/**"], "contracts": ["contract://pay"], "maps": ["features/pay.md"],
+         "assertions": [{"cli_exec": "python3 -m pay"}, {"ui_hard": "pay-button"}]},
+        {"id": "pay-api", "paths": ["src/api/**"], "contracts": ["contract://pay"], "maps": ["features/pay-api.md"],
+         "assertions": ["restart-persist-check", {"e2e_flow": "pay"}]},
+        {"id": "search", "paths": ["src/search/**"], "contracts": [], "maps": ["features/search.md"],
+         "assertions": [{"cli_exec": "search-test"}]},
+        {"id": "core-cross-cover", "paths": ["src/core.py", "src/win32.py"], "contracts": [], "maps": ["features/core-cross.md"],
+         "assertions": [{"cli_exec": "core-cross-test"}]}
+    ]
+}
+def cfg_text(): return json.dumps(CFG, ensure_ascii=False, sort_keys=True) + "\n"
+w(".factory/impact.json", cfg_text())
+for rel in ("src/pay/upstream.py", "src/api/downstream.py", "src/search/x.py", "src/core.py", "src/win32.py", "ui/a.css", "ui/b.css", "docs/guide.md"):
+    w(rel, "x\n")
+run("git", "init", "-q", cwd=R); run("git", "config", "user.name", "t", cwd=R); run("git", "config", "user.email", "t@x", cwd=R)
+run("git", "add", "-A", cwd=R); run("git", "commit", "-qm", "init", cwd=R)
+# 1. 局部展示文件 → L1；无命中链路
+leaf_files = ["ui/a.css", "ui/b.css"]
+r = impact_chains.compute_chains(R, R, files=leaf_files)
+chk(r["tier"] == "L1" and r["chains"] == [] and r["blind_files"] == [] and r["doc_only"] is False, "两个 leaf 样式文件应 L1：%s" % json.dumps(r, ensure_ascii=False))
+# 2. 上游契约文件 → L2；同 contract 的本仓链路扩展进去，无关链不进；地图和断言精确
+r = impact_chains.compute_chains(R, R, files=["src/pay/upstream.py"])
+ids = [c["id"] for c in r["chains"]]
+exp_assert = [{"cli_exec": "python3 -m pay"}, {"ui_hard": "pay-button"}, "restart-persist-check", {"e2e_flow": "pay"}]
+chk(r["tier"] == "L2" and ids == ["pay-ui", "pay-api"] and r["maps"] == ["features/pay.md", "features/pay-api.md"] and r["assertions"] == exp_assert,
+    "契约联动链不精确：ids=%s maps=%s assertions=%s" % (ids, r["maps"], json.dumps(r["assertions"], ensure_ascii=False)))
+chk("features/search.md" not in r["maps"], "无关链路进了必走地图")
+# 3. 跨仓 topology：存在的兄弟仓记 HEAD、同契约链路并入；缺失的进 missing_peers
+P = os.path.join(T, "peer"); os.makedirs(P)
+peer_cfg = json.dumps({"chains": [{"id": "peer-pay", "paths": ["server/**"], "contracts": ["contract://pay"],
+    "maps": ["features/peer-pay.md"], "assertions": [{"cli_exec": "peer-pay-test"}]}]})
+w(".factory/impact.json", peer_cfg, root=P)
+w("server/pay.py", "x\n", root=P)
+run("git", "init", "-q", cwd=P); run("git", "config", "user.name", "t", cwd=P); run("git", "config", "user.email", "t@x", cwd=P)
+run("git", "add", "-A", cwd=P); run("git", "commit", "-qm", "peer", cwd=P)
+peer_sha = run("git", "rev-parse", "HEAD", cwd=P)
+topology_text = json.dumps({"peers": [{"name": "good", "path": "../peer"}, {"name": "gone", "path": "../gone"}]})
+w(".factory/topology.json", topology_text)
+r = impact_chains.compute_chains(R, R, files=["src/pay/upstream.py"])
+ids = [c["id"] for c in r["chains"]]
+chk(r["tier"] == "L2" and ids == ["pay-ui", "pay-api", "peer-pay"] and r["peer_shas"].get("good") == peer_sha and r["missing_peers"] == ["gone"] and "features/peer-pay.md" in r["maps"],
+    "跨仓契约联动不对：tier=%s ids=%s shas=%s missing=%s maps=%s" % (r["tier"], ids, r["peer_shas"], r["missing_peers"], r["maps"]))
+# 兄弟仓目录存在但 impact.json 损坏：不是 missing_peers，和本仓坏配置一样 fail-closed 升 L3；本机没有的 gone 仍只记 missing_peers
+w(".factory/impact.json", "{坏 json", root=P)
+r = impact_chains.compute_chains(R, R, files=["src/pay/upstream.py"])
+chk(r["tier"] == "L3" and "兄弟仓 good 的 .factory/impact.json 坏了" in r["reason"] and r["missing_peers"] == ["gone"],
+    "兄弟仓坏配置应 L3 且 reason 写明：tier=%s missing=%s reason=%s" % (r["tier"], r["missing_peers"], r["reason"]))
+w(".factory/impact.json", peer_cfg, root=P)
+# 兄弟仓 impact.json 读不了（这里是同名目录占位，和权限无关）同样 fail-closed
+ip = os.path.join(P, ".factory", "impact.json")
+os.rename(ip, ip + ".keep")
+os.mkdir(ip)
+r = impact_chains.compute_chains(R, R, files=["src/pay/upstream.py"])
+chk(r["tier"] == "L3" and "兄弟仓 good 的 .factory/impact.json 坏了" in r["reason"],
+    "兄弟仓配置读不了应 L3：%s" % r["reason"])
+os.rmdir(ip)
+os.rename(ip + ".keep", ip)
+# 损坏 topology.json：即使输入本身是 leaf、没有命中链路，也不能被跳过校验
+w(".factory/topology.json", "{坏 json")
+r = impact_chains.compute_chains(R, R, files=leaf_files)
+chk(r["tier"] == "L3" and "topology.json" in r["reason"], "损坏 topology.json 应独立升 L3：%s" % json.dumps(r, ensure_ascii=False))
+w(".factory/topology.json", topology_text)
+r = impact_chains.compute_chains(R, R, files=["src/pay/upstream.py"])
+chk(r["tier"] == "L2" and r["missing_peers"] == ["gone"], "恢复兄弟仓配置和 topology 后仍应 L2：%s" % r["reason"])
+# 4. Fail-Closed：核心、跨平台、盲区、行为文档、坏 topology、坏配置、非法 extra_signals 都由“只被这一条守卫挡着”的输入钉死；
+#    太多文件、太多链、git 失败、断言形状坏、熔断跳着也 L3
+r = impact_chains.compute_chains(R, R, files=["src/core.py"])
+chk(r["tier"] == "L3" and "核心公共文件" in r["reason"] and "盲区" not in r["reason"],
+    "核心守卫独立输入应 L3（撤掉 core 守卫时因命中 core-cross-cover 链而变 L2）：%s" % json.dumps(r, ensure_ascii=False))
+r = impact_chains.compute_chains(R, R, files=["src/win32.py"])
+chk(r["tier"] == "L3" and "跨平台文件" in r["reason"] and "盲区" not in r["reason"],
+    "跨平台守卫独立输入应 L3（撤掉 cross 守卫时因命中 core-cross-cover 链而变 L2）：%s" % json.dumps(r, ensure_ascii=False))
+r = impact_chains.compute_chains(R, R, files=["src/pay/upstream.py", "src/other.py"])
+chk(r["tier"] == "L3" and "盲区文件" in r["reason"] and "核心公共文件" not in r["reason"] and "跨平台文件" not in r["reason"],
+    "链路命中文件+盲区文件混合应 L3（撤掉盲区守卫时两条 pay 链不超上限、变 L2）：%s" % json.dumps(r, ensure_ascii=False))
+r = impact_chains.compute_chains(R, R, files=["AGENTS.md"])
+chk(r["tier"] == "L3" and r["doc_only"] is False and "盲区文件" in r["reason"],
+    "行为规范文档 AGENTS.md 不得按纯文档放水（若误认 doc_only 会变 L1）：%s" % json.dumps(r, ensure_ascii=False))
+for files, why in ((["ui/f%d.css" % i for i in range(6)], "太多文件"), (["src/pay/upstream.py", "src/search/x.py"], "太多链")):
+    r = impact_chains.compute_chains(R, R, files=files)
+    chk(r["tier"] == "L3", "%s 应 L3：%s" % (why, json.dumps(r, ensure_ascii=False)))
+r = impact_chains.compute_chains(R, R, base="origin/nope")
+chk(r["tier"] == "L3" and "取不到改动文件" in r["reason"], "git diff 失败应 L3")
+orig = open(os.path.join(R, ".factory", "impact.json"), encoding="utf-8").read()
+w(".factory/impact.json", "{坏 json")
+r = impact_chains.compute_chains(R, R, files=leaf_files)
+chk(r["tier"] == "L3" and "项目映射坏了" in r["reason"], "impact.json 损坏应 L3")
+bad = json.loads(orig); bad["chains"][0]["assertions"] = [{"unknown": "x"}]
+w(".factory/impact.json", json.dumps(bad))
+r = impact_chains.compute_chains(R, R, files=leaf_files)
+chk(r["tier"] == "L3" and "assertions" in r["reason"], "断言对象形状坏应 L3：%s" % r["reason"])
+w(".factory/impact.json", orig)
+os.makedirs(os.path.join(R, ".factory", "pump"), exist_ok=True)
+w(".factory/pump/incr-breaker.json", json.dumps({"tripped": True, "reason": "测试跳闸"}))
+r = impact_chains.compute_chains(R, R, files=leaf_files)
+chk(r["tier"] == "L3" and "熔断" in r["reason"], "熔断跳着应 L3")
+os.remove(os.path.join(R, ".factory", "pump", "incr-breaker.json"))
+# 5. 旧项目无 chains：1..3 个不可能内嵌脚本的样式/位图/字体文件 L1；.html/.svg、超过 3 个和业务文件安全回退 L3
+w(".factory/impact.json", json.dumps({"max_incremental_files": 12}))
+r1 = impact_chains.compute_chains(R, R, files=["a.css", "b.css"])
+r2 = impact_chains.compute_chains(R, R, files=["src/biz.py"])
+chk(r1["tier"] == "L1" and r1["legacy_no_chains"] is True, "旧项目两个小样式文件应 L1：%s" % r1)
+chk(r2["tier"] == "L3" and "emit-chains" in r2["reason"], "旧项目业务文件应回退 L3 并提示 emit-chains：%s" % r2["reason"])
+for f in ("page.html", "icon.svg"):
+    r = impact_chains.compute_chains(R, R, files=[f])
+    chk(r["tier"] == "L3" and "emit-chains" in r["reason"], "旧项目改一个 %s 应回退 L3：%s" % (f, r["reason"]))
+r = impact_chains.compute_chains(R, R, files=["a.css", "b.css", "c.css", "d.css"])
+chk(r["tier"] == "L3" and "emit-chains" in r["reason"], "旧项目改 4 个 css 超过小范围应回退 L3：%s" % r["reason"])
+r = impact_chains.compute_chains(R, R, files=["a.css", "b.scss"])
+chk(r["tier"] == "L1", "旧项目两个样式文件仍应 L1：%s" % r["reason"])
+w(".factory/impact.json", json.dumps({"max_incremental_files": 12, "leaf_ui_paths": ["ui/*.html", "ui/*.svg"]}))
+for f in ("ui/page.html", "ui/icon.svg"):
+    r = impact_chains.compute_chains(R, R, files=[f])
+    chk(r["tier"] == "L1", "旧项目显式 leaf_ui_paths 里的 %s 才算叶、应 L1：%s" % (f, r["reason"]))
+w(".factory/impact.json", orig)
+# 6. 纯文档；graph 双接缝；force/extra_signals 单调只升不降
+r = impact_chains.compute_chains(R, R, files=["docs/guide.md"])
+chk(r["tier"] == "L1" and r["doc_only"] is True, "纯文档应 L1")
+g = {"provider": "none", "fresh": False}
+chk(r["graph"] == g and impact.compute_plan(R, R, base="HEAD").get("graph") == g, "graph 槽位缺失或不是默认值")
+base_l1 = impact_chains.compute_chains(R, R, files=leaf_files)["tier"]
+chk(base_l1 == "L1", "升档用例前提应是 L1")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"non_leaf_callers": ["app"]})["tier"] == "L2", "L1+non_leaf_callers 应升 L2")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"uncovered_files": ["scripts/x.sh"]})["tier"] == "L2", "L1+uncovered_files 应升 L2")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"cross_tier_files": ["src/other.py"]})["tier"] == "L2", "L1+cross_tier_files 应升 L2")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"cross_tier_files": ["src/core.py"]})["tier"] == "L3", "cross_tier 命中核心应升 L3")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"cross_repo_hits": ["peer:src/pay"]})["tier"] == "L3", "L1+cross_repo_hits 应升 L3")
+for sig in ([], "bad", {"non_leaf_callers": 123}, {"non_leaf_callers": {"a": 1}}, {"non_leaf_callers": ["ok", 1]}):
+    r = impact_chains.compute_chains(R, R, files=leaf_files, extra_signals=sig)
+    chk(r["tier"] == "L3" and "extra_signals 形状不对" in r["reason"], "非法 extra_signals 应 fail-closed 升 L3：sig=%r result=%s" % (sig, json.dumps(r, ensure_ascii=False)))
+r = impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"non_leaf_callers": None, "future_signal": "ok"})
+chk(r["tier"] == "L1", "null/字符串形状合法的 extra_signals 不应误升档：%s" % json.dumps(r, ensure_ascii=False))
+for sig in (None, {}, {"non_leaf_callers": []}, {"non_leaf_callers": ["x"], "cross_repo_hits": []}):
+    r = impact_chains.compute_chains(R, R, files=["src/core.py"], extra_signals=sig)
+    chk(r["tier"] == "L3", "静态 L3 传入 extra_signals 绝不降档：%s" % json.dumps(r, ensure_ascii=False))
+chk(impact_chains.compute_chains(R, R, files=leaf_files, force_tier="L2")["tier"] == "L2", "force L2 应升 L2")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, force_tier="L3")["tier"] == "L3", "force L3 应升 L3")
+chk(impact_chains.compute_chains(R, R, files=["src/pay/upstream.py"], force_tier="L1")["tier"] == "L2", "force L1 不许降档")
+# 7. CLI：chains --json 合法、摘要出口 0；emit-chains 合法且不覆写配置
+with open(os.path.join(R, "ui", "a.css"), "a", encoding="utf-8") as f: f.write("/* x */\n")
+run("git", "add", "ui/a.css", cwd=R); run("git", "commit", "-qm", "ui", cwd=R)
+p = subprocess.run([sys.executable, os.path.join(H, "scripts", "impact.py"), "chains", "--root", R, "--wt", R, "--base", "HEAD~1", "--json"], capture_output=True, text=True, timeout=20)
+chk(p.returncode == 0 and json.loads(p.stdout)["tier"] == "L1", "chains --json 出口不对：rc=%s out=%s err=%s" % (p.returncode, p.stdout[:200], p.stderr[:200]))
+p = subprocess.run([sys.executable, os.path.join(H, "scripts", "impact.py"), "chains", "--root", R, "--wt", R, "--base", "HEAD~1"], capture_output=True, text=True, timeout=20)
+chk(p.returncode == 0 and "档位：L1" in p.stdout, "chains 摘要出口不对：%s" % p.stdout[:200])
+before = open(os.path.join(R, ".factory", "impact.json"), encoding="utf-8").read()
+p = subprocess.run([sys.executable, os.path.join(H, "scripts", "impact.py"), "emit-chains", "--root", R], capture_output=True, text=True, timeout=20)
+skel = json.loads(p.stdout) if p.returncode == 0 else {}
+after = open(os.path.join(R, ".factory", "impact.json"), encoding="utf-8").read()
+skel_leaf = skel.get("leaf_ui_paths") or []
+chk(p.returncode == 0 and "leaf_ui_paths" in skel and "max_incremental_chains" in skel and isinstance(skel.get("chains"), list) and before == after,
+    "emit-chains 出口或不覆写不对：rc=%s err=%s" % (p.returncode, p.stderr[:200]))
+chk(any(impact.match("site/top.css", x) for x in skel_leaf) and any(impact.match("site/deep/top.css", x) for x in skel_leaf) and "site/*.css" in skel_leaf and "site/**/*.css" in skel_leaf,
+    "emit-chains 的 leaf_ui_paths 要同时能配顶层和嵌套目录：%s" % skel_leaf)
+print("impact-chains ok")
+PYCHAINS
+r=$?; [ $r = 0 ] || cat "$T/chains.out"; ok "分级链路影响面：L1/L2/L3 自动定档、契约同仓/跨仓联动、盲区与坏配置 Fail-Closed、旧项目兼容、graph 双接缝、extra_signals 只升不降、CLI 出口" $r

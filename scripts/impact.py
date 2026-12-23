@@ -3,7 +3,7 @@
 Input:  改动文件（作者工作树里 git diff --name-only <基线>...HEAD，按分叉点算；基线是 origin/FAC_BASE，缺省 origin/main）；
         项目映射 .factory/impact.json（可选：core_full_paths、cross_platform_paths、max_incremental_files、rules、incremental_cmd）；
         作者交活时顺手写的 _tmp/evidence/impact.json（在工作树里，可选，不超过 20 行；没写、写坏了都当没有）
-Output: compute_plan → {"mode": "incremental"|"full", "reason", "changed_files", "cross_platform", "tests", "features", "most_likely_to_break"}，
+Output: compute_plan → {"mode": "incremental"|"full", "reason", "changed_files", "cross_platform", "tests", "features", "most_likely_to_break", "graph"}，
         泵的 CI 那道读它（scripts/pump.py 的 ci_main）；指标账 _tmp/factory/metrics-incremental.jsonl（一行一条）；
         熔断器 .factory/pump/incr-breaker.json
 Pos:    规则只有一条：最终必测集 = 确定性底线 ∪ 作者加的。底线由项目映射的规则和静态推导得出，作者只能往里加、减不掉
@@ -11,7 +11,7 @@ Pos:    规则只有一条：最终必测集 = 确定性底线 ∪ 作者加的�
         改动文件数超过 max_incremental_files、碰到核心公共文件、碰到跨平台文件、推不出必测的节、git diff 跑不了、映射文件坏了。
         合批、发版、主线推送不走这里，永远全量（.github/workflows/check.yml、scripts/ci-ok.py）。
         命令行：plan（打这一轮的清单）、emit-author（给作者写评估的骨架，改动文件由脚本填）、breaker-status（看熔断器，够条件就跳）、
-        breaker-reset（人工恢复）、record-full（全量抓到失败时记漏检）。自检在 scripts/selfcheck/ci.sh。
+        breaker-reset（人工恢复）、record-full（全量抓到失败时记漏检）；chains/emit-chains 转 scripts/impact_chains.py 的分级链路定档。自检在 scripts/selfcheck/ci.sh。
 """
 import argparse
 import fnmatch
@@ -332,7 +332,8 @@ def compute_plan(root, wt, base=None, force_full=False, switch_key="FAC_INCR_CI"
     switch_key 是这次用哪个开关（CI 传 FAC_INCR_CI，单件验收传 FAC_INCR_ACCEPT），两个开关互不牵连。"""
     root = os.path.abspath(root)
     wt = os.path.abspath(wt or root)
-    plan = {"mode": "full", "reason": "", "changed_files": [], "cross_platform": False, "tests": [], "features": [], "most_likely_to_break": []}
+    plan = {"mode": "full", "reason": "", "changed_files": [], "cross_platform": False, "tests": [], "features": [], "most_likely_to_break": [],
+            "graph": {"provider": "none", "fresh": False}}   # 0.15 图谱接缝：现在固定无图谱，fulltest/调用方原样透传
 
     def full(reason, **kw):
         plan["reason"] = reason
@@ -573,6 +574,12 @@ def main(argv):
     p2.add_argument("--base")
     sub.add_parser("breaker-status", parents=[common], help="看熔断器（够条件就跳）")
     sub.add_parser("breaker-reset", parents=[common], help="人工恢复：熔断器松开，重新数")
+    p4 = sub.add_parser("chains", parents=[common], help="分级链路影响面定档（L1/L2/L3，scripts/impact_chains.py）")
+    p4.add_argument("--wt")
+    p4.add_argument("--base")
+    p4.add_argument("--tier", default="auto", choices=("auto", "L1", "L2", "L3"), help="auto 走确定性规则；写 L1/L2/L3 只许升档，不许降档")
+    p4.add_argument("--json", action="store_true", help="打 JSON（缺省打人类可读摘要）")
+    sub.add_parser("emit-chains", parents=[common], help="打 chains 配置骨架，不覆写已有 .factory/impact.json")
     p3 = sub.add_parser("record-full", parents=[common], help="全量抓到失败：这个提交增量放过过就记漏检，打建议补的映射")
     p3.add_argument("--sha", required=True)
     p3.add_argument("--failed", default="", help="没过的节（作业名、分片名），逗号分开")
@@ -589,6 +596,23 @@ def main(argv):
         if err:
             print("改动文件没取到：{}".format(err), file=sys.stderr)
         return rc or (3 if err else 0)
+    if a.cmd == "chains":
+        import impact_chains   # scripts/impact_chains.py：分级链路影响面引擎（这里懒导入，不影响 plan 热路径）
+        r = impact_chains.compute_chains(root, a.wt or root, base=a.base, force_tier=None if a.tier == "auto" else a.tier)
+        if a.json:
+            print(json.dumps(r, ensure_ascii=False, indent=1))
+        else:
+            print("档位：{}".format(r["tier"]))
+            print("原因：{}".format(r["reason"]))
+            print("链路：{}".format("、".join(c.get("id", "") for c in r["chains"]) or "无"))
+            print("必走地图：{}".format("、".join(r["maps"]) or "无"))
+            print("盲区文件：{}".format("、".join(r["blind_files"]) or "无"))
+            print("缺失兄弟仓：{}".format("、".join(r["missing_peers"]) or "无"))
+        return 0
+    if a.cmd == "emit-chains":
+        import impact_chains
+        print(impact_chains.emit_chains_skeleton(root), end="")
+        return 0
     if a.cmd == "breaker-status":
         print(json.dumps(breaker_status(root), ensure_ascii=False))
         return 0
