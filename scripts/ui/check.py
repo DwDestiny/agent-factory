@@ -10,7 +10,7 @@
 #         out/fabrications.json（每家编造几次，没编的写 0）；屏幕上一行汇总。意见或量数文件坏了退出 2。
 import argparse, json, os, re, sys
 
-KINDS = ("overlap", "clipped", "contrast", "misaligned", "overflow-x", "console", "tap-size")
+KINDS = ("overlap", "clipped", "contrast", "misaligned", "overflow-x", "console", "tap-size", "broken-img", "placeholder")
 NARROW = ("tap-size",)   # 只在窄屏量
 NARROW_BELOW = 480        # 宽到这个数以内算窄屏
 UNMEASURABLE = "没法量"    # 量数一条的 detail 以它起头：这块量不了，要人看

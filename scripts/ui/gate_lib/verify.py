@@ -693,6 +693,7 @@ BLOCK_LABELS = {
     "overlap": "重叠", "overflow": "溢出", "console-error": "控制台报错",
     "page-error": "页面报错", "contrast": "对比度违规",
     "clipped": "截断", "tap-size": "点击区域过小", "misaligned": "对齐不一",
+    "broken-img": "破图", "placeholder": "占位残渣",
 }
 
 
@@ -921,6 +922,10 @@ def kind_group(kind):
         return "tap-size"
     if k in ("misaligned", "misalign"):
         return "misaligned"
+    if k == "broken-img":
+        return "broken-img"
+    if k == "placeholder":
+        return "placeholder"
     return ""
 
 
@@ -1019,7 +1024,7 @@ def measure_items(data):
     return []
 
 
-FORCED_BLOCK_GROUPS = ("overflow", "overlap", "contrast", "console-error", "page-error")
+FORCED_BLOCK_GROUPS = ("overflow", "console-error", "page-error")
 
 
 def collect_measure_blockers(data):

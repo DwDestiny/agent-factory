@@ -1,8 +1,8 @@
 // 量页面里的毛病：在页面里执行，返回接口第 10 节那种数组，一条是
 //   {"page","state","width","kind","selector","text","box":[x,y,w,h],"detail","level":"卡点|改善"}
-// kind 只有 overlap、clipped、contrast、misaligned、overflow-x、tap-size（console 不归这里）。用法：uiMeasure({page, state, width})，
+// kind 只有 overlap、clipped、contrast、misaligned、overflow-x、tap-size、broken-img、placeholder（console 不归这里）。用法：uiMeasure({page, state, width})，
 // width 不写取窗口宽；width 不超过 480 才量点击区域。只读页面，不改它。
-// 什么算卡点：字被切掉又没有省略号（看错）、一大块被盖住（办不成）、对比度不到 2（看不清）。其余算改善。
+// 什么算卡点：字被切掉又没有省略号（看错）、一大块被盖住（办不成）、对比度不到 2（看不清）、整页横向溢出、破图、代码占位残渣。其余算改善。
 //
 // 认得出的“故意叠放”（都不报）：
 //   弹层   dialog、role=dialog/alertdialog/tooltip/menu/listbox、aria-modal：它和里面的东西，跟外面的互不相报；被它盖住的不报
@@ -17,6 +17,7 @@
   const REPLACE = { IMG: 1, SVG: 1, VIDEO: 1, CANVAS: 1, PICTURE: 1, HR: 1 };
   const TOP = { dialog: 1, alertdialog: 1, tooltip: 1, menu: 1, listbox: 1 };
   const SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, HEAD: 1 };
+  const PH_SKIP = { CODE: 1, PRE: 1, KBD: 1, SAMP: 1, SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, HEAD: 1 };
   const attr = (el, n) => (el.getAttribute ? el.getAttribute(n) : null);
   const tag = (el) => String(el.tagName || "").toUpperCase();
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -68,11 +69,14 @@
     const num = (v, d) => { const f = parseFloat(v); return f >= 0 ? f : d; };
 
     // 1. 走一遍页面，记下每个元素的框、算好的样式；看不见的、script 这些、data-measure="ignore" 里的都跳过
-    const els = [], texts = [];
-    (function walk(node, ignored) {
+    const els = [], texts = [], phTexts = [];
+    (function walk(node, ignored, noPh) {
       for (const n of node.childNodes || []) {
         if (n.nodeType === 3) {
-          if (/\S/.test(n.data || "")) texts.push({ node: n, parent: node });
+          if (/\S/.test(n.data || "")) {
+            texts.push({ node: n, parent: node });
+            if (!noPh) phTexts.push({ node: n, parent: node });   // 占位残渣只看可见正文，跳过代码块与 aria-hidden 里
+          }
           continue;
         }
         if (n.nodeType !== 1 || SKIP[tag(n)]) continue;
@@ -80,9 +84,9 @@
         const s = cs(n), r = n.getBoundingClientRect();
         if (ig || s.display === "none" || s.visibility === "hidden" || num(s.opacity, 1) < 0.05 || r.width < 1 || r.height < 1) continue;
         els.push({ el: n, s, b: [r1(r.left), r1(r.top), r1(r.width), r1(r.height)] });
-        walk(n, ig);
+        walk(n, ig, noPh || !!PH_SKIP[tag(n)] || attr(n, "aria-hidden") === "true");
       }
-    })(doc.body, false);
+    })(doc.body, false, !!PH_SKIP[tag(doc.body)] || attr(doc.body, "aria-hidden") === "true");
     const byEl = new Map(els.map((e) => [e.el, e]));
     const related = (a, b) => { const a0 = a; for (; a; a = a.parentNode) if (a === b) return true; for (; b; b = b.parentNode) if (b === a0) return true; return false; };
     const isClick = (el) => { const t = tag(el); return (t === "A" && el.hasAttribute("href")) || t === "BUTTON" || t === "INPUT" || t === "SELECT" || t === "TEXTAREA" || t === "LABEL" || t === "SUMMARY"
@@ -104,7 +108,28 @@
 
     // 3. 整页横向溢出：只看文档根，局部横向滚动的不算
     const de = doc.documentElement;
-    if (de && de.scrollWidth > de.clientWidth + EPS) push("overflow-x", de, [0, 0, r1(de.clientWidth), r1(view.innerHeight || 0)], "整页横向多出 " + r1(de.scrollWidth - de.clientWidth) + "px", "改善");
+    if (de && de.scrollWidth > de.clientWidth + EPS) push("overflow-x", de, [0, 0, r1(de.clientWidth), r1(view.innerHeight || 0)], "整页横向多出 " + r1(de.scrollWidth - de.clientWidth) + "px", "卡点");
+
+    // 3b. 破图：可见、没被忽略、已经加载完（complete === true）但自然宽度是 0 的图片。lazy 未加载完的不报
+    for (const e of els) {
+      if (tag(e.el) === "IMG" && e.el.complete === true && e.el.naturalWidth === 0)
+        push("broken-img", e.el, e.b, "图片加载失败：已经加载完（complete=true）但 naturalWidth 为 0", "卡点", attr(e.el, "alt") || textOf(e.el));
+    }
+
+    // 3c. 代码占位残渣：可见文本里漏出 lorem ipsum、TODO/FIXME、[object Object]、独立的 undefined/NaN
+    const PH = [
+      [/\blorem\s+ipsum\b/i, "lorem ipsum"],
+      [/\b(?:TODO|FIXME)\b\s*[:：]?/, "TODO/FIXME"],
+      [/\[object Object\]/, "[object Object]"],
+      [/(?<![A-Za-z0-9_])(?:undefined|NaN)(?![A-Za-z0-9_])/, "undefined/NaN"],
+    ];
+    for (const t of phTexts) {
+      const raw = t.node.data || "";
+      const hit = PH.filter((p) => p[0].test(raw));
+      if (!hit.length) continue;
+      const par = t.parent;
+      push("placeholder", par, byEl.has(par) ? byEl.get(par).b : box(par), "占位残渣：" + hit.map((p) => p[1]).join("、"), "卡点", raw.replace(/\s+/g, " ").trim().slice(0, 40));
+    }
 
     // 4. 文字被截断：横着或竖着伸出了最近一个会裁的祖先的内框；有省略号的、要滚动才看得到的另标
     const scroll = (v) => v === "auto" || v === "scroll", clipSeen = new Set();
