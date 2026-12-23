@@ -623,3 +623,133 @@ has "$o" '四维缺 能通、能用、好用、好看' && ! has "$o" '完整测�
 [ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F4 变体 a=$ft_a b=$ft_b--"; printf '%s\n' "$o"; }
 ok "完整测试 F4：四维拒绝 过、不过 / 过 或 不过 / 过|不过 / 带证据的模糊占位，全部判无效并拒收 VERIFIED" $r
+
+
+# 22. v014-b4 四处小修：fac accept 同家回退留用没写过代码的点名工人、替补不升按量；ciran_state 把只被取消、没有失败步的作业算没跑；
+#     fac health --drop 读 leases 下的占用登记不崩；26 天的冷却收进来时钳到 8 天记，读只认 8 天以内的（fac agents 和 quota.py 同口径）。全用本地假工人和假 gh（真 jq 照 gh --json -q 的样子算 fac 给的筛选）
+# （负向核对：accept 去掉“点名的不是作者、自己能用就留用”，b4a 红；去掉收费档比较，b4b、b4g 红；ciran_state 的 bad 换回“跑没跑过”，b4d1 红；
+#   $CFG 换回 $CF，b4i、b4j 红；fac run 去掉钳位 b4k、b4m 红；钳位落回正好 8 天（不留 60 秒），b4m 的落盘范围和落盘那一秒连读 10 次红；cooling_file 的读上限放宽到 1 年，b4m 红）
+cd "$T/r" || exit 2
+mke2() {   # 假工人 <名字> <同一家（空=自己是一家）> <收费>：起一次身把自己的名字记进 $T/b4ran；验收活照 enga 写结论
+  { printf '#!/usr/bin/env bash\n'; [ -z "$2" ] || printf '# 同一家：%s\n' "$2"; printf '# 收费：%s\necho %s >> "%s/b4ran"\n' "$3" "$1" "$T"; tail -n +2 "$EN/enga"; } > "$EN/$1"; chmod +x "$EN/$1"; }
+mke2 pi "" 订阅; mke2 pi2 pi 订阅; mke2 pi-ant pi 按量; mke2 opencode pi 免费
+mk fc 同家回退; FX="$T/r/_tmp/wt-fc"; mkdir -p _tmp/factory/fca
+printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/fca/brief.md
+CDDL="$HOME/.config/factory/cooldown"
+cool1() { mkdir -p "$CDDL"; printf '%s %s\n' "$1" "${3:-额度用完}" > "$CDDL/$2"; }   # cool1 <恢复时刻 epoch> <工人> [原因]
+acco() { local a r=""; rm -f "$T/b4ran"; FAC_AUTHOR="$1" FAC_ENGINES="$3" FAKE_VERDICT=VERIFIED bash "$F" accept fca "$2" "$FX" 60 > "$T/b4o" 2>&1; a=$?
+  [ -f "$T/b4ran" ] && r="$(tr '\n' ' ' < "$T/b4ran")"; echo "$a $r"; }   # acco <作者> <点名的工人> <本机装的工人>：验一遍，输出“退出码 起身了的工人”（没起身是空，没有文件不去读）
+# a. 作者是 opencode（和 pi 同一家），点名订阅档 pi：pi 没写过代码、自己能用，留用；同家的按量 pi-ant 可用也不切过去
+acco opencode pi "pi pi-ant opencode" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "$r" = "0 pi " ] && has "$(cat "$T/b4o")" '同家验收'; b4a=$?
+[ $b4a = 0 ] || echo "--b4a ${r}-- $(head -6 "$T/b4o")"
+ok "b4a accept 同家回退：点名的工人不是作者、自己能用，留用，不切到同家的按量档（${r}）" $b4a
+# b. 作者是 pi，同家的 pi2 在冷却：同家只剩按量的 pi-ant，不升档，就用 pi 另开会话
+cool1 "$(( $(date +%s) + 7200 ))" pi2; acco pi pi "pi pi2 pi-ant" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "$r" = "0 pi " ]; b4b=$?
+[ $b4b = 0 ] || echo "--b4b ${r}-- $(head -6 "$T/b4o")"
+ok "b4b accept 同家回退：没有不高于它的收费档的替补，就用点名的这家另开会话，不把订阅升到按量（${r}）" $b4b
+# c. 同档（pi2 订阅）、更低档（opencode 免费）的替补没写过代码、能用：照旧换过去
+rm -f "$CDDL/pi2"; acco pi pi "pi pi2 pi-ant" > "$T/b4r"; c1="$(cat "$T/b4r")"; [ "$c1" = "0 pi2 " ]; x1=$?
+acco pi pi "pi opencode" > "$T/b4r"; c2="$(cat "$T/b4r")"; [ "$c2" = "0 opencode " ]; x2=$?
+[ $x1 = 0 ] && [ $x2 = 0 ]; b4c=$?; [ $b4c = 0 ] || echo "--b4c ${c1}/${c2}-- $(head -6 "$T/b4o")"
+ok "b4c accept 同家回退：有同档或更低档、没写过代码的替补，照旧换过去（${c1}/${c2}）" $b4c
+# e. 有异族能用：照旧拒绝同家验收，一个工人都不起
+acco pi pi "pi enga" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "${r%% *}" != 0 ] && [ -z "${r#* }" ] && has "$(cat "$T/b4o")" '换一家验'; b4e=$?
+[ $b4e = 0 ] || echo "--b4e ${r}-- $(head -6 "$T/b4o")"
+ok "b4e 有异族能用时照旧拒绝同家验收（${r}）" $b4e
+# f. 异族只是短冷却：等它，不降级同家验收
+cool1 "$(( $(date +%s) + 600 ))" enga; acco pi pi "pi enga" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "${r%% *}" != 0 ] && [ -z "${r#* }" ] && has "$(cat "$T/b4o")" '不降级同家验收'; b4f=$?
+[ $b4f = 0 ] || echo "--b4f ${r}-- $(head -6 "$T/b4o")"
+ok "b4f 异族只是短冷却时照旧不降级同家验收（${r}）" $b4f
+# g. 异族全长冷却才临时退回同家：同家只剩按量就不升档、用点名的这家；有同档替补照旧换过去
+cool1 "$(( $(date +%s) + 7200 ))" enga; acco pi pi "pi pi-ant enga" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "$r" = "0 pi " ]; b4g=$?
+acco pi pi "pi pi2 enga" > "$T/b4r"; g2="$(cat "$T/b4r")"; rm -f "$CDDL/enga"; [ $b4g = 0 ] && [ "$g2" = "0 pi2 " ]; b4g2=$?
+[ $b4g2 = 0 ] || echo "--b4g ${r}/${g2}-- $(head -6 "$T/b4o")"
+ok "b4g 异族全长冷却退回同家：不升按量（${r}），有同档替补照旧换（${g2}）" $b4g2
+
+# d. ciran_state：被取消的作业没有一步失败/超时，算没跑（跑过 Set up job、checkout 也算）；作业自己失败/超时、或有一步失败/超时，照实报结论
+mkdir -p "$T/b4jq"; cat > "$T/b4jq/gh" <<'EGH'
+#!/usr/bin/env bash
+# 假 gh：run view <运行号> --json jobs,conclusion 把 $CI_JOBS 的作业表交给真 jq，照 gh --json -q 的样子算 fac 给的筛选；别的照答 0
+[ "$1 $2 $4 $5 $6" = "run view --json jobs,conclusion -q" ] && [ -n "${CI_JOBS:-}" ] || { echo 0; exit 0; }
+printf '%s\n' "$CI_JOBS" | jq -r "$7"
+EGH
+chmod +x "$T/b4jq/gh"
+{ sed -n '/^ciran_state() {/,/^ciran_failed_jobs()/p' "$H/scripts/fac" | sed '$d'; printf 'ciran_state "%s" 9\n' "$T/r"; } > "$T/b4cifn.sh"
+cst() { ( export PATH="$T/b4jq:$PATH" CI_JOBS="$1"; bash "$T/b4cifn.sh" ); }   # cst <一趟运行的作业表 JSON>：照 fac 的 ciran_state 判
+SUP='{"name":"Set up job","status":"completed","conclusion":"success"},{"name":"Checkout","status":"completed","conclusion":"success"}'
+FAIL='{"name":"Run tests","status":"completed","conclusion":"failure"}'
+d1="$(cst '{"conclusion":"cancelled","jobs":[{"name":"check (macos-latest)","conclusion":"cancelled","steps":['"$SUP"',{"name":"Run tests","status":"cancelled","conclusion":"cancelled"}]}]}')"
+d2="$(cst '{"conclusion":"failure","jobs":[{"name":"check (ubuntu-latest)","conclusion":"cancelled","steps":['"$SUP","$FAIL"']}]}')"
+d3="$(cst '{"conclusion":"failure","jobs":[{"name":"check (ubuntu-latest)","conclusion":"failure","steps":['"$SUP","$FAIL"']}]}')"
+d4="$(cst '{"conclusion":"timed_out","jobs":[{"name":"check (ubuntu-latest)","conclusion":"timed_out","steps":['"$SUP"',{"name":"Run tests","status":"completed","conclusion":"cancelled"}]}]}')"
+d5="$(cst '{"conclusion":"cancelled","jobs":[{"name":"a","conclusion":"cancelled","steps":['"$SUP"']},{"name":"b","conclusion":"cancelled","steps":['"$SUP"']}]}')"
+d6="$(cst '{"conclusion":"failure","jobs":[{"name":"a","conclusion":"cancelled","steps":['"$SUP"']},{"name":"b","conclusion":"failure","steps":['"$SUP","$FAIL"']}]}')"
+d7="$(cst '{"conclusion":"cancelled","jobs":[{"name":"c","conclusion":"cancelled","steps":['"$SUP"',{"name":"Run tests","status":"completed","conclusion":"timed_out"}]}]}')"
+[ "$d1" = "notrun check (macos-latest)" ]; b4d1=$?; [ $b4d1 = 0 ] || echo "--b4d1 ${d1}（jq: $(command -v jq || echo 没装)）--"
+ok "b4d1 CI 作业被取消、跑过 Set up job 和 checkout 但没有一步失败：算没跑（notrun）" $b4d1
+[ "$d2" = failure ] && [ "$d3" = failure ] && [ "$d4" = timed_out ] && [ "$d6" = failure ] && [ "$d7" = cancelled ]; b4d2=$?
+[ $b4d2 = 0 ] || echo "--b4d2 ${d2}/${d3}/${d4}/${d6}/${d7}--"
+ok "b4d2 CI 作业自己失败/超时、被取消可有一步失败/超时、或别的作业真失败：照实报结论，不当没跑（${d2}/${d3}/${d4}/${d6}/${d7}）" $b4d2
+[ "$d5" = "notrun a、b" ]; b4d3=$?
+ok "b4d3 一趟里几个作业都是干干净净被取消的：一起列进没跑（${d5}）" $b4d3
+
+# i. fac health --drop：记录里的占用登记在本机 leases 目录下，不崩，过得了 fac 这边的核对（往下交给驱动，驱动见本机没有要丢的引用才拒）；不在的照旧拒
+D="$T/r/_tmp/factory/dj/out-wk"; mkdir -p "$D" "$HOME/.config/factory/leases"; : > "$HOME/.config/factory/leases/dj-wk.json"; : > "$T/b4-elsewhere.json"
+drec() { printf 'FAC_PLACE_CONN=pc\nFAC_JOB=dj\nFAC_ENGINE=wk\nFAC_WORKTREE=%s\nFAC_DROP_SHA=%s\nFAC_LEASE_FILE=%s\n' "$FX" "$(git -C "$FX" rev-parse HEAD)" "$1" > "$D/discard.env"; }
+drec "$HOME/.config/factory/leases/dj-wk.json"; bash "$F" health --drop dj wk > "$T/b4o" 2>&1; a=$?; oa="$(cat "$T/b4o")"
+has "$oa" '本机没有 refs/fac/dj' && ! has "$oa" 'unbound variable' && ! has "$oa" '不丢：记录里的占用登记'; b4i=$?
+[ $b4i = 0 ] || echo "--b4i rc=${a}-- $(head -6 "$T/b4o")"
+ok "b4i health --drop：占用登记在本机 leases 目录下的，不报 CF: unbound variable，过得了核对交到驱动（rc=${a}）" $b4i
+drec "$T/b4-elsewhere.json"; bash "$F" health --drop dj wk > "$T/b4o" 2>&1; a=$?; oa="$(cat "$T/b4o")"
+has "$oa" '不在本机 leases 目录里' && ! has "$oa" 'unbound variable' && [ $a -ne 0 ]; b4j=$?
+[ $b4j = 0 ] || echo "--b4j rc=${a}-- $(head -6 "$T/b4o")"
+ok "b4j health --drop：占用登记不在本机 leases 目录里的照旧拒下，远程没动（rc=${a}）" $b4j
+rm -rf "$T/r/_tmp/factory/dj"
+
+# k. fac run 收冷却：工人报 26 天（月度重置），钳到 8 天记、原因照留、说一声；报 1 年以外的、非数字的、过去时刻的才是写坏了，不记
+cat > "$EN/cool26" <<'ECD'
+#!/usr/bin/env bash
+printf '%s 月度重置\n' "${FAKE_CD:-$(( $(date +%s) + 2246400 ))}" > "$3/cooldown"; echo 1 > "$3/rc"; exit 1
+ECD
+chmod +x "$EN/cool26"; mkdir -p _tmp/factory/cj; printf '# 任务\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/cj/brief.md
+rm -f "$CDDL/cool26"; FAC_ENGINES=cool26 bash "$F" run cool26 cj "$FX" 60 审查 > "$T/b4o" 2>&1; a=$?
+now=$(date +%s); t="$(awk '{print $1}' "$CDDL/cool26" 2>/dev/null)"; w="$(cut -s -d' ' -f2- "$CDDL/cool26" 2>/dev/null)"
+[ -n "$t" ] && [ "$t" -gt "$now" ] && [ "$t" -le $(( now + 691200 )) ] && [ "$w" = 月度重置 ] && has "$(cat "$T/b4o")" '最多按 8 天记'; b4k=$?
+[ $b4k = 0 ] || echo "--b4k rc=${a} t=${t} w=${w}-- $(head -6 "$T/b4o")"
+ok "b4k fac run 收到 26 天的冷却：钳到 8 天记下，原因照留，说一声最多按 8 天记（到 ${t}）" $b4k
+b4l=0; for g in 99999999999 abc 1; do rm -f "$CDDL/cool26"; FAKE_CD=$g FAC_ENGINES=cool26 bash "$F" run cool26 cj "$FX" 60 审查 > "$T/b4o" 2>&1
+  [ ! -e "$CDDL/cool26" ] || { b4l=1; echo "--b4l ${g} 记下了: $(cat "$CDDL/cool26")--"; }; done
+ok "b4l fac run 收到 1 年以外的、非数字的、过去时刻的冷却：当写坏了，不记" $b4l
+# m. 冷却读口径只有一个：fac agents 和 quota.py（fac next、泵、dispatch 共用的 engine_block_line）都只认 8 天以内的冷却文件，谁也不多认，不会一边报冷却、一边派进去。
+#    b4k 落盘的（26 天钳到 8 天以内，离上限留 60 秒）：两边都算冷却中，到点时刻都照文件上写的；手写 8 天以内的：两边都算；手写上去的超 8 天的：两边都不算在冷却；
+#    报 1 年以外的垃圾时刻：fac run 不记，两边都不算在冷却。落盘那一秒里连着读 10 次也一样：读侧只认严格小于 8 天的，正好落在 8 天上限上的那份同一秒读不到
+arow() { FAC_ENGINES="$1" bash "$F" agents > "$T/b4o" 2>&1; grep "^$1：" "$T/b4o"; }   # fac agents 里这家的那一行（表格按空格对齐）
+mkdir -p "$T/b4dt"; printf '#!/usr/bin/env bash\n[ "$*" = "+%%s" ] && [ -n "${FAKE_NOW:-}" ] && { printf "%%s\\n" "$FAKE_NOW"; exit 0; }\nexec "%s" "$@"\n' "$(command -v date)" > "$T/b4dt/date"; chmod +x "$T/b4dt/date"   # 假 date：只接 +%s，答 ${FAKE_NOW}；别的照转真 date
+arow_at() { PATH="$T/b4dt:$PATH" FAKE_NOW="$2" FAC_ENGINES="$1" bash "$F" agents > "$T/b4o" 2>&1; grep "^$1：" "$T/b4o"; }   # 同 arow，读的那一秒钉成 <落盘的那一秒>
+acool_at() { has "$(arow_at "$1" "$2")" "冷却中：额度用完，到 $3 恢复（月度重置）"; }   # 钉在 $2 那一秒读，fac agents 报它冷却中、到点照文件上写的
+afree() { local r; r="$(arow "$1")"; [[ "$r" =~ ^"$1："[[:space:]]+可用[[:space:]] ]]; }   # fac agents 报它可用（状态列是“可用”）
+acool() { has "$(arow "$1")" "冷却中：额度用完，到 $2 恢复（月度重置）"; }   # fac agents 报它冷却中、到点时刻照文件上写的（acool <工人> <MM-DD HH:MM>）
+qcool() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import quota; b = quota.engine_block_line("", sys.argv[2], priority=True); print("cat=%s until=%s say=%s" % (b[1], b[2], b[0]))' "$H/scripts" "$1" 2>&1; }   # quota.py 读侧的判定：类别、恢复时刻、整行
+qat() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import quota; b = quota.engine_block_line("", sys.argv[2], priority=True, now=float(sys.argv[3]) + int(sys.argv[4]) / 10.0); print("cat=%s until=%s" % (b[1], b[2]))' "$H/scripts" "$1" "$2" "$3" 2>&1; }   # 同 qcool，读的时刻钉在 $2 那一秒过了 $3/10 秒
+qfree() { case "$(qcool "$1")" in cat=cooling*) return 1;; cat=*) return 0;; *) return 1;; esac; }   # quota.py 跑出了结果、且不因冷却挡
+wfile() { python3 -c 'import sys,time; print(time.strftime("%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$1"; }   # 跨天的恢复时刻 → MM-DD HH:MM（fac 的 fmt_when 和 quota.py 的 cooling_clock 都这么写）
+msec() { python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$1" 2>/dev/null; }   # 文件落盘的那一秒
+rm -f "$CDDL/cool26"; FAC_ENGINES=cool26 bash "$F" run cool26 cj "$FX" 60 审查 > "$T/b4o" 2>&1   # 再收一次 26 天的（b4l 收尾时把 b4k 落盘的那份删了）
+t="$(awk '{print $1}' "$CDDL/cool26")"; w8="$(wfile "$t")"; now=$(date +%s); land="$(msec "$CDDL/cool26")"
+[ -n "$t" ] && [ "$t" -ge $(( now + 691200 - 120 )) ] && [ "$t" -le $(( now + 691200 - 1 )) ]; m0=$?   # 落盘的离 8 天上限 60 秒（fac run 落盘后一会儿才回到这儿，下限放宽到 120 秒）
+[ -n "$t" ] && acool cool26 "$w8"; m1=$?
+[ "$(qcool cool26)" = "cat=cooling until=${t} say=cool26 先不选：到 ${w8} 恢复（月度重置）" ]; m2=$?
+# 落盘那一秒里连着读 10 次（不 sleep 避开临界秒）：fac agents 的钟钉在落盘那一秒，quota.py 的钟在这一秒里从 0 走到 0.9；每次两边都算冷却中、到点同一个
+m6=0; m6w=""; for i in 0 1 2 3 4 5 6 7 8 9; do q6="$(qat cool26 "$land" "$i")"
+  acool_at cool26 "$land" "$w8" && [ "$q6" = "cat=cooling until=${t}" ] || { m6=$(( m6 + 1 )); m6w="${m6w} 第${i}次 fac=[$(arow_at cool26 "$land" | cut -f1-2)] quota=${q6}；"; }; done
+[ "$m6" = 0 ]; m6=$?
+t2=$(( $(date +%s) + 172800 )); w2="$(wfile "$t2")"; cool1 "$t2" pi 月度重置
+acool pi "$w2" && [ "$(qcool pi)" = "cat=cooling until=${t2} say=pi 先不选：到 ${w2} 恢复（月度重置）" ]; m3=$?
+cool1 "$(( $(date +%s) + 2246400 ))" pi 月度重置; f4="$(arow pi)"; q4="$(qcool pi)"; afree pi && qfree pi; m4=$?
+rm -f "$CDDL/pi" "$CDDL/cool26"; FAKE_CD=99999999999 FAC_ENGINES=cool26 bash "$F" run cool26 cj "$FX" 60 审查 > "$T/b4o" 2>&1
+[ ! -e "$CDDL/cool26" ] && afree cool26 && qfree cool26; m5=$?
+[ $m0 = 0 ] && [ $m1 = 0 ] && [ $m2 = 0 ] && [ $m3 = 0 ] && [ $m4 = 0 ] && [ $m5 = 0 ] && [ $m6 = 0 ]; b4m=$?
+[ $b4m = 0 ] || echo "--b4m 落盘离 8 天上限 60 秒 ${m0}（t=${t} now=${now} 落盘那一秒 ${land}）/ 钳位落盘 fac=${m1} quota=${m2} / 落盘那一秒连读 10 次 ${m6}${m6w} / 手写 2 天 ${m3} / 手写 26 天 fac=${f4} quota=${q4} ${m4} / 1 年外 ${m5}--"
+ok "b4m 冷却读口径一致：经 fac run 钳到 8 天以内（离上限 60 秒）落盘的、手写 8 天以内的，fac agents 和 quota.py 都算冷却中、到点照文件上写的（${w8}），落盘那一秒里连读 10 次也一样；手写超 8 天的、报 1 年以外没记的，两边都不算在冷却" $b4m
+b4n=0; for g in 99999999999 abc 1; do cool1 "$g" pi 月度重置; afree pi && qfree pi || { b4n=1; echo "--b4n ${g} fac=$(arow pi) quota=$(qcool pi)--"; }; done; rm -f "$CDDL/pi" "$CDDL/pi2"
+ok "b4n 已有的 1 年以外的、非数字的、过去时刻的冷却：不算在冷却，fac agents 报可用，quota.py 也不算" $b4n
