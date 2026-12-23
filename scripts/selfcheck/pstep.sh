@@ -801,6 +801,107 @@ kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ] && [ $j = 0 ]; ok "泵·调度室在跑时只等事件：登记、打了记已读、读过不打、到点退出、新的马上打" $?
 cln; rm -rf "$CF/dispatch"
 
+# ps10r. Issue #172：ready.tsv 里的非分支审查/方案审、短验收旧行和“角色：审查/工作树：.”已派记录随泵一步清掉；
+#       真有独立工作树的未合作者活保留，存量不再触发“该合一批”；append_ready 拒写非作者或仓库根工作树
+#      （负向核对：后缀不补 -short、不认 relrev/design/非作者头，4 条旧行留下、又写“该合一批”，红；append_ready 不守，审查活写进 ready.tsv，红）
+cln; rm -rf _tmp/wt-livefeat _tmp/factory/livefeat _tmp/factory/audit-custom _tmp/factory/relrev681 _tmp/factory/design69-r4 _tmp/factory/proto69-blocked-short
+mk livefeat one
+mkdir -p _tmp/factory/livefeat _tmp/factory/audit-custom .factory/queue
+cat > _tmp/factory/livefeat/brief.md <<'EOFR172A'
+角色：作者
+工作树：_tmp/wt-livefeat
+# livefeat
+EOFR172A
+cat > _tmp/factory/audit-custom/brief.md <<'EOFR172B'
+角色：审查
+工作树：.
+# 审查
+EOFR172B
+printf 'x\tv\tfactory-proto69-blocked\t0\t0\t0\n' > _tmp/factory/landed.tsv
+r172now=$(date +%s); printf '%s\trelrev681\n%s\tdesign69-r4\n%s\tproto69-blocked-short\n%s\taudit-custom\n%s\tlivefeat\n' "$r172now" "$r172now" "$r172now" "$r172now" "$r172now" > .factory/queue/ready.tsv
+runstep 0; r172a=$?
+python3 - <<'PYR172'
+rows = []
+try:
+    for line in open(".factory/queue/ready.tsv", encoding="utf-8"):
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) >= 2:
+            rows.append(parts[1])
+except OSError:
+    pass
+assert rows == ["livefeat"], rows
+PYR172
+r172b=$?
+! grep -q '"reason": "该合一批"' .factory/pump/events.jsonl 2>/dev/null; r172c=$?
+git branch factory/r172merged origin/main >/dev/null 2>&1 || :
+git branch factory/r172unmerged factory/livefeat >/dev/null 2>&1 || :
+mkdir -p _tmp/factory/r172nobranch _tmp/factory/r172merged _tmp/factory/r172unmerged
+for r172j in r172nobranch r172merged r172unmerged; do printf '角色：作者\n# 任务\n' > "_tmp/factory/$r172j/brief.md"; done
+printf '1\tr172nobranch\n2\tr172merged\n3\tr172unmerged\n4\tsynthetic\n' > .factory/queue/ready.tsv
+PYTHONPATH="$H/scripts" python3 - <<'PYR172B'
+import pump
+rows = [r["job"] for r in pump.prune_ready(".")]
+assert rows == ["r172unmerged", "synthetic"], rows
+print("OK172-branch")
+PYR172B
+r172e=$?
+PYTHONPATH="$H/scripts" python3 - "$T/r172write" <<'PYR172W'
+import os, shutil, sys
+import pump
+base = sys.argv[1]
+shutil.rmtree(base, ignore_errors=True)
+os.makedirs(base, exist_ok=True)
+
+def jobs(root):
+    try:
+        return [x.rstrip("\n").split("\t")[1] for x in open(os.path.join(root, ".factory", "queue", "ready.tsv"), encoding="utf-8") if x.strip()]
+    except OSError:
+        return []
+
+def appended(job, text=None, name="brief.md"):
+    root = os.path.join(base, job)
+    if text is not None:
+        fd = os.path.join(root, "_tmp", "factory", job)
+        os.makedirs(fd, exist_ok=True)
+        with open(os.path.join(fd, name), "w", encoding="utf-8") as f:
+            f.write(text)
+    pump.append_ready(root, job)
+    return job in jobs(root)
+
+assert appended("synthetic") is True   # 没有 _tmp/factory/<job>/ 的旧合成行不误拒
+assert appended("plain-nohead", "# 任务\n") is True
+assert appended("authorok", "角色：作者\n工作树：_tmp/wt-authorok\n# 任务\n") is True
+assert appended("reviewjob", "角色：审查\n工作树：_tmp/wt-reviewjob\n# 任务\n") is False
+assert appended("rootjob", "角色：作者\n工作树：.\n# 任务\n") is False
+assert appended("runonly", "# 常设\n\n角色：审查\n# 任务\n", "brief.run.md") is False
+
+root = os.path.join(base, "conclude-guard")
+fd = os.path.join(root, "_tmp", "factory", "audit-custom")
+os.makedirs(os.path.join(root, ".factory", "queue"), exist_ok=True)
+os.makedirs(fd, exist_ok=True)
+with open(os.path.join(fd, "brief.md"), "w", encoding="utf-8") as f:
+    f.write("角色：审查\n工作树：.\n# 审查\n")
+st = {"inflight": {}, "checks": {"audit-custom": {"steps": {"验收": {"status": "PASS", "out": "o", "evidence": "e"}}}}}
+calls = []
+orig = pump.append_ready
+pump.append_ready = lambda r, j: calls.append(j)
+try:
+    try:
+        pump.conclude(root, st, "audit-custom", True)
+    except pump.Wake:
+        pass
+finally:
+    pump.append_ready = orig
+assert calls == [], calls   # conclude 自己的写入侧守卫：连 append_ready 都不该走到
+print("OK172")
+PYR172W
+r172d=$?
+[ "$r172a$r172b$r172c$r172d$r172e" = 00000 ]; r172=$?
+[ $r172 = 0 ] || { echo "--ps10r 步=$r172a 清理=$r172b 不叫=$r172c 拒写=$r172d 分支=$r172e--"; cat "$T/step.out" .factory/queue/ready.tsv .factory/pump/events.jsonl "$T/r172write.err" 2>/dev/null; }
+cln; rm -rf _tmp/wt-livefeat _tmp/factory/livefeat _tmp/factory/audit-custom _tmp/factory/relrev681 _tmp/factory/design69-r4 _tmp/factory/proto69-blocked-short _tmp/factory/r172nobranch _tmp/factory/r172merged _tmp/factory/r172unmerged "$T/r172write"; rm -f _tmp/factory/landed.tsv
+ok "Issue #172 ready.tsv 清理非分支/短验收/发版审旧条目：relrev/design/-short/非作者根工作树清掉，独立工作树或未合 factory/<job> 分支的作者活保留，不空转叫“该合一批”；append_ready 与 conclude 拒写非作者或仓库根工作树" $r172
+# ps10r-end
+
 # ps11. 调度室没在跑：老样子自己派，遇到叫醒打印退出（没开调度室的用户一切照旧；老泵矩阵在 pump.sh 一节）
 #      （负向核对：没调度室也变成只等事件，空队列不叫醒不退，红）
 rm -rf "$CF/dispatch" .factory/queue .factory/pump

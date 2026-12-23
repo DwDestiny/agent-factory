@@ -1357,25 +1357,133 @@ def landed_jobs(root):
     return out
 
 
+def _ready_brief_info(root, job):
+    """待合并行对应活已派时留下的任务书头部：brief.md 是原件只认头部；老记录可能只剩 brief.run.md，
+    它是拼出来的整份，只能在全文里找第一次出现的头部行。查不到就留空，由调用方按不拦/不删处理。"""
+    fd = os.path.join(root, "_tmp", "factory", job)
+    info = {"dir": os.path.isdir(fd), "brief": False, "run": False, "role": "", "worktree": "", "dispatched": False}
+    if not info["dir"]:
+        return info
+
+    def values(text, scan_all):
+        role = worktree = ""
+        for line in text.splitlines():
+            if not scan_all and (not line.strip() or line.lstrip().startswith("#")):
+                break
+            if not role and line.startswith("角色："):
+                val = line[len("角色："):].strip()
+                role = val.split()[0] if val.split() else ""
+            if not worktree and line.startswith("工作树："):
+                worktree = line[len("工作树："):].strip()
+            if role and worktree:
+                break
+        return role, worktree
+
+    brief_text = read_text(os.path.join(fd, "brief.md"))
+    run_text = read_text(os.path.join(fd, "brief.run.md"))
+    if brief_text.strip():
+        info["brief"] = True
+        info["role"], info["worktree"] = values(brief_text, False)
+    elif run_text.strip():
+        info["brief"] = info["run"] = True
+        info["role"], info["worktree"] = values(run_text, True)
+    info["dispatched"] = bool(info["run"] or info["role"])
+    return info
+
+
+def _ready_tree_kind(root, declared):
+    """任务书点名的工作树落在哪：root 是仓库根本身，inside 是仓内另一棵真实存在的树；仓外、不存在、读不了都空。"""
+    raw = (declared or "").strip()
+    if not raw:
+        return ""
+    try:
+        cand = raw if os.path.isabs(raw) else os.path.join(root, raw)
+        real_root = os.path.realpath(root)
+        real = os.path.realpath(cand)
+        if real == real_root:
+            return "root"
+        rel = os.path.relpath(real, real_root)
+        if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel) or not os.path.isdir(real):
+            return ""
+        return "inside"
+    except (OSError, ValueError):
+        return ""
+
+
+def _ready_is_mergeable_job(root, job):
+    """这件活能不能进待合并：没派过/没留下任务书的旧合成行不误拒；留下任务书且明说非作者，
+    或明说就在仓库根干活（没有独立分支工作树）的，不能进 ready.tsv。"""
+    info = _ready_brief_info(root, job)
+    if not info["dir"] or not info["brief"]:
+        return True
+    if info["role"] and info["role"] != "作者":
+        return False
+    return _ready_tree_kind(root, info["worktree"]) != "root"
+
+
+def _ready_factory_branch_state(root, job):
+    """factory/<job> 本地分支的内容是否已进 origin/FAC_BASE：missing/merged/unmerged；不是 git 仓库 notgit，查不了空串。"""
+    def git(args, timeout=10):
+        return subprocess.run(["git", "-C", root] + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+    try:
+        if git(["rev-parse", "--git-dir"], 5).returncode != 0:
+            return "notgit"
+        ref = "refs/heads/factory/" + job
+        p = git(["show-ref", "--verify", "--quiet", ref], 5)
+        if p.returncode == 1:
+            return "missing"
+        if p.returncode != 0:
+            return ""
+        base = (proj_config(root, "FAC_BASE") or "").strip() or "main"
+        base_ref = "origin/" + base
+        if git(["rev-parse", "--verify", "-q", base_ref + "^{commit}"], 5).returncode != 0:
+            return ""
+        return "merged" if _commit_in_base(root, base, ref) else "unmerged"
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 def _ready_superseded_by_base(root, job, landed):
-    """独立重验残留（foo-reacc / foo-recheck / foo-acc2 这类）和独立发版审查（rel-*）在归属活已合入、
-    且自己没有独立未合工作树时算已合掉；发版审查本身不改代码，没有工作树也清掉残留。"""
+    """独立重验/短验收残留和独立发版审查在归属活已合入、且自己没有独立未合工作树时算已合掉；
+    relrev/design 这类不改代码的非分支审查、任务书明说非作者或在仓库根干的已派活，也没有可合并的东西。"""
+    info = _ready_brief_info(root, job)
+    tree_kind = _ready_tree_kind(root, info["worktree"])
+    if os.path.lexists(os.path.join(root, "_tmp", "wt-" + job)) or tree_kind == "inside":
+        return False
     bases = [thing_of(job)]
     i = 0
     while i < len(bases):
         b = bases[i]
         i += 1
-        cands = [re.sub(r"-(?:reacc|recheck|acc\d+)$", "", b)]
+        cands = [re.sub(r"-(?:reacc|recheck|acc\d+|short)$", "", b)]
         if b.startswith("rel-") and len(b) > len("rel-"):
             cands.append(b[len("rel-"):])
         for nb in cands:
             if nb and nb != b and nb not in bases:
                 bases.append(nb)
-    if os.path.lexists(os.path.join(root, "_tmp", "wt-" + job)):
-        return False
     if any(b in landed for b in bases if b):
         return True
-    return job.startswith("rel-")
+    branch = {}
+
+    def branch_state():
+        if "state" not in branch:
+            branch["state"] = _ready_factory_branch_state(root, job)
+        return branch["state"]
+
+    nonbranch = job.startswith(("rel-", "relrev")) or bool(re.match(r"^design(?:[-0-9_]|$)", job))
+    if nonbranch and branch_state() in ("notgit", "missing", "merged"):
+        return True
+    if info["role"] and info["role"] != "作者":
+        return True
+    if tree_kind == "root":
+        return True
+    # 自检夹具会手写 j1/j2/j3 这类合成行，还常备一份无头 j1/brief.md；只有 brief.run.md 或带角色头的
+    # 任务书才说明真派过。真派过又在真 git 仓库里没有未合 factory/<job> 分支的陈旧行，不留下来反复叫醒。
+    if info["dispatched"] and branch_state() in ("missing", "merged"):
+        return True
+    return False
 
 
 def prune_ready(root):
@@ -1402,6 +1510,8 @@ def remove_ready(root, job):
 
 
 def append_ready(root, job):
+    if not _ready_is_mergeable_job(root, job):
+        return
     rows = prune_ready(root)
     if any(r["job"] == job for r in rows):
         return
@@ -3376,7 +3486,8 @@ def conclude(root, st, thing, step_mode):
             emit(root, st, "要决定", "{} 必填检查未通过（{}），未放行、未写 ready.tsv。证据在：{}".format(thing, "；".join(not_ready), evid_all or "（没有证据目录）"), job=thing, level="notify", step_mode=step_mode)
             return True
         plan["said"] = True
-        append_ready(root, thing)
+        if _ready_is_mergeable_job(root, thing):
+            append_ready(root, thing)
         wt = author_tree(root, thing)
         try:
             p = subprocess.run(["git", "-C", wt, "log", "-1", "--format=%s", "origin/{}..HEAD".format(os.environ.get("FAC_BASE", "main"))],
