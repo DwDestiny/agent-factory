@@ -3290,16 +3290,17 @@ def conclude(root, st, thing, step_mode):
             pending.remove(s)
         if pending:
             return False   # 还在跑的等它跑完再出结论（不管是不是已经有人判了阻断）
+    order = [s for s in CHECK_STEPS if s in steps]
+    evid_all = "；".join("{} {}".format(s, row(s).get("evidence") or row(s).get("out") or "（没有证据目录）") for s in order if row(s).get("out") or row(s).get("evidence"))
     dropped = [s for s in steps if row(s).get("status") == "DROPPED"]
     if dropped:
         plan["said"] = True
-        emit(root, st, "要决定", "{} 有检查已取消（--drop）：{}，未放行、未写 ready.tsv，等主控重派。证据在：{}".format(thing, "、".join(dropped), "（没有证据目录）"), job=thing, level="notify", step_mode=step_mode)
+        emit(root, st, "要决定", "{} 有检查已取消（--drop）：{}，未放行、未写 ready.tsv。要重跑就把同名任务书重新入队（fac add），泵清掉旧取消标记接着派。证据在：{}".format(
+            thing, "、".join(dropped), evid_all or "（没有证据目录）"), job=thing, level="notify", step_mode=step_mode)
         return True
-    order = [s for s in CHECK_STEPS if s in steps]
     results = "；".join("{} {}".format(s, describe_step(s, row(s))) for s in order)
     failed = [s for s in order if row(s).get("status") == "FAIL"]
     evid = "；".join("{} {}".format(s, row(s).get("evidence") or row(s).get("out") or "（没有证据目录）") for s in order if row(s).get("status") == "PASS")
-    evid_all = "；".join("{} {}".format(s, row(s).get("evidence") or row(s).get("out") or "（没有证据目录）") for s in order if row(s).get("out") or row(s).get("evidence"))
     tail = idle_tail(root, st, thing)
     if not failed and not blocked:
         bad_shape = [s for s in steps if not isinstance(steps.get(s), dict)]
@@ -3312,9 +3313,7 @@ def conclude(root, st, thing, step_mode):
         walk_why = ""
         if plan.get("ui"):
             w = row("走查")
-            exempt = bool(plan.get("ui_exempt") or plan.get("walk_exempt") or plan.get("no_walk")
-                          or w.get("exempt") or w.get("waived") or w.get("non_author_code"))
-            if not exempt:
+            if not plan.get("walk_exempt"):   # 没改界面的 plan["ui"] 就是假；要免走查只能由主控在 plan 里显式写 walk_exempt
                 if "走查" not in steps:
                     walk_why = "缺少界面走查步"
                 elif w.get("status") != "PASS":
@@ -4159,7 +4158,8 @@ def clear_dropped_job(root, st, job):
     if os.path.isfile(os.path.join(qdir, "brief.md")):
         markers = _drop_marker_paths(root, job)
         brief_ns = _brief_mtime_ns(root, job)
-        keep_queue = _markers_older_than_brief(markers, brief_ns)
+        # 没有可比的取消标记就不动队列：开跑时任务书已出队，队列里这份只能是之后重新入队的
+        keep_queue = not markers or _markers_older_than_brief(markers, brief_ns)
     if not keep_queue:
         try:
             placing.guard_remove(root, qdir)

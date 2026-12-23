@@ -961,7 +961,7 @@ marker = os.path.join(fd, step_job, "dropped_by_user")
 os.makedirs(os.path.dirname(marker), exist_ok=True)
 open(marker, "w", encoding="utf-8").write("时间：2026-01-01T00:00:00Z\nepoch：1\n动作：drop\n")
 pump.clear_dropped_job(root, st, step_job)
-step = st["checks"][thing]["steps"]["验收"]
+step = st["checks"][thing]["steps"].get("验收") or {}   # 步被整个删掉也算不对：按下面的断言报，不报 KeyError
 assert step.get("status") == "DROPPED" and "job" not in step and step.get("dropped_job") == step_job, step
 assert not os.path.exists(os.path.join(q, step_job)), "取消的排队验收应删队列"
 try:
@@ -974,6 +974,7 @@ assert not os.path.exists(pump.ready_path(root)), "DROP 后绝不能写 ready.ts
 assert st["checks"][thing].get("said") is True, st["checks"][thing]
 ev = open(os.path.join(root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
 assert "已取消" in ev and "未放行" in ev and "可以合了" not in ev, ev
+assert "/tmp/rev" in ev, ev   # 回执里写的证据目录是真的（审查那道的 out），不是写死的“没有证据目录”
 # 同名重入队：新 brief 比旧标记晚；即便先再走 clear_dropped_job 也不能删掉它
 time.sleep(0.02)
 os.makedirs(os.path.join(q, step_job), exist_ok=True)
@@ -1006,6 +1007,59 @@ assert pump._clear_requeued_drop(root, j2, st), "显式入队应清旧标记"
 assert not os.path.exists(m2) and os.path.isfile(os.path.join(q, j2, "brief.md")), "显式入队清标记不得删 brief"
 s2 = st["checks"][thing2]["steps"]["验收"]
 assert s2.get("status") == "" and s2.get("job") == j2 and "dropped_job" not in s2 and st["checks"][thing2].get("said") is False, (s2, st["checks"][thing2])
+# 改了界面（plan["ui"]）走查非 PASS 同样不放行；没改界面走查 SKIP 照常放行
+def plan_of(ui, walk):
+    return {"author_job": "w", "ui": ui, "steps": {
+        "审查": {"job": "w-审查", "status": "PASS", "out": "/tmp/rev", "tries": 0},
+        "验收": {"job": "w-验收", "status": "PASS", "out": "/tmp/acc", "tries": 0},
+        "走查": walk, "CI": {"job": "w-CI", "status": "PASS", "tries": 0}}}
+rp = pump.ready_path(root)
+st["checks"]["walk171a"] = plan_of(True, {"status": "SKIP", "why": "", "tries": 0})
+try:
+    pump.conclude(root, st, "walk171a", True)
+except pump.Wake as w:
+    assert w.reason == "要决定" and "走查" in w.action, (w.reason, w.action)
+else:
+    raise AssertionError("改了界面但走查没过应叫醒主控")
+assert "\twalk171a" not in open(rp, encoding="utf-8").read(), "走查非 PASS 绝不能写 ready.tsv"
+st["checks"]["walk171b"] = plan_of(False, {"status": "SKIP", "why": "这一轮没改界面", "tries": 0})
+try:
+    pump.conclude(root, st, "walk171b", True)
+except pump.Wake as w:
+    assert w.reason == "可以合了", (w.reason, w.action)
+else:
+    raise AssertionError("没改界面、审查验收 CI 都过应叫可以合了")
+# 没有可比的取消标记时不动队列里的任务书：开跑时任务书已出队，队列里这份只能是之后重新入队的
+j5 = "nomk171-验收"
+os.makedirs(os.path.join(q, j5), exist_ok=True)
+b5 = os.path.join(q, j5, "brief.md")
+open(b5, "w", encoding="utf-8").write("角色：验收\n# 新\n")
+pump.clear_dropped_job(root, st, j5)
+assert os.path.isfile(b5), "没有取消标记时不得删队列里的任务书"
+# #165 检测函数：派工后新出现的 WIP 抢救提交、或尾部畸形截断且无结论，算未交卷；派工前就在的旧提交、正常提交不算
+import subprocess, tempfile
+def need(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+g = tempfile.mkdtemp(dir=os.path.abspath(T))
+def git(*a):
+    return subprocess.run(["git", "-C", g, "-c", "user.name=t", "-c", "user.email=t@t"] + list(a), capture_output=True, text=True)
+git("init", "-q"); open(os.path.join(g, "a.txt"), "w").write("1"); git("add", "a.txt"); git("commit", "-qm", "基线")
+base = git("rev-parse", "HEAD").stdout.strip()
+open(os.path.join(g, "a.txt"), "w").write("2"); git("add", "a.txt"); git("commit", "-qm", "fac 在被掐断时替工人保存：pwip")
+od = os.path.join(T, "out-wip165"); os.makedirs(od, exist_ok=True)
+open(os.path.join(od, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
+w, why = pump.author_wip_incomplete(root, "pwip", g, od, base)
+need(w is True and "WIP" in why, "派工后新出现的 WIP 抢救提交算未交卷：%s %s" % (w, why))
+w, why = pump.author_wip_incomplete(root, "pwip", g, od, git("rev-parse", "HEAD").stdout.strip())
+need(w is False, "派工前就在的旧提交不算：%s %s" % (w, why))
+open(os.path.join(od, "stdout.txt"), "w", encoding="utf-8").write("做到一半\n</｜DSML｜\n")
+w, why = pump.author_wip_incomplete(root, "ptail", "", od, "")
+need(w is True and "DSML" in why, "尾部畸形截断且无结论算未交卷：%s %s" % (w, why))
+open(os.path.join(od, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
+git("commit", "-q", "--amend", "-m", "pwip 作者改动")
+w, why = pump.author_wip_incomplete(root, "pwip", g, od, base)
+need(w is False, "正常提交不算未交卷：%s %s" % (w, why))
 print("PTABOK")
 PYTAB
 )"
