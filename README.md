@@ -165,14 +165,14 @@ When queueing briefs, leave engine out by default—the dispatcher selects autom
 
 | Purpose | Command |
 |---|---|
-| One-screen health check | `fac health [--holds] [--full] [--json]` |
+| One-screen health check; discard an unpulled remote branch (re-verified before deletion) | `fac health [--holds] [--full] [--json]` · `fac health --drop <task> <worker>` |
 | DAG waves & batch hotspot check | `fac split --graph` · `fac split --check-batch` |
-| Stop guard, heartbeat & watchdog | `fac hook install` / `status` / `heartbeat` / `watchdog` |
+| Stop guard, heartbeat & watchdog; bind it to the lead session | `fac hook install` / `status` / `heartbeat` / `watchdog` · `fac hook claim [--force]` / `unclaim` |
 | Machine-wide dispatcher & efficiency baseline | `fac dispatch [status\|on\|off\|join\|share\|report --eff]` |
 | Cross-project patrol & safe auto-heal | `fac patrol [--once\|--fix\|--json]` |
 | Incremental sync after factory upgrade | `fac adopt [--done\|--json]` |
 | Sanitized factory-bug drafts & reporting | `fac issue-report [list\|show\|send\|dismiss\|mode]` |
-| Stop local or remote job with WIP recovery (`--drop` permanently cancels, no requeue) | `fac stop <task> [--drop] [--reason <note>] [--json]` |
+| Stop local or remote job with WIP recovery (`--drop` permanently cancels, no requeue; cancelled check steps stay marked `DROPPED`, never mergeable) | `fac stop <task> [--drop] [--reason <note>] [--json]` |
 | Repo-scoped CI audit, skill init & budget check | `fac ci [audit\|init\|precheck\|check]` |
 | UI capture, token gate & blind A/B compare | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
 | Repo checkup & architecture coupling audit | `fac repo [--arch] [--json]` |
@@ -189,7 +189,8 @@ See `fac help`, [SKILL.md](SKILL.md), [scripts/places/README.md](scripts/places/
 <br>
 
 - **No secrets leave your machine**: Remote pushes and optional GitHub relays strip `.factory/no-ship` paths into a single-commit snapshot and scan with [scripts/sanitize.py](scripts/sanitize.py) before transfer (`.factory/sanitize-allow` and `# fac-sanitize-ok` allowlists). Image generation keys stay behind a loopback token relay outside worker sandboxes.
-- **Executable boundaries**: Destructive worker commands (`git push`, `git reset --hard`, `git stash`, `pkill`/`killall`) are blocked inside sandboxes by [scripts/engines/git-guard.sh](scripts/engines/git-guard.sh); deletions, integer reads, and terminal sanitization go through `scripts/boundary.py`; `fac ci <wt>` verifies bidirectional linked-worktree registration; `fac hook stop` defaults to zero-grace blocking on unread wakes; remote dependency symlinks are isolated via `git rev-parse --git-path info/exclude`; and `fac ui gate` enforces project-root stylesheet boundaries for `host_tokens`, strict extension-to-magic and bitstream structure verification for PNG/JPEG/WebP, plus visual-blank detection for PNG.
+- **Executable boundaries**: Destructive worker commands (`git push`, `git reset --hard`, `git stash`, `pkill`/`killall`) are blocked inside sandboxes by [scripts/engines/git-guard.sh](scripts/engines/git-guard.sh); deletions, integer reads, and terminal sanitization go through `scripts/boundary.py`; `fac ci <wt>` verifies bidirectional linked-worktree registration; `fac hook stop` blocks the lead session that owns the queue (`fac hook claim`) with zero grace on unread wakes, while a bystander session passes through instead of double-starting `fac pump`; remote dependency symlinks are isolated via `git rev-parse --git-path info/exclude`; and `fac ui gate` enforces project-root stylesheet boundaries for `host_tokens`, strict extension-to-magic and bitstream structure verification for PNG/JPEG/WebP, plus visual-blank detection for PNG.
+- **Scheduling & review guardrails**: `fac stop --drop` marks cancelled check steps `DROPPED` and keeps them in the chain, so a half-checked task is never reported as mergeable; a worker that leaves only an auto-saved WIP rescue commit or a truncated tail counts as not delivered (one automatic re-dispatch at most, then the lead is woken instead of a three-way review), and a review returning from an earlier round is discarded instead of clearing the current commit; a 429 weekly/monthly/daily quota exhaustion writes the cooldown at once and exits `75`; and a same-family fallback picks stand-ins by cost tier, never moving a free or subscription worker to pay-as-you-go.
 - **Current limits**: Linux & macOS only (Linux systemd enforces resource limits and sandboxing; macOS runs the dispatcher in foreground via `fac dispatch run`). `npx @destinydw/agent-factory --demo` runs offline with zero keys, while global skill installation clones from GitHub and requires `git` + network access. `fac sweep` runs locally. `fac ui shots` requires Chrome or Chromium. Direct `gh pr merge` bypasses local gates unless protected by GitHub branch rules.
 
 </details>
