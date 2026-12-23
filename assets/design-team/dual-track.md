@@ -70,6 +70,6 @@
 
 ### Step 5 机器量数 + 强审美模型终审放行（盲比按需）
 - 本仓当前直接可用：`fac ui shots`（产 `manifest.json` / `measure.json`）、`fac ui check`（核对意见）、`fac ui pair`（盲比）。
-- 机器量数：`fac ui shots`（`manifest.json` 与 `measure.json`；核对意见用 `fac ui check`），桌面与移动双宽；硬护栏只拦 100% 客观故障（整页横向溢出、无省略号截断、大块重叠、对比度 `<2:1`、窄屏点击区 `<16px`、破图、占位残渣、控制台/页面报错），`level:"改善"` 只提醒交终审。强审美模型按 `assets/design-team/ui-critic.md` 6 条标准独立上下文一次终审。
+- 机器量数：`fac ui shots`（`manifest.json` 与 `measure.json`；核对意见用 `fac ui check`），桌面与移动双宽；硬护栏只拦 100% 客观故障（整页横向溢出、无省略号截断、大块重叠、对比度 `<2:1`、窄屏点击区 `<16px`、破图、`lorem ipsum`/`[object Object]` 客观占位漏出、控制台/页面报错），`TODO:`/`FIXME:` 与独立渲染值 `undefined`/`NaN` 等量数 `level:"改善"` 只提醒交终审。强审美模型按 `assets/design-team/ui-critic.md` 6 条标准独立上下文一次终审。
 - 视觉盲比（按需触发）：仅方向二选一、大改版或结论有争议时，设计子代理（独立上下文）用 `fac ui pair` 对照冻结样板，新旧同屏同状态、左右随机、正反各判一次，一致才算赢；赢的屏多于输的才留，否则退回上一版。
 - 机器量数零卡点、强审美模型终审通过（盲比启用时亦通过）、冻结包与验收证据齐备后放行；自动化冻结/令牌/证据硬门禁已由 `scripts/ui/gate.py` 生效（`FAC_UI_DESIGN=off` 可关），纯后端/CLI 项目 `FAC_UI=no` 放行。

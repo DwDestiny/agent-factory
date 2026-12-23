@@ -28,8 +28,8 @@
 ### 2. 关键页可运行高保真样板（Golden Reference）
 - 样板清单覆盖：主场景首页 + ≥1 二级页/详情或弹窗 + ≤430px 窄屏边界，交可直接用浏览器打开的静态 HTML/CSS 或组件参考实现，放 `.factory/design/<模块>/golden/`。
 - 带**真实脱敏样例数据**：长名字、大数、空值、错误与加载可切换，提供状态开关；不写 lorem/张三式假数据。
-- 必须能跑 `fac ui shots`（产出 `manifest.json` 与 `measure.json`；核对意见用 `fac ui check`）零卡点：脚本硬护栏只拦 100% 客观故障与 `<2:1` 对比度（整页横向溢出、无省略号截断、大块重叠、破图、占位残渣、控制台/页面报错、窄屏点击区 `<16px`），桌面与移动双宽及 ≤430px 窄屏边界截图齐全。
-- 令牌目标仍为正文对比度 ≥4.5:1、大字 ≥3:1；`level:"改善"` 与主观气质交强审美模型按 `assets/design-team/ui-critic.md` 6 条一次终审。
+- 必须能跑 `fac ui shots`（产出 `manifest.json` 与 `measure.json`；核对意见用 `fac ui check`）零卡点：脚本硬护栏只拦 100% 客观故障与 `<2:1` 对比度（整页横向溢出、无省略号截断、大块重叠、破图、`lorem ipsum`/`[object Object]` 客观占位漏出、控制台/页面报错、窄屏点击区 `<16px`），桌面与移动双宽及 ≤430px 窄屏边界截图齐全。
+- 令牌目标仍为正文对比度 ≥4.5:1、大字 ≥3:1；`TODO:`/`FIXME:`、独立渲染值 `undefined`/`NaN` 与其他 `level:"改善"`、主观气质交强审美模型按 `assets/design-team/ui-critic.md` 6 条一次终审。
 - 工人只采证（`fac ui shots` 交截图/`manifest.json`/`measure.json`），严禁自评 `VERIFIED` 或自判优雅。
 - 样板是工厂工人的定稿基准：页面按它接线，不私改布局骨架与交互层级。
 
