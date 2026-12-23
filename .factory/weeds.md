@@ -152,6 +152,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前同 provider/model 最小 probe；同 provider×model 连续 2 次出错即熔断换家（同件 devin 01:09 VERIFIED）；驱动失败退出把错误摘要与“未开工”固化进 stdout | proto-client-selfcheck-acc（pi-subq）2026-12-23：out-pi-subq/stdout.txt 0B、rc=1、elapsed 205s；raw 42 行 4 个 agent_start、0 工具 0 token；A1/A2 未跑，无 verdict/证据/报告；result.json valid=false BLOCKED errors“工人 stdout 为空，未产生有效本轮交付” | 无 | 待拔根 |
+| 过程差评·效率：drivers/remote.sh 对同 provider×model 连续 2 次错误熔断冷却并换可用家；重试上限 1 次；心跳只涨字节不改动即收 | proto-client-selfcheck-acc（pi-subq）2026-12-23：205s 内 4 次同句“模型出错：The model could not complete this request. Please retry.”原样重试，0 工具 0 token 0 提交；driver-remote.log 4 行同错；无熔断/换家/空转收尾 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预落 notes/verdict 骨架；失败/cutoff 退出把最后错误、心跳与 handover 固化进 stdout；空交付固定标 ENV/BLOCKED 而非静默 | proto-client-selfcheck-acc（pi-subq）2026-12-23：stdout 0B、无 notes/handover/verdict/结果说明（目录内仅日志与 BLOCKED result.json）；未交代做到哪卡在哪；raw 0 工具未见禁用命令 | 无 | 待拔根 |
+| 过程差评·要求：跨片依赖接口写死签名并只用关键字参数，合入前跑 alias/ENGINE_CMD 回归；驱动 cutoff 收尾核对 fac-wip-log 与真实提交，不写空 WIP 清单 | proto-switches-engines（pi）2026-12-22：out-pi/result.json 记 A1 280.0s exit0、A2 9.3s exit0、form PASS 与 3 提交；但审查 r1 同提交 a3cb704 [阻断]：quota.py:372/start.py:296 把 engine 按位置传给 W1-A 新签名 (harness,command,engine) 的 harness，别名与 ENGINE_CMD 被禁 CLI 漏拦；out-pi/stdout.txt 仅 205B 截断，handover 称“没有可提交改动”而 fac-wip-log 有 3 提交 | 无 | 待拔根 |
+| 过程差评·效率：多命令链用 bash -c 单参数交 form check 只跑一次；同 provider×model 连续 2 次错熔断；30 分钟活到 70% 即收尾写报告，不把最终答复留到末尾 | proto-switches-engines（pi）2026-12-22：raw 1163 行/117 工具（96 bash+14 read+7 edit）/usage 7,779,643 tokens/elapsed 1800s rc124；driver-remote 3 行模型出错、raw 7 个 error message_end/5 次 auto_retry_start；A1 因多参数直传重录一次（首次只跑第一段）；随后仍需 r2 返工 | 无 | 待拔根 |
+| 过程差评·要求：派前同 provider/model 最小 probe；同 provider×model 连续 2 次错熔断换家；驱动失败退出把 4 条错误与“未开工”固化进 stdout，验收岗位开工预落 verdict 骨架 | proto-client-selfcheck-验收（pi-beam）2026-12-23：out-pi-beam/stdout.txt 0B、rc=1、elapsed 204s；raw 42 行 4 个 agent_start、0 工具 0 token；A1/A2/verdict/证据全无；result.json valid=false BLOCKED errors“工人 stdout 为空，未产生有效本轮交付”；accepts.tsv 记 pi-beam INCONCLUSIVE 0 分，同件 devin 重跑 VERIFIED | 无 | 待拔根 |
+| 过程差评·效率：drivers/remote.sh 同 provider×model 连续 2 次错熔断冷却并换可用家；重试上限 1 次；限流/模型错即退 ENV 不空等 | proto-client-selfcheck-验收（pi-beam）2026-12-23：204s 内 4 次同句“模型出错：The model could not complete this request. Please retry.”原样重试，0 工具 0 token 0 证据；driver-remote.log 4 行同错；无熔断/换家/空转收尾 | 无 | 待拔根 |
+| 过程差评·规矩：驱动开工预落 notes/verdict 骨架；失败/限流退出把最后错误与 handover 固化进 stdout；空交付明确标 ENV 并写失败原因 | proto-client-selfcheck-验收（pi-beam）2026-12-23：stdout 0B、无 notes/verdict/证据，未交代做到哪卡在哪；form-collect.log source=prose valid=false status=BLOCKED；raw 0 工具未见禁用命令 | 无 | 待拔根 |
 | 过程差评·要求：验收任务书点名的体检与相邻用户入口回归须实跑并落日志，体检码抄 ctl check 真实退出码；未跑的地图行按参考格式列名/合并写进 verdict，缺项须降结论 | v014-fix151-p6-deadlock-验收（pi-beam）2026-12-22：只跑 ./fac selfcheck --only start（dup两次）与 A2 静态+diff 读取；raw 18 次工具全程未跑 verify-factory/ctl setup/check 与相邻用户入口 fac start 回归，却在 verdict 写“体检：0”；跳过的24行地图只写一句“其余无关地图行本轮单件跳过”，未逐条交代；证据 out-pi-beam/raw.ndjson 命令1-17、evidence-1222-084551-1095555/verdict、out-pi-beam/result.json | 无 | 待拔根 |
 | 过程差评·效率：先定 A1 只跑一次 form check（给足 timeout 或后台等待），不先手动跑同一长命令；静态/diff 并行 | v014-fix151-p6-deadlock-验收（pi-beam）2026-12-22：840s 中约775s 是同一慢命令跑两遍：命令6直接 ./fac selfcheck --only start 395.9s，命令14又 form check A1 -- ./fac selfcheck --only start 379.5s；其余仅读取 diff 与 form 帮助；证据 raw.ndjson 工具时间线、evidence-1222-084551-1095555/form-check-A1...log、out-pi-beam/result.json items A1 duration_seconds=379.375 | 无 | 待拔根 |
 | 过程差评·规矩：开工先跑 ctl setup/check 落 notes，之后每查一项记一条；verdict 体检抄真实退出码；未做的检查在 verdict/报告列明并相应降结论，不许写假体检 | v014-fix151-p6-deadlock-验收（pi-beam）2026-12-22：未运行 ctl setup/check 却把“体检：0”写进 verdict（raw 0 次 ctl）；notes.md 仅 09:00 一条末行“A1/A2全过”，未按边查边记开工/逐项记；未交代跳过的地图行与未做的相邻回归，报告称“未发现问题”；证据 out-pi-beam/notes.md（64B）、raw.ndjson、evidence-1222-084551-1095555/verdict | 无 | 待拔根 |
@@ -598,10 +606,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - `新32/新52`（`W2-B` 文档先于 `W2-A` 能力域合入，静态检查全绿但实跑示例返回 `-32601`，且请求/响应混排粘贴报 `-32600`）：已改为先合 `W2-A` 入 `beta`，再变基返工 `W2-B` 并拆开请求/响应示例块做实跑校验；
    - `新54/新59`（同提交审查与验收并排跑结论不一致）、`新60/新13`（CI `cancelled ran` 无失败日志仍写 `[中]` 并生假返工单）与 `新21`（`.agents/skills/verify-factory/features/` 欠账及 `adopt.md` 字段名同步）：归入后续三件园丁 PR 队列。
 
+## 第二十九次巡园 2026-12-23（garden-sweep-1223-0844，opencode）
 
+窗口自 `2026-12-22 22:35:08`（含第 28 次巡园归档、`#150` Wave 2/3 合入与 `0.14.0-beta.3` 发版、0.14/0.15 规划落盘与 `beta.4` 首批切片审验）；读完 56 份 stdout，过程打分 3 件（9 行由 `fac swept` 自动入账）；`prod-evidence.txt` 第 9 次无项目脚本占位。
 
-
-
-
-
-
+1. **新提 新75–新77 与当场拔根**：
+   - **新75（多线路 429 混判依赖线路顺序且自检把错预期写死）**：多线路全败只取末条，`engines.sh` 把顺序相关写死进预期；已在 `v014-b4-relay-429`（`ece6090f`）收口为顺序无关且双顺序回归，同步把双顺序与“撤修必红”写进 `.agents/skills/split-factory/SKILL.md`。
+   - **新76（旧轮/异常结果表 `valid=false` 却保留 `status=PASS`）**：0B 失败轮次收进上轮旧表，`forms.py` 标了 `valid=false`（`errors=4`）仍留 `status=PASS`；已排入园丁 PR 1（`valid=false`/errors 非空一律强转 `BLOCKED` 并拒收旧轮表）。
+   - **新77（跨片共享函数位置传参在接口加参后静默绑错）**：并行切片按位置调用共享函数导致别名与 `ENGINE_CMD` 漏拦；已在 `.agents/skills/split-factory/SKILL.md` 写死跨片共享接口必给精确签名且只用关键字传参。
+2. **老类复发与三栏去向**：
+   - **当场拔根（拆活与 Wave 2）**：`.agents/skills/split-factory/SKILL.md` 已补跨片关键字传参、并发/多顺序与撤修必红样本、多命令链用单 `bash -c` 交 `form check` 以及地盘与地图边界声明；`新13/新60`（`scripts/fac` `ciran_state` 把仅被取消、无真实失败步的 CI 作业判成 FAIL 并造 10 条假 `[中]`）已直接排入 `0.14.0-beta.4` Wave 2（`v014-b4-fac-polish`）顺手根治；
+   - **归入 `0.15.0` 园丁三件 PR**：① 同提交审验互核 + `forms.py` `valid=false` 强转 `BLOCKED`（新54/59/76）；② 同模型连续 2 次报错熔断换家 + 空 stdout 固化摘要（新25/70/73）；③ `.agents/skills/verify-factory/features/` 补齐 `fac proto` 地图、同步 `adopt.md`/`health-score.md` 与 README 路径及主桶余量预警（新21/26）。
