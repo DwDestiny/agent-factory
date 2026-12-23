@@ -143,7 +143,12 @@ fam() { local cur="${1:-}" next path=" " tier=0 x min cyc seen
     echo "$cur"; return 0
   done; }
 # 哪家额度用完了、到几点恢复：启动脚本写 <输出目录>/cooldown（一行“<恢复时刻的 epoch> <原因>”），fac run 收进来；工人故障也按家写进同一套（scripts/enginefault.py）；过了点自动失效
-cooling_file() { local t w; t="$(read_uint "$CFG/cooldown/$1")" || return 1; w=""; IFS=$' \t' read -r _ w < "$CFG/cooldown/$1" 2>/dev/null || :; [ "$t" -gt "$(date +%s)" ] && [ "$t" -lt $(( $(date +%s) + 691200 )) ] || return 1; echo "到 $(fmt_when "$t") 恢复（$(printf '%s' "${w:-额度用完}" | safe_text)）"; }
+# 冷却最多按 8 天记：fac run 收进来时工人报更长的（月度重置 26 天这类，1 年以内）不是写坏，钳到 8 天以内（离上限留 60 秒）、原因照留，到点再探；
+# 读只认 8 天以内的，和 pump、quota、board、dispatch、report 同一个口径（它们都按 8 天判冷却文件算不算数）：手写上去超过 8 天的当写坏了，哪边都不算在冷却
+COOL_MAX=691200; COOL_YEAR=31536000
+cooling_file() { local t w now; now="$(date +%s)"; t="$(read_uint "$CFG/cooldown/$1")" || return 1; w=""; IFS=$' \t' read -r _ w < "$CFG/cooldown/$1" 2>/dev/null || :
+  [ "$t" -gt "$now" ] && [ "$t" -lt $(( now + COOL_MAX )) ] || return 1
+  echo "到 $(fmt_when "$t") 恢复（$(printf '%s' "${w:-额度用完}" | safe_text)）"; }
 cooling() { cooling_file "$1" && return 0; local f; f="$(fam "$1")"; [ -n "$f" ] && [ "$f" != "$1" ] && python3 "$HERE/enginefault.py" fault-cooling "$f" 2>/dev/null; }
 enginetrial() { python3 "$HERE/enginefault.py" trial-active "$1" >/dev/null 2>&1; }
 # 额度快用完：最近一次限流（启动脚本留下的 ratelimit.txt，哪怕这次最后做完了）或这轮没写恢复时间就退的 quota-exhausted，记在 near-limit/<工人>，一段时间内先给别家
@@ -1017,15 +1022,16 @@ hold_list() { local key="$HT_KEY" br="$HT_BR" ver="$HT_VER" f v line any=0
   fi
   [ $any = 1 ] || echo "没有挂着的条件：${br:-$ver}"; }
 forge() { [ -n "${FAC_FORGE:-}" ] && { echo "$FAC_FORGE"; return; }; case "$(git -C "$ROOT" remote get-url origin 2>/dev/null)" in *github.com*) echo github;; *) echo custom;; esac; }
-# 一趟运行是不是“没跑完”：结论不是成功，可不成功的作业都是一步没跑就被取消的（排队超时），没有哪个作业跑起来真失败的。ciran_state <目录> <运行号>
+# 一趟运行是不是“没跑完”：结论不是成功，可不成功的作业都是没真失败就被取消的（排队超时、runner 被收回，跑过 Set up job、checkout 也算），
+# 没有哪个作业自己失败/超时、也没有哪一步失败/超时的。ciran_state <目录> <运行号>
 # 是就输出 notrun 和这些作业名，不是就输出它的结论，查不到输出 unknown
 ciran_state() { local st; st="$(cd "$1" && gh run view "$2" --json jobs,conclusion -q '
-def ran: [.steps[]? | select(.status != "pending" and .status != "queued" and .status != "skipped" and .conclusion != "skipped")] | length > 0;
+def bad: [.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out")] | length > 0;
 .conclusion as $c | [.jobs[]? | select(.conclusion != "success")] as $u
-| [$u[] | select(.conclusion == "cancelled" and (ran | not))] as $z
-| [$u[] | select((.conclusion != "cancelled" and .conclusion != "skipped") or ran)] as $r
+| [$u[] | select(.conclusion == "cancelled" and (bad | not))] as $z
+| [$u[] | select((.conclusion != "cancelled" and .conclusion != "skipped") or bad)] as $r
 | if ($z | length) > 0 and ($r | length) == 0 then "notrun " + ([$z[].name] | join("、")) else $c end' 2>/dev/null)"
-  case "$st" in notrun\ *) echo "$st";; *) echo "${2:-unknown}";; esac; }   # 查不到、看着不像一趟运行的，照结论报，不替它猜成没跑完
+  case "$st" in notrun\ *) echo "$st";; *) echo "${st:-unknown}";; esac; }   # 查不到、看着不像一趟运行的，照结论报，不替它猜成没跑完
 # 一趟运行里失败了几个分片（合批 CI 排抖用）：排除汇总作业 ci-ok 和 skipped/cancelled 的作业，输出“失败数 总数”；
 # 查不到、不是 JSON 或字段缺失都安全输出“0 0”（既有非矩阵替身照旧当没分片，不触发重跑）
 ciran_failed_jobs() { local out; out="$(cd "$1" && gh run view "$2" --json jobs 2>/dev/null)" || out=""
@@ -2292,7 +2298,10 @@ PYM
     mkdir -p "$CFG/near-limit" && printf '%s %s\n' "$(date +%s)" "最近一次限流" > "$CFG/near-limit/$eng" 2>/dev/null || :; fi
   cu=""; cw=""
   if [ -f "$out/cooldown" ]; then cu="$(read_uint "$out/cooldown")" || cu=""; cw=""; IFS=$' \t' read -r _ cw < "$out/cooldown" 2>/dev/null || :; fi
-  if [ $rc -ne 0 ] && [ -n "$cu" ] && [ "$cu" -gt "$(date +%s)" ] && [ "$cu" -lt $(( $(date +%s) + 691200 )) ]; then   # 最多记 8 天，写错了也不会永远不派
+  cunow="$(date +%s)"
+  if [ $rc -ne 0 ] && [ -n "$cu" ] && [ "$cu" -gt "$cunow" ] && [ "$cu" -le $(( cunow + COOL_YEAR )) ]; then   # 最多记 8 天，写错了（超过 1 年）也不会永远不派；1 年内的长冷却（月度重置）钳到 8 天，到点再探
+    # 正好压在 8 天上限上的也往里让 60 秒：读侧（cooling_file 和 quota、pump、board、dispatch、report）只认严格小于 8 天的，正好等于上限的那份落盘同一秒整秒读不到，下一秒才读得到
+    if [ "$cu" -ge $(( cunow + COOL_MAX )) ]; then echo "-- ${eng} 报的冷却到 $(fmt_when "$cu")，最多按 8 天记（到 $(fmt_when $(( cunow + COOL_MAX - 60 ))) 再探）：${cw:-额度用完}" >&2; cu=$(( cunow + COOL_MAX - 60 )); fi
     mkdir -p "$CFG/cooldown" && printf '%s %s\n' "$cu" "$cw" > "$CFG/cooldown/$eng"
     if [ -z "$keep_lease" ]; then   # 远程没收干净的不自动接，占用也不放：照恢复命令先收回来，再派同名活也会先自动拉
       release_lease; lease_file=""; rm -f "$rf" "$rg_"; [ -z "$user_host" ] && unset FAC_HOST FAC_PLACE FAC_PLACE_ONLY; unset FAC_RETRY FAC_POLL_RETRY
@@ -2707,12 +2716,21 @@ accept)
       sfallow=1
     fi
     if [ "$sfallow" = 1 ]; then
-      # 同家有别的档/模型就换一个（真只装了一家，或异族全在长冷却临时退回同家新会话）
-      alt=""; for g in $(engines); do [ "$g" = "$eng" ] && continue
-        case " $au " in (*" $g "*) continue;; esac
-        case " $au_fams " in (*" $(fam "$g") "*) ;; (*) continue;; esac
-        cooling "$g" >/dev/null && continue; nearlimit "$g" >/dev/null && continue; enginetrial "$(fam "$g")" && continue; alt="$g"; break; done
-      [ -z "$alt" ] || eng="$alt"
+      # 同家有别的档/模型就换一个（真只装了一家，或异族全在长冷却临时退回同家新会话）。
+      # 点名的这家不是作者、此刻自己能用：留用（它是调度按收费档挑的），不进替补循环；
+      # 要换替补只换到收费档不高于它的（免费 < 订阅 < 按量，没标按订阅），绝不把免费/订阅自动升到按量；
+      # 没有这样的替补，就用点名的这家另开会话
+      eng_free() { ! cooling "$1" >/dev/null && ! nearlimit "$1" >/dev/null && ! enginetrial "$(fam "$1")"; }
+      cost_rank() { case "$(python3 "$HERE/quota.py" cost --engine "$1" 2>/dev/null)" in 免费) echo 0;; 按量) echo 2;; *) echo 1;; esac; }
+      keep=0; case " $au " in (*" $eng "*) ;; (*) eng_free "$eng" && keep=1;; esac
+      if [ "$keep" = 0 ]; then
+        alt=""; rank="$(cost_rank "$eng")"
+        for g in $(engines); do [ "$g" = "$eng" ] && continue
+          case " $au " in (*" $g "*) continue;; esac
+          case " $au_fams " in (*" $(fam "$g") "*) ;; (*) continue;; esac
+          eng_free "$g" || continue; [ "$(cost_rank "$g")" -le "$rank" ] || continue; alt="$g"; break; done
+        [ -z "$alt" ] || eng="$alt"
+      fi
       samefam=1
     fi
   fi
@@ -3243,7 +3261,7 @@ health)
       FAC_DROP_SHA) { [ "${#v}" = 40 ] || [ "${#v}" = 64 ]; } && case "$v" in *[!0-9a-f]*) die "不丢：记录里的提交号不是十六进制：${v}，远程没动";; esac || die "不丢：记录里的提交号长度不对：${v}，远程没动";;
       FAC_WORKTREE) wtok=0; while IFS= read -r w; do [ -n "$w" ] && [ "$(rpath "$w")" = "$(rpath "$v")" ] && wtok=1; done < <(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
         [ "$wtok" = 1 ] || die "不丢：记录里的工作树 ${v} 不是本项目登记的工作树，远程没动";;
-      FAC_LEASE_FILE) [ ! -e "$v" ] || case "$(rpath "$v")" in "$(rpath "$CF/leases")/"*) ;; *) die "不丢：记录里的占用登记 ${v} 不在本机 leases 目录里，远程没动";; esac;;
+      FAC_LEASE_FILE) [ ! -e "$v" ] || case "$(rpath "$v")" in "$(rpath "$CFG/leases")/"*) ;; *) die "不丢：记录里的占用登记 ${v} 不在本机 leases 目录里，远程没动";; esac;;
       FAC_PLACE_CONNECT) cxok=0; for c in "$CFG"/ext/places/*/connect "$HERE"/places/*/connect; do [ -e "$c" ] && [ "$(rpath "$c")" = "$(rpath "$v")" ] && cxok=1; done
         [ "$cxok" = 1 ] || die "不丢：记录里的 connect ${v} 不是本机登记的场所插件带的，远程没动";;
       esac
