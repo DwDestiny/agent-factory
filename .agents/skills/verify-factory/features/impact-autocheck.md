@@ -5,6 +5,7 @@
 | 形态 × 入口 | 状态 |
 |---|---|
 | 本机命令行 × `python3 scripts/impact.py plan --root <项目> --wt <工作树>` 输出增量/全量清单 | 本文件覆盖 |
+| 本机命令行 × `python3 scripts/impact.py chains|emit-chains`：L1/L2/L3 定档、跨仓 `topology.json` 与 `extra_signals`/`graph` 前向接缝 | 本文件覆盖 |
 | 本机命令行 × 非核心小改动单件 CI 只跑命中分片、核心/跨平台/超 12 文件/开关全量 | 本文件覆盖 |
 | 本机命令行 × `FAC_INCR_CI=off` 与 `FAC_INCR_ACCEPT=off` 解耦 | 本文件覆盖 |
 | 本机命令行 × 单件验收首轮/第 2 轮增量聚焦、第 3 轮全量、审满 `FAC_MAX_REVIEWS` 轮审查 SKIP | 本文件覆盖 |
