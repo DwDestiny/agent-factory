@@ -2332,3 +2332,423 @@ killsteps; cln; rm -rf _tmp/factory/pdropsecslow* .factory/queue/pdropsecslow* _
 [ "$ds_py$ds_real" = "01" ]; r=$?
 [ $r = 0 ] || { echo "--ps-new9 py=$ds_py real=$ds_real run=$ds_run ready=$ds_ready stop=$ds_stop chk=$ds_chk fin=$ds_fin noq=$ds_noq state=$ds_state--"; cat "$T/dropsec.json" "$T/dropsec.err" "$T/step.out" 2>/dev/null | tail -40; }
 ok "同整数秒内 --drop 时间戳精度：stop 写高精度浮点 epoch，pump 同秒整秒标记回退 mtime 判本轮、旧轮早于 started 仍 False；真实 fac stop --drop 标记按确定性同秒 started 认本轮且 finalize 不回队" $r
+
+# ps-new10. #162 泵侧无界面透传 + generated/conn 目录排除：src/generated/a.ts、src/conn/b.ts 不判界面改动（和 fac uigate_changed 同口径）；
+#           作者任务书写 需要：无界面 时 plan_checks 把 ui 置 False、跳过 走查，自动生成的 -验收 写 需要：无界面（碰了 generated/conn 或说不准的 .ts 都不误判）；
+#           作者没写 需要：无界面 且改了 .tsx/.css/ui/ 时照旧 走查 + 需要：界面验收；写了 无界面 但改了真界面文件的照旧严格。
+#           （负向核对：pump 不排除 generated/conn 时头几条红；plan_checks 不按作者声明置 ui=False 时走查没跳过、验收写成界面验收，红；
+#            无界面一律透传（真界面文件也写 无界面）时后几条红）
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYN10'
+import os, shutil, subprocess, sys
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+def sh(*a, **k):
+    subprocess.check_call(a, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **k)
+def write(d, rel, text):
+    p = os.path.join(d, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+for f in ("src/generated/a.ts", "src/conn/b.ts", "web/src/generated/x.js", "app/src/Conn/y.ts"):
+    assert pump.ui_files_changed([f]) is False, f + " 不该判界面改动"
+for f in ("src/ui/a.tsx", "src/app.css", "src/ui/a.ts", "src/app.ts", "src/conn/a.tsx"):
+    assert pump.ui_files_changed([f]) is True, f + " 该判界面改动"
+base = os.path.join(T, "pn10")
+shutil.rmtree(base, ignore_errors=True)
+os.makedirs(base)
+r = os.path.join(base, "r")
+sh("git", "init", "-q", "--bare", os.path.join(base, "o.git"))
+sh("git", "clone", "-q", os.path.join(base, "o.git"), r)
+write(r, ".gitignore", "_tmp/\n")
+write(r, "src/a.py", "x = 1\n")
+sh("git", "add", "-A", cwd=r)
+sh(*GIT, "commit", "-qm", "init", cwd=r)
+sh("git", "push", "-q", "origin", "HEAD:main", cwd=r)
+sh("git", "fetch", "-q", cwd=r)
+def planned(thing, files, need):
+    wt = os.path.join(r, "_tmp", "wt-" + thing)
+    sh("git", "worktree", "add", "-q", "-b", "factory/" + thing, wt, "origin/main", cwd=r)
+    for rel, text in files.items():
+        write(wt, rel, text)
+    sh("git", "add", "-A", cwd=wt)
+    sh(*GIT, "commit", "-qm", thing, cwd=wt)
+    write(r, "_tmp/factory/{}/brief.md".format(thing),
+          "角色：作者\n资源：cpu=0.5 mem=1\n时限：30 分钟\n{}\n# 任务：{}\n## 判据\n- A1 [测试] 跑一下 → 过\n".format(need, thing))
+    shutil.rmtree(os.path.join(r, ".factory", "queue"), ignore_errors=True)
+    st = {"rounds": {}, "checks": {}}
+    pump.plan_checks(r, st, thing, thing, {"out": ""}, wt)
+    with open(os.path.join(r, ".factory", "queue", thing + "-验收", "brief.md"), encoding="utf-8") as f:
+        return st["checks"][thing], f.read()
+cases = [({"src/generated/a.ts": "export const a = 1\n", "src/conn/b.ts": "export const b = 2\n"}, "需要：无界面", False, "无界面"),
+         ({"src/app.ts": "export const c = 3\n"}, "需要：无界面", False, "无界面"),
+         ({"src/ui/a.tsx": "export const d = 4\n"}, "", True, "界面验收"),
+         ({"src/app.css": "a{}\n"}, "", True, "界面验收"),
+         ({"src/ui/a.ts": "export const e = 5\n"}, "", True, "界面验收"),
+         ({"src/ui/a.tsx": "export const f = 6\n"}, "需要：无界面", True, "界面验收"),
+         ({"src/app.css": "b{}\n"}, "需要：无界面", True, "界面验收")]
+for i, (files, need, want_ui, want_need) in enumerate(cases):
+    plan, acc = planned("pn10c{}".format(i), files, need)
+    assert plan["ui"] is want_ui, (files, need, "ui", plan["ui"])
+    walk = plan["steps"]["走查"]
+    assert (walk["status"] == "SKIP") is (not want_ui), (files, need, "走查", walk)
+    assert "\n需要：" + want_need + "\n" in acc and "需要：" + ("无界面" if want_need == "界面验收" else "界面验收") + "\n" not in acc, (files, need, acc[:300])
+acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+brief = "角色：作者\n资源：cpu=1 mem=1\n需要：无界面\n# 任务\n## 判据\n- A1 [测试] true → 0\n"
+wt = os.path.join(base, "wt")
+os.makedirs(wt)
+for f in (["src/generated/a.ts", "src/conn/b.ts"], ["src/app.ts"]):
+    for step in ("验收", "走查"):
+        b = pump.gen_brief(r, "pn10", step, brief, f, wt, "", False, accept=acc)
+        assert "\n需要：无界面\n" in b and "需要：界面验收" not in b, (f, step, b[:300])
+for f in (["src/ui/a.tsx"], ["src/app.css"], ["src/ui/a.ts"], ["site/js/app.js"]):
+    for step in ("验收", "走查"):
+        b = pump.gen_brief(r, "pn10", step, brief, f, wt, "", True, accept=acc)
+        assert "\n需要：界面验收\n" in b and "需要：无界面\n" not in b, (f, step, b[:300])
+shutil.rmtree(base, ignore_errors=True)
+print("ps-new10 OK")
+PYN10
+n10=$?
+[ "$n10" = 0 ] || { echo "--ps-new10 py=$n10--"; }
+ok "#162 泵侧无界面透传：generated/conn 不判界面；作者 需要：无界面 → ui=False、跳过走查、-验收 需要：无界面；没写或改了真界面文件照旧界面验收" $n10
+
+# ps-new11. #163 审验短冷却：异族在短冷却、作者家被排除（items 里 author + cooling 混着）→ 这件审验 waiting 带 _wait_until，不发 stop，
+#           同一拍排在它后面的作者活照常派出，不被饿死；--step 里审验活能用的几家全是作者家（没有冷却中的）→ 只挂这一件（suspend + 事件），别的活照派；
+#           整机一家工人没装才 stop。
+#           （负向核对：回到“items 全是冷却才等”的旧判定，首位审验 stop、作者活没派出，红；全作者家那件仍用项目级 stop，红；没装工人不 stop，红；
+#            dispatch 收到 suspend 只记 w.reason，挂起记录缺“zcode：写过这条分支，不能验自己的”、fac dispatch status 说不清，红）
+cln
+qjob pscj1 审查 zcode 0.5 $'改动作者：zcode'
+qjob psca1 作者 zcode 0.5 ""
+PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" > "$T/ps11.txt" 2>&1 <<'PYN11'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump, quota
+root = sys.argv[2]
+real_choose, real_unavail = pump.choose_engine, quota.unavailable_reasons
+items = [{"engine": "zcode", "line": "zcode：写过这条分支，不能验自己的", "kind": "author", "until": 0},
+         {"engine": "devin", "line": "devin 先不选：工人冷却", "kind": "cooling", "until": int(time.time()) + 1200}]
+def choose(r, job, spec, st):
+    return "" if job == "pscj1" else real_choose(r, job, spec, st)
+def unavail(*a, **k):
+    if k.get("job_thing") == "pscj1":
+        return {"installed": ["zcode", "devin"], "items": items, "lines": [x["line"] for x in items]}
+    return real_unavail(*a, **k)
+pump.choose_engine, quota.unavailable_reasons = choose, unavail
+st = pump.load_state(root)
+launched, blockers, waiting, stop = pump.dispatch(root, st, step_mode=True, max_n=2)
+pump.save_state(root, st)
+assert stop == "", ("stop", stop, waiting)
+w = [x for x in waiting if x["job"] == "pscj1"]
+assert len(w) == 1 and w[0]["until"] == items[1]["until"] and w[0]["why"].startswith(pump.QUOTA_WHY), ("waiting", waiting, items[1]["until"])
+assert "pscj1" not in st.get("suspended", {}), st.get("suspended")
+assert launched == ["psca1"], ("launched", launched, waiting, stop)
+assert not any(e.get("reason") == "没有可选的工人" for e in pump.unread_events(root)), pump.unread_events(root)
+print("OK1")
+PYN11
+s1=$?; has "$(cat "$T/ps11.txt")" OK1 && [ "$s1" = 0 ]; s1=$?
+waitfor '[ -f _tmp/factory/psca1/out-zcode/rc ]' 60; ps11_wait=$?
+gone; runstep 0
+[ -f .factory/queue/pscj1/brief.md ] && [ ! -e _tmp/factory/pscj1/out-zcode ] && [ ! -e _tmp/factory/pscj1/out-devin ]; s1q=$?
+[ "$s1$ps11_wait$s1q" = 000 ]; psr1=$?
+[ $psr1 = 0 ] || { echo "--ps-new11 短冷却=$s1 等到作者活=$ps11_wait 审验留队=$s1q--"; tail -15 "$T/ps11.txt"; cat "$T/step.out" 2>/dev/null | tail -15; }
+ok "#163 审验短冷却（异族冷却中 + 作者家被排除）：审验 waiting 带 _wait_until、不发 stop，同一拍后面的作者活照常派出" $psr1
+
+cln
+qjob pscj2 审查 zcode 0.5 $'改动作者：zcode'
+qjob psca2 作者 zcode 0.5 ""
+PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" > "$T/ps11b.txt" 2>&1 <<'PYN11B'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump, quota
+root = sys.argv[2]
+real_choose, real_unavail = pump.choose_engine, quota.unavailable_reasons
+only_author = [{"engine": "zcode", "line": "zcode：写过这条分支，不能验自己的", "kind": "author", "until": 0}]
+def choose(r, job, spec, st):
+    return "" if job == "pscj2" else real_choose(r, job, spec, st)
+def unavail(*a, **k):
+    if k.get("job_thing") == "pscj2":
+        return {"installed": ["zcode"], "items": only_author, "lines": [x["line"] for x in only_author]}
+    return real_unavail(*a, **k)
+pump.choose_engine, quota.unavailable_reasons = choose, unavail
+st = pump.load_state(root)
+launched, blockers, waiting, stop = pump.dispatch(root, st, step_mode=True, max_n=2)
+pump.save_state(root, st)
+assert stop == "", ("stop", stop)
+assert "pscj2" in st.get("suspended", {}), ("没挂起单件", st.get("suspended"), waiting)
+sus_reason = (st["suspended"].get("pscj2") or {}).get("reason") or ""
+assert "zcode：写过这条分支，不能验自己的" in sus_reason, ("挂起记录丢了逐家原因，fac dispatch status 说不清", sus_reason)
+assert not [x for x in waiting if x["job"] == "pscj2"], waiting
+assert launched == ["psca2"], ("launched", launched, waiting, stop)
+assert any(e.get("reason") == "没有可选的工人" and "pscj2" in (e.get("action") or "") for e in pump.unread_events(root)), pump.unread_events(root)
+print("OK2")
+PYN11B
+s2=$?; has "$(cat "$T/ps11b.txt")" OK2 && [ "$s2" = 0 ]; s2=$?
+waitfor '[ -f _tmp/factory/psca2/out-zcode/rc ]' 60; s2_wait=$?
+gone; runstep 0
+[ "$s2$s2_wait" = 00 ]; psr2=$?
+[ $psr2 = 0 ] || { echo "--ps-new11 全作者家=$s2 等到作者活=$s2_wait--"; tail -15 "$T/ps11b.txt"; cat "$T/step.out" 2>/dev/null | tail -15; }
+ok "#163 审验能用的几家全是作者家（装了工人）：--step 只挂这一件并写事件，不停整轮，同一拍后面的作者活照常派出" $psr2
+
+cln
+qjob psca3 作者 zcode 0.5 ""
+PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" > "$T/ps11c.txt" 2>&1 <<'PYN11C'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump, quota
+root = sys.argv[2]
+real_choose = pump.choose_engine
+pump.choose_engine = lambda r, job, spec, st: "" if job == "psca3" else real_choose(r, job, spec, st)
+quota.unavailable_reasons = lambda *a, **k: {"installed": [], "items": [], "lines": []}
+st = pump.load_state(root)
+launched, blockers, waiting, stop = pump.dispatch(root, st, step_mode=True, max_n=1)
+assert stop == "没有可选的工人", stop
+assert any(e.get("reason") == "没有可选的工人" for e in pump.unread_events(root)), pump.unread_events(root)
+print("OK3")
+PYN11C
+s3=$?; has "$(cat "$T/ps11c.txt")" OK3 && [ "$s3" = 0 ]; s3=$?
+cln; rm -rf _tmp/wt-pscj1 _tmp/wt-psca1 _tmp/wt-pscj2 _tmp/wt-psca2 _tmp/wt-psca3 _tmp/factory/pscj* _tmp/factory/psca*
+[ "$s3" = 0 ]; psr3=$?
+[ $psr3 = 0 ] || { echo "--ps-new11 没装工人 stop=$s3--"; tail -15 "$T/ps11c.txt"; }
+ok "#163 整机一家工人都没装：照旧项目级 stop + 事件" $psr3
+
+# ps-new12. #163 author_tree 读任务书头部的 工作树：：改名返工活 foo-r3 写 工作树：_tmp/wt-orig → 命中 _tmp/wt-orig；
+#           只在队列里的任务书写了也认，brief.run.md 优先；没写、目录没了、../ 逃到仓外、软链接指到仓外、指到仓库根 本身 → 回 _tmp/wt-<活名>；
+#           正文里（空行以后）的“工作树：…”不算。
+#           （负向核对：author_tree 不读任务书时头两条红；不做仓内校验时越界那几条红）
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" <<'PYN12'
+import os, shutil, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+root = tempfile.mkdtemp(prefix="atr-", dir=T)
+outside = tempfile.mkdtemp(prefix="atr-out-", dir=T)
+def write(rel, text):
+    p = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+def mkdirs(rel):
+    os.makedirs(os.path.join(root, rel), exist_ok=True)
+HEAD = "角色：作者\n类型：返工（第 3 轮）\n{}\n资源：cpu=0.5 mem=1\n\n# 返工\n工作树：_tmp/wt-正文\n"
+try:
+    for d in ("_tmp/wt-orig", "_tmp/wt-run", "_tmp/wt-in/a", "_tmp/wt-abs"):
+        mkdirs(d)
+    mkdirs("_tmp/wt-esc")                      # 仓内真目录，用软链接指到仓外
+    os.symlink(outside, os.path.join(root, "_tmp", "wt-link-out"))
+    os.symlink(os.path.join(root, "_tmp", "wt-in"), os.path.join(root, "_tmp", "wt-link-in"))
+    # 声明只在 _tmp/factory/<活>/brief.md：命中
+    write("_tmp/factory/atr-r3/brief.md", HEAD.format("工作树：_tmp/wt-orig"))
+    assert pump.author_tree(root, "atr-r3") == os.path.join(root, "_tmp", "wt-orig"), pump.author_tree(root, "atr-r3")
+    # 声明只在队列 .factory/queue/<活>/brief.md：命中
+    write(".factory/queue/atr-q3/brief.md", HEAD.format("工作树：_tmp/wt-orig"))
+    assert pump.author_tree(root, "atr-q3") == os.path.join(root, "_tmp", "wt-orig"), pump.author_tree(root, "atr-q3")
+    # brief.run.md 和 brief.md 都在：brief.run.md 优先
+    write("_tmp/factory/atr-r3/brief.run.md", HEAD.format("工作树：_tmp/wt-run"))
+    assert pump.author_tree(root, "atr-r3") == os.path.join(root, "_tmp", "wt-run"), pump.author_tree(root, "atr-r3")
+    os.unlink(os.path.join(root, "_tmp/factory/atr-r3/brief.run.md"))
+    # 绝对路径，在仓里：认，回来的还是跟着 root 拼的路径
+    write("_tmp/factory/atr-r3/brief.md", HEAD.format("工作树：" + os.path.join(root, "_tmp", "wt-abs")))
+    assert pump.author_tree(root, "atr-r3") == os.path.join(root, "_tmp", "wt-abs"), pump.author_tree(root, "atr-r3")
+    # 仓内软链接指到仓里：认，回真目录
+    write("_tmp/factory/atr-r3/brief.md", HEAD.format("工作树：_tmp/wt-link-in"))
+    assert pump.author_tree(root, "atr-r3") == os.path.join(root, "_tmp", "wt-in"), pump.author_tree(root, "atr-r3")
+    bad = {"工作树：_tmp/wt-nothere": "目录没了",              # 目录不存在
+           "工作树：_tmp/wt-link-out": "软链接指到仓外",       # 逃逸软链接
+           "工作树：" + outside: "绝对路径在仓外",             # 仓外绝对路径
+           "工作树：../../../": "../ 逃到仓外",                # 相对路径逃出去
+           "工作树：.": "指到仓库根"}                          # 仓库根本身
+    for line, why in bad.items():
+        write("_tmp/factory/atr-r3/brief.md", HEAD.format(line))
+        got = pump.author_tree(root, "atr-r3")
+        assert got == os.path.join(root, "_tmp", "wt-atr-r3"), (why, line, got)
+    # 只写在正文里（空行以后）的不算头部声明
+    write("_tmp/factory/atr-r3/brief.md", "角色：作者\n资源：cpu=0.5 mem=1\n\n# 返工\n工作树：_tmp/wt-orig\n")
+    assert pump.author_tree(root, "atr-r3") == os.path.join(root, "_tmp", "wt-atr-r3"), pump.author_tree(root, "atr-r3")
+    # 没写、没这份任务书：老样子 _tmp/wt-<活名>
+    for job in ("atr-none", "atr-r9"):
+        write("_tmp/factory/{}/brief.md".format(job), HEAD.format("类型：返工（第 9 轮）"))
+        assert pump.author_tree(root, job) == os.path.join(root, "_tmp", "wt-" + job), job
+    assert pump.author_tree(root, "atr-missing") == os.path.join(root, "_tmp", "wt-atr-missing")
+    # 任务书不是 UTF-8：头部的 工作树： 照读，读崩不了
+    with open(os.path.join(root, "_tmp/factory/atr-r3/brief.md"), "wb") as f:
+        f.write(HEAD.format("工作树：_tmp/wt-orig").encode("utf-8") + b"\xff\xfe\n")
+    assert pump.author_tree(root, "atr-r3") == os.path.join(root, "_tmp", "wt-orig")
+    print("ps-new12 OK")
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(outside, ignore_errors=True)
+PYN12
+n12=$?
+[ "$n12" = 0 ] || { echo "--ps-new12 py=$n12--"; }
+ok "#163 author_tree 读任务书 工作树：：改名返工活命中原作者树（_tmp/factory、队列两处，brief.run.md 优先）；目录没了、../、仓外软链接、仓库根 都回 _tmp/wt-<活名>" $n12
+
+# ps-new13. 巡厂 P6 挂起自解冻：因“开工没过（P6）”挂着的活，fac start 落盘的 _tmp/factory/start.json 写上（老写法 .factory/start.done 也认）、
+#           或 _tmp/factory/landed.tsv 追加一行，gate_sig 立刻变，下一拍 dispatch 打“挂起解除”并把它从 suspended 里拿掉；这几个文件没动就还挂着。
+#           （负向核对：gate_sig 不拼这几个文件时“补上后解挂”三条红）
+cln
+PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" <<'PYN13'
+import io, os, sys
+from contextlib import redirect_stdout
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump
+root = sys.argv[2]
+for rel in (".factory/start.done", "_tmp/factory/start.json", "_tmp/factory/landed.tsv"):
+    try:
+        os.unlink(os.path.join(root, rel))
+    except OSError:
+        pass
+fd = os.path.join(root, "_tmp", "factory", "psgsj")
+os.makedirs(fd, exist_ok=True)
+open(os.path.join(fd, "premise.md"), "w", encoding="utf-8").write("# 前提\n")
+qd = os.path.join(root, ".factory", "queue", "psgsj")
+os.makedirs(qd, exist_ok=True)
+open(os.path.join(qd, "brief.md"), "w", encoding="utf-8").write("角色：调研\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n\n# 任务\n")
+st = pump.load_state(root)
+def step():
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        pump.dispatch(root, st, step_mode=True, max_n=0)
+    return buf.getvalue()
+pump.suspend_job(root, st, "psgsj", "开工没过（P6）")
+s0 = pump.gate_sig(root, "psgsj", "开工没过（P6）")
+out = step()
+assert "挂起解除" not in out and "psgsj" in st["suspended"], (out[-300:], st.get("suspended"))
+assert pump.gate_sig(root, "psgsj", "开工没过（P6）") == s0, "没动文件签名不该变"
+sd = os.path.join(root, ".factory", "start.done")
+with open(sd, "w", encoding="utf-8") as f:
+    f.write("ok\n")
+s1 = pump.gate_sig(root, "psgsj", "开工没过（P6）")
+assert s1 != s0, "补了 .factory/start.done 签名没变"
+out = step()
+assert "挂起解除：psgsj" in out and "psgsj" not in st["suspended"], (out[-300:], st.get("suspended"))
+os.unlink(sd)
+pump.suspend_job(root, st, "psgsj", "开工没过（P6）")
+s1b = pump.gate_sig(root, "psgsj", "开工没过（P6）")
+sj = os.path.join(root, "_tmp", "factory", "start.json")
+with open(sj, "w", encoding="utf-8") as f:
+    f.write('{"steps": {"P6": {"status": "pass"}}}\n')
+s1c = pump.gate_sig(root, "psgsj", "开工没过（P6）")
+assert s1c != s1b, "写了 _tmp/factory/start.json 签名没变"
+out = step()
+assert "挂起解除：psgsj" in out and "psgsj" not in st["suspended"], (out[-300:], st.get("suspended"))
+pump.suspend_job(root, st, "psgsj", "开工没过（P6）")
+s2 = pump.gate_sig(root, "psgsj", "开工没过（P6）")
+lt = os.path.join(root, "_tmp", "factory", "landed.tsv")
+with open(lt, "a", encoding="utf-8") as f:
+    f.write("psgs-other\tabc123\t1710000000\n")
+s3 = pump.gate_sig(root, "psgsj", "开工没过（P6）")
+assert s3 != s2, "追加了 landed.tsv 签名没变"
+out = step()
+assert "挂起解除：psgsj" in out and "psgsj" not in st["suspended"], (out[-300:], st.get("suspended"))
+assert not (st.get("suspended") or {}).get("psgsj"), st.get("suspended")
+print("ps-new13 OK")
+PYN13
+n13=$?
+rm -f .factory/start.done _tmp/factory/start.json; cln; rm -rf _tmp/factory/psgsj .factory/queue/psgsj
+[ "$n13" = 0 ] || { echo "--ps-new13 py=$n13--"; }
+ok "巡厂 P6 挂起自解冻：补上 .factory/start.done、写上 _tmp/factory/start.json 或追加 landed.tsv，gate_sig 立刻变、下一拍打“挂起解除”并解挂；没动还挂着" $n13
+
+# ps-new14. CI_JOBS_JQ 对取消的作业：没有一步真失败（Set up job、checkout 跑过也算）记 notrun，和 fac ciran_state 同一口径；
+#           有 failure/timed_out 步、或作业本身 failure/timed_out 照旧 ran；成功、跳过的作业不列。
+#           （负向核对：改回“跑过一步就算 ran”时第一条红；不看失败步时后几条红）
+JQN="$(PYTHONPATH="$H/scripts" python3 -c 'import pump; print(pump.CI_JOBS_JQ)')"
+mkdir -p "$T/pn14"
+cat > "$T/pn14/run.json" <<'J14'
+{"jobs": [
+ {"name": "cancel-setup", "conclusion": "cancelled", "steps": [
+   {"name": "Set up job", "status": "completed", "conclusion": "success"},
+   {"name": "Checkout", "status": "completed", "conclusion": "success"},
+   {"name": "Run", "status": "cancelled", "conclusion": "cancelled"}]},
+ {"name": "cancel-nothing", "conclusion": "cancelled", "steps": []},
+ {"name": "cancel-failstep", "conclusion": "cancelled", "steps": [
+   {"name": "Set up job", "status": "completed", "conclusion": "success"},
+   {"name": "Run", "status": "completed", "conclusion": "failure"},
+   {"name": "After", "status": "cancelled", "conclusion": "cancelled"}]},
+ {"name": "cancel-timeout-step", "conclusion": "cancelled", "steps": [
+   {"name": "Run", "status": "completed", "conclusion": "timed_out"}]},
+ {"name": "fail-job", "conclusion": "failure", "steps": [
+   {"name": "Set up job", "status": "completed", "conclusion": "success"}]},
+ {"name": "timeout-job", "conclusion": "timed_out", "steps": []},
+ {"name": "ok-job", "conclusion": "success", "steps": []},
+ {"name": "skip-job", "conclusion": "skipped", "steps": []},
+ {"name": "null-conc", "conclusion": null, "steps": [
+   {"name": "Set up job", "status": "completed", "conclusion": "success"}]}
+]}
+J14
+jq -r "$JQN" "$T/pn14/run.json" > "$T/pn14/got.txt" 2> "$T/pn14/err.txt"; jqrc=$?
+cat > "$T/pn14/want.txt" <<'W14'
+cancel-setup cancelled notrun
+cancel-nothing cancelled notrun
+cancel-failstep cancelled ran
+cancel-timeout-step cancelled ran
+fail-job failure ran
+timeout-job timed_out ran
+null-conc  ran
+W14
+[ "$jqrc" = 0 ] && diff -u "$T/pn14/want.txt" "$T/pn14/got.txt" > "$T/pn14/diff.txt" 2>&1; n14=$?
+[ "$n14" = 0 ] || { echo "--ps-new14 jq=$jqrc--"; cat "$T/pn14/diff.txt" "$T/pn14/err.txt" 2>/dev/null | head -30; }
+rm -rf "$T/pn14"
+ok "CI_JOBS_JQ：取消且没有失败步的作业记 notrun（Set up job 跑过也算）；有 failure/timed_out 步或作业照旧 ran" $n14
+
+# ps-new15. 工人故障冷却不是永久挂起：审验活只剩“作者家 + 故障冷却（fault）里的异族”→ 这件审验 waiting（_wait_until 取故障冷却的恢复时刻，
+#           故障没有可等的时刻就回 0），不进 suspended、不发项目级 stop，同一拍排在它后面的作者活照常派出；故障冷却到点后下一拍自动派出这件审验。
+#           （负向核对：elig 照旧滤掉 fault 时，审验进 suspended、事件写了“没有可选的工人”，红；fault 不算等待类别时同上，红）
+cln; clnef
+qjob pscj3 作者 zcode 0.5 ""; runstep 1; waitfor '[ -f _tmp/factory/pscj3/out-zcode/rc ]' 60; x1=$?; gone; runstep 0
+rm -rf .factory/queue/pscj3-审查 .factory/queue/pscj3-验收
+qjob pscj3-审查 审查 zcode 0.5 ""
+qjob psca4 作者 zcode 0.5 ""
+PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" > "$T/ps15.txt" 2>&1 <<'PYN15'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import enginefault, pump, quota
+root = sys.argv[2]
+real_choose, real_unavail = pump.choose_engine, quota.unavailable_reasons
+until = int(time.time()) + 3600
+cool = enginefault.default_state("devin")
+cool.update({"until": until, "kind": enginefault.UPSTREAM, "reason": "HTTP 502", "strikes": 2})
+enginefault.write_state("devin", cool)
+items = [{"engine": "zcode", "line": "zcode：写过这条分支，不能验自己的", "kind": "author", "until": 0},
+         {"engine": "devin", "line": "devin：工人故障，这一件不能派它", "kind": "fault", "until": 0}]
+def choose(r, job, spec, st):
+    return "" if job == "pscj3-审查" else real_choose(r, job, spec, st)
+def unavail(*a, **k):
+    if k.get("job_thing") == "pscj3":
+        return {"installed": ["zcode", "devin"], "items": items, "lines": [x["line"] for x in items]}
+    return real_unavail(*a, **k)
+pump.choose_engine, quota.unavailable_reasons = choose, unavail
+st = pump.load_state(root)
+launched, blockers, waiting, stop = pump.dispatch(root, st, step_mode=True, max_n=2)
+pump.save_state(root, st)
+assert stop == "", ("stop", stop, waiting)
+w = [x for x in waiting if x["job"] == "pscj3-审查"]
+assert len(w) == 1 and w[0]["until"] == until and w[0]["why"].startswith(pump.QUOTA_WHY), ("waiting", waiting, until)
+assert "pscj3-审查" not in st.get("suspended", {}), st.get("suspended")
+assert launched == ["psca4"], ("launched", launched, waiting, stop)
+assert not any(e.get("reason") == "没有可选的工人" for e in pump.unread_events(root)), pump.unread_events(root)
+print("OK1")
+# 故障没有可等的时刻（全家没在歇，只是这一件自己的故障账还挡着它）：回 0，照样只等不挂
+cool["until"] = time.time() - 1
+enginefault.write_state("devin", cool)
+launched, blockers, waiting, stop = pump.dispatch(root, st, step_mode=True, max_n=0)
+assert stop == "" and "pscj3-审查" not in st.get("suspended", {}), ("stop", stop, st.get("suspended"), waiting)
+assert [x["until"] for x in waiting if x["job"] == "pscj3-审查"] == [0], ("没可等时刻应回 0", waiting)
+print("OK2")
+# 故障冷却到点：这一拍走真的选人，审验自动派出（不再卡在 suspended 里）
+pump.choose_engine, quota.unavailable_reasons = real_choose, real_unavail
+launched, blockers, waiting, stop = pump.dispatch(root, st, step_mode=True, max_n=1)
+pump.save_state(root, st)
+assert launched == ["pscj3-审查"], ("冷却到点没自动派出", launched, waiting, stop)
+print("OK3")
+PYN15
+s15=$?; has "$(cat "$T/ps15.txt")" OK3 && [ "$s15" = 0 ]; s15=$?
+waitfor '[ -f _tmp/factory/pscj3-审查/out-devin/rc ]' 60; w15=$?
+gone; runstep 0
+python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json", encoding="utf-8")); sys.exit(0 if "pscj3-审查" not in (d.get("suspended") or {}) else 1)'; q15=$?
+[ $x1 = 0 ] || { echo "--ps-new15 作者活=$x1--"; tail -10 "$T/step.out" 2>/dev/null; }
+[ "$s15$w15$q15" = 000 ]; r15=$?
+[ $r15 = 0 ] || { echo "--ps-new15 py=$s15 等到审验=$w15 没挂起=$q15--"; tail -15 "$T/ps15.txt"; cat "$T/step.out" 2>/dev/null | tail -15; }
+cln; clnef; rm -rf _tmp/wt-pscj3 _tmp/wt-pscj3-审查 _tmp/wt-psca4 _tmp/factory/pscj3 _tmp/factory/pscj3-审查 _tmp/factory/psca4
+ok "工人故障冷却只等不挂：审验只剩“作者家 + 故障冷却里的异族”时 waiting（_wait_until 取故障恢复时刻，没有就回 0）、不进 suspended、不发 stop，后面的作者活照派；冷却到点下一拍自动派出审验" $(( r15 | (x1 != 0) ))

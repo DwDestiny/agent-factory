@@ -75,13 +75,14 @@ UI_GATE_EXT_RE = re.compile(r"\.(?:html?|css|scss|less|jsx|tsx|vue|svelte)$", re
 UI_GATE_DIR_RE = re.compile(r"(?:^|/)(?:ui|pages|views|components|templates|static|styles|site/js)/", re.I)
 UI_GATE_SKIP_RE = re.compile(r"\.(?:test|spec)\.|\.d\.ts$", re.I)
 UI_GATE_SKIP_DIRS = ("/__tests__/", "/tests/", "/test/", "/lib/", "/ipc/", "/bridge/", "/server/",
-                     "/backend/", "/api/", "/scripts/", "/types/", "/utils/", "/hooks/", "/store/", "/services/")
+                     "/backend/", "/api/", "/scripts/", "/types/", "/utils/", "/hooks/", "/store/", "/services/",
+                     "/generated/", "/conn/")
 
 
 def ui_files_changed(files):
-    """和 scripts/fac 的 uigate_changed（1117-1130 行）同一口径：界面扩展名/board_ui.py 和界面目录
+    """和 scripts/fac 的 uigate_changed（uigate_changed 函数）同一口径：界面扩展名/board_ui.py 和界面目录
     （ui/pages/views/components/templates/static/styles/site/js，不是任意 site/）算界面改动；
-    纯 .ts/.js/.mjs/.cjs 里测试、声明和 lib/ipc/server 等目录不算。"""
+    纯 .ts/.js/.mjs/.cjs 里测试、声明和 lib/ipc/server/generated/conn 等目录不算。"""
     for f in files or []:
         p = "/" + str(f).replace("\\", "/").lower().lstrip("/")
         if p.endswith("/board_ui.py") or UI_GATE_EXT_RE.search(p) or UI_GATE_DIR_RE.search(p):
@@ -91,6 +92,16 @@ def ui_files_changed(files):
                 continue
             if any(seg in p for seg in UI_GATE_SKIP_DIRS):
                 continue
+            return True
+    return False
+
+
+def real_ui_files_changed(files):
+    """改没改真界面文件：界面扩展名（.tsx/.css/.html 这些）、界面目录、board_ui.py。
+    不含 ui_files_changed 里“纯 .ts/.js 不在排除目录就先当界面”那条松的：那条说不准的，作者任务书写了 需要：无界面 就照作者说的。"""
+    for f in files or []:
+        p = "/" + str(f).replace("\\", "/").lower().lstrip("/")
+        if p.endswith("/board_ui.py") or UI_GATE_EXT_RE.search(p) or UI_GATE_DIR_RE.search(p):
             return True
     return False
 
@@ -115,8 +126,8 @@ CI_WAIT_S = 2400   # 最多等多久
 CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
 CI_TRIGGER_WAIT_S = 180   # 推上去这么久还看不到一趟在跑的，记“CI 没触发”，不再干等
 INCR_TIMEOUT_S = 1800   # 单件增量一节最多跑这么久（FAC_INCR_TIMEOUT_S 改）
-CI_JOBS_JQ = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped") | (([.steps[]? | select(.status!="pending" and .status!="queued" '
-              'and .status!="skipped" and .conclusion!="skipped")] | length) as $r | .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($r|not) then "notrun" else "ran" end))')
+CI_JOBS_JQ = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped") | (([.steps[]? | select(.conclusion=="failure" or .conclusion=="timed_out")] | length) as $bad '
+              '| .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($bad == 0) then "notrun" else "ran" end))')   # 取消的作业没有一步 failure/timed_out 就记 notrun（Set up job、checkout 跑过也算）；有失败步，或作业本身 failure/timed_out，照旧 ran。个数要写 == 0：jq 里 0|not 是 false
 CI_LOG_LINES = 100   # 失败日志只留最后这么多行
 
 
@@ -2262,7 +2273,39 @@ def proj_config(root, key):
 
 
 def author_tree(root, thing):
-    return os.path.join(root, "_tmp", "wt-" + thing)
+    """作者干活的那棵树：返工这类改了名的活（foo-r3）任务书头部写了 工作树：_tmp/wt-foo，就用它；
+    没写、目录没了、指到仓库外（../ 或软链接逃出去）都回 _tmp/wt-<thing>。读的顺序：_tmp/factory/<thing>/brief.run.md、
+    _tmp/factory/<thing>/brief.md、.factory/queue/<thing>/brief.md。读不到、解析出错一律按没写。"""
+    default = os.path.join(root, "_tmp", "wt-" + thing)
+    declared = ""
+    for p in (os.path.join(root, "_tmp", "factory", thing, "brief.run.md"), os.path.join(root, "_tmp", "factory", thing, "brief.md"),
+              os.path.join(root, ".factory", "queue", thing, "brief.md")):
+        try:
+            if not os.path.isfile(p):
+                continue
+            for line in read_text(p).splitlines():   # 只认头部：碰到空行或 # 标题就停，正文里说事的“工作树：…”不算
+                if not line.strip() or line.lstrip().startswith("#"):
+                    break
+                if line.startswith("工作树："):
+                    declared = line[len("工作树："):].strip()
+                    break
+            if declared:
+                break
+        except (OSError, ValueError):
+            break
+    if not declared:
+        return default
+    try:
+        real_root = os.path.realpath(root)
+        real = os.path.realpath(os.path.join(root, declared))
+        rel = os.path.relpath(real, real_root)
+        if rel == os.curdir or rel.startswith(".." + os.sep) or rel == ".." or os.path.isabs(rel):
+            return default   # 指到仓库外或就是仓库根本身：不认
+        if not os.path.isdir(real):
+            return default
+        return os.path.join(root, rel)
+    except (OSError, ValueError):
+        return default
 
 
 def forge_of(root):
@@ -2778,7 +2821,7 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
         # 作者任务书没写 优先：时，只有正常开启流程模式才默认 8；FAC_FLOW=off 回旧做法，不凭空写
         prio_val = "8" if flow.enabled() else ""
     has_ui_files = ui_files_changed(files)
-    auto_no_ui = brief_needs_no_ui(brief) and not has_ui_files
+    auto_no_ui = brief_needs_no_ui(brief) and not real_ui_files_changed(files)   # 作者写了 需要：无界面：没改真界面文件就透传，不因为碰了 .ts/.js 改成界面验收
     lines = ["角色：{}".format("验收" if step == "走查" else step), "作者工作树：" + os.path.relpath(wt, root),
              "改动作者：" + (author or "主会话"),
              "资源：" + _check_resource(step, ui)]
@@ -2946,6 +2989,8 @@ def plan_checks(root, st, thing, job, outcome, wt):
     except Exception:
         files = []
     ui = ui_files_changed(files) or (placing.UI_LABEL in brief_need_words(brief))
+    if brief_needs_no_ui(brief) and not real_ui_files_changed(files):
+        ui = False   # 作者明说 需要：无界面、又没改真界面文件（改的是说不准的 .ts/.js 这类）：照作者说的，不加走查，验收也写 需要：无界面
     author = author_of(root, st, thing, job)
     author_group = quota.collect_authors(root, thing=thing, wt=wt, extra="", st=st)
     if author and author != "主会话" and author not in author_group:
@@ -3399,6 +3444,10 @@ def gate_sig(root, job, reason=""):
         premises.append(os.path.join(root, "_tmp", "factory", job, "premise.md"))
     paths = sorted(set(premises))
     paths += sorted(glob.glob(os.path.join(root, ".factory", "*.md")) + glob.glob(os.path.join(root, ".factory", "plan", "*.md")))[:40]
+    # 开工那几步跑没跑通（fac start 落盘的 _tmp/factory/start.json；老写法 .factory/start.done 也认）、第一件合没合进来
+    # （_tmp/factory/landed.tsv）也拼进去：因“开工没过（P6）”挂着的，fac start 跑通或第一条合并落地后签名就变，下一拍自动解除挂起
+    paths += [os.path.join(root, "_tmp", "factory", "start.json"), os.path.join(root, ".factory", "start.done"),
+              os.path.join(root, "_tmp", "factory", "landed.tsv")]
     sig = "|".join("{}:{}".format(os.path.relpath(p, root), brief_hash(read_text(p))[:12] if os.path.isfile(p) else "-") for p in paths)
     if ".factory" in (reason or ""):
         sig += "||factory:" + factory_sync_sig(root)
@@ -5088,6 +5137,23 @@ def finalize_finished(root, st, children, step_mode=False):
 
 
 QUOTA_WHY = quota.WAIT_WHY
+WAIT_STALL_KINDS = set(quota.QUOTA_STALL_KINDS) | {"fault"}   # 到点自己会恢复的等待：额度短冷却，加工人故障冷却（恢复时刻见 fault_reset）
+
+
+def fault_reset(engine, now=None):
+    """这家工人故障冷却几点恢复（enginefault 侧账，只认还在歇的）；没在歇回 0。"""
+    fam = places.family(engine) if engine else ""
+    if not fam:
+        return 0
+    try:
+        cool = enginefault.active_fault_cooling(fam, now)
+    except Exception:
+        cool = None
+    try:
+        until = float((cool or {}).get("until") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return int(until) if until > (time.time() if now is None else now) else 0
 
 
 def own_author_done(root, job, role, dep, st, queue, inflight):
@@ -5466,14 +5532,23 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
                                       now=time.time())
         if not ur["installed"]:
             emit(root, st, "没有可选的工人", "装一家工人或写好引擎行（fac agents use），{} 留在队列里，再起泵".format(job), job=job, level="stop", step_mode=step_mode)
-        if ur["items"] and all(x["kind"] in quota.QUOTA_STALL_KINDS for x in ur["items"]):
-            resets = [int(x.get("until") or 0) for x in ur["items"] if int(x.get("until") or 0) > time.time()]
+        now = time.time()
+        # 作者家（这件审验自己要避开的）只是“这一件不能用它们”，不是“没工人”：剩下的候选要是全在短冷却或工人故障冷却里，
+        # 就等最早恢复的那家，到点自己会派。工人故障冷却到点自动恢复，挂起的话签名不变、永远解不开，所以故障也只等不挂。
+        # 不叫停整轮：叫停会把排在后面的作者活一起饿死
+        elig = [x for x in ur["items"] if x["kind"] != "author"]
+        if elig and all(x["kind"] in WAIT_STALL_KINDS for x in elig):
+            resets = [t for t in (fault_reset(x["engine"], now) if x["kind"] == "fault" else int(x.get("until") or 0) for x in elig) if t > now]
             spec["_wait_until"] = min(resets) if resets else 0
             return "waiting", "{}：{}".format(QUOTA_WHY, "；".join(ur["lines"]))
         if ur["lines"]:
             act = "{}。{} 留在队列里，再起泵".format("；".join(ur["lines"]), job)
         else:
             act = "{} 留在队列里，再起泵".format(job)
+        if step_mode and ur["items"] and not elig and spec.get("role") in JUDGE_ROLES:
+            # --step 里只挂这一件：机器上装了工人，只是这件审验能用的几家全是写过这条分支的（或出了故障）。别的活照派，不连累；
+            # 任务书、闸要的文件、开工/合并的账变了自动解除（见 gate_sig）
+            emit(root, st, "没有可选的工人", act, job=job, level="suspend", step_mode=step_mode)
         emit(root, st, "没有可选的工人", act, job=job, level="stop", step_mode=step_mode)
     until = quota_held(st, job, eng, read_text(spec["brief"]))
     if until:
@@ -5551,7 +5626,10 @@ def dispatch(root, st, step_mode=False, max_n=None):
                 code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched), flow_ctx)
             except Wake as w:
                 if w.level == "suspend":
-                    suspend_job(root, st, w.job or job, w.reason)
+                    # “没有可选的工人”只是标题，逐家原因（写过这条分支、冷却、故障）在 action 里：挂起记录带上它，
+                    # dispatch status 的“停着：…”才说得清是哪几家为什么派不了。只改挂起记录；事件里的 reason 照旧是那句短话
+                    why_sus = "{}：{}".format(w.reason, w.action) if w.reason == "没有可选的工人" and w.action else w.reason
+                    suspend_job(root, st, w.job or job, why_sus)
                 elif w.level == "stop":
                     stop = stop or w.reason
                     break   # 项目本轮停试
