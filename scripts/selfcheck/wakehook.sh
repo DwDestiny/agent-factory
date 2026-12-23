@@ -1185,3 +1185,361 @@ grep -q -- '--pid' "$T/wk-hb14n.out"; hb14n_v=$?
   && [ "$hb14bad_rc$hb14bad_v" = 20 ] \
   && [ "$hb14_host_rc$hb14_host_v$hb14n_rc$hb14n_v" = 0020 ]; hb14_rc=$?
 ok "主幕僚心跳 PID 判活·经 bash -c './fac hook heartbeat --state working' 缺省不记 PID，过期且无未读/无排队/无缺监听退 0 不误报；显式 --pid 活 PID 退 0、死 PID 退 3 并点名 PID；FAC_LEAD_PID 同样记 PID 并参与判死；--pid 0 不记 PID；心跳主机不同不拿本机 PID 误判；负 --pid 或非法 FAC_LEAD_PID 拒并退 2" $hb14_rc
+
+
+# 15. 主管会话归属（claim/lead-session.json 与管理 Stop 只读契约）：
+#     显式 claim 写 ts/ttl_s/expires_at；旁观 session-B 双格式放行 {}，主管 session-A 双格式照常拦（0 秒宽限）；
+#     无 payload/无归属照常拦；环境里的 CLAUDE_SESSION_ID 不参与归属也不污染 heartbeat
+export CLAUDE_SESSION_ID=env-outer-sid
+wk_sid_payload() { python3 - "$WP" "$1" "$2" <<'PY_SIDPL'
+import json,sys
+root,kind,sid=sys.argv[1],sys.argv[2],sys.argv[3]
+key={"agy":"conversation_id","claude":"session_id"}.get(kind,"session_id")
+print(json.dumps({"cwd":root,key:sid}))
+PY_SIDPL
+}
+wk_claim_running() {
+  reset_wp
+  rm -f "$WP/.factory/pump/events.jsonl" "$WP/.factory/pump/events.read" "$WP/.factory/pump/lead-session.json" \
+        "$WP/.factory/pump/lead-heartbeat.json" "$WP/.factory/pump/listener.json" "$WP/.factory/pump/listener.last.json"
+  printf '{"inflight":{"jrun":{"pid":1}}}\n' > "$WP/.factory/pump/state.json"
+}
+wk_assert_block() { python3 - "$1" "$2" <<'PY_SIDBLK'
+import json,sys
+fmt,path=sys.argv[1],sys.argv[2]
+d=json.load(open(path,encoding="utf-8"))
+want="continue" if fmt=="agy" else "block"
+assert d.get("decision")==want, d
+assert "在跑 1 件" in d.get("reason","") and "未读叫醒 0 条" in d.get("reason",""), d
+PY_SIDBLK
+}
+wk_snap_owner() { python3 - "$WP" "$1" <<'PY_SIDSNAP'
+import json,os,sys
+root,out=sys.argv[1],sys.argv[2]
+pump=os.path.join(root,".factory","pump")
+snap={"entries":sorted(os.listdir(pump)) if os.path.isdir(pump) else None}
+for name in ("lead-session.json","lead-heartbeat.json"):
+    p=os.path.join(pump,name)
+    if os.path.exists(p):
+        st=os.stat(p)
+        snap[name]={"bytes":open(p,"rb").read().decode("utf-8","replace"),"mtime_ns":st.st_mtime_ns}
+    else:
+        snap[name]=None
+open(out,"w",encoding="utf-8").write(json.dumps(snap,sort_keys=True))
+PY_SIDSNAP
+}
+
+wk_claim_running
+CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id session-A > "$T/wk-claim.out" 2>&1; cl_rc=$?
+python3 - "$WP/.factory/pump/lead-session.json" <<'PY_SIDCL'
+import json,sys,time
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["session_id"]=="session-A", d
+assert isinstance(d["ts"],(int,float)) and abs(time.time()-d["ts"])<60, d
+assert d["ttl_s"]==14400 and isinstance(d["expires_at"],(int,float)), d
+assert abs(d["expires_at"]-d["ts"]-d["ttl_s"])<0.01, d
+PY_SIDCL
+cl_v=$?
+env CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook heartbeat --root "$WP" --state working --session-id session-A > "$T/wk-claim-hb.out" 2>&1; cl_hb_rc=$?
+PB_AGY="$(wk_sid_payload agy session-B)"
+PB_CL="$(wk_sid_payload claude session-B)"
+PA_AGY="$(wk_sid_payload agy session-A)"
+PA_CL="$(wk_sid_payload claude session-A)"
+wk_snap_owner "$T/wk-claim-snap0.json"
+stop_run_unset agy "$PB_AGY" --root "$WP"; b_ag_rc=$?; b_ag_j="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run_unset claude "$PB_CL" --root "$WP"; b_cl_rc=$?; b_cl_j="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run_unset agy "$PA_AGY" --root "$WP"; a_ag_rc=$?
+wk_assert_block agy "$T/wk-stop.out"; a_ag_v=$?
+stop_run_unset claude "$PA_CL" --root "$WP"; a_cl_rc=$?
+wk_assert_block claude "$T/wk-stop.out"; a_cl_v=$?
+P_NOSID="$(payload_cwd)"
+stop_run_unset agy "$P_NOSID" --root "$WP"; ns_rc=$?
+wk_assert_block agy "$T/wk-stop.out"; ns_v=$?
+stop_run_unset claude '' --root "$WP"; ne_rc=$?
+wk_assert_block claude "$T/wk-stop.out"; ne_v=$?
+st_claim="$(bash "$F" hook status --root "$WP" 2>&1)"; st_claim_rc=$?
+has "$st_claim" "监听：没有活着" && has "$st_claim" "主管会话归属：session-A（有效）" && ! has "$st_claim" "已有活跃监听"; st_claim_v=$?
+wk_snap_owner "$T/wk-claim-snap1.json"
+cmp -s "$T/wk-claim-snap0.json" "$T/wk-claim-snap1.json"; snap_same=$?
+CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook unclaim --root "$WP" > "$T/wk-unclaim.out" 2>&1; un_rc=$?
+[ ! -e "$WP/.factory/pump/lead-session.json" ]; un_gone=$?
+stop_run_unset agy "$PB_AGY" --root "$WP"; b_noown_rc=$?
+wk_assert_block agy "$T/wk-stop.out"; b_noown_v=$?
+[ "$cl_rc$cl_v$cl_hb_rc$b_ag_rc$b_cl_rc$a_ag_rc$a_ag_v$a_cl_rc$a_cl_v$ns_rc$ns_v$ne_rc$ne_v" = "0000000000000" ] \
+  && [ "$b_ag_j$b_cl_j" = "{}{}" ] \
+  && [ "$st_claim_rc$st_claim_v$snap_same$un_rc$un_gone$b_noown_rc$b_noown_v" = "0000000" ]; rc25=$?
+ok "主管会话归属·显式 claim 写 lead-session.json（session_id/ts/ttl_s=14400/expires_at），环境 CLAUDE_SESSION_ID 不干扰：session-B 双格式放行 {} 退 0，session-A 双格式照常拦下（continue/block，0 秒宽限），无会话号 payload（哪怕环境有 CLAUDE_SESSION_ID）与空 payload 照常拦下；Stop 全程不改写归属文件，status 分开显示监听进程与主管会话归属；unclaim 清掉归属后 session-B 也照常拦" $rc25
+
+# 16. Stop 100% 只读：旁观者在跑/空闲结束本轮都不改 lead-session/不建目录；只有 .factory/queue 时带环境变量也不建 .factory/pump；
+#     heartbeat 不传 --session-id 时环境里的 CLAUDE_SESSION_ID 不写进 lead-heartbeat.json，也不隐式建归属
+wk_claim_running
+bash "$F" hook claim --root "$WP" --session-id session-A >/dev/null 2>&1; ro_claim_rc=$?
+bash "$F" hook heartbeat --root "$WP" --state working --session-id session-A >/dev/null 2>&1; ro_hb_rc=$?
+wk_snap_owner "$T/wk-ro0.json"
+stop_run_unset agy "$PB_AGY" --root "$WP"; ro1_rc=$?; ro1_j="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run_unset claude "$PB_CL" --root "$WP"; ro2_rc=$?; ro2_j="$(tr -d ' \n' < "$T/wk-stop.out")"
+wk_snap_owner "$T/wk-ro1.json"; cmp -s "$T/wk-ro0.json" "$T/wk-ro1.json"; ro_run_same=$?
+printf '{"inflight":{}}\n' > "$WP/.factory/pump/state.json"
+stop_run_unset agy "$PB_AGY" --root "$WP"; ro3_rc=$?; ro3_j="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run_unset claude "$PB_CL" --root "$WP"; ro4_rc=$?; ro4_j="$(tr -d ' \n' < "$T/wk-stop.out")"
+wk_snap_owner "$T/wk-ro2.json"; cmp -s "$T/wk-ro0.json" "$T/wk-ro2.json"; ro_idle_same=$?
+rm -rf "$WP/.factory"; mkdir -p "$WP/.factory/queue"; qbrief jroonly
+CLAUDE_SESSION_ID=env-outer-sid stop_run_unset agy "$(payload_cwd)" --root "$WP"; ro_q_rc=$?
+python3 - "$T/wk-stop.out" <<'PY_ROQ'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d.get("decision")=="continue" and "排队 1 件" in d.get("reason",""), d
+PY_ROQ
+ro_q_v=$?
+[ ! -e "$WP/.factory/pump" ]; ro_no_pump=$?
+reset_wp; rm -f "$WP/.factory/pump/lead-session.json" "$WP/.factory/pump/lead-heartbeat.json"
+env -u FAC_LEAD_PID CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook heartbeat --root "$WP" > "$T/wk-hbenv.out" 2>&1; ro_hb_rc=$?
+python3 - "$WP" <<'PY_ROHB'
+import json,os,sys
+root=sys.argv[1]
+d=json.load(open(os.path.join(root,".factory","pump","lead-heartbeat.json"),encoding="utf-8"))
+assert set(d)=={"ts","state","host"}, d
+assert not os.path.exists(os.path.join(root,".factory","pump","lead-session.json"))
+PY_ROHB
+ro_hb_v=$?
+[ "$ro_claim_rc$ro_hb_rc$ro1_rc$ro2_rc$ro_run_same$ro3_rc$ro4_rc$ro_idle_same" = "00000000" ] \
+  && [ "$ro1_j$ro2_j$ro3_j$ro4_j" = "{}{}{}{}" ] \
+  && [ "$ro_q_rc$ro_q_v$ro_no_pump$ro_hb_rc$ro_hb_v" = "00000" ]; rc26=$?
+ok "Stop 只读契约·旁观 session-B 在有 1 件在跑和空闲两种情况下结束本轮都输出 {} 且不改 lead-session.json 内容/mtime/目录项；只有 .factory/queue 的项目带 CLAUDE_SESSION_ID 调 Stop 也不创建 .factory/pump；heartbeat 不传 --session-id 时 lead-heartbeat.json 严格只有 ts/state/host 且不创建归属" $rc26
+
+# 17. 归属有效期与 fail-closed：旧时间戳过期、损坏、heartbeat --state idle 立即清除归属，之后新会话 session-C 全部照常拦截；
+#     heartbeat --state working --session-id 可显式登记/刷新归属；claim --clear 清除后也不放行旁观
+wk_claim_running
+bash "$F" hook claim --root "$WP" --session-id session-A >/dev/null 2>&1; ex_claim_rc=$?
+python3 - "$WP/.factory/pump/lead-session.json" <<'PY_EXPIRE'
+import json,sys,time
+p=sys.argv[1]; d=json.load(open(p,encoding="utf-8")); d["ts"]=time.time()-20000; json.dump(d,open(p,"w",encoding="utf-8"))
+PY_EXPIRE
+PC_AGY="$(wk_sid_payload agy session-C)"
+PC_CL="$(wk_sid_payload claude session-C)"
+stop_run_unset agy "$PC_AGY" --root "$WP"; ex_a_rc=$?
+wk_assert_block agy "$T/wk-stop.out"; ex_a_v=$?
+stop_run_unset claude "$PC_CL" --root "$WP"; ex_c_rc=$?
+wk_assert_block claude "$T/wk-stop.out"; ex_c_v=$?
+st_exp="$(bash "$F" hook status --root "$WP" 2>&1)"; has "$st_exp" "主管会话归属：无（已过期）"; ex_st=$?
+bash "$F" hook claim --root "$WP" --session-id session-A >/dev/null 2>&1; ex_reclaim_rc=$?
+env CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook heartbeat --root "$WP" --state idle --session-id session-A > "$T/wk-idle.out" 2>&1; ex_idle_rc=$?
+python3 - "$WP" <<'PY_IDLE'
+import json,os,sys
+root=sys.argv[1]; pump=os.path.join(root,".factory","pump")
+assert not os.path.exists(os.path.join(pump,"lead-session.json")), "idle 后归属应已清除"
+d=json.load(open(os.path.join(pump,"lead-heartbeat.json"),encoding="utf-8"))
+assert d.get("state")=="idle", d
+assert set(d)=={"ts","state","host"}, d
+PY_IDLE
+ex_idle_v=$?
+stop_run_unset agy "$PC_AGY" --root "$WP"; ex_ia_rc=$?
+wk_assert_block agy "$T/wk-stop.out"; ex_ia_v=$?
+stop_run_unset claude "$PC_CL" --root "$WP"; ex_ic_rc=$?
+wk_assert_block claude "$T/wk-stop.out"; ex_ic_v=$?
+env CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook heartbeat --root "$WP" --state working --session-id session-A > "$T/wk-hbwork.out" 2>&1; ex_hw_rc=$?
+python3 - "$WP" <<'PY_HBWORK'
+import json,os,sys
+root=sys.argv[1]; pump=os.path.join(root,".factory","pump")
+d=json.load(open(os.path.join(pump,"lead-session.json"),encoding="utf-8"))
+assert d.get("session_id")=="session-A" and d.get("ttl_s")==14400, d
+h=json.load(open(os.path.join(pump,"lead-heartbeat.json"),encoding="utf-8"))
+assert h.get("state")=="working" and h.get("session_id")=="session-A", h
+PY_HBWORK
+ex_hw_v=$?
+stop_run_unset agy "$PB_AGY" --root "$WP"; ex_ba_rc=$?; ex_ba_j="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run_unset claude "$PB_CL" --root "$WP"; ex_bc_rc=$?; ex_bc_j="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run_unset agy "$PA_AGY" --root "$WP"; ex_aa_rc=$?
+wk_assert_block agy "$T/wk-stop.out"; ex_aa_v=$?
+bash "$F" hook claim --root "$WP" --clear > "$T/wk-clear.out" 2>&1; ex_clear_rc=$?
+[ ! -e "$WP/.factory/pump/lead-session.json" ]; ex_clear_gone=$?
+stop_run_unset agy "$PC_AGY" --root "$WP"; ex_ca_rc=$?
+wk_assert_block agy "$T/wk-stop.out"; ex_ca_v=$?
+bash "$F" hook unclaim --root "$WP" >/dev/null 2>&1; ex_un_rc=$?
+printf '{bad' > "$WP/.factory/pump/lead-session.json"
+stop_run_unset claude "$PC_CL" --root "$WP"; ex_bad_rc=$?
+wk_assert_block claude "$T/wk-stop.out"; ex_bad_v=$?
+st_bad="$(bash "$F" hook status --root "$WP" 2>&1)"; has "$st_bad" "主管会话归属：无（归属文件损坏"; ex_bad_st=$?
+rm -f "$WP/.factory/pump/lead-session.json"
+[ "$ex_claim_rc$ex_a_rc$ex_a_v$ex_c_rc$ex_c_v$ex_st$ex_reclaim_rc$ex_idle_rc$ex_idle_v$ex_ia_rc$ex_ia_v$ex_ic_rc$ex_ic_v" = "0000000000000" ] \
+  && [ "$ex_hw_rc$ex_hw_v$ex_aa_rc$ex_aa_v$ex_clear_rc$ex_clear_gone$ex_ca_rc$ex_ca_v$ex_un_rc" = "000000000" ] \
+  && [ "$ex_ba_rc$ex_bc_rc$ex_ba_j$ex_bc_j" = "00{}{}" ] \
+  && [ "$ex_bad_rc$ex_bad_v$ex_bad_st" = "000" ]; rc27=$?
+ok "归属失效 fail-closed·lead-session 旧时间戳过期/内容损坏或 heartbeat 报错后 session-C 双格式都照常拦截（status 显示已过期/文件损坏）；heartbeat --state idle 立即删 lead-session 且之后 session-C 必拦；heartbeat --state working --session-id 重新登记后 session-B 放行、session-A 照常拦；claim --clear 清掉后也拦，unclaim 幂等" $rc27
+
+# 18. 归属 TTL 显式覆盖：FAC_LEAD_SESSION_TTL_S 正数秒、claim --ttl-s、非法值拒绝且不覆盖已存归属；claim 必须显式给 --session-id
+wk_claim_running
+FAC_LEAD_SESSION_TTL_S=123 bash "$F" hook claim --root "$WP" --session-id session-A >/dev/null 2>&1; ttl_env_rc=$?
+python3 - "$WP/.factory/pump/lead-session.json" <<'PY_TTL1'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["ttl_s"]==123 and abs(d["expires_at"]-d["ts"]-123)<0.01, d
+PY_TTL1
+ttl_env_v=$?
+FAC_LEAD_SESSION_TTL_S=0 bash "$F" hook claim --root "$WP" --session-id session-A >/dev/null 2>&1; ttl_zero_rc=$?
+python3 - "$WP/.factory/pump/lead-session.json" <<'PY_TTL2'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["ttl_s"]==14400 and abs(d["expires_at"]-d["ts"]-14400)<0.01, d
+PY_TTL2
+ttl_zero_v=$?
+bash "$F" hook claim --root "$WP" --session-id session-A --ttl-s 7 >/dev/null 2>&1; ttl_cli_rc=$?
+python3 - "$WP/.factory/pump/lead-session.json" <<'PY_TTL3'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["ttl_s"]==7 and abs(d["expires_at"]-d["ts"]-7)<0.01, d
+PY_TTL3
+ttl_cli_v=$?
+bash "$F" hook claim --root "$WP" --session-id session-A --ttl-s 0 > "$T/wk-ttlbad.out" 2>&1; ttl_bad_rc=$?
+python3 - "$WP/.factory/pump/lead-session.json" <<'PY_TTL4'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["ttl_s"]==7, d
+PY_TTL4
+ttl_bad_v=$?
+bash "$F" hook claim --root "$WP" > "$T/wk-claimsid.out" 2>&1; ttl_nosid_rc=$?
+[ "$ttl_env_rc$ttl_env_v$ttl_zero_rc$ttl_zero_v$ttl_cli_rc$ttl_cli_v$ttl_bad_rc$ttl_bad_v" = "00000020" ] \
+  && [ "$ttl_nosid_rc" = 2 ] && [ ! -e "$WP/.factory/pump/lead-session.json.bak" ]; rc28=$?
+ok "归属 TTL·FAC_LEAD_SESSION_TTL_S=123 覆盖默认写进 ttl_s/expires_at，0 按默认 14400 处理，claim --ttl-s 7 生效，--ttl-s 0 拒并退 2 且不覆盖已有归属；不传 --session-id 的 claim 不读 CLAUDE_SESSION_ID 环境变量，退 2" $rc28
+# 19. F1 回归（P1a/P1b）：旁观放行必须同时有有效归属和归属会话自己的、未超时的 working 心跳；
+#     只有 claim 没心跳、心跳不带 session_id、心跳是别的会话的、心跳超时、idle、文件损坏时，
+#     session-D 在有 1 件在跑且无监听时双格式一律拦；补上同会话新鲜 working 心跳才放行（对照）
+wk_owner_hb() { python3 - "$WP" "$1" "$2" "$3" <<'PY_OWNB'
+import json,os,socket,sys,time
+root,age,sid,state=sys.argv[1],float(sys.argv[2]),sys.argv[3],sys.argv[4]
+row={"ts":time.time()-age,"state":state,"host":socket.gethostname()}
+if sid != "-": row["session_id"]=sid
+json.dump(row,open(os.path.join(root,".factory","pump","lead-heartbeat.json"),"w",encoding="utf-8"))
+PY_OWNB
+}
+PD_AGY="$(wk_sid_payload agy session-D)"
+PD_CL="$(wk_sid_payload claude session-D)"
+wk_both_block() { stop_run_unset agy "$PD_AGY" --root "$WP"; wk_bba=$?
+  wk_assert_block agy "$T/wk-stop.out"; wk_bbav=$?
+  stop_run_unset claude "$PD_CL" --root "$WP"; wk_bbc=$?
+  wk_assert_block claude "$T/wk-stop.out"; wk_bbcv=$?; }
+f1bad=""
+wk_claim_running; bash "$F" hook claim --root "$WP" --session-id session-A >/dev/null 2>&1
+wk_both_block; [ "$wk_bba$wk_bbav$wk_bbc$wk_bbcv" = 0000 ] || f1bad="$f1bad claim-only"
+wk_owner_hb 0 - working
+wk_both_block; [ "$wk_bba$wk_bbav$wk_bbc$wk_bbcv" = 0000 ] || f1bad="$f1bad hb-nosid"
+wk_owner_hb 0 session-X working
+wk_both_block; [ "$wk_bba$wk_bbav$wk_bbc$wk_bbcv" = 0000 ] || f1bad="$f1bad hb-other-sid"
+wk_owner_hb 120 session-A working
+FAC_LEAD_STALE_S=60 wk_both_block; [ "$wk_bba$wk_bbav$wk_bbc$wk_bbcv" = 0000 ] || f1bad="$f1bad hb-stale"
+wk_owner_hb 0 session-A idle
+wk_both_block; [ "$wk_bba$wk_bbav$wk_bbc$wk_bbcv" = 0000 ] || f1bad="$f1bad hb-idle"
+printf '{bad' > "$WP/.factory/pump/lead-heartbeat.json"
+wk_both_block; [ "$wk_bba$wk_bbav$wk_bbc$wk_bbcv" = 0000 ] || f1bad="$f1bad hb-bad"
+bash "$F" hook heartbeat --root "$WP" --state working --session-id session-A >/dev/null 2>&1; f1_hb_rc=$?
+stop_run_unset agy "$PD_AGY" --root "$WP"; f1_ok_a=$?; f1_ok_aj="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run_unset claude "$PD_CL" --root "$WP"; f1_ok_c=$?; f1_ok_cj="$(tr -d ' \n' < "$T/wk-stop.out")"
+[ -z "$f1bad" ] && [ "$f1_hb_rc$f1_ok_a$f1_ok_c" = 000 ] && [ "$f1_ok_aj$f1_ok_cj" = "{}{}" ]; rc29=$?
+ok "Stop 钩子·旁观放行要同时有有效归属和归属会话自己的未超时 working 心跳：只有 claim 没心跳、心跳不带 session_id、心跳是别的会话的、心跳超时（FAC_LEAD_STALE_S=60，心跳 120 秒前）、心跳 idle、心跳文件损坏时，session-D 在有 1 件在跑且无监听时双格式一律拦下；补上同会话的新鲜 working 心跳后 session-D 双格式才放行 {} $f1bad" $rc29
+
+# 20. F2 回归（P2c）：归属未过期不许静默抢占——claim 不带 --force 拒并退 2（点名现归属、提示 --force），
+#     heartbeat --state working --session-id 只记心跳不改归属；--force 才接管并点名原归属；同会话重复 claim 幂等；归属过期后不用 --force 也能认领
+wk_owner_sid() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8")).get("session_id"))' "$WP/.factory/pump/lead-session.json"; }
+wk_claim_running
+CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id session-A >/dev/null 2>&1
+bash "$F" hook heartbeat --root "$WP" --state working --session-id session-A >/dev/null 2>&1
+CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id session-B > "$T/wk-p2c-claim.out" 2>&1; p2c_rc=$?
+has "$(cat "$T/wk-p2c-claim.out")" "归属已是 session-A" && has "$(cat "$T/wk-p2c-claim.out")" '如确需接管请加 `--force`'; p2c_msg=$?
+[ "$(wk_owner_sid)" = session-A ]; p2c_kept=$?
+bash "$F" hook heartbeat --root "$WP" --state working --session-id session-B > "$T/wk-p2c-hb.out" 2>&1; p2c_hb_rc=$?
+has "$(cat "$T/wk-p2c-hb.out")" "主管会话归属仍是 session-A"; p2c_hb_msg=$?
+[ "$(wk_owner_sid)" = session-A ]; p2c_hb_kept=$?
+# 别的会话的心跳占着心跳文件：归属和心跳对不上，谁都不放行（fail-closed）
+stop_run_unset agy "$PD_AGY" --root "$WP"; p2c_d=$?; wk_assert_block agy "$T/wk-stop.out"; p2c_dv=$?
+CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id session-B --force > "$T/wk-p2c-force.out" 2>&1; p2c_force_rc=$?
+has "$(cat "$T/wk-p2c-force.out")" "已认领主管会话：session-B" && has "$(cat "$T/wk-p2c-force.out")" "已接管原归属会话 session-A"; p2c_force_msg=$?
+[ "$(wk_owner_sid)" = session-B ]; p2c_took=$?
+stop_run_unset agy "$PD_AGY" --root "$WP"; p2c_ok_a=$?; p2c_ok_aj="$(tr -d ' \n' < "$T/wk-stop.out")"
+stop_run_unset claude "$PD_CL" --root "$WP"; p2c_ok_c=$?; p2c_ok_cj="$(tr -d ' \n' < "$T/wk-stop.out")"
+CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id session-B > "$T/wk-p2c-same.out" 2>&1; p2c_same_rc=$?
+[ "$(wk_owner_sid)" = session-B ]; p2c_same_kept=$?
+python3 - "$WP/.factory/pump/lead-session.json" <<'PY_P2COLD'
+import json,sys,time
+p=sys.argv[1]; d=json.load(open(p,encoding="utf-8")); d["ts"]=time.time()-20000; json.dump(d,open(p,"w",encoding="utf-8"))
+PY_P2COLD
+CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id session-C > "$T/wk-p2c-exp.out" 2>&1; p2c_exp_rc=$?
+[ "$(wk_owner_sid)" = session-C ]; p2c_exp_took=$?
+[ "$p2c_rc" = 2 ] && [ "$p2c_msg$p2c_kept$p2c_hb_rc$p2c_hb_msg$p2c_hb_kept$p2c_d$p2c_dv" = 0000000 ] \
+  && [ "$p2c_force_rc$p2c_force_msg$p2c_took" = 000 ] && [ "$p2c_ok_a$p2c_ok_c" = 00 ] && [ "$p2c_ok_aj$p2c_ok_cj" = "{}{}" ] \
+  && [ "$p2c_same_rc$p2c_same_kept$p2c_exp_rc$p2c_exp_took" = 0000 ]; rc30=$?
+ok "归属防抢占·session-A 归属有效期间 claim --session-id session-B 拒并退 2（点名归属 session-A、提示 --force），归属仍是 session-A；heartbeat --state working --session-id session-B 只记心跳并提示、不改归属，此时 session-D 照拦；加 --force 才接管（打印已接管原归属会话 session-A），接管后 session-D 双格式放行 {}；同会话重复 claim 幂等；归属过期后 session-C 不带 --force 也能认领" $rc30
+
+# 21. F4 回归（M1/M2）：--ttl-s 与 FAC_LEAD_SESSION_TTL_S 只认 1～86400 的有限秒数（1e308/inf/nan/0/0.5/负数/超上限拒并退 2，
+#     非法环境值忽略回退 14400）；payload 的 session_id/sessionId/conversation_id/conversationId 不是合法非空字符串（数字、布尔、数组、对象、空、null）就当没有会话号照常拦截
+wk_claim_running
+m1bad=""
+for v in 1e308 inf nan 1e400 0 0.5 -1 86401; do
+  CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id session-A --ttl-s "$v" > "$T/wk-ttl.out" 2>&1; r=$?
+  [ "$r" = 2 ] && has "$(cat "$T/wk-ttl.out")" "--ttl-s" && [ ! -e "$WP/.factory/pump/lead-session.json" ] || m1bad="$m1bad ttl-$v=$r"
+done
+for v in 1 86400 30.5; do
+  CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id session-A --ttl-s "$v" >/dev/null 2>&1; r=$?
+  python3 - "$WP/.factory/pump/lead-session.json" "$v" <<'PY_TTLWIN'
+import json,sys
+assert json.load(open(sys.argv[1],encoding="utf-8"))["ttl_s"]==float(sys.argv[2]), sys.argv[2]
+PY_TTLWIN
+  [ "$r$?" = 00 ] || m1bad="$m1bad ttl-ok-$v=$r"
+done
+rm -f "$WP/.factory/pump/lead-session.json"
+for v in 1e308 inf nan 0 0.5 -1 86401 abc; do
+  FAC_LEAD_SESSION_TTL_S="$v" bash "$F" hook claim --root "$WP" --session-id session-A >/dev/null 2>&1; r=$?
+  python3 - "$WP/.factory/pump/lead-session.json" <<'PY_TTLDEF'
+import json,sys
+assert json.load(open(sys.argv[1],encoding="utf-8"))["ttl_s"]==14400, sys.argv[1]
+PY_TTLDEF
+  [ "$r$?" = 00 ] || m1bad="$m1bad env-$v=$r"
+done
+bash "$F" hook heartbeat --root "$WP" --state working --session-id session-A >/dev/null 2>&1
+wk_sid_json() { python3 -c 'import json,sys; print(json.dumps({"cwd":sys.argv[1],sys.argv[2]:json.loads(sys.argv[3])}))' "$WP" "$1" "$2"; }
+for spec in "session_id:123" "sessionId:123" "conversation_id:123" "conversationId:123" "sessionId:7" "session_id:true" 'session_id:[1,2]' 'session_id:{"a":1}' 'session_id:""' 'session_id:"   "' "session_id:null"; do
+  key="${spec%%:*}"; val="${spec#*:}"; fmt=claude; case "$key" in conversation*) fmt=agy;; esac
+  stop_run_unset "$fmt" "$(wk_sid_json "$key" "$val")" --root "$WP"; r=$?
+  wk_assert_block "$fmt" "$T/wk-stop.out"; v=$?
+  [ "$r$v" = 00 ] || m1bad="$m1bad payload-$key=$val:$r/$v"
+done
+stop_run_unset claude "$(wk_sid_json session_id '"session-B"')" --root "$WP"; r=$?; j="$(tr -d ' \n' < "$T/wk-stop.out")"
+[ "$r$j" = "0{}" ] || m1bad="$m1bad ctl=$r/$j"
+[ -z "$m1bad" ]; rc31=$?
+ok "归属入参收口·claim --ttl-s 给 1e308/inf/nan/1e400/0/0.5/-1/86401 都拒并退 2 且不落归属文件，给 1/86400/30.5 生效；FAC_LEAD_SESSION_TTL_S 给非法值一律忽略回退 14400；payload 的 session_id/sessionId/conversation_id/conversationId 是数字、布尔、数组、对象、空串、纯空白、null 时都当没有会话号照常拦截（归属有效也不放行），写成合法字符串 session-B 才放行 {} $m1bad" $rc31
+
+
+# 22. 并发 claim 加锁与接管回执语序：10 个并发无 --force claim 严格 1 个退出 0、9 个退出 2，
+#     落盘 session_id 与唯一成功者一致；claim --force 接管输出语序为“有效期 N 秒，已接管原归属会话 session-A”
+wk_claim_running
+rm -f "$WP/.factory/pump/lead-session.json" "$WP/.factory/pump/lead-session.lock"
+wk_conc_pids=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  ( CLAUDE_SESSION_ID=env-outer-sid bash "$F" hook claim --root "$WP" --session-id "s$i" > "$T/wk-conc-$i.out" 2>&1; echo $? > "$T/wk-conc-$i.rc" ) &
+  wk_conc_pids="$wk_conc_pids $!"
+done
+for p in $wk_conc_pids; do wait "$p"; done
+wk_conc_bad=""
+wk_conc_win=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  r="$(cat "$T/wk-conc-$i.rc" 2>/dev/null)"
+  case "$r" in
+    0) if [ -n "$wk_conc_win" ]; then wk_conc_bad="$wk_conc_bad 多个赢家:$wk_conc_win/s$i"; else wk_conc_win="s$i"; fi;;
+    2) ;;
+    *) wk_conc_bad="$wk_conc_bad s${i}退出=$r";;
+  esac
+done
+[ -n "$wk_conc_win" ] || wk_conc_bad="$wk_conc_bad 没有退出0的"
+python3 - "$WP/.factory/pump/lead-session.json" "$wk_conc_win" <<'PY_CONC_OWNER'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d.get("session_id")==sys.argv[2], (d.get("session_id"),sys.argv[2])
+PY_CONC_OWNER
+[ $? = 0 ] || wk_conc_bad="$wk_conc_bad 落盘归属与赢家${wk_conc_win:-空}不一致"
+bash "$F" hook claim --root "$WP" --session-id session-A --force > "$T/wk-conc-forceA.out" 2>&1; wk_conc_fa=$?
+bash "$F" hook claim --root "$WP" --session-id session-B --force > "$T/wk-conc-forceB.out" 2>&1; wk_conc_fb=$?
+wk_conc_fbout="$(cat "$T/wk-conc-forceB.out" 2>/dev/null)"
+[ "$wk_conc_fa$wk_conc_fb" = "00" ] || wk_conc_bad="$wk_conc_bad force退出=$wk_conc_fa/$wk_conc_fb"
+has "$wk_conc_fbout" "秒，已接管原归属会话 session-A" || wk_conc_bad="$wk_conc_bad force语序不对"
+if has "$wk_conc_fbout" "session-A 秒"; then wk_conc_bad="$wk_conc_bad force仍输出旧语序"; fi
+[ -z "$wk_conc_bad" ]; rc32=$?
+ok "并发 claim 与接管回执·10 个无 --force claim 同时起严格 1 个退 0、9 个退 2，落盘 lead-session session_id 等于唯一成功者；claim --force 输出“有效期 N 秒，已接管原归属会话 session-A”且不含“session-A 秒” $wk_conc_bad" $rc32
