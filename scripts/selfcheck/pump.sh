@@ -34,10 +34,22 @@ esac
 case "$job" in
   *bad*) rc=3 ;;
   *pround*) say=$'轮次：r0-别的轮\n结论：YES' ;;
+  *pwiponce*) [ -e "$(dirname "$out")/pwip-once" ] || { : > "$(dirname "$out")/pwip-once"; echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "fac 在被掐断时替工人保存：$job" 2>/dev/null || :; } ;;   # 只在第一轮留下 WIP 抢救提交；第二轮 rc=0、什么都没提交
+  pdep171)   # #171 第 3 轮：前两轮只留 WIP 抢救提交，第三轮正常提交（重入队后重跑）
+    pc="$(dirname "$out")/pdep-round"; c="$(cat "$pc" 2>/dev/null || echo 0)"; c=$((c + 1)); echo "$c" > "$pc"
+    if [ "$c" -le 2 ]; then
+      echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "fac 在被掐断时替工人保存：$job" 2>/dev/null || :
+    else
+      echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "$job 作者改动" 2>/dev/null || :
+    fi ;;
   *no1*) say="结论：NO" ;;
+  *pwip*)
+    echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "fac 在被掐断时替工人保存：$job" 2>/dev/null || : ;;
+  *ptail*) say="做到一半"$'\n</｜DSML｜' ;;
   *-审查|*-验收|*-走查) say="结论：YES" ;;
 esac
 case "$job" in
+  *pwip*|*ptail*|pdep171) ;;   # 未正常交卷的替身：只有 WIP 提交或尾部畸形截断
   *-审查|*-验收|*-走查) ;;   # 评审、验收、走查不改产品代码
   *) echo "$job $RANDOM" >> "$wt/change.txt"; git -C "$wt" add change.txt 2>/dev/null && git -C "$wt" commit -qm "$job 作者改动" 2>/dev/null || : ;;
 esac
@@ -67,7 +79,11 @@ if [ "${FAC_WORKER_ROLE:-}" != "作者" ]; then
   esac
 fi
 printf '报告\n%s\n' "$say" > "$out/stdout.txt"
-echo "$rc" > "$out/rc"; exit "$rc"
+echo "$rc" > "$out/rc"
+case "$job" in
+  *pdrip*-验收) [ -e "$(dirname "$out")/linger-once" ] || { : > "$(dirname "$out")/linger-once"; sleep 12; } ;;   # 第一轮结果都写好了人还没退：留给 --drop 取消这一轮（第二轮照常马上退）
+esac
+exit "$rc"
 E
 cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
@@ -933,6 +949,348 @@ case "$ci10" in PASS*) c11a=0;; (*) c11a=1;; esac
 [ $r = 0 ] || { echo "--46c c8=$c8 c8a=$c8a c9=$c9 c9a=$c9a c10=$c10 c11=$c11 c11a=$c11a c12=$c12 ci8=$ci8 ci9=$ci9 ci10=$ci10--"; ls -la "$ciout" "$old" 2>/dev/null; }
 ok "新13/44：重跑 CI 前上一轮非空 result.json/ci.log/check.log 归档进 out-ci/old/ 且内容完整，当前 result.json 只认第二轮；归档路径异常降级不崩、当前日志照常清理" $r
 cd "$SP" || exit 2; rm -rf _tmp/wt-cij _tmp/wt-cij2; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij" 2>/dev/null; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij2" 2>/dev/null
+
+# 48d. #171：--drop 取消 -验收 后其余检查通过：conclude 绝不写 ready.tsv/叫可以合了；
+#      同名 -验收 重入队时清旧 drop 标记、恢复 DROPPED 步并保留新任务书，验收真 PASS 后才放行。
+tab_out="$(python3 - "$H" "$T" <<'PYTAB' 2>&1
+import json, os, sys, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+root = os.path.join(T, "tab171"); os.makedirs(root, exist_ok=True)
+q = os.path.join(root, ".factory", "queue"); os.makedirs(q, exist_ok=True)
+fd = os.path.join(root, "_tmp", "factory"); os.makedirs(fd, exist_ok=True)
+thing = "drop171"
+step_job = thing + "-验收"
+for j in (thing + "-审查", step_job):
+    os.makedirs(os.path.join(q, j), exist_ok=True)
+    open(os.path.join(q, j, "brief.md"), "w", encoding="utf-8").write("角色：审查\n# 任务\n")
+st = {"checks": {thing: {"author_job": thing, "steps": {
+    "审查": {"job": thing + "-审查", "status": "PASS", "out": "/tmp/rev", "tries": 0},
+    "验收": {"job": step_job, "status": "", "out": "/tmp/acc", "tries": 0},
+}}, "rounds": {}}}
+marker = os.path.join(fd, step_job, "dropped_by_user")
+os.makedirs(os.path.dirname(marker), exist_ok=True)
+open(marker, "w", encoding="utf-8").write("时间：2026-01-01T00:00:00Z\nepoch：1\n动作：drop\n")
+pump.clear_dropped_job(root, st, step_job)
+step = st["checks"][thing]["steps"].get("验收") or {}   # 步被整个删掉也算不对：按下面的断言报，不报 KeyError
+assert step.get("status") == "DROPPED" and "job" not in step and step.get("dropped_job") == step_job, step
+assert not os.path.exists(os.path.join(q, step_job)), "取消的排队验收应删队列"
+try:
+    pump.conclude(root, st, thing, True)
+except pump.Wake as w:
+    assert "已取消" in w.reason + w.action and w.reason != "可以合了", (w.reason, w.action)
+else:
+    raise AssertionError("DROP 结论应叫醒")
+assert not os.path.exists(pump.ready_path(root)), "DROP 后绝不能写 ready.tsv"
+assert st["checks"][thing].get("said") is True, st["checks"][thing]
+ev = open(os.path.join(root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+assert "已取消" in ev and "未放行" in ev and "可以合了" not in ev, ev
+assert "/tmp/rev" in ev, ev   # 回执里写的证据目录是真的（审查那道的 out），不是写死的“没有证据目录”
+# 同名重入队：新 brief 比旧标记晚；即便先再走 clear_dropped_job 也不能删掉它
+time.sleep(0.02)
+os.makedirs(os.path.join(q, step_job), exist_ok=True)
+new_brief = os.path.join(q, step_job, "brief.md")
+open(new_brief, "w", encoding="utf-8").write("角色：验收\n引擎：zcode 自检\n# 新验收\n")
+pump.clear_dropped_job(root, st, step_job)
+assert os.path.isfile(new_brief) and os.path.isfile(marker), "clear_dropped_job 不得删晚于旧标记的新任务书"
+assert pump.requeue_cleared_dropped(root, st), "同 job 新任务书应触发清旧标记"
+assert os.path.isfile(new_brief) and not os.path.exists(marker), "清旧标记不得删新任务书"
+step = st["checks"][thing]["steps"]["验收"]
+assert step.get("status") == "" and step.get("job") == step_job and "dropped_job" not in step, step
+assert st["checks"][thing].get("said") is False, st["checks"][thing]
+# 重入队后验收正常通过，才放行
+step["status"] = "PASS"; step["out"] = "/tmp/acc2"
+try:
+    pump.conclude(root, st, thing, True)
+except pump.Wake as w:
+    assert w.reason == "可以合了", (w.reason, w.action)
+else:
+    raise AssertionError("验收 PASS 应叫可以合了")
+assert os.path.isfile(pump.ready_path(root)) and "\t" + thing in open(pump.ready_path(root), encoding="utf-8").read(), "验收 PASS 后应写 ready.tsv"
+# 显式入队口：_clear_requeued_drop 直接清旧标记并恢复，不删队列
+thing2 = "add171"; j2 = thing2 + "-验收"
+os.makedirs(os.path.join(q, j2), exist_ok=True)
+open(os.path.join(q, j2, "brief.md"), "w", encoding="utf-8").write("角色：验收\n# 新\n")
+m2 = os.path.join(fd, j2, "dropped_by_user"); os.makedirs(os.path.dirname(m2), exist_ok=True)
+open(m2, "w", encoding="utf-8").write("动作：drop\n")
+st["checks"][thing2] = {"author_job": thing2, "said": True, "steps": {"验收": {"status": "DROPPED", "why": "用户 --drop 取消", "dropped_job": j2}}}
+assert pump._clear_requeued_drop(root, j2, st), "显式入队应清旧标记"
+assert not os.path.exists(m2) and os.path.isfile(os.path.join(q, j2, "brief.md")), "显式入队清标记不得删 brief"
+s2 = st["checks"][thing2]["steps"]["验收"]
+assert s2.get("status") == "" and s2.get("job") == j2 and "dropped_job" not in s2 and st["checks"][thing2].get("said") is False, (s2, st["checks"][thing2])
+# 改了界面（plan["ui"]）走查非 PASS 同样不放行；没改界面走查 SKIP 照常放行
+def plan_of(ui, walk):
+    return {"author_job": "w", "ui": ui, "steps": {
+        "审查": {"job": "w-审查", "status": "PASS", "out": "/tmp/rev", "tries": 0},
+        "验收": {"job": "w-验收", "status": "PASS", "out": "/tmp/acc", "tries": 0},
+        "走查": walk, "CI": {"job": "w-CI", "status": "PASS", "tries": 0}}}
+rp = pump.ready_path(root)
+st["checks"]["walk171a"] = plan_of(True, {"status": "SKIP", "why": "", "tries": 0})
+try:
+    pump.conclude(root, st, "walk171a", True)
+except pump.Wake as w:
+    assert w.reason == "要决定" and "走查" in w.action, (w.reason, w.action)
+else:
+    raise AssertionError("改了界面但走查没过应叫醒主控")
+assert "\twalk171a" not in open(rp, encoding="utf-8").read(), "走查非 PASS 绝不能写 ready.tsv"
+st["checks"]["walk171b"] = plan_of(False, {"status": "SKIP", "why": "这一轮没改界面", "tries": 0})
+try:
+    pump.conclude(root, st, "walk171b", True)
+except pump.Wake as w:
+    assert w.reason == "可以合了", (w.reason, w.action)
+else:
+    raise AssertionError("没改界面、审查验收 CI 都过应叫可以合了")
+# 没有可比的取消标记时不动队列里的任务书：开跑时任务书已出队，队列里这份只能是之后重新入队的
+j5 = "nomk171-验收"
+os.makedirs(os.path.join(q, j5), exist_ok=True)
+b5 = os.path.join(q, j5, "brief.md")
+open(b5, "w", encoding="utf-8").write("角色：验收\n# 新\n")
+pump.clear_dropped_job(root, st, j5)
+assert os.path.isfile(b5), "没有取消标记时不得删队列里的任务书"
+# #165 检测函数：分支顶上是 WIP 抢救提交（哪怕它在派工基线之前就在：自动重派那轮的基线就是它）、或尾部畸形截断且无结论，算未交卷；正常提交不算
+import subprocess, tempfile
+def need(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+g = tempfile.mkdtemp(dir=os.path.abspath(T))
+def git(*a):
+    return subprocess.run(["git", "-C", g, "-c", "user.name=t", "-c", "user.email=t@t"] + list(a), capture_output=True, text=True)
+git("init", "-q"); open(os.path.join(g, "a.txt"), "w").write("1"); git("add", "a.txt"); git("commit", "-qm", "基线")
+base = git("rev-parse", "HEAD").stdout.strip()
+open(os.path.join(g, "a.txt"), "w").write("2"); git("add", "a.txt"); git("commit", "-qm", "fac 在被掐断时替工人保存：pwip")
+od = os.path.join(T, "out-wip165"); os.makedirs(od, exist_ok=True)
+open(os.path.join(od, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
+w, why = pump.author_wip_incomplete(root, "pwip", g, od, base)
+need(w is True and "WIP" in why, "派工后新出现的 WIP 抢救提交算未交卷：%s %s" % (w, why))
+w, why = pump.author_wip_incomplete(root, "pwip", g, od, git("rev-parse", "HEAD").stdout.strip())
+need(w is True and "WIP" in why, "分支顶上是 WIP 抢救提交就算没交卷，不管它在不在派工基线之前（自动重派那轮的基线就是它）：%s %s" % (w, why))
+open(os.path.join(od, "stdout.txt"), "w", encoding="utf-8").write("做到一半\n</｜DSML｜\n")
+w, why = pump.author_wip_incomplete(root, "ptail", "", od, "")
+need(w is True and "DSML" in why, "尾部畸形截断且无结论算未交卷：%s %s" % (w, why))
+open(os.path.join(od, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
+git("commit", "-q", "--amend", "-m", "pwip 作者改动")
+w, why = pump.author_wip_incomplete(root, "pwip", g, od, base)
+need(w is False, "正常提交不算未交卷：%s %s" % (w, why))
+print("PTABOK")
+PYTAB
+)"
+tab_rc=$?
+case "$tab_out" in *PTABOK*) tab_ok=0;; (*) tab_ok=1;; esac
+[ $tab_rc = 0 ] && [ $tab_ok = 0 ] || { echo "--#171 drop 收口--"; printf '%s\n' "$tab_out"; }
+ok "#171 --drop 取消验收不写 ready；同名重入队清旧标记并保留新任务书、验收通过后才放行" $(( tab_rc | tab_ok ))
+
+# 48e. #165：作者 rc=0 但仅产生“fac 在被掐断时替工人保存：”WIP 提交或尾部含 </｜DSML｜：
+#      不触发 plan_checks/三路审验，自动重派仅 1 次，第 2 次明确叫醒主控，绝不写 ready.tsv。
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwip171* _tmp/factory/ptail171* _tmp/wt-pwip171* _tmp/wt-ptail171*
+qjob pwip171 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; w1_wait=$?
+w1_out=$(cat "$T/pump.out")
+[ $w1_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$w1_out" && grep -q '^叫醒：作者未交卷' <<<"$w1_out" && [ "$(grep -c '^派：pwip171（' <<<"$w1_out")" = 2 ] \
+  && [ ! -e .factory/queue/pwip171-审查 ] && [ ! -e .factory/queue/pwip171-验收 ] && [ ! -e .factory/queue/pwip171-走查 ] \
+  && ! grep -q $'\tpwip171' .factory/queue/ready.tsv 2>/dev/null \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwip171")==2 and d.get("judge_cutoff",{}).get("pwip171") and "pwip171" not in (d.get("author_done") or {}) and "pwip171" not in (d.get("checks") or {}) and "pwip171" not in (d.get("verdicts") or {}), d'; w1_ok=$?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/ptail171* _tmp/wt-ptail171*
+qjob ptail171 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; t1_wait=$?
+t1_out=$(cat "$T/pump.out")
+[ $t1_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$t1_out" && grep -q '^叫醒：作者未交卷' <<<"$t1_out" && grep -q '</｜DSML｜' <<<"$t1_out" && [ "$(grep -c '^派：ptail171（' <<<"$t1_out")" = 2 ] \
+  && [ ! -e .factory/queue/ptail171-审查 ] && [ ! -e .factory/queue/ptail171-验收 ] && [ ! -e .factory/queue/ptail171-走查 ] \
+  && ! grep -q $'\tptail171' .factory/queue/ready.tsv 2>/dev/null \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("ptail171")==2 and d.get("judge_cutoff",{}).get("ptail171") and "ptail171" not in (d.get("author_done") or {}) and "ptail171" not in (d.get("checks") or {}) and "ptail171" not in (d.get("verdicts") or {}), d'; t1_ok=$?
+[ "$w1_wait$w1_ok$t1_wait$t1_ok" = 0000 ] || { echo "--#165 w1=$w1_wait/$w1_ok t1=$t1_wait/$t1_ok--"; printf '%s\n---\n' "$w1_out"; printf '%s\n' "$t1_out"; }
+[ "$w1_wait$w1_ok$t1_wait$t1_ok" = 0000 ]; r=$?
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwip171* _tmp/factory/ptail171* _tmp/wt-pwip171* _tmp/wt-ptail171*
+ok "#165 作者仅 WIP 提交或尾部 </｜DSML｜ 不派生三路审验、仅自动重派 1 次后叫醒主控、不写 ready" $r
+
+# 48f. #171 返工 F1：在跑的 -验收 被 fac stop --drop 取消、泵还没收尸时就 fac add 同名同内容重入队：入队不得删掉这一轮还没收的 --drop 标记；
+#      泵重启后旧轮照按取消收口（DROPPED），它已经写好的 PASS 不算数、不写 ready.tsv、不叫可以合了；重入队的任务书不被当成“在跑那轮自己出队前留下的”删掉；
+#      下一拍清旧标记、重置这一步，真派新一轮，新一轮 PASS 了才放行
+#      （负向核对：_clear_requeued_drop 不看 inflight 就删标记，入队后标记没了、没有“已被用户 --drop 取消”，a/b 红；
+#        drop_queue_dup/recover_inflight 不认“--drop 之后才入队”，重入队的任务书被当重复删掉、新一轮派不出去，c 红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdrip171* _tmp/wt-pdrip171*
+qjob pdrip171 作者 zcode 0.5 ""
+start_pump
+waitfor 'ls _tmp/factory/pdrip171-验收/out-*/rc >/dev/null 2>&1 && [ -e _tmp/factory/pdrip171-验收/linger-once ]' 120; f1_ready=$?
+f1_inflight="$(python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); print("pdrip171-验收" in (d.get("inflight") or {}))' 2>/dev/null)"
+f1_out1="$(cat "$T/pump.out")"   # 第一遍泵的输出先留下：重启会盖掉 pump.out，派件数和先后要两遍合起来看
+stop_pump   # 泵不在场：这一轮停在“跑完了、还没收尸”，重入队发生在收尸之前
+bash "$F" stop pdrip171-验收 --drop --reason '自检：#171 返工 F1' --json > "$T/f1-stop.json" 2> "$T/f1-stop.err"; f1_stop=$?
+bash "$F" add pdrip171-验收 > "$T/f1-add.out" 2>&1; f1_add=$?
+f1_markers="$(ls _tmp/factory/pdrip171-验收/out-*/dropped_by_user 2>/dev/null | wc -l)"
+f1_brief="$(head -1 .factory/queue/pdrip171-验收/brief.md 2>/dev/null)"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; f1_wait=$?
+f1_out="$f1_out1"$'\n'"$(cat "$T/pump.out")"
+a=0
+[ "$f1_ready$f1_wait" = 00 ] && [ "$f1_inflight" = True ] && grep -q '^派：pdrip171-验收（' <<<"$f1_out1" && [ $f1_stop = 0 ] && grep -q '"dropped": true' "$T/f1-stop.json" && [ $f1_add = 0 ] && grep -q '已放进队列：pdrip171-验收' "$T/f1-add.out" \
+  && [ "$f1_markers" -ge 1 ] && [ -n "$f1_brief" ] || a=1
+b=0
+grep -q '^收：pdrip171-验收 已被用户 --drop 取消' <<<"$f1_out" && ! grep -q '同名同内容重复入队已去掉' <<<"$f1_out" || b=1
+c=0
+[ "$(grep -c '^派：pdrip171-验收（' <<<"$f1_out")" = 2 ] && grep -q '^叫醒：可以合了' <<<"$f1_out" && grep -q $'\tpdrip171' .factory/queue/ready.tsv 2>/dev/null \
+  && [ "$(grep -n '已被用户 --drop 取消' <<<"$f1_out" | head -1 | cut -d: -f1)" -lt "$(grep -n '^收：pdrip171-验收（验收）PASS' <<<"$f1_out" | head -1 | cut -d: -f1)" ] \
+  && [ "$(grep -n '^收：pdrip171-验收（验收）PASS' <<<"$f1_out" | head -1 | cut -d: -f1)" -lt "$(grep -n '^叫醒：可以合了' <<<"$f1_out" | head -1 | cut -d: -f1)" ] || c=1
+[ "$a$b$c" = 000 ] || { echo "--#171 返工 F1 ready=$f1_ready inflight=$f1_inflight stop=$f1_stop add=$f1_add markers=$f1_markers wait=$f1_wait a=$a b=$b c=$c--"; cat "$T/f1-add.out" "$T/f1-stop.err" 2>/dev/null | tail -5; printf '%s\n' "$f1_out" | tail -25; }
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdrip171* _tmp/wt-pdrip171*
+ok "#171 返工 F1：--drop 取消在跑的验收后未收尸就 fac add 同名重入队：旧轮仍判 DROPPED、旧 PASS 不算、不早写 ready；新任务书留下并真派新一轮，新一轮 PASS 才可以合了 $a$b$c" $(( a | b | c ))
+
+# 48g. #165 返工 F2：作者第一轮被掐断留下 WIP 抢救提交、自动重派 1 次后，第二轮 rc=0 什么都没提交、HEAD 还停在那个 WIP 提交上：
+#      照样算没交卷，不派生三路审验，叫醒主控，不写 ready.tsv
+#      （负向核对：author_wip_incomplete 要 head != before 才算，第二轮的基线就是那个 WIP 提交、判成正常交卷，叫醒不是“作者未交卷”、队列里排出审查，b 红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
+qjob pwiponce171 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; g_wait=$?
+g_out=$(cat "$T/pump.out")
+[ $g_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$g_out" && grep -q '^叫醒：作者未交卷' <<<"$g_out" && grep -q '连续 2 次未正常提交' <<<"$g_out" && [ "$(grep -c '^派：pwiponce171（' <<<"$g_out")" = 2 ] \
+  && [ ! -e .factory/queue/pwiponce171-审查 ] && [ ! -e .factory/queue/pwiponce171-验收 ] && [ ! -e .factory/queue/pwiponce171-走查 ] \
+  && ! grep -q $'\tpwiponce171' .factory/queue/ready.tsv 2>/dev/null \
+  && git -C _tmp/wt-pwiponce171 log -1 --format=%s 2>/dev/null | grep -q '^fac 在被掐断时替工人保存：pwiponce171' \
+  && [ "$(git -C _tmp/wt-pwiponce171 log -5 --format=%s 2>/dev/null | grep -c '^fac 在被掐断时替工人保存：')" = 1 ] \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwiponce171")==2 and d.get("judge_cutoff",{}).get("pwiponce171") and "pwiponce171" not in (d.get("author_done") or {}) and "pwiponce171" not in (d.get("checks") or {}) and "pwiponce171" not in (d.get("verdicts") or {}), d'; g_ok=$?
+[ "$g_wait$g_ok" = 00 ] || { echo "--#165 返工 F2 wait=$g_wait ok=$g_ok--"; printf '%s\n' "$g_out" | tail -25; }
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
+ok "#165 返工 F2：自动重派后第二轮 rc=0 没提交、HEAD 仍是 WIP 抢救提交：不派生三路审验、叫醒主控、不写 ready" $(( g_wait | g_ok ))
+
+# 48h. #171 返工 F1：一件开工于作者 WIP 轮之前的旧验收，在作者连续 2 次 WIP 未交卷（第 2 次叫醒主控、队列与 inflight 均无作者）
+#      之后晚归并交 PASS：stale_judge_result 稳定判旧并丢弃，绝不写 ready.tsv 或发“可以合了”。
+#      （负向核对：撤回 judge_cutoff 推进与清旧检查表/结论缓存，旧 PASS 会被采信、写 ready 或叫可以合了，红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwipold171* _tmp/wt-pwipold171*
+qjob pwipold171 作者 zcode 0.5 ""
+mkdir -p _tmp/factory/pwipold171-验收
+printf '角色：验收\n引擎：devin 自检\n资源：cpu=0.5 mem=1\n改动作者：zcode\n作者工作树：_tmp/wt-pwipold171\n需要：无界面\n# 验收\n## 照样要能用的\n没有收紧\n' > _tmp/factory/pwipold171-验收/brief.md
+sleep 120 & oldpid=$!
+old_start="$(python3 - "$H" "$PWD" "$oldpid" <<'PYOLD'
+import json, os, sys, time
+H, root, pid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import placing, pump
+started = time.time() - 300
+st = {
+    "inflight": {"pwipold171-验收": {
+        "pid": pid, "proc_start": placing.process_start(pid), "engine": "devin", "role": "验收",
+        "started": started, "author_done_at_start": 0, "worktree": "", "before_head": "",
+        "log_offset": 0, "brief_hash": "",
+    }},
+    "author_done": {}, "checks": {"pwipold171": {
+        "author_job": "pwipold171", "files": [], "said": False, "auto": False,
+        "steps": {
+            "审查": {"job": "pwipold171-审查", "status": "PASS", "out": "_tmp/factory/pwipold171-审查/out-devin", "tries": 0},
+            "验收": {"job": "pwipold171-验收", "status": "", "tries": 0},
+            "走查": {"job": "pwipold171-走查", "status": "SKIP", "why": "没改界面", "tries": 0},
+        },
+    }},
+    "verdicts": {"pwipold171": {"审查": "YES"}},
+    "rounds": {},
+}
+pump.save_state(root, st)
+print(repr(started))
+PYOLD
+)"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 120; wold1=$?
+cp "$T/pump.out" "$T/pwipold1.out"
+kill "$oldpid" 2>/dev/null; wait "$oldpid" 2>/dev/null || :
+rm -rf .factory/queue "$CF/leases"
+python3 - "$H" "$PWD" <<'PYOLD1' > "$T/pwipold-check1.txt" 2>&1
+import json, os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+p = os.path.join(root, ".factory", "pump", "state.json")
+d = json.load(open(p, encoding="utf-8"))
+assert "pwipold171" not in (d.get("inflight") or {}), d.get("inflight")
+assert not os.path.exists(os.path.join(root, ".factory", "queue", "pwipold171")), "第 2 次叫醒后作者不应还在队列"
+assert d.get("judge_cutoff", {}).get("pwipold171"), "WIP 收口必须推进 judge_cutoff"
+assert "pwipold171" not in (d.get("author_done") or {}), "WIP 未交卷不得写 author_done"
+assert "pwipold171" not in (d.get("checks") or {}), d.get("checks")
+assert "pwipold171" not in (d.get("verdicts") or {}), d.get("verdicts")
+print("PWOLD1OK")
+PYOLD1
+old1_ok=$?
+mkdir -p _tmp/factory/pwipold171-验收/out-devin _tmp/factory/pwipold171-验收/evidence
+printf '0\n' > _tmp/factory/pwipold171-验收/out-devin/rc
+printf '报告\n结论：YES\n' > _tmp/factory/pwipold171-验收/out-devin/stdout.txt
+printf '{"source":"form","valid":true,"status":"PASS","why":"逐条核过","items":[],"findings":[]}\n' > _tmp/factory/pwipold171-验收/out-devin/result.json
+printf 'VERIFIED\n轮次：r1-pwipold171\n体检：0\n跳过的地图行：无\n' > _tmp/factory/pwipold171-验收/evidence/verdict
+ev_abs="$PWD/_tmp/factory/pwipold171-验收/evidence"
+printf 'id171\tsha171\tdevin\tzcode\t0\tVERIFIED\t1\t%s\n' "$ev_abs" > _tmp/factory/pwipold171-验收/accept.tsv
+printf '0\n' > .factory/pump/pwipold171-验收.fac-rc
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 120; wold2=$?
+cp "$T/pump.out" "$T/pwipold2.out"
+python3 - "$H" "$PWD" "$old_start" <<'PYOLD2' > "$T/pwipold-check2.txt" 2>&1
+import json, os, sys, time
+H, root, old_start = sys.argv[1], sys.argv[2], float(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+d = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+assert "pwipold171-验收" not in (d.get("inflight") or {}), d.get("inflight")
+assert "pwipold171" not in (d.get("checks") or {}), d.get("checks")
+assert "pwipold171" not in (d.get("verdicts") or {}), d.get("verdicts")
+assert d.get("judge_cutoff", {}).get("pwipold171"), d.get("judge_cutoff")
+assert "pwipold171" not in (d.get("author_done") or {}), d.get("author_done")
+assert pump.stale_judge_result(root, d, "pwipold171", {"started": old_start, "author_done_at_start": 0}) is True, "旧验收带旧 author_done_at_start 必须判旧"
+assert pump.stale_judge_result(root, d, "pwipold171", {"started": old_start, "author_done_at_start": old_start}) is True, "旧验收开工水位早于 WIP 收口也必须判旧"
+assert pump.stale_judge_result(root, d, "pwipold171", {"started": old_start}) is True, "旧验收缺 author_done_at_start 也必须判旧"
+print("PWOLD2OK")
+PYOLD2
+old2_ok=$?
+a=0
+[ "$wold1$wold2" = 00 ] && grep -q '自动重派第 1 次' "$T/pwipold1.out" && grep -q '连续 2 次未正常提交' "$T/pwipold1.out" && [ "$(grep -c '^派：pwipold171（' "$T/pwipold1.out")" = 2 ] && grep -q '^叫醒：作者未交卷' "$T/pwipold1.out" || a=1
+b=0
+[ "$old1_ok" = 0 ] && grep -q PWOLD1OK "$T/pwipold-check1.txt" || b=1
+c=0
+[ "$old2_ok" = 0 ] && grep -q PWOLD2OK "$T/pwipold-check2.txt" || c=1
+dck=0
+grep -q '^收：pwipold171-验收 是上一轮验收结果，没算进这一轮' "$T/pwipold2.out" && ! grep -q '可以合了' "$T/pwipold1.out" && ! grep -q '可以合了' "$T/pwipold2.out" && ! grep -q $'\tpwipold171' .factory/queue/ready.tsv 2>/dev/null || dck=1
+[ "$a$b$c$dck" = 0000 ] || { echo "--48h a=$a b=$b c=$c d=$dck w=$wold1/$wold2--"; cat "$T/pwipold-check1.txt" "$T/pwipold-check2.txt" 2>/dev/null; printf '%s\n' '--- first pump ---'; tail -20 "$T/pwipold1.out" 2>/dev/null; printf '%s\n' '--- second pump ---'; tail -20 "$T/pwipold2.out" 2>/dev/null; }
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwipold171* _tmp/wt-pwipold171*
+git worktree remove --force _tmp/wt-pwipold171 2>/dev/null || :; git branch -qD factory/pwipold171 2>/dev/null || :
+ok "#171 返工 F1 并发边界：旧验收开工于作者 WIP 轮之前，作者连续 2 次 WIP 未交卷（第 2 次叫醒、无作者在队/在跑）后旧验收晚归 PASS：判旧丢弃，不写 ready、不叫可以合了" $(( a | b | c | dck ))
+
+# 48i. #171 返工第 3 轮换层根治：作者连续 2 次 WIP 未交卷（第 2 次叫醒、作者已不在队/不在跑；state 里只有 judge_cutoff、wip_incomplete_retries，author_done 已清，作者 out-*/rc == 0）时，
+#      队列里带“依赖：<作者活>”的 -验收 绝不被 own_author_done 放行：不派、不写 ready.tsv、不叫可以合了；作者随后真正正常提交并重入队再起泵，该依赖验收才放行并过关。
+#      （负向核对：own_author_done 把 author_done 当依赖信号、或在 judge_cutoff/wip 后仍回退看 rc==0，第二阶段起泵就派验收、写 ready，第二阶段红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdep171* _tmp/wt-pdep171* _tmp/wt-acc-pdep171-验收
+qjob pdep171 作者 zcode 0.5 ""
+mkdir -p .factory/queue/pdep171-验收
+printf '角色：验收\n引擎：devin 自检\n资源：cpu=0.5 mem=1\n依赖：pdep171\n改动作者：zcode\n需要：无界面\n# 验收\n## 照样要能用的\n没有收紧\n' > .factory/queue/pdep171-验收/brief.md
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 120; d1_wait=$?
+cp "$T/pump.out" "$T/pdep1.out"
+d1_out="$(cat "$T/pdep1.out")"
+d1_rc="$(cat _tmp/factory/pdep171/out-zcode/rc 2>/dev/null)"
+[ $d1_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$d1_out" && grep -q '连续 2 次未正常提交' <<<"$d1_out" && [ "$(grep -c '^派：pdep171（' <<<"$d1_out")" = 2 ] \
+  && grep -q '^叫醒：作者未交卷' <<<"$d1_out" && [ "$d1_rc" = 0 ] \
+  && ! grep -q '^派：pdep171-验收（' <<<"$d1_out" && ! grep -q '可以合了' <<<"$d1_out" && [ -f .factory/queue/pdep171-验收/brief.md ] \
+  && ! grep -q $'\tpdep171' .factory/queue/ready.tsv 2>/dev/null \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pdep171")==2 and d.get("judge_cutoff",{}).get("pdep171") and "pdep171" not in (d.get("author_done") or {}), d'; d1_ok=$?
+start_pump
+waitfor 'grep -q "^在等：pdep171-验收 等依赖 pdep171" "$T/pump.out" 2>/dev/null' 60; d2_wait=$?
+cp "$T/pump.out" "$T/pdep2.out"
+stop_pump
+d2_out="$(cat "$T/pdep2.out")"
+[ $d2_wait = 0 ] && ! grep -q '^派：pdep171-验收（' <<<"$d2_out" && ! grep -q '可以合了' <<<"$d2_out" && [ -f .factory/queue/pdep171-验收/brief.md ] \
+  && ! grep -q $'\tpdep171' .factory/queue/ready.tsv 2>/dev/null && [ ! -e _tmp/factory/pdep171-验收/accept.tsv ] \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("judge_cutoff",{}).get("pdep171") and "pdep171" not in (d.get("author_done") or {}), d'; d2_ok=$?
+qjob pdep171 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 180; d3_wait=$?
+cp "$T/pump.out" "$T/pdep3.out"
+d3_out="$(cat "$T/pdep3.out")"
+[ $d3_wait = 0 ] && grep -q '^派：pdep171-验收（devin' <<<"$d3_out" && grep -q '^收：pdep171-验收（验收）PASS' <<<"$d3_out" \
+  && grep -q '^叫醒：可以合了' <<<"$d3_out" && grep -q $'\tpdep171' .factory/queue/ready.tsv 2>/dev/null \
+  && [ ! -f .factory/queue/pdep171-验收/brief.md ] \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("author_done",{}).get("pdep171") and d.get("judge_cutoff",{}).get("pdep171") and not d.get("wip_incomplete_retries",{}).get("pdep171"), d'; d3_ok=$?
+[ "$d1_wait$d1_ok$d2_wait$d2_ok$d3_wait$d3_ok" = 000000 ] || { echo "--48i 第一遍=$d1_wait/$d1_ok 第二遍=$d2_wait/$d2_ok 第三遍=$d3_wait/$d3_ok rc=$d1_rc--"; printf '%s\n' '--- pump1 ---'; tail -25 "$T/pdep1.out" 2>/dev/null; printf '%s\n' '--- pump2 ---'; tail -25 "$T/pdep2.out" 2>/dev/null; printf '%s\n' '--- pump3 ---'; tail -25 "$T/pdep3.out" 2>/dev/null; }
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdep171* _tmp/wt-acc-pdep171-验收
+git worktree remove --force _tmp/wt-pdep171 2>/dev/null || :; git worktree remove --force _tmp/wt-acc-pdep171-验收 2>/dev/null || :
+git branch -qD factory/pdep171 2>/dev/null || :; git branch -qD acc/pdep171-验收 2>/dev/null || :
+ok "#171 第 3 轮换层：作者 2 次 WIP 未交卷（out-*/rc=0、state 无 author_done）时依赖它的验收绝不被放行、不写 ready；作者真正常提交后依赖验收才放行过关" $(( d1_wait | d1_ok | d2_wait | d2_ok | d3_wait | d3_ok ))
 
 # 47. 自动生成的审查、验收、走查任务书：改动带界面文件自动加走查；任务书头部有“改动作者”“作者工作树”“需要：”“照样要能用的”，
 #      真过得了 fac add 的闸；用替身从头走一遍全过只叫一次；主控事先放在作者队列目录里的 accept.md 优先照用
