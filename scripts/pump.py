@@ -4266,10 +4266,12 @@ def reap_dropped_checks(root, st):
 
 def requeue_cleared_dropped(root, st):
     """队列里重新出现的 brief.md（mtime 晚于旧 drop 标记，或旧标记已由 fac add 清掉）：清旧标记、
-    把 DROPPED 步重置等待新一轮并放开 plan["said"]，绝不删新任务书。"""
+    把 DROPPED 步重置等待新一轮并放开 plan["said"]，绝不删新任务书。还在跑、还没收尸的那一轮不动：它的标记要留给收尸认。"""
     queued = scan_queue(root)
     changed = False
     for job in sorted(queued):
+        if job in (st.get("inflight") or {}):
+            continue   # 这一轮还没收尸：--drop 标记要留给收尸那一眼认（旧轮按取消收口），收口后的下一拍再清标记、重置这一步
         brief_ns = _brief_mtime_ns(root, job)
         if brief_ns is None:
             continue

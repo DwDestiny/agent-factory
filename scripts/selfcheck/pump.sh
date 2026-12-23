@@ -1041,7 +1041,7 @@ b5 = os.path.join(q, j5, "brief.md")
 open(b5, "w", encoding="utf-8").write("角色：验收\n# 新\n")
 pump.clear_dropped_job(root, st, j5)
 assert os.path.isfile(b5), "没有取消标记时不得删队列里的任务书"
-# #165 检测函数：派工后新出现的 WIP 抢救提交、或尾部畸形截断且无结论，算未交卷；派工前就在的旧提交、正常提交不算
+# #165 检测函数：分支顶上是 WIP 抢救提交（哪怕它在派工基线之前就在：自动重派那轮的基线就是它）、或尾部畸形截断且无结论，算未交卷；正常提交不算
 import subprocess, tempfile
 def need(cond, msg):
     if not cond:
