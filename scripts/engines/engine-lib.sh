@@ -481,11 +481,15 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
     if [ "$rc" = 0 ]; then
       sz="$(wc -c < "$out/stdout.txt" 2>/dev/null | tr -d ' ')"
       case "${sz:-}" in ''|*[!0-9]*) sz=0;; esac
-      if [ "$sz" -le 2048 ]; then
+      # 额度耗尽：转发状态标了 quota 就算，不看报告长短（工人可能把报错吞了照常交报告）；
+      # 没有转发状态时只看 2KB 以内的短输出：长报告里提到额度字样是正常的
+      cl="$(faceng_classify /dev/null /dev/null "$out/tmp/relay-state.json")"
+      IFS=$'\t' read -r kind sec reset reason <<< "$cl" 2>/dev/null || kind=""
+      if [ "$kind" != quota ] && [ "$sz" -le 2048 ]; then
         cl="$(faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
         IFS=$'\t' read -r kind sec reset reason <<< "$cl" 2>/dev/null || kind=""
-        [ "$kind" = quota ] && rc=75
       fi
+      [ "$kind" = quota ] && rc=75
     fi
     if [ "$rc" = 0 ] && [ ! -s "$out/stdout.txt" ]; then
       printf '%s\n' "${FACENG_NAME}：工人自己退 0 但没出报告，按失败处理" >> "$out/stderr.txt"; rc=41
@@ -505,10 +509,22 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
     cl="$(faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
     IFS=$'\t' read -r kind sec reset reason <<< "$cl" 2>/dev/null || kind=""
     if [ "$kind" = quota ]; then
-      case "$sec" in ''|*[!0-9]*|0) sec="$ENGINE_COOLDOWN_SECONDS";; esac
+      # 上游没给恢复时刻：按本机配的 ENGINE_COOLDOWN_SECONDS 冷却；没配、配坏了或是 0 才退回缺省 21600
+      case "$sec" in ''|*[!0-9]*) sec=0;; esac
       case "$reset" in ''|*[!0-9]*) reset=0;; esac
-      [ "$reset" -gt "$(date +%s)" ] 2>/dev/null || reset=$(( $(date +%s)+sec ))
+      now=$(date +%s)
+      if ! [ "$reset" -gt "$now" ] 2>/dev/null; then
+        sec="${ENGINE_COOLDOWN_SECONDS:-}"; case "$sec" in ''|*[!0-9]*|0) sec=21600;; esac
+        reset=$((now+sec)); reason="${reason:-额度用完}；上游没给恢复时刻，按配置冷却 ${sec} 秒"
+      fi
+      # fac 只收 8 天（691200 秒）以内的恢复时刻，再久就整个丢掉：月度这类更长的钳到 8 天以内，原因里留原话
+      if [ $((reset-now)) -gt 691000 ]; then
+        reason="${reason:-额度用完}；原本要等 $(( (reset-now+43200)/86400 )) 天，超过 8 天上限，按 8 天记"
+        reset=$((now+691000))
+      fi
       printf '%s %s\n' "$reset" "${reason:-额度用完}" > "$out/cooldown"
+      printf 'quota exhausted: %s reset=%s\n' "${reason:-额度用完}" "$reset" > "$out/quota-exhausted.txt"
+      rc=75
     fi
   fi
   faceng_relay_stop

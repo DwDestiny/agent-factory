@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # 把工人输出和转发状态归成 rate/quota/上游故障/timeout_zero/other：输出 <类>\t<秒>\t<恢复epoch>\t<原因>。只看末尾，避免报告里提到这个词就误判。
-import calendar, json, os, re, sys, time
+import calendar, datetime, json, os, re, sys, time
 
 def tail(p, n=65536):
     try:
@@ -11,6 +11,24 @@ def tail(p, n=65536):
 def num(x):
     try: return int(x)
     except (TypeError, ValueError): return 0
+
+_MONTHS = {"jan":1,"feb":2,"mar":3,"apr":4,"may":5,"jun":6,"jul":7,"aug":8,"sep":9,"oct":10,"nov":11,"dec":12}
+
+def _refills_utc_epoch(text, now):
+    # UTC 字样可以不带（refills at Dec 29, 18:09）：不带就按 UTC 算
+    m = re.search(r"(?i)(?:refills|resets)\s+at\s+([A-Za-z]{3,})\s+(\d{1,2}),?\s+(\d{1,2}):(\d{2})(?:\s*UTC)?", text)
+    if not m: return 0
+    mon = _MONTHS.get(m.group(1)[:3].lower())
+    if not mon: return 0
+    day = int(m.group(2)); hh = int(m.group(3)); mm = int(m.group(4))
+    for y in (time.gmtime(now).tm_year, time.gmtime(now).tm_year + 1):
+        try:
+            ep = calendar.timegm((y, mon, day, hh, mm, 0, 0, 0, 0))
+        except (ValueError, OverflowError):
+            return 0
+        if ep > now:
+            return ep
+    return 0
 
 def _unit_sec(unit):
     u = unit.lower()
@@ -39,20 +57,19 @@ def _parse_cn_units(text):
         total += n * mult; hit = True
     return total if hit else 0
 
+_ISO_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2})(?::(\d{2})(?:\.\d+)?)?(?:\s*(UTC|[Zz]|[+-]\d{2}:?\d{2}))?")
+
 def _iso_z_epoch(text):
-    m = re.search(r"(?<!\d)(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2})(?::(\d{2}))?(?:\s*(?:UTC|\+00:?00|\+0000|Z|z)\b|([+-]\d{2}):?(\d{2}))", text)
+    # 带 Z/UTC 或 ±HH:MM 偏移的按真实偏移换算成 UTC（+08:00 减 8 小时，绝不按 UTC 算错 8 小时）；没写时区按 UTC
+    m = _ISO_RE.search(text)
     if not m: return 0
-    s = "%s %s:%s" % (m.group(1), m.group(2), m.group(3) or "00")
+    s = "%sT%s:%s" % (m.group(1), m.group(2), m.group(3) or "00")
+    tz = (m.group(4) or "UTC").upper()
+    if tz in ("UTC", "Z"): tz = "+00:00"
+    elif len(tz) == 5: tz = tz[:3] + ":" + tz[3:]
     try:
-        ep = calendar.timegm(time.strptime(s, "%Y-%m-%d %H:%M:%S"))
+        return int(datetime.datetime.fromisoformat(s + tz).timestamp())
     except ValueError: return 0
-    if m.group(4):
-        try:
-            sign = -1 if m.group(4).startswith("-") else 1
-            off = sign * (abs(int(m.group(4))) * 3600 + int(m.group(5) or 0) * 60)
-            ep -= off
-        except ValueError: pass
-    return ep
 
 def _local_abs_epoch(text):
     for m in re.finditer(r"(?<!\d)(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})(?::(\d{2}))?", text):
@@ -77,6 +94,34 @@ def _at_utc_epoch(text, now):
     except (ValueError, OverflowError): return 0
     if ep <= now: ep += 86400
     return ep
+
+# 429 里这些字样算长窗口额度耗尽（不是普通短限流）；转发（engine-relay）从这里导入，不另抄一份
+LONG_QUOTA_KEYWORDS = ("weekly_credit_limit", "monthly_credit_limit", "daily_credit_limit",
+    "model_daily_limit", "7-day allowance", "weekly usage quota", "daily limit reached",
+    "daily quota exceeded", "daily free request allowance", "weekly usage quota has been exhausted")
+
+def reset_from_text(text, now):
+    """正文里的恢复时刻和等待秒数 → (sec, reset)。转发和本脚本共用这一份：
+    带时区偏移的 ISO 按真实偏移换算 UTC，只认未来的绝对时刻。"""
+    sec = 0; reset = 0
+    for ep in (_iso_z_epoch(text), _refills_utc_epoch(text, now), _at_utc_epoch(text, now), _local_abs_epoch(text)):
+        if ep > now and (reset == 0 or ep < reset):
+            reset = ep; sec = ep - now
+    m = re.search(r"in about\s+(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?)", text, re.I)
+    if m:
+        s2 = int(m.group(1)) * _unit_sec(m.group(2))
+        if s2 > 0 and (sec == 0 or s2 < sec): sec = s2
+    m = re.search(r"retry[- ]?after\s*[:=]?\s*(\d+)", text, re.I)
+    if m:
+        s2 = int(m.group(1))
+        if s2 > 0 and sec == 0: sec = s2
+    m = re.search(r"(?:refills?|resets?)\s+(?:in|after)\s+(\d+)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])", text, re.I)
+    if m:
+        s2 = int(m.group(1)) * _unit_sec(m.group(2))
+        if s2 > 0 and sec == 0: sec = s2
+    if reset <= now and sec > 0: reset = now + sec
+    if reset > now and sec > reset - now: sec = reset - now
+    return sec, reset
 
 def _rel_cn_sec(text):
     pats = (r"(?:恢复|重置|冷却|等待|还需|需要|还有)\s*[:：]?\s*((?:\d+\s*(?:天|日|小时|个小时|时|分钟|分|秒)\s*)+)",
@@ -198,6 +243,15 @@ def main():
         r"\bmodel_daily_limit\b[^\n]{0,80}\b(?:reached|exceeded|exhausted|error|429)\b",
         r"\b(?:reached|exceeded|exhausted|error|429)\b[^\n]{0,80}\bmodel_daily_limit\b",
         r'"(?:code|type)"\s*:\s*"model_daily_limit"',
+        r"\bweekly_credit_limit\b",
+        r"\bmonthly_credit_limit\b",
+        r"\bdaily_credit_limit\b",
+        r"\b7-day allowance\b",
+        r"\bweekly usage quota\b",
+        r"\bdaily limit reached\b",
+        r"\bdaily quota exceeded\b",
+        r"\brefills?\s+at\b",
+        r"\brefills?\s+in\s+(?:about\s+)?\d+",
         r"\bdaily\s+free\s+(?:request\s+)?allowance\b[^\n]{0,80}\b(?:exhausted|exceeded|used\s+up|reached|depleted)\b",
         r"\b(?:exhausted|exceeded|used\s+up|reached|depleted)\b[^\n]{0,80}\bdaily\s+free\s+(?:request\s+)?allowance\b",
         r"\bdaily\s+free\s+(?:request\s+)?allowance\b[^\n]{0,80}\b(?:0\s+(?:\w+\s+)?remaining|no\b[^\n]{0,40}\bremaining)\b",
@@ -225,10 +279,10 @@ def main():
         m = re.search(r"retry[- ]after\s*[:=]?\s*(\d+)", low)
         if m: sec = int(m.group(1))
     abs_reset = 0
-    for ep in (_iso_z_epoch(text), _local_abs_epoch(text), _at_utc_epoch(text, now)):
+    for ep in (_iso_z_epoch(text), _local_abs_epoch(text), _at_utc_epoch(text, now), _refills_utc_epoch(text, now)):
         if ep > now: abs_reset = ep; break
     if not sec:
-        m = re.search(r"reset(?:s)?\s+(?:in|after)\s+([^\n(;!?]{1,120})", low)
+        m = re.search(r"(?:refills?|resets?)\s+(?:in|after)\s+([^\n(;!?]{1,120})", low)
         if m: sec = _parse_en_units(m.group(1))
     if not sec: sec = _rel_cn_sec(text)
     if not sec:
@@ -238,8 +292,15 @@ def main():
         reset = abs_reset; sec = max(60, abs_reset - now)
     elif sec > 0:
         if reset <= now: reset = now + sec
+    if not sec:
+        m = re.search(r"in about\s+([^\n(;!?]{1,60})", low)
+        if m:
+            s2 = _parse_en_units(m.group(1))
+            if s2 > 0:
+                sec = s2
+                if reset <= now: reset = now + sec
     if kind == "other" and (abs_reset or sec > 0):
-        if re.search(r"reset(?:s)?\s+(?:in|at|after)\b|恢复|重置", scrub):
+        if re.search(r"(?:refills?|resets?)\s+(?:in|at|after)\b|恢复|重置", scrub):
             kind = "quota"
     if kind == "上游故障": reason = hit_line or "上游可重试故障"
     elif kind == "timeout_zero": reason = hit_line or "单次请求超时零产出"
