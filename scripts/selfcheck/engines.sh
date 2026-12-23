@@ -5,10 +5,23 @@ cat > "$EB/fakecli" <<'ECLI'
 #!/usr/bin/env bash
 [ "${1:-}" = --help ] && { echo "${FAKE_HELP:-}"; exit 0; }
 mode="${FAKE_MODE:-normal}"
+qpost() { python3 - <<'PYQP'
+import os,sys,urllib.request,urllib.error
+base=os.environ.get('FAKE_BASE','')
+r=urllib.request.Request(base+'/v1/chat',data=b'{"model":"free-m"}',headers={'Content-Type':'application/json'})
+try: code=urllib.request.urlopen(r,timeout=4).status
+except urllib.error.HTTPError as e: code=e.code
+except Exception: code=999
+print('status=%s'%code)
+PYQP
+}
 case "$mode" in
   slow) sleep 5 ;;
   ratelimit) if [ ! -e "$FAKE_MARK" ]; then touch "$FAKE_MARK"; echo 'rate limit, try again' >&2; exit 9; fi ;;
   quota) echo 'exceeded your current quota, retry after 2 seconds' >&2; exit 9 ;;
+  quota9) echo 'Error: Agent error: Your weekly usage quota has been exhausted.' >&2; exit 9 ;;
+  apiquota) qpost; exit 9 ;;   # 真工人的样子：问转发，回的不是 200 就退非 0
+  apiquota0) qpost; i=0; while [ "$i" -lt 60 ]; do i=$((i+1)); echo "report line $i: 做完了一部分，正文顺带提到 quota 和 cooldown"; done; exit 0 ;;   # 吞掉报错退 0，报告超过 2KB
   quota0) echo 'Error: Agent error: Your weekly usage quota has been exhausted.'; exit 0 ;;
   quota0err) echo 'Error: Agent error: Your weekly usage quota has been exhausted.' >&2; exit 0 ;;
   bigreport) i=0; while [ "$i" -lt 60 ]; do i=$((i+1)); echo "quota discussion line $i: normal long report mentioning quota and cooldown behavior across engines"; done; exit 0 ;;
@@ -499,3 +512,154 @@ print("EF28OK")
 PYEF28
 r=$?; has "$(cat "$T/ef_tz.out" 2>/dev/null)" EF28OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/ef_tz.out" 2>/dev/null
 ok "上游可重试报错识别（上游故障）与超时零产出识别（timeout_zero）；同一引擎连续 2 次 timeout_zero 短冷却熔断并写明“连续超时零产出暂避”；同家不同引擎不连坐；正常任务 timed out 讨论与 traceback 源码 502 不误判；401/403/404/每日额度与既有上游冷却不回归" "$r"
+
+# 429 长窗口配额耗尽（返工 F1–F9、F1/F2）。假上游六种：weekly_time（weekly_credit_limit，带不带 UTC 字样的 refills at 和 in about 33 hours）、
+# weekly_noreset（没给恢复时刻）、monthly（resets in 26 days）、plain（{"error":"too many requests"}）、
+# weekly_10h（refills in about 10 hours）、iso_offset（resets at 2026-12-29T10:00:00+08:00）；上游每收一个请求在日志里记一行
+# （负向核对：转发不按线路记耗尽，第 2、3 次请求还会打上游，第 1 组红；refills at 不带 UTC 不认，第 1 组解不出未来时刻，红；
+#   state 的 kind 取最后一条，混合正反两序有一条判 quota，第 5 组红；两条 weekly 取最后一条/最大时刻而不是最早 10h，第 5c 组红（原实现只有最后一条）；
+#   普通 429 也标 quota，第 6 组红；没恢复时刻时写死 21600，第 2 组配 300 不生效，红；ISO 带 +08:00 忽略偏移按 UTC 算，第 5e 组差 8 小时红）
+QH="$T/q429"; mkdir -p "$QH"
+cat > "$T/q429up.py" <<'EUP'
+import sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+# 用法：q429up.py <日志> <模式>...：每个模式起一个假上游，按起好的顺序打印端口
+log = sys.argv[1]
+def body(mode):
+    if mode == "weekly_time":
+        at = time.strftime("%b %d, %H:%M", time.gmtime(time.time() + 33 * 3600))
+        return ('{"error":{"code":"weekly_credit_limit","message":"weekly credits used up. refills at %s. refills in about 33 hours"}}' % at).encode()
+    if mode == "weekly_noreset": return b'{"error":{"code":"weekly_credit_limit","message":"weekly credits used up"}}'
+    if mode == "monthly": return b'{"error":{"code":"monthly_credit_limit","message":"resets in 26 days"}}'
+    if mode == "weekly_10h": return b'{"error":{"code":"weekly_credit_limit","message":"weekly credits used up. refills in about 10 hours"}}'
+    if mode == "iso_offset": return b'{"error":{"code":"weekly_credit_limit","message":"weekly credits used up. resets at 2026-12-29T10:00:00+08:00"}}'
+    return b'{"error":"too many requests"}'
+def serve(mode):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            open(log, "a").write(mode + "\n")
+            data = body(mode)
+            self.send_response(429); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    s = ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
+    print(s.server_address[1]); sys.stdout.flush()
+for m in sys.argv[2:]: serve(m)
+threading.Event().wait()
+EUP
+: > "$QH/up.log"; echo fake-key > "$QH/key"   # 密钥文件先在这里备好，不靠下面那段测试顺手写
+python3 "$T/q429up.py" "$QH/up.log" weekly_time weekly_noreset monthly plain weekly_10h iso_offset > "$QH/ports" 2>"$QH/up.err" & qupid=$!
+i=0; while [ "$(wc -l < "$QH/ports" 2>/dev/null | tr -d ' ')" -lt 6 ] && [ $i -lt 300 ] && kill -0 "$qupid" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+python3 - "$H" "$QH" > "$QH/relay.out" 2>&1 <<'PYQ'
+import calendar, importlib.util, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
+H, QH = sys.argv[1], sys.argv[2]
+clf = os.path.join(H, "scripts", "engines", "engine-classify.py")
+ports = [int(x) for x in open(os.path.join(QH, "ports")).read().split()]
+P_WEEKLY, P_NORESET, P_MONTHLY, P_PLAIN, P_W10H, P_ISO = ports
+key = os.path.join(QH, "key"); open(key, "w").write("fake-key\n")
+now = int(time.time())
+def ups(): return [l.strip() for l in open(os.path.join(QH, "up.log"))]
+def run(name, lines, n):
+    d = os.path.join(QH, name); os.makedirs(d)
+    spec = os.path.join(d, "relay.spec"); state = os.path.join(d, "relay-state.json")
+    open(spec, "w").write("auth_header\tAuthorization\nauth_prefix\tBearer \nmodels\t\nstate\t%s\n" % state
+                          + "".join("line\t%s\thttp://127.0.0.1:%d\t%s\n" % (n2, p, key) for n2, p in lines))
+    p = subprocess.Popen([sys.executable, os.path.join(H, "scripts", "engines", "engine-relay.py"), "--spec", spec,
+                          "--port-file", os.path.join(d, "port"), "--pid-file", os.path.join(d, "pid"),
+                          "--log", os.path.join(d, "relay.log"), "--state", state])
+    port = ""
+    for _ in range(300):
+        try: port = open(os.path.join(d, "port")).read().strip()
+        except OSError: port = ""
+        if port: break
+        time.sleep(0.1)
+    assert port, "转发没起来"
+    base = "http://127.0.0.1:" + port
+    def post():
+        r = urllib.request.Request(base + "/v1/chat", data=b'{"model":"m"}', headers={"Content-Type": "application/json"})
+        try: return urllib.request.urlopen(r, timeout=5).status
+        except urllib.error.HTTPError as e: return e.code
+    try:
+        before = ups(); codes = [post() for _ in range(n)]; after = ups()
+        return codes, json.load(open(state)), after[len(before):]
+    finally: p.terminate(); p.wait()
+# 1. weekly_credit_limit 带 refills at <Mon DD, HH:MM>（不带 UTC）和 in about 33 hours：标 quota、解出未来时刻；同趟第 2、3 次就地回 429，上游只收到 1 个请求
+codes, st, hit = run("t1", [("one", P_WEEKLY)], 3)
+assert codes == [429, 429, 429] and hit == ["weekly_time"], (codes, hit)
+assert st["kind"] == "quota" and st["reset"] > now and abs(st["reset"] - (now + 33 * 3600)) < 300, st
+# 5. 两条线路混合（一条普通 429 + 一条 weekly）：正反顺序都判 rate，取短限流线路的短时间，不拿周重置把整家引擎连坐冷 33 小时；耗尽的线路本趟不再打
+codes, st, hit = run("t5", [("one", P_WEEKLY), ("two", P_PLAIN)], 2)
+assert codes == [429, 429] and hit == ["weekly_time", "plain", "plain"], (codes, hit)
+assert st["kind"] == "rate" and 0 < st["reset"] - now <= 120 and st["retry_after"] == 60, st
+codes, st, hit = run("t5b", [("one", P_PLAIN), ("two", P_WEEKLY)], 1)
+assert codes == [429] and hit == ["plain", "weekly_time"], (codes, hit)
+assert st["kind"] == "rate" and 0 < st["reset"] - now <= 120 and st["retry_after"] == 60, st
+# 5c. 两条线路都是 weekly（33h 与 10h）：判 quota，reset 取较早的 10h，正反顺序一致
+codes, st, hit = run("t5c", [("one", P_WEEKLY), ("two", P_W10H)], 1)
+assert codes == [429] and hit == ["weekly_time", "weekly_10h"], (codes, hit)
+assert st["kind"] == "quota" and abs(st["reset"] - (now + 10 * 3600)) < 300, st
+codes, st, hit = run("t5d", [("one", P_W10H), ("two", P_WEEKLY)], 1)
+assert codes == [429] and hit == ["weekly_10h", "weekly_time"], (codes, hit)
+assert st["kind"] == "quota" and abs(st["reset"] - (now + 10 * 3600)) < 300, st
+# 5e. 带时区偏移的 ISO（+08:00）：按真实偏移换算，精确等于 2026-12-29T02:00:00Z（误差 0 秒）
+exp_iso = calendar.timegm((2026, 12, 29, 2, 0, 0, 0, 0, 0))
+codes, st, hit = run("t5e", [("one", P_ISO)], 1)
+assert codes == [429] and hit == ["iso_offset"], (codes, hit)
+assert st["kind"] == "quota" and st["reset"] == exp_iso, (st, exp_iso)
+# 6. 负向：普通短时 429（{"error":"too many requests"}）仍判 rate，不当长窗口耗尽，同趟第 2 次请求照旧打上游
+codes, st, hit = run("t6", [("one", P_PLAIN)], 2)
+assert codes == [429, 429] and hit == ["plain", "plain"], (codes, hit)
+assert st["kind"] == "rate" and 0 < st["reset"] - now <= 120, st
+# 分类器认同样的写法：不带 UTC 的 refills at、refills in N hours、refills in about N hours；转发状态没给恢复时刻照实报 0
+def classify(text, state=None):
+    d = tempfile.mkdtemp(); o = os.path.join(d, "o"); e = os.path.join(d, "e"); s = os.path.join(d, "s")
+    open(o, "w").write(text); open(e, "w").write(""); open(s, "w").write(json.dumps(state or {}))
+    out = subprocess.check_output([sys.executable, clf, o, e, s], text=True).rstrip("\n").split("\t")
+    assert len(out) == 4, out
+    return out[0], int(out[1]), int(out[2]), out[3]
+k, s, r, why = classify("Error: weekly_credit_limit. refills at " + time.strftime("%b %d, %H:%M", time.gmtime(now + 40 * 3600)))
+assert k == "quota" and abs(r - (now + 40 * 3600)) < 120, (k, s, r)
+k, s, r, why = classify("weekly_credit_limit: refills in 33 hours")
+assert k == "quota" and s == 33 * 3600 and abs(r - (now + s)) < 5, (k, s, r)
+k, s, r, why = classify("Your weekly limit has been reached. refills in about 5 hours")
+assert k == "quota" and s == 5 * 3600, (k, s, r)
+k, s, r, why = classify("", {"kind": "quota", "retry_after": 0, "reset": 0, "reason": "额度用完"})
+assert k == "quota" and s == 0 and r == 0, (k, s, r)
+k, s, r, why = classify("Error: weekly_credit_limit. resets at 2026-12-29T10:00:00+08:00")
+assert k == "quota" and r == exp_iso, (k, s, r, exp_iso)
+k, s, r, why = classify('{"error":"too many requests"}')
+assert k == "rate", (k, s, r)
+print("Q429OK")
+PYQ
+r=$?; has "$(cat "$QH/relay.out" 2>/dev/null)" Q429OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || { echo "-- 429 转发 --"; tail -5 "$QH/relay.out" 2>/dev/null; echo "-- 上游 ports=$(tr '\n' ' ' < "$QH/ports" 2>/dev/null) --"; tail -3 "$QH/up.err" 2>/dev/null; }
+ok "429 长窗口耗尽（转发）：weekly_credit_limit 带 refills at（不带 UTC）和 in about 33 hours 标 quota 并解出未来时刻；同趟第 2、3 次请求就地回 429，上游只收到 1 个请求；多线路混判与顺序无关：一条普通 429 + 一条 weekly 正反两序均判 rate 配短时（不拿周重置把整家连坐冷 33h），两条都是 weekly（33h 与 10h）判 quota 取较早 10h；耗尽的长窗口线路仍单独记住不再打；普通 429 仍判 rate；带 +08:00 偏移的 ISO 精确按真实偏移换算 UTC（2026-12-29T10:00:00+08:00 = 2026-12-29T02:00:00Z）；分类器认不带 UTC 的 refills at、refills in N hours 和带偏移 ISO" "$r"
+qrun() {   # qrun <输出目录> <上游端口> [KEY=VAL...]：真启动脚本、真转发，工人按 FAKE_MODE
+  local out="$1" port="$2"; shift 2
+  printf 'ENGINE_BASE_ENV=FAKE_BASE\nENGINE_TOKEN_ENV=FAKE_TOKEN\nENGINE_MODEL=free-m\nENGINE_MODELS=free-m\nENGINE_RATE_WAIT=0\nENGINE_LINE=one|http://127.0.0.1:%s|%s\n' "$port" "$QH/key" > "$HOME/.config/factory/engines.d/pi.env"
+  env -i HOME="$HOME" PATH="$ENGP" ENGINE_SANDBOX=off FAKE_MODE="${FAKE_MODE:-apiquota}" "$@" bash "$H/scripts/engines/pi" "$T/wt-e" "$T/brief.md" "$out" 20 >/dev/null 2>"$out.callerr"
+}
+qcool() {   # qcool <输出目录> <秒>：cooldown 的恢复时刻落在 now+秒 的上下 5 秒内
+  local cu d; read -r cu _ < "$1/cooldown" 2>/dev/null || return 1
+  case "${cu:-}" in ''|*[!0-9]*) return 1;; esac
+  d=$((cu - $(date +%s) - $2)); [ "${d#-}" -le 5 ]; }
+mkdir -p "$HOME/.config/factory/engines.d"
+P_WEEKLY=$(sed -n 1p "$QH/ports"); P_NORESET=$(sed -n 2p "$QH/ports"); P_MONTHLY=$(sed -n 3p "$QH/ports"); P_PLAIN=$(sed -n 4p "$QH/ports")
+# 2. 没恢复时刻的 weekly_credit_limit + ENGINE_COOLDOWN_SECONDS=300：走转发按 300 秒冷却、退 75（不是 60 秒）；直连配 300 也按 300；没配按缺省 3600
+# 3. monthly_credit_limit 重置在 26 天后：cooldown 钳到 8 天以内（fac 只收 691200 秒以内的，再久整个丢掉），退 75，原因里留原话
+# 4. 工人吞了报错退 0、报告超过 2KB，转发状态是 quota：照样写 cooldown、退 75；转发状态只是 rate 的长报告不拦
+mkdir -p "$QH/o-r300" "$QH/o-d300" "$QH/o-d3600" "$QH/o-month" "$QH/o-swallow" "$QH/o-ratebig"
+qrun "$QH/o-r300" "$P_NORESET" ENGINE_COOLDOWN_SECONDS=300; a=$?; qcool "$QH/o-r300" 300; b=$?
+FAKE_MODE=quota9 qrun "$QH/o-d300" "$P_NORESET" ENGINE_COOLDOWN_SECONDS=300; c=$?; qcool "$QH/o-d300" 300; d=$?
+FAKE_MODE=quota9 qrun "$QH/o-d3600" "$P_NORESET"; e=$?; qcool "$QH/o-d3600" 3600; f=$?
+qrun "$QH/o-month" "$P_MONTHLY"; g=$?
+read -r cu cw < "$QH/o-month/cooldown" 2>/dev/null || cu=0
+now=$(date +%s); [ "$g" = 75 ] && [ "$cu" -le $((now+691200)) ] && [ "$cu" -gt $((now+690000)) ] && has "$cw" '原本要等 26 天' && has "$cw" '额度用完'; h=$?
+FAKE_MODE=apiquota0 qrun "$QH/o-swallow" "$P_WEEKLY"; i2=$?
+sz="$(wc -c < "$QH/o-swallow/stdout.txt" 2>/dev/null | tr -d ' ')"; read -r cu _ < "$QH/o-swallow/cooldown" 2>/dev/null || cu=0
+[ "$i2" = 75 ] && [ "${sz:-0}" -gt 2048 ] && [ "$cu" -gt "$(date +%s)" ]; j=$?
+FAKE_MODE=apiquota0 qrun "$QH/o-ratebig" "$P_PLAIN"; k2=$?
+[ "$k2" = 0 ] && [ ! -e "$QH/o-ratebig/cooldown" ] && grep -q 'status=429' "$QH/o-ratebig/stdout.txt"; l=$?
+rm -f "$HOME/.config/factory/engines.d/pi.env"; kill "$qupid" 2>/dev/null; wait "$qupid" 2>/dev/null
+[ "$a$b$c$d$e$f$g$h$i2$j$k2$l" = 75075075075075000 ] || { echo "-- 429 冷却 rc=$a$b$c$d$e$f$g$h$i2$j$k2$l --"; tail -3 "$QH"/*.callerr 2>/dev/null; cat "$QH/o-month/cooldown" 2>/dev/null; echo "-- 上游 ports=$(tr '\n' ' ' < "$QH/ports" 2>/dev/null) --"; tail -3 "$QH/up.err" 2>/dev/null; }
+[ "$a$b$c$d$e$f$g$h$i2$j$k2$l" = 75075075075075000 ]; ok "429 长窗口耗尽（启动脚本）：没恢复时刻时按 ENGINE_COOLDOWN_SECONDS 冷却（配 300 就是 300 秒，走转发和直连都一样；没配 3600）并退 75；月度重置在 26 天后的 cooldown 钳到 8 天以内、退 75、原因留原话；工人吞了报错退 0、报告超 2KB 但转发状态是 quota 照样写 cooldown 退 75，转发状态只是 rate 的长报告不拦 $a$b$c$d$e$f$g$h$i2$j$k2$l" $?
