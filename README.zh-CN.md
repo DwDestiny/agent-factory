@@ -153,7 +153,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 | 签验收回执并合批上主线 | `fac receipt <工作树> <活名>` → `fac land <工作树> <标题> <正文>`（`--batch`） |
 | 生成离线或实时五层看板 | `fac board [--out <文件>] [--serve [端口]]` |
 | 导出复盘与跨版本对比 | `fac report [--all] [--days N\|--period day\|week\|month] [--ver <版>] [--compare prev\|vA..vB] [--md\|--json]` |
-| 开放控制协议（stdio NDJSON 上的 YCP v1） | `fac proto` · `ssh -T -o BatchMode=yes host 'fac proto'` |
+| 开放控制协议（stdio NDJSON 上的 YCP v1） | `fac proto` · `ssh -T -o BatchMode=yes host '~/.claude/skills/factory/fac proto'` |
 
 <details>
 <summary><b>展开查看：全部命令速查</b></summary>
@@ -199,12 +199,13 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 
 ```bash
 fac proto
-ssh -T -o BatchMode=yes host 'fac proto'
+ssh -T -o BatchMode=yes host '~/.claude/skills/factory/fac proto'
 ```
 
 - **握手与无损增量事件**：`initialize` 协商 YCP v1，返回 `bootId`、`domains` 与 `capabilities`（含 `factory` 能力清单）。`ycp/subscribe` 推送 1s 轮询同步的无损增量事件并支持按 `sinceSeq` 续播；配合 `factory.snapshot` 按 `event.seq > snapshot.seq` 续播，不漏不重。内置 `ycp/ping`、`$/cancelRequest`，写操作方法支持 `clientRequestId` 幂等键。
 - **工厂控制**：`factory.snapshot` 读状态、`factory.resources.scan` 发起资源扫描；`factory.worker.add` / `factory.worker.toggle` / `factory.worker.rename` 管理工人，`factory.place.toggle` 管理场所；`factory.task.dispatch` 派发任务、`factory.task.action` 操作任务；`factory.dispatch.toggle` 暂停或恢复调度；`factory.report.query` 查询复盘数据。
 - **本机策略护栏**：`YCP_BLOCKED_HARNESSES`（及 `FAC_BLOCKED_CLIS`）在本机拦下点名的 CLI 工人，远端场所照常放行。
+- **重同步与参考客户端**：客户端遇到 `resyncRequired: true` 或 `ycp.stream.resync_required` 事件时，应重新拉取 `factory.snapshot` 快照并重新订阅后再继续；参考客户端见 `assets/examples/proto_client.py`。
 
 **请求**（把这几行喂给 `fac proto`）：
 

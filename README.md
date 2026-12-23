@@ -156,7 +156,7 @@ When queueing briefs, leave engine out by default—the dispatcher selects autom
 | Record acceptance receipt & batch merge | `fac receipt <wt> <task>` → `fac land <wt> <title> <body>` (`--batch`) |
 | 5-tier live or offline dashboard | `fac board [--out <file>] [--serve [port]]` |
 | Retrospective & version comparison | `fac report [--all] [--days N\|--period day\|week\|month] [--ver <v>] [--compare prev\|vA..vB] [--md\|--json]` |
-| Open control protocol (YCP v1 over stdio NDJSON) | `fac proto` · `ssh -T -o BatchMode=yes host 'fac proto'` |
+| Open control protocol (YCP v1 over stdio NDJSON) | `fac proto` · `ssh -T -o BatchMode=yes host '~/.claude/skills/factory/fac proto'` |
 
 <details>
 <summary><b>Full command reference</b></summary>
@@ -202,12 +202,13 @@ See `fac help`, [SKILL.md](SKILL.md), [scripts/places/README.md](scripts/places/
 
 ```bash
 fac proto
-ssh -T -o BatchMode=yes host 'fac proto'
+ssh -T -o BatchMode=yes host '~/.claude/skills/factory/fac proto'
 ```
 
 - **Handshake & lossless incremental events**: `initialize` negotiates YCP v1 and returns `bootId`, `domains`, and `capabilities` (including the `factory` capability list). `ycp/subscribe` streams 1s-polled lossless incremental events and replays from `sinceSeq`; pair it with `factory.snapshot` and resume from `event.seq > snapshot.seq` with no gaps or duplicates. `ycp/ping`, `$/cancelRequest`, and `clientRequestId` idempotency for mutating methods are built in.
 - **Factory control**: `factory.snapshot` reads state and `factory.resources.scan` starts a resource scan; `factory.worker.add` / `factory.worker.toggle` / `factory.worker.rename` manage workers, `factory.place.toggle` manages places, `factory.task.dispatch` and `factory.task.action` dispatch and act on tasks, `factory.dispatch.toggle` pauses or resumes dispatch, and `factory.report.query` queries retrospectives.
 - **Local policy guard**: `YCP_BLOCKED_HARNESSES` (plus `FAC_BLOCKED_CLIS`) blocks named local CLI harnesses on this machine while remote places stay available.
+- **Resync & reference client**: when a client receives `resyncRequired: true` or a `ycp.stream.resync_required` event, it should fetch a fresh `factory.snapshot` and resubscribe before continuing; see `assets/examples/proto_client.py` for a working stdlib client.
 
 **Request** (feed these lines to `fac proto`):
 
