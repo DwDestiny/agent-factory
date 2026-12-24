@@ -751,6 +751,34 @@ bad = json.loads(p.stdout) if p.stdout.strip() else {}
 chk(p.returncode != 0 and bad.get("ok") is False and bad.get("missing_maps") == [".agents/skills/verify-ft/features/pay.md"], "跳过必走地图没拦住：" + p.stdout + p.stderr)
 p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw2_copy)
 chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "完整测试核验：VERIFIED" not in p.stdout, "check 没有把跳过必走地图的 VERIFIED 降级：" + p.stdout + p.stderr)
+# 必走地图跳过写法：短名、目录尾段、带行号、Markdown 链接（带后续字段行）、README 链接标题全要拦；近似名不得误伤
+write(R, ".agents/skills/verify-ft/features/README.md", "# README.md\n- [支付主流程](pay.md)\n")
+pay_map = ".agents/skills/verify-ft/features/pay.md"
+for label, block in (
+    ("完整路径", "- .agents/skills/verify-ft/features/pay.md：没走"),
+    ("Markdown 链接", "- [支付主流程](pay.md)\nui_hard：过\ncli_exec：过"),
+    ("短文件名", "- pay.md"),
+    ("目录尾段", "- features/pay.md"),
+    ("带行号说明", "- pay.md:10 没走到"),
+    ("README 链接标题", "- 支付主流程"),
+):
+    write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n" + block))
+    p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw2_copy, "--json", ok=False)
+    bad = json.loads(p.stdout) if p.stdout.strip() else {}
+    chk(p.returncode != 0 and bad.get("ok") is False and bad.get("missing_maps") == [pay_map],
+        "跳过必走地图漏放（%s）：%s%s" % (label, p.stdout, p.stderr))
+    p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw2_copy)
+    chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "完整测试核验：VERIFIED" not in p.stdout,
+        "check 没有把跳过必走地图降级（%s）：%s%s" % (label, p.stdout, p.stderr))
+for label, block in (("近似 repay", "- repay.md"), ("近似 my-pay", "- my-pay.md"), ("其他地图名", "- other.md")):
+    write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n" + block))
+    p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw2_copy, "--json", ok=False)
+    bad = json.loads(p.stdout) if p.stdout.strip() else {}
+    chk(p.returncode == 0 and bad.get("ok") is True and bad.get("missing_maps") == [],
+        "负向样本误伤必走地图（%s）：%s%s" % (label, p.stdout, p.stderr))
+    p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw2_copy)
+    chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout,
+        "负向样本 check 不是 VERIFIED（%s）：%s%s" % (label, p.stdout, p.stderr))
 p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", mw2_copy, "--record")
 chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "check 正例不是 VERIFIED：" + p.stdout + p.stderr)
 tsv = os.path.join(R, "_tmp/factory/fulltest.tsv")

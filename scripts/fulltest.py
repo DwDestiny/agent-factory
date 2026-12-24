@@ -13,6 +13,7 @@ import argparse
 import glob
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -387,19 +388,88 @@ def skipped_map_lines(text):
     return [x for x in out if x]
 
 
-def map_is_skipped(map_path, skipped):
+MD_PATH_TOKEN_RE = re.compile(
+    r"(?<![0-9A-Za-z_./\-])([0-9A-Za-z_./\-]+\.md)(?::\d+(?:[-–—]\d+)?)?(?![0-9A-Za-z_./\-])"
+)
+
+
+def _strip_md_target(target):
+    t = (target or "").strip()
+    if t.startswith("<") and t.endswith(">"):
+        t = t[1:-1].strip()
+    if t.split():
+        t = t.split()[0]
+    t = re.sub(r"#.*$", "", t)
+    t = re.sub(r":\d+(?:[-–—]\d+)?$", "", t)
+    return clean_rel_path(t)
+
+
+def _map_readme_aliases(root, map_path):
+    if not root:
+        return set()
+    mp = clean_rel_path(map_path)
+    rel_dir = os.path.dirname(mp)
+    readme = os.path.join(root, rel_dir, "README.md") if rel_dir else os.path.join(root, "README.md")
+    text = read_text(readme)
+    aliases = set()
+    if not text:
+        return aliases
+    for title, target in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", text):
+        title = title.strip().strip("`*_ \t")
+        if not title:
+            continue
+        t = _strip_md_target(target)
+        if not t or "://" in t:
+            continue
+        resolved = posixpath.normpath(posixpath.join(rel_dir, t) if rel_dir else t)
+        if clean_rel_path(resolved) == mp or t == mp:
+            aliases.add(title)
+    return aliases
+
+
+def _must_walk_root(must_walk_path, root=""):
+    if root:
+        return os.path.abspath(root)
+    p = os.path.abspath(must_walk_path) if must_walk_path else ""
+    s = p.replace("\\", "/")
+    marker = "/_tmp/factory/"
+    idx = s.rfind(marker)
+    if idx >= 0:
+        return s[:idx] or "/"
+    return ""
+
+
+def map_is_skipped(map_path, skipped, *, aliases=None):
     mp = clean_rel_path(map_path)
     if not mp:
         return False
+    valid = {mp, os.path.basename(mp)}
+    idx = mp.rfind("/features/")
+    if idx >= 0:
+        valid.add(mp[idx + 1:])
+    alias_set = {str(a).strip().strip("`*_ \t") for a in (aliases or []) if str(a).strip()}
     for raw in skipped or []:
-        for part in re.split(r"[、,，;；]", raw):
-            item = clean_rel_path(strip_skip_item(part))
+        for part in re.split(r"[、,，;；]", str(raw or "")):
+            item = strip_skip_item(part)
             if not item:
                 continue
-            if item == mp or item.startswith(mp + "：") or item.startswith(mp + ":") or item.startswith(mp + " "):
+            for target in re.findall(r"\[[^\]]*\]\(([^)]+)\)", part):
+                tgt = _strip_md_target(target)
+                if tgt and tgt in valid:
+                    return True
+            for text, _target in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", part):
+                if alias_set and text.strip().strip("`*_ \t") in alias_set:
+                    return True
+            for tok in MD_PATH_TOKEN_RE.findall(part):
+                if clean_rel_path(tok) in valid:
+                    return True
+            if item in valid:
                 return True
-            if mp in item and (item.startswith(mp) or item.endswith(mp) or "/" + mp in item):
-                return True
+            if alias_set:
+                title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", item)
+                title = re.split(r"[：:]", title, 1)[0].strip().strip("`*_ \t")
+                if title in alias_set:
+                    return True
     return False
 
 
@@ -460,7 +530,7 @@ def assertion_evidence_file(files, key, detail):
     return ""
 
 
-def verify_must_walk(evdir, must_walk_path, *, verdict_text=""):
+def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root=""):
     """机核 must-walk.json 的必走地图与机械断言。文件不存在按旧活兼容放行；文件坏了 fail-closed。"""
     ok_empty = {"ok": True, "missing_maps": [], "missing_assertions": [], "reasons": []}
     if not must_walk_path or not os.path.exists(must_walk_path):
@@ -480,8 +550,10 @@ def verify_must_walk(evdir, must_walk_path, *, verdict_text=""):
     reasons, missing_maps, missing_assertions = [], [], []
     skipped = skipped_map_lines(verdict_text)
     maps = [str(x) for x in data.get("maps") or [] if str(x).strip()]
+    base_root = _must_walk_root(must_walk_path, root)
     for m in maps:
-        if map_is_skipped(m, skipped):
+        aliases = _map_readme_aliases(base_root, m) if base_root else set()
+        if map_is_skipped(m, skipped, aliases=aliases):
             missing_maps.append(m)
     if missing_maps:
         reasons.append("必走地图被标为跳过：%s" % "、".join(missing_maps))
@@ -896,7 +968,7 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
     engine = (engine or "").strip()
     mw_path = os.path.abspath(must_walk) if must_walk else os.path.join(root, MUST_WALK_REL)
     verdict_text = read_text(res.get("vf", ""))
-    mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text)
+    mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text, root=root)
     if not mw["ok"]:
         res["why"] = (res["why"] + "；" if res["why"] else "") + "；".join(mw["reasons"])
         if res["verdict"] == "VERIFIED":
@@ -1463,7 +1535,7 @@ def main(argv):
         ev = args.evdir
         if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
             ev = os.path.join(root, ev)
-        res = verify_must_walk(os.path.abspath(ev), args.must_walk)
+        res = verify_must_walk(os.path.abspath(ev), args.must_walk, root=root)
         if args.json:
             print(json.dumps(res, ensure_ascii=False, sort_keys=True))
         else:
