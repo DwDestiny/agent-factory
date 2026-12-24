@@ -171,7 +171,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 | 项目内 CI 审计、生成 CI Skill 与预算核查 | `fac ci [audit\|init\|precheck\|check]` |
 | 界面截图、设计门禁与盲比 | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
 | 仓库体检与架构耦合分析 | `fac repo [--arch] [--json]` |
-| 发版前体验、四维全测与放行 | `fac trial` · `fac fulltest [--tier auto|L1|L2|L3]` · `fac ready <外人审活名>` |
+| 发版前体验、四维全测与放行 | `fac trial` · `fac fulltest [--tier auto\|L1\|L2\|L3]` · `fac ready <外人审活名>` |
 | 工人、新机接入、清理、更新与自检 | `fac agents` · `fac places init <名>` · `fac tidy` · `fac update` · `fac selfcheck` |
 
 完整参数和自定义工人接法请看 `fac help`、[SKILL.md](SKILL.md)、[scripts/places/README.md](scripts/places/README.md) 与 [scripts/engines/README.md](scripts/engines/README.md)。

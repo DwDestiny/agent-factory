@@ -174,7 +174,7 @@ When queueing briefs, leave engine out by default—the dispatcher selects autom
 | Repo-scoped CI audit, skill init & budget check | `fac ci [audit\|init\|precheck\|check]` |
 | UI capture, token gate & blind A/B compare | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
 | Repo checkup & architecture coupling audit | `fac repo [--arch] [--json]` |
-| Pre-release trial, 4-lens fulltest & release gate | `fac trial` · `fac fulltest [--tier auto|L1|L2|L3]` · `fac ready <review-task>` |
+| Pre-release trial, 4-lens fulltest & release gate | `fac trial` · `fac fulltest [--tier auto\|L1\|L2\|L3]` · `fac ready <review-task>` |
 | Workers, places, cleanup, updates & self-check | `fac agents` · `fac places init <host>` · `fac tidy` · `fac update` · `fac selfcheck` |
 
 See `fac help`, [SKILL.md](SKILL.md), [scripts/places/README.md](scripts/places/README.md), and [scripts/engines/README.md](scripts/engines/README.md) for full flags and custom engine integration.
