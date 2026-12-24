@@ -20,9 +20,21 @@
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 cd "$VF_PROJECT"
-# 派两件同项目、不同正文/时限的作者活，比 brief.run.md 静态前缀（到结果表说明结尾）
+# 先写作者任务书（带 地盘、预估），再 fac add + fac pump，比 brief.run.md 静态前缀（到结果表说明结尾）逐字节一致
+mkdir -p "$VF_PROJECT/_tmp/factory/pfx1"
+cat > "$VF_PROJECT/_tmp/factory/pfx1/brief.md" <<'EOF'
+角色：作者
+资源：cpu=0.5 mem=1
+地盘：scripts/fac
+预估：10 行
+# 任务
+## 判据
+- A1 验证通过
+EOF
 HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off \
-  FAC_ENGINES='fakealpha fakebeta' bash "$FACTORY_ROOT/scripts/fac" run fakealpha pfx1 "$PWD" 60 作者
+  bash "$FACTORY_ROOT/scripts/fac" add pfx1
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off \
+  FAC_ENGINES='fakealpha fakebeta' bash "$FACTORY_ROOT/scripts/fac" pump
 # 静态前缀里不含本次正文；时限/轮次在 "## 结果表" 之后
 grep -n '^## 结果表\|^时限：\|^# ' "$VF_PROJECT/_tmp/factory/pfx1/brief.run.md"
 # 效率基线报表（5 项北极星指标，可 --json）
