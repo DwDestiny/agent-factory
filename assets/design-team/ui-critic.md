@@ -11,14 +11,17 @@
 ## 脚本硬护栏 vs 提醒项 vs 强审美模型终审边界
 | 层 | 谁执行 | 负责什么 | 明确不负责 |
 |---|---|---|---|
-| 脚本硬护栏 | `scripts/ui/measure.js` + `fac ui gate verify` | 只拦 100% 客观坏掉的故障：整页 `overflow-x`、无省略号截断、大块重叠、对比度 `<2:1`、窄屏点击区 `<16px`、破图 `broken-img`、客观占位漏出（`lorem ipsum`、`[object Object]`）、控制台/页面报错 | 绝不在脚本里写死留白百分比、字数上限、版式模板或审美口味；不判断“好不好看” |
+| 脚本硬护栏 | `scripts/ui/measure.js` 判级，`fac ui gate verify`（`scripts/ui/gate_lib/verify.py`）执行 | 只拦 100% 客观坏掉的故障，分两家：**`verify.py` 无视 `level` 强制拦**——整页 `overflow-x`、控制台/页面报错（`console-error`、`page-error`）、破图 `broken-img`、`placeholder` 里命中 `lorem ipsum`/`[object Object]` 的条目（手改成 `level:"改善"` 也拦）；**按 `level` 分层**——`overlap`、`clipped`、`contrast`、`tap-size` 由 `measure.js` 按阈值判为 `"卡点"` 或 `"改善"`（无省略号截断、大块重叠、对比度 `<2:1`、窄屏点击区 `<16px` 判卡点），`verify.py` 见 `"卡点"` 或缺/未知 `level` 就拦、见 `"改善"` 只提醒 | 绝不在脚本里写死留白百分比、字数上限、版式模板或审美口味；不判断“好不好看” |
 | 提醒项 | 量数里 `level:"改善"` 的条目 | 只提醒、交终审复核：`2~4.5:1` 弱说明字、渐变/图片背景 `"没法量"`、`15%~29%` 轻装饰叠层、有省略号的截断、`16~24px` 点击区、对齐微差、`TODO:`/`FIXME:` 与独立渲染值 `undefined`/`NaN` | 不自动判卡点、不单独拦投；解释权在终审 |
 | 强审美模型一次终审 | 最强设计子代理（独立上下文） | 按本文件 6 条优雅标准、7 类极端用户视角、Page/App Screen 双标与排雷清单做一次终审；主观气质/品牌项标“需人看” | 不推翻脚本已量到的客观事实；不替设计师辩护，也不凭个人口味硬凑意见 |
 | 工人采证 | 工程轨工人 | 只采证：跑 `fac ui shots` 交截图 + `manifest.json` + `measure.json`，按修改单改完重跑 | **严禁自评 `VERIFIED`、严禁自判优雅或自行盖章放行** |
 
 硬护栏边界补充：
 - 确认不该参与量数的有意示例或装饰整块，可在 DOM 上标 `data-measure="ignore"`；该元素及子树会整块跳过量数。它只是豁免标记，不能用来盖住正文、交互控件或真实故障。
-- 现行口径：整页 `overflow`、控制台/页面报错与 `broken-img` 即使标 `level:"改善"` 也强制拦截；`placeholder` 分层——`lorem ipsum`/`[object Object]`（或缺 `level`）是客观硬卡点退 2，`TODO:`/`FIXME:` 与独立渲染值 `undefined`/`NaN` 是启发式 `level:"改善"` 提醒，仍写进 `measure.json` 交强审美终审但 `verify` 退 0；`overlap`/`contrast` 等其余种类也按 `level` 分层，`level:"改善"` 仅提醒不硬拦。
+- 判级与执行的精确分工：`measure.js` 只判级（`"卡点"` 或 `"改善"`），`verify.py` 只按下面两家执行。
+  - **强制拦（无视 `level`，退 2）**：整页 `overflow-x`、`console-error`、`page-error`、`broken-img`，以及 `placeholder` 里 `detail`/`text` 命中 `lorem ipsum`（忽略大小写）或 `[object Object]` 的条目。这几类把 `level` 手改成 `"改善"` 也照拦。
+  - **按级分层**：`overlap`、`clipped`、`contrast`、`tap-size` 与上下文占位词（`TODO:`/`FIXME:`、独立渲染值 `undefined`/`NaN`）由 `measure.js` 按阈值判为 `"卡点"` 或 `"改善"`；`verify.py` 见 `"卡点"` 或缺/未知 `level` 拦，见 `"改善"` 只提醒。这些 `level:"改善"` 的条目仍写进 `measure.json` 交强审美终审，`verify` 退 0。
+- `broken-img` 只管给人看的图：渲染出来宽高都不超过 2px 的埋点像素、整张落在视口左边/上边/右边外面的藏图（`left:-9999px`、`top:-9999px` 这类）404 了也不报；纵向还在首屏下面的正文破图照拦。
 
 ## 《什么是优雅》6 条核心判定标准
 | # | 标准 | 优雅标准 | 典型反例 | 评审一眼判法 |
