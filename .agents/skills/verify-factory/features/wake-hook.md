@@ -44,5 +44,6 @@ FAC_WAKE_GRACE_S=60 bash "$FACTORY_ROOT/scripts/fac" hook stop --format plain   
 - 钩子只读：跑完不能多出 `state.json`、`events.read` 或 `.factory/pump/` 目录（只有 `.factory/queue` 的目录也判托管但只读）；`lead-session.json` 不创建、不改写，`lead-heartbeat.json` 同样只读不碰。
 - `listener.json` 里的 PID 死了、或正常到点退出后 `listener.json` 被删只留 `listener.last.json`，默认都不放行：Stop 钩子换棒宽限默认关闭（0 秒），旧泵 10 秒前刚退出也立刻拦。只有显式设正数 `FAC_WAKE_GRACE_S` 才有宽限窗口，超过宽限或出现未读事件马上拦。
 - `plain` 触发退 2、正常/宽限放行退 0；`agy` / `claude` 的触发输出严格只有 `decision` 和 `reason` 两个字段。
-- 队空水位线拦截只在主管侧成立：`is_factory(root)` 为真（有 `.factory/queue` 或 `.factory/pump`）且没被别的触发条件命中时，才用 `fulltest.project_root(root)` 去查主检出的 `waterline_active` / `waterline_data`；水位线落后的提示带 `需要 L3 成品验 → fac fulltest --tier auto`。工人 linked worktree 里没有这两个目录，永远走“不在工厂项目”放行，绝不被主检出的水位线误拦。
+- 队空水位线拦截只在主管侧成立：`is_factory(root)` 为真（有 `.factory/queue` 或 `.factory/pump`）且没被别的触发条件命中时，才用 `fulltest.project_root(root)` 去查主检出的 `waterline_active` / `waterline_data`；水位线落后的提示带 `需要 L3 成品验 → fac fulltest --tier auto`（`waterline_data` 的 `reason` 里已经写了“需要 <档位> 成品验”就不再补一遍）。工人 linked worktree 里没有这两个目录，永远走“不在工厂项目”放行，绝不被主检出的水位线误拦。
+- `--separate-git-dir` 仓（`.git` 是文件、指向外部 git 目录）下 `fulltest.project_root` 仍解析到真主工作树，而不是 gitdir 上一级，所以 `fac hook stop` 的水位线拦截照常命中主工作树；这条由 `scripts/selfcheck/wakehook.sh` 23b 样本（真仓夹具）覆盖。
 - 安装/卸载保留文件里别的钩子和全部字段，不打印敏感内容；`fac hook status` 发现入口路径不存在会提示重新 `fac hook install`。

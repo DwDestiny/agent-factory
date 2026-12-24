@@ -42,3 +42,4 @@ python3 -m json.tool "$VF_EV/health.json" >/dev/null
 - 默认一屏会自动归档老条件，归档后不再出现在默认输出里；看历史要 `--full` 或去 `_tmp/factory/holds/archive/`。从主线新开的 0 提交分支、同名复用分支在旧合入之后新挂的条件都不能归档（仍留在 `holds/`，`fac land` 仍被拦）。
 - 旧的“宽度刹车”（按积压、按一次过比例限速）已经取消；别拿“不放新活：宽度 0”当常态。队列为空、只是 `state.json` 里留着降宽旧快照时，`dispatch status` 应显示“宽度上限降到 2”或不报，而不是误报不放新活。
 - `fac health` 在非 TTY 里不上色是给脚本解析用的；拿不到颜色不等于没输出内容。
+- `--separate-git-dir` 仓（`.git` 是文件、指向外部 git 目录）下 `fulltest.project_root` 仍解析到真主工作树而不是 gitdir 上一级，所以 `fac health` 的水位线行照常命中主工作树；这条由 `scripts/selfcheck/wakehook.sh` 23b 样本（真仓夹具）覆盖。
