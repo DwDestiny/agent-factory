@@ -1222,8 +1222,9 @@ def fac_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fac")
 
 
-def pick_engine(root, role, not_engine="", typ="", exclude=(), priority=False, thing="", demote_free=(), avoid=()):
-    """和 fac next 调同一个选人函数（scripts/quota.py 的 select_engine）。审查、验收不选作者那组。"""
+def pick_engine(root, role, not_engine="", typ="", exclude=(), priority=False, thing="", demote_free=(), avoid=(), *, estimate_lines=None, rework=False):
+    """和 fac next 调同一个选人函数（scripts/quota.py 的 select_engine）。审查、验收不选作者那组。
+    estimate_lines/rework 只在 FAC_PICK_MODE=efficiency 时起作用：大活与返工优先升给健康订阅。"""
     nots = []
     vals = []
     for x in [not_engine] + list(exclude or []):
@@ -1241,7 +1242,8 @@ def pick_engine(root, role, not_engine="", typ="", exclude=(), priority=False, t
             if y and y not in auths:
                 auths.append(y)
     res = quota.select_engine(root, role, typ=typ, nots=nots, priority=priority, job_thing=thing,
-                              demote_free=demote_free, authors=auths)
+                              demote_free=demote_free, authors=auths,
+                              estimate_lines=estimate_lines, rework=rework)
     return res.get("engine") or ""
 
 
@@ -1745,6 +1747,11 @@ def choose_engine(root, job, spec, st):
                 rework_orig = True
             orig = ae   # 返工回原作者那一家：它最清楚上一轮改到哪；冷却、FAC_AVOID 由下面照 beta 的规矩换
     rework_orig = rework_orig or quota.rework_return_reason(reason)
+    # 返工判定与预估行数：efficiency 模式下大活与返工优先升给健康订阅（免费只接小活、新活）
+    is_rework = bool(rework_orig) or spec.get("type") == "返工" or spec.get("type_raw") == "返工" \
+        or int((st.get("rounds") or {}).get(thing, 0) or 0) >= 1
+    est_lines = spec.get("estimate_lines")
+    pick_mode = quota.pick_mode()
     named_reason = bool(orig and reason.strip())
     only_that = "只有那家能做" in reason
     excluded = fault_exclusions(st, job)
@@ -1778,12 +1785,17 @@ def choose_engine(root, job, spec, st):
             hard.append("最近限流")
             labels.append("最近限流")
         s = quota.quota_summary(quota.read_quota(orig))
-        if s and s["max_used"] >= quota.STOP_PCT:
+        warn_pct, stop_pct = quota.quota_thresholds()
+        if s and s["max_used"] >= stop_pct:
             hard.append("额度95")
-            labels.append("额度用完（95%）")
-        elif s and s["max_used"] >= quota.HIGH_PCT and not priority and not named_reason:
-            hard.append("额度85")
-            labels.append("额度快用完（85%）")
+            labels.append("额度用完（{}%）".format(quota._fmt_pct(stop_pct)))
+    # efficiency 模式：作者返工回的原作者是免费家时不走“回原作者”短路，先看有没有健康订阅能接——
+    # 返工是最贵的一轮（要重读上一轮的账），优先给稳态更好的订阅；订阅都冷时下面照旧安全回退到未硬阻断的 orig
+    rework_from_free = bool(pick_mode == "efficiency" and role == "作者" and rework_orig and orig
+                            and quota.cost_of(orig) == "免费")
+    if rework_from_free:
+        hard.append("免费返工")
+        labels.append("返工优先订阅")
     can_balance = bool(orig) and not bad_judge and not avoided_engine(root, orig) \
         and places.family(orig) not in excluded \
         and not (places.family(orig) in ff and quota.cost_of(orig) == "免费") \
@@ -1815,7 +1827,8 @@ def choose_engine(root, job, spec, st):
         if ofam and ofam not in alt_excl:
             alt_excl.append(ofam)   # 不兜底到同家族的按量档或 -fast 变体
     alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(alt_excl), priority=priority,
-                      thing=thing, demote_free=sorted(ff), avoid=avoid_fams)
+                      thing=thing, demote_free=sorted(ff), avoid=avoid_fams,
+                      estimate_lines=est_lines, rework=is_rework)
     def remember(chosen):
         if orig and chosen and chosen != orig and not rework_orig:
             why = "、".join(dict.fromkeys(labels)) or reason or "换人"
@@ -1825,8 +1838,8 @@ def choose_engine(root, job, spec, st):
         return remember(alt)
     if orig and not bad_judge and places.family(orig) not in excluded and not avoided_engine(root, orig) \
             and not (places.family(orig) in ff and quota.cost_of(orig) == "免费"):
-        if "额度95" not in hard and "额度85" not in hard:
-            return orig
+        if "额度95" not in hard:
+            return orig   # 警示线（85%–94.9%）不再阻挡独苗：能派就派，不卡死等额度
     return ""
 
 

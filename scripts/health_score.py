@@ -35,6 +35,10 @@ except ImportError:   # pragma: no cover
 
 DEFAULT_WINDOW_S = 21600.0      # 近 6 小时
 DEFAULT_THROTTLE_CAP = 2        # 未设基础上限、窗口内高频限流时的临时保护上限
+DEFAULT_FREE_WINDOW_S = 86400.0 # 分角色有效率看近 24 小时
+DEFAULT_FREE_MIN_SAMPLES = 5    # 少于 5 笔样本不按有效率降权（冷启动不吃罚）
+DEFAULT_FREE_MIN_SUCCESS = 0.65 # 有效率低于 65% 才降权
+TAIL_RUNS = 8                   # 尾部突发：只看最近这么几笔运行
 HEALTH_DEMOTE_DIFF = 15.0       # 健康分差到这个数，选人时明显的劣者排到后面
 THROTTLE_MIN_COUNT = 2          # 窗口内限流至少这么多次
 THROTTLE_RATE = 0.25            # 且限流率至少这么高
@@ -78,6 +82,60 @@ def window_s():
     if not math.isfinite(x) or x <= 0:
         return DEFAULT_WINDOW_S
     return x
+
+
+def free_window_s():
+    """FAC_FREE_WINDOW_S：分角色近期有效率看多久的账（缺省 24 小时）；非法值退回默认。"""
+    raw = _cfg("FAC_FREE_WINDOW_S")
+    try:
+        x = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_FREE_WINDOW_S
+    if not math.isfinite(x) or x <= 0:
+        return DEFAULT_FREE_WINDOW_S
+    return x
+
+
+def free_min_samples():
+    """FAC_FREE_MIN_SAMPLES：少于这么多样本不降权（缺省 5）；非法值退回默认。"""
+    raw = _cfg("FAC_FREE_MIN_SAMPLES")
+    try:
+        x = int(float(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_FREE_MIN_SAMPLES
+    return x if x >= 1 else DEFAULT_FREE_MIN_SAMPLES
+
+
+def free_min_success():
+    """FAC_FREE_MIN_SUCCESS：分角色有效率低于它就降权（缺省 0.65）；非法值退回默认。"""
+    raw = _cfg("FAC_FREE_MIN_SUCCESS")
+    try:
+        x = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_FREE_MIN_SUCCESS
+    if not math.isfinite(x) or x <= 0 or x > 1.0:
+        return DEFAULT_FREE_MIN_SUCCESS
+    return x
+
+
+def recover_streak():
+    """FAC_DYN_RECOVER_STREAK：冷却到期后每连续成功这么多次升一档（缺省 RECOVER_STREAK=3）。"""
+    raw = _cfg("FAC_DYN_RECOVER_STREAK")
+    try:
+        x = int(float(raw))
+    except (TypeError, ValueError):
+        return RECOVER_STREAK
+    return x if x >= 1 else RECOVER_STREAK
+
+
+def role_bucket(role):
+    """角色归哪个有效率桶：作者写代码，审查/验收/走查都是判定别人的话。其余角色没有账，返回空串。"""
+    r = str(role or "").strip()
+    if r == "作者":
+        return "author"
+    if r in ("审查", "验收", "走查"):
+        return "judge"
+    return ""
 
 
 def throttle_cap():
@@ -166,12 +224,13 @@ def _project_roots(root):
     return roots
 
 
-def _scan_cost(path, since, now, runs, branch_authors):
+def _scan_cost(path, since, now, rows_out, branch_authors):
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
     except OSError:
         return
+    seq = 0
     for line in lines:
         line = line.strip()
         if not line:
@@ -182,6 +241,7 @@ def _scan_cost(path, since, now, runs, branch_authors):
             continue
         if not isinstance(d, dict) or d.get("ph", "end") != "end":
             continue
+        seq += 1   # 单调序号：同一时刻的几笔按文件顺序分先后（阶梯恢复要按“锚点之后”严格切开）
         t = _epoch(d.get("t", d.get("ts")))
         if t is None or t > now + 60:
             continue
@@ -189,7 +249,8 @@ def _scan_cost(path, since, now, runs, branch_authors):
         if not eng:
             continue
         row = {"ts": t, "engine": eng, "role": str(d.get("role") or ""), "rc": _rc(d.get("rc")),
-               "br": str(d.get("br") or ""), "job": str(d.get("job") or ""), "fail_kind": str(d.get("fail_kind") or "")}
+               "br": str(d.get("br") or ""), "job": str(d.get("job") or ""), "fail_kind": str(d.get("fail_kind") or ""),
+               "seq": seq, "round": str(d.get("round") or "")}
         if row["role"] == "作者":
             keys = []
             if row["br"]:
@@ -203,7 +264,7 @@ def _scan_cost(path, since, now, runs, branch_authors):
                     branch_authors[k] = (t, eng)
         if t < since:
             continue
-        runs.setdefault(eng, []).append(row)
+        rows_out.append(row)
 
 
 def _scan_accepts(path, since, now, accepts):
@@ -225,7 +286,104 @@ def _scan_accepts(path, since, now, accepts):
         if not branch:
             continue
         accepts.append({"ts": t, "branch": branch, "verdict": cols[4].strip(),
-                        "env": cols[5].strip() if len(cols) > 5 else ""})
+                        "env": cols[5].strip() if len(cols) > 5 else "",
+                        "engine": cols[3].strip() if len(cols) > 3 else "",
+                        "job": cols[6].strip() if len(cols) > 6 else ""})
+
+
+def _scan_reviews(path, now):
+    """reviews.tsv：分支、时刻、活、判定、patch-id、commit、轮次令牌（老记录没有轮次）。只读有用的几列。"""
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return out
+    for line in lines:
+        if not line.strip():
+            continue
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) < 4:
+            continue
+        t = _epoch(cols[1])
+        if t is None or t > now + 60:
+            continue
+        out.append({"ts": t, "job": cols[2].strip(), "verdict": cols[3].strip(),
+                    "round": cols[6].strip() if len(cols) > 6 else ""})
+    return out
+
+
+def _valid_attempt(row):
+    """分角色有效率的有效尝试：没派出去（非限流的 75）、用户主动停、环境失败都不算一次。
+    rc=75 但 fail_kind=quota（中途限流失败）照算一次尝试、且不算成功——限流就是真发生了的不顺。"""
+    rc = row.get("rc")
+    if rc is None:
+        return False
+    fk = str(row.get("fail_kind") or "")
+    if fk in ("stopped", "env"):
+        return False
+    if rc in (129, 130, 143):
+        return False
+    if rc == 75 and fk != "quota":
+        return False
+    return True
+
+
+def _bump(buckets, engine, ok):
+    pair = buckets.setdefault(engine, [0, 0])
+    pair[1] += 1
+    if ok:
+        pair[0] += 1
+
+
+def _scan_judge(fd, role_since, now, cost_rows, buckets):
+    """分角色有效率里的审验桶（审查/验收/走查合一）：和 scripts/report.py 同口径、零双计。
+    accepts.tsv 的每一行是验收人真给过的一个判定，先各算 1 次；cost.jsonl 里同一笔验收/走查再遇到就标记已消费，
+    不因为“验收人写了一行收工账”把一个样本数成两个。审查按 reviews.tsv 的 YES/NO 认。"""
+    accs = []
+    _scan_accepts(os.path.join(fd, "accepts.tsv"), role_since, now, accs)
+    for a in accs:
+        eng = a.get("engine") or ""
+        if not eng:
+            continue
+        _bump(buckets, eng, a["verdict"] in ("VERIFIED", "NOT_VERIFIED") and a["env"] not in ("环境失败", "没结论"))
+    reviews = _scan_reviews(os.path.join(fd, "reviews.tsv"), now)
+    rev_by_key, rev_by_job = {}, {}
+    for r in reviews:
+        if r["round"]:
+            rev_by_key[(r["job"], r["round"])] = r["verdict"]
+        rev_by_job.setdefault(r["job"], []).append((r["ts"], r["verdict"]))
+    used = set()
+    for row in sorted(cost_rows, key=lambda r: (r["ts"], r.get("seq") or 0)):
+        if row["ts"] < role_since or not _valid_attempt(row):
+            continue
+        if row["role"] == "审查":
+            ok = row["rc"] == 0
+            if ok:
+                verdict = None
+                if row.get("round"):
+                    verdict = rev_by_key.get((row["job"], row["round"]))
+                else:
+                    hits = [x for x in rev_by_job.get(row["job"], []) if abs(x[0] - row["ts"]) <= 300]
+                    verdict = hits[-1][1] if hits else None
+                if verdict is not None and verdict not in ("YES", "NO"):
+                    ok = False   # 审了但判不了（判不了/没结论）：这一轮不算成功
+            _bump(buckets, row["engine"], ok)
+        elif row["role"] in ("验收", "走查"):
+            hit = None
+            for i, a in enumerate(accs):
+                if i in used or (a.get("engine") or "") != row["engine"]:
+                    continue
+                if abs(a["ts"] - row["ts"]) > 300:
+                    continue
+                if a.get("job") and row["job"] and a["job"] != row["job"]:
+                    continue
+                hit = i
+                break
+            if hit is not None:
+                used.add(hit)   # 同一笔验收在 accepts.tsv 已经算过：不双计
+                continue
+            _bump(buckets, row["engine"], row["rc"] == 0)
 
 
 def _scan_cooldowns(since, now, throttle):
@@ -296,17 +454,30 @@ def _scan_near_limit(since, now, throttle):
 
 
 def build_snapshot(root=None, now=None, win_s=None):
-    """把窗口内的账本聚成一份只读快照：每家的 cost 收工行、首次验收通过样本、限流事件。"""
+    """把窗口内的账本聚成一份只读快照：每家的 cost 收工行、首次验收通过样本、限流事件、分角色有效率。
+    一趟扫完：健康分的 4 因子看 win 窗口，分角色有效率看更长的 free_window_s（缺省 24 小时），各按各的 since 分流。"""
     now = time.time() if now is None else float(now)
     win = window_s() if win_s is None else float(win_s)
     since = now - win
+    free_win = free_window_s()
+    role_since = now - free_win
+    scan_since = min(since, role_since)
     runs = {}
     accepts = []
     branch_authors = {}
+    roles = {"author": {}, "judge": {}}
     for r in _project_roots(root):
         fd = os.path.join(r, "_tmp", "factory")
-        _scan_cost(os.path.join(fd, "cost.jsonl"), since, now, runs, branch_authors)
-        _scan_accepts(os.path.join(fd, "accepts.tsv"), since, now, accepts)
+        rows = []
+        _scan_cost(os.path.join(fd, "cost.jsonl"), scan_since, now, rows, branch_authors)
+        _scan_accepts(os.path.join(fd, "accepts.tsv"), scan_since, now, accepts)
+        for row in rows:
+            if row["ts"] >= since:
+                runs.setdefault(row["engine"], []).append(row)
+            # 作者桶只认作者行的有效尝试；判定桶在 _scan_judge 里按 accepts/reviews/cost 三本账合并（零双计）
+            if row["ts"] >= role_since and row["role"] == "作者" and _valid_attempt(row):
+                _bump(roles["author"], row["engine"], row["rc"] == 0)
+        _scan_judge(fd, role_since, now, rows, roles["judge"])
     throttle = {}
     _scan_cooldowns(since, now, throttle)
     _scan_near_limit(since, now, throttle)
@@ -332,6 +503,7 @@ def build_snapshot(root=None, now=None, win_s=None):
         if verdict == "VERIFIED":
             pair[0] += 1
     return {"now": now, "since": since, "window_s": win, "roots": _project_roots(root),
+            "free_window_s": free_win, "role_since": role_since, "roles": roles,
             "runs": runs, "throttle": throttle, "first_pass": first_pass}
 
 
@@ -395,7 +567,7 @@ def _throttle_event_count(events):
 
 
 def _stats(engine, snap, now):
-    rows = sorted(snap.get("runs", {}).get(engine, []), key=lambda r: r["ts"])
+    rows = sorted(snap.get("runs", {}).get(engine, []), key=lambda r: (r["ts"], r.get("seq") or 0))
     considered = [r for r in rows if r["rc"] is not None and r["rc"] not in IGNORE_RC]
     done_n = len(considered)
     fail_n = sum(1 for r in considered if r["rc"] != 0)
@@ -413,19 +585,89 @@ def _stats(engine, snap, now):
     throttle_rate = (float(throttle_count) / total) if total else (1.0 if throttle_count else 0.0)
     cool_events = [e for e in events if e["kind"] == "cooldown"]
     active_cool = any(e["until"] > now for e in cool_events)
-    expired = [e for e in cool_events if 0 < e["until"] <= now]
-    new_after = False
-    if expired and not active_cool:
-        latest = max(e["until"] for e in expired)
-        new_after = any(e["kind"] != "cooldown" and e["ts"] > latest for e in events)
-    cool_passed_clean = bool(expired) and not active_cool and not new_after
     high = throttle_count >= THROTTLE_MIN_COUNT and throttle_rate >= THROTTLE_RATE
-    stable = (streak >= RECOVER_STREAK and throttle_rate < THROTTLE_RATE) or cool_passed_clean
     fp = snap.get("first_pass", {}).get(engine) or [0, 0]
-    return {"rows": rows, "done_n": done_n, "fail_n": fail_n, "fail_rate": fail_rate, "streak": streak,
-            "events": events, "throttle_count": throttle_count, "throttle_rate": throttle_rate,
-            "active_cool": active_cool, "cool_passed_clean": cool_passed_clean,
-            "high": high, "stable": stable, "first_pass": (int(fp[0]), int(fp[1]))}
+    return {"rows": rows, "considered": considered, "done_n": done_n, "fail_n": fail_n, "fail_rate": fail_rate,
+            "streak": streak, "events": events, "throttle_count": throttle_count, "throttle_rate": throttle_rate,
+            "active_cool": active_cool, "high": high, "first_pass": (int(fp[0]), int(fp[1]))}
+
+
+def _cap_ladder(base_cap):
+    """并发上限阶梯：从基础上限一路缩到 1（6 -> [6, 3, 2, 1]，4 -> [4, 2, 1]）；没设基础上限时给临时保护梯队。"""
+    try:
+        cap = None if base_cap is None else int(base_cap)
+    except (TypeError, ValueError):
+        cap = None
+    if cap is None or cap < 1:
+        tcap = max(1, throttle_cap())
+        return [None, tcap * 2, tcap]
+    out = [cap]
+    cur = cap
+    while cur > 1:
+        nxt = _shrink_step(cur, 1)
+        if nxt >= cur:
+            nxt = max(1, cur - 1)   # 兜住认不出的上限（非 2..6 的奇数值也给个单调递减）
+        out.append(nxt)
+        cur = nxt
+    return out
+
+
+def _ladder_levels(st, now, ladder):
+    """这一家该缩到第几档、已经赚回几档（纯按账本算，不看钟点，反复算结果一样）。
+    1) 冷却没到期：不缩也不弹，等它自然到期；
+    2) 全窗限流够密，或最近 TAIL_RUNS 笔运行里突发够密：从 idx 起步（1/2/3 档）；
+    3) 锚点（最后一笔 quota 失败、最后一次 near、最后一次已到期冷却）之后：
+       整轮限流波已经补齐 raw*recover_streak 次连续成功 → 这波算恢复完（后面普通 worker 失败不再误缩）；
+       否则按尾部连续成功数 // recover_streak 逐档赚回。冷却刚到期 0 笔成功就保持收缩上限试跑。"""
+    th = st["throttle_count"]
+    if th < THROTTLE_MIN_COUNT:
+        return 0, 0
+    considered = st["considered"]
+    tail = considered[-TAIL_RUNS:]
+    tail_start = tail[0]["ts"] if tail else now
+    tail_th = _throttle_event_count([e for e in st["events"] if e["ts"] >= tail_start])
+    tail_rate = (float(tail_th) / max(min(len(considered), TAIL_RUNS), tail_th)) if tail_th else 0.0
+    window_high = th >= THROTTLE_MIN_COUNT and st["throttle_rate"] >= THROTTLE_RATE
+    tail_high = tail_th >= THROTTLE_MIN_COUNT and tail_rate >= THROTTLE_RATE
+    if not (window_high or tail_high):
+        return 0, 0
+    eff_th = th if window_high else tail_th
+    idx = 1 if eff_th < 4 else (2 if eff_th < 6 else 3)
+    raw = min(idx, len(ladder) - 1)
+    if raw <= 0:
+        return 0, 0
+    if any(e["kind"] == "cooldown" and e["until"] > now for e in st["events"]):
+        return raw, 0   # 冷却没到期：一档也不赚回来，保持收缩上限等它到期
+    last_q = None
+    for r in st["rows"]:
+        if r["fail_kind"] == "quota":
+            pos = (r["ts"], r.get("seq") or 0)
+            if last_q is None or pos > last_q:
+                last_q = pos
+    post_anchor = 0.0
+    for e in st["events"]:
+        if e["kind"] == "near":
+            post_anchor = max(post_anchor, float(e["ts"] or 0.0))
+        elif e["kind"] == "cooldown" and 0 < float(e["until"] or 0.0) <= now:
+            post_anchor = max(post_anchor, float(e["until"] or 0.0))
+    post = []
+    for r in considered:
+        if r["ts"] <= post_anchor:
+            continue
+        if last_q is not None and (r["ts"], r.get("seq") or 0) <= last_q:
+            continue
+        post.append(r)
+    need = max(1, raw * recover_streak())
+    streak = best = 0
+    for r in post:
+        if r["rc"] == 0:
+            streak += 1
+            best = max(best, streak)
+        else:
+            streak = 0
+    if best >= need:
+        return raw, raw   # 这一波已经完全恢复：后面偶发一笔普通失败不重新缩容
+    return raw, (streak // recover_streak() if streak else 0)
 
 
 def _base_cap_of(engine):
@@ -473,19 +715,10 @@ def _engine_row(engine, snap, now, base_cap=None, has_base=True):
     }
     score = sum(float(factors[k]["score"]) * WEIGHTS[k] for k in WEIGHTS) / sum(WEIGHTS.values())
     on = enabled()
-    eff = base_cap
-    if not on:
-        eff = base_cap   # 总开关关掉：和 effective_cap() 同一口径，原样返回 base_cap
-    elif st["stable"]:
-        eff = base_cap
-    elif st["high"]:
-        if base_cap is None:
-            eff = throttle_cap()
-        else:
-            cap = int(base_cap)
-            if cap > 1:
-                level = 1 if st["throttle_count"] < 4 else (2 if st["throttle_count"] < 6 else 3)
-                eff = max(1, min(cap, _shrink_step(cap, level)))
+    ladder = _cap_ladder(base_cap)
+    raw_level, earned = (0, 0) if not on else _ladder_levels(st, now, ladder)
+    eff_level = max(0, raw_level - earned)
+    eff = base_cap if not on else ladder[eff_level]
     reasons = []
     if st["throttle_count"] > 0:
         if st["high"]:
@@ -498,11 +731,40 @@ def _engine_row(engine, snap, now, base_cap=None, has_base=True):
         reasons.append("首过率 {:.0f}%（{}/{}）".format(fp_rate * 100.0, passed, fp_n))
     if not qf["neutral"] and (qf.get("max_used") or 0) >= 50.0:
         reasons.append("额度已用 {:.0f}%".format(qf["max_used"]))
+    rates = {}
+    for bucket in ("author", "judge"):
+        pair = ((snap.get("roles") or {}).get(bucket) or {}).get(engine) or [0, 0]
+        n = int(pair[1])
+        rates[bucket] = {"ok": int(pair[0]), "n": n, "rate": (round(float(pair[0]) / n, 3) if n else None)}
     return {"engine": engine, "family": _family(engine), "score": round(score, 1), "factors": factors,
-            "base_cap": base_cap, "effective_cap": eff, "throttled": bool(on and st["high"] and not st["stable"]),
-            "stable": st["stable"], "throttle_count": st["throttle_count"],
+            "base_cap": base_cap, "effective_cap": eff,
+            "throttled": bool(on and eff_level > 0 and eff != base_cap),
+            "cap_level": eff_level, "cap_ladder": ladder, "throttle_count": st["throttle_count"],
             "throttle_rate": round(st["throttle_rate"], 3), "success_streak": st["streak"],
-            "demote_reason": "；".join(reasons)}
+            "role_rates": rates, "demote_reason": "；".join(reasons)}
+
+
+def role_effectiveness(engine, role, *, root=None, now=None, snapshot=None):
+    """这一家在某个角色上的近期有效率：样本够、低于门槛才建议降权（demote=True），其余一律中性不动。
+    免费池靠它把“同一件事老是做砸”的免费家排到后面；作者看写作成功率，审查看判定成功率（和 report.py 同口径）。"""
+    out = {"bucket": "", "ok": 0, "n": 0, "rate": None, "min_samples": free_min_samples(),
+           "min_success": free_min_success(), "neutral": True, "demote": False}
+    bucket = role_bucket(role)
+    out["bucket"] = bucket
+    if not bucket or not engine or not enabled():
+        return out
+    now = time.time() if now is None else float(now)
+    snap = snapshot if isinstance(snapshot, dict) else build_snapshot(root=root, now=now)
+    pair = ((snap.get("roles") or {}).get(bucket) or {}).get(engine) or [0, 0]
+    ok, n = int(pair[0]), int(pair[1])
+    out["ok"], out["n"] = ok, n
+    if n < out["min_samples"]:
+        return out   # 冷启动：样本不够不降权
+    rate = float(ok) / n
+    out["rate"] = round(rate, 3)
+    out["neutral"] = False
+    out["demote"] = rate < out["min_success"]
+    return out
 
 
 def report(root=None, engines=None, now=None, snapshot=None):
