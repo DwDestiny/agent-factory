@@ -1200,6 +1200,9 @@ def cmd_gate(root, sha, *, tier="L3", check_direct_push=False):
         problem = verified_record_problem(root, last)
         if problem:
             return 1, problem
+        have_tier = last.get("tier") if last.get("tier") in TIER_ORDER else "L3"
+        if TIER_ORDER[have_tier] < TIER_ORDER[tier]:
+            return 1, "当前提交 %s 的完整测试记录档位为 %s，低于所需档位 %s；请补跑 fac fulltest --tier %s" % (str(sha)[:12], have_tier, tier, tier)
         if check_direct_push:
             water = verified_ancestor_row(root, sha)
             if water:
@@ -1247,12 +1250,33 @@ def resolve_waterline_target(root, base_branch=None):
     return "HEAD", git_head(root)
 
 
+def waterline_active(root):
+    """成品水位线是否启用：统一归一到 git common-dir 的主检出；只读，绝不落盘。"""
+    if not root:
+        return False
+    root = project_root(root)
+    try:
+        if os.path.isfile(os.path.join(root, TSV_NAME)) and os.path.getsize(os.path.join(root, TSV_NAME)) > 0:
+            return True
+    except OSError:
+        pass
+    if not find_skills(root):
+        return False
+    try:
+        with open(os.path.join(root, ".factory", "impact.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    chains = data.get("chains") if isinstance(data, dict) else None
+    return isinstance(chains, list) and len(chains) > 0
+
+
 def waterline_data(root, base_branch=None):
-    root = os.path.abspath(root)
+    root = project_root(os.path.abspath(root))
     target_ref, target = resolve_waterline_target(root, base_branch)
     water = effective_waterline_row(root, target) if target else None
     last = water["sha"] if water else ""
-    data = {"ahead": False, "last_verified_sha": last, "target_sha": target,
+    data = {"ahead": False, "active": waterline_active(root), "last_verified_sha": last, "target_sha": target,
             "required_tier": "L3", "unreceipted": [], "reason": ""}
     if not target:
         data.update({"ahead": True, "reason": "目标分支提交取不到，Fail-Closed 按领先水位线处理"})

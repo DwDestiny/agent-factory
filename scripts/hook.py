@@ -108,34 +108,6 @@ def is_factory(root):
     return (os.path.exists(os.path.join(root, ".factory", "queue"))
             or os.path.exists(os.path.join(root, ".factory", "pump")))
 
-def _waterline_active(root):
-    """只读核对与 fac health 完全相同的成品水位线启用条件。"""
-    if not root:
-        return False
-    fts = os.path.join(root, "_tmp", "factory", "fulltest.tsv")
-    try:
-        if os.path.getsize(fts) > 0:
-            return True
-    except OSError:
-        pass
-    skill_found = False
-    for base in (".agents", ".claude"):
-        import glob as _glob
-        if _glob.glob(os.path.join(root, base, "skills", "verify-*", "SKILL.md")):
-            skill_found = True
-            break
-    if not skill_found:
-        return False
-    impact = os.path.join(root, ".factory", "impact.json")
-    try:
-        with open(impact, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return False
-    chains = data.get("chains") if isinstance(data, dict) else None
-    return isinstance(chains, list) and len(chains) > 0
-
-
 def read_payload():
     """读 stdin 的 JSON；空、非法、非对象都按空上下文处理，不崩也不出声。"""
     try:
@@ -771,6 +743,8 @@ def cmd_stop(args):
     fmt = args.format
     payload = read_payload()
     root = resolve_root(args.root, payload)
+    if root:
+        root = fulltest.project_root(root)   # fac 的运行态都在 git common-dir 主检出；linked worktree 不看自己那份空 .factory
     places.load_env_config(root)
     if no_wake_hook():
         if fmt in ("agy", "claude"):
@@ -809,10 +783,11 @@ def cmd_stop(args):
             print("非主管会话，已放行")
         return 0
     if not stop_triggered(stats):
+        main_root = fulltest.project_root(root)
         if (stats.get("running", 0) == 0 and stats.get("queued", 0) == 0
-                and stats.get("unread", 0) == 0 and _waterline_active(root)):
+                and stats.get("unread", 0) == 0 and fulltest.waterline_active(main_root)):
             try:
-                data = fulltest.waterline_data(root)
+                data = fulltest.waterline_data(main_root)
             except Exception:
                 data = {}
             if data.get("ahead"):
