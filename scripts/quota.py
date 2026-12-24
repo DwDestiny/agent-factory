@@ -2036,7 +2036,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             order = ["订阅", "免费", "按量"]
     # 同项目软亲和（scripts/efficiency.py 的热表，FAC_AFFINITY_TTL 缺省 15 分钟）：硬约束都走完了才轮到它，只在同等可用里平手优先。
     # 作者活、这家 15 分钟内刚跑过同一项目、自己就排在头一档（同收费、额度没降权、免费档没失败过、此刻空闲）、均衡规则也不要求从它挪走，才换成它；
-    # 它忙着、冷却、超 85%、被避开，上面就不在 strict_ok 里，照排序派别家，不等
+    # 它忙着、冷却、过停派线（缺省 95%）、被避开，上面就不在 strict_ok 里，照排序派别家，不等
     aff_ttl_min = int(max(1, round(efficiency.ttl() / 60))) if efficiency is not None else 15
     hot = efficiency.get_affinity(os.path.basename(os.path.abspath(root))) if efficiency is not None and role == "作者" and not fast else {}
     he = hot.get("engine") if hot.get("engine") in strict_ok else ""
@@ -2266,8 +2266,9 @@ def _brief_meta(path):
 
 def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priority=False, extra_nots=()):
     """有别家能接这家活的额度吗？只按具体引擎名排除 engine 本身（同一家姐妹账号额度独立、未冷却照旧可替）；
-    理由写“只有那家能做”的不换。候选还要经 engine_block_line 核一遍：冷却（含工人故障冷却）、95%、
-    非优先的 85%、并发满都不算能立即接活，返回空串，免得把另一家同样在歇的当替代者反复退 75。
+    理由写“只有那家能做”的不换。候选还要经 engine_block_line 核一遍：冷却（含工人故障冷却）、100% 与
+    停派线（缺省 95%）、并发满都不算能立即接活，返回空串，免得把另一家同样在歇的当替代者反复退 75；
+    警示线（缺省 85%）只让同档排序降权、从不当成“接不了”。
     审查/验收仍受作者组与长冷却回退同一套规则约束，绝不把作者家族塞给审验。"""
     meta = _brief_meta(brief) if brief else {}
     if "只有那家能做" in (meta.get("reason") or ""):
