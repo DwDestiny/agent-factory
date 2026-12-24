@@ -18,17 +18,43 @@
 
 ## 怎么操作
 
-沙箱无 SSH 可直接执行的本地核对块（不必连真远程）：
+沙箱无 SSH 可直接执行的本地核对块（不必连真远程；在仓库根目录把整块原样拷给 `bash -euo pipefail`，三项都过才退 0）：
 
 ```bash
+# 在仓库根目录跑，整块原样拷给 bash -euo pipefail：三项都过才退 0
+test -f scripts/drivers/remote.sh || { echo "要先 cd 到仓库根目录" >&2; exit 1; }
+die() { echo "核对失败：$*" >&2; exit 1; }
+tmp="$(mktemp -d)" || exit 1
+trap 'rm -rf -- "$tmp"' EXIT
+# 1. 语法
 bash -n scripts/drivers/remote.sh
-# 注入超时 0 核退 2 且报变量范围
-FAC_SSH_TIMEOUT=0 bash scripts/drivers/remote.sh >/dev/null 2>&1; test $? -eq 2
-# 用真实本地 git worktree 调 remote.sh 里的 add_exclude / git rev-parse --git-path info/exclude，核写进真实 gitdir 排除文件
-git worktree add /tmp/rl-wt HEAD 2>/dev/null || true
-( cd /tmp/rl-wt && bash -c 'source scripts/drivers/remote.sh; add_exclude node_modules' )
-test -s "$(git -C /tmp/rl-wt rev-parse --git-path info/exclude)"
-git worktree remove /tmp/rl-wt 2>/dev/null || true
+# 2. 超时 0：带齐动作和必填变量，驱动走到 tmo_var 才拦，退 2 并写明是哪个变量、范围多少
+rc=0
+err="$(FAC_PLACE_CONN=fakeh FAC_JOB=probe FAC_ENGINE=fake FAC_WORKTREE=. FAC_BRIEF=/dev/null FAC_OUT="$tmp/out" FAC_SSH_TIMEOUT=0 bash scripts/drivers/remote.sh poll 2>&1 >/dev/null)" || rc=$?
+[ "$rc" -eq 2 ] || die "FAC_SSH_TIMEOUT=0 应退 2，实际退 ${rc}：${err}"
+printf '%s\n' "$err" | grep -qF '超时变量不合法：FAC_SSH_TIMEOUT=0' || die "标准错误没写“超时变量不合法：FAC_SSH_TIMEOUT=0”，实际：${err}"
+# 3. add_exclude：临时自建一个隔离的小仓库和它的关联工作树（不碰本仓库的工作树），调用以前排除文件里没有 node_modules
+repo="$tmp/repo"; wt="$tmp/wt"
+git -c init.defaultBranch=main init -q "$repo"
+git -C "$repo" -c user.name=probe -c user.email=probe@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init
+git -C "$repo" worktree add -q "$wt" HEAD
+ex="$(git -C "$wt" rev-parse --git-path info/exclude)"
+[ -f "$wt/.git" ] || die "关联工作树的 .git 该是普通文件：${wt}"
+fn="$(sed -n '/^add_exclude()/,/^}/p' scripts/drivers/remote.sh)"
+case "$fn" in 'add_exclude() {'*) ;; *) die "没从 scripts/drivers/remote.sh 取到 add_exclude 的函数定义";; esac
+eval "$fn"
+type add_exclude >/dev/null 2>&1 || die "add_exclude 没定义上"
+rw="$wt"
+if grep -qxF 'node_modules' "$ex" 2>/dev/null; then die "还没调 add_exclude，排除文件里就有 node_modules：${ex}"; fi
+add_exclude node_modules
+grep -qxF 'node_modules' "$ex" || die "调过 add_exclude，排除文件里没有 node_modules：${ex}"
+# 排除文件落在仓库的真实 gitdir 里，不是关联工作树根目录那个 .git 文件
+exdir="$(cd "$(dirname "$ex")" && pwd -P)" || die "排除文件所在目录进不去：${ex}"
+gd="$(cd "$repo/.git" && pwd -P)"
+case "$exdir/" in "$gd/"*) ;; *) die "排除文件不在真实 gitdir ${gd} 里：${exdir}";; esac
+printf '超时 0：退 %s，%s\n' "$rc" "$err"
+printf 'add_exclude：node_modules 已写进 %s（关联工作树 %s 的 .git 是文件）\n' "$ex" "$wt"
+echo "remote-lifecycle 沙箱核对块：3 项都过"
 ```
 
 真 SSH 连接与真远程机写进 `must-real.txt`（标 `发版前：`），本页不得整页跳过。
