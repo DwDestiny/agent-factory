@@ -8,8 +8,6 @@
 
 <p align="center">
   <a href="https://github.com/DwDestiny/agent-factory/releases"><img src="https://img.shields.io/github/v/release/DwDestiny/agent-factory?style=flat-square&label=release&labelColor=525258&color=161618" alt="版本"></a>
-  <a href="https://github.com/DwDestiny/agent-factory/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/DwDestiny/agent-factory/check.yml?style=flat-square&label=ci&labelColor=161618" alt="CI 状态"></a>
-  <a href="https://github.com/DwDestiny/agent-factory/stargazers"><img src="https://img.shields.io/github/stars/DwDestiny/agent-factory?style=flat-square&label=stars&labelColor=525258&color=161618" alt="GitHub Stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-161618?style=flat-square&labelColor=525258" alt="MIT 协议"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-161618?style=flat-square&labelColor=525258" alt="平台：Linux | macOS">
 </p>

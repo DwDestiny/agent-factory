@@ -45,6 +45,13 @@
 - **`patrol` 复用 `quota` 唯一真源消除跨账号连坐误报（PR `#146`）**：`scripts/patrol.py` `_cooling_until` 复用 `quota.engine_block_line(..., priority=True)` 与 `enginefault.active_fault_cooling`，避免高用量姐妹账号连坐健康免费引擎误报 `all_workers_cooling`；
 - **远程基线引用对齐、PNG `IEND` 完整性校验、表单/任务书预检与正式版自动关单（PR `#143`、`#144`）**：`remote.sh` 按真实 `origin/$BASE` 保留基线引用并独立同步真实 `origin/main`；`verify.py` 校验 PNG `IEND` CRC32 与尾部垃圾字节；`forms.py` 空 stdout 判 `valid=false`；`.factory/brief-check.sh` 增加仓库路径存在性预检；`scripts/release` 正式发版自动关闭本次已修开放 Issue（支持 `FAC_CLOSE_ISSUES=off`），`fac` 修复 `wtpath "."` 根仓解析。
 
+## 0.13.2 · 2026-12-24
+
+> 正式热修版（从 `v0.13.1` 主线 `main` 开 `hotfix` 分支修复官网社媒分享卡片并清理 `README` 顶栏徽章，不携带 `beta` 未转正功能）。
+
+- **修复官网分享卡片并更新无版本号通用预览图（`site/index.html`、`site/docs/index.html`、`site/assets/social-preview.png`、`assets/images/social-preview.png`）**：补齐 `canonical`、`og:url`、`og:site_name`、`og:image:secure_url`、`og:image:type`、`og:image:width`/`height`（`1280×640`）、`og:image:alt` 与 `twitter:title`/`description`/`image`/`image:alt`，将相对 `og:image` 改为绝对 HTTPS URL（带 `?v=2` 破缓存），修复 X / 微信 / 飞书 / Telegram / Discord 抓取退化为灰白占位卡的问题；同步将 `social-preview.png` 右上角与左上角徽标更新为无版本号通用文案（`MULTI-AGENT LINE · 0 BYPASSES` 与 `OPEN-SOURCE SKILL · PARALLEL WORKTREES`），双份保持字节级一致。
+- **清理中英文 `README` 顶部不稳定徽章（`README.md`、`README.zh-CN.md`）**：移除顶部 `ci` 与 `stars` 徽章，仅保留 `release`、`MIT` 与 `Linux | macOS` 三枚稳定徽章。
+
 ## 0.13.1 · 2026-12-21
 
 > 正式热修版（从 `v0.13.0` 主线 `main` 开 `hotfix` 分支修复 3 个线上边界缺陷：`#137`、`#139`、`#141`，不携带 `beta` 未转正功能）。
