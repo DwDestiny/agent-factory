@@ -791,7 +791,12 @@ def cmd_stop(args):
             if data.get("ahead"):
                 reason = data.get("reason", "")
                 required = data.get("required_tier", "L3")
-                msg = "%s；需要 %s 成品验 → fac fulltest --tier auto" % (reason, required)
+                # waterline_data 的 reason 里已经包含“需要 <档位> 成品验”时别再补一遍；
+                # 只有 reason 未提档位（空，或只说了领先/直推/取不到）才补。
+                if "成品验" in reason:
+                    msg = "%s → fac fulltest --tier auto" % reason
+                else:
+                    msg = "%s；需要 %s 成品验 → fac fulltest --tier auto" % (reason, required)
                 if fmt == "agy":
                     _json_out({"decision": "continue", "reason": msg})
                     return 0
