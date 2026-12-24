@@ -1066,6 +1066,50 @@ vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
 [ "$vrc" = 0 ] && has "$vo" '通过'
 ugr=$?
 ok "界面硬闸·verify 看板 TODO、日志 FIXME、JS 参考 undefined/NaN 与余额 NaN 的 placeholder 改善提醒零误杀退 0" $ugr
+# v014-b5 R3：客观占位词 lorem ipsum/[object Object] 手写成 level=改善 也硬拦；上下文占位词 TODO:/FIXME:/undefined/NaN 写改善照旧放行
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"placeholder","selector":"#lede","detail":"占位残渣：lorem ipsum","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" 'placeholder' && has "$vo" '占位残渣' && has "$vo" 'level=改善'
+ugr=$?
+ok "界面硬闸·verify 手写 level=改善 的 lorem ipsum placeholder 仍硬拦退 2，回执点明改善也不放行" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"placeholder","selector":"#lede","detail":"占位残渣：[object Object]","level":"改善"},
+ {"page":"acct","state":"normal","width":1440,"kind":"placeholder","selector":"#name","text":"账户 [object Object]","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 2 ] && has "$vo" '页 home' && has "$vo" '页 acct' && has "$vo" 'object Object'
+ugr=$?
+ok "界面硬闸·verify 手写 level=改善 的 [object Object] placeholder 仍硬拦退 2（词只写在 text 里也拦）" $ugr
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"board","state":"normal","width":1440,"kind":"placeholder","selector":"div","detail":"占位残渣：TODO: 买牛奶","level":"改善"},
+ {"page":"log","state":"normal","width":1440,"kind":"placeholder","selector":"div","detail":"占位残渣：FIXME: remove","level":"改善"},
+ {"page":"js-ref","state":"normal","width":1440,"kind":"placeholder","selector":"h1","detail":"占位残渣：undefined","level":"改善"},
+ {"page":"account","state":"normal","width":1440,"kind":"placeholder","selector":"div","detail":"占位残渣：余额 NaN","level":"改善"}]
+EOF
+vo="$(uig verify "$ev5" --root "$vp" 2>&1)"; vrc=$?
+[ "$vrc" = 0 ] && has "$vo" '通过'
+ugr=$?
+ok "界面硬闸·verify detail 含 TODO:/FIXME:/undefined/NaN 且手写 level=改善 的 placeholder 仍退 0 放行" $ugr
+vb2="$ug/fac-ph-hard"; rm -rf "$vb2"; mkdir -p "$vb2/scripts"
+cp "$H/scripts/fac" "$vb2/scripts/fac"; cp -R "$H/scripts/ui" "$vb2/scripts/ui"
+python3 - "$vb2/scripts/ui/gate_lib/verify.py" <<'PYNEG'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+a = '        forced = forced or hard_ph\n'
+if s.count(a) != 1:
+    raise SystemExit('占位硬拦负向替换锚点不对')
+open(p, 'w', encoding='utf-8').write(s.replace(a, '', 1))
+PYNEG
+cat > "$ev5/measure.json" <<'EOF'
+[{"page":"home","state":"normal","width":1440,"kind":"placeholder","selector":"#lede","detail":"占位残渣：lorem ipsum","level":"改善"},
+ {"page":"acct","state":"normal","width":1440,"kind":"placeholder","selector":"#name","detail":"占位残渣：[object Object]","level":"改善"}]
+EOF
+vbo="$(bash "$vb2/scripts/fac" ui gate verify "$ev5" --root "$vp" 2>&1)"; vbrc=$?
+[ "$vbrc" = 0 ] && ! cmp -s "$H/scripts/ui/gate_lib/verify.py" "$vb2/scripts/ui/gate_lib/verify.py"; r=$?
+ok "界面硬闸负向核对：撤掉客观占位词硬拦，lorem ipsum 与 [object Object] 手写改善的用例红（变成退 0）" $r
 vb="$ug/fac-forced"; rm -rf "$vb"; mkdir -p "$vb/scripts"
 cp "$H/scripts/fac" "$vb/scripts/fac"; cp -R "$H/scripts/ui" "$vb/scripts/ui"
 python3 - "$vb/scripts/ui/gate_lib/verify.py" <<'PYNEG'

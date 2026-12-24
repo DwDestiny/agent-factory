@@ -1025,6 +1025,19 @@ def measure_items(data):
 
 
 FORCED_BLOCK_GROUPS = ("overflow", "console-error", "page-error", "broken-img")
+# placeholder 里这两样是 100% 客观漏出（与 measure.js 的 PH_HARD 同一套写法）：条目手改成 level="改善" 也不放行
+PLACEHOLDER_HARD = (re.compile(r"\blorem\s+ipsum\b", re.I), re.compile(r"\[object Object\]"))
+PLACEHOLDER_HARD_NOTE = "lorem ipsum/[object Object] 是客观占位漏出，level 写改善也不放行"
+
+
+def _text_of(v):
+    return "" if v is None else str(v)
+
+
+def placeholder_hard_hit(*parts):
+    # detail 和 text 合在一起找；读不出（None、非字符串）当空串，退回按 level 分层
+    joined = "\n".join(_text_of(p) for p in parts)
+    return any(rx.search(joined) for rx in PLACEHOLDER_HARD)
 
 
 def collect_measure_blockers(data):
@@ -1039,10 +1052,14 @@ def collect_measure_blockers(data):
         level = it.get("level")
         level_s = str(level).strip() if level is not None else ""
         forced = grp in FORCED_BLOCK_GROUPS or missing_kind
+        hard_ph = grp == "placeholder" and placeholder_hard_hit(it.get("detail"), it.get("text"))
+        forced = forced or hard_ph
         if not forced and level_s == "改善":
             continue
         is_ka = (level_s == "卡点") or (not forced and level_s != "改善")
         detail = it.get("detail", "")
+        if hard_ph:
+            detail = "%s（%s）" % (_text_of(detail), PLACEHOLDER_HARD_NOTE)
         if missing_kind:
             detail = "若要写 counts 汇总，应把 counts 放在顶层对象里" + ("；原 detail：%s" % detail if detail not in (None, "") else "")
         info = {
