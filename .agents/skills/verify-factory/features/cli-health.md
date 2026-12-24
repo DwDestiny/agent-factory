@@ -9,6 +9,8 @@
 | 本机命令行 × `fac health --full` 完整展开、`--json` 结构化计数 | 本文件覆盖 |
 | 本机命令行 × 非 TTY / `NO_COLOR=1` / `TERM=dumb` 不上色，真 TTY 才上色 | 本文件覆盖 |
 | 本机命令行 × `fac dispatch status` 对齐表、`--json`、未知选项退 2 且无副作用 | 本文件覆盖 |
+| 本机命令行 × 队空水位线告警：队里没活在跑时，主检出 `fulltest.tsv` 的成品水位线落后于非文档直推，`fac health` 出 `【要处理】` + `【无回执直推】` 并点名补 `fac fulltest --tier auto` | 本文件覆盖（`scripts/selfcheck/gates2c.sh`） |
+| 本机命令行 × 未启用仓零误报：没有验收 skill、没有 `fulltest.tsv`、也没有带非空 `chains` 的 `.factory/impact.json` 时，队空不报水位线 | 本文件覆盖 |
 | systemd 常驻调度室 × 真机安装与重启 | 要真机，替身盖不住 |
 
 ## 怎么到这里

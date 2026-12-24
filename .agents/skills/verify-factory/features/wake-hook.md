@@ -10,6 +10,8 @@
 | 本机命令行 × `fac hook status`、`fac hook install` / `--uninstall` 幂等安装 | 本文件覆盖 |
 | 本机命令行 × `fac hook claim --session-id <id> [--ttl-s <秒>] [--force]`、`fac hook unclaim`（同 `claim --clear`）：主管会话归属 `.factory/pump/lead-session.json` | 本文件覆盖 |
 | 本机命令行 × `fac hook heartbeat --state working\|idle [--session-id <id>]`：主幕僚心跳 `.factory/pump/lead-heartbeat.json`，`working` 且带 `--session-id` 才让归属生效 | 本文件覆盖 |
+| 本机命令行 × 队空水位线拦截：在跑/排队/未读都是 0、监听没在跑，而主检出 `fulltest.tsv` 的成品水位线落后于非文档直推时，`fac hook stop` 同样拦下要 `fac fulltest --tier auto` | 本文件覆盖 |
+| 本机命令行 × 工人 linked worktree 豁免：root 只按 `resolve_root(args.root, payload)` 落脚（不再归一到主检出），不含 `.factory/queue`/`.factory/pump` 的工人工作树一律判“不在工厂项目”输出 `{}` 退 0 | 本文件覆盖（`scripts/selfcheck/wakehook.sh`） |
 | 真 Antigravity / Claude Code 运行时 × Stop 钩子回调 | 替身盖不住，要真机复验 |
 
 ## 怎么到这里
@@ -42,4 +44,5 @@ FAC_WAKE_GRACE_S=60 bash "$FACTORY_ROOT/scripts/fac" hook stop --format plain   
 - 钩子只读：跑完不能多出 `state.json`、`events.read` 或 `.factory/pump/` 目录（只有 `.factory/queue` 的目录也判托管但只读）；`lead-session.json` 不创建、不改写，`lead-heartbeat.json` 同样只读不碰。
 - `listener.json` 里的 PID 死了、或正常到点退出后 `listener.json` 被删只留 `listener.last.json`，默认都不放行：Stop 钩子换棒宽限默认关闭（0 秒），旧泵 10 秒前刚退出也立刻拦。只有显式设正数 `FAC_WAKE_GRACE_S` 才有宽限窗口，超过宽限或出现未读事件马上拦。
 - `plain` 触发退 2、正常/宽限放行退 0；`agy` / `claude` 的触发输出严格只有 `decision` 和 `reason` 两个字段。
+- 队空水位线拦截只在主管侧成立：`is_factory(root)` 为真（有 `.factory/queue` 或 `.factory/pump`）且没被别的触发条件命中时，才用 `fulltest.project_root(root)` 去查主检出的 `waterline_active` / `waterline_data`；水位线落后的提示带 `需要 L3 成品验 → fac fulltest --tier auto`。工人 linked worktree 里没有这两个目录，永远走“不在工厂项目”放行，绝不被主检出的水位线误拦。
 - 安装/卸载保留文件里别的钩子和全部字段，不打印敏感内容；`fac hook status` 发现入口路径不存在会提示重新 `fac hook install`。

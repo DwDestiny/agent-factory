@@ -11,6 +11,8 @@
 | 本机命令行 × 没走到的地图行写着“与本改动无关”：并成一条；改动碰到了那一行里列着的文件 | `fac selfcheck` 的闸门（续）一节用替身验了，改了先补这里 |
 | 本机命令行 × must-real.txt 在证据子目录里，结论是 NOT_VERIFIED | 本文件覆盖 |
 | 本机命令行 × verdict 写在被验收的工作树 `_tmp/evidence/` | 本文件覆盖 |
+| 本机命令行 × 必走清单机核降级：任务书或工作树里有 `must-walk.json`，而证据里缺机械断言实跑记录、或把必走地图标成跳过，VERIFIED 降 `INCONCLUSIVE` 且 `fac receipt` 拒开 | `scripts/selfcheck/gates2c.sh` 覆盖 |
+| 本机命令行 × `must-walk.json` 损坏或读不了（不是合法 JSON） | 降 `INCONCLUSIVE`，并说“读不了或不是合法 JSON”；补齐后照旧放行 |
 | #123 本机命令行 × 验收任务书写“需要：无界面”：`scripts/fac` 的 `uibrief_no_ui` 跳过 `scripts/ui/gate.py verify`（“需要：界面验收”、没写或非精确词照旧严格核） | `scripts/selfcheck/gates2b.sh` 覆盖 |
 | #123 界面对照 × `scripts/fac` 的 `uigate_changed`：排除测试、类型声明与 `lib/ipc/server` 等非 UI 目录的 `.ts`/`.js`/`.mjs`/`.cjs`；`.tsx`/`.jsx`/`.css`/`.html` 及 `ui/pages/views/components/templates/static/styles/site/js` 照旧算界面改动 | `scripts/selfcheck/gates2b.sh` 覆盖 |
 | #123 `fac verifier` 收尾 × `scripts/fac` 的 `skill_links_commit`：自动补齐并提交 `.claude/skills/` 与 `.agent/skills/` 的相对软链接，退出 0 后工作树干净 | `scripts/selfcheck/gates_hard.sh` 覆盖 |
