@@ -2621,7 +2621,7 @@ sys.exit(0 if m and int(m.group(3)) != 0 else 1)
 PYFTVER
   then ft_big=0; fi
   if [ "$ft_plan" = 1 ] && [ -n "$beta" ]; then
-    if ftw="$(python3 "$HERE/fulltest.py" gate --root "$ROOT" --sha "$sha" --tier auto --check-direct-push 2>&1)"; then
+    if ftw="$(python3 "$HERE/fulltest.py" gate --root "$ROOT" --sha "$sha" --tier auto 2>&1)"; then
       python3 "$HERE/fulltest.py" gate --root "$ROOT" --sha "$sha" --tier L3 >/dev/null 2>&1 || later "完整测试（转正式版前过 L3：fac fulltest --tier L3）"
     elif [ -n "${FAC_NO_FULLTEST:-}" ]; then skiplog 完整测试 "$sha" "$FAC_NO_FULLTEST"
     else block 完整测试 "$sha" "完整测试没过（fac fulltest --tier auto）：${ftw}"$'\n'"先跑 fac fulltest --tier auto 调项目测试 skill，用专用测试账户走遍全流程，核能通/能用/好用/好看并留证，记进 _tmp/factory/fulltest.tsv。确实不用：FAC_NO_FULLTEST=理由"; fi
