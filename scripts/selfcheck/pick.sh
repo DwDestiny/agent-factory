@@ -706,7 +706,7 @@ outside env FAC_ENGINES='' bash "$F" add p13none >/dev/null 2>&1; j=$?
 outside env FAC_ENGINES='' bash "$F" pump --step --max 1 > "$T/p13none" 2>&1; k=$?
 evn="$(cat .factory/pump/events.jsonl 2>/dev/null)"; has "$evn" '"reason": "没有可选的工人"' && has "$evn" '装一家工人'; l=$?
 clnq; rm -rf _tmp/factory/p13none
-[ "$a$b$c$d$e$f$g$h$i$j$k$l" = 0000000000000 ]; r=$?; [ $r = 0 ] || { echo "--13c 加=$a 步=$b 跑完=$c 不叫=$d 警示=$e next=$f 95加=$g 95步=$h 95留队=$i none=$j$k$l--"; cat "$T/p13qstep" "$T/p13q95step" "$T/p13none" 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
+[ "$a$b$c$d$e$f$g$h$i$j$k$l" = 000000000000 ]; r=$?; [ $r = 0 ] || { echo "--13c 加=$a 步=$b 跑完=$c 不叫=$d 警示=$e next=$f 95加=$g 95步=$h 95留队=$i none=$j$k$l--"; cat "$T/p13qstep" "$T/p13q95step" "$T/p13none" 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
 ok "只有一家过 85%（87.55%）：警示不硬拦，立刻派工不留队，report 打“警示：额度已用 87.5%（≥85% 同档降权，未停派）”；95% 才停派留队；真没装工人才说去装（${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}${k}${l}）" $r
 
 # 13d. fac next 验收/审查 --job 照作者那组避开：预览和真派同一家
