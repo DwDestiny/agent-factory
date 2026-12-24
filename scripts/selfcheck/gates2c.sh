@@ -561,11 +561,13 @@ ok "完整测试档位硬闸：HEAD 只有 L1/L2 记录时 gate --tier L3 与正
 
 
 # 16d. v014-b5 第 2 轮回归：fulltest.tsv 档位列严格 fail-closed。11 列写 l1 / L1 加空格 / 空串、
-#      10 列残缺的 VERIFIED 行，fulltest.py gate --tier L3 与 fac ready 一律非 0 拦截并点名档位列无效；
+#      10 列残缺、7 列残缺（缺证据目录）的 VERIFIED 行，fulltest.py gate --tier L3 与 fac ready 一律非 0 拦截并点名档位列无效；
 #      旧 8 列 VERIFIED 记录照旧按默认 L3 放行。
-ft_bad_prep() {   # ft_bad_prep <档位原文> <列数：11|10>：把一条畸形记录写进 fulltest.tsv（档位列按 11 列口径摆）
+ft_bad_prep() {   # ft_bad_prep <档位原文> <列数：11|10|7>：把一条畸形记录写进 fulltest.tsv（档位列按 11 列口径摆）
   cp "$T/ft-tsv-clean.bak" _tmp/factory/fulltest.tsv
-  if [ "$2" = 10 ]; then
+  if [ "$2" = 7 ]; then   # 7 列：缺证据目录，连档位列都没有（以前会被补成 8 列默认升 L3，现在必须拦）
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid >> _tmp/factory/fulltest.tsv
+  elif [ "$2" = 10 ]; then
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-broken "$1" >> _tmp/factory/fulltest.tsv
   else
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-broken "$1" '' '{}' >> _tmp/factory/fulltest.tsv
@@ -575,7 +577,7 @@ cp _tmp/factory/fulltest.tsv "$T/ft-tsv-clean.bak"   # 补一条干净的旧 8 �
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-broken-base >> _tmp/factory/fulltest.tsv
 cp _tmp/factory/fulltest.tsv "$T/ft-tsv-clean.bak"
 tb_bad=""
-for tb_case in 'l1|11' 'L1 |11' '|11' 'L3|10' 'l2|10'; do
+for tb_case in 'l1|11' 'L1 |11' '|11' 'L3|10' 'l2|10' 'VERIFIED|7'; do
   tb_val="${tb_case%|*}"; tb_cols="${tb_case#*|}"
   ft_bad_prep "$tb_val" "$tb_cols"
   o="$(bash "$F" fulltest gate --sha "$H2" --tier L3 2>&1)"; tb_a=$?
@@ -595,7 +597,7 @@ has "$o4" '放行：'; tb_h=$?
 cp "$T/ft-tsv-clean.bak" _tmp/factory/fulltest.tsv
 [ $tb_r1 = 0 ] && [ "$tb_f" = 0 ] && [ "$tb_g" = 0 ] && [ "$tb_h" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--tier fail-closed 8列=$tb_f ready=$tb_g/$tb_h--"; printf '%s\n' "$o4"; }
-ok "完整测试档位列 fail-closed：11 列写 l1 / L1 带空格 / 空串、10 列残缺（含 L3）的记录，gate --tier L3、gate --tier auto 与 fac ready 一律非 0 拦下并点名档位列无效；旧 8 列 VERIFIED 记录照旧按默认 L3 放行${tb_bad}" $r
+ok "完整测试档位列 fail-closed：11 列写 l1 / L1 带空格 / 空串、10 列残缺（含 L3）、7 列残缺（缺证据目录）的记录，gate --tier L3、gate --tier auto 与 fac ready 一律非 0 拦下并点名档位列无效；旧 8 列 VERIFIED 记录照旧按默认 L3 放行${tb_bad}" $r
 
 
 # 16c. v014-b5 返工回归：ready --beta 分级硬闸与队空 health 水位线——纯文档放行；非文档无回执直推拦；FAC_NO_FULLTEST 记账；未启用仓不误红
