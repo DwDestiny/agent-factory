@@ -107,7 +107,7 @@ alt="$(FAC_HOME="$HOME_T" FAC_ENGINES='fam1 fam2' python3 "$FACTORY_ROOT/scripts
 
 ## 容易看错的地方
 
-- `FAC_DYN_PICK=off` 要所有入口一致：`effective_cap`、`report()`、`detail()`、`health_score.py` CLI、`quota`/`placing` 都返回原 `base_cap` 且 `throttled=False`，别只关一处；分角色有效率也一律中性（`demote=False`），`FAC_PICK_MODE=efficiency` 的三桶分流退化成按收费档原顺序。`HEALTH_DEMOTE_DIFF` 常量由 `health_score` 一处定义，`quota` 共用而不是另写一份。
+- `FAC_DYN_PICK=off` 要所有入口一致：`effective_cap`、`report()`、`detail()`、`health_score.py` CLI、`quota`/`placing` 都返回原 `base_cap` 且 `throttled=False`，别只关一处；分角色有效率也一律中性（`demote=False`、`n=0`，免费池不再按账本沉底），小活与新活仍按原收费档顺序（免费先）；体量/返工路由只看任务书头部（`预估：`/`类型：返工`），不受 `FAC_DYN_PICK` 影响，要整条退回纯成本排序用 `FAC_PICK_MODE=cost`。`HEALTH_DEMOTE_DIFF` 常量由 `health_score` 一处定义，`quota` 共用而不是另写一份。
 - 动态上限永远不超过静态基础上限（`min(static_cap, effective_cap)`）；未设静态上限又高频限流时才会出现临时保护上限 2，可用 `FAC_DYN_THROTTLE_CAP` 调。
 - 同一次限流的三个账本按同引擎 120 秒窗口取各账本最大值合并为 1 次，不是把三账相加；同一账本里的两条真实记录仍算 2 次；限流事件按具体引擎名隔离，同家族独立账号不连坐、`effective_cap` 各算各的。
 - `rc=75/129/130/143`（没派出去、用户主动停）不算真失败；样本不足（限流事件 <2 或首过样本 <3）该项中性不扣分。回弹只看账本上锚点之后的连续成功（每 `FAC_DYN_RECOVER_STREAK` 次升一档），冷却已过但到期后 0 笔成功时**保持收缩上限试跑、不秒弹满**；整轮限流波按 `raw_level × recover_streak` 次连续成功算恢复完，之后偶发普通失败不重新缩容。
