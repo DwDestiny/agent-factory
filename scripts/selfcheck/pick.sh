@@ -672,32 +672,42 @@ nx="$(FAC_ENGINES='suba subb' bash "$F" next 审查 --job p13aj 2>&1)"; has "$nx
 ok "全是作者派不了：泵叫醒一次逐家写“写过这条分支，不能验自己的”，fac next 和 dispatch status 同一处话，不叫去装" $r
 clnq; rm -rf _tmp/factory/p13aj
 
-# 13c. 只有一家且过 85%：不叫醒，逐家说清只留给标了优先的活、几点重置，到点自动派；真没装工人才说去装
+# 13c. 只有一家且过 85%（87.55%）：警示但不硬拦——立刻派工、留在没有队、报一句“同档降权未停派”、到点照旧；
+#      真到 95% 才停派留队等重置；真没装工人才说去装
+#      （负向核对：85% 仍旧硬拦留队，a 起不来、队列还有活，红；95% 也照派，停派那条红）
 printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13q
 outside env FAC_ENGINES='suba' bash "$F" add p13q >/dev/null 2>&1; a=$?
 mkdir -p "$CF/quota"; python3 - "$CF/quota/suba.json" <<'PYQ13C'
 import datetime, json, os, sys, time
 reset = int(time.time()) + 300
 iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 85.0, "resets_at": iso}]}))
+open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 87.55, "resets_at": iso}]}))
 open(os.path.join(os.path.dirname(sys.argv[1]), ".p13reset"), "w").write(str(reset))
 PYQ13C
 outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 > "$T/p13qstep" 2>&1; b=$?
-[ ! -e _tmp/factory/p13q/out-suba ] && [ -f .factory/queue/p13q/brief.md ]; c=$?
-grep -q 'suba：额度用过 85%，只留给标了优先的活' "$T/p13qstep" && grep -q '重置' "$T/p13qstep"; d=$?
-! grep -q '"reason": "没有可选的工人"' .factory/pump/events.jsonl 2>/dev/null; e=$?
-stq="$(FAC_ENGINES='suba' bash "$F" dispatch status 2>&1)"; has "$stq" 'suba：额度用过 85%，只留给标了优先的活'; f=$?
-quota_due "$CF/quota/suba.json"
-outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 >> "$T/p13qstep" 2>&1; g=$?
-waitfor '[ -f _tmp/factory/p13q/out-suba/rc ]' 30; h=$?
-idle; clnq; rm -rf _tmp/factory/p13q "$CF/quota"
+waitfor '[ -f _tmp/factory/p13q/out-suba/rc ]' 30; c=$?
+! grep -q '"reason": "没有可选的工人"' .factory/pump/events.jsonl 2>/dev/null; d=$?
+repq="$(FAC_ENGINES='suba' python3 "$H/scripts/quota.py" report --engine suba 2>&1)"; has "$repq" '警示：额度已用 87.5%（≥85% 同档降权，未停派）'; e=$?
+qnext="$(FAC_ENGINES='suba' bash "$F" next 调研 2>/dev/null | cut -d' ' -f1)"; [ "$qnext" = suba ]; f=$?
+idle; clnq; rm -rf _tmp/factory/p13q
+python3 - "$CF/quota/suba.json" <<'PYQ13D'
+import datetime, json, os, sys, time
+reset = int(time.time()) + 300
+iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
+PYQ13D
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13q95
+outside env FAC_ENGINES='suba' bash "$F" add p13q95 >/dev/null 2>&1; g=$?
+outside env FAC_ENGINES='suba' bash "$F" pump --step --max 1 > "$T/p13q95step" 2>&1; h=$?
+[ ! -e _tmp/factory/p13q95/out-suba ] && [ -f .factory/queue/p13q95/brief.md ] && has "$(cat "$T/p13q95step")" '额度用过 95%，停派'; i=$?
+idle; clnq; rm -rf _tmp/factory/p13q95 "$CF/quota"
 printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' | qb p13none
-outside env FAC_ENGINES='' bash "$F" add p13none >/dev/null 2>&1; i=$?
-outside env FAC_ENGINES='' bash "$F" pump --step --max 1 > "$T/p13none" 2>&1; j=$?
-evn="$(cat .factory/pump/events.jsonl 2>/dev/null)"; has "$evn" '"reason": "没有可选的工人"' && has "$evn" '装一家工人'; k=$?
+outside env FAC_ENGINES='' bash "$F" add p13none >/dev/null 2>&1; j=$?
+outside env FAC_ENGINES='' bash "$F" pump --step --max 1 > "$T/p13none" 2>&1; k=$?
+evn="$(cat .factory/pump/events.jsonl 2>/dev/null)"; has "$evn" '"reason": "没有可选的工人"' && has "$evn" '装一家工人'; l=$?
 clnq; rm -rf _tmp/factory/p13none
-[ "$a$b$c$d$e$f$g$h$i$j$k" = 00000000000 ]; r=$?; [ $r = 0 ] || { echo "--13c 加=$a 步=$b 留队=$c 85话=$d 不叫=$e 状态=$f 到点=$g$h none=$i$j$k--"; cat "$T/p13qstep" "$T/p13none" "$stq" 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
-ok "只有一家过 85%：不叫醒，写清只留给标了优先的活和几点重置，到点自动派；真没装工人才说去装" $r
+[ "$a$b$c$d$e$f$g$h$i$j$k$l" = 0000000000000 ]; r=$?; [ $r = 0 ] || { echo "--13c 加=$a 步=$b 跑完=$c 不叫=$d 警示=$e next=$f 95加=$g 95步=$h 95留队=$i none=$j$k$l--"; cat "$T/p13qstep" "$T/p13q95step" "$T/p13none" 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
+ok "只有一家过 85%（87.55%）：警示不硬拦，立刻派工不留队，report 打“警示：额度已用 87.5%（≥85% 同档降权，未停派）”；95% 才停派留队；真没装工人才说去装（${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}${k}${l}）" $r
 
 # 13d. fac next 验收/审查 --job 照作者那组避开：预览和真派同一家
 clnq; rm -rf _tmp/factory/p13v*
@@ -1323,9 +1333,12 @@ PY15
 has "$dyn15" 'on h2' && has "$dyn15" 'transparent True' && has "$dyn15" 'off h1'; b=$?
 [ "$a$b" = 00 ]; ok "动态健康评分：有样本时同档明显更差的排到后面并输出透明结构；FAC_DYN_PICK=off 退回静态顺序 $a$b" $?
 
-# 16. 自适应并发上限：窗口内高频限流 6→3→2→1 阶梯收缩，未设基础上限给临时保护上限（FAC_DYN_THROTTLE_CAP 可调）；
-#     连续成功且限流率降回阈值以下、或冷却已过且无新限流时回弹到原 base_cap；FAC_DYN_PICK=off 原样返回
-#     （负向核对：不做动态收缩，cap1 仍是 6，红；恢复后不回弹，rebound 仍是 1，红）
+# 16. 自适应并发上限：窗口内高频限流按 6→3→2→1 阶梯收缩，未设基础上限给临时保护梯队
+#     [None, FAC_DYN_THROTTLE_CAP*2, FAC_DYN_THROTTLE_CAP]（缺省 [None, 4, 2]，可调）；
+#     回弹纯按账本：每连续成功 FAC_DYN_RECOVER_STREAK（缺省 3）次升一档（1→2→3→6），冷却刚到期 0 笔成功时
+#     保持收缩上限试跑、不秒弹满；FAC_DYN_PICK=off 原样返回
+#     （负向核对：不做动态收缩，cap1 仍是 6，红；恢复后不回弹，rebound 仍是 1，红；
+#      冷却到期无样本也弹满，expired 从 3 变成 6，红）
 DR16="$T/dyncap"; mkdir -p "$DR16/_tmp/factory"
 cap16="$(FAC_HOME="$T/dyncaphf" python3 - "$H" "$DR16" <<'PY16'
 import json, os, sys, time
@@ -1351,7 +1364,11 @@ add(rows, "devin", 1, 2, now - 250, "quota")
 print("cap2", health_score.effective_cap("devin", 6, root=root, now=now))
 add(rows, "devin", 1, 2, now - 200, "quota")
 print("cap3", health_score.effective_cap("devin", 6, root=root, now=now))
-add(rows, "devin", 0, 20, now - 100)
+add(rows, "devin", 0, 3, now - 100)
+print("r1", health_score.effective_cap("devin", 6, root=root, now=now))
+add(rows, "devin", 0, 3, now - 90)
+print("r2", health_score.effective_cap("devin", 6, root=root, now=now))
+add(rows, "devin", 0, 14, now - 80)
 print("rebound", health_score.effective_cap("devin", 6, root=root, now=now))
 os.environ["FAC_DYN_PICK"] = "off"
 print("off", health_score.effective_cap("devin", 6, root=root, now=now))
@@ -1367,8 +1384,8 @@ open(os.path.join(hf, "cooldown", "devin"), "w").write("%d 额度用完\n" % int
 print("expired", health_score.effective_cap("devin", 6, root=r2, now=now))
 PY16
 )"; a=$?
-has "$cap16" 'cap1 3' && has "$cap16" 'nocap 2' && has "$cap16" 'envcap 4' && has "$cap16" 'cap2 2' && has "$cap16" 'cap3 1' && has "$cap16" 'rebound 6' && has "$cap16" 'off 6' && has "$cap16" 'expired 6'; b=$?
-[ "$a$b" = 00 ]; ok "自适应并发上限：高频限流 6→3→2→1 阶梯收缩、无基础上限给保护上限且可配，稳定/冷却已过后回弹，FAC_DYN_PICK=off 原样返回 $a$b (${cap16//$'\n'/; })" $?
+has "$cap16" 'cap1 3' && has "$cap16" 'nocap 4' && has "$cap16" 'envcap 8' && has "$cap16" 'cap2 2' && has "$cap16" 'cap3 1' && has "$cap16" 'r1 2' && has "$cap16" 'r2 3' && has "$cap16" 'rebound 6' && has "$cap16" 'off 6' && has "$cap16" 'expired 3'; b=$?
+[ "$a$b" = 00 ]; ok "自适应并发上限：高频限流 6→3→2→1 阶梯收缩、无基础上限给保护梯队 [None,4,2] 且可配，每连续成功 3 次升一档 1→2→3→6，冷却到期 0 笔成功保持收缩，FAC_DYN_PICK=off 原样返回 $a$b (${cap16//$'\n'/; })" $?
 
 # 17. 异族全处于长冷却（≥30m）时自动退回作者家族新会话审验并在 note 注明；短冷却（5m）不退回、不逐家放宽强派，
 #     返回空引擎等最早恢复的那家；异族恢复后立刻切回；
@@ -1782,10 +1799,11 @@ rm -f "$CF/cooldown/fam1" "$EN/fam1" "$EN/fam2" "$EN/famb3"
 [ "$r" = 0 ] || echo "--26 a26=${a26} j26=${j26} j26s=${j26s} rc=${a}${b}${c}--"
 ok "has_alternative 按引擎名排除：同一家双账号 fam1 冷却时作者 alt 返回 fam2；验收有异族时只选异族，单家族才同家姐妹（${a26}/${j26}/${j26s}）" $r
 
-# 27. has_alternative 绝不把任何被 engine_block_line 挡住的引擎（含刚限流 near、试跑锁定 trial、冷却、95%、非优先 85%、并发满）
+# 27. has_alternative 绝不把任何被 engine_block_line 挡住的引擎（含刚限流 near、试跑锁定 trial、冷却、95%、并发满）
 #     当成能立即接活的替代者：候选还必须经 engine_block_line 核验，非空就返回空，避免两家长冷却时退回 75 打转
 #     （负向核对：has_alternative 只信 select_engine 的兜底返回值，pi-beam/zcode 都冷却时仍返回 zcode，红；
-#      只拦 cooling/fault_cooling/quota95/quota85/capped 漏 near/trial 时，刚限流候选仍返回 zcode，红）
+#      只拦 cooling/fault_cooling/quota95/quota85/capped 漏 near/trial 时，刚限流候选仍返回 zcode，红；
+#      87.55% 被当成硬拦（旧的 85% 口径）时 q85 变空，也红）
 D27="$T/alt27"; mkdir -p "$D27/h/engines" "$D27/r/_tmp/factory" "$D27/h/cooldown" "$D27/h/quota" "$D27/h/leases"
 for e27 in pi-beam zcode; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$D27/h/engines/$e27"; done
 chmod +x "$D27/h/engines/"*
@@ -1844,11 +1862,11 @@ except OSError: pass
 stp = enginefault.state_path("zcode")
 try: os.unlink(stp)
 except OSError: pass
-# 4. 85% 只挡非优先；标了优先的活照旧能接
-put_q("zcode", 86.0)
+# 4. 85% 只警示、不挡：普通活与优先活都还接（同档降权只在 select_engine 排序里生效）
+put_q("zcode", 87.55)
 print("q85", repr(quota.has_alternative(root, "作者", "pi-beam")))
 print("q85pri", repr(quota.has_alternative(root, "作者", "pi-beam", priority=True)))
-# 5. 95% 优先也不接
+# 5. 95% 停派：优先也不接
 put_q("zcode", 96.0)
 print("q95", repr(quota.has_alternative(root, "作者", "pi-beam", priority=True)))
 # 6. 并发满（FAC_CAP_ZCODE=1 且一条活跃租约）不接
@@ -1860,10 +1878,10 @@ try: os.unlink(lf)
 except OSError: pass
 PYA27
 )"; a=$?
-has "$alt27" "bothcool ''" && has "$alt27" "altcool ''" && has "$alt27" "near ''" && has "$alt27" "trial ''" && has "$alt27" "faultcool ''" && has "$alt27" "q85 ''" && has "$alt27" "q85pri 'zcode'" && has "$alt27" "q95 ''" && has "$alt27" "capped ''"; b=$?
+has "$alt27" "bothcool ''" && has "$alt27" "altcool ''" && has "$alt27" "near ''" && has "$alt27" "trial ''" && has "$alt27" "faultcool ''" && has "$alt27" "q85 'zcode'" && has "$alt27" "q85pri 'zcode'" && has "$alt27" "q95 ''" && has "$alt27" "capped ''"; b=$?
 rm -rf "$D27"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--27 a=$a b=$b--"; echo "$alt27"; }
-ok "has_alternative 只认能立即接活的替代者：刚限流 near/试跑锁定 trial/额度冷却/工人故障冷却/非优先 85%/95%/并发满都返回空，优先 85% 照旧可接 $a$b" $r
+ok "has_alternative 只认能立即接活的替代者：刚限流 near/试跑锁定 trial/额度冷却/工人故障冷却/95%/并发满都返回空；87.55% 只警示不硬拦，普通活与优先活都照旧可接 $a$b" $r
 
 # 28. _dyn_caps 与 placing 同源读静态账号并发上限（FAC_CAP_<工人> 或启动脚本头部“# 账号并发上限：N”）：
 #     pi 静态上限 2 且有 2 条活跃租约（2/2）时直接标 capped，选人让给空闲姐妹 pi2；未满照旧不标
@@ -2463,3 +2481,281 @@ has "$o41" 'posverdict real' && has "$o41" 'posauthor True' \
 rm -rf "$D41"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--41 a=$a b=$b--"; echo "$o41"; }
 ok "old/<round> 与顶层各自独立判：顶层故障 + old/r1 实跑失败仍算作者；每轮都只有 rc=1+故障标记零输出才判试探不收作者 $a$b" $r
+
+# 42. 85% 只警示降权、绝不硬拦，阈值可配、非法值回退：
+#     单订阅 87.55% 时 select_engine / fac next / pump.choose_engine / has_alternative 都立即派工（不留队），report_line 打“警示：”；
+#     双订阅 87.55% vs 50% 同档降权选 50%；FAC_QUOTA_WARN_PCT/STOP_PCT 可改，非法（warn>=stop、越界、非数）一律回退 (85, 95)；
+#     >=95% 或 100% 照旧硬停派
+#     （负向核对：85% 仍按旧口径硬拦，q85sel/q85next/q85pump/q85alt 全空、report 没有“警示”、红；
+#      两家里不过 87.55% 那家反被选中（不做同档降权），dedup90 变 suba，红；非法阈值不回退，badthr 变 (96, 95)，红）
+D42="$T/warn42"; mkdir -p "$D42/h/engines" "$D42/r/_tmp/factory" "$D42/h/quota"
+for e42 in suba subb payz; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$D42/h/engines/$e42"; done
+printf '#!/usr/bin/env bash\n# 收费：按量\necho 0 > "$3/rc"\n' > "$D42/h/engines/payz"
+chmod +x "$D42/h/engines/"*
+cp _tmp/factory/tally.jsonl "$T/tally.p42" 2>/dev/null || :; : > _tmp/factory/tally.jsonl
+w42="$(FAC_HOME="$D42/h" FAC_ENGINES='suba' python3 - "$H" "$D42" <<'PY42'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump, quota
+D = sys.argv[2]; root = D + "/r"; home = os.environ["FAC_HOME"]; now = time.time()
+qd = os.path.join(home, "quota")
+def put(name, pct):
+    iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3600))
+    json.dump({"plan": "p", "windows": [{"name": "5小时", "used_pct": pct, "resets_at": iso}]},
+              open(os.path.join(qd, name + ".json"), "w"))
+put("suba", 87.55)
+r = quota.select_engine(root, "调研")
+print("q85sel", repr(r.get("engine")), "警示" in " ".join(r.get("stderr") or []))
+print("q85alt", repr(quota.has_alternative(root, "调研", "subb")))
+print("q85rep", "警示：额度已用 87.5%（≥85% 同档降权，未停派）" in quota.report_line("suba"))
+os.makedirs(os.path.join(root, "_tmp", "factory", "j42"), exist_ok=True)
+print("q85pump", repr(pump.choose_engine(root, "j42", {"role": "调研"}, {})))
+# fac next 走的就是这一个命令：同样是 87.55% 的单订阅，立派不留队、退出码 0
+import subprocess
+p42 = subprocess.run([sys.executable, os.path.join(sys.argv[1], "scripts", "quota.py"), "next",
+                      "--root", root, "--role", "调研"], capture_output=True, text=True)
+print("q85next", p42.returncode, (p42.stdout.strip().split() or [""])[0])
+# 双订阅：87.55% 的同档降权，让给 50% 的
+os.environ["FAC_ENGINES"] = "suba subb"
+put("suba", 87.55); put("subb", 50.0)
+print("dedup85", repr(quota.select_engine(root, "调研").get("engine")))
+# 阈值可配：警示线提到 90%，87.55% 就不算过线了——FAC_PREFER 点名的照旧给它，report 也不再打警示
+os.environ["FAC_QUOTA_WARN_PCT"] = "90"
+os.environ["FAC_PREFER"] = "调研=suba"
+print("dedup90", repr(quota.select_engine(root, "调研").get("engine")))
+print("thr90", quota.quota_thresholds(), "警示" in quota.report_line("suba"))
+os.environ.pop("FAC_PREFER", None)
+os.environ.pop("FAC_QUOTA_WARN_PCT")
+os.environ["FAC_QUOTA_WARN_PCT"] = "96"
+print("thrback", quota.quota_thresholds())
+os.environ["FAC_QUOTA_WARN_PCT"] = "abc"; os.environ["FAC_QUOTA_STOP_PCT"] = "-1"
+print("thrbad", quota.quota_thresholds())
+os.environ.pop("FAC_QUOTA_WARN_PCT"); os.environ.pop("FAC_QUOTA_STOP_PCT")
+# 停派线：95% 与 100% 照旧硬拦（含标了优先的），单订阅时不放行
+os.environ["FAC_ENGINES"] = "suba"
+os.environ.pop("FAC_PREFER", None)
+put("suba", 95.0)
+print("q95", repr(quota.select_engine(root, "调研").get("engine")), repr(quota.select_engine(root, "调研", priority=True).get("engine")))
+print("q95line", repr(quota.quota_block_line("suba", quota.read_quota("suba"))[2]),
+      quota.quota_block_reason({"windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3600))}]}) != "")
+put("suba", 100.0)
+print("q100", repr(quota.select_engine(root, "调研", priority=True).get("engine")))
+# 停派线可配：把 STOP_PCT 调到 90%，87.55% 就成硬拦
+os.environ["FAC_QUOTA_STOP_PCT"] = "90"
+put("suba", 91.0)
+print("stop90", repr(quota.select_engine(root, "调研").get("engine")), quota.quota_block_line("suba", quota.read_quota("suba"))[2])
+os.environ.pop("FAC_QUOTA_STOP_PCT")
+# 按量兜底：订阅全停派时落到按量，不因警示线卡住
+os.environ["FAC_ENGINES"] = "suba payz"
+put("suba", 96.0)
+print("payfall", repr(quota.select_engine(root, "调研").get("engine")))
+PY42
+)"; a=$?
+has "$w42" "q85sel 'suba' True" && has "$w42" "q85alt 'suba'" && has "$w42" "q85rep True" && has "$w42" "q85pump 'suba'" && has "$w42" "q85next 0 suba" \
+  && has "$w42" "dedup85 'subb'" && has "$w42" "dedup90 'suba'" && has "$w42" "thr90 (90.0, 95.0) False" \
+  && has "$w42" "thrback (85.0, 95.0)" && has "$w42" "thrbad (85.0, 95.0)" && has "$w42" "q95 '' ''" \
+  && has "$w42" "q95line 'quota95' True" && has "$w42" "q100 ''" && has "$w42" "stop90 '' quota95" \
+  && has "$w42" "payfall 'payz'"; b=$?
+if [ -f "$T/tally.p42" ]; then mv "$T/tally.p42" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
+rm -rf "$D42"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--42 a=$a b=$b--"; echo "$w42"; }
+ok "85% 只警示降权不硬拦：87.55% 单订阅在 select_engine/quota.py next/has_alternative/pump.choose_engine 四处都立派、report_line 打警示；双订阅同档降权选 50%；阈值可配且非法值回退 (85,95)；95%/100% 照旧停派；按量仍兜底 $a$b" $r
+
+# 43. FAC_PICK_MODE=efficiency|cost 与体量/返工路由：分角色有效率（author 桶与 judge 桶合并零双计）、
+#     含 opencode 中途限流 rc=75 quota 计入分母不算成功、reviews.tsv 判 YES/NO、冷启动 <5 笔不降权、
+#     临界 300/301 行免费/订阅分流、作者免费返工经 pump.choose_engine 升给健康订阅、订阅全冷回退免费且按量严守垫底
+#     （负向核对：免费桶不看分角色有效率，楼房 fr1（1/6）照上与 fr2 并列，红；把 rc=75 quota 当没派出去而排除，
+#      opencode 的 n 从 6 变 2、不再降权，红；reviews.tsv 判 NO 照算成功，jok 变 3，红；
+#      efficiency 模式不按体量升订阅，临界 301 仍是 fr2，红；免费返工不升订阅，rw 仍是 frx，红；
+#      cost 模式也按有效率挑，costmode 变 fr2，红）
+D43="$T/eff43"; mkdir -p "$D43/h/engines" "$D43/r/_tmp/factory"
+for e43 in fr1 fr2 subh subc pay1; do printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$D43/h/engines/$e43"; done
+for e43 in subh subc; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$D43/h/engines/$e43"; done
+printf '#!/usr/bin/env bash\n# 收费：按量\necho 0 > "$3/rc"\n' > "$D43/h/engines/pay1"
+chmod +x "$D43/h/engines/"*
+cp _tmp/factory/tally.jsonl "$T/tally.p43" 2>/dev/null || :; : > _tmp/factory/tally.jsonl
+e43out="$(FAC_HOME="$D43/h" FAC_ENGINES='fr1 fr2 subh pay1' python3 - "$H" "$D43" <<'PY43'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import health_score, pump, quota
+D = sys.argv[2]; root = D + "/r"; now = time.time(); fd = os.path.join(root, "_tmp", "factory")
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost = os.path.join(fd, "cost.jsonl")
+rows = []
+def add(eng, role, rc, t, fk="", job="j", rnd=""):
+    d = {"t": iso(t), "job": job, "engine": eng, "role": role, "rc": rc}
+    if fk: d["fail_kind"] = fk
+    if rnd: d["round"] = rnd
+    rows.append(d)
+# fr1 作者：1 笔成功 5 笔普通失败 → 有效率 1/6，降权
+add("fr1", "作者", 0, now - 400); 
+for i in range(5): add("fr1", "作者", 1, now - 390 + i, "worker")
+# fr2 干净
+for i in range(5): add("fr2", "作者", 0, now - 300 + i)
+open(cost, "w", encoding="utf-8").write("\n".join(json.dumps(r) for r in rows) + "\n")
+print("mode", quota.pick_mode())
+fr1e = quota.health_score.role_effectiveness("fr1", "作者", root=root)
+print("fr1eff", fr1e["ok"], fr1e["n"], fr1e["demote"], quota.health_score.role_effectiveness("fr2", "作者", root=root)["demote"])
+print("effsmall", repr(quota.select_engine(root, "作者", estimate_lines=50).get("engine")), "effsmall300", repr(quota.select_engine(root, "作者", estimate_lines=300).get("engine")))
+print("effbig", repr(quota.select_engine(root, "作者", estimate_lines=301).get("engine")))
+print("rework", repr(quota.select_engine(root, "作者", rework=True).get("engine")))
+os.environ["FAC_FREE_MAX_LINES"] = "100"
+print("max150", repr(quota.select_engine(root, "作者", estimate_lines=150).get("engine")))
+os.environ.pop("FAC_FREE_MAX_LINES")
+os.environ["FAC_PICK_MODE"] = "cost"
+print("costbig", repr(quota.select_engine(root, "作者", estimate_lines=301).get("engine")), "costrework", repr(quota.select_engine(root, "作者", rework=True).get("engine")))
+os.environ["FAC_PICK_MODE"] = "cost"
+print("costmode", repr(quota.select_engine(root, "作者", estimate_lines=50).get("engine")))
+os.environ.pop("FAC_PICK_MODE", None)
+# 冷启动：subc 只有 4 笔全失败，样本 <5 不降权
+for i in range(4): add("subc", "作者", 1, now - 200 + i, "worker")
+with open(cost, "a", encoding="utf-8") as f:
+    f.write("\n".join(json.dumps(r) for r in rows[-4:]) + "\n")
+print("cold", quota.health_score.role_effectiveness("subc", "作者", root=root))
+# judge 桶：opencode 6 笔里 4 笔 rc=75 quota（计入分母、不算成功）、1 笔 rc=75 worker（不算尝试）
+os.environ["FAC_ENGINES"] = "opencode"
+for i in range(4): add("opencode", "审查", 75, now - 600 + i * 10, "quota", "j%d" % i, "r1")
+add("opencode", "审查", 0, now - 500, "", "j4", "r1")
+add("opencode", "审查", 0, now - 490, "", "j5", "r1")
+add("opencode", "审查", 75, now - 380, "worker", "j6", "r1")
+with open(cost, "a", encoding="utf-8") as f:
+    f.write("\n".join(json.dumps(r) for r in rows[-7:]) + "\n")
+open(os.path.join(fd, "reviews.tsv"), "w", encoding="utf-8").write(
+    "br\t%s\tj4\tNO\tp\tc\tr1\nbr\t%s\tj5\tYES\tp\tc\tr1\n" % (iso(now - 400), iso(now - 390)))
+je = health_score.role_effectiveness("opencode", "审查", root=root)
+print("judge", je["n"], je["ok"], je["rate"], je["demote"])
+# accepts.tsv 里的验收行照算 1 次；同项目 cost 里同一笔验收不双计
+open(os.path.join(fd, "accepts.tsv"), "w", encoding="utf-8").write(
+    "%s\tv1\tbr-a\tacc1\tVERIFIED\t\tjacc\n%s\tv1\tbr-b\tacc1\tNOT_VERIFIED\t环境失败\tjaccb\n" % (iso(now - 100), iso(now - 90)))
+add("acc1", "验收", 0, now - 95, "", "jacc")
+with open(cost, "a", encoding="utf-8") as f:
+    f.write(json.dumps(rows[-1]) + "\n")
+ae = health_score.role_effectiveness("acc1", "验收", root=root)
+print("accept", ae["n"], ae["ok"])
+# 免费返工升订阅（pump.choose_engine）：fr2 是免费作者，健康订阅 subh 在
+os.makedirs(os.path.join(fd, "rw43"), exist_ok=True)
+open(os.path.join(fd, "rw43", "brief.md"), "w", encoding="utf-8").write(
+    "角色：作者\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 改\n")
+os.environ["FAC_ENGINES"] = "fr1 fr2 subh pay1"
+st = {"author_engine": {"rw43": "fr2"}}
+print("pumprw", repr(pump.choose_engine(root, "rw43", {"role": "作者", "type": "返工"}, st)))
+print("pumpbig", repr(pump.choose_engine(root, "rw43", {"role": "作者", "estimate_lines": 400}, {})))
+# 订阅全冷：subh 冷却、fr1 有效率差、fr2 健康 → 回退 fr2（不烧按量 pay1）
+os.makedirs(os.path.join(os.environ["FAC_HOME"], "cooldown"), exist_ok=True)
+open(os.path.join(os.environ["FAC_HOME"], "cooldown", "subh"), "w", encoding="utf-8").write("%d 额度用完\n" % int(now + 900))
+print("subcold", repr(quota.select_engine(root, "作者", estimate_lines=400).get("engine")))
+os.remove(os.path.join(os.environ["FAC_HOME"], "cooldown", "subh"))
+# 免费与订阅都不能用时才轮到按量（dead 桶不掉按量）
+os.environ["FAC_ENGINES"] = "pay1"
+print("payonly", repr(quota.select_engine(root, "作者").get("engine")))
+PY43
+)"; a=$?
+has "$e43out" 'mode efficiency' && has "$e43out" 'fr1eff 1 6 True False' && has "$e43out" "effsmall 'fr2'" && has "$e43out" "effsmall300 'fr2'" \
+  && has "$e43out" "effbig 'subh'" && has "$e43out" "rework 'subh'" && has "$e43out" "max150 'subh'" \
+  && has "$e43out" "costbig 'fr2' costrework 'fr2'" && has "$e43out" "costmode 'fr2'" \
+  && has "$e43out" "'bucket': 'author', 'ok': 0, 'n': 4" && has "$e43out" 'judge 6 2 0.333 True' \
+  && has "$e43out" 'accept 2 1' && has "$e43out" "pumprw 'subh'" && has "$e43out" "pumpbig 'subh'" \
+  && has "$e43out" "subcold 'fr2'" && has "$e43out" "payonly 'pay1'"; b=$?
+if [ -f "$T/tally.p43" ]; then mv "$T/tally.p43" _tmp/factory/tally.jsonl; else rm -f _tmp/factory/tally.jsonl; fi
+rm -rf "$D43"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--43 a=$a b=$b--"; echo "$e43out"; }
+ok "FAC_PICK_MODE=efficiency（缺省）按分角色有效率与体量/返工路由：免费只接小活（≤300 行）、301 行与返工升健康订阅、免费池有效率差的沉底、冷启动 <5 不降权、rc=75 quota 计入分母不算成功、reviews.tsv YES/NO 认判定、按量永远垫底；cost 模式退回纯免费优先 $a$b" $r
+
+# 44. 限量阶梯回弹：尾部突发（TAIL_RUNS=8）单独触发收缩、阶梯 1→2→3→6、中途 429 清零、
+#     完全恢复后普通 worker 失败不误缩容、孤立 429 不误缩容
+#     （负向核对：只看全窗限流（不看尾部），tailcap 仍是 6，红；冷却到期后按旧口径秒弹满，expiredcap 是 6，红；
+#      恢复完整一轮后再来一笔普通 worker 失败就重新缩容，afterfail 变 3，红）
+D44="$T/ladder44"; mkdir -p "$D44/r/_tmp/factory" "$D44/h"
+l44="$(FAC_HOME="$D44/h" python3 - "$H" "$D44" <<'PY44'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import health_score
+root = sys.argv[2] + "/r"; home = os.environ["FAC_HOME"]; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost = os.path.join(root, "_tmp", "factory", "cost.jsonl")
+def add(eng, rc, t, fk="", job="j"):
+    with open(cost, "a", encoding="utf-8") as f:
+        d = {"t": iso(t), "job": job, "engine": eng, "role": "作者", "rc": rc}
+        if fk: d["fail_kind"] = fk
+        f.write(json.dumps(d) + "\n")
+print("ladder6", health_score._cap_ladder(6), "ladder4", health_score._cap_ladder(4))
+# 尾部突发：25 笔老的成功打底（全窗限流率被稀释到不到 25%），最近 8 笔里 3 笔 429
+for i in range(25): add("tail", 0, now - 3000 + i, job="o%d" % i)
+for i in range(4): add("tail", 0, now - 400 + i, job="t%d" % i)
+for i in range(3): add("tail", 1, now - 300 + i, "quota", job="q%d" % i)
+add("tail", 0, now - 200, job="t9")
+print("tailcap", health_score.effective_cap("tail", 6, root=root, now=now))
+# 孤立 429：只有 1 笔（不够 THROTTLE_MIN_COUNT）不缩容
+add("lone", 0, now - 900, job="l0"); add("lone", 1, now - 800, "quota", job="l1")
+print("lonecap", health_score.effective_cap("lone", 6, root=root, now=now))
+# 阶梯回弹 1 -> 2 -> 3 -> 6（每连续成功 3 次升一档）
+for i in range(6): add("step", 1, now - 900 + i, "quota", job="s%d" % i)
+print("step0", health_score.effective_cap("step", 6, root=root, now=now))
+for i in range(3): add("step", 0, now - 700 + i, job="ok%d" % i)
+print("step1", health_score.effective_cap("step", 6, root=root, now=now))
+for i in range(3): add("step", 0, now - 600 + i, job="ok%d" % i)
+print("step2", health_score.effective_cap("step", 6, root=root, now=now))
+for i in range(30): add("step", 0, now - 500 + i, job="ok%d" % i)
+print("step3", health_score.effective_cap("step", 6, root=root, now=now))
+# 完全恢复后的普通 worker 失败不误重新缩容（这一波已经按 raw*recover_streak 补齐过）
+add("step", 1, now - 400, "worker", job="bad1")
+print("afterfail", health_score.effective_cap("step", 6, root=root, now=now))
+# 中途 429 清零：再连续成功 2 次不够 3 次，不回弹
+add("step", 0, now - 300, job="ok2a"); add("step", 0, now - 299, job="ok2b")
+print("midfail", health_score.effective_cap("step", 6, root=root, now=now))
+# 冷却刚到期、到期后 0 笔成功：保持收缩上限试跑（不秒弹满）
+os.makedirs(os.path.join(home, "cooldown"), exist_ok=True)
+for i in range(6): add("cool", 1, now - 600 + i, "quota", job="c%d" % i)
+open(os.path.join(home, "cooldown", "cool"), "w", encoding="utf-8").write("%d 额度用完\n" % int(now - 5))
+print("expiredcap", health_score.effective_cap("cool", 6, root=root, now=now))
+# 冷却还没到期：到期后这几笔成功一档也不赚回（不拿冷却中的成功当恢复凭据）
+for i in range(6): add("cool2", 1, now - 600 + i, "quota", job="d%d" % i)
+for i in range(20): add("cool2", 0, now - 300 + i, job="dok%d" % i)
+open(os.path.join(home, "cooldown", "cool2"), "w", encoding="utf-8").write("%d 额度用完\n" % int(now + 900))
+print("activecap", health_score.effective_cap("cool2", 6, root=root, now=now))
+PY44
+)"; a=$?
+has "$l44" 'ladder6 [6, 3, 2, 1] ladder4 [4, 2, 1]' && has "$l44" 'tailcap 3' && has "$l44" 'lonecap 6' \
+  && has "$l44" 'step0 1' && has "$l44" 'step1 2' && has "$l44" 'step2 3' && has "$l44" 'step3 6' \
+  && has "$l44" 'afterfail 6' && has "$l44" 'midfail 6' && has "$l44" 'expiredcap 1' && has "$l44" 'activecap 1'; b=$?
+rm -rf "$D44"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--44 a=$a b=$b--"; echo "$l44"; }
+ok "限量阶梯回弹：阶梯 6→[6,3,2,1]、4→[4,2,1]；尾部 8 笔里 3 笔 429 单独触发收缩、孤立 429 不缩；连续成功每 3 次升一档 1→2→3→6；完全恢复后普通 worker 失败不误缩容、中途再 429 清零计数；冷却到期 0 笔成功保持收缩上限试跑、冷却中一档也不赚回 $a$b" $r
+
+# 45. 新增机器级配置键全部归类 "machine"、项目 .factory/config 零越权导出：
+#     FAC_PICK_MODE、FAC_FREE_*、FAC_DYN_*、FAC_LONG_COOLDOWN_*、FAC_QUOTA_WARN_PCT/STOP_PCT 都是机器级，
+#     项目 .factory/config 写了不起作用（places.load_config 只认 project_key）
+#     （负向核对：少归 FAC_FREE_/FAC_PICK_MODE，key_class 返回空串、pl 变 False，红；
+#      把 FAC_FREE_MIN_SAMPLES 混进 PROJECT_KEYS，项目配置就能改它，proj 不再是 5，红）
+p45="$(python3 - "$H" <<'PY45'
+import os, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import places
+keys = ["FAC_QUOTA_WARN_PCT", "FAC_QUOTA_STOP_PCT", "FAC_PICK_MODE", "FAC_FREE_MIN_SAMPLES",
+        "FAC_FREE_MIN_SUCCESS", "FAC_FREE_MAX_LINES", "FAC_FREE_WINDOW_S", "FAC_DYN_PICK",
+        "FAC_DYN_WINDOW_S", "FAC_DYN_THROTTLE_CAP", "FAC_DYN_RECOVER_STREAK",
+        "FAC_LONG_COOLDOWN_S", "FAC_LONG_COOLDOWN_FALLBACK"]
+bad = [(k, places.key_class(k), places.project_key(k)) for k in keys
+       if places.key_class(k) != "machine" or places.project_key(k) is not False]
+print("cls", bad == [], "n", len(keys))
+# 项目 .factory/config 写了这些键：load_config 只认 project 键，一个都不该导出到环境
+T = tempfile.mkdtemp(); root = os.path.join(T, "proj"); home = os.path.join(T, "home")
+os.makedirs(os.path.join(root, ".factory")); os.makedirs(home)
+open(os.path.join(root, ".factory", "config"), "w", encoding="utf-8").write(
+    "FAC_PICK_MODE=cost\nFAC_FREE_MIN_SAMPLES=99\nFAC_FREE_MAX_LINES=7\nFAC_DYN_PICK=off\nFAC_QUOTA_WARN_PCT=5\n")
+os.environ["FAC_HOME"] = home
+for k in keys:
+    os.environ.pop(k, None)
+places.load_env_config(root)
+print("proj", os.environ.get("FAC_PICK_MODE"), os.environ.get("FAC_FREE_MIN_SAMPLES"),
+      os.environ.get("FAC_FREE_MAX_LINES"), os.environ.get("FAC_DYN_PICK"),
+      os.environ.get("FAC_QUOTA_WARN_PCT"))
+# 本机 ~/.config/factory/config 写的照常生效
+open(os.path.join(home, "config"), "w", encoding="utf-8").write("FAC_PICK_MODE=cost\n")
+places.load_env_config(root)
+print("machine", os.environ.get("FAC_PICK_MODE"))
+PY45
+)"; a=$?
+has "$p45" 'cls True n 13' && has "$p45" 'proj None None None None None' && has "$p45" 'machine cost'; b=$?
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--45 a=$a b=$b--"; echo "$p45"; }
+ok "新增配置键全是机器级：FAC_PICK_MODE/FAC_FREE_*/FAC_DYN_*/FAC_LONG_COOLDOWN_*/FAC_QUOTA_WARN_PCT/STOP_PCT 共 13 个 key_class=machine 且 project_key=False，项目 .factory/config 写了零导出，本机 config 照常生效 $a$b" $r
