@@ -751,16 +751,25 @@ bad = json.loads(p.stdout) if p.stdout.strip() else {}
 chk(p.returncode != 0 and bad.get("ok") is False and bad.get("missing_maps") == [".agents/skills/verify-ft/features/pay.md"], "跳过必走地图没拦住：" + p.stdout + p.stderr)
 p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw2_copy)
 chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "完整测试核验：VERIFIED" not in p.stdout, "check 没有把跳过必走地图的 VERIFIED 降级：" + p.stdout + p.stderr)
-# 必走地图跳过写法：短名、目录尾段、带行号、Markdown 链接（带后续字段行）、README 链接标题全要拦；近似名不得误伤
-write(R, ".agents/skills/verify-ft/features/README.md", "# README.md\n- [支付主流程](pay.md)\n")
+# 必走地图跳过写法：短名、目录尾段、带行号、Markdown 链接（带后续字段行）、README 链接标题全要拦；近似名与说明正文不得误伤
+write(R, ".agents/skills/verify-ft/features/README.md", "# README.md\n- [支付主流程](pay.md)\n- [fac fulltest：完整测试四维核验、分档与硬闸](pay.md)\n")
 pay_map = ".agents/skills/verify-ft/features/pay.md"
+readme_map = ".agents/skills/verify-ft/features/README.md"
+mw_readme = dict(mw2)
+mw_readme["maps"] = [readme_map]
+mw_readme_copy = os.path.join(BASE, "must-walk-readme.json")
+open(mw_readme_copy, "w", encoding="utf-8").write(json.dumps(mw_readme, ensure_ascii=False))
 for label, block in (
-    ("完整路径", "- .agents/skills/verify-ft/features/pay.md：没走"),
+    ("绝对路径前缀", "- /abs/wt/.agents/skills/verify-ft/features/pay.md：没走"),
+    ("上层相对路径前缀", "- ../wt/.agents/skills/verify-ft/features/pay.md"),
+    ("Markdown 绝对路径链接", "- [支付](/abs/wt/.agents/skills/verify-ft/features/pay.md)"),
     ("Markdown 链接", "- [支付主流程](pay.md)\nui_hard：过\ncli_exec：过"),
     ("短文件名", "- pay.md"),
     ("目录尾段", "- features/pay.md"),
     ("带行号说明", "- pay.md:10 没走到"),
     ("README 链接标题", "- 支付主流程"),
+    ("README 带冒号顿号标题", "- fac fulltest：完整测试四维核验、分档与硬闸"),
+    ("README 带冒号顿号标题加说明", "- fac fulltest：完整测试四维核验、分档与硬闸：与本改动无关"),
 ):
     write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n" + block))
     p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw2_copy, "--json", ok=False)
@@ -770,7 +779,18 @@ for label, block in (
     p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw2_copy)
     chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "完整测试核验：VERIFIED" not in p.stdout,
         "check 没有把跳过必走地图降级（%s）：%s%s" % (label, p.stdout, p.stderr))
-for label, block in (("近似 repay", "- repay.md"), ("近似 my-pay", "- my-pay.md"), ("其他地图名", "- other.md")):
+write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n- features/README.md:8 没走到"))
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw_readme_copy, "--json", ok=False)
+bad = json.loads(p.stdout) if p.stdout.strip() else {}
+chk(p.returncode != 0 and bad.get("ok") is False and bad.get("missing_maps") == [readme_map],
+    "README 目录尾段带行号漏放：%s%s" % (p.stdout, p.stderr))
+p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw_readme_copy)
+chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "完整测试核验：VERIFIED" not in p.stdout,
+    "check 没有把 README 目录尾段跳过降级：" + p.stdout + p.stderr)
+for label, block in (
+    ("近似 repay", "- repay.md"), ("近似 my-pay", "- my-pay.md"), ("其他地图名", "- other.md"),
+    ("链接后的说明正文", "- [搜索](search.md)，它依赖 pay.md 的结果"),
+):
     write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n" + block))
     p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw2_copy, "--json", ok=False)
     bad = json.loads(p.stdout) if p.stdout.strip() else {}
@@ -779,6 +799,14 @@ for label, block in (("近似 repay", "- repay.md"), ("近似 my-pay", "- my-pay
     p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw2_copy)
     chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout,
         "负向样本 check 不是 VERIFIED（%s）：%s%s" % (label, p.stdout, p.stderr))
+write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n- 没验 README.md 里写的安装步骤"))
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw_readme_copy, "--json", ok=False)
+bad = json.loads(p.stdout) if p.stdout.strip() else {}
+chk(p.returncode == 0 and bad.get("ok") is True and bad.get("missing_maps") == [],
+    "README 说明正文误伤必走地图：%s%s" % (p.stdout, p.stderr))
+p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw_readme_copy)
+chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout,
+    "README 说明正文 check 不是 VERIFIED：" + p.stdout + p.stderr)
 p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", mw2_copy, "--record")
 chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "check 正例不是 VERIFIED：" + p.stdout + p.stderr)
 tsv = os.path.join(R, "_tmp/factory/fulltest.tsv")

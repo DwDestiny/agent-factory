@@ -388,9 +388,62 @@ def skipped_map_lines(text):
     return [x for x in out if x]
 
 
-MD_PATH_TOKEN_RE = re.compile(
-    r"(?<![0-9A-Za-z_./\-])([0-9A-Za-z_./\-]+\.md)(?::\d+(?:[-–—]\d+)?)?(?![0-9A-Za-z_./\-])"
+MD_PATH_START_RE = re.compile(
+    r"^((?:~/|\.\./|\.?/)?[0-9A-Za-z_./\-]+\.md(?:#[0-9A-Za-z_./\-]+)?(?::\d+(?:[-–—]\d+)?)?)(?=$|[\s：:（(—\-])"
 )
+ALIAS_BOUNDARY_CHARS = "：:（(—-、,，;；"
+
+
+def _clean_path_token(tok):
+    t = (tok or "").strip()
+    if t.split():
+        t = t.split()[0]
+    t = t.strip("`").strip()
+    if t.startswith("<") and t.endswith(">") and len(t) > 1:
+        t = t[1:-1].strip().strip("`").strip()
+    t = re.sub(r"#.*$", "", t)
+    t = re.sub(r":\d+(?:[-–—]\d+)?$", "", t)
+    t = t.replace("\\", "/")
+    while t.startswith("./"):
+        t = t[2:]
+    return t.strip()
+
+
+def _path_matches_map(tok, mp, feat_suffix, bare_base):
+    t = _clean_path_token(tok)
+    mp = clean_rel_path(mp)
+    if not t or not mp:
+        return False
+    if t == mp or t.endswith("/" + mp):
+        return True
+    feat_suffix = clean_rel_path(feat_suffix)
+    if feat_suffix and (t == feat_suffix or t.endswith("/" + feat_suffix)):
+        return True
+    bare_base = (bare_base or "").strip().replace("\\", "/")
+    return bool(bare_base and bare_base.lower() != "readme.md" and t == bare_base)
+
+
+def _strip_link_shells(text):
+    return re.sub(r"\[([^\]]*)\]\(([^)]+)\)", r"\1", text or "")
+
+
+def _alias_hit(text, alias_set):
+    if not alias_set:
+        return False
+    candidates = []
+    for value in (text, _strip_link_shells(text)):
+        value = (value or "").strip().strip("`*_ \t")
+        if value and value not in candidates:
+            candidates.append(value)
+    for value in candidates:
+        for alias in alias_set:
+            if value == alias:
+                return True
+            if value.startswith(alias) and len(value) > len(alias):
+                ch = value[len(alias)]
+                if ch.isspace() or ch in ALIAS_BOUNDARY_CHARS:
+                    return True
+    return False
 
 
 def _strip_md_target(target):
@@ -439,37 +492,40 @@ def _must_walk_root(must_walk_path, root=""):
     return ""
 
 
+def _feature_suffix(mp):
+    if mp.startswith("features/"):
+        return mp
+    idx = mp.rfind("/features/")
+    return mp[idx + 1:] if idx >= 0 else ""
+
+
 def map_is_skipped(map_path, skipped, *, aliases=None):
     mp = clean_rel_path(map_path)
     if not mp:
         return False
-    valid = {mp, os.path.basename(mp)}
-    idx = mp.rfind("/features/")
-    if idx >= 0:
-        valid.add(mp[idx + 1:])
+    feat_suffix = _feature_suffix(mp)
+    bare_base = posixpath.basename(mp)
     alias_set = {str(a).strip().strip("`*_ \t") for a in (aliases or []) if str(a).strip()}
+
+    def hit_item(item):
+        if _alias_hit(item, alias_set):
+            return True
+        link = re.match(r"^\[([^\]]*)\]\(([^)]+)\)", item)
+        if link:
+            if _path_matches_map(link.group(2), mp, feat_suffix, bare_base):
+                return True
+            return _alias_hit(link.group(1), alias_set)
+        tok = MD_PATH_START_RE.match(item)
+        return bool(tok and _path_matches_map(tok.group(1), mp, feat_suffix, bare_base))
+
     for raw in skipped or []:
+        whole = strip_skip_item(str(raw or ""))
+        if whole and hit_item(whole):
+            return True
         for part in re.split(r"[、,，;；]", str(raw or "")):
             item = strip_skip_item(part)
-            if not item:
-                continue
-            for target in re.findall(r"\[[^\]]*\]\(([^)]+)\)", part):
-                tgt = _strip_md_target(target)
-                if tgt and tgt in valid:
-                    return True
-            for text, _target in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", part):
-                if alias_set and text.strip().strip("`*_ \t") in alias_set:
-                    return True
-            for tok in MD_PATH_TOKEN_RE.findall(part):
-                if clean_rel_path(tok) in valid:
-                    return True
-            if item in valid:
+            if item and hit_item(item):
                 return True
-            if alias_set:
-                title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", item)
-                title = re.split(r"[：:]", title, 1)[0].strip().strip("`*_ \t")
-                if title in alias_set:
-                    return True
     return False
 
 
