@@ -220,6 +220,12 @@ add("n39 自定义懒加载图在首屏外未触发不报破图", 0, () => page(
 add("n40 原生 loading=lazy 且首屏外的图不报破图", 0, () => page([E({ x: 0, y: 900, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0,
   attrs: { src: "missing-product.png", loading: "lazy" } })])().length === 0);
 add("n41 无 src/srcset 的未赋值 img 节点不报破图", 0, () => page([E({ x: 0, y: 0, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0 })])().length === 0);
+add("n42 1×1 埋点像素 404 不报破图；只窄一边的 1×80 破图不算埋点，照报", 0, () => { const px = E({ x: 10, y: 10, w: 1, h: 1, tag: "img", complete: true, naturalWidth: 0, attrs: { src: "track.png" } });
+  const bar = E({ x: 300, y: 10, w: 1, h: 80, tag: "img", complete: true, naturalWidth: 0, attrs: { src: "divider.png" } });
+  const out = page([px, bar])(); const f = of(out, "broken-img"); return f.length === 1 && String(f[0].selector).indexOf("img:nth-of-type(2)") >= 0 && shape(out); });
+add("n43 left:-9999px、top:-9999px 与视口右边外面的 404 藏图不报破图；纵向在首屏下面的照报", 0, () => { const img = (x, y, src) => E({ x, y, w: 120, h: 80, tag: "img", complete: true, naturalWidth: 0, attrs: { src } });
+  const out = page([img(-9999, 10, "a.png"), img(10, -9999, "b.png"), img(1500, 10, "c.png"), img(10, 900, "d.png")])(); const f = of(out, "broken-img");
+  return f.length === 1 && String(f[0].selector).indexOf("img:nth-of-type(4)") >= 0 && shape(out); });
 
 let bad = 0; const miss = [], fp = [];
 for (const c of cases) {
@@ -235,7 +241,7 @@ process.exit(bad ? 1 : 0);
 JS
 if [ "$have_node" = 1 ]; then   # 没有 node 的机器开头说过跳过，靠它的这几项不报（退出码改对以后，不留这一手会红）
   node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
-  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 35 种埋的毛病都抓到，40 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
+  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 35 种埋的毛病都抓到，42 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
   # 负向核对：把“没有省略号算卡点”改坏，d1 红
   sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
   node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; r=$?
@@ -269,6 +275,32 @@ open(out, 'w', encoding='utf-8').write(s)
 PY
   node "$um/fake.js" "$T/um/bad-ph-wide.js" > "$T/um/bad-ph-wide.out" 2>&1; r=$?
   [ $r = 1 ] && has "$(cat "$T/um/bad-ph-wide.out")" 'n34 看板 TODO' && has "$(cat "$T/um/bad-ph-wide.out")" 'n35 合法 JavaScript' && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad-ph-wide.js"; r=$?; ok "量数负向核对：撤回占位残渣收紧，TODO/undefined/NaN 零误杀用例红" $r
+  # 负向核对：撤掉埋点像素与视口外藏图的破图豁免，n42、n43 红（两条豁免各撤一次，再一起撤：少任何一条都有用例看得见）
+  for rev in tiny offside both; do
+    python3 - "$H/scripts/ui/measure.js" "$T/um/bad-img-$rev.js" "$rev" <<'PYNEG'
+import sys
+src, out, rev = sys.argv[1], sys.argv[2], sys.argv[3]
+s = open(src, encoding='utf-8').read()
+a = '        if (e.b[2] <= 2 && e.b[3] <= 2) continue;\n'
+b = '        if (e.b[0] + e.b[2] <= 0 || e.b[1] + e.b[3] <= 0 || ((view.innerWidth || 0) > 0 && e.b[0] >= view.innerWidth)) continue;\n'
+for name, x in (("tiny", a), ("offside", b)):
+    if s.count(x) != 1:
+        raise SystemExit('破图豁免负向替换锚点不对：' + name)
+    if name == rev or rev == "both":
+        s = s.replace(x, '', 1)
+open(out, 'w', encoding='utf-8').write(s)
+PYNEG
+    case "$rev" in
+      tiny) want='n42 1×1 埋点像素'; label="量数负向核对：撤掉埋点像素豁免，n42 红" ;;
+      offside) want='n43 left:-9999px'; label="量数负向核对：撤掉视口外藏图豁免，n43 红" ;;
+      both) want='n42 1×1 埋点像素'; label="量数负向核对：两条破图豁免一起撤掉，n42、n43 都红" ;;
+    esac
+    node "$um/fake.js" "$T/um/bad-img-$rev.js" > "$T/um/bad-img-$rev.out" 2>&1; nr=$?
+    got="$(cat "$T/um/bad-img-$rev.out")"
+    [ $nr = 1 ] && has "$got" "$want" && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/bad-img-$rev.js"; r=$?
+    [ "$rev" = both ] && { has "$got" 'n43 left:-9999px'; r=$((r | $?)); }
+    ok "$label" $r
+  done
 fi
 # 核对：同屏同位置对上算量到；量过了没有算编造、记到那家名下；没法量、没量过的屏、控制台、宽屏上的点击区域、没写位置的算要人看；没人提的补成意见
 cat > "$T/um/measure.json" <<'J'
@@ -363,6 +395,7 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
 .p21{position:relative;width:160px;height:24px;overflow:hidden;translate:1px}.p21 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p21 .adj{position:fixed;left:190px;top:0;width:80px;height:24px}
 .p22{position:relative;width:160px;height:24px;overflow:hidden}.p22 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p22 .adj{position:fixed;left:190px;top:0;width:80px;height:24px}
 img.uisize{width:120px;height:80px;display:block;background:#eee}.todo-btn{min-width:88px;min-height:32px}
+img.px{width:1px;height:1px;display:block}.off-left{position:absolute;left:-9999px;top:0;width:120px;height:80px;display:block}.off-top{position:absolute;left:0;top:-9999px;width:120px;height:80px;display:block}
 </style>
 <body>
 <section class="case cd1" data-case="d1"><p class="cap">埋的毛病 1：人名被截断，没有省略号</p><div class="d1" id="d1">王小明发来的一条很长的消息</div></section>
@@ -417,6 +450,9 @@ img.uisize{width:120px;height:80px;display:block;background:#eee}.todo-btn{min-w
 <section class="case cn19" data-case="n19"><p class="cap">正常设计 19：自定义懒加载 data-src 且 data: 占位</p><img class="uisize" src="data:image/gif;base64,AAAA" data-src="real-product.png" alt="懒加载产品图"></section>
 <section class="case cn20" data-case="n20"><p class="cap">正常设计 20：首屏外原生 loading=lazy 图片</p><img class="uisize" loading="lazy" src="missing-product.png" alt="首屏外图片"></section>
 <section class="case cn21" data-case="n21"><p class="cap">正常设计 21：TODO 按钮无冒号</p><button class="todo-btn">TODO</button></section>
+<section class="case cn22" data-case="n22"><p class="cap">正常设计 22：1×1 的 404 埋点像素</p><img class="px" src="missing-pixel.png" width="1" height="1" alt=""></section>
+<section class="case cn23" data-case="n23"><p class="cap">正常设计 23：left:-9999px 藏到画布左边的 404 统计图</p><img class="off-left" src="missing-hidden.png" alt="隐藏统计图"></section>
+<section class="case cn24" data-case="n24"><p class="cap">正常设计 24：top:-9999px 藏到画布上方的 404 统计图</p><img class="off-top" src="missing-hidden.png" alt="隐藏统计图"></section>
 <pre id="out"></pre>
 <script src="measure.js"></script>
 <script>
@@ -459,12 +495,7 @@ f.style.width = w + "px"; f.style.height = "844px"; f.src = "page.html";
 addEventListener("message", function (e) { if (e.source === f.contentWindow && typeof e.data === "string" && e.data.slice(-5) === "UMEND") document.getElementById("out").textContent = e.data; });
 </script>
 HTM
-  for w in 1440 390; do
-    h=900; [ "$w" = 390 ] && h=844
-    win=$w; url="file://$um/page.html"
-    [ "$w" -lt 500 ] && { win=500; url="file://$um/frame.html#$w"; }
-    "$H/scripts/compat/timeout" 90 "$chrome" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size="$win,$h" --virtual-time-budget=4000 --dump-dom "$url" 2>/dev/null > "$T/um/dom.$w"
-    python3 - "$T/um/dom.$w" "$w" > "$T/um/sum.$w" 2>&1 <<'PY'
+  cat > "$um/sum.py" <<'PY'
 import json, re, sys
 m = re.search(r"UMBEGIN(.*?)UMEND", open(sys.argv[1], encoding="utf-8").read(), re.S)
 if not m: print("测试页没有量出结果（没跑到脚本，或者浏览器没起来）"); sys.exit(3)
@@ -475,8 +506,32 @@ print("宽 %d%s：埋的毛病 %d 种抓到 %d，正常设计 %d 种误报 %d%s%
       "；误报 " + " ".join(k + "（" + "；".join(d["hit"][k]) + "）" for k in d["fp"]) if d["fp"] else "", ""))
 sys.exit(0 if ok else 1)
 PY
+  for w in 1440 390; do
+    h=900; [ "$w" = 390 ] && h=844
+    win=$w; url="file://$um/page.html"
+    [ "$w" -lt 500 ] && { win=500; url="file://$um/frame.html#$w"; }
+    "$H/scripts/compat/timeout" 90 "$chrome" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size="$win,$h" --virtual-time-budget=4000 --dump-dom "$url" 2>/dev/null > "$T/um/dom.$w"
+    python3 "$um/sum.py" "$T/um/dom.$w" "$w" > "$T/um/sum.$w" 2>&1
     r=$?; ok "量数·测试页 $chrome 宽 ${w}：埋的毛病都抓到，正常设计都不报，量到的宽就是这么多 $(cat "$T/um/sum.$w" | head -c 600)" $r   # 退出码先存进 r，理由同上
   done
+  # 负向核对：撤掉埋点像素与视口外藏图的破图豁免再真排版一遍，n22、n23、n24 必须变成误报，d23 照旧抓到
+  python3 - "$H/scripts/ui/measure.js" "$um/measure-neg.js" <<'PYNEG'
+import sys
+src, out = sys.argv[1], sys.argv[2]
+s = open(src, encoding='utf-8').read()
+for x in ('        if (e.b[2] <= 2 && e.b[3] <= 2) continue;\n',
+          '        if (e.b[0] + e.b[2] <= 0 || e.b[1] + e.b[3] <= 0 || ((view.innerWidth || 0) > 0 && e.b[0] >= view.innerWidth)) continue;\n'):
+    if s.count(x) != 1:
+        raise SystemExit('破图豁免负向替换锚点不对')
+    s = s.replace(x, '', 1)
+open(out, 'w', encoding='utf-8').write(s)
+PYNEG
+  sed 's/<script src="measure.js"><\/script>/<script src="measure-neg.js"><\/script>/' "$um/page.html" > "$um/page-neg.html"
+  "$H/scripts/compat/timeout" 90 "$chrome" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=4000 --dump-dom "file://$um/page-neg.html" 2>/dev/null > "$T/um/dom.neg"
+  python3 "$um/sum.py" "$T/um/dom.neg" 1440 > "$T/um/sum.neg" 2>&1; nr=$?
+  [ $nr = 1 ] && ! cmp -s "$um/measure.js" "$um/measure-neg.js"; r=$?   # 撤过的脚本必须跟原脚本不一样
+  [ $r = 0 ] && has "$(cat "$T/um/sum.neg")" '误报 n22（broken-img/卡点' && has "$(cat "$T/um/sum.neg")" ' n23（broken-img/卡点' && has "$(cat "$T/um/sum.neg")" ' n24（broken-img/卡点' && ! has "$(cat "$T/um/sum.neg")" '没抓到'; r=$((r | $?))
+  ok "量数负向核对：撤掉埋点像素与视口外藏图的破图豁免，真排版里 n22、n23、n24 变误报、d23 照旧抓到 $(head -c 500 "$T/um/sum.neg")" $r
 fi
 # 文档口径：旧冲突词清零（DU2、严禁硬切、孤岛卡片、禁静态分割线）
 oldhit="$(grep -nE 'DU2|严禁硬切|孤岛卡片|禁止每屏各自为政|仅用静态横线或分割线硬切' "$H/assets/ui/direction.md" "$H/assets/ui/polish.md" "$H/assets/ui/brief-ui.md" "$H/assets/design-team/ia-interaction.md" "$H/assets/design-team/dual-track.md" "$H/assets/design-team/visual-system.md" "$H/assets/design-team/ui-critic.md" || true)"

@@ -116,6 +116,9 @@
       if (tag(e.el) === "IMG" && e.el.complete === true && e.el.naturalWidth === 0) {
         const src = String(attr(e.el, "src") || "").trim(), srcset = String(attr(e.el, "srcset") || "").trim();
         if (!src && !srcset) continue;
+        // 埋点像素（渲染出来宽高都不超过 2px）和整张落在视口左边、上边、右边外面的藏图（left:-9999px 这类）：不是给人看的正文图，404 了也不报。纵向还在下面的破图照报
+        if (e.b[2] <= 2 && e.b[3] <= 2) continue;
+        if (e.b[0] + e.b[2] <= 0 || e.b[1] + e.b[3] <= 0 || ((view.innerWidth || 0) > 0 && e.b[0] >= view.innerWidth)) continue;
         const outside = e.b[1] >= (view.innerHeight || 0) || e.b[1] + e.b[3] <= 0;
         const customLazy = LAZY_DATA.some((n) => attr(e.el, n) !== null);
         const lazyWaiting = customLazy && (!src || /^data:/i.test(src) || outside);
