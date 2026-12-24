@@ -82,3 +82,4 @@ mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdic
 - “记 INCONCLUSIVE”后面的原因才是这次验的依据（没带令牌、体检不是 0、没写体检），只看到 INCONCLUSIVE 不算分得清。
 - 挂上的条件在 `_tmp/factory/holds/<分支名>`（合并前）和同目录的 `.release`（发版前）；一块跑完要再看一眼：逐条挂的地图行带“没走到的功能地图行：”前缀（改动碰到地图里列着的文件的，后面点着“改动碰到了 <文件>”），写着无关的只有一条“验收人判定无关的地图行（N 行）：…”，`must-real.txt` 的行原样。不兑现，`fac land` 不合合并前那类，`fac ready` 拦发版前那类。
 - 证据一律写工作树 `_tmp/evidence/`（相对路径，不写主控机绝对路径）；本机、沙箱、远端、插件一样，拉回时带回，`fac accept` 收尾搬进证据目录。证据没拉回、拉回来了但没有这一轮的 verdict、verdict 轮次不对是三种结果。
+- `--separate-git-dir` 仓（`.git` 是文件、指向外部 git 目录）下 `fulltest.project_root` 仍解析到真主工作树而不是 gitdir 上一级，所以验收收尾后看水位线的 `fac hook stop` 与 `fac health` 照常命中主工作树那份记录；这条由 `scripts/selfcheck/wakehook.sh` 23b 样本（真仓夹具）覆盖。
