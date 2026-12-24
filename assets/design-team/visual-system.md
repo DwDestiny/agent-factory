@@ -26,9 +26,11 @@
 - 令牌根路径：`.factory/design/<模块>/tokens.json`、`.factory/design/<模块>/tokens.css`。
 
 ### 2. 关键页可运行高保真样板（Golden Reference）
-- 选主场景关键页（至少首屏 + 一个核心列表/表单/操作流），交可直接用浏览器打开的静态 HTML/CSS 或组件参考实现，放 `.factory/design/<模块>/golden/`。
+- 样板清单覆盖：主场景首页 + ≥1 二级页/详情或弹窗 + ≤430px 窄屏边界，交可直接用浏览器打开的静态 HTML/CSS 或组件参考实现，放 `.factory/design/<模块>/golden/`。
 - 带**真实脱敏样例数据**：长名字、大数、空值、错误与加载可切换，提供状态开关；不写 lorem/张三式假数据。
-- 必须能跑 `fac ui shots`（产出 `manifest.json` 与 `measure.json`；核对意见用 `fac ui check`）零卡点：0 重叠、0 文字截断/横向溢出、0 控制台报错、对比度达标、点击区域够大，桌面与移动双宽截图齐全。
+- 必须能跑 `fac ui shots`（产出 `manifest.json` 与 `measure.json`；核对意见用 `fac ui check`）零卡点：脚本硬护栏只拦 100% 客观故障与 `<2:1` 对比度（整页横向溢出、无省略号截断、大块重叠、破图、`lorem ipsum`/`[object Object]` 客观占位漏出、控制台/页面报错、窄屏点击区 `<16px`），桌面与移动双宽及 ≤430px 窄屏边界截图齐全。
+- 令牌目标仍为正文对比度 ≥4.5:1、大字 ≥3:1；`TODO:`/`FIXME:`、独立渲染值 `undefined`/`NaN` 与其他 `level:"改善"`、主观气质交强审美模型按 `assets/design-team/ui-critic.md` 6 条一次终审。
+- 工人只采证（`fac ui shots` 交截图/`manifest.json`/`measure.json`），严禁自评 `VERIFIED` 或自判优雅。
 - 样板是工厂工人的定稿基准：页面按它接线，不私改布局骨架与交互层级。
 
 ### 3. 修正旧思路
@@ -37,7 +39,8 @@
 ## 自检清单
 - [ ] `tokens.json` 与 `tokens.css` 变量同名、无野值；颜色/字号/间距/圆角/阴影/断点齐全。
 - [ ] 浅/深主题、桌面/移动双宽都过对比度（正文 ≥4.5:1，大字 ≥3:1）与焦点可见。
-- [ ] 关键页样板可运行、状态可切、`fac ui shots`（`manifest.json` / `measure.json`）零卡点。
+- [ ] 样板覆盖主场景首页 + ≥1 二级页/详情或弹窗 + ≤430px 窄屏边界，可运行、状态可切、`fac ui shots`（`manifest.json` / `measure.json`）零卡点。
+- [ ] 工人只采证、不自评 `VERIFIED` 或自判优雅，终审交强审美模型按 `ui-critic.md` 6 条一次完成。
 - [ ] 脱敏数据保留真实长尾，不出现假数据与占位图。
 - [ ] 交付路径与定稿记录写进 `.factory/ui.tsv`（由主幕僚冻结）。
 
