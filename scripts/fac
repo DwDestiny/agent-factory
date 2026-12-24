@@ -2575,7 +2575,7 @@ trial)
 repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" "$@" ;;
 ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交。
-  # --beta 发测试版：测试期就是拿来给人试的，发版前条件和整版体验只提醒、不拦，转正式版时再拦
+  # --beta 发测试版：发版前条件和整版体验只提醒、转正式版时再拦；完整测试走分级硬闸，直推和非文档领先照样拦
   beta=""; ra=(); for a in "$@"; do case "$a" in --beta) beta=测试版;; *) ra+=("$a");; esac; done; set -- ${ra[@]+"${ra[@]}"}
   if [ -s "$FD/start.json" ] && python3 -c 'import json,sys
 try: d=json.load(open(sys.argv[1],encoding="utf-8"))
@@ -2589,7 +2589,7 @@ sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$FD/start.
   rp="$(release_pending)"; [ -z "$rp" ] || { [ -n "$beta" ] && later "发版前条件没兑现"$'\n'"$rp"; } || block 发版条件 "$sha" "这一版的发版前条件还没兑现（references/release.md）："$'\n'"$rp"
   scope_require; tv="$(cur_ver)"
   # 完整测试硬闸：大版本发版前、结束工厂任务前、用户说完整测试都要过（references/acceptance.md、references/release.md）。
-  # 正式大版本放行（非 --beta、不是 x.y.z 末位修 bug 版、有验收 skill、排过版本）要有当前 HEAD 的 VERIFIED 且四维全过记录；--beta 只提醒不拦
+  # 正式大版本放行（非 --beta、不是 x.y.z 末位修 bug 版、有验收 skill、排过版本）要有当前 HEAD 的 L3 VERIFIED 且四维全过记录；--beta 走 auto 分级硬闸，纯文档放行并提醒转正补 L3
   ft_plan=0
   if [ -f "$(scope_file)" ] && [ -n "$tv" ]; then
     for ftf in "$ROOT"/.agents/skills/verify-*/SKILL.md; do [ -f "$ftf" ] && { ft_plan=1; break; }; done
@@ -3442,40 +3442,19 @@ print("%d %d" % (hi,pend))' "$CFG" 2>/dev/null || :)"
   fi
   [ "$dhrc" = 1 ] && bad=1
   codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || ui_emit res yellow "快捷命令还没装：fac commands（不想要就在 ${CFG}/config 写 FAC_COMMANDS=off）"
-  # 成品水位线告警（#157）：仅启用水位线的项目检查；队空领先非文档时红告警
-  wl_enabled=0
-  if [ -s "$FD/fulltest.tsv" ]; then wl_enabled=1
-  else
-    for vsk in "$ROOT"/.agents/skills/verify-*/SKILL.md "$ROOT"/.claude/skills/verify-*/SKILL.md; do
-      [ -f "$vsk" ] || continue
-      if python3 - "$ROOT/.factory/impact.json" <<'PYWL'
-import json, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(1)
-chains = d.get("chains") if isinstance(d, dict) else None
-sys.exit(0 if isinstance(chains, list) and len(chains) > 0 else 1)
-PYWL
-      then wl_enabled=1; break; fi
-    done
-  fi
-  if [ "$wl_enabled" = 1 ]; then
-    wl_json="$(python3 "$HERE/fulltest.py" waterline --root "$ROOT" --json 2>/dev/null)"
-    wl_ahead="$(printf '%s' "$wl_json" | python3 -c 'import sys,json
+  # 成品水位线告警（#157）：启用条件和主检出归一口径只在 fulltest.waterline_active；队空领先非文档时红告警
+  wl_json="$(python3 "$HERE/fulltest.py" waterline --root "$ROOT" --json 2>/dev/null)"
+  wl_row="$(printf '%s' "$wl_json" | python3 -c 'import sys,json
 try: d=json.load(sys.stdin)
 except Exception: d={}
-print("true" if d.get("ahead") else "false")')"
-    wl_reason="$(printf '%s' "$wl_json" | python3 -c 'import sys,json
-try: d=json.load(sys.stdin)
-except Exception: d={}
-print(d.get("reason",""))')"
-    if [ "$wl_ahead" = "true" ]; then
-      if [ "$qnum" = 0 ] && [ "$rnum" = 0 ]; then
-        ui_emit bad red "【要处理】${wl_reason} → fac fulltest --tier auto"; bad=1
-      else
-        ui_emit run yellow "成品水位线：${wl_reason}"
-      fi
+reason=str(d.get("reason","")).replace("\t"," ").replace("\n"," ")
+print("%s\t%s\t%s" % ("true" if d.get("active") else "false", "true" if d.get("ahead") else "false", reason))')"
+  IFS=$'\t' read -r wl_active wl_ahead wl_reason <<<"$wl_row"
+  if [ "$wl_active" = "true" ] && [ "$wl_ahead" = "true" ]; then
+    if [ "$qnum" = 0 ] && [ "$rnum" = 0 ]; then
+      ui_emit bad red "【要处理】${wl_reason} → fac fulltest --tier auto"; bad=1
+    else
+      ui_emit run yellow "成品水位线：${wl_reason}"
     fi
   fi
   unot="$(bash "$HERE/update.sh" notice 2>&1)"; if [ -n "$unot" ]; then while IFS= read -r unl; do [ -n "$unl" ] && ui_emit res yellow "$unl"; done <<<"$unot"; fi

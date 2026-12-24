@@ -11,7 +11,7 @@
 带界面改动核设计冻结包与`fac ui`证据。
 
 ## 完整测试
-`fac fulltest [--tier auto|L1|L2|L3]` 核 skill/地图/账户，`--dry-run` 只落盘；`check` 核令牌、`体检：0`、证据、四维与 `must-walk.json` 必走清单，记 `_tmp/factory/fulltest.tsv`；`fac accept` 共用同一机核降级；正式版 `fac ready` 要 HEAD VERIFIED（`FAC_NO_FULLTEST=理由` 记 `bypass.tsv`），`--beta` 走分级硬闸（水位线领先非文档/无回执直推时拦，纯文档放行并提醒转正补 L3）。
+`fac fulltest [--tier auto|L1|L2|L3]` 核 skill/地图/账户，`--dry-run` 只落盘；`check` 核令牌、`体检：0`、证据、四维与 `must-walk.json`，记 `fulltest.tsv`；`fac accept` 共用机核降级；正式版 `fac ready` 要 HEAD VERIFIED（`FAC_NO_FULLTEST=理由` 记 `bypass.tsv`），`--beta` 走分级硬闸（非文档/无回执直推拦，纯文档放行并提醒补 L3）。
 
 ## fac accept 怎么核
-机器核 verdict、证据目录、令牌、体检退出码、冲突、跳过的地图行、`must-real.txt`。样板见 `.factory/config` 的 `FAC_SAMPLES`；第 3 次验收写共同前提（`references/bug-fix.md`）。环境失败只认 fac 写的和 `load.txt`，退 75 不算。
+机器核 verdict、证据目录、令牌、体检退出码、冲突、跳过的地图行、`must-real.txt`；`must-real.txt` 每行挂条件，行首“发版前：”转本版清单，`fac ready` 拦。样板见 `.factory/config` 的 `FAC_SAMPLES`；第 3 次验收写共同前提（`references/bug-fix.md`）。环境失败只认 fac 写的和 `load.txt`，退 75 不算。

@@ -1543,3 +1543,166 @@ has "$wk_conc_fbout" "秒，已接管原归属会话 session-A" || wk_conc_bad="
 if has "$wk_conc_fbout" "session-A 秒"; then wk_conc_bad="$wk_conc_bad force仍输出旧语序"; fi
 [ -z "$wk_conc_bad" ]; rc32=$?
 ok "并发 claim 与接管回执·10 个无 --force claim 同时起严格 1 个退 0、9 个退 2，落盘 lead-session session_id 等于唯一成功者；claim --force 输出“有效期 N 秒，已接管原归属会话 session-A”且不含“session-A 秒” $wk_conc_bad" $rc32
+
+
+# 23. v014-b5 返工回归：队空成品水位线 Stop 拦截。主检出与 linked worktree 都归一到主检出口径；
+#     仅靠 fulltest.tsv 启用时，无回执直推三格式拦；纯文档/水位线已齐/未启用/旁观/防死循环/FAC_NO_WAKE_HOOK 放行且 Stop 零写盘
+python3 - "$H" "$F" "$T/wlstop-fixture" > "$T/wlstop.out" 2>&1 <<'PYWLSTOP'
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+H, F, BASE = sys.argv[1], sys.argv[2], sys.argv[3]
+
+
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+
+
+def run(*a, cwd=None, text_in=None, env=None, ok=True):
+    p = subprocess.run(list(a), cwd=cwd, input=text_in, text=True, capture_output=True, timeout=30, env=env)
+    if ok and p.returncode != 0:
+        raise SystemExit("命令没过 %s：rc=%s out=%s err=%s" % (a, p.returncode, p.stdout[-500:], p.stderr[-500:]))
+    return p
+
+
+def write(root, rel, text):
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def snapshot():
+    out = {}
+    for root in (R, W):
+        for sub in (".factory", "_tmp"):
+            base = os.path.join(root, sub)
+            key0 = os.path.join(root, sub)
+            if not os.path.exists(base):
+                out[key0] = None
+                continue
+            for dp, ds, fns in os.walk(base):
+                ds[:] = sorted(ds)
+                rel = os.path.relpath(dp, root)
+                st = os.stat(dp)
+                out["d\t" + rel] = st.st_mtime_ns
+                for fn in sorted(fns):
+                    p = os.path.join(dp, fn)
+                    relf = os.path.relpath(p, root)
+                    try:
+                        st = os.stat(p)
+                        with open(p, "rb") as f:
+                            digest = hashlib.sha256(f.read()).hexdigest()
+                        out["f\t" + relf] = (st.st_size, st.st_mtime_ns, digest)
+                    except OSError as e:
+                        out["f\t" + relf] = ("err", str(e))
+    return out
+
+
+def stop(root, fmt, extra=None, env_extra=None):
+    payload = {"cwd": root}
+    if extra:
+        payload.update(extra)
+    env = os.environ.copy()
+    env.pop("FAC_NO_WAKE_HOOK", None)
+    if env_extra:
+        env.update(env_extra)
+    before = snapshot()
+    p = run("bash", F, "hook", "stop", "--format", fmt, "--root", root,
+            text_in=json.dumps(payload), env=env, ok=False)
+    after = snapshot()
+    chk(before == after, "Stop 钩子写盘了（%s %s）" % (root, fmt))
+    return p
+
+
+def expect_empty(root, fmt, extra=None, env_extra=None, label=""):
+    p = stop(root, fmt, extra=extra, env_extra=env_extra)
+    body = p.stdout.strip()
+    chk(p.returncode == 0 and body == "{}", "%s应放行 {}：rc=%s out=%s err=%s" % (label, p.returncode, body, p.stderr.strip()))
+
+
+os.makedirs(BASE, exist_ok=True)
+bare = os.path.join(BASE, "wl.git")
+run("git", "init", "-q", "--bare", bare)
+R = os.path.join(BASE, "main")
+run("git", "clone", "-q", bare, R)
+run("git", "config", "user.name", "t", cwd=R)
+run("git", "config", "user.email", "t@example.invalid", cwd=R)
+write(R, ".gitignore", "_tmp/\n")
+write(R, ".factory/config", "FAC_UI=no\nFAC_BASE=main\n")
+write(R, ".agents/skills/verify-ft/SKILL.md", "---\nname: verify-ft\ndescription: d\n---\n")
+write(R, "src.py", "x=1\n")
+write(R, "README.md", "说明\n")
+run("git", "add", "-A", cwd=R)
+run("git", "commit", "-qm", "init", cwd=R)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=R)
+run("git", "fetch", "-q", "origin", cwd=R)
+base_sha = run("git", "rev-parse", "HEAD", cwd=R).stdout.strip()
+dims = "能通=过;能用=过;好用=过;好看=过"
+write(R, "_tmp/factory/fulltest.tsv", "2026-01-01T00:00:00Z\t1\t%s\teng\tVERIFIED\t%s\t\t/ev\n" % (base_sha, dims))
+write(R, "src.py", "x=2\n")
+run("git", "add", "src.py", cwd=R)
+run("git", "commit", "-qm", "code direct", cwd=R)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=R)
+run("git", "fetch", "-q", "origin", cwd=R)
+head = run("git", "rev-parse", "HEAD", cwd=R).stdout.strip()
+os.makedirs(os.path.join(R, ".factory", "queue"), exist_ok=True)
+W = os.path.join(BASE, "linked")
+run("git", "worktree", "add", "-q", "--detach", W, "HEAD", cwd=R)
+chk(not os.path.exists(os.path.join(W, ".factory", "queue")), "linked worktree 里不应有运行态 queue，夹具没搭对")
+chk(not os.path.exists(os.path.join(W, "_tmp/factory/fulltest.tsv")), "linked worktree 里不应有 fulltest.tsv，夹具没搭对")
+
+# 正例：主检出与 linked worktree 都按主检出的 fulltest.tsv 启用水位线，队空无回执直推三格式拦下。
+for root in (R, W):
+    for fmt in ("agy", "claude", "plain"):
+        p = stop(root, fmt)
+        text = p.stdout.strip()
+        chk("【无回执直推】" in text and "fac fulltest --tier auto" in text,
+            "%s %s 没透出直推和补救命令：rc=%s out=%s err=%s" % (root, fmt, p.returncode, text, p.stderr.strip()))
+        if fmt == "plain":
+            chk(p.returncode == 2, "plain 应退 2：rc=%s" % p.returncode)
+        else:
+            chk(p.returncode == 0, "%s 应退 0：rc=%s" % (fmt, p.returncode))
+            data = json.loads(text)
+            want = "continue" if fmt == "agy" else "block"
+            chk(data.get("decision") == want and set(data) == {"decision", "reason"},
+                "%s 判定不对：%r" % (fmt, data))
+
+# 防死循环与总开关先放行，不碰水位线。
+expect_empty(W, "claude", extra={"stop_hook_active": True}, label="stop_hook_active")
+expect_empty(W, "agy", env_extra={"FAC_NO_WAKE_HOOK": "1"}, label="FAC_NO_WAKE_HOOK")
+
+# 旁观会话：归属 session-A 且有同会话新鲜 working 心跳，session-B 放行。
+run("bash", F, "hook", "claim", "--root", R, "--session-id", "session-A")
+run("bash", F, "hook", "heartbeat", "--root", R, "--state", "working", "--session-id", "session-A")
+expect_empty(R, "agy", extra={"conversation_id": "session-B"}, label="旁观会话")
+expect_empty(W, "agy", extra={"conversation_id": "session-B"}, label="linked 旁观会话")
+
+# 水位线补齐到当前提交：不再有领先非文档，放行。
+with open(os.path.join(R, "_tmp/factory/fulltest.tsv"), "a", encoding="utf-8") as f:
+    f.write("2026-01-01T00:00:01Z\t1\t%s\teng\tVERIFIED\t%s\t\t/ev\n" % (head, dims))
+expect_empty(R, "agy", label="水位线已齐")
+expect_empty(W, "agy", label="linked 水位线已齐")
+
+# 之后只推纯文档：仍放行。
+with open(os.path.join(R, "README.md"), "a", encoding="utf-8") as f:
+    f.write("补充说明\n")
+run("git", "add", "README.md", cwd=R)
+run("git", "commit", "-qm", "docs direct", cwd=R)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=R)
+run("git", "fetch", "-q", "origin", cwd=R)
+expect_empty(R, "agy", label="纯文档领先")
+expect_empty(W, "claude", label="linked 纯文档领先")
+
+# 拿掉 fulltest.tsv 且没有 impact.json chains：水位线未启用，不误拦。
+os.rename(os.path.join(R, "_tmp/factory/fulltest.tsv"), os.path.join(BASE, "fulltest-off.tsv"))
+expect_empty(R, "agy", label="未启用仓")
+expect_empty(W, "agy", label="linked 未启用仓")
+print("wakehook waterline ok")
+PYWLSTOP
+r=$?; [ $r = 0 ] || cat "$T/wlstop.out"
+ok "Stop 钩子水位线：主检出与 linked worktree 仅靠主检出 fulltest.tsv 启用时，队空无回执直推 agy/claude/plain 一致拦截并透出补救命令；纯文档、水位线已齐、未启用仓、旁观会话、stop_hook_active、FAC_NO_WAKE_HOOK 都放行 {} 且零写盘" $r
