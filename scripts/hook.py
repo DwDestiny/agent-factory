@@ -41,6 +41,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import places  # noqa: E402   # scripts/places.py：PROJECT_KEYS/MACHINE_KEYS 名单与配置读法只在那里
 import pump  # noqa: E402
+import fulltest  # noqa: E402
 
 AGY_KEY = "fac-wake-guard"
 CLAUDE_MARKER = "hook stop --format claude"
@@ -106,6 +107,33 @@ def is_factory(root):
         return False
     return (os.path.exists(os.path.join(root, ".factory", "queue"))
             or os.path.exists(os.path.join(root, ".factory", "pump")))
+
+def _waterline_active(root):
+    """只读核对与 fac health 完全相同的成品水位线启用条件。"""
+    if not root:
+        return False
+    fts = os.path.join(root, "_tmp", "factory", "fulltest.tsv")
+    try:
+        if os.path.getsize(fts) > 0:
+            return True
+    except OSError:
+        pass
+    skill_found = False
+    for base in (".agents", ".claude"):
+        import glob as _glob
+        if _glob.glob(os.path.join(root, base, "skills", "verify-*", "SKILL.md")):
+            skill_found = True
+            break
+    if not skill_found:
+        return False
+    impact = os.path.join(root, ".factory", "impact.json")
+    try:
+        with open(impact, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    chains = data.get("chains") if isinstance(data, dict) else None
+    return isinstance(chains, list) and len(chains) > 0
 
 
 def read_payload():
@@ -781,6 +809,24 @@ def cmd_stop(args):
             print("非主管会话，已放行")
         return 0
     if not stop_triggered(stats):
+        if (stats.get("running", 0) == 0 and stats.get("queued", 0) == 0
+                and stats.get("unread", 0) == 0 and _waterline_active(root)):
+            try:
+                data = fulltest.waterline_data(root)
+            except Exception:
+                data = {}
+            if data.get("ahead"):
+                reason = data.get("reason", "")
+                required = data.get("required_tier", "L3")
+                msg = "%s；需要 %s 成品验 → fac fulltest --tier auto" % (reason, required)
+                if fmt == "agy":
+                    _json_out({"decision": "continue", "reason": msg})
+                    return 0
+                if fmt == "claude":
+                    _json_out({"decision": "block", "reason": msg})
+                    return 0
+                print(msg)
+                return 2
         if fmt in ("agy", "claude"):
             _json_out({})
         else:
