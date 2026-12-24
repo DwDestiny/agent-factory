@@ -4,9 +4,9 @@
 
 | 形态 × 入口 | 状态 |
 |---|---|
-| 本机命令行 × `fac fulltest [--ver] [--account] [--engine] [--dry-run]` 生成任务书并走 `fac add` | 本文件覆盖 |
-| 本机命令行 × `fac fulltest check <证据目录> --round <令牌> [--sha] [--ver] [--account] [--engine] [--record]` 核四维并记 `fulltest.tsv` | 本文件覆盖 |
-| 本机命令行 × `fac fulltest status [--sha/--ver] [--json]`、`fac fulltest gate --sha <提交>` | 本文件覆盖 |
+| 本机命令行 × `fac fulltest [--ver] [--account] [--engine] [--tier auto\|L1\|L2\|L3] [--base <ref>] [--dry-run]` 分级定档、生成任务书和 `must-walk.json` 并走 `fac add` | 本文件覆盖 |
+| 本机命令行 × `fac fulltest check <证据目录> --round <令牌> [--must-walk <路径>] [--tier] [--chains] [--peer-shas] [--record]` 核四维与必走清单并记 `fulltest.tsv` | 本文件覆盖 |
+| 本机命令行 × `fac fulltest status [--sha/--ver] [--json]`、`fac fulltest gate --sha <提交> [--tier auto] [--check-direct-push]`、内部 `waterline` 成品水位线 | 本文件覆盖 |
 | 本机命令行 × `fac ready` 正式大版本硬闸（`--beta` 只提醒，`FAC_NO_FULLTEST` 记 `bypass.tsv`） | 本文件覆盖 |
 | 真项目的测试 skill、独立测试账户与真工人全流程 | 替身盖不住；要到项目真环境复验 |
 
@@ -14,7 +14,13 @@
 
 `scripts/fac` 的 `fulltest)` 调 `scripts/fulltest.py`，任务书模板在 `assets/examples/brief-fulltest.md`。`fac fulltest` 先找项目 `.agents/skills/verify-*/SKILL.md` 及 `features/` 地图；缺 skill 或地图退 2 并提示先 `fac verifier`。项目配置读 `.factory/config` 的 `FAC_UI`、`FAC_TEST_ACCOUNT`：`FAC_UI=no` 是纯命令行项目，缺账户按“本地临时夹具”记；有界面项目必须给专用测试账户（`--account`、`FAC_TEST_ACCOUNT` 或 verdict 的 `测试账户：`），空值或 `<...>` 占位一律拦下。生成的 `_tmp/factory/fulltest/brief.md` 默认调 `fac add fulltest` 入队，`--dry-run` 只落盘不入队。
 
-`check` 核 verdict 第一行、这一轮令牌、体检 `0`、至少一份非空证据（`verdict`/`load.txt`/`must-real.txt` 不算证据）、四维（能通/能用/好用/好看）全为“过”和有效账户；缺一维或“过/不过”占位写法降 `INCONCLUSIVE`，任一维“不过”降 `NOT_VERIFIED`。`--record` 追加 8 列 `_tmp/factory/fulltest.tsv`（ts、ver、sha、engine、verdict、dims、account、evidence_dir）。`fac ready` 正式大版本时用 `fulltest.py gate --sha <HEAD>` 硬拦；`--beta` 只提醒；`FAC_NO_FULLTEST=理由` 记 `bypass.tsv`。linked worktree 与主检出共用同一份 `_tmp/factory/fulltest/` 和 `fulltest.tsv`。
+生成任务书前按 `scripts/impact_chains.py` 定档：`--tier auto`（默认）用 `--base`、最近一次 VERIFIED 水位线或 `origin/$FAC_BASE` 计算 L1/L2/L3；显式档位只许升不许降。`_tmp/factory/fulltest/must-walk.json` 原子写入 schema 1、`tier/reason/sha/base/chains/maps/assertions/peer_shas/missing_peers/doc_only/graph`；L3 仍是全部功能地图和 `FAC_INCR_ACCEPT=off`，L2 只收命中链路归一化后的地图，L1 是局部范围。`missing_peers` 非空时任务书明确要求写进 `must-real.txt`。机械断言分 `ui_hard`/`e2e_flow`/`cli_exec`/`restart_persist` 四类，证据文件名带类型或断言名，或 verdict 写明实跑结果。
+
+`check` 核 verdict 第一行、这一轮令牌、体检 `0`、至少一份非空证据（`verdict`/`load.txt`/`must-real.txt` 不算证据）、四维（能通/能用/好用/好看）全为“过”和有效账户；缺一维或“过/不过”占位写法降 `INCONCLUSIVE`，任一维“不过”降 `NOT_VERIFIED`。`check` 缺省探测 `_tmp/factory/fulltest/must-walk.json`（也可 `--must-walk` 指定）并复用同一真源 `verify_must_walk()` / 内部子命令 `verify-must-walk`：必走地图被写入 `跳过的地图行：`（或 `跳过：`）、没有非空证据、机械断言既无对应证据也无实跑结果，或者清单 JSON 损坏，都 fail-closed；即便首行写 `VERIFIED` 也强制降级，绝不放行。清单文件不存在时按旧活兼容。
+
+`--record` 追加 `_tmp/factory/fulltest.tsv`：分级或带链路/兄弟仓元数据的新记录为 11 列（ts、ver、sha、engine、verdict、dims、account、evidence_dir、tier、chains、peer_shas；chains 逗号拼、peer_shas 紧凑 JSON），读取层同时兼容旧 8 列并按 `tier=L3, chains="", peer_shas="{}"` 补齐；`status --json` 透出 `tier`、链条清单与 `peer_shas`（另有 `chains_raw`/`peer_shas_raw`）。`fac ready` 正式大版本时用 `fulltest.py gate --sha <HEAD>` 硬拦，缺省 `tier=L3` 行为不变；`--beta` 只提醒；`FAC_NO_FULLTEST=理由` 记 `bypass.tsv`。linked worktree 与主检出共用同一份 `_tmp/factory/fulltest/` 和 `fulltest.tsv`。
+
+`gate --tier auto` 先找当前提交祖先链上的 VERIFIED 成品水位线：之后只有纯文档/版本号提交就放行；有非文档改动则用 `impact_chains.compute_chains()` 算所需档位，当前提交已有四维全过、账户有效且记录档位不低于所需档位的 VERIFIED 才退 0。`audit_unreceipted_commits()` 会对照 `_tmp/factory/landed.tsv` 和 `_tmp/factory/receipts/v2-*` 查无异族 VERIFIED 回执或合入记录的直推提交，提示带 `【无回执直推】`。内部 `python3 scripts/fulltest.py waterline --root <dir> [--base <分支>] [--json]` 输出 `ahead/last_verified_sha/target_sha/required_tier/unreceipted/reason`，供 `fac health` 与 Stop 钩子复用，不复制逻辑。
 
 ## 怎么操作
 
@@ -49,6 +55,8 @@ fenv fulltest gate --sha "$(git rev-parse HEAD)"
 
 ## 容易看错的地方
 
+- `--tier` 写 L1/L2 不是降档开关：`impact_chains` 只允许升档；L2 的链路地图认不出项目真实路径时不静默丢弃，空清单回退 L3 全量。
+- 必走清单机核只看 `must-walk.json`：旧活没有这份文件照兼容放行；文件损坏是坏输入，按不过处理。`跳过：`/`跳过的地图行：` 命中任一必走地图，首行 `VERIFIED` 也会降 `INCONCLUSIVE`（四维有“不过”则 `NOT_VERIFIED`）。
 - 占位账户 `<...>`、空值不算账户；只有 `FAC_UI=no`（纯命令行项目）才允许空账户记“本地临时夹具”。有界面项目必须显式给专用测试账户，不得使用生产/真实客户账号。
 - 四维必须每维明确写“过”；模板原句“过/不过 + 证据”不会被当成过，会判“无效/缺”，不能记 VERIFIED。
 - `check` 缺一维降 `INCONCLUSIVE`，任一维“不过”降 `NOT_VERIFIED`；同一提交最新一条记录说了算（先 VERIFIED 后 NOT_VERIFIED 会被 status 和 `fac ready` 一致拦下）。
