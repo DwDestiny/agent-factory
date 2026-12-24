@@ -7,8 +7,10 @@
       查不了退 3；泵每 10 分钟查一次，存 ~/.config/factory/quota/<家>.json，超过 30 分钟不算数。
 选人：避开作者家、在歇的、并发满的 → 免费先（几家免费轮着来，不同模型优先岔开）→ 订阅按家族和
       归一化近期负载均衡穿插（同家族选最宽裕代表，健康无 quota 不饿死；最宽裕代表用到 70% 时排到
-      健康无 quota 订阅家族之后）→ 按量最后；任何窗口用过 85% 只留给优先/最前，95% 停派；
-      查不到额度的按最近派过的件数排。FAC_PREFER 点名的仍最先，过 85% 让开。
+      健康无 quota 订阅家族之后）→ 按量最后；任何窗口用过 85%（FAC_QUOTA_WARN_PCT）只警示 +
+      同档降权（同一档里让给更宽裕的），到 95%（FAC_QUOTA_STOP_PCT）或 100% 才停派；
+      查不到额度的按最近派过的件数排。FAC_PREFER 点名的仍最先，过警示线让开（只剩它照旧选中）。
+      FAC_PICK_MODE=efficiency（缺省）按分角色有效率与体量/返工把作者活优先升给健康订阅，cost 是纯成本排序。
 作者：写过同一条分支的工人记成一组；“改动作者：”可以写空格隔开的几家，没写的从 tally 记录和 out-* 找全。
 """
 import datetime
@@ -77,6 +79,47 @@ def _cfg(key):
     except OSError:
         pass
     return ""
+
+
+def quota_thresholds():
+    """额度两条线：警示线（只提示 + 同档降权，不停派）与停派线；非法/越界一律回退 (85.0, 95.0)。
+    85% 从不硬拦：唯一的目的就是让同档里更宽裕的那家先上，以及提醒主控该看一眼账。"""
+    raw_w = _cfg("FAC_QUOTA_WARN_PCT")
+    raw_s = _cfg("FAC_QUOTA_STOP_PCT")
+    try:
+        warn = float(raw_w) if raw_w else HIGH_PCT
+    except (TypeError, ValueError):
+        warn = HIGH_PCT
+    try:
+        stop = float(raw_s) if raw_s else STOP_PCT
+    except (TypeError, ValueError):
+        stop = STOP_PCT
+    if not (math.isfinite(warn) and math.isfinite(stop)) or not (0.0 < warn < stop <= 100.0):
+        return HIGH_PCT, STOP_PCT
+    return warn, stop
+
+
+def warn_pct():
+    return quota_thresholds()[0]
+
+
+def stop_pct():
+    return quota_thresholds()[1]
+
+
+def pick_mode():
+    """FAC_PICK_MODE=efficiency|cost（缺省 efficiency）：效率优先先保稳态，cost 是纯成本排序。"""
+    return "cost" if (_cfg("FAC_PICK_MODE") or "").strip().lower() == "cost" else "efficiency"
+
+
+def free_max_lines():
+    """FAC_FREE_MAX_LINES：免费池接的作者活最多这么多行（缺省 300）；超了优先升给健康订阅。"""
+    raw = _cfg("FAC_FREE_MAX_LINES")
+    try:
+        n = int(float(raw))
+    except (TypeError, ValueError):
+        return 300
+    return n if n >= 1 else 300
 
 
 def engine_script(engine):
@@ -330,17 +373,15 @@ def quota_exhausted_until(q, now=None):
     return max(w["reset"] for w in ws) if ws else 0
 
 
-def quota_block_reason(q, priority=False, treat_85=True):
-    """额度是不是挡住这家：100% 一律停派；95% 停派；85% 只给标了优先/最前的活。"""
+def quota_block_reason(q, priority=False, treat_85=False):
+    """额度是不是挡住这家：100% 一律停派；停派线（缺省 95%）停派；警示线（缺省 85%）只提示、降权，从不硬拦。"""
     s = quota_summary(q)
     if not s:
         return ""
     if exhausted_windows(q):
         return "额度用完 100%，停派"
-    if s["max_used"] >= STOP_PCT:
-        return "额度用过 95%，停派"
-    if treat_85 and s["max_used"] >= HIGH_PCT and not priority:
-        return "额度用过 85%，只留给标了优先的活"
+    if s["max_used"] >= stop_pct():
+        return "额度用过 {}%，停派".format(_fmt_pct(stop_pct()))
     return ""
 
 
@@ -843,8 +884,9 @@ def quota_reset_for(q, threshold, now=None):
 
 def quota_block_line(engine, q, priority=False, now=None):
     """额度挡住这家时的一行原因（含几点重置）：(话, 恢复时刻, 类别)。不挡返回 ("", 0, "")。
-    100% 一律停派（标了优先/最前也一样，类别与 95% 同一个 "quota95"，下游 pinned_wait/long-cooled/patrol 都认）；
-    95% 停派；85% 只留给标了优先/最前的活。窗口过了重置时刻按归零算。"""
+    只有 100% 与停派线（缺省 95%）硬拦（标了优先/最前也一样，类别都是 "quota95"，下游 pinned_wait/long-cooled/patrol 都认）；
+    警示线（缺省 85%）到停派线之间一律放行、照常派工——只由 select_engine 同档降权、report_line 打一行提示。
+    窗口过了重置时刻按归零算。"""
     now = time.time() if now is None else now
     s = quota_summary(q, now)
     if not s:
@@ -855,14 +897,11 @@ def quota_block_line(engine, q, priority=False, now=None):
         names = "、".join(sorted({w["name"] for w in ex if w["name"]})) or "额度"
         at = "，{} 重置".format(_fmt_reset(until)) if until else ""
         return "{}：{} 已用 100%，额度用完，停派{}".format(engine, names, at), until, "quota95"
-    if s["max_used"] >= STOP_PCT:
-        until = quota_reset_for(q, STOP_PCT, now)
+    stop = stop_pct()
+    if s["max_used"] >= stop:
+        until = quota_reset_for(q, stop, now)
         at = "，{} 重置".format(_fmt_reset(until)) if until else ""
-        return "{}：额度用过 95%，停派，等 {} 的额度恢复{}".format(engine, engine, at), until, "quota95"
-    if s["max_used"] >= HIGH_PCT and not priority:
-        until = quota_reset_for(q, HIGH_PCT, now)
-        at = "，{} 重置".format(_fmt_reset(until)) if until else ""
-        return "{}：额度用过 85%，只留给标了优先的活{}".format(engine, at), until, "quota85"
+        return "{}：额度用过 {}%，停派，等 {} 的额度恢复{}".format(engine, _fmt_pct(stop), engine, at), until, "quota95"
     return "", 0, ""
 
 
@@ -1258,8 +1297,8 @@ def balance_family_engine(root, role, named, reason="", priority=False, now=None
     named_bad = bool(named_line) and named_kind in ("cooling", "near", "capped", "quota85", "quota95", "trial")
     na, nb = counts.get(named, (0, 0))
     switch = bool(named_bad)
-    if not switch and named_s and named_s["max_used"] >= HIGH_PCT:
-        # 过 85% 未硬阻断：只能切给用量严格更低的兄弟；用量相等或更高时留在原账号，避免把 pi2(86.4%) 反换到 pi(94.8%)。
+    if not switch and named_s and named_s["max_used"] >= warn_pct():
+        # 过警示线未硬阻断：只能切给用量严格更低的兄弟；用量相等或更高时留在原账号，避免把 pi2(86.4%) 反换到 pi(94.8%)。
         # best 额度查不到时沿用原规则（没有更低证据，仍让开高占比的点名账号）。
         switch = (not best["summary"]) or best["summary"]["max_used"] < named_s["max_used"]
     if not switch and named_s and best["summary"]:
@@ -1668,10 +1707,11 @@ def collect_authors(root, thing="", br="", wt="", extra="", st=None, judge_job="
         add(x)
     return out
 
-def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_thing="", demote_free=(), no_single_fallback=False, authors=(), exclude_engines=()):
+def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_thing="", demote_free=(), no_single_fallback=False, authors=(), exclude_engines=(), *, estimate_lines=None, rework=False):
     """选人的唯一函数（fac next 和泵都调它）。返回 {"engine":..., "note":..., "why":...}; 选不出 engine 为空。
     nots 是别的排除（故障等），authors 是审查/验收要避开的作者那组；exclude_engines 只按具体引擎名排除
-    （不连带同一家的姐妹账号——额度冷却按各自名字算）；原因话由 engine_block_line 统一生成。"""
+    （不连带同一家的姐妹账号——额度冷却按各自名字算）；原因话由 engine_block_line 统一生成。
+    estimate_lines/rework 只在 FAC_PICK_MODE=efficiency 时用：大活与返工作者优先升给健康订阅，免费只接小活与新活。"""
     all_names = list_engines()
     ex_set = {str(x).strip() for x in exclude_engines or () if str(x).strip()}
     notfams = set()
@@ -1725,6 +1765,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             msg.append("没有能用的快速档，照常选")
             fast = False
     now = time.time()
+    warn, stop = quota_thresholds()
     snap = _dyn_snapshot(root, now)
     capped, capped_why = _dyn_caps(root, now, engines=all_names, snapshot=snap)
     fallback_note = ""
@@ -1809,10 +1850,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             s = quota_summary(qq, now)
             if quota_exhausted_until(qq, now):
                 continue
-            if s and s["max_used"] >= STOP_PCT:
-                continue
-            if s and s["max_used"] >= HIGH_PCT and not priority:
-                continue
+            if s and s["max_used"] >= stop_pct():
+                continue   # 停派线（缺省 95%）硬拦；警示线（缺省 85%）不拦，照常兜底派工
             q.append(g)
         # 放宽兜底：有非冷却候选（capped/near 等在役引擎）时只留它们，别让还在 cooling 的引擎（哪怕免费）
         # 压过并发暂满的引擎；全部都在冷却时优先最早恢复的那批（60 秒并列宽容，同批仍按原档位决胜），
@@ -1869,8 +1908,9 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             for target in targets:
                 tq = read_quota(target, now)
                 s = quota_summary(tq, now)
-                if s and s["max_used"] >= HIGH_PCT and not priority:
-                    msg.append("{} 额度过 85%，{} 先不选：让别家".format(target, k))
+                if s and s["max_used"] >= warn_pct() and not priority:
+                    msg.append("{} 额度已用 {}%（过 {}% 警示线），{} 先不选：让别家".format(
+                        target, _fmt_pct(s["max_used"]), _fmt_pct(warn_pct()), k))
                     continue
                 a, b = fam_count(target)
                 note = note_with_fb("{}   （{} 优先给它，FAC_PREFER 定的）".format(target, k))
@@ -1904,7 +1944,9 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     for fam, rows in by_fam.items():
         known_rows = [x for x in rows if x["s"]]
         if known_rows:
-            known_rows.sort(key=lambda x: (-x["s"]["score"], x["s"]["max_used"], x["a"], x["b"], x["engine"]))
+            # 同家族代表先挑没过警示线的账号：85% 以后那家只做同档降权，别当代表
+            known_rows.sort(key=lambda x: (0 if x["s"]["max_used"] < warn else 1, -x["s"]["score"],
+                                           x["s"]["max_used"], x["a"], x["b"], x["engine"]))
             rep = known_rows[0]
         else:
             rows.sort(key=lambda x: (x["a"], x["b"], x["engine"]))
@@ -1918,7 +1960,13 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         if weight <= 0:
             weight = 0.01
         fa, fb = fcounts.get(fam, (0, 0))
-        demote = 1 if (rep["s"] and rep["s"]["max_used"] >= SUB_DEMOTE_PCT and not priority) else 0
+        demote = 0
+        if rep["s"] and not priority:
+            # 同档降权 3 级：过警示线（缺省 85%）最靠后，过 70% 次之，其余在前；先判高的那条线
+            if rep["s"]["max_used"] >= warn:
+                demote = 2
+            elif rep["s"]["max_used"] >= SUB_DEMOTE_PCT:
+                demote = 1
         fam_score = max(scores.get(x["engine"], 100.0) for x in rows) if scores else 100.0
         health_bad = 1 if (scores and sub_max - fam_score >= HEALTH_DEMOTE_DIFF) else 0
         load = fa / weight
@@ -1931,13 +1979,64 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     tiers["订阅"] = [x[-1]["engine"] for x in fam_order]
     bad_sub_fam = {x[-1]["fam"]: x[1] for x in fam_order}
     bad_pay = bad_in(tiers["按量"])
-    tiers["按量"].sort(key=lambda g: (1 if g in bad_pay else 0, fam_count(g)[0], fam_count(g)[1], g))
-    order = ["免费", "订阅", "按量"]
-    if free_failed and not healthy_free:
-        order = ["订阅", "免费", "按量"]
+
+    def warn_demote(g):
+        """过警示线（缺省 85%、未到停派线）同档降权：同档里更宽裕的先上；标了优先/最前不降。"""
+        if priority:
+            return 0
+        s = quota_summary(read_quota(g, now), now)
+        return 1 if (s and s["max_used"] >= warn) else 0
+
+    tiers["免费"].sort(key=lambda g: (free_key(g)[0], warn_demote(g), 1 if g in bad_free else 0, free_key(g)))
+    tiers["按量"].sort(key=lambda g: (1 if g in bad_pay else 0, warn_demote(g), fam_count(g)[0], fam_count(g)[1], g))
+    mode = pick_mode()
+    tiers["_eff"] = {}
+    roles = {}
+    if health_score is not None and mode == "efficiency" and not fast:
+        for g in ok:
+            try:
+                roles[g] = health_score.role_effectiveness(g, role, root=root, now=now, snapshot=snap)
+            except Exception:
+                roles[g] = {}
+    def eff_bad(g):
+        return bool((roles.get(g) or {}).get("demote"))
+
+    is_rework = bool(rework) or str(typ or "").strip().startswith("返工") \
+        or str(typ or "").strip().lower().startswith("rework")
+    try:
+        est = int(estimate_lines) if estimate_lines is not None else None
+    except (TypeError, ValueError):
+        est = None
+    prefer_sub_for_author = bool(role == "作者" and ((est is not None and est > free_max_lines()) or is_rework))
+    order_groups = None
+    if mode == "efficiency":
+        # 效率优先：先稳态、再省钱，按量永远最后兜底。免费分三桶——达标的先上（小活/新活），
+        # 免费池有效性差的整桶沉到最后与按量之前；订阅分健康/降级两桶，健康订阅接大活与返工。
+        # 订阅全冷时按 free_size_held 回退免费（不烧按量），按量只在免费与订阅都接不了时才轮到。
+        bad_fams = set(free_failed)
+        free_front, free_held, free_bad = [], [], []
+        for g in tiers["免费"]:
+            fam = places.family(g)
+            if fam in bad_fams or g in bad_fams or eff_bad(g):
+                free_bad.append(g)
+            elif prefer_sub_for_author:
+                free_held.append(g)
+            else:
+                free_front.append(g)
+        sub_healthy, sub_degraded = [], []
+        for g in tiers["订阅"]:
+            if g in strict_ok and not eff_bad(g):
+                sub_healthy.append(g)
+            else:
+                sub_degraded.append(g)
+        order_groups = [free_front, sub_healthy, free_held, sub_degraded, free_bad, tiers["按量"]]
+    else:
+        order = ["免费", "订阅", "按量"]
+        if free_failed and not healthy_free:
+            order = ["订阅", "免费", "按量"]
     # 同项目软亲和（scripts/efficiency.py 的热表，FAC_AFFINITY_TTL 缺省 15 分钟）：硬约束都走完了才轮到它，只在同等可用里平手优先。
     # 作者活、这家 15 分钟内刚跑过同一项目、自己就排在头一档（同收费、额度没降权、免费档没失败过、此刻空闲）、均衡规则也不要求从它挪走，才换成它；
-    # 它忙着、冷却、超 85%、被避开，上面就不在 strict_ok 里，照排序派别家，不等
+    # 它忙着、冷却、过停派线（缺省 95%）、被避开，上面就不在 strict_ok 里，照排序派别家，不等
     aff_ttl_min = int(max(1, round(efficiency.ttl() / 60))) if efficiency is not None else 15
     hot = efficiency.get_affinity(os.path.basename(os.path.abspath(root))) if efficiency is not None and role == "作者" and not fast else {}
     he = hot.get("engine") if hot.get("engine") in strict_ok else ""
@@ -1957,27 +2056,46 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         if not sa and not sb:
             return True
         return True
-    for tier in order:
-        if tiers[tier]:
-            g = tiers[tier][0]
-            tied = bool(he) and he in tiers[tier]
-            if tied and tier == "免费":
-                tied = free_key(he)[0] == free_key(g)[0]
-            if tied and tier == "订阅":
-                tied = demoted.get(places.family(he) or he, 0) == demoted.get(places.family(g) or g, 0)
-            if tied:
-                tied = health_bad_engine(he) == health_bad_engine(g)
-            if tied:
-                tied = stays_hot(he, g)
-            if tied:
-                g = he
-            a, b = fam_count(g)
-            note = note_with_fb("{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}{}）".format(
-                g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(aff_ttl_min) if tied else ""))
-            res = {"engine": g, "note": note, "why": note, "stderr": msg}
-            if g in health_rows:
-                res["health"] = health_rows[g]
-            return res
+    def warn_note(g):
+        """警示线（缺省 85%）到停派线之间：照常派工，只在 stderr 留一句“主控该看一眼账”，绝不阻断。"""
+        w, sp = quota_thresholds()
+        s = quota_summary(read_quota(g, now), now)
+        if s and w <= s["max_used"] < sp:
+            msg.append("警示：{} 额度已用 {}%（过 {}% 警示线，同档降权后照常派工）".format(
+                g, _fmt_pct(s["max_used"]), _fmt_pct(w)))
+
+    if order_groups is None:
+        order_groups = [tiers[t] for t in order]
+    for group in order_groups:
+        if not group:
+            continue
+        tier = cost_of(group[0])
+        g = group[0]
+        tied = bool(he) and he in group
+        if tied and tier == "免费":
+            tied = free_key(he)[0] == free_key(g)[0] and warn_demote(he) == warn_demote(g)
+            if tied and order_groups is not None and mode == "efficiency":
+                tied = eff_bad(he) == eff_bad(g)   # 免费池有效率达标/不达标不同桶，不跨桶平手替换
+        if tied and tier == "订阅":
+            tied = demoted.get(places.family(he) or he, 0) == demoted.get(places.family(g) or g, 0)
+            if tied and mode == "efficiency":
+                tied = eff_bad(he) == eff_bad(g)
+        if tied:
+            tied = health_bad_engine(he) == health_bad_engine(g)
+        if tied:
+            tied = stays_hot(he, g)
+        if tied:
+            g = he
+        a, b = fam_count(g)
+        note = note_with_fb("{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}{}）".format(
+            g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(aff_ttl_min) if tied else ""))
+        res = {"engine": g, "note": note, "why": note, "stderr": msg}
+        if g in health_rows:
+            res["health"] = health_rows[g]
+        if roles.get(g):
+            res["role_effectiveness"] = roles[g]
+        warn_note(g)
+        return res
     return {"engine": "", "note": "", "why": note_with_fb(""), "stderr": msg}
 
 
@@ -2076,21 +2194,49 @@ def report_line(engine, now=None):
     if "left_usd" in q:
         parts.append("余额 ${:.2f}".format(q["left_usd"]))
     ex = exhausted_windows(q, now)
+    warn, stop = quota_thresholds()
+    s = quota_summary(q, now)
     if ex:
         until = max(w["reset"] for w in ex)
         names = "、".join(sorted({w["name"] for w in ex if w["name"]})) or "额度"
         parts.append("额度用完 100%，停派{}".format("，{} 重置".format(_fmt_reset(until)) if until else ""))
         _note_exhausted_cooldown(engine, until, "{} 已用 100%，额度用完".format(names), now)
+    elif s and s["max_used"] >= stop:
+        until = quota_reset_for(q, stop, now)
+        parts.append("额度已用 {:.1f}%（≥{}% 停派，等额度恢复{}）".format(
+            s["max_used"], _fmt_pct(stop), "，{} 重置".format(_fmt_reset(until)) if until else ""))
+    elif s and s["max_used"] >= warn:
+        parts.append("警示：额度已用 {:.1f}%（≥{}% 同档降权，未停派）".format(s["max_used"], _fmt_pct(warn)))
     return "；".join(parts)
 
 
+def _estimate_lines(value):
+    """“预估：35 分 300 行”里的行数：认 flow.parse_estimate，认不出再退回正则。没写返回 None。"""
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        import flow   # scripts/flow.py 和查任务书写法的是同一处，能不另写就不另写
+        _m, lines, _why = flow.parse_estimate(text)
+        if lines is not None:
+            return int(lines)
+    except Exception:
+        pass
+    m = re.search(r"(\d+)\s*行", text)
+    return int(m.group(1)) if m else None
+
+
 def _brief_meta(path):
-    meta = {"engine": "", "reason": "", "type": "", "priority": False, "author": "", "role": ""}
+    meta = {"engine": "", "reason": "", "type": "", "priority": False, "author": "", "role": "",
+            "estimate_lines": None, "rework": False}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            lines = f.read(6000).splitlines()
+            text = f.read(6000)
     except OSError:
         return meta
+    lines = text.splitlines()
+    if "<!-- 以下原任务书 -->" in text:
+        meta["rework"] = True
     for i, line in enumerate(lines[:30]):
         if i >= 12 and not line.strip():
             break
@@ -2098,6 +2244,12 @@ def _brief_meta(path):
             meta["role"] = line[3:].strip().split()[0] if line[3:].strip() else ""
         elif line.startswith("类型："):
             meta["type"] = re.split(r"[\s。，,；;（(]", line[3:].strip())[0]
+            if meta["type"].startswith("返工"):
+                meta["rework"] = True
+        elif line.startswith("预估："):
+            meta["estimate_lines"] = _estimate_lines(line[3:])
+        elif line.strip().lower().startswith("rework") or line.strip() == "# 返工":
+            meta["rework"] = True
         elif line.startswith("引擎："):
             parts = line[3:].strip().split()
             if parts:
@@ -2114,8 +2266,9 @@ def _brief_meta(path):
 
 def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priority=False, extra_nots=()):
     """有别家能接这家活的额度吗？只按具体引擎名排除 engine 本身（同一家姐妹账号额度独立、未冷却照旧可替）；
-    理由写“只有那家能做”的不换。候选还要经 engine_block_line 核一遍：冷却（含工人故障冷却）、95%、
-    非优先的 85%、并发满都不算能立即接活，返回空串，免得把另一家同样在歇的当替代者反复退 75。
+    理由写“只有那家能做”的不换。候选还要经 engine_block_line 核一遍：冷却（含工人故障冷却）、100% 与
+    停派线（缺省 95%）、并发满都不算能立即接活，返回空串，免得把另一家同样在歇的当替代者反复退 75；
+    警示线（缺省 85%）只让同档排序降权、从不当成“接不了”。
     审查/验收仍受作者组与长冷却回退同一套规则约束，绝不把作者家族塞给审验。"""
     meta = _brief_meta(brief) if brief else {}
     if "只有那家能做" in (meta.get("reason") or ""):
@@ -2127,7 +2280,8 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     nots = [x for x in (extra_nots or []) if x]
     res = select_engine(root, role, typ=typ or meta.get("type", ""), nots=nots, authors=auths,
                         priority=priority or meta.get("priority", False),
-                        job_thing=_thing_of(job) if job else "", exclude_engines=[engine])
+                        job_thing=_thing_of(job) if job else "", exclude_engines=[engine],
+                        estimate_lines=meta.get("estimate_lines"), rework=meta.get("rework", False))
     alt = res.get("engine") or ""
     if not alt or alt == engine:
         return ""
@@ -2267,7 +2421,8 @@ def main(argv):
                 args.nots = list(args.nots or []) + [named]
                 no_fb = True
         res = select_engine(args.root, args.role, typ=typ, nots=args.nots, fast=args.fast,
-                            priority=prio, job_thing=thing, no_single_fallback=no_fb, authors=authors)
+                            priority=prio, job_thing=thing, no_single_fallback=no_fb, authors=authors,
+                            estimate_lines=meta.get("estimate_lines"), rework=meta.get("rework", False))
         _print_msg(res.get("stderr"))
         if not res.get("engine"):
             if not list_engines():

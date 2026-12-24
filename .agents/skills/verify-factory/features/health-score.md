@@ -5,10 +5,12 @@
 | 形态 × 入口 | 状态 |
 |---|---|
 | `scripts/health_score.py` × 滑窗四因子评分（限流、真失败、验收首过/返工、额度）与 `effective_cap` 阶梯收缩/回弹 | 本文件覆盖 |
+| `scripts/health_score.py` × 分角色近期有效率（`role_bucket`/`role_effectiveness`，author 与 judge 两桶，缺省 24 小时 / ≥5 笔 / <65% 才降权）驱动 `FAC_PICK_MODE=efficiency` 的免费池分流与体量/返工路由 | 本文件覆盖 |
+| `scripts/quota.py` × 可配警示线/停派线（`FAC_QUOTA_WARN_PCT` 缺省 85 只警示降权、`FAC_QUOTA_STOP_PCT` 缺省 95 硬停派，非法值回退 `(85, 95)`） | 本文件覆盖 |
 | 总开关 `FAC_DYN_PICK=off` × 所有入口退回静态顺序与 `base_cap`、`throttled=False` | 本文件覆盖 |
 | 同一次限流 × `cooldown/`、`near-limit/`、`cost.jsonl(fail_kind=quota)` 三账本按 120 秒窗口去重；按具体引擎名归桶隔离（同家族独立账号不连坐，`effective_cap` 同口径） | 本文件覆盖 |
 | 异族长冷却（≥30 分钟或 95% 且重置还久）× 审验临时退回同家新会话，短冷却/恢复切回，开关可关 | 本文件覆盖 |
-| 同家族多账号独立额度 × `has_alternative` / `balance_family_engine` 兄弟切换（同收费档、非 `-fast`、差 ≥5 点、单账号理由不换；过 85% 未硬阻断时只准切向用量严格更低的兄弟，3 账号相等/更高不反换，硬阻断兜底仍可让开；双方无 `--quota` 且点名健康时保留原点名/热引擎吃满 KV 前缀缓存） | 本文件覆盖 |
+| 同家族多账号独立额度 × `has_alternative` / `balance_family_engine` 兄弟切换（同收费档、非 `-fast`、差 ≥5 点、单账号理由不换；过警示线（缺省 85%）未硬阻断时只准切向用量严格更低的兄弟，3 账号相等/更高不反换，硬阻断兜底仍可让开；双方无 `--quota` 且点名健康时保留原点名/热引擎吃满 KV 前缀缓存） | 本文件覆盖 |
 | 全冷却放宽兜底 × 按 `engine_block_line` 返回的 `until` 选最早恢复那批（60 秒并列宽容仍按原档位，在役 `capped`/`near` 候选仍优先于任何冷却引擎） | 本文件覆盖 |
 | 动态并发全路径 × `fac plan`、`fac next --job`、泵试放与点名预检统一 `min(static_cap, effective_cap)` | 本文件覆盖 |
 | 真机多家工人真实额度与长期限流波动 | 替身盖不住；要真机长窗口复验 |
@@ -17,9 +19,13 @@
 
 `scripts/health_score.py` 只读账本、不改账：扫当前项目与 `<FAC_HOME>/dispatch/projects` 登记项目的 `cost.jsonl`、`accepts.tsv`，以及 `<FAC_HOME>/cooldown/`、`near-limit/`、`quota/`。滑动窗口缺省 6 小时（`FAC_DYN_WINDOW_S`）；四项因子权重 `throttle 0.30 / fail 0.30 / first_pass 0.25 / quota 0.15`，样本不足时该项中性不扣分，没有样本时各家中性相等。
 
-`effective_cap(engine, base_cap, ...)` 在窗口内高频限流（独立事件 ≥2 次且限流率 ≥25%）时按阶梯收缩（`6→3→2→1`，最低 1；未设静态基础上限给临时保护上限 `FAC_DYN_THROTTLE_CAP` 缺省 2），连续 3 次成功且限流率退回阈值以下、或冷却已过且无新限流后回弹到 `base_cap`。`scripts/placing.py`、`scripts/quota.py`、`scripts/fac`（`fac next` 点名预检、`fac accept` 同家闸）与泵试放共用这一上限和长冷却判断；`scripts/report.py` 与看板显示同一份健康分与 `effective_cap/static_cap`。同一次限流会同时落到 cooldown、near-limit 与 cost 三本账，按同引擎 120 秒窗口取各账本条数最大值算独立事件数。限流事件按具体引擎名归桶与查询（不按家族连坐）：`cooldown/`、`near-limit/`、`cost.jsonl(fail_kind=quota)` 都记在引擎自己名下，`report()` / `effective_cap()` 也只读该引擎自己的桶，同家族兄弟账号不因一家限流被连坐降分或收缩并发上限。
+`effective_cap(engine, base_cap, ...)` 在窗口内高频限流（独立事件 ≥2 次且限流率 ≥25%）时按阶梯收缩（`6→3→2→1`，最低 1；未设静态基础上限给临时保护梯队 `[None, FAC_DYN_THROTTLE_CAP*2, FAC_DYN_THROTTLE_CAP]`，缺省 `[None, 4, 2]`）。尾部突发单独算一份：「最近 8 笔运行起点以来的独立限流数」够多（≥2 笔且尾部限流率 ≥25%）也触发收缩，短时突发不会被长窗口稀释掉。**回弹纯按账本、不看钟点**：锚点（`cost.jsonl` 最后一笔 `fail_kind=quota`、最后一次 `near`、最后一次已到期 `cooldown` 的 `until`）之后的连续成功每 `FAC_DYN_RECOVER_STREAK`（缺省 3）次升一档（`1→2→3→6`）；`post_rows` 里曾达到 `raw_level × recover_streak` 次连续成功就把整轮限流波算恢复完，之后偶发一笔普通 `fail_kind=worker` 不重新缩容；冷却没到期时一档也不赚回（保持收缩上限等它到期），冷却刚到期、到期后 0 笔成功时同样保持收缩上限试跑，不再按「冷却已过」秒弹满。`scripts/placing.py`、`scripts/quota.py`、`scripts/fac`（`fac next` 点名预检、`fac accept` 同家闸）与泵试放共用这一上限和长冷却判断；`scripts/report.py` 与看板显示同一份健康分与 `effective_cap/static_cap`。同一次限流会同时落到 cooldown、near-limit 与 cost 三本账，按同引擎 120 秒窗口取各账本条数最大值算独立事件数。限流事件按具体引擎名归桶与查询（不按家族连坐）：`cooldown/`、`near-limit/`、`cost.jsonl(fail_kind=quota)` 都记在引擎自己名下，`report()` / `effective_cap()` 也只读该引擎自己的桶，同家族兄弟账号不因一家限流被连坐降分或收缩并发上限。
 
-审验角色在异族全部长冷却（`cooling`/`quota95` 且剩余 ≥ `FAC_LONG_COOLDOWN_S` 缺省 1800 秒）时临时退回作者家族新会话并在 note 注明；短冷却不退，异族恢复立刻切回；`FAC_LONG_COOLDOWN_FALLBACK=off` 或 `no_single_fallback` 禁止回退。同家族切换按具体引擎名排除被点名账号，不整家封杀；只选同收费档、非 `-fast` 的兄弟，额度差 ≥5 个百分点（精确比较）才换；理由含“单账号/只用这个账号/仅此账号”不换；验收有未长冷却异族时只选异族，单家族或异族全长冷却才允许同家姐妹。点名账号过 85% 但未硬阻断时，均衡只能换去用量严格更低的兄弟：3 账号场景里 `pi2 86.4% / pi 94.8%` 不得反换到 `pi`，相等也不换；反向 `pi 94.8% → pi2 86.4%` 可换，若 `pi 96%` 已硬阻断则照常让开给 `pi2 88%`。点名账号健康且双方都查不到可量化额度时，`balance_family_engine` 不再按近期派工次数切走，`select_engine` 的 `stays_hot` 也在双方同缺 `--quota` 时保留热引擎，让同项目在免费池或无 `--quota` 订阅池上连续吃满 KV 前缀缓存；热引擎一旦忙（`capped`）、刚限流 `near`、冷却、健康分落差 ≥ `HEALTH_DEMOTE_DIFF`、过 `FAC_AFFINITY_TTL` 窗口、`FAC_AFFINITY_TTL<=0` 或额度超 85%/领先 ≥5 个百分点，立刻按硬约束让步切走、0 等待。全冷却放宽兜底（`live` 为空）按 `engine_block_line` 的恢复时刻 `until` 只留最早恢复的一批（`until <= earliest + 60` 秒并列宽容，同批仍按免费/订阅/按量原档位与健康分决胜），20 分钟冷却胜过 5 小时/2 天冷却；存在非冷却在役 `capped`/`near` 候选时仍压过任何冷却引擎。
+分角色有效率（`role_bucket(角色)`：作者→`author`，审查/验收/走查→`judge`，其余角色无账）：`role_effectiveness(engine, role, ...)` 返回 `{bucket, ok, n, rate, min_samples, min_success, neutral, demote}`，样本 `n < FAC_FREE_MIN_SAMPLES`（缺省 5）时 `neutral=True, demote=False`，`n` 够了但 `ok/n < FAC_FREE_MIN_SUCCESS`（缺省 0.65）才 `demote=True`；`FAC_DYN_PICK=off` 时一律中性。有效尝试的过滤与遛账一致：排除 `rc is None`、`fail_kind in ("stopped","env")`、`rc in (129,130,143)`，以及 `rc == 75 且 fail_kind != "quota"`（没派出去不算一次）；`rc == 75` 且 `fail_kind == "quota"`（中途限流失败）**计入分母且不算成功**。`author` 桶只数 `role == "作者"` 的收工行、`rc == 0` 算成功；`judge` 桶与 `scripts/report.py` 同口径、零双计：`accepts.tsv` 每行算 1 次（第 5/6 列是“环境失败/没结论”不算成功），同项目 `cost.jsonl` 里同一笔验收/走查命中未消费的 `accepts` 行时标记已消费不双计；`审查` 的 `rc == 0` 还要 `reviews.tsv` 判 `YES`/`NO` 才算成功（无 `reviews.tsv` 时回退按 `rc == 0`）。`_engine_row` 的 `role_rates` 把这个桶的 `ok/n/rate` 一起带出来。
+
+额度两条线可配：`quota_thresholds()` 读 `FAC_QUOTA_WARN_PCT`（缺省 85）与 `FAC_QUOTA_STOP_PCT`（缺省 95），非有限浮点、`warn >= stop`、越界一律回退 `(85.0, 95.0)`。**警示线从不硬拦**：`quota_block_line` / `quota_block_reason` 只在 100% 与 `>= stop` 时返回拦截（类别都是 `quota95`），`>= warn` 一律返回 `("", 0, "")`，`priority` 真假都一样；`report_line` 在 `>= warn` 时加一句「警示：额度已用 X%（≥85% 同档降权，未停派）」，`select_engine` 选中一家 `warn <= max_used < stop` 的引擎时向 stderr 追加同一句非阻断提示。降权只发生在同档内：`订阅` 家族代表先挑没过警示线的账号，跨家族 `demote` 变 3 级（`>= warn` 为 2、`>= SUB_DEMOTE_PCT` 为 1、其余 0，先判高的那条线），`免费`/`按量` 档内同样加 `warn_demote`，`FAC_PREFER` 命中的过线账号先让开（别家还在就派别家，只剩它照旧选中不饿死），软亲和 `tied` 也要求两边 `warn_demote` 相同。`FAC_PICK_MODE=efficiency|cost`（缺省 `efficiency`，只有 `cost` 才改）：efficiency 下免费分 3 桶（有效率差 / 达标小活 / 达标但作者大活或返工）、订阅分 2 桶（健康 / 降级），严格按 `[免费达标, 订阅健康, 免费体量暂留, 订阅降级, 免费有效率差, 按量]` 选，按量永远垫底、订阅全冷时回退免费不烧按量；作者活 `预估：N 行` 超过 `FAC_FREE_MAX_LINES`（缺省 300）或返工（`类型：返工` / `rework` / `# 返工` / `<!-- 以下原任务书 -->` / `rounds >= 1`）时优先升给健康订阅，订阅原作者返工仍保留会话亲和。`cost` 模式退回纯 `[免费, 订阅, 按量]`，只是 85% 一样改成警示不硬拦。
+
+审验角色在异族全部长冷却（`cooling`/`quota95` 且剩余 ≥ `FAC_LONG_COOLDOWN_S` 缺省 1800 秒）时临时退回作者家族新会话并在 note 注明；短冷却不退，异族恢复立刻切回；`FAC_LONG_COOLDOWN_FALLBACK=off` 或 `no_single_fallback` 禁止回退。同家族切换按具体引擎名排除被点名账号，不整家封杀；只选同收费档、非 `-fast` 的兄弟，额度差 ≥5 个百分点（精确比较）才换；理由含“单账号/只用这个账号/仅此账号”不换；验收有未长冷却异族时只选异族，单家族或异族全长冷却才允许同家姐妹。点名账号过警示线（缺省 85%）但未硬阻断时，均衡只能换去用量严格更低的兄弟：3 账号场景里 `pi2 86.4% / pi 94.8%` 不得反换到 `pi`，相等也不换；反向 `pi 94.8% → pi2 86.4%` 可换，若 `pi 96%` 已硬阻断则照常让开给 `pi2 88%`。点名账号健康且双方都查不到可量化额度时，`balance_family_engine` 不再按近期派工次数切走，`select_engine` 的 `stays_hot` 也在双方同缺 `--quota` 时保留热引擎，让同项目在免费池或无 `--quota` 订阅池上连续吃满 KV 前缀缓存；热引擎一旦忙（`capped`）、刚限流 `near`、冷却、健康分落差 ≥ `HEALTH_DEMOTE_DIFF`、过 `FAC_AFFINITY_TTL` 窗口、`FAC_AFFINITY_TTL<=0` 或额度过警示线（缺省 85%）/领先 ≥5 个百分点，立刻按硬约束让步切走、0 等待。全冷却放宽兜底（`live` 为空）按 `engine_block_line` 的恢复时刻 `until` 只留最早恢复的一批（`until <= earliest + 60` 秒并列宽容，同批仍按免费/订阅/按量原档位与健康分决胜），20 分钟冷却胜过 5 小时/2 天冷却；存在非冷却在役 `capped`/`near` 候选时仍压过任何冷却引擎。
 
 ## 怎么操作
 
@@ -97,13 +103,15 @@ alt="$(FAC_HOME="$HOME_T" FAC_ENGINES='fam1 fam2' python3 "$FACTORY_ROOT/scripts
 [ "$alt" = fam2 ]
 ```
 
-全量回归在 `./fac selfcheck --only pick`（动态评分、并发收缩、长冷却回退、兄弟切换、三账去重、动态并发全路径；含 `pi2 86.4%` 不反换 `pi 94.8%`、反向低用量可切换、按具体引擎名隔离限流、无额度保缓存与硬约束让步、全冷却最早恢复）和 `--only cli_health`（`schema: 2` 接入健康分/有效并发），同项目软亲和与效率回归在 `--only eff_cache`。
+全量回归在 `./fac selfcheck --only pick`（动态评分、并发收缩、长冷却回退、兄弟切换、三账去重、动态并发全路径；含 `pi2 86.4%` 不反换 `pi 94.8%`、反向低用量可切换、按具体引擎名隔离限流、无额度保缓存与硬约束让步、全冷却最早恢复；`#13c`/`#27`/`#42` 覆盖 85% 只警示降权与可配阈值回退，`#43` 覆盖 `FAC_PICK_MODE` 与分角色有效率、体量/返工路由，`#16`/`#44` 覆盖尾部突发与阶梯回弹，`#45` 覆盖新增机器级配置键）和 `--only cli_health`（`schema: 2` 接入健康分/有效并发），同项目软亲和与效率回归在 `--only eff_cache`。
 
 ## 容易看错的地方
 
-- `FAC_DYN_PICK=off` 要所有入口一致：`effective_cap`、`report()`、`detail()`、`health_score.py` CLI、`quota`/`placing` 都返回原 `base_cap` 且 `throttled=False`，别只关一处；`HEALTH_DEMOTE_DIFF` 常量由 `health_score` 一处定义，`quota` 共用而不是另写一份。
+- `FAC_DYN_PICK=off` 要所有入口一致：`effective_cap`、`report()`、`detail()`、`health_score.py` CLI、`quota`/`placing` 都返回原 `base_cap` 且 `throttled=False`，别只关一处；分角色有效率也一律中性（`demote=False`、`n=0`，免费池不再按账本沉底），小活与新活仍按原收费档顺序（免费先）；体量/返工路由只看任务书头部（`预估：`/`类型：返工`），不受 `FAC_DYN_PICK` 影响，要整条退回纯成本排序用 `FAC_PICK_MODE=cost`。`HEALTH_DEMOTE_DIFF` 常量由 `health_score` 一处定义，`quota` 共用而不是另写一份。
 - 动态上限永远不超过静态基础上限（`min(static_cap, effective_cap)`）；未设静态上限又高频限流时才会出现临时保护上限 2，可用 `FAC_DYN_THROTTLE_CAP` 调。
 - 同一次限流的三个账本按同引擎 120 秒窗口取各账本最大值合并为 1 次，不是把三账相加；同一账本里的两条真实记录仍算 2 次；限流事件按具体引擎名隔离，同家族独立账号不连坐、`effective_cap` 各算各的。
-- `rc=75/129/130/143`（没派出去、用户主动停）不算真失败；样本不足（限流事件 <2 或首过样本 <3）该项中性不扣分，恢复要看连续成功 3 次或冷却已过且无新限流。
+- `rc=75/129/130/143`（没派出去、用户主动停）不算真失败；样本不足（限流事件 <2 或首过样本 <3）该项中性不扣分。回弹只看账本上锚点之后的连续成功（每 `FAC_DYN_RECOVER_STREAK` 次升一档），冷却已过但到期后 0 笔成功时**保持收缩上限试跑、不秒弹满**；整轮限流波按 `raw_level × recover_streak` 次连续成功算恢复完，之后偶发普通失败不重新缩容。
+- 分角色有效率里 `rc=75` 但不带 `fail_kind=quota` 的算没派出去、不进分母；带 `fail_kind=quota` 的中途限流**进分母且不算成功**。冷启动（`n < FAC_FREE_MIN_SAMPLES` 缺省 5）不降权，别把只跑过两三次的新免费家打成劣者。
+- 85% 只是警示线：`quota_block_line` 到 `>= stop`（缺省 95）才拦，`>= warn` 一律放行，连标了优先/最前也不变；拦截类别仍是 `quota95`，下游 `pinned_wait`/`long-cooled`/patrol 一处都不用改。
 - 异族回退只在审验角色且异族全部处于长冷却（≥ `FAC_LONG_COOLDOWN_S`，或 95% 停派且重置还那么久）时发生；短冷却不退，异族恢复立刻切回；`FAC_LONG_COOLDOWN_FALLBACK=off` 和 `no_single_fallback` 都禁止，`fac accept` 要读同一口径（`quota.py long-cooled`）。
-- 同家族兄弟切换只按具体引擎名排除，不能整家封杀；只切同收费档、非 `-fast` 兄弟，额度差 ≥5 个百分点，理由含“单账号/只用这个账号/仅此账号”不换；验收有未长冷却异族时只选异族。过 85% 未硬阻断时还要防反换：只能去用量严格更低的账号，相等/更高都留原账号；硬阻断（如 ≥95% 停派）不受这个限制。双方都查不到 `--quota` 时点名健康账号不切走、热引擎续留保 KV 前缀缓存，但忙/限流/冷却/不健康/过期/关亲和仍立刻让步；全冷却兜底只选最早恢复的那批（60 秒并列宽容），在役 `capped`/`near` 优先于任何冷却引擎。
+- 同家族兄弟切换只按具体引擎名排除，不能整家封杀；只切同收费档、非 `-fast` 兄弟，额度差 ≥5 个百分点，理由含“单账号/只用这个账号/仅此账号”不换；验收有未长冷却异族时只选异族。过警示线（缺省 85%）未硬阻断时还要防反换：只能去用量严格更低的账号，相等/更高都留原账号；硬阻断（如 ≥95% 停派）不受这个限制。双方都查不到 `--quota` 时点名健康账号不切走、热引擎续留保 KV 前缀缓存，但忙/限流/冷却/不健康/过期/关亲和仍立刻让步；全冷却兜底只选最早恢复的那批（60 秒并列宽容），在役 `capped`/`near` 优先于任何冷却引擎。
