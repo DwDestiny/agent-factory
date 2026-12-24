@@ -29,3 +29,4 @@
 - 停掉调度室不会停掉它派出去的活。
 - 叫醒事件由 `fac pump` 打出来以后才算读过；再起一次不重打。
 - 旧的宽度刹车（按积压、按一次过比例限速）已经取消，不再按它拦新活；`state.json` 里旧的降宽快照在队列为空时不展示。一屏体检和 `dispatch status` 的新口径见 [cli-health](cli-health.md)。
+- 在 `0.14.0+` 下第二个假项目同样需要先过 `fac start`，或在**第一次 `fac add` 之前**写入 `_tmp/factory/.legacy-start`（若先 `fac add` 过须先删缓存 `_tmp/factory/start.json`），否则 `fac add` 退 `78` 且调度室不派。

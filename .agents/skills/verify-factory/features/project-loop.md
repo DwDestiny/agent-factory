@@ -29,9 +29,12 @@ HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.c
   bash "$FACTORY_ROOT/scripts/fac" split > "$VF_EV/split.txt" 2>&1
 grep -q '4 KB' "$VF_EV/split.txt"
 # 入队前 hard check：写一份不合格的作者任务书，fac add 退 2 并点名原因，队列里不留
+mkdir -p _tmp/factory/bad
 cat > _tmp/factory/bad/brief.md <<'EOF'
 角色：作者
 资源：cpu=0.5 mem=1
+地盘：scripts/fac
+预估：10 行
 # 任务
 ## 判据
 - A1 验证通过

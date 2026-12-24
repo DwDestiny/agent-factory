@@ -111,6 +111,17 @@ o="$(python3 "$DPY" --root "$pj" join 2>&1)"; r3=$?
 python3 "$DPY" --root "$pj" leave >/dev/null 2>&1
 python3 "$DPY" share pb 2 >/dev/null 2>&1; r1=$?
 [ "$r1" = 0 ] && grep -q '^pb 2$' "$CF/shares"; ok "份额：share 把权重写进 ~/.config/factory/shares" $?
+# 路径归一回归：传已登记项目完整路径，写入键是项目名而非路径
+o="$(python3 "$DPY" share "$pa" 3 2>&1)"; r1=$?
+[ "$r1" = 0 ] && has "$o" "记下了：pa 权重 3（由路径 $pa 解析；没写的是 1）" && grep -q '^pa 3$' "$CF/shares" && ! grep -Fq "$pa" "$CF/shares"; r2=$?
+# weight_of 读到 3
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; ws=dispatch.read_shares(); print(dispatch.weight_of(ws, sys.argv[2]))' "$H/scripts" "$pa" | grep -q '^3'; r3=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "份额：share 传已登记项目路径归一为项目名、weight_of 读到权重 3" $?
+# 未登记路径：拒收、退出 2、stderr 明确、不写入 shares
+before="$(cat "$CF/shares" 2>/dev/null)"
+o="$(python3 "$DPY" share "$T/unreg" 3 2>&1)"; r1=$?
+after="$(cat "$CF/shares" 2>/dev/null)"
+[ "$r1" = 2 ] && has "$o" "尚未登记到调度室" && [ "$before" = "$after" ]; ok "份额：share 传未登记路径拒收、退出 2、不写 shares" $?
 python3 "$DPY" share pb 0 >/dev/null 2>&1; r1=$?; [ "$r1" != 0 ]; ok "份额：权重 0 拒绝（权重要大于 0）" $?
 python3 "$DPY" --root "$pa" leave >/dev/null 2>&1; r1=$?
 [ "$r1" = 0 ] && ! grep -q "$pa" "$DD/projects" 2>/dev/null; ok "登记：leave 退出登记" $?

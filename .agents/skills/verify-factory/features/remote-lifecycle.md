@@ -18,6 +18,21 @@
 
 ## 怎么操作
 
+沙箱无 SSH 可直接执行的本地核对块（不必连真远程）：
+
+```bash
+bash -n scripts/drivers/remote.sh
+# 注入超时 0 核退 2 且报变量范围
+FAC_SSH_TIMEOUT=0 bash scripts/drivers/remote.sh >/dev/null 2>&1; test $? -eq 2
+# 用真实本地 git worktree 调 remote.sh 里的 add_exclude / git rev-parse --git-path info/exclude，核写进真实 gitdir 排除文件
+git worktree add /tmp/rl-wt HEAD 2>/dev/null || true
+( cd /tmp/rl-wt && bash -c 'source scripts/drivers/remote.sh; add_exclude node_modules' )
+test -s "$(git -C /tmp/rl-wt rev-parse --git-path info/exclude)"
+git worktree remove /tmp/rl-wt 2>/dev/null || true
+```
+
+真 SSH 连接与真远程机写进 `must-real.txt`（标 `发版前：`），本页不得整页跳过。
+
 验收替身不连 ssh；要看的行为在自检里核对：
 
 - #106 远程工具包与依赖缓存：`push`/`prepare` 按 `scripts/ui/` 内容指纹幂等同步到 `$FAC_TOOLS_DIR/ui-shots`（指纹落 `.ui-shots.sha`），`start` 在 `run.env` 导出 `FAC_TOOLS_DIR` 与 `FAC_UI_SHOTS_DIR`；按 lockfile sha256 共享只读缓存 `$FAC_TOOLS_DIR/deps/<repo-key>/node|py-<hash>`，开关 `FAC_REMOTE_DEPS=auto|off|清单`（环境变量优先，也读 `.factory/config`），`prepare` 把清单暂存到远端结果目录 `deps-manifest` 并逐级核 sha256/软链接边界，构建后写 `.ready` 再 `chmod -R a-w` 防写；命中时把 `node_modules`/`.venv` 软链接进工作树并写 `.git/info/exclude`，远程缺 `npm`/`python3`、安装失败、等锁超时或 `FAC_REMOTE_DEPS_INSTALL=off` 时降级跳过、不改工作树、不发布半截缓存；`scripts/engines/engine-lib.sh` 用 `bwrap --ro-bind` 只读挂入 `$FAC_TOOLS_DIR`。

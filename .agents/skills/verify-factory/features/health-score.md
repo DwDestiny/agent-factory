@@ -94,7 +94,7 @@ r = quota.select_engine(root, "验收", authors=["ja"])
 print("short", r.get("engine"), quota.LONG_COOLDOWN_NOTE in (r.get("note") or ""))
 PY
 grep -q '^long ja True' "$VF_EV/hs-fb.txt"
-grep -q '^short jb False' "$VF_EV/hs-fb.txt"
+grep -q '^short  False' "$VF_EV/hs-fb.txt"
 # 同家族多账号：fam1 冷却时作者活可切到同家独立额度的 fam2
 mkdir -p "$HOME_T/engines"
 for e in fam1 fam2; do printf '#!/usr/bin/env bash\n# 同一家：famA\nexit 0\n' > "$HOME_T/engines/$e"; chmod +x "$HOME_T/engines/$e"; done

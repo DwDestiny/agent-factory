@@ -23,6 +23,8 @@ HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.c
 ```
 
 - `health` 退出非 0，分别说清切回主线、提交 `.factory`、拉最新。
+- 切到别的分支时，只有 `.factory/` 有改动才与主线不一致并触发“主检出现在 <分支>，不是 main”；分支不同但 `.factory` 未改动不算不一致。
+- 命令行直派/合并用 `FAC_FACTORY_MISMATCH=理由` 绕过；队列派工在任务书头部写 `绕过：项目配置 <理由>` 才生效，两者入口不同。
 - 派作者和 `fac land` 在不一致时被拦；带 `FAC_FACTORY_MISMATCH=理由` 能过，且 `_tmp/factory/bypass.tsv` 有 `项目配置不一致`。
 - 一致时不报不拦；只有清单里的运行态 `.factory/queue/`、`.factory/pump/` 不算没入库。别的 `.factory` 文件即使被 `.gitignore` 排除也要报；`.factory` 整个被忽略且从没入库时同样要报、要拦。
 - 主检出没有验收 skill 但 `origin/main` 上有时，`health` 说“主检出落后”，不说“没有验收 skill”。

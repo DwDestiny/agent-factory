@@ -1615,6 +1615,43 @@ def cmd_share(args):
     if not (0 < w <= 1000):
         print("权重要大于 0、不超过 1000：{}".format(raw), file=sys.stderr)
         return 2
+    # 路径形态：把整条路径归一成已登记项目的项目名，避免写进 shares 后 weight_of() 按项目名查不到、静默失效
+    is_path = ("/" in name or os.sep in name or name in (".", "..") or name.startswith("~"))
+    if is_path:
+        target = os.path.realpath(os.path.expanduser(name))
+        registered = read_projects()
+        matched = None
+        for r in registered:
+            try:
+                if os.path.realpath(r) == target:
+                    matched = r
+                    break
+            except (OSError, ValueError):
+                continue
+        if matched is None and os.path.isdir(target):
+            try:
+                p = subprocess.run(["git", "-C", target, "rev-parse", "--show-toplevel"],
+                                   capture_output=True, text=True, timeout=10)
+                if p.returncode == 0 and p.stdout.strip():
+                    toplevel = os.path.realpath(p.stdout.strip())
+                    for r in registered:
+                        try:
+                            if os.path.realpath(r) == toplevel:
+                                matched = r
+                                break
+                        except (OSError, ValueError):
+                            continue
+            except (OSError, subprocess.TimeoutExpired):
+                matched = None
+        if matched is None:
+            print("这个路径尚未登记到调度室：{}。先 fac dispatch join 登记，或传已登记的项目名。".format(name), file=sys.stderr)
+            return 2
+        key = proj_name(matched)
+        shares = read_shares()
+        shares[key] = w
+        atomic_write(shares_path(), "".join("{} {:g}\n".format(k, v) for k, v in sorted(shares.items())))
+        print("记下了：{} 权重 {:g}（由路径 {} 解析；没写的是 1）".format(key, w, name))
+        return 0
     shares = read_shares()
     shares[name] = w
     atomic_write(shares_path(), "".join("{} {:g}\n".format(k, v) for k, v in sorted(shares.items())))

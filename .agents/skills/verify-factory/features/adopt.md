@@ -27,7 +27,7 @@ bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only dloop > "$VF_EV/dloop.log" 2>&1
 
 ## 看到什么算过
 
-- `adopt.json` 含 `current_version`、`changelog`、`checks`、`missing`、`done_cmd` 字段且 JSON 合法；
+- `adopt.json` 含 `cur_version`、`audit`、`missing`、`prev_version`、`synced_version`、`changelog`、`reread`、`root` 字段且 JSON 合法；
 - `flow.log`、`eff.log`、`dloop.log` 全部通过（含 `E1` 拆活硬闸与冲突预警、`E2/E4` 实改体量失败关闭与交活落盘、`E5` 升级唤醒/`fac adopt --done` 过期/`patrol` 非阻塞/`check_lines` 历史项过滤）；
 - `ci.log` 覆盖 `E3` 合批防抖重跑与 `FAC_BATCH_FLAKE_*`（`FAC_BATCH_FLAKE_RERUN`/`FAC_BATCH_FLAKE_MAX` 边界）并全部通过。
 
