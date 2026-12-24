@@ -608,3 +608,208 @@ CHREL
 ) > "$T/reltest.log" 2>&1; rlrc=$?
 [ "$rlrc" = 0 ] || { echo "--release 关单回归--"; cat "$T/reltest.log"; }
 ok "scripts/release 正式版自动关本次提交/CHANGELOG 明确写到的已修开放 Issue（跳过无关开放单、owner/other#99 与 URL 上游编号）；FAC_CLOSE_ISSUES=off 不关、测试版 -beta.1 只提醒不关；gh issue list 失败只告警给手工关闭命令、不回滚已发布的 tag/Release" $rlrc
+
+# #157 波次 2A：fulltest 分级定档、must-walk.json 必走清单机核、11 列 fulltest.tsv 兼容与水位线/无回执直推审计
+# （本轮实测负向核对：撤掉“必走清单失败把 VERIFIED 降 INCONCLUSIVE”那一段，跳过必走地图的用例仍判 VERIFIED，红；恢复后全块绿）
+python3 - "$H" "$F" "$T/fttier-fixture" > "$T/fttier.out" 2>&1 <<'PYFTTIER'
+import json, os, subprocess, sys, tempfile
+
+H, F, BASE = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import fulltest
+import receiptid
+
+
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+
+
+def run(*a, cwd=None, ok=True):
+    p = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True, timeout=30)
+    if ok and p.returncode != 0:
+        raise SystemExit("命令没过 %s：%s%s" % (a, p.stdout[-500:], p.stderr[-500:]))
+    return p
+
+
+def write(root, rel, text):
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def git(root, *a):
+    return run("git", "-C", root, *a).stdout.strip()
+
+
+def impact_cfg():
+    return json.dumps({
+        "core_full_paths": ["src/core.py"],
+        "leaf_ui_paths": ["ui/*.css"],
+        "max_incremental_chains": 3,
+        "chains": [
+            {"id": "pay", "paths": ["src/pay/**"], "contracts": ["contract://pay"], "maps": ["features/pay.md"],
+             "assertions": [{"cli_exec": "pay-test"}, {"ui_hard": "pay-button"}, {"e2e_flow": "pay flow"}, {"restart_persist": "pay persist"}]},
+            {"id": "search", "paths": ["src/search/**"], "contracts": [], "maps": ["features/search.md"],
+             "assertions": [{"cli_exec": "search-test"}]},
+        ],
+    }, ensure_ascii=False)
+
+
+def seed_repo(root):
+    os.makedirs(root, exist_ok=True)
+    run("git", "init", "-q", cwd=root)
+    run("git", "config", "user.name", "t", cwd=root)
+    run("git", "config", "user.email", "t@example.invalid", cwd=root)
+    write(root, ".gitignore", "_tmp/\n")
+    write(root, ".factory/config", "FAC_UI=no\nFAC_BASE=main\n")
+    write(root, ".factory/impact.json", impact_cfg())
+    write(root, ".agents/skills/verify-ft/SKILL.md", "---\nname: verify-ft\ndescription: d\n---\n")
+    for name in ("README.md", "pay.md", "search.md"):
+        write(root, ".agents/skills/verify-ft/features/" + name, "# %s\n" % name)
+    write(root, "ui/a.css", "a{}\n")
+    write(root, "src/pay/x.py", "x=1\n")
+    write(root, "src/search/x.py", "x=1\n")
+    write(root, "src/core.py", "c=1\n")
+    run("git", "add", "-A", cwd=root)
+    run("git", "commit", "-qm", "init", cwd=root)
+    return git(root, "rev-parse", "HEAD")
+
+
+def fulltest_cmd(root, *args):
+    return run("bash", F, "fulltest", "--root", root, *args, ok=False)
+
+
+os.makedirs(BASE, exist_ok=True)
+R = tempfile.mkdtemp(prefix="fttier-", dir=BASE)
+base = seed_repo(R)
+
+# L1：只改 leaf_ui_paths 的样式文件，chains 为空，graph 前向接缝原样落盘
+write(R, "ui/a.css", "a{}\nb{}\n")
+run("git", "add", "ui/a.css", cwd=R)
+run("git", "commit", "-qm", "leaf", cwd=R)
+p = fulltest_cmd(R, "--tier", "auto", "--base", base, "--dry-run")
+chk(p.returncode == 0, "L1 dry-run 退出非 0：" + p.stderr + p.stdout)
+mw1 = json.load(open(os.path.join(R, "_tmp/factory/fulltest/must-walk.json"), encoding="utf-8"))
+chk(mw1["tier"] == "L1" and mw1["chains"] == [] and mw1["graph"] == {"fresh": False, "provider": "none"}, "L1 must-walk 不对：" + json.dumps(mw1, ensure_ascii=False))
+
+# L2：改上游契约链路文件，只收命中链；无关 search 链不进地图/断言
+write(R, "src/pay/x.py", "x=1\ny=2\n")
+run("git", "add", "src/pay/x.py", cwd=R)
+run("git", "commit", "-qm", "pay", cwd=R)
+p = fulltest_cmd(R, "--tier", "auto", "--base", base, "--dry-run")
+chk(p.returncode == 0, "L2 dry-run 退出非 0：" + p.stderr + p.stdout)
+mw2_path = os.path.join(R, "_tmp/factory/fulltest/must-walk.json")
+mw2 = json.load(open(mw2_path, encoding="utf-8"))
+chk(mw2["tier"] == "L2" and mw2["chains"] == ["pay"], "L2 链路不对：" + json.dumps(mw2, ensure_ascii=False))
+chk(mw2["maps"] == [".agents/skills/verify-ft/features/pay.md"], "L2 地图归一化不对：%s" % mw2["maps"])
+chk(not any("search" in json.dumps(x, ensure_ascii=False) for x in mw2["assertions"]), "无关 search 断言进了必走清单")
+mw2_copy = os.path.join(BASE, "must-walk-l2.json")
+open(mw2_copy, "w", encoding="utf-8").write(json.dumps(mw2, ensure_ascii=False))
+
+# 缺兄弟仓：不静默漏验，任务书明确要求写 must-real.txt
+write(R, ".factory/topology.json", json.dumps({"peers": [{"name": "gone", "path": "../gone"}]}))
+p = fulltest_cmd(R, "--tier", "auto", "--base", base, "--dry-run")
+mw_missing = json.load(open(mw2_path, encoding="utf-8"))
+brief = open(os.path.join(R, "_tmp/factory/fulltest/brief.md"), encoding="utf-8").read()
+chk(p.returncode == 0 and mw_missing["missing_peers"] == ["gone"] and "must-real.txt" in brief and "gone" in brief and "missing_peer:gone" in brief,
+    "缺兄弟仓没有写进任务书/must-walk：rc=%s err=%s" % (p.returncode, p.stderr))
+
+# L3：改核心文件，回退全量地图
+write(R, "src/core.py", "c=2\n")
+run("git", "add", "src/core.py", cwd=R)
+run("git", "commit", "-qm", "core", cwd=R)
+p = fulltest_cmd(R, "--tier", "auto", "--base", base, "--dry-run")
+mw3 = json.load(open(mw2_path, encoding="utf-8"))
+chk(p.returncode == 0 and mw3["tier"] == "L3" and len(mw3["maps"]) == 3, "核心文件没有定 L3 全量：" + json.dumps(mw3, ensure_ascii=False))
+
+# 必走清单机核：必走地图写成跳过，verify-must-walk 与 check 都拦；全走到且证据非空才 VERIFIED 并写 11 列
+EV = os.path.join(BASE, "ev-ok"); os.makedirs(EV, exist_ok=True)
+write(EV, "1.txt", "证据\n")
+verdict_ok = """VERIFIED
+轮次：tok-tier
+体检：0
+能通：过
+能用：过
+好用：过
+好看：过
+跳过的地图行：无
+cli_exec：过，退出 0
+ui_hard：过，截图留证
+e2e_flow：已实跑，主流程走完
+restart_persist：过，重启后仍在
+"""
+write(EV, "verdict", verdict_ok)
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EV, "--must-walk", mw2_copy, "--json", ok=False)
+chk(p.returncode == 0 and json.loads(p.stdout)["ok"] is True, "verify-must-walk 正例不过：" + p.stdout + p.stderr)
+EVB = os.path.join(BASE, "ev-skip"); os.makedirs(EVB, exist_ok=True)
+write(EVB, "1.txt", "证据\n")
+write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n- .agents/skills/verify-ft/features/pay.md：没走"))
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw2_copy, "--json", ok=False)
+bad = json.loads(p.stdout) if p.stdout.strip() else {}
+chk(p.returncode != 0 and bad.get("ok") is False and bad.get("missing_maps") == [".agents/skills/verify-ft/features/pay.md"], "跳过必走地图没拦住：" + p.stdout + p.stderr)
+p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw2_copy)
+chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "完整测试核验：VERIFIED" not in p.stdout, "check 没有把跳过必走地图的 VERIFIED 降级：" + p.stdout + p.stderr)
+p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", mw2_copy, "--record")
+chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "check 正例不是 VERIFIED：" + p.stdout + p.stderr)
+tsv = os.path.join(R, "_tmp/factory/fulltest.tsv")
+cols = open(tsv, encoding="utf-8").read().splitlines()[-1].split("\t")
+chk(len(cols) == 11 and cols[8] == "L2" and cols[9] == "pay" and cols[10] == "{}", "分级记录不是 11 列：%r" % cols)
+open(tsv, "a", encoding="utf-8").write("2026-01-01T00:00:00Z\told\tabc123\teng\tVERIFIED\t能通=过;能用=过;好用=过;好看=过\t\t/ev\n")
+rows = fulltest.read_tsv(R)
+chk(rows[-1]["tier"] == "L3" and rows[-1]["chains"] == "" and rows[-1]["peer_shas"] == "{}", "旧 8 列兼容不对：%r" % rows[-1])
+
+# gate --tier auto / waterline：纯文档放行；代码直推没有异族回执就带【无回执直推】；补上回执后审计核销
+W = tempfile.mkdtemp(prefix="ftwl-", dir=BASE)
+bare = os.path.join(BASE, "wl.git")
+run("git", "init", "-q", "--bare", bare, cwd=BASE)
+run("git", "clone", "-q", bare, W, cwd=BASE)
+run("git", "config", "user.name", "t", cwd=W)
+run("git", "config", "user.email", "t@example.invalid", cwd=W)
+# clone 成功后目录已有 .git；seed_repo 会重复 init（幂等），但不能重写漏掉的文件前先把目录内容初始化
+for rel, text in {
+    ".gitignore": "_tmp/\n", ".factory/config": "FAC_UI=no\nFAC_BASE=main\n", ".factory/impact.json": impact_cfg(),
+    ".agents/skills/verify-ft/SKILL.md": "---\nname: verify-ft\ndescription: d\n---\n",
+    ".agents/skills/verify-ft/features/pay.md": "# pay\n", ".agents/skills/verify-ft/features/search.md": "# search\n",
+    ".agents/skills/verify-ft/features/README.md": "# readme\n", "src/pay/x.py": "x=1\n", "src/core.py": "c=1\n",
+}.items():
+    write(W, rel, text)
+run("git", "add", "-A", cwd=W)
+run("git", "commit", "-qm", "init", cwd=W)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=W)
+run("git", "fetch", "-q", "origin", cwd=W)
+wbase = git(W, "rev-parse", "HEAD")
+os.makedirs(os.path.join(W, "_tmp/factory"), exist_ok=True)
+write(W, "_tmp/factory/fulltest.tsv", "2026-01-01T00:00:00Z\t1\t%s\teng\tVERIFIED\t能通=过;能用=过;好用=过;好看=过\t\t/ev\n" % wbase)
+write(W, "README.md", "说明\n")
+run("git", "add", "README.md", cwd=W)
+run("git", "commit", "-qm", "docs", cwd=W)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=W)
+run("git", "fetch", "-q", "origin", cwd=W)
+head = git(W, "rev-parse", "HEAD")
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", W, "gate", "--sha", head, "--tier", "auto", ok=False)
+chk(p.returncode == 0, "纯文档提交被 gate --tier auto 误拦：" + p.stdout + p.stderr)
+wl = fulltest.waterline_data(W)
+chk(wl["ahead"] is False and wl["unreceipted"] == [], "纯文档水位线不对：%r" % wl)
+write(W, "src/pay/x.py", "x=1\ny=2\n")
+run("git", "add", "src/pay/x.py", cwd=W)
+run("git", "commit", "-qm", "code direct", cwd=W)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=W)
+run("git", "fetch", "-q", "origin", cwd=W)
+head = git(W, "rev-parse", "HEAD")
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", W, "gate", "--sha", head, "--tier", "auto", ok=False)
+chk(p.returncode != 0 and "【无回执直推】" in p.stderr, "代码直推 gate 没拦住或没带标记：" + p.stdout + p.stderr)
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", W, "waterline", "--json", ok=False)
+wl = json.loads(p.stdout)
+chk(p.returncode == 0 and wl["ahead"] is True and wl["required_tier"] == "L2" and len(wl["unreceipted"]) == 1 and "【无回执直推】" in wl["reason"], "waterline 没检出直推：%s%s" % (p.stdout, p.stderr))
+ids = receiptid.ids(W, head + "^.." + head).split("\x1f")
+os.makedirs(os.path.join(W, "_tmp/factory/receipts"), exist_ok=True)
+write(W, "_tmp/factory/receipts/v2-" + ids[0], "VERIFIED\t2026-01-01T00:00:00Z\tfactory-x\tenga 验 engb 写的：x\tv2\t%s\t%s\t%s\n" % (ids[3], ids[1], ids[0]))
+chk(fulltest.audit_unreceipted_commits(W, wbase, head) == [], "补上异族 VERIFIED 回执后仍判直推")
+wl = fulltest.waterline_data(W)
+chk(wl["unreceipted"] == [] and "【无回执直推】" not in wl["reason"], "补上回执后 waterline 仍报直推：%r" % wl)
+print("fulltest-tier ok")
+PYFTTIER
+r=$?; [ $r = 0 ] || cat "$T/fttier.out"
+ok "#157 fulltest 分级：L1/L2/L3 dry-run 落 must-walk.json（graph 接缝、缺兄弟仓写 must-real）；跳过必走地图强制降级；全走到记 11 列且兼容旧 8 列；gate --tier auto/waterline 检出【无回执直推】、纯文档不误拦、补异族回执核销" $r

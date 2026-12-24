@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """完整测试：大版本发版前、结束工厂任务前、用户说「完整测试」时，调项目验收 skill，用专用测试账户走遍全流程。
 
-Input:  项目根（缺省当前 git 仓库）；--ver/--account/--engine/--dry-run；
-        fulltest check <证据目录> --round <令牌> [--sha/--ver/--account/--engine] [--record]；
-        fulltest status [--sha/--ver] [--json]。
+Input:  项目根（缺省当前 git 仓库）；--ver/--account/--engine/--tier/--base/--dry-run；
+        fulltest check <证据目录> --round <令牌> [--sha/--ver/--account/--engine/--must-walk/--tier/--chains/--peer-shas] [--record]；
+        fulltest status [--sha/--ver] [--json]；内部 gate/waterline/verify-must-walk 给 fac ready、health 和验收复用。
 Output: 任务书写到 _tmp/factory/fulltest/brief.md（默认走 fac add 入队；--dry-run 只打印/落盘不入队）；
-        核验结果写 _tmp/factory/fulltest.tsv（ts、ver、sha、engine、verdict、dims、account、evidence_dir）。
+        必走清单原子写到 _tmp/factory/fulltest/must-walk.json；
+        核验结果写 _tmp/factory/fulltest.tsv（旧 8 列兼容；分级/带链路元数据的新记录 11 列）。
 Pos:     scripts/fac 的 fulltest 分支调用；任务书模板在 assets/examples/brief-fulltest.md。
 """
 import argparse
@@ -20,6 +21,9 @@ DIMS = ("能通", "能用", "好用", "好看")
 VERDICTS = ("VERIFIED", "NOT_VERIFIED", "INCONCLUSIVE")
 TSV_NAME = os.path.join("_tmp", "factory", "fulltest.tsv")
 BRIEF_REL = os.path.join("_tmp", "factory", "fulltest", "brief.md")
+MUST_WALK_REL = os.path.join("_tmp", "factory", "fulltest", "must-walk.json")
+TIER_ORDER = {"L1": 1, "L2": 2, "L3": 3}
+ASSERTION_TYPES = ("ui_hard", "e2e_flow", "cli_exec", "restart_persist")
 
 
 def die(msg, rc=2):
@@ -192,7 +196,287 @@ def load_template():
     return read_text(p), p
 
 
-def cmd_generate(root, ver, account, engine, dry_run):
+def compact_json(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def dedupe_json(items):
+    out, seen = [], set()
+    for x in items or []:
+        try:
+            key = compact_json(x)
+        except (TypeError, ValueError):
+            key = str(x)
+        if key not in seen:
+            seen.add(key)
+            out.append(x)
+    return out
+
+
+def last_verified_sha(root):
+    for row in reversed(read_tsv(root)):
+        if row.get("verdict") == "VERIFIED" and (row.get("sha") or "").strip():
+            return row["sha"].strip()
+    return ""
+
+
+def clean_rel_path(path):
+    p = (path or "").strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.strip("/")
+
+
+def normalize_chain_maps(root, chain_maps, project_maps):
+    """链路里写的逻辑地图路径归一到项目里真实的 features/*.md；认不出原样保留，绝不静默丢掉。"""
+    root = os.path.abspath(root)
+    project_maps = [clean_rel_path(x) for x in project_maps or []]
+    out = []
+    for raw in chain_maps or []:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        item = raw.strip()
+        if os.path.isabs(item):
+            try:
+                item = os.path.relpath(item, root)
+            except ValueError:
+                pass
+        item = clean_rel_path(item)
+        candidates = []
+        if item in project_maps:
+            candidates = [item]
+        else:
+            suffix = "/" + item
+            candidates = [m for m in project_maps if m.endswith(suffix)]
+            if not candidates and item.startswith("features/"):
+                candidates = [m for m in project_maps if m.endswith(suffix) or m.endswith("/" + item)]
+        if not candidates:
+            candidates = [item]
+        for c in candidates:
+            if c not in out:
+                out.append(c)
+    return out
+
+
+def assertion_parts(item):
+    """机械断言统一成 (类型, 内容, 展示文字)。字符串断言没有类型，仍按原文核对。"""
+    if isinstance(item, dict):
+        key = next((k for k in ASSERTION_TYPES if k in item), "")
+        if not key and item.get("type") in ASSERTION_TYPES:
+            key = item.get("type")
+        detail = ""
+        if key:
+            detail = str(item.get(key, "")).strip()
+        if not detail:
+            vals = [str(v).strip() for k, v in sorted(item.items()) if k != "type" and str(v).strip()]
+            detail = vals[0] if vals else key
+        label = ("%s：%s" % (key, detail)) if key else detail
+        return key, detail, label or compact_json(item)
+    text = str(item or "").strip()
+    return "", text, text
+
+
+def must_walk_payload(root, plan, sha, base, all_maps):
+    chain_ids = []
+    for c in plan.get("chains") or []:
+        cid = c.get("id", "") if isinstance(c, dict) else ""
+        if cid and cid not in chain_ids:
+            chain_ids.append(cid)
+    tier = plan.get("tier") if plan.get("tier") in TIER_ORDER else "L3"
+    reason = plan.get("reason") or ""
+    if tier == "L2":
+        maps = normalize_chain_maps(root, plan.get("maps") or [], all_maps)
+        if not maps:
+            tier = "L3"
+            reason = (reason + "；" if reason else "") + "命中链路没有可机核的必走地图，回退 L3 全量"
+            maps = list(all_maps)
+    elif tier == "L3":
+        maps = list(all_maps)
+    else:
+        maps = []
+    return {
+        "schema": 1,
+        "tier": tier,
+        "reason": reason,
+        "sha": sha,
+        "base": base,
+        "chains": chain_ids,
+        "maps": maps,
+        "assertions": dedupe_json(plan.get("assertions") or []),
+        "peer_shas": plan.get("peer_shas") or {},
+        "missing_peers": plan.get("missing_peers") or [],
+        "doc_only": bool(plan.get("doc_only")),
+        "graph": plan.get("graph", {"provider": "none", "fresh": False}),
+    }
+
+
+def write_must_walk(path, payload):
+    write_atomic(path, json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+
+
+def strip_skip_item(line):
+    s = strip_field_prefix(line).strip()
+    s = s.strip("`*_ \t")
+    if s.startswith(("「", "“", '"')) and len(s) > 1:
+        s = s[1:]
+    if s.endswith(("」", "”", '"')) and len(s) > 1:
+        s = s[:-1]
+    return s.strip().rstrip("。；;")
+
+
+def skipped_map_lines(text):
+    """verdict 里“跳过的地图行：/跳过：”这一段的条目；同一段后面缩进或列表行也算。"""
+    out, active = [], False
+    for raw in (text or "").splitlines():
+        s = strip_field_prefix(raw).strip()
+        m = re.match(r"^(?:跳过的地图行|跳过)\s*[：:]\s*(.*)$", s)
+        if m:
+            active = True
+            rest = m.group(1).strip()
+            if rest and rest not in ("无", "没有", "无。"):
+                out.append(strip_skip_item(rest))
+            continue
+        if not active:
+            continue
+        if not s:
+            active = False
+            continue
+        lstripped = raw.lstrip()
+        indented = raw[:1].isspace() or lstripped.startswith(("-", "*", "+", "•"))
+        if indented:
+            item = strip_skip_item(raw)
+            if item and item not in ("无", "没有"):
+                out.append(item)
+            continue
+        active = False
+    return [x for x in out if x]
+
+
+def map_is_skipped(map_path, skipped):
+    mp = clean_rel_path(map_path)
+    if not mp:
+        return False
+    for raw in skipped or []:
+        for part in re.split(r"[、,，;；]", raw):
+            item = clean_rel_path(strip_skip_item(part))
+            if not item:
+                continue
+            if item == mp or item.startswith(mp + "：") or item.startswith(mp + ":") or item.startswith(mp + " "):
+                return True
+            if mp in item and (item.startswith(mp) or item.endswith(mp) or "/" + mp in item):
+                return True
+    return False
+
+
+def evidence_files(evdir):
+    out = []
+    if not os.path.isdir(evdir):
+        return out
+    for dp, ds, fns in os.walk(evdir):
+        ds[:] = sorted(d for d in ds if d not in (".git", "__pycache__"))
+        for fn in sorted(fns):
+            if fn in ("verdict", "verdict.txt", "verdict.md", "load.txt", "must-real.txt"):
+                continue
+            p = os.path.join(dp, fn)
+            try:
+                if os.path.isfile(p) and os.path.getsize(p) > 0:
+                    out.append(p)
+            except OSError:
+                pass
+    return out
+
+
+def assertion_token(text):
+    return re.sub(r"[^0-9A-Za-z_]+", "_", (text or "").lower()).strip("_")
+
+
+def assertion_in_verdict(text, key, detail):
+    pos = re.compile(r"(过|通过|已跑|实跑|完成|退出\s*0|rc\s*[=:：]?\s*0|exit\s*0)", re.IGNORECASE)
+    neg = re.compile(r"(跳过|未跑|没跑|无法|失败|不过|报错)", re.IGNORECASE)
+    kt = assertion_token(key)
+    dt = assertion_token(detail)
+    for line in (text or "").splitlines():
+        lt = assertion_token(line)
+        hit = bool(kt and kt in lt)
+        if not hit and dt and len(dt) >= 4 and dt in lt:
+            hit = True
+        if not hit and key and key.lower() in line.lower():
+            hit = True
+        if not hit and detail and detail in line:
+            hit = True
+        if not hit:
+            continue
+        if pos.search(line) and not neg.search(line):
+            return True
+    return False
+
+
+def assertion_evidence_file(files, key, detail):
+    kt = assertion_token(key)
+    dt = assertion_token(detail)
+    for path in files:
+        base = assertion_token(os.path.basename(path))
+        if kt and kt in base:
+            return path
+        if dt and len(dt) >= 4 and dt in base:
+            return path
+        if detail and detail in os.path.basename(path):
+            return path
+    return ""
+
+
+def verify_must_walk(evdir, must_walk_path, *, verdict_text=""):
+    """机核 must-walk.json 的必走地图与机械断言。文件不存在按旧活兼容放行；文件坏了 fail-closed。"""
+    ok_empty = {"ok": True, "missing_maps": [], "missing_assertions": [], "reasons": []}
+    if not must_walk_path or not os.path.exists(must_walk_path):
+        return dict(ok_empty)
+    try:
+        with open(must_walk_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        return {"ok": False, "missing_maps": [], "missing_assertions": [],
+                "reasons": ["must-walk.json 读不了或不是合法 JSON：%s" % e]}
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        return {"ok": False, "missing_maps": [], "missing_assertions": [],
+                "reasons": ["must-walk.json 不是 schema 1 的对象"]}
+    if not verdict_text:
+        vf = find_verdict(evdir)
+        verdict_text = read_text(vf) if vf else ""
+    reasons, missing_maps, missing_assertions = [], [], []
+    skipped = skipped_map_lines(verdict_text)
+    maps = [str(x) for x in data.get("maps") or [] if str(x).strip()]
+    for m in maps:
+        if map_is_skipped(m, skipped):
+            missing_maps.append(m)
+    if missing_maps:
+        reasons.append("必走地图被标为跳过：%s" % "、".join(missing_maps))
+    files = evidence_files(evdir)
+    if not files:
+        reasons.append("没有非空证据文件（verdict/load.txt/must-real.txt 不算证据）")
+    assertions = data.get("assertions") or []
+    if assertions:
+        for item in assertions:
+            key, detail, label = assertion_parts(item)
+            if not label:
+                continue
+            if assertion_evidence_file(files, key, detail) or assertion_in_verdict(verdict_text, key, detail):
+                continue
+            missing_assertions.append(label)
+        if missing_assertions:
+            reasons.append("机械断言没有实跑记录或对应证据：%s" % "、".join(missing_assertions))
+    return {"ok": not reasons, "missing_maps": missing_maps,
+            "missing_assertions": missing_assertions, "reasons": reasons}
+
+
+def read_must_walk(path):
+    try:
+        obj = json.loads(read_text(path))
+        return obj if isinstance(obj, dict) else {}
+    except ValueError:
+        return {}
+
+
+def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
     root = os.path.abspath(root if root else project_root())
     skills = find_skills(root)
     if not skills:
@@ -228,6 +512,21 @@ def cmd_generate(root, ver, account, engine, dry_run):
     if not ver:
         ver = "当前版本"
     sha = git_head(root) or "未知"
+    try:
+        import impact
+        import impact_chains
+    except Exception as e:
+        return die("分级链路影响面引擎读不了，完整测试拦下：%s" % e, 2)
+    base_ref = (base or "").strip() or last_verified_sha(root) or impact.default_base(root)
+    try:
+        plan = impact_chains.compute_chains(root, root, base=base_ref, force_tier=None if tier == "auto" else tier)
+    except Exception as e:
+        plan = {"tier": "L3", "reason": "分级链路定档跑了异常，Fail-Closed 全量：%s" % e,
+                "chains": [], "maps": [], "assertions": [], "peer_shas": {}, "missing_peers": [],
+                "doc_only": False, "graph": {"provider": "none", "fresh": False}}
+    payload = must_walk_payload(root, plan, sha, base_ref, maps)
+    mw_path = os.path.join(root, MUST_WALK_REL)
+    write_must_walk(mw_path, payload)
     skill_rel = [os.path.relpath(s, root).replace(os.sep, "/") for s in skills]
     tpl, tpl_path = load_template()
     if not tpl:
@@ -238,16 +537,42 @@ def cmd_generate(root, ver, account, engine, dry_run):
         ui_note = "界面：有界面（FAC_UI=yes）；「好看」按真实页面核布局、文字、空态/错态，截图留证。"
     else:
         ui_note = "界面：无界面（FAC_UI=no，纯命令行项目）；「好看」核终端排版可读性（对齐、长行、乱码、报错和提示是否清楚），不按网页截图验。"
+    tier_now = payload["tier"]
+    if tier_now == "L3":
+        tier_note = "L3 全量成品验：功能地图全部走到；FAC_INCR_ACCEPT=off，不按增量验收裁剪。定档原因：%s" % (payload["reason"] or "未写明")
+    elif tier_now == "L2":
+        tier_note = "L2 链路成品验：只许裁剪到 must-walk.json 列出的命中链路地图；链外与本改动无关的地图可说明无关，必走项不得跳过。定档原因：%s" % (payload["reason"] or "未写明")
+    else:
+        tier_note = "L1 局部成品验：只改叶路径/纯文档，按 must-walk.json 的局部范围验；不得把它当成跳过机械断言和证据的理由。定档原因：%s" % (payload["reason"] or "未写明")
+    chains_text = "\n".join("- " + x for x in payload["chains"]) or "- 无"
+    assertions = []
+    for item in payload["assertions"]:
+        _k, _d, label = assertion_parts(item)
+        if label:
+            assertions.append(label)
+    assertions_text = "\n".join("- " + x for x in assertions) or "- 无"
+    if payload["missing_peers"]:
+        missing_note = "缺兄弟仓本地目录：%s。这些仓的跨仓契约链路本机盖不住，验收人必须在 `_tmp/evidence/must-real.txt` 逐行写清要真机/对应仓复验的事项；任务书生成处也会提示，绝不静默漏验。\n" % "、".join(payload["missing_peers"]) + "\n".join("- missing_peer:%s" % x for x in payload["missing_peers"])
+    else:
+        missing_note = "无缺失兄弟仓。"
+    brief_maps = payload["maps"]
+    maps_text = "\n".join("- " + m for m in brief_maps) if brief_maps else "- 无（L1 局部范围；以 must-walk.json 为准）"
     body = tpl
     repl = {
         "VER": ver,
         "SHA": sha,
         "ACCOUNT": acc,
         "SKILLS": "、".join(skill_rel),
-        "MAPS": "\n".join("- " + m for m in maps),
+        "MAPS": maps_text,
         "ENGINE_LINE": engine_line,
         "UI_NEED": ui_need,
         "UI_NOTE": ui_note,
+        "TIER": tier_now,
+        "TIER_NOTE": tier_note,
+        "CHAINS": chains_text,
+        "ASSERTIONS": assertions_text,
+        "MUST_WALK_PATH": MUST_WALK_REL.replace(os.sep, "/"),
+        "MISSING_PEERS_NOTE": missing_note,
     }
     for k, v in repl.items():
         body = body.replace("{{" + k + "}}", v)
@@ -255,6 +580,9 @@ def cmd_generate(root, ver, account, engine, dry_run):
         body += "\n"
     path = os.path.join(root, BRIEF_REL)
     write_atomic(path, body)
+    if payload["missing_peers"]:
+        print("提醒：缺兄弟仓本地目录（%s）；任务书已要求写进 must-real.txt，验收不补齐就算漏验" % "、".join(payload["missing_peers"]), file=sys.stderr)
+    print("必走清单：%s（tier=%s）" % (mw_path, tier_now), flush=True)
     if dry_run:
         print("完整测试任务书（dry-run，只落盘不入队）：%s" % path, flush=True)
         sys.stdout.write(body)
@@ -474,6 +802,7 @@ def check_verdict(ev, round_tok, explicit_account="", fallback_account="", requi
 
 
 def read_tsv(root):
+    """读 fulltest.tsv：旧 8 列照收并补默认 tier/chains/peer_shas；新 11 列原样读出。"""
     rows = []
     for line in read_text(os.path.join(root, TSV_NAME)).splitlines():
         line = line.rstrip("\r")
@@ -482,9 +811,14 @@ def read_tsv(root):
         c = line.split("\t")
         if len(c) < 8:
             c += [""] * (8 - len(c))
+        tier, chains, peer_shas = "L3", "", "{}"
+        if len(c) >= 11:
+            tier = c[8] if c[8] in TIER_ORDER else "L3"
+            chains, peer_shas = c[9], c[10] or "{}"
         rows.append({
             "ts": c[0], "ver": c[1], "sha": c[2], "engine": c[3],
             "verdict": c[4], "dims": c[5], "account": c[6], "evidence_dir": c[7],
+            "tier": tier, "chains": chains, "peer_shas": peer_shas,
         })
     return rows
 
@@ -502,7 +836,8 @@ def sha_matches(a, b):
     return False
 
 
-def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record):
+def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
+              must_walk=None, tier=None, chains=None, peer_shas=None):
     root = os.path.abspath(root)
     ev = evdir
     if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
@@ -514,13 +849,39 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record):
     ver = (ver or "").strip() or current_version(root)
     account = res.get("account", "")
     engine = (engine or "").strip()
+    mw_path = os.path.abspath(must_walk) if must_walk else os.path.join(root, MUST_WALK_REL)
+    verdict_text = read_text(res.get("vf", ""))
+    mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text)
+    if not mw["ok"]:
+        res["why"] = (res["why"] + "；" if res["why"] else "") + "；".join(mw["reasons"])
+        if res["verdict"] == "VERIFIED":
+            res["verdict"] = "INCONCLUSIVE"
+            if res.get("raw") == "VERIFIED":
+                res["raw"] = "VERIFIED"
+    mw_data = read_must_walk(mw_path) if os.path.isfile(mw_path) else {}
+    tier_rec = (tier or "").strip() or (mw_data.get("tier") if mw_data.get("tier") in TIER_ORDER else "") or "L3"
+    if chains is not None and chains.strip():
+        chains_rec = ",".join(x.strip() for x in chains.split(",") if x.strip())
+    else:
+        chains_rec = ",".join(str(x) for x in mw_data.get("chains") or [] if str(x).strip())
+    if peer_shas is not None and peer_shas.strip():
+        try:
+            peer_obj = json.loads(peer_shas)
+            if not isinstance(peer_obj, dict):
+                raise ValueError("要是 JSON 对象")
+            peer_rec = compact_json(peer_obj)
+        except ValueError as e:
+            return die("--peer-shas 不是合法 JSON 对象：%s" % e, 2)
+    else:
+        peer_rec = compact_json(mw_data.get("peer_shas") or {})
     dims_str = format_dims(res["dims"])
     print("完整测试核验：%s" % res["verdict"])
     if res["raw"] and res["raw"] != res["verdict"]:
         print("首行写的是 %s，按机器核验降级为 %s" % (res["raw"], res["verdict"]))
     print("轮次：%s（%s）" % (round_tok, "匹配" if res["token_ok"] else "不匹配"))
-    print("体检：%s（%s）" % (field_value(read_text(res["vf"]), "体检") or "没写", "0" if res["check_ok"] else "不是 0"))
+    print("体检：%s（%s）" % (field_value(verdict_text, "体检") or "没写", "0" if res["check_ok"] else "不是 0"))
     print("证据：%s 份" % res["evidence"])
+    print("必走清单：%s（%s）" % (mw_path, "通过" if mw["ok"] else "不过"))
     for d in DIMS:
         st = res["dims"].get(d, "缺")
         note = (res.get("notes") or {}).get(d, "")
@@ -529,6 +890,7 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record):
     print("版本：%s" % (ver or "未知"))
     print("测试账号：%s" % (account or "未提供"))
     print("证据目录：%s" % ev)
+    print("档位：%s" % tier_rec)
     if res["why"]:
         print("原因：%s" % res["why"])
     if record:
@@ -536,7 +898,10 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         def clean(x):
             return re.sub(r"\s+", " ", str(x or "").replace("\t", " ")).strip()
-        row = "\t".join([clean(res_ts()), clean(ver), clean(sha), clean(engine), clean(res["verdict"]), clean(dims_str), clean(account), clean(ev)])
+        cols = [clean(res_ts()), clean(ver), clean(sha), clean(engine), clean(res["verdict"]), clean(dims_str), clean(account), clean(ev)]
+        if tier_rec != "L3" or chains_rec or peer_rec != "{}":
+            cols += [clean(tier_rec), clean(chains_rec), clean(peer_rec)]
+        row = "\t".join(cols)
         with open(p, "a", encoding="utf-8") as f:
             f.write(row + "\n")
         print("已记录：%s" % p)
@@ -574,6 +939,12 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
         dims_raw = row["dims"]
         allok, dims = dims_all_pass(dims_raw)
         passed = row["verdict"] == "VERIFIED" and allok and account_ok(row["account"], ui)
+    try:
+        peer_obj = json.loads(row.get("peer_shas", "{}") or "{}") if row else {}
+        if not isinstance(peer_obj, dict):
+            peer_obj = {}
+    except ValueError:
+        peer_obj = {}
     data = {
         "passed": bool(passed), "ok": bool(passed), "verified": bool(passed),
         "verdict": row["verdict"] if row else "",
@@ -585,6 +956,11 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
         "account": row["account"] if row else "",
         "evidence_dir": row["evidence_dir"] if row else "",
         "ts": row["ts"] if row else "",
+        "tier": row.get("tier", "L3") if row else "",
+        "chains": [x for x in (row.get("chains", "") if row else "").split(",") if x],
+        "chains_raw": row.get("chains", "") if row else "",
+        "peer_shas": peer_obj,
+        "peer_shas_raw": row.get("peer_shas", "{}") if row else "{}",
         "recorded": bool(row),
     }
     if as_json:
@@ -603,20 +979,321 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
     return 0 if passed else 1
 
 
-def cmd_gate(root, sha):
+def git_run(root, args, timeout=10):
+    try:
+        r = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True,
+                           timeout=timeout, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, "", str(e)
+
+
+def rev_parse(root, ref):
+    rc, out, _err = git_run(root, ["rev-parse", "--verify", ref])
+    return out if rc == 0 else ""
+
+
+def ref_exists(root, ref):
+    rc, _out, _err = git_run(root, ["rev-parse", "--verify", ref])
+    return rc == 0
+
+
+def is_ancestor(root, older, newer):
+    if not older or not newer:
+        return False
+    rc, _out, _err = git_run(root, ["merge-base", "--is-ancestor", older, newer])
+    return rc == 0
+
+
+def commit_shas(root, base_sha, head_sha):
+    if not base_sha or not head_sha:
+        return []
+    rc, out, _err = git_run(root, ["rev-list", "--reverse", base_sha + ".." + head_sha], timeout=20)
+    return [x.strip() for x in out.splitlines() if x.strip()] if rc == 0 else []
+
+
+def commit_paths(root, sha):
+    parent = rev_parse(root, sha + "^")
+    if parent:
+        rng = sha + "^.." + sha
+        rc, out, _err = git_run(root, ["diff", "--name-only", "-z", rng, "--"], timeout=20)
+    else:
+        rng = ""
+        rc, out, _err = git_run(root, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-z", "-r", sha], timeout=20)
+    if rc != 0:
+        return [], ""
+    return [x for x in out.split("\0") if x], rng
+
+
+def commit_is_doc(root, sha):
+    try:
+        import receiptid
+    except Exception:
+        return False
+    paths, rng = commit_paths(root, sha)
+    if not paths:
+        return True
+    if not rng:
+        return all(receiptid.is_doc(x) and not receiptid.behavior_doc(x) for x in paths)
+    try:
+        return receiptid.classify(root, rng, paths) in ("docs", "version")
+    except Exception:
+        return False
+
+
+def commit_info(root, sha):
+    rc, out, _err = git_run(root, ["log", "-1", "--format=%h%x00%s", sha])
+    if rc != 0:
+        return {"sha": (sha or "")[:12], "title": ""}
+    short, _sep, title = out.partition("\x00")
+    return {"sha": short or (sha or "")[:12], "title": title}
+
+
+def commit_epoch(root, sha):
+    rc, out, _err = git_run(root, ["log", "-1", "--format=%ct", sha])
+    try:
+        return int(out) if rc == 0 else 0
+    except ValueError:
+        return 0
+
+
+def receipt_covers_commit(root, sha):
+    if not rev_parse(root, sha + "^"):
+        return False
+    try:
+        import receiptid
+    except Exception:
+        return False
+    try:
+        parts = (receiptid.ids(root, sha + "^.." + sha).split("\x1f") + ["", "", "", ""])[:4]
+    except Exception:
+        return False
+    zero = parts[0].strip()
+    if not zero:
+        return False
+    path = os.path.join(root, "_tmp", "factory", "receipts", "v2-" + zero)
+    first = read_text(path).splitlines()[0] if read_text(path).splitlines() else ""
+    cols = first.split("\t")
+    if len(cols) < 4 or cols[0] != "VERIFIED":
+        return False
+    return "同家验收" not in cols[3]
+
+
+def iso_epoch(text):
+    import datetime
+    try:
+        return int(datetime.datetime.strptime((text or "").strip(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp())
+    except (ValueError, TypeError, AttributeError):
+        return 0
+
+
+def landed_covers_commit(root, sha):
+    """landed.tsv 不带提交号，只作近距离合入佐证：落地账在主线提交之后 15 分钟内记下才算。"""
+    ep = commit_epoch(root, sha)
+    if not ep:
+        return False
+    path = os.path.join(root, "_tmp", "factory", "landed.tsv")
+    for line in read_text(path).splitlines():
+        cols = line.split("\t")
+        if len(cols) < 3:
+            continue
+        lep = iso_epoch(cols[0])
+        if lep and 0 <= lep - ep <= 900:
+            return True
+    return False
+
+
+def audit_unreceipted_commits(root, base_sha, head_sha):
+    """base..head 里没有异族 VERIFIED 回执、也没有 close-in-time 合入账的非纯文档提交。"""
     root = os.path.abspath(root)
-    last = status_row(root, sha, None)
-    if not last:
-        return 1, "没有当前提交 %s 的完整测试记录" % sha
-    allok, d = dims_all_pass(last["dims"])
-    if last["verdict"] != "VERIFIED":
-        return 1, "最近一条记录是 %s（%s），不是 VERIFIED" % (last["verdict"], last["dims"] or "四维缺")
+    out = []
+    for sha in commit_shas(root, base_sha, head_sha):
+        paths, _rng = commit_paths(root, sha)
+        if not paths or commit_is_doc(root, sha):
+            continue
+        if receipt_covers_commit(root, sha) or landed_covers_commit(root, sha):
+            continue
+        out.append(commit_info(root, sha))
+    return out
+
+
+def verified_record_problem(root, row):
+    if not row:
+        return "没有完整测试记录"
+    allok, d = dims_all_pass(row["dims"])
+    if row["verdict"] != "VERIFIED":
+        return "最近一条记录是 %s（%s），不是 VERIFIED" % (row["verdict"], row["dims"] or "四维缺")
     if not allok:
-        return 1, "四维没有全过：%s" % format_dims(d)
+        return "四维没有全过：%s" % format_dims(d)
     ui, _ui_declared = resolve_ui(root)
-    if not account_ok(last["account"], ui):
-        return 1, "最近一条记录没写有效测试账户：%s" % (last["account"] or "空")
-    return 0, ""
+    if not account_ok(row["account"], ui):
+        return "最近一条记录没写有效测试账户：%s" % (row.get("account") or "空")
+    return ""
+
+
+def verified_ancestor_rows(root, target_sha):
+    rows = []
+    for row in read_tsv(root):
+        if row.get("verdict") != "VERIFIED" or not (row.get("sha") or "").strip():
+            continue
+        if is_ancestor(root, row["sha"], target_sha):
+            rows.append(row)
+    return rows
+
+
+def verified_ancestor_row(root, target_sha):
+    rows = verified_ancestor_rows(root, target_sha)
+    return rows[-1] if rows else None
+
+
+def same_git_commit(root, a, b):
+    aa, bb = rev_parse(root, a), rev_parse(root, b)
+    return bool(aa and bb and aa == bb)
+
+
+def effective_waterline_row(root, target_sha):
+    """最近一条真覆盖当前验收面的 VERIFIED 水位线；同提交低档记录盖不住所需档位时不当水位线。"""
+    rows = verified_ancestor_rows(root, target_sha)
+    while rows:
+        water = rows[-1]
+        prior = None
+        for row in reversed(rows[:-1]):
+            if not same_git_commit(root, row["sha"], water["sha"]):
+                prior = row
+                break
+        if prior is None:
+            return water
+        plan = compute_required_plan(root, prior["sha"])
+        required = plan.get("tier") if plan.get("tier") in TIER_ORDER else "L3"
+        have = water.get("tier") if water.get("tier") in TIER_ORDER else "L3"
+        if TIER_ORDER[have] >= TIER_ORDER[required]:
+            return water
+        rows = rows[:-1]
+    return None
+
+
+def compute_required_plan(root, base_sha):
+    try:
+        import impact_chains
+        return impact_chains.compute_chains(root, root, base=base_sha)
+    except Exception as e:
+        return {"tier": "L3", "reason": "分级链路定档跑了异常，Fail-Closed 全量：%s" % e,
+                "chains": [], "maps": [], "assertions": [], "peer_shas": {}, "missing_peers": [],
+                "doc_only": False, "graph": {"provider": "none", "fresh": False}}
+
+
+def unreceipted_text(items):
+    if not items:
+        return ""
+    detail = "、".join((x.get("sha", "") + " " + x.get("title", "")).strip() for x in items[:8])
+    if len(items) > 8:
+        detail += " 等 %d 个" % len(items)
+    return "【无回执直推】%s" % detail
+
+
+def cmd_gate(root, sha, *, tier="L3", check_direct_push=False):
+    root = os.path.abspath(root)
+    if tier != "auto":
+        last = status_row(root, sha, None)
+        if not last:
+            return 1, "没有当前提交 %s 的完整测试记录" % sha
+        problem = verified_record_problem(root, last)
+        if problem:
+            return 1, problem
+        if check_direct_push:
+            water = verified_ancestor_row(root, sha)
+            if water:
+                bad = audit_unreceipted_commits(root, water["sha"], sha)
+                if bad:
+                    return 1, unreceipted_text(bad) + "；要补齐对应档位成品验"
+        return 0, ""
+    target = rev_parse(root, sha) or sha
+    water = effective_waterline_row(root, target)
+    if not water:
+        return 1, "没有当前提交 %s 或其祖先的完整测试 VERIFIED 水位线" % sha
+    base = water["sha"]
+    commits = commit_shas(root, base, target)
+    nondoc = [c for c in commits if not commit_is_doc(root, c)]
+    if not nondoc:
+        problem = verified_record_problem(root, water)
+        return (1, problem) if problem else (0, "")
+    plan = compute_required_plan(root, base)
+    required = plan.get("tier") if plan.get("tier") in TIER_ORDER else "L3"
+    bad = audit_unreceipted_commits(root, base, target)
+    exact = status_row(root, target, None)
+    if exact and exact.get("verdict") == "VERIFIED":
+        problem = verified_record_problem(root, exact)
+        have_tier = exact.get("tier") if exact.get("tier") in TIER_ORDER else "L3"
+        if not problem and TIER_ORDER[have_tier] >= TIER_ORDER[required]:
+            return 0, ""
+    else:
+        problem = "主线领先最近一次完整测试水位线 %s，当前提交 %s 还没有 VERIFIED 成品验（需要 %s）" % (base[:12], str(target)[:12], required)
+    bits = []
+    direct = unreceipted_text(bad)
+    if direct:
+        bits.append(direct + "；要补齐对应档位成品验")
+    bits.append(problem)
+    return 1, "；".join(x for x in bits if x)
+
+
+def resolve_waterline_target(root, base_branch=None):
+    branch = (base_branch or "").strip() or config_value(root, "FAC_BASE") or "main"
+    if branch.startswith(("origin/", "refs/")):
+        ref = branch
+    else:
+        ref = "origin/" + branch
+    if ref_exists(root, ref):
+        return ref, rev_parse(root, ref)
+    return "HEAD", git_head(root)
+
+
+def waterline_data(root, base_branch=None):
+    root = os.path.abspath(root)
+    target_ref, target = resolve_waterline_target(root, base_branch)
+    water = effective_waterline_row(root, target) if target else None
+    last = water["sha"] if water else ""
+    data = {"ahead": False, "last_verified_sha": last, "target_sha": target,
+            "required_tier": "L3", "unreceipted": [], "reason": ""}
+    if not target:
+        data.update({"ahead": True, "reason": "目标分支提交取不到，Fail-Closed 按领先水位线处理"})
+        return data
+    if not water:
+        data.update({"ahead": True, "required_tier": "L3",
+                     "reason": "没有 %s 祖先链上的完整测试 VERIFIED 水位线" % target_ref})
+        return data
+    commits = commit_shas(root, last, target)
+    nondoc = [c for c in commits if not commit_is_doc(root, c)]
+    if not commits:
+        data.update({"required_tier": "L1", "reason": "%s 没有领先完整测试水位线" % target_ref})
+        return data
+    if not nondoc:
+        data.update({"required_tier": "L1", "reason": "%s 领先水位线的提交都是纯文档/版本号，放行" % target_ref})
+        return data
+    plan = compute_required_plan(root, last)
+    required = plan.get("tier") if plan.get("tier") in TIER_ORDER else "L3"
+    bad = audit_unreceipted_commits(root, last, target)
+    reason = "%s 领先完整测试水位线 %s 个非文档提交，需要 %s 成品验" % (target_ref, len(nondoc), required)
+    direct = unreceipted_text(bad)
+    if direct:
+        reason = direct + "；" + reason + "，先补齐对应档位成品验"
+    data.update({"ahead": True, "required_tier": required, "unreceipted": bad, "reason": reason})
+    return data
+
+
+def cmd_waterline(root, base_branch=None, as_json=False):
+    data = waterline_data(root, base_branch)
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False, sort_keys=True))
+    else:
+        print("成品水位线：%s" % ("领先" if data["ahead"] else "未领先"))
+        print("最近 VERIFIED：%s" % (data["last_verified_sha"] or "无"))
+        print("目标提交：%s" % (data["target_sha"] or "未知"))
+        print("需要档位：%s" % data["required_tier"])
+        if data["unreceipted"]:
+            print(unreceipted_text(data["unreceipted"]))
+        if data["reason"]:
+            print("原因：%s" % data["reason"])
+    return 0
 
 
 def extract_root(argv):
@@ -644,6 +1321,8 @@ def main(argv):
     p.add_argument("--ver", default=None)
     p.add_argument("--account", default=None)
     p.add_argument("--engine", default=None)
+    p.add_argument("--tier", default="auto", choices=("auto", "L1", "L2", "L3"))
+    p.add_argument("--base", default=None)
     p.add_argument("--dry-run", action="store_true")
     sub = p.add_subparsers(dest="cmd", metavar="{check,status}")
     c = sub.add_parser("check")
@@ -653,6 +1332,10 @@ def main(argv):
     c.add_argument("--ver", default=None)
     c.add_argument("--account", default=None)
     c.add_argument("--engine", default=None)
+    c.add_argument("--must-walk", default=None)
+    c.add_argument("--tier", default=None, choices=("L1", "L2", "L3"))
+    c.add_argument("--chains", default=None)
+    c.add_argument("--peer-shas", default=None)
     c.add_argument("--record", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--sha", default=None)
@@ -661,19 +1344,43 @@ def main(argv):
     # gate 仅供 fac ready 内部调用，不列进 --help（和 SKILL.md 对外只写 check/status 一致）
     g = sub.add_parser("gate")
     g.add_argument("--sha", required=True)
+    g.add_argument("--tier", default="L3", choices=("auto", "L1", "L2", "L3"))
+    g.add_argument("--check-direct-push", action="store_true")
+    v = sub.add_parser("verify-must-walk")
+    v.add_argument("evdir")
+    v.add_argument("--must-walk", required=True)
+    v.add_argument("--json", action="store_true")
+    w = sub.add_parser("waterline")
+    w.add_argument("--base", default=None)
+    w.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     root = project_root(root_opt)
     if args.cmd is None:
-        return cmd_generate(root, args.ver, args.account, args.engine, args.dry_run)
+        return cmd_generate(root, args.ver, args.account, args.engine, args.dry_run, args.tier, args.base)
     if args.cmd == "check":
-        return cmd_check(root, args.evdir, args.round, args.sha, args.ver, args.account, args.engine, args.record)
+        return cmd_check(root, args.evdir, args.round, args.sha, args.ver, args.account, args.engine, args.record,
+                         args.must_walk, args.tier, args.chains, args.peer_shas)
     if args.cmd == "status":
         return cmd_status(root, args.sha, args.ver, args.json)
     if args.cmd == "gate":
-        rc, why = cmd_gate(root, args.sha)
+        rc, why = cmd_gate(root, args.sha, tier=args.tier, check_direct_push=args.check_direct_push)
         if rc != 0:
             print(why, file=sys.stderr)
         return 0 if rc == 0 else 1
+    if args.cmd == "verify-must-walk":
+        ev = args.evdir
+        if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
+            ev = os.path.join(root, ev)
+        res = verify_must_walk(os.path.abspath(ev), args.must_walk)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, sort_keys=True))
+        else:
+            print("必走清单机核：%s" % ("通过" if res["ok"] else "不过"))
+            for r in res["reasons"]:
+                print("原因：%s" % r)
+        return 0 if res["ok"] else 1
+    if args.cmd == "waterline":
+        return cmd_waterline(root, args.base, args.json)
     return 2
 
 
