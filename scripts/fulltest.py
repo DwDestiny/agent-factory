@@ -837,25 +837,28 @@ def check_verdict(ev, round_tok, explicit_account="", fallback_account="", requi
 
 
 def read_tsv(root):
-    """读 fulltest.tsv：旧 8 列照收并补默认 tier/chains/peer_shas；9 列及以上按 11 列严格读，
-    写坏的档位列（l1、带空格、空串、残缺 10 列）置空串，下游 fail-closed 拦下，绝不默认升成 L3。"""
+    """读 fulltest.tsv：只有精确 8 列的旧记录按默认 tier=L3 照收；11 列及以上且档位列合法才认该档位。
+    列数 <8（如 7 列缺证据目录）、9/10 列残缺、或档位列写坏（l1、带空格、空串）一律置空串 tier，
+    下游 cmd_gate / waterline_data 按无效记录 fail-closed 拦下，绝不默认升成 L3。"""
     rows = []
     for line in read_text(os.path.join(root, TSV_NAME)).splitlines():
         line = line.rstrip("\r")
         if not line.strip():
             continue
         c = line.split("\t")
-        if len(c) < 8:
-            c += [""] * (8 - len(c))
+        ncol = len(c)
+        if ncol < 8:
+            c += [""] * (8 - ncol)
         tier, chains, peer_shas, tier_raw = "L3", "", "{}", ""
-        if len(c) == 8:
+        if ncol == 8:
             tier = "L3"
-        elif len(c) >= 11:
+        elif ncol >= 11:
             tier_raw = c[8]
             tier = c[8] if c[8] in TIER_ORDER else ""
             chains, peer_shas = c[9], c[10] or "{}"
         else:
-            tier_raw = c[8]
+            # 7 列以内连档位列都没有：tier_raw 留空，tier 置空由下游 fail-closed 拦
+            tier_raw = c[8] if ncol > 8 else ""
             tier = ""
         rows.append({
             "ts": c[0], "ver": c[1], "sha": c[2], "engine": c[3],
