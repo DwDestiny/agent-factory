@@ -743,8 +743,6 @@ def cmd_stop(args):
     fmt = args.format
     payload = read_payload()
     root = resolve_root(args.root, payload)
-    if root:
-        root = fulltest.project_root(root)   # fac 的运行态都在 git common-dir 主检出；linked worktree 不看自己那份空 .factory
     places.load_env_config(root)
     if no_wake_hook():
         if fmt in ("agy", "claude"):
