@@ -5,7 +5,7 @@ description: 软件工厂：定义业务、梳理业务、方案设计（可跳�
 
 # 工厂模式
 
-> 0.14.0-beta.4 · 2026-12-23 · 通用方法，不含项目
+> 0.14.0-beta.5 · 2026-12-24 · 通用方法，不含项目
 
 **先让一件活可信，再让很多件活并行**：真用过、留证据。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
 
@@ -40,7 +40,7 @@ fac demo [--fast|--no-open|--out|--json]
 fac proto
 fac issue <草稿> [--send]
 fac health [--holds|--full|--json|--drop]
-fac hook stop|status|install|heartbeat|watchdog
+fac hook stop|status|install|heartbeat|watchdog|claim|unclaim
 fac init | resources | places | cap
 fac start [--json] [--小活] [--user <原话>]
 fac wt <名字>
