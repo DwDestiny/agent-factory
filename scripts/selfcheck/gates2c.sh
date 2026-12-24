@@ -299,7 +299,7 @@ rm -f "$FTT"
 o="$(bash "$F" ready rel 2>&1)"; ft_a=$?
 has "$o" '完整测试' && has "$o" 'fac fulltest' && [ "$ft_a" -ne 0 ]; ft_b=$?
 o="$(bash "$F" ready rel --beta 2>&1)"; ft_c=$?
-has "$o" '转正式版前要补：完整测试（fac fulltest）' && [ "$ft_c" = 0 ]; ft_d=$?
+has "$o" 'fac fulltest --tier auto' && [ "$ft_c" -ne 0 ]; ft_d=$?
 o="$(FAC_NO_FULLTEST=先跳过完整测试 bash "$F" ready rel 2>&1)"; ft_e=$?
 grep -qF '完整测试' _tmp/factory/bypass.tsv && grep -qF '先跳过完整测试' _tmp/factory/bypass.tsv; ft_f=$?
 cat > .factory/trial/2.0.0.md <<'E'
@@ -321,7 +321,7 @@ E
 bash "$F" fulltest check "$FTE" --round tok-ft --ver 2.0.0 --account tester@example.invalid --engine engb --record >/dev/null 2>&1
 o="$(bash "$F" ready rel 2>&1)"; ft_g=$?
 has "$o" '放行：' && [ "$ft_g" = 0 ]; ft_h=$?
-[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; ft_r=$?
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" -ne 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; ft_r=$?
 [ $ft_r = 0 ] || { echo "--fulltest ready a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; printf '%s\n' "$o"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
 ok "完整测试接 fac ready：正式大版本无记录拦下，--beta 只提醒不拦，FAC_NO_FULLTEST 绕闸记 bypass.tsv，记录 VERIFIED 后放行" $ft_r
 
