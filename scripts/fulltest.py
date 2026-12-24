@@ -60,21 +60,56 @@ def config_value(root, key):
 
 
 def project_root(explicit=None):
+    """git common-dir 对应的主工作树；--separate-git-dir 时 gitdir 不是 .git，绝不起它的父目录当项目根。"""
     base = os.path.abspath(explicit) if explicit else None
     cmd = ["git"] + (["-C", base] if base else []) + ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    gd = ""
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
             gd = r.stdout.strip().rstrip("/") or r.stdout.strip()
-            if os.path.basename(gd) == ".git":
-                parent = os.path.dirname(gd)
-                if parent:
-                    return os.path.abspath(parent)
-            parent = os.path.dirname(gd)
-            return os.path.abspath(parent if parent else gd)
     except (OSError, subprocess.SubprocessError):
-        pass
+        gd = ""
+    if gd:
+        if os.path.basename(gd) == ".git":
+            parent = os.path.dirname(gd)
+            if parent:
+                return os.path.abspath(parent)
+        wt = _main_worktree(base, gd)
+        if wt:
+            return wt
+        top = _show_toplevel(base)
+        if top:
+            return top
     return base or os.path.abspath(os.getcwd())
+
+
+def _git_out(args):
+    try:
+        r = subprocess.run(["git"] + args, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout if r.returncode == 0 else ""
+
+
+def _main_worktree(base=None, gitdir=""):
+    """worktree list --porcelain 的第一条 worktree 就是主工作树（Git 保证）；目录不在、或它本身就是独立 gitdir
+    （--separate-git-dir 时 Git 把 gitdir 当成主工作树报）都返回空串，交给 --show-toplevel 回退。"""
+    out = _git_out((["-C", base] if base else []) + ["worktree", "list", "--porcelain"])
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            wt = line[len("worktree "):].strip()
+            if not wt or not os.path.isdir(wt):
+                return ""
+            if gitdir and os.path.abspath(wt) == os.path.abspath(gitdir):
+                return ""
+            return os.path.abspath(wt)
+    return ""
+
+
+def _show_toplevel(base=None):
+    out = _git_out((["-C", base] if base else []) + ["rev-parse", "--show-toplevel"]).strip()
+    return os.path.abspath(out) if out and os.path.isdir(out) else ""
 
 
 def git_head(root):
@@ -802,23 +837,33 @@ def check_verdict(ev, round_tok, explicit_account="", fallback_account="", requi
 
 
 def read_tsv(root):
-    """读 fulltest.tsv：旧 8 列照收并补默认 tier/chains/peer_shas；新 11 列原样读出。"""
+    """读 fulltest.tsv：只有精确 8 列的旧记录按默认 tier=L3 照收；11 列及以上且档位列合法才认该档位。
+    列数 <8（如 7 列缺证据目录）、9/10 列残缺、或档位列写坏（l1、带空格、空串）一律置空串 tier，
+    下游 cmd_gate / waterline_data 按无效记录 fail-closed 拦下，绝不默认升成 L3。"""
     rows = []
     for line in read_text(os.path.join(root, TSV_NAME)).splitlines():
         line = line.rstrip("\r")
         if not line.strip():
             continue
         c = line.split("\t")
-        if len(c) < 8:
-            c += [""] * (8 - len(c))
-        tier, chains, peer_shas = "L3", "", "{}"
-        if len(c) >= 11:
-            tier = c[8] if c[8] in TIER_ORDER else "L3"
+        ncol = len(c)
+        if ncol < 8:
+            c += [""] * (8 - ncol)
+        tier, chains, peer_shas, tier_raw = "L3", "", "{}", ""
+        if ncol == 8:
+            tier = "L3"
+        elif ncol >= 11:
+            tier_raw = c[8]
+            tier = c[8] if c[8] in TIER_ORDER else ""
             chains, peer_shas = c[9], c[10] or "{}"
+        else:
+            # 7 列以内连档位列都没有：tier_raw 留空，tier 置空由下游 fail-closed 拦
+            tier_raw = c[8] if ncol > 8 else ""
+            tier = ""
         rows.append({
             "ts": c[0], "ver": c[1], "sha": c[2], "engine": c[3],
             "verdict": c[4], "dims": c[5], "account": c[6], "evidence_dir": c[7],
-            "tier": tier, "chains": chains, "peer_shas": peer_shas,
+            "tier": tier, "tier_raw": tier_raw, "chains": chains, "peer_shas": peer_shas,
         })
     return rows
 
@@ -1163,9 +1208,11 @@ def effective_waterline_row(root, target_sha):
                 break
         if prior is None:
             return water
+        if water.get("tier") not in TIER_ORDER:
+            return water   # 档位列写坏：不拿它当水位线悄悄降到旧记录，交回 cmd_gate 按 fail-closed 拦
         plan = compute_required_plan(root, prior["sha"])
         required = plan.get("tier") if plan.get("tier") in TIER_ORDER else "L3"
-        have = water.get("tier") if water.get("tier") in TIER_ORDER else "L3"
+        have = water.get("tier")
         if TIER_ORDER[have] >= TIER_ORDER[required]:
             return water
         rows = rows[:-1]
@@ -1191,6 +1238,18 @@ def unreceipted_text(items):
     return "【无回执直推】%s" % detail
 
 
+def tier_problem(row):
+    """档位列 fail-closed：读不到、写坏（l1、带空格、空串、残缺列）一律当无效，绝不默认升成 L3。"""
+    if not row:
+        return ""
+    if row.get("tier") in TIER_ORDER:
+        return ""
+    raw = row.get("tier_raw")
+    shown = repr(raw) if raw != "" else "空"
+    return ("完整测试记录档位列无效（%s），按 fail-closed 拦截；请重记一条带合法档位（L1/L2/L3）的记录"
+            % shown)
+
+
 def cmd_gate(root, sha, *, tier="L3", check_direct_push=False):
     root = os.path.abspath(root)
     if tier != "auto":
@@ -1200,6 +1259,12 @@ def cmd_gate(root, sha, *, tier="L3", check_direct_push=False):
         problem = verified_record_problem(root, last)
         if problem:
             return 1, problem
+        bad_tier = tier_problem(last)
+        if bad_tier:
+            return 1, bad_tier
+        have_tier = last.get("tier")
+        if TIER_ORDER[have_tier] < TIER_ORDER[tier]:
+            return 1, "当前提交 %s 的完整测试记录档位为 %s，低于所需档位 %s；请补跑 fac fulltest --tier %s" % (str(sha)[:12], have_tier, tier, tier)
         if check_direct_push:
             water = verified_ancestor_row(root, sha)
             if water:
@@ -1211,6 +1276,9 @@ def cmd_gate(root, sha, *, tier="L3", check_direct_push=False):
     water = effective_waterline_row(root, target)
     if not water:
         return 1, "没有当前提交 %s 或其祖先的完整测试 VERIFIED 水位线" % sha
+    bad_tier = tier_problem(water)
+    if bad_tier:
+        return 1, bad_tier
     base = water["sha"]
     commits = commit_shas(root, base, target)
     nondoc = [c for c in commits if not commit_is_doc(root, c)]
@@ -1223,9 +1291,12 @@ def cmd_gate(root, sha, *, tier="L3", check_direct_push=False):
     exact = status_row(root, target, None)
     if exact and exact.get("verdict") == "VERIFIED":
         problem = verified_record_problem(root, exact)
-        have_tier = exact.get("tier") if exact.get("tier") in TIER_ORDER else "L3"
-        if not problem and TIER_ORDER[have_tier] >= TIER_ORDER[required]:
+        bad_exact_tier = tier_problem(exact)
+        have_tier = exact.get("tier")
+        if not problem and not bad_exact_tier and TIER_ORDER[have_tier] >= TIER_ORDER[required]:
             return 0, ""
+        if bad_exact_tier and not problem:
+            problem = bad_exact_tier
     else:
         problem = "主线领先最近一次完整测试水位线 %s，当前提交 %s 还没有 VERIFIED 成品验（需要 %s）" % (base[:12], str(target)[:12], required)
     bits = []
@@ -1247,12 +1318,33 @@ def resolve_waterline_target(root, base_branch=None):
     return "HEAD", git_head(root)
 
 
+def waterline_active(root):
+    """成品水位线是否启用：统一归一到 git common-dir 的主检出；只读，绝不落盘。"""
+    if not root:
+        return False
+    root = project_root(root)
+    try:
+        if os.path.isfile(os.path.join(root, TSV_NAME)) and os.path.getsize(os.path.join(root, TSV_NAME)) > 0:
+            return True
+    except OSError:
+        pass
+    if not find_skills(root):
+        return False
+    try:
+        with open(os.path.join(root, ".factory", "impact.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    chains = data.get("chains") if isinstance(data, dict) else None
+    return isinstance(chains, list) and len(chains) > 0
+
+
 def waterline_data(root, base_branch=None):
-    root = os.path.abspath(root)
+    root = project_root(os.path.abspath(root))
     target_ref, target = resolve_waterline_target(root, base_branch)
     water = effective_waterline_row(root, target) if target else None
     last = water["sha"] if water else ""
-    data = {"ahead": False, "last_verified_sha": last, "target_sha": target,
+    data = {"ahead": False, "active": waterline_active(root), "last_verified_sha": last, "target_sha": target,
             "required_tier": "L3", "unreceipted": [], "reason": ""}
     if not target:
         data.update({"ahead": True, "reason": "目标分支提交取不到，Fail-Closed 按领先水位线处理"})

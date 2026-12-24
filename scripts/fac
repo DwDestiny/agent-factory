@@ -18,7 +18,18 @@ _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd
 HERE="$(_self)"
 SKD="$(dirname "$HERE")"   # skill 根目录
 command -v timeout >/dev/null 2>&1 || export PATH="$HERE/compat:$PATH"   # macOS 没有 timeout
-ROOT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')"
+ROOT_BY_COMMON_DIR() {   # git common-dir 对应的主检出。--separate-git-dir 的独立 gitdir 不是工作树：先试末段是 .git 的常规仓（主检出是上一级），
+  # 不是就读 git worktree list 的第一条（Git 保证是主工作树），再退 rev-parse --show-toplevel。绝不起 gitdir 的父目录当项目根（那可能是 /tmp）
+  local gd wt
+  gd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || gd=""
+  while [ "${gd%/}" != "$gd" ]; do gd="${gd%/}"; done
+  [ -n "$gd" ] || return 0
+  case "$gd" in (*/.git) printf '%s\n' "${gd%/.git}"; return 0;; esac
+  wt="$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -1)"
+  if [ -n "$wt" ] && [ "$wt" != "$gd" ] && [ -d "$wt" ]; then printf '%s\n' "$wt"; return 0; fi
+  git rev-parse --show-toplevel 2>/dev/null || true
+}
+ROOT="$(ROOT_BY_COMMON_DIR)"
 # 谁当主管：写了 FAC_LEAD 就听它；在 Claude Code 里跑（带 CLAUDECODE）是 claude；从 ~/.agents/skills 的路径叫的是 codex。
 # 不看文件实际放哪：npx skills add 把正本放进 ~/.agents，再软链接给 Claude，按实际位置会把 Claude 认成 Codex。
 if [ -z "${FAC_LEAD:-}" ]; then
@@ -2575,7 +2586,7 @@ trial)
 repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" "$@" ;;
 ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交。
-  # --beta 发测试版：测试期就是拿来给人试的，发版前条件和整版体验只提醒、不拦，转正式版时再拦
+  # --beta 发测试版：发版前条件和整版体验只提醒、转正式版时再拦；完整测试走分级硬闸，直推和非文档领先照样拦
   beta=""; ra=(); for a in "$@"; do case "$a" in --beta) beta=测试版;; *) ra+=("$a");; esac; done; set -- ${ra[@]+"${ra[@]}"}
   if [ -s "$FD/start.json" ] && python3 -c 'import json,sys
 try: d=json.load(open(sys.argv[1],encoding="utf-8"))
@@ -2589,7 +2600,7 @@ sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$FD/start.
   rp="$(release_pending)"; [ -z "$rp" ] || { [ -n "$beta" ] && later "发版前条件没兑现"$'\n'"$rp"; } || block 发版条件 "$sha" "这一版的发版前条件还没兑现（references/release.md）："$'\n'"$rp"
   scope_require; tv="$(cur_ver)"
   # 完整测试硬闸：大版本发版前、结束工厂任务前、用户说完整测试都要过（references/acceptance.md、references/release.md）。
-  # 正式大版本放行（非 --beta、不是 x.y.z 末位修 bug 版、有验收 skill、排过版本）要有当前 HEAD 的 VERIFIED 且四维全过记录；--beta 只提醒不拦
+  # 正式大版本放行（非 --beta、不是 x.y.z 末位修 bug 版、有验收 skill、排过版本）要有当前 HEAD 的 L3 VERIFIED 且四维全过记录；--beta 走 auto 分级硬闸，纯文档放行并提醒转正补 L3
   ft_plan=0
   if [ -f "$(scope_file)" ] && [ -n "$tv" ]; then
     for ftf in "$ROOT"/.agents/skills/verify-*/SKILL.md; do [ -f "$ftf" ] && { ft_plan=1; break; }; done
@@ -2620,9 +2631,13 @@ m = pat.match(v.strip()) if v else None
 sys.exit(0 if m and int(m.group(3)) != 0 else 1)
 PYFTVER
   then ft_big=0; fi
-  if [ "$ft_big" = 1 ] || { [ "$ft_plan" = 1 ] && [ -n "$beta" ]; }; then
-    if ftw="$(python3 "$HERE/fulltest.py" gate --root "$ROOT" --sha "$sha" 2>&1)"; then :
-    elif [ -n "$beta" ]; then later "完整测试（fac fulltest）"
+  if [ "$ft_plan" = 1 ] && [ -n "$beta" ]; then
+    if ftw="$(python3 "$HERE/fulltest.py" gate --root "$ROOT" --sha "$sha" --tier auto 2>&1)"; then
+      python3 "$HERE/fulltest.py" gate --root "$ROOT" --sha "$sha" --tier L3 >/dev/null 2>&1 || later "完整测试（转正式版前过 L3：fac fulltest --tier L3）"
+    elif [ -n "${FAC_NO_FULLTEST:-}" ]; then skiplog 完整测试 "$sha" "$FAC_NO_FULLTEST"
+    else block 完整测试 "$sha" "完整测试没过（fac fulltest --tier auto）：${ftw}"$'\n'"先跑 fac fulltest --tier auto 调项目测试 skill，用专用测试账户走遍全流程，核能通/能用/好用/好看并留证，记进 _tmp/factory/fulltest.tsv。确实不用：FAC_NO_FULLTEST=理由"; fi
+  elif [ "$ft_big" = 1 ]; then
+    if ftw="$(python3 "$HERE/fulltest.py" gate --root "$ROOT" --sha "$sha" --tier L3 --check-direct-push 2>&1)"; then :
     elif [ -n "${FAC_NO_FULLTEST:-}" ]; then skiplog 完整测试 "$sha" "$FAC_NO_FULLTEST"
     else block 完整测试 "$sha" "正式大版本发版前要做完整测试（fac fulltest）：${ftw:-没有当前提交的 VERIFIED 且四维全过记录}"$'\n'"先跑 fac fulltest 调项目测试 skill，用专用测试账户走遍全流程，核能通/能用/好用/好看并留证，记进 _tmp/factory/fulltest.tsv。确实不用：FAC_NO_FULLTEST=理由"; fi
   fi
@@ -2904,6 +2919,19 @@ EOFTRI
     ui_v_out="$(python3 "$HERE/ui/gate.py" verify "$ev" 2>&1)"; ui_v_rc=$?
     if [ "$ui_v_rc" != 0 ] && [ "$v" = VERIFIED ]; then
       v=INCONCLUSIVE; why="界面硬闸 verify 没过（有卡点、漏宽或报错，逐条见下）："$'\n'"$ui_v_out"
+    fi
+  fi
+  # 必走清单机核降级（#157）：存在 must-walk.json 时，VERIFIED 还要过机核，不过就当场降 INCONCLUSIVE
+  mw_file=""
+  if [ -e "$FD/$job/must-walk.json" ]; then mw_file="$FD/$job/must-walk.json"
+  else
+    case "$job" in *-验收)
+      if [ -e "$FD/${job%-验收}/must-walk.json" ]; then mw_file="$FD/${job%-验收}/must-walk.json"; fi
+      ;; esac
+  fi
+  if [ -n "$mw_file" ] && [ "$v" = VERIFIED ]; then
+    if ! mw_out="$(python3 "$HERE/fulltest.py" verify-must-walk "$ev" --must-walk "$mw_file" 2>&1)"; then
+      v=INCONCLUSIVE; why="必走清单机核没过（${mw_file}）："$'\n'"$mw_out"
     fi
   fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
@@ -3425,6 +3453,21 @@ print("%d %d" % (hi,pend))' "$CFG" 2>/dev/null || :)"
   fi
   [ "$dhrc" = 1 ] && bad=1
   codex_lead || [ "${FAC_COMMANDS:-on}" = off ] || [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands/factory-define.md" ] || ui_emit res yellow "快捷命令还没装：fac commands（不想要就在 ${CFG}/config 写 FAC_COMMANDS=off）"
+  # 成品水位线告警（#157）：启用条件和主检出归一口径只在 fulltest.waterline_active；队空领先非文档时红告警
+  wl_json="$(python3 "$HERE/fulltest.py" waterline --root "$ROOT" --json 2>/dev/null)"
+  wl_row="$(printf '%s' "$wl_json" | python3 -c 'import sys,json
+try: d=json.load(sys.stdin)
+except Exception: d={}
+reason=str(d.get("reason","")).replace("\t"," ").replace("\n"," ")
+print("%s\t%s\t%s" % ("true" if d.get("active") else "false", "true" if d.get("ahead") else "false", reason))')"
+  IFS=$'\t' read -r wl_active wl_ahead wl_reason <<<"$wl_row"
+  if [ "$wl_active" = "true" ] && [ "$wl_ahead" = "true" ]; then
+    if [ "$qnum" = 0 ] && [ "$rnum" = 0 ]; then
+      ui_emit bad red "【要处理】${wl_reason} → fac fulltest --tier auto"; bad=1
+    else
+      ui_emit run yellow "成品水位线：${wl_reason}"
+    fi
+  fi
   unot="$(bash "$HERE/update.sh" notice 2>&1)"; if [ -n "$unot" ]; then while IFS= read -r unl; do [ -n "$unl" ] && ui_emit res yellow "$unl"; done <<<"$unot"; fi
   if [ "$h_json" = 1 ]; then
     if [ "$bad" = 1 ]; then python3 "$HERE/cli_ui.py" render --json --bad < "$ui_tmp"; else python3 "$HERE/cli_ui.py" render --json < "$ui_tmp"; fi

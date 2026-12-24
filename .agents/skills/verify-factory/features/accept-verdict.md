@@ -11,6 +11,8 @@
 | 本机命令行 × 没走到的地图行写着“与本改动无关”：并成一条；改动碰到了那一行里列着的文件 | `fac selfcheck` 的闸门（续）一节用替身验了，改了先补这里 |
 | 本机命令行 × must-real.txt 在证据子目录里，结论是 NOT_VERIFIED | 本文件覆盖 |
 | 本机命令行 × verdict 写在被验收的工作树 `_tmp/evidence/` | 本文件覆盖 |
+| 本机命令行 × 必走清单机核降级：任务书或工作树里有 `must-walk.json`，而证据里缺机械断言实跑记录、或把必走地图标成跳过，VERIFIED 降 `INCONCLUSIVE` 且 `fac receipt` 拒开 | `scripts/selfcheck/gates2c.sh` 覆盖 |
+| 本机命令行 × `must-walk.json` 损坏或读不了（不是合法 JSON） | 降 `INCONCLUSIVE`，并说“读不了或不是合法 JSON”；补齐后照旧放行 |
 | #123 本机命令行 × 验收任务书写“需要：无界面”：`scripts/fac` 的 `uibrief_no_ui` 跳过 `scripts/ui/gate.py verify`（“需要：界面验收”、没写或非精确词照旧严格核） | `scripts/selfcheck/gates2b.sh` 覆盖 |
 | #123 界面对照 × `scripts/fac` 的 `uigate_changed`：排除测试、类型声明与 `lib/ipc/server` 等非 UI 目录的 `.ts`/`.js`/`.mjs`/`.cjs`；`.tsx`/`.jsx`/`.css`/`.html` 及 `ui/pages/views/components/templates/static/styles/site/js` 照旧算界面改动 | `scripts/selfcheck/gates2b.sh` 覆盖 |
 | #123 `fac verifier` 收尾 × `scripts/fac` 的 `skill_links_commit`：自动补齐并提交 `.claude/skills/` 与 `.agent/skills/` 的相对软链接，退出 0 后工作树干净 | `scripts/selfcheck/gates_hard.sh` 覆盖 |
@@ -80,3 +82,4 @@ mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdic
 - “记 INCONCLUSIVE”后面的原因才是这次验的依据（没带令牌、体检不是 0、没写体检），只看到 INCONCLUSIVE 不算分得清。
 - 挂上的条件在 `_tmp/factory/holds/<分支名>`（合并前）和同目录的 `.release`（发版前）；一块跑完要再看一眼：逐条挂的地图行带“没走到的功能地图行：”前缀（改动碰到地图里列着的文件的，后面点着“改动碰到了 <文件>”），写着无关的只有一条“验收人判定无关的地图行（N 行）：…”，`must-real.txt` 的行原样。不兑现，`fac land` 不合合并前那类，`fac ready` 拦发版前那类。
 - 证据一律写工作树 `_tmp/evidence/`（相对路径，不写主控机绝对路径）；本机、沙箱、远端、插件一样，拉回时带回，`fac accept` 收尾搬进证据目录。证据没拉回、拉回来了但没有这一轮的 verdict、verdict 轮次不对是三种结果。
+- `--separate-git-dir` 仓（`.git` 是文件、指向外部 git 目录）下 `fulltest.project_root` 仍解析到真主工作树而不是 gitdir 上一级，所以验收收尾后看水位线的 `fac hook stop` 与 `fac health` 照常命中主工作树那份记录；这条由 `scripts/selfcheck/wakehook.sh` 23b 样本（真仓夹具）覆盖。

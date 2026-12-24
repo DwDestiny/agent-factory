@@ -41,6 +41,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import places  # noqa: E402   # scripts/places.py：PROJECT_KEYS/MACHINE_KEYS 名单与配置读法只在那里
 import pump  # noqa: E402
+import fulltest  # noqa: E402
 
 AGY_KEY = "fac-wake-guard"
 CLAUDE_MARKER = "hook stop --format claude"
@@ -106,7 +107,6 @@ def is_factory(root):
         return False
     return (os.path.exists(os.path.join(root, ".factory", "queue"))
             or os.path.exists(os.path.join(root, ".factory", "pump")))
-
 
 def read_payload():
     """读 stdin 的 JSON；空、非法、非对象都按空上下文处理，不崩也不出声。"""
@@ -781,6 +781,30 @@ def cmd_stop(args):
             print("非主管会话，已放行")
         return 0
     if not stop_triggered(stats):
+        main_root = fulltest.project_root(root)
+        if (stats.get("running", 0) == 0 and stats.get("queued", 0) == 0
+                and stats.get("unread", 0) == 0 and fulltest.waterline_active(main_root)):
+            try:
+                data = fulltest.waterline_data(main_root)
+            except Exception:
+                data = {}
+            if data.get("ahead"):
+                reason = data.get("reason", "")
+                required = data.get("required_tier", "L3")
+                # waterline_data 的 reason 里已经包含“需要 <档位> 成品验”时别再补一遍；
+                # 只有 reason 未提档位（空，或只说了领先/直推/取不到）才补。
+                if "成品验" in reason:
+                    msg = "%s → fac fulltest --tier auto" % reason
+                else:
+                    msg = "%s；需要 %s 成品验 → fac fulltest --tier auto" % (reason, required)
+                if fmt == "agy":
+                    _json_out({"decision": "continue", "reason": msg})
+                    return 0
+                if fmt == "claude":
+                    _json_out({"decision": "block", "reason": msg})
+                    return 0
+                print(msg)
+                return 2
         if fmt in ("agy", "claude"):
             _json_out({})
         else:

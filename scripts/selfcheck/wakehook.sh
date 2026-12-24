@@ -1543,3 +1543,345 @@ has "$wk_conc_fbout" "秒，已接管原归属会话 session-A" || wk_conc_bad="
 if has "$wk_conc_fbout" "session-A 秒"; then wk_conc_bad="$wk_conc_bad force仍输出旧语序"; fi
 [ -z "$wk_conc_bad" ]; rc32=$?
 ok "并发 claim 与接管回执·10 个无 --force claim 同时起严格 1 个退 0、9 个退 2，落盘 lead-session session_id 等于唯一成功者；claim --force 输出“有效期 N 秒，已接管原归属会话 session-A”且不含“session-A 秒” $wk_conc_bad" $rc32
+
+
+# 23. v014-b5 返工回归：队空成品水位线 Stop 拦截 + 工人 linked worktree 豁免（第 2 轮）
+#     a) 工人工作树（不含 .factory/queue、.factory/pump）在主管侧有在跑/排队/未读且无监听时三格式一律放行 {} 退 0；
+#        主管在含 .factory/pump 的 linked worktree 队空、主检出水位线落后非文档直推时照常拦（agy continue/claude block/plain 退 2）。
+#     b) --separate-git-dir 真仓：Git 把独立 gitdir 当首条主工作树报，fulltest.project_root 必须落到真主工作树
+#        （不是 gitdir 的上一级），hook stop 的有活无监听和队空水位线拦截、fac health 的水位线行都读对这个根。
+#     仅靠 fulltest.tsv 启用时，纯文档/水位线已齐/未启用/旁观/防死循环/FAC_NO_WAKE_HOOK 照旧放行且 Stop 零写盘
+python3 - "$H" "$F" "$T/wlstop-fixture" > "$T/wlstop.out" 2>&1 <<'PYWLSTOP'
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+H, F, BASE = sys.argv[1], sys.argv[2], sys.argv[3]
+
+
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+
+
+def run(*a, cwd=None, text_in=None, env=None, ok=True):
+    p = subprocess.run(list(a), cwd=cwd, input=text_in, text=True, capture_output=True, timeout=60, env=env)
+    if ok and p.returncode != 0:
+        raise SystemExit("命令没过 %s：rc=%s out=%s err=%s" % (a, p.returncode, p.stdout[-500:], p.stderr[-500:]))
+    return p
+
+
+def write(root, rel, text):
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def snapshot(roots):
+    out = {}
+    for root in roots:
+        for sub in (".factory", "_tmp"):
+            base = os.path.join(root, sub)
+            key0 = os.path.join(root, sub)
+            if not os.path.exists(base):
+                out[key0] = None
+                continue
+            for dp, ds, fns in os.walk(base):
+                ds[:] = sorted(ds)
+                rel = os.path.relpath(dp, root)
+                st = os.stat(dp)
+                out["d\t" + rel] = st.st_mtime_ns
+                for fn in sorted(fns):
+                    p = os.path.join(dp, fn)
+                    relf = os.path.relpath(p, root)
+                    try:
+                        st = os.stat(p)
+                        with open(p, "rb") as f:
+                            digest = hashlib.sha256(f.read()).hexdigest()
+                        out["f\t" + relf] = (st.st_size, st.st_mtime_ns, digest)
+                    except OSError as e:
+                        out["f\t" + relf] = ("err", str(e))
+    return out
+
+
+def stop(root, fmt, extra=None, env_extra=None, watch=()):
+    payload = {"cwd": root}
+    if extra:
+        payload.update(extra)
+    env = os.environ.copy()
+    env.pop("FAC_NO_WAKE_HOOK", None)
+    if env_extra:
+        env.update(env_extra)
+    before = snapshot(list(watch) or [root])
+    p = run("bash", F, "hook", "stop", "--format", fmt, "--root", root,
+            text_in=json.dumps(payload), env=env, ok=False)
+    after = snapshot(list(watch) or [root])
+    chk(before == after, "Stop 钩子写盘了（%s %s）" % (root, fmt))
+    return p
+
+
+def expect_empty(root, fmt, extra=None, env_extra=None, label=""):
+    p = stop(root, fmt, extra=extra, env_extra=env_extra)
+    body = p.stdout.strip()
+    chk(p.returncode == 0 and body == "{}", "%s应放行 {}：rc=%s out=%s err=%s" % (label, p.returncode, body, p.stderr.strip()))
+
+
+def expect_blocked(root, fmt, label=""):
+    p = stop(root, fmt)
+    text = p.stdout.strip()
+    chk("【无回执直推】" in text and "fac fulltest --tier auto" in text,
+        "%s %s 没裁下/没透出补救命令：rc=%s out=%s err=%s" % (label, fmt, p.returncode, text, p.stderr.strip()))
+    if fmt == "plain":
+        chk(p.returncode == 2, "%s plain 应退 2：rc=%s" % (label, p.returncode))
+    else:
+        chk(p.returncode == 0, "%s %s 应退 0：rc=%s" % (label, fmt, p.returncode))
+        data = json.loads(text)
+        want = "continue" if fmt == "agy" else "block"
+        chk(data.get("decision") == want and set(data) == {"decision", "reason"}, "%s %s 判定不对：%r" % (label, fmt, data))
+
+
+def git(root, *a):
+    return run("git", *a, cwd=root).stdout.strip()
+
+
+os.makedirs(BASE, exist_ok=True)
+bare = os.path.join(BASE, "wl.git")
+run("git", "init", "-q", "--bare", bare)
+R = os.path.join(BASE, "main")
+run("git", "clone", "-q", bare, R)
+run("git", "config", "user.name", "t", cwd=R)
+run("git", "config", "user.email", "t@example.invalid", cwd=R)
+write(R, ".gitignore", "_tmp/\n")
+write(R, ".factory/config", "FAC_UI=no\nFAC_BASE=main\n")
+write(R, ".agents/skills/verify-ft/SKILL.md", "---\nname: verify-ft\ndescription: d\n---\n")
+write(R, "src.py", "x=1\n")
+write(R, "README.md", "说明\n")
+run("git", "add", "-A", cwd=R)
+run("git", "commit", "-qm", "init", cwd=R)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=R)
+run("git", "fetch", "-q", "origin", cwd=R)
+base_sha = git(R, "rev-parse", "HEAD")
+dims = "能通=过;能用=过;好用=过;好看=过"
+write(R, "_tmp/factory/fulltest.tsv", "2026-01-01T00:00:00Z\t1\t%s\teng\tVERIFIED\t%s\t\t/ev\n" % (base_sha, dims))
+write(R, "src.py", "x=2\n")
+run("git", "add", "src.py", cwd=R)
+run("git", "commit", "-qm", "code direct", cwd=R)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=R)
+run("git", "fetch", "-q", "origin", cwd=R)
+head = git(R, "rev-parse", "HEAD")
+os.makedirs(os.path.join(R, ".factory", "queue"), exist_ok=True)
+write(R, ".factory/queue/jq1/brief.md", "# 任务\n资源：cpu=0.1 mem=0.1。\n")
+W = os.path.join(BASE, "linked")
+run("git", "worktree", "add", "-q", "--detach", W, "HEAD", cwd=R)
+chk(not os.path.exists(os.path.join(W, ".factory", "queue")), "linked worktree 里不应有运行态 queue，夹具没搭对")
+chk(not os.path.exists(os.path.join(W, "_tmp/factory/fulltest.tsv")), "linked worktree 里不应有 fulltest.tsv，夹具没搭对")
+
+# a) 工人工作树豁免：主检出里有排队、无监听，工人 linked worktree 三格式一律放行，且两边都不写盘。
+for fmt in ("agy", "claude", "plain"):
+    p = stop(W, fmt, watch=(W, R))
+    body = p.stdout.strip()
+    if fmt == "plain":
+        chk(p.returncode == 0 and "不在工厂项目" in body, "工人 linked worktree plain 应放行：rc=%s out=%s" % (p.returncode, body))
+    else:
+        chk(p.returncode == 0 and body == "{}", "工人 linked worktree %s 应放行 {}：rc=%s out=%s" % (fmt, p.returncode, body))
+
+# 同一时刻主检出（含 .factory/queue）照旧拦：证明上面的放行不是“哪都没拦”。
+pb = stop(R, "plain", watch=(R,))
+chk(pb.returncode == 2 and "无人接听" in pb.stdout, "主检出有排队无监听应拦下：rc=%s out=%s" % (pb.returncode, pb.stdout))
+
+# 主检出的在跑件也算：把排队换在跑，工人工作树仍放行。
+os.makedirs(os.path.join(R, ".factory", "pump"), exist_ok=True)
+write(R, ".factory/pump/state.json", '{"inflight":{"jrun":{"pid":1}}}\n')
+for fmt in ("agy", "claude", "plain"):
+    p = stop(W, fmt, watch=(W, R))
+    body = p.stdout.strip()
+    want = "不在工厂项目" if fmt == "plain" else "{}"
+    chk(p.returncode == 0 and want in body, "工人在跑场景 %s 应放行：rc=%s out=%s" % (fmt, p.returncode, body))
+pr = stop(R, "agy", watch=(R,))
+chk(pr.returncode == 0 and json.loads(pr.stdout).get("decision") == "continue", "主检出在跑无监听应拦 agy：rc=%s out=%s" % (pr.returncode, pr.stdout))
+
+# b) 主管在含 .factory/pump 的 linked worktree 队空、主检出水位线落后非文档直推时正常拦。
+#    主检出也先清空（只留 .factory/pump）：队空才能走到水位线那一段，否则会先被“在跑/排队无监听”拦下。
+import shutil
+shutil.rmtree(os.path.join(R, ".factory", "queue"), ignore_errors=True)
+write(R, ".factory/pump/state.json", '{"inflight":{}}\n')
+os.makedirs(os.path.join(W, ".factory", "pump"), exist_ok=True)
+write(W, ".factory/pump/state.json", '{"inflight":{}}\n')
+pq = stop(R, "plain", watch=(R,))
+chk(pq.returncode == 2 and "【无回执直推】" in pq.stdout and "无人接听" not in pq.stdout,
+    "主检出队空后应改成水位线拦截（而不是叫醒守卫）：rc=%s out=%s" % (pq.returncode, pq.stdout))
+for root, tag in ((R, "主检出"), (W, "主管 linked")):
+    for fmt in ("agy", "claude", "plain"):
+        expect_blocked(root, fmt, label=tag)
+
+# 防死循环与总开关先放行，不碰水位线。
+expect_empty(W, "claude", extra={"stop_hook_active": True}, label="stop_hook_active")
+expect_empty(W, "agy", env_extra={"FAC_NO_WAKE_HOOK": "1"}, label="FAC_NO_WAKE_HOOK")
+
+# 旁观会话：归属 session-A 且有同会话新鲜 working 心跳，session-B 放行。主管工作树 W 也有 .factory/pump（是工厂项目），
+# 归属要按它自己的根登记：不登就是没归属，照旧拦。
+run("bash", F, "hook", "claim", "--root", R, "--session-id", "session-A")
+run("bash", F, "hook", "heartbeat", "--root", R, "--state", "working", "--session-id", "session-A")
+run("bash", F, "hook", "claim", "--root", W, "--session-id", "session-A")
+run("bash", F, "hook", "heartbeat", "--root", W, "--state", "working", "--session-id", "session-A")
+expect_empty(R, "agy", extra={"conversation_id": "session-B"}, label="旁观会话")
+expect_empty(W, "agy", extra={"conversation_id": "session-B"}, label="linked 旁观会话")
+
+# 水位线补齐到当前提交：不再有领先非文档，放行。
+with open(os.path.join(R, "_tmp/factory/fulltest.tsv"), "a", encoding="utf-8") as f:
+    f.write("2026-01-01T00:00:01Z\t1\t%s\teng\tVERIFIED\t%s\t\t/ev\n" % (head, dims))
+expect_empty(R, "agy", label="水位线已齐")
+expect_empty(W, "agy", label="linked 水位线已齐")
+
+# 之后只推纯文档：仍放行。
+with open(os.path.join(R, "README.md"), "a", encoding="utf-8") as f:
+    f.write("补充说明\n")
+run("git", "add", "README.md", cwd=R)
+run("git", "commit", "-qm", "docs direct", cwd=R)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=R)
+run("git", "fetch", "-q", "origin", cwd=R)
+expect_empty(R, "agy", label="纯文档领先")
+expect_empty(W, "claude", label="linked 纯文档领先")
+
+# 拿掉 fulltest.tsv 且没有 impact.json chains：水位线未启用，不误拦。
+os.rename(os.path.join(R, "_tmp/factory/fulltest.tsv"), os.path.join(BASE, "fulltest-off.tsv"))
+expect_empty(R, "agy", label="未启用仓")
+expect_empty(W, "agy", label="linked 未启用仓")
+print("wakehook waterline ok")
+PYWLSTOP
+r=$?; [ $r = 0 ] || cat "$T/wlstop.out"
+ok "Stop 钩子水位线：工人 linked worktree（无 .factory/queue、.factory/pump）在主管有在跑/排队且无监听时 agy/claude/plain 一律放行 {} 退 0、两边零写盘，同一时刻主检出照旧拦（叫醒守卫，队空后改水位线拦）；主管在含 .factory/pump 的 linked worktree 队空、主检出水位线落后非文档直推时正常拦（agy continue/claude block/plain 退 2）并透出补救命令；纯文档、水位线已齐、未启用仓、旁观会话、stop_hook_active、FAC_NO_WAKE_HOOK 照旧放行 {} 且零写盘" $r
+
+
+# 23b. v014-b5 第 2 轮回归：--separate-git-dir 真仓。Git 把独立 gitdir 当成首条主工作树报，
+#      fulltest.project_root 绝不能起 gitdir 的父目录当项目根；hook stop 的有活无监听、队空水位线拦截与 fac health 的水位线行都读对真主工作树
+python3 - "$H" "$F" "$T/wlsep-fixture" > "$T/wlsep.out" 2>&1 <<'PYWLSEP'
+import json
+import os
+import subprocess
+import sys
+
+H, F, BASE = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import fulltest   # noqa: E402
+
+
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+
+
+def run(*a, cwd=None, text_in=None, env=None, ok=True):
+    p = subprocess.run(list(a), cwd=cwd, input=text_in, text=True, capture_output=True, timeout=60, env=env)
+    if ok and p.returncode != 0:
+        raise SystemExit("命令没过 %s：rc=%s out=%s err=%s" % (a, p.returncode, p.stdout[-500:], p.stderr[-500:]))
+    return p
+
+
+def write(root, rel, text):
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+os.makedirs(BASE, exist_ok=True)
+bare = os.path.join(BASE, "sep-bare.git")
+sepdir = os.path.join(BASE, "sep.git")
+repo = os.path.join(BASE, "repo")
+run("git", "init", "-q", "--bare", bare)
+# 真仓夹具：仓库的 gitdir 单独放 BASE/sep.git，它的上一级是 BASE 这个杂乱目录（里面还有 bare 和别的），
+# 一旦误取 gitdir 的父目录，project_root 会落到 BASE 而不是 repo，下面的断言就红
+run("git", "clone", "-q", "--separate-git-dir", sepdir, bare, repo)
+chk(os.path.isfile(os.path.join(repo, ".git")), ".git 应是文件（--separate-git-dir），夹具没搭对")
+chk(os.path.isdir(sepdir), "独立 gitdir 不在，夹具没搭对")
+run("git", "config", "user.name", "t", cwd=repo)
+run("git", "config", "user.email", "t@example.invalid", cwd=repo)
+write(repo, ".gitignore", "_tmp/\n.factory/\n")
+write(repo, ".factory/config", "FAC_UI=no\nFAC_BASE=main\n")
+write(repo, ".agents/skills/verify-ft/SKILL.md", "---\nname: verify-ft\ndescription: d\n---\n")
+write(repo, "src.py", "x=1\n")
+write(repo, "README.md", "说明\n")
+run("git", "add", "-A", cwd=repo)
+run("git", "commit", "-qm", "init", cwd=repo)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=repo)
+run("git", "fetch", "-q", "origin", cwd=repo)
+base_sha = run("git", "rev-parse", "HEAD", cwd=repo).stdout.strip()
+dims = "能通=过;能用=过;好用=过;好看=过"
+write(repo, "_tmp/factory/fulltest.tsv", "2026-01-01T00:00:00Z\t1\t%s\teng\tVERIFIED\t%s\t\t/ev\n" % (base_sha, dims))
+write(repo, "src.py", "x=2\n")
+run("git", "add", "src.py", cwd=repo)
+run("git", "commit", "-qm", "code direct", cwd=repo)
+run("git", "push", "-q", "origin", "HEAD:main", cwd=repo)
+run("git", "fetch", "-q", "origin", cwd=repo)
+
+# project_root 必须落到真主工作树，不能是独立 gitdir，也不能是 gitdir 的上一级。
+got = fulltest.project_root(repo)
+chk(os.path.realpath(got) == os.path.realpath(repo),
+    "project_root(%s) 应返回真主工作树 %s，实际 %s" % (repo, repo, got))
+chk(os.path.realpath(got) != os.path.realpath(sepdir), "project_root 落到了独立 gitdir 上：%s" % got)
+chk(os.path.realpath(got) != os.path.realpath(BASE), "project_root 落到了 gitdir 的上一级：%s" % got)
+# 从仓库里不传参数跑（git 自己算 common-dir）也要认对。
+p = run("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import fulltest; print(fulltest.project_root())",
+        os.path.join(H, "scripts"), cwd=repo)
+chk(os.path.realpath(p.stdout.strip()) == os.path.realpath(repo), "不传参数时 project_root 也不对：%s" % p.stdout.strip())
+# 普通仓口径不变（末段是 .git 就走上一级），不拿这条修坏原来的路。
+plain = os.path.join(BASE, "plain")
+run("git", "clone", "-q", bare, plain)
+chk(os.path.realpath(fulltest.project_root(plain)) == os.path.realpath(plain), "普通仓的 project_root 变歪了")
+
+# hook stop：有在跑、无监听，三格式照常拦（水位线先不写，只看叫醒守卫）。
+os.makedirs(os.path.join(repo, ".factory", "pump"), exist_ok=True)
+write(repo, ".factory/pump/state.json", '{"inflight":{"jrun":{"pid":1}}}\n')
+for fmt in ("agy", "claude", "plain"):
+    payload = json.dumps({"cwd": repo})
+    p = run("bash", F, "hook", "stop", "--format", fmt, "--root", repo, text_in=payload, ok=False)
+    text = p.stdout.strip()
+    chk("在跑 1 件" in text and "没有活着的 fac pump 监听" in text,
+        "separate-git-dir 仓有在跑无监听时 %s 没拦：rc=%s out=%s err=%s" % (fmt, p.returncode, text, p.stderr.strip()))
+    if fmt == "plain":
+        chk(p.returncode == 2, "plain 应退 2：rc=%s" % p.returncode)
+    else:
+        data = json.loads(text)
+        want = "continue" if fmt == "agy" else "block"
+        chk(p.returncode == 0 and data.get("decision") == want and set(data) == {"decision", "reason"},
+            "%s 判定不对：rc=%s %r" % (fmt, p.returncode, data))
+
+# 队空 + 主检出水位线落后非文档直推：三格式照常拦，且点名不能落在 gitdir 上。
+write(repo, ".factory/pump/state.json", '{"inflight":{}}\n')
+for fmt in ("agy", "claude", "plain"):
+    p = run("bash", F, "hook", "stop", "--format", fmt, "--root", repo, text_in=json.dumps({"cwd": repo}), ok=False)
+    text = p.stdout.strip()
+    chk("【无回执直推】" in text and "fac fulltest --tier auto" in text,
+        "separate-git-dir 仓队空水位线 %s 没拦：rc=%s out=%s err=%s" % (fmt, p.returncode, text, p.stderr.strip()))
+    if fmt == "plain":
+        chk(p.returncode == 2, "plain 应退 2：rc=%s" % p.returncode)
+    else:
+        data = json.loads(text)
+        want = "continue" if fmt == "agy" else "block"
+        chk(p.returncode == 0 and data.get("decision") == want and set(data) == {"decision", "reason"},
+            "%s 判定不对：rc=%s %r" % (fmt, p.returncode, data))
+
+# fulltest waterline 也读对根：从仓库里直接跑，水位线认得同一份 fulltest.tsv。
+wj = run("python3", os.path.join(H, "scripts", "fulltest.py"), "waterline", "--root", repo, "--json").stdout
+wd = json.loads(wj)
+chk(wd.get("active") is True and wd.get("ahead") is True and "【无回执直推】" in (wd.get("reason") or ""),
+    "waterline 在 separate-git-dir 仓没认到启用水位线：%r" % wd)
+wm = run("python3", os.path.join(H, "scripts", "fulltest.py"), "waterline", "--root", repo, "--json", cwd=repo).stdout
+chk(json.loads(wm).get("ahead") is True, "从仓库里跑 waterline 也不应对不上：%r" % json.loads(wm))
+
+# fac health 的水位线行：删掉队列，队空应红告警并点名直推（不落 gitdir 上，也不因读错根而漏报）。
+env = os.environ.copy()
+env["FAC_COMMANDS"] = "off"
+safe = os.path.join(repo, "_tmp", "factory", "last-sweep")
+write(repo, "_tmp/factory/last-sweep", "0\n")
+p = run("bash", F, "health", cwd=repo, env=env, ok=False)
+chk("【要处理】" in p.stdout and "【无回执直推】" in p.stdout and "fac fulltest --tier auto" in p.stdout,
+    "fac health 在 separate-git-dir 仓没报水位线：【rc=%s】%s" % (p.returncode, p.stdout))
+print("wakehook separate-git-dir ok")
+PYWLSEP
+r=$?; [ $r = 0 ] || cat "$T/wlsep.out"
+ok "--separate-git-dir 真仓：fulltest.project_root 落在真主工作树（不是独立 gitdir、也不是它的上一级），普通仓口径不变；hook stop 在跑无监听三格式照常拦、队空水位线落后非文档直推照常拦并透出补救命令；fulltest waterline 与 fac health 的水位线行也读对根" $r

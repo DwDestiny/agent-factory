@@ -195,8 +195,49 @@ bash "$F" health > "$T/hscope" 2>&1; a=$?; hs="$(cat "$T/hscope")"; has "$hs" '�
 [ $a = 0 ] && [ $b = 0 ]; ok "fac health 列出全仓库范围清单说法的条数和位置，只报告不改退出码" $?
 
 
+# 10b. v014-b5 返工回归：fac accept 共用 must-walk.json 必走清单机核——跳过必走地图、缺机械断言证据、损坏 JSON 都降 INCONCLUSIVE 且拒开回执；补齐后 VERIFIED；无清单旧活兼容
+mk mw mw; MWW="$T/r/_tmp/wt-mw"
+mw_brief() { mkdir -p "_tmp/factory/$1"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/$1/brief.md"; }
+mw_json() { cat > "_tmp/factory/$1/must-walk.json" <<'E'
+{"schema":1,"tier":"L1","maps":[".agents/skills/verify-x/features/order.md"],"assertions":[{"cli_exec":"mw-proof"}]}
+E
+}
+mw_acc() { if [ $# -ge 3 ]; then FAC_AUTHOR=engb FAKE_VERDICT="$2" FAKE_SKIP="$3" bash "$F" accept "$1" enga "$MWW" 60 > "$T/mw-acc.out" 2>&1
+  else FAC_AUTHOR=engb FAKE_VERDICT="$2" bash "$F" accept "$1" enga "$MWW" 60 > "$T/mw-acc.out" 2>&1; fi; }
+mw_brief mwskip; mw_json mwskip
+mw_acc mwskip VERIFIED '.agents/skills/verify-x/features/order.md'; mw_a=$?
+mw_v1="$(cut -f6 _tmp/factory/mwskip/accept.tsv 2>/dev/null)"; mw_o1="$(cat "$T/mw-acc.out")"
+bash "$F" receipt "$MWW" mwskip > "$T/mw-rcp.out" 2>&1; mw_r1=$?
+has "$mw_o1" '必走清单机核没过' && has "$mw_o1" '必走地图被标为跳过'; mw_x1=$?
+mkdir -p _tmp/factory/mwbase _tmp/factory/mwbase-验收; mw_json mwbase; mw_brief mwbase-验收
+mw_acc mwbase-验收 VERIFIED; mw_b=$?
+mw_v2="$(cut -f6 _tmp/factory/mwbase-验收/accept.tsv 2>/dev/null)"; mw_o2="$(cat "$T/mw-acc.out")"
+bash "$F" receipt "$MWW" mwbase-验收 > "$T/mw-rcp2.out" 2>&1; mw_r2=$?
+has "$mw_o2" '必走清单机核没过' && has "$mw_o2" '机械断言没有实跑记录'; mw_x2=$?
+mw_brief mwbroke; printf '{bad\n' > _tmp/factory/mwbroke/must-walk.json
+mw_acc mwbroke VERIFIED; mw_c=$?
+mw_v3="$(cut -f6 _tmp/factory/mwbroke/accept.tsv 2>/dev/null)"; mw_o3="$(cat "$T/mw-acc.out")"
+bash "$F" receipt "$MWW" mwbroke > "$T/mw-rcp3.out" 2>&1; mw_r3=$?
+has "$mw_o3" '读不了或不是合法 JSON'; mw_x3=$?
+mw_brief mwok; mw_json mwok
+mw_acc mwok $'VERIFIED\ncli_exec：过，退出 0'; mw_d=$?
+mw_v4="$(cut -f6 _tmp/factory/mwok/accept.tsv 2>/dev/null)"; mw_o4="$(cat "$T/mw-acc.out")"
+bash "$F" receipt "$MWW" mwok > "$T/mw-rcp4.out" 2>&1; mw_r4=$?
+mw_brief mwold
+mw_acc mwold VERIFIED; mw_e=$?
+mw_v5="$(cut -f6 _tmp/factory/mwold/accept.tsv 2>/dev/null)"
+[ "$mw_a" -ne 0 ] && [ "$mw_v1" = INCONCLUSIVE ] && [ "$mw_r1" -ne 0 ] && [ "$mw_x1" = 0 ] \
+  && [ "$mw_b" -ne 0 ] && [ "$mw_v2" = INCONCLUSIVE ] && [ "$mw_r2" -ne 0 ] && [ "$mw_x2" = 0 ] \
+  && [ "$mw_c" -ne 0 ] && [ "$mw_v3" = INCONCLUSIVE ] && [ "$mw_r3" -ne 0 ] && [ "$mw_x3" = 0 ] \
+  && [ "$mw_d" = 0 ] && [ "$mw_v4" = VERIFIED ] && [ "$mw_r4" = 0 ] \
+  && [ "$mw_e" = 0 ] && [ "$mw_v5" = VERIFIED ]; r=$?
+[ $r = 0 ] || { echo "--accept mustwalk a=$mw_a/$mw_v1/$mw_r1/$mw_x1 b=$mw_b/$mw_v2/$mw_r2/$mw_x2 c=$mw_c/$mw_v3/$mw_r3/$mw_x3 d=$mw_d/$mw_v4/$mw_r4 e=$mw_e/$mw_v5--"; printf '%s\n' '--skip--' "$mw_o1" '--assert--' "$mw_o2" '--badjson--' "$mw_o3" '--ok--' "$mw_o4" '--receipt--' "$(cat "$T/mw-rcp.out" 2>/dev/null)"; }
+ok "fac accept 接入 must-walk.json：<job> 与 <job%-验收> 都能找到清单，跳过必走地图/缺机械断言/损坏 JSON 降 INCONCLUSIVE 且 receipt 拒开；补齐证据 VERIFIED 可开回执；无清单旧活兼容" $r
+git worktree remove --force _tmp/wt-mw 2>/dev/null; git branch -qD factory/mw 2>/dev/null
+
+
 # 11. 完整测试：scripts/fulltest.py 与 fac fulltest/check/status；fac ready 正式大版本硬闸
-# （负向核对：缺验收 skill 不拦、UI 缺账户不拦、四维缺/不过 不降级、ready 不看 fulltest.tsv、--beta 拦都是红）
+# （负向核对：缺验收 skill 不拦、UI 缺账户不拦、四维缺/不过 不降级、ready 不看 fulltest.tsv、--beta 不拦都是红）
 FT="$T/ft"; FTO="$T/ft.git"; git init -q --bare "$FTO"; git clone -q "$FTO" "$FT" 2>/dev/null; cd "$FT" || exit 2
 printf '_tmp/\n.factory/\n' > .gitignore
 echo MIT > LICENSE
@@ -290,7 +331,7 @@ ft_h=$?
 [ $ft_r = 0 ] || { echo "--fulltest check a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; cat "$FTT" 2>/dev/null; cat "$FTS" 2>/dev/null; }
 ok "完整测试 check：四维全过+体检0+令牌+证据记 VERIFIED 进 fulltest.tsv；缺一维降级 INCONCLUSIVE、一维不过降级 NOT_VERIFIED；status --json 结果齐" $ft_r
 
-# 11d. fac ready 正式大版本硬闸：无 VERIFIED 拦截、--beta 只提醒、FAC_NO_FULLTEST 不拦并记 bypass.tsv、有记录放行
+# 11d. fac ready 正式大版本硬闸与 --beta 分级硬闸：无 VERIFIED/无水位线拦截、FAC_NO_FULLTEST 不拦并记 bypass.tsv、有记录放行
 mkdir -p _tmp/factory/rel _tmp/factory/trial .factory/trial
 printf '| 版本 | 状态 |\n|---|---|\n| 2.0.0 | 在做 |\n' > .factory/versions.md
 printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse HEAD)" > _tmp/factory/rel/brief.md
@@ -299,7 +340,7 @@ rm -f "$FTT"
 o="$(bash "$F" ready rel 2>&1)"; ft_a=$?
 has "$o" '完整测试' && has "$o" 'fac fulltest' && [ "$ft_a" -ne 0 ]; ft_b=$?
 o="$(bash "$F" ready rel --beta 2>&1)"; ft_c=$?
-has "$o" '转正式版前要补：完整测试（fac fulltest）' && [ "$ft_c" = 0 ]; ft_d=$?
+has "$o" 'fac fulltest --tier auto' && [ "$ft_c" -ne 0 ]; ft_d=$?
 o="$(FAC_NO_FULLTEST=先跳过完整测试 bash "$F" ready rel 2>&1)"; ft_e=$?
 grep -qF '完整测试' _tmp/factory/bypass.tsv && grep -qF '先跳过完整测试' _tmp/factory/bypass.tsv; ft_f=$?
 cat > .factory/trial/2.0.0.md <<'E'
@@ -321,9 +362,9 @@ E
 bash "$F" fulltest check "$FTE" --round tok-ft --ver 2.0.0 --account tester@example.invalid --engine engb --record >/dev/null 2>&1
 o="$(bash "$F" ready rel 2>&1)"; ft_g=$?
 has "$o" '放行：' && [ "$ft_g" = 0 ]; ft_h=$?
-[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; ft_r=$?
+[ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" -ne 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; ft_r=$?
 [ $ft_r = 0 ] || { echo "--fulltest ready a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; printf '%s\n' "$o"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
-ok "完整测试接 fac ready：正式大版本无记录拦下，--beta 只提醒不拦，FAC_NO_FULLTEST 绕闸记 bypass.tsv，记录 VERIFIED 后放行" $ft_r
+ok "完整测试接 fac ready：正式大版本无记录拦下，ready --beta 无水位线也硬拦，FAC_NO_FULLTEST 绕闸记 bypass.tsv，记录 VERIFIED 后放行" $ft_r
 
 
 # 12. 返工回归：F1 完整测试任务书动态段写真实轮次令牌，端到端走通生成→派工→verdict→check VERIFIED→ready 放行
@@ -496,6 +537,104 @@ bash "$F" fulltest gate --sha "$H2" >/dev/null 2>&1; ft_m=$?
 [ "$ft_a" -ne 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" -ne 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ] && [ "$ft_i" -ne 0 ] && [ "$ft_j" = 0 ] && [ "$ft_k" -ne 0 ] && [ "$ft_l" = 0 ] && [ "$ft_m" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F5 a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h i=$ft_i j=$ft_j k=$ft_k l=$ft_l m=$ft_m--"; printf '%s\n' "$o"; cat "$T/f5-status.json" 2>/dev/null; }
 ok "完整测试 F5：有界面项目缺账户或 <...> 占位拒收 VERIFIED，--account/verdict 行/FAC_TEST_ACCOUNT 都能读；记录 account 为空时 gate 和 status 也拦" $r
+
+
+# 16b. v014-b5 返工回归：正式大版本 L3 硬闸认真比较记录档位，L1/L2 不能顶替；补旧 8 列 L3 兼容记录后放行
+ft_dims='能通=过;能用=过;好用=过;好看=过'
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-low L1 '' '{}' >> _tmp/factory/fulltest.tsv
+o="$(bash "$F" fulltest gate --sha "$H2" --tier L3 2>&1)"; tg_a=$?
+has "$o" '低于所需档位 L3' && has "$o" 'fac fulltest --tier L3'; tg_b=$?
+o2="$(bash "$F" ready rel 2>&1)"; tg_c=$?
+has "$o2" '低于所需档位 L3' && has "$o2" 'fac fulltest --tier L3'; tg_d=$?
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-low2 L2 '' '{}' >> _tmp/factory/fulltest.tsv
+o4="$(bash "$F" fulltest gate --sha "$H2" --tier L3 2>&1)"; tg_h=$?
+has "$o4" '记录档位为 L2，低于所需档位 L3' && has "$o4" 'fac fulltest --tier L3'; tg_i=$?
+o5="$(bash "$F" ready rel 2>&1)"; tg_j=$?
+has "$o5" '记录档位为 L2，低于所需档位 L3' && has "$o5" 'fac fulltest --tier L3'; tg_k=$?
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-l3-old8 >> _tmp/factory/fulltest.tsv
+bash "$F" fulltest gate --sha "$H2" --tier L3 >/dev/null 2>&1; tg_e=$?
+o3="$(bash "$F" ready rel 2>&1)"; tg_f=$?
+has "$o3" '放行：'; tg_g=$?
+[ "$tg_a" -ne 0 ] && [ "$tg_b" = 0 ] && [ "$tg_c" -ne 0 ] && [ "$tg_d" = 0 ] && [ "$tg_h" -ne 0 ] && [ "$tg_i" = 0 ] && [ "$tg_j" -ne 0 ] && [ "$tg_k" = 0 ] && [ "$tg_e" = 0 ] && [ "$tg_f" = 0 ] && [ "$tg_g" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--tier gate a=$tg_a b=$tg_b c=$tg_c d=$tg_d h=$tg_h i=$tg_i j=$tg_j k=$tg_k e=$tg_e f=$tg_f g=$tg_g--"; printf '%s\n' "$o" "$o2" "$o4" "$o5" "$o3"; tail -5 _tmp/factory/fulltest.tsv; }
+ok "完整测试档位硬闸：HEAD 只有 L1/L2 记录时 gate --tier L3 与正式 fac ready 都拦并点名补 L3；补旧 8 列 VERIFIED（默认 L3）后放行" $r
+
+
+# 16d. v014-b5 第 2 轮回归：fulltest.tsv 档位列严格 fail-closed。11 列写 l1 / L1 加空格 / 空串、
+#      10 列残缺、7 列残缺（缺证据目录）的 VERIFIED 行，fulltest.py gate --tier L3 与 fac ready 一律非 0 拦截并点名档位列无效；
+#      旧 8 列 VERIFIED 记录照旧按默认 L3 放行。
+ft_bad_prep() {   # ft_bad_prep <档位原文> <列数：11|10|7>：把一条畸形记录写进 fulltest.tsv（档位列按 11 列口径摆）
+  cp "$T/ft-tsv-clean.bak" _tmp/factory/fulltest.tsv
+  if [ "$2" = 7 ]; then   # 7 列：缺证据目录，连档位列都没有（以前会被补成 8 列默认升 L3，现在必须拦）
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid >> _tmp/factory/fulltest.tsv
+  elif [ "$2" = 10 ]; then
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-broken "$1" >> _tmp/factory/fulltest.tsv
+  else
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-broken "$1" '' '{}' >> _tmp/factory/fulltest.tsv
+  fi
+}
+cp _tmp/factory/fulltest.tsv "$T/ft-tsv-clean.bak"   # 补一条干净的旧 8 列记录，后面每个畸形样本都从它复制
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-broken-base >> _tmp/factory/fulltest.tsv
+cp _tmp/factory/fulltest.tsv "$T/ft-tsv-clean.bak"
+tb_bad=""
+for tb_case in 'l1|11' 'L1 |11' '|11' 'L3|10' 'l2|10' 'VERIFIED|7'; do
+  tb_val="${tb_case%|*}"; tb_cols="${tb_case#*|}"
+  ft_bad_prep "$tb_val" "$tb_cols"
+  o="$(bash "$F" fulltest gate --sha "$H2" --tier L3 2>&1)"; tb_a=$?
+  has "$o" '档位列无效' && has "$o" 'fail-closed'; tb_b=$?
+  o2="$(bash "$F" fulltest gate --sha "$H2" --tier auto 2>&1)"; tb_c=$?
+  o3="$(bash "$F" ready rel 2>&1)"; tb_d=$?
+  has "$o3" '档位列无效' && has "$o3" 'fail-closed'; tb_e=$?
+  [ "$tb_a" -ne 0 ] && [ "$tb_b" = 0 ] && [ "$tb_c" -ne 0 ] && [ "$tb_d" -ne 0 ] && [ "$tb_e" = 0 ] || { tb_bad="$tb_bad [${tb_cols}列/${tb_val}]"; echo "--tier broken ${tb_cols}列/[${tb_val}] gate=$tb_a/$tb_b auto=$tb_c ready=$tb_d/$tb_e--"; printf '%s\n' "$o" "$o2" "$o3"; }
+done
+[ -z "$tb_bad" ]; tb_r1=$?
+# 对照：旧 8 列 VERIFIED 记录照旧放行（档位列默认 L3，不因为上面收紧被误拦）
+cp "$T/ft-tsv-clean.bak" _tmp/factory/fulltest.tsv
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" 2.0.0 "$H2" engb VERIFIED "$ft_dims" tester@example.invalid /ev-8col >> _tmp/factory/fulltest.tsv
+bash "$F" fulltest gate --sha "$H2" --tier L3 >/dev/null 2>&1; tb_f=$?
+o4="$(bash "$F" ready rel 2>&1)"; tb_g=$?
+has "$o4" '放行：'; tb_h=$?
+cp "$T/ft-tsv-clean.bak" _tmp/factory/fulltest.tsv
+[ $tb_r1 = 0 ] && [ "$tb_f" = 0 ] && [ "$tb_g" = 0 ] && [ "$tb_h" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--tier fail-closed 8列=$tb_f ready=$tb_g/$tb_h--"; printf '%s\n' "$o4"; }
+ok "完整测试档位列 fail-closed：11 列写 l1 / L1 带空格 / 空串、10 列残缺（含 L3）、7 列残缺（缺证据目录）的记录，gate --tier L3、gate --tier auto 与 fac ready 一律非 0 拦下并点名档位列无效；旧 8 列 VERIFIED 记录照旧按默认 L3 放行${tb_bad}" $r
+
+
+# 16c. v014-b5 返工回归：ready --beta 分级硬闸与队空 health 水位线——纯文档放行；非文档无回执直推拦；FAC_NO_FULLTEST 记账；未启用仓不误红
+ft_rel_review() { printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$1" > _tmp/factory/rel/brief.md; FAKE_SAY='结论：YES' FAC_NO_QUEUE=1 bash "$F" run engb rel "$PWD" 60 审查 >/dev/null 2>&1; }
+echo beta-docs >> README.md; git add README.md; git commit -qm 文档直推; git push -q origin HEAD:main; git fetch -q
+HBD="$(git rev-parse HEAD)"; ft_rel_review "$HBD"
+o="$(bash "$F" ready rel --beta 2>&1)"; bd_a=$?
+has "$o" '放行（只够发测试版）' && has "$o" '转正式版前要补：完整测试'; bd_b=$?
+bash "$F" dispatch leave >/dev/null 2>&1   # fac fulltest 入队时顺手登记过；本节只核水位线，不让“调度室没在跑”混进退出码
+rm -rf .factory/queue; date +%s > _tmp/factory/last-sweep
+bash "$F" health > "$T/ft-health-doc.out" 2>&1; bd_c=$?
+hdtxt="$(cat "$T/ft-health-doc.out")"; ! has "$hdtxt" '【无回执直推】' && ! has "$hdtxt" '成品水位线'; bd_d=$?
+echo beta-code >> i.js; git add i.js; git commit -qm 代码直推; git push -q origin HEAD:main; git fetch -q
+HBC="$(git rev-parse HEAD)"; ft_rel_review "$HBC"
+o="$(bash "$F" ready rel --beta 2>&1)"; bd_e=$?
+has "$o" '【无回执直推】' && has "$o" 'fac fulltest --tier auto'; bd_f=$?
+o="$(FAC_NO_FULLTEST=先跳过测试版完整测试 bash "$F" ready rel --beta 2>&1)"; bd_g=$?
+grep -qF '先跳过测试版完整测试' _tmp/factory/bypass.tsv; bd_h=$?
+rm -rf .factory/queue; date +%s > _tmp/factory/last-sweep
+bash "$F" health > "$T/ft-health-code.out" 2>&1; bd_i=$?
+hctxt="$(cat "$T/ft-health-code.out")"; has "$hctxt" '【要处理】' && has "$hctxt" '【无回执直推】'; bd_j=$?
+mv _tmp/factory/fulltest.tsv "$T/ft-fulltest-off.tsv"
+rm -rf .factory/queue; date +%s > _tmp/factory/last-sweep
+bash "$F" health > "$T/ft-health-off.out" 2>&1; bd_k=$?
+hotxt="$(cat "$T/ft-health-off.out")"; ! has "$hotxt" '【无回执直推】' && ! has "$hotxt" '成品水位线'; bd_l=$?
+if [ -f .factory/impact.json ]; then cp .factory/impact.json "$T/ft-impact.bak"; bd_imp=1; else bd_imp=0; fi
+cat > .factory/impact.json <<'EIMP'
+{"chains":[{"id":"pay","paths":["i.js"],"contracts":[],"maps":["features/flow.md"],"assertions":[]}]}
+EIMP
+rm -rf .factory/queue; date +%s > _tmp/factory/last-sweep
+bash "$F" health > "$T/ft-health-impact.out" 2>&1; bd_m=$?
+hitxt="$(cat "$T/ft-health-impact.out")"; has "$hitxt" '【要处理】' && has "$hitxt" '完整测试 VERIFIED 水位线'; bd_n=$?
+if [ "$bd_imp" = 1 ]; then cp "$T/ft-impact.bak" .factory/impact.json; else rm -f .factory/impact.json; fi
+mv "$T/ft-fulltest-off.tsv" _tmp/factory/fulltest.tsv
+[ "$bd_a" = 0 ] && [ "$bd_b" = 0 ] && [ "$bd_c" = 0 ] && [ "$bd_d" = 0 ] && [ "$bd_e" -ne 0 ] && [ "$bd_f" = 0 ] && [ "$bd_g" = 0 ] && [ "$bd_h" = 0 ] && [ "$bd_i" -ne 0 ] && [ "$bd_j" = 0 ] && [ "$bd_k" = 0 ] && [ "$bd_l" = 0 ] && [ "$bd_m" -ne 0 ] && [ "$bd_n" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--beta/health a=$bd_a b=$bd_b c=$bd_c d=$bd_d e=$bd_e f=$bd_f g=$bd_g h=$bd_h i=$bd_i j=$bd_j k=$bd_k l=$bd_l m=$bd_m n=$bd_n--"; echo '--ready beta--'; printf '%s\n' "$o"; echo '--health doc--'; cat "$T/ft-health-doc.out"; echo '--health code--'; cat "$T/ft-health-code.out"; echo '--health off--'; cat "$T/ft-health-off.out"; echo '--health impact--'; cat "$T/ft-health-impact.out"; }
+ok "ready --beta 分级硬闸与 health 水位线：纯文档领先放行并提醒补 L3，非文档无回执直推拦且 health 队空红告警，verify-* 加非空 chains 也启用，FAC_NO_FULLTEST 绕闸记 bypass.tsv，未启用仓不误报" $r
 
 
 # 17. 返工回归 F6：完整测试模板写清远程分工（工人写工作树证据目录、本地只自检不 --record，主控拿回证据后带 --account/--ver/--engine/--record 落盘）
