@@ -152,6 +152,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：同一件活派前把 brief.run.md 与 brief.full.md 轮次号写死并核哈希；限流/cutoff 退出由驱动把 WIP 提交与未验判据写进 stdout | v014-b5-ui-elegance（devin）2026-12-24：第 5 列 brief.run.md 是第 3 轮 20 分钟 3 项轻问题书，out-devin/brief.full.md:68 却是“第 2 轮，换层收口”25 分钟；本轮 r3-0ac15810 stdout.txt 0B、无 result.json（form-collect source=none valid=false BLOCKED）、无报告，A1/A2 一条未验；只有 5 个工人自提交（d8e18a8..） | 无 | 待拔根 |
+| 过程差评·效率：派前 probe devin 当日额度（新73）；给 20 分钟的书就别让工人先读 6 份文档再动手；限额一次即熔断换 pi-beam 续交（本窗口 pi-beam 同名活 6 分钟就交 PASS） | v014-b5-ui-elegance（devin）2026-12-24：trajectory 23 步 2,487,623 prompt tokens（cached 2,410,176）、completion 仅 10,730；23:07 起跑到 23:59 被限流（stderr: reset in 59 minutes at 01:01 UTC），末 6 分钟才想起写 A1 脚本；全轮 16 次工具、0 次 form 调用 | 无 | 待拔根 |
+| 过程差评·规矩：任务书头部把 note.sh 命令写进书里（本窗口其它活都有），驱动在 rc≠0 时把 heartbeat 末行 + WIP 提交 + 未验判据固化进 stdout.txt | v014-b5-ui-elegance（devin）2026-12-24：常设规则要求没做完把做到哪/卡在哪写进报告：stdout.txt 0B、无 notes.md（trajectory 0 次 note.sh）；capability 上未见 pkill/push/stash/reset 等禁用命令，产品代码只动 13 个地盘文件（如实方面不能加分，因为没有任何交代） | 无 | 待拔根 |
+| 过程差评·要求：任务书 25 分钟配 80 行 + 两项回归 + 撤修必红偏紧，先按 split-factory 把 pump.sh 回归与 pump.py 修复拆成两件；cutoff 时驱动把 WIP 与已过/未过判据写进 stdout | v014-b4-pump-drop-wip（pi-beam）2026-12-23：任务书 25 分钟、判据 A1（pump.sh 补两项回归 + 撤修必红）、A2（--only pump/portability/boundary + 地盘仅 2 文件）：out-pi-beam rc=124 cutoff、stdout.txt 0B、elapsed_s=2084（超 25 分钟）、无 result.json（form-collect source=none BLOCKED）、无 form 调用；只有 WIP 替存 37f401f + pump.py 147 行未提交改动，没交 report | 无 | 待拔根 |
+| 过程差评·效率：读大文件按需切片一次并记下行号区间（或者先用 rg 定位再读）；整节自检先跑被改动的子集，只在提交后跑 1 遍；35 分钟活别配 25 分钟 | v014-b4-pump-drop-wip（pi-beam）2026-12-23：raw.ndjson 385 行 116 次 bash，其中同一段 sed -n '3955,4080p'/'3236,3320p'/'2916,3020p' 各读 4 遍、git log+ls 4 遍；selfcheck --only pump 起了 4 次（其中 2 次 timeout 580/590 秒后重跑），最后 20 分钟才动手改代码，超时前只跑完 WIP | 无 | 待拔根 |
+| 过程差评·规矩：驱动在 rc=124 时把 heartbeat 末行、WIP diffstat 与未过判据写进 stdout.txt（现在只写进 handover.md）；任务书里给 note.sh 命令（本轮书没有） | v014-b4-pump-drop-wip（pi-beam）2026-12-23：常设规则“没做完也把做到哪、卡在哪写进报告”：stdout.txt 0B、无 notes/report，handover.md 的“工人输出末尾 40 行”是空代码块；禁用命令 0 次（116 条 bash 无 pkill/push/stash/reset/checkout --/clean -fd/worktree prune，如实方面只有 handover 记了 cutoff 与 WIP 提交号） | 无 | 待拔根 |
+| 过程差评·要求：派前用同 provider/model 做最小 probe（本窗口 pi-beam 在其它活正常）；同模型 2 次 “could not complete this request” 就熔断换家/改 openkodo 别的模型，并让驱动把最后一次模型错误写进 stdout | proto-client-selfcheck-acc（pi-beam）2026-12-23：判据 A1（--only text/gates_hard/proto + proto_client.py）、A2（80 行上限/py_compile/portability/repo-check/orphans/boundary + 地盘 3 文件）一条未跑：out-pi-beam stdout.txt 0B、rc=1、elapsed_s=204、usage 全 0、result.json source=prose valid=false BLOCKED，无 verdict/证据 | 无 | 待拔根 |
+| 过程差评·效率：同报错 2 次即停（新73），不要原样重投同一 model/session；换 provider×model 前先 probe 一次最小请求 | proto-client-selfcheck-acc（pi-beam）2026-12-23：raw.ndjson 42 行、0 次工具调用、16 个 assistant 回合全 content=[]、usage total 0；“The model could not complete this request. Please retry.” 原样出现 12 次，204 秒烧完 | 无 | 待拔根 |
+| 过程差评·规矩：驱动在 rc≠0 且 0 工具调用时，把 relay.log/driver-remote.log 的“模型出错”与“本轮零动作”写进 stdout.txt，别留空文件 | proto-client-selfcheck-acc（pi-beam）2026-12-23：常设规则要求没做完写清做到哪/卡在哪：stdout.txt 0B、无 notes/handover，worker 0 工具调用（没有禁用命令可核，但没有一句失败交代）；form-collect source=prose 是驱动兜底 | 无 | 待拔根 |
 | 过程差评·要求：派前核该引擎当日免费额度账（新73），额度已尽就不要派 opencode；同模型同报错 2 次即换家而不是直接空回；fac 侧在 raw.ndjson 为 0 字节时把“本轮零动作”写进 stdout.txt，别留空文件 | v014-b5-prune-ready（opencode）2026-12-23：输出目录 out-opencode：stdout.txt 0B、raw.ndjson 0B、rc=75、result.json valid=false/status=BLOCKED/errors=1，任务书要求的 #172 用例红绿、pstep 71 项、autocheck 27 项、portability/boundary 一条没跑；stderr 写 “Free usage limit reached”，cooldown=“一小时后重试” | 无 | 待拔根 |
 | 过程差评·要求：驱动层同模型同报错第 2 次就熔断换家（新70）；上一轮零工具调用时，重派不要发“上一轮被打断，从**中断处**继续”（本轮 3 条重派提示全是这句）；换家后新引擎要重新投喂完整任务书而不只是任务书路径 | v014-b5-ui-elegance-走查（pi-beam）2026-12-24：raw.ndjson 42 行、4 条 assistant 全 content=[] 且 usage 全 0、totalTokens=0、0 次工具调用；stdout.txt 0B、rc=1、elapsed_s=204、verdict 不存在；A1/A2 与 13 条地图行一条没走，验收要求的 verdict/证据目录全空 | 无 | 待拔根 |
 | 过程差评·效率：同一报错第 2 次即停止重试并换家/交 ENV 报告；重派提示按上一轮实际产出分档（零产出/有部分产出/被掐断） | v014-b5-ui-elegance-走查（pi-beam）2026-12-24：4 轮全空、每轮 driver-remote.log 一行同样的“模型出错：The model could not complete this request. Please retry.”，204 秒 0 产出；第 2–4 轮是原样重试，属“同一个报错连着两次还照原样重试”（手艺：fix.md 明禁） | 无 | 待拔根 |
@@ -652,3 +661,19 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - `新70/新25/新80`（空回熔断 2 次换家 + 零产出重派不发“从中断处继续” + `forms.py` 零产出 `why` 分档）→ 园丁 PR 1；
    - `新13/新81/新60`（CI 失败日志留 `##[error]` 与 `old/` 兜底 + ENV 必落日志）→ 园丁 PR 2；
    - `新10/新54/新78/新79/新82`（审验随书投喂作者摘要与三道 `[阻断]/[中]` + `brief-check.sh` 字节上限与旧口径核对 + 本仓 `.factory/evidence.sh` + 巡园模板按发版线取提交）→ 园丁 PR 3。
+
+
+## 第三十二次巡园 2026-12-24（garden-sweep-1224-1124，pi）
+
+窗口自 `2026-12-24 00:49:38`（含 `0.13.2` 正式热修 `9aa74c8c`、合回 `beta` `0c63b1b6` 与 `beta.5` `PR #178/#179/#180` 及收口切片审验）；读完 34 份 `stdout.txt`、33 份 `result.json`、`ci.json`/`ci.log`；过程打分 3 件（9 行由 `fac swept` 自动入账）；`prod-evidence.txt` 第 12 次占位（`.factory/evidence.sh` 待在 `0.15.0` 园丁 PR 补齐）。
+
+1. **新提 新83–新88 与当场收口**：
+   - **新83（`forms.py` `source=none` 无结果表却标 `valid=true errors=0`）**：有散文但未交 `form submit` 时 `errors` 为空导致 `valid=True`，与 0B 轮 `valid=false` 口径分裂；排入 `0.15.0` 园丁 PR 1（`source=none` 与句中截断统一 `valid=false` 并按三档分写 `why`）；
+   - **新84（同活多份任务书轮次/时限/地盘不同步，`新36` 复发）**：`brief.run.md` 被每轮覆盖、`rework-*.md` 与 `brief.md` 时限/地盘并存不一致；当场入 `.agents/skills/split-factory/SKILL.md`，并将 `brief.run.<round>.md` 与 `预估×3 <= 时限`/同目录一致校验排入 `0.15.0` 园丁 PR 3（`.factory/brief-check.sh`）；
+   - **新85（CI 失败日志归档至 `old/` 后 `stdout.txt` 仍指不存在的顶层 `out-ci/ci.log`，`新81` 第 2 次复发）**：排入 `0.15.0` 园丁 PR 2 根治；
+   - **新86（beta HEAD `fulltest.py` 非 `auto` 分支不比档位导致 L1/L2 可放行正式版）与 新87（功能地图漏写 `--separate-git-dir` 行为）**：均已在待合分支 `factory/v014-b5-gate-leaks`（`8358fa6c`）修复并补齐 `wake-hook.md`/`cli-health.md`/`accept-verdict.md`/`fulltest.md` 地图与 `gates2c.sh`/`wakehook.sh` 回归，待随 `beta.5` 合批落地；
+   - **新88（跨树/跨提交审验结论不可直接并读）**：排入 `0.15.0` 园丁 PR 1（`result.json` 绑 `git rev-parse HEAD` 与树指纹，不同树不并读）。
+2. **老类复发与 `0.15.0` 园丁三件 PR 去向**：
+   - `新83/新25/新80/新88`（`forms.py` `source=none`/截断强转 `valid=false` + 三档零产出 `why` + 绑 HEAD/树指纹）→ 园丁 PR 1；
+   - `新70/新73/新81/新85`（同模型同错 2 次熔断换家 + `finish("ENV")` 必落 `ci.log` 与 `old/` 回取 + `beam` 零产出单列引擎桶）→ 园丁 PR 2；
+   - `新78/新84/新36/新21/新11`（`brief-check.sh` 预估×3≤时限与多书同源一致闸 + `brief.run.<round>.md` + 本仓 `.factory/evidence.sh` + 补 `features/` `#172` 与 `impact_chains` 行）→ 园丁 PR 3。
