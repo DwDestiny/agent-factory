@@ -2697,9 +2697,16 @@ for i in range(3): add("step", 0, now - 600 + i, job="ok%d" % i)
 print("step2", health_score.effective_cap("step", 6, root=root, now=now))
 for i in range(30): add("step", 0, now - 500 + i, job="ok%d" % i)
 print("step3", health_score.effective_cap("step", 6, root=root, now=now))
-# 完全恢复后的普通 worker 失败不误重新缩容（这一波已经按 raw*recover_streak 补齐过）
+# 完全恢复后的普通 worker 失败不误重新缩容（这一波已经按 raw*recover_streak 补齐过）。
+# 这一条要按住“整轮限流波已恢复就不重新缩容”那句话：另起一家 6 笔限流 + 15 笔连续成功
+# （全窗限流率 6/21 仍 ≥25%，走了整轮恢复短路），再来一笔普通 worker 失败也不缩回 1。
 add("step", 1, now - 400, "worker", job="bad1")
 print("afterfail", health_score.effective_cap("step", 6, root=root, now=now))
+for i in range(6): add("wave", 1, now - 950 + i, "quota", job="w%d" % i)
+for i in range(15): add("wave", 0, now - 750 + i, job="wok%d" % i)
+print("waveok", health_score.effective_cap("wave", 6, root=root, now=now))
+add("wave", 1, now - 350, "worker", job="wbad")
+print("waveafterfail", health_score.effective_cap("wave", 6, root=root, now=now))
 # 中途 429 清零：再连续成功 2 次不够 3 次，不回弹
 add("step", 0, now - 300, job="ok2a"); add("step", 0, now - 299, job="ok2b")
 print("midfail", health_score.effective_cap("step", 6, root=root, now=now))
@@ -2717,10 +2724,10 @@ PY44
 )"; a=$?
 has "$l44" 'ladder6 [6, 3, 2, 1] ladder4 [4, 2, 1]' && has "$l44" 'tailcap 3' && has "$l44" 'lonecap 6' \
   && has "$l44" 'step0 1' && has "$l44" 'step1 2' && has "$l44" 'step2 3' && has "$l44" 'step3 6' \
-  && has "$l44" 'afterfail 6' && has "$l44" 'midfail 6' && has "$l44" 'expiredcap 1' && has "$l44" 'activecap 1'; b=$?
+  && has "$l44" 'afterfail 6' && has "$l44" 'waveok 6' && has "$l44" 'waveafterfail 6' && has "$l44" 'midfail 6' && has "$l44" 'expiredcap 1' && has "$l44" 'activecap 1'; b=$?
 rm -rf "$D44"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--44 a=$a b=$b--"; echo "$l44"; }
-ok "限量阶梯回弹：阶梯 6→[6,3,2,1]、4→[4,2,1]；尾部 8 笔里 3 笔 429 单独触发收缩、孤立 429 不缩；连续成功每 3 次升一档 1→2→3→6；完全恢复后普通 worker 失败不误缩容、中途再 429 清零计数；冷却到期 0 笔成功保持收缩上限试跑、冷却中一档也不赚回 $a$b" $r
+ok "限量阶梯回弹：阶梯 6→[6,3,2,1]、4→[4,2,1]；尾部 8 笔里 3 笔 429 单独触发收缩、孤立 429 不缩；连续成功每 3 次升一档 1→2→3→6；整轮限流波补齐后（25 笔里有 6 笔 429 + 15 笔连续成功）再来一笔普通 worker 失败也不缩回、中途再 429 清零计数；冷却到期 0 笔成功保持收缩上限试跑、冷却中一档也不赚回 $a$b" $r
 
 # 45. 新增机器级配置键全部归类 "machine"、项目 .factory/config 零越权导出：
 #     FAC_PICK_MODE、FAC_FREE_*、FAC_DYN_*、FAC_LONG_COOLDOWN_*、FAC_QUOTA_WARN_PCT/STOP_PCT 都是机器级，
