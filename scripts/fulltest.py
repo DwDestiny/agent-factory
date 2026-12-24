@@ -847,18 +847,20 @@ def read_tsv(root):
         c = line.split("\t")
         if len(c) < 8:
             c += [""] * (8 - len(c))
-        tier, chains, peer_shas = "L3", "", "{}"
+        tier, chains, peer_shas, tier_raw = "L3", "", "{}", ""
         if len(c) == 8:
             tier = "L3"
         elif len(c) >= 11:
+            tier_raw = c[8]
             tier = c[8] if c[8] in TIER_ORDER else ""
             chains, peer_shas = c[9], c[10] or "{}"
         else:
+            tier_raw = c[8]
             tier = ""
         rows.append({
             "ts": c[0], "ver": c[1], "sha": c[2], "engine": c[3],
             "verdict": c[4], "dims": c[5], "account": c[6], "evidence_dir": c[7],
-            "tier": tier, "chains": chains, "peer_shas": peer_shas,
+            "tier": tier, "tier_raw": tier_raw, "chains": chains, "peer_shas": peer_shas,
         })
     return rows
 
@@ -1239,8 +1241,10 @@ def tier_problem(row):
         return ""
     if row.get("tier") in TIER_ORDER:
         return ""
+    raw = row.get("tier_raw")
+    shown = repr(raw) if raw != "" else "空"
     return ("完整测试记录档位列无效（%s），按 fail-closed 拦截；请重记一条带合法档位（L1/L2/L3）的记录"
-            % (repr(row.get("tier")) if row.get("tier") else "空"))
+            % shown)
 
 
 def cmd_gate(root, sha, *, tier="L3", check_direct_push=False):

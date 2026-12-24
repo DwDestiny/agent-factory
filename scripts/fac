@@ -18,7 +18,18 @@ _self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd
 HERE="$(_self)"
 SKD="$(dirname "$HERE")"   # skill 根目录
 command -v timeout >/dev/null 2>&1 || export PATH="$HERE/compat:$PATH"   # macOS 没有 timeout
-ROOT="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sed 's#/\.git$##')"
+ROOT_BY_COMMON_DIR() {   # git common-dir 对应的主检出。--separate-git-dir 的独立 gitdir 不是工作树：先试末段是 .git 的常规仓（主检出是上一级），
+  # 不是就读 git worktree list 的第一条（Git 保证是主工作树），再退 rev-parse --show-toplevel。绝不起 gitdir 的父目录当项目根（那可能是 /tmp）
+  local gd wt
+  gd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || gd=""
+  while [ "${gd%/}" != "$gd" ]; do gd="${gd%/}"; done
+  [ -n "$gd" ] || return 0
+  case "$gd" in (*/.git) printf '%s\n' "${gd%/.git}"; return 0;; esac
+  wt="$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -1)"
+  if [ -n "$wt" ] && [ "$wt" != "$gd" ] && [ -d "$wt" ]; then printf '%s\n' "$wt"; return 0; fi
+  git rev-parse --show-toplevel 2>/dev/null || true
+}
+ROOT="$(ROOT_BY_COMMON_DIR)"
 # 谁当主管：写了 FAC_LEAD 就听它；在 Claude Code 里跑（带 CLAUDECODE）是 claude；从 ~/.agents/skills 的路径叫的是 codex。
 # 不看文件实际放哪：npx skills add 把正本放进 ~/.agents，再软链接给 Claude，按实际位置会把 Claude 认成 Codex。
 if [ -z "${FAC_LEAD:-}" ]; then
