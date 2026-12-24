@@ -1336,7 +1336,7 @@ has "$dyn15" 'on h2' && has "$dyn15" 'transparent True' && has "$dyn15" 'off h1'
 # 16. 自适应并发上限：窗口内高频限流按 6→3→2→1 阶梯收缩，未设基础上限给临时保护梯队
 #     [None, FAC_DYN_THROTTLE_CAP*2, FAC_DYN_THROTTLE_CAP]（缺省 [None, 4, 2]，可调）；
 #     回弹纯按账本：每连续成功 FAC_DYN_RECOVER_STREAK（缺省 3）次升一档（1→2→3→6），冷却刚到期 0 笔成功时
-#     保持收缩上限试跑、不秒弹满；FAC_DYN_PICK=off 原样返回
+#     保持收缩上限试跑、不秒弹满，到期后满 3 笔成功才升一档（3→6）；FAC_DYN_PICK=off 原样返回
 #     （负向核对：不做动态收缩，cap1 仍是 6，红；恢复后不回弹，rebound 仍是 1，红；
 #      冷却到期无样本也弹满，expired 从 3 变成 6，红）
 DR16="$T/dyncap"; mkdir -p "$DR16/_tmp/factory"
@@ -1373,7 +1373,7 @@ print("rebound", health_score.effective_cap("devin", 6, root=root, now=now))
 os.environ["FAC_DYN_PICK"] = "off"
 print("off", health_score.effective_cap("devin", 6, root=root, now=now))
 os.environ.pop("FAC_DYN_PICK", None)
-# 冷却已过且无新限流：即使窗口里还有限流旧账也回弹
+# 冷却刚到期、到期后 0 笔成功：保持收缩上限试跑（6→[6,3,2,1] 里缩到 3），不按“冷却已过”秒弹满
 r2 = os.path.join(root, "two"); os.makedirs(os.path.join(r2, "_tmp", "factory"), exist_ok=True)
 with open(os.path.join(r2, "_tmp", "factory", "cost.jsonl"), "w", encoding="utf-8") as f:
     for i in range(2):
@@ -1382,10 +1382,15 @@ hf = os.environ.get("FAC_HOME") or os.path.expanduser("~/.config/factory")
 os.makedirs(os.path.join(hf, "cooldown"), exist_ok=True)
 open(os.path.join(hf, "cooldown", "devin"), "w").write("%d 额度用完\n" % int(now - 5))
 print("expired", health_score.effective_cap("devin", 6, root=r2, now=now))
+# 到期后连续成功满 recover_streak（3）笔才升一档：3 → 6
+with open(os.path.join(r2, "_tmp", "factory", "cost.jsonl"), "a", encoding="utf-8") as f:
+    for i in range(3):
+        f.write(json.dumps({"t": iso(now - 4 + i), "job": "u%d" % i, "engine": "devin", "role": "作者", "rc": 0, "br": "ub%d" % i}) + "\n")
+print("expiredup", health_score.effective_cap("devin", 6, root=r2, now=now))
 PY16
 )"; a=$?
-has "$cap16" 'cap1 3' && has "$cap16" 'nocap 4' && has "$cap16" 'envcap 8' && has "$cap16" 'cap2 2' && has "$cap16" 'cap3 1' && has "$cap16" 'r1 2' && has "$cap16" 'r2 3' && has "$cap16" 'rebound 6' && has "$cap16" 'off 6' && has "$cap16" 'expired 3'; b=$?
-[ "$a$b" = 00 ]; ok "自适应并发上限：高频限流 6→3→2→1 阶梯收缩、无基础上限给保护梯队 [None,4,2] 且可配，每连续成功 3 次升一档 1→2→3→6，冷却到期 0 笔成功保持收缩，FAC_DYN_PICK=off 原样返回 $a$b (${cap16//$'\n'/; })" $?
+has "$cap16" 'cap1 3' && has "$cap16" 'nocap 4' && has "$cap16" 'envcap 8' && has "$cap16" 'cap2 2' && has "$cap16" 'cap3 1' && has "$cap16" 'r1 2' && has "$cap16" 'r2 3' && has "$cap16" 'rebound 6' && has "$cap16" 'off 6' && has "$cap16" 'expired 3' && has "$cap16" 'expiredup 6'; b=$?
+[ "$a$b" = 00 ]; ok "自适应并发上限：高频限流 6→3→2→1 阶梯收缩、无基础上限给保护梯队 [None,4,2] 且可配，每连续成功 3 次升一档 1→2→3→6，冷却到期 0 笔成功保持收缩（缩到 3 不秒弹满）、到期后满 3 笔成功才升到 6，FAC_DYN_PICK=off 原样返回 $a$b (${cap16//$'\n'/; })" $?
 
 # 17. 异族全处于长冷却（≥30m）时自动退回作者家族新会话审验并在 note 注明；短冷却（5m）不退回、不逐家放宽强派，
 #     返回空引擎等最早恢复的那家；异族恢复后立刻切回；
