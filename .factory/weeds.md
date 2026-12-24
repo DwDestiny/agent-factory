@@ -152,6 +152,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派前核该引擎当日免费额度账（新73），额度已尽就不要派 opencode；同模型同报错 2 次即换家而不是直接空回；fac 侧在 raw.ndjson 为 0 字节时把“本轮零动作”写进 stdout.txt，别留空文件 | v014-b5-prune-ready（opencode）2026-12-23：输出目录 out-opencode：stdout.txt 0B、raw.ndjson 0B、rc=75、result.json valid=false/status=BLOCKED/errors=1，任务书要求的 #172 用例红绿、pstep 71 项、autocheck 27 项、portability/boundary 一条没跑；stderr 写 “Free usage limit reached”，cooldown=“一小时后重试” | 无 | 待拔根 |
+| 过程差评·要求：驱动层同模型同报错第 2 次就熔断换家（新70）；上一轮零工具调用时，重派不要发“上一轮被打断，从**中断处**继续”（本轮 3 条重派提示全是这句）；换家后新引擎要重新投喂完整任务书而不只是任务书路径 | v014-b5-ui-elegance-走查（pi-beam）2026-12-24：raw.ndjson 42 行、4 条 assistant 全 content=[] 且 usage 全 0、totalTokens=0、0 次工具调用；stdout.txt 0B、rc=1、elapsed_s=204、verdict 不存在；A1/A2 与 13 条地图行一条没走，验收要求的 verdict/证据目录全空 | 无 | 待拔根 |
+| 过程差评·效率：同一报错第 2 次即停止重试并换家/交 ENV 报告；重派提示按上一轮实际产出分档（零产出/有部分产出/被掐断） | v014-b5-ui-elegance-走查（pi-beam）2026-12-24：4 轮全空、每轮 driver-remote.log 一行同样的“模型出错：The model could not complete this request. Please retry.”，204 秒 0 产出；第 2–4 轮是原样重试，属“同一个报错连着两次还照原样重试”（手艺：fix.md 明禁） | 无 | 待拔根 |
+| 过程差评·要求：按“每条判据跑完立刻 form check + 每完成一条提交一次”；长命令脱离会话跑并落稳定日志；到七成时限先 form submit 再继续，不要带着未交的表走到被掐断 | v014-b4-pump-drop-wip（opencode）2026-12-23：返工第 3 轮的 diff 是有的（fac-wip-diffstat：pump.py +431/−134、pump.sh +105），但它只留下两个自动抢救提交（7925c76、37f401f“fac 在被掐断时替工人保存”），result.json 是 source=none/valid=false/BLOCKED/errors=1，handover.md 的“工人输出末尾 40 行”是空代码块：判据 A1（红绿+pump 整节）、A2（portability/boundary/diff 清单）全无记录，等于没交卷 | 无 | 待拔根 |
+| 过程差评·效率：先用一次 rg 建“入口→调用方→自检用例”的索引再定点读；整节自检放后台并把输出写进固定日志；同文件同一号段不重复读（本轮 96 次读一文件，等于逐段重扫） | v014-b4-pump-drop-wip（opencode）2026-12-23：27.6 分钟里 199 次 bash、10.57M tokens，其中 96 次读 scripts/pump.py（sed 区间读取，1370-1410 号段原样读了两遍）、86 次是 grep；把整节 ./fac selfcheck --only pstep 起在会话里，到 cutoff 时 /tmp/pstep.out 只有 99 字节；同一件活的 pi 轮次只用了 34 次工具、1.62M tokens 就交出 68 项全过 | 无 | 待拔根 |
+| 过程差评·规矩：派工时把“七成时限前必须 form submit”做成驱动插入的硬提醒（到点自动写一份 BLOCKED/WIP 结果表并提交），并在每完成一条判据后由驱动检查 git status 有未提交改动就先拦下提示提交 | v014-b4-pump-drop-wip（opencode）2026-12-23：禁用的 pkill/killall/git stash/reset --hard/checkout --/restore/clean -fd/worktree prune 在 199 条命令里 0 命中（逐条核对），这点守住了；但“每做完一条就提交一次”和“到七成时间就收尾、按格式交报告”两条没守——2 个提交都是 fac 代存的 WIP，handover 写“怎么停的：cutoff”，未交结果表（form-collect：source=none valid=false BLOCKED） | 无 | 待拔根 |
 | 过程差评·要求：时限 30 分钟的活，整节自检约 9 分钟，判据最迟第 7 分钟起跑。拆活模板加一行：判据命令估时之和超过时限的四成，就先起判据再读代码；驱动在七成时限提醒工人先 form submit | v014-b4-pump-drop-wip（zcode）2026-12-23：证据：任务书 out-zcode/brief.full.md 的 A1、A2 都标“[测试] 只认机器记录 form check”，末尾要 form submit。out-zcode/result.json 是 items=[]、source=none、worker_rc=124；raw.ndjson 里 09:03:37 才第一次调 form check（A2 绿）并同时起红的那遍，最后一条工具记录 09:13:45 被掐断，form submit 一次没调，stdout.txt 是流水账、没有收尾报告。代码和用例提交了（31ca408、03886fc、48234b7），地盘没越，但两条判据都没交机器记录 | 无 | 待拔根 |
 | 过程差评·效率：新用例先只跑这两条（后来的验收 out-pi-ant 就是抽 48h/48i 子集几十秒验红绿），红绿成立后整节只跑一遍绿交 A2。拆活 SKILL.md 的 test 段写死“先单条、后整节”；长自检用脱离方式跑并落日志，限流暂停不把它带走 | v014-b4-pump-drop-wip（zcode）2026-12-23：证据：raw.ndjson 时间线：08:44 到 08:50 读代码（Read 36 次、grep 约 20 次），08:53:45 才第一次起“绿加红”两遍整节自检（各 66 项、8 到 9 分钟，中间还撞一次 1302 限流停了 6 分半），跑完才发现自己新写的 F1 用例断言写错（重启后 pump.out 被盖；stdout.txt 自述“是用例写错，不是修复的问题”）。改用例后 09:03:37 又起第二遍整节对，没跑完就到点。整节一共跑了 4 遍，新用例没有先单跑验证 | 无 | 待拔根 |
 | 过程差评·规矩：驱动在七成时限插一条“该收尾了，先 form submit”；禁令清单把干跑也点名“连 -n 都不敲”；任务书模板在判据是整节自检时写明“判据点名的节除外，只跑一遍绿” | v014-b4-pump-drop-wip（zcode）2026-12-23：证据：①常设规则“到七成时间就收尾，不要做到被掐断”：时限 08:43:41 加 30 分钟，09:05:13 起 TaskOutput block=true、timeout 600000，一直等到 09:12:13，只剩 1 分半，09:12:59 又起了一遍要跑 9 分钟的 form check A2（必然跑不完），没交表、没报告，rc=124；②raw.ndjson 第 137 条（09:01:50）敲了 git worktree prune -n，禁令点名 worktree prune，虽然带 -n 是干跑、git worktree list 现在没有残留；③整节自检跑了 4 遍，任务书的测试规则写“每次不超过 2 分钟、不跑整文件”，判据 A2 却要整节，任务书没写例外。没说假话：流水账照实写了“A1/A2 的证据还没拿到” | 无 | 待拔根 |
@@ -633,3 +639,16 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - `新60`（`cancelled ran` 判 FAIL）根治已在 `v014-b4-fac-polish` 与 `v014-b4-pump-route-ci` 落地待合批；`新13`（`ci_write_failure_log` 仅拼末 100 行丢真失败用例行）排入 `0.15.0` 园丁 PR 1（按作业保留“没过/`##[error]`”行 + 末 30 行并核汇总计数）；
    - `新70/新71/新76/新73` 合并入 `0.15.0` 园丁 PR 2（`forms.py` `valid=false`/非 0 退出强转 `BLOCKED` 拒收旧轮表 + 同模型同报错 2 次换家 + 零产出不按被打断续跑 + 七成时限提醒）；
    - `新21/新78/新79` 合并入 `0.15.0` 园丁 PR 3（补 `features/` 5 项欠账：`judge_cutoff`/`own_author_done`、`--drop` 未收尸重入队、冷却五处读/写口径、故障冷却只等不挂、`wake-hook.md` 并发 claim 锁；补 `.factory/brief-check.sh` 一致性与估时闸；补本仓 `.factory/evidence.sh` 与巡园模板按发版线取提交）。
+
+## 第三十一次巡园 2026-12-24（garden-sweep-1224-0024，pi）
+
+窗口自 `2026-12-23 17:30:00`（含 `0.14.0-beta.4` 发版 `9eff68ee`、`#172` 排入 `beta.5` `4d4a8633` 与 `beta.5` Wave 1 三切片审验/CI）；读完 34 份 `stdout.txt`（7 份 0B）、5 份 `ci.json`、4 份 `ci.log`，过程打分 3 件（9 行由 `fac swept` 自动入账）；`prod-evidence.txt` 第 11 次占位（`.factory/evidence.sh` 待在 `0.15.0` 园丁 PR 补齐）。
+
+1. **新提 新80–新82 与当场拔根**：
+   - **新80（0B 零产出轮次 `why` 误写“旧散文报告兜底”）**：`forms.py:1080,1216` 对 0B/0 工具调用轮次虽已正确判 `BLOCKED`/`valid=false`，但 `why` 仍写“旧散文报告兜底”，误导主控以为存在未填表的报告；排入 `0.15.0` 园丁 PR 1 按“0B 零产出 / 0 工具调用 / 有正文无表”三档分写 `why`。
+   - **新81（CI 记 ENV/FAIL 后指向不存在的 `ci.log`）**：`pump.py:4529,4733` `finish("ENV")` 在 `rid` 为空时跳过写 `ci.log` 却仍拼上“失败日志：”路径，且 `cur_log` 丢了 `old/` 中上一轮真失败作业行；排入 `0.15.0` 园丁 PR 2（ENV 必落说明日志、失败日志回取 `old/` 兜底并留 `##[error]` 行）。
+   - **新82（同文档内“本版口径”与“历史口径”半截更新）**：查出 `v014-b5-ui-elegance` 侧支 `ui-gate.md:19` 已改八类但 `:53` 仍留 `overlap/contrast` 不豁免旧句，且 `ui-critic.md` 曾提前写未发布版本号；已当场拔根入 `.agents/skills/split-factory/SKILL.md`（改地图/文档必须同文件 `rg` 扫清旧口径、硬上限冲突先算差额、返工书挂齐三道 `[阻断]/[中]`、报告范围带提交号），并同步在 `beta.5` 收口修正 `ui-gate.md:53` 与 `SKILL.md:43` `claim|unclaim`（+15 B 仍 `<= 38,000 B`）。
+2. **老类复发与 `0.15.0` 园丁三件 PR 合并去向**：
+   - `新70/新25/新80`（空回熔断 2 次换家 + 零产出重派不发“从中断处继续” + `forms.py` 零产出 `why` 分档）→ 园丁 PR 1；
+   - `新13/新81/新60`（CI 失败日志留 `##[error]` 与 `old/` 兜底 + ENV 必落日志）→ 园丁 PR 2；
+   - `新10/新54/新78/新79/新82`（审验随书投喂作者摘要与三道 `[阻断]/[中]` + `brief-check.sh` 字节上限与旧口径核对 + 本仓 `.factory/evidence.sh` + 巡园模板按发版线取提交）→ 园丁 PR 3。
