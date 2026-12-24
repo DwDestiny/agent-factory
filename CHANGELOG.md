@@ -8,7 +8,7 @@
 
 - **审美验收方法论与零误杀脚本护栏（Issue `#158`，PR `#179`）**：建立《什么是优雅》UI/UX 验收体系，明确脚本机械硬护栏与主观品味评审的边界、Page/App 双标，以及强模型盲评与终审分工；
 - **分级链路影响面引擎与 `ready.tsv` 残留清理（Issue `#157` Wave 1、`#172`，PR `#178`）**：新增 `scripts/impact_chains.py`（L1/L2/L3 分级链路与跨仓契约联动，预留 `0.15` 图谱 `extra_signals` 与 `"graph"` 两个零膨胀前向接缝）；非分支任务不再写 `ready.tsv`，`prune_ready` 自动清理历史非分支/短验收残留；
-- **L1/L2/L3 分级成品验与验收发版漏斗封口（Issue `#157` Wave 2A/2B，PR `#180`、`#183`）**：`fac fulltest --tier auto|L1|L2|L3` 生成机器唯一真源 `must-walk.json` 并记录档位；`fac accept` 机核必走清单覆盖率，未走全直接降级 `NOT_VERIFIED`；`fac ready --beta` 接入 `gate --tier auto` 分级硬闸，正式版严核档位并拒绝 `<8` 列残缺与畸形档位行；`fac health` 与 `fac hook stop` 共用 `waterline_active` 单真源审计无回执直推（`【无回执直推】`），保留工人 linked worktree 的 Stop 放行豁免并支持 `--separate-git-dir` 仓库；
+- **L1/L2/L3 分级成品验与验收发版漏斗封口（Issue `#157` Wave 2A/2B，PR `#180`、`#183`）**：`fac fulltest --tier auto|L1|L2|L3` 生成机器唯一真源 `must-walk.json` 并记录档位；`fac accept` 机核必走清单覆盖率，未走全直接降级 `INCONCLUSIVE`；`fac ready --beta` 接入 `gate --tier auto` 分级硬闸，正式版严核档位并拒绝 `<8` 列残缺与畸形档位行；`fac health` 与 `fac hook stop` 共用 `waterline_active` 单真源审计无回执直推（`【无回执直推】`），保留工人 linked worktree 的 Stop 放行豁免并支持 `--separate-git-dir` 仓库；
 - **效率优先派工改造（PR `#182`）**：`85%`（`FAC_QUOTA_WARN_PCT`）改为「警示 + 同档降权」不再硬停派（`95%`/`100%` 照旧硬停）；新增 `FAC_PICK_MODE=efficiency|cost`（默认 `efficiency`）与分角色（`author`/`judge`）24h 滑窗有效率底线、大作者切片（`>300` 行）与免费原作者返工自动升给健康订阅、`按量` 严格垫底；纯滑窗尾部突发检测（`TAIL_RUNS=8`）与限流阶梯回弹（`1→2→3→6`）；
 - **同步包含从 `main` 合回的 `0.13.2` 正式热修**：官网绝对 URL 分享卡片、通用无版本号预览图与中英文 `README` 清理不稳定徽章。
 
