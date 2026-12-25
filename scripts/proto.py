@@ -4,9 +4,9 @@ Input:  stdin 每行一个 JSON-RPC 2.0 请求（单行上限 8 MiB）；FAC_HOM
 Output: dup 出来的私有 fd 只写协议帧；其余一切（含子进程 stdout）全落 stderr。
 Pos:    scripts/fac 的 proto 子命令 exec 本文件（顶层分发，在进仓库根拦截之前，远端 ssh -T 在 $HOME 就能拉起）；
         能力域由 proto_factory.py 的 register_factory_domain(server) 注册，没合入时传输/握手/取消/幂等/订阅照跑。
-        serve_stream(in_stream, writer, server) 供测试夹具直接调用。
+        serve_stream(in_stream, writer, server) 供测试夹具直接调用；--unix / --http 多连接传输在 scripts/proto_transport.py（按需软加载）。
 """
-import concurrent.futures, errno, glob, hashlib, json, os, sys, threading, time, uuid
+import concurrent.futures, errno, glob, hashlib, json, os, re, signal, sys, threading, time, uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_FRAME, RING_MAX, QUEUE_MAX, WORKERS, IDEM_MAX, IDEM_KEEP_S = 8 * 1024 * 1024, 2048, 512, 8, 2048, 24 * 3600
 PROTO_VERSIONS = ("1", "1.0")
@@ -160,13 +160,18 @@ class IdempotencyStore:
             return False
 def resync_frame(dropped):
     return {"jsonrpc": "2.0", "method": "ycp.stream.resync_required", "params": {"reason": "queue_overflow", "dropped": dropped}}
+class Session:
+    """一条连接自己的握手态（多连接各管各的）；wake 有值时这条连接的事件由它自己的泵取走（见 _pump）。"""
+    def __init__(self, initialized=False, wake=None):
+        self.initialized, self.wake, self.subs = bool(initialized), wake, []
 class SubscriberQueue:
-    """有界队列（512）：同 placeId 遥测去旧追尾保序合并，溢出清旧并推一条 resync_required。"""
-    def __init__(self, limit=QUEUE_MAX):
-        self.limit, self._lock, self._q, self.overflowed, self._lost = int(limit), threading.Lock(), [], 0, False
+    """有界队列（512）：同 placeId 遥测去旧追尾保序合并，溢出清旧并推一条 resync_required；types 是订阅方要的事件类型过滤。"""
+    def __init__(self, limit=QUEUE_MAX, types=None, wake=None):
+        self.limit, self.types, self.wake, self._lock, self._q, self.overflowed, self._lost = int(limit), types, wake, threading.Lock(), [], 0, False
     def push(self, event):
         with self._lock:
             if self._lost: return False
+            if self.types is not None and event.get("type") not in self.types: return False
             etype, place = event.get("type"), (event.get("payload") or {}).get("placeId")
             if etype == "factory.place.telemetry" and place is not None:
                 for i in range(len(self._q) - 1, -1, -1):
@@ -199,6 +204,7 @@ class EventBus:
             subs = list(self._subs.values())
         for q in subs:
             q.push(event)
+            if q.wake is not None: q.wake.set()
         self._flush()
         return event
     def _flush(self):
@@ -208,7 +214,16 @@ class EventBus:
             for item in q.drain():
                 if item.get("resync"): self.writer.send(resync_frame(q.overflowed))
                 else: self.writer.send({"jsonrpc": "2.0", "method": "ycp/event", "params": item})
-    def subscribe(self, params):
+    def unsubscribe(self, sid):
+        with self._lock:
+            return self._subs.pop(sid, None) is not None
+    def drain_sub(self, sid):
+        """连接的泵来取自己订阅里的新帧：(订阅还在吗, 要写的帧)；resync 标记在这儿就换成帧。"""
+        with self._lock:
+            q = self._subs.get(sid)
+            return (False, []) if q is None else (True, [resync_frame(q.overflowed) if item.get("resync") else {"jsonrpc": "2.0", "method": "ycp/event", "params": item}
+                                                        for item in q.drain()])
+    def subscribe(self, params, wake=None):
         params = params if isinstance(params, dict) else {}
         want, since = None, params.get("sinceSeq")
         if params.get("types") is not None:
@@ -227,7 +242,7 @@ class EventBus:
             replay = [] if resync else [e for e in self._ring
                                         if e["seq"] > floor and (want is None or e["type"] in want)]
             self._next_sub += 1; sid = "%s-%d" % ((self.boot_id or "boot")[:8], self._next_sub)
-            self._subs[sid] = SubscriberQueue()
+            self._subs[sid] = SubscriberQueue(types=want, wake=wake)
         return {"subscriptionId": sid, "bootId": self.boot_id, "seq": cur,
                 "resyncRequired": resync, "replayed": len(replay), "events": replay}
 class Server:
@@ -254,7 +269,7 @@ class Server:
             cur.extend(c for c in (caps or ()) if c not in cur)
     def _m_subscribe(self, params, token=None):
         return self.bus.subscribe(params)
-    def handshake(self, params):
+    def handshake(self, params, session=None):
         params = params if isinstance(params, dict) else {}
         asked = params.get("protocolVersion")
         if not isinstance(asked, str) or not asked.strip():
@@ -266,6 +281,7 @@ class Server:
         with self._lock:
             self.initialized = True
             caps = dict(self.domains)
+        if session is not None: session.initialized = True
         caps.setdefault("factory", list(FACTORY_CAPS))
         return {"protocolVersion": "1.0", "bootId": self.boot_id,
                 "serverInfo": {"name": "agent-factory", "version": self.version},
@@ -325,24 +341,26 @@ def _drain_long_line(stream):
     while True:
         chunk = stream.readline(MAX_FRAME + 1)
         if not chunk or chunk.endswith(b"\n"): return
-def _fast(server, writer, msg, method, req_id, has_id, inflight, lock):
-    """主线程快路径：True 继续读下一帧，False 收工，None 交给线程池。"""
+def _fast(server, writer, msg, method, req_id, has_id, inflight, lock, session=None):
+    """主线程快路径：True 继续读下一帧，False 收工，None 交给线程池。握手态看 session（没单给就是 server 自己）。"""
+    session = session if session is not None else server
     if method == "initialize":
-        try:
-            writer.send({"jsonrpc": "2.0", "id": req_id, "result": server.handshake(msg.get("params"))})
+        try: writer.send({"jsonrpc": "2.0", "id": req_id, "result": server.handshake(msg.get("params"), session)})
         except RpcError as exc: writer.send(exc.payload(req_id))
         return True
     if method in ("ycp/shutdown", "ycp/exit"):
         if has_id:
             writer.send({"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}})
         return False
-    if not server.initialized:
+    if not session.initialized:
         _send_err(writer, -32007, "NOT_INITIALIZED", "还没 initialize（先完成握手）", req_id); return True
     if method == "ycp/ping":
         writer.send({"jsonrpc": "2.0", "id": req_id, "result": {"pong": True, "bootId": server.boot_id, "seq": server.bus.seq, "ts": time.time()}}); return True
     if method == "ycp/subscribe":
         try:
-            writer.send({"jsonrpc": "2.0", "id": req_id, "result": server.bus.subscribe(msg.get("params"))})
+            wake = getattr(session, "wake", None); sub = server.bus.subscribe(msg.get("params"), wake=wake)
+            if wake is not None: session.subs.append(sub["subscriptionId"])
+            writer.send({"jsonrpc": "2.0", "id": req_id, "result": sub})
         except RpcError as exc: writer.send(exc.payload(req_id))
         return True
     if method != "$/cancelRequest":
@@ -357,46 +375,67 @@ def _fast(server, writer, msg, method, req_id, has_id, inflight, lock):
     done = token.cancel() if token is not None else False
     if has_id: writer.send({"jsonrpc": "2.0", "id": req_id, "result": {"cancelled": bool(done), "id": target}})
     return True
-def serve_stream(in_stream, writer, server, stop_event=None):
-    """读一帧处理一帧：先发 ready；握手前只放 initialize/shutdown/exit；快路径在主线程，其余进线程池。"""
+def _pump(server, writer, session, stop):
+    """多连接的事件泵：只等本连接的 wake，把自己订阅里的新帧写出去（不占总线的锁）；连接收工再排空一次才退。"""
+    while True:
+        session.wake.wait(0.5); session.wake.clear()
+        for sid in list(session.subs):
+            for frame in server.bus.drain_sub(sid)[1]: writer.send(frame)
+        if stop.is_set(): return
+def serve_stream(in_stream, writer, server, stop_event=None, *, session=None, shared=False):
+    """读一帧处理一帧：先发 ready；握手前只放 initialize/shutdown/exit；快路径在主线程，其余进线程池。
+    多连接（shared=True）不碰 server.writer、不停全局 hub：ycp/shutdown 和 EOF 只关本连接，收工放开自己的订阅。"""
     stop = stop_event if stop_event is not None else threading.Event()
-    writer.stop_event, server.writer = stop, writer
-    server.bus.writer = writer
+    session = session if session is not None else server; writer.stop_event = stop
+    if not shared: server.writer, server.bus.writer = writer, writer
+    pump = threading.Thread(target=_pump, args=(server, writer, session, stop), daemon=True) if getattr(session, "wake", None) is not None else None
+    if pump is not None: pump.start()
     writer.send({"jsonrpc": "2.0", "method": "ycp/ready", "params": {"bootId": server.boot_id}})
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="ycp")
-    inflight, lock = {}, threading.Lock()
+    pool, inflight, lock = concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="ycp"), {}, threading.Lock()
     try:
         while not stop.is_set():
             line = in_stream.readline(MAX_FRAME + 1)
             if not line: break
-            if (not line.endswith(b"\n") and len(line) > MAX_FRAME) or len(line.rstrip(b"\r\n")) > MAX_FRAME:
-                if not line.endswith(b"\n"): _drain_long_line(in_stream)
-                _send_err(writer, -32600, "FRAME_TOO_LARGE", "单行超过 8 MiB", None, {"maxBytes": MAX_FRAME}); continue
+            if not line.endswith(b"\n") and len(line) > MAX_FRAME: _drain_long_line(in_stream)
             body = line.rstrip(b"\r\n")
             if not body.strip():
                 continue
-            try:
-                msg = json.loads(body.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                _send_err(writer, -32700, "PARSE_ERROR", "这一帧不是合法 JSON"); continue
-            if not isinstance(msg, dict):
-                _send_err(writer, -32600, "INVALID_REQUEST", "一帧只能是一个请求对象"); continue
-            method = msg.get("method")
-            req_id, has_id = _id_of(msg)
-            if not isinstance(method, str) or not method:
-                _send_err(writer, -32600, "INVALID_REQUEST", "method 要是非空字符串", req_id); continue
-            go = _fast(server, writer, msg, method, req_id, has_id, inflight, lock)
+            go, msg, token = _route(server, writer, body, session, inflight, lock)
             if go is False: break
-            if go:
-                continue
-            token = CancelToken()
-            if has_id:
-                with lock: inflight[req_id] = token
+            if go: continue
             pool.submit(_finish_request, server, writer, msg, token, inflight, lock)
     finally:
-        stop.set()
-        pool.shutdown(wait=False)
+        stop.set(); pool.shutdown(wait=False)
+        for sid in list(getattr(session, "subs", ())): server.bus.unsubscribe(sid)
+        if pump is not None: session.wake.set(); pump.join(2)
     return 0
+class _Tap:
+    """只收不发：把要写的帧攒成列表（execute_rpc_message 给 HTTP 攒应答用）。"""
+    def __init__(self): self.frames = []
+    def send(self, frame): self.frames.append(frame); return True
+def _route(server, writer, body, session, inflight, lock):
+    """一帧的路由，回 (怎么走, msg, token)：True 快路径已答、False 本连接收工、None 慢方法已登记在途，由调用方决定进线程池还是就地等。"""
+    if len(body) > MAX_FRAME:
+        _send_err(writer, -32600, "FRAME_TOO_LARGE", "单行超过 8 MiB", None, {"maxBytes": MAX_FRAME}); return True, None, None
+    try: msg = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError): _send_err(writer, -32700, "PARSE_ERROR", "这一帧不是合法 JSON"); return True, None, None
+    if not isinstance(msg, dict):
+        _send_err(writer, -32600, "INVALID_REQUEST", "一帧只能是一个请求对象"); return True, None, None
+    method, (req_id, has_id) = msg.get("method"), _id_of(msg)
+    if not isinstance(method, str) or not method:
+        _send_err(writer, -32600, "INVALID_REQUEST", "method 要是非空字符串", req_id); return True, None, None
+    go = _fast(server, writer, msg, method, req_id, has_id, inflight, lock, session)
+    if go is not None: return go, None, None
+    token = CancelToken()
+    if has_id:
+        with lock: inflight[req_id] = token
+    return None, msg, token
+def execute_rpc_message(server, raw_bytes, *, session, inflight=None, lock=None):
+    """没有流的薄入口（HTTP 用）：同步跑完一帧，回 (要写的帧, 要不要收工)；慢方法就地等，照样能被别的连接 $/cancelRequest 取消。"""
+    out, inflight, lock = _Tap(), inflight if inflight is not None else {}, lock if lock is not None else threading.Lock()
+    go, msg, token = _route(server, out, raw_bytes, session, inflight, lock)
+    if go is None: _finish_request(server, out, msg, token, inflight, lock)
+    return out.frames, go is False
 def load_domains(server):
     """软加载能力域：proto_factory 在就注册 factory.*，不在也能把传输跑通。"""
     sys.path.insert(0, HERE)
@@ -410,11 +449,22 @@ def load_domains(server):
         except Exception as exc:
             sys.stderr.write("proto: proto_factory 注册失败：%r\n" % (exc,)); return None
     return proto_factory
-def main(_argv=None):
+def parse_cli(argv):
+    """命令行解析：默认 stdio；--unix / --http 进多连接传输，实现和用法在 proto_transport.py。不合规抛 ValueError（main 退 2）。"""
+    if not argv: return {"transport": "stdio"}
+    sys.path.insert(0, HERE); import proto_transport
+    return proto_transport.parse_cli(argv, cfg_dir())
+def main(argv=None):
+    try: opts = parse_cli(sys.argv[1:] if argv is None else argv)
+    except ValueError as exc: sys.stderr.write("proto: %s\n" % exc); return 2
+    if opts.get("help"): import proto_transport; sys.stdout.write(proto_transport.USAGE); return 0
     fd = setup_stdio_isolation(); bootstrap_path()
-    writer = ProtoWriter(fd)
-    server = Server(writer); load_domains(server)
-    serve_stream(sys.stdin.buffer, writer, server)
-    return 0
+    multi = opts["transport"] != "stdio"
+    server = Server(None if multi else ProtoWriter(fd)); load_domains(server)   # 多连接不设全局 writer：StateHub 只在进程收 SIGINT/SIGTERM 时才停
+    if not multi: return serve_stream(sys.stdin.buffer, server.writer, server)
+    stop = threading.Event()
+    for sig in ("SIGINT", "SIGTERM"): signal.signal(getattr(signal, sig), lambda *_: stop.set())
+    import proto_transport
+    return proto_transport.serve(server, opts, hooks={"fd": fd, "stop": stop, "stream": serve_stream, "rpc": execute_rpc_message, "session": Session})
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
