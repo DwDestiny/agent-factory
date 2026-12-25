@@ -1745,6 +1745,48 @@ pull_nogit_keep() {
   exit 1
 }
 pull_rm() { python3 "$HERE/../placing.py" guard --root "$ROOT" --op delete --path "$1" --apply >/dev/null 2>&1; }   # 本机的证据目录、交付目录要删也走边界闸（placing.guard_remove）：取真路径，只碰本项目 _tmp 里的，闸不让删就留着
+# 远程证据拉回本机落在哪、怎么拉（两处拉回共用这一份：pull 和本机工作树没了时的 pull_missing_wt，口径只写在这里）。
+# 工作树就是主检出（WT == ROOT）且不是验收角色：主检出只有一份 _tmp/evidence，几件远端活共用会互相盖，各活隔离到 _tmp/factory/<JOB>/evidence；
+# 独立工作树、验收角色照旧落工作树的 _tmp/evidence。
+# 成了写 $OUT/evidence.sync（evidence-synced <文件数>，隔离落点多一栏写落点；远程没有是 evidence-none）；
+# 没成写 evidence-error、原因放进 EVIDENCE_WHY、回非 0，远程留不留由调用方按各自的口径说
+pull_evidence() {
+  local rc
+  EVIDENCE_WHY=""
+  if [ "$(cd "$WT" 2>/dev/null && pwd -P)" = "$(cd "$ROOT" 2>/dev/null && pwd -P)" ] && [ "${FAC_ROLE:-}" != "验收" ]; then
+    EVIDENCE_DIR="$ROOT/_tmp/factory/$JOB/evidence"
+    SHARED_EVIDENCE=1
+  else
+    EVIDENCE_DIR="$WT/_tmp/evidence"
+    SHARED_EVIDENCE=0
+  fi
+  if ! rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
+    printf 'evidence-none\n' > "$OUT/evidence.sync"
+    return 0
+  fi
+  if [ "$SHARED_EVIDENCE" = 0 ] && [ -L "$WT/_tmp" ]; then
+    EVIDENCE_WHY="工作树的 _tmp 是软链接，拉回来会盖掉别处的文件，换成真目录再拉"
+  elif ! guard_local copy "$EVIDENCE_DIR" >/dev/null; then
+    EVIDENCE_WHY="工作树的 _tmp 不在本项目 _tmp 里，真路径指到别处，拉回来会盖掉别处的文件"
+  elif { [ -e "$EVIDENCE_DIR" ] || [ -L "$EVIDENCE_DIR" ]; } && ! guard_local delete "$EVIDENCE_DIR" --apply --skip-out "$OUT" >/dev/null; then
+    EVIDENCE_WHY="工作树的 _tmp/evidence 删不得：$(guard_local delete "$EVIDENCE_DIR")"
+  elif ! mkdir -p "$EVIDENCE_DIR" 2>/dev/null; then
+    EVIDENCE_WHY="证据目录建不了（${EVIDENCE_DIR}）"
+  else
+    # 退出码要在 || 右边接：写成 elif ! pullrs 再取 $? 拿到的是取反后的 0，超时 124、rsync 的真实退出码都丢了
+    pullrs "$H:$RW/_tmp/evidence/" "$EVIDENCE_DIR/" || { rc=$?; EVIDENCE_WHY="$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}"; }
+  fi
+  if [ -n "$EVIDENCE_WHY" ]; then
+    printf 'evidence-error\n' > "$OUT/evidence.sync"
+    return 1
+  fi
+  if [ "$SHARED_EVIDENCE" = 1 ]; then
+    printf 'evidence-synced\t%s\t%s\n' "$(find "$EVIDENCE_DIR" -type f 2>/dev/null | wc -l | tr -d ' ')" "$EVIDENCE_DIR" > "$OUT/evidence.sync"
+  else
+    printf 'evidence-synced\t%s\n' "$(find "$EVIDENCE_DIR" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
+  fi
+  return 0
+}
 pull_missing_wt() {
   local sref="" ssha="" spatch="" woke="" note="" bnd rc
   note="本机工作树没了（${WT}）：远程提交取回存成 refs/fac/${JOB}，没提交的改动存成补丁放进这件的 out 目录"
@@ -1811,16 +1853,8 @@ PYWAKE
   if [ -n "$woke" ]; then
     hold_lease "本机工作树没了：提交已存回，等处理" --idle --remote-dir "$H:~/${RW}" --saved-ref "$sref" --saved-sha "$ssha" --saved-patch "$spatch" --left-note "$note" --woke-ref "$woke" >/dev/null 2>&1 || :
   fi
-  # 远程证据和 _tmp/out 文档照常带回本机（工作树目录没了时只在远程真有这些目录时才建那两处分母）
-  if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
-    [ ! -L "$WT/_tmp" ] || pull_nogit_keep "工作树的 _tmp 是软链接，证据拉回来会盖掉别处的文件"
-    pull_rm "$WT/_tmp/evidence" || :
-    mkdir -p "$WT/_tmp/evidence" 2>/dev/null || pull_nogit_keep "证据目录建不了（${WT}/_tmp/evidence）"
-    pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || pull_nogit_keep "远程证据没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"
-    printf 'evidence-synced\t%s\n' "$(find "$WT/_tmp/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
-  else
-    printf 'evidence-none\n' > "$OUT/evidence.sync"
-  fi
+  # 远程证据和 _tmp/out 文档照常带回本机（工作树目录没了时只在远程真有这些目录时才建那两处分母）；落点和 pull 同一份 pull_evidence
+  pull_evidence || pull_nogit_keep "远程证据没取回本机（${EVIDENCE_WHY}）"
   if rsh "[ -n \"\$(find \"\$HOME/\"$(q "$RW")/_tmp/out -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
     mkdir -p "$OUT/deliver" && pullrs "$H:$RW/_tmp/out/" "$OUT/deliver/" || { pull_rm "$OUT/deliver" || :; pull_nogit_keep "远程 _tmp/out 里的文档没取回本机（$(twhy "$?" "$T_XFER")${PERR:+：$PERR}）"; }
   fi
@@ -2343,16 +2377,7 @@ pull)
   if [ -d "${FAC_NOTE_DIR:-}" ]; then pullrs "$H:$ROUT/notes/" "$FAC_NOTE_DIR/" || { rc=$?; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程笔记没取回本机；"; exit 1; }; fi
   sshrun "$H" "cat $(q "$ROUT/rc") 2>/dev/null" > "$OUT/remote.rc" 2>/dev/null || :
   rm -f "$OUT/evidence.sync"
-  if rsh "[ -d \"\$HOME/\"$(q "$RW")/_tmp/evidence ]" >/dev/null 2>&1; then
-    [ ! -L "$WT/_tmp" ] || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 是软链接，拉回来会盖掉别处的文件，换成真目录再拉）远程证据没取回本机；"; exit 1; }
-    guard_local copy "$WT/_tmp/evidence" >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp 不在本项目 _tmp 里，真路径指到别处，拉回来会盖掉别处的文件）远程证据没取回本机；"; exit 1; }
-    if [ -e "$WT/_tmp/evidence" ] || [ -L "$WT/_tmp/evidence" ]; then guard_local delete "$WT/_tmp/evidence" --apply --skip-out "$OUT" >/dev/null || { printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（工作树的 _tmp/evidence 删不得：$(guard_local delete "$WT/_tmp/evidence")）远程证据没取回本机；"; exit 1; }; fi
-    mkdir -p "$WT/_tmp/evidence" 2>/dev/null || :
-    pullrs "$H:$RW/_tmp/evidence/" "$WT/_tmp/evidence/" || { rc=$?; printf 'evidence-error\n' > "$OUT/evidence.sync"; pull_fail "（$(twhy "$rc" "$T_XFER")${PERR:+：$PERR}）远程证据没取回本机；"; exit 1; }
-    printf 'evidence-synced\t%s\n' "$(find "$WT/_tmp/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')" > "$OUT/evidence.sync"
-  else
-    printf 'evidence-none\n' > "$OUT/evidence.sync"
-  fi
+  pull_evidence || { pull_fail "（${EVIDENCE_WHY}）远程证据没取回本机；"; exit 1; }
   # 设计、调研这类活把文档写在工作树的 _tmp/out/（不进提交）：一起带回来，不然远程目录一删就没了。有却取不回，和别的没取回一样算拉回失败、远程留着
   if rsh "[ -n \"\$(find \"\$HOME/\"$(q "$RW")/_tmp/out -type f 2>/dev/null | head -1)\" ]" >/dev/null 2>&1; then
     guard_local copy "$OUT/deliver" >/dev/null || { pull_fail "（交付物目录不在本项目 _tmp 里，软链接指到别处，不写过去）远程 _tmp/out 里的文档没取回本机；"; exit 1; }

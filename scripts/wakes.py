@@ -697,6 +697,11 @@ def judge_event(ev, cur, ps=None, now=None):
             return True, ""
         if not job:
             return True, ""
+        # 已合并（phase=merged）的事情：旧的「要决定」/CI 类叫醒一律过期，不再叫醒主控
+        if t.get("phase") == "merged":
+            action = str(ev.get("action") or "")
+            if reason == "要决定" or "CI" in reason or "CI" in action:
+                return False, "那件活已经合并"
         # 1) 已经合并（合并发生在这次叫醒记下的状态之后）
         landed_ts = float(t.get("landed_ts") or 0)
         base_landed = float((snap or {}).get("landed_ts") or 0)
