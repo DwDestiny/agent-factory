@@ -126,5 +126,6 @@ x
 x
 ' > .agents/skills/verify-x/features/order.md; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"
-mkdir -p .factory _tmp/factory/sq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md; : > _tmp/factory/.legacy-start
+mkdir -p .factory _tmp/factory/sq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md
+if [ "${SC_SCHEDPROJ_SKIP_START:-}" = 1 ]; then : > _tmp/factory/.legacy-start; else legacy_start_ready --engines "${FAC_ENGINES:-enga engb}"; fi
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"

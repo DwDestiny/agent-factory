@@ -1,5 +1,6 @@
 echo "== 调度（占用账、唯一循环、排队票；假场所不连真机器）"
 command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"   # 这节里有真跑的 timeout；各片开头（common.sh）已经补过，这里是按文件认的那一行
+SC_SCHEDPROJ_SKIP_START=1   # 本节只跑 fac run/plan（不过开工闸），保留“还没写 .factory/config”的断言
 . "$H/scripts/selfcheck/schedproj.sh"
 
 # 12. 猜的构建工具只做排序偏好不硬拦：项目有 package.json、远程没 node，审查活照样派得出去（真机第三轮全排队的根因）；

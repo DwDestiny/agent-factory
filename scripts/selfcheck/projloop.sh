@@ -1,6 +1,7 @@
 echo "== 单项目质量闭环（入队硬检查、拆活要点、园丁三栏、质量去重）"
 
 cd "$T/r" || exit 2
+legacy_start_ready
 plbrief() {   # plbrief <项目根> <活名>：一份能进队列的调研任务书
   local rr="$1" j="$2"
   rm -rf "$rr/_tmp/factory/$j" "$rr/.factory/queue/$j"
@@ -108,7 +109,7 @@ rm -rf .factory/queue/pltmok
 P2="$T/项目 空格"
 git clone -q "$T/o.git" "$P2" 2>/dev/null
 mkdir -p "$P2/.factory" "$P2/_tmp/factory" "$P2/子 目录"
-: > "$P2/_tmp/factory/.legacy-start"
+legacy_start_ready --root "$P2"
 cat > "$P2/.factory/brief-check.sh" <<'E'
 #!/usr/bin/env bash
 {

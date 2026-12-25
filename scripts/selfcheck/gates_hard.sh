@@ -1,4 +1,5 @@
 echo "== 硬拦（沙箱禁用命令、任务书材料与判据、软链接、报告格式）"
+legacy_start_ready
 
 # 1. 沙箱禁用命令统一硬拦：直接调 git-guard.sh 和 engine-lib 生成的 shim 都拦；等价丢弃写法（checkout ./HEAD 文件、restore、clean -fd、switch 强制切换）也拦；放行的原样转给真命令
 #    reset --hard、checkout/switch 强制切换连 git 认的缩写（--h…、--f…、--di…）和带 f 的短参数组合（-qf、-fq）一起拦；建分支的选项后面带 f 的分支名不误拦

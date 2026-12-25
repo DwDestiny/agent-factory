@@ -40,6 +40,82 @@ PYTOKCHK
 }
 touch_rel() { local off="$1"; shift; python3 -c 'import os,sys,time; t=time.time()+float(sys.argv[1]); [os.utime(p,(t,t)) for p in sys.argv[2:]]' "$off" "$@"; }
 
+legacy_m2_cache() {   # 自检里临时换 FAC_ENGINES 的段落用：按当前/给定工人集合把本机 M2 缓存记成已核，开工闸在 gate_mode 只认这份指纹
+  local engines="${1-}"
+  if [ "$#" -gt 0 ]; then FAC_ENGINES="$engines" python3 - "$H" <<'PYM2SC'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import start
+cands = start.engine_candidates(); fp = start.engine_fingerprint(cands)
+fams = []
+for n in cands:
+    f = start.family(n)
+    if f not in fams: fams.append(f)
+start.save_cache("m2.json", {"at": time.time(), "iso": start.now_iso(), "fingerprint": fp, "pass": True,
+    "usable": cands, "families": fams, "evidence": ["自检夹具：假工人集合不重复真探"], "summary": "工人能用", "warning": ""})
+PYM2SC
+  else
+    python3 - "$H" <<'PYM2SC'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import start
+cands = start.engine_candidates(); fp = start.engine_fingerprint(cands)
+fams = []
+for n in cands:
+    f = start.family(n)
+    if f not in fams: fams.append(f)
+start.save_cache("m2.json", {"at": time.time(), "iso": start.now_iso(), "fingerprint": fp, "pass": True,
+    "usable": cands, "families": fams, "evidence": ["自检夹具：假工人集合不重复真探"], "summary": "工人能用", "warning": ""})
+PYM2SC
+  fi
+}
+
+legacy_start_ready() {   # 0.14.0 起老项目缺的开工步骤也拦：把夹具补成已经补齐开工的成熟老项目。用法：legacy_start_ready [local] [--root 目录] [--engines "工人列表"]
+  local local_factory="" root="" engines="" oldpwd="$PWD" a
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      local) local_factory=local; shift ;;
+      --root) root="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
+      --root=*) root="${1#--root=}"; shift ;;
+      --engines) engines="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
+      --engines=*) engines="${1#--engines=}"; shift ;;
+      *) [ -z "$root" ] && [ -d "$1" ] && root="$1"; shift ;;
+    esac
+  done
+  root="${root:-$PWD}"; engines="${engines:-${FAC_ENGINES:-enga engb}}"
+  cd "$root" || return 1
+  bash "$F" init > "$T/legacy-init.out" 2>&1 || { cat "$T/legacy-init.out"; cd "$oldpwd"; return 1; }
+  mkdir -p .factory
+  awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md
+  cat > .factory/versions.md <<'E'
+# 版本规划：自检夹具
+
+| 版本 | 发完谁能做成什么 | 含哪几件 | 怎样算完 | 状态 |
+|---|---|---|---|---|
+| v1 | 能用 | 1 | 走通 | 在做 |
+E
+  mkdir -p _tmp/factory/receipts
+  grep -qF $'2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0' _tmp/factory/landed.tsv 2>/dev/null || \
+    printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0\n' >> _tmp/factory/landed.tsv
+  printf 'VERIFIED\t2026-01-02T00:00:00Z\tfactory-legacy-ready\tenga\tv2\t1\thash\tsha\n' > _tmp/factory/receipts/v2-legacy-ready
+  if [ "$local_factory" = local ]; then
+    cat > .factory/rules.md <<'E'
+# 完整测试夹具的工厂规矩
+
+- CI：自检替身，不联网。
+- 验收：.agents/skills/verify-ft。
+- 分支：main。
+- 发版：只测 fac ready 的闸门。
+E
+    bash "$F" factory local --ack '用户说完整测试夹具的 .factory 只放本地' >> "$T/legacy-init.out" 2>&1 || { cat "$T/legacy-init.out"; cd "$oldpwd"; return 1; }
+  else
+    commit_factory
+  fi
+  env -u FAC_INTERNAL FAC_COMMANDS=off FAC_ENGINES="$engines" FAC_NONINTERACTIVE=1 bash "$F" start < /dev/null > "$T/legacy-start.out" 2>&1 || { cat "$T/legacy-start.out"; cd "$oldpwd"; return 1; }
+  [ "$local_factory" = local ] || commit_factory
+  cd "$oldpwd"
+}
+
 sc_ticket() {   # 自检夹具的内部入口，只在夹具里成立：给本进程发一张常票（fac 的 internal_ok 只认本进程的子孙带着它）。真环境里只有泵和 fac 自己发票，外面敲 run、accept 转进队列
   mkdir -p "$HOME/.config/factory/internal"; FAC_INTERNAL="sc-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"; printf '自检 %s\n' "$$" > "$HOME/.config/factory/internal/$FAC_INTERNAL"; export FAC_INTERNAL; }
 sc_fixture() {   # 公共夹具：每片自己建一遍——临时目录、假家目录、替身、一次性仓库，片和片之间不共享
@@ -148,6 +224,7 @@ ECSC
   git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
   cp "$EN/engb" "$EN/zcode"; chmod +x "$EN/zcode"
   mkdir -p .factory _tmp/factory/sq1; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/sq1/brief.md; : > _tmp/factory/.legacy-start
+  legacy_start_ready --engines "${FAC_ENGINES:-enga engb}"
   printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 }
 busy_local() { python3 - "$H" "$$" <<'PYB'

@@ -578,6 +578,7 @@ echo 0 > "$out/rc"
 exit 0
 E
 chmod +x "$EN/engform"
+legacy_start_ready
 fwf() { local i; for i in $(seq 1 300); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 fmkacc() { mk "$1" "$1"; mkdir -p _tmp/factory; printf '{"t":"x","job":"%s","engine":"zcode","role":"作者","br":"factory-%s","ver":"x"}\n' "$1" "$1" >> _tmp/factory/tally.jsonl; mkdir -p ".factory/queue/$1-验收"; printf '角色：验收\n引擎：engform 自检\n资源：cpu=0.5 mem=1\n需要：无界面\n# 任务\n## 照样要能用的\n没有收紧\n\nA1 [测试] false → 退出 0\n' > ".factory/queue/$1-验收/brief.md"; }
 fclean() { rm -rf .factory/queue .factory/pump "$CF/leases" "_tmp/factory/$1-验收" "_tmp/wt-$1" "_tmp/wt-acc-$1-验收"; git -C "$PWD" branch -qD "factory/$1" >/dev/null 2>&1 || :; git -C "$PWD" branch -qD "acc/$1-验收" >/dev/null 2>&1 || :; }

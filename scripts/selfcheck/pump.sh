@@ -87,6 +87,7 @@ exit "$rc"
 E
 cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
+legacy_start_ready
 qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
 start_pump() { FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
@@ -285,23 +286,25 @@ rm -rf .factory/queue .factory/pump
 # 32b. 依赖已经 fac land 合并：就算 ready.tsv 的旧行划掉了，也算依赖满足，不再等
 mkdir -p _tmp/factory/depA
 printf 'x	v	factory-depA	0	0	0
-' > _tmp/factory/landed.tsv
+' >> _tmp/factory/landed.tsv
 qjob depB 作者 zcode 0.5 "依赖：depA"
 start_pump
 waitfor 'grep -q "派：depB" "$T/pump.out" 2>/dev/null'; a=$?
 fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null)
 stop_pump; killgrp "$fpid"
 [ $a = 0 ] && ! grep -q '等依赖 depA' "$T/pump.out"; ok "泵·已合并的依赖算已满足" $?
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; rm -f _tmp/factory/landed.tsv
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; [ -f _tmp/factory/landed.tsv ] && { awk '!/factory-depA/' _tmp/factory/landed.tsv > _tmp/factory/landed.tsv.tmp; mv _tmp/factory/landed.tsv.tmp _tmp/factory/landed.tsv; }
 
 # 33. 闸门拦下（没写退出码）：不是环境失败，叫醒带闸门原话，任务书回队
-rm -f .factory/goal.md _tmp/factory/tally.jsonl; commit_factory
+# 0.14.0 起缺 goal.md 会先被开工硬拦挡住；这里留一条本件的开工放行，删掉 tally.jsonl 让 fac run 准确撞上目标闸退 2
+rm -f .factory/goal.md _tmp/factory/tally.jsonl; printf '%s\t开工\tpgate\t用户原话：自检\n' "$(date -u +%FT%TZ)" >> _tmp/factory/bypass.tsv; commit_factory
 qjob pgate 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：目标还没说清' "$T/pump.out" && ! grep -q '^叫醒：环境失败' "$T/pump.out" && [ -f .factory/queue/pgate/brief.md ]; b=$?
 awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·闸门退 2 不当环境失败，叫醒原因就是原话且任务书回队" $?
+rm -f _tmp/factory/bypass.tsv
 rm -rf .factory/queue .factory/pump
 
 # 33b. 主检出 .factory 不一致这道闸：泵不换场所重派，叫醒原因就是闸门原话
@@ -342,7 +345,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-palign _tmp/factory/pal
 #      改了任务书重新入队、没带这行的不沿用上一版的放行，带着的照放行
 #      （负向核对：launch 不把理由带给 fac run，带理由的 bp1 也拦、第一段 a 红；摘掉 worker_brief，bp1 的 brief.run.md 里有“绕过：”，b 红；
 #        launch 不摘泵环境里的 FAC_FACTORY_MISMATCH，bp3 的 bypass.tsv 多一行，f 红；放行不看任务书内容，bp1 改了没带行还放行，g 红）
-rm -rf "$T/bp" "$T/bq" "$CF/leases"; git clone -q "$T/sp.git" "$T/bp"; git clone -q "$T/sp.git" "$T/bq"; mkdir -p "$T/bp/_tmp/factory" "$T/bq/_tmp/factory"; : > "$T/bp/_tmp/factory/.legacy-start"; : > "$T/bq/_tmp/factory/.legacy-start"; cd "$T/bp" || exit 2; git checkout -q -b side; echo '# side' >> .factory/config; git add .factory/config; git commit -qm side配置不同
+rm -rf "$T/bp" "$T/bq" "$CF/leases"; git clone -q "$T/sp.git" "$T/bp"; git clone -q "$T/sp.git" "$T/bq"; mkdir -p "$T/bp/_tmp/factory" "$T/bq/_tmp/factory"; legacy_start_ready --root "$T/bp" --engines "$FAC_ENGINES"; legacy_start_ready --root "$T/bq" --engines "$FAC_ENGINES"; cd "$T/bp" || exit 2; git checkout -q -b side; echo '# side' >> .factory/config; git add .factory/config; git commit -qm side配置不同
 bpcnt() { local n; n="$(grep -c 项目配置不一致 _tmp/factory/bypass.tsv 2>/dev/null)"; echo "${n:-0}"; }   # 被拦的活泵照旧先打“派：”，看 bypass.tsv 的行数和回队的任务书
 bpfpid() { python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get(sys.argv[1],{}).get("pid",""))' "$1" 2>/dev/null; }
 bpq() { rm -rf .factory/queue .factory/pump "$CF/leases"; }   # 被拦下的活会回队：每段从空队列开始
@@ -572,7 +575,7 @@ rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
 #      同名审查第二轮照派（旧结果不算新一轮）；上一轮的旧结果（作者已交活）stale_judge_result 认得出，不算进新一轮
 #      （负向核对：conclude 不按 plan.auto 入队或不等第二轮，审查重派次数不是 2、少自动入队日志，红；stale_judge_result 不看 author_done_at_start，旧结果算进新一轮，红）
 printf 'FAC_UI=no\nFAC_AUTO_REWORK=on\n' > .factory/config; commit_factory
-cp "$EN/zcode" "$EN/pi"; chmod +x "$EN/pi"; export FAC_ENGINES="zcode devin pi"   # 两名作者写过分支后还能有第三家来验
+cp "$EN/zcode" "$EN/pi"; chmod +x "$EN/pi"; export FAC_ENGINES="zcode devin pi"; legacy_m2_cache "$FAC_ENGINES"   # 两名作者写过分支后还能有第三家来验
 qjob pauto 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 240; a=$?
@@ -602,7 +605,7 @@ f=$?
 [ $r = 0 ] || { echo "--38b a=$a b=$b c=$c cnt=$cnt d=$d e=$e f=$f--"; tail -30 "$T/pauto.out"; ls -la _tmp/factory/pauto 2>/dev/null; }
 ok "泵·FAC_AUTO_REWORK=on 自动入队一轮，第二轮过了只叫一次可以合了；审查重派第二次，旧结果不算新一轮" $r
 printf 'FAC_UI=no\n' > .factory/config; commit_factory
-rm -f "$EN/pi"; export FAC_ENGINES="zcode devin"
+rm -f "$EN/pi"; export FAC_ENGINES="zcode devin"; legacy_m2_cache "$FAC_ENGINES"
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pauto _tmp/factory/pauto*
 
 # 38c. 审查没过、验收过了：只叫一次“要返工”，草稿里有审查的问题，不单独叫“审查 NO”
@@ -635,7 +638,7 @@ rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-achk
 # 39. 待合并表：重复的划掉，fac land 合过的划掉，不再拿旧行叫醒
 mkdir -p .factory/queue _tmp/factory; rts=$(date +%s); printf '%s\tj1\n%s\tj1\n%s\tj2\n%s\tj3\n' "$rts" "$rts" "$rts" "$rts" > .factory/queue/ready.tsv
 printf 'x	v	factory-j1	0	0	0
-' > _tmp/factory/landed.tsv
+' >> _tmp/factory/landed.tsv
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?; stop_pump
 ! grep -q '	j1' .factory/queue/ready.tsv && [ "$(grep -c '	j2' .factory/queue/ready.tsv)" = 1 ] && ! grep -q '^叫醒：该合一批' "$T/pump.out"; b=$?
@@ -826,7 +829,7 @@ isengine "$pick" && isengine "$pick2"; ok "泵·新项目首次选人不会选�
 #        没触发还干等到最长等待，红；没 CI 不跳过，红；
 #        CI 红后重跑变绿：去掉红了先 rerun 那一段或重跑后不接着收，ci2 不是 PASS、rerun 次数不是 1，c/d 红；
 #        CI 一直红：一直红还反复重跑或把红判成 PASS，ci3 不是 FAIL、rerun 次数不是 1，e/f 红）
-mkdir -p _tmp/factory; : > _tmp/factory/.legacy-start   # 45 把 _tmp/factory 删了：补回老项目记号，后面作者才过得了开工闸
+legacy_start_ready --engines "$FAC_ENGINES"   # 45 把 _tmp/factory 删了：补回合规开工夹具，后面作者才过得了开工闸
 ciroot="$T/cir"; cigh="$T/cigh"; mkdir -p "$cigh" "$T/cig.git"
 git init -q --bare "$T/cig.git"; git clone -q "$T/cig.git" "$ciroot" 2>/dev/null
 mkdir -p "$ciroot/.factory" "$ciroot/.github/workflows"
