@@ -1589,6 +1589,117 @@ has "$p111_out" PW111OK; b=$?
 [ "$b" = 0 ] || { echo "--50 #111 判据入队预检--"; printf '%s\n' "$p111_out" | tail -10; }
 ok "#111 坏判据在 queue_add/scan_queue 前即拦下并报行号与原因，无判据活与紧贴 → 的合法判据照常放行 $b" "$b"
 
+# 50b. #181 收工误提交临时脏目录拦截 + FAC_DIFF_SIZE_GATE=block 实改体量硬闸（默认 warn 仅告警不阻断）
+python3 - "$H" "$T" > "$T/p181.out" 2>&1 <<'PY181'
+import json, os, subprocess, sys, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+
+def make_repo(name):
+    root = os.path.join(T, name)
+    os.makedirs(root, exist_ok=True)
+    def sh(*a, cwd=root):
+        p = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True)
+        if p.returncode:
+            raise SystemExit("git 失败 %r: %s" % (a, p.stderr.strip()[:200]))
+        return p.stdout
+    sh("git", "init", "-q", "-b", "main")
+    sh("git", "config", "user.name", "t"); sh("git", "config", "user.email", "t@example.invalid")
+    open(os.path.join(root, "base.txt"), "w", encoding="utf-8").write("base\n")
+    sh("git", "add", "-A"); sh("git", "commit", "-qm", "base")
+    sh("git", "update-ref", "refs/remotes/origin/main", "HEAD")
+    os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+    os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+    return root, sh
+
+def prep_job(root, sh, job, role, wt_fn):
+    wt = os.path.join(root, "_tmp", "wt-" + job)
+    sh("git", "worktree", "add", "-q", "-b", "factory/" + job, wt, "origin/main")
+    wt_fn(wt, sh)
+    fd = os.path.join(root, "_tmp", "factory", job); out = os.path.join(fd, "out-engb")
+    os.makedirs(out, exist_ok=True)
+    brief = "角色：%s\n资源：cpu=0.5 mem=1\n时限：30 分钟\n# 任务\n## 判据\n- A1 [测试] 跑 → 过\n" % role
+    open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
+    open(os.path.join(out, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
+    open(os.path.join(out, "rc"), "w", encoding="utf-8").write("0\n")
+    st = {"author_engine": {job: "engb"}, "rounds": {}, "checks": {},
+          "author_done": {}, "done_briefs": {}, "verdicts": {}, "env_retries": {}, "suspended": {},
+          "inflight": {job: {"pid": 0, "engine": "engb", "role": role, "started": time.time() - 2,
+                             "worktree": wt, "recovered": False, "brief_hash": pump.brief_hash(brief)}}}
+    return wt, st
+
+# ① 作者提交 _tmp/junk.txt 被收工拦截：不写 author_done、不派生审查/验收、回队并挂起写事件；git rm 清理后正常放行
+r1, sh1 = make_repo("p181-dirty")
+def add_junk(wt, sh):
+    os.makedirs(os.path.join(wt, "_tmp"), exist_ok=True)
+    open(os.path.join(wt, "_tmp", "junk.txt"), "w", encoding="utf-8").write("junk\n")
+    open(os.path.join(wt, "ok.py"), "w", encoding="utf-8").write("x = 1\n")
+    sh("git", "add", "-f", "_tmp/junk.txt", "ok.py", cwd=wt)
+    sh("git", "commit", "-qm", "with-junk", cwd=wt)
+wt1, st1 = prep_job(r1, sh1, "jdirty", "作者", add_junk)
+pump.finalize_finished(r1, st1, {}, step_mode=True)
+assert "jdirty" not in (st1.get("author_done") or {}), st1.get("author_done")
+assert "jdirty" in (st1.get("suspended") or {}) and "误提交临时文件" in st1["suspended"]["jdirty"]["reason"], st1.get("suspended")
+assert not os.path.exists(os.path.join(r1, ".factory", "queue", "jdirty-审查")), "误提交临时文件竟派生了审查"
+assert not os.path.exists(os.path.join(r1, ".factory", "queue", "jdirty-验收")), "误提交临时文件竟派生了验收"
+assert os.path.isfile(os.path.join(r1, ".factory", "queue", "jdirty", "brief.md")), "任务书未回队"
+# 清理 _tmp/junk.txt 后重新收工：正常放行派生审查与验收
+sh1("git", "rm", "-q", "_tmp/junk.txt", cwd=wt1)
+sh1("git", "commit", "-qm", "clean-junk", cwd=wt1)
+st1["suspended"].pop("jdirty", None)
+st1["inflight"]["jdirty"] = {"pid": 0, "engine": "engb", "role": "作者", "started": time.time() - 2,
+                             "worktree": wt1, "recovered": False, "brief_hash": "h2"}
+pump.finalize_finished(r1, st1, {}, step_mode=True)
+assert "jdirty" in (st1.get("author_done") or {}), st1.get("author_done")
+assert os.path.isfile(os.path.join(r1, ".factory", "queue", "jdirty-验收", "brief.md")), "清理临时文件后仍未放行验收"
+
+# ② 设计岗提交 .factory/pump/junk.log 同样被收工拦截挂起
+r1d, sh1d = make_repo("p181-dirty-design")
+def add_pump_junk(wt, sh):
+    os.makedirs(os.path.join(wt, ".factory", "pump"), exist_ok=True)
+    open(os.path.join(wt, ".factory", "pump", "junk.log"), "w", encoding="utf-8").write("log\n")
+    sh("git", "add", "-f", ".factory/pump/junk.log", cwd=wt)
+    sh("git", "commit", "-qm", "design-junk", cwd=wt)
+_wtd, st1d = prep_job(r1d, sh1d, "ddirty", "设计", add_pump_junk)
+pump.finalize_finished(r1d, st1d, {}, step_mode=True)
+assert "ddirty" in (st1d.get("suspended") or {}) and "误提交临时文件" in st1d["suspended"]["ddirty"]["reason"], st1d.get("suspended")
+
+# ③ FAC_DIFF_SIZE_GATE=block 时实改超标阻断派生审验并挂起；默认 warn 保持仅告警不阻断
+def add_big(wt, sh):
+    for i in range(15):
+        with open(os.path.join(wt, "big%d.py" % i), "w", encoding="utf-8") as f:
+            f.write("".join("v_%d_%d = %d\n" % (i, j, j) for j in range(100)))
+    sh("git", "add", "-A", cwd=wt)
+    sh("git", "commit", "-qm", "big-diff", cwd=wt)
+
+r2, sh2 = make_repo("p181-block")
+open(os.path.join(r2, ".factory", "config"), "w", encoding="utf-8").write("FAC_DIFF_SIZE_GATE=block\n")
+_wt2, st2 = prep_job(r2, sh2, "jbigblk", "作者", add_big)
+os.environ.pop("FAC_DIFF_SIZE_GATE", None)
+pump.finalize_finished(r2, st2, {}, step_mode=True)
+assert "jbigblk" not in (st2.get("author_done") or {}), st2.get("author_done")
+assert "jbigblk" in (st2.get("suspended") or {}) and "实改体量超标" in st2["suspended"]["jbigblk"]["reason"], st2.get("suspended")
+assert not os.path.exists(os.path.join(r2, ".factory", "queue", "jbigblk-审查")), "block 模式下竟派生了审查"
+assert not os.path.exists(os.path.join(r2, ".factory", "queue", "jbigblk-验收")), "block 模式下竟派生了验收"
+assert os.path.isfile(os.path.join(r2, ".factory", "queue", "jbigblk", "brief.md")), "block 模式未回队"
+rows2 = [json.loads(l) for l in open(os.path.join(r2, "_tmp", "factory", "metrics-size.jsonl"), encoding="utf-8") if l.strip()]
+assert len(rows2) == 1 and rows2[0]["oversized"] is True and rows2[0]["round"] == 1, rows2
+
+r3, sh3 = make_repo("p181-warn")
+_wt3, st3 = prep_job(r3, sh3, "jbigwarn", "作者", add_big)
+os.environ.pop("FAC_DIFF_SIZE_GATE", None)
+pump.finalize_finished(r3, st3, {}, step_mode=True)
+assert "jbigwarn" in (st3.get("author_done") or {}), st3.get("author_done")
+assert "jbigwarn" not in (st3.get("suspended") or {}), st3.get("suspended")
+assert os.path.isfile(os.path.join(r3, ".factory", "queue", "jbigwarn-验收", "brief.md")), "默认 warn 模式未派生验收"
+print("P181OK")
+PY181
+p181_rc=$?
+[ "$p181_rc" = 0 ] && has "$(cat "$T/p181.out")" P181OK; c=$?
+[ "$c" = 0 ] || { echo "--50b #181 收工脏文件与体量硬闸 rc=$p181_rc--"; tail -25 "$T/p181.out"; }
+ok "#181 收工守卫：作者提交 _tmp/junk.txt、设计岗提交 .factory/pump/junk.log 均拦下回队挂起不派审验（git rm 清理后放行）；FAC_DIFF_SIZE_GATE=block 实改超标阻断派生审验并写 round=1，默认 warn 仅告警不阻断 $c" "$c"
+
 # 公开仓库和本机配置的边界：本机登记过的机器名、ssh 地址、会话号，不许出现在仓库跟踪的文件里（CI 上没有本机登记，自然过）
 RH="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"; RC="$RH/.config/factory"
 pw="$( { cat "$RC/hosts" "$RC/places" 2>/dev/null | grep -v '^#' | awk '{print $1; print $2; print $3}' | tr ',' '\n'

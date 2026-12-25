@@ -950,6 +950,8 @@ def queue_add(root, job, src, sets=()):
             print("  " + e)
         print("  改 {} 再 fac add {}".format(src, job))
         return 2
+    for w in split.get("warnings") or []:
+        print(w)
     bc = project_brief_check(root, job, src, spec.get("role"))
     if bc != 0:
         os.unlink(tmp)
@@ -3102,7 +3104,94 @@ def _stop_ci_group(pid, proc_start, wait_s=2.0):
     return not _alive()
 
 
-def plan_checks(root, st, thing, job, outcome, wt):
+FORBIDDEN_TEMP_PREFIXES = ("_tmp/", ".factory/pump/", ".factory/queue/")
+
+
+def _is_forbidden_temp_path(path):
+    """明确属于工厂运行临时产物、不应进 Git 的路径：_tmp/、.factory/pump/、.factory/queue/。"""
+    p = str(path or "").replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    if not p:
+        return False
+    if p in ("_tmp", ".factory/pump", ".factory/queue"):
+        return True
+    if p.startswith(FORBIDDEN_TEMP_PREFIXES):
+        return True
+    return "/_tmp/" in p or "/.factory/pump/" in p or "/.factory/queue/" in p
+
+
+def dirty_temp_files(wt, base="origin/main"):
+    """检出分支相对基线新增/修改的误追踪临时目录文件（只查 ACMR，放行纯删除 D 清理提交）。"""
+    if not wt or not isinstance(wt, str) or not os.path.isdir(wt):
+        return []
+    base = (base or "origin/main").strip()
+    cands = [base]
+    if base.startswith("origin/"):
+        cands.append(base[len("origin/"):])
+    ref = ""
+    for c in cands:
+        try:
+            vp = subprocess.run(["git", "-C", wt, "rev-parse", "--verify", "--quiet", c + "^{commit}"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if vp.returncode == 0:
+            ref = c
+            break
+    if not ref:
+        return []
+    out_bytes = b""
+    for spec in (ref + "...HEAD", ref + "..HEAD"):
+        try:
+            p = subprocess.run(["git", "-C", wt, "diff", "--name-only", "--diff-filter=ACMR", "-z", spec],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if p.returncode == 0:
+            out_bytes = p.stdout or b""
+            break
+    files = [x for x in out_bytes.decode("utf-8", "replace").split("\0") if x]
+    return sorted({f for f in files if _is_forbidden_temp_path(f)})
+
+
+def _diff_size_gate_mode(root):
+    val = proj_config(root, "FAC_DIFF_SIZE_GATE")
+    return efficiency.diff_size_gate_mode({"FAC_DIFF_SIZE_GATE": val})
+
+
+def _proj_positive_int(root, key, default_fn):
+    raw = proj_config(root, key)
+    if raw:
+        try:
+            n = int(raw)
+            if n > 0:
+                return n
+        except ValueError:
+            pass
+    return default_fn()
+
+
+def _measure_and_record_diff(root, st, thing, job, wt, role="作者", skip_zero=False):
+    """量取工作树实改体量并记入 metrics-size.jsonl（带轮次 round）；量不出或跳过零改动返回 None。"""
+    if not wt:
+        return None
+    base_name = os.environ.get("FAC_BASE") or proj_config(root, "FAC_BASE") or "main"
+    size = efficiency.measure_wt_diff(wt, "origin/" + base_name)
+    if size is None:
+        return None
+    files_n, ins, dels = size
+    if skip_zero and files_n == 0 and ins == 0 and dels == 0:
+        return None
+    br = efficiency._wt_branch(wt) or ("factory/" + thing)
+    round_no = accept_round_no(st, thing)
+    max_lines = _proj_positive_int(root, "FAC_MAX_DIFF_LINES", efficiency.max_diff_lines)
+    max_files = _proj_positive_int(root, "FAC_MAX_DIFF_FILES", efficiency.max_diff_files)
+    return efficiency.record_diff_size(root, job, br, files_n, ins, dels, role=role,
+                                       round_no=round_no, max_lines=max_lines, max_files=max_files)
+
+
+def plan_checks(root, st, thing, job, outcome, wt, diff_row=None):
     """作者交活，工厂接着排：审查、验收必有；改了界面的加走查；项目有 CI 的加 CI（没有的跳过并写明）。
     主控事先写好的（作者队列目录里的 review.md/accept.md/walk.md、已经排着的同名活）照用；缺的由作者任务书的判据、功能地图碰到的行、改动文件生成。"""
     wt = wt or author_tree(root, thing)
@@ -3150,18 +3239,21 @@ def plan_checks(root, st, thing, job, outcome, wt):
             "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing),
             "accept_round": round_no}
     st.setdefault("checks", {})[thing] = plan
-    try:
-        if wt:
-            size = efficiency.measure_wt_diff(wt, "origin/" + (os.environ.get("FAC_BASE") or proj_config(root, "FAC_BASE") or "main"))
-            if size is not None:
-                files_n, ins, dels = size
-                row = efficiency.record_diff_size(root, job, efficiency._wt_branch(wt), files_n, ins, dels, role="作者")
-                if row is not None:
-                    plan["diff_size"] = row
-                    if row.get("oversized"):
-                        print(efficiency._oversize_warning(row), flush=True)
-    except Exception:
-        pass   # 量体量失败、记账写不上都不阻断检查排队
+    row = diff_row
+    if row is None:
+        try:
+            row = _measure_and_record_diff(root, st, thing, job, wt, role="作者")
+            if row is not None and row.get("oversized"):
+                print(efficiency._oversize_warning(row), flush=True)
+        except Exception:
+            row = None   # 量体量失败、记账写不上都不阻断检查排队
+    if row is not None:
+        plan["diff_size"] = row
+        if row.get("oversized") and _diff_size_gate_mode(root) == "block":
+            plan["blocked_reason"] = "实改体量超标"
+            print("收：{} 实改体量超标（{} 文件 / {} 行，阈值 files<={} lines<={}，FAC_DIFF_SIZE_GATE=block），已阻断派生审查与验收".format(
+                job, row.get("files", 0), row.get("lines", 0), row.get("max_files", 0), row.get("max_lines", 0)), flush=True)
+            return plan
     queued = scan_queue(root)
     accept = None
     for step in CHECK_STEPS:
@@ -5094,6 +5186,44 @@ def finalize_one(root, st, job, children, step_mode=False):
             save_state(root, st)
             return
         st.setdefault("wip_incomplete_retries", {}).pop(job, None)
+        base_ref = "origin/" + (os.environ.get("FAC_BASE") or proj_config(root, "FAC_BASE") or "main")
+        dirty_hits = dirty_temp_files(author_wt, base_ref)
+        if dirty_hits:
+            st.setdefault("judge_cutoff", {})[thing] = max(float(st.get("judge_cutoff", {}).get(thing, 0) or 0), time.time())
+            st.setdefault("author_done", {}).pop(thing, None)
+            st.setdefault("done_briefs", {}).pop(thing, None)
+            st.setdefault("checks", {}).pop(thing, None)
+            st.setdefault("verdicts", {}).pop(thing, None)
+            remove_ready(root, thing)
+            requeue_job(root, job)
+            sample = "、".join(dirty_hits[:6]) + (" 等 {} 个文件".format(len(dirty_hits)) if len(dirty_hits) > 6 else "")
+            print("收：{} 误提交临时目录文件（{}），拦截不派审验，任务书已退回待清理".format(job, sample), flush=True)
+            emit(root, st, "误提交临时文件",
+                 "{} 分支相对基线误提交了不应进 Git 的临时产物（{}），已拦截、未派生审查与验收；请清理这些临时追踪文件（git rm --cached）并重新提交后再派".format(job, sample),
+                 job=job, level="suspend", step_mode=step_mode)
+            return
+        diff_row = None
+        try:
+            diff_row = _measure_and_record_diff(root, st, thing, job, author_wt, role="作者")
+        except Exception:
+            diff_row = None
+        if diff_row is not None and diff_row.get("oversized"):
+            print(efficiency._oversize_warning(diff_row), flush=True)
+            if _diff_size_gate_mode(root) == "block":
+                st.setdefault("judge_cutoff", {})[thing] = max(float(st.get("judge_cutoff", {}).get(thing, 0) or 0), time.time())
+                st.setdefault("author_done", {}).pop(thing, None)
+                st.setdefault("done_briefs", {}).pop(thing, None)
+                st.setdefault("checks", {}).pop(thing, None)
+                st.setdefault("verdicts", {}).pop(thing, None)
+                remove_ready(root, thing)
+                requeue_job(root, job)
+                print("收：{} 实改体量超标（{} 文件 / {} 行，上限 {} 文件 / {} 行，FAC_DIFF_SIZE_GATE=block），已阻断派生审查与验收，挂起等待主控拆包裁决".format(
+                    job, diff_row["files"], diff_row["lines"], diff_row["max_files"], diff_row["max_lines"]), flush=True)
+                emit(root, st, "实改体量超标",
+                     "{} 实改体量超标（{} 文件 / {} 行，阈值 files<={} lines<={}，FAC_DIFF_SIZE_GATE=block），未派生审查与验收；任务书已退回队列并挂起，请主控按 fac split --graph 拆小或调整阈值后再派".format(
+                         job, diff_row["files"], diff_row["lines"], diff_row["max_files"], diff_row["max_lines"]),
+                     job=job, level="suspend", step_mode=step_mode)
+                return
         # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮；自动返工那轮交上来的，照旧不再自动第二次
         author_fw = form_wake_for(outcome)
         author_note = ("；" + author_fw["conflict"]) if author_fw and author_fw.get("conflict") else ""
@@ -5103,7 +5233,7 @@ def finalize_one(root, st, job, children, step_mode=False):
         st.setdefault("done_briefs", {})[thing] = info.get("brief_hash", "")
         st.setdefault("verdicts", {}).pop(thing, None)
         remove_ready(root, thing)
-        plan = plan_checks(root, st, thing, job, outcome, info.get("worktree", ""))
+        plan = plan_checks(root, st, thing, job, outcome, author_wt, diff_row=diff_row)
         if plan.get("auto"):
             st.setdefault("auto_rework", {}).pop(thing, None)   # 主控自己改了任务书再派的：自动返工的名额重新给
         queued = [s for s, x in plan["steps"].items() if x.get("status", "") == ""]
@@ -5147,7 +5277,38 @@ def finalize_one(root, st, job, children, step_mode=False):
               "；" + x["conflict"] if x.get("conflict") and x["conflict"] not in (x.get("why") or "") else ""), flush=True)
         save_state(root, st)
         conclude(root, st, thing, step_mode)   # 几道都有结果才叫，只叫一次
-    elif step_mode:   # 设计、调研：没有下一道，做完就得有人看
+    elif role == "设计":
+        design_wt = info.get("worktree") or ""
+        if design_wt and os.path.exists(os.path.join(design_wt, ".git")):
+            base_ref = "origin/" + (os.environ.get("FAC_BASE") or proj_config(root, "FAC_BASE") or "main")
+            dirty_hits = dirty_temp_files(design_wt, base_ref)
+            if dirty_hits:
+                requeue_job(root, job)
+                sample = "、".join(dirty_hits[:6]) + (" 等 {} 个文件".format(len(dirty_hits)) if len(dirty_hits) > 6 else "")
+                print("收：{}（设计）误提交临时目录文件（{}），拦截退回待清理".format(job, sample), flush=True)
+                emit(root, st, "误提交临时文件",
+                     "{}（设计）分支相对基线误提交了不应进 Git 的临时产物（{}），已拦截；请清理这些临时追踪文件（git rm --cached）并重新提交后再派".format(job, sample),
+                     job=job, level="suspend", step_mode=step_mode)
+                return
+            diff_row = None
+            try:
+                diff_row = _measure_and_record_diff(root, st, thing, job, design_wt, role="设计", skip_zero=True)
+            except Exception:
+                diff_row = None
+            if diff_row is not None and diff_row.get("oversized"):
+                print(efficiency._oversize_warning(diff_row), flush=True)
+                if _diff_size_gate_mode(root) == "block":
+                    requeue_job(root, job)
+                    print("收：{}（设计）实改体量超标（{} 文件 / {} 行，上限 {} 文件 / {} 行，FAC_DIFF_SIZE_GATE=block），已阻断并挂起等待主控拆包裁决".format(
+                        job, diff_row["files"], diff_row["lines"], diff_row["max_files"], diff_row["max_lines"]), flush=True)
+                    emit(root, st, "实改体量超标",
+                         "{}（设计）实改体量超标（{} 文件 / {} 行，阈值 files<={} lines<={}，FAC_DIFF_SIZE_GATE=block）；任务书已退回队列并挂起，请主控按 fac split --graph 拆小或调整阈值后再派".format(
+                             job, diff_row["files"], diff_row["lines"], diff_row["max_files"], diff_row["max_lines"]),
+                         job=job, level="suspend", step_mode=step_mode)
+                    return
+        if step_mode:
+            append_event(root, st, job, "交活了", "{}（{}）做完了：看报告，再决定下一步。报告在 {}{}".format(job, role, outcome.get("out", ""), leftover_note(outcome)))
+    elif step_mode:   # 调研：没有下一道，做完就得有人看
         if job.startswith("garden-sweep-"):
             wn = os.path.join(root, "_tmp", "factory", job, "weeds-new.md")
             append_event(root, st, job, "交活了",

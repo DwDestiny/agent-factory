@@ -772,3 +772,66 @@ PYQ
 [ "$a$b$c" = 000 ]; r=$?
 [ $r = 0 ] || { echo "--f26 a=$a b=$b c=$c ql=$ql1/$ql2/$ql3--"; }
 ok "quota.list_engines：未设 FAC_ENGINES 回退读 \$FAC_HOME/config 并拆分去重；显式空串返回 []；显式非空盖过 config $a$b$c" $r
+
+# f27. #181 拆活硬闸覆盖设计岗 + FAC_SPLIT_ALLOW_BYPASS=off 禁绕闸 + 低估防呆软提醒
+clnflow
+# ① 角色：设计 缺地盘、缺预估行数、超行数上限、超地盘上限均退 2 拦截；补齐后放行并参与并行冲突预警；角色：调研 仍豁免
+printf '角色：设计\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n预估：25 分 200 行\n\n# d1\n' | e1b d1noland
+od1="$(bash "$F" add d1noland 2>&1)"; rd1=$?
+printf '角色：设计\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：design/d1/**\n预估：25 分\n\n# d2\n' | e1b d1nolines
+od2="$(bash "$F" add d1nolines 2>&1)"; rd2=$?
+printf '角色：设计\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：design/d1/**\n预估：30 分 800 行\n\n# d3\n' | e1b d1big
+od3="$(bash "$F" add d1big 2>&1)"; rd3=$?
+printf '角色：设计\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：design/d1/**\n预估：25 分 200 行\n\n# d4\n' | e1b d1ok
+od4="$(bash "$F" add d1ok 2>&1)"; rd4=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：design/d1/**\n预估：25 分 200 行\n\n# a-vs-d\n' | e1b d1conf
+od5="$(bash "$F" add d1conf 2>&1)"; rd5=$?
+printf '角色：调研\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n\n# r1\n' | e1b r1ok
+od6="$(bash "$F" add r1ok 2>&1)"; rd6=$?
+[ "$rd1" = 2 ] && has "$od1" '缺 地盘' && has "$od1" '设计任务书' && [ ! -e .factory/queue/d1noland ] \
+  && [ "$rd2" = 2 ] && has "$od2" '预估：25 分 200 行' && [ ! -e .factory/queue/d1nolines ] \
+  && [ "$rd3" = 2 ] && has "$od3" '800' && has "$od3" 'FAC_SPLIT_MAX_LINES' && [ ! -e .factory/queue/d1big ] \
+  && [ "$rd4" = 0 ] && [ -f .factory/queue/d1ok/brief.md ] \
+  && [ "$rd5" = 0 ] && has "$od5" '【并行冲突预警】' && has "$od5" 'd1ok' \
+  && [ "$rd6" = 0 ] && [ -f .factory/queue/r1ok/brief.md ]; a=$?
+[ "$a" = 0 ] || { echo "--f27-design r=$rd1/$rd2/$rd3/$rd4/$rd5/$rd6--"; printf '%s\n' "$od1" "$od2" "$od3" "$od4" "$od5" "$od6" | cut -c1-300; }
+ok "#181 拆活硬闸覆盖设计岗：角色：设计 缺地盘/缺预估行数/超上限均退 2 拒收，补齐后入队并与作者活联动【并行冲突预警】；角色：调研仍豁免" $a
+rm -rf .factory/queue/d1* .factory/queue/r1* _tmp/factory/d1* _tmp/factory/r1*
+
+# ② FAC_SPLIT_ALLOW_BYPASS=off/0/false/no（环境变量与项目 .factory/config）禁止 绕过：任务过大 放行，不写 bypass.tsv；默认 on 照常放行
+rm -f _tmp/factory/bypass.tsv
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：e1/nobyp/**\n预估：30 分 800 行\n绕过：任务过大 协议迁移原子改\n\n# x\n' | e1b f27nobyp
+b_bad=""
+for val in off 0 false no; do
+  ob="$(FAC_SPLIT_ALLOW_BYPASS="$val" bash "$F" add f27nobyp 2>&1)"; rb=$?
+  if [ "$rb" != 2 ] || ! has "$ob" 'FAC_SPLIT_ALLOW_BYPASS=off' || [ -e .factory/queue/f27nobyp ]; then
+    b_bad="$b_bad [$val:rc=$rb]"
+  fi
+done
+[ ! -s _tmp/factory/bypass.tsv ]; b_nobyp=$?
+orig_cfg27="$(cat .factory/config)"
+printf 'FAC_UI=no\nFAC_SPLIT_ALLOW_BYPASS=off\n' > .factory/config; commit_factory
+ob_cfg="$(bash "$F" add f27nobyp 2>&1)"; rb_cfg=$?
+[ "$rb_cfg" = 2 ] && has "$ob_cfg" 'FAC_SPLIT_ALLOW_BYPASS=off' && ! has "$ob_cfg" '机器级的键' && [ ! -e .factory/queue/f27nobyp ]; b_cfg=$?
+printf '%s\n' "$orig_cfg27" > .factory/config; commit_factory
+ob_on="$(bash "$F" add f27nobyp 2>&1)"; rb_on=$?
+[ "$rb_on" = 0 ] && [ -f .factory/queue/f27nobyp/brief.md ] && grep -q $'\t任务过大\tf27nobyp\t协议迁移原子改$' _tmp/factory/bypass.tsv 2>/dev/null; b_on=$?
+[ -z "$b_bad" ] && [ "$b_nobyp$b_cfg$b_on" = 000 ]; b=$?
+[ "$b" = 0 ] || { echo "--f27-bypass bad=$b_bad nobyp=$b_nobyp cfg=$b_cfg($rb_cfg) on=$b_on($rb_on)--"; printf '%s\n' "$ob_cfg" "$ob_on" | cut -c1-300; }
+ok "#181 FAC_SPLIT_ALLOW_BYPASS=off/0/false/no（环境变量与项目 .factory/config）禁止头部 绕过：任务过大 放行且不记 bypass.tsv；默认 on 保持兼容放行并记账" $b
+rm -rf .factory/queue/f27* _tmp/factory/f27* _tmp/factory/bypass.tsv
+
+# ③ 低估防呆软提醒：>=4 个非文档代码文件却预估 <100 行打印【预估偏低提醒】并放行；纯 .md 文档或 >=100 行不误报
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：scripts/a.py scripts/b.py scripts/c.py scripts/d.py\n预估：20 分 40 行\n\n# low\n' | e1b f27low
+ol1="$(bash "$F" add f27low 2>&1)"; rl1=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：docs/a.md docs/b.md docs/c.md docs/d.md\n预估：20 分 40 行\n\n# doc\n' | e1b f27doc
+ol2="$(bash "$F" add f27doc 2>&1)"; rl2=$?
+printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：scripts/e.py scripts/f.py scripts/g.py scripts/h.py\n预估：25 分 120 行\n\n# normal\n' | e1b f27norm
+ol3="$(bash "$F" add f27norm 2>&1)"; rl3=$?
+[ "$rl1" = 0 ] && has "$ol1" '【预估偏低提醒】' && [ -f .factory/queue/f27low/brief.md ] \
+  && [ "$rl2" = 0 ] && ! has "$ol2" '【预估偏低提醒】' \
+  && [ "$rl3" = 0 ] && ! has "$ol3" '【预估偏低提醒】'; c=$?
+[ "$c" = 0 ] || { echo "--f27-low r=$rl1/$rl2/$rl3--"; printf '%s\n' "$ol1" "$ol2" "$ol3" | cut -c1-300; }
+ok "#181 低估防呆软提醒：>=4 个非文档路径且预估 <100 行打印【预估偏低提醒】并放行不误杀；纯文档或 >=100 行不误报" $c
+rm -rf .factory/queue/f27* _tmp/factory/f27*
+clnflow

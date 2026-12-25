@@ -788,10 +788,15 @@ subprocess.run(["git", "-C", r, "commit", "-qam", "b"], check=True)
 assert efficiency.measure_wt_diff(r) == (1, 1, 0), efficiency.measure_wt_diff(r)
 many = os.path.join(sys.argv[2], "sz_many"); now = time.time()
 for i in range(7):
-    efficiency.record_diff_size(many, "o%d" % (i + 1), "b", 15, 1500, 0, ts=now - 100 + i)
+    efficiency.record_diff_size(many, "o%d" % (i + 1), "factory/o%d" % (i + 1), 15, 1500, 0, ts=now - 100 + i)
 s = efficiency.diff_size_summary(many, days=7, now=now)
 assert s["n"] == 7 and s["oversized_n"] == 7 and s["oversized_pct"] == 100.0, s
 assert [x["job"] for x in s["oversized_jobs"]] == ["o7", "o6", "o5", "o4", "o3"], s
+ded = os.path.join(sys.argv[2], "sz_dedup")
+for r in range(1, 7):
+    efficiency.record_diff_size(ded, "rw", "factory/rw", 15, 1400 + r * 10, 0, ts=now - 50 + r, round_no=r)
+sd = efficiency.diff_size_summary(ded, days=7, now=now)
+assert sd["n"] == 1 and sd["raw_n"] == 6 and sd["oversized_n"] == 1 and sd["oversized_pct"] == 100.0, sd
 print("SZDEFOK")
 PYSZDEF
 c4=$?

@@ -174,6 +174,13 @@ def overlapping_scopes(a, b):
 DEFAULT_SPLIT_MAX_LINES = 600
 DEFAULT_SPLIT_MAX_SCOPES = 10
 SPLIT_BYPASS_GATE = "任务过大"
+SPLIT_GATE_ROLES = ("作者", "设计")
+SPLIT_LOW_ESTIMATE_MIN_CODE_SCOPES = 4
+SPLIT_LOW_ESTIMATE_MAX_LINES = 100
+_DOC_SCOPE_EXTS = (
+    ".md", ".txt", ".rst", ".adoc", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
+    ".csv", ".tsv", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".lock",
+)
 
 
 def _off_value(v):
@@ -186,6 +193,46 @@ def split_gate_enabled(env=None):
     if not enabled(env):
         return False
     return not _off_value(env.get("FAC_SPLIT_GATE", "on"))
+
+
+def split_allow_bypass(env=None):
+    """是否允许通过任务书头部 绕过：任务过大 放行体量硬闸：默认 on；设为 off/0/false/no 时禁止绕过。"""
+    env = os.environ if env is None else env
+    return not _off_value(env.get("FAC_SPLIT_ALLOW_BYPASS", "on"))
+
+
+def _is_doc_scope(path):
+    """地盘条目是否纯文档/静态资源/配置路径（不计入非文档代码文件低估提醒）。"""
+    p = _norm(path).lower()
+    if not p:
+        return True
+    if p in ("docs", "doc") or p.startswith(("docs/", "doc/")):
+        return True
+    if _has_glob(p):
+        base = p.rsplit("/", 1)[-1]
+        if any(base.endswith(ext) for ext in _DOC_SCOPE_EXTS):
+            return True
+        return False
+    return any(p.endswith(ext) for ext in _DOC_SCOPE_EXTS)
+
+
+def _low_estimate_warning(territory, lines):
+    """低估防呆软提醒：地盘列了较多非文档路径（>=4）却预估过低（<100 行）时预警，不阻断入队。"""
+    if lines is None:
+        return ""
+    try:
+        nlines = int(lines)
+    except (TypeError, ValueError):
+        return ""
+    if nlines >= SPLIT_LOW_ESTIMATE_MAX_LINES:
+        return ""
+    code_scopes = [p for p in (territory or []) if not _is_doc_scope(p)]
+    if len(code_scopes) < SPLIT_LOW_ESTIMATE_MIN_CODE_SCOPES:
+        return ""
+    sample = " ".join(code_scopes[:5]) + ("…" if len(code_scopes) > 5 else "")
+    return ("【预估偏低提醒】地盘列了 {} 项非文档路径（{}），但预估仅 {} 行（<{} 行）；"
+            "请复核是否低估改动体量，避免收工实改超标或返工").format(
+                len(code_scopes), sample, nlines, SPLIT_LOW_ESTIMATE_MAX_LINES)
 
 
 def _split_limit(env, key, default):
@@ -261,10 +308,10 @@ def _self_jobs():
 
 
 def split_exempt_reason(root, job, spec, sets=(), env=None):
-    """作者任务书拆活硬闸的豁免原因；空串表示不豁免。"""
+    """作者/设计任务书拆活硬闸的豁免原因；空串表示不豁免。"""
     env = os.environ if env is None else env
-    if (spec.get("role") or "") != "作者":
-        return "非作者"
+    if (spec.get("role") or "") not in SPLIT_GATE_ROLES:
+        return "非作者/设计"
     if spec.get("urgent") or (env.get("FAC_URGENT") or "").strip():
         return "急修"
     if (spec.get("type") or "") == "急修" or (spec.get("type_raw") or "") == "急修":
@@ -279,13 +326,15 @@ def split_exempt_reason(root, job, spec, sets=(), env=None):
 
 
 def split_gate_result(root, job, spec, sets=(), env=None):
-    """作者任务书入队拆活硬闸：返回 {exempt, exempt_reason, errors, over, bypass, max_lines, max_scopes}。"""
+    """作者/设计任务书入队拆活硬闸：返回 {exempt, exempt_reason, errors, warnings, over, bypass, allow_bypass, max_lines, max_scopes}。"""
     env = os.environ if env is None else env
     max_lines, max_scopes = split_max_lines(env), split_max_scopes(env)
-    res = {"exempt": False, "exempt_reason": "", "errors": [], "over": [], "bypass": "",
-           "max_lines": max_lines, "max_scopes": max_scopes}
-    if (spec.get("role") or "") != "作者":
-        res["exempt"] = True; res["exempt_reason"] = "非作者"
+    allow_bypass = split_allow_bypass(env)
+    res = {"exempt": False, "exempt_reason": "", "errors": [], "warnings": [], "over": [], "bypass": "",
+           "allow_bypass": allow_bypass, "max_lines": max_lines, "max_scopes": max_scopes}
+    role = (spec.get("role") or "").strip()
+    if role not in SPLIT_GATE_ROLES:
+        res["exempt"] = True; res["exempt_reason"] = "非作者/设计"
         return res
     if not split_gate_enabled(env):
         res["exempt"] = True; res["exempt_reason"] = "开关关闭"
@@ -297,10 +346,10 @@ def split_gate_result(root, job, spec, sets=(), env=None):
     errs = []
     terr = list(spec.get("territory") or [])
     if not spec.get("territory_written") or not terr:
-        errs.append("缺 地盘：行：作者任务书必须写清精确改动的目录或文件（如 地盘：scripts/pump.py tests/test_pump.py）；没有地盘就做不了并行冲突检测，也不许无地盘派活")
+        errs.append("缺 地盘：行：{}任务书必须写清精确改动的目录或文件（如 地盘：scripts/pump.py tests/test_pump.py）；没有地盘就做不了并行冲突检测，也不许无地盘派活".format(role))
     lines = spec.get("estimate_lines")
     if lines is None:
-        errs.append("缺 预估：行或没写行数：作者任务书要写成 预估：25 分 200 行（分钟和行数都写，用来核体量线）")
+        errs.append("缺 预估：行或没写行数：{}任务书要写成 预估：25 分 200 行（分钟和行数都写，用来核体量线）".format(role))
     over = []
     if lines is not None:
         try:
@@ -313,11 +362,20 @@ def split_gate_result(root, job, spec, sets=(), env=None):
     if over:
         res["over"] = over
         reason = ((spec.get("bypass") or {}).get(SPLIT_BYPASS_GATE) or "").strip()
-        if reason:
+        if reason and allow_bypass:
             res["bypass"] = reason
+        elif reason and not allow_bypass:
+            for item in over:
+                errs.append("体量超标：{}：项目/环境已设 FAC_SPLIT_ALLOW_BYPASS=off，禁止通过「绕过：任务过大」放行拆活硬闸；请按 fac split --graph 拆成零重叠并行子件".format(item))
+        elif not allow_bypass:
+            for item in over:
+                errs.append("体量超标：{}：项目/环境已设 FAC_SPLIT_ALLOW_BYPASS=off，禁止绕过拆活硬闸；请按 fac split --graph 拆成零重叠并行子件".format(item))
         else:
             for item in over:
                 errs.append("体量超标：{}：按 fac split --graph 拆成零重叠并行子件；确拆不开就在任务书头部写 绕过：任务过大 <理由> 放行并记账".format(item))
+    low_warn = _low_estimate_warning(terr, lines)
+    if low_warn:
+        res["warnings"].append(low_warn)
     res["errors"] = errs
     return res
 
@@ -335,7 +393,7 @@ def _split_brief_at(path):
 
 
 def active_author_jobs(root, skip_job=""):
-    """当前 .factory/queue/ 与 state.json inflight 里活跃作者活的 [(活名, 任务书要点)]。"""
+    """当前 .factory/queue/ 与 state.json inflight 里活跃作者/设计活的 [(活名, 任务书要点)]。"""
     out, seen = [], set()
     qdir = os.path.join(root, ".factory", "queue")
     try:
@@ -349,7 +407,7 @@ def active_author_jobs(root, skip_job=""):
         if not os.path.isfile(b):
             continue
         sp = _split_brief_at(b)
-        if not sp or (sp.get("role") or "") != "作者":
+        if not sp or (sp.get("role") or "") not in SPLIT_GATE_ROLES:
             continue
         seen.add(n)
         out.append((n, sp))
@@ -380,22 +438,22 @@ def active_author_jobs(root, skip_job=""):
                 break
         sp = _split_brief_at(bp) if bp else None
         role = (sp.get("role") if sp else "") or (info.get("role") or "")
-        if role != "作者":
+        if role not in SPLIT_GATE_ROLES:
             continue
         if sp is None:
-            sp = {"role": "作者", "territory": [], "territory_raw": "", "deps": []}
+            sp = {"role": role, "territory": [], "territory_raw": "", "deps": []}
         elif not (sp.get("role") or ""):
-            sp["role"] = "作者"
+            sp["role"] = role
         seen.add(n)
         out.append((n, sp))
     return out
 
 
 def conflict_warnings(root, job, spec, others=None):
-    """新作者任务书与排队/在跑作者活的地盘重叠（排除已写在两边依赖里的）：返回冲突明细列表。"""
+    """新作者/设计任务书与排队/在跑作者/设计活的地盘重叠（排除已写在两边依赖里的）：返回冲突明细列表。"""
     if not enabled():
         return []
-    if (spec.get("role") or "") != "作者":
+    if (spec.get("role") or "") not in SPLIT_GATE_ROLES:
         return []
     terr = list(spec.get("territory") or [])
     if not terr:
@@ -406,7 +464,7 @@ def conflict_warnings(root, job, spec, others=None):
     for name, other in rows:
         if not name or name == job:
             continue
-        if (other.get("role") or "") != "作者":
+        if (other.get("role") or "") not in SPLIT_GATE_ROLES:
             continue
         oterr = list(other.get("territory") or [])
         if not oterr or not scopes_overlap(terr, oterr):

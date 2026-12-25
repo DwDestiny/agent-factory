@@ -445,3 +445,55 @@ PYTZ
 r9=$?
 [ "$r9" = 0 ]
 ok "ISO-8601 时区偏移：2026-12-22T08:00:00+08:00 严格等价 2026-12-22T00:00:00Z（z/无后缀也按 UTC），带偏移的成本行与合入行截窗口精确，不再静默错 8 小时" $?
+
+# 10. #181 metrics-size.jsonl 返工按唯一分支去重：同一分支返工 6 轮在 report/efficiency/metrics 中只计 1 件（不误算为 6 件超标包）；
+#     末轮修剪回阈值内后更新为不超标；跨项目同名分支互不误并
+DSD="$T/ds_dedup"; mkdir -p "$DSD/projA/_tmp/factory" "$DSD/projB/_tmp/factory"
+python3 - "$H" "$DSD" <<'PYDSD'
+import json, os, sys, time
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+os.environ["FAC_HOME"] = os.path.join(base, "home")
+import efficiency, metrics, report
+
+pA = os.path.join(base, "projA")
+pB = os.path.join(base, "projB")
+now = time.time()
+# projA：同一条分支 factory/rw-big 返工 6 轮（混用 factory/rw-big 与 factory-rw-big），加上 1 条正常分支 factory/small
+for r in range(1, 7):
+    br = "factory/rw-big" if r % 2 else "factory-rw-big"
+    efficiency.record_diff_size(pA, "rw-big", br, 15, 1400 + r * 20, 0, ts=now - 600 + r * 10, round_no=r)
+efficiency.record_diff_size(pA, "small-ok", "factory/small", 3, 120, 0, ts=now - 50, round_no=1)
+
+# projB：与 projA 同名分支 factory/rw-big（跨项目必须独立计 1 件，不可误并）
+efficiency.record_diff_size(pB, "rw-big", "factory/rw-big", 14, 1300, 0, ts=now - 100, round_no=1)
+
+snapA = report.snapshot([pA], now=now, days=7)
+dsA = snapA["diff_size"]
+assert dsA["n"] == 2 and dsA["raw_n"] == 7, dsA
+assert dsA["oversized_n"] == 1 and dsA["oversized_pct"] == 50.0, dsA
+assert dsA["oversized_jobs"] == [{"job": "rw-big", "files": 15, "lines": 1520}], dsA
+assert any("超标 1 件" in x for x in snapA["reminders"]), snapA["reminders"]
+
+effA = efficiency.diff_size_summary(pA, days=7, now=now)
+assert effA["n"] == 2 and effA["raw_n"] == 7 and effA["oversized_n"] == 1 and effA["oversized_pct"] == 50.0, effA
+
+aggA = metrics.aggregate([pA], now - 3600, now + 60)
+assert aggA["oversized"] == 1, aggA
+
+# 跨项目汇总：projA 的 factory/rw-big + projB 的 factory/rw-big + projA 的 factory/small = 3 件，超标 2 件
+snapAB = report.snapshot([pA, pB], now=now, days=7)
+dsAB = snapAB["diff_size"]
+assert dsAB["n"] == 3 and dsAB["oversized_n"] == 2 and dsAB["oversized_pct"] == 66.7, dsAB
+
+# 第 7 轮把 factory/rw-big 修剪回阈值以内：最终值反映为不超标（oversized_n=0）
+efficiency.record_diff_size(pA, "rw-big", "factory/rw-big", 6, 300, 20, ts=now - 10, round_no=7)
+snapA2 = report.snapshot([pA], now=now, days=7)
+assert snapA2["diff_size"]["n"] == 2 and snapA2["diff_size"]["oversized_n"] == 0 and snapA2["diff_size"]["oversized_pct"] == 0.0, snapA2["diff_size"]
+assert efficiency.diff_size_summary(pA, days=7, now=now)["oversized_n"] == 0
+assert metrics.aggregate([pA], now - 3600, now + 60)["oversized"] == 0
+print("DSDEDUPOK")
+PYDSD
+r10=$?
+[ "$r10" = 0 ]
+ok "#181 metrics-size.jsonl 返工按唯一分支去重：单分支 6 轮返工在 report/efficiency/metrics 均只计 1 件（超标 1/2=50%，末轮修剪回阈值内更新为 0）；跨项目同名分支不误并" $?
