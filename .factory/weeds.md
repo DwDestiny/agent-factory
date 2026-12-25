@@ -152,6 +152,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：到 70%（28 分钟）必须停手交 form/报告并提交；把 6 文件拆成 relay.sh 核心与 install/文档两片；driver 在超时路径把 handover 摘要写入 stdout；给 opencode 配硬截止提醒 | v015-relay-core（opencode）2026-12-25：40 分钟到点被切：rc=124、worker-rc=124、stdout.txt 0B、result.json valid=false status=BLOCKED；无 form/无 A1-A4/无报告，仅 fac 自动 WIP 提交 25bab3f（_tmp/factory/v015-relay-core/out-opencode/{rc,result.json,handover.md}）；同书由 pi-beam 18 分钟与 devin 25 分钟补完 | 无 | 待拔根 |
+| 过程差评·效率：不要 detach 整节 sched 后 sleep 轮询，先跑定向单测/短用例；设 10 分钟调查上限再落实现；预置 step/token 预算；整节自检交 CI；把重复轮询做成 driver 熔断 | v015-relay-core（opencode）2026-12-25：134 次工具调用中 57 次含 selfcheck、5 次 sleep（30/45/60s）轮询后台整节 sched；usage.json total=10,566,065 tokens/112 steps；40 分钟仍无结论，反复 grep sched/config/seed（raw.ndjson） | 无 | 待拔根 |
+| 过程差评·规矩：会话内定时 70% 强制写报告并提交；驱动检测无提交/无 form 提前叫醒；沙箱钩子校验提交节奏；任务书把 70% 提醒落到 driver 提示与倒计时 | v015-relay-core（opencode）2026-12-25：未按“每做完一条提交一次”（raw 0 次 git add/commit，HEAD 仅自动 WIP 25bab3f）；未在七成时限收尾交报告/结果表；未用禁命令（无 pkill/stash/push），但跳过检查与进度均无报告（handover.md/fac-wip-log.txt） | 无 | 待拔根 |
+| 过程差评·要求：先按 ≤260 行设计（拆模块或先交最小骨架再测）；两片拆活：brief/ref 与 signals+docs；在 70% 前先提交已完成部分并交报告；driver 到 stall 20 分钟即收尾或换家 | v015-cg-brief（devin）2026-12-25：40 分钟超时：rc=124、stdout.txt 0B、result.json valid=false status=BLOCKED；只产 codegraph_brief 模块（未压到 ≤260 行，仅自动 WIP e8d087e），未写 codegraph-setup 文档、未改 scripts/impact.py Pos、无 A1-A4 form/报告（trajectory.json steps 22-27、handover.md） | 无 | 待拔根 |
+| 过程差评·效率：先算行数与函数清单再写；避免整文件重写 387 行后再压缩；把压缩与文档拆给第二片；devin 长思考期间设 stalled 中止换 zcode；给行数/时间双预算 | v015-cg-brief（devin）2026-12-25：28 步但思考间隔长（05:54→06:03 约 9 分钟、06:04→06:14 约 10 分钟），06:09 stall.log 记“20 分钟没进展”；先写 387 行再从 06:14 压行到 06:29 仍未到 260；prompt 1,320,913 tokens；同任务 zcode 重试 06:45–06:58 13 分钟 PASS | 无 | 待拔根 |
+| 过程差评·规矩：每完成一个文件/一步即提交；70% 自动落报告与 form；driver 在 20 分钟无进展时停止并强制收尾通知；让工具层按周期提示提交与检查点 | v015-cg-brief（devin）2026-12-25：无任何提交（仅自动 WIP e8d087e），未调 form、未在七成时限交报告，也未跑任何测试或声明跳过；未违反禁命令（trajectory tool_calls 全程 read/exec/write，无 git commit/form） | 无 | 待拔根 |
 | 过程差评·要求：同一件活派前把 brief.run.md 与 brief.full.md 轮次号写死并核哈希；限流/cutoff 退出由驱动把 WIP 提交与未验判据写进 stdout | v014-b5-ui-elegance（devin）2026-12-24：第 5 列 brief.run.md 是第 3 轮 20 分钟 3 项轻问题书，out-devin/brief.full.md:68 却是“第 2 轮，换层收口”25 分钟；本轮 r3-0ac15810 stdout.txt 0B、无 result.json（form-collect source=none valid=false BLOCKED）、无报告，A1/A2 一条未验；只有 5 个工人自提交（d8e18a8..） | 无 | 待拔根 |
 | 过程差评·效率：派前 probe devin 当日额度（新73）；给 20 分钟的书就别让工人先读 6 份文档再动手；限额一次即熔断换 pi-beam 续交（本窗口 pi-beam 同名活 6 分钟就交 PASS） | v014-b5-ui-elegance（devin）2026-12-24：trajectory 23 步 2,487,623 prompt tokens（cached 2,410,176）、completion 仅 10,730；23:07 起跑到 23:59 被限流（stderr: reset in 59 minutes at 01:01 UTC），末 6 分钟才想起写 A1 脚本；全轮 16 次工具、0 次 form 调用 | 无 | 待拔根 |
 | 过程差评·规矩：任务书头部把 note.sh 命令写进书里（本窗口其它活都有），驱动在 rc≠0 时把 heartbeat 末行 + WIP 提交 + 未验判据固化进 stdout.txt | v014-b5-ui-elegance（devin）2026-12-24：常设规则要求没做完把做到哪/卡在哪写进报告：stdout.txt 0B、无 notes.md（trajectory 0 次 note.sh）；capability 上未见 pkill/push/stash/reset 等禁用命令，产品代码只动 13 个地盘文件（如实方面不能加分，因为没有任何交代） | 无 | 待拔根 |
@@ -677,3 +683,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - `新83/新25/新80/新88`（`forms.py` `source=none`/截断强转 `valid=false` + 三档零产出 `why` + 绑 HEAD/树指纹）→ 园丁 PR 1；
    - `新70/新73/新81/新85`（同模型同错 2 次熔断换家 + `finish("ENV")` 必落 `ci.log` 与 `old/` 回取 + `beam` 零产出单列引擎桶）→ 园丁 PR 2；
    - `新78/新84/新36/新21/新11`（`brief-check.sh` 预估×3≤时限与多书同源一致闸 + `brief.run.<round>.md` + 本仓 `.factory/evidence.sh` + 补 `features/` `#172` 与 `impact_chains` 行）→ 园丁 PR 3。
+
+
+## 第三十三次巡园 2026-12-25（garden-sweep-1225-0958，pi2）
+
+窗口自 `2026-12-24 11:51:22`（`beta` 到 `8bacb3cd`，覆盖 `beta.5` 收口 `#183`–`#186`、Wave 1 `v015-*` 与 `v014-trial-*`）；读完窗口内 `stdout.txt`、`result.json`、`ci.json`/`ci.log` 与 3 份过程打分样本（9 行由 `fac swept` 自动入账）；`prod-evidence.txt` 第 13 次占位（`.factory/evidence.sh` 留 `0.15.0` 园丁 PR 3 补齐）。
+
+1. **新提 新89 与高频复发归并**：
+   - **新89（旧自动 WIP 提交被后任免费工人直接当本轮成果 `form submit PASS`）**：`v015-relay-core` 首轮超时生成自动 WIP 后，次轮免费工人未新建正式提交即交 `PASS`，后续审查检出 1 阻断 + 2 轻；并入 `0.15.0` 园丁 PR 1（驱动/结果账校验当前轮有真实非 WIP 提交且非旧轮残留）。
+   - **高发老类复发**：`新83`（`source=none` 散文仍标 `valid=true`）复发 10 起、`新25/70/71`（0B `rc=124` 超时）3 起、`新84/36`（`brief.run.md` 被返工覆盖）、`新13/60/81/85`（CI 日志路径指向不存在顶层 `ci.log`）2 起、`新21`（功能地图 `dispatch-room.md` / `fulltest.md` 漏同步 `#185`/`#186` 细节）；全部按原三件园丁 PR 分流进 `0.15.0`。
+2. **过程打分摘要（3 件 9 行）**：
+   - `proto-client-selfcheck`（`pi`）要求/效率/规矩 3 项全过；`v015-relay-core`（`opencode`）与 `v015-cg-brief`（`devin`）3 项不过（原因：未按步提交、脱离短测直接反复轮询整节自检或先超行再压缩导致超时），对应强化「每步提交 + 70% 时限强收尾 + 先短测再全量」规则。
