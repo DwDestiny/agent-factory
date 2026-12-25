@@ -1589,7 +1589,7 @@ has "$p111_out" PW111OK; b=$?
 [ "$b" = 0 ] || { echo "--50 #111 判据入队预检--"; printf '%s\n' "$p111_out" | tail -10; }
 ok "#111 坏判据在 queue_add/scan_queue 前即拦下并报行号与原因，无判据活与紧贴 → 的合法判据照常放行 $b" "$b"
 
-# 50b. #181 收工误提交临时脏目录拦截 + FAC_DIFF_SIZE_GATE=block 实改体量硬闸（默认 warn 仅告警不阻断）
+# 50b. #181 收工误提交临时脏目录拦截 + FAC_DIFF_SIZE_GATE=block 实改体量硬闸（含自动解挂、设计岗重启恢复、无基线/中文空格路径、plan_checks 清理与 warn 兼容）
 python3 - "$H" "$T" > "$T/p181.out" 2>&1 <<'PY181'
 import json, os, subprocess, sys, time
 H, T = sys.argv[1], sys.argv[2]
@@ -1607,10 +1607,15 @@ def make_repo(name):
     sh("git", "init", "-q", "-b", "main")
     sh("git", "config", "user.name", "t"); sh("git", "config", "user.email", "t@example.invalid")
     open(os.path.join(root, "base.txt"), "w", encoding="utf-8").write("base\n")
+    os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+    open(os.path.join(root, ".factory", "goal.md"), "w", encoding="utf-8").write("# 目标\n通过测试\n")
+    open(os.path.join(root, ".factory", "config"), "w", encoding="utf-8").write("FAC_UI=no\n")
     sh("git", "add", "-A"); sh("git", "commit", "-qm", "base")
     sh("git", "update-ref", "refs/remotes/origin/main", "HEAD")
-    os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
     os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+    open(os.path.join(root, "_tmp", "factory", ".legacy-start"), "w", encoding="utf-8").close()
+    open(os.path.join(root, "_tmp", "factory", "landed.tsv"), "w", encoding="utf-8").write("2026-01-01T00:00:00Z\t0.13.0\tinit\t0\t1\t0\n")
+    open(os.path.join(root, "_tmp", "factory", "bypass.tsv"), "w", encoding="utf-8").write("2026-01-01T00:00:00Z\t开工\t*\t用户原话：自检\n")
     return root, sh
 
 def prep_job(root, sh, job, role, wt_fn):
@@ -1619,7 +1624,7 @@ def prep_job(root, sh, job, role, wt_fn):
     wt_fn(wt, sh)
     fd = os.path.join(root, "_tmp", "factory", job); out = os.path.join(fd, "out-engb")
     os.makedirs(out, exist_ok=True)
-    brief = "角色：%s\n资源：cpu=0.5 mem=1\n时限：30 分钟\n# 任务\n## 判据\n- A1 [测试] 跑 → 过\n" % role
+    brief = "角色：%s\n引擎：engb 自检\n地盘：ok.py\n预估：20 分 100 行\n资源：cpu=0.5 mem=1\n时限：30 分钟\n# 任务\n## 判据\n- A1 [测试] 跑 → 过\n" % role
     open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
     open(os.path.join(out, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
     open(os.path.join(out, "rc"), "w", encoding="utf-8").write("0\n")
@@ -1629,7 +1634,35 @@ def prep_job(root, sh, job, role, wt_fn):
                              "worktree": wt, "recovered": False, "brief_hash": pump.brief_hash(brief)}}}
     return wt, st
 
-# ① 作者提交 _tmp/junk.txt 被收工拦截：不写 author_done、不派生审查/验收、回队并挂起写事件；git rm 清理后正常放行
+def with_spy_launch(wt_map, fn):
+    orig_launch = pump.launch
+    orig_place = pump.placement_check
+    launched_spy = []
+    def spy_place(root, job, eng, spec, extra, fair=False):
+        return True, "", {"selected": {"name": "本机", "type": "local"}, "need_warn": []}
+    def spy_launch(root, job, spec, st, children, step_mode=False):
+        launched_spy.append(job)
+        pump.dequeue(root, job)
+        out = os.path.join(root, "_tmp", "factory", job, "out-engb")
+        os.makedirs(out, exist_ok=True)
+        now = time.time()
+        open(os.path.join(out, "rc"), "w", encoding="utf-8").write("0\n")
+        open(os.path.join(out, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
+        st.setdefault("inflight", {})[job] = {
+            "pid": 0, "engine": "engb", "role": spec.get("role", "作者"),
+            "started": now - 1, "worktree": wt_map.get(job, ""), "recovered": False,
+            "brief_hash": pump.brief_hash(pump.read_text(os.path.join(root, "_tmp", "factory", job, "brief.md")))
+        }
+        return True
+    pump.launch = spy_launch
+    pump.placement_check = spy_place
+    try:
+        return fn(launched_spy)
+    finally:
+        pump.launch = orig_launch
+        pump.placement_check = orig_place
+
+# ① 作者提交 _tmp/junk.txt 被收工拦截并挂起；未清理时不解挂；git rm 清理使 HEAD 变化后走真实 pump_round 自动解挂重派并放行
 r1, sh1 = make_repo("p181-dirty")
 def add_junk(wt, sh):
     os.makedirs(os.path.join(wt, "_tmp"), exist_ok=True)
@@ -1638,34 +1671,29 @@ def add_junk(wt, sh):
     sh("git", "add", "-f", "_tmp/junk.txt", "ok.py", cwd=wt)
     sh("git", "commit", "-qm", "with-junk", cwd=wt)
 wt1, st1 = prep_job(r1, sh1, "jdirty", "作者", add_junk)
-pump.finalize_finished(r1, st1, {}, step_mode=True)
-assert "jdirty" not in (st1.get("author_done") or {}), st1.get("author_done")
-assert "jdirty" in (st1.get("suspended") or {}) and "误提交临时文件" in st1["suspended"]["jdirty"]["reason"], st1.get("suspended")
-assert not os.path.exists(os.path.join(r1, ".factory", "queue", "jdirty-审查")), "误提交临时文件竟派生了审查"
-assert not os.path.exists(os.path.join(r1, ".factory", "queue", "jdirty-验收")), "误提交临时文件竟派生了验收"
-assert os.path.isfile(os.path.join(r1, ".factory", "queue", "jdirty", "brief.md")), "任务书未回队"
-# 清理 _tmp/junk.txt 后重新收工：正常放行派生审查与验收
-sh1("git", "rm", "-q", "_tmp/junk.txt", cwd=wt1)
-sh1("git", "commit", "-qm", "clean-junk", cwd=wt1)
-st1["suspended"].pop("jdirty", None)
-st1["inflight"]["jdirty"] = {"pid": 0, "engine": "engb", "role": "作者", "started": time.time() - 2,
-                             "worktree": wt1, "recovered": False, "brief_hash": "h2"}
-pump.finalize_finished(r1, st1, {}, step_mode=True)
-assert "jdirty" in (st1.get("author_done") or {}), st1.get("author_done")
-assert os.path.isfile(os.path.join(r1, ".factory", "queue", "jdirty-验收", "brief.md")), "清理临时文件后仍未放行验收"
+def run_dirty_flow(spy):
+    pump.pump_round(r1, st1, step_mode=True)
+    assert "jdirty" not in (st1.get("author_done") or {}), st1.get("author_done")
+    assert "jdirty" in (st1.get("suspended") or {}) and "误提交临时文件" in st1["suspended"]["jdirty"]["reason"], st1.get("suspended")
+    assert not os.path.exists(os.path.join(r1, ".factory", "queue", "jdirty-审查")), "误提交临时文件竟派生了审查"
+    assert not os.path.exists(os.path.join(r1, ".factory", "queue", "jdirty-验收")), "误提交临时文件竟派生了验收"
+    assert os.path.isfile(os.path.join(r1, ".factory", "queue", "jdirty", "brief.md")), "任务书未回队"
+    # 未清理前再跑一轮：签名未变，必须保持挂起不重派
+    res_stay = pump.pump_round(r1, st1, step_mode=True)
+    assert res_stay["launched"] == [] and "jdirty" in (st1.get("suspended") or {}), (res_stay, st1.get("suspended"))
+    # 清理 _tmp/junk.txt 改变工作树 HEAD（不碰 brief.md、不手改 suspended）：下一轮自动解挂重派
+    sh1("git", "rm", "-q", "_tmp/junk.txt", cwd=wt1)
+    sh1("git", "commit", "-qm", "clean-junk", cwd=wt1)
+    res_un = pump.pump_round(r1, st1, step_mode=True)
+    assert "jdirty" not in (st1.get("suspended") or {}), st1.get("suspended")
+    assert "jdirty" in res_un["launched"] and "jdirty" in spy, (res_un, spy)
+    # 重派这一轮收工：正常放行派生审验
+    pump.finalize_finished(r1, st1, {}, step_mode=True)
+    assert "jdirty" in (st1.get("author_done") or {}), st1.get("author_done")
+    assert os.path.isfile(os.path.join(r1, ".factory", "queue", "jdirty-验收", "brief.md")), "自动解挂重派后仍未放行验收"
+with_spy_launch({"jdirty": wt1}, run_dirty_flow)
 
-# ② 设计岗提交 .factory/pump/junk.log 同样被收工拦截挂起
-r1d, sh1d = make_repo("p181-dirty-design")
-def add_pump_junk(wt, sh):
-    os.makedirs(os.path.join(wt, ".factory", "pump"), exist_ok=True)
-    open(os.path.join(wt, ".factory", "pump", "junk.log"), "w", encoding="utf-8").write("log\n")
-    sh("git", "add", "-f", ".factory/pump/junk.log", cwd=wt)
-    sh("git", "commit", "-qm", "design-junk", cwd=wt)
-_wtd, st1d = prep_job(r1d, sh1d, "ddirty", "设计", add_pump_junk)
-pump.finalize_finished(r1d, st1d, {}, step_mode=True)
-assert "ddirty" in (st1d.get("suspended") or {}) and "误提交临时文件" in st1d["suspended"]["ddirty"]["reason"], st1d.get("suspended")
-
-# ③ FAC_DIFF_SIZE_GATE=block 时实改超标阻断派生审验并挂起；默认 warn 保持仅告警不阻断
+# ② recover_inflight 恢复在跑设计岗（worktree=""）后，脏文件与体量硬闸仍照常生效拦截
 def add_big(wt, sh):
     for i in range(15):
         with open(os.path.join(wt, "big%d.py" % i), "w", encoding="utf-8") as f:
@@ -1673,19 +1701,80 @@ def add_big(wt, sh):
     sh("git", "add", "-A", cwd=wt)
     sh("git", "commit", "-qm", "big-diff", cwd=wt)
 
-r2, sh2 = make_repo("p181-block")
-open(os.path.join(r2, ".factory", "config"), "w", encoding="utf-8").write("FAC_DIFF_SIZE_GATE=block\n")
-_wt2, st2 = prep_job(r2, sh2, "jbigblk", "作者", add_big)
-os.environ.pop("FAC_DIFF_SIZE_GATE", None)
-pump.finalize_finished(r2, st2, {}, step_mode=True)
-assert "jbigblk" not in (st2.get("author_done") or {}), st2.get("author_done")
-assert "jbigblk" in (st2.get("suspended") or {}) and "实改体量超标" in st2["suspended"]["jbigblk"]["reason"], st2.get("suspended")
-assert not os.path.exists(os.path.join(r2, ".factory", "queue", "jbigblk-审查")), "block 模式下竟派生了审查"
-assert not os.path.exists(os.path.join(r2, ".factory", "queue", "jbigblk-验收")), "block 模式下竟派生了验收"
-assert os.path.isfile(os.path.join(r2, ".factory", "queue", "jbigblk", "brief.md")), "block 模式未回队"
-rows2 = [json.loads(l) for l in open(os.path.join(r2, "_tmp", "factory", "metrics-size.jsonl"), encoding="utf-8") if l.strip()]
-assert len(rows2) == 1 and rows2[0]["oversized"] is True and rows2[0]["round"] == 1, rows2
+r1d, sh1d = make_repo("p181-dirty-design")
+def add_pump_junk(wt, sh):
+    os.makedirs(os.path.join(wt, ".factory", "pump"), exist_ok=True)
+    open(os.path.join(wt, ".factory", "pump", "junk.log"), "w", encoding="utf-8").write("log\n")
+    sh("git", "add", "-f", ".factory/pump/junk.log", cwd=wt)
+    sh("git", "commit", "-qm", "design-junk", cwd=wt)
+_wtd, _ = prep_job(r1d, sh1d, "ddirty", "设计", add_pump_junk)
+os.makedirs(pump.pump_dir(r1d), exist_ok=True)
+open(os.path.join(pump.pump_dir(r1d), "ddirty.log"), "w", encoding="utf-8").write("pump-launch\n")
+st1d = pump.load_state(r1d)
+orig_leases = pump.active_project_leases
+try:
+    pump.active_project_leases = lambda r: [{"job": "ddirty", "pid": 0, "proc_start": "", "engine": "engb", "role": "设计", "ts": time.time() - 5}]
+    pump.recover_inflight(r1d, st1d)
+    assert st1d["inflight"]["ddirty"]["worktree"] == "" and st1d["inflight"]["ddirty"]["recovered"] is True, st1d["inflight"]
+finally:
+    pump.active_project_leases = orig_leases
+pump.finalize_finished(r1d, st1d, {}, step_mode=True)
+assert "ddirty" in (st1d.get("suspended") or {}) and "误提交临时文件" in st1d["suspended"]["ddirty"]["reason"], st1d.get("suspended")
 
+r1db, sh1db = make_repo("p181-big-design-rec")
+open(os.path.join(r1db, ".factory", "config"), "w", encoding="utf-8").write("FAC_UI=no\nFAC_DIFF_SIZE_GATE=block\n")
+_wtdb, _ = prep_job(r1db, sh1db, "dbigrec", "设计", add_big)
+os.makedirs(pump.pump_dir(r1db), exist_ok=True)
+open(os.path.join(pump.pump_dir(r1db), "dbigrec.log"), "w", encoding="utf-8").write("pump-launch\n")
+st1db = pump.load_state(r1db)
+try:
+    pump.active_project_leases = lambda r: [{"job": "dbigrec", "pid": 0, "proc_start": "", "engine": "engb", "role": "设计", "ts": time.time() - 5}]
+    pump.recover_inflight(r1db, st1db)
+    assert st1db["inflight"]["dbigrec"]["worktree"] == "" and st1db["inflight"]["dbigrec"]["recovered"] is True, st1db["inflight"]
+finally:
+    pump.active_project_leases = orig_leases
+os.environ.pop("FAC_DIFF_SIZE_GATE", None)
+pump.finalize_finished(r1db, st1db, {}, step_mode=True)
+assert "dbigrec" in (st1db.get("suspended") or {}) and "实改体量超标" in st1db["suspended"]["dbigrec"]["reason"], st1db.get("suspended")
+
+# ③ FAC_DIFF_SIZE_GATE=block 时实改超标阻断派生审验并挂起；修改 .factory/config 放宽阈值后走真实 pump_round 自动解挂重派并放行；默认 warn 保持仅告警不阻断
+r2, sh2 = make_repo("p181-block")
+open(os.path.join(r2, ".factory", "config"), "w", encoding="utf-8").write("FAC_UI=no\nFAC_DIFF_SIZE_GATE=block\nFAC_MAX_DIFF_LINES=1200\nFAC_MAX_DIFF_FILES=12\n")
+wt2, st2 = prep_job(r2, sh2, "jbigblk", "作者", add_big)
+os.environ.pop("FAC_DIFF_SIZE_GATE", None)
+def run_block_flow(spy):
+    pump.pump_round(r2, st2, step_mode=True)
+    assert "jbigblk" not in (st2.get("author_done") or {}), st2.get("author_done")
+    assert "jbigblk" in (st2.get("suspended") or {}) and "实改体量超标" in st2["suspended"]["jbigblk"]["reason"], st2.get("suspended")
+    assert not os.path.exists(os.path.join(r2, ".factory", "queue", "jbigblk-审查")), "block 模式下竟派生了审查"
+    assert not os.path.exists(os.path.join(r2, ".factory", "queue", "jbigblk-验收")), "block 模式下竟派生了验收"
+    assert os.path.isfile(os.path.join(r2, ".factory", "queue", "jbigblk", "brief.md")), "block 模式未回队"
+    rows2 = [json.loads(l) for l in open(os.path.join(r2, "_tmp", "factory", "metrics-size.jsonl"), encoding="utf-8") if l.strip()]
+    assert len(rows2) == 1 and rows2[0]["oversized"] is True and rows2[0]["round"] == 1, rows2
+    # 未改配置前再跑一轮：保持挂起
+    res_stay = pump.pump_round(r2, st2, step_mode=True)
+    assert res_stay["launched"] == [] and "jbigblk" in (st2.get("suspended") or {}), (res_stay, st2.get("suspended"))
+    # 修改 .factory/config 放宽阈值（不碰 brief.md、不手改 suspended）：下一轮自动解挂重派并放行
+    open(os.path.join(r2, ".factory", "config"), "w", encoding="utf-8").write("FAC_UI=no\nFAC_DIFF_SIZE_GATE=block\nFAC_MAX_DIFF_LINES=2000\nFAC_MAX_DIFF_FILES=20\n")
+    res_un = pump.pump_round(r2, st2, step_mode=True)
+    assert "jbigblk" not in (st2.get("suspended") or {}), st2.get("suspended")
+    assert "jbigblk" in res_un["launched"] and "jbigblk" in spy, (res_un, spy)
+    pump.finalize_finished(r2, st2, {}, step_mode=True)
+    assert "jbigblk" in (st2.get("author_done") or {}), st2.get("author_done")
+    assert os.path.isfile(os.path.join(r2, ".factory", "queue", "jbigblk-验收", "brief.md")), "改配置放宽阈值解挂后仍未放行验收"
+with_spy_launch({"jbigblk": wt2}, run_block_flow)
+
+# ④ 直接调用 plan_checks 在 block 分支提前返回时，不得残留空的 st["checks"][thing] 脏记录
+r2p, sh2p = make_repo("p181-planblk")
+open(os.path.join(r2p, ".factory", "config"), "w", encoding="utf-8").write("FAC_UI=no\nFAC_DIFF_SIZE_GATE=block\n")
+wt2p, _ = prep_job(r2p, sh2p, "jpcblk", "作者", add_big)
+st_pc = {"author_engine": {"jpcblk": "engb"}, "rounds": {}, "checks": {}}
+plan_pc = pump.plan_checks(r2p, st_pc, "jpcblk", "jpcblk", {"out": ""}, wt2p)
+assert plan_pc.get("blocked_reason") == "实改体量超标", plan_pc
+assert "jpcblk" not in (st_pc.get("checks") or {}), st_pc.get("checks")
+assert not os.path.exists(os.path.join(r2p, ".factory", "queue", "jpcblk-验收")), "plan_checks block 竟入队验收"
+
+# ⑤ 默认 warn 保持仅告警不阻断
 r3, sh3 = make_repo("p181-warn")
 _wt3, st3 = prep_job(r3, sh3, "jbigwarn", "作者", add_big)
 os.environ.pop("FAC_DIFF_SIZE_GATE", None)
@@ -1693,12 +1782,30 @@ pump.finalize_finished(r3, st3, {}, step_mode=True)
 assert "jbigwarn" in (st3.get("author_done") or {}), st3.get("author_done")
 assert "jbigwarn" not in (st3.get("suspended") or {}), st3.get("suspended")
 assert os.path.isfile(os.path.join(r3, ".factory", "queue", "jbigwarn-验收", "brief.md")), "默认 warn 模式未派生验收"
+
+# ⑥ 无基线分支仓库回退 HEAD~1..HEAD 抓出 _tmp/ 脏文件，且中文+空格路径 _tmp/测试 文件.txt 不因 quotePath 漏检；单提交仓库优雅返回 []
+r_nobase = os.path.join(T, "p181-nobase")
+os.makedirs(r_nobase, exist_ok=True)
+def shnb(*a):
+    p = subprocess.run(list(a), cwd=r_nobase, capture_output=True, text=True)
+    assert p.returncode == 0, (a, p.stderr)
+shnb("git", "init", "-q", "-b", "dev")
+shnb("git", "config", "user.name", "t"); shnb("git", "config", "user.email", "t@example.invalid")
+shnb("git", "config", "core.quotePath", "true")
+open(os.path.join(r_nobase, "a.py"), "w", encoding="utf-8").write("a = 1\n")
+shnb("git", "add", "-A"); shnb("git", "commit", "-qm", "c1")
+assert pump.dirty_temp_files(r_nobase, "origin/main") == [], "单提交无基线应优雅返回空"
+os.makedirs(os.path.join(r_nobase, "_tmp"), exist_ok=True)
+open(os.path.join(r_nobase, "_tmp", "测试 文件.txt"), "w", encoding="utf-8").write("zh\n")
+shnb("git", "add", "-f", "_tmp/测试 文件.txt"); shnb("git", "commit", "-qm", "c2")
+hits_nb = pump.dirty_temp_files(r_nobase, "origin/main")
+assert hits_nb == ["_tmp/测试 文件.txt"], hits_nb
 print("P181OK")
 PY181
 p181_rc=$?
 [ "$p181_rc" = 0 ] && has "$(cat "$T/p181.out")" P181OK; c=$?
-[ "$c" = 0 ] || { echo "--50b #181 收工脏文件与体量硬闸 rc=$p181_rc--"; tail -25 "$T/p181.out"; }
-ok "#181 收工守卫：作者提交 _tmp/junk.txt、设计岗提交 .factory/pump/junk.log 均拦下回队挂起不派审验（git rm 清理后放行）；FAC_DIFF_SIZE_GATE=block 实改超标阻断派生审验并写 round=1，默认 warn 仅告警不阻断 $c" "$c"
+[ "$c" = 0 ] || { echo "--50b #181 收工脏文件与体量硬闸 rc=$p181_rc--"; tail -35 "$T/p181.out"; }
+ok "#181 收工守卫：作者/设计脏文件与 FAC_DIFF_SIZE_GATE=block 拦截；清提交改 HEAD 或改 .factory/config 放宽阈值经真实 pump_round 自动解挂重派并放行；recover_inflight 恢复设计岗(worktree空)仍拦截；plan_checks 阻断不留 checks 空记录；无基线回退 HEAD~1..HEAD 与中文空格路径检出；默认 warn 不阻断 $c" "$c"
 
 # 公开仓库和本机配置的边界：本机登记过的机器名、ssh 地址、会话号，不许出现在仓库跟踪的文件里（CI 上没有本机登记，自然过）
 RH="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"; RC="$RH/.config/factory"

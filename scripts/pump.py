@@ -3122,7 +3122,8 @@ def _is_forbidden_temp_path(path):
 
 
 def dirty_temp_files(wt, base="origin/main"):
-    """检出分支相对基线新增/修改的误追踪临时目录文件（只查 ACMR，放行纯删除 D 清理提交）。"""
+    """检出分支相对基线新增/修改的误追踪临时目录文件（只查 ACMR，放行纯删除 D 清理提交）。
+    找不到 origin/<base>/<base> 时对齐 efficiency.measure_wt_diff 回退到 HEAD~1..HEAD；HEAD~1 也不存在时优雅返回 []。"""
     if not wt or not isinstance(wt, str) or not os.path.isdir(wt):
         return []
     base = (base or "origin/main").strip()
@@ -3139,12 +3140,11 @@ def dirty_temp_files(wt, base="origin/main"):
         if vp.returncode == 0:
             ref = c
             break
-    if not ref:
-        return []
+    specs = (ref + "...HEAD", ref + "..HEAD") if ref else ("HEAD~1..HEAD",)
     out_bytes = b""
-    for spec in (ref + "...HEAD", ref + "..HEAD"):
+    for spec in specs:
         try:
-            p = subprocess.run(["git", "-C", wt, "diff", "--name-only", "--diff-filter=ACMR", "-z", spec],
+            p = subprocess.run(["git", "-C", wt, "-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=ACMR", "-z", spec],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired):
             return []
@@ -3251,6 +3251,7 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None):
         plan["diff_size"] = row
         if row.get("oversized") and _diff_size_gate_mode(root) == "block":
             plan["blocked_reason"] = "实改体量超标"
+            st.get("checks", {}).pop(thing, None)
             print("收：{} 实改体量超标（{} 文件 / {} 行，阈值 files<={} lines<={}，FAC_DIFF_SIZE_GATE=block），已阻断派生审查与验收".format(
                 job, row.get("files", 0), row.get("lines", 0), row.get("max_files", 0), row.get("max_lines", 0)), flush=True)
             return plan
@@ -3649,24 +3650,51 @@ def factory_sync_sig(root):
     return "HEAD={}|STATUS={}".format(head, brief_hash(st)[:16])
 
 
+def _wt_head_sha(wt):
+    """轻量取工作树当前 HEAD SHA；目录或 .git 不存在、git 失败时返回空串。"""
+    if not wt or not isinstance(wt, str) or not os.path.exists(os.path.join(wt, ".git")):
+        return ""
+    try:
+        p = subprocess.run(["git", "-C", wt, "rev-parse", "--verify", "--quiet", "HEAD"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5, stdin=subprocess.DEVNULL)
+        return (p.stdout or "").strip() if p.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 def gate_sig(root, job, reason=""):
-    """闸要的文件现在的样子（共同前提 premise.md、目标的 goal.md、方案这几份）：补上了、改过了，挂起自动解除，不用再改任务书。
+    """闸要的文件现在的样子（共同前提 premise.md、目标的 goal.md、方案、.factory/config 这几份）：补上了、改过了，挂起自动解除，不用再改任务书。
     premise.md 两处都认：fac premise_gate 校验 _tmp/factory/<job>/premise.md，旧写法/主控也可能只写 <thing>/premise.md；
     按路径排序去重，任一路径补上或修改都立即变更签名。
-    .factory 不同步造成的挂起另外拼上主检出 HEAD 与 git status --porcelain .factory 摘要：提交并推送 .factory 后内容没变也要能解挂。"""
+    .factory 不同步造成的挂起另外拼上主检出 HEAD 与 git status --porcelain .factory 摘要：提交并推送 .factory 后内容没变也要能解挂。
+    误提交临时文件 / 实改体量超标造成的挂起另外拼上对应工作树 HEAD SHA：清理提交或拆改提交后立即自动解挂。"""
     thing = thing_of(job)
     premises = [os.path.join(root, "_tmp", "factory", thing, "premise.md")]
     if job != thing:
         premises.append(os.path.join(root, "_tmp", "factory", job, "premise.md"))
     paths = sorted(set(premises))
     paths += sorted(glob.glob(os.path.join(root, ".factory", "*.md")) + glob.glob(os.path.join(root, ".factory", "plan", "*.md")))[:40]
+    paths.append(os.path.join(root, ".factory", "config"))
     # 开工那几步跑没跑通（fac start 落盘的 _tmp/factory/start.json；老写法 .factory/start.done 也认）、第一件合没合进来
     # （_tmp/factory/landed.tsv）也拼进去：因“开工没过（P6）”挂着的，fac start 跑通或第一条合并落地后签名就变，下一拍自动解除挂起
     paths += [os.path.join(root, "_tmp", "factory", "start.json"), os.path.join(root, ".factory", "start.done"),
               os.path.join(root, "_tmp", "factory", "landed.tsv")]
     sig = "|".join("{}:{}".format(os.path.relpath(p, root), brief_hash(read_text(p))[:12] if os.path.isfile(p) else "-") for p in paths)
-    if ".factory" in (reason or ""):
+    reason_text = reason or ""
+    if ".factory" in reason_text:
         sig += "||factory:" + factory_sync_sig(root)
+    if "误提交临时文件" in reason_text or "实改体量超标" in reason_text:
+        wt_cands = [author_tree(root, job)]
+        if thing != job:
+            t_wt = author_tree(root, thing)
+            if t_wt not in wt_cands:
+                wt_cands.append(t_wt)
+        wt_head = ""
+        for w in wt_cands:
+            wt_head = _wt_head_sha(w)
+            if wt_head:
+                break
+        sig += "||wthead:" + wt_head
     return sig
 
 
@@ -5278,7 +5306,7 @@ def finalize_one(root, st, job, children, step_mode=False):
         save_state(root, st)
         conclude(root, st, thing, step_mode)   # 几道都有结果才叫，只叫一次
     elif role == "设计":
-        design_wt = info.get("worktree") or ""
+        design_wt = info.get("worktree") or author_tree(root, job)
         if design_wt and os.path.exists(os.path.join(design_wt, ".git")):
             base_ref = "origin/" + (os.environ.get("FAC_BASE") or proj_config(root, "FAC_BASE") or "main")
             dirty_hits = dirty_temp_files(design_wt, base_ref)
