@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+# Input:  项目根/工作树、改动基线、符号或文件目标；本机 codegraph/spannercg CLI 与 FAC_CODEGRAPH* 环境。
+# Output: 统一信封 Schema v1 的字典/JSON；索引快照与受影响面缓存只写 _tmp/factory/cg-cache/ 和 worktree info/exclude。
+# Pos:    v0.15 图谱 Provider 核心（.factory/plan/codegraph-0.15.md）；纯标准库、只扩面不减法，Wave 2 由 impact/flow/repo-check/fac/pump 接入。
+import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import impact as impact_rules
+import placing
+
+SUPPORTED_EXTS = frozenset((".ts .tsx .js .jsx .mjs .cjs .py .go .rs .java .kt .kts .cs .c .h .cc .cpp .cxx .hh .hpp .swift .rb .php .scala .lua .m .mm .pl .pm .r .jl .dart .ex .exs .erl .hrl .hs .lhs .clj .cljs .fs .fsx .vb .groovy .vue .svelte".split()))
+SHELL_EXTS = frozenset((".sh", ".bash", ".zsh", ".ksh", ".fish"))
+DOC_EXTS = frozenset((".md", ".markdown", ".rst", ".txt", ".adoc"))
+STRONG_EXTS = frozenset((".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".kts", ".cs", ".c", ".cc", ".cpp", ".cxx", ".swift"))
+SKIP_DIRS = {".git", "_tmp", "node_modules", "vendor", "dist", "build", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache"}
+OFFS = ("off", "0", "no", "false")
+CACHE_DIR = os.path.join("_tmp", "factory", "cg-cache")
+
+def _env(env):
+    out = dict(os.environ)
+    if env: out.update({str(k): str(v) for k, v in env.items()})
+    return out
+def _proc_env(env): return _env(env)
+def _setting(root, key, env=None):
+    v = str(_env(env).get(key, "") or "").strip()
+    if v: return v
+    try:
+        with open(os.path.join(root, ".factory", "config"), encoding="utf-8") as f: lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError): return ""
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            k, _, val = s.partition("=")
+            if k.strip() == key: return val.strip()
+    return ""
+def _bin(env, key, name):
+    e = _env(env); v = str(e.get(key, "") or "").strip(); path = str(e.get("PATH", "") or "")
+    if v:
+        if os.path.isfile(v) and os.access(v, os.X_OK): return v
+        return shutil.which(v, path=path) or ""
+    return shutil.which(name, path=path) or ""
+def _dedupe(items):
+    out, seen = [], set()
+    for x in items or []:
+        key = x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if key not in seen: seen.add(key); out.append(x)
+    return out
+def _items(v):
+    if v is None or v == "": return []
+    vals = v if isinstance(v, list) else [v]
+    return _dedupe([placing.safe_text(x, keep_newlines=False) if isinstance(x, str) else x for x in vals])
+def _paths(v):
+    out = []
+    for x in _items(v):
+        if isinstance(x, str) and x.strip(): out.append(x.strip())
+        elif isinstance(x, dict):
+            p = next((x[k] for k in ("path", "file", "filename") if isinstance(x.get(k), str) and x.get(k).strip()), "")
+            if p: out.append(p.strip())
+    return _dedupe(out)
+
+def _envelope(provider, start, **kw):
+    d = {"schema": 1, "provider": provider, "ok": False, "fresh": False, "complete": False, "degraded_reason": "", "elapsed_ms": 0,
+         "indexed_head": "", "target_head": "", "covered_files": [], "uncovered_files": []}
+    d.update(kw)
+    d["covered_files"], d["uncovered_files"] = _paths(d.get("covered_files")), _paths(d.get("uncovered_files"))
+    if d["uncovered_files"] or not d.get("ok"): d["complete"] = False
+    d["degraded_reason"] = placing.safe_text(d.get("degraded_reason") or "", keep_newlines=False)
+    d["elapsed_ms"] = int((time.monotonic() - start) * 1000)
+    return d
+def _degraded(start, reason, target_head="", covered=(), uncovered=(), **kw):
+    return _envelope("none", start, ok=False, fresh=False, complete=False, degraded_reason=reason,
+                     target_head=target_head, covered_files=covered, uncovered_files=uncovered, **kw)
+def _run(cmd, cwd, timeout_s, env=None, data=None):
+    sec = max(0.05, float(timeout_s or 0))
+    try:
+        if data is None:
+            p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=sec, stdin=subprocess.DEVNULL, env=_proc_env(env))
+        else:
+            with tempfile.TemporaryFile() as f:
+                f.write(data); f.flush(); f.seek(0)
+                p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=sec, stdin=f, env=_proc_env(env))
+    except subprocess.TimeoutExpired: return 124, b"", b"command timed out"
+    except (OSError, ValueError) as e: return 127, b"", str(e).encode("utf-8", "replace")
+    return p.returncode, p.stdout or b"", p.stderr or b""
+def _git(wt, args, timeout_s=3.0, env=None): return _run(["git", "-C", wt] + list(args), None, timeout_s, env)
+def _head(wt, timeout_s=3.0, env=None):
+    rc, out, _err = _git(wt, ["rev-parse", "HEAD"], timeout_s, env)
+    return placing.safe_text(out.decode("utf-8", "replace"), keep_newlines=False).strip() if rc == 0 else ""
+def _json_obj(raw):
+    try: obj = json.loads(raw.decode("utf-8", "replace"))
+    except (UnicodeDecodeError, ValueError): return None
+    return obj if isinstance(obj, dict) else None
+def _pick(d, *keys): return next((d[k] for k in keys if k in d), None)
+def _truthy(v): return (bool(v.strip()) and v.strip().lower() not in OFFS) if isinstance(v, str) else bool(v)
+def _index_fields(data, target_head):
+    indexed = str(next((v for v in (data.get(k) for k in ("indexedCommit", "indexed_commit", "indexedHead", "indexed_head", "commit")) if v is not None and str(v).strip()), "") or "").strip()
+    warning = _pick(data, "worktreeMismatchWarning", "worktree_mismatch_warning", "worktree_mismatch")
+    mismatch = _truthy(warning) or bool(indexed and target_head and indexed != target_head); missing = not (indexed and target_head)
+    fresh = bool(not mismatch and not missing and indexed == target_head)
+    complete = data.get("complete") if isinstance(data.get("complete"), bool) else fresh
+    if not fresh: complete = False
+    reason = "索引提交号缺失，新鲜度无法证明" if missing else ((warning if isinstance(warning, str) and warning.strip() else "indexedCommit != target_head 或 worktreeMismatchWarning") if mismatch else ("索引提交号缺失或不是当前 HEAD，新鲜度无法证明" if not fresh else ""))
+    return indexed, fresh, bool(complete), reason
+def _shell_shebang(path):
+    try:
+        with open(path, "rb") as f: head = f.readline(240).decode("latin-1", "replace")
+    except OSError: return False
+    return head.startswith("#!") and re.search(r"\b(?:ba|z|k|a)?sh\b", head) is not None
+
+def partition_files(wt, files):
+    """按后缀拆受支持/未覆盖；Shell shebang 与无后缀脚本一律 fail-closed 到 uncovered。"""
+    covered, uncovered = [], []
+    for raw in files or []:
+        f = str(raw or "").strip().replace(os.sep, "/")
+        if not f: continue
+        base, ext = os.path.basename(f), os.path.splitext(f)[1].lower()
+        shell = _shell_shebang(os.path.join(wt, f)) if ext in SUPPORTED_EXTS or not ext else False
+        ok = ext in SUPPORTED_EXTS and not shell and base.lower() != "dockerfile" and not base.lower().endswith(".dockerfile")
+        (covered if ok else uncovered).append(f)
+    return covered, uncovered
+def _count_tree(root):
+    total = supported = shell = docs = strong = 0
+    for dp, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for fn in files:
+            total += 1; ext = os.path.splitext(fn)[1].lower()
+            if ext in SUPPORTED_EXTS: supported += 1; strong += ext in STRONG_EXTS
+            if ext in SHELL_EXTS or (not ext and _shell_shebang(os.path.join(dp, fn))): shell += 1
+            docs += ext in DOC_EXTS
+    return total, supported, shell, docs, strong
+
+def profile_project(root, env=None):
+    """轻量只读画像：不跑子进程、不联网、不写盘；tier 是项目目标档，provider 是按本机工具实际推荐的后端。"""
+    start, root = time.monotonic(), os.path.abspath(root)
+    mode = (_setting(root, "FAC_CODEGRAPH", env) or "auto").strip().lower()
+    cg, sp = _bin(env, "FAC_CODEGRAPH_BIN", "codegraph"), _bin(env, "FAC_SPANNERCG_BIN", "spannercg")
+    endpoint = str(_env(env).get("FAC_SPANNERCG_ENDPOINT", "") or "").strip()
+    spanner_ready = bool(sp and endpoint)
+    total, supported, shell, docs, strong = _count_tree(root)
+    topology = os.path.isfile(os.path.join(root, ".factory", "topology.json"))
+    ratio = (shell + docs) / float(total or 1)
+    if topology or strong >= 1500: tier = 2
+    elif supported < 50 or ratio > 0.8: tier = 3
+    else: tier = 1
+    provider = hint = reason = ""
+    if mode == "off":
+        tier, hint, reason = 3, "FAC_CODEGRAPH=off：已显式关闭代码图谱，使用内置确定性基线", "FAC_CODEGRAPH=off"
+    elif mode not in ("auto", "codegraph", "spannercg"): hint = reason = "FAC_CODEGRAPH 只认 auto/codegraph/spannercg/off"
+    elif mode == "codegraph":
+        tier = 1
+        if cg: provider = "codegraph"
+        else: hint = reason = "未检测到 codegraph CLI：请安装 codegraph 或设置 FAC_CODEGRAPH_BIN；当前使用内置基线"
+    elif mode == "spannercg":
+        tier = 2
+        if spanner_ready: provider = "spannercg"
+        else: hint = reason = "未配通 spannercg：请设置 FAC_SPANNERCG_BIN 与 FAC_SPANNERCG_ENDPOINT；当前使用内置基线"
+    elif tier == 1:
+        if cg: provider = "codegraph"
+        else: hint = "未检测到 codegraph CLI：请安装 codegraph 或设置 FAC_CODEGRAPH_BIN；当前使用内置基线"
+    elif tier == 2:
+        if spanner_ready: provider = "spannercg"
+        elif cg: provider, hint = "codegraph", "未配通 spannercg Tier 2：已平滑降级到本机 codegraph Tier 1"
+        else: hint = "未配通 spannercg/codegraph：设置 FAC_SPANNERCG_BIN 与 FAC_SPANNERCG_ENDPOINT，或安装 codegraph；当前使用内置基线"
+    elif tier == 3: hint = reason = "项目画像 Tier 3，auto 下用内置基线；要用图谱设 FAC_CODEGRAPH=codegraph"
+    provider = provider or "none"
+    out = _envelope(provider, start, ok=True, fresh=False, complete=True, degraded_reason=reason)
+    out.update({"tier": tier, "mode": mode, "hint": hint, "total_files": total, "supported_files": supported, "shell_files": shell,
+                "doc_files": docs, "shell_doc_ratio": round(ratio, 4), "strong_typed_files": strong, "has_topology": topology,
+                "codegraph_bin": cg, "spannercg_bin": sp, "spannercg_endpoint": endpoint, "spannercg_ready": spanner_ready})
+    return out
+def _backend(root, env):
+    prof = profile_project(root, env)
+    provider = prof["provider"]
+    key, name = ("FAC_SPANNERCG_BIN", "spannercg") if provider == "spannercg" else ("FAC_CODEGRAPH_BIN", "codegraph")
+    return prof, provider, (_bin(env, key, name) if provider != "none" else ""), name
+
+def status(root, wt=None, *, timeout_s=3.0, env=None):
+    start, root, wt = time.monotonic(), os.path.abspath(root), os.path.abspath(wt or root)
+    prof, provider, exe, name = _backend(root, env)
+    if prof["mode"] == "off": return _degraded(start, "FAC_CODEGRAPH=off")
+    target = _head(wt, timeout_s, env)
+    if provider == "none": return _degraded(start, prof["degraded_reason"] or prof["hint"] or "无可用代码图谱后端", target)
+    if not exe: return _degraded(start, "找不到 {} CLI".format(name), target)
+    rc, out, err = _run([exe, "status", "--json"], wt, timeout_s, env)
+    if rc != 0: return _degraded(start, "{} status 失败/超时：{}".format(name, placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240]), target)
+    data = _json_obj(out)
+    if data is None: return _degraded(start, "{} status 输出不是合法 JSON".format(name), target)
+    indexed, fresh, complete, why = _index_fields(data, target)
+    ok = data.get("ok") is not False
+    if not ok: why = str(data.get("error") or why or "{} status 报告不可用".format(name)); fresh = complete = False
+    return _envelope(provider if ok else "none", start, ok=ok, fresh=fresh, complete=complete, degraded_reason=why,
+                     indexed_head=indexed, target_head=target, covered_files=_paths(data.get("covered_files")),
+                     uncovered_files=_paths(data.get("uncovered_files")), index_present=os.path.isdir(os.path.join(wt, ".codegraph")), tier=prof["tier"])
+def _atomic_write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".atomic-", dir=os.path.dirname(path))
+    with os.fdopen(fd, "wb") as f: f.write(data)
+    os.replace(tmp, path)
+def _write_exclude(wt, timeout_s, env):
+    rc, out, err = _git(wt, ["rev-parse", "--git-path", "info/exclude"], timeout_s, env)
+    if rc != 0: return "git rev-parse info/exclude 失败：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:200]
+    p = placing.safe_text(out.decode("utf-8", "replace"), keep_newlines=False).strip()
+    if not p: return "git rev-parse info/exclude 返回空"
+    p = p if os.path.isabs(p) else os.path.join(wt, p)
+    try:
+        with open(p, encoding="utf-8") as f: lines = f.read().splitlines()
+    except OSError: lines = []
+    if ".codegraph/" not in [x.strip() for x in lines]:
+        lines.append(".codegraph/")
+        try: _atomic_write(p, ("\n".join(lines) + "\n").encode("utf-8"))
+        except OSError as e: return "写 info/exclude 失败：{}".format(e)
+    return ""
+class _lock:
+    def __init__(self, root): self.path = os.path.join(root, CACHE_DIR, "root.lock")
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.f = open(self.path, "a+b"); fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        return self.f
+    def __exit__(self, *_):
+        fcntl.flock(self.f.fileno(), fcntl.LOCK_UN); self.f.close()
+
+def ensure_worktree_index(root, wt, *, timeout_s=5.0, auto_init=False, env=None):
+    start, root, wt = time.monotonic(), os.path.abspath(root), os.path.abspath(wt or root)
+    prof, provider, exe, _name = _backend(root, env)
+    if prof["mode"] == "off": return _degraded(start, "FAC_CODEGRAPH=off")
+    target = _head(wt, timeout_s, env)
+    if provider != "codegraph": return _degraded(start, "本地 worktree 索引只由 codegraph 提供；当前推荐 {}".format(provider), target)
+    if not exe: return _degraded(start, "找不到 codegraph CLI", target)
+    same, root_idx = os.path.realpath(root) == os.path.realpath(wt), os.path.join(root, ".codegraph")
+    can_init = auto_init and _setting(root, "FAC_CODEGRAPH_AUTO_INIT", env).lower() not in OFFS and prof["tier"] == 1
+    if not same and not os.path.isdir(root_idx):
+        if not can_init: return _degraded(start, "root/.codegraph 不存在，且未允许 Tier 1 自动初始化", target)
+        first = ensure_worktree_index(root, root, timeout_s=timeout_s, auto_init=auto_init, env=env)
+        if not first.get("ok"): return first
+    if same and not os.path.isdir(root_idx) and not can_init: return _degraded(start, ".codegraph 不存在，且未允许 Tier 1 自动初始化", target)
+    copied = False
+    try:
+        with _lock(root):
+            err = _write_exclude(root if same else wt, timeout_s, env)
+            if err: return _degraded(start, err, target)
+            if not same:
+                shutil.copytree(root_idx, os.path.join(wt, ".codegraph"), symlinks=True, dirs_exist_ok=True)
+                copied = True
+            rc, _out, errb = _run([exe, "sync"], root if same else wt, timeout_s, env)
+    except (OSError, shutil.Error) as e: return _degraded(start, "准备 worktree 索引失败：{}".format(e), target)
+    if rc != 0: return _degraded(start, "codegraph sync 失败/超时：{}".format(placing.safe_text(errb.decode("utf-8", "replace"), keep_newlines=False)[:240]), target)
+    r = status(root, wt, timeout_s=timeout_s, env=env)
+    r["synced"], r["copied_snapshot"], r["auto_initialized"] = True, copied, bool(can_init)
+    r["elapsed_ms"] = int((time.monotonic() - start) * 1000)
+    return r
+def _cache_file(root, op, key): return os.path.join(root, CACHE_DIR, "{}-{}.json".format(op, key))
+def _cache_key(*parts): return hashlib.sha256(json.dumps(list(parts), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+def _write_cache(root, op, key, obj):
+    try: d = dict(obj); d["cached"] = False; _atomic_write(_cache_file(root, op, key), json.dumps(d, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    except OSError: pass
+def _read_cache(root, op, key, start):
+    try:
+        with open(_cache_file(root, op, key), encoding="utf-8") as f: d = json.load(f)
+    except (OSError, UnicodeDecodeError, ValueError): return None
+    if not isinstance(d, dict) or d.get("schema") != 1 or d.get("fresh") is not True: return None
+    d["cached"], d["elapsed_ms"] = True, int((time.monotonic() - start) * 1000)
+    if d.get("uncovered_files"): d["complete"] = False
+    return d
+
+def affected(root, wt, base_ref=None, *, timeout_s=5.0, env=None):
+    start, root, wt = time.monotonic(), os.path.abspath(root), os.path.abspath(wt or root)
+    prof, provider, exe, name = _backend(root, env)
+    if prof["mode"] == "off": return _degraded(start, "FAC_CODEGRAPH=off")
+    base = base_ref or ("origin/" + (_setting(root, "FAC_BASE", env) or "main"))
+    rc, out, err = _git(wt, ["diff", "--name-only", "-z", base + "...HEAD"], timeout_s, env)
+    if rc != 0: return _degraded(start, "git diff 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240])
+    files = [x for x in out.decode("utf-8", "replace").split("\0") if x]
+    covered, uncovered = partition_files(wt, files)
+    target = _head(wt, timeout_s, env)
+    brc, bout, _be = _git(wt, ["rev-parse", base], timeout_s, env)
+    base_sha = bout.decode("utf-8", "replace").strip() if brc == 0 else base
+    if provider == "none": return _degraded(start, prof["degraded_reason"] or prof["hint"] or "无可用代码图谱后端", target, covered, uncovered)
+    key = _cache_key(provider, base_sha, target, covered)
+    hit = _read_cache(root, "affected", key, start)
+    if hit is not None: return hit
+    if not covered:
+        return _envelope(provider, start, ok=True, fresh=True, complete=not uncovered, target_head=target, covered_files=covered,
+                         uncovered_files=uncovered, tests=[], cross_tier_files=[], callers=[], symbols=[], cached=False)
+    drc, diff, derr = _git(wt, ["diff", "--binary", "--full-index", "-U0", base + "...HEAD", "--"] + covered, timeout_s, env)
+    if drc != 0: return _degraded(start, "git diff 内容失败/超时：" + placing.safe_text(derr.decode("utf-8", "replace"), keep_newlines=False)[:240], target, covered, uncovered)
+    if provider == "spannercg": cmd, data_in = [exe, "impact", "--depth", "2", "--json"] + covered, None
+    else: cmd, data_in = [exe, "affected", "--stdin", "--cross-tier", "--json"], diff
+    if not exe: return _degraded(start, "找不到 {} CLI".format(name), target, covered, uncovered)
+    rc, out, err = _run(cmd, wt, timeout_s, env, data=data_in)
+    if rc != 0: return _degraded(start, provider + " affected/impact 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target, covered, uncovered)
+    data = _json_obj(out)
+    if data is None or data.get("ok") is False: return _degraded(start, provider + " affected/impact 输出不是合法 JSON 或报告失败", target, covered, uncovered)
+    indexed, fresh, complete, why = _index_fields(data, target)
+    raw_callers, tests = _items(data.get("callers")), _paths(data.get("tests"))
+    if provider == "spannercg":
+        selfcheck = os.path.isfile(os.path.join(wt, "scripts", "selfcheck.sh"))
+        pool = _dedupe(_paths(data.get("files")) + _paths(data.get("nodes")) + _paths(raw_callers))
+        tests = _dedupe(tests + [f for f in pool if impact_rules.is_test(f, selfcheck)])
+        raw_callers = [x for x in raw_callers if not (isinstance(x, str) and impact_rules.is_test(x, selfcheck))]
+    result = _envelope(provider, start, ok=True, fresh=fresh, complete=complete and not uncovered, degraded_reason=why,
+                       indexed_head=indexed, target_head=target, covered_files=covered, uncovered_files=uncovered,
+                       tests=tests, cross_tier_files=_paths(_pick(data, "cross_tier_files", "crossTierFiles")),
+                       callers=raw_callers, symbols=_items(data.get("symbols")), cached=False)
+    if result.get("fresh") is True: _write_cache(root, "affected", key, result)
+    return result
+
+def impact(root, targets, *, depth=2, repos=(), wt=None, timeout_s=5.0, env=None):
+    start, root, wt = time.monotonic(), os.path.abspath(root), os.path.abspath(wt or root)
+    prof, provider, exe, name = _backend(root, env)
+    if prof["mode"] == "off": return _degraded(start, "FAC_CODEGRAPH=off")
+    target_head = _head(wt, timeout_s, env)
+    if provider == "none": return _degraded(start, prof["degraded_reason"] or prof["hint"] or "无可用代码图谱后端", target_head)
+    ts = [str(x) for x in (targets if isinstance(targets, (list, tuple)) else [targets]) if str(x).strip()]; rs = [str(r) for r in repos or ()]; dep = int(depth or 2)
+    if not ts or not exe: return _degraded(start, "targets 不能为空" if not ts else "找不到 {} CLI".format(name), target_head)
+    key = _cache_key("impact", provider, target_head, sorted(ts), dep, sorted(rs))
+    hit = _read_cache(root, "impact", key, start)
+    if hit is not None: return hit
+    cmd = [exe, "impact", "--depth", str(dep), "--json"]
+    for r in rs: cmd += ["--repo", r]
+    rc, out, err = _run(cmd + ts, wt, timeout_s, env)
+    if rc != 0: return _degraded(start, name + " impact 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target_head)
+    data = _json_obj(out)
+    if data is None or data.get("ok") is False: return _degraded(start, name + " impact 输出不是合法 JSON 或报告失败", target_head)
+    indexed, fresh, complete, why = _index_fields(data, target_head)
+    result = _envelope(provider, start, ok=True, fresh=fresh, complete=complete, degraded_reason=why, indexed_head=indexed,
+                       target_head=target_head, nodes=_items(data.get("nodes")), non_leaf_callers=_items(_pick(data, "non_leaf_callers", "nonLeafCallers")),
+                       cross_repo_hits=_items(_pick(data, "cross_repo_hits", "crossRepoHits")), edges=_items(data.get("edges")), cached=False)
+    if result.get("fresh") is True: _write_cache(root, "impact", key, result)
+    return result
+
+def cycles(root, *, timeout_s=5.0, env=None):
+    start, root = time.monotonic(), os.path.abspath(root)
+    prof, provider, exe, _name = _backend(root, env)
+    if prof["mode"] == "off": return _degraded(start, "FAC_CODEGRAPH=off")
+    target = _head(root, timeout_s, env)
+    if provider != "codegraph" or not exe: return _degraded(start, "cycles 只支持 codegraph；当前推荐 {}".format(provider) if provider != "codegraph" else "找不到 codegraph CLI", target)
+    key = _cache_key("cycles", provider, target)
+    hit = _read_cache(root, "cycles", key, start)
+    if hit is not None: return hit
+    rc, out, err = _run([exe, "cycles", "--json"], root, timeout_s, env)
+    if rc != 0: return _degraded(start, "codegraph cycles 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target)
+    try: obj = json.loads(out.decode("utf-8", "replace"))
+    except (UnicodeDecodeError, ValueError): return _degraded(start, "codegraph cycles 输出不是合法 JSON", target)
+    if isinstance(obj, dict) and obj.get("ok") is False: return _degraded(start, "codegraph cycles 报告失败", target)
+    data, raw = (obj, obj.get("cycles", [])) if isinstance(obj, dict) else ({}, obj)
+    indexed, fresh, complete, why = _index_fields(data, target); cyc = []
+    for c in _items(raw):
+        if isinstance(c, list): cyc.append([str(x) for x in c if str(x)])
+        elif isinstance(c, str) and c: cyc.append([c])
+        elif isinstance(c, dict): cyc.append([str(x) for x in (lambda v: v if isinstance(v, list) else ([] if v is None else [v]))(_pick(c, "cycle", "paths", "path")) if str(x)])
+    result = _envelope("codegraph", start, ok=True, fresh=fresh, complete=complete, degraded_reason=why,
+                       indexed_head=indexed, target_head=target, cycles=[x for x in cyc if x], cached=False)
+    if result.get("fresh") is True: _write_cache(root, "cycles", key, result)
+    return result
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="codegraph.py")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    def bp(name):
+        q = sub.add_parser(name); q.add_argument("--root", required=True); q.add_argument("--timeout-s", type=float, default=5.0)
+        return q
+    q = bp("status"); q.add_argument("--wt")
+    q = bp("profile")
+    q = bp("ensure-worktree-index"); q.add_argument("--wt", required=True); q.add_argument("--auto-init", action="store_true")
+    q = bp("affected"); q.add_argument("--wt", required=True); q.add_argument("--base")
+    q = bp("impact"); q.add_argument("targets", nargs="+"); q.add_argument("--depth", type=int, default=2); q.add_argument("--repo", action="append", default=[]); q.add_argument("--wt")
+    bp("cycles")
+    a = p.parse_args(argv)
+    try:
+        if a.cmd == "profile": r = profile_project(a.root)
+        elif a.cmd == "status": r = status(a.root, a.wt, timeout_s=a.timeout_s)
+        elif a.cmd == "ensure-worktree-index": r = ensure_worktree_index(a.root, a.wt, timeout_s=a.timeout_s, auto_init=a.auto_init)
+        elif a.cmd == "affected": r = affected(a.root, a.wt, a.base, timeout_s=a.timeout_s)
+        elif a.cmd == "impact": r = impact(a.root, a.targets, depth=a.depth, repos=a.repo, wt=a.wt, timeout_s=a.timeout_s)
+        else: r = cycles(a.root, timeout_s=a.timeout_s)
+    except Exception as e:
+        r = _degraded(time.monotonic(), "codegraph.py 内部异常：{}".format(e))
+    print(json.dumps(r, ensure_ascii=False, sort_keys=True))
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
