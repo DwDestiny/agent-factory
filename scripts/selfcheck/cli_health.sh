@@ -1013,11 +1013,15 @@ PYH28B
 r=$?; has "$(cat "$T/h28.out" 2>/dev/null)" H28OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/h28.out" 2>/dev/null
 ok "健康评分限流按引擎隔离：同家族 eng_a/eng_b（# 同一家：pi）eng_a 多次冷却限流缩到 effective_cap=2，eng_b 0 限流保持满分 100/满容 6/未限流，cooldown/near-limit/fail_kind 只算到 eng_a" "$r"
 
-# 29. fac adopt --done 缺口拦截与 --force --reason 校验：
-#     有缺口直接 --done（文本与 --json）必退 2 且不写 synced-version；只传 --force 无 --reason 或空白 --reason 必退 2；
-#     --done --force --reason '说明' 才强制写入并标 forced=true；补齐缺口后正常 --done 退出 0 且 forced=false。
+# 29. fac adopt --done 缺口拦截、--force --reason 校验与 bypass.tsv 绕闸留痕：
+#     有缺口直接 --done（文本与 --json）必退 2 且不写 synced-version/bypass.tsv；只传 --force 无 --reason 或空白 --reason 必退 2；
+#     带缺口 --done --force --reason（含 \t/\n）落盘 synced-version 且追加 4 列绕闸记录到 _tmp/factory/bypass.tsv（清洗 \t/\n，fac health 计入）；
+#     补齐缺口后 --done（含同时传 --force）退出 0 且不写 bypass.tsv。
 AD29="$T/ad29"; AD29H="$AD29/home"; AD29R="$AD29/proj"
 mkdir -p "$AD29H/dispatch" "$AD29R/.factory/pump" "$AD29R/.agents/skills/verify-x" "$AD29R/.agents/skills/split-x"
+git init -q --bare "$AD29/origin.git"
+git init -q "$AD29R"
+printf '_tmp/\n' > "$AD29R/.gitignore"
 printf '# 目标\n内容\n' > "$AD29R/.factory/goal.md"
 printf '# 版本\n在做：v1\n' > "$AD29R/.factory/versions.md"
 printf '# 草类台账\n' > "$AD29R/.factory/weeds.md"
@@ -1026,24 +1030,33 @@ printf '#!/bin/sh\nexit 0\n' > "$AD29R/.factory/brief-check.sh"; chmod +x "$AD29
 printf 'FAC_UI=no\n' > "$AD29R/.factory/config"
 printf -- '---\nname: verify-x\n---\n' > "$AD29R/.agents/skills/verify-x/SKILL.md"
 printf -- '---\nname: split-x\n---\n' > "$AD29R/.agents/skills/split-x/SKILL.md"
+git -C "$AD29R" add -A && git -C "$AD29R" commit -qm init && git -C "$AD29R" remote add origin "$AD29/origin.git" && git -C "$AD29R" push -q origin HEAD:main && git -C "$AD29R" fetch -q
 ad29_env() { FAC_HOME="$AD29H" FAC_AGY_HOOKS_FILE="$AD29/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$1" bash "$F" adopt --root "$AD29R" "${@:2}"; }
 ad29_env "$AD29/no-claude.json" --done > "$AD29/b1.out" 2> "$AD29/b1.err"; r29_b1=$?
 ad29_env "$AD29/no-claude.json" --done --json > "$AD29/b2.out" 2> "$AD29/b2.err"; r29_b2=$?
 ad29_env "$AD29/no-claude.json" --done --force > "$AD29/b3.out" 2> "$AD29/b3.err"; r29_b3=$?
 ad29_env "$AD29/no-claude.json" --done --force --reason '   ' --json > "$AD29/b4.out" 2> "$AD29/b4.err"; r29_b4=$?
 ad29_env "$AD29/no-claude.json" --done --reason '缺force' > "$AD29/b5.out" 2> "$AD29/b5.err"; r29_b5=$?
-[ ! -e "$AD29R/.factory/pump/synced-version" ]; r29_nowrite=$?
-ad29_env "$AD29/no-claude.json" --done --force --reason '灰度暂缓补钩子' --json > "$AD29/f1.out" 2> "$AD29/f1.err"; r29_f1=$?
+[ ! -e "$AD29R/.factory/pump/synced-version" ] && [ ! -e "$AD29R/_tmp/factory/bypass.tsv" ]; r29_nowrite=$?
+ad29_env "$AD29/no-claude.json" --done --force --reason $'含\t制表和\n换行的理由' --json > "$AD29/f1.out" 2> "$AD29/f1.err"; r29_f1=$?
+( cd "$AD29R" && FAKE_MAIN=success TMPDIR="$T" FAC_HOME="$AD29H" FAC_UPDATE_CHECK=off bash "$F" health > "$AD29/h1.out" 2>&1 ) || true
 rm -f "$AD29R/.factory/pump/synced-version"
 ad29_env "$AD29/no-claude.json" --done --force --reason='等号写法理由' > "$AD29/f2.out" 2> "$AD29/f2.err"; r29_f2=$?
-rm -f "$AD29R/.factory/pump/synced-version"
+( cd "$AD29R" && FAKE_MAIN=success TMPDIR="$T" FAC_HOME="$AD29H" FAC_UPDATE_CHECK=off bash "$F" health > "$AD29/h2.out" 2>&1 ) || true
+cp "$AD29R/_tmp/factory/bypass.tsv" "$AD29/bypass_after_force.tsv" 2>/dev/null || :
+rm -f "$AD29R/.factory/pump/synced-version" "$AD29R/_tmp/factory/bypass.tsv"
 printf 'ask\n' > "$AD29H/issue-report-mode"
 printf '{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"fac hook stop --format claude"}]}]}}\n' > "$AD29/claude-ok.json"
 ad29_env "$AD29/claude-ok.json" --done --json > "$AD29/ok1.out" 2> "$AD29/ok1.err"; r29_ok1=$?
+[ ! -e "$AD29R/_tmp/factory/bypass.tsv" ]; r29_nobyp1=$?
+rm -f "$AD29R/.factory/pump/synced-version"
+ad29_env "$AD29/claude-ok.json" --done --force --reason '无缺口不记绕闸' --json > "$AD29/okf.out" 2> "$AD29/okf.err"; r29_okf=$?
+[ ! -e "$AD29R/_tmp/factory/bypass.tsv" ]; r29_nobyp2=$?
 rm -f "$AD29R/.factory/pump/synced-version"
 ad29_env "$AD29/claude-ok.json" --done > "$AD29/ok2.out" 2> "$AD29/ok2.err"; r29_ok2=$?
+[ ! -e "$AD29R/_tmp/factory/bypass.tsv" ]; r29_nobyp3=$?
 python3 - "$H/scripts" "$AD29" "$AD29R" <<'PY29'
-import json, os, sys
+import json, os, re, sys
 scripts, base, root = sys.argv[1:4]
 sys.path.insert(0, scripts)
 import adopt
@@ -1057,12 +1070,30 @@ assert "--reason" in b3_err, b3_err
 b4 = json.load(open(os.path.join(base, "b4.out"), encoding="utf-8"))
 assert b4["done"] is False and b4["blocked"] is True and "--reason" in b4.get("error", ""), b4
 f1 = json.load(open(os.path.join(base, "f1.out"), encoding="utf-8"))
-assert f1["done"] is True and f1["blocked"] is False and f1["forced"] is True and f1["reason"] == "灰度暂缓补钩子", f1
+assert f1["done"] is True and f1["blocked"] is False and f1["forced"] is True and f1["reason"] == "含\t制表和\n换行的理由", f1
 assert f1["synced_version"] == cur and {x["id"] for x in f1["missing"]} == {"hooks", "issue_report"}, f1
 f2_out = open(os.path.join(base, "f2.out"), encoding="utf-8").read()
 assert "已记录本项目对齐版本" in f2_out and "等号写法理由" in f2_out and "强制确认" in f2_out, f2_out
+# 核对 bypass.tsv 4 列格式、UTC ISO8601 时间、闸门名、目标（含版本与缺口 ID）与 \t/\n 清洗
+byp_lines = open(os.path.join(base, "bypass_after_force.tsv"), encoding="utf-8").read().splitlines()
+assert len(byp_lines) == 2, byp_lines
+iso_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+c1 = byp_lines[0].split("\t")
+assert len(c1) == 4 and iso_re.match(c1[0]), c1
+assert c1[1] == "对齐确认", c1
+assert cur in c1[2] and "hooks" in c1[2] and "issue_report" in c1[2], c1
+assert c1[3] == "含 制表和 换行的理由" and "\t" not in c1[3] and "\n" not in c1[3] and "\r" not in c1[3], c1
+c2 = byp_lines[1].split("\t")
+assert len(c2) == 4 and iso_re.match(c2[0]) and c2[1] == "对齐确认" and c2[3] == "等号写法理由", c2
+# 核对 fac health 统计近 24h 绕闸次数
+h1 = open(os.path.join(base, "h1.out"), encoding="utf-8").read()
+h2 = open(os.path.join(base, "h2.out"), encoding="utf-8").read()
+assert "近一天绕过闸门：1 次" in h1, h1
+assert "近一天绕过闸门：2 次" in h2, h2
 ok1 = json.load(open(os.path.join(base, "ok1.out"), encoding="utf-8"))
 assert ok1["done"] is True and ok1["blocked"] is False and ok1["forced"] is False and ok1["missing"] == [], ok1
+okf = json.load(open(os.path.join(base, "okf.out"), encoding="utf-8"))
+assert okf["done"] is True and okf["blocked"] is False and okf["forced"] is True and okf["missing"] == [], okf
 ok2_out = open(os.path.join(base, "ok2.out"), encoding="utf-8").read()
 assert "已记录本项目对齐版本" in ok2_out and "强制确认" not in ok2_out, ok2_out
 assert adopt.read_synced_version(root) == cur
@@ -1070,9 +1101,11 @@ print("AD29OK")
 PY29
 r29_py=$?
 [ "$r29_b1" = 2 ] && [ "$r29_b2" = 2 ] && [ "$r29_b3" = 2 ] && [ "$r29_b4" = 2 ] && [ "$r29_b5" = 2 ] \
-  && [ "$r29_nowrite" = 0 ] && [ "$r29_f1" = 0 ] && [ "$r29_f2" = 0 ] && [ "$r29_ok1" = 0 ] && [ "$r29_ok2" = 0 ] && [ "$r29_py" = 0 ]; r29=$?
-[ "$r29" = 0 ] || echo "--ad29 rcs: $r29_b1/$r29_b2/$r29_b3/$r29_b4/$r29_b5/$r29_nowrite/$r29_f1/$r29_f2/$r29_ok1/$r29_ok2/$r29_py--"
-ok "fac adopt --done 缺口拦截与 --force --reason：有缺口必退 2 不落盘，无/空 --reason 必拒，带 --force --reason 标 forced=true，补齐缺口后正常通过" "$r29"
+  && [ "$r29_nowrite" = 0 ] && [ "$r29_f1" = 0 ] && [ "$r29_f2" = 0 ] \
+  && [ "$r29_ok1" = 0 ] && [ "$r29_okf" = 0 ] && [ "$r29_ok2" = 0 ] \
+  && [ "$r29_nobyp1" = 0 ] && [ "$r29_nobyp2" = 0 ] && [ "$r29_nobyp3" = 0 ] && [ "$r29_py" = 0 ]; r29=$?
+[ "$r29" = 0 ] || echo "--ad29 rcs: $r29_b1/$r29_b2/$r29_b3/$r29_b4/$r29_b5/$r29_nowrite/$r29_f1/$r29_f2/$r29_ok1/$r29_okf/$r29_ok2/$r29_nobyp1/$r29_nobyp2/$r29_nobyp3/$r29_py--"
+ok "fac adopt --done 缺口拦截、--force --reason 与 bypass.tsv 绕闸留痕：有缺口必退 2 不落盘；强制通过追加 4 列对齐确认绕闸并清洗 \\t/\\n 且 fac health 计入；无缺口不写 bypass.tsv" "$r29"
 
 # 30. adopt.summarize_registered_projects 与 fac adopt --summary-all：
 #     准确识别旧版本/缺口/已对齐登记项目，跳过不存在目录与 skill 自身仓，全程只读，空登记安静、超上限截断防刷屏。

@@ -4,6 +4,7 @@
 Input:  SKILL.md 版本行、CHANGELOG.md、项目 .factory/{goal.md,versions.md,weeds.md,impact.json,brief-check.sh,config,design/<模块>/tokens.json|tokens.css,pump/listener.json,pump/state.json,pump/synced-version,queue/}、
         .agents/skills/{verify-*,split-*}/SKILL.md、<FAC_HOME>/{config,dispatch/last-version,dispatch/prev-version,dispatch/projects,issue-report-mode}、本机 leases/
 Output: <FAC_HOME>/dispatch/last-version 与升级前进度 <FAC_HOME>/dispatch/prev-version；活跃项目 .factory/pump/events.jsonl 的“工厂已升级”叫醒；项目 .factory/pump/synced-version；
+        带缺口强制 `--done --force --reason` 时追加 4 列绕闸记录到 `_tmp/factory/bypass.tsv`；
         CLI（fac adopt [--root] [--done [--force --reason <理由>]] [--summary-all] [--json]）输出增量日志、缺失清单、已登记项目只读对齐汇总与需重读入口
 Pos:    scripts/dispatch.py 调度室启动时调用 notify_projects_on_upgrade；scripts/update.sh 升版收尾调用 --summary-all 输出已登记项目只读汇总；
         scripts/wakes.py 判“工厂已升级”是否过期；scripts/fac 的 adopt 子命令与 health 被动提示调用这里的同一套判断。
@@ -107,6 +108,42 @@ def read_synced_version(root):
 
 def write_synced_version(root, ver):
     _atomic_write(synced_version_path(root), str(ver).strip() + "\n")
+
+
+def _tmp_ok(root):
+    """本项目的 _tmp 和 _tmp/factory 必须是真目录（不能是软链接指到外面）：写绕闸账只碰它们下面。"""
+    rr = os.path.realpath(root)
+    tmp = os.path.join(rr, "_tmp")
+    tr = os.path.realpath(os.path.join(root, "_tmp"))
+    fr = os.path.realpath(os.path.join(root, "_tmp", "factory"))
+    return ((tr == tmp or tr.startswith(tmp + os.sep))
+            and (fr == os.path.join(tmp, "factory") or fr.startswith(os.path.join(tmp, "factory") + os.sep)))
+
+
+def bypass_path(root):
+    return os.path.join(root, "_tmp", "factory", "bypass.tsv")
+
+
+def _tsv_cell(value):
+    s = str(value if value is not None else "")
+    s = s.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    return placing.safe_text(s, False).strip()
+
+
+def append_bypass(root, gate, target, reason, when=None):
+    """追加一条 4 列绕闸记录到 <root>/_tmp/factory/bypass.tsv（与 start.py:append_bypass / fac:skiplog 同口径）。"""
+    if not _tmp_ok(root):
+        return False
+    p = bypass_path(root)
+    ts = when or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    line = "%s\t%s\t%s\t%s\n" % (ts, _tsv_cell(gate), _tsv_cell(target), _tsv_cell(reason))
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(line)
+        return True
+    except OSError:
+        return False
 
 
 def last_version_path(fac_home=None):
@@ -780,6 +817,9 @@ def cmd_adopt(argv=None):
                 print("  fac adopt --done --force --reason <理由>", file=sys.stderr)
             return 2
         write_synced_version(root, cur)
+        if missing and force:
+            target = "{}({})".format(cur, ",".join(m["id"] for m in missing))
+            append_bypass(root, "对齐确认", target, clean_reason)
         if as_json:
             payload = {
                 "done": True,
