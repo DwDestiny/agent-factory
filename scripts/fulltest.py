@@ -388,72 +388,141 @@ def skipped_map_lines(text):
     return [x for x in out if x]
 
 
-MD_PATH_START_RE = re.compile(
-    r"^((?:~/|\.\./|\.?/)?[0-9A-Za-z_./\-]+\.md(?:#[0-9A-Za-z_./\-]+)?(?::\d+(?:[-–—]\d+)?)?)(?=$|[\s：:（(—\-])"
+PATH_WRAP_CHARS = " \t\r\n`*_<>()[]\"'“”「」（）。、，,；;：:！？"
+LINE_NO_TAIL_RE = re.compile(r":\d+(?:[-–—]\d+)?$")
+MD_TOKEN_RE = re.compile(r"[^\s\[\]\(\)<>`,*\"'“”「」（）、，；;。！？：—]+")
+MD_LEAD_SUBJECT_RE = re.compile(
+    r"^([^\s\[\]\(\)<>`,*\"'“”「」（）、，；;。！？：:—]+?\.md"
+    r"(?:#[^\s\[\]\(\)<>`,*\"'“”「」（）、，；;。！？：:—]*)?"
+    r"(?::\d+(?:[-–—]\d+)?)?)(?=\s*[：:,，])"
 )
-ALIAS_BOUNDARY_CHARS = "：:（(—-、,，;；"
+SKIP_WORDS = ("没走到", "未走到", "跳过", "未走")
 
 
-def _clean_path_token(tok):
-    t = (tok or "").strip()
+def _strip_wrapping_chars(t):
+    old = None
+    while old != t:
+        old = t
+        t = t.strip(PATH_WRAP_CHARS)
+    return t
+
+
+def _strip_line_no(t):
+    m = LINE_NO_TAIL_RE.search(t)
+    return (t[:m.start()], True) if m else (t, False)
+
+
+def _clean_path_token(raw_tok):
+    t = (raw_tok or "").strip()
     if t.split():
         t = t.split()[0]
-    t = t.strip("`").strip()
-    if t.startswith("<") and t.endswith(">") and len(t) > 1:
-        t = t[1:-1].strip().strip("`").strip()
-    t = re.sub(r"#.*$", "", t)
-    t = re.sub(r":\d+(?:[-–—]\d+)?$", "", t)
+    t = _strip_wrapping_chars(t)
+    had_line = False
+    t, hit = _strip_line_no(t)
+    had_line = had_line or hit
+    if "#" in t:
+        t = t.split("#", 1)[0]
+    t, hit = _strip_line_no(t)
+    had_line = had_line or hit
+    t = _strip_wrapping_chars(t)
     t = t.replace("\\", "/")
     while t.startswith("./"):
         t = t[2:]
-    return t.strip()
+    t = _strip_wrapping_chars(t)
+    return t, had_line
 
 
-def _path_matches_map(tok, mp, feat_suffix, bare_base):
-    t = _clean_path_token(tok)
+def _path_matches_map(tok, mp, feat_suffix, skill_suffix, bare_base, *, had_line=False, allow_bare_readme=False):
+    t, cleaned_had_line = _clean_path_token(tok)
+    had_line = had_line or cleaned_had_line
     mp = clean_rel_path(mp)
     if not t or not mp:
         return False
     if t == mp or t.endswith("/" + mp):
         return True
     feat_suffix = clean_rel_path(feat_suffix)
-    if feat_suffix and (t == feat_suffix or t.endswith("/" + feat_suffix)):
+    skill_suffix = clean_rel_path(skill_suffix)
+    if feat_suffix and t == feat_suffix:
+        return True
+    if skill_suffix and (t == skill_suffix or t.endswith("/" + skill_suffix)):
         return True
     bare_base = (bare_base or "").strip().replace("\\", "/")
-    return bool(bare_base and bare_base.lower() != "readme.md" and t == bare_base)
+    if "/" not in t and bare_base and t == bare_base:
+        if bare_base.lower() == "readme.md":
+            return bool(had_line or allow_bare_readme)
+        return True
+    return False
 
 
-def _strip_link_shells(text):
-    return re.sub(r"\[([^\]]*)\]\(([^)]+)\)", r"\1", text or "")
+def _boundary_char(ch):
+    return not ch or ch.isspace() or not ch.isalnum()
 
 
-def _alias_hit(text, alias_set):
-    if not alias_set:
+def _skip_word_at(text, pos):
+    return any(text.startswith(v, pos) for v in SKIP_WORDS)
+
+
+def _full_alias_hit(text, alias):
+    if not text or not alias:
         return False
-    candidates = []
-    for value in (text, _strip_link_shells(text)):
-        value = (value or "").strip().strip("`*_ \t")
-        if value and value not in candidates:
-            candidates.append(value)
-    for value in candidates:
-        for alias in alias_set:
-            if value == alias:
-                return True
-            if value.startswith(alias) and len(value) > len(alias):
-                ch = value[len(alias)]
-                if ch.isspace() or ch in ALIAS_BOUNDARY_CHARS:
-                    return True
+    start = 0
+    while True:
+        pos = text.find(alias, start)
+        if pos < 0:
+            return False
+        before = text[:pos].rstrip()
+        before_ok = pos == 0 or _boundary_char(text[pos - 1]) or any(before.endswith(v) for v in SKIP_WORDS)
+        end = pos + len(alias)
+        after_ok = end == len(text) or _boundary_char(text[end]) or _skip_word_at(text, end)
+        if before_ok and after_ok:
+            return True
+        start = pos + 1
+
+
+def _aliases_full_hit(text, alias_set):
+    return any(_full_alias_hit(text, a) for a in alias_set)
+
+
+def _short_alias_name(alias):
+    parts = re.split(r"[：:]", alias or "", 1)
+    if len(parts) != 2:
+        return ""
+    short = parts[0].strip().strip("`*_ \t")
+    return short if len(short) >= 3 else ""
+
+
+def _short_alias_at_start(text, short):
+    s = (text or "").strip()
+    after = None
+    if s.startswith(short):
+        after = s[len(short):]
+    else:
+        for verb in sorted(SKIP_WORDS, key=len, reverse=True):
+            if not s.startswith(verb):
+                continue
+            rest = s[len(verb):]
+            if rest[:1].isspace():
+                rest = rest.lstrip()
+                if rest.startswith(short):
+                    after = rest[len(short):]
+                    break
+    if after is None:
+        return False
+    return (not after or after[0].isspace() or after[0] in ":：（(—-"
+            or after.startswith(SKIP_WORDS))
+
+
+def _short_alias_hit(whole, alias_set):
+    pieces = [whole] + [x for x in re.split(r"[、]", whole or "") if x]
+    for alias in alias_set:
+        short = _short_alias_name(alias)
+        if short and any(_short_alias_at_start(piece, short) for piece in pieces):
+            return True
     return False
 
 
 def _strip_md_target(target):
-    t = (target or "").strip()
-    if t.startswith("<") and t.endswith(">"):
-        t = t[1:-1].strip()
-    if t.split():
-        t = t.split()[0]
-    t = re.sub(r"#.*$", "", t)
-    t = re.sub(r":\d+(?:[-–—]\d+)?$", "", t)
+    t, _line = _clean_path_token(target)
     return clean_rel_path(t)
 
 
@@ -499,35 +568,103 @@ def _feature_suffix(mp):
     return mp[idx + 1:] if idx >= 0 else ""
 
 
+def _skill_suffix(mp):
+    m = re.search(r"(?:^|/)skills/([^/]+)/(features/.+)$", mp)
+    return m.group(1) + "/" + m.group(2) if m else ""
+
+
+def _link_text_hits(text, mp, feat_suffix, skill_suffix, bare_base, alias_set):
+    value = (text or "").strip().strip("`*_ \t")
+    if not value:
+        return False
+    cleaned, had_line = _clean_path_token(value)
+    if ".md" in cleaned and _path_matches_map(
+            cleaned, mp, feat_suffix, skill_suffix, bare_base,
+            had_line=had_line, allow_bare_readme=True):
+        return True
+    return _aliases_full_hit(value, alias_set) or _short_alias_hit(value, alias_set)
+
+
+def _explicit_subject_state(whole, mp, feat_suffix, skill_suffix, bare_base, alias_set):
+    link = re.match(r"^\[([^\]]*)\]\(([^)]+)\)", whole)
+    if link:
+        text, target = link.group(1), link.group(2)
+        cleaned, had_line = _clean_path_token(target)
+        target_hit = _path_matches_map(
+            cleaned, mp, feat_suffix, skill_suffix, bare_base,
+            had_line=had_line, allow_bare_readme=True)
+        if target_hit or _link_text_hits(text, mp, feat_suffix, skill_suffix, bare_base, alias_set):
+            return True
+        rest = whole[link.end():]
+        if cleaned.lower().endswith(".md") and re.match(r"^\s*[：:，,（(]", rest):
+            return "skip"
+    first = MD_LEAD_SUBJECT_RE.match(whole)
+    if first:
+        cleaned, had_line = _clean_path_token(first.group(1))
+        hit = _path_matches_map(
+            cleaned, mp, feat_suffix, skill_suffix, bare_base,
+            had_line=had_line, allow_bare_readme=True)
+        rest = whole[first.end():]
+        if not hit and re.match(r"^\s*[：:,，]", rest):
+            return "skip"
+    return None
+
+
+def _allow_bare_readme_here(whole, start, end):
+    prefix = whole[:start].strip()
+    prefix = re.sub(r"^[-*+•\s`*_<>()\[\]\"'“”「」（）]+", "", prefix).strip()
+    context_ok = not prefix or any(prefix == v or prefix.endswith(v) for v in SKIP_WORDS)
+    if not context_ok:
+        return False
+    return not re.match(r"^\s*(?:里写|里的|中)", whole[end:])
+
+
 def map_is_skipped(map_path, skipped, *, aliases=None):
     mp = clean_rel_path(map_path)
     if not mp:
         return False
+    bare_base = os.path.basename(mp)
     feat_suffix = _feature_suffix(mp)
-    bare_base = posixpath.basename(mp)
+    skill_suffix = _skill_suffix(mp)
     alias_set = {str(a).strip().strip("`*_ \t") for a in (aliases or []) if str(a).strip()}
-
-    def hit_item(item):
-        if _alias_hit(item, alias_set):
-            return True
-        link = re.match(r"^\[([^\]]*)\]\(([^)]+)\)", item)
-        if link:
-            if _path_matches_map(link.group(2), mp, feat_suffix, bare_base):
-                return True
-            return _alias_hit(link.group(1), alias_set)
-        tok = MD_PATH_START_RE.match(item)
-        return bool(tok and _path_matches_map(tok.group(1), mp, feat_suffix, bare_base))
 
     for raw in skipped or []:
         whole = strip_skip_item(str(raw or ""))
-        if whole and hit_item(whole):
-            return True
-        for part in re.split(r"[、,，;；]", str(raw or "")):
-            item = strip_skip_item(part)
-            if item and hit_item(item):
-                return True
-    return False
+        if not whole:
+            continue
 
+        state = _explicit_subject_state(whole, mp, feat_suffix, skill_suffix, bare_base, alias_set)
+        if state is True:
+            return True
+        if state == "skip":
+            continue
+
+        for _text, target in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", whole):
+            cleaned, had_line = _clean_path_token(target)
+            if _path_matches_map(
+                    cleaned, mp, feat_suffix, skill_suffix, bare_base,
+                    had_line=had_line, allow_bare_readme=True):
+                return True
+
+        scan_whole = re.sub(r":(?!\d)", " ", whole)
+        for tok in MD_TOKEN_RE.finditer(scan_whole):
+            if ".md" not in tok.group(0):
+                continue
+            cleaned, had_line = _clean_path_token(tok.group(0))
+            allow_bare = _allow_bare_readme_here(scan_whole, tok.start(), tok.end())
+            if _path_matches_map(
+                    cleaned, mp, feat_suffix, skill_suffix, bare_base,
+                    had_line=had_line, allow_bare_readme=allow_bare):
+                return True
+
+        if mp in whole:
+            return True
+
+        if _aliases_full_hit(whole, alias_set):
+            return True
+        if _short_alias_hit(whole, alias_set):
+            return True
+    return False
 
 def evidence_files(evdir):
     out = []
