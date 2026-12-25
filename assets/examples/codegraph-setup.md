@@ -1,0 +1,43 @@
+# 代码图谱（`codegraph` / `spannercg`）接入
+
+> `scripts/codegraph_brief.py` 按这一页的配置出简报、只读参考和升档信号；为什么这样定见 `.factory/plan/codegraph-0.15.md`。
+
+## 开关 `FAC_CODEGRAPH`
+
+- `auto`（默认）：先给项目画像，自动选档；本机没装工具就平滑降级，不报错、不阻断。
+- `codegraph`：强制本地 `codegraph`，没装回退内置规则。
+- `spannercg`：强制 `spannercg`，没配通降到 `codegraph`，再降内置规则。
+- `off`：关掉，简报给空串。
+
+| 画像 | 档 | 动作 |
+|---|---|---|
+| 小仓、纯 Shell、文档仓（受支持代码文件不到 50 个） | Tier 3 | 只用内置规则，不建索引 |
+| 中大型单仓（受支持文件 50 个以上，没有跨仓拓扑） | Tier 1 | 装了 `codegraph` 就在 `info/exclude` 隔离下自动建索引 |
+| 多仓或超大仓（有 `.factory/topology.json`，或强类型文件 1,500 个以上） | Tier 2 | `spannercg` 配通就查跨仓入边 |
+
+## 写在哪
+
+- 项目 `.factory/config`：`FAC_CODEGRAPH`、`FAC_CODEGRAPH_AUTO_INIT`（`on`/`off`）、`FAC_CODEGRAPH_DEPTH`（1 到 5，默认 2）、`FAC_CODEGRAPH_BRIEF`（`on`/`off`）。
+- 本机 `~/.config/factory/config`：`FAC_CODEGRAPH_BIN`、`FAC_CODEGRAPH_TIMEOUT_S` 和 `FAC_SPANNERCG_BIN`、`FAC_SPANNERCG_ENDPOINT`、`FAC_SPANNERCG_PROJECT`、`FAC_SPANNERCG_INSTANCE`、`FAC_SPANNERCG_DATABASE`。端点、项目号只认本机这份，写进项目配置无效并告警。
+
+```ini
+# .factory/config（跟仓库走）
+FAC_CODEGRAPH=auto
+FAC_CODEGRAPH_DEPTH=2
+```
+
+```ini
+# ~/.config/factory/config（不进仓库，不写密钥）
+FAC_CODEGRAPH_TIMEOUT_S=5
+FAC_SPANNERCG_ENDPOINT=localhost:9010
+```
+
+## 联调
+
+```bash
+fac repo          # 体检：看画像落在哪一档、本机工具就绪没有
+fac split --graph # 拆活：并行任务之间有直接符号调用边时给【符号耦合提醒】
+fac fulltest      # 分级链路按图谱入边只升不降
+```
+
+工人拿到的简报不超过 45 行、3,200 字节，本机工作树里另有只读的 `_ref/codegraph-context.md`（已进 `info/exclude`，`git status` 保持干净）。两样只有相对路径、符号名、行号和 `caller -> callee` 方向；发出前过 `sanitize` 扫描，命中疑似密钥就整份丢弃。
