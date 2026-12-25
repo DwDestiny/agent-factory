@@ -1132,3 +1132,121 @@ git -C "$SP" config --unset push.followTags; git -C "$SP" tag -d leak >/dev/null
 ok "没有有效授权时把每种绕法挨个试一遍（手工写的 yes、别人的仓、组织的仓、fork、followTags 加标签加 --force、ensure 建仓），中转仓自始至终是空的" $?
 rm -rf "$RL0" "$T/rl0.made"; printf '%s\n' "$pol0" > "$CF/policy"
 
+# 16k. PR #71 重基回归：私有中转默认分支与自动建仓、resolve/check、大小写 URL 全脱敏、404 与 5xx/DNS 区分、FAC_RELAY_TIMEOUT 配置
+o15="$(git -C "$SP" remote get-url origin)"; cp "$CF/policy" "$T/pol15"
+if [ -f "$CF/config" ]; then cp "$CF/config" "$T/cfg15"; cfg15=yes; else cfg15=no; fi
+RL15="$T/rl15.git"; rm -rf "$RL15" "$T/rl15.made"; git init -q --bare "$RL15"
+R15() { PATH="$RL:$PATH" FAC_RELAY_REPO="${FAC_RELAY_REPO-fakeuser/fac-relay}" FAKE_SLUG="${FAKE_SLUG-fakeuser/fac-relay}" FAKE_MADE="$T/rl15.made" FAKE_URL="${FAKE_URL-$RL15}" FAKE_BARE="${FAKE_BARE-$RL15}" FAC_RELAY_TIMEOUT="${FAC_RELAY_TIMEOUT:-20}" "$@"; }
+git -C "$SP" remote set-url origin https://git.example.com/team/schedproj.git
+grant; rm -f "$T/rl15.made"; : > "$GH_LOG"
+FAKE_SLUG= R15 bash "$RLY" ensure > "$T/o15a" 2>&1; e15a=$?
+grep -q '^repo create fakeuser/fac-relay --private --add-readme ' "$GH_LOG" && [ "$(tail -n 1 "$T/o15a")" = "$RL15" ]; e15a_ok=$?
+: > "$GH_LOG"; R15 bash "$RLY" ensure > "$T/o15b" 2>&1; e15b=$?
+[ "$e15b" = 0 ] && [ "$(tail -n 1 "$T/o15b")" = "$RL15" ] && has "$(cat "$T/o15b")" '已经有了' && ! grep -q '^repo create' "$GH_LOG"; e15b_ok=$?
+printf 'relay-github=no\n' > "$CF/policy"; rm -f "$CF/policy.ack" "$T/rl15.made"; : > "$GH_LOG"
+FAKE_SLUG= R15 bash "$RLY" ensure > "$T/o15u" 2>&1; e15u=$?
+[ "$e15u" -ne 0 ] && has "$(cat "$T/o15u")" '没开 GitHub 中转' && ! grep -q '^repo create' "$GH_LOG" && [ ! -e "$T/rl15.made" ]; e15u_ok=$?
+grant; rm -f "$T/rl15.made"; : > "$GH_LOG"
+FAKE_SLUG= R15 bash "$RLY" resolve > "$T/o15c" 2>&1; e15c=$?
+[ "$e15c" = 0 ] && [ "$(sed -n 1p "$T/o15c")" = mode=relay ] && [ "$(sed -n 2p "$T/o15c")" = "url=$RL15" ] && [ "$(sed -n 3p "$T/o15c")" = "prefix=$PX" ] && [ "$(wc -l < "$T/o15c" | tr -d ' ')" = 3 ] && grep -q '^repo create fakeuser/fac-relay --private --add-readme ' "$GH_LOG"; e15c_ok=$?
+: > "$GH_LOG"; R15 bash "$RLY" resolve > "$T/o15d" 2>&1; e15d=$?
+[ "$e15d" = 0 ] && [ "$(sed -n 1p "$T/o15d")" = mode=relay ] && ! grep -q '^repo create' "$GH_LOG"; e15d_ok=$?
+git -C "$SP" remote remove origin; R15 bash "$RLY" resolve > "$T/o15e" 2>&1; e15e=$?
+[ "$e15e" = 0 ] && [ "$(sed -n 1p "$T/o15e")" = mode=relay ] && [ "$(sed -n 3p "$T/o15e")" = "prefix=$PX" ]; e15e_ok=$?
+git -C "$SP" remote add origin https://git.example.com/team/schedproj.git
+printf 'relay-github=no\n' > "$CF/policy"; rm -f "$CF/policy.ack" "$T/rl15.made"; : > "$GH_LOG"
+FAKE_SLUG= R15 bash "$RLY" resolve > "$T/o15n" 2>&1; e15n=$?
+[ "$e15n" -ne 0 ] && has "$(cat "$T/o15n")" '没开 GitHub 中转' && ! grep -q '^repo create' "$GH_LOG" && [ ! -e "$T/rl15.made" ]; e15n_ok=$?
+grant; rm -f "$T/rl15.made"; : > "$GH_LOG"
+FAKE_SLUG= FAKE_VIEW_ERR=1 R15 bash "$RLY" ensure > "$T/o15g" 2>&1; e15g=$?
+[ "$e15g" -ne 0 ] && has "$(cat "$T/o15g")" '查询失败' && ! grep -q '^repo create' "$GH_LOG" && [ ! -e "$T/rl15.made" ]; e15g_ok=$?
+: > "$GH_LOG"; FAKE_SLUG= FAKE_VIEW_ERR=dns R15 bash "$RLY" resolve > "$T/o15h" 2>&1; e15h=$?
+[ "$e15h" -ne 0 ] && has "$(cat "$T/o15h")" '查询失败' && ! grep -q '^repo create' "$GH_LOG" && [ ! -e "$T/rl15.made" ]; e15h_ok=$?
+[ "$e15a_ok" = 0 ] && [ "$e15b_ok" = 0 ] && [ "$e15u_ok" = 0 ] && [ "$e15c_ok" = 0 ] && [ "$e15d_ok" = 0 ] && [ "$e15e_ok" = 0 ] && [ "$e15n_ok" = 0 ] && [ "$e15g_ok" = 0 ] && [ "$e15h_ok" = 0 ]; e15all=$?
+ok "relay ensure/resolve：新建私有仓带 --private --add-readme，已有不建，无授权不建；resolve 输出 mode/url/prefix（无 origin 也算 relay）；404 才建，5xx/DNS 报查询失败且不建" $e15all
+# GitHub origin 直接走 origin，免授权免建仓，协议大小写与查询串/片段全部脱敏；地址残缺退非 0
+printf 'relay-github=no\n' > "$CF/policy"; rm -f "$CF/policy.ack"; : > "$GH_LOG"
+git -C "$SP" remote set-url origin "HTTPS://alice:hunter2@github.com/alice/schedproj.git?access_token=secret_tok_123#frag_tok_456"
+R15 bash "$RLY" resolve > "$T/o15f" 2>&1; e15f=$?
+[ "$e15f" = 0 ] && [ "$(sed -n 1p "$T/o15f")" = mode=origin ] && [ "$(sed -n 2p "$T/o15f")" = 'url=HTTPS://github.com/alice/schedproj.git' ] && [ "$(sed -n 3p "$T/o15f")" = 'prefix=' ] && ! has "$(cat "$T/o15f")" hunter2 && ! has "$(cat "$T/o15f")" secret_tok_123 && ! has "$(cat "$T/o15f")" access_token && ! has "$(cat "$T/o15f")" frag_tok_456 && ! grep -q '^repo create' "$GH_LOG"; e15f_ok=$?
+git -C "$SP" remote set-url origin 'HtTpS://bob:pw9@github.com/bob/schedproj.git?x=1#secret_frag'
+R15 bash "$RLY" resolve > "$T/o15f2" 2>&1; e15f2=$?
+[ "$e15f2" = 0 ] && [ "$(sed -n 2p "$T/o15f2")" = 'url=HtTpS://github.com/bob/schedproj.git' ] && ! has "$(cat "$T/o15f2")" pw9 && ! has "$(cat "$T/o15f2")" secret_frag && ! grep -q '^repo create' "$GH_LOG"; e15f2_ok=$?
+git -C "$SP" remote set-url origin https://git.example.com/team/schedproj.git
+FAKE_SLUG=fakeuser/fac-relay FAKE_URL='HTTPS://carol:pw@127.0.0.1:9/o/r?access_token=tok15#frag15' R15 bash "$RLY" url > "$T/o15ur" 2>&1; e15ur=$?
+[ "$e15ur" = 0 ] && [ "$(cat "$T/o15ur")" = 'HTTPS://127.0.0.1:9/o/r' ] && ! has "$(cat "$T/o15ur")" pw && ! has "$(cat "$T/o15ur")" tok15 && ! has "$(cat "$T/o15ur")" frag15; e15ur_ok=$?
+git -C "$SP" remote set-url origin https://github.com/onlyowner
+R15 bash "$RLY" resolve > "$T/o15i" 2>&1; e15i=$?
+[ "$e15i" -ne 0 ] && has "$(cat "$T/o15i")" '地址缺少 owner/repo'; e15i_ok=$?
+[ "$e15f_ok" = 0 ] && [ "$e15f2_ok" = 0 ] && [ "$e15ur_ok" = 0 ] && [ "$e15i_ok" = 0 ]; e15red=$?
+ok "GitHub origin 的 resolve 返回 mode=origin 且免授权免建仓；HTTPS/HtTpS 协议与凭证、查询串、片段全部脱敏；残缺地址退非 0" $e15red
+# A2：FAC_RELAY_TIMEOUT 读 config（去空白/\r），非法值退 2，环境变量优先
+git -C "$SP" remote set-url origin https://github.com/alice/schedproj.git
+printf 'FAC_RELAY_TIMEOUT=0\n' > "$CF/config"
+R15 env -u FAC_RELAY_TIMEOUT bash "$RLY" resolve > "$T/o15t1" 2>&1; t15a=$?
+[ "$t15a" = 2 ] && has "$(cat "$T/o15t1")" '超时变量不合法'; t15a_ok=$?
+printf 'FAC_RELAY_TIMEOUT=abc\n' > "$CF/config"
+R15 env -u FAC_RELAY_TIMEOUT bash "$RLY" resolve > "$T/o15t2" 2>&1; t15b=$?
+[ "$t15b" = 2 ] && has "$(cat "$T/o15t2")" '超时变量不合法'; t15b_ok=$?
+printf 'FAC_RELAY_TIMEOUT= 20 \r\n' > "$CF/config"
+R15 env -u FAC_RELAY_TIMEOUT bash "$RLY" resolve > "$T/o15t3" 2>&1; t15c=$?
+[ "$t15c" = 0 ] && has "$(cat "$T/o15t3")" 'mode=origin' && ! has "$(cat "$T/o15t3")" '超时变量不合法'; t15c_ok=$?
+printf 'FAC_RELAY_TIMEOUT=0\n' > "$CF/config"
+R15 bash "$RLY" resolve > "$T/o15t4" 2>&1; t15d=$?
+[ "$t15d" = 0 ] && has "$(cat "$T/o15t4")" 'mode=origin'; t15d_ok=$?
+if [ "$cfg15" = yes ]; then cp "$T/cfg15" "$CF/config"; else rm -f "$CF/config"; fi
+[ "$t15a_ok" = 0 ] && [ "$t15b_ok" = 0 ] && [ "$t15c_ok" = 0 ] && [ "$t15d_ok" = 0 ]; t15all=$?
+ok "FAC_RELAY_TIMEOUT：config 里 0/abc 退 2，空白和 \r 包着的 20 正常，环境变量合法值覆盖配置文件" $t15all
+# A1 check：gh 登录/权限、授权、候选仓状态一次说清；404 退 0 提示自动建但不真建；5xx/DNS 退非 0
+git -C "$SP" remote set-url origin https://git.example.com/team/schedproj.git
+grant; FAKE_GH_AUTH=no R15 bash "$RLY" check > "$T/o15k1" 2>&1; k15a=$?
+[ "$k15a" -ne 0 ] && has "$(cat "$T/o15k1")" 'gh auth login -s repo'; k15a_ok=$?
+FAKE_GH_SCOPES="'read:org'" R15 bash "$RLY" check > "$T/o15k2" 2>&1; k15b=$?
+[ "$k15b" -ne 0 ] && has "$(cat "$T/o15k2")" 'gh auth refresh -s repo'; k15b_ok=$?
+printf 'relay-github=no\n' > "$CF/policy"; rm -f "$CF/policy.ack"
+R15 bash "$RLY" check > "$T/o15k3" 2>&1; k15c=$?
+[ "$k15c" -ne 0 ] && has "$(cat "$T/o15k3")" '未授权中转' && has "$(cat "$T/o15k3")" 'fac resources --grant relay-github=yes --relay-ack'; k15c_ok=$?
+grant; rm -f "$T/rl15.made"; : > "$GH_LOG"
+FAKE_SLUG= R15 bash "$RLY" check > "$T/o15k4" 2>&1; k15d=$?
+[ "$k15d" = 0 ] && has "$(cat "$T/o15k4")" '尚未创建' && has "$(cat "$T/o15k4")" '自动新建私有仓' && ! grep -q '^repo create' "$GH_LOG"; k15d_ok=$?
+: > "$GH_LOG"; FAKE_SLUG=fakeuser/fac-relay R15 bash "$RLY" check > "$T/o15k5" 2>&1; k15e=$?
+[ "$k15e" = 0 ] && has "$(cat "$T/o15k5")" '已存在且合规' && ! grep -q '^repo create' "$GH_LOG"; k15e_ok=$?
+FAKE_SLUG= FAKE_VIEW_ERR=1 R15 bash "$RLY" check > "$T/o15k6" 2>&1; k15f=$?
+[ "$k15f" -ne 0 ] && has "$(cat "$T/o15k6")" '查询失败' && ! grep -q '^repo create' "$GH_LOG"; k15f_ok=$?
+FAKE_SLUG= FAKE_VIEW_ERR=dns R15 bash "$RLY" check > "$T/o15k7" 2>&1; k15g=$?
+[ "$k15g" -ne 0 ] && has "$(cat "$T/o15k7")" '查询失败' && ! grep -q '^repo create' "$GH_LOG"; k15g_ok=$?
+git -C "$SP" remote set-url origin https://github.com/onlyowner; grant
+R15 bash "$RLY" check > "$T/o15k8" 2>&1; k15h=$?
+[ "$k15h" -ne 0 ] && has "$(cat "$T/o15k8")" '地址缺少 owner/repo'; k15h_ok=$?
+[ "$k15a_ok" = 0 ] && [ "$k15b_ok" = 0 ] && [ "$k15c_ok" = 0 ] && [ "$k15d_ok" = 0 ] && [ "$k15e_ok" = 0 ] && [ "$k15f_ok" = 0 ] && [ "$k15g_ok" = 0 ] && [ "$k15h_ok" = 0 ]; k15all=$?
+ok "relay check：未登录提示 gh auth login -s repo，缺权限提示 gh auth refresh -s repo，未授权说明补法；404 退 0 提示自动新建但不建，已存在合规退 0，5xx/DNS 报查询失败退非 0；残缺地址退非 0" $k15all
+git -C "$SP" remote set-url origin "$o15"; cp "$T/pol15" "$CF/policy"; rm -f "$CF/policy.ack"
+rm -rf "$RL15" "$T/rl15.made" "$T/pol15" "$T/cfg15"
+
+# 16l. v015 审查回归：ssh/git 地址里的口令也不分协议抹掉；中转仓名含 -404 时 HTTP 502 不误当 404 去建仓
+o16="$(git -C "$SP" remote get-url origin)"; cp "$CF/policy" "$T/pol16"
+RL16="$T/rl16.git"; rm -rf "$RL16" "$T/rl16.made"; git init -q --bare "$RL16"
+R16() { PATH="$RL:$PATH" FAC_RELAY_REPO="${FAC_RELAY_REPO-fakeuser/fac-relay}" FAKE_SLUG="${FAKE_SLUG-fakeuser/fac-relay}" FAKE_MADE="$T/rl16.made" FAKE_URL="${FAKE_URL-$RL16}" FAKE_BARE="${FAKE_BARE-$RL16}" FAC_RELAY_TIMEOUT=20 "$@"; }
+r16bad=""
+r16one() {   # <origin> <期望输出行> <不该出现的字>…：GitHub origin 的 resolve 免授权，直接量打印出来的地址
+  local u="$1" want="$2" bad; shift 2
+  git -C "$SP" remote set-url origin "$u"
+  R16 bash "$RLY" resolve > "$T/o16red" 2>&1 || { r16bad="$r16bad${u%%://*}退出非0 "; return; }
+  [ "$(sed -n 2p "$T/o16red")" = "$want" ] || r16bad="$r16bad${u%%://*}地址没脱敏 "
+  for bad in "$@"; do ! grep -qF "$bad" "$T/o16red" || r16bad="$r16bad${u%%://*}漏出$bad "; done
+}
+r16one 'ssh://git:secret@github.com/o/r' 'url=ssh://github.com/o/r' 'git:secret' secret
+r16one 'git://u:p@github.com/o/r' 'url=git://github.com/o/r' 'u:p'
+r16one 'HtTpS://u:p@github.com/o/r?a=1#h' 'url=HtTpS://github.com/o/r' 'u:p' 'a=1' '#h'
+[ -z "$r16bad" ]; r16red=$?
+ok "relay resolve 脱敏回归：ssh:// 和 git:// 的口令也抹掉，HtTpS 的口令、查询串和片段也抹掉（退出 0）" $r16red
+
+git -C "$SP" remote set-url origin https://git.example.com/team/schedproj.git
+grant; rm -f "$T/rl16.made"; : > "$GH_LOG"
+FAC_RELAY_REPO=fakeuser/relay-404 FAKE_SLUG= FAKE_VIEW_ERR=502 R16 bash "$RLY" ensure > "$T/o16q" 2>&1; q16=$?
+[ "$q16" -ne 0 ] && has "$(cat "$T/o16q")" '查询失败' && ! grep -q '^repo create' "$GH_LOG" && [ ! -e "$T/rl16.made" ]; q16ok=$?
+ok "中转仓名含 -404：gh 返回 HTTP 502 时报查询失败、退出非 0，0 次调用 repo create" $q16ok
+
+git -C "$SP" remote set-url origin "$o16"; cp "$T/pol16" "$CF/policy"; rm -f "$CF/policy.ack"
+rm -rf "$RL16" "$T/rl16.made" "$T/pol16"
+

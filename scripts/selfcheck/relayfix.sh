@@ -17,6 +17,20 @@ have() { [ -n "${FAKE_SLUG:-}" ] || [ -e "${FAKE_MADE:-/nonexistent}" ]; }
 no404() { echo "HTTP 404: Not Found (https://api.github.com/repos/$1)" >&2; exit 1; }
 fo="${FAKE_OWNER:-fakeuser}"; fn="${FAKE_NAME:-${3##*/}}"
 c="$1 $2"; [ "$1" = api ] && c="$1 $ep"
+if [ "$c" = "auth status" ]; then
+  if [ "${FAKE_GH_AUTH:-yes}" = no ]; then echo "You are not logged into any GitHub hosts." >&2; exit 1; fi
+  echo "Logged in to github.com account ${FAKE_LOGIN:-fakeuser}"
+  echo "Token scopes: '${FAKE_GH_SCOPES:-repo, read:org}'"
+  exit 0
+fi
+if [ "$c" = "repo view" ] && [ -n "${FAKE_VIEW_ERR:-}" ]; then
+  case "$FAKE_VIEW_ERR" in
+    dns) echo "error connecting to api.github.com: dial tcp: lookup api.github.com: no such host" >&2; exit 1;;
+    404) echo "HTTP 404: Not Found (https://api.github.com/repos/$3)" >&2; exit 1;;
+    502) echo "HTTP 502: Bad Gateway (https://api.github.com/repos/$3)" >&2; exit 1;;
+    *) echo "HTTP 500: Internal Server Error (https://api.github.com/repos/$3)" >&2; exit 1;;
+  esac
+fi
 case "$c" in
   "api user") echo "${FAKE_LOGIN:-fakeuser}";;
   "api users/"*) echo "${FAKE_OTYPE:-User}";;
