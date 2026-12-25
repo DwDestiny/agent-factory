@@ -5,6 +5,7 @@ rm -rf "$CF/leases" "$CF/probe" .factory/queue .factory/pump; rm -f "$CF/places"
 printf 'FAC_UI=no\n' > .factory/config
 awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory
 export FAC_ENGINES="enga engb"
+legacy_start_ready
 
 waitfor() { local i; for i in $(seq 1 $(( ${2:-240} * 5 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 clnflow() { rm -rf .factory/queue .factory/pump "$CF/leases"; rm -rf _tmp/wt-fa* _tmp/wt-fb* _tmp/wt-fc* _tmp/factory/fa* _tmp/factory/fb* _tmp/factory/fc* _tmp/factory/accepts.tsv; }
@@ -234,7 +235,7 @@ has "$fe" "rework=enga" && has "$fe" "judge=engb" && has "$fe" "judgenot=enga" &
 
 # f8. 超大拒收、依赖没合不派、类型时限和缺省资源；FAC_FLOW=off 时依赖照旧认 ready（负向核对：61 分照派、ready 依赖在新口径放行，红）
 fdisp="$(python3 - "$H" <<'PY' 2>&1
-import os,sys,tempfile,time
+import os,subprocess,sys,tempfile,time
 sys.path.insert(0,sys.argv[1]+"/scripts"); import pump,placing,flow
 os.environ["FAC_ENGINES"]="enga engb"; os.environ.pop("FAC_FLOW",None); os.environ.pop("FAC_WIDTH",None)
 placing.origin_url=lambda root:""; placing.read_leases=lambda: []
@@ -242,8 +243,11 @@ pump.placement_check=lambda *a,**k:(True,"",{"name":"本机","type":"local"})
 pump.pick_engine=lambda *a,**k:"enga"
 launched=[]
 pump.launch=lambda root,job,spec,st,children,step_mode=False:(launched.append(job) or True)
-root=tempfile.mkdtemp(); os.makedirs(os.path.join(root,".factory","queue"))
-os.makedirs(os.path.join(root,"_tmp","factory")); open(os.path.join(root,"_tmp","factory",".legacy-start"),"w").close()   # 老项目：开工闸只提示不拦（beta.12 起泵收活先过开工闸，夹具照 0.11 那边的写法标一下）
+tmpd=tempfile.mkdtemp(); root=os.path.join(tmpd,"r"); subprocess.run(["git","clone","-q",os.getcwd(),root],check=True)   # 复制已补齐开工的夹具（含 .factory 与验收 skill），开工闸才放行
+os.makedirs(os.path.join(root,".factory","queue"))
+os.makedirs(os.path.join(root,"_tmp","factory","receipts"))
+open(os.path.join(root,"_tmp","factory","landed.tsv"),"w").write("2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0\n")
+open(os.path.join(root,"_tmp","factory","receipts","v2-legacy-ready"),"w").write("VERIFIED\t2026-01-02T00:00:00Z\tfactory-legacy-ready\tenga\tv2\t1\thash\tsha\n")
 def q(name,extra=""):
     d=os.path.join(root,".factory","queue",name); os.makedirs(d)
     open(os.path.join(d,"brief.md"),"w",encoding="utf-8").write("角色：作者\n资源：cpu=0.5 mem=1\n地盘：z/%s/**\n%s\n# x\n## 判据\n- 一\n- 二\n"%(name,extra))

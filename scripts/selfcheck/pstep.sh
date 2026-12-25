@@ -96,6 +96,7 @@ echo "$rc" > "$out/rc"; exit "$rc"
 E
 cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
+legacy_start_ready
 qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
 runstep() { bash "$F" pump --step --max "${1:-1}" > "$T/step.out" 2>&1; }
 hasf() { grep -qF -- "$2" <<<"$1"; }
@@ -364,6 +365,7 @@ cln; clnef; rm -rf _tmp/wt-pef401 _tmp/factory/pef401
 #      （负向核对：不看 engine-fault.txt，变“环境失败”而没有这条事件，红；不去重，连走几步第二条出现，红）
 cln; clnef
 qjob pefexpl 调研 zcode 0.5 ""
+legacy_m2_cache zcode
 FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef3a" 2>&1; waitfor '[ -f _tmp/factory/pefexpl/out-zcode/rc ]' 60; gone
 FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef3b" 2>&1; s3=$?
 grep -q '"reason": "没有别家可派"' .factory/pump/events.jsonl && grep -q '试过 zcode（上游故障：明说 relay 502）' .factory/pump/events.jsonl; n1=$?
@@ -385,6 +387,7 @@ PYDUP
 n4=$?
 [ "$s3$n1$n2$n3$n4" = 00000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse3 步=$s3 事件=$n1 去重=$n2 留队=$n3 一小时=$n4--"; cat "$T/ef3a" "$T/ef3b" .factory/pump/events.jsonl 2>/dev/null; }
 ok "工人故障·没有别家才叫醒：一句话列试过谁和原因；同一句话一小时最多一次，连走几步不重复" $rr
+legacy_m2_cache "zcode devin"
 cln; clnef; rm -rf _tmp/wt-pefexpl _tmp/factory/pefexpl
 
 # pse4. 上游故障 10 分钟内在两件活上倒第 2 次：zcode 全厂歇 15 分钟；把冷却拨到点后只放一件试，试成彻底清账，试用中另一件不偷跑
@@ -418,6 +421,7 @@ print("trial ok")
 PYTR
 t1=$?
 qjob pefwait 调研 zcode 0.5 ""
+legacy_m2_cache zcode
 FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef4wait" 2>&1
 [ -f .factory/queue/pefwait/brief.md ] && [ ! -e _tmp/factory/pefwait/out-zcode/rc ]; t2=$?
 waitfor '[ -f _tmp/factory/pefheal-slow/out-zcode/rc ]' 200; gone; runstep 0
@@ -431,6 +435,7 @@ PYOK
 t3=$?
 python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; r=sys.argv[2]; pump.mark_read(r, max([int(e.get("id",0)) for e in pump.unread_events(r)] or [0]))' "$H" "$PWD"   # 主控把工人故障那几条读掉了（fac pump 等事件时做的事）：0.12 的泵按类型派活，等主控处理的件（没读的事件算）满 3 个就刹车、不放新活
 FAC_ENGINES=zcode bash "$F" pump --step --max 1 > "$T/ef4after" 2>&1; waitfor '[ -e _tmp/factory/pefwait/out-zcode ]' 120; t4=$?
+legacy_m2_cache "zcode devin"
 grep -q '工人冷却：zcode' "$T/ef4b"; t5=$?
 [ "$c1$c2$t1$t2$t3$t4$t5" = 0000000 ]; rr=$?; [ $rr = 0 ] || { echo "--pse4 冷却=$c1$c2 试登=$t1 不偷跑=$t2 清账=$t3 再派=$t4 日志=$t5--"; cat "$T/ef4b" "$T/ef4trial" "$T/ef4wait" "$T/ef4after"; ls -la "$CF/engine-faults" "$CF/cooldown" 2>/dev/null; }
 ok "工人故障·同一家两件活倒 2 次全厂歇；到点只放一件试，试成彻底清掉" $rr
@@ -496,12 +501,13 @@ qjob pefdownj 作者 devin 0.5 ""; runstep 1; waitfor '! ls "$CF/leases" 2>/dev/
 python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("author_done",{}).get("pefdownj") else 1)'; j1=$?
 rm -rf .factory/queue/pefdownj-审查 .factory/queue/pefdownj-验收
 export FAC_ENGINES="zcode devin pi"
+legacy_m2_cache "zcode devin pi"
 qjob pefdownj-审查 审查 zcode 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pefdownj-审查/out-zcode/rc ]' 60; j2=$?; gone
 runstep 1; cp "$T/step.out" "$T/ef7a"; j3=$?
 waitfor '[ -f _tmp/factory/pefdownj-审查/out-pi/rc ]' 60; j4=$?; gone; runstep 0
 grep -q '^派：pefdownj-审查（pi' "$T/ef7a" && ! grep -q '^派：pefdownj-审查（devin' "$T/ef7a" && grep -q 'zcode 下架，已换 pi' "$T/ef7a"; j5=$?
-cln; clnef; rm -f "$EN/pi"; export FAC_ENGINES="zcode devin"; rm -rf _tmp/wt-pefdownj _tmp/wt-pefdownj-审查 _tmp/factory/pefdownj _tmp/factory/pefdownj-审查
+cln; clnef; rm -f "$EN/pi"; export FAC_ENGINES="zcode devin"; legacy_m2_cache "zcode devin"; rm -rf _tmp/wt-pefdownj _tmp/wt-pefdownj-审查 _tmp/factory/pefdownj _tmp/factory/pefdownj-审查
 qjob pefdownk 作者 devin 0.5 ""; runstep 1; waitfor '! ls "$CF/leases" 2>/dev/null | grep -q pefdownk' 60; gone; runstep 0
 python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("author_done",{}).get("pefdownk") else 1)'; j6=$?
 rm -rf .factory/queue/pefdownk-审查 .factory/queue/pefdownk-验收
@@ -531,12 +537,14 @@ cln; clnef; rm -rf _tmp/wt-pefboth _tmp/factory/pefboth
 #      （负向核对：wake_fingerprint 不去钟点，第二条“额度尽”出现，红；append_event 不拦同一句，第二条出现，红）
 cln; clnef
 qjob pefpqout 调研 zcode 0.5 ""
+legacy_m2_cache zcode
 unhold() { python3 -c 'import json,sys; p=".factory/pump/state.json"; d=json.load(open(p, encoding="utf-8")); d.get("quota_hold",{}).pop(sys.argv[1],None); json.dump(d,open(p,"w",encoding="utf-8"))' "$1"; }
 for s in 900 960 1020 1080; do FAC_ENGINES=zcode runstep 1; gone; FAC_ENGINES=zcode FAC_PUMP_QUOTA_RETRY_S=$s runstep 0; unhold pefpqout; done
 [ "$(efevr pefpqout "额度尽第 4 次")" = 1 ] && [ "$(grep -c '"job": "pefpqout"' .factory/pump/events.jsonl)" = 1 ] && ! grep -q '"job": "pefpqout", "reason": "额度尽"' .factory/pump/events.jsonl; g1=$?   # 同一件活只留最新一条：第 4 次那条顶掉前面一小时的“额度尽”
 g2=0
 [ "$g1$g2" = 00 ]; rr=$?; [ $rr = 0 ] || { echo "--pse9 一小时一条=${g1} 第4次=${g2}--"; cat .factory/pump/events.jsonl 2>/dev/null; }
 ok "重复叫醒·额度路：同一件活额度退回来再派再退，每次钟点不同，一小时“额度尽”只写一条；连着第 4 次那句照写" $rr
+legacy_m2_cache "zcode devin"
 cln; clnef; rm -rf _tmp/wt-pefpqout _tmp/factory/pefpqout
 
 # psb. 主检出 .factory 不一致走队列这条路（调度室叫的一步）：挂起单件，事件第一句是闸的原话、带着该加的那一行、日志路径在后面；
@@ -817,7 +825,7 @@ cat > _tmp/factory/audit-custom/brief.md <<'EOFR172B'
 工作树：.
 # 审查
 EOFR172B
-printf 'x\tv\tfactory-proto69-blocked\t0\t0\t0\n' > _tmp/factory/landed.tsv
+printf 'x\tv\tfactory-proto69-blocked\t0\t0\t0\n' >> _tmp/factory/landed.tsv
 r172now=$(date +%s); printf '%s\trelrev681\n%s\tdesign69-r4\n%s\tproto69-blocked-short\n%s\taudit-custom\n%s\tlivefeat\n' "$r172now" "$r172now" "$r172now" "$r172now" "$r172now" > .factory/queue/ready.tsv
 runstep 0; r172a=$?
 python3 - <<'PYR172'
@@ -1217,7 +1225,7 @@ cln
 # ps21. 两半联调：真的常驻循环叫真的 fac pump --step，不用替身。两个在册项目各自的活都派出去、收回来；循环被杀，在跑的活不受影响，
 #       重新起来接着收、不重派；调度室在跑时 fac pump 不派活，等到事件打出来就退
 #       （负向核对：dispatch.py 的 step_argv 少了 --step，泵自己循环不返回，两件都收不回，红；重启不认 inflight，pjslow 派两次，红）
-cln; rm -rf "$CF/dispatch" "$T/r2"; mkdir -p "$CF/dispatch"; git clone -q "$(git remote get-url origin)" "$T/r2" 2>/dev/null; mkdir -p "$T/r2/.factory" "$T/r2/_tmp/factory"; : > "$T/r2/_tmp/factory/.legacy-start"; cp .factory/goal.md .factory/config "$T/r2/.factory/"
+cln; rm -rf "$CF/dispatch" "$T/r2"; mkdir -p "$CF/dispatch"; git clone -q "$(git remote get-url origin)" "$T/r2" 2>/dev/null; mkdir -p "$T/r2/.factory" "$T/r2/_tmp/factory"; cp .factory/goal.md .factory/config "$T/r2/.factory/"; legacy_start_ready --root "$T/r2" --engines "$FAC_ENGINES"
 jroom() { env -u FAC_NO_QUEUE FAC_DISPATCH_ROUND_S=1 FAC_DISPATCH_POLL=0.2 FAC_DISPATCH_VERBOSE=1 bash "$F" dispatch run >> "$T/room.out" 2>&1 & JR=$!; }
 jstop() { [ -n "${JR:-}" ] && { pkill -P "$JR" 2>/dev/null; kill "$JR" 2>/dev/null; wait "$JR" 2>/dev/null; }; JR=""; return 0; }
 : > "$T/room.out"; for d in "$PWD" "$T/r2"; do (cd "$d" && pwd -P) >> "$CF/dispatch/projects"; done
@@ -1258,6 +1266,7 @@ exit 1
 EW
 chmod +x "$EN/w"
 oldpf="$FAC_ENGINES"; export FAC_ENGINES=w   # 这里专测等额度这条队；有别家能接会马上换（另有用例）
+legacy_m2_cache w
 export FAC_QUOTA_POLL=0.2 FAC_QUOTA_JITTER=0
 regq() { [ -n "$(ls _tmp/factory/quota-wait/$1@w 2>/dev/null)" ]; }
 supq() { python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["inflight"][sys.argv[2]].get("superseded") else 1)' .factory/pump/state.json "$1"; }
@@ -1326,6 +1335,7 @@ unset W_SLEEP
 killsteps; cln; rm -f "$CF/cooldown/w"; rm -rf _tmp/factory/quota-wait _tmp/wt-psq3 _tmp/factory/psq3
 unset FAC_QUOTA_POLL FAC_QUOTA_JITTER
 export FAC_ENGINES="$oldpf"
+legacy_m2_cache "$FAC_ENGINES"
 
 cln; rm -rf "$CF/dispatch"; printf 'FAC_UI=no\n' > .factory/config
 
@@ -1344,6 +1354,7 @@ printf '没做成\n' > "$out/stdout.txt"; echo 1 > "$out/rc"; exit 1
 EPF
 chmod +x "$EN/pfree"
 oldeng="$FAC_ENGINES"; export FAC_ENGINES="pfree devin"
+legacy_m2_cache "$FAC_ENGINES"
 qjob pfreej 作者 pfree 0.5 ""
 runstep 1; waitfor '[ -f _tmp/factory/pfreej/out-pfree/rc ]' 60; a=$?; gone
 runstep 1
@@ -1365,6 +1376,7 @@ echo "--ps23 acc a=$a b=$b c=$c"
 [ $r2 = 0 ] || { cat "$T/step.out"; cat .factory/pump/events.jsonl 2>/dev/null | tail -5; ls -la _tmp/factory/paccnv 2>/dev/null; }
 ok "泵一步·免费作者验收没过：同一件活记 free-failed，下一次换订阅的" $r2
 export FAC_ENGINES="$oldeng"
+legacy_m2_cache "$FAC_ENGINES"
 rm -f "$EN/pfree"; cln; rm -rf _tmp/factory/pfreej _tmp/factory/paccnv _tmp/factory/paccnv-验收 _tmp/wt-pfreej _tmp/wt-paccnv _tmp/wt-paccnv-验收 "$CF/cooldown/pfree" "$CF/near-limit/pfree"
 
 # A1-A6. 叫醒账：过期的按现在状态判（判断只在 scripts/wakes.py），同一件活只留最新一条，同一句没读只记次数，

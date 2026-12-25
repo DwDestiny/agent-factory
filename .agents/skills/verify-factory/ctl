@@ -24,16 +24,26 @@ setup)
   case "$gd" in .git|"$w/project/.git") ;; *) echo "夹具 git 目录不对，停下：$gd" >&2; exit 1;; esac
   git symbolic-ref HEAD refs/heads/main
   echo seed > seed.txt; printf '_tmp/\n' > .gitignore
-  # 夹具是别的功能的原料，不走开工流程：署名写进项目自己的配置（后面的步骤不带 GIT_CONFIG_GLOBAL），并标成老项目（scripts/start.py 的 .legacy-start）。
-  # 验开工流程本身不用这个夹具，见 scripts/selfcheck/start.sh
+  # 夹具是别的功能的原料；按 0.14.0+ 开工硬拦要的已开工老项目搭齐：验收 skill、目标、版本，先随初始化提交推上主线。
   git config user.name verify-factory; git config user.email verify-factory@example.invalid; git config commit.gpgsign false
-  mkdir -p _tmp/factory; : > _tmp/factory/.legacy-start
-  git add seed.txt .gitignore; git commit -qm seed; git push -q origin HEAD:main; git fetch -q origin
+  mkdir -p .agents/skills/verify-x/features .factory
+  printf -- '---\nname: verify-x\ndescription: 验收 x\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-x/SKILL.md
+  printf '# 功能地图\n- [下单](order.md)\n' > .agents/skills/verify-x/features/README.md
+  printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-x/features/order.md
+  awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$root/assets/templates/goal.md" > .factory/goal.md
+  cat > .factory/versions.md <<'EV'
+# 版本规划：verify-factory 夹具
+
+| 版本 | 发完谁能做成什么 | 含哪几件 | 怎样算完 | 状态 |
+|---|---|---|---|---|
+| v1 | 能用 | 1 | 走通 | 在做 |
+EV
+  git add seed.txt .gitignore .agents .factory; git commit -qm seed; git push -q origin HEAD:main; git fetch -q origin
   for eng in fakealpha fakebeta; do cat > "$w/home/.config/factory/engines/$eng" <<'F'
 #!/usr/bin/env bash
 # VERIFY_FACTORY_FAKE：只读任务书写固定报告，不调任何真工人 CLI。
 [ -s "$2" ] || { echo missing-brief > "$3/stderr.txt"; exit 7; }
-grep -q 'VERIFY_FACTORY_BRIEF' "$2" || { echo brief-missing-marker > "$3/stderr.txt"; exit 8; }
+grep -q 'VERIFY_FACTORY_BRIEF' "$2" || grep -q '只回一句话' "$2" || { echo brief-missing-marker > "$3/stderr.txt"; exit 8; }
 printf 'VERIFY_FACTORY_WORKER_OK\n' > "$3/stdout.txt"
 # 验收活（任务书带 VERIFY_FACTORY_ACCEPT）：照真验收人的样子把 verdict 和证据写进工作树 _tmp/evidence/。verdict 的写法见 references/acceptance-verify.md「交什么」：
 # 结论、这一轮的令牌（抄任务书头部的“轮次：”）、验收 skill 体检的退出码（夹具没有体检这步，写 0）、没走到的地图行
@@ -44,6 +54,21 @@ if grep -q 'VERIFY_FACTORY_ACCEPT' "$2"; then
 fi
 F
     chmod +x "$w/home/.config/factory/engines/$eng"; done
+  # 老版本交付账本与匹配的 VERIFIED v2 回执：P6 认它们是已试跑走完的证据
+  mkdir -p _tmp/factory/receipts
+  printf '2026-01-01T00:00:00Z\t0.10.0\tfactory-legacy-ready\t1\t1\t0\n' > _tmp/factory/landed.tsv
+  printf 'VERIFIED\t2026-01-02T00:00:00Z\tfactory-legacy-ready\tfakealpha\tv2\t1\thash\tsha\n' > _tmp/factory/receipts/v2-legacy-ready
+  # 真跑一遍 fac start 过 M2–P6，留下 M2 缓存和 _tmp/factory/start.json；全程隔离，不碰真 HOME 和全局 git 配置
+  if ! env -u FAC_INTERNAL HOME="$w/home" FAC_HOME="$w/home/.config/factory" XDG_CONFIG_HOME="$w/home/.config" \
+      XDG_RUNTIME_DIR="$w/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
+      bash "$root/scripts/fac" start > "$w/fac-start.log" 2>&1; then
+    cat "$w/fac-start.log" >&2; exit 1
+  fi
+  # fac start 的 P1 会自动补 .factory/config 等：提交推回 origin/main，保证夹具工作树干净
+  git add -A -- .factory
+  if ! git diff --cached --quiet; then git commit -qm '开工夹具配置'; git push -q origin HEAD:main; fi
+  git fetch -q origin
+  [ -z "$(git status --porcelain)" ] || { echo "夹具工作树不干净：$(git status --porcelain)" >&2; exit 1; }
   cat > "$v/env" <<EON
 FACTORY_ROOT='$root'
 VF='$v'
