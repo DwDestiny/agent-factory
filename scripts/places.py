@@ -934,10 +934,15 @@ def is_place_disabled(name, typ=""):
 
 def blocked_local_clis():
     """本机不许用的 CLI（小写集合）：YCP_BLOCKED_HARNESSES（YCP 那边的通用名字）、FAC_BLOCKED_CLIS（环境变量、这台机器的 config），
-    逗号或空白分隔。没设、读不到是空集合。"""
-    return {x.lower() for x in _name_tokens((os.environ.get("YCP_BLOCKED_HARNESSES") or "",
-                                             os.environ.get("FAC_BLOCKED_CLIS") or "",
-                                             _cfg_value("FAC_BLOCKED_CLIS")))}
+    逗号或空白分隔。路径条目另外归一到去掉目录的名字、展开 ~ / 解开软链后的真文件名，软链别名绕不过去。没设、读不到是空集合。"""
+    out = set()
+    for x in _name_tokens((os.environ.get("YCP_BLOCKED_HARNESSES") or "",
+                           os.environ.get("FAC_BLOCKED_CLIS") or "",
+                           _cfg_value("FAC_BLOCKED_CLIS"))):
+        out.add(x.lower())
+        if "/" in x or "\\" in x or x.startswith("~"):
+            out |= {n.lower() for n in _exe_names(x)}
+    return out
 
 
 def _command_words(text):

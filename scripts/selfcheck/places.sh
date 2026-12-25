@@ -1228,6 +1228,43 @@ ok "本机 CLI 策略·环境变量最高优先：ENGINE_CMD=fakeblk 与 ENGINE_
 rm -f "$PLAIN"
 rm -f "$HOME/.config/factory/config" "$HOME/.config/factory/engines.d/cfgeng.env" "$ENX/blkeng" "$ALIAS"
 
+# 10g-b2. T04 封禁路径条目归一到 basename 与软链真名：YCP_BLOCKED_HARNESSES=<绝对路径>/realcli 时，
+#         同一条 PATH 上的软链别名 aliascli 按 harness 或 command 调用都命中封禁；纯命令名精确集合不变；
+#         指向别的文件的路径不误伤。（负向核对：blocked_local_clis 不归一 _exe_names 时 aliascli 两次都漏，红）
+RB="$T/blkpath"; rm -rf "$RB"; mkdir -p "$RB/real" "$RB/bin"
+cat > "$RB/real/realcli" <<'E'
+#!/bin/sh
+exit 0
+E
+chmod +x "$RB/real/realcli"
+ln -s "$RB/real/realcli" "$RB/bin/aliascli"
+PATH="$RB/bin:$PATH" python3 - "$H" "$RB" <<'PY_BLKPATH'
+import os,sys
+H,RB=sys.argv[1],sys.argv[2]
+sys.path.insert(0,H+"/scripts")
+import places
+os.environ.pop("FAC_BLOCKED_CLIS",None)
+real=os.path.join(RB,"real","realcli")
+os.environ["YCP_BLOCKED_HARNESSES"]=real
+b=places.blocked_local_clis()
+assert "realcli" in b, b
+assert places.resolve_blocked_local_harness(harness="aliascli")=="realcli", places.resolve_blocked_local_harness(harness="aliascli")
+assert places.resolve_blocked_local_harness(command="aliascli --version")=="realcli", places.resolve_blocked_local_harness(command="aliascli --version")
+# 封的是指向 realcli 的软链路径：同样解开到真名 realcli，aliascli 也拦得住
+os.environ["YCP_BLOCKED_HARNESSES"]=os.path.join(RB,"bin","aliascli")
+assert "realcli" in places.blocked_local_clis(), places.blocked_local_clis()
+assert places.resolve_blocked_local_harness(harness="aliascli") in ("realcli","aliascli"), places.resolve_blocked_local_harness(harness="aliascli")
+# 纯命令名保持原样精确集合，不把别的名字带进来
+os.environ["YCP_BLOCKED_HARNESSES"]="FakeBlk, claude"
+assert places.blocked_local_clis()=={"fakeblk","claude"}, places.blocked_local_clis()
+# 负向：路径封的是另一个文件时，aliascli 不误伤
+os.environ["YCP_BLOCKED_HARNESSES"]=os.path.join(RB,"real","othercli")
+assert places.resolve_blocked_local_harness(harness="aliascli")=="", places.resolve_blocked_local_harness(harness="aliascli")
+PY_BLKPATH
+blkp_v=$?
+ok "T04 路径封禁归一：YCP_BLOCKED_HARNESSES=<绝对路径>/realcli 时 blocked_local_clis 含 realcli，PATH 上的软链别名 aliascli 按 harness 与 command 调用均命中封禁；封禁条目本身是软链路径时也归一到真名；纯命令名精确集合与无关路径负向不误伤" $blkp_v
+rm -rf "$RB"
+
 # 10g-c. 变体自己没 .env，头部写“# 同一家：ember”+“# 用的命令：pi”：ENGINE_CMD 按 engine-lib.sh 顺序读到 engines.d/pi.env（用的命令那一层）；
 #        没有用的命令、只有包装脚本调本家 pi 的，一样读到 pi.env；都没有才看本家 ember.env。
 #        （负向核对：_engine_env_sources 只留 <engine>.env 与本家那一层，下面三条都红）

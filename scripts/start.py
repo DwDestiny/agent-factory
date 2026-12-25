@@ -554,8 +554,15 @@ def check_p1(root):
     if irc == 0:
         ev.append("_tmp 已忽略")
     else:
-        bad.append("_tmp 没被忽略")
-        todo.append("把 _tmp/ 写进 .gitignore 或 .git/info/exclude")
+        lrc, lso, _ = run(["git", "-C", root, "ls-files", "--", "_tmp"], cwd=root)
+        tracked = [x.strip() for x in (lso or "").splitlines() if x.strip()] if lrc == 0 else []
+        if tracked:
+            bad.append("`_tmp/` 内有文件已被 Git 追踪（例如 %s），忽略规则对已追踪文件不生效" % "、".join("`%s`" % x for x in tracked[:3]))
+            todo.append("`git rm -r --cached "
+                        "_tmp`（保留本地文件，只取消 Git 追踪），再提交后重跑 `fac start`")
+        else:
+            bad.append("_tmp 没被忽略")
+            todo.append("把 _tmp/ 写进 .gitignore 或 .git/info/exclude")
     # 队列和泵的状态是本机运行态，不进 Git：不写进忽略，下面叫人敲的 git add .factory 会把它们一起提交
     for d in (".factory/queue/", ".factory/pump/"):
         if run(["git", "-C", root, "check-ignore", "-q", d], cwd=root)[0] != 0:
