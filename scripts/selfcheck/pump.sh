@@ -296,8 +296,8 @@ stop_pump; killgrp "$fpid"
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; [ -f _tmp/factory/landed.tsv ] && { awk '!/factory-depA/' _tmp/factory/landed.tsv > _tmp/factory/landed.tsv.tmp; mv _tmp/factory/landed.tsv.tmp _tmp/factory/landed.tsv; }
 
 # 33. 闸门拦下（没写退出码）：不是环境失败，叫醒带闸门原话，任务书回队
-# 0.14.0 起缺 goal.md 会先被开工硬拦挡住；为了照旧走到 fac run 的目标闸，这里留一条本件的开工放行和作者账
-rm -f .factory/goal.md; commit_factory
+# 0.14.0 起缺 goal.md 会先被开工硬拦挡住；这里留一条本件的开工放行，删掉 tally.jsonl 让 fac run 准确撞上目标闸退 2
+rm -f .factory/goal.md _tmp/factory/tally.jsonl; printf '%s\t开工\tpgate\t用户原话：自检\n' "$(date -u +%FT%TZ)" >> _tmp/factory/bypass.tsv; commit_factory
 qjob pgate 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
