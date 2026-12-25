@@ -167,8 +167,8 @@ fi
 | `pi` | Pi Coding Agent 的 `pi -p`，要 Node.js 22.19 以上；指定 `FAC_PI_PROVIDER` 时要同时写 `FAC_PI_MODEL` | 实测过 |
 | `zcode` | ZCode CLI 的 `zcode -p`；支持 `--probe`，把 `FAC_TOOLS_DIR` 放进 PATH | 实测过 |
 | `dsh` | DeepSeek Harness 的 `dsh headless`，工作区沙箱，用 `--add-dir` 放开主仓库的 git 目录好提交 | **照文档写的，没实测** |
-| `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL` | 实测过（写文件并提交） |
-| `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL` | 实测过 |
+| `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL`；支持 `--probe` 并通过 `fac-path.sh` 把 `FAC_TOOLS_DIR` 放进 PATH；`agy-acp.py` 按 `FAC_AGY_HELPER`、同目录、上一级目录依次查找，远程推 kit 自动随带 | 实测过（写文件并提交） |
+| `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL`；支持 `--probe` 并通过 `fac-path.sh` 把 `FAC_TOOLS_DIR` 放进 PATH | 实测过 |
 | `opencode` | OpenCode CLI 的 `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free --format json`，可设 `FAC_OPENCODE_MODEL`；每轮用 `OPENCODE_CONFIG_CONTENT` 把模型和压缩、起标题 agent 锁同一模型并只放行它的 provider；支持 `--probe` 和 `--quota`；429 短限流自动等一会儿用 `-s` 接上，撞过写 `ratelimit.txt`，一直限流写 `cooldown`+`quota-exhausted.txt` | 实测过（写文件并提交） |
 
 
