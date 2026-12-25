@@ -2,6 +2,17 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.14.0 · 2026-12-25
+
+> 正式版（用户批准提前转，原话「没必要」让 0.14.0-beta.5 观察满 3 天）：整合 0.14.0-beta.1 ～ 0.14.0-beta.5 全部能力、修复与三路发版前体验 T01–T05 安全边界收口（Issue `#151`、`#154`、`#157`、`#158`、`#161`、`#162`、`#163`、`#164`、`#165`、`#171`、`#172`）。
+
+- **开放控制协议 `fac proto`（Issue 150 Phase 1 MVP，YCP v1）**：纯标准库 JSON-RPC 2.0 传输内核（`scripts/proto.py`）、`factory.*` 10 项能力域与 `StateHub` 增量事件枢纽（`scripts/proto_factory.py`）、工人三元组与本机配置原子落盘（`scripts/proto_store.py`），配 64 行纯标准库参考客户端 `assets/examples/proto_client.py` 与独立自检片 `scripts/selfcheck/proto.sh`；Phase 2（本地套接字与本机 HTTP 传输）顺延至 `0.15.0` 继续推进，不随本版收口；
+- **L1/L2/L3 分级影响面与验收发版漏斗封口（Issue `#157`、`#172`）**：`scripts/impact_chains.py` 分级链路影响面与跨仓契约联动，`fac fulltest --tier auto|L1|L2|L3` 生成机器唯一真源 `must-walk.json`，`fac accept` 机核必走清单、未走全直接降级 `INCONCLUSIVE`，`fac ready --beta` 接入分级硬闸，`fac health`/`fac hook stop` 共用 `waterline_active` 审计无回执直推；随发版前体验 T01–T03 收口：机械断言的证据正文与 `verdict` 行统一走 `line_proves_pass`（否定优先，正向只认机器记录与词边界状态词），`must-walk.json` 被删、空 `maps` 或档位非法一律 fail-closed，非 git 目录跑 `gate`/`status` 明说原因并退 2；
+- **双轨界面《什么是优雅》审美验收与零误杀机械护栏（Issue `#158`）**：`assets/design-team/ui-critic.md` 升级为 6 条优雅标准与 Page/App 双标，脚本（`measure.js`/`gate.py`）只拦客观硬故障、零误杀，强审美模型一次终审，盲比改为按需触发；
+- **效率优先派工与调度门禁止血（Issue `#154`、`#161`、`#162`、`#163`、`#164`、`#165`、`#171`）**：85% 额度只警示并在同档降权（95%/100% 照旧硬停），`FAC_PICK_MODE=efficiency|cost` 默认效率优先，按量严格垫底；429 周/月/日长窗口耗尽立刻写冷却并退出 `75`，上游故障与短冷却只等不挂；Stop 钩子按主管会话归属隔离旁观会话（`fac hook claim`）；`fac stop --drop` 把取消的检查步标 `DROPPED`、不再误判可以合，自动 WIP 与截断尾巴算未交卷、不进三路审验；
+- **开工、兼容与发版自动化（Issue `#151`）**：成熟仓库新克隆免重跑 P6 并修复试跑死锁，OpenCode v2.6+ 自动适配，已合工作树与超大日志安全自动清理，GitHub Actions npm Trusted Publishing OIDC 零密钥自动发包，`0.14.0` 老项目开工硬拦截（`LEGACY_BLOCK_FROM`）正式生效；
+- **发版前体验 T04–T05 收口**：本机 CLI 封禁（`YCP_BLOCKED_HARNESSES`/`FAC_BLOCKED_CLIS`）的路径条目归一到去掉目录的名字与解开软链后的真名，软链别名绕不过；`fac start` P1 识别 `_tmp/` 已被 Git 追踪并给出 `git rm -r --cached _tmp` 解绑命令。
+
 ## 0.14.0-beta.5 · 2026-12-24
 
 > 测试版：审美验收方法论与脚本护栏、分级链路影响面引擎、L1/L2/L3 分级成品验与验收发版漏斗封口、效率优先派工改造，以及从 `main` 合回的 `0.13.2` 正式热修（Issue `#157`、`#158`、`#172`；PR `#178`、`#179`、`#180`、`#182`、`#183`）。
