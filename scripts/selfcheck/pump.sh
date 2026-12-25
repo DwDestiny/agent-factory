@@ -293,16 +293,18 @@ waitfor 'grep -q "派：depB" "$T/pump.out" 2>/dev/null'; a=$?
 fpid=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get("depB",{}).get("pid",""))' 2>/dev/null)
 stop_pump; killgrp "$fpid"
 [ $a = 0 ] && ! grep -q '等依赖 depA' "$T/pump.out"; ok "泵·已合并的依赖算已满足" $?
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; rm -f _tmp/factory/landed.tsv
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/depA _tmp/factory/depB; [ -f _tmp/factory/landed.tsv ] && { awk '!/factory-depA/' _tmp/factory/landed.tsv > _tmp/factory/landed.tsv.tmp; mv _tmp/factory/landed.tsv.tmp _tmp/factory/landed.tsv; }
 
 # 33. 闸门拦下（没写退出码）：不是环境失败，叫醒带闸门原话，任务书回队
-rm -f .factory/goal.md _tmp/factory/tally.jsonl; commit_factory
+# 0.14.0 起缺 goal.md 会先被开工硬拦挡住；为了照旧走到 fac run 的目标闸，这里留一条本件的开工放行和作者账
+rm -f .factory/goal.md; printf '{"t":"x","job":"pgate-pre","engine":"zcode","role":"作者","br":"factory-pgate-pre","ver":"x"}\n' >> _tmp/factory/tally.jsonl; printf '%s\t开工\tpgate\t用户原话：自检\n' "$(date -u +%FT%TZ)" >> _tmp/factory/bypass.tsv; commit_factory
 qjob pgate 作者 zcode 0.5 ""
 start_pump
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 grep -q '^叫醒：目标还没说清' "$T/pump.out" && ! grep -q '^叫醒：环境失败' "$T/pump.out" && [ -f .factory/queue/pgate/brief.md ]; b=$?
 awk '/^>/{next} /^<.*>$/{print "写好了"; next} 1' "$H/assets/templates/goal.md" > .factory/goal.md; commit_factory
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·闸门退 2 不当环境失败，叫醒原因就是原话且任务书回队" $?
+rm -f _tmp/factory/bypass.tsv
 rm -rf .factory/queue .factory/pump
 
 # 33b. 主检出 .factory 不一致这道闸：泵不换场所重派，叫醒原因就是闸门原话

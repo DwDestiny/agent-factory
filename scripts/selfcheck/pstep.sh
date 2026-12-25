@@ -2701,6 +2701,7 @@ ok "#163 author_tree 读任务书 工作树：：改名返工活命中原作者�
 #           或 _tmp/factory/landed.tsv 追加一行，gate_sig 立刻变，下一拍 dispatch 打“挂起解除”并把它从 suspended 里拿掉；这几个文件没动就还挂着。
 #           （负向核对：gate_sig 不拼这几个文件时“补上后解挂”三条红）
 cln
+printf '%s\t开工\tpsgsj\t用户原话：自检\n' "$(date -u +%FT%TZ)" >> _tmp/factory/bypass.tsv
 PYTHONPATH="$H/scripts" python3 - "$H" "$PWD" <<'PYN13'
 import io, os, sys
 from contextlib import redirect_stdout
@@ -2760,6 +2761,8 @@ print("ps-new13 OK")
 PYN13
 n13=$?
 rm -f .factory/start.done _tmp/factory/start.json; cln; rm -rf _tmp/factory/psgsj .factory/queue/psgsj
+[ -f _tmp/factory/bypass.tsv ] && { awk -F'\t' '!($2=="开工" && $3=="psgsj")' _tmp/factory/bypass.tsv > _tmp/factory/bypass.tsv.tmp; mv _tmp/factory/bypass.tsv.tmp _tmp/factory/bypass.tsv; }
+legacy_start_ready --engines "$FAC_ENGINES"
 [ "$n13" = 0 ] || { echo "--ps-new13 py=$n13--"; }
 ok "巡厂 P6 挂起自解冻：补上 .factory/start.done、写上 _tmp/factory/start.json 或追加 landed.tsv，gate_sig 立刻变、下一拍打“挂起解除”并解挂；没动还挂着" $n13
 
