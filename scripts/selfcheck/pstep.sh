@@ -2761,7 +2761,7 @@ print("ps-new13 OK")
 PYN13
 n13=$?
 rm -f .factory/start.done _tmp/factory/start.json; cln; rm -rf _tmp/factory/psgsj .factory/queue/psgsj
-[ -f _tmp/factory/bypass.tsv ] && { awk -F'\t' '!($2=="开工" && $3=="psgsj")' _tmp/factory/bypass.tsv > _tmp/factory/bypass.tsv.tmp; mv _tmp/factory/bypass.tsv.tmp _tmp/factory/bypass.tsv; }
+[ -f _tmp/factory/bypass.tsv ] && { LC_ALL=C awk -F'\t' '!($2=="开工" && $3=="psgsj")' _tmp/factory/bypass.tsv > _tmp/factory/bypass.tsv.tmp; mv _tmp/factory/bypass.tsv.tmp _tmp/factory/bypass.tsv; }
 legacy_start_ready --engines "$FAC_ENGINES"
 [ "$n13" = 0 ] || { echo "--ps-new13 py=$n13--"; }
 ok "巡厂 P6 挂起自解冻：补上 .factory/start.done、写上 _tmp/factory/start.json 或追加 landed.tsv，gate_sig 立刻变、下一拍打“挂起解除”并解挂；没动还挂着" $n13
