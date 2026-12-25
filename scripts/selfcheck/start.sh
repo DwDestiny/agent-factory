@@ -122,6 +122,39 @@ has "$(cat "$T/a1.out")" '开工流程没过' && has "$(cat "$T/a1.out")" 'M2' &
 [ "$a" = 78 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || echo "--a1 rc=$a b=$b-- $(cat "$T/a1.out")"
 ok "A1 空仓库 fac add 不收、没进队列、没登记调度室、说清第一步和 fac start；退出码固定 78" $r
 
+# ---------- T05 _tmp/ 已被 Git 追踪：P1 明确说“已被 Git 追踪”并给 git rm -r --cached _tmp 解绑命令；解绑提交后 P1 过 ----------
+# 负向核对：只报“_tmp 没被忽略”不给被追踪原因与解绑命令时，第一条红；解绑后 check-ignore 恢复为 0，第二条绿
+np t05
+mkdir -p _tmp/factory
+printf '{}\n' > _tmp/factory/start.json
+printf '_tmp/\n' >> .git/info/exclude
+git add -f _tmp/factory/start.json && git commit -qm '误提交 _tmp' && git push -q origin HEAD:main
+runf env FAC_ENGINES='waga wagb' bash "$F" start --json > "$T/t05.1" 2>&1; a=$?
+python3 - "$T/t05.1" <<'PYT05'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+p1=[s for s in d.get("steps",[]) if s.get("id")=="P1"][0]
+text=" ".join([p1.get("detail",""),p1.get("todo","")," ".join(p1.get("evidence",[]))])
+assert p1.get("status")=="failed", p1
+assert "已被 Git 追踪" in text, text
+assert "_tmp/factory/start.json" in text, text
+assert "git rm -r --cached _tmp" in text, text
+PYT05
+b=$?
+git rm -r --cached _tmp >/dev/null && git commit -qm '解除 _tmp 追踪' && git push -q origin HEAD:main
+runf env FAC_ENGINES='waga wagb' bash "$F" start --json > "$T/t05.2" 2>&1
+python3 - "$T/t05.2" <<'PYT05B'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+p1=[s for s in d.get("steps",[]) if s.get("id")=="P1"][0]
+assert p1.get("status")=="passed", p1
+PYT05B
+c=$?
+[ "$a" = 1 ] && [ "$b" = 0 ] && [ "$c" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--t05 a=$a b=$b c=$c--"; cat "$T/t05.1" "$T/t05.2"; }
+ok "T05 _tmp 已被 Git 追踪：.git/info/exclude 已写 _tmp/ 但 _tmp/factory/start.json 被追踪时，P1 明确报“已被 Git 追踪”并列出样本、给出 git rm -r --cached _tmp；执行并提交后重跑 P1 通过" $r
+cd "$T/r" || exit 2
+
 # ---------- A2 假工人从空仓库 fac start 一步一步到 P6 过，全过后 fac add 收 ----------
 # 负向核对：每次把后面几步一起打出来（不只提示一步）红；P6 不真跑只写 passed 的假象，靠现实证据那条红
 np a2; addland
