@@ -233,6 +233,17 @@ mw_v5="$(cut -f6 _tmp/factory/mwold/accept.tsv 2>/dev/null)"
   && [ "$mw_e" = 0 ] && [ "$mw_v5" = VERIFIED ]; r=$?
 [ $r = 0 ] || { echo "--accept mustwalk a=$mw_a/$mw_v1/$mw_r1/$mw_x1 b=$mw_b/$mw_v2/$mw_r2/$mw_x2 c=$mw_c/$mw_v3/$mw_r3/$mw_x3 d=$mw_d/$mw_v4/$mw_r4 e=$mw_e/$mw_v5--"; printf '%s\n' '--skip--' "$mw_o1" '--assert--' "$mw_o2" '--badjson--' "$mw_o3" '--ok--' "$mw_o4" '--receipt--' "$(cat "$T/mw-rcp.out" 2>/dev/null)"; }
 ok "fac accept 接入 must-walk.json：<job> 与 <job%-验收> 都能找到清单，跳过必走地图/缺机械断言/损坏 JSON 降 INCONCLUSIVE 且 receipt 拒开；补齐证据 VERIFIED 可开回执；无清单旧活兼容" $r
+# 10c. v014 发版前体验 T02：清单被清空（没写档位的空壳）经 fac accept 降 INCONCLUSIVE 且拒开回执，说明按 fail-closed 拦；doc_only 的 L1 空清单照旧 VERIFIED
+# （负向核对：verify_must_walk 不加空清单判断，空清单那条红）
+mw_brief mwempty; printf '{"schema":1,"maps":[],"assertions":[]}\n' > _tmp/factory/mwempty/must-walk.json; mw_acc mwempty VERIFIED; mw_f=$?
+mw_v6="$(cut -f6 _tmp/factory/mwempty/accept.tsv 2>/dev/null)"; mw_o5="$(cat "$T/mw-acc.out")"
+bash "$F" receipt "$MWW" mwempty > "$T/mw-rcp5.out" 2>&1; mw_r5=$?
+mw_brief mwl1; printf '{"schema":1,"tier":"L1","maps":[],"assertions":[],"doc_only":true}\n' > _tmp/factory/mwl1/must-walk.json; mw_acc mwl1 VERIFIED; mw_g=$?
+mw_v7="$(cut -f6 _tmp/factory/mwl1/accept.tsv 2>/dev/null)"; bash "$F" receipt "$MWW" mwl1 > "$T/mw-rcp6.out" 2>&1; mw_r6=$?
+has "$mw_o5" '必走清单机核没过' && has "$mw_o5" '都是空的' && has "$mw_o5" 'fail-closed'; mw_x5=$?
+[ "$mw_f" -ne 0 ] && [ "$mw_v6" = INCONCLUSIVE ] && [ "$mw_r5" -ne 0 ] && [ "$mw_x5" = 0 ] && [ "$mw_g" = 0 ] && [ "$mw_v7" = VERIFIED ] && [ "$mw_r6" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--accept 空清单 $mw_f/$mw_v6/$mw_r5/$mw_x5 l1=$mw_g/$mw_v7/$mw_r6--"; printf '%s\n' '--empty--' "$mw_o5" '--l1--' "$(cat "$T/mw-acc.out")"; }
+ok "fac accept 必走清单：清单被清空（没写档位的空壳）降 INCONCLUSIVE、拒开回执并说明按 fail-closed 拦；doc_only 的 L1 空清单照旧 VERIFIED" $r
 git worktree remove --force _tmp/wt-mw 2>/dev/null; git branch -qD factory/mw 2>/dev/null
 
 
@@ -330,6 +341,101 @@ ft_h=$?
 [ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" -ne 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" -ne 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ] && [ "$ft_h" = 0 ]; ft_r=$?
 [ $ft_r = 0 ] || { echo "--fulltest check a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; cat "$FTT" 2>/dev/null; cat "$FTS" 2>/dev/null; }
 ok "完整测试 check：四维全过+体检0+令牌+证据记 VERIFIED 进 fulltest.tsv；缺一维降级 INCONCLUSIVE、一维不过降级 NOT_VERIFIED；status --json 结果齐" $ft_r
+
+# 11c2. v014 发版前体验 T01：文件名带断言名、正文是假文本/失败记录的证据文件不认（check 降 INCONCLUSIVE、verify-must-walk 退非 0 并点名哪份），换成真执行记录才 VERIFIED
+# 返工 F1：正文里的「过」只在结果词的位置算数——测试过程见附件、经过确认、测试全过程 这类词里的「过」不算，cli_exec：过，退出 0 / 已通过 / 全过 才算
+# 返工第 2 轮：verdict 的断言行和证据正文共用 line_proves_pass（否定优先；正向只认机器记录或前后都不贴汉字的状态词）——
+# 完成情况见附件、通过邮件发送附件、成功与否详见附件、计划实跑时间、尚未实跑、测试待完成、测试没有通过、测试没有完成、没有成功 当正文、当 verdict 行都不认
+# （负向核对：assertion_evidence_file 退回只看文件名，假文本那几条红；line_proves_pass 退回无边界子串「过|通过|完成」，第 2 轮那几条红）
+FTMW="$H/scripts/fulltest.py"; FTT1="$T/ft-ev-t1"; mkdir -p "$FTT1"
+printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTT1/verdict"
+printf '{"schema":1,"tier":"L2","maps":[".agents/skills/verify-ft/features/flow.md"],"assertions":[{"cli_exec":"pay-test"}]}\n' > "$T/ft-mw-t1.json"
+t1_bad=""
+for body in '这不是执行记录' 'not an execution record' 'rc=1 FAIL' '未执行' '测试过程见附件' '经过确认' '测试全过程见附件' 'cli_exec：测试过程见附件，截图留证' 'cli_exec：经过确认' \
+  '完成情况见附件' '通过邮件发送附件' '成功与否详见附件' '计划实跑时间' '尚未实跑' '测试待完成' '测试没有通过' '测试没有完成' '没有成功' '退出非 0' 'TIMED OUT'; do
+  printf '%s\n' "$body" > "$FTT1/cli_exec-pay-test.txt"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t1_a=$?
+  o2="$(python3 "$FTMW" --root "$FT" verify-must-walk "$FTT1" --must-walk "$T/ft-mw-t1.json" 2>&1)"; t1_b=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$t1_a" -ne 0 ] && [ "$t1_b" -ne 0 ] && has "$o2" '机械断言没有实跑记录' || t1_bad="$t1_bad [$body rc=$t1_a/$t1_b]"; done
+t1_ok=""
+for body in '$ pay-test
+rc=0 PASS' 'cli_exec：过，退出 0' 'cli_exec：过' '已通过' 'cli_exec：全过' 'cli_exec：通过。' 'ui_hard：过，截图留证' 'e2e_flow：已实跑，主流程走完'; do
+  printf '%s\n' "$body" > "$FTT1/cli_exec-pay-test.txt"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t1_c=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t1_c" = 0 ] || t1_ok="$t1_ok [$body rc=$t1_c]"; done
+[ -z "$t1_bad" ] && [ -z "$t1_ok" ]; r=$?
+[ $r = 0 ] || { echo "--T01 证据正文 bad=$t1_bad ok=$t1_ok--"; printf '%s\n' "$o"; }
+ok "T01 证据文件要核正文：文件名带断言名、正文是假文本/失败记录的不认，check 降 INCONCLUSIVE、verify-must-walk 退非 0 并点名哪份；换成 rc=0 PASS 或 cli_exec：过，退出 0 才 VERIFIED；「过」只在结果词位置算，测试过程/经过/全过程 里的不算" $r
+# 返工第 2 轮 T01b：同样的短语写成 verdict 行（cli_exec：完成情况见附件）也不算实跑记录——以前 verdict 行用无边界的 过|通过|完成，一个「完成」就放行；
+# 只留中性证据 1.txt，断言只能靠 verdict 行过；标准写法（cli_exec：过，退出 0、e2e_flow：已实跑，主流程走完、rc=0 PASS）照旧 VERIFIED
+# （负向核对：assertion_in_verdict 退回旧的 ASSERT_POS/ASSERT_NEG，完成情况见附件、通过邮件发送附件、计划实跑时间、尚未实跑 那几条红）
+rm -f "$FTT1/cli_exec-pay-test.txt"; printf '证据\n' > "$FTT1/1.txt"
+t1_bad=""
+for line in '跳过' 'rc=1 FAIL' '测试过程见附件' '经过确认' '完成情况见附件' '通过邮件发送附件' '成功与否详见附件' '计划实跑时间' '尚未实跑' '测试待完成' '测试没有通过' '测试没有完成' '没有成功'; do
+  printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\ncli_exec：%s\n' "$line" > "$FTT1/verdict"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t1_a=$?
+  o2="$(python3 "$FTMW" --root "$FT" verify-must-walk "$FTT1" --must-walk "$T/ft-mw-t1.json" 2>&1)"; t1_b=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$t1_a" -ne 0 ] && [ "$t1_b" -ne 0 ] && has "$o2" '机械断言没有实跑记录' || t1_bad="$t1_bad [$line rc=$t1_a/$t1_b]"; done
+t1_ok=""
+for line in '过，退出 0' '已实跑，主流程走完' 'rc=0 PASS' '过了' '通过'; do
+  printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\ncli_exec：%s\n' "$line" > "$FTT1/verdict"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t1_c=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t1_c" = 0 ] || t1_ok="$t1_ok [$line rc=$t1_c]"; done
+printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTT1/verdict"; rm -f "$FTT1/1.txt"
+[ -z "$t1_bad" ] && [ -z "$t1_ok" ]; r=$?
+[ $r = 0 ] || { echo "--T01b verdict 行 bad=$t1_bad ok=$t1_ok--"; printf '%s\n' "$o"; }
+ok "T01b verdict 的断言行和证据正文共用一套判法：完成情况见附件、通过邮件发送附件、成功与否、计划实跑、尚未实跑、待完成、没有通过/完成/没有成功 写成 cli_exec：… 降 INCONCLUSIVE；cli_exec：过，退出 0、已实跑、rc=0 PASS 照旧 VERIFIED" $r
+# 返工第 2 轮：scripts/fulltest.py 的可执行位（100755）不能丢，不经 python3 直接跑 --help 退 0
+"$FTMW" --help > "$T/ft-help.out" 2>&1; t1_x=$?
+[ -x "$FTMW" ] && [ "$t1_x" = 0 ] && has "$(cat "$T/ft-help.out")" 'check'; t1_y=$?
+ok "scripts/fulltest.py 保留可执行位：test -x 且直接跑 --help 退 0" $t1_y
+# 返工 F2：L2/L3 清单的必走地图被清空（只剩机械断言、或地图只剩空白项）也按 fail-closed 拦，check 降 INCONCLUSIVE 并说明；
+# L1 没有必走地图、doc_only: true 的 L2 空地图、带地图的 L3 清单，证据是真的照旧 VERIFIED
+# 返工第 2 轮：空 maps 只看一条——不是 doc_only 也不是显式 L1 就拦，缺 tier 但留着断言的照拦；档位不是 L1/L2/L3（小写 l2、空串、L9）直接拦，带着地图也拦
+# （负向核对：verify_must_walk 去掉「必走地图是空的」那条判断，L2/L3 两条红；空 maps 条件退回 and not assertions、档位检查拿掉，缺 tier / l2 那几条红）
+printf '$ pay-test\nrc=0 PASS\n' > "$FTT1/cli_exec-pay-test.txt"
+t2_bad=""
+for spec in '{"schema":1,"tier":"L2","maps":[],"assertions":[{"cli_exec":"pay-test"}]}|必走地图是空的' \
+  '{"schema":1,"tier":"L3","maps":["  "],"assertions":[{"cli_exec":"pay-test"}]}|必走地图是空的' \
+  '{"schema":1,"maps":[],"assertions":[{"cli_exec":"pay-test"}]}|必走地图是空的' \
+  '{"schema":1,"tier":"L3","maps":[],"assertions":[]}|都是空的' \
+  '{"schema":1,"tier":"l2","maps":[],"assertions":[{"cli_exec":"pay-test"}]}|档位不对' \
+  '{"schema":1,"tier":"","maps":[],"assertions":[{"cli_exec":"pay-test"}]}|档位不对' \
+  '{"schema":1,"tier":"L9","maps":[".agents/skills/verify-ft/features/flow.md"],"assertions":[{"cli_exec":"pay-test"}]}|档位不对'; do
+  body="${spec%|*}"; why="${spec##*|}"
+  printf '%s\n' "$body" > "$T/ft-mw-f2.json"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-f2.json" 2>&1)"; t2_a=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" "$why" && has "$o" 'fail-closed' && [ "$t2_a" -ne 0 ] || t2_bad="$t2_bad [$body rc=$t2_a]"; done
+t2_ok=""
+for body in '{"schema":1,"tier":"L1","maps":[],"assertions":[{"cli_exec":"pay-test"}]}' '{"schema":1,"tier":"L2","maps":[],"assertions":[],"doc_only":true}' '{"schema":1,"tier":"L3","maps":[".agents/skills/verify-ft/features/flow.md"],"assertions":[{"cli_exec":"pay-test"}]}' '{"schema":1,"maps":[],"assertions":[],"doc_only":true}'; do
+  printf '%s\n' "$body" > "$T/ft-mw-f2.json"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-f2.json" 2>&1)"; t2_b=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t2_b" = 0 ] || t2_ok="$t2_ok [$body rc=$t2_b]"; done
+[ -z "$t2_bad" ] && [ -z "$t2_ok" ]; r=$?
+[ $r = 0 ] || { echo "--F2 必走地图为空 bad=$t2_bad ok=$t2_ok--"; printf '%s\n' "$o"; }
+ok "F2 必走地图被清空：没写 tier、L2/L3 清单 maps 为空（只剩机械断言、或地图只剩空白项）降 INCONCLUSIVE 并说明按 fail-closed 拦；tier 写成 l2、空串、L9 直接拦（档位不对）；L1 没有必走地图、doc_only: true（含没写 tier）、带地图的完整清单，证据是真的照旧 VERIFIED" $r
+# T02：任务书（_tmp/factory/fulltest/brief.md）要求了清单，清单被删就降 INCONCLUSIVE 并点名；清单在照旧 VERIFIED；--must-walk 点名的清单不在也拦；没清单也没要求清单的旧活照旧 VERIFIED
+# （负向核对：cmd_check 不看任务书，清单被删那条红）
+MWF="$FT/_tmp/factory/fulltest/must-walk.json"
+[ -s "$MWF" ] && has "$(cat "$FT/_tmp/factory/fulltest/brief.md" 2>/dev/null)" 'must-walk.json'; t2_has=$?
+o="$(bash "$F" fulltest check "$FTE" --round tok-ft --account tester@example.invalid 2>&1)"; t2_a=$?
+mv "$MWF" "$T/ft-mw.keep"; o2="$(bash "$F" fulltest check "$FTE" --round tok-ft --account tester@example.invalid 2>&1)"; t2_b=$?; mv "$T/ft-mw.keep" "$MWF"
+o3="$(bash "$F" fulltest check "$FTE" --round tok-ft --account tester@example.invalid --must-walk "$T/ft-mw-nothere.json" 2>&1)"; t2_d=$?
+has "$o2" '完整测试核验：INCONCLUSIVE' && has "$o2" 'must-walk.json 已缺失，按 fail-closed 拦截'; t2_c=$?
+has "$o3" '完整测试核验：INCONCLUSIVE' && has "$o3" 'must-walk.json 已缺失，按 fail-closed 拦截'; t2_e=$?
+o4="$(bash "$F" fulltest --root "$FTN" check "$FTE" --round tok-ft --account tester@example.invalid 2>&1)"; t2_f=$?   # FTN：只 git init 过的旧仓，没清单、没任务书；没声明界面按有界面，带上账户
+has "$o" '完整测试核验：VERIFIED' && [ "$t2_a" = 0 ] && [ "$t2_b" -ne 0 ] && [ "$t2_c" = 0 ] && [ "$t2_d" -ne 0 ] && [ "$t2_e" = 0 ] && has "$o4" '完整测试核验：VERIFIED' && [ "$t2_f" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--T02 has=$t2_has 在=$t2_a 删=$t2_b/$t2_c 点名=$t2_d/$t2_e 旧活=$t2_f--"; printf '%s\n' '--删--' "$o2" '--点名--' "$o3" '--旧活--' "$o4"; }
+ok "T02 清单被删不再当旧活放行：任务书要求了清单而 must-walk.json 不在、--must-walk 点名的清单不在，都降 INCONCLUSIVE 并点名缺失；清单在、没清单也没要求清单的旧活照旧 VERIFIED" $r
+# T03：不在 git 仓库里跑 gate/status 明说“不是 git 仓库”并带检查路径、退 2，不再误报没有 VERIFIED 水位线；git 仓里照旧（11c 的 status --json）
+# （负向核对：cmd_gate / cmd_status 不检 is_git_repo，gate 那条退 1 报水位线，红）
+NG="$T/ft-nongit"; mkdir -p "$NG"
+o="$(python3 "$FTMW" --root "$NG" gate --sha HEAD --tier auto 2>&1)"; t3_a=$?
+o2="$(bash "$F" fulltest --root "$NG" status 2>&1)"; t3_b=$?
+o3="$(python3 "$FTMW" --root "$NG" status --json 2>&1)"; t3_c=$?
+has "$o" '当前目录不是 git 仓库（检查路径：'"$NG"'），请切到项目根目录后再运行' && ! has "$o" '水位线' && [ "$t3_a" = 2 ] && has "$o2" '不是 git 仓库' && [ "$t3_b" = 2 ] && has "$o3" '不是 git 仓库' && [ "$t3_c" = 2 ]; r=$?
+[ $r = 0 ] || { echo "--T03 gate=$t3_a status=$t3_b/$t3_c--"; printf '%s\n' "$o" "$o2" "$o3"; }
+ok "T03 非 git 目录：gate --sha HEAD --tier auto 退 2 并明说“当前目录不是 git 仓库（检查路径：…），请切到项目根目录后再运行”，status（含 --json）同样退 2；不再误报没有 VERIFIED 水位线" $r
 
 # 11d. fac ready 正式大版本硬闸与 --beta 分级硬闸：无 VERIFIED/无水位线拦截、FAC_NO_FULLTEST 不拦并记 bypass.tsv、有记录放行
 mkdir -p _tmp/factory/rel _tmp/factory/trial .factory/trial

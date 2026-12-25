@@ -688,9 +688,50 @@ def assertion_token(text):
     return re.sub(r"[^0-9A-Za-z_]+", "_", (text or "").lower()).strip("_")
 
 
+# 机械断言的实跑/通过记录：verdict 里的断言行、证据文件的正文行共用这一套（line_proves_pass），不再各写一套正则
+_HAN = r"[\u4e00-\u9fff]"
+# 英文词的边界：正向要整词（前后不贴英文字母和下划线，PAY_OK、NOT_VERIFIED、bypassed 里的 passed 都不算）；
+# 否定/失败词只要求不贴英文字母（test_failed、is_error 照样要拦）
+_WP = r"(?<![A-Za-z_])"
+_WN = r"(?![A-Za-z_])"
+_EW = r"(?<![A-Za-z])"
+# 否定优先：带这些词的一行不算执行记录，同一行里另有「过」也不算
+LINE_NEG_RE = re.compile("|".join([
+    r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
+    r"(?:没|没有|未|不|非|零)\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
+    _EW + r"(?:FAIL(?:ED|URE)?|ERROR|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
+    _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit\s+[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
+    _EW + r"(?:exit|return)[_ ]?code[\"']?\s*[:=]\s*[\"']?[1-9]\d*",
+    _WP + r"[\"']?(?:ok|passed|success)[\"']?\s*[:=]\s*[\"']?false" + _WN,
+]), re.IGNORECASE)
+# 正向只认两种：机器记录（退出码 0、ok/passed/success 为 true、整词的 PASS/OK/VERIFIED），
+# 或前后都不贴汉字的中文状态词（：过、过。、：通过、全过、已实跑）——测试过程、经过、完成情况、通过邮件 这种嵌在词里的不算
+LINE_POS_RE = re.compile("|".join([
+    r"退出\s*0(?!\d)", _WP + r"rc\s*[=:：]?\s*0(?!\d)", _WP + r"exit\s*0(?!\d)",
+    _WP + r"(?:exit|return)[_ ]?code[\"']?\s*[:=]\s*[\"']?0(?!\d)",
+    _WP + r"[\"']?(?:ok|passed|success)[\"']?\s*[:=]\s*[\"']?true" + _WN,
+    _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
+    r"(?<!%s)(?:过|全过|已过|都过|均过|通过|已通过|全部通过|已跑|已实跑|实跑|完成|已完成|成功|跑通)(?:了)?(?!%s)" % (_HAN, _HAN),
+]), re.IGNORECASE)
+
+
+def line_proves_pass(line):
+    """一行算不算「这条断言真跑过、且过了」的记录。verdict 里的断言行和证据文件的正文行都只走这一个判法。
+    否定优先：带 跳过/未跑/失败/非 0 退出码/"ok": false 这类词的，同一行里写了「过」也不算；
+    正向只认机器记录（rc=0、exit 0、退出 0、"ok": true、整词的 PASS/VERIFIED），
+    或前后都不贴汉字的中文状态词（cli_exec：过，退出 0 的「过」前面是冒号、后面是逗号）。
+    状态词嵌在词里的不算：测试过程、经过、四维全过、测试通过。、完成情况、通过邮件、计划实跑。"""
+    if LINE_NEG_RE.search(line):
+        return False
+    return bool(LINE_POS_RE.search(line))
+
+
+# 截图、录屏：扩展名在册的，文件头得是真文件的魔数；只改扩展名的纯文本伪造品不算
+MEDIA_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4", ".mov", ".m4v", ".webm", ".mkv")
+MEDIA_MAGICS = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8", b"BM", b"\x1a\x45\xdf\xa3")   # PNG/JPEG/GIF/BMP/WebM(MKV)；WEBP 看 RIFF…WEBP，MP4/MOV 看 …ftyp
+
+
 def assertion_in_verdict(text, key, detail):
-    pos = re.compile(r"(过|通过|已跑|实跑|完成|退出\s*0|rc\s*[=:：]?\s*0|exit\s*0)", re.IGNORECASE)
-    neg = re.compile(r"(跳过|未跑|没跑|无法|失败|不过|报错)", re.IGNORECASE)
     kt = assertion_token(key)
     dt = assertion_token(detail)
     for line in (text or "").splitlines():
@@ -704,45 +745,85 @@ def assertion_in_verdict(text, key, detail):
             hit = True
         if not hit:
             continue
-        if pos.search(line) and not neg.search(line):
+        if line_proves_pass(line):
+            return True
+    return False
+
+
+def assertion_file_named(files, key, detail):
+    """文件名带断言类型（kt）或断言名（detail）的证据文件，不看正文。"""
+    kt = assertion_token(key)
+    dt = assertion_token(detail)
+    out = []
+    for path in files:
+        base = assertion_token(os.path.basename(path))
+        if (kt and kt in base) or (dt and len(dt) >= 4 and dt in base) or (detail and detail in os.path.basename(path)):
+            out.append(path)
+    return out
+
+
+def evidence_file_proves(path):
+    """证据文件算不算真跑过的记录。查不出、读不到都算拦。
+    截图、录屏（MEDIA_EXTS）：文件头是在册的魔数才算；文本：得有一行是实跑/通过的记录（判法同 verdict 的断言行，见 line_proves_pass），纯空白不算；
+    既不是在册媒体、开头又带 NUL 的二进制不算（看不出内容）。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+    except OSError:
+        return False
+    if path.lower().endswith(MEDIA_EXTS):
+        return head.startswith(MEDIA_MAGICS) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP") or head[4:8] == b"ftyp"
+    if b"\x00" in head:
+        return False
+    for line in read_text(path).splitlines():
+        if line_proves_pass(line):
             return True
     return False
 
 
 def assertion_evidence_file(files, key, detail):
-    kt = assertion_token(key)
-    dt = assertion_token(detail)
-    for path in files:
-        base = assertion_token(os.path.basename(path))
-        if kt and kt in base:
-            return path
-        if dt and len(dt) >= 4 and dt in base:
-            return path
-        if detail and detail in os.path.basename(path):
+    """能证明断言真跑过的证据文件：文件名对得上，正文也核过；只改文件名、正文是假文本或失败记录的不认。"""
+    for path in assertion_file_named(files, key, detail):
+        if evidence_file_proves(path):
             return path
     return ""
 
 
-def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root=""):
-    """机核 must-walk.json 的必走地图与机械断言。文件不存在按旧活兼容放行；文件坏了 fail-closed。"""
+def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root="", require_exists=False):
+    """机核 must-walk.json 的必走地图与机械断言。清单文件不在：require_exists（任务书要求了清单，或调用方点名了这份清单）
+    按 fail-closed 拦，否则按没有清单的旧活放行；清单坏了、档位不对、被清空都 fail-closed。"""
     ok_empty = {"ok": True, "missing_maps": [], "missing_assertions": [], "reasons": []}
+    fail = {"ok": False, "missing_maps": [], "missing_assertions": []}
     if not must_walk_path or not os.path.exists(must_walk_path):
+        if require_exists:
+            return dict(fail, reasons=["must-walk.json 已缺失，按 fail-closed 拦截：%s（任务书要求了必走清单，或调用方点名了这份清单；删掉、改名清单不能免验）"
+                                       % (must_walk_path or "（没给路径）")])
         return dict(ok_empty)
     try:
         with open(must_walk_path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, UnicodeDecodeError, ValueError) as e:
-        return {"ok": False, "missing_maps": [], "missing_assertions": [],
-                "reasons": ["must-walk.json 读不了或不是合法 JSON：%s" % e]}
+        return dict(fail, reasons=["must-walk.json 读不了或不是合法 JSON：%s" % e])
     if not isinstance(data, dict) or data.get("schema") != 1:
-        return {"ok": False, "missing_maps": [], "missing_assertions": [],
-                "reasons": ["must-walk.json 不是 schema 1 的对象"]}
+        return dict(fail, reasons=["must-walk.json 不是 schema 1 的对象"])
+    maps = [str(x) for x in data.get("maps") or [] if str(x).strip()]
+    assertions = data.get("assertions") or []
+    tier, doc_only = data.get("tier"), data.get("doc_only") is True
+    # 档位只能是不写或 L1/L2/L3：小写 l2、空串、L9、不是字符串的都拦
+    if tier is not None and not (isinstance(tier, str) and tier in TIER_ORDER):
+        return dict(fail, reasons=["must-walk.json 的档位不对（tier=%r），按 fail-closed 拦截：只能写 L1、L2、L3" % (tier,)])
+    # 没有必走地图：只有纯文档（doc_only: true）或显式 L1 局部清单才合法；没写档位、L2/L3 被清空的一律拦，留着机械断言也拦（断言代替不了必走地图）
+    if not maps and not doc_only and tier != "L1":
+        if assertions:
+            return dict(fail, reasons=["must-walk.json 的必走地图是空的（tier=%s，还有 %d 条机械断言），按 fail-closed 拦截：没写档位或 L2/L3 的清单至少要有一条必走地图，机械断言代替不了；只有纯文档（doc_only: true）或 L1 局部清单可以没有必走地图"
+                                       % (tier, len(assertions))])
+        return dict(fail, reasons=["must-walk.json 的必走地图和机械断言都是空的（tier=%s，doc_only=%s），按 fail-closed 拦截：只有纯文档（doc_only: true）或显式 L1 局部清单才允许空清单"
+                                   % (tier, data.get("doc_only"))])
     if not verdict_text:
         vf = find_verdict(evdir)
         verdict_text = read_text(vf) if vf else ""
     reasons, missing_maps, missing_assertions = [], [], []
     skipped = skipped_map_lines(verdict_text)
-    maps = [str(x) for x in data.get("maps") or [] if str(x).strip()]
     base_root = _must_walk_root(must_walk_path, root)
     for m in maps:
         aliases = _map_readme_aliases(base_root, m) if base_root else set()
@@ -753,8 +834,8 @@ def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root=""):
     files = evidence_files(evdir)
     if not files:
         reasons.append("没有非空证据文件（verdict/load.txt/must-real.txt 不算证据）")
-    assertions = data.get("assertions") or []
     if assertions:
+        weak = []
         for item in assertions:
             key, detail, label = assertion_parts(item)
             if not label:
@@ -762,8 +843,11 @@ def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root=""):
             if assertion_evidence_file(files, key, detail) or assertion_in_verdict(verdict_text, key, detail):
                 continue
             missing_assertions.append(label)
+            named = [os.path.basename(p) for p in assertion_file_named(files, key, detail)]
+            if named:
+                weak.append("%s 的证据文件 %s 正文没有实跑/通过信号或带着失败/否定词，不认" % (label, "、".join(named)))
         if missing_assertions:
-            reasons.append("机械断言没有实跑记录或对应证据：%s" % "、".join(missing_assertions))
+            reasons.append("机械断言没有实跑记录或对应证据：%s" % "、".join(missing_assertions + weak))
     return {"ok": not reasons, "missing_maps": missing_maps,
             "missing_assertions": missing_assertions, "reasons": reasons}
 
@@ -1161,7 +1245,9 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
     engine = (engine or "").strip()
     mw_path = os.path.abspath(must_walk) if must_walk else os.path.join(root, MUST_WALK_REL)
     verdict_text = read_text(res.get("vf", ""))
-    mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text, root=root)
+    # 显式点了 --must-walk，或任务书正文提到了 must-walk.json：这一活要求必走清单，清单被删不能当旧活放行
+    mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text, root=root,
+                          require_exists=bool(must_walk) or "must-walk.json" in read_text(os.path.join(root, BRIEF_REL)))
     if not mw["ok"]:
         res["why"] = (res["why"] + "；" if res["why"] else "") + "；".join(mw["reasons"])
         if res["verdict"] == "VERIFIED":
@@ -1169,7 +1255,8 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
             if res.get("raw") == "VERIFIED":
                 res["raw"] = "VERIFIED"
     mw_data = read_must_walk(mw_path) if os.path.isfile(mw_path) else {}
-    tier_rec = (tier or "").strip() or (mw_data.get("tier") if mw_data.get("tier") in TIER_ORDER else "") or "L3"
+    mw_tier = mw_data.get("tier")   # 清单是别人交上来的：档位可能不是字符串（数组进不了 in TIER_ORDER），只认字符串
+    tier_rec = (tier or "").strip() or (mw_tier if isinstance(mw_tier, str) and mw_tier in TIER_ORDER else "") or "L3"
     if chains is not None and chains.strip():
         chains_rec = ",".join(x.strip() for x in chains.split(",") if x.strip())
     else:
@@ -1236,8 +1323,20 @@ def status_row(root, sha_arg, ver_arg):
     return rows[-1] if rows else None
 
 
+def is_git_repo(root):
+    """root 在不在 git 工作树里（自己的根、子目录、linked worktree 都算）；普通目录、裸仓、目录不存在都算不在。"""
+    rc, out, _err = git_run(root, ["rev-parse", "--is-inside-work-tree"])
+    return rc == 0 and out == "true"
+
+
+def not_git_repo_text(root):
+    return "当前目录不是 git 仓库（检查路径：%s），请切到项目根目录后再运行" % root
+
+
 def cmd_status(root, sha_arg, ver_arg, as_json):
     root = os.path.abspath(root)
+    if not is_git_repo(root):
+        return die(not_git_repo_text(root), 2)
     row = status_row(root, sha_arg, ver_arg)
     cur_sha = sha_arg or git_head(root)
     cur_ver = ver_arg or current_version(root)
@@ -1516,7 +1615,10 @@ def tier_problem(row):
 
 
 def cmd_gate(root, sha, *, tier="L3", check_direct_push=False):
+    """退 (退出码, 原因)：0 放行；1 没过；2 不在 git 仓库里（不算“没有 VERIFIED 水位线”，说清检查的是哪个路径）。"""
     root = os.path.abspath(root)
+    if not is_git_repo(root):
+        return 2, not_git_repo_text(root)
     if tier != "auto":
         last = status_row(root, sha, None)
         if not last:
@@ -1723,12 +1825,13 @@ def main(argv):
         rc, why = cmd_gate(root, args.sha, tier=args.tier, check_direct_push=args.check_direct_push)
         if rc != 0:
             print(why, file=sys.stderr)
-        return 0 if rc == 0 else 1
+        return rc
     if args.cmd == "verify-must-walk":
         ev = args.evdir
         if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
             ev = os.path.join(root, ev)
-        res = verify_must_walk(os.path.abspath(ev), args.must_walk, root=root)
+        # 命令行点名了 --must-walk：清单不在就拦（fac accept 只在清单存在时才调到这里）
+        res = verify_must_walk(os.path.abspath(ev), args.must_walk, root=root, require_exists=True)
         if args.json:
             print(json.dumps(res, ensure_ascii=False, sort_keys=True))
         else:

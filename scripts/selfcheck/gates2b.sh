@@ -895,6 +895,221 @@ chk(fulltest.audit_unreceipted_commits(W, wbase, head) == [], "补上异族 VERI
 wl = fulltest.waterline_data(W)
 chk(wl["unreceipted"] == [] and "【无回执直推】" not in wl["reason"], "补上回执后 waterline 仍报直推：%r" % wl)
 
+# v014 发版前体验 T01：文件名命中断言的证据文件要核正文——假文本、失败记录、纯空白、纯文本伪造的图片不认，原因里点名是哪份；
+# 真执行记录、真截图/录屏照旧认；同名前缀里有一份是真的就认那份
+# 返工第 2 轮：verdict 的断言行和证据正文共用 line_proves_pass——否定优先，正向只认机器记录或前后都不贴汉字的状态词
+# （负向核对：assertion_evidence_file 退回只看文件名，假文本那几条红；line_proves_pass 退回无边界子串「过|通过|完成」，第 2 轮那几条红）
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+WEBM = b"\x1a\x45\xdf\xa3" + b"\x00" * 32
+MW_T01 = os.path.join(BASE, "must-walk-t01.json")
+open(MW_T01, "w", encoding="utf-8").write(json.dumps(
+    {"schema": 1, "tier": "L2", "maps": [pay_map], "assertions": [{"cli_exec": "pay-test"}, {"ui_hard": "pay-button"}]}, ensure_ascii=False))
+EVT = os.path.join(BASE, "ev-t01"); os.makedirs(EVT, exist_ok=True)
+write(EVT, "1.txt", "证据\n")
+write(EVT, "verdict", verdict_ok.replace("cli_exec：过，退出 0\n", "").replace("ui_hard：过，截图留证\n", ""))   # verdict 不写这两类，只能靠证据文件过
+CLI, UIH = os.path.join(EVT, "cli_exec-pay-test.txt"), os.path.join(EVT, "ui_hard-pay-button.png")
+
+
+def put_t01(cli, ui_hard):
+    for p, body in ((CLI, cli), (UIH, ui_hard)):
+        if body is None:
+            os.path.exists(p) and os.remove(p)
+        else:
+            open(p, "wb").write(body if isinstance(body, bytes) else body.encode("utf-8"))
+
+
+def t01(label, cli, ui_hard, want_ok):
+    put_t01(cli, ui_hard)
+    r = fulltest.verify_must_walk(EVT, MW_T01, root=R)
+    chk(r["ok"] is want_ok, "证据文件正文核验（%s）：ok=%r 原因=%r，应为 ok=%s" % (label, r["ok"], r["reasons"], want_ok))
+    weak = [b for b, q in ((cli, CLI), (ui_hard, UIH)) if b is not None and not fulltest.evidence_file_proves(q)]
+    named = [x for x in r["reasons"] if "不认" in x]
+    chk(len(named) == len(weak), "不认的原因没逐份点名（%s）：%r" % (label, r["reasons"]))
+
+
+for label, cli, ui_hard in (
+    ("假文本 这不是执行记录", "这不是执行记录\n", PNG), ("假文本 not an execution record", "not an execution record\n", PNG),
+    ("rc=1 FAIL", "$ pay-test\nrc=1 FAIL\n", PNG), ("exit 1", "$ pay-test\nexit 1\n", PNG), ("退出 1", "$ pay-test\n退出 1\n", PNG),
+    ("纯空白", "   \n\t\n", PNG), ("只有断言名没有结果", "pay-test\n", PNG), ("ok false", '{"cmd":"pay-test","ok":false}\n', PNG),
+    ("过了又说跳过", "cli_exec：过，但跳过未执行\n", PNG), ("NUL 开头的二进制", b"ok\x00\x00", PNG),
+    ("纯文本伪造的 png", "$ pay-test\nrc=0 PASS\n", b"FAIL\n"), ("纯文本伪造的 jpg 只写截图", "$ pay-test\nrc=0 PASS\n", "截图\n".encode()),
+    ("只有假的那份", "这不是执行记录\n", None), ("真记录但截图不在", "$ pay-test\nrc=0 PASS\n", None),
+    # 返工 F1：「过」在 测试过程/经过/全过程 这些词里不是执行记录；英文词要整词（bypassed、not_ok、NOT_VERIFIED、PAY_OK 不算）；未完成 不算
+    ("测试过程见附件", "测试过程见附件\n", PNG), ("经过确认", "经过确认\n", PNG), ("测试全过程见附件", "测试全过程见附件\n", PNG),
+    ("cli_exec：测试过程见附件", "cli_exec：测试过程见附件，截图留证\n", PNG), ("cli_exec：经过确认", "cli_exec：经过确认\n", PNG),
+    ("已过期", "已过期\n", PNG), ("路过", "路过\n", PNG), ("bypassed true", '{"bypassed": true}\n', PNG), ("not_ok true", '{"not_ok": true}\n', PNG),
+    ("PAY_OK", "PAY_OK\n", PNG), ("NOT_VERIFIED", "完整测试核验：NOT_VERIFIED\n", PNG), ("未完成", "未完成\n", PNG), ("没完成", "没完成\n", PNG),
+    # 返工第 2 轮：状态词后面贴汉字（完成情况、通过邮件、计划实跑）、与否/尚未/待完成、没/没有 + 状态词 都不算；状态词前面贴汉字（四维全过、测试通过）也不算
+    ("完成情况见附件", "完成情况见附件\n", PNG), ("通过邮件发送附件", "通过邮件发送附件\n", PNG), ("成功与否详见附件", "成功与否详见附件\n", PNG),
+    ("计划实跑时间", "计划实跑时间\n", PNG), ("尚未实跑", "尚未实跑\n", PNG), ("测试待完成", "测试待完成\n", PNG),
+    ("测试没有通过", "测试没有通过\n", PNG), ("测试没有完成", "测试没有完成\n", PNG), ("没有成功", "没有成功\n", PNG),
+    ("四维全过", "四维全过\n", PNG), ("测试通过。", "测试通过。\n", PNG), ("退出非 0", "$ pay-test\n退出非 0\n", PNG),
+    ("exit_code 1", '{"cmd":"pay-test","exit_code":1}\n', PNG), ("TIMED OUT", "$ pay-test\nTIMED OUT\n", PNG), ("PENDING", "PENDING\n", PNG),
+):
+    t01(label, cli, ui_hard, False)
+for label, cli, ui_hard in (
+    ("rc=0 PASS + 真 PNG", "$ pay-test\nrc=0 PASS\n", PNG), ("exit_code 0 ok true", '{"cmd":"pay-test","exit_code":0,"ok":true}\n', PNG),
+    ("pytest 3 passed", "test_pay ... ok\n3 passed in 0.01s\n", PNG), ("退出 0 + 真 WEBM 录屏", "$ pay-test\n退出 0\n", WEBM),
+    ("真 JPEG", "$ pay-test\nrc=0\n", b"\xff\xd8\xff\xe0" + b"\x00" * 32),
+    ("照 verdict 写法的一行", "cli_exec：过\n", PNG), ("带注释的成功行", "$ pay-test  # 跑完\nrc=0 成功\n", PNG),
+    # 返工 F1 正例：「过」在结果词的位置（：过、过了、全过、通过）照旧认，英文整词的状态词照旧认；第 2 轮：状态词前是冒号、后是逗号/句号的 verdict 标准写法照旧认
+    ("cli_exec：过，退出 0", "cli_exec：过，退出 0\n", PNG), ("：过了", "cli_exec：过了\n", PNG), ("：全过", "cli_exec：全过\n", PNG),
+    ("已通过", "已通过\n", PNG), ("：通过。", "cli_exec：通过。\n", PNG), ("VERIFIED 整词", "完整测试核验：VERIFIED\n", PNG),
+    ("ui_hard：过，截图留证", "ui_hard：过，截图留证\n", PNG), ("e2e_flow：已实跑，主流程走完", "e2e_flow：已实跑，主流程走完\n", PNG),
+):
+    t01(label, cli, ui_hard, True)
+# 同一前缀两份：假的在前、真的在后，照样认真的那份；只有假的就拦
+open(os.path.join(EVT, "cli_exec-zz-real.txt"), "w", encoding="utf-8").write("$ pay-test\nrc=0 PASS\n")
+put_t01("这不是执行记录\n", PNG)
+r = fulltest.verify_must_walk(EVT, MW_T01, root=R)
+chk(r["ok"] is True and fulltest.assertion_evidence_file(fulltest.evidence_files(EVT), "cli_exec", "pay-test").endswith("cli_exec-zz-real.txt"),
+    "假的那份在前没跳过去认真的那份：%r" % r)
+os.remove(os.path.join(EVT, "cli_exec-zz-real.txt"))
+# 假文本（含 返工 F1 的 测试过程/经过、第 2 轮的 完成情况/通过邮件/成功与否/计划实跑/尚未实跑/待完成/没有通过/没有完成/没有成功）走 CLI：verify-must-walk 退非 0 并点名，
+# check 降 INCONCLUSIVE；换成真执行记录（rc=0 PASS 或 cli_exec：过，退出 0）才 VERIFIED
+R2_FAKE = ("完成情况见附件\n", "通过邮件发送附件\n", "成功与否详见附件\n", "计划实跑时间\n", "尚未实跑\n", "测试待完成\n", "测试没有通过\n", "测试没有完成\n", "没有成功\n")
+for fake in ("这不是执行记录\n", "测试过程见附件\n", "经过确认\n") + R2_FAKE:
+    put_t01(fake, PNG)
+    p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVT, "--must-walk", MW_T01, "--json", ok=False)
+    bad = json.loads(p.stdout) if p.stdout.strip() else {}
+    chk(p.returncode != 0 and bad.get("ok") is False and "cli_exec：pay-test 的证据文件 cli_exec-pay-test.txt" in " ".join(bad.get("reasons", [])),
+        "verify-must-walk 认了假文本证据（%r）：%s%s" % (fake, p.stdout, p.stderr))
+    p = fulltest_cmd(R, "check", EVT, "--round", "tok-tier", "--must-walk", MW_T01)
+    chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "机械断言没有实跑记录或对应证据" in p.stdout, "check 认了假文本证据（%r）：%s%s" % (fake, p.stdout, p.stderr))
+for real in ("$ pay-test\nrc=0 PASS\n", "cli_exec：过，退出 0\n"):
+    put_t01(real, PNG)
+    p = fulltest_cmd(R, "check", EVT, "--round", "tok-tier", "--must-walk", MW_T01)
+    chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "check 没认真执行记录（%r）：%s%s" % (real, p.stdout, p.stderr))
+# 返工第 2 轮：verdict 里的断言行和证据正文共用 line_proves_pass——同样的短语写成 verdict 行（cli_exec：完成情况见附件）也不算实跑记录；
+# 以前 verdict 行用无边界的 过|通过|完成，一个「完成」就能放行。EV 只留中性证据 1.txt，两条断言只能靠 verdict 行过
+# （负向核对：assertion_in_verdict 退回旧的 ASSERT_POS/ASSERT_NEG，完成情况见附件、通过邮件发送附件、计划实跑时间 那几条红）
+put_t01(None, None)
+NO_ASSERT = verdict_ok.replace("cli_exec：过，退出 0\n", "").replace("ui_hard：过，截图留证\n", "")
+for s in ("跳过", "rc=1 FAIL", "测试过程见附件", "经过确认") + R2_FAKE:
+    write(EV, "verdict", NO_ASSERT + "cli_exec：" + s + "\nui_hard：" + s + "\n")
+    r = fulltest.verify_must_walk(EV, MW_T01, root=R)
+    chk(r["ok"] is False and sorted(r["missing_assertions"]) == ["cli_exec：pay-test", "ui_hard：pay-button"], "verdict 行 %r 被当成实跑记录：%r" % (s, r))
+    p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", MW_T01)
+    chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "机械断言没有实跑记录或对应证据" in p.stdout, "check 认了 verdict 行 %r：%s%s" % (s, p.stdout, p.stderr))
+for s in ("过，退出 0", "已实跑，主流程走完", "过，截图留证", "rc=0 PASS", "过了", "通过"):
+    write(EV, "verdict", NO_ASSERT + "cli_exec：" + s + "\nui_hard：" + s + "\n")
+    r = fulltest.verify_must_walk(EV, MW_T01, root=R)
+    chk(r["ok"] is True and r["missing_assertions"] == [], "verdict 行 %r 是实跑记录却被拦：%r" % (s, r))
+    p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", MW_T01)
+    chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "check 没认 verdict 行 %r：%s%s" % (s, p.stdout, p.stderr))
+chk(fulltest.assertion_in_verdict("cli_exec：过，退出 0\n", "cli_exec", "pay-test") and not fulltest.assertion_in_verdict("cli_exec：跳过\n", "cli_exec", "pay-test")
+    and not fulltest.assertion_in_verdict("cli_exec：完成情况见附件\n", "cli_exec", "pay-test"), "assertion_in_verdict 没走 line_proves_pass")
+# 两处判法是同一个函数：同一行喂给两边结论一致
+for s in ("cli_exec：过，退出 0", "cli_exec：完成情况见附件", "rc=0 PASS", "成功与否详见附件", "rc=1 FAIL"):
+    chk(fulltest.line_proves_pass(s) == fulltest.assertion_in_verdict("cli_exec：" + s + "\n", "cli_exec", "pay-test"), "verdict 行和 line_proves_pass 结论不一致（%r）" % s)
+write(EV, "verdict", verdict_ok)
+# 返工第 2 轮：scripts/fulltest.py 的可执行位（100755）不能丢——test -x、不经 python3 直接跑 --help 退 0、git 里记的也得是 100755
+# （git 里查不到这份文件——不是 git 仓、没被跟踪——就没法看，跳过；负向核对：chmod -x scripts/fulltest.py，前两条红；git update-index --chmod=-x，第三条红）
+FT_PY = os.path.join(H, "scripts/fulltest.py")
+chk(os.access(FT_PY, os.X_OK), "scripts/fulltest.py 没有可执行位（test -x 不过）")
+p = run(FT_PY, "--help", ok=False)
+chk(p.returncode == 0 and "check" in p.stdout and "status" in p.stdout, "直接跑 scripts/fulltest.py --help 没退 0：rc=%s %s%s" % (p.returncode, p.stdout[-200:], p.stderr[-200:]))
+p = run("git", "-C", H, "ls-files", "-s", "scripts/fulltest.py", ok=False)
+chk(p.returncode != 0 or not p.stdout.strip() or p.stdout.startswith("100755 "), "git 里 scripts/fulltest.py 不是 100755：%r" % p.stdout)
+
+# v014 发版前体验 T02：空清单（没写档位、L2/L3 被清空）拦，doc_only / 显式 L1 的空清单放行；清单被删，要求了清单的（require_exists、CLI 点名、任务书提到）拦，没要求的旧活放行
+# （负向核对：verify_must_walk 不加空清单判断、不认 require_exists，cmd_check 不看任务书，红）
+for name, body in (("empty", '{"schema":1,"maps":[],"assertions":[]}'), ("l3", '{"schema":1,"tier":"L3","maps":[],"assertions":[]}'),
+                  ("l2", '{"schema":1,"tier":"L2","maps":[],"assertions":[]}'), ("l1", "l1"), ("doc", "doc")):
+    path = os.path.join(BASE, "must-walk-" + name + ".json")
+    if body == "l1":
+        body = json.dumps(dict(mw1, maps=[], assertions=[]), ensure_ascii=False)   # fac fulltest 真生成过的 L1 清单（doc_only 可能是 false）
+    if body == "doc":
+        body = '{"schema":1,"tier":"L1","maps":[],"assertions":[],"doc_only":true}'
+    write(BASE, "must-walk-" + name + ".json", body)
+    r = fulltest.verify_must_walk(EV, path, root=R)
+    want = name in ("l1", "doc")
+    chk(r["ok"] is want, "空清单 %s：ok=%r 原因=%r，应为 ok=%s" % (name, r["ok"], r["reasons"], want))
+    if not want:
+        chk("都是空的" in r["reasons"][0] and "fail-closed" in r["reasons"][0], "空清单 %s 没说明按 fail-closed 拦：%r" % (name, r["reasons"]))
+GONE = os.path.join(BASE, "gone", "must-walk.json")
+# 返工 F2：L2/L3 的必走地图被清空（只剩机械断言、或地图只剩空白项）也拦，同一批断言在 L1 清单里照旧过；
+# doc_only 的 L2 空地图、带地图的完整 L2 清单放行（负向核对：去掉「必走地图是空的」那条判断，L2/L3 两条红）
+# 返工第 2 轮：空 maps 只看一条——不是 doc_only 也不是显式 L1 就拦，没写档位但留着断言的照样拦；档位不是 L1/L2/L3（小写 l2、空串、L9、非字符串）直接拦，带着地图也拦
+# （负向核对：verify_must_walk 的空 maps 条件退回 and not assertions、档位检查拿掉，notier-nomaps、lower-maps 那几条红）
+pay_asserts = [{"cli_exec": "pay-test"}, {"ui_hard": "pay-button"}]
+put_t01("$ pay-test\nrc=0 PASS\n", PNG)
+NOMAPS_WHY, TIER_WHY = "必走地图是空的", "档位不对"
+for name, body, want, why in (
+    ("l2-nomaps", json.dumps({"schema": 1, "tier": "L2", "maps": [], "assertions": pay_asserts}), False, NOMAPS_WHY),
+    ("l3-nomaps", json.dumps({"schema": 1, "tier": "L3", "maps": ["  "], "assertions": pay_asserts}), False, NOMAPS_WHY),
+    ("notier-nomaps", json.dumps({"schema": 1, "maps": [], "assertions": pay_asserts}), False, NOMAPS_WHY),
+    ("l3-nomaps-noassert", json.dumps({"schema": 1, "tier": "L3", "maps": [], "assertions": []}), False, "都是空的"),
+    ("lower-nomaps", json.dumps({"schema": 1, "tier": "l2", "maps": [], "assertions": pay_asserts}), False, TIER_WHY),
+    ("blank-nomaps", json.dumps({"schema": 1, "tier": "", "maps": [], "assertions": pay_asserts}), False, TIER_WHY),
+    ("l9-nomaps", json.dumps({"schema": 1, "tier": "L9", "maps": [], "assertions": pay_asserts}), False, TIER_WHY),
+    ("lower-maps", json.dumps({"schema": 1, "tier": "l2", "maps": [pay_map], "assertions": pay_asserts}), False, TIER_WHY),
+    ("list-tier", json.dumps({"schema": 1, "tier": ["L2"], "maps": [pay_map], "assertions": pay_asserts}), False, TIER_WHY),
+    ("l1-nomaps", json.dumps({"schema": 1, "tier": "L1", "maps": [], "assertions": pay_asserts}), True, ""),
+    ("l2-doc-nomaps", '{"schema":1,"tier":"L2","maps":[],"assertions":[],"doc_only":true}', True, ""),
+    ("notier-doc-nomaps", '{"schema":1,"maps":[],"assertions":[],"doc_only":true}', True, ""),
+):
+    path = os.path.join(BASE, "must-walk-" + name + ".json")
+    write(BASE, "must-walk-" + name + ".json", body)
+    r = fulltest.verify_must_walk(EVT, path, root=R)
+    chk(r["ok"] is want, "必走地图为空 %s：ok=%r 原因=%r，应为 ok=%s" % (name, r["ok"], r["reasons"], want))
+    if not want:
+        chk(why in r["reasons"][0] and "fail-closed" in r["reasons"][0], "必走地图为空 %s 没说明按 fail-closed 拦（要有「%s」）：%r" % (name, why, r["reasons"]))
+        if why == NOMAPS_WHY:
+            chk("机械断言代替不了" in r["reasons"][0], "必走地图为空 %s 没说机械断言代替不了：%r" % (name, r["reasons"]))
+        p = fulltest_cmd(R, "check", EVT, "--round", "tok-tier", "--must-walk", path)
+        chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and why in p.stdout and "fail-closed" in p.stdout, "check 认了 %s 清单：%s%s" % (name, p.stdout, p.stderr))
+chk(fulltest.verify_must_walk(EVT, MW_T01, root=R)["ok"] is True, "带地图的完整 L2 清单被拦了")
+p = fulltest_cmd(R, "check", EVT, "--round", "tok-tier", "--must-walk", os.path.join(BASE, "must-walk-l2-nomaps.json"))
+chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "必走地图是空的" in p.stdout and "fail-closed" in p.stdout, "check 认了没有必走地图的 L2 清单：%s%s" % (p.stdout, p.stderr))
+p = fulltest_cmd(R, "check", EVT, "--round", "tok-tier", "--must-walk", os.path.join(BASE, "must-walk-l1-nomaps.json"))
+chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "check 没放过没有必走地图的 L1 清单：%s%s" % (p.stdout, p.stderr))
+chk(fulltest.verify_must_walk(EV, GONE, root=R)["ok"] is True, "没要求清单的旧活被清单缺失拦了")
+r = fulltest.verify_must_walk(EV, GONE, root=R, require_exists=True)
+chk(r["ok"] is False and "must-walk.json 已缺失，按 fail-closed 拦截" in r["reasons"][0], "require_exists 清单缺失没拦：%r" % r)
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EV, "--must-walk", GONE, "--json", ok=False)
+bad = json.loads(p.stdout) if p.stdout.strip() else {}
+chk(p.returncode != 0 and bad.get("ok") is False and "must-walk.json 已缺失，按 fail-closed 拦截" in " ".join(bad.get("reasons", [])),
+    "CLI 点名的清单不在没拦：%s%s" % (p.stdout, p.stderr))
+p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", GONE)
+chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "must-walk.json 已缺失，按 fail-closed 拦截" in p.stdout, "check --must-walk 点名的清单不在没降级：%s%s" % (p.stdout, p.stderr))
+# R 跑过 fac fulltest --dry-run：任务书里写着 must-walk.json。清单在 → VERIFIED；删掉 → INCONCLUSIVE 并点名清单缺失
+chk("must-walk.json" in open(os.path.join(R, "_tmp/factory/fulltest/brief.md"), encoding="utf-8").read(), "夹具任务书没提到 must-walk.json")
+p = fulltest_cmd(R, "check", EV, "--round", "tok-tier")
+chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "任务书要求清单、清单在，该 VERIFIED：%s%s" % (p.stdout, p.stderr))
+p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", os.path.join(BASE, "must-walk-empty.json"))
+chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "都是空的" in p.stdout, "check 认了空清单：%s%s" % (p.stdout, p.stderr))
+os.rename(mw2_path, mw2_path + ".keep")
+try:
+    p = fulltest_cmd(R, "check", EV, "--round", "tok-tier")
+    chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "must-walk.json 已缺失，按 fail-closed 拦截" in p.stdout and "（不过）" in p.stdout,
+        "任务书要求清单、清单被删，没降 INCONCLUSIVE：%s%s" % (p.stdout, p.stderr))
+finally:
+    os.rename(mw2_path + ".keep", mw2_path)
+# 旧活：没清单、任务书也没提 → 照旧 VERIFIED
+OLD = tempfile.mkdtemp(prefix="ftold-", dir=BASE)
+write(OLD, ".factory/config", "FAC_UI=no\n")
+p = fulltest_cmd(OLD, "check", EV, "--round", "tok-tier")
+chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "没有清单也没要求清单的旧活被拦了：%s%s" % (p.stdout, p.stderr))
+
+# v014 发版前体验 T03：不在 git 仓库里跑 gate/status 明说“不是 git 仓库”并带检查路径、退 2，不再误报没有 VERIFIED 水位线；git 仓里照旧
+# （负向核对：cmd_gate / cmd_status 不检 is_git_repo，gate 退 1 报水位线，红）
+NG = os.path.join(BASE, "non-git"); os.makedirs(NG, exist_ok=True)
+chk(fulltest.is_git_repo(NG) is False and fulltest.is_git_repo(R) is True and fulltest.is_git_repo(os.path.join(R, "src")) is True,
+    "is_git_repo 判错")
+for sub in (["gate", "--sha", "HEAD", "--tier", "auto"], ["gate", "--sha", "HEAD", "--tier", "L3"], ["status"], ["status", "--json"]):
+    p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", NG, *sub, ok=False)
+    chk(p.returncode == 2 and "不是 git 仓库" in p.stderr and NG in p.stderr and "水位线" not in p.stderr and "没有记录" not in p.stdout,
+        "非 git 目录 %s 没明说：%s%s" % (" ".join(sub), p.stdout, p.stderr))
+rc, why = fulltest.cmd_gate(NG, "HEAD", tier="auto")
+chk(rc == 2 and "不是 git 仓库" in why and NG in why, "cmd_gate 非 git 仓库：%r %r" % (rc, why))
+EMPTYG = tempfile.mkdtemp(prefix="ftgit-", dir=BASE)
+run("git", "init", "-q", cwd=EMPTYG)
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", EMPTYG, "status", ok=False)
+chk(p.returncode == 1 and "未通过（没有记录）" in p.stdout and "不是 git 仓库" not in p.stderr, "git 仓没记录的 status 变了：%s%s" % (p.stdout, p.stderr))
+p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", os.path.join(R, "src"), "gate", "--sha", git(R, "rev-parse", "HEAD"), "--tier", "L3", ok=False)
+chk(p.returncode == 1 and "不是 git 仓库" not in p.stderr, "仓库子目录里跑 gate 被当成非 git：%s%s" % (p.stdout, p.stderr))
+
 import flow
 est = []
 for fp in glob.glob(os.path.join(H, ".agents/skills/verify-factory/features/*.md")):
