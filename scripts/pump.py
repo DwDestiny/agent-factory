@@ -3787,8 +3787,36 @@ def launch_ci(root, st, step_mode=False):
         print("派：{}（CI，临时检查分支） pid {}".format(job, p.pid), flush=True)
 
 
+def _ci_stop_mark(root, job, info):
+    """活泵 CI 被 fac stop 停掉的标记：只认活目录 _tmp/factory/<job>/ 里本轮写的（round 令牌，或 epoch/mtime >= started，
+    同 dropped_by_user）。dropped_by_user、带“动作：drop”的 stopped_by_user 算 dropped；普通 stopped_by_user 算 stopped；没有返回空。"""
+    fd = os.path.join(root, "_tmp", "factory", job)
+    try:
+        started = float((info or {}).get("started") or 0)
+    except (TypeError, ValueError):
+        started = 0.0
+    cur_round = _current_round_id(root, job, {"out": fd}, info)
+    mark = ""
+    for name in ("dropped_by_user", "stopped_by_user"):
+        path = os.path.join(fd, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(65536)
+        except OSError:
+            continue
+        if not _drop_marker_is_current(path, text, cur_round, started):
+            continue
+        if name == "dropped_by_user" or DROP_ACTION_RE.search(text):
+            return "dropped"
+        mark = "stopped"
+    return mark
+
+
 def finalize_ci(root, st, job, info, step_mode=False):
-    """CI 那道跑完了：结果只认它写的 result.json。没跑成（推不上去、排队被取消、没等到）自动重跑最多 2 次。"""
+    """CI 那道跑完了：结果只认它写的 result.json。没跑成（推不上去、排队被取消、没等到）自动重跑最多 2 次。
+    被 fac stop <活>-ci 停掉的先认用户标记（dropped_by_user / stopped_by_user）：--drop 记 DROPPED，不带记 BLOCKED，都不重跑。"""
     thing = info.get("thing") or owner_of(job)
     out = os.path.join(root, "_tmp", "factory", job, "out-ci")
     _rc, status = forms.result_status(os.path.join(out, forms.RESULT_NAME))
@@ -3802,6 +3830,19 @@ def finalize_ci(root, st, job, info, step_mode=False):
         return
     if isinstance(plan, dict) and info.get("planned") and plan.get("planned") != info.get("planned"):
         print("收：{}（CI）是上一张检查表起的，作者已经交了新一轮：这个结果不记到这一轮，这一轮的 CI 另起".format(job), flush=True)
+        return
+    mark = _ci_stop_mark(root, job, info)
+    if mark:
+        # fac stop <活>-ci 停掉的：按用户标记收口。不看 result.json（被杀时留下的多半是旧的/半截的）、
+        # 不自增 tries、不把 status 清空重跑；作者交新一轮才重新排 CI
+        if mark == "dropped":
+            x.update({"status": "DROPPED", "why": "用户 fac stop --drop 取消，不重跑"})
+        else:
+            x.update({"status": "BLOCKED", "why": "用户 fac stop 人工停止，不自动重跑；作者交新一轮才重新排 CI"})
+        x["out"] = out
+        print("收：{}（CI）{}".format(job, "已被用户 --drop 取消，不重跑" if mark == "dropped" else "被用户 fac stop 人工停止，不重跑"), flush=True)
+        save_state(root, st)
+        conclude(root, st, thing, step_mode)
         return
     x["out"] = out
     logrel = str(res.get("log") or "")
@@ -4588,6 +4629,14 @@ def reap_dropped_checks(root, st):
                 continue
             if job in queued and _markers_older_than_brief(markers, _brief_mtime_ns(root, job)):
                 continue
+            if step == "CI":
+                # CI 不进队列，没有任务书可比：检查表比取消标记新，标记就是上一轮 fac stop <活>-ci --drop 留下的，不是这一轮的取消，不收口
+                try:
+                    planned_ns = int(float(plan.get("planned") or 0) * 1e9)
+                except (TypeError, ValueError):
+                    planned_ns = 0
+                if planned_ns and _markers_older_than_brief(markers, planned_ns):
+                    continue
             jobs.append(job)
     for job in jobs:
         clear_dropped_job(root, st, job)

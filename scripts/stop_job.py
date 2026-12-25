@@ -54,16 +54,30 @@ def parse_pid(val):
 
 
 def proc_state(pid):
+    """进程状态码的首字符（S/R/Z…）。Linux 读 /proc/<pid>/stat；没有 /proc（macOS）用 ps -o stat=；查不到返回空串。"""
+    pid = parse_pid(pid)
+    if pid <= 0:
+        return ""
     try:
         with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
             text = f.read()
         tail = text[text.rfind(")") + 2:].split()
         return tail[0] if tail else ""
     except OSError:
+        if os.path.isdir("/proc"):
+            return ""   # 有 /proc 却读不到就是这个号没了，不用再问 ps
+    try:
+        r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=3,
+                           env=dict(os.environ, LC_ALL="C"))
+    except (OSError, subprocess.SubprocessError):
         return ""
+    parts = (r.stdout or "").split()
+    return parts[0][:1] if parts else ""
 
 
 def pid_alive(pid, start=""):
+    """进程还在跑：号杀得着（kill 0）、不是僵尸；带启动时间时还得对得上（进程号被别的进程复用就不算）。
+    读不到启动时间也算不在：对不上和看不清一样不动这个号。Linux、macOS 同一套，不按有没有 /proc 分。"""
     pid = parse_pid(pid)
     if pid <= 0:
         return False
@@ -71,16 +85,15 @@ def pid_alive(pid, start=""):
         os.kill(pid, 0)
     except OSError:
         return False
-    st = proc_state(pid)
-    if st == "Z":
+    if proc_state(pid) == "Z":
         return False
     if start:
-        if os.path.isdir("/proc"):
-            try:
-                if placing.process_start(pid) != str(start):
-                    return False
-            except Exception:
-                return False
+        try:
+            now = placing.process_start(pid)
+        except Exception:
+            return False
+        if not now or now != str(start):
+            return False
     return True
 
 
@@ -603,6 +616,95 @@ def release_job_trial(job, engine):
     return {"family": fam, "job": job, "had": had, "released": bool(had and cleared)}
 
 
+def write_state_atomic(path, data):
+    """state.json 原子写回：临时文件再改名。写不成抛 OSError，由调用方报出来，不当没事。"""
+    tmp = path + ".tmp.%d" % os.getpid()
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def close_ci_inflight(root, job, state_data, info, drop):
+    """活泵 CI 的 inflight 条目由 fac stop 清掉时（进程号已被复用、还没接上进程）：泵收尾见不到它了，
+    这里按 fac stop 的标记把这一道记成结果，口径同 pump.finalize_ci——
+    --drop 同 pump.clear_dropped_job（保留占位标 DROPPED，泵下一步见到 DROPPED 自己出结论），不带 --drop 记 BLOCKED（人工停止）并接着调 pump.conclude：
+    inflight 一弹泵收尾再见不着这条，没人调 conclude，said 就一直卡着。两样都不重跑 CI。
+    返回叫人的那句原因（结论已出、事件已写）；没到出结论的时候是空串。"""
+    state_data["inflight"].pop(job, None)
+    if drop:
+        import pump
+        pump.clear_dropped_job(root, state_data, job)
+        return ""
+    thing = str((info or {}).get("thing") or (job[:-3] if job.endswith("-ci") else job))
+    checks = state_data.get("checks")
+    plan = checks.get(thing) if isinstance(checks, dict) else None
+    x = (plan.get("steps") or {}).get("CI") if isinstance(plan, dict) else None
+    said = ""
+    if isinstance(x, dict):
+        x.update({"status": "BLOCKED", "why": "用户 fac stop 人工停止 CI，不自动重跑"})
+        import pump
+        try:
+            pump.conclude(root, state_data, thing, True)   # --step 口径：事件先写进 events.jsonl 再抛 Wake；命令行里没人在等叫醒，接住
+        except pump.Wake as w:
+            said = w.reason
+    return said
+
+
+def stop_inflight_ci(root, job, state_path, state_data, info, reason, drop):
+    """停活泵起的 CI（pump.py --ci，挂在 state.json["inflight"]）。先按进程号 + 启动时间核对再动手杀；
+    标记落在 _tmp/factory/<job>/，泵收尾（pump.finalize_ci）见了标记记 DROPPED/BLOCKED、不重跑——
+    所以真停掉的、进程已经退出的条目留给泵自己收，这里不弹。返回 (退出码, 给人看的话, JSON 字典)。"""
+    pid = parse_pid(info.get("pid"))
+    start = str(info.get("proc_start") or "")
+    warnings, killed, notes = [], [], []
+    reused = exited = False
+    if pid <= 0:
+        notes.append("%s 还没接上进程（没有进程号），没动手杀" % job)
+    elif pid_alive(pid) and not pid_alive(pid, start):
+        reused = True   # 进程号已经被别的进程复用：严禁按这个号杀
+        notes.append("%s 登记的 pid %s 启动时间对不上（登记 %s，现在 %s）：进程号已被别的进程复用，没动手杀进程"
+                     % (job, pid, start or "?", placing.process_start(pid) or "?"))
+    elif pid_alive(pid, start):
+        killed = stop_tree({pid}, "")
+        notes.append("停了 CI 活：%s（pid %s）" % (job, pid))
+    else:
+        exited = True
+        notes.append("%s 的进程（pid %s）已经退出，没动手杀" % (job, pid))
+    marker = write_marker(root, os.path.join(root, "_tmp", "factory", job), reason, drop=drop)
+    if not marker:
+        warnings.append("写停止标记失败：_tmp/factory/%s/stopped_by_user" % job)
+    status = "DROPPED" if drop else "BLOCKED"
+    if reused or pid <= 0:
+        # 过期登记泵收尾也见不着了：这里清掉，并按标记把这一道记成结果；写不成照实说，泵下次收尾见到登记再按标记收口
+        try:
+            said = close_ci_inflight(root, job, state_data, info, drop)
+            write_state_atomic(state_path, state_data)
+            notes.append("已清掉这条过期登记，CI 这道按 fac stop 记为 %s，不重跑" % status)
+            if said:
+                notes.append("结论已出，已写事件等人来读：%s（.factory/pump/events.jsonl）" % said)
+        except Exception as e:
+            warnings.append("清掉 .factory/pump/state.json 里 %s 的过期登记失败：%s" % (job, e))
+    else:
+        notes.append("泵收尾时按标记把 CI 这道记为 %s，不重跑" % status)
+    if marker:
+        notes.append("已写标记：%s" % marker)
+    data = {"ok": not warnings, "job": job,
+            "stopped": [{"kind": "ci", "job": job, "engine": "CI", "pid": pid, "proc_start": start, "active": bool(killed),
+                         "killed": killed, "pid_reused": reused, "already_exited": exited, "marker": marker}],
+            "inflight_stopped": True, "pid": pid, "not_found": False, "pid_reused": reused,
+            "dropped": bool(drop), "reason": reason, "warnings": warnings,
+            "message": "；".join(notes)}
+    return (0 if not warnings else 1), "；".join(notes), data
+
+
 def cmd_stop(args):
     as_json = bool(args.json)
     ok, why = valid_job(args.job)
@@ -614,6 +716,32 @@ def cmd_stop(args):
     job = args.job
     reason = (args.reason or "").strip()
     drop = bool(getattr(args, "drop", False))
+
+    # state.json["inflight"] 里挂着的 -ci 后台进程也照停（fac pump --ci 起的）
+    state_path = os.path.join(root, ".factory", "pump", "state.json")
+    inflight_info = None
+    state_data = None
+    if os.path.isfile(state_path) and not os.path.islink(state_path):
+        try:
+            with open(state_path, encoding="utf-8") as _f:
+                state_data = json.load(_f)
+        except (OSError, ValueError):
+            state_data = None
+    if isinstance(state_data, dict):
+        inflight_map = state_data.get("inflight")
+        if isinstance(inflight_map, dict) and job in inflight_map and isinstance(inflight_map.get(job), dict):
+            _info = inflight_map.get(job)
+            if job.endswith("-ci") or (isinstance(_info, dict) and _info.get("ci")):
+                inflight_info = _info
+    if inflight_info is not None:
+        rc, msg, data = stop_inflight_ci(root, job, state_path, state_data, inflight_info, reason, drop)
+        if as_json:
+            print(json.dumps(data, ensure_ascii=False, sort_keys=True))
+        else:
+            for w in data["warnings"]:
+                print("提醒：" + w)
+            print(msg)
+        return rc
 
     leases = matching_leases(cfg, root, job)
     running = read_running(fd, job)
@@ -842,7 +970,7 @@ def main(argv):
     ap = argparse.ArgumentParser(
         prog="fac stop",
         usage="fac stop <活名> [--drop] [--reason <说明>] [--json]",
-        description="停掉正在跑的活：本机停整棵进程树并安全释放租约；远程先停远程工人进程树，再拉回核对，两步都成功才释放占用（失败保留 lease/running/远程目录并非 0 退出）；写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`。未找到在跑的活时提示并退出 0（幂等）。带 `--drop` 时写 dropped_by_user / 动作：drop，清掉队列目录且不再回队；排队检查活还会同步收口泵检查表里指向它的待跑步与挂起/等待项。",
+        description="停掉正在跑的活：本机停整棵进程树并安全释放租约；远程先停远程工人进程树，再拉回核对，两步都成功才释放占用（失败保留 lease/running/远程目录并非 0 退出）；写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`。未找到在跑的活时提示并退出 0（幂等）。带 `--drop` 时写 dropped_by_user / 动作：drop，清掉队列目录且不再回队；排队检查活还会同步收口泵检查表里指向它的待跑步与挂起/等待项。活泵起的 CI（fac pump 自己起的 <活>-ci）照样停：先按进程号加启动时间核对再杀，停止标记写在 _tmp/factory/<活>-ci/，泵收尾见标记记 DROPPED（--drop）或 BLOCKED（人工停止），都不重跑 CI。",
     )
     ap.add_argument("--root", default="", help=argparse.SUPPRESS)
     ap.add_argument("--drop", action="store_true", help="彻底取消这件活：不回队，清理 .factory/queue/<活名> 并写 dropped_by_user 标记")

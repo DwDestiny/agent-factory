@@ -1084,3 +1084,43 @@ O62=_tmp/factory/d62/out-zcode
 ok "主控机没配署名：远程克隆不写、远程提交照旧失败，fac run 输出提示一行" $rc30
 
 
+
+# 18e. 远程证据落点只写在 pull_evidence 一处（pull 和本机工作树没了时的 pull_missing_wt 共用它）：工作树就是主检出（WT == ROOT）且不是验收角色时，
+#      主检出只有一份 _tmp/evidence，几件远端活各落 _tmp/factory/<活名>/evidence 互不覆盖；独立工作树、验收角色照旧落工作树的 _tmp/evidence；
+#      远程没有证据目录写 evidence-none；工作树的 _tmp 是软链接时拦住（evidence-error、回非 0），不往别处写；拉取失败时真实退出码写进原因（超时说超时）。
+#      （负向核对：pull_evidence 不分活名都落 _tmp/evidence，两活互相盖，红；验收角色/独立工作树也隔离，红；软链接不拦，红；
+#        拉取失败写成 elif ! pullrs 再取 $?，退出码恒 0、超时 124 丢失，红）
+PE="$(sed -n '/^pull_evidence() {$/,/^}$/p' "$H/scripts/drivers/remote.sh")"; PEH="$H"   # 驱动里远程主机也叫 H：仓库根先另记一份
+PEW="$(sed -n '/^twhy() {/p' "$H/scripts/drivers/remote.sh")"   # 失败那条要用驱动里真的 twhy：它才看得出退出码保住没有
+PER="$T/pe"; rm -rf "$PER"; mkdir -p "$PER/root/_tmp/factory/fulltest" "$PER/root/_tmp/factory/rel-test" "$PER/root/_tmp/wt-x/_tmp" "$PER/root/_tmp/wt-s" "$PER/elsewhere" "$PER/out"
+pe_run() {   # $1=工作树 $2=角色 $3=活名 $4=远程有没有证据目录 $5=远程证据内容 $6=拉取失败的退出码（空=拉成功）：真跑 pull_evidence，只替 rsh / pullrs（不出网），边界闸用真的 placing.py
+  ( cd "$T" && export ROOT="$PER/root" WT="$1" FAC_ROLE="$2" JOB="$3" OUT="$PER/out" RW="fac/work/$3" H="fh" T_XFER=传输 PERR="" FAC_PROJECT_ROOT="$PER/root"
+    local have="$4" txt="$5" fail="${6:-}"
+    rsh() { [ "$have" = 1 ]; }; q() { printf '%s' "$1"; }
+    if [ -n "$fail" ]; then eval "$PEW"; else twhy() { printf '传输出错'; }; fi
+    guard_local() { local op="$1" path="$2"; shift 2; python3 "$PEH/scripts/placing.py" guard --root "${FAC_PROJECT_ROOT:-$WT}" --op "$op" --path "$path" "$@" 2>&1; }
+    pullrs() { [ -z "$fail" ] || { PERR="rsync: connection unexpectedly closed"; return "$fail"; }; mkdir -p "$2"; printf '%s\n' "$txt" > "$2/a.txt"; }
+    eval "$PE"; rm -f "$OUT/evidence.sync"; pull_evidence; local rc=$?
+    printf 'rc=%s dir=%s why=%s sync=%s\n' "$rc" "${EVIDENCE_DIR#"$PER"/}" "${EVIDENCE_WHY:-无}" "$(tr '\t' '|' < "$OUT/evidence.sync" | sed "s#$PER/##g")" )
+}
+o1="$(pe_run "$PER/root" 作者 fulltest 1 证据A)"
+o2="$(pe_run "$PER/root" 作者 rel-test 1 证据B)"
+[ ! -e "$PER/root/_tmp/evidence" ]; e2b=$?   # 主检出的 _tmp/evidence 没被建出来（后面验收角色那条会用到它，所以在这里就看）
+o3="$(pe_run "$PER/root/_tmp/wt-x" 作者 fulltest 1 证据C)"
+o4="$(pe_run "$PER/root" 验收 acc-验收 1 证据D)"
+o5="$(pe_run "$PER/root" 作者 noev 0 '')"
+ln -s "$PER/elsewhere" "$PER/root/_tmp/wt-s/_tmp"
+o6="$(pe_run "$PER/root/_tmp/wt-s" 作者 sym 1 证据E)"; rm -f "$PER/root/_tmp/wt-s/_tmp"
+o7="$(pe_run "$PER/root" 作者 failt 1 证据F 124)"; o8="$(pe_run "$PER/root" 作者 failr 1 证据G 23)"
+printf '%s\n' "$o1" "$o2" "$o3" "$o4" "$o5" "$o6" "$o7" "$o8" > "$T/pe.out"
+has "$o1" 'rc=0 dir=root/_tmp/factory/fulltest/evidence why=无 sync=evidence-synced|1|root/_tmp/factory/fulltest/evidence' && [ "$(cat "$PER/root/_tmp/factory/fulltest/evidence/a.txt")" = 证据A ]; e1=$?
+has "$o2" 'rc=0 dir=root/_tmp/factory/rel-test/evidence why=无 sync=evidence-synced|1|root/_tmp/factory/rel-test/evidence' && [ "$(cat "$PER/root/_tmp/factory/rel-test/evidence/a.txt")" = 证据B ] && [ "$(cat "$PER/root/_tmp/factory/fulltest/evidence/a.txt")" = 证据A ] && [ "$e2b" = 0 ]; e2=$?
+has "$o3" 'rc=0 dir=root/_tmp/wt-x/_tmp/evidence why=无 sync=evidence-synced|1' && [ "$(cat "$PER/root/_tmp/wt-x/_tmp/evidence/a.txt")" = 证据C ] && [ "$(cat "$PER/root/_tmp/factory/fulltest/evidence/a.txt")" = 证据A ]; e3=$?
+has "$o4" 'rc=0 dir=root/_tmp/evidence why=无 sync=evidence-synced|1' && [ "$(cat "$PER/root/_tmp/evidence/a.txt")" = 证据D ] && [ ! -e "$PER/root/_tmp/factory/acc-验收/evidence" ]; e4=$?
+has "$o5" 'rc=0 dir=root/_tmp/factory/noev/evidence why=无 sync=evidence-none' && [ ! -e "$PER/root/_tmp/factory/noev" ]; e5=$?
+has "$o6" 'rc=1 dir=root/_tmp/wt-s/_tmp/evidence' && has "$o6" 'sync=evidence-error' && has "$o6" '软链接' && [ ! -e "$PER/elsewhere/evidence" ]; e6=$?
+has "$o7" 'rc=1 dir=root/_tmp/factory/failt/evidence why=传输 秒内没返回（超时）：rsync: connection unexpectedly closed sync=evidence-error'; e7=$?
+has "$o8" 'rc=1 dir=root/_tmp/factory/failr/evidence why=退出 23：rsync: connection unexpectedly closed sync=evidence-error'; e8=$?
+[ "$e1$e2$e3$e4$e5$e6$e7$e8" = 00000000 ]; r=$?; [ $r = 0 ] || { echo "--18e 落点=$e1 两活隔离=$e2 独立树=$e3 验收=$e4 没有=$e5 软链接=$e6 超时码=$e7 退出码=$e8--"; cat "$T/pe.out"; }
+rm -rf "$PER" "$T/pe.out"
+ok "远程证据落点 pull_evidence：WT == ROOT 非验收时两件远端活各落 _tmp/factory/<活名>/evidence 互不覆盖；独立工作树、验收角色仍落工作树 _tmp/evidence；远程没有写 evidence-none；工作树 _tmp 是软链接拦住不往别处写" $r

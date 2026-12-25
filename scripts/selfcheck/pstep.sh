@@ -2868,3 +2868,230 @@ python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json", encodi
 [ $r15 = 0 ] || { echo "--ps-new15 py=$s15 等到审验=$w15 没挂起=$q15--"; tail -15 "$T/ps15.txt"; cat "$T/step.out" 2>/dev/null | tail -15; }
 cln; clnef; rm -rf _tmp/wt-pscj3 _tmp/wt-pscj3-审查 _tmp/wt-psca4 _tmp/factory/pscj3 _tmp/factory/pscj3-审查 _tmp/factory/psca4
 ok "工人故障冷却只等不挂：审验只剩“作者家 + 故障冷却里的异族”时 waiting（_wait_until 取故障恢复时刻，没有就回 0）、不进 suspended、不发 stop，后面的作者活照派；冷却到点下一拍自动派出审验" $(( r15 | (x1 != 0) ))
+
+# ps-new16. 主控不在时暂存的叫醒（events.pending.json）里混着一件已经合并的事情的「要决定」（CI 被 --drop 记了 DROPPED、合并以后才收口那种）
+#           和一件没合并的合法叫醒：有人读时已合并那条过期不生成，暂存清空，再读一次不重复重放；没合并那条照常第一次叫醒。
+#           （负向核对：judge_event 去掉“已合并的 要决定/CI 类叫醒过期”，已合并那条被生成，红；暂存读完不清，第二次读再重放一遍，红）
+PYTHONPATH="$H/scripts" python3 - "$H" "$T" > "$T/ps16.txt" 2>&1 <<'PYN16'
+import contextlib, io, json, os, shutil, sys, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, wakes
+r = os.path.join(T, "wake-ps16")
+for d in (".factory/pump", ".factory/queue/pgu", "_tmp/factory"):
+    os.makedirs(os.path.join(r, d))
+old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 3600))
+open(os.path.join(r, ".factory", "queue", "pgu", "brief.md"), "w", encoding="utf-8").write("角色：作者\n资源：cpu=1 mem=1\n# x\n")
+# pgm 在叫醒写下之前就已经合进来（landed.tsv 比叫醒早两分钟）：合并以后才收口的那条「要决定」不该再叫人
+open(os.path.join(r, "_tmp", "factory", "landed.tsv"), "w", encoding="utf-8").write("%s\t0.1\tpgm\t-\t1\t0\n" % time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 3600 - 120)))
+ps = wakes.ProjectState(r)
+assert ps.snapshot("pgm").get("phase") == "merged", ps.snapshot("pgm")
+pend = [{"job": "pgm", "reason": "要决定", "level": "notify", "count": 1, "t": old, "last": old,
+         "action": "pgm 有检查已取消（--drop）：CI，未放行、未写 ready.tsv。要重跑就把同名任务书重新入队（fac add），泵清掉旧取消标记接着派。", "snap": ps.snapshot("pgm")},
+        {"job": "pgu", "reason": "任务书写错", "level": "notify", "count": 1, "t": old, "last": old, "action": "改任务书", "snap": ps.snapshot("pgu")}]
+open(os.path.join(r, ".factory", "pump", "events.pending.json"), "w", encoding="utf-8").write(json.dumps(pend, ensure_ascii=False))
+def read():
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = pump.wait_events(r, 0.001)
+    return rc, buf.getvalue()
+def rows():
+    return [json.loads(x) for x in open(os.path.join(r, ".factory", "pump", "events.jsonl"), encoding="utf-8") if x.strip()]
+try:
+    rc, out = read()
+    print(out)
+    jobs = [x.get("job") for x in rows()]
+    assert "pgm" not in jobs, ("已合并的要决定不得再叫醒", rows())
+    assert jobs == ["pgu"], ("没合并的应照常生成一条", rows())
+    assert "叫醒：任务书写错" in out, out
+    assert not os.path.exists(os.path.join(r, ".factory", "pump", "events.pending.json")), "暂存应清空"
+    rc2, out2 = read()
+    print(out2)
+    assert [x.get("job") for x in rows()] == ["pgu"], ("二次读取不得重复重放", rows())
+    assert wakes.unread_events(r) == [], wakes.unread_events(r)
+    assert "叫醒：" not in out2, out2
+    print("OK")
+finally:
+    shutil.rmtree(r, ignore_errors=True)
+PYN16
+s16=$?; has "$(cat "$T/ps16.txt")" OK && [ "$s16" = 0 ]; s16=$?
+[ $s16 = 0 ] || { echo "--ps-new16 py=$s16--"; tail -15 "$T/ps16.txt"; }
+ok "暂存里已合并事情的「要决定」（CI DROPPED）读到即过期不生成、events.pending.json 清空、二次读取不重复重放；没合并的照常第一次叫醒" $s16
+
+# ps-new17. fac stop <活>-ci 停活泵起的 CI：--drop 写 stopped_by_user（动作：drop）+ dropped_by_user，泵收尾（finalize_ci）记 DROPPED、
+#           不自增 tries、下一步也不重跑；不带 --drop 只写 stopped_by_user，泵收尾记 BLOCKED（人工停止）、不重跑。
+#           上一轮 --drop 留的标记不把新一轮的 CI 收口成 DROPPED。
+#           inflight 里 proc_start 对不上（进程号被复用）不杀那个活进程、明说、只清过期登记；state.json 写不成非 0 退出、ok=false；
+#           没有任何登记时 not_found=true。进程号复用 + 不带 --drop：清过期登记的同一步出结论（said 置真、一条要决定事件），泵一步不重跑。
+#           （负向核对：finalize_ci 不认标记，--drop 那条 tries 加一、CI 重跑，红；不带 --drop 那条重跑，红；stop_job 不核 proc_start，替身进程被杀，红；
+#             写 state.json 失败仍报 ok，红；inflight 分支写死 not_found=false，红；reap_dropped_checks 不比检查表新旧，新一轮 CI 被收口成 DROPPED，红；
+#             进程号复用不带 --drop 只记 BLOCKED 不调 conclude，said 卡在 False、没有要决定事件，红）
+#           没有 /proc（macOS 形态，启动时间是 ps 的日期串 Fri_Dec_25_09:07:40_2026）：pid_alive 对得上 True、对不上 False、读不到 False，
+#           僵尸和不存在的号 False，proc_state 走 ps 回退。（负向核对：pid_alive 仍按有没有 /proc 才核启动时间，对不上仍算在跑，红；
+#             proc_state 没有 ps 回退，状态是空的，红）
+ps17_state() {   # $1=替身进程号 $2=0 登记的启动时间对得上；别的数模拟进程号被复用（登记的启动时间故意写错）
+python3 - "$H" "$PWD" "$1" "$2" <<'PY17S'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing, pump
+root, pid, off = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+# 启动时间只当一个词比、不当整数算：Linux 的 /proc 是滴答数，macOS 是 ps 的日期串（Fri_Dec_25_09:07:40_2026）
+raw_ps = str(placing.process_start(pid))
+st = pump.load_state(root)
+st["inflight"] = {"psci-ci": {"pid": pid, "proc_start": raw_ps if off == 0 else "mismatch-" + raw_ps, "ci": True, "thing": "psci", "engine": "", "role": "CI",
+                              "started": time.time() - 10, "planned": 1, "worktree": "", "log_offset": 0, "brief_hash": ""}}
+st["checks"] = {"psci": {"planned": 1, "said": False, "steps": {"审查": {"job": "psci-审查", "status": "PASS"}, "CI": {"job": "psci-ci", "status": "", "tries": 0}}}}
+pump.save_state(root, st)
+PY17S
+}
+ps17_ci() { python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json", encoding="utf-8")); x=d["checks"]["psci"]["steps"]["CI"]; inf=d.get("inflight",{}); print("status=%s tries=%s inflight=%s" % (x.get("status"), x.get("tries", 0), "psci-ci" in inf))'; }
+ps17_said() { python3 -c 'import json; d=json.load(open(".factory/pump/state.json", encoding="utf-8")); print(d["checks"]["psci"].get("said"))'; }
+ps17_ev() { python3 -c 'import json; rows=[json.loads(l) for l in open(".factory/pump/events.jsonl", encoding="utf-8") if l.strip()]; print(sum(1 for r in rows if r.get("job") == "psci" and r.get("reason") == "要决定" and "有检查卡住了" in r.get("action", "")))'; }
+ps17_spawn() { ( python3 -c "import os,time; os.setsid(); time.sleep(300)" >/dev/null 2>&1 & echo $! > "$T/ps17.pid" ); sleep 0.3; CAT_PSID="$(cat "$T/ps17.pid")"; }   # 自成一组的替身进程，macOS 没有 setsid 命令，和本节别处一样用 python 起
+ps17_alive() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import stop_job; sys.exit(0 if stop_job.pid_alive(int(sys.argv[2])) else 1)' "$H" "$1"; }   # Linux、macOS 同一套：没有 /proc 时 proc_state 走 ps 回退
+ps17_clean() { kill "$(cat "$T/ps17.pid" 2>/dev/null)" 2>/dev/null; rm -f "$T/ps17.pid"; rm -rf _tmp/factory/psci-ci; }
+# --drop
+cln; ps17_clean; ps17_spawn; ps17_state "$CAT_PSID" 0
+bash "$F" stop psci-ci --drop --reason '取消 CI 测试' --json > "$T/ps17drop.json" 2> "$T/ps17drop.err"; d_rc=$?
+python3 - "$T/ps17drop.json" <<'PY17D'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is True and d.get("not_found") is False and d.get("pid_reused") is False, d
+assert d["stopped"][0].get("killed") and d["stopped"][0].get("active") is True, d
+PY17D
+d_json=$?
+ps17_alive "$CAT_PSID"; d_alive_rc=$?; d_dead=$(( 1 - d_alive_rc ))
+grep -q '^epoch：[0-9]*\.[0-9]\{6\}$' _tmp/factory/psci-ci/stopped_by_user && grep -q '^原因：取消 CI 测试$' _tmp/factory/psci-ci/stopped_by_user && grep -q '^动作：drop$' _tmp/factory/psci-ci/stopped_by_user && [ -f _tmp/factory/psci-ci/dropped_by_user ] && [ ! -e _tmp/factory/psci-ci/envfail ]; d_mark=$?
+[ "$(ps17_ci)" = "status= tries=0 inflight=True" ]; d_left=$?
+runstep 1; d_s1=$?; cp "$T/step.out" "$T/ps17d1.out"; runstep 1; d_s2=$?
+grep -q '收：psci-ci（CI）已被用户 --drop 取消，不重跑' "$T/ps17d1.out"; d_log=$?
+[ "$(ps17_ci)" = "status=DROPPED tries=0 inflight=False" ] && ! grep -q '派：psci-ci（CI' "$T/step.out" && ! grep -q '派：psci-ci（CI' "$T/ps17d1.out" && ! grep -q '自动重跑' "$T/ps17d1.out"; d_done=$?
+python3 -c 'import json,sys; rows=[json.loads(l) for l in open(".factory/pump/events.jsonl", encoding="utf-8") if l.strip()]; sys.exit(0 if sum(1 for r in rows if r.get("reason") == "要决定" and "有检查已取消（--drop）：CI" in r.get("action", "")) == 1 else 1)'; d_ev=$?
+# 下一轮：作者重新交活排出新检查表，CI 待跑——上一轮 --drop 留在活目录里的标记不得把它收口成 DROPPED
+python3 - "$H" "$PWD" <<'PY17R'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump
+root = sys.argv[2]
+st = pump.load_state(root)
+plan = st["checks"]["psci"]; plan["planned"] = time.time() + 1; plan["said"] = False
+plan["steps"]["CI"] = {"job": "psci-ci", "status": "", "tries": 0}
+pump.save_state(root, st)
+assert pump.reap_dropped_checks(root, st) == [], "上一轮 fac stop --drop 留的标记不得把新一轮的 CI 收口成 DROPPED"
+assert st["checks"]["psci"]["steps"]["CI"]["status"] == "", st["checks"]["psci"]["steps"]["CI"]
+PY17R
+d_reap=$?
+[ "$d_rc$d_json$d_dead$d_mark$d_left$d_s1$d_s2$d_log$d_done$d_ev$d_reap" = 00000000000 ]; d_all=$?
+[ $d_all = 0 ] || { echo "--ps-new17 --drop rc=$d_rc json=$d_json 进程停=$d_dead 标记=$d_mark 条目留给泵=$d_left 步=$d_s1/$d_s2 日志=$d_log 稳态=$d_done 事件=$d_ev 新一轮=$d_reap--"; cat "$T/ps17drop.json" "$T/ps17drop.err" 2>/dev/null | tail -5; grep -n 'psci' "$T/step.out" | tail -8; }
+ps17_clean; cln
+# 不带 --drop
+ps17_spawn; ps17_state "$CAT_PSID" 0
+bash "$F" stop psci-ci --json > "$T/ps17stop.json" 2> "$T/ps17stop.err"; n_rc=$?
+python3 - "$T/ps17stop.json" <<'PY17N'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is False and d.get("not_found") is False, d
+assert d["stopped"][0].get("killed") and "不重跑" in d.get("message", ""), d
+PY17N
+n_json=$?
+ps17_alive "$CAT_PSID"; n_dead=$(( 1 - $? ))
+[ -f _tmp/factory/psci-ci/stopped_by_user ] && ! grep -q '^动作：drop$' _tmp/factory/psci-ci/stopped_by_user && [ ! -e _tmp/factory/psci-ci/dropped_by_user ]; n_mark=$?
+runstep 1; n_s1=$?; cp "$T/step.out" "$T/ps17n1.out"; runstep 1; n_s2=$?
+[ "$(ps17_ci)" = "status=BLOCKED tries=0 inflight=False" ] && grep -q '收：psci-ci（CI）被用户 fac stop 人工停止，不重跑' "$T/ps17n1.out" && ! grep -q '派：psci-ci（CI' "$T/step.out" && ! grep -q '派：psci-ci（CI' "$T/ps17n1.out" && ! grep -q '自动重跑' "$T/ps17n1.out"; n_done=$?
+python3 -c 'import json,sys; rows=[json.loads(l) for l in open(".factory/pump/events.jsonl", encoding="utf-8") if l.strip()]; print(len([r for r in rows if r.get("job") == "psci" and r.get("reason") == "要决定" and "有检查卡住了" in r.get("action", "")]))' > "$T/ps17n.txt"; n_ev=$(cat "$T/ps17n.txt")
+[ "$n_ev" = 1 ]; n_evrc=$?
+[ "$n_rc$n_json$n_dead$n_mark$n_s1$n_s2$n_done$n_evrc" = 00000000 ]; n_all=$?
+[ $n_all = 0 ] || { echo "--ps-new17 不带 --drop rc=$n_rc json=$n_json 进程停=$n_dead 标记=$n_mark 步=$n_s1/$n_s2 稳态=$n_done 事件=$n_ev--"; cat "$T/ps17stop.json" "$T/ps17stop.err" 2>/dev/null | tail -5; grep -n 'psci' "$T/step.out" | tail -8; }
+ps17_clean; cln
+# proc_start 对不上：进程号被复用，不杀
+ps17_spawn; ps17_state "$CAT_PSID" 7
+bash "$F" stop psci-ci --drop --json > "$T/ps17reuse.json" 2> "$T/ps17reuse.err"; u_rc=$?
+python3 - "$T/ps17reuse.json" <<'PY17U'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("pid_reused") is True and d.get("ok") is True and d["stopped"][0].get("killed") == [], d
+assert "进程号已被别的进程复用，没动手杀进程" in d.get("message", ""), d
+PY17U
+u_json=$?
+ps17_alive "$CAT_PSID"; u_alive=$?
+[ "$(ps17_ci)" = "status=DROPPED tries=0 inflight=False" ]; u_pop=$?
+[ "$u_rc$u_json$u_alive$u_pop" = 0000 ]; u_all=$?
+[ $u_all = 0 ] || { echo "--ps-new17 进程号复用 rc=$u_rc json=$u_json 进程还在=$u_alive 清过期登记=$u_pop--"; cat "$T/ps17reuse.json" "$T/ps17reuse.err" 2>/dev/null | tail -5; }
+ps17_clean; cln
+# proc_start 对不上 + 不带 --drop：清过期登记的同一步就出结论（said=True、一条“要决定”事件），泵一步后稳态：不重跑、不再叫、ready.tsv 没写
+ps17_spawn; ps17_state "$CAT_PSID" 7
+bash "$F" stop psci-ci --json > "$T/ps17reusen.json" 2> "$T/ps17reusen.err"; v_rc=$?
+python3 - "$T/ps17reusen.json" <<'PY17V'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("pid_reused") is True and d.get("ok") is True and d.get("dropped") is False and d["stopped"][0].get("killed") == [], d
+assert "进程号已被别的进程复用，没动手杀进程" in d.get("message", "") and "已写事件" in d.get("message", ""), d
+PY17V
+v_json=$?
+ps17_alive "$CAT_PSID"; v_alive=$?
+[ "$(ps17_ci)" = "status=BLOCKED tries=0 inflight=False" ]; v_pop=$?
+[ "$(ps17_said)" = True ] && [ "$(ps17_ev)" = 1 ] && [ ! -e .factory/queue/ready.tsv ]; v_said=$?
+runstep 1; v_s1=$?; cp "$T/step.out" "$T/ps17v1.out"; runstep 1; v_s2=$?
+[ "$(ps17_ci)" = "status=BLOCKED tries=0 inflight=False" ] && [ "$(ps17_said)" = True ] && [ "$(ps17_ev)" = 1 ] && [ ! -e .factory/queue/ready.tsv ] && ! grep -q '派：psci-ci（CI' "$T/step.out" && ! grep -q '派：psci-ci（CI' "$T/ps17v1.out" && ! grep -q '自动重跑' "$T/ps17v1.out"; v_done=$?
+[ "$v_rc$v_json$v_alive$v_pop$v_said$v_s1$v_s2$v_done" = 00000000 ]; v_all=$?
+[ $v_all = 0 ] || { echo "--ps-new17 进程号复用不带 --drop rc=$v_rc json=$v_json 进程还在=$v_alive 清过期登记=$v_pop 出结论=$v_said 步=$v_s1/$v_s2 稳态=$v_done--"; cat "$T/ps17reusen.json" "$T/ps17reusen.err" 2>/dev/null | tail -5; grep -n 'psci' "$T/step.out" | tail -8; }
+ps17_clean; cln
+# state.json 写不成：非 0 退出、ok=false、warnings 里有话
+ps17_spawn; ps17_state "$CAT_PSID" 7; chmod 500 .factory/pump
+bash "$F" stop psci-ci --drop --json > "$T/ps17ro.json" 2> "$T/ps17ro.err"; w_rc=$?; chmod 755 .factory/pump
+python3 - "$T/ps17ro.json" <<'PY17W'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is False and d.get("warnings") and "state.json" in d["warnings"][0], d
+PY17W
+w_json=$?
+ps17_alive "$CAT_PSID"; w_alive=$?
+[ "$w_rc" != 0 ] && [ "$w_json$w_alive" = 00 ]; w_all=$?
+[ $w_all = 0 ] || { echo "--ps-new17 写不成 rc=$w_rc json=$w_json 进程还在=$w_alive--"; cat "$T/ps17ro.json" "$T/ps17ro.err" 2>/dev/null | tail -5; }
+ps17_clean; cln
+# 没有任何登记：not_found 如实
+python3 -c 'import json; json.dump({"inflight": {}}, open(".factory/pump/state.json", "w", encoding="utf-8"))' 2>/dev/null || { mkdir -p .factory/pump; python3 -c 'import json; json.dump({"inflight": {}}, open(".factory/pump/state.json", "w", encoding="utf-8"))'; }
+bash "$F" stop psci-ci --json > "$T/ps17none.json" 2> "$T/ps17none.err"; f_rc=$?
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if d.get("not_found") is True and d.get("ok") is True else 1)' "$T/ps17none.json"; f_json=$?
+[ "$f_rc$f_json" = 00 ]; f_all=$?
+[ $f_all = 0 ] || { echo "--ps-new17 没登记 rc=$f_rc json=$f_json--"; cat "$T/ps17none.json" 2>/dev/null | tail -3; }
+cln
+# 没有 /proc（macOS 形态）：启动时间是 ps 的日期串，pid_alive 照样核进程号复用；僵尸、不存在的号不算在跑；proc_state 走 ps 回退
+python3 - "$H" > "$T/ps17x.txt" 2>&1 <<'PY17P'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing, stop_job
+me = os.getpid()
+assert stop_job.pid_alive(me, placing.process_start(me)) is True and stop_job.pid_alive(me, "mismatch") is False   # 真 /proc（Linux）、真 ps（macOS）先按实际系统走一遍
+FAKE = "Fri_Dec_25_09:07:40_2026"
+real_open = open
+def no_proc(path, *a, **k):   # stop_job 里读 /proc 一律读不到
+    if str(path).startswith("/proc/"):
+        raise OSError(2, "No such file or directory")
+    return real_open(path, *a, **k)
+os.path.isdir = lambda p: False
+stop_job.open = no_proc
+placing.process_start = lambda pid: FAKE
+assert stop_job.pid_alive(me, FAKE) is True, "启动时间对得上得算在跑"
+assert stop_job.pid_alive(me, "mismatch-" + FAKE) is False, "启动时间对不上是进程号被复用，不算在跑"
+placing.process_start = lambda pid: ""   # 读不到启动时间
+assert stop_job.pid_alive(me, FAKE) is False, "读不到启动时间不算在跑"
+st = stop_job.proc_state(me)
+assert st and st != "Z", "没有 /proc 时 proc_state 该走 ps 给出状态码，得到 %r" % st
+zpid = os.fork()   # fork 一个马上退出、不收尸：僵尸
+if zpid == 0:
+    os._exit(0)
+deadline = time.time() + 5
+while time.time() < deadline and stop_job.proc_state(zpid) != "Z":
+    time.sleep(0.05)
+assert stop_job.proc_state(zpid) == "Z", "僵尸的 proc_state 该是 Z"
+assert stop_job.pid_alive(zpid) is False and stop_job.pid_alive(zpid, FAKE) is False, "僵尸不算在跑"
+os.waitpid(zpid, 0)
+assert stop_job.proc_state(zpid) == "" and stop_job.pid_alive(zpid) is False, "不存在的进程不算在跑"
+print("OK")
+PY17P
+x_rc=$?
+[ $x_rc = 0 ] || { echo "--ps-new17 没有 /proc py=$x_rc--"; tail -15 "$T/ps17x.txt"; }
+rm -f "$T/ps17"*.json "$T/ps17"*.err "$T/ps17"*.out "$T/ps17.pid" "$T/ps17n.txt" "$T/ps17x.txt"
+[ $(( d_all | n_all | u_all | v_all | w_all | f_all | x_rc )) = 0 ]; r17=$?
+ok "fac stop <活>-ci：--drop 写动作：drop+dropped_by_user、泵收尾记 DROPPED 不自增 tries、下一步不重跑、下一轮新排的 CI 不被旧标记误取消；不带 --drop 记 BLOCKED 不重跑；proc_start 对不上不杀、明说、只清过期登记，不带 --drop 时当场出结论（said 置真、一条要决定事件、不写 ready.tsv），泵一步不重跑不再叫；state.json 写不成非 0 且 ok=false；没登记 not_found=true；没有 /proc（macOS 形态）pid_alive 照样核启动时间（对得上 True、对不上/读不到 False、僵尸/不存在的号 False），proc_state 走 ps 回退" $r17
