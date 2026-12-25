@@ -9,6 +9,19 @@ import { fileURLToPath } from "node:url";
 const REPO = process.env.FACTORY_REPO || "https://github.com/DwDestiny/agent-factory.git";
 const args = process.argv.slice(2);
 const die = (m) => { console.error(m); process.exit(1); };
+function ghOnboardingHint() {
+  try {
+    const loginHint = "提示：缺 GitHub CLI（gh）或尚未登录；首次 GitHub 中转需要私有仓权限，请运行 gh auth login -s repo。Hint: GitHub CLI (gh) is missing or not signed in; run gh auth login -s repo so the first GitHub relay can create a private repo.";
+    const ver = spawnSync("gh", ["--version"], { stdio: "ignore", timeout: 3000 });
+    if (ver.error) {
+      if (ver.error.code === "ENOENT") console.log("\n" + loginHint);
+      return;
+    }
+    if (ver.status !== 0) return;
+    const auth = spawnSync("gh", ["auth", "status"], { stdio: "ignore", timeout: 3000 });
+    if (!auth.error && auth.status !== 0) console.log("\n" + loginHint);
+  } catch { }
+}
 const HELP = `agent-factory 安装器 / installer
 
 用法 / Usage:
@@ -97,3 +110,4 @@ if (shared) {
   spawnSync("bash", [join(dest, "fac"), "commands"], { stdio: "ignore" });
   console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在你的项目里打开 Claude Code，说：开工厂。我想做一个……\nOpen Claude Code in your project and type: /factory I want to build…");
 }
+ghOnboardingHint();

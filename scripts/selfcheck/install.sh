@@ -185,6 +185,35 @@ print("package ok:", len(kws), "keywords")
 PYPKG
 dm_pkg=$?
 ok "package.json 公开就绪：无 private、英文 description、keywords>=15、homepage/bugs 与 files 齐全且路径都存在" $dm_pkg
+# 首次安装的 gh 权限引导（纯追加）：PATH 里没有 gh / 假 gh 未登录时退出码仍是 0，并提示 gh auth login -s repo；--demo --json 不受影响
+NG="$T/nogh15"; rm -rf "$NG"; mkdir -p "$NG"; ifs15="$IFS"; IFS=:
+for d15 in $PATH; do [ -d "$d15" ] || continue; for f15 in "$d15"/*; do [ -f "$f15" ] && [ -x "$f15" ] || continue; b15="${f15##*/}"; [ "$b15" = gh ] && continue; [ -e "$NG/$b15" ] && continue; ln -s "$f15" "$NG/$b15" 2>/dev/null || :; done; done
+IFS="$ifs15"; mkdir -p "$T/home15a" "$T/xdg15a"
+PATH="$NG" HOME="$T/home15a" XDG_CONFIG_HOME="$T/xdg15a" CLAUDE_CONFIG_DIR="$T/cc15a" FACTORY_REPO="file://$U" node "$H/scripts/install.mjs" > "$T/o15a" 2>&1; n15a=$?
+[ "$n15a" = 0 ] && has "$(cat "$T/o15a")" '装好了' && has "$(cat "$T/o15a")" 'gh auth login -s repo'; n15a_ok=$?
+GB="$T/gh15bin"; rm -rf "$GB"; mkdir -p "$GB" "$T/home15b" "$T/xdg15b"
+cat > "$GB/gh" <<'GH15'
+#!/bin/sh
+case "$1" in --version) echo "gh version 2.0.0"; exit 0;; auth) echo "You are not logged into any GitHub hosts." >&2; exit 1;; esac
+exit 0
+GH15
+chmod +x "$GB/gh"
+PATH="$GB:$PATH" HOME="$T/home15b" XDG_CONFIG_HOME="$T/xdg15b" CLAUDE_CONFIG_DIR="$T/cc15b" FACTORY_REPO="file://$U" node "$H/scripts/install.mjs" > "$T/o15b" 2>&1; n15b=$?
+[ "$n15b" = 0 ] && has "$(cat "$T/o15b")" '装好了' && has "$(cat "$T/o15b")" 'gh auth login -s repo'; n15b_ok=$?
+[ "$n15a_ok" = 0 ] && [ "$n15b_ok" = 0 ]; n15_ok=$?
+ok "首次安装完成给 gh 引导：PATH 缺 gh 或假 gh 未登录都退出 0 且提示 gh auth login -s repo（3 秒超时、失败静默）" $n15_ok
+rm -rf "$T/demo15out"
+( cd "$DM_NG" && GIT_CEILING_DIRECTORIES="$T" node "$H/scripts/install.mjs" --demo --fast --no-open --json --out "$T/demo15out" > "$T/demo15.json" 2> "$T/demo15.err" ); n15c=$?
+python3 - "$T/demo15.json" <<'PY15'
+import json, sys
+raw = open(sys.argv[1], encoding="utf-8").read()
+d = json.loads(raw)
+assert d.get("ok") is True, d
+assert "gh auth login" not in raw
+PY15
+n15c_ok=$?
+[ "$n15c" = 0 ] && [ "$n15c_ok" = 0 ]; n15d_ok=$?
+ok "install.mjs --demo --fast --no-open --json 输出纯 JSON（可 json.loads，不含 gh 引导污染）" $n15d_ok
 
 # 升版收尾已登记项目只读对齐汇总（update.sh 调 adopt.py --summary-all）
 UPS="$T/up_sum"; mkdir -p "$UPS/home/.config/factory/dispatch" "$UPS/lag/.factory/pump"
