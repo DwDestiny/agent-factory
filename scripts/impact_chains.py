@@ -5,6 +5,7 @@ Input:  改动文件（git diff 或调用方给的 files）、.factory/impact.js
 Pos:    纯确定性、只升不降。 impact.py 管“最少跑哪些测试节”，这里管“交付验收走到哪一级”；
         配置坏了、取不到改动、核心/跨平台/盲区、链路太多、熔断跳着一律 L3。0.15 图谱只经 extra_signals 升档，
         graph 槽位先固定 {"provider": "none", "fresh": False}（.factory/plan/codegraph-0.15.md）。
+        图谱 Provider 核心在 scripts/codegraph.py；本文件只消费 extra_signals，不直接调 CLI。
         兄弟仓目录本机不存在只记 missing_peers，不直接升档；波次 2/调用方要按它挂 must-real.txt 或安排真机复验。
 """
 import json
