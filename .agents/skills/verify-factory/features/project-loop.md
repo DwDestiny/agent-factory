@@ -34,7 +34,7 @@ cat > _tmp/factory/bad/brief.md <<'EOF'
 角色：作者
 资源：cpu=0.5 mem=1
 地盘：scripts/fac
-预估：10 行
+预估：10 分 10 行
 # 任务
 ## 判据
 - A1 验证通过

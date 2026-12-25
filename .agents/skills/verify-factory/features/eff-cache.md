@@ -26,10 +26,11 @@ cat > "$VF_PROJECT/_tmp/factory/pfx1/brief.md" <<'EOF'
 角色：作者
 资源：cpu=0.5 mem=1
 地盘：scripts/fac
-预估：10 行
+预估：10 分 10 行
 # 任务
+验证标记：VERIFY_FACTORY_BRIEF
 ## 判据
-- A1 验证通过
+- A1 [测试] 核对夹具可运行 → true 退出 0
 EOF
 HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off \
   bash "$FACTORY_ROOT/scripts/fac" add pfx1

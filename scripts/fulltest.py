@@ -13,6 +13,7 @@ import argparse
 import glob
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -387,21 +388,283 @@ def skipped_map_lines(text):
     return [x for x in out if x]
 
 
-def map_is_skipped(map_path, skipped):
+PATH_WRAP_CHARS = " \t\r\n`*_<>()[]\"'“”「」（）。、，,；;：:！？"
+LINE_NO_TAIL_RE = re.compile(r":\d+(?:[-–—]\d+)?$")
+MD_TOKEN_RE = re.compile(r"[^\s\[\]\(\)<>`,*\"'“”「」（）、，；;。！？：—]+")
+MD_LEAD_SUBJECT_RE = re.compile(
+    r"^([^\s\[\]\(\)<>`,*\"'“”「」（）、，；;。！？：:—]+?\.md"
+    r"(?:#[^\s\[\]\(\)<>`,*\"'“”「」（）、，；;。！？：:—]*)?"
+    r"(?::\d+(?:[-–—]\d+)?)?)(?=\s*[：:,，])"
+)
+SKIP_WORDS = ("没走到", "未走到", "跳过", "未走")
+
+
+def _strip_wrapping_chars(t):
+    old = None
+    while old != t:
+        old = t
+        t = t.strip(PATH_WRAP_CHARS)
+    return t
+
+
+def _strip_line_no(t):
+    m = LINE_NO_TAIL_RE.search(t)
+    return (t[:m.start()], True) if m else (t, False)
+
+
+def _clean_path_token(raw_tok):
+    t = (raw_tok or "").strip()
+    if t.split():
+        t = t.split()[0]
+    t = _strip_wrapping_chars(t)
+    had_line = False
+    t, hit = _strip_line_no(t)
+    had_line = had_line or hit
+    if "#" in t:
+        t = t.split("#", 1)[0]
+    t, hit = _strip_line_no(t)
+    had_line = had_line or hit
+    t = _strip_wrapping_chars(t)
+    t = t.replace("\\", "/")
+    while t.startswith("./"):
+        t = t[2:]
+    t = _strip_wrapping_chars(t)
+    return t, had_line
+
+
+def _path_matches_map(tok, mp, feat_suffix, skill_suffix, bare_base, *, had_line=False, allow_bare_readme=False):
+    t, cleaned_had_line = _clean_path_token(tok)
+    had_line = had_line or cleaned_had_line
+    mp = clean_rel_path(mp)
+    if not t or not mp:
+        return False
+    if t == mp or t.endswith("/" + mp):
+        return True
+    feat_suffix = clean_rel_path(feat_suffix)
+    skill_suffix = clean_rel_path(skill_suffix)
+    if feat_suffix and t == feat_suffix:
+        return True
+    if skill_suffix and (t == skill_suffix or t.endswith("/" + skill_suffix)):
+        return True
+    bare_base = (bare_base or "").strip().replace("\\", "/")
+    if "/" not in t and bare_base and t == bare_base:
+        if bare_base.lower() == "readme.md":
+            return bool(had_line or allow_bare_readme)
+        return True
+    return False
+
+
+def _boundary_char(ch):
+    return not ch or ch.isspace() or not ch.isalnum()
+
+
+def _skip_word_at(text, pos):
+    return any(text.startswith(v, pos) for v in SKIP_WORDS)
+
+
+def _full_alias_hit(text, alias):
+    if not text or not alias:
+        return False
+    start = 0
+    while True:
+        pos = text.find(alias, start)
+        if pos < 0:
+            return False
+        before = text[:pos].rstrip()
+        before_ok = pos == 0 or _boundary_char(text[pos - 1]) or any(before.endswith(v) for v in SKIP_WORDS)
+        end = pos + len(alias)
+        after_ok = end == len(text) or _boundary_char(text[end]) or _skip_word_at(text, end)
+        if before_ok and after_ok:
+            return True
+        start = pos + 1
+
+
+def _aliases_full_hit(text, alias_set):
+    return any(_full_alias_hit(text, a) for a in alias_set)
+
+
+def _short_alias_name(alias):
+    parts = re.split(r"[：:]", alias or "", 1)
+    if len(parts) != 2:
+        return ""
+    short = parts[0].strip().strip("`*_ \t")
+    return short if len(short) >= 3 else ""
+
+
+def _short_alias_at_start(text, short):
+    s = (text or "").strip()
+    after = None
+    if s.startswith(short):
+        after = s[len(short):]
+    else:
+        for verb in sorted(SKIP_WORDS, key=len, reverse=True):
+            if not s.startswith(verb):
+                continue
+            rest = s[len(verb):]
+            if rest[:1].isspace():
+                rest = rest.lstrip()
+                if rest.startswith(short):
+                    after = rest[len(short):]
+                    break
+    if after is None:
+        return False
+    return (not after or after[0].isspace() or after[0] in ":：（(—-"
+            or after.startswith(SKIP_WORDS))
+
+
+def _short_alias_hit(whole, alias_set):
+    pieces = [whole] + [x for x in re.split(r"[、]", whole or "") if x]
+    for alias in alias_set:
+        short = _short_alias_name(alias)
+        if short and any(_short_alias_at_start(piece, short) for piece in pieces):
+            return True
+    return False
+
+
+def _strip_md_target(target):
+    t, _line = _clean_path_token(target)
+    return clean_rel_path(t)
+
+
+def _map_readme_aliases(root, map_path):
+    if not root:
+        return set()
+    mp = clean_rel_path(map_path)
+    rel_dir = os.path.dirname(mp)
+    readme = os.path.join(root, rel_dir, "README.md") if rel_dir else os.path.join(root, "README.md")
+    text = read_text(readme)
+    aliases = set()
+    if not text:
+        return aliases
+    for title, target in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", text):
+        title = title.strip().strip("`*_ \t")
+        if not title:
+            continue
+        t = _strip_md_target(target)
+        if not t or "://" in t:
+            continue
+        resolved = posixpath.normpath(posixpath.join(rel_dir, t) if rel_dir else t)
+        if clean_rel_path(resolved) == mp or t == mp:
+            aliases.add(title)
+    return aliases
+
+
+def _must_walk_root(must_walk_path, root=""):
+    if root:
+        return os.path.abspath(root)
+    p = os.path.abspath(must_walk_path) if must_walk_path else ""
+    s = p.replace("\\", "/")
+    marker = "/_tmp/factory/"
+    idx = s.rfind(marker)
+    if idx >= 0:
+        return s[:idx] or "/"
+    return ""
+
+
+def _feature_suffix(mp):
+    if mp.startswith("features/"):
+        return mp
+    idx = mp.rfind("/features/")
+    return mp[idx + 1:] if idx >= 0 else ""
+
+
+def _skill_suffix(mp):
+    m = re.search(r"(?:^|/)skills/([^/]+)/(features/.+)$", mp)
+    return m.group(1) + "/" + m.group(2) if m else ""
+
+
+def _link_text_hits(text, mp, feat_suffix, skill_suffix, bare_base, alias_set):
+    value = (text or "").strip().strip("`*_ \t")
+    if not value:
+        return False
+    cleaned, had_line = _clean_path_token(value)
+    if ".md" in cleaned and _path_matches_map(
+            cleaned, mp, feat_suffix, skill_suffix, bare_base,
+            had_line=had_line, allow_bare_readme=True):
+        return True
+    return _aliases_full_hit(value, alias_set) or _short_alias_hit(value, alias_set)
+
+
+def _explicit_subject_state(whole, mp, feat_suffix, skill_suffix, bare_base, alias_set):
+    link = re.match(r"^\[([^\]]*)\]\(([^)]+)\)", whole)
+    if link:
+        text, target = link.group(1), link.group(2)
+        cleaned, had_line = _clean_path_token(target)
+        target_hit = _path_matches_map(
+            cleaned, mp, feat_suffix, skill_suffix, bare_base,
+            had_line=had_line, allow_bare_readme=True)
+        if target_hit or _link_text_hits(text, mp, feat_suffix, skill_suffix, bare_base, alias_set):
+            return True
+        rest = whole[link.end():]
+        if cleaned.lower().endswith(".md") and re.match(r"^\s*[：:，,（(]", rest):
+            return "skip"
+    first = MD_LEAD_SUBJECT_RE.match(whole)
+    if first:
+        cleaned, had_line = _clean_path_token(first.group(1))
+        hit = _path_matches_map(
+            cleaned, mp, feat_suffix, skill_suffix, bare_base,
+            had_line=had_line, allow_bare_readme=True)
+        rest = whole[first.end():]
+        if not hit and re.match(r"^\s*[：:,，]", rest):
+            return "skip"
+    return None
+
+
+def _allow_bare_readme_here(whole, start, end):
+    prefix = whole[:start].strip()
+    prefix = re.sub(r"^[-*+•\s`*_<>()\[\]\"'“”「」（）]+", "", prefix).strip()
+    context_ok = not prefix or any(prefix == v or prefix.endswith(v) for v in SKIP_WORDS)
+    if not context_ok:
+        return False
+    return not re.match(r"^\s*(?:里写|里的|中)", whole[end:])
+
+
+def map_is_skipped(map_path, skipped, *, aliases=None):
     mp = clean_rel_path(map_path)
     if not mp:
         return False
-    for raw in skipped or []:
-        for part in re.split(r"[、,，;；]", raw):
-            item = clean_rel_path(strip_skip_item(part))
-            if not item:
-                continue
-            if item == mp or item.startswith(mp + "：") or item.startswith(mp + ":") or item.startswith(mp + " "):
-                return True
-            if mp in item and (item.startswith(mp) or item.endswith(mp) or "/" + mp in item):
-                return True
-    return False
+    bare_base = os.path.basename(mp)
+    feat_suffix = _feature_suffix(mp)
+    skill_suffix = _skill_suffix(mp)
+    alias_set = {str(a).strip().strip("`*_ \t") for a in (aliases or []) if str(a).strip()}
 
+    for raw in skipped or []:
+        whole = strip_skip_item(str(raw or ""))
+        if not whole:
+            continue
+
+        state = _explicit_subject_state(whole, mp, feat_suffix, skill_suffix, bare_base, alias_set)
+        if state is True:
+            return True
+        if state == "skip":
+            continue
+
+        for _text, target in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", whole):
+            cleaned, had_line = _clean_path_token(target)
+            if _path_matches_map(
+                    cleaned, mp, feat_suffix, skill_suffix, bare_base,
+                    had_line=had_line, allow_bare_readme=True):
+                return True
+
+        scan_whole = re.sub(r":(?!\d)", " ", whole)
+        for tok in MD_TOKEN_RE.finditer(scan_whole):
+            if ".md" not in tok.group(0):
+                continue
+            cleaned, had_line = _clean_path_token(tok.group(0))
+            allow_bare = _allow_bare_readme_here(scan_whole, tok.start(), tok.end())
+            if _path_matches_map(
+                    cleaned, mp, feat_suffix, skill_suffix, bare_base,
+                    had_line=had_line, allow_bare_readme=allow_bare):
+                return True
+
+        if mp in whole:
+            return True
+
+        if _aliases_full_hit(whole, alias_set):
+            return True
+        if _short_alias_hit(whole, alias_set):
+            return True
+    return False
 
 def evidence_files(evdir):
     out = []
@@ -460,7 +723,7 @@ def assertion_evidence_file(files, key, detail):
     return ""
 
 
-def verify_must_walk(evdir, must_walk_path, *, verdict_text=""):
+def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root=""):
     """机核 must-walk.json 的必走地图与机械断言。文件不存在按旧活兼容放行；文件坏了 fail-closed。"""
     ok_empty = {"ok": True, "missing_maps": [], "missing_assertions": [], "reasons": []}
     if not must_walk_path or not os.path.exists(must_walk_path):
@@ -480,8 +743,10 @@ def verify_must_walk(evdir, must_walk_path, *, verdict_text=""):
     reasons, missing_maps, missing_assertions = [], [], []
     skipped = skipped_map_lines(verdict_text)
     maps = [str(x) for x in data.get("maps") or [] if str(x).strip()]
+    base_root = _must_walk_root(must_walk_path, root)
     for m in maps:
-        if map_is_skipped(m, skipped):
+        aliases = _map_readme_aliases(base_root, m) if base_root else set()
+        if map_is_skipped(m, skipped, aliases=aliases):
             missing_maps.append(m)
     if missing_maps:
         reasons.append("必走地图被标为跳过：%s" % "、".join(missing_maps))
@@ -896,7 +1161,7 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
     engine = (engine or "").strip()
     mw_path = os.path.abspath(must_walk) if must_walk else os.path.join(root, MUST_WALK_REL)
     verdict_text = read_text(res.get("vf", ""))
-    mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text)
+    mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text, root=root)
     if not mw["ok"]:
         res["why"] = (res["why"] + "；" if res["why"] else "") + "；".join(mw["reasons"])
         if res["verdict"] == "VERIFIED":
@@ -1463,7 +1728,7 @@ def main(argv):
         ev = args.evdir
         if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
             ev = os.path.join(root, ev)
-        res = verify_must_walk(os.path.abspath(ev), args.must_walk)
+        res = verify_must_walk(os.path.abspath(ev), args.must_walk, root=root)
         if args.json:
             print(json.dumps(res, ensure_ascii=False, sort_keys=True))
         else:

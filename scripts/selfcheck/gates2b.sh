@@ -612,7 +612,7 @@ ok "scripts/release 正式版自动关本次提交/CHANGELOG 明确写到的已�
 # #157 波次 2A：fulltest 分级定档、must-walk.json 必走清单机核、11 列 fulltest.tsv 兼容与水位线/无回执直推审计
 # （本轮实测负向核对：撤掉“必走清单失败把 VERIFIED 降 INCONCLUSIVE”那一段，跳过必走地图的用例仍判 VERIFIED，红；恢复后全块绿）
 python3 - "$H" "$F" "$T/fttier-fixture" > "$T/fttier.out" 2>&1 <<'PYFTTIER'
-import json, os, subprocess, sys, tempfile
+import glob, json, os, re, subprocess, sys, tempfile
 
 H, F, BASE = sys.argv[1], sys.argv[2], sys.argv[3]
 sys.path.insert(0, os.path.join(H, "scripts"))
@@ -751,6 +751,91 @@ bad = json.loads(p.stdout) if p.stdout.strip() else {}
 chk(p.returncode != 0 and bad.get("ok") is False and bad.get("missing_maps") == [".agents/skills/verify-ft/features/pay.md"], "跳过必走地图没拦住：" + p.stdout + p.stderr)
 p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw2_copy)
 chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "完整测试核验：VERIFIED" not in p.stdout, "check 没有把跳过必走地图的 VERIFIED 降级：" + p.stdout + p.stderr)
+# 必走地图跳过写法：短名、目录尾段、全语序、中文路径、锚点行号、包裹标点、Markdown 链接、README 链接标题全要拦；近似名、他图主语后的说明正文不得误伤
+write(R, ".agents/skills/verify-ft/features/README.md", "# README.md\n- [支付主流程](pay.md)\n- [fac fulltest：完整测试四维核验、分档与硬闸](pay.md)\n")
+pay_map = ".agents/skills/verify-ft/features/pay.md"
+readme_map = ".agents/skills/verify-ft/features/README.md"
+mw_readme = dict(mw2)
+mw_readme["maps"] = [readme_map]
+mw_readme_copy = os.path.join(BASE, "must-walk-readme.json")
+open(mw_readme_copy, "w", encoding="utf-8").write(json.dumps(mw_readme, ensure_ascii=False))
+
+
+def assert_skip_case(label, block, mw_copy, expected_map):
+    write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n" + block))
+    p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw_copy, "--json", ok=False)
+    bad = json.loads(p.stdout) if p.stdout.strip() else {}
+    chk(p.returncode != 0 and bad.get("ok") is False and bad.get("missing_maps") == [expected_map],
+        "跳过必走地图漏放（%s）：%s%s" % (label, p.stdout, p.stderr))
+    p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw_copy)
+    chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout and "完整测试核验：VERIFIED" not in p.stdout,
+        "check 没有把跳过必走地图降级（%s）：%s%s" % (label, p.stdout, p.stderr))
+
+
+def assert_not_skip_case(label, block, mw_copy):
+    write(EVB, "verdict", verdict_ok.replace("跳过的地图行：无", "跳过的地图行：\n" + block))
+    p = run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", R, "verify-must-walk", EVB, "--must-walk", mw_copy, "--json", ok=False)
+    good = json.loads(p.stdout) if p.stdout.strip() else {}
+    chk(p.returncode == 0 and good.get("ok") is True and good.get("missing_maps") == [],
+        "负向样本误伤必走地图（%s）：%s%s" % (label, p.stdout, p.stderr))
+    p = fulltest_cmd(R, "check", EVB, "--round", "tok-tier", "--must-walk", mw_copy)
+    chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout,
+        "负向样本 check 不是 VERIFIED（%s）：%s%s" % (label, p.stdout, p.stderr))
+
+
+for label, block in (
+    ("绝对路径前缀", "- /abs/wt/.agents/skills/verify-ft/features/pay.md：没走"),
+    ("上层相对路径前缀", "- ../wt/.agents/skills/verify-ft/features/pay.md"),
+    ("Markdown 绝对路径链接", "- [支付](/abs/wt/.agents/skills/verify-ft/features/pay.md)"),
+    ("Markdown 链接", "- [支付主流程](pay.md)\nui_hard：过\ncli_exec：过"),
+    ("短文件名", "- pay.md"),
+    ("目录尾段", "- features/pay.md"),
+    ("技能限定尾段", "- verify-ft/features/pay.md：没走到"),
+    ("带行号说明", "- pay.md:10 没走到"),
+    ("语序在后", "- 没走到 pay.md"),
+    ("本轮跳过", "- 本轮跳过 pay.md"),
+    ("原因括号", "- 跳过 pay.md（时间不够）"),
+    ("中文主语在前", "- 支付 pay.md 没走到"),
+    ("中文锚点安装", "- pay.md#安装 没走到"),
+    ("中文锚点操作", "- pay.md#怎么操作"),
+    ("中文目录绝对路径", "- /home/user/work/v014-b5-验收/.agents/skills/verify-ft/features/pay.md：没走到"),
+    ("反引号全路径", "- `.agents/skills/verify-ft/features/pay.md`：没走到"),
+    ("句号后说明", "- .agents/skills/verify-ft/features/pay.md。没走到"),
+    ("全路径在后", "- 没走到 .agents/skills/verify-ft/features/pay.md"),
+    ("星号包裹", "- **pay.md**"),
+    ("尖括号绝对路径", "- </abs/wt/.agents/skills/verify-ft/features/pay.md>"),
+    ("中文右括号", "- pay.md）"),
+    ("顿号并列", "- search.md、pay.md"),
+    ("README 链接标题", "- 支付主流程"),
+    ("README 带冒号顿号标题", "- fac fulltest：完整测试四维核验、分档与硬闸"),
+    ("README 带冒号顿号标题加说明", "- fac fulltest：完整测试四维核验、分档与硬闸：与本改动无关"),
+    ("README 首冒号前短名", "- fac fulltest：没走到"),
+    ("跳过动词后接标题", "- 没走到 支付主流程"),
+):
+    assert_skip_case(label, block, mw2_copy, pay_map)
+
+for label, block in (
+    ("README 裸文件名", "- README.md 没走到"),
+    ("README 裸文件名带行号", "- README.md:8 没走到"),
+    ("README 目录尾段带行号", "- features/README.md:8"),
+):
+    assert_skip_case(label, block, mw_readme_copy, readme_map)
+
+for label, block in (
+    ("近似 repay", "- repay.md"), ("近似 my-pay", "- my-pay.md"), ("其他地图名", "- other.md"),
+    ("他目录 features 尾段", "- docs/features/pay.md"),
+    ("他 skill README", "- .agents/skills/verify-other/features/README.md"),
+    ("链接后的说明正文", "- [搜索](search.md)，它依赖 pay.md 的结果"),
+    ("裸路径后的说明正文", "- search.md：它依赖 pay.md 的结果"),
+):
+    assert_not_skip_case(label, block, mw2_copy)
+
+for label, block in (
+    ("他 skill README 不伤本 README", "- .agents/skills/verify-other/features/README.md"),
+    ("README 说明正文", "- 没验 README.md 里写的安装步骤"),
+):
+    assert_not_skip_case(label, block, mw_readme_copy)
+
 p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", mw2_copy, "--record")
 chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "check 正例不是 VERIFIED：" + p.stdout + p.stderr)
 tsv = os.path.join(R, "_tmp/factory/fulltest.tsv")
@@ -809,6 +894,15 @@ write(W, "_tmp/factory/receipts/v2-" + ids[0], "VERIFIED\t2026-01-01T00:00:00Z\t
 chk(fulltest.audit_unreceipted_commits(W, wbase, head) == [], "补上异族 VERIFIED 回执后仍判直推")
 wl = fulltest.waterline_data(W)
 chk(wl["unreceipted"] == [] and "【无回执直推】" not in wl["reason"], "补上回执后 waterline 仍报直推：%r" % wl)
+
+import flow
+est = []
+for fp in glob.glob(os.path.join(H, ".agents/skills/verify-factory/features/*.md")):
+    for block in re.findall(r"```[^\n]*\n(.*?)```", open(fp, encoding="utf-8").read(), re.S):
+        est += [(fp, x.strip()) for x in block.splitlines() if x.startswith("预估：")]
+bad_est = [(fp, x) for fp, x in est if flow.parse_estimate(x[3:])[2]]
+chk(est and not bad_est, "验收功能地图 fenced 样例的预估行不合法：%r" % bad_est)
+chk(flow.parse_estimate("10 行")[0] is None and flow.parse_estimate("10 行")[2], "parse_estimate 把“预估：10 行”放行了")
 print("fulltest-tier ok")
 PYFTTIER
 r=$?; [ $r = 0 ] || cat "$T/fttier.out"
