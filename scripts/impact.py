@@ -12,6 +12,7 @@ Pos:    规则只有一条：最终必测集 = 确定性底线 ∪ 作者加的�
         合批、发版、主线推送不走这里，永远全量（.github/workflows/check.yml、scripts/ci-ok.py）。
         命令行：plan（打这一轮的清单）、emit-author（给作者写评估的骨架，改动文件由脚本填）、breaker-status（看熔断器，够条件就跳）、
         breaker-reset（人工恢复）、record-full（全量抓到失败时记漏检）；chains/emit-chains 转 scripts/impact_chains.py 的分级链路定档。自检在 scripts/selfcheck/ci.sh。
+        图谱这一侧的简报、只读参考和升档信号在 scripts/codegraph_brief.py；这里只收定档结果，本文件的行为不变。
 """
 import argparse
 import fnmatch
