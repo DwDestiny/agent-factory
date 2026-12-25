@@ -111,7 +111,7 @@ E
   else
     commit_factory
   fi
-  env -u FAC_INTERNAL FAC_COMMANDS=off FAC_ENGINES="$engines" bash "$F" start > "$T/legacy-start.out" 2>&1 || { cat "$T/legacy-start.out"; cd "$oldpwd"; return 1; }
+  env -u FAC_INTERNAL FAC_COMMANDS=off FAC_ENGINES="$engines" FAC_NONINTERACTIVE=1 bash "$F" start < /dev/null > "$T/legacy-start.out" 2>&1 || { cat "$T/legacy-start.out"; cd "$oldpwd"; return 1; }
   [ "$local_factory" = local ] || commit_factory
   cd "$oldpwd"
 }
