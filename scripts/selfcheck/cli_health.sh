@@ -1012,3 +1012,123 @@ print("H28OK")
 PYH28B
 r=$?; has "$(cat "$T/h28.out" 2>/dev/null)" H28OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/h28.out" 2>/dev/null
 ok "健康评分限流按引擎隔离：同家族 eng_a/eng_b（# 同一家：pi）eng_a 多次冷却限流缩到 effective_cap=2，eng_b 0 限流保持满分 100/满容 6/未限流，cooldown/near-limit/fail_kind 只算到 eng_a" "$r"
+
+# 29. fac adopt --done 缺口拦截与 --force --reason 校验：
+#     有缺口直接 --done（文本与 --json）必退 2 且不写 synced-version；只传 --force 无 --reason 或空白 --reason 必退 2；
+#     --done --force --reason '说明' 才强制写入并标 forced=true；补齐缺口后正常 --done 退出 0 且 forced=false。
+AD29="$T/ad29"; AD29H="$AD29/home"; AD29R="$AD29/proj"
+mkdir -p "$AD29H/dispatch" "$AD29R/.factory/pump" "$AD29R/.agents/skills/verify-x" "$AD29R/.agents/skills/split-x"
+printf '# 目标\n内容\n' > "$AD29R/.factory/goal.md"
+printf '# 版本\n在做：v1\n' > "$AD29R/.factory/versions.md"
+printf '# 草类台账\n' > "$AD29R/.factory/weeds.md"
+printf '{}\n' > "$AD29R/.factory/impact.json"
+printf '#!/bin/sh\nexit 0\n' > "$AD29R/.factory/brief-check.sh"; chmod +x "$AD29R/.factory/brief-check.sh"
+printf 'FAC_UI=no\n' > "$AD29R/.factory/config"
+printf -- '---\nname: verify-x\n---\n' > "$AD29R/.agents/skills/verify-x/SKILL.md"
+printf -- '---\nname: split-x\n---\n' > "$AD29R/.agents/skills/split-x/SKILL.md"
+ad29_env() { FAC_HOME="$AD29H" FAC_AGY_HOOKS_FILE="$AD29/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$1" bash "$F" adopt --root "$AD29R" "${@:2}"; }
+ad29_env "$AD29/no-claude.json" --done > "$AD29/b1.out" 2> "$AD29/b1.err"; r29_b1=$?
+ad29_env "$AD29/no-claude.json" --done --json > "$AD29/b2.out" 2> "$AD29/b2.err"; r29_b2=$?
+ad29_env "$AD29/no-claude.json" --done --force > "$AD29/b3.out" 2> "$AD29/b3.err"; r29_b3=$?
+ad29_env "$AD29/no-claude.json" --done --force --reason '   ' --json > "$AD29/b4.out" 2> "$AD29/b4.err"; r29_b4=$?
+ad29_env "$AD29/no-claude.json" --done --reason '缺force' > "$AD29/b5.out" 2> "$AD29/b5.err"; r29_b5=$?
+[ ! -e "$AD29R/.factory/pump/synced-version" ]; r29_nowrite=$?
+ad29_env "$AD29/no-claude.json" --done --force --reason '灰度暂缓补钩子' --json > "$AD29/f1.out" 2> "$AD29/f1.err"; r29_f1=$?
+rm -f "$AD29R/.factory/pump/synced-version"
+ad29_env "$AD29/no-claude.json" --done --force --reason='等号写法理由' > "$AD29/f2.out" 2> "$AD29/f2.err"; r29_f2=$?
+rm -f "$AD29R/.factory/pump/synced-version"
+printf 'ask\n' > "$AD29H/issue-report-mode"
+printf '{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"fac hook stop --format claude"}]}]}}\n' > "$AD29/claude-ok.json"
+ad29_env "$AD29/claude-ok.json" --done --json > "$AD29/ok1.out" 2> "$AD29/ok1.err"; r29_ok1=$?
+rm -f "$AD29R/.factory/pump/synced-version"
+ad29_env "$AD29/claude-ok.json" --done > "$AD29/ok2.out" 2> "$AD29/ok2.err"; r29_ok2=$?
+python3 - "$H/scripts" "$AD29" "$AD29R" <<'PY29'
+import json, os, sys
+scripts, base, root = sys.argv[1:4]
+sys.path.insert(0, scripts)
+import adopt
+cur = adopt.current_version()
+b1_err = open(os.path.join(base, "b1.err"), encoding="utf-8").read()
+assert "hooks" in b1_err and "issue_report" in b1_err and "--force --reason" in b1_err, b1_err
+b2 = json.load(open(os.path.join(base, "b2.out"), encoding="utf-8"))
+assert b2["done"] is False and b2["blocked"] is True and {x["id"] for x in b2["missing"]} == {"hooks", "issue_report"}, b2
+b3_err = open(os.path.join(base, "b3.err"), encoding="utf-8").read()
+assert "--reason" in b3_err, b3_err
+b4 = json.load(open(os.path.join(base, "b4.out"), encoding="utf-8"))
+assert b4["done"] is False and b4["blocked"] is True and "--reason" in b4.get("error", ""), b4
+f1 = json.load(open(os.path.join(base, "f1.out"), encoding="utf-8"))
+assert f1["done"] is True and f1["blocked"] is False and f1["forced"] is True and f1["reason"] == "灰度暂缓补钩子", f1
+assert f1["synced_version"] == cur and {x["id"] for x in f1["missing"]} == {"hooks", "issue_report"}, f1
+f2_out = open(os.path.join(base, "f2.out"), encoding="utf-8").read()
+assert "已记录本项目对齐版本" in f2_out and "等号写法理由" in f2_out and "强制确认" in f2_out, f2_out
+ok1 = json.load(open(os.path.join(base, "ok1.out"), encoding="utf-8"))
+assert ok1["done"] is True and ok1["blocked"] is False and ok1["forced"] is False and ok1["missing"] == [], ok1
+ok2_out = open(os.path.join(base, "ok2.out"), encoding="utf-8").read()
+assert "已记录本项目对齐版本" in ok2_out and "强制确认" not in ok2_out, ok2_out
+assert adopt.read_synced_version(root) == cur
+print("AD29OK")
+PY29
+r29_py=$?
+[ "$r29_b1" = 2 ] && [ "$r29_b2" = 2 ] && [ "$r29_b3" = 2 ] && [ "$r29_b4" = 2 ] && [ "$r29_b5" = 2 ] \
+  && [ "$r29_nowrite" = 0 ] && [ "$r29_f1" = 0 ] && [ "$r29_f2" = 0 ] && [ "$r29_ok1" = 0 ] && [ "$r29_ok2" = 0 ] && [ "$r29_py" = 0 ]; r29=$?
+[ "$r29" = 0 ] || echo "--ad29 rcs: $r29_b1/$r29_b2/$r29_b3/$r29_b4/$r29_b5/$r29_nowrite/$r29_f1/$r29_f2/$r29_ok1/$r29_ok2/$r29_py--"
+ok "fac adopt --done 缺口拦截与 --force --reason：有缺口必退 2 不落盘，无/空 --reason 必拒，带 --force --reason 标 forced=true，补齐缺口后正常通过" "$r29"
+
+# 30. adopt.summarize_registered_projects 与 fac adopt --summary-all：
+#     准确识别旧版本/缺口/已对齐登记项目，跳过不存在目录与 skill 自身仓，全程只读，空登记安静、超上限截断防刷屏。
+AD30="$T/ad30"; AD30H="$AD30/home"; mkdir -p "$AD30H/dispatch"
+printf 'ask\n' > "$AD30H/issue-report-mode"
+printf '{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"fac hook stop --format claude"}]}]}}\n' > "$AD30/claude-ok.json"
+mk_adproj() {
+  local p="$1"
+  mkdir -p "$p/.factory/pump" "$p/.agents/skills/verify-x" "$p/.agents/skills/split-x"
+  printf '# 目标\n内容\n' > "$p/.factory/goal.md"
+  printf '# 版本\n在做：v1\n' > "$p/.factory/versions.md"
+  printf '# 草类台账\n' > "$p/.factory/weeds.md"
+  printf '{}\n' > "$p/.factory/impact.json"
+  printf '#!/bin/sh\nexit 0\n' > "$p/.factory/brief-check.sh"; chmod +x "$p/.factory/brief-check.sh"
+  printf 'FAC_UI=no\n' > "$p/.factory/config"
+  printf -- '---\nname: verify-x\n---\n' > "$p/.agents/skills/verify-x/SKILL.md"
+  printf -- '---\nname: split-x\n---\n' > "$p/.agents/skills/split-x/SKILL.md"
+}
+P_OLD="$AD30/proj-old"; mk_adproj "$P_OLD"; printf '0.12.0-beta.1\n' > "$P_OLD/.factory/pump/synced-version"; rm -f "$P_OLD/.factory/weeds.md"
+P_GAP="$AD30/proj-gap"; mk_adproj "$P_GAP"; rm -f "$P_GAP/.factory/impact.json"
+P_OK="$AD30/proj-ok"; mk_adproj "$P_OK"
+python3 - "$H/scripts" "$P_GAP" "$P_OK" <<'PY30S'
+import sys; sys.path.insert(0, sys.argv[1]); import adopt
+cur = adopt.current_version()
+adopt.write_synced_version(sys.argv[2], cur)
+adopt.write_synced_version(sys.argv[3], cur)
+PY30S
+printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$P_OLD" "$P_GAP" "$P_OK" "$P_OLD" "$AD30/not-exist" "$H" > "$AD30H/dispatch/projects"
+FAC_HOME="$AD30H" FAC_AGY_HOOKS_FILE="$AD30/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AD30/claude-ok.json" bash "$F" adopt --summary-all --json > "$AD30/sum.json" 2> "$AD30/sum.err"; r30_j=$?
+FAC_HOME="$AD30H" FAC_AGY_HOOKS_FILE="$AD30/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AD30/claude-ok.json" bash "$F" adopt --summary-all > "$AD30/sum.txt" 2>> "$AD30/sum.err"; r30_t=$?
+FAC_HOME="$AD30/empty-home" FAC_AGY_HOOKS_FILE="$AD30/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AD30/claude-ok.json" bash "$F" adopt --summary-all > "$AD30/empty.txt" 2>> "$AD30/sum.err"; r30_e=$?
+python3 - "$H/scripts" "$AD30" "$AD30H" <<'PY30'
+import json, os, sys
+scripts, base, home = sys.argv[1:4]
+sys.path.insert(0, scripts)
+import adopt
+d = json.load(open(os.path.join(base, "sum.json"), encoding="utf-8"))
+txt = open(os.path.join(base, "sum.txt"), encoding="utf-8").read()
+empty_txt = open(os.path.join(base, "empty.txt"), encoding="utf-8").read()
+assert d["total"] == 3 and d["pending_count"] == 2 and d["aligned_count"] == 1, d
+by = {x["name"]: x for x in d["projects"]}
+assert by["proj-old"]["version_outdated"] is True and by["proj-old"]["missing_ids"] == ["weeds"], by["proj-old"]
+assert by["proj-gap"]["version_outdated"] is False and by["proj-gap"]["missing_ids"] == ["impact"], by["proj-gap"]
+assert by["proj-ok"]["needs_adopt"] is False and by["proj-ok"]["missing_count"] == 0, by["proj-ok"]
+assert "待对齐项目（共 2/3 个" in txt and "proj-old" in txt and "proj-gap" in txt and "proj-ok" not in txt, txt
+assert empty_txt == "", repr(empty_txt)
+assert not os.path.exists(os.path.join(home, "dispatch", "last-version"))
+# 全对齐时极简提示；超上限时截断防刷屏
+only_ok = {"cur_version": d["cur_version"], "total": 1, "pending_count": 0, "aligned_count": 1, "projects": [by["proj-ok"]], "pending": []}
+assert "均已对齐" in adopt.format_registered_summary(only_ok)
+many = [{"name": "p%d" % i, "root": "/tmp/p%d" % i, "synced_version": "", "version_outdated": True, "missing_count": 1, "missing_ids": ["goal"], "needs_adopt": True} for i in range(10)]
+trunc = adopt.format_registered_summary({"cur_version": d["cur_version"], "total": 10, "pending_count": 10, "aligned_count": 0, "projects": many, "pending": many}, limit=3)
+assert "其余 7 个项目未展开" in trunc and "p0" in trunc and "p2" in trunc and "p3" not in trunc, trunc
+print("AD30OK")
+PY30
+r30_py=$?
+[ "$r30_j" = 0 ] && [ "$r30_t" = 0 ] && [ "$r30_e" = 0 ] && [ "$r30_py" = 0 ]; r30=$?
+[ "$r30" = 0 ] || cat "$AD30/sum.err" 2>/dev/null
+ok "fac adopt --summary-all 与 summarize_registered_projects：准确统计旧版本/缺口/已对齐项目，去重并跳过无效路径与自身仓，全程只读，空登记静默、全对齐极简、超上限截断" "$r30"

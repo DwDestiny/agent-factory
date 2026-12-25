@@ -83,7 +83,7 @@ busy() { local p; for p in "$CFG"/running/*; do [ -f "$p" ] || continue; ps -p "
   [ -n "$(systemctl --user list-units --type=scope --state=running --no-legend 'fac-*' 2>/dev/null)" ]; }
 devnotice() { local b t; b="$(git -C "$HERE" tag -l 'v*' 2>/dev/null | sed 's/^v//' | order | tail -1)"; case "$b" in *-beta.*) ;; *) return 0;; esac
   t="$(git -C "$HERE" log -1 --format=%ct "v$b")"; [ $(( $(date +%s) - t )) -lt 259200 ] || echo "工厂测试版 $b 已经用满 3 天，提醒用户可以转正式版"; }
-update() { local new old drain="${1:-0}"
+update() { local new old drain="${1:-0}" adopt_sum=""
   drainfail_say
   dev && { echo "这份是开发用的检出，用 git 更新"; exit 2; }
   copied && { echo "这份是 npx skills 装的，更新用：$SKU"; exit 2; }
@@ -99,5 +99,9 @@ update() { local new old drain="${1:-0}"
   if [ "$(ver)" = "$new" ] && bash -n "$HERE/scripts/fac" && bash "$HERE/fac" help >/dev/null; then
     bash "$HERE/fac" commands >/dev/null 2>&1; pause_unmark; echo "已更新：$VER → $new"; awk -v v="## $new" 'index($0,v" ")==1||$0==v{p=1;print;next} /^## /{p=0} p' "$HERE/CHANGELOG.md" 2>/dev/null
     echo "开着的会话说一句“重读工厂 skill”才会用上新版；开着调度室的：它发现自己的文件变了会在一轮结束时退出，systemd 会拉起新版"
+    if [ -f "$HERE/scripts/adopt.py" ]; then
+      adopt_sum="$(FAC_HOME="$CFG" python3 "$HERE/scripts/adopt.py" --summary-all 2>/dev/null || true)"
+      if [ -n "$adopt_sum" ]; then printf '%s\n' "$adopt_sum"; fi
+    fi
   else git -C "$HERE" -c advice.detachedHead=false checkout -q --detach "$old"; pause_unmark; echo "新版 $new 有问题，已退回 $VER" >&2; exit 1; fi; }
 main "$@"; exit
