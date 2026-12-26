@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # agent-factory 项目入队硬检查（.factory/brief-check.sh）
 # 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
-# 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）。
+# 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）；
+# 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）。
 set -eu
 brief="${1:-}"
 role="${3:-${FAC_ROLE:-}}"
@@ -25,10 +26,14 @@ errs = []
 
 # 解析头部 地盘：
 territory = ""
+limit_min = None   # 头部 时限：<N> 分钟（新78 用）
 for line in text.splitlines():
     s = line.strip()
     if not s:
         break
+    mlim = re.match(r"^时限[：:]\s*([0-9]+(?:\.[0-9]+)?)\s*分钟", s)
+    if mlim and limit_min is None:
+        limit_min = float(mlim.group(1))
     if s.startswith("地盘：") or s.startswith("地盘:"):
         territory = s.split("：", 1)[-1] if "：" in s else s.split(":", 1)[-1]
 
@@ -43,6 +48,14 @@ VALID_KINDS = {"测试", "接口", "界面", "实机", "人看"}
 lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 sections = []
 st = {"in": False, "fence": False, "title": "", "line": 0, "valid": 0, "err0": 0, "lines": []}
+fence_of = []   # 每一行是不是在围栏代码块里
+for _l in lines:
+    if FENCE_RE.match(_l):
+        fence_of.append(True)
+        st["fence"] = not st["fence"]
+        continue
+    fence_of.append(st["fence"])
+st["fence"] = False
 def close_section():
     if not st["in"]:
         return
@@ -123,6 +136,7 @@ if crit_body:
         reps = [x for x in cols[1].split() if not x.startswith("+")]
         if not rid or not reps:
             continue
+        est = int(cols[2]) if len(cols) > 2 and cols[2].strip().isdigit() else 0
         f = reps[0]
         stem = f[:-3] if f.endswith(".sh") else f
         name = stem
@@ -133,7 +147,7 @@ if crit_body:
                     name = mm.group(1)
         except OSError:
             pass
-        sections.append({"id": rid, "stem": stem, "name": name})
+        sections.append({"id": rid, "stem": stem, "name": name, "est": est})
     if sections:
         exact = {}
         for sec in sections:
@@ -219,53 +233,144 @@ if crit_body:
     # （不限扩展名，无扩展名脚本也查；./ 前缀规范化后同查；目录、通配符/花括号路径跳过）；
     # 作者活本轮要新建的文件可以用 地盘： 声明豁免（支持目录前缀与 fnmatch 通配，含 /*、/**）。
     # 只认裸仓内相对路径；_tmp/、/tmp/ 等示例里的同形路径因前面带 / 不匹配。查不出时按拦截类缺省算拦。
+    def check_paths(body, path_re, lead):
+        territory_tokens = []
+        for tok in re.split(r"\s+", territory.strip()):
+            tok = tok.strip("\"'`“”‘’（）()[]<>，,、;；")
+            if tok:
+                territory_tokens.append(tok)
+        def _strip_dot_slash(p):
+            while p.startswith("./"):
+                p = p[2:]
+            return p
+        def in_territory(path):
+            path = _strip_dot_slash(path)
+            for tok in territory_tokens:
+                t = _strip_dot_slash(tok)
+                base = t.rstrip("/")
+                if base.endswith("/**"):
+                    base = base[:-3].rstrip("/")
+                elif base.endswith("/*"):
+                    base = base[:-2].rstrip("/")
+                if base and (path == base or path.startswith(base + "/")):
+                    return True
+                if t and fnmatch.fnmatchcase(path, t.rstrip("/") or t):
+                    return True
+            return False
+        missing_paths = []
+        seen_paths = set()
+        for match in path_re.finditer(body):
+            raw = match.group(1)
+            if any(c in raw for c in "*?["):
+                continue
+            end = match.end()
+            if end < len(body) and body[end] in "*?[{":
+                continue
+            rel = _strip_dot_slash(raw).rstrip(".,;:")
+            if not rel or rel.endswith("/"):
+                continue
+            if rel in seen_paths:
+                continue
+            seen_paths.add(rel)
+            full = os.path.join(root, *rel.split("/"))
+            if os.path.isdir(full) or os.path.isfile(full) or in_territory(rel):
+                continue
+            missing_paths.append(rel)
+        if missing_paths:
+            errs.append(lead + "：{}；改成真实存在的路径。本轮要新建它，必须把该文件或所在目录写进 地盘：".format("、".join(missing_paths)))
     path_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts|\.agents/skills|references)/[A-Za-z0-9_./*?\[\]-]+)")
-    territory_tokens = []
-    for tok in re.split(r"\s+", territory.strip()):
-        tok = tok.strip("\"'`“”‘’（）()[]<>，,、;；")
-        if tok:
-            territory_tokens.append(tok)
-    def _strip_dot_slash(p):
-        while p.startswith("./"):
-            p = p[2:]
-        return p
-    def in_territory(path):
-        path = _strip_dot_slash(path)
-        for tok in territory_tokens:
-            t = _strip_dot_slash(tok)
-            base = t.rstrip("/")
-            if base.endswith("/**"):
-                base = base[:-3].rstrip("/")
-            elif base.endswith("/*"):
-                base = base[:-2].rstrip("/")
-            if base and (path == base or path.startswith(base + "/")):
-                return True
-            if t and fnmatch.fnmatchcase(path, t.rstrip("/") or t):
-                return True
-        return False
-    missing_paths = []
-    seen_paths = set()
-    for match in path_re.finditer(crit_body):
-        raw = match.group(1)
-        if any(c in raw for c in "*?["):
-            continue
-        end = match.end()
-        if end < len(crit_body) and crit_body[end] in "*?[{":
-            continue
-        rel = _strip_dot_slash(raw).rstrip(".,;:")
-        if not rel or rel.endswith("/"):
-            continue
-        if rel in seen_paths:
-            continue
-        seen_paths.add(rel)
-        full = os.path.join(root, *rel.split("/"))
-        if os.path.isdir(full) or os.path.isfile(full) or in_territory(rel):
-            continue
-        missing_paths.append(rel)
-    if missing_paths:
-        errs.append("判据引用的仓库路径不存在：{}；改成真实存在的路径。作者活若本轮要新建它，必须把该文件或所在目录写进 地盘：".format(
-            "、".join(missing_paths)))
-
+    check_paths(crit_body, path_re, "判据引用的仓库路径不存在")
+    # 新68：发版/文档活（地盘含 CHANGELOG.md）正文反引号里点名的 scripts/<名>.sh|py、.agents/skills/… 文件必须真在仓里（或在 地盘： 里）。
+    # 发版说明写了不存在的脚本名，多半是切片没合进来就先写了说明。只看反引号里的，散文里提到的不管。
+    if "CHANGELOG.md" in territory:
+        prose = "\n".join(l for l, fenced in zip(lines, fence_of) if not fenced and l.strip() not in ("```", "~~~"))
+        spans = "\n".join(m.group(1) for m in re.finditer(r"`([^`\n]+)`", prose))
+        ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
+        check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
+    # 新26：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据
+    warns = []
+    if re.search(r"(?:^|\s)(?:SKILL\.md|references/|assets/templates/)", territory):
+        bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
+        bfiles = []
+        for sub in ("references", "assets/templates"):
+            for dp, _dirs, fns in os.walk(os.path.join(root, sub)):
+                bfiles += [os.path.join(dp, fn) for fn in fns if fn.endswith(".md")]
+        bfiles = [x for x in bfiles if not bskip.search("/" + os.path.relpath(x, root).replace(os.sep, "/"))] + [os.path.join(root, "SKILL.md")]
+        total = sum(os.path.getsize(x) for x in bfiles if os.path.isfile(x))
+        left = 38000 - total
+        if left < 500:
+            warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
+    # 新92：判据里调本仓脚本，命令行要和真实 CLI 对得上。只认 python3/python 直接带起的调用；脚本后面紧跟的不是选项、不是路径样子、
+    # 也不是分隔符的，当是在说这个脚本、不是在调它，不管。只拦已知的几种错写，别的一律放。
+    TERM = "&|;；→<>`\"'"
+    def cmd_tokens(line, end):
+        """脚本名后面到这条命令结束（遇 && || | ; → 重定向 反引号 引号 为止）的词"""
+        seg, i, n = [], end, len(line)
+        while True:
+            while i < n and line[i] in " \t":
+                i += 1
+            if i >= n or line[i] in TERM or re.match(r"[0-9]*[<>]", line[i:]):
+                break
+            j = i
+            while j < n and not line[j].isspace() and line[j] not in TERM:
+                j += 1
+            seg.append(line[i:j].strip("\"'"))
+            i = j
+        return seg
+    def pathish(t):
+        return t.startswith(("-", ".", "$", "/")) or "/" in t or t.endswith((".sh", ".py"))
+    pfx = r"\"?(?:\$[A-Za-z_{(][^\"\s/]*/)?(?:\./)?"
+    for line in crit_body.split("\n"):
+        for m in re.finditer(r"(?:python3|python)\s+" + pfx + r"scripts/portability\.py(?![\w./-])", line):
+            toks = cmd_tokens(line, m.end())
+            if toks and not pathish(toks[0]):
+                continue
+            pos, k = [], 0
+            while k < len(toks):
+                if toks[k] in ("--only", "--selftest"):
+                    k += 2; continue
+                if not toks[k].startswith("-"):
+                    pos.append(toks[k])
+                k += 1
+            def _isfile(t):
+                t = t.rstrip("/")
+                while t.startswith("./"):
+                    t = t[2:]
+                return (t.endswith((".sh", ".py")) or "$" not in t[:1]) and os.path.isfile(os.path.join(root, *t.split("/")))   # 解析得出的仓内文件；带 $ 变量的看不出，不算
+            files = [t for t in pos if t.endswith((".sh", ".py")) or _isfile(t)]
+            why = ("把文件当成了仓库根目录（%s）" % "、".join(files)) if files else \
+                  ("位置参数给了 %d 个（%s），它只收一个仓库根目录，单查哪几个文件要写 --only" % (len(pos), " ".join(pos))) if len(pos) >= 2 else ""
+            if why and not any(w.endswith(why) for w in errs):
+                errs.append("判据里 scripts/portability.py 的参数不对：%s。它收 [仓库根目录] [--only 相对路径…]，写成：python3 scripts/portability.py . --only <相对路径>" % why)
+        for m in re.finditer(r"(?:python3|python)\s+" + pfx + r"scripts/(orphans|boundary|repo-check)\.py(?![\w./-])", line):
+            if not cmd_tokens(line, m.end()) and "scripts/%s.py 缺仓库根目录" % m.group(1) not in "".join(errs):
+                errs.append("判据里 scripts/%s.py 缺仓库根目录（后面直接是 && ; → 或行尾）：补上仓库根 .，写成：python3 scripts/%s.py ." % (m.group(1), m.group(1)))
+        for m in re.finditer(r"(?:python3|python)\s+" + pfx + r"(?:scripts/)?selfcheck/partition\.py(?![\w./-])", line):
+            toks = cmd_tokens(line, m.end())
+            if toks and not pathish(toks[0]):
+                continue
+            if re.search(r"(?<!\|)\|(?!\|)", line) or "<" in line or "-h" in toks or "--help" in toks:
+                continue
+            if not any("partition.py" in w for w in errs):
+                errs.append("判据里裸调 scripts/selfcheck/partition.py（没从管道喂分片表，也没带 --help）：它从标准输入读 sc_shards 的表。写成：bash -c '. scripts/selfcheck/common.sh >/dev/null 2>&1; sc_shards' | python3 scripts/selfcheck/partition.py --dir scripts/selfcheck --check")
+    # 新78：头部写了 时限：<N> 分钟、判据又点名估时 >120 秒的自检节：N*60 至少是估时的 2 倍，不然节还没跑完人先被时限掐断
+    if limit_min is not None:
+        for val in only_tokens(crit_body):
+            tok = val.strip()
+            if not tok or re.search(r"[,，]", tok):
+                continue
+            sec = exact.get(tok)
+            if not sec:
+                cand = [x for x in sections if x["name"].startswith(tok)]
+                sec = cand[0] if len(cand) == 1 else None
+            if not sec or sec["est"] <= 120 or limit_min * 60 >= 2 * sec["est"]:
+                continue
+            need = int(round(2 * sec["est"] / 60.0))
+            msg = "时限 %g 分钟不够跑判据点名的自检节 %s（分片表估时 %d 秒，至少留 2 倍 ≈ %d 分钟）：放宽 时限：，或把这条换成只跑相关方法/单测（不整节跑）" % (limit_min, sec["name"], sec["est"], need)
+            if msg not in errs:
+                errs.append(msg)
+    for w in warns:
+        print("brief-check 提醒：" + w, file=sys.stderr)
 if errs:
     for e in errs:
         print("brief-check: " + e)
