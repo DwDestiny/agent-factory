@@ -614,6 +614,11 @@ def held_attempt_mark():
         line = placing.mark_held_attempt(root, "marknl", "enga", 2, now)
         chk(line == "--- held-recover attempt 2 " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)) + " ---", "标记写法变了：" + repr(line))
         chk(open(p, encoding="utf-8").read() == "上一轮最后一行没换行\n" + line + "\n", "标记跟上一轮最后一行粘在一起了")
+        # 这件活头一次再收、driver-recover.log 还没有：标记也要写进去（文件顺手建出来）
+        p0 = os.path.join(root, "_tmp", "factory", "marknew", "out-enga", "driver-recover.log")
+        line0 = placing.mark_held_attempt(root, "marknew", "enga", 1, now)
+        chk(line0 == "--- held-recover attempt 1 " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)) + " ---"
+            and open(p0, encoding="utf-8").read() == line0 + "\n", "日志还没有时第一次尝试没写进标记：" + repr(line0))
         chk(placing.mark_held_attempt(root, "../" + "x", "enga", 3, now) == "" and placing.mark_held_attempt("", "j", "e", 3, now) == "", "活名不安全或没有项目根也写了标记")
         chk(placing._latest_attempt_segment("a\n" + line + "\nb\n  " + line + "\nc\n") == "  " + line + "\nc\n", "切片没取最后一条标记")
         chk(placing._latest_attempt_segment("a\n b\n") == "a\n b\n" and placing._latest_attempt_segment("") == "", "没有标记的文本没原样返回")

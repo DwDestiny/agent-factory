@@ -409,7 +409,7 @@ def mark_held_attempt(root, job, engine, tries, when=None):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         ends_with_nl = True
-        if os.path.getsize(path):
+        if os.path.exists(path) and os.path.getsize(path):
             with open(path, "rb") as f:
                 f.seek(-1, os.SEEK_END)
                 ends_with_nl = f.read(1) == b"\n"
