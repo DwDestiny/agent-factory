@@ -1049,6 +1049,9 @@ def _invalid_queue_row(b, error, mtime=0):
             "resource_written": False, "errors": [error], "mtime": mtime}
 
 
+EMPTY_QUEUE_GRACE_S = 5   # .factory/queue/<活>/ 刚建出来还是空目录时的安全宽限（秒）：给 queue_add 的 makedirs → os.replace、proto_store 写 meta.json 的建目录 → 落盘留窗口
+
+
 def _clean_empty_queue_dir(root, name):
     """只清 .factory/queue/<名>/ 本身真是空目录的残留：os.rmdir 不递归、不跟软链接、不碰里面的文件。"""
     if not name or os.path.basename(name) != name:
@@ -1064,8 +1067,25 @@ def _clean_empty_queue_dir(root, name):
         return False
 
 
+def _empty_queue_past_grace(d):
+    """空队列目录过没过安全宽限（FAC_EMPTY_QUEUE_GRACE_S，缺省 EMPTY_QUEUE_GRACE_S）。
+    宽限写的不是数、mtime 读不到、时钟倒退（mtime 在未来）都当没过：拿不准就不删。"""
+    try:
+        grace = max(0.0, float(os.environ.get("FAC_EMPTY_QUEUE_GRACE_S", EMPTY_QUEUE_GRACE_S)))
+    except (TypeError, ValueError):
+        grace = float(EMPTY_QUEUE_GRACE_S)
+    try:
+        mtime = os.path.getmtime(d)
+    except OSError:
+        return False
+    return 0 <= time.time() - mtime >= grace
+
+
 def scan_queue(root):
-    """队列里所有活：.factory/queue/<活名>/brief.md。空壳目录顺手清掉；非空又没任务书的当写错挂起，不删里面的文件。"""
+    """队列里所有活：.factory/queue/<活名>/brief.md。没有 brief.md 的目录不算一件活，也不报错：
+    真空壳（空目录）过了安全宽限顺手 rmdir，宽限以内的空目录不动（可能正撞上入队写任务书、proto_store 写 meta.json 的那一瞬）；
+    里面还有文件的（fac proto 带 externalRef 派过的活出队后剩下的 meta.json、作者出队后留下的 accept.md/review.md/walk.md、
+    用户自己的文件）一个不删、静默跳过——报成“缺任务书”会让常驻泵误叫醒退出，不再收作者结果、不排审验。"""
     qd = queue_dir(root)
     out = {}
     try:
@@ -1078,21 +1098,11 @@ def scan_queue(root):
         if not os.path.isfile(b):
             if os.path.isdir(d) and not os.path.islink(d):
                 try:
-                    entries = sorted(os.listdir(d))
+                    entries = os.listdir(d)
                 except OSError:
-                    entries = []
-                if not entries:
+                    entries = None   # 读不了里面有什么：当里面可能有文件，不动
+                if entries == [] and _empty_queue_past_grace(d):
                     _clean_empty_queue_dir(root, name)
-                    continue
-                if all(x in PRE_WRITTEN.values() for x in entries):
-                    continue   # 作者活出队后留下的 accept.md/review.md/walk.md 附件：排审验时还要照用，不是一件缺任务书的活
-                try:
-                    mtime = os.path.getmtime(d)
-                except OSError:
-                    mtime = 0
-                row = _invalid_queue_row(b, "缺任务书 brief.md", mtime)
-                row["name"] = name
-                out[name] = row
             continue
         try:
             row = parse_brief(b)
@@ -4687,8 +4697,8 @@ def clear_dropped_job(root, st, job):
                 placing.guard_remove(root, qdir)
             except Exception:
                 pass
-        else:
-            _clean_empty_queue_dir(root, job)   # 已经没有任务书的只清真空壳；里面还有文件就留给 scan_queue 报错，不递归误删
+        # 显式取消，没有别人正往里写：没有任务书以后目录真是空的就当场清，不等 scan_queue 的宽限；里面还有文件的一个不动，不递归误删
+        _clean_empty_queue_dir(root, job)
 
 
 def _read_tail_text(path, limit=4000):
