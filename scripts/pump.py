@@ -17,7 +17,7 @@ Pos:    调度改造第 9 步。场所决定只调 placing.place()，不自己�
         NO、判不了、第 3 轮不过、该合一批、队列空了只通知。任何一件的错不中止整轮。
         检查这一段全归工厂（用户 2026-12-16）：作者交活，泵自己排审查、验收（改了界面加走查）、CI，任务书由作者任务书的判据、功能地图碰到的行、
         改动文件生成，主控事先写好的优先；各道结果只认 out 目录的 result.json（读法在 forms.py）。偶发的没出结论自动重跑最多 2 次，不叫醒、不算一轮；
-        几道都有结果只叫一次（“可以合了”，或“要返工”加一份返工任务书草稿，不自动返工；.factory/config 写 FAC_AUTO_REWORK=on 的照旧自动）；
+        几道都有结果只叫一次（“可以合了”，或“要返工”加一份返工任务书草稿，不自动返工；.factory/config 写 FAC_AUTO_REWORK=on/1/true 的照旧自动）；
         一道判了阻断问题，其余没开工的不再开工。“队列空了”并进那一次的末尾，不单独叫。
         叫醒账的判断只有一处：scripts/wakes.py（记下说的是哪件事的哪个状态，读时按现在真实状态判过没过期；
         同一件活只留最新一条，同一句没读只更新次数和最后时间；主控超过 30 分钟没读就只暂存，读了再按当时状态生成）。
@@ -3409,6 +3409,7 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None, author_brief_h
     auto_round = _auto_rework_is_round((st.get("auto_rework") or {}).get(thing), author_brief_hash)
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
             "auto": _auto_rework_enabled(auto_cfg) and not auto_round,
+            "auto_round": auto_round,
             "accept_round": round_no}
     st.setdefault("checks", {})[thing] = plan
     row = diff_row
@@ -3691,7 +3692,7 @@ def idle_tail(root, st, thing):
 
 def conclude(root, st, thing, step_mode):
     """几道都有结果后只叫一次。全过：“可以合了”，改了什么、各道结果、证据在哪、还挂着什么条件、要敲的一条命令。
-    有没过的：“要返工”，几道的问题去重合成一份写好的返工任务书草稿，不自动返工（.factory/config 写 FAC_AUTO_REWORK=on 的照旧自动）。
+    有没过的：“要返工”，几道的问题去重合成一份写好的返工任务书草稿，不自动返工（.factory/config 写 FAC_AUTO_REWORK=on/1/true 的照旧自动）。
     某一道判了阻断问题：其余还没开工的不再开工，直接出结论；在跑的等它跑完。BLOCKED 马上叫人。
     被 --drop 取消的步绝不等于通过；验收缺/非 PASS，或要求走查但走查非 PASS，绝不写 ready.tsv。"""
     plan = (st.get("checks") or {}).get(thing)
@@ -5563,8 +5564,8 @@ def finalize_one(root, st, job, children, step_mode=False):
         st.setdefault("verdicts", {}).pop(thing, None)
         remove_ready(root, thing)
         plan = plan_checks(root, st, thing, job, outcome, author_wt, diff_row=diff_row, author_brief_hash=info.get("brief_hash", ""))
-        if plan.get("auto"):
-            st.setdefault("auto_rework", {}).pop(thing, None)   # 主控自己改了任务书再派的：自动返工的名额重新给
+        if not plan.get("auto_round"):
+            st.setdefault("auto_rework", {}).pop(thing, None)   # 不是自动返工派出的那轮（主控新派或改过任务书重派）：旧标记清掉，名额重新给
         queued = [s for s, x in plan["steps"].items() if x.get("status", "") == ""]
         if step_mode and author_note:
             append_event(root, st, job, "结果表与散文结论不一", "{}（作者）的结果表与散文结论不一{}。报告在 {}{}".format(job, author_note.lstrip("；"), outcome.get("out", ""), leftover_note(outcome)))
