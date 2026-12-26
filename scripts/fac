@@ -1661,7 +1661,7 @@ if not stale:
     sys.exit(0)
 print("【挂账提醒】台账里 %d 类写着“待园丁 PR”，最近 %d 次巡园段落里点名 ≥3 次，还没有提交号或 PR 号：" % (len(stale), len(recent)))
 for i, n, snip in stale:
-    print("  %s（点名 %d 次）%s" % (i, n, snip))
+    print("  %s（点名 %d 次）：%s" % (i, n, snip))
 print("  去向：当场派活或开 PR，把提交号 / PR 号并进台账这一行。只提醒不拦；要拦：FAC_SWEPT_STRICT=1 fac swept")
 sys.exit(1 if strict else 0)
 PYSW
