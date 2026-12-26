@@ -1165,3 +1165,61 @@ r30_py=$?
 [ "$r30_j" = 0 ] && [ "$r30_t" = 0 ] && [ "$r30_e" = 0 ] && [ "$r30_py" = 0 ]; r30=$?
 [ "$r30" = 0 ] || cat "$AD30/sum.err" 2>/dev/null
 ok "fac adopt --summary-all 与 summarize_registered_projects：准确统计旧版本/缺口/已对齐项目，去重并跳过无效路径与自身仓，全程只读，空登记静默、全对齐极简、超上限截断" "$r30"
+# v015-wt-audit A2. #194 Part 2：在子工作树里跑 fac health，文本模式顶上一行提醒回主检出（带主检出路径），--json 顶层带 in_linked_worktree/main_checkout 且是合法 JSON；
+# 主检出里跑不提醒；fac stage 出 4 步导航（做完的、当前在哪），原有的“下一步”提示行照旧
+cd "$T/r" || exit 2
+git worktree add -q --detach "$T/hsub" HEAD 2>/dev/null
+( cd "$T/hsub" && FAKE_MAIN=success TMPDIR="$T" bash "$F" health > "$T/hsub.txt" 2>&1 ); a=$?
+( cd "$T/hsub" && FAKE_MAIN=success TMPDIR="$T" bash "$F" health --json > "$T/hsub.json" 2>&1 ); b=$?
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health > "$T/hmain.txt" 2>&1; c=$?
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health --json > "$T/hmain.json" 2>&1; d=$?
+python3 - "$T" <<'PYHS'
+import json, sys
+T = sys.argv[1]
+sub = json.load(open(T + "/hsub.json", encoding="utf-8")); main = json.load(open(T + "/hmain.json", encoding="utf-8"))
+assert sub.get("in_linked_worktree") is True and sub.get("main_checkout") == T + "/r", (sub.get("in_linked_worktree"), sub.get("main_checkout"))
+assert main.get("in_linked_worktree") is False and main.get("main_checkout") == T + "/r", (main.get("in_linked_worktree"), main.get("main_checkout"))
+print("PYHSOK")
+PYHS
+e=$?
+head -1 "$T/hsub.txt" > "$T/hsub1"; has "$(cat "$T/hsub1")" '子工作树' && has "$(cat "$T/hsub1")" "主检出在 $T/r" && has "$(cat "$T/hsub.txt")" '主控会话' && ! has "$(cat "$T/hmain.txt")" '子工作树'; f=$?
+rm -rf .factory/plan; bash "$F" stage > "$T/st1" 2>&1; g=$?
+bash "$F" stage skip define 老板定了 >/dev/null 2>&1; bash "$F" stage > "$T/st2" 2>&1; h=$?
+bash "$F" stage skip map 老板定了 >/dev/null 2>&1; bash "$F" stage skip design 老板定了 >/dev/null 2>&1; bash "$F" stage > "$T/st3" 2>&1; i=$?
+has "$(cat "$T/st1")" '进度：1 定义业务 ○ 当前 → 2 梳理业务 ○ → 3 方案设计 ○ → 4 开发 ○' && has "$(cat "$T/st1")" '下一步：/factory-define' && has "$(cat "$T/st2")" '进度：1 定义业务 ✓跳过 → 2 梳理业务 ○ 当前 → 3 方案设计 ○ → 4 开发 ○' && has "$(cat "$T/st3")" '进度：1 定义业务 ✓跳过 → 2 梳理业务 ✓跳过 → 3 方案设计 ✓跳过 → 4 开发 ▶可以开工' && has "$(cat "$T/st3")" '下一步：/factory 开工' && has "$(cat "$T/st3")" '定义业务（/factory-define）：跳过：老板定了'; j=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ] && [ $j = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--wt-audit A2-- a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i j=$j"; head -2 "$T/hsub.txt"; head -3 "$T/hsub.json"; cat "$T/st1"; }
+ok "v015-wt-audit A2：子工作树里 fac health 顶上一行提醒回主检出并列主检出路径，--json 顶层带 in_linked_worktree/main_checkout 且合法；主检出里不提醒；fac stage 出 4 步导航（✓做完、▶当前），“下一步”提示行照旧 $r" $r
+# v015-wt-audit A3. Bug #11：fac health --drop 的丢弃记录指着已销毁的验收临时工作树（_tmp/wt-acc-*）时放行去收远程；
+# 非 acc 的、越界（带 ..）的、穿软链接的照旧拒、退非 0、不碰远程（拿替身驱动看有没有被调到）；登记着的工作树照旧放行。
+# Bug #5：独立 hotfix 工作树（SKILL.md 写 0.14.1）里 fac ready 读当前工作树根，认出是补丁版、不拿完整测试硬闸拦；主检出（0.15.0）里照旧按大版本拦
+HS="$T/hs"; mkdir -p "$HS"; tar -C "$H" --exclude=.git --exclude=_tmp -cf - . | tar -C "$HS" -xf -
+printf '#!/usr/bin/env bash\necho "STUB-DISCARD wt=$FAC_WORKTREE job=$FAC_JOB"\n' > "$HS/scripts/drivers/remote.sh"
+dd="$T/r/_tmp/factory/dropdemo/out-engx"; mkdir -p "$dd"
+drop_run() { printf 'FAC_PLACE_CONN=fakeconn\nFAC_JOB=dropdemo\nFAC_ENGINE=engx\nFAC_WORKTREE=%s\nFAC_TMO=60\nFAC_DROP_SHA=%s\n' "$1" "$(git rev-parse HEAD)" > "$dd/discard.env"; ( cd "$T/r" && bash "$HS/fac" health --drop dropdemo engx > "$T/drop.out" 2>&1 ); echo "$?"; }
+k1="$(drop_run "$T/r/_tmp/wt-acc-demo")"; has "$(cat "$T/drop.out")" "STUB-DISCARD wt=$T/r/_tmp/wt-acc-demo job=dropdemo"; k2=$?
+k3="$(drop_run "$T/r/_tmp/wt-other")"; [ "$k3" != 0 ] && has "$(cat "$T/drop.out")" '不是本项目登记的工作树' && ! has "$(cat "$T/drop.out")" 'STUB-DISCARD'; k4=$?
+k5="$(drop_run "$T/r/../outside")"; [ "$k5" != 0 ] && has "$(cat "$T/drop.out")" '不是本项目登记的工作树' && ! has "$(cat "$T/drop.out")" 'STUB-DISCARD'; k6=$?
+mkdir -p "$T/outside"; ln -s "$T/outside" "$T/r/_tmp/wt-acc-link"; k7="$(drop_run "$T/r/_tmp/wt-acc-link")"; [ "$k7" != 0 ] && ! has "$(cat "$T/drop.out")" 'STUB-DISCARD'; k8=$?
+git worktree add -q --detach "$T/r/_tmp/wt-reg" HEAD 2>/dev/null; k9="$(drop_run "$T/r/_tmp/wt-reg")"; has "$(cat "$T/drop.out")" "STUB-DISCARD wt=$T/r/_tmp/wt-reg job=dropdemo"; k10=$?
+[ "$k1" = 0 ] && [ $k2 = 0 ] && [ $k4 = 0 ] && [ $k6 = 0 ] && [ $k8 = 0 ] && [ $k10 = 0 ]; rd=$?
+[ "$rd" = 0 ] || { echo "--wt-audit A3 drop-- k1=$k1 k2=$k2 k3=$k3 k4=$k4 k5=$k5 k6=$k6 k7=$k7 k8=$k8 k9=$k9 k10=$k10"; cat "$T/drop.out"; }
+ok "v015-wt-audit A3（--drop）：丢弃记录指着已销毁的 _tmp/wt-acc-* 时放行、调到 discard；_tmp/wt-other、带 .. 的越界路径、穿软链接的照旧拒、退非 0、不碰远程；还登记着的工作树照旧放行 $rd" $rd
+RY="$T/rdy"; git init -q --bare "$T/rdy.git"; git clone -q "$T/rdy.git" "$RY" 2>/dev/null
+( cd "$RY" && git config user.email a@b.c && git config user.name t && printf '_tmp/\n.factory/\n' > .gitignore && echo MIT > LICENSE && python3 -c 'print("说明 " * 100)' > README.md && printf 'x=1\n' > i.js
+  printf '{"name":"rdy","version":"0.15.0","description":"d","license":"MIT","repository":"x","main":"i.js"}\n' > package.json
+  printf '%s\n' '---' 'name: rdy' 'description: d' '---' '> 0.15.0 · 2026-12-20 · 自检' > SKILL.md
+  mkdir -p .agents/skills/verify-rdy/features
+  printf -- '---\nname: verify-rdy\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-rdy/SKILL.md
+  printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-rdy/features/README.md
+  printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-rdy/features/flow.md
+  git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+  mkdir -p .factory; printf '| 版本 | 状态 |\n|---|---|\n| 0.15 | 在做 |\n' > .factory/versions.md
+  git worktree add -q -b hotfix "$RY-hf" HEAD && cd "$RY-hf" && perl -pi -e 's/0\.15\.0/0.14.1/g' SKILL.md package.json && git commit -qam 'hotfix 0.14.1' )
+( cd "$RY-hf" && FAC_NO_TRIAL=自检 bash "$F" ready > "$T/rdy-hf.out" 2>&1 ); q1=$?
+( cd "$RY" && FAC_NO_TRIAL=自检 bash "$F" ready > "$T/rdy-main.out" 2>&1 ); q2=$?
+! has "$(cat "$T/rdy-hf.out")" '完整测试' && has "$(cat "$T/rdy-hf.out")" '还差外人审'; q3=$?
+[ "$q2" != 0 ] && has "$(cat "$T/rdy-main.out")" '完整测试' && has "$(cat "$T/rdy-main.out")" 'fac fulltest'; q4=$?
+[ $q3 = 0 ] && [ $q4 = 0 ]; rv=$?
+[ "$rv" = 0 ] || { echo "--wt-audit A3 ready-- q1=$q1 q2=$q2 q3=$q3 q4=$q4"; tail -4 "$T/rdy-hf.out"; tail -4 "$T/rdy-main.out"; }
+ok "v015-wt-audit A3（fac ready）：独立 hotfix 工作树（SKILL.md 0.14.1、主检出 0.15.0）认出是补丁版，不拿完整测试硬闸拦（走到“还差外人审”）；主检出 0.15.0 照旧按大版本拦 $rv" $rv
