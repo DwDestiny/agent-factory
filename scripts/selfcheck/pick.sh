@@ -2772,7 +2772,95 @@ has "$p45" 'cls True n 13' && has "$p45" 'proj None None None None None' && has 
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--45 a=$a b=$b--"; echo "$p45"; }
 ok "新增配置键全是机器级：FAC_PICK_MODE/FAC_FREE_*/FAC_DYN_*/FAC_LONG_COOLDOWN_*/FAC_QUOTA_WARN_PCT/STOP_PCT 共 13 个 key_class=machine 且 project_key=False，项目 .factory/config 写了零导出，本机 config 照常生效 $a$b" $r
 
-# 46. FAC_PREFER 健康分守卫：动态健康分开启、非紧急单且存在健康替代候选时，点名引擎额度未超 85%
+# 46. 返工点名的原作者与上轮 ENV 软排优：
+#     （1）返工任务书显式写 engineB + 理由：orig 不能被 ae(engineA) 覆盖，仍派 engineB；
+#     （2）理由即使写了“返工回原作者”，显式点名 engineB 也不得触发 rework_orig（通过 engineB 冷却时
+#         _named_switch 记下 named=engineB、to=engineA 观察）；
+#     （3）未点名/只点 engineB 无理由仍回派 author_engine=engineA；
+#     （4）上轮作者 engineA 的 result.json 合法 ENV 且轮次匹配、有异家 engineB 时绕开 engineA 选 engineB；
+#         无 round 文件时照判，PASS 不触发，job!=thing 也看 job 自己的 out-engineA；
+#     （5）同场景只剩 engineA 独苗时安全回退返回 engineA（非空串）；
+#     （6）round 文件与 result.json 的 round 不一致（陈旧）或显式带理由点名 engineA 时不触发，返回 engineA。
+#     （负向核对：改回 orig 被 ae 覆盖或 rework_return_reason 不先看 not ae/brief_orig==ae，s1/s1b 红；
+#       去掉上轮 ENV 判断，s3/s3noround/s3job 红；独苗只返回空串，s4 红；round 不核对或
+#       显式点名不挡，s5stale/s5named 红）
+D46="$T/rework197"; mkdir -p "$D46/h/engines" "$D46/r/_tmp/factory"
+for e46 in r197a r197b r197c; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$D46/h/engines/$e46"; done
+chmod +x "$D46/h/engines/"*
+r46="$(FAC_HOME="$D46/h" python3 - "$H" "$D46" <<'PY46'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump
+D = sys.argv[2]; root = os.path.join(D, "r"); fd = os.path.join(root, "_tmp", "factory")
+home = os.environ["FAC_HOME"]
+
+def pick_set(engines):
+    os.environ["FAC_ENGINES"] = " ".join(engines)
+
+def write_out(job, eng, rnd, status, res_round):
+    d = os.path.join(fd, job, "out-" + eng)
+    os.makedirs(d, exist_ok=True)
+    if rnd is not None:
+        open(os.path.join(d, "round"), "w", encoding="utf-8").write(rnd + "\n")
+    res = {"v": 1, "job": job, "step": "accept", "round": res_round, "status": status,
+           "source": "form", "valid": True, "items": [], "findings": []}
+    open(os.path.join(d, "result.json"), "w", encoding="utf-8").write(json.dumps(res, ensure_ascii=False))
+
+def cooling(eng, until):
+    os.makedirs(os.path.join(home, "cooldown"), exist_ok=True)
+    open(os.path.join(home, "cooldown", eng), "w", encoding="utf-8").write("%d 额度用完\n" % int(until))
+
+pick_set(["r197a", "r197b"])
+st1 = {"author_engine": {"j197a": "r197a"}}
+s1 = {"role": "作者", "type": "返工", "engine": "r197b", "engine_reason": "原引擎沙箱缺依赖，返工换家"}
+print("s1", pump.choose_engine(root, "j197a", s1, st1))
+cooling("r197b", time.time() + 900)
+s1b = {"role": "作者", "type": "返工", "engine": "r197b", "engine_reason": "返工回原作者"}
+e1b = pump.choose_engine(root, "j197a", s1b, st1)
+print("s1b", e1b, (s1b.get("_named_switch") or {}).get("named"), (s1b.get("_named_switch") or {}).get("to"))
+os.remove(os.path.join(home, "cooldown", "r197b"))
+
+st2 = {"author_engine": {"j197b1": "r197a", "j197b2": "r197a"}}
+print("s2a", pump.choose_engine(root, "j197b1", {"role": "作者", "type": "返工"}, st2))
+print("s2b", pump.choose_engine(root, "j197b2", {"role": "作者", "type": "返工", "engine": "r197b"}, st2))
+
+pick_set(["r197a", "r197b"])
+st3 = {"author_engine": {"j197c": "r197a"}}
+write_out("j197c", "r197a", "r1-ok", "ENV", "r1-ok")
+print("s3", pump.choose_engine(root, "j197c", {"role": "作者", "type": "返工"}, st3))
+st3p = {"author_engine": {"j197c-pass": "r197a"}}
+write_out("j197c-pass", "r197a", "r1-ok", "PASS", "r1-ok")
+print("s3pass", pump.choose_engine(root, "j197c-pass", {"role": "作者", "type": "返工"}, st3p))
+st3n = {"author_engine": {"j197n": "r197a"}}
+write_out("j197n", "r197a", None, "ENV", "")
+print("s3noround", pump.choose_engine(root, "j197n", {"role": "作者", "type": "返工"}, st3n))
+st3j = {"author_engine": {"j197d": "r197a"}}
+write_out("j197d-验收", "r197a", "r1-ok", "ENV", "r1-ok")
+print("s3job", pump.choose_engine(root, "j197d-验收", {"role": "作者", "type": "返工"}, st3j))
+
+pick_set(["r197a"])
+st4 = {"author_engine": {"j197f": "r197a"}}
+write_out("j197f", "r197a", "r1-ok", "ENV", "r1-ok")
+print("s4", repr(pump.choose_engine(root, "j197f", {"role": "作者", "type": "返工"}, st4)))
+
+pick_set(["r197a", "r197b"])
+st5 = {"author_engine": {"j197g": "r197a"}}
+write_out("j197g", "r197a", "r2-now", "ENV", "r1-old")
+print("s5stale", pump.choose_engine(root, "j197g", {"role": "作者", "type": "返工"}, st5))
+st5b = {"author_engine": {"j197h": "r197a"}}
+write_out("j197h", "r197a", "r1-ok", "ENV", "r1-ok")
+s5b = {"role": "作者", "type": "返工", "engine": "r197a", "engine_reason": "用户点名"}
+print("s5named", pump.choose_engine(root, "j197h", s5b, st5b))
+PY46
+)"; a=$?
+has "$r46" 's1 r197b' && has "$r46" 's1b r197a r197b r197a' && has "$r46" 's2a r197a' && has "$r46" 's2b r197a' \
+  && has "$r46" 's3 r197b' && has "$r46" 's3pass r197a' && has "$r46" 's3noround r197b' && has "$r46" 's3job r197b' \
+  && has "$r46" "s4 'r197a'" && has "$r46" 's5stale r197a' && has "$r46" 's5named r197a'; b=$?
+rm -rf "$D46"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--46 a=$a b=$b--"; echo "$r46"; }
+ok "返工点名/上轮 ENV 软排优：#197 显式 engineB+理由不被原作者覆盖也不误触发回原作者；上轮作者 ENV 轮次匹配时优先异家、无 round 仍判、PASS/陈旧轮次/显式点名不触发、独苗安全回退 $a$b" $r
+
+# 47. FAC_PREFER 健康分守卫：动态健康分开启、非紧急单且存在健康替代候选时，点名引擎额度未超 85%
 #     但健康分落后当前最优候选 ≥ HEALTH_DEMOTE_DIFF(15) → 记录让路说明并跳过选健康替代（同家族先试健康姐妹）；
 #     priority=True 紧急单照旧尊重 FAC_PREFER
 #     （负向核对：去掉 FAC_PREFER 的 bad_in 守卫，pa 未超 85% 会直接短路返回 pa，sel/cli/sib 三条必红）
@@ -2814,7 +2902,7 @@ rm -rf "$D46"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--46 a=$a b=$b--"; echo "$p46"; }
 ok "FAC_PREFER 健康分守卫：pa 额度未超 85% 但健康分落后最优 ≥15 时记录让路说明并跳过选健康替代 pb（同家先试健康姐妹 pa2），紧急单照旧尊重 FAC_PREFER $a$b" $r
 
-# 47. FAC_PREFER 分角色有效率守卫（FAC_PICK_MODE=efficiency）：记录落在 6h 健康分窗外、24h 有效率窗内
+# 48. FAC_PREFER 分角色有效率守卫（FAC_PICK_MODE=efficiency）：记录落在 6h 健康分窗外、24h 有效率窗内
 #     （确保 6h 健康分均为 100、完全隔离条件 1），验收桶样本 ≥5 且有效率 <65% 时，FAC_PREFER="验收=pa"
 #     跳过 pa 选出健康替代 pb 并记录让路原因；免费 fa 有效率不达标同样让给健康订阅 pb；FAC_PICK_MODE=cost 与 priority=True 不拦
 #     （负向核对：去掉 FAC_PREFER 的 eff_bad 守卫，因健康分都是 100，eff/free 两条都短路返回 pa/fa，必红）
@@ -2866,7 +2954,7 @@ rm -rf "$D47"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--47 a=$a b=$b--"; echo "$p47"; }
 ok "FAC_PREFER 分角色有效率守卫：6h 健康分均为 100 时，efficiency 模式下 judge 桶有效率跌破 65%（样本 ≥5）跳过 pa/fa 选 pb 并记让路原因；cost 模式与紧急单不拦 $a$b" $r
 
-# 48. FAC_PREFER 反向与兜底保护：FAC_DYN_PICK=off 100% 恢复原静态 FAC_PREFER；
+# 49. FAC_PREFER 反向与兜底保护：FAC_DYN_PICK=off 100% 恢复原静态 FAC_PREFER；
 #     其他候选冷却不可用（仅剩它一家）或所有其他候选同样劣化时，照常兜底选出可用引擎、绝不空派
 #     （负向核对：守卫不看 health_score.enabled()，dynoff 选成 pb，红；无健康替代也强制让开或清空，alone/allbad 变空，红）
 D48="$T/pref48"; mkdir -p "$D48/h/engines" "$D48/h/cooldown" "$D48/r/_tmp/factory"

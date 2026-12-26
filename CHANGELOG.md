@@ -2,6 +2,18 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.14.1 · 2026-12-26
+
+> 正式热修版（从 `v0.14.0` 主线 `main` 开 `hotfix` 分支修复 2 个线上边界缺陷：`#197`、`#196`，不携带 `beta` 未转正功能）。
+
+- **返工显式带理由改派新引擎不再被覆盖回原引擎，且上轮 `ENV` 自动优先换家（`#197`，`scripts/pump.py`、`scripts/selfcheck/pick.sh`）**：
+  - 修复函数 `choose_engine` 中 `orig = ae` 漏缩进导致的无条件覆写漏洞：返工任务书显式写明 `引擎：<新引擎> <理由>` 时严格尊重改派，不再覆盖回原引擎；同时限制 `rework_return_reason(reason)` 仅在未改派异引擎时生效，避免理由含「原引擎/返工」字样误触发返工回派；
+  - 新增 `_prev_author_env`（校验 `round` 一致性与 `forms.result_status == (0, "ENV")`）：未显式点名且原作者上轮报 `ENV` 时，经 `alt_excl` 优先切异家健康引擎，单引擎独苗场景安全回退原引擎不死锁。
+- **界面遮挡量数补齐滚动容器裁剪、同层绘制序、元素去重键与装饰 SVG 粗描边识别（`#196`，`scripts/ui/measure.js`、`scripts/selfcheck/uimeasure.sh`）**：
+  - 泛化 `visibleRect` 对 `painted` 背景块与 `click` 可点元素同样沿祖先包含块链裁剪 `overflow: auto/hidden/clip/scroll`，根治移动端三段式 flex 滚动列表已滚出可视区卡片误报 100% 遮挡卡点；
+  - 新增 `paintsBehind` 按真实 CSS stacking context 与同层文档序判定绘制前后（消除遮挡方向反报），并对透明 `aria-hidden` + `pointer-events: none` 线框 `<svg>` 精准豁免，同时保留实心填充与不透明粗描边（`stroke-width >= 8px`）覆盖拦截；
+  - 修复 `seen` 去重键把 DOM 节点直接字符串化为 `[object HTMLDivElement]` 导致同标签组合后续真遮挡被吞掉的历史缺陷，改为 `Map` 节点数字 ID 去重并补齐 5 处 `sed` 负向回归。
+
 ## 0.14.0 · 2026-12-25
 
 > 正式版（用户批准提前转，原话「没必要」让 0.14.0-beta.5 观察满 3 天）：整合 0.14.0-beta.1 ～ 0.14.0-beta.5 全部能力、修复与三路发版前体验 T01–T05 安全边界收口（Issue `#151`、`#154`、`#157`、`#158`、`#161`、`#162`、`#163`、`#164`、`#165`、`#171`、`#172`）。

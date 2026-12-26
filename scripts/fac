@@ -71,14 +71,48 @@ ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增�
   if [ -f "$udir/$usub.py" ]; then exec python3 "$udir/$usub.py" "${@:3}"; fi
   if [ -f "$udir/$usub.mjs" ]; then exec node "$udir/$usub.mjs" "${@:3}"; fi
   echo "没有这个界面子命令：${usub}。有这些：" >&2; ui_list >&2; exit 2;;
-commands)   # 快捷命令 /factory-xxx：装进 Claude Code，--rm 拿掉。同名的不是本 skill 装的就不动
+commands)   # 快捷命令 /factory-xxx：装进 Claude Code（若已存在 ~/.gemini 或 FAC_LEAD=agy|gemini，同步到 Gemini），--rm 拿掉。同名的不是本 skill 装的就不动
   case "${2:-}" in ''|--rm) ;; *) echo "用法：fac commands [--rm]" >&2; exit 2;; esac
   if codex_lead; then echo 'Codex 用 $factory 加步骤名，如 $factory 定义业务。无需安装快捷命令。'; exit 0; fi
-  d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands"; mkdir -p "$d" || exit 1
-  for f in "$SKD"/assets/commands/*.md; do [ -f "$f" ] || continue; t="$d/${f##*/}"; n="/$(basename "$f" .md)"
-    if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then echo "没动 ${n}：你自己有一个同名的"
-    elif [ "${2:-}" = --rm ]; then rm -f "$t" && echo "已拿掉 $n"
-    else sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 $n"; fi; done; exit 0;;
+  _cmd_sync() {
+    local dir="$1" tag="${2:-}" rm_mode="${3:-}" f t n
+    if [ "$rm_mode" = --rm ]; then
+      [ -d "$dir" ] || return 0
+    else
+      mkdir -p "$dir" || return 1
+    fi
+    for f in "$SKD"/assets/commands/*.md; do
+      [ -f "$f" ] || continue
+      t="$dir/${f##*/}"; n="/$(basename "$f" .md)"
+      if [ -e "$t" ] && ! grep -q '<!-- agent-factory -->' "$t"; then
+        echo "没动 ${n}${tag}：你自己有一个同名的"
+      elif [ "$rm_mode" = --rm ]; then
+        if [ -z "$tag" ] || [ -e "$t" ]; then rm -f "$t" && echo "已拿掉 ${n}${tag}"; fi
+      else
+        sed "s#<skill>#$SKD#g" "$f" > "$t" && echo "已装 ${n}${tag}"
+      fi
+    done
+  }
+  d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/commands"
+  _cmd_sync "$d" "" "${2:-}" || exit 1
+  gbase="${GEMINI_CONFIG_DIR:-$HOME/.gemini}"
+  gd="$gbase/commands"
+  gwant=0
+  if [ "${2:-}" = --rm ]; then
+    [ -d "$gd" ] && gwant=1
+  elif [ -d "$gbase" ]; then
+    gwant=1
+  else
+    case "${FAC_LEAD:-}" in agy|gemini) gwant=1;; esac
+  fi
+  if [ "$gwant" = 1 ]; then
+    dsame=0
+    if [ "$gd" = "$d" ]; then dsame=1
+    elif [ -d "$gd" ] && [ -d "$d" ] && [ "$(cd "$gd" 2>/dev/null && pwd -P)" = "$(cd "$d" 2>/dev/null && pwd -P)" ]; then dsame=1
+    fi
+    [ "$dsame" = 1 ] || _cmd_sync "$gd" "（Gemini）" "${2:-}" || exit 1
+  fi
+  exit 0;;
 help|-h|--help) trap '' PIPE; { sed -n '/^## 命令/,$p' "$SKD/SKILL.md"; printf '\nfac stop <活名> [--drop] [--reason <说明>] [--json]\n停掉正在跑的本机或远程活：停整棵进程树、尽量拉回 WIP；远程停活与拉回核对都成功才安全释放占用（失败保留占用/running/远程目录并给恢复提示），写入 `stopped_by_user` 标记供调度泵识别，不写 `envfail`（主动停不算环境失败，不连累重派计数）；加 `--drop` 永久取消（清队列与挂起检查步、落盘 `dropped_by_user`），不再回队；没找到在跑的活给提示并退出 0（幂等）。\n'; printf '\n主检出的 .factory 要和 origin 上 FAC_BASE 主线的一致；不一致时 health 会报，派作者和合并会拦。确要绕过，写理由：命令行派的带 FAC_FACTORY_MISMATCH=理由，队列派的在任务书头部写一行“绕过：项目配置 理由”。别写进配置文件：项目的写了不算，机器级的会让这台机器上所有项目一起放行。\n这个项目的 .factory 不进 Git、只放本地：用户点头后在项目里跑 fac factory local --ack <用户原话>，以后不比了，只查本地那份齐不齐；fac factory 列，fac factory rm 撤。\n'; } 2>/dev/null || :; exit 0;; esac
 [ -n "$ROOT" ] || [ "${1:-}" = fulltest ] || { echo "不在 git 仓库里" >&2; exit 2; }
 FD="$ROOT/_tmp/factory"; TALLY="$FD/tally.jsonl"

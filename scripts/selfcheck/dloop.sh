@@ -1988,13 +1988,19 @@ assert ok is True, (ok, why)
 print("E5ADPRE")
 PYE5AD
 r_ap=$?
-FAC_HOME="$AH" FAC_AGY_HOOKS_FILE="$AP/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP/no-claude.json" bash "$F" adopt --root "$AR" --done > "$AP/done.out" 2> "$AP/done.err"; r_ad=$?
+FAC_HOME="$AH" FAC_AGY_HOOKS_FILE="$AP/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP/no-claude.json" bash "$F" adopt --root "$AR" --done > "$AP/done_blk.out" 2> "$AP/done_blk.err"; r_ab=$?
+printf 'ask\n' > "$AH/issue-report-mode"
+printf '{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"fac hook stop --format claude"}]}]}}\n' > "$AP/claude-ok.json"
+FAC_HOME="$AH" FAC_AGY_HOOKS_FILE="$AP/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP/claude-ok.json" bash "$F" adopt --root "$AR" --done > "$AP/done.out" 2> "$AP/done.err"; r_ad=$?
 python3 - "$H/scripts" "$AH" "$AR" "$AP" <<'PYE5AD2'
 import os, sys
 scripts, home, root, outp = sys.argv[1:5]
 sys.path.insert(0, scripts)
 import adopt, wakes
 cur = adopt.current_version()
+with open(os.path.join(outp, "done_blk.err"), encoding="utf-8") as f:
+    berr = f.read()
+assert "hooks" in berr and "issue_report" in berr and "--force" in berr, berr
 with open(adopt.synced_version_path(root), encoding="utf-8") as f:
     assert f.read().strip() == cur
 with open(os.path.join(outp, "done.out"), encoding="utf-8") as f:
@@ -2008,9 +2014,9 @@ assert ok is False and why == "已完成新版规范增量对齐", (ok, why)
 print("E5ADPOST")
 PYE5AD2
 r_az=$?
-[ "$r_at" = 0 ] && [ "$r_aj" = 0 ] && [ "$r_ap" = 0 ] && [ "$r_ad" = 0 ] && [ "$r_az" = 0 ]; r_adopt=$?
-[ "$r_adopt" = 0 ] || { echo "--E5 fac adopt 失败--"; cat "$AP/text.err" "$AP/json.err" "$AP/done.err" 2>/dev/null; }
-ok "E5 fac adopt：文本与 --json 输出准确 CHANGELOG 增量、缺失项与需重读入口；--done 原子落盘 synced-version 后 wakes.judge_event 判过期（已完成新版规范增量对齐）且 pending_hint 变空" "$r_adopt"
+[ "$r_at" = 0 ] && [ "$r_aj" = 0 ] && [ "$r_ap" = 0 ] && [ "$r_ab" = 2 ] && [ "$r_ad" = 0 ] && [ "$r_az" = 0 ]; r_adopt=$?
+[ "$r_adopt" = 0 ] || { echo "--E5 fac adopt 失败（r_ab=${r_ab} r_ad=${r_ad}）--"; cat "$AP/text.err" "$AP/json.err" "$AP/done_blk.err" "$AP/done.err" 2>/dev/null; }
+ok "E5 fac adopt：文本与 --json 输出准确 CHANGELOG 增量、缺失项与需重读入口；有缺口直接 --done 被拦退 2；补齐后 --done 原子落盘 synced-version，wakes.judge_event 判过期且 pending_hint 变空" "$r_adopt"
 
 # 测试 2b：真实升级链路——notify_projects_on_upgrade 从 0.12.0-beta.8 升到 0.12.0-beta.9 时原子写 prev-version；
 # 项目没有 synced-version，紧接着 fac adopt 展示 0.12.0-beta.8 → 0.12.0-beta.9 且 changelog 非空

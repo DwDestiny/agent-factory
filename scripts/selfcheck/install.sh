@@ -185,3 +185,55 @@ print("package ok:", len(kws), "keywords")
 PYPKG
 dm_pkg=$?
 ok "package.json 公开就绪：无 private、英文 description、keywords>=15、homepage/bugs 与 files 齐全且路径都存在" $dm_pkg
+
+# 升版收尾已登记项目只读对齐汇总（update.sh 调 adopt.py --summary-all）
+UPS="$T/up_sum"; mkdir -p "$UPS/home/.config/factory/dispatch" "$UPS/lag/.factory/pump"
+printf '0.9.0\n' > "$UPS/lag/.factory/pump/synced-version"
+printf '%s\n' "$UPS/lag" > "$UPS/home/.config/factory/dispatch/projects"
+git -C "$U" checkout -q v0.10.0 -- scripts/fac; (cd "$U" && rel 0.12.0)
+(
+  export HOME="$UPS/home" FAC_HOME="$UPS/home/.config/factory" CLAUDE_CONFIG_DIR="$UPS/cc"
+  export FAC_AGY_HOOKS_FILE="$UPS/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$UPS/no-claude.json"
+  bash "$D/fac" update stable > "$UPS/out.txt" 2>&1
+); r_ups1=$?
+[ "$r_ups1" = 0 ] && has "$(cat "$UPS/out.txt")" '已更新：0.10.0 → 0.12.0' && has "$(cat "$UPS/out.txt")" '待对齐项目（共 1/1 个' && has "$(cat "$UPS/out.txt")" 'lag' && [ "$(cat "$UPS/lag/.factory/pump/synced-version")" = '0.9.0' ]; r_ups_ok=$?
+[ "$r_ups_ok" = 0 ] || { echo "--update summary--"; cat "$UPS/out.txt"; }
+ok "fac update 升版收尾输出已登记项目只读对齐汇总：发现落后/缺口项目并提示跑 fac adopt，且不改动项目文件" $r_ups_ok
+
+# fac commands 兼容已存在的 Gemini 命令目录（零侵入未装环境、同名用户文件保护、--rm 清理、FAC_LEAD=agy 允许创建、codex 两处不动）
+GC="$T/gcmd"; mkdir -p "$GC/h1" "$GC/h2/.gemini" "$GC/h3" "$GC/h4/.gemini"
+cmd_cnt="$(ls "$H/assets/commands"/*.md | wc -l | tr -d ' ')"
+# 1) 无 ~/.gemini 且未设 GEMINI_CONFIG_DIR：只装 Claude，绝不凭空创建 ~/.gemini
+( HOME="$GC/h1" CLAUDE_CONFIG_DIR="$GC/cc1" bash "$H/fac" commands ) > "$GC/o1" 2>&1; g1a=$?
+[ "$g1a" = 0 ] && [ "$(ls "$GC/cc1/commands" | wc -l | tr -d ' ')" = "$cmd_cnt" ] && [ ! -e "$GC/h1/.gemini" ]; g1b=$?
+( HOME="$GC/h1" CLAUDE_CONFIG_DIR="$GC/cc1" bash "$H/fac" commands --rm ) > "$GC/o1rm" 2>&1; g1c=$?
+[ "$g1c" = 0 ] && [ -z "$(ls "$GC/cc1/commands")" ] && [ ! -e "$GC/h1/.gemini" ]; g1d=$?
+[ "$g1b" = 0 ] && [ "$g1d" = 0 ]; g1=$?
+ok "fac commands 无 ~/.gemini 时仅同步 Claude 目录，安装与 --rm 均绝不凭空创建 ~/.gemini" $g1
+
+# 2) 已存在 ~/.gemini（以及 GEMINI_CONFIG_DIR 覆盖）：同步安装两处，同名非本 skill 文件两处均保护不动，--rm 只移除带标记文件
+mkdir -p "$GC/cc2/commands" "$GC/h2/.gemini/commands"
+printf '我的Claude命令\n' > "$GC/cc2/commands/factory-map.md"
+printf '我的Gemini命令\n' > "$GC/h2/.gemini/commands/factory-define.md"
+( HOME="$GC/h2" CLAUDE_CONFIG_DIR="$GC/cc2" bash "$H/fac" commands ) > "$GC/o2" 2>&1; g2a=$?
+[ "$g2a" = 0 ] \
+  && [ "$(ls "$GC/cc2/commands" | wc -l | tr -d ' ')" = "$cmd_cnt" ] \
+  && [ "$(ls "$GC/h2/.gemini/commands" | wc -l | tr -d ' ')" = "$cmd_cnt" ] \
+  && [ "$(cat "$GC/cc2/commands/factory-map.md")" = '我的Claude命令' ] \
+  && [ "$(cat "$GC/h2/.gemini/commands/factory-define.md")" = '我的Gemini命令' ] \
+  && grep -qF "$H/references/plan/define.md" "$GC/cc2/commands/factory-define.md" \
+  && grep -qF "$H/references/plan/map.md" "$GC/h2/.gemini/commands/factory-map.md"; g2b=$?
+( HOME="$GC/h2" CLAUDE_CONFIG_DIR="$GC/cc2" bash "$H/fac" commands --rm ) > "$GC/o2rm" 2>&1; g2c=$?
+[ "$g2c" = 0 ] \
+  && [ "$(ls "$GC/cc2/commands")" = 'factory-map.md' ] \
+  && [ "$(ls "$GC/h2/.gemini/commands")" = 'factory-define.md' ]; g2d=$?
+[ "$g2b" = 0 ] && [ "$g2d" = 0 ]; g2=$?
+ok "fac commands 已有 ~/.gemini 时同步安装两处，保护两处同名非本 skill 文件，--rm 只清带标记命令" $g2
+
+# 3) GEMINI_CONFIG_DIR + FAC_LEAD=agy（允许创建不存在的目录）与 FAC_LEAD=codex（两处都不写）
+( HOME="$GC/h3" FAC_LEAD=agy CLAUDE_CONFIG_DIR="$GC/cc3" GEMINI_CONFIG_DIR="$GC/g3" bash "$H/fac" commands ) > "$GC/o3" 2>&1; g3a=$?
+[ "$g3a" = 0 ] && [ "$(ls "$GC/g3/commands" | wc -l | tr -d ' ')" = "$cmd_cnt" ] && [ "$(ls "$GC/cc3/commands" | wc -l | tr -d ' ')" = "$cmd_cnt" ]; g3b=$?
+( HOME="$GC/h4" FAC_LEAD=codex CLAUDE_CONFIG_DIR="$GC/cc4" bash "$H/fac" commands ) > "$GC/o4" 2>&1; g3c=$?
+[ "$g3c" = 0 ] && [ ! -e "$GC/cc4" ] && [ ! -e "$GC/h4/.gemini/commands" ]; g3d=$?
+[ "$g3b" = 0 ] && [ "$g3d" = 0 ]; g3=$?
+ok "fac commands：FAC_LEAD=agy 支持创建并同步 GEMINI_CONFIG_DIR/commands；FAC_LEAD=codex 仍两处均不写" $g3
