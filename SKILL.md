@@ -23,14 +23,14 @@ description: 工厂：定义业务、梳理业务、方案设计（可跳过）�
 读：references/start.md|references/feature.md|references/acceptance.md|references/review.md|references/bug-fix.md|references/dispatch.md|references/integrate.md|references/release.md|references/overnight.md|references/learn.md|references/issue.md。
 
 ## 一条线
-目标→①清楚了吗→排版本→定形状→②做法对吗→写→验收→合并→发版前体验→修→③拿得出手吗→发版。三道审见 `references/start.md`、`feature.md`、`release.md`。**排版本**：照 `.factory/goal.md`，**先跟老板对齐**再定结论/版本表/拆活(`references/replan.md`)。**完整测试**：`fac fulltest` 见 `references/acceptance.md`。
+目标→①清楚了吗→排版本→定形状→②做法对吗→写→验收→合并→发版前体验→修→③拿得出手吗→发版。三道审见 `references/start.md`、`feature.md`、`release.md`。**排版本**：照 `.factory/goal.md`，**先跟老板对齐**再定结论/版本表/拆活（`references/replan.md`）。**完整测试**：`fac fulltest` 见 `references/acceptance.md`。
 
 ## 谁做什么
 - **主幕僚**：定目标、写任务书、派工、核证据、合并、发版、复盘；不写代码不跑全量；一个项目一个主控会话持续迭代。
 - **工人**：第二家作者审验换家；额度用完等不降级；只一家同家新会话验收标“同家验收”；数据/权限/钱/对外接口合并前要用户原话。
 - **用户**：定方向、边界、花钱、红线；提问≠授权，传话照抄原话。
 
-## 十条原则(`references/principles.md`)
+## 十条原则（`references/principles.md`）
 1先问该不该做；2没验收不合；3开工前写停止线；4同处错两次换层；5小而独立，主线常绿；6让对的路最省力；7没消息不等于进展；8答应过的就是关卡；9哪里最慢补哪里；10教训要升层。项目 `.factory/`、机器 `~/.config/factory/`。
 
 ## 命令
@@ -79,5 +79,5 @@ fac said | stats | gates | skills [天数]
 fac update [stable|beta] [--drain]
 fac selfcheck
 ```
-任务书放 `_tmp/factory/<活名>/brief.md`(头：角色/时限)，`fac add` 入队。`FAC_LOCAL_RUN=on`/`FAC_HOST`/`FAC_PLACE_DENY` 控场所，急修 `FAC_URGENT`，绕闸记 `bypass.tsv`，见 `scripts/places/README.md`。
+任务书放 `_tmp/factory/<活名>/brief.md`（头：角色/时限），`fac add` 入队。`FAC_LOCAL_RUN=on`/`FAC_HOST`/`FAC_PLACE_DENY` 控场所，急修 `FAC_URGENT`，绕闸记 `bypass.tsv`，见 `scripts/places/README.md`。
 CI：`fac ci init` 建 CI Skill/预算；推前/改工作流 `fac ci precheck && fac ci check`(`assets/commands/factory-ci.md`)。
