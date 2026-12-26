@@ -1379,3 +1379,28 @@ w3_msg=$(has "$out3" '排队超过 0 分钟' && echo y)
 [ "$w_a" = 0 ] && [ "$w2_a" = 0 ] && [ "$w_b" = 0 ] || { echo "--wait 全停用 a=$w_a(rc=$w_rc el=$w_el) w2=$w2_a(rc=$w2_rc el=$w2_el) w_b=$w_b(rc=$w3_rc)--"; printf '%s\n%s\n' "$out" "$out3"; }
 [ "$w_a" = 0 ] && [ "$w2_a" = 0 ] && [ "$w_b" = 0 ]; ok "wait 不空等：FAC_DISABLED_PLACES 把 dp1 与本机全停用时当场退 2（<3 秒，不写“决定：排队”），说清两处都停用并指出改 FAC_DISABLED_PLACES；本机策略封了这家 CLI 时同样当场退 2；只停一处、另一处只是资源不够的照旧排队（退 75）" $?
 rm -f "$HOME/.config/factory/config"; rm -rf "$HOME/.config/factory/places"
+
+# 12. #181 新增项目级配置键：FAC_SPLIT_ALLOW_BYPASS / FAC_DIFF_SIZE_GATE / FAC_MAX_DIFF_LINES / FAC_MAX_DIFF_FILES 归 PROJECT_KEYS 且 fac gates 不报错层
+python3 - "$H" "$T" > "$T/p181keys.out" 2>&1 <<'PY181K'
+import os, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import places, placing
+keys = ("FAC_SPLIT_ALLOW_BYPASS", "FAC_DIFF_SIZE_GATE", "FAC_MAX_DIFF_LINES", "FAC_MAX_DIFF_FILES")
+for k in keys:
+    assert places.key_class(k) == "project" and places.project_key(k) is True, (k, places.key_class(k))
+root = tempfile.mkdtemp(dir=sys.argv[2])
+os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+open(os.path.join(root, ".factory", "config"), "w", encoding="utf-8").write(
+    "FAC_SPLIT_ALLOW_BYPASS=off\nFAC_DIFF_SIZE_GATE=block\nFAC_MAX_DIFF_LINES=900\nFAC_MAX_DIFF_FILES=10\n")
+got = placing.read_project_config(root)
+for k in keys:
+    assert k in got, (k, got)
+print("P181KEYSOK")
+PY181K
+k181_py=$?
+KR181="$T/keyrepo181"; rm -rf "$KR181"; mkdir -p "$KR181/.factory"; git init -q "$KR181"
+printf 'FAC_SPLIT_ALLOW_BYPASS=off\nFAC_DIFF_SIZE_GATE=block\nFAC_MAX_DIFF_LINES=900\nFAC_MAX_DIFF_FILES=10\n' > "$KR181/.factory/config"
+(cd "$KR181" && PATH="$PB:$PATH" bash "$F" gates > "$T/key181-gates.out" 2>&1)
+! grep -q '机器级的键' "$T/key181-gates.out" && ! grep -q '项目 .factory/config' "$T/key181-gates.out"; k181_g=$?
+[ "$k181_py" = 0 ] && has "$(cat "$T/p181keys.out")" P181KEYSOK && [ "$k181_g" = 0 ]
+ok "#181 新增配置键：FAC_SPLIT_ALLOW_BYPASS/FAC_DIFF_SIZE_GATE/FAC_MAX_DIFF_LINES/FAC_MAX_DIFF_FILES 归 PROJECT_KEYS，项目 .factory/config 正常导出且 fac gates 不报错层" $?

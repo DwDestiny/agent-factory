@@ -20,6 +20,7 @@ DEFAULT_TTL = 900.0   # 软亲和的有效窗口（秒）：15 分钟，模型�
 DAY_S = 86400.0
 DEFAULT_MAX_DIFF_LINES = 1200   # 实改体量：insertions + deletions 超过就算超标
 DEFAULT_MAX_DIFF_FILES = 12     # 实改体量：changed files 超过就算超标
+DEFAULT_DIFF_SIZE_GATE = "warn"   # 收工实改体量门控：warn 仅告警不阻断，block 超标阻断派生审验
 MODES = ("cold", "prefix_warm", "rework_resume", "fork_warm", "warm_pool")
 TAIL_BYTES = 2 << 20   # raw.ndjson 只从末尾读这么多找末条用量：整份事件可以很大，前面几条用不上
 
@@ -79,6 +80,18 @@ def max_diff_lines():
 def max_diff_files():
     """实改体量文件数阈值：FAC_MAX_DIFF_FILES（缺省 12）；非法/非正值回退缺省"""
     return _positive_int_env("FAC_MAX_DIFF_FILES", DEFAULT_MAX_DIFF_FILES)
+
+
+def diff_size_gate_mode(env=None):
+    """收工实改体量门控模式：FAC_DIFF_SIZE_GATE（默认 warn 仅告警；block/strict 超标时阻断派生审查与验收）"""
+    raw = ((os.environ if env is None else env).get("FAC_DIFF_SIZE_GATE") or "").strip().lower()
+    if raw in ("block", "strict", "deny", "fail", "hard"):
+        return "block"
+    return DEFAULT_DIFF_SIZE_GATE
+
+
+def normalize_branch_key(value):
+    return str(value or "").strip().replace("/", "-")
 
 
 def _iso(t):
@@ -342,7 +355,7 @@ def _int_nonneg(v):
     return max(0, int(n or 0))
 
 
-def record_diff_size(root, job, br, files_n, insertions, deletions, role="作者", ts=None):
+def record_diff_size(root, job, br, files_n, insertions, deletions, role="作者", ts=None, round_no=None, max_lines=None, max_files=None):
     """加锁原子追加一条实改体量到 <root>/_tmp/factory/metrics-size.jsonl；返回落盘的那条 JSON，写不上返回 None"""
     now = _num(ts, None)
     if now is None:
@@ -351,12 +364,24 @@ def record_diff_size(root, job, br, files_n, insertions, deletions, role="作者
     ins = _int_nonneg(insertions)
     dels = _int_nonneg(deletions)
     lines = ins + dels
-    max_lines = max_diff_lines()
-    max_files = max_diff_files()
-    oversized = lines > max_lines or files > max_files
+    ml = max_diff_lines()
+    if max_lines is not None:
+        ml_v = _num(max_lines, None)
+        if ml_v is not None and int(ml_v) > 0:
+            ml = int(ml_v)
+    mf = max_diff_files()
+    if max_files is not None:
+        mf_v = _num(max_files, None)
+        if mf_v is not None and int(mf_v) > 0:
+            mf = int(mf_v)
+    oversized = lines > ml or files > mf
     row = {"t": _iso(now), "job": job or "", "br": br or "", "role": role or "作者",
            "files": files, "insertions": ins, "deletions": dels, "lines": lines,
-           "oversized": oversized, "max_lines": max_lines, "max_files": max_files}
+           "oversized": oversized, "max_lines": ml, "max_files": mf}
+    if round_no is not None:
+        rn = _num(round_no, None)
+        if rn is not None and int(rn) > 0:
+            row["round"] = int(rn)
     path = metrics_size_path(root)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -401,8 +426,34 @@ def _clean_median(vals):
     return round(float(med), 1)
 
 
+def _size_dedup_key(d, seq_idx, project=""):
+    """metrics-size.jsonl 去重键：优先按归一化分支名（factory/x 与 factory-x 归一），缺分支退回活名，皆空退回行序。"""
+    br_key = normalize_branch_key(d.get("br"))
+    if br_key:
+        return (project, "br", br_key)
+    job = str(d.get("job") or "").strip()
+    if job:
+        return (project, "job", job)
+    return (project, "idx", seq_idx)
+
+
+def _dedup_size_items(items):
+    """按唯一分支去重（取每条分支最终一轮，按 (t, round, 行序) 决胜），避免单分支多轮返工被重复计件。"""
+    best = {}
+    for seq_idx, item in enumerate(items):
+        t, d = item[0], item[1]
+        proj = item[5] if len(item) > 5 else ""
+        key = _size_dedup_key(d, seq_idx, proj)
+        rn = _int_nonneg(d.get("round"))
+        rank = (t, rn, seq_idx)
+        cur = best.get(key)
+        if cur is None or rank >= cur[0]:
+            best[key] = (rank, item)
+    return [v[1] for v in best.values()]
+
+
 def diff_size_summary(root, days=7, now=None):
-    """近 N 天实改体量汇总：条数、中位/P90 行数、超标件数与占比、最近超标清单（最多 5 条）"""
+    """近 N 天实改体量汇总（按唯一分支去重，取每条分支最终值）：条数、中位/P90 行数、超标件数与占比、最近超标清单（最多 5 条）"""
     now = time.time() if now is None else float(now)
     try:
         span = float(days)
@@ -420,12 +471,13 @@ def diff_size_summary(root, days=7, now=None):
             continue
         files, _ins, _dels, lines, oversized = _diff_size_values(d, max_lines, max_files)
         items.append((t, d, files, lines, oversized))
-    vals = [x[3] for x in items]
-    oversized_items = [x for x in items if x[4]]
+    deduped = _dedup_size_items(items)
+    vals = [x[3] for x in deduped]
+    oversized_items = [x for x in deduped if x[4]]
     recent = sorted(oversized_items, key=lambda x: (x[0], str(x[1].get("job") or "")), reverse=True)[:5]
     oversized_jobs = [{"job": str(x[1].get("job") or ""), "files": x[2], "lines": x[3]} for x in recent]
-    n = len(items)
-    return {"n": n, "med_lines": _clean_median(vals), "p90_lines": _pct_rank(vals, 0.9),
+    n = len(deduped)
+    return {"n": n, "raw_n": len(items), "med_lines": _clean_median(vals), "p90_lines": _pct_rank(vals, 0.9),
             "oversized_n": len(oversized_items),
             "oversized_pct": round(100.0 * len(oversized_items) / n, 1) if n else None,
             "oversized_jobs": oversized_jobs}
@@ -713,6 +765,7 @@ def cmd_record_size(argv):
     ap.add_argument("--br", default="")
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--role", default="作者")
+    ap.add_argument("--round", type=int, default=None, dest="round_no", help="返工/交付轮次（从 1 起，可选）")
     ap.add_argument("--json", action="store_true", help="输出结构化 JSON")
     a = ap.parse_args(argv)
     if not isinstance(a.wt, str) or not a.wt.strip():
@@ -724,7 +777,7 @@ def cmd_record_size(argv):
         return 1
     files, ins, dels = measured
     br = a.br or _wt_branch(a.wt)
-    row = record_diff_size(a.root, a.job, br, files, ins, dels, role=a.role)
+    row = record_diff_size(a.root, a.job, br, files, ins, dels, role=a.role, round_no=a.round_no)
     if row is None:
         print("实改体量没记上：{} 写不了".format(metrics_size_path(a.root)), file=sys.stderr)
         return 1

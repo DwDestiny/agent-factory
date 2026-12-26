@@ -220,8 +220,8 @@ def _diff_positive_int_env(name, default):
     return n if n > 0 else default
 
 
-def _diff_size_items(rows):
-    """metrics-size.jsonl 的窗口行 → (t, row, files, lines, oversized)；缺字段按当前阈值现算。"""
+def _diff_size_items(rows, project=""):
+    """metrics-size.jsonl 的窗口行 → (t, row, files, lines, oversized, project)；缺字段按当前阈值现算。"""
     max_lines = _diff_positive_int_env("FAC_MAX_DIFF_LINES", DIFF_MAX_LINES_DEFAULT)
     max_files = _diff_positive_int_env("FAC_MAX_DIFF_FILES", DIFF_MAX_FILES_DEFAULT)
     items = []
@@ -243,28 +243,51 @@ def _diff_size_items(rows):
             ml = num(d.get("max_lines"), max_lines)
             mf = num(d.get("max_files"), max_files)
             oversized = lines > int(ml or 0) or files > int(mf or 0)
-        items.append((t, d, files, lines, oversized))
+        items.append((t, d, files, lines, oversized, project))
     return items
 
 
+def _dedup_diff_size_items(items):
+    """按 (项目, 归一化分支名) 去重（取每条分支最终一轮，按 (t, round, 行序) 决胜）；
+    缺分支名时退回活名，皆空退回行序。避免同一条分支多轮返工被重复算成多件超标包。"""
+    best = {}
+    for seq_idx, item in enumerate(items or []):
+        t, d = item[0], item[1]
+        proj = item[5] if len(item) > 5 else ""
+        br_key = normalize_branch_key(d.get("br"))
+        if br_key:
+            key = (proj, "br", br_key)
+        else:
+            job = str(d.get("job") or "").strip()
+            key = (proj, "job", job) if job else (proj, "idx", seq_idx)
+        rn = max(0, int(num(d.get("round"), 0) or 0))
+        rank = (t, rn, seq_idx)
+        cur = best.get(key)
+        if cur is None or rank >= cur[0]:
+            best[key] = (rank, item)
+    return [v[1] for v in best.values()]
+
+
 def _diff_size_summary_items(items):
-    vals = [x[3] for x in items]
-    oversized_items = [x for x in items if x[4]]
+    raw_n = len(items or [])
+    deduped = _dedup_diff_size_items(items)
+    vals = [x[3] for x in deduped]
+    oversized_items = [x for x in deduped if x[4]]
     recent = sorted(oversized_items, key=lambda x: (x[0], str(x[1].get("job") or "")), reverse=True)[:5]
     oversized_jobs = [{"job": str(x[1].get("job") or ""), "files": x[2], "lines": x[3]} for x in recent]
-    n = len(items)
+    n = len(deduped)
     med = None
     if vals:
         med = statistics.median(vals)
         med = int(med) if float(med).is_integer() else round(float(med), 1)
-    return {"n": n, "med_lines": med, "p90_lines": _quantile(vals, 0.9),
+    return {"n": n, "raw_n": raw_n, "med_lines": med, "p90_lines": _quantile(vals, 0.9),
             "oversized_n": len(oversized_items),
             "oversized_pct": round(100.0 * len(oversized_items) / n, 1) if n else None,
             "oversized_jobs": oversized_jobs}
 
 
-def _diff_size_summary(rows):
-    return _diff_size_summary_items(_diff_size_items(rows))
+def _diff_size_summary(rows, project=""):
+    return _diff_size_summary_items(_diff_size_items(rows, project=project))
 
 
 def _diff_size_text(ds):
@@ -1067,7 +1090,7 @@ def project_snapshot(root, t0, t1, now, tz="local", ver=""):
         "cache_rows": cache_rows,
         "incr_rows": incr_rows,
         "diff_size_rows": size_rows,
-        "diff_size": _diff_size_summary(size_rows),
+        "diff_size": _diff_size_summary(size_rows, project=root),
         "versions_seen": sorted(versions, key=_version_key),
     }
 
@@ -1263,15 +1286,15 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
 
     all_cache_rows = [d for p in ps for d in p["cache_rows"]]
     all_incr_rows = [d for p in ps for d in p["incr_rows"]]
-    all_size_rows = [d for p in ps for d in p["diff_size_rows"]]
     breakers_open = sorted(p["name"] for p in ps if p.get("breaker_open"))
     cache_block = _cache_summary(all_cache_rows, pricing, True)
     incr_block = _incr_summary(all_incr_rows, breakers_open)
-    size_items = _diff_size_items(all_size_rows)
+    size_items = [item for p in ps for item in _diff_size_items(p["diff_size_rows"], project=p["root"])]
+    dedup_size_items = _dedup_diff_size_items(size_items)
     diff_size_block = _diff_size_summary_items(size_items)
     reminders = []
     if diff_size_block["oversized_n"] > 0:
-        overs = [x for x in size_items if x[4]]
+        overs = [x for x in dedup_size_items if x[4]]
         heavy = max(overs, key=lambda x: (x[3], x[2], x[0]))
         reminders.append("实改体量超标 {} 件，最重件 {}（{} 文件 / {} 行）；巨石任务推高返工，先用 fac split --graph 拆小".format(
             diff_size_block["oversized_n"], str(heavy[1].get("job") or ""), heavy[2], heavy[3]))

@@ -268,10 +268,23 @@ def aggregate(roots, t0, t1):
             elif d.get("role") in JUDGE_ROLES:
                 judge_s += w
         gaps += handoff_gaps(rows, t0, t1)
-        for d in jsonl(os.path.join(fd_dir(r), "metrics-size.jsonl")):
+        size_by_branch = {}
+        for seq_idx, d in enumerate(jsonl(os.path.join(fd_dir(r), "metrics-size.jsonl"))):
             t = epoch(d.get("t", d.get("ts")))
             if t is None or not (t0 < t <= t1):
                 continue
+            br_key = str(d.get("br") or "").strip().replace("/", "-")
+            if br_key:
+                skey = ("br", br_key)
+            else:
+                job = str(d.get("job") or "").strip()
+                skey = ("job", job) if job else ("idx", seq_idx)
+            rn = max(0, int(num(d.get("round"), 0) or 0))
+            rank = (t, rn, seq_idx)
+            cur = size_by_branch.get(skey)
+            if cur is None or rank >= cur[0]:
+                size_by_branch[skey] = (rank, d)
+        for _rank, d in size_by_branch.values():
             if _size_row_oversized(d, size_max_lines, size_max_files):
                 oversized += 1
         for name in ("landed.tsv", "bypass.tsv"):
