@@ -2771,3 +2771,91 @@ PY45
 has "$p45" 'cls True n 13' && has "$p45" 'proj None None None None None' && has "$p45" 'machine cost'; b=$?
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--45 a=$a b=$b--"; echo "$p45"; }
 ok "新增配置键全是机器级：FAC_PICK_MODE/FAC_FREE_*/FAC_DYN_*/FAC_LONG_COOLDOWN_*/FAC_QUOTA_WARN_PCT/STOP_PCT 共 13 个 key_class=machine 且 project_key=False，项目 .factory/config 写了零导出，本机 config 照常生效 $a$b" $r
+
+# 46. 返工点名的原作者与上轮 ENV 软排优：
+#     （1）返工任务书显式写 engineB + 理由：orig 不能被 ae(engineA) 覆盖，仍派 engineB；
+#     （2）理由即使写了“返工回原作者”，显式点名 engineB 也不得触发 rework_orig（通过 engineB 冷却时
+#         _named_switch 记下 named=engineB、to=engineA 观察）；
+#     （3）未点名/只点 engineB 无理由仍回派 author_engine=engineA；
+#     （4）上轮作者 engineA 的 result.json 合法 ENV 且轮次匹配、有异家 engineB 时绕开 engineA 选 engineB；
+#         无 round 文件时照判，PASS 不触发，job!=thing 也看 job 自己的 out-engineA；
+#     （5）同场景只剩 engineA 独苗时安全回退返回 engineA（非空串）；
+#     （6）round 文件与 result.json 的 round 不一致（陈旧）或显式带理由点名 engineA 时不触发，返回 engineA。
+#     （负向核对：改回 orig 被 ae 覆盖或 rework_return_reason 不先看 not ae/brief_orig==ae，s1/s1b 红；
+#       去掉上轮 ENV 判断，s3/s3noround/s3job 红；独苗只返回空串，s4 红；round 不核对或
+#       显式点名不挡，s5stale/s5named 红）
+D46="$T/rework197"; mkdir -p "$D46/h/engines" "$D46/r/_tmp/factory"
+for e46 in r197a r197b r197c; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$D46/h/engines/$e46"; done
+chmod +x "$D46/h/engines/"*
+r46="$(FAC_HOME="$D46/h" python3 - "$H" "$D46" <<'PY46'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump
+D = sys.argv[2]; root = os.path.join(D, "r"); fd = os.path.join(root, "_tmp", "factory")
+home = os.environ["FAC_HOME"]
+
+def pick_set(engines):
+    os.environ["FAC_ENGINES"] = " ".join(engines)
+
+def write_out(job, eng, rnd, status, res_round):
+    d = os.path.join(fd, job, "out-" + eng)
+    os.makedirs(d, exist_ok=True)
+    if rnd is not None:
+        open(os.path.join(d, "round"), "w", encoding="utf-8").write(rnd + "\n")
+    res = {"v": 1, "job": job, "step": "accept", "round": res_round, "status": status,
+           "source": "form", "valid": True, "items": [], "findings": []}
+    open(os.path.join(d, "result.json"), "w", encoding="utf-8").write(json.dumps(res, ensure_ascii=False))
+
+def cooling(eng, until):
+    os.makedirs(os.path.join(home, "cooldown"), exist_ok=True)
+    open(os.path.join(home, "cooldown", eng), "w", encoding="utf-8").write("%d 额度用完\n" % int(until))
+
+pick_set(["r197a", "r197b"])
+st1 = {"author_engine": {"j197a": "r197a"}}
+s1 = {"role": "作者", "type": "返工", "engine": "r197b", "engine_reason": "原引擎沙箱缺依赖，返工换家"}
+print("s1", pump.choose_engine(root, "j197a", s1, st1))
+cooling("r197b", time.time() + 900)
+s1b = {"role": "作者", "type": "返工", "engine": "r197b", "engine_reason": "返工回原作者"}
+e1b = pump.choose_engine(root, "j197a", s1b, st1)
+print("s1b", e1b, (s1b.get("_named_switch") or {}).get("named"), (s1b.get("_named_switch") or {}).get("to"))
+os.remove(os.path.join(home, "cooldown", "r197b"))
+
+st2 = {"author_engine": {"j197b1": "r197a", "j197b2": "r197a"}}
+print("s2a", pump.choose_engine(root, "j197b1", {"role": "作者", "type": "返工"}, st2))
+print("s2b", pump.choose_engine(root, "j197b2", {"role": "作者", "type": "返工", "engine": "r197b"}, st2))
+
+pick_set(["r197a", "r197b"])
+st3 = {"author_engine": {"j197c": "r197a"}}
+write_out("j197c", "r197a", "r1-ok", "ENV", "r1-ok")
+print("s3", pump.choose_engine(root, "j197c", {"role": "作者", "type": "返工"}, st3))
+st3p = {"author_engine": {"j197c-pass": "r197a"}}
+write_out("j197c-pass", "r197a", "r1-ok", "PASS", "r1-ok")
+print("s3pass", pump.choose_engine(root, "j197c-pass", {"role": "作者", "type": "返工"}, st3p))
+st3n = {"author_engine": {"j197n": "r197a"}}
+write_out("j197n", "r197a", None, "ENV", "")
+print("s3noround", pump.choose_engine(root, "j197n", {"role": "作者", "type": "返工"}, st3n))
+st3j = {"author_engine": {"j197d": "r197a"}}
+write_out("j197d-验收", "r197a", "r1-ok", "ENV", "r1-ok")
+print("s3job", pump.choose_engine(root, "j197d-验收", {"role": "作者", "type": "返工"}, st3j))
+
+pick_set(["r197a"])
+st4 = {"author_engine": {"j197f": "r197a"}}
+write_out("j197f", "r197a", "r1-ok", "ENV", "r1-ok")
+print("s4", repr(pump.choose_engine(root, "j197f", {"role": "作者", "type": "返工"}, st4)))
+
+pick_set(["r197a", "r197b"])
+st5 = {"author_engine": {"j197g": "r197a"}}
+write_out("j197g", "r197a", "r2-now", "ENV", "r1-old")
+print("s5stale", pump.choose_engine(root, "j197g", {"role": "作者", "type": "返工"}, st5))
+st5b = {"author_engine": {"j197h": "r197a"}}
+write_out("j197h", "r197a", "r1-ok", "ENV", "r1-ok")
+s5b = {"role": "作者", "type": "返工", "engine": "r197a", "engine_reason": "用户点名"}
+print("s5named", pump.choose_engine(root, "j197h", s5b, st5b))
+PY46
+)"; a=$?
+has "$r46" 's1 r197b' && has "$r46" 's1b r197a r197b r197a' && has "$r46" 's2a r197a' && has "$r46" 's2b r197a' \
+  && has "$r46" 's3 r197b' && has "$r46" 's3pass r197a' && has "$r46" 's3noround r197b' && has "$r46" 's3job r197b' \
+  && has "$r46" "s4 'r197a'" && has "$r46" 's5stale r197a' && has "$r46" 's5named r197a'; b=$?
+rm -rf "$D46"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--46 a=$a b=$b--"; echo "$r46"; }
+ok "返工点名/上轮 ENV 软排优：#197 显式 engineB+理由不被原作者覆盖也不误触发回原作者；上轮作者 ENV 轮次匹配时优先异家、无 round 仍判、PASS/陈旧轮次/显式点名不触发、独苗安全回退 $a$b" $r
