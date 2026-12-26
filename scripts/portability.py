@@ -26,8 +26,10 @@ PYCMD = re.compile(r"""(["'])timeout(?:\1(?=\s*([,)\]+]|$))|\s)""")   # .py 里�
 # .py 只豁免变量名、参数名那一种（PYARG）：嵌在字符串里、要到远程 shell 里跑的 timeout 命令（"timeout 5 ssh …"）照报，macOS 一样找不到。
 # 远程上没有 compat:$PATH 可加；先 command -v timeout 再用也不免报（守卫管不管用看不出），一时改不了就进名单带理由。
 # 这是按行认常见写法的启发式，不是 shell 解析器：拦的是顺手写出来的，不防故意绕过。print 里的文字、行尾注释里写“timeout 5 ssh …”也会报——
-# 这种带理由进名单，或者换个说法。明知不拦的：GNU 长选项的缩写（date --dat）、
-# 反引号里的命令、把命令字符串用管道交给 sh、python 里拼出来的脚本。另有两样也不拦（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
+# 这种带理由进名单，或者换个说法。明知不拦的：GNU 长选项的缩写（date --dat）、把命令字符串用管道交给 sh、python 里拼出来的脚本、ssh <host> "..."（远程命令字符串不在本机行级扫描范围，不拦）。
+# sed-inline-iac 的精确边界：认常见前置（env、command、sudo 及其 -n/-E/-H/-k/-K/-b/-v/-u/-g/-C/-p 选项、find -exec、xargs）以及命令替换 $(...)/反引号、sh -c、eval；
+# 冷门包装（nice、nohup、exec、parallel）、sed -f - <<TAG 的 here-doc 正文脚本，
+# 以及 .py/.mjs 里用字符串拼接出来的 sed，不在行级扫描范围内（不拦）。另有两样也不拦（写了不拦，别当成漏了）：wc -l 的比较拆开写——先存进变量、下一行再比，wc-cmp 只认写在同一行的；
 # timeout 写在 compat 兜底那一行的前面——scan 按整个脚本认，代码里出现过 compat:$PATH 就一条 timeout 都不报；写在注释里的（整行的、行尾的）不算。
 RULES = [   # 编号、正则、为什么不行、正确写法
     ("bash4-array", re.compile(r"(^|[^a-z_])(%s|%s)([^a-z_]|$)" % (MF, RA)), "macOS 自带的 bash 3.2 没有这个内建命令",
@@ -42,6 +44,7 @@ RULES = [   # 编号、正则、为什么不行、正确写法
     ("tac", re.compile(r"(^|[^a-z_-])" + TC + r"([^a-z_]|$)"), "macOS 没有 tac", "sed '1!G;h;$!d'，或 awk '{a[NR]=$0} END{for(i=NR;i;i--)print a[i]}'"),
     ("sed-i", re.compile(P + r"sed\s+" + OPT + r"(-[A-Za-z]*i(\s|$|['\"])|--in-place(\s|=|$))"), "GNU 的 sed -i 不带后缀能用，BSD 的 sed -i 把下一个参数当后缀吃掉（-i'' 也是：BSD 把两个引号当成后缀）", "perl -pi -e '…' 文件，或写到临时文件再 mv"),
     ("sed-alt", re.compile(r"(?<![\w./-])sed\s+((-n|-e)\s+)*(['\"])(?!s\|)((?!\3).)*\\\|"), "BSD 的 sed 基本正则里没有 \\|（二选一），整条配不上、不报错", "sed -E 's/(甲|乙)/…/'，或写成 [甲乙] 这种字符组（只限 ASCII）"),
+    ("sed-inline-iac", re.compile(r"(?!x)x"), "macOS 的 BSD sed 要求 i、a、c 的正文另起一行（POSIX 的 i\\ 后换行）；GNU 专属单行写法（i\\ 紧接正文、i\\ 后空白再接正文、i 后水平空白再接正文、地址后粘连 i/a/c 直接接正文）都会报错（含 -n/-E/-i.bak/-ne 等选项、单/双/反选地址；认 env、command、sudo 及其常见短选项、find -exec、xargs 等常见前置及 $(...)、反引号、sh -c、eval 里的真命令；s/y 替换、r/R/w/W 文件名读到行尾、标签 :a、跳转 ba/ta 和跨行写法不算；不拦冷门包装 nice/nohup/exec/parallel、ssh <host> \"...\" 远程命令、sed -f - <<TAG here-doc 正文与 .py/.mjs 字符串拼接）", "改用 `sed 's/...'`、perl、python3，或把要插入的文本放到下一行"),
     ("touch-d", re.compile(P + r"touch\s+" + OPT + r"(-[A-Za-z]*d\b|--date\b)"), "BSD 的 touch 没有 -d", "touch -t 年月日时分.秒，或 python3 的 os.utime"),
     ("date-d", re.compile(P + r"date\s+" + OPT + r"(-[A-Za-z]*d\b|-{1,2}date\b)"), "按字符串取时间（-d）只有 GNU 的 date 有", "python3 的 datetime；按纪秒格式化就两头试：date -d @纪秒 … || date -r 纪秒 …"),
     ("stat-c", re.compile(P + r"stat\s+" + OPT + r"(-[A-Za-z]*c\b|--format\b)"), "按格式取文件信息（-c）只有 GNU 的 stat 有，BSD 是 -f", "python3 的 os.stat；或先试 stat -c %Y /，不通再走 stat -f %m"),
@@ -60,9 +63,37 @@ RULE = {r[0]: r for r in RULES}
 ENT = re.compile(r"^(\S+?):(\d+):([a-z0-9-]+):([0-9a-f]{8})\s+(\S.*)$")   # 文件:行:规则:指纹 理由
 
 
-def lines_of(p):
+def _quote_state(s):
+    """这串字符扫到末尾时还开着的引号：None、' 或 "（双引号里的单引号不算，\\ 转义按 shell 的规矩看；引号外 # 到行尾的注释不算）。"""
+    q, i, n = None, 0, len(s)
+    while i < n:
+        c = s[i]
+        if q == "'":
+            if c == "'": q = None
+            i += 1; continue
+        if c == "\\": i += 2; continue
+        if q == '"':
+            if c == '"': q = None
+        elif c == "#" and (i == 0 or s[i - 1] in " \t;|&(\n"):
+            j = s.find("\n", i)
+            if j < 0: break
+            i = j; continue
+        elif c in "'\"":
+            q = c
+        i += 1
+    return q
+
+
+def _in_squote(s):
+    """这串字符扫到末尾时还在单引号里（双引号里的单引号不算，\\ 转义按 shell 的规矩看）。"""
+    return _quote_state(s) == "'"
+
+
+def lines_of(p, keep_nl=False):
     """要查的行号和内容：脚本逐行（整行是注释的不要）；.md 只要 ```bash 一类的代码块（三个以上反引号或 ~~~ 开的都算）。
-    反斜杠续行先拼成一行再查，行号记第一行：不然 sed 换行接 -i 这种普通写法整条漏掉。"""
+    反斜杠续行先拼成一行再查，行号记第一行：不然 sed 换行接 -i 这种普通写法整条漏掉。
+    keep_nl 时只在当前行以 \\ 结尾时才拼下一行：单引号内保留尾部 \\ 并补换行，双引号内偶数个 \\ 补换行、奇数个按 sh 续行去最后一个 \\，
+    引号外仅行尾奇数个 \\ 时按 sh 续行；不以 \\ 结尾的行当场 yield 并清空 buf，绝不把引号状态带到普通下一行（行尾注释、here-doc 正文里的孤立撇号不算）。"""
     try: text = p.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError): return
     fence, lang, buf, start = None, None, None, 0   # fence：开代码块的那串符号，None 是不在块里
@@ -75,9 +106,22 @@ def lines_of(p):
         if buf is None:
             if l.lstrip().startswith("#"): continue
             buf, start = l, i
+        elif buf.endswith("\n"):
+            buf += l
         else:
             buf += " " + l.lstrip()
-        if re.search(r"(^|[^\\])(\\\\)*\\$", buf): buf = buf[:-1]; continue   # 行尾单个反斜杠：接着拼下一行
+        if keep_nl:
+            if buf.endswith("\\"):
+                bs, t = 0, len(buf) - 1
+                while t >= 0 and buf[t] == "\\": bs += 1; t -= 1
+                q = _quote_state(buf)
+                if q == "'" or (q == '"' and bs % 2 == 0):
+                    buf += "\n"; continue   # 单引号 / 双引号偶数个 \：字面换行，整段保留继续拼
+                if bs % 2:
+                    buf = buf[:-1]; continue   # 双引号奇数个 \ 或引号外：sh 续行，去最后一个 \
+            yield start, buf; buf = None; continue
+        if re.search(r"(^|[^\\])(\\\\)*\\$", buf):   # 行尾单个反斜杠：接着拼下一行
+            buf = buf[:-1]; continue
         yield start, buf; buf = None
     if buf is not None: yield start, buf
 
@@ -171,6 +215,31 @@ CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报
     ("touch-d", "touch --date 明天 文件"), ("touch-d", "touch -d 明天 文件"),
     ("sed-i", "sed --in-place 's/甲/乙/' 文件"), ("sed-i", "sed -i'' -e 's/甲/乙/' 文件"), ("sed-i", "sed -e 's/甲/乙/' --in-place 文件"), ("sed-i", "sed --in-place=.bak 's/甲/乙/' 文件"),
     ("sed-alt", "sed -n 's/^\\(P[0-9]\\|M[0-9]\\).*/x/p' 文件"), ("sed-alt", "x=$(sed 's/a\\|b//' 文件)"), (None, "sed -E 's/(a|b)//' 文件"), (None, "sed 's|a\\|b|c|' 文件"), (None, "echo 甲 | sed 's/a/b/' | grep 'x\\|y'"),
+    ("sed-inline-iac", "sed '/pat/i\\inserted'"), ("sed-inline-iac", 'sed "1a\\added"'), ("sed-inline-iac", "sed -e '2c\\changed'"), ("sed-inline-iac", "sed '1,3i\\line'"),
+    ("sed-inline-iac", "sed -e '1i\\foo' -e '2a\\bar' f"),
+    ("sed-inline-iac", "sed -n '/x/i\\y' f"), ("sed-inline-iac", "sed -E '1a\\text' f"), ("sed-inline-iac", "sed -i.bak '1i\\text' f"), ("sed-inline-iac", "sed -ne '2c\\text' f"),
+    ("sed-inline-iac", "sed '/a/,/b/i\\text' f"), ("sed-inline-iac", "sed --expression='/a/,/b/i\\text' f"), ("sed-inline-iac", "sed '/x/!a\\text' f"),
+    ("sed-inline-iac", 'sh -c "sed \'/x/i\\y\' f"'), ("sed-inline-iac", 'eval "sed \'/x/i\\y\' f"'), ("sed-inline-iac", "x=$(sed '/x/i\\y' f)"),
+    ("sed-inline-iac", "sed '1i text' f"), ("sed-inline-iac", "sed '1a some text' f"), ("sed-inline-iac", "sed '1i\\ text' f"),
+    ("sed-inline-iac", "sed '/pat/c replacement' f"), ("sed-inline-iac", "sudo sed '1i text' f"), ("sed-inline-iac", "sudo -n sed '1i foo' f"),
+    ("sed-inline-iac", "sudo -u root sed '1i foo' f"), ("sed-inline-iac", "find . -exec sed '1i text' {} \\;"),
+    ("sed-inline-iac", "sed '1atext' f"), ("sed-inline-iac", "sed '1itext' f"), ("sed-inline-iac", "sed '1ctext' f"),
+    ("sed-inline-iac", "sed '/pat/atext' f"), ("sed-inline-iac", "sed '1,3ctext' f"), ("sed-inline-iac", "sed '$itext' f"),
+    ("sed-inline-iac", "git ls-files \"*.sh\" | xargs sed -e \"1i\\#!/usr/bin/env bash\""), ("sed-inline-iac", 'grep -l foo f | xargs sed "1a text"'),
+    ("sed-inline-iac", "xargs -0 -n 1 sed -e '1i\\x' f"), ("sed-inline-iac", "xargs -I{} sed '1a text' {}"),
+    ("sed-inline-iac", "git ls-files '*.sh' | xargs sed -i.bak '1i\\#!/usr/bin/env bash'"),
+    (None, "sed 's/pat/new\\npat/'"), (None, "sed 's|a/i\\b|c|'"), (None, 'echo "sed \'/x/i\\y\'"'), (None, "sed 's/x/ date -d 明天 /' f"), (None, "sed -e 's/x/ sed -i s/a/b/ /' f"),
+    (None, "sed '1p' f"), (None, "sed '1d' f"), (None, "sed '1q' f"), (None, "sed '1n' f"), (None, "sed '1h' f"), (None, "sed '1g' f"),
+    (None, "sed ':a' f"), (None, "sed 'ba' f"), (None, "sed 'ta' f"), (None, "sed '1s/a/b/' f"), (None, "sed '1y/a/b/' f"),
+    (None, "sed '3r file;i stuff' f"), (None, "sed '3w file;i stuff' f"), (None, "sed '3R file;i stuff' f"), (None, "sed '3W file;i stuff' f"),
+    (None, "xargs sed 's/a/b/' f"), (None, "xargs -0 -n 1 sed 's/a/b/' f"),
+    (None, "grep -n -e 'xargs -r' f"), (None, "grep -e 'sed -i ' f"),
+    (None, "sed '/x/i" + "\\" + "\ntext' 文件"),
+    (None, 'sed "/a/i' + "\\\\" + '\ntext" f'),
+    (None, "sed -e '/x/i\\' -e 'text' f"),
+    (None, "sed -E -e '/x/a\\' -e 'text' f"),
+    (None, "sed --expression='/x/c\\' --expression='text' f"),
+    (None, "sed -e '/x/i\\' -e 'line1\\' -e 'line2' f"),
     (None, 'echo "改成 date -d @纪秒 || date -r 纪秒"'), (None, "echo 'BSD 的 xargs -r 会报错'"), (None, 'printf "%s\\n" "用 stat -c %Y 取，sed -i s/甲/乙/ 改"'),
     (None, "echo 用 sed -i 改，或 touch -d 明天"), (None, 'die "旧 macOS 没有 readlink -f 和 grep -P"'), (None, "echo \"it's\"; cat 文件"),
     ("heredoc-cmdsub", "x=$(cat <<EOS"), ("heredoc-cmdsub", "  swap=$( cat <<'EOSS'"), (None, "IFS= read -r -d '' x <<EOS || :"),
@@ -179,6 +248,8 @@ CASES = [   # 登记表的用例（负向核对用）：这样写的一行要报
     ("ok-cmdsub-status", 'ok "量数：都抓到 $(cat "$T/um/sum.390" | head -c 600)" $?'), ("ok-cmdsub-status", 'die "没抓到：$(grep -c 没有 文件)" $?'),
     (None, 'r=$?; ok "量数：都抓到 $(cat "$T/um/sum.390" | head -c 600)" $r'), (None, 'has "$(cat "$T/um/fake.out")" "误报 0"; ok "量数：假页面 $n" $?'),
     ("case-cmdsub", 'cat <(case "$a" in 甲) echo x;; esac)'),
+    (None, "rm -f old # don't keep stale files"), ("sed-inline-iac", "sed '1i foo' f"),
+    (None, "cat <<'EOF'"), (None, "Usage: don't run as root"), (None, "EOF"), ("sed-inline-iac", "sed '1i foo' f"),
 ]
 PYCASES = [   # .py 的用例，同 CASES：python 里当参数名、变量名、字典的键名用的 timeout 不报；嵌在字符串里、要在 shell 里跑的 timeout 命令照报：
     # 带引号的 timeout 单独成一个元素的（"timeout", "5"）、字符串只装了个 timeout 再往下拼的（"timeout " + 秒数）、不加引号写在多行字符串里的一行（最后一个）
@@ -315,6 +386,314 @@ def heredoc_cmdsub_rparen(lines):
         depth = d
 
 
+def _sed_addr(sc, i, second=False):
+    """sed 脚本里跳过一个地址（行号、$、/regex/、\\c...c，第二地址还认 +N/~N），返回新下标。"""
+    n = len(sc)
+    if i >= n: return i
+    c = sc[i]
+    if c == "$": return i + 1
+    if "0" <= c <= "9":
+        while i < n and "0" <= sc[i] <= "9": i += 1
+        if i < n and sc[i] == "~" and i + 1 < n and "0" <= sc[i + 1] <= "9":
+            i += 1
+            while i < n and "0" <= sc[i] <= "9": i += 1
+        return i
+    if second and c in "+~" and i + 1 < n and "0" <= sc[i + 1] <= "9":
+        i += 1
+        while i < n and "0" <= sc[i] <= "9": i += 1
+        return i
+    if c == "/":
+        i += 1
+        while i < n:
+            if sc[i] == "\\" and i + 1 < n: i += 2; continue
+            if sc[i] == "/": return i + 1
+            i += 1
+        return i
+    if c == "\\" and i + 1 < n and sc[i + 1] not in " \t\n":
+        d = sc[i + 1]; i += 2
+        while i < n:
+            if sc[i] == "\\" and i + 1 < n: i += 2; continue
+            if sc[i] == d: return i + 1
+            i += 1
+        return i
+    return i
+
+
+def _sed_script_inline_iac(sc):
+    """一个 sed 脚本参数里有没有 GNU 专属单行 i/a/c 写法：跳过 s/y 替换命令；地址后 i/a/c 后跟
+    反斜杠紧接非空白、反斜杠+水平空白+非空正文、或水平空白+非空正文都报；反斜杠后是真实换行
+    （BSD 跨行写法）不算，并跳过正文行，免得正文里以 i/a/c 开头的字被当成命令。"""
+    i, n = 0, len(sc)
+    while i < n:
+        c = sc[i]
+        if c in " \t;\n": i += 1; continue
+        if c == "#":
+            while i < n and sc[i] != "\n": i += 1
+            continue
+        j, has_addr = i, False
+        if j < n and (sc[j] in "$/" or "0" <= sc[j] <= "9" or sc[j] == "\\"):
+            j = _sed_addr(sc, j, False)
+            if j > i:
+                has_addr = True
+                k = j
+                while k < n and sc[k] in " \t": k += 1
+                if k < n and sc[k] == ",":
+                    k += 1
+                    while k < n and sc[k] in " \t": k += 1
+                    k = _sed_addr(sc, k, True)
+                    while k < n and sc[k] in " \t": k += 1
+                if k < n and sc[k] == "!":
+                    k += 1
+                    while k < n and sc[k] in " \t": k += 1
+                i = k
+                if i >= n: break
+                c = sc[i]
+        if c in "iac":
+            nxt = sc[i + 1] if i + 1 < n else ""
+            if nxt == "\\" and i + 2 < n:
+                w = sc[i + 2]
+                if w in "\r\n":   # BSD 跨行写法：跳过正文行（正文行尾有反斜杠就接着算正文）
+                    k = i + 3
+                    if w == "\r" and k < n and sc[k] == "\n": k += 1
+                    while k < n:
+                        j = sc.find("\n", k)
+                        if j < 0: k = n; break
+                        bs, t = 0, j - 1
+                        while t >= k and sc[t] == "\\": bs += 1; t -= 1
+                        k = j + 1
+                        if bs % 2 == 0: break
+                    i = k
+                    continue
+                if w not in " \t":
+                    return True
+                k = i + 3
+                while k < n and sc[k] in " \t": k += 1
+                if k < n and sc[k] not in ";\n\r": return True
+            elif nxt in " \t":
+                k = i + 1
+                while k < n and sc[k] in " \t": k += 1
+                if k < n and sc[k] not in ";\n\r": return True
+            elif has_addr and nxt not in ("", ";", "\n", "\r"):
+                return True   # 地址后粘连写法：1atext / 1i!x / 1c替换；只在明确地址后认，s/y、:a、ba/ta 和 p/d/q 等单字母命令不算
+            i += 1
+            while i < n and sc[i] not in ";\n": i += 1   # i/a/c 后面的正文不是下一条命令
+        elif c in "sy":
+            j = i + 1
+            while j < n and sc[j] in " \t": j += 1
+            if j >= n or sc[j] in "\r\n": i = j + 1; continue
+            d = sc[j]; j += 1
+            for _ in range(2):
+                while j < n:
+                    if sc[j] == "\\" and j + 1 < n: j += 2; continue
+                    if sc[j] == d: j += 1; break
+                    j += 1
+            while j < n and sc[j] not in ";\n": j += 1
+            i = j
+        elif c in "rRwW":
+            i += 1
+            while i < n and sc[i] != "\n": i += 1   # r/R/w/W 的文件名读到行尾，分号不是下一条命令（sed '3r file;i stuff'）
+        elif c in ":bTte#":
+            i += 1
+            while i < n and sc[i] not in ";\n": i += 1
+        else:
+            i += 1
+    return False
+
+
+def _sed_scripts(args):
+    """从 sed 的参数里挑出脚本参数：跳过 -n/-E/-r/-u/-z、合写短选项、-i.bak/-i ''、-e、--expression= 等。
+    按 POSIX/BSD/GNU sed 语义把多个 -e / --expression= 按出现顺序用换行拼成单份脚本。"""
+    out, explicit, i = [], False, 0
+    while i < len(args):
+        a = args[i]
+        if not a: i += 1; continue
+        if a == "--":
+            if not explicit and i + 1 < len(args): out.append(args[i + 1])
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name == "--expression":
+                if eq: out.append(val)
+                elif i + 1 < len(args): i += 1; out.append(args[i])
+                explicit = True
+            elif name == "--file":
+                if not eq and i + 1 < len(args): i += 1
+                explicit = True
+            elif name in ("--line-length",) and not eq and i + 1 < len(args): i += 1
+            i += 1; continue
+        if a.startswith("-") and a != "-":
+            rest, j = a[1:], 0
+            while j < len(rest):
+                ch = rest[j]
+                if ch == "e":
+                    explicit = True
+                    if j + 1 < len(rest): out.append(rest[j + 1:])
+                    elif i + 1 < len(args): i += 1; out.append(args[i])
+                    break
+                if ch == "f":
+                    explicit = True
+                    if j + 1 == len(rest) and i + 1 < len(args): i += 1
+                    break
+                if ch == "i": break
+                j += 1
+            i += 1; continue
+        if not explicit:
+            out.append(a); explicit = True
+        i += 1
+    return ["\n".join(out)] if out else []
+
+
+def _cmdsub_end(s, i):
+    """从 $( 的下标起找配对的 )，返回 ) 后一格；引号里的括号不算。"""
+    depth, j, n, q = 1, i + 2, len(s), None
+    while j < n:
+        c = s[j]
+        if q:
+            if q == '"' and c == "\\" and j + 1 < n: j += 2; continue
+            if c == q: q = None
+            j += 1; continue
+        if c == "\\" and j + 1 < n: j += 2; continue
+        if c in "'\"": q = c; j += 1; continue
+        if c == "(": depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0: return j + 1
+        j += 1
+    return n
+
+
+def _sed_code_has(s):
+    """在原始行（去掉注释后）里找真在跑的 sed：普通引号串不算，sh -c/eval 和 $(...) 里的递归照查。"""
+    i, n, tokens, cur, has, found = 0, len(s), [], [], False, False
+    def flush():
+        nonlocal cur, has
+        if has: tokens.append("".join(cur))
+        cur, has = [], False
+    def skip_xargs(toks, k):
+        """跳过 xargs 和它的选项（含带参数的短/长选项），返回命令词的下标。"""
+        while k < len(toks):
+            t = toks[k]
+            if t == "--": return k + 1
+            if not t.startswith("-") or t == "-": return k
+            if t.startswith("--"):
+                name, eq, _ = t.partition("=")
+                k += 1
+                if not eq and name in ("--arg-file", "--delimiter", "--eof", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--replace", "--process-slot-var"):
+                    if k < len(toks): k += 1
+                continue
+            rest, j = t[1:], 0
+            k += 1
+            while j < len(rest):
+                ch = rest[j]
+                if ch in "adEILnPs":
+                    if j + 1 == len(rest) and k < len(toks): k += 1
+                    break
+                if ch in "eil": break   # 可选参数：只认粘连在选项上的值
+                j += 1
+        return k
+    def skip_sudo(toks, k):
+        """跳过 sudo 和它的常见选项（-n/-E/-H/-k/-K/-b/-v 及带参数的 -u/-g/-C/-p 等），返回命令词的下标。"""
+        while k < len(toks):
+            t = toks[k]
+            if t == "--": return k + 1
+            if not t.startswith("-") or t == "-": return k
+            if t.startswith("--"):
+                name, eq, _ = t.partition("=")
+                k += 1
+                if not eq and name in ("--user", "--group", "--close-from", "--prompt", "--chdir", "--role", "--type", "--other-user", "--host"):
+                    if k < len(toks): k += 1
+                continue
+            rest, j = t[1:], 0
+            k += 1
+            while j < len(rest):
+                ch = rest[j]
+                if ch in "ugCp":
+                    if j + 1 == len(rest) and k < len(toks): k += 1
+                    break
+                j += 1
+        return k
+    def run(toks):
+        k = 0
+        while k < len(toks):
+            t = toks[k]
+            if t == "sudo":
+                k = skip_sudo(toks, k + 1); continue
+            if t in ("if", "then", "elif", "else", "do", "while", "until", "!", "time", "command", "builtin", "env") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+                k += 1; continue
+            if t.rsplit("/", 1)[-1] == "xargs":
+                k = skip_xargs(toks, k + 1); continue
+            if t[:1] in "<>" or re.match(r"^\d+[<>]", t): k += 1; continue
+            break
+        if k >= len(toks): return False
+        name = toks[k].rsplit("/", 1)[-1]
+        if name == "find":
+            return any(run(toks[j + 1:]) for j, t in enumerate(toks) if t in ("-exec", "-execdir"))
+        if name == "sed":
+            return any(_sed_script_inline_iac(x) for x in _sed_scripts(toks[k + 1:]))
+        if name in ("sh", "bash", "zsh", "dash", "ksh", "ash"):
+            for j in range(k + 1, len(toks)):
+                t = toks[j]
+                if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t[1:]):
+                    return j + 1 < len(toks) and _sed_code_has(toks[j + 1])
+            return False
+        if name == "eval":
+            return _sed_code_has(" ".join(toks[k + 1:]))
+        return False
+    def sub(a, b):
+        nonlocal found
+        if _sed_code_has(s[a:b]): found = True
+    while i < n and not found:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            cur.append(s[i + 1]); has = True; i += 2; continue
+        if c == "'":
+            j = s.find("'", i + 1); j = n if j < 0 else j
+            cur.append(s[i + 1:j]); has = True; i = j + 1; continue
+        if c == '"':
+            i += 1
+            while i < n and s[i] != '"' and not found:
+                if s[i] == "\\" and i + 1 < n:
+                    nx = s[i + 1]
+                    cur.append(nx if nx in '$`"\\\n' else "\\" + nx)
+                    i += 2; continue
+                if s[i] == "$" and i + 1 < n and s[i + 1] == "(":
+                    j = _cmdsub_end(s, i); sub(i + 2, j - 1 if s[j - 1:j] == ")" else j)
+                    cur.append(s[i:j]); has = True; i = j; continue
+                if s[i] == "`":
+                    j = s.find("`", i + 1); j = n if j < 0 else j; sub(i + 1, j)
+                    cur.append(s[i:j + 1]); has = True; i = j + 1; continue
+                cur.append(s[i]); has = True; i += 1
+            if not found and i < n and s[i] == '"': i += 1
+            continue
+        if c == "`":
+            j = s.find("`", i + 1); j = n if j < 0 else j; sub(i + 1, j)
+            cur.append(s[i:j + 1]); has = True; i = j + 1; continue
+        if c == "$" and i + 1 < n and s[i + 1] == "(":
+            j = _cmdsub_end(s, i); sub(i + 2, j - 1 if s[j - 1:j] == ")" else j)
+            cur.append(s[i:j]); has = True; i = j; continue
+        if c in " \t\r\n":
+            flush(); i += 1; continue
+        if c in ";|&(){}":
+            if c == "&" and (i > 0 and s[i - 1] == ">" or i + 1 < n and s[i + 1] == ">"):
+                cur.append(c); has = True; i += 1; continue
+            flush()
+            if run(tokens): found = True; break
+            tokens = []; i += 1; continue
+        if c in "<>":
+            flush(); i += 1; continue
+        cur.append(c); has = True; i += 1
+    if not found:
+        flush()
+        if run(tokens): found = True
+    return found
+
+
+def sed_inline_iac(l):
+    """独立扫一行：整行注释不要，行尾注释剥掉，echo/printf 的纯字符串参数不算，真命令（含 sh -c、eval、$(...)）照查。"""
+    at = comment_at(l)
+    return _sed_code_has(l if at is None else l[:at])
+
+
 def _walk_files(root):
     found = []
     for dp, dirs, fns in os.walk(root):
@@ -342,6 +721,11 @@ def scan(root, only=None):
         if not py and p.suffix != ".js": out += [(rel, i, "case-cmdsub", l) for i, l in opensub_case(lines_of(p))]
         if p.suffix in (".md", ".sh", ""):
             out += [(rel, i, "heredoc-cmdsub-rparen", l) for i, l in heredoc_cmdsub_rparen(lines_of(p))]
+        if p.suffix != ".js":
+            try: raw = p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError): raw = ""
+            if "sed" in raw:   # 快速预过滤：全文没有 sed 就不用再跑第二遍 lines_of(keep_nl=True)
+                out += [(rel, i, "sed-inline-iac", l) for i, l in lines_of(p, True) if sed_inline_iac(l)]
     return out
 
 
@@ -443,10 +827,14 @@ def ruletest(d):
     """登记表的用例：CASES 每样写一行，报的是那一条规则、只报那一条；PYCASES 同样，写进 .py。"""
     bad = []
     for name, lang, cases in (("r.sh", "bash", CASES), ("r.py", "python3", PYCASES)):
-        (d / name).write_text("#!/usr/bin/env " + lang + "\n" + "\n".join(l for _, l in cases) + "\n", encoding="utf-8")
+        ls, starts = ["#!/usr/bin/env " + lang], []
+        for _, l in cases:
+            starts.append(len(ls) + 1)   # 每个用例第一行的行号（跨行用例也跟着算）
+            ls.extend(l.split("\n"))
+        (d / name).write_text("\n".join(ls) + "\n", encoding="utf-8")
         got = {}
-        for _, i, rid, _ in scan(d, {name}): got[i - 2] = got.get(i - 2, []) + [rid]   # 第 1 行是 #!，不扫；下标对回用例
-        bad += ["要报 %s，报的是 %s：%s" % (rid or "什么都不报", got.get(k, []), l) for k, (rid, l) in enumerate(cases) if got.get(k, []) != ([rid] if rid else [])]
+        for _, i, rid, _ in scan(d, {name}): got[i] = got.get(i, []) + [rid]   # lines_of 把续行记在第一行；按起始行对回用例
+        bad += ["要报 %s，报的是 %s：%s" % (rid or "什么都不报", got.get(starts[k], []), l) for k, (rid, l) in enumerate(cases) if got.get(starts[k], []) != ([rid] if rid else [])]
     if not bad: return 0
     print("登记表里有写法没报、报错了规则，或者引号里、echo 后面说了句命令、python 里当参数名、键名用的 timeout 也报了：\n" + "\n".join(bad)); return 1
 

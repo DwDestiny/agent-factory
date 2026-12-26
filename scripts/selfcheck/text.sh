@@ -21,6 +21,183 @@ outy="$(python3 "$H/scripts/portability.py" "$DH" --only scripts/cross_good.sh 2
 rm -rf "$DH"
 [ "$rb" = 1 ] && has "$outb" "[heredoc-cmdsub-rparen]" && [ "$rg" = 0 ] && [ -z "$outg" ] && [ "$rx" = 1 ] && has "$outx" "[heredoc-cmdsub-rparen]" && [ "$ry" = 0 ] && [ -z "$outy" ]; r=$?
 ok "portability heredoc-cmdsub-rparen 正反：heredoc 命令替换正文里的未配对 case 分支右括号必红并给出修复建议，括号配对的 heredoc 命令替换放行；命令替换开在上一行、下一行才写 <<TAG 的跨行写法也必红，算术展开与成对括号放行（负向：漏拦或误报就红）" $r
+# sed-inline-iac 正反核对
+SI="$(mktemp -d)"; mkdir -p "$SI/scripts"
+python3 - "$SI" <<'PYSI'
+import os, sys
+d = sys.argv[1]
+red = ("#!/usr/bin/env bash\n"
+       "sed '/pat/i\\inserted'\n"
+       'sed "1a\\added"\n'
+       "sed -e '2c\\changed'\n"
+       "sed '1,3i\\line'\n"
+       "sed -n '/x/i\\y' f\n"
+       "sed -E '1a\\text' f\n"
+       "sed -i.bak '1i\\text' f\n"
+       "sed -ne '2c\\text' f\n"
+       "sed '/a/,/b/i\\text' f\n"
+       "sed --expression='/a/,/b/i\\text' f\n"
+       "sed '/x/!a\\text' f\n"
+       "sh -c \"sed '/x/i\\y' f\"\n"
+       "eval \"sed '/x/i\\y' f\"\n"
+       "x=" + "$" + "(sed '/x/i\\y' f)\n"
+       "sed '1i text' f\n"
+       "sed '1a some text' f\n"
+       "sed '1i\\ text' f\n"
+       "sed '/pat/c replacement' f\n"
+       "sudo sed '1i text' f\n"
+       "sudo -n sed '1i foo' f\n"
+       "sudo -u root sed '1i foo' f\n"
+       "find . -exec sed '1i text' {} \\;\n"
+       "sed '1atext' f\n"
+       "sed '1itext' f\n"
+       "sed '1ctext' f\n"
+       "sed '/pat/atext' f\n"
+       "sed '1,3ctext' f\n"
+       'git ls-files "*.sh" | xargs sed -i "1i\\#!/usr/bin/env bash"\n'
+       'grep -l foo f | xargs sed "1a text"\n'
+       "xargs -0 -n 1 sed -e '1i\\x' f\n"
+       "xargs -I{} sed '1a text' {}\n"
+       "sed -e '1i\\foo' -e '2a\\bar' f\n")
+green = ("#!/usr/bin/env bash\n"
+         "sed 's/pat/new\\npat/'\n"
+         "sed 's|a/i\\b|c|'\n"
+         "echo \"sed '/x/i\\y'\"\n"
+         "grep -n -e 'xargs -r' f\n"
+         "grep -e 'sed -i ' f\n"
+         "sed 's/x/ date -d 明天 /' f\n"
+         "sed -e 's/x/ sed -i s/a/b/ /' f\n"
+         "sed '/x/i" + "\\" + "\ntext' 文件\n"
+         "xargs sed 's/a/b/' f\n"
+         "xargs -0 -n 1 sed 's/a/b/' f\n"
+         "sed '1p' f\n"
+         "sed '1d' f\n"
+         "sed ':a' f\n"
+         "sed 'ba' f\n"
+         "sed 'ta' f\n"
+         "sed '1s/a/b/' f\n"
+         "sed '1y/a/b/' f\n"
+         "sed '3r file;i stuff' f\n"
+         'sed "/a/i' + "\\\\" + '\ntext" f\n'
+         "sed -e '/x/i\\' -e 'text' f\n"
+         "sed -E -e '/x/a\\' -e 'text' f\n"
+         "sed --expression='/x/c\\' --expression='text' f\n"
+         "sed -e '/x/i\\' -e 'line1\\' -e 'line2' f\n")
+apos_sh = ("#!/usr/bin/env bash\n"
+           "rm -f old # don't keep stale files\n"
+           "sed '1i foo' f\n"
+           "cat <<'EOF'\n"
+           "Usage: don't run as root\n"
+           "EOF\n"
+           "sed '1i foo' f\n")
+apos_md = ("# t\n```bash\n"
+           "rm -f old # don't keep stale files\n"
+           "sed '1i foo' f\n"
+           "cat <<'EOF'\n"
+           "Usage: don't run as root\n"
+           "EOF\n"
+           "sed '1i foo' f\n"
+           "```\n")
+open(os.path.join(d, "scripts", "red.sh"), "w", encoding="utf-8").write(red)
+open(os.path.join(d, "scripts", "green.sh"), "w", encoding="utf-8").write(green)
+open(os.path.join(d, "scripts", "apos.sh"), "w", encoding="utf-8").write(apos_sh)
+open(os.path.join(d, "scripts", "apos.md"), "w", encoding="utf-8").write(apos_md)
+PYSI
+outr="$(python3 "$H/scripts/portability.py" "$SI" --only scripts/red.sh 2>&1)"; rr=$?
+outg="$(python3 "$H/scripts/portability.py" "$SI" --only scripts/green.sh 2>&1)"; rg=$?
+outa="$(python3 "$H/scripts/portability.py" "$SI" --only scripts/apos.sh 2>&1)"; ra=$?
+outm="$(python3 "$H/scripts/portability.py" "$SI" --only scripts/apos.md 2>&1)"; rm=$?
+rm -rf "$SI"
+[ "$rr" = 1 ] && has "$outr" "[sed-inline-iac]" && [ "$rg" = 0 ] && [ -z "$outg" ] && [ "$ra" = 1 ] && has "$outa" "apos.sh:3 [sed-inline-iac]" && has "$outa" "apos.sh:7 [sed-inline-iac]" && [ "$rm" = 1 ] && has "$outm" "apos.md:4 [sed-inline-iac]" && has "$outm" "apos.md:8 [sed-inline-iac]" ]; r=$?
+ok "portability sed-inline-iac 正反：GNU 单行 sed i\\/a\\/c\\ 以及 i\\ 加空白、i 加空白后接正文、地址后粘连 i/a/c 接正文（含 -n/-E/-i.bak/-ne、单/双/反选地址、sh -c/eval/命令替换、sudo 及 -n/-u 等短选项、find -exec、xargs 及 -0 -n 1/-I{} 选项）必红并给出修复建议；s/y 替换、p/d/q/:a/ba/ta 等合法单字母命令、r/w 文件名里的分号、xargs sed 's/a/b/'、单双引号跨行 BSD i\\ 换行写法、echo 说明文字与 grep -e 零误伤（负向：漏拦或误报就红）" $r
+if [ "$(uname -s)" = Darwin ]; then
+# macOS 真 BSD /usr/bin/sed 实跑：把 GNU 单行 i/a/c 写法与跨行/安全写法放在 python3 里逐条跑，避免 .sh 裸 sed 字面量被 portability.py 扫到，也避开 bash 3.2 引号差异
+python3 - <<'PYBSD'
+import os, shlex, subprocess, sys, tempfile
+
+SED = "/usr/bin/sed"
+ENV = dict(os.environ, LC_ALL="C")
+failures = []
+
+def fresh(work):
+    p = os.path.join(work, "f")
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write("a\nb\n")
+    return p
+
+def run(argv):
+    return subprocess.run(argv, capture_output=True, text=True, env=ENV, timeout=10)
+
+def bsd_error(r):
+    err = (r.stderr or "").strip()
+    low = err.lower()
+    if r.returncode == 0:
+        return False
+    return ("extra characters" in low
+            or ("sed:" in low and any(k in low for k in ("command", "syntax", "unterminated", "invalid", "expected", "extra"))))
+
+with tempfile.TemporaryDirectory(prefix="bsd-sed-") as work:
+    red = [
+        ("/x/i\\inserted", ["/x/i\\inserted"]),
+        ("1a\\added", ["1a\\added"]),
+        ("-e 2c\\changed", ["-e", "2c\\changed"]),
+        ("-n /x/i\\y", ["-n", "/x/i\\y"]),
+        ("1i text", ["1i text"]),
+        ("1i\\ text", ["1i\\ text"]),
+        ("1atext", ["1atext"]),
+    ]
+    red_total = len(red) + 1
+    red_ok = 0
+    for name, args in red:
+        r = run([SED] + args + [fresh(work)])
+        if bsd_error(r):
+            red_ok += 1
+        else:
+            failures.append("必红 %s: rc=%s err=%r" % (name, r.returncode, r.stderr[:200]))
+
+    f = fresh(work)
+    shcmd = "printf '%s\\n' \"$1\" | xargs /usr/bin/sed -i '' '1a text'"
+    r = subprocess.run(["/bin/sh", "-c", shcmd, "sh", f], capture_output=True, text=True, env=ENV, timeout=10)
+    if bsd_error(r):
+        red_ok += 1
+    else:
+        failures.append("必红 xargs: rc=%s err=%r" % (r.returncode, r.stderr[:200]))
+
+    green_total = 4
+    green_ok = 0
+    def green(label, r, want):
+        if r.returncode == 0 and r.stdout == want:
+            return True
+        failures.append("必绿 %s: rc=%s out=%r err=%r" % (label, r.returncode, r.stdout[:120], r.stderr[:200]))
+        return False
+
+    r = run([SED, "/a/i\\\ninserted", fresh(work)])
+    if green("跨行直接参数", r, "inserted\na\nb\n"):
+        green_ok += 1
+
+    single = "sed '/a/i\\\ntext' " + shlex.quote(fresh(work))
+    r = subprocess.run(["/bin/sh", "-c", single], capture_output=True, text=True, env=ENV, timeout=10)
+    if green("sh 单引号跨行", r, "text\na\nb\n"):
+        green_ok += 1
+
+    double = 'sed "/a/i\\\\\ntext" ' + shlex.quote(fresh(work))
+    r = subprocess.run(["/bin/sh", "-c", double], capture_output=True, text=True, env=ENV, timeout=10)
+    if green("sh 双引号跨行", r, "text\na\nb\n"):
+        green_ok += 1
+
+    r = run([SED, "s/a/A/", fresh(work)])
+    if green("s///", r, "A\nb\n"):
+        green_ok += 1
+
+print("BSD sed 实跑：必红 %d/%d，必绿 %d/%d" % (red_ok, red_total, green_ok, green_total))
+if failures:
+    for x in failures:
+        print("FAIL " + x)
+    sys.exit(1)
+PYBSD
+rc_bsd=$?
+ok "macOS BSD /usr/bin/sed 单行 i/a/c 实跑必报错、跨行写法与 s/// 正常通过" $rc_bsd
+fi
 bash -n "$H/fac" && bash -n "$H/scripts/fac" && bash -n "$H/scripts/update.sh" && bash -n "$H/scripts/verify-check.sh" && ( for e in "$H"/scripts/engines/*; do [ -f "$e" ] && [ -x "$e" ] || continue; bash -n "$e" || exit 1; done ); ok "fac 语法" $?
 hp=0; for i in $(seq 1 20); do (set -o pipefail; bash "$H/fac" help | grep -q 'fac add') || hp=$((hp+1)); done
 [ "$hp" = 0 ]; ok "fac help 在 pipefail 管道提前关上时不带 SIGPIPE 退（连跑 20 次）" $?
