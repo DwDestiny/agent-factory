@@ -731,3 +731,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新2`/`新17`（`portability.py` sed 多 `-e` 与跨行撇号）**：已在 `v015-portability-fix` 换层闭环（`54d92d23`，`zcode` 验收 `VERIFIED` 待合第 3 批）；
    - **`新21`（图谱接线键名与 1 跳直接边契约偏差）**：`v015-cg-wire-impact`/`repo`/`split` 均已完成跨家审验闭环待合第 3 批，Wave 3 同步补齐 `verify-factory/features` 图谱与 `portability` 地图；
    - **`新25`/`新83`/`新88`/`新13`**：`opencode`/`devin` 限流 0B 轮次、异树结果不并读、CI ENV 落日志与自动清理 `ci/*` 远程分支全部沿用既有 `0.15.0` 园丁三件 PR。
+
+
+## 第三十七次巡园 2026-12-26（garden-sweep-1226-1113，opencode）
+
+窗口自 `2026-12-26 09:31:54`（含 PR `#203` 4 支合批合入 `beta` `1b650cef`，`macos-latest 3/4` 真机 BSD `/usr/bin/sed` 必红 8/8 必绿 4/4 通过，以及 Batch 4 收口与 Wave 3 抢跑切片）；读完 26 份 `stdout.txt` 与 3 件活 9 行过程打分（全过，由 `fac swept` 入账）；`prod-evidence.txt` 占位留待后续园丁 PR 补齐。
+
+1. **老类复发与当场去向**：
+   - **`新7`/`新15`/`新6`（`sanitize.py` 安全边界收口）**：`v015-sanitize-ignore-tmp` 审查与验收先后抓出 `_ref/` 当 git 仓漏扫 `.env`、`.git/config` 口令 URL 随 `rsync` 外泄、非 UTF-8 文件名、嵌套子仓与显式不存在路径退 0 等 7 处安全/边界点；已全部纳入 `v015-sanitize-ignore-tmp` 第 2 轮返工在跑（含 `remote.sh` `--exclude .git` + `--all` 扫 `.git/config` 双重兜底）。
+   - **`新11`/`新18`/`新32`（跨分支契约与未合入依赖）**：`v015-cg-wire-sandbox` 已变基至 `1b650cef`（含真实 `flow.symbol_coupling_warnings`）、修净 `pump.py:970` 活名键字典契约与 `_report_ref` 降级报错并补实 `flow.sh` 回归，第 3 轮验收 VERIFIED 待合第 4 批；同步把「接口骨架先合、消费方后派」并入 Wave 3 拆活与地图更新。
+   - **`新33`/`新54`/`新59`（同提交审查 [中] 未拦验收 PASS）**与 **`新5`/`新3`/`新39`（回归用例缺失与 `gh` 非 JSON 失败开放）**：`v015-release-gate-fixes` 同提交审查抓出 A2/A3 回归缺失、非 JSON 放行与 `SKILL.md` `---`/`+++` 行解析偏差，已全量派入第 1 轮返工；同提交审验互核硬闸与 `features/` 地图回填（`sanitize`/`codegraph`/`analytics`）并入 Wave 3 与 `0.15.0` 园丁 PR。
+   - **`新13`/`新81`（CI ENV 残留 `ci/*` 远程分支）**：已手工清理 `ci/v015-cg-wire-repo-36c35a64` 并用 Batch 2 `fac stop --drop` 停掉残余 `-ci`；ENV 自动清远程分支并入既有园丁 PR 2。
