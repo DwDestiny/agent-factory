@@ -578,11 +578,12 @@ def cooldown_path(engine):
 
 def is_cooldown_file(name):
     """cooldown/ 里哪些条目是某家的冷却文件：跳过 recovered.log、隐藏文件、*.tmp/含 .tmp 的临时文件、
-    免费单飞占位 *.solo-trial。quota.py、dispatch.py、report.py、board.py 扫这个目录时统一用它，别把日志/占位当工人列出来。"""
+    免费单飞占位 *.solo-trial、免费额度阶梯计数 *.free-streak（它不是工人；现在存在 free-streak/，这里再拦一道）。
+    quota.py、dispatch.py、report.py、board.py 扫这个目录时统一用它，别把日志/占位/计数当工人列出来。"""
     if not isinstance(name, str) or not name:
         return False
     return not (name == RECOVERED_LOG or name.startswith(".") or ".tmp" in name or name.endswith(".log")
-                or name.endswith(".solo-trial"))
+                or name.endswith(".solo-trial") or name.endswith(".free-streak"))
 
 
 def cooldown_engines():

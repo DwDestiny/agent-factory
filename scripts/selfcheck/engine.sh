@@ -173,11 +173,12 @@ FAC_OPENCODE_SILENT_S=1 FAKE_OC_MODE=silent "$OC" "$T/owt" "$T/obrief.md" "$T/oc
 tail -1 "$T/oclog" | grep -q -- '--print-logs'; d=$?
 [ "$a" = 75 ] && grep -q '免费额度用完' "$T/ocoutf1/cooldown" && grep -q '免费额度用完' "$T/ocoutf1/quota-exhausted.txt" && [ "$b" = 0 ] && [ "$(cat "$T/ocoutf2/stdout.txt")" = "还是做完了" ] && [ "$c" = 1 ] && grep -q '^上游故障' "$T/ocoutf3/engine-fault.txt" && [ "$d" = 0 ]; ok "opencode 免费额度用完不干等：认出来退 75、写冷却；又有动静的不收；一直没一个字的算上游故障（${a} ${b} ${c} ${d}）" $?
 
-# 2d2. 免费额度无明确恢复时刻：阶梯计数按工人/机器存在共用配置目录（不是每件活自己的 outdir），
-#      同 UTC 日跨不同活连续耗尽按 1h、3h、6h；任意一件正常退出 0 清零；上游给了恢复时刻照上游
+# 2d2. 免费额度无明确恢复时刻：阶梯计数按工人/机器存在共用配置目录的 free-streak/（不是每件活自己的 outdir，
+#      也不放 cooldown/——那里的文件名就是工人名），同 UTC 日跨不同活连续耗尽按 1h、3h、6h；任意一件正常退出 0 清零；上游给了恢复时刻照上游
 #      （负向核对：streak 写回 outdir，第 2 件不同活仍是 1h、共用文件没有，红；成功不清零，第 4 件不是 1h，红；显式恢复时刻被阶梯盖住，最后一条红）
-LADDER_STREAK="$HOME/.config/factory/cooldown/opencode.free-streak"
-rm -f "$LADDER_STREAK"
+LADDER_STREAK="$HOME/.config/factory/free-streak/opencode"
+LEGACY_STREAK="$HOME/.config/factory/cooldown/opencode.free-streak"
+rm -f "$LADDER_STREAK" "$LEGACY_STREAK"
 LA="$T/ladder/jobA/out-opencode"; LB="$T/ladder/jobB/out-opencode"; LC="$T/ladder/jobC/out-opencode"
 LD="$T/ladder/jobD/out-opencode"; LE="$T/ladder/jobE/out-opencode"; LF="$T/ladder/jobF/out-opencode"
 nowl1="$(date +%s)"
@@ -197,7 +198,7 @@ cp "$LB/cooldown" "$T/ladder2.cooldown"
 nowl3="$(date +%s)"
 FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$OC" "$T/owt" "$T/obrief.md" "$LC" 12 >/dev/null 2>&1; lrc3=$?
 cp "$LC/cooldown" "$T/ladder3.cooldown"
-python3 - "$T" "$nowl1" "$nowl2" "$nowl3" "$LADDER_STREAK" <<'PYLAD' >/dev/null 2>&1
+python3 - "$T" "$nowl1" "$nowl2" "$nowl3" "$LADDER_STREAK" "$LEGACY_STREAK" <<'PYLAD' >/dev/null 2>&1
 import os, sys
 root, nums = sys.argv[1], [int(x) for x in sys.argv[2:5]]
 want = [(3600, "当日第 1 次，1 小时后重试"), (10800, "当日第 2 次，3 小时后重试"), (21600, "当日第 3 次，6 小时后重试")]
@@ -210,6 +211,7 @@ streak = open(sys.argv[5], encoding="utf-8").read().split()
 assert len(streak) == 2 and streak[1] == "3", streak
 for job in ("jobA", "jobB", "jobC"):
     assert not os.path.exists(root + "/ladder/%s/out-opencode/opencode.free-streak" % job)
+assert not os.path.exists(sys.argv[6]), "阶梯计数还在 cooldown/ 里：那里的文件名就是工人名"
 PYLAD
 lad123=$?
 FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$LD" 20 >/dev/null 2>&1; lrcok=$?

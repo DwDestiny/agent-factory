@@ -35,15 +35,15 @@ ENGINE_FAULT = os.path.join(outdir, "engine-fault.txt")
 
 
 def free_streak_path():
-    """全机共用的免费额度阶梯计数：优先 FAC_FREE_STREAK_FILE，其次 FAC_HOME / XDG 配置目录。"""
+    """全机共用的免费额度阶梯计数：优先 FAC_FREE_STREAK_FILE，其次 FAC_HOME / XDG 配置目录下的 free-streak/。
+    不放 cooldown/：那里的文件名就是工人名，放进去会被当成一台叫 opencode.free-streak 的工人。"""
     explicit = os.environ.get("FAC_FREE_STREAK_FILE", "").strip()
     if explicit:
         return explicit
     home = os.environ.get("FAC_HOME", "").strip()
-    if home:
-        return os.path.join(home, "cooldown", "opencode.free-streak")
-    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(cfg, "factory", "cooldown", "opencode.free-streak")
+    if not home:
+        home = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+    return os.path.join(home, "free-streak", "opencode")
 
 
 FREE_STREAK = free_streak_path()
