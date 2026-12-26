@@ -729,9 +729,57 @@ def _lease_root(row, roots=None):
     return ""
 
 
+def _held_same_lease(a, b):
+    """同一个登记文件可能被释放后又被同名新活占上：按身份字段对一遍，只许关原来那一条。"""
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    keys = ("job", "engine", "place", "project", "ts", "pid", "held_ts")
+    return all(str(a.get(k) or "") == str(b.get(k) or "") for k in keys)
+
+
+def _append_held_close_audit(row, reason):
+    """死租约自动结案的审计行：只在登记真的释放以后写；写不进也不把释放撤回去。"""
+    line = "{} 自动结案死租约：活 {}，场所 {}，角色 {}，工人 {}，项目 {}；{}\n".format(
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        placing.safe_text(row.get("job") or "（没记）", False),
+        placing.safe_text(row.get("place") or "（没记）", False),
+        placing.safe_text(row.get("role") or "（没记）", False),
+        placing.safe_text(row.get("engine") or "（没记）", False),
+        placing.safe_text(row.get("project") or "（没记）", False),
+        placing.safe_text(reason, False))
+    try:
+        with open(os.path.join(dispatch_dir(create=True), "recover.log"), "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError as e:
+        print("死租约自动结案审计写不进 recover.log：{}".format(e), file=sys.stderr)
+
+
+def close_unrecoverable_held(lf, row, roots=None, verbose=False):
+    """核对是不可恢复的死 held 租约才释放登记并写审计；看不准、登记变了、工作树还在都保留。释放了就返回 True。"""
+    if not lf or not isinstance(row, dict):
+        return False
+    root = _lease_root(row, roots) or str(row.get("root") or "")
+    rlog = os.path.join(dispatch_dir(), "recover.log")
+    if not placing.held_unrecoverable(row, root=root, recover_log=rlog):
+        return False
+    with placing.lease_lock():
+        fresh = placing.read_json_line(lf)
+        if not isinstance(fresh, dict) or not fresh.get("held") or not _held_same_lease(row, fresh):
+            return False
+        reason = placing.held_unrecoverable(fresh, root=root, recover_log=rlog)
+        if not reason or not placing.release_lease(lf):
+            return False
+    _append_held_close_audit(fresh, reason)
+    if verbose:
+        print("保留占用自动结案：{}（{}）在 {}，{}".format(fresh.get("job"), fresh.get("engine"), fresh.get("place"), reason), flush=True)
+    return True
+
+
 def recover_due_held(roots=None, now=None, verbose=False):
     """保留的占用到点了就自动再收一次：头一次 5 分钟后，之后翻倍拉长。
     一次只收一件、另起子进程不挡别的步子；连不上的机器失败后把下次时间推远，不会每轮都试。
+    本机工作树和远程目录都没有的无头死租约、或只读角色连续不可恢复的死租约先自动结案：
+    两种结案都释放那条保留登记；登记没标 idle（工人没确认停干净）的，连它计着的核数、内存一起放掉。
     实际干活的还是 fac held-recover（走驱动 pull 同一条路）。返回这次起的登记文件，没有返回空串。"""
     global _RECOVER
     now = float(time.time() if now is None else now)
@@ -757,6 +805,11 @@ def recover_due_held(roots=None, now=None, verbose=False):
                 return ""
         if verbose:
             print("保留占用自动再收结束：{}（退出 {}）".format(_RECOVER.get("job") or _RECOVER.get("lease"), rc), flush=True)
+        done_lf = _RECOVER.get("lease") or ""
+        if rc != 0 and done_lf:
+            done_row = placing.read_json_line(done_lf)
+            if isinstance(done_row, dict):
+                close_unrecoverable_held(done_lf, done_row, roots, verbose)
         _RECOVER = {"proc": None, "lease": "", "started": 0.0, "job": ""}
     rows = [x for x in held_lease_rows() if placing.held_next_time(x, now) <= now]
     if not rows:
@@ -764,7 +817,11 @@ def recover_due_held(roots=None, now=None, verbose=False):
     rows.sort(key=lambda x: (float(x.get("held_ts") or 0), str(x.get("job") or "")))
     for row in rows:
         lf = row.get("file") or ""
-        if not lf or not os.path.exists(lf) or not _recover_can(row):
+        if not lf or not os.path.exists(lf):
+            continue
+        if close_unrecoverable_held(lf, row, roots, verbose):
+            continue
+        if not _recover_can(row):
             continue
         root = _lease_root(row, roots)
         if not root:
@@ -794,6 +851,9 @@ def recover_due_held(roots=None, now=None, verbose=False):
             tries = int(fresh.get("recov_tries") or 0) + 1
             placing.update_lease(lf, recov_tries=tries, recov_last=int(now),
                                  recov_next=round(now + placing.held_backoff(tries), 3))
+        # 先在 driver-recover.log 里划一道：fac held-recover 抄的是这份日志的 tail -n 20，当次输出不足 20 行时上一轮的输出还留在里面，
+        # 只读角色判“最近一次拉回”只认这道标记以后的那一段。写不进去不挡恢复
+        placing.mark_held_attempt(root, fresh.get("job"), fresh.get("engine"), tries)
         logp = os.path.join(dispatch_dir(create=True), "recover.log")
         try:
             logfh = open(logp, "a", encoding="utf-8")
