@@ -29,7 +29,7 @@ submit_form() {   # $1 PASS/FAIL $2 why：用真 form 交结果表（forms.py �
 case "$job" in
   *slow*) sleep 10 ;;
   *medium*) sleep 1 ;;
-  *) sleep 0.05 ;;
+  *) sleep 0.01 ;;
 esac
 case "$job" in
   *bad*) rc=3 ;;
@@ -89,10 +89,10 @@ cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
 legacy_start_ready
 qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
-start_pump() { FAC_PUMP_POLL=0.1 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
+start_pump() { FAC_PUMP_POLL=0.05 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
 killgrp() { local i; [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || return 0; for i in $(seq 100); do kill -0 -- -"$1" 2>/dev/null || return 0; sleep 0.1; done; }   # 等整组真退了才往下走：它的 git 还占着 index.lock，下一条一提交就撞上（苹果 CI 上撞到过）   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
-waitfor() { local i; for i in $(seq 1 $(( ${2:-240} * 5 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 第二个参数：最多等几个半秒（里面改成每 0.1 秒看一次，总时长不变、平均少等 0.2 秒）
+waitfor() { local i; for i in $(seq 1 $(( ${2:-240} * 10 ))); do eval "$1" && return 0; sleep 0.05; done; return 1; }   # 第二个参数：最多等几秒（每 0.05 秒看一次，总时长不变）
 pump_settled() { python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("settled",0))' 2>/dev/null || echo 0; }
 pump_pid() { python3 -c 'import json,sys; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get(sys.argv[1],{}).get("pid",""))' "$1" 2>/dev/null; }
 wait_pump_settled() { local base="${1:-$(pump_settled)}"; waitfor '[ "$(pump_settled)" -gt '"$base"' ]'; }
@@ -491,13 +491,13 @@ kill "$HOLDPID" 2>/dev/null; wait "$HOLDPID" 2>/dev/null
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap2-slow; clear_cap_host
 
 # 35c. 容量只够 2 件入队 3 件：先让优先级 9/8 的两件占满 2 位、租约入账后再入第三件（避开泵等租约超时窗口里的重复估价），
-#      泵同一时刻最多起 2 个 fac run；第 3 件等前两件之一空出位才起；用例把启动宽限调短到 3 秒，第 1 件 8 秒后先空出位，长跑 5 秒超过宽限不算环境失败
+#      泵同一时刻最多起 2 个 fac run；第 3 件等前两件之一空出位才起；用例把启动宽限调短到 1 秒，第 1 件 5 秒后先空出位，长跑 3 秒超过宽限不算环境失败
 setup_cap_host
 cap_procs() { ps -eo pgid,args= 2>/dev/null | awk -v root="$caproot/_tmp/wt-cap" 'index($0,"/scripts" "/fac run") && index($0,root) { if (!($1 in seen)) { seen[$1]=1; cnt++ } } END { print cnt+0 }'; }
 caproot="$PWD"; waitfor '[ "$(cap_procs)" = 0 ]' 30   # 上一条用例的 fac run 真退干净再量峰值，别把残留进程算进并发
 : > "$T/capcount"; t0cap=$(date +%s)
 qjob cap1-short 调研 zcode 2 "优先：9"; qjob cap2-long 调研 zcode 2 "优先：8"
-CAP_LONG_S=5 CAP_GRACE_S=3 start_cap_pump 4
+CAP_SHORT_S=5 CAP_LONG_S=3 CAP_GRACE_S=1 start_cap_pump 4
 ( while kill -0 "$PUMPPID" 2>/dev/null; do
     cnt=$(cap_procs)
     echo "$cnt" >> "$T/capcount"
@@ -731,4 +731,23 @@ grep -q '缺“照样要能用的”一节' "$T/pump.out" && grep -q '没有收�
 [ $a = 0 ] && [ $b = 0 ] || { echo "--老验收任务书 a=$a b=$b cnt=$cnt--"; cat "$T/pump.out"; }
 ok "队列老验收任务书缺“照样要能用的”：叫醒说清照哪两行补，不反复重派" $(( a | b ))
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pold-验收 _tmp/wt-pold; git branch -qD factory/pold 2>/dev/null || :
+
+
+# 48g. #165 返工 F2：作者第一轮被掐断留下 WIP 抢救提交、自动重派 1 次后，第二轮 rc=0 什么都没提交、HEAD 还停在那个 WIP 提交上：
+#      照样算没交卷，不派生三路审验，叫醒主控，不写 ready.tsv
+#      （负向核对：author_wip_incomplete 要 head != before 才算，第二轮的基线就是那个 WIP 提交、判成正常交卷，叫醒不是“作者未交卷”、队列里排出审查，b 红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
+qjob pwiponce171 作者 zcode 0.5 ""
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; g_wait=$?
+g_out=$(cat "$T/pump.out")
+[ $g_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$g_out" && grep -q '^叫醒：作者未交卷' <<<"$g_out" && grep -q '连续 2 次未正常提交' <<<"$g_out" && [ "$(grep -c '^派：pwiponce171（' <<<"$g_out")" = 2 ] \
+  && [ ! -e .factory/queue/pwiponce171-审查 ] && [ ! -e .factory/queue/pwiponce171-验收 ] && [ ! -e .factory/queue/pwiponce171-走查 ] \
+  && ! grep -q $'\tpwiponce171' .factory/queue/ready.tsv 2>/dev/null \
+  && git -C _tmp/wt-pwiponce171 log -1 --format=%s 2>/dev/null | grep -q '^fac 在被掐断时替工人保存：pwiponce171' \
+  && [ "$(git -C _tmp/wt-pwiponce171 log -5 --format=%s 2>/dev/null | grep -c '^fac 在被掐断时替工人保存：')" = 1 ] \
+  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwiponce171")==2 and d.get("judge_cutoff",{}).get("pwiponce171") and "pwiponce171" not in (d.get("author_done") or {}) and "pwiponce171" not in (d.get("checks") or {}) and "pwiponce171" not in (d.get("verdicts") or {}), d'; g_ok=$?
+[ "$g_wait$g_ok" = 00 ] || { echo "--#165 返工 F2 wait=$g_wait ok=$g_ok--"; printf '%s\n' "$g_out" | tail -25; }
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
+ok "#165 返工 F2：自动重派后第二轮 rc=0 没提交、HEAD 仍是 WIP 抢救提交：不派生三路审验、叫醒主控、不写 ready" $(( g_wait | g_ok ))
 
