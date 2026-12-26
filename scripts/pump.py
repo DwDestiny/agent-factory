@@ -3306,7 +3306,23 @@ def _measure_and_record_diff(root, st, thing, job, wt, role="作者", skip_zero=
                                        round_no=round_no, max_lines=max_lines, max_files=max_files)
 
 
-def plan_checks(root, st, thing, job, outcome, wt, diff_row=None):
+def _auto_rework_enabled(raw):
+    """FAC_AUTO_REWORK 的开关：on/1/true 开（自动返工 1 轮），off/0/false/空和别的写法关。"""
+    return str(raw or "").strip().lower() in ("on", "1", "true")
+
+
+def _auto_rework_is_round(mark, cur_hash):
+    """本次作者提交是不是自动返工派出的那轮：只认任务书指纹和 st.auto_rework 里那份完全一致。
+    指纹读不到时保守按是那轮（绝不第二次自动返工）；指纹不同就是主控改过/新派的，名额可以重新给。"""
+    if not isinstance(mark, dict):
+        return bool(mark)
+    want = str(mark.get("hash") or "")
+    if not want or not cur_hash:
+        return True
+    return want == cur_hash
+
+
+def plan_checks(root, st, thing, job, outcome, wt, diff_row=None, author_brief_hash=""):
     """作者交活，工厂接着排：审查、验收必有；改了界面的加走查；项目有 CI 的加 CI（没有的跳过并写明）。
     主控事先写好的（作者队列目录里的 review.md/accept.md/walk.md、已经排着的同名活）照用；缺的由作者任务书的判据、功能地图碰到的行、改动文件生成。"""
     wt = wt or author_tree(root, thing)
@@ -3352,8 +3368,9 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None):
             pass
     round_no = accept_round_no(st, thing)
     prev_failed = prev_failed_items(old_plan)
+    auto_round = _auto_rework_is_round((st.get("auto_rework") or {}).get(thing), author_brief_hash)
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
-            "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing),
+            "auto": _auto_rework_enabled(auto_cfg) and not auto_round,
             "accept_round": round_no}
     st.setdefault("checks", {})[thing] = plan
     row = diff_row
@@ -5504,7 +5521,7 @@ def finalize_one(root, st, job, children, step_mode=False):
         st.setdefault("done_briefs", {})[thing] = info.get("brief_hash", "")
         st.setdefault("verdicts", {}).pop(thing, None)
         remove_ready(root, thing)
-        plan = plan_checks(root, st, thing, job, outcome, author_wt, diff_row=diff_row)
+        plan = plan_checks(root, st, thing, job, outcome, author_wt, diff_row=diff_row, author_brief_hash=info.get("brief_hash", ""))
         if plan.get("auto"):
             st.setdefault("auto_rework", {}).pop(thing, None)   # 主控自己改了任务书再派的：自动返工的名额重新给
         queued = [s for s, x in plan["steps"].items() if x.get("status", "") == ""]
