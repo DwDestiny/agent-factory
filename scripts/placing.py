@@ -350,6 +350,10 @@ def _recover_log_for_job(path, job, engine):
     text = _read_tail_text(path)
     if not text:
         return ""
+    # 自动结案审计也写在 recover.log：它只是结论，不是那一次拉回失败的证据；留着会把“没有头可取”传染给后面的租约
+    text = "\n".join(x for x in text.splitlines() if "自动结案死租约" not in x)
+    if not text:
+        return ""
     marker = "这件保留的占用："
     if marker not in text:
         return text

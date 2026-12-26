@@ -208,6 +208,153 @@ printf '999999999999999999999\t1\tdevin\tbad\t/x\t60\t作者\n' > "$pa/_tmp/fact
 o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; print("\n".join(dispatch.held(sys.argv[2])))' "$H/scripts" "$pa")"; has "$o" "等额度：w" && ! has "$o" "$(printf '\033')"; r1=$((r1+$?)); ok "状态：等额度的活说清哪家、到几点" "$r1"
 rm -rf "$pa/_tmp"
 
+# --- v015b2：无头死 held 租约自动结案释放；fulltest 主清单不在时安全回退 _ref 副本
+# 负向核对：撤掉 close_unrecoverable_held 的调用，前两组红；撤掉 locate_must_walk 的 _ref 回退，第三组红
+o="$(python3 - "$H/scripts" "$T/heldfull-fixture" 2>&1 <<'PYHELDFULL'
+import contextlib, io, json, os, sys, time
+
+scripts, base = sys.argv[1], sys.argv[2]
+os.environ["FAC_HOME"] = os.path.join(base, "home")
+os.makedirs(os.environ["FAC_HOME"], exist_ok=True)
+sys.path.insert(0, scripts)
+import placing, dispatch, fulltest   # noqa: E402
+
+
+def chk(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def mkroot(name):
+    root = os.path.join(base, name)
+    os.makedirs(os.path.join(root, ".git"), exist_ok=True)
+    return root
+
+
+root = mkroot("heldroot")
+now = time.time()
+
+
+def outlog(job, text, name="driver-pull.log"):
+    p = os.path.join(root, "_tmp", "factory", job, "out-enga", name)
+    write(p, text)
+    return p
+
+
+def lease(job, role, recov_tries, wt_exists=False):
+    wt = os.path.join(root, "_tmp", "wt-" + job)
+    if wt_exists:
+        os.makedirs(wt, exist_ok=True)
+    row = {"kind": "worker", "cpu": 1, "mem": 1, "pid": 99999999, "proc_start": "x", "ts": now - 1000,
+           "job": job, "engine": "enga", "role": role, "project": "heldroot", "root": root, "place": "远端甲",
+           "place_type": "host", "conn": "fake", "group": "", "wt": wt, "held": "拉回失败", "held_ts": now - 1000,
+           "recov_tries": recov_tries, "recov_next": now - 1}
+    lf = placing.write_lease(dict(row))
+    row["file"] = lf
+    return lf, row
+
+
+def sweep():
+    dispatch.recover_due_held([root], now=time.time(), verbose=False)
+
+
+def audit_text():
+    return placing._read_tail_text(os.path.join(os.environ["FAC_HOME"], "dispatch", "recover.log"))
+
+
+def held_positive():
+    lf, _row = lease("deadheld", "作者", 0)
+    outlog("deadheld", "拉回失败：远程工作目录不在（fake:~/fac/work/deadheld），没有头可取\n")
+    sweep()
+    chk(not os.path.exists(lf), "无头死 held 租约没释放")
+    audit = audit_text()
+    chk("自动结案死租约" in audit and "deadheld" in audit and "远端甲" in audit and "作者" in audit and "无头死租约" in audit,
+        "无头死租约结案审计缺字段：" + audit[-500:])
+
+    lf2, _row2 = lease("rofail", "审查", 2)
+    outlog("rofail", "拉回失败：（退出 23）远程输出没取回本机；rsync error: some files were not transferred (code 23)\n", "driver-recover.log")
+    sweep()
+    chk(not os.path.exists(lf2), "只读角色 rsync 23 连续失败没释放")
+    audit = audit_text()
+    chk("rofail" in audit and "审查" in audit and "只读角色连续不可恢复" in audit, "只读角色结案审计缺字段：" + audit[-500:])
+
+
+def held_negative():
+    lf1, _r1 = lease("keepwt", "作者", 9, wt_exists=True)
+    outlog("keepwt", "拉回失败：远程工作目录不在（fake:~/fac/work/keepwt），没有头可取\n")
+    lf2, _r2 = lease("keepremote", "作者", 9)
+    outlog("keepremote", "拉回失败：600 秒内没返回（超时），远程工作目录保留\n")
+    lf3, _r3 = lease("rotimeout", "审查", 2)
+    outlog("rotimeout", "拉回失败：600 秒内没返回（超时），只是连接超时\n", "driver-recover.log")
+    sweep()
+    for lf, job in ((lf1, "keepwt"), (lf2, "keepremote"), (lf3, "rotimeout")):
+        chk(os.path.exists(lf), "不该释放的 held 租约被释放：" + job)
+    audit = audit_text()
+    chk("keepwt" not in audit and "keepremote" not in audit and "rotimeout" not in audit, "负向租约写进了结案审计：" + audit[-500:])
+
+
+def fulltest_fallback():
+    ft = os.path.join(base, "ftroot")
+    ev = os.path.join(base, "ftev")
+    write(os.path.join(ft, ".factory", "config"), "FAC_UI=no\n")
+    write(os.path.join(ft, "_tmp", "factory", "fulltest", "brief.md"), "任务书要求 must-walk.json\n")
+    write(os.path.join(ev, "e.txt"), "实跑输出：过\n")
+    write(os.path.join(ev, "verdict"), "VERIFIED\n轮次：rtok\n体检：0\n测试账户：夹具\n能通：过 证据\n能用：过 证据\n好用：过 证据\n好看：过 证据\n跳过的地图行：无\n")
+    payload = {"schema": 1, "tier": "L1", "doc_only": True, "maps": [], "assertions": []}
+    refp, why = fulltest.write_must_walk_reference(ft, payload)
+    chk(refp and not why and os.path.isfile(refp), "生成参考目录副本失败：" + why)
+    chk(json.load(open(refp, encoding="utf-8")) == payload, "参考目录副本内容不一致")
+    primary = os.path.join(ft, fulltest.MUST_WALK_REL)
+    chk(not os.path.exists(primary), "夹具主路径不该存在")
+    res = fulltest.verify_must_walk(ev, primary, root=ft, require_exists=True)
+    chk(res["ok"], "主路径缺失时安全 _ref 副本没接住：" + repr(res))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = fulltest.cmd_check(ft, ev, "rtok", "sha1", "v1", "夹具", "enga", False)
+    chk(rc == 0 and os.path.join(ft, "_ref") in buf.getvalue(), "cmd_check 没走 _ref 副本：rc=%s out=%s" % (rc, buf.getvalue()[-500:]))
+
+    os.unlink(refp)
+    res = fulltest.verify_must_walk(ev, primary, root=ft, require_exists=True)
+    chk(not res["ok"] and "已缺失" in res["reasons"][0], "两处都删没 fail-closed：" + repr(res))
+    outside = os.path.join(base, "outside-must-walk.json")
+    write(outside, json.dumps(payload, ensure_ascii=False) + "\n")
+    os.symlink(outside, refp)
+    res = fulltest.verify_must_walk(ev, primary, root=ft, require_exists=True)
+    chk(not res["ok"] and "软链接" in res["reasons"][0], "参考副本软链接没 fail-closed：" + repr(res))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = fulltest.cmd_check(ft, ev, "rtok", "sha1", "v1", "夹具", "enga", False)
+    chk(rc != 0 and "软链接" in buf.getvalue(), "cmd_check 对参考副本软链接没拦截：rc=%s out=%s" % (rc, buf.getvalue()[-500:]))
+
+
+results = []
+for name, fn in (("held-positive", held_positive), ("held-negative", held_negative), ("fulltest-fallback", fulltest_fallback)):
+    try:
+        fn()
+    except Exception as e:
+        print(name + ":FAIL:" + str(e))
+        results.append(False)
+    except BaseException:
+        raise
+    else:
+        print(name + ":OK")
+        results.append(True)
+sys.exit(0 if all(results) else 1)
+PYHELDFULL
+)"; rall=$?
+has "$o" held-positive:OK; r1=$?
+has "$o" held-negative:OK; r2=$?
+has "$o" fulltest-fallback:OK; r3=$?
+ok "held 死租约：无头且远端也不在自动结案释放并写审计；只读审查连续 rsync 23 自动结案" "$r1"; [ "$r1" = 0 ] || { echo "$o"; echo "python rc=$rall"; }
+ok "held 死租约安全线：本机工作树还在、作者仍可恢复、只读角色单纯连接超时都绝不自动释放" "$r2"; [ "$r2" = 0 ] || echo "$o"
+ok "fulltest must-walk：生成同步 _ref 副本；主路径缺失时 verify/cmd_check 安全回退，两处全删或副本软链接严格 fail-closed" "$r3"; [ "$r3" = 0 ] || echo "$o"
+
 # --- 闲项目不起子进程
 # 负向：project_busy 的跳过删掉（谁都叫一步）→ steplog 里出现闲项目，红
 reset_disp
