@@ -427,9 +427,10 @@ def held_log_has_rsync23(text):
 def held_unrecoverable(row, root="", recover_log=""):
     """这条 held 租约是不是已经不可恢复、可以自动结案。只读判断，不改任何状态。
     红线：本机工作树路径还在（哪怕只是空目录）一律不自动结案；日志读不出、没明确命中也一律保留。
-    两种可结案：①本机工作树没了，且拉回日志明确说远程工作目录也不在/没有头可取，结案只释放这条保留登记（两头都没东西可收了）；
+    两种可结案：①本机工作树没了，且拉回日志明确说远程工作目录也不在/没有头可取，结案释放的是这条保留登记（两头都没东西可收了）；
     ②审查、调研这类只读角色连续两次拉回没成，且只看最近一次拉回尝试的日志段，命中 rsync 23、远程目录缺失或无头可取这类
-    不是单纯超时的不可恢复错，结案释放登记和它占的核数、内存。"""
+    不是单纯超时的不可恢复错。
+    两种结案都释放那条保留登记；登记没标 idle（工人没确认停干净）的，连它计着的核数、内存一起放掉。"""
     if not isinstance(row, dict) or not row.get("held"):
         return ""
     wt = str(row.get("wt") or "")
@@ -440,7 +441,7 @@ def held_unrecoverable(row, root="", recover_log=""):
         return ""
     remote_missing = held_log_has_remote_missing(text)
     if wt and remote_missing:
-        return "无头死租约：本机工作树不存在，拉回日志确认远程工作目录也不在（没有头可取）；结案只释放这条保留登记"
+        return "无头死租约：本机工作树不存在，拉回日志确认远程工作目录也不在（没有头可取）；结案释放的是这条保留登记"
     role = str(row.get("role") or "")
     try:
         tries = int(row.get("recov_tries") or 0)
@@ -455,7 +456,7 @@ def held_unrecoverable(row, root="", recover_log=""):
             detail = "远程工作目录缺失或没有头可取"
         else:
             return ""
-        return "只读角色连续不可恢复：{} 第 {} 次拉回仍失败，最近一次日志命中 {}（不是单纯连接超时）；结案释放登记和它占的核数、内存".format(role, tries, detail)
+        return "只读角色连续不可恢复：{} 第 {} 次拉回仍失败，最近一次日志命中 {}（不是单纯连接超时）；结案释放登记，没标 idle 的连它计着的核数、内存一起放掉".format(role, tries, detail)
     return ""
 
 

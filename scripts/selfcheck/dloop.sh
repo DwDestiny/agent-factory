@@ -301,7 +301,7 @@ def held_positive():
     chk(not os.path.exists(lf), "无头死 held 租约没释放")
     audit = audit_text()
     chk("自动结案死租约" in audit and "deadheld" in audit and "远端甲" in audit and "作者" in audit and "无头死租约" in audit
-        and "只释放这条保留登记" in audit, "无头死租约结案审计缺字段：" + audit[-500:])
+        and "释放的是这条保留登记" in audit, "无头死租约结案审计缺字段：" + audit[-500:])
 
     lf2, _row2 = lease("rofail", "审查", 2)
     outlog("rofail", RSYNC23, "driver-recover.log")
@@ -513,7 +513,7 @@ has "$o" held-positive:OK; r1=$?
 has "$o" recover-inline:OK; r4=$?
 has "$o" held-negative:OK; r2=$?
 has "$o" fulltest-fallback:OK; r3=$?
-ok "held 死租约：无头且远端也不在自动结案（只释放保留登记）；只读审查连续 rsync 23 自动结案（释放核数、内存），只看最近一次拉回日志" "$r1"; [ "$r1" = 0 ] || { echo "$o"; echo "python rc=$rall"; }
+ok "held 死租约：无头且远端也不在自动结案（释放保留登记）；只读审查连续 rsync 23 自动结案（没标 idle 的连核数、内存一起放），只看最近一次拉回日志" "$r1"; [ "$r1" = 0 ] || { echo "$o"; echo "python rc=$rall"; }
 ok "held 当轮结案：_RECOVER 的再收子进程刚以失败退出，当轮就结案死租约并写审计、清空 _RECOVER；本机工作树还在的不动" "$r4"; [ "$r4" = 0 ] || echo "$o"
 ok "held 死租约安全线：本机工作树还在、作者仍可恢复、只读角色最近一次只是连接超时（哪怕更早那次错过 rsync 23）都绝不自动释放" "$r2"; [ "$r2" = 0 ] || echo "$o"
 ok "fulltest must-walk：生成参考副本先写 info/exclude（普通仓、linked worktree 生成后 git status 干净）；只有要求了清单、主路径不在、又没有 _tmp/factory 的远端沙箱才回退 _ref 副本且 sha 要对得上，地图照常机核；旧活不受旧副本/软链接影响照旧 rc=0，主检出删主清单仍按缺失 fail-closed，副本是别的提交、两处全删或副本软链接严格 fail-closed" "$r3"; [ "$r3" = 0 ] || echo "$o"
