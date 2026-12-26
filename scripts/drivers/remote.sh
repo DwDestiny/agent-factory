@@ -17,7 +17,7 @@
 # #43 推送前脱敏：SSH push 与 relay.sh 同口径接入 scripts/sanitize.py——默认扫描要推的提交树里的密钥（命中退 2 拦下、只报文件行号不回显原文）；有 .factory/no-ship 时造剔除清单的无父单提交快照再推（不带历史），快照号与当时本机 HEAD 记在 $OUT/noship.base（远程 $ROUT/noship.base 留证），pull 收尾时把快照之后的工人提交按原顺序（保留作者）合回本机当前分支，改动命中清单则拦下；FAC_RELAY_SANITIZE=off 显式关掉。
 # Docker 留下的 root 属主临时文件清不掉时：rmin/rmtmp 先 chmod -R u+rwX（再试无特权容器）兜底；实在只剩 _tmp/ 或临时目录残留时留一行警告、不把已拉回的代码判失败；非临时目录仍严格报错。
 # 每条 ssh、rsync、走 ssh 的 git 都有上限（FAC_SSH_TIMEOUT、FAC_XFER_TIMEOUT、FAC_ALIVE_TIMEOUT、FAC_CONNECT_TIMEOUT，秒），到点算这条命令失败：拉回超时就是拉回失败。
-# 复用主连接（ControlPath）每个动作开头先用一条带超时的真命令验活，不活就 -O exit 重建；push 前远程有还没回本机的提交先拉回，拉不回就停下，绝不 -f 盖掉。
+# 复用主连接（ControlPath）每个动作开头先用一条带超时的真命令验活，不活就 -O exit 重建；本机 mux 套接字报 mm_send_fd/mux_client_request_session 这类错时，清掉受控目录里的坏套接字后同一条命令最多原地重试 1 次（远端命令自己退 1/2、超时 124、Connection refused 这些绝不重跑）；push 前远程有还没回本机的提交先拉回，拉不回就停下，绝不 -f 盖掉。
 # 干完自动清理（磁盘、inode 别用光）：每件活的临时文件关进自己的目录——start 把 FAC_TMP 写进 run.env（~/fac/out/<活名>/tmp；路径超过 64 字节放不下套接字就换 /tmp/fac-<uid>/<活名>，
 # 路径登记在 <结果目录>/tmpdir），runner 能建能写才导出成 TMPDIR（工人自己的沙箱把它遮住了的，照旧落系统临时目录，driver.log 里说一行）。
 # pull 取回、settle 核过以后 destroy files 把 ~/fac/out/<活名>（连临时目录）和 ~/fac/work/<活名> 一起删；拉回失败、占用标保留的不删（恢复命令还要用），恢复成功后再删。
@@ -189,19 +189,144 @@ pullrs() {
   done
   return "$rc"
 }
-rsh_t() { local t="$1" script="$2" b64 rc; b64=$(printf '%s\n' "$script" | base64 | tr -d '\n'); timeout "$t" ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"; rc=$?; case "$rc" in 124|255) echo "连不上：${t} 秒内没返回或 ssh 连接失败（退出 ${rc}）" >&2;; esac; return "$rc"; }   # rsh_t <秒> <脚本>：这条远程命令自己的上限
+# 本机 ControlMaster 复用套接字：路径只从 ssh -G / 插件给的 ssh 选项解析，带 % 占位符的不猜；清理只删受控目录里的真 Unix 域套接字
+mux_norm_path() {
+  local p="$1"
+  case "$p" in ''|none|*%*) return 1;; esac
+  case "$p" in
+    '~') [ -n "${HOME:-}" ] || return 1; p="$HOME";;
+    '~/'*) [ -n "${HOME:-}" ] || return 1; p="$HOME/${p#~/}";;
+  esac
+  printf '%s' "$p"
+}
+mux_path_from_sshx() {   # 不走 eval：SSHX 只按空白拆词，认 -o ControlPath=… / -oControlPath=… / -S … / -S…
+  local cp="" ng=0
+  [ -n "${SSHX:-}" ] || return 1
+  case $- in *f*) ng=1;; esac
+  set -f
+  set -- $SSHX
+  [ "$ng" = 1 ] || set +f
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o)
+        shift
+        [ $# -gt 0 ] || break
+        case "$1" in [Cc]ontrol[Pp]ath=*) cp="${1#*=}";; esac
+        ;;
+      -o[Cc]ontrol[Pp]ath=*) cp="${1#*=}";;
+      -S)
+        shift
+        [ $# -gt 0 ] || break
+        cp="$1"
+        ;;
+      -S?*) cp="${1#-S}";;
+    esac
+    shift
+  done
+  mux_norm_path "$cp"
+}
+mux_detect() {
+  local cp mp
+  MUX=0; MUX_PATH=""
+  cp="$(ssh -G "${SSHB[@]}" "$H" 2>/dev/null | awk '$1=="controlpath"{v=$2; for(i=3;i<=NF;i++) v=v " " $i; print v; exit}')"
+  case "$cp" in ''|none) ;; *) MUX=1;; esac
+  mp="$(mux_norm_path "$cp")" || mp=""
+  [ -n "$mp" ] || mp="$(mux_path_from_sshx)" || mp=""
+  if [ -z "$mp" ]; then case "$SSHX" in *[Cc]ontrol[Pp]ath*|*-S*) MUX=1;; esac; else MUX=1; fi
+  MUX_PATH="$mp"
+}
+mux_is_local_err() {   # mux_is_local_err <stderr 文件>：只认本机 ControlMaster 复用套接字故障特征
+  local f="$1"
+  [ -f "$f" ] || return 1
+  grep -Eiq -- 'mm_send_fd|mux_client_request_session|send fds failed|ControlSocket|control socket' "$f"
+}
+mux_dir_real() { (cd "$1" 2>/dev/null && pwd -P) 2>/dev/null; }
+mux_under_dir() {   # mux_under_dir <父目录真路径> <受控根>：两边都按真路径比，根目录本身或它的后代算在里面；/ 永远不算
+  local pdir="$1" root="$2" real
+  [ -n "$root" ] || return 1
+  case "$root" in /*) ;; *) return 1;; esac
+  real="$(mux_dir_real "$root")" || return 1
+  [ -n "$real" ] && [ "$real" != / ] || return 1
+  case "$pdir" in "$real"|"$real"/*) return 0;; esac
+  return 1
+}
+mux_clean_sock() {
+  timeout "$T_ALIVE" ssh "${SSHOPTS[@]}" -O exit "$H" >/dev/null 2>&1 || true
+  local p parent preal base root allowed
+  p="${MUX_PATH:-}"
+  [ -n "$p" ] || return 0
+  case "$p" in *[*?%]*)
+    echo "ssh 本机复用套接字清理拒绝：路径带通配符或未展开的 % 占位符：$p" >&2
+    return 1;;
+  esac
+  if [ -L "$p" ]; then echo "ssh 本机复用套接字清理拒绝：$p 是软链接，绝不跟随删除" >&2; return 1; fi
+  if [ -e "$p" ] && [ ! -S "$p" ]; then echo "ssh 本机复用套接字清理拒绝：$p 不是本机 Unix 域套接字（普通文件或目录不删）" >&2; return 1; fi
+  [ -S "$p" ] || return 0
+  case "$p" in
+    */*) parent="${p%/*}"; [ -n "$parent" ] || parent="/"; base="${p##*/}";;
+    *) parent="."; base="$p";;
+  esac
+  [ -n "$base" ] || { echo "ssh 本机复用套接字清理拒绝：路径没有文件名：$p" >&2; return 1; }
+  preal="$(cd "$parent" 2>/dev/null && pwd -P)" || { echo "ssh 本机复用套接字清理拒绝：父目录进不去：$p" >&2; return 1; }
+  allowed=0
+  if [ -n "${HOME:-}" ]; then
+    mux_under_dir "$preal" "$HOME/.ssh" && allowed=1
+    mux_under_dir "$preal" "$HOME/.config/factory" && allowed=1
+  fi
+  for root in /tmp "${TMPDIR:-/tmp}" /var/folders /private/var/folders; do
+    [ "$allowed" = 1 ] && break
+    mux_under_dir "$preal" "$root" && allowed=1
+  done
+  if [ "$allowed" != 1 ] && [ -n "${FAC_MUX_SOCK_ROOTS:-}" ]; then
+    while IFS= read -r root; do
+      [ -n "$root" ] || continue
+      mux_under_dir "$preal" "$root" && allowed=1
+      [ "$allowed" = 1 ] && break
+    done <<< "$FAC_MUX_SOCK_ROOTS"
+  fi
+  if [ "$allowed" != 1 ]; then echo "ssh 本机复用套接字清理拒绝：父目录真路径 $preal 不在受控目录内：$p" >&2; return 1; fi
+  rm -f -- "$p" || { echo "ssh 本机复用套接字清理失败：$p" >&2; return 1; }
+}
+mux_err_tmp() { mktemp "${TMPDIR:-/tmp}/fac-mux-err.XXXXXX" 2>/dev/null || mktemp /tmp/fac-mux-err.XXXXXX 2>/dev/null; }
+rsh_t() {   # rsh_t <秒> <脚本>：这条远程命令自己的上限；stdout 原样透传，stderr 落受控临时文件，只有本机 mux 故障才清掉坏套接字重试 1 次
+  local t="$1" script="$2" b64 rc errf retried
+  b64=$(printf '%s\n' "$script" | base64 | tr -d '\n')
+  errf="$(mux_err_tmp)" || errf=""
+  if [ -z "$errf" ]; then
+    timeout "$t" ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"
+    rc=$?
+  else
+    retried=0
+    while :; do
+      : > "$errf"
+      timeout "$t" ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash" 2>"$errf"
+      rc=$?
+      cat "$errf" >&2
+      if [ "$rc" = 255 ] && [ "$retried" = 0 ] && mux_is_local_err "$errf"; then
+        retried=1
+        mux_clean_sock || :
+        echo "ssh 本机复用套接字故障：命中本机 mux 报错，执行旧主连接清理后重试 1 次：$H" >&2
+        if [ -n "${FAC_PLACE_CONNECT:-}" ]; then connect_channel >/dev/null 2>&1 && mux_detect; fi
+        continue
+      fi
+      break
+    done
+    rm -f "$errf"
+  fi
+  case "$rc" in 124|255) echo "连不上：${t} 秒内没返回或 ssh 连接失败（退出 ${rc}）" >&2;; esac
+  return "$rc"
+}
 rsh() { rsh_t "$T_SSH" "$1"; }   # 一条带 -n 的远程命令，到点算失败
 # 复用主连接（ssh 配置里有 ControlPath）的验活：-O check 只问本机的 socket，主连接底下的 TCP 断了它照样报活，后面每条 ssh 都卡在死连接上（真机出过）。
-# 所以先发一条带超时的真命令；不活就 -O exit 拆掉失效的旧主连接（插件通道再让它重备一次）重验，还不活就停下，远程那头什么都没动。
-mux_detect() { MUX=0; case "$(ssh -G "${SSHB[@]}" "$H" 2>/dev/null | awk '$1=="controlpath"{print $2; exit}')" in ''|none) case "$SSHX" in *ontrolPath*) MUX=1;; esac;; *) MUX=1;; esac; }   # ssh -G 不可用时退回看插件给的选项
+# 所以先发一条带超时的真命令；不活就拆掉失效的旧主连接，并清掉本机留下的僵死坏套接字（插件通道再让它重备一次）重验，还不活就停下，远程那头什么都没动。
 alive() { local o; o="$(timeout "$T_ALIVE" ssh "${SSHOPTS[@]}" "$H" 'echo FAC-ALIVE-OK' 2>/dev/null | tr -d '\r\000')"; [ "$o" = FAC-ALIVE-OK ]; }
 ensure_alive() {
   [ "$MUX" = 1 ] || return 0
   local try
   for try in 1 2 3; do
     alive && { [ "$try" = 1 ] || echo "ssh 主连接验活没通过，已重建（第 ${try} 次验活才通）：$H" >&2; return 0; }   # 重建要留一行：事后能看出连接断过
-    [ "$try" = 1 ] && timeout "$T_ALIVE" ssh "${SSHOPTS[@]}" -O exit "$H" >/dev/null 2>&1
-    [ "$try" = 2 ] && [ -n "${FAC_PLACE_CONNECT:-}" ] && connect_channel >/dev/null 2>&1
+    if [ "$try" = 1 ]; then mux_clean_sock || :; fi
+    if [ "$try" = 2 ] && [ -n "${FAC_PLACE_CONNECT:-}" ]; then connect_channel >/dev/null 2>&1 && mux_detect; fi
   done
   echo "ssh 主连接不通：验活命令 ${T_ALIVE} 秒内没返回，-O exit 重建后还是不通：$H" >&2
   return 1
