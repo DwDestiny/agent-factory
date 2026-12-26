@@ -213,6 +213,11 @@ rm -rf "$pa/_tmp"
 # held-positive 红于只读分支改回看全部日志（latest 改回 False），两处调用都撤则 held-positive、recover-inline 一起红；
 # held-negative 红于撤掉“最近一次只是超时就不结案”的判断（held_log_is_timeout）；
 # fulltest-fallback 红于撤掉 exclude_ref_dir 的调用（info/exclude），或撤掉 locate_must_walk 的 _ref 回退
+# r2 返工负向核对（拷一份 scripts/ 到 /tmp、每次换新夹具目录实测过）：fulltest-fallback 红于撤掉远端无参自动回退
+# （cmd_check 里 _remote_ref_copy_required 那个判断改成恒假：「远端原命令没自动核对同提交参考副本」）；
+# held-attempt-mark 红于 _latest_attempt_segment 改回原样返回，也红于撤掉 recover_due_held 里的 mark_held_attempt 调用
+# （两条都先红在「第 2 次是 ssh 255，却拿第 1 次的 rsync 23 结了案」）；恢复后两段都绿
+# 单跑这几段：把下面这段 python 抄成文件，参数照抄（scripts 目录、一个新目录当夹具根），设 FAC_SELFCHECK_HELD_ONLY=fulltest-fallback,held-attempt-mark
 o="$(python3 - "$H/scripts" "$T/heldfull-fixture" 2>&1 <<'PYHELDFULL'
 import contextlib, io, json, os, subprocess, sys, time
 
