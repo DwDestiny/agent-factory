@@ -867,3 +867,189 @@ ol3="$(bash "$F" add f27norm 2>&1)"; rl3=$?
 ok "#181 低估防呆软提醒：展开目录（f27dir/scripts/）与 glob（f27dir/src/**/*.py）精确按 4 个去重代码文件触发【预估偏低提醒】，跳过 _tmp/node_modules/__pycache__，新建字面文件按 1 计，越界/绝对路径安全忽略，小目录/纯文档/>=100 行不误报" $c
 rm -rf f27dir .factory/queue/f27* _tmp/factory/f27*
 clnflow
+
+# fCG. 隐性符号耦合（函数级）：替身模块记下每次调用；只认 1 跳直接边、路径归一、去重查询、总预算、auto_init 严格真值、没探成留真实原因
+# （负向核对：depth 缺省不是 1、2 跳或 nodes 凑成直接边、行号粘进 symbol、每个任务对重复查、空串 FAC_CODEGRAPH_AUTO_INIT 自动建索引、没探成原因留空，红）
+fCGdir="$T/fcg"; rm -rf "$fCGdir"; mkdir -p "$fCGdir/cgmod" "$fCGdir/bin" "$fCGdir/dag/a" "$fCGdir/dag/b" "$fCGdir/dag/c"
+cat > "$fCGdir/cgmod/codegraph.py" <<'PY'
+import json, os, time
+def _v(env, k, d=""):
+    e = dict(os.environ); e.update({str(a): str(b) for a, b in (env or {}).items()}); return e.get(k, d)
+def _log(kind, **kw):
+    with open(os.environ["FCG_LOG"], "a") as f: f.write(json.dumps([kind, kw], ensure_ascii=False) + "\n")
+def status(root, wt=None, *, timeout_s=3.0, env=None):
+    _log("status", timeout_s=timeout_s)
+    if _v(env, "FCG_MODE") == "none": return {"ok": False, "provider": "none", "fresh": False, "complete": False, "degraded_reason": "未检测到 codegraph CLI：请安装 codegraph 或设置 FAC_CODEGRAPH_BIN；当前使用内置基线"}
+    return {"ok": True, "provider": "codegraph", "fresh": True, "complete": True, "degraded_reason": ""}
+def ensure_worktree_index(root, wt=None, *, timeout_s=5.0, auto_init=False, env=None):
+    _log("ensure", auto_init=auto_init); return {"ok": True, "provider": "codegraph"}
+def impact(root, targets, *, depth=2, repos=(), wt=None, timeout_s=5.0, env=None):
+    _log("impact", targets=list(targets), depth=depth, timeout_s=timeout_s)
+    time.sleep(float(_v(env, "FCG_SLEEP", "0") or 0))
+    m = _v(env, "FCG_MODE")
+    if m == "impactexc": raise RuntimeError("boom")
+    if m == "impactfail": return {"ok": False, "provider": "none", "fresh": False, "complete": False, "degraded_reason": "codegraph impact 失败/超时：command timed out"}
+    if m == "stale": return {"ok": True, "provider": "codegraph", "fresh": False, "complete": False, "degraded_reason": "索引提交号缺失，新鲜度无法证明", "edges": []}
+    with open(_v(env, "FCG_EDGES")) as f: edges = json.load(f)
+    return {"ok": True, "provider": "codegraph", "fresh": True, "complete": True, "degraded_reason": "", "edges": edges,
+            "nodes": [{"path": "scripts/b.py", "line": 1, "symbol": "bar"}]}
+PY
+cat > "$fCGdir/bin/codegraph" <<'PY'
+#!/usr/bin/env python3
+# 假 codegraph CLI：照 scripts/codegraph.py 认的输出给（status/impact 带 indexedCommit，才证明得了新鲜）
+import json, os, subprocess, sys
+a = sys.argv[1:]
+with open(os.environ["FCG_LOG"], "a") as f: f.write(json.dumps(a) + "\n")
+head = subprocess.run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL).stdout.decode("utf-8", "replace").strip()
+if a[:1] == ["status"]:
+    if os.environ.get("FCG_MODE") == "statusfail": sys.stderr.write("boom"); sys.exit(1)
+    print(json.dumps({"ok": True, "indexedCommit": head, "complete": True}))
+elif a[:1] == ["sync"]:
+    sys.exit(0)
+elif a[:1] == ["impact"]:
+    if os.environ.get("FCG_MODE") == "impactfail": sys.stderr.write("command timed out"); sys.exit(124)
+    with open(os.environ["FCG_EDGES"]) as f: print(json.dumps({"ok": True, "indexedCommit": head, "edges": json.load(f)}))
+else:
+    sys.exit(2)
+PY
+chmod +x "$fCGdir/bin/codegraph"
+for fCGn in a b c; do printf '角色：作者\n类型：主活\n地盘：scripts/%s.py\n# %s\n\n## 判据\n- 一\n- 二\n' "$fCGn" "$fCGn" > "$fCGdir/dag/$fCGn/brief.md"; done   # 别用 n：那是 ok() 的计数器
+fCGout="$(FCG_LOG="$fCGdir/log" FCG_EDGES="$fCGdir/edges.json" python3 - "$H" "$fCGdir" <<'PY' 2>&1
+import json, os, sys
+root, fcg = os.getcwd(), sys.argv[2]
+LOG, EDGES = os.environ["FCG_LOG"], os.environ["FCG_EDGES"]
+sys.path.insert(0, fcg + "/cgmod"); import codegraph  # 先缓存替身，flow 里延迟 import 拿到的就是它
+sys.path.insert(0, sys.argv[1] + "/scripts"); import flow
+def calls(kind):
+    if not os.path.exists(LOG): return []
+    return [kw for k, kw in (json.loads(x) for x in open(LOG, encoding="utf-8")) if k == kind]
+def reset(edges=()):
+    open(LOG, "w").close(); json.dump(list(edges), open(EDGES, "w"))
+def probe(specs, edges=(), depth=None, **env):
+    reset(edges); return flow.symbol_coupling_probe(root, specs, env=env, depth=depth)
+def need(name, cond, detail=""):
+    if not cond: raise AssertionError(name + "：" + str(detail)[:600])
+    print("过 " + name)
+ON = {"FAC_CODEGRAPH": "codegraph"}
+A = {"job": "a", "territory": ["scripts/a.py"], "deps": []}
+B = {"job": "b", "territory": ["scripts/b.py"], "deps": []}
+C = {"job": "c", "territory": ["scripts/c.py"], "deps": []}
+w = lambda r: [(x["a"], x["b"], x["from_file"], x["to_file"], x["symbol"]) for x in r["warnings"]]
+
+r = probe([A, B], ["scripts/a.py::foo -> scripts/b.py::bar"], **ON)
+need("1 跳直接边", w(r) == [("a", "b", "scripts/a.py", "scripts/b.py", "bar")], w(r))
+need("impact 缺省 depth=1", [c["depth"] for c in calls("impact")] == [1, 1], calls("impact"))
+r = probe([A, B], ["scripts/b.py:9 bar -> scripts/a.py:3 foo"], **ON)
+need("反方向的边算 b -> a", w(r) == [("b", "a", "scripts/b.py", "scripts/a.py", "foo")], w(r))
+
+r = probe([A, B], ["scripts/a.py:12 run -> scripts/b.py:7 bar"], **ON)
+need("「路径:行 符号」：行号不粘进 symbol", w(r) == [("a", "b", "scripts/a.py", "scripts/b.py", "bar")], w(r))
+r = probe([A, B], [{"caller": "scripts/a.py:3 run", "callee": "scripts/b.py:9 calc"}], **ON)
+need("字典 caller/callee", w(r) == [("a", "b", "scripts/a.py", "scripts/b.py", "calc")], w(r))
+r = probe([A, B], [{"from": {"path": "scripts/a.py", "line": 3, "symbol": "run"}, "to": {"path": "scripts/b.py", "symbol": "calc"}}], **ON)
+need("字典 from/to 里再套位置字典", w(r) == [("a", "b", "scripts/a.py", "scripts/b.py", "calc")], w(r))
+r = probe([A, B], ["%s/scripts/a.py:5 f -> %s/scripts/b.py:6 g" % (root, root)], **ON)
+need("绝对路径折成仓库相对", w(r) == [("a", "b", "scripts/a.py", "scripts/b.py", "g")], w(r))
+r = probe([A, B], ["../outside/a.py:1 f -> scripts/b.py:2 g", "/etc/passwd -> scripts/b.py:2 g"], **ON)
+need("出了仓库根的路径不要", w(r) == [], w(r))
+
+two = ["scripts/a.py::foo -> scripts/mid.py::mid", "scripts/mid.py::mid -> scripts/b.py::bar"]
+r = probe([A, B], two, **ON); need("2 跳不伪报成 a -> b 直接边，nodes 里只有一头的也不拿来凑", w(r) == [] and r["graph"]["degraded_reason"] == "", w(r))
+r = probe([A, B], two, depth=2, **ON); need("调用方给了 depth=2 也只认直接边", w(r) == [] and [c["depth"] for c in calls("impact")] == [2, 2], (w(r), calls("impact")))
+r = probe([A, B], ["scripts/a.py -> scripts/b.py"], **ON); need("没符号名的边也认，symbol 留空", w(r) == [("a", "b", "scripts/a.py", "scripts/b.py", "")], w(r))
+r = probe([A, B, C, {"job": "d", "territory": ["scripts/d.py"], "deps": []}], [], **ON)
+imp = calls("impact")
+need("4 件只查 4 次（每个唯一地盘集一次），不是 N*(N-1)", len(imp) == 4 and len({tuple(c["targets"]) for c in imp}) == 4, imp)
+need("探完 0 条：原因留空", r["warnings"] == [] and r["graph"]["degraded_reason"] == "" and r["graph"]["provider"] == "codegraph", r["graph"])
+r = probe([dict(A, deps=["b"]), B], [], **ON); need("有直接依赖的任务对不查，一次 impact 都不发", w(r) == [] and calls("impact") == [] and calls("ensure") == [], calls("impact"))
+r = probe([A, dict(B, territory=["scripts/**"])], [], **ON)
+need("地盘重叠的任务对不查，一次 impact 都不发", w(r) == [] and calls("impact") == [], calls("impact"))
+reset(["scripts/a.py::foo -> scripts/b.py::bar"])
+lst = flow.symbol_coupling_warnings(root, [A, B], env=ON)
+need("symbol_coupling_warnings 只给列表，每条带 a/b/from_file/to_file/symbol", lst == [{"a": "a", "b": "b", "from_file": "scripts/a.py", "to_file": "scripts/b.py", "symbol": "bar", "detail": "codegraph impact: a -> b"}], lst)
+
+for val, want in ((None, False), ("", False), ("off", False), ("maybe", False), ("on", True), ("1", True), ("yes", True), ("TRUE", True), (" On ", True)):
+    e = dict(ON); e.pop("FAC_CODEGRAPH_AUTO_INIT", None)
+    if val is not None: e["FAC_CODEGRAPH_AUTO_INIT"] = val
+    probe([A, B], [], **e); got = [c["auto_init"] for c in calls("ensure")]
+    need("auto_init %r -> %s" % (val, want), got == [want], got)
+
+reset(); r = flow.symbol_coupling_probe(root, [A, B, C], env=dict(ON, FCG_SLEEP="0.4"), timeout_s=0.5)
+imp = calls("impact")
+need("总预算 0.5s：每组睡 0.4s，查不满 3 组就停并写明原因", len(imp) < 3 and "预算" in r["graph"]["degraded_reason"], (len(imp), r["graph"]["degraded_reason"]))
+probe([A, B], [], **dict(ON, FAC_CODEGRAPH_TIMEOUT_S="abc")); st = calls("status")[0]["timeout_s"]
+need("FAC_CODEGRAPH_TIMEOUT_S 解析不了回 3.0", 0 < st <= 3.0, st)
+
+for name, env, word in (("off", {"FAC_CODEGRAPH": "off"}, "FAC_CODEGRAPH=off"), ("未装 CLI", dict(ON, FCG_MODE="none"), "未检测到 codegraph CLI"),
+                        ("impact 失败", dict(ON, FCG_MODE="impactfail"), "codegraph impact 失败"), ("impact 抛异常", dict(ON, FCG_MODE="impactexc"), "RuntimeError"),
+                        ("索引不新鲜", dict(ON, FCG_MODE="stale"), "索引提交号缺失")):
+    r = probe([A, B], [], **env)
+    need("没探成留真实原因：" + name, w(r) == [] and word in r["graph"]["degraded_reason"], r["graph"])
+    if name in ("off", "未装 CLI"): need("关着或没装 CLI 就不去查 impact：" + name, calls("impact") == [], calls("impact"))
+print("ALL_OK")
+PY
+)"
+echo "$fCGout" | tail -9
+has "$fCGout" "ALL_OK" && fCGok=0 || fCGok=1
+[ "$fCGok" = 0 ]; ok "fCG 隐性符号耦合（函数）：只认 1 跳直接边（双向、2 跳不伪报）、真实边格式与绝对路径归一、行号不粘进符号、每地盘只查一次、总预算、auto_init 严格真值、没探成留真实原因" $fCGok
+
+# fCG2. 命令级：真 scripts/codegraph.py + 假 codegraph CLI，每次调用单独核退出码（负向核对：不带 --graph 多印一段、没探成印「无」或 JSON 原因留空、空串 FAC_CODEGRAPH_AUTO_INIT 去建索引、退出码不单独核，红）
+git -C "$fCGdir" init -q "$fCGdir/repo" && git -C "$fCGdir/repo" commit -q --allow-empty -m init
+fCGout="$(FCG_LOG="$fCGdir/log" FCG_EDGES="$fCGdir/edges.json" python3 - "$H" "$fCGdir" <<'PY' 2>&1
+import json, os, shutil, subprocess, sys
+H, fcg = sys.argv[1], sys.argv[2]
+repo, dag, LOG, EDGES = fcg + "/repo", fcg + "/dag", os.environ["FCG_LOG"], os.environ["FCG_EDGES"]
+def need(name, cond, detail=""):
+    if not cond: raise AssertionError(name + "：" + str(detail)[:600])
+    print("过 " + name)
+def cli(args, edges=(), mode="ok", path=None, **extra):
+    shutil.rmtree(repo + "/_tmp", ignore_errors=True); open(LOG, "w").close(); json.dump(list(edges), open(EDGES, "w"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FAC_CODEGRAPH")}
+    env.setdefault("FAC_CODEGRAPH", "codegraph")   # 夹具仓库太小，auto 会落到 Tier 3 不探测；要探的用例显式点名 codegraph
+    env.update({"FCG_MODE": mode, "PATH": (fcg + "/bin:" + os.environ["PATH"]) if path is None else path}); env.update(extra)
+    p = subprocess.run([sys.executable, H + "/scripts/flow.py", "split"] + args, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+def logs():
+    return [json.loads(x) for x in open(LOG, encoding="utf-8")] if os.path.exists(LOG) else []
+edge = ["scripts/a.py:12 run -> scripts/b.py:7 bar"]
+NONE = "隐性符号耦合预警：无"
+
+rc, out, err = cli(["--check-batch", "--dir", dag], edge)
+need("不带 --graph 的人类输出退 0、整段不印", rc == 0 and "隐性符号耦合预警" not in out, (rc, out[-400:], err[-300:]))
+rc, out, err = cli(["--json", "--dir", dag], edge); j = json.loads(out[out.find("{"):])
+need("不带 --graph 的 JSON 退 0、没有 graph 和预警两个键", rc == 0 and "symbol_coupling_warnings" not in j and "graph" not in j, (rc, sorted(j)))
+rc, out, err = cli(["--graph", "--json", "--dir", dag], edge); j = json.loads(out[out.find("{"):])
+need("--graph --json 退 0：预警带仓库相对路径和纯符号名", rc == 0 and [(x["a"], x["b"], x["from_file"], x["to_file"], x["symbol"]) for x in j["symbol_coupling_warnings"]] == [("a", "b", "scripts/a.py", "scripts/b.py", "bar")], (rc, out[-500:], err[-300:]))
+need("--graph --json：探成了 provider=codegraph、原因留空", j["graph"]["provider"] == "codegraph" and j["graph"]["degraded_reason"] == "" and j["graph"]["fresh"] is True, j["graph"])
+imp = [x for x in logs() if x[:1] == ["impact"]]
+need("命令行走真 codegraph.py：3 件查 3 次（每个唯一地盘一次）、都是 --depth 1", len(imp) == 3 and [x[1:3] for x in imp] == [["--depth", "1"]] * 3 and sorted(x[-1] for x in imp) == ["scripts/a.py", "scripts/b.py", "scripts/c.py"], logs())
+rc, out, err = cli(["--graph", "--dir", dag], edge)
+need("--graph 人类输出退 0：印出 a -> b 的边", rc == 0 and "a -> b：scripts/a.py -> scripts/b.py (bar)" in out and "未探测" not in out and "没查完" not in out, (rc, out[-400:]))
+rc, out, err = cli(["--graph", "--dir", dag], [])
+need("--graph 探完 0 条才印「无」", rc == 0 and NONE in out, (rc, out[-300:]))
+rc, out, err = cli(["--graph", "--dir", dag], edge, FAC_CODEGRAPH="off")
+rc2, out2, err2 = cli(["--graph", "--json", "--dir", dag], edge, FAC_CODEGRAPH="off"); j = json.loads(out2[out2.find("{"):])
+need("FAC_CODEGRAPH=off 退 0：印「未探测（FAC_CODEGRAPH=off）」、不印「无」，JSON 原因相同", rc == 0 and rc2 == 0 and "隐性符号耦合预警：未探测（FAC_CODEGRAPH=off）" in out and NONE not in out and j["graph"]["degraded_reason"] == "FAC_CODEGRAPH=off" and j["symbol_coupling_warnings"] == [], (rc, rc2, out[-300:], j.get("graph")))
+rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, FAC_CODEGRAPH="auto"); j = json.loads(out[out.find("{"):])
+need("auto 下小仓库落 Tier 3：不探测，原因写明怎么开", rc == 0 and "Tier 3" in j["graph"]["degraded_reason"] and j["graph"]["provider"] == "none" and not [x for x in logs() if x[:1] == ["impact"]], (rc, j.get("graph")))
+rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, path=os.environ["PATH"]); j = json.loads(out[out.find("{"):])
+need("没装 CLI 退 0：人类那趟和 JSON 都留安装提示，不去查 impact", rc == 0 and "codegraph CLI" in j["graph"]["degraded_reason"] and not [x for x in logs() if x[:1] == ["impact"]], (rc, j.get("graph"), logs()))
+rc, out, err = cli(["--graph", "--dir", dag], edge, path=os.environ["PATH"])
+need("没装 CLI 的人类输出印「未探测（…）」", rc == 0 and "隐性符号耦合预警：未探测（" in out and NONE not in out, (rc, out[-300:]))
+rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, mode="impactfail"); j = json.loads(out[out.find("{"):])
+need("impact 失败退 0：JSON 原因带着 impact 失败的原文", rc == 0 and "codegraph impact 失败/超时" in j["graph"]["degraded_reason"] and j["graph"]["provider"] == "codegraph", (rc, j.get("graph")))
+rc, out, err = cli(["--graph", "--dir", dag], edge, mode="impactfail")
+need("impact 失败的人类输出印「未探测（…）」、不印「无」", rc == 0 and "隐性符号耦合预警：未探测（codegraph impact 失败/超时" in out and NONE not in out, (rc, out[-300:]))
+rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, FAC_CODEGRAPH_AUTO_INIT="")
+need("FAC_CODEGRAPH_AUTO_INIT=（空串）退 0：不去建索引（没有 sync）", rc == 0 and not [x for x in logs() if x[:1] == ["sync"]] and os.path.isdir(repo + "/.codegraph") is False, (rc, logs()))
+rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, FAC_CODEGRAPH_AUTO_INIT="on")
+need("对照：写 on 才自动建索引（有 sync）", rc == 0 and [x for x in logs() if x[:1] == ["sync"]] == [["sync"]], (rc, logs(), out[-300:]))
+rc, out, err = cli(["--graph", "--dir", "/nonexistent"])
+need("对照：退出码不是 0 的照样单独核（目录不存在退 2）", rc == 2 and "没有这个任务书目录" in out + err, (rc, out, err))
+print("ALL_OK")
+PY
+)"
+echo "$fCGout" | tail -9
+has "$fCGout" "ALL_OK" && fCGok=0 || fCGok=1
+[ "$fCGok" = 0 ]; ok "fCG2 隐性符号耦合（命令）：不带 --graph 零多余行；带 --graph 探完才印「无」，off/没装 CLI/impact 失败印「未探测（…）」且 JSON 留真实原因；空串 FAC_CODEGRAPH_AUTO_INIT 不建索引；每次调用单独核退出码" $fCGok
+rm -rf "$fCGdir"
