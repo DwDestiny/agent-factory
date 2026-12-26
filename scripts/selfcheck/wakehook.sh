@@ -1885,3 +1885,92 @@ print("wakehook separate-git-dir ok")
 PYWLSEP
 r=$?; [ $r = 0 ] || cat "$T/wlsep.out"
 ok "--separate-git-dir 真仓：fulltest.project_root 落在真主工作树（不是独立 gitdir、也不是它的上一级），普通仓口径不变；hook stop 在跑无监听三格式照常拦、队空水位线落后非文档直推照常拦并透出补救命令；fulltest waterline 与 fac health 的水位线行也读对根" $r
+
+# wakes 单例覆写回归
+python3 - "$T" "$H/scripts" <<'PY' > "$T/wk-singleton.out" 2>&1
+import json, os, sys, time
+T, scripts = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scripts)
+import wakes, pump
+root = os.path.join(T, "wksingle")
+import shutil
+shutil.rmtree(root, ignore_errors=True)
+os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+os.makedirs(os.path.join(root, ".factory", "queue"), exist_ok=True)
+# 1. append_event 两次不同文案 -> 1 条，最新 4 件，count==2
+st = pump.load_state(root)
+r1 = wakes.append_event(root, st, "", "该合一批", "待合并攒到 3 件（a、b、c）")
+r2 = wakes.append_event(root, st, "", "该合一批", "待合并攒到 4 件（a、b、c、d）")
+assert r1 is True and r2 is False, (r1, r2)
+rows = [json.loads(x) for x in open(os.path.join(root, ".factory", "pump", "events.jsonl")) if x.strip()]
+assert len(rows) == 1, len(rows)
+assert rows[0]["action"] == "待合并攒到 4 件（a、b、c、d）", rows[0]["action"]
+assert int(rows[0]["count"]) == 2, rows[0]["count"]
+# 2. 读完游标前进后再写 -> 新行
+wakes.mark_read(root, rows[0]["id"])
+st2 = pump.load_state(root)
+r3 = wakes.append_event(root, st2, "", "该合一批", "待合并攒到 5 件（a、b、c、d、e）")
+assert r3 is True, r3
+rows2 = [json.loads(x) for x in open(os.path.join(root, ".factory", "pump", "events.jsonl")) if x.strip()]
+assert len(rows2) == 2, len(rows2)
+# 3. pending 连续两文案 -> 仅 1 条最新且 count==2
+root2 = os.path.join(T, "wkpend")
+shutil.rmtree(root2, ignore_errors=True)
+os.makedirs(os.path.join(root2, ".factory", "pump"), exist_ok=True)
+os.makedirs(os.path.join(root2, ".factory", "queue"), exist_ok=True)
+st3 = pump.load_state(root2)
+ps = wakes.ProjectState(root2, now=time.time())
+wakes._pending_put_locked(root2, st3, "", "该合一批", "first", ps, time.time())
+wakes._pending_put_locked(root2, st3, "", "该合一批", "second", ps, time.time())
+pend = wakes._read_pending(root2)
+assert len(pend) == 1, len(pend)
+assert pend[0]["action"] == "second" and int(pend[0]["count"]) == 2, pend
+# 4. effective_events 两历史未读 -> 1 条最新 + 合并 count；不误合并队列空了
+root3 = os.path.join(T, "wkeff")
+shutil.rmtree(root3, ignore_errors=True)
+os.makedirs(os.path.join(root3, ".factory", "pump"), exist_ok=True)
+os.makedirs(os.path.join(root3, ".factory", "queue"), exist_ok=True)
+p = os.path.join(root3, ".factory", "pump", "events.jsonl")
+with open(p, "w", encoding="utf-8") as f:
+    f.write(json.dumps({"id":1,"t":"2026-01-01T00:00:01Z","job":"","reason":"该合一批","action":"3 件","count":1,"last":"2026-01-01T00:00:01Z","snap":{"ready_jobs":["j2"]}}, ensure_ascii=False)+"\n")
+    f.write(json.dumps({"id":2,"t":"2026-01-01T00:00:02Z","job":"","reason":"该合一批","action":"4 件","count":1,"last":"2026-01-01T00:00:02Z","snap":{"ready_jobs":["j2"]}}, ensure_ascii=False)+"\n")
+    f.write(json.dumps({"id":3,"t":"2026-01-01T00:00:03Z","job":"","reason":"队列空了","action":"x","count":1,"last":"2026-01-01T00:00:03Z"}, ensure_ascii=False)+"\n")
+os.makedirs(os.path.join(root3, ".factory", "queue"), exist_ok=True)
+with open(os.path.join(root3, ".factory", "queue", "ready.tsv"), "w") as f:
+    f.write("1\tj2\n")
+eff, exp = wakes.effective_events(root3)
+he = [e for e in eff if e.get("reason") == "该合一批"]
+assert len(he) == 1, [e.get("reason") for e in eff]
+assert he[0]["id"] in (2, "2") and int(he[0]["count"]) == 2, he
+assert he[0]["action"] == "4 件", he[0]["action"]
+qk = [e for e in eff if e.get("reason") == "队列空了"]
+assert len(qk) == 1, [e.get("reason") for e in eff]
+# 5. 老账本 2 条历史未读（id=1 3 件、id=2 4 件）再 append_event 写 5 件 -> 改的是 id 最大的那条：
+#    effective_events 仍 1 条、最新 5 件、count==3（改了最老那条的话，最新一条还是旧话 4 件）
+#    t 取当下：写死的老时间会被算成「没人读」而走暂存，就测不到账本这一支
+root4 = os.path.join(T, "wkdup")
+shutil.rmtree(root4, ignore_errors=True)
+os.makedirs(os.path.join(root4, ".factory", "pump"), exist_ok=True)
+os.makedirs(os.path.join(root4, ".factory", "queue"), exist_ok=True)
+now5 = time.time()
+p4 = os.path.join(root4, ".factory", "pump", "events.jsonl")
+with open(p4, "w", encoding="utf-8") as f:
+    f.write(json.dumps({"id":1,"t":wakes.iso(now5),"job":"","reason":"该合一批","action":"3 件","count":1,"last":wakes.iso(now5),"snap":{"ready_jobs":["j2"]}}, ensure_ascii=False)+"\n")
+    f.write(json.dumps({"id":2,"t":wakes.iso(now5),"job":"","reason":"该合一批","action":"4 件","count":1,"last":wakes.iso(now5),"snap":{"ready_jobs":["j2"]}}, ensure_ascii=False)+"\n")
+with open(os.path.join(root4, ".factory", "queue", "ready.tsv"), "w") as f:
+    f.write("1\tj2\n")
+st5 = pump.load_state(root4)
+r5 = wakes.append_event(root4, st5, "", "该合一批", "待合并攒到 5 件（a、b、c、d、e）", now=now5)
+assert r5 is False, r5
+rows4 = [json.loads(x) for x in open(p4, encoding="utf-8") if x.strip()]
+assert len(rows4) == 2, rows4
+assert rows4[0]["action"] == "3 件" and int(rows4[0]["count"]) == 1, rows4[0]
+assert rows4[1]["id"] == 2 and "5 件" in rows4[1]["action"] and int(rows4[1]["count"]) == 2, rows4[1]
+eff4, _ = wakes.effective_events(root4, now=now5)
+assert len(eff4) == 1 and eff4[0].get("reason") == "该合一批", eff4
+assert "5 件" in eff4[0]["action"], eff4[0]["action"]
+assert int(eff4[0]["count"]) == 3, eff4[0]["count"]
+print("OK")
+PY
+r=$?; [ $r = 0 ] || cat "$T/wk-singleton.out"
+ok "wakes 单例覆写·append_event 两次不同文案仍 1 条最新 4 件 count=2；读完后新行；pending 仅 1 条 count=2；effective_events 历史 2 条折叠为 1 条 (最新 id+合并 count) 且不误合并队列空了；老账本 2 条历史未读 (3 件/4 件) 再写 5 件改的是 id 最大那条，effective_events 1 条 5 件 count=3" $r
