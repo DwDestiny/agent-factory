@@ -24,6 +24,7 @@ EVENTS_MAX = 1024 * 1024
 QUIET_S = 1800.0   # 主控多久没读（秒）：超过了同样的事只暂存，不再往账里加；有人读了再按当时的状态生成
 RUNNING_GRACE_S = 120.0   # running/ 登记刚写这么久的先不当死登记清
 KEY_ORDER = ("id", "t", "job", "reason", "action", "state", "thing", "cat", "level", "snap", "count", "last")
+SINGLETON_PROJECT_REASONS = ("该合一批",)
 
 
 def _env_float(name, default):
@@ -1047,8 +1048,35 @@ def touch_reader(root):
 def _pending_put_locked(root, st, job, reason, action, ps, now, level="", cat=""):
     pend = _read_pending(root)
     job = str(job or "")
+    singleton = (not job) and reason in SINGLETON_PROJECT_REASONS
     fp = wake_fingerprint(reason, action)
     notice = is_notice({"job": job, "reason": reason, "action": action, "level": level, "cat": cat})
+    if singleton:
+        # 项目级单例原因（如 "该合一批"）：同 reason 只留一条，用最新 action/snap/last 覆写，累加 count
+        matches = [x for x in pend if not str(x.get("job") or "") and x.get("reason") == reason]
+        if matches:
+            found = matches[0]
+            found["action"] = action
+            found["snap"] = ps.snapshot(job)
+            found["last"] = iso(now)
+            if level:
+                found["level"] = level
+            if cat:
+                found["cat"] = cat
+            try:
+                total = sum(int(x.get("count", 1) or 1) for x in matches)
+            except (TypeError, ValueError):
+                total = len(matches)
+            found["count"] = total + 1
+            gone = {id(x) for x in matches[1:]}
+            pend[:] = [x for x in pend if id(x) not in gone]
+            _write_pending(root, pend)
+            return
+        fresh = {"job": job, "reason": reason, "action": action, "t": iso(now), "last": iso(now), "count": 1,
+                 "level": level, "cat": cat, "snap": ps.snapshot(job)}
+        pend.append(fresh)
+        _write_pending(root, pend)
+        return
     mine = [x for x in pend if str(x.get("job") or "") == job] if job else \
         [x for x in pend if not str(x.get("job") or "") and wake_fingerprint(x.get("reason", ""), x.get("action", "")) == fp]
     fresh = {"job": job, "reason": reason, "action": action, "t": iso(now), "last": iso(now), "count": 1,
@@ -1098,13 +1126,19 @@ def append_event(root, st, job, reason, action, level="", cat="", now=None, mate
             _materialize_pending_locked(root, st, now=now, ps=ps)
         # 同一件活同一句话还没读：只更新次数和最后时间（哪怕超了一小时）
         fp = wake_fingerprint(reason, action)
-        for r in all_rows(root):
-            if _as_int(r.get("id"), 0) <= read_cursor(root):
-                continue
-            if str(r.get("job") or "") != job:
-                continue
-            if wake_fingerprint(r.get("reason", ""), r.get("action", "")) != fp:
-                continue
+        singleton = (not job) and reason in SINGLETON_PROJECT_REASONS
+        same = [r for r in all_rows(root)
+                if _as_int(r.get("id"), 0) > read_cursor(root) and str(r.get("job") or "") == job]
+        if singleton:
+            same = [r for r in same if r.get("reason") == reason]
+        else:
+            same = [r for r in same if wake_fingerprint(r.get("reason", ""), r.get("action", "")) == fp]
+        r = None
+        if same:
+            # 单例原因按 reason 认、话会被换成最新的：老账本里留了几条未读的，只能改 id 最大的那条。
+            # effective_events 挑文案看的就是最大 id；改了最老的那条，旧话还留在最新那条里
+            r = max(same, key=lambda x: _as_int(x.get("id"), 0)) if singleton else same[0]
+        if r is not None:
             new = dict(r)
             try:
                 oldn = int(r.get("count", 1) or 1)
@@ -1112,6 +1146,9 @@ def append_event(root, st, job, reason, action, level="", cat="", now=None, mate
                 oldn = 1
             new["count"] = oldn + 1
             new["last"] = iso(now)
+            if singleton:
+                new["action"] = action
+                new["snap"] = ps.snapshot(job)
             _update_row_by_id(root, r.get("id"), new)
             if isinstance(st, dict):
                 st.setdefault("ev_dedupe", {})[job + "\x00" + str(reason)] = {"content": fp, "t": now}
@@ -1159,10 +1196,15 @@ def effective_events(root, rows=None, ps=None, now=None):
             x["_why"] = why
             expired.append(x)
     # 同一句话聚合（老账本里可能直接写了好多行一样的）：按 job + 句子指纹
+    # 项目级单例原因（如 "该合一批"）：按 job + reason 聚合，action 变了也算同一件，只留最新一条
     grouped = {}
     order = []
     for r in valid:
-        key = (str(r.get("job") or ""), wake_fingerprint(r.get("reason", ""), r.get("action", "")))
+        job = str(r.get("job") or "")
+        if (not job) and r.get("reason") in SINGLETON_PROJECT_REASONS:
+            key = (job, "SINGLETON:" + str(r.get("reason") or ""))
+        else:
+            key = (job, wake_fingerprint(r.get("reason", ""), r.get("action", "")))
         if key not in grouped:
             x = dict(r)
             try:
@@ -1178,12 +1220,15 @@ def effective_events(root, rows=None, ps=None, now=None):
             except (TypeError, ValueError):
                 n = 1
             g["count"] = int(g.get("count", 1) or 1) + n
-            lt = parse_time(r.get("last")) or parse_time(r.get("t")) or 0
-            glt = parse_time(g.get("last")) or parse_time(g.get("t")) or 0
-            if lt > glt:
-                g["last"] = r.get("last") or r.get("t")
-            if _as_int(r.get("id"), 0) > _as_int(g.get("id"), 0):
+            r_rank = (_as_int(r.get("id"), 0), parse_time(r.get("last")) or parse_time(r.get("t")) or 0)
+            g_rank = (_as_int(g.get("id"), 0), parse_time(g.get("last")) or parse_time(g.get("t")) or 0)
+            if r_rank > g_rank:
                 g["id"] = r.get("id")
+                g["last"] = r.get("last") or r.get("t")
+                g["t"] = r.get("t") if r.get("t") is not None else g.get("t")
+                g["action"] = r.get("action")
+                if "snap" in r:
+                    g["snap"] = r.get("snap")
     eff = []
     if True:
         # 同一件活只留最新一条（job 非空）；job 为空的按不同的话各留一条
