@@ -3617,9 +3617,9 @@ print("%d %d" % (hi,pend))' "$CFG" 2>/dev/null || :)"
     line="在跑：${job}（${role}）$([ -n "$t0" ] && echo "$(( ($(date +%s)-t0)/60 )) 分钟" || echo "时间不知多久")${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"
     rlines="${rlines}${line}"$'\n'; done
   ui_emit run green "本仓：在跑 ${rnum} 件，排队 ${qnum} 件${qnames:+（${qnames}）}"
-  # 作者:验收在跑不足 2:1（两边加起来 ≥2 件才算失衡）：验收占着并发，作者的活排不进来。只提醒一行，不改退出码，--json 不加字段
+  # 作者:审验在跑不足 2:1（审验 = 审查 + 验收，两边加起来 ≥2 件才算失衡）：审验占着并发，作者的活排不进来。只提醒一行，不改退出码，--json 不加字段
   if [ "$h_json" = 0 ] && [ $((r_auth + r_acc)) -ge 2 ] && [ "$r_auth" -lt $((2 * r_acc)) ]; then
-    ui_emit res yellow "作者:验收在跑 ${r_auth}:${r_acc}，不足 2:1：验收占着并发、作者新活排不进；先把在跑的验收收掉再派作者，或给验收降并发"
+    ui_emit res yellow "作者:审验在跑 ${r_auth}:${r_acc}，不足 2:1（审验 = 审查 + 验收）：审验占着并发、作者新活排不进；先把在跑的审验收掉再派作者，或给审验降并发"
   fi
   while IFS= read -r rl; do [ -n "$rl" ] && ui_emit run green "$rl"; done <<<"$rlines"
   for g in $(engines); do cw="$(cooling "$g")" && ui_emit res yellow "额度用完：${g}，${cw}。新活先派别家"; done

@@ -1333,20 +1333,20 @@ ok "v015b2-garden-gates：fac swept 把“待园丁 PR”没提交号/PR 号、�
 if [ -f "$T/wsave/weeds.md" ]; then cp "$T/wsave/weeds.md" .factory/weeds.md; else rm -f .factory/weeds.md; fi
 rm -rf "_tmp/factory/$SLN" "$T/wsave"
 
-# 36. v015b2-garden-gates：fac health 作者:验收在跑不足 2:1 时提醒一行（退出码不变，--json 不多字段）；配比够或没在跑时不提醒
+# 36. v015b2-garden-gates：fac health 作者:审验在跑不足 2:1 时提醒一行（退出码不变，--json 不多字段）；配比够或没在跑时不提醒
 mkdir -p _tmp/factory/running; mv _tmp/factory/running "$T/runsave" 2>/dev/null; mkdir -p _tmp/factory/running
 mkrun() { printf '%s\t%s\t%s\t%s\t%s\t%s\tt\n' "$$" "$1" "$2" "$T/r/_tmp/wt-x" "$T/o" "$(date +%s)" > "_tmp/factory/running/$1-1"; }
-mkrun hra1 作者; mkrun hrv1 验收; mkrun hrv2 验收
+mkrun hra1 作者; mkrun hrv1 验收; mkrun hrv2 审查   # 第二个数把审查也算进去：1 作者 : 审验 2（验收 1 + 审查 1）
 FAKE_MAIN=success TMPDIR="$T" bash "$F" health --full > "$T/hratio.out" 2>&1; a=$?
 FAKE_MAIN=success TMPDIR="$T" bash "$F" health --json > "$T/hratio.json" 2>&1; b=$?
 rm -f _tmp/factory/running/*; mkrun hrb1 作者; mkrun hrb2 作者; mkrun hrb3 验收
 FAKE_MAIN=success TMPDIR="$T" bash "$F" health --full > "$T/hratio2.out" 2>&1; c=$?
 rm -f _tmp/factory/running/*; rmdir _tmp/factory/running; [ -d "$T/runsave" ] && mv "$T/runsave" _tmp/factory/running
 python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/hratio.json" 2>/dev/null; pj=$?
-[ "$a" = "$c" ] && has "$(cat "$T/hratio.out")" '作者:验收在跑 1:2，不足 2:1' && has "$(cat "$T/hratio.out")" '本仓：在跑 3 件' && [ "$b" = "$a" ] && [ "$pj" = 0 ] && ! has "$(cat "$T/hratio.json")" '不足 2:1' \
+[ "$a" = "$c" ] && has "$(cat "$T/hratio.out")" '作者:审验在跑 1:2，不足 2:1（审验 = 审查 + 验收）' && has "$(cat "$T/hratio.out")" '本仓：在跑 3 件' && [ "$b" = "$a" ] && [ "$pj" = 0 ] && ! has "$(cat "$T/hratio.json")" '不足 2:1' \
   && has "$(cat "$T/hratio2.out")" '本仓：在跑 3 件' && ! has "$(cat "$T/hratio2.out")" '不足 2:1'; r=$?
-[ "$r" = 0 ] || { echo "--health 配比 a=$a b=$b pj=$pj c=$c--"; grep -n '作者:验收\|在跑' "$T/hratio.out" | head -5; tail -3 "$T/hratio.out"; }
-ok "v015b2-garden-gates：fac health 在跑 作者 1 : 验收 2 时提醒“作者:验收在跑 1:2，不足 2:1”，提醒前后退出码相同、--json 仍是合法 JSON 且不带这行；作者 2 : 验收 1 不提醒" "$r"
+[ "$r" = 0 ] || { echo "--health 配比 a=$a b=$b pj=$pj c=$c--"; grep -n '作者:审验\|在跑' "$T/hratio.out" | head -5; tail -3 "$T/hratio.out"; }
+ok "v015b2-garden-gates：fac health 在跑 作者 1 : 审验 2（验收 1 + 审查 1）时提醒“作者:审验在跑 1:2，不足 2:1”（审验 = 审查 + 验收，数字对得上），提醒前后退出码相同、--json 仍是合法 JSON 且不带这行；作者 2 : 验收 1 不提醒" "$r"
 
 # 37. v015b2-garden-gates 返工：fac swept 照真实 .factory/weeds.md 的表格读——表格行只看状态列（最后一列），「出现记录」列里一串历史提交哈希不算已修的凭据；列表行只看状态那一句。
 #     状态栏写“待园丁 PR”、最近 ≥3 次巡园都点名的类列进挂账；状态栏带 PR #208 / 提交号、列表行状态后带 PR 号、点名不够 3 次的都不列
