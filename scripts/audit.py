@@ -4,6 +4,7 @@ import glob, json, os, re, sys, time
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import forms  # noqa: E402
 import metrics  # noqa: E402
 try:   # scripts/report.py：统一复盘的验收行剔除口径；隔离夹具没拷它时用下面的同口径回退
     import report as report_mod  # noqa: E402
@@ -190,7 +191,7 @@ def tsv(p):
 
 
 def sample(fd, n, grader):
-    """抽几件干完、没打过分、不是打分那家做的活。没跑成的排前面。"""
+    """抽几件干完、没打过分、不是打分那家做的活。没跑成的排前面；远程环境失败、额度耗尽、超时未起跑和空轮不抽。"""
     import random
     done = {(r[2], r[3], r[0]) for r in tsv(f"{fd}/grades.tsv") if len(r) > 3}
     last = {}
@@ -199,13 +200,21 @@ def sample(fd, n, grader):
     week, pool = time.time() - 7 * 86400, []
     for (job, eng), d in last.items():
         out = f"{fd}/{job}/out-{eng}"
-        if d.get("role") not in ("作者", "验收") or eng == grader or not os.path.exists(f"{out}/stdout.txt"):
+        stdout = f"{out}/stdout.txt"
+        if d.get("role") not in ("作者", "验收") or eng == grader or not os.path.exists(stdout):
             continue
         if stamp({"timestamp": d.get("t", "")}) < week or (job, eng, d.get("t")) in done:
             continue
+        raw = f"{out}/raw.ndjson"
+        empty_round = forms.blank_stdout_file(stdout) and (not os.path.isfile(raw) or os.path.getsize(raw) == 0)
+        if d.get("rc") in (73, 75, 76, 124) or os.path.exists(f"{out}/quota-exhausted.txt") or empty_round:
+            continue
         pool.append((d.get("rc") == 0, random.random(), d, out))
     for _, _, d, out in sorted(pool, key=lambda x: x[:2])[: int(n)]:
-        print("\t".join([d["job"], d["engine"], d["t"], d.get("ver") or "没记版本", f"{fd}/{d['job']}/brief.run.md", out]))
+        full = f"{out}/brief.full.md"
+        # 若该轮目录已有 brief.full.md（如外部派工盒留存的当轮全本）则优先用它，否则回退 brief.run.md。
+        brief = full if os.path.isfile(full) and os.path.getsize(full) > 0 else f"{fd}/{d['job']}/brief.run.md"
+        print("\t".join([d["job"], d["engine"], d["t"], d.get("ver") or "没记版本", brief, out]))
 
 
 DIMS, MARKS = ("要求", "效率", "规矩"), ("过", "不过", "说不准")

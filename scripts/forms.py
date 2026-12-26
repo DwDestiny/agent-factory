@@ -383,6 +383,90 @@ def shell_words(args):
     return " ".join(shlex.quote(x) for x in args)
 
 
+def shell_tokens(command, depth=0):
+    """按 shell 词法拆词；引号里包着的嵌套命令也往下拆一层，重定向/&& 连写也能分开。"""
+    try:
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words = list(lex)
+    except (TypeError, ValueError):
+        try:
+            words = shlex.split(command, posix=True)
+        except ValueError:
+            return None
+    out = []
+    for word in words:
+        out.append(word)
+        if depth < 4 and re.search(r"\s", word):
+            nested = shell_tokens(word, depth + 1)
+            if nested:
+                out.extend(nested)
+    return out
+
+
+def tmp_path_candidate(word, wt):
+    word = word.strip("`")
+    if "=" in word:
+        word = word.split("=", 1)[1]
+    if word in ("$PWD", "${PWD}"):
+        word = wt
+    elif word.startswith("$PWD/") or word.startswith("${PWD}/"):
+        word = wt + word.replace("${PWD}", "$PWD", 1)[4:]
+    if not word or word.startswith("-") or "$" in word or "*" in word or "?" in word or "[" in word:
+        return ""
+    return word
+
+
+PATH_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-+@%~,")
+TMP_COMPONENT_RE = re.compile(r"(?<![A-Za-z0-9_])_tmp(?=/|$)")
+
+
+def path_in_tmp(candidate, wt, bases):
+    candidate = candidate if os.path.isabs(candidate) else os.path.join(wt, candidate)
+    candidate = os.path.normpath(candidate)
+    for c in (candidate, os.path.realpath(candidate)):
+        for b in bases:
+            try:
+                if os.path.commonpath((b, c)) == b:
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
+def embedded_tmp_paths(command):
+    """从代码片段/引号里抽出含 _tmp 分量的路径，交给 path_in_tmp 按工作树归一化判断。"""
+    out = []
+    for m in TMP_COMPONENT_RE.finditer(command):
+        start = m.start()
+        while start > 0 and command[start - 1] in PATH_CHARS:
+            start -= 1
+        end = m.end()
+        while end < len(command) and command[end] in PATH_CHARS:
+            end += 1
+        out.append(command[start:end])
+    return out
+
+
+def command_depends_tmp(command, wt):
+    """命令明显引用工作树 _tmp/ 时不能靠排除了 _tmp 的树指纹复用；解析不了按引用算，宁可重跑。"""
+    words = shell_tokens(command)
+    if words is None:
+        return True
+    base = os.path.normpath(os.path.join(wt, "_tmp"))
+    bases = {base, os.path.realpath(base)}
+    candidates = []
+    for word in words:
+        word = tmp_path_candidate(word, wt)
+        if word:
+            candidates.append(word)
+    candidates.extend(embedded_tmp_paths(command))
+    for candidate in candidates:
+        if path_in_tmp(candidate, wt, bases):
+            return True
+    return False
+
+
 def tail_bytes(path, limit):
     size = os.path.getsize(path)
     with open(path, "rb") as f:
@@ -408,6 +492,10 @@ def blank_stdout_file(path):
         return False
 
 
+def has_blank_stdout_error(errors):
+    return any(isinstance(e, str) and ("stdout 为空" in e or "输出为空" in e) for e in errors or [])
+
+
 def write_check_log(path, command, rc, elapsed, commit, tree, output, total_size):
     head = [
         "命令：%s" % command,
@@ -426,11 +514,31 @@ def write_check_log(path, command, rc, elapsed, commit, tree, output, total_size
     atomic_write(path, text)
 
 
+def reusable_check(item, command, commit, tree, wt):
+    """同轮同树同命令、上次机器记录已过的 check：证据还在就能复用，不在本轮重复烧一遍重命令。"""
+    if not isinstance(item, dict) or item.get("source") != "check" or item.get("status") != "PASS":
+        return False
+    chk = item.get("check")
+    if not isinstance(chk, dict) or chk.get("command") != command or chk.get("exit_code") != 0:
+        return False
+    if item.get("commit") != commit or item.get("tree") != tree or chk.get("commit") != commit or chk.get("tree") != tree:
+        return False
+    rel, _real, why = norm_evidence(item.get("evidence"), wt)
+    return bool(rel) and not why
+
+
 def run_check(cfg, args):
     wt = os.getcwd()
     crits = criteria_map(cfg)
+    force = False
+    if args and args[0] == "--force":
+        force = True
+        args = args[1:]
+    if len(args) > 1 and args[1] == "--force":
+        force = True
+        args = args[:1] + args[2:]
     if len(args) < 3 or args[1] != "--":
-        return bad(["用法：form check <A编号> -- <命令>", "例：form check A1 -- python3 -m pytest tests/test_x.py"])
+        return bad(["用法：form check [--force] <A编号> -- <命令>（或 form check <A编号> --force -- <命令>）", "例：form check A1 -- python3 -m pytest tests/test_x.py"])
     aid, cmdargs = args[0], args[2:]
     if aid not in crits:
         return bad(["没有这个判据编号：%s；这件任务书里的编号：%s" % (aid, "、".join(sorted(crits, key=numkey)) or "（没有）")])
@@ -439,6 +547,14 @@ def run_check(cfg, args):
         return bad(["%s 是[%s]，不能用 form check 代替看；用 form item %s PASS|FAIL|SKIP --got \"看到什么\" --evidence <路径>" % (aid, crit.get("kind"), aid)])
     commit = current_commit(wt)
     tree = tree_fingerprint(wt)
+    command = shell_words(cmdargs)
+    depends_tmp = command_depends_tmp(command, wt)
+    if not force and not depends_tmp:
+        with locked_state(wt, cfg) as st:
+            old = st.get("items", {}).get(aid)
+            if reusable_check(old, command, commit, tree, wt):
+                print("%s PASS：同树同命令上次已退出 0，复用证据 %s；要重跑加 --force。若命令依赖 `_tmp/` 等被忽略文件请加 `--force`。" % (aid, old.get("evidence")))
+                return 0
     ev = evidence_dir(wt)
     os.makedirs(ev, exist_ok=True)
     logrel = "_tmp/evidence/form-check-%s-%s-%s.log" % (aid, int(time.time() * 1000), os.getpid())
@@ -464,7 +580,7 @@ def run_check(cfg, args):
         os.unlink(rawpath)
     except OSError:
         pass
-    write_check_log(logpath, shell_words(cmdargs), rc, elapsed, commit, tree, output, total_size)
+    write_check_log(logpath, command, rc, elapsed, commit, tree, output, total_size)
     tail = output.decode("utf-8", "replace")[-MAX_TAIL:]
     got = "退出 %s，用时 %.3f 秒；输出末尾：%s" % (rc, elapsed, tail[-600:])
     item = {
@@ -479,7 +595,7 @@ def run_check(cfg, args):
         "tree": tree,
         "check": {
             "recorded_by": "form check",
-            "command": shell_words(cmdargs),
+            "command": command,
             "exit_code": rc,
             "duration_seconds": round(elapsed, 3),
             "output_tail": tail,
@@ -702,6 +818,11 @@ def validate_result(res, criteria, wt, job, step, round_id, state=None, parse_er
     fdup = sorted({x for x in fids if fids.count(x) > 1}, key=numkey)
     if fdup:
         errors.append("问题编号重复：%s" % "、".join(fdup))
+    if step == "review" and res.get("status") == "PASS":
+        serious = [row for row in findings if isinstance(row, dict) and canonical_severity(row.get("severity")) in ("阻断", "中")]
+        if serious:
+            desc = "、".join("%s（%s）" % (row.get("id") or "?", canonical_severity(row.get("severity"))) for row in serious[:8])
+            errors.append("审查记了阻断/中级问题（%s），不能交 PASS；改成 FAIL" % desc)
     machine = res.get("machine")
     if not isinstance(machine, dict):
         errors.append("machine 一格缺失或不是表：这格由 form submit 写，不能手补")
@@ -784,7 +905,7 @@ def show_status(cfg):
 
 def worker_main(args):
     if not args or args[0] in ("help", "-h", "--help"):
-        print("用法：form check <A编号> -- <命令>\n"
+        print("用法：form check [--force] <A编号> -- <命令>\n"
               "      form item <A编号> PASS|FAIL|SKIP --got \"看到什么\" --evidence <路径>\n"
               "      form finding <F编号> --criterion <A编号> --severity <阻断|中|轻> --category <界面|逻辑|缺功能|交互|文案|安全> --where <文件:行 或 页面> --what \"问题\" --expect \"应该怎样\"\n"
               "      form submit PASS|FAIL|BLOCKED|ENV --why \"一句话说明\" [--notes \"备注\"]\n"
@@ -1051,7 +1172,8 @@ def collect_result(ns):
             cand = os.path.join(os.path.dirname(out_abs), "stdout.txt")
             if os.path.exists(cand):
                 stdout_path = cand
-    if stdout_path and os.path.isfile(stdout_path) and blank_stdout_file(stdout_path):
+    blank_stdout = bool(stdout_path and os.path.isfile(stdout_path) and blank_stdout_file(stdout_path))
+    if blank_stdout:
         errors.append("工人 stdout 为空，未产生有效本轮交付：%s" % stdout_path)
     if raw is not None:
         verrs, vmis = validate_result(raw, criteria, wt, ns.job, ns.step, ns.round, state, parse_errors=brief_parse_errors)
@@ -1073,7 +1195,7 @@ def collect_result(ns):
         # 旧表被忽略时 source 已回到 none，这里就按散文兜底或 source=none 走
         if source == "form":
             machine, items, findings, status, why, notes = {}, [], [], "BLOCKED", "", ""
-        elif ns.prose_verdict:
+        elif ns.prose_verdict and not blank_stdout:
             source = "prose"
             machine, items, findings = {}, [], []
             status = prose_status(ns.prose_verdict)
@@ -1083,9 +1205,11 @@ def collect_result(ns):
             source = "none"
             machine, items, findings = {}, [], []
             status = "BLOCKED"
-            why = "工人没交结果表；代码和报告照这一版照旧收"
+            why = "工人输出为空（0B），未产生有效交付" if blank_stdout else "工人没交结果表；代码和报告照这一版照旧收"
             notes = ""
     valid = not errors
+    if not valid:
+        status = "BLOCKED"
     out = {"v": RESULT_V, "job": ns.job, "step": ns.step, "round": ns.round, "commit": commit,
            "status": status, "items": items, "findings": findings, "why": why, "notes": notes,
            "files": files, "source": source, "valid": valid, "errors": errors, "mismatches": mismatches,
@@ -1209,7 +1333,24 @@ def cmd_mark_prose(args):
     if err or not isinstance(res, dict):
         return 1
     # 工人填的表、验收收活时定的判定都不动；只有按报告现认出来的可以跟着报告改
-    if res.get("source") == "form" or (res.get("source") == "prose" and (res.get("step") == "accept" or res.get("status") == prose_status(verdict))):
+    if res.get("source") == "form":
+        return 0
+    stdout = os.path.join(os.path.dirname(os.path.abspath(path)), "stdout.txt")
+    if os.path.isfile(stdout) and blank_stdout_file(stdout):
+        res["source"] = "none"
+        res["status"] = "BLOCKED"
+        res["why"] = "工人输出为空（0B），未产生有效交付"
+        res["valid"] = False
+        msg = "工人 stdout 为空，未产生有效本轮交付"
+        errs = res.get("errors")
+        if isinstance(errs, list):
+            if not has_blank_stdout_error(errs):
+                errs.append(msg)
+        else:
+            res["errors"] = [msg]
+        atomic_write(path, canonical(res) + "\n")
+        return 0
+    if res.get("source") == "prose" and (res.get("step") == "accept" or res.get("status") == prose_status(verdict)):
         return 0
     res["source"] = "prose"
     res["status"] = prose_status(verdict)
