@@ -165,8 +165,8 @@ q2="$(FAC_ENGINES='enga enga-fast engb' bash "$F" next 调研 2>/dev/null | cut 
 rm -f "$EN/enga-fast" "$CF/cooldown/enga"; rm -rf "$CF/engine-faults"
 [ "$q1r$q2r" = 00 ] && [ "$q1" = enga-fast ] && [ "$q2" = engb ]; ok "额度不连坐同一家别档；工人故障才按家连坐（${q1}/${q2}）" $?
 
-# 2d. 免费引擎冷却刚过点：首件单飞试跑，同拍第二件改派异家不双派撞墙；试跑成功后新活照常再用这家
-#     （负向核对：解冻后不看 inflight/租约，第二件也进 out-freea，红；成功后还占着，solo3 进不了 out-freea，红）
+# 2d. 免费引擎冷却刚过点：首件单飞试跑，同拍第二件改派异家不双派撞墙；试跑成功后恢复并发，新活照常再用这家
+#     （负向核对：解冻后不看 inflight/租约，第二件也进 out-freea，红；成功后还占着，solo3/solo4 进不了 out-freea，红）
 printf '#!/usr/bin/env bash\n# 收费：免费\n' > "$EN/freea"
 tail -n +2 "$EN/engb" >> "$EN/freea"
 chmod +x "$EN/freea"
@@ -175,7 +175,7 @@ printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查二
 outside FAC_ENGINES='freea engb' bash "$F" add solo1 > "$T/add-solo1" 2>&1; sa1=$?
 outside FAC_ENGINES='freea engb' bash "$F" add solo2 > "$T/add-solo2" 2>&1; sa2=$?
 mkdir -p "$CF/cooldown"; echo "$(( $(date +%s) - 2 )) 免费额度用完" > "$CF/cooldown/freea"
-pstep FAC_ENGINES='freea engb' FAKE_SLEEP=2; sp1=$?
+pstep FAC_ENGINES='freea engb' FAKE_SLEEP=5; sp1=$?
 waitfor '[ -f _tmp/factory/solo1/out-freea/rc ] || [ -f _tmp/factory/solo1/out-engb/rc ]' 30; sw1=$?
 waitfor '[ -f _tmp/factory/solo2/out-freea/rc ] || [ -f _tmp/factory/solo2/out-engb/rc ]' 30; sw2=$?
 sf_first=""; sf_second=""
@@ -186,12 +186,14 @@ if [ -f _tmp/factory/solo1/out-freea/rc ]; then sf_first=solo1; sf_second=solo2;
 [ ! -e "_tmp/factory/$sf_first/out-engb" ]; sfnomix=$?
 idle; sftidle=$?
 printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查三\n' | qb solo3
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查四\n' | qb solo4
 outside FAC_ENGINES='freea engb' bash "$F" add solo3 > "$T/add-solo3" 2>&1; sa3=$?
-pstep FAC_ENGINES='freea engb'; sp2=$?
-waitfor '[ -f _tmp/factory/solo3/out-freea/rc ]' 30; sfreuse=$?
+outside FAC_ENGINES='freea engb' bash "$F" add solo4 > "$T/add-solo4" 2>&1; sa4=$?
+pstep FAC_ENGINES='freea engb' FAKE_SLEEP=2; sp2=$?
+waitfor '[ -f _tmp/factory/solo3/out-freea/rc ] && [ -f _tmp/factory/solo4/out-freea/rc ]' 30; sfreuse=$?
 idle; sfidle2=$?
-rm -f "$EN/freea" "$CF/cooldown/freea"; clnq; rm -rf _tmp/factory/solo1 _tmp/factory/solo2 _tmp/factory/solo3
-[ "$sa1$sa2$sp1$sw1$sw2" = 00000 ] && [ "$sfone$sfalt$sfnodouble$sfnomix" = 0000 ] && [ "$sa3$sp2$sfreuse" = 000 ]; ok "免费引擎解冻首件单飞试跑：同拍第二件改派异家不双撞 75，试跑成功后新活照常再用（${sf_first}/${sf_second}）$sa1$sa2$sp1$sw1$sw2/$sfone$sfalt$sfnodouble$sfnomix/$sa3$sp2$sfreuse" $?
+rm -f "$EN/freea" "$CF/cooldown/freea"; clnq; rm -rf _tmp/factory/solo1 _tmp/factory/solo2 _tmp/factory/solo3 _tmp/factory/solo4
+[ "$sa1$sa2$sp1$sw1$sw2" = 00000 ] && [ "$sfone$sfalt$sfnodouble$sfnomix" = 0000 ] && [ "$sa3$sa4$sp2$sfreuse" = 0000 ]; ok "免费引擎解冻首件单飞试跑：同拍第二件改派异家不双撞 75，试跑成功后恢复并发新活照常再用（${sf_first}/${sf_second}）$sa1$sa2$sp1$sw1$sw2/$sfone$sfalt$sfnodouble$sfnomix/$sa3$sa4$sp2$sfreuse" $?
 
 # 3. 验收、审查照旧不给作者那一家：任务书写了作者那家（带理由）也换
 #    （负向核对：choose_engine 不看作者那家，两条都变成 enga，红）

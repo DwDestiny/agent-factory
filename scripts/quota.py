@@ -717,15 +717,15 @@ def _thawed_at(engine, now):
     return 0.0
 
 
-def _started_after_thaw(row, keys, thawed):
+def _row_start_ts(row, keys):
     for k in keys:
         try:
             x = float(row.get(k) or 0)
         except (TypeError, ValueError):
             x = 0.0
         if x > 0:
-            return x >= thawed - 2.0
-    return True
+            return x
+    return 0.0
 
 
 def _inflight_active(info):
@@ -743,8 +743,10 @@ def _inflight_active(info):
         return False
 
 
-def _free_trial_running(root, engine, thawed):
-    """解冻后这件免费引擎是不是已经有一件在跑：泵的 inflight 盖开工到登记占用之间，租约盖本机各项目。"""
+def _free_trial_active_starts(root, engine, thawed):
+    """解冻以后还活着/占着的免费引擎件，返回它们的开始时刻（没有时刻的按解冻点算，宁可多拦）。
+    泵的 inflight 盖开工到登记占用之间，租约盖本机各项目；两边都看。"""
+    starts = []
     if root:
         try:
             with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
@@ -755,8 +757,11 @@ def _free_trial_running(root, engine, thawed):
         for info in rows.values():
             if not isinstance(info, dict) or info.get("engine") != engine:
                 continue
-            if _inflight_active(info) and _started_after_thaw(info, ("started", "ts"), thawed):
-                return True
+            if not _inflight_active(info):
+                continue
+            ts = _row_start_ts(info, ("started", "ts"))
+            if ts <= 0 or ts >= thawed - 2.0:
+                starts.append(ts if ts > 0 else thawed)
     try:
         leases = placing.active_leases(placing.read_leases())
     except Exception:
@@ -764,23 +769,69 @@ def _free_trial_running(root, engine, thawed):
     for row in leases:
         if row.get("engine") != engine:
             continue
-        if _started_after_thaw(row, ("ts", "started"), thawed):
-            return True
+        ts = _row_start_ts(row, ("ts", "started"))
+        if ts <= 0 or ts >= thawed - 2.0:
+            starts.append(ts if ts > 0 else thawed)
+    return starts
+
+
+def _free_trial_succeeded_since(root, engine, thawed):
+    """解冻后的首件试跑是不是已经正常跑通（out-<eng>/rc 写着 0，且是解冻后落盘的）。
+    跑通一件就把单飞窗口收掉，后面恢复平时的并发；读不到、看不出算没跑通（拦截类缺省算拦）。"""
+    if not root:
+        return False
+    base = os.path.join(root, "_tmp", "factory")
+    try:
+        jobs = os.listdir(base)
+    except OSError:
+        return False
+    for job in jobs:
+        outdir = os.path.join(base, job, "out-" + str(engine or ""))
+        cands = [outdir]
+        try:
+            old = os.path.join(outdir, "old")
+            for name in os.listdir(old):
+                cands.append(os.path.join(old, name))
+        except OSError:
+            pass
+        for d in cands:
+            p = os.path.join(d, "rc")
+            try:
+                stt = os.stat(p)
+                if stt.st_mtime < thawed - 2.0:
+                    continue
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    raw = f.read().strip()
+                if raw and int(float(raw)) == 0:
+                    return True
+            except (OSError, ValueError):
+                continue
     return False
 
 
 def _free_solo_block(root, engine, now=None):
-    """免费引擎解冻后的首件单飞试跑：有一件解冻后的活还在跑/占位时，第二件先不选这家。"""
+    """免费引擎解冻后的首件单飞试跑：首件还在跑、又没跑通也没过 TTL 时，第二件先不选这家。
+    用泵 inflight + 租约看那件还在不在，所以首件一成功（out-<eng>/rc=0）或一过 TTL 就立刻恢复并发；
+    首件撞 75 写了新冷却时，engine_block_line 早一步按冷却拦下，不会再把旧试跑算进来。"""
     now = time.time() if now is None else float(now)
     if not _free_without_quota_window(engine, now):
         return "", 0
     thawed = _thawed_at(engine, now)
+    if not thawed:
+        return "", 0
     ttl = _free_solo_ttl()
-    if not thawed or now - thawed > ttl:
+    starts = _free_trial_active_starts(root, engine, thawed)
+    # 只认解冻后 TTL 内起来的那件首试，别把很久以后恢复平时的并发件当成首试
+    starts = [x for x in starts if x <= thawed + ttl]
+    if not starts:
         return "", 0
-    if not _free_trial_running(root, engine, thawed):
+    start = min(starts)
+    if start + ttl < now:
         return "", 0
-    return "{} 先不选：免费额度刚恢复，已有一件在单飞试跑，成了才恢复并发".format(engine), int(now + max(1.0, ttl - (now - thawed)))
+    if _free_trial_succeeded_since(root, engine, thawed):
+        return "", 0
+    return ("{} 先不选：免费额度刚恢复，已有一件在单飞试跑，成了才恢复并发".format(engine),
+            int(start + max(1.0, ttl)))
 
 
 def _touch_quota_last(engine, now):
