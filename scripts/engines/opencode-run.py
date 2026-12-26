@@ -5,6 +5,7 @@
 # 短限流（429）隔一会儿用 -s <sessionID> 接着跑（最多 4 次，间隔递增，不越过总时限），最后还不行就写 cooldown 和 quota-exhausted.txt。
 # 看到最后一条 step_finish 且 reason=stop 后 FAC_OPENCODE_EXIT_GRACE（缺省 60）秒还不退，收掉这一组进程，按做成算。
 import datetime
+import fcntl
 import json
 import os
 import queue
@@ -31,7 +32,21 @@ RATELIMIT = os.path.join(outdir, "ratelimit.txt")
 COOLDOWN = os.path.join(outdir, "cooldown")
 QUOTA = os.path.join(outdir, "quota-exhausted.txt")
 ENGINE_FAULT = os.path.join(outdir, "engine-fault.txt")
-FREE_STREAK = os.path.join(outdir, "opencode.free-streak")
+
+
+def free_streak_path():
+    """全机共用的免费额度阶梯计数：优先 FAC_FREE_STREAK_FILE，其次 FAC_HOME / XDG 配置目录。"""
+    explicit = os.environ.get("FAC_FREE_STREAK_FILE", "").strip()
+    if explicit:
+        return explicit
+    home = os.environ.get("FAC_HOME", "").strip()
+    if home:
+        return os.path.join(home, "cooldown", "opencode.free-streak")
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(cfg, "factory", "cooldown", "opencode.free-streak")
+
+
+FREE_STREAK = free_streak_path()
 
 try:
     exit_grace = float(os.environ.get("FAC_OPENCODE_EXIT_GRACE", "60"))
@@ -104,6 +119,9 @@ def write_text(path, text):
 
 
 def write_text_atomic(path, text):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
     tmp = path + ".tmp-" + str(os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
@@ -155,21 +173,59 @@ def free_streak_today(now):
     return day, 0
 
 
-def bump_free_streak(now):
-    day, n = free_streak_today(now)
-    n += 1
+def lock_free_streak():
+    """同一台机器上多件活同时撞免费额度：读改写串起来，免得都写成第 1 次。"""
+    d = os.path.dirname(FREE_STREAK) or "."
+    lf = None
     try:
-        write_text_atomic(FREE_STREAK, "%s %d\n" % (day, n))
+        os.makedirs(d, exist_ok=True)
+        lf = open(os.path.join(d, "." + os.path.basename(FREE_STREAK) + ".lock"), "a+", encoding="utf-8")
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        return lf
+    except OSError:
+        if lf is not None:
+            try:
+                lf.close()
+            except OSError:
+                pass
+        return None
+
+
+def unlock_free_streak(lf):
+    if lf is None:
+        return
+    try:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
-    return n
+    try:
+        lf.close()
+    except OSError:
+        pass
+
+
+def bump_free_streak(now):
+    lf = lock_free_streak()
+    try:
+        day, n = free_streak_today(now)
+        n += 1
+        try:
+            write_text_atomic(FREE_STREAK, "%s %d\n" % (day, n))
+        except OSError:
+            pass
+        return n
+    finally:
+        unlock_free_streak(lf)
 
 
 def clear_free_streak():
+    lf = lock_free_streak()
     try:
         os.remove(FREE_STREAK)
     except OSError:
         pass
+    finally:
+        unlock_free_streak(lf)
 
 
 def read_text_file(path):
