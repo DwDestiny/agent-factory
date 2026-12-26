@@ -152,6 +152,9 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：撤修必红单独成一条[测试]判据并写明撤哪一刀、红在哪一行；form submit 时核对本轮有无新提交，HEAD 等于开轮提交就拒 | v015-relay-core（pi-beam）2026-12-25：out-pi-beam r3-863adbc7 的 raw.ndjson 27 次工具调用里没有任何撤修步骤，工人拿到的书 A4 写明要做撤修必红，却只用 portability/boundary/orphans 三条命令记了 A4 PASS；A2（FAC_RELAY_TIMEOUT）和 A1 用同一条 ./fac selfcheck --only sched 充数；本轮没有自己的提交，HEAD 是上一轮掐断时的自动 WIP 25bab3f，报告一行“完成”就 form submit PASS；下一轮审查抓出 1 条阻断 | 无 | 待拔根 |
+| 过程差评·效率：form check 拒收同一轮已记过的命令并提示引用上一条证据日志；任务书给每条判据写单个用例而不是整节 | v015-relay-core（pi-beam）2026-12-25：用时 1051 秒里 924 秒（88%）在跑同一条 ./fac selfcheck --only sched：先直接跑 327 秒，又 form check A1 跑 296 秒、form check A2 跑 301 秒；--only install 跑 2 遍，三条静态检查跑 2 遍；--only relayfix 这一节不存在，白跑一次 | 无 | 待拔根 |
+| 过程差评·规矩：brief-check 拦住超过 2 分钟的整节判据并提示切片；验收把报告里每条判据的真输出和判据原文逐条对上 | v015-relay-core（pi-beam）2026-12-25：“每做完一条提交一次”没做（本轮无新提交）；“测试每次不超过 2 分钟”被 3 次 5 分钟整节跑破掉，任务书 A4 只要求跑 1 遍；报告没说撤修必红跳过了 | 无 | 待拔根 |
 | 过程差评·效率：先按每条修复立刻提交，再把 A3 整节 sched 安排在提交后只跑一遍用来收口；等待期间改做不冲突的 A1/A2/A4 短探针，别在 16 分钟处再启动 6.7 分钟的相同整节重跑（整节要求本身属新78 任务书/常设冲突，不记工人） | v015-relay-core（devin）2026-12-25：trajectory 08:11:10–08:34:29 共 23.3 分钟/30 分钟（超 70%=21分钟 2.3 分钟、预估 15 分钟）；代码未再改却跑 2 遍整节 ./fac selfcheck --only sched：首遍 08:19:33 启动到 08:26:25 仍在轮询（≥6.9分钟），终遍 08:27:11–08:33:53（6分42秒），合计 ≥13.5 分钟；--only install 也跑 2 遍（08:21:30、08:27:27）；step 98 自述临近时限纠结是否交 form | 无 | 待拔根 |
 | 过程差评·规矩：按任务书 4 条分别提交：改完 redact 过最小 A1 探针即 git commit，再改 not_found_err+A2 commit，去重后 commit，补回归+A4 commit；长整节自检放最后或留 CI，不要等全部自检完才一起提交 | v015-relay-core（devin）2026-12-25：常设规则与手艺明确“有多条要改的每做完一条提交一次、不要攒到最后一起提交”；实际 08:11:10 开工后 16 分钟无任何提交，直到 08:27:01 才一次提交 c07c75a 合并 redact/not_found_err/去重三项（问题1–3），08:27:08 才提交 61e3d57（问题4 回归）；这 16 分钟内若像上一轮 opencode 被掐断会全丢；未发现禁用命令、未 --amend、改动仅地盘内 3 文件 | 无 | 待拔根 |
 | 过程差评·要求：空交付轮次应在 70% 时限前落 result.json/verdict，并按树指纹续跑 | v015-cg-wire-split（opencode）2026-12-26：out-opencode 0B/rc=1，无 form submit | 无 | 待拔根 |
@@ -753,3 +756,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 1. **老类复发与当场去向**：
    - **`新32`/`新11`/`新33`/`新54`/`新59`（跨分支依赖与同提交审验不同步）**：`v015-cg-selfcheck-docs` 第 4 条要求 `features/sanitize.md` 覆盖尚未合入 `beta` 的 `v015-sanitize-ignore-tmp`（`--all`/`.git/config`/`remote.sh --exclude .git`），审查判 NO[中]；当场先发 Batch 5 落地 `v015-sanitize-ignore-tmp` + `v015-release-gate-fixes`，合完即变基 `v015-cg-selfcheck-docs` 补实 `sanitize.md`。
    - **`新78`/`新81`/`新85`/`新83`/`新21`（多节整跑估时、CI ENV 顶层 `ci.log` 指向偏差与 `features/` 地图同步）**：`v015-wt-audit` 已完工提交进审验；其余 `forms.py` 同提交审验互核、`pump.py` CI `old/` 回指、`.factory/brief-check.sh` 判据覆盖/时限检查与 `.factory/evidence.sh` 均沿用既有园丁三件 PR 路线。
+
+
+## 第三十九次巡园 2026-12-26（garden-sweep-1226-1406，zcode）
+
+窗口自 `2026-12-26 12:48:41`（含 Batch 5 落地 `beta` `4196ab1b`+`c6dd0600`、`v015-wt-audit` / `v015-pump-fix200-ui` / `v015-cg-selfcheck-docs` 审验闭环及 `v015-beta1-docs-ver` 起步）；读完 13 份 `stdout.txt` 与 3 件过程样本（9 行由 `fac swept` 入账）；`prod-evidence.txt` 第 18 次占位。
+
+1. **新提 `新91` 与老类复发**：
+   - **`新91`（过程打分样本抽到零产出额度耗尽轮）**：`scripts/audit.py:192` 排序未跳过 `rc=75/124`、`raw.ndjson` 0B 轮，且第 5 列指向被覆盖的 `brief.run.md`（并 `新84`）；排入 `0.15.0-beta.2` 园丁 PR 2 根治。
+   - **`新68`（发版说明早于依赖切片合入）**：`v015-beta1-docs-ver` 并行先写 `codegraph.sh` 被审查准确拦下；当场改序——先合 Batch 6（`v015-wt-audit` + `v015-pump-fix200-ui` + `v015-cg-selfcheck-docs`），再变基验证 `v015-beta1-docs-ver` 发版。
+   - **`新73`/`新78`/`新79`/`新80`/`新81`/`新85`（`opencode` 1h 固定冷却、判据估时/字面命令、园丁 PR 3 挂账、0B `source=prose`、CI 日志 `old/` 回指、主桶剩余 24 B）**：统一作为 `0.15.0-beta.2` 第一批园丁三件 PR 收口（不阻塞 `0.15.0-beta.1` 发布）。
