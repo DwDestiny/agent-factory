@@ -4867,41 +4867,104 @@ def record_author_session(root, st, job, thing, info, outcome, fac_rc):
         return {}
 
 
+CI_ARCHIVE_NAMES = (forms.RESULT_NAME, "ci.log", "check.log", "stdout.txt", "rc", "round")
+
+
+def _ci_archive_name(ts, n, name):
+    return "%s-%s" % (ts, name) if n == 0 else "%s-%d-%s" % (ts, n, name)
+
+
+def _rewrite_ci_log_refs(value, archived):
+    """归档结果表里的 out-ci/ci.log、out-ci/check.log 指到同批归档后的真实文件；别的字段原样保留。"""
+    if isinstance(value, dict):
+        return {k: _rewrite_ci_log_refs(v, archived) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rewrite_ci_log_refs(v, archived) for v in value]
+    if not isinstance(value, str):
+        return value
+    out = value
+    for name, base in archived.items():
+        for sep in ("/", "\\"):
+            out = out.replace("out-ci" + sep + name, "out-ci" + sep + "old" + sep + base)
+    return out
+
+
 def _archive_old_ci(out):
-    """重跑 CI 前把上一轮 out-ci 里非空的 result.json / ci.log / check.log 留到 out-ci/old/<时间戳>-<原名>；
-    同秒冲突加序号、不覆盖已有归档；归档失败只跳过（不阻断重跑），调用方随后照常清理当前路径。"""
+    """重跑 CI 前把上一轮 out-ci 里非空的 result.json / ci.log / check.log / stdout.txt / rc / round 留到 out-ci/old/；
+    同一批用同一个时间戳和冲突序号、不覆盖已有归档；result.json 里指向本轮 ci.log/check.log 的路径改指归档后的真路径。
+    归档失败只跳过（不阻断重跑），调用方随后照常清理当前路径。返回 {"ts","n","files"}，files 是原文件名到归档路径。"""
     old = os.path.join(out, "old")
-    for name in (forms.RESULT_NAME, "ci.log", "check.log"):
+    rows = []
+    for name in CI_ARCHIVE_NAMES:
         src = os.path.join(out, name)
         try:
             if not os.path.isfile(src) or os.path.getsize(src) <= 0:
                 continue
             with open(src, "rb") as f:
-                data = f.read()
-            os.makedirs(old, exist_ok=True)
-            ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+                rows.append((name, f.read()))
+        except Exception:
+            continue
+    if not rows:
+        return {"ts": "", "n": 0, "files": {}}
+    try:
+        os.makedirs(old, exist_ok=True)
+    except Exception:
+        return {"ts": "", "n": 0, "files": {}}
+    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    temps = []
+    try:
+        for name, data in rows:
             tmp = os.path.join(old, ".tmp-%s-%d-%d" % (name, os.getpid(), time.time_ns()))
             with open(tmp, "wb") as f:
                 f.write(data)
+            temps.append((name, tmp))
+        files = {}
+        n = 0
+        while n <= 10000:
+            made = []
             try:
-                n = 0
-                while True:
-                    base = "%s-%s" % (ts, name) if n == 0 else "%s-%d-%s" % (ts, n, name)
+                for name, tmp in temps:
+                    base = _ci_archive_name(ts, n, name)
                     dst = os.path.join(old, base)
+                    os.link(tmp, dst)
+                    made.append(dst)
+                    files[name] = dst
+                break
+            except FileExistsError:
+                files = {}
+                for dst in made:
                     try:
-                        os.link(tmp, dst)
-                        break
-                    except FileExistsError:
-                        n += 1
-                        if n > 10000:
-                            break
-            finally:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+                        os.unlink(dst)
+                    except OSError:
+                        pass
+                n += 1
+        else:
+            return {"ts": ts, "n": n, "files": {}}
+    except Exception:
+        return {"ts": ts, "n": 0, "files": {}}
+    finally:
+        for _name, tmp in temps:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    archived_logs = {name: os.path.basename(files[name]) for name in ("ci.log", "check.log") if name in files}
+    res_path = files.get(forms.RESULT_NAME)
+    if res_path and archived_logs:
+        try:
+            data, _err = forms.load_json_file(res_path)
+            if isinstance(data, dict):
+                fixed = _rewrite_ci_log_refs(data, archived_logs)
+                tmp = res_path + ".tmp-%d-%d" % (os.getpid(), time.time_ns())
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(forms.canonical(fixed) + "\n")
+                os.replace(tmp, res_path)
         except Exception:
-            continue
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+    return {"ts": ts, "n": n, "files": files}
 
 
 def ci_main(root, thing):
@@ -4926,12 +4989,24 @@ def ci_main(root, thing):
     round_id, sha, br, pushed, rid = "", "", "", False, ""
     pref = ci_prefix(root)
     cur_jobs, cur_log, cur_conclusion = [], None, ""
-    _archive_old_ci(out)   # 上一轮的非空表/日志先留到 out-ci/old/，归档失败也不挡这一轮
-    for stale in (forms.RESULT_NAME, "ci.log", "check.log"):
+    archived = _archive_old_ci(out)   # 上一轮的非空表/日志/ stdout / rc / round 先留到 out-ci/old/，归档失败也不挡这一轮
+    for stale in CI_ARCHIVE_NAMES:
         try:
-            os.unlink(os.path.join(out, stale))   # 留档后拿掉上一轮的表/日志，收的时候只认这一次的
+            os.unlink(os.path.join(out, stale))   # 留档后拿掉上一轮的表/日志/输出/退出码/轮次，收的时候只认这一次的
         except OSError:
             pass
+    archived_logs = []
+    for name in ("ci.log", "check.log"):
+        p = (archived.get("files") or {}).get(name, "")
+        if p and os.path.isfile(p):
+            archived_logs.append(os.path.relpath(p, root))
+    placeholder = "CI：本轮运行中，结果尚未写出。\n"
+    if archived_logs:
+        placeholder += "上一轮日志已归档：{}\n".format("、".join(archived_logs))
+    try:
+        forms.atomic_write(os.path.join(out, "stdout.txt"), placeholder)
+    except Exception:
+        pass   # 占位写不上不挡这一轮：它只是中途 --drop 时不留上一轮悬空指针
 
     def save():
         forms.atomic_write(sp, forms.canonical(st) + "\n")
