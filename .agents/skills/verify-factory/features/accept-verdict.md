@@ -42,6 +42,10 @@ mkdir -p "$d"; echo 步骤 > "$d/1.txt"; [ -z "${FAKE_REAL:-}" ] || echo "$FAKE_
 printf '%b' "$FAKE_V" | sed "s/轮次：TOK/轮次：$tok/" > "$d/verdict"
 E
 chmod +x "$VF_HOME/.config/factory/engines/fakeverdict"
+# 新加了一家工人，M2 记的工人指纹跟着变：先按下面 one() 里同一串环境、三家一起跑一次 fac start 重核（假工人回一句话就过，全离线），不然下面每次 fac add 都被 M2 闸拦（退出 78）
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" XDG_RUNTIME_DIR="$VF/work/run" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta fakeverdict' FAC_NONINTERACTIVE=1 \
+  env -u FAC_INTERNAL bash "$FACTORY_ROOT/scripts/fac" start > "$VF_EV/verdict-start.txt" 2>&1 < /dev/null
+a=$?; echo "$a" > "$VF_EV/verdict-start.rc"; tail -3 "$VF_EV/verdict-start.txt"; [ "$a" = 0 ] || { echo "没过：fac start 退出 ${a}，新工人没核过（全文看 $VF_EV/verdict-start.txt）"; exit 1; }
 bad=0; n=0
 one() {  # one <输出里要有的一句> <变量设置…>：放进队列、让泵派一次验收，记泵日志（fac accept 的终端记录）
   n=$((n+1)); local want="$1"; shift
@@ -75,7 +79,7 @@ mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdic
 [ "$bad" = 0 ]
 ```
 
-八次依次是：照规矩写的 VERIFIED；带别的轮令牌的；体检退出码 2；没写体检；写了没走到的地图行（照收 VERIFIED，挂一条“没走到的功能地图行”）；NOT_VERIFIED 加子目录里的 `must-real.txt`（照挂）；verdict 写在被验收的工作树（搬进证据目录，照收 VERIFIED）；上一轮留在那里的 verdict 顶不了这一轮。块末 `[ "$bad" = 0 ]` 通过才算过。
+新加工人后必须先跑一次 `fac start` 刷新 M2 工人指纹（块里 `chmod` 之后那一步），否则 `fac add` 会被 M2 闸拦（退出 `78`，说“工人能用还没核过”）；`fac start` 带的 `FAC_ENGINES` 要和后面 `one()` 里的一致。八次依次是：照规矩写的 VERIFIED；带别的轮令牌的；体检退出码 2；没写体检；写了没走到的地图行（照收 VERIFIED，挂一条“没走到的功能地图行”）；NOT_VERIFIED 加子目录里的 `must-real.txt`（照挂）；verdict 写在被验收的工作树（搬进证据目录，照收 VERIFIED）；上一轮留在那里的 verdict 顶不了这一轮。块末 `[ "$bad" = 0 ]` 通过才算过。
 
 ## 容易看错的地方
 
