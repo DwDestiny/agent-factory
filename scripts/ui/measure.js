@@ -266,11 +266,13 @@
       if (w <= 0 || h <= 0) return null;
       return [x, y, w, h];
     };
-    const visibleTextRect = (el, r) => {
+    const visibleRect = (el, r, selfClip) => {
       let b = r, cur = el;
       while (cur && cur.nodeType === 1) {
-        b = clipBy(cur, b);
-        if (!b) return null;
+        if (selfClip || cur !== el) {
+          b = clipBy(cur, b);
+          if (!b) return null;
+        }
         const p = posOf(cs(cur));
         if (p === "absolute") {
           let a = cur.parentNode;
@@ -292,10 +294,18 @@
     const click = els.filter((e) => isClick(e.el));
     const painted = new Set(els.filter((e) => REPLACE[tag(e.el)] || (color(e.s.backgroundColor) || [0, 0, 0, 0])[3] >= 0.3).map((e) => e.el));
     const occ = [], subj = [];
-    for (const e of els) if (painted.has(e.el)) occ.push({ el: e.el, b: e.b, kind: "paint" });
-    for (const e of click) { occ.push({ el: e.el, b: e.b, kind: "link" }); subj.push({ el: e.el, b: e.b, kind: "link", text: textOf(e.el) }); }
+    for (const e of els) if (painted.has(e.el)) {
+      const vr = visibleRect(e.el, e.b, false);
+      if (vr) occ.push({ el: e.el, b: vr, kind: "paint" });
+    }
+    for (const e of click) {
+      const vr = visibleRect(e.el, e.b, false);
+      if (!vr) continue;
+      occ.push({ el: e.el, b: vr, kind: "link" });
+      subj.push({ el: e.el, b: vr, kind: "link", text: textOf(e.el) });
+    }
     for (const L of lines) if (L.rects.length) for (const r of L.rects) {
-      const vr = visibleTextRect(L.parent, r);
+      const vr = visibleRect(L.parent, r, true);
       if (!vr) continue;
       occ.push({ el: L.parent, b: vr, kind: "text" });
       subj.push({ el: L.parent, b: vr, kind: "text", text: L.text });
@@ -303,6 +313,134 @@
     const sib = (x, ref) => { for (let a = x; a && a.nodeType === 1 && a !== ref; a = a.parentNode) if (a.parentNode === ref.parentNode) return a; return null; };   // ref 自己不算它自己的兄弟：色块是 ref 里面的子元素时，往上走会碰上 ref 本身
     const inside = (a, b) => { for (let e = a.parentNode; e; e = e.parentNode) if (e === b) return true; return false; };
     const seen = new Set();
+    const numericZ = (v) => {
+      const t = String(v == null ? "" : v).trim();
+      return /^-?(?:\d+|\d*\.\d+)$/.test(t) ? parseFloat(t) : null;
+    };
+    const scCache = new Map();
+    const isStackCtx = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      if (el === de || !el.parentNode || el.parentNode.nodeType !== 1) return true;
+      const s = cs(el);
+      if (posOf(s) !== "static" && numericZ(s.zIndex) !== null) return true;
+      if (num(s.opacity, 1) < 1) return true;
+      if (String(s.transform || "none") !== "none") return true;
+      if (String(s.filter || "none") !== "none") return true;
+      const bf = s.backdropFilter || s.webkitBackdropFilter;
+      if (bf && String(bf) !== "none") return true;
+      if (String(s.perspective || "none") !== "none") return true;
+      if (String(s.isolation || "none").toLowerCase() === "isolate") return true;
+      const contain = String(s.contain || "").toLowerCase().split(/\s+/);
+      if (contain.some((v) => v === "paint" || v === "layout" || v === "strict" || v === "content")) return true;
+      return false;
+    };
+    const scStack = (el) => {
+      if (scCache.has(el)) return scCache.get(el);
+      const st = [];
+      for (let e = el; e && e.nodeType === 1; e = e.parentNode) if (isStackCtx(e)) st.unshift(e);
+      scCache.set(el, st);
+      return st;
+    };
+    const nodeOrder = new Map(els.map((e, i) => [e.el, i]));
+    const before = (a, b, xa, xb) => {
+      if (a === b) return false;
+      if (a && b && typeof a.compareDocumentPosition === "function") {
+        const p = a.compareDocumentPosition(b);
+        if (p & 4) return true;
+        if (p & 2) return false;
+      }
+      const ia = nodeOrder.has(a) ? nodeOrder.get(a) : nodeOrder.get(xa);
+      const ib = nodeOrder.has(b) ? nodeOrder.get(b) : nodeOrder.get(xb);
+      return ia !== undefined && ib !== undefined && ia < ib;
+    };
+    const paintEntry = (el, c, st, k) => {
+      let b = st.length > k ? st[k] : null;
+      if (!b) {
+        const path = [];
+        for (let e = el; e && e !== c; e = e.parentNode) path.push(e);
+        path.reverse();
+        for (const e of path) {
+          const s = cs(e);
+          if (posOf(s) !== "static" || (s.cssFloat && String(s.cssFloat) !== "none")) { b = e; break; }
+        }
+      }
+      if (!b) b = el;
+      const s = cs(b), pos = posOf(s), nz = numericZ(s.zIndex);
+      let layer, level = 0;
+      if (pos !== "static" && nz !== null && nz < 0) { layer = 0; level = nz; }
+      else if (pos !== "static" && nz !== null && nz > 0) { layer = 5; level = nz; }
+      else if (isStackCtx(b) || pos !== "static") { layer = 4; level = 0; }
+      else if (s.cssFloat && String(s.cssFloat) !== "none") { layer = 2; level = 0; }
+      else {
+        const d = String(s.display || "").toLowerCase();
+        layer = d.indexOf("inline") === 0 ? 3 : 1;
+        level = 0;
+      }
+      return { el: b, layer, level };
+    };
+    const paintsBehind = (xEl, sEl) => {
+      const xs = scStack(xEl), ss = scStack(sEl);
+      let k = 0;
+      while (k < xs.length && k < ss.length && xs[k] === ss[k]) k++;
+      let c = k > 0 ? xs[k - 1] : null;
+      if (!c) for (let e = xEl; e; e = e.parentNode) if (e.nodeType === 1 && (e === de || !e.parentNode || e.parentNode.nodeType !== 1)) { c = e; break; }
+      const xp = paintEntry(xEl, c, xs, k), sp = paintEntry(sEl, c, ss, k);
+      if (xp.layer !== sp.layer) return xp.layer < sp.layer;
+      if ((xp.layer === 0 || xp.layer === 5) && xp.level !== sp.level) return xp.level < sp.level;
+      if (xp.layer === 1) return false;
+      return before(xp.el, sp.el, xEl, sEl);
+    };
+    const svgShape = { PATH: 1, RECT: 1, CIRCLE: 1, ELLIPSE: 1, POLYGON: 1, POLYLINE: 1, LINE: 1, TEXT: 1, TSPAN: 1, USE: 1, IMAGE: 1 };
+    const collectShapes = (el) => {
+      const list = [];
+      const walk = (node) => {
+        for (const n of node.childNodes || []) {
+          if (n.nodeType !== 1) continue;
+          if (svgShape[tag(n)]) list.push(n);
+          walk(n);
+        }
+      };
+      walk(el);
+      return list;
+    };
+    const svgFillOf = (sh, root) => {
+      for (let e = sh; e && e.nodeType === 1; e = e.parentNode) {
+        const s = cs(e);
+        if (s.fill !== undefined && s.fill !== null && String(s.fill) !== "") return s.fill;
+        if (s.fillColor !== undefined && s.fillColor !== null && String(s.fillColor) !== "") return s.fillColor;
+        if (e === root) break;
+      }
+      return null;
+    };
+    const solidFill = (v) => {
+      const t = String(v == null ? "" : v).trim().toLowerCase();
+      if (!t || t === "none" || t === "transparent") return false;
+      const c = color(t);
+      return c ? c[3] >= 0.3 : true;
+    };
+    const decorativeSvg = (svg, I) => {
+      const s = cs(svg), bg = color(s.backgroundColor);
+      if (!bg || bg[3] >= 0.3) return false;
+      if (String(s.pointerEvents || "").toLowerCase() !== "none") return false;
+      let hidden = false;
+      for (let e = svg; e && e.nodeType === 1; e = e.parentNode) if (attr(e, "aria-hidden") === "true") { hidden = true; break; }
+      if (!hidden) return false;
+      let shapes = [];
+      if (typeof svg.querySelectorAll === "function") {
+        try { shapes = Array.from(svg.querySelectorAll("path,rect,circle,ellipse,polygon,polyline,line,text,tspan,use,image")); } catch (e) { shapes = []; }
+      }
+      if (!shapes.length) shapes = collectShapes(svg);
+      for (const sh of shapes) {
+        if (!solidFill(svgFillOf(sh, svg))) continue;
+        const fo = parseFloat(cs(sh).fillOpacity);
+        if (!isNaN(fo) && fo < 0.3) continue;
+        if (typeof sh.getBoundingClientRect !== "function") return false;
+        const br = sh.getBoundingClientRect();
+        const r = [br.left, br.top, br.width, br.height];
+        if (r[2] > 0 && r[3] > 0 && inter(r, I)) return false;
+      }
+      return true;
+    };
     for (const S of subj) {
       const sb = byEl.get(S.el).b;
       for (const X of occ) {
@@ -311,6 +449,8 @@
         if (X.el === S.el || related(X.el, S.el) && !(S.kind === "text" && inside(X.el, S.el) && byEl.get(X.el).s.position !== "static")) continue;
         const I = inter(S.b, X.b);
         if (!I || I[2] <= 3 || I[3] <= 3) continue;
+        if (X.kind !== "text" && paintsBehind(X.el, S.el)) continue;
+        if (X.kind === "paint" && tag(X.el) === "SVG" && decorativeSvg(X.el, I)) continue;
         const f = area(I) / Math.max(area(S.b), 0.01), xs = byEl.get(X.el).s, abs = xs.position === "absolute" || xs.position === "fixed";
         if (X.kind === "link" && !(abs && f >= 0.5)) continue;   // 可点元素要绝对定位、盖住一大半才算挡（整块可点的透明链接压住按钮那种）
         if (X.kind === "link" && S.kind === "text" && !painted.has(X.el) && f < 0.5) continue;
