@@ -1,0 +1,44 @@
+# 代码图谱（codegraph / spannercg）：选档降级、单调扩面与脱敏简报
+
+## 子功能
+
+| 形态 × 入口 | 状态 |
+|---|---|
+| 项目画像选档 × `python3 scripts/codegraph.py profile --root <仓库>`：受支持源码不足 50 个或 Shell/文档占比超 0.8 是 Tier 3；`.factory/topology.json` 在或强类型文件满 1500 是 Tier 2；其余 Tier 1 | 本文件覆盖 |
+| 三级降级 × `FAC_CODEGRAPH=auto/codegraph/spannercg/off`：Tier 2 先 `spannercg`（要同时有 `FAC_SPANNERCG_BIN` 与 `FAC_SPANNERCG_ENDPOINT`），缺了降 `codegraph`，再缺用内置基线；`off` 零子进程 | 本文件覆盖 |
+| worktree 索引隔离 × `ensure_worktree_index`：主仓 `.codegraph/` 隔离复制到 worktree，`.codegraph/` 写进 `info/exclude`，工作树保持干净 | 本文件覆盖 |
+| `fac repo --graph` / `--graph-status` / `--graph-init` × 循环依赖和静态扫描归一化去重后并集 | `--graph`、`--graph-status` 本文件覆盖；`--graph-init` 见 `repo-arch.md` |
+| `fac split --graph` × 并行任务间的 1 跳跨地盘调用边给符号耦合预警；没探成的原因写在 `graph.degraded_reason` | 本文件覆盖 |
+| `impact` / `impact_chains` × 图谱给的测试只增不减；改到未覆盖语言回退全量；图谱信号只升不降（L1→L2、跨仓→L3） | 本文件覆盖，链路口径见 `impact-autocheck.md` |
+| 脱敏简报与只读参考 × `scripts/codegraph_brief.py`：简报不超过 45 行 3200 B；像环境变量赋值、连接串、跳过扫描标记的项整份丢弃；参考文件 `_ref/codegraph-context.md` 只读，空内容或熔断时删旧文件 | 本文件覆盖 |
+| 真 `codegraph` / `spannercg` CLI 的索引质量、新鲜度判断是否准 | 替身盖不住；自检只用假 CLI 验接法和护栏 |
+
+## 怎么到这里
+
+`scripts/codegraph.py` 是图谱核心，给统一信封（`provider`、`ok`、`fresh`、`complete`、`degraded_reason`、`covered_files`、`uncovered_files`）；接入方是 `scripts/repo-check.py`、`scripts/flow.py`、`scripts/impact.py`、`scripts/impact_chains.py`。`scripts/dispatch.py`、`patrol.py`、`proto.py` 不加载图谱模块。配置分两处：项目 `.factory/config` 写 `FAC_CODEGRAPH`、`FAC_CODEGRAPH_AUTO_INIT`、`FAC_CODEGRAPH_DEPTH`、`FAC_CODEGRAPH_BRIEF`；本机 `~/.config/factory/config` 写 `FAC_CODEGRAPH_BIN`、`FAC_CODEGRAPH_TIMEOUT_S` 和 `FAC_SPANNERCG_*`，写进项目配置不生效。全文见 `assets/examples/codegraph-setup.md`。
+
+## 怎么操作
+
+离线自检不装真 CLI：假 `codegraph`/`spannercg` 替身和假 git 仓都建在临时目录里。
+
+```bash
+[ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
+cd "$FACTORY_ROOT"
+./fac selfcheck --only codegraph > "$VF_EV/codegraph.out" 2>&1; [ $? = 0 ]
+grep -q '片「代码知识图谱双后端与集成自检（codegraph）」共 14 项，全过' "$VF_EV/codegraph.out"
+grep -c '^  过' "$VF_EV/codegraph.out" | grep -qx 14
+grep -q 'FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程' "$VF_EV/codegraph.out"
+grep -q '图谱 tests 只增不减，未覆盖语言回退全量' "$VF_EV/codegraph.out"
+grep -q '图谱信号只升不降' "$VF_EV/codegraph.out"
+grep -q '共耗时' "$VF_EV/codegraph.out" && ! grep -q '^  没过' "$VF_EV/codegraph.out"
+```
+
+按编号跑同一节：`./fac selfcheck --only 39`。本机装了真 CLI 时看画像和状态：`fac repo --graph-status`。
+
+## 容易看错的地方
+
+- `symbol_coupling_warnings` 回空列表不等于“无耦合”，要先看 `symbol_coupling_probe(...)["graph"]["degraded_reason"]` 是不是空串。
+- Tier 2 的 `spannercg` 要二进制和端点都有才算配通；只给端点不算。
+- 画像里 Tier 3、两个后端都缺时，原因写在 `hint`，到 `status()` 的信封里才挪进 `degraded_reason`。
+- 简报里“两词”的条目（如 `import os`）会被按“路径 符号名”解析照实渲染；它不是密钥，但别把简报当成“绝无源码片段”的证明。
+- 图谱只扩面：`impact.py` 的清单不会比关掉图谱时短，`impact_chains.py` 的档只会升不会降。
