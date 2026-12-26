@@ -152,6 +152,9 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：空交付轮次应在 70% 时限前落 result.json/verdict，并按树指纹续跑 | v015-cg-wire-split（opencode）2026-12-26：out-opencode 0B/rc=1，无 form submit | 无 | 待拔根 |
+| 过程差评·要求：验收默认 45 分钟内先写 verdict，超时前提交机器记录 | v015-cg-wire-split-验收（devin）2026-12-26：out-devin 0B/rc=75，仅 5 条 exec | 无 | 待拔根 |
+| 过程差评·要求：空交付轮次应在 70% 时限前落 result.json，并把 0B 判 BLOCKED | v015-cg-wire-sandbox（opencode）2026-12-26：out-opencode 0B/rc=75，无 form submit | 无 | 待拔根 |
 | 过程差评·要求：按任务书跑 form check/submit 并提交结果表 | proto-switches-places（pi）2026-12-22：out-pi/result.json status=BLOCKED source=none; stdout 只有内部推理 | 无 | 待拔根 |
 | 过程差评·效率：做完一条就提交，到点先交报告 | proto-switches-places（pi）2026-12-22：out-pi/raw.ndjson 123 bash/30 edit 但无最终报告 | 无 | 待拔根 |
 | 过程差评·规矩：未完成时把做到哪/卡在哪写进报告 | proto-switches-places（pi）2026-12-22：out-pi/result.json 无 notes/handover | 无 | 待拔根 |
@@ -718,3 +721,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新2`/`新17`（`portability.py` 正则/跨行引号追踪引起多 `-e` 误报、注释/heredoc 孤立撇号漏拦及全仓耗时 13.1s→23.9s）**：已当场按原则 4 写 `_tmp/factory/v015-portability-fix/premise.md` 换层（POSIX 多 `-e` 拼接 + 仅行尾 `\` 续行 + `"sed"` 预过滤），正在第 5 轮返工中。
    - **`新13`（CI ENV 2 起：`v015-plan-nav-ci`/`v015-site-ui-polish-ci`）**：系合并前单支 CI 与合批抢占 macOS 槽位所致，已取消冗余单支 CI；ENV 落日志与自动清理 `ci/*` 远程分支并入 `0.15.0` 园丁 PR 2。
    - **`新18`/`新21`/`新25`**：`places.sh` `PY_KCG2` 死代码已在 `v015-cg-config` `9d77e16f` 清掉并过复验；`v015-relay-core` `opencode` 旧空交付与 `relayfix.sh` 夹具说明归入既有 `0.15.0` 园丁 PR 1/3。
+
+
+## 第三十六次巡园 2026-12-26（garden-sweep-1226-0929，pi-beam）
+
+窗口自 `2026-12-26 07:51:11`（含 PR `#202` 3 支合批合入 `beta` `7efd7451` 与 Wave 2 `cg-wire-*` / `proto` / `site-cf-beacon` / `wakes` 并行推进）；读完 47 份 `stdout.txt` 与过程打分样本（由 `fac swept` 自动入账）；`prod-evidence.txt` 第 16 次占位（`.factory/evidence.sh` 留 `0.15.0` 园丁 PR 3 补齐）。
+
+1. **老类复发与当场收口**：
+   - **`新2`/`新17`（`portability.py` sed 多 `-e` 与跨行撇号）**：已在 `v015-portability-fix` 换层闭环（`54d92d23`，`zcode` 验收 `VERIFIED` 待合第 3 批）；
+   - **`新21`（图谱接线键名与 1 跳直接边契约偏差）**：`v015-cg-wire-impact`/`repo`/`split` 均已完成跨家审验闭环待合第 3 批，Wave 3 同步补齐 `verify-factory/features` 图谱与 `portability` 地图；
+   - **`新25`/`新83`/`新88`/`新13`**：`opencode`/`devin` 限流 0B 轮次、异树结果不并读、CI ENV 落日志与自动清理 `ci/*` 远程分支全部沿用既有 `0.15.0` 园丁三件 PR。
