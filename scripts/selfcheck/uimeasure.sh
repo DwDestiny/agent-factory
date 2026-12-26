@@ -396,7 +396,7 @@ PYNEG
     ok "$label $(grep -E '没抓到|误报的|抛了' "$T/um/$name.out" | tr '\n' ' ')" $r
   }
   neg bad-clip "量数负向核对：撤掉看得见的框的裁剪（visibleRect），滚动容器和 overflow:hidden 里伸出去的变成误报" 's/b = clipBy(cur, b);//' 'n44 #196 负例' 'n20 相对定位 overflow:hidden' 'n21 带 transform'
-  neg bad-behind "量数负向核对：撤回同一层按文档序比先后（都没定位的文档流块不比），#196 正例的遮挡方向反过来，红" '/^      return before(xp\.el, sp\.el, xEl, sEl);/i\if (xp.layer === 1) return false;' 'd36 #196 正例'
+  neg bad-behind "量数负向核对：撤回同一层按文档序比先后（都没定位的文档流块不比），#196 正例的遮挡方向反过来，红" 's/^      return before(xp\.el, sp\.el, xEl, sEl);/      if (xp.layer === 1) return false; return before(xp.el, sp.el, xEl, sEl);/' 'd36 #196 正例'
   neg bad-deco "量数负向核对：撤掉装饰 svg 的豁免（49f8be8 之前的 measure.js 就是没有这一段），线框 svg 压住按钮变成误报" 's/decorativeSvg(X\.el, I)/false/' 'n46 M-09 负例' 'n47 M-09 负例'
   neg bad-stroke "量数负向核对：撤掉实色粗描边判定，粗描边压住按钮的两条正例红" 's/solidFill(svgStrokeOf(sh, svg)) && !(parseFloat(ss.strokeOpacity) < 0.3) && sw >= 8/false/' 'd40 M-09 正例' 'd41 M-09 正例'
   neg bad-key "量数负向核对：去重键改回直接拼 DOM 节点（拼出来都是 [object HTMLXxxElement]），同一页第二处同标签的真遮挡被吞，红" 's/eid(S\.el) + "|" + eid(X\.el)/S.el + "|" + X.el/' 'd39 同一页两处'
@@ -659,7 +659,7 @@ PYNEG
   # #196、M-09 返工：真排版上两处修改各撤一次。同一层文档序撤了，d36 的遮挡方向反过来算没抓到；装饰 svg 豁免撤了，n46、n47 变误报
   for rev in behind deco; do
     case "$rev" in
-      behind) sed '/^      return before(xp\.el, sp\.el, xEl, sEl);/i\if (xp.layer === 1) return false;' "$H/scripts/ui/measure.js" > "$um/measure-$rev.js"; label="量数负向核对：撤回同一层按文档序比先后，真排版里 #196 正例多报一条“底部栏被卡片盖住”，方向反了，算没抓到" ;;
+      behind) sed 's/^      return before(xp\.el, sp\.el, xEl, sEl);/      if (xp.layer === 1) return false; return before(xp.el, sp.el, xEl, sEl);/' "$H/scripts/ui/measure.js" > "$um/measure-$rev.js"; label="量数负向核对：撤回同一层按文档序比先后，真排版里 #196 正例多报一条“底部栏被卡片盖住”，方向反了，算没抓到" ;;
       deco) sed 's/decorativeSvg(X\.el, I)/false/' "$H/scripts/ui/measure.js" > "$um/measure-$rev.js"; label="量数负向核对：撤掉装饰 svg 的豁免，真排版里线框 svg 跨过按钮的 n46、n47 变误报、d36 照旧抓到" ;;
     esac
     sed "s/<script src=\"measure.js\"><\/script>/<script src=\"measure-$rev.js\"><\/script>/" "$um/page.html" > "$um/page-$rev.html"
