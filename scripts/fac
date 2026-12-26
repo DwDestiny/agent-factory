@@ -1629,7 +1629,7 @@ holds_collect() {
   r_branches="$(printf '%s' "$rb_keys" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')"
   printf 'meta_json\tcounts\t{"merge_branches":%s,"merge_count":%s,"release_branches":%s,"release_count":%s}\n' "${m_branches:-0}" "$m_count" "${r_branches:-0}" "$r_count" >> "$ui_tmp"
 }
-sweep_stale() {   # fac swept 用：台账里“待园丁 PR / 并入园丁 PR”还没有提交号或 PR 号、最近几次巡园段落里点名 ≥3 次的类，一行一个打出来。
+sweep_stale() {   # fac swept 用：台账里“待园丁 PR / 并入园丁 PR”状态栏还没有提交号或 PR 号（表格行只看状态列，列表行只看状态那一句；历史提交不算）、最近几次巡园段落里点名 ≥3 次的类，一行一个打出来。
   # 默认只提醒退 0（老条目不误卡）；FAC_SWEPT_STRICT=1 退 1，调用方不记巡园时间。读不了台账、没有这类都退 0
   python3 - "$1" "${FAC_SWEPT_STRICT:-0}" <<'PYSW'
 import re, sys
@@ -1641,14 +1641,20 @@ except OSError:
 heads = [i for i, l in enumerate(lines) if re.match(r"^##\s+.*巡园", l)]
 secs = [lines[a:b] for a, b in zip(heads, heads[1:] + [len(lines)])]
 recent = secs[-5:]   # 最近 5 次巡园段落里数点名次数
-def has_ref(l):   # 7 位以上的十六进制且带 a-f（纯数字多是日期、时间），或 #123 的 PR 号
-    return any(c in "abcdef" for c in " ".join(re.findall(r"(?<![0-9A-Za-z_-])[0-9a-f]{7,40}(?![0-9A-Za-z_])", l))) or re.search(r"(?<!\w)#\d+", l)
+def has_ref(s):   # 7 位以上的十六进制且带 a-f（纯数字多是日期、时间），或 #123 的 PR 号
+    return any(c in "abcdef" for c in " ".join(re.findall(r"(?<![0-9A-Za-z_-])[0-9a-f]{7,40}(?![0-9A-Za-z_])", s))) or re.search(r"(?<!\w)#\d+", s)
+def status_part(l):   # 只取写状态的那一段来找提交号 / PR 号。表格「出现记录」里的历史提交是故障现场，不是修好的凭据，不能拿来抵
+    s = l.strip()
+    if s.startswith("|"):   # 表格行：按没转义的 | 拆列，只看最后一列（状态列）
+        return next((c for c in reversed([c.strip() for c in re.split(r"(?<!\\)\|", s.strip("|"))]) if c), "")
+    m = re.search(r"待园丁 PR|并入园丁 PR", l)   # 列表行：从状态词起到这句写完（。；;）
+    return re.split(r"[。；;]", l[m.start():], 1)[0] if m else l
 cand = {}
 for l in lines:
     if "待园丁 PR" not in l and "并入园丁 PR" not in l:
         continue
     ids = list(dict.fromkeys(re.findall(r"新\d+", l)))
-    if not ids or has_ref(l):
+    if not ids or has_ref(status_part(l)):
         continue
     for i in ids:
         cand.setdefault(i, l.strip(" |")[:110])

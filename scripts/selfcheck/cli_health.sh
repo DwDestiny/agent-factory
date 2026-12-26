@@ -1347,3 +1347,36 @@ python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/hratio.json" 2>/d
   && has "$(cat "$T/hratio2.out")" '本仓：在跑 3 件' && ! has "$(cat "$T/hratio2.out")" '不足 2:1'; r=$?
 [ "$r" = 0 ] || { echo "--health 配比 a=$a b=$b pj=$pj c=$c--"; grep -n '作者:验收\|在跑' "$T/hratio.out" | head -5; tail -3 "$T/hratio.out"; }
 ok "v015b2-garden-gates：fac health 在跑 作者 1 : 验收 2 时提醒“作者:验收在跑 1:2，不足 2:1”，提醒前后退出码相同、--json 仍是合法 JSON 且不带这行；作者 2 : 验收 1 不提醒" "$r"
+
+# 37. v015b2-garden-gates 返工：fac swept 照真实 .factory/weeds.md 的表格读——表格行只看状态列（最后一列），「出现记录」列里一串历史提交哈希不算已修的凭据；列表行只看状态那一句。
+#     状态栏写“待园丁 PR”、最近 ≥3 次巡园都点名的类列进挂账；状态栏带 PR #208 / 提交号、列表行状态后带 PR 号、点名不够 3 次的都不列
+#     （负向核对见 A3 撤修：退回扫整行的哈希，新91/新92/新97 全被「出现记录」里的历史提交抵掉，这条就红）
+mkdir -p _tmp/factory/holds "$T/wsave2" 2>/dev/null; [ -f .factory/weeds.md ] && cp .factory/weeds.md "$T/wsave2/weeds.md"
+{ printf '# 园子台账\n\n## 代码里的草\n\n| 类 | 出现记录 | 当前拦法 | 状态 |\n|---|---|---|---|\n'
+  printf '| 新91 自检自己不稳：用例互相打、看机器忙闲、靠固定等待 | (b) 471f2d2（验收单拎 12 次挂 3 次）6438d75 2f4cb16 6a8fac9 ec09451 d502a96 9188717 b5e6981 | 逐条修 | 待园丁 PR，12 次 |\n'
+  printf '| 新92 探测结果不对：机器空着判成放不下，或者反过来 | (m) 2c5beb6（宿主机收走的 CPU 算成空闲）<br>(b) 192bc25 994af27 e0ec2e9 89ddf1d 969d7ae cfd1b59 e8b4a1c | 各处各修 | 待园丁 PR，11 条 |\n'
+  printf '| 新93 状态栏带 PR 号 | (b) 192bc25 cb04c46 f231b03 858e058 c87d6ef | 已开 PR | 待园丁 PR，PR #208 |\n'
+  printf '| 新94 状态栏带提交号 | (b) 407db9b 8307969 afe7988 | 已推 | 待园丁 PR，已推提交 a1b2c3d |\n'
+  printf '| 新95 只点名两次 | (b) 192bc25 cb04c46 | 无 | 待园丁 PR |\n'
+  printf -- '\n- **`新97` 替身不像真的**（192bc25 cb04c46 f231b03 那几次）：待园丁 PR，8 次；另见 407db9b 那次的复盘\n'
+  printf -- '- **`新98` 提交说明是整份工人报告**（159938b、360ee58）：待园丁 PR，已合 PR #210\n'
+  for i in 1 2 3 4; do printf '\n## 第 %s 次巡园 2026-12-2%s（garden-sweep-x）\n\n- **`新91`/`新92`/`新93`/`新94`/`新97`/`新98`**：本轮又见到，仍在挂账。\n' "$i" "$i"
+    [ "$i" -le 2 ] && printf -- '- **`新95`**：本轮又见到，仍在挂账。\n'; done; } > .factory/weeds.md
+SLN2="garden-sweep-0101-0000"; mkdir -p "_tmp/factory/$SLN2"; printf '巡园产出\n' > "_tmp/factory/$SLN2/weeds-new.md"; touch_rel -600 "_tmp/factory/$SLN2/weeds-new.md"   # 巡园产出比台账旧：算读过了，才走到挂账清单
+date +%s > _tmp/factory/last-sweep; date +%s > _tmp/factory/last-said
+sw2() { FAC_SWEPT_STRICT=1 FAKE_MAIN=success TMPDIR="$T" bash "$F" swept > "$T/sw2.out" 2>&1; echo $?; }
+a="$(sw2)"; cp "$T/sw2.out" "$T/sw2a.out"; so="$(cat "$T/sw2a.out")"
+python3 - .factory/weeds.md <<'PYW'   # 状态栏补上 PR 号 / 提交号（三处都要换到，少一处就停）
+import sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read()
+for old, new in (("| 待园丁 PR，12 次 |", "| 待园丁 PR，PR #208 已开 |"), ("| 待园丁 PR，11 条 |", "| 待园丁 PR，已推提交 e0ec2e9 |"), ("：待园丁 PR，8 次；", "：待园丁 PR，已合 PR #211；")):
+    assert s.count(old) == 1, (old, s.count(old)); s = s.replace(old, new)
+open(p, "w", encoding="utf-8").write(s)
+PYW
+b="$(sw2)"; so2="$(cat "$T/sw2.out")"
+[ "$a" = 1 ] && has "$so" '【挂账提醒】台账里 3 类' && has "$so" '新91（点名 4 次）' && has "$so" '新92（点名 4 次）' && has "$so" '新97（点名 4 次）' \
+  && ! has "$so" '新93' && ! has "$so" '新94' && ! has "$so" '新95' && ! has "$so" '新98' && [ "$b" = 0 ] && ! has "$so2" '挂账提醒' && has "$so2" '已记巡园时间'; r=$?
+[ "$r" = 0 ] || { echo "--swept 表格列 a=$a b=$b--"; cut -c1-220 "$T/sw2a.out" "$T/sw2.out"; }
+ok "v015b2-garden-gates 返工：fac swept 照真实台账表格读，表格行只看状态列，「出现记录」里一串历史提交哈希不再抵掉挂账：状态栏“待园丁 PR”、最近 4 次巡园都点名的新91/新92 和列表行的新97 列进挂账清单；状态栏带 PR #208（新93）、带提交号（新94）、点名不够 3 次（新95）、列表行状态后带 PR 号（新98）的不列；状态栏补上 PR 号 / 提交号后退 0 不再报" "$r"
+if [ -f "$T/wsave2/weeds.md" ]; then cp "$T/wsave2/weeds.md" .factory/weeds.md; else rm -f .factory/weeds.md; fi
+rm -rf "_tmp/factory/$SLN2" "$T/wsave2"
