@@ -2,7 +2,7 @@ echo "== 体检和放行"
 git init -q "$T/p"; pushd "$T/p" >/dev/null; printf '_tmp/\n' > .gitignore; echo MIT > LICENSE; { echo '[图](没有.png)'; head -c 900 /dev/zero | tr '\0' a; } > README.md
 echo '{"name":"p","version":"1.0.0","description":"d","license":"MIT","repository":"x","main":"没有.js"}' > package.json; echo 'x=1' > i.js; git add -A; git commit -qm a
 bash "$F" repo > "$T/o"; r=$?; [ $r -ne 0 ] && has "$(cat "$T/o")" '没有.png' && has "$(cat "$T/o")" 'main → 没有.js'; ok "体检查得出死链接和坏入口" $?
-echo "k=npm_$(head -c 36 /dev/zero | tr '\0' b)" >> i.js; git commit -qam b; bash "$F" repo > "$T/o"; has "$(cat "$T/o")" '[密钥] i.js'; ok "体检查得出密钥" $?
+echo "k=npm_$(head -c 36 /dev/zero | tr '\0' b)" >> i.js; git commit -qam b; bash "$F" repo > "$T/o"; r=$?; [ $r -ne 0 ] && has "$(cat "$T/o")" '[密钥] i.js'; ok "体检查得出密钥（退 1）" $?
 echo 'x=1' > i.js; sed 1d README.md > "$T/r1" && mv "$T/r1" README.md; sed 's/没有.js/i.js/' package.json > "$T/p1" && mv "$T/p1" package.json; git commit -qam c; bash "$F" repo >/dev/null; ok "改好了体检就过" $?
 # where 为空（缺 README / 缺 .gitignore）时文本行不丢 必须/建议 [规则] 前缀（负向核对：只打消息，两条都红）
 mkdir -p "$T/fmt"; printf 'x=1\n' > "$T/fmt/a.py"; (cd "$T/fmt" && git init -q && git add -A && git commit -qm init)
@@ -265,7 +265,7 @@ printf '_tmp/\n' > "$P5/.gitignore"
 printf 'from pkg import b\n' > "$P5/main.py"; : > "$P5/pkg/__init__.py"; printf 'import main\n' > "$P5/pkg/b.py"
 : > "$P5/proj/__init__.py"; printf 'from .sub import b\n' > "$P5/proj/m.py"; : > "$P5/proj/sub/__init__.py"; printf 'import proj.m\n' > "$P5/proj/sub/b.py"
 (cd "$P5" && git init -q && git add -A && git commit -qm init)
-python3 "$H/scripts/repo-check.py" "$P5" --arch --json > "$T/pkgcycle.json" 2>&1
+python3 "$H/scripts/repo-check.py" "$P5" --arch --json > "$T/pkgcycle.json" 2>&1; rc=$?
 python3 - "$T/pkgcycle.json" <<'PYF5'
 import json, sys
 d = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -274,13 +274,13 @@ assert 'main.py -> pkg/b.py -> main.py' in cs, cs
 assert 'proj/m.py -> proj/sub/b.py -> proj/m.py' in cs, cs
 PYF5
 chk=$?; [ "$chk" = 0 ] || cat "$T/pkgcycle.json" | tail -20
-ok "循环依赖：带 __init__.py 的包 from pkg import b、from .sub import b 仍解析到子模块 b.py，main.py↔pkg/b.py 与包相对环都报得出" $chk
+[ "$rc" = 0 ] && [ "$chk" = 0 ]; ok "循环依赖：带 __init__.py 的包 from pkg import b、from .sub import b 仍解析到子模块 b.py，main.py↔pkg/b.py 与包相对环都报得出" $chk
 # F6：JS 顶部 // 行注释里的引号和 /* 不能吞掉后续代码，900 有效行照报热点
 P6="$T/dontcomment"; mkdir -p "$P6/src"
 printf '_tmp/\n' > "$P6/.gitignore"
 { printf "// don't edit\n// \" ' /* 行注释里的引号和块注释符都不算数\n"; python3 -c 'import sys; sys.stdout.write("x=1;\n" * 900)'; } > "$P6/src/dont.js"
 (cd "$P6" && git init -q && git add -A && git commit -qm init)
-python3 "$H/scripts/repo-check.py" "$P6" --arch --json > "$T/dont.json" 2>&1
+python3 "$H/scripts/repo-check.py" "$P6" --arch --json > "$T/dont.json" 2>&1; rc=$?
 python3 - "$T/dont.json" <<'PYF6'
 import json, sys
 d = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -289,7 +289,7 @@ assert 'src/dont.js' in hot, hot
 assert hot['src/dont.js']['lines'] == 900 and hot['src/dont.js']['level'] == 'warn', hot['src/dont.js']
 PYF6
 chk=$?; [ "$chk" = 0 ] || cat "$T/dont.json" | tail -20
-ok "热点统计：JS 顶部 // don't edit（含引号/块注释符）不吞后续代码，900 行仍准确报 warn 热点" $chk
+[ "$rc" = 0 ] && [ "$chk" = 0 ]; ok "热点统计：JS 顶部 // don't edit（含引号/块注释符）不吞后续代码，900 行仍准确报 warn 热点" $chk
 # 公开仓转化体检：缺项命中、补齐清零、内部仓零噪音、.factory/repo-ok 豁免
 mk_growth_repo() {  # 最小公开仓：README 过 200 字但前 30 行无安装命令、无图片，无社区模板
   local d="$1"; mkdir -p "$d"
@@ -365,12 +365,12 @@ g2c=$?
 ok "开源转化：补上前 30 行 npx 命令、ASCII 演示图与社区模板后，[开源转化] 提示清零且退出 0" $r
 # 测试 4：.factory/repo-ok 豁免 README.md 与 .github
 PG2="$T/growthok"; mk_growth_repo "$PG2"
-FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG2" > "$T/g4.before" 2>&1
+FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG2" > "$T/g4.before" 2>&1; g4r0=$?
 has "$(cat "$T/g4.before")" '建议 [开源转化] README.md' && has "$(cat "$T/g4.before")" '建议 [开源转化] .github'; g4b=$?
 mkdir -p "$PG2/.factory"; printf '开源转化 README.md 已知豁免\n开源转化 .github 暂不配置\n' > "$PG2/.factory/repo-ok"
 FAC_PUBLIC=on python3 "$H/scripts/repo-check.py" "$PG2" > "$T/g4.txt" 2>&1; g4r=$?
 ! has "$(cat "$T/g4.txt")" '[开源转化]'; g4t=$?
-[ "$g4b" = 0 ] && [ "$g4r" = 0 ] && [ "$g4t" = 0 ]; r=$?
+[ "$g4r0" = 0 ] && [ "$g4b" = 0 ] && [ "$g4r" = 0 ] && [ "$g4t" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--开源转化豁免 $g4b/$g4r/$g4t--"; cat "$T/g4.before"; cat "$T/g4.txt"; }
 ok "开源转化：.factory/repo-ok 写 开源转化 README.md / .github 后对应建议消失" $r
 # 公开仓转化体检补齐：ascii_media / bilingual_link / 围栏纯散文 / .factory/repo-ok 豁免 .github 后 JSON missing_community
@@ -526,3 +526,177 @@ go5=$?
 [ "$go1" = 0 ] && [ "$go2" = 0 ] && [ "$go3" = 0 ] && [ "$go4" = 0 ] && [ "$go5" = 0 ] && [ "$go6" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--repo-ok missing_community $go1/$go2/$go3/$go4/$go5/$go6--"; cat "$T/go1.json" "$T/go2.json" "$T/go2.txt" 2>/dev/null | tail -40; }
 ok "开源转化：.factory/repo-ok 豁免 .github 后 --json growth.missing_community 清空为 []，文本输出同步无 [开源转化]" $r
+
+echo "== repo-check --graph* 端到端（真 codegraph.py + 假 CLI）"
+G="$T/graphrepo"; rm -rf "$G"; mkdir -p "$G"
+printf '_tmp/\n' > "$G/.gitignore"
+python3 - "$G/README.md" <<'PYREADME'
+import sys
+open(sys.argv[1],'w').write('# g\n\n' + '说明文字。'*40 + '\n')
+PYREADME
+printf 'import b\n' > "$G/a.py"
+printf 'import a\n' > "$G/b.py"
+(cd "$G" && git init -q && git add -A && git commit -qm init)
+# 假 codegraph CLI：status 报当前 HEAD（索引算新鲜）；sync 听 FAKE_CG 的：sync-hang 睡 30 秒等超时、sync-fail 退 1；
+# cycles 把 a.py↔b.py 这条环写成两种样子（转了一圈、起点写回结尾），再给一条 "c.py -> d.py -> c.py" 单串，归一化后应是两条
+mkdir -p "$T/fakecg"
+cat > "$T/fakecg/codegraph" <<'PYCG'
+#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+mode = os.environ.get("FAKE_CG", "")
+head = subprocess.run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True).stdout.strip()
+if sys.argv[1:] == ["status", "--json"]:
+    if mode == "status-hang": time.sleep(30)
+    if mode == "status-fail": sys.exit("status exploded")
+    print(json.dumps({"ok": True, "indexedCommit": head, "complete": True}))
+elif sys.argv[1:] == ["sync"]:
+    if mode == "sync-hang": time.sleep(30)
+    if mode == "sync-fail": sys.exit("sync exploded")
+    print(json.dumps({"ok": True}))
+elif sys.argv[1:] == ["cycles", "--json"]:
+    print(json.dumps({"ok": True, "indexedCommit": head, "cycles": [["b.py", "a.py"], ["a.py", "b.py", "a.py"], "c.py -> d.py -> c.py"]}))
+else:
+    sys.exit("fake codegraph: 不认识的子命令 " + " ".join(sys.argv[1:]))
+PYCG
+chmod +x "$T/fakecg/codegraph"
+RUNRC() { FAC_CODEGRAPH="${CG_MODE:-codegraph}" FAC_CODEGRAPH_BIN="$T/fakecg/codegraph" python3 "$H/scripts/repo-check.py" "$@"; }   # 小仓画像是 Tier 3，auto 下不用图谱，照提示设 FAC_CODEGRAPH=codegraph
+NOCLI() { FAC_CODEGRAPH=codegraph FAC_CODEGRAPH_BIN="$T/fakecg/no-such-codegraph" python3 "$H/scripts/repo-check.py" "$@"; }
+SPY() {  # $1 记哪个后端函数，其余是 repo-check 的参数：和 RUNRC 同一套环境真跑，只是把后端函数收到的 timeout_s 写在 stderr 末行 TIMEOUT_S=
+  FAC_CODEGRAPH="${CG_MODE:-codegraph}" FAC_CODEGRAPH_BIN="$T/fakecg/codegraph" python3 - "$H/scripts" "$1" "${@:2}" <<'PYSPY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import codegraph
+name, seen = sys.argv[2], {}
+_orig = getattr(codegraph, name)
+def spy(*a, **kw):
+    seen.update(kw)
+    return _orig(*a, **kw)
+setattr(codegraph, name, spy)
+rc = sys.argv[1] + "/repo-check.py"
+sys.argv = [rc] + sys.argv[3:]
+code = 0
+try:
+    exec(compile(open(rc, encoding="utf-8").read(), rc, "exec"), {"__name__": "__main__"})
+except SystemExit as e:
+    code = e.code if isinstance(e.code, int) else 1
+print("TIMEOUT_S=" + json.dumps(seen.get("timeout_s")), file=sys.stderr)
+sys.exit(code)
+PYSPY
+}
+# 旋转归一化去重：转了一圈、写回起点的归成 a.py -> b.py -> a.py，单串拆开后并入 c.py -> d.py -> c.py（负向核对：去掉旋转，len 成 3 且多出 b.py -> a.py -> b.py，两条断言都红）
+RUNRC "$G" --graph --json > "$T/g.json" 2>&1; rc=$?
+python3 - "$T/g.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+cs = d['arch']['cycles']
+assert len(cs) == 2, cs
+assert 'b.py -> a.py -> b.py' not in cs, cs
+assert cs == ['a.py -> b.py -> a.py', 'c.py -> d.py -> c.py'], cs
+assert d['graph']['provider'] == 'codegraph' and d['graph']['degraded_reason'] == '', d['graph']
+PY
+chk=$?
+[ "$rc" = 0 ] && [ "$chk" = 0 ]; ok "图谱循环旋转归一化去重并新增 c.py -> d.py -> c.py（单串也按 -> 拆开）" $?
+RUNRC "$G" --graph --arch > "$T/g.txt" 2>&1; rc=$?
+has "$(cat "$T/g.txt")" '图谱：provider=codegraph fresh=True complete=True 循环 2 项'; t=$?
+[ "$rc" = 0 ] && [ "$t" = 0 ]; ok "图谱文本行的循环数按归一化去重后算（原始 3 条 → 2 项）" $?
+# repo-ok 放行
+mkdir -p "$G/.factory"; printf '架构耦合 c.py -> d.py -> c.py 放行\n' > "$G/.factory/repo-ok"
+RUNRC "$G" --graph --json > "$T/g2.json" 2>&1; rc=$?
+python3 - "$T/g2.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+cs = d['arch']['cycles']
+assert 'c.py -> d.py -> c.py' not in cs and cs == ['a.py -> b.py -> a.py'], cs
+PY
+chk=$?; rm -f "$G/.factory/repo-ok"
+[ "$rc" = 0 ] && [ "$chk" = 0 ]; ok "repo-ok 放行图谱循环 c.py -> d.py -> c.py" $?
+# graph-status / graph-init：正常同步退 0；文本模式不打体检抬头（负向核对：早退分支留在抬头后面，末一条红）
+RUNRC "$G" --graph-status --json > "$T/gs.json" 2>&1; a=$?
+RUNRC "$G" --graph-init --json > "$T/gi.json" 2>&1; b=$?
+RUNRC "$G" --graph-status > "$T/gs.txt" 2>&1; c=$?
+RUNRC "$G" --graph-init > "$T/gi.txt" 2>&1; d=$?
+python3 - "$T/gs.json" "$T/gi.json" <<'PY'
+import json, sys
+a = json.load(open(sys.argv[1])); b = json.load(open(sys.argv[2]))
+assert a['graph']['provider'] == 'codegraph' and a['graph']['fresh'] is True, a
+assert b['graph']['synced'] is True and b['graph']['fresh'] is True, b
+assert b['init'] == {'ok': True, 'timeout_s': 120.0, 'error': ''}, b
+PY
+e=$?
+! has "$(cat "$T/gs.txt")" '按内部仓库查' && ! has "$(cat "$T/gi.txt")" '按内部仓库查' && has "$(cat "$T/gi.txt")" 'synced=True'; f=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "graph-status/graph-init：--json 带 graph 元数据，正常同步 init.ok 退 0；文本模式不打体检抬头" $?
+# graph-init 失败/超时退 1 并写明原因（负向核对：失败也退 0，前两条红）
+FAKE_CG=sync-hang FAC_CODEGRAPH_INIT_TIMEOUT_S=0.5 RUNRC "$G" --graph-init --json > "$T/gi.to.json" 2>&1; a=$?
+FAKE_CG=sync-fail RUNRC "$G" --graph-init > "$T/gi.fail.txt" 2>&1; b=$?
+python3 - "$T/gi.to.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['init']['ok'] is False and d['init']['timeout_s'] == 0.5, d
+assert 'codegraph sync 失败/超时' in d['init']['error'] and d['graph']['degraded_reason'] == d['init']['error'], d
+PY
+e=$?
+has "$(cat "$T/gi.fail.txt")" 'sync exploded' && has "$(cat "$T/gi.fail.txt")" '图谱索引没有同步成功'; f=$?
+[ $a -ne 0 ] && [ $b -ne 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "graph-init：sync 超时（FAC_CODEGRAPH_INIT_TIMEOUT_S=0.5）、失败都退 1，JSON 的 init.error 和文本都写明原因" $?
+# 超时：init 默认 120 秒（负向核对：init 沿用 5 秒查询超时，第一条红），FAC_CODEGRAPH_INIT_TIMEOUT_S 优先、其次 FAC_CODEGRAPH_TIMEOUT_S，坏值退回默认不崩；status 仍是 5 秒
+SPY ensure_worktree_index "$G" --graph-init --json > /dev/null 2> "$T/sp1.err"; a=$?
+FAC_CODEGRAPH_INIT_TIMEOUT_S=7 SPY ensure_worktree_index "$G" --graph-init --json > /dev/null 2> "$T/sp2.err"; b=$?
+FAC_CODEGRAPH_TIMEOUT_S=9 SPY ensure_worktree_index "$G" --graph-init --json > /dev/null 2> "$T/sp3.err"; c=$?
+FAC_CODEGRAPH_INIT_TIMEOUT_S=abc FAC_CODEGRAPH_TIMEOUT_S=def SPY ensure_worktree_index "$G" --graph-init --json > "$T/sp4.out" 2> "$T/sp4.err"; d=$?
+SPY status "$G" --graph-status --json > /dev/null 2> "$T/sp5.err"; e=$?
+FAC_CODEGRAPH_TIMEOUT_S=abc SPY status "$G" --graph-status --json > /dev/null 2> "$T/sp6.err"; f=$?
+has "$(cat "$T/sp1.err")" 'TIMEOUT_S=120.0' && has "$(cat "$T/sp2.err")" 'TIMEOUT_S=7.0' && has "$(cat "$T/sp3.err")" 'TIMEOUT_S=9.0' && has "$(cat "$T/sp4.err")" 'TIMEOUT_S=120.0' && has "$(cat "$T/sp5.err")" 'TIMEOUT_S=5.0' && has "$(cat "$T/sp6.err")" 'TIMEOUT_S=5.0' && ! has "$(cat "$T/sp4.out" "$T/sp4.err")" 'Traceback'; g=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ]; ok "超时：--graph-init 默认 120 秒、FAC_CODEGRAPH_INIT_TIMEOUT_S 优先于 FAC_CODEGRAPH_TIMEOUT_S、坏值退回默认不崩；status 仍 5 秒" $?
+# FAC_CODEGRAPH=off：三处原因一致（负向核对：原因过 codegraph_brief.graph_meta 被清成空串，中间两条红）
+CG_MODE=off RUNRC "$G" --graph --json > "$T/off.g.json" 2>&1; a=$?
+CG_MODE=off RUNRC "$G" --graph-status --json > "$T/off.s.json" 2>&1; b=$?
+CG_MODE=off RUNRC "$G" --graph-init --json > "$T/off.i.json" 2>&1; c=$?
+CG_MODE=off RUNRC "$G" --graph-status > "$T/off.s.txt" 2>&1; d=$?
+CG_MODE=off RUNRC "$G" --graph-init > "$T/off.i.txt" 2>&1; e=$?
+python3 - "$T/off.g.json" "$T/off.s.json" "$T/off.i.json" <<'PY'
+import json, sys
+g, s, i = (json.load(open(p)) for p in sys.argv[1:4])
+for d in (g, s, i):
+    assert d['graph']['degraded_reason'] == 'FAC_CODEGRAPH=off' and d['graph']['provider'] == 'none', d
+assert g['arch']['cycles'] == ['a.py -> b.py -> a.py'], g['arch']['cycles']
+assert i['init']['ok'] is False and i['init']['error'] == 'FAC_CODEGRAPH=off', i
+PY
+f=$?
+has "$(cat "$T/off.s.txt" "$T/off.i.txt")" 'FAC_CODEGRAPH=off'; h=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c -ne 0 ] && [ $d = 0 ] && [ $e -ne 0 ] && [ $f = 0 ] && [ $h = 0 ]; ok "FAC_CODEGRAPH=off：--graph 降级为纯静态循环；--graph、--graph-status、--graph-init 三处原因一致写 FAC_CODEGRAPH=off（init 退 1）" $?
+# 没装 CLI：三处都是 codegraph.status 那句安装/配置提示（负向核对：--graph 写 “cycles 只支持 codegraph”、--graph-init 写 “只由 codegraph 提供”，红）
+NOCLI "$G" --graph --json > "$T/nc1.json" 2>&1; a=$?
+NOCLI "$G" --graph-status --json > "$T/nc2.json" 2>&1; b=$?
+NOCLI "$G" --graph-init --json > "$T/nc3.json" 2>&1; c=$?
+NOCLI "$G" --graph-status > "$T/nc2.txt" 2>&1; d=$?
+python3 - "$T/nc1.json" "$T/nc2.json" "$T/nc3.json" <<'PY'
+import json, sys
+rs = [json.load(open(p))['graph']['degraded_reason'] for p in sys.argv[1:4]]
+hint = '未检测到 codegraph CLI：请安装 codegraph 或设置 FAC_CODEGRAPH_BIN；当前使用内置基线'
+assert rs == [hint] * 3, rs
+PY
+e=$?
+has "$(cat "$T/nc2.txt")" '请安装 codegraph 或设置 FAC_CODEGRAPH_BIN'; f=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c -ne 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "没装 codegraph CLI：三处原因一致，都是可执行的安装/配置提示（init 退 1）" $?
+# 不认识的旗标：stderr 报错、列出支持的旗标、退 2（负向核对：静默忽略，第一条红）
+RUNRC "$G" --grph > "$T/unk.out" 2> "$T/unk.err"; a=$?
+RUNRC "$G" --graph --jsonx --arch > "$T/unk2.out" 2> "$T/unk2.err"; b=$?
+has "$(cat "$T/unk.err")" '不认识的参数：--grph' && has "$(cat "$T/unk.err")" '--graph-init' && has "$(cat "$T/unk.err")" '--arch' && [ ! -s "$T/unk.out" ] && has "$(cat "$T/unk2.err")" '--jsonx'; c=$?
+RUNRC "$G" --help > "$T/help.out" 2>&1; d=$?; RUNRC "$G" -h > /dev/null 2>&1; e=$?
+has "$(cat "$T/help.out")" '用法：repo-check.py'; f=$?
+[ $a = 2 ] && [ $b = 2 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "不认识的旗标（--grph、--jsonx）在 stderr 报错、列出支持的旗标、退 2，不再静默忽略；-h/--help 打用法退 0" $?
+# 查图谱不留脏目录：目标仓没忽略 _tmp/ 时，这次新写的缓存查完就删；忽略了 _tmp/ 的仓照常留着（负向核对：查完不删，git status 报 _tmp/，红）
+D="$T/graphdirty"; rm -rf "$D"; mkdir -p "$D"; cp "$G/README.md" "$G/a.py" "$G/b.py" "$D/"
+(cd "$D" && git init -q && git add -A && git commit -qm init)
+RUNRC "$D" --graph --json > "$T/dirty.json" 2>&1; a=$?
+git -C "$D" status --porcelain > "$T/dirty.st"; b=$?
+ls "$G"/_tmp/factory/cg-cache/cycles-*.json > /dev/null 2>&1; c=$?
+python3 - "$T/dirty.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['graph']['provider'] == 'codegraph' and d['arch']['cycles'] == ['a.py -> b.py -> a.py', 'c.py -> d.py -> c.py'], d
+PY
+e=$?
+[ $a = 0 ] && [ $b = 0 ] && [ ! -s "$T/dirty.st" ] && [ ! -e "$D/_tmp" ] && [ $c = 0 ] && [ $e = 0 ]; ok "查图谱不留脏目录：没忽略 _tmp/ 的仓查完和新的一样，忽略了 _tmp/ 的仓留着缓存" $?
+# 默认不传 --graph 零退化
+RUNRC "$G" > "$T/gd.txt" 2>&1; r=$?
+[ $r = 0 ] && ! has "$(cat "$T/gd.txt")" '图谱：'; ok "默认不传 --graph 退出 0、不查图谱" $?

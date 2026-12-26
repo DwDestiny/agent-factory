@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Input: 仓库目录（默认当前）；可选 --arch（详细架构耦合体检）、--json（结构化输出）；可选 .factory/repo-ok（放行：规则名 路径片段 理由）、.factory/private-words（不许公开的词）。
-Output: 每个毛病一行“必须/建议 [规则] ……”；有“必须”就退出 1。--json 输出 findings、arch 与 growth（公开仓转化体检）。Pos: fac repo 调用。只读，不联网，不执行项目的脚本。"""
-import ast, json, os, re, signal, subprocess, sys, urllib.parse
+"""Input: 仓库目录（默认当前）；可选 --arch（详细架构耦合体检）、--json（结构化输出）、--graph（并入代码图谱循环依赖）、--graph-status（查询图谱状态）、--graph-init（初始化/同步图谱索引）、-h/--help；可选 .factory/repo-ok（放行：规则名 路径片段 理由）、.factory/private-words（不许公开的词）。
+Output: 每个毛病一行“必须/建议 [规则] ……”；有“必须”就退出 1，不认识的旗标退出 2。--json 输出 findings、arch 与 growth（公开仓转化体检），--graph* 时附 graph 元数据（--graph-init 另附 init：ok / timeout_s / error）。Pos: fac repo 调用。
+只读性：默认体检和 --arch 只读、不联网、不执行项目的脚本。--graph-status 只探测本机图谱 CLI（跑 `<cli> status --json`）；--graph 向图谱后端查循环依赖，索引新鲜时 codegraph.py 会把结果缓存进 <仓库>/_tmp/factory/cg-cache/（目标仓没忽略 _tmp/ 时，这次新写的那份查完就删，不留脏目录）；--graph-init 会在工作树里建/同步 .codegraph/ 索引、写 .git/info/exclude 和 _tmp/factory/cg-cache/ 的锁文件并调用外部 CLI，失败或超时退出 1。"""
+import ast, json, os, posixpath, re, signal, subprocess, sys, urllib.parse
 from collections import Counter
 
 try:
@@ -10,13 +11,78 @@ try:
 except (AttributeError, OSError, ValueError):
     pass
 
+try:
+    import codegraph as _codegraph_mod
+except Exception:
+    _codegraph_mod = None
+
 argv = sys.argv[1:]
 arch_detail = '--arch' in argv
 as_json = '--json' in argv
-pos = [a for a in argv if a not in ('--arch', '--json')]
-root = os.path.abspath(pos[0] if pos else '.')
+graph_detail = '--graph' in argv
+graph_status = '--graph-status' in argv
+graph_init = '--graph-init' in argv
+_KNOWN_FLAGS = {'--arch', '--json', '--graph', '--graph-status', '--graph-init', '-h', '--help'}
+_USAGE = ('用法：repo-check.py [仓库目录] [--arch] [--json] [--graph] [--graph-status] [--graph-init]\n'
+          '  --arch          详细架构耦合体检（热点大文件、高频共改、循环依赖）\n'
+          '  --json          结构化输出\n'
+          '  --graph         并入代码图谱后端查到的循环依赖\n'
+          '  --graph-status  只查图谱状态\n'
+          '  --graph-init    初始化/同步图谱索引，失败或超时退出 1')
+_unknown = [a for a in argv if a.startswith('-') and a not in _KNOWN_FLAGS]
+if _unknown:   # 以 - 开头又不认识的参数不再静默忽略：报错退 2，免得拼错的旗标看着像跑过了
+    sys.stderr.write('不认识的参数：' + ' '.join(_unknown) + '\n只支持：' + ' '.join(sorted(_KNOWN_FLAGS)) + '\n' + _USAGE + '\n')
+    sys.exit(2)
+if '-h' in argv or '--help' in argv:
+    print(_USAGE)
+    sys.exit(0)
+root = os.path.abspath(next((a for a in argv if not a.startswith('-')), '.'))
 def run(*a, cwd=root):
     return subprocess.run(a, cwd=cwd, capture_output=True, text=True, errors='replace')
+QUERY_TIMEOUT_S, INIT_TIMEOUT_S = 5.0, 120.0   # 建索引要扫全仓，和 status/cycles 的查询超时分开
+def _env_float(keys, default):
+    """按顺序取第一个能解析成数的环境变量；坏值（abc、空）跳过用默认，不抛 Traceback。"""
+    for k in keys:
+        try:
+            return float(os.environ.get(k) or '')
+        except (ValueError, TypeError):
+            continue
+    return default
+_GRAPH_OFF = {'provider': 'none', 'fresh': False, 'complete': False, 'degraded_reason': 'FAC_CODEGRAPH=off'}
+def _graph_backend_state():
+    """图谱后端整体用不了时 --graph / --graph-status / --graph-init 三处共用的口径，能用返回 None：
+    FAC_CODEGRAPH=off 原因就写 “FAC_CODEGRAPH=off”；没装 CLI 用 codegraph.status 的那句安装/配置提示。"""
+    if _codegraph_mod is None:
+        return dict(_GRAPH_OFF, degraded_reason='codegraph 模块不可用')
+    try:
+        prof = _codegraph_mod.profile_project(root)
+    except Exception as _e:
+        return dict(_GRAPH_OFF, degraded_reason=str(_e))
+    if prof.get('mode') == 'off': return dict(_GRAPH_OFF)
+    if prof.get('provider', 'none') == 'none':
+        return dict(_GRAPH_OFF, degraded_reason=prof.get('degraded_reason') or prof.get('hint') or '无可用代码图谱后端')
+    return None
+def _graph_meta_of(res):
+    """信封 → 文本行和 --json 用的四项。原因直接取信封（codegraph.py 已脱过敏），不过 codegraph_brief.graph_meta：
+    它的 UNSAFE_RE 把 “FAC_CODEGRAPH=off” 当成环境变量赋值清成空串，关掉的原因就看不见了。"""
+    p = res.get('provider') or 'none'
+    return {'provider': p if isinstance(p, str) and re.fullmatch(r'[A-Za-z0-9_.-]+', p) else 'none', 'fresh': res.get('fresh') is True,
+            'complete': res.get('complete') is True, 'degraded_reason': str(res.get('degraded_reason') or '')}
+def _graph_line(meta, extra=''):
+    head = '图谱：provider={} fresh={} complete={}'.format(meta['provider'], meta['fresh'], meta['complete'])
+    return ' '.join(x for x in (head, extra, meta['degraded_reason']) if x)
+def _drop_new_cache(cg_dir, before):
+    """目标仓没忽略 _tmp/：codegraph.cycles() 刚写的缓存会变成没跟踪的脏目录。只删这次新写的 cycles-*.json 和随之空出来的目录。"""
+    try:
+        for fn in os.listdir(cg_dir):
+            if fn.startswith('cycles-') and (before is None or fn not in before): os.remove(os.path.join(cg_dir, fn))
+    except OSError:
+        pass
+    d = cg_dir
+    for _ in range(3):   # cg-cache → factory → _tmp
+        try: os.rmdir(d)
+        except OSError: break
+        d = os.path.dirname(d)
 SRC_EXT = {'.py', '.sh', '.ts', '.tsx', '.js', '.mjs', '.go', '.rs', '.java', '.kt', '.swift', '.rb', '.php'}
 JS_EXT = ('.ts', '.tsx', '.js', '.mjs')
 ARCH_SKIP = re.compile(r'(^|/)(vendor|dist|build|node_modules|tests?|fixtures?|examples?)(/|$)|\.min\.')
@@ -141,6 +207,37 @@ def scan_growth(root, files, have, rd, public):
         out['missing_community'] = missing
         add('community_templates', '.github', '缺少开源社区信任文件：' + '、'.join(missing))
     return out
+
+# --graph-status：只查图谱状态，不走体检、不打体检抬头
+if graph_status:
+    _st = _graph_backend_state()
+    if _st is None:
+        try:
+            _st = _codegraph_mod.status(root, root, timeout_s=_env_float(('FAC_CODEGRAPH_TIMEOUT_S',), QUERY_TIMEOUT_S), env=None)
+        except Exception as _e:
+            _st = dict(_GRAPH_OFF, degraded_reason=str(_e))
+    if as_json:
+        print(json.dumps({'graph': _st}, ensure_ascii=False, indent=2))
+    else:
+        print(_graph_line(_graph_meta_of(_st)))
+    sys.exit(0)
+
+# --graph-init：初始化/同步图谱索引。没同步成功（失败、超时、被关掉、没装 CLI）退 1，原因写在文本和 JSON 里，不藏进 degraded_reason 退 0
+if graph_init:
+    _timeout = _env_float(('FAC_CODEGRAPH_INIT_TIMEOUT_S', 'FAC_CODEGRAPH_TIMEOUT_S'), INIT_TIMEOUT_S)
+    _res = _graph_backend_state()
+    if _res is None:
+        try:
+            _res = _codegraph_mod.ensure_worktree_index(root, root, timeout_s=_timeout, auto_init=True, env=None)
+        except Exception as _e:
+            _res = dict(_GRAPH_OFF, degraded_reason=str(_e))
+    _why = '' if _res.get('synced') is True and _res.get('ok') is not False else (_res.get('degraded_reason') or '图谱索引没有同步成功')
+    if as_json:
+        print(json.dumps({'graph': _res, 'init': {'ok': not _why, 'timeout_s': _timeout, 'error': _why}}, ensure_ascii=False, indent=2))
+    else:
+        print(_graph_line(_graph_meta_of(_res), 'synced={}'.format(_res.get('synced') is True)))
+        if _why: print('图谱索引没有同步成功：' + _why, file=sys.stderr)
+    sys.exit(1 if _why else 0)
 
 pk = {}
 for f in files:
@@ -373,6 +470,35 @@ def scan_cochange(all_files, have_files):
     out.sort(key=lambda x: (-x['co'], -x['ratio'], x['a'], x['b']))
     return out[:10]
 
+def normalize_cycle(seq):
+    """把 codegraph.cycles() 的一条循环依赖归一化成 'a.py -> b.py -> a.py'，不足两个节点返回 None。
+    元素是 'a.py -> b.py -> a.py' 这样的单串时先按 -> 拆开；转了一圈写的（b.py, a.py）、把起点写回结尾的都归成同一种。"""
+    nodes = []
+    for x in (seq if isinstance(seq, (list, tuple)) else [seq]):
+        for y in (str(x).split('->') if isinstance(x, str) else [x]):
+            _add_node(nodes, y)
+    return _normalize_nodes(nodes)
+
+def _add_node(nodes, x):
+    s = str(x).strip() if x is not None else ''
+    if not s:
+        return
+    s = s.replace('\\', '/')
+    while s.startswith('./'):
+        s = s[2:]
+    s = posixpath.normpath(s)
+    if s and s != '.':
+        nodes.append(s)
+
+def _normalize_nodes(nodes):
+    if len(nodes) >= 2 and nodes[-1] == nodes[0]:
+        nodes = nodes[:-1]
+    if len(nodes) < 2:
+        return None
+    mi = min(range(len(nodes)), key=lambda i: nodes[i])
+    rot = nodes[mi:] + nodes[:mi]
+    return ' -> '.join(rot + [rot[0]])
+
 def scan_cycles(all_files):
     have_files = set(all_files)
     src = [f for f in all_files if is_src(f)]
@@ -464,7 +590,29 @@ def scan_cycles(all_files):
 
 hotspots = [h for h in scan_hotspots(files) if not waived('架构耦合', h['file'])]
 cochange = [c for c in scan_cochange(files, have) if not waived('架构耦合', f"{c['a']} ↔ {c['b']}")]
-cycles = [cy for cy in scan_cycles(files) if not waived('架构耦合', cy)]
+_graph_meta = dict(_GRAPH_OFF, degraded_reason='')
+_graph_cycles = []
+if graph_detail:
+    _cres = _graph_backend_state()
+    if _cres is not None:
+        _graph_meta = _graph_meta_of(_cres)
+    else:
+        _cg_dir = os.path.join(root, _codegraph_mod.CACHE_DIR)
+        _keep_cache = run('git', 'check-ignore', '-q', _codegraph_mod.CACHE_DIR + '/cycles-probe.json').returncode == 0
+        _before = None if _keep_cache or not os.path.isdir(_cg_dir) else set(os.listdir(_cg_dir))
+        try:
+            _cres = _codegraph_mod.cycles(root, timeout_s=_env_float(('FAC_CODEGRAPH_TIMEOUT_S',), QUERY_TIMEOUT_S), env=None)
+        except Exception as _e:
+            _cres = dict(_GRAPH_OFF, degraded_reason=str(_e))
+        _graph_meta = _graph_meta_of(_cres)
+        for _c in (_cres.get('cycles') or []) if isinstance(_cres, dict) else []:
+            _nc = normalize_cycle(_c)
+            if _nc: _graph_cycles.append(_nc)
+        if not _keep_cache: _drop_new_cache(_cg_dir, _before)
+_graph_norm = set(_graph_cycles)
+_merged_cycles = set(scan_cycles(files)) | _graph_norm
+cycles = [cy for cy in sorted(_merged_cycles) if not waived('架构耦合', cy)]
+_graph_cycle_n = sum(1 for cy in cycles if cy in _graph_norm)   # 文本行报的环数 = 归一化去重后并入 arch.cycles 的条数
 arch = {'hotspots': hotspots, 'cochange': cochange, 'cycles': cycles}
 for h in hotspots:
     hint('架构耦合', h['file'], f"超大热点文件 {h['lines']} 行（{h['level']}），建议拆成子模块")
@@ -478,6 +626,8 @@ n = sum(a == '必须' for a, _, _, _ in found)
 if as_json:
     out = {'findings': [{'level': a, 'rule': b, 'where': w, 'message': m, 'text': f'{w}：{m}' if w else m} for a, b, w, m in found],
            'arch': arch, 'growth': growth}
+    if graph_detail:
+        out['graph'] = _graph_meta
     print(json.dumps(out, ensure_ascii=False, indent=2))
 else:
     for a, b, w, m in found: print(f'{a} [{b}] {w}：{m}' if w else f'{a} [{b}] {m}')
@@ -498,5 +648,7 @@ else:
             print(f"  {c}")
             print('    拆分建议：把共享部分抽到更底层的契约/工具模块，或反转其中一条依赖，保持模块依赖为单向 DAG')
         if not cycles: print('  无')
+    if graph_detail:
+        print(_graph_line(_graph_meta, '循环 {} 项'.format(_graph_cycle_n)))
     print(f'体检：必须改 {n} 项，建议 {len(found) - n} 项' + ('' if n else '，过'))
 sys.exit(1 if n else 0)
