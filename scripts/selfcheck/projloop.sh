@@ -473,3 +473,64 @@ skbytes=$(wc -c < "$H/.agents/skills/split-factory/SKILL.md" | tr -d ' ')
   && [ "$skbytes" -le 4096 ]; r=$?
 [ $r = 0 ] || { echo "--nbc a=$a b=$b c=$c d=$d e=$e f=$f sk=$skbytes--"; cat "$T/nbc"/*.out 2>/dev/null; }
 ok "入队硬检查·origin diff 两点/三点一律拦、合法基线与 git log 放行、split-factory SKILL.md ≤ 4096 B" $r
+
+# 14. 新91/新84：过程打分抽样跳过远程环境失败、额度耗尽、超时未起跑和空轮；第 5 列优先当轮留存的 out-<引擎>/brief.full.md，
+#     老目录没有 brief.full.md 仍回退 brief.run.md。非空真失败（rc=1）仍排前面；打分同家、7 天前和已打过分仍排除
+#     （负向核对：不过滤 rc=73/75/76/124/quota/空轮， rows 多出对应活名红；不优先 brief.full.md，第 5 列断言红）
+python3 - "$H" <<'PYAUDITSAMPLE'
+import contextlib, io, json, os, shutil, sys, tempfile, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import audit
+
+fd = tempfile.mkdtemp(prefix="audit-sample-")
+try:
+    now = time.time()
+    def iso(ts):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+    def add(job, eng="enga", rc=0, stdout=b"report\n", raw=b"{}\n", quota=False, ts=None, full=None):
+        out = os.path.join(fd, job, "out-" + eng)
+        os.makedirs(os.path.join(fd, job), exist_ok=True)
+        os.makedirs(out, exist_ok=True)
+        if stdout is not None:
+            open(os.path.join(out, "stdout.txt"), "wb").write(stdout)
+        if raw is not None:
+            open(os.path.join(out, "raw.ndjson"), "wb").write(raw)
+        if quota:
+            open(os.path.join(out, "quota-exhausted.txt"), "w", encoding="utf-8").write("quota\n")
+        if full is not None:
+            open(os.path.join(out, "brief.full.md"), "w", encoding="utf-8").write(full)
+        open(os.path.join(fd, job, "brief.run.md"), "w", encoding="utf-8").write("# 返工后的新任务书\n")
+        row = {"t": iso(now if ts is None else ts), "job": job, "engine": eng, "rc": rc, "role": "作者", "ver": "v-test"}
+        with open(os.path.join(fd, "cost.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        return row
+
+    bad = add("plbad", rc=1)
+    good = add("plgood", rc=0, full="# 当轮留存任务书\n")
+    add("plrc73", rc=73)
+    add("plrc75", rc=75)
+    add("plrc76", rc=76)
+    add("plrc124", rc=124)
+    add("plquota", quota=True)
+    add("plemptyzero", stdout=b"", raw=b"")
+    add("plemptyblank", stdout=b" \n\t\r\n", raw=None)
+    done = add("pldone")
+    add("plold", ts=now - 8 * 86400)
+    add("plsame", eng="graderx")
+    with open(os.path.join(fd, "grades.tsv"), "w", encoding="utf-8") as f:
+        f.write("\t".join([done["t"], done["ver"], done["job"], done["engine"], "要求", "过", "证据", "避免"]) + "\n")
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        audit.sample(fd, "20", "graderx")
+    rows = [line.split("\t") for line in buf.getvalue().splitlines() if line.strip()]
+    names = [r[0] for r in rows]
+    assert names == ["plbad", "plgood"], (names, buf.getvalue())
+    assert rows[0][4] == os.path.join(fd, "plbad", "brief.run.md"), rows[0]
+    assert rows[1][4] == os.path.join(fd, "plgood", "out-enga", "brief.full.md"), rows[1]
+    for skipped in ("plrc73", "plrc75", "plrc76", "plrc124", "plquota", "plemptyzero", "plemptyblank", "pldone", "plold", "plsame"):
+        assert skipped not in names, (skipped, names)
+finally:
+    shutil.rmtree(fd)
+PYAUDITSAMPLE
+ok "过程打分抽样·新91/新84：跳过 rc=73/75/76/124、quota-exhausted 与 0B/空白 stdout 且空 raw 的空轮；brief.full.md 优先、老目录回退 brief.run.md，真失败排前且原过滤不变" $?

@@ -16,6 +16,18 @@ assert [r["id"] for r in rows] == ["A1", "A2"], rows
 assert rows[0]["kind"] == "测试" and rows[0]["how"] == 'python3 -c "print(1)"' and rows[0]["expect"] == "退出 0"
 assert rows[1]["kind"] == "界面" and rows[1]["line"] == 2
 assert forms.parse_criteria_text('前言\n没有判据\n') == []
+assert forms.command_depends_tmp('bash _tmp/helper.sh', '/w')
+assert forms.command_depends_tmp('python3 ./_tmp/helper.py', '/w')
+assert forms.command_depends_tmp('bash /w/_tmp/helper.sh', '/w')
+assert forms.command_depends_tmp('cd _tmp && bash helper.sh', '/w')
+assert forms.command_depends_tmp('cd _tmp&&bash helper.sh', '/w')
+assert forms.command_depends_tmp('bash -c "cat _tmp/x"', '/w')
+assert forms.command_depends_tmp('echo x 2>_tmp/log', '/w')
+assert forms.command_depends_tmp('python3 -c \'open("_tmp/x")\'', '/w')
+assert forms.command_depends_tmp('bash /w/_tmp/wt/_tmp/helper.sh', '/w/_tmp/wt')
+assert not forms.command_depends_tmp('printf not_tmp/helper.sh', '/w')
+assert not forms.command_depends_tmp('python3 /w/_tmp/wt/tests/test_x.py', '/w/_tmp/wt')
+assert not forms.command_depends_tmp('true', '/w')
 try:
     forms.parse_criteria_text('A1 [测试] x → y\n- A1 [界面] x → y\n')
     raise AssertionError('重复编号没报')
@@ -157,9 +169,11 @@ b=$?
 [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?; [ $r = 0 ] || { echo "--fok rc=$a 核=$b--"; tail -25 "$T/fok.out" | cut -c1-240; cat _tmp/factory/fok/out-zcode/fsubmit.log 2>/dev/null; cat _tmp/factory/fok/out-zcode/form-collect.log 2>/dev/null; }
 ok "A1 本机端到端：脚本和判据送到、工人逐条填、主控 git 重核、三份证据链回 result.json" $r
 
-# f2b. 新1/新25：工人 stdout 0 字节或全空白时，哪怕工作树里残留了能通过复核的 result.json，collect 也必须标 valid=false
-#      并写明“工人 stdout 为空，未产生有效本轮交付”；同目录 stdout.txt 不存在或有真内容、显式 --stdout 有真内容时照旧有效
-#      （负向核对：不看 stdout 或只看 0 字节不看全空白，empty/blank 两条 valid 仍 true，红；把无 stdout 也判 invalid，none 那条红）
+# f2b. 新1/新25/新80/新76：工人 stdout 0 字节或全空白时，哪怕工作树里残留了能通过复核的 result.json，collect 也必须标 valid=false
+#      并写明“工人 stdout 为空，未产生有效本轮交付”；同目录 stdout.txt 不存在或有真内容、显式 --stdout 有真内容时照旧有效。
+#      没交结果表的空输出轮不许被 --prose-verdict 或 mark-prose 翻成散文兜底；非空合法散文照旧能落 prose
+#      （负向核对：不看 stdout 或只看 0 字节不看全空白，empty/blank 两条 valid 仍 true，红；把无 stdout 也判 invalid，none 那条红；
+#       空输出还落 prose，prose-empty/prose-blank/mark-prose 断言红）
 python3 - "$H" "$PWD" <<'PYF2B'
 import json, os, shutil, subprocess, sys
 H, root = sys.argv[1:3]
@@ -169,7 +183,7 @@ brief = os.path.join(root, "_tmp", "factory", "fok", "brief.md")
 box = os.path.join(root, "_tmp", "form-stdout-cases")
 shutil.rmtree(box, ignore_errors=True)
 os.makedirs(box)
-def collect(name, content, explicit=False):
+def collect(name, content, explicit=False, prose=False):
     outd = os.path.join(box, name)
     os.makedirs(outd)
     if content is not None:
@@ -181,6 +195,8 @@ def collect(name, content, explicit=False):
         ext = os.path.join(box, name + "-explicit-empty")
         open(ext, "wb").write(b"")
         cmd += ["--stdout", ext]
+    if prose:
+        cmd += ["--prose-verdict", "YES"]
     p = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert p.returncode == 0, (name, p.returncode, p.stdout)
     return json.load(open(os.path.join(outd, "result.json"), encoding="utf-8")), p.stdout
@@ -192,11 +208,41 @@ explicit, xout = collect("explicit", "有内容\n".encode(), explicit=True)
 assert none["valid"] is True and none["errors"] == [], (none["valid"], none["errors"])
 assert filled["valid"] is True and filled["errors"] == [], (filled["valid"], filled["errors"])
 for name, x in (("empty", empty), ("blank", blank), ("explicit", explicit)):
-    assert x["source"] == "form" and x["valid"] is False, (name, x["source"], x["valid"], x["errors"])
+    assert x["source"] == "form" and x["valid"] is False and x["status"] == "BLOCKED", (name, x["source"], x["valid"], x["status"], x["errors"])
     assert any("工人 stdout 为空，未产生有效本轮交付" in e for e in x["errors"]), (name, x["errors"])
 assert "valid=false" in eout and "valid=false" in bout and "valid=false" in xout, (eout, bout, xout)
+
+# 没有结果表时，空输出轮即使带 --prose-verdict YES 也只能 source=none/BLOCKED/valid=false；非空散文照旧 prose/PASS
+try:
+    os.unlink(os.path.join(wt, "_tmp", "evidence", "result.json"))
+except FileNotFoundError:
+    pass
+prose_empty, _ = collect("prose-empty", b"", prose=True)
+prose_blank, _ = collect("prose-blank", b" \n\t\r\n", prose=True)
+prose_filled, _ = collect("prose-filled", "报告\n结论：YES\n".encode(), prose=True)
+for name, x in (("prose-empty", prose_empty), ("prose-blank", prose_blank)):
+    assert x["source"] == "none" and x["valid"] is False and x["status"] == "BLOCKED", (name, x)
+    assert x["why"] == "工人输出为空（0B），未产生有效交付", (name, x["why"])
+assert prose_filled["source"] == "prose" and prose_filled["valid"] is True and prose_filled["status"] == "PASS", prose_filled
+
+# mark-prose 同样不许翻空输出；非空 stdout 的 source=none 照旧能按报告落 prose（旧兜底行为不变）
+def mark(name):
+    path = os.path.join(box, name, "result.json")
+    p = subprocess.run(["python3", os.path.join(H, "scripts", "forms.py"), "mark-prose", path, "YES"],
+                       text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert p.returncode == 0, (name, p.returncode, p.stdout)
+    return json.load(open(path, encoding="utf-8"))
+for name in ("prose-empty", "prose-blank"):
+    x = mark(name)
+    assert x["source"] == "none" and x["valid"] is False and x["status"] == "BLOCKED", (name, x)
+    assert x["why"] == "工人输出为空（0B），未产生有效交付", (name, x["why"])
+    assert sum(1 for e in x.get("errors", []) if isinstance(e, str) and "stdout 为空" in e) == 1, (name, x.get("errors"))
+mark_filled, _ = collect("mark-filled", "报告\n结论：YES\n".encode())
+assert mark_filled["source"] == "none" and mark_filled["valid"] is True and mark_filled["status"] == "BLOCKED", mark_filled
+x = mark("mark-filled")
+assert x["source"] == "prose" and x["valid"] is True and x["status"] == "PASS", x
 PYF2B
-ok "新1/新25 空 stdout 收口：0 字节/全空白 stdout 强制 valid=false 并写明未交付；无 stdout 或有内容 stdout 收集行为不变" $?
+ok "新1/新25/新80/新76 空 stdout 收口：0 字节/全空白 stdout 强制 valid=false；无表空轮 collect/mark-prose 不落 prose、mark-prose 不重复追加空输出错误、非空散文兜底不变" $?
 
 # f3. A2 立即拒：少编号、没证据、枚举错、编号不认识、测试项手写、FAIL 夹在 PASS 里、记完后代码又改；
 #     每次退出非零并写清怎么补/能选什么（负向核对：哪一条照常收下，对应 rc 变 0，红）
@@ -253,13 +299,15 @@ ok "A2 立即拒：少编号、没证据、枚举错、编号不认识、测试�
 #     新33：记了 [中]/[阻断] finding 后 form submit PASS 被拒并明说只能交 FAIL 或先修完复验；只有 [轻] finding 照常允许 PASS
 #     （负向核对：submit 不看 findings，中/阻断那条 rc 变 0 红；把所有 finding 都禁掉，轻那条 rc 非 0 红；同义 blocker 也要拦）
 python3 - "$H" "$PWD" <<'PYF33'
-import json, os, shutil, subprocess, sys
+import json, os, shlex, shutil, subprocess, sys
 H, root = sys.argv[1:3]
 wt = os.path.join(root, "_tmp", "wt-fokw")
 box = os.path.join(root, "_tmp", "form-gates")
 shutil.rmtree(box, ignore_errors=True); os.makedirs(box)
 for n in ("form", "forms.py"):
     shutil.copy2(os.path.join(H, "scripts", n), os.path.join(box, n))
+sys.path.insert(0, box)
+import forms as forms_mod  # noqa: E402
 env = dict(os.environ); env["PATH"] = box + os.pathsep + env.get("PATH", "")
 def clean():
     for fn in ("form-state.json", "result.json"):
@@ -346,8 +394,80 @@ rc, out = complete("f33light", "轻")
 assert rc == 0, (rc, out)
 res = json.load(open(os.path.join(wt, "_tmp", "evidence", "result.json"), encoding="utf-8"))
 assert res["status"] == "PASS" and len(res["findings"]) == 1 and res["findings"][0]["severity"] == "轻", res
+
+# 新54：审查步骤的手工一致表（receipt 对得上）带 中/阻断 findings 也不能 PASS 落盘；只有 轻 仍放行。
+# 这里不用 form submit（它本来就会拦），直接由 build_result 造出机核字段一致的表，专测 collect/validate_result 服务端复核。
+def crafted_review(job, sev):
+    c = cfg(job, "r-" + job, "A1 [测试] true → 退出 0\n", "review")
+    rc, out = run("form", "check", "A1", "--", "true"); assert rc == 0, (job, rc, out)
+    rc, out = run("form", "finding", "F1", "--criterion", "A1", "--severity", sev, "--category", "逻辑",
+                  "--where", "a.py:1", "--what", "有个问题", "--expect", "改好")
+    assert rc == 0, (job, sev, rc, out)
+    st = forms_mod.load_state(wt, c)
+    oldpwd = os.getcwd()
+    os.chdir(wt)
+    try:
+        res2 = forms_mod.build_result(c, st, "PASS", "审查想交 PASS", "")
+    finally:
+        os.chdir(oldpwd)
+    forms_mod.atomic_write(os.path.join(wt, "_tmp", "evidence", "result.json"), forms_mod.canonical(res2) + "\n")
+    outd = os.path.join(box, "collect-review-" + job)
+    os.makedirs(outd)
+    open(os.path.join(outd, "stdout.txt"), "w", encoding="utf-8").write("审查报告\n")
+    outp = os.path.join(outd, "result.json")
+    p = subprocess.run(["python3", os.path.join(box, "forms.py"), "collect", "--job", job, "--step", "review",
+                        "--round", "r-" + job, "--out", outp, "--brief", os.path.join(box, job + ".md"),
+                        "--worktree", wt], cwd=wt, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert p.returncode == 0, (job, p.returncode, p.stdout)
+    return json.load(open(outp, encoding="utf-8"))
+for sev in ("中", "阻断"):
+    x = crafted_review("f54-" + sev, sev)
+    assert x["source"] == "form" and x["valid"] is False and x["status"] == "BLOCKED", (sev, x)
+    assert any("审查记了阻断/中级问题" in e and "不能交 PASS" in e for e in x["errors"]), (sev, x["errors"])
+x = crafted_review("f54-light", "轻")
+assert x["source"] == "form" and x["valid"] is True and x["status"] == "PASS" and x["errors"] == [], x
+
+# 新59：同轮同树同命令且上次 exit_code=0 的 form check 复用证据；--force、树变化、上次失败或命令变了都重跑
+cfg("freuse", "r-freuse", "A1 [测试] true → 退出 0\n")
+counter = os.path.join(root, "reuse-count")
+open(counter, "w", encoding="utf-8").close()
+cmd = "printf x >> " + shlex.quote(counter)
+def count():
+    return len(open(counter, encoding="utf-8").read())
+rc, out = run("form", "check", "A1", "--", cmd); assert rc == 0 and count() == 1, (rc, out, count())
+rc, out2 = run("form", "check", "A1", "--", cmd)
+assert rc == 0 and count() == 1 and "复用证据" in out2 and "--force" in out2, (rc, out2, count())
+assert "若命令依赖 `_tmp/` 等被忽略文件请加 `--force`" in out2, out2
+rc, out = run("form", "check", "--force", "A1", "--", cmd); assert rc == 0 and count() == 2, (rc, out, count())
+rc, out = run("form", "check", "A1", "--force", "--", cmd); assert rc == 0 and count() == 3, (rc, out, count())
+open(os.path.join(wt, "reuse-tree-change"), "w", encoding="utf-8").write("树变了\n")
+rc, out = run("form", "check", "A1", "--", cmd); assert rc == 0 and count() == 4, (rc, out, count())
+rc, out = run("form", "check", "A1", "--", cmd + " ")
+assert rc == 0 and count() == 5, (rc, out, count())   # 命令字符串不同不复用
+cfg("freusefail", "r-freusefail", "A1 [测试] true → 退出 0\n")
+failcounter = os.path.join(root, "reuse-fail-count")
+open(failcounter, "w", encoding="utf-8").close()
+failcmd = "printf x >> " + shlex.quote(failcounter) + "; exit 1"
+rc, out = run("form", "check", "A1", "--", failcmd); assert rc == 0, (rc, out)
+rc, out = run("form", "check", "A1", "--", failcmd)
+assert rc == 0 and len(open(failcounter, encoding="utf-8").read()) == 2, (rc, out)
+
+# _tmp/ 下的辅助脚本不进树指纹：同树同命令也不能复用旧 PASS，改坏后必须真重跑并记 FAIL
+cfg("freusetmp", "r-freusetmp", "A1 [测试] true → 退出 0\n")
+tmphelper = os.path.join(wt, "_tmp", "reuse-helper.sh")
+tmpcount = os.path.join(wt, "_tmp", "reuse-helper-count")
+open(tmphelper, "w", encoding="utf-8").write("printf x >> _tmp/reuse-helper-count\nexit 0\n")
+open(tmpcount, "w", encoding="utf-8").close()
+def tmpn():
+    return len(open(tmpcount, encoding="utf-8").read())
+tmpcmd = "bash _tmp/reuse-helper.sh"
+rc, out = run("form", "check", "A1", "--", tmpcmd)
+assert rc == 0 and "A1 PASS" in out and tmpn() == 1, (rc, out, tmpn())
+open(tmphelper, "w", encoding="utf-8").write("printf x >> _tmp/reuse-helper-count\nexit 1\n")
+rc, out = run("form", "check", "A1", "--", tmpcmd)
+assert rc == 0 and "A1 FAIL" in out and "复用证据" not in out and tmpn() == 2, (rc, out, tmpn())
 PYF33
-ok "新29/31/F1 判据解析只扫判据节（含完成/验收判据与验收/完成/交付标准别名节、跳过围栏）空判据禁交 PASS；标准节缺 [测试]/用 [命令]/无 A1 条目必拦，合法标准节与无判据节旧简短任务书放行；审查/验收的 ## 作者报告 里 A1 PASS（退出 0）不误报、正常交 PASS；新33 有中/阻断/同义 blocker 问题禁交 PASS、只有轻问题照常 PASS" $?
+ok "新29/31/F1 判据解析只扫判据节（含完成/验收判据与验收/完成/交付标准别名节、跳过围栏）空判据禁交 PASS；标准节缺 [测试]/用 [命令]/无 A1 条目必拦，合法标准节与无判据节旧简短任务书放行；审查/验收的 ## 作者报告 里 A1 PASS（退出 0）不误报、正常交 PASS；新33/新54 中/阻断问题在 submit 与审查 collect 复核都禁 PASS、只有轻问题照常 PASS；新59 同树同命令 check 复用、force/树变/失败/命令变重跑，_tmp 辅助脚本改坏不复用旧 PASS 而真重跑记 FAIL" $?
 
 # f4. A4 兜底一：作者提交了代码但没交 result.json 照收，source=none、不算 PASS；旧散文 YES/NO 仍照原样判并标 source=prose
 #     （负向核对：没表也硬当 PASS，source/status 变，红；散文被漏标，source 不是 prose，红）
@@ -432,7 +552,7 @@ FAC_LOCAL_RUN=on bash "$F" run zcode tamper _tmp/wt-tamperw 60 作者 > "$T/tamp
 python3 - <<'PY'
 import json
 x = json.load(open('_tmp/factory/tamper/out-zcode/result.json', encoding='utf-8'))
-assert x['source'] == 'form' and x['valid'] is False and x['status'] == 'PASS', x
+assert x['source'] == 'form' and x['valid'] is False and x['status'] == 'BLOCKED', x
 assert x['errors'] and any(('回执' in e or '对不上' in e) for e in x['errors']), x['errors']
 PY
 b=$?
