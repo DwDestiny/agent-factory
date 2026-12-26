@@ -1629,6 +1629,43 @@ holds_collect() {
   r_branches="$(printf '%s' "$rb_keys" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')"
   printf 'meta_json\tcounts\t{"merge_branches":%s,"merge_count":%s,"release_branches":%s,"release_count":%s}\n' "${m_branches:-0}" "$m_count" "${r_branches:-0}" "$r_count" >> "$ui_tmp"
 }
+sweep_stale() {   # fac swept 用：台账里“待园丁 PR / 并入园丁 PR”还没有提交号或 PR 号、最近几次巡园段落里点名 ≥3 次的类，一行一个打出来。
+  # 默认只提醒退 0（老条目不误卡）；FAC_SWEPT_STRICT=1 退 1，调用方不记巡园时间。读不了台账、没有这类都退 0
+  python3 - "$1" "${FAC_SWEPT_STRICT:-0}" <<'PYSW'
+import re, sys
+path, strict = sys.argv[1], sys.argv[2] == "1"
+try:
+    lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+except OSError:
+    sys.exit(0)
+heads = [i for i, l in enumerate(lines) if re.match(r"^##\s+.*巡园", l)]
+secs = [lines[a:b] for a, b in zip(heads, heads[1:] + [len(lines)])]
+recent = secs[-5:]   # 最近 5 次巡园段落里数点名次数
+def has_ref(l):   # 7 位以上的十六进制且带 a-f（纯数字多是日期、时间），或 #123 的 PR 号
+    return any(c in "abcdef" for c in " ".join(re.findall(r"(?<![0-9A-Za-z_-])[0-9a-f]{7,40}(?![0-9A-Za-z_])", l))) or re.search(r"(?<!\w)#\d+", l)
+cand = {}
+for l in lines:
+    if "待园丁 PR" not in l and "并入园丁 PR" not in l:
+        continue
+    ids = list(dict.fromkeys(re.findall(r"新\d+", l)))
+    if not ids or has_ref(l):
+        continue
+    for i in ids:
+        cand.setdefault(i, l.strip(" |")[:110])
+stale = []
+for i, snip in cand.items():
+    n = sum(1 for sec in recent if re.search(re.escape(i) + r"(?!\d)", "\n".join(sec)))
+    if n >= 3:
+        stale.append((i, n, snip))
+if not stale:
+    sys.exit(0)
+print("【挂账提醒】台账里 %d 类写着“待园丁 PR”，最近 %d 次巡园段落里点名 ≥3 次，还没有提交号或 PR 号：" % (len(stale), len(recent)))
+for i, n, snip in stale:
+    print("  %s（点名 %d 次）%s" % (i, n, snip))
+print("  去向：当场派活或开 PR，把提交号 / PR 号并进台账这一行。只提醒不拦；要拦：FAC_SWEPT_STRICT=1 fac swept")
+sys.exit(1 if strict else 0)
+PYSW
+}
 held_list() {   # fac health 用：本项目的每条保留占用打一行（哪件活、哪处、多久了、为什么）；完整恢复命令只在 --full 里给。只列，不改退出码
   python3 "$HERE/placing.py" held --all --root "$ROOT" 2>/dev/null | python3 -c '
 import json,sys
@@ -2464,16 +2501,19 @@ ci)
     -h|--help) exec python3 "$HERE/ci_kit.py" "$@" ;;
   esac
   [ -n "${1:-}" ] || die "用法：fac ci audit|init|precheck|check [选项] 或 fac ci <工作树>"
-  wt="$1"; case "$wt" in /*) ;; _tmp/*) wt="$ROOT/$wt";; *) wt="$ROOT/_tmp/$wt";; esac
+  wt_orig="$1"; wt="$(wtpath "$wt_orig")"   # 和别处同一个解析：. 就是主检出，不拼成 _tmp/.；_tmp/x、裸名、绝对路径照旧
   # 不是已有的 git 工作树就当子命令打错：别让 git -C 刷 fatal 再报“推送失败”。
   # 只放行本仓已登记的关联工作树：只看目录里有没有 .git、或 --is-inside-work-tree 都不行——
   #   fac ci _tmp/.. 解析回主检出 $ROOT，fac ci . / fac ci _tmp / 普通子目录会沿父目录认到主仓库，
   #   仓库外伪造目录放个 `.git` 文件写 gitdir: <repo>/.git 也会被认成工作树；这几种都会接着强推分支。
   # 真路径用 cd ... && pwd -P 取，兼容 macOS /var→/private/var 软链；关联工作树的 .git 必是普通文件，主检出是目录。
-  ci_usage() { die "未知的 ci 子命令或不存在的工作树：${wt}（可用子命令：audit | init | precheck | check，或传入已有工作树路径）"; }
+  ci_why=""
+  ci_usage() { die "${ci_why}未知的 ci 子命令或不存在的工作树：${wt_orig}（可用子命令：audit | init | precheck | check，或传入已有工作树路径）"; }
   root_real=""; wt_real=""; wt_reg=0
   root_real="$(cd "$ROOT" 2>/dev/null && pwd -P)" || root_real=""
   wt_real="$(cd "$wt" 2>/dev/null && pwd -P)" || wt_real=""
+  # 传的是 . / 主检出目录：不是关联工作树，说清主检出怎么做本地预检（以前只报“未知”，还把路径拼成 _tmp/.）
+  [ -n "$root_real" ] && [ -n "$wt_real" ] && [ "$wt_real" = "$root_real" ] && ci_why="主检出不支持 \`fac ci <工作树>\`（${wt_orig} 就是主检出），本地预检请用 \`fac ci check\`。"
   [ -n "$root_real" ] && [ -n "$wt_real" ] && [ "$wt_real" != "$root_real" ] && [ -f "$wt/.git" ] || ci_usage
   while IFS= read -r w; do
     [ -n "$w" ] || continue
@@ -2699,7 +2739,11 @@ trial)
   # 发版前体验过没过。不写版本就取范围表里“在做”的那一版
   scope_require; v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>。$(one_doing)"
   trial_check "$v" || exit 1; echo "发版前体验 ${v}：过了" ;;
-repo) exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" "$@" ;;
+repo)
+  # fac repo 固定体检当前仓库，选项原样透传（--graph/--graph-status/--graph-init/--arch/--json/-h/--help）；多余的目录参数当场报错退 2；
+  # 以前静默忽略、照查当前仓退 0，看着像查了别的目录。别的目录直接跑 python3 scripts/repo-check.py <目录>
+  for a in "$@"; do case "$a" in -*) ;; *) die "fac repo 固定体检当前仓库，不收目录参数：${a}。其他目录请直接跑：python3 scripts/repo-check.py <目录>；选项见 fac repo --help";; esac; done
+  exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" "$@" ;;
 ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交。
   # --beta 发测试版：发版前条件和整版体验只提醒、转正式版时再拦；完整测试走分级硬闸，直推和非文档领先照样拦
@@ -3560,12 +3604,17 @@ print("%d %d" % (hi,pend))' "$CFG" 2>/dev/null || :)"
   # 本仓在跑与排队 + 调度室各项目汇总（dispatch health 的停着/排着分到对应块里）
   qnum=0; qnames=""
   for qb in "$ROOT"/.factory/queue/*/brief.md; do [ -f "$qb" ] || continue; qn="$(basename "$(dirname "$qb")")"; qnum=$((qnum + 1)); qnames="${qnames}${qnames:+、}${qn}"; [ "$qnum" -le 8 ] || { qnames="${qnames}…"; break; }; done
-  rnum=0; rlines=""
+  rnum=0; rlines=""; r_auth=0; r_acc=0
   for r in "$FD"/running/*; do [ -f "$r" ] || continue; IFS=$'\t' read -r pid job role wt out t0 tok < "$r"; kill -0 "$pid" 2>/dev/null || { rm -f "$r"; continue; }; rnum=$((rnum + 1))
+    case "$role" in 作者) r_auth=$((r_auth + 1));; 验收|审查) r_acc=$((r_acc + 1));; esac
     sn=""; st=""; read -r sn st <<<"$(steps "$pid" "$out" 2>/dev/null)"; sn="$(read_uint --text "${sn:-}")" || sn=""; st="$(read_uint --text "${st:-}")" || st=""; t0="$(read_uint --text "${t0:-}")" || t0=""
     line="在跑：${job}（${role}）$([ -n "$t0" ] && echo "$(( ($(date +%s)-t0)/60 )) 分钟" || echo "时间不知多久")${st:+，走了 $sn 步，最近一步 $(( ($(date +%s)-st)/60 )) 分钟前}"
     rlines="${rlines}${line}"$'\n'; done
   ui_emit run green "本仓：在跑 ${rnum} 件，排队 ${qnum} 件${qnames:+（${qnames}）}"
+  # 作者:验收在跑不足 2:1（两边加起来 ≥2 件才算失衡）：验收占着并发，作者的活排不进来。只提醒一行，不改退出码，--json 不加字段
+  if [ "$h_json" = 0 ] && [ $((r_auth + r_acc)) -ge 2 ] && [ "$r_auth" -lt $((2 * r_acc)) ]; then
+    ui_emit res yellow "作者:验收在跑 ${r_auth}:${r_acc}，不足 2:1：验收占着并发、作者新活排不进；先把在跑的验收收掉再派作者，或给验收降并发"
+  fi
   while IFS= read -r rl; do [ -n "$rl" ] && ui_emit run green "$rl"; done <<<"$rlines"
   for g in $(engines); do cw="$(cooling "$g")" && ui_emit res yellow "额度用完：${g}，${cw}。新活先派别家"; done
   for q in "$FD"/quota-wait/*; do [ -f "$q" ] || continue; IFS=$'\t' read -r qt qp qe qj qw qm qr _ <<<"$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$q")"; [ -e "$qw/.git" ] || { rm -f "$q"; continue; }
@@ -3698,7 +3747,7 @@ ${sw_miss}
   fi
   job="garden-sweep-$(date -u +%m%d-%H%M)"; mkdir -p "$FD/$job"
   ev="$FD/$job/prod-evidence.txt"
-  # 线上证据：项目 reference 里定的命令（主幕僚身份跑，工人读不到线上实例），输出只给脱敏摘要
+  # 线上证据：项目自己的 .factory/evidence.sh（主幕僚身份跑，工人读不到线上实例），输出只给脱敏摘要；没有这份就写占位
   PE="$(pfile evidence.sh)"
   if [ -x "$PE" ]; then "$PE" > "$ev" 2>&1; else printf '%s\n' '（该项目未配置 .factory/evidence.sh，无自动线上证据）' > "$ev"; fi
   sl="$(read_uint "$FD/last-sweep")" || sl=$(( $(date +%s)-3*86400 ))
@@ -3778,6 +3827,8 @@ swept) sl="$(sweep_last)"; W="$(pfile weeds.md)"
   [ "$nw" -nt "$W" ] && die "台账比巡园结果旧：先读 ${nw}，把结论并进 ${W}，再 fac swept"
   sa="$(read_uint "$FD/last-said")" || sa=0; sw="$(read_uint "$FD/last-sweep")" || sw=0
   [ "$sa" -ge "$sw" ] && [ -f "$FD/last-said" ] || die "还没看用户说过的话：先跑 fac said，把纠正过两次的记进 ${W}，再 fac swept"
+  # 挂账清单：待园丁 PR 还没有提交号/PR 号、最近 ≥3 次巡园都点名的类，打出来提醒（只提醒；FAC_SWEPT_STRICT=1 时退 1、不记巡园时间）
+  sweep_stale "$W" || exit 1
   gd="$FD/$sl"
   if [ -s "$gd/grades.tsv" ]; then python3 "$HERE/audit.py" grades "$FD" "$gd" "$W" || exit 1
   elif [ -s "$gd/sample.tsv" ] && [ ! -e "$gd/grades.done.tsv" ]; then echo "提醒：这次巡园没交过程打分（$gd/grades.tsv）"; fi
