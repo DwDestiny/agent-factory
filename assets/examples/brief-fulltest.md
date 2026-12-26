@@ -67,7 +67,7 @@ restart_persist：过 + 前后对照
 
 ## 证据和落盘分工（远程执行也不丢记录）
 - 工人一律把 `verdict` 和全部证据写进工作树 `_tmp/evidence/`（远程 pull 会完整带回）；不写别处，也不在远程临时目录写 `_tmp/factory/fulltest.tsv`。
-- 工人本地只跑 `fac fulltest check _tmp/evidence --round <令牌>` 自检（不加 `--record`，不依赖在远程写台账）。在远端沙箱照这条原命令跑就行：没带 `--must-walk` 时机器自动核对工作树只读参考副本 `_ref/fulltest/must-walk.json`；也可以附 `--must-walk _tmp/factory/fulltest/must-walk.json`，这样参考副本被删、被改过也拦。
+- 工人本地只跑 `fac fulltest check _tmp/evidence --round <令牌>` 自检（不加 `--record`，不依赖在远程写台账）。在远端沙箱照这条原命令跑就行：没带 `--must-walk` 时机器自动核对工作树只读参考副本 `_ref/fulltest/must-walk.json`（提交号对得上才用）；也可以附 `--must-walk _tmp/factory/fulltest/must-walk.json`，这样参考副本被删、被换成别的提交或软链接也拦。
 - 由主控在主检出拿到回传证据目录后运行 `fac fulltest check <证据目录> --round <令牌> --account <账号> --ver <版本> --engine <引擎> --record` 落盘 `_tmp/factory/fulltest.tsv`；本机主检出直接运行 `--record` 同样经 common-dir 落入同一台账。
 
 ## 照样要能用的
