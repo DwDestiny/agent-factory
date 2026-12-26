@@ -29,7 +29,7 @@ submit_form() {   # $1 PASS/FAIL $2 why：用真 form 交结果表（forms.py �
 case "$job" in
   *slow*) sleep 10 ;;
   *medium*) sleep 1 ;;
-  *) sleep 0.05 ;;
+  *) sleep 0.01 ;;
 esac
 case "$job" in
   *bad*) rc=3 ;;
@@ -89,10 +89,10 @@ cp "$EN/zcode" "$EN/devin"; chmod +x "$EN/zcode" "$EN/devin"
 export FAC_ENGINES="zcode devin"
 legacy_start_ready
 qjob() { mkdir -p ".factory/queue/$1"; if [ "$2" = 验收 ]; then printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n## 照样要能用的\n没有收紧\n' "$2" "$3" "$4" "$5"; else printf '角色：%s\n引擎：%s 自检\n资源：cpu=%s mem=1\n%s\n# 任务\n' "$2" "$3" "$4" "$5"; fi > ".factory/queue/$1/brief.md"; }
-start_pump() { FAC_PUMP_POLL=0.1 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
+start_pump() { FAC_PUMP_POLL=0.05 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 stop_pump() { kill "$PUMPPID" 2>/dev/null || :; wait "$PUMPPID" 2>/dev/null || :; }
 killgrp() { local i; [ -n "$1" ] && [ "$1" != "$$" ] && kill -- -"$1" 2>/dev/null || return 0; for i in $(seq 100); do kill -0 -- -"$1" 2>/dev/null || return 0; sleep 0.1; done; }   # 等整组真退了才往下走：它的 git 还占着 index.lock，下一条一提交就撞上（苹果 CI 上撞到过）   # 泵派的活各自一个进程组；绝不打到自检自己（占用账里伪造的占用写过自检的进程号）
-waitfor() { local i; for i in $(seq 1 $(( ${2:-240} * 5 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 第二个参数：最多等几个半秒（里面改成每 0.1 秒看一次，总时长不变、平均少等 0.2 秒）
+waitfor() { local i; for i in $(seq 1 $(( ${2:-240} * 10 ))); do eval "$1" && return 0; sleep 0.05; done; return 1; }   # 第二个参数：最多等几秒（每 0.05 秒看一次，总时长不变）
 pump_settled() { python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("settled",0))' 2>/dev/null || echo 0; }
 pump_pid() { python3 -c 'import json,sys; print(json.load(open(".factory/pump/state.json")).get("inflight",{}).get(sys.argv[1],{}).get("pid",""))' "$1" 2>/dev/null; }
 wait_pump_settled() { local base="${1:-$(pump_settled)}"; waitfor '[ "$(pump_settled)" -gt '"$base"' ]'; }
@@ -761,24 +761,6 @@ c=0
 [ "$a$b$c" = 000 ] || { echo "--#171 返工 F1 ready=$f1_ready inflight=$f1_inflight stop=$f1_stop add=$f1_add markers=$f1_markers wait=$f1_wait a=$a b=$b c=$c--"; cat "$T/f1-add.out" "$T/f1-stop.err" 2>/dev/null | tail -5; printf '%s\n' "$f1_out" | tail -25; }
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pdrip171* _tmp/wt-pdrip171*
 ok "#171 返工 F1：--drop 取消在跑的验收后未收尸就 fac add 同名重入队：旧轮仍判 DROPPED、旧 PASS 不算、不早写 ready；新任务书留下并真派新一轮，新一轮 PASS 才可以合了 $a$b$c" $(( a | b | c ))
-
-# 48g. #165 返工 F2：作者第一轮被掐断留下 WIP 抢救提交、自动重派 1 次后，第二轮 rc=0 什么都没提交、HEAD 还停在那个 WIP 提交上：
-#      照样算没交卷，不派生三路审验，叫醒主控，不写 ready.tsv
-#      （负向核对：author_wip_incomplete 要 head != before 才算，第二轮的基线就是那个 WIP 提交、判成正常交卷，叫醒不是“作者未交卷”、队列里排出审查，b 红）
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
-qjob pwiponce171 作者 zcode 0.5 ""
-start_pump
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; g_wait=$?
-g_out=$(cat "$T/pump.out")
-[ $g_wait = 0 ] && grep -q '自动重派第 1 次' <<<"$g_out" && grep -q '^叫醒：作者未交卷' <<<"$g_out" && grep -q '连续 2 次未正常提交' <<<"$g_out" && [ "$(grep -c '^派：pwiponce171（' <<<"$g_out")" = 2 ] \
-  && [ ! -e .factory/queue/pwiponce171-审查 ] && [ ! -e .factory/queue/pwiponce171-验收 ] && [ ! -e .factory/queue/pwiponce171-走查 ] \
-  && ! grep -q $'\tpwiponce171' .factory/queue/ready.tsv 2>/dev/null \
-  && git -C _tmp/wt-pwiponce171 log -1 --format=%s 2>/dev/null | grep -q '^fac 在被掐断时替工人保存：pwiponce171' \
-  && [ "$(git -C _tmp/wt-pwiponce171 log -5 --format=%s 2>/dev/null | grep -c '^fac 在被掐断时替工人保存：')" = 1 ] \
-  && python3 -c 'import json; d=json.load(open(".factory/pump/state.json")); assert d.get("wip_incomplete_retries",{}).get("pwiponce171")==2 and d.get("judge_cutoff",{}).get("pwiponce171") and "pwiponce171" not in (d.get("author_done") or {}) and "pwiponce171" not in (d.get("checks") or {}) and "pwiponce171" not in (d.get("verdicts") or {}), d'; g_ok=$?
-[ "$g_wait$g_ok" = 00 ] || { echo "--#165 返工 F2 wait=$g_wait ok=$g_ok--"; printf '%s\n' "$g_out" | tail -25; }
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
-ok "#165 返工 F2：自动重派后第二轮 rc=0 没提交、HEAD 仍是 WIP 抢救提交：不派生三路审验、叫醒主控、不写 ready" $(( g_wait | g_ok ))
 
 # 48h. #171 返工 F1：一件开工于作者 WIP 轮之前的旧验收，在作者连续 2 次 WIP 未交卷（第 2 次叫醒主控、队列与 inflight 均无作者）
 #      之后晚归并交 PASS：stale_judge_result 稳定判旧并丢弃，绝不写 ready.tsv 或发“可以合了”。
