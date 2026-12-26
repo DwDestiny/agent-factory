@@ -5,7 +5,7 @@ description: 软件工厂：定义业务、梳理业务、方案设计（可跳�
 
 # 工厂模式
 
-> 0.14.0 · 2026-12-25 · 通用方法，不含项目
+> 0.14.1 · 2026-12-26 · 通用方法，不含项目
 
 **先让一件活可信，再让很多件活并行**：真用过、留证据。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
 
@@ -54,7 +54,7 @@ fac report [--all|--days N|--json|--period|--ver|--compare|--md]
 fac ui <子命令>…  双轨见 assets/design-team/dual-track.md
 fac dispatch
 fac patrol [--once|--fix|--json]
-fac adopt [--done|--json]
+fac adopt [--done [--force --reason <理由>]|--summary-all|--json]
 fac issue-report [list|show|send|dismiss|mode]
 fac board [--out|--serve]
 fac watch [静|总分]

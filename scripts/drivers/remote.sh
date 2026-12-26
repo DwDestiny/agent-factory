@@ -1954,6 +1954,17 @@ PYMAT
   EPREAL="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$EP" 2>/dev/null)"; EPREALDIR="$(dirname "$EPREAL" 2>/dev/null)"
   for ef in engine-lib.sh engine-relay.py engine-prompt.py engine-classify.py safety-header.md git-guard.sh; do [ -f "$EPREALDIR/$ef" ] && cp "$EPREALDIR/$ef" "$kittmp/$ef" 2>/dev/null; done
   [ -f "$kittmp/git-guard.sh" ] && chmod +x "$kittmp/git-guard.sh" 2>/dev/null; true
+  # agy 依赖上一级目录的 ../agy-acp.py（不在 engines/ 内）：推 kit 时同目录没有就补进 kit，远程 engine 从同目录找得到
+  if [ ! -f "$kittmp/agy-acp.py" ]; then
+    need_agy=0
+    case "$ENG" in agy|agy-*) need_agy=1;; esac
+    [ "$need_agy" = 1 ] || ! grep -q 'agy-acp\.py' "$kittmp/$bn_ep" 2>/dev/null || need_agy=1
+    if [ "$need_agy" = 1 ]; then
+      for af in "$EPREALDIR/../agy-acp.py" "$HERE/../agy-acp.py"; do
+        [ -f "$af" ] && { cp "$af" "$kittmp/agy-acp.py" || { echo "agy-acp.py 拷不进 kit：$af" >&2; rm -rf "$kittmp"; exit 1; }; break; }
+      done
+    fi
+  fi
   EPLOG="$(cd "$(dirname "$EP")" && pwd)"   # 没解开符号链接的写法：macOS 的临时目录在 /var → /private/var，脚本里写的是这一种
   python3 - "$EPDIR" "\$HOME/$KIT" "$kittmp" "$ENG" "$EPLOG" <<'PYREW' || { echo "kit 清单收集失败，push 停下" >&2; exit 1; }
 import os,sys,re,shutil

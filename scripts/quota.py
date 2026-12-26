@@ -9,7 +9,7 @@
       归一化近期负载均衡穿插（同家族选最宽裕代表，健康无 quota 不饿死；最宽裕代表用到 70% 时排到
       健康无 quota 订阅家族之后）→ 按量最后；任何窗口用过 85%（FAC_QUOTA_WARN_PCT）只警示 +
       同档降权（同一档里让给更宽裕的），到 95%（FAC_QUOTA_STOP_PCT）或 100% 才停派；
-      查不到额度的按最近派过的件数排。FAC_PREFER 点名的仍最先，过警示线让开（只剩它照旧选中）。
+      查不到额度的按最近派过的件数排。FAC_PREFER 点名的仍最先，过警示线或在动态健康分/分角色有效率明显劣化且有健康替代时让开（只剩它或全劣化照旧兜底）。
       FAC_PICK_MODE=efficiency（缺省）按分角色有效率与体量/返工把作者活优先升给健康订阅，cost 是纯成本排序。
 作者：写过同一条分支的工人记成一组；“改动作者：”可以写空格隔开的几家，没写的从 tally 记录和 out-* 找全。
 """
@@ -1887,8 +1887,23 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     def fam_count(g):
         a, b = counts.get(g, (0, 0))
         return a, b
-    # FAC_PREFER 仍最先，但额度过 85%（非优先/最前）时让开
+    mode = pick_mode()
+    dyn_on = bool(health_score is not None and health_score.enabled())
+    roles = {}
+    if dyn_on and mode == "efficiency" and not fast:
+        for g in ok:
+            try:
+                roles[g] = health_score.role_effectiveness(g, role, root=root, now=now, snapshot=snap)
+            except Exception:
+                roles[g] = {}
+
+    def eff_bad(g):
+        return bool((roles.get(g) or {}).get("demote"))
+
+    # FAC_PREFER 仍最先，但额度过警示线（非优先/最前）或动态健康分/分角色有效率明显劣化且有健康替代时让开
     if not fast:
+        bad_ok = bad_in(ok) if dyn_on else set()
+        mx_score = max((scores.get(g, 100.0) for g in ok), default=100.0) if scores else 100.0
         for p in os.environ.get("FAC_PREFER", "").split():
             if "=" not in p:
                 continue
@@ -1912,11 +1927,27 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                     msg.append("{} 额度已用 {}%（过 {}% 警示线），{} 先不选：让别家".format(
                         target, _fmt_pct(s["max_used"]), _fmt_pct(warn_pct()), k))
                     continue
+                if dyn_on and not priority and len(ok) > 1:
+                    if target in bad_ok and any(g != target and g not in bad_ok for g in ok):
+                        tscore = scores.get(target, 100.0)
+                        diff = round(mx_score - tscore, 1)
+                        msg.append("{} 健康分 {}（落后最优 {} 分 ≥ {}），{} 先不选：让别家".format(
+                            target, _fmt_pct(tscore), _fmt_pct(diff), _fmt_pct(HEALTH_DEMOTE_DIFF), k))
+                        continue
+                    if mode == "efficiency" and eff_bad(target) and any(g != target and not eff_bad(g) for g in ok):
+                        reff = roles.get(target) or {}
+                        rate_pct = (reff.get("rate") or 0.0) * 100.0
+                        min_pct = (reff.get("min_success") or 0.0) * 100.0
+                        msg.append("{} {}有效率 {}%（{}/{}，低于 {}% 底线），{} 先不选：让别家".format(
+                            target, role, _fmt_pct(rate_pct), reff.get("ok", 0), reff.get("n", 0), _fmt_pct(min_pct), k))
+                        continue
                 a, b = fam_count(target)
                 note = note_with_fb("{}   （{} 优先给它，FAC_PREFER 定的）".format(target, k))
                 res = {"engine": target, "note": note, "why": note, "stderr": msg}
                 if target in health_rows:
                     res["health"] = health_rows[target]
+                if roles.get(target):
+                    res["role_effectiveness"] = roles[target]
                 return res
     tiers = {"免费": [], "订阅": [], "按量": []}
     for g in ok:
@@ -1989,17 +2020,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
 
     tiers["免费"].sort(key=lambda g: (free_key(g)[0], warn_demote(g), 1 if g in bad_free else 0, free_key(g)))
     tiers["按量"].sort(key=lambda g: (1 if g in bad_pay else 0, warn_demote(g), fam_count(g)[0], fam_count(g)[1], g))
-    mode = pick_mode()
     tiers["_eff"] = {}
-    roles = {}
-    if health_score is not None and mode == "efficiency" and not fast:
-        for g in ok:
-            try:
-                roles[g] = health_score.role_effectiveness(g, role, root=root, now=now, snapshot=snap)
-            except Exception:
-                roles[g] = {}
-    def eff_bad(g):
-        return bool((roles.get(g) or {}).get("demote"))
 
     is_rework = bool(rework) or str(typ or "").strip().startswith("返工") \
         or str(typ or "").strip().lower().startswith("rework")

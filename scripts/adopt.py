@@ -2,11 +2,12 @@
 """工厂升级增量对齐：叫醒活跃项目、体检本项目规范缺口、记录已对齐版本（fac adopt）。
 
 Input:  SKILL.md 版本行、CHANGELOG.md、项目 .factory/{goal.md,versions.md,weeds.md,impact.json,brief-check.sh,config,design/<模块>/tokens.json|tokens.css,pump/listener.json,pump/state.json,pump/synced-version,queue/}、
-        .agents/skills/{verify-*,split-*}/SKILL.md、<FAC_HOME>/{config,dispatch/last-version,dispatch/prev-version,issue-report-mode}、本机 leases/
+        .agents/skills/{verify-*,split-*}/SKILL.md、<FAC_HOME>/{config,dispatch/last-version,dispatch/prev-version,dispatch/projects,issue-report-mode}、本机 leases/
 Output: <FAC_HOME>/dispatch/last-version 与升级前进度 <FAC_HOME>/dispatch/prev-version；活跃项目 .factory/pump/events.jsonl 的“工厂已升级”叫醒；项目 .factory/pump/synced-version；
-        CLI（fac adopt [--root] [--done] [--json]）输出增量日志、缺失清单与需重读入口
-Pos:    scripts/dispatch.py 调度室启动时调用 notify_projects_on_upgrade；scripts/wakes.py 判“工厂已升级”是否过期；
-        scripts/fac 的 adopt 子命令与 health 被动提示调用这里的同一套判断。
+        带缺口强制 `--done --force --reason` 时追加 4 列绕闸记录到 `_tmp/factory/bypass.tsv`；
+        CLI（fac adopt [--root] [--done [--force --reason <理由>]] [--summary-all] [--json]）输出增量日志、缺失清单、已登记项目只读对齐汇总与需重读入口
+Pos:    scripts/dispatch.py 调度室启动时调用 notify_projects_on_upgrade；scripts/update.sh 升版收尾调用 --summary-all 输出已登记项目只读汇总；
+        scripts/wakes.py 判“工厂已升级”是否过期；scripts/fac 的 adopt 子命令与 health 被动提示调用这里的同一套判断。
 """
 import calendar
 import glob
@@ -23,7 +24,7 @@ sys.path.insert(0, HERE)
 import placing  # noqa: E402
 import wakes  # noqa: E402
 
-USAGE = "用法：fac adopt [--root <项目根>] [--done] [--json]"
+USAGE = "用法：fac adopt [--root <项目根>] [--done [--force --reason <理由>]] [--summary-all] [--json]"
 REREAD = ("SKILL.md、references/principles.md 及对应变更章节")
 _WAKE_OFF = ("off", "0", "false", "no", "关")
 
@@ -109,6 +110,42 @@ def write_synced_version(root, ver):
     _atomic_write(synced_version_path(root), str(ver).strip() + "\n")
 
 
+def _tmp_ok(root):
+    """本项目的 _tmp 和 _tmp/factory 必须是真目录（不能是软链接指到外面）：写绕闸账只碰它们下面。"""
+    rr = os.path.realpath(root)
+    tmp = os.path.join(rr, "_tmp")
+    tr = os.path.realpath(os.path.join(root, "_tmp"))
+    fr = os.path.realpath(os.path.join(root, "_tmp", "factory"))
+    return ((tr == tmp or tr.startswith(tmp + os.sep))
+            and (fr == os.path.join(tmp, "factory") or fr.startswith(os.path.join(tmp, "factory") + os.sep)))
+
+
+def bypass_path(root):
+    return os.path.join(root, "_tmp", "factory", "bypass.tsv")
+
+
+def _tsv_cell(value):
+    s = str(value if value is not None else "")
+    s = s.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    return placing.safe_text(s, False).strip()
+
+
+def append_bypass(root, gate, target, reason, when=None):
+    """追加一条 4 列绕闸记录到 <root>/_tmp/factory/bypass.tsv（与 start.py:append_bypass / fac:skiplog 同口径）。"""
+    if not _tmp_ok(root):
+        return False
+    p = bypass_path(root)
+    ts = when or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    line = "%s\t%s\t%s\t%s\n" % (ts, _tsv_cell(gate), _tsv_cell(target), _tsv_cell(reason))
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(line)
+        return True
+    except OSError:
+        return False
+
+
 def last_version_path(fac_home=None):
     return os.path.join(fac_home or default_fac_home(), "dispatch", "last-version")
 
@@ -123,6 +160,25 @@ def prev_version_path(fac_home=None):
 
 def read_prev_version(fac_home=None):
     return _read_text(prev_version_path(fac_home)).strip()
+
+
+def registered_projects_path(fac_home=None):
+    return os.path.join(fac_home or default_fac_home(), "dispatch", "projects")
+
+
+def read_registered_projects(fac_home=None):
+    """只读读取 <FAC_HOME>/dispatch/projects 中的已登记项目路径（保留顺序、按真实路径去重）。"""
+    out, seen = [], set()
+    for line in _read_text(registered_projects_path(fac_home)).splitlines():
+        p = line.strip()
+        if not p:
+            continue
+        key = os.path.realpath(p) if os.path.exists(p) else os.path.abspath(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
 
 
 def resolve_prev_version(root, cur_ver, fac_home=None):
@@ -567,9 +623,88 @@ def build_report(root, fac_home=None, cur_ver=None, skill_dir=None):
             "synced_version": read_synced_version(root)}
 
 
+def summarize_registered_projects(fac_home=None, cur_ver=None, skill_dir=None):
+    """只读扫描 <FAC_HOME>/dispatch/projects 中有效的已登记项目，统计未对齐或仍有规范缺口的项目清单。"""
+    home = fac_home or default_fac_home()
+    skill = skill_dir or SKILL_DIR
+    cur = cur_ver or current_version(skill)
+    cur_t = ver_tuple(cur)
+    skill_r = os.path.realpath(skill)
+    projects, pending = [], []
+    for raw in read_registered_projects(home):
+        if not raw or not os.path.isdir(raw):
+            continue
+        if os.path.realpath(raw) == skill_r:
+            continue
+        synced = read_synced_version(raw)
+        version_outdated = (not synced) or (ver_tuple(synced) < cur_t)
+        audit = audit_project(raw, home)
+        missing = [x for x in audit if x.get("status") == "missing"]
+        missing_ids = [x["id"] for x in missing]
+        needs_adopt = bool(version_outdated or missing)
+        item = {
+            "root": raw,
+            "name": os.path.basename(os.path.abspath(raw)) or raw,
+            "synced_version": synced,
+            "version_outdated": version_outdated,
+            "missing_count": len(missing),
+            "missing_ids": missing_ids,
+            "needs_adopt": needs_adopt,
+        }
+        projects.append(item)
+        if needs_adopt:
+            pending.append(item)
+    return {
+        "cur_version": cur,
+        "total": len(projects),
+        "pending_count": len(pending),
+        "aligned_count": len(projects) - len(pending),
+        "projects": projects,
+        "pending": pending,
+    }
+
+
+def format_registered_summary(summary, limit=8):
+    """将已登记项目对齐汇总渲染为简洁文本；无登记项目时返回空串。"""
+    total = int(summary.get("total") or 0)
+    if total <= 0:
+        return ""
+    cur = summary.get("cur_version") or ""
+    pending = summary.get("pending") or []
+    pending_count = int(summary.get("pending_count") or len(pending))
+    if pending_count <= 0:
+        return "已登记项目（{} 个）均已对齐 {}，无规范缺口".format(total, cur)
+    lines = ["待对齐项目（共 {}/{} 个未对齐 {} 或有规范缺口，进入项目跑 fac adopt）：".format(
+        pending_count, total, cur)]
+    shown = pending[:max(1, int(limit))]
+    for item in shown:
+        name = placing.safe_text(item.get("name") or "", False)
+        root = placing.safe_text(item.get("root") or "", False)
+        synced = item.get("synced_version") or ""
+        outdated = bool(item.get("version_outdated"))
+        mids = item.get("missing_ids") or []
+        mc = len(mids)
+        if mc:
+            preview = ", ".join(mids[:5]) + ("…" if mc > 5 else "")
+            miss_txt = "缺 {} 项（{}）".format(mc, preview)
+        else:
+            miss_txt = ""
+        if outdated:
+            ver_txt = "版本 {} → {}".format(synced, cur) if synced else "未记录对齐版本"
+            detail = "{}，{}".format(ver_txt, miss_txt) if miss_txt else "{}（无缺项，可直接 fac adopt --done）".format(ver_txt)
+        else:
+            detail = "已记录 {}，仍{}".format(synced, miss_txt)
+        lines.append("  - {}（{}）：{}".format(name, root, detail))
+    if pending_count > len(shown):
+        lines.append("  …其余 {} 个项目未展开，可运行 fac adopt --summary-all --json 查看全部".format(
+            pending_count - len(shown)))
+    return "\n".join(lines)
+
+
 def cmd_adopt(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     root, done, as_json = "", False, False
+    force, reason, reason_set, summary_all = False, "", False, False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -588,22 +723,124 @@ def cmd_adopt(argv=None):
             done = True
             i += 1
             continue
+        if a == "--force":
+            force = True
+            i += 1
+            continue
+        if a == "--reason":
+            if i + 1 >= len(argv):
+                print("缺少 --reason 的理由。" + USAGE, file=sys.stderr)
+                return 2
+            reason = argv[i + 1]
+            reason_set = True
+            i += 2
+            continue
+        if a.startswith("--reason="):
+            reason = a.split("=", 1)[1]
+            reason_set = True
+            i += 1
+            continue
+        if a == "--summary-all":
+            summary_all = True
+            i += 1
+            continue
         if a == "--json":
             as_json = True
             i += 1
             continue
         print("不认识的参数：{}。{}".format(a, USAGE), file=sys.stderr)
         return 2
+    if summary_all and (done or force or reason_set):
+        print("--summary-all 不能与 --done/--force/--reason 同时使用。" + USAGE, file=sys.stderr)
+        return 2
+    if not done and (force or reason_set):
+        print("--force 和 --reason 仅可配合 --done 使用。" + USAGE, file=sys.stderr)
+        return 2
+    if reason_set and not force:
+        print("--reason 需配合 --done --force 使用。" + USAGE, file=sys.stderr)
+        return 2
+    cur = current_version()
+    home = default_fac_home()
+    if summary_all:
+        summary = summarize_registered_projects(fac_home=home, cur_ver=cur)
+        if as_json:
+            print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            txt = format_registered_summary(summary)
+            if txt:
+                print(txt)
+        return 0
     if not root:
         root = os.getcwd()
     root = os.path.abspath(os.path.expanduser(root))
-    cur = current_version()
-    home = default_fac_home()
     if done:
+        obj = build_report(root, fac_home=home, cur_ver=cur)
+        missing = obj["missing"]
+        clean_reason = reason.strip()
+        if force and not clean_reason:
+            err = "使用 --force 强制确认对齐必须通过 --reason <理由> 提供非空理由"
+            if as_json:
+                print(json.dumps({
+                    "done": False,
+                    "blocked": True,
+                    "forced": False,
+                    "reason": "",
+                    "error": err,
+                    "root": root,
+                    "synced_version": obj["synced_version"],
+                    "cur_version": cur,
+                    "missing": missing,
+                }, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print("拒绝强制确认对齐：{}（未写入 synced-version）。".format(err), file=sys.stderr)
+                print("用法：fac adopt --done --force --reason <理由>", file=sys.stderr)
+            return 2
+        if missing and not force:
+            if as_json:
+                print(json.dumps({
+                    "done": False,
+                    "blocked": True,
+                    "forced": False,
+                    "root": root,
+                    "synced_version": obj["synced_version"],
+                    "cur_version": cur,
+                    "missing": missing,
+                    "audit": obj["audit"],
+                    "reread": REREAD,
+                }, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print("不能确认对齐：仍有 {} 项规范缺口未补齐（未写入 synced-version）：".format(len(missing)),
+                      file=sys.stderr)
+                for m in missing:
+                    print("  - [{}] {}：{}".format(m["id"], m["title"], m["fix"]), file=sys.stderr)
+                print("请补齐上述缺口后再执行 fac adopt --done；如确需跳过缺口强制确认，请附理由：", file=sys.stderr)
+                print("  fac adopt --done --force --reason <理由>", file=sys.stderr)
+            return 2
         write_synced_version(root, cur)
+        if missing and force:
+            target = "{}({})".format(cur, ",".join(m["id"] for m in missing))
+            append_bypass(root, "对齐确认", target, clean_reason)
         if as_json:
-            print(json.dumps({"done": True, "root": root, "synced_version": cur, "cur_version": cur},
-                             ensure_ascii=False, indent=2, sort_keys=True))
+            payload = {
+                "done": True,
+                "blocked": False,
+                "forced": bool(force),
+                "root": root,
+                "synced_version": cur,
+                "cur_version": cur,
+                "missing": missing,
+            }
+            if force:
+                payload["reason"] = clean_reason
+            print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+        elif force:
+            if missing:
+                mids = ", ".join(m["id"] for m in missing)
+                print("已记录本项目对齐版本：{}（{}；强制确认，理由：{}，跳过 {} 项缺口：{}）".format(
+                    cur, synced_version_path(root), clean_reason, len(missing), mids))
+            else:
+                print("已记录本项目对齐版本：{}（{}；强制确认，理由：{}）".format(
+                    cur, synced_version_path(root), clean_reason))
         else:
             print("已记录本项目对齐版本：{}（{}）".format(cur, synced_version_path(root)))
         return 0

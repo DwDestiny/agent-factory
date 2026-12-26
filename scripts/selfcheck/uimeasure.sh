@@ -125,6 +125,91 @@ add("d34 占位残渣：导航链接孤立 NaN（改善提醒）", 1, () => { co
   const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "改善" && String(f[0].detail).indexOf("NaN") >= 0; });
 add("d35 占位残渣：控件里的 TODO 冒号说明也量出（改善提醒）", 1, () => { const p = E({ x: 0, y: 0, w: 160, h: 32, tag: "button" }); T(p, "TODO: 接接口", [[10, 10, 100, 16]]);
   const out = page([p])(); const f = of(out, "placeholder"); return f.length === 1 && f[0].level === "改善" && String(f[0].detail).indexOf("TODO") >= 0; });
+// #196 这一对是同一套几何（照真排版页量的：卡片顶边被按钮的外边距带着下移 12px，卡片 300 高伸出 240 高的中段，底部栏后画）：只差中段那一条 overflow
+const x196 = (midCs) => {
+  const mid = E({ x: 0, y: 50, w: 320, h: 240, cls: "mid", cs: Object.assign({ display: "flex", flexDirection: "column" }, midCs || {}) });
+  const card = E({ x: 0, y: 62, w: 320, h: 300, tag: "article", cls: "card", cs: { backgroundColor: "rgb(255, 255, 255)", display: "flex", flexDirection: "column" } });
+  const btn = E({ x: 16, y: 62, w: 120, h: 40, tag: "button", id: "buy", cls: "cta", cs: { backgroundColor: "rgb(230, 230, 230)" } });
+  T(btn, "立即购买", [[24, 72, 80, 20]]);
+  const far = E({ x: 16, y: 272, w: 120, h: 40, tag: "button", id: "overflow", cls: "far", attrs: { "aria-label": "底部按钮" }, cs: { backgroundColor: "rgb(230, 230, 230)" } });
+  card.childNodes.push(btn, far); btn.parentNode = card; far.parentNode = card;
+  mid.childNodes.push(card); card.parentNode = mid;
+  const bar = E({ x: 0, y: 290, w: 320, h: 76, cls: "foot", cs: { flexShrink: "0", backgroundColor: "rgb(250, 250, 250)" } });
+  T(bar, "底部固定栏的说明文字", [[16, 298, 176, 20]]);
+  return E({ x: 0, y: 50, w: 320, h: 316, cls: "x196", cs: { display: "flex", flexDirection: "column" }, kids: [mid, bar] });
+};
+add("n44 #196 负例：overflow-y auto 滚动容器裁掉伸出底部的卡片和按钮，不误报盖住底部栏", 0, () => {
+  const out = page([x196({ overflowY: "auto", overflowX: "hidden" })])();
+  return of(out, "overlap").length === 0 && shape(out);
+});
+add("d36 #196 正例：去掉滚动容器 overflow 后，后画的底部栏真盖住伸出来的卡片里的按钮，必须按这个方向报卡点", 1, () => {
+  const out = page([x196()])(), f = of(out, "overlap");
+  const hit = f.filter((o) => o.level === "卡点" && o.selector.indexOf("button#overflow") === 0 && String(o.detail).indexOf("div.foot") >= 0);   // 被盖的是卡片里的按钮，盖它的是底部栏
+  return hit.length === 1 && String(hit[0].detail).indexOf("55%") >= 0 && f.every((o) => o.selector.indexOf("button#overflow") === 0) && shape(out);   // 报的每一条被盖的都是卡片里的按钮（底部栏的字也压在它上面，算改善）；底部栏自己在上面，一条都不该报成被卡片盖住
+});
+add("n45 M-09 负例：z-index:-1 的全屏背景 svg 压在文字和按钮下不报遮挡", 0, () => {
+  const bg = E({ x: 0, y: 0, w: 400, h: 300, tag: "svg", cls: "backdrop", cs: { position: "absolute", zIndex: "-1", backgroundColor: "rgb(235, 235, 235)" } });
+  const box = E({ x: 20, y: 60, w: 300, h: 40, cls: "copy" });
+  T(box, "页面标题文字", [[20, 60, 200, 20]]);
+  const btn = E({ x: 20, y: 140, w: 140, h: 44, tag: "button", id: "go", cs: WHITE });
+  T(btn, "查看详情", [[32, 152, 90, 20]]);
+  const out = page([bg, box, btn])();
+  return of(out, "overlap").length === 0 && shape(out);
+});
+add("n46 M-09 负例：aria-hidden 且 pointer-events:none 的纯 fill:none 线框 svg 跨过按钮不报遮挡", 0, () => {
+  const btn = E({ x: 100, y: 200, w: 140, h: 44, tag: "button", id: "go", cs: WHITE });
+  T(btn, "提交按钮", [[112, 212, 90, 20]]);
+  const line = E({ x: 60, y: 170, w: 260, h: 110, tag: "path", cs: { fill: "none" } });
+  const far = E({ x: 500, y: 500, w: 40, h: 40, tag: "rect", cs: { fill: "rgb(200, 30, 30)" } });
+  const svg = E({ x: 80, y: 180, w: 240, h: 90, tag: "svg", cls: "wire", cs: { pointerEvents: "none" }, kids: [line, far] });
+  const wrap = E({ x: 0, y: 0, w: 720, h: 720, cls: "deco", attrs: { "aria-hidden": "true" }, kids: [svg] });
+  const out = page([btn, wrap])();
+  return of(out, "overlap").length === 0 && shape(out);
+});
+add("n47 M-09 负例：细描边（2px）、很淡的粗描边（stroke-opacity .2）、不压上来的粗描边，都还是装饰不报", 0, () => {
+  const btn = E({ x: 100, y: 200, w: 140, h: 44, tag: "button", id: "go", cs: WHITE }); T(btn, "提交按钮", [[112, 212, 90, 20]]);
+  const thin = E({ x: 60, y: 170, w: 260, h: 110, tag: "path", cs: { fill: "none", stroke: "rgb(200, 30, 30)", strokeWidth: "2px" } });
+  const faint = E({ x: 90, y: 180, w: 160, h: 90, tag: "circle", cs: { fill: "none", stroke: "rgb(200, 30, 30)", strokeWidth: "10px", strokeOpacity: "0.2" } });
+  const clear = E({ x: 500, y: 500, w: 40, h: 40, tag: "rect", cs: { fill: "none", stroke: "rgb(200, 30, 30)", strokeWidth: "10px" } });
+  const svg = E({ x: 80, y: 180, w: 240, h: 90, tag: "svg", cls: "wire", cs: { pointerEvents: "none" }, kids: [thin, faint, clear] });
+  const wrap = E({ x: 0, y: 0, w: 720, h: 720, cls: "deco", attrs: { "aria-hidden": "true" }, kids: [svg] });
+  return of(page([btn, wrap])(), "overlap").length === 0; });
+add("d37 M-09 正例：高 z-index 且 pointer-events:none 的实心填充 svg 盖住按钮必须报卡点", 1, () => {
+  const btn = E({ x: 100, y: 200, w: 140, h: 44, tag: "button", id: "go", cs: WHITE });
+  T(btn, "提交按钮", [[112, 212, 90, 20]]);
+  const fill = E({ x: 80, y: 180, w: 240, h: 90, tag: "rect", cs: { fill: "rgb(200, 30, 30)" } });
+  const svg = E({ x: 80, y: 180, w: 240, h: 90, tag: "svg", cls: "mask", attrs: { "aria-hidden": "true" }, cs: { position: "absolute", zIndex: "10", pointerEvents: "none" }, kids: [fill] });
+  const stage = E({ x: 0, y: 0, w: 720, h: 720, cls: "stage", cs: { position: "relative" }, kids: [btn, svg] });
+  const out = page([stage])();
+  return of(out, "overlap").some((f) => f.level === "卡点") && shape(out);
+});
+add("d38 M-09 正例：高 z-index 且 pointer-events:none 的实色背景 svg 盖住文字必须报卡点", 1, () => {
+  const p = E({ x: 60, y: 120, w: 320, h: 40, cls: "lead" });
+  T(p, "被遮罩盖住的标题文字", [[60, 120, 260, 20]]);
+  const svg = E({ x: 40, y: 100, w: 360, h: 80, tag: "svg", cls: "mask", attrs: { "aria-hidden": "true" }, cs: { position: "absolute", zIndex: "10", pointerEvents: "none", backgroundColor: "rgb(255, 255, 255)" }, kids: [E({ x: 40, y: 100, w: 360, h: 80, tag: "path", cs: { fill: "none" } })] });
+  const stage = E({ x: 0, y: 0, w: 720, h: 720, cls: "stage", cs: { position: "relative" }, kids: [p, svg] });
+  const out = page([stage])();
+  return of(out, "overlap").some((f) => f.level === "卡点") && shape(out);
+});
+add("d39 同一页两处标签一样的真遮挡（按钮被色块盖住、字被色块压住）各自报出，后一处不被前一处吞掉", 1, () => {
+  const pair = (y, id) => [E({ x: 100, y, w: 120, h: 40, tag: "button", id, cls: "cta" }), E({ x: 100, y, w: 120, h: 40, cls: "cover", cs: WHITE })];
+  const line = (y, txt) => { const p = E({ x: 100, y, w: 200, h: 20 }); T(p, txt, [[100, y, 200, 16]]); return [p, E({ x: 100, y: y - 4, w: 200, h: 24, cls: "cover", cs: WHITE })]; };
+  const out = page([].concat(pair(500, "buy1"), pair(700, "buy2"), line(900, "第一处说明文字"), line(1000, "第二处说明文字")))(), f = of(out, "overlap");
+  return f.length === 4 && f.every((o) => o.level === "卡点") && ["button#buy1", "button#buy2"].every((sel) => f.some((o) => o.selector.indexOf(sel) === 0))
+    && [900, 1000].every((y) => f.some((o) => o.level === "卡点" && o.box[1] === y && o.box[3] === 16)) && shape(out);
+});
+add("d40 M-09 正例：aria-hidden 且 pointer-events:none、fill:none 但 10px 实色描边的 svg 压住按钮，照报卡点", 1, () => {
+  const btn = E({ x: 100, y: 200, w: 140, h: 44, tag: "button", id: "go", cs: WHITE }); T(btn, "提交按钮", [[112, 212, 90, 20]]);
+  const ring = E({ x: 90, y: 180, w: 160, h: 90, tag: "rect", cs: { fill: "none", stroke: "rgb(200, 30, 30)", strokeWidth: "10px" } });
+  const svg = E({ x: 80, y: 180, w: 240, h: 90, tag: "svg", cls: "wire", cs: { pointerEvents: "none" }, kids: [ring] });
+  const wrap = E({ x: 0, y: 0, w: 720, h: 720, cls: "deco", attrs: { "aria-hidden": "true" }, kids: [svg] });
+  return of(page([btn, wrap])(), "overlap").some((f) => f.selector === "button#go" && f.level === "卡点"); });
+add("d41 M-09 正例：自身高是 0 的一条横线，10px 实色描边横穿按钮正中，照报卡点", 1, () => {
+  const btn = E({ x: 100, y: 200, w: 140, h: 44, tag: "button", id: "go", cs: WHITE }); T(btn, "提交按钮", [[112, 212, 90, 20]]);
+  const rule = E({ x: 80, y: 222, w: 240, h: 0, tag: "line", cs: { fill: "none", stroke: "rgb(200, 30, 30)", strokeWidth: "10px" } });
+  const svg = E({ x: 80, y: 180, w: 240, h: 90, tag: "svg", cls: "wire", cs: { pointerEvents: "none" }, kids: [rule] });
+  const wrap = E({ x: 0, y: 0, w: 720, h: 720, cls: "deco", attrs: { "aria-hidden": "true" }, kids: [svg] });
+  return of(page([btn, wrap])(), "overlap").some((f) => f.selector === "button#go" && f.level === "卡点"); });
 
 // 长得像毛病、其实是正常设计：一种都不许报
 add("n1 角标在卡片角上，没压到字", 0, () => { const w = E({ x: 0, y: 0, w: 300, h: 200, cs: { position: "relative" } }), c = E({ x: 0, y: 0, w: 300, h: 200, tag: "a", cls: "card", attrs: { href: "#" } });
@@ -241,7 +326,7 @@ process.exit(bad ? 1 : 0);
 JS
 if [ "$have_node" = 1 ]; then   # 没有 node 的机器开头说过跳过，靠它的这几项不报（退出码改对以后，不留这一手会红）
   node "$um/fake.js" "$H/scripts/ui/measure.js" > "$T/um/fake.out" 2>&1; r=$?
-  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 35 种埋的毛病都抓到，42 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
+  [ $r = 0 ] && has "$(cat "$T/um/fake.out")" "误报 0"; r=$?; ok "量数：假页面里 41 种埋的毛病都抓到，46 种正常设计都不报 $(grep -E '没抓到|误报的|抛了' "$T/um/fake.out" | tr '\n' ' ')" $r   # 退出码先存进 r：名字里带命令替换时，后面直接写取到的是 cat、grep 的
   # 负向核对：把“没有省略号算卡点”改坏，d1 红
   sed 's/ell ? "改善" : "卡点"/"改善"/' "$H/scripts/ui/measure.js" > "$T/um/bad.js"
   node "$um/fake.js" "$T/um/bad.js" > "$T/um/bad.out" 2>&1; r=$?
@@ -301,6 +386,20 @@ PYNEG
     [ "$rev" = both ] && { has "$got" 'n43 left:-9999px'; r=$((r | $?)); }
     ok "$label" $r
   done
+  # #196、M-09 返工：五处修改各撤一次，对应用例必须红。sed 没对上（撤过的跟原文件一模一样）也算红，免得锚点挪了以后这几条白过
+  neg() {   # neg <名字> <标签> <sed 表达式> <要红的用例名>…：退出 1、撤过的跟原文件不一样、每个用例名都出现在红名单里
+    local name="$1" label="$2" expr="$3"; shift 3
+    sed "$expr" "$H/scripts/ui/measure.js" > "$T/um/$name.js"
+    node "$um/fake.js" "$T/um/$name.js" > "$T/um/$name.out" 2>&1; local nr=$? r=0 got; got="$(cat "$T/um/$name.out")"
+    [ $nr = 1 ] && ! cmp -s "$H/scripts/ui/measure.js" "$T/um/$name.js" || r=1
+    for w in "$@"; do has "$got" "$w" || r=1; done
+    ok "$label $(grep -E '没抓到|误报的|抛了' "$T/um/$name.out" | tr '\n' ' ')" $r
+  }
+  neg bad-clip "量数负向核对：撤掉看得见的框的裁剪（visibleRect），滚动容器和 overflow:hidden 里伸出去的变成误报" 's/b = clipBy(cur, b);//' 'n44 #196 负例' 'n20 相对定位 overflow:hidden' 'n21 带 transform'
+  neg bad-behind "量数负向核对：撤回同一层按文档序比先后（都没定位的文档流块不比），#196 正例的遮挡方向反过来，红" 's/^      return before(xp\.el, sp\.el, xEl, sEl);/      if (xp.layer === 1) return false; return before(xp.el, sp.el, xEl, sEl);/' 'd36 #196 正例'
+  neg bad-deco "量数负向核对：撤掉装饰 svg 的豁免（49f8be8 之前的 measure.js 就是没有这一段），线框 svg 压住按钮变成误报" 's/decorativeSvg(X\.el, I)/false/' 'n46 M-09 负例' 'n47 M-09 负例'
+  neg bad-stroke "量数负向核对：撤掉实色粗描边判定，粗描边压住按钮的两条正例红" 's/solidFill(svgStrokeOf(sh, svg)) && !(parseFloat(ss.strokeOpacity) < 0.3) && sw >= 8/false/' 'd40 M-09 正例' 'd41 M-09 正例'
+  neg bad-key "量数负向核对：去重键改回直接拼 DOM 节点（拼出来都是 [object HTMLXxxElement]），同一页第二处同标签的真遮挡被吞，红" 's/eid(S\.el) + "|" + eid(X\.el)/S.el + "|" + X.el/' 'd39 同一页两处'
 fi
 # 核对：同屏同位置对上算量到；量过了没有算编造、记到那家名下；没法量、没量过的屏、控制台、宽屏上的点击区域、没写位置的算要人看；没人提的补成意见
 cat > "$T/um/measure.json" <<'J'
@@ -377,7 +476,7 @@ a.n1{position:relative;display:block;width:300px;height:100px;border:1px solid #
 .n2 a{display:inline-block;margin-left:-12px}.n2 img{width:40px;height:40px;border-radius:50%;background:#99c}
 #n3{position:relative;height:60px;width:400px}#n3 .modal{position:absolute;left:50px;top:0;width:300px;height:60px;background:#fff;border:2px solid #333}
 /* 顶栏写 z-index 才真盖在后面的内容上面；负边距的优先级要压过 .n4 p，不然段落规规矩矩排在顶栏下面，根本没叠上 */
-.n4 .stick{position:sticky;top:0;z-index:1;height:40px;background:#fff;border:1px solid #ccc}.n4 p{margin:0;width:200px}.n4 .under-next{position:relative;margin-top:-20px}.n4 .under-prev{position:relative;margin-bottom:-30px}
+.n4 .stick{position:sticky;top:0;z-index:1;height:40px;background:#fff;border:1px solid #ccc}.n4 p{margin:0;width:200px}.n4 .under-next{position:relative;margin-top:-20px}.n4 .under-prev{position:relative;margin-bottom:-10px}
 #n5{position:relative;height:60px;width:300px}#n5 button{width:120px;height:40px}#n5 .deco{position:absolute;inset:0}
 .n6{background:linear-gradient(#123,#789);color:#fff;padding:20px}.n7{display:flex;gap:10px;width:600px;overflow-x:auto}.n7 .card{flex:none;width:220px;height:100px;background:#f2f2f2}
 .n8{display:flex;gap:16px;align-items:flex-start}.n8 svg{width:24px;height:24px;fill:#345}.n8 h2{margin:0;font-size:24px}
@@ -396,6 +495,18 @@ a.n15{display:inline-block;width:14px;height:14px;background:#345}
 .p22{position:relative;width:160px;height:24px;overflow:hidden}.p22 .fix{position:fixed;left:0;top:0;width:520px;white-space:nowrap;line-height:24px;margin:0}.p22 .adj{position:fixed;left:190px;top:0;width:80px;height:24px}
 img.uisize{width:120px;height:80px;display:block;background:#eee}.todo-btn{min-width:88px;min-height:32px}
 img.px{width:1px;height:1px;display:block}.off-left{position:absolute;left:-9999px;top:0;width:120px;height:80px;display:block}.off-top{position:absolute;left:0;top:-9999px;width:120px;height:80px;display:block}
+/* #196 与 M-09 正反回归；.heavy 是 fill:none、只靠描边的装饰 svg，描边宽度写在图形自己的 stroke-width 上 */
+.x196{display:flex;flex-direction:column;width:320px;height:300px}.x196 .mid{flex:1;height:240px}.x196 .mid.scroll{overflow-y:auto;overflow-x:hidden}
+.x196 article{width:320px;height:300px;background:#fff}.x196 button{display:block;width:120px;height:40px;margin:12px 16px}
+.x196 .far{margin-top:170px}
+.x196 .foot{flex-shrink:0;height:60px;background:#fafafa;padding:8px 16px}
+.m09{position:relative;width:320px;height:160px}.m09 p,.m09 .shield{margin:0;padding:8px 16px}.m09 button{width:120px;height:40px;margin:0 16px}
+.m09 .bg{position:absolute;left:0;top:0;width:320px;height:160px;z-index:-1}
+.m09 .wire,.m09 .solid{position:absolute;left:40px;top:20px;width:220px;height:80px}
+.m09 .wire{pointer-events:none;fill:none;stroke:#999}.m09 .solid{pointer-events:none;z-index:10}
+.m09 .plate{position:absolute;left:0;top:0;width:320px;height:160px;pointer-events:none;z-index:10;background:#fff}
+.m09 .heavy{position:absolute;left:40px;top:20px;width:220px;height:80px;pointer-events:none;fill:none;stroke:#c81e1e}
+.d39 .row{position:relative;width:300px;height:60px}.d39 .row button{position:absolute;left:0;top:0;width:120px;height:40px}.d39 .cover{position:absolute;left:0;top:0;width:120px;height:40px;background:#fdd}
 </style>
 <body>
 <section class="case cd1" data-case="d1"><p class="cap">埋的毛病 1：人名被截断，没有省略号</p><div class="d1" id="d1">王小明发来的一条很长的消息</div></section>
@@ -453,6 +564,15 @@ img.px{width:1px;height:1px;display:block}.off-left{position:absolute;left:-9999
 <section class="case cn22" data-case="n22"><p class="cap">正常设计 22：1×1 的 404 埋点像素</p><img class="px" src="missing-pixel.png" width="1" height="1" alt=""></section>
 <section class="case cn23" data-case="n23"><p class="cap">正常设计 23：left:-9999px 藏到画布左边的 404 统计图</p><img class="off-left" src="missing-hidden.png" alt="隐藏统计图"></section>
 <section class="case cn24" data-case="n24"><p class="cap">正常设计 24：top:-9999px 藏到画布上方的 404 统计图</p><img class="off-top" src="missing-hidden.png" alt="隐藏统计图"></section>
+<section class="case cn44" data-case="n44"><p class="cap">#196 负例：滚动容器 overflow-y:auto 裁掉超出底部的卡片和按钮，不误报盖住底部栏</p><div class="x196"><div class="mid scroll"><article><button>立即购买</button><button class="far" aria-label="底部按钮"></button></article></div><div class="foot">底部固定栏的说明文字</div></div></section>
+<section class="case cd36" data-case="d36"><p class="cap">#196 正例：去掉滚动容器 overflow 后，卡片伸出中段，后画的底部栏盖住卡片里的按钮（Chrome 在相交处点到的是底部栏）</p><div class="x196"><div class="mid"><article><button>立即购买</button><button class="far" id="overflow" aria-label="底部按钮"></button></article></div><div class="foot">底部固定栏的说明文字</div></div></section>
+<section class="case cn45" data-case="n45"><p class="cap">M-09 负例：z-index:-1 的全屏背景 svg 压在文字和按钮下</p><div class="m09"><svg class="bg" viewBox="0 0 320 160" aria-hidden="true"><rect width="320" height="160" fill="#eee"/></svg><p>页面标题文字</p><button>查看详情</button></div></section>
+<section class="case cn46" data-case="n46"><p class="cap">M-09 负例：aria-hidden 且 pointer-events:none 的 fill:none 线框 svg 跨过文字和按钮</p><div class="m09"><p>标题文字</p><button>提交按钮</button><svg class="wire" viewBox="0 0 220 80" aria-hidden="true"><path d="M0 0 L220 80 L0 80 Z"/></svg></div></section>
+<section class="case cd37" data-case="d37"><p class="cap">M-09 正例：高 z-index 且 pointer-events:none 的实心填充 svg 盖住按钮</p><div class="m09"><p>标题文字</p><button>提交按钮</button><svg class="solid" viewBox="0 0 220 80" aria-hidden="true"><rect width="220" height="80" fill="#fdd"/></svg></div></section>
+<section class="case cd38" data-case="d38"><p class="cap">M-09 正例：高 z-index 且 pointer-events:none 的实色背景 svg 盖住文字</p><div class="m09"><div class="shield">被遮罩盖住的标题文字</div><svg class="plate" viewBox="0 0 320 160" aria-hidden="true"><path d="M0 0 L320 160"/></svg></div></section>
+<section class="case cd39" data-case="d39"><p class="cap">同一页两处标签一样的真遮挡：两组按钮各被一个色块盖住，两处都要报</p><div class="d39"><div class="row"><button id="buy1">购买一</button><div class="cover"></div></div><div class="row"><button id="buy2">购买二</button><div class="cover"></div></div></div></section>
+<section class="case cd40" data-case="d40"><p class="cap">M-09 正例：aria-hidden 且 pointer-events:none、fill:none 但 30px 实色描边的 svg 压住按钮</p><div class="m09"><p>标题文字</p><button>提交按钮</button><svg class="heavy" viewBox="0 0 220 80" aria-hidden="true"><path d="M10 45 Q110 15 210 45" stroke-width="30"/></svg></div></section>
+<section class="case cn47" data-case="n47"><p class="cap">M-09 负例：细描边（2px）、很淡的粗描边（stroke-opacity .2）、不压上来的粗描边，都还是装饰</p><div class="m09"><p>标题文字</p><button>提交按钮</button><svg class="heavy" viewBox="0 0 220 80" aria-hidden="true"><path d="M0 0 L220 80" stroke-width="2"/><path d="M10 45 Q110 15 210 45" stroke-width="30" stroke-opacity="0.2"/><path d="M196 8 L216 8" stroke-width="12"/></svg></div></section>
 <pre id="out"></pre>
 <script src="measure.js"></script>
 <script>
@@ -472,9 +592,13 @@ img.px{width:1px;height:1px;display:block}.off-left{position:absolute;left:-9999
     (k.charAt(0) === "d" ? d : n).push(k);
   });
   var need = { d3: "竖向", d16: "有省略号", d17: "clipped", d18: "overlap", d19: "overlap", d20: "clipped", d21: "clipped", d22: "overlap",
-    d23: "broken-img/卡点", d24: "placeholder/卡点", d25: "placeholder/改善", d26: "placeholder/改善", d27: "placeholder/改善", d28: "placeholder/改善", d29: "placeholder/卡点", d30: "placeholder/改善", d31: "placeholder/改善" };   // 不光要报，报的还得是这个毛病和这层：d3 埋的是竖向截断，报成横向的不算抓到
-  var ban = { d16: "overlap", d17: "overlap", d20: "overlap", d21: "overlap" };   // 正例同时不许误报 overlap
-  var miss = d.filter(function (k) { return !hit[k] || (need[k] && !hit[k].some(function (x) { return x.indexOf(need[k]) >= 0; })); }), fp = n.filter(function (k) { return hit[k]; });
+    d23: "broken-img/卡点", d24: "placeholder/卡点", d25: "placeholder/改善", d26: "placeholder/改善", d27: "placeholder/改善", d28: "placeholder/改善", d29: "placeholder/卡点", d30: "placeholder/改善", d31: "placeholder/改善",
+    d36: "overlap/卡点", d37: "overlap/卡点", d38: "overlap/卡点", d39: "overlap/卡点", d40: "overlap/卡点" };   // 不光要报，报的还得是这个毛病和这层：d3 埋的是竖向截断，报成横向的不算抓到
+  // 遮挡方向和处数：每一对都要有一桩卡点，“：被 ”前面是被盖的、后面是盖它的。d36 是后画的底部栏盖住卡片里的按钮，反过来说底部栏被卡片盖住不算抓到；d39 两处都要报
+  var face = { d36: [["button#overflow", "div.foot"]], d39: [["button#buy1", "div.cover"], ["button#buy2", "div.cover"]] };   // d36 的按钮写 id：不然它跟 n44 那个的三段选择器一模一样，报到谁头上分不清
+  var faced = function (k) { return !face[k] || face[k].every(function (pr) { return (hit[k] || []).some(function (x) { var p = x.split("：被 "); return x.indexOf("overlap/卡点") === 0 && p.length === 2 && p[0].indexOf(pr[0]) >= 0 && p[1].indexOf(pr[1]) >= 0; }); }); };
+  var ban = { d16: "overlap", d17: "overlap", d20: "overlap", d21: "overlap", d36: "div.foot:nth-of-type(2)：被 " };   // 正例同时不许误报 overlap；d36 底部栏在上面，不许报成它被卡片盖住
+  var miss = d.filter(function (k) { return !hit[k] || (need[k] && !hit[k].some(function (x) { return x.indexOf(need[k]) >= 0; })) || !faced(k); }), fp = n.filter(function (k) { return hit[k]; });
   var wrong = d.filter(function (k) { return ban[k] && (hit[k] || []).some(function (x) { return x.indexOf(ban[k]) >= 0; }); });
   var caught = d.filter(function (k) { return miss.indexOf(k) < 0 && wrong.indexOf(k) < 0; }).length;
   var s = "UMBEGIN" + JSON.stringify({ width: window.innerWidth, caught: caught, defects: d.length, false: fp.length, normals: n.length, miss: miss, wrong: wrong, fp: fp, hit: hit }) + "UMEND";
@@ -532,6 +656,21 @@ PYNEG
   [ $nr = 1 ] && ! cmp -s "$um/measure.js" "$um/measure-neg.js"; r=$?   # 撤过的脚本必须跟原脚本不一样
   [ $r = 0 ] && has "$(cat "$T/um/sum.neg")" '误报 n22（broken-img/卡点' && has "$(cat "$T/um/sum.neg")" ' n23（broken-img/卡点' && has "$(cat "$T/um/sum.neg")" ' n24（broken-img/卡点' && ! has "$(cat "$T/um/sum.neg")" '没抓到'; r=$((r | $?))
   ok "量数负向核对：撤掉埋点像素与视口外藏图的破图豁免，真排版里 n22、n23、n24 变误报、d23 照旧抓到 $(head -c 500 "$T/um/sum.neg")" $r
+  # #196、M-09 返工：真排版上两处修改各撤一次。同一层文档序撤了，d36 的遮挡方向反过来算没抓到；装饰 svg 豁免撤了，n46、n47 变误报
+  for rev in behind deco; do
+    case "$rev" in
+      behind) sed 's/^      return before(xp\.el, sp\.el, xEl, sEl);/      if (xp.layer === 1) return false; return before(xp.el, sp.el, xEl, sEl);/' "$H/scripts/ui/measure.js" > "$um/measure-$rev.js"; label="量数负向核对：撤回同一层按文档序比先后，真排版里 #196 正例多报一条“底部栏被卡片盖住”，方向反了，算没抓到" ;;
+      deco) sed 's/decorativeSvg(X\.el, I)/false/' "$H/scripts/ui/measure.js" > "$um/measure-$rev.js"; label="量数负向核对：撤掉装饰 svg 的豁免，真排版里线框 svg 跨过按钮的 n46、n47 变误报、d36 照旧抓到" ;;
+    esac
+    sed "s/<script src=\"measure.js\"><\/script>/<script src=\"measure-$rev.js\"><\/script>/" "$um/page.html" > "$um/page-$rev.html"
+    "$H/scripts/compat/timeout" 90 "$chrome" --headless=new --disable-gpu --no-sandbox --allow-file-access-from-files --window-size=1440,900 --virtual-time-budget=4000 --dump-dom "file://$um/page-$rev.html" 2>/dev/null > "$T/um/dom.$rev"
+    python3 "$um/sum.py" "$T/um/dom.$rev" 1440 > "$T/um/sum.$rev" 2>&1; nr=$?
+    got="$(cat "$T/um/sum.$rev")"
+    [ $nr = 1 ] && ! cmp -s "$um/measure.js" "$um/measure-$rev.js"; r=$?   # 撤过的脚本必须跟原脚本不一样
+    if [ "$rev" = behind ]; then has "$got" '不该报 d36（' && has "$got" 'div.foot:nth-of-type(2)：被 ' && ! has "$got" '；误报 '; r=$((r | $?))   # 汇总行里本来就有“误报 0”，要认的是“；误报 n…”那种真误报
+    else has "$got" '误报 n46（overlap' && has "$got" ' n47（overlap' && ! has "$got" '没抓到'; r=$((r | $?)); fi
+    ok "$label $(head -c 500 "$T/um/sum.$rev")" $r
+  done
 fi
 # 文档口径：旧冲突词清零（DU2、严禁硬切、孤岛卡片、禁静态分割线）
 oldhit="$(grep -nE 'DU2|严禁硬切|孤岛卡片|禁止每屏各自为政|仅用静态横线或分割线硬切' "$H/assets/ui/direction.md" "$H/assets/ui/polish.md" "$H/assets/ui/brief-ui.md" "$H/assets/design-team/ia-interaction.md" "$H/assets/design-team/dual-track.md" "$H/assets/design-team/visual-system.md" "$H/assets/design-team/ui-critic.md" || true)"

@@ -167,8 +167,8 @@ fi
 | `pi` | Pi Coding Agent 的 `pi -p`，要 Node.js 22.19 以上；指定 `FAC_PI_PROVIDER` 时要同时写 `FAC_PI_MODEL` | 实测过 |
 | `zcode` | ZCode CLI 的 `zcode -p`；支持 `--probe`，把 `FAC_TOOLS_DIR` 放进 PATH | 实测过 |
 | `dsh` | DeepSeek Harness 的 `dsh headless`，工作区沙箱，用 `--add-dir` 放开主仓库的 git 目录好提交 | **照文档写的，没实测** |
-| `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL` | 实测过（写文件并提交） |
-| `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL` | 实测过 |
+| `agy` | Google Antigravity 的 `agy acp`，每件活新开会话，权限请求自动放行，可设 `FAC_AGY_MODEL`；支持 `--probe` 并通过 `fac-path.sh` 把 `FAC_TOOLS_DIR` 放进 PATH；`agy-acp.py` 按 `FAC_AGY_HELPER`、同目录、上一级目录依次查找，远程推 kit 自动随带 | 实测过（写文件并提交） |
+| `codex` | Codex CLI 的 `codex exec --ephemeral`，可设 `FAC_CODEX_MODEL`；支持 `--probe` 并通过 `fac-path.sh` 把 `FAC_TOOLS_DIR` 放进 PATH | 实测过 |
 | `opencode` | OpenCode CLI 的 `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free --format json`，可设 `FAC_OPENCODE_MODEL`；每轮用 `OPENCODE_CONFIG_CONTENT` 把模型和压缩、起标题 agent 锁同一模型并只放行它的 provider；支持 `--probe` 和 `--quota`；429 短限流自动等一会儿用 `-s` 接上，撞过写 `ratelimit.txt`，一直限流写 `cooldown`+`quota-exhausted.txt` | 实测过（写文件并提交） |
 
 
@@ -198,7 +198,7 @@ curl -fsSL https://opencode.ai/install | bash
 - 快速档和本家算同一家：不能互相验收；命令、迁移授权按本家查；账号并发各算各的，快速档缺省不设上限，要设写 `FAC_CAP_DEVIN_FAST=2`。
 
 ## 哪类活先给谁
-`~/.config/factory/config` 写 `FAC_PREFER=小改=pi 验收=pi`：这类活先给点名的那家，它是作者、额度快用完或额度用完了、同时并发满了就让开，写在前面的先试。任务书头部可以写 `类型：小改`，FAC_PREFER 里的键角色名和类型名都认。后面带 `@主机名` 只对 origin 在那儿的项目生效：`调研=ember@github.com`。`FAC_AVOID=ember@代码平台的主机名`：那边的项目自动选人、点名和写死的都不选它（除了没别家）。带档的名字（`<家>-<档>`，如 `opencode-ember`）：有自己启动脚本的按脚本开头写的“同一家：”算那家；没有脚本的只按这个完整名字本身比，不退到前缀那家（`opencode-ember` 不会连累 `opencode` 和它写的同一家 `pi`）。只写家名照旧排全家（含各档），审查、验收避开作者那家也照旧。没点名的角色在候选里均着派，只数最近 24 件。
+`~/.config/factory/config` 写 `FAC_PREFER=小改=pi 验收=pi`：这类活先给点名的那家，它是作者、额度快用完或额度用完了、同时并发满了，或开着动态健康分时健康分落后/当前角色有效率跌破底线且有健康替代就让开（`FAC_DYN_PICK=off`、紧急单或无健康替代时照旧兜底），写在前面的先试。任务书头部可以写 `类型：小改`，FAC_PREFER 里的键角色名和类型名都认。后面带 `@主机名` 只对 origin 在那儿的项目生效：`调研=ember@github.com`。`FAC_AVOID=ember@代码平台的主机名`：那边的项目自动选人、点名和写死的都不选它（除了没别家）。带档的名字（`<家>-<档>`，如 `opencode-ember`）：有自己启动脚本的按脚本开头写的“同一家：”算那家；没有脚本的只按这个完整名字本身比，不退到前缀那家（`opencode-ember` 不会连累 `opencode` 和它写的同一家 `pi`）。只写家名照旧排全家（含各档），审查、验收避开作者那家也照旧。没点名的角色在候选里均着派，只数最近 24 件。
 
 ## 额度用完，到点接着跑
 订阅有 5 小时、每周这类限额。启动脚本发现额度用完时，往 `<输出目录>/cooldown` 写一行 `<恢复时刻的 epoch 秒> <原因>`，非零退出。`fac` 接着做这几件：
