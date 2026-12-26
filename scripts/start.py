@@ -531,69 +531,203 @@ def config_valid(root):
     return True, ""
 
 
+def _norm_local_path(path):
+    p = (path or "").strip()
+    if not p:
+        return ""
+    try:
+        p = os.path.realpath(os.path.abspath(os.path.expanduser(p)))
+    except Exception:
+        p = p.rstrip("/")
+    p = p.rstrip("/")
+    if p.endswith(".git"):
+        p = p[:-4].rstrip("/")
+    return p or "/"
+
+
+def _strip_userinfo(authority):
+    return authority.rsplit("@", 1)[1] if "@" in authority else authority
+
+
 def _norm_origin_url(url):
+    """把 origin 归一成可比较的串：file:// 与本地裸路径归一到同一绝对路径；主机名小写、本地路径保留大小写；
+    去尾部 .git 和 /；剥离 user:pass@ 凭据（返回值里永远不带凭据）。"""
     s = (url or "").strip()
     if not s:
         return ""
-    host, path = "", ""
-    if "://" in s:
-        m = re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/@]+@)?([^/]+)/(.*)$", s)
-        if m:
-            host = m.group(1)
-            path = m.group(2)
+    m = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*)://(.*)$", s)
+    if m:
+        scheme = m.group(1).lower()
+        rest = m.group(2)
+        if "/" in rest:
+            auth, tail = rest.split("/", 1)
+            path = "/" + tail
         else:
-            m = re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/@]+@)?([^/]+)/?$", s)
-            if m:
-                host = m.group(1)
-                path = ""
-    else:
+            auth, path = rest, ""
+        auth = _strip_userinfo(auth)
+        if scheme == "file":
+            host = auth.split(":", 1)[0].lower() if auth else ""
+            if host in ("", "localhost"):
+                try:
+                    import urllib.parse
+                    path = urllib.parse.unquote(path or "/")
+                except Exception:
+                    path = path or "/"
+                return _norm_local_path(path)
+            pth = path.strip("/")
+            if pth.endswith(".git"):
+                pth = pth[:-4].rstrip("/")
+            return (host + "/" + pth) if pth else host
+        host = auth.strip().lower()
+        path = path.strip().strip("/")
+        if path.endswith(".git"):
+            path = path[:-4].rstrip("/")
+        return host + ("/" + path if path else "")
+    # scp 风格 [user[:pass]@]host:path；本地路径（带 /、./、../、~/ 或没有冒号）不按它拆
+    if not s.startswith(("/", "./", "../", "~")) and re.match(r"^([^/@]+@)?[^/:]+:", s):
         t = s
         if "@" in t:
-            t = t.split("@", 1)[1]
-        if ":" in t:
-            host, path = t.split(":", 1)
-        else:
-            host, path = t, ""
-    host = host.strip().lower()
-    path = path.strip().strip("/")
-    if path.endswith(".git"):
-        path = path[:-4].rstrip("/")
-    return host + "/" + path if (host or path) else ""
+            t = t.rsplit("@", 1)[1]
+        host, path = t.split(":", 1)
+        host = host.strip().lower()
+        path = path.strip().strip("/")
+        if path.endswith(".git"):
+            path = path[:-4].rstrip("/")
+        return host + ("/" + path if path else "")
+    return _norm_local_path(s)
+
+
+def _git_dir_pair(path):
+    """path 处仓库的 (git-dir, common-dir) 真实路径；不是仓库返回 ("", "")。"""
+    p = path or "."
+    def rp(args):
+        rc, so, _ = run(["git", "rev-parse"] + args, cwd=p)
+        return so.strip() if rc == 0 else ""
+    gd = rp(["--path-format=absolute", "--git-dir"])
+    gcd = rp(["--path-format=absolute", "--git-common-dir"])
+    if not gd:
+        gd = rp(["--git-dir"])
+        if gd and not os.path.isabs(gd):
+            gd = os.path.join(p, gd)
+    if not gcd:
+        gcd = rp(["--git-common-dir"])
+        if gcd and not os.path.isabs(gcd):
+            gcd = os.path.join(p, gcd)
+    if not gd or not gcd:
+        return "", ""
+    return os.path.realpath(gd), os.path.realpath(gcd)
+
+
+def _main_root_from_common(gcd, hint=""):
+    if not gcd:
+        return ""
+    p = gcd.rstrip("/")
+    if os.path.basename(p) == ".git":
+        return os.path.dirname(p) or "/"
+    rc, so, _ = run(["git", "worktree", "list", "--porcelain"], cwd=hint or os.getcwd())
+    if rc == 0:
+        for line in (so or "").splitlines():
+            if line.startswith("worktree "):
+                v = line[len("worktree "):].strip()
+                if v:
+                    return os.path.realpath(v)
+    return ""
+
+
+def _main_repo_root(path):
+    gd, gcd = _git_dir_pair(path)
+    return _main_root_from_common(gcd, path) if gcd else ""
+
+
+def _record_started_project(root):
+    """非只读 fac start 记下真实主仓根：原子写、幂等；不记子工作树，只读 --status 不调用。"""
+    main = _main_repo_root(root)
+    if not main and os.path.isdir(root):
+        main = root
+    if not main:
+        return
+    rp = os.path.realpath(main)
+    base = fac_home()
+    p = os.path.join(base, "started-projects")
+    lockf = None
+    try:
+        os.makedirs(base, exist_ok=True)
+        try:
+            import fcntl
+            lockf = open(p + ".lock", "a+", encoding="utf-8")
+            fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
+        except Exception:
+            lockf = None
+        lines = [x.strip() for x in read_text(p).splitlines() if x.strip()]
+        if rp in lines:
+            return
+        lines.append(rp)
+        tmp = p + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+    finally:
+        if lockf is not None:
+            try:
+                import fcntl
+                fcntl.flock(lockf.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                lockf.close()
+            except Exception:
+                pass
 
 
 def check_p1(root, readonly=False):
     ev, bad, todo = [], [], []
     warns = []
-    # linked worktree 预警（只提示，不硬拦）
+    # linked worktree 预警（只提示，不硬拦）：检查调用方当前目录 os.getcwd()，不是 --root 归一后的主仓
     try:
-        gd = run(["git", "-C", root, "rev-parse", "--git-dir"], cwd=root)[1].strip()
-        gcd = run(["git", "-C", root, "rev-parse", "--git-common-dir"], cwd=root)[1].strip()
-        if gd and gcd:
-            gd_r = os.path.realpath(gd if os.path.isabs(gd) else os.path.join(root, gd))
-            gcd_r = os.path.realpath(gcd if os.path.isabs(gcd) else os.path.join(root, gcd))
-            if gd_r != gcd_r:
-                main_path = gcd_r
-                if os.path.basename(main_path) == ".git":
-                    main_path = os.path.dirname(main_path)
-                warns.append("警告：当前目录是 Git 子工作树（linked worktree），应切回唯一主仓 %s 开主控会话，不要在 worktree 里另开主控。" % main_path)
+        cwd = os.getcwd()
+        cwd_gd, cwd_gcd = _git_dir_pair(cwd)
+        root_gd, root_gcd = _git_dir_pair(root)
+        if cwd_gd and cwd_gcd and root_gcd and cwd_gcd == root_gcd and cwd_gd != cwd_gcd:
+            main_path = _main_root_from_common(cwd_gcd, cwd) or os.path.realpath(root)
+            warns.append("警告：当前目录是 Git 子工作树，请切回唯一主仓 %s 开主控会话（不要在 worktree 里另开主控；并行 worktree 全由工厂自动管）。" % main_path)
     except Exception:
         pass
-    # 同 origin 重复克隆预警（读 ~/.config/factory/dispatch/projects，受 FAC_HOME 覆盖）
+    # 同 origin 重复克隆预警（读 <FAC_HOME>/dispatch/projects 与 <FAC_HOME>/started-projects）
     try:
         cur_url = run(["git", "-C", root, "remote", "get-url", "origin"], cwd=root)[1].strip()
         cur_norm = _norm_origin_url(cur_url)
         if cur_norm:
-            base = os.environ.get("FAC_HOME", "").strip() or os.path.join(os.path.expanduser("~"), ".config", "factory")
-            proj_file = os.path.join(base, "dispatch", "projects")
-            if os.path.isfile(proj_file):
-                for line in read_text(proj_file).splitlines():
+            base = fac_home()
+            root_common = root_gcd if 'root_gcd' in locals() else ""
+            if not root_common:
+                root_common = _git_dir_pair(root)[1]
+            main_root = _main_root_from_common(root_common, root) if root_common else ""
+            skip_paths = set()
+            for x in (root, main_root):
+                if x:
+                    skip_paths.add(os.path.realpath(x))
+            seen_other = set()
+            for pf in (os.path.join(base, "dispatch", "projects"), os.path.join(base, "started-projects")):
+                if not os.path.isfile(pf):
+                    continue
+                for line in read_text(pf).splitlines():
                     other = line.strip()
                     if not other:
                         continue
-                    if os.path.realpath(other) == os.path.realpath(root):
-                        continue
                     try:
-                        other_url = run(["git", "-C", other, "remote", "get-url", "origin"], cwd=other)[1].strip()
+                        other_r = os.path.realpath(other)
+                    except Exception:
+                        other_r = other
+                    if other_r in skip_paths or other_r in seen_other:
+                        continue
+                    ogd, ogcd = _git_dir_pair(other_r)
+                    if root_common and ogcd == root_common:
+                        continue
+                    seen_other.add(other_r)
+                    try:
+                        other_url = run(["git", "-C", other_r, "remote", "get-url", "origin"], cwd=other_r)[1].strip()
                     except Exception:
                         other_url = ""
                     if _norm_origin_url(other_url) == cur_norm:
@@ -681,14 +815,13 @@ def check_p1(root, readonly=False):
             if hrc == 0 and not readonly:
                 prc, pso, pse = run(["git", "-C", root, "push", "-q", "origin", "HEAD:refs/heads/" + base],
                                     cwd=root, timeout=30, env=env)
-            elif hrc == 0 and readonly:
-                prc = 1
-                pse = "只读模式，未推送"
                 if prc == 0:
                     ev.append("已自动把主线推到远端 origin/%s" % base)
                     lrc = 0
                 else:
                     bad.append("主线 %s 不在远端 origin，自动推也没成：%s" % (base, (pse or pso).strip()[:120]))
+            elif hrc == 0 and readonly:
+                bad.append("主线 %s 还没推到远端；本次只读模式未推送，跑 `fac start` 会自动推" % base)
             else:
                 bad.append("主线 %s 不在远端 origin（本地还没有提交）" % base)
             if lrc != 0:
@@ -758,16 +891,24 @@ def user_nod_ok(path):
     return False, "用户点头那一节没写用户原话"
 
 
+def _plan_skips(plan_dir):
+    skipped = {}
+    sp = os.path.join(plan_dir, "skip.tsv")
+    if os.path.isfile(sp):
+        for line in read_text(sp).splitlines():
+            c = line.split("\t")
+            if len(c) >= 3:
+                skipped[c[1].strip()] = c[2].strip()
+    return skipped
+
+
 def check_p3(root, small=False):
     plan_dir = os.path.join(root, ".factory", "plan")
-    _docs = ("define.md", "worth.md", "map.md", "design.md")
-    _all_absent = all(not os.path.isfile(os.path.join(plan_dir, d)) for d in _docs)
-    _skip_records = False
-    _skip_path = os.path.join(plan_dir, "skip.tsv")
-    if os.path.isfile(_skip_path) and read_text(_skip_path).strip():
-        _skip_records = True
+    skipped = _plan_skips(plan_dir)
+    core_done = all(os.path.isfile(os.path.join(plan_dir, s + ".md")) or s in skipped
+                    for s in ("define", "map", "design"))
     warn = ""
-    if (not small) and _all_absent and not _skip_records:
+    if (not small) and not core_done:
         warn = ("4 步导航：/factory-define → /factory-map → /factory-design（必要性 /factory-worth 可选）；"
                "跳过用 fac stage skip <步骤> <理由>。"
                "1 项目 = 1 主控会话：一个完整项目只需在主仓开这 1 个主控会话持续迭代所有需求，"
@@ -1506,7 +1647,7 @@ def _queue_names(root):
         return []
 
 
-def check_p6(root, run_it=True):
+def check_p6(root, run_it=True, readonly=False):
     cache_ok, fp, ce = p6_cache_ok(root)
     lines, rec = p6_evidence(root)
     if lines and rec:
@@ -1514,7 +1655,7 @@ def check_p6(root, run_it=True):
         ev = ["开工试跑已合并：" + lines[-1][:160]] + (["回执：" + rec[-1][:200]] if rec else [])
         if mature:
             ev = ev + ["成熟仓库已有主线交付历史（新克隆免重复试跑）"]
-        if not cache_ok:
+        if not cache_ok and not readonly:
             save_p6_cache(root, fp, ev)
         if run_it:
             pass
@@ -1535,7 +1676,8 @@ def check_p6(root, run_it=True):
     if ok:
         lines, rec = p6_evidence(root)
         fp2 = p6_fingerprint(root)
-        save_p6_cache(root, fp2, ev)
+        if not readonly:
+            save_p6_cache(root, fp2, ev)
         # 试跑那件合进了远端主线，本地主线跟上；跟不上（本地有分叉）不碰，留给 fac sync 说
         run(["git", "-C", root, "fetch", "-q", "origin", cfg_base(root)], timeout=30)
         run(["git", "-C", root, "merge", "-q", "--ff-only", "origin/" + cfg_base(root)], timeout=30)
@@ -1561,7 +1703,7 @@ def step_check(root, sid, small=False, run_expensive=True, gate_mode=False, read
     if sid == "P5":
         return check_p5(root)
     if sid == "P6":
-        return check_p6(root, run_it=run_expensive and not gate_mode)
+        return check_p6(root, run_it=run_expensive and not gate_mode, readonly=readonly)
     return {"status": "failed", "evidence": ["未知步骤 " + sid], "fingerprint": ""}
 
 
@@ -1606,7 +1748,7 @@ def evaluate(root, tier=None, run_expensive=True, gate_mode=False, save=True, re
     return data, first_fail
 
 
-def describe(step, small=False):
+def describe(step, small=False, with_warning=True):
     sid = step.get("id", "")
     name = step.get("name", "")
     lines = []
@@ -1618,11 +1760,26 @@ def describe(step, small=False):
             lines.append("敲：%s" % step["command"])
         if step.get("expect"):
             lines.append("过了的样子：%s" % step["expect"])
-        if step.get("warning"):
+        if with_warning and step.get("warning"):
             lines.append("提示：%s" % step["warning"])
     else:
         lines.append("%s %s：%s" % (sid, name, step.get("detail") or "没过"))
     return "\n".join(lines)
+
+
+def _print_step_warnings(data):
+    seen = set()
+    for st in data.get("steps", []):
+        w = st.get("warning") or ""
+        for line in str(w).splitlines():
+            line = line.strip()
+            if not line or line in seen:
+                continue
+            seen.add(line)
+            if line.startswith(("警告：", "提示：")):
+                print(line)
+            else:
+                print("提示：" + line)
 
 
 def bypass_file(root):
@@ -1831,13 +1988,7 @@ def _plan_progress(root):
     plan_dir = os.path.join(root, ".factory", "plan")
     steps = ("define", "worth", "map", "design")
     names = {"define": "定义业务", "worth": "必要性分析", "map": "梳理业务", "design": "方案设计"}
-    skipped = {}
-    sp = os.path.join(plan_dir, "skip.tsv")
-    if os.path.isfile(sp):
-        for line in read_text(sp).splitlines():
-            c = line.split("\t")
-            if len(c) >= 3:
-                skipped[c[1].strip()] = c[2].strip()
+    skipped = _plan_skips(plan_dir)
     out = {}
     lst = []
     for s in steps:
@@ -1930,14 +2081,37 @@ def main(argv):
         elif x.startswith("--auto-issue="):
             auto_issue = x.split("=", 1)[1]; i += 1
         elif x in ("-h", "--help"):
-            print("用法：fac start [--status] [--json] [--小活] [--user <用户原话>] [--auto-issue ask|auto|off]")
+            print("用法：fac start [--json] [--小活] [--status] [--user <用户原话>] [--auto-issue ask|auto|off]")
             return 0
         else:
-            print("不认识的参数：%s。用法：fac start [--json] [--小活] [--user <用户原话>] [--auto-issue ask|auto|off]" % x, file=sys.stderr)
+            print("不认识的参数：%s。用法：fac start [--json] [--小活] [--status] [--user <用户原话>] [--auto-issue ask|auto|off]" % x, file=sys.stderr)
             return 2
     if auto_issue is not None and auto_issue not in ("ask", "auto", "off"):
         print("--auto-issue 只能是 ask、auto 或 off（收到：%s）" % auto_issue, file=sys.stderr)
         return 2
+    if status:
+        data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=True, save=False, readonly=True)
+        plan_map, plan_list = _plan_progress(root)
+        data["plan"] = plan_map
+        data["plan_progress"] = plan_list
+        data["readonly"] = True
+        if uq:
+            data["readonly_note"] = "只读模式不记用户原话"
+        if as_json:
+            print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print("开工状态（只读，不写文件）")
+            if uq:
+                print("提示：只读模式不记用户原话（未写 bypass.tsv，也未改动项目或本机配置）")
+            for st in data.get("steps", []):
+                print("%s %s：%s" % (st.get("id"), st.get("name"), st.get("status")))
+            print("规划四步：")
+            for item in plan_list:
+                print("%s：%s" % (item.get("name"), item.get("status")))
+            if first_fail:
+                print(describe(first_fail, with_warning=False))
+            _print_step_warnings(data)
+        return 0
     if issue_report is not None:
         if auto_issue is not None:
             try:
@@ -1961,27 +2135,7 @@ def main(argv):
             else:
                 issue_report.set_mode("ask")
                 print("提示：自动上报工厂 Bug 默认 ask（非交互模式）；可用 --auto-issue ask|auto|off 修改")
-    if status:
-        data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=True, save=False, readonly=True)
-        plan_map, plan_list = _plan_progress(root)
-        data["plan"] = plan_map
-        data["plan_progress"] = plan_list
-        data["readonly"] = True
-        if as_json:
-            print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
-        else:
-            print("开工状态（只读，不写文件）")
-            for st in data.get("steps", []):
-                print("%s %s：%s" % (st.get("id"), st.get("name"), st.get("status")))
-            print("规划四步：")
-            for item in plan_list:
-                print("%s：%s" % (item.get("name"), item.get("status")))
-            if first_fail:
-                print(describe(first_fail))
-            for st in data.get("steps", []):
-                if st.get("warning"):
-                    print("提示：" + st["warning"])
-        return 0
+    _record_started_project(root)
     if uq:
         ok, why = record_user(root, uq)
         if not ok:
@@ -2019,19 +2173,16 @@ def main(argv):
                 print("开工流程全过（小活一档：M1 M2 P1 P3）。一共只许一件在跑，不许发版。可以开工：fac add <活名>")
             else:
                 print("开工流程全过（%s）。可以开工：fac add <活名>" % " ".join(STEPS_FULL))
-            # 把 M2 的提示（只有一家时提示可再装一家）也带出来
-            for st in data.get("steps", []):
-                if st.get("id") == "M2" and st.get("warning"):
-                    print("提示：" + st["warning"])
         elif old_ok:
             print("开工流程：老项目（%s 之前就有 landed 记录），这一版只提示不拦，%s 起会拦。" % (current_version(), LEGACY_BLOCK_FROM))
-            print(describe(first_fail))
+            print(describe(first_fail, with_warning=False))
         elif urgent:
             print("FAC_URGENT=%s：急修照走，开工流程还没收完。" % os.environ["FAC_URGENT"])
-            print(describe(first_fail))
+            print(describe(first_fail, with_warning=False))
         else:
-            print(describe(first_fail))
+            print(describe(first_fail, with_warning=False))
             print("过了再跑：fac start")
+        _print_step_warnings(data)
     if not first_fail:
         return 0
     if old_ok or urgent:

@@ -1756,3 +1756,179 @@ res = start.check_p6(root, run_it=False)
 assert res.get("status") == "failed", res
 PY151C
 r=$?; [ $r = 0 ] || echo "--r151 cache--"; ok "issue #151 回归②：清理 landed/receipts 后 7 天内合法 p6.json 缓存仍 passed；超 7 天、landed 假证据（_tmp 与 .factory）、pass 非真均 failed" $r
+# ---------- V015 返工回归：--status 只读、P1 自动推成功证据、P3 导航收起口径、子工作树与同远端重复克隆预警 ----------
+cd "$T/r" || exit 2
+v15_snap() { (cd "$1" && find . -print | LC_ALL=C sort); }
+v15_hsnap() { if [ -d "$1" ]; then (cd "$1" && find . -print | LC_ALL=C sort); else echo NOHOME; fi; }
+v15_m2_seed() { ( export FAC_HOME="$1" FAC_ENGINES='waga wagb'; legacy_m2_cache ); }
+v15_jget() { python3 - "$1" "$2" <<'PY15J'
+import json,sys
+try:
+    d=json.load(open(sys.argv[1],encoding="utf-8"))
+except Exception:
+    print("badjson"); raise SystemExit
+for x in d.get("steps",[]):
+    if x.get("id")==sys.argv[2]:
+        print(x.get("status",""), x.get("detail",""), x.get("summary",""), x.get("evidence",""), x.get("warning",""))
+        break
+else: print("missing")
+PY15J
+}
+v15_p3warn() { python3 - "$1" <<'PY15W'
+import json,sys
+try:
+    d=json.load(open(sys.argv[1],encoding="utf-8"))
+except Exception:
+    print("badjson"); raise SystemExit
+for x in d.get("steps",[]):
+    if x.get("id")=="P3":
+        print(x.get("warning",""))
+        raise SystemExit
+print("missing-p3")
+PY15W
+}
+
+# a. fac start --status（普通 / --json / --status --user）真只读：零落盘、不建 config、不推远端；规划四步；--user 只读提示；错误用法含 --status
+V15A="$T/st/v15a"; rm -rf "$V15A" "$T/st/v15a.git" "$T/v15a-home"
+mkdir -p "$T/st"; git init -q --bare "$T/st/v15a.git"; git clone -q "$T/st/v15a.git" "$V15A" 2>/dev/null
+cd "$V15A" || exit 2
+printf '_tmp/\n' > .gitignore; git add -A; git -c user.name=t -c user.email=t@example.invalid commit -qm init
+V15AH="$T/v15a-home"; v15_m2_seed "$V15AH"
+pa0="$(v15_snap "$V15A")"; ha0="$(v15_hsnap "$V15AH")"; ra0="$(git -C "$T/st/v15a.git" for-each-ref)"
+runf env FAC_HOME="$V15AH" FAC_ENGINES='waga wagb' bash "$F" start --status > "$T/v15a1" 2>&1; a1=$?
+runf env FAC_HOME="$V15AH" FAC_ENGINES='waga wagb' bash "$F" start --status --json > "$T/v15a2" 2>&1; a2=$?
+runf env FAC_HOME="$V15AH" FAC_ENGINES='waga wagb' bash "$F" start --status --user '只读不该记这句' > "$T/v15a3" 2>&1; a3=$?
+pa1="$(v15_snap "$V15A")"; ha1="$(v15_hsnap "$V15AH")"; ra1="$(git -C "$T/st/v15a.git" for-each-ref)"
+r=0
+[ "$a1" = 0 ] && [ "$a2" = 0 ] && [ "$a3" = 0 ] || r=1
+[ "$pa0" = "$pa1" ] && [ "$ha0" = "$ha1" ] && [ "$ra0" = "$ra1" ] && [ -z "$ra1" ] || r=1
+[ ! -e .factory/config ] && [ ! -e "$V15AH/config" ] && [ ! -e _tmp/factory/start.json ] && [ ! -e _tmp/factory/bypass.tsv ] || r=1
+has "$(cat "$T/v15a1")" '规划四步' && has "$(cat "$T/v15a1")" '定义业务' && has "$(cat "$T/v15a1")" '只读模式未推送' || r=1
+has "$(cat "$T/v15a3")" '只读模式不记用户原话' || r=1
+python3 - "$T/v15a2" <<'PY15A' || r=1
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d.get("readonly") is True, d
+p=d.get("plan") or {}
+assert all(k in p for k in ("define","worth","map","design")), p
+pp=d.get("plan_progress") or []
+assert len(pp)==4 and all(x.get("name") and x.get("status") for x in pp), pp
+assert isinstance(d.get("steps"), list) and d["steps"], d.get("steps")
+PY15A
+runf env FAC_HOME="$V15AH" bash "$F" start --help > "$T/v15ah" 2>&1; c4=$?
+runf env FAC_HOME="$V15AH" bash "$F" start --bogus > "$T/v15ae" 2>&1; c5=$?
+hu="$(sed -n 's/^用法：//p' "$T/v15ah" | head -1)"
+[ "$c4" = 0 ] && [ "$c5" = 2 ] && has "$hu" '--status' && has "$(cat "$T/v15ae")" "用法：$hu" && has "$(cat "$T/v15ae")" '--status' || r=1
+[ $r = 0 ] || { echo "--V15a rc=$a1/$a2/$a3 c4=$c4 c5=$c5--"; head -30 "$T/v15a1" "$T/v15a3" "$T/v15ae"; }
+ok "V15a fac start --status（普通/--json/--user）真只读：项目与 FAC_HOME 文件清单 100% 不变、不建 config/start.json/bypass、不推远端、输出规划四步进度；--user 提示只读模式不记用户原话；错误用法与 --help 都含 --status" $r
+
+# b. 正常非只读 fac start 远端无主线：自动推成功，P1 evidence/summary 保留两条成功证据（缩进回退就会红）
+V15B="$T/st/v15b"; rm -rf "$V15B" "$T/st/v15b.git" "$T/v15b-home"
+mkdir -p "$T/st"; git init -q --bare "$T/st/v15b.git"; git clone -q "$T/st/v15b.git" "$V15B" 2>/dev/null
+cd "$V15B" || exit 2
+printf '_tmp/\n' > .gitignore; git add -A; git -c user.name=t -c user.email=t@example.invalid commit -qm init
+V15BH="$T/v15b-home"; v15_m2_seed "$V15BH"
+runf env FAC_HOME="$V15BH" FAC_ENGINES='waga wagb' bash "$F" start --json > "$T/v15b.out" 2>&1
+p1="$(v15_jget "$T/v15b.out" P1)"
+r=0
+has "$p1" 'passed' && has "$p1" '已自动把主线推到远端' && has "$p1" '在远端 origin' || r=1
+git -C "$T/st/v15b.git" rev-parse --verify -q refs/heads/main >/dev/null || r=1
+[ $r = 0 ] || { echo "--V15b-- P1=[$p1]"; git -C "$T/st/v15b.git" for-each-ref; }
+ok "V15b 正常非只读 fac start 远端无主线时自动推成功：P1 evidence/summary 保留「已自动把主线推到远端」与「主线 main 在远端 origin」" $r
+
+# c. P3 无规划文档及仅跳过 worth 时仍给 4 步导航 + 1 项目 = 1 主控会话；define/map/design 全写或全跳过、或 small=True 时收起
+np v15c
+mkdir -p .factory; printf 'FAC_CHECK=true\n' > .factory/config; addgoal
+git add -A; git -c user.name=t -c user.email=t@example.invalid commit -qm setup; git push -q origin HEAD:main; git fetch -q origin
+V15CH="$T/v15c-home"; v15_m2_seed "$V15CH"
+r=0
+runf env FAC_HOME="$V15CH" FAC_ENGINES='waga wagb' bash "$F" start --status --json > "$T/v15c1" 2>&1
+w1="$(v15_p3warn "$T/v15c1")"; has "$w1" '4 步导航' && has "$w1" '1 项目 = 1 主控会话' || r=1
+runf env FAC_HOME="$V15CH" FAC_ENGINES='waga wagb' bash "$F" start > "$T/v15c2" 2>&1
+has "$(cat "$T/v15c2")" '4 步导航' && has "$(cat "$T/v15c2")" '1 项目 = 1 主控会话' || r=1
+bash "$F" stage skip worth 可选 不做分析 >/dev/null 2>&1
+runf env FAC_HOME="$V15CH" FAC_ENGINES='waga wagb' bash "$F" start --status --json > "$T/v15c3" 2>&1
+w3="$(v15_p3warn "$T/v15c3")"; has "$w3" '4 步导航' && has "$w3" '1 项目 = 1 主控会话' || r=1
+mkdir -p .factory/plan; printf '# 定义\n' > .factory/plan/define.md; printf '# 梳理\n' > .factory/plan/map.md; printf '# 设计\n' > .factory/plan/design.md
+runf env FAC_HOME="$V15CH" FAC_ENGINES='waga wagb' bash "$F" start --status --json > "$T/v15c4" 2>&1
+w4="$(v15_p3warn "$T/v15c4")"; [ -z "$w4" ] || r=1
+rm -rf .factory/plan
+bash "$F" stage skip define 老板定了 >/dev/null 2>&1; bash "$F" stage skip map 老板定了 >/dev/null 2>&1; bash "$F" stage skip design 老板定了 >/dev/null 2>&1
+runf env FAC_HOME="$V15CH" FAC_ENGINES='waga wagb' bash "$F" start --status --json > "$T/v15c5" 2>&1
+w5="$(v15_p3warn "$T/v15c5")"; [ -z "$w5" ] || r=1
+rm -rf .factory/plan
+runf env FAC_HOME="$V15CH" FAC_ENGINES='waga wagb' bash "$F" start --小活 --status --json > "$T/v15c6" 2>&1
+w6="$(v15_p3warn "$T/v15c6")"; [ -z "$w6" ] || r=1
+python3 - "$T/v15c6" <<'PY15C' || r=1
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d.get("tier") == "small", d.get("tier")
+PY15C
+[ $r = 0 ] || { echo "--V15c-- w1=[$w1] w3=[$w3] w4=[$w4] w5=[$w5] w6=[$w6]"; head -20 "$T/v15c2"; }
+ok "V15c P3 无规划文档及仅 fac stage skip worth 时仍输出 4 步导航与「1 项目 = 1 主控会话」；define/map/design 三核心步全写、全跳过或 small=True 时收起" $r
+
+# d. git worktree 子工作树里直接 fac start --status / 默认 fac start 必看到子工作树预警，且不把主仓自身误报成重复克隆；主仓跑不误报
+np v15d
+git worktree add -q "$T/st/v15d-wt" -b v15d-wt
+MPD="$(cd "$T/st/v15d" && pwd -P)"; WTD="$(cd "$T/st/v15d-wt" && pwd -P)"
+V15DH="$T/v15d-home"; v15_m2_seed "$V15DH"
+r=0
+cd "$WTD" || exit 2
+runf env FAC_HOME="$V15DH" FAC_ENGINES='waga wagb' bash "$F" start --status > "$T/v15d1" 2>&1
+has "$(cat "$T/v15d1")" '当前目录是 Git 子工作树' && has "$(cat "$T/v15d1")" '切回唯一主仓' && has "$(cat "$T/v15d1")" "$MPD" || r=1
+! has "$(cat "$T/v15d1")" '同一远端仓库' && ! has "$(cat "$T/v15d1")" '重复克隆' || r=1
+runf env FAC_HOME="$V15DH" FAC_ENGINES='waga wagb' bash "$F" start > "$T/v15d2" 2>&1
+has "$(cat "$T/v15d2")" '当前目录是 Git 子工作树' && has "$(cat "$T/v15d2")" "$MPD" || r=1
+! has "$(cat "$T/v15d2")" '同一远端仓库' && ! has "$(cat "$T/v15d2")" '重复克隆' || r=1
+grep -qxF "$MPD" "$V15DH/started-projects" 2>/dev/null && ! grep -qxF "$WTD" "$V15DH/started-projects" 2>/dev/null || r=1
+cd "$MPD" || exit 2
+runf env FAC_HOME="$V15DH" FAC_ENGINES='waga wagb' bash "$F" start --status > "$T/v15d3" 2>&1
+! has "$(cat "$T/v15d3")" '子工作树' && ! has "$(cat "$T/v15d3")" '同一远端仓库' && ! has "$(cat "$T/v15d3")" '重复克隆' || r=1
+runf env FAC_HOME="$V15DH" FAC_ENGINES='waga wagb' bash "$F" start > "$T/v15d4" 2>&1
+! has "$(cat "$T/v15d4")" '子工作树' && ! has "$(cat "$T/v15d4")" '同一远端仓库' && ! has "$(cat "$T/v15d4")" '重复克隆' || r=1
+[ $r = 0 ] || { echo "--V15d--"; head -30 "$T/v15d1" "$T/v15d2" "$T/v15d3" "$T/v15d4"; cat "$V15DH/started-projects" 2>/dev/null; }
+ok "V15d 子工作树里 fac start --status 与默认 fac start 都出子工作树预警并指向主仓、不把主仓误报重复克隆；主仓跑两种入口都不误报；started-projects 只记主仓不记子工作树" $r
+
+# e. 两份同 origin 只跑过 fac start 的克隆：file:// 与裸路径、带 .git 与不带 .git 归一；第二份看到重复克隆预警；带凭据不泄口令；不同 origin 或自己登记自己不误报
+V15E1="$T/st/v15e-1"; V15E2="$T/st/v15e-2"; V15E3="$T/st/v15e-3"; V15E4="$T/st/v15e-4"
+rm -rf "$V15E1" "$V15E2" "$V15E3" "$V15E4" "$T/st/v15e-origin.git" "$T/st/v15e-origin" "$T/st/v15e-other.git" "$T/v15e-home" "$T/v15e-home2"
+mkdir -p "$T/st"; git init -q --bare "$T/st/v15e-origin.git"; ln -s v15e-origin.git "$T/st/v15e-origin"
+git clone -q "$T/st/v15e-origin.git" "$T/st/v15e-seed" 2>/dev/null
+cd "$T/st/v15e-seed" || exit 2
+echo x > x; git add x; git -c user.name=t -c user.email=t@example.invalid commit -qm init; git push -q origin HEAD:main
+cd "$T/r" || exit 2
+git clone -q "$T/st/v15e-origin.git" "$V15E1" 2>/dev/null
+git clone -q "$T/st/v15e-origin.git" "$V15E2" 2>/dev/null
+git -C "$V15E1" remote set-url origin "file://user:secret@localhost$T/st/v15e-origin.git"
+git -C "$V15E2" remote set-url origin "$T/st/v15e-origin"
+V15EH="$T/v15e-home"; v15_m2_seed "$V15EH"
+E1P="$(cd "$V15E1" && pwd -P)"
+r=0
+cd "$V15E1" || exit 2
+runf env FAC_HOME="$V15EH" FAC_ENGINES='waga wagb' bash "$F" start > "$T/v15e1" 2>&1
+runf env FAC_HOME="$V15EH" FAC_ENGINES='waga wagb' bash "$F" start > "$T/v15e1b" 2>&1
+grep -qxF "$E1P" "$V15EH/started-projects" 2>/dev/null || r=1
+[ "$(grep -cxF "$E1P" "$V15EH/started-projects" 2>/dev/null)" = 1 ] || r=1
+cd "$V15E2" || exit 2
+runf env FAC_HOME="$V15EH" FAC_ENGINES='waga wagb' bash "$F" start > "$T/v15e2" 2>&1
+has "$(cat "$T/v15e2")" '同一远端仓库' && has "$(cat "$T/v15e2")" '重复克隆' && has "$(cat "$T/v15e2")" "$E1P" || r=1
+runf env FAC_HOME="$V15EH" FAC_ENGINES='waga wagb' bash "$F" start --status > "$T/v15e2s" 2>&1
+has "$(cat "$T/v15e2s")" '同一远端仓库' && has "$(cat "$T/v15e2s")" '重复克隆' && has "$(cat "$T/v15e2s")" "$E1P" || r=1
+! grep -qi 'secret' "$T/v15e2" "$T/v15e2s" "$V15EH/started-projects" || r=1
+git clone -q "$T/st/v15e-origin.git" "$V15E3" 2>/dev/null
+git init -q --bare "$T/st/v15e-other.git"
+git -C "$V15E3" remote set-url origin "$T/st/v15e-other.git"
+cd "$V15E3" || exit 2
+runf env FAC_HOME="$V15EH" FAC_ENGINES='waga wagb' bash "$F" start --status > "$T/v15e3" 2>&1
+! has "$(cat "$T/v15e3")" '同一远端仓库' && ! has "$(cat "$T/v15e3")" '重复克隆' || r=1
+V15EH2="$T/v15e-home2"; mkdir -p "$V15EH2"; cp -r "$V15EH/start" "$V15EH2/"
+git clone -q "$T/st/v15e-origin.git" "$V15E4" 2>/dev/null
+E4P="$(cd "$V15E4" && pwd -P)"; mkdir -p "$V15EH2/dispatch"; printf '%s\n' "$E4P" > "$V15EH2/dispatch/projects"
+cd "$V15E4" || exit 2
+runf env FAC_HOME="$V15EH2" FAC_ENGINES='waga wagb' bash "$F" start > "$T/v15e4" 2>&1
+runf env FAC_HOME="$V15EH2" FAC_ENGINES='waga wagb' bash "$F" start --status > "$T/v15e4s" 2>&1
+! has "$(cat "$T/v15e4")" '同一远端仓库' && ! has "$(cat "$T/v15e4")" '重复克隆' || r=1
+! has "$(cat "$T/v15e4s")" '同一远端仓库' && ! has "$(cat "$T/v15e4s")" '重复克隆' || r=1
+[ $r = 0 ] || { echo "--V15e--"; head -30 "$T/v15e2" "$T/v15e2s" "$T/v15e3" "$T/v15e4" "$T/v15e4s"; cat "$V15EH/started-projects" 2>/dev/null; }
+ok "V15e 同远端两份只跑过 fac start 的克隆：file:// 带凭据与裸路径、带 .git 与不带 .git 归一一致，第二份 fac start 与 --status 都出重复克隆预警且不泄口令；不同 origin 与自己登记自己都不误报；started-projects 幂等" $r
+cd "$T/r" || exit 2

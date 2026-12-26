@@ -7,7 +7,7 @@ description: 软件工厂：定义业务、梳理业务、方案设计（可跳�
 
 > 0.14.1 · 2026-12-26 · 通用方法，不含项目
 
-**先让一件活可信，再让很多件活并行**。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
+**先让一件活可信，再让很多件活并行**：真用过、留证据。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
 
 | 步骤 | 快捷命令 | 读 |
 |---|---|---|
@@ -18,16 +18,16 @@ description: 软件工厂：定义业务、梳理业务、方案设计（可跳�
 | 4 开发 | `/factory` | 下面流程 |
 | 每版发之前 | `/factory-trial` | `references/trial.md` |
 
-前四行另读 `references/plan/rules.md`。先 `fac health` 查要处理；有活、有空、免拍板就派。一个项目只开 1 个主控会话持续迭代；并行 worktree 全由工厂自动管。
+前四行另读 `references/plan/rules.md`；Codex 用 `$factory` 加步骤名。先 `fac health` 查要处理；有活、有空、免拍板就派。
 
 读：references/start.md|references/feature.md|references/acceptance.md|references/review.md|references/bug-fix.md|references/dispatch.md|references/integrate.md|references/release.md|references/overnight.md|references/learn.md|references/issue.md。
 
 ## 一条线
-目标→①清楚了吗→排版本→定形状→②做法对吗→写→验收→合并→发版前体验→修→③拿得出手吗→发版。三道审见 `references/start.md`、`feature.md`、`release.md`。**排版本**：照 `.factory/goal.md`，**先跟老板对齐**再定结论/版本表/拆活（`references/replan.md`）。**完整测试**（大版本前/结束前/用户说时）：`fac fulltest` 调项目测试 skill，测试账户核能通/能用/好用/好看，正式版 `fac ready` 查记录。
+目标→①清楚了吗→排版本→定形状→②做法对吗→写→验收→合并→发版前体验→修→③拿得出手吗→发版。三道审见 `references/start.md`、`feature.md`、`release.md`。**排版本**：照 `.factory/goal.md`，**先跟老板对齐**再定结论/版本表/拆活（`references/replan.md`）。**完整测试**（大版本前）：`fac fulltest` 调项目测试 skill，测试账户核能通/能用/好用/好看，正式版 `fac ready` 查记录。
 
 ## 谁做什么
-- **主幕僚**：定目标、写任务书、派工、核证据、合并、发版、复盘；不写代码不跑全量；一个项目一个。
-- **工人**：有第二家时作者与审验换家；额度用完等不降级；只有一家同家新会话验收标“同家验收”；数据、权限、钱、对外接口合并前要用户原话。
+- **主幕僚**：定目标、写任务书、派工、核证据、合并、发版、复盘；不写代码不跑全量；一个项目一个，一个项目只开 1 个主控会话持续迭代。
+- **工人**：有第二家作者审验换家；额度用完等不降级；只有一家同家新会话验收标“同家验收”；数据/权限/钱/对外接口合并前要用户原话。
 - **用户**：定方向、边界、花钱、红线；提问≠授权，传话照抄原话。
 
 ## 十条原则（`references/principles.md`）
@@ -42,7 +42,7 @@ fac issue <草稿> [--send]
 fac health [--holds|--full|--json|--drop]
 fac hook stop|status|install|heartbeat|watchdog|claim|unclaim
 fac init | resources | places | cap
-fac start [--json] [--小活] [--user <原话>]
+fac start [--json] [--小活] [--status] [--user <原话>]
 fac wt <名字>
 fac plan <活名> <引擎> <角色>
 fac factory [local --ack <原话> | rm]
