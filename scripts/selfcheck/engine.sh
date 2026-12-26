@@ -92,6 +92,10 @@ if mode == "free_wait":       # 免费额度用完：不报事件、不退，只
     print(FREE, file=sys.stderr, flush=True)
     time.sleep(30)
     sys.exit(0)
+if mode == "free_wait_recover":
+    print(FREE + "; try again in 120 seconds", file=sys.stderr, flush=True)
+    time.sleep(30)
+    sys.exit(0)
 if mode == "free_then_ok":    # 看到过那一句，可后面又接着干完了
     print(FREE, file=sys.stderr, flush=True)
     time.sleep(0.5)
@@ -168,6 +172,57 @@ FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_then_ok "$OC" "$T/owt" "$T/obrief.md
 FAC_OPENCODE_SILENT_S=1 FAKE_OC_MODE=silent "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutf3" 12 >/dev/null 2>&1; c=$?
 tail -1 "$T/oclog" | grep -q -- '--print-logs'; d=$?
 [ "$a" = 75 ] && grep -q '免费额度用完' "$T/ocoutf1/cooldown" && grep -q '免费额度用完' "$T/ocoutf1/quota-exhausted.txt" && [ "$b" = 0 ] && [ "$(cat "$T/ocoutf2/stdout.txt")" = "还是做完了" ] && [ "$c" = 1 ] && grep -q '^上游故障' "$T/ocoutf3/engine-fault.txt" && [ "$d" = 0 ]; ok "opencode 免费额度用完不干等：认出来退 75、写冷却；又有动静的不收；一直没一个字的算上游故障（${a} ${b} ${c} ${d}）" $?
+
+# 2d2. 免费额度无明确恢复时刻：同 UTC 日连续耗尽按 1h、3h、6h 阶梯退避；成功跑通清零；上游给了恢复时刻照上游
+#     （负向核对：没有阶梯或不按日累计，前三条时长/次数红；成功不清零，第四条不是 1h，红；显式恢复时刻被阶梯盖住，最后一条红）
+mkdir -p "$T/ocoutladder"
+nowl1="$(date +%s)"
+FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutladder" 12 >/dev/null 2>&1; lrc1=$?
+cp "$T/ocoutladder/cooldown" "$T/ladder1.cooldown"
+nowl2="$(date +%s)"
+FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutladder" 12 >/dev/null 2>&1; lrc2=$?
+cp "$T/ocoutladder/cooldown" "$T/ladder2.cooldown"
+nowl3="$(date +%s)"
+FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutladder" 12 >/dev/null 2>&1; lrc3=$?
+cp "$T/ocoutladder/cooldown" "$T/ladder3.cooldown"
+python3 - "$T" "$nowl1" "$nowl2" "$nowl3" <<'PYLAD' >/dev/null 2>&1
+import sys
+root, nums = sys.argv[1], [int(x) for x in sys.argv[2:5]]
+want = [(3600, "当日第 1 次，1 小时后重试"), (10800, "当日第 2 次，3 小时后重试"), (21600, "当日第 3 次，6 小时后重试")]
+for i, (sec, text) in enumerate(want, 1):
+    row = open(root + "/ladder%d.cooldown" % i, encoding="utf-8").read().split(None, 1)
+    t = int(row[0])
+    assert nums[i-1] + sec - 120 <= t <= nums[i-1] + sec + 180, (i, nums[i-1], t, sec)
+    assert text in row[1], row
+streak = open(root + "/ocoutladder/opencode.free-streak", encoding="utf-8").read().split()
+assert len(streak) == 2 and streak[1] == "3", streak
+PYLAD
+lad123=$?
+FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutladder" 20 >/dev/null 2>&1; lrcok=$?
+[ ! -e "$T/ocoutladder/opencode.free-streak" ]; lclear=$?
+nowl4="$(date +%s)"
+FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutladder" 12 >/dev/null 2>&1; lrc4=$?
+cp "$T/ocoutladder/cooldown" "$T/ladder4.cooldown"
+python3 - "$T" "$nowl4" <<'PYLAD4' >/dev/null 2>&1
+import sys
+row = open(sys.argv[1] + "/ladder4.cooldown", encoding="utf-8").read().split(None, 1)
+t = int(row[0]); now = int(sys.argv[2])
+assert now + 3600 - 120 <= t <= now + 3600 + 180, (now, t)
+assert "当日第 1 次，1 小时后重试" in row[1], row
+PYLAD4
+lad4=$?
+nowr="$(date +%s)"
+FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait_recover "$OC" "$T/owt" "$T/obrief.md" "$T/ocoutladder" 12 >/dev/null 2>&1; lrcr=$?
+cp "$T/ocoutladder/cooldown" "$T/ladder-recover.cooldown"
+python3 - "$T" "$nowr" <<'PYLADR' >/dev/null 2>&1
+import sys
+row = open(sys.argv[1] + "/ladder-recover.cooldown", encoding="utf-8").read().split(None, 1)
+t = int(row[0]); now = int(sys.argv[2])
+assert now + 100 <= t <= now + 180, (now, t)
+assert "当日第" not in row[1], row
+PYLADR
+ladr=$?
+[ "$lrc1$lrc2$lrc3" = 757575 ] && [ "$lad123" = 0 ] && [ "$lrcok" = 0 ] && [ "$lclear" = 0 ] && [ "$lrc4" = 75 ] && [ "$lad4" = 0 ] && [ "$lrcr" = 75 ] && [ "$ladr" = 0 ]; ok "opencode 免费耗尽阶梯退避：同日 1h→3h→6h，原因写第几次和退避；跑通清零回 1h；显式恢复时刻优先（码=${lrc1}${lrc2}${lrc3}${lrcok}${lrc4}${lrcr} 判=${lad123}${lad4}${ladr} 清=${lclear}）" $?
 
 # 2e. 上游明说工人毛病：404 model_not_found 写“下架”，502 写“上游故障”，401 写“登录失效”到 engine-fault.txt；普通的 error 事件不写
 #     （负向核对：classify_engine_fault 少认一类，对应文件没有或种类错，红；普通 boom 也写，红）

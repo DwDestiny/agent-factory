@@ -57,6 +57,7 @@ LONG_COOLDOWN_S = 1800         # 异族均长冷却（缺省 30 分钟）才临�
 LONG_COOLDOWN_NOTE = "异族均长冷却，临时退回同家新会话审验（异族恢复后自动切回）"
 RECOVERED_LOG = "recovered.log"
 PROBE_COOLDOWN_S = 300.0       # 过期冷却每引擎最小探测间隔（秒）
+FREE_SOLO_TTL_S = 180.0
 RECOVERED_KEEP = 50
 _PROBE_LAST = {}
 HEALTH_DEMOTE_DIFF = health_score.HEALTH_DEMOTE_DIFF if health_score is not None else float("inf")   # 和 health_score 共用一个常量（没有 health_score 时用不上）
@@ -677,6 +678,111 @@ def recent_recovered(now=None, window_s=3600):
     return out
 
 
+def _free_solo_ttl():
+    raw = (_cfg("FAC_FREE_SOLO_TTL_S") or "").strip()
+    try:
+        x = float(raw) if raw else float(FREE_SOLO_TTL_S)
+    except (TypeError, ValueError):
+        return float(FREE_SOLO_TTL_S)
+    return x if math.isfinite(x) and x > 0 else float(FREE_SOLO_TTL_S)
+
+
+def _free_without_quota_window(engine, now=None):
+    """免费且没有实时余量窗口：opencode 这种只报套餐、windows 为空，或压根查不了 --quota 的免费引擎。"""
+    if cost_of(engine) != "免费":
+        return False
+    q = read_quota(engine, now)
+    return not (isinstance(q, dict) and q.get("windows"))
+
+
+def _thawed_at(engine, now):
+    """这家额度冷却最近是哪一刻到期的。冷却文件还没被探测清掉时看文件里的到点；清掉后看 recovered.log。"""
+    try:
+        with open(cooldown_path(engine), encoding="utf-8", errors="replace") as f:
+            row = f.read().split(None, 1)
+        until = float(row[0])
+        if until <= now:
+            return until
+        return 0.0
+    except (OSError, ValueError, IndexError, OverflowError):
+        pass
+    _p, lines = _read_recovered_lines()
+    for line in reversed(lines[-RECOVERED_KEEP:]):
+        parts = line.split("\t")
+        if len(parts) < 2 or parts[1].strip() != engine:
+            continue
+        ts = parse_iso(parts[0])
+        if ts is not None and ts <= now:
+            return float(ts)
+    return 0.0
+
+
+def _started_after_thaw(row, keys, thawed):
+    for k in keys:
+        try:
+            x = float(row.get(k) or 0)
+        except (TypeError, ValueError):
+            x = 0.0
+        if x > 0:
+            return x >= thawed - 2.0
+    return True
+
+
+def _inflight_active(info):
+    if info.get("launching"):
+        return True
+    try:
+        pid = int(info.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if pid <= 1:
+        return False
+    try:
+        return bool(placing.process_alive(pid, info.get("proc_start", "")))
+    except Exception:
+        return False
+
+
+def _free_trial_running(root, engine, thawed):
+    """解冻后这件免费引擎是不是已经有一件在跑：泵的 inflight 盖开工到登记占用之间，租约盖本机各项目。"""
+    if root:
+        try:
+            with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = {}
+        rows = (st.get("inflight") or {}) if isinstance(st, dict) else {}
+        for info in rows.values():
+            if not isinstance(info, dict) or info.get("engine") != engine:
+                continue
+            if _inflight_active(info) and _started_after_thaw(info, ("started", "ts"), thawed):
+                return True
+    try:
+        leases = placing.active_leases(placing.read_leases())
+    except Exception:
+        leases = []
+    for row in leases:
+        if row.get("engine") != engine:
+            continue
+        if _started_after_thaw(row, ("ts", "started"), thawed):
+            return True
+    return False
+
+
+def _free_solo_block(root, engine, now=None):
+    """免费引擎解冻后的首件单飞试跑：有一件解冻后的活还在跑/占位时，第二件先不选这家。"""
+    now = time.time() if now is None else float(now)
+    if not _free_without_quota_window(engine, now):
+        return "", 0
+    thawed = _thawed_at(engine, now)
+    ttl = _free_solo_ttl()
+    if not thawed or now - thawed > ttl:
+        return "", 0
+    if not _free_trial_running(root, engine, thawed):
+        return "", 0
+    return "{} 先不选：免费额度刚恢复，已有一件在单飞试跑，成了才恢复并发".format(engine), int(now + max(1.0, ttl - (now - thawed)))
+
+
 def _touch_quota_last(engine, now):
     try:
         last = quota_last_path(engine)
@@ -946,6 +1052,9 @@ def engine_block_line(root, engine, role="", priority=False, author_fams=(), exc
     if capped and engine in capped:
         why = (capped_why or {}).get(engine) or "同时上限满了（账号并发）"
         return "{} 先不选：{}".format(engine, why), "capped", 0
+    solo, solo_until = _free_solo_block(root, engine, now)
+    if solo:
+        return solo, "solo", solo_until
     q = read_quota(engine, now)
     line, until, kind = quota_block_line(engine, q, priority=priority, now=now)
     if line:
@@ -1065,7 +1174,7 @@ def _health_rows(root, engines, now, snapshot=None):
         return {}
 
 
-QUOTA_STALL_KINDS = ("quota95", "quota85", "cooling", "near")
+QUOTA_STALL_KINDS = ("quota95", "quota85", "cooling", "near", "solo")
 ONLY_THAT = "只有那家能做"   # 引擎行理由里写了它：真用完、在歇也等这一家，不换别家
 
 
@@ -1844,6 +1953,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         q = []
         for g in cand:
             if _trial_active(g):
+                continue
+            if kind_by.get(g) == "solo":
                 continue
             # 95%/100% 停派，不拿额度兜底（100% 用尽的绝不当成还有额度放出来）；冷却/最近限流/并发满照之前的额度兜底可以给一个
             qq = read_quota(g, now)
