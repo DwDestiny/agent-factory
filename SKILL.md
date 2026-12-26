@@ -23,7 +23,7 @@ description: 工厂：定义业务、梳理业务、方案设计（可跳过）�
 读：references/start.md|references/feature.md|references/acceptance.md|references/review.md|references/bug-fix.md|references/dispatch.md|references/integrate.md|references/release.md|references/overnight.md|references/learn.md|references/issue.md。
 
 ## 一条线
-目标→①清楚了吗→排版本→定形状→②做法对吗→写→验收→合并→发版前体验→修→③拿得出手吗→发版。三道审见 `references/start.md`、`feature.md`、`release.md`。**排版本**：照 `.factory/goal.md`，**先跟老板对齐**再定结论/版本表/拆活（`references/replan.md`）。**完整测试**（大版本前/结束前/用户说时）：`fac fulltest` 调项目测试 skill，测试账户核能通/能用/好用/好看，正式版 `fac ready` 查记录。
+目标→①清楚了吗→排版本→定形状→②做法对吗→写→验收→合并→发版前体验→修→③拿得出手吗→发版。三道审见 `references/start.md`、`feature.md`、`release.md`。**排版本**：照 `.factory/goal.md`，**先跟老板对齐**再定结论/版本表/拆活（`references/replan.md`）。**完整测试**：`fac fulltest` 口径见 `references/acceptance.md`。
 
 ## 谁做什么
 - **主幕僚**：定目标、写任务书、派工、核证据、合并、发版、复盘；不写代码不跑全量；一个项目一个，开 1 个主控会话持续迭代。

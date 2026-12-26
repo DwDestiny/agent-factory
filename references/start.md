@@ -13,8 +13,6 @@
 | P5 | 验收手段 | `.agents/skills/verify-*` 过 `verify-check.sh` |
 | P6 | 试跑一件 | 自动派最小真活到审、验、CI 走完 |
 
-有 `.github/workflows/` 时 `fac ci init` 建 CI Skill/预算；推前/改工作流 `fac ci precheck && fac ci check`（`assets/commands/factory-ci.md`）。
-
 `--小活` 只核 M1 M2 P1 P3，只许一件不发版。拆活照 `fac split`。开工闸只认用户原话（`--user <原话>`，记 `bypass.tsv`）和 `FAC_URGENT`；老项目已拦。模板 `assets/templates/goal.md` / `assets/examples/goal.md`、`assets/templates/plan/versions.md` / `assets/examples/versions.md`。
 
 ## 第一道审查：清楚吗
