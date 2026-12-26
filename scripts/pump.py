@@ -73,6 +73,7 @@ SUFFIX_OF = {"审查": "-审查", "验收": "-验收", "走查": "-走查", "CI"
 PRE_WRITTEN = {"审查": "review.md", "验收": "accept.md", "走查": "walk.md"}   # 主控事先放在作者队列目录里的
 UI_GATE_EXT_RE = re.compile(r"\.(?:html?|css|scss|less|jsx|tsx|vue|svelte)$", re.I)
 UI_GATE_DIR_RE = re.compile(r"(?:^|/)(?:ui|pages|views|components|templates|static|styles|site/js)/", re.I)
+UI_GATE_TOOL_RE = re.compile(r"(?:^|/)scripts/ui/[^/]+\.(?:js|mjs|cjs|py)$")   # 量数、截图这些命令行工具脚本：不是页面（同目录的 .css/.html 照旧算界面）
 UI_GATE_SKIP_RE = re.compile(r"\.(?:test|spec)\.|\.d\.ts$", re.I)
 UI_GATE_SKIP_DIRS = ("/__tests__/", "/tests/", "/test/", "/lib/", "/ipc/", "/bridge/", "/server/",
                      "/backend/", "/api/", "/scripts/", "/types/", "/utils/", "/hooks/", "/store/", "/services/",
@@ -80,13 +81,15 @@ UI_GATE_SKIP_DIRS = ("/__tests__/", "/tests/", "/test/", "/lib/", "/ipc/", "/bri
 
 
 def ui_files_changed(files):
-    """和 scripts/fac 的 uigate_changed（uigate_changed 函数）同一口径：界面扩展名/board_ui.py 和界面目录
+    """和 scripts/fac 的 uigate_changed（uigate_changed 函数）同一口径（多了 scripts/ui/ 工具脚本不算这一条，见下）：界面扩展名/board_ui.py 和界面目录
     （ui/pages/views/components/templates/static/styles/site/js，不是任意 site/）算界面改动；
-    纯 .ts/.js/.mjs/.cjs 里测试、声明和 lib/ipc/server/generated/conn 等目录不算。"""
+    纯 .ts/.js/.mjs/.cjs 里测试、声明和 lib/ipc/server/generated/conn 等目录不算；
+    scripts/ui/ 下的 .js/.mjs/.cjs/.py 是工具脚本，不算界面（#6：纯命令行项目改 scripts/ui/measure.js 不该派走查）。"""
     for f in files or []:
         p = "/" + str(f).replace("\\", "/").lower().lstrip("/")
         if p.endswith("/board_ui.py") or UI_GATE_EXT_RE.search(p) or UI_GATE_DIR_RE.search(p):
-            return True
+            if not UI_GATE_TOOL_RE.search(p):
+                return True
         if p.endswith((".ts", ".js", ".mjs", ".cjs")):
             if UI_GATE_SKIP_RE.search(p):
                 continue
@@ -98,11 +101,13 @@ def ui_files_changed(files):
 
 def real_ui_files_changed(files):
     """改没改真界面文件：界面扩展名（.tsx/.css/.html 这些）、界面目录、board_ui.py。
-    不含 ui_files_changed 里“纯 .ts/.js 不在排除目录就先当界面”那条松的：那条说不准的，作者任务书写了 需要：无界面 就照作者说的。"""
+    不含 ui_files_changed 里“纯 .ts/.js 不在排除目录就先当界面”那条松的：那条说不准的，作者任务书写了 需要：无界面 就照作者说的。
+    scripts/ui/ 下的工具脚本（.js/.mjs/.cjs/.py）不算，两个函数同一口径。"""
     for f in files or []:
         p = "/" + str(f).replace("\\", "/").lower().lstrip("/")
         if p.endswith("/board_ui.py") or UI_GATE_EXT_RE.search(p) or UI_GATE_DIR_RE.search(p):
-            return True
+            if not UI_GATE_TOOL_RE.search(p):
+                return True
     return False
 
 
@@ -120,6 +125,17 @@ def brief_need_words(text):
 def brief_needs_no_ui(text):
     words = brief_need_words(text)
     return placing.UI_OFF in words and placing.UI_LABEL not in words
+
+
+UI_OFF_VALUES = ("no", "off", "false", "0")   # FAC_UI 写成这些都说“纯命令行项目”
+
+
+def ui_off_by_config(root, brief):
+    """项目说了是纯命令行的（FAC_UI=no/off/false/0，命令行带来的优先，其次 .factory/config）：不加走查、验收不在网页上点（#6）。
+    作者任务书写了 需要：界面验收 的以任务书为准，和 placing.ui_need 同一规矩。"""
+    if placing.UI_LABEL in brief_need_words(brief):
+        return False
+    return proj_config(root, "FAC_UI").strip().lower() in UI_OFF_VALUES
 CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:(?:完成[/／]?验收|完成|验收)\s*)?判据|(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准)(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...），也认 ## 验收标准/完成标准/交付标准）
 CI_POLL_S = 30     # 等 CI 结果多少秒看一次
 CI_WAIT_S = 2400   # 最多等多久
@@ -1780,6 +1796,19 @@ def _prev_author_env(root, job, thing, eng):
     return False
 
 
+def same_family_long_cooldown(root, role, typ, excluded, avoid_fams, ff, thing, priority, est_lines, is_rework):
+    """审验没点名引擎、异族又全都长冷却（≥30m、开关开着）：照旧显式退回作者家的新会话（fac accept 同一道闸放行、记“同家验收”）。
+    只认 select_engine 自己给出的那条回退（note 带 LONG_COOLDOWN_NOTE）；别的理由落到作者家的不算，返回空串让泵等冷却。"""
+    try:
+        res = quota.select_engine(root, role, typ=typ, nots=sorted(excluded), priority=priority, job_thing=thing,
+                                  demote_free=sorted(ff), authors=list(avoid_fams), estimate_lines=est_lines, rework=is_rework)
+    except Exception:
+        return ""
+    if quota.LONG_COOLDOWN_NOTE in (res.get("note") or ""):
+        return res.get("engine") or ""
+    return ""
+
+
 def choose_engine(root, job, spec, st):
     role = spec.get("role", "")
     thing = thing_of(job)
@@ -1894,16 +1923,36 @@ def choose_engine(root, job, spec, st):
         ofam = places.family(orig)
         if ofam and ofam not in alt_excl:
             alt_excl.append(ofam)   # 不兜底到同家族的按量档或 -fast 变体
-    alt = pick_engine(root, role, "", spec.get("type_raw") or spec.get("type", ""), sorted(alt_excl), priority=priority,
-                      thing=thing, demote_free=sorted(ff), avoid=avoid_fams,
-                      estimate_lines=est_lines, rework=is_rework)
+    # 审验点名了引擎又得改派：作者那几家是硬排除，不只当软偏好（#200）。以前只传 avoid=，异族都在冷却时 select_engine 退回作者家的新会话，
+    # 派出去又被 fac accept 以“就是作者”退回队列，一件活无限弹回。没点名的照旧：异族全长冷却时走 select_engine 自己那条显式回退（第 25 条）。
+    # 本机只装一家的回退在 select_engine 里，两种都照旧
+    judge = bool(role in JUDGE_ROLES and avoid_fams)
+    typ = spec.get("type_raw") or spec.get("type", "")
+    long_fb = ""
+    if judge and not orig:
+        long_fb = same_family_long_cooldown(root, role, typ, alt_excl, avoid_fams, ff, thing, priority, est_lines, is_rework)
+    hard_excl = list(alt_excl)
+    if judge and orig:
+        hard_excl += [f for f in avoid_fams if f not in hard_excl]
+    chosen = long_fb
+    if not chosen:
+        chosen = pick_engine(root, role, "", typ, sorted(hard_excl), priority=priority,
+                             thing=thing, demote_free=sorted(ff), avoid=avoid_fams,
+                             estimate_lines=est_lines, rework=is_rework)
+        if chosen and judge and orig:
+            line, kind, _until = quota.engine_block_line(root, chosen, role=role, priority=priority)
+            if line and kind in ("cooling", "quota95"):
+                chosen = ""   # 异族都在等时间时 select_engine 会放宽放一家还在冷却的：点名改派的审验不当它可用，交回泵等最早恢复的那家（#200）
+    fam_c = places.family(chosen) if chosen else ""
+    # 审验落到作者家的只认两条明路：上面显式的长冷却回退、或本机只装了这一家（fac accept 同一道闸）；点名了的改派一律不回作者家
+    same_ok = bool(long_fb) or bool(fam_c) and {places.family(g) for g in quota.list_engines()} <= {fam_c}
     def remember(chosen):
         if orig and chosen and chosen != orig and not rework_orig:
             why = "、".join(dict.fromkeys(labels)) or reason or "换人"
             spec["_named_switch"] = {"named": orig, "to": chosen, "why": why}
         return chosen
-    if alt and places.family(alt) not in excluded:
-        return remember(alt)
+    if chosen and fam_c not in excluded and (not judge or fam_c not in avoid_fams or same_ok):
+        return remember(chosen)
     if orig and not bad_judge and places.family(orig) not in excluded and not avoided_engine(root, orig) \
             and not (places.family(orig) in ff and quota.cost_of(orig) == "免费"):
         if "额度95" not in hard:
@@ -3012,7 +3061,7 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
         # 作者任务书没写 优先：时，只有正常开启流程模式才默认 8；FAC_FLOW=off 回旧做法，不凭空写
         prio_val = "8" if flow.enabled() else ""
     has_ui_files = ui_files_changed(files)
-    auto_no_ui = brief_needs_no_ui(brief) and not real_ui_files_changed(files)   # 作者写了 需要：无界面：没改真界面文件就透传，不因为碰了 .ts/.js 改成界面验收
+    auto_no_ui = (brief_needs_no_ui(brief) and not real_ui_files_changed(files)) or ui_off_by_config(root, brief)   # 作者写了 需要：无界面：没改真界面文件就透传，不因为碰了 .ts/.js 改成界面验收；项目写了 FAC_UI=no 的同理
     lines = ["角色：{}".format("验收" if step == "走查" else step), "作者工作树：" + os.path.relpath(wt, root),
              "改动作者：" + (author or "主会话"),
              "资源：" + _check_resource(step, ui)]
@@ -3269,6 +3318,8 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None):
     ui = ui_files_changed(files) or (placing.UI_LABEL in brief_need_words(brief))
     if brief_needs_no_ui(brief) and not real_ui_files_changed(files):
         ui = False   # 作者明说 需要：无界面、又没改真界面文件（改的是说不准的 .ts/.js 这类）：照作者说的，不加走查，验收也写 需要：无界面
+    if ui and ui_off_by_config(root, brief):
+        ui = False   # 纯命令行项目（FAC_UI=no/off/false/0）：改了 site/index.html 也不加走查，验收写 需要：无界面；作者任务书明写 需要：界面验收 的照作者（#6）
     author = author_of(root, st, thing, job)
     author_group = quota.collect_authors(root, thing=thing, wt=wt, extra="", st=st)
     if author and author != "主会话" and author not in author_group:

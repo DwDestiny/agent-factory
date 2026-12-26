@@ -3001,3 +3001,82 @@ has "$p48" "dynon 'pb'" && has "$p48" "dynoff 'pa' False" && has "$p48" "alone '
 rm -rf "$D48"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--48 a=$a b=$b--"; echo "$p48"; }
 ok "FAC_PREFER 反向与兜底保护：FAC_DYN_PICK=off 恢复静态选 pa 且无让路文案；别家冷却或全劣化时照常兜底选出 pa、绝不空派 $a$b" $r
+
+# 49. #200 审验任务点名了作者家的引擎（带理由）又免费做砸：作者那几家是硬排除——异族都在长冷却（≥30m）时也不退回作者家，
+#     返回空串让泵等冷却，绝不产生“换工人：点名 pi-beam，换成 pi2/zcode”；异族有一家能用就派它；没点名引擎的长冷却同家回退照旧（第 25 条那条路）
+#     named 报的是“选中的、换工人记录里的 to 落没落在作者家”。异族全长冷却时 select_engine 会放宽放一家还在冷却的异族，这里不当它可用：返回空串，泵等最早恢复的那家
+#     （负向核对：choose_engine 把作者家只当 avoid= 软偏好传给 pick_engine（不并进硬排除），named 两个都变 True，红；
+#       没点名的不再先走显式回退，unnamed_ok 变 False，红；不拦放宽出来的冷却异族，端到端 r49 变 1，红；泵真起了作者家，r49 变 1，红）
+D49="$T/jud200"; DH49="$D49/h"; DR49="$D49/r"
+mkdir -p "$DH49/engines" "$DH49/cooldown" "$DR49/_tmp/factory/p200"
+mk49() { { printf '#!/usr/bin/env bash\n%s\necho 0 > "$3/rc"\n' "$2"; } > "$DH49/engines/$1"; }
+mk49 pi-beam '# 同一家：pi
+# 收费：免费'
+mk49 pi2 '# 同一家：pi'; mk49 zcode ''; mk49 devin ''; mk49 pi-subq '# 同一家：pisubq'
+chmod +x "$DH49/engines/"*
+echo pi-beam > "$DR49/_tmp/factory/p200/free-failed"
+j49="$(FAC_HOME="$DH49" FAC_ENGINES='pi-beam pi2 zcode devin pi-subq' python3 - "$H" "$DR49" <<'PY49'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump, places
+root = sys.argv[2]; now = time.time(); cd = os.path.join(os.environ["FAC_HOME"], "cooldown")
+def cool(names, sec):
+    for n in names:
+        with open(os.path.join(cd, n), "w", encoding="utf-8") as f:
+            f.write("%d 额度用完\n" % int(now + sec))
+def spec(engine, reason):
+    return {"role": "验收", "type": "验收", "engine": engine, "engine_reason": reason, "author": "pi2 zcode", "brief": ""}
+cool(["devin", "pi-subq"], 3600)
+s = spec("pi-beam", "免费档额度宽")
+eng = pump.choose_engine(root, "p200-验收", s, {})
+print("named", places.family(eng) in ("pi", "zcode") if eng else False, places.family((s.get("_named_switch") or {}).get("to") or "") in ("pi", "zcode"))
+s = spec("", "")
+eng2 = pump.choose_engine(root, "p200-验收", s, {})
+print("unnamed_ok", bool(eng2) and places.family(eng2) in ("pi", "zcode"), s.get("_named_switch") is None)
+cool(["devin"], 300)
+s = spec("pi-beam", "免费档额度宽")
+print("short", repr(pump.choose_engine(root, "p200-验收", s, {})))
+os.remove(os.path.join(cd, "devin"))
+s = spec("pi-beam", "免费档额度宽")
+eng3 = pump.choose_engine(root, "p200-验收", s, {})
+sw = s.get("_named_switch") or {}
+print("avail", repr(eng3), sw.get("named"), sw.get("to"))
+PY49
+)"; a=$?
+has "$j49" "named False False" && has "$j49" "unnamed_ok True True" && has "$j49" "short ''" && has "$j49" "avail 'devin' pi-beam devin"; b=$?
+rm -rf "$D49"
+# 端到端：泵 --step 派这件验收时作者家的谁都不起（没有 accept.tsv、walk.log 新增部分没有“就是作者”），任务书留在队列里等冷却。
+# 引擎名避开夹具自带的：p2beam/p2two 同家 pi（p2beam 免费）、p2zc 自成一家、p2devin 自成一家、p2sub 同家 pisubq
+for e49 in p2beam p2two p2zc p2devin p2sub; do cp "$EN/engb" "$EN/$e49"; chmod +x "$EN/$e49"; done
+{ sed -n '1p' "$EN/engb"; printf '# 同一家：pi\n# 收费：免费\n'; sed '1d' "$EN/engb"; } > "$T/p2beam"; cp "$T/p2beam" "$EN/p2beam"
+{ sed -n '1p' "$EN/engb"; printf '# 同一家：pi\n'; sed '1d' "$EN/engb"; } > "$EN/p2two"
+{ sed -n '1p' "$EN/engb"; printf '# 同一家：pisubq\n'; sed '1d' "$EN/engb"; } > "$EN/p2sub"
+chmod +x "$EN/"p2*
+bash "$F" wt j200 >/dev/null 2>&1; echo j200 > _tmp/wt-j200/change; git -C _tmp/wt-j200 add change; git -C _tmp/wt-j200 commit -qm j200
+mkdir -p _tmp/factory/j200 _tmp/factory/j200-验收; echo p2beam > _tmp/factory/j200/free-failed
+cat > _tmp/factory/j200-验收/brief.md <<'E49'
+角色：验收
+作者工作树：_tmp/wt-j200
+改动作者：p2two p2zc
+引擎：p2beam 免费档额度宽
+资源：cpu=0.1 mem=0.1
+需要：无界面
+时限：2 分钟
+
+# 验
+## 照样要能用的
+没有收紧
+E49
+FAC_ENGINES='p2beam p2two p2zc p2devin p2sub' outside bash "$F" add j200-验收 > "$T/j200add" 2>&1; a0=$?
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+3600 )) 额度用完" > "$CF/cooldown/p2devin"; echo "$(( $(date +%s)+3600 )) 额度用完" > "$CF/cooldown/p2sub"
+n49="$(wc -l < "$T/walk.log" 2>/dev/null || echo 0)"
+pstep FAC_ENGINES='p2beam p2two p2zc p2devin p2sub' FAKE_VERDICT=VERIFIED
+tail -n +$((n49 + 1)) "$T/walk.log" > "$T/j200tail"
+[ ! -e _tmp/factory/j200-验收/accept.tsv ] && ! has "$(cat "$T/j200tail")" '就是作者' && ! has "$(cat "$T/j200tail")" '换成 p2' && [ -f .factory/queue/j200-验收/brief.md ]; e49=$?
+[ "$a0" = 0 ] && [ "$e49" = 0 ]; r49=$?
+[ "$r49" = 0 ] || { echo "--49 a0=$a0 e49=$e49 add=$(cat "$T/j200add") tail=$(tail -5 "$T/j200tail")--"; }
+rm -f "$CF/cooldown/p2devin" "$CF/cooldown/p2sub"; clnq
+rm -rf _tmp/factory/j200 _tmp/factory/j200-验收 _tmp/wt-j200 _tmp/wt-acc-j200-验收 "$T/p2beam"
+git worktree remove --force _tmp/wt-j200 2>/dev/null; git branch -qD factory/j200 2>/dev/null; git branch -qD "acc/j200-验收" 2>/dev/null
+rm -f "$EN/p2beam" "$EN/p2two" "$EN/p2zc" "$EN/p2devin" "$EN/p2sub"
+[ "$a$b" = 00 ] || echo "--49 a=$a b=$b--"
+ok "#200 审验点名作者家又免费做砸：作者家硬排除，异族长冷却也不退回作者家、返回空等冷却、不带“换工人”记录；有异族可用就派异族；没点名的长冷却同家回退照旧；泵 --step 不起作者家、任务书留队 $a$b$r49" $(( a | b | r49 ))

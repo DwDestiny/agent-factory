@@ -1300,7 +1300,8 @@ ok "#171 第 3 轮换层：作者 2 次 WIP 未交卷（out-*/rc=0、state 无 a
 #      （负向核对：生成的任务书缺改动作者或照样要能用的，fac add 拒收，红；不按界面改增加走查，没有走查任务书，红；不用主控写好的 accept.md，里面标记不在，红；
 #        全过只叫 1 次：conclude 不按 plan.said 挡重复结论、或各道单独叫醒，下面叫醒条数不是 1、各道结果不全，b/f 红）
 rm -rf .factory/queue .factory/pump "$CF/leases"; git worktree add -q -b factory/pgen _tmp/wt-pgen origin/main 2>/dev/null; printf '<h1>x</h1>\n' > _tmp/wt-pgen/index.html; git -C _tmp/wt-pgen add -A; git -C _tmp/wt-pgen commit -qm "界面改动"
-qjob pgen 作者 zcode 0.5 ""
+# #6 起假项目写着 FAC_UI=no，作者任务书要明写 需要：界面验收 才加走查（见第 51 条）：这条验的是“改了界面就加走查”，所以作者明写
+qjob pgen 作者 zcode 0.5 $'需要：界面验收'
 start_pump; waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
 # 负向核对（全过只叫 1 次）：拿掉 conclude 里 plan["said"] 的挡重/或让各道单独叫醒，下面 grep -c '^叫醒：' 不是 1，b 红
 [ "$(grep -c '^叫醒：' "$T/pump.out")" = 1 ] && grep -q '^叫醒：可以合了' "$T/pump.out" && grep -q '改了什么：' "$T/pump.out" && grep -q '各道结果：' "$T/pump.out" && grep -q '证据在：' "$T/pump.out" && grep -q '还挂着的条件：' "$T/pump.out" && grep -q '要敲的一条命令：fac land' "$T/pump.out" && grep -q 'CI 跳过（项目合并不用 CI' "$T/pump.out" && grep -q '走查 过' "$T/pump.out"; b=$?
@@ -1818,3 +1819,89 @@ hit=""; [ -n "$pw" ] && hit="$(git -C "$H" grep -nIF -f <(printf '%s\n' "$pw") -
 ! grep -qE '[0-9]+ 项全过|All [0-9]+ checks' "$H"/README*.md; ok "README 不写自检项数，项数只看自检输出" $?
 shims1="$(command -v npm);$(command -v curl);$(command -v ssh)"
 [ "$shims0" = "$T/bin/npm;$T/bin/curl;$T/bin/ssh" ] && [ "$shims1" = "$shims0" ]; ok "自检全程 PATH 上的 npm/curl/ssh 都是替身" $?
+
+# 51. #6 界面文件口径与 FAC_UI=no：scripts/ui/ 下的工具脚本（measure.js、shots.mjs、gate.py）不算界面改动，真前端目录、界面扩展名、scripts/board_ui.py 照旧算；
+#     项目 .factory/config 写 FAC_UI=no（off/false/0、大小写同）且作者任务书没明写 需要：界面验收 时，改了 site/index.html 也不加走查、验收写 需要：无界面；
+#     作者明写 需要：界面验收，或项目没写 FAC_UI=no 时改 site/js/analytics.js、scripts/board_ui.py 照旧派生走查
+#     （负向核对：ui_files_changed/real_ui_files_changed 去掉 UI_GATE_TOOL_RE 那一刀，measure 那行变 True，红；
+#       plan_checks 去掉 ui_off_by_config 那一刀，uicfg 的走查排上（0 无界面），红；gen_brief 去掉那半个条件，uicfg 的 need 变 界面验收，红）
+p51="$(python3 - "$H" <<'PY51'
+import os, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+u, r = pump.ui_files_changed, pump.real_ui_files_changed
+print("measure", u(["scripts/ui/measure.js"]), r(["scripts/ui/measure.js"]), u(["scripts/ui/shots.mjs"]), r(["scripts/ui/gate.py"]), u(["scripts/UI/CDP.CJS"]))
+print("real", u(["site/js/analytics.js"]), u(["src/ui/App.tsx"]), r(["src/ui/App.tsx"]), u(["ui/panel.js"]), r(["site/js/analytics.js"]),
+      u(["scripts/board_ui.py"]), r(["scripts/board_ui.py"]), r(["scripts/ui/panel.css"]), u(["scripts/ui/panel.html"]))
+def cfg(val, need):
+    d = tempfile.mkdtemp(); os.makedirs(os.path.join(d, ".factory"))
+    with open(os.path.join(d, ".factory", "config"), "w", encoding="utf-8") as f:
+        f.write("FAC_UI=%s\n" % val if val is not None else "")
+    os.environ.pop("FAC_UI", None)
+    return pump.ui_off_by_config(d, "需要：" + need if need else "# 任务")
+print("off", [cfg(v, "") for v in ("no", "off", "false", "0", "NO", " yes", "")], cfg("no", "界面验收"), cfg("no", "界面验收、无界面"))
+d = tempfile.mkdtemp(); os.makedirs(os.path.join(d, ".factory"))
+with open(os.path.join(d, ".factory", "config"), "w", encoding="utf-8") as f:
+    f.write("FAC_UI=yes\n")
+os.environ["FAC_UI"] = "0"; print("env", pump.ui_off_by_config(d, "# 任务"))   # 命令行带来的优先，压过项目配置的 yes
+os.environ.pop("FAC_UI", None)
+PY51
+)"; a=$?
+has "$p51" "measure False False False False False" && has "$p51" "real True True True True True True True True True" \
+  && has "$p51" "off [True, True, True, True, True, False, False] False False" && has "$p51" "env True"; b=$?
+# 泵排检查这一步直接调 plan_checks（不起泵、不派工人）：5 种情形都在一个独立的临时仓库里（$T/uifix51，自己的裸远端 $T/uifix51.git 当 origin），
+# 不靠前面用例留下的 cwd 和 origin（原先跟着泵从头走：这条在文件末尾，cwd 和 origin 早被前面的用例换掉，作者开工以前就被拦，5 种情形全是“1 无”）
+# uifix <活名> <改的文件> <作者需要行> <1 项目 .factory/config 写 FAC_UI=no / 0 不写>：报 走查排没排（0 排了 / 1 没排 / 2 检查表和队列对不上）、验收任务书的需要行。
+# 生成的任务书在队列里（.factory/queue/<活>-走查、<活>-验收），泵派出去才搬到 _tmp/factory/<活>-走查/；走查那道检查表里一直有，没改界面时 status 是 SKIP
+r51="$(python3 - "$H" "$T" <<'PY51B'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+base = os.path.join(sys.argv[2], "uifix51")
+os.environ.pop("FAC_UI", None); os.environ.pop("FAC_BASE", None)   # 命令行带来的压过项目配置：这一条验的是项目 .factory/config，前面用例留在环境里的不算
+def git(*a, **kw):   # 输出全收住：克隆空仓库等提示不混进结果行
+    r = subprocess.run(["git"] + list(a), cwd=kw.get("cwd"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode != 0:
+        raise SystemExit("git {} 没跑成：{}".format(" ".join(a[:2]), r.stderr.decode("utf-8", "replace").strip()))
+    return r.stdout.decode("utf-8", "replace")
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+git("init", "-q", "--bare", base + ".git"); git("clone", "-q", base + ".git", base); git("symbolic-ref", "HEAD", "refs/heads/main", cwd=base)
+put(os.path.join(base, ".gitignore"), "_tmp/\n"); put(os.path.join(base, ".factory", "config"), "")
+for f in ("site/index.html", "site/js/analytics.js", "scripts/board_ui.py", "scripts/ui/measure.js"):
+    put(os.path.join(base, f), "原样\n")
+git("add", "-A", cwd=base); git("commit", "-qm", "init", cwd=base); git("push", "-q", "origin", "HEAD:main", cwd=base)
+def uifix(job, f, need, keep):
+    put(os.path.join(base, ".factory", "config"), "FAC_UI=no\n" if keep else "")
+    git("add", "-A", "--", ".factory", cwd=base)
+    if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=base).returncode != 0:   # 配置和上一件一样时没有新提交
+        git("commit", "-qm", "项目配置", cwd=base)
+    git("push", "-q", "origin", "HEAD:main", cwd=base)
+    wt = os.path.join(base, "_tmp", "wt-" + job)
+    git("worktree", "add", "-q", "-b", "factory/" + job, wt, "origin/main", cwd=base)
+    with open(os.path.join(wt, f), "a", encoding="utf-8") as fh:
+        fh.write("// 改一行\n")
+    git("add", "-A", cwd=wt); git("commit", "-qm", "改动 " + f, cwd=wt)
+    out = os.path.join(base, "_tmp", "factory", job)
+    put(os.path.join(out, "brief.md"), "角色：作者\n引擎：zcode 自检\n资源：cpu=0.5 mem=1\n" + need + "\n# 任务\n")
+    st = pump.load_state(base)
+    plan = pump.plan_checks(base, st, job, job, {"out": out}, wt)
+    walk = (st.get("checks") or {}).get(job, {}).get("steps", {}).get("走查", {})
+    q = os.path.join(base, ".factory", "queue")
+    queued = os.path.isfile(os.path.join(q, job + "-走查", "brief.md"))
+    if queued != (walk.get("status") != "SKIP"):
+        w = 2   # 排了就该有任务书，没排就不该有：对不上两样都不算过
+    else:
+        w = 0 if queued else 1
+    print("{} {} {}; ".format(job, w, pump.head_value(pump.read_text(os.path.join(q, job + "-验收", "brief.md")), "需要")), end="")
+uifix("uimeasure", "scripts/ui/measure.js", "", 1)
+uifix("uicfg", "site/index.html", "", 1)
+uifix("uiyes", "site/index.html", "需要：界面验收", 1)
+uifix("uion", "site/js/analytics.js", "", 0)
+uifix("uiboard", "scripts/board_ui.py", "", 0)
+print()
+PY51B
+)"; c=$?
+[ "$r51" = "uimeasure 1 无界面; uicfg 1 无界面; uiyes 0 界面验收; uion 0 界面验收; uiboard 0 界面验收; " ]; d=$?
+[ "$a$b$c$d" = 0000 ] || echo "--51 a=$a b=$b c=$c d=$d r51=$r51--"
+ok "#6 界面文件口径：scripts/ui/ 工具脚本不算界面、真前端与 board_ui.py 照旧算；FAC_UI=no（未明写界面验收）改 site/index.html 不加走查、验收写无界面；明写界面验收或没设 FAC_UI=no 照旧加走查（排检查直调 plan_checks，5 种情形在独立临时仓库） $a$b$c$d" $(( a | b | c | d ))
