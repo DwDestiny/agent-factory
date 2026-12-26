@@ -308,6 +308,198 @@ def hold_lease(path, why, idle=False, **extra):
     return True
 
 
+READONLY_HELD_ROLES = ("审查", "调研")
+HELD_REMOTE_MISSING_MARKS = ("远程工作目录不在", "远程目录不在", "远程目录缺失", "没有头可取")
+HELD_LOG_TAIL_BYTES = 131072
+HELD_LOG_SEGMENT_LINES = 20   # 同 fac held-recover 给人看的 tail -n 20：一份追加写的日志只拿末尾这么多行当最近一次
+HELD_TIMEOUT_MARKS = ("秒内没返回", "没返回（超时）", "连接超时", "timed out")
+
+
+def _read_tail_text(path, limit=HELD_LOG_TAIL_BYTES):
+    """只读日志末尾。读不到按空串：能不能结案由调用方按 fail-closed 判。"""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size > limit:
+                f.seek(-limit, os.SEEK_END)
+            data = f.read()
+        return data.decode("utf-8", "replace")
+    except (OSError, UnicodeError):
+        return ""
+
+
+def _log_name_safe(x):
+    s = str(x or "")
+    return bool(s) and "/" not in s and "\\" not in s and s not in (".", "..") and ".." not in s
+
+
+def held_pull_log_paths(row, root="", recover_log=""):
+    """这条 held 租约相关的拉回日志：这件活 out 目录里的原始/再收日志，加调度室 recover.log 里属于它的段。"""
+    out = []
+    job, engine = str(row.get("job") or ""), str(row.get("engine") or "")
+    if root and _log_name_safe(job) and _log_name_safe(engine):
+        od = os.path.join(root, "_tmp", "factory", job, "out-" + engine)
+        for name in ("driver-recover.log", "driver-pull.log", "driver-pull-retry.log"):
+            out.append((os.path.join(od, name), False))
+    if recover_log:
+        out.append((recover_log, True))
+    return out
+
+
+def _recover_log_for_job(path, job, engine, latest=False):
+    """dispatch/recover.log 是全部租约共用的：有“这件保留的占用”段落标记时只取这件的段；
+    测试夹具或手工截出来的单件日志没有段落标记，整份按这件的日志看。latest=True 只取最后一段：每段是一次拉回尝试，最后一段就是最近一次。"""
+    text = _read_tail_text(path)
+    if not text:
+        return ""
+    # 自动结案审计也写在 recover.log：它只是结论，不是那一次拉回失败的证据；留着会把“没有头可取”传染给后面的租约
+    text = "\n".join(x for x in text.splitlines() if "自动结案死租约" not in x)
+    if not text:
+        return ""
+    marker = "这件保留的占用："
+    if marker not in text:
+        return text
+    want = "这件保留的占用：{}（{}）".format(job, engine)
+    blocks, cur, take = [], [], False
+    for line in text.splitlines():
+        if line.startswith(marker):
+            if take and cur:
+                blocks.append("\n".join(cur))
+            cur = [line]
+            take = want in line
+            continue
+        if take:
+            cur.append(line)
+    if take and cur:
+        blocks.append("\n".join(cur))
+    if latest:
+        return blocks[-1] if blocks else ""
+    return "\n".join(blocks)
+
+
+def _tail_lines(text, n=HELD_LOG_SEGMENT_LINES):
+    lines = (text or "").splitlines()
+    return "\n".join(lines[-n:])
+
+
+HELD_ATTEMPT_MARK = "--- held-recover attempt "   # 调度室每起一次 fac held-recover 以前追加进 driver-recover.log 的尝试标记的开头
+
+
+def _latest_attempt_segment(text):
+    """只留最近一次拉回尝试的那一段：从最后一条尝试标记（HELD_ATTEMPT_MARK，行首几个空格不管：fac held-recover 把它缩进两格抄进 recover.log）
+    起到文本末尾，末尾的「自动再收…」结果行也留着。文本里没有标记（旧日志、单次的 driver-pull.log、老夹具）原样返回。
+    为什么要切：driver-recover.log 是追加写的，fac held-recover 只抄它的 tail -n 20；当次输出不足 20 行时上一轮的输出还留在那 20 行里。"""
+    lines = (text or "").splitlines()
+    start = 0
+    for i, line in enumerate(lines):
+        if line.lstrip(" ").startswith(HELD_ATTEMPT_MARK):
+            start = i
+    return "\n".join(lines[start:]) + ("\n" if lines and text.endswith("\n") else "")
+
+
+def mark_held_attempt(root, job, engine, tries, when=None):
+    """往 <root>/_tmp/factory/<job>/out-<engine>/driver-recover.log 追加一行「--- held-recover attempt <第几次> <UTC 时刻> ---」，
+    把这次尝试和以前各次分开。活名、工人名不安全（带路径、是 . 或 ..）或写不进去都不挡恢复，返回空串；写成了返回这一行的文字。
+    上一行没以换行结尾就先补一个换行，不让标记跟上一轮的最后一行粘在一起（粘上了就不在行首，切片认不出）。"""
+    if not root or not _log_name_safe(job) or not _log_name_safe(engine):
+        return ""
+    path = os.path.join(root, "_tmp", "factory", job, "out-" + engine, "driver-recover.log")
+    line = "{}{} {} ---".format(HELD_ATTEMPT_MARK, tries,
+                                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if when is None else when)))
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ends_with_nl = True
+        if os.path.exists(path) and os.path.getsize(path):
+            with open(path, "rb") as f:
+                f.seek(-1, os.SEEK_END)
+                ends_with_nl = f.read(1) == b"\n"
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(("" if ends_with_nl else "\n") + line + "\n")
+    except (OSError, ValueError):
+        return ""
+    return line
+
+
+def held_pull_log_text(row, root="", recover_log="", latest=False):
+    """这条 held 租约的拉回日志。缺省是全部：活目录里的原始/再收日志，加调度室 recover.log 里属于它的各段。
+    latest=True 只看最近一次拉回尝试：调度室 recover.log 里有这件的段落就取最后一段（带那一次的结果行）；
+    没有就取活目录里最新改动的那份日志的末尾几行（driver-recover.log 是追加写的，早先那次失败的输出还在上面，不能整份算）。
+    两处都再按尝试标记切一次（_latest_attempt_segment）：fac held-recover 抄的是 driver-recover.log 的 tail -n 20，当次输出不足 20 行时
+    上一轮的输出还留在里面，不切就会把上一轮的 rsync 23 或超时算到这一次头上。"""
+    job, engine = str(row.get("job") or ""), str(row.get("engine") or "")
+    paths = held_pull_log_paths(row, root=root, recover_log=recover_log)
+    own = [p for p, shared in paths if not shared and os.path.isfile(p)]
+    shared = [p for p, is_shared in paths if is_shared and os.path.isfile(p)]
+    if latest:
+        for path in shared:
+            block = _recover_log_for_job(path, job, engine, latest=True)
+            if block:
+                return _latest_attempt_segment(block)
+        return _latest_attempt_segment(_tail_lines(_read_tail_text(max(own, key=os.path.getmtime)))) if own else ""
+    parts = []
+    for path in own + shared:
+        text = _recover_log_for_job(path, job, engine) if path in shared else _read_tail_text(path)
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def held_log_has_remote_missing(text):
+    return any(mark in (text or "") for mark in HELD_REMOTE_MISSING_MARKS)
+
+
+def held_log_is_timeout(text):
+    """最近一次拉回是不是单纯没返回、连接超时（含驱动退出 124）。是就还谈不上不可恢复，登记照留。"""
+    compact = re.sub(r"\s+", " ", (text or "").lower())
+    if any(mark in compact for mark in HELD_TIMEOUT_MARKS):
+        return True
+    return bool(re.search(r"(?:驱动)?退出(?:码)?\s*[:：]?\s*124(?![0-9])", compact))
+
+
+def held_log_has_rsync23(text):
+    """拉回日志里的 rsync 23（写法有“退出 23”“退出码 23”“code 23”“rsync 23”几种）。只按明确命中判，连接超时不算。"""
+    compact = re.sub(r"\s+", " ", (text or "").lower())
+    if re.search(r"rsync\s*[:：]?\s*23(?![0-9])", compact):
+        return True
+    return bool(re.search(r"(?:退出码?|exit(?:ed)?(?:\s+with)?(?:\s+code)?|code|rc|status)\s*[:=：]?\s*23(?![0-9])", compact))
+
+
+def held_unrecoverable(row, root="", recover_log=""):
+    """这条 held 租约是不是已经不可恢复、可以自动结案。只读判断，不改任何状态。
+    红线：本机工作树路径还在（哪怕只是空目录）一律不自动结案；日志读不出、没明确命中也一律保留。
+    两种可结案：①本机工作树没了，且拉回日志明确说远程工作目录也不在/没有头可取，结案释放的是这条保留登记（两头都没东西可收了）；
+    ②审查、调研这类只读角色连续两次拉回没成，且只看最近一次拉回尝试的日志段，命中 rsync 23、远程目录缺失或无头可取这类
+    不是单纯超时的不可恢复错。
+    两种结案都释放那条保留登记；登记没标 idle（工人没确认停干净）的，连它计着的核数、内存一起放掉。"""
+    if not isinstance(row, dict) or not row.get("held"):
+        return ""
+    wt = str(row.get("wt") or "")
+    if wt and os.path.lexists(wt):
+        return ""
+    text = held_pull_log_text(row, root=root, recover_log=recover_log)
+    if not text:
+        return ""
+    remote_missing = held_log_has_remote_missing(text)
+    if wt and remote_missing:
+        return "无头死租约：本机工作树不存在，拉回日志确认远程工作目录也不在（没有头可取）；结案释放的是这条保留登记"
+    role = str(row.get("role") or "")
+    try:
+        tries = int(row.get("recov_tries") or 0)
+    except (TypeError, ValueError):
+        tries = 0
+    # 只读角色只看最近一次拉回尝试：早先那次错过 rsync 23、最近一次只是连接超时的，仍按可恢复保留
+    latest = held_pull_log_text(row, root=root, recover_log=recover_log, latest=True)
+    if role in READONLY_HELD_ROLES and tries >= 2 and latest and not held_log_is_timeout(latest):
+        if held_log_has_rsync23(latest):
+            detail = "rsync 退出 23"
+        elif held_log_has_remote_missing(latest):
+            detail = "远程工作目录缺失或没有头可取"
+        else:
+            return ""
+        return "只读角色连续不可恢复：{} 第 {} 次拉回仍失败，最近一次日志命中 {}（不是单纯连接超时）；结案释放登记，没标 idle 的连它计着的核数、内存一起放掉".format(role, tries, detail)
+    return ""
+
+
 @contextlib.contextmanager
 def lease_lock():
     """占用账唯一一把锁。fcntl/flock 是同一个内核锁；没有 flock 命令的 macOS 也能用。"""
