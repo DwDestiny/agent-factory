@@ -1448,7 +1448,248 @@ def _find_missing_deps(root, jobs):
     return missing
 
 
-def analyze_dag(root, scan_dir=None):
+def _normalize_specs(specs):
+    out = []
+    if isinstance(specs, dict):
+        for k, v in (specs or {}).items():
+            s = dict(v or {}) if isinstance(v, dict) else {}
+            s.setdefault("job", k)
+            s.setdefault("name", k)
+            out.append(s)
+        return out
+    for s in (specs or []):
+        if isinstance(s, dict):
+            d = dict(s)
+            if "job" not in d and "name" in d:
+                d["job"] = d["name"]
+            if "name" not in d and "job" in d:
+                d["name"] = d["job"]
+            out.append(d)
+        elif isinstance(s, str):
+            out.append({"job": s, "name": s, "territory": [], "deps": []})
+    return out
+
+
+def _spec_job(s):
+    return str((s or {}).get("job") or (s or {}).get("name") or "").strip()
+
+
+def _spec_territory(s):
+    return list((s or {}).get("territory") or (s or {}).get("scopes") or [])
+
+
+def _spec_deps(s):
+    return [str(x) for x in ((s or {}).get("deps") or (s or {}).get("dependencies") or []) if str(x).strip()]
+
+
+def _off_cg(v):
+    return (v or "").strip().lower() in ("off", "0", "no", "false")
+
+
+def _cg_env(env):
+    return os.environ if env is None else env
+
+
+def _cg_timeout(env, timeout_s):
+    """图谱总预算（秒）：调用方给的优先，其次 FAC_CODEGRAPH_TIMEOUT_S，都没有就 3.0；解析不了或不大于 0 也回 3.0。"""
+    raw = timeout_s if timeout_s is not None else (_cg_env(env).get("FAC_CODEGRAPH_TIMEOUT_S") or "").strip()
+    try:
+        sec = float(raw)
+    except (TypeError, ValueError):
+        return 3.0
+    return sec if sec > 0 else 3.0
+
+
+def _cg_depth(depth):
+    """跳数只认调用方显式给的，没给就是 1：这里只报直接调用边，不读 FAC_CODEGRAPH_DEPTH（那是入边扩面用的 2 跳）。"""
+    try:
+        return max(1, int(depth)) if depth is not None else 1
+    except (TypeError, ValueError):
+        return 1
+
+
+def _cg_auto_init(env):
+    """自动建索引只认显式的 on/1/yes/true（忽略大小写和空白）；没设、空串、别的词都不自动建。"""
+    return (_cg_env(env).get("FAC_CODEGRAPH_AUTO_INIT") or "").strip().lower() in ("on", "1", "yes", "true")
+
+
+_CG_LOC_RE = re.compile(r"^(?P<path>\S+?)(?::(?P<line>\d+))?(?::(?P<sym>[\w$.:#<>-]+))?(?: +(?P<tail>\S+))?$")
+_CG_SYM_RE = re.compile(r"^[A-Za-z_~$][\w$.:#<>-]*$")
+_CG_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _cg_endpoint(x, root):
+    """图谱里的一个位置 -> (仓库相对 POSIX 路径, 符号名)，行号丢掉。写法照 codegraph_brief._endpoint 的思路：字符串认「路径:行 符号」「路径:行:符号」
+    「路径::符号」「路径」，字典认 path/file + symbol/name。绝对路径落在 root 里才折成相对；出了根、带盘符、带 ~ 的不要。"""
+    if isinstance(x, dict):
+        path = next((x[k] for k in ("path", "file", "filename") if isinstance(x.get(k), str) and x.get(k).strip()), "")
+        sym = next((str(x[k]) for k in ("symbol", "name", "function", "node") if x.get(k) not in (None, "")), "")
+    else:
+        raw = str(x or "").strip()
+        if "/" not in raw and _CG_SYM_RE.match(raw):
+            return "", raw   # 不带斜杠的单个名字是符号，不是文件
+        m = _CG_LOC_RE.match(raw)
+        if not m:
+            return "", ""
+        path, sym = m.group("path"), (m.group("sym") or m.group("tail") or "").lstrip(":")   # 「路径::符号」里符号前多一个冒号
+    path = path.strip().replace("\\", "/")
+    try:
+        if os.path.isabs(path):
+            path = os.path.relpath(os.path.realpath(path), os.path.realpath(root)) if root else ""
+        else:
+            path = os.path.normpath(path)
+    except (OSError, ValueError):
+        path = ""
+    path = path.replace("\\", "/")
+    if path in (".", "..") or path.startswith("../") or path.startswith("~") or _CG_DRIVE_RE.match(path) or any(c in path for c in " \"'`;"):
+        path = ""
+    return path, sym if _CG_SYM_RE.match(sym) else ""
+
+
+def _cg_edges(res, root):
+    """impact 结果里的直接调用边 -> [(起点文件, 终点文件, 符号)]。只认 edges/call_edges：字符串按「甲 -> 乙」拆（多段链取相邻两段），
+    字典认 caller/source/from + callee/target/to。nodes、callers 这些只带一头的不拿来凑边。"""
+    out = []
+    for key in ("edges", "call_edges"):
+        items = res.get(key)
+        for item in (items if isinstance(items, list) else []):
+            if isinstance(item, str):
+                hops = [p.strip() for p in item.split("->") if p.strip()]
+            elif isinstance(item, dict):
+                l = next((item[k] for k in ("caller", "source", "from") if item.get(k)), "")
+                r = next((item[k] for k in ("callee", "target", "to") if item.get(k)), "")
+                hops = [l, r] if l and r else []
+            else:
+                hops = []
+            for left, right in zip(hops, hops[1:]):
+                f, fsym = _cg_endpoint(left, root)
+                t, tsym = _cg_endpoint(right, root)
+                if f and t:
+                    out.append((f, t, tsym or fsym))
+    return out
+
+
+def _cg_graph(st):
+    """图谱信封 -> {"provider", "fresh", "complete", "degraded_reason"}。原因原样留着：codegraph_brief.graph_meta 会把长得像「键=值」的
+    原因（FAC_CODEGRAPH=off）当成环境变量赋值抹成空串，这里要的恰恰是真实原因；只压掉控制字符。"""
+    st = st if isinstance(st, dict) else {}
+    reason = "".join(c if c.isprintable() else " " for c in str(st.get("degraded_reason") or "")).strip()
+    return {"provider": (str(st.get("provider") or "").strip().lower() or "none"), "fresh": st.get("fresh") is True,
+            "complete": st.get("complete") is True, "degraded_reason": reason}
+
+
+def _cg_in(path, territory):
+    """文件在不在地盘里：和地盘重叠判定同一个口径。"""
+    return any(patterns_overlap(path, pat) for pat in territory or [])
+
+
+def _cg_pairs(specs):
+    """要查符号耦合的任务对：没有直接依赖、地盘不重叠、两边都写了地盘。"""
+    deps = {}
+    for s in specs:
+        deps.setdefault(_spec_job(s), set()).update(_spec_deps(s))
+    out = []
+    for i in range(len(specs)):
+        for j in range(i + 1, len(specs)):
+            a, b = specs[i], specs[j]
+            ja, jb = _spec_job(a), _spec_job(b)
+            ta, tb = _spec_territory(a), _spec_territory(b)
+            if not ja or not jb or ja == jb or not ta or not tb:
+                continue
+            if ja in deps.get(jb, ()) or jb in deps.get(ja, ()) or territory_overlap(ta, tb):
+                continue
+            out.append((a, b))
+    return out
+
+
+def symbol_coupling_probe(root, specs, *, env=None, timeout_s=None, depth=None):
+    """并行拆活的隐性符号耦合探测：返回 {"warnings": [...], "graph": {provider, fresh, complete, degraded_reason}}。
+    没依赖、地盘不重叠的任务对，每个唯一地盘集只查一次 codegraph.impact，只认 1 跳直接调用边（起点在甲地盘、终点在乙地盘，两个方向都算）。
+    status、ensure、impact 合用一份总预算（默认 3.0 秒，FAC_CODEGRAPH_TIMEOUT_S 可覆盖）；没探成的原因写进 graph["degraded_reason"]，调用方不许说成「无」。"""
+    no_graph = {"provider": "none", "fresh": False, "complete": False, "degraded_reason": ""}
+    env, root = _cg_env(env), os.path.abspath(root)
+
+    def done(warnings, graph):
+        return {"warnings": warnings, "graph": graph}
+
+    if _off_cg(env.get("FAC_CODEGRAPH", "auto")):
+        return done([], dict(no_graph, degraded_reason="FAC_CODEGRAPH=off"))
+    deadline = time.monotonic() + _cg_timeout(env, timeout_s)
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import codegraph
+    except Exception as exc:
+        return done([], dict(no_graph, degraded_reason="codegraph 不可用：" + type(exc).__name__))
+    try:
+        st = codegraph.status(root, wt=root, timeout_s=deadline - time.monotonic(), env=env)
+    except Exception as exc:
+        return done([], dict(no_graph, degraded_reason="codegraph status 抛异常：" + type(exc).__name__))
+    graph = _cg_graph(st)
+    if not isinstance(st, dict) or st.get("ok") is False or graph["provider"] == "none":
+        return done([], dict(graph, provider="none", fresh=False, complete=False,
+                             degraded_reason=graph["degraded_reason"] or "无可用代码图谱后端"))
+    specs = _normalize_specs(specs)
+    pairs = _cg_pairs(specs)
+    if not pairs:
+        return done([], graph)
+    members = {id(s) for p in pairs for s in p}
+    groups = []
+    for s in specs:
+        terr = tuple(_spec_territory(s))
+        if id(s) in members and terr and terr not in groups:
+            groups.append(terr)
+    try:   # 同步索引只是尽力而为：成不成，看下面 impact 查不查得到
+        if hasattr(codegraph, "ensure_worktree_index"):
+            codegraph.ensure_worktree_index(root, root, timeout_s=deadline - time.monotonic(), auto_init=_cg_auto_init(env), env=env)
+    except Exception:
+        pass
+    budget = _cg_timeout(env, timeout_s)
+    edges, failed, stale, seen = [], [], [], set()
+    for n, terr in enumerate(groups):
+        remain = deadline - time.monotonic()
+        if remain <= 0:
+            failed.append("总超时预算 {} 秒用尽，{} 组地盘没查".format(budget, len(groups) - n))
+            break
+        try:
+            res = codegraph.impact(root, list(terr), depth=_cg_depth(depth), repos=(), wt=root, timeout_s=remain, env=env)
+        except Exception as exc:
+            failed.append("codegraph impact 抛异常：" + type(exc).__name__)
+            continue
+        if not isinstance(res, dict) or res.get("ok") is False or str(res.get("provider") or "").lower() == "none":
+            failed.append(str((res.get("degraded_reason") if isinstance(res, dict) else "") or "codegraph impact 没拿到结果"))
+            continue
+        edges += [e for e in _cg_edges(res, root) if not (e in seen or seen.add(e))]
+        if res.get("degraded_reason"):
+            stale.append(str(res["degraded_reason"]))
+    warnings, seen = [], set()
+    for a, b in pairs:   # 双向都认：甲地盘的文件调乙地盘的文件算甲 -> 乙，反过来算乙 -> 甲
+        ta, tb = _spec_territory(a), _spec_territory(b)
+        for src, dst, sa, sb in ((a, b, ta, tb), (b, a, tb, ta)):
+            for f, t, sym in edges:
+                if not (_cg_in(f, sa) and _cg_in(t, sb)):
+                    continue
+                key = (_spec_job(src), _spec_job(dst), f, t, sym)
+                if key in seen:
+                    continue
+                seen.add(key)
+                warnings.append({"a": _spec_job(src), "b": _spec_job(dst), "from_file": f, "to_file": t, "symbol": sym,
+                                 "detail": "codegraph impact: {} -> {}".format(_spec_job(src), _spec_job(dst))})
+    warnings.sort(key=lambda x: (x.get("a", ""), x.get("b", ""), x.get("from_file", ""), x.get("to_file", ""), x.get("symbol", "")))
+    failed, stale = list(dict.fromkeys(failed)), list(dict.fromkeys(stale))
+    # 没查成的写出原因；都查成了但索引不新鲜、又一条边都没查到，零结论不采信，同样算没探成
+    reason = "；".join(failed) if failed else (stale[0] if stale and not warnings else "")
+    graph["degraded_reason"] = reason or graph["degraded_reason"]
+    return done(warnings, graph)
+
+
+def symbol_coupling_warnings(root, specs, *, env=None, timeout_s=None, depth=None):
+    """并行拆活隐性符号耦合预警（只要列表）；没探成的原因在 symbol_coupling_probe 的 graph["degraded_reason"] 里，别把空列表读成「无」。"""
+    return symbol_coupling_probe(root, specs, env=env, timeout_s=timeout_s, depth=depth)["warnings"]
+
+
+def analyze_dag(root, scan_dir=None, with_graph=False):
     jobs = _collect_dag_jobs(root, scan_dir)
     errors = []
     header_errors = []
@@ -1470,13 +1711,21 @@ def analyze_dag(root, scan_dir=None):
                          "estimate_minutes": _num(j["estimate_minutes"]) if j.get("estimate_minutes") is not None else None,
                          "minutes": _num(j.get("minutes", 0)), "deps": list(j.get("deps") or []),
                          "territory": list(j.get("territory") or []), "wave": wave_of.get(j["name"])})
-    return {"jobs": job_rows, "errors": errors, "header_errors": header_errors, "invalid_deps": header_errors,
+    data = {"jobs": job_rows, "errors": errors, "header_errors": header_errors, "invalid_deps": header_errors,
             "cycles": cycles, "missing_deps": missing_deps,
             "hotspots": hotspots, "waves": base["waves"],
             "wave_plan": base["wave_plan"], "max_width": base["max_width"],
             "critical_path_min": _num(base["critical_path_min"]),
             "total_min": _num(base["total_min"]), "speedup": round(float(base["speedup"]), 2),
             "suggestions": suggestions}
+    if with_graph:   # 只在带 --graph 时探；graph 的 degraded_reason 写没探成的真实原因，不给空串
+        try:
+            probe = symbol_coupling_probe(root, job_rows, env=None)
+            data["symbol_coupling_warnings"], data["graph"] = probe["warnings"], probe["graph"]
+        except Exception as exc:
+            data["symbol_coupling_warnings"] = []
+            data["graph"] = {"provider": "none", "fresh": False, "complete": False, "degraded_reason": "codegraph 不可用：" + type(exc).__name__}
+    return data
 
 
 def _load_cli_ui():
@@ -1575,6 +1824,17 @@ def _render_dag_human(data, check_batch=False):
             out.append("- " + s["text"])
     else:
         out.append("反事实提速建议：无")
+    if "symbol_coupling_warnings" in data:   # 没带 --graph 就没探过：整段不印，和不带 --graph 的输出零多余行
+        out.append(_ui_section(ui, "隐性符号耦合预警"))
+        scw = data.get("symbol_coupling_warnings") or []
+        for w in scw:
+            out.append("{} -> {}：{} -> {}{}".format(w.get("a"), w.get("b"), w.get("from_file"), w.get("to_file"),
+                                                     (" (" + str(w.get("symbol")) + ")") if w.get("symbol") else ""))
+        reason = str((data.get("graph") or {}).get("degraded_reason") or "")
+        if reason:   # 没探成的不说「无」：一条都没查到是未探测，查到一些但没查完是没查完
+            out.append("隐性符号耦合预警：{}（{}）".format("未探测" if not scw else "没查完", reason))
+        elif not scw:
+            out.append("隐性符号耦合预警：无")
     if check_batch:
         out.append(_ui_section(ui, "批次自检"))
         if data["cycles"]:
@@ -1656,7 +1916,7 @@ def cmd_split(root, args=None):
                 print("队列检查：没看出太大、太碎、地盘重叠、缺判据")
         print_split_skill_note(root)
         return 0
-    data = analyze_dag(root, scan_dir)
+    data = analyze_dag(root, scan_dir, with_graph=graph)
     if as_json:
         sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     else:
