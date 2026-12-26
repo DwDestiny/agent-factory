@@ -705,3 +705,13 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 1. **新提 新90 与老类复发**：
    - **新90（`#197` 显式点名回归未覆盖 `ENV` 软换家在多引擎降级时的并发顺序）**：`scripts/selfcheck/pick.sh` 已覆盖点名/误触发/陈旧轮次/独苗，建议把 `_prev_author_env` 多引擎降级路径补进 `pick` 负向夹具（归入 `0.15.0` 园丁 PR 1）。
    - **老类复发归并**：`新83`（`source=none` 散文标 `valid=true`）6 起、`新25/70/71`（0B 超时）2 起、`新84/36`（`brief.run.md` 被返工覆盖）2 起、`新81/85`（CI 日志指针指向不存在顶层 `ci.log`）3 起、`新10`（审验收不到作者报告/树）4 起、`新45`（轻项无逐条承接表）；全部沿用既有 `0.15.0` 园丁三件 PR 路线（① `forms.py`+驱动；② `pump.py`/`fac` CI 日志与 0 步取消；③ `.factory/brief-check.sh`+`.factory/evidence.sh`+`features/` 补齐）。
+
+
+## 第三十五次巡园 2026-12-26（garden-sweep-1226-0748，pi-beam）
+
+窗口自 `2026-12-26 06:38`（含 PR `#201` 5 支合批合入 `beta` `2d021ac8` 与第 2 批复验收口）；读完 10 份 `stdout.txt`（含 CI ENV 2 份）与 3 份过程打分样本（9 行由 `fac swept` 入账）；`prod-evidence.txt` 第 15 次占位（`.factory/evidence.sh` 留 `0.15.0` 园丁 PR 3 补齐）。
+
+1. **老类复发与当场去向**：
+   - **`新2`/`新17`（`portability.py` 正则/跨行引号追踪引起多 `-e` 误报、注释/heredoc 孤立撇号漏拦及全仓耗时 13.1s→23.9s）**：已当场按原则 4 写 `_tmp/factory/v015-portability-fix/premise.md` 换层（POSIX 多 `-e` 拼接 + 仅行尾 `\` 续行 + `"sed"` 预过滤），正在第 5 轮返工中。
+   - **`新13`（CI ENV 2 起：`v015-plan-nav-ci`/`v015-site-ui-polish-ci`）**：系合并前单支 CI 与合批抢占 macOS 槽位所致，已取消冗余单支 CI；ENV 落日志与自动清理 `ci/*` 远程分支并入 `0.15.0` 园丁 PR 2。
+   - **`新18`/`新21`/`新25`**：`places.sh` `PY_KCG2` 死代码已在 `v015-cg-config` `9d77e16f` 清掉并过复验；`v015-relay-core` `opencode` 旧空交付与 `relayfix.sh` 夹具说明归入既有 `0.15.0` 园丁 PR 1/3。
