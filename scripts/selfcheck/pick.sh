@@ -2859,3 +2859,145 @@ has "$r46" 's1 r197b' && has "$r46" 's1b r197a r197b r197a' && has "$r46" 's2a r
 rm -rf "$D46"
 [ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--46 a=$a b=$b--"; echo "$r46"; }
 ok "返工点名/上轮 ENV 软排优：#197 显式 engineB+理由不被原作者覆盖也不误触发回原作者；上轮作者 ENV 轮次匹配时优先异家、无 round 仍判、PASS/陈旧轮次/显式点名不触发、独苗安全回退 $a$b" $r
+
+# 47. FAC_PREFER 健康分守卫：动态健康分开启、非紧急单且存在健康替代候选时，点名引擎额度未超 85%
+#     但健康分落后当前最优候选 ≥ HEALTH_DEMOTE_DIFF(15) → 记录让路说明并跳过选健康替代（同家族先试健康姐妹）；
+#     priority=True 紧急单照旧尊重 FAC_PREFER
+#     （负向核对：去掉 FAC_PREFER 的 bad_in 守卫，pa 未超 85% 会直接短路返回 pa，sel/cli/sib 三条必红）
+D46="$T/pref46"; mkdir -p "$D46/h/engines" "$D46/r/_tmp/factory"
+for e46 in pa pb; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$D46/h/engines/$e46"; done
+printf '#!/usr/bin/env bash\n# 同一家：pa\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$D46/h/engines/pa2"
+chmod +x "$D46/h/engines/"*
+p46="$(FAC_HOME="$D46/h" FAC_ENGINES='pa pb' FAC_PREFER='作者=pa' python3 - "$H" "$D46" <<'PY46'
+import json, os, subprocess, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import health_score, quota
+D = sys.argv[2]; root = D + "/r"; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost = os.path.join(root, "_tmp", "factory", "cost.jsonl")
+# 近 1 小时内 3 笔普通失败：样本 <5（不命中 eff_bad），但健康分 70 落后 pb(100) 达 30 ≥ 15
+with open(cost, "w", encoding="utf-8") as f:
+    for i in range(3):
+        f.write(json.dumps({"t": iso(now - 300 + i), "job": "p46-%d" % i, "engine": "pa",
+                            "role": "作者", "rc": 1, "fail_kind": "worker"}) + "\n")
+r = quota.select_engine(root, "作者")
+err_s = " ".join(r.get("stderr") or [])
+print("sel", repr(r.get("engine")), "pa 健康分" in err_s and "先不选：让别家" in err_s,
+      health_score.role_effectiveness("pa", "作者", root=root, now=now)["demote"])
+p = subprocess.run([sys.executable, os.path.join(sys.argv[1], "scripts", "quota.py"), "next",
+                    "--root", root, "--role", "作者"], capture_output=True, text=True)
+print("cli", p.returncode, (p.stdout.strip().split() or [""])[0], "pa 健康分" in p.stderr and "让别家" in p.stderr)
+# 同家族存在健康姐妹 pa2 时，pa 让路后优先给同家族健康姐妹 pa2
+os.environ["FAC_ENGINES"] = "pa pa2 pb"
+r_sib = quota.select_engine(root, "作者")
+print("sib", repr(r_sib.get("engine")), "FAC_PREFER" in (r_sib.get("note") or ""))
+# priority=True 紧急单照旧走 FAC_PREFER
+os.environ["FAC_ENGINES"] = "pa pb"
+r_pri = quota.select_engine(root, "作者", priority=True)
+print("prio", repr(r_pri.get("engine")))
+PY46
+)"; a=$?
+has "$p46" "sel 'pb' True False" && has "$p46" 'cli 0 pb True' && has "$p46" "sib 'pa2' True" && has "$p46" "prio 'pa'"; b=$?
+rm -rf "$D46"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--46 a=$a b=$b--"; echo "$p46"; }
+ok "FAC_PREFER 健康分守卫：pa 额度未超 85% 但健康分落后最优 ≥15 时记录让路说明并跳过选健康替代 pb（同家先试健康姐妹 pa2），紧急单照旧尊重 FAC_PREFER $a$b" $r
+
+# 48. FAC_PREFER 分角色有效率守卫（FAC_PICK_MODE=efficiency）：记录落在 6h 健康分窗外、24h 有效率窗内
+#     （确保 6h 健康分均为 100、完全隔离条件 1），验收桶样本 ≥5 且有效率 <65% 时，FAC_PREFER="验收=pa"
+#     跳过 pa 选出健康替代 pb 并记录让路原因；免费 fa 有效率不达标同样让给健康订阅 pb；FAC_PICK_MODE=cost 与 priority=True 不拦
+#     （负向核对：去掉 FAC_PREFER 的 eff_bad 守卫，因健康分都是 100，eff/free 两条都短路返回 pa/fa，必红）
+D47="$T/pref47"; mkdir -p "$D47/h/engines" "$D47/r/_tmp/factory"
+for e47 in pa pb; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$D47/h/engines/$e47"; done
+printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$D47/h/engines/fa"
+chmod +x "$D47/h/engines/"*
+p47="$(FAC_HOME="$D47/h" FAC_PICK_MODE=efficiency FAC_ENGINES='pa pb' FAC_PREFER='验收=pa' python3 - "$H" "$D47" <<'PY47'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import health_score, quota
+D = sys.argv[2]; root = D + "/r"; now = time.time(); fd = os.path.join(root, "_tmp", "factory")
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+# 10 小时前（在 24h 有效率窗内、6h 健康分窗外）：pa/fa 在 judge 桶各 2 胜 4 败（33.3% < 65%），6h 健康分仍 100
+t0 = now - 10 * 3600
+rows = []
+for eng in ("pa", "fa"):
+    for i in range(2):
+        rows.append({"t": iso(t0 + i * 10), "job": "ok-%s-%d" % (eng, i), "engine": eng, "role": "验收", "rc": 0})
+    for i in range(4):
+        rows.append({"t": iso(t0 + 100 + i * 10), "job": "bad-%s-%d" % (eng, i), "engine": eng,
+                     "role": "验收", "rc": 1, "fail_kind": "worker"})
+with open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8") as f:
+    f.write("\n".join(json.dumps(x) for x in rows) + "\n")
+rep = health_score.report(root=root, engines=["pa", "pb", "fa"], now=now)
+print("scores", rep["pa"]["score"], rep["pb"]["score"], rep["fa"]["score"])
+r = quota.select_engine(root, "验收")
+err_s = " ".join(r.get("stderr") or [])
+print("eff", repr(r.get("engine")), "pa 验收有效率" in err_s and "低于 65% 底线" in err_s and "先不选：让别家" in err_s)
+# 免费 fa 有效率不达标，在 efficiency 模式下同样让给健康订阅 pb
+os.environ["FAC_ENGINES"] = "fa pb"
+os.environ["FAC_PREFER"] = "验收=fa"
+rf = quota.select_engine(root, "验收")
+err_f = " ".join(rf.get("stderr") or [])
+print("free", repr(rf.get("engine")), "fa 验收有效率" in err_f and "先不选：让别家" in err_f)
+# cost 模式不按分角色有效率拦截，恢复选 pa
+os.environ["FAC_ENGINES"] = "pa pb"
+os.environ["FAC_PREFER"] = "验收=pa"
+os.environ["FAC_PICK_MODE"] = "cost"
+print("cost", repr(quota.select_engine(root, "验收").get("engine")))
+# priority=True 紧急单照旧选 pa
+os.environ["FAC_PICK_MODE"] = "efficiency"
+print("prio", repr(quota.select_engine(root, "验收", priority=True).get("engine")))
+PY47
+)"; a=$?
+has "$p47" 'scores 100.0 100.0 100.0' && has "$p47" "eff 'pb' True" && has "$p47" "free 'pb' True" \
+  && has "$p47" "cost 'pa'" && has "$p47" "prio 'pa'"; b=$?
+rm -rf "$D47"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--47 a=$a b=$b--"; echo "$p47"; }
+ok "FAC_PREFER 分角色有效率守卫：6h 健康分均为 100 时，efficiency 模式下 judge 桶有效率跌破 65%（样本 ≥5）跳过 pa/fa 选 pb 并记让路原因；cost 模式与紧急单不拦 $a$b" $r
+
+# 49. FAC_PREFER 反向与兜底保护：FAC_DYN_PICK=off 100% 恢复原静态 FAC_PREFER；
+#     其他候选冷却不可用（仅剩它一家）或所有其他候选同样劣化时，照常兜底选出可用引擎、绝不空派
+#     （负向核对：守卫不看 health_score.enabled()，dynoff 选成 pb，红；无健康替代也强制让开或清空，alone/allbad 变空，红）
+D48="$T/pref48"; mkdir -p "$D48/h/engines" "$D48/h/cooldown" "$D48/r/_tmp/factory"
+for e48 in pa pb; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$D48/h/engines/$e48"; done
+chmod +x "$D48/h/engines/"*
+p48="$(FAC_HOME="$D48/h" FAC_ENGINES='pa pb' FAC_PREFER='作者=pa' python3 - "$H" "$D48" <<'PY48'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import quota
+D = sys.argv[2]; root = D + "/r"; home = os.environ["FAC_HOME"]; now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+cost = os.path.join(root, "_tmp", "factory", "cost.jsonl")
+def write_rows(rows):
+    with open(cost, "w", encoding="utf-8") as f:
+        f.write("\n".join(json.dumps(x) for x in rows) + "\n")
+pa_bad = [{"t": iso(now - 300), "job": "aok", "engine": "pa", "role": "作者", "rc": 0}] + [
+    {"t": iso(now - 290 + i), "job": "ab%d" % i, "engine": "pa", "role": "作者", "rc": 1, "fail_kind": "worker"}
+    for i in range(5)
+]
+write_rows(pa_bad)
+# 动态开启：让给健康的 pb
+print("dynon", repr(quota.select_engine(root, "作者").get("engine")))
+# FAC_DYN_PICK=off：100% 退回原静态 FAC_PREFER，选 pa 且无健康分/有效率让路文案
+os.environ["FAC_DYN_PICK"] = "off"
+roff = quota.select_engine(root, "作者")
+print("dynoff", repr(roff.get("engine")), "让别家" in " ".join(roff.get("stderr") or []))
+os.environ.pop("FAC_DYN_PICK", None)
+# 其他候选冷却不可用（仅剩 pa）：照常兜底选 pa，不空派
+open(os.path.join(home, "cooldown", "pb"), "w", encoding="utf-8").write("%d 额度用完\n" % int(now + 900))
+ralone = quota.select_engine(root, "作者")
+print("alone", repr(ralone.get("engine")), "FAC_PREFER" in (ralone.get("note") or ""))
+os.remove(os.path.join(home, "cooldown", "pb"))
+# 所有其他候选也同样劣化（pb 同样 1 胜 5 败）：照常兜底选 pa，不空派
+pb_bad = [{"t": iso(now - 200), "job": "bok", "engine": "pb", "role": "作者", "rc": 0}] + [
+    {"t": iso(now - 190 + i), "job": "bb%d" % i, "engine": "pb", "role": "作者", "rc": 1, "fail_kind": "worker"}
+    for i in range(5)
+]
+write_rows(pa_bad + pb_bad)
+rall = quota.select_engine(root, "作者")
+print("allbad", repr(rall.get("engine")), "FAC_PREFER" in (rall.get("note") or ""))
+PY48
+)"; a=$?
+has "$p48" "dynon 'pb'" && has "$p48" "dynoff 'pa' False" && has "$p48" "alone 'pa' True" && has "$p48" "allbad 'pa' True"; b=$?
+rm -rf "$D48"
+[ "$a$b" = 00 ]; r=$?; [ $r = 0 ] || { echo "--48 a=$a b=$b--"; echo "$p48"; }
+ok "FAC_PREFER 反向与兜底保护：FAC_DYN_PICK=off 恢复静态选 pa 且无让路文案；别家冷却或全劣化时照常兜底选出 pa、绝不空派 $a$b" $r
