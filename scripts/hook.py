@@ -11,7 +11,10 @@ Input:  fac hook stop [--format agy|claude|plain] [--root <dir>]（stdin 读 JSO
 Output: stop：只读，绝不写归属也不建 .factory/pump；agy/claude 输出 protojson（{} 或 decision/reason），
         plain 输出告警并用退出 2 表示触发；只有 lead-session.json 归属有效、lead-heartbeat.json 是带同一个 session_id
         的未超时 working 心跳、且当前 payload 会话号与归属不同，才按旁观会话放行 {}；归属缺失/过期/损坏、心跳缺失/
-        status：项目监听进程、失联告警、主幕僚心跳、主管会话归属（与监听进程分开显示）、本机两处钩子安装状态；
+        过期/对不上都照常检查。队空且主检出成品水位线落后时同样拦，只有主工作树 land.lock 正被 fac land 持有独占锁
+        的合批窗口才豁免这一支（未读叫醒、有活无监听的失联告警不豁免）。
+        status：项目监听进程、失联告警、合批中（主工作树 land.lock 是否正被独占持有，探不到按否）、主幕僚心跳、
+        主管会话归属（与监听进程分开显示）、本机两处钩子安装状态；
         install：幂等写入/删除本机钩子配置；
         claim：显式登记或刷新主管会话归属 <项目根>/.factory/pump/lead-session.json，写 ts、ttl_s、expires_at
         （缺省 TTL 14400 秒，环境变量 FAC_LEAD_SESSION_TTL_S 可覆盖；只认 1～86400 的有限秒数）；归属已是别的未过期
@@ -25,6 +28,7 @@ Pos:    常设规则“有活必挂叫醒”的机械保障。监听落盘和判
 import argparse
 import calendar
 import contextlib
+import errno
 import fcntl
 import json
 import math
@@ -168,6 +172,46 @@ def stop_triggered(stats):
     if stats.get("unread", 0) > 0:
         return True
     return (stats.get("running", 0) > 0 or stats.get("queued", 0) > 0) and not stats.get("listener")
+
+
+def land_active(root):
+    """主工作树的 fac land/land --batch 锁是否正被进程持有；只读非阻塞探测，拿不准按没有。
+
+    探测用 LOCK_SH 共享锁：只和 fac land 的独占锁（flock -n 9）冲突，并发的 hook status/stop 只读探针
+    互相不争锁。只有探锁明确报“被占”（BlockingIOError / EAGAIN / EWOULDBLOCK）才算合批中；
+    EACCES、EPERM 和其他任何错误一律按没有（照常拦）。只以只读打开锁文件探一下，不写它一个字节。"""
+    if not root:
+        return False
+    try:
+        main_root = fulltest.project_root(root)
+        path = os.path.join(main_root, "_tmp", "factory", "land.lock")
+        if not os.path.lexists(path) or os.path.islink(path):
+            return False
+        flags = os.O_RDONLY
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(path, flags)
+    except Exception:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError as e:
+            return e.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    except Exception:
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def stop_reason(stats):
@@ -783,7 +827,8 @@ def cmd_stop(args):
     if not stop_triggered(stats):
         main_root = fulltest.project_root(root)
         if (stats.get("running", 0) == 0 and stats.get("queued", 0) == 0
-                and stats.get("unread", 0) == 0 and fulltest.waterline_active(main_root)):
+                and stats.get("unread", 0) == 0 and not land_active(root)
+                and fulltest.waterline_active(main_root)):
             try:
                 data = fulltest.waterline_data(main_root)
             except Exception:
@@ -1169,6 +1214,7 @@ def cmd_status(args):
         state = "触发" if stop_triggered(stats) else "未触发"
         print("失联告警：{}（在跑 {} 件，排队 {} 件，未读叫醒 {} 条，监听={}）".format(
             state, stats["running"], stats["queued"], stats["unread"], "活着" if stats["listener"] else "没有"))
+        print("合批中：{}".format("是" if land_active(root) else "否"))
     else:
         print("项目：不在工厂项目")
     print(lead_status_line(root))
