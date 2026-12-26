@@ -5,6 +5,7 @@
 # 短限流（429）隔一会儿用 -s <sessionID> 接着跑（最多 4 次，间隔递增，不越过总时限），最后还不行就写 cooldown 和 quota-exhausted.txt。
 # 看到最后一条 step_finish 且 reason=stop 后 FAC_OPENCODE_EXIT_GRACE（缺省 60）秒还不退，收掉这一组进程，按做成算。
 import datetime
+import fcntl
 import json
 import os
 import queue
@@ -31,6 +32,21 @@ RATELIMIT = os.path.join(outdir, "ratelimit.txt")
 COOLDOWN = os.path.join(outdir, "cooldown")
 QUOTA = os.path.join(outdir, "quota-exhausted.txt")
 ENGINE_FAULT = os.path.join(outdir, "engine-fault.txt")
+
+
+def free_streak_path():
+    """全机共用的免费额度阶梯计数：优先 FAC_FREE_STREAK_FILE，其次 FAC_HOME / XDG 配置目录下的 free-streak/。
+    不放 cooldown/：那里的文件名就是工人名，放进去会被当成一台叫 opencode.free-streak 的工人。"""
+    explicit = os.environ.get("FAC_FREE_STREAK_FILE", "").strip()
+    if explicit:
+        return explicit
+    home = os.environ.get("FAC_HOME", "").strip()
+    if not home:
+        home = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
+    return os.path.join(home, "free-streak", "opencode")
+
+
+FREE_STREAK = free_streak_path()
 
 try:
     exit_grace = float(os.environ.get("FAC_OPENCODE_EXIT_GRACE", "60"))
@@ -100,6 +116,116 @@ def now_epoch():
 def write_text(path, text):
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def write_text_atomic(path, text):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = path + ".tmp-" + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def free_backoff_steps():
+    raw = os.environ.get("FAC_OPENCODE_FREE_BACKOFF_S", "3600,10800,21600")
+    vals = []
+    for part in re.split(r"[,，\s]+", raw.strip()):
+        if not part:
+            continue
+        try:
+            x = float(part)
+        except ValueError:
+            continue
+        if x > 0:
+            vals.append(x)
+    return vals or [3600.0, 10800.0, 21600.0]
+
+
+def free_backoff_seconds(times):
+    steps = free_backoff_steps()
+    try:
+        n = int(times)
+    except (TypeError, ValueError):
+        n = 1
+    n = max(1, n)
+    return steps[min(n, len(steps)) - 1]
+
+
+def backoff_text(seconds):
+    if seconds % 3600 == 0:
+        return "%d 小时" % int(seconds // 3600)
+    if seconds % 60 == 0:
+        return "%d 分钟" % int(seconds // 60)
+    return "%d 秒" % int(seconds)
+
+
+def free_streak_today(now):
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    try:
+        with open(FREE_STREAK, encoding="utf-8", errors="replace") as f:
+            parts = f.read().split()
+        if len(parts) >= 2 and parts[0] == day:
+            return day, max(0, int(parts[1]))
+    except (OSError, ValueError):
+        pass
+    return day, 0
+
+
+def lock_free_streak():
+    """同一台机器上多件活同时撞免费额度：读改写串起来，免得都写成第 1 次。"""
+    d = os.path.dirname(FREE_STREAK) or "."
+    lf = None
+    try:
+        os.makedirs(d, exist_ok=True)
+        lf = open(os.path.join(d, "." + os.path.basename(FREE_STREAK) + ".lock"), "a+", encoding="utf-8")
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        return lf
+    except OSError:
+        if lf is not None:
+            try:
+                lf.close()
+            except OSError:
+                pass
+        return None
+
+
+def unlock_free_streak(lf):
+    if lf is None:
+        return
+    try:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        lf.close()
+    except OSError:
+        pass
+
+
+def bump_free_streak(now):
+    lf = lock_free_streak()
+    try:
+        day, n = free_streak_today(now)
+        n += 1
+        try:
+            write_text_atomic(FREE_STREAK, "%s %d\n" % (day, n))
+        except OSError:
+            pass
+        return n
+    finally:
+        unlock_free_streak(lf)
+
+
+def clear_free_streak():
+    lf = lock_free_streak()
+    try:
+        os.remove(FREE_STREAK)
+    except OSError:
+        pass
+    finally:
+        unlock_free_streak(lf)
 
 
 def read_text_file(path):
@@ -759,8 +885,14 @@ if exhausted:
     now = now_epoch()
     recover = parse_recovery(last_rl_events, last_rl_stderr, now)
     if recover is None:
-        recover = int(now + 3600)
-        why = "免费额度用完（按机器算），一小时后重试" if free_out else "限流，一小时后重试"
+        if free_out:
+            streak = bump_free_streak(now)
+            delay = free_backoff_seconds(streak)
+            recover = int(now + delay)
+            why = "免费额度用完（按机器算，UTC 当日第 {} 次，{}后重试）".format(streak, backoff_text(delay))
+        else:
+            recover = int(now + 3600)
+            why = "限流，一小时后重试"
     else:
         why = "限流，到点恢复"
     try:
@@ -802,4 +934,5 @@ if not last_text.strip():
 write_text(STDOUT, last_text if last_text.endswith("\n") else last_text + "\n")
 raw_f.close()
 write_usage()
+clear_free_streak()
 sys.exit(0)
