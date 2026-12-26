@@ -2668,6 +2668,80 @@ def _proc_cwds():
     return out
 
 
+def _proc_ppid(pid):
+    """父进程号，读不到给 0。Linux 读 /proc/<pid>/stat（进程名里可能有空格和括号，取最后一个 ) 以后的）；别的系统问 ps"""
+    if os.path.isdir("/proc/self"):
+        try:
+            with open("/proc/%s/stat" % pid, "rb") as f:
+                st = f.read()
+        except OSError:
+            return 0
+        rest = st[st.rfind(b")") + 2:].split()
+        return parse_uint(rest[1].decode("ascii", "replace"), 0) if len(rest) > 1 else 0
+    try:
+        p = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    a = (p.stdout or "").split()
+    return parse_uint(a[0], 0) if a else 0
+
+
+def _my_ancestors():
+    """自己和一路向上的父进程（字符串进程号）。问到 1 或读不到为止；最多 64 层，防成环"""
+    out, pid = set(), os.getpid()
+    for _ in range(64):
+        out.add(str(pid))
+        if pid <= 1:
+            break
+        pid = _proc_ppid(str(pid))
+    return out
+
+
+def _proc_cmdlines():
+    """所有进程的命令行 {进程号: 参数串}：有 /proc 读 /proc/<pid>/cmdline（NUL 换成空格），没有（macOS）问 ps -axo pid=,args=。
+    单个进程读不到（别的用户的、刚退出的、内核线程）跳过；整个问不到返回 None——命令行这一路没证据，不替别的路下结论"""
+    out = {}
+    if os.path.isdir("/proc/self"):
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return None
+        for n in names:
+            if not n.isdigit():
+                continue
+            try:
+                with open("/proc/%s/cmdline" % n, "rb") as f:
+                    c = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            except OSError:
+                continue
+            if c:
+                out[n] = c
+        return out
+    try:
+        p = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in (p.stdout or "").splitlines():
+        a = line.strip().split(None, 1)
+        if len(a) == 2 and a[0].isdigit():
+            out[a[0]] = a[1]
+    return out
+
+
+def _cmdline_hits(cmdline, path):
+    """命令行里有没有把这个目录当路径用：目录本身或它下面的东西（后面是结尾、/ 或别的分隔符）。
+    “键=路径”“--选项 路径”“路径/子文件”都算；只差后缀的兄弟目录（/x/wt-ab）、同名文件（/x/wt-a.txt）不算"""
+    i = cmdline.find(path)
+    while i >= 0:
+        j = i + len(path)
+        before_ok = i == 0 or not (cmdline[i - 1].isalnum() or cmdline[i - 1] in "_.-/")
+        after_ok = j == len(cmdline) or not (cmdline[j].isalnum() or cmdline[j] in "_-.")
+        if before_ok and after_ok:
+            return True
+        i = cmdline.find(path, i + 1)
+    return False
+
+
 def path_in_use(root, real, skip_pid=0, skip_out=""):
     """这个目录/文件现在是不是在用：在用或看不清都返回一句人话，没用返回空串。
     skip_out：一件活的 out 目录——它自己的在跑登记不算在用（驱动拉回时清的就是这件活上一轮的证据，登记的是正在收尾的它自己）。"""
@@ -2713,6 +2787,19 @@ def path_in_use(root, real, skip_pid=0, skip_out=""):
     for c in cw:
         if c and _under(c, real):
             return "在用：有进程的工作目录在里面"
+    # 命令行里带着这个目录的别的活进程也算在用（会话、编辑器、按路径起的工人）：cwd 不在里面也拦。自己和祖先链不算——祖先就是来收拾它的这条命令；
+    # 只读 git 后台助手不算（同上）。命令行问不到就没有这一路的证据，不替上面 cwd 那路下结论
+    rp = os.path.realpath(real)
+    try:
+        cmds = _proc_cmdlines() or {}
+        anc = _my_ancestors() if cmds else set()
+        for pid, c in cmds.items():
+            if pid in anc or _is_git_ro_helper(c):
+                continue
+            if _cmdline_hits(c, real) or (rp != real and _cmdline_hits(c, rp)):
+                return "在用：进程 %s 的命令行里有这个目录（%s）" % (pid, c[:120])
+    except Exception:
+        pass   # 容器、受限环境里 /proc 读一半断掉：查不到不崩，当这一路没证据
     return ""
 
 

@@ -1444,3 +1444,45 @@ kcg_py=$?
 grep -q 'FAC_SPANNERCG_ENDPOINT' "$T/kcg-gates.out" && grep -q 'FAC_CODEGRAPH_BIN' "$T/kcg-gates.out" && grep -q '机器级的键' "$T/kcg-gates.out"; kcg_warn=$?
 [ "$kcg_cls$kcg_py$kcg_warn" = 000 ]; rc_cg=$?
 ok "v015-cg-config：CodeGraph/#181 键归类（8 个 project、5 个 machine 样本）与项目越权拦截（FAC_SPANNERCG_ENDPOINT/FAC_CODEGRAPH_BIN 被拒生效告警，FAC_CODEGRAPH=auto/FAC_SPLIT_ALLOW_BYPASS=off 正常生效）" $rc_cg
+# v015-wt-audit A1. #194 Part 2：fac tidy 三档只读审计、--yes --keep-branches 删树留分支、--yes 树和分支一起删；
+# 外部进程的命令行里带着工作树（cwd 不在里面）时 placing.path_in_use 认“在用”，tidy 列进“保留”、--yes 拒删；
+# 自己和祖先链的命令行里带着它不算（祖先就是来收拾它的这条命令）。负向核对：撤修（旧 path_in_use 只看 cwd、旧 tidy 没有 --keep-branches）这条必红
+TA="$T/wta"; git init -q --bare "$T/wta.git"; git clone -q "$T/wta.git" "$TA" 2>/dev/null; cd "$TA" || exit 2
+git config user.email a@b.c; git config user.name t; echo a > a; git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q; mkdir -p .factory _tmp/factory
+git worktree add -q -b tdone _tmp/wt-tdone origin/main; git -C _tmp/wt-tdone commit -q --allow-empty -m d
+git worktree add -q -b tbusy _tmp/wt-tbusy origin/main; git -C _tmp/wt-tbusy commit -q --allow-empty -m b
+git worktree add -q -b tunmerged _tmp/wt-tunmerged origin/main; echo u > _tmp/wt-tunmerged/u; git -C _tmp/wt-tunmerged add -A; git -C _tmp/wt-tunmerged commit -qm u
+bash -c 'sleep 300; :' "$TA/_tmp/wt-tbusy" >/dev/null 2>&1 & tbp=$!   # 两条命令：bash 不 exec 成 sleep，路径才留在命令行里
+bash -c 'python3 - "$@"' _ "$H" "$TA" "$TA/_tmp/wt-tdone" "$TA/_tmp/wt-tdone" <<'PYTA'   # 自己（python 的参数）和父进程（bash -c 的 $0）的命令行里都带着 wt-tdone
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import placing
+root = sys.argv[2]
+busy = placing.path_in_use(root, os.path.join(root, "_tmp", "wt-tbusy"))
+assert "在用" in busy and "命令行" in busy, busy                                  # 别的活进程的命令行里有它：在用
+assert placing.path_in_use(root, sys.argv[3]) == "", placing.path_in_use(root, sys.argv[3])   # 只在自己和祖先链的命令行里：不算
+print("PYTAOK")
+PYTA
+a=$?
+bash "$F" tidy > "$T/ta1" 2>&1; b=$?
+has "$(cat "$T/ta1")" '可删 1 个（已合入、干净）' && has "$(cat "$T/ta1")" '可删 wt-tdone（分支 tdone）' && has "$(cat "$T/ta1")" '保留 1 个（在跑、刚开、有进程占着）' && has "$(cat "$T/ta1")" '留 wt-tbusy：进程' && has "$(cat "$T/ta1")" '命令行里有这个目录' && has "$(cat "$T/ta1")" '待人工确认 1 个（没合、有没提交的）' && has "$(cat "$T/ta1")" '留 wt-tunmerged：有主线上没有的内容' && [ -d _tmp/wt-tdone ] && [ -d _tmp/wt-tbusy ] && [ -d _tmp/wt-tunmerged ]; c=$?
+bash "$F" tidy --yes --keep-branches > "$T/ta2" 2>&1; d=$?
+[ $d = 0 ] && [ ! -d _tmp/wt-tdone ] && git rev-parse -q --verify refs/heads/tdone >/dev/null && [ -d _tmp/wt-tbusy ] && git rev-parse -q --verify refs/heads/tbusy >/dev/null && has "$(cat "$T/ta2")" '已删 wt-tdone（分支 tdone 留着）'; e=$?
+bash "$F" tidy --yes > "$T/ta3" 2>&1; f=$?
+[ $f = 0 ] && [ -d _tmp/wt-tbusy ] && git rev-parse -q --verify refs/heads/tbusy >/dev/null && [ -d _tmp/wt-tunmerged ] && [ -f _tmp/wt-tunmerged/u ]; g=$?
+kill "$tbp" 2>/dev/null; wait "$tbp" 2>/dev/null
+bash "$F" tidy --yes > "$T/ta4" 2>&1; h=$?
+[ $h = 0 ] && [ ! -d _tmp/wt-tbusy ] && ! git rev-parse -q --verify refs/heads/tbusy >/dev/null && [ -d _tmp/wt-tunmerged ] && has "$(cat "$T/ta4")" '已删 wt-tbusy'; i=$?
+cd "$T/r" || :; [ "$TA" = "$T/wta" ] && rm -rf "$TA" "$T/wta.git"
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--wt-audit A1-- a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i"; head -8 "$T/ta1"; head -4 "$T/ta3"; }
+ok "v015-wt-audit A1：fac tidy 三档只读审计（可删/保留/待人工确认），--yes --keep-branches 删树留分支，--yes 树和分支一起删；命令行里带着工作树的外部进程算在用（自己和祖先链不算），列进保留、--yes 拒删，进程走了才删 $r" $r
+# v015-wt-audit A4. uigate_changed：scripts/ui/ 下的纯脚本（measure.js）不算界面改动；site/js、src/ui/*.tsx、board_ui.py、scripts/ui 下的 .css 照旧算
+sed -n '/^uigate_changed() {/,/return 1; }/p' "$H/scripts/fac" > "$T/ugfn2.sh"
+UG="$T/ug2"; git init -q "$UG"; git -C "$UG" config user.email a@b.c; git -C "$UG" config user.name t
+ugc() { mkdir -p "$UG/$(dirname "$1")"; echo x > "$UG/$1"; git -C "$UG" add -A; git -C "$UG" commit -qm "$1"; git -C "$UG" rev-parse HEAD; }
+ugc base.js >/dev/null; u1="$(ugc scripts/ui/measure.js)"; u2="$(ugc site/js/analytics.js)"; u3="$(ugc src/ui/App.tsx)"; u4="$(ugc scripts/board_ui.py)"; u5="$(ugc scripts/ui/panel.css)"
+. "$T/ugfn2.sh"
+uigate_changed "$UG" "$u1~1..$u1"; x1=$?; uigate_changed "$UG" "$u2~1..$u2"; x2=$?; uigate_changed "$UG" "$u3~1..$u3"; x3=$?; uigate_changed "$UG" "$u4~1..$u4"; x4=$?; uigate_changed "$UG" "$u5~1..$u5"; x5=$?
+[ "$x1" = 1 ] && [ "$x2" = 0 ] && [ "$x3" = 0 ] && [ "$x4" = 0 ] && [ "$x5" = 0 ]; r=$?
+[ "$r" = 0 ] || echo "--wt-audit A4-- $x1 $x2 $x3 $x4 $x5"
+ok "v015-wt-audit A4：uigate_changed 不把 scripts/ui/ 下的纯脚本（measure.js）当界面改动；site/js/analytics.js、src/ui/App.tsx、scripts/board_ui.py、scripts/ui/panel.css 照旧判界面改动 $r" $r

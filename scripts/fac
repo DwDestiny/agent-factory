@@ -1182,6 +1182,7 @@ uigate_changed() { local src="$1" range="$2" f p
     p="$(printf '%s' "/$f" | tr '[:upper:]' '[:lower:]')"
     case "$p" in
       *.html|*.htm|*.css|*.scss|*.less|*.jsx|*.tsx|*.vue|*.svelte|*/board_ui.py) return 0;;
+      */scripts/ui/*) continue;;   # scripts/ui/ 放的是量界面的工具脚本（measure.js 一类）：路径带 ui、后缀是纯脚本，不是界面；真界面的后缀上一行已经判了
       */ui/*|*/pages/*|*/views/*|*/components/*|*/templates/*|*/static/*|*/styles/*|*/site/js/*) return 0;;
       *.ts|*.js|*.mjs|*.cjs)
         case "$p" in *.test.*|*.spec.*|*.d.ts) continue;; esac
@@ -2678,13 +2679,18 @@ stage)
     mkdir -p "$P" && printf '%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$s" "${*:3}" >> "$P/skip.tsv" && echo "已跳过 $(sname "$s")"; exit; fi
   ex() { echo "照着写：模板 $SKD/assets/templates/plan/$1.md，填好的样子 $SKD/assets/examples/$1.md，写法和图的规范 $SKD/assets/examples/README.md"; }
   if [ -n "$s" ]; then doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && stage_more "$s" && { echo "$(sname "$s")：写全了"; exit; }; ex "$s"; exit 1; fi
-  nx=""
+  nx=""; sd=""; sm=""; sv=""
   for s in define worth map design; do
-    if [ -f "$P/$s.md" ]; then r="$(doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && stage_more "$s")" && st=写全了 || { st="在写，还差 $(echo "$r" | wc -l | tr -d ' ') 处"; nx="${nx:-$s}"; }
-    elif r="$(skipped "$s")"; [ -n "$r" ]; then st="跳过：$r"
+    if [ -f "$P/$s.md" ]; then r="$(doc_check "$P/$s.md" "$SKD/assets/templates/plan/$s.md" && stage_more "$s")" && { st=写全了; nav=done; } || { st="在写，还差 $(echo "$r" | wc -l | tr -d ' ') 处"; nx="${nx:-$s}"; nav=doing; }
+    elif r="$(skipped "$s")"; [ -n "$r" ]; then st="跳过：$r"; nav=skip
     elif [ "$s" = worth ]; then st=可选
-    else st=没做; nx="${nx:-$s}"; fi
+    else st=没做; nx="${nx:-$s}"; nav=todo; fi
+    case "$s" in define) sd="$nav";; map) sm="$nav";; design) sv="$nav";; esac
     echo "$(sname "$s")（$(shortcut "$s")）：$st"; done
+  # 4 步导航：标出做完的、当前在哪。必要性分析是可选项，不占一步；前三步都齐了，当前就是第 4 步开发
+  navmark() { case "$1" in done) printf '✓';; skip) printf '✓跳过';; doing) printf '▶在做';; *) printf '○';; esac; }
+  navstep() { if [ -n "$3" ] && [ "${3:-cur}" = "$2" ]; then printf '%s 当前' "$(navmark "$1")"; else printf '%s' "$(navmark "$1")"; fi; }
+  echo "进度：1 定义业务 $(navstep "$sd" define "$nx") → 2 梳理业务 $(navstep "$sm" map "$nx") → 3 方案设计 $(navstep "$sv" design "$nx") → 4 开发$([ -z "$nx" ] && printf ' ▶可以开工' || printf ' ○')"
   if [ -z "$nx" ]; then echo "下一步：$(shortcut '')"; else echo "下一步：$(shortcut "$nx")；想直接开工就 $(shortcut '')"; ex "$nx"; fi ;;
 fulltest)
   # 完整测试：scripts/fulltest.py；任务书模板 assets/examples/brief-fulltest.md
@@ -2716,7 +2722,10 @@ sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$FD/start.
     for ftf in "$ROOT"/.agents/skills/verify-*/SKILL.md; do [ -f "$ftf" ] && { ft_plan=1; break; }; done
   fi
   ft_big="$ft_plan"
-  if [ "$ft_plan" = 1 ] && python3 - "$ROOT" "$tv" <<'PYFTVER'
+  # 版本号读当前工作树根的 SKILL.md/package.json，不读主检出（$ROOT）：在独立 hotfix 工作树里发补丁版（x.y.z，z≠0）时，主检出的 beta
+  # 已经走到下一个小版本，读它的会把补丁版当成大版本、拿完整测试硬闸拦。在主检出里跑，两者是同一个目录
+  CUR_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo "$ROOT")"
+  if [ "$ft_plan" = 1 ] && python3 - "${CUR_ROOT:-$ROOT}" "$tv" <<'PYFTVER'
 import json, os, re, sys
 root, tv = sys.argv[1], sys.argv[2]
 pat = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
@@ -3322,22 +3331,46 @@ land)
   echo "合进 ${BASE}：$(git log --format='%h %s' "$om..origin/$BASE" | awk '{printf "%s%s", (NR>1 ? "；" : ""), $0}')"
   echo "接着：主线上复验一遍主线场景，再看 fac health" ;;
 tidy)
-  # 收拾合完的工作树和本地分支。默认只列，加 --yes 才删；只删干净、内容已全在主线上的。远端分支不动。
+  # 收拾合完的工作树和本地分支。默认只读，按三档列：已合入、干净的（可删）；在跑、刚从主线开的、有进程占着的（保留）；没合、有没提交的（要人工确认）。
+  # 加 --yes 才删第一档；--keep-branches 跟 --yes 搭配，只删工作树、本地分支留着。远端分支不动。
+  ty_yes=0; ty_keep=0
+  while [ $# -gt 0 ]; do case "$1" in --yes) ty_yes=1;; --keep-branches) ty_keep=1;; *) die "不认识的 tidy 参数：$1。用法：fac tidy [--yes] [--keep-branches]";; esac; shift; done
   tmp_root_ok
   git -C "$ROOT" fetch -q origin || die "拉不到远端"
-  for w in "$ROOT"/_tmp/wt-*; do [ -e "$w/.git" ] || continue; b="$(git -C "$w" symbolic-ref -q --short HEAD)"; n="$(basename "$w")"
-    if [ -L "$w" ]; then echo "留 ${n}：是软链接，删下去会删到别处"; continue
-    elif cut -f4 "$FD"/running/* 2>/dev/null | grep -qxF "$w"; then echo "留 ${n}：有工人在用"
-    elif ! wt_clean "$w"; then echo "留 ${n}：有没提交的东西"
-    elif ! inbase "$(git -C "$w" rev-parse HEAD)"; then echo "留 ${n}：有主线上没有的内容"
-    elif [ "$(git -C "$w" rev-parse HEAD)" = "$(git -C "$ROOT" rev-parse "origin/$BASE")" ] && [ -n "$b" ] && [ "${b#acc/}" = "$b" ]; then
-      _age="$(python3 -c 'import os,sys,time; print(int(time.time()-os.stat(sys.argv[1]).st_mtime))' "$w" 2>/dev/null || echo 999999)"
-      _fresh="${FAC_TIDY_FRESH_S:-86400}"
-      if [ "$_age" -lt "$_fresh" ]; then echo "留 ${n}：刚从主线开的"; continue; fi
-      if [ "${1:-}" = --yes ]; then safe_worktree_rm "$w" --force && { [ -z "$b" ] || git -C "$ROOT" branch -qD "$b"; echo "已删 $n"; }; else echo "可删 $n"; fi
-    elif [ "${1:-}" = --yes ]; then safe_worktree_rm "$w" --force && { [ -z "$b" ] || git -C "$ROOT" branch -qD "$b"; echo "已删 $n"; }
-    else echo "可删 $n"; fi; done
-    if [ "${1:-}" = --yes ]; then git -C "$ROOT" worktree prune 2>/dev/null || true; fi ;;
+  # 删以前核占用的那一套（placing.path_in_use：在跑的活、进程的工作目录和命令行）列的时候就用：别让人看着“可删”，真删又说在用
+  ty_busy() { local why; why="$(python3 "$HERE/placing.py" guard --root "$ROOT" --op delete --path "$1" 2>&1)" && return 1; printf '%s' "$why"; }
+  o_del=""; o_keep=""; o_ask=""; n_del=0; n_keep=0; n_ask=0
+  for w in "$ROOT"/_tmp/wt-*; do [ -e "$w/.git" ] || continue; b="$(git -C "$w" symbolic-ref -q --short HEAD)"; n="$(basename "$w")"; t=""; r=""
+    if [ -L "$w" ]; then t=ask; r="是软链接，删下去会删到别处"
+    elif cut -f4 "$FD"/running/* 2>/dev/null | grep -qxF "$w"; then t=keep; r="有工人在用"
+    elif ! wt_clean "$w"; then t=ask; r="有没提交的东西"
+    elif ! inbase "$(git -C "$w" rev-parse HEAD)"; then t=ask; r="有主线上没有的内容"
+    else
+      if [ "$(git -C "$w" rev-parse HEAD)" = "$(git -C "$ROOT" rev-parse "origin/$BASE")" ] && [ -n "$b" ] && [ "${b#acc/}" = "$b" ]; then
+        _age="$(python3 -c 'import os,sys,time; print(int(time.time()-os.stat(sys.argv[1]).st_mtime))' "$w" 2>/dev/null || echo 999999)"
+        _fresh="${FAC_TIDY_FRESH_S:-86400}"
+        if [ "$_age" -lt "$_fresh" ]; then t=keep; r="刚从主线开的"; fi
+      fi
+      if [ -z "$t" ] && r="$(ty_busy "$w")"; [ -n "$r" ]; then t=keep; r="${r#在用：}"; fi
+      [ -n "$t" ] || t=del
+    fi
+    case "$t" in
+      del) n_del=$((n_del+1))
+        if [ "$ty_yes" = 1 ]; then
+          if safe_worktree_rm "$w" --force; then
+            if [ -z "$b" ]; then o_del="${o_del}  已删 ${n}"$'\n'
+            elif [ "$ty_keep" = 1 ]; then o_del="${o_del}  已删 ${n}（分支 ${b} 留着）"$'\n'
+            else git -C "$ROOT" branch -qD "$b"; o_del="${o_del}  已删 ${n}"$'\n'; fi
+          else n_del=$((n_del-1)); n_keep=$((n_keep+1)); o_keep="${o_keep}  留 ${n}：删的时候发现有进程在用"$'\n'; fi
+        else o_del="${o_del}  可删 ${n}$([ -n "$b" ] && printf '（分支 %s）' "$b")"$'\n'; fi;;
+      keep) n_keep=$((n_keep+1)); o_keep="${o_keep}  留 ${n}：${r}"$'\n';;
+      ask) n_ask=$((n_ask+1)); o_ask="${o_ask}  留 ${n}：${r}"$'\n';;
+    esac; done
+  if [ "$ty_yes" = 1 ]; then git -C "$ROOT" worktree prune 2>/dev/null || true; fi
+  if [ "$ty_yes" = 1 ]; then echo "收拾工作树（--yes$([ "$ty_keep" = 1 ] && printf '，本地分支留着')）："; else echo "工作树审计（只读；加 --yes 才删“可删”那一档，--keep-branches 删树留分支）："; fi
+  printf '可删 %d 个（已合入、干净）\n' "$n_del"; printf '%s' "$o_del"
+  printf '保留 %d 个（在跑、刚开、有进程占着）\n' "$n_keep"; printf '%s' "$o_keep"
+  printf '待人工确认 %d 个（没合、有没提交的）\n' "$n_ask"; printf '%s' "$o_ask" ;;
 held-recover)
   # 调度室/内部用：照 fac health 打的同一条恢复命令去收一条保留的占用（参数是登记文件）。
   # 先由调用方设置 cwd 到项目根，保证 ROOT/FD 和登记里的一致；这条命令走的还是驱动 pull（FAC_RECOVER=1、FAC_SAVE_WIP=1）
@@ -3398,7 +3431,20 @@ health)
       FAC_TMO) case "$v" in ''|*[!0-9]*) die "不丢：记录里的 FAC_TMO 不是整数，远程没动";; esac; { [ "$v" -ge 1 ] && [ "$v" -le 86400 ]; } || die "不丢：记录里的 FAC_TMO=${v} 不在 1 到 86400，远程没动";;
       FAC_DROP_SHA) { [ "${#v}" = 40 ] || [ "${#v}" = 64 ]; } && case "$v" in *[!0-9a-f]*) die "不丢：记录里的提交号不是十六进制：${v}，远程没动";; esac || die "不丢：记录里的提交号长度不对：${v}，远程没动";;
       FAC_WORKTREE) wtok=0; while IFS= read -r w; do [ -n "$w" ] && [ "$(rpath "$w")" = "$(rpath "$v")" ] && wtok=1; done < <(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
-        [ "$wtok" = 1 ] || die "不丢：记录里的工作树 ${v} 不是本项目登记的工作树，远程没动";;
+        # 验收的临时工作树（_tmp/wt-acc-*）验收完就销毁了，不在 worktree list 里，记录里的路径还指着它：路径规范（绝对、没有 . 和 .. 的段、
+        # 不穿软链接）且严格在本项目 _tmp/wt-acc-* 下才放行去收远程目录；别处的一律照旧拒。规范路径用现算的，不拿记录里的值去拼
+        if [ "$wtok" = 0 ]; then
+          acc_ok() { local p="$1" rest c rr rel; case "$p" in /*) ;; *) return 1;; esac
+            p="${p%/}"; rest="${p#/}"
+            while [ -n "$rest" ]; do case "$rest" in */*) c="${rest%%/*}"; rest="${rest#*/}";; *) c="$rest"; rest="";; esac
+              [ -n "$c" ] && [ "$c" != . ] && [ "$c" != .. ] || return 1; done
+            rr="$(rpath "$ROOT")"; rel=""
+            case "$p" in "$ROOT"/_tmp/wt-acc-?*) rel="${p#"$ROOT"/}";; "$rr"/_tmp/wt-acc-?*) rel="${p#"$rr"/}";; *) return 1;; esac
+            case "$rel" in _tmp/wt-acc-?*) ;; *) return 1;; esac
+            [ "$(rpath "$p")" = "$rr/$rel" ]; }   # 解开软链接还是它自己：中间没有软链接（_tmp 被换成链接、wt-acc-* 自己是链接，都对不上）
+          acc_ok "$v" && wtok=2
+        fi
+        [ "$wtok" != 0 ] || die "不丢：记录里的工作树 ${v} 不是本项目登记的工作树，远程没动";;
       FAC_LEASE_FILE) [ ! -e "$v" ] || case "$(rpath "$v")" in "$(rpath "$CFG/leases")/"*) ;; *) die "不丢：记录里的占用登记 ${v} 不在本机 leases 目录里，远程没动";; esac;;
       FAC_PLACE_CONNECT) cxok=0; for c in "$CFG"/ext/places/*/connect "$HERE"/places/*/connect; do [ -e "$c" ] && [ "$(rpath "$c")" = "$(rpath "$v")" ] && cxok=1; done
         [ "$cxok" = 1 ] || die "不丢：记录里的 connect ${v} 不是本机登记的场所插件带的，远程没动";;
@@ -3421,6 +3467,10 @@ health)
     esac
   done
   [ "$h_release" = 1 ] && [ "$h_holds" = 0 ] && [ "$h_full" = 0 ] && [ "$h_json" = 0 ] && h_holds=1
+  # 在子工作树（linked worktree）里跑的：提醒回主检出。git-dir 和 git-common-dir 不是同一个就是子工作树；主检出就是 ROOT（ROOT_BY_COMMON_DIR）
+  h_linked=0; h_main="$ROOT"
+  _hgd="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)"; _hgcd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  [ -n "$_hgd" ] && [ -n "$_hgcd" ] && [ "$_hgd" != "$_hgcd" ] && h_linked=1
   patrol_hi=0; patrol_drafts=0
   _patrol_counts="$(python3 -c 'import glob,json,os,sys
 p=os.path.join(sys.argv[1],"patrol")
@@ -3579,8 +3629,21 @@ print("%s\t%s\t%s" % ("true" if d.get("active") else "false", "true" if d.get("a
     fi
   fi
   unot="$(bash "$HERE/update.sh" notice 2>&1)"; if [ -n "$unot" ]; then while IFS= read -r unl; do [ -n "$unl" ] && ui_emit res yellow "$unl"; done <<<"$unot"; fi
+  if [ "$h_linked" = 1 ] && [ "$h_json" = 0 ]; then echo "提醒：现在在子工作树里（$(git rev-parse --show-toplevel 2>/dev/null || pwd)）。主检出在 ${h_main}：回到主检出目录去，在唯一的主控会话里持续迭代；子工作树只做手上那件活。"; fi
   if [ "$h_json" = 1 ]; then
-    if [ "$bad" = 1 ]; then python3 "$HERE/cli_ui.py" render --json --bad < "$ui_tmp"; else python3 "$HERE/cli_ui.py" render --json < "$ui_tmp"; fi
+    # 顶层带上 in_linked_worktree、main_checkout 两个字段：在 cli_ui 的合法 JSON 上加键再写出去，加不了（进来就不是 JSON）原样放过去
+    { if [ "$bad" = 1 ]; then python3 "$HERE/cli_ui.py" render --json --bad < "$ui_tmp"; else python3 "$HERE/cli_ui.py" render --json < "$ui_tmp"; fi; } | python3 -c 'import json,sys
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except ValueError:
+    sys.stdout.write(raw); sys.exit(0)
+if isinstance(d, dict):
+    d["in_linked_worktree"] = sys.argv[1] == "1"
+    d["main_checkout"] = sys.argv[2]
+    sys.stdout.write(json.dumps(d, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+else:
+    sys.stdout.write(raw)' "$h_linked" "$h_main"
   elif [ "$h_full" = 1 ]; then
     if [ "$bad" = 1 ]; then python3 "$HERE/cli_ui.py" render --full --bad < "$ui_tmp"; else python3 "$HERE/cli_ui.py" render --full < "$ui_tmp"; fi
   else
