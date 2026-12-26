@@ -408,6 +408,10 @@ try:
     assert run_author(job0, wt0, fd0, out0, brief).get("auto") is False
     fail_conclude(job0)
     assert not os.path.isfile(os.path.join(root, ".factory", "queue", job0, "brief.md")) and job0 not in (st.get("auto_rework") or {}), "FAC_AUTO_REWORK=0 恒不得自动入队"
+    # 关闭时主控改任务书重派：旧 auto_rework 标记也要清掉（按“本次不是自动返工轮”判断，不依赖开关开着）
+    st.setdefault("auto_rework", {})[job0] = {"hash": "旧指纹", "round": 9}
+    plan0b = run_author(job0, wt0, fd0, out0, brief + "\n主控又改一行\n")
+    assert plan0b.get("auto") is False and job0 not in (st.get("auto_rework") or {}), "关闭开关时改任务书重派也要清掉旧的 auto_rework 标记：%r" % (st.get("auto_rework"),)
     print("ARAUTOOK")
 finally:
     os.environ.pop("FAC_AUTO_REWORK", None)
