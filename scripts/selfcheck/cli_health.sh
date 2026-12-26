@@ -1223,3 +1223,175 @@ RY="$T/rdy"; git init -q --bare "$T/rdy.git"; git clone -q "$T/rdy.git" "$RY" 2>
 [ $q3 = 0 ] && [ $q4 = 0 ]; rv=$?
 [ "$rv" = 0 ] || { echo "--wt-audit A3 ready-- q1=$q1 q2=$q2 q3=$q3 q4=$q4"; tail -4 "$T/rdy-hf.out"; tail -4 "$T/rdy-main.out"; }
 ok "v015-wt-audit A3（fac ready）：独立 hotfix 工作树（SKILL.md 0.14.1、主检出 0.15.0）认出是补丁版，不拿完整测试硬闸拦（走到“还差外人审”）；主检出 0.15.0 照旧按大版本拦 $rv" $rv
+
+# 31. v015b2-garden-gates：.factory/evidence.sh 退出 0、输出非空摘要、不带路径/地址（负向核对：登记里放了私密路径和 IP，摘要里一个都不能出现；空数据也退 0）
+EV="$T/ev"; mkdir -p "$EV/scripts" "$EV/.factory" "$EV/references/plan" "$EV/_tmp/factory/j1/out-enga" "$EV/_tmp/factory/j2" "$EV/_tmp/factory/running" "$EV/_tmp/factory/queue/q9" "$HOME/.config/factory/leases" "$T/ev-empty/scripts" "$T/ev-empty/.factory"
+cp "$H/.factory/evidence.sh" "$EV/.factory/"; cp "$H/.factory/evidence.sh" "$T/ev-empty/.factory/"; printf 'x\n' > "$EV/SKILL.md"; printf '# 开工\n' > "$EV/references/plan/p.md"
+NOWIS="$(date -u +%FT%TZ)"; OLDIS="$(python3 -c 'import datetime; print((datetime.datetime.utcnow() - datetime.timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+printf '# 活\n角色：作者\n' > "$EV/_tmp/factory/j1/brief.md"; printf '# 活\n角色：验收\n' > "$EV/_tmp/factory/j2/brief.md"
+printf '124\n' > "$EV/_tmp/factory/j1/out-enga/rc"; printf 'x\n' > "$EV/_tmp/factory/queue/q9/brief.md"
+printf '%s\tj2\t验收\t%s\t%s\t%s\tt\n' "$$" "$T/r/_tmp/wt-x" "$T/o" "$(date +%s)" > "$EV/_tmp/factory/running/j2-1"
+{ printf '{"t":"%s","job":"a","engine":"enga","role":"作者","rc":124,"ph":"end","fail_kind":"timeout"}\n' "$NOWIS"
+  printf '{"t":"%s","job":"b","engine":"enga","role":"作者","rc":75,"ph":"end","fail_kind":"env"}\n' "$NOWIS"
+  printf '{"t":"%s","job":"c","engine":"engb","role":"作者","rc":0,"ph":"end"}\n' "$NOWIS"
+  printf '{"t":"%s","job":"old","engine":"enga","role":"作者","rc":255,"ph":"end"}\n' "$OLDIS"
+  printf '不是 json 的一行\n'; } > "$EV/_tmp/factory/cost.jsonl"
+printf '{"held":"远程拉不回","project":"ev","job":"j2","engine":"enga","pid":%s,"held_ts":%s,"place":"pl-x","conn":"10.1.2.3","wt":"/私密/路径/不该出现"}\n' "$$" "$(( $(date +%s) - 3600 ))" > "$HOME/.config/factory/leases/l1"
+( cd / && FAC_PROJECT_ROOT="$EV" TMPDIR="$T" bash "$EV/.factory/evidence.sh" > "$T/ev.out" 2>&1 ); a=$?
+t0=$(date +%s); ( cd / && FAC_PROJECT_ROOT="$T/ev-empty" bash "$EV/.factory/evidence.sh" > "$T/ev0.out" 2>&1 ); b=$?; t1=$(date +%s)
+eo="$(cat "$T/ev.out")"
+[ "$a" = 0 ] && [ -s "$T/ev.out" ] && has "$eo" 'rc=124 1 件' && has "$eo" 'rc=75 1 件' && has "$eo" 'rc=0 1 件' && ! has "$eo" 'rc=255' \
+  && has "$eo" '保留着的占用：本项目 1 条（登记的主人还活着的 1 条）' && has "$eo" 'j1（作者）收工 rc=124' \
+  && has "$eo" 'j2（验收）在跑' && has "$eo" '排队 1 件' && ! has "$eo" 'rc=255 1 件' && ! has "$eo" '10.1.2.3' && ! has "$eo" '/私密/' && ! has "$eo" "$T" && ! has "$eo" "$HOME" \
+  && [ "$b" = 0 ] && has "$(cat "$T/ev0.out")" '无数据' && [ $((t1 - t0)) -lt 5 ]; c=$?
+rm -rf "$HOME/.config/factory/leases" "$EV" "$T/ev-empty"
+[ "$c" = 0 ] || { echo "--evidence a=$a b=$b--"; cat "$T/ev.out" "$T/ev0.out"; }
+ok "v015b2-garden-gates：.factory/evidence.sh 退 0、摘要有近 3 天 rc 分布/主桶字节/保留占用/最近活与排队数，10 天前的行不计，登记里的 IP、私密路径、临时目录都不出现；空数据退 0 写“无数据”，5 秒内" "$c"
+
+# 32. scripts/orphans.py 缺参数、目录不存在都退 2 打中文用法、不抛 traceback；-h/--help 退 0；真仓照旧 0 孤儿
+python3 "$H/scripts/orphans.py" > "$T/or0.out" 2>&1; a=$?
+python3 "$H/scripts/orphans.py" "$T/no-such-dir" > "$T/or1.out" 2>&1; b=$?
+python3 "$H/scripts/orphans.py" -h > "$T/or2.out" 2>&1; c=$?
+python3 "$H/scripts/orphans.py" --help > "$T/or3.out" 2>&1; d=$?
+python3 "$H/scripts/orphans.py" "$H" > "$T/or4.out" 2>&1; e=$?
+[ "$a" = 2 ] && has "$(cat "$T/or0.out")" '缺仓库根目录' && has "$(cat "$T/or0.out")" '用法：python3 scripts/orphans.py' && ! has "$(cat "$T/or0.out")" 'Traceback' \
+  && [ "$b" = 2 ] && has "$(cat "$T/or1.out")" '目录不存在' && ! has "$(cat "$T/or1.out")" 'Traceback' \
+  && [ "$c" = 0 ] && [ "$d" = 0 ] && has "$(cat "$T/or3.out")" '用法：python3 scripts/orphans.py <仓库根目录>' && [ "$e" = 0 ] && [ -z "$(tr -d '\r\n' < "$T/or4.out")" ]; r=$?
+[ "$r" = 0 ] || { echo "--orphans a=$a b=$b c=$c d=$d e=$e--"; head -3 "$T/or0.out" "$T/or1.out"; }
+ok "v015b2-garden-gates：scripts/orphans.py 缺参数、目录不存在退 2 并打中文用法（无 traceback），-h/--help 退 0，本仓照旧 0 孤儿" "$r"
+
+# 33. v015b2-garden-gates：.factory/brief-check.sh 新92/新78/新68 必拦、合法写法必放、新26 只提醒不拦。
+#     在临时项目里跑（拷 brief-check.sh 和分片表），不依赖真仓主桶余量。负向核对：每条“必拦”拿掉对应那段校验就红（见 A3 撤修核对）
+BC="$T/bc"; BCR="$BC/big"; BCS="$BC/small"
+for p in "$BCR" "$BCS"; do mkdir -p "$p/.factory" "$p/scripts/selfcheck" "$p/references" "$p/assets/templates"
+  cp "$H/.factory/brief-check.sh" "$p/.factory/"; cp "$H/scripts/selfcheck/common.sh" "$p/scripts/selfcheck/"
+  for f in orphans.py boundary.py repo-check.py portability.py; do : > "$p/scripts/$f"; done; : > "$p/scripts/selfcheck/partition.py"; : > "$p/scripts/fac"; : > "$p/CHANGELOG.md"; done
+printf 'x\n' > "$BCS/SKILL.md"; printf 'x\n' > "$BCS/references/a.md"
+printf 'x\n' > "$BCR/SKILL.md"; python3 -c 'import sys; open(sys.argv[1], "w").write("字" * 12530)' "$BCR/references/big.md"   # 37590 B：主桶余 410 B
+bc_brief() { printf '角色：作者\n工作树：_tmp/wt-x\n地盘：%s\n预估：10 分 20 行\n需要：无界面\n时限：%s 分钟\n\n# 任务\n\n%s\n\n## 判据\n- A1 [测试] %s → 退出 0\n' "$1" "$2" "$4" "$3" > "$BC/$5.md"; }
+bc_run() { FAC_PROJECT_ROOT="$1" bash "$1/.factory/brief-check.sh" "$BC/$2.md" x 作者 > "$T/bc_$2.out" 2> "$T/bc_$2.err"; echo $?; }
+bc_bad=0
+P="python3 scripts/portability.py"
+bc_brief "scripts/fac" 55 "bash -c '$P a.sh b.sh'" "" p1; x="$(bc_run "$BCS" p1)"; { [ "$x" = 2 ] && has "$(cat "$T/bc_p1.out")" 'portability.py 的参数不对' && has "$(cat "$T/bc_p1.out")" 'python3 scripts/portability.py . --only <相对路径>'; } || bc_bad=1
+bc_brief "scripts/fac" 55 "$P scripts/fac --only scripts/fac" "" p2; x="$(bc_run "$BCS" p2)"; { [ "$x" = 2 ] && has "$(cat "$T/bc_p2.out")" '把文件当成了仓库根目录'; } || bc_bad=1
+bc_brief "scripts/fac" 55 "$P . --only a.sh && $P . --only scripts/fac" "" p3; x="$(bc_run "$BCS" p3)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_p3.out" ]; } || bc_bad=1
+bc_brief "scripts/fac" 55 "$P . 2>&1 | tail -3" "" p4; x="$(bc_run "$BCS" p4)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_p4.out" ]; } || bc_bad=1
+for kk in 5 6 7; do case "$kk" in 5) sc=orphans;; 6) sc=boundary;; 7) sc=repo-check;; esac   # 别拿 n 当临时变量（那是自检的计数器）
+  bc_brief "scripts/fac" 55 "python3 scripts/$sc.py && echo ok" "" "p$kk"; x="$(bc_run "$BCS" "p$kk")"; { [ "$x" = 2 ] && has "$(cat "$T/bc_p$kk.out")" "scripts/$sc.py 缺仓库根目录" && has "$(cat "$T/bc_p$kk.out")" "python3 scripts/$sc.py ."; } || bc_bad=1; done
+bc_brief "scripts/fac" 55 "python3 scripts/orphans.py . && python3 scripts/boundary.py . && python3 scripts/repo-check.py ." "" p8; x="$(bc_run "$BCS" p8)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_p8.out" ]; } || bc_bad=1
+bc_brief "scripts/selfcheck/cli_health.sh" 55 "python3 scripts/selfcheck/partition.py --check" "" p9; x="$(bc_run "$BCS" p9)"; { [ "$x" = 2 ] && has "$(cat "$T/bc_p9.out")" '裸调 scripts/selfcheck/partition.py' && has "$(cat "$T/bc_p9.out")" 'sc_shards'; } || bc_bad=1
+bc_brief "scripts/selfcheck/cli_health.sh" 55 "bash -c '. scripts/selfcheck/common.sh >/dev/null 2>&1; sc_shards' | python3 scripts/selfcheck/partition.py --dir scripts/selfcheck --check" "" p10; x="$(bc_run "$BCS" p10)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_p10.out" ]; } || bc_bad=1
+bc_brief "scripts/selfcheck/cli_health.sh" 55 "python3 scripts/selfcheck/partition.py --help" "" p11; x="$(bc_run "$BCS" p11)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_p11.out" ]; } || bc_bad=1
+bc_brief "scripts/selfcheck/cli_health.sh" 3 "./fac selfcheck --only start" "" t1; x="$(bc_run "$BCS" t1)"; { [ "$x" = 2 ] && has "$(cat "$T/bc_t1.out")" '时限 3 分钟不够跑判据点名的自检节' && has "$(cat "$T/bc_t1.out")" '366 秒'; } || bc_bad=1
+bc_brief "scripts/selfcheck/cli_health.sh" 45 "./fac selfcheck --only start" "" t2; x="$(bc_run "$BCS" t2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_t2.out" ]; } || bc_bad=1
+bc_brief "scripts/selfcheck/cli_health.sh" 55 "./fac selfcheck --only cli_health" "" t3; x="$(bc_run "$BCS" t3)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_t3.out" ]; } || bc_bad=1
+bc_brief "scripts/selfcheck/cli_health.sh" "" "./fac selfcheck --only start" "" t4; x="$(bc_run "$BCS" t4)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_t4.out" ]; } || bc_bad=1
+bc_brief "CHANGELOG.md README.md" 55 "echo ok" "发版说明写上 \`scripts/nope-ghost.py\` 修了什么，\`scripts/orphans.py\` 也提到。" c1; x="$(bc_run "$BCS" c1)"; { [ "$x" = 2 ] && has "$(cat "$T/bc_c1.out")" '发版活正文' && has "$(cat "$T/bc_c1.out")" 'scripts/nope-ghost.py' && ! has "$(cat "$T/bc_c1.out")" 'scripts/orphans.py'; } || bc_bad=1
+bc_brief "CHANGELOG.md" 55 "echo ok" "\`scripts/orphans.py\` 改了用法。" c2; x="$(bc_run "$BCS" c2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_c2.out" ]; } || bc_bad=1
+bc_brief "CHANGELOG.md scripts/new.py" 55 "echo ok" "\`scripts/new.py\` 是本轮新建。" c3; x="$(bc_run "$BCS" c3)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_c3.out" ]; } || bc_bad=1
+bc_brief "scripts/fac" 55 "echo ok" "说明里写 \`scripts/nope-ghost.py\`。" c4; x="$(bc_run "$BCS" c4)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_c4.out" ]; } || bc_bad=1
+bc_brief "references/a.md" 30 "./fac selfcheck --only gates_hard" "" w1; x="$(bc_run "$BCR" w1)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_w1.out" ] && has "$(cat "$T/bc_w1.err")" 'brief-check 提醒：主桶文字' && has "$(cat "$T/bc_w1.err")" '只剩 408 B'; } || bc_bad=1
+bc_brief "references/a.md" 30 "./fac selfcheck --only gates_hard" "" w2; x="$(bc_run "$BCS" w2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_w2.err" ]; } || bc_bad=1
+[ "$bc_bad" = 0 ] || { echo "--brief-check 新闸哪条红了--"; for f in "$T"/bc_*.out; do [ -s "$f" ] && { echo "# $f"; cut -c1-200 "$f"; }; done; echo "# w1.err"; cat "$T/bc_w1.err"; }
+ok "v015b2-garden-gates：brief-check 新92 必拦 portability.py a.sh b.sh / 文件当根 / 裸 orphans·boundary·repo-check / 裸 partition.py，必放 . --only 与管道喂表；新78 必拦过紧时限、45 分钟和不写时限放行；新68 必拦发版活 CHANGELOG 幽灵路径、既有路径和地盘内新建放行；新26 主桶余 408 B 只往 stderr 提醒不拦，余量够时不提醒" "$bc_bad"
+rm -rf "$BC"
+
+# 34. v015b2-garden-gates：fac ci . 不再拼 _tmp/.，报“主检出不支持”并提示 fac ci check 退 2；fac repo 多余目录参数退 2 并指路，--help/--json 等选项照旧透传
+bash "$F" ci . > "$T/cidot.out" 2>&1; a=$?
+bash "$F" ci ./ > "$T/cidot2.out" 2>&1; a2=$?
+bash "$F" ci nosuchwt > "$T/ciunk.out" 2>&1; a3=$?
+bash "$F" repo /tmp/bogus > "$T/repobad.out" 2>&1; b=$?
+bash "$F" repo --json /tmp/bogus > "$T/repobad2.out" 2>&1; b2=$?
+bash "$F" repo --help > "$T/repohelp.out" 2>&1; c=$?
+bash "$F" repo > "$T/repook.out" 2>&1; d=$?
+[ "$a" = 2 ] && has "$(cat "$T/cidot.out")" '主检出不支持 `fac ci <工作树>`' && has "$(cat "$T/cidot.out")" '本地预检请用 `fac ci check`' && ! has "$(cat "$T/cidot.out")" '_tmp/.' \
+  && [ "$a2" = 2 ] && has "$(cat "$T/cidot2.out")" 'fac ci check' && ! has "$(cat "$T/cidot2.out")" '_tmp/.' \
+  && [ "$a3" = 2 ] && has "$(cat "$T/ciunk.out")" '未知的 ci 子命令或不存在的工作树' && ! has "$(cat "$T/ciunk.out")" '主检出不支持' \
+  && [ "$b" = 2 ] && has "$(cat "$T/repobad.out")" 'fac repo 固定体检当前仓库，不收目录参数：/tmp/bogus' && has "$(cat "$T/repobad.out")" 'python3 scripts/repo-check.py <目录>' \
+  && [ "$b2" = 2 ] && has "$(cat "$T/repobad2.out")" '不收目录参数：/tmp/bogus' \
+  && [ "$c" = 0 ] && has "$(cat "$T/repohelp.out")" '用法：repo-check.py' \
+  && ! has "$(cat "$T/repook.out")" '不收目录参数' && has "$(cat "$T/repook.out")" '体检'; r=$?
+[ "$r" = 0 ] || { echo "--fac ci/repo a=$a a2=$a2 a3=$a3 b=$b b2=$b2 c=$c d=$d--"; cut -c1-200 "$T/cidot.out" "$T/repobad.out"; tail -2 "$T/repook.out"; }
+ok "v015b2-garden-gates：fac ci . / ./ 报“主检出不支持”并提示 fac ci check、输出里没有 _tmp/.，别的工作树照旧报未知；fac repo 多余目录参数（含夹在选项后的）退 2 并指路 repo-check.py，--help 等选项透传，不带多余参数照旧体检当前仓（退出码照旧由体检结果定）" "$r"
+
+# 35. v015b2-garden-gates：fac swept 列挂账清单——写着“待园丁 PR”没有提交号/PR 号、最近 ≥3 次巡园段落都点名的类；默认只提醒退 0 照记巡园时间，
+#     FAC_SWEPT_STRICT=1 退 1 不记；有 PR 号的不列（负向核对：把挂账条目补上 PR 号就不再列）
+mkdir -p _tmp/factory/holds "$T/wsave" 2>/dev/null; [ -f .factory/weeds.md ] && cp .factory/weeds.md "$T/wsave/weeds.md"
+{ printf '# 园子台账\n\n| 类 | 出现 | 拦法 | 状态 |\n|---|---|---|---|\n| 新77 老是回来 | 一些 | 无 | 待园丁 PR |\n| 新88 已有 PR | 一些 | 无 | 并入园丁 PR #204 |\n'
+  for i in 1 2 3 4; do printf '\n## 第 %s 次巡园 2026-12-2%s（garden-sweep-x）\n\n- **`新77`/`新88`**：本轮又见到，仍在挂账。\n' "$i" "$i"; done; } > .factory/weeds.md
+SLN="garden-sweep-0101-0000"; mkdir -p "_tmp/factory/$SLN"; printf '巡园产出\n' > "_tmp/factory/$SLN/weeds-new.md"; touch_rel -600 "_tmp/factory/$SLN/weeds-new.md"   # 巡园产出比台账旧：算读过了，才走到挂账清单
+date +%s > _tmp/factory/last-sweep; date +%s > _tmp/factory/last-said; cp _tmp/factory/last-sweep "$T/sw.before"
+FAC_SWEPT_STRICT=1 FAKE_MAIN=success TMPDIR="$T" bash "$F" swept > "$T/swstrict.out" 2>&1; a=$?
+cmp -s _tmp/factory/last-sweep "$T/sw.before"; a2=$?
+echo 1 > _tmp/factory/last-sweep   # 上一轮没记上（拨回很久以前）：默认只提醒，这一轮要照记巡园时间
+FAKE_MAIN=success TMPDIR="$T" bash "$F" swept > "$T/swnorm.out" 2>&1; b=$?
+so="$(cat "$T/swnorm.out")"; [ "$(cat _tmp/factory/last-sweep)" -gt 1 ]; b2=$?   # 这一轮真记上了新的巡园时间
+[ "$a" = 1 ] && has "$(cat "$T/swstrict.out")" '【挂账提醒】' && has "$(cat "$T/swstrict.out")" '新77' && ! has "$(cat "$T/swstrict.out")" '新88' && [ "$a2" = 0 ] \
+  && [ "$b" = 0 ] && has "$so" '【挂账提醒】台账里 1 类' && has "$so" '新77（点名 4 次）' && ! has "$so" '新88' && has "$so" '已记巡园时间' && [ "$b2" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--swept a=$a a2=$a2 b=$b b2=$b2--"; cat "$T/swstrict.out" "$T/swnorm.out" | cut -c1-200; }
+ok "v015b2-garden-gates：fac swept 把“待园丁 PR”没提交号/PR 号、最近 ≥3 次巡园都点名的类列成挂账清单：默认只提醒退 0 并照记巡园时间，FAC_SWEPT_STRICT=1 退 1 不记；带 PR 号的类不列" "$r"
+if [ -f "$T/wsave/weeds.md" ]; then cp "$T/wsave/weeds.md" .factory/weeds.md; else rm -f .factory/weeds.md; fi
+rm -rf "_tmp/factory/$SLN" "$T/wsave"
+
+# 36. v015b2-garden-gates：fac health 作者:审验在跑不足 2:1 时提醒一行（退出码不变，--json 不多字段）；配比够或没在跑时不提醒
+mkdir -p _tmp/factory/running; mv _tmp/factory/running "$T/runsave" 2>/dev/null; mkdir -p _tmp/factory/running
+mkrun() { printf '%s\t%s\t%s\t%s\t%s\t%s\tt\n' "$$" "$1" "$2" "$T/r/_tmp/wt-x" "$T/o" "$(date +%s)" > "_tmp/factory/running/$1-1"; }
+mkrun hra1 作者; mkrun hrv1 验收; mkrun hrv2 审查   # 第二个数把审查也算进去：1 作者 : 审验 2（验收 1 + 审查 1）
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health --full > "$T/hratio.out" 2>&1; a=$?
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health --json > "$T/hratio.json" 2>&1; b=$?
+rm -f _tmp/factory/running/*; mkrun hrb1 作者; mkrun hrb2 作者; mkrun hrb3 验收
+FAKE_MAIN=success TMPDIR="$T" bash "$F" health --full > "$T/hratio2.out" 2>&1; c=$?
+rm -f _tmp/factory/running/*; rmdir _tmp/factory/running; [ -d "$T/runsave" ] && mv "$T/runsave" _tmp/factory/running
+python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/hratio.json" 2>/dev/null; pj=$?
+[ "$a" = "$c" ] && has "$(cat "$T/hratio.out")" '作者:审验在跑 1:2，不足 2:1（审验 = 审查 + 验收）' && has "$(cat "$T/hratio.out")" '本仓：在跑 3 件' && [ "$b" = "$a" ] && [ "$pj" = 0 ] && ! has "$(cat "$T/hratio.json")" '不足 2:1' \
+  && has "$(cat "$T/hratio2.out")" '本仓：在跑 3 件' && ! has "$(cat "$T/hratio2.out")" '不足 2:1'; r=$?
+[ "$r" = 0 ] || { echo "--health 配比 a=$a b=$b pj=$pj c=$c--"; grep -n '作者:审验\|在跑' "$T/hratio.out" | head -5; tail -3 "$T/hratio.out"; }
+ok "v015b2-garden-gates：fac health 在跑 作者 1 : 审验 2（验收 1 + 审查 1）时提醒“作者:审验在跑 1:2，不足 2:1”（审验 = 审查 + 验收，数字对得上），提醒前后退出码相同、--json 仍是合法 JSON 且不带这行；作者 2 : 验收 1 不提醒" "$r"
+
+# 37. v015b2-garden-gates 返工：fac swept 照真实 .factory/weeds.md 的表格读——表格行只看状态列（最后一列），「出现记录」列里一串历史提交哈希不算已修的凭据；列表行只看状态那一句。
+#     状态栏写“待园丁 PR”、最近 ≥3 次巡园都点名的类列进挂账；状态栏带 PR #208 / 提交号、列表行状态后带 PR 号、点名不够 3 次的都不列
+#     （负向核对见 A3 撤修：退回扫整行的哈希，新91/新92/新97 全被「出现记录」里的历史提交抵掉，这条就红）
+mkdir -p _tmp/factory/holds "$T/wsave2" 2>/dev/null; [ -f .factory/weeds.md ] && cp .factory/weeds.md "$T/wsave2/weeds.md"
+{ printf '# 园子台账\n\n## 代码里的草\n\n| 类 | 出现记录 | 当前拦法 | 状态 |\n|---|---|---|---|\n'
+  printf '| 新91 自检自己不稳：用例互相打、看机器忙闲、靠固定等待 | (b) 471f2d2（验收单拎 12 次挂 3 次）6438d75 2f4cb16 6a8fac9 ec09451 d502a96 9188717 b5e6981 | 逐条修 | 待园丁 PR，12 次 |\n'
+  printf '| 新92 探测结果不对：机器空着判成放不下，或者反过来 | (m) 2c5beb6（宿主机收走的 CPU 算成空闲）<br>(b) 192bc25 994af27 e0ec2e9 89ddf1d 969d7ae cfd1b59 e8b4a1c | 各处各修 | 待园丁 PR，11 条 |\n'
+  printf '| 新93 状态栏带 PR 号 | (b) 192bc25 cb04c46 f231b03 858e058 c87d6ef | 已开 PR | 待园丁 PR，PR #208 |\n'
+  printf '| 新94 状态栏带提交号 | (b) 407db9b 8307969 afe7988 | 已推 | 待园丁 PR，已推提交 a1b2c3d |\n'
+  printf '| 新95 只点名两次 | (b) 192bc25 cb04c46 | 无 | 待园丁 PR |\n'
+  printf -- '\n- **`新97` 替身不像真的**（192bc25 cb04c46 f231b03 那几次）：待园丁 PR，8 次；另见 407db9b 那次的复盘\n'
+  printf -- '- **`新98` 提交说明是整份工人报告**（159938b、360ee58）：待园丁 PR，已合 PR #210\n'
+  for i in 1 2 3 4; do printf '\n## 第 %s 次巡园 2026-12-2%s（garden-sweep-x）\n\n- **`新91`/`新92`/`新93`/`新94`/`新97`/`新98`**：本轮又见到，仍在挂账。\n' "$i" "$i"
+    [ "$i" -le 2 ] && printf -- '- **`新95`**：本轮又见到，仍在挂账。\n'; done; } > .factory/weeds.md
+SLN2="garden-sweep-0101-0000"; mkdir -p "_tmp/factory/$SLN2"; printf '巡园产出\n' > "_tmp/factory/$SLN2/weeds-new.md"; touch_rel -600 "_tmp/factory/$SLN2/weeds-new.md"   # 巡园产出比台账旧：算读过了，才走到挂账清单
+date +%s > _tmp/factory/last-sweep; date +%s > _tmp/factory/last-said
+sw2() { FAC_SWEPT_STRICT=1 FAKE_MAIN=success TMPDIR="$T" bash "$F" swept > "$T/sw2.out" 2>&1; echo $?; }
+a="$(sw2)"; cp "$T/sw2.out" "$T/sw2a.out"; so="$(cat "$T/sw2a.out")"
+python3 - .factory/weeds.md <<'PYW'   # 状态栏补上 PR 号 / 提交号（三处都要换到，少一处就停）
+import sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read()
+for old, new in (("| 待园丁 PR，12 次 |", "| 待园丁 PR，PR #208 已开 |"), ("| 待园丁 PR，11 条 |", "| 待园丁 PR，已推提交 e0ec2e9 |"), ("：待园丁 PR，8 次；", "：待园丁 PR，已合 PR #211；")):
+    assert s.count(old) == 1, (old, s.count(old)); s = s.replace(old, new)
+open(p, "w", encoding="utf-8").write(s)
+PYW
+b="$(sw2)"; so2="$(cat "$T/sw2.out")"
+[ "$a" = 1 ] && has "$so" '【挂账提醒】台账里 3 类' && has "$so" '新91（点名 4 次）' && has "$so" '新92（点名 4 次）' && has "$so" '新97（点名 4 次）' \
+  && ! has "$so" '新93' && ! has "$so" '新94' && ! has "$so" '新95' && ! has "$so" '新98' && [ "$b" = 0 ] && ! has "$so2" '挂账提醒' && has "$so2" '已记巡园时间'; r=$?
+[ "$r" = 0 ] || { echo "--swept 表格列 a=$a b=$b--"; cut -c1-220 "$T/sw2a.out" "$T/sw2.out"; }
+ok "v015b2-garden-gates 返工：fac swept 照真实台账表格读，表格行只看状态列，「出现记录」里一串历史提交哈希不再抵掉挂账：状态栏“待园丁 PR”、最近 4 次巡园都点名的新91/新92 和列表行的新97 列进挂账清单；状态栏带 PR #208（新93）、带提交号（新94）、点名不够 3 次（新95）、列表行状态后带 PR 号（新98）的不列；状态栏补上 PR 号 / 提交号后退 0 不再报" "$r"
+if [ -f "$T/wsave2/weeds.md" ]; then cp "$T/wsave2/weeds.md" .factory/weeds.md; else rm -f .factory/weeds.md; fi
+rm -rf "_tmp/factory/$SLN2" "$T/wsave2"
+
+# 38. v015b2-garden-gates 返工：.factory/evidence.sh 保留占用里“最久的一条”取 held_ts 最早的那条（不是最新的）；idle（工人停干净、只剩远程目录）的登记不算“主人还活着”，
+#     单列“只剩目录待收 idle N 条”；主人已死的也不算；别的项目的只进“本机全部项目”。负向核对见 A3 撤修：退回 max(oldest, ts)，“最久”就成了 1 分钟那条，这条就红
+EV2="$T/ev2"; mkdir -p "$EV2/scripts" "$EV2/.factory" "$HOME/.config/factory/leases"; cp "$H/.factory/evidence.sh" "$EV2/.factory/"
+NOW2="$(date +%s)"
+printf '{"held":"拉不回","project":"ev2","job":"jo","pid":%s,"held_ts":%s}\n' "$$" "$((NOW2 - 86400))" > "$HOME/.config/factory/leases/l-old"
+printf '{"held":"拉不回","project":"ev2","job":"jn","pid":%s,"held_ts":%s}\n' "$$" "$((NOW2 - 60))" > "$HOME/.config/factory/leases/l-new"
+printf '{"held":"只剩目录","project":"ev2","job":"ji","pid":%s,"held_ts":%s,"idle":true}\n' "$$" "$((NOW2 - 600))" > "$HOME/.config/factory/leases/l-idle"   # pid 还活着也不算：idle 的主人早停了
+printf '{"held":"没人管","project":"ev2","job":"jd","pid":2147483647,"held_ts":%s}\n' "$((NOW2 - 300))" > "$HOME/.config/factory/leases/l-dead"   # 这个进程号不存在：主人已死
+printf '{"held":"别的项目","project":"other","job":"jx","pid":%s,"held_ts":%s}\n' "$$" "$((NOW2 - 30))" > "$HOME/.config/factory/leases/l-other"
+( cd / && FAC_PROJECT_ROOT="$EV2" TMPDIR="$T" bash "$EV2/.factory/evidence.sh" > "$T/ev2.out" 2>&1 ); a=$?
+[ "$a" = 0 ] && has "$(cat "$T/ev2.out")" '保留着的占用：本项目 4 条（登记的主人还活着的 2 条，只剩目录待收 idle 1 条）；本机全部项目 5 条，最久的一条保留了 24 小时'; r=$?
+[ "$r" = 0 ] || { echo "--evidence 最久/idle a=$a--"; grep -n '保留着的占用' "$T/ev2.out" | cut -c1-200; }
+ok "v015b2-garden-gates 返工：.factory/evidence.sh 保留占用里“最久的一条”取 held_ts 最早的（24 小时前那条，不是 1 分钟前的）；idle 的登记不算“主人还活着”、单列“只剩目录待收 idle 1 条”，主人已死的也不算，别的项目的只进“本机全部项目”" "$r"
+rm -rf "$HOME/.config/factory/leases" "$EV2"
