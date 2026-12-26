@@ -11,12 +11,15 @@
 | 本机命令行 × `fac hook claim --session-id <id> [--ttl-s <秒>] [--force]`、`fac hook unclaim`（同 `claim --clear`）：主管会话归属 `.factory/pump/lead-session.json` | 本文件覆盖 |
 | 本机命令行 × `fac hook heartbeat --state working\|idle [--session-id <id>]`：主幕僚心跳 `.factory/pump/lead-heartbeat.json`，`working` 且带 `--session-id` 才让归属生效 | 本文件覆盖 |
 | 本机命令行 × 队空水位线拦截：在跑/排队/未读都是 0、监听没在跑，而主检出 `fulltest.tsv` 的成品水位线落后于非文档直推时，`fac hook stop` 同样拦下要 `fac fulltest --tier auto` | 本文件覆盖 |
+| 本机命令行 × 合批持锁窗口豁免：主工作树 `_tmp/factory/land.lock` 正被 `fac land` / `land --batch` 独占持有时，队空的 Stop 钩子不按水位线拦，`fac hook status` 显示“合批中：是”；撤锁后照常拦 | 本文件覆盖（`scripts/selfcheck/wakehook.sh`） |
 | 本机命令行 × 工人 linked worktree 豁免：root 只按 `resolve_root(args.root, payload)` 落脚（不再归一到主检出），不含 `.factory/queue`/`.factory/pump` 的工人工作树一律判“不在工厂项目”输出 `{}` 退 0 | 本文件覆盖（`scripts/selfcheck/wakehook.sh`） |
 | 真 Antigravity / Claude Code 运行时 × Stop 钩子回调 | 替身盖不住，要真机复验 |
 
 ## 怎么到这里
 
 工厂项目（有 `.factory/queue` 或 `.factory/pump`）的主管会话结束时，Antigravity 的 `hooks.json`（顶层键 `fac-wake-guard`）或 Claude Code 的 `settings.json`（`hooks.Stop`）会调用 `fac hook stop`。判断只读：监听是否活着看 `pump.listener_alive`（`.factory/pump/listener.json` 的 PID 必须是活着的 pump.py），在跑件数、排队件数、未读叫醒条数读项目现状，不改 `state.json` / `events.read`。主管会话归属（`fac hook claim`）有效、带同会话的新鲜 `working` 心跳、且当前 payload 会话号与归属不同时才放行旁观者（输出 `{}`）；归属或心跳缺失/过期/对不上、payload 无会话号一律照常检查。
+
+队空时的水位线拦截还有一道合批窗口豁免：`fac land` / `land --batch` 等 CI、合并期间队列常是空的，所以主工作树的 `_tmp/factory/land.lock` 正被独占持有时，Stop 钩子先不按水位线拦，`fac hook status` 显示“合批中：是”。判“正被持有”靠对 `land.lock` 做一次 `LOCK_SH | LOCK_NB` 共享非阻塞探锁：只和 `fac land` 的独占锁（`flock -n 9`）冲突，并发的 `hook status` / `hook stop` 只读探针互相不争锁。豁免只放水位线这一支，未读叫醒和 `running/queued` 的失联告警照常拦。
 
 ## 怎么操作
 
@@ -45,5 +48,6 @@ FAC_WAKE_GRACE_S=60 bash "$FACTORY_ROOT/scripts/fac" hook stop --format plain   
 - `listener.json` 里的 PID 死了、或正常到点退出后 `listener.json` 被删只留 `listener.last.json`，默认都不放行：Stop 钩子换棒宽限默认关闭（0 秒），旧泵 10 秒前刚退出也立刻拦。只有显式设正数 `FAC_WAKE_GRACE_S` 才有宽限窗口，超过宽限或出现未读事件马上拦。
 - `plain` 触发退 2、正常/宽限放行退 0；`agy` / `claude` 的触发输出严格只有 `decision` 和 `reason` 两个字段。
 - 队空水位线拦截只在主管侧成立：`is_factory(root)` 为真（有 `.factory/queue` 或 `.factory/pump`）且没被别的触发条件命中时，才用 `fulltest.project_root(root)` 去查主检出的 `waterline_active` / `waterline_data`；水位线落后的提示带 `需要 L3 成品验 → fac fulltest --tier auto`（`waterline_data` 的 `reason` 里已经写了“需要 <档位> 成品验”就不再补一遍）。工人 linked worktree 里没有这两个目录，永远走“不在工厂项目”放行，绝不被主检出的水位线误拦。
+- “合批中”严格 fail-closed：只有探锁明确报“被占”（`EAGAIN` / `EWOULDBLOCK`）才算合批中；`EACCES`、`EPERM` 和别的任何错误，`land.lock` 是软链接、不可读、打不开、没有这个文件，一律算“否”（照常按水位线拦），残留的无主 `land.lock` 也不算。探锁只以只读打开锁文件、探完即放，不写它一个字节。
 - `--separate-git-dir` 仓（`.git` 是文件、指向外部 git 目录）下 `fulltest.project_root` 仍解析到真主工作树，而不是 gitdir 上一级，所以 `fac hook stop` 的水位线拦截照常命中主工作树；这条由 `scripts/selfcheck/wakehook.sh` 23b 样本（真仓夹具）覆盖。
 - 安装/卸载保留文件里别的钩子和全部字段，不打印敏感内容；`fac hook status` 发现入口路径不存在会提示重新 `fac hook install`。

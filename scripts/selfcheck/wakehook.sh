@@ -1717,6 +1717,126 @@ for root, tag in ((R, "主检出"), (W, "主管 linked")):
     for fmt in ("agy", "claude", "plain"):
         expect_blocked(root, fmt, label=tag)
 
+land_lock = os.path.join(R, "_tmp", "factory", "land.lock")
+chk(not os.path.lexists(land_lock), "夹具不应预先有 land.lock")
+for fmt in ("agy", "claude", "plain"):
+    expect_blocked(R, fmt, label="无 land.lock")
+os.makedirs(os.path.dirname(land_lock), exist_ok=True)
+with open(land_lock, "w", encoding="utf-8"):
+    pass
+for fmt in ("agy", "claude", "plain"):
+    expect_blocked(R, fmt, label="残留无主 land.lock")
+
+
+def hold_land_lock(path):
+    import time
+    seq = getattr(hold_land_lock, "seq", 0) + 1
+    hold_land_lock.seq = seq
+    ready = os.path.join(BASE, "land-lock-ready-{}-{}".format(os.getpid(), seq))
+    try:
+        os.unlink(ready)
+    except FileNotFoundError:
+        pass
+    code = ("import fcntl,sys\n"
+            "f=open(sys.argv[1], 'a+b')\n"
+            "fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
+            "with open(sys.argv[2], 'w', encoding='utf-8') as g:\n"
+            "    g.write('ready')\n"
+            "sys.stdin.read()\n")
+    p = subprocess.Popen([sys.executable, "-c", code, path, ready], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if p.poll() is not None:
+            break
+        try:
+            with open(ready, encoding="utf-8") as f:
+                if f.read() == "ready":
+                    return p
+        except OSError:
+            pass
+        time.sleep(0.02)
+    if p.poll() is None:
+        p.terminate()
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait(timeout=5)
+    err = p.stderr.read() if p.stderr else ""
+    raise SystemExit("没过：land.lock 持锁子进程没起来：%s" % err)
+
+
+def release_land_holder(p):
+    if p.poll() is None:
+        p.terminate()
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait(timeout=5)
+
+
+def expect_land_window_open(root, fmt, label=""):
+    p = stop(root, fmt)
+    body = p.stdout.strip()
+    if fmt == "plain":
+        chk(p.returncode == 0 and "正常：没有在跑/排队" in body,
+            "%s plain 合批等待窗口应放行：rc=%s out=%s err=%s" % (label, p.returncode, body, p.stderr.strip()))
+    else:
+        chk(p.returncode == 0 and body == "{}",
+            "%s %s 合批等待窗口应放行 {}：rc=%s out=%s err=%s" % (label, fmt, p.returncode, body, p.stderr.strip()))
+
+
+holder = hold_land_lock(land_lock)
+try:
+    for fmt in ("agy", "claude", "plain"):
+        expect_land_window_open(R, fmt, label="持有 land.lock")
+    expect_land_window_open(W, "agy", label="主管 linked 持有 land.lock")
+    st = run("bash", F, "hook", "status", "--root", R, ok=False)
+    chk(st.returncode == 0 and "合批中：是" in st.stdout,
+        "持有 land.lock 时 hook status 应标合批中：rc=%s out=%s" % (st.returncode, st.stdout))
+finally:
+    release_land_holder(holder)
+for fmt in ("agy", "claude", "plain"):
+    expect_blocked(R, fmt, label="释放 land.lock 后")
+st = run("bash", F, "hook", "status", "--root", R, ok=False)
+chk(st.returncode == 0 and "合批中：否" in st.stdout,
+    "释放 land.lock 后 hook status 应标未合批：rc=%s out=%s" % (st.returncode, st.stdout))
+
+holder = hold_land_lock(land_lock)
+try:
+    import time
+    evdir = os.path.join(R, ".factory", "pump")
+    os.makedirs(evdir, exist_ok=True)
+    row = {"id": 1, "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+           "job": "", "reason": "自检测试", "action": "看一眼"}
+    with open(os.path.join(evdir, "events.jsonl"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    try:
+        os.unlink(os.path.join(evdir, "events.read"))
+    except FileNotFoundError:
+        pass
+    for fmt in ("agy", "claude", "plain"):
+        p = stop(R, fmt)
+        text = p.stdout.strip()
+        if fmt == "plain":
+            chk(p.returncode == 2 and "无人接听" in text and "未读叫醒 1 条" in text,
+                "持有 land.lock 但有未读叫醒，plain 仍应拦：rc=%s out=%s" % (p.returncode, text))
+        else:
+            chk(p.returncode == 0, "持有 land.lock 但有未读叫醒，%s 应退 0：rc=%s" % (fmt, p.returncode))
+            data = json.loads(text)
+            want = "continue" if fmt == "agy" else "block"
+            chk(data.get("decision") == want and "未读叫醒 1 条" in data.get("reason", ""),
+                "持有 land.lock 但有未读叫醒，%s 仍应拦：%r" % (fmt, data))
+finally:
+    release_land_holder(holder)
+    for name in ("events.jsonl", "events.read"):
+        try:
+            os.unlink(os.path.join(R, ".factory", "pump", name))
+        except FileNotFoundError:
+            pass
+
 # 防死循环与总开关先放行，不碰水位线。
 expect_empty(W, "claude", extra={"stop_hook_active": True}, label="stop_hook_active")
 expect_empty(W, "agy", env_extra={"FAC_NO_WAKE_HOOK": "1"}, label="FAC_NO_WAKE_HOOK")
@@ -1753,7 +1873,7 @@ expect_empty(W, "agy", label="linked 未启用仓")
 print("wakehook waterline ok")
 PYWLSTOP
 r=$?; [ $r = 0 ] || cat "$T/wlstop.out"
-ok "Stop 钩子水位线：工人 linked worktree（无 .factory/queue、.factory/pump）在主管有在跑/排队且无监听时 agy/claude/plain 一律放行 {} 退 0、两边零写盘，同一时刻主检出照旧拦（叫醒守卫，队空后改水位线拦）；主管在含 .factory/pump 的 linked worktree 队空、主检出水位线落后非文档直推时正常拦（agy continue/claude block/plain 退 2）并透出补救命令；纯文档、水位线已齐、未启用仓、旁观会话、stop_hook_active、FAC_NO_WAKE_HOOK 照旧放行 {} 且零写盘" $r
+ok "Stop 钩子水位线：工人 linked worktree（无 .factory/queue、.factory/pump）在主管有在跑/排队且无监听时 agy/claude/plain 一律放行 {} 退 0、两边零写盘，同一时刻主检出照旧拦（叫醒守卫，队空后改水位线拦）；主管在含 .factory/pump 的 linked worktree 队空、主检出水位线落后非文档直推时正常拦（agy continue/claude block/plain 退 2）并透出补救命令；无锁或残留无主 land.lock 不豁免，真持锁的 land/land --batch 等待窗口放行、释放即恢复拦截，持锁且有未读叫醒仍拦；纯文档、水位线已齐、未启用仓、旁观会话、stop_hook_active、FAC_NO_WAKE_HOOK 照旧放行 {} 且零写盘" $r
 
 
 # 23b. v014-b5 第 2 轮回归：--separate-git-dir 真仓。Git 把独立 gitdir 当成首条主工作树报，
@@ -1885,6 +2005,293 @@ print("wakehook separate-git-dir ok")
 PYWLSEP
 r=$?; [ $r = 0 ] || cat "$T/wlsep.out"
 ok "--separate-git-dir 真仓：fulltest.project_root 落在真主工作树（不是独立 gitdir、也不是它的上一级），普通仓口径不变；hook stop 在跑无监听三格式照常拦、队空水位线落后非文档直推照常拦并透出补救命令；fulltest waterline 与 fac health 的水位线行也读对根" $r
+
+# 23c. v015-b2 返工回归：land.lock 探测收口。a) 探锁用 LOCK_SH 非阻塞共享锁：两个进程同时连续调 hook.land_active，
+#      没有独占持有者时全部判“没有”、0 次误报；另一个进程常驻持 LOCK_SH（等于一个并发只读探针正卡在探锁里）也判“没有”，
+#      只有独占持有（fac land 的 flock -n 9）才判“合批中”，hook status 跟着显示是/否。
+#      b) 严格 fail-closed：flock 抛 EACCES/EPERM/别的 errno/非 OSError 一律判“没有”，只有 EAGAIN/EWOULDBLOCK 才判“合批中”；
+#      软链接、不可读、没有 root、没有锁文件、残留无主锁都判“没有”；探完锁文件一个字节没动。
+python3 - "$H" "$F" "$T/landprobe-fixture" > "$T/landprobe.out" 2>&1 <<'PYLANDPROBE'
+import errno
+import fcntl
+import hashlib
+import os
+import select
+import shutil
+import subprocess
+import sys
+import time
+
+H, F, BASE = sys.argv[1], sys.argv[2], sys.argv[3]
+SCRIPTS = os.path.join(H, "scripts")
+sys.path.insert(0, SCRIPTS)
+import hook  # land_active 的真正实现；下面只把 fulltest.project_root 换成同值的直接返回（省掉每次探根的 git 子进程，不在被测范围）
+
+
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+
+
+def run(*a, cwd=None, env=None):
+    return subprocess.run(list(a), cwd=cwd, capture_output=True, text=True, timeout=60, env=env)
+
+
+os.makedirs(BASE, exist_ok=True)
+R = os.path.join(BASE, "main")
+shutil.rmtree(R, ignore_errors=True)
+run("git", "init", "-q", R)
+lock = os.path.join(R, "_tmp", "factory", "land.lock")
+os.makedirs(os.path.dirname(lock), exist_ok=True)
+os.makedirs(os.path.join(R, ".factory", "pump"), exist_ok=True)
+real_root = hook.fulltest.project_root
+chk(real_root(R) == R, "夹具的 project_root 应落在自己：%s" % real_root(R))
+
+
+def same_root(root=None):
+    return R if root == R else real_root(root)
+
+
+hook.fulltest.project_root = same_root
+
+
+def fingerprint(path):
+    st = os.stat(path)
+    with open(path, "rb") as f:
+        return (st.st_size, st.st_mtime_ns, hashlib.sha256(f.read()).hexdigest())
+
+
+HOLD = ("import fcntl,sys\n"
+        "f=open(sys.argv[1], 'rb')\n"
+        "fcntl.flock(f.fileno(), int(sys.argv[2]))\n"
+        "sys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+        "sys.stdin.read()\n")
+
+
+def hold(mode, path=lock):
+    """另起一个进程在这个锁文件上常驻持锁：LOCK_EX 等于 fac land 的 flock -n 9，LOCK_SH 等于一个并发只读探针正卡在探锁里。"""
+    p = subprocess.Popen([sys.executable, "-c", HOLD, path, str(mode)], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    ready, _w, _x = select.select([p.stdout], [], [], 20)
+    if not ready or p.stdout.readline().strip() != "ready":
+        raise SystemExit("没过：持锁子进程没起来：" + not_ready(p))
+    return p
+
+
+def release(p):
+    try:
+        if p.poll() is None:
+            p.stdin.close()   # 子进程读到 EOF 正常退出，锁随它一起放掉
+            p.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        p.terminate()
+        p.wait(timeout=20)
+
+
+def not_ready(p):
+    """子进程没报 ready：先结束它再读报错。它还活着时读 stderr 会一直等下去（父等子、子等父）。"""
+    try:
+        if p.poll() is None:
+            p.kill()
+            p.wait(timeout=20)
+        return p.stderr.read()
+    except Exception as e:   # 读不到报错也不能卡住，把异常名报出来
+        return type(e).__name__
+
+
+def wait_held():
+    """等持锁真生效（等状态，不等时间）。"""
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if hook.land_active(R):
+            return
+        time.sleep(0.02)
+    raise SystemExit("没过：持锁子进程起了但 land_active 一直判没有")
+
+
+HAMMER = ("import sys\n"
+          "sys.path.insert(0, sys.argv[1])\n"
+          "import hook\n"
+          "R, n = sys.argv[2], int(sys.argv[3])\n"
+          "hook.fulltest.project_root = lambda root=None: R\n"
+          "sys.stdout.write('ready\\n'); sys.stdout.flush()\n"
+          "sys.stdin.read()\n"
+          "hits = 0\n"
+          "for _ in range(n):\n"
+          "    if hook.land_active(R):\n"
+          "        hits += 1\n"
+          "print(hits)\n")
+
+
+def hammer(n, label):
+    """两个进程报了 ready 才一起放行，各自连续调 n 次 hook.land_active(R)，返回各自判成“合批中”的次数。"""
+    ps = []
+    try:
+        for _ in range(2):
+            p = subprocess.Popen([sys.executable, "-c", HAMMER, SCRIPTS, R, str(n)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            ps.append(p)
+            ready, _w, _x = select.select([p.stdout], [], [], 20)
+            if not ready or p.stdout.readline().strip() != "ready":
+                raise SystemExit("没过：%s 探针子进程没起来：%s" % (label, not_ready(p)))
+        for p in ps:
+            p.stdin.write("go\n")
+            p.stdin.flush()
+        hits = []
+        for p in ps:
+            rc, out, err = finish(p)
+            chk(rc == 0, "%s 探针子进程没跑完：rc=%s err=%s" % (label, rc, err))
+            hits.append(int(out.strip()))
+        return hits
+    finally:
+        for p in ps:
+            release(p)
+
+
+def finish(p):
+    """关掉 stdin 让子进程跑到头，收它的输出和退出码（communicate 会去 flush 已经关掉的 stdin，用不了）。"""
+    if p.poll() is None:
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    out = p.stdout.read() if p.stdout else ""
+    err = p.stderr.read() if p.stderr else ""
+    p.wait(timeout=120)
+    return p.returncode, out, err
+
+
+def status_line():
+    p = run("bash", F, "hook", "status", "--root", R)
+    for line in p.stdout.splitlines():
+        if line.startswith("合批中："):
+            return line
+    raise SystemExit("没过：hook status 没有合批中这一行：rc=%s out=%s err=%s" % (p.returncode, p.stdout, p.stderr))
+
+
+# 没有锁文件、没有 root：判没有。
+chk(not os.path.lexists(lock), "夹具不应预先有 land.lock")
+chk(hook.land_active(R) is False, "没有 land.lock 应判没有")
+chk(hook.land_active(None) is False, "没有 root 应判没有")
+
+# 残留无主的 land.lock：判没有。
+with open(lock, "wb") as f:
+    f.write(b"stale\n")
+chk(hook.land_active(R) is False, "残留无主 land.lock 应判没有")
+
+# 不可读（000）：打不开就判没有，不绕、不报错。
+os.chmod(lock, 0)
+try:
+    got = hook.land_active(R) if os.geteuid() != 0 else False
+finally:
+    os.chmod(lock, 0o644)
+chk(got is False, "land.lock 不可读应判没有")
+
+# 软链接：即使指过去的文件正被独占持有，也不跟过去，判没有。
+real = os.path.join(BASE, "real.lock")
+with open(real, "wb") as f:
+    f.write(b"real\n")
+os.unlink(lock)
+os.symlink(real, lock)
+hp = hold(fcntl.LOCK_EX, real)
+try:
+    chk(hook.land_active(R) is False, "land.lock 是软链接时应判没有（不跟到被独占持有的真文件）")
+finally:
+    release(hp)
+os.unlink(lock)
+os.unlink(real)
+with open(lock, "wb") as f:
+    f.write(b"stale\n")
+before = fingerprint(lock)   # 下面所有探测（共享/独占持有、flock(1)、探针并发）都以它为准：锁文件一个字节不能动
+
+# a) 并发共享探针不互打：两个进程同时连续调，没有独占持有者时全是 False、0 次误报。
+#    说明：自由对跑撞不出那零点几微秒的持锁窗口（独占探锁下 8 个进程各 10 万次也是 0 误报），这条只当守卫；
+#    撤回 LOCK_SH 必红的是下面“另一个进程常驻持共享锁”的两条（独占探锁下它们每次都判成合批中）。
+N = 2000
+chk(hammer(N, "无持有者") == [0, 0], "两个并发探针在没人持锁时互相误报了合批中")
+
+# 另一个进程常驻持 LOCK_SH（并发只读探针卡在探锁里）：共享锁之间不冲突，仍判没有；status 也说否。
+sh = hold(fcntl.LOCK_SH)
+try:
+    chk(hook.land_active(R) is False, "另一个进程只持共享锁时应判没有（并发只读探针不算合批）")
+    chk(status_line() == "合批中：否", "另一个进程只持共享锁时 status 应标否")
+    chk(hammer(N, "共享持有者") == [0, 0], "共享持有者在时两个并发探针互相误报了合批中")
+finally:
+    release(sh)
+
+# 独占持有（fac land 的语义）才判合批中；status 标是。
+ex = hold(fcntl.LOCK_EX)
+try:
+    wait_held()
+    chk(hook.land_active(R) is True, "另一个进程持独占锁时应判合批中")
+    chk(status_line() == "合批中：是", "另一个进程持独占锁时 status 应标是")
+finally:
+    release(ex)
+chk(hook.land_active(R) is False, "独占锁释放后应判没有")
+
+# 真 flock(1) 命令持锁（fac land 用的就是它）：同样判合批中；退出后恢复。
+if shutil.which("flock"):
+    fp = subprocess.Popen(["flock", lock, "-c", "cat"], stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_held()
+        chk(hook.land_active(R) is True, "flock(1) 持锁时应判合批中")
+    finally:
+        release(fp)
+    chk(hook.land_active(R) is False, "flock(1) 退出后应判没有")
+else:
+    print("没装 flock(1)，跳过 flock(1) 持锁这一条")
+
+# b) EACCES 等一律 fail-closed：只有 EAGAIN/EWOULDBLOCK 才判合批中。
+real_flock = fcntl.flock
+SHARE = fcntl.LOCK_SH | fcntl.LOCK_NB
+for code, text, want in ((errno.EACCES, "Permission denied", False),
+                         (errno.EPERM, "Operation not permitted", False),
+                         (errno.EBADF, "Bad file descriptor", False),
+                         (errno.EINVAL, "Invalid argument", False),
+                         (errno.EAGAIN, "Resource temporarily unavailable", True),
+                         (errno.EWOULDBLOCK, "Operation would block", True)):
+    calls = []
+
+    def fake(fd, op, code=code, text=text, calls=calls):
+        calls.append(op)
+        raise OSError(code, text)
+
+    fcntl.flock = fake
+    try:
+        got = hook.land_active(R)
+    finally:
+        fcntl.flock = real_flock
+    chk(calls == [SHARE], "flock 报 %s 时应只探一次 LOCK_SH|LOCK_NB，实际 %r" % (errno.errorcode[code], calls))
+    chk(got is want, "flock 报 %s 时应判 %s，实际 %s" % (errno.errorcode[code], want, got))
+
+
+def boom(fd, op):
+    raise RuntimeError("探锁崩了")
+
+
+fcntl.flock = boom
+try:
+    got = hook.land_active(R)
+finally:
+    fcntl.flock = real_flock
+chk(got is False, "flock 抛别的异常时应判没有，实际 %s" % got)
+
+# 探到了空锁：放掉再退，不留着共享锁挡 fac land。
+calls = []
+fcntl.flock = lambda fd, op: calls.append(op)
+try:
+    got = hook.land_active(R)
+finally:
+    fcntl.flock = real_flock
+chk(got is False and calls == [SHARE, fcntl.LOCK_UN], "探到空锁应 LOCK_UN 后判没有，实际 %s %r" % (got, calls))
+
+after = fingerprint(lock)
+chk(after == before, "探锁改动了 land.lock：之前 %r 之后 %r" % (before, after))
+print("wakehook landprobe ok")
+PYLANDPROBE
+r=$?; [ $r = 0 ] || cat "$T/landprobe.out"
+ok "land.lock 探测·并发共享探针：两个进程同时各连续调 2000 次 hook.land_active，没人持锁、或有并发进程常驻持共享锁时全判“没有”、0 次误报；只持共享锁不算合批中（status 标否），独占持有（python LOCK_EX、真 flock(1)）才判“合批中”（status 标是），释放即恢复；严格 fail-closed：flock 抛 EACCES/EPERM/EBADF/EINVAL 或别的异常一律判“没有”，只有 EAGAIN/EWOULDBLOCK 才判“合批中”，每次只探一次 LOCK_SH|LOCK_NB、探到空锁先 LOCK_UN；没有锁文件、没有 root、残留无主锁、不可读、软链接（真文件正被独占持有也不跟）都判“没有”，探完锁文件内容/mtime 不变" $r
 
 # wakes 单例覆写回归
 python3 - "$T" "$H/scripts" <<'PY' > "$T/wk-singleton.out" 2>&1
