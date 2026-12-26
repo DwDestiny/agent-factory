@@ -6,7 +6,8 @@ Input:  项目根（缺省当前 git 仓库）；--ver/--account/--engine/--tier
         fulltest status [--sha/--ver] [--json]；内部 gate/waterline/verify-must-walk 给 fac ready、health 和验收复用。
 Output: 任务书写到 _tmp/factory/fulltest/brief.md（默认走 fac add 入队；--dry-run 只打印/落盘不入队）；
         必走清单原子写到 _tmp/factory/fulltest/must-walk.json，并在安全时同步一份到工作树 _ref/fulltest/must-walk.json 给远程打工机兜底
-        （写以前先把 /_ref/ 写进这棵工作树的 info/exclude，不让 git status 变脏；只有要求了清单、又没有 _tmp/factory 的远端沙箱才回退读它）；
+        （写以前先把 /_ref/ 写进这棵工作树的 info/exclude，不让 git status 变脏；没有 _tmp/factory 的远端沙箱：要求了清单就回退读它，
+        按模板原命令自检、没带 --must-walk 时副本记的提交号对得上要核的提交也自动按它核；主检出和本地夹具绝不回退）；
         核验结果写 _tmp/factory/fulltest.tsv（旧 8 列兼容；分级/带链路元数据的新记录 11 列）。
 Pos:     scripts/fac 的 fulltest 分支调用；任务书模板在 assets/examples/brief-fulltest.md。
 """
@@ -26,7 +27,6 @@ TSV_NAME = os.path.join("_tmp", "factory", "fulltest.tsv")
 BRIEF_REL = os.path.join("_tmp", "factory", "fulltest", "brief.md")
 MUST_WALK_REL = os.path.join("_tmp", "factory", "fulltest", "must-walk.json")
 REF_MUST_WALK_REL = os.path.join("_ref", "fulltest", "must-walk.json")
-REF_EXCLUDE_LINE = "/_ref/"
 LEDGER_REL = os.path.join("_tmp", "factory")
 TIER_ORDER = {"L1": 1, "L2": 2, "L3": 3}
 ASSERTION_TYPES = ("ui_hard", "e2e_flow", "cli_exec", "restart_persist")
@@ -399,25 +399,10 @@ def _ref_must_walk_candidate(root, create=False):
 
 
 def exclude_ref_dir(root):
-    """把 /_ref/ 写进 info/exclude（路径问 git 要：普通仓给相对工作树的路径，linked worktree 给公共 git 目录下的绝对路径，都按它给的写；
-    已有这一行就不重复写）。
+    """把 /_ref/ 写进 info/exclude。codegraph_brief 往工作树 _ref 写只读参考用的是同一份写法，直接复用，两处不漂移。
     不写进去，参考副本就是未跟踪文件，git status 变脏，会拦下 fac ready 和 scripts/release。出错返回说明，空串是写成了。"""
-    try:
-        p = subprocess.run(["git", "-C", root, "rev-parse", "--git-path", "info/exclude"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           stdin=subprocess.DEVNULL, timeout=3)
-        out = p.stdout.decode("utf-8", "replace").splitlines()
-        if p.returncode != 0 or not out or not out[0].strip():
-            return "不是可用的 git 工作树"
-        path = os.path.normpath(os.path.join(root, out[0].strip()))   # 给的是相对路径就相对工作树，给绝对路径时 join 原样保留
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a+", encoding="utf-8") as f:
-            f.seek(0)
-            old = f.read()
-            if REF_EXCLUDE_LINE not in [x.strip() for x in old.splitlines()]:
-                f.write(("\n" if old and not old.endswith("\n") else "") + REF_EXCLUDE_LINE + "\n")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return "info/exclude 没写成：" + type(exc).__name__
-    return ""
+    import codegraph_brief
+    return codegraph_brief._exclude(root)
 
 
 def _ref_shows_in_status(root):
@@ -475,6 +460,23 @@ def _ref_copy_sha_matches(ref, sha):
     if not want:
         return True
     return sha_matches(str(read_must_walk(ref).get("sha") or ""), want)
+
+
+def _remote_ref_copy_required(root, sha):
+    """远端沙箱里不带 --must-walk 的原命令（fac fulltest check <证据> --round <令牌>）要不要自动按必走清单核。
+    只有四件事同时成立才要：主清单 <ROOT>/_tmp/factory/fulltest/must-walk.json 不在、没有 _tmp/factory（远程打工机的沙箱没有主控台账；
+    主检出和本地夹具有这个目录，绝不在这时自动要求清单）、工作树 _ref/fulltest/must-walk.json 这份参考副本安全（不是软链接、
+    真路径严格在项目根内、读得出）、副本自己记了提交号且对得上要核的这个提交。副本是别的提交的旧副本、是软链接、读不出、没记提交号，
+    或者不知道要核哪个提交，都不要：旧活照旧按没有清单放行，也不拿旧副本来核。"""
+    if not root or not _no_ledger(root) or os.path.lexists(os.path.join(os.path.abspath(root), MUST_WALK_REL)):
+        return False
+    ref, ref_risk = _ref_must_walk_candidate(root, create=False)
+    if ref_risk or not ref or os.path.islink(ref) or not os.path.isfile(ref):
+        return False
+    if not _strictly_inside(ref, os.path.realpath(root)):
+        return False
+    rec = str(read_must_walk(ref).get("sha") or "").strip()
+    return bool(rec) and sha_matches(rec, sha)
 
 
 def locate_must_walk(must_walk_path, root="", require_exists=False, sha=""):
@@ -1436,6 +1438,8 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
     verdict_text = read_text(res.get("vf", ""))
     # 显式点了 --must-walk，或任务书正文提到了 must-walk.json：这一活要求必走清单，清单被删不能当旧活放行
     mw_required = bool(must_walk) or "must-walk.json" in read_text(os.path.join(root, BRIEF_REL))
+    if not mw_required and _remote_ref_copy_required(root, sha):
+        mw_required = True   # 远端沙箱按模板原命令自检：工作树只读参考副本记的提交号对得上，就照它机核必走地图和机械断言
     mw_path, mw_risk, _mw_root = locate_must_walk(mw_arg, root=root, require_exists=mw_required, sha=sha)
     mw = verify_must_walk(ev, mw_arg, verdict_text=verdict_text, root=root, require_exists=mw_required, sha=sha)
     if not mw["ok"]:
