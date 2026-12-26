@@ -152,6 +152,9 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：按任务书跑 form check/submit 并提交结果表 | proto-switches-places（pi）2026-12-22：out-pi/result.json status=BLOCKED source=none; stdout 只有内部推理 | 无 | 待拔根 |
+| 过程差评·效率：做完一条就提交，到点先交报告 | proto-switches-places（pi）2026-12-22：out-pi/raw.ndjson 123 bash/30 edit 但无最终报告 | 无 | 待拔根 |
+| 过程差评·规矩：未完成时把做到哪/卡在哪写进报告 | proto-switches-places（pi）2026-12-22：out-pi/result.json 无 notes/handover | 无 | 待拔根 |
 | 过程差评·要求：验收任务书把地图行拆片或先跑地图行，A3 长链先起并在 70% 前落 verdict 骨架 | v014-b5-gate-leaks-验收（zcode）2026-12-24：verdict 列出 17 行地图未走（README 8 行超时/地图未写/替身盖不住），A1/A2/A3 虽 PASS 但未全量地图 | 无 | 待拔根 |
 | 过程差评·效率：raw.ndjson 时间线显示重复长跑；先单条/子集验证新用例再整节跑一次 | v014-b5-gate-leaks-验收（zcode）2026-12-24：400s 超时后又续跑两次，其中一次自设超时作废；整节 42 项+地图全扫串行吃满时限 | 无 | 待拔根 |
 | 过程差评·要求：到 70%（28 分钟）必须停手交 form/报告并提交；把 6 文件拆成 relay.sh 核心与 install/文档两片；driver 在超时路径把 handover 摘要写入 stdout；给 opencode 配硬截止提醒 | v015-relay-core（opencode）2026-12-25：40 分钟到点被切：rc=124、worker-rc=124、stdout.txt 0B、result.json valid=false status=BLOCKED；无 form/无 A1-A4/无报告，仅 fac 自动 WIP 提交 25bab3f（_tmp/factory/v015-relay-core/out-opencode/{rc,result.json,handover.md}）；同书由 pi-beam 18 分钟与 devin 25 分钟补完 | 无 | 待拔根 |
