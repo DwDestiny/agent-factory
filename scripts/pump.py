@@ -1723,6 +1723,32 @@ def known_families():
     return {places.family(n) for n in names if n}
 
 
+def _prev_author_env(root, job, thing, eng):
+    """上轮作者那家的 result.json 是否明确是 ENV（环境问题）：同样的事优先换别家。
+    目录里有非空 round 文件时只认同一轮的 result.json；job 与 thing 不同时也看 job 自己的输出目录。"""
+    dirs = []
+    if thing:
+        dirs.append(os.path.join(root, "_tmp", "factory", thing, "out-" + eng))
+    if job and job != thing:
+        dirs.append(os.path.join(root, "_tmp", "factory", job, "out-" + eng))
+    for d in dirs:
+        rp = os.path.join(d, forms.RESULT_NAME)
+        if not os.path.isfile(rp):
+            continue
+        want_round = read_text(os.path.join(d, "round")).strip()
+        if want_round:
+            try:
+                res = json.loads(read_text(rp))
+            except ValueError:
+                continue
+            if not isinstance(res, dict) or str(res.get("round") or "").strip() != want_round:
+                continue
+        rc, status = forms.result_status(rp)
+        if rc == 0 and status == "ENV":
+            return True
+    return False
+
+
 def choose_engine(root, job, spec, st):
     role = spec.get("role", "")
     thing = thing_of(job)
@@ -1737,6 +1763,7 @@ def choose_engine(root, job, spec, st):
     brief_orig = spec.get("engine") or ""
     orig = brief_orig
     rework_orig = False
+    ae = ""
     if spec.get("type") == "返工":
         ae = (st.get("author_engine") or {}).get(thing) or ""
         if not ae:
@@ -1745,8 +1772,8 @@ def choose_engine(root, job, spec, st):
         if ae:
             if not (brief_orig and reason.strip()):
                 rework_orig = True
-            orig = ae   # 返工回原作者那一家：它最清楚上一轮改到哪；冷却、FAC_AVOID 由下面照 beta 的规矩换
-    rework_orig = rework_orig or quota.rework_return_reason(reason)
+                orig = ae   # 返工回原作者那一家：它最清楚上一轮改到哪；冷却、FAC_AVOID 由下面照 beta 的规矩换
+    rework_orig = rework_orig or bool((not ae or brief_orig == ae) and quota.rework_return_reason(reason))
     # 返工判定与预估行数：efficiency 模式下大活与返工优先升给健康订阅（免费只接小活、新活）
     is_rework = bool(rework_orig) or spec.get("type") == "返工" or spec.get("type_raw") == "返工" \
         or int((st.get("rounds") or {}).get(thing, 0) or 0) >= 1
@@ -1789,6 +1816,12 @@ def choose_engine(root, job, spec, st):
         if s and s["max_used"] >= stop_pct:
             hard.append("额度95")
             labels.append("额度用完（{}%）".format(quota._fmt_pct(stop_pct)))
+    rework_prev_env = False
+    if role == "作者" and rework_orig and orig and not (brief_orig and reason.strip()) \
+            and _prev_author_env(root, job, thing, orig):
+        rework_prev_env = True
+        hard.append("上轮ENV")
+        labels.append("上轮环境失败")
     # efficiency 模式：作者返工回的原作者是免费家时不走“回原作者”短路，先看有没有健康订阅能接——
     # 返工是最贵的一轮（要重读上一轮的账），优先给稳态更好的订阅；订阅都冷时下面照旧安全回退到未硬阻断的 orig
     rework_from_free = bool(pick_mode == "efficiency" and role == "作者" and rework_orig and orig
@@ -1799,7 +1832,7 @@ def choose_engine(root, job, spec, st):
     can_balance = bool(orig) and not bad_judge and not avoided_engine(root, orig) \
         and places.family(orig) not in excluded \
         and not (places.family(orig) in ff and quota.cost_of(orig) == "免费") \
-        and not rework_orig
+        and not rework_orig and not rework_prev_env
 
     def family_balance():
         if not can_balance:
@@ -1822,6 +1855,10 @@ def choose_engine(root, job, spec, st):
     if sib:
         return sib
     alt_excl = list(excluded)
+    if rework_prev_env:
+        ofam = places.family(orig)
+        if ofam and ofam not in alt_excl:
+            alt_excl.append(ofam)
     if orig and named_reason and not rework_orig and hard:
         ofam = places.family(orig)
         if ofam and ofam not in alt_excl:
