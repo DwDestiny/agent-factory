@@ -3359,6 +3359,14 @@ def _auto_rework_enabled(raw):
     return str(raw or "").strip().lower() in ("on", "1", "true")
 
 
+def _auto_rework_raw(root):
+    """FAC_AUTO_REWORK 实际生效的原值：命令行带来的优先，没带或是空再读项目 .factory/config。"""
+    raw = os.environ.get("FAC_AUTO_REWORK")
+    if raw is None or raw == "":
+        raw = proj_config(root, "FAC_AUTO_REWORK")
+    return str(raw or "").strip()
+
+
 def _auto_rework_is_round(mark, cur_hash):
     """本次作者提交是不是自动返工派出的那轮：只认任务书指纹和 st.auto_rework 里那份完全一致。
     指纹读不到时保守按是那轮（绝不第二次自动返工）；指纹不同就是主控改过/新派的，名额可以重新给。"""
@@ -3389,9 +3397,7 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None, author_brief_h
     if author and author != "主会话" and author not in author_group:
         author_group.append(author)
     check_authors = " ".join(author_group) if author_group else author
-    auto_cfg = os.environ.get("FAC_AUTO_REWORK")
-    if auto_cfg is None or auto_cfg == "":
-        auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
+    auto_cfg = _auto_rework_raw(root)
     old_plan = (st.get("checks") or {}).get(thing)
     ci_job = thing + SUFFIX_OF["CI"]
     ci_path = os.path.join(root, "_tmp", "factory", ci_job, "ci.json")
@@ -3419,7 +3425,7 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None, author_brief_h
     auto_round = _auto_rework_is_round((st.get("auto_rework") or {}).get(thing), author_brief_hash)
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
             "auto": _auto_rework_enabled(auto_cfg) and not auto_round,
-            "auto_round": auto_round,
+            "auto_round": auto_round, "auto_cfg": auto_cfg,   # auto_cfg：排检查时生效的原值，自动入队那行日志照它说
             "accept_round": round_no}
     st.setdefault("checks", {})[thing] = plan
     row = diff_row
@@ -3806,7 +3812,10 @@ def conclude(root, st, thing, step_mode):
     if plan.get("auto") and rounds[thing] < 3:
         st.setdefault("auto_rework", {})[thing] = {"hash": brief_hash(text), "round": rounds[thing]}
         enqueue(root, thing, text)
-        print("收：{} 要返工（{}），FAC_AUTO_REWORK=on：返工任务书已自动入队（第 {} 轮），不叫醒".format(thing, results, rounds[thing]), flush=True)
+        # 照排检查时生效的原值说（on、1、true 各写各的）；旧检查表没记原值的现查一次，查不到（配置已经关了）只说已开启
+        shown = str(plan.get("auto_cfg") or _auto_rework_raw(root) or "").strip()
+        print("收：{} 要返工（{}），FAC_AUTO_REWORK{}：返工任务书已自动入队（第 {} 轮），不叫醒".format(
+            thing, results, "=" + shown if shown else " 已开启", rounds[thing]), flush=True)
         save_state(root, st)
         return True
     extra = "{} 第 3 轮还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派。".format(thing) if rounds[thing] >= 3 else ""
@@ -4938,24 +4947,29 @@ def record_author_session(root, st, job, thing, info, outcome, fac_rc):
 
 CI_ARCHIVE_NAMES = (forms.RESULT_NAME, "ci.log", "check.log", "stdout.txt", "rc", "round")
 
+# 归档结果表里指向本轮日志的路径：只认完整的一个路径段 out-ci/ci.log、out-ci/check.log（斜杠、反斜杠都认），
+# 前后都不能紧挨着路径或文件名字符——out-ci/ci.log.bak、checkout-ci/ci.log 是别的文件，原样保留
+_CI_LOG_REF = re.compile(r"(?<![A-Za-z0-9_\-])out-ci([\\/])(ci\.log|check\.log)(?![A-Za-z0-9_.\-/\\])")
+
 
 def _ci_archive_name(ts, n, name):
     return "%s-%s" % (ts, name) if n == 0 else "%s-%d-%s" % (ts, n, name)
 
 
 def _rewrite_ci_log_refs(value, archived):
-    """归档结果表里的 out-ci/ci.log、out-ci/check.log 指到同批归档后的真实文件；别的字段原样保留。"""
+    """归档结果表里的 out-ci/ci.log、out-ci/check.log 指到同批归档后的真实文件；别的字段原样保留。
+    按路径边界整段匹配，不做子串替换：out-ci/ci.log.bak 这类只是前缀相同的路径不改。"""
     if isinstance(value, dict):
         return {k: _rewrite_ci_log_refs(v, archived) for k, v in value.items()}
     if isinstance(value, list):
         return [_rewrite_ci_log_refs(v, archived) for v in value]
     if not isinstance(value, str):
         return value
-    out = value
-    for name, base in archived.items():
-        for sep in ("/", "\\"):
-            out = out.replace("out-ci" + sep + name, "out-ci" + sep + "old" + sep + base)
-    return out
+
+    def _one(m):
+        base = archived.get(m.group(2))
+        return "out-ci{}old{}{}".format(m.group(1), m.group(1), base) if base else m.group(0)
+    return _CI_LOG_REF.sub(_one, value)
 
 
 def _archive_old_ci(out):
