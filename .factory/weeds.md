@@ -29,7 +29,7 @@
 | 新6 脱敏一个样子一个样子补 | (m) 5fd57cb e20bffd 8df5867 40f4f6a 06671d7（内网 IPv6 40 分钟里连修 3 次） | `scripts/leak.py`：IPv4 还是正则，IPv6 用 ipaddress 解析。自检里只有一行碰脱敏（selfcheck:298） | **拦法失效**，5 次 |
 | 新7 按名字拼路径去删、去拷，没先确认落在根目录内 | (m) ada1de7 a3600ef（0.8.1：活名带 `/` 或 `..`，清理旧目录删到工作树外）<br>(b) 360ee58（**真机事故**：kit 引用收集拷了 84G）d1584d9 3690cdb b32cb83 | 活名：`okjob` 一个入口（main fac:189，beta fac:286）。kit：改成显式清单，加 50M 闸 | 第二次出现，两边各升了一层；还差一个共用的“确认在根目录内” |
 | 新8 发版放行一格一格补（有没有版本规划 × 做没做过体验） | (m) 407db9b 8307969 afe7988（一个半小时里 3 次） | `trial_check`、`one_doing` 里的 shell 分支 | 待园丁 PR |
-| 新9 自检项数写在两份 README 里，每加一条用例手工改两处 | (b) a392690 5dced3c b2f20fd 2a30df3 4a1b788 33a5637，另开了一条分支 origin/i14（279 改 281） | 自检会比对（selfcheck:2091），不同步就一直红 | 待园丁 PR，最便宜 |
+| 新9 自检项数写在两份 README 里，每加一条用例手工改两处 | (b) a392690 5dced3c b2f20fd 2a30df3 4a1b788 33a5637，另开了一条分支 origin/i14（279 改 281） | 自检会比对（selfcheck:2091），不同步就一直红 | 已堵（#24） |
 
 ## 拦法失效
 
@@ -152,6 +152,8 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：泵收活时核任务书：有 A<数字> 判据而结果表为空，就不按 rc=0 收，退回让工人补交；form status 在收尾前自动打一行“还差哪条判据” | v015-wakes-batch-fix（pi-beam）2026-12-26：result.json 是 items=[]、source=none、status=BLOCKED（why=工人没交结果表），stdout 却写“A1 退出 0…A3 均退出 0”；任务书第 2 条点名“负向核对：撤掉单例覆写逻辑时必红”，报告只写“增加四组正向回归”，没提负向核对 | 无 | 待拔根 |
+| 过程差评·规矩：同要求那行：收活闸拦“有判据没表”；给 pump 自检加一条“任务书带 A 判据 + 无 result.json → 收活退回”的用例 | v015-wakes-batch-fix（pi-beam）2026-12-26：任务书有 A1–A3 判据，全程没跑 form check 和 form submit，报告里的 A1–A3 是手写结论不是机器记录；系统侧还把这种空表记成 valid=true（新83；样本早于 2dfb111f 的修复） | 无 | 待拔根 |
 | 过程差评·要求：把 3 遍+1 遍写成单个可重复脚本判据 A1 一次 form check 记录，或拆 A1a/A1b/A1c；未跑满只能交 BLOCKED/FAIL 不能 PASS | v014-b4-fac-polish（zcode）2026-12-23：任务书 A1 要求 `./fac selfcheck --only gates2c` 连续跑 3 遍 + `ci` 1 遍，result.json/why 与 stdout §5 自述 gates2c 只跑 2 遍（“时限到，第 3 遍没跑”）仍 `form submit PASS`；raw 调用 65(form check A1 1 遍)/73(ci)/74(第 2 遍) | 无 | 待拔根 |
 | 过程差评·效率：先按 A1 顺序把 3 遍 gates2c + ci 跑满并记录，再做基线/负向核对；70% 时限到点立即收尾交表 | v014-b4-fac-polish（zcode）2026-12-23：elapsed_s=1147/1200s（95.6%，过 70%=840s 未收尾），79 次工具调用；gates2c 共跑 4 遍：基线 1 遍（raw 28/30）、负向临时树 1 遍 164s（raw 58/61）、正式 2 遍（raw 65/74），耗时最多却漏了必跑的第 3 遍 | 无 | 待拔根 |
 | 过程差评·要求：验收前按 `git diff --name-only` 逐行核对地图条目的文件引用，命中改动文件必须走或写具体走法；ctl 自动拒绝误标 skip 行 | v014-trial-fulltest-验收（pi2）2026-12-25：verdict/result.json 把整个 `cli-health.md` 列为“与本改动无关”跳过，但该文件 :12 明列 `scripts/selfcheck/gates2c.sh`、:45 点 `fulltest.project_root`（`scripts/fulltest.py`），均为本轮改动文件；其余 A1/A2/A3 与上一轮阻断项复测均完成 | 无 | 待拔根 |
@@ -780,3 +782,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新93`（`land.lock` 探测 fail-open 与独占锁竞态）**：`v015-b2-hook-land-waterline`（`a1ee69c`，未合入）`hook.py:192-196` 用 `LOCK_EX` 探测且把 `EACCES` 判成持锁放行；当场拦截暂缓合批，派小返工改为 `LOCK_SH | LOCK_NB` 且 `EACCES` 严格 fail-closed 退回拦截，并同步 `features/wake-hook.md`。
    - **`新94`（`accept-verdict.md` 操作块负例触发泵重派且实跑 1075s）**与 **`新95`（验收 skip 地图行粗判漏掉已改动文件）**：同步收进 `beta.2` 验收地图与 `verify-factory/ctl` 按改动文件核对 skip 行清单。
    - **老类复发当场消化**：`新26`（主桶剩 24 B）已派 `v015b2-bucket-trim` 在跑、`新25/70/71/73`（0B 与 `opencode` 退避）已派 `v015b2-opencode-quota` 在跑、`新81/85`（CI 日志归档）已派 `v015b2-pump-ci-rw` 在跑、`新10`（远端 `fulltest` 缺 `must-walk.json`）已派 `v015b2-held-ft` 在跑、`新21`（`fac repo <路径>` 静默吞参、`fac ci .`）并入 `v015b2-garden-gates`。
+
+
+## 第四十一次巡园 2026-12-26（garden-sweep-1226-2102，zcode）
+
+窗口自 `2026-12-26 18:29:04`（含 PR `#208`/`#209` 四件合入 `beta` `e1d09daa` 及 `beta.2` 第 1 波余下四支推进）；读完 25 份 `stdout.txt`（0 份 0B）与 3 件 9 行过程打分（`v015-cg-wire-impact`/`proto-switches-engines` 全过，`v015-wakes-batch-fix` 早于 `2dfb111f` 修复、未交表判不过，由 `fac swept` 入账）；`prod-evidence.txt` 第 20 次占位（`.factory/evidence.sh` 已在 `v015b2-garden-gates` 验收过、随第 3 批合入后即终结）。
+
+1. **新提 `新96` 与当场拔根去向**：
+   - **`新96`（共享目录新落文件未搜全「谁还扫这个目录」，3 起含 1 阻断）**：① `v015b2-pump-ci-rw`（未合入）`scan_queue` 把 `fac proto task.dispatch` 留下的 `meta.json` 误判成缺 `brief.md` 挂起常驻泵（当场拦住，随同 CI 44b 一起打入 r2 返工并补 `meta.json` 回归）；② `v015b2-held-ft` r1 写 `_ref/fulltest/must-walk.json` 弄脏 `git status` 拦 `fac ready`（已在 r2/r3 修净并补 `info/exclude`）；③ `v015b2-opencode-quota` r2 阶梯文件落 `cooldown/` 被当幽灵工人（已在 r3 挪至 `free-streak/` 并排除）。后续排园丁 PR 升进 `.factory/brief-check.sh` 共享目录硬检查与 `split-factory` 必测对照。
+   - **老类与拦法失效去向**：`新54`/`新10`（同轮并派审验沙箱缺审查报告致同提交一 NO 一 VERIFIED）、`新26`/`新92`（主桶棘轮闸与文档常量核对）、`新27`（`pump`/`pump_b` 贴 270–283s 与 `ci` 298.98s 告警）与 `features/` 补行记入下轮园丁 PR 清单；同步订正首表 `新9` 状态为 `已堵（#24）`。
+   - **已核异常**：`18:28:01–18:28:55` 四活 `devin` 0B 轮为当日 `devin` 瞬时限流窗口触发的 10 分钟冷却自动改派（四活均已由 `pi2`/`zcode` 正常重跑收口）。
+
