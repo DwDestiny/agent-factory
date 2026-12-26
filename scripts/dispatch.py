@@ -778,7 +778,8 @@ def close_unrecoverable_held(lf, row, roots=None, verbose=False):
 def recover_due_held(roots=None, now=None, verbose=False):
     """保留的占用到点了就自动再收一次：头一次 5 分钟后，之后翻倍拉长。
     一次只收一件、另起子进程不挡别的步子；连不上的机器失败后把下次时间推远，不会每轮都试。
-    本机工作树和远程目录都没有、或只读角色连续不可恢复的死租约先自动结案释放，不再空占核数。
+    本机工作树和远程目录都没有的无头死租约、或只读角色连续不可恢复的死租约先自动结案：
+    前者只是释放那条保留登记（两头都没东西可收了），后者连它占的核数、内存一起释放。
     实际干活的还是 fac held-recover（走驱动 pull 同一条路）。返回这次起的登记文件，没有返回空串。"""
     global _RECOVER
     now = float(time.time() if now is None else now)

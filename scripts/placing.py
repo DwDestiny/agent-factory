@@ -311,6 +311,8 @@ def hold_lease(path, why, idle=False, **extra):
 READONLY_HELD_ROLES = ("审查", "调研")
 HELD_REMOTE_MISSING_MARKS = ("远程工作目录不在", "远程目录不在", "远程目录缺失", "没有头可取")
 HELD_LOG_TAIL_BYTES = 131072
+HELD_LOG_SEGMENT_LINES = 20   # 同 fac held-recover 给人看的 tail -n 20：一份追加写的日志只拿末尾这么多行当最近一次
+HELD_TIMEOUT_MARKS = ("秒内没返回", "没返回（超时）", "连接超时", "timed out")
 
 
 def _read_tail_text(path, limit=HELD_LOG_TAIL_BYTES):
@@ -344,9 +346,9 @@ def held_pull_log_paths(row, root="", recover_log=""):
     return out
 
 
-def _recover_log_for_job(path, job, engine):
+def _recover_log_for_job(path, job, engine, latest=False):
     """dispatch/recover.log 是全部租约共用的：有“这件保留的占用”段落标记时只取这件的段；
-    测试夹具或手工截出来的单件日志没有段落标记，整份按这件的日志看。"""
+    测试夹具或手工截出来的单件日志没有段落标记，整份按这件的日志看。latest=True 只取最后一段：每段是一次拉回尝试，最后一段就是最近一次。"""
     text = _read_tail_text(path)
     if not text:
         return ""
@@ -370,16 +372,33 @@ def _recover_log_for_job(path, job, engine):
             cur.append(line)
     if take and cur:
         blocks.append("\n".join(cur))
+    if latest:
+        return blocks[-1] if blocks else ""
     return "\n".join(blocks)
 
 
-def held_pull_log_text(row, root="", recover_log=""):
-    parts = []
+def _tail_lines(text, n=HELD_LOG_SEGMENT_LINES):
+    lines = (text or "").splitlines()
+    return "\n".join(lines[-n:])
+
+
+def held_pull_log_text(row, root="", recover_log="", latest=False):
+    """这条 held 租约的拉回日志。缺省是全部：活目录里的原始/再收日志，加调度室 recover.log 里属于它的各段。
+    latest=True 只看最近一次拉回尝试：调度室 recover.log 里有这件的段落就取最后一段（带那一次的结果行）；
+    没有就取活目录里最新改动的那份日志的末尾几行（driver-recover.log 是追加写的，早先那次失败的输出还在上面，不能整份算）。"""
     job, engine = str(row.get("job") or ""), str(row.get("engine") or "")
-    for path, shared in held_pull_log_paths(row, root=root, recover_log=recover_log):
-        if not os.path.isfile(path):
-            continue
-        text = _recover_log_for_job(path, job, engine) if shared else _read_tail_text(path)
+    paths = held_pull_log_paths(row, root=root, recover_log=recover_log)
+    own = [p for p, shared in paths if not shared and os.path.isfile(p)]
+    shared = [p for p, is_shared in paths if is_shared and os.path.isfile(p)]
+    if latest:
+        for path in shared:
+            block = _recover_log_for_job(path, job, engine, latest=True)
+            if block:
+                return block
+        return _tail_lines(_read_tail_text(max(own, key=os.path.getmtime))) if own else ""
+    parts = []
+    for path in own + shared:
+        text = _recover_log_for_job(path, job, engine) if path in shared else _read_tail_text(path)
         if text:
             parts.append(text)
     return "\n".join(parts)
@@ -387,6 +406,14 @@ def held_pull_log_text(row, root="", recover_log=""):
 
 def held_log_has_remote_missing(text):
     return any(mark in (text or "") for mark in HELD_REMOTE_MISSING_MARKS)
+
+
+def held_log_is_timeout(text):
+    """最近一次拉回是不是单纯没返回、连接超时（含驱动退出 124）。是就还谈不上不可恢复，登记照留。"""
+    compact = re.sub(r"\s+", " ", (text or "").lower())
+    if any(mark in compact for mark in HELD_TIMEOUT_MARKS):
+        return True
+    return bool(re.search(r"(?:驱动)?退出(?:码)?\s*[:：]?\s*124(?![0-9])", compact))
 
 
 def held_log_has_rsync23(text):
@@ -400,8 +427,9 @@ def held_log_has_rsync23(text):
 def held_unrecoverable(row, root="", recover_log=""):
     """这条 held 租约是不是已经不可恢复、可以自动结案。只读判断，不改任何状态。
     红线：本机工作树路径还在（哪怕只是空目录）一律不自动结案；日志读不出、没明确命中也一律保留。
-    两种可结案：①本机工作树没了，且拉回日志明确说远程工作目录也不在/没有头可取；
-    ②审查、调研这类只读角色连续两次拉回没成，日志是 rsync 23、远程目录缺失或无头可取这类非单纯超时的不可恢复错。"""
+    两种可结案：①本机工作树没了，且拉回日志明确说远程工作目录也不在/没有头可取，结案只释放这条保留登记（两头都没东西可收了）；
+    ②审查、调研这类只读角色连续两次拉回没成，且只看最近一次拉回尝试的日志段，命中 rsync 23、远程目录缺失或无头可取这类
+    不是单纯超时的不可恢复错，结案释放登记和它占的核数、内存。"""
     if not isinstance(row, dict) or not row.get("held"):
         return ""
     wt = str(row.get("wt") or "")
@@ -412,19 +440,22 @@ def held_unrecoverable(row, root="", recover_log=""):
         return ""
     remote_missing = held_log_has_remote_missing(text)
     if wt and remote_missing:
-        return "无头死租约：本机工作树不存在，拉回日志确认远程工作目录也不在（没有头可取）"
+        return "无头死租约：本机工作树不存在，拉回日志确认远程工作目录也不在（没有头可取）；结案只释放这条保留登记"
     role = str(row.get("role") or "")
     try:
         tries = int(row.get("recov_tries") or 0)
     except (TypeError, ValueError):
         tries = 0
-    rsync23 = held_log_has_rsync23(text)
-    if role in READONLY_HELD_ROLES and tries >= 2 and (rsync23 or remote_missing):
-        if rsync23:
+    # 只读角色只看最近一次拉回尝试：早先那次错过 rsync 23、最近一次只是连接超时的，仍按可恢复保留
+    latest = held_pull_log_text(row, root=root, recover_log=recover_log, latest=True)
+    if role in READONLY_HELD_ROLES and tries >= 2 and latest and not held_log_is_timeout(latest):
+        if held_log_has_rsync23(latest):
             detail = "rsync 退出 23"
-        else:
+        elif held_log_has_remote_missing(latest):
             detail = "远程工作目录缺失或没有头可取"
-        return "只读角色连续不可恢复：{} 第 {} 次拉回仍失败，日志命中 {}（非单纯连接超时）".format(role, tries, detail)
+        else:
+            return ""
+        return "只读角色连续不可恢复：{} 第 {} 次拉回仍失败，最近一次日志命中 {}（不是单纯连接超时）；结案释放登记和它占的核数、内存".format(role, tries, detail)
     return ""
 
 
