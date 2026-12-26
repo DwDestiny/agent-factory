@@ -217,8 +217,11 @@ rm -rf "$pa/_tmp"
 # （cmd_check 里 _remote_ref_copy_required 那个判断改成恒假：「远端原命令没自动核对同提交参考副本」）；
 # held-attempt-mark 红于 _latest_attempt_segment 改回原样返回，也红于撤掉 recover_due_held 里的 mark_held_attempt 调用
 # （两条都先红在「第 2 次是 ssh 255，却拿第 1 次的 rsync 23 结了案」）；恢复后两段都绿
-# 单跑这几段：把下面这段 python 抄成文件，参数照抄（scripts 目录、一个新目录当夹具根），设 FAC_SELFCHECK_HELD_ONLY=fulltest-fallback,held-attempt-mark
-o="$(python3 - "$H/scripts" "$T/heldfull-fixture" 2>&1 <<'PYHELDFULL'
+# 单跑这几段：从下面 <<'PYHELDFULL' 的下一行起、到单独一行 PYHELDFULL 为止抄成 .py 文件，参数照抄（scripts 目录、一个新目录当夹具根），
+# 设 FAC_SELFCHECK_HELD_ONLY=fulltest-fallback,held-attempt-mark
+# 这段 python 单独成句、先落文件再读回来，不嵌进命令替换：macOS 自带的 bash 3.2 扫命令替换时会把 here-doc 正文当 shell 文字数引号、数括号，
+# 正文里引号一不配对，整份脚本 bash -n 就报语法错、fac 一启动就退（Batch 4 PR #211 的 macOS CI 出过）。正文里也别写反斜杠转义的单引号。
+python3 - "$H/scripts" "$T/heldfull-fixture" > "$T/heldfull.out" 2>&1 <<'PYHELDFULL'
 import contextlib, io, json, os, subprocess, sys, time
 
 scripts, base = sys.argv[1], sys.argv[2]
@@ -548,7 +551,7 @@ def held_attempt_mark():
         out.flush()
         with open(hlog, "a", encoding="utf-8") as f:
             f.write(text)
-        subprocess.run(["bash", "-c", 'tail -n 20 "$1" 2>/dev/null | sed \'s/^/  /\'', "_", hlog],
+        subprocess.run(["bash", "-c", 'tail -n 20 "$1" 2>/dev/null | sed "s/^/  /"', "_", hlog],
                        stdin=subprocess.DEVNULL, stdout=out)
         last = (placing._read_tail_text(hlog).splitlines() or [""])[-1]
         print("自动再收 600 秒内没返回" if rc == 124 else "自动再收没成（驱动退出 {}）：{}".format(rc, last), file=out)
@@ -645,7 +648,7 @@ for name, fn in (("held-positive", held_positive), ("recover-inline", recover_in
         results.append(True)
 sys.exit(0 if all(results) else 1)
 PYHELDFULL
-)"; rall=$?
+rall=$?; o="$(cat "$T/heldfull.out")"
 has "$o" held-positive:OK; r1=$?
 has "$o" recover-inline:OK; r4=$?
 has "$o" held-negative:OK; r2=$?
