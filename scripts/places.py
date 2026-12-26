@@ -1478,7 +1478,13 @@ def master_busy(with_steal=True):
     return st["load"] > 2 * st["cores"] or st["steal"] >= 20
 
 
+LOCAL_MUX_FAIL_RE = re.compile(r"mm_send_fd|mux_client_request_session|send fds failed|ControlSocket|control socket|ssh 本机复用套接字故障", re.I)
 CONN_FAIL_RE = re.compile(r"秒内没返回（超时）|超时|timed out|timeout|连不上|不通|Connection|connection|ssh: connect|kex_exchange|Broken pipe|Could not resolve|No route|Network is unreachable|Operation timed out|connect 没备好通道|ssh 主连接|hung up|unexpectedly closed", re.I)
+
+
+def log_is_local_mux_failure(text):
+    """这段日志是不是本机 ssh ControlMaster 复用套接字坏了（远程机器没收到命令，不该冷却远端场所）。"""
+    return bool(LOCAL_MUX_FAIL_RE.search(text or ""))
 
 
 def log_is_connection_failure(text, stage=""):
@@ -1492,9 +1498,11 @@ def log_is_connection_failure(text, stage=""):
 
 
 def stage_failure_verdict(place_name, log_text, rc=None, root="", stage="", now=None):
-    """fac run 的 push/prepare/start 失败了要不要冷却这处：和探测同一个判断——
-    这台机器上占用账里的活心跳还在最近 3 分钟内，或主控机自己太忙，就别当成机器连不上冷却。"""
+    """fac run 的 push/prepare/start 失败了要不要冷却这处：本机 ssh 复用套接字故障先排除（远程没收到命令）；
+    其余的连不上和探测同一个判断——这台机器上占用账里的活心跳还在最近 3 分钟内，或主控机自己太忙，就别当成机器连不上冷却。"""
     t = log_text or ""
+    if log_is_local_mux_failure(t):
+        return {"cool": False, "note": "本机 ssh 复用套接字故障，不是这台机器的问题，不冷却"}
     if "推送必败" in t:
         return {"cool": False, "note": "推送必败，不是这台机器的问题，不冷却"}
     if "重派保护" in t:
