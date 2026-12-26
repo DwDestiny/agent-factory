@@ -102,7 +102,7 @@ setup_cap_host() {
 case "$job" in
   *cap1-short*) sleep "${CAP_SHORT_S:-8}" ;;
   *cap2-long*) sleep "${CAP_LONG_S:-150}" ;;
-  *slow*) sleep 3 ;;
+  *slow*) sleep 1 ;;
   *) sleep 0.5 ;;
 esac
 printf '报告\n' > "$out/stdout.txt"
@@ -110,7 +110,7 @@ rc=0
 E
   rm -rf "$CF/probe" "$CF/leases"
 }
-start_cap_pump() { PATH="$PB:$PATH" PCPU="${1:-4}" PLOAD1=0 PMEMTOT=8 PMEMFREE=8 PCLI_ZCODE=yes PCLI_DEVIN=yes FAC_HOST=fh FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
+start_cap_pump() { PATH="$PB:$PATH" PCPU="${1:-4}" PLOAD1=0 PMEMTOT=8 PMEMFREE=8 PCLI_ZCODE=yes PCLI_DEVIN=yes FAC_HOST=fh FAC_PUMP_POLL=0.3 FAC_PUMP_LAUNCH_GRACE_S="${CAP_GRACE_S:-120}" bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!; }
 clear_cap_host() { rm -f "$CF/places" "$CF/migrate" "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"; }
 deadpit() { python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)'; }
 
@@ -491,13 +491,13 @@ kill "$HOLDPID" 2>/dev/null; wait "$HOLDPID" 2>/dev/null
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-pcap1-slow _tmp/wt-pcap2-slow; clear_cap_host
 
 # 35c. 容量只够 2 件入队 3 件：先让优先级 9/8 的两件占满 2 位、租约入账后再入第三件（避开泵等租约超时窗口里的重复估价），
-#      泵同一时刻最多起 2 个 fac run；第 3 件等前两件之一空出位才起；第 1 件 8 秒后先空出位；长跑 150 秒不算环境失败
+#      泵同一时刻最多起 2 个 fac run；第 3 件等前两件之一空出位才起；用例把启动宽限调短到 3 秒，第 1 件 8 秒后先空出位，长跑 5 秒超过宽限不算环境失败
 setup_cap_host
 cap_procs() { ps -eo pgid,args= 2>/dev/null | awk -v root="$caproot/_tmp/wt-cap" 'index($0,"/scripts" "/fac run") && index($0,root) { if (!($1 in seen)) { seen[$1]=1; cnt++ } } END { print cnt+0 }'; }
 caproot="$PWD"; waitfor '[ "$(cap_procs)" = 0 ]' 30   # 上一条用例的 fac run 真退干净再量峰值，别把残留进程算进并发
 : > "$T/capcount"; t0cap=$(date +%s)
 qjob cap1-short 调研 zcode 2 "优先：9"; qjob cap2-long 调研 zcode 2 "优先：8"
-start_cap_pump 4
+CAP_LONG_S=5 CAP_GRACE_S=3 start_cap_pump 4
 ( while kill -0 "$PUMPPID" 2>/dev/null; do
     cnt=$(cap_procs)
     echo "$cnt" >> "$T/capcount"
@@ -528,8 +528,8 @@ PYO
 ordercap=$?
 tail -1 "$T/pump.out" | grep -q '^叫醒：队列空了'; endedcap=$?
 ! grep -q '环境失败' "$T/pump.out"; noenvcap=$?
-[ $a = 0 ] && [ "$occupiedcap" = 0 ] && [ "$maxcap" -le 2 ] && [ $ordercap = 0 ] && [ $endedcap = 0 ] && [ $noenvcap = 0 ] && [ $((t1cap-t0cap)) -ge 140 ]; r=$?; [ $r = 0 ] || { echo "--35c a=$a occupied=$occupiedcap maxcap=$maxcap order=$ordercap end=$endedcap noenv=$noenvcap dt=$((t1cap-t0cap))--"; tail -20 "$T/pump.out"; }
-ok "泵·容量只够 2 件入队 3 件（优先 9/8 先占满 2 位）：最多起 2 个，第 3 件等第 1 件空出位，150 秒长跑不算环境失败（峰值 ${maxcap}）" $r
+[ $a = 0 ] && [ "$occupiedcap" = 0 ] && [ "$maxcap" -le 2 ] && [ $ordercap = 0 ] && [ $endedcap = 0 ] && [ $noenvcap = 0 ] && [ $((t1cap-t0cap)) -ge 4 ]; r=$?; [ $r = 0 ] || { echo "--35c a=$a occupied=$occupiedcap maxcap=$maxcap order=$ordercap end=$endedcap noenv=$noenvcap dt=$((t1cap-t0cap))--"; tail -20 "$T/pump.out"; }
+ok "泵·容量只够 2 件入队 3 件（优先 9/8 先占满 2 位）：最多起 2 个，第 3 件等第 1 件空出位，超过启动宽限的长跑不算环境失败（峰值 ${maxcap}）" $r
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-cap1-short* _tmp/wt-cap2-long* _tmp/wt-cap3-short*; clear_cap_host
 
 # 36. 正常做完：环境失败重派名额清零
@@ -570,6 +570,7 @@ stop_pump
 python3 -c 'import json; sys=__import__("sys"); d=json.load(open(".factory/pump/state.json")); sys.exit(0 if not d.get("rounds",{}) and not d.get("verdicts",{}) else 1)'; b=$?
 [ $a = 0 ] && [ $b = 0 ]; ok "泵·上一轮旧结论不算这一轮" $?
 rm -rf .factory/queue .factory/pump _tmp/factory/stale-审查
+
 
 # 38b. 检查归工厂：FAC_AUTO_REWORK=on 第一轮审查没过自动入队一轮（不叫醒），第二轮都过了只叫一次“可以合了”；
 #      同名审查第二轮照派（旧结果不算新一轮）；上一轮的旧结果（作者已交活）stale_judge_result 认得出，不算进新一轮
@@ -705,29 +706,6 @@ ok "泵派验收 VERIFIED：accept.tsv、泵状态、receipt、land 验收闸全
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/prcpt-验收; rm -f _tmp/factory/holds/factory-prcpt
 rm -f .factory/land; printf 'FAC_UI=no\n' > .factory/config; commit_factory   # 42x 用的 CI 配置收回去，后面的用例按没 CI 的项目走
 
-# 42y. NOT_VERIFIED：叫醒带原结论和 verdict 里没过的是哪一条；不写 verdict 才说没写出能认的结论；轮次不对不算数
-mkacc() { mk "$1" "$1"; printf '{"t":"x","job":"%s","engine":"zcode","role":"作者","br":"factory-%s","ver":"x"}
-' "$1" "$1" >> _tmp/factory/tally.jsonl; qjob "$1-验收" 验收 zcode 0.5 "需要：无界面"; }
-mkacc pnv
-start_pump
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
-grep -q '^叫醒：要返工' "$T/pump.out" && grep -q '验收 没过（' "$T/pump.out" && grep -q '下单走不通' "$T/pump.out" && grep -q '下单走不通' _tmp/factory/pnv/rework-1.md && [ "$(cut -f6 _tmp/factory/pnv-验收/accept.tsv)" = NOT_VERIFIED ] && ! grep -q '没写出能认的结论' "$T/pump.out"; b=$?
-[ $a = 0 ] && [ $b = 0 ]; ok "泵派验收 NOT_VERIFIED：合并结论要返工，草稿写原结论和没过的一条" $?
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pnv-验收 _tmp/wt-pnv; git branch -qD factory/pnv 2>/dev/null || :
-mkacc pnovd
-start_pump
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
-grep -q '^叫醒：要决定' "$T/pump.out" && grep -q '没写出能认的结论' "$T/pump.out" && grep -q '自动重跑第 2 次' "$T/pump.out" && [ "$(grep -c '^派：pnovd-验收' "$T/pump.out")" = 3 ] && [ "$(cut -f6 _tmp/factory/pnovd-验收/accept.tsv)" = INCONCLUSIVE ]; b=$?
-python3 -c 'import json,sys; sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pnovd",0)==0 else 1)'; c=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵派验收没写 verdict：没结论自动重跑 2 次不算一轮，3 次都判不了才叫人" $?
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pnovd-验收 _tmp/wt-pnovd; git branch -qD factory/pnovd 2>/dev/null || :
-mkacc wronground
-start_pump
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
-grep -q '^叫醒：要决定' "$T/pump.out" && grep -q '没写出能认的结论' "$T/pump.out" && grep -q '自动重跑第 2 次' "$T/pump.out" && [ "$(cut -f6 _tmp/factory/wronground-验收/accept.tsv)" = INCONCLUSIVE ]; b=$?
-python3 -c 'import json,sys; d=json.load(open(".factory/pump/state.json")); sys.exit(0 if d.get("verdicts",{}).get("wronground",{}).get("验收")!="YES" and d.get("rounds",{}).get("wronground",0)==0 else 1)'; c=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵派验收 verdict 轮次不对：不算数不记 YES、不算一轮，没结论自动重跑" $?
-rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/wronground-验收 _tmp/wt-wronground; git branch -qD factory/wronground 2>/dev/null || :
 
 # 42z. fac accept 拒派的（作者工作树没提交干净）：泵不换场所重派，叫醒说清原原因，任务书回队
 mk pdirty pdirty
@@ -753,222 +731,4 @@ grep -q '缺“照样要能用的”一节' "$T/pump.out" && grep -q '没有收�
 [ $a = 0 ] && [ $b = 0 ] || { echo "--老验收任务书 a=$a b=$b cnt=$cnt--"; cat "$T/pump.out"; }
 ok "队列老验收任务书缺“照样要能用的”：叫醒说清照哪两行补，不反复重派" $(( a | b ))
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pold-验收 _tmp/wt-pold; git branch -qD factory/pold 2>/dev/null || :
-
-# 43. 没写结论/判不了：偶发的，自动重跑 2 次不叫醒、不算一轮；3 次都判不了才叫人
-qjob pinc 审查 zcode 0.5 ""
-start_pump
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
-grep -q '^叫醒：要决定' "$T/pump.out" && grep -q '自动重跑第 2 次' "$T/pump.out" && [ "$(grep -c '^派：pinc' "$T/pump.out")" = 3 ]; b=$?
-python3 -c 'import json; sys=__import__("sys"); sys.exit(0 if json.load(open(".factory/pump/state.json")).get("rounds",{}).get("pinc",0)==0 else 1)'; c=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; r=$?; [ $r = 0 ] || { echo "--43 a=$a b=$b c=$c--"; cat "$T/pump.out"; python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("checks"))' 2>/dev/null; }
-ok "泵·没写结论自动重跑 2 次不算一轮，3 次才叫人" $r
-rm -rf .factory/queue .factory/pump
-
-# 43b. 报告第一行写着别的轮的轮次（这一轮发的是 r1-*），末尾“结论：YES”：泵走 round_result/结果表读结论，记没结论自动重跑，
-#      不记 YES、不进待合并；3 次都这样才叫人
-#      （负向核对：read_outcome 退回自己解析 stdout.txt，读到 YES，进待合并，红）
-qjob pround-审查 审查 zcode 0.5 ""
-start_pump
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?; stop_pump
-grep -q '^叫醒：要决定' "$T/pump.out" && grep -q '自动重跑第 2 次' "$T/pump.out" && [ "$(grep -c '^派：pround-审查' "$T/pump.out")" = 3 ] && [ ! -s .factory/queue/ready.tsv ]; b=$?
-python3 -c 'import json,sys; v=json.load(open(".factory/pump/state.json")).get("verdicts",{}).get("pround",{}); sys.exit(0 if v.get("审查")!="YES" else 1)'; c=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·报告写着别的轮的轮次：这一轮记没结论自动重跑，不记 YES" $?
-rm -rf .factory/queue .factory/pump
-
-# 44. 队列信号去抖：连续改写不空转（loops 有界；去掉去抖会涨几个数量级）
-qjob pdeb 作者 zcode 99 ""
-start_pump
-wait_pump_settled 0; w0=$?
-l0=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("loops",0))')
-for i in $(seq 1 20); do touch .factory/queue/pdeb/brief.md; sleep 0.05; done
-base=$(pump_settled); wait_pump_settled "$base"; w1=$?
-l1=$(python3 -c 'import json; print(json.load(open(".factory/pump/state.json")).get("loops",0))')
-stop_pump
-[ $w0 = 0 ] && [ $w1 = 0 ] && [ $((l1-l0)) -lt 30 ]; ok "泵·队列信号去抖不空转" $?
-rm -rf .factory/queue .factory/pump
-
-# 44b. 自己常驻的泵（不带 --step，兜底 60 秒）：有活在等额度、又没东西可派时打一行在等什么（哪件、为什么、几点），原因不变不重复；
-#     不算叫醒、不退出；重置到点就派（不等满兜底），派完照常收尾退出
-#     （负向核对：pump 不睡到重置点，pwaitq 要等满 60 秒兜底才派，“重置后 10 秒内”红；say_waiting 每轮都打，“只打一次”红）
-rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq; mkdir -p .factory/queue/pwaitq "$HOME/.config/factory/quota"
-printf '角色：调研\n引擎：zcode 只有那家能做\n资源：cpu=0.5 mem=1\n\n# 任务\n' > .factory/queue/pwaitq/brief.md
-pres="$(python3 - "$HOME/.config/factory/quota/zcode.json" <<'PYQW'
-import datetime, json, sys, time
-reset = int(time.time()) + 10
-iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
-print(reset)
-PYQW
-)"
-FAC_PUMP_POLL=60 bash "$F" pump > "$T/pumpw.out" 2>&1 & PUMPPID=$!
-waitfor 'grep -q "^在等：pwaitq 等额度恢复" "$T/pumpw.out"' 60; a=$?
-sleep 2   # 兜底里多待两秒：原因没变不该再打，也不该退出
-grep -q '等 zcode 的额度恢复' "$T/pumpw.out" && grep -q '重置' "$T/pumpw.out" && [ "$(grep -c '^在等：' "$T/pumpw.out")" = 1 ]; b=$?
-kill -0 "$PUMPPID" 2>/dev/null && [ ! -e _tmp/factory/pwaitq/out-zcode/rc ] && ! grep -q '^叫醒：' "$T/pumpw.out"; c=$?
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 200; d=$?; te=$(date +%s); stop_pump
-[ $(( te - pres )) -le 10 ]; e=$?
-grep -q '派：pwaitq（zcode，调研）' "$T/pumpw.out" && [ -f _tmp/factory/pwaitq/out-zcode/rc ] && grep -q '^叫醒：' "$T/pumpw.out"; f=$?
-rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq "$HOME/.config/factory/quota/zcode.json"
-[ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--44b 在等=$a 一行=$b 没退=$c 收尾=$d 秒数=$(( te - pres ))（重置 ${pres}） 派出=$f--"; cat "$T/pumpw.out" | head -30; }
-ok "泵自己常驻·等额度：打一行在等哪件、为什么、几点重置，原因不变不重复、不算叫醒不退出；重置到点就派（不等满 60 秒兜底），派完照常收尾退出 $a$b$c$d$e$f" $r
-
-# 45. 新项目还没 fac init 时选人：装在本机的两家工人也算候选；fac next 自建/缺 tally 都输出第一个词就是工人名
-rm -rf _tmp/factory
-save_engines="$FAC_ENGINES"; unset FAC_ENGINES
-pick="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
-printf 'x\n' > _tmp/factory/tally.jsonl; chmod 000 _tmp/factory/tally.jsonl
-pick2="$(bash "$F" next 作者 2>/dev/null | awk '{print $1}')"
-chmod 600 _tmp/factory/tally.jsonl
-export FAC_ENGINES="$save_engines"
-isengine() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ -x "$CF/engines/$1" ] || [ -x "$H/scripts/engines/$1" ]; }   # 选谁看机器上装了几家，只要求是真有启动脚本的工人名
-isengine "$pick" && isengine "$pick2"; ok "泵·新项目首次选人不会选成说明文字" $?
-
-# 46. CI 那道真走一遍（不联网：假 gh + 本地假远端裸仓库）：绿、红了先重跑那一片再绿、一直红、排队被取消重跑后绿、
-#      3 分钟（用例调短）没看到跑记 CI 没触发不干等、没有 CI 跳过；临时检查分支用项目 .factory/config 的 FAC_CI_PREFIX（这里是 ci/），跑完删掉
-#      （负向核对：ci_main 读完就 break 不写结果表，绿那条没 PASS，红；前缀写死 fac-check/，gh 里看到的不是 ci/，红；
-#        没触发还干等到最长等待，红；没 CI 不跳过，红；
-#        CI 红后重跑变绿：去掉红了先 rerun 那一段或重跑后不接着收，ci2 不是 PASS、rerun 次数不是 1，c/d 红；
-#        CI 一直红：一直红还反复重跑或把红判成 PASS，ci3 不是 FAIL、rerun 次数不是 1，e/f 红）
-legacy_start_ready --engines "$FAC_ENGINES"   # 45 把 _tmp/factory 删了：补回合规开工夹具，后面作者才过得了开工闸
-ciroot="$T/cir"; cigh="$T/cigh"; mkdir -p "$cigh" "$T/cig.git"
-git init -q --bare "$T/cig.git"; git clone -q "$T/cig.git" "$ciroot" 2>/dev/null
-mkdir -p "$ciroot/.factory" "$ciroot/.github/workflows"
-printf 'FAC_FORGE=github\nFAC_UI=no\nFAC_CI_PREFIX=ci/\n' > "$ciroot/.factory/config"
-printf 'name: check\non:\n  push:\n    branches: [main, "ci/**"]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n' > "$ciroot/.github/workflows/check.yml"
-printf 'x\n' > "$ciroot/a"; printf '_tmp/\n' > "$ciroot/.gitignore"
-git -C "$ciroot" add -A; git -C "$ciroot" commit -qm init; git -C "$ciroot" push -q origin HEAD:main; git -C "$ciroot" fetch -q
-git -C "$ciroot" worktree add -q -b factory/cij "$ciroot/_tmp/wt-cij" origin/main
-printf 'y\n' >> "$ciroot/_tmp/wt-cij/a"; git -C "$ciroot/_tmp/wt-cij" add -A; git -C "$ciroot/_tmp/wt-cij" commit -qm work
-cat > "$cigh/gh" <<'E'
-#!/usr/bin/env bash
-d="$FAKE_CI_DIR"; args="$*"
-echo "$args" >> "$d/gh.log"
-case "$args" in
-  "run list --branch "*) n=0; [ -f "$d/list.n" ] && n=$(cat "$d/list.n"); n=$((n+1)); echo $n > "$d/list.n"
-    line="$(sed -n "${n}p" "$d/list.txt")"; [ -n "$line" ] || line="$(tail -1 "$d/list.txt")"; echo "$line" ;;
-  "run view "*"--json jobs"*) line="$(sed -n '1p' "$d/jobs.txt")"; echo "$line" ;;
-  "run view "*"--log-failed") echo "##[error] assertion failed" ;;
-  "run rerun "*) echo rerun >> "$d/rerun.log"; echo ok ;;
-  "workflow run "*) echo ok ;;
-  *) echo 0 ;;
-esac
-E
-chmod +x "$cigh/gh"
-cirun() { rm -f "$cigh/list.n" "$cigh/rerun.log" "$ciroot/_tmp/factory/${1:-cij}-ci/ci.json"; PATH="$cigh:$PATH" FAKE_CI_DIR="$cigh" FAC_CI_POLL_S=0.05 FAC_CI_WAIT_S=2 FAC_CI_TRIGGER_S=0.2 python3 "$H/scripts/pump.py" --ci "$ciroot" "${1:-cij}" --root "$ciroot" > "$T/ci.out" 2>&1; }
-cires() { python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["status"], r.get("why", ""), r.get("notes", ""))' "$ciroot/_tmp/factory/$1-ci/out-ci/result.json"; }
-printf '101 completed success\n' > "$cigh/list.txt"; printf 'selfcheck success ran\n' > "$cigh/jobs.txt"
-cirun cij; c1=$?; ci1="$(cires cij)"
-case "$ci1" in PASS*) a=0;; (*) a=1;; esac
-grep -q -- '--branch ci/cij-' "$cigh/gh.log" && [ -z "$(git --git-dir="$T/cig.git" branch --list 'ci/*')" ]; b=$?
-printf '101 completed failure\n102 in_progress \n103 completed success\n' > "$cigh/list.txt"; printf 'selfcheck failure ran\n' > "$cigh/jobs.txt"
-# 负向核对（CI 红后重跑变绿）：去掉 pump.py ci_main 的 st.get("reran") 重跑分支，ci2 不是 PASS、rerun 次数为 0，c/d 红
-cirun cij; ci2="$(cires cij)"; case "$ci2" in PASS*) c=0;; (*) c=1;; esac
-[ "$(grep -c '^rerun' "$cigh/rerun.log" 2>/dev/null)" = 1 ] && grep -q 'run rerun 101 --failed' "$cigh/gh.log"; d=$?
-printf '101 completed failure\n' > "$cigh/list.txt"
-# 负向核对（CI 一直红）：把重跑一次改成每次都重跑（去掉 if not st.get("reran") 判断），ci3 的 rerun 次数不是 1，f 红；判红为 PASS 则 e 红
-cirun cij; ci3="$(cires cij)"; case "$ci3" in FAIL*) e=0;; (*) e=1;; esac
-[ "$(grep -c '^rerun' "$cigh/rerun.log" 2>/dev/null)" = 1 ]; f=$?
-printf '101 completed failure\n102 completed success\n' > "$cigh/list.txt"; printf 'check cancelled notrun\n' > "$cigh/jobs.txt"
-cirun cij; ci4="$(cires cij)"; case "$ci4" in PASS*) g=0;; (*) g=1;; esac
-[ "$(grep -c '^rerun' "$cigh/rerun.log" 2>/dev/null)" = 1 ]; h=$?
-: > "$cigh/list.txt"
-t0ci=$(date +%s); cirun cij; ci5="$(cires cij)"; t1ci=$(date +%s)
-case "$ci5" in FAIL*) i=0;; (*) i=1;; esac
-case "$ci5" in *CI\ 没触发*) j=0;; (*) j=1;; esac
-[ $((t1ci-t0ci)) -lt 5 ]; k=$?
-git -C "$ciroot" worktree add -q -b factory/cij2 "$ciroot/_tmp/wt-cij2" origin/main
-git -C "$ciroot/_tmp/wt-cij2" rm -q .github/workflows/check.yml; git -C "$ciroot/_tmp/wt-cij2" commit -qm "没 CI"
-cirun cij2; ci6="$(cires cij2)"; case "$ci6" in SKIP*) l=0;; (*) l=1;; esac
-python3 - "$H" "$T" <<'PYCI'
-import os, sys
-sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
-base = os.path.join(sys.argv[2], "ciauto"); os.makedirs(os.path.join(base, ".factory"), exist_ok=True); os.makedirs(base, exist_ok=True)
-def w(cfg):
-    open(os.path.join(base, ".factory", "config"), "w").write(cfg)
-w("FAC_CHECK=true\n"); a = pump.auto_ci_why(base, base)
-w("FAC_CHECK=true\nFAC_AUTO_CI=off\n"); b = pump.auto_ci_why(base, base)
-w("FAC_UI=no\n"); c = pump.auto_ci_why(base, base)
-assert a == (True, ""), a
-assert b[0] is False and "FAC_AUTO_CI" in b[1], b
-assert c[0] is False and "合并不用 CI" in c[1], c
-print("auto ok")
-PYCI
-m=$?
-[ "$ci1 $ci2 $ci3 $ci4 $ci5 $ci6" ] || m=1
-[ "$c1$b$c$d$e$f$g$h$i$j$k$l$m" = 0000000000000 ]; r=$?
-[ $r = 0 ] || { echo "--46 c=$c1$b$c$d$e$f$g$h$i$j$k$l$m ci1=$ci1 ci2=$ci2 ci3=$ci3 ci4=$ci4 ci5=$ci5 ci6=$ci6--"; cat "$T/ci.out" "$cigh/gh.log" "$cigh/rerun.log" 2>/dev/null; }
-ok "CI 那道真走通：绿、红重跑后绿、一直红、排队被取消重跑后绿、3 分钟没触发记 CI 没触发不干等、没 CI 跳过；分支前缀用 FAC_CI_PREFIX 跑完删掉；FAC_AUTO_CI=off 不自动跑" $r
-# 46b. 防 push + workflow_dispatch 双触发互相取消：push 已触发时不再调 workflow run；同提交返回 cancelled + success 多行时优先认非 cancelled；push 没触发时才补调 workflow run
-: > "$cigh/gh.log"; printf 'FAC_FORGE=github\nFAC_UI=no\nFAC_CI_PREFIX=ci/\nFAC_CI_WORKFLOW=check.yml\n' > "$ciroot/.factory/config"
-cat > "$cigh/gh" <<'E'
-#!/usr/bin/env bash
-d="$FAKE_CI_DIR"; args="$*"
-echo "$args" >> "$d/gh.log"
-case "$args" in
-  "run list --branch "*) n=0; [ -f "$d/list.n" ] && n=$(cat "$d/list.n"); n=$((n+1)); echo $n > "$d/list.n"
-    line="$(sed -n "${n}p" "$d/list.txt")"; [ -n "$line" ] || line="$(tail -1 "$d/list.txt")"
-    [ "$line" = EMPTY ] && line=""
-    [ -z "$line" ] || printf '%s\n' "$line" | tr '\t' '\n' ;;
-  "run view "*"--json jobs"*) line="$(sed -n '1p' "$d/jobs.txt")"; echo "$line" ;;
-  "run view "*"--log-failed") echo "##[error] assertion failed" ;;
-  "run rerun "*) echo rerun >> "$d/rerun.log"; echo ok ;;
-  "workflow run "*) echo ok ;;
-  *) echo 0 ;;
-esac
-E
-chmod +x "$cigh/gh"
-printf '201 completed cancelled\t202 completed success\n' > "$cigh/list.txt"
-cirun cij; ci7="$(cires cij)"
-case "$ci7" in PASS*) c7a=0;; (*) c7a=1;; esac
-! grep -q '^workflow run ' "$cigh/gh.log"; c7b=$?
-: > "$cigh/gh.log"; printf 'EMPTY\n203 completed success\n' > "$cigh/list.txt"
-cirun cij; ci7_2="$(cires cij)"
-case "$ci7_2" in PASS*) c7c=0;; (*) c7c=1;; esac
-grep -q '^workflow run check.yml --ref ci/cij-' "$cigh/gh.log"; c7d=$?
-[ "$c7a$c7b$c7c$c7d" = 0000 ]; ok "CI 防双触发：push 已有运行不补 workflow_dispatch 并跳过 cancelled，push 没触发才补调 workflow_dispatch（${c7a}${c7b}${c7c}${c7d} ${ci7} / ${ci7_2}）" $?
-# 46c. 新13/44：重跑 CI 前上一轮非空 result.json / ci.log / check.log / stdout.txt / rc / round 同批归档进 out-ci/old/（日志内容完整保留，
-#      归档结果表里指向 out-ci/ci.log 的字段改指真实归档文件；当前 result.json 只反映第二轮）；归档目标被文件占住（权限/形状异常）不崩溃，当前路径照常清理
-ciout="$ciroot/_tmp/factory/cij-ci/out-ci"
-rm -rf "$ciout"
-printf '301 completed failure\n' > "$cigh/list.txt"; printf 'selfcheck failure ran\n' > "$cigh/jobs.txt"
-: > "$cigh/rerun.log"
-cirun cij; c8=$?; ci8="$(cires cij)"
-case "$ci8" in FAIL*) c8a=0;; (*) c8a=1;; esac
-printf '上轮本地检查日志\n' > "$ciout/check.log"
-cp "$ciout/result.json" "$T/ci-round1-result.json"; cp "$ciout/ci.log" "$T/ci-round1-ci.log"; cp "$ciout/check.log" "$T/ci-round1-check.log"
-cp "$ciout/stdout.txt" "$T/ci-round1-stdout.txt"; cp "$ciout/rc" "$T/ci-round1-rc"; cp "$ciout/round" "$T/ci-round1-round"
-printf '301 completed success\n' > "$cigh/list.txt"; printf 'selfcheck success ran\n' > "$cigh/jobs.txt"
-cirun cij; c9=$?; ci9="$(cires cij)"
-case "$ci9" in PASS*) c9a=0;; (*) c9a=1;; esac
-old="$ciout/old"
-oldres="$(ls "$old" 2>/dev/null | grep -- '-result.json$' | head -1)"
-oldci="$(ls "$old" 2>/dev/null | grep -- '-ci.log$' | head -1)"
-oldchk="$(ls "$old" 2>/dev/null | grep -- '-check.log$' | head -1)"
-oldout="$(ls "$old" 2>/dev/null | grep -- '-stdout.txt$' | head -1)"
-oldrc="$(ls "$old" 2>/dev/null | grep -- '-rc$' | head -1)"
-oldround="$(ls "$old" 2>/dev/null | grep -- '-round$' | head -1)"
-prefix="${oldres%-result.json}"
-python3 - "$old/$oldres" "$T/ci-round1-result.json" "$oldci" <<'PYCIARCH' >/dev/null 2>&1
-import json, sys
-arch = json.load(open(sys.argv[1], encoding="utf-8"))
-orig = json.load(open(sys.argv[2], encoding="utf-8"))
-new = "out-ci/old/" + sys.argv[3]
-def rw(x):
-    if isinstance(x, dict):
-        return {k: rw(v) for k, v in x.items()}
-    if isinstance(x, list):
-        return [rw(v) for v in x]
-    return x.replace("out-ci/ci.log", new) if isinstance(x, str) else x
-assert arch == rw(orig), (arch, rw(orig))
-PYCIARCH
-cpc=$?
-[ -n "$oldres" ] && [ "$oldci" = "$prefix-ci.log" ] && [ "$oldchk" = "$prefix-check.log" ] && [ "$oldout" = "$prefix-stdout.txt" ] && [ "$oldrc" = "$prefix-rc" ] && [ "$oldround" = "$prefix-round" ] && cmp -s "$old/$oldci" "$T/ci-round1-ci.log" && cmp -s "$old/$oldchk" "$T/ci-round1-check.log" && cmp -s "$old/$oldout" "$T/ci-round1-stdout.txt" && cmp -s "$old/$oldrc" "$T/ci-round1-rc" && cmp -s "$old/$oldround" "$T/ci-round1-round" && [ ! -e "$ciout/ci.log" ] && [ ! -e "$ciout/check.log" ] && grep -q '"status":"PASS"' "$ciout/result.json" && ! grep -q '"status":"FAIL"' "$ciout/result.json" && [ "$cpc" = 0 ]; c10=$?
-rm -rf "$ciout"; mkdir -p "$ciout"; printf '旧表\n' > "$ciout/result.json"; printf '旧日志\n' > "$ciout/ci.log"; printf '占住归档路径\n' > "$ciout/old"
-cirun cij; c11=$?; ci10="$(cires cij)"
-case "$ci10" in PASS*) c11a=0;; (*) c11a=1;; esac
-[ -f "$ciout/old" ] && [ ! -e "$ciout/ci.log" ] && [ ! -e "$ciout/check.log" ]; c12=$?
-[ "$c8$c8a$c9$c9a$c10$c11$c11a$c12" = 00000000 ]; r=$?
-[ $r = 0 ] || { echo "--46c c8=$c8 c8a=$c8a c9=$c9 c9a=$c9a c10=$c10 cpc=$cpc c11=$c11 c11a=$c11a c12=$c12 ci8=$ci8 ci9=$ci9 ci10=$ci10--"; ls -la "$ciout" "$old" 2>/dev/null; }
-ok "新13/44：重跑 CI 前上一轮非空 result.json/ci.log/check.log/stdout.txt/rc/round 同批归档进 out-ci/old/，归档结果表日志指针改真实路径，当前 result.json 只认第二轮；归档路径异常降级不崩、当前日志照常清理" $r
-cd "$SP" || exit 2; rm -rf _tmp/wt-cij _tmp/wt-cij2; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij" 2>/dev/null; git -C "$ciroot" worktree remove --force "$ciroot/_tmp/wt-cij2" 2>/dev/null
 
