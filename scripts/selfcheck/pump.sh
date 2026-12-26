@@ -1,4 +1,5 @@
-echo "== 泵（前片：持续派活矩阵与 CI；全在本机假工人，不连真机器）"
+echo "== 泵（前片：持续派活矩阵；全在本机假工人，不连真机器）"
+# 这一片只有持续派活矩阵；CI 那道（46/46b/46c）在后片 pump_b.sh。首行是节名（fac selfcheck --list、--only 按它认），不加别的东西
 cd "$SP" || exit 2
 rm -rf "$CF/leases" "$CF/probe" .factory/queue .factory/pump; rm -f "$CF/places" .factory/places   # 只剩本机一个场所：项目自己写的“不许去”也不许留着（前面几节漏下 deny 本机，这一节就一处也放不下）
 # 验收要不要界面是二选一：这一节全在本机假工人上跑，队列里的验收任务书不写需要行，假项目在 .factory/config 写 FAC_UI=no 当纯命令行，结论不看这台机器装没装 Chrome
@@ -528,8 +529,10 @@ PYO
 ordercap=$?
 tail -1 "$T/pump.out" | grep -q '^叫醒：队列空了'; endedcap=$?
 ! grep -q '环境失败' "$T/pump.out"; noenvcap=$?
-[ $a = 0 ] && [ "$occupiedcap" = 0 ] && [ "$maxcap" -le 2 ] && [ $ordercap = 0 ] && [ $endedcap = 0 ] && [ $noenvcap = 0 ] && [ $((t1cap-t0cap)) -ge 4 ]; r=$?; [ $r = 0 ] || { echo "--35c a=$a occupied=$occupiedcap maxcap=$maxcap order=$ordercap end=$endedcap noenv=$noenvcap dt=$((t1cap-t0cap))--"; tail -20 "$T/pump.out"; }
-ok "泵·容量只够 2 件入队 3 件（优先 9/8 先占满 2 位）：最多起 2 个，第 3 件等第 1 件空出位，超过启动宽限的长跑不算环境失败（峰值 ${maxcap}）" $r
+# 缺省的启动宽限常量没人动过：用例把宽限调短到 1 秒是在验“超过宽限的长跑不算环境失败”，缺省值得还是 120 秒（改了这里，真机上慢启动的活会被误判）
+PYTHONPATH="$H/scripts" python3 -c 'import sys, pump; sys.exit(0 if pump.LAUNCH_GRACE_S == 120 else 1)'; gracecap=$?
+[ $a = 0 ] && [ "$occupiedcap" = 0 ] && [ "$maxcap" -le 2 ] && [ "$ordercap" = 0 ] && [ "$endedcap" = 0 ] && [ "$noenvcap" = 0 ] && [ "$gracecap" = 0 ] && [ $((t1cap-t0cap)) -ge 4 ]; r=$?; [ $r = 0 ] || { echo "--35c a=$a occupied=$occupiedcap maxcap=$maxcap order=$ordercap end=$endedcap noenv=$noenvcap grace=$gracecap dt=$((t1cap-t0cap))--"; tail -20 "$T/pump.out"; }
+ok "泵·容量只够 2 件入队 3 件（优先 9/8 先占满 2 位）：最多起 2 个，第 3 件等第 1 件空出位，超过启动宽限的长跑不算环境失败（峰值 ${maxcap}）；缺省启动宽限仍是 120 秒" $r
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/wt-cap1-short* _tmp/wt-cap2-long* _tmp/wt-cap3-short*; clear_cap_host
 
 # 36. 正常做完：环境失败重派名额清零
