@@ -778,7 +778,8 @@ def _solo_trial_active_unlocked(engine, thawed, now, ttl, succeeded):
 
 def claim_free_solo(root, engine, now=None, job=""):
     """选人返回引擎前同步原子占位（返回 True 放行，False 表示已有一件在解冻首试，改派别家）。
-    只在免费、无实时 --quota 窗口、解冻后首试窗口内占位；首件成功或超 TTL 或新冷却会清掉旧占位。"""
+    只在免费、无实时 --quota 窗口、解冻后还没跑通过首件时占位：解冻后过多久才来首件都算首试，一律当场占位；
+    TTL 只管一份占位最长占多久，不限制“解冻后多久内来的才算首件”。首件成功或超 TTL 或新冷却会清掉旧占位。"""
     now = time.time() if now is None else float(now)
     if not engine:
         return True
@@ -797,10 +798,8 @@ def claim_free_solo(root, engine, now=None, job=""):
         if active_at > 0 and active_end > now:
             return False
         for x in _free_trial_active_starts(root, engine, thawed):
-            if x <= thawed + ttl and x + ttl > now:
+            if x + ttl > now:
                 return False
-        if now > thawed + ttl:
-            return True
         data = {"thawed": thawed, "claimed_at": now, "ttl": ttl, "job": str(job or "")}
         try:
             _atomic_write(_solo_trial_path(engine),
@@ -935,7 +934,8 @@ def _free_trial_succeeded_since(root, engine, thawed):
 def _free_solo_block(root, engine, now=None):
     """免费引擎解冻后的首件单飞试跑：首件还在跑、又没跑通也没过 TTL 时，第二件先不选这家。
     同时认选人时同步写的 .solo-trial 占位与泵 inflight + 租约，忙机还没落盘也不放第二件进来；
-    首件一成功（out-<eng>/rc=0）、过 TTL 或写了新冷却就清掉旧占位，立刻恢复并发。"""
+    首件一成功（out-<eng>/rc=0）、过 TTL 或写了新冷却就清掉旧占位，立刻恢复并发。
+    解冻后过多久才来的首件都算首试（和 claim_free_solo 同一口径）。"""
     now = time.time() if now is None else float(now)
     if not _free_without_quota_window(engine, now):
         return "", 0
@@ -953,9 +953,9 @@ def _free_solo_block(root, engine, now=None):
     if active_at > 0 and active_end > now:
         windows.append((active_at, active_end))
     starts = _free_trial_active_starts(root, engine, thawed)
-    # 只认解冻后 TTL 内起来的那件首试，别把很久以后恢复平时的并发件当成首试
+    # 解冻以后起来、这份占位还没过 TTL 的那件首试；跑通过一件的上面已经放行，不会把恢复并发的件当首试
     for x in starts:
-        if x <= thawed + ttl and x + ttl > now:
+        if x + ttl > now:
             windows.append((x, x + ttl))
     if not windows:
         return "", 0

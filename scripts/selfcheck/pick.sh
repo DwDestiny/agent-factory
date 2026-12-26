@@ -166,22 +166,22 @@ rm -f "$EN/enga-fast" "$CF/cooldown/enga"; rm -rf "$CF/engine-faults"
 [ "$q1r$q2r" = 00 ] && [ "$q1" = enga-fast ] && [ "$q2" = engb ]; ok "额度不连坐同一家别档；工人故障才按家连坐（${q1}/${q2}）" $?
 
 # 2d. 免费引擎冷却刚过点：首件单飞试跑，同拍第二件改派异家不双派撞墙；试跑成功后恢复并发，新活照常再用这家
-#     （负向核对：撤掉同步 solo-trial 占位，并发选人两件都进 freea，红；成功后还占着，solo3/solo4 进不了 out-freea，红；新冷却不清旧占位，红）
+#     解冻 600 秒以后（远超 180 秒 TTL）队里才同时来 4 件也一样：首件到达当场占位，只放 1 件进 freea
+#     （负向核对：撤掉同步 solo-trial 占位，并发选人两件都进 freea，红；恢复“解冻超过 TTL 就不占位”那一行，600 秒这组 4 件全进 freea，红；
+#       成功后还占着，solo3/solo4 进不了 out-freea，红；新冷却不清旧占位，红）
 printf '#!/usr/bin/env bash\n# 收费：免费\n' > "$EN/freea"
 tail -n +2 "$EN/engb" >> "$EN/freea"
 chmod +x "$EN/freea"
-solo_race=0
-for sround in 1 2 3; do
-  rm -f "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"
-  mkdir -p "$CF/cooldown"; echo "$(( $(date +%s) - 2 )) 免费额度用完" > "$CF/cooldown/freea"
-  out="$(FAC_ENGINES='freea engb' python3 - "$H" "$T/soloroot" "$CF" <<'PYSOLORACE'
-import json, os, subprocess, sys
-H, root, cf = sys.argv[1:4]
+# solorace.py <仓库> <项目根> <FAC_HOME> <活名> <冷却几秒前到期>：4 件同时选人，只放 1 件进 freea、其余改派 engb，占位落盘且解冻点就是冷却文件里的到点
+cat > "$T/solorace.py" <<'PYSOLORACE'
+import json, os, subprocess, sys, time
+H, root, cf, job = sys.argv[1:5]
+ago = int(sys.argv[5])
 os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
 env = dict(os.environ)
 env["FAC_ENGINES"] = "freea engb"
 env["FAC_HOME"] = cf
-cmd = [sys.executable, os.path.join(H, "scripts", "quota.py"), "next", "--root", root, "--role", "调研", "--job", "solo1"]
+cmd = [sys.executable, os.path.join(H, "scripts", "quota.py"), "next", "--root", root, "--role", "调研", "--job", job]
 procs = [subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(4)]
 outs = []
 for p in procs:
@@ -192,12 +192,41 @@ assert all(x[1] == 0 for x in outs), outs
 assert engs.count("freea") == 1 and engs.count("engb") == 3, engs
 data = json.load(open(os.path.join(cf, "cooldown", "freea.solo-trial"), encoding="utf-8"))
 assert set(data) >= {"thawed", "claimed_at", "ttl", "job"}, data
-assert data["job"] == "solo1", data
+assert data["job"] == job, data
+assert abs(data["thawed"] - (time.time() - ago)) <= 60, data
+assert data["claimed_at"] >= data["thawed"] + ago - 60, data
 print(" ".join(engs))
 PYSOLORACE
-)"; solo_race=$?
+solo_race=0
+for sround in 1 2 3; do
+  rm -f "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"
+  mkdir -p "$CF/cooldown"; echo "$(( $(date +%s) - 2 )) 免费额度用完" > "$CF/cooldown/freea"
+  out="$(FAC_ENGINES='freea engb' python3 "$T/solorace.py" "$H" "$T/soloroot" "$CF" solo1 2)"; solo_race=$?
   [ "$solo_race" = 0 ] || { echo "--2d race round $sround: $out--"; break; }
 done
+solo_late=0
+rm -f "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"
+echo "$(( $(date +%s) - 600 )) 免费额度用完" > "$CF/cooldown/freea"
+out="$(FAC_ENGINES='freea engb' python3 "$T/solorace.py" "$H" "$T/soloroot" "$CF" late1 600)"; solo_late=$?
+[ "$solo_late" = 0 ] || echo "--2d late: $out--"
+# 2d3. cooldown/ 里的文件名就是工人名：单飞占位、阶梯计数（老位置留下的 opencode.free-streak）、锁、隐藏文件都不是工人
+#      （负向核对：is_cooldown_file 去掉 .free-streak 的排除，cooldown_engines() 多出一台 opencode.free-streak，红）
+solo_ghost=0
+out="$(FAC_ENGINES='freea engb' FAC_HOME="$T/ghosthome" python3 - "$H" "$T/ghosthome" <<'PYGHOST'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+cd = os.path.join(sys.argv[2], "cooldown"); os.makedirs(cd)
+open(os.path.join(cd, "freea"), "w", encoding="utf-8").write("%d 免费额度用完\n" % int(time.time() - 2))
+open(os.path.join(cd, "freea.solo-trial"), "w", encoding="utf-8").write('{"thawed": 1, "claimed_at": 2, "ttl": 3, "job": "x"}\n')
+open(os.path.join(cd, "opencode.free-streak"), "w", encoding="utf-8").write("2026-12-25 3\n")   # 阶梯计数的老位置：长得像工人名，其实不是
+open(os.path.join(cd, ".solo-trial.lock"), "w", encoding="utf-8").write("")
+got = quota.cooldown_engines()
+assert got == ["freea"], got
+print(got)
+PYGHOST
+)"; solo_ghost=$?
+[ "$solo_ghost" = 0 ] || echo "--2d ghost: $out--"
+rm -rf "$T/ghosthome"
 solo_cleanup="$(FAC_ENGINES='freea engb' FAC_HOME="$CF" python3 - "$H" "$PWD" "$T/soloroot" "$CF" <<'PYSOLOCLEAN'
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
@@ -258,7 +287,7 @@ pstep FAC_ENGINES='freea engb' FAKE_SLEEP=2; sp2=$?
 waitfor '[ -f _tmp/factory/solo3/out-freea/rc ] && [ -f _tmp/factory/solo4/out-freea/rc ]' 30; sfreuse=$?
 idle; sfidle2=$?
 rm -f "$EN/freea" "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"; clnq; rm -rf _tmp/factory/solo1 _tmp/factory/solo2 _tmp/factory/solo3 _tmp/factory/solo4 "$T/soloroot"
-[ "$solo_race$solo_cleanup" = 00 ] && [ "$sa1$sa2$sp1$sw1$sw2" = 00000 ] && [ "$sfone$sfalt$sfnodouble$sfnomix" = 0000 ] && [ "$sa3$sa4$sp2$sfreuse" = 0000 ]; ok "免费引擎解冻首件单飞试跑：并发选人 3 轮稳定只放一件进 freea 且同步占位落盘，第二件改派异家；首件成功后清占位恢复并发；新冷却/超 TTL 清旧占位（race=${solo_race} clean=${solo_cleanup} ${sf_first}/${sf_second}）$sa1$sa2$sp1$sw1$sw2/$sfone$sfalt$sfnodouble$sfnomix/$sa3$sa4$sp2$sfreuse" $?
+[ "$solo_race$solo_cleanup" = 00 ] && [ "$solo_late$solo_ghost" = 00 ] && [ "$sa1$sa2$sp1$sw1$sw2" = 00000 ] && [ "$sfone$sfalt$sfnodouble$sfnomix" = 0000 ] && [ "$sa3$sa4$sp2$sfreuse" = 0000 ]; ok "免费引擎解冻首件单飞试跑：并发选人 3 轮稳定只放一件进 freea 且同步占位落盘，解冻 600 秒后才来的 4 件同样只放一件；cooldown/ 不把占位和阶梯计数当工人；第二件改派异家；首件成功后清占位恢复并发；新冷却/超 TTL 清旧占位（race=${solo_race} clean=${solo_cleanup} late=${solo_late} ghost=${solo_ghost} ${sf_first}/${sf_second}）$sa1$sa2$sp1$sw1$sw2/$sfone$sfalt$sfnodouble$sfnomix/$sa3$sa4$sp2$sfreuse" $?
 
 # 3. 验收、审查照旧不给作者那一家：任务书写了作者那家（带理由）也换
 #    （负向核对：choose_engine 不看作者那家，两条都变成 enga，红）
