@@ -152,6 +152,9 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：把 3 遍+1 遍写成单个可重复脚本判据 A1 一次 form check 记录，或拆 A1a/A1b/A1c；未跑满只能交 BLOCKED/FAIL 不能 PASS | v014-b4-fac-polish（zcode）2026-12-23：任务书 A1 要求 `./fac selfcheck --only gates2c` 连续跑 3 遍 + `ci` 1 遍，result.json/why 与 stdout §5 自述 gates2c 只跑 2 遍（“时限到，第 3 遍没跑”）仍 `form submit PASS`；raw 调用 65(form check A1 1 遍)/73(ci)/74(第 2 遍) | 无 | 待拔根 |
+| 过程差评·效率：先按 A1 顺序把 3 遍 gates2c + ci 跑满并记录，再做基线/负向核对；70% 时限到点立即收尾交表 | v014-b4-fac-polish（zcode）2026-12-23：elapsed_s=1147/1200s（95.6%，过 70%=840s 未收尾），79 次工具调用；gates2c 共跑 4 遍：基线 1 遍（raw 28/30）、负向临时树 1 遍 164s（raw 58/61）、正式 2 遍（raw 65/74），耗时最多却漏了必跑的第 3 遍 | 无 | 待拔根 |
+| 过程差评·要求：验收前按 `git diff --name-only` 逐行核对地图条目的文件引用，命中改动文件必须走或写具体走法；ctl 自动拒绝误标 skip 行 | v014-trial-fulltest-验收（pi2）2026-12-25：verdict/result.json 把整个 `cli-health.md` 列为“与本改动无关”跳过，但该文件 :12 明列 `scripts/selfcheck/gates2c.sh`、:45 点 `fulltest.project_root`（`scripts/fulltest.py`），均为本轮改动文件；其余 A1/A2/A3 与上一轮阻断项复测均完成 | 无 | 待拔根 |
 | 过程差评·要求：撤修必红单独成一条[测试]判据并写明撤哪一刀、红在哪一行；form submit 时核对本轮有无新提交，HEAD 等于开轮提交就拒 | v015-relay-core（pi-beam）2026-12-25：out-pi-beam r3-863adbc7 的 raw.ndjson 27 次工具调用里没有任何撤修步骤，工人拿到的书 A4 写明要做撤修必红，却只用 portability/boundary/orphans 三条命令记了 A4 PASS；A2（FAC_RELAY_TIMEOUT）和 A1 用同一条 ./fac selfcheck --only sched 充数；本轮没有自己的提交，HEAD 是上一轮掐断时的自动 WIP 25bab3f，报告一行“完成”就 form submit PASS；下一轮审查抓出 1 条阻断 | 无 | 待拔根 |
 | 过程差评·效率：form check 拒收同一轮已记过的命令并提示引用上一条证据日志；任务书给每条判据写单个用例而不是整节 | v015-relay-core（pi-beam）2026-12-25：用时 1051 秒里 924 秒（88%）在跑同一条 ./fac selfcheck --only sched：先直接跑 327 秒，又 form check A1 跑 296 秒、form check A2 跑 301 秒；--only install 跑 2 遍，三条静态检查跑 2 遍；--only relayfix 这一节不存在，白跑一次 | 无 | 待拔根 |
 | 过程差评·规矩：brief-check 拦住超过 2 分钟的整节判据并提示切片；验收把报告里每条判据的真输出和判据原文逐条对上 | v015-relay-core（pi-beam）2026-12-25：“每做完一条提交一次”没做（本轮无新提交）；“测试每次不超过 2 分钟”被 3 次 5 分钟整节跑破掉，任务书 A4 只要求跑 1 遍；报告没说撤修必红跳过了 | 无 | 待拔根 |
@@ -766,3 +769,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新91`（过程打分样本抽到零产出额度耗尽轮）**：`scripts/audit.py:192` 排序未跳过 `rc=75/124`、`raw.ndjson` 0B 轮，且第 5 列指向被覆盖的 `brief.run.md`（并 `新84`）；排入 `0.15.0-beta.2` 园丁 PR 2 根治。
    - **`新68`（发版说明早于依赖切片合入）**：`v015-beta1-docs-ver` 并行先写 `codegraph.sh` 被审查准确拦下；当场改序——先合 Batch 6（`v015-wt-audit` + `v015-pump-fix200-ui` + `v015-cg-selfcheck-docs`），再变基验证 `v015-beta1-docs-ver` 发版。
    - **`新73`/`新78`/`新79`/`新80`/`新81`/`新85`（`opencode` 1h 固定冷却、判据估时/字面命令、园丁 PR 3 挂账、0B `source=prose`、CI 日志 `old/` 回指、主桶剩余 24 B）**：统一作为 `0.15.0-beta.2` 第一批园丁三件 PR 收口（不阻塞 `0.15.0-beta.1` 发布）。
+
+
+## 第四十次巡园 2026-12-26（garden-sweep-1226-1823，opencode）
+
+窗口自 `2026-12-26 14:19:27`（含 PR `#206`/`#207` 落地 `beta`、`v0.15.0-beta.1` 正式发包及 `beta.2` Wave 1 首三支审验）；读完 27 份 `stdout.txt` 与 3 件过程打分样本（9 行由 `fac swept` 入账）；`prod-evidence.txt` 第 19 次占位（本轮立即派 `v015b2-garden-gates` 落 `.factory/evidence.sh` 终结占位）。
+
+1. **新提 `新92`–`新95` 与当场拔根去向**：
+   - **`新92`（任务书判据命令与真实 CLI 形态不符）**：`v015b2-forms-audit` 与 `v015b2-mux-heal` 的 A1 均误写 `portability.py <file1> <file2>`（缺仓库根 `.` 与 `--only`）导致字面退 2；当场并入 `v015b2-garden-gates` 在 `.factory/brief-check.sh` 升硬拦（已知脚本 CLI 形态校验 + `&&`/`;` 多命令要求 `bash -c` 包裹 + `CHANGELOG.md` 路径存在校验 + 估时与主桶 `<500 B` 预警）。
+   - **`新93`（`land.lock` 探测 fail-open 与独占锁竞态）**：`v015-b2-hook-land-waterline`（`a1ee69c`，未合入）`hook.py:192-196` 用 `LOCK_EX` 探测且把 `EACCES` 判成持锁放行；当场拦截暂缓合批，派小返工改为 `LOCK_SH | LOCK_NB` 且 `EACCES` 严格 fail-closed 退回拦截，并同步 `features/wake-hook.md`。
+   - **`新94`（`accept-verdict.md` 操作块负例触发泵重派且实跑 1075s）**与 **`新95`（验收 skip 地图行粗判漏掉已改动文件）**：同步收进 `beta.2` 验收地图与 `verify-factory/ctl` 按改动文件核对 skip 行清单。
+   - **老类复发当场消化**：`新26`（主桶剩 24 B）已派 `v015b2-bucket-trim` 在跑、`新25/70/71/73`（0B 与 `opencode` 退避）已派 `v015b2-opencode-quota` 在跑、`新81/85`（CI 日志归档）已派 `v015b2-pump-ci-rw` 在跑、`新10`（远端 `fulltest` 缺 `must-walk.json`）已派 `v015b2-held-ft` 在跑、`新21`（`fac repo <路径>` 静默吞参、`fac ci .`）并入 `v015b2-garden-gates`。
