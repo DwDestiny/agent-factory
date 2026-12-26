@@ -312,7 +312,8 @@
     }
     const sib = (x, ref) => { for (let a = x; a && a.nodeType === 1 && a !== ref; a = a.parentNode) if (a.parentNode === ref.parentNode) return a; return null; };   // ref 自己不算它自己的兄弟：色块是 ref 里面的子元素时，往上走会碰上 ref 本身
     const inside = (a, b) => { for (let e = a.parentNode; e; e = e.parentNode) if (e === b) return true; return false; };
-    const seen = new Set();
+    const seen = new Set(), eids = new Map();   // 去重键里不能直接拼 DOM 节点：拼出来都是 [object HTMLDivElement]，同标签的第二处真遮挡会被当成报过
+    const eid = (el) => { if (!eids.has(el)) eids.set(el, eids.size + 1); return eids.get(el); };
     const numericZ = (v) => {
       const t = String(v == null ? "" : v).trim();
       return /^-?(?:\d+|\d*\.\d+)$/.test(t) ? parseFloat(t) : null;
@@ -387,8 +388,7 @@
       const xp = paintEntry(xEl, c, xs, k), sp = paintEntry(sEl, c, ss, k);
       if (xp.layer !== sp.layer) return xp.layer < sp.layer;
       if ((xp.layer === 0 || xp.layer === 5) && xp.level !== sp.level) return xp.level < sp.level;
-      if (xp.layer === 1) return false;
-      return before(xp.el, sp.el, xEl, sEl);
+      return before(xp.el, sp.el, xEl, sEl);   // 同一层里按文档序：都没定位的文档流块，后画的在上面（底部栏盖住前面溢出来的卡片）
     };
     const svgShape = { PATH: 1, RECT: 1, CIRCLE: 1, ELLIPSE: 1, POLYGON: 1, POLYLINE: 1, LINE: 1, TEXT: 1, TSPAN: 1, USE: 1, IMAGE: 1 };
     const collectShapes = (el) => {
@@ -403,15 +403,17 @@
       walk(el);
       return list;
     };
-    const svgFillOf = (sh, root) => {
+    const svgPaintOf = (sh, root, props) => {   // fill、stroke 是继承的属性：自己没有就往上找，找到 svg 根为止
       for (let e = sh; e && e.nodeType === 1; e = e.parentNode) {
         const s = cs(e);
-        if (s.fill !== undefined && s.fill !== null && String(s.fill) !== "") return s.fill;
-        if (s.fillColor !== undefined && s.fillColor !== null && String(s.fillColor) !== "") return s.fillColor;
+        for (const p of props) if (s[p] !== undefined && s[p] !== null && String(s[p]) !== "") return s[p];
         if (e === root) break;
       }
       return null;
     };
+    const svgFillOf = (sh, root) => svgPaintOf(sh, root, ["fill", "fillColor"]);
+    const svgStrokeOf = (sh, root) => svgPaintOf(sh, root, ["stroke"]);
+    const strokeWidthOf = (s) => { const w = parseFloat(s.strokeWidth); return isNaN(w) ? 0 : w; };
     const solidFill = (v) => {
       const t = String(v == null ? "" : v).trim().toLowerCase();
       if (!t || t === "none" || t === "transparent") return false;
@@ -431,12 +433,13 @@
       }
       if (!shapes.length) shapes = collectShapes(svg);
       for (const sh of shapes) {
-        if (!solidFill(svgFillOf(sh, svg))) continue;
-        const fo = parseFloat(cs(sh).fillOpacity);
-        if (!isNaN(fo) && fo < 0.3) continue;
+        const ss = cs(sh), filled = solidFill(svgFillOf(sh, svg)), sw = strokeWidthOf(ss), thick = solidFill(svgStrokeOf(sh, svg)) && !(parseFloat(ss.strokeOpacity) < 0.3) && sw >= 8;
+        if (!filled && !thick) continue;   // 实心填充、实色粗描边（8px 起）压上来才算盖住；1–3px 的细线框还是装饰
+        const op = parseFloat(filled ? ss.fillOpacity : ss.strokeOpacity);
+        if (!isNaN(op) && op < 0.3) continue;
         if (typeof sh.getBoundingClientRect !== "function") return false;
-        const br = sh.getBoundingClientRect();
-        const r = [br.left, br.top, br.width, br.height];
+        const br = sh.getBoundingClientRect(), pad = thick ? sw / 2 : 0;   // 描边有一半画在图形框外面：一条横线自身高是 0，粗描边照样压得住东西
+        const r = [br.left - pad, br.top - pad, br.width + 2 * pad, br.height + 2 * pad];
         if (r[2] > 0 && r[3] > 0 && inter(r, I)) return false;
       }
       return true;
@@ -468,7 +471,7 @@
         const bar = inBar(X.el);
         if (bar && S.el.getBoundingClientRect().top + (view.scrollY || 0) < bar.getBoundingClientRect().top + (view.scrollY || 0) - EPS) continue;   // 滚到粘顶栏下面去的
         if (f < 0.15) continue;
-        const key = S.el + "|" + X.el + "|" + X.kind + "|" + S.kind;
+        const key = eid(S.el) + "|" + eid(X.el) + "|" + X.kind + "|" + S.kind;
         if (seen.has(key)) continue;
         seen.add(key);
         push("overlap", S.el, S.b, "被 " + selector(X.el) + " 盖住 " + Math.round(f * 100) + "%" + (X.kind === "text" ? "（两处文字叠在一起）" : ""), (S.kind === "text" ? f >= 0.3 : f >= 0.5) ? "卡点" : "改善", S.text);
