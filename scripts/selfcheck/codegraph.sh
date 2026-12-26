@@ -1,0 +1,349 @@
+echo "== 代码知识图谱双后端与集成自检（codegraph）"
+# 全程离线：不装真 codegraph/spannercg。假的 CLI 替身放在 $T/cgbin 并排到 PATH 最前，假 git 仓都建在 $T 下，跑完随夹具收走。
+# 探针直接 import scripts/ 里的图谱模块和接入方（impact、impact_chains、flow、places）；repo-check.py 是整份脚本，探针起子进程跑。
+cat > "$T/cgbin-codegraph" <<'PY'
+#!/usr/bin/env python3
+# 假 codegraph / 假 spannercg 共用这一份：认 status / sync / affected / impact / cycles。行为由环境变量给：
+#   CG_FAKE=good 正常（缺省）、bad 一律退 3、slow 睡 8 秒；CG_FAKE_OUT 是一份 JSON 文件，里面的键并进每次的输出。
+import json, os, subprocess, sys, time
+name = os.path.basename(sys.argv[0]); a = sys.argv[1:]; mode = os.environ.get("CG_FAKE", "good")
+if mode == "slow":
+    time.sleep(8); print("fake %s 太慢" % name, file=sys.stderr); sys.exit(1)
+if mode == "bad":
+    print("fake %s 坏了" % name, file=sys.stderr); sys.exit(3)
+head = subprocess.run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
+def out(d):
+    base = {"ok": True, "indexedCommit": head, "complete": True, "edges": []}
+    base.update(d)
+    if os.environ.get("CG_FAKE_OUT"):
+        with open(os.environ["CG_FAKE_OUT"], encoding="utf-8") as f: base.update(json.load(f))
+    print(json.dumps(base))
+if a[:1] == ["status"]: out({})
+elif a[:1] == ["sync"]:
+    os.makedirs(".codegraph", exist_ok=True)
+    with open(".codegraph/.sync-cwd", "w", encoding="utf-8") as f: f.write(os.getcwd())
+    sys.exit(0)
+elif a[:1] == ["affected"]:
+    files = [l[6:] for l in sys.stdin.read().splitlines() if l.startswith("+++ b/")]
+    out({"covered_files": [f for f in files if f.endswith(".py")], "uncovered_files": [f for f in files if not f.endswith(".py")],
+         "tests": ["tests/test_feat_extra.py"], "cross_tier_files": [], "callers": [], "symbols": []})
+elif a[:1] == ["impact"]:
+    out({"nodes": a[a.index("--json") + 1:], "non_leaf_callers": [], "cross_repo_hits": []})
+elif a[:1] == ["cycles"]:
+    out({"cycles": [["b.py", "a.py", "b.py"], "a.py -> b.py -> a.py", ["a.py", "b.py"]]})   # 三种写法转的是同一个环
+else:
+    print("假 %s 不认识 %s" % (name, a), file=sys.stderr); sys.exit(2)
+PY
+mkdir -p "$T/cgbin"; cp "$T/cgbin-codegraph" "$T/cgbin/codegraph"; cp "$T/cgbin-codegraph" "$T/cgbin/spannercg"; chmod +x "$T/cgbin"/*
+cat > "$T/cg_probe.py" <<'PY'
+import ast, json, os, shutil, stat, subprocess, sys, time
+H, T = sys.argv[1], sys.argv[2]
+S = os.path.join(H, "scripts")
+sys.path.insert(0, S)
+BIN = os.path.join(T, "cgbin")
+os.environ["PATH"] = BIN + os.pathsep + os.environ.get("PATH", "")
+for k in list(os.environ):
+    if k.startswith(("FAC_CODEGRAPH", "FAC_SPANNERCG", "CG_FAKE")): os.environ.pop(k, None)
+import codegraph, codegraph_brief, impact, impact_chains, placing, places
+import flow
+
+NOBIN = os.path.join(T, "没有这个目录", "nope")   # 设成它就是“这台机器没装”
+def use(**kv):   # 每条用例自己定：开不开、用哪个后端、CLI 在哪
+    for k in list(os.environ):
+        if k.startswith(("FAC_CODEGRAPH", "FAC_SPANNERCG", "CG_FAKE")): os.environ.pop(k, None)
+    os.environ.update({k: v for k, v in kv.items() if v is not None})
+def w(root, rel, text):
+    p = os.path.join(root, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f: f.write(text)
+def git(cwd, *a):
+    p = subprocess.run(["git", "-C", cwd] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert p.returncode == 0, (a, p.stderr.decode("utf-8", "replace"))
+    return p.stdout.decode("utf-8", "replace")
+def repo(name, files):
+    bare = os.path.join(T, name + ".git"); git(T, "init", "-q", "--bare", bare)
+    r = os.path.join(T, name); subprocess.run(["git", "clone", "-q", bare, r], check=True)
+    for k, v in files.items(): w(r, k, v)
+    git(r, "add", "-A"); git(r, "commit", "-qm", "init"); git(r, "push", "-q", "origin", "HEAD:main"); git(r, "fetch", "-q")
+    return r
+def uncache(root): shutil.rmtree(os.path.join(root, "_tmp", "factory", "cg-cache"), ignore_errors=True)   # 新鲜结果会落缓存，用例之间不串
+def commit(r, msg="改"):
+    git(r, "add", "-A"); git(r, "commit", "-qm", msg)
+def head(r): return git(r, "rev-parse", "HEAD").strip()
+
+SMALL = repo("cg-small", {"a.py": "x=1\n", "README.md": "# 小仓\n", "deploy.sh": "#!/bin/bash\necho hi\n"})
+SHELL = repo("cg-shell", {("s%02d.sh" % i): "#!/bin/bash\necho %d\n" % i for i in range(12)})
+BIGFILES = {("m%02d.py" % i): "def run():\n    return %d\n" % i for i in range(60)}
+BIGFILES.update({"a.py": "import b\n", "b.py": "from a import x\n", ".gitignore": "_tmp/\n"})
+BIG = repo("cg-big", BIGFILES)
+CHAIN = lambda i, ps: {"id": i, "paths": ps, "contracts": [], "maps": [], "assertions": []}
+CFG = {"rules": [{"paths": ["src/feat.py"], "tests": ["tests/test_feat.py"], "features": []}], "leaf_ui_paths": ["ui/**"], "chains": [CHAIN("feat", ["src/feat.py"]), CHAIN("deploy", ["deploy/**"])]}
+CP = repo("cg-plan", {"src/feat.py": "def run():\n    return 1\n", "tests/test_feat.py": "import feat\n", "tests/test_feat_extra.py": "import json\n",
+                      ".gitignore": "_tmp/\n", ".factory/impact.json": json.dumps(CFG) + "\n", "ui/x.js": "export const x = 1;\n"})
+
+def s_tier():
+    use()
+    assert not os.path.isdir(os.path.join(SMALL, ".codegraph")) and not os.path.isdir(os.path.join(SHELL, ".codegraph"))
+    got = []
+    for r in (SMALL, SHELL):
+        p = codegraph.profile_project(r)
+        assert (p["tier"], p["provider"]) == (3, "none") and p["degraded_reason"], p
+        st = codegraph.status(r, r)
+        en = codegraph.ensure_worktree_index(r, r, auto_init=True)
+        assert st["provider"] == "none" and st["degraded_reason"] and not st["ok"], st
+        assert en["provider"] == "none" and en["degraded_reason"] and not en["ok"], en
+        assert not os.path.isdir(os.path.join(r, ".codegraph")), r
+        got.append("%d 个受支持源码文件" % p["supported_files"])
+    big = codegraph.profile_project(BIG)
+    assert (big["tier"], big["provider"]) == (1, "codegraph") and big["supported_files"] >= 50, big
+    return "纯 Shell 仓/3 文件小仓 Tier 3 零落盘（%s），60 文件仓选 Tier 1 codegraph" % "、".join(got)
+
+def s_off():
+    use(FAC_CODEGRAPH="off")
+    calls = []
+    def spy(*a, **k):
+        calls.append(a); raise AssertionError("FAC_CODEGRAPH=off 还起了子进程")
+    real, codegraph._run = codegraph._run, spy
+    try:
+        outs = [codegraph.status(BIG, BIG), codegraph.affected(BIG, BIG, "origin/main"), codegraph.impact(BIG, ["a.py"]), codegraph.cycles(BIG),
+                codegraph.ensure_worktree_index(BIG, BIG, auto_init=True)]
+    finally:
+        codegraph._run = real
+    assert not calls, calls
+    assert all(o["provider"] == "none" and o["degraded_reason"] == "FAC_CODEGRAPH=off" and not o["ok"] for o in outs), outs
+    assert not os.path.isdir(os.path.join(BIG, ".codegraph")) and not os.path.isdir(os.path.join(BIG, "_tmp", "factory", "cg-cache"))
+    p = codegraph.profile_project(BIG)
+    assert p["tier"] == 3 and "已显式关闭" in p["hint"], p
+    return "status/affected/impact/cycles/ensure_worktree_index 五个入口都退 provider=none、原因 FAC_CODEGRAPH=off，起子进程 0 次"
+
+def s_spanner():
+    w(BIG, ".factory/topology.json", "{}\n")
+    use(FAC_SPANNERCG_ENDPOINT="https://spanner.invalid")
+    p = codegraph.profile_project(BIG); st = codegraph.status(BIG, BIG)
+    assert p["tier"] == 2 and p["provider"] == "spannercg" and st["provider"] == "spannercg" and st["ok"], (p, st)
+    a = "有 topology 时优先 spannercg（Tier 2）"
+    use(FAC_SPANNERCG_ENDPOINT="https://spanner.invalid", FAC_SPANNERCG_BIN=NOBIN)
+    p = codegraph.profile_project(BIG); st = codegraph.status(BIG, BIG)
+    assert p["tier"] == 2 and p["provider"] == "codegraph" and "降级" in p["hint"] and st["provider"] == "codegraph" and st["ok"], (p, st)
+    b = "spannercg 缺失降 Tier 1 codegraph"
+    use(FAC_SPANNERCG_ENDPOINT="https://spanner.invalid", FAC_SPANNERCG_BIN=NOBIN, FAC_CODEGRAPH_BIN=NOBIN)
+    p = codegraph.profile_project(BIG); st = codegraph.status(BIG, BIG); en = codegraph.ensure_worktree_index(BIG, BIG)
+    assert p["tier"] == 2 and p["provider"] == "none" and "未配通" in p["hint"], p
+    assert st["provider"] == "none" and not st["ok"] and "未配通 spannercg/codegraph" in st["degraded_reason"], st
+    assert en["provider"] == "none" and not en["ok"] and en["degraded_reason"], en
+    assert not os.path.isdir(os.path.join(BIG, ".codegraph"))
+    return "%s；%s；再缺降 Tier 3（原因：%s）" % (a, b, st["degraded_reason"])
+
+def s_worktree():
+    use(FAC_CODEGRAPH="codegraph")
+    os.makedirs(os.path.join(BIG, ".codegraph")); w(BIG, ".codegraph/index.db", "主仓索引\n")
+    before = open(os.path.join(BIG, ".codegraph", "index.db"), "rb").read()
+    wt = os.path.join(T, "cg-wt"); git(BIG, "worktree", "add", "-q", wt, "-b", "cgwt")
+    r = codegraph.ensure_worktree_index(BIG, wt, timeout_s=5.0)
+    assert r["ok"] and r["synced"] and r["copied_snapshot"] and r["provider"] == "codegraph", r
+    assert open(os.path.join(wt, ".codegraph", "index.db"), "rb").read() == before
+    ex = os.path.join(wt, git(wt, "rev-parse", "--git-path", "info/exclude").strip())
+    assert ".codegraph/" in [x.strip() for x in open(ex, encoding="utf-8").read().splitlines()], ex
+    assert git(wt, "status", "--porcelain") == "", git(wt, "status", "--porcelain")
+    assert open(os.path.join(wt, ".codegraph", ".sync-cwd"), encoding="utf-8").read() == wt   # sync 跑在工作树里
+    assert not os.path.exists(os.path.join(BIG, ".codegraph", ".sync-cwd")), "sync 写进了主仓索引"
+    assert open(os.path.join(BIG, ".codegraph", "index.db"), "rb").read() == before
+    again = codegraph.ensure_worktree_index(BIG, wt, timeout_s=5.0)
+    assert again["ok"] and git(wt, "status", "--porcelain") == "" and open(ex, encoding="utf-8").read().count(".codegraph/") == 1, again
+    return "主仓有 .codegraph 时隔离复制到 worktree、info/exclude 只写一次、git status 空，sync 只跑在工作树"
+
+def s_impact():
+    use(FAC_CODEGRAPH="codegraph")
+    w(CP, "src/feat.py", "def run():\n    return 2\n"); commit(CP, "只改受覆盖的 py")
+    use(FAC_CODEGRAPH="off"); base = impact.compute_plan(CP, CP, "origin/main")
+    use(FAC_CODEGRAPH="codegraph"); plan = impact.compute_plan(CP, CP, "origin/main")
+    assert base["mode"] == "incremental" and base["tests"] == ["tests/test_feat.py"], base
+    assert plan["mode"] == "incremental" and plan["graph"]["provider"] == "codegraph", plan
+    assert plan["tests"] == ["tests/test_feat.py", "tests/test_feat_extra.py"] and plan["graph_tests"] == ["tests/test_feat_extra.py"], plan
+    assert all(t in plan["tests"] for t in base["tests"]) and "图谱新增 tests/test_feat_extra.py" in plan["reason"], plan["reason"]
+    uncache(CP); w(CP, "deploy/run.sh", "#!/bin/bash\necho deploy\n"); commit(CP, "加一个没覆盖的 sh")
+    use(FAC_CODEGRAPH="off"); base = impact.compute_plan(CP, CP, "origin/main")
+    use(FAC_CODEGRAPH="codegraph"); full = impact.compute_plan(CP, CP, "origin/main")
+    assert base["mode"] == "incremental", base   # 关掉图谱看不见这个 sh：这正是要图谱兜住的那一刀
+    assert full["mode"] == "full" and "图谱未覆盖文件 deploy/run.sh" in full["reason"] and full["graph"]["provider"] == "codegraph", full
+    assert sorted(full["changed_files"]) == ["deploy/run.sh", "src/feat.py"], full["changed_files"]
+    return "只改 .py 时图谱 tests 并入不减（%s → %s）；改到未覆盖 .sh 时 mode=full（关掉图谱同一提交是 incremental）" % (
+        "、".join(base["tests"]), "、".join(plan["tests"]))
+
+def s_chains():
+    use(FAC_CODEGRAPH="codegraph")
+    files = ["ui/x.js"]
+    def run(sig): return impact_chains.compute_chains(CP, CP, base="origin/main", extra_signals=sig, files=files)
+    l1 = run({"non_leaf_callers": [], "cross_repo_hits": []})
+    assert l1["tier"] == "L1", l1["reason"]
+    l2 = run({"non_leaf_callers": ["src/feat.py::run"]})
+    u2 = run({"uncovered_files": ["deploy/run.sh"]})
+    assert l2["tier"] == "L2" and "至少升 L2" in l2["reason"], l2["reason"]
+    assert u2["tier"] == "L2" and "至少升 L2" in u2["reason"], u2["reason"]
+    l3 = run({"cross_repo_hits": ["peer:src/x.py"]})
+    both = run({"non_leaf_callers": ["src/feat.py::run"], "cross_repo_hits": ["peer:src/x.py"]})
+    assert l3["tier"] == "L3" and "跨仓引用" in l3["reason"], l3["reason"]
+    assert both["tier"] == "L3", both["reason"]   # 只升不降：L3 的信号在，别的信号降不回去
+    bad = run({"non_leaf_callers": {"不是": "列表"}})
+    assert bad["tier"] == "L3" and "形状不对" in bad["reason"], bad["reason"]
+    return "leaf 改动 L1：空信号仍 L1；非叶调用者/未覆盖非文案文件升 L2；跨仓命中升 L3；信号形状不对也升 L3"
+
+def s_brief():
+    use()
+    st = {"provider": "codegraph", "fresh": True, "complete": True, "covered_files": ["src/a.py"]}
+    def data(symbols, **kw): return {"status_res": st, "affected_res": dict({"provider": "codegraph", "fresh": True, "symbols": symbols}, **kw)}
+    text = codegraph_brief.render_brief(data(["src/m%02d.py:1 run" % i for i in range(30)], edges=["src/a.py -> src/b.py"],
+                                            callers=[{"caller": "src/a.py:5 go", "callee": "src/c.py"}], nodes=[{"path": "src/d.py", "line": 3, "symbol": "go"}]), root=BIG)
+    assert "src/a.py -> src/b.py" in text and "src/m00.py:1 run" in text and "src/a.py:5 go -> src/c.py" in text and "src/d.py:3 go" in text, text
+    assert "源码" not in text.replace("不含源码", ""), text
+    lit = codegraph_brief.render_brief_checked(data(["src/m00.py:1 run", "def f():", "return 42", "class A(object):"]), root=BIG)
+    assert not lit["dropped"] and "src/m00.py:1 run" in lit["text"], lit
+    assert not any(x in lit["text"] for x in ("def f", "return 42", "class A")), lit["text"]   # 像“键=值”的整份丢，归下一条
+    many = codegraph_brief.render_brief(data(["src/m%02d.py:1 run" % i for i in range(200)]), root=BIG)
+    wide = codegraph_brief.render_brief_checked(data(["sym" + "x" * 400 + "%02d" % i for i in range(12)]), root=BIG, max_lines=200, max_bytes=3200)["text"]
+    for t in (many, wide):
+        assert len(t.splitlines()) <= 45 and len(t.encode("utf-8")) <= 3200 and t.splitlines()[-1] == codegraph_brief.NOTE, (len(t.splitlines()), len(t.encode("utf-8")))
+    return "边、符号位置照实渲染，像源码的条目逐项丢；200 个符号截到 %d 行 %d B，超宽条目截到 %d 行 %d B（末行都是截断说明）" % (
+        len(many.splitlines()), len(many.encode("utf-8")), len(wide.splitlines()), len(wide.encode("utf-8")))
+
+def s_drop():
+    use()
+    clean = {"status_res": {"provider": "codegraph", "fresh": True}, "affected_res": {"symbols": ["src/a.py:1 run"]}}
+    okc = codegraph_brief.render_brief_checked(clean, root=BIG)
+    assert not okc["dropped"] and okc["text"] and okc["reason"] == "", okc
+    key = codegraph_brief.render_brief_checked(dict(clean, affected_res={"symbols": ["src/a.py:1 run", "API_KEY=sk-live-abcdefgh1234"]}), root=BIG)
+    url = codegraph_brief.render_brief_checked(dict(clean, impact_res={"degraded_reason": "", "cross_repo_hits": ["postgres://user:Hunter2pw@db.invalid/app"]}), root=BIG)
+    hid = codegraph_brief.render_brief_checked(dict(clean, status_res=dict(clean["status_res"], covered_files=["src/ok.py"], hint="fac-sanitize-ok")), root=BIG)
+    assert key["dropped"] and key["text"] == "" and key["reason"], key
+    assert url["dropped"] and url["text"] == "" and url["reason"], url
+    assert hid["dropped"] and hid["text"] == "" and hid["reason"], hid
+    assert codegraph_brief.render_brief(dict(clean, affected_res={"symbols": ["API_KEY=sk-live-abcdefgh1234"]}), root=BIG) == ""
+    return "像环境变量赋值、带口令的连接串、能让扫描跳过的标记：整份丢弃（dropped=True、text 为空），没混进去的照常渲染"
+
+def s_ref():
+    use()
+    root = CP; wt = os.path.join(CP, "_tmp", "cg-ref-wt"); git(CP, "worktree", "add", "-q", wt, "-b", "cgref")
+    ref = os.path.join(os.path.realpath(wt), "_ref", "codegraph-context.md")
+    good = {"status_res": {"provider": "codegraph", "fresh": True, "complete": True, "covered_files": ["src/feat.py"]}, "affected_res": {"symbols": ["src/feat.py:1 run"]}}
+    r = codegraph_brief.write_ref_context(root, wt, good)
+    assert r["written"] and not r["dropped"] and r["reason"] == "" and r["path"] == ref, r
+    assert stat.S_IMODE(os.stat(ref).st_mode) == 0o444 and "src/feat.py:1 run" in open(ref, encoding="utf-8").read()
+    ex = os.path.join(wt, git(wt, "rev-parse", "--git-path", "info/exclude").strip())
+    assert "/_ref/" in [x.strip() for x in open(ex, encoding="utf-8").read().splitlines()] and git(wt, "status", "--porcelain") == "", git(wt, "status", "--porcelain")
+    old = open(ref, encoding="utf-8").read()
+    r = codegraph_brief.write_ref_context(root, wt, {})
+    assert not r["written"] and not r["dropped"] and not os.path.lexists(ref) and r["reason"] == "no_data", r
+    codegraph_brief.write_ref_context(root, wt, good); assert open(ref, encoding="utf-8").read() == old
+    r = codegraph_brief.write_ref_context(root, wt, dict(good, affected_res={"symbols": ["DB_PW=abc123"]}))
+    assert r["dropped"] and not r["written"] and not os.path.lexists(ref) and "整份丢弃" in r["reason"], r
+    r = codegraph_brief.write_ref_context(root, os.path.join(T, "没有这个目录"), good)
+    assert not r["written"] and r["reason"] == "工作树不存在", r
+    return "参考文件 0o444、/_ref/ 进 info/exclude、工作树干净；空内容和脱敏熔断都把旧文件删干净；工作树不存在不写"
+
+def s_repocheck():
+    use(FAC_CODEGRAPH="codegraph")
+    env = dict(os.environ)
+    p = subprocess.run([sys.executable, os.path.join(S, "repo-check.py"), BIG, "--graph-status", "--json"], capture_output=True, text=True, env=env, timeout=60)
+    st = json.loads(p.stdout)["graph"]
+    assert st["provider"] == "codegraph" and st["fresh"] and st["complete"] and st["ok"], (p.returncode, st, p.stderr[-300:])
+    uncache(BIG)
+    p = subprocess.run([sys.executable, os.path.join(S, "repo-check.py"), BIG, "--graph", "--json"], capture_output=True, text=True, env=env, timeout=60)
+    j = json.loads(p.stdout)
+    assert j["graph"]["provider"] == "codegraph" and j["graph"]["fresh"] is True, j["graph"]
+    assert j["arch"]["cycles"] == ["a.py -> b.py -> a.py"], j["arch"]["cycles"]   # 静态扫到 1 个 + 图谱 3 种写法的同一个环 = 1
+    p = subprocess.run([sys.executable, os.path.join(S, "repo-check.py"), BIG, "--graph"], capture_output=True, text=True, env=env, timeout=60)
+    line = [x for x in p.stdout.splitlines() if x.startswith("图谱：")]
+    assert len(line) == 1 and "provider=codegraph" in line[0] and "fresh=True" in line[0] and "循环 1 项" in line[0], (line, p.stderr[-300:])
+    use(FAC_CODEGRAPH="off")
+    p = subprocess.run([sys.executable, os.path.join(S, "repo-check.py"), BIG, "--graph-status", "--json"], capture_output=True, text=True, env=dict(os.environ), timeout=60)
+    st = json.loads(p.stdout)["graph"]
+    assert st["provider"] == "none" and st["degraded_reason"] == "FAC_CODEGRAPH=off", st
+    return "--graph-status 报 provider=codegraph fresh=True；--graph 把图谱 3 种写法的环和静态环归一去重成 1 项；FAC_CODEGRAPH=off 如实报原因"
+
+def s_flow():
+    use(FAC_CODEGRAPH="codegraph")
+    specs = [{"job": "j1", "territory": ["src/a/**"], "deps": []}, {"job": "j2", "territory": ["src/b/**"], "deps": []}]
+    def run(fake=None, out=None, **kv):
+        uncache(BIG)
+        if out: w(T, "cg-fake-out.json", json.dumps(out))
+        use(FAC_CODEGRAPH="codegraph", CG_FAKE=fake, CG_FAKE_OUT=os.path.join(T, "cg-fake-out.json") if out else None, **kv)
+        return flow.symbol_coupling_probe(BIG, specs)
+    r = run(out={"edges": ["src/a/core.py -> src/b/util.py", "src/a/core.py -> src/a/helper.py", "src/b/util.py -> src/a/core.py"]})
+    ws = r["warnings"]
+    assert r["graph"]["provider"] == "codegraph" and r["graph"]["fresh"] and not r["graph"]["degraded_reason"], r
+    assert [(x["a"], x["b"], x["from_file"], x["to_file"]) for x in ws] == [("j1", "j2", "src/a/core.py", "src/b/util.py"), ("j2", "j1", "src/b/util.py", "src/a/core.py")], ws
+    good = "跨地盘 1 跳边查到 %d 条（两个方向各一条，同地盘的不算）" % len(ws)
+    r = run(fake="bad")
+    assert r["warnings"] == [] and "codegraph status 失败" in r["graph"]["degraded_reason"], r
+    why_bad = r["graph"]["degraded_reason"]
+    r = run(fake="slow", FAC_CODEGRAPH_TIMEOUT_S="0.4")
+    assert r["warnings"] == [] and "超时" in r["graph"]["degraded_reason"], r
+    why_slow = r["graph"]["degraded_reason"]
+    use(FAC_CODEGRAPH="off")
+    r = flow.symbol_coupling_probe(BIG, specs)
+    assert r["warnings"] == [] and r["graph"]["degraded_reason"] == "FAC_CODEGRAPH=off", r
+    return "%s；坏 CLI 如实报“%s”；超时如实报“%s”" % (good, why_bad, why_slow)
+
+def s_hotpath():
+    use()
+    bad = []
+    for f in ("dispatch.py", "patrol.py", "proto.py"):
+        with open(os.path.join(S, f), encoding="utf-8") as fh: tree = ast.parse(fh.read())
+        for node in ast.walk(tree):
+            mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            bad += ["%s import %s" % (f, m) for m in mods if m == "codegraph" or m.startswith("codegraph.")]
+    assert not bad, bad
+    p = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import dispatch, patrol, proto; print(','.join(sorted(m for m in sys.modules if m.startswith('codegraph'))))", S],
+                       capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0 and p.stdout.strip() == "", (p.returncode, p.stdout, p.stderr[-400:])
+    return "dispatch/patrol/proto 的 import 里没有 codegraph；三个模块导入完 sys.modules 里也没有"
+
+def s_keys():
+    use()
+    for k in ("FAC_CODEGRAPH", "FAC_CODEGRAPH_AUTO_INIT", "FAC_CODEGRAPH_DEPTH", "FAC_CODEGRAPH_BRIEF"): assert places.key_scope(k) == "project", k
+    for k in ("FAC_CODEGRAPH_BIN", "FAC_CODEGRAPH_TIMEOUT_S", "FAC_SPANNERCG_BIN", "FAC_SPANNERCG_ENDPOINT"): assert places.key_scope(k) == "machine", k
+    cfg = os.path.join(T, "cg-config"); w(T, "cg-config", "FAC_CODEGRAPH=codegraph\nFAC_SPANNERCG_ENDPOINT=https://spanner.invalid\nFAC_CODEGRAPH_BIN=/x/codegraph\n")
+    got = dict(places._read_config_kv(cfg, allow=places.project_key))
+    assert got == {"FAC_CODEGRAPH": "codegraph"}, got   # 项目 .factory/config 里写机器级的键，读了也不算
+    return "FAC_CODEGRAPH 等 4 个归项目级，FAC_CODEGRAPH_BIN/TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效"
+
+CHECKS = [
+    ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
+    ("FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程", s_off),
+    ("有 topology 优先 spannercg，缺了逐级降级且带可读原因", s_spanner),
+    ("worktree 隔离副本与 info/exclude", s_worktree),
+    ("impact：图谱 tests 只增不减，未覆盖语言回退全量", s_impact),
+    ("impact_chains：图谱信号只升不降", s_chains),
+    ("简报限长 ≤45 行 ≤3200 B，不摘源码字面量", s_brief),
+    ("简报混进密钥/口令 URL：整份丢弃", s_drop),
+    ("只读参考文件的生命周期", s_ref),
+    ("repo-check --graph/--graph-status", s_repocheck),
+    ("flow 符号耦合探测：查得到边、坏 CLI/超时不谎称无耦合", s_flow),
+    ("热路径不加载图谱模块", s_hotpath),
+    ("配置边界：项目级与机器级键", s_keys),
+]
+for label, fn in CHECKS:
+    try:
+        detail = fn()
+        print("OK\t%s\t%s" % (label, detail or ""))
+    except Exception as exc:
+        import traceback
+        detail = ("%s: %s" % (type(exc).__name__, exc)).replace("\t", " ").replace("\n", " ")[:700]
+        tb = traceback.extract_tb(exc.__traceback__)
+        if tb: detail = "%s @%s:%d %s" % (detail, os.path.basename(tb[-1].filename), tb[-1].lineno, (tb[-1].line or "")[:160])
+        print("FAIL\t%s\t%s" % (label, detail))
+PY
+t0=$(date +%s)
+python3 "$T/cg_probe.py" "$H" "$T" > "$T/cg_probe.out" 2> "$T/cg_probe.err"; prc=$?
+cgt=$(( $(date +%s) - t0 ))
+if [ "$prc" != 0 ] || [ ! -s "$T/cg_probe.out" ]; then
+  perr="$(tail -4 "$T/cg_probe.err" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
+  ok "codegraph 探针完整跑完（退出 ${prc}）${perr:+：$perr}" 1
+else
+  while IFS=$'\t' read -r pst pname pdetail; do
+    [ -n "$pst" ] || continue
+    if [ "$pst" = OK ]; then prr=0; else prr=1; fi
+    if [ -n "$pdetail" ]; then ok "${pname}（${pdetail}）" "$prr"; else ok "$pname" "$prr"; fi
+  done < "$T/cg_probe.out"
+  cgn="$(grep -c . "$T/cg_probe.out")"
+  ok "第 39 片全程离线，${cgn} 条探针共耗时 ${cgt} 秒，不超过 15 秒" $([ "$prc" = 0 ] && [ "$cgn" -gt 0 ] && [ "$cgt" -le 15 ]; echo $?)
+fi

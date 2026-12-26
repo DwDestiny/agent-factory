@@ -25,6 +25,8 @@
 - [demo 与开源增长：30 秒零密钥试玩、多通道安装、双语发版与公开仓转化体检](demo.md)
 - [ci-kit：项目内 CI 资源清单、项目专属 CI Skill 与推送前预检](ci-kit.md)
 - [fac ui gate：设计冻结、令牌合规、视觉证据与成熟宿主扩展](ui-gate.md)
+- [代码图谱（codegraph / spannercg）：选档降级、单调扩面与脱敏简报](codegraph.md)
+- [脱敏：出门前扫描与无历史快照（sanitize）](sanitize.md)
 
 ## 以后补
 - 派作者活写代码并拿回提交

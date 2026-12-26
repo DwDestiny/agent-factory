@@ -7,8 +7,8 @@
 | `agents/openai.yaml` | Codex 技能显示名和调用提示 |
 | `SKILL.md` | 入口：谁做什么、遇到什么读哪份 |
 | `references/` | 原则、分场景流程、验收守则、候选教训（`candidates.md`）；`plan/` 是开工前几步的做法 |
-| `scripts/` | `fac` 和它调用的脚本；`proto.py` / `proto_factory.py` / `proto_store.py` 是 YCP v1 `fac proto` 开放控制协议入口、`factory.*` 能力域与工人/场所配置存储，`engines/` 工人启动脚本和接法说明，`box/` 沙箱 |
-| `scripts/selfcheck.sh`、`scripts/selfcheck/` | 自检，按节切片并行跑（各节正文在 `selfcheck/<节>.sh`，分片表在 `common.sh`）。改了任何文件都跑 `fac selfcheck`；改了哪一节先只跑它：`fac selfcheck --only <节名>`（`--list` 列节名）。CI 上分几台机器跑：`fac selfcheck --part <第几份>/<共几份>`（分法在 `selfcheck/partition.py`，哪几份在 `.github/workflows/check.yml`，最后的汇总作业 `ci-ok` 用 `scripts/ci-ok.py` 核每份都过） |
+| `scripts/` | `fac` 和它调用的脚本；`proto.py` / `proto_factory.py` / `proto_store.py` 是 YCP v1 `fac proto` 开放控制协议入口、`factory.*` 能力域与工人/场所配置存储，`proto_transport.py` 是它的本机多连接传输（Unix 域套接字 NDJSON、环回 HTTP+SSE），`codegraph.py` 是代码图谱核心（项目画像选档、`codegraph`/`spannercg` 双后端信封、worktree 索引隔离，没装工具就降级不报错），`codegraph_brief.py` 出脱敏简报、只读参考和只升不降的信号；配置见 `assets/examples/codegraph-setup.md`；`engines/` 工人启动脚本和接法说明，`box/` 沙箱 |
+| `scripts/selfcheck.sh`、`scripts/selfcheck/` | 自检，按节切片并行跑（各节正文在 `selfcheck/<节>.sh`，分片表在 `common.sh`）。改了任何文件都跑 `fac selfcheck`；改了哪一节先只跑它：`fac selfcheck --only <节名或编号>`（`--list` 列节名；新增一节要在 `common.sh` 的分片表登记，漏了 `partition.py --check` 不过、整份不跑；要用到外部 CLI 的节照 `proto.sh`、`codegraph.sh` 的写法放假 CLI 替身，全程离线）。CI 上分几台机器跑：`fac selfcheck --part <第几份>/<共几份>`（分法在 `selfcheck/partition.py`，哪几份在 `.github/workflows/check.yml`，最后的汇总作业 `ci-ok` 用 `scripts/ci-ok.py` 核每份都过） |
 | `scripts/install.mjs`、`update.sh`、`release` | npx 安装、更新、维护者发版 |
 | `scripts/repo-check.py` | 仓库体检，`fac repo` 调用 |
 | `.agents/skills/verify-factory/` | 本仓库的验收 skill；`.claude/skills/verify-factory` 是相对软链接 |
