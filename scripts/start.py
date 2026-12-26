@@ -681,8 +681,8 @@ def _record_started_project(root):
                 pass
 
 
-def check_p1(root, readonly=False):
-    ev, bad, todo = [], [], []
+def repo_warns(root):
+    """子工作树与同 origin 重复克隆预警；只读，不依赖 M2/P1 是否跑过。"""
     warns = []
     # linked worktree 预警（只提示，不硬拦）：检查调用方当前目录 os.getcwd()，不是 --root 归一后的主仓
     try:
@@ -734,6 +734,12 @@ def check_p1(root, readonly=False):
                         warns.append("警告：同一远端仓库已在 %s 登记，一个项目只需保留唯一主仓和 1 个主控会话，不必重复克隆。" % other)
     except Exception:
         pass
+    return warns
+
+
+def check_p1(root, readonly=False):
+    ev, bad, todo = [], [], []
+    warns = repo_warns(root)
     if not readonly:
         irc, iso, ise = run(["bash", os.path.join(HERE, "fac"), "init"], cwd=root, timeout=60)
         if irc == 0:
@@ -1740,6 +1746,13 @@ def evaluate(root, tier=None, run_expensive=True, gate_mode=False, save=True, re
             "project": os.path.realpath(root), "updated_at": now_iso(), "steps": steps,
             "legacy": old, "legacy_block_from": LEGACY_BLOCK_FROM,
             "next": first_fail["id"] if first_fail else ""}
+    # M2 等前置没过时 P1 暂挂 pending，子工作树/重复克隆预警仍要算出来并输出
+    p1 = next((st for st in steps if st.get("id") == "P1"), None)
+    if p1 and p1.get("status") == "pending":
+        rw = repo_warns(root)
+        if rw:
+            p1["warning"] = "\n".join(rw)
+            data["warnings"] = rw
     # 保留已记录的用户原话（只读出来展示；放行以 bypass.tsv 为准）
     if prev.get("user_consent"):
         data["user_consent"] = prev["user_consent"]

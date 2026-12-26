@@ -1889,6 +1889,21 @@ runf env FAC_HOME="$V15DH" FAC_ENGINES='waga wagb' bash "$F" start > "$T/v15d4" 
 [ $r = 0 ] || { echo "--V15d--"; head -30 "$T/v15d1" "$T/v15d2" "$T/v15d3" "$T/v15d4"; cat "$V15DH/started-projects" 2>/dev/null; }
 ok "V15d 子工作树里 fac start --status 与默认 fac start 都出子工作树预警并指向主仓、不把主仓误报重复克隆；主仓跑两种入口都不误报；started-projects 只记主仓不记子工作树" $r
 
+# f. 全新 FAC_HOME（无 M2 缓存）下子工作树 fac start --status 也出子工作树预警（M2 未过使 P1 暂挂 pending 时仍算出）
+np v15f
+git worktree add -q "$T/st/v15f-wt" -b v15f-wt
+MPF="$(cd "$T/st/v15f" && pwd -P)"; WTF="$(cd "$T/st/v15f-wt" && pwd -P)"
+V15FH="$T/v15f-home"; rm -rf "$V15FH"
+r=0
+cd "$WTF" || exit 2
+runf env FAC_HOME="$V15FH" FAC_ENGINES='waga wagb' bash "$F" start --status > "$T/v15f1" 2>&1
+has "$(cat "$T/v15f1")" '当前目录是 Git 子工作树' && has "$(cat "$T/v15f1")" '切回唯一主仓' && has "$(cat "$T/v15f1")" "$MPF" || r=1
+runf env FAC_HOME="$V15FH" FAC_ENGINES='waga wagb' bash "$F" start --status --json > "$T/v15f2" 2>&1
+has "$(v15_jget "$T/v15f2" M2)" 'failed' && has "$(v15_jget "$T/v15f2" P1)" 'pending' && has "$(v15_jget "$T/v15f2" P1)" '当前目录是 Git 子工作树' || r=1
+[ $r = 0 ] || { echo "--V15f--"; head -30 "$T/v15f1" "$T/v15f2"; }
+ok "V15f 全新 FAC_HOME（无 M2 缓存）子工作树 fac start --status 仍输出子工作树预警并指向主仓（M2 未过 P1 pending 也算）" $r
+cd "$T/r" || exit 2
+
 # e. 两份同 origin 只跑过 fac start 的克隆：file:// 与裸路径、带 .git 与不带 .git 归一；第二份看到重复克隆预警；带凭据不泄口令；不同 origin 或自己登记自己不误报
 V15E1="$T/st/v15e-1"; V15E2="$T/st/v15e-2"; V15E3="$T/st/v15e-3"; V15E4="$T/st/v15e-4"
 rm -rf "$V15E1" "$V15E2" "$V15E3" "$V15E4" "$T/st/v15e-origin.git" "$T/st/v15e-origin" "$T/st/v15e-other.git" "$T/v15e-home" "$T/v15e-home2"
