@@ -179,6 +179,21 @@ CR="$T/clsrepo"; git init -q "$CR"; mkdir "$CR/.factory" "$CR/.clinerules" "$CR/
 cl() { python3 "$H/scripts/receiptid.py" --classify "$CR" HEAD; git -C "$CR" checkout -q .; }
 echo 'version = "1.0.1"' > "$CR/a.py"; k="$(cl)"; printf 'version = "1.0.1"\n++i;\n' > "$CR/a.py"; k="$k,$(cl)"; chmod +x "$CR/a.py"; k="$k,$(cl)"; for f in CLAUDE.md .factory/rules.md .clinerules/a.md .github/copilot-instructions.md README.md; do echo y > "$CR/$f"; k="$k,$(cl)"; done
 [ "$k" = version,,,,,,,docs ]; bok "脚本认定不放过夹带的代码行、改可执行位、写给智能体看的文档（${k}）" $?
+# SKILL.md 只改顶行版本号/日期头（> x.y.z · YYYY-MM-DD · …）算纯版本号，和 CHANGELOG.md、package.json 一起改算纯文档；日期后面的文字、正文改了都从严。
+# 正文里删一行“-- 旧注释”、加一行“++ 新注释”，diff 里是 ---、+++ 开头，长得像文件头，一样算改动行（负向核对：撤掉 receiptid.py 对 SKILL.md 头行的认定，头行两条红；认定里跳过 ---/+++，夹带两条红）
+SR="$T/sklrepo"; git init -q "$SR"; git -C "$SR" config user.name t; git -C "$SR" config user.email t@t.invalid
+SKA='> 0.14.0 · 2026-12-25 · 通用方法\n\n正文一\n-- 旧注释\n正文二\n'; SKB='> 0.14.1 · 2026-12-26 · 通用方法\n\n正文一\n-- 旧注释\n正文二\n'
+printf "$SKA" > "$SR/SKILL.md"; printf 'x\n' > "$SR/CHANGELOG.md"; printf '{\n  "name": "x",\n  "version": "0.14.0",\n  "private": true\n}\n' > "$SR/package.json"; git -C "$SR" add -A; git -C "$SR" commit -qm a
+sk() { python3 "$H/scripts/receiptid.py" --classify "$SR" HEAD; git -C "$SR" checkout -q .; }
+printf "$SKB" > "$SR/SKILL.md"; s1="$(sk)"
+printf "$SKB" > "$SR/SKILL.md"; echo y >> "$SR/CHANGELOG.md"; printf '{\n  "name": "x",\n  "version": "0.14.1",\n  "private": true\n}\n' > "$SR/package.json"; s2="$(sk)"
+printf '> 0.14.1 · 2026-12-26 · 专属规矩\n\n正文一\n-- 旧注释\n正文二\n' > "$SR/SKILL.md"; s3="$(sk)"
+printf '> 0.14.1 · 2026-12-26 · 通用方法\n\n正文一改\n-- 旧注释\n正文二\n' > "$SR/SKILL.md"; s4="$(sk)"
+printf '> 0.14.1 · 2026-12-26 · 通用方法\n\n正文一\n正文二\n' > "$SR/SKILL.md"; s5="$(sk)"
+printf '> 0.14.1 · 2026-12-26 · 通用方法\n\n正文一\n-- 旧注释\n++ 新注释\n正文二\n' > "$SR/SKILL.md"; s6="$(sk)"
+[ "$s1" = version ] && [ "$s2" = docs ] && [ -z "$s3$s4$s5$s6" ]; r=$?
+[ "$r" = 0 ] || echo "--SKILL.md 头行认定：头行[$s1] 混文档[$s2] 日期后文字[$s3] 正文[$s4] 删--行[$s5] 加++行[$s6]--"
+bok "SKILL.md 只改顶行版本号和日期算纯版本号（${s1}），和 CHANGELOG.md、package.json 一起改算纯文档（${s2}）；改日期后面的文字、改正文、正文里删“-- ”行（---）加“++ ”行（+++）都不算（$([ -z "$s3$s4$s5$s6" ] && echo 都空 || echo 有不空的)）" $r
 for x in nb1 nb2 mix1 skd doc1 ver1 dok; do git worktree remove --force "_tmp/wt-$x" 2>/dev/null; git branch -qD "factory/$x" 2>/dev/null; done
 # fac health 一行报合进主线但没有 VERIFIED 的分支数：landed.tsv 里只数 bypass.tsv 记过“没验收就合”的（负向核对：没有这行，红）
 cp _tmp/factory/landed.tsv "$T/landed.bak" 2>/dev/null || :; if [ -f _tmp/factory/bypass.tsv ]; then cp _tmp/factory/bypass.tsv "$T/bypass.bak"; else : > "$T/bypass.bak"; fi

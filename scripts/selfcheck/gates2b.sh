@@ -894,6 +894,41 @@ write(W, "_tmp/factory/receipts/v2-" + ids[0], "VERIFIED\t2026-01-01T00:00:00Z\t
 chk(fulltest.audit_unreceipted_commits(W, wbase, head) == [], "补上异族 VERIFIED 回执后仍判直推")
 wl = fulltest.waterline_data(W)
 chk(wl["unreceipted"] == [] and "【无回执直推】" not in wl["reason"], "补上回执后 waterline 仍报直推：%r" % wl)
+# .factory/versions.md 是版本规划台账（主幕僚在开发间隙直接维护）：只改它、或再带上 README.md，直推不算【无回执直推】，gate --tier auto 放行、waterline 不报；
+# .factory 下别的（规矩、配置）照旧从严，和 versions.md 同一个提交夹带也不行（负向核对：拿掉 commit_is_doc 对 versions.md 的豁免，前两条红）
+def wdirect(files, msg):
+    for rel, text in files.items():
+        write(W, rel, text)
+        run("git", "add", rel, cwd=W)
+    run("git", "commit", "-qm", msg, cwd=W)
+    run("git", "push", "-q", "origin", "HEAD:main", cwd=W)
+    run("git", "fetch", "-q", "origin", cwd=W)
+    return git(W, "rev-parse", "HEAD")
+def wgate(h):
+    return run("python3", os.path.join(H, "scripts/fulltest.py"), "--root", W, "gate", "--sha", h, "--tier", "auto", ok=False)
+# 水位线先挪到补过回执的那个代码提交上：gate 只要水位线之后有代码提交就要当前提交自己的成品验（另一条规矩，和直推告警无关），正例里水位线之后只能有台账、文档
+with open(os.path.join(W, "_tmp/factory/fulltest.tsv"), "a", encoding="utf-8") as f:
+    f.write("2026-01-01T00:00:00Z\t1\t%s\teng\tVERIFIED\t能通=过;能用=过;好用=过;好看=过\t\t/ev\n" % head)
+VL = "| 版本 | 内容 |\n|---|---|\n"
+h = wdirect({".factory/versions.md": VL + "| 0.2.0 | 规划 |\n"}, "versions only")
+p = wgate(h)
+chk(p.returncode == 0 and "【无回执直推】" not in p.stderr, "只改 .factory/versions.md 直推被拦：" + p.stdout + p.stderr)
+wl = fulltest.waterline_data(W)
+chk(wl["unreceipted"] == [] and "【无回执直推】" not in wl["reason"], "只改 .factory/versions.md，waterline 仍报直推：%r" % wl)
+h = wdirect({".factory/versions.md": VL + "| 0.2.0 | 规划 |\n| 0.3.0 | 下一版 |\n", "README.md": "说明\n又一行\n"}, "versions + readme")
+p = wgate(h)
+chk(p.returncode == 0 and "【无回执直推】" not in p.stderr, "改 .factory/versions.md 加 README.md 直推被拦：" + p.stdout + p.stderr)
+h = wdirect({".factory/rules.md": "# 规矩\n改了\n"}, "rules direct")
+p = wgate(h)
+chk(p.returncode != 0 and "【无回执直推】" in p.stderr, "改 .factory/rules.md 直推，gate 没拦或没带标记：" + p.stdout + p.stderr)
+wl = fulltest.waterline_data(W)
+chk(len(wl["unreceipted"]) == 1 and "【无回执直推】" in wl["reason"], "改 .factory/rules.md，waterline 没检出直推：%r" % wl)
+h = wdirect({".factory/config": "FAC_UI=no\nFAC_BASE=main\n# 动过配置\n"}, "config direct")
+p = wgate(h)
+chk(p.returncode != 0 and "【无回执直推】" in p.stderr, "改 .factory/config 直推，gate 没拦或没带标记：" + p.stdout + p.stderr)
+h = wdirect({".factory/versions.md": VL + "| 0.2.0 | 规划 |\n| 0.3.0 | 下一版 |\n| 0.4.0 | 再下一版 |\n", ".factory/rules.md": "# 规矩\n改了两次\n"}, "versions + rules")
+p = wgate(h)
+chk(p.returncode != 0 and "【无回执直推】" in p.stderr, "versions.md 夹带 .factory/rules.md 直推没拦：" + p.stdout + p.stderr)
 
 # v014 发版前体验 T01：文件名命中断言的证据文件要核正文——假文本、失败记录、纯空白、纯文本伪造的图片不认，原因里点名是哪份；
 # 真执行记录、真截图/录屏照旧认；同名前缀里有一份是真的就认那份

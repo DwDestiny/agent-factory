@@ -105,6 +105,46 @@ def version_only_diff(diff):
     return changed > 0
 
 
+def skill_version_only_diff(diff):
+    """SKILL.md 单文件 diff 是否只改了顶行版本号/日期头（> x.y.z · YYYY-MM-DD ...）。"""
+    if isinstance(diff, (bytes, bytearray)):
+        raw = bytes(diff)
+    else:
+        raw = str(diff).encode("utf-8", "replace")
+    if not raw.strip():
+        return False
+    try:
+        text = raw.decode("utf-8", "replace")
+    except Exception:
+        text = raw.decode("utf-8", "replace")
+    forbidden = ("new file mode", "deleted file mode", "rename from ", "rename to ", "old mode", "new mode")
+    removed = []
+    added = []
+    body = False   # 文件头只在第一个 @@ 之前：正文里删一行“-- foo”、加一行“++ bar”，diff 里是 --- foo、+++ bar，长得像文件头，不能跳过（同 version_only_diff）
+    for line in text.splitlines():
+        if line.startswith(forbidden):
+            return False
+        if line.startswith("@@"):
+            body = True
+            continue
+        if not body:
+            continue
+        if line.startswith("-"):
+            removed.append(line[1:])
+        elif line.startswith("+"):
+            added.append(line[1:])
+    if len(removed) != 1 or len(added) != 1:
+        return False
+    pat = re.compile(r"^>\s+(" + VER + r")\s+·\s+(\d{4}-\d{2}-\d{2})(.*)$")
+    m_old = pat.match(removed[0])
+    m_new = pat.match(added[0])
+    if not m_old or not m_new:
+        return False
+    if m_old.group(3) != m_new.group(3):
+        return False
+    return True
+
+
 def version_only_paths(wt, range_spec, paths):
     return bool(paths) and all(version_only_diff(diff_bytes(wt, range_spec, 0, [p])) for p in paths)
 
@@ -113,13 +153,23 @@ def classify(wt, range_spec, paths):
     """脚本认定：纯文档（混着纯版本号也算）、纯版本号；都不是空串。文件清单照 is_doc，版本号看 diff 内容，不靠人说。"""
     if not paths:
         return ""
-    if any(is_doc(p) and behavior_doc(p) for p in paths):
+    skill_ver = set()
+    for p in paths:
+        if os.path.basename(p).lower() == "skill.md":
+            if skill_version_only_diff(diff_bytes(wt, range_spec, 0, [p])):
+                skill_ver.add(p)
+    if any(is_doc(p) and behavior_doc(p) and p not in skill_ver for p in paths):
         return ""
-    docs = [p for p in paths if is_doc(p)]
-    rest = [p for p in paths if not is_doc(p)]
+    docs = [p for p in paths if is_doc(p) and p not in skill_ver]
+    rest = [p for p in paths if (not is_doc(p)) or p in skill_ver]
     if not rest:
         return "docs"
-    ver = {p for p in rest if version_only_diff(diff_bytes(wt, range_spec, 0, [p]))}
+    ver = set()
+    for p in rest:
+        if p in skill_ver:
+            ver.add(p)
+        elif version_only_diff(diff_bytes(wt, range_spec, 0, [p])):
+            ver.add(p)
     if len(ver) == len(rest):
         return "version" if not docs else "docs"
     return ""
